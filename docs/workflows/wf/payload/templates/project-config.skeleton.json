@@ -12,5 +12,5 @@
   "split_file_hint": 8,
   "split_line_hint": 400,
   "tdd_default": false,
-  "verification_timeout_seconds": 0
+  "verification_timeout_seconds": 1800
 }

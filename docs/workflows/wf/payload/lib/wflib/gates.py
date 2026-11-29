@@ -623,8 +623,18 @@ def check_validity(ctx, task, *, rule_version=None):
                          {"check": current_check.get("id"), "result": current_check.get("result")},
                          "result_not_pass" if current_check.get("result") != "pass" else "anchor_missing")
     if anchor != now_anchor.get("anchor"):
+        # 锚点不一致要能点名"哪条规则变了"，否则 AI 只能看到两个哈希（终审 P2-4）。
+        saved_specs = {item.get("path"): item.get("digest")
+                       for item in ((current_check.get("parts") or {}).get("spec_versions") or [])
+                       if isinstance(item, dict)}
+        now_specs = {item.get("path"): item.get("digest")
+                     for item in ((now_anchor.get("parts") or {}).get("spec_versions") or [])
+                     if isinstance(item, dict)}
+        changed_specs = sorted(path for path in set(saved_specs) | set(now_specs)
+                               if saved_specs.get(path) != now_specs.get(path))
         return _judgment(False, "WF_CHECK_STALE",
-                         {"saved": anchor, "current": now_anchor.get("anchor")}, "anchor_drift")
+                         {"saved": anchor, "current": now_anchor.get("anchor"),
+                          "changed_specs": changed_specs}, "anchor_drift")
     # 结构复核：pass + 锚点一致不等于"检查真的做过"（机制稿 §3.5、§11.2 证据列）
     problems = check_result_problems(task)
     if problems:

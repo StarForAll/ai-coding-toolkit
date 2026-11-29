@@ -20,7 +20,7 @@
 - 动作：按策展清单逐文件读取正文；日志/摘要不算完整读取。多份一起读时用 `spec --files` 走预算总量
   （截断条目只给索引/短提醒，依赖前逐个 `--file` 读全）。
 - 项目存在规则 spec 但本任务无相关规则时，必须显式 `task-curate --none --purpose <依据>`；空策展不再真空通过。
-- 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；换会话必须重读。
+- 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；换会话必须重读。有规则 spec 而本任务未策展也未声明 none、或 `--none` 与已算出的命中冲突 → 同为 `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按 facts 补 `task-curate --none --purpose <依据>` 或 `task-curate --spec <路径>` 后重跑。
 
 ### task.work-satisfied [required · once]
 

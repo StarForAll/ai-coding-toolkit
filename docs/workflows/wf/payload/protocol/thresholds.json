@@ -112,8 +112,8 @@
    "type": "bool"
   },
   "verification_timeout_seconds": {
-   "consumer": "单条验证命令超时秒数；0 = 不设上界，负数/布尔/非整数即 WF_RECORD_INVALID",
-   "default": 0,
+   "consumer": "单条验证命令超时秒数；默认 1800，0 = 显式 opt-in 不设上界，负数/布尔/非整数即 WF_RECORD_INVALID",
+   "default": 1800,
    "generated": false,
    "in_skeleton": true,
    "type": "int_zero_unbounded"

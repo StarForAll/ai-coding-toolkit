@@ -61,6 +61,26 @@ class BatchBudgetTest(unittest.TestCase):
             task["curation_declared_none"] = {"at": "2026-01-01T00:00:00Z", "purpose": "none"}
             self.assertTrue(tasks.spec_read_state(ctx, task)["complete"])
 
+    def test_declared_none_cannot_hide_matched_rules(self):
+        """机制已算出的命中不能被 --none 真空覆盖（终审 P2-4）。"""
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf", "spec"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "spec", "rule.md"), "w", encoding="utf-8") as handle:
+                handle.write('---\nschema_version: 1\nstatus: "active"\nauthor: "human"\n'
+                             'verified_at: "2026-01-01"\npaths: ["src/**"]\n'
+                             'counterexample: "反例"\n---\n# rule\n')
+            ctx = SimpleNamespace(root=root, key=lambda required=False: "k")
+            task = {"id": "t", "kind": "ordinary", "curation": [],
+                    "plan": {"touch_paths": ["src/a.py"]},
+                    "curation_declared_none": {"at": "2026-01-01T00:00:00Z", "purpose": "none"}}
+            state = tasks.spec_read_state(ctx, task)
+            # 开工面只报事实（命中集可见）；--none 与命中的冲突由 Check 的覆盖核对阻断，
+            # 那里会逐条列出规则名（终审 P2-4）。
+            self.assertTrue(state["complete"])
+            self.assertIn(".wf/spec/rule.md", state["matched"])
+
     def test_within_budget_all_complete(self):
         root, paths = self._root([20, 20])
         result = spec.batch_load_with_budget(root, paths, 500)

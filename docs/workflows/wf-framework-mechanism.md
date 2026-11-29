@@ -22,7 +22,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 398d08e6aac1a54f705ef4ea0f339afddd65b09b8df502124e049177dbdc7f60 |
+| wf-framework-design.md | 5e74bb2434d884c743ad460955db0c010dcec643e98b1a4c7886396699224e0a |
 | wf-framework-charter.md | 207f911f8bc14f56650c6b000e65702690d90385b5eff02e0e70e100dfabe03c |
 | wf-framework-design.index.md | 672b301ce5c207df01ff8a4971f99c5b64e155feebce0d3298b72e600182d704 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -70,7 +70,7 @@ authoring 机检统一使用 `scripts/validate-wf-design.py`：保留上位七�
 | `Digest` | `sha256:` 加 64 位小写十六进制 | 内容等同性检测，不作批准或身份认证 |
 | `GitOid` | Git 实际返回的完整对象 id；不固定为 40 位 | 只读可达性与归属检查；缺 HEAD 的安装标记可为 null |
 | `RepoPath` | 仓库相对、以 `/` 分段的 Unicode 路径，区分大小写，保留 Unicode 原码点 | 本文 §3 统一安全判定；不作 shell 字符串插值 |
-| `Decision` | `{source, at, subject, object_digest, choice, reason}` 为必需键；`object_digest` 由 `read_prd_bytes` 一次读取给出（解析文本 + 磁盘原始字节摘要，草稿预填、正式批准、机械修订、replan、开工快照同一读数，CRLF 不产生第二个摘要），批准类**值必填且必须等于当前 PRD 摘要**（缺/不符即 `WF_APPROVAL_MISSING`）；`subject` 是次级绑定，批准类必须写明任务 id——摘要只绑内容，两份字节相同的 PRD 靠它区分任务；批准类决定**必须带** `artifacts`（`{路径: 摘要}`，草稿的 approve 与机械修订两个条目都按当时 prd/design/implement 预填；核当前值且**必须覆盖当前产物集**——声明后产物被改、被删、或**新出现**都算人没看过，一律 `WF_APPROVAL_MISSING`；0.0.1 起必填，此前版本的决定重导按缺失被拒、按 `expected_artifacts` 补即可）；批准类决定可另带 `plan` 块 `{complexity, tdd, downgrade{reason,evidence}, …}`——人名下的方案级取值，键集合由入口的注册表 `HUMAN_PLAN_KEYS` 解释；未登记的键**原样保留**并列入 `plan.unconfirmed_keys`（2026-11-07 增补，charter T7 同批口径） | 入口记录人的决定；脚本核对象/版本与取值合法性，不判断答复真伪；请求 inputs 中的同名取值只作提议 |
+| `Decision` | `{source, at, subject, object_digest, choice, reason}` 为必需键；`object_digest` 由 `read_prd_bytes` 一次读取给出（解析文本 + 磁盘原始字节摘要，草稿预填、正式批准、机械修订、replan、开工快照同一读数，CRLF 不产生第二个摘要），批准类**值必填且必须等于当前 PRD 摘要**（缺/不符即 `WF_APPROVAL_MISSING`）；`subject` 是次级绑定，批准类必须写明任务 id——摘要只绑内容，两份字节相同的 PRD 靠它区分任务；批准类决定**必须带** `artifacts`（`{路径: 摘要}`，草稿的 approve 与机械修订两个条目都按当时**适用**产物预填（light 仅 prd，complex 含 design/implement）；核当前值且**必须覆盖当前产物集**——声明后产物被改、被删、或**新出现**都算人没看过，一律 `WF_APPROVAL_MISSING`；0.0.1 起必填，此前版本的决定重导按缺失被拒、按 `expected_artifacts` 补即可）；批准类决定可另带 `plan` 块 `{complexity, tdd, downgrade{reason,evidence}, …}`——人名下的方案级取值，键集合由入口的注册表 `HUMAN_PLAN_KEYS` 解释；未登记的键**原样保留**并列入 `plan.unconfirmed_keys`（2026-11-07 增补，charter T7 同批口径） | 入口记录人的决定；脚本核对象/版本与取值合法性，不判断答复真伪；请求 inputs 中的同名取值只作提议 |
 | `ObjectRef` | `{kind, id}`；kind 为 task/run/preparation/writer/installation/config/spec | 定位唯一记录；不是授权可写范围 |
 
 `C(x)` 为 UTF-8 编码的规范 JSON：键按 Unicode 顺序排序，分隔符为 `,`、`:`，不转义非 ASCII，不加末尾换行。已知数字字段均为整数（布尔不算整数）；哈希输入中无浮点数。集合型数组先按元素规范 JSON 的 UTF-8 字节序排序去重（另在所属 schema 声明排序键的从其声明，如本文 §10.2），顺序步骤数组保留顺序。文件字节哈希直接取原始字节，不规范化换行。`H(domain, payload)` 返回 `sha256:` 加 `SHA256(UTF8(domain) + 零字节 + payload)` 的十六进制值；SessionKey 单独取表中哈希的无前缀十六进制，适合作文件名。
@@ -126,8 +126,8 @@ authoring 机检统一使用 `scripts/validate-wf-design.py`：保留上位七�
 | `execution` | `{required_steps, actions, human_decisions, debug_declarations, workspace_exclusions}`，初值均为空数组 | 通用入口记录任务内实际步骤/动作结果、人答复、重复调试声明与外来改动排除；required 门禁、实例推进、复盘计数/机械检测与范围分类消费 |
 | `reviews` | `{last_round, attempts, launches, imported, dispositions, result}` | 审查发起/导入/决策入口；本文 §9 |
 | `curation` | `[{path, digest, purpose, selected_at, released}]`；显式空与缺失不同 | 策展入口；加载/统计/依赖解除 |
-| `curation_declared_none` | null 或 `{at, purpose}` | `task-curate --none` 声明本任务无适用规则；Check 据此放行 spec-loaded（与 curation 显式空不同） |
-| `baseline_apply` | null 或 `{at, proposal_digest, files, digests, written, skipped}` | `baseline-apply` 应用后记录本次提案摘要、文件与落盘结果；重入幂等与中断恢复核对 |
+| `curation_declared_none` | null 或 `{at, purpose}` | `task-curate --none` 声明本任务无适用规则；Check 据此放行 spec-loaded（与 curation 显式空不同）。**不得覆盖命中**：机制按已批准触碰面算出命中的 active 规则时，该声明不成立时，Check 的覆盖核对把它计入 `missing_curation` 并以 `WF_SPEC_INCOMPLETE` 逐条列出规则名；start 的 spec-loaded 只报 `matched` 事实、不提前阻断；命中集同时进 start/Check facts 与 `WF_CHECK_STALE.changed_specs`（终审 P2-4） |
+| `baseline_apply` | null 或 `{at, proposal_digest, files, digests, last: {proposal_digest, files, digests}, written, skipped}` | `baseline-apply` 应用后记录：`files/digests` 为**累计**已人批覆盖集（Check 据此核基线/配置都曾被批过），`last` 为最近一次提案；重入幂等与中断恢复核对 |
 | `knowledge`、`retrospective` | null 或 `{decision, changes, evidence}`；null 或 `{required, evidence, conclusion}` | 知识处置/复盘入口；最终门禁 |
 | `handoff` | `{goal, decisions, progress, next, pending, ruled_out, verification_refs, wip}` | 进度内容可由 AI 起草；WIP 判定字段由入口写，接续消费 |
 | `disposition` | null 或 `{kind, decision, changes, targets, pending}` | 替换/放弃入口；异常退出与后继引用 |
@@ -244,7 +244,7 @@ PRD 是规划内容来源：正文写目标、范围、方案说明与不做项�
 
 invocation 取 `{kind: argv, argv: [字符串…]}` 或 `{kind: manual, criterion: 非空验收说明}`。前者是固定参数数组，不作输入插值或 shell 求值；项目既有脚本可作为获批 argv 调用。cwd 为 `.` 或项目内安全路径；input_refs 的全部引用类型、允许场景及秘密引用规则统一见本文 §7.1，普通任务只使用其中标明适用普通任务的类型。manual 供文档等人工可观察验收，其实际人判进入检查证据，不伪造 exit_code。开工时必须立即可运行的检查由 consume_at=start 指定；新测试设施可在规划中给出确定的未来路径/调用并标 check，消费前仍须核实。验收项允许 verification_ids 为空，但须由本任务 check.acceptance_results 中的实际人判证据覆盖，不能从空数组推出验收通过。
 
-批准入口先读取 PRD 块和所需规划文件，核 schema、唯一 id、全部 glob、验收引用与验证声明，再提出复杂度/TDD 并交人同批确认（`task-approve --draft` 输出 `complexity_proposal` 与生效 `tdd`；approve 条目的 `plan` 骨架只写 `complexity`，`tdd` 由人显式偏离时再写，复杂提议时同时报 design/implement 缺口；正式批准在决定与 inputs 都没有 complexity 时把 `confirmed_source` 记 `proposed` 并给出可见提示）。分级的人确认只由决定 `plan` 承载：复杂分级未写入决定时，批准入口直接以 `WF_SEMANTIC_DECISION` 拒绝（出口：`--draft` 骨架已预填 `plan.complexity`，或手写补该键；请求 `inputs` 只作提议）；轻量分级在四项条件全为 false 时按机器提议成立并记 `proposed`；TDD 只由决定 `plan.tdd` 或项目/发行缺省取值；请求 `inputs.tdd` 只作提议、**不生效**（模型不得自行开启 TDD），缺省取值给出"未由人确认"的提示（设计稿 §4.3、设计稿 §4.4）。`plan.version=H("wf-plan-v1", C({artifact_digests, plan_block, complexity, complexity_reasons, tdd}))`（五个键的逐键取值、排序与降级条目的排除见本文 §1.1 的哈希域登记表），artifact_digests 包含 PRD 整文件及适用的 design/implement，且不包含带有本 version 的控制记录。确认时重读输入；发生变化就返回重新核对，不保存过时批准。批准成功保存可读快照、提取值和 Decision。普通任务 Plan 期的 grilling 类待决问题由规划材料按本文 §1.3 的固定格式承载：每个待决问题编号 `plan-q-<n>` 并附推荐答案，措辞使“是”即接受推荐项；人一轮内批量作答后，由批准/开工入口将答复写入 execution.human_decisions（对齐设计稿 §4.3 grilling 行的完成信号），未答的问题不写入 Decision。首次开工和回 Plan 后再入 Execute 都重新提取当前 PRD，与当前有效批准逐项核对后保存 entry_snapshot，再迁移阶段；只有首次开工同时固定 baseline_head。批准入口不能提前替代开工时点的这次核对。
+批准入口先读取 PRD 块和所需规划文件，核 schema、唯一 id、全部 glob、验收引用与验证声明，再提出复杂度/TDD 并交人同批确认（`task-approve --draft` 输出 `complexity_proposal` 与生效 `tdd`；approve 条目的 `plan` 骨架只写 `complexity`，`tdd` 由人显式偏离时再写，复杂提议时同时报 design/implement 缺口；`--draft` 可带 `--complexity light|complex` 按人的目标分级生成骨架（机器提议仍单列供对照），否则"重跑草稿"只会逐字复现同一份 light 骨架；正式批准在决定与 inputs 都没有 complexity 时把 `confirmed_source` 记 `proposed` 并给出可见提示）。分级的人确认只由决定 `plan` 承载：复杂分级未写入决定时，批准入口直接以 `WF_SEMANTIC_DECISION` 拒绝（出口：`--draft` 骨架已预填 `plan.complexity`，或手写补该键；请求 `inputs` 只作提议）；轻量分级在四项条件全为 false 时按机器提议成立并记 `proposed`；TDD 只由决定 `plan.tdd` 或项目/发行缺省取值；请求 `inputs.tdd` 只作提议、**不生效**（模型不得自行开启 TDD），缺省取值给出"未由人确认"的提示（设计稿 §4.3、设计稿 §4.4）。`plan.version=H("wf-plan-v1", C({artifact_digests, plan_block, complexity, complexity_reasons, tdd}))`（五个键的逐键取值、排序与降级条目的排除见本文 §1.1 的哈希域登记表），artifact_digests 包含 PRD 整文件及适用的 design/implement，且不包含带有本 version 的控制记录。确认时重读输入；发生变化就返回重新核对，不保存过时批准。批准成功保存可读快照、提取值和 Decision。普通任务 Plan 期的 grilling 类待决问题由规划材料按本文 §1.3 的固定格式承载：每个待决问题编号 `plan-q-<n>` 并附推荐答案，措辞使“是”即接受推荐项；人一轮内批量作答后，由批准/开工入口将答复写入 execution.human_decisions（对齐设计稿 §4.3 grilling 行的完成信号），未答的问题不写入 Decision。首次开工和回 Plan 后再入 Execute 都重新提取当前 PRD，与当前有效批准逐项核对后保存 entry_snapshot，再迁移阶段；只有首次开工同时固定 baseline_head。批准入口不能提前替代开工时点的这次核对。
 
 PRD 改动不会自动扩充 plan.touch_paths；plan 被手改也不能反向授权 PRD。两侧不一致时，机械修订可经 equivalences 衔接并由入口重取同义快照；影响范围、验收、调用或取舍的变化回 Plan 重批。在此之前执行以最近有效批准为边界，但不允许带失配继续开工、Check 或 Finish。
 
@@ -298,7 +298,7 @@ touch_paths 任一非法条目拒绝批准/开工；spec.paths 非法项逐条�
 
 ### 3.4 规划与基线变更
 
-规划的机械修订建立版本衔接记录；实质变更清当前批准适用性并回 Plan。基线/项目配置提案包含旧指纹、目标内容及批准引用，入口核绑定/写权/范围后以 baseline.apply 在当前 task.action 固定活文件的前后像和批准引用，按本文 §5 成组应用/记录中断；更新内容后重新检查。**提案内容来自工作树草稿**（`--files` 从工作树读内容），人批准的是 `proposal_digest`；应用时内容已一致则回显 `written=[]`/`skipped`，这是幂等核对而不是“先批准后写入”的写入门。人已批准的基线变更不再被旧基线的同一条规则反向否决；其他权限与安全边界照常核验。
+规划的机械修订建立版本衔接记录；实质变更清当前批准适用性并回 Plan。基线/项目配置提案包含旧指纹、目标内容及批准引用，入口核绑定/写权/范围后以 baseline.apply 在当前 task.action 固定活文件的前后像和批准引用，按本文 §5 成组应用/记录中断；更新内容后重新检查。**提案内容来自工作树草稿**（`--files` 从工作树读内容），人批准的是 `proposal_digest`；应用时内容已一致则回显 `written=[]`/`skipped`，这是幂等核对而不是“先批准后写入”的写入门。人已批准的基线变更不再被旧基线的同一条规则反向否决；其他权限与安全边界照常核验。**应用前核正文不含模板占位**（`{{WF_REQUIRED:...}}`）：占位基线是空壳，不是已核实知识，`baseline-apply` 与 Check 同判据拒绝（设计稿 §3「骨架示例是模板」）。
 
 初始化的 `python_executable` 首次写入须在批准 PRD/基线提案逐项列键和值；骨架不提供该键的示例值作为实际配置。原项目键失效或删除走原配置通道/repair，不通过换低优先级执行器掩盖配置失效。
 
@@ -326,7 +326,7 @@ plan.tdd=true 且对象为可执行行为变更时，tdd_evidence 保存 `{asser
 
 **Check 范围核对（唯一定义）**：核对由三部分构成：候选路径分类、外部变更核对与治理面声明核对；结果都随 check 记录保存。
 
-**候选路径分类**：候选路径集合＝本文 §3.3 ¶2 的当前未提交路径全集（工作树与索引相对 HEAD 的并集，含未跟踪拟交付文件，扣除明确忽略项）∪ 本任务标记提交、归属裁决与继承所得的已提交触碰路径（含改名两端与删除路径）；批准面＝当前批准 entry_snapshot.touch_paths。最终触碰集合（本文 §3.3）是本集合中归属本任务的部分，归属仍按本文 §3.3 判定。逐路径按下述顺序分类（先命中者生效、每条路径恰好落入一类；次序与本文 §3.3 的既有核对一致——先判归属与特殊组，再判是否落在批准面内，不能用 glob 命中代替归属判定）：a) 属未结维护组（本文 §4.5 登记的精确路径组）→ 保留：不阻塞、不纳入本任务提交组、不得被本任务重分类，提交与其他处置按本文 §4.5；b) 属固定职责控制记录（成员范围见设计稿 §4.2 工作区边界段：本任务的规划/控制记录、当前实例/绑定/写权记录及本次依赖动作的关联控制记录；分类口径见本文 §4.4）→ 不阻塞，单列为待提交控制组；c) 不属于本任务的未提交改动（含其他任务与外来改动）→ `WF_WORKSPACE_UNRESOLVED` 交人处置（阻断）；人确认某外来改动不属于本任务并保持原样时，入口把该声明落成**摘要绑定的排除记录**（`task.execution.workspace_exclusions`：路径、记录时的 exists 与内容摘要、理由与人的确认），分类时只把摘要仍匹配的路径移入 x 档；x 档不进入交付面、内容指纹、审查材料与提交面，也不解除换对象/实例下一任务/升级的工作区边界；被排除路径内容一变即失配、回到 c 档并重新阻断（排除不是永久豁免）。排除声明只接受具体路径（不接受 glob），声明人须按乙口径给出 `by=human:<来源>`/`at`/`quote`/`source`；路径不在 c 档时整批拒绝、零写入；d) 归属语义存疑 → `WF_SCOPE_UNRESOLVED` 交人裁决（阻断）；e) 归属本任务（标记提交、归属裁决、替换继承或当前明确归属）且命中批准触碰面 → 范围内；f) 归属本任务但不在批准触碰面（已提交或未提交，含改名新端与旧端、删除路径）→ 确定性越界，输出 `WF_SCOPE_VIOLATION` 阻断，出口是回 Plan 扩范围或经人确认必要变更后重新批准，不自动扩 glob、不追认提交。
+**候选路径分类**：候选路径集合＝本文 §3.3 ¶2 的当前未提交路径全集（工作树与索引相对 HEAD 的并集，含未跟踪拟交付文件，扣除明确忽略项）∪ 本任务标记提交、归属裁决与继承所得的已提交触碰路径（含改名两端与删除路径）；批准面＝当前批准 entry_snapshot.touch_paths。最终触碰集合（本文 §3.3）是本集合中归属本任务的部分，归属仍按本文 §3.3 判定。逐路径按下述顺序分类（先命中者生效、每条路径恰好落入一类；次序与本文 §3.3 的既有核对一致——先判归属与特殊组，再判是否落在批准面内，不能用 glob 命中代替归属判定）：a) 属未结维护组（本文 §4.5 登记的精确路径组）→ 保留：不阻塞、不纳入本任务提交组、不得被本任务重分类，提交与其他处置按本文 §4.5；b) 属固定职责控制记录（成员范围见设计稿 §4.2 工作区边界段：本任务的规划/控制记录、其他在途任务的 `.wf/tasks/<dir>/` 记录（该目录 task.json 可解析出任务 id）、当前实例/绑定/写权记录及本次依赖动作的关联控制记录；分类口径见本文 §4.4）→ 不阻塞，单列为待提交控制组；其他任务的记录只归该任务提交，不进入本任务交付面；c) 不属于本任务的未提交改动（含其他任务与外来改动）→ `WF_WORKSPACE_UNRESOLVED` 交人处置（阻断）；人确认某外来改动不属于本任务并保持原样时，入口把该声明落成**摘要绑定的排除记录**（`task.execution.workspace_exclusions`：路径、记录时的 exists 与内容摘要、理由与人的确认），分类时只把摘要仍匹配的路径移入 x 档；x 档不进入交付面、内容指纹、审查材料与提交面，也不解除换对象/实例下一任务/升级的工作区边界；被排除路径内容一变即失配、回到 c 档并重新阻断（排除不是永久豁免）。排除声明只接受具体路径（不接受 glob），声明人须按乙口径给出 `by=human:<来源>`/`at`/`quote`/`source`；路径不在 c 档时整批拒绝、零写入；d) 归属语义存疑 → `WF_SCOPE_UNRESOLVED` 交人裁决（阻断）；e) 归属本任务（标记提交、归属裁决、替换继承或当前明确归属）且命中批准触碰面 → 范围内；f) 归属本任务但不在批准触碰面（已提交或未提交，含改名新端与旧端、删除路径）→ 确定性越界，输出 `WF_SCOPE_VIOLATION` 阻断，出口是回 Plan 扩范围或经人确认必要变更后重新批准，不自动扩 glob、不追认提交。
 
 **适用范围（初始化/接入任务的 c 档豁免，2026-11-29 登记）**：候选路径分类（含 c 档阻断）只在普通任务（kind=ordinary）的开工/Check 执行。初始化/接入任务（kind=initialize/bootstrap）不做候选路径分类：它们的对象就是清点、接管既有工作区，按 c 档拦会把待清点的存量改动全部当作外来改动，自举无法开始。代偿边界是这些任务的自身产出按设计稿第 3 章限于 `.wf/` 控制记录、项目配置与 spec 骨架（及经人批准的 baseline.apply 提案），不把未提交业务改动纳入交付面；交付面仍按各自 PRD 与批准提案核对。入口对这两个 kind 的 `--workspace-exclusion` 显式拒绝（该任务类型没有 c 档消费点），不静默丢弃。
 
@@ -364,6 +364,7 @@ holder 的 pid 与进程启动线索来自实际执行入口。Linux 可读取 `
 | handover.begin | 旧会话持有、人确认接收者与同对象/准备范围、进度/暂停/WIP 处置已保存但尚未普通 release；接收方在项目内无附件时默认拒绝（防 key 转抄错误），只有 `--allow-unverified-receiver` 显式承担不可核风险才继续 | generation+1，recovering；保存 handover，旧代次失效 | 中间态双方无业务权 |
 | handover.accept | 指定接收者、首次绑定或原绑定一致、本文 §6.1 接续资格成立、真实 WIP/范围未变 | generation+1，held 新 holder；完成接收检查点 | 接收者绑定其他对象即拒绝 |
 | handover.cancel | 发起方在 recovering、接手方尚未 accept | generation+1，清空 handover、回 idle；接收者不能再 accept | 非发起方或已接收后拒绝（已接收只能 repair） |
+| handover.accept（状态不符） | accept 时 writer 非 recovering | 不写记录：idle/无 handover → `WF_BINDING_MISMATCH`（无待接收交接），已被他人持有 → `WF_WRITER_BUSY` | 码与 facts 的 writer_state 一致，不用"忙"描述"没有交接" |
 | maintenance.acquire | 人预览确认、旧写者已停止、工作区符合维护前置 | generation+1，held、maintenance holder | 未结维护组同路径冲突先处置 |
 | recover | 人确认旧写者停止与可恢复事实，代次/范围可证明 | 在原代次上递增，保持恢复中直到动作补齐/授予 | 无法证明则保留诊断和独立卸载出口 |
 
@@ -637,7 +638,7 @@ actions 的判定进度与人判保存在所属 task.execution，叙述与证据
 | `spec_reclaim_tasks` | 正整数 5 | 回收统计窗口 N |
 | `inspection_every_tasks` | 正整数 10 | 正常归档累计数整数倍触发巡检 |
 | `spec_output_codepoints` | 正整数 12000 | 每次 spec 加载/输出响应的软预算 |
-| `verification_timeout_seconds` | 整数 0（0 = 不设上界；正整数 = 单条验证命令超时秒数） | `check.py::_run_argv`；负数、布尔、非整数（含字符串）即 `WF_RECORD_INVALID`，不静默退为无界；0 合法且不视为非法值 |
+| `verification_timeout_seconds` | 整数 1800（默认 1800 秒；0 = 显式 opt-in 不设上界） | `check.py::_run_argv`；负数、布尔、非整数（含字符串）即 `WF_RECORD_INVALID`，不静默退为无界；0 合法且不视为非法值 |
 
 无完整配置的自举仅使用对应版本骨架的非身份参数；project_id 在初始化落盘时生成。旧 schema 缺失非授权类新增键可按版本表取发行缺省并可见报告；未知/非法键不静默当无限或 false。项目标识 clone/复制沿用，目录移动不重建；purge 后新初始化产生新标识，repair 重建按设计稿 §5.5 显式失效旧确认。
 
@@ -677,7 +678,7 @@ task.curate 由当前任务入口在同记录 action 中把选择的 path/digest
 
 ### 8.4 预算、变更与统计
 
-`spec_output_codepoints` 是同一个“spec 加载/输出软预算”，同时约束一次响应中为本次加载形成的正文装载和对用户/执行器输出的总量，不是只限制展示。它计标题、路径/版本标签、正文、索引、提醒与汇总的 Unicode 码点数（换行也计数）；运行诊断单独输出，不借诊断通道隐藏被截断内容。流程/基线/配置/skill 正文不受该预算裁剪。多文件超预算先减少本批、分文件输出，单个必需文件超预算则整文件超额输出并明示；正文未完整时 complete=false，依赖前再读全。批量入口 `spec --files a,b,...` 与单文件 `spec --file` 互斥，是同一预算契约的两种调用面：一次 `--files` 调用把本批总量按上述阶梯处理，截断条目不计完整读取、逐条可见，不把一次分批读取拼成未经记录的完整读取。预算计数不改变文件内容，也不把一次分批读取拼成未经记录的完整读取。
+`spec_output_codepoints` 是同一个“spec 加载/输出软预算”，同时约束一次响应中为本次加载形成的正文装载和对用户/执行器输出的总量，不是只限制展示。它计标题、路径/版本标签、正文、索引、提醒与汇总的 Unicode 码点数（换行也计数）；运行诊断单独输出，不借诊断通道隐藏被截断内容。流程/基线/配置/skill 正文不受该预算裁剪。多文件超预算先减少本批、分文件输出，单个必需文件超预算则整文件超额输出并明示；正文未完整时 complete=false，依赖前再读全。批量入口 `spec --files a,b,...`（或 `--files-from <逐行清单>`，供含空格/逗号的路径）与单文件 `spec --file` 互斥，是同一预算契约的调用面：一次 `--files` 调用把本批总量按上述阶梯处理，截断条目不计完整读取、逐条可见，不把一次分批读取拼成未经记录的完整读取。预算计数不改变文件内容，也不把一次分批读取拼成未经记录的完整读取。
 
 spec 变更前取现有文件、索引、活动策展与本地证据，批准范围内编辑；改名同步活动引用路径/哈希，旧归档按历史解释；删除前每个活动引用须有人的 released 决定。同步是固定职责窄写入，仅修改引用路径/哈希/解除标记，其他任务批准与目标保持不变。成组动作统一为当前发起 task.action 的 spec.update，按本文 §5 预检目标文件、索引和全部关联任务策展字段并恢复；关联任务仅合并许可的引用字段、不覆盖其已有 action，若目标有未完冲突动作则先恢复，不并行叠写；读取缓存保守失效；涉及本任务检查输入的变化回 Check，不能为保持 pass 排除整个 `.wf/`。
 

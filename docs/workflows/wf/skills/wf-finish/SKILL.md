@@ -51,7 +51,7 @@ user-invoked: true
    单列说明它不计交付/审查/业务提交；归属确认记录（kind=框架改动）按 `wf-continue` 的 vendor 段；
    本任务声称修框架时按 `wf-continue` 的 vendor 段定去向（回源仓库立项/另开任务/保持现场），
    不在收尾里吞掉，也不混入业务提交。
-2. 人确认后，先跑 `archive --task <id> --draft` 取决定文件草稿（入口按当前待提交路径生成、只打印不落盘），
+2. 人确认后，先用 `archive` 的只读草稿入口取决定文件草稿（入口按当前待提交路径生成、只打印不落盘；旗标见 `wf help archive`），
    按草稿把「finish 调用证据 + 按精确路径的提交授权」写成决定文件（不手写路径清单，人把内容写成决定文件即授权）：
    - 一条 `choice=finish` 的 Decision（subject 记本任务与“已了解结果与未核实项”）；
    - 若干 `choice=commit` 的 Decision，`subject` 列出本次授权提交的精确路径。

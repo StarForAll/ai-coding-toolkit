@@ -68,11 +68,32 @@ class ApproveDraftFactsTest(unittest.TestCase):
         self._tmp.cleanup()
 
     # -- 草稿面 -----------------------------------------------------------
-    def draft(self):
+    def draft(self, complexity=None):
         args = mock.Mock()
-        args.value.side_effect = lambda name: {"--task": "t1"}.get(name)
+        values = {"--task": "t1"}
+        if complexity:
+            values["--complexity"] = complexity
+        args.value.side_effect = lambda name: values.get(name)
         args.flag.side_effect = lambda name: name == "--draft"
         return tasks.cmd_task_approve(self.ctx, args)
+
+    def test_draft_can_express_human_complexity_choice(self):
+        """人把入口提议改成 complex 时，草稿必须能生成 complex 骨架（终审 P2-4）。
+
+        否则 WF_APPROVAL_MISSING 的"重新生成草稿"出口只会逐字复现 light 骨架，成为死循环。
+        """
+        facts = self.draft(complexity="complex")["facts"]
+        entry = facts["draft"][0] if "draft" in facts else facts["decisions"][0]
+        self.assertEqual(entry["plan"]["complexity"], "complex")
+        self.assertEqual({Path(path).name for path in entry["artifacts"]},
+                         {"prd.md", "design.md", "implement.md"})
+        self.assertEqual(facts["complexity_proposal"]["value"], "light")  # 机器提议仍是事实
+        self.assertEqual(facts["draft_complexity"], "complex")
+
+    def test_draft_rejects_unknown_complexity(self):
+        with self.assertRaises(tasks.TaskError) as caught:
+            self.draft(complexity="huge")
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
 
     def test_draft_carries_proposal_and_tdd(self):
         facts = self.draft()["facts"]

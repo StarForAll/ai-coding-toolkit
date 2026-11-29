@@ -48,6 +48,8 @@ DOMAINS = {
     # 实例创建授权（`run create --authorization`）：人确认"用这个定义版本/输入/步骤适用性创建实例"；
     # 决定里的 `object_digest` 是创建输入的规范摘要（`runs.creation_digest`）
     "create_instance": ("创建实例", "create-instance"),
+    # 放弃任务/实例（`task-abandon` 的主决定；`run terminate` 的逐任务放弃复用同一判定）
+    "abandon": ("放弃", "abandon"),
     # 步骤契约里的必做动作结果（`task-check --decision`，subject 整词含动作 id）：
     # `done` = 该项已做；`waived` = 经人/审查认定本次不适用（理由写在 reason）
     "action_result": ("done", "完成", "waived", "不适用"),

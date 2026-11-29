@@ -148,7 +148,7 @@ class StepContractCheckTest(unittest.TestCase):
         task = _task_with_contract()
         task["execution"]["verifications"][0]["stored_in"]["verification_id"] = "other"
         contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
-        self.assertIn("stored_in.verification_id is not in the approved plan",
+        self.assertIn("stored_in {verification_id} is not in the approved plan",
                       contract["problems"][0]["verifications"][0]["reason"])
 
     def test_declaration_id_may_differ_from_plan_id(self):
@@ -175,7 +175,7 @@ class StepContractCheckTest(unittest.TestCase):
             "established_by": {"kind": "project"},
             "stored_in": {"kind": "project_file", "path": "missing.md", "verification_id": "v1"}}
         contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
-        self.assertIn("stored_in.project_file.path not found",
+        self.assertIn("stored_in {kind: project_file, path} not found",
                       contract["problems"][0]["verifications"][0]["reason"])
 
     def test_legacy_contract_without_stored_in_is_consumed_by_id(self):

@@ -432,7 +432,17 @@ def _is_control_record(path, task_id, installed=None, root=None):
     不是本任务改的业务文件；按 installation.json 登记的投放清单识别，不按目录名猜。
     """
     if path.startswith(".wf/tasks/"):
-        return f"/{task_id}-" in path
+        if f"/{task_id}-" in path:
+            return True
+        # 其他在途任务的记录目录也是框架控制面：归档/收工才提交它们（设计稿 §4.2）。
+        # 判据是可核事实——该目录下的 task.json 能解析出任务 id；不是按目录名猜。
+        parts = path.split("/")
+        if len(parts) >= 3 and parts[2] and root:
+            try:
+                sibling = records.load_json(join(root, f".wf/tasks/{parts[2]}/task.json"))
+            except Exception:  # noqa: BLE001 — 损坏/缺失按非控制面处理，交正常分类
+                return False
+            return isinstance(sibling, dict) and bool(sibling.get("id"))
     if path.startswith(
         (".wf/session-bindings/", ".wf/writer.json", ".wf/.runtime/", ".wf/workflow-runs/",
          ".wf/install/", ".wf/preparations/")
