@@ -1,7 +1,8 @@
 """runs.py — 用户工作流定义与实例（机制稿 §7）。
 
-已交付：**定义静态校验**（§7.2，`definition validate`）与**准备记录**（§1.4 的准备记录字段，
-`definition prepare`）。实例的创建/推进/终止仍报告能力不可用，登记见实现稿「已知边界」节。
+已交付：**定义静态校验**（§7.2，`definition validate`）、**准备记录**（§1.4 的准备记录字段，
+`definition prepare`）与**实例创建/推进/暂停/恢复/结束/异常终止**（`run *`）。实现边界（异步验证、
+定义内动作的承载等）见实现稿「已知边界」节，不在本模块伪装成能力不可用。
 
 静态校验只做**可机械判定**的部分：格式与 schema、局部 id 与保留前缀、引用来源与顺序、
 路径边界、required/skip 与替代映射、完成/验证/人判声明。定义写得够不够清楚、某个 skip
@@ -121,6 +122,19 @@ def binding_state(root, task):
 
 def definition_path(root, workflow_id):
     return join(root, f"{USER_WORKFLOWS_REL}/{workflow_id}.md")
+
+
+def definition_drift(root, run):
+    """在途实例的源定义字节与固定快照是否已不同（只读事实，不改实例）。"""
+    definition = (run or {}).get("definition") or {}
+    workflow_id = definition.get("workflow_id")
+    pinned = definition.get("digest")
+    if not workflow_id or not pinned:
+        return None
+    current = records.file_digest(definition_path(root, workflow_id))
+    if current is None or current == pinned:
+        return None
+    return {"workflow_id": workflow_id, "pinned": pinned, "current": current}
 
 
 def preparation_path(root, workflow_id):
@@ -1800,14 +1814,26 @@ def _advance_run_create(ctx, key, session, record, action, text, creation,
         (record.get("holder") or {}).get("generation"), action.get("head_before"),
         ["run"], action)
     writer_mod.save(ctx.root, record)
+    # 定义是 Git 跟踪的用户数据，准备通道不授权提交（设计稿 §5.7）；创建不强制先入库，
+    # 但首任务开工的工作区门禁会把未提交定义当外来改动。这里提前给出可执行事实/出口，
+    # 不在首个任务开工时才暴露（2026-11-29 实例链路实测）。
+    from . import scope as _scope_mod
+
+    definition_rel = f"{USER_WORKFLOWS_REL}/{workflow_id}.md"
+    definition_uncommitted = definition_rel in _scope_mod.uncommitted_paths(ctx.root)
+    next_text = "下一步 run advance 推进首个适用步骤"
+    if definition_uncommitted:
+        next_text += ("；定义尚未入库：首任务开工前由人提交或移走"
+                      "（准备通道不授权提交）")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
         position_=codes.position(scope="run", step_id=None, action_id=action.get("id"),
                                  action_state=action.get("state")),
-        next_="下一步 run advance 推进首个适用步骤",
+        next_=next_text,
         facts={"run": {"id": run_id, "workflow_id": workflow_id, "digest": digest,
                        "snapshot": f"{RUNS_REL}/{run_id}/definition.md"},
+               "definition_uncommitted": definition_uncommitted,
                "generation": record.get("generation"),
                "instance_id": instance_id,
                "binding": {"kind": "run", "id": run_id},
@@ -2022,8 +2048,14 @@ def step_contract(doc, step, *, run_id, run, workflow_id):
         if isinstance(item.get("stored_in"), dict):
             entry["stored_in"] = dict(item["stored_in"])
         verifications.append(entry)
+    acceptance = [dict(item) if isinstance(item, dict) else item
+                  for item in step.get("acceptance") or []]
     return {"step": {"workflow_id": workflow_id, "step_id": step.get("id"),
-                     "definition_digest": (run.get("definition") or {}).get("digest")},
+                     "definition_digest": (run.get("definition") or {}).get("digest"),
+                     # 定义步骤的目标与验收随契约落进任务记录：起草 PRD 时可见；
+                     # 结构化条目（带 id）由 `task-approve` 核对是否镜像进 plan。
+                     "goal": step.get("goal"),
+                     "acceptance": acceptance},
             "actions": actions,
             "human_points": human_points,
             "verifications": verifications,
@@ -2733,6 +2765,8 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
 
     record_rel = f"{RUNS_REL}/{run_id}.json"
     snapshot_rel = ((run.get("definition") or {}).get("snapshot_path"))
+    _prep_rel = f"{PREPARATIONS_REL}/{((run.get('definition') or {}).get('workflow_id'))}.json"
+    preparation_rel = _prep_rel if os.path.exists(join(ctx.root, _prep_rel)) else None
     grants = [item for item in decisions if isinstance(item, dict)
               and decisions_mod.accepts("commit_grant", item.get("choice"))]
     def _covered(relative):
@@ -2740,7 +2774,7 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
         return any(path == relative or paths_mod.match_path(path, relative)
                    for grant in grants for path in _grant_paths(grant.get("subject")))
 
-    wanted = [item for item in (record_rel, snapshot_rel) if item]
+    wanted = [item for item in (record_rel, snapshot_rel, preparation_rel) if item]
     paths = [item for item in wanted if _covered(item) and os.path.exists(join(ctx.root, item))]
     result = {"persisted": False, "commit": None, "record": record_rel,
               "records": wanted, "committed": paths,
@@ -2801,6 +2835,25 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
     return result
 
 
+def _persist_failure(run_id, op, outcome):
+    """记录组提交失败：不得以 pass 收口，也不得把错误吞成"待授权路径：无"。
+
+    终态已落盘、动作回到 persist_pending（可重入）；写权仍由本会话持有以便续做。
+    """
+    return DefinitionError(
+        "WF_PERSISTENCE_FAILED",
+        {"reason": "record group commit failed", "run": run_id,
+         "record": outcome.get("record"), "records": outcome.get("records"),
+         "error": outcome.get("error"),
+         "uncovered": list(outcome.get("uncovered") or []),
+         "exits": [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
+                   "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
+                   "不要用 `writer release` / `enable --new-session`：persist_pending 期间"
+                   "写权是续做提交的唯一在途权威，二者会被拒"]},
+        next_=f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交",
+    )
+
+
 def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
     """`persist_pending` 的重入：只重做固定提交步骤，不重做业务。
 
@@ -2811,6 +2864,8 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
     from . import tasks as tasks_mod
 
     outcome = _persist_run_records(ctx, run, run_id, decisions, op, key, scope)
+    if not outcome["persisted"] and outcome.get("error"):
+        raise _persist_failure(run_id, op, outcome)
     persisted, commit_result = outcome["persisted"], outcome["commit"]
     record_rel = outcome["record"]
     # 机制稿 §7.4「最后释放」：重入补完提交后同样释放（终态事实与主路径一致）。
@@ -2979,6 +3034,8 @@ def finish(ctx, args):
 
         # ④ 持久化：有覆盖该路径的提交授权才提交；否则停在 persist_pending 并如实说明
         outcome = _persist_run_records(ctx, run, run_id, decisions, "finish", key, scope)
+        if not outcome["persisted"] and outcome.get("error"):
+            raise _persist_failure(run_id, "finish", outcome)
         persisted = outcome["persisted"]
         commit_result = outcome["commit"]
         # 机制稿 §7.4「最后释放」：实例已终态且持久化完成即释放；未持久化保持写权待恢复。
@@ -3008,11 +3065,14 @@ def finish(ctx, args):
 
 
 def _grant_paths(subject):
-    if isinstance(subject, list):
-        return [str(item) for item in subject if isinstance(item, str)]
-    if isinstance(subject, str):
-        return [subject]
-    return []
+    """commit 授权的 subject 路径：与任务归档共用 `tasks.subject_paths`。
+
+    此前后者按 `[,;\\n\\s]+` 切词、这里只认数组/整串：一条 subject 写两条路径时
+    实例结束会"看似授权、实际零覆盖"（2026-11-29 实测）。同一口径只留一处。
+    """
+    from . import tasks as tasks_mod
+
+    return tasks_mod.subject_paths(subject)
 
 
 def _terminate_decisions(entries, extra=None):
@@ -3381,6 +3441,8 @@ def terminate(ctx, args):
         # ④ 固定提交步骤：与 finish 共用同一实现（先写完成态、再提交、从 Git 读回核对）
         outcome = _persist_run_records(ctx, run, run_id, _terminate_decisions(entries, extra_decisions),
                                        "terminate", key, scope)
+        if not outcome["persisted"] and outcome.get("error"):
+            raise _persist_failure(run_id, "terminate", outcome)
         persisted = outcome["persisted"]
         commit_result = outcome["commit"]
         record_rel = outcome["record"]
@@ -3601,6 +3663,7 @@ def locate(ctx, args):
                         facts={"run": {key: run.get(key) for key in
                                        ("id", "workflow_id", "terminal", "paused", "ended_at")},
                                "definition": run.get("definition"),
+                               "definition_drift": definition_drift(ctx.root, run),
                                "cursor": run.get("cursor"),
                                "step_results": run.get("step_results") or {},
                                "task_map": run.get("task_map") or {},

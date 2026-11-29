@@ -18,7 +18,8 @@
 
 ## 机读块
 
-<!-- 唯一 wf-plan 块；批准/开工按此块核验。touch_paths 为仓库相对 glob。 -->
+<!-- 唯一 wf-plan 块；批准/开工按此块核验。touch_paths 为仓库相对 glob。
+     块内 JSON 字符串不要出现三反引号字面量（会让 Markdown 代码块提前结束）；验证脚本需要时用拼接生成。 -->
 
 <!-- wf-plan:v1 -->
 ```json

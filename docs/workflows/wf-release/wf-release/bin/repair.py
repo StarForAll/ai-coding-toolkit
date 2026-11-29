@@ -2,7 +2,8 @@
 """repair.py — 独立受控修复入口（实现稿 §3.3、§4.5.1；机制稿 §5.4）。
 
 单文件、仅标准库、**不导入 wflib**：坏运行时下仍可达。
-预览 → 终端短指纹 → 同锁重核 → 受控应用 → 回执。首轮只做写权/绑定/锚点最小恢复。
+预览 → 终端短指纹 → 同锁重核 → 受控应用 → 回执。支持写权复位、维护组处置（--dispose）、
+按人指定来源恢复记录（--restore/--from）与重建 project_id（--rebuild-project-id）。
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import json
 import os
 import secrets
 import sys
+import uuid
 
 LOCK_MARK = b"wf-lock-v1\n"
 SELF_FIELDS = ("schema_version", "id", "revision", "created_at", "updated_at", "write_mark", "action",
@@ -327,7 +329,7 @@ def dispose_flow(root, plan_path, apply_now, nonce, json_mode):
     if not apply_now:
         sys.stdout.write("确认后在同一个终端加 --apply 重跑并输入预览指纹。\n")
         sys.stdout.flush()
-        return ok("", {"preview": preview, "token_digest": token.digest()}, json_mode)
+        return ok("", {"preview": base, "token_digest": token.digest()}, json_mode)
     sys.stdout.write("请输入预览指纹确认：")
     sys.stdout.flush()
     supplied = sys.stdin.readline().strip() if sys.stdin else ""
@@ -357,6 +359,212 @@ def dispose_flow(root, plan_path, apply_now, nonce, json_mode):
                        {"target": root, "lock": os.path.join(os.path.abspath(root), ".wf-lock")}, json_mode)
 
 
+RECORD_SUFFIXES = (
+    ".wf/session-bindings/",
+    ".wf/workflow-runs/",
+    ".wf/preparations/",
+)
+
+
+def _inside_root(root, relative):
+    """目标必须是项目根内的真实路径，且落在允许的修复记录类别内。"""
+    if not isinstance(relative, str) or not relative.strip():
+        return None, "路径为空"
+    norm = os.path.normpath(relative.strip()).replace(os.sep, "/")
+    if norm.startswith("../") or norm.startswith("/") or norm in ("..", "."):
+        return None, "路径必须相对项目根且不得越出"
+    allowed = False
+    if norm.startswith(".wf/tasks/") and norm.endswith("/task.json"):
+        allowed = True
+    if any(norm.startswith(prefix) and norm.endswith(".json") and norm.count("/") >= 2
+           for prefix in RECORD_SUFFIXES):
+        allowed = True
+    if not allowed:
+        return None, "只接受任务/实例/绑定/准备记录（task.json、session-bindings/*.json、workflow-runs/*.json、preparations/*.json）"
+    absolute = os.path.realpath(os.path.join(root, *norm.split("/")))
+    root_real = os.path.realpath(root)
+    if absolute != root_real and not absolute.startswith(root_real + os.sep):
+        return None, "目标越出项目根（符号链接）"
+    return norm, None
+
+
+def _record_id_problem(relative, payload):
+    if not isinstance(payload, dict):
+        return "来源必须是 JSON 对象"
+    parts = relative.split("/")
+    if relative.startswith(".wf/tasks/"):
+        source_id = payload.get("id")
+        directory = parts[-2]
+        if not isinstance(source_id, str) or not source_id:
+            return "任务记录缺少 id"
+        if directory != source_id and not directory.startswith(source_id + "-"):
+            return f"来源 id {source_id!r} 与任务目录 {directory!r} 不一致"
+    elif relative.startswith(".wf/session-bindings/"):
+        if payload.get("id") != parts[-1][:-5]:
+            return "绑定记录的 id 与文件名不一致"
+    elif relative.startswith(".wf/workflow-runs/"):
+        if payload.get("id") != parts[-1][:-5]:
+            return "实例记录的 id 与文件名不一致"
+    return None
+
+
+def _append_ledger(root, operation, changes):
+    path = os.path.join(root, ".wf/install")
+    try:
+        os.makedirs(path, exist_ok=True)
+        entry = {"operation": operation, "at": now_str(), "changes": changes,
+                 "result": "applied_pending_commit", "disposition": None}
+        with open(os.path.join(path, "maintenance.jsonl"), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+        return None
+    except OSError as exc:
+        return str(exc)
+
+
+def restore_preview(root, relative, source):
+    relative, problem = _inside_root(root, relative)
+    if problem:
+        return None, blocker("WF_PATH_INVALID", problem, {"path": relative}, False)
+    try:
+        with open(source, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        return None, blocker("WF_PATH_INVALID", f"来源文件不可读：{exc}", {"source": source}, False)
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        return None, blocker("WF_RECORD_INVALID", f"来源不是合法 JSON：{exc}", {"source": source}, False)
+    problem = _record_id_problem(relative, payload)
+    if problem:
+        return None, blocker("WF_RECORD_INVALID", problem, {"source": source, "path": relative}, False)
+    target = os.path.join(root, *relative.split("/"))
+    return {
+        "operation": "repair-restore-record", "target_root": os.path.abspath(root),
+        "path": relative, "target": target,
+        "current": file_digest(target), "new": file_digest(source),
+        "source": os.path.abspath(source), "intended_after": "以来源文件原子替换目标记录",
+        "writer_state": (read_json(os.path.join(root, ".wf/writer.json")) or {}).get("state")
+        if isinstance(read_json(os.path.join(root, ".wf/writer.json")), dict) else None,
+    }, None
+
+
+def restore_apply(root, preview):
+    relative = preview["path"]
+    target = preview["target"]
+    backup_dir = os.path.join(root, ".wf/.runtime/repair-backups", now_str().replace(":", "-"))
+    os.makedirs(backup_dir, exist_ok=True)
+    backup = os.path.join(backup_dir, *relative.split("/"))
+    os.makedirs(os.path.dirname(backup), exist_ok=True)
+    if os.path.exists(target):
+        with open(target, "rb") as src, open(backup, "wb") as dst:
+            dst.write(src.read())
+    with open(preview["source"], "rb") as src:
+        data = src.read()
+    tmp = target + ".repair-tmp"
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+    os.replace(tmp, target)
+    problem = _append_ledger(root, f"repair-restore-{secrets.token_hex(6)}",
+                             [{"path": relative, "before": preview["current"],
+                               "after": file_digest(target)}])
+    return ok("OK  WF_OK\n已按来源文件恢复记录（原文件备份在 .wf/.runtime/repair-backups）",
+              {"path": relative, "backup": backup, "ledger": problem}, False)
+
+
+def rebuild_project_id_preview(root, new_id=None):
+    config_path = os.path.join(root, ".wf/project-config.json")
+    raw = read_json(config_path)
+    config = raw if isinstance(raw, dict) and "__invalid__" not in raw else {}
+    old_id = config.get("project_id")
+    new_id = new_id or uuid.uuid4().hex
+    confirm_path = os.path.expanduser("~/.wf/interpreters.json")
+    confirmations = read_json(confirm_path)
+    records = (confirmations or {}).get("interpreters") if isinstance(confirmations, dict) else []
+    affected = [item for item in records or [] if isinstance(item, dict)
+                and old_id is not None and item.get("project_id") == old_id]
+    return {
+        "operation": "repair-rebuild-project-id", "target_root": os.path.abspath(root),
+        "config": config_path, "config_digest": file_digest(config_path),
+        "old_project_id": old_id, "new_project_id": new_id,
+        "confirmations_file": confirm_path, "confirmations_affected": len(affected),
+        "intended_after": "写入新 project_id；删除按旧标识登记的解释器确认记录",
+        "writer_state": (read_json(os.path.join(root, ".wf/writer.json")) or {}).get("state")
+        if isinstance(read_json(os.path.join(root, ".wf/writer.json")), dict) else None,
+    }, None
+
+
+def rebuild_project_id_apply(root, preview):
+    config_path = preview["config"]
+    raw = read_json(config_path)
+    config = raw if isinstance(raw, dict) and "__invalid__" not in raw else {}
+    if not config:
+        skeleton = read_json(os.path.join(root, ".wf/templates/project-config.skeleton.json"))
+        config = skeleton if isinstance(skeleton, dict) else {"schema_version": 1}
+    backup_dir = os.path.join(root, ".wf/.runtime/repair-backups", now_str().replace(":", "-"))
+    os.makedirs(backup_dir, exist_ok=True)
+    if os.path.exists(config_path):
+        with open(config_path, "rb") as src, open(os.path.join(backup_dir, "project-config.json"), "wb") as dst:
+            dst.write(src.read())
+    config["project_id"] = preview["new_project_id"]
+    write_json(config_path, config)
+    removed = 0
+    confirm_path = preview["confirmations_file"]
+    confirmations = read_json(confirm_path)
+    if isinstance(confirmations, dict) and isinstance(confirmations.get("interpreters"), list):
+        before = list(confirmations["interpreters"])
+        old_id = preview["old_project_id"]
+        kept = [item for item in before if not (isinstance(item, dict)
+                                                and old_id is not None
+                                                and item.get("project_id") == old_id)]
+        removed = len(before) - len(kept)
+        if removed:
+            confirmations["interpreters"] = kept
+            write_json(confirm_path, confirmations)
+    problem = _append_ledger(root, f"repair-project-id-{secrets.token_hex(6)}",
+                             [{"path": ".wf/project-config.json",
+                               "before": preview["config_digest"],
+                               "after": file_digest(config_path)}])
+    return ok("OK  WF_OK\n已重建 project_id；旧解释器确认记录已失效/删除",
+              {"project_id": preview["new_project_id"], "confirmations_removed": removed,
+               "ledger": problem}, False)
+
+
+def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_fn):
+    base = {key: value for key, value in preview.items() if not key.startswith("__")}
+    token = PreviewToken()
+    issued = token.issue(base, nonce=nonce)
+    lines = [f"wf {title}预览（未写入任何文件）",
+             f"目标：{base['target_root']}"]
+    for key, value in sorted(base.items()):
+        if key in ("target_root",):
+            continue
+        lines.append(f"{key}：{json.dumps(value, ensure_ascii=False)}")
+    lines.extend([f"预览摘要：{token.digest()}", f"预览指纹：{issued}"])
+    sys.stdout.write("\n".join(lines) + "\n")
+    sys.stdout.flush()
+    if not apply_now:
+        sys.stdout.write("确认后在同一个终端加 --apply 重跑并输入预览指纹。\n")
+        return ok("", {"preview": preview, "token_digest": token.digest()}, json_mode)
+    sys.stdout.write("请输入预览指纹确认：")
+    sys.stdout.flush()
+    supplied = sys.stdin.readline().strip() if sys.stdin else ""
+    if not token.confirm(supplied):
+        return blocker("WF_PREVIEW_STALE", "预览指纹不匹配或预览已失效（需在同一进程重新预览）", {}, json_mode)
+    try:
+        with Lock(root):
+            fresh_fn = preview.get("__fresh__")
+            fresh = fresh_fn() if callable(fresh_fn) else base
+            if digest_of({k: v for k, v in fresh.items() if not k.startswith("__")}) != token.digest():
+                return blocker("WF_PREVIEW_STALE",
+                               "预览已失效：确认后记录与预览不一致，请重新预览",
+                               {"preview_digest": token.digest()}, json_mode)
+            return apply_fn(root, fresh)
+    except RuntimeError as exc:
+        return blocker("WF_WRITER_BUSY", str(exc), {"target": root}, json_mode)
+    except ValueError as exc:
+        return blocker("WF_CAPABILITY_UNAVAILABLE", f"锁对象异常：{exc}", {"target": root}, json_mode)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="wf 受控修复（独立单文件入口；缺省取当前目录为项目根）")
     parser.add_argument("--project", required=False,
@@ -364,6 +572,10 @@ def main(argv=None):
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--nonce", default=None, help="仅测试形态：注入固定预览指纹")
     parser.add_argument("--dispose", default=None, help="维护组处置计划（预览 → 短指纹 → 回写）")
+    parser.add_argument("--restore", default=None, help="按人指定来源恢复一条项目记录（相对路径）")
+    parser.add_argument("--from", dest="source", default=None, help="--restore 的来源文件")
+    parser.add_argument("--rebuild-project-id", action="store_true",
+                        help="重建 project_id 并失效旧解释器确认记录")
     parser.add_argument("--token-parity-check", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -380,6 +592,25 @@ def main(argv=None):
 
     if args.dispose:
         return dispose_flow(root, args.dispose, args.apply, args.nonce, args.json)
+
+    if args.restore:
+        if not args.source:
+            return blocker("WF_USAGE_INVALID", "--restore 需要 --from <来源文件>", {}, args.json)
+        preview, error = restore_preview(root, args.restore, args.source)
+        if error is not None:
+            return error
+        preview["__fresh__"] = lambda: restore_preview(root, args.restore, args.source)[0]
+        return _repair_token_flow(root, preview, args.apply, args.nonce, args.json,
+                                  "记录恢复", restore_apply)
+
+    if args.rebuild_project_id:
+        preview, error = rebuild_project_id_preview(root)
+        if error is not None:
+            return error
+        _new_id = preview["new_project_id"]
+        preview["__fresh__"] = lambda: rebuild_project_id_preview(root, new_id=_new_id)[0]
+        return _repair_token_flow(root, preview, args.apply, args.nonce, args.json,
+                                  "项目标识重建", rebuild_project_id_apply)
 
     preview = build_preview(root, "repair")
     token = PreviewToken()

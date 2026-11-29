@@ -1,6 +1,6 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定、写权与两段交接。身份只经请求信封传递；绑定终身不变；
+> 会话身份、持久绑定、写权与两段交接。身份只经请求信封传递；同一会话身份不换对象（换对象须轮换新身份）；
 > 同一时刻只有一个写者。
 
 ## required 步骤
@@ -23,16 +23,19 @@
 
 - 时点：写权释放动作结束
 - enforcement: `wflib/cli.py::_writer_release`
-- 动作：对象已暂停/终态且工作区满足边界后释放为空闲；绑定保留。
+- 动作：对象已暂停/未开工/终态且工作区满足边界后释放为空闲；绑定保留。
 - 出口：工作区未处置 → `WF_WORKSPACE_UNRESOLVED`。
 
 ### control.writer.handover.begin [required · repeatable]
 
 - 时点：交接第一段结束
 - enforcement: `wflib/cli.py::_handover_begin`
-- 动作：旧写者保存进度与 WIP 处置，使旧代次失效并写接收者与待恢复范围。
+- 动作：旧写者保存进度与 WIP 处置，使旧代次失效并写接收者与待恢复范围。`begin` 核接收者 key
+  形态、不得等于发起方 key；接收方无附件（显式信封）须显式 `--allow-unverified-receiver`，
+  普通 auto 模式先让接收方 `enable --json` 回显 key。
 - 出口：中间态双方均无业务写权；未持写权 → `WF_WRITER_BUSY`；**接收前**发起方可用正确 key
-  重发 begin 更正接收者（只改 handover 的接收 key/决定，不授写权、不动代次）；接收后只能 `wf repair`。
+  重发 begin 更正接收者（只改 handover 的接收 key/决定，不授写权、不动代次），或用 `cancel`
+  取消交接（清 recovering、写权回空闲，接收方不再能 accept）；接收后只能 `wf repair`。
 
 ### control.writer.handover.accept [required · repeatable]
 

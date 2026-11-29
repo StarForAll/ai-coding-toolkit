@@ -2903,6 +2903,18 @@ def main(argv=None):
                     "解释器确认：未完成（非交互终端或未输入 yes）——为让脚本化安装仍可完成，"
                     "投放照常保留；在终端运行 "
                     f"{python_candidate} .wf/bin/wf.py confirm-executor --scope {scope} 后再 /wf-start")
+    try:
+        head_ready = subprocess.run(["git", "-C", args.target, "rev-parse", "--verify", "HEAD"],
+                                    capture_output=True, text=True, check=False).returncode == 0
+    except OSError:
+        head_ready = False
+    next_line = "/wf-start" if confirm_rc == 0 else "先完成解释器确认，再 /wf-start"
+    if not head_ready:
+        next_line += ("；项目还没有 HEAD：按安装清单提交框架骨架"
+                      "（`.wf/`、`.gitignore` 与已投放技能根）产生首个 HEAD 后再 /wf-start")
+    else:
+        next_line += ("；安装资产如未提交：按 `.wf/install/installation.json` 的 assets/roots 提交"
+                      "框架骨架（不含 .wf/tasks）后再 /wf-start")
     message = "\n".join([
         "OK  WF_OK",
         f"目标：{args.target}",
@@ -2913,7 +2925,7 @@ def main(argv=None):
         f"托管段：{gitignore.get('action')}",
         f"解释器：{python_candidate}（scope={scope}）",
         confirm_line,
-        "下一步：" + ("/wf-start" if confirm_rc == 0 else "先完成解释器确认，再 /wf-start"),
+        "下一步：" + next_line,
     ])
     return ok(message, {"installation": installation, "gitignore": gitignore}, args.json)
 

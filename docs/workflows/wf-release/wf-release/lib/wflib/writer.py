@@ -199,6 +199,23 @@ def handover_accept(record, *, session_key, scope, checkpoint=None):
     )
 
 
+def handover_cancel(record, *, from_session_key, checkpoint=None):
+    """发起方在接收前取消交接：回空闲、清 waiting handover、代次递增（唯一实现）。"""
+    if record.get("state") != "recovering":
+        raise WriterError("writer not recovering")
+    handover = record.get("handover") or {}
+    if handover.get("from") != from_session_key:
+        raise WriterError("only the initiating session can cancel")
+    return bump(
+        record,
+        state="idle",
+        generation=int(record.get("generation", 0)) + 1,
+        holder=None,
+        handover=None,
+        checkpoint=checkpoint or {"step": "handover-cancelled", "at": records.now_str()},
+    )
+
+
 def maintenance_acquire(record, *, operation_id, scope, preview_digest):
     if record.get("state") != "idle":
         raise WriterError(f"writer not idle: {record.get('state')}")

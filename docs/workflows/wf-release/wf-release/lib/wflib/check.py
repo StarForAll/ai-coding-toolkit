@@ -221,6 +221,19 @@ def current_anchor(ctx, task, *, classified=None):
     missing = [key for key, value in parts.items() if value is None and key not in ("entry_snapshot_digest",
                                                                                    "workflow_snapshot_digest")]
     if missing:
+        # 基线/配置缺失是**项目初始化事实**，不是"人没批准规划"：把它报成批准缺失会让
+        # AI 去重批（不会生成文件），下一轮 Check 同样失败（2026-11-29 实测）。
+        anchor_files = {"baseline_digest": ".wf/baseline.md",
+                        "config_digest": ".wf/project-config.json"}
+        absent = [anchor_files[key] for key in missing if key in anchor_files
+                  and not os.path.exists(join(ctx.root, anchor_files[key]))]
+        if absent:
+            raise CheckError("WF_CAPABILITY_UNAVAILABLE", {
+                "reason": "project anchor input missing",
+                "missing": absent,
+                "exits": ["新项目/接入任务：先 `baseline-apply` 生成基线、项目配置与 spec 骨架，再重跑 Check",
+                          "已有项目：从 Git 恢复这些文件，或按批准的基线提案重建；不要靠重新批准绕过"],
+            })
         raise CheckError("WF_APPROVAL_MISSING", {"missing_anchor_inputs": missing})
     return fingerprint.check_anchor(parts), parts
 
@@ -1043,7 +1056,8 @@ def _spec_coverage(ctx, task, decisions):
     matched, unparsed = spec_mod.match(ctx.root, paths)
     matched_paths = [entry["path"] for entry in matched]
     curated = [entry.get("path") for entry in task.get("curation") or []
-               if not entry.get("released") and entry.get("path")]
+               if not entry.get("released") and entry.get("path")
+               and not spec_mod.is_structure_file(entry.get("path"))]
     missing = [path for path in matched_paths if path not in curated]
 
     metadata = {}
@@ -1237,6 +1251,36 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               exits=["只读核对记录锚点（wf inspect / status）后由人裁决",
                                      "确认基线被重写后重做本任务的锚点/检查",
                                      "如属历史迁移，先 repair 核旧写者与记录来源"]))
+    # Check 兜底 spec 读取完整性（设计稿 §6.2）：会话轮换/Execute 期新增策展都可能丢侧车；
+    # 不能等到 archive 的 task.spec-loaded 才报（2026-11-29 终审 F3）。
+    from . import tasks as tasks_mod
+
+    try:
+        _session_key = ctx.key(required=False)
+    except Exception:  # noqa: BLE001 — 单测的哑 ctx 没有会话；真实 Check 已由 require_held 核
+        _session_key = None
+    spec_state = (tasks_mod.spec_read_state(ctx, task)
+                  if isinstance(_session_key, str) else {"complete": True})
+    from . import spec as spec_mod
+
+    for entry in task.get("curation") or []:
+        _path = entry.get("path")
+        if not _path or entry.get("released") or spec_mod.is_structure_file(_path):
+            continue
+        _metadata, _problems = spec_mod.parse_frontmatter(join(ctx.root, _path))
+        if _problems:
+            raise CheckError("WF_SPEC_INCOMPLETE",
+                             {"reason": "curated spec frontmatter is invalid",
+                              "path": _path, "problems": _problems,
+                              "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter 后重新读取并重跑 Check"]})
+    if not spec_state.get("complete"):
+        raise CheckError("WF_SPEC_INCOMPLETE",
+                         {"reason": "curated spec not fully read in this session",
+                          "missing": spec_state.get("missing") or [],
+                          "specs": spec_state.get("specs") or [],
+                          "exits": ["若项目有规则 spec 但本任务无相关规则：`task-curate --none --purpose <依据>` 后重跑 Check",
+                                    "若已有策展：用 `spec --file <path>` 逐份读全后重跑 Check",
+                                    "换会话后需重新读取（读取留痕不跨会话）"]})
     delivery = scope.delivery_set(ctx.root, task, receipts=receipts, classified=classified)
     covered_expansion = delivery["buckets"]["covered_f"]
     uncovered_expansion = delivery["buckets"]["uncovered_f"]
@@ -1254,12 +1298,16 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                            buckets=dict(scope_facts["buckets"],
                                         e=sorted(set(scope_facts["buckets"]["e"]) | set(covered_expansion)),
                                         f=[]))
-    if buckets["c"]:
+    if buckets["c"] and task.get("kind") not in ("initialize", "bootstrap"):
         raise CheckError("WF_WORKSPACE_UNRESOLVED",
-                         dict(scope_facts, other_tasks=buckets["c"],
+                         dict(scope_facts,
+                              unattributed_paths=buckets["c"],
                               vendor_dirty=buckets.get("v", []),
-                              exits=["确认这些外来改动不属于本任务：写一条 choice=排除外来改动 的决定"
-                                     "（paths + by/at/quote/source）后用 --workspace-exclusion 重跑 task-check",
+                              exits=["确认这些外来改动不属于本任务：逐条写 choice=排除外来改动 的决定"
+                                     "（paths + by/at/quote/source）后用 --workspace-exclusion 重跑 task-check；"
+                                     "复发性噪音应写 .gitignore（不建项目级忽略清单/目录级排除）",
+                                     "若这些路径属本任务新增/补测：先 `authorize record` 一条 choice=expand"
+                                     "（paths）登记扩面，再重跑 task-check",
                                      "由人实际处置这些路径（提交 / 移走 / 具名承接）后重跑"]))
     pending_external = [item for item in (external_findings or [])
                         if _external_touches_task(item, task)
@@ -1359,7 +1407,13 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     if governance_state.get("unavailable"):
         raise CheckError(
             "WF_SEMANTIC_DECISION",
-            dict(scope_facts, governance_unavailable=governance_state.get("problems")),
+            dict(scope_facts,
+                 reason="baseline governance block missing or invalid",
+                 file=".wf/baseline.md",
+                 governance_unavailable=governance_state.get("problems"),
+                 exits=["按 `.wf/templates/baseline.md` 的 `wf-governance:v1` 块补齐 "
+                        "paths/reason/decided_by/decided_at，再重跑 Check",
+                        "由人确认后走 `baseline-apply` 重建基线（基线变更会要求重检）"]),
         )
     if governance_violations:
         raise CheckError("WF_SCOPE_UNRESOLVED", dict(scope_facts, governance=governance_violations))
@@ -1861,6 +1915,7 @@ def run_check_finish(ctx, task, state, commands):
         "failed_commands": failed_commands,
         "acceptance": acceptance_failed,
         "internal_review": review_problem,
+        "internal_review_conclusion": check.get("conclusion"),
         "internal_review_axes": axes_failed,
         "tdd": tdd_problem,
         "object_paths": object_paths(ctx, task),

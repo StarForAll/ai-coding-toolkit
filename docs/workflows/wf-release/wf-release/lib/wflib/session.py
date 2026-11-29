@@ -123,6 +123,42 @@ def object_terminal_state(root, binding) -> str:
     return "unknown"
 
 
+def object_rotation_ready(root, binding):
+    """绑定对象是否处于"可安全留待后续接续"的状态：True/False/None(无法证明)。
+
+    2026-11-29 人裁：暂停/未开工并释放写权后允许同边界 `enable --new-session` 换新会话
+    （旧绑定保留为历史），新会话可 task-new/bind；写权未释放仍由 _rotate_session 的
+    writer 检查拒绝。这里只回答问题，不做写权判断。
+    """
+    try:
+        if not isinstance(binding, dict):
+            return None
+        obj = binding.get("object")
+        obj = obj if isinstance(obj, dict) else {}
+        kind = obj.get("kind")
+        if kind == "task":
+            from . import tasks as tasks_mod
+
+            record = tasks_mod.load_task(root, str(obj.get("id")))
+            if not isinstance(record, dict):
+                return None
+            status = record.get("status")
+            if status == "not_started":
+                # 已创建但尚未开工：没有业务改动，释放写权后可安全留待后续 bind。
+                return True
+            return status == "in_progress" and bool(record.get("paused") or record.get("suspended"))
+        if kind == "run":
+            from . import runs as runs_mod
+
+            run = runs_mod.load_run(root, str(obj.get("id")))
+            if not isinstance(run, dict):
+                return None
+            return bool(run.get("paused")) and run.get("terminal") is None
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def runtime_path(root, key: str):
     return join(root, f".wf/.runtime/sessions/{key}.json")
 

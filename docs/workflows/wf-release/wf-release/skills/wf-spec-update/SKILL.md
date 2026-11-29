@@ -1,6 +1,6 @@
 ---
 name: wf-spec-update
-description: 更新 spec：准入、新增/更新/拆分/合并/改名/删除、索引与 metadata 同步、依赖解除与处置留痕。
+description: 当需要新增/更新/拆分/合并/改名/删除 spec 或同步索引与 metadata 时使用：准入、依赖解除与处置留痕。
 disable-model-invocation: false
 ---
 
