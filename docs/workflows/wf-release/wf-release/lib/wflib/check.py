@@ -1059,6 +1059,8 @@ def _spec_coverage(ctx, task, decisions):
                if not entry.get("released") and entry.get("path")
                and not spec_mod.is_structure_file(entry.get("path"))]
     missing = [path for path in matched_paths if path not in curated]
+    # `--none` 不得覆盖机制已算出的命中（终审 P2-4）：命中的 active 规则一律进
+    # missing_curation，Check 因此阻断并逐条列出规则名；start 的 spec-loaded 只报事实，不提前抛。
 
     metadata = {}
     for entry in matched:
@@ -1273,11 +1275,17 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                              {"reason": "curated spec frontmatter is invalid",
                               "path": _path, "problems": _problems,
                               "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter 后重新读取并重跑 Check"]})
-    if not spec_state.get("complete"):
+    if not spec_state.get("complete") and not spec_state.get("exits"):
+        # 策展类问题（未策展/--none 与命中冲突）交给 ①' 的覆盖核对统一出事实
+        # （matched/missing_curation/path_problems）；这里只报"读取不完整"，
+        # 否则一个入口先抛会遮蔽覆盖面的具体清单。
+        # 覆盖面的具体清单（matched/missing_curation/path_problems）先算出来再抛：
+        # 否则 AI 只看到"重读"而看不到规则名与非法条目（终审 P2-4）。
         raise CheckError("WF_SPEC_INCOMPLETE",
                          {"reason": "curated spec not fully read in this session",
                           "missing": spec_state.get("missing") or [],
                           "specs": spec_state.get("specs") or [],
+                          "spec": _spec_coverage(ctx, task, decisions),
                           "exits": ["若项目有规则 spec 但本任务无相关规则：`task-curate --none --purpose <依据>` 后重跑 Check",
                                     "若已有策展：用 `spec --file <path>` 逐份读全后重跑 Check",
                                     "换会话后需重新读取（读取留痕不跨会话）"]})
@@ -1303,11 +1311,12 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                          dict(scope_facts,
                               unattributed_paths=buckets["c"],
                               vendor_dirty=buckets.get("v", []),
-                              exits=["确认这些外来改动不属于本任务：逐条写 choice=排除外来改动 的决定"
+                              exits=["若这些路径属本任务新增/补测（你亲手写的工作）：先 `authorize record`"
+                                     "一条 choice=expand（paths）取得人的正面授权，再重跑 task-check；"
+                                     "不要在改动前假定“事后补签”能过——机制只核记录存在，不核先后",
+                                     "若这些确实是不属于本任务的外来改动：逐条写 choice=排除外来改动 的决定"
                                      "（paths + by/at/quote/source）后用 --workspace-exclusion 重跑 task-check；"
                                      "复发性噪音应写 .gitignore（不建项目级忽略清单/目录级排除）",
-                                     "若这些路径属本任务新增/补测：先 `authorize record` 一条 choice=expand"
-                                     "（paths）登记扩面，再重跑 task-check",
                                      "由人实际处置这些路径（提交 / 移走 / 具名承接）后重跑"]))
     pending_external = [item for item in (external_findings or [])
                         if _external_touches_task(item, task)
@@ -1401,6 +1410,21 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "仍走上一出口把该路径移出登记",
                                      "写权记录本身残留（旧写者已停止）时由人走 `wf repair` 核写者后再重试；"
                                      "WIP 登记残留仍须按上一出口处置"]))
+    # 基线正文的模板占位是空壳：治理块齐全也不等于基线可用（终审 P3-4）。
+    try:
+        with open(os.path.join(str(ctx.root), ".wf", "baseline.md"), "r", encoding="utf-8") as _handle:
+            _baseline_text = _handle.read()
+    except OSError:
+        _baseline_text = ""
+    _placeholders = [line.strip() for line in _baseline_text.splitlines() if "{{WF_REQUIRED:" in line]
+    if _placeholders:
+        raise CheckError("WF_TEMPLATE_INCOMPLETE",
+                         dict(scope_facts,
+                              reason="baseline still carries template placeholders",
+                              file=".wf/baseline.md",
+                              markers=_placeholders[:5],
+                              exits=["把人要的基线内容写进 .wf/baseline.md、删掉 {{WF_REQUIRED:...}} 占位，"
+                                     "经人批准后 baseline-apply 再重跑 Check"]))
     governance_violations, governance_state = scope.declaration_violations(
         buckets["e"], classified["touch_paths"], ctx.root
     )
@@ -1624,20 +1648,20 @@ def check_step_contract(ctx, task, plan, decisions):
             path = stored.get("path")
             if not isinstance(path, str) or not path.strip():
                 missing_verifications.append({
-                    "id": item.get("id"), "reason": "stored_in.project_file.path is missing",
+                    "id": item.get("id"), "reason": "stored_in {kind: project_file} is missing path",
                     "stored_in": stored})
                 continue
             normalized = os.path.normpath(path)
             if os.path.isabs(normalized) or normalized == ".." or normalized.startswith("../"):
                 missing_verifications.append({
                     "id": item.get("id"),
-                    "reason": "stored_in.project_file.path must stay inside the project",
+                    "reason": "stored_in {kind: project_file, path} must stay inside the project",
                     "path": path})
                 continue
             if not os.path.isfile(os.path.join(ctx.root, normalized)):
                 missing_verifications.append({
                     "id": item.get("id"),
-                    "reason": "stored_in.project_file.path not found",
+                    "reason": "stored_in {kind: project_file, path} not found",
                     "path": path})
                 continue
         resolved = stored.get("verification_id")
@@ -1645,7 +1669,7 @@ def check_step_contract(ctx, task, plan, decisions):
         planned = plan_by_id.get(resolved_id)
         if planned is None:
             missing_verifications.append({
-                "id": item.get("id"), "reason": "stored_in.verification_id is not in the approved plan",
+                "id": item.get("id"), "reason": "stored_in {verification_id} is not in the approved plan",
                 "stored_in": stored, "approved_plan_verifications": sorted(approved_ids)})
             continue
         planned_point = planned.get("consume_at")

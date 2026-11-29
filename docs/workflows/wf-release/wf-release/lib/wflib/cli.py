@@ -1962,7 +1962,9 @@ def cmd_enable(ctx, args):
             "identity": identity_facts,
             "identity_mode": (session or {}).get("source") == "auto" and "auto" or "explicit",
             "activation": template,
-            "activation_source": "carried" if activation else "formed_by_enable",
+            "activation_source": ("formed_by_enable"
+                                  if (pending is not None or established_facts)
+                                  else ("carried" if activation else "formed_by_enable")),
             "cache_hint": "把 facts.activation 原样缓存进本会话，并随每次请求放入 session.activation",
             "binding": ({"object": _bound.get("object"),
                          "instance_id": _bound.get("instance_id"),
@@ -2995,6 +2997,14 @@ def _handover_accept(ctx):
         if record.get("state") != "recovering":
             # accept 的 activation 检查统一由 dispatch 的 `_needs_activation` 承担（单一判定），
             # 这里不再调用 `require_activation`。
+            if record.get("state") == "idle":
+                # idle/无 handover 不是"写者忙"：码要和事实一致（终审盲走 H3）。
+                raise CliError("WF_BINDING_MISMATCH",
+                               {"reason": "no pending handover", "writer_state": "idle",
+                                "holder": record.get("holder"),
+                                "exits": ["核对发起方是否已 `begin`（被 cancel 后要重新发起）",
+                                          "写者记录异常时按 `wf repair` 核对旧写者"]},
+                               next_="当前没有待接收的交接：让发起方重新 begin，或确认是否已被 cancel")
             raise CliError("WF_WRITER_BUSY",
                            {"writer_state": record.get("state"), "holder": record.get("holder"),
                             "exits": ["交接只能从 recovering 状态接收",
@@ -3466,11 +3476,16 @@ def cmd_ready(ctx, args):
     )
 
 
+def _files_arg_entries(files_arg):
+    """多值路径的唯一切分：逗号/分号/换行，空格属于路径本身（唯一实现）。"""
+    return [item.strip() for item in re.split(r"[,;\n]+", files_arg or "") if item.strip()]
+
+
 def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
     """多文件读取：按 `spec_output_codepoints` 一次加载的总量走降级阶梯（设计稿 §6.2）。"""
     from .paths import normalize
 
-    raw = [item.strip() for item in re.split(r"[,;\n\s]+", files_arg) if item.strip()]
+    raw = files_arg if isinstance(files_arg, list) else _files_arg_entries(files_arg)
     if not raw:
         raise CliError("WF_USAGE_INVALID", {"reason": "--files is empty"})
     relatives, metadatas = [], []
@@ -3552,12 +3567,27 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
 def cmd_spec(ctx, args):
     path = args.value("--file")
     files_arg = args.value("--files")
-    if path and files_arg:
-        raise CliError("WF_USAGE_INVALID", {"reason": "spec accepts --file or --files, not both"})
-    if not path and not files_arg:
-        raise CliError("WF_USAGE_INVALID", {"reason": "spec requires --file <RepoPath> or --files <a,b,...>"})
+    files_from = args.value("--files-from")
+    given = [name for name, value in (("--file", path), ("--files", files_arg),
+                                      ("--files-from", files_from)) if value]
+    if len(given) > 1:
+        raise CliError("WF_USAGE_INVALID", {"reason": f"spec accepts one of {given}, not several",
+                                            "given": given})
+    if not given:
+        raise CliError("WF_USAGE_INVALID",
+                       {"reason": "spec requires --file <RepoPath>, --files <a,b,...> or --files-from <清单文件>",
+                        "exits": ["路径含空格/逗号时把逐行路径写进清单文件，用 --files-from 传入"]})
     key = ctx.key()
     from . import spec as spec_mod
+    if files_from:
+        list_path = files_from if os.path.isabs(files_from) else join(ctx.root, files_from)
+        try:
+            with open(list_path, "r", encoding="utf-8") as handle:
+                files_arg = [line.strip() for line in handle.read().splitlines() if line.strip()]
+        except OSError as exc:
+            raise CliError("WF_PATH_INVALID", {"reason": f"file list unreadable: {exc}",
+                                               "path": files_from,
+                                               "exits": ["清单文件用一行一个仓库相对路径；空行忽略"]})
     if files_arg:
         return _cmd_spec_batch(ctx, args, files_arg, key, spec_mod)
 
@@ -3648,9 +3678,11 @@ def _runs_command(prefix):
 
         sub = (args.positional() or [None])[0]
         if sub not in SUBACTIONS[prefix]:
-            raise CliError("WF_PATH_INVALID",
+            raise CliError("WF_USAGE_INVALID",
                            {"reason": f"{prefix} requires a subaction: "
-                                      f"{'|'.join(SUBACTIONS[prefix])}", "got": sub})
+                                      f"{'|'.join(SUBACTIONS[prefix])}", "got": sub,
+                            "known": list(SUBACTIONS[prefix]),
+                            "exits": [f"按 `wf help {prefix}` 选一个子动作后重试"]})
         return getattr(runs_mod, sub)(ctx, args)
 
     # 委托目标自省（2026-11-23）：子动作 → 真实实现。与 `_task_command` 的 `__wf_target__`
@@ -3824,12 +3856,14 @@ COMMAND_HELP = {
         "args": {"--task": "任务 id（必填）", "--decision": "决定文件（必填，JSON 数组）",
                  "--draft": "只读生成批准决定草稿：先按正式入口同判据预检 PRD（模板/plan 块/占位/"
                             "touch_paths，不合格拒绝并给问题清单），通过后 object_digest 预填当前 PRD 摘要；"
-                            "TODO 占位须人替换"},
+                            "TODO 占位须人替换",
+                 "--complexity": "draft 专用：按 light|complex 生成对应产物骨架（人把入口提议改成另一级时用；"
+                                 "缺省取入口提议）"},
         "inputs": {"decision[]": {"source": "人答复来源（必填）", "at": "时间（必填）",
                                   "subject": "人读的线索，**必须含任务 id**：摘要只绑内容，"
                                              "两份字节相同的 PRD 靠它区分任务（次级绑定，不是替代摘要）",
-                                  "artifacts": "**必填**（0.0.1 起）：`{路径: 摘要}`，草稿按当时 "
-                                               "prd/design/implement 预填。核当前值且必须覆盖当前产物集——"
+                                  "artifacts": "**必填**（0.0.1 起）：`{路径: 摘要}`，草稿按当时适用的产物预填"
+                                               "（light 只有 prd；complex 含 design/implement）。核当前值且必须覆盖当前产物集——"
                                                "产物被改、被删或**新增**都算没看过，一律拒；"
                                                "0.1.7 及更早的决定重导会被拒，按 `expected_artifacts` 补即可",
                                   "object_digest": "当前 PRD 的 sha256（**值必填**：缺或不等即 "
@@ -3851,6 +3885,7 @@ COMMAND_HELP = {
         "example": "wf.py task-approve --task \"<id>\" --decision \"approve.json\" --json",
         "example_file": [{"source": "human:terminal", "at": "2026-11-07T00:00:00.000000Z",
                           "subject": "approve <id>", "object_digest": "sha256:<PRD 摘要>",
+                          "artifacts": {"<产物路径>": "sha256:<摘要>"},
                           "choice": "approve", "reason": "范围清楚",
                           "plan": {"complexity": "complex"}}],
     },
@@ -3937,6 +3972,7 @@ COMMAND_HELP = {
 "purpose": "正常归档（最终门禁 + 提交授权）",
                 "args": {"--task": "任务 id（必填）", "--decision": "决定文件（必填）",
                          "--draft": "只读生成决定文件草稿（免 --decision，不要求写权与绑定；"
+                                    "并预演 before_archive 缺项 facts.missing_gates；"
                                     "人确认后把草稿写成决定文件即授权）"},
                 "inputs": {"decision[]": "至少一条 choice=finish；提交需 choice=commit 的授权条目"},
                 "example": "wf.py archive --task \"<id>\" --decision \"finish.json\" --json",
@@ -3951,7 +3987,8 @@ COMMAND_HELP = {
     "baseline-apply": {"purpose": "把已批准提案成组应用到基线/配置/spec",
                        "args": {"--task": "任务 id（必填）",
                                 "--preview": "只读：按 --files 生成提案摘要供人批准，不落盘",
-                                "--files": "逗号分隔的路径（推荐：由入口读工作树生成提案）",
+                                "--files": "逗号/分号/换行分隔的路径（推荐：由入口读工作树生成提案）",
+                                "--files-from": "路径清单文件（一行一个；路径含逗号/分号时用）",
                                 "--decision": "人的批准决定文件（与 --files 一起用；"
                                               "`object_digest` 写 `--preview` 的 `proposal_digest`）",
                                 "--proposal": "既有格式的提案 JSON（可选，兼容；必须自带 approval 且 "
@@ -4094,7 +4131,7 @@ COMMAND_HELP = {
 
                       "args": {"--task": "任务 id（必填）", "--round": "缺省取最大已发起轮（恢复较早一轮时显式给）",
                                "--main-review": "主会话五轴复核文件（产生 verdict 时必填；也可与 --register-only 登记 main findings）",
-                               "--main-review-draft": "按本轮已导入报告生成主会话复核待填骨架后退出",
+                               "--main-review-draft": "按本轮已导入报告生成主会话复核待填骨架后退出（必填一个输出路径：`--main-review-draft <文件>`）",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
                                "--register-only": "只登记复核关闭或主会话 finding：不产生结论、不校验人数/异种"
                                                   "（需 --plan 或 --main-review；关闭的硬条件照旧）",
@@ -4122,7 +4159,8 @@ COMMAND_HELP = {
     "enable": {"purpose": "启用本会话：身份确认 + 激活登记 + 回显绑定对象与代次",
                "args": {"--identity": "可选，仅接受 host（显式确认以宿主标识为准）",
                         "--new-session": "可选：本执行边界显式换新会话身份（宿主无关）。"
-                                          "前置＝旧绑定对象已终态且写权空闲；旧附件/绑定保留为历史"},
+                                          "前置＝旧绑定对象已终态，或已暂停/未开工且写权空闲；"
+                                          "保留了 WIP 的对象仍拒绝；旧附件/绑定保留为历史"},
                # 显式信封的字段形状唯一登记处（设计稿 §1.1 入口用法单描述面）：
                # wf-start 等 skill 只写"要携带哪些事实"，不复制这些路径与形状。
                "inputs": {"envelope": {
@@ -4139,8 +4177,9 @@ COMMAND_HELP = {
              "example": "wf.py gate --due \"before_archive\" --json"},
     "spec": {"purpose": "读取 spec 规则正文（不依赖 MCP 的本地主路径）",
              "args": {"--file": "单文件：spec 相对路径（如 .wf/spec/guides/x.md）",
-                      "--files": "多文件：逗号/分号/空白分隔的项目相对路径；按 spec_output_codepoints "
-                                 "对一次加载的总量走降级阶梯（先减本批，余下给索引/短提醒）"},
+                      "--files": "多文件：逗号/分号/换行分隔的项目相对路径；按 spec_output_codepoints "
+                                 "对一次加载的总量走降级阶梯（先减本批，余下给索引/短提醒）",
+                      "--files-from": "多文件清单：一行一个项目相对路径（路径含空格/逗号时用这个）"},
              "inputs": {"--files": {"paths": "项目相对路径列表（逗号/分号/空白分隔）",
                                     "budget": "取项目配置 spec_output_codepoints（正整数）",
                                     "truncated": "未完整装载的路径；依赖前须逐个 --file 读全",
@@ -4226,7 +4265,8 @@ COMMAND_HELP = {
                "example": "wf.py writer acquire --json"},
     "writer-handover": {"purpose": "写权交接两段式：begin 出交按声明 / accept 接收方核验后授予 / cancel 发起方接收前取消",
                         "args": {"begin|accept|cancel": "子命令（cancel 只需发起方会话，不需 --to/--decision）",
-                                 "--to": "begin：接收会话标识（必填，取自接收方 `enable --json` 的 `facts.session_key`）",
+                                 "--to": "begin：接收会话标识（必填，取自接收方 `enable --json` 的 `facts.session_key`）；"
+                                         "前置＝发起方先 `task-pause` 保存进度（未暂停会被拒并提示顺序）",
                                  "--decision": "begin：交接决定文件（必填；Decision 六字段；choice/subject 建议写清接收会话标识，"
                                                "机制只核六字段并原样存入 writer.handover.decision；"
                                                "object_digest 建议绑定本次交接对象的 status.delivery/plan_version，机制只核形态；"
@@ -4891,6 +4931,11 @@ def cmd_lint(ctx, args):
         raise CliError("WF_PATH_INVALID", {"reason": f"report unreadable: {exc}", "path": path})
     task = None
     task_id = args.value("--task")
+    if (not task_id and re.search(r'"materials"\s*:', text_value)
+            and re.search(r'"identity"\s*:\s*"sha256:[0-9a-f]{64}"', text_value)):
+        raise CliError("WF_USAGE_INVALID",
+                       {"reason": "lint report sees materials.identity but no --task to resolve the round",
+                        "exits": ["补 --task <任务 id> 后重跑 lint report"]})
     if task_id:
         task = tasks_mod.load_task(ctx.root, task_id)
         if task is None:
@@ -5245,7 +5290,7 @@ GLOBAL_FLAGS = ("--json", "--envelope", "--envelope-last", "--session")
 COMMAND_FLAGS = {
     "archive": {"--task", "--decision", "--draft"},
     "authorize": {"--task", "--file", "--draft"},
-    "baseline-apply": {"--task", "--files", "--decision", "--proposal", "--preview"},
+    "baseline-apply": {"--task", "--files", "--files-from", "--decision", "--proposal", "--preview"},
     "bind": {"--task", "--run"},
     "confirm-executor": {"--scope"},
     "definition": {"--id", "--authorization", "--authorization-draft", "--end", "--disposition"},
@@ -5270,12 +5315,12 @@ COMMAND_FLAGS = {
     "run": {"--run", "--creation", "--creation-draft", "--authorization", "--authorization-draft",
             "--id", "--decision", "--reason", "--plan", "--preview"},
     "sampling": {"--task", "--freeze", "--file", "--attestation", "--quote"},
-    "spec": {"--file", "--files"},
+    "spec": {"--file", "--files", "--files-from"},
     "spec-update": {"--task", "--changes", "--changes-draft"},
     "status": {"--short"},
     "stop": {"--decision", "--preview", "--draft"},
     "task-abandon": {"--task", "--decision", "--disposition"},
-    "task-approve": {"--task", "--decision", "--draft"},
+    "task-approve": {"--task", "--decision", "--draft", "--complexity"},
     "task-attribute": {"--task", "--commit"},
     "task-check": {"--task", "--decision", "--review-notes", "--review-notes-draft",
                    "--workspace-exclusion", "--run-verification"},
@@ -5309,7 +5354,9 @@ COMMAND_SUB_FLAGS = {
         "pause": {"--run", "--reason"},
         "resume": {"--run", "--decision"},
         "locate": {"--run"},
-        "finish": {"--run", "--decision"},
+        # finish 本身没有预览；登记 --preview 只为把"帮助里见过它"的误用
+        # 变成明确出口（runs.finish 拒绝并指向 terminate 的只读预览）。
+        "finish": {"--run", "--decision", "--preview"},
         # `--decision`：终止记录组的提交授权通道（与 `run finish` 同形）。空计划（实例一步未展开）
         # 没有任务条目可承载内联 `decision_ref`，缺它则记录组永久停在 persist_pending（无出口）。
         "terminate": {"--run", "--plan", "--preview", "--decision"},

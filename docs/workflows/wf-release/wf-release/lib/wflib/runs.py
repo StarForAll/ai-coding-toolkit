@@ -577,14 +577,14 @@ def _verification_problems(verification, where, step_id, order, action_order):
             problems.append(_problem(3, "existing_project requires established_by.kind=project",
                                      where, got=established.get("kind")))
         if stored.get("kind") != "project_file" or not isinstance(stored.get("path"), str):
-            problems.append(_problem(3, "existing_project requires stored_in.project_file.path",
+            problems.append(_problem(3, "existing_project requires stored_in {kind: project_file, path: <RepoPath>}",
                                      where))
     elif source == "current_plan":
         if established.get("kind") != "current_task":
             problems.append(_problem(3, "current_plan requires established_by.kind=current_task",
                                      where, got=established.get("kind")))
         if stored.get("kind") != "task_plan" or not isinstance(stored.get("verification_id"), str):
-            problems.append(_problem(3, "current_plan requires stored_in.task_plan.verification_id",
+            problems.append(_problem(3, "current_plan requires stored_in {kind: task_plan, verification_id: <plan 内验证 id>}",
                                      where))
     else:      # prior_step
         if established.get("kind") != "step":
@@ -602,7 +602,7 @@ def _verification_problems(verification, where, step_id, order, action_order):
             problems.append(_problem(3, "prior_step action_id must hit a declared action", where,
                                      action=action_id))
         if stored.get("kind") != "step_output" or stored.get("step_id") != source_step:
-            problems.append(_problem(3, "prior_step requires stored_in.step_output of that step",
+            problems.append(_problem(3, "prior_step requires stored_in {kind: step_output, step_id: <earlier step>}",
                                      where, stored=stored))
     return problems
 
@@ -2909,6 +2909,11 @@ def finish(ctx, args):
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
 
+    if args.flag("--preview"):
+        raise cli.CliError("WF_USAGE_INVALID",
+                           {"reason": "run finish has no preview",
+                            "exits": ["只读预览用 `run terminate --preview`（结束前查看处置面），"
+                                      "或 `run locate --run <id>` 读当前状态；finish 不写任何记录"]})
     run_id = args.value("--run")
     decision_path = args.value("--decision")
     if not run_id:
@@ -3648,7 +3653,10 @@ def locate(ctx, args):
     run = load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise DefinitionError("WF_HISTORY_UNRESOLVED",
-                              {"reason": "run record missing or unreadable", "run": run_id})
+                              {"reason": "run record missing or unreadable", "run": run_id,
+                               "exits": ["先核对 id：`wf ready` 列可推进对象、`status` 看当前绑定；"
+                                         "id 拼错按输入错误重跑",
+                                         "记录确实存在过但不可读：保留原文，交人核对或走 repair"]})
     tasks = []
     for step_id, mapping in sorted((run.get("task_map") or {}).items()):
         task_id = (mapping or {}).get("task_id")

@@ -958,10 +958,19 @@ def spec_read_state(ctx, task):
     required = [entry for entry in (task.get("curation") or [])
                 if not entry.get("released") and entry.get("path")
                 and not spec_mod.is_structure_file(entry.get("path"))]
+    planned = list((task.get("plan") or {}).get("touch_paths") or [])
+    matched_entries, _unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
+    matched_paths = [entry["path"] for entry in matched_entries]
     if not required and spec_mod.all_specs(ctx.root) and not task.get("curation_declared_none"):
         return {"complete": False,
                 "missing": [{"path": ".wf/spec", "reason": "project has rule specs but task curated none"}],
-                "specs": [], "reason": "no curated spec and no explicit none declaration"}
+                "specs": [], "matched": matched_paths,
+                "reason": "no curated spec and no explicit none declaration",
+                # 这一支是"动作没做"而不是"读不全"：出口必须是可见的策展动作，
+                # 不能落在通用 WF_SPEC_INCOMPLETE 的"重读全文"上（终审 P3-1）。
+                "exits": ["本项目有规则 spec 但本任务尚未策展："
+                          "`task-curate --none --purpose <依据>` 声明本任务无相关规则，"
+                          "或 `task-curate --spec <路径> --purpose <依据>` 选相关规则，然后重跑"]}
     missing = []
     for entry in required:
         record = read.get(entry["path"])
@@ -974,15 +983,21 @@ def spec_read_state(ctx, task):
         digest = records.file_digest(join(ctx.root, entry["path"]))
         if digest != record.get("digest"):
             missing.append({"path": entry["path"], "reason": "content changed since read"})
-    return {"complete": not missing, "missing": missing, "specs": sorted(read.keys())}
+    return {"complete": not missing, "missing": missing, "specs": sorted(read.keys()),
+            "matched": matched_paths}
 
 
 def spec_loaded_fact(ctx, task):
     state = spec_read_state(ctx, task)
     if state["complete"]:
-        return True, None, {"specs": state["specs"],
+        return True, None, {"specs": state["specs"], "matched": state.get("matched") or [],
                             "declared_none": bool(task.get("curation_declared_none"))}
-    return False, "WF_SPEC_INCOMPLETE", {"missing": state["missing"], "reason": state.get("reason")}
+    facts = {"missing": state["missing"], "reason": state.get("reason"),
+             "matched": state.get("matched") or []}
+    if state.get("exits"):
+        # 出口比码更具体：码保持 spec 覆盖类（既有门禁语义不变），出口写清该做什么。
+        facts["exits"] = state["exits"]
+    return False, "WF_SPEC_INCOMPLETE", facts
 
 
 STARTUP_STEPS = (
@@ -2185,6 +2200,13 @@ def cmd_task_approve(ctx, args):
         _request_inputs = ctx.inputs() or {}
         proposed, reasons = _complexity_proposal(ctx, task, _block,
                                                  _request_inputs.get("complexity_conditions") or {})
+        # 人可以把分级从入口提议改成另一级（设计稿 §4.3「分不清时按复杂处理」）。
+        # 草稿必须能表达人的选择，否则重跑 --draft 只会逐字复现同一份 light 骨架，
+        # WF_APPROVAL_MISSING 的"重新生成草稿"出口成为死循环（终审 P2-4）。
+        draft_complexity = (args.value("--complexity") or "").strip() or proposed
+        if draft_complexity not in ("light", "complex"):
+            raise TaskError("WF_USAGE_INVALID",
+                            {"reason": "--complexity accepts light|complex", "value": draft_complexity})
         # 草稿是只读骨架：项目配置/请求里的 TDD 取值坏掉时，不能连骨架都拿不到。
         # 问题进 facts（与 pending_plan_questions 同性质），由人先修配置/输入再批准；
         # 正式批准仍按严格解析 raise（那里坏值就是拒绝理由）。
@@ -2204,11 +2226,11 @@ def cmd_task_approve(ctx, args):
                 "artifacts": {item["path"]: item["digest"]
                               for item in artifact_digests(
                                   ctx.root, task,
-                                  ("prd.md",) if proposed == "light" else ALL_ARTIFACT_NAMES)},
+                                  ("prd.md",) if draft_complexity == "light" else ALL_ARTIFACT_NAMES)},
                 "choice": "approve",
                 # 人的答复可以改这两个值；原样保留即"确认入口的提议"（来源记 decision）。
                 # TDD 不可解析时不预填该键，让正式批准按同一问题报出（facts.tdd.problem 已先给）。
-                "plan": {"complexity": proposed},
+                "plan": {"complexity": draft_complexity},
                 "reason": "TODO（人填写：为什么批准本规划）"}
         mechanical = {"source": "TODO human:<来源>",
                       "at": records.now_str(),
@@ -2220,13 +2242,14 @@ def cmd_task_approve(ctx, args):
                       "reason": "TODO（人填写：排版/转义等不改验收与触碰面的修订说明）"
                       "——仅本任务已有批准、且只改排版/转义时保留本条，否则删除"}
         # 复杂提议下 design/implement 是否齐备也是入口能算的：草稿先报，别让"人批准完才第一次暴露"。
-        complex_artifacts = (complex_artifact_problems(ctx.root, task, proposed)
-                             if proposed == "complex" else [])
+        complex_artifacts = (complex_artifact_problems(ctx.root, task, draft_complexity)
+                             if draft_complexity == "complex" else [])
         _draft_items = [entry] + ([mechanical] if (task.get("plan") or {}).get("approval") else [])
         return _decision_draft_result(ctx, task_id, _draft_items, command="task-approve",
                                       extra_facts={"pending_plan_questions": pending_qs,
                                                    "complexity_proposal": {"value": proposed,
                                                                            "reasons": reasons},
+                                                   "draft_complexity": draft_complexity,
                                                    "complex_artifacts": complex_artifacts,
                                                    "tdd": ({"value": tdd_value, "source": tdd_source}
                                                            if tdd_problem is None else
@@ -2321,7 +2344,7 @@ def cmd_task_approve(ctx, args):
                                                     for item in artifact_digests(
                                                         ctx.root, task, _artifact_names)},
                              "expected_prd_digest": prd_digest},
-                            next_="重新生成草稿（task-approve --draft）后请人确认；"
+                            next_="重新生成草稿（task-approve --draft --complexity <light|complex>）后请人确认；"
                                   "手写决定时按 expected_artifacts 补 `artifacts`")
         changed_artifacts = artifact_drift(ctx.root, task, declared_artifacts, _artifact_names)
         if changed_artifacts:
@@ -2331,7 +2354,7 @@ def cmd_task_approve(ctx, args):
                              "expected_artifacts": {item["path"]: item["digest"]
                                                     for item in artifact_digests(
                                                         ctx.root, task, _artifact_names)}},
-                            next_="重新生成草稿（task-approve --draft）并按当前规划请人确认；"
+                            next_="重新生成草稿（task-approve --draft --complexity <light|complex>）并按当前规划请人确认；"
                                   "答复之后新增或改写 design/implement 同样算没看过")
         # 摘要只绑内容：两份任务 PRD 字节相同时，光凭摘要无法说是哪一项。subject 是
         # **次级绑定**，所以仍核任务 id——它不是展示字段，help 的措辞与之对应。
@@ -3242,7 +3265,9 @@ def cmd_task_pause(ctx, args):
                                               {"task": task_id, "reason": reason}, action)
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                        next_="人确认后 task-resume", facts={"control_assertion": assertion})
+                        next_="本会话仍持有写权：要继续就 task-resume；要离场（换会话/关终端/换机器）"
+                              "先 `writer release`，或改用 stop 处置保留 WIP——不要让写权被已消失的会话占住",
+                        facts={"control_assertion": assertion, "holds_writer": True})
 
 
 def cmd_task_resume(ctx, args):
@@ -4278,6 +4303,16 @@ def cmd_task_abandon(ctx, args):
     if not task_id or not decision_path:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-abandon requires --task <id> --decision <path>"})
     decisions = cli._load_decision(decision_path)
+    # 放弃是 §1.1 人签封闭清单：决定的 choice 必须是人给出的"放弃"语义，
+    # 不能拿一份"批准"决定把任务异常归档（终审 P2-2；与 rework/replace/stop 同口径）。
+    from . import decisions as decisions_mod
+
+    if decisions and not any(decisions_mod.accepts("abandon", str(item.get("choice") or "").strip())
+                             for item in decisions):
+        raise TaskError("WF_SEMANTIC_DECISION",
+                        {"reason": "abandon decision choice must be 放弃|abandon",
+                         "choices": [str(item.get("choice") or "") for item in decisions],
+                         "exits": ["由人重写决定文件：choice=放弃，subject 记任务 id 与去向依据，再重跑"]})
     disposition = None
     if disposition_path:
         loaded = records.load_json(disposition_path)
@@ -5047,8 +5082,18 @@ def cmd_archive(ctx, args):
         _classified = _scope_mod.classify_candidates(ctx.root, _draft_task)
         from . import cli as _cli_mod
 
+        # 草稿阶段就把 before_archive 的必需缺项列出来：让人签之前看到"还差什么"，
+        # 避免签完才发现 knowledge 未处置（盲走 M2）。
+        try:
+            _gate_findings = gates.evaluate(ctx, _draft_task, "before_archive")
+            _missing_gates = [{"id": item["id"], "code": item.get("code"), "facts": item.get("facts")}
+                              for item in _gate_findings if item.get("status") == "missing"]
+        except Exception as exc:  # noqa: BLE001 — 预览失败只降级为不可见，不阻断草稿
+            _missing_gates = None
+            _gate_problem = str(exc)
         facts_payload = {"draft": draft["entries"], "pilot_sampling_pending": draft["pilot_sampling_pending"],
                          "debug_ruled_different": draft.get("debug_ruled_different") or [],
+                         "missing_gates": _missing_gates,
                          "note": "草稿只读；本次未写入任何记录",
                          # P1-1（九轮）：草稿同样给不可逆确认投影——缺 record 的在写决定前就要看到
                          "irreversible": _cli_mod._irreversible_projection(ctx.root, _draft_task)}
@@ -5057,6 +5102,9 @@ def cmd_archive(ctx, args):
                                       "（该方向不产生复盘触发事实，收工前可复核）")
         missing = facts_payload["irreversible"]["missing_authorizations"]
         next_ = "草稿只打印不落盘；人确认后把内容写成决定文件，再以 --decision 正式归档"
+        if _missing_gates:
+            next_ += ("；before_archive 仍有缺项：" +
+                      "、".join(item["id"] for item in _missing_gates[:5]) + "（先补齐再签）")
         if missing:
             next_ += "；注意：" + "；".join(item["action"] + " 缺确认（" +
                     ",".join(item["paths"][:5]) + "）——" + item["exits"][0] for item in missing)
@@ -5474,7 +5522,18 @@ def cmd_baseline_apply(ctx, args):
     task_id = args.value("--task")
     proposal_path = args.value("--proposal")
     files_arg = args.value("--files")
+    files_from = args.value("--files-from")
     decision_path = args.value("--decision")
+    if files_arg and files_from:
+        raise TaskError("WF_USAGE_INVALID", {"reason": "baseline-apply accepts --files or --files-from, not both"})
+    if files_from:
+        from . import cli as cli_mod
+        list_path = files_from if os.path.isabs(files_from) else join(ctx.root, files_from)
+        try:
+            with open(list_path, "r", encoding="utf-8") as handle:
+                files_arg = [line.strip() for line in handle.read().splitlines() if line.strip()]
+        except OSError as exc:
+            raise TaskError("WF_PATH_INVALID", {"reason": f"file list unreadable: {exc}", "path": files_from})
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "baseline-apply requires --task <id>"})
     if not proposal_path:
@@ -5497,7 +5556,11 @@ def cmd_baseline_apply(ctx, args):
                                 {"reason": "decision file has no approval entry",
                                  "choices": [item.get("choice") for item in decisions]})
             approval = approvals[0]
-        wanted = [item.strip() for item in str(files_arg).split(",") if item.strip()]
+        if isinstance(files_arg, list):
+            wanted = [item for item in files_arg if item]
+        else:
+            from . import cli as cli_mod
+            wanted = cli_mod._files_arg_entries(str(files_arg))
         if not wanted:
             raise TaskError("WF_PATH_INVALID", {"reason": "--files is empty"})
         entries = []
@@ -5507,6 +5570,14 @@ def cmd_baseline_apply(ctx, args):
                 raise TaskError("WF_PATH_INVALID", {"reason": "file missing in worktree", "path": relative})
             with open(absolute, "r", encoding="utf-8") as handle:
                 content = handle.read()
+            # 模板占位不是知识：原样把发行模板写进基线/规则会让"已建立基线"成为空壳，
+            # 后续任务的范围与验收全部落空（终审 P3-4）。应用入口就拒，不等人批准后才发现。
+            markers = [line.strip() for line in content.splitlines() if "{{WF_REQUIRED:" in line]
+            if markers:
+                raise TaskError("WF_TEMPLATE_INCOMPLETE",
+                                {"reason": "file still carries template placeholders",
+                                 "path": relative, "markers": markers[:5],
+                                 "exits": ["把人要的内容写进文件、删掉 {{WF_REQUIRED:...}} 占位后重跑"]})
             # 前像＝当前工作树内容（应用前的真实状态），用来发现"生成后文件又被改过"
             before = "sha256:" + records.sha256_hex(content.encode("utf-8"))
             entries.append({"path": relative, "before": before, "content": content})
@@ -5627,7 +5698,11 @@ def cmd_baseline_apply(ctx, args):
             if not any(paths_mod.match_path(pattern, normalized) for pattern in touch_paths):
                 raise TaskError("WF_SCOPE_UNRESOLVED",
                                 {"reason": "target not covered by approved touch_paths", "path": normalized,
-                                 "touch_paths": touch_paths})
+                                 "touch_paths": touch_paths,
+                                 "exits": ["取人签 `task-replan --decision`（choice=replan）回 Plan，"
+                                           "把该路径写进 PRD touch_paths 后重新 `task-approve`、`task-start`，"
+                                           "再重跑 baseline-apply",
+                                           "initialize/bootstrap 的基线/配置/spec 三件套应在首次批准时全部覆盖"]})
             # 与 spec 写入共用同一套边界判定（项目包含性 + 字面/真实祖先的嵌套仓库）
             violation = paths_mod.boundary_violation(ctx.root, normalized)
             if violation:
@@ -5765,12 +5840,21 @@ def cmd_baseline_apply(ctx, args):
                                               evidence_refs=written)
         _applied_paths = sorted({item.get("path") for item in files if isinstance(item, dict)
                                  and item.get("path")})
+        _previous = task.get("baseline_apply") or {}
+        _current_digests = {path: (fingerprint.item(ctx.root, path) or {}).get("digest")
+                            for path in _applied_paths}
+        # 覆盖集合按累计记录：Check 核的是"基线/配置都曾被人批过"，
+        # 不是"最近一次提案同时包含两者"——否则补一次基线就要把配置再签一遍（终审 P2-3）。
+        _all_files = sorted(set(_previous.get("files") or []) | set(_applied_paths))
+        _all_digests = dict(_previous.get("digests") or {})
+        _all_digests.update(_current_digests)
         task["baseline_apply"] = {
             "at": records.now_str(),
             "proposal_digest": records.plain_digest({"files": files}),
-            "files": _applied_paths,
-            "digests": {path: (fingerprint.item(ctx.root, path) or {}).get("digest")
-                        for path in _applied_paths},
+            "files": _all_files,
+            "digests": _all_digests,
+            "last": {"proposal_digest": records.plain_digest({"files": files}),
+                     "files": _applied_paths, "digests": _current_digests},
             "written": sorted(written), "skipped": sorted(skipped),
         }
         records.write_json(os.path.join(path, "task.json"), task)

@@ -15,6 +15,7 @@ CANONICAL = (
     "prd.md",         # 规划
     "design.md",      # 复杂任务三件套
     "implement.md",
+    "review-notes.json",  # task-check --review-notes-draft 指定的复核证据（入口生成路径）
 )
 # 入口自己写的目录：review（导入的报告）、check-logs（task-check 的验证输出）
 CANONICAL_DIRS = ("review", "check-logs")

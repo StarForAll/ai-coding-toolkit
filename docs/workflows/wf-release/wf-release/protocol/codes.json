@@ -96,7 +96,7 @@
       "tier": "pass"
     },
     "WF_PATH_INVALID": {
-      "exit": "修正授权输入中的非法路径条目",
+      "exit": "按 facts.reason（有 path 时连同 facts.path）修正后重跑：项目数据路径必须在项目内；决定文件/清单等输入可在项目外；分隔符或清单写法按 `wf help <命令>`；不要绕过路径校验",
       "prohibited_repairs": "不跳过非法 touch_paths；不自动扩 glob",
       "tier": "blocked"
     },
@@ -111,7 +111,7 @@
       "tier": "blocked"
     },
     "WF_RECORD_INVALID": {
-      "exit": "保留原文并经 repair 处理",
+      "exit": "输入文件不合法：按 facts 修原文后重跑；项目记录损坏才用 `wf repair`",
       "prohibited_repairs": "不覆盖同名任务；不静默补齐缺字段",
       "tier": "blocked"
     },
