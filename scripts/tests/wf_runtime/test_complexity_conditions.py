@@ -102,6 +102,20 @@ class AgentsManagedBlockTest(unittest.TestCase):
         value, fact = scope.contract_surface_condition(root, ["AGENTS.md"])
         self.assertEqual(value, "true", fact)
 
+    def test_no_managed_block_on_both_sides_is_outside_block(self):
+        """纯 wf 项目（两侧都无托管块）改 AGENTS.md 不因单列规则升复杂（F1 盲审 2026-11-29）。"""
+        repo = self._repo("# 项目说明\n普通文字。\n", "# 项目说明（改过）\n普通文字。\n")
+        value, fact = scope.contract_surface_condition(repo, ["AGENTS.md"])
+        self.assertEqual(value, "false", fact)
+        self.assertEqual(fact.get("fact"), "agents-outside-block")
+
+    def test_block_deleted_from_agents_is_a_contract_change(self):
+        """工作树删掉托管块（HEAD 有块）仍判变——修复不得削弱删除检测。"""
+        repo = self._repo("# 项目\n\n" + self.BLOCK + "\n", "# 项目（块被删）\n")
+        value, fact = scope.contract_surface_condition(repo, ["AGENTS.md"])
+        self.assertEqual(value, "true", fact)
+        self.assertEqual(fact.get("fact"), "agents-managed-block")
+
     def test_contract_surface_patterns_still_escalate(self):
         repo = self._repo(self.BLOCK)
         value, fact = scope.contract_surface_condition(repo, [".wf/templates/**"])

@@ -3534,8 +3534,8 @@ COMMAND_HELP = {
     "task-new": {
         "purpose": "建任务（ordinary/initialize/bootstrap）并取得写权与绑定",
         "args": {"--kind": "ordinary|initialize|bootstrap（必填）", "--title": "标题（必填）",
-                 "--template": "<项目根>/.wf/templates/task（必填）"},
-        "example": "wf.py task-new --kind \"ordinary\" --title \"补边界用例\" --template \".wf/templates/task\" --json",
+                 "--template": "任务模板目录（缺省 `.wf/templates/task`；自定义目录时显式传）"},
+        "example": "wf.py task-new --kind \"ordinary\" --title \"补边界用例\" --json",
     },
     "task-approve": {
         "purpose": "记录人的规划批准（含复杂度与 TDD 的人工确认）",
@@ -3645,10 +3645,10 @@ COMMAND_HELP = {
                                       "choice=commit 时其后每条＝commit 授权（subject 精确路径，须逐项覆盖）"},
              "example": "wf.py stop --decision \"stop.json\" --preview --json",
              "example_file": [
-                 {"source": "human:chat", "at": "2026-11-21T10:00:00+08:00",
+                 {"source": "human:chat", "at": "2026-11-21T02:00:00Z",
                   "subject": ["src/a.py", "tests/test_a.py"], "object_digest": "",
                   "choice": "commit", "reason": "收工去向：提交本次 WIP"},
-                 {"source": "human:chat", "at": "2026-11-21T10:00:01+08:00",
+                 {"source": "human:chat", "at": "2026-11-21T02:00:01Z",
                   "subject": ["src/a.py", "tests/test_a.py"], "object_digest": "",
                   "choice": "commit", "reason": "授权提交以上精确路径"}]},
     "archive": {"note": "commit 的 subject 可写数组，或用逗号/分号/换行/空格分隔的多路径字符串",
@@ -3659,10 +3659,10 @@ COMMAND_HELP = {
                 "inputs": {"decision[]": "至少一条 choice=finish；提交需 choice=commit 的授权条目"},
                 "example": "wf.py archive --task \"<id>\" --decision \"finish.json\" --json",
                 "example_file": [
-                    {"source": "human:chat", "at": "2026-11-21T10:00:00+08:00",
+                    {"source": "human:chat", "at": "2026-11-21T02:00:00Z",
                      "subject": "t-20261121-1 已了解结果与未核实项", "object_digest": "",
                      "choice": "finish", "reason": "结果符合预期，未核实项已在 next 声明"},
-                    {"source": "human:chat", "at": "2026-11-21T10:00:00+08:00",
+                    {"source": "human:chat", "at": "2026-11-21T02:00:00Z",
                      "subject": ["src/a.py", "tests/test_a.py"], "object_digest": "",
                      "choice": "commit", "reason": "授权提交以上交付路径"}],
                 "draft_example": "wf.py archive --task <id> --draft --json"},
