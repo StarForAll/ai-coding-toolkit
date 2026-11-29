@@ -1525,13 +1525,14 @@ def cmd_task_new(ctx, args):
 
     kind = args.value("--kind") or "ordinary"
     title = args.value("--title")
-    template = args.value("--template")
+    # --template 缺省取发行模板目录（唯一常规合法值；自举任务发布也用同一目录）——
+    # 固定不变的事实不由调用者每次转录（F5，2026-11-29 盲审）。显式传值仍接受（可指向
+    # 自定义模板目录），prd.md 缺失由 _publish_task_tree 按同一判据拒绝。
+    template = args.value("--template") or join(ctx.root, ".wf/templates/task")
     if kind not in ("ordinary", "initialize", "bootstrap"):
         raise TaskError("WF_PATH_INVALID", {"reason": "--kind must be ordinary|initialize|bootstrap"})
     if not title:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-new requires --title"})
-    if not template:
-        raise TaskError("WF_USAGE_INVALID", {"reason": "task-new requires --template <tasks template dir>"})
     session = ctx.session()
     key = ctx.key()
     code, profile_facts = session_mod.check_platforms(ctx.platforms(), session)
@@ -2849,8 +2850,9 @@ def cmd_task_start(ctx, args):
             "head_at_entry": head,
             "entered_at": records.now_str(),
             # 预存脏文件清单（九轮审查 b-1）：触碰面说明"允许改哪里"，不证明"是谁改的"。
-            # 开工前已存在的未提交路径后续即使命中触碰面，也先按"待归属"处理（c 桶），
-            # 不从 glob 命中直接推出归属。
+            # 开工前已存在的未提交路径命中触碰面时仍进交付面（e 桶），但由
+            # classify_candidates 的 preexisting_in_scope 事实面单独列出并"事实上抛"，
+            # 交人确认归属/排除——不从 glob 命中直接推出归属（与 scope.py 的单一实现同口径）。
             "preexisting_uncommitted": sorted(scope.uncommitted_paths(ctx.root)),
         }
         # 前置条件全部成立后才执行开工验证命令：失败/缺前置时命令没有白跑一次的机会

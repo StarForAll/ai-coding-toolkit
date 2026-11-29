@@ -141,8 +141,8 @@ disable-model-invocation: false
 然后：`review-launch`（实施 CLI 由人声明，请求文件可选，入口按当前对象生成） → 人按回显文本在 reviewer CLI 里调用 `wf-review`
 → `review-import`（**一次调用导入本轮全部已完成报告**，轮次显式给：`--round <n>`；有失败槽位按回显 `import_errors` 逐个处置） → `review-decide` 的主会话复核骨架 → 主会话填写五轴复核 → `review-decide` 正式判定（轮次显式给：缺省取最大发起轮，恢复较早一轮会导错——见 `wf-review-action` 第 1 步）。
 报告是辅助证据，主会话必须在判定前完成自己的逐轴复核；报告未覆盖的轴，主会话能核实就自己补，补不了才交人接受缺口。
-单 reviewer 判定需人签残余风险接受（`review-decide` 的留痕降级，不默认；
-骨架用它的只读草稿生成）；完整口径见 `wf-review` 适用面。
+审查人数与降级口径（两个异种 CLI、单 reviewer 的留痕降级等）完整论述只在
+`task-flow.md`（定义位）与 `wf-review` 适用面（reviewer 消费位）；本文件不复述。
 
 ## 证据文件纪律（按"谁生成"分类）
 

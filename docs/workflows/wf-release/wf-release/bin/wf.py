@@ -513,7 +513,7 @@ def executor_ready(root, scope, config_value, candidate):
     return False
 
 
-MIN_PYTHON = (3, 10)
+MIN_PYTHON = (3, 11)
 
 
 def main(argv):

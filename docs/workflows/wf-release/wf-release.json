@@ -21,7 +21,7 @@
       "target_relative": ".wf/bin/uninstall.py"
     },
     {
-      "digest": "sha256:420f5af19dd69e93373fb2db3bf5c40e7a60463aeb4d67dd3a29e0c07e616a9f",
+      "digest": "sha256:b946b5efa13df7c0628d1de92828c2014ccf8ecf3b42f00c0f1aa93aad90acc6",
       "executable": true,
       "file_kind": "file",
       "kind": "bin",
@@ -112,7 +112,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:9988585d97204db32c39ef8a3806a744405f3f89fa807be22a9c0dba190b754a",
+      "digest": "sha256:688d8725c416e2876c42ee67ec0d9fb0305d08f80f6f9aeb747e896484be8436",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -302,7 +302,7 @@
       "target_relative": ".wf/lib/wflib/scale.py"
     },
     {
-      "digest": "sha256:4b3d85ca39ff0961036ff0b58d6cf2444ef12a56652156ffe9c4a8e82b01ddd5",
+      "digest": "sha256:e0b69818c16494dfbc5aa9182cf5e70bab60517b9f21870cf40e5b77b2ef4674",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -342,7 +342,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:1928d082d565c25a116565ac47d809520da1807ad03044df7f27ffee546500b7",
+      "digest": "sha256:a638d8eaa1d648695f14a4805e1b563d209ec8bcb3f083864044eba310310240",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -612,7 +612,7 @@
       "target_relative": ".wf/workflows/task-flow.md"
     },
     {
-      "digest": "sha256:44b59f0a455328511fd60e8be7f6a2347bb68bf65b2546d54c2c4f578512a1be",
+      "digest": "sha256:e0d2572bf742ad48a7f5ff52f5a0536ff8a9acbcf2dc2dee60742b795213c30e",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -632,7 +632,7 @@
       "target_relative": "wf-code-review/SKILL.md"
     },
     {
-      "digest": "sha256:226b579d763df6f9de8568fea2d555678e150755279cbb4949bfce24a24eccc6",
+      "digest": "sha256:03155d2bb9de9ca5fc14568e69bb3381d5bb779365efb4904865d323db3a01fa",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -802,7 +802,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:2d8fce45d8e9f73cda3117187a36cbd9db000add865209ccca265da4c4437521",
+    "rules_digest": "sha256:6efccdd97649e5344b881202722e588fed2eeec041e1ddac589bd3bcb8dcb503",
     "systems": [
       "linux"
     ],
@@ -1552,5 +1552,5 @@
       }
     ]
   },
-  "version": "0.0.23"
+  "version": "0.0.24"
 }

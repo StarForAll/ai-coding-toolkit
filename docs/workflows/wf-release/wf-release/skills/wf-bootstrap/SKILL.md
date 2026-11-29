@@ -18,6 +18,9 @@ user-invoked: true
    再用同一批文件与人的批准决定成组落盘——提案由入口生成，不手写 proposal JSON。
    旗标拼写与示例见 `wf help baseline-apply`。
 4. 从代码推断的技术事实标 `verified_at: extracted`，不伪造核实日期。
+   起草的 spec 规则文件须带 frontmatter 结构（照 `.wf/templates/spec/rule.md` 骨架：
+   `schema_version: 1`、`paths`、`status: "active"`、`verified_at`、`author`、`counterexample`）——
+   缺 frontmatter 的规则不参与匹配，问题要到巡检（`inspect`）才暴露。
 5. `task-check` → 人调用 `wf-finish` → `archive`。
 
 ## 证据文件纪律

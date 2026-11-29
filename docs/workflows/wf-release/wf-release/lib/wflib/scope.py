@@ -295,7 +295,10 @@ def _agents_block_changed(root, relative="AGENTS.md"):
         return True
     if proc.returncode != 0:
         return True
-    return _agents_block(proc.stdout) != current or current is None
+    # 两侧都无托管块（纯 wf 项目）＝"块外文字"本身可证：None==None 判未变，
+    # 改 AGENTS.md 的普通项目文字不再因本单列规则误升复杂（F1，2026-11-29 盲审）。
+    # 工作树无块而 HEAD 有块（块被删）由 None != 块内容 判变；文件读不到走 OSError 保守分支。
+    return _agents_block(proc.stdout) != current
 
 
 def contract_surface_condition(root, touch_paths, declared=None):
