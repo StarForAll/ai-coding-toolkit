@@ -71,7 +71,6 @@ def build_task(title, sid, complexity="complex"):
     if complexity == "light":
         inputs["downgrade"] = {"reason": "单文件", "evidence": "不碰治理面"}
     wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r71_a.json"), "--json"], inputs, sid)
-    open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
     rc_s, payload_s, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, sid)
     if rc_s != 0:
         print("   start failed:", (payload_s or {}).get("code"),
@@ -85,15 +84,15 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 task_id, directory, sid = build_task("R71 交接", "sess-X1")
 wf(["task-pause", "--task", task_id, "--reason", "交接准备", "--json"], {"generation": gen()}, sid)
 json.dump([dec(f"handover {task_id}", "handover")], open(wfdrive.temp("r71_ho.json"), "w"))
-rc, payload, _ = wfdrive.run(["writer-handover", "begin", "--to", "sess-X2", "--decision", wfdrive.temp("r71_ho.json"),
-                              "--json"], {"generation": gen()}, sid,
+rc, payload, _ = wfdrive.run(["writer-handover", "begin", "--to", "b" * 64, "--decision", wfdrive.temp("r71_ho.json"),
+                              "--allow-unverified-receiver", "--json"], {"generation": gen()}, sid,
                              instance_id="ffffffffffffffffffffffffffffffff", show=False)
 rec("1 交接发起拒绝错误实例标识", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_BINDING_MISMATCH")
 writer_state = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("state")
 rec("1b 交接未进入 recovering", "held", writer_state, writer_state == "held")
-rc, payload, _ = wf(["writer-handover", "begin", "--to", "sess-X2", "--decision", wfdrive.temp("r71_ho.json"),
-                     "--json"], {"generation": gen()}, sid)
+rc, payload, _ = wf(["writer-handover", "begin", "--to", "b" * 64, "--decision", wfdrive.temp("r71_ho.json"),
+                     "--allow-unverified-receiver", "--json"], {"generation": gen()}, sid)
 rec("1c 正常交接发起", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 # ---------- 2. dispose 锁内重核 ----------
@@ -191,6 +190,8 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
                 acceptance=False):
     reset_writer()
     task_id, directory, sid = build_task(f"R71 轴 {name}", f"sess-Y-{name}")
+    os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
+    open(os.path.join(F, "pkg/a.py"), "w", encoding="utf-8").write(f"r71 {name}\n")
     rc_c, payload_c, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
                     "--decision", EXTERNAL_ACK, "--json"],
                             {"generation": gen()}, sid)
@@ -338,7 +339,7 @@ try:
 finally:
     sys.path.pop(0)
 rc, payload, _ = wf(["writer-handover", "begin", "--to", _h2_key, "--decision", wfdrive.temp("r71_ho2.json"),
-                     "--json"], {"generation": _old_gen}, ho_sid)
+                     "--allow-unverified-receiver", "--json"], {"generation": _old_gen}, ho_sid)
 rec("4 交接 begin 成功", "WF_OK", (payload or {}).get("code"), rc == 0)
 _ho_state = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
 rec("4b begin 后进入 recovering 且旧代次失效",

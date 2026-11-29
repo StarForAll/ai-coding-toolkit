@@ -89,7 +89,7 @@ json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
 clean()
 task1, gen1, dir1, d1 = make_task("R7 基线边界", [".wf/spec/**"], "sess-T1")
 approve(task1, d1, gen1)
-proposal = dfile(wfdrive.temp("r7_prop_ok.json"), _pdict([{"path": ".wf/spec/ok.md", "content": "# ok\n", "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
+proposal = dfile(wfdrive.temp("r7_prop_ok.json"), _pdict([{"path": ".wf/spec/ok.md", "content": wfdrive.spec_doc("# ok\n"), "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
                     "object_digest": None, "reason": "R7"}))
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", proposal, "--json"], {"generation": gen1})
@@ -118,7 +118,7 @@ rec("R7 合法提案可应用", "WF_OK", (payload or {}).get("code"), rc == 0)
 os.makedirs(wfdrive.temp("outside-target"), exist_ok=True)
 if not os.path.islink(os.path.join(F, ".wf/spec/link")):
     os.symlink(wfdrive.temp("outside-target"), os.path.join(F, ".wf/spec/link"))
-escape = dfile(wfdrive.temp("r7_prop_link.json"), _pdict([{"path": ".wf/spec/link/x.md", "content": "# x\n", "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
+escape = dfile(wfdrive.temp("r7_prop_link.json"), _pdict([{"path": ".wf/spec/link/x.md", "content": wfdrive.spec_doc("# x\n"), "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
                     "object_digest": None, "reason": "R7"}))
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", escape, "--json"], {"generation": gen1})
@@ -136,7 +136,7 @@ task1b, gen1b, dir1b, d1b = make_task("R7b 触碰面", [".wf/baseline.md"], "ses
 approve(task1b, d1b, gen1b, "sess-T1b")
 rc_s, start_payload, _ = wf(["task-start", "--task", task1b, "--json"], {"generation": gen1b}, "sess-T1b")
 rec("R7b 准备：开工", "WF_OK", (start_payload or {}).get("code"), rc_s == 0)
-offscope = dfile(wfdrive.temp("r7_prop_spec.json"), _pdict([{"path": ".wf/spec/other.md", "content": "# o\n", "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
+offscope = dfile(wfdrive.temp("r7_prop_spec.json"), _pdict([{"path": ".wf/spec/other.md", "content": wfdrive.spec_doc("# o\n"), "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
                     "object_digest": None, "reason": "R7"}))
 rc, payload, _ = wf(["baseline-apply", "--task", task1b, "--proposal", offscope, "--json"],

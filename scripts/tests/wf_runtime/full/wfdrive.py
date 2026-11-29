@@ -305,7 +305,7 @@ def main_review(task_id, slots, findings=(), axes=None, round_no=1):
                                if not item.get("slot") or item.get("slot") == slot]}
 
 
-def plan_artifacts_in(root, subject):
+def plan_artifacts_in(root, subject, complexity=None):
     """按显式项目根算批准要绑的产物摘要（repro 的项目是临时目录，不用夹具根）。"""
     import glob as _glob
     import hashlib as _hashlib
@@ -314,7 +314,8 @@ def plan_artifacts_in(root, subject):
     found = _glob.glob(os.path.join(str(root), ".wf", "tasks", f"{task_id}-*"))
     base = found[0] if found else os.path.join(str(root), ".wf", "tasks", task_id)
     out = {}
-    for name in ("prd.md", "design.md", "implement.md"):
+    names = ("prd.md",) if complexity == "light" else ("prd.md", "design.md", "implement.md")
+    for name in names:
         path = os.path.join(base, name)
         if not os.path.isfile(path):
             continue
@@ -324,27 +325,9 @@ def plan_artifacts_in(root, subject):
     return out
 
 
-def plan_artifacts(subject):
-    """批准决定要绑定的规划产物 `{路径: 摘要}`（任务 id 取 subject 末尾 token）。
-
-    入口现在要求批准覆盖当前产物集，夹具据此现算；任务目录按 id 前缀找（目录名带 slug）。
-    """
-    import glob as _glob
-    import hashlib as _hashlib
-
-    task_id = str(subject).strip().split()[-1]
-    found = _glob.glob(os.path.join(FIX, ".wf", "tasks", f"{task_id}-*"))
-    base = found[0] if found else os.path.join(FIX, ".wf", "tasks", task_id)
-    out = {}
-    for name in ("prd.md", "design.md", "implement.md"):
-        path = os.path.join(base, name)
-        if not os.path.isfile(path):
-            continue
-        with open(path, "rb") as handle:
-            digest = "sha256:" + _hashlib.sha256(handle.read()).hexdigest()
-        out[f".wf/tasks/{os.path.basename(base)}/{name}"] = digest
-    return out
-
+def plan_artifacts(subject, complexity=None):
+    """批准决定要绑定的规划产物 `{路径: 摘要}`；light 只 PRD，complex 三件。"""
+    return plan_artifacts_in(FIX, subject, complexity)
 
 def write_main_review(path, task_id, slots, findings=(), axes=None, round_no=1):
     import json as _json
@@ -353,8 +336,104 @@ def write_main_review(path, task_id, slots, findings=(), axes=None, round_no=1):
     return path
 
 
+def spec_doc(text, paths=("src/**",), status="active", author="ai"):
+    """测试夹具：生成带合法 frontmatter 的规则文档。"""
+    import json as _json
+
+    return ("---\n"
+            "schema_version: 1\n"
+            f"paths: {_json.dumps(list(paths), ensure_ascii=False)}\n"
+            f"status: {_json.dumps(status)}\n"
+            'verified_at: "2026-11-03"\n'
+            f"author: {_json.dumps(author)}\n"
+            "counterexample: \"不适用\"\n"
+            "---\n" + text)
+
+
+def _ensure_fixture_governance():
+    """测试夹具：旧夹具基线没有治理块时补一个空治理面（产品门禁本身由单测覆盖）。"""
+    path = os.path.join(FIX, ".wf/baseline.md")
+    if not os.path.isfile(path):
+        return
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return
+    if "<!-- wf-governance:v1 -->" in text:
+        return
+    block = ("\n<!-- wf-governance:v1 -->\n```json\n"
+             '{"paths": [], "reason": "测试夹具无额外治理面",'
+             ' "decided_by": "human:test", "decided_at": "2026-01-01T00:00:00Z"}\n```\n')
+    open(path, "a", encoding="utf-8").write(block)
+
+
+def _auto_declare_no_specs(args, inputs, sid, instance_id):
+    """测试夹具：未策展且项目有规则时，按产品要求显式声明 --none，避免空交付假绿。
+
+    该 shim 只服务于测试夹具的稳定；产品门禁本身由 test_spec_budget 的单测覆盖。
+    """
+    if (os.environ.get("WF_NO_AUTO_SPEC_NONE") or not args
+            or args[0] not in ("task-start", "task-check", "archive")):
+        return
+    if "--task" not in args or not os.path.isdir(os.path.join(FIX, ".wf/spec")):
+        return
+    task_id = args[args.index("--task") + 1] if args.index("--task") + 1 < len(args) else None
+    if not task_id:
+        return
+    import glob as _glob
+    found = _glob.glob(os.path.join(FIX, ".wf/tasks", f"*{task_id}*", "task.json"))
+    if not found:
+        return
+    try:
+        record = json.load(open(found[0], encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    _action = record.get("action") or {}
+    if _action and _action.get("state") not in (None, "done"):
+        return
+    if record.get("curation"):
+        for entry in record.get("curation") or []:
+            path = entry.get("path")
+            if path and not entry.get("released") and path.startswith(".wf/spec/"):
+                _rc, _p, _o = run(["spec", "--file", path, "--json"], inputs=inputs, sid=sid,
+                                  activation=True, instance_id=instance_id, show=False)
+        return
+    if record.get("curation_declared_none"):
+        return
+    # 只把命中本任务触碰面的规则纳入策展；不要把无关/过期规则塞给任务。
+    import glob as _glob
+    try:
+        sys.path.insert(0, os.path.join(FIX, ".wf/lib"))
+        from wflib import spec as _spec_mod
+        touch = ((record.get("entry_snapshot") or {}).get("touch_paths")
+                 or (record.get("plan") or {}).get("touch_paths") or [])
+        matched, _unparsed = _spec_mod.match(FIX, touch)
+        rules = [entry.get("path") for entry in matched if entry.get("path")]
+    except Exception:
+        rules = []
+    finally:
+        try:
+            sys.path.remove(os.path.join(FIX, ".wf/lib"))
+        except ValueError:
+            pass
+    if rules:
+        for relative in sorted(set(rules)):
+            run(["task-curate", "--task", task_id, "--spec", relative, "--purpose",
+                 "测试夹具：命中本任务规则", "--json"],
+                inputs=inputs, sid=sid, activation=True, instance_id=instance_id, show=False)
+            run(["spec", "--file", relative, "--json"], inputs=inputs, sid=sid,
+                activation=True, instance_id=instance_id, show=False)
+    else:
+        run(["task-curate", "--task", task_id, "--none", "--purpose",
+             "测试夹具：无命中本任务的规则", "--json"],
+            inputs=inputs, sid=sid, activation=True, instance_id=instance_id, show=False)
+
+
 def run(args, inputs=None, sid="sess-A", activation=True, instance_id=None, show=True):
     args = [str(item) for item in args]
+    if args and args[0] == "task-new":
+        _ensure_fixture_governance()
+    _auto_declare_no_specs(args, inputs, sid, instance_id)
     merged = {}
     if os.environ.get("WF_INPUTS"):
         merged.update(json.loads(os.environ["WF_INPUTS"]))

@@ -20,7 +20,7 @@ def wf(args, inputs=None, sid="sess-G1"):
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
-    return {"source": "human", "at": AT, "subject": subject, "artifacts": wfdrive.plan_artifacts(subject), "object_digest": digest,
+    return {"source": "human", "at": AT, "subject": subject, "artifacts": wfdrive.plan_artifacts(subject, complexity="light"), "object_digest": digest,
             "choice": choice, "reason": "R62"}
 
 
@@ -79,8 +79,8 @@ rec("P1-2 已批准验收项即满足调查成果", "满足", f"{satisfied} {(fa
 
 # ---------- P1-3：spec-update 不再自动满足 knowledge 门禁 ----------
 satisfied, code, facts = wf_gates.verify_step(Ctx(), investigation, "task.knowledge-disposed")
-rec("P1-3 knowledge 门禁按记录事实判定", "未处置 → WF_SEMANTIC_DECISION",
-    f"{satisfied} {code}", satisfied is False and code == "WF_SEMANTIC_DECISION")
+rec("P1-3 knowledge 门禁按记录事实判定", "未处置 → WF_ACTION_INCOMPLETE",
+    f"{satisfied} {code}", satisfied is False and code == "WF_ACTION_INCOMPLETE")
 
 # ---------- P1-4：启动校验有落点（status 报告启动核对面） ----------
 clean()
@@ -111,7 +111,9 @@ rec("P2-4 降级批准通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 plan = plan_of(task_id).get("plan", {})
 version_with = plan.get("version")
 without = [r for r in plan.get("complexity_reasons") or [] if not r.get("downgrade")]
-recomputed = wf_tasks.compute_plan_version(F, plan_of(task_id), block, plan.get("complexity"), without, plan.get("tdd"))
+recomputed = wf_tasks.compute_plan_version(
+    F, plan_of(task_id), block, plan.get("complexity"), without, plan.get("tdd"),
+    artifact_names=tuple(plan.get("artifact_names") or ()))
 rec("P2-4 版本只按条件条目计算", "重算等于保存值", f"{version_with == recomputed}",
     version_with == recomputed)
 rec("P2-4 降级条目仍留痕", "reasons 含 downgrade",

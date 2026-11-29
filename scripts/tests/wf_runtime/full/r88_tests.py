@@ -104,9 +104,10 @@ rec("D3 伪造 done 仍会补做真实后置", "返回成功且产物重建",
     os.path.isfile(os.path.join(directory, "task.json")))
 
 # ---- D4：旧 task.action(task.create) 有明确出口，不再永久阻塞 ----
-record = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
+_d4_dir = wf_tasks.task_dir(F, task_id) or directory
+record = json.load(open(os.path.join(_d4_dir, "task.json"), encoding="utf-8"))
 record["action"] = {"id": "sha256:" + "0" * 64, "kind": "task.create", "state": "prepared", "steps": []}
-json.dump(record, open(os.path.join(directory, "task.json"), "w", encoding="utf-8"), ensure_ascii=False)
+json.dump(record, open(os.path.join(_d4_dir, "task.json"), "w", encoding="utf-8"), ensure_ascii=False)
 rc6, payload6, _ = wf(["task-start", "--task", task_id, "--json"],
                       {"generation": writer().get("generation")})
 code6 = (payload6 or {}).get("code")

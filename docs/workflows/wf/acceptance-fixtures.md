@@ -62,8 +62,8 @@
 | F0 的 `准备定义与自举`、`验证分时解析` | 第三轮已交付 | 已由 §3 的 run repro 覆盖，不再是未覆盖项 |
 | 真实压缩的"绑定仍可读"增量观察 | 环境触发 | 下一次真实压缩后按 `d1-compaction-checkpoint.md` §1 补记 |
 | 与旧模块共存/迁移路径 | 不适用范围 | 旧内嵌模块 2026-10-28 退役，无迁移路径；见设计稿 §3 共存策略 |
-| 执行器确认的集合语义与失效传播负例（多 clone 并存不覆盖、目录移动不失效、venv 重建沿用、purge 后须重确认、repair 重建 project_id 时旧记录失效） | **已覆盖**（`repro/d21-executor-set-multi-clone.py`、`d21-executor-set-move.py`、`d21-executor-set-venv-rebuild.py`、`d21-executor-set-purge-reconfirm.py`，2026-11-06 人裁后补，双模可证伪）；其中 purge 用 project_id 重建的等价构造（`uninstall --purge` 入口第三轮），**repair 重建 project_id 时旧记录失效仍留第三轮** | 已按设计稿 §8.2「执行器配置可信」行补齐夹具用例；repair 重建标识第三轮交付后另补失效负例（`pending-decisions.md` §6） |
-| spec 多文件预算降级阶梯（缩小策展→退索引→短提醒→汇总、截断标记可见） | 设计稿 §6.2；实现只有单文件路径；**2026-11-06 人裁延期** | **延至第三轮，该轮交付后核**（见 `pending-decisions.md` §6）；未补前不得宣称该行覆盖 |
+| 执行器确认的集合语义与失效传播负例（多 clone 并存不覆盖、目录移动不失效、venv 重建沿用、purge 后须重确认、repair 重建 project_id 时旧记录失效） | **已覆盖**（`repro/d21-executor-set-multi-clone.py`、`d21-executor-set-move.py`、`d21-executor-set-venv-rebuild.py`、`d21-executor-set-purge-reconfirm.py`，2026-11-06 人裁后补，双模可证伪）；`repair --rebuild-project-id` 的旧确认删除由 `test_repair_restore.py` 覆盖（2026-11-29） | 已按设计稿 §8.2「执行器配置可信」行补齐夹具用例 |
+| spec 多文件预算降级阶梯（缩小策展→退索引→短提醒→汇总、截断标记可见） | 设计稿 §6.2；`spec --files` + `batch_load_with_budget` | 已交付（2026-11-29 人裁 B）；单测 `test_spec_budget.py`，截断条目不记完整读取 |
 | 读取留痕完整性的负例（截断条目标记 `complete=false`） | 单文件读取恒 `complete=true` | **延至第三轮，该轮交付后核**（与 budget 一并，见 `pending-decisions.md` §6）；当前负例不可构造 |
 | 历史锚点不可达（**轮次：首轮适用**） | 构造：任务开工后 `git commit --amend` 重写基线 | **已覆盖**（`repro/history-anchor-unreachable.py`，2026-11-06 人裁后补）：负例 `WF_HISTORY_UNRESOLVED` 带三出口，正例 `git reset --soft` 恢复可达后重检通过；双模可证伪 |
 | 未提交记录存在性的负例（**轮次：首轮适用**） | 构造：提交任务记录后从工作树删除该文件 | **已覆盖**（`repro/record-missing-in-worktree.py`，2026-11-06 人裁后补）：`task-check` 报 `WF_RECORD_INVALID`（JSON 带出口）、`inspect` 列 `broken_task_dirs`、恢复文件后正常；双模可证伪 |

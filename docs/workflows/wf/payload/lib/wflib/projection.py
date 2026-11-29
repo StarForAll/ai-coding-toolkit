@@ -200,7 +200,8 @@ def required_unverified(ctx, task):
     return [item for item in items if item.get("required") and not item.get("resolved")]
 
 
-def resolve(task, acceptance_id, *, kind, evidence, reason=None, impact=None, compensation=None, by="human"):
+def resolve(task, acceptance_id, *, kind, evidence, reason=None, impact=None, compensation=None,
+            by="human", quote=None, source=None, at=None):
     """记录一次未核实项的处置（S8 的 `verify resolve`）。
 
     `kind=narrow`（收窄口径）必须给齐 4.9 的四项：被收窄项 id（本参数）、不可验证的客观原因、
@@ -256,7 +257,12 @@ def resolve(task, acceptance_id, *, kind, evidence, reason=None, impact=None, co
     if problems:
         return None, problems
     resolutions = dict(task.get("unverified_resolutions") or {})
-    record = {"kind": kind, "evidence": evidence, "by": by, "at": records.now_str()}
+    record = {"kind": kind, "evidence": evidence, "by": by,
+              "at": at or records.now_str()}
+    if quote is not None:
+        record["quote"] = quote
+    if source is not None:
+        record["source"] = source
     if kind == "narrow":
         record.update({"reason": reason, "impact": impact, "compensation": compensation})
     resolutions[key] = record

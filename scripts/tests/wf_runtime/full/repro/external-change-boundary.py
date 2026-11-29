@@ -39,6 +39,8 @@ def check():
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/check.py"), FROM, TO)
     task_id, _task_dir = S.started_task(project, root, sid=SID)
+    # 任务自己的交付物：否则 work-satisfied 会先于外部边界失败（夹具补齐，不测空交付）
+    open(os.path.join(project, "pkg/task.py"), "w").write("task\n")
     notes = os.path.join(root, "notes-632.json")
     json.dump({"standard": {"conclusion": "pass", "basis": "单函数"},
                "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}},

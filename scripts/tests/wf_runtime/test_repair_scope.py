@@ -428,7 +428,7 @@ class RepairScopeTest(unittest.TestCase):
                                       "unverifiable", "conclusion", "exits"})
         self.assertEqual(set(scope["conclusion"]), {
             "decided", "verdict", "round", "check_id", "binding", "binding_blockers",
-            "check_valid", "check_blockers", "stale_extra", "applicable"})
+            "check_valid", "check_blockers", "check_attempted", "stale_extra", "applicable"})
         self.assertFalse([key for key in scope if "status" in key or "state" in key])
 
     # 21：--short 输出四条件 + exits，不输出完整事实集
@@ -835,6 +835,21 @@ class SkillDocTest(unittest.TestCase):
         loop = self.text("wf-repair-loop")
         self.assertIn("正式判定会拒绝失效 Check", loop)
         self.assertIn("不存在“先重判”的合法路径", loop)
+
+
+class CheckAttemptedExitTest(unittest.TestCase):
+    """从未 Check 的对象不产生 rerun_check 死出口。"""
+
+    def _facts(self, attempted):
+        return {"conclusion": {"check_valid": False, "check_attempted": attempted},
+                "open_blocking": [], "unverifiable": [], "review_required": False, "launches": []}
+
+    def test_first_plan_has_no_rerun_check(self):
+        self.assertEqual(review.exits_for(self._facts(False)), [])
+
+    def test_existing_check_can_be_rerun(self):
+        actions = [item["action"] for item in review.exits_for(self._facts(True))]
+        self.assertIn("rerun_check", actions)
 
 
 if __name__ == "__main__":

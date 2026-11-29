@@ -136,7 +136,7 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 
 | 字段 | 语义 | 违反时的出口 |
 |---|---|---|
-| `execution.step` | `{workflow_id, step_id, definition_digest}` | — |
+| `execution.step` | `{workflow_id, step_id, definition_digest, goal, acceptance}`（goal/acceptance 供 PRD 起草；带 id 的结构化 acceptance 由 `task-approve` 核镜像） | `WF_SEMANTIC_DECISION`（`step acceptance not mirrored`） |
 | `execution.actions[].result` | `pending→done|waived`，由 `--decision` 的 `action_result` 域派生 | `WF_SEMANTIC_DECISION`（`pending_actions`） |
 | `execution.human_points` | 步骤内人判点，须有整词覆盖其 id 的决定 | `WF_SEMANTIC_DECISION`（`missing_human_points`） |
 | `execution.verifications` | 声明摘要；同 id 必须在**已批准 plan** 里 | `WF_SEMANTIC_DECISION`（`declared_verification_not_in_plan`，出口回 Plan） |

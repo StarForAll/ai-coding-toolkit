@@ -26,6 +26,10 @@
   为步骤建任务时把该步骤的**契约**写进任务记录 `execution`：`step`（workflow/step/定义摘要）、
   `actions`（必做动作，`result` 初始 `pending`）、`human_points`、`verifications`（声明摘要）——
   它们随后由 Check 消费（见 `task-flow` 的 `control.task.check`），机制只搬运声明，不解释业务语义。
+  步骤的 `goal`/`acceptance` 随契约写进任务记录，供起草 PRD；带 `id` 的结构化 acceptance
+  在批准时核是否镜像进 `plan.acceptance`（同 id 且覆盖其 `verification_ids`），纯文本条目仍是指引。
+  **起草/批准前**把步骤声明的 verification id 与 `consume_at` 镜像进 `plan.verifications`；Check 按
+  已批准 plan 核对，缺了只能回 Plan 改 PRD 重批（不要等到 Check 才发现）。
 - 出口：快照/游标不明 → `WF_HISTORY_UNRESOLVED`；待决人判 → `WF_SEMANTIC_DECISION`（任务已异常归档时给实例层出口）。
 
 ### control.run.terminate [required · repeatable]
@@ -55,3 +59,10 @@
 - enforcement: `wflib/tasks.py::cmd_task_replace`（已交付）
 - 动作：继任者承接原前置、继承路径与在途实例映射，原任务异常归档。
 - 出口：继任者未覆盖继承路径 → 回规划；图不一致 → `WF_SEMANTIC_DECISION`。
+
+## 运行子命令（create / pause / resume / finish）
+
+- `run create`：先 `definition prepare`（人的准备范围授权）→ 人的创建授权（`--authorization`）→ 固定快照、输入与步骤适用性并首次绑定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
+- `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不释放写权。恢复实例用 `run resume`，恢复当前任务是另一个决定（`task-resume`）。
+- `run resume`：只清实例 `paused` 并记录依据；不恢复任务、不动游标。实例异常收场走 `run terminate`。
+- `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；记录组提交授权（`--decision` 的 commit 决定，可一条多路径）覆盖实例记录与快照时提交并核持久化；无授权停在 `persist_pending`（写权不释放，可补授权重入）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。

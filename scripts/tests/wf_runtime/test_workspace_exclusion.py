@@ -87,7 +87,7 @@ class WorkspaceExclusionTest(unittest.TestCase):
         with self.assertRaises(check.CheckError) as caught:
             check.run_check_scope(self.ctx, dict(self.task), [], None)
         self.assertEqual(caught.exception.code, "WF_WORKSPACE_UNRESOLVED")
-        self.assertIn(".unipi/state.json", caught.exception.facts["other_tasks"])
+        self.assertIn(".unipi/state.json", caught.exception.facts["unattributed_paths"])
         self.assertTrue(caught.exception.facts["exits"])
 
     def test_declaration_moves_the_path_to_the_excluded_bucket(self):

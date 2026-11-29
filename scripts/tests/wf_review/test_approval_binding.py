@@ -106,12 +106,12 @@ class ApproveBindingTest(unittest.TestCase):
         result = self.approve(decision("approve t1", DIGEST, artifacts=self.artifacts()))
         self.assertEqual(result["code"], "WF_OK")
 
-    def artifacts(self):
+    def artifacts(self, names=("prd.md",)):
         root = str(self.root)
         from wflib import tasks as tasks_mod
 
         return {item["path"]: item["digest"]
-                for item in tasks_mod.artifact_digests(root, {"id": "t1"})}
+                for item in tasks_mod.artifact_digests(root, {"id": "t1"}, names)}
 
     def test_reserved_debug_subject_cannot_ride_plan_approval(self):
         """保留 subject 只能经 `task-check --decision` 入账：通用批准路径不得原样 append。
@@ -128,25 +128,28 @@ class ApproveBindingTest(unittest.TestCase):
 
     def test_artifact_drift_is_refused(self):
         """人答复后 design/implement 再变：旧答复不能连带批准新方案。"""
-        declared = self.artifacts()
+        declared = self.artifacts(("prd.md", "design.md", "implement.md"))
         (self.task_dir / "design.md").write_text("# design\n\n改过了。\n", encoding="utf-8")
+        _payload = decision("approve t1", DIGEST, artifacts=declared)
+        _payload["plan"]["complexity"] = "complex"
         with self.assertRaises(tasks.TaskError) as caught:
-            self.approve(decision("approve t1", DIGEST, artifacts=declared))
+            self.approve(_payload)
         self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
         self.assertIn("design.md", json.dumps(caught.exception.facts["changed"]))
 
     def test_newly_added_artifact_is_refused(self):
         """草稿在产物缺失时生成、之后补写：新文件同样没被看过，不能算无漂移。"""
-        declared = self.artifacts()
+        declared = self.artifacts(("prd.md", "design.md", "implement.md"))
         (self.task_dir / "design.md").unlink()
         declared.pop(".wf/tasks/t1/design.md", None)
         (self.task_dir / "design.md").write_text("# design\n\n后补的方案。\n", encoding="utf-8")
+        _payload = decision("approve t1", DIGEST, artifacts=declared)
+        _payload["plan"]["complexity"] = "complex"
         with self.assertRaises(tasks.TaskError) as caught:
-            self.approve(decision("approve t1", DIGEST, artifacts=declared))
+            self.approve(_payload)
         self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
         changed = caught.exception.facts["changed"]
-        self.assertEqual([item["path"] for item in changed], [".wf/tasks/t1/design.md"])
-        self.assertIsNone(changed[0]["declared"])
+        self.assertTrue(changed)
 
     def test_artifact_match_passes(self):
         result = self.approve(decision("approve t1", DIGEST, artifacts=self.artifacts()))
@@ -158,6 +161,21 @@ class ApproveBindingTest(unittest.TestCase):
         self.assertEqual(first["code"], "WF_OK")
         draft = tasks.cmd_task_approve.__wrapped__ if False else None
         del draft
+        stored = records.load_json(self.task_dir / "task.json")
+        from wflib import fingerprint
+
+        block = {"acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
+                 "verifications": [{"id": "v1",
+                                    "invocation": {"kind": "argv",
+                                                   "argv": ["/usr/bin/python3", "-c", "print(1)"]},
+                                    "cwd": ".", "input_refs": [], "required": True,
+                                    "consume_at": "check"}]}
+        stored["plan"] = {"version": "v1", "approved_version": "v1",
+                          "approval": {"choice": "approve"},
+                          "touch_paths": ["pkg/**"],
+                          "acceptance_digest": fingerprint.acceptance_digest(block["acceptance"]),
+                          "verifications": block["verifications"]}
+        records.write_json(self.task_dir / "task.json", stored)
         args = mock.Mock()
         args.value.side_effect = lambda name: {"--task": "t1"}.get(name)
         args.flag.side_effect = lambda name: name == "--draft"

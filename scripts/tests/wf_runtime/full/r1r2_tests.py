@@ -72,7 +72,7 @@ task1, gen1, dir1, d1 = make_task("R1 基线整批", [".wf/spec/**"], "sess-R12"
 approve(task1, d1, gen1)
 wf(["task-start", "--task", task1, "--json"], {"generation": gen1})
 files = [
-    {"path": ".wf/spec/first.md", "content": "# first\n", "before": None},
+    {"path": ".wf/spec/first.md", "content": wfdrive.spec_doc("# first\n"), "before": None},
     {"path": "../escape.md", "content": "# escape\n", "before": None}]
 proposal = {"files": files,
             "approval": {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
@@ -91,8 +91,8 @@ os.makedirs(os.path.join(F, ".wf/spec/blocked-dir"), exist_ok=True)
 deny = wfdrive.deny_writes(os.path.join(F, ".wf/spec/blocked-dir"))  # 空目录注入：助手哨兵保证探针有目标
 try:
     files2 = [
-        {"path": ".wf/spec/first.md", "content": "# first\n", "before": None},
-        {"path": ".wf/spec/blocked-dir/x.md", "content": "# blocked\n", "before": None}]
+        {"path": ".wf/spec/first.md", "content": wfdrive.spec_doc("# first\n"), "before": None},
+        {"path": ".wf/spec/blocked-dir/x.md", "content": wfdrive.spec_doc("# blocked\n"), "before": None}]
     proposal2 = {"files": files2,
                  "approval": {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                               "subject": "baseline proposal r1", "choice": "approve",
@@ -108,8 +108,8 @@ try:
         f"kind={pending.get('kind')} state={pending.get('state')}",
         pending.get("kind") == "baseline.apply" and pending.get("state") != "done")
     first_action = pending.get("id")
-    files3 = [{"path": ".wf/spec/first.md", "content": "# different\n", "before": None},
-              {"path": ".wf/spec/blocked-dir/x.md", "content": "# different\n", "before": None}]
+    files3 = [{"path": ".wf/spec/first.md", "content": wfdrive.spec_doc("# different\n"), "before": None},
+              {"path": ".wf/spec/blocked-dir/x.md", "content": wfdrive.spec_doc("# different\n"), "before": None}]
     json.dump({"files": files3,
                "approval": {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                             "subject": "baseline proposal r1", "choice": "approve",

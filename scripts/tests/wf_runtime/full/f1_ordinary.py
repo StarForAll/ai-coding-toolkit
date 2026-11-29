@@ -102,7 +102,7 @@ at = "2026-11-03T02:00:00.000000Z"
 json.dump([
     {"source": "human terminal (session B)", "at": at, "subject": f"approve {task_id}",
      "object_digest": prd_digest,
-     "artifacts": wfdrive.plan_artifacts(f"approve {task_id}"),
+     "artifacts": wfdrive.plan_artifacts(f"approve {task_id}", complexity="light"),
      "choice": "approve", "reason": "范围两个文件，验收机械可核"},
     {"source": "human terminal (session B)", "at": at, "subject": "plan-q-1：是否按轻量处理",
      "object_digest": prd_digest, "choice": "是", "reason": "接受推荐项"},

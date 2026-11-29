@@ -111,7 +111,7 @@ def build_task(title, sid):
     json.dump([_approve], open(wfdrive.temp("r68_a.json"), "w"))
     wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r68_a.json"), "--json"],
        {"generation": genv, "complexity": "complex"}, sid)
-    open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
+    open(os.path.join(F, "pkg/a.py"), "w").write(f"a\n{title}\n")
     wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, sid)
     wf(["task-check", "--task", task_id, "--review-notes", NOTES,
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, sid)
@@ -251,7 +251,7 @@ os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
 
 
 def baseline(name, choice="approve", bind=True, before="__omit__", content=None):
-    files = [{"path": ".wf/spec/rules/r68b.md", "content": content or f"# {name}\n"}]
+    files = [{"path": ".wf/spec/rules/r68b.md", "content": content or wfdrive.spec_doc(f"# {name}\n")}]
     if before != "__omit__":
         files[0]["before"] = before
     body = {"files": files,
@@ -287,8 +287,8 @@ blocked = os.path.join(locked, "r68d.md")
 open(blocked, "w").write("# 占位\n")
 deny = wfdrive.deny_writes(locked)  # 三探针等价契约（chmod 层/ro bind mount 按探针选择）
 try:
-    files = [{"path": ".wf/spec/rules/r68c.md", "content": "# c\n", "before": None},
-             {"path": ".wf/spec/locked/r68d.md", "content": "# d\n",
+    files = [{"path": ".wf/spec/rules/r68c.md", "content": wfdrive.spec_doc("# c\n"), "before": None},
+             {"path": ".wf/spec/locked/r68d.md", "content": wfdrive.spec_doc("# d\n"),
               "before": "sha256:" + hashlib.sha256(open(blocked, "rb").read()).hexdigest()}]
     body = {"files": files,
             "approval": {"source": "human", "at": AT, "subject": "r68 resume", "choice": "approve",

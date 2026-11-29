@@ -14,7 +14,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import check, cli  # noqa: E402
+from wflib import check, cli, session  # noqa: E402
 
 
 class WriterBusyProjectionTest(unittest.TestCase):
@@ -61,6 +61,50 @@ class WriterBusyProjectionTest(unittest.TestCase):
     def test_writer_handover_accept_needs_activation(self):
         self.assertTrue(cli._needs_activation("writer-handover", ["writer-handover", "accept"]))
         self.assertTrue(cli._needs_activation("writer-handover", ["writer-handover", "begin"]))
+
+
+class RotationReadyTest(unittest.TestCase):
+    """受控换绑：暂停/未开工对象在写权释放后允许轮换；写权由 _rotate_session 另核。"""
+
+    def _root(self, task):
+        import json
+        import os
+        import tempfile
+        root = tempfile.mkdtemp(prefix="wf-rotate-")
+        directory = os.path.join(root, ".wf", "tasks", f"{task['id']}-task")
+        os.makedirs(directory)
+        with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
+            json.dump(task, handle)
+        return root
+
+    def test_not_started_task_can_be_left_for_later_bind(self):
+        root = self._root({"id": "t-1", "status": "not_started", "paused": False})
+        binding = {"object": {"kind": "task", "id": "t-1"}}
+        self.assertTrue(session.object_rotation_ready(root, binding))
+
+    def test_paused_in_progress_task_allows_rotation(self):
+        root = self._root({"id": "t-1", "status": "in_progress", "paused": True})
+        binding = {"object": {"kind": "task", "id": "t-1"}}
+        self.assertTrue(session.object_rotation_ready(root, binding))
+
+    def test_in_flight_unpaused_task_still_blocks(self):
+        root = self._root({"id": "t-1", "status": "in_progress", "paused": False})
+        binding = {"object": {"kind": "task", "id": "t-1"}}
+        self.assertFalse(session.object_rotation_ready(root, binding))
+
+
+class HandoverReceiverKeyShapeTest(unittest.TestCase):
+    """转抄错 key 的形态校验（2026-11-29）：错形态不得进入 recovering 后才靠 repair。"""
+
+    def test_accepts_a_real_session_key(self):
+        self.assertIsNone(cli.handover_receiver_key_problem("a" * 64))
+
+    def test_rejects_short_or_uppercase_keys(self):
+        for value in ("deadbeef", "b" * 63, "A" * 64, "", None):
+            problem = cli.handover_receiver_key_problem(value)
+            self.assertIsNotNone(problem, value)
+            self.assertIn("64 lowercase hex", problem["reason"])
+            self.assertEqual(problem["expected"], "接收方 `enable --json` 的 facts.session_key")
 
 
 class HandoverScopeTest(unittest.TestCase):
@@ -124,3 +168,40 @@ class AcceptBindingSyncTest(unittest.TestCase):
         self.assertEqual(kwargs["object"], {"kind": "task", "id": "t-1"})
         self.assertEqual(kwargs["current_task"], "t-1")
         self.assertIn("binding_digest", kwargs)
+
+
+class HandoverCancelTest(unittest.TestCase):
+    """取消交接是唯一实现（final-audit F4）：发起方专用、回空闲、接收者随后不能再 accept。"""
+
+    def _recovering(self):
+        from wflib import writer
+
+        record = dict(writer.initial_record(), schema_version=writer.SUPPORTED_SCHEMA,
+                      state="recovering", generation=4,
+                      handover={"from": "sess-a", "receiver_session_key": "sess-b",
+                                "object_or_preparation": {"kind": "task", "id": "t-1"},
+                                "decision": {"choice": "handover"}, "invalidated_generation": 4})
+        return writer, record
+
+    def test_only_initiator_can_cancel(self):
+        from wflib import writer as writer_mod
+
+        _w, record = self._recovering()
+        with self.assertRaises(writer_mod.WriterError):
+            writer_mod.handover_cancel(record, from_session_key="sess-b")
+
+    def test_cancel_returns_idle_and_blocks_accept(self):
+        writer_mod, record = self._recovering()
+        updated = writer_mod.handover_cancel(record, from_session_key="sess-a")
+        self.assertEqual(updated["state"], "idle")
+        self.assertIsNone(updated["handover"])
+        self.assertEqual(updated["generation"], 5)
+        self.assertEqual(updated["revision"], 1)
+        with self.assertRaises(writer_mod.WriterError):
+            writer_mod.handover_accept(updated, session_key="sess-b", scope={"kind": "task", "id": "t-1"})
+
+    def test_cancel_requires_recovering(self):
+        writer_mod, record = self._recovering()
+        idle = dict(record, state="idle", handover=None)
+        with self.assertRaises(writer_mod.WriterError):
+            writer_mod.handover_cancel(idle, from_session_key="sess-a")

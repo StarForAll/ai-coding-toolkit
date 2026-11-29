@@ -17,7 +17,9 @@
 
 - 时点：`before_execute`（开工前完成一期）。Check 与 Finish 是对**当前读到的内容**重核（版本/哈希/是否完整），不新开期次、不另建「Check 必须再读一次」的回执。
 - enforcement: `wflib/cli.py::cmd_spec`（写本会话读取侧车）＋ `wflib/tasks.py::spec_loaded_fact`（核验全文与版本）
-- 动作：按策展清单逐文件读取正文；日志/摘要不算完整读取。
+- 动作：按策展清单逐文件读取正文；日志/摘要不算完整读取。多份一起读时用 `spec --files` 走预算总量
+  （截断条目只给索引/短提醒，依赖前逐个 `--file` 读全）。
+- 项目存在规则 spec 但本任务无相关规则时，必须显式 `task-curate --none --purpose <依据>`；空策展不再真空通过。
 - 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；换会话必须重读。
 
 ### task.work-satisfied [required · once]
@@ -54,7 +56,7 @@
 - 时点：归档前（before_archive）
 - enforcement: `wflib/tasks.py::cmd_task_knowledge`（写入）＋ `wflib/gates.py::verify_step`（核验）
 - 动作：知识处置留痕：`no-update` 或 `updated`；curation 显式存在（允许为空数组）。
-- 出口：缺处置记录 → `WF_SEMANTIC_DECISION`；字段缺失 → `WF_RECORD_INVALID`。
+- 出口：缺处置记录 → `WF_ACTION_INCOMPLETE`（AI 在授权内补 `task-knowledge`）；字段缺失 → `WF_RECORD_INVALID`。
 
 ### task.retrospective-done [required · once]
 
@@ -136,7 +138,7 @@
   `choice=done|waived`（subject 含动作 id）、步骤内人判点须有对应决定、定义声明的验证 id 须出现在
   已批准 `plan.verifications` 里；缺任何一项即停（出口见下）。
   另提供 `--run-verification <id>`：只跑一条已批准验证并记一次运行（`execution.verification_runs`），
-  **不产生 Check 结论、不动 check/锚点**——供 TDD 的红证据消费，与 `--decision/--review-notes` 互斥。
+  **不产生 Check 结论、不动 check/锚点**——供 TDD 的红证据消费，与 `--decision/--review-notes/--workspace-exclusion` 互斥。
 - 出口：五步任一失败按其码返回，不写可 pass 的结果；契约未兑现 → `WF_SEMANTIC_DECISION`（列出缺哪类），
   单次运行只回报运行事实（退出码/日志/身份摘要），不据此判 pass。
 

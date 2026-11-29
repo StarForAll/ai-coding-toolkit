@@ -841,7 +841,13 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
     if step_id == "task.knowledge-disposed":
         knowledge = task.get("knowledge")
         if not isinstance(knowledge, dict) or not knowledge.get("decision"):
-            return False, "WF_SEMANTIC_DECISION", {"reason": "knowledge disposition missing"}
+            # 知识处置是 AI 在授权内的判断（可合法 no-update），不是人裁语义；
+            # 用 blocked + 可执行出口，别把 AI 送去"找人裁定"。
+            return False, "WF_ACTION_INCOMPLETE", {
+                "reason": "knowledge disposition missing",
+                "exits": ["无知识更新：运行 `wf task-knowledge --task <id> --no-update`；"
+                          "有更新：按 `wf help task-knowledge` 的 changes 记录后重跑 archive"],
+            }
         if not isinstance(task.get("curation"), list):
             return False, "WF_RECORD_INVALID", {"reason": "curation field missing"}
         return True, None, {}

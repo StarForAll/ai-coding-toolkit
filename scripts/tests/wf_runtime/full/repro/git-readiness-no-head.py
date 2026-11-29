@@ -17,10 +17,10 @@ import _harness as H
 import _review_flow as F
 
 SID = "sess-627"
-FROM = ('        if not head:\n'
-        '            raise TaskError("WF_CAPABILITY_UNAVAILABLE", {"reason": "no HEAD commit"})\n')
-TO = ('        if False:  # 注入：无 HEAD 也放行\n'
-      '            raise TaskError("WF_CAPABILITY_UNAVAILABLE", {"reason": "no HEAD commit"})\n')
+FROM = ('    if not scope.head(root):\n'
+        '        return {"reason": "no HEAD commit", "missing": "git HEAD", "exits": skeleton_exits}\n')
+TO = ('    if False:  # 注入：无 HEAD 也放行\n'
+      '        return {"reason": "no HEAD commit", "missing": "git HEAD", "exits": skeleton_exits}\n')
 
 
 def check():

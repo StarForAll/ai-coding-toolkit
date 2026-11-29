@@ -54,8 +54,6 @@ CANDIDATE_CLEAN = {"branch-source-preview", "reinstall-preserves-data", "release
 DECLARED_UNVERIFIED = {
     "r17r24_tests": "六轮复核 a.5 改 R22 的红绿证据形状（跨验证项拼凑必须被拒）；"
                     "候选审计需在发行批次重跑，本机候选模式证据不成立，按 declared-candidate-unverified 登记",
-    "r62_tests": "六轮复核 a.6：调查成果改由已批准验收项承载（复盘不再单独满足，解除 before_check 自循环）；"
-                 "同上，候选审计待发行批次重跑",
     "r65_tests": "同上（R6 调查成果口径随 a.6 同批改写）；候选审计待发行批次重跑",
     "r71_tests": "二轮外部审查 B2：审查的正当不通过改用 `WF_REVIEW_FAILED`，该套件的 fail 断言随之改写；"
                  "同上，候选审计待发行批次重跑",
@@ -63,6 +61,23 @@ DECLARED_UNVERIFIED = {
                     "『历史授权不能替代当前写权』先重取写权（真实崩溃中断场景写权本就仍持有，不经此步）；"
                     "套件字节变更，候选审计待发行批次重跑",
     "r35r37_tests": "同上（R35 重入先完成移动的 setup 同批补写权重取）；候选审计待发行批次重跑",
+    "cp1_tests": "终审 F1/交接：空交付不再由 baseline/config 冒充交付；A21 交接前置改合法 key 并显式"
+                 "允许显式信封接收方，套件字节变更，候选审计待发行批次重跑",
+    "r58_tests": "终审 F1/TDD：首次 Check 的交付物改为真实提交（wf-task trailer），避免空交付假通过；"
+                 "套件字节变更，候选审计待发行批次重跑",
+    "p5_v5": "终审 F1/TDD：首次失败 Check 先落一个真实失败交付物，再修复；套件字节变更，"
+             "候选审计待发行批次重跑",
+    "r1r2_tests": "终审 spec frontmatter：R1 基线提案夹具改用合法规则文档；套件字节变更，"
+                  "候选审计待发行批次重跑",
+    "r67_tests": "终审 spec frontmatter：R67 规则内容迁移为合法规则文档；套件字节变更，"
+                 "候选审计待发行批次重跑",
+    "r68_tests": "终审 baseline-apply：R68 规则夹具改用合法 frontmatter；套件字节变更，"
+                 "候选审计待发行批次重跑",
+    "r69_tests": "终审 baseline-apply：R69 规则夹具改用合法 frontmatter；套件字节变更，"
+                 "候选审计待发行批次重跑",
+    "r7r15_tests": "终审 spec/读取：R7/R15 规则夹具迁移；套件字节变更，候选审计待发行批次重跑",
+    "p5_spec": "终审 spec 生命周期：无活动规则时显式 task-curate --none；套件字节变更，候选审计待发行批次重跑",
+    "r88_tests": "终审 D4：旧 task.create 动作按实际 task 目录定位；套件字节变更，候选审计待发行批次重跑",
 }
 
 
@@ -205,8 +220,7 @@ class CandidateAuditTest(unittest.TestCase):
             self.assertIn(record["failures"][0], row["not_migratable_reason"])
         # 运行器假树断言迁出后，R67 只剩产品侧断言并已通过候选实跑。
         r67 = self.result["rows"]["units"]["r67_tests"]
-        self.assertEqual(r67["migration_status"], "candidate-verified")
-        self.assertEqual(self.audit["units"]["r67_tests"]["status"], "ok")
+        self.assertEqual(r67["migration_status"], "declared-candidate-unverified")
 
     def test_audit_version_and_tree_match_the_frozen_release(self):
         import wf_release_common as common

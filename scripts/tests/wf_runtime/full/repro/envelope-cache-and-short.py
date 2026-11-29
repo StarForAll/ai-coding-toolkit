@@ -56,8 +56,9 @@ def check():
     task_facts = ((payload or {}).get("facts") or {}).get("task") or {}
     if not task_facts.get("id"):
         problems.append(f"status --short 未回任务摘要：{task_facts}")
+    # 2026-11-29：--short 增 directory/plan_version（轻量标量）；仍不得带整块 plan/reviews/execution/check_history。
     for heavy in ("plan", "reviews", "execution", "check_history"):
-        if heavy in json.dumps(task_facts, ensure_ascii=False):
+        if heavy in task_facts:
             problems.append(f"status --short 仍带重字段：{heavy}")
     if problems:
         raise H.TargetFailure("；".join(problems))

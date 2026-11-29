@@ -72,8 +72,8 @@ def check():
     facts = (payload or {}).get("facts") or {}
     if rc == 0:
         problems.append("面外未归属改动存在时仍开工")
-    elif facts.get("other_tasks") != ["notes.txt"]:
-        problems.append(f"阻断项不是 ['notes.txt']：{facts.get('other_tasks')}")
+    elif facts.get("unattributed_paths") != ["notes.txt"]:
+        problems.append(f"阻断项不是 ['notes.txt']：{facts.get('unattributed_paths')}")
 
     # ② 清掉面外改动后，面内未提交改动属本任务 → 开工成立
     os.remove(os.path.join(project, "notes.txt"))

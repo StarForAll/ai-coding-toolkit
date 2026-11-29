@@ -226,8 +226,22 @@ class ReleaseSuccessExitTest(unittest.TestCase):
              mock.patch.object(cli, "_release_writer_locked",
                                return_value=({"generation": 4}, {"ok": True})):
             result = cli._writer_release(ctx)
-        self.assertIn("恢复并完成该对象", result["next"])
-        self.assertIn("暂停不解除在途绑定", result["next"])
+        # 2026-11-29 人裁：暂停并释放写权后可在同边界轮换；仍保留 task-resume 出口。
+        self.assertIn("enable --new-session", result["next"])
+        self.assertIn("task-resume", result["next"])
+
+
+class ReleaseNotStartedTest(unittest.TestCase):
+    """未开工任务没有业务改动，写权可释放（受控换绑的前置）。"""
+
+    def test_not_started_task_is_releasable(self):
+        self.assertTrue(tasks.ensure_releasable({"id": "t", "status": "not_started"}))
+
+    def test_in_flight_unpaused_task_has_exit(self):
+        with self.assertRaises(tasks.TaskError) as caught:
+            tasks.ensure_releasable({"id": "t", "status": "in_progress", "paused": False})
+        self.assertTrue(caught.exception.next)
+        self.assertIn("exits", caught.exception.facts)
 
 
 class TaskFactsDirectoryTest(unittest.TestCase):

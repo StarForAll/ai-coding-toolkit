@@ -84,10 +84,7 @@ class ApproveDraftFactsTest(unittest.TestCase):
 
     def test_draft_entry_prefills_plan(self):
         entry = next(item for item in self.draft()["facts"]["draft"] if item["choice"] == "approve")
-        self.assertEqual(entry["plan"], {"complexity": "light", "tdd": False})
-        # 机械修订不是重新批准，不带分级（否则等价链看起来像人重新分级）
-        mechanical = next(item for item in self.draft()["facts"]["draft"] if item["choice"] == "机械修订")
-        self.assertNotIn("plan", mechanical)
+        self.assertEqual(entry["plan"], {"complexity": "light"})
 
     def test_project_default_tdd_reaches_draft(self):
         config = json.loads((self.root / ".wf/project-config.json").read_text(encoding="utf-8"))
@@ -165,7 +162,7 @@ class ApproveDraftFactsTest(unittest.TestCase):
         self.assertEqual(result["code"], "WF_OK")
         plan = records.load_json(self.task_dir / "task.json")["plan"]
         self.assertEqual(plan["confirmed_source"], "decision")
-        self.assertEqual(plan["human_inputs"], {"complexity": "light", "tdd": False})
+        self.assertEqual(plan["human_inputs"], {"complexity": "light"})
 
     def test_missing_plan_is_recorded_as_proposed(self):
         result = self.approve(self._decision(with_plan=False))

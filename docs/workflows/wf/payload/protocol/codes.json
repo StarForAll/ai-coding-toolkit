@@ -6,7 +6,7 @@
       "tier": "blocked"
     },
     "WF_APPROVAL_MISSING": {
-      "exit": "对当前规划版本取得人批准",
+      "exit": "若规划已变：task-replan → task-approve → task-start；只是排版/转义走 task-approve 的机械修订",
       "prohibited_repairs": "不补写伪批准；不沿用旧版本批准",
       "tier": "blocked"
     },
@@ -21,7 +21,7 @@
       "tier": "blocked"
     },
     "WF_CAPABILITY_UNAVAILABLE": {
-      "exit": "改用已交付路径，或等所属轮次交付",
+      "exit": "按 next/facts.exits 给出的具体出口；没有具体出口时报告该能力未交付（不自行降级或绕过）",
       "prohibited_repairs": "不退回无锁运行；不猜兼容格式",
       "tier": "blocked"
     },
@@ -196,7 +196,7 @@
       "tier": "blocked"
     },
     "WF_WORKSPACE_UNRESOLVED": {
-      "exit": "外来未提交改动先判归属：本任务交付按规则记录；人不认领的写排除声明（choice=排除外来改动 + paths + by/at/quote/source）后 --workspace-exclusion 重跑；面外路径不猜，回 Plan 或请人确认。写权前置变体（其他对象的未处置保留 WIP）：由各 blocked[].task 的持有方实际处置（提交/移走/具名承接）或 blocked[].preparation 的准备会话 `definition prepare --end` 处置；人裁决只决定由谁处置、不解除；排除声明与重跑 Check 对该变体不适用；写权记录残留走 repair",
+      "exit": "按 next/facts.exits；若当前入口没有 exits，按 wf help <命令> 的提示处置；只有 task-start/task-check 接受 --workspace-exclusion",
       "prohibited_repairs": "不 stash、不捎带、不丢弃他人改动",
       "tier": "needs_decision"
     },

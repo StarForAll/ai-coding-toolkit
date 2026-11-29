@@ -20,9 +20,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import wfdrive as _wfdrive  # noqa: E402
 
 
-def plan_artifacts(root, subject):
+def plan_artifacts(root, subject, complexity=None):
     """批准决定要绑的产物摘要（repro 的 project 是临时目录）。"""
-    return _wfdrive.plan_artifacts_in(root, subject)
+    return _wfdrive.plan_artifacts_in(root, subject, complexity)
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))

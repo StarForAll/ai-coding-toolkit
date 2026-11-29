@@ -504,7 +504,9 @@ def deploy(args):
         f"规则摘要：{manifest['compatibility']['rules_digest']}",
         f"托管段：{gitignore.get('action')}",
         f"平台：{json.dumps(all_platforms(), ensure_ascii=False)}（全部支持平台已装）",
-        "下一步：人执行 wf.py confirm-executor --scope system，然后 /wf-start",
+        "下一步：人执行 wf.py confirm-executor --scope system，然后 /wf-start"
+        + ("" if _head_ready(args.target)
+           else "；项目还没有 HEAD：先按安装清单提交框架骨架（.wf/、.gitignore 与技能根）"),
     ])
     return emit({"ok": True, "message": message, "installation": installation,
                  "manifest": {"version": manifest["version"],
@@ -548,6 +550,14 @@ def verify_installed(target, args, manifest, skill_roots):
     shim = argparse.Namespace(target=target, source=common.SOURCE_ROOT,
                               json=bool(args.json), confirm=True)
     return _INSTALL.verify_installed(shim, manifest, skill_roots)
+
+
+def _head_ready(target):
+    try:
+        return subprocess.run(["git", "-C", target, "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, check=False).returncode == 0
+    except OSError:
+        return False
 
 
 def main(argv=None):

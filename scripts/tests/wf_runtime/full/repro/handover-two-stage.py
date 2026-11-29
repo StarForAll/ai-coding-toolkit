@@ -40,16 +40,10 @@ def check():
         H.patch(os.path.join(project, ".wf/lib/wflib/writer.py"),
                 '        handover=None,\n'
                 '        checkpoint=checkpoint,\n'
-                '    )\n'
-                '\n'
-                '\n'
-                'def maintenance_acquire',
+                '    )',
                 '        handover=None,\n'
                 '        checkpoint=None,  # 注入：接受时抹掉检查点\n'
-                '    )\n'
-                '\n'
-                '\n'
-                'def maintenance_acquire')
+                '    )')
         # 第三个注入面：交接中间态的出口不再点名 accept（接收方路径必须能区分）
         H.patch(os.path.join(project, ".wf/lib/wflib/cli.py"),
                 '        exits = ["接收方运行 `wf writer-handover accept`（只有 handover.receiver_session_key 声明的会话可接收）",\n'
@@ -73,11 +67,11 @@ def check():
     # 接收前更正：先用错 key 发起，再在同一 recovering 重发正确 key；不应升级为 repair。
     rc_wrong, payload_wrong = H.cli(
         project, ["writer-handover", "begin", "--to", "f" * 64,
-                  "--decision", dec_path, "--json"],
+                  "--decision", dec_path, "--allow-unverified-receiver", "--json"],
         sid=sid_a, inputs={"generation": H.generation(project)})
     rc_begin, payload_begin = H.cli(
         project, ["writer-handover", "begin", "--to", _receiver_key(project, sid_b),
-                  "--decision", dec_path, "--json"],
+                  "--decision", dec_path, "--allow-unverified-receiver", "--json"],
         sid=sid_a, inputs={"generation": H.generation(project)})
 
     problems = []

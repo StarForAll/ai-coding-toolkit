@@ -55,8 +55,9 @@ rec("准备：批准", "pass", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["task-start", "--task", task_id, "--json"], inputs)
 rec("准备：开工", "pass", (payload or {}).get("code"), rc == 0)
 
+open(os.path.join(F, "flag.txt"), "w").write("bad\n")
 json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "fail", "basis": "flag.txt 尚未创建"}},
+           "requirement": {"conclusion": "fail", "basis": "flag.txt 内容不对"}},
           open(wfdrive.temp("v5_notes_fail.json"), "w"))
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("v5_notes_fail.json"), "--json"], inputs)
 rec("首次 Check（验证失败）", "blocked WF_CHECK_FAILED", f"{(payload or {}).get('code')} exit={rc}",

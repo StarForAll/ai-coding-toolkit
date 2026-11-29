@@ -116,6 +116,19 @@ class DeliverySetTest(unittest.TestCase):
         self.assertIn(".wf/spec/rule.md", tasks.pending_delivery_paths(
             SimpleNamespace(root=root), task))
 
+    def test_anchor_inputs_are_not_unconditional_delivery(self):
+        """baseline/config 是锚点输入；没有本任务改动时不得让空交付通过 work-satisfied。"""
+        root = _repo()
+        _write(os.path.join(root, ".wf", "baseline.md"), "# baseline\n")
+        _write(os.path.join(root, ".wf", "project-config.json"), '{"schema_version": 1}\n')
+        task = _task(plan={"touch_paths": ["src/never_changed.py"]},
+                     entry_snapshot={"touch_paths": ["src/never_changed.py"]})
+        delivery = scope.delivery_set(root, task)
+        self.assertEqual(delivery["paths"], [])
+        satisfied, code, _facts = tasks.work_satisfied_fact(SimpleNamespace(root=root), task)
+        self.assertFalse(satisfied)
+        self.assertEqual(code, "WF_CHECK_FAILED")
+
     def test_new_file_can_be_covered_by_expansion(self):
         """新增文件不在 `git ls-files` 里：扩面确认必须把未跟踪文件算作真实区域。"""
         root = _repo()

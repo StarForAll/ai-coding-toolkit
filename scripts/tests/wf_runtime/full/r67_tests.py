@@ -96,11 +96,11 @@ rc, payload, _ = wf(["task-start", "--task", task1, "--json"], {"generation": ge
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
 clean()
 os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
-open(os.path.join(F, ".wf/spec/rules/r67.md"), "w").write("# 规则\n")
+open(os.path.join(F, ".wf/spec/rules/r67.md"), "w").write(wfdrive.spec_doc("# 规则\n"))
 
 
 def proposal(name, extra=None):
-    files = [{"path": ".wf/spec/rules/r67b.md", "content": f"# 规则二 {name}\n", "before": None}]
+    files = [{"path": ".wf/spec/rules/r67b.md", "content": wfdrive.spec_doc(f"# 规则二 {name}\n"), "before": None}]
     body = {"files": files,
             "approval": {"source": "human", "at": AT, "subject": "r67 baseline", "choice": "approve",
                          "object_digest": _proposal_digest(files), "reason": "R67"}}
@@ -134,7 +134,7 @@ for state, key in (("paused", "paused"), ("suspended", "suspended")):
 
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal",
                      wfdrive.temp("r67_noapproval.json") if os.path.exists(wfdrive.temp("r67_noapproval.json")) else
-                     json.dump({"files": [{"path": ".wf/spec/rules/r67c.md", "content": "# 三\n", "before": None}]},
+                     json.dump({"files": [{"path": ".wf/spec/rules/r67c.md", "content": wfdrive.spec_doc("# 三\n"), "before": None}]},
                                open(wfdrive.temp("r67_noapproval.json"), "w")) or wfdrive.temp("r67_noapproval.json"), "--json"],
                     {"generation": gen()}, "sess-M1")
 rec("2b 无批准引用的提案被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),

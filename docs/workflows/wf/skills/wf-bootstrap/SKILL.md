@@ -13,14 +13,14 @@ user-invoked: true
 
 1. 清点本地事实：代码、测试、已有文档、本地命令。命令缺失就写“缺失 + 核验出口”，不猜。
 2. 起草接入 PRD（`task-new --kind bootstrap`），机读块列出触碰面（`.wf/baseline.md`、`.wf/project-config.json`、`.wf/spec/**`）与可立即运行的基本核验。
-3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树，先用 `baseline-apply` 的
+3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 而本任务无相关规则时，`task-curate --none --purpose <依据>`，先用 `baseline-apply` 的
    只读预览取 `proposal_digest`，请人对该摘要批准（决定文件的 `object_digest` 写 `proposal_digest`），
    再用同一批文件与人的批准决定成组落盘——提案由入口生成，不手写 proposal JSON。
    旗标拼写与示例见 `wf help baseline-apply`。
 4. 从代码推断的技术事实标 `verified_at: extracted`，不伪造核实日期。
    起草的 spec 规则文件须带 frontmatter 结构（照 `.wf/templates/spec/rule.md` 骨架：
    `schema_version: 1`、`paths`、`status: "active"`、`verified_at`、`author`、`counterexample`）——
-   缺 frontmatter 的规则不参与匹配，问题要到巡检（`inspect`）才暴露。
+   缺 frontmatter 的规则会在 `baseline-apply` 写入时或 Check 读取时被拒，不会静默进入规则集。
 5. `task-check` → 人调用 `wf-finish` → `archive`。
 
 ## 证据文件纪律

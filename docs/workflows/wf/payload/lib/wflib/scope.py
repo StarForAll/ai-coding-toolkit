@@ -793,6 +793,9 @@ def classify_candidates(root, task, receipts=None):
     _pre_set = set(entry.get("preexisting_uncommitted") or [])
     preexisting_in_scope = sorted(
         path for path in buckets["e"] if path in uncommitted and path in _pre_set)
+    granted_preexisting = sorted(
+        path for path in preexisting_in_scope
+        if expand_patterns and expand_covered["hit"](path))
     exclusions = exclusion_states(root, task)
     applied_paths = {item["path"] for item in exclusions["applied"]}
     if applied_paths:
@@ -817,6 +820,8 @@ def classify_candidates(root, task, receipts=None):
         "exclusions": exclusions,
         # d 档的展开事实（谁在争抢）：交人裁决时要看到双方，不能只给一个裸路径
         "conflicts": conflicts,
+        # 预存在面内路径里被 expand 授权覆盖的集合（事实回显；授权不能替代人工归属判断）
+        "granted_preexisting": granted_preexisting,
     }
 
 
@@ -826,8 +831,10 @@ def delivery_set(root, task, receipts=None, classified=None):
     构成（机制稿 §3.5 的真实触碰路径口径）：
     - `e` 桶：归属本任务且命中批准触碰面；
     - 已由 `expand` 确认覆盖的 `f` 桶路径（先确认后改，K6 第 4 类）；
-    - 未释放的策展路径（任务声明要读/改的 spec）；
-    - `.wf/baseline.md` / `.wf/project-config.json`（存在即入锚点输入）。
+    - 未释放的策展路径（任务声明要读/改的 spec）。
+
+    `.wf/baseline.md` / `.wf/project-config.json` **不是无条件交付**：它们是锚点输入
+    （check anchor 的 baseline_digest/config_digest 单独核），只有任务实际改动/批准触碰时才进 e 桶。
 
     `uncovered_f` 原样返回，由 Check 继续按 `WF_SCOPE_VIOLATION` 阻断；本函数不改判定，
     只保证"哪些路径算本任务交付"只有一处口径（此前 object_paths 取 e、材料取 e∪f，
@@ -855,9 +862,6 @@ def delivery_set(root, task, receipts=None, classified=None):
             continue
         if not is_vendor_asset(entry["path"], root):
             paths.add(entry["path"])
-    for fixed in (".wf/baseline.md", ".wf/project-config.json"):
-        if os.path.exists(join(root, fixed)):
-            paths.add(fixed)
     return {
         "paths": sorted(paths),
         "buckets": {

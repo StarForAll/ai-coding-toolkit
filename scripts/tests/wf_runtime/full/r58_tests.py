@@ -86,6 +86,10 @@ wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r58_a.json"),
 open(os.path.join(F, "pkg/a.py"), "w").write("bad\n")
 rc_s, start1, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": write_gen()}, "sess-C1")
 rec("R58 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
+# 开工后再改一次，确保 Check 有真实交付物（不依赖开工前未提交路径）
+open(os.path.join(F, "pkg/a.py"), "w").write("bad2\n")
+subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
+subprocess.run(["git", "commit", "-qm", "bad", "-m", f"wf-task: {task_id}"], cwd=F, capture_output=True)
 
 NOTES = wfdrive.temp("r58_notes.json")
 json.dump({"standard": {"conclusion": "pass", "basis": "b"}, "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
@@ -127,7 +131,7 @@ rec("R58 准备：第二次失败（历史留痕）", "WF_CHECK_FAILED", (payloa
 
 open(os.path.join(F, "pkg/a.py"), "w").write("ok\n")
 subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
-subprocess.run(["git", "commit", "-qm", "fix"], cwd=F, capture_output=True)
+subprocess.run(["git", "commit", "-qm", "fix", "-m", f"wf-task: {task_id}"], cwd=F, capture_output=True)
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-C1")

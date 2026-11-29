@@ -26,7 +26,7 @@ def clean():
 def dec(subject, choice, digest="sha256:" + "0" * 64, reason="CP2 用例", task=None):
     # 机械修订的 subject 是"旧 -> 新"描述，没有任务 id：显式给 task 定位产物
     return {"source": "human (test)", "at": AT, "subject": subject,
-            "artifacts": wfdrive.plan_artifacts(task or subject), "object_digest": digest,
+            "artifacts": wfdrive.plan_artifacts(task or subject, complexity="light"), "object_digest": digest,
             "choice": choice, "reason": reason}
 
 

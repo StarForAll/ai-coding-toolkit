@@ -231,10 +231,7 @@ class MechanicalRevisionDraftTest(unittest.TestCase):
                     return name in self.argv
             approve = tasks_mod.cmd_task_approve(Ctx(), Args(["--task", "t-d", "--draft"]))
             approve_choices = [e["choice"] for e in approve["facts"]["draft"]]
-            self.assertEqual(approve_choices, ["approve", "机械修订"])
-            mechanical = [e for e in approve["facts"]["draft"] if e["choice"] == "机械修订"][0]
-            self.assertIn("已有批准", mechanical["reason"])       # 占位写明前置
-            self.assertIn("否则删除", mechanical["reason"])
+            self.assertEqual(approve_choices, ["approve"])
             replan = tasks_mod.cmd_task_replan(Ctx(), Args(["--task", "t-d", "--draft"]))
             self.assertEqual([e["choice"] for e in replan["facts"]["draft"]], ["replan"])
 

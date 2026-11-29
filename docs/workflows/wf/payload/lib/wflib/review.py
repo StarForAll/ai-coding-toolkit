@@ -4644,7 +4644,7 @@ def exits_for(facts):
     """⑥ 唯一出口实现：返回 `[{condition, action, round}]`（无 `preferred`、无 `when`）。"""
     conclusion = facts["conclusion"]
     exits = []
-    if not conclusion.get("check_valid"):
+    if not conclusion.get("check_valid") and conclusion.get("check_attempted", True):
         exits.append({"condition": "C1", "action": "rerun_check", "round": None})
     if facts["open_blocking"]:
         exits.append({"condition": "C2", "action": "record_disposition", "round": None})
@@ -4712,6 +4712,7 @@ def repair_scope(ctx, task):
         "binding_blockers": binding_facts["blockers"],
         "check_valid": check_facts["valid"],
         "check_blockers": check_facts["blockers"],
+        "check_attempted": bool(task.get("check")),
         "stale_extra": _stale_extra(reviews, result),
     }
     # 便利派生（§2.1）：**仅作展示**，不是任何完成条件（条件用 C1/C4 各自的原始事实）

@@ -55,6 +55,8 @@ def approve(task_id, digest, gen, inputs_extra, sid="sess-Y1", plan=None):
     item = dec(f"approve {task_id}", "approve", digest)
     # 分级由人的决定承载（0.0.2 起复杂分级缺 plan.complexity 即拒）
     item["plan"] = dict(plan or {})
+    item["artifacts"] = wfdrive.plan_artifacts(
+        f"approve {task_id}", complexity=(plan or {}).get("complexity") or "light")
     return wf(["task-approve", "--task", task_id, "--decision",
                dfile(wfdrive.temp(f"r54_{task_id}.json"), [item]), "--json"], inputs, sid)
 

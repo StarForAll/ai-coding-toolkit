@@ -1,6 +1,6 @@
 ---
 name: wf-continue
-description: 推进 当前绑定对象（继续/开工/Check/暂停/收工）：批准规划、开工、Check、暂停/恢复、收工、策展、知识处置、复盘、归属裁决、审查记录。
+description: 当已绑定对象需要推进（继续/开工/Check/暂停/收工）时使用：批准规划、开工、Check、暂停/恢复、收工、策展、知识处置、复盘、归属裁决、审查记录。
 disable-model-invocation: false
 ---
 
@@ -17,19 +17,20 @@ disable-model-invocation: false
 
 | 当前状态 | 动作 |
 |---|---|
-| 未开工 / plan，未批准 | 呈现 PRD 机读块、复杂度与 TDD（取值与理由取批准入口只读骨架里的 `complexity_proposal`/`tdd`，不要自己猜分级），请人批准 → `task-approve`（决定文件形状见 `wf help task-approve`） |
+| 未开工 / plan，未批准 | 呈现 PRD 机读块、复杂度与 TDD（取值与理由取批准入口只读骨架里的 `complexity_proposal`/`tdd`，不要自己猜分级），请人批准 → `task-approve`（决定文件形状见 `wf help task-approve`）。**复杂任务在批准前同时确认审查环境**：优先两个异种审查 CLI；只有一个时仍可按设计稿 §6.5 走单 reviewer + 人签残余风险接受（`review-decide` 的单 reviewer 接受子操作，旗标见 help），不是自动改轻量；完全不可用才暂停/异常归档。不要等 Check 后才暴露 |
 | 已批准，未开工 | 先看批准结果的 warnings：TDD 提示「未由人确认」时，把缺省值告诉人即可（设计允许按缺省执行，记录已记 `tdd_source`；要记成人的选择或改值，补 `plan.tdd` 重批），然后 `task-start`；复杂分级缺决定在批准时已被拒，不会再出现在本步 |
-| in_progress/execute | 在批准触碰面内实施（开工前已存在的未提交路径若出现在 `preexisting_in_scope` 事实里：先按快照、提交和 WIP 证据判它是本任务交付还是外来——外来走排除声明，是本任务交付就继续；只有证据冲突、或必须决定接管/排除/提交时才问人，判断口径见下节「实施期要自己判的几件事」）；读规则用 `spec --file <path>`；需要时 `task-curate`。**单点面外扩展**：触碰面外一个具体路径、人又同意直接改时，走轻量通道——`authorize record` 一条 `choice=expand` + paths=该路径，`delivery_set` 会把它纳入本次交付；只有改验收口径/批量扩面才回 Plan 重批，不为单点走完整 replan。
-**改仓库级规则文件（.gitignore/依赖清单/锁文件/CI 配置等——提交时按 K6 第 5 类确认拦截）**：改动前先取得人的同意；**改动完成后立即** `wf authorize record`（choice=repo_rules + paths + quote/by/source）落档——入口按内容摘要绑定确认，**确认之后再改内容即失效**，需按新内容重新 record。record 必须发生在改动之后（绑定的是实际生效的内容）；人先口头同意、改动、record 落档是认可顺序 |
+| in_progress/execute | 在批准触碰面内实施（开工前已存在的未提交路径若出现在 `preexisting_in_scope` 事实里：先按快照、提交和 WIP 证据判它是本任务交付还是外来——外来走排除声明，是本任务交付就继续；只有证据冲突、或必须决定接管/排除/提交时才问人，判断口径见下节「实施期要自己判的几件事」）；读规则：单份用 `spec --file <path>`；开工时多份用 `spec --files`（按 `spec_output_codepoints` 的总量走预算，截断的条目再逐份读全）；**索引/检查清单等结构文件不要 `task-curate`**（不参与规则匹配，直接 `spec --file`）；规则才需要时 `task-curate`。**单点面外扩展**：触碰面外一个具体路径、人又同意直接改时，走轻量通道——`authorize record` 一条 `choice=expand` + paths=该路径，`delivery_set` 会把它纳入本次交付；只有改验收口径/批量扩面才回 Plan 重批，不为单点走完整 replan。
+**改仓库级规则文件（.gitignore/依赖清单/锁文件/CI 配置等——提交时按 K6 第 5 类确认拦截）**：改动前先取得人的同意；**改动完成后立即** `wf authorize record` 落档（形状与必填字段见 `wf help authorize`）——入口按内容摘要绑定确认，**确认之后再改内容即失效**，需按新内容重新 record。record 必须发生在改动之后（绑定的是实际生效的内容）；人先口头同意、改动、record 落档是认可顺序 |
 | in_progress/check | `task-check`；实例任务的**步骤契约**（必做动作/步骤内人判点/声明验证）也在这里兑现——动作结果用 `--decision` 的 `choice=done|waived`（subject 含动作 id）记录；要留一次针对性红测用 `--run-verification`（不产生 Check 结论）。双轴结论与决定输入的字段形状见 `wf help task-check`（拿不准先取只读骨架）。**你要判的是**：双轴结论与依据够不够；人工验收/直接验收的结论是否绑定"人当时看到的交付内容"（内容变了旧结论不沿用——入口会用 `content_digest` 核它，缺该值就按未通过处理）；重复调试的「同一问题/不同问题」是你在授权内的裁定，不要套用验收字段 |
 | 需要记录知识处置（Check/归档前） | `task-knowledge`（取值域见 `wf help task-knowledge`）；spec 变更走 `wf-spec-update` skill（`spec-update`），先看后改 |
 | 复盘触发（入口 facts 的触发集合非空） | `task-retrospect`（结论写在 evidence 的 `conclusion`，形状见 `wf help task-retrospect`）；触发项与证据缺口由入口 facts 给出，不自行缩减 |
-| 需要返工或替换 | **先取人签决定**（`choice=返工/rework` 或 `替换`；返工/替换是 §1.1 封闭清单，不由 AI 代作）→ `task-rework`（建 R、挂起 T、继承前置）/ `task-replace`（先可取只读预览）。**R 是 T 的交接承接方**：T 的保留 WIP 不挡 R 的绑定/取写权；但**普通任务** T 已暂停仍绑定本会话，本会话不能 `bind R`——由人**新开终端/新执行边界**后 `bind --task R`（即使不并行也必须换执行边界）；实例内任务按 `run advance` 的游标定位。R 完成后由 `task-reassess` 清挂起并核销 T 的旧登记（机制稿 §6.2 是定义位，`wf help task-rework` 给形状） |
+| 需要返工或替换 | **先取人签决定**（`choice=返工/rework` 或 `替换`；返工/替换是 §1.1 封闭清单，不由 AI 代作）→ `task-rework`（建 R、挂起 T、继承前置）/ `task-replace`（先可取只读预览）。**R 是 T 的交接承接方**：T 的保留 WIP 不挡 R 的绑定/取写权；T 已暂停且写权已释放后，由人 `enable --new-session` 轮换到新会话再 `bind --task R`（或新开执行边界）；实例内任务按 `run advance` 的游标定位。R 完成后由 `task-reassess` 清挂起并核销 T 的旧登记（机制稿 §6.2 是定义位，`wf help task-rework` 给形状） |
+| 项目有规则 spec 但本任务无相关规则 | 显式 `task-curate --none --purpose <依据>`（不能靠空策展真空通过）；有相关规则才 `task-curate --spec <路径>` |
 | 任务挂起需要复评 | `task-reassess`（单任务复评；未挂起时幂等返回、不写记录） |
 | 建/删依赖边 | `dep`（建/删边形态见 `wf help dep`）；前置状态与顺序由入口校验，不手改记录 |
-| 基线/项目配置变更 | `baseline-apply`（先只读预览，再由人的批准决定承载）→ 只在已批准任务内，spec 变更走 `wf-spec-update` |
+| 基线/项目配置变更 | 先把 `.wf/baseline.md`/`.wf/project-config.json` 纳入已批准 `touch_paths`，`task-replan`+重批+`task-start` 后用 `baseline-apply`（先只读预览，再由人的批准决定承载）；不要用 `--workspace-exclusion` 让配置改动“生效但不提交”；spec 变更走 `wf-spec-update` |
 | 用户工作流定义编辑/校验 | **未绑定会话**才走准备通道：`definition prepare`（先取人的准备范围授权，见 `wf-start`）/ `definition validate`。**已绑定任务或实例的会话不要走它**——入口会报 `WF_BINDING_MISMATCH`；改定义回当前任务的 Plan 重新批准（触碰面覆盖该路径即可），实例推进用 `run advance` |
-| 开工/Check/取写权报 `WF_WORKSPACE_UNRESOLVED` | **先把来源分清**：写权前置报的是“其他对象的未处置 WIP”，入口给 `facts.blocked` 与 `exits`——由各持有方实际处置（提交/移走/具名承接）或人 `repair`，排除声明与回 Plan 对该变体无效；开工/Check 的 c 档外来改动才走排除声明。然后：已批准触碰面内的未提交路径按归属规则记录；已提交的历史改动才用 `task-attribute` 裁决归属。人确认"不属于本任务、保持原样"时，写一份排除声明（`choice=排除外来改动` + `paths` + `by/at/quote/source`），用该入口的排除声明输入重跑。面外路径不猜，回 Plan 或请人确认；排除按记录时摘要绑定，内容一变即失效，且不构成提交授权 |
+| 开工/Check/取写权报 `WF_WORKSPACE_UNRESOLVED`（c 档逐条人签；复发性噪音写 `.gitignore`，不建项目级忽略清单） | **先把来源分清**：写权前置报的是“其他对象的未处置 WIP”，入口给 `facts.blocked` 与 `exits`——由各持有方实际处置（提交/移走/具名承接）或人 `repair`，排除声明与回 Plan 对该变体无效；开工/Check 的 c 档外来改动才走排除声明。然后：已批准触碰面内的未提交路径按归属规则记录；已提交的历史改动才用 `task-attribute` 裁决归属。人确认"不属于本任务、保持原样"时，按该入口的排除声明输入写一份声明（`choice=排除外来改动` + 具体 paths；字段形状见 `wf help task-start` / `wf help task-check`）后重跑。面外路径不猜，回 Plan 或请人确认；排除按记录时摘要绑定，内容一变即失效，且不构成提交授权 |
 | in_progress/finish | **先读修复态**（见下节），把 Check 结果、未核实项、待提交路径准备好，再请人核对后由人调用 `wf-finish`；准备完成前不停止。决定文件结构拿不准时先跑 `archive` 的只读草稿（只打印不落盘）。试点期可跑一次 `sampling pick`（先冻结再落盘；不跑不阻断，入口会在 Check next_ 里提示） |
 | 人**明确要求**改方案 | 先取人签的 `choice=replan` 决定文件 → `task-replan` → 重新 `task-approve` → `task-start`（缺决定即 `WF_SEMANTIC_DECISION`） |
 | PRD 只改排版/转义等、验收与触碰面不变（机械修订） | 取人签的 `choice=机械修订` 决定 → `task-approve`：入口经等价链核验后**不重复人批**，回到执行继续。该签认是对散文等价性（只改排版/转义）的人签，"不重复问人"由"不重复批准"承载；前置是本任务已有批准（改语义仍走上一行的 replan，不经 task-replan） |
@@ -104,7 +105,7 @@ disable-model-invocation: false
 | `answer: <choice>` | human 步骤的答复已记录 | 继续 `advance`；答复内容由人给，不要代答 |
 | `settled: <step>` | 上一任务已正常归档且持久化可核，该步骤记 `satisfied` | 继续 `advance` 推进下一步 |
 | `WF_DEPENDENCY_UNMET` | 顺序前置（上一个未略过 task 步骤的任务）尚未正常归档 | 先把那个任务做完并归档；不要删边绕过，也不要把异常归档当满足 |
-| 所有步骤都有结果 | 实例的业务步骤都记了结果 | 正常结束走 `run finish`，异常终止走 `run terminate`（均已交付）；不要用 `advance` 反复试探 |
+| 所有步骤都有结果 | 实例的业务步骤都记了结果 | 正常结束走 `run finish`，异常终止走 `run terminate`（均已交付）；不要用 `advance` 反复试探。结束前把人给的 commit 授权准备好（覆盖实例记录组与快照；无授权时入口只落终态、停在 `persist_pending`、写权不释放，需要再向人要一次覆盖路径） |
 
 **你负责的判断**：某步骤的产物够不够用、能不能记"复用"（机制目前不生成复用事实，需要你自己在任务里核）、
 某个可略步骤此时是否还成立、当前任务的缺口是否该回 Plan。
@@ -128,8 +129,8 @@ disable-model-invocation: false
 
 ## 复杂任务审查
 
-发起前**先取人外发范围确认**：`authorize record` 一条 choice=export（task + materials
-["diff","requirement","test_results"] + quote/by/source；结构拿不准先跑
+发起前**先取人外发范围确认**：`authorize record` 一条 choice=export（材料类与字段形状见
+`wf help authorize`；结构拿不准先跑
 `authorize record` 的只读骨架（`--draft`）取）——没有它 review-launch 会报
 `WF_EXPORT_NOT_AUTHORIZED`（外发确认绑任务与材料类集合）。**同一任务、同一材料类集合的
 确认持续有效**：只有换任务或新增材料类才需要人重签，后续轮次直接发起即可，不要每轮
@@ -154,6 +155,7 @@ disable-model-invocation: false
   处置数组、判断条目、复盘证据、外来改动排除声明。它们不是"五类白名单"能穷举的：**命令名与字段形状
   以 `wf help <命令>` 的 `inputs` 为准**；多数命令另有只读骨架，先用骨架再填（骨架只打印、不落盘、不消费输入）。
 - 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）。
+- **输入文件放项目外**：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——工作区分类会把它们当外来改动，开工/Check 会拦（`--review-notes` 是例外，按入口指到任务目录）。放 `/tmp` 等项目外路径，或写完用后移走。
 - 需要知道输入结构：`<python> <项目根>/.wf/bin/wf.py help <命令>`（有最小示例，不必读源码）。
 - "决定文件只能转录人的答复"**不覆盖诊断裁定**：重复调试的「同一问题/不同问题」由你在授权内判（见
   `wf-diagnosing-bugs`），`task-check` 的决定输入记录的是你的裁定与依据，不是等人的签字；证据不足以

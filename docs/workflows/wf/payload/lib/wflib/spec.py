@@ -192,6 +192,11 @@ def load_spec(root, relative):
 SPEC_STRUCTURE_FILES = ("index.md", "pre-dev-checklist.md", "quality-checklist.md")
 
 
+def is_structure_file(relative):
+    """`.wf/spec/` 根下的索引/检查清单是框架结构文件，不是规则，不参与策展/元数据核验。"""
+    return str(relative) in tuple(f".wf/spec/{name}" for name in SPEC_STRUCTURE_FILES)
+
+
 def all_specs(root):
     directory = join(root, ".wf/spec")
     found = []
@@ -286,6 +291,52 @@ def load_one_with_budget(root, relative, budget):
         "complete": True,
         "over_budget": codepoints > budget,
     }
+
+
+def _short_reminder(text):
+    """预算降级时的索引/短提醒：首个标题 + 前 160 码点（可见、不算完整读取）。"""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    title = next((line for line in lines if line.startswith("#")), lines[0] if lines else "")
+    head = text[:160].replace("\n", " ")
+    return f"{title}｜{head}"
+
+
+def batch_load_with_budget(root, relatives, budget):
+    """多文件预算阶梯（设计稿 §6.2）：先减本批，余下的给索引/短提醒。
+
+    - 单个文件大于预算：整文件完整输出并标 `over_budget`（不截断正文）；
+    - 多文件总量超预算：能完整装下的按顺序输出，其余返回短提醒且 `complete=false`；
+    - 截断对象在 `truncated` 列表中可见，AI 依赖前必须逐个 `--file` 读全。
+    """
+    budget = int(budget)
+    remaining = budget
+    files = []
+    total = 0
+    exceeded = False
+    for relative in relatives:
+        absolute = join(root, relative)
+        with open(absolute, "r", encoding="utf-8") as handle:
+            text = handle.read()
+        codepoints = len(text)
+        total += codepoints
+        single_over = codepoints > budget
+        if not exceeded and (codepoints <= remaining or single_over):
+            files.append({"path": relative, "text": text, "codepoints": codepoints,
+                          "complete": True, "over_budget": single_over,
+                          "truncated": False})
+            remaining -= codepoints
+            if remaining < 0:
+                exceeded = True
+        else:
+            exceeded = True
+            files.append({"path": relative, "text": None, "codepoints": codepoints,
+                          "complete": False, "over_budget": False, "truncated": True,
+                          "reason": "budget",
+                          "reminder": _short_reminder(text)})
+    return {"files": files, "total_codepoints": total, "budget": budget,
+            "over_budget": total > budget,
+            "truncated": [item["path"] for item in files if item["truncated"]],
+            "loaded": [item["path"] for item in files if item["complete"]]}
 
 
 def curation_stats(root):

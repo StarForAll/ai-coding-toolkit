@@ -21,9 +21,9 @@ user-invoked: true
      宿主提供会话标识的平台（部署表 session_identity 声明）由适配层自动映射，`/clear` 后新会话标识
      使宿主身份换新；宿主标识缺位时同边界按在途会话续用（`host_identity_present`/`session_provider`
      facts 如实报告），在途期内 /clear 仍不可区分是已声明边界。
-2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：只恢复原对象，不换对象。人想开新任务时：旧对象已终态的，用 `wf.py enable --new-session` 在本边界换新会话后 `task-new`
-   （宿主无关，普通宿主与有会话标识的宿主都走这一条）；需要**真正并行**推进两个对象、或普通任务返工后要绑定承接任务 R（本会话仍绑定 T）时，另开终端/新执行边界。**不要用 `task-new` 试探**——对象在途时它只会报 `WF_BINDING_MISMATCH`。
+2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：只恢复原对象，不换对象。人想开新任务时：旧对象已终态，或**暂停或未开工、已释放写权且没有保留 WIP**的，用 `wf.py enable --new-session` 在本边界换新会话后选择下一对象（`task-new`/`bind`；宿主无关）。如果 `stop --decision` 选了保留 WIP，写权虽释放、该 WIP 仍锁住新对象：先 `bind --task <旧任务>` → `task-resume` 处置，或由人实际提交/移走/具名承接后再换对象；**不要直接 task-new**。写权未释放的在途对象也拒绝轮换。**不要用 `task-new` 试探**——对象在途时它只会报 `WF_BINDING_MISMATCH` 并给出口。
 3. 未绑定：由人选择
+   - 新项目或存量项目首次接入：先 `task-new --kind initialize`（新项目）或 `--kind bootstrap`（存量接入）建立基线/配置/spec 骨架；普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/` 骨架。实际顺序是：先起草 PRD 并把这三条路径写进已批准 `touch_paths` → `task-approve` → `task-start` → 再把三份产物作为草案写入工作树 → `baseline-apply --files … --preview` 取 `proposal_digest`（入口从工作树读内容）→ 请人把该摘要写进批准决定 → `baseline-apply --decision` 应用；此时内容若已一致会回显 `written=[]`/`skipped=[…]`，表示“已与提案一致，无需再写”，不是没应用。再 Check/归档（bootstrap 存量接入同形）；
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`handover_pending` 表示对象在交接中间态）；
    - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时
@@ -32,11 +32,13 @@ user-invoked: true
      实例的首次绑定由 `run create` 完成。
    - **接收写权交接**（四步不可换序）：① 接收方在**新执行边界**运行 `wf.py enable --json` 取得
      `facts.session_key`（此时项目还没有交接，`writer` 为空或由发起方持有都是正常的），把 key 转交发起方；
-     ② 发起方 `writer-handover begin --to <key> --decision <文件>`；③ 接收方运行 `status --short`
+     ② 发起方 `writer-handover begin --to <key> --decision <文件>`（接收方是显式信封、确实没有附件时加
+     `--allow-unverified-receiver`；普通 auto 模式接收方有附件，key 打错会在 begin 即被拒）；③ 接收方运行 `status --short`
      （或再次 `enable`），确认 `writer.handover.receiver_session_key` 是本会话 / `handover_for_me=true`；
      ④ 运行 `writer-handover accept` 接收对象。接收前不要 `task-new`/`bind`。key 打错时：接收前由发起方
-     用正确 key 重发 `begin` 更正（中间态保持 recovering、不动代次）；已接收/接收中断后按 `wf repair`
-     恢复写者记录，转抄时核对回显。
+     用正确 key 重发 `begin` 更正（中间态保持 recovering、不动代次）；发起方不再想交接且接收方尚未
+     accept 时，由发起方 `writer-handover cancel` 取消（写权回空闲，需重新 acquire）；已接收/接收中断后
+     按 `wf repair` 恢复写者记录，转抄时核对回显。
 4. 需要重新取得已被释放的写权时：`writer acquire`。
 5. **自动模式下不手写 session 信封**：直接 `enable`（JSON 输出按需），身份由执行边界派生
    （会话 leader + 进程链），`activation`/`instance_id` 由入口写进运行态附件并由后续命令自动读取。

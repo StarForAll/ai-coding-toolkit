@@ -907,12 +907,7 @@ class DecisionDraftCommandsTest(unittest.TestCase):
         # a 组 a-2：机械修订骨架移到 task-approve（真实入口），replan 草稿不再含。
         approve = self._draft_of("cmd_task_approve", ["--task", "t-d", "--draft"])
         approve_choices = [e["choice"] for e in approve["facts"]["draft"]]
-        self.assertEqual(approve_choices, ["approve", "机械修订"])
-        mechanical = [e for e in approve["facts"]["draft"] if e["choice"] == "机械修订"][0]
-        # 占位前置：仅本任务已有批准、只改排版/转义时保留，否则删除——
-        # plan 阶段照抄骨架必被 WF_APPROVAL_MISSING 拒。
-        self.assertIn("已有批准", mechanical["reason"])
-        self.assertIn("否则删除", mechanical["reason"])
+        self.assertEqual(approve_choices, ["approve"])
 
         replan = self._draft_of("cmd_task_replan", ["--task", "t-d", "--draft"])
         replan_choices = [e["choice"] for e in replan["facts"]["draft"]]

@@ -88,17 +88,17 @@ def apply(name, files):
 
 
 # ---- 1. before: {} 不构成约束 ----
-rc, payload, _ = apply("emptybefore", [{"path": ".wf/spec/rules/a.md", "content": "# a\n", "before": {}}])
+rc, payload, _ = apply("emptybefore", [{"path": ".wf/spec/rules/a.md", "content": wfdrive.spec_doc("# a\n"), "before": {}}])
 rec("1 空对象前像被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
-rc, payload, _ = apply("existsfalse", [{"path": ".wf/spec/rules/b.md", "content": "# b\n",
+rc, payload, _ = apply("existsfalse", [{"path": ".wf/spec/rules/b.md", "content": wfdrive.spec_doc("# b\n"),
                                         "before": {"exists": False}}])
 rec("1b exists=false 前像可用", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 # ---- 2. 整批预检：后一件冲突时前一件不得已写 ----
-open(os.path.join(F, ".wf/spec/rules/c.md"), "w").write("# 外来改动\n")
-files = [{"path": ".wf/spec/rules/d.md", "content": "# d\n", "before": None},
-         {"path": ".wf/spec/rules/c.md", "content": "# c\n", "before": "sha256:" + "9" * 64}]
+open(os.path.join(F, ".wf/spec/rules/c.md"), "w").write(wfdrive.spec_doc("# 外来改动\n"))
+files = [{"path": ".wf/spec/rules/d.md", "content": wfdrive.spec_doc("# d\n"), "before": None},
+         {"path": ".wf/spec/rules/c.md", "content": wfdrive.spec_doc("# c\n"), "before": "sha256:" + "9" * 64}]
 rc, payload, _ = apply("batchconflict", files)
 conflicts = ((payload or {}).get("facts") or {}).get("conflicts")
 rec("2 整批冲突在写入前拦下", "WF_WORKSPACE_UNRESOLVED 且列冲突",

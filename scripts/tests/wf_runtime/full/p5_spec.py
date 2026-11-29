@@ -186,6 +186,7 @@ rec("停用条目不再作为规则被加载", "src/calc.py 命中 calc-pure/cal
 json.dump({"standard": {"conclusion": "pass", "basis": "spec 变更逐项核对"},
            "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}},
           open(wfdrive.temp("spec_notes.json"), "w"))
+wf(["task-curate", "--task", task_id, "--none", "--purpose", "spec 生命周期阶段已无活动规则", "--json"], inputs)
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("spec_notes.json"), "--json"], inputs)
 rec("Check pass（spec 变更已入检查对象）", "pass", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["task-knowledge", "--task", task_id, "--decision", "updated", "--json"], inputs)
