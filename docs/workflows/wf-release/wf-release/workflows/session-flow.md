@@ -16,8 +16,8 @@
 
 - 时点：写权获取动作结束
 - enforcement: `wflib/cli.py::_writer_acquire`
-- 动作：核身份、绑定与工作区后授予新代次；旧代次立即失效。
-- 出口：身份不可核 → `WF_IDENTITY_UNRESOLVED`；未空闲 → `WF_WRITER_BUSY`。
+- 动作：核身份、绑定与工作区后授予新代次；旧代次立即失效。持有者仍是会话且锁内存活探测判死（进程不在/PID 复用）时，先作废旧代次并机械复位（`dead_holder_reset`，`origin=auto-probe`）再授予。
+- 出口：身份不可核 → `WF_IDENTITY_UNRESOLVED`；持有者判活或无法判定（含维护/交接残留）→ `WF_WRITER_BUSY`。
 
 ### control.writer.release [required · repeatable]
 
@@ -68,7 +68,7 @@
    形状以 `wf help <命令>` 的 `inputs` 为准）。
 3. **入口输出的 `tier` / `code` / `facts` / `next` 是唯一判定源**；不自行改写状态或补写门禁结论。
 4. **解释器按本节「执行器」选择并整会话固定**；`WF_EXECUTOR_UNCONFIRMED` 或审批拒绝时停下报告，不换解释器重试。
-5. **同一终端同时只推进一个任务**（见 task-flow.md 的任务并发约束）。
+5. **同一终端同时只推进一个任务**（完整规则见 `wf-continue` 的「工作习惯」段与本节绑定约束）。
 6. **证据文件纪律**：验证结果、门禁预览、提交清单与摘要等入口自产的结构不落自述性文件（"不要自建"与输入形状的判断见 `wf-continue`「证据文件纪律」）。
 7. **命令取值一律加引号**：路径、标题、ID、决定文件名都可能含空格或 shell 元字符，调用时用单/双引号包住取值
    （引号由 shell 去掉，入口看到的是同一个值）；`wf help <命令>` 的示例已按此写法给出，直接照抄即可。

@@ -557,6 +557,25 @@ def main(argv):
         env = dict(os.environ)
         env["WF_PROJECT_ROOT"] = root
         os.execve(sys.executable, [sys.executable, script] + rest[1:], env)
+    # 帮助/版本不依赖项目配置的执行器：即使执行器未确认也放行，保证诊断与出口
+    # （confirm-executor 的用法）始终可达（2026-11-30 盲走：非 TTY 下全量锁死含 help）。
+    # 常见 CLI 别名归一，避免 `--version` 被当未知子命令（2026-11-30 主链盲走观察）。
+    if rest and rest[0] in ("--help", "-h", "--version", "-V"):
+        rest = [{"--help": "help", "-h": "help", "--version": "version", "-V": "version"}[rest[0]]] + rest[1:]
+    # `wf <cmd> --help` 归一到 `wf help <cmd>`（2026-11-30 盲审 16-①-4）
+    if rest and len(rest) >= 2 and rest[-1] in ("--help", "-h") and rest[0] not in ("help", "version"):
+        rest = ["help", rest[0]]
+    if rest and rest[0] in ("help", "version"):
+        lib_dir = os.path.join(root, ".wf", "lib")
+        entry = os.path.join(lib_dir, "wflib", "module_main.py")
+        if not os.path.isfile(entry):
+            return fail("WF_CAPABILITY_UNAVAILABLE", {"missing": ".wf/lib/wflib/module_main.py"},
+                        "按恢复说明重取运行时包", json_mode)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = lib_dir
+        env["WF_PROJECT_ROOT"] = root
+        env["WF_BOOTSTRAP"] = "1"
+        os.execve(sys.executable, [sys.executable, entry] + rest, env)
     if rest and rest[0] == "confirm-executor":
         return cmd_confirm_executor(root, rest[1:])
     scope, config_value, error = resolve_candidate(root)

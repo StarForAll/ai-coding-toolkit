@@ -67,7 +67,8 @@ def find_value_markers(value, pointer="") -> list:
     elif isinstance(value, list):
         for index, item in enumerate(value):
             found.extend(find_value_markers(item, f"{pointer}/{index}"))
-    elif isinstance(value, str) and VALUE_MARKER in value:
+    elif isinstance(value, str) and value.strip() == VALUE_MARKER:
+        # 只认整值占位；验证脚本里合法引用该字面量不应被当成未填（2026-11-30 盲审 16）。
         found.append(pointer or "/")
     return found
 

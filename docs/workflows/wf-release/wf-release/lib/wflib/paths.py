@@ -242,6 +242,13 @@ def touch_path_errors(patterns, root=None):
             errors.append((pattern, str(exc)))
             continue
         if root is not None:
+            # 字面前缀先按真实落点核（符号链接/嵌套仓库）；通配段之后的真实目标由
+            # 具体写入口按 boundary_violation 再核，批准面不把链接目标当项目内路径。
+            prefix = "/".join(literal_prefix(normalized)) or "."
+            violation = boundary_violation(root, prefix)
+            if violation:
+                errors.append((pattern, violation))
+                continue
             violation = nested_repo_boundary(root, normalized)
             if violation:
                 errors.append((pattern, f"nested repository root: {violation}"))

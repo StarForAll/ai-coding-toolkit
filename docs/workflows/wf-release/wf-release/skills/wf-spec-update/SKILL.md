@@ -35,7 +35,7 @@ disable-model-invocation: false
 ```markdown
 ---
 concept: "parallel-scheduler"
-reason: "并行调度不属本框架目标（charter T3 不做清单）"
+reason: "并行调度不属本框架目标"
 reconsider_when: "出现真实的多任务并行需求并愿意承担一致性代价时重议"
 status: "active"
 ---

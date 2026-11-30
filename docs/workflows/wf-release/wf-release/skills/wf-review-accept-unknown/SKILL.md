@@ -49,7 +49,7 @@ disable-model-invocation: false
 
 报告不可核实时，里面的 findings 也随之无法枚举（`open_findings` 整份跳过）。
 因此放行**必然同时豁免该报告中未知的 findings**——这不是副作用，是放行的定义。
-决定文件必须显式写 `"waive_unknown_findings": true`（缺失即整批拒绝）；
+决定文件必须按 `wf help review-accept-unknown` 的 inputs 显式声明豁免未知 findings（字段名以 help 为准；缺失即整批拒绝）；
 `quote` 里要能看出人知道这一点，**不要**把放行描述成"已处置/已关闭"。
 
 ## 5. 决定文件与命令
@@ -58,7 +58,7 @@ disable-model-invocation: false
 （按批次或按轮次/槽位/摘要）。旗标拼写、取值与示例只在 `wf help review-accept-unknown`。
 
 决定文件的字段形状与逐项校验**只在 `wf help review-accept-unknown` 的 inputs 一处登记**
-（§1.1「入口用法的权威面」；本 skill 不再复制形状与规则清单，防止两处漂移）。
+（入口用法的权威面；本 skill 不再复制形状与规则清单，防止两处漂移）。
 写决定时带上文第 4 节的判断：`quote` 里要能看出人知道「未知 findings 一并被豁免」，
 不要把放行描述成"已处置/已关闭"。校验失败时按入口报的 `bad_items` 逐项改，不要绕。
 撤销入口只标记不删除；按批次与按轮次/槽位/摘要同时给出会报错（不猜优先级；旗标见

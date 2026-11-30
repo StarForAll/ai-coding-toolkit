@@ -330,6 +330,10 @@ def dispose_flow(root, plan_path, apply_now, nonce, json_mode):
         sys.stdout.write("确认后在同一个终端加 --apply 重跑并输入预览指纹。\n")
         sys.stdout.flush()
         return ok("", {"preview": base, "token_digest": token.digest()}, json_mode)
+    if not sys.stdin.isatty():
+        return blocker("WF_SEMANTIC_DECISION",
+                       "确认动作须由人在终端执行（当前 stdin 不是 TTY）",
+                       {"reason": "non-tty stdin", "preview_digest": token.digest()}, json_mode)
     sys.stdout.write("请输入预览指纹确认：")
     sys.stdout.flush()
     supplied = sys.stdin.readline().strip() if sys.stdin else ""

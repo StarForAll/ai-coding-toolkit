@@ -12,8 +12,9 @@ disable-model-invocation: false
 ## 0. 「这条 blocking 真的修了吗」（判据，不是格式）
 
 - **关闭证据必须指回那个问题**：用哪条证据、它为什么覆盖该问题。不拿"某条宽标准通过了"搪塞。
-- 框架只核四件事实：引用存在、指向内容确实变了、验证确实通过、复核人不是提出者（K4b）；
-  **是否真修好由你判**，依据写进 disposition 的 `reason` 与 `judgments add`（kind=关闭）。
+- 框架只核可解析事实：引用存在、`v:` 验证确实通过、复核人不是提出者（K4b）；
+  `a:`/`p:` 只核引用存在，**不核内容是否变化**（没有“修复前后字节比较”）。**是否真修好由你判**，
+  依据写进 disposition 的 `reason` 与 `judgments add`（kind=关闭）；不要把“引用能解析”当成“已修好”。
   `evidence_refs` 用 `v/a/f/p/j` 或当前锚点差异里的 `d:`；`v:` 的 passed 以 Check 实际记录为准
   （计划只提供验证项定义），`s/g/h` 不作关闭证据。关闭会记 `check_id`：本次关闭只认这次 Check，
   不能借同名旧 passed；后来补证据用新的 accepted 覆盖旧空记录，或 amended 撤回关闭。
@@ -22,7 +23,7 @@ disable-model-invocation: false
   旧轮把某项标 `unable` 不算死结：后续轮提交带证据的 `accepted` 即视为核实完成（不必回头改旧轮复核）。
 - **"不处置"不是"关闭"**：blocking 无处置即阻断项，三条正路是 resolved / reclassification / task-abandon。
 - **"同意某种修法但还没做"不能写 `accepted`**：保持 open，或写 `amended` + 理由（不关闭）——
-  完整论述（后果、`rejected/amended` 不关闭、误报写法）在 `wf-review-action`「处置形状」一处，此处只留判断。
+  完整论述（后果、`rejected/amended` 不关闭、误报写法）在 `wf-review-action`「处置（只有"接受"一类清零）」一处，此处只留判断。
 - 人的挑战：「这条测试/这段改动，和这个问题是怎么对上的？」
 
 ## 1. 先读什么
@@ -107,7 +108,7 @@ disable-model-invocation: false
 ## 维护组待处理（安装/升级回执）
 
 `git status` 里恒定出现的安装树未跟踪条目（`.agents/`、`.wf/bin|lib|...`）来自安装/升级的
-`applied_pending_commit` 回执：按设计稿 §4.4「维护变更持久化」，处置出口是**人实际提交该路径组**
+`applied_pending_commit` 回执：按维护变更持久化规则（`maintenance-flow.md`），处置出口是**人实际提交该路径组**
 （或经 `wf repair --dispose` 写回去向），入口把去向写回维护结果后即解除待处理——不阻断任务推进与
 归档门禁（工作区边界对已登记维护组单列）。不要试图把安装资产捎带进任务归档提交。
 

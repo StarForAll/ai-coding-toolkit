@@ -258,11 +258,34 @@ def _argv_ready(root, invocation):
     return True, None
 
 
+def _referenced_verification_ids(plan):
+    referenced = set()
+    for item in (plan or {}).get("acceptance") or []:
+        if isinstance(item, dict):
+            referenced.update(item.get("verification_ids") or [])
+    return referenced
+
+
+def _must_run_verification(verification, referenced):
+    """必须执行的验证项：required（缺省 True）或已被验收项引用。
+
+    就绪/执行/结果复核三处共用这一个判据（2026-11-30 盲审 ②-1）：可选且未被引用的
+    补充验证既不必执行，也不能让 Check 在“验证就绪”阶段先被它阻断。
+    """
+    if not isinstance(verification, dict):
+        return False
+    return verification.get("required") is not False or verification.get("id") in referenced
+
+
 def resolve_verifications(ctx, task, point):
     """返回 [{id, ready, facts}]；只读，不执行。"""
     problems = []
-    declared = (task.get("plan") or {}).get("verifications") or []
+    plan = task.get("plan") or {}
+    declared = plan.get("verifications") or []
+    referenced = _referenced_verification_ids(plan)
     for verification in declared:
+        if not _must_run_verification(verification, referenced):
+            continue
         if verification.get("consume_at") != point:
             continue
         invocation = verification.get("invocation") or {}
@@ -603,7 +626,7 @@ def validate_check_result(task, check):
     for entry in plan.get("verifications") or []:
         if isinstance(entry, dict) and entry.get("id"):
             declared[entry["id"]] = entry
-    required = {vid for vid, entry in declared.items() if entry.get("required", True) is not False}
+    referenced_ids = _referenced_verification_ids(plan)
 
     problems = []
     if check.get("result") != "pass":
@@ -617,11 +640,8 @@ def validate_check_result(task, check):
     # 判据用 `declared`（上面按 id 建的表）本身，不要新起同名列表变量——那样
     # `vid not in declared` 会恒真，把每条命令判成 unknown（十一轮踩过）。
     try:
-        referenced = set()
-        for item in plan.get("acceptance") or []:
-            referenced.update(item.get("verification_ids") or [])
         must_run = [vid for vid, entry in declared.items()
-                    if entry.get("required") is not False or vid in referenced]
+                    if _must_run_verification(entry, referenced_ids)]
     except Exception:      # noqa: BLE001 — 结构异常由后面的字段校验报告
         must_run = list(declared)
     if not isinstance(commands, list) or (not commands and must_run):
@@ -686,7 +706,7 @@ def validate_check_result(task, check):
                                      "subject": decision.get("subject"),
                                      "plan_version": decision.get("plan_version")})
 
-    missing_required = sorted(required - set(seen))
+    missing_required = sorted(set(must_run) - set(seen))
     if missing_required:
         problems.append({"field": "commands", "reason": "required verification not executed",
                          "missing": missing_required})
@@ -861,9 +881,10 @@ def _manual_command(verification, decisions, anchor, plan, plan_version, content
             }
             if isinstance(content_digest, _ContentDigestFallback):
                 entry["stale_decision"]["content_digest_fallback"] = {
-                    "reason": "declared content_paths not in delivery set",
+                    "reason": "declared content_paths not all in delivery set",
                     "item": content_digest.fallback_item,
                     "declared": content_digest.fallback_declared,
+                    "missing": content_digest.fallback_missing,
                 }
         return entry
     decision = matches[-1]
@@ -991,9 +1012,10 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
                 }
                 if isinstance(item_digest, _ContentDigestFallback):
                     entry["stale_decision"]["content_digest_fallback"] = {
-                        "reason": "declared content_paths not in delivery set",
+                        "reason": "declared content_paths not all in delivery set",
                         "item": item_digest.fallback_item,
                         "declared": item_digest.fallback_declared,
+                        "missing": item_digest.fallback_missing,
                     }
             results.append(entry)
     return results
@@ -1060,22 +1082,25 @@ def _verification_content_digest(ctx, task, item, default_digest=None):
     declared = item.get("content_paths") if isinstance(item, dict) else None
     if not declared:
         return default_digest
+    declared = declared if isinstance(declared, list) else []
     delivery = set(object_paths(ctx, task))
-    paths = [p for p in declared if p in delivery] if isinstance(declared, list) else []
-    if not paths:
-        # 声明的路径都不在交付集合（typo/已删除）：回退全任务摘要**必须可见**
-        # （设计稿 §1.5 凡降级默认可见），否则"绑定域缩小"悄悄失效。
-        return _ContentDigestFallback(default_digest, item)
-    return fingerprint.content_digest(fingerprint.items(ctx.root, sorted(paths)))
+    # 声明的路径只要有一项不在交付集合（typo/已删除/尚未进入交付），就不能按
+    # “剩下的子集”静默缩小绑定域——人签的是整组声明路径（2026-11-30 盲审 ②-3）。
+    # 回退全任务摘要并带可见标记，由 status 的 item_content_digest_scopes 呈现。
+    missing = [p for p in declared if p not in delivery]
+    if not declared or missing:
+        return _ContentDigestFallback(default_digest, item, missing=missing)
+    return fingerprint.content_digest(fingerprint.items(ctx.root, sorted(declared)))
 
 
 class _ContentDigestFallback(str):
     """回退全任务摘要的可标记子类：判定记录用 facts 呈现回退原因，不静默。"""
 
-    def __new__(cls, value, item):
+    def __new__(cls, value, item, missing=None):
         obj = super().__new__(cls, value or "")
         obj.fallback_item = item.get("id") if isinstance(item, dict) else None
         obj.fallback_declared = list(item.get("content_paths") or []) if isinstance(item, dict) else []
+        obj.fallback_missing = list(missing or [])
         return obj
 
 
@@ -1154,6 +1179,10 @@ def _spec_coverage(ctx, task, decisions):
                              and decisions_mod.canonical("acceptance_conclusion", decision.get("choice")) == "passed"
                              for item in needs)]
     path_problems = [item for item in unparsed if item.get("kind") == "path"]
+    # 被触碰的 spec 元数据损坏不能静默消失：实际路径命中但不可路由的条目进阻断面
+    # （2026-11-30 盲审 7：此前只在 unparsed facts 里，Check 不阻断）。
+    path_problems += [item for item in unparsed
+                      if item.get("kind") == "metadata" and item.get("path") in paths]
     return {"matched": matched_paths, "curated": sorted(set(curated)),
             "period_days": days, "period_problems": period_problems,
             "missing_curation": missing, "needs": needs, "unresolved": unresolved,
@@ -1361,7 +1390,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "不要在改动前假定“事后补签”能过——机制只核记录存在，不核先后",
                                      "若这些确实是不属于本任务的外来改动：逐条写 choice=排除外来改动 的决定"
                                      "（paths + by/at/quote/source）后用 --workspace-exclusion 重跑 task-check；"
-                                     "复发性噪音应写 .gitignore（不建项目级忽略清单/目录级排除）",
+                                     "复发性噪音写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤），再重跑",
                                      "由人实际处置这些路径（提交 / 移走 / 具名承接）后重跑"]))
     pending_external = [item for item in (external_findings or [])
                         if _external_touches_task(item, task)
@@ -1487,9 +1516,22 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     if governance_violations:
         raise CheckError("WF_SCOPE_UNRESOLVED", dict(scope_facts, governance=governance_violations))
 
+    # 基线/配置是项目级承诺：普通任务直接编辑它们会绕过 baseline-apply 的人审提案
+    # （2026-11-30 盲审 1）。要求本任务有 baseline_apply 记录，且本任务实际交付了这两条路径。
+    _baseline_config = [path for path in (buckets.get("e") or [])
+                        if str(path) in (".wf/baseline.md", ".wf/project-config.json")]
+    if _baseline_config and not task.get("baseline_apply"):
+        raise CheckError("WF_ACTION_INCOMPLETE",
+                         dict(scope_facts,
+                              reason="baseline/config changes require a human-approved baseline-apply proposal",
+                              paths=_baseline_config,
+                              exits=["先 `baseline-apply --preview` 取 proposal_digest，请人把摘要写进批准决定后应用；",
+                                     "再重跑 task-check；不要用直接编辑绕过提案"]))
+
     # ①' 知识兜底：按真实触碰路径重匹配，漏策展/未核实一律阻断
     coverage = _spec_coverage(ctx, task, decisions)
-    if coverage["missing_curation"] or coverage["unresolved"] or coverage["period_problems"]:
+    if (coverage["missing_curation"] or coverage["unresolved"]
+            or coverage["period_problems"] or coverage.get("path_problems")):
         # 出口要可执行，先得说清缺什么：把"缺哪几条"提到 facts 顶层（否则 AI 只看到一句
         # "分批读取全文后重试"，不知道读哪条——这是 K10 的落实，不是措辞偏好）。
         missing_paths = sorted({item.get("path") if isinstance(item, dict) else str(item)
@@ -1503,7 +1545,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                          dict(scope_facts, spec=coverage, missing=missing_paths,
                               missing_curation=coverage.get("missing_curation"),
                               unresolved=coverage.get("unresolved"),
-                              period_problems=coverage.get("period_problems"), exits=exits))
+                              period_problems=coverage.get("period_problems"),
+                              path_problems=coverage.get("path_problems"), exits=exits))
 
     scan_before = fingerprint.items(ctx.root, object_paths(ctx, task))
     # W2-2：Check 流程把已算分类传给锚点计算（与 delivery_set 同型），
@@ -1846,12 +1889,11 @@ def run_check_execute(ctx, task, state):
     log_dir = os.path.join(task_dir, "check-logs",
                            state["started"].replace(":", "").replace(".", ""))
     commands = []
-    declared = (task.get("plan") or {}).get("verifications") or []
-    referenced = set()
-    for item in (task.get("plan") or {}).get("acceptance") or []:
-        referenced.update(item.get("verification_ids") or [])
+    plan = task.get("plan") or {}
+    declared = plan.get("verifications") or []
+    referenced = _referenced_verification_ids(plan)
     for verification in declared:
-        if not (verification.get("required") or verification.get("id") in referenced):
+        if not _must_run_verification(verification, referenced):
             continue
         # consume_at 只决定「声明与就绪的核对时点」，不豁免必需业务验证在 Check 中执行（机制稿 §3.5）
         invocation = verification.get("invocation") or {}
@@ -1997,6 +2039,9 @@ def run_check_finish(ctx, task, state, commands):
         # 否则 check→task-check facts 断链，AI 无法从正常 Check 结果获知需确认归属。
         "preexisting_in_scope": reclassified.get("preexisting_in_scope") or [],
     }
+    if axes_failed:
+        facts["exits"] = ["把 undecided 轴补成 pass/fail 并重跑 Check；不能判时回 Plan 或交人裁",
+                          "不要为了让 Check 通过把未判轴改写成 pass"]
     if passed:
         return check, None, facts
     return check, "WF_CHECK_FAILED", facts
