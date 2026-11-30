@@ -54,7 +54,7 @@ user-invoked: true
    **不携带启用事实会被 `WF_NOT_ENABLED` 拒（`bind`/`task-new`/`task-approve` 等都在核验集里）；
    不携带或携带不一致的实例标识会被 `WF_IDENTITY_UNRESOLVED`/`WF_BINDING_MISMATCH` 拒**。
 
-## 定义与实例（2026-11-12）
+## 定义与实例
 
 人要把一件事做成多步流程时，走「定义 → 准备 → 创建实例」。三步都在本入口，但它们**不是三次确认仪式**：
 机制只核可观察的事实，其余交给你判断。

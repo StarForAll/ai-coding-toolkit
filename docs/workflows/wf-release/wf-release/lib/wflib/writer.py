@@ -134,16 +134,23 @@ def holder_ref(kind, ident, scope, generation):
     return {"kind": kind, "id": ident, "scope": scope, "generation": generation}
 
 
-def acquire(record, *, kind, ident, scope, checkpoint=None):
-    """idle → held，generation 严格递增。"""
+def acquire(record, *, kind, ident, scope, checkpoint=None, process_fact=None):
+    """idle → held，generation 严格递增。
+
+    process_fact：授予入口进程的 `{pid, start}`（机制稿 §4.1「执行进程 pid/启动标识
+    （可核实时）及时间」的存活线索落点；None=不可核实）。仅作存活探测事实，不是所有权判据。
+    """
     if record.get("state") != "idle":
         raise WriterError(f"writer not idle: {record.get('state')}")
     generation = int(record.get("generation", 0)) + 1
+    holder = holder_ref(kind, ident, scope, generation)
+    if process_fact and isinstance(process_fact, dict) and process_fact.get("pid"):
+        holder["process"] = {"pid": process_fact.get("pid"), "start": process_fact.get("start")}
     updated = bump(
         record,
         state="held",
         generation=generation,
-        holder=holder_ref(kind, ident, scope, generation),
+        holder=holder,
         handover=None,
         checkpoint=checkpoint or record.get("checkpoint"),
     )
@@ -155,6 +162,72 @@ def release(record):
         raise WriterError(f"writer not held: {record.get('state')}")
     generation = int(record.get("generation", 0)) + 1
     return bump(record, state="idle", generation=generation, holder=None, handover=None)
+
+
+def process_fact():
+    """授予入口进程的 pid/启动标识（不可核实返回 None，机制稿 §4.1）。"""
+    from . import lock as lock_mod
+
+    pid = os.getpid()
+    try:
+        start = lock_mod.proc_start(pid)
+    except Exception:
+        start = None
+    if start is None:
+        return None
+    return {"pid": pid, "start": start}
+
+
+def probe_holder(record):
+    """读 writer 记录里的持锁者进程事实，判定其是否仍是同一进程。
+
+    返回 (alive, facts)：alive=False 且 reason ∈ {process gone, pid reused} 时，
+    `dead_holder_reset` 可机械复位；无登记/不可判 → (None, reason)——维持人工 repair。
+    只读 /proc 与记录本身，不碰锁文件（锁 holder 行会随每次取锁被覆写，不能作依据）。
+    """
+    holder = (record or {}).get("holder") or {}
+    fact = holder.get("process")
+    if not isinstance(fact, dict) or not fact.get("pid"):
+        return None, {"reason": "no process fact recorded"}
+    pid = fact.get("pid")
+    recorded_start = fact.get("start")
+    from . import lock as lock_mod
+
+    actual_start = lock_mod.proc_start(pid)
+    if actual_start is None:
+        return False, {"reason": "holder process not running", "pid": pid, "start": recorded_start}
+    if recorded_start and actual_start != recorded_start:
+        return False, {"reason": "pid reused by another process", "pid": pid,
+                       "recorded_start": recorded_start, "actual_start": actual_start}
+    return True, {"pid": pid, "start": actual_start}
+
+
+def dead_holder_reset(record, probe_facts):
+    """机械复位：锁内存活探测判「登记持锁者进程已死」时，把写权回 idle（代次+1）。
+
+    前置由调用方在**同一把锁内**用 lock.verify_holder 核实（alive=False 且 reason
+    为进程不在/PID 复用——不可判 reason 一律不走这里，维持人工 repair）。
+    与 repair 复位同型：不删绑定、不改业务记录，maintenance_results 追加一条
+    程序化复位回执（区别于人跑 repair 的回执：origin=auto-probe，附探测事实）。
+    """
+    if record.get("state") != "held":
+        raise WriterError(f"writer not held: {record.get('state')}")
+    before = dict(record)
+    generation = int(record.get("generation", 0)) + 1
+    updated = bump(record, state="idle", generation=generation, holder=None, handover=None,
+                   checkpoint={"phase": "auto-reset", "at": records.now_str()})
+    receipts = list(updated.get("maintenance_results") or [])
+    receipts.append({
+        "operation": "writer.dead-holder-reset",
+        "origin": "auto-probe",
+        "at": records.now_str(),
+        "probe": probe_facts,
+        "before": {"state": before.get("state"), "generation": before.get("generation"),
+                   "holder": before.get("holder")},
+        "after": {"state": "idle", "generation": generation, "holder": None},
+    })
+    updated["maintenance_results"] = receipts
+    return updated
 
 
 def checkpoint(record, detail):

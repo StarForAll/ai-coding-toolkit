@@ -857,8 +857,14 @@ def _manual_command(verification, decisions, anchor, plan, plan_version, content
                                 "(content_digest mismatch)")
             entry["stale_decision"] = {
                 "content_digest": (stale[-1] or {}).get("content_digest"),
-                "current_content_digest": content_digest,
+                "current_content_digest": str(content_digest),
             }
+            if isinstance(content_digest, _ContentDigestFallback):
+                entry["stale_decision"]["content_digest_fallback"] = {
+                    "reason": "declared content_paths not in delivery set",
+                    "item": content_digest.fallback_item,
+                    "declared": content_digest.fallback_declared,
+                }
         return entry
     decision = matches[-1]
     choice = decision.get("choice")
@@ -945,12 +951,14 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
             continue
         # 直接人判（无 verification_ids 的验收项）同样要绑定交付内容：只比验收项 id + 规划版本
         # 时，代码变了、规划没变也会沿用旧结论（2026-11-23 十一轮复审 b-1）。
+        # P3：声明 content_paths 的项按其路径集合算摘要（他项修复不使本项结论失效）。
+        item_digest = _verification_content_digest(ctx, task, item, content_digest)
         matches = [
             decision
             for decision in decisions or []
             if _decision_covers(decision, str(item.get("id")), plan, plan_version)
             and decisions_mod.accepts("acceptance_conclusion", decision.get("choice"))
-            and (content_digest is None or decision.get("content_digest") == content_digest)
+            and (item_digest is None or decision.get("content_digest") == item_digest)
         ]
         if matches:
             decision = matches[-1]
@@ -979,8 +987,14 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
             if stale:
                 entry["stale_decision"] = {
                     "content_digest": (stale[-1] or {}).get("content_digest"),
-                    "current_content_digest": content_digest,
+                    "current_content_digest": str(item_digest),
                 }
+                if isinstance(item_digest, _ContentDigestFallback):
+                    entry["stale_decision"]["content_digest_fallback"] = {
+                        "reason": "declared content_paths not in delivery set",
+                        "item": item_digest.fallback_item,
+                        "declared": item_digest.fallback_declared,
+                    }
             results.append(entry)
     return results
 
@@ -993,7 +1007,8 @@ def _parse_review_notes(path):
     # 进程 CWD 解析不到、文件根本没被读到）被掩盖成格式问题，白跑一轮。
     if not os.path.exists(path):
         return None, {"reason": f"review notes file not found: {path}",
-                      "hint": "路径按进程 CWD（通常是项目根）解析；用 `wf.py status` 回显的 "
+                      "hint": "路径按进程 CWD（通常是项目根）解析；从项目根之外调用 CLI 时相对路径会错位——"
+                              "改传绝对路径（或先 cd 到项目根）。用 `wf.py status` 回显的 "
                               "directory 拼出任务目录内的路径，或先取 `--review-notes-draft` 骨架回显的确切路径"}
     try:
         data = records.load_json(path)
@@ -1032,6 +1047,36 @@ def _review_notes_digest(path):
 # --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
+
+
+def _verification_content_digest(ctx, task, item, default_digest=None):
+    """该项结论绑定的内容摘要：声明 `content_paths` 时只算这些路径，否则回退全任务交付摘要。
+
+    P3（2026-11-30 修订）：全任务摘要会把无关修复也算进「人没看过的内容」，使未受影响
+    验收项的人工结论一并失效（修复循环中人工验收量按轮数×项数放大）。验收项声明
+    `content_paths` 后，结论只绑定它自己关心的路径——该项内容未变时结论不因他项修复失效。
+    无声明保持旧口径（防旧结论沿用到未确认内容的动机不变）；摘要域限制在交付集合内。
+    """
+    declared = item.get("content_paths") if isinstance(item, dict) else None
+    if not declared:
+        return default_digest
+    delivery = set(object_paths(ctx, task))
+    paths = [p for p in declared if p in delivery] if isinstance(declared, list) else []
+    if not paths:
+        # 声明的路径都不在交付集合（typo/已删除）：回退全任务摘要**必须可见**
+        # （设计稿 §1.5 凡降级默认可见），否则"绑定域缩小"悄悄失效。
+        return _ContentDigestFallback(default_digest, item)
+    return fingerprint.content_digest(fingerprint.items(ctx.root, sorted(paths)))
+
+
+class _ContentDigestFallback(str):
+    """回退全任务摘要的可标记子类：判定记录用 facts 呈现回退原因，不静默。"""
+
+    def __new__(cls, value, item):
+        obj = super().__new__(cls, value or "")
+        obj.fallback_item = item.get("id") if isinstance(item, dict) else None
+        obj.fallback_declared = list(item.get("content_paths") or []) if isinstance(item, dict) else []
+        return obj
 
 
 def _decision_covers(decision, subject_id, plan, plan_version):
@@ -1814,7 +1859,9 @@ def run_check_execute(ctx, task, state):
             from . import tasks as tasks_mod
             commands.append(_manual_command(verification, decisions, anchor, plan,
                                             tasks_mod.normalized_plan_version(task),
-                                            (state.get("parts") or {}).get("content_digest")))
+                                            _verification_content_digest(
+                                                ctx, task, verification,
+                                                (state.get("parts") or {}).get("content_digest"))))
         else:
             commands.append(_run_argv(ctx, task, verification, log_dir))
 

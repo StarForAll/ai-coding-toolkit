@@ -22,8 +22,40 @@ class TemplateError(Exception):
 
 
 def find_markers(text: str) -> list:
-    """返回 [(field, offset)]；同一 field 多次出现按多次登记。"""
-    return [(match.group(1), match.start()) for match in MARKER_PATTERN.finditer(text)]
+    """返回 [(field, offset)]；同一 field 多次出现按多次登记。
+
+    行内代码（`...`）与围栏代码块（```...```）内的标记**不是使用位点**——那里是
+    讨论占位语法的正文（如"文件不得残留 `{{WF_REQUIRED:...}}`"的反例说明），
+    把它们当未填占位会把合规内容拦成 WF_TEMPLATE_INCOMPLETE（交接盲走 P1）。
+    围栏判定与 plan-q 提取同型：行首 ``` 翻转。行内代码按每行的反引号配对段跳过。
+    """
+    results = []
+    offset = 0
+    in_fence = False
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            offset += len(line)
+            continue
+        if not in_fence:
+            # 本行的行内代码段（反引号配对）：标记起点落在其中即跳过
+            inline = []
+            base = 0
+            while True:
+                left = line.find("`", base)
+                if left < 0:
+                    break
+                right = line.find("`", left + 1)
+                if right < 0:
+                    break
+                inline.append((left, right))
+                base = right + 1
+            for match in MARKER_PATTERN.finditer(line):
+                if any(left <= match.start() <= right for left, right in inline):
+                    continue
+                results.append((match.group(1), offset + match.start()))
+        offset += len(line)
+    return results
 
 
 def find_value_markers(value, pointer="") -> list:

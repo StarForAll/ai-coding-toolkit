@@ -1174,10 +1174,21 @@ def prepare(ctx, args):
         mine = record.get("state") == "held" and holder.get("id") == key
         state = record.get("state")
         if not mine and state != "idle":
-            # 准备不例外于写权：held 是别人在写；recovering 是交接中间态（双方都没写权）。
-            # 两种都不能写准备记录——否则入口会回 WF_OK，让 AI 误以为已取得准备写权
-            # （六轮审查 b-4：recovering 下确实跳过取权分支照写了记录）。
-            from . import cli as _cli_mod
+            # 写权判死的机械复位口径与 writer acquire 一致（机制稿 §4.1）：
+            # 会话持有者探测判死（进程不在/PID 复用）先复位再继续本入口；判活/不可判照旧 busy。
+            if state == "held" and holder.get("kind") == "session":
+                _alive, _probe = writer_mod.probe_holder(record)
+                if _alive is False and _probe.get("reason") in (
+                        "holder process not running", "pid reused by another process"):
+                    record = writer_mod.save(
+                        ctx.root, writer_mod.dead_holder_reset(record, _probe))
+                    state = record.get("state")
+            if state != "idle" and not (record.get("state") == "held"
+                                        and (record.get("holder") or {}).get("id") == key):
+                # 准备不例外于写权：held 是别人在写；recovering 是交接中间态（双方都没写权）。
+                # 两种都不能写准备记录——否则入口会回 WF_OK，让 AI 误以为已取得准备写权
+                # （六轮审查 b-4：recovering 下确实跳过取权分支照写了记录）。
+                from . import cli as _cli_mod
 
             _busy = _cli_mod.writer_busy_error(
                 record, extra={"reason": "writer is not available for preparation"}, caller=key)
@@ -1212,7 +1223,8 @@ def prepare(ctx, args):
                                            "scope_paths": [definition_rel]}}
             record = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
                                         checkpoint={"step": "definition-prepare",
-                                                    "at": records.now_str()})
+                                                    "at": records.now_str()},
+                                        process_fact=writer_mod.process_fact())
             writer_mod.save(ctx.root, record)
             holder = record.get("holder") or {}
         if text is None:
@@ -1716,7 +1728,8 @@ def create(ctx, args):
         owner_scope = {"object": {"kind": "run", "id": run_id},
                        "preparation": {"id": workflow_id, "scope_paths": [definition_rel]}}
         updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                     checkpoint={"step": "run-create", "at": records.now_str()})
+                                     checkpoint={"step": "run-create", "at": records.now_str()},
+                                     process_fact=writer_mod.process_fact())
         action = actions_mod.new_action("run.create", writer_mod.owner_ref(
             "session", key, owner_scope), int(updated.get("revision", 0)), inputs,
             steps=list(RUN_STEPS), head_before=actions_mod.head_of(ctx.root),
