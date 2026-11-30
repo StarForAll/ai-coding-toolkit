@@ -193,9 +193,12 @@ def probe_holder(record):
     recorded_start = fact.get("start")
     from . import lock as lock_mod
 
-    actual_start = lock_mod.proc_start(pid)
-    if actual_start is None:
+    state, actual_start = lock_mod.proc_state(pid)
+    if state == "gone":
         return False, {"reason": "holder process not running", "pid": pid, "start": recorded_start}
+    if state == "unknown":
+        # 读不到 /proc 不等于进程已死：不可判一律走人工 repair，不做机械复位。
+        return None, {"reason": "holder process unreadable", "pid": pid, "start": recorded_start}
     if recorded_start and actual_start != recorded_start:
         return False, {"reason": "pid reused by another process", "pid": pid,
                        "recorded_start": recorded_start, "actual_start": actual_start}

@@ -4,9 +4,11 @@
       "abandon-boundary",
       "maintenance-disposition-s1",
       "project-key-archived-evidence",
+      "rework-interrupt-resume",
       "task-dir-ascii",
       "task-dir-canonical",
       "task-replace",
+      "task-replace-binding",
       "task-replace-preview",
       "task-rework",
       "task-rework-handover",
@@ -45,9 +47,12 @@
     ],
     "review": [
       "baseline-apply-generated",
+      "combined-replan-draft",
       "complexity-bootstrap-exempt",
       "complexity-human-carrier",
       "inspect-declares-omitted",
+      "manual-draft-digest",
+      "mechanical-draft-version",
       "repair-controlled-apply",
       "review-copies-installed",
       "review-count-reject",
@@ -71,6 +76,7 @@
     "writer": [
       "gate-run",
       "handover-two-stage",
+      "prepare-authorization-writer",
       "stale-writer-facts",
       "stop-preview-readonly",
       "stop-under-lock",
@@ -146,6 +152,13 @@
       "candidate_clean": "<missing>",
       "groups": [
         "task"
+      ],
+      "metadata": false
+    },
+    "combined-replan-draft": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "review"
       ],
       "metadata": false
     },
@@ -335,6 +348,20 @@
       ],
       "metadata": false
     },
+    "manual-draft-digest": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "review"
+      ],
+      "metadata": false
+    },
+    "mechanical-draft-version": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "review"
+      ],
+      "metadata": false
+    },
     "mechanical-revision-equivalence": {
       "candidate_clean": "<missing>",
       "groups": [
@@ -346,6 +373,13 @@
       "candidate_clean": "<missing>",
       "groups": [
         "instance"
+      ],
+      "metadata": false
+    },
+    "prepare-authorization-writer": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "writer"
       ],
       "metadata": false
     },
@@ -456,6 +490,13 @@
       "candidate_clean": "<missing>",
       "groups": [
         "review"
+      ],
+      "metadata": false
+    },
+    "rework-interrupt-resume": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "archive"
       ],
       "metadata": false
     },
@@ -605,6 +646,13 @@
       "metadata": false
     },
     "task-replace": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "archive"
+      ],
+      "metadata": false
+    },
+    "task-replace-binding": {
       "candidate_clean": "<missing>",
       "groups": [
         "archive"

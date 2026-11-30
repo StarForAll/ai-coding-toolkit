@@ -281,6 +281,61 @@ class RecoveringWriterTest(unittest.TestCase):
 
 
 
+class EndedPreparationProbeTest(unittest.TestCase):
+    """已结束的准备再 --end：只读幂等，不得因探针判死复位别人的写权（复核 10）。"""
+
+    def test_idempotent_end_does_not_reset_foreign_writer(self):
+        tmp = tempfile.TemporaryDirectory(prefix="wf-prep-ended-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / ".wf" / "preparations").mkdir(parents=True)
+        (root / ".wf" / "user-workflows").mkdir(parents=True)
+        (root / ".wf" / "user-workflows" / "alpha.md").write_text("# a\n", encoding="utf-8")
+        records.write_json(runs.preparation_path(str(root), "alpha"), {
+            "schema_version": 1, "id": "alpha", "session_key": "other",
+            "scope_paths": [".wf/user-workflows/alpha.md"],
+            "authorization": {"source": "decision", "at": records.now_str(),
+                              "scope_paths": [".wf/user-workflows/alpha.md"]},
+            "ended_at": records.now_str(),
+        })
+        records.write_json(str(root / ".wf" / "writer.json"), {
+            "state": "held", "generation": 5,
+            "holder": {"kind": "session", "id": "other",
+                       "scope": {"object": {"kind": "preparation", "id": "alpha"}},
+                       "process": {"pid": 999999999, "start": "1"}},
+        })
+        before = (root / ".wf" / "writer.json").read_bytes()
+        result = runs.prepare(_Ctx(root), _Args(flags={"--end"}, values={"--id": "alpha"}))
+        self.assertEqual((result or {}).get("code", "WF_OK"), "WF_OK")
+        self.assertEqual((root / ".wf" / "writer.json").read_bytes(), before)
+
+    def test_active_end_never_resets_foreign_writer(self):
+        """未结束的准备 --end 遇到别人持权：按 busy 拒绝，不判死复位（复核 10 完整面）。"""
+        tmp = tempfile.TemporaryDirectory(prefix="wf-prep-active-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / ".wf" / "preparations").mkdir(parents=True)
+        (root / ".wf" / "user-workflows").mkdir(parents=True)
+        (root / ".wf" / "user-workflows" / "alpha.md").write_text("# a\n", encoding="utf-8")
+        records.write_json(runs.preparation_path(str(root), "alpha"), {
+            "schema_version": 1, "id": "alpha", "session_key": "other",
+            "scope_paths": [".wf/user-workflows/alpha.md"],
+            "authorization": {"source": "decision", "at": records.now_str(),
+                              "scope_paths": [".wf/user-workflows/alpha.md"]},
+        })
+        records.write_json(str(root / ".wf" / "writer.json"), {
+            "state": "held", "generation": 5,
+            "holder": {"kind": "session", "id": "other",
+                       "scope": {"object": {"kind": "preparation", "id": "alpha"}},
+                       "process": {"pid": 999999999, "start": "1"}},
+        })
+        before = (root / ".wf" / "writer.json").read_bytes()
+        with self.assertRaises(runs.DefinitionError) as caught:
+            runs.prepare(_Ctx(root), _Args(flags={"--end"}, values={"--id": "alpha"}))
+        self.assertEqual(caught.exception.code, "WF_WRITER_BUSY")
+        self.assertEqual((root / ".wf" / "writer.json").read_bytes(), before)
+
+
 class InstanceBoundTaskGuardTest(unittest.TestCase):
     """实例内任务写入口的三条不变量（七轮审查 b-1 / b-5）：
 

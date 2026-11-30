@@ -110,6 +110,13 @@ class ScopeParseTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
         self.assertIn("unreadable", caught.exception.facts["reason"])
 
+    def test_scope_rejects_absent_notes_before_execution(self):
+        """完全省略 --review-notes 与不可读/非法同分支：先拒绝，不进入执行段。"""
+        with self.assertRaises(check_mod.CheckError) as caught:
+            self._scope(None)
+        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertIn("internal review notes missing", caught.exception.facts["reason"])
+
 
 class FinishValidationTest(unittest.TestCase):
     def test_finish_refuses_pass_that_fails_validate(self):

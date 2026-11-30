@@ -24,9 +24,9 @@ FROM = '''               "inherited_paths": inherited, "uncovered_by_touch_paths
 TO = '''               "inherited_paths": [], "uncovered_by_touch_paths": [],  # 注入：空壳预览'''
 
 
-def _decision(path, choice, touch_paths):
+def _decision(path, task_id, digest, choice, touch_paths):
     json.dump([{"source": "human", "at": "2026-11-12T00:00:00.000000Z",
-                "subject": ["替换"], "object_digest": "sha256:" + "a" * 64,
+                "subject": [task_id, "替换"], "object_digest": digest,
                 "choice": choice, "reason": "换人重做", "touch_paths": touch_paths}],
               open(path, "w"), ensure_ascii=False)
 
@@ -36,7 +36,10 @@ def check():
     project = H.deploy(root)
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"), FROM, TO)
-    task_id, _task_dir = F.build_task(project, root, title="被替换的任务", sid=SID)
+    task_id, task_dir = F.build_task(project, root, title="被替换的任务", sid=SID)
+    import hashlib
+    digest = "sha256:" + hashlib.sha256(
+        open(os.path.join(task_dir, "prd.md"), "rb").read()).hexdigest()
     subprocess.run(["git", "add", "-A"], cwd=project, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-qm", f"wf: deliver\n\nwf-task: {task_id}"],
                    cwd=project, check=True, capture_output=True)
@@ -47,7 +50,7 @@ def check():
 
     problems = []
     narrow = os.path.join(root, "narrow.json")
-    _decision(narrow, "替换", ["other/**"])
+    _decision(narrow, task_id, digest, "替换", ["other/**"])
     rc, payload = run(["task-replace", "--task", task_id, "--decision", narrow, "--preview"])
     facts = (payload or {}).get("facts") or {}
     if rc != 0 or facts.get("preview") is not True:
@@ -69,7 +72,7 @@ def check():
         problems.append("预览新建了任务目录（应零写入）")
 
     wide = os.path.join(root, "wide.json")
-    _decision(wide, "替换", ["pkg/**"])
+    _decision(wide, task_id, digest, "替换", ["pkg/**"])
     rc, payload = run(["task-replace", "--task", task_id, "--decision", wide, "--preview"])
     facts = (payload or {}).get("facts") or {}
     if facts.get("uncovered_by_touch_paths"):

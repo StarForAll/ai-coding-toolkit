@@ -129,5 +129,48 @@ class ReassessWriteRightTest(unittest.TestCase):
         self.assertTrue(mine)
 
 
+class PendingReworkTest(unittest.TestCase):
+    """续做锚点只认未归档的 rework_of=T（2026-11-30 复核 A1）。"""
+
+    def test_active_member_is_returned(self):
+        root = _root([_task(PARENT), _task(REWORK, rework_of=PARENT)])
+        self.assertEqual(tasks_mod._pending_rework(root, PARENT)["id"], REWORK)
+
+    def test_archived_member_is_ignored(self):
+        root = _root([_task(PARENT),
+                      _task(REWORK, rework_of=PARENT, status="archived", terminal="normal")])
+        self.assertIsNone(tasks_mod._pending_rework(root, PARENT))
+
+
+class _Args:
+    def __init__(self, flags=(), values=None):
+        self._flags = set(flags)
+        self._values = dict(values or {})
+
+    def flag(self, name):
+        return name in self._flags
+
+    def value(self, name):
+        return self._values.get(name)
+
+
+class ReworkDecisionBindingTest(unittest.TestCase):
+    """返工决定必须指向被返工的任务（2026-11-30 复核 A2）。"""
+
+    def test_foreign_subject_is_refused_before_binding(self):
+        tmp = tempfile.mkdtemp(prefix="wf-rework-decision-")
+        path = os.path.join(tmp, "decision.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump([{"source": "human", "at": "2026-11-30T00:00:00.000000Z",
+                        "subject": "rework 2026-" + "f" * 32,
+                        "object_digest": "sha256:" + "a" * 64,
+                        "choice": "返工", "reason": "别的任务"}], handle, ensure_ascii=False)
+        args = _Args(values={"--task": "2026-" + "a" * 32, "--decision": path})
+        with self.assertRaises(tasks_mod.TaskError) as caught:
+            tasks_mod.cmd_task_rework(object(), args)
+        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertIn("subject", caught.exception.facts["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

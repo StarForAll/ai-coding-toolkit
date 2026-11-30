@@ -148,6 +148,40 @@ def check():
     if "rework_set_all_archived" not in (facts.get("unmet") or []):
         problems.append(f"未点名未归档的返工：{facts.get('unmet')}")
 
+    # ⑤ 嵌套返工：游标在 R1 上再返工，必须留在实例作用域（不暂停、不释放写权）
+    record = json.load(open(run_path, encoding="utf-8"))
+    record["cursor"] = {"step_id": (record.get("cursor") or {}).get("step_id"),
+                        "task_id": rework_id}
+    json.dump(record, open(run_path, "w"), ensure_ascii=False, indent=2)
+    nested_path = os.path.join(root, "nested-rework.json")
+    json.dump([{"source": "human", "at": "2026-11-12T00:00:00.000000Z",
+                "subject": [rework_id, "返工方案也有问题"], "object_digest": digest,
+                "choice": "返工", "reason": "嵌套返工"}],
+              open(nested_path, "w"), ensure_ascii=False)
+    rc, payload = run(["task-rework", "--task", rework_id, "--decision", nested_path])
+    facts_nested = (payload or {}).get("facts") or {}
+    if rc != 0:
+        problems.append(f"嵌套返工失败：{(payload or {}).get('code')}")
+    else:
+        nested_id = facts_nested.get("rework")
+        if facts_nested.get("same_instance") is not True:
+            problems.append("嵌套返工未按实例作用域判定")
+        if facts_nested.get("paused_for_handover"):
+            problems.append("嵌套返工暂停/释放了实例对象")
+        writer_record = json.load(open(os.path.join(project, ".wf/writer.json"),
+                                       encoding="utf-8"))
+        holder = writer_record.get("holder") or {}
+        scope = (holder.get("scope") or {}).get("object") or {}
+        if writer_record.get("state") != "held" or scope.get("id") != run_id:
+            problems.append(f"嵌套返工释放/改变了实例写权：{writer_record.get('state')} {scope}")
+        run_nested = json.load(open(run_path, encoding="utf-8"))
+        if (run_nested.get("cursor") or {}).get("task_id") != nested_id:
+            problems.append(f"嵌套返工游标未指向 R2：{run_nested.get('cursor')}")
+        seq = run_nested.get("sequence_changes") or []
+        if not any(item.get("source_task") == rework_id and item.get("task_id") == nested_id
+                   and item.get("resume_task") == rework_id for item in seq):
+            problems.append(f"嵌套返工未登记返回目标：{seq}")
+
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

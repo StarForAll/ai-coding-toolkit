@@ -3251,7 +3251,7 @@ def _irreversible_projection(root, task):
     except Exception as exc:  # noqa: BLE001
         unavailable.append(f"规则文件命中不可得：{exc}")
     try:
-        deleted = tasks_mod._deleted_paths(str(root), grant_paths)
+        deleted = tasks_mod._deleted_paths_in_scope(str(root), grant_paths)
     except Exception as exc:  # noqa: BLE001
         unavailable.append(f"删除路径不可得：{exc}")
     missing = []
@@ -4393,7 +4393,8 @@ COMMAND_HELP = {
                               "--preview": "可选：只读预览，不写记录"},
                      "inputs": {"--decision": {
                          "source": "human:<来源>", "at": "时间", "subject": "人读的线索（含原任务与继任者）",
-                         "object_digest": "当前规划批准的对象摘要", "choice": "替换",
+                         "object_digest": "已批准任务：当前批准的对象摘要；未批准任务：当前 PRD 摘要", "choice": "替换",
+                         "touch_paths": "必填：继任者 S 的拟触碰面（字符串数组），须覆盖 --preview 给出的 inherited_paths；应用时逐项核对",
                          "reason": "为什么替换、继承范围与后继承接方式"}},
                      "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --preview --json"},
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",

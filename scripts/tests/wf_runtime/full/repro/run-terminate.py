@@ -122,6 +122,8 @@ def check():
                     "choice": "commit", "reason": "提交实例终止记录与定义快照"}
     json.dump([dict(grant, decision_ref=[grant["decision_ref"], commit_grant])],
               open(second, "w"), ensure_ascii=False)
+    writer_path = os.path.join(project, ".wf/writer.json")
+    held_before = open(writer_path, "rb").read()
     rc, payload = run(["run", "terminate", "--run", run_id, "--plan", second])
     if rc != 0:
         raise H.TargetFailure(f"terminate 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
@@ -160,6 +162,26 @@ def check():
     # 不报告业务验收通过
     if "验收" in str(facts.get("next") or "") and "不报告" not in str(facts.get("next")):
         problems.append("next 未声明不报告业务验收通过")
+
+    # 提交后、释放前中断的等价状态：把提交前的持权记录放回（HEAD 已是 done），重跑只补释放
+    head_before = __import__("subprocess").run(
+        ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
+    with open(writer_path, "wb") as handle:
+        handle.write(held_before)
+    rc, payload = run(["run", "terminate", "--run", run_id, "--plan", second])
+    if rc != 0:
+        problems.append(f"终止重入未补释放：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
+    else:
+        resumed = (payload or {}).get("facts") or {}
+        if resumed.get("resumed") is not True:
+            problems.append(f"终止重入未报告续做：{resumed}")
+        writer_after = json.load(open(writer_path, encoding="utf-8"))
+        if writer_after.get("state") != "idle":
+            problems.append(f"终止重入未释放写权：{writer_after.get('state')}")
+        head_after = __import__("subprocess").run(
+            ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
+        if head_after != head_before:
+            problems.append("终止重入改动了已提交的历史")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

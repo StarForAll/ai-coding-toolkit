@@ -5,10 +5,12 @@
 外发内容与删除清单的原文直接进了 commit。
 """
 
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
@@ -133,6 +135,99 @@ class ArchiveContractTest(unittest.TestCase):
         self.assertIn("_deleted_paths", source)        # K6 第 2 类守卫
 
 
+class MovedDirectoryCommitTest(unittest.TestCase):
+    """目录移动的提交必须同时把旧路径删除纳入暂存（2026-11-30 复核 13）。
+
+    同名函数覆盖会让 moved_from 的删除枚举按"字符"处理，旧文件留在 HEAD，
+    干净检出出现两份同 id 记录。
+    """
+
+    def test_moved_from_stages_old_deletions(self):
+        import os
+        import subprocess
+
+        from wflib import tasks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=tmp, check=True)
+            old = Path(tmp) / "old"
+            old.mkdir()
+            (old / "a.md").write_text("a\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp, check=True)
+            new = Path(tmp) / "new"
+            os.rename(old, new)
+            result = tasks._commit_paths(tmp, ["new/a.md"], "wf: move", moved_from="old")
+            self.assertTrue(result.get("committed"), result)
+            tree = subprocess.run(["git", "ls-tree", "-r", "--name-only", "HEAD"],
+                                  cwd=tmp, capture_output=True, text=True, check=True).stdout
+            self.assertEqual([line for line in tree.splitlines() if line], ["new/a.md"])
+            dirty = subprocess.run(["git", "status", "--porcelain"], cwd=tmp,
+                                   capture_output=True, text=True, check=True).stdout
+            self.assertEqual(dirty.strip(), "")
+
+
+class MoveTaskIntentTest(unittest.TestCase):
+    """目录移动的来源必须先落进源记录（复核 13）：move 后崩溃也能重入核删除。"""
+
+    def test_source_record_has_moved_from_before_move(self):
+        import shutil
+
+        from wflib import tasks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, ".wf", "tasks", "T-x")
+            src.mkdir(parents=True)
+            (src / "task.json").write_text(json.dumps({"id": "T", "revision": 0}), encoding="utf-8")
+            dst = Path(tmp, ".wf", "tasks", "archive", "2026-12", "T-x")
+
+            real_move = shutil.move
+
+            def move_then_crash(source, destination):
+                real_move(source, destination)
+                raise RuntimeError("crash after move")
+
+            with mock.patch.object(tasks.shutil, "move", side_effect=move_then_crash):
+                with self.assertRaises(RuntimeError):
+                    tasks._move_task(str(tmp), str(src), str(dst), {"id": "T", "revision": 0})
+            moved = json.loads((dst / "task.json").read_text(encoding="utf-8"))
+            self.assertEqual(moved.get("moved_from"), ".wf/tasks/T-x")
+
+
+class RunPersistSameCommitTest(unittest.TestCase):
+    """实例记录与快照必须在同一 HEAD 提交里（复核 16）：暂存区有不算持久化。"""
+
+    def test_staged_snapshot_is_not_persisted(self):
+        import json
+        import subprocess
+
+        from wflib import runs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=tmp, check=True)
+            run_rel = ".wf/workflow-runs/r.json"
+            snap_rel = ".wf/workflow-runs/r/definition.md"
+            Path(tmp, ".wf", "workflow-runs", "r").mkdir(parents=True)
+            Path(tmp, run_rel).write_text(json.dumps({"action": {"state": "done"}}), encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
+            subprocess.run(["git", "commit", "-qm", "run"], cwd=tmp, check=True)
+            Path(tmp, snap_rel).write_text("# d2\n", encoding="utf-8")
+            subprocess.run(["git", "add", snap_rel], cwd=tmp, check=True)
+
+            class _Ctx:
+                root = tmp
+
+            run = {"action": {"state": "done"},
+                   "definition": {"snapshot_path": snap_rel}}
+            self.assertTrue(runs._run_persist_pending(_Ctx(), run, "r"))
+            subprocess.run(["git", "commit", "-qm", "snap"], cwd=tmp, check=True)
+            self.assertFalse(runs._run_persist_pending(_Ctx(), run, "r"))
+
+
 class EntryPointContractTest(unittest.TestCase):
     """确认必须有人执行入口，否则守卫会因为"永远没有确认文件"而一律阻断。"""
 
@@ -208,7 +303,7 @@ class DeletedPathTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             self._repo(tmp)
-            found = tasks._deleted_paths(tmp, ["keep.md", "no/such/file.md", "gone.md"])
+            found = tasks._deleted_paths_in_scope(tmp, ["keep.md", "no/such/file.md", "gone.md"])
         self.assertEqual(found, ["gone.md"])
 
     def test_empty_input_returns_empty(self):
@@ -216,4 +311,4 @@ class DeletedPathTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             self._repo(tmp)
-            self.assertEqual(tasks._deleted_paths(tmp, []), [])
+            self.assertEqual(tasks._deleted_paths_in_scope(tmp, []), [])

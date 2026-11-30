@@ -1573,6 +1573,11 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     if not review_notes_path:
         review_problem = {"reason": "internal review notes missing",
                           "hint": "用 task-check --review-notes-draft 取骨架，填好后带 --review-notes 重跑"}
+        # 双轴结论是 Check 的必需输入：缺了就在执行验证之前拒绝（与不可读/非法同分支），
+        # 否则已批准的验证会白跑一轮、留下失败 check 再整轮重跑（2026-11-30 复核 A5）。
+        raise CheckError("WF_SEMANTIC_DECISION",
+                         {"reason": review_problem["reason"], "problem": review_problem,
+                          "exits": [review_problem["hint"]]})
     else:
         try:
             review_notes_digest = _review_notes_digest(review_notes_path)

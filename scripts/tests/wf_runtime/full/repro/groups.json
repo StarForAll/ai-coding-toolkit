@@ -25,7 +25,10 @@
       "repair-controlled-apply",
       "baseline-apply-generated",
       "review-material-pending",
-      "review-rounds-unbounded"
+      "review-rounds-unbounded",
+      "combined-replan-draft",
+      "manual-draft-digest",
+      "mechanical-draft-version"
     ],
     "archive": [
       "abandon-boundary",
@@ -37,7 +40,9 @@
       "task-rework-handover",
       "maintenance-disposition-s1",
       "transfer-target-task-field",
-      "project-key-archived-evidence"
+      "project-key-archived-evidence",
+      "rework-interrupt-resume",
+      "task-replace-binding"
     ],
     "identity": [
       "auto-identity-gates",
@@ -62,7 +67,8 @@
       "stop-unstarted-surface",
       "terminate-stop-request",
       "handover-two-stage",
-      "gate-run"
+      "gate-run",
+      "prepare-authorization-writer"
     ],
     "install": [
       "branch-source-preview",

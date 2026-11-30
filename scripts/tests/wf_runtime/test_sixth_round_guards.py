@@ -8,13 +8,14 @@
 
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
 from wflib import check as check_mod  # noqa: E402
-from wflib import cli, fingerprint  # noqa: E402
+from wflib import cli, fingerprint, tasks as tasks_mod  # noqa: E402
 
 
 class _Args:
@@ -102,6 +103,58 @@ def _command(verification, status="passed", ref="run-1"):
     return {"verification_id": verification.get("id"),
             "verification_digest": fingerprint.verification_digest(verification),
             "status": status, "evidence_ref": ref}
+
+
+class HumanPlanKeysTest(unittest.TestCase):
+    """决定的 plan 块里已文档化并被消费的键必须在注册表内（2026-11-30 复核 F1）。"""
+
+    def test_documented_plan_keys_are_registered(self):
+        for key, value in (("contract_changes", True),
+                           ("review_environment", ["codex"])):
+            validator = tasks_mod.HUMAN_PLAN_KEYS.get(key)
+            self.assertIsNotNone(validator, key)
+            self.assertTrue(validator(value), key)
+
+    def test_review_environment_rejects_non_string_items(self):
+        validator = tasks_mod.HUMAN_PLAN_KEYS["review_environment"]
+        self.assertFalse(validator([""]))
+        self.assertFalse(validator(["codex", 1]))
+
+
+class ReplaceHelpShapeTest(unittest.TestCase):
+    """help 必须登记替换决定的必填 touch_paths（复核 17）。"""
+
+    def test_replace_help_lists_touch_paths(self):
+        inputs = cli.COMMAND_HELP["task-replace"]["inputs"]["--decision"]
+        self.assertIn("touch_paths", inputs)
+        self.assertIn("inherited_paths", inputs["touch_paths"])
+
+
+class ReplaceBindingTest(unittest.TestCase):
+    """替换决定的对象绑定：已批准只认批准对象，未批准以当前 PRD 为对象（2026-11-30 人裁 B）。"""
+
+    def test_unapproved_task_binds_current_prd(self):
+        digest = "sha256:" + "a" * 64
+        task = {"id": "T", "plan": {}}
+        with mock.patch.object(tasks_mod, "prd_digest", return_value=digest):
+            tasks_mod._replace_binding_error(
+                mock.Mock(), task, {"subject": ["T"], "object_digest": digest}, "T")
+            with self.assertRaises(tasks_mod.TaskError) as caught:
+                tasks_mod._replace_binding_error(
+                    mock.Mock(), task, {"subject": ["T"], "object_digest": "sha256:" + "0" * 64}, "T")
+        self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
+
+    def test_approved_task_rejects_current_prd_bytes(self):
+        approved = "sha256:" + "b" * 64
+        version = "sha256:" + "c" * 64
+        task = {"id": "T", "plan": {"approval": {"object_digest": approved},
+                                    "approved_version": version}}
+        with mock.patch.object(tasks_mod, "prd_digest", return_value="sha256:" + "d" * 64):
+            tasks_mod._replace_binding_error(
+                mock.Mock(), task, {"subject": ["T"], "object_digest": approved}, "T")
+            with self.assertRaises(tasks_mod.TaskError):
+                tasks_mod._replace_binding_error(
+                    mock.Mock(), task, {"subject": ["T"], "object_digest": "sha256:" + "d" * 64}, "T")
 
 
 class TddVerificationDefinitionTest(unittest.TestCase):

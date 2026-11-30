@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -80,6 +81,32 @@ class ProbeHolderTest(unittest.TestCase):
         alive, facts = writer.probe_holder(record)
         self.assertIsNone(alive)
         self.assertEqual(facts["reason"], "no process fact recorded")
+
+
+class ProcStateTest(unittest.TestCase):
+    """读不到 /proc 不等于进程已死（2026-11-30 复核 F6）。"""
+
+    def test_missing_pid_is_gone(self):
+        with mock.patch("builtins.open", side_effect=FileNotFoundError):
+            self.assertEqual(lock.proc_state(123), ("gone", None))
+
+    def test_permission_error_is_unknown(self):
+        with mock.patch("builtins.open", side_effect=PermissionError):
+            self.assertEqual(lock.proc_state(123), ("unknown", None))
+
+    def test_short_stat_is_unknown(self):
+        handle = mock.mock_open(read_data="1 (x) S 1")
+        with mock.patch("builtins.open", handle):
+            self.assertEqual(lock.proc_state(123), ("unknown", None))
+
+    def test_probe_holder_unreadable_is_not_decidable(self):
+        record = {"state": "held",
+                  "holder": {"kind": "session", "id": "x", "generation": 1,
+                             "process": {"pid": 123, "start": "1"}}}
+        with mock.patch.object(lock, "proc_state", return_value=("unknown", None)):
+            alive, facts = writer.probe_holder(record)
+        self.assertIsNone(alive)
+        self.assertEqual(facts["reason"], "holder process unreadable")
 
 
 class DeadHolderResetTest(unittest.TestCase):
