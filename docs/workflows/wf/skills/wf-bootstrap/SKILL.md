@@ -13,7 +13,8 @@ user-invoked: true
 
 1. 清点本地事实：代码、测试、已有文档、本地命令。命令缺失就写“缺失 + 核验出口”，不猜。
 2. 起草接入 PRD（`task-new --kind bootstrap`），机读块列出触碰面（`.wf/baseline.md`、`.wf/project-config.json`、`.wf/spec/**`）与可立即运行的基本核验。
-3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 而本任务无相关规则时，`task-curate --none --purpose <依据>`，先用 `baseline-apply` 的
+   **`python_executable` 只在人已在本机终端 `confirm-executor`（对应 scope）后写进提案；未确认就省略该键（解析顺序是项目键 → 全局 `~/.wf/config.json` 同名键 → 系统 `python3`，**不等于系统 python3**）**——写入未确认的键会让所有项目命令在下次解析时被 `WF_EXECUTOR_UNCONFIRMED` 阻断，确认动作要求 TTY，AI 不能代确认。
+3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 时，**触碰面无通配且无命中**才由开工入口自动记 `none`（`facts.curation_default` 可见）；含通配段不会自动记，需显式策展。有命中才逐条 `task-curate --spec <路径>`。先用 `baseline-apply` 的
    只读预览取 `proposal_digest`，请人对该摘要批准（决定文件的 `object_digest` 写 `proposal_digest`），
    再用同一批文件与人的批准决定成组落盘——提案由入口生成，不手写 proposal JSON。
    旗标拼写与示例见 `wf help baseline-apply`。

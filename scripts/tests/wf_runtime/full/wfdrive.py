@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, subprocess, sys, tempfile
+import json, os, pty, subprocess, sys, tempfile
 
 FIX = os.environ.get("WF_FIX") or os.path.join(tempfile.gettempdir(),
                                                "wf-fixtures", "f1")
@@ -427,6 +427,55 @@ def _auto_declare_no_specs(args, inputs, sid, instance_id):
         run(["task-curate", "--task", task_id, "--none", "--purpose",
              "测试夹具：无命中本任务的规则", "--json"],
             inputs=inputs, sid=sid, activation=True, instance_id=instance_id, show=False)
+
+
+def run_pty(argv, protocol=(), timeout=180, env=None):
+    """在真实 PTY 下运行需要交互终端确认的入口。
+
+    protocol: [(wait_for, reply[, before])]；先读到 wait_for 子串再写 reply，before 在写前调用。
+    返回 (returncode, 合并输出文本)。repair/uninstall 的预览指纹确认在非 TTY 下现在会被拒。
+    """
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave,
+                            close_fds=True, env=env)
+    os.close(slave)
+    output = b""
+
+    def read_until(needle):
+        nonlocal output
+        if isinstance(needle, str):
+            needle = needle.encode()
+        while needle not in output:
+            try:
+                chunk = os.read(master, 1)
+            except OSError:
+                return False
+            if not chunk:
+                return False
+            output += chunk
+        return True
+
+    for item in protocol:
+        wait_for, reply = item[0], item[1]
+        before = item[2] if len(item) > 2 else None
+        if not read_until(wait_for):
+            break
+        if before:
+            before()
+        if callable(reply):
+            reply = reply(output.decode("utf-8", "replace"))
+        os.write(master, reply.encode() if isinstance(reply, str) else reply)
+    while True:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        output += chunk
+    proc.wait(timeout=timeout)
+    os.close(master)
+    return proc.returncode, output.decode("utf-8", "replace")
 
 
 def run(args, inputs=None, sid="sess-A", activation=True, instance_id=None, show=True):

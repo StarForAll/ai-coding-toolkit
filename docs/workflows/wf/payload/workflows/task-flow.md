@@ -19,7 +19,10 @@
 - enforcement: `wflib/cli.py::cmd_spec`（写本会话读取侧车）＋ `wflib/tasks.py::spec_loaded_fact`（核验全文与版本）
 - 动作：按策展清单逐文件读取正文；日志/摘要不算完整读取。多份一起读时用 `spec --files` 走预算总量
   （截断条目只给索引/短提醒，依赖前逐个 `--file` 读全）。
-- 项目存在规则 spec 但本任务无相关规则时，必须显式 `task-curate --none --purpose <依据>`；空策展不再真空通过。
+- 项目存在规则 spec 但本任务无相关规则时：开工入口按批准触碰面用与 Check 相同的匹配重算；**触碰面含通配段时开工不记 none、也不阻塞**（计划 glob 不能证明实际交付不命中；入口把判定推迟到 Check 的实际交付路径，`facts.deferred=wildcard`）；Check 无实际命中不阻断，有命中再逐条 `task-curate`。无通配且无命中才自动记 `curation_declared_none`（`purpose` 标 `auto`，`facts.curation_default` 可见）。
+  有命中的规则仍须逐条记录：单条 `task-curate --spec <路径>`，多条可用 `--specs <p1,p2,...>` 一次登记（同一 purpose；仍须逐条 `spec --file` 读正文）；空策展不再真空通过。命中只表示**必须读并记录**，不等于规则适用：读后可在 purpose 写“已读，不适用”，但不得跳过读取。
+  开工 facts 的 `spec.matched` 直接列出命中（不提前阻断，由 Check 逐条拦）；replan/同批 replan 会清除旧的
+  `none` 声明（触碰面已变化）。
 - 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；换会话必须重读。有规则 spec 而本任务未策展也未声明 none、或 `--none` 与已算出的命中冲突 → 同为 `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按 facts 补 `task-curate --none --purpose <依据>` 或 `task-curate --spec <路径>` 后重跑。
 
 ### task.work-satisfied [required · once]
@@ -56,6 +59,11 @@
 - 时点：归档前（before_archive）
 - enforcement: `wflib/tasks.py::cmd_task_knowledge`（写入）＋ `wflib/gates.py::verify_step`（核验）
 - 动作：知识处置留痕：`no-update` 或 `updated`；curation 显式存在（允许为空数组）。
+  轻量任务 Check 收尾无知识提议（未写 knowledge、changes 为空、且无实际知识变更记录
+  `knowledge_activity`）时自动记 `no-update`（`default=light-no-proposals`，`task-check` 的
+  `facts.knowledge_default` 可见）；有提议、执行过 `spec-update` 或复杂任务仍走 `task-knowledge`。
+  `spec-update` 会清除自动 `no-update`（含 Finish 期变更回 Check）；`task-knowledge --decision updated`
+  可省略 `--changes`，从已记录的 `knowledge_activity` 派生变更集合。
 - 出口：缺处置记录 → `WF_ACTION_INCOMPLETE`（AI 在授权内补 `task-knowledge`）；字段缺失 → `WF_RECORD_INVALID`。
 
 ### task.retrospective-done [required · once]
@@ -69,7 +77,7 @@
 
 - 时点：收工前建议（非归档门禁，未跑不阻断）
 - 事实：`wflib/gates.py` 投影（P = `{seed, picks}`）＋ `wflib/sampling.py::freeze`
-- 动作：试点期自验证手段（框架自带机制，来源登记在 authoring 侧、不随发行投放）：建议收工前跑一次
+- 动作：试点期自验证手段（`wflib/sampling.py` 随发行投放，manifest 标 required；仅产提示、无归档门禁消费）：建议收工前跑一次
   `wf sampling pick --task <id> --freeze` 冻结选样（种子 + 事件集），AI 不可挑选事件。
 - 提示：未跑抽样时，task-check 的 next_ 与收工预览 facts 附建议语/`pilot_sampling_pending`
   （仅建议，不产生任何错误码）；有 picks 则不提示。
@@ -80,7 +88,7 @@
 - 时点：归档前（before_archive）
 - enforcement: `wflib/tasks.py::changes_persisted_fact`（核验）＋ `cmd_archive` 的授权提交
 - 动作：本任务交付按授权提交，工作区无本任务未处理改动；外来改动未被捎带。
-- 出口：无授权 `WF_COMMIT_NOT_AUTHORIZED`；提交失败 `WF_PERSISTENCE_FAILED`；WIP 未处置 `WF_WIP_UNRESOLVED`。
+- 出口：无授权 `WF_COMMIT_NOT_AUTHORIZED`；已授权但归档尚未执行 → `WF_ACTION_INCOMPLETE`（`fulfilled_by=archive_commit`：归档会提交，不要先手工提交）；提交失败 `WF_PERSISTENCE_FAILED`；WIP 未处置 `WF_WIP_UNRESOLVED`。
 
 ### task.archived [required · once]
 
@@ -112,7 +120,7 @@
 
 - 时点：归属裁决动作结束
 - enforcement: `wflib/tasks.py::cmd_task_attribute`
-- 动作：持写权会话按证据把未归属提交裁决给本任务（与 §1.1 的自证口径一致；证据冲突或要改验收/承诺时才交人）；一个提交至多归属一个任务。
+- 动作：持写权会话按证据把未归属提交裁决给本任务（证据由入口按记录核对，不由 AI 自证；证据冲突或要改验收/承诺时才交人）；一个提交至多归属一个任务。
 - 出口：提交不存在 → `WF_HISTORY_UNRESOLVED`；trailer 冲突 → `WF_SEMANTIC_DECISION`。
 
 ### control.baseline.apply [required · repeatable]

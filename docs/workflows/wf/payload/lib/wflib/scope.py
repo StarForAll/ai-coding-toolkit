@@ -250,6 +250,12 @@ def governance_condition(root, touch_paths):
 
 # 契约面（复杂度条件②）：改这些文件就改变框架对外行为（设计稿 §4.3 ②）
 CONTRACT_SURFACE = (".wf/bin/**", ".wf/lib/**", ".wf/templates/**", ".wf/workflows/**")
+# 目标项目的契约面提示（2026-11-30 盲审 5）：这些路径形态无法在框架内证明是否“对外契约”，
+# 但足以把条件②从 false 提到 unknown（→ 复杂提议，由人确认），避免目标项目的 API/DB
+# 变更被默认判 light。命中只给 unknown 事实，不替人下语义结论。
+CONTRACT_HINTS = ("**/api/**", "**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yaml",
+                  "db/migrations/**", "migrations/**", "**/schema.sql", "**/*.proto",
+                  "**/public/**")
 # 验收口径来源（复杂度条件③）：这些是"验收口径/回退方案/审查面"的载体
 # 只收「验收口径的载体」：改 spec 正文属知识更新，不等于验收口径变化（设计稿 §4.3 ③说的是"变化"）；
 # 验收 id 集合变化另由调用方作为事实传入（tasks._complexity_proposal）。
@@ -318,6 +324,11 @@ def contract_surface_condition(root, touch_paths, declared=None):
                 return "true", {"fact": "contract-surface", "pattern": pattern, "touch": touch}
         if _overlaps("AGENTS.md", touch):
             agents_hit = touch
+        for pattern in CONTRACT_HINTS:
+            if paths_mod.match_path(pattern, touch):
+                return "unknown", {"fact": "contract-surface-hint", "pattern": pattern, "touch": touch,
+                                   "note": ("目标项目契约路径需人确认是否属条件②；在 Plan 声明 "
+                                            "contract_changes 或按复杂推进")}
     if agents_hit is not None:
         if _agents_block_changed(root):
             return "true", {"fact": "agents-managed-block", "touch": agents_hit}
@@ -746,6 +757,13 @@ def classify_candidates(root, task, receipts=None):
     # 九轮审查 b-3：已生效的 expand 单点确认把面外路径纳入本次范围——
     # 按指引"先授权再创建"的文件不能仍按外来（c）拦下。
     expand_patterns = _expand_authorization_patterns(root, task)
+    # spec-update 的三段同步是框架固定职责窄写入（机制稿 §8.4）：索引/两份 checklist
+    # 不在批准触碰面里也会被 spec.update 改写；有该动作时按本任务交付归类，不能落 c
+    # 外来桶（2026-11-30 盲审 1/5）。
+    _spec_sync = {".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
+                  ".wf/spec/quality-checklist.md"}
+    _has_spec_update = any(isinstance(action, dict) and action.get("operation") == "spec.update"
+                           for action in ((task.get("execution") or {}).get("actions") or []))
     expand_covered = {}
     if expand_patterns:
         from . import paths as _p
@@ -779,11 +797,21 @@ def classify_candidates(root, task, receipts=None):
             buckets["d"].append(path)
             continue
         _expand_ok = bool(expand_covered) and expand_covered["hit"](path)
+        _sync_owned = bool(_has_spec_update and path in _spec_sync)
+        _repo_rules_ok = False
+        if path == ".gitignore":
+            try:
+                from . import authorize as _auth_mod
+                _covered, _ = _auth_mod.covers(tasks_mod.task_dir(root, task_id),
+                                               "repo_rules", [path], root=root)
+                _repo_rules_ok = bool(_covered)
+            except Exception:
+                _repo_rules_ok = False
         owned = (path in attributed
                  or any(paths_mod.match_path(entry_pattern, path) for entry_pattern in touch_paths)
-                 or _expand_ok)
+                 or _expand_ok or _sync_owned or _repo_rules_ok)
         in_scope = (any(paths_mod.match_path(entry_pattern, path) for entry_pattern in touch_paths)
-                    or _expand_ok)
+                    or _expand_ok or _sync_owned or _repo_rules_ok)
         # 九轮审查 b-1（收敛为事实+指引，不阻断）：开工前已存在的未提交路径命中触碰面，
         # 只证明"允许改"、不证明"是本任务改的"——仍进交付（"把在途工作补进任务"是合法主流程），
         # 但在 preexisting_in_scope 里如实上抛，收工/检查面提示人/AI 确认归属，

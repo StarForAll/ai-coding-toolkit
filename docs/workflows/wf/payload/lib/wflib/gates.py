@@ -791,7 +791,9 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         questions = tasks_mod.plan_questions(ctx.root, task)
         errors = tasks_mod.question_errors(questions)
         if errors:
-            return False, "WF_SEMANTIC_DECISION", {"problems": errors}
+            return False, "WF_RECORD_INVALID", {
+                "problems": errors,
+                "exits": ["把 plan-q 编号改成从 1 连续（这是 PRD 编辑问题，不需要人裁）"]}
         missing = tasks_mod.unanswered_plan_questions(ctx.root, task)
         if missing:
             return False, "WF_SEMANTIC_DECISION", {"unanswered": missing}
@@ -858,6 +860,15 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
                 "exits": ["无知识更新：运行 `wf task-knowledge --task <id> --no-update`；"
                           "有更新：按 `wf help task-knowledge` 的 changes 记录后重跑 archive"],
             }
+        if knowledge.get("decision") == "no-update":
+            from . import tasks as _tasks_mod
+            activity = _tasks_mod.knowledge_changes_from_activity(task)
+            if activity:
+                return False, "WF_SEMANTIC_DECISION", {
+                    "reason": "knowledge=no-update contradicts recorded spec-update knowledge changes",
+                    "knowledge_activity_changes": activity,
+                    "exits": ["用 `wf task-knowledge --task <id> --decision updated` 重新处置"
+                              "（可省略 --changes，入口从 activity 派生）"]}
         if not isinstance(task.get("curation"), list):
             return False, "WF_RECORD_INVALID", {"reason": "curation field missing"}
         return True, None, {}

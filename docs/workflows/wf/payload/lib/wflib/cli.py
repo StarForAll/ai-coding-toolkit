@@ -813,7 +813,7 @@ class Context:
                 # （审查询问过：绑定了任务、writer 空闲时 AI 只能靠读源码猜出路）
                 hint = "writer acquire"      # writer 不收 --task（对象来自会话绑定），2026-11-21 修正误导文案
                 raise CliError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_ACTION_INCOMPLETE",
                     {"writer_state": "idle", "reason": "写权空闲且本会话未持有",
                      "exits": [f"先取得写权：`wf {hint}` 后重入"]},
                     next_=f"`wf {hint}` 取得写权后重入本条命令",
@@ -1291,6 +1291,10 @@ def _task_facts(ctx, task):
         "plan_version": tasks_mod.normalized_plan_version(task),
         # 有项目规则但本任务未策展：可计算事实，提示 AI 明确"不相关"而不是静默跳过。
         "spec_uncurated": _spec_uncurated(ctx.root, task),
+        # 知识处置与活动事实：finish 人判要看到“无更新”与 spec-update 是否矛盾
+        # （2026-11-30 盲审 F4 的可见性缺口）。
+        "knowledge": task.get("knowledge"),
+        "knowledge_activity": task.get("knowledge_activity") or [],
     }
 
 
@@ -1308,13 +1312,27 @@ def _delivery_facts(ctx, task, check_mod, fingerprint_mod):
         # 分项摘要（P3）：声明 content_paths 的 manual/直验项在此回显其绑定摘要，
         # 人工验收决定按项取这里（全局 content_digest 只覆盖未声明项）。
         item_digests = {}
+        item_scopes = {}
         plan = task.get("plan") or {}
         for item in (plan.get("verifications") or []) + (plan.get("acceptance") or []):
             if isinstance(item, dict) and item.get("content_paths"):
-                item_digests[str(item.get("id"))] = check_mod._verification_content_digest(
+                digest = check_mod._verification_content_digest(
                     ctx, task, item, default_digest=facts["content_digest"])
+                item_id = str(item.get("id"))
+                item_digests[item_id] = digest
+                # 2026-11-30 盲审 ②-3：回退全任务摘要必须可见；部分声明路径不在交付集合
+                # 时不再静默缩小子集，而是回退并在这里列出缺失项。
+                if isinstance(digest, check_mod._ContentDigestFallback):
+                    item_scopes[item_id] = {
+                        "fallback": "full-task",
+                        "reason": "declared content_paths not all in delivery set",
+                        "declared": digest.fallback_declared,
+                        "missing": digest.fallback_missing,
+                    }
         if item_digests:
             facts["item_content_digests"] = item_digests
+        if item_scopes:
+            facts["item_content_digest_scopes"] = item_scopes
         return facts
     except Exception as exc:      # noqa: BLE001
         return {"error": str(exc)}
@@ -1672,7 +1690,7 @@ def _rotate_session(ctx):
     store.replace_owner(routes, old_key, new_key)
     attachment = store.new_attachment(identity_value, "wf", new_key,
                                       candidates[-1] if candidates else None,
-                                      {"enabled": True, "start_source": "human:new-session",
+                                      {"enabled": True, "start_source": "auto:new-session",
                                        "enabled_at": at}, at)
     store.save_attachment(ctx.root, new_key, attachment)
     store.save_routes(ctx.root, routes)
@@ -3912,7 +3930,8 @@ COMMAND_HELP = {
         "args": {"--task": "任务 id（必填）", "--decision": "决定文件（必填，JSON 数组）",
                  "--draft": "只读生成批准决定草稿：先按正式入口同判据预检 PRD（模板/plan 块/占位/"
                             "touch_paths，不合格拒绝并给问题清单），通过后 object_digest 预填当前 PRD 摘要；"
-                            "TODO 占位须人替换",
+                            "TODO 占位须人替换。草稿只含批准条目（已有批准时附机械修订）；同批 replan "
+                            "需按 inputs 自行补一条，草稿不默认生成（避免普通重批被误当回 Plan）",
                  "--complexity": "draft 专用：按 light|complex 生成对应产物骨架（人把入口提议改成另一级时用；"
                                  "缺省取入口提议）"},
         "inputs": {"decision[]": {"source": "人答复来源（必填）", "at": "时间（必填）",
@@ -3922,6 +3941,8 @@ COMMAND_HELP = {
                                                "（light 只有 prd；complex 含 design/implement）。核当前值且必须覆盖当前产物集——"
                                                "产物被改、被删或**新增**都算没看过，一律拒；"
                                                "0.1.7 及更早的决定重导会被拒，按 `expected_artifacts` 补即可",
+                                  "plan.contract_changes": "可选：声明本次改变对外契约（要求 plan.complexity=complex；自动模式下这是声明载体）",
+                                  "plan.review_environment": "复杂任务可选：已确认的审查 CLI 列表；review-launch 会核对本次实施 CLI 是否在内",
                                   "object_digest": "当前 PRD 的 sha256（**值必填**：缺或不等即 "
                                                    "WF_APPROVAL_MISSING 并回显 expected_prd_digest；"
                                                    "入口不代填——人对 PRD 的批准留痕不可替代；"
@@ -3934,6 +3955,10 @@ COMMAND_HELP = {
                                                "识别靠 subject 编号，答复项的 choice 任写"
                                                "（未知 choice 校验不作用于 plan-q 答复项）",
                                   "reason": "理由（必填）",
+                                  "同批 replan（非 plan 阶段）": "人明确要求改方案时，同一决定文件可再含一条 "
+                                                               "choice=replan（subject 含任务 id、object_digest 绑当前规划版本或 PRD 摘要）；"
+                                                               "入口先失效旧批准再批准新规划，单独 task-replan 开关签不再是必需。"
+                                                               "草稿不默认生成该条目：只有确实回 Plan 时才补",
                                   "plan": "可选：{complexity: light|complex, tdd: bool, downgrade: {reason, evidence}}——"
                                           "复杂分级必须由人在此确认；`tdd` 只在要偏离项目/发行缺省时写"
                                           "（照抄示例的 tdd 会把缺省记成人的选择）；"
@@ -3954,6 +3979,8 @@ COMMAND_HELP = {
         "args": {"--task": "任务 id（必填）", "--review-notes": "双轴内部审查结论 JSON（**所有任务必填**：Check 的双轴是固定步骤；放在当前任务目录内——用 `wf.py status` 回显的 directory（形如 `<id>-<slug>`），如 .wf/tasks/<id>-<slug>/notes.json；放错目录会被当成外来改动）。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
                                         "打印目标路径与 TODO，不落盘、不要求写权）",
+                 "--decision-draft": "只读生成人工验证/直接验收的决定骨架：预填 plan_version/object_digest 与 content_digest（分项按 content_paths 取），"
+                                     "不落盘、不要求写权；与 --review-notes-draft 互斥",
                  "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。**人工验收**（`kind=manual` 或空 `verification_ids` 的直接验收）"
                                "每条给 `choice=passed|failed`、`subject` **以整词**含该验证项 id、"
                                "`object_digest` 取规划批准的对象摘要（或给 `plan_version` = `status --json` 的 `facts.task.plan_version`）、"
@@ -4000,14 +4027,17 @@ COMMAND_HELP = {
     "task-knowledge": {"purpose": "记录知识处置（可判无更新）",
                        "args": {"--task": "任务 id（必填）", "--decision": "no-update|updated",
                                 "--no-update": "简写：等价于 --decision no-update",
-                                "--changes": "updated 时的知识变更清单 JSON 数组"
-                                             "（字段是 action/path/reason/summary；与本框架 "
-                                             "`spec-update --changes` 的 operation/new_paths 形状**不同**，"
-                                             "两者不可互填）",
+                                "--changes": "updated 时的知识变更清单 JSON 数组。可省略：decision=updated 且任务已有 "
+                                             "spec-update 的 knowledge_activity 时，入口从该活动事实派生（不再手抄，"
+                                             "facts.changes_derived_from_activity=true）。提供时接受两种形状：legacy "
+                                             "{action,path,reason,summary} 或 spec-update {operation,old_paths,new_paths}；"
+                                             "条目缺 action/operation 或路径字段类型不对即拒绝",
                                 "--changes-draft": "只读生成 changes 骨架（打印目标路径与 TODO，不落盘）"},
-                       "inputs": {"--changes[]": {"action": "add|update|merge|rename|delete",
-                                                  "path": "spec 相对路径", "reason": "变更理由",
-                                                  "summary": "≤80 字摘要"}},
+                       "inputs": {"--changes[]": {"action": "add|update|merge|rename|delete（legacy 形状）",
+                                                  "path": "spec 相对路径（legacy）", "reason": "变更理由",
+                                                  "summary": "≤80 字摘要",
+                                                  "operation": "可选：spec-update 形状（add|update|merge|rename|delete|disable）",
+                                                  "old_paths/new_paths": "可选：spec-update 形状的字符串数组"}},
                        "example": "wf.py task-knowledge --task \"<id>\" --decision \"updated\" --changes \"changes.json\" --json",
                        "changes_example": [{"action": "update", "path": ".wf/spec/guides/x.md",
                                             "reason": "补充本轮新契约", "summary": "新增骨架预填口径"}]},
@@ -4091,13 +4121,18 @@ COMMAND_HELP = {
                           "reviewers": "可选：要几份审查（默认 2）"}},
                       "example": "wf.py review-launch --task \"<id>\" --implementation-cli \"codex\" --json"},
     "review-context": {"purpose": "reviewer 侧唯一入口：占位 + 物化材料 + 给出报告路径",
-                       "args": {"--task": "任务 id（必填）", "--round": "轮次（缺省取最大已发起轮；恢复较早一轮时显式给）",
+                       "args": {"--task": "任务 id（必填）", "--round": "轮次（缺省取**唯一的未决轮**；多个或没有未决轮必须显式给）",
                                 "--reset": "清掉本 agent 本轮的占位/报告",
                                 "--as": "本次审查的 CLI（自动身份模式必填）"},
+                       "inputs": {"report": {"axes": "五轴结论（pass|fail|unavailable）",
+                                             "findings": "数组；条目字段 id/severity/statement/basis/location/assertion_ref；"
+                                                         "blocking 必填 assertion_ref（t:/s:/a:/v:）——跨层回归在触碰面外且无可绑断言时只能作 suggestion 或人裁缺口",
+                                             "verdict": "pass|fail|unavailable",
+                                             "materials.identity": "本轮材料身份（由骨架预填，重物化后更新）"}},
                        "example": "wf.py review-context --task \"<id>\" --round \"1\" --as \"pi\" --json"},
     "review-import": {"purpose": "导入本轮已完成的报告（按文件名发现，免路径）",
                       "args": {"--task": "任务 id（必填）",
-                               "--round": "轮次（恢复较早一轮时必须给；缺省取最大发起轮，"
+                               "--round": "轮次（缺省取**唯一的未决轮**；恢复较早/已判定轮时必须显式给，"
                                           "无报告时 facts.undecided_rounds 列出待处理轮次）",
                                "--slot": "可选（指定某个 agent）",
                                "--report": "可选（显式路径，兼容旧槽位制）",
@@ -4122,7 +4157,7 @@ COMMAND_HELP = {
                   "inputs": {"--file": {
                       "choice": "delete|export|expand|repo_rules",
                       "task": "任务 id",
-                      "paths": ["本次确认覆盖的具体路径/glob"],
+                      "paths": ["delete/expand/repo_rules 的覆盖路径；export 的 paths 仅审计留痕，不构成逐文件过滤——实际外发范围是 materials 类"],
                       "quote": "人给出的原话（谁在什么范围确认了什么）",
                       "by": "human:<来源>（必填，不由 source 合成）",
                       "at": "时间", "source": "user-declared", "reason": "为什么需要该确认",
@@ -4186,7 +4221,8 @@ COMMAND_HELP = {
     "review-decide": {"purpose": "判定本轮审查（人数/异种按报告文件名；实施 CLI 取 launch 时人声明的值）。"
                                  "报告带 `materials.identity`，结论只对它绑定的那批材料成立：与当前不符即拒",
 
-                      "args": {"--task": "任务 id（必填）", "--round": "缺省取最大已发起轮（恢复较早一轮时显式给）",
+                      "args": {"--task": "任务 id（必填）", "--round": "轮次：缺省取**唯一的未决轮**；多个或没有未决轮都拒绝——"
+                                                              "已判定轮的补复核/登记须显式给 --round",
                                "--main-review": "主会话五轴复核文件（产生 verdict 时必填；也可与 --register-only 登记 main findings）",
                                "--main-review-draft": "按本轮已导入报告生成主会话复核待填骨架后退出（必填一个输出路径：`--main-review-draft <文件>`）",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
@@ -4367,7 +4403,8 @@ COMMAND_HELP = {
                        "args": {"--task": "必填：任务 id", "--commit": "必填：提交 sha"},
                        "example": "wf.py task-attribute --task \"2026-xxxx\" --commit \"<sha>\" --json"},
     "task-curate": {"purpose": "策展：选用 spec 规则并记录目的（停用/释放走 spec-update 的 disable）",
-                    "args": {"--task": "必填：任务 id", "--spec": "规则相对路径（与 --none 二选一）",
+                    "args": {"--task": "必填：任务 id", "--spec": "单条规则相对路径（与 --specs/--none 二选一）",
+                             "--specs": "多条规则相对路径，逗号分隔（批量策展；与 --spec/--none 二选一）",
                              "--purpose": "必填：选用目的/无相关规则的依据",
                              "--none": "声明本任务无相关规则（不再真空通过 spec-loaded）"},
                     "example": "wf.py task-curate --task \"2026-xxxx\" --spec \".wf/spec/guides/x.md\" "
@@ -4383,6 +4420,7 @@ COMMAND_HELP = {
                                     "choice": "放弃", "reason": "停止决定与逐项去向的依据"},
                                 "--disposition": {"changes": [
                          {"object": "覆盖 preview.uncommitted 的路径或 glob（逐项都要覆盖）",
+                          "action": "可选：commit|reverse|transfer|retain（retain=保留现状，路径留在工作树并记入 disposition.retained）",
                           "decision_ref": "可选：字符串引用（不是 Decision 对象）；随处置留痕，不参与门禁",
                           "reason": "可选：去向理由（随处置留痕）"}]}},
                      "example": "wf.py task-abandon --task \"2026-xxxx\" --decision \"stop.json\" "
@@ -5387,8 +5425,8 @@ COMMAND_FLAGS = {
     "task-approve": {"--task", "--decision", "--draft", "--complexity"},
     "task-attribute": {"--task", "--commit"},
     "task-check": {"--task", "--decision", "--review-notes", "--review-notes-draft",
-                   "--workspace-exclusion", "--run-verification"},
-    "task-curate": {"--task", "--spec", "--purpose", "--none"},
+                   "--decision-draft", "--workspace-exclusion", "--run-verification"},
+    "task-curate": {"--task", "--spec", "--specs", "--purpose", "--none"},
     "task-knowledge": {"--task", "--decision", "--no-update", "--changes", "--changes-draft"},
     "task-new": {"--kind", "--template", "--title"},
     "task-pause": {"--task", "--reason"},
@@ -5458,7 +5496,7 @@ COMMAND_BOOL_FLAGS = {
     "task-rework": {"--draft"},
     "task-knowledge": {"--no-update", "--changes-draft"},
     "spec-update": {"--changes-draft"},
-    "task-check": {"--review-notes-draft"},
+    "task-check": {"--review-notes-draft", "--decision-draft"},
     "task-curate": {"--none"},
     "writer-handover": {"--allow-unverified-receiver"},
     "task-replace": {"--preview"},

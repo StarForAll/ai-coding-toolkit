@@ -76,33 +76,12 @@ def make_project(name):
 
 
 def run_uninstall(target, mutator=None):
-    proc = subprocess.Popen([wfdrive.PYTHON, os.path.join(target, ".wf/bin/uninstall.py"),
-                             "--project", target, "--apply"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    buffer = ""
-    while "请输入预览指纹确认" not in buffer:
-        char = proc.stdout.read(1)
-        if not char:
-            break
-        buffer += char
-    token = re.search(r"预览指纹：([0-9a-f]{8})", buffer)
-    # 进程可能在提示前就退出（前置不成立/已无内容可卸）：此时写管道会 BrokenPipe 掩盖真实原因。
-    # 直接把它已输出的内容带回去，由断言显示事实。
-    if token is None and proc.poll() is not None:
-        rest = proc.stdout.read()
-        proc.wait(timeout=120)
-        return proc.returncode, buffer + rest
-    if mutator:
-        mutator()
-    try:
-        proc.stdin.write((token.group(1) if token else "0" * 8) + "\n")
-        proc.stdin.flush()
-    except BrokenPipeError:
-        pass
-    rest = proc.stdout.read()
-    proc.wait(timeout=120)
-    return proc.returncode, buffer + rest
-
+    def reply(text):
+        match = re.search(r"预览指纹：([0-9a-f]{8})", text)
+        return (match.group(1) if match else "0" * 8) + "\n"
+    return wfdrive.run_pty(
+        [wfdrive.PYTHON, os.path.join(target, ".wf/bin/uninstall.py"), "--project", target, "--apply"],
+        [("请输入预览指纹确认", reply, mutator)])
 
 def first_asset(target):
     for base, _dirs, files in os.walk(os.path.join(target, ".wf")):

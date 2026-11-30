@@ -103,10 +103,12 @@ block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/baseline.md"],
 prd = f"# R62\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
 open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
-json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r62_a.json"), "w"))
+_dec = dec(f"approve {task_id}", "approve", digest)
+_dec["plan"] = {"complexity": "light",
+                "downgrade": {"reason": "只改索引一条", "evidence": "无验收口径变化"}}
+json.dump([_dec], open(wfdrive.temp("r62_a.json"), "w"))
 rc, payload, _ = wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r62_a.json"), "--json"],
-                    {"generation": gen, "complexity": "light",
-                     "downgrade": {"reason": "只改索引一条", "evidence": "无验收口径变化"}}, "sess-G2")
+                    {"generation": gen}, "sess-G2")
 rec("P2-4 降级批准通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 plan = plan_of(task_id).get("plan", {})
 version_with = plan.get("version")

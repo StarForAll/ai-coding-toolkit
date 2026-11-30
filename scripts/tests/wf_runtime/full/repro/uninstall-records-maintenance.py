@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness as H
@@ -23,6 +24,14 @@ TO = '                        "kind": "commit",  # 注入：用提交语义记�
 
 
 def uninstall(project, *args, feed=""):
+    if "--apply" in args:
+        def reply(text):
+            match = re.search(r"预览指纹：([0-9a-f]{8})", text)
+            return (match.group(1) if match else "0" * 8) + "\n"
+        rc, out = H.run_pty([H.WF_PYTHON, os.path.join(project, ".wf/bin/uninstall.py"),
+                             "--project", project, *args],
+                            [("请输入预览指纹确认", reply)])
+        return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
     return subprocess.run([H.WF_PYTHON, os.path.join(project, ".wf/bin/uninstall.py"),
                            "--project", project, *args],
                           capture_output=True, text=True, input=feed)

@@ -192,7 +192,10 @@ rc, payload, _ = wf(["task-check", "--task", task20a, "--review-notes", NOTES, "
                     {"generation": gen20a}, "sess-U20a")
 json.dump((payload or {}).get("facts"), open(wfdrive.temp("r20_facts.json"), "w"), ensure_ascii=False)
 rec("R20 准备：Check", "WF_OK", f"{(payload or {}).get('code')} facts={json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:400]}", rc == 0)
-wf(["task-knowledge", "--task", task20a, "--decision", "no-update", "--json"], {"generation": gen20a}, "sess-U20a")
+# R20 刚执行过 spec-update（add old.md）：知识处置必须是 updated（可从 activity 派生），
+# 不再允许 no-update 与实际变更并存（2026-11-30 盲审 F4）。
+wfok("task-knowledge", ["task-knowledge", "--task", task20a, "--decision", "updated", "--json"],
+     {"generation": gen20a}, "sess-U20a")
 wfok("sampling", ["sampling", "pick", "--task", task20a, "--freeze", "--json"],
                        {"generation": gen20a}, "sess-U20a")   # 归档前置：先冻结并落盘选样
 rc, payload, _ = wf(["archive", "--task", task20a, "--decision",
@@ -397,11 +400,10 @@ rc_busy, busy_payload, _ = wf(["archive", "--task", task23, "--decision",
                                dfile(wfdrive.temp("r23_arch2.json"), [dec(f"finish {task23}", "finish", d23),
                                                    dec("area23/**", "commit", d23)]), "--json"],
                               {"generation": cur_gen()}, "sess-U23")
-# 期望码由 WF_WRITER_BUSY 改为 WF_SEMANTIC_DECISION：实现把"写权空闲且本会话未持有"
-# 与"写权被别人持着"分成了两码（前者给 `writer acquire` 出口，后者让等释放）。
-# 这里构造的是**已释放**的场景，所以应得后者之外的这一码——语义仍成立：无写权不得续做。
-rec("R23 无写权不得续做", "WF_SEMANTIC_DECISION 或 WF_WRITER_BUSY", (busy_payload or {}).get("code"),
-    (busy_payload or {}).get("code") in ("WF_SEMANTIC_DECISION", "WF_WRITER_BUSY"))
+# 期望码由 WF_WRITER_BUSY 改为 WF_ACTION_INCOMPLETE：写权空闲且本会话未持有是机械前置
+# （`writer acquire` 即可），不是语义待决；与"写权被别人持着"的 WF_WRITER_BUSY 分开。
+rec("R23 无写权不得续做", "WF_ACTION_INCOMPLETE 或 WF_WRITER_BUSY", (busy_payload or {}).get("code"),
+    (busy_payload or {}).get("code") in ("WF_ACTION_INCOMPLETE", "WF_WRITER_BUSY"))
 if (payload or {}).get("code") != "WF_OK":
     print("R23 重入 archive reason:", json.dumps((payload or {}).get("facts") or {}, ensure_ascii=False)[:400])
 # 对象仍处于 paused：先恢复，再取写权，然后才能重入续做归档

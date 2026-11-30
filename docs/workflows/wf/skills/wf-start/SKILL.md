@@ -21,9 +21,10 @@ user-invoked: true
      宿主提供会话标识的平台（部署表 session_identity 声明）由适配层自动映射，`/clear` 后新会话标识
      使宿主身份换新；宿主标识缺位时同边界按在途会话续用（`host_identity_present`/`session_provider`
      facts 如实报告），在途期内 /clear 仍不可区分是已声明边界。
-2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：只恢复原对象，不换对象。人想开新任务时：旧对象已终态，或**暂停或未开工、已释放写权且没有保留 WIP**的，用 `wf.py enable --new-session` 在本边界换新会话后选择下一对象（`task-new`/`bind`；宿主无关）。如果 `stop --decision` 选了保留 WIP，写权虽释放、该 WIP 仍锁住新对象：先 `bind --task <旧任务>` → `task-resume` 处置，或由人实际提交/移走/具名承接后再换对象；**不要直接 task-new**。写权未释放的在途对象也拒绝轮换。**不要用 `task-new` 试探**——对象在途时它只会报 `WF_BINDING_MISMATCH` 并给出口。
+2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：只恢复原对象，不换对象。人想开新任务时：旧对象已终态，或**暂停或未开工、已释放写权且没有保留 WIP**的，用 `wf.py enable --new-session` 在本边界换新会话后选择下一对象（`task-new`/`bind`；宿主无关）。如果 `stop --decision` 选了保留 WIP，写权虽释放、该 WIP 仍锁住新对象：先 `bind --task <旧任务>` → `writer acquire`（绑定早退不取写权）→ `task-resume` 处置，或由人实际提交/移走/具名承接后再换对象；**不要直接 task-new**。写权未释放的在途对象也拒绝轮换。**不要用 `task-new` 试探**——对象在途时它只会报 `WF_BINDING_MISMATCH` 并给出口。
 3. 未绑定：由人选择
-   - 新项目或存量项目首次接入：先 `task-new --kind initialize`（新项目）或 `--kind bootstrap`（存量接入）建立基线/配置/spec 骨架；普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/` 骨架。实际顺序是：先起草 PRD 并把这三条路径写进已批准 `touch_paths` → `task-approve` → `task-start` → 把三份产物作为草案写入工作树 → 用 `baseline-apply` 的只读预览取提案摘要（入口从工作树读内容）→ 请人把该摘要写进批准决定 → 用同一命令应用（回显“已一致”表示无需再写，不是没应用；旗标与回显字段见 `wf help baseline-apply`）。再 Check/归档（bootstrap 存量接入同形）；
+   - 新项目或存量项目首次接入：先 `task-new --kind initialize`（新项目）或 `--kind bootstrap`（存量接入）建立基线/配置/spec 骨架；普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（含 index 与 checklist 文件）。
+   **项目配置的 `python_executable` 只在人已在本机终端执行 `confirm-executor`（对应 scope）后提案；未确认就省略该键（解析顺序是项目键 → 全局 `~/.wf/config.json` 同名键 → 系统 `python3`，**不等于系统 python3**；见 session-flow 执行器）。** 非交互会话写该键会让项目所有命令（含初始化本身）在下次解析时被 `WF_EXECUTOR_UNCONFIRMED` 阻断，而确认动作要求 TTY——AI 无法代确认。实际顺序是：先起草 PRD 并把这三条路径（`.wf/spec/**` 覆盖骨架文件）写进已批准 `touch_paths` → `task-approve` → `task-start` → 把三份产物作为草案写入工作树 → 用 `baseline-apply` 的只读预览取提案摘要（入口从工作树读内容）→ 请人把该摘要写进批准决定 → 用同一命令应用（回显“已一致”表示无需再写，不是没应用；旗标与回显字段见 `wf help baseline-apply`）。再 Check/归档（bootstrap 存量接入同形）；
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`handover_pending` 表示对象在交接中间态）；
    - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时
@@ -32,8 +33,10 @@ user-invoked: true
      实例的首次绑定由 `run create` 完成。
    - **接收写权交接**（四步不可换序）：① 接收方在**新执行边界**运行 `wf.py enable --json` 取得
      `facts.session_key`（此时项目还没有交接，`writer` 为空或由发起方持有都是正常的），把 key 转交发起方；
-     ② 发起方按 `wf help writer-handover` 的 begin 形态出交（要带接收 key 与人签决定；接收方确实无附件时
-     才用它的显式承担选项；普通 auto 模式 key 打错会在 begin 即被拒）；③ 接收方运行 `status --short`
+     ② 发起方先 `task-pause` 保存进度（未暂停时 begin 会被拒并提示顺序），再按 `wf help writer-handover` 的
+     begin 形态出交（要带接收 key 与人签决定；接收方确实无附件时才用它的显式承担选项）。key 打错并不总在 begin 被拒：错 key 无附件时按 typo 拒绝，若恰好命中一个
+     带附件的历史会话则只给 stale warning——务必在接收方 `status --short` 核对 `receiver_session_key`
+     后再 accept；③ 接收方运行 `status --short`
      （或再次 `enable`），确认 `writer.handover.receiver_session_key` 是本会话 / `handover_for_me=true`；
      ④ 运行 `writer-handover accept` 接收对象。接收前不要 `task-new`/`bind`。key 打错时：接收前由发起方
      用正确 key 重发 `begin` 更正（中间态保持 recovering、不动代次）；发起方不再想交接且接收方尚未

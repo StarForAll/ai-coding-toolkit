@@ -97,24 +97,13 @@ rec("1c 正常交接发起", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 # ---------- 2. dispose 锁内重核 ----------
 def run_dispose(plan_path, mutator=None):
-    proc = subprocess.Popen([wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F,
-                             "--dispose", plan_path, "--apply"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    buffer = ""
-    while "请输入预览指纹确认" not in buffer:
-        char = proc.stdout.read(1)
-        if not char:
-            break
-        buffer += char
-    token = re.search(r"预览指纹：([0-9a-f]{8})", buffer)
-    if mutator:
-        mutator()
-    proc.stdin.write((token.group(1) if token else "0" * 8) + "\n")
-    proc.stdin.flush()
-    rest = proc.stdout.read()
-    proc.wait(timeout=90)
-    return proc.returncode, buffer + rest
-
+    def reply(text):
+        match = re.search(r"预览指纹：([0-9a-f]{8})", text)
+        return (match.group(1) if match else "0" * 8) + "\n"
+    return wfdrive.run_pty(
+        [wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F,
+         "--dispose", plan_path, "--apply"],
+        [("请输入预览指纹确认", reply, mutator)])
 
 writer_path = os.path.join(F, ".wf/writer.json")
 writer = json.load(open(writer_path, encoding="utf-8"))
@@ -171,19 +160,12 @@ def reset_writer():
         record["holder"] = None
         json.dump(record, open(os.path.join(F, ".wf/writer.json"), "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
-    proc = subprocess.Popen([wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F, "--apply"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    buffer = ""
-    while "请输入预览指纹确认" not in buffer:
-        char = proc.stdout.read(1)
-        if not char:
-            break
-        buffer += char
-    token = re.search(r"预览指纹：([0-9a-f]{8})", buffer)
-    proc.stdin.write((token.group(1) if token else "0" * 8) + "\n")
-    proc.stdin.flush()
-    proc.stdout.read()
-    proc.wait(timeout=90)
+    def reply(text):
+        match = re.search(r"预览指纹：([0-9a-f]{8})", text)
+        return (match.group(1) if match else "0" * 8) + "\n"
+    wfdrive.run_pty(
+        [wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F, "--apply"],
+        [("请输入预览指纹确认", reply)])
 
 
 def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot_specs=None,

@@ -790,14 +790,15 @@ class SkillDocTest(unittest.TestCase):
     def test_48_c2_semantics(self):
         body = self.text("wf-review-action")
         # 判断语义留在 skill；处置取值拼写归 `wf help review-decide` 的 inputs（§1.1 单描述面）。
-        self.assertIn("只有\"接受\"会关闭", body)
+        self.assertIn("只有 `accepted` 会关闭", body)
         self.assertIn("不得写“接受”", body)
         self.assertIn("accepted", str(cli.COMMAND_HELP["review-decide"].get("inputs") or {}))
 
     def test_52_54_review_action_and_repair_loop(self):
         action = self.text("wf-review-action")
-        self.assertIn("轮次必须显式给", action)
-        self.assertIn('误报也写"接受"', action)
+        self.assertIn("唯一的未决轮", action)
+        self.assertIn("没有未决轮", action)
+        self.assertIn('误报也写 `accepted`', action)
         loop = self.text("wf-repair-loop")
         for token in ("rerun_check", "record_disposition", "restore_bytes", "human_release",
                       "resume_inflight", "redecide_round", "await_material", "relaunch_review",

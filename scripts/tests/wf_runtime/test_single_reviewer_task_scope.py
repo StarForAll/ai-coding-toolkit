@@ -96,3 +96,64 @@ class RevocationFilterTest(unittest.TestCase):
         entries = [{"round": 2, "task": "t1", "attestation_digest": "sha256:b", "revoked": True}]
         current = [entry for entry in entries if int(entry.get("round") or 0) == 2]
         self.assertEqual(len(current), 1)
+
+
+class ReuseRecordConsistencyTest(unittest.TestCase):
+    """2026-11-30 盲审 ②-2：复用不得改写人签轮次/摘要。"""
+
+    def _record(self):
+        record, problems = review.single_reviewer_acceptance(_decision(1, "t1"), 1, "t1")
+        self.assertEqual(problems, [])
+        return record
+
+    def test_reuse_keeps_signed_round_and_digest(self):
+        signed = self._record()
+        reused = review.reuse_single_acceptance(signed, 4, "t1")
+        self.assertEqual(reused["round"], 1)                    # 人签轮次不写穿
+        self.assertEqual(reused["attestation_digest"], signed["attestation_digest"])
+        self.assertEqual(reused["reused_in_round"], 4)
+        self.assertEqual(reused["task"], "t1")
+
+    def test_reuse_record_covers_both_rounds(self):
+        reused = review.reuse_single_acceptance(self._record(), 4, "t1")
+        self.assertTrue(review._single_acceptance_in_round(reused, 1))
+        self.assertTrue(review._single_acceptance_in_round(reused, 4))
+        self.assertFalse(review._single_acceptance_in_round(reused, 2))
+
+    def test_same_round_reuse_copy_is_not_prior_again(self):
+        reused = review.reuse_single_acceptance(self._record(), 4, "t1")
+        prior = [entry for entry in [reused]
+                 if not review._single_acceptance_in_round(entry, 4)
+                 and not entry.get("revoked")]
+        self.assertEqual(prior, [])
+
+
+class ReuseRevocationChainTest(unittest.TestCase):
+    """撤回复用轮必须终止同一签名的全部复用（2026-11-30 盲审 1）。"""
+
+    def _entries(self):
+        signed = review.single_reviewer_acceptance(_decision(1, "t1"), 1, "t1")[0]
+        copy2 = review.reuse_single_acceptance(signed, 2, "t1")
+        copy3 = review.reuse_single_acceptance(signed, 3, "t1")
+        other = review.single_reviewer_acceptance(_decision(5, "t1"), 5, "t1")[0]
+        return [signed, copy2, copy3, other]
+
+    def test_revoking_a_reuse_round_revokes_the_signature_and_all_copies(self):
+        entries = self._entries()
+        count = review.revoke_single_acceptances(entries, 3, by="human:x", at="now")
+        self.assertEqual(count, 3)              # 原件 + reused_in_round 2/3
+        self.assertTrue(all(entry.get("revoked") for entry in entries[:3]))
+        self.assertFalse(entries[3].get("revoked"))  # 另一签名不受影响
+
+    def test_revoked_signature_is_not_reused_in_later_round(self):
+        entries = self._entries()
+        review.revoke_single_acceptances(entries, 2, by="human:x", at="now")
+        prior = [entry for entry in entries
+                 if not review._single_acceptance_in_round(entry, 4)
+                 and not entry.get("revoked")]
+        # 只剩另一个签名（round 5 不在 round4 的缺省候选里，但此处只验证旧的 A 签名消失）
+        self.assertTrue(all(entry.get("attestation_digest") != entries[0]["attestation_digest"]
+                            for entry in prior))
+
+    def test_revoke_unknown_round_returns_zero(self):
+        self.assertEqual(review.revoke_single_acceptances(self._entries(), 9), 0)

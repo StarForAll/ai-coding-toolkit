@@ -1055,7 +1055,8 @@ def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, min
         for item in entries or []:
             if isinstance(item, dict) and isinstance(item.get("object"), str):
                 declared.append({"path": item["object"], "action": item.get("action"),
-                                 "risk": item.get("risk"), "pending": item.get("pending")})
+                                 "risk": item.get("risk"), "pending": item.get("pending"),
+                                 "by": item.get("by") or item.get("source")})
     by_path = {item["path"]: item for item in declared}
 
     problems, mismatched, retained = [], [], []
@@ -1069,6 +1070,10 @@ def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, min
             if not isinstance(entry.get("risk"), str) or not entry["risk"].strip() or not pending:
                 problems.append({"path": item,
                                  "reason": "retain requires risk and pending（保留未验证风险与待处置项）"})
+                continue
+            if not str(entry.get("by") or "").strip().startswith("human"):
+                problems.append({"path": item,
+                                 "reason": "retain must be transcribed from human (by=human:<来源>); AI 不自造保留决定"})
                 continue
             absolute = os.path.join(ctx.root, item)
             exists = os_mod.path.isfile(absolute)

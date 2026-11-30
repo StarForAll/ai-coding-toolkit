@@ -143,3 +143,22 @@ class GuidanceLandingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CrossSkillPointerTest(unittest.TestCase):
+    """跨文件章节指针必须落在目标 skill 的真实文本里（2026-11-30 盲审 17-P12）。"""
+
+    def test_quoted_section_pointers_resolve(self):
+        import re
+
+        skills = REPO / "docs" / "workflows" / "wf" / "skills"
+        problems = []
+        for path in sorted(skills.glob("*/SKILL.md")):
+            text = path.read_text(encoding="utf-8")
+            for match in re.finditer(r"`(wf-[a-z0-9-]+)`「([^」]{1,120})」", text):
+                target_name, phrase = match.group(1), match.group(2)
+                target = skills / target_name / "SKILL.md"
+                if not target.exists():
+                    continue  # 可能是命令/其他资产名，不在 skill 目录
+                if phrase not in target.read_text(encoding="utf-8"):
+                    problems.append(f"{path.parent.name} -> {target_name}: 「{phrase}」")
+        self.assertEqual(problems, [], "跨 skill 指针目标不存在：\n" + "\n".join(problems))

@@ -142,15 +142,15 @@ preview = subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"),
                           "--project", F, "--dispose", wfdrive.temp("dispose_plan.json")],
                          capture_output=True, text=True)
 token = _re.search(r"预览指纹：([0-9a-f]{8})", preview.stdout)
-apply_run = subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"),
-                            "--project", F, "--dispose", wfdrive.temp("dispose_plan.json"),
-                            "--apply", "--nonce", token.group(1) if token else "0" * 8],
-                           capture_output=True, text=True,
-                           input=(token.group(1) + "\n") if token else "")
+apply_rc, apply_out = wfdrive.run_pty(
+    [wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"),
+     "--project", F, "--dispose", wfdrive.temp("dispose_plan.json"),
+     "--apply", "--nonce", token.group(1) if token else "0" * 8],
+    [("请输入预览指纹确认", (token.group(1) if token else "") + "\n")])
 rec("V3", "人处置维护组并回写 disposition（预览+短指纹）",
     "repair --dispose 预览给出短指纹并写回回执",
-    f"token={'yes' if token else 'no'} {apply_run.stdout.strip().splitlines()[-1] if apply_run.stdout.strip() else apply_run.stderr[-120:]}",
-    bool(token) and apply_run.returncode == 0 and "WF_OK" in apply_run.stdout)
+    f"token={'yes' if token else 'no'} {apply_out.strip().splitlines()[-1] if apply_out.strip() else ''}",
+    bool(token) and apply_rc == 0 and "WF_OK" in apply_out)
 
 rc, payload, _ = wf(["task-start", "--task", task_v3, "--json"], {"generation": gen_v3}, sid="sess-D")
 rec("V3", "处置后重叠任务恢复推进", "pass",

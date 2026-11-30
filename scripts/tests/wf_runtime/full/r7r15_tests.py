@@ -75,10 +75,12 @@ def make_task(title, touch, sid="sess-T1", verifications=None, acceptance=None):
 
 
 def approve(task_id, digest, gen, sid="sess-T1"):
+    decision = dec(f"approve {task_id}", "approve", digest,
+                   plan={"complexity": "light",
+                         "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}})
     return wf(["task-approve", "--task", task_id, "--decision",
-               dfile(wfdrive.temp(f"r7_{task_id}_a.json"), [dec(f"approve {task_id}", "approve", digest)]), "--json"],
-              {"generation": gen, "complexity": "light",
-               "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
+               dfile(wfdrive.temp(f"r7_{task_id}_a.json"), [decision]), "--json"],
+              {"generation": gen}, sid)
 
 
 NOTES = wfdrive.temp("r7_notes.json")

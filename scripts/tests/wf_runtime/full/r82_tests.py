@@ -44,8 +44,8 @@ rec("D-1c 保留旧摘要", "old_digest 非空", released.get("old_digest"), boo
 
 # A1：脚本不自造 choice 词表——任何非空 choice + 理由都按结构放行，语义留给人
 rec("D-1d 任意非空 choice 只做结构核验", "放行",
-    wf_spec._require_release_decision({"decision": {"choice": "已解除", "reason": "合并"}}, "t", "p"),
-    wf_spec._require_release_decision({"decision": {"choice": "已解除", "reason": "合并"}}, "t", "p") is None)
+    wf_spec._require_release_decision({"decision": {"source": "human (test)", "choice": "已解除", "reason": "合并"}}, "t", "p"),
+    wf_spec._require_release_decision({"decision": {"source": "human (test)", "choice": "已解除", "reason": "合并"}}, "t", "p") is None)
 try:
     wf_spec._require_release_decision({"decision": {"choice": "解除", "reason": " "}}, "t", "p")
     raised = None

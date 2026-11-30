@@ -116,9 +116,9 @@ wf(["writer", "release", "--json"],
 task2, gen2, dir2, d2 = make_task("R54 降级", ["pkg/**", ".wf/baseline.md"], "sess-Y2")
 
 # ④ 条件为 true 但人工显式 light 且给理由证据 → 允许降级
-rc, payload, _ = approve(task2, d2, gen2, {"complexity": "light",
-                                           "downgrade": {"reason": "只改 spec 索引一条", "evidence": "无验收口径变化"}},
-                          "sess-Y2", plan={"complexity": "light"})
+rc, payload, _ = approve(task2, d2, gen2, {"complexity": "light"}, "sess-Y2",
+                          plan={"complexity": "light",
+                                "downgrade": {"reason": "只改 spec 索引一条", "evidence": "无验收口径变化"}})
 rec("R54 有理由可降级为 light", "WF_OK", (payload or {}).get("code"), rc == 0)
 plan2 = plan_of(task2)
 downgraded = [r for r in plan2.get("plan", {}).get("complexity_reasons") or [] if r.get("downgrade")]

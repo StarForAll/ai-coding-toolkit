@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """第三十三轮 R69：前像结构与整批预检、审查导入冲突、卸载内容重核。"""
-import hashlib, json, os, re, subprocess, sys, tempfile
+import hashlib, json, os, pty, re, subprocess, sys, tempfile
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
 
@@ -217,23 +217,38 @@ rec("4 安装来源为本次发行", "installation.json 的 version/ref/commit �
 
 
 def run_uninstall(mutator=None):
+    # 2026-11-30 盲审 r4-7-6：repair/uninstall 的确认令牌要求真实终端；用 PTY 提供 stdin/stdout。
+    master, slave = pty.openpty()
     proc = subprocess.Popen([wfdrive.PYTHON, os.path.join(UN, ".wf/bin/uninstall.py"),
                              "--project", UN, "--apply"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    buffer = ""
-    while "请输入预览指纹确认" not in buffer:
-        char = proc.stdout.read(1)
+                            stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    chunks = []
+    while b"\xe8\xaf\xb7\xe8\xbe\x93\xe5\x85\xa5\xe9\xa2\x84\xe8\xa7\x88\xe6\x8c\x87\xe7\xba\xb9\xe7\xa1\xae\xe8\xae\xa4" not in b"".join(chunks):
+        try:
+            char = os.read(master, 1)
+        except OSError:
+            break
         if not char:
             break
-        buffer += char
+        chunks.append(char)
+    buffer = b"".join(chunks).decode("utf-8", "replace")
     token = re.search(r"预览指纹：([0-9a-f]{8})", buffer)
     if mutator:
         mutator()
-    proc.stdin.write((token.group(1) if token else "0" * 8) + "\n")
-    proc.stdin.flush()
-    rest = proc.stdout.read()
+    os.write(master, ((token.group(1) if token else "0" * 8) + "\n").encode())
+    rest = b""
+    while True:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        rest += chunk
     proc.wait(timeout=120)
-    return token, proc.returncode, buffer + rest
+    os.close(master)
+    return token, proc.returncode, buffer + rest.decode("utf-8", "replace")
 
 
 target = os.path.join(UN, ".wf/templates/spec/index.md")

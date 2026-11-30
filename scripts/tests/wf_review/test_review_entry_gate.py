@@ -99,7 +99,7 @@ class RoundEntryGateTest(unittest.TestCase):
         ctx.root = str(self.root)
         with self.assertRaises(review.ReviewError) as caught:
             review.launch(ctx, task)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_BINDING_MISMATCH")
         self.assertEqual(caught.exception.facts["status"], "archived")
         self.assertIn("archived", caught.exception.facts["reason"])
         # 不再用"规划批准已失效"掩盖真实原因

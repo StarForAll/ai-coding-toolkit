@@ -17,7 +17,7 @@ user-invoked: true
 
 **任务 id** 与 **轮次**，其余信息由入口给出。**命令与对象**：`review-context`（任务、轮次）；
 署名来源按会话模式补一项——自动身份模式必须自报署名，显式信封由信封的宿主身份承载。
-旗标拼写、取值与示例只在 `wf help review-context`（§1.1 入口用法的权威面）。
+旗标拼写、取值与示例只在 `wf help review-context`（入口用法的权威面）。
 
 返回的 `facts` 里给全了你需要的：`report_path`（报告要写到哪）、`materials`（材料目录，文件名以 facts 返回为准）、`submitted_scope` / `readable_scope` / `exclusions`（本次授权边界）、`anchor`（`check_anchor`）、以及 `agent`（你的署名，取自本会话宿主身份）。若 `narrowed` 为真，材料只是交付集合的子集（`submitted_paths` / `delivery_path_count`）：按声明范围审，不把未选路径当作已覆盖；需要更多材料时停止回报，不自行扩大。
 
@@ -76,6 +76,6 @@ user-invoked: true
 | 来源 | 本仓库全局 `skills/multi-cli-review`（一次性适配源） |
 | 许可 | 跟随本仓库（内部私有源，无第三方 NOTICE 义务；上游为同作者资产） |
 | 基线 | 适配基线＝本仓库上述源文件；本副本为唯一发行件，上游改动不自动流入 |
-| 差异 | 改造成 `<!-- wf-review-report:v1 -->` 协议 + 项目树外暂存、只写自己报告；锚点字段按 §6.5 |
+| 差异 | 改造成 `<!-- wf-review-report:v1 -->` 协议 + 项目树外暂存、只写自己报告；锚点字段见 `wf help review-context` 与 `review-flow.md` |
 | 最近正例 | 2026-11-03 全链路实测：两个异种 reviewer（codex、pi）各自把 `review-<agent>.md` 写进本轮暂存路径、锚点与当前 Check 一致，`review-import` 导入成功，判定 pass（当时验证记录的摘要复述；authoring 任务记录不随发行投放） |
 | 最近反例 | 同次实测：改一个交付文件后重导旧报告 → `WF_REVIEW_INVALID`（锚点失配）；报告缺 `check-anchor` 时无法核对新鲜度 |

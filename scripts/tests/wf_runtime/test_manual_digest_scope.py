@@ -71,6 +71,26 @@ class ContentDigestScopeTest(unittest.TestCase):
         item_digest = check._verification_content_digest(ctx, task, declared, default_digest="full-digest")
         self.assertEqual(item_digest, "full-digest")
 
+    def test_partial_missing_paths_fall_back_with_visible_missing(self):
+        # 2026-11-30 盲审 ②-3：声明中只要有一项不在交付集合，就不能按剩余子集静默绑定；
+        # 回退全任务摘要并带可核对的 missing 列表。
+        task = self._task(["docs/a.md", "docs/b.md"])
+        ctx = _Ctx(self.root)
+        declared = {"id": "a1", "content_paths": ["docs/a.md", "docs/typo.md"]}
+        digest = check._verification_content_digest(ctx, task, declared, default_digest="full-digest")
+        self.assertIsInstance(digest, check._ContentDigestFallback)
+        self.assertEqual(str(digest), "full-digest")
+        self.assertEqual(digest.fallback_missing, ["docs/typo.md"])
+        self.assertEqual(digest.fallback_declared, ["docs/a.md", "docs/typo.md"])
+
+    def test_all_missing_paths_fall_back_with_visible_missing(self):
+        task = self._task(["docs/a.md"])
+        ctx = _Ctx(self.root)
+        declared = {"id": "a1", "content_paths": ["docs/x.md", "docs/y.md"]}
+        digest = check._verification_content_digest(ctx, task, declared, default_digest="full-digest")
+        self.assertIsInstance(digest, check._ContentDigestFallback)
+        self.assertEqual(digest.fallback_missing, ["docs/x.md", "docs/y.md"])
+
     def test_item_digest_stable_when_other_path_changes(self):
         # P3 核心行为：b.md 修复不改变只绑 a.md 的项摘要
         task = self._task(["docs/a.md", "docs/b.md"])

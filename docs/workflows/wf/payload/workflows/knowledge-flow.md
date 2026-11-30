@@ -24,4 +24,4 @@
 - 时点：知识处置动作结束
 - enforcement: `wflib/tasks.py::cmd_task_knowledge`
 - 动作：记录 `no-update` 或 `updated` 及具体变更；「无更新」也是实际处置。
-- 出口：缺处置记录 → `WF_SEMANTIC_DECISION`；不得以空建议冒充规则。
+- 出口：缺处置记录 → `WF_ACTION_INCOMPLETE`（gate 要求补 `task-knowledge`；不是需人裁决）；不得以空建议冒充规则。

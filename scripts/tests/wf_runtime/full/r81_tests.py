@@ -93,7 +93,8 @@ except Exception as exc:  # noqa: BLE001
     raised2 = getattr(exc, "code", None)
 rec("D-B1-1b 缺理由被拒", "WF_SEMANTIC_DECISION", raised2, raised2 == "WF_SEMANTIC_DECISION")
 ok_release = wf_spec._require_release_decision(
-    {"decision": {"choice": "解除依赖", "reason": "合并为通用约定"}}, "t2", ".wf/spec/rules/g.md")
+    {"decision": {"source": "human (test)", "choice": "解除依赖", "reason": "合并为通用约定"}},
+    "t2", ".wf/spec/rules/g.md")
 rec("D-B1-1c 有效决定放行", "None", ok_release, ok_release is None)
 
 # ---- 其他 agent 1：json 模式必须交付正文 ----

@@ -191,7 +191,7 @@ def check():
     retain = os.path.join(root, "delta-retain.json")
     json.dump({"changes": [{"object": ".wf/user-workflows/delta-demo.md", "action": "retain",
                             "risk": "尚未静态校验，实例不能据此启动",
-                            "pending": ["补齐 steps 后重跑 definition prepare"]}]},
+                            "pending": ["补齐 steps 后重跑 definition prepare"], "by": "human (test)"}]},
               open(retain, "w"), ensure_ascii=False)
     _, payload = _end(project, "delta-demo", retain)
     facts = (payload or {}).get("facts") or {}

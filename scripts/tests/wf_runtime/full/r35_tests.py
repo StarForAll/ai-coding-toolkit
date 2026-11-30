@@ -34,13 +34,13 @@ rec("R5 正式记录下预览可运行", "输出预览且列出 2 项偏离",
     f"deviations={len(re.findall('local content differs', preview.stdout))}",
     preview.returncode == 0 and len(re.findall("local content differs", preview.stdout)) == 2)
 token = re.search(r"预览指纹：([0-9a-f]{8})", preview.stdout)
-apply_run = subprocess.run([wfdrive.PYTHON, os.path.join(F5, ".wf/bin/uninstall.py"), "--project", F5,
-                            "--apply", "--nonce", token.group(1) if token else "0" * 8],
-                           capture_output=True, text=True,
-                           input=(token.group(1) + "\n") if token else "")
+apply_rc, apply_out = wfdrive.run_pty(
+    [wfdrive.PYTHON, os.path.join(F5, ".wf/bin/uninstall.py"), "--project", F5,
+     "--apply", "--nonce", token.group(1) if token else "0" * 8],
+    [("请输入预览指纹确认", (token.group(1) if token else "") + "\n")])
 rec("R5 正式记录下卸载应用", "WF_OK",
-    apply_run.stdout.strip().splitlines()[-3:] if apply_run.stdout else apply_run.stderr[-200:],
-    "WF_OK" in apply_run.stdout)
+    apply_out.strip().splitlines()[-3:] if apply_out else "",
+    "WF_OK" in apply_out and apply_rc == 0)
 rec("R5 偏离默认保留", "两处本地修改仍在",
     os.path.exists(skill) and os.path.exists(workflow),
     os.path.exists(skill) and os.path.exists(workflow))

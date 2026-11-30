@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import pty
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,51 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import wfdrive as _wfdrive  # noqa: E402
+
+
+def run_pty(argv, protocol=(), timeout=180, env=None):
+    """PTY 交互运行：protocol=[(wait_for, reply[, before])]，reply 可为 callable(text)。"""
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave,
+                            close_fds=True, env=env)
+    os.close(slave)
+    output = b""
+
+    def read_until(needle):
+        nonlocal output
+        if isinstance(needle, str):
+            needle = needle.encode()
+        while needle not in output:
+            try:
+                chunk = os.read(master, 1)
+            except OSError:
+                return False
+            if not chunk:
+                return False
+            output += chunk
+        return True
+
+    for item in protocol:
+        wait_for, reply = item[0], item[1]
+        before = item[2] if len(item) > 2 else None
+        if not read_until(wait_for):
+            break
+        if before:
+            before()
+        if callable(reply):
+            reply = reply(output.decode("utf-8", "replace"))
+        os.write(master, reply.encode() if isinstance(reply, str) else reply)
+    while True:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        output += chunk
+    proc.wait(timeout=timeout)
+    os.close(master)
+    return proc.returncode, output.decode("utf-8", "replace")
 
 
 def plan_artifacts(root, subject, complexity=None):

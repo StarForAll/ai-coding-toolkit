@@ -546,6 +546,10 @@ def main(argv=None):
         sys.stdout.write("确认无 wf 进程后，在同一终端加 --apply 重跑并输入预览指纹。\n")
         sys.stdout.flush()
         return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
+    if not sys.stdin.isatty():
+        return blocker("WF_SEMANTIC_DECISION",
+                       "确认动作须由人在终端执行（当前 stdin 不是 TTY）",
+                       {"reason": "non-tty stdin", "preview_digest": token.digest()}, args.json)
     sys.stdout.write("请输入预览指纹确认：")
     sys.stdout.flush()
     supplied = sys.stdin.readline().strip() if sys.stdin else ""

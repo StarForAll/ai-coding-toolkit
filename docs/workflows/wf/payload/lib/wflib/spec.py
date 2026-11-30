@@ -564,6 +564,13 @@ def _require_release_decision(released, task_id, path):
     if not str(decision.get("reason") or "").strip():
         raise SpecError("WF_SEMANTIC_DECISION",
                         {"reason": "release decision lacks a reason", "task": task_id, "path": path})
+    # 解除依赖是人的语义决定：source 必须是 human:*，不能由 AI 自写结构冒充
+    # （2026-11-30 盲审 2）。disable 是试运行开关、不在设计 §6.3 的人签清单，不在此列。
+    if not str(decision.get("source") or "").strip().startswith("human"):
+        raise SpecError("WF_SEMANTIC_DECISION",
+                        {"reason": "release decision source must be human:*", "task": task_id,
+                         "path": path, "source": decision.get("source"),
+                         "exits": ["由人在决定文件里给出 source=human:<来源> 后重新提交"]})
 
 
 def _check_reference_conflicts(root, old_paths, current_task_id=None):

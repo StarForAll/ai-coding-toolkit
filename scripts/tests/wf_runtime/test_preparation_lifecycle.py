@@ -79,7 +79,7 @@ class EndPreparationScopeTest(unittest.TestCase):
         disposition = self.root / "clean-retain.json"
         disposition.write_text(json.dumps({"changes": [
             {"object": ".wf/user-workflows/alpha.md", "action": "retain",
-             "risk": "x", "pending": ["y"]}]}), encoding="utf-8")
+             "risk": "x", "pending": ["y"], "by": "human (test)"}]}), encoding="utf-8")
         with self.assertRaises(runs.DefinitionError) as caught:
             runs._end_preparation(_Ctx(self.root), _Args(values={"--disposition": str(disposition)}),
                                   "alpha", ".wf/user-workflows/alpha.md", self.held,
@@ -137,7 +137,7 @@ class EndPreparationScopeTest(unittest.TestCase):
         (self.root / ".wf" / "user-workflows" / "alpha.md").write_text("# alpha 改过\n", encoding="utf-8")
         disposition = self.root / "disposition.json"
         disposition.write_text(json.dumps({"changes": [
-            {"object": ".wf/user-workflows/alpha.md", "action": "retain", "risk": "未验证"}]}),
+            {"object": ".wf/user-workflows/alpha.md", "action": "retain", "risk": "未验证", "by": "human (test)"}]}),
             encoding="utf-8")
         with self.assertRaises(runs.DefinitionError) as caught:
             runs._end_preparation(_Ctx(self.root), _Args(values={"--disposition": str(disposition)}),
