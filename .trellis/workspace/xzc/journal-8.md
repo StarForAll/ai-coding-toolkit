@@ -1576,3 +1576,25 @@ reviewer 报告改为辅助证据；review-decide 要求主会话五轴复核并
 ### Status
 
 [OK] **Completed**
+
+
+## Session 425: wf 控制流框架修正（第 1–5 轮）
+<!-- trellis-session: v=2 fp=16114b95f8e0a731 -->
+
+**Date**: 2026-12-01
+**Task**: wf 控制流框架修正（第 1–5 轮）
+**Branch**: `main`
+
+### Summary
+
+修复返工/替换/归档/实例收尾的恢复出口与决定绑定：意图固定 id 续做、替换不建第二继任者、moved_from 前置、快照同提交核验、prepare 授权先于 writer、--end 不复位他人写权、proc_state 三态；同步 F1/F2/F5 与 03/08 人裁。T0 2464 OK；全量 163 单元 fail=0/GATE-OK。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d018d1ad` | wf 修正：恢复出口、决定绑定与持久化判据 |
+
+### Status
+
+[OK] **Completed**

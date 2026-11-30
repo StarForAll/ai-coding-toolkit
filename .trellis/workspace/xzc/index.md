@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-8.md`
-- **Total Sessions**: 424
-- **Last Active**: 2026-11-28
+- **Total Sessions**: 425
+- **Last Active**: 2026-12-01
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-8.md` | ~1578 | Active |
+| `journal-8.md` | ~1600 | Active |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
 | `journal-5.md` | ~1974 | Archived |
@@ -36,6 +36,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 425 | 2026-12-01 | wf 控制流框架修正（第 1–5 轮） | `d018d1ad` | `main` |
 | 424 | 2026-11-28 | wf 控制流修复与跨会话接续验收 | `375d9624` | `main` |
 | 423 | 2026-11-27 | wf 六轮七~十轮修正收口 + 步骤契约与单次验证运行 | `b2cda492` | `main` |
 | 422 | 2026-11-25 | wf 第五轮独立复审收口（0.0.1→0.0.4 发行与候选审计） | `bccac09d`, `1a3ca537`, `c42da2f1`, `7479940e`, `90ca7d48`, `f74ea6df`, `49ef1c3a`, `5793bd4a`, `21af215b`, `7ed09c1b`, `5828b092`, `336b3d42`, `567d60e2` | `main` |
