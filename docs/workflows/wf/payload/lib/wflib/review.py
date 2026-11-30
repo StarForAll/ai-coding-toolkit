@@ -1498,6 +1498,15 @@ def main_review_draft(ctx, task, round_no, path):
         launches = [entry for entry in reviews.get("launches") or [] if isinstance(entry, dict)]
         if not launches:
             raise ReviewError("WF_SEMANTIC_DECISION", {"reason": "no review round was launched"})
+        # F3（2026-11-30 修订）：缺省只在**单一未决轮**时成立；存在多个未决轮（恢复较早轮/
+        # 修完旧轮补登记的常见形态）时，缺省取最大轮会静默导错轮（写权动作，非只读）——
+        # 拒绝并回显待处理轮次，由调用方显式给 --round。
+        undecided = undecided_rounds(task)
+        if len(undecided) > 1:
+            raise ReviewError("WF_SEMANTIC_DECISION", {
+                "reason": "multiple undecided review rounds: default would pick the latest silently",
+                "undecided_rounds": undecided,
+                "exits": [f"显式指定 --round {r}（候选见 undecided_rounds）" for r in undecided[:5]]})
         round_no = max(int(entry.get("round") or 0) for entry in launches)
     imported = [entry for entry in reviews.get("imported") or []
                 if isinstance(entry, dict) and int(entry.get("round") or 0) == int(round_no)]
@@ -1587,6 +1596,7 @@ def single_reviewer_acceptance(decision, round_no, task_id=None):
     return {"round": int(round_no), "residual_risk": decision.get("residual_risk"),
             "by": decision.get("by"), "at": decision.get("at"),
             "quote": _masked_quote(decision.get("quote")), "source": decision.get("source"),
+            "task": str(task_id) if task_id is not None else None,
             "attestation_digest": digest}, []
 
 
@@ -1668,6 +1678,13 @@ def status_of_round(ctx, task, round_no=None):
     reviews = task.get("reviews") or {}
     rounds = [entry for entry in reviews.get("launches") or [] if isinstance(entry, dict)]
     if round_no is None:
+
+        _undecided = undecided_rounds(task)
+        if len(_undecided) > 1:
+            raise ReviewError("WF_SEMANTIC_DECISION", {
+                "reason": "multiple undecided review rounds: default would pick the latest silently",
+                "undecided_rounds": _undecided,
+                "exits": [f"显式指定 --round {r}" for r in _undecided[:5]]})
         round_no = max([int(entry.get("round") or 0) for entry in rounds] or [0])
     round_no = int(round_no)
     launch = next((entry for entry in rounds if int(entry.get("round") or 0) == round_no), None)
@@ -3538,6 +3555,13 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
     if round_no is None:
         if not launches:
             raise ReviewError("WF_SEMANTIC_DECISION", {"reason": "no review round was launched"})
+
+        _undecided = undecided_rounds(task)
+        if len(_undecided) > 1:
+            raise ReviewError("WF_SEMANTIC_DECISION", {
+                "reason": "multiple undecided review rounds: default would pick the latest silently",
+                "undecided_rounds": _undecided,
+                "exits": [f"显式指定 --round {r}" for r in _undecided[:5]]})
         round_no = max(int(entry.get("round") or 0) for entry in launches)
     round_no = int(round_no)
     if not any(int(entry.get("round") or 0) == round_no for entry in launches):
@@ -4913,7 +4937,8 @@ def review_input_exits(blockers):
 
 
 def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, register_only=False,
-           gap_acceptance_path=None, main_review_path=None, single_reviewer_acceptance_path=None):
+           gap_acceptance_path=None, main_review_path=None, single_reviewer_acceptance_path=None,
+           single_reviewer_revoke_path=None):
     """判定（2026-11-07）：round 缺省取最新已发起轮；审核者身份取导入记录里的文件名 token。
 
     `register_only=True`（A8）：**只登记复核关闭**，不产生结论——不推导 verdict、不写
@@ -4960,6 +4985,13 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                      if isinstance(entry, dict)]
         if not _launches:
             raise ReviewError("WF_SEMANTIC_DECISION", {"reason": "no review round was launched"})
+
+        _undecided = undecided_rounds(task)
+        if len(_undecided) > 1:
+            raise ReviewError("WF_SEMANTIC_DECISION", {
+                "reason": "multiple undecided review rounds: default would pick the latest silently",
+                "undecided_rounds": _undecided,
+                "exits": [f"显式指定 --round {r}" for r in _undecided[:5]]})
         round_no = max(int(entry.get("round") or 0) for entry in _launches)
     round_no = int(round_no)
     if not register_only and not unavailable_path:
@@ -4993,6 +5025,26 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             raise ReviewError("WF_PATH_INVALID",
                               {"reason": "single reviewer acceptance file missing or not an object",
                                "path": single_reviewer_acceptance_path})
+    # B3：人签撤回（by/at/quote/source + revoke_round）——该轮接受标记 revoked，
+    # 之后判定不再复用（按任务持续有效的复用随撤回终止）。撤回只标记不删除（审计留痕）。
+    single_revoke = None
+    if single_reviewer_revoke_path:
+        single_revoke = records.load_json(single_reviewer_revoke_path)
+        if not isinstance(single_revoke, dict):
+            raise ReviewError("WF_PATH_INVALID",
+                              {"reason": "single reviewer revocation file missing or not an object",
+                               "path": single_reviewer_revoke_path})
+        from . import attestation as _att
+        _revoke_problems = list(_att.problems_of(single_revoke, action="review.single-reviewer-revoke"))
+        try:
+            _revoke_round = int(single_revoke.get("revoke_round"))
+        except (TypeError, ValueError):
+            _revoke_round = None
+        if _revoke_round is None:
+            _revoke_problems.append({"reason": "revocation requires revoke_round (the round being revoked)"})
+        if _revoke_problems:
+            raise ReviewError("WF_REVIEW_INVALID", {"reason": "invalid single reviewer revocation",
+                                                    "problems": _revoke_problems})
     with lock.acquire(ctx.root, holder_hint="review-decide"):
         _record, holder = _require_held_for_task(ctx, task)
         path = _task_dir(ctx, task)
@@ -5000,6 +5052,25 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
 
         task = records.load_json(os.path.join(path, "task.json"))
         reviews = task.get("reviews") or {}
+        # B3：人签撤回——锁内把目标轮的接受记录标记 revoked（只标记不删除；撤回决定留痕进
+        # 该条目的 revoked_at/by）。撤回与判定可同批执行（撤回后本轮若无人签接受即按原样拒绝）。
+        if single_revoke is not None:
+            _target_round = int(single_revoke.get("revoke_round"))
+            _revoked_any = False
+            for entry in reviews.get("single_reviewer_acceptances") or []:
+                if not isinstance(entry, dict):
+                    continue
+                if int(entry.get("round") or 0) == _target_round and not entry.get("revoked"):
+                    entry["revoked"] = True
+                    entry["revoked_at"] = records.now_str()
+                    entry["revoked_by"] = single_revoke.get("by")
+                    _revoked_any = True
+            if not _revoked_any:
+                raise ReviewError("WF_REVIEW_INVALID", {
+                    "reason": "no active single reviewer acceptance at that round to revoke",
+                    "revoke_round": _target_round,
+                    "exits": ["核对要撤回的轮次（记录在 task.reviews.single_reviewer_acceptances）",
+                              "已撤销（revoked）的接受不能再撤"]})
         current_check_id = (task.get("check") or {}).get("id")
         for item in dispositions:
             if isinstance(item, dict):
@@ -5299,6 +5370,25 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 # 主会话复核/未关闭 blocking 等其余门槛照旧。
                 single_acceptance, single_problems = single_reviewer_acceptance(
                     single_decision, round_no, task_id=task.get("id"))
+                reused_from_round = None
+                if single_problems or single_acceptance is None:
+                    # P2（2026-11-30 修订，推翻 2026-11-22 三轮裁决④的按轮重签）：
+                    # 「接受少一个独立审查的漏检风险」不随轮变化，与 export 授权同构
+                    # （设计稿 §4.1"已有授权在同一范围内持续有效"）。同任务先前轮的人签
+                    # 接受在本轮继续有效（按 (task, residual_risk 声明) 复用，判定 facts 标
+                    # reused_from_round）；本轮仍可提交新的接受文件覆盖理解（新签优先）。
+                    prior = [entry for entry in reviews.get("single_reviewer_acceptances") or []
+                             if isinstance(entry, dict)
+                             and int(entry.get("round") or 0) != int(round_no)
+                             and not entry.get("revoked")
+                             and (not entry.get("task")
+                                  or str(entry.get("task")) == str(task.get("id") or ""))]
+                    if prior:
+                        single_acceptance = dict(prior[-1])
+                        single_acceptance["round"] = int(round_no)
+                        single_acceptance["task"] = str(task.get("id") or "") or None
+                        reused_from_round = int(prior[-1].get("round") or 0)
+                        single_problems = []
                 if single_problems:
                     raise ReviewError("WF_REVIEW_INVALID", {
                         "reason": "single reviewer cannot produce a decision (degraded: single-provider)",
@@ -5345,6 +5435,11 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                         "attestation_digest": single_acceptance["attestation_digest"],
                         "quote_summary": _masked_quote(single_acceptance.get("quote"))[:80],
                         "by": single_acceptance.get("by"), "round": int(round_no)}}
+                if reused_from_round is not None:
+                    single_reviewer_facts["single_reviewer_reused"] = {
+                        "from_round": reused_from_round,
+                        "note": "同任务先前轮的人签接受在本轮继续有效（残余风险不随轮变化）；"
+                                "本轮新签优先，未重签时复用"}
             missing_slots = ([] if discovered_mode
                              else [slot for slot in declared_slot_ids if slot not in imported_slots])
             if missing_slots and pending_acceptance is None:

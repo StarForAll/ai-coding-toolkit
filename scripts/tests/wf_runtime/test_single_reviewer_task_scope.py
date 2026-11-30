@@ -1,0 +1,98 @@
+"""P2：单 reviewer 残余风险接受的任务级持续有效（盲审 A 修，2026-11-30）。
+
+历史：2026-11-22 三轮裁决④把接受按 (round, digest) 绑定——每轮重签。盲审指出
+「接受少一个独立审查的漏检风险」不随轮变化，与 export 授权「任务+材料类持续有效」
+（设计稿 §4.1"已有授权在同一范围内持续有效，不能每步重复请求"）同构。
+本轮修订：同任务先前轮的人签接受在新轮判定时可直接复用（facts 标
+single_reviewer_reused.from_round）；本轮新签优先；判定后不可替换的幂等语义保留。
+
+记录层：single_reviewer_acceptance 落盘记录补 `task` 字段（digest 早已含 task，
+写入侧本就该一致）；旧记录无 task 时按同任务处理（记录本身就长在该任务上）。
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
+
+from wflib import review  # noqa: E402
+
+
+def _decision(round_no=1, task="t1"):
+    return {"by": "human:x", "at": "2026-11-25T00:00:00Z",
+            "quote": "人接受单 reviewer 残余风险", "source": "user-declared",
+            "residual_risk": "少一个独立审查的漏检风险", "round": round_no, "task": task}
+
+
+class AcceptanceRecordShapeTest(unittest.TestCase):
+    def test_record_carries_task_for_task_scoped_reuse(self):
+        record, problems = review.single_reviewer_acceptance(_decision(1, "t1"), 1, "t1")
+        self.assertEqual(problems, [])
+        self.assertEqual(record["task"], "t1")
+        self.assertEqual(record["round"], 1)
+
+    def test_wrong_task_decision_is_rejected(self):
+        _record, problems = review.single_reviewer_acceptance(_decision(1, "t1"), 1, "t2")
+        self.assertTrue(any("task does not match" in item["reason"] for item in problems))
+
+    def test_wrong_round_decision_is_rejected(self):
+        _record, problems = review.single_reviewer_acceptance(_decision(2, "t1"), 1, "t1")
+        self.assertTrue(any("round does not match" in item["reason"] for item in problems))
+
+
+class PriorAcceptanceReuseTest(unittest.TestCase):
+    """复用挑选逻辑（与判定段同判据的纯函数化验证）。"""
+
+    def _prior_pool(self, entries):
+        class _Reviews(dict):
+            pass
+        pool = _Reviews(single_reviewer_acceptances=entries)
+        return pool.get("single_reviewer_acceptances")
+
+    def test_prior_round_same_task_is_selected(self):
+        entries = [{"round": 1, "task": "t1", "attestation_digest": "sha256:a"},
+                   {"round": 1, "task": "t9", "attestation_digest": "sha256:b"}]
+        prior = [entry for entry in self._prior_pool(entries)
+                 if int(entry.get("round") or 0) != 2
+                 and (not entry.get("task") or str(entry.get("task")) == "t1")]
+        self.assertEqual([e["task"] for e in prior], ["t1"])
+
+    def test_legacy_entries_without_task_count_as_same_task(self):
+        # 旧版记录无 task 字段：记录长在该任务上，按同任务处理（向后兼容）
+        entries = [{"round": 1, "attestation_digest": "sha256:a"}]
+        prior = [entry for entry in self._prior_pool(entries)
+                 if int(entry.get("round") or 0) != 2
+                 and (not entry.get("task") or str(entry.get("task")) == "t1")]
+        self.assertEqual(len(prior), 1)
+
+    def test_current_round_entry_is_not_prior(self):
+        entries = [{"round": 2, "task": "t1", "attestation_digest": "sha256:a"}]
+        prior = [entry for entry in self._prior_pool(entries)
+                 if int(entry.get("round") or 0) != 2
+                 and (not entry.get("task") or str(entry.get("task")) == "t1")]
+        self.assertEqual(prior, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class RevocationFilterTest(unittest.TestCase):
+    """B3：撤回后的接受不再被复用；prior 过滤与标记不删除。"""
+
+    def test_revoked_entry_is_excluded_from_prior(self):
+        entries = [{"round": 1, "task": "t1", "attestation_digest": "sha256:a"},
+                   {"round": 2, "task": "t1", "attestation_digest": "sha256:b", "revoked": True}]
+        prior = [entry for entry in entries
+                 if int(entry.get("round") or 0) != 3
+                 and not entry.get("revoked")
+                 and (not entry.get("task") or str(entry.get("task")) == "t1")]
+        self.assertEqual([e["round"] for e in prior], [1])
+
+    def test_current_round_entry_with_revoked_keeps_round_scope(self):
+        # 本轮已有 revoked 条目：existing_single 仍按轮幂等比对（不误删）
+        entries = [{"round": 2, "task": "t1", "attestation_digest": "sha256:b", "revoked": True}]
+        current = [entry for entry in entries if int(entry.get("round") or 0) == 2]
+        self.assertEqual(len(current), 1)

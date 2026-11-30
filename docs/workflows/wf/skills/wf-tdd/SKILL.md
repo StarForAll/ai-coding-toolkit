@@ -31,6 +31,14 @@ disable-model-invocation: false
 - 不用生成测试凑数；不伪造红/绿运行记录。
   这不算违反：真实的红运行（`red_command_ref` 指向真实失败）正是证据的一部分；开关关闭或文档/调查类任务按独立可观察产物验证。
 
+## Check 失效重跑后
+
+交付或规则变化使旧 Check 失效（`WF_CHECK_STALE`/审查采纳/扩面）需要重跑 Check 时：
+`tdd_evidence` 的红绿引用**按历史合并判**——红（`--run-verification` 的失败运行）与绿
+（最终 Check 的通过运行）都在 `check_history` 与 `verification_runs` 的并集里找，旧红证据
+不因重跑失效、不必重新制造；你只需确认引用的 verification_id 与定义没变（变了才按新定义
+重新红一次）。绿引用在每次新 Check 后指最新那次通过运行。
+
 ## 纪律
 
 - 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：身份只经信封或宿主映射通道；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。

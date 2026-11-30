@@ -104,6 +104,13 @@ disable-model-invocation: false
 各自还有自己的门禁。要问"还差什么"就读 `status --short` / `gate --due before_archive`，
 不要用 `archive` 试探。
 
+## 维护组待处理（安装/升级回执）
+
+`git status` 里恒定出现的安装树未跟踪条目（`.agents/`、`.wf/bin|lib|...`）来自安装/升级的
+`applied_pending_commit` 回执：按设计稿 §4.4「维护变更持久化」，处置出口是**人实际提交该路径组**
+（或经 `wf repair --dispose` 写回去向），入口把去向写回维护结果后即解除待处理——不阻断任务推进与
+归档门禁（工作区边界对已登记维护组单列）。不要试图把安装资产捎带进任务归档提交。
+
 ## 纪律
 
 - 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：身份只经信封或宿主映射通道；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。

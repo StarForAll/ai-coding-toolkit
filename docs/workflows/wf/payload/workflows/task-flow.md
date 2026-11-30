@@ -67,7 +67,7 @@
 
 ### 试点期抽样 [pilot · 可选 · 不阻断]
 
-- 时点：收工前建议（2026-11-21 降档：不再是归档门禁，未跑不阻断）
+- 时点：收工前建议（非归档门禁，未跑不阻断）
 - 事实：`wflib/gates.py` 投影（P = `{seed, picks}`）＋ `wflib/sampling.py::freeze`
 - 动作：试点期自验证手段（框架自带机制，来源登记在 authoring 侧、不随发行投放）：建议收工前跑一次
   `wf sampling pick --task <id> --freeze` 冻结选样（种子 + 事件集），AI 不可挑选事件。

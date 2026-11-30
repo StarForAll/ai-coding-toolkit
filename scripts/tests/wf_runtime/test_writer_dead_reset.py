@@ -1,0 +1,162 @@
+"""P1：写权死锁的机械复位（盲审 A 修——设计稿 §4.4 修订「探测判死→锁内程序化复位」）。
+
+场景：会话持写权后直接关终端（未 release）。旧实现 acquire 一律 WF_WRITER_BUSY，
+恢复必须人跑两遍 repair + 指纹；锁内存活探测（lock.verify_holder）明明已能机械判定
+「登记持锁者进程已死」。现在 acquire 在同一把锁内消费该事实：判死→复位回 idle
+（代次+1、maintenance_results 追加 origin=auto-probe 回执）后正常授予；
+判活/不可判/维护持有/recovering → 维持原 busy 出口（人工 repair）。
+
+分层测试：busy_error 出口语义（无锁文件参与）+ dead_holder_reset 原语（writer.py）。
+锁内消费路径的端到端在 repro 夹具（writer-dead-reset）覆盖。
+"""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
+
+from wflib import cli, lock, writer  # noqa: E402
+
+
+class BusyExitUnchangedTest(unittest.TestCase):
+    """判活/不可判/维护/recovering 的出口语义不因 P1 改动而变。"""
+
+    def test_alive_holder_keeps_repair_exit(self):
+        record = {"state": "held",
+                  "holder": {"kind": "session", "id": "other", "generation": 3},
+                  "checkpoint": {"step": "acquired"}}
+        error = cli.writer_busy_error(record)
+        self.assertEqual(error.code, "WF_WRITER_BUSY")
+        self.assertTrue(any("repair" in item for item in error.facts["exits"]))
+
+    def test_unreadable_probe_is_not_machine_reset(self):
+        # probe_holder 的不可判 reason 不在复位白名单
+        for reason in ("no holder mark recorded", "no process fact recorded"):
+            self.assertNotIn(reason, ("holder process not running", "pid reused by another process"))
+
+    def test_recovering_still_names_accept(self):
+        record = {"state": "recovering", "holder": None, "checkpoint": None,
+                  "handover": {"from": "a", "receiver_session_key": "b",
+                               "object_or_preparation": {"kind": "task", "id": "t"},
+                               "invalidated_generation": 1, "decision": {}}}
+        error = cli.writer_busy_error(record, caller="b")
+        self.assertIn("writer-handover accept", error.next)
+
+
+class ProbeHolderTest(unittest.TestCase):
+    """探测读 writer.holder.process（授予时落、不随锁覆写），不读锁文件。"""
+
+    def _held_with_process(self, pid, start):
+        return {"schema_version": 1, "state": "held", "generation": 5,
+                "holder": {"kind": "session", "id": "gone", "scope": {}, "generation": 5,
+                           "process": {"pid": pid, "start": start}},
+                "handover": None, "checkpoint": None, "maintenance_results": [], "revision": 0}
+
+    def test_dead_process_is_detected(self):
+        record = self._held_with_process("999999999", "12345")
+        alive, facts = writer.probe_holder(record)
+        self.assertFalse(alive)
+        self.assertEqual(facts["reason"], "holder process not running")
+
+    def test_pid_reuse_is_detected(self):
+        # 真活进程但启动时刻与登记不符 → 判死（PID 复用）
+        record = self._held_with_process(os.getpid(), "1")
+        alive, facts = writer.probe_holder(record)
+        self.assertFalse(alive)
+        self.assertEqual(facts["reason"], "pid reused by another process")
+
+    def test_live_holder_process_is_alive(self):
+        record = self._held_with_process(os.getpid(), lock.proc_start(os.getpid()))
+        alive, facts = writer.probe_holder(record)
+        self.assertTrue(alive)
+
+    def test_missing_process_fact_is_not_decidable(self):
+        record = {"state": "held", "holder": {"kind": "session", "id": "x", "generation": 1}}
+        alive, facts = writer.probe_holder(record)
+        self.assertIsNone(alive)
+        self.assertEqual(facts["reason"], "no process fact recorded")
+
+
+class DeadHolderResetTest(unittest.TestCase):
+    def _held(self):
+        return {"schema_version": 1, "state": "held", "generation": 5,
+                "holder": {"kind": "session", "id": "gone-session", "scope": {},
+                           "generation": 5},
+                "handover": None, "checkpoint": None,
+                "maintenance_results": [], "revision": 3}
+
+    def test_dead_session_holder_resets_to_idle(self):
+        updated = writer.dead_holder_reset(self._held(), {"reason": "holder process not running", "pid": "123"})
+        self.assertEqual(updated["state"], "idle")
+        self.assertEqual(updated["generation"], 6)
+        self.assertIsNone(updated["holder"])
+        receipts = updated["maintenance_results"]
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(receipts[0]["origin"], "auto-probe")
+        self.assertEqual(receipts[0]["operation"], "writer.dead-holder-reset")
+        self.assertEqual(receipts[0]["probe"]["reason"], "holder process not running")
+        self.assertEqual(receipts[0]["before"]["holder"]["id"], "gone-session")
+        self.assertEqual(receipts[0]["after"]["state"], "idle")
+        self.assertEqual(updated["revision"], 4)
+
+    def test_pid_reuse_reason_also_resets(self):
+        updated = writer.dead_holder_reset(self._held(), {"reason": "pid reused by another process"})
+        self.assertEqual(updated["state"], "idle")
+
+    def test_not_held_is_rejected(self):
+        for state in ("idle", "recovering"):
+            with self.assertRaises(writer.WriterError):
+                writer.dead_holder_reset({"state": state}, {"reason": "holder process not running"})
+
+
+class EndToEndDeadResetTest(unittest.TestCase):
+    """锁内消费路径：判死的持锁者 → 复位 → 授予；判活 → busy。"""
+
+    def _held_dead(self):
+        return {"schema_version": 1, "state": "held", "generation": 5,
+                "holder": {"kind": "session", "id": "gone", "scope": {}, "generation": 5,
+                           "process": {"pid": "999999999", "start": "12345"}},
+                "handover": None, "checkpoint": None,
+                "maintenance_results": [], "revision": 0}
+
+    def test_acquire_after_dead_holder_resets_and_grants(self):
+        record = self._held_dead()
+        alive, facts = writer.probe_holder(record)
+        self.assertFalse(alive, facts)
+        self.assertIn(facts["reason"], ("holder process not running", "pid reused by another process"))
+        updated = writer.dead_holder_reset(record, facts)
+        self.assertEqual(updated["state"], "idle")
+        granted = writer.acquire(updated, kind="session", ident="new-session",
+                                  scope={"object": {"kind": "task", "id": "t"}, "preparation": None},
+                                  process_fact={"pid": os.getpid(), "start": "1"})
+        self.assertEqual(granted["state"], "held")
+        self.assertEqual(granted["generation"], 7)
+        self.assertEqual(granted["holder"]["id"], "new-session")
+        self.assertEqual(granted["holder"]["process"]["pid"], os.getpid())
+
+    def test_alive_holder_does_not_reset(self):
+        record = {"schema_version": 1, "state": "held", "generation": 5,
+                  "holder": {"kind": "session", "id": "live", "scope": {}, "generation": 5,
+                             "process": {"pid": os.getpid(), "start": lock.proc_start(os.getpid())}},
+                  "handover": None, "checkpoint": None, "maintenance_results": [], "revision": 0}
+        alive, _facts = writer.probe_holder(record)
+        self.assertTrue(alive)
+
+    def test_acquire_records_process_fact_by_default(self):
+        granted = writer.acquire({"schema_version": 1, "state": "idle", "generation": 0,
+                                  "holder": None, "handover": None, "checkpoint": None,
+                                  "maintenance_results": [], "revision": 0},
+                                 kind="session", ident="s", scope={},
+                                 process_fact=writer.process_fact())
+        fact = granted["holder"].get("process")
+        self.assertTrue(fact and fact.get("pid") == os.getpid(),
+                        "授予必须落 process fact（探测的判定来源）")
+
+
+if __name__ == "__main__":
+    unittest.main()

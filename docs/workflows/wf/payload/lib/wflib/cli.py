@@ -185,7 +185,9 @@ def writer_busy_error(record, extra=None, caller=None):
         next_ = exits[0]
     elif holder:
         exits = ["等持有者释放写权",
-                 "由人确认旧写者停止后走 `wf repair` 恢复（不要删记录或改 writer）"]
+                 "持有者已消失（关终端/崩溃）时：直接重跑 `wf writer acquire`——锁内机械存活探测判死"
+                 "（holder.process 进程不在/PID 复用）会自动复位并授予，无需人工 repair",
+                 "探测判活或不可判才由人确认旧写者停止后走 `wf repair` 恢复（不要删记录或改 writer）"]
         next_ = exits[0]
     else:
         exits = ["写权记录不完整：按 `wf repair` 核对写者后再重入本条命令"]
@@ -1299,10 +1301,21 @@ def _delivery_facts(ctx, task, check_mod, fingerprint_mod):
 
         classified = scope_mod.classify_candidates(ctx.root, task)
         delivery = check_mod.object_paths(ctx, task, classified=classified)
-        return {"paths": len(delivery),
-                "content_digest": fingerprint_mod.content_digest(
-                    fingerprint_mod.items(ctx.root, delivery)),
-                "granted_preexisting": classified.get("granted_preexisting") or []}
+        facts = {"paths": len(delivery),
+                 "content_digest": fingerprint_mod.content_digest(
+                     fingerprint_mod.items(ctx.root, delivery)),
+                 "granted_preexisting": classified.get("granted_preexisting") or []}
+        # 分项摘要（P3）：声明 content_paths 的 manual/直验项在此回显其绑定摘要，
+        # 人工验收决定按项取这里（全局 content_digest 只覆盖未声明项）。
+        item_digests = {}
+        plan = task.get("plan") or {}
+        for item in (plan.get("verifications") or []) + (plan.get("acceptance") or []):
+            if isinstance(item, dict) and item.get("content_paths"):
+                item_digests[str(item.get("id"))] = check_mod._verification_content_digest(
+                    ctx, task, item, default_digest=facts["content_digest"])
+        if item_digests:
+            facts["item_content_digests"] = item_digests
+        return facts
     except Exception as exc:      # noqa: BLE001
         return {"error": str(exc)}
 
@@ -2240,6 +2253,7 @@ def cmd_bind(ctx, args, kind="task"):
             ident=key,
             scope=owner_scope,
             checkpoint={"step": "bound", "at": records.now_str()},
+            process_fact=writer_mod.process_fact(),
         )
         # R50-03：写权授予与动作意图**同一次写入**——不再有"已取写权、无意图"的窗口
         bind_inputs = {"task": target if kind == "task" else None,
@@ -2593,8 +2607,23 @@ def _writer_acquire(ctx):
     with _lock(ctx.root, hint="writer acquire"):
         record = ctx.writer()
         # 写权状态先于 WIP：recovering 下接收方要先看到 accept 出口，而不是被发送方的 WIP 挡住。
+        auto_reset_fact = None
         if record.get("state") != "idle":
-            raise writer_busy_error(record, caller=key)
+            holder = record.get("holder") or {}
+            if record.get("state") == "held" and holder.get("kind") == "session":
+                # 机械复位（设计稿 §4.4 修订：探测判死→锁内程序化复位；判活/不可判仍走人工 repair）。
+                # 判据是 writer.holder.process 登记的持锁者进程事实（授予时落、不随锁覆写）：
+                # alive=False 且 reason 明确（进程不在/PID 复用）才复位；无登记/不可判维持人工出口。
+                # 复位事实只走回显（本地变量），绝不写进 record——bump/save 会把未登记字段
+                # 原样带进持久记录（盲审 B1）。
+                alive, probe_facts = writer_mod.probe_holder(record)
+                if alive is False and probe_facts.get("reason") in (
+                        "holder process not running", "pid reused by another process"):
+                    record = writer_mod.save(
+                        ctx.root, writer_mod.dead_holder_reset(record, probe_facts))
+                    auto_reset_fact = probe_facts
+            if record.get("state") != "idle":
+                raise writer_busy_error(record, caller=key)
         assert_no_foreign_wip(ctx, exclude_scope=object_ref)
         updated = writer_mod.acquire(
             record,
@@ -2602,6 +2631,7 @@ def _writer_acquire(ctx):
             ident=key,
             scope={"object": object_ref, "preparation": None},
             checkpoint={"step": "acquired", "at": records.now_str()},
+            process_fact=writer_mod.process_fact(),
         )
         writer_mod.save(ctx.root, updated)
         holder = updated.get("holder") or {}
@@ -2615,7 +2645,8 @@ def _writer_acquire(ctx):
             lambda current: True,
         )
     return ok(
-        facts={"generation": updated.get("generation"), "holder": updated.get("holder"), "control_assertion": assertion},
+        facts={"generation": updated.get("generation"), "holder": updated.get("holder"), "control_assertion": assertion,
+               "dead_holder_reset": auto_reset_fact},
         position=codes.position(scope=object_ref.get("kind"), task_id=object_ref.get("id")),
         next_="继续当前对象步骤",
     )
@@ -2824,6 +2855,9 @@ def _receiver_attachment_fact(ctx, receiver):
 
     只报事实；混合模式无法安全拒绝（显式接收方合法地没有附件），出口是让接收方
     回显 status --short/enable 的 handover_for_me 后再 accept。
+    旧轮换/已终态会话的附件按设计保留为历史，附件存在不等于"接收方现时在场"——
+    对绑定已终态的历史会话给 warning 提示（begin 不据此拒绝：显式信封接收方合法无附件，
+    无法机械区分"旧 key"与"显式接收方"）。
     """
     from . import identity_store as store
 
@@ -2832,6 +2866,21 @@ def _receiver_attachment_fact(ctx, receiver):
     except Exception:  # noqa: BLE001
         attachment = None
     return "present" if isinstance(attachment, dict) else "absent"
+
+
+def _receiver_staleness_warning(ctx, receiver):
+    """接收 key 指向历史会话（绑定已终态）时的一句提示；接收方在场则 None。"""
+    from . import session as session_mod
+
+    binding = session_mod.load_binding(ctx.root, receiver)
+    if not isinstance(binding, dict):
+        return None
+    obj = binding.get("object") or {}
+    if not obj.get("kind") or obj.get("kind") == "none":
+        return None
+    return {"receiver_attachment": "stale",
+            "note": "该 key 的绑定已是历史（旧轮换/终态会话）。若这不是你要的接收方，"
+                    "先让接收方在它自己的会话 enable --json 取现时 session_key 后重发 begin 更正"}
 
 
 def _handover_begin(ctx, args):
@@ -2895,6 +2944,9 @@ def _handover_begin(ctx, args):
                     else [{"receiver_attachment": attachment_fact,
                            "note": "接收方没有附件可核（显式信封可能不落附件）：先让接收方 "
                                    "status --short/enable 回显 handover_for_me，再 accept"}])
+        stale_warning = _receiver_staleness_warning(ctx, receiver)
+        if stale_warning:
+            warnings = list(warnings) + [stale_warning]
         return ok(
             facts={"writer_state": "recovering", "handover": projection, "redeclared": True,
                    "receiver_attachment": attachment_fact},
@@ -2953,6 +3005,9 @@ def _handover_begin(ctx, args):
                 else [{"receiver_attachment": attachment_fact,
                        "note": "接收方没有附件可核（显式信封可能不落附件）：先让接收方 "
                                "status --short/enable 回显 handover_for_me，再 accept"}])
+    stale_warning = _receiver_staleness_warning(ctx, receiver)
+    if stale_warning:
+        warnings = list(warnings) + [stale_warning]
     return ok(
         facts={"writer_state": updated.get("state"), "handover": updated.get("handover"),
                "receiver_attachment": attachment_fact},
@@ -3824,7 +3879,8 @@ def _review_command(kind):
                                      register_only=args.flag("--register-only"),
                                      gap_acceptance_path=args.value("--gap-acceptance"),
                                      main_review_path=args.value("--main-review"),
-                                     single_reviewer_acceptance_path=args.value("--single-reviewer-acceptance"))
+                                     single_reviewer_acceptance_path=args.value("--single-reviewer-acceptance"),
+                                     single_reviewer_revoke_path=args.value("--single-reviewer-acceptance-revoke"))
         except review_mod.ReviewError as exc:
             raise CliError(exc.code, exc.facts)
 
@@ -3901,8 +3957,9 @@ COMMAND_HELP = {
                  "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。**人工验收**（`kind=manual` 或空 `verification_ids` 的直接验收）"
                                "每条给 `choice=passed|failed`、`subject` **以整词**含该验证项 id、"
                                "`object_digest` 取规划批准的对象摘要（或给 `plan_version` = `status --json` 的 `facts.task.plan_version`）、"
-                               "`content_digest` = `status --json` 的 `facts.delivery.content_digest`"
+                               "`content_digest` = `status --json` 的 `facts.delivery.content_digest`——该项声明了 `content_paths` 时改取 `facts.delivery.item_content_digests[该项id]`（分项摘要：其他路径的修复不影响本项结论，未声明项仍取全任务摘要）"
                                "（人看到的交付内容变了，旧结论不沿用；缺 `content_digest`：manual 项 `not_run`、直接验收 `pending`）。"
+                               "重复调试声明另有结构化形态（推荐）：决定条目带 `debug_declaration` 对象（{verification_id, counted, evidence_refs[], dedupe_refs[{check_id, verification_id}]}），与 subject 字符串 `debug-declaration:<vid>:count=…` 同判据校验。"
                                "除人工验收外还承载重复调试两处落账——"
                                "声明 subject `debug-declaration:<verification_id>:count=<n>[:dedupe=<check_id>/<vid>,…][:evidence=<ref>,…]`、"
                                "裁定 subject `debug-ruling-<verification_id>-<multiple>`（choice=同一问题/不同问题，主会话按根因裁定，依据与证据入 reason；"
@@ -3928,11 +3985,11 @@ COMMAND_HELP = {
                        "manual": {"choice": "passed|failed", "subject": "以整词含该验证项 id",
                                   "object_digest": "规划批准的对象摘要",
                                   "plan_version": "status --json 的 facts.task.plan_version（等价链归一后的值）",
-                                  "content_digest": "status --json 的 facts.delivery.content_digest"},
+                                  "content_digest": "status --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"},
                        "acceptance-direct": {"choice": "passed|failed", "subject": "以整词含验收项 id",
                                              "object_digest": "规划批准的对象摘要",
                                              "plan_version": "status --json 的 facts.task.plan_version（归一后的值）",
-                                             "content_digest": "status --json 的 facts.delivery.content_digest"},
+                                             "content_digest": "status --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"},
                        "debug-declaration": "subject 形状见 --decision args",
                        "debug-ruling": "subject 形状见 --decision args"}},
         # 示例路径按进程 CWD（项目根）解析，结论文件按本命令的指引放在任务目录内——
@@ -4141,6 +4198,8 @@ COMMAND_HELP = {
                                                               "确认文件（by/at/quote/source + round + residual_risk）——"
                                                               "不默认；两位异种 reviewer 仍是复杂任务默认要求",
                                "--single-reviewer-acceptance-draft": "只读生成上述接受文件骨架（只打印不落盘）",
+                               "--single-reviewer-acceptance-revoke": "撤回单 reviewer 残余风险接受（人签撤回决定文件：by/at/quote/source + revoke_round；"
+                                                                      "该轮接受标记 revoked 不删除，之后判定不再复用它；按任务持续有效的复用随之终止）",
 
                                "--plan-draft": "只读生成处置数组骨架（当前未关闭 blocking 逐条占位，只打印不落盘）"},
                       "inputs": {"--plan": [{"finding_id": "待处置 finding 的 id（必填）",
@@ -4269,7 +4328,7 @@ COMMAND_HELP = {
                                          "前置＝发起方先 `task-pause` 保存进度（未暂停会被拒并提示顺序）",
                                  "--decision": "begin：交接决定文件（必填；Decision 六字段；choice/subject 建议写清接收会话标识，"
                                                "机制只核六字段并原样存入 writer.handover.decision；"
-                                               "object_digest 建议绑定本次交接对象的 status.delivery/plan_version，机制只核形态；"
+                                               "object_digest 形态必须 sha256: + 64 位十六进制（值从 `status --short` 的 facts.task.plan_version 或交付摘要原样转抄；形态错误先于 key 校验报出）"
                                                "accept 只核接收者、不比对 choice，且不收该旗标）",
                                  "--allow-unverified-receiver": "begin：接收方无附件时显式承担不可核风险"
                                                                 "（显式信封接收方；普通 auto 模式先核对 key）"},
@@ -4330,8 +4389,12 @@ COMMAND_HELP = {
                                 "--disposition \"disp.json\" --json"},
     "task-retrospect": {"purpose": "复盘结论留痕（覆盖触发事实集合）",
                         "args": {"--task": "必填：任务 id",
-                                 "--evidence": "必填：复盘证据文件（入口只读其 conclusion 字段并记入复盘）"},
-                        "inputs": {"--evidence": {"conclusion": "复盘结论（必填，字符串）"}},
+                                 "--evidence": "必填：复盘证据文件（conclusion 记入复盘；refs 必须覆盖门禁回显的全部 uncovered_triggers——"
+                                                "每条 {kind, ref}，ref 原样使用触发事实的 ref 值（如 debug-ruling-v2-1），"
+                                                "缺 refs 或未覆盖时归档前门禁持续报 WF_SEMANTIC_DECISION uncovered_triggers）"},
+                        "inputs": {"--evidence": {"conclusion": "复盘结论（必填，字符串）",
+                                                  "refs": "触发事实覆盖清单（门禁要求必填）：[{kind: 'debug_repeat', ref: 'debug-ruling-v2-1'}]——"
+                                                          "取 status --short / gate 回显的 uncovered_triggers 逐条转写"}},
                         "example": "wf.py task-retrospect --task \"2026-xxxx\" --evidence \"r.json\" --json"},
     "review-accept-unknown": {"purpose": "不可核实证据（unverifiable）的人裁放行/撤销（批次全有或全无；码级留痕）",
                               "args": {"--task": "必填：任务 id", "--file": "accept：放行决定文件（必填）",
@@ -5308,6 +5371,7 @@ COMMAND_FLAGS = {
     "review-decide": {"--task", "--round", "--plan", "--unavailable", "--gap-acceptance",
                       "--main-review", "--main-review-draft", "--register-only",
                       "--single-reviewer-acceptance", "--single-reviewer-acceptance-draft",
+                      "--single-reviewer-acceptance-revoke",
                       "--plan-draft"},
     "review-import": {"--task", "--round", "--slot", "--report", "--as", "--restore"},
     "review-launch": {"--task", "--launch-request", "--implementation-cli", "--preview"},
