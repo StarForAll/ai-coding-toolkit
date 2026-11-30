@@ -23,7 +23,7 @@ user-invoked: true
      facts 如实报告），在途期内 /clear 仍不可区分是已声明边界。
 2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：只恢复原对象，不换对象。人想开新任务时：旧对象已终态，或**暂停或未开工、已释放写权且没有保留 WIP**的，用 `wf.py enable --new-session` 在本边界换新会话后选择下一对象（`task-new`/`bind`；宿主无关）。如果 `stop --decision` 选了保留 WIP，写权虽释放、该 WIP 仍锁住新对象：先 `bind --task <旧任务>` → `writer acquire`（绑定早退不取写权）→ `task-resume` 处置，或由人实际提交/移走/具名承接后再换对象；**不要直接 task-new**。写权未释放的在途对象也拒绝轮换。**不要用 `task-new` 试探**——对象在途时它只会报 `WF_BINDING_MISMATCH` 并给出口。
 3. 未绑定：由人选择
-   - 新项目或存量项目首次接入：先 `task-new --kind initialize`（新项目）或 `--kind bootstrap`（存量接入）建立基线/配置/spec 骨架；普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（含 index 与 checklist 文件）。
+   - 新项目首次接入：先 `task-new --kind initialize` 建立基线/配置/spec 骨架；**存量接入先请人调用 `/wf-bootstrap`**（`user-invoked`，AI 不代建该入口），由它清点本地事实并引导 `task-new --kind bootstrap`。普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（含 index 与 checklist 文件）。
    **项目配置的 `python_executable` 只在人已在本机终端执行 `confirm-executor`（对应 scope）后提案；未确认就省略该键（解析顺序是项目键 → 全局 `~/.wf/config.json` 同名键 → 系统 `python3`，**不等于系统 python3**；见 session-flow 执行器）。** 非交互会话写该键会让项目所有命令（含初始化本身）在下次解析时被 `WF_EXECUTOR_UNCONFIRMED` 阻断，而确认动作要求 TTY——AI 无法代确认。实际顺序是：先起草 PRD 并把这三条路径（`.wf/spec/**` 覆盖骨架文件）写进已批准 `touch_paths` → `task-approve` → `task-start` → 把三份产物作为草案写入工作树 → 用 `baseline-apply` 的只读预览取提案摘要（入口从工作树读内容）→ 请人把该摘要写进批准决定 → 用同一命令应用（回显“已一致”表示无需再写，不是没应用；旗标与回显字段见 `wf help baseline-apply`）。再 Check/归档（bootstrap 存量接入同形）；
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`handover_pending` 表示对象在交接中间态）；

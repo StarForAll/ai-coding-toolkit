@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -593,6 +594,11 @@ HUMAN_PLAN_KEYS = {
     "complexity": lambda value: value in ("light", "complex"),
     "tdd": lambda value: isinstance(value, bool),
     "downgrade": lambda value: isinstance(value, dict) and bool(value.get("reason")) and bool(value.get("evidence")),
+    # help 已把它们列为决定的 plan 输入，且入口真实消费；不登记会让合法输入落进
+    # unconfirmed_keys 噪音（2026-11-30 复核 F1）。
+    "contract_changes": lambda value: isinstance(value, bool),
+    "review_environment": lambda value: isinstance(value, list) and all(
+        isinstance(item, str) and bool(item.strip()) for item in value),
 }
 
 
@@ -1824,6 +1830,10 @@ def _publish_task_tree(ctx, directory, staging, template, task):
     """把模板产物与记录一次发布到位：先写临时目录，再 rename。"""
     files = sorted(os.listdir(template)) if os.path.isdir(template) else []
     copied = []
+    # staging 是本意图的临时目录：进程在发布前退出会留下它，重入按同一 id 重建。
+    # 所有调用方都在写权锁内，且 staging 名按目标 id 唯一，清理不会撞上并发发布。
+    if os.path.exists(staging):
+        shutil.rmtree(staging, ignore_errors=True)
     os.makedirs(staging, exist_ok=False)
     try:
         for name in files:
@@ -2260,6 +2270,31 @@ def step_verification_problems(execution, plan):
     return problems
 
 
+@contextlib.contextmanager
+def _replan_failure_facts(ctx, path, applied):
+    """同批 replan 已失效旧批准后的失败出口：如实标注状态与恢复动作（机制稿 §5.2）。
+
+    保留回 Plan 是人的决定成立后的状态，不是静默半写：错误 facts 必须让调用方看见
+    `replan_applied`/`phase`/`approval_cleared` 与恢复路径（2026-11-30 人裁 A）。
+    """
+    try:
+        yield
+    except TaskError as exc:
+        if not applied:
+            raise
+        current = records.load_json(os.path.join(path, "task.json")) or {}
+        plan = current.get("plan") or {}
+        facts = dict(exc.facts or {})
+        facts.setdefault("replan_applied", True)
+        facts.setdefault("phase", current.get("phase"))
+        facts.setdefault("approval_cleared", not bool(plan.get("approval")))
+        facts.setdefault("recovery", [
+            "按 current_prd_digest 重出覆盖当前 PRD 的新批准决定后重跑 task-approve",
+            "或 task-abandon 放弃该任务",
+        ])
+        raise TaskError(exc.code, facts, next_=exc.next) from exc
+
+
 def cmd_task_approve(ctx, args):
     import json as _json
     _removed_placeholders = []
@@ -2417,13 +2452,14 @@ def cmd_task_approve(ctx, args):
                         and decisions_mod.accepts("replan", item.get("choice"))]
         approve_items = [item for item in decisions if isinstance(item, dict)
                          and item.get("choice") in APPROVE_CHOICES]
+        # 失效段会**原地**改 task（phase 翻 plan）；判定"是否真的翻了"必须在调用前取前像，
+        # 否则 task 与返回值是同一对象，条件恒假（2026-11-30 复核 03）。
+        pre_replan_phase = task.get("phase")
         if (replan_items and approve_items
                 and task.get("status") in ("not_started", "in_progress")
-                and task.get("phase") != "plan"):
+                and pre_replan_phase != "plan"):
             _invalidated = _combined_replan_invalidate(ctx, path, task, holder, replan_items[0], task_id)
-            # 只有判据真的把 phase 翻到 plan 才算同批 replan 成立；否则让下面的
-            # WF_RECORD_INVALID 分支给出 current_plan_version/prd_digest，而不是泛化阶段错误。
-            replan_combined = (task.get("phase") != "plan" and _invalidated.get("phase") == "plan")
+            replan_combined = (pre_replan_phase != "plan" and _invalidated.get("phase") == "plan")
             task = _invalidated
         else:
             replan_combined = False
@@ -2440,336 +2476,337 @@ def cmd_task_approve(ctx, args):
                 "current_prd_digest": prd_digest(ctx.root, task),
                 "exits": ["按 facts 修正 replan 条目的 subject/object_digest 后同批重试",
                           "或改用 task-replan → task-approve → task-start"]})
-        if task.get("status") not in ("not_started", "in_progress") or task.get("phase") != "plan":
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "approval only in plan phase",
-                             "status": task.get("status"), "phase": task.get("phase"),
-                             "exits": ["回 Plan：`task-replan --decision <文件>` → `task-approve --decision <文件>` → `task-start`",
-                                       "同批一次签（推荐）：`task-approve --decision <文件>`，文件里同时含 choice=replan 与新规划批准两条",
-                                       "只是排版/转义等机械修订：走 `task-approve` 的 choice=机械修订（不改验证/验收语义）"]})
-        prd_text, prd_digest = read_prd_bytes(ctx.root, task)
-        # 未知 choice 不得静默忽略：否则人以为"我说了"，记录里却什么都没有
-        # （演练实测：{"choice":"complexity","value":"complex"} 被无声丢弃，直到归档门禁才炸）。
-        _known_choices = (set(APPROVE_CHOICES) | {MECHANICAL_REVISION, "plan-q", "risk-accept"}
-                          | set(decisions_mod.domain("replan")))
-
-        def _answers_plan_q(item):
-            """plan-q 的答复靠 **subject 里的编号**识别，choice 写什么都成立（"是"/"是，按推荐"/"plan-q"）。
-
-            审查询问过：旧夹具写 `choice="是"` 被新守卫拒了。守卫的本意是"别静默丢掉我的意图"，
-            而 plan-q 答复的意图已经在 subject 里，不该再要求一个特定词。
-            """
-            subject = item.get("subject")
-            text = " ".join(str(x) for x in subject) if isinstance(subject, list) else str(subject or "")
-            import re as _re
-            return bool(_re.search(r"(?<!\d)plan-q-(\d+)(?!\d)", text))
-
-        _unknown = [item.get("choice") for item in decisions
-                    if isinstance(item, dict) and item.get("choice") not in _known_choices
-                    and not _answers_plan_q(item)]
-        if _unknown:
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "unknown decision choice in approval file",
-                             "unknown": _unknown, "known": sorted(_known_choices),
-                             "hint": "分级写在批准决定的 plan 里：{choice=approve, plan:{complexity:...}}"},
-                            next_="改决定文件后重新批准（未知 choice 一律拒绝，不猜意图）")
-        approvals = [item for item in decisions if item.get("choice") in APPROVE_CHOICES]
-        if not approvals:
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "no approval decision", "choices": [item.get("choice") for item in decisions],
-                             "accepted": list(APPROVE_CHOICES)},
-                            next_="用 choice=approve 的决定重新批准")
-        approval = approvals[0]
-        # 摘要取自上面那次读（同一读数）：草稿/机械修订/replan 也用它，口径唯一。
-        # 必填而不是"有才比"：留空的旧摘要能靠 subject 里的任务 id 混过，人答复之后 PRD
-        # 再变也算批准（2026-11-24 复核 b-P1）。subject 含任务 id 退回**次级**绑定。
-        declared_digest = approval.get("object_digest")
-        if not declared_digest:
-            raise TaskError("WF_APPROVAL_MISSING",
-                            {"reason": "approval decision lacks object_digest (PRD digest)",
-                             "expected_prd_digest": prd_digest},
-                            next_="按当前 PRD 重新出批准决定：`task-approve --draft` 会预填摘要；"
-                                  "入口不代填——人对 PRD 的批准留痕不可替代")
-        if declared_digest != prd_digest:
-            raise TaskError("WF_APPROVAL_MISSING",
-                            {"reason": "approval decision does not cover the current PRD",
-                             "decision_digest": declared_digest, "current_digest": prd_digest,
-                             "expected_prd_digest": prd_digest},
-                            next_="针对当前 PRD 重新出批准决定（object_digest 应为 expected_prd_digest；"
-                                  "入口不代填——人对 PRD 的批准留痕不可替代）")
-        declared_artifacts = approval.get("artifacts")
-        _complexity_hint = (approval.get("plan") or {}).get("complexity")
-        if _complexity_hint:
-            _artifact_names = artifact_names_for(task, _complexity_hint)
-        else:
-            _artifact_names = tuple(
-                name for name in ALL_ARTIFACT_NAMES
-                if any(os.path.basename(path) == name for path in (declared_artifacts or {})))
-        if not isinstance(declared_artifacts, dict) or not declared_artifacts:
-            # 只认 PRD 字节的决定会给"后来又补了方案"留门：产物一律要求现报（草稿已预填）。
-            raise TaskError("WF_APPROVAL_MISSING",
-                            {"reason": "approval decision lacks plan artifacts",
-                             "expected_artifacts": {item["path"]: item["digest"]
-                                                    for item in artifact_digests(
-                                                        ctx.root, task, _artifact_names)},
-                             "expected_prd_digest": prd_digest},
-                            next_="重新生成草稿（task-approve --draft --complexity <light|complex>）后请人确认；"
-                                  "手写决定时按 expected_artifacts 补 `artifacts`")
-        changed_artifacts = artifact_drift(ctx.root, task, declared_artifacts, _artifact_names)
-        if changed_artifacts:
-            raise TaskError("WF_APPROVAL_MISSING",
-                            {"reason": "plan artifacts changed after the decision was drafted",
-                             "changed": changed_artifacts,
-                             "expected_artifacts": {item["path"]: item["digest"]
-                                                    for item in artifact_digests(
-                                                        ctx.root, task, _artifact_names)}},
-                            next_="重新生成草稿（task-approve --draft --complexity <light|complex>）并按当前规划请人确认；"
-                                  "答复之后新增或改写 design/implement 同样算没看过")
-        # 摘要只绑内容：两份任务 PRD 字节相同时，光凭摘要无法说是哪一项。subject 是
-        # **次级绑定**，所以仍核任务 id——它不是展示字段，help 的措辞与之对应。
-        if task_id not in str(approval.get("subject") or ""):
-            raise TaskError("WF_APPROVAL_MISSING",
-                            {"reason": "approval decision subject does not name this task",
-                             "subject": approval.get("subject"), "task": task_id,
-                             "expected_prd_digest": prd_digest},
-                            next_="在 subject 写明任务 id（摘要相同不等于同一项任务）；"
-                                  "`task-approve --draft` 已按此形态生成")
-        questions = extract_plan_questions(prd_text)
-        q_errors = question_errors(questions)
-        if q_errors:
-            raise TaskError("WF_RECORD_INVALID", {
-                "problems": q_errors,
-                "exits": ["把 plan-q 编号改成从 1 连续（这是 PRD 编辑问题，不需要人裁）"]})
-        near = near_plan_q_lines(prd_text)
-        unanswered = unanswered_plan_questions(ctx.root, task, decisions)
-        if unanswered:
-            raise TaskError("WF_SEMANTIC_DECISION", {"unanswered": unanswered},
-                            next_="在决定文件中逐条给出 plan-q 答复")
-        block, errors = parse_plan_block(prd_text)
-        if errors:
-            raise TaskError("WF_TEMPLATE_INCOMPLETE", {"problems": errors})
-        from . import templates as templates_mod
-
-        markers = [{"kind": "required-field", "field": field} for field, _offset in
-                   templates_mod.find_markers(prd_text)]
-        markers += [{"kind": "required-value", "pointer": pointer}
-                    for pointer in templates_mod.find_value_markers(block)]
-        if markers:
-            raise TaskError("WF_TEMPLATE_INCOMPLETE", {"unfilled": markers, "template": "prd.md"})
-        from . import paths as paths_mod
-
-        touch_errors = paths_mod.touch_path_errors(block.get("touch_paths") or [], ctx.root)
-        if touch_errors:
-            raise TaskError("WF_PATH_INVALID", {"invalid_touch_paths": [{"entry": entry, "reason": reason}
-                                                                       for entry, reason in touch_errors]})
-        block["touch_paths"] = [paths_mod.validate_glob(item) for item in block.get("touch_paths") or []]
-        _step_problems = step_acceptance_problems(task.get("execution"), block)
-        if _step_problems:
-            raise TaskError("WF_SEMANTIC_DECISION", {
-                "reason": "instance step acceptance not mirrored in plan.acceptance",
-                "problems": _step_problems,
-                "exits": ["把定义步骤的 acceptance（同 id 与 verification_ids）写进 PRD 机读块的 acceptance，"
-                          "再重新批准"]})
-        _verification_problems = step_verification_problems(task.get("execution"), block)
-        if _verification_problems:
-            raise TaskError("WF_SEMANTIC_DECISION", {
-                "reason": "instance step verifications not mirrored in plan.verifications",
-                "problems": _verification_problems,
-                "exits": ["把定义步骤的 verification id 与 consume_at 写进 PRD 机读块的 verifications，"
-                          "再重新批准"]})
-        # 四项条件先汇总，再定分级；人工指定只能降级且须给理由与证据
-        extra = inputs.get("complexity_conditions") or {}
-        proposed, reasons = _complexity_proposal(ctx, task, block, extra)
-        # 人已确认项：优先取决定文件里的 plan 块（人写的），请求 inputs 只作提议；
-        # 未登记的键不丢弃，原样留痕并给出 unconfirmed_keys（新增人判项不必改结构）。
-        plan_decision = approval.get("plan")
-        if plan_decision is None:
-            plan_decision = {}
-        if not isinstance(plan_decision, dict):
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "decision.plan must be an object", "plan": plan_decision})
-        unconfirmed = []
-        for key, value in plan_decision.items():
-            check = HUMAN_PLAN_KEYS.get(key)
-            if check is None:
-                unconfirmed.append(key)
-                continue
-            if not check(value):
+        with _replan_failure_facts(ctx, path, replan_combined):
+            if task.get("status") not in ("not_started", "in_progress") or task.get("phase") != "plan":
                 raise TaskError("WF_SEMANTIC_DECISION",
-                                {"reason": "invalid human-confirmed value", "key": key, "value": value})
-        complexity = plan_decision.get("complexity") or inputs.get("complexity") or proposed
-        if plan_decision.get("contract_changes") and complexity != "complex":
-            raise TaskError("WF_SEMANTIC_DECISION", {
-                "reason": "plan.contract_changes declares a contract change; complexity must be complex",
-                "contract_changes": plan_decision.get("contract_changes"),
-                "exits": ["把决定 plan.complexity 写成 complex（或删掉 contract_changes 声明）后重批",
-                          "复杂分级会要求三件套与外部审查，不能按 light 推进"]})
-        if complexity == "light":
-            # 轻量任务 PRD-only：模板目录带出的 design/implement 占位不是批准产物，
-            # 归档记录不应带着 {{WF_REQUIRED:...}} 进入历史（2026-11-30 盲审 3）。
-            for _name in ("design.md", "implement.md"):
-                _placeholder = join(path, _name)
+                                {"reason": "approval only in plan phase",
+                                 "status": task.get("status"), "phase": task.get("phase"),
+                                 "exits": ["回 Plan：`task-replan --decision <文件>` → `task-approve --decision <文件>` → `task-start`",
+                                           "同批一次签（推荐）：`task-approve --decision <文件>`，文件里同时含 choice=replan 与新规划批准两条",
+                                           "只是排版/转义等机械修订：走 `task-approve` 的 choice=机械修订（不改验证/验收语义）"]})
+            prd_text, prd_sha = read_prd_bytes(ctx.root, task)
+            # 未知 choice 不得静默忽略：否则人以为"我说了"，记录里却什么都没有
+            # （演练实测：{"choice":"complexity","value":"complex"} 被无声丢弃，直到归档门禁才炸）。
+            _known_choices = (set(APPROVE_CHOICES) | {MECHANICAL_REVISION, "plan-q", "risk-accept"}
+                              | set(decisions_mod.domain("replan")))
+
+            def _answers_plan_q(item):
+                """plan-q 的答复靠 **subject 里的编号**识别，choice 写什么都成立（"是"/"是，按推荐"/"plan-q"）。
+
+                审查询问过：旧夹具写 `choice="是"` 被新守卫拒了。守卫的本意是"别静默丢掉我的意图"，
+                而 plan-q 答复的意图已经在 subject 里，不该再要求一个特定词。
+                """
+                subject = item.get("subject")
+                text = " ".join(str(x) for x in subject) if isinstance(subject, list) else str(subject or "")
+                import re as _re
+                return bool(_re.search(r"(?<!\d)plan-q-(\d+)(?!\d)", text))
+
+            _unknown = [item.get("choice") for item in decisions
+                        if isinstance(item, dict) and item.get("choice") not in _known_choices
+                        and not _answers_plan_q(item)]
+            if _unknown:
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "unknown decision choice in approval file",
+                                 "unknown": _unknown, "known": sorted(_known_choices),
+                                 "hint": "分级写在批准决定的 plan 里：{choice=approve, plan:{complexity:...}}"},
+                                next_="改决定文件后重新批准（未知 choice 一律拒绝，不猜意图）")
+            approvals = [item for item in decisions if item.get("choice") in APPROVE_CHOICES]
+            if not approvals:
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "no approval decision", "choices": [item.get("choice") for item in decisions],
+                                 "accepted": list(APPROVE_CHOICES)},
+                                next_="用 choice=approve 的决定重新批准")
+            approval = approvals[0]
+            # 摘要取自上面那次读（同一读数）：草稿/机械修订/replan 也用它，口径唯一。
+            # 必填而不是"有才比"：留空的旧摘要能靠 subject 里的任务 id 混过，人答复之后 PRD
+            # 再变也算批准（2026-11-24 复核 b-P1）。subject 含任务 id 退回**次级**绑定。
+            declared_digest = approval.get("object_digest")
+            if not declared_digest:
+                raise TaskError("WF_APPROVAL_MISSING",
+                                {"reason": "approval decision lacks object_digest (PRD digest)",
+                                 "expected_prd_digest": prd_sha},
+                                next_="按当前 PRD 重新出批准决定：`task-approve --draft` 会预填摘要；"
+                                      "入口不代填——人对 PRD 的批准留痕不可替代")
+            if declared_digest != prd_sha:
+                raise TaskError("WF_APPROVAL_MISSING",
+                                {"reason": "approval decision does not cover the current PRD",
+                                 "decision_digest": declared_digest, "current_digest": prd_sha,
+                                 "expected_prd_digest": prd_sha},
+                                next_="针对当前 PRD 重新出批准决定（object_digest 应为 expected_prd_digest；"
+                                      "入口不代填——人对 PRD 的批准留痕不可替代）")
+            declared_artifacts = approval.get("artifacts")
+            _complexity_hint = (approval.get("plan") or {}).get("complexity")
+            if _complexity_hint:
+                _artifact_names = artifact_names_for(task, _complexity_hint)
+            else:
+                _artifact_names = tuple(
+                    name for name in ALL_ARTIFACT_NAMES
+                    if any(os.path.basename(path) == name for path in (declared_artifacts or {})))
+            if not isinstance(declared_artifacts, dict) or not declared_artifacts:
+                # 只认 PRD 字节的决定会给"后来又补了方案"留门：产物一律要求现报（草稿已预填）。
+                raise TaskError("WF_APPROVAL_MISSING",
+                                {"reason": "approval decision lacks plan artifacts",
+                                 "expected_artifacts": {item["path"]: item["digest"]
+                                                        for item in artifact_digests(
+                                                            ctx.root, task, _artifact_names)},
+                                 "expected_prd_digest": prd_sha},
+                                next_="重新生成草稿（task-approve --draft --complexity <light|complex>）后请人确认；"
+                                      "手写决定时按 expected_artifacts 补 `artifacts`")
+            changed_artifacts = artifact_drift(ctx.root, task, declared_artifacts, _artifact_names)
+            if changed_artifacts:
+                raise TaskError("WF_APPROVAL_MISSING",
+                                {"reason": "plan artifacts changed after the decision was drafted",
+                                 "changed": changed_artifacts,
+                                 "expected_artifacts": {item["path"]: item["digest"]
+                                                        for item in artifact_digests(
+                                                            ctx.root, task, _artifact_names)}},
+                                next_="重新生成草稿（task-approve --draft --complexity <light|complex>）并按当前规划请人确认；"
+                                      "答复之后新增或改写 design/implement 同样算没看过")
+            # 摘要只绑内容：两份任务 PRD 字节相同时，光凭摘要无法说是哪一项。subject 是
+            # **次级绑定**，所以仍核任务 id——它不是展示字段，help 的措辞与之对应。
+            if task_id not in str(approval.get("subject") or ""):
+                raise TaskError("WF_APPROVAL_MISSING",
+                                {"reason": "approval decision subject does not name this task",
+                                 "subject": approval.get("subject"), "task": task_id,
+                                 "expected_prd_digest": prd_sha},
+                                next_="在 subject 写明任务 id（摘要相同不等于同一项任务）；"
+                                      "`task-approve --draft` 已按此形态生成")
+            questions = extract_plan_questions(prd_text)
+            q_errors = question_errors(questions)
+            if q_errors:
+                raise TaskError("WF_RECORD_INVALID", {
+                    "problems": q_errors,
+                    "exits": ["把 plan-q 编号改成从 1 连续（这是 PRD 编辑问题，不需要人裁）"]})
+            near = near_plan_q_lines(prd_text)
+            unanswered = unanswered_plan_questions(ctx.root, task, decisions)
+            if unanswered:
+                raise TaskError("WF_SEMANTIC_DECISION", {"unanswered": unanswered},
+                                next_="在决定文件中逐条给出 plan-q 答复")
+            block, errors = parse_plan_block(prd_text)
+            if errors:
+                raise TaskError("WF_TEMPLATE_INCOMPLETE", {"problems": errors})
+            from . import templates as templates_mod
+
+            markers = [{"kind": "required-field", "field": field} for field, _offset in
+                       templates_mod.find_markers(prd_text)]
+            markers += [{"kind": "required-value", "pointer": pointer}
+                        for pointer in templates_mod.find_value_markers(block)]
+            if markers:
+                raise TaskError("WF_TEMPLATE_INCOMPLETE", {"unfilled": markers, "template": "prd.md"})
+            from . import paths as paths_mod
+
+            touch_errors = paths_mod.touch_path_errors(block.get("touch_paths") or [], ctx.root)
+            if touch_errors:
+                raise TaskError("WF_PATH_INVALID", {"invalid_touch_paths": [{"entry": entry, "reason": reason}
+                                                                           for entry, reason in touch_errors]})
+            block["touch_paths"] = [paths_mod.validate_glob(item) for item in block.get("touch_paths") or []]
+            _step_problems = step_acceptance_problems(task.get("execution"), block)
+            if _step_problems:
+                raise TaskError("WF_SEMANTIC_DECISION", {
+                    "reason": "instance step acceptance not mirrored in plan.acceptance",
+                    "problems": _step_problems,
+                    "exits": ["把定义步骤的 acceptance（同 id 与 verification_ids）写进 PRD 机读块的 acceptance，"
+                              "再重新批准"]})
+            _verification_problems = step_verification_problems(task.get("execution"), block)
+            if _verification_problems:
+                raise TaskError("WF_SEMANTIC_DECISION", {
+                    "reason": "instance step verifications not mirrored in plan.verifications",
+                    "problems": _verification_problems,
+                    "exits": ["把定义步骤的 verification id 与 consume_at 写进 PRD 机读块的 verifications，"
+                              "再重新批准"]})
+            # 四项条件先汇总，再定分级；人工指定只能降级且须给理由与证据
+            extra = inputs.get("complexity_conditions") or {}
+            proposed, reasons = _complexity_proposal(ctx, task, block, extra)
+            # 人已确认项：优先取决定文件里的 plan 块（人写的），请求 inputs 只作提议；
+            # 未登记的键不丢弃，原样留痕并给出 unconfirmed_keys（新增人判项不必改结构）。
+            plan_decision = approval.get("plan")
+            if plan_decision is None:
+                plan_decision = {}
+            if not isinstance(plan_decision, dict):
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "decision.plan must be an object", "plan": plan_decision})
+            unconfirmed = []
+            for key, value in plan_decision.items():
+                check = HUMAN_PLAN_KEYS.get(key)
+                if check is None:
+                    unconfirmed.append(key)
+                    continue
+                if not check(value):
+                    raise TaskError("WF_SEMANTIC_DECISION",
+                                    {"reason": "invalid human-confirmed value", "key": key, "value": value})
+            complexity = plan_decision.get("complexity") or inputs.get("complexity") or proposed
+            if plan_decision.get("contract_changes") and complexity != "complex":
+                raise TaskError("WF_SEMANTIC_DECISION", {
+                    "reason": "plan.contract_changes declares a contract change; complexity must be complex",
+                    "contract_changes": plan_decision.get("contract_changes"),
+                    "exits": ["把决定 plan.complexity 写成 complex（或删掉 contract_changes 声明）后重批",
+                              "复杂分级会要求三件套与外部审查，不能按 light 推进"]})
+            if complexity == "light":
+                # 轻量任务 PRD-only：模板目录带出的 design/implement 占位不是批准产物，
+                # 归档记录不应带着 {{WF_REQUIRED:...}} 进入历史（2026-11-30 盲审 3）。
+                for _name in ("design.md", "implement.md"):
+                    _placeholder = join(path, _name)
+                    try:
+                        with open(_placeholder, "r", encoding="utf-8") as _handle:
+                            _text = _handle.read()
+                    except OSError:
+                        continue
+                    if "{{WF_REQUIRED:" in _text:
+                        os.remove(_placeholder)
+                        _removed_placeholders.append(_name)
+            if complexity not in ("light", "complex"):
+                raise TaskError("WF_PATH_INVALID", {"reason": "complexity must be light|complex"})
+            # 来源如实声明（2026-11-25 第四轮复审 F1）：决定与 inputs 都没有该值时，取值来自机器提议，
+            # 旧实现记 "inputs" 会把"没有人确认过"写成"请求输入确认过"。
+            if "complexity" in plan_decision:
+                confirmed_source = "decision"
+            elif inputs.get("complexity") is not None:
+                confirmed_source = "inputs"
+            else:
+                confirmed_source = "proposed"
+            # 复杂分级的载体只能是人的批准决定（设计稿 §4.3、机制稿 §2.3）：请求 inputs 是提议，
+            # 机器提议更不是确认。只提示"归档会被拒"会让 AI 干完活才撞墙，这里在批准时即拒。
+            if complexity == "complex" and confirmed_source != "decision":
+                raise TaskError("WF_SEMANTIC_DECISION", {
+                    "reason": COMPLEX_DECISION_REASON,
+                    "complexity": complexity, "confirmed_source": confirmed_source,
+                    "complexity_reasons": reasons,
+                    "expected": {"plan": {"complexity": "complex"}},
+                    "exits": ["用 `task-approve --draft` 生成骨架（已预填 `plan.complexity`），请人确认后按骨架写决定",
+                              "手写决定时在 `plan.complexity` 写明分级；请求 inputs 只作提议，不构成人确认"],
+                }, next_="补齐人的分级决定后重新批准")
+            downgrade_entry = None
+            if complexity == "light" and proposed == "complex":
+                # 降级理由必须来自人写的决定 plan.downgrade，不能由请求 inputs 补（2026-11-30 盲审 5）；
+                # inputs 里的 downgrade 被忽略，避免“人只批了 light、理由由模型输入补”绕过人签。
+                downgrade = plan_decision.get("downgrade") or {}
+                if not downgrade.get("reason") or not downgrade.get("evidence"):
+                    raise TaskError(
+                        "WF_SEMANTIC_DECISION",
+                        {"reason": "complexity condition requires complex", "condition": reasons,
+                         "downgrade_required": ["reason", "evidence"],
+                         "hint": "存量项目请先建 bootstrap 任务（建基线+项目配置）再开普通任务"},
+                    )
+                # 降级条目属批准后追加事实，不进 plan 版本哈希域（机制稿 §1.1）
+                downgrade_entry = {"downgrade": True, "reason": downgrade["reason"], "evidence": downgrade["evidence"]}
+            artifact_problems = complex_artifact_problems(ctx.root, task, complexity)
+            if artifact_problems:
+                raise TaskError("WF_TEMPLATE_INCOMPLETE",
+                                {"reason": "complex task requires complete design/implement",
+                                 "complexity": complexity, "artifacts": artifact_problems},
+                                next_="补齐 design.md / implement.md 并填写必填占位后重新批准")
+            # TDD 生效值：决定 → 请求 inputs → 项目配置 → 发行缺省（唯一实现在 _resolve_tdd，
+            # 草稿与正式批准共用，避免"草稿显示一个值、正式记另一个值"）。
+            tdd, tdd_source = _resolve_tdd(ctx, plan_decision)
+            version = compute_plan_version(ctx.root, task, block, complexity, reasons, tdd,
+                                           artifact_names=artifact_names_for(task, complexity))
+            if downgrade_entry is not None:
+                reasons = reasons + [downgrade_entry]
+            artifacts = artifact_digests(ctx.root, task, artifact_names_for(task, complexity))
+            snapshot = {"block": block, "artifacts": []}
+            for entry in artifacts:
                 try:
-                    with open(_placeholder, "r", encoding="utf-8") as _handle:
-                        _text = _handle.read()
+                    with open(join(ctx.root, entry["path"]), "r", encoding="utf-8") as handle:
+                        snapshot["artifacts"].append({"path": entry["path"], "digest": entry["digest"],
+                                                      "content": handle.read()})
                 except OSError:
                     continue
-                if "{{WF_REQUIRED:" in _text:
-                    os.remove(_placeholder)
-                    _removed_placeholders.append(_name)
-        if complexity not in ("light", "complex"):
-            raise TaskError("WF_PATH_INVALID", {"reason": "complexity must be light|complex"})
-        # 来源如实声明（2026-11-25 第四轮复审 F1）：决定与 inputs 都没有该值时，取值来自机器提议，
-        # 旧实现记 "inputs" 会把"没有人确认过"写成"请求输入确认过"。
-        if "complexity" in plan_decision:
-            confirmed_source = "decision"
-        elif inputs.get("complexity") is not None:
-            confirmed_source = "inputs"
-        else:
-            confirmed_source = "proposed"
-        # 复杂分级的载体只能是人的批准决定（设计稿 §4.3、机制稿 §2.3）：请求 inputs 是提议，
-        # 机器提议更不是确认。只提示"归档会被拒"会让 AI 干完活才撞墙，这里在批准时即拒。
-        if complexity == "complex" and confirmed_source != "decision":
-            raise TaskError("WF_SEMANTIC_DECISION", {
-                "reason": COMPLEX_DECISION_REASON,
-                "complexity": complexity, "confirmed_source": confirmed_source,
+            plan = dict(task.get("plan") or {})
+            plan.update({
+                "version": version,
+                "approved_version": version,
+                "artifacts": artifacts + [{"snapshot": snapshot}],
+                "artifact_names": list(artifact_names_for(task, complexity)),
+                "touch_paths": block["touch_paths"],
+                "acceptance_digest": fingerprint.acceptance_digest(block["acceptance"]),
+                "verifications": block["verifications"],
+                "acceptance": block["acceptance"],
+                "complexity": complexity,
                 "complexity_reasons": reasons,
-                "expected": {"plan": {"complexity": "complex"}},
-                "exits": ["用 `task-approve --draft` 生成骨架（已预填 `plan.complexity`），请人确认后按骨架写决定",
-                          "手写决定时在 `plan.complexity` 写明分级；请求 inputs 只作提议，不构成人确认"],
-            }, next_="补齐人的分级决定后重新批准")
-        downgrade_entry = None
-        if complexity == "light" and proposed == "complex":
-            # 降级理由必须来自人写的决定 plan.downgrade，不能由请求 inputs 补（2026-11-30 盲审 5）；
-            # inputs 里的 downgrade 被忽略，避免“人只批了 light、理由由模型输入补”绕过人签。
-            downgrade = plan_decision.get("downgrade") or {}
-            if not downgrade.get("reason") or not downgrade.get("evidence"):
-                raise TaskError(
-                    "WF_SEMANTIC_DECISION",
-                    {"reason": "complexity condition requires complex", "condition": reasons,
-                     "downgrade_required": ["reason", "evidence"],
-                     "hint": "存量项目请先建 bootstrap 任务（建基线+项目配置）再开普通任务"},
-                )
-            # 降级条目属批准后追加事实，不进 plan 版本哈希域（机制稿 §1.1）
-            downgrade_entry = {"downgrade": True, "reason": downgrade["reason"], "evidence": downgrade["evidence"]}
-        artifact_problems = complex_artifact_problems(ctx.root, task, complexity)
-        if artifact_problems:
-            raise TaskError("WF_TEMPLATE_INCOMPLETE",
-                            {"reason": "complex task requires complete design/implement",
-                             "complexity": complexity, "artifacts": artifact_problems},
-                            next_="补齐 design.md / implement.md 并填写必填占位后重新批准")
-        # TDD 生效值：决定 → 请求 inputs → 项目配置 → 发行缺省（唯一实现在 _resolve_tdd，
-        # 草稿与正式批准共用，避免"草稿显示一个值、正式记另一个值"）。
-        tdd, tdd_source = _resolve_tdd(ctx, plan_decision)
-        version = compute_plan_version(ctx.root, task, block, complexity, reasons, tdd,
-                                       artifact_names=artifact_names_for(task, complexity))
-        if downgrade_entry is not None:
-            reasons = reasons + [downgrade_entry]
-        artifacts = artifact_digests(ctx.root, task, artifact_names_for(task, complexity))
-        snapshot = {"block": block, "artifacts": []}
-        for entry in artifacts:
-            try:
-                with open(join(ctx.root, entry["path"]), "r", encoding="utf-8") as handle:
-                    snapshot["artifacts"].append({"path": entry["path"], "digest": entry["digest"],
-                                                  "content": handle.read()})
-            except OSError:
-                continue
-        plan = dict(task.get("plan") or {})
-        plan.update({
-            "version": version,
-            "approved_version": version,
-            "artifacts": artifacts + [{"snapshot": snapshot}],
-            "artifact_names": list(artifact_names_for(task, complexity)),
-            "touch_paths": block["touch_paths"],
-            "acceptance_digest": fingerprint.acceptance_digest(block["acceptance"]),
-            "verifications": block["verifications"],
-            "acceptance": block["acceptance"],
-            "complexity": complexity,
-            "complexity_reasons": reasons,
-            "tdd": tdd,
-            "tdd_applicability": block.get("tdd_applicability") or "code",
-            "approval": approval,
-            # 人工载体：谁的值、有哪些未登记的人判项（新增项不会静默消失）
-            "confirmed_source": confirmed_source,
-            # 审查环境声明：人/主会话在批准决定里写明可用 CLI；缺失时 warning 可见。
-            "review_environment": ((plan_decision or {}).get("review_environment")
-                                   or (task.get("plan") or {}).get("review_environment")),
-            "human_inputs": plan_decision,
-            "unconfirmed_keys": unconfirmed,
-            "acceptance_ids": [item.get("id") for item in block["acceptance"] if isinstance(item, dict)],
-        })
-        task["plan"] = plan
-        execution = task.setdefault("execution", {})
-        human = execution.setdefault("human_decisions", [])
-        for decision in decisions:
-            if decision is not approval:
-                # 保留 subject 只经专用通道入账：`task-check --decision` 会核倍数已到场与
-                # choice 域；通用批准路径原样 append 会把任意 subject 变成裁定/声明，
-                # 例如一条 plan-q 答复写成 `debug-ruling-<vid>-99` 即可静音归档阻断。
-                subject = str(decision.get("subject") or "")
-                if subject.startswith(("debug-ruling-", "debug-declaration:")):
-                    raise TaskError("WF_SEMANTIC_DECISION", {
-                        "reason": "debug ruling/declaration decisions must go through task-check --decision",
-                        "subject": subject,
-                        "exits": ["改用 task-check --decision 提交裁定/声明（入口核倍数与 choice 域）",
-                                  "若是普通答复，把 subject 改回 plan-q-<n> / 任务主题"]})
-                human.append(decision)
-        task, action = _start_task_action(
-            ctx, path, task, "task.transition", holder,
-            {"task": task_id, "phase": "plan", "action": "approve", "plan_version": version},
-            ["verify_block", "verify_touch_paths", "record_approval"],
-        )
-        projection = {"plan_version": version}
-        from . import gates
+                "tdd": tdd,
+                "tdd_applicability": block.get("tdd_applicability") or "code",
+                "approval": approval,
+                # 人工载体：谁的值、有哪些未登记的人判项（新增项不会静默消失）
+                "confirmed_source": confirmed_source,
+                # 审查环境声明：人/主会话在批准决定里写明可用 CLI；缺失时 warning 可见。
+                "review_environment": ((plan_decision or {}).get("review_environment")
+                                       or (task.get("plan") or {}).get("review_environment")),
+                "human_inputs": plan_decision,
+                "unconfirmed_keys": unconfirmed,
+                "acceptance_ids": [item.get("id") for item in block["acceptance"] if isinstance(item, dict)],
+            })
+            task["plan"] = plan
+            execution = task.setdefault("execution", {})
+            human = execution.setdefault("human_decisions", [])
+            for decision in decisions:
+                if decision is not approval:
+                    # 保留 subject 只经专用通道入账：`task-check --decision` 会核倍数已到场与
+                    # choice 域；通用批准路径原样 append 会把任意 subject 变成裁定/声明，
+                    # 例如一条 plan-q 答复写成 `debug-ruling-<vid>-99` 即可静音归档阻断。
+                    subject = str(decision.get("subject") or "")
+                    if subject.startswith(("debug-ruling-", "debug-declaration:")):
+                        raise TaskError("WF_SEMANTIC_DECISION", {
+                            "reason": "debug ruling/declaration decisions must go through task-check --decision",
+                            "subject": subject,
+                            "exits": ["改用 task-check --decision 提交裁定/声明（入口核倍数与 choice 域）",
+                                      "若是普通答复，把 subject 改回 plan-q-<n> / 任务主题"]})
+                    human.append(decision)
+            task, action = _start_task_action(
+                ctx, path, task, "task.transition", holder,
+                {"task": task_id, "phase": "plan", "action": "approve", "plan_version": version},
+                ["verify_block", "verify_touch_paths", "record_approval"],
+            )
+            projection = {"plan_version": version}
+            from . import gates
 
-        gates.write_receipt(task, "task.plan-approved", mode="once", projection=projection,
-                            rule_version=ctx.rule_version(), evidence_refs=[records.plain_digest(approval)])
-        task, assertion = _finish_task_action(
-            ctx, path, task, "task.transition", holder,
-            {"task": task_id, "phase": "plan", "action": "approve", "plan_version": version}, action,
+            gates.write_receipt(task, "task.plan-approved", mode="once", projection=projection,
+                                rule_version=ctx.rule_version(), evidence_refs=[records.plain_digest(approval)])
+            task, assertion = _finish_task_action(
+                ctx, path, task, "task.transition", holder,
+                {"task": task_id, "phase": "plan", "action": "approve", "plan_version": version}, action,
+            )
+        _warnings = _approval_warnings(complexity, confirmed_source, tdd, tdd_source,
+                                       plan.get("review_environment"))
+        _direct = [str(item.get("id")) for item in block["acceptance"]
+                   if isinstance(item, dict) and not item.get("verification_ids")]
+        if near:
+            _warnings = (_warnings or []) + [
+                "检测到未按规范起始行书写的 plan-q 行，未计入待决问题全集：" + "；".join(near[:3])
+                + "；若它们是待决问题，请改成 `plan-q-<n>：` 起始行后重批"]
+        if _direct:
+            _warnings = (_warnings or []) + [
+                "存在无 verification_ids 的直接验收项：" + "、".join(_direct)
+                + "；Check 时需要另行给人判决定（--decision-draft 可取骨架），本句只是预警"]
+        return codes.result(
+            "WF_OK",
+            object={"id": task_id, "name": task.get("title")},
+            position_=codes.position(scope="task", phase="plan", task_id=task_id, action_id=task["action"]["id"],
+                                     action_state=task["action"]["state"]),
+            next_="人确认后开工：task-start",
+            facts={
+                "plan_version": version,
+                "combined_replan": bool(replan_combined),
+                "complexity": complexity,
+                "complexity_reasons": reasons,
+                "confirmed_source": confirmed_source,
+                "tdd": tdd,
+                "tdd_source": tdd_source,
+                "review_environment": plan.get("review_environment"),
+                "removed_template_placeholders": _removed_placeholders,
+                "near_plan_q": near,
+                "touch_paths": block["touch_paths"],
+                "acceptance_digest": plan["acceptance_digest"],
+                "verifications": [item.get("id") for item in block["verifications"]],
+                "control_assertion": assertion,
+                # P2-5：配置了复评提示键就让它们真的出现（提醒复评复杂度，不自动分类）
+                "complexity_hints": _complexity_hints(ctx.root),
+            },
+            warnings=_warnings,
         )
-    _warnings = _approval_warnings(complexity, confirmed_source, tdd, tdd_source,
-                                   plan.get("review_environment"))
-    _direct = [str(item.get("id")) for item in block["acceptance"]
-               if isinstance(item, dict) and not item.get("verification_ids")]
-    if near:
-        _warnings = (_warnings or []) + [
-            "检测到未按规范起始行书写的 plan-q 行，未计入待决问题全集：" + "；".join(near[:3])
-            + "；若它们是待决问题，请改成 `plan-q-<n>：` 起始行后重批"]
-    if _direct:
-        _warnings = (_warnings or []) + [
-            "存在无 verification_ids 的直接验收项：" + "、".join(_direct)
-            + "；Check 时需要另行给人判决定（--decision-draft 可取骨架），本句只是预警"]
-    return codes.result(
-        "WF_OK",
-        object={"id": task_id, "name": task.get("title")},
-        position_=codes.position(scope="task", phase="plan", task_id=task_id, action_id=task["action"]["id"],
-                                 action_state=task["action"]["state"]),
-        next_="人确认后开工：task-start",
-        facts={
-            "plan_version": version,
-            "combined_replan": bool(replan_combined),
-            "complexity": complexity,
-            "complexity_reasons": reasons,
-            "confirmed_source": confirmed_source,
-            "tdd": tdd,
-            "tdd_source": tdd_source,
-            "review_environment": plan.get("review_environment"),
-            "removed_template_placeholders": _removed_placeholders,
-            "near_plan_q": near,
-            "touch_paths": block["touch_paths"],
-            "acceptance_digest": plan["acceptance_digest"],
-            "verifications": [item.get("id") for item in block["verifications"]],
-            "control_assertion": assertion,
-            # P2-5：配置了复评提示键就让它们真的出现（提醒复评复杂度，不自动分类）
-            "complexity_hints": _complexity_hints(ctx.root),
-        },
-        warnings=_warnings,
-    )
 
 
 COMPLEXITY_HINT_KEYS = ("split_file_hint", "split_line_hint", "merge_line_hint",
-                        "review_file_hint", "review_line_hint")
+                            "review_file_hint", "review_line_hint")
 
 
 def _complexity_hints(root):
@@ -3360,7 +3397,11 @@ def _combined_replan_invalidate(ctx, path, task, holder, decision, task_id):
         return task
     current_version = (current or {}).get("version")
     prd_digest_value = prd_digest(ctx.root, task)
-    candidates = [item for item in (current_version, prd_digest_value) if item]
+    # 候选三值：已批准版本（草稿给出的值）、按当前 PRD 重算的版本、当前 PRD 摘要。
+    # 同批 replan 常伴随 PRD 编辑，重算版本已经不是"被替换的那份批准"；只认它会把
+    # 草稿的 plan_version 拒掉（2026-11-30 复核 A3）。
+    candidates = [item for item in (normalized_plan_version(task), current_version,
+                                   prd_digest_value) if item]
     if not candidates or decision.get("object_digest") not in candidates:
         return task
     plan = dict(task.get("plan") or {})
@@ -4270,13 +4311,19 @@ def cmd_task_check(ctx, args):
         task_record = records.load_json(os.path.join(path, "task.json")) or {}
         plan = task_record.get("plan") or {}
         from . import check as _check_mod
-        plan_version = plan.get("version")
+        # 人工验收绑定的是等价链归一后的批准版本；机械修订后 plan.version 已变，
+        # 直接预填它会让照草稿填的首次 Check 必 not_run（2026-11-30 复核 07）。
+        plan_version = normalized_plan_version(task_record) or plan.get("version")
         object_digest = plan.get("approved_version") or plan_version
         content_digest = _check_mod.object_content_digest(ctx, task_record)
         entries = []
         for item in plan.get("verifications") or []:
             if not isinstance(item, dict) or (item.get("invocation") or {}).get("kind") != "manual":
                 continue
+            # 声明 content_paths 时 Check 核分项摘要（与同入口的直接验收分支同一实现，
+            # 2026-11-30 复核 A4）：填全任务摘要会首次必 not_run。
+            item_digest = _check_mod._verification_content_digest(
+                ctx, task_record, item, content_digest)
             entries.append({
                 "source": "human:<来源>（人复核草稿后填）",
                 "at": records.now_str(),
@@ -4284,7 +4331,7 @@ def cmd_task_check(ctx, args):
                 "choice": "TODO（passed|failed）",
                 "object_digest": object_digest,
                 "plan_version": plan_version,
-                "content_digest": content_digest,
+                "content_digest": item_digest,
                 "reason": "TODO（人写：依据）",
             })
         for item in plan.get("acceptance") or []:
@@ -5011,11 +5058,12 @@ def _move_task(root, source, destination, task=None):
     if os.path.exists(destination):
         raise TaskError("WF_TARGET_COLLISION", {"destination": os.path.relpath(destination, str(root))})
     os.makedirs(os.path.dirname(destination), exist_ok=True)
-    shutil.move(source, destination)
     if isinstance(task, dict):
-        # 记录移动来源：续做时用它定位"该提交的删除"，不靠目录名/文件名猜测（F15-1）
+        # 移动来源必须在 move 之前落进源记录：移动后、续做前崩溃时重入才能按意图核删除
+        # （2026-12-01 复核 13）。落盘在源目录，随目录一起移走。
         task["moved_from"] = os.path.relpath(source, str(root)).replace(os.sep, "/")
-        save_task(root, destination, task)
+        save_task(root, source, task)
+    shutil.move(source, destination)
     return destination
 
 
@@ -5080,7 +5128,7 @@ def _tracked_under(root, relative):
     return [line for line in (out or "").splitlines() if line.strip()]
 
 
-def _deleted_paths(root, paths):
+def _deleted_paths_in_scope(root, paths):
     """本次提交范围内**真正的删除**：HEAD 里有、工作树里没有。
 
     只按"工作树不存在"判会把从未存在过的路径（glob 展开结果、拼错的路径）也算成删除，
@@ -5124,7 +5172,7 @@ def _commit_gate_problems(ctx, task, paths):
                      "reason": "提交范围含环境级规则文件（K6 第 5 类），但确认未覆盖这些路径",
                      "exits": ["用 authorize record 登记 choice=repo_rules 的确认（paths 覆盖未覆盖项）后重试",
                                "把这些路径移出本次提交范围"]})
-    deleted = _deleted_paths(ctx.root, paths)
+    deleted = _deleted_paths_in_scope(ctx.root, paths)
     if deleted:
         covered, uncovered = authorize_mod.covers(task_path, "delete", deleted, root=ctx.root)
         if not covered:
@@ -5451,6 +5499,10 @@ def archive_persisted(root, task, lower_override=None):
         if not isinstance(committed, dict):
             continue
         if committed.get("id") != task.get("id") or committed.get("terminal") != "normal":
+            continue
+        old_rel = task.get("moved_from")
+        if old_rel and scope.git(root, "cat-file", "-e", f"{sha}:{old_rel}/task.json")[0] == 0:
+            # 旧路径仍在同一提交里：目录移动没有真正进入历史，干净检出会出现两份同 id 记录。
             continue
         return {"persisted": True, "commit": sha, "record": record_file,
                 "lower_bound": lower, "lower_bound_source": lower_bound_source}
@@ -5846,7 +5898,7 @@ def cmd_archive(ctx, args):
                                  "exits": ["把人的确认写成文件（choice=repo_rules + paths 覆盖上面未覆盖的路径 + quote/by/source），经 `wf authorize record --task <id> --file <文件>` 登记后重入——门禁消费的是 authorization-repo_rules.json，写进 archive 决定文件不会生效",
                                            "把这些路径移出本次提交范围"]})
         # K6 第 2 类：本次提交范围里的**删除**要有一次确认（删除是不可逆动作）
-        deleted_in_grant = _deleted_paths(ctx.root, grant_paths)
+        deleted_in_grant = _deleted_paths_in_scope(ctx.root, grant_paths)
         if deleted_in_grant:
             covered, uncovered = authorize_mod.covers(path, "delete", deleted_in_grant, root=ctx.root)
             if not covered:
@@ -6766,6 +6818,56 @@ def cmd_task_reassess(ctx, args):
                "control_assertion": assertion})
 
 
+def _successor_record(task_id, task, successor_id=None, run_id=None, inherited=None, decision=None):
+    """继任者 S 的记录：新建与续做共用（续做强制沿用已登记意图的 id）。"""
+    record = new_task_record("ordinary", f"{task.get('title') or task_id}（接替）")
+    if successor_id:
+        record["id"] = str(successor_id)
+    record["run_id"] = run_id
+    record["attribution"] = {"decisions": [],
+                             "inherited": [{"source_task": task_id,
+                                            "paths": list(inherited or []),
+                                            "decision": decision}]}
+    return record
+
+
+def _replace_binding_error(ctx, task, decision, task_id):
+    """替换决定的绑定核验（预览与应用共用；机制稿 §6.3 的「人的替换决定」）。
+
+    只核两件可机械比对的事实：subject 是否点名被替换的任务、object_digest 是否等于
+    **当前**规划/PRD 的摘要之一。过期摘要或别人的决定不得归档 T（2026-11-30 复核 08）。
+    """
+    from . import decisions as decisions_mod
+
+    plan = task.get("plan") or {}
+    approved = bool(plan.get("approval") or plan.get("approved_version"))
+    accepted = []
+    for value in (((plan.get("approval") or {}).get("object_digest")),
+                  plan.get("approved_version"),
+                  normalized_plan_version(task)):
+        if value and value not in accepted:
+            accepted.append(value)
+    if not approved:
+        # 未批准任务没有"批准对象"；当前 PRD 是唯一可绑定的对象（取值口径另行裁定）。
+        current = prd_digest(ctx.root, task)
+        if current and current not in accepted:
+            accepted.append(current)
+    problems = []
+    if not decisions_mod.subject_mentions(decision.get("subject"), task_id):
+        problems.append({"field": "subject", "reason": "must name the replaced task",
+                         "subject": decision.get("subject")})
+    if decision.get("object_digest") not in accepted:
+        problems.append({"field": "object_digest",
+                         "reason": "does not bind the current plan/PRD",
+                         "got": decision.get("object_digest")})
+    if problems:
+        raise TaskError("WF_APPROVAL_MISSING",
+                        {"reason": "replace decision does not bind this task's current plan",
+                         "problems": problems, "task": task_id,
+                         "accepted_object_digests": accepted},
+                        next_="先 `task-replace --preview` 确认对象，再按当前任务 id 与批准摘要重出决定")
+
+
 def _replace_preview(ctx, task, decision, successor_paths, decision_path):
     """替换的只读预览（机制稿 §6.3：预览固定 S id、原前置、来源提交/路径、返工来源、下游重连、实例映射）。
 
@@ -6841,6 +6943,7 @@ def cmd_task_replace(ctx, args):
     successor_paths = [path for path in (decision.get("touch_paths") or []) if isinstance(path, str)]
     if args.flag("--preview"):
         task = _load_or_fail(ctx, task_id)
+        _replace_binding_error(ctx, task, decision, task_id)
         return _replace_preview(ctx, task, decision, successor_paths, decision_path)
     _scope_kind, _run, holder = bind_task_for_write(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="task-replace"):
@@ -6850,6 +6953,7 @@ def cmd_task_replace(ctx, args):
         if task.get("status") == "archived" or task.get("terminal"):
             raise TaskError("WF_BINDING_MISMATCH",
                             {"reason": "archived object does not accept replace", "task": task_id})
+        _replace_binding_error(ctx, task, decision, task_id)
         if task.get("suspended"):
             raise TaskError("WF_SEMANTIC_DECISION",
                             {"reason": "suspended task must dispose its rework first", "task": task_id})
@@ -6871,39 +6975,70 @@ def cmd_task_replace(ctx, args):
             path for path in (set(scope.attributed_paths(ctx.root, task_id, task.get("baseline_head")))
                               | set(scope.attributed_by_decision(ctx.root, task)))
             if not scope._is_control_record(path, task_id, installed, ctx.root))
-        uncovered = [item for item in inherited
-                     if not any(paths_mod.match_path(pattern, item) for pattern in successor_paths)]
-        if uncovered:
-            # §6.3：不覆盖则保留原态并回规划
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "successor touch_paths do not cover the inherited paths",
-                             "inherited": inherited, "uncovered": uncovered,
-                             "successor_paths": successor_paths},
-                            next_="回 Plan 把继承路径纳入 S 的触碰面后重新替换（本次未写入任何记录）")
-        successor = new_task_record("ordinary", f"{task.get('title') or task_id}（接替）")
-        successor_id = successor["id"]
-        directory = join(ctx.root, f"{TASKS_REL}/{dir_name(successor_id, successor['title'])}")
-        staging = join(ctx.root, f"{TASKS_REL}/.staging-{successor_id}")
-        if os.path.exists(directory) or os.path.exists(staging):
-            raise cli.CliError("WF_TARGET_COLLISION", {"path": directory})
-        graph = _prerequisite_graph(ctx.root)
-        graph[successor_id] = list(task.get("prerequisites") or [])
-        cycle = _find_cycle(graph, successor_id)
-        if cycle:
-            raise TaskError("WF_DEPENDENCY_UNMET",
-                            {"reason": "candidate graph has a cycle", "cycle": cycle})
-        inputs = {"task": task_id, "successor": successor_id,
-                  "inherited": inherited, "decision": decision}
-        task, action = _start_task_action(
-            ctx, path, task, "task.replace", holder, inputs,
-            ["preflight", "create_successor", "register_inheritance",
-             "reconnect_downstream", "update_run_map", "abandon_task"])
-        successor["run_id"] = task.get("run_id") if _scope_kind == "run" else None
-        successor["attribution"] = {"decisions": [],
-                                    "inherited": [{"source_task": task_id,
-                                                   "paths": inherited,
-                                                   "decision": decision}]}
-        _publish_task_tree(ctx, directory, staging, join(ctx.root, ".wf/templates/task"), successor)
+        intent = task.get("action") if isinstance(task.get("action"), dict) else None
+        if not (intent and intent.get("kind") == "task.replace"
+                and (intent.get("inputs") or {}).get("successor")):
+            intent = None
+        if intent is not None:
+            # 中断续做：S 的 id/继承/决定都从已登记意图取，不新建第二个继任者（复核 15）。
+            if records.plain_digest(intent["inputs"].get("decision")) != records.plain_digest(decision):
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "replace intent already registered with a different decision",
+                                 "task": task_id, "action": intent.get("id")},
+                                next_="续做必须提交原决定；要改用新决定，先完成/放弃已登记的替换")
+            decision = intent["inputs"]["decision"]
+            successor_id = str(intent["inputs"]["successor"])
+            inherited = list(intent["inputs"].get("inherited") or inherited)
+            existing_dir = task_dir(ctx.root, successor_id)
+            if existing_dir:
+                successor = records.load_json(os.path.join(existing_dir, "task.json"))
+                directory = existing_dir
+                published = True
+            else:
+                successor = _successor_record(
+                    task_id, task, successor_id,
+                    run_id=(task.get("run_id") if _scope_kind == "run" else None),
+                    inherited=inherited, decision=decision)
+                directory = join(ctx.root, f"{TASKS_REL}/{dir_name(successor_id, successor['title'])}")
+                published = False
+            staging = join(ctx.root, f"{TASKS_REL}/.staging-{successor_id}")
+            inputs = dict(intent["inputs"])
+            action = intent
+        else:
+            uncovered = [item for item in inherited
+                         if not any(paths_mod.match_path(pattern, item) for pattern in successor_paths)]
+            if uncovered:
+                # §6.3：不覆盖则保留原态并回规划
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "successor touch_paths do not cover the inherited paths",
+                                 "inherited": inherited, "uncovered": uncovered,
+                                 "successor_paths": successor_paths},
+                                next_="回 Plan 把继承路径纳入 S 的触碰面后重新替换（本次未写入任何记录）")
+            successor = _successor_record(
+                task_id, task,
+                run_id=(task.get("run_id") if _scope_kind == "run" else None),
+                inherited=inherited, decision=decision)
+            successor_id = successor["id"]
+            directory = join(ctx.root, f"{TASKS_REL}/{dir_name(successor_id, successor['title'])}")
+            staging = join(ctx.root, f"{TASKS_REL}/.staging-{successor_id}")
+            if os.path.exists(directory) or os.path.exists(staging):
+                raise cli.CliError("WF_TARGET_COLLISION", {"path": directory})
+            graph = _prerequisite_graph(ctx.root)
+            graph[successor_id] = list(task.get("prerequisites") or [])
+            cycle = _find_cycle(graph, successor_id)
+            if cycle:
+                raise TaskError("WF_DEPENDENCY_UNMET",
+                                {"reason": "candidate graph has a cycle", "cycle": cycle})
+            inputs = {"task": task_id, "successor": successor_id,
+                      "inherited": inherited, "decision": decision}
+            task, action = _start_task_action(
+                ctx, path, task, "task.replace", holder, inputs,
+                ["preflight", "create_successor", "register_inheritance",
+                 "reconnect_downstream", "update_run_map", "abandon_task"])
+            published = False
+        if not published:
+            _publish_task_tree(ctx, directory, staging,
+                               join(ctx.root, ".wf/templates/task"), successor)
         # ④ 下游重连：原本以 T 为前置的活动任务改挂 S（死引用不留）
         repointed = []
         for other_path, other in list(iter_tasks(ctx.root)):
@@ -6932,8 +7067,12 @@ def cmd_task_replace(ctx, args):
                                                  cursor={"step_id": step_id,
                                                          "task_id": successor_id}))
         task["successor_id"] = successor_id
-        task, assertion = _finish_task_action(ctx, path, task, "task.replace", holder, inputs,
-                                              action, evidence_refs=[f"successor:{successor_id}"])
+        if action.get("state") != "done":
+            task, assertion = _finish_task_action(ctx, path, task, "task.replace", holder, inputs,
+                                                  action, evidence_refs=[f"successor:{successor_id}"])
+        else:
+            assertion = ((action.get("result") or {}).get("control_assertion"))
+            save_task(ctx.root, path, task)
         # ⑥ 按异常归档处置 T（复用放弃本体；未提交改动由决定文件的 disposition 承载）
         payload = _apply_abandon(ctx, task_id, task, path, [decision],
                                  decision.get("disposition"), holder)
@@ -6983,6 +7122,44 @@ def _prd_digest_for_task(ctx, task_id):
     return prd_digest(ctx.root, {"id": task_id})
 
 
+def _pending_rework(root, task_id):
+    """T 名下尚未归档的返工记录（返工中断后的续做锚点，机制稿 §6.2）。"""
+    for _path, other in iter_tasks(root):
+        if other.get("rework_of") == task_id and other.get("status") != "archived":
+            return other
+    return None
+
+
+def _rework_record(task_id, task, rework_id=None):
+    """返工任务记录（续做时可强制沿用已登记意图里的 id）。"""
+    record = new_task_record("ordinary", f"{task.get('title') or task_id}（返工）")
+    if rework_id:
+        record["id"] = str(rework_id)
+    record["rework_of"] = task_id
+    record["prerequisites"] = [item for item in (task.get("prerequisites") or [])
+                               if item != record["id"]]
+    return record
+
+
+def _rework_handover(ctx, task, decision, rework_id):
+    """普通任务返工的 T 侧交接字段：显式暂停 + 保存交接/工作区（与 suspended 同批落盘）。"""
+    preview = _abandon_preview(ctx, task)
+    # 交接 WIP 与 `stop --keep` 同形：每项是 fingerprint.item（含 digest）。纯字符串会让
+    # `task-resume` 的"有变化重核"与写权前置的按摘要豁免在这条来源上静默失效（R22 F3）。
+    retained = [fingerprint.item(ctx.root, item)
+                for item in sorted(preview.get("uncommitted") or [])]
+    return dict(task, paused=True,
+                pause_reason={"reason": "rework handover", "at": records.now_str(),
+                              "by": "task.rework", "rework": rework_id},
+                handoff=dict(task.get("handoff") or {},
+                             wip={"decision": decision,
+                                  "object": {"kind": "task", "id": task.get("id")},
+                                  "task_id": task.get("id"), "step_id": task.get("phase"),
+                                  "paths": retained, "risks": [], "pending": [],
+                                  "resolved": None,
+                                  "note": "rework handover：T 暂停并把工作区交给 R 会话处置"}))
+
+
 def cmd_task_rework(ctx, args):
     """返工（机制稿 §6.2）：建 R 并让 T 挂起，R 独立批准/开工，不消费 T 的批准。
 
@@ -7002,6 +7179,7 @@ def cmd_task_rework(ctx, args):
                  "reason": "TODO（人填写：为什么返工、返工范围）"}
         return _decision_draft_result(ctx, task_id, [entry], command="task-rework")
     from . import cli, lock
+    from . import decisions as decisions_mod
 
     task_id = args.value("--task")
     decision_path = args.value("--decision")
@@ -7013,6 +7191,15 @@ def cmd_task_rework(ctx, args):
         raise TaskError("WF_SEMANTIC_DECISION",
                         {"reason": "rework decision choice must be 返工/rework",
                          "got": decision.get("choice"), "accepted": list(REWORK_CHOICES)})
+    # 返工决定必须指向被返工的任务：只认 choice 会把"另一个任务的返工决定"当成 T 的，
+    # 把 T 错误挂起并把那份决定写进 T 的交接（2026-11-30 复核 A2）。subject 的
+    # 整词覆盖判定与批准决定同源（decisions.subject_mentions）。
+    if not decisions_mod.subject_mentions(decision.get("subject"), task_id):
+        raise TaskError("WF_SEMANTIC_DECISION",
+                        {"reason": "rework decision subject does not name this task",
+                         "subject": decision.get("subject"), "task": task_id},
+                        next_=f"决定 subject 须含任务 id（如 `rework {task_id}`）；"
+                              "用 `task-rework --draft` 取骨架后由人填写")
     _scope_kind, _run, holder = bind_task_for_write(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="task-rework"):
         holder = require_held_for(ctx, task_id)[1]
@@ -7021,93 +7208,150 @@ def cmd_task_rework(ctx, args):
         if task.get("status") == "archived" or task.get("terminal"):
             raise TaskError("WF_BINDING_MISMATCH",
                             {"reason": "archived object does not accept rework", "task": task_id})
-        if task.get("suspended"):
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "task already suspended by another rework", "task": task_id})
-        # 预检：R 的目标、候选图（T 的新前置集合 = 原前置 + R）
-        rework = new_task_record("ordinary", f"{task.get('title') or task_id}（返工）")
-        rework_id = rework["id"]
-        rework["rework_of"] = task_id
-        rework["prerequisites"] = list(task.get("prerequisites") or [])
-        directory = join(ctx.root, f"{TASKS_REL}/{dir_name(rework_id, rework['title'])}")
-        staging = join(ctx.root, f"{TASKS_REL}/.staging-{rework_id}")
-        if os.path.exists(directory) or os.path.exists(staging):
-            raise cli.CliError("WF_TARGET_COLLISION", {"path": directory})
-        graph = _prerequisite_graph(ctx.root)
-        graph[task_id] = list(task.get("prerequisites") or []) + [rework_id]
-        graph[rework_id] = list(rework["prerequisites"])
-        cycle = _find_cycle(graph, task_id)
-        if cycle:
-            raise TaskError("WF_DEPENDENCY_UNMET",
-                            {"reason": "candidate graph has a cycle", "cycle": cycle})
-        same_instance = bool(task.get("run_id"))
+        intent = task.get("action") if isinstance(task.get("action"), dict) else None
+        intent_active = (intent is not None
+                         and intent.get("kind") == "task.rework"
+                         and (bool(task.get("suspended")) or intent.get("state") != "done"))
+        if intent_active:
+            # 续做以**已登记意图**为准：R id 与决定都从 action 取，不另生成、不混两份决定
+            # （机制稿 §5.1「首次失败重入从意图取这些值」；2026-11-30 复核 01/06/F4）。
+            intent_inputs = intent.get("inputs") or {}
+            intent_decision = intent_inputs.get("decision")
+            if not isinstance(intent_decision, dict):
+                raise TaskError("WF_RECORD_INVALID",
+                                {"reason": "rework intent lacks the registered decision",
+                                 "action": intent.get("id"), "task": task_id})
+            if records.plain_digest(intent_decision) != records.plain_digest(decision):
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "rework intent already registered with a different decision",
+                                 "task": task_id, "action": intent.get("id"),
+                                 "registered_decision": records.plain_digest(intent_decision),
+                                 "received_decision": records.plain_digest(decision)},
+                                next_="续做必须提交原决定；要改用新决定，先完成/放弃已登记的返工")
+            decision = intent_decision
+            rework_id = str(intent_inputs.get("rework") or "")
+            if not rework_id:
+                raise TaskError("WF_RECORD_INVALID",
+                                {"reason": "rework intent lacks the fixed rework id",
+                                 "action": intent.get("id"), "task": task_id})
+            pending = _pending_rework(ctx.root, task_id)
+            if pending is not None and pending.get("id") != rework_id:
+                raise TaskError("WF_RECORD_INVALID",
+                                {"reason": "existing rework record does not match the registered intent",
+                                 "intent_rework": rework_id,
+                                 "found": pending.get("id"), "task": task_id})
+            if pending is not None:
+                rework = pending
+                directory = task_dir(ctx.root, rework_id)
+            else:
+                # 意图已落、R 目录未建（或记录不可读）：按固定 id 重建路径；
+                # 目录若已存在但不是可读记录，给受控碰撞出口，不让 rename 抛 TypeError。
+                rework = _rework_record(task_id, task, rework_id)
+                directory = join(ctx.root, f"{TASKS_REL}/{dir_name(rework_id, rework['title'])}")
+                if os.path.exists(directory):
+                    raise cli.CliError("WF_TARGET_COLLISION",
+                                       {"path": directory, "rework": rework_id,
+                                        "exits": ["核对并移走该目录（不是可读任务记录）后重跑",
+                                                  "若它属于本意图的残留发布，先确认内容再由人处置"]})
+            staging = join(ctx.root, f"{TASKS_REL}/.staging-{rework_id}")
+            resumed, published = True, pending is not None
+        else:
+            if task.get("suspended"):
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "task already suspended by another rework",
+                                 "task": task_id,
+                                 "exits": ["先 `task-reassess --task <id>` 处置既有返工集合，再发起新的返工"]})
+            rework = _rework_record(task_id, task)
+            rework_id = rework["id"]
+            directory = join(ctx.root, f"{TASKS_REL}/{dir_name(rework_id, rework['title'])}")
+            staging = join(ctx.root, f"{TASKS_REL}/.staging-{rework_id}")
+            if os.path.exists(directory) or os.path.exists(staging):
+                raise cli.CliError("WF_TARGET_COLLISION", {"path": directory})
+            graph = _prerequisite_graph(ctx.root)
+            graph[task_id] = list(task.get("prerequisites") or []) + [rework_id]
+            graph[rework_id] = list(rework["prerequisites"])
+            cycle = _find_cycle(graph, task_id)
+            if cycle:
+                raise TaskError("WF_DEPENDENCY_UNMET",
+                                {"reason": "candidate graph has a cycle", "cycle": cycle})
+            resumed, published = False, False
+        # 实例内任务（含受控返工 R）的归属由**写作用域**给出：R 自己的 run_id 为空，
+        # 用 task.run_id 判会把嵌套返工误当普通任务并释放实例写权（2026-11-30 复核 09）。
+        same_instance = (_scope_kind == "run" and isinstance(_run, dict)
+                         and not _run.get("terminal"))
         inputs = {"task": task_id, "rework": rework_id, "same_instance": same_instance,
                   "decision": decision}
-        task, action = _start_task_action(
-            ctx, path, task, "task.rework", holder, inputs,
-            ["preflight_graph", "create_rework", "suspend_task", "update_sequence"])
-        tasks_mod_publish = _publish_task_tree
-        tasks_mod_publish(ctx, directory, staging,
-                          join(ctx.root, ".wf/templates/task"), rework)
-        task["prerequisites"] = list(task.get("prerequisites") or []) + [rework_id]
+        if intent_active:
+            action = intent
+        else:
+            task, action = _start_task_action(
+                ctx, path, task, "task.rework", holder, inputs,
+                ["preflight_graph", "create_rework", "suspend_task", "pause_handover"])
+        if not published:
+            _publish_task_tree(ctx, directory, staging,
+                               join(ctx.root, ".wf/templates/task"), rework)
+        prerequisites = list(task.get("prerequisites") or [])
+        if rework_id not in prerequisites:
+            prerequisites.append(rework_id)
+        task["prerequisites"] = prerequisites
         task["suspended"] = True
+        if not same_instance:
+            # 交接字段与挂起同一次落盘：`done` 之前 T 已带 paused/handoff，不再先标 done 后补交接。
+            task = _rework_handover(ctx, task, decision, rework_id)
+        if action.get("state") != "done":
+            task, assertion = _finish_task_action(
+                ctx, path, task, "task.rework", holder, inputs, action,
+                evidence_refs=[f"rework:{rework_id}"])
+        else:
+            assertion = ((action.get("result") or {}).get("control_assertion"))
+            save_task(ctx.root, path, task)
+        # 顺序：T 的挂起/前置/交接与动作 done 先落盘，最后才把实例游标移到 R。
+        # 反过来的话，游标已指向 R 而 T 的动作未完成时，T 既不能被本入口续做（游标不符），
+        # 又会让复评永远等一个没有出口的"未完成动作"（同类中断，2026-11-30 复核 A1）。
         sequence = []
         if same_instance:
             from . import runs as runs_mod
 
-            run = runs_mod.load_run(ctx.root, task["run_id"])
+            run = _run
             if isinstance(run, dict) and not run.get("terminal"):
-                step_id = next((sid for sid, mapping in (run.get("task_map") or {}).items()
-                                if (mapping or {}).get("task_id") == task_id), None)
-                sequence = list(run.get("sequence_changes") or []) + [{
-                    "kind": "rework", "step_id": step_id, "source_task": task_id,
-                    "task_id": rework_id, "resume_task": task_id, "decision": decision}]
+                cursor = run.get("cursor") or {}
+                step_id = (cursor.get("step_id")
+                           or next((sid for sid, mapping in (run.get("task_map") or {}).items()
+                                    if (mapping or {}).get("task_id") == task_id), None))
+                sequence = list(run.get("sequence_changes") or [])
+                if not any(isinstance(item, dict) and item.get("task_id") == rework_id
+                           for item in sequence):
+                    sequence.append({
+                        "kind": "rework", "step_id": step_id, "source_task": task_id,
+                        "task_id": rework_id, "resume_task": task_id, "decision": decision})
                 run = dict(run, sequence_changes=sequence,
                            cursor={"step_id": step_id, "task_id": rework_id})
                 runs_mod.save_run(ctx.root, run)
-        task, assertion = _finish_task_action(
-            ctx, path, task, "task.rework", holder, inputs, action,
-            evidence_refs=[f"rework:{rework_id}"])
     paused_for_handover = not same_instance
     released = False
     assertion_tail = None
     if paused_for_handover:
-        # 机制稿 §6.2：「T 显式暂停、**保存交接/工作区**并 release」——三件都要做。
-        # 只暂停不存 WIP，会让新会话看不到"T 还留着哪些未提交改动"，也让 disposition 无处落地。
-        preview = _abandon_preview(ctx, task)
-        # 交接 WIP 与 `stop --keep` 同形：每项是 fingerprint.item（含 digest）。纯字符串会让
-        # `task-resume` 的"有变化重核"与写权前置的按摘要豁免在这条来源上静默失效（R22 F3）。
-        retained = [fingerprint.item(ctx.root, path)
-                    for path in sorted(preview.get("uncommitted") or [])]
-        task = dict(task, paused=True,
-                    pause_reason={"reason": "rework handover", "at": records.now_str(),
-                                  "by": "task.rework", "rework": rework_id},
-                    handoff=dict(task.get("handoff") or {},
-                                 wip={"decision": decision, "object": {"kind": "task", "id": task_id},
-                                      "task_id": task_id, "step_id": task.get("phase"),
-                                      "paths": retained, "risks": [], "pending": [],
-                                      "resolved": None,
-                                      "note": "rework handover：T 暂停并把工作区交给 R 会话处置"}))
-        save_task(ctx.root, path, task)
-        # 机制稿 §6.2：普通任务绑定分支由本入口完成 release（新会话才能绑定 R）。
-        # 释放与「暂停已落盘」同一原子段：暂停没落盘就释放，等于把 T 的进度交给一个不知道要暂停的会话。
-        with lock.acquire(ctx.root, holder_hint="task-rework release"):
-            require_held_for(ctx, task_id)
-            from . import writer as writer_mod
+        # 交接字段（paused/handoff.wip）已在动作 done 之前与 suspended 同批落盘；这里只补
+        # 写权释放。中断后重入时按同一事实补做，不再先标 done 后补交接（2026-11-30 复核 A1）。
+        writer_now = ctx.writer() or {}
+        if writer_now.get("state") == "held":
+            with lock.acquire(ctx.root, holder_hint="task-rework release"):
+                require_held_for(ctx, task_id)
+                from . import writer as writer_mod
 
-            updated = writer_mod.release(ctx.writer())
-            writer_mod.save(ctx.root, updated)
-            from . import cli as cli_mod
+                updated = writer_mod.release(writer_now)
+                writer_mod.save(ctx.root, updated)
+                from . import cli as cli_mod
 
-            assertion_tail = cli_mod._atomic_writer_action(
-                ctx, updated, "writer.release",
-                {"kind": "session", "id": ctx.key(),
-                 "scope": {"object": {"kind": "task", "id": task_id}}},
-                {"session_key": ctx.key(), "via": "task-rework"},
-                ["verify_scope", "release"],
-                lambda current: True,
-            )
-        released = True
+                assertion_tail = cli_mod._atomic_writer_action(
+                    ctx, updated, "writer.release",
+                    {"kind": "session", "id": ctx.key(),
+                     "scope": {"object": {"kind": "task", "id": task_id}}},
+                    {"session_key": ctx.key(), "via": "task-rework"},
+                    ["verify_scope", "release"],
+                    lambda current: True,
+                )
+        released = writer_now.get("state") in ("held", "idle")
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},
@@ -7121,7 +7365,7 @@ def cmd_task_rework(ctx, args):
         facts={"task": task_id, "rework": rework_id,
                "directory": os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
                "prerequisites": task["prerequisites"], "suspended": True,
-               "same_instance": same_instance, "sequence_changes": sequence,
+               "same_instance": same_instance, "sequence_changes": sequence, "resumed": resumed,
                "paused_for_handover": paused_for_handover, "released": released,
                "release_assertion": assertion_tail,
                "control_assertion": assertion})

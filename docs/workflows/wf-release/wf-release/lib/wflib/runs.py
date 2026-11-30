@@ -1004,6 +1004,14 @@ def _staged_paths(root):
     return {item for item in out.split("\0") if item}
 
 
+def _require_preparation_record(previous, workflow_id):
+    """结束/收口的前提：该准备记录存在。用于**任何 writer 写入之前**（2026-11-30 复核 10）。"""
+    if not isinstance(previous, dict) or not previous:
+        raise DefinitionError("WF_SEMANTIC_DECISION",
+                              {"reason": "no preparation record to end", "workflow_id": workflow_id,
+                               "exits": ["先跑 definition prepare --id <id> --authorization <决定>"]})
+
+
 def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine, held_scope,
                      previous):
     """`definition prepare --end [--disposition <文件>]`：定义定稿/暂停后释放准备写权。
@@ -1029,10 +1037,7 @@ def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, min
             return True
         return False
 
-    if not isinstance(previous, dict) or not previous:
-        raise DefinitionError("WF_SEMANTIC_DECISION",
-                              {"reason": "no preparation record to end", "workflow_id": workflow_id,
-                               "exits": ["先跑 definition prepare --id <id> --authorization <决定>"]})
+    _require_preparation_record(previous, workflow_id)
     if previous.get("ended_at"):
         # 自愈：上一次可能写完 ended_at 却在释放前中断
         healed = _release_if_mine()
@@ -1143,6 +1148,7 @@ def prepare(ctx, args):
     未通过校验的草稿**照常保留**（机制稿 §7.2：「准备结束或取消可以保留未通过草稿」），
     失败出口是 `WF_DEFINITION_INVALID` + 问题清单。
     """
+    from . import cli as _cli_mod
     from . import codes, lock, scope, session as session_mod, writer as writer_mod
 
     workflow_id = _require_workflow_id(args)
@@ -1173,45 +1179,60 @@ def prepare(ctx, args):
                       "确需准备另一份定义：用 `wf enable --new-session` 换新会话后走准备通道（准备通道只给未绑定会话）"],
         })
     with lock.acquire(ctx.root, holder_hint=f"definition prepare {workflow_id}"):
+        # 先判写权，再在任何 writer 写入（含判死复位）之前核准备授权：
+        # 无法复位的 busy（held/recovering）直接按既有出口报告，不碰 writer；
+        # 只有"可判死复位"或"idle/本会话持权"才可能写，此时缺授权先拒绝（2026-11-30 复核 10）。
+        previous = records.load_json(preparation_path(ctx.root, workflow_id), {}) or {}
+        if args.flag("--end"):
+            # 无记录的结束请求在碰 writer 之前拒绝（否则判死复位会把别人的写权撤掉）。
+            _require_preparation_record(previous, workflow_id)
+            if previous.get("ended_at"):
+                # 已结束的幂等收口只读 writer（本会话持权才释放），不得判死复位别人（复核 10）。
+                record = writer_mod.load(ctx.root) or {}
+                holder = record.get("holder") or {}
+                held_scope = (holder.get("scope") or {}).get("object") or {}
+                mine = record.get("state") == "held" and holder.get("id") == key
+                return _end_preparation(ctx, args, workflow_id, definition_rel, record, holder,
+                                        mine, held_scope, previous)
         record = writer_mod.load(ctx.root) or {}
         holder = record.get("holder") or {}
         held_scope = (holder.get("scope") or {}).get("object") or {}
         mine = record.get("state") == "held" and holder.get("id") == key
         state = record.get("state")
+        reset_probe = None
         if not mine and state != "idle":
             # 写权判死的机械复位口径与 writer acquire 一致（机制稿 §4.1）：
-            # 会话持有者探测判死（进程不在/PID 复用）先复位再继续本入口；判活/不可判照旧 busy。
-            if state == "held" and holder.get("kind") == "session":
+            # 会话持有者探测判死（进程不在/PID 复用）才复位；判活/不可判照旧 busy。
+            # `--end` 是收口，不是取写权：别人的写权一律按 busy 报告，绝不代为复位
+            # （2026-12-01 复核 10：逐命令进程的宿主里探针会把活会话误判为已退出）。
+            if state == "held" and holder.get("kind") == "session" and not args.flag("--end"):
                 _alive, _probe = writer_mod.probe_holder(record)
                 if _alive is False and _probe.get("reason") in (
                         "holder process not running", "pid reused by another process"):
-                    record = writer_mod.save(
-                        ctx.root, writer_mod.dead_holder_reset(record, _probe))
-                    state = record.get("state")
-            if state != "idle" and not (record.get("state") == "held"
-                                        and (record.get("holder") or {}).get("id") == key):
-                # 准备不例外于写权：held 是别人在写；recovering 是交接中间态（双方都没写权）。
-                # 两种都不能写准备记录——否则入口会回 WF_OK，让 AI 误以为已取得准备写权
-                # （六轮审查 b-4：recovering 下确实跳过取权分支照写了记录）。
-                from . import cli as _cli_mod
-
+                    reset_probe = _probe
+        if not mine and state != "idle" and reset_probe is None:
+            # 准备不例外于写权：held 是别人在写；recovering 是交接中间态（双方都没写权）。
+            # 两种都不能写准备记录——否则入口会回 WF_OK，让 AI 误以为已取得准备写权
+            # （六轮审查 b-4：recovering 下确实跳过取权分支照写了记录）。
             _busy = _cli_mod.writer_busy_error(
                 record, extra={"reason": "writer is not available for preparation"}, caller=key)
             # 本入口的契约异常类型保持 DefinitionError（既有消费者按它捕获）；
             # facts 补 `state` 别名，保留旧断言与旧消费面。
             raise DefinitionError("WF_WRITER_BUSY", dict(_busy.facts, state=state),
                                   next_=_busy.next)
+        if not args.flag("--end"):
+            authorization = _resolve_preparation_authorization(
+                authorization_entries, previous, workflow_id, definition_rel)
+        if reset_probe is not None:
+            record = writer_mod.save(
+                ctx.root, writer_mod.dead_holder_reset(record, reset_probe))
+            holder = record.get("holder") or {}
+            state = record.get("state")
 
-        previous = records.load_json(preparation_path(ctx.root, workflow_id), {}) or {}
         if args.flag("--end"):
             # 准备收口（设计稿 §5.7）：事实（未提交路径）先核，再按作用域释放准备写权。
             return _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine,
                                     held_scope, previous)
-
-        # 授权先定，再动写权：缺授权时绝不能先取得写权再拒绝——那会把写权留在会话手里，
-        # 其他会话被"无主的准备写权"挡住，而准备记录根本没建立（四轮审查 a-P1）。
-        authorization = _resolve_preparation_authorization(
-            authorization_entries, previous, workflow_id, definition_rel)
 
         # 准备通道持有的是**限定到本次定义路径**的准备写权（`scope.object=preparation`）：
         # 这样准备期间的编辑仍是"单写者"，其他会话拿不到写权（此前只拒绝他人持权、自己不持权，
@@ -2762,9 +2783,10 @@ def _run_persist_pending(ctx, run, run_id):
     if (from_git.get("action") or {}).get("state") != "done":
         return True
     snapshot_rel = ((run.get("definition") or {}).get("snapshot_path"))
-    if snapshot_rel and subprocess.run(["git", "ls-files", "--error-unmatch", snapshot_rel],
+    if snapshot_rel and subprocess.run(["git", "cat-file", "-e", f"HEAD:{snapshot_rel}"],
                                        cwd=str(ctx.root), capture_output=True, text=True,
                                        check=False).returncode != 0:
+        # 与实例记录同一提交核对：暂存区有、HEAD 里没有不算持久化（2026-12-01 复核 16）。
         return True
     return False
 
@@ -2914,6 +2936,47 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
                "note": "重入只补做固定提交步骤，不重做结束/终止的业务判定"})
 
 
+def _resume_terminal_release(ctx, run, run_id, key):
+    """终态已持久化但写权未释放：同会话重跑只补最后一步（机制稿 §7.4「最后释放」）。
+
+    返回 None 表示写权不在本会话（交回既有「已结束」诊断，不夺权）。
+    """
+    record = ctx.writer() or {}
+    if record.get("state") == "idle":
+        # 写权已空闲即整体后置已成立：保持既有「已结束」诊断，不把重入变成成功。
+        return None
+    holder = record.get("holder") or {}
+    scope = (holder.get("scope") or {}).get("object") or {}
+    if (record.get("state") == "held" and holder.get("id") == key
+            and scope.get("kind") == "run" and scope.get("id") == run_id):
+        # 补释放也是写：与正常收尾同一道代次/绑定核验（2026-11-30 复核 12）。
+        ctx.require_held(run=run_id)
+        from . import tasks as tasks_mod
+
+        return tasks_mod._release_after_archive(ctx, run_id, holder=holder)
+    return None
+
+
+def _terminal_resume_result(ctx, run, run_id, key):
+    """终态续做结果（finish/terminate 共用）：不需要补释放时返回 None。"""
+    resumed_release = _resume_terminal_release(ctx, run, run_id, key)
+    if resumed_release is None:
+        return None
+    return codes.result(
+        "WF_OK",
+        object={"id": run_id},
+        position_=codes.position(
+            scope="run",
+            action_id=(run.get("action") or {}).get("id"),
+            action_state=(run.get("action") or {}).get("state")),
+        next_=("实例已完成并持久化；写权已补释放"
+               if resumed_release.get("released")
+               else "实例已完成并持久化；写权释放仍未完成，按 write_release 事实核对"),
+        facts={"run": run_id, "terminal": run.get("terminal"), "resumed": True,
+               "write_release": resumed_release,
+               "note": "重入只补未完成的写权释放，不重做结束判定"})
+
+
 def finish(ctx, args):
     """`run finish --run <id> [--decision <path>]`：实例正常结束（机制稿 §7.4）。
 
@@ -2944,6 +3007,9 @@ def finish(ctx, args):
         # 写权核对只拦真正的写路径（persist_pending 续做）。
         run = load_run(ctx.root, run_id)
         if isinstance(run, dict) and run.get("terminal") and not _run_persist_pending(ctx, run, run_id):
+            resumed = _terminal_resume_result(ctx, run, run_id, key)
+            if resumed is not None:
+                return resumed
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "run already ended",
                                    "terminal": run.get("terminal")})
@@ -3257,6 +3323,9 @@ def terminate(ctx, args):
         _run_probe = load_run(ctx.root, run_id)
         if isinstance(_run_probe, dict) and _run_probe.get("terminal") \
                 and not _run_persist_pending(ctx, _run_probe, run_id):
+            resumed = _terminal_resume_result(ctx, _run_probe, run_id, key)
+            if resumed is not None:
+                return resumed
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "run already ended",
                                    "terminal": _run_probe.get("terminal")})

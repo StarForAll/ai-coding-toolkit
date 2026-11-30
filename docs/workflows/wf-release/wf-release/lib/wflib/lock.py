@@ -189,14 +189,27 @@ def holder_mark(root):
     return fields or None
 
 
-def proc_start(pid):
-    """该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段）；不可得返回 None。"""
+def proc_state(pid):
+    """读 /proc/<pid>/stat 的三态事实：`(state, start)`，state ∈ running|gone|unknown。
+
+    `gone` 只表示内核明确回答"该 pid 不存在"（FileNotFoundError）；权限拒绝、/proc
+    不可读、字段不足都是 `unknown`——不可判不得当判死（2026-11-30 复核 F6）。
+    """
     try:
         with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8") as handle:
             fields = handle.read().split()
-    except (OSError, ValueError):
-        return None
-    return fields[21] if len(fields) > 21 else None
+    except FileNotFoundError:
+        return "gone", None
+    except (OSError, ValueError, TypeError):
+        return "unknown", None
+    if len(fields) <= 21:
+        return "unknown", None
+    return "running", fields[21]
+
+
+def proc_start(pid):
+    """该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段）；不可得返回 None。"""
+    return proc_state(pid)[1]
 
 
 def verify_holder(root, record=None):
@@ -211,9 +224,11 @@ def verify_holder(root, record=None):
     recorded_start = mark.get("start")
     if not pid:
         return False, {"reason": "holder mark lacks pid"}
-    actual_start = proc_start(pid)
-    if actual_start is None:
+    state, actual_start = proc_state(pid)
+    if state == "gone":
         return False, {"reason": "holder process not running", "pid": pid, "start": recorded_start}
+    if state == "unknown":
+        return None, {"reason": "holder process unreadable", "pid": pid, "start": recorded_start}
     if recorded_start and actual_start != recorded_start:
         return False, {"reason": "pid reused by another process", "pid": pid,
                        "recorded_start": recorded_start, "actual_start": actual_start}
