@@ -156,16 +156,27 @@ def path_identity(candidate, root):
     return relative
 
 
-def probe_version(candidate):
-    try:
-        result = subprocess.run([candidate, "--version"], capture_output=True, text=True, check=False)
-    except OSError:
-        return None
-    text = (result.stdout or "") + (result.stderr or "")
-    match = re.search(r"Python\s+(\d+)\.(\d+)(?:\.(\d+))?", text)
-    if not match:
-        return None
-    return text.strip()
+def probe_version(candidate, retries=1):
+    """探测解释器 `--version` 输出（非 Python → None）。
+
+    瞬时 OSError（fork/资源不足）重试一次；仍失败时返回 None（调用方按
+    "探测不可用"处理，不与"版本失配"混为一谈——2026-12-01 第四轮盲审 #5：
+    此前 OSError 直接 None，executor_ready 把 None 当失配，瞬时故障被当成
+    解释器失效误阻断）。
+    """
+    for attempt in range(retries + 1):
+        try:
+            result = subprocess.run([candidate, "--version"], capture_output=True, text=True, check=False)
+        except OSError:
+            if attempt < retries:
+                continue
+            return None
+        text = (result.stdout or "") + (result.stderr or "")
+        match = re.search(r"Python\s+(\d+)\.(\d+)(?:\.(\d+))?", text)
+        if not match:
+            return None
+        return text.strip()
+    return None
 
 
 def version_tuple(text):

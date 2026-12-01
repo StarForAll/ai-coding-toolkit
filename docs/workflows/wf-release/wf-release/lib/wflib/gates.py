@@ -58,6 +58,11 @@ CONTROL_OPERATIONS = (
     "writer.release",
     "writer.handover.begin",
     "writer.handover.accept",
+    "writer.handover.cancel",
+    "run.create",
+    "run.pause",
+    "run.resume",
+    "run.finish",
     "definition.prepare",
     "run.advance",
     "run.terminate",
@@ -95,6 +100,11 @@ CONTROL_STEP_COMMANDS = {
     "writer.release": "writer",
     "writer.handover.begin": "writer-handover",
     "writer.handover.accept": "writer-handover",
+    "writer.handover.cancel": "writer-handover",
+    "run.create": "run",
+    "run.pause": "run",
+    "run.resume": "run",
+    "run.finish": "run",
     "definition.prepare": "definition",
     "run.advance": "run",
     "run.terminate": "run",
@@ -184,6 +194,7 @@ def debug_pending(task, threshold=None):
                 verification_ids.add(command["verification_id"])
     rulings = {}          # (verification_id, multiple) -> choice；解析失败的不计入
     rulings_raw = {}      # 原始 subject -> choice，供触发事实引用
+    malformed = []        # 2026-12-01（第八轮盲审 P2 后半）：格式坏的 ruling 不静默忽略
     for decision in (task.get("execution") or {}).get("human_decisions") or []:
         subject = str(decision.get("subject", ""))
         if not subject.startswith("debug-ruling-"):
@@ -197,6 +208,8 @@ def debug_pending(task, threshold=None):
         key = parse_debug_ruling(subject)
         if key is not None:
             rulings[key] = choice
+        elif subject.startswith("debug-ruling-"):
+            malformed.append({"subject": subject, "choice": decision.get("choice")})
     # 一次裁定覆盖**它之前的所有倍数**：根因判断是对"到目前为止这条验证为什么反复失败"的回答，
     # 后来的裁定天然包含更早的。存档仍按 subject 精确记 (verification_id, multiple)，
     # 计数与去重不变——只是不再要求为每个已越过的倍数各签一条。
@@ -214,7 +227,8 @@ def debug_pending(task, threshold=None):
             pending.append({"verification_id": verification_id, "multiple": multiples,
                             "covers": list(range(covered + 1, multiples + 1)),
                             "merged": merged, "threshold": threshold})
-    return {"pending": pending, "merged": totals, "rulings": rulings, "rulings_raw": rulings_raw}
+    return {"pending": pending, "merged": totals, "rulings": rulings, "rulings_raw": rulings_raw,
+            "malformed_rulings": malformed}
 
 
 def parse_debug_ruling(subject):
@@ -1258,13 +1272,22 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
         # 把判定所用的阈值一并给出：AI 才知道"到第几次算重复"，否则只看到 pending 列表。
         # 裁定由主会话在授权内按根因给出（诊断语义属指引判断，机制稿 §1.3/§11.2），
         # 不把每个倍数都变成一次人签往返；无法消解时按 §1.5 交人。
-        return False, "WF_SEMANTIC_DECISION", {"unruled_debug_multiples": debug["pending"],
-                                               "merged": debug["merged"],
-                                               "threshold": ctx.debug_threshold(),
-                                               "next": "主会话按根因裁定「同一问题/不同问题」——一条裁定覆盖 "
-                                                       "covers 列出的全部倍数（依据与证据入裁定 reason，"
-                                                       "subject 写 debug-ruling-<验证项>-<倍数>，经 "
-                                                       "task-check --decision 落账；无法消解再交人）"}
+        facts = {"unruled_debug_multiples": debug["pending"],
+                 "merged": debug["merged"],
+                 "threshold": ctx.debug_threshold()}
+        # 2026-12-01（第八轮盲审 P2 后半）：格式坏的裁定不再静默忽略——阻断时指出
+        # 哪条 ruling 的 subject 格式不对，报错可指向修复动作。
+        if debug.get("malformed_rulings"):
+            facts["malformed_rulings"] = debug["malformed_rulings"]
+            facts["next"] = ("存在格式无法解析的 debug-ruling（见 malformed_rulings 的 subject）："
+                             "subject 须形如 debug-ruling-<验证项>-<正整数倍数>，修正后经 "
+                             "task-check --decision 重新落账；其余倍数仍按下方口径裁定")
+        else:
+            facts["next"] = ("主会话按根因裁定「同一问题/不同问题」——一条裁定覆盖 "
+                             "covers 列出的全部倍数（依据与证据入裁定 reason，"
+                             "subject 写 debug-ruling-<验证项>-<倍数>，经 "
+                             "task-check --decision 落账；无法消解再交人）")
+        return False, "WF_SEMANTIC_DECISION", facts
     pending = actions.pending(task)
     if pending and pending.get("id") == ignore_action_id:
         pending = None

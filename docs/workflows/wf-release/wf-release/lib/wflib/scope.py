@@ -253,9 +253,9 @@ CONTRACT_SURFACE = (".wf/bin/**", ".wf/lib/**", ".wf/templates/**", ".wf/workflo
 # 目标项目的契约面提示（2026-11-30 盲审 5）：这些路径形态无法在框架内证明是否“对外契约”，
 # 但足以把条件②从 false 提到 unknown（→ 复杂提议，由人确认），避免目标项目的 API/DB
 # 变更被默认判 light。命中只给 unknown 事实，不替人下语义结论。
-CONTRACT_HINTS = ("**/api/**", "**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yaml",
+CONTRACT_HINTS = ("api/**", "**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yaml",
                   "db/migrations/**", "migrations/**", "**/schema.sql", "**/*.proto",
-                  "**/public/**")
+                  "public/**")
 # 验收口径来源（复杂度条件③）：这些是"验收口径/回退方案/审查面"的载体
 # 只收「验收口径的载体」：改 spec 正文属知识更新，不等于验收口径变化（设计稿 §4.3 ③说的是"变化"）；
 # 验收 id 集合变化另由调用方作为事实传入（tasks._complexity_proposal）。
@@ -325,6 +325,11 @@ def contract_surface_condition(root, touch_paths, declared=None):
         if _overlaps("AGENTS.md", touch):
             agents_hit = touch
         for pattern in CONTRACT_HINTS:
+            # 2026-12-01（第十轮盲审 P1）：hint 目录条目为**根前缀形态**（api/**、public/**——
+            # 设计稿 §4.3 :229 原文），与宽 glob 触碰面（src/**）可证不相交、match_path 字面语义
+            # 即正确；此前实现把目录条目写成任意深度（**/api/**、**/public/**），既造成宽 glob
+            # 下的假阴性争议，也把无关子目录（任何叫 api/public 的目录）误提复杂（第二轮 P4 的
+            # 过宽根因）。目录条目回归根前缀；文件名形态（openapi*/swagger/schema/proto）保留 **。
             if paths_mod.match_path(pattern, touch):
                 return "unknown", {"fact": "contract-surface-hint", "pattern": pattern, "touch": touch,
                                    "note": ("目标项目契约路径需人确认是否属条件②；在 Plan 声明 "
@@ -715,7 +720,12 @@ def exclusion_states(root, task):
 
 
 def _expand_authorization_patterns(root, task):
-    """已入库 expand 确认里声明的路径模式（唯一来源 authorize；无确认返回空）。"""
+    """已入库 expand 确认里声明的路径模式（唯一来源 authorize.declared_patterns；无确认返回空）。
+
+    2026-12-01 F-#1：与 `authorize.covers` 共用同一键集/同一提取实现——此前这里只认
+    三个纯字符串键而 covers 另认 `changes`（含 dict 条目），同一份授权两侧结论不同，
+    Check 准备段改写 f 桶、定稿段重算后恒报 WF_CHECK_STALE（确定性死循环）。
+    """
     from . import authorize as _authorize_mod
     from . import tasks as _tasks_mod
 
@@ -725,14 +735,7 @@ def _expand_authorization_patterns(root, task):
     payload = _authorize_mod.require(directory, "expand")
     if not payload:
         return []
-    out = []
-    for key in ("paths", "path", "subject"):
-        value = payload.get(key)
-        if isinstance(value, str):
-            out.append(value)
-        elif isinstance(value, list):
-            out.extend(str(item) for item in value if isinstance(item, str))
-    return out
+    return _authorize_mod.declared_patterns(payload)
 
 
 def classify_candidates(root, task, receipts=None):

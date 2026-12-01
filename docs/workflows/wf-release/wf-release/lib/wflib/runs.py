@@ -604,6 +604,12 @@ def _verification_problems(verification, where, step_id, order, action_order):
         if stored.get("kind") != "step_output" or stored.get("step_id") != source_step:
             problems.append(_problem(3, "prior_step requires stored_in {kind: step_output, step_id: <earlier step>}",
                                      where, stored=stored))
+    # 落点 id 是 plan 侧唯一引用，必须是字符串；数值等坏形状在定义入口拒绝，
+    # 否则定义/批准/Check 三处各自解释（r10 审查 #34）。
+    landing = stored.get("verification_id")
+    if landing is not None and (not isinstance(landing, str) or not landing):
+        problems.append(_problem(3, "stored_in.verification_id must be a non-empty string",
+                                 where, got=landing))
     return problems
 
 
@@ -742,11 +748,97 @@ def _completion_problems(doc):
     return problems
 
 
+def _human_id_conflict_problems(doc):
+    """步骤内人签对象 id 不得互相覆盖（与任务侧 `tasks.ambiguous_human_ids` 同一判据）。
+
+    步骤人判点、动作 id 与动作级人判点都会进任务的 `execution`，由 Check 按
+    `decisions.subject_mentions` 消费决定；同名（或按分隔符边界互相包含）时一份决定会
+    同时覆盖两个对象。定义通过校验、实例固定之后才在任务批准处被拒，改 PRD 也修不掉
+    ——冲突必须在定义的最早可知入口拦下（2026-12-01 r5 审查 #26）。
+    """
+    from . import decisions as decisions_mod
+
+    problems = []
+    for index, step in enumerate(doc.get("steps") or []):
+        if not isinstance(step, dict):
+            continue
+        where = f"steps[{index}]"
+        ids = []
+        step_points = step.get("human_points")
+        if step_points is not None and not isinstance(step_points, list):
+            problems.append(_problem(2, "human_points must be an array", where + ".human_points"))
+        else:
+            for point in step_points or []:
+                if isinstance(point, dict) and isinstance(point.get("id"), str):
+                    ids.append(point["id"])
+        actions = step.get("actions")
+        if actions is not None and not isinstance(actions, list):
+            problems.append(_problem(2, "actions must be an array", where + ".actions"))
+            actions = []
+        for action in actions or []:
+            if not isinstance(action, dict):
+                continue
+            if isinstance(action.get("id"), str):
+                ids.append(action["id"])
+            action_points = action.get("human_points")
+            if action_points is not None and not isinstance(action_points, list):
+                problems.append(_problem(2, "human_points must be an array",
+                                         where + ".actions.human_points", id=action.get("id")))
+                continue
+            for point in action_points or []:
+                if isinstance(point, dict) and isinstance(point.get("id"), str):
+                    ids.append(point["id"])
+        # 步骤的直接验收（空 verification_ids）会成为 plan 的直接人签项，与动作/人判点同属
+        # 一个决定对象集合（r6 审查 #26 证据 A：定义只核动作与人判点会漏掉验收 id）。
+        for item in step.get("acceptance") or []:
+            if (isinstance(item, dict) and isinstance(item.get("id"), str)
+                    and not item.get("verification_ids")):
+                ids.append(item["id"])
+        conflicting = set()
+        for first_index, first in enumerate(ids):
+            for second in ids[first_index + 1:]:
+                if (decisions_mod.subject_mentions(first, second)
+                        or decisions_mod.subject_mentions(second, first)):
+                    conflicting.update((first, second))
+        if conflicting:
+            problems.append(_problem(2, "human-signed ids must not overlap within a step",
+                                     where, ids=sorted(conflicting)))
+    return problems
+
+
+def _shape_problems(doc):
+    """数组形状预检：必须先于任何消费者（r6 #28 / r7 #28 重开）。
+
+    静态校验的多个阶段会迭代 `steps`、`actions`、`human_points`、`acceptance`、
+    `verifications`；坏形状（如 `acceptance: 7`）在第一个迭代点就会抛 TypeError，
+    CLI 退化成内部错误 70。这里先给字段级问题并短路，保证后续消费的都是可迭代值。
+    """
+    problems = []
+    steps = doc.get("steps")
+    if steps is not None and not isinstance(steps, list):
+        problems.append(_problem(1, "steps must be an array", "steps"))
+        return problems
+    for index, step in enumerate(steps or []):
+        if not isinstance(step, dict):
+            problems.append(_problem(1, "step must be an object", f"steps[{index}]"))
+            continue
+        for field in ("actions", "human_points", "acceptance", "verifications", "outputs"):
+            value = step.get(field)
+            if value is not None and not isinstance(value, list):
+                problems.append(_problem(1, f"{field} must be an array",
+                                         f"steps[{index}].{field}"))
+    return problems
+
+
 def validate_definition(doc, root=None, workflow_id=None):
     """静态校验（机制稿 §7.2 的固定顺序）：返回按阶段排序的问题清单。"""
+    shape = _shape_problems(doc)
+    if shape:
+        return sorted(shape, key=lambda item: item.get("stage", 0))
     problems = list(_schema_problems(doc))
     problems.extend(_unknown_key_problems(doc))   # 未登记键：字段表是闭集（机制稿 §7.1）
     problems.extend(_local_id_problems(doc))
+    problems.extend(_human_id_conflict_problems(doc))
     problems.extend(_reference_problems(doc))
     problems.extend(_path_problems(doc, root))
     problems.extend(_bootstrap_first_step_problems(doc, root))
@@ -1204,7 +1296,8 @@ def prepare(ctx, args):
             # 写权判死的机械复位口径与 writer acquire 一致（机制稿 §4.1）：
             # 会话持有者探测判死（进程不在/PID 复用）才复位；判活/不可判照旧 busy。
             # `--end` 是收口，不是取写权：别人的写权一律按 busy 报告，绝不代为复位
-            # （2026-12-01 复核 10：逐命令进程的宿主里探针会把活会话误判为已退出）。
+            # （2026-12-01 F1 修正后探针读执行边界锚：逐命令 execve 不再误判活会话；
+            #   会话 leader 消失/机器重启仍判死，注释保留原复核背景）。
             if state == "held" and holder.get("kind") == "session" and not args.flag("--end"):
                 _alive, _probe = writer_mod.probe_holder(record)
                 if _alive is False and _probe.get("reason") in (
@@ -1633,10 +1726,16 @@ def create(ctx, args):
         if doc is not None:
             problems = validate_definition(doc, ctx.root, workflow_id=workflow_id)
         digest = "sha256:" + records.sha256_hex(text.encode("utf-8"))
-        steps = {step.get("id"): "applicable" for step in doc.get("steps") or []
-                 if isinstance(step, dict) and step.get("id")} if doc else {}
+        # 校验不通过时不再枚举坏定义（steps/inputs 可能是错误形状）——已算出的字段问题
+        # 就是草稿的结论（r8 #28：创建入口曾绕过预检继续迭代，退出 70）。
+        steps = {}
+        inputs = {}
+        if doc is not None and not problems:
+            steps = {step.get("id"): "applicable" for step in doc.get("steps") or []
+                     if isinstance(step, dict) and step.get("id")}
+            inputs = {name: "TODO" for name in (doc.get("inputs") or {})}
         skeleton = {"definition_id": workflow_id, "definition_digest": digest,
-                    "inputs": {name: "TODO" for name in ((doc or {}).get("inputs") or {})},
+                    "inputs": inputs,
                     "steps": steps}
         return codes_mod.result(
             "WF_OK", object={"id": workflow_id},
@@ -1681,7 +1780,10 @@ def create(ctx, args):
                                "expected": f"{USER_WORKFLOWS_REL}/{workflow_id}.md"})
     if doc is not None:
         problems = validate_definition(doc, ctx.root, workflow_id=workflow_id)
-    problems = problems + creation_problems(creation, doc)
+    # 定义自身不合法时不再消费它（creation_problems 会枚举 steps/inputs）；字段问题已经
+    # 足够让人修定义，后续创建检查留到定义合法之后（r8 #28）。
+    if not problems:
+        problems = problems + creation_problems(creation, doc)
     if problems:
         raise DefinitionError("WF_DEFINITION_INVALID",
                               {"problems": problems, "reason": "creation or definition invalid"})

@@ -41,7 +41,7 @@
    "from": [{"status": "not_started", "phase": "plan"}],
    "to": [{"status": "in_progress", "phase": "execute"}],
    "notes": "首次开工：固定 baseline_head 并保存 entry_snapshot；核对 §2.3 开工顺序全部成立",
-   "fail_codes": ["WF_APPROVAL_MISSING", "WF_DEPENDENCY_UNMET", "WF_VERIFICATION_UNREADY", "WF_WIP_UNRESOLVED", "WF_SEMANTIC_DECISION"]
+   "fail_codes": ["WF_APPROVAL_MISSING", "WF_DEPENDENCY_UNMET", "WF_VERIFICATION_UNREADY", "WF_SEMANTIC_DECISION", "WF_WORKSPACE_UNRESOLVED", "WF_SCOPE_VIOLATION", "WF_CAPABILITY_UNAVAILABLE", "WF_TEMPLATE_INCOMPLETE", "WF_RECORD_INVALID"]
   },
   {
    "id": "reenter-execute",

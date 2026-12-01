@@ -26,6 +26,33 @@ ACTIONS = {
     "repo_rules": "环境级规则变更（仓库级规则文件）",
 }
 
+# 授权文件里"声明路径"的取值键集（唯一权威，2026-12-01 F-#1 修正）：`covers`（消费端）
+# 与 `scope._expand_authorization_patterns`（classify 端）必须读**同一**键集——
+# 此前 covers 额外认 `changes`（含 dict 条目的 .get("path") 提取），classify 只认三个纯
+# 字符串键；同一份授权在两侧得出不同结论，Check 准备段按 delivery_set 改写 f 桶、
+# 定稿段按 classify 原始 f 桶重算 → 确定性 WF_CHECK_STALE 死循环（错误归因是假的）。
+# dict 条目按 `path` 字段提取（历史授权文件用过 [{path: ...}] 形态）。
+DECLARED_PATH_KEYS = ("paths", "path", "subject", "changes")
+
+
+def declared_patterns(payload):
+    """从授权 payload 提取声明路径模式（str 或 dict.path→str；空值丢弃）。
+
+    `covers` 与 classify 的 expand 模式都从这里取——单一实现，两端口径不再漂移。
+    """
+    if not isinstance(payload, dict):
+        return []
+    declared = []
+    for key in DECLARED_PATH_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str):
+            declared.append(value)
+        elif isinstance(value, list):
+            declared.extend(item for item in value
+                            if isinstance(item, (str, dict)))
+    extracted = [item.get("path") if isinstance(item, dict) else item for item in declared]
+    return [str(item) for item in extracted if item]
+
 # 入库保留项 = `protocol/redaction.json` 中 `effect=keep` 的语义标签在代码里的字段映射。
 # 其余字段（含未知字段、嵌套字典、明细清单）一律丢弃并留下 `dropped_keys`——黑名单做不到
 # "未知字段不泄漏"，dogfood 里 `quote` 与嵌套字典的敏感原文就是这样进 committed 的。
@@ -374,16 +401,7 @@ def covers(task_dir, action, paths, *, root=None):
     payload = require(task_dir, action)
     if payload is None:
         return False, sorted(paths or [])
-    declared = []
-    for key in ("paths", "path", "subject", "changes"):
-        value = payload.get(key)
-        if isinstance(value, str):
-            declared.append(value)
-        elif isinstance(value, list):
-            declared.extend(str(item) for item in value
-                            if isinstance(item, (str, dict)))
-    declared = [item.get("path") if isinstance(item, dict) else item for item in declared]
-    declared = [str(item) for item in declared if item]
+    declared = declared_patterns(payload)
     # 展开为空的模式视为**确认不可用**：人确认了一片不存在的区域，不能算覆盖。
     # 例外（八轮审查 P0-1）：删除类 + 内容留档——确认时存在的文件（留了摘要）现在已删，
     # 模式匹配不到是**删除本身的效果**，不算"确认不可用"；否则删除确认永远过不了门禁。

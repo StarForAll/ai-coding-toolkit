@@ -189,6 +189,29 @@ def holder_mark(root):
     return fields or None
 
 
+def stat_fields(raw):
+    """`/proc/<pid>/stat` 的唯一解析实现：从**最后一个** `)` 之后切分字段。
+
+    comm（第 2 字段）可含空格与括号（`prctl(PR_SET_NAME)` 允许），整行按空白切分会让
+    第 22 字段错位；授予与探测读同一字段必须走这里（2026-12-01 r1 审查 R1-01：两处解析
+    不一致时活持有者会被误判成 PID 复用）。返回 `{comm, state, ppid, session, tty_nr, start}`；
+    字段不足抛 ValueError（调用方按不可判处理）。
+    """
+    close = raw.rindex(")")
+    comm = raw[raw.index("(") + 1:close]
+    fields = raw[close + 2:].split()
+    if len(fields) <= 19:
+        raise ValueError("short stat line")
+    return {"comm": comm, "state": fields[0], "ppid": int(fields[1]),
+            "session": int(fields[3]), "tty_nr": int(fields[4]), "start": fields[19]}
+
+
+def stat_record(pid):
+    """读并解析 `/proc/<pid>/stat`；进程不存在抛 FileNotFoundError，读不到抛 OSError。"""
+    with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as handle:
+        return stat_fields(handle.read())
+
+
 def proc_state(pid):
     """读 /proc/<pid>/stat 的三态事实：`(state, start)`，state ∈ running|gone|unknown。
 
@@ -196,15 +219,12 @@ def proc_state(pid):
     不可读、字段不足都是 `unknown`——不可判不得当判死（2026-11-30 复核 F6）。
     """
     try:
-        with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8") as handle:
-            fields = handle.read().split()
+        record = stat_record(pid)
     except FileNotFoundError:
         return "gone", None
     except (OSError, ValueError, TypeError):
         return "unknown", None
-    if len(fields) <= 21:
-        return "unknown", None
-    return "running", fields[21]
+    return "running", record["start"]
 
 
 def proc_start(pid):

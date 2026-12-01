@@ -18,13 +18,13 @@ user-invoked: true
    - `WF_IDENTITY_UNRESOLVED`：停，按 facts 核实宿主身份能力。自动模式会为本会话签发 `issued_id`；
      旧对象的绑定已到终态、人想换新会话身份时用 `wf.py enable --new-session`（宿主无关轮换：
      旧附件/绑定保留为历史，新对象用 `task-new` 选择；对象仍在途会被 `WF_BINDING_MISMATCH` 拒并给出口）。
-     宿主提供会话标识的平台（部署表 session_identity 声明）由适配层自动映射，`/clear` 后新会话标识
+     宿主提供会话标识的平台由适配层映射（安装记录 `platforms` 清单 + 宿主映射文件，见会话身份一节；当前仅 codex 有已交付适配层），`/clear` 后新会话标识
      使宿主身份换新；宿主标识缺位时同边界按在途会话续用（`host_identity_present`/`session_provider`
      facts 如实报告），在途期内 /clear 仍不可区分是已声明边界。
 2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：只恢复原对象，不换对象。人想开新任务时：旧对象已终态，或**暂停或未开工、已释放写权且没有保留 WIP**的，用 `wf.py enable --new-session` 在本边界换新会话后选择下一对象（`task-new`/`bind`；宿主无关）。如果 `stop --decision` 选了保留 WIP，写权虽释放、该 WIP 仍锁住新对象：先 `bind --task <旧任务>` → `writer acquire`（绑定早退不取写权）→ `task-resume` 处置，或由人实际提交/移走/具名承接后再换对象；**不要直接 task-new**。写权未释放的在途对象也拒绝轮换。**不要用 `task-new` 试探**——对象在途时它只会报 `WF_BINDING_MISMATCH` 并给出口。
 3. 未绑定：由人选择
    - 新项目首次接入：先 `task-new --kind initialize` 建立基线/配置/spec 骨架；**存量接入先请人调用 `/wf-bootstrap`**（`user-invoked`，AI 不代建该入口），由它清点本地事实并引导 `task-new --kind bootstrap`。普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（含 index 与 checklist 文件）。
-   **项目配置的 `python_executable` 只在人已在本机终端执行 `confirm-executor`（对应 scope）后提案；未确认就省略该键（解析顺序是项目键 → 全局 `~/.wf/config.json` 同名键 → 系统 `python3`，**不等于系统 python3**；见 session-flow 执行器）。** 非交互会话写该键会让项目所有命令（含初始化本身）在下次解析时被 `WF_EXECUTOR_UNCONFIRMED` 阻断，而确认动作要求 TTY——AI 无法代确认。实际顺序是：先起草 PRD 并把这三条路径（`.wf/spec/**` 覆盖骨架文件）写进已批准 `touch_paths` → `task-approve` → `task-start` → 把三份产物作为草案写入工作树 → 用 `baseline-apply` 的只读预览取提案摘要（入口从工作树读内容）→ 请人把该摘要写进批准决定 → 用同一命令应用（回显“已一致”表示无需再写，不是没应用；旗标与回显字段见 `wf help baseline-apply`）。再 Check/归档（bootstrap 存量接入同形）；
+   **项目配置的 `python_executable` 按"提案→批准→写入→确认"顺序**（顺序与失配后果的完整论述见 `wf-bootstrap`——唯一完整定义位；system/global 键才是"先确认再配置"；确认要求 TTY，AI 不能代确认）。 非交互会话写该键会让项目所有命令（含初始化本身）在下次解析时被 `WF_EXECUTOR_UNCONFIRMED` 阻断，而确认动作要求 TTY——AI 无法代确认。实际顺序的完整论述见 `wf-bootstrap`（初始化与存量接入共用的唯一完整定义位）：核心是先起草 PRD（含三件套路径进 `touch_paths`）→ 人批准 → 开工 → 草案写入工作树 → `baseline-apply` 预览取骨架（`facts.draft` 预填客观字段）→ 人填语义字段后应用 → Check → 归档。旗标与回显字段见 `wf help baseline-apply`；
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`handover_pending` 表示对象在交接中间态）；
    - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时

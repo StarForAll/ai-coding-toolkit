@@ -122,10 +122,33 @@ def subject_tokens(subject):
 
 
 def subject_mentions(subject, target):
-    """`subject` 是否以**整词**覆盖 `target`（`api` 不覆盖 `api-docs`）。"""
+    """`subject` 是否以**整词**覆盖 `target`（`api` 不覆盖 `api-docs`）。
+
+    整词 = 目标作为连续片段出现，且两侧是分隔符（空白与 `,，;；、|`）或字符串边界。
+    多词 id（如 `csv totals`）因此能被忠实转录的决定覆盖——按 token 相等判定时，批准
+    通过的 id 永远匹配不到自己生成的草稿（2026-12-01 r2 审查 #13）。数组形态逐元素按
+    同一规则核，不要求元素本身是单 token。
+    """
     if not isinstance(target, str) or not target:
         return False
-    return target in subject_tokens(subject)
+    if isinstance(subject, list):
+        items = [str(item) for item in subject]
+    elif isinstance(subject, str):
+        items = [subject]
+    else:
+        return False
+    for item in items:
+        start = 0
+        while True:
+            index = item.find(target, start)
+            if index < 0:
+                break
+            before = item[index - 1] if index > 0 else ""
+            after = item[index + len(target)] if index + len(target) < len(item) else ""
+            if (not before or SUBJECT_SPLIT.match(before)) and (not after or SUBJECT_SPLIT.match(after)):
+                return True
+            start = index + 1
+    return False
 
 
 def registered() -> dict:
