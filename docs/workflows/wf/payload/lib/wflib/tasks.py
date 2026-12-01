@@ -402,6 +402,152 @@ def validate_plan_block(block):
     return errors
 
 
+def definition_human_ids(execution):
+    """执行契约（定义固定快照）拥有的人签对象 id。
+
+    组成：步骤/动作人判点、动作 id、步骤直接验收（空 `verification_ids`）——最后一项会
+    镜像进 plan.acceptance，但它的**出处是定义**，改 PRD 会违反镜像（r7 审查 #26 证据 B）。
+    """
+    ids = []
+    execution = execution or {}
+    for point in execution.get("human_points") or []:
+        if isinstance(point, dict) and point.get("id"):
+            ids.append(str(point["id"]))
+    for entry in execution.get("actions") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("id"):
+            ids.append(str(entry["id"]))
+        for point in entry.get("human_points") or []:
+            if isinstance(point, dict) and point.get("id"):
+                ids.append(str(point["id"]))
+    ids.extend(step_acceptance_ids(execution))
+    return ids
+
+
+def step_acceptance_ids(execution):
+    """步骤直接验收（空 `verification_ids`）的 id：定义声明、镜像进 plan.acceptance。"""
+    ids = []
+    step = (execution or {}).get("step") or {}
+    for item in step.get("acceptance") or []:
+        if (isinstance(item, dict) and item.get("id")
+                and not item.get("verification_ids")):
+            ids.append(str(item["id"]))
+    return ids
+
+
+def definition_verification_ids(execution):
+    """定义声明并镜像进 plan 的验证 id（用于把 plan 的 manual 项归到定义出处）。"""
+    ids = []
+    for item in (execution or {}).get("verifications") or []:
+        if not isinstance(item, dict):
+            continue
+        stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else {}
+        resolved = stored.get("verification_id") or item.get("id")
+        if isinstance(resolved, str) and resolved:
+            ids.append(resolved)
+    return ids
+
+
+def _human_id_entries(plan, execution=None):
+    """人签对象的 `(id, 出处)` 列表（保留重复：同名跨来源要能被看见并分档）。
+
+    出处按**每一处声明**判，不从 id 字符串反推：plan 的 manual/直接验收若来自定义声明
+    （步骤验证或步骤直接验收），出处记 `definition`；PRD 自增项记 `plan`；执行契约里的
+    人判点/动作记 `definition`（r7 审查 #26 证据 A）。
+    """
+    acceptance_ids = set(step_acceptance_ids(execution))
+    verification_ids = set(definition_verification_ids(execution))
+    entries = []
+    for item in plan.get("verifications") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        invocation = item.get("invocation")
+        if isinstance(invocation, dict) and invocation.get("kind") == "manual":
+            vid = str(item.get("id"))
+            entries.append((vid, "definition" if vid in verification_ids else "plan"))
+    for item in plan.get("acceptance") or []:
+        if isinstance(item, dict) and item.get("id") and not item.get("verification_ids"):
+            aid = str(item.get("id"))
+            entries.append((aid, "definition" if aid in acceptance_ids else "plan"))
+    for item in (execution or {}).get("human_points") or []:
+        if isinstance(item, dict) and item.get("id"):
+            entries.append((str(item["id"]), "definition"))
+    for entry in (execution or {}).get("actions") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("id"):
+            entries.append((str(entry["id"]), "definition"))
+        for point in entry.get("human_points") or []:
+            if isinstance(point, dict) and point.get("id"):
+                entries.append((str(point["id"]), "definition"))
+    return entries
+
+
+def human_object_ids(plan, execution=None):
+    """一份 Check 里可被人签决定覆盖的对象 id（唯一集合）。
+
+    决定的对象边界按这个集合判定——消费侧 `check._decision_binds` 要求一份决定恰好
+    命中其中一个（r4 审查 #25）。
+    """
+    return sorted({item for item, _source in _human_id_entries(plan, execution)})
+
+
+def ambiguity_pairs(plan, execution=None):
+    """人签对象 id 的冲突对，并标出来源归属（定义/规划）。
+
+    定义侧（步骤人判点、动作 id、步骤直接验收）与规划侧（manual 验证、直接验收）的 id
+    都按 `decisions.subject_mentions` 的分隔符边界消费决定；两两互相包含时同一份 subject
+    会同时覆盖两处（同名 r1 R1-02、异名包含 r3 #22、跨 plan/步骤契约 r4 #25）。归属用于
+    出口分档：两边都来自定义 → 只能改定义/终止实例；一边规划一边定义 → 可只改 PRD
+    （r6 审查 #26 证据 B）。
+    """
+    from . import decisions as decisions_mod
+
+    entries = _human_id_entries(plan, execution)
+    pairs = []
+    for index, (first, first_source) in enumerate(entries):
+        for second, second_source in entries[index + 1:]:
+            if not (decisions_mod.subject_mentions(first, second)
+                    or decisions_mod.subject_mentions(second, first)):
+                continue
+            owned = [first_source == "definition", second_source == "definition"]
+            pairs.append({
+                "ids": sorted({first, second}),
+                "sources": [first_source, second_source],
+                "definition_owned": all(owned),
+                "plan_owned": not any(owned),
+                "mixed": any(owned) and not all(owned),
+            })
+    return pairs
+
+
+def ambiguous_human_ids(plan, execution=None):
+    """冲突涉及的全部 id（准入拒绝用；单对象绑定的完整判据在 `check._decision_binds`）。"""
+    return sorted({item for pair in ambiguity_pairs(plan, execution) for item in pair["ids"]})
+
+
+def human_id_conflict(plan, execution=None):
+    """冲突事实与按来源分档的出口：返回 `(ids, pairs, exits)`；无冲突时 ids 为空。"""
+    pairs = ambiguity_pairs(plan, execution)
+    if not pairs:
+        return [], [], []
+    ids = sorted({item for pair in pairs for item in pair["ids"]})
+    exits = []
+    if any(pair["definition_owned"] for pair in pairs):
+        exits.append("冲突双方都来自已固定的定义（步骤人判点/动作/直接验收）：`run terminate` "
+                     "处置该实例后按修正定义重建（改 PRD 改不掉这些 id）")
+        exits.append("或改定义后重新 prepare/run create")
+    if any(pair["mixed"] for pair in pairs):
+        exits.append("改 PRD 一侧的人签 id（与定义项不再互相包含）后重新生成草稿并批准，保留实例")
+        exits.append("定义侧 id 也可改，但需重新 prepare/run create")
+        exits.append("已批准的旧规划：先 `task-replan` 回 Plan 再改 PRD 侧 id 重新批准")
+    if any(pair["plan_owned"] for pair in pairs):
+        exits.append("改 PRD 的人签 id（互相不再包含）后重新批准")
+        exits.append("已批准的旧规划：先 `task-replan` 回 Plan 再改 id 重新批准")
+    return ids, pairs, exits
+
+
 def near_plan_q_lines(text):
     """含 `plan-q-` 但不匹配规范起始行的行（近似格式，不静默丢弃）。
 
@@ -1280,6 +1426,53 @@ def startup_check(ctx, task=None, *, exclude_ids=()):
     return ordered + ([reassess_finding] if reassess_finding else [])
 
 
+def _rework_lineage(ctx, task, touch_paths):
+    """返工谱系交付判定（2026-12-01 人裁 ①）：R 全部归档且交付路径覆盖 T 的批准触碰面。
+
+    返回 `(fact, detail)`：满足时 fact 记 `{mode: "rework-lineage", covering_reworks, covered_paths}`；
+    不满足时 detail 给失败 facts（成员/覆盖/缺口），供 Check 出口说明剩余面。
+    交付路径取 R 归档提交里带 R trailer 的路径（`scope.attributed_paths`），覆盖按
+    `paths.subsumes(p, g)`（可证包含，与 §3.4 同一算法）。
+    """
+    from . import paths as paths_mod
+    from . import scope as scope_mod
+
+    members = rework_set(ctx.root, task.get("id"))
+    if not members:
+        return None, None
+    ids = sorted(str(item.get("id")) for item in members)
+    if any(item.get("status") != "archived" for item in members):
+        return None, {"members": ids, "reason": "rework set not all archived"}
+    delivered = set()
+    for member in members:
+        start = (member.get("entry_snapshot") or {}).get("head_at_entry") or member.get("baseline_head")
+        if not start:
+            return None, {"members": ids, "reason": "rework baseline unknown"}
+        delivered.update(scope_mod.attributed_paths(ctx.root, member.get("id"), start))
+    uncovered = [pattern for pattern in touch_paths
+                 if not any(paths_mod.subsumes(path, pattern) for path in delivered)]
+    if uncovered:
+        return None, {"members": ids, "uncovered": uncovered,
+                      "covered_paths": sorted(delivered)}
+    # 受验内容只取 T 批准触碰面内的 R 交付：R 可能合法地同时交付范围外文件，那部分
+    # 不是 T 的验收内容，其变更不应让 T 的 Check 失效（r10 审查 #33）。
+    covered = sorted(path for path in delivered
+                     if any(paths_mod.subsumes(path, pattern) for pattern in touch_paths))
+    return {"mode": "rework-lineage", "covering_reworks": ids,
+            "covered_paths": covered}, None
+
+
+def rework_lineage_paths(ctx, task):
+    """谱系放行时的受验路径（Check 内容域/锚点消费）；未放行返回空列表。
+
+    这些路径是 R 的提交归属，**不**进入 T 的 `delivery_set`（提交授权边界不变）；
+    但它们是 T 的验收实际检验过的内容，必须进入内容指纹与检查锚点，否则交付后文件
+    再变，归档仍会消费旧 Check（r9 审查 #30）。
+    """
+    fact, _detail = _rework_lineage(ctx, task, approved_touch_paths(task))
+    return list((fact or {}).get("covered_paths") or [])
+
+
 def work_satisfied_fact(ctx, task):
     # 统一走批准面判定：快照缺失/损坏即 WF_RECORD_INVALID，不把损坏记录折叠成空批准面（第十二轮复审 M-1）
     try:
@@ -1315,7 +1508,17 @@ def work_satisfied_fact(ctx, task):
                    and _removal_attributed(ctx, path, task, receipts)]
         if removed:
             return True, None, {"mode": "removal", "paths": sorted(removed)}
-        return False, "WF_CHECK_FAILED", {"reason": "no delivered artifact found in workspace"}
+        lineage_fact, lineage_detail = _rework_lineage(ctx, task, touch_paths)
+        if lineage_fact:
+            return True, None, lineage_fact
+        exits = ["本任务仍有未交付的批准触碰面：实施剩余面后重跑 task-check（暂停时先 task-resume）",
+                 "若剩余面确由返工交付覆盖：核对 R 的交付路径与 T 的触碰面（谱系放行要求 R 全部归档"
+                 "且每个触碰面都有 R 的交付路径）"]
+        facts = {"reason": "no delivered artifact found in workspace"}
+        if lineage_detail:
+            facts["lineage"] = lineage_detail
+            exits.insert(0, "返工集合尚未全部归档或交付未覆盖全部触碰面：完成剩余返工/续做后重跑 task-check")
+        return False, "WF_CHECK_FAILED", dict(facts, exits=exits)
     return True, None, {"objects": existing}
 
 
@@ -2225,15 +2428,36 @@ def _approval_warnings(complexity, confirmed_source, tdd, tdd_source, review_env
     return warnings or None
 
 
+def _declaration_landing_map(execution):
+    """定义验证声明 id → plan 落点 id（`stored_in.verification_id`，缺省为声明 id 自身）。
+
+    2026-12-01 人裁：声明 id 是定义侧身份，plan 侧唯一引用是落点 id。验证镜像、验收引用
+    与 Check 消费共用这一张映射，避免同一关系在三处各解一次（r9 审查 #31）。
+    """
+    mapping = {}
+    for item in (execution or {}).get("verifications") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else {}
+        landing = stored.get("verification_id")
+        # 落点 id 必须是字符串（定义校验已拒坏形状）；旧快照的坏值按缺省回退到声明 id，
+        # 与 Check 的消费判据一致（r10 审查 #34）。
+        mapping[str(item["id"])] = landing if isinstance(landing, str) and landing else str(item["id"])
+    return mapping
+
+
 def step_acceptance_problems(execution, plan):
     """定义步骤的结构化验收必须镜像进任务 PRD 的 acceptance（唯一判据）。
 
     纯文本 acceptance 是起草指引，不在此核；带 `id` 的条目是定义给出的可机械比对声明。
+    验收的 `verification_ids` 引用定义侧声明 id，比对前经落点映射解析到 plan 侧引用
+    （r9 审查 #31：声明 `v1` + 落点 `pv1` 时，plan 只写 `pv1` 必须能批准）。
     """
     step = (execution or {}).get("step") or {}
     entries = step.get("acceptance") or []
     approved = {item.get("id"): item for item in (plan.get("acceptance") or [])
                 if isinstance(item, dict) and item.get("id")}
+    landing = _declaration_landing_map(execution)
     problems = []
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("id"):
@@ -2242,8 +2466,8 @@ def step_acceptance_problems(execution, plan):
         if target is None:
             problems.append({"id": entry["id"], "reason": "missing from plan.acceptance"})
             continue
-        refs = set(entry.get("verification_ids") or [])
-        got = set(target.get("verification_ids") or [])
+        refs = {landing.get(str(ref), str(ref)) for ref in (entry.get("verification_ids") or [])}
+        got = {str(ref) for ref in (target.get("verification_ids") or [])}
         if not refs.issubset(got):
             problems.append({"id": entry["id"], "reason": "verification_ids not covered",
                              "required": sorted(refs), "approved": sorted(got)})
@@ -2251,20 +2475,29 @@ def step_acceptance_problems(execution, plan):
 
 
 def step_verification_problems(execution, plan):
-    """实例步骤声明的 verification id/consume_at 必须镜像进已批准 plan（批准时核）。"""
-    step = (execution or {}).get("step") or {}
+    """实例步骤声明的验证经**落点 id** 镜像进已批准 plan（批准时核）。
+
+    声明 id 是定义侧身份（步骤内人签对象、替代映射等都在定义侧消费）；plan 侧引用键是
+    声明的持久落点 `stored_in.verification_id`（缺省为声明 id 自身）。2026-12-01 人裁：
+    以落点 id 为唯一 plan 侧引用——声明 id 不要求在 plan 中重现，否则同一检查在 plan 里
+    有两把键，冲突识别（落点）与批准镜像（声明 id）互相打架（r8 审查 #26）。
+    """
     declared = [item for item in (execution or {}).get("verifications") or []
                 if isinstance(item, dict) and item.get("id")]
     approved = {item.get("id"): item for item in (plan.get("verifications") or [])
                 if isinstance(item, dict) and item.get("id")}
+    landing = _declaration_landing_map(execution)
     problems = []
     for item in declared:
-        target = approved.get(item["id"])
+        resolved = landing.get(item["id"], item["id"])
+        target = approved.get(resolved)
         if target is None:
-            problems.append({"id": item["id"], "reason": "missing from plan.verifications"})
+            problems.append({"id": item["id"], "resolved": resolved,
+                             "reason": "missing from plan.verifications"})
             continue
         if item.get("consume_at") and target.get("consume_at") != item.get("consume_at"):
-            problems.append({"id": item["id"], "reason": "consume_at mismatch",
+            problems.append({"id": item["id"], "resolved": resolved,
+                             "reason": "consume_at mismatch",
                              "required": item.get("consume_at"),
                              "approved": target.get("consume_at")})
     return problems
@@ -2342,11 +2575,27 @@ def cmd_task_approve(ctx, args):
             if _touch:
                 problems.append({"invalid_touch_paths": [{"entry": entry, "reason": reason}
                                                          for entry, reason in _touch]})
+            # 人签项 id 唯一：直接验收与 manual 验证同 id 时一条决定会同时满足两处
+            # （2026-12-01 r1 审查 R1-02）。判据在 `ambiguous_human_ids` 一处，这里只做
+            # 批准期准入；解析器保持纯结构（遗留规划的 replan/gate 仍要能读旧 PRD）。
+            _ambiguous, _pairs, _conflict_exits = human_id_conflict(_block, task.get("execution"))
+            if _ambiguous:
+                problems.append({"ambiguous_human_ids": _ambiguous,
+                                 "definition_owned": any(pair["definition_owned"] for pair in _pairs),
+                                 "pairs": _pairs,
+                                 "exits": _conflict_exits,
+                                 "reason": "human-signed ids overlap: one decision would cover "
+                                           "both items; give them non-overlapping ids"})
         if problems:
+            _definition_conflict = any(item.get("definition_owned") for item in problems
+                                       if isinstance(item, dict))
             raise TaskError("WF_TEMPLATE_INCOMPLETE", {
                 "problems": problems,
-                "next_": "先修 PRD（模板标记/plan 块/占位值/touch_paths）再生成批准草稿；"
-                         "正式批准会按同一判据拒绝",
+                "next_": ("冲突来自工作流定义（步骤人判点/动作 id）：改定义后重新 prepare/run create；"
+                          "已固定的实例先 `run terminate` 再按修正定义重建"
+                          if _definition_conflict else
+                          "先修 PRD（模板标记/plan 块/占位值/touch_paths）再生成批准草稿；"
+                          "正式批准会按同一判据拒绝"),
             })
         # 复杂度提议与生效 TDD 是入口按事实算出的（机制稿 §2.3「先提出复杂度/TDD 交人同批确认」）：
         # 草稿把它们连同四项条件的理由一起给出，并把两值写进 approve 条目的 plan 骨架——
@@ -2585,6 +2834,16 @@ def cmd_task_approve(ctx, args):
             block, errors = parse_plan_block(prd_text)
             if errors:
                 raise TaskError("WF_TEMPLATE_INCOMPLETE", {"problems": errors})
+            _ambiguous, _pairs, _conflict_exits = human_id_conflict(block, task.get("execution"))
+            if _ambiguous:
+                raise TaskError("WF_TEMPLATE_INCOMPLETE", {
+                    "problems": [{"ambiguous_human_ids": _ambiguous,
+                                  "definition_owned": any(pair["definition_owned"] for pair in _pairs),
+                                  "pairs": _pairs,
+                                  "reason": "human-signed ids overlap: one decision would cover "
+                                            "both items; give them non-overlapping ids"}],
+                    "exits": _conflict_exits,
+                })
             from . import templates as templates_mod
 
             markers = [{"kind": "required-field", "field": field} for field, _offset in
@@ -2609,11 +2868,17 @@ def cmd_task_approve(ctx, args):
                               "再重新批准"]})
             _verification_problems = step_verification_problems(task.get("execution"), block)
             if _verification_problems:
+                _exits = ["把定义步骤的 verification id 与 consume_at 写进 PRD 机读块的 verifications，"
+                          "再重新批准"]
+                if any(not isinstance(((item.get("stored_in") or {}).get("verification_id")), str)
+                       for item in (task.get("execution") or {}).get("verifications") or []
+                       if isinstance(item, dict) and (item.get("stored_in") or {}).get("verification_id") is not None):
+                    _exits.insert(0, "定义声明的落点 id 不是字符串（旧快照坏值）：改定义后重新 prepare/run create；"
+                                     "已固定实例先 `run terminate` 再重建")
                 raise TaskError("WF_SEMANTIC_DECISION", {
                     "reason": "instance step verifications not mirrored in plan.verifications",
                     "problems": _verification_problems,
-                    "exits": ["把定义步骤的 verification id 与 consume_at 写进 PRD 机读块的 verifications，"
-                              "再重新批准"]})
+                    "exits": _exits})
             # 四项条件先汇总，再定分级；人工指定只能降级且须给理由与证据
             extra = inputs.get("complexity_conditions") or {}
             proposed, reasons = _complexity_proposal(ctx, task, block, extra)
@@ -3209,11 +3474,9 @@ def cmd_task_start(ctx, args):
                           "已在 Finish：走收工归档（wf-finish/archive）",
                           "要改规划：task-replan → task-approve → task-start"]})
         if task.get("paused") or task.get("suspended"):
-            raise TaskError("WF_ACTION_INCOMPLETE",
-                            {"reason": "task is paused or suspended",
-                             "paused": task.get("paused"), "suspended": task.get("suspended"),
-                             "exits": ["先 `wf task-resume --task <id>` 恢复（暂停不解除绑定/写权），再重跑 task-start"]},
-                            next_="先 task-resume 恢复任务，再重跑 task-start")
+            _facts, _next = pause_suspend_refusal(task, "再重跑 task-start")
+            raise TaskError("WF_ACTION_INCOMPLETE", dict(_facts, reason="task is paused or suspended"),
+                            next_=_next)
         blockers = dependency_blockers(ctx.root, task)
         if blockers:
             raise TaskError("WF_DEPENDENCY_UNMET", {"unmet": blockers})
@@ -4241,11 +4504,9 @@ def _single_verification(ctx, task_id, verification_id):
             raise TaskError("WF_SEMANTIC_DECISION",
                             {"reason": "check requires in_progress", "status": task.get("status")})
         if task.get("paused") or task.get("suspended"):
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "task is paused or suspended",
-                             "paused": task.get("paused"), "suspended": task.get("suspended"),
-                             "exits": ["先 `wf task-resume --task <id>` 恢复，再重跑 task-check --run-verification"]},
-                            next_="先 task-resume 恢复任务，再重跑单次验证运行")
+            _facts, _next = pause_suspend_refusal(task, "再重跑 task-check --run-verification")
+            raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
+                            next_=_next)
     try:
         _task_after, entry = check_mod.run_single_verification(ctx, task, verification_id)
     except check_mod.CheckError as exc:
@@ -4466,11 +4727,18 @@ def cmd_task_check(ctx, args):
         if task.get("status") != "in_progress":
             raise TaskError("WF_SEMANTIC_DECISION", {"reason": "check requires in_progress", "status": task.get("status")})
         if task.get("paused") or task.get("suspended"):
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "task is paused or suspended",
-                             "paused": task.get("paused"), "suspended": task.get("suspended"),
-                             "exits": ["先 `wf task-resume --task <id>` 恢复（暂停不解除绑定/写权），再重跑 task-check"]},
-                            next_="先 task-resume 恢复任务，再重跑 task-check")
+            _facts, _next = pause_suspend_refusal(task, "再重跑 task-check")
+            raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
+                            next_=_next)
+        # 人签对象冲突先于动作/交付门禁报出：否则遗留固定实例会先撞一个 pending action，
+        # 拿不到「终止实例/改定义」的可执行处置（r6 审查 #26 证据 C）。
+        _conflict_ids, _conflict_pairs, _conflict_exits = human_id_conflict(
+            task.get("plan") or {}, task.get("execution"))
+        if _conflict_ids:
+            raise TaskError("WF_SEMANTIC_DECISION", {
+                "reason": "human-signed ids overlap (plan/definition)",
+                "ids": _conflict_ids, "pairs": _conflict_pairs, "exits": _conflict_exits,
+            })
         _apply_debug_inputs(task, decisions, ctx.root, ctx.debug_threshold())
         # 动作结果由决定派生、且门禁按它判待办：必须在门禁求值**之前**落进内存态
         check_mod.apply_decisions_to_actions(ctx, task, decisions)
@@ -6304,10 +6572,9 @@ def cmd_baseline_apply(ctx, args):
                              "terminal": task.get("terminal")},
                             next_="对象结束后只报告结果；恢复未完成的归档动作走专用恢复分支")
         if task.get("paused") or task.get("suspended"):
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "task is paused or suspended", "paused": task.get("paused"),
-                             "suspended": task.get("suspended")},
-                            next_="先恢复任务再应用基线变更")
+            _facts, _next = pause_suspend_refusal(task, "再应用基线变更")
+            raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
+                            next_=_next)
         if task.get("phase") not in ("execute", "check", "finish"):
             raise TaskError("WF_SEMANTIC_DECISION",
                             {"reason": "baseline apply requires an executing task", "phase": task.get("phase")})
@@ -6712,6 +6979,31 @@ def reassess_write_right(ctx):
     holder = record.get("holder") or {}
     mine = record.get("state") == "held" and holder.get("id") == ctx.key()
     return mine, {"writer_state": record.get("state"), "writer_holder": holder.get("id")}
+
+
+def pause_suspend_refusal(task, suffix):
+    """暂停/挂起的恢复顺序（单一实现）：挂起先复评，暂停再恢复。
+
+    `task-resume` 只清 `paused`；`suspended` 由 `task-reassess` 在返工条件满足时清。
+    两者合报同一条 resume 出口，会让挂起任务永远被 Check 拦回（2026-12-01 r2 审查 #14）。
+    返回 `(facts, next_)`，调用方只补自己的错误码与动作后缀。
+    """
+    suspended = bool(task.get("suspended"))
+    paused = bool(task.get("paused"))
+    exits = []
+    if suspended:
+        exits.append("先 `wf task-reassess --task <id>` 复评（返工全部归档时清挂起；仍在等返工则保持挂起）")
+    if paused:
+        exits.append("再 `wf task-resume --task <id>` 清暂停（暂停不解除绑定/写权）")
+    if suspended and paused:
+        # 复评只清挂起、保留暂停：下一步还必须恢复，否则照 next 重跑会再撞一次暂停拒绝
+        # （r3 审查 #23）。
+        next_ = "先 task-reassess 复评任务，再 task-resume 清暂停，" + suffix
+    elif suspended:
+        next_ = "先 task-reassess 复评任务，" + suffix
+    else:
+        next_ = "先 task-resume 恢复任务，" + suffix
+    return {"paused": paused, "suspended": suspended, "exits": exits}, next_
 
 
 def reassess_problems(root, task):
@@ -7151,6 +7443,28 @@ def _pending_rework(root, task_id):
     return None
 
 
+def _archived_task_record(root, task_id):
+    """按 id 在归档区找记录，返回 `(record, directory)`；没有返回 None。
+
+    重试分支用它识别"R 已归档"：返工已完成，只补 T 侧事实，不重建 R。
+    归档区同 id 多份时不静默选一个——与 `task_dir` 同型的重复诊断。
+    """
+    _active, archived = _task_dirs(root)
+    matches = []
+    for path in archived:
+        record = records.load_json(os.path.join(path, "task.json"))
+        if isinstance(record, dict) and record.get("id") == task_id:
+            matches.append((record, path))
+    if not matches:
+        return None
+    if len(matches) > 1:
+        raise records.RecordInvalid(
+            f"duplicate task records for {task_id}: "
+            f"{[os.path.basename(item[1]) for item in matches]}"
+        )
+    return matches[0]
+
+
 def _rework_record(task_id, task, rework_id=None):
     """返工任务记录（续做时可强制沿用已登记意图里的 id）。"""
     record = new_task_record("ordinary", f"{task.get('title') or task_id}（返工）")
@@ -7233,6 +7547,7 @@ def cmd_task_rework(ctx, args):
         intent_active = (intent is not None
                          and intent.get("kind") == "task.rework"
                          and (bool(task.get("suspended")) or intent.get("state") != "done"))
+        archived_rework = None
         if intent_active:
             # 续做以**已登记意图**为准：R id 与决定都从 action 取，不另生成、不混两份决定
             # （机制稿 §5.1「首次失败重入从意图取这些值」；2026-11-30 复核 01/06/F4）。
@@ -7265,17 +7580,25 @@ def cmd_task_rework(ctx, args):
                 rework = pending
                 directory = task_dir(ctx.root, rework_id)
             else:
-                # 意图已落、R 目录未建（或记录不可读）：按固定 id 重建路径；
-                # 目录若已存在但不是可读记录，给受控碰撞出口，不让 rename 抛 TypeError。
-                rework = _rework_record(task_id, task, rework_id)
-                directory = join(ctx.root, f"{TASKS_REL}/{dir_name(rework_id, rework['title'])}")
-                if os.path.exists(directory):
-                    raise cli.CliError("WF_TARGET_COLLISION",
-                                       {"path": directory, "rework": rework_id,
-                                        "exits": ["核对并移走该目录（不是可读任务记录）后重跑",
-                                                  "若它属于本意图的残留发布，先确认内容再由人处置"]})
+                # 意图已落、R 已归档：返工本身已完成，重试只补 T 侧事实，**不得**按固定 id
+                # 再发布一份活动任务——同 id 双记录会让 task_dir 报重复、复评卡死
+                # （2026-12-01 r1 审查 R1-03）。
+                archived_rework = _archived_task_record(ctx.root, rework_id)
+                if archived_rework is not None:
+                    rework, directory = archived_rework
+                else:
+                    # 意图已落、R 目录未建（或记录不可读）：按固定 id 重建路径；
+                    # 目录若已存在但不是可读记录，给受控碰撞出口，不让 rename 抛 TypeError。
+                    rework = _rework_record(task_id, task, rework_id)
+                    directory = join(ctx.root, f"{TASKS_REL}/{dir_name(rework_id, rework['title'])}")
+                    if os.path.exists(directory):
+                        raise cli.CliError("WF_TARGET_COLLISION",
+                                           {"path": directory, "rework": rework_id,
+                                            "exits": ["核对并移走该目录（不是可读任务记录）后重跑",
+                                                      "若它属于本意图的残留发布，先确认内容再由人处置"]})
             staging = join(ctx.root, f"{TASKS_REL}/.staging-{rework_id}")
-            resumed, published = True, pending is not None
+            resumed = True
+            published = pending is not None or archived_rework is not None
         else:
             if task.get("suspended"):
                 raise TaskError("WF_SEMANTIC_DECISION",
@@ -7348,7 +7671,10 @@ def cmd_task_rework(ctx, args):
                 run = dict(run, sequence_changes=sequence,
                            cursor={"step_id": step_id, "task_id": rework_id})
                 runs_mod.save_run(ctx.root, run)
-    paused_for_handover = not same_instance
+    # R 已归档时返工本身已完成，只剩 T 侧复评：不释放写权，本会话直接 `task-reassess`。
+    # 仍按「换会话绑定 R」的出口会让 agent 白换一次会话、且 bind 归档 R 必被拒
+    # （2026-12-01 r2 审查 #03）。
+    paused_for_handover = not same_instance and not archived_rework
     released = False
     assertion_tail = None
     if paused_for_handover:
@@ -7379,7 +7705,11 @@ def cmd_task_rework(ctx, args):
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id,
                                  action_id=task["action"]["id"],
                                  action_state=task["action"]["state"]),
-        next_=("同一实例：cursor 已临时定位到 R，完成 R 后 task-reassess 恢复 T"
+        next_=("R 已归档：在本会话 `task-reassess --task " + task_id + "` 完成复评后 `run advance` 继续"
+               if archived_rework and same_instance else
+               "R 已归档：在本会话 `task-reassess --task " + task_id + "` 完成复评（写权保留，无需换会话）"
+               if archived_rework else
+               "同一实例：cursor 已临时定位到 R，完成 R 后 task-reassess 恢复 T"
                if same_instance else
                "T 已暂停且写权已释放；T 仍绑定本会话，当前会话不能 bind R——由人 `enable --new-session`"
                " 轮换到新会话后 `bind R`（或新开执行边界；R 须独立批准与开工，不消费 T 的批准）"),
@@ -7387,6 +7717,7 @@ def cmd_task_rework(ctx, args):
                "directory": os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
                "prerequisites": task["prerequisites"], "suspended": True,
                "same_instance": same_instance, "sequence_changes": sequence, "resumed": resumed,
+               "rework_archived": archived_rework is not None,
                "paused_for_handover": paused_for_handover, "released": released,
                "release_assertion": assertion_tail,
                "control_assertion": assertion})

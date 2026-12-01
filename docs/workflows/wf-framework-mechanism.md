@@ -22,7 +22,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 5262a2338f92468751458abc26fe94b6a68e1f293888e5c6936126d12dc14fe7 |
+| wf-framework-design.md | cfa4c581754babdefdde40bdc1ffeb0711248c29e85153be20bf465d4a483acf |
 | wf-framework-charter.md | 207f911f8bc14f56650c6b000e65702690d90385b5eff02e0e70e100dfabe03c |
 | wf-framework-design.index.md | f50856af5222b2801678ce5b1c48e8aac0e13cc76b05799331bf1606fd0f6c7a |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -242,7 +242,7 @@ PRD 是规划内容来源：正文写目标、范围、方案说明与不做项�
 |---|---|---|
 | `schema_version` | 正整数 1 | 记录格式版本随 artifacts 快照保留 |
 | `touch_paths` | 仓库相对 glob 数组；调查可显式为空，缺字段不等于空 | 全部通过本文 §3.1 后保存 plan.touch_paths |
-| `acceptance` | 非空 `{id, statement, verification_ids}` 数组；id 唯一，statement 非空，引用已声明验证 id | `acceptance_digest=H("wf-acceptance-v1", C(acceptance))` |
+| `acceptance` | 非空 `{id, statement, verification_ids}` 数组；id 唯一，statement 非空，引用已声明验证 id；**人签对象 id（空 `verification_ids` 的直接验收、manual 验证，含实例步骤的 `human_points` 与 `actions`）不得与另一人签对象 id 互相包含**，且**一份决定在消费时只能恰好命中一个对象**——`subject` 可同时提到两个互不包含的 id，命中多个时该决定不给任何一方作证据（批准入口按同一 id 集合拒绝包含关系，Check 对遗留计划 fail-closed 并给回 Plan 出口；消费侧按 `check._decision_binds` 判单对象绑定） | `acceptance_digest=H("wf-acceptance-v1", C(acceptance))` |
 | `verifications` | `{id, invocation, cwd, input_refs, required, consume_at}` 数组；id 唯一，required 为布尔，consume_at 为 start/check/finish | 原样形成 plan.verifications；检查结果另存 check.commands |
 
 invocation 取 `{kind: argv, argv: [字符串…]}` 或 `{kind: manual, criterion: 非空验收说明}`。前者是固定参数数组，不作输入插值或 shell 求值；项目既有脚本可作为获批 argv 调用。cwd 为 `.` 或项目内安全路径；input_refs 的全部引用类型、允许场景及秘密引用规则统一见本文 §7.1，普通任务只使用其中标明适用普通任务的类型。manual 供文档等人工可观察验收，其实际人判进入检查证据，不伪造 exit_code。开工时必须立即可运行的检查由 consume_at=start 指定；新测试设施可在规划中给出确定的未来路径/调用并标 check，消费前仍须核实。验收项允许 verification_ids 为空，但须由本任务 check.acceptance_results 中的实际人判证据覆盖，不能从空数组推出验收通过。
@@ -321,7 +321,7 @@ status 取 running/passed/failed/not_run/not_applicable；未结束的命令记 
 
 commands.verification_id 必须命中本次 plan.verifications 的唯一 id，invocation/cwd/input_refs/required 与批准项一致；每次 Check 对每个声明至多保存一个最终结果，调试重试过程用 evidence_ref 引用，不能用其他命令同名顶替；单次 Check 内的调试重试不产生多条 check_history failed 条目（每声明只存最终结果，重试到绿的形态不进入本文 §8.1 的机械检测口径，由 Execute 期声明兜底承载）。必要集合从批准规划计算，不能从实际结果里标 required 的子集反推。缺失必要结果、未知 id、重复最终结果或调用失配均不能 pass。argv 项 passed 须 ended_at 非空且 exit_code=0；manual 项 exit_code=null，须有同对象的人决定证据（决定须绑定经本文 §1.3 等价链归一的规划版本或批准对象摘要，以及当前 `content_digest`）；批准的不适用项以理由与适用依据记录，不伪装执行成功。
 
-acceptance_results 每项为 `{acceptance_id, verification_ids, decision, conclusion, evidence_refs}`，逐项覆盖当前批准 acceptance，不能遗漏或添加未知 id。verification_ids 与规划声明一致且其必要结果通过；列表为空时 decision 必须是针对该 acceptance_id、**经本文 §1.3 等价链归一**的规划版本（或批准对象摘要）、当前 check.anchor 与**当前 `content_digest`**（= status 的 `delivery.content_digest`）的实际人判 Decision，证据直接存于本项，不借内部自审结论补位。conclusion 取 passed/failed/pending；任一 failed/pending 或所需证据缺失使 Check 非 pass。该验收人判不替代最后人调用 finish，未改变业务验收也不凭空增加独立 reviewer。
+acceptance_results 每项为 `{acceptance_id, verification_ids, decision, conclusion, evidence_refs}`，逐项覆盖当前批准 acceptance，不能遗漏或添加未知 id。verification_ids 与规划声明一致且其必要结果通过；列表为空时 decision 必须是针对该 acceptance_id、**经本文 §1.3 等价链归一**的规划版本（或批准对象摘要）、当前 check.anchor 与**当前 `content_digest`**（= status 的 `delivery.content_digest`；status 的全任务摘要与分项摘要取同一内容域——交付集合 + 谱系受验路径）的实际人判 Decision，证据直接存于本项，不借内部自审结论补位。conclusion 取 passed/failed/pending；任一 failed/pending 或所需证据缺失使 Check 非 pass。该验收人判不替代最后人调用 finish，未改变业务验收也不凭空增加独立 reviewer。
 
 plan.tdd=true 且对象为可执行行为变更时，tdd_evidence 保存 `{assertion, red_command_ref, red_reason, green_command_ref, properties}`，核确有针对同一行为的红/绿运行，红不是环境启动失败，properties 分别说明可红、确定性、快速、可无人执行的依据。关闭时为 null；文档/调查按设计稿 §4.3 以独立可观察产物验证，记录适用性，不人为造失败命令。它不替代必要验证或内部双轴审查。
 
@@ -355,7 +355,7 @@ plan.tdd=true 且对象为可执行行为变更时，tdd_evidence 保存 `{asser
 
 锁内事务限定为控制记录读改写、预检及维护受控应用；业务编写、长时间测试与等人答复不长期持 OS 锁（2026-12-01 订正补例外：开工验证（`consume_at=start` 的 argv 验证）当前在锁内执行——十四轮 a-3 审查后保留该形态并以 `verification_timeout_seconds` 作上界缓解（超时=failed，2026-12-01 第七轮订正）；挂起需终止进程后重入，`status`/`gate`/`inspect` 不取锁仍可读。Check 的验证按三段式在锁外执行，两者形态差异属已登记例外，非漂移）。长操作由持久 writer 授权，开始/每个写入检查点/结束均核 generation；失去代次立即停止。直接工具写入仍受纪律限制，文件锁不会拦截所有编辑器。
 
-holder 的 pid 与进程启动线索来自实际执行入口。Linux 可读取 `/proc/<pid>/stat` 的 starttime 和本次系统启动标识来区分 PID 复用；信息不可读则标 unknown。它们只说明入口进程可观测状态，不等于长期 AI 会话活跃或停止；一次子命令正常退出也不释放会话写权。异常恢复结合持久持有事实、已落盘动作与存活探测（2026-11-30 修订：写权 holder 在授予时登记入口进程 pid/启动标识——`holder.process`，探测读它而非锁文件；探测判死（进程不在/PID 复用）时，`writer acquire` 在同一把锁内机械复位（代次+1、回执 `origin=auto-probe`）后正常授予，无需人工两步令牌；探测判活或不可判（无登记）仍按人的旧写者停止确认走 repair。2026-12-01 修正：逐命令 execve 的宿主里 CLI 进程 pid 必然先于会话死亡，登记 CLI pid 会让探针把活会话误判为已退出、任一 acquire 即机械夺权；授予改为登记**执行边界锚** `holder.session_anchor`（l1 会话 leader 的 sid/sid_start/boot，探测判死两态与复位口径不变——会话 leader 消失、机器重启或 sid 复用才判死），无边界锚的环境回退登记授予进程 pid。拿到 OS 锁但 writer=held/recovering 时，recovering 仍需原接收者或已授权恢复，held 且探测判死者按上述机械复位，不能直接授给新对象。
+holder 的 pid 与进程启动线索来自实际执行入口。Linux 可读取 `/proc/<pid>/stat` 的 starttime 和本次系统启动标识来区分 PID 复用；信息不可读则标 unknown。它们只说明入口进程可观测状态，不等于长期 AI 会话活跃或停止；一次子命令正常退出也不释放会话写权。异常恢复结合持久持有事实、已落盘动作与存活探测（2026-11-30 修订：写权 holder 在授予时登记入口进程 pid/启动标识——`holder.process`，探测读它而非锁文件；探测判死（进程不在/PID 复用）时，`writer acquire` 在同一把锁内机械复位（代次+1、回执 `origin=auto-probe`）后正常授予，无需人工两步令牌；探测判活或不可判（无登记）仍按人的旧写者停止确认走 repair。2026-12-01 修正：逐命令 execve 的宿主里 CLI 进程 pid 必然先于会话死亡，登记 CLI pid 会让探针把活会话误判为已退出、任一 acquire 即机械夺权；授予改为登记**执行边界锚** `holder.session_anchor`（l1 会话 leader 的 sid/sid_start/boot，探测判死两态与复位口径不变——会话 leader 消失、机器重启或 sid 复用才判死），无边界锚的环境回退登记授予进程 pid；交接接收（`handover.accept`）与 `acquire` 共用同一登记点，接收方同样落这份事实。拿到 OS 锁但 writer=held/recovering 时，recovering 仍需原接收者或已授权恢复，held 且探测判死者按上述机械复位，不能直接授给新对象。
 
 ### 4.2 写权状态转换
 
@@ -369,7 +369,7 @@ holder 的 pid 与进程启动线索来自实际执行入口。Linux 可读取 `
 | handover.cancel | 发起方在 recovering、接手方尚未 accept | generation+1，清空 handover、回 idle；接收者不能再 accept | 非发起方或已接收后拒绝（已接收只能 repair） |
 | handover.accept（状态不符） | accept 时 writer 非 recovering | 不写记录：idle/无 handover → `WF_BINDING_MISMATCH`（无待接收交接），已被他人持有 → `WF_WRITER_BUSY` | 码与 facts 的 writer_state 一致，不用"忙"描述"没有交接" |
 | maintenance.acquire | 人预览确认、旧写者已停止、工作区符合维护前置 | generation+1，held、maintenance holder | 未结维护组同路径冲突先处置 |
-| recover | 人确认旧写者停止与可恢复事实，代次/范围可证明；**会话持有者探测判死**（holder.process 判定）时免人确认 | 在原代次上递增，保持恢复中直到动作补齐/授予；探测判死的会话持有由 acquire 内联复位（回执 origin=auto-probe） | 无法证明则保留诊断和独立卸载出口 |
+| recover | 人确认旧写者停止与可恢复事实，代次/范围可证明；**会话持有者探测判死**（优先 `holder.session_anchor`，无锚回退 `holder.process`）时免人确认 | 在原代次上递增，保持恢复中直到动作补齐/授予；探测判死的会话持有由 acquire 内联复位（回执 origin=auto-probe） | 无法证明则保留诊断和独立卸载出口 |
 
 generation 在每次撤销和授予时变化；handover 保存失效代次供核对，交接中断由 repair 清空交接并恢复空闲（不另设工具内 stale 分支）；正常释放后再 acquire 是新路径，不复用显式接收许可。缓存中的 generation 只能用于比对，不能反写 writer。缺 writer 或缺锁且有既有记录不视为首次安装。
 
@@ -497,6 +497,8 @@ repair 先只读汇总对象原文的安全片段、Git 锚点、引用图、写
 
 同实例在 sequence_changes 保存 R 的原步骤、source_task=T、resume_task=T，cursor.task_id 临时定位 R，T 不自动 paused；R 完成并复评后，按已登记返回目标恢复 T，T 仍等待其他返工时仅报告等待。嵌套返工按这些来源引用恢复最近尚未完成的返回目标，不成为用户可编程的嵌套工作流。普通任务绑定则 T 显式暂停、保存交接/工作区并 release，新会话绑定 R。**R 是 T 的交接承接方**：T 的保留 WIP 不构成 R 取得写权的阻断，也不构成 R 的 Check 争抢（本文 §3.5/本文 §4.3 的返工谱系例外）；返工集合全部归档后，`task-reassess` 清挂起时把 T 的 wip 记为 `resolved={choice:"rework-completed", rework:R}`（核销点），旧登记不再挡住其他对象；**全或不动**：登记路径仍有工作区差异时不核销，保留登记并在 facts 报告`unresolved_after_rework`，交承接方/人处置（2026-11-27 人裁：全或不动）。R 仍须独立批准与开工，不能消费 T 的批准。
 
+**返工来源 T 的终态（2026-12-01 人裁 ①）**：返工集合全部归档、R 的交付路径覆盖 T 的批准触碰面（`attributed` 路径对 `touch_paths` 的可证包含，本文 §3.4 同一算法）、且 T 无自身交付时，`task.work-satisfied` 按谱系交付放行（facts 记 `{mode: "rework-lineage", covering_reworks: [...]}`），T 正常归档；部分覆盖仍按剩余工作恢复续做（拒绝 facts 带 `lineage.uncovered` 与恢复出口）。T 的验证命令在 R 修复后的代码上执行；谱系受验路径进入 T 的内容指纹与检查锚点（只取 T 批准触碰面内的 R 交付路径；R 的提交归属不变），交付后内容再变即让旧 Check 失效。
+
 返工集合由所有 rework_of=T 的活动和归档记录重建。复评条件为 T 未归档且挂起、集合非空、集合无未归档成员、T 前置全部满足，且相关跨记录动作已恢复（上位依据：设计稿 §5.4 失败/中断先恢复，不先清挂起掩盖残留）。清 suspended 保留 paused；若会新产生第二候选则同时 paused=true、记等待人恢复。多个 T 按 created_at、id 排序逐个应用，后续使用更新后的候选集。
 
 复评仅在当前持写权且目标属于必要关联控制写入范围时执行；未持权只报告待复评，原 T 会话取得写权后可补做。它不是让 R 会话修改 T 业务内容的权限。R 异常归档不会自动满足 T 的前置；按已确认删边/重连后才可能清挂起。
@@ -591,13 +593,13 @@ project_file/step_output 的验证说明在对应文件内使用唯一 `<!-- wf-
 
 ### 7.2 准备、静态校验与创建
 
-未绑定 start 在人批准精确定义路径后取得 preparation scope，创建/编辑定义并保存校验结果、版本和待决项。静态校验依次检查格式/schema → id 唯一（含 human_points id 的保留前缀约束：禁止以 `plan-q-`、`debug-ruling-` 起始，见本文 §7.1）→ 引用来源与顺序 → 路径 → 必需/可略及替代 → 完成/验证/人判声明。必需/可略及替代环节同时核替代映射的下游一致性：可略项声明的 downstream.consumer 须指向定义中实际存在的下游消费方（消费方所属步骤/动作的 id 或验证声明的 id），replacement 须为合法来源引用且静态可核；步骤输入、动作输入与验证来源三类消费方均适用本文 §7.1 的统一消费规则，不设某类默认不允许替代的暗规则——未来若要禁止某类消费方使用替代，须在静态校验显式拒绝，避免定义通过静态校验后才在消费时被另一套规则阻断。静态校验不要求未来产物已经存在；但待解析验证必须声明建立者、持久落点与首个消费时点，不能用无来源自由文本占位。
+未绑定 start 在人批准精确定义路径后取得 preparation scope，创建/编辑定义并保存校验结果、版本和待决项。静态校验依次检查格式/schema → id 唯一（含 human_points id 的保留前缀约束：禁止以 `plan-q-`、`debug-ruling-` 起始，见本文 §7.1）→ 步骤内人签对象 id 不得互相覆盖（步骤/动作级 human_points、actions 的 id 与空 `verification_ids` 的步骤直接验收 id，按决定匹配的分隔符边界两两比较；冲突在定义入口拒绝，已固定实例按冲突对的来源分档处置——来源按**每一处声明**判，同名跨来源记混合，固定直接验收/验证的 id 记定义出处）→ 引用来源与顺序 → 路径 → 必需/可略及替代 → 完成/验证/人判声明。必需/可略及替代环节同时核替代映射的下游一致性：可略项声明的 downstream.consumer 须指向定义中实际存在的下游消费方（消费方所属步骤/动作的 id 或验证声明的 id），replacement 须为合法来源引用且静态可核；步骤输入、动作输入与验证来源三类消费方均适用本文 §7.1 的统一消费规则，不设某类默认不允许替代的暗规则——未来若要禁止某类消费方使用替代，须在静态校验显式拒绝，避免定义通过静态校验后才在消费时被另一套规则阻断。静态校验不要求未来产物已经存在；但待解析验证必须声明建立者、持久落点与首个消费时点，不能用无来源自由文本占位。
 
 准备结束或取消可以保留未通过草稿，记录真实 WIP 并按设计稿 §4.4 释放；未通过草稿不能创建实例。要由该会话接着创建实例，先完成准备工作区处置；保留未提交草稿不自动满足换对象边界。
 
 创建输入为所选定义确切版本/哈希、绑定后的实际输入、人确认的步骤适用性与展开规则；**步骤适用性须逐步骤声明**（每个步骤一条 `applicable`/`skipped`），未出现的步骤不推断为适用——「人确认它适用」与「人没看它」在事后追责上不是一回事，脚本也不替人做这个确认。锁内重核定义未变、身份未绑定、写权/工作区合法，以及无基线时首任务自举约束；预检 run/快照/绑定目标碰撞。先在 writer.action 保存固定 run id/快照摘要及全部目标，再落完整快照、run 记录、绑定和 holder 范围，验证后置；成功仅取得规划权限，不自动批准业务。
 
-实例步骤转成任务规划时，**定义声明的验收与验证必须镜像进已批准 plan**：该步骤声明的验收项 id 须全部出现在 plan.acceptance 的覆盖关系里，验证声明的 `id` 与 `consume_at` 须与 plan.verifications 同 id 条目逐项一致（批准入口核，缺失或改名即 WF_SEMANTIC_DECISION，出口是补回原声明或回 Plan 重新批准）。该核对只防"定义里承诺的检查被规划悄悄丢掉/改名"，不替规划生成验收，也不把未声明的检查追加成必过项。
+实例步骤转成任务规划时，**定义声明的验收与验证必须镜像进已批准 plan**：该步骤声明的验收项 id 须全部出现在 plan.acceptance 的覆盖关系里；验证声明经其声明的持久落点（`stored_in.verification_id`，缺省为声明 id 自身）镜像进 plan：落点 id 与 `consume_at` 逐项一致（批准入口核，缺失或改名即 WF_SEMANTIC_DECISION，出口是补回原落点或回 Plan 重新批准）；**声明 id 是定义侧身份，不要求在 plan 中重现**（2026-12-01 人裁：以落点 id 为唯一 plan 侧引用）；结构化验收的 `verification_ids` 同样经落点映射比对（声明 id → 落点 id）；落点 id 必须是字符串（非字符串在定义入口拒绝，旧快照按缺省回退声明 id 并给出实例处置出口）。该核对只防"定义里承诺的检查被规划悄悄丢掉/改名"，不替规划生成验收，也不把未声明的检查追加成必过项。
 
 静态有效的定义仍可能在消费时阻断；例如前序应产命令声明但实际缺失，应停在相关步骤而非用备用命令替换。未知来源、输入缺失与类型不支持是阻断；授权/语义不明为需人裁决。
 

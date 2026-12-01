@@ -1306,7 +1306,7 @@ def _delivery_facts(ctx, task, check_mod, fingerprint_mod):
         from . import scope as scope_mod
 
         classified = scope_mod.classify_candidates(ctx.root, task)
-        delivery = check_mod.object_paths(ctx, task, classified=classified)
+        delivery = check_mod.content_paths(ctx, task, classified=classified)
         facts = {"paths": len(delivery),
                  "content_digest": fingerprint_mod.content_digest(
                      fingerprint_mod.items(ctx.root, delivery)),
@@ -3137,6 +3137,9 @@ def _handover_accept(ctx):
             # （原实现传 None，status/占用提示里的 checkpoint 被抹掉——2026-11-28 独立复审 F3.1）。
             checkpoint={"step": "handover-accepted", "at": records.now_str(),
                         "from": handover.get("from"), "object": object_ref.get("id")},
+            # 接收同样是一次授予：不落存活事实，接收方崩溃后探测不可判、只能人工 repair
+            # （2026-12-01 r1 审查：acquire 已登记、交接接收漏了这一步）。
+            process_fact=writer_mod.process_fact(),
         )
         writer_mod.save(ctx.root, updated)
         if not binding and handover_accept_creates_binding(object_ref):

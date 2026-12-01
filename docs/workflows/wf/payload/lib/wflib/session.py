@@ -281,23 +281,19 @@ class Probe:
         `ENOENT`/`ProcessLookupError` 必须映射成 None（= dead/gone），不能与 `EACCES`
         等读取失败混为一谈——否则"进程已死"会被当成"证据未知"，续接路径被永久阻断
         （identity-redesign §2.3d 的三值要求）。
+        字段解析只有 `lock.stat_fields` 一处（2026-12-01 r1 审查 R1-01）：授予端与探测端
+        必须读同一个字段，comm 含空格/括号时不能各自按空白切分。
         """
+        from . import lock as lock_mod
+
         try:
-            with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as handle:
-                raw = handle.read()
+            record = lock_mod.stat_record(pid)
         except (FileNotFoundError, ProcessLookupError):
             return None
-        comm = raw[raw.index("(") + 1: raw.rindex(")")]
-        fields = raw[raw.rindex(")") + 2:].split()
-        return {
-            "pid": int(pid),
-            "comm": comm,
-            "state": fields[0],
-            "ppid": int(fields[1]),
-            "session": int(fields[3]),
-            "tty_nr": int(fields[4]),
-            "start": fields[19],
-        }
+        except (OSError, ValueError, TypeError) as exc:
+            raise OSError(f"/proc/{int(pid)}/stat unreadable: {exc}") from exc
+        record["pid"] = int(pid)
+        return record
 
     def exe_of(self, pid: int):
         try:

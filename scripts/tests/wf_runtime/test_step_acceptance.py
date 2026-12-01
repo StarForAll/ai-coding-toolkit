@@ -39,6 +39,33 @@ class StepAcceptanceTest(unittest.TestCase):
         self.assertTrue(tasks.step_verification_problems(
             execution, {"verifications": [{"id": "v1", "consume_at": "finish"}]}))
 
+    def test_verification_mirror_uses_resolved_landing_id(self):
+        # 2026-12-01 人裁：声明 id 是定义侧身份，plan 只认 stored_in 落点 id。
+        execution = {"verifications": [{"id": "v1", "consume_at": "check",
+                                        "stored_in": {"kind": "task_plan",
+                                                      "verification_id": "pv1"}}]}
+        self.assertEqual(tasks.step_verification_problems(
+            execution, {"verifications": [{"id": "pv1", "consume_at": "check"}]}), [])
+        missing = tasks.step_verification_problems(
+            execution, {"verifications": [{"id": "v1", "consume_at": "check"}]})
+        self.assertEqual(missing[0]["resolved"], "pv1")
+        mismatch = tasks.step_verification_problems(
+            execution, {"verifications": [{"id": "pv1", "consume_at": "finish"}]})
+        self.assertEqual(mismatch[0]["resolved"], "pv1")
+
+    def test_acceptance_references_resolve_to_landing(self):
+        # 2026-12-01 人裁：验收引用定义侧声明 id，比对前解析到落点 id（r9 #31）。
+        execution = {
+            "step": {"acceptance": [{"id": "a1", "verification_ids": ["v1"]}]},
+            "verifications": [{"id": "v1", "consume_at": "check",
+                               "stored_in": {"kind": "task_plan", "verification_id": "pv1"}}],
+        }
+        self.assertEqual(tasks.step_acceptance_problems(
+            execution, {"acceptance": [{"id": "a1", "verification_ids": ["pv1"]}]}), [])
+        missing = tasks.step_acceptance_problems(
+            execution, {"acceptance": [{"id": "a1", "verification_ids": ["v1"]}]})
+        self.assertEqual(missing[0]["required"], ["pv1"])
+
     def test_text_acceptance_stays_guidance(self):
         execution = {"step": {"acceptance": ["文字验收"]}}
         self.assertEqual(tasks.step_acceptance_problems(execution, {"acceptance": []}), [])

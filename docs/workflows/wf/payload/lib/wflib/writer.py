@@ -134,17 +134,15 @@ def holder_ref(kind, ident, scope, generation):
     return {"kind": kind, "id": ident, "scope": scope, "generation": generation}
 
 
-def acquire(record, *, kind, ident, scope, checkpoint=None, process_fact=None):
-    """idle → held，generation 严格递增。
+def attach_probe(holder, process_fact):
+    """把授予入口的存活线索落到 holder（唯一实现：`acquire` 与 `handover_accept` 共用）。
 
     process_fact：授予入口的存活线索（机制稿 §4.1「执行进程 pid/启动标识（可核实时）及时间」
     的落点；None=不可核实）。两种形态：`{sid, boot, sid_start}`（执行边界锚，2026-12-01 起优先）
     或 `{pid, start}`（无边界锚环境的回退）。仅作存活探测事实，不是所有权判据。
+    交接接收同样是一次授予：不落这份事实，接收方崩溃后探测不可判、只能人工 repair
+    （2026-12-01 r1 审查：`handover_accept` 曾漏这一步）。
     """
-    if record.get("state") != "idle":
-        raise WriterError(f"writer not idle: {record.get('state')}")
-    generation = int(record.get("generation", 0)) + 1
-    holder = holder_ref(kind, ident, scope, generation)
     if process_fact and isinstance(process_fact, dict):
         if process_fact.get("sid") is not None:
             holder["session_anchor"] = {"sid": process_fact.get("sid"),
@@ -152,6 +150,15 @@ def acquire(record, *, kind, ident, scope, checkpoint=None, process_fact=None):
                                         "sid_start": process_fact.get("sid_start")}
         elif process_fact.get("pid"):
             holder["process"] = {"pid": process_fact.get("pid"), "start": process_fact.get("start")}
+    return holder
+
+
+def acquire(record, *, kind, ident, scope, checkpoint=None, process_fact=None):
+    """idle → held，generation 严格递增；holder 带授予入口的存活线索（见 `attach_probe`）。"""
+    if record.get("state") != "idle":
+        raise WriterError(f"writer not idle: {record.get('state')}")
+    generation = int(record.get("generation", 0)) + 1
+    holder = attach_probe(holder_ref(kind, ident, scope, generation), process_fact)
     updated = bump(
         record,
         state="held",
@@ -309,18 +316,19 @@ def handover_begin(record, *, to_session_key, object_ref, decision):
     )
 
 
-def handover_accept(record, *, session_key, scope, checkpoint=None):
+def handover_accept(record, *, session_key, scope, checkpoint=None, process_fact=None):
     if record.get("state") != "recovering":
         raise WriterError("writer not recovering")
     handover = record.get("handover") or {}
     if handover.get("receiver_session_key") != session_key:
         raise WriterError("receiver does not match handover")
     generation = int(record.get("generation", 0)) + 1
+    holder = attach_probe(holder_ref("session", session_key, scope, generation), process_fact)
     return bump(
         record,
         state="held",
         generation=generation,
-        holder=holder_ref("session", session_key, scope, generation),
+        holder=holder,
         handover=None,
         checkpoint=checkpoint,
     )

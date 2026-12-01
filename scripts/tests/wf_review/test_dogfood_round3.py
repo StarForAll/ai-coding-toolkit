@@ -475,12 +475,13 @@ class Round3ReviewFixesTest(unittest.TestCase):
         self.assertIn("相关性与粒度是你的判断", text)
 
     def test_anchor_parts_classifies_once(self):
-        # b6：锚点计算只分类一次（透传给 object_paths/spec_versions）
+        # b6：锚点计算只分类一次（透传给 content_paths/spec_versions）；
+        # r9 #30：内容域含谱系受验路径，仍复用同一份分类。
         import inspect
         from wflib import check as check_mod
 
         source = inspect.getsource(check_mod.anchor_parts)
-        self.assertIn("object_paths(ctx, task, classified=classified)", source)
+        self.assertIn("content_paths(ctx, task, classified=classified)", source)
         self.assertIn("spec_versions(ctx, task, classified=classified)", source)
 
 
