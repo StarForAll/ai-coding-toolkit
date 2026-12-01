@@ -18,12 +18,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness as H
 import _review_flow as F
+ARCHIVE_MONTH = "2026-12"  # 2026-12-01：归档目录按年月递增，不再写死月份
 
 SID = "sess-RPL"
 
-FROM = '''        successor["attribution"] = {"decisions": [],\n'''
-TO = '''        successor["attribution"] = {"decisions": [], "inherited": []}  # 注入：不登记继承
-        successor["attribution_unused"] = {"decisions": [],\n'''
+FROM = '''    record["attribution"] = {"decisions": [],
+                             "inherited": [{"source_task": task_id,
+                                            "paths": list(inherited or []),
+                                            "decision": decision}]}'''
+TO = '''    record["attribution"] = {"decisions": [], "inherited": []}  # 注入：不登记继承'''
 
 
 def _decision(path, task_id, digest, choice, touch_paths, reason, disposition=None):
@@ -94,12 +97,12 @@ def check():
         problems.append(f"S 不应已批准/已开工：{successor.get('status')}")
     if successor.get("run_id"):
         problems.append("普通任务替换时 S 不应加入实例")
-    archived = [n for n in os.listdir(os.path.join(project, ".wf/tasks/archive/2026-11"))
+    archived = [n for n in os.listdir(os.path.join(project, f".wf/tasks/archive/{ARCHIVE_MONTH}"))
                 if n.startswith(task_id)]
     if not archived:
         problems.append("T 未移入归档")
     else:
-        record = json.load(open(os.path.join(project, ".wf/tasks/archive/2026-11", archived[0],
+        record = json.load(open(os.path.join(project, f".wf/tasks/archive/{ARCHIVE_MONTH}", archived[0],
                                             "task.json"), encoding="utf-8"))
         if record.get("terminal") != "abnormal":
             problems.append(f"T 终态不是 abnormal：{record.get('terminal')}")

@@ -115,7 +115,9 @@ def handover_next_text(record, key):
                 "或 `writer-handover cancel` 取消")
     else:
         text = ("写权处于交接中间态：本会话不是接收者；若你应是接收方，"
-                "核对 key 后由发起方用正确 key 重发 begin；接收前不要 `wf repair`")
+                "核对 key 后由发起方用正确 key 重发 begin（发起方已消失、无法重发时，"
+                "由人确认交接中断后走 `wf repair` 复位再重新绑定/取写权）；"
+                "接收前不要 `wf repair`")
     return handover, for_me, text
 
 
@@ -1668,10 +1670,21 @@ def _rotate_session(ctx):
         # 出口按 holder 分档（2026-11-27 独立审查）：只有本会话持有才适用 `writer release`；
         # 他者持有/维护持有指向一个本会话执行不了的动作，是死出口。
         _mine = _holder.get("kind") == "session" and _holder.get("id") == ctx.key()
+        # 意图中断态（2026-12-01 F2）：task-new/run create 在「意图+写权已落盘、bind 未完成」
+        # 处中断时，本会话绑定文件尚不存在——此时 `writer release` 因空绑定必报
+        # WF_BINDING_MISMATCH 且无 next_（死出口）。真实收敛路径是同会话重入原入口续做
+        # （task-new/run create 会按 writer 上未结案意图原样续做）。
+        _pending_action = (writer_record.get("action") or {})
+        _mine_pending = (_mine and _pending_action.get("kind") in ("task.create", "run.create")
+                         and _pending_action.get("state") != "done")
         raise CliError("WF_WRITER_BUSY",
                        {"reason": "写权仍在持有（对象终态但未释放）——不得把在途写权带进新会话",
-                        "holder": _holder, "held_by_this_session": _mine},
-                       next_=("先 `writer release` 释放写权，再重试 enable --new-session" if _mine else
+                        "holder": _holder, "held_by_this_session": _mine,
+                        "unfinished_action": (_pending_action.get("kind") if _mine_pending else None)},
+                       next_=("重入原入口续做未完成的创建（`task-new` 或 `run create` 会按已登记意图"
+                              "续做并完成 bind；完成后写权按流程释放），再重试 enable --new-session"
+                              if _mine_pending else
+                              "先 `writer release` 释放写权，再重试 enable --new-session" if _mine else
                               "写权处于交接中间态：接收方先 `writer-handover accept`（或 `wf repair`）后重试轮换"
                               if writer_record.get("state") == "recovering" else
                               "写权由其他写者（他会话/维护）持有：那不是本会话可释放的资源——"
@@ -1756,7 +1769,8 @@ def _identity_facts(ctx, session_key):
     if not host_present:
         # 只有进程锚时，同一进程内新开的会话（宿主自带的新会话命令如 /clear、或同一终端再开一个聊天）
         # 不换进程 ⇒ 框架无法区分（设计稿 §1.3 的已知限制）。措辞不绑定具体宿主命令：
-        # 各宿主是否提供会话标识、其 /clear 是否改变标识，由部署表的 session_identity 声明。
+        # 各宿主是否提供会话标识由安装记录 platforms 清单与宿主映射文件承载（2026-11-05 起取消
+        # 逐宿主 session_identity 声明；当前仅 codex 有已交付适配层）。
         facts["new_session_indistinguishable"] = True
     return facts
 
@@ -2783,8 +2797,15 @@ def _writer_release(ctx):
     elif object_ref.get("kind") == "run":
         _ensure_run_releasable(ctx, object_ref.get("id"))
     else:
+        # 空绑定（task-new/run create 意图中断态）也能到这里（2026-12-01 F2）：
+        # 给出可执行出口而不是裸错误。
+        _pending = ((ctx.writer().get("action") or {}).get("kind")
+                    if isinstance(ctx.writer(), dict) else None)
         raise CliError("WF_BINDING_MISMATCH",
-                       {"reason": "bound object is neither task nor run", "object": object_ref})
+                       {"reason": "bound object is neither task nor run", "object": object_ref},
+                       next_=("本会话绑定不完整（创建意图未完成 bind）：重入原入口（task-new / "
+                              "run create）按已登记意图续做后再释放" if _pending in ("task.create", "run.create")
+                              else "绑定对象缺失：先 `wf enable --json` 查看当前绑定；创建中断用原入口续做"))
     with _lock(ctx.root, hint="writer release"):
         # 锁内重新执行完整核验：状态、持有者、范围与代次（机制稿 §4.2）
         ctx.require_held()
@@ -2982,6 +3003,14 @@ def _handover_begin(ctx, args):
         if problem:
             raise CliError("WF_BINDING_MISMATCH", problem,
                            next_="核对写权作用域：未绑定会话只能交接准备范围")
+    # 接收 key 形态校验对所有对象形态统一前置（2026-12-01 F3：此前只在 task 分支内，
+    # preparation 对象的首次 begin 不校验，打错的 key 直接进入 recovering 交接中间态）。
+    # 放在对象核验之后、idle 拒绝之前：对象级语义出口（未保存进度/已归档）仍优先。
+    key_problem = handover_receiver_key_problem(receiver)
+    if key_problem:
+        raise CliError("WF_USAGE_INVALID", key_problem,
+                       next_="从接收方 `enable --json` 的 facts.session_key 原样转抄"
+                             "（64 位小写十六进制）；确认后重跑 begin")
     if object_ref.get("kind") == "task":
         from . import tasks as tasks_mod
 
@@ -2998,11 +3027,6 @@ def _handover_begin(ctx, args):
                  "paused": task.get("paused"), "wip": (task.get("handoff") or {}).get("wip")},
                 next_="先 task-pause 或记录 WIP，再发起 handover begin",
             )
-        key_problem = handover_receiver_key_problem(receiver)
-        if key_problem:
-            raise CliError("WF_USAGE_INVALID", key_problem,
-                           next_="从接收方 `enable --json` 的 facts.session_key 原样转抄"
-                                 "（64 位小写十六进制）；确认后重跑 begin")
     if ctx.writer().get("state") == "idle":
         raise CliError("WF_WRITER_BUSY",
                        {"reason": "handover requires a held writer", "writer_state": "idle",
@@ -4073,11 +4097,13 @@ COMMAND_HELP = {
                 "draft_example": "wf.py archive --task <id> --draft --json"},
     "baseline-apply": {"purpose": "把已批准提案成组应用到基线/配置/spec",
                        "args": {"--task": "任务 id（必填）",
-                                "--preview": "只读：按 --files 生成提案摘要供人批准，不落盘",
+                                "--preview": "只读：按 --files 生成提案摘要供人批准，不落盘；"
+                                              "facts.draft 是预填好 object_digest 的决定骨架（人只填语义字段）",
                                 "--files": "逗号/分号/换行分隔的路径（推荐：由入口读工作树生成提案）",
                                 "--files-from": "路径清单文件（一行一个；路径含逗号/分号时用）",
                                 "--decision": "人的批准决定文件（与 --files 一起用；"
-                                              "`object_digest` 写 `--preview` 的 `proposal_digest`）",
+                                              "object_digest 用 --preview 回显 facts.draft 的预填值，"
+                                              "不必誊写 proposal_digest）",
                                 "--proposal": "既有格式的提案 JSON（可选，兼容；必须自带 approval 且 "
                                               "object_digest=提案摘要——正常流程用 --files + --preview/--decision 由入口生成）"},
                        "inputs": {"--proposal": {"files": "[{path, before, content}]",
@@ -5357,30 +5383,55 @@ COMMANDS = {
 }
 
 
-ACTIVATION_REQUIRED = frozenset({
-    "dep",
-    "definition",
-    "task-approve", "task-start", "task-replan", "task-pause", "task-resume", "task-curate",
-    "task-check", "task-knowledge", "task-retrospect", "task-attribute", "task-abandon",
-    "task-reassess", "archive", "baseline-apply", "spec-update", "stop",
-    "review-launch", "review-import", "review-decide", "review-accept-unknown",
+# 只读豁免面（2026-12-01 终轮人裁 #5：activation 判定反转为 **fail-closed**）。
+# 此前三批白名单补齐（第三/四轮/终轮盲审）后枚举漂移仍被抓三次——按裁定一次收口：
+# 写命令**默认要求 activation**，只此清单显式豁免。豁免面小且稳定（只读查询 + 引导层入口 +
+# 材料暂存），新增命令默认进入需启用集合，不再依赖逐轮补登记。
+# 豁免语义：help/version/confirm-executor 为引导层入口（执行器未确认时也须可达）；
+# status/ready/inspect/lint/gate/project/review-status/spec 为只读查询（spec 的读取留痕
+# 落 .wf/.runtime/，gitignore 运行态，不触碰工作区分类）；review-context 只写项目树外的
+# 审查材料暂存（材料身份由 review-launch/decide 核验，不触碰项目记录）。
+ACTIVATION_EXEMPT = frozenset({
+    "help", "version", "confirm-executor",
+    # enable 是启用登记通道本身（§1.3 唯一登记入口，allow_concurrent 路径）——不能要求已启用。
+    "enable",
+    "status", "ready", "inspect", "lint", "gate", "project", "review-status", "spec",
+    "review-context",
 })
 
 
-# start 路由里会建立绑定/写权的入口：同样要求本会话已启用（设计稿 §1.3）
-ACTIVATION_REQUIRED_ROUTING = frozenset({"bind", "task-new"})
-
-
 def _needs_activation(command, argv):
-    """业务写入与 start 路由的绑定入口都需 activation；纯只读查询不需要。"""
-    if command in ACTIVATION_REQUIRED or command in ACTIVATION_REQUIRED_ROUTING:
-        return True
+    """写命令默认需 activation（fail-closed）；只读豁免见 ACTIVATION_EXEMPT。
+
+    历史口径：2026-12-01 三轮盲审（第三 P1/第四 #8/终轮 1）先后补齐 task-rework/replace/
+    judgments add、run 族、verify resolve、sampling/prefs set 等写命令——fail-open 白名单
+    的枚举漂移每轮都漏命令，第三次被抓后按人裁反转为默认拦截。当前命令集分类与反转前
+    完全一致（写=拦、读=放）；差异只在未来：新命令默认需启用，豁免须显式登记并写明理由。
+    混合命令的子命令级豁免：writer query/writer（无子命令=只读快照）、judgments show、
+    authorize show、sampling report、run locate、prefs show。
+    """
+    if command in ACTIVATION_EXEMPT:
+        return False
     sub = (argv[1:2] or [None])[0]
     if command == "writer":
+        # acquire/release 写权状态；无子命令与 query 为只读快照（status 同口径）。
         return sub in ("release", "acquire")
     if command == "writer-handover":
         return sub in ("begin", "accept", "cancel")
-    return False
+    if command == "authorize":
+        return sub == "record"
+    if command == "run":
+        return sub != "locate"
+    if command == "verify":
+        return sub == "resolve"
+    if command == "sampling":
+        return sub != "report"
+    if command == "prefs":
+        return sub == "set"
+    if command == "judgments":
+        return sub == "add"
+    # fail-closed：未分类命令一律要求启用（含未来新增命令）。
+    return True
 
 
 

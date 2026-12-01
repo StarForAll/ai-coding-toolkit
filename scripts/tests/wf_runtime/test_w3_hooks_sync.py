@@ -39,6 +39,19 @@ def _load(name, path):
 install = _load("w5_install_hooks", PAYLOAD / "install.py")
 RELEASED = json.loads((REPO / "docs/workflows/wf-release/wf-release.json").read_text(encoding="utf-8"))
 
+
+def _current_required_steps():
+    """从当前源码 gates 派生 required_steps（与本套件 target 的 .wf/lib 同源）。"""
+    import sys as _sys
+    _sys.path.insert(0, str(PAYLOAD / "lib"))
+    from wflib import gates as _gates
+    steps = []
+    for step_id, spec in _gates.required_step_specs().items():
+        steps.append({"id": step_id, "scope": spec["scope"], "mode": spec["mode"],
+                      "applies": spec["applies"], "due": spec["due"],
+                      "delivery_round": spec["delivery_round"]})
+    return steps
+
 HOOK_REL = ".codex/hooks/wf-session-identity.py"
 OLD_COMMAND = "python3 -X utf8 .codex/hooks/wf-session-identity.py"
 NEW_REL = ".codex/hooks/wf-session-identity.py"
@@ -107,7 +120,10 @@ class HookFixture(unittest.TestCase):
         self.manifest = {
             "version": "0.1.7",
             "compatibility": {"rules_digest": "sha256:rules"},
-            "required_steps": RELEASED["required_steps"],
+            # 2026-12-01：required_steps 从当前源码分派表派生（与 target .wf/lib 同源）——
+            # 用发行清单静态值会在源码先于发行的中间态引入"handler not declared"噪声（46 vs 41），
+            # 与本套件测试的 hooks 同步语义无关。发行清单自身的步骤数基线由 test_source_coverage 锁定。
+            "required_steps": _current_required_steps(),
             "delivery_round": RELEASED["delivery_round"],
             "gitignore_managed": {"begin_marker": "# wf-managed-v1",
                                   "end_marker": "# wf-managed-end",

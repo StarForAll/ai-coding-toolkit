@@ -22,8 +22,11 @@ import _harness as H
 SID = "sess-RWK"
 MARKER = "<!-- wf-definition:v1 -->"
 
-FROM = '''        task["prerequisites"] = list(task.get("prerequisites") or []) + [rework_id]\n'''
-TO = '''        task["prerequisites"] = list(task.get("prerequisites") or [])  # 注入：不建立依赖\n'''
+FROM = '''        if rework_id not in prerequisites:
+            prerequisites.append(rework_id)
+        task["prerequisites"] = prerequisites'''
+TO = '''        pass  # 注入：不建立依赖
+        task["prerequisites"] = prerequisites'''
 
 STEP = {
     "id": "change", "type": "task", "title": "实施变更", "task_kind": "ordinary",

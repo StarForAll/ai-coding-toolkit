@@ -112,7 +112,7 @@
    "type": "bool"
   },
   "verification_timeout_seconds": {
-   "consumer": "单条验证命令超时秒数；默认 1800，0 = 显式 opt-in 不设上界，负数/布尔/非整数即 WF_RECORD_INVALID",
+   "consumer": "单条验证命令超时秒数；默认 1800，0 = 显式 opt-in 不设上界，负数/布尔/非整数即 WF_RECORD_INVALID。注意：选 0 时锁内开工验证可无限挂起，期间所有取项目锁的操作都会被阻塞；挂起需终止该进程后重入/repair（status/gate/inspect 不取锁仍可读）",
    "default": 1800,
    "generated": false,
    "in_skeleton": true,

@@ -1204,7 +1204,8 @@ def prepare(ctx, args):
             # 写权判死的机械复位口径与 writer acquire 一致（机制稿 §4.1）：
             # 会话持有者探测判死（进程不在/PID 复用）才复位；判活/不可判照旧 busy。
             # `--end` 是收口，不是取写权：别人的写权一律按 busy 报告，绝不代为复位
-            # （2026-12-01 复核 10：逐命令进程的宿主里探针会把活会话误判为已退出）。
+            # （2026-12-01 F1 修正后探针读执行边界锚：逐命令 execve 不再误判活会话；
+            #   会话 leader 消失/机器重启仍判死，注释保留原复核背景）。
             if state == "held" and holder.get("kind") == "session" and not args.flag("--end"):
                 _alive, _probe = writer_mod.probe_holder(record)
                 if _alive is False and _probe.get("reason") in (

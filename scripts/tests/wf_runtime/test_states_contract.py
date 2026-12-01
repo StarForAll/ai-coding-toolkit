@@ -31,6 +31,16 @@ class StatesContractTest(unittest.TestCase):
     def test_finish_next_mentions_recheck_when_c1_invalid(self):
         self.assertIn("task-check", self.states.next_by_position["in_progress/finish"])
 
+    def test_start_fail_codes_are_reachable(self):
+        # 2026-12-01（#4，机制代码审查）：start 迁移登记的 fail_codes 必须是 cmd_task_start
+        # 路径上真实可 raise 的码。WF_WIP_UNRESOLVED 从不在 task-start 出现（实际是
+        # WF_WORKSPACE_UNRESOLVED）——登记不可达码会误导"哪些失败可预期"的机读判断。
+        fail_codes = self.by_id["start"]["fail_codes"]
+        self.assertNotIn("WF_WIP_UNRESOLVED", fail_codes)
+        for code in ("WF_APPROVAL_MISSING", "WF_DEPENDENCY_UNMET", "WF_VERIFICATION_UNREADY",
+                     "WF_SEMANTIC_DECISION", "WF_WORKSPACE_UNRESOLVED", "WF_SCOPE_VIOLATION"):
+            self.assertIn(code, fail_codes, f"task-start 实际可 raise {code}，fail_codes 应登记")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,3 +33,37 @@ class TimeoutDefaultTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TimeoutClassificationTest(unittest.TestCase):
+    """超时是"已运行被杀"的失败事实（2026-12-01 第七轮盲审 P2）。
+
+    旧实现把 TimeoutExpired 与 spawn 失败都归 not_run——超时被误报"未跑"，
+    且反复超时永远不进 debug_repeat 的 failed 计数。现在超时 → failed。
+    """
+
+    def test_timeout_is_failed_not_not_run(self):
+        import sys as _sys
+        _sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
+        from wflib import check as check_mod
+        import subprocess as _sp
+
+        verification = {"id": "v-t", "invocation": {"kind": "argv",
+                        "argv": ["python3", "-c", "import time; time.sleep(30)"],
+                        "required": True}, "cwd": "."}
+        ctx = type("C", (), {"root": str(REPO)})()
+        task = type("T", (), {})()
+
+        original_run = check_mod.subprocess.run
+
+        def fake_run(argv, **kw):
+            raise _sp.TimeoutExpired(cmd=" ".join(map(str, argv)), timeout=kw.get("timeout"))
+
+        check_mod.subprocess.run = fake_run
+        try:
+            entry = check_mod._run_argv(ctx, task, verification, log_dir=str(REPO / "tmp"))
+        finally:
+            check_mod.subprocess.run = original_run
+        self.assertEqual(entry.get("status"), "failed",
+                         f"超时必须是 failed（现状={entry.get('status')}）")
+        self.assertIn("timed out", str(entry.get("summary")))

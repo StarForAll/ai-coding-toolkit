@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
 from wflib import tasks as wf_tasks, cli as wf_cli, lock as wf_lock
+ARCHIVE_MONTH = "2026-12"  # 2026-12-01：归档目录按年月递增，不再写死月份
 
 F = wfdrive.FIX
 results = []
@@ -18,7 +19,7 @@ def rec(name, expected, actual, ok):
 
 def archive_task(tid, archived_at, terminal, curated, status="archived"):
     """直接在归档区造记录，供治理面统计（不跑完整流程）。"""
-    directory = os.path.join(F, ".wf/tasks/archive/2026-11", f"{tid}-样本")
+    directory = os.path.join(F, f".wf/tasks/archive/{ARCHIVE_MONTH}", f"{tid}-样本")
     os.makedirs(directory, exist_ok=True)
     record = {"schema_version": 1, "id": tid, "title": "样本", "status": status,
               "terminal": terminal, "archived_at": archived_at,
@@ -82,7 +83,7 @@ os.makedirs(os.path.join(sparse, ".wf/spec/rules"), exist_ok=True)
 open(os.path.join(sparse, ".wf/spec/rules/fresh.md"), "w").write("# fresh\n")
 for index in range(2):
     tid = f"2026-{index:032x}"
-    directory = os.path.join(sparse, ".wf/tasks/archive/2026-11", f"{tid}-样本")
+    directory = os.path.join(sparse, f".wf/tasks/archive/{ARCHIVE_MONTH}", f"{tid}-样本")
     os.makedirs(directory, exist_ok=True)
     json.dump({"schema_version": 1, "id": tid, "title": "样本", "status": "archived",
                "terminal": "normal", "archived_at": f"2026-11-0{index + 1}T00:00:00.000000Z",

@@ -137,15 +137,21 @@ def holder_ref(kind, ident, scope, generation):
 def acquire(record, *, kind, ident, scope, checkpoint=None, process_fact=None):
     """idle → held，generation 严格递增。
 
-    process_fact：授予入口进程的 `{pid, start}`（机制稿 §4.1「执行进程 pid/启动标识
-    （可核实时）及时间」的存活线索落点；None=不可核实）。仅作存活探测事实，不是所有权判据。
+    process_fact：授予入口的存活线索（机制稿 §4.1「执行进程 pid/启动标识（可核实时）及时间」
+    的落点；None=不可核实）。两种形态：`{sid, boot, sid_start}`（执行边界锚，2026-12-01 起优先）
+    或 `{pid, start}`（无边界锚环境的回退）。仅作存活探测事实，不是所有权判据。
     """
     if record.get("state") != "idle":
         raise WriterError(f"writer not idle: {record.get('state')}")
     generation = int(record.get("generation", 0)) + 1
     holder = holder_ref(kind, ident, scope, generation)
-    if process_fact and isinstance(process_fact, dict) and process_fact.get("pid"):
-        holder["process"] = {"pid": process_fact.get("pid"), "start": process_fact.get("start")}
+    if process_fact and isinstance(process_fact, dict):
+        if process_fact.get("sid") is not None:
+            holder["session_anchor"] = {"sid": process_fact.get("sid"),
+                                        "boot": process_fact.get("boot"),
+                                        "sid_start": process_fact.get("sid_start")}
+        elif process_fact.get("pid"):
+            holder["process"] = {"pid": process_fact.get("pid"), "start": process_fact.get("start")}
     updated = bump(
         record,
         state="held",
@@ -165,9 +171,25 @@ def release(record):
 
 
 def process_fact():
-    """授予入口进程的 pid/启动标识（不可核实返回 None，机制稿 §4.1）。"""
-    from . import lock as lock_mod
+    """授予入口的存活线索（机制稿 §4.1；2026-12-01 修正：逐命令 execve 下 CLI 进程 pid 必然先于
+    会话死亡，拿它判死会把活会话误判为已退出、任一 acquire 即机械夺权——出口链盲审 F1）。
 
+    优先记录**执行边界锚**（l1 会话 leader 的 sid/sid_start/boot）：逐命令运行不影响它，
+    终端关闭/宿主会话结束才判死，正是「持有者已消失」复位想覆盖的真实场景。
+    无 l1 锚（无会话 leader 的环境）退回本进程 pid——此时该进程即调用者自身所在边界，
+    判死语义与旧实现一致（acquire 侧调用进程与登记进程同源）。
+    不可核实返回 None（探测维持人工 repair 出口）。
+    """
+    from . import lock as lock_mod
+    from . import session as session_mod
+
+    try:
+        anchor = session_mod.l1_anchor()
+    except Exception:
+        anchor = None
+    if anchor and isinstance(anchor.get("sid"), int) and anchor.get("sid_start") is not None:
+        return {"sid": anchor["sid"], "boot": anchor.get("boot"),
+                "sid_start": anchor["sid_start"]}
     pid = os.getpid()
     try:
         start = lock_mod.proc_start(pid)
@@ -179,20 +201,49 @@ def process_fact():
 
 
 def probe_holder(record):
-    """读 writer 记录里的持锁者进程事实，判定其是否仍是同一进程。
+    """读 writer 记录里的持有者存活事实，判定其是否仍是同一执行边界。
+
+    优先核 `holder.session_anchor`（l1 会话 leader：sid 存在且 sid_start 匹配 → 持有会话
+    的执行边界仍在——逐命令 execve 不影响 sid；sid 消失或 sid_start 失配（会话 leader 被复用）
+    → 判死。boot 与当前不一致 → 机器已重启，同样判死）。
+    无会话锚时回退 `holder.process`（授予进程 pid）：此时登记进程即授予边界本身，
+    判定语义与旧实现一致。
 
     返回 (alive, facts)：alive=False 且 reason ∈ {process gone, pid reused} 时，
     `dead_holder_reset` 可机械复位；无登记/不可判 → (None, reason)——维持人工 repair。
     只读 /proc 与记录本身，不碰锁文件（锁 holder 行会随每次取锁被覆写，不能作依据）。
     """
     holder = (record or {}).get("holder") or {}
+    from . import lock as lock_mod
+
+    anchor = holder.get("session_anchor")
+    if isinstance(anchor, dict) and anchor.get("sid") is not None:
+        sid = anchor.get("sid")
+        recorded_start = anchor.get("sid_start")
+        from . import session as _session_mod
+
+        current_boot = _session_mod.boot_id()
+        if anchor.get("boot") and current_boot and anchor.get("boot") != current_boot:
+            return False, {"reason": "holder process not running", "sid": sid,
+                           "kind": "session-anchor", "start": recorded_start,
+                           "cause": "machine rebooted"}
+        state, actual_start = lock_mod.proc_state(sid)
+        if state == "gone":
+            return False, {"reason": "holder process not running", "sid": sid,
+                           "kind": "session-anchor", "start": recorded_start}
+        if state == "unknown":
+            return None, {"reason": "holder process unreadable", "sid": sid,
+                          "kind": "session-anchor", "start": recorded_start}
+        if recorded_start and actual_start != recorded_start:
+            return False, {"reason": "pid reused by another process", "sid": sid,
+                           "kind": "session-anchor",
+                           "recorded_start": recorded_start, "actual_start": actual_start}
+        return True, {"sid": sid, "kind": "session-anchor", "start": actual_start}
     fact = holder.get("process")
     if not isinstance(fact, dict) or not fact.get("pid"):
         return None, {"reason": "no process fact recorded"}
     pid = fact.get("pid")
     recorded_start = fact.get("start")
-    from . import lock as lock_mod
-
     state, actual_start = lock_mod.proc_state(pid)
     if state == "gone":
         return False, {"reason": "holder process not running", "pid": pid, "start": recorded_start}

@@ -46,6 +46,10 @@ user-invoked: true
 
 ```
 <!-- wf-review-agent:v1 status=done -->
+<!-- wf-review-report:v1 -->
+```json
+{ …findings/verdict 等协议字段，形状以骨架预填为准… }
+```
 ```
 
 报告协议**以 `review-context` 生成的骨架为权威版本**（字段、必填、枚举一次给全，不在此复制）：

@@ -83,6 +83,13 @@ def check():
     digest = facts.get("proposal_digest")
     if rc != 0 or not digest:
         raise H.TargetFailure(f"未按 --files 生成提案摘要：{(payload or {}).get('code')}")
+    # ①b（2026-12-01 盲审 P1）：预览骨架必须预填客观字段——draft.object_digest == proposal_digest，
+    # 人只需填语义字段，不再手工誊写 71 字符摘要（设计稿 §1.2「客观字段即为转录」）。
+    draft_entries = facts.get("draft") or []
+    if (not isinstance(draft_entries, list) or not draft_entries
+            or draft_entries[0].get("object_digest") != digest
+            or not str(draft_entries[0].get("source") or "").startswith("human:")):
+        raise H.TargetFailure(f"预览未给预填骨架或摘要不一致：{draft_entries[:1]}")
     decision = os.path.join(root, "approve-baseline.json")
     json.dump([{"source": "human:tester", "at": "2026-11-07T00:00:00.000000Z",
                 "subject": f"批准基线 {task_id}", "object_digest": digest,

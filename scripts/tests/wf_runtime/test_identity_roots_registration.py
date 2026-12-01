@@ -60,3 +60,44 @@ class AuthorizeRequiresByTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailClosedActivationTest(unittest.TestCase):
+    """终轮人裁 #5（2026-12-01）：activation 判定 fail-closed 反转。
+
+    写命令默认需启用；只读豁免显式登记（ACTIVATION_EXEMPT + 子命令级）。
+    白名单时代枚举漂移被抓三次（第三/四轮/终轮盲审），反转后新增命令
+    默认进入需启用集合——本断言锁住该默认（对未分类命令名取判定）。
+    """
+
+    def test_unclassified_command_defaults_to_activation(self):
+        from wflib import cli as cli_mod
+        self.assertTrue(cli_mod._needs_activation("task-future-command", ["task-future-command"]),
+                        "未分类命令必须默认要求启用（fail-closed）")
+        self.assertTrue(cli_mod._needs_activation("future-multi", ["future-multi", "write"]),
+                        "未分类子命令必须默认要求启用")
+
+    def test_exempt_surface_is_small_and_stable(self):
+        from wflib import cli as cli_mod
+        exempt = cli_mod.ACTIVATION_EXEMPT
+        # 豁免面只含引导层入口、登记通道与只读查询——新增豁免须显式改本断言。
+        self.assertEqual(exempt, frozenset({
+            "help", "version", "confirm-executor", "enable",
+            "status", "ready", "inspect", "lint", "gate", "project",
+            "review-status", "spec", "review-context",
+        }))
+
+    def test_readonly_subcommands_still_exempt(self):
+        from wflib import cli as cli_mod
+        for cmd, sub in (("judgments", "show"), ("authorize", "show"), ("sampling", "report"),
+                         ("run", "locate"), ("prefs", "show")):
+            self.assertFalse(cli_mod._needs_activation(cmd, [cmd, sub]),
+                             f"{cmd} {sub} 应为只读豁免")
+
+    def test_write_subcommands_still_require(self):
+        from wflib import cli as cli_mod
+        for cmd, sub in (("judgments", "add"), ("authorize", "record"), ("sampling", "pick"),
+                         ("run", "advance"), ("prefs", "set"), ("verify", "resolve"),
+                         ("writer", "acquire"), ("writer-handover", "begin")):
+            self.assertTrue(cli_mod._needs_activation(cmd, [cmd, sub]),
+                            f"{cmd} {sub} 应要求启用")

@@ -705,6 +705,12 @@ def validate_check_result(task, check):
                                      "reason": "manual decision does not cover this verification",
                                      "subject": decision.get("subject"),
                                      "plan_version": decision.get("plan_version")})
+                # 2026-12-01（第三轮盲审 P2）：发布端同口径复核——非人来源的 manual 决定
+                # 即便 choice=passed 也不得作为 pass 证据（与准备段的人签强制一致）。
+                if not str(decision.get("source") or "").strip().lower().startswith("human"):
+                    problems.append({"field": f"commands[{vid}].decision",
+                                     "reason": "manual decision source is not human:<来源>",
+                                     "source": decision.get("source")})
 
     missing_required = sorted(set(must_run) - set(seen))
     if missing_required:
@@ -795,6 +801,7 @@ def _run_argv(ctx, task, verification, log_dir):
     # `inspect` 不取项目锁，仍可读。
     timeout = verification_timeout(ctx.root)
     output = ""
+    timed_out = False
     try:
         result = subprocess.run(argv, cwd=workdir, capture_output=True, text=True, check=False,
                                 timeout=timeout)
@@ -803,6 +810,7 @@ def _run_argv(ctx, task, verification, log_dir):
         summary = output.strip().splitlines()[-1] if output.strip() else ""
     except subprocess.TimeoutExpired as exc:
         exit_code = None
+        timed_out = True
         partial = exc.stdout or exc.stderr or ""
         if isinstance(partial, bytes):
             partial = partial.decode("utf-8", "replace")
@@ -820,7 +828,13 @@ def _run_argv(ctx, task, verification, log_dir):
     log = _log_payload(masked_argv, cwd, exit_code, redact_text(output))
     with open(log_path, "wb") as handle:
         handle.write(log["text"])
-    status = "passed" if exit_code == 0 else ("not_run" if exit_code is None else "failed")
+    # 超时是"已运行被杀"的失败事实（2026-12-01 第七轮盲审 P2）：与 spawn 失败（确实没跑，
+    # not_run）分开——超时计入 failed 后重复超时能触发 debug_repeat 复盘，归档侧事实也不再
+    # 误报"未跑"。
+    if timed_out:
+        status = "failed"
+    else:
+        status = "passed" if exit_code == 0 else ("not_run" if exit_code is None else "failed")
     return {
         "verification_id": verification.get("id"),
         # 验证定义身份：同 id 但改了 argv/cwd/required 就不是"同一个验证"，红绿不能跨定义配对
@@ -892,6 +906,14 @@ def _manual_command(verification, decisions, anchor, plan, plan_version, content
     entry["decision"] = decision
     entry["evidence_ref"] = decision.get("source")
     entry["summary"] = f"manual decision: {choice}"
+    # 2026-12-01（第三轮盲审 P2）：manual 验收属设计稿 §1.1 人签封闭清单（手工验证结论
+    # 只接受人的 decision）。同文件的外部变更核对已强制 source=human:<来源>，此处对齐——
+    # 非人来源的 choice=passed 不采信（按 not_run 报告，缺项事实可见），人签形制不再两套强度。
+    if choice in ("passed", "failed") and not str(decision.get("source") or "").strip().lower().startswith("human"):
+        entry["status"] = "not_run"
+        entry["summary"] = (f"manual decision choice is {choice!r} but source is not human:<来源> "
+                            "（手工验证结论只接受人的决定；由人给出 source 后重跑）")
+        return entry
     if choice == "passed":
         entry["status"] = "passed"
     elif choice == "failed":
@@ -921,17 +943,41 @@ def _external_touches_task(item, task):
 
 
 def _external_checked(item, decisions, task):
-    """是否已有"已核对无影响"的人判：按提交 OID 精确匹配，或用 external-changes 整体声明。"""
+    """是否已有"已核对无影响"的人判：按提交 OID 整词精确匹配，或用 external-changes 整体声明。
+
+    2026-12-01 修正（#2/#3，机制代码审查）：
+    - 归属决定按**完整提交号**精确匹配——与 projection._adjudicated 同口径（六轮复核 b.7
+      已把短前缀匹配认定为缺陷：7 位前缀可能命中另一个提交，外部提交核对被误判"已核对"）。
+      记录侧 task-attribute 归一为全长；旧短号记录只在"当前候选 commit 是它的完整前缀"时
+      视为同一提交（方向固定：记录短、查询长，不会命中另一提交）。
+    - "已核对无影响"决定必须显式带人来源（source=human:<来源>）——这是 decisions.py
+      登记的**人判域**（外部变更核对的人判），AI 自报的"核对无影响"不构成该事实。
+      decision 文件缺人来源时本条决定不生效（仍报待核对，出口指向补人来源）。
+    """
+    from . import attestation as _attestation_mod
+
     commit = (item or {}).get("commit")
     # `task-attribute` 登记过的归属也算"已核对"：否则检查侧给出的出口 2 走不到终点
     # （审查实测：登记进 attribution 后 external_findings 原样重现，因为只看了 trailer）
     for entry in (task or {}).get("attribution", {}).get("decisions") or []:
         if not isinstance(entry, dict):
             continue
-        if commit and str(entry.get("commit", "")).startswith(str(commit)[:7]):
+        if not commit:
+            continue
+        recorded = str(entry.get("commit", ""))
+        if not recorded:
+            continue
+        if recorded == commit:
+            return True
+        if len(recorded) < len(commit) and commit.startswith(recorded):
+            # 记录短、查询长：当前 commit 是该短号的完整展开（同一提交），无前缀歧义。
             return True
     for decision in decisions or []:
         if decision.get("choice") not in EXTERNAL_CHECKED_CHOICES:
+            continue
+        source_value = str(decision.get("source") or "").strip()
+        if not source_value.lower().startswith("human"):
+            # 人判域不吃 AI 自报来源（与排除声明/workspace_exclusion 的乙口径一致）。
             continue
         subject = str(decision.get("subject") or "")
         if "external-changes" in subject:
@@ -980,6 +1026,9 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
             if _decision_covers(decision, str(item.get("id")), plan, plan_version)
             and decisions_mod.accepts("acceptance_conclusion", decision.get("choice"))
             and (item_digest is None or decision.get("content_digest") == item_digest)
+            # 2026-12-01（第三轮盲审 P2）：直接验收结论同属人签封闭清单（空 verification_ids
+            # 的验收只接受人的决定）——非人来源不采信，与 manual 项/外部核对同口径。
+            and str(decision.get("source") or "").strip().lower().startswith("human")
         ]
         if matches:
             decision = matches[-1]
@@ -1396,11 +1445,26 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                         if _external_touches_task(item, task)
                         and not _external_checked(item, decisions, task)]
     if pending_external:
+        # 2026-12-01（#2）：人判域要求决定带人来源——决定文件缺 source=human:<来源> 时
+        # 决定不生效，出口说明补人来源（不再让 AI 自报的"核对无影响"清空待决提交）。
+        _has_declared = any(
+            decision.get("choice") in EXTERNAL_CHECKED_CHOICES
+            for decision in (decisions or []))
+        _declared_without_human_source = any(
+            decision.get("choice") in EXTERNAL_CHECKED_CHOICES
+            and not str(decision.get("source") or "").strip().lower().startswith("human")
+            for decision in (decisions or []))
+        extra_facts = {}
+        exits = ["逐条核对影响并给出『已核对无影响』决定（source=human:<来源>，人给出）",
+                 "确认属本任务且已提交的改动用 task-attribute --commit <sha> 裁决归属",
+                 "影响验收则回 Plan，影响检查则重检"]
+        if _has_declared and _declared_without_human_source:
+            extra_facts["declared_without_human_source"] = True
+            exits.insert(0, "已给出的『已核对无影响』决定缺人来源（source=human:<来源>）："
+                          "由人给出来源后重跑（AI 不得代签）")
         raise CheckError("WF_SEMANTIC_DECISION",
                          dict(scope_facts, external_pending_unchecked=pending_external,
-                              exits=["逐条核对影响并给出『已核对无影响』决定",
-                                     "确认属本任务且已提交的改动用 task-attribute --commit <sha> 裁决归属",
-                                     "影响验收则回 Plan，影响检查则重检"]))
+                              **extra_facts, exits=exits))
     if buckets.get("d"):
         # 归属语义存疑：交人裁决，不当通过（机制稿 §3.5 d 档）。
         # 争抢判定由 `scope.classify_candidates` 单次给出（它自己调 `cross_task_conflicts`），
@@ -2033,7 +2097,7 @@ def run_check_finish(ctx, task, state, commands):
         "failed_commands": failed_commands,
         "acceptance": acceptance_failed,
         "internal_review": review_problem,
-        "internal_review_conclusion": check.get("conclusion"),
+        "internal_review_conclusion": check.get("result"),
         "internal_review_axes": axes_failed,
         "tdd": tdd_problem,
         "object_paths": object_paths(ctx, task),

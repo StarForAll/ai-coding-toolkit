@@ -46,6 +46,15 @@
   只写绑定文件会让自动身份模式的接收方下一条写命令被 `WF_IDENTITY_UNRESOLVED` 拒。
 - 出口：非声明接收者 → `WF_BINDING_MISMATCH`；状态不符 → `WF_WRITER_BUSY`。
 
+### control.writer.handover.cancel [required · repeatable]
+
+- 时点：交接取消动作结束
+- enforcement: `wflib/cli.py::_handover_cancel`
+- 动作：发起方在接收方 accept 之前取消交接：清 recovering、写权回空闲（代次递增）、
+  取消回执留痕（checkpoint step=handover-cancelled）。接收方此后不能再 accept。
+- 出口：非发起方调用 → `WF_WRITER_BUSY`；已接收（handover 已消费）→ 只能 `wf repair`；
+  未处于 recovering → 按当前写权状态报错，不重复取消。
+
 ### control.task.reassess [required · repeatable]
 
 - 时点：归档持久化核实后与启动校验通过后

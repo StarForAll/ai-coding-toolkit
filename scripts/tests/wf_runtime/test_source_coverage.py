@@ -88,6 +88,8 @@ DECLARED_UNVERIFIED = {
     "r7r15_tests": "同上（approve 夹具把降级放决定 plan）；候选审计待发行批次重跑",
     "r81_tests": "2026-11-30 盲审 13-2：release decision 要求 source=human；夹具补 source；候选审计待发行批次重跑",
     "r82_tests": "同上（有效 release decision 补 source）；候选审计待发行批次重跑",
+    "r76_tests": "2026-12-01 跨月夹具：归档目录写死 2026-11 改 ARCHIVE_MONTH 动态值；套件字节变更，候选审计待发行批次重跑",
+    "r77_tests": "同上（r77 归档夹具同批改月份）；候选审计待发行批次重跑",
 }
 
 

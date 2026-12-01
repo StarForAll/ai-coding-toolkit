@@ -18,8 +18,8 @@ import _review_flow as F
 
 SID = "sess-RWH"
 
-FROM = '''            updated = writer_mod.release(ctx.writer())'''
-TO = '''            updated = ctx.writer()  # 注入：不释放写权'''
+FROM = '''                updated = writer_mod.release(writer_now)'''
+TO = '''                updated = writer_now  # 注入：不释放写权'''
 
 
 def check():

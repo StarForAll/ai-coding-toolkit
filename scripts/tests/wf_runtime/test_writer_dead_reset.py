@@ -82,6 +82,50 @@ class ProbeHolderTest(unittest.TestCase):
         self.assertIsNone(alive)
         self.assertEqual(facts["reason"], "no process fact recorded")
 
+    def _held_with_anchor(self, sid, sid_start, boot="boot-x"):
+        return {"schema_version": 1, "state": "held", "generation": 5,
+                "holder": {"kind": "session", "id": "gone", "scope": {}, "generation": 5,
+                           "session_anchor": {"sid": sid, "boot": boot, "sid_start": sid_start}},
+                "handover": None, "checkpoint": None, "maintenance_results": [], "revision": 0}
+
+    def test_session_anchor_survives_cli_process_exit(self):
+        # F1（2026-12-01 出口链盲审）：逐命令 execve 的宿主里，授予命令进程退出后
+        # 会话锚仍判活——别的会话 acquire 不得机械夺走活会话的写权。
+        # 用本测试进程所在的 l1 会话 leader 模拟：授予（命令进程）已退出，锚仍存活。
+        from wflib import session as session_mod
+
+        anchor = session_mod.l1_anchor()
+        if not anchor or anchor.get("sid") is None or anchor.get("sid_start") is None:
+            self.skipTest("no decidable l1 session anchor in this environment")
+        record = self._held_with_anchor(anchor["sid"], anchor["sid_start"], boot=anchor.get("boot"))
+        with mock.patch.object(session_mod, "boot_id", return_value=anchor.get("boot")):
+            alive, facts = writer.probe_holder(record)
+        self.assertTrue(alive, facts)
+
+    def test_session_anchor_dead_leader_is_detected(self):
+        # 会话 leader 已消失（终端关闭/宿主会话结束）→ 判死，可机械复位。
+        from wflib import session as session_mod
+
+        record = self._held_with_anchor(999999999, "12345")
+        with mock.patch.object(session_mod, "boot_id", return_value="boot-x"):
+            alive, facts = writer.probe_holder(record)
+        self.assertFalse(alive)
+        self.assertEqual(facts["reason"], "holder process not running")
+        self.assertEqual(facts.get("kind"), "session-anchor")
+
+    def test_session_anchor_reboot_is_detected(self):
+        # boot 不一致（机器重启）→ 判死。
+        from wflib import session as session_mod
+
+        anchor = session_mod.l1_anchor()
+        if not anchor or anchor.get("sid") is None:
+            self.skipTest("no l1 session anchor in this environment")
+        record = self._held_with_anchor(anchor["sid"], anchor.get("sid_start"), boot="old-boot")
+        with mock.patch.object(session_mod, "boot_id", return_value="another-boot"):
+            alive, facts = writer.probe_holder(record)
+        self.assertFalse(alive)
+        self.assertEqual(facts["reason"], "holder process not running")
+
 
 class ProcStateTest(unittest.TestCase):
     """读不到 /proc 不等于进程已死（2026-11-30 复核 F6）。"""
@@ -180,9 +224,17 @@ class EndToEndDeadResetTest(unittest.TestCase):
                                   "maintenance_results": [], "revision": 0},
                                  kind="session", ident="s", scope={},
                                  process_fact=writer.process_fact())
-        fact = granted["holder"].get("process")
-        self.assertTrue(fact and fact.get("pid") == os.getpid(),
-                        "授予必须落 process fact（探测的判定来源）")
+        # 2026-12-01 F1 修正：授予落**执行边界锚**（session_anchor，逐命令 execve 下 CLI
+        # pid 必然先于会话死亡）；无边界锚的环境回退 process pid。两者探测都可判定。
+        anchor = granted["holder"].get("session_anchor")
+        if anchor:
+            alive, facts = writer.probe_holder(granted)
+            self.assertTrue(alive, facts)
+            self.assertEqual(facts.get("kind"), "session-anchor")
+        else:
+            fact = granted["holder"].get("process")
+            self.assertTrue(fact and fact.get("pid") == os.getpid(),
+                            "无边界锚时授予必须落 process fact（探测的判定来源）")
 
 
 if __name__ == "__main__":

@@ -138,14 +138,18 @@ def check():
         problems.append("实例未写 terminal=abnormal（目标断言）")
     if (record.get("closing") or {}).get("mode") != "abnormal":
         problems.append(f"closing 不是 abnormal：{record.get('closing')}")
-    # 放弃的任务：异常归档
-    directory = [n for n in os.listdir(os.path.join(project, ".wf/tasks/archive/2026-11"))
-                 if n.startswith(first_task)]
+    # 放弃的任务：异常归档（2026-12-01：归档目录按年月递增，扫 archive 全部月份，不再写死 2026-11）
+    archive_root = os.path.join(project, ".wf/tasks/archive")
+    archive_months = sorted(os.listdir(archive_root)) if os.path.isdir(archive_root) else []
+    directory = []
+    for month in archive_months:
+        directory.extend(n for n in os.listdir(os.path.join(archive_root, month))
+                         if n.startswith(first_task))
     if not directory:
         problems.append("被放弃的任务未移入归档")
     else:
-        task = json.load(open(os.path.join(project, ".wf/tasks/archive/2026-11", directory[0],
-                                          "task.json"), encoding="utf-8"))
+        task = json.load(open(os.path.join(archive_root, archive_months[0], directory[0],
+                                           "task.json"), encoding="utf-8"))
         if task.get("terminal") != "abnormal":
             problems.append(f"被放弃任务的终态：{task.get('terminal')}")
     # 未生成的步骤记 not_executed，且不建空壳任务

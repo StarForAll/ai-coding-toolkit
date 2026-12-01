@@ -21,6 +21,7 @@ def rec(name, expected, actual, ok):
 
 
 # ---- D-1 / #3：解除依赖的写入端必须保存人判与替代路径 ----
+ARCHIVE_MONTH = "2026-12"  # 2026-12-01：归档目录按年月递增，不再写死月份
 root = tempfile.mkdtemp()
 os.makedirs(os.path.join(root, ".wf/spec/rules"), exist_ok=True)
 os.makedirs(os.path.join(root, ".wf/tasks/2026-r-d"), exist_ok=True)
@@ -64,7 +65,7 @@ rec("B1 外层 decision 被拒（不静默跳过）", "WF_SEMANTIC_DECISION", ra
     raised2 == "WF_SEMANTIC_DECISION")
 
 # ---- D-2：归档终态巡检不再全量误报 ----
-archive_dir = os.path.join(root, ".wf/tasks/archive/2026-11", "2026-abc-样本")
+archive_dir = os.path.join(root, f".wf/tasks/archive/{ARCHIVE_MONTH}", "2026-abc-样本")
 os.makedirs(archive_dir, exist_ok=True)
 json.dump({"schema_version": 1, "id": "2026-abc", "status": "archived", "terminal": "normal",
            "archived_at": "2026-11-01T00:00:00.000000Z", "curation": []},
@@ -74,7 +75,7 @@ rec("D-2 正常归档不误报目录名", "无目录名不符项",
     [item.get("reason") for item in summary["archive_terminals"]["problems"]],
     all("directory name" not in (item.get("reason") or "")
         for item in summary["archive_terminals"]["problems"]))
-bad_dir = os.path.join(root, ".wf/tasks/archive/2026-11", "2026-wrong-样本")
+bad_dir = os.path.join(root, f".wf/tasks/archive/{ARCHIVE_MONTH}", "2026-wrong-样本")
 os.makedirs(bad_dir, exist_ok=True)
 json.dump({"schema_version": 1, "id": "2026-abc", "status": "archived", "terminal": "normal",
            "archived_at": "2026-11-02T00:00:00.000000Z", "curation": []},

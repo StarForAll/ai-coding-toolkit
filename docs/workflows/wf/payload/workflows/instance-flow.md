@@ -40,6 +40,39 @@
 - 动作：按人确认的批量计划逐任务放弃或保留，写实例终态并授权提交。
 - 出口：改动去向未落实 → `WF_WORKSPACE_UNRESOLVED`；只报终止与保留风险，不报验收通过。
 
+### control.run.create [required · repeatable]
+
+- 时点：实例创建动作结束
+- enforcement: `wflib/runs.py::create`
+- 动作：消费已签的准备范围授权与人的创建授权（`--authorization`），固定定义快照、输入与
+  步骤适用性并首次绑定；准备写权随之收口释放。意图与写权授予同批落盘，中断按原意图续做。
+- 出口：缺创建授权 → `WF_SEMANTIC_DECISION`（`--authorization-draft` 骨架）；定义未入库 →
+  facts 报 `definition_uncommitted`；已绑定会话 → `WF_BINDING_MISMATCH`。
+
+### control.run.pause [required · repeatable]
+
+- 时点：实例暂停动作结束
+- enforcement: `wflib/runs.py::pause`
+- 动作：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不释放写权。
+- 出口：实例不存在/已终态 → `WF_RECORD_INVALID`/`WF_BINDING_MISMATCH`；未持写权 → `WF_WRITER_BUSY`。
+
+### control.run.resume [required · repeatable]
+
+- 时点：实例恢复动作结束
+- enforcement: `wflib/runs.py::resume`
+- 动作：只清实例 `paused` 并记录依据；不恢复任务（那是 `task-resume` 的独立决定）、不动游标。
+- 出口：未暂停时幂等回显；实例异常收场走 `control.run.terminate`。
+
+### control.run.finish [required · repeatable]
+
+- 时点：实例正常结束动作结束
+- enforcement: `wflib/runs.py::finish`
+- 动作：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；记录组提交授权
+  （`--decision` 的 commit 决定）覆盖实例记录与快照时提交并核持久化；无授权停在
+  `persist_pending`（写权不释放，可补授权重入续做）；提交失败返回 `WF_PERSISTENCE_FAILED`
+  并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（空计划合法）。
+- 出口：步骤未满足 → `WF_ACTION_INCOMPLETE`；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
+
 ### control.dependency.change [required · repeatable]
 
 - 时点：建边/删边动作结束

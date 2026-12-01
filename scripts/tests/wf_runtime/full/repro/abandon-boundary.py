@@ -22,8 +22,14 @@ TO = '    uncovered = []  # 注入：不核去向覆盖\n'
 
 
 def task_record(project, task_id):
-    for base in (os.path.join(project, ".wf/tasks"),
-                 os.path.join(project, ".wf/tasks/archive/2026-11")):
+    # 2026-12-01：归档目录按年月递增（archive/2026-11 → 2026-12 跨月即换），
+    # 只查固定月份会在跨月首日误报"放弃后找不到任务记录"。改为扫 tasks 根的两层：
+    # 活动目录 + archive 下全部月份目录。
+    bases = [os.path.join(project, ".wf/tasks")]
+    archive = os.path.join(project, ".wf/tasks/archive")
+    if os.path.isdir(archive):
+        bases.extend(os.path.join(archive, month) for month in sorted(os.listdir(archive)))
+    for base in bases:
         if not os.path.isdir(base):
             continue
         for name in os.listdir(base):

@@ -4,6 +4,7 @@ import hashlib, json, os, subprocess, sys
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
 from wflib import tasks as wf_tasks
+ARCHIVE_MONTH = "2026-12"  # 2026-12-01：归档目录按年月递增，不再写死月份
 
 F = wfdrive.FIX
 results = []
@@ -351,7 +352,7 @@ wf(["writer", "release", "--json"], {"generation": gen13}, "sess-T13")
 # ---------------- R14：归档持久化只认任务记录 ----------------
 clean()
 demo_id = "2026-" + "d" * 32
-demo_rel = f".wf/tasks/archive/2026-11/{demo_id}-demo"
+demo_rel = f".wf/tasks/archive/{ARCHIVE_MONTH}/{demo_id}-demo"
 os.makedirs(os.path.join(F, demo_rel, "review"), exist_ok=True)
 open(os.path.join(F, demo_rel, "review/notes.md"), "w").write("# notes\n")
 subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)

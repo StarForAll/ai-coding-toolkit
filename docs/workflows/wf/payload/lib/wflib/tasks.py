@@ -2794,6 +2794,9 @@ def cmd_task_approve(ctx, args):
                 "review_environment": plan.get("review_environment"),
                 "removed_template_placeholders": _removed_placeholders,
                 "near_plan_q": near,
+                # 2026-12-01（第七轮盲审 P5）：提取到的 plan-q 全集进 facts——人签"覆盖遗漏面"
+                # 时可核对提取面（哪些编号被计入）；与 near_plan_q（近似行）互补。
+                "plan_q": list(questions),
                 "touch_paths": block["touch_paths"],
                 "acceptance_digest": plan["acceptance_digest"],
                 "verifications": [item.get("id") for item in block["verifications"]],
@@ -6200,6 +6203,12 @@ def cmd_baseline_apply(ctx, args):
                             {"reason": "baseline-apply needs --proposal <json>, or --files <a,b,c> --decision <approve.json>",
                              "hint": "wf.py help baseline-apply 看结构"},
                             next_="用 --files + --decision 让入口生成提案（推荐），或提供既有格式的 --proposal")
+        # 只读批准骨架（2026-12-01 盲审 P1）：`object_digest` 等客观字段由入口预填转录——
+        # 人不再手工誊写 71 字符摘要（对照设计稿 §1.2「入口生成的时间、路径、摘要等
+        # 客观字段即为转录」，与 task-approve --draft 的 expected_prd_digest 同型）。
+        # 落位：并进既有 `--preview` 的 facts.draft（不新增旗标/入口）；
+        # 摘要与 preview/应用侧同一算法（entries 含 before/content，project-config 走
+        # 同一 finalize——draft 与 preview 同批计算，内容变了两边同时失效，须重出）。
         approval = None
         if decision_path:
             from . import cli as cli_mod
@@ -6254,11 +6263,23 @@ def cmd_baseline_apply(ctx, args):
                 "WF_OK",
                 object={"id": task_id},
                 position_=codes_mod.position(scope="task", task_id=task_id),
-                next_="把 proposal_digest 写进人的批准决定（object_digest）后重跑（去掉 --preview）",
+                next_="把下方 draft 的 TODO 换成人的真实表述（source=human:<来源>）存成决定文件后，"
+                      "用 --files <...> --decision <该文件> 重跑（去掉 --preview）；"
+                      "object_digest 已预填本次提案摘要，不必誊写",
                 facts={"preview": True, "proposal_digest": proposal_digest,
                        "files": [{"path": item["path"], "before": item["before"],
                                   "digest": "sha256:" + records.sha256_hex(item["content"].encode("utf-8"))}
-                                 for item in entries]},
+                                 for item in entries],
+                       # 只读批准骨架（2026-12-01 盲审 P1）：客观字段（object_digest 等）由入口
+                       # 预填转录，人只填语义字段——对照设计稿 §1.2「入口生成的摘要等客观字段
+                       # 即为转录」，与 task-approve --draft 的 expected_prd_digest 同型。
+                       # 不新增旗标/入口；骨架与 preview 同批计算，文件内容变化后须重出。
+                       "draft": [{"choice": "approve", "task": task_id,
+                                  "subject": f"baseline-apply {task_id}",
+                                  "object_digest": proposal_digest,
+                                  "at": records.now_str(),
+                                  "source": "human:<来源>",
+                                  "reason": "TODO（人填写：为什么批准这组基线/配置变更）"}]},
             )
     else:
         proposal = records.load_json(proposal_path)

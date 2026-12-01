@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
 from wflib import tasks as wf_tasks
+ARCHIVE_MONTH = "2026-12"  # 2026-12-01：归档目录按年月递增，不再写死月份
 
 F = wfdrive.FIX
 results = []
@@ -32,7 +33,7 @@ def reset_samples():
 
 
 def archive_task(tid, archived_at, terminal, curated, title="样本"):
-    directory = os.path.join(F, ".wf/tasks/archive/2026-11", f"{tid}-{title}")
+    directory = os.path.join(F, f".wf/tasks/archive/{ARCHIVE_MONTH}", f"{tid}-{title}")
     os.makedirs(directory, exist_ok=True)
     json.dump({"schema_version": 1, "id": tid, "title": title, "status": "archived",
                "terminal": terminal, "archived_at": archived_at, "curation": curated},
@@ -206,7 +207,7 @@ def clear_samples_titles():
 
 
 def archive_raw(tid, **fields):
-    directory = os.path.join(F, ".wf/tasks/archive/2026-11", f"{tid}-样本")
+    directory = os.path.join(F, f".wf/tasks/archive/{ARCHIVE_MONTH}", f"{tid}-样本")
     os.makedirs(directory, exist_ok=True)
     record = {"schema_version": 1, "id": tid, "title": "样本"}
     record.update(fields)

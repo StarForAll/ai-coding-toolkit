@@ -26,6 +26,19 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 PAYLOAD = REPO / "docs/workflows/wf/payload"
+
+
+def _current_required_steps():
+    """从当前源码 gates 派生 required_steps（与本套件 target 的 .wf/lib 同源）。"""
+    import sys as _sys
+    _sys.path.insert(0, str(PAYLOAD / "lib"))
+    from wflib import gates as _gates
+    steps = []
+    for step_id, spec in _gates.required_step_specs().items():
+        steps.append({"id": step_id, "scope": spec["scope"], "mode": spec["mode"],
+                      "applies": spec["applies"], "due": spec["due"],
+                      "delivery_round": spec["delivery_round"]})
+    return steps
 sys.path.insert(0, str(PAYLOAD / "lib"))
 
 
@@ -96,8 +109,10 @@ class MultiRootHarness(unittest.TestCase):
              "generation": 0, "holder": None, "created_at": "t", "updated_at": "t"}),
             encoding="utf-8")
         # 应用段末尾的自检会导入目标项目自己的运行时（`.wf/lib` → `wflib`）并把
-        # `required_steps` 与 `gates.supported_keys()` 对齐；夹具直接复制真实运行时与
-        # 已发行清单的 required_steps，避免为了断言一个记录字段而伪造自检结果。
+        # `required_steps` 与 `gates.supported_keys()` 对齐；夹具直接复制真实运行时，
+        # required_steps 从当前源码分派表派生（与 .wf/lib 同源）——发行清单静态值会在
+        # 源码先于发行的中间态引入"handler not declared"噪声，与本套件断言的记录字段无关
+        # （2026-12-01；步骤数基线由 test_source_coverage 锁定）。
         shutil.copytree(PAYLOAD / "lib", self.target / ".wf/lib")
         shutil.copytree(PAYLOAD / "protocol", self.target / ".wf/protocol")
         (self.target / ".wf/bin").mkdir(parents=True)
@@ -109,7 +124,7 @@ class MultiRootHarness(unittest.TestCase):
                               .read_text(encoding="utf-8"))
         self.manifest = {"version": "0.1.7",
                          "compatibility": {"rules_digest": "sha256:rules"},
-                         "required_steps": released["required_steps"],
+                         "required_steps": _current_required_steps(),
                          "delivery_round": released["delivery_round"],
                          "gitignore_managed": {"begin_marker": "# wf-managed-v1",
                                                "end_marker": "# wf-managed-end",
