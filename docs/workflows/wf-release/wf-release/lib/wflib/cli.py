@@ -13,6 +13,7 @@ import traceback
 import uuid
 
 from . import actions, assets, attestation as attestation_mod, codes, config, decisions as decisions_mod, lock, protocol as protocol_mod, records, session as session_mod, writer as writer_mod
+from . import judgments as judgments_mod
 from .paths import join
 
 # 身份出口的唯一文案（机制稿 §1.4）：显式 `provider=wf` 信封**会被拒**（无本地证据），
@@ -22,6 +23,10 @@ EXPLICIT_ENVELOPE_EXIT = (
     "改用 provider=host 的显式信封（--envelope/stdin，需宿主提供 session_id；"
     "provider=wf 的显式信封会被拒）"
 )
+
+# `judgments` 的 kind 取值域由 `judgments.KINDS` 生成：帮助是唯一自述面，但取值域
+# 不许在第二处手写（`test_help_domains` 锁派生关系；`test_help_contract` 锁读取面）。
+_JUDGMENT_KIND_DOMAIN = "|".join(judgments_mod.KINDS)
 
 # 已启用、无绑定对象时的会话级下一步（唯一实现）：启用入口与只读状态页共用。
 SESSION_UNBOUND_NEXT = "人显式选择对象：task-new、bind --task，或 run create"
@@ -3333,15 +3338,18 @@ def cmd_stop(ctx, args):
         # 仍未提交的路径；交付面里落在 c 桶的（策展/baseline 等）不进 draft，避免"照抄必被拒"。
         from . import scope as _scope_mod
 
-        pending = pending_all
         try:
-            _classified = _scope_mod.classify_candidates(ctx.root, task, receipts=())
-            _e = set(_classified.get("buckets", {}).get("e") or [])
-            pending = [path for path in pending_all if path in _e]
-            if not pending and _e:
-                pending = sorted(_e)
-        except Exception:
-            pending = pending_all
+            _classified = _scope_mod.classify_candidates(
+                ctx.root, task, receipts=_tasks_mod.task_receipts(ctx.root))
+        except Exception as exc:  # noqa: BLE001 — 分类失败不得静默退回全量（设计稿 §1.5）
+            raise CliError("WF_SCOPE_UNRESOLVED", {
+                "reason": "draft classification failed; refusing to prefill the unfiltered set",
+                "error": str(exc)[:300],
+                "exits": ["先修复工作区/记录后重取草稿", "或按 `wf help stop` 手写决定"]})
+        _e = set(_classified.get("buckets", {}).get("e") or [])
+        pending = [path for path in pending_all if path in _e]
+        if not pending and _e:
+            pending = sorted(_e)
         entry = {"source": "TODO human:<来源>", "at": records.now_str(),
                  "subject": pending or "TODO（人填写：处置对象或路径）",
                  "object_digest": "", "choice": "TODO（人选一个：commit|keep|reverse|transfer）",
@@ -3948,7 +3956,7 @@ COMMAND_HELP = {
     "task-approve": {
         "purpose": "记录人的规划批准（含复杂度与 TDD 的人工确认）",
         "args": {"--task": "任务 id（必填）", "--decision": "决定文件（必填，JSON 数组）",
-                 "--draft": "只读生成批准决定草稿：先按正式入口同判据预检 PRD（模板/plan 块/占位/"
+                 "--draft": "只读生成批准决定草稿：先按正式入口同判据预检 PRD，问题逐项给 facts.repairs（where/got/expect/fix），修完再请人批准（模板/plan 块/占位/"
                             "touch_paths，不合格拒绝并给问题清单），通过后 object_digest 预填当前 PRD 摘要；"
                             "TODO 占位须人替换。草稿只含批准条目（已有批准时附机械修订）；同批 replan "
                             "需按 inputs 自行补一条，草稿不默认生成（避免普通重批被误当回 Plan）",
@@ -3998,10 +4006,14 @@ COMMAND_HELP = {
         "purpose": "按批准验证实际执行并写 check 结果（所有任务都要双轴内部审查）",
         "args": {"--task": "任务 id（必填）", "--review-notes": "双轴内部审查结论 JSON（**所有任务必填**：Check 的双轴是固定步骤；结论在调用前写好——Check 会按批准定义重跑验证，先拿到本轮证据再写结论；放在当前任务目录内——用 `wf.py status` 回显的 directory（形如 `<id>-<slug>`），如 .wf/tasks/<id>-<slug>/notes.json；放错目录会被当成外来改动）。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
-                                        "打印目标路径与 TODO，不落盘、不要求写权）",
-                 "--decision-draft": "只读生成人工验证/直接验收的决定骨架：预填 plan_version/object_digest 与 content_digest（分项按 content_paths 取），"
+                                        "打印目标路径与 TODO，不落盘、不要求写权；与 --workspace-exclusion 同用，锚点按排除后的分类）",
+                 "--decision-draft": "只读生成决定骨架：人工验证/直接验收项预填 plan_version/object_digest 与 content_digest（分项按 content_paths 取；与 --workspace-exclusion 同用，摘要按排除后的分类）；"
+                                     "触及批准面的外部提交也给出 `commit`/`diff_digest` 与提交后通过的验证候选（`v:<id>`）。"
                                      "不落盘、不要求写权；与 --review-notes-draft 互斥",
-                 "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。**人工验收**（`kind=manual` 或空 `verification_ids` 的直接验收）"
+                 "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。**外部提交影响核对**：条目带 `choice=已核对无影响`、"
+                               "`commit`（全长）、`diff_digest`（`sha256(git show --format= --no-color --patch --no-ext-diff --no-textconv --root <commit>)`）、"
+                               "`evidence_refs:[\"v:<id>\"]`（该运行须在提交之后、当前内容上通过）、当前 `plan_version`；`source` 可为 `ai:<来源>`（证据成立即生效）或 `human:<来源>`（人签）。"
+                               "**人工验收**（`kind=manual` 或空 `verification_ids` 的直接验收）"
                                "每条给 `choice=passed|failed`、`subject` **以整词**含该验证项 id、"
                                "`object_digest` 取规划批准的对象摘要（或给 `plan_version` = `status --json` 的 `facts.task.plan_version`）、"
                                "`content_digest` = `status --json` 的 `facts.delivery.content_digest`——该项声明了 `content_paths` 时改取 `facts.delivery.item_content_digests[该项id]`（分项摘要：其他路径的修复不影响本项结论，未声明项仍取全任务摘要）"
@@ -4012,10 +4024,9 @@ COMMAND_HELP = {
                                "裁定 subject `debug-ruling-<verification_id>-<multiple>`（choice=同一问题/不同问题，主会话按根因裁定，依据与证据入 reason；"
                                "未跨阈值倍数前无需裁定）",
                  "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\"}（人确认不属于本任务；按记录时摘要绑定，内容一变即失效）",
-                 "--run-verification": "只跑一条已批准验证并记一次运行（不产生 Check 结论、不动 check/锚点；供 TDD 红证据），"
-                                       "与 --decision/--review-notes/--workspace-exclusion 互斥。运行带内容摘要："
-                                       "随后正式 Check 在内容与验证定义都没变时**复用这次运行**（不再重复执行），"
-                                       "可先逐条留下运行、据此写双轴结论再跑 Check"},
+                 "--run-verification": "只跑一条已批准验证并记一次运行（不产生 Check 结论、不动 check/锚点；供 TDD 红证据/取证），"
+                                       "与 --decision/--review-notes/--workspace-exclusion 互斥。运行带内容/会话/锚点事实；"
+                                       "正式 Check **不复用**它（会按批准定义现场重跑，避免输入变化后假通过）"},
         "inputs": {"--review-notes": {"check_anchor": "sha256: 本次检查锚点（`--review-notes-draft` 预填）——"
                                                      "结论绑定整份证据（内容/规划版本/验收/spec/基线配置）；"
                                                      "与当前锚点不一致即拒",
@@ -4215,7 +4226,7 @@ COMMAND_HELP = {
                            "--attestation": "add：豁免（waived_by=human:…）时的人确认文件",
                                   "--draft": "add：只读生成判断条目骨架（TODO 占位，只打印不落盘）"},
                   "inputs": {"--file": {
-                   "kind": "归属|关闭|沿用|扩面|标准变更|缺口|未核实|规模|框架改动（取值域见本帮助）",
+                   "kind": _JUDGMENT_KIND_DOMAIN + "（取值域由 judgments.KINDS 生成，与实现同源）",
                    "decision": "判断内容/归属去向",
                    "basis": "依据（可核实的理由）",
                    "outcome": "applied|escalated（escalated 须写 escalated_question）",
@@ -5496,8 +5507,7 @@ COMMAND_FLAGS = {
     "task-rework": {"--task", "--decision", "--draft"},
     "task-start": {"--task", "--workspace-exclusion"},
     "verify": {"--task", "--id", "--kind", "--reason", "--impact", "--compensation",
-               "--by", "--quote", "--at",
-               "--evidence", "--by"},
+               "--by", "--quote", "--at", "--evidence"},
     "help": set(),
     "version": set(),
     "writer": set(),

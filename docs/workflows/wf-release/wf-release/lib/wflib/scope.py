@@ -747,6 +747,18 @@ def expansion_patterns(root, task):
     return _expand_authorization_patterns(root, task)
 
 
+def working_state(root, relative):
+    """未提交路径在开工时刻的**内容状态**：摘要或缺失/不可读归因（供开工快照比对）。
+
+    路径在开工前后都存在不等于内容没变；只比路径存在性会把"本任务改写了开工前就脏的
+    文件"当成无关外来。摘要读取走 `records.file_digest_state`，读不到时返回归因字符串。
+    """
+    digest, cause, _reason = records.file_digest_state(join(root, relative))
+    if digest:
+        return digest
+    return cause or "unknown"
+
+
 def classify_candidates(root, task, receipts=None):
     """返回 {a: [...], b: [...], c: [...], d: [...], e: [...], f: [...], facts...}。"""
     task_id = task.get("id")
@@ -767,11 +779,11 @@ def classify_candidates(root, task, receipts=None):
     for item in conflicts:
         claimed_by.setdefault(item["path"], []).append(item.get("claimed_by"))
     # 九轮审查 b-3：已生效的 expand 单点确认把面外路径纳入本次范围——
-    # 按指引"先授权再创建"的文件不能仍按外来（c）拦下。
+    # 按指引"先授权再创建"的文件不能仍落进外来桶（c）。
     expand_patterns = _expand_authorization_patterns(root, task)
     # spec-update 的三段同步是框架固定职责窄写入（机制稿 §8.4）：索引/两份 checklist
     # 不在批准触碰面里也会被 spec.update 改写；有该动作时按本任务交付归类，不能落 c
-    # 外来桶（2026-11-30 盲审 1/5）。
+    # 外来桶（2026-11-30 盲审 1/5；2026-12-02 起 c 桶默认忽略，但归类仍要正确）。
     _spec_sync = {".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
                   ".wf/spec/quality-checklist.md"}
     _has_spec_update = any(isinstance(action, dict) and action.get("operation") == "spec.update"
@@ -859,9 +871,39 @@ def classify_candidates(root, task, receipts=None):
             buckets["e"] = [path for path in buckets["e"] if path not in applied_paths]
             preexisting_in_scope = [path for path in preexisting_in_scope
                                     if path not in applied_paths]
+    # 开工后新出现、且不在批准触碰面内的未提交路径：不能证明"与任务无关"——
+    # `entry_snapshot.preexisting_uncommitted` 是开工时刻的未提交全集，开工后才出现的
+    # 只能由任务执行产生或任务期间被写入。它是可计算事实，交 Check 决定处置
+    # （2026-12-02 二次审查 a1/b-P1：此前一律按"无关外来"忽略，会漏掉本任务的面外交付）。
+    snapshot = task.get("entry_snapshot")
+    if isinstance(snapshot, dict):
+        preexisting = snapshot.get("preexisting_uncommitted")
+    else:
+        preexisting = None
+    if isinstance(preexisting, list):
+        known = set(preexisting)
+        digests = snapshot.get("preexisting_digests") if isinstance(snapshot, dict) else None
+        new_since_start = []
+        for path in buckets["c"]:
+            if path not in known:
+                new_since_start.append(path)
+                continue
+            # 路径在开工前就脏，不代表内容没变：有开工摘要时按摘要比对；
+            # 旧记录没有摘要（字段缺失）只能按路径判断（兼容，不再收紧）。
+            if isinstance(digests, dict) and digests.get(path) != working_state(root, path):
+                new_since_start.append(path)
+        new_since_start = sorted(new_since_start)
+    elif isinstance(snapshot, dict):
+        # 旧记录缺该字段：不能静默当作"开工前已存在"（那会把漏交付放行）。
+        # fail-closed：全部 c 路径按"开工后新出现"处理，处置后即可继续。
+        new_since_start = sorted(buckets["c"])
+    else:
+        # 未开工：此刻没有 Check 消费，开工入口随后会写下开工快照
+        new_since_start = []
     return {
         "buckets": buckets,
         "candidates": candidates,
+        "new_since_start": new_since_start,
         "touch_paths": touch_paths,
         "entry_snapshot": entry,
         # 开工前就在的未提交交付路径：归属需要人/AI 确认（指引见 wf-continue），不是门禁

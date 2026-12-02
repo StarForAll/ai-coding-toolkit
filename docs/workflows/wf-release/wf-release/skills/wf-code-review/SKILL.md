@@ -20,11 +20,9 @@ Check 的第 ④ 步（双轴内部审查）。结论写入 `check.internal_revi
 1. 逐条对照批准验收与当前 diff；指出未覆盖项，而不是泛泛评级。
 2. 两轴分别给结论，不用一轴掩盖另一轴。
 3. 发现的问题在范围内修复后重跑相关验证；旧结果不挪用。
-4. **先拿到本轮验证证据，再写结论**：用 `task-check --review-notes-draft` 取骨架（`check_anchor`/`content_digest` 已按当前证据预填——修复、replan 换验收或 spec 更新后沿用旧 notes 会被 Check 以锚点不符拒掉），逐条 `task-check --run-verification <id>` 留下带内容摘要的运行，
-   据其结果写双轴结论，再跑 `task-check --review-notes`——Check 在内容与验证定义都没变时**复用这些运行**
-   作为正式证据（不再重复执行）；内容或定义变了它才现场重跑。所以证据在前、结论在后，不是两轮完整执行。
-   不要在结果未知时先写 pass、指望 Check 替你验证。
-4. 按 `wf help task-check` 的 `--review-notes` 输入形状写双轴结论（字段形状以 help 为准，不在此复制）。
+4. **先拿到本轮验证证据，再写结论**：用 `task-check --review-notes-draft` 取骨架（`check_anchor`/`content_digest` 已按当前证据预填——修复、replan 换验收或 spec 更新后沿用旧 notes 会被 Check 以锚点不符拒掉）；需要针对性取证时用 `task-check --run-verification <id>` 留下带内容摘要的运行，据其结果写双轴结论，再跑 `task-check --review-notes`。**Check 会按批准定义现场重跑所有必需验证**——`--run-verification` 只作红证据与取证，不作 Check 的正式证据（复用会让"输入已变"的验证假通过）；预算时按"正式执行仍会发生"算。
+   不要在结果未知时先写 pass、指望 Check 替你验证。**这是有意的成本**：双轴结论必须在正式结果前固定，防止事后合理化；长验证的预跑只跑一条，正式 Check 重跑全部仍会发生——按这个预算排期，不要为了省这一次改成“先跑后写”。
+5. 按 `wf help task-check` 的 `--review-notes` 输入形状写双轴结论（字段形状以 help 为准，不在此复制）。
 
 ## 不做
 

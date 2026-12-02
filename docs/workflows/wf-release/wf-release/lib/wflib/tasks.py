@@ -683,6 +683,91 @@ def approved_touch_paths(task):
     return list(paths)
 
 
+def _pointer_get(value, pointer):
+    """按 JSON pointer（`/acceptance/0/statement`）取值；取不到返回 None。"""
+    current = value
+    for part in [item for item in str(pointer or "").split("/") if item]:
+        if isinstance(current, list):
+            try:
+                current = current[int(part)]
+            except (ValueError, IndexError):
+                return None
+        elif isinstance(current, dict):
+            current = current.get(part)
+        else:
+            return None
+    return current
+
+
+def _draft_repairs(problems, block):
+    """把 `task-approve --draft` 的机检问题转成逐项修复项（2026-12-02 F1）。
+
+    形状固定为 `{where, got, expect, fix}`：`where` 是字段/段落定位（plan 块用 JSON pointer），
+    `got` 是当前值，`expect` 是期望形状，`fix` 是下一步动作。人批准前先按它一次把 PRD 改干净，
+    不再"人签完才发现必拒"。
+    """
+    repairs = []
+
+    def add(where, got, expect, fix="改 prd.md 后重跑 --draft，全部清掉再请人批准"):
+        repairs.append({"where": where, "got": got, "expect": expect, "fix": fix})
+
+    for problem in problems or []:
+        if isinstance(problem, str):
+            add("PRD 文本/机读块", problem, "按问题说明修正；plan-q 从 1 连续编号")
+            continue
+        if not isinstance(problem, dict):
+            add("PRD", str(problem), "按问题说明修正")
+            continue
+        if problem.get("unfilled"):
+            for marker in problem["unfilled"]:
+                kind = marker.get("kind")
+                if kind == "required-field":
+                    add("PRD 正文", f"{{{{WF_REQUIRED:{marker.get('field')}}}}} 仍在",
+                        f"{marker.get('field')} 的真实内容（删掉占位）",
+                        "编辑 prd.md 对应段落，删掉占位标记后重跑 --draft")
+                elif kind == "required-value":
+                    pointer = marker.get("pointer")
+                    add(f"plan 块 {pointer}", _pointer_get(block, pointer),
+                        "非 __WF_REQUIRED__ 的真实值",
+                        "改 prd.md 的 wf-plan json 块后重跑 --draft")
+        if problem.get("invalid_touch_paths"):
+            for entry in problem["invalid_touch_paths"]:
+                add("plan.touch_paths", entry.get("entry"),
+                    "仓库相对 glob：不以 / 或 .. 开头、无反斜杠/控制字符",
+                    entry.get("reason") or "按路径语法修正后重跑 --draft")
+        if problem.get("ambiguous_human_ids"):
+            if problem.get("definition_owned"):
+                # 冲突 id 由工作流定义持有：改 PRD 不解决，实例的固定快照也不允许就地改
+                add("工作流定义（步骤 human_points / actions id）", problem.get("ambiguous_human_ids"),
+                    "人签对象 id 互不包含（一份决定只命中一个对象）",
+                    "改定义后重新 `definition prepare`/`run create`；已固定的实例先 `run terminate` 再重建")
+            else:
+                add("plan.acceptance / plan.verifications 的 id", problem.get("ambiguous_human_ids"),
+                    "人签对象 id 互不包含（一份决定只命中一个对象）",
+                    "只改 PRD 的 id 后重跑 --draft，保留实例（不要重做 prepare/create）")
+        if problem.get("instance_step_acceptance"):
+            add("plan.acceptance", problem["instance_step_acceptance"],
+                "镜像定义步骤的 acceptance（同 id 与 verification_ids）",
+                "把定义步骤的 acceptance 抄进 PRD 机读块后重跑 --draft")
+        if problem.get("instance_step_verifications"):
+            add("plan.verifications", problem["instance_step_verifications"],
+                "镜像定义步骤验证的落点 id 与 consume_at",
+                "把定义步骤的验证写进 PRD 机读块后重跑 --draft")
+        if not any(key in problem for key in ("unfilled", "invalid_touch_paths", "ambiguous_human_ids",
+                                              "instance_step_acceptance", "instance_step_verifications")):
+            add("PRD", problem, "按问题说明修正")
+    # 同一问题可能因多个字段重复出现；按 where+got 去重，保留首次顺序
+    seen = set()
+    unique = []
+    for item in repairs:
+        key = (item["where"], str(item["got"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
 def question_errors(questions):
     errors = []
     seen = set()
@@ -2603,8 +2688,7 @@ def cmd_task_approve(ctx, args):
             # 给专门出口，不冒充模板问题（2026-11-24 R6）。
             raise TaskError("WF_TEMPLATE_INCOMPLETE", {
                 "problems": [{"reason": "PRD missing"}],
-                "next_": "先写 PRD（含 wf-plan 块）再生成批准草稿；正式批准会按同一判据拒绝",
-            })
+            }, next_="先写 PRD（含 wf-plan 块）再生成批准草稿；正式批准会按同一判据拒绝")
         _block, _block_errors = parse_plan_block(prd_text)
         problems = list(_block_errors)
         pending_qs = extract_plan_questions(prd_text)
@@ -2650,14 +2734,19 @@ def cmd_task_approve(ctx, args):
         if problems:
             _definition_conflict = any(item.get("definition_owned") for item in problems
                                        if isinstance(item, dict))
+            _repairs = _draft_repairs(problems, _block)
+            _first = _repairs[0] if _repairs else None
             raise TaskError("WF_TEMPLATE_INCOMPLETE", {
                 "problems": problems,
-                "next_": ("冲突来自工作流定义（步骤人判点/动作 id）：改定义后重新 prepare/run create；"
-                          "已固定的实例先 `run terminate` 再按修正定义重建"
-                          if _definition_conflict else
-                          "先修 PRD（模板标记/plan 块/占位值/touch_paths）再生成批准草稿；"
-                          "正式批准会按同一判据拒绝"),
-            })
+                # 逐项可修清单（2026-12-02 F1）：字段路径 + 当前值 + 期望形状 + 动作；
+                # 让人签字前一次改干净，而不是"批准后才发现必拒"。
+                "repairs": _repairs,
+            }, next_=("冲突来自工作流定义（步骤人判点/动作 id）：改定义后重新 prepare/run create；"
+                      "已固定的实例先 `run terminate` 再按修正定义重建"
+                      if _definition_conflict else
+                      (f"先按 repairs[0]（{_first['where']}）修正：{_first['fix']}；"
+                       "全部清掉后再请人批准" if _first else
+                       "先按 problems 修 PRD 再生成批准草稿；正式批准会按同一判据拒绝")))
         # 复杂度提议与生效 TDD 是入口按事实算出的（机制稿 §2.3「先提出复杂度/TDD 交人同批确认」）：
         # 草稿把它们连同四项条件的理由一起给出，并把两值写进 approve 条目的 plan 骨架——
         # 否则 wf-continue「呈现复杂度与 TDD」没有事实可呈现，人批准的分级也从未被看见
@@ -3585,29 +3674,36 @@ def cmd_task_start(ctx, args):
         if curation_auto:
             task["curation_declared_none"] = curation_auto
             save_task(ctx.root, path, task)
-        # 先核前置条件再跑验证命令：缺 spec 读取记录或工作区有外来改动时，命令跑过也白跑，
+        # 先核前置条件再跑验证命令：缺 spec 读取记录时，命令跑过也白跑，
         # AI 处理完前置还得再跑一次（十六轮 b-4）。
         findings = gates.evaluate(ctx, task, "before_execute")
         spec_finding = next((item for item in findings if item.get("id") == "task.spec-loaded"), None)
         blocking = [item for item in findings if item["status"] == "missing"]
         if blocking:
             raise TaskError(blocking[0]["code"] or "WF_SEMANTIC_DECISION", {"missing": blocking})
+        ignored_foreign = []
+        unattributed_new = []
         if task.get("kind") == "ordinary":
             receipts = task_receipts(ctx.root)
             classified = scope.classify_candidates(ctx.root, task, receipts=receipts)
             classified = _apply_exclusion_entries(ctx, task, classified, exclusion_entries,
                                                   receipts=receipts)
-            if classified["buckets"]["c"]:
-                raise TaskError("WF_WORKSPACE_UNRESOLVED",
-                                {"unattributed_paths": classified["buckets"]["c"],
-                                 "exclusions": classified.get("exclusions"),
-                                 "exits": ["确认这些外来改动不属于本任务：逐条写一份声明"
-                                           "（choice=排除外来改动 + paths + by/at/quote/source）"
-                                           "后用 --workspace-exclusion 重跑 task-start；"
-                                           "复发性噪音写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤），再重跑",
-                                           "若这些路径属本任务新增/补测：先 `authorize record` 一条 choice=expand"
-                                           "（paths）登记扩面，再重跑 task-start",
-                                           "由人实际处置这些路径（提交 / 移走 / 具名承接）后重跑"]})
+            # 与当前任务无关的外来未提交路径：默认忽略（设计稿 §4.2，2026-12-02 人裁）。
+            # 只报告事实：不进交付集合、不参与指纹/审查/提交，也不要求人签排除声明；
+            # 人明确要求处置时才走排除声明、提交、移走或具名承接。
+            unattributed_new = list(classified.get("new_since_start") or [])
+            ignored_foreign = [path for path in classified["buckets"]["c"]
+                               if path not in unattributed_new]
+            # 再入会用新快照重拍"开工前已存在"的基线；先处置，避免把开工后新增的面外路径
+            # 洗成下一轮的既有状态（2026-12-02 六轮审查 b2）。首次开工没有旧快照，不受此限。
+            if isinstance(task.get("entry_snapshot"), dict) and unattributed_new:
+                raise TaskError("WF_WORKSPACE_UNRESOLVED", {
+                    "unattributed_new": unattributed_new,
+                    "exits": ["属本任务：先 `authorize record choice=expand`（paths）再重试开工",
+                              "不属本任务：写 `--workspace-exclusion` 排除，或由人实际处置（提交/移走/具名承接）",
+                              "工具产物：纳入 .gitignore 并 authorize record choice=repo_rules"]},
+                    next_="先处置这些开工后新增/变化的面外路径，再重试 task-start")
+
             if classified["buckets"]["f"]:
                 raise TaskError("WF_SCOPE_VIOLATION", {"out_of_scope": classified["buckets"]["f"]})
         elif exclusion_entries:
@@ -3634,6 +3730,16 @@ def cmd_task_start(ctx, args):
         if _block_errors or not isinstance(_plan_block, dict):
             raise TaskError("WF_TEMPLATE_INCOMPLETE",
                             {"problems": _block_errors or ["plan block missing"]})
+        # 批准面同样要过交付面准入：旧版本批准的计划可能含框架资产（K5），开工前再核一次
+        from . import paths as paths_mod
+        _touch_errors = paths_mod.touch_path_errors(_plan_block.get("touch_paths") or [], ctx.root)
+        if _touch_errors:
+            raise TaskError("WF_PATH_INVALID", {
+                "invalid_touch_paths": [{"entry": entry, "reason": reason}
+                                        for entry, reason in _touch_errors],
+                "exits": ["把这些框架资产路径从 touch_paths 移除；改框架走 "
+                          "`wf upgrade --export-deviations` → 源仓库修复发版 → 升级回项目"]})
+        _preexisting_paths = sorted(scope.uncommitted_paths(ctx.root))
         entry = {
             "plan_version": (task.get("plan") or {}).get("version"),
             "approval_ref": records.plain_digest((task.get("plan") or {}).get("approval")),
@@ -3645,7 +3751,10 @@ def cmd_task_start(ctx, args):
             # 开工前已存在的未提交路径命中触碰面时仍进交付面（e 桶），但由
             # classify_candidates 的 preexisting_in_scope 事实面单独列出并"事实上抛"，
             # 交人确认归属/排除——不从 glob 命中直接推出归属（与 scope.py 的单一实现同口径）。
-            "preexisting_uncommitted": sorted(scope.uncommitted_paths(ctx.root)),
+            "preexisting_uncommitted": _preexisting_paths,
+            # 开工时刻的内容状态：路径没变但内容被本任务改写时，Check 仍能识别它
+            "preexisting_digests": {path: scope.working_state(ctx.root, path)
+                                    for path in _preexisting_paths},
         }
         # 前置条件全部成立后才执行开工验证命令：失败/缺前置时命令没有白跑一次的机会
         # （十六轮 b-4）。结果仍写进 action 输入与回执。
@@ -3693,6 +3802,10 @@ def cmd_task_start(ctx, args):
         next_="在批准触碰面内实施，然后 task-check",
         facts={"baseline_head": task.get("baseline_head"), "entry_snapshot": entry,
                "start_verifications": start_results, "control_assertion": assertion,
+               # 无关外来改动默认忽略（2026-12-02 人裁）：只报告，不阻断、不进交付；
+               # 开工后新出现的面外路径单列（Check 会要求扩面/排除；开工入口只报告）
+               "ignored_foreign": ignored_foreign,
+               "unattributed_new": unattributed_new,
                # 命中集与读取状态在开工即可见（机制稿 §2.3：start 只报事实、不提前阻断；
                # 2026-11-30 盲审 1-2 补：此前只在 Check 才看到 matched，开工显示 complete）。
                "spec": (spec_finding or {}).get("facts"),
@@ -4578,7 +4691,10 @@ def _single_verification(ctx, task_id, verification_id):
                             next_="先 baseline-apply 预览+人批首次基线内容，再 Check")
         if task.get("status") != "in_progress":
             raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "check requires in_progress", "status": task.get("status")})
+                            {"reason": "check requires in_progress", "status": task.get("status"),
+                             "exits": ["任务未开工：先 task-start（已批准规划）",
+                                       "任务已暂停/挂起：先恢复到 in_progress",
+                                       "任务已归档/放弃：不能重跑 Check"]})
         if task.get("paused") or task.get("suspended"):
             _facts, _next = pause_suspend_refusal(task, "再重跑 task-check --run-verification")
             raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
@@ -4631,6 +4747,28 @@ def _single_verification(ctx, task_id, verification_id):
     )
 
 
+def _draft_scope(ctx, task, exclusion_file):
+    """草稿与正式 Check 用同一排除感知的任务/分类（六轮 b4）。
+
+    正式入口先 `persist_exclusions` 再重分类、再用带排除的任务算锚点；草稿在**副本**上
+    走同一序列，不落盘。返回 `(working_task, classified)`；无排除时原样返回。
+    """
+    import copy
+
+    if not exclusion_file:
+        return task, None
+    entries, problems = scope.load_exclusion_declarations(exclusion_file)
+    if problems:
+        raise TaskError("WF_SEMANTIC_DECISION",
+                        {"problems": problems,
+                         "exits": ["按问题清单修正声明文件（paths 只写具体路径，确认要带 by/at/quote/source）"]})
+    receipts = task_receipts(ctx.root)
+    working = copy.deepcopy(task)
+    classified = scope.classify_candidates(ctx.root, working, receipts=receipts)
+    classified = _apply_exclusion_entries(ctx, working, classified, entries, receipts=receipts)
+    return working, classified
+
+
 def cmd_task_check(ctx, args):
     """Check 的固定五步（机制稿 §3.5），**验证命令在锁外执行**（机制稿 §4.1）。
 
@@ -4664,7 +4802,12 @@ def cmd_task_check(ctx, args):
         # 直接预填它会让照草稿填的首次 Check 必 not_run（2026-11-30 复核 07）。
         plan_version = normalized_plan_version(task_record) or plan.get("version")
         object_digest = plan.get("approved_version") or plan_version
-        content_digest = _check_mod.object_content_digest(ctx, task_record)
+        if exclusion_file:
+            _working, _classified = _draft_scope(ctx, task_record, exclusion_file)
+            _anchor, _parts = _check_mod.current_anchor(ctx, _working, classified=_classified)
+            content_digest = _parts.get("content_digest")
+        else:
+            content_digest = _check_mod.object_content_digest(ctx, task_record)
         entries = []
         for item in plan.get("verifications") or []:
             if not isinstance(item, dict) or (item.get("invocation") or {}).get("kind") != "manual":
@@ -4698,14 +4841,42 @@ def cmd_task_check(ctx, args):
                 "content_digest": item_digest,
                 "reason": "TODO（人写：依据）",
             })
+        # 外部提交：给 AI 结论骨架，diff 摘要与"提交之后通过的验证"候选由机制预填；
+        # 证据不足时草稿先空着，AI 补 `--run-verification` 后重跑草稿即可（2026-12-02 人裁）。
+        try:
+            _external, _findings = scope.external_changes(ctx.root, task_record)
+        except Exception:  # noqa: BLE001 — 草稿只读：读不到就只给通用提示，不阻断
+            _findings = []
+        for item in _findings or []:
+            if not _check_mod._external_touches_task(item, task_record):
+                continue
+            commit = str(item.get("commit") or "")
+            candidates = _check_mod.post_commit_runs(ctx, task_record, commit)
+            entries.append({
+                "source": "ai:<来源>（AI 附证据；也可改 human:<来源> 由人签）",
+                "at": records.now_str(),
+                "subject": f"external {commit}",
+                "choice": "已核对无影响",
+                "commit": commit,
+                "diff_digest": _check_mod.commit_diff_digest(ctx.root, commit)
+                or "TODO（提交不可读：先核对提交存在）",
+                "plan_version": plan_version,
+                "object_digest": object_digest,
+                "evidence_refs": [f"v:{run.get('verification_id')}" for run in candidates[:3]],
+                "reason": ("TODO（AI 写：diff 读了什么、这项验证为什么覆盖该提交影响、"
+                           "为什么不影响验收/归属；候选只保证时间/内容/定义一致，相关性由你判断）"
+                           if candidates else
+                           "TODO（先 `task-check --run-verification <id>` 取得提交之后、当前内容与"
+                           "定义上的通过运行，把 v:<id> 填进 evidence_refs；或改由人签）"),
+            })
         return codes.result(
             "WF_OK",
             object={"id": task_id, "name": task_record.get("title")},
             position_=codes.position(scope="task", phase=task_record.get("phase"), task_id=task_id),
-            next_="把 TODO/来源/依据换成人给的结论后，作为 --decision 的 JSON 数组提交（不要照抄 TODO）",
+            next_="把 TODO/来源/依据换成结论后，作为 --decision 的 JSON 数组提交（不要照抄 TODO）",
             facts={"draft": entries, "plan_version": plan_version,
                    "object_digest": object_digest, "content_digest": content_digest,
-                   "note": "草稿只读；没有人工验证/直接验收项时 draft 为空"},
+                   "note": "草稿只读；外部提交条目要有人签或 AI 证据（diff + 提交后通过的验证）才生效"},
         )
     if args.flag("--review-notes-draft"):
         # 2026-11-23：双轴内部审查结论是 AI 必须手写的结构化文件，补只读骨架入口
@@ -4716,12 +4887,17 @@ def cmd_task_check(ctx, args):
         # 结论绑定**整份检查锚点**（内容 + 规划版本 + 验收摘要 + spec 版本 + 基线/配置）：
         # 只绑交付字节时，replan 换验收或 spec 更新（字节不变）仍会沿用旧结论
         # （2026-12-02 盲审 #5）。锚点由 draft 现算，Check 定稿段比对。
-        _anchor, _parts = check_mod.current_anchor(ctx, task_record)
+        if exclusion_file:
+            _working, _classified = _draft_scope(ctx, task_record, exclusion_file)
+        else:
+            _working, _classified = task_record, None
+        _anchor, _parts = check_mod.current_anchor(ctx, _working, classified=_classified)
         skeleton = {
             "check_anchor": _anchor,
             # 结论绑定本次交付内容（2026-12-02 盲审 #4）：Check 会核该摘要与当前交付是否一致，
             # 修复后沿用旧 notes 会被拒——重新取骨架即可。
-            "content_digest": check_mod.object_content_digest(ctx, task_record),
+            "content_digest": _parts.get("content_digest")
+            or check_mod.object_content_digest(ctx, _working),
             "standard": {
                 "conclusion": "TODO（pass|fail|undecided）",
                 "basis": "TODO（依据：规范/契约条款与核对结果）",
@@ -4808,7 +4984,10 @@ def cmd_task_check(ctx, args):
                              "exits": ["完成 replan+重批后重新 `task-start`，再 Check/归档"]},
                             next_="重新 task-start 刷新范围快照后再 Check")
         if task.get("status") != "in_progress":
-            raise TaskError("WF_SEMANTIC_DECISION", {"reason": "check requires in_progress", "status": task.get("status")})
+            raise TaskError("WF_SEMANTIC_DECISION", {"reason": "check requires in_progress", "status": task.get("status"),
+                                                     "exits": ["任务未开工：先 task-start（已批准规划）",
+                                                               "任务已暂停/挂起：先恢复到 in_progress",
+                                                               "任务已归档/放弃：不能重跑 Check"]})
         if task.get("paused") or task.get("suspended"):
             _facts, _next = pause_suspend_refusal(task, "再重跑 task-check")
             raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
@@ -4933,6 +5112,8 @@ def cmd_task_check(ctx, args):
                                     if isinstance(entry, dict) and entry.get("kind") == "框架改动"],
                # b-1（九轮，事实不阻断）：开工前已存在的交付路径，Check facts 同步可见
                "preexisting_in_scope": facts.get("preexisting_in_scope") or [],
+               # 无关外来改动默认忽略（2026-12-02 人裁）：Check facts 与 record.scope_check 同源可见
+               "ignored_foreign": (state.get("scope_facts") or {}).get("ignored_foreign") or [],
                # 轻量任务机制默认（2026-11-30 人裁 A）：无知识提议时自动记 no-update，可见
                "knowledge_default": (task.get("knowledge")
                                      if isinstance(task.get("knowledge"), dict)
@@ -6029,6 +6210,49 @@ def _archive_draft(ctx, task_id):
     }
 
 
+def _commit_scope_violation(ctx, task, path, grant_paths, commit_paths):
+    """归档提交面的统一守卫：授权覆盖 + K5 + K6⑤ + K6②（首归档与续做共用）。
+
+    返回 `(code, facts)` 或 None。授权覆盖是必要条件；`commit_paths` 必须是**实际**
+    待交付/已交付集合，不能是原始授权展开（2026-12-02 六/七轮审查 a1/b1）。
+    """
+    from . import authorize as authorize_mod
+
+    uncovered = uncovered_commit_paths(commit_paths, grant_paths)
+    if uncovered:
+        return ("WF_WIP_UNRESOLVED",
+                {"pending_paths": uncovered, "granted": sorted(set(grant_paths)),
+                 "exits": ["把未覆盖路径移出交付面（排除/处置）",
+                           "或重新出带这些路径的提交授权后重试归档"]})
+    vendor_hits = scope.vendor_assets(ctx.root, task, commit_paths)
+    if vendor_hits:
+        return ("WF_SCOPE_VIOLATION",
+                {"reason": "提交范围包含框架自有资产（vendor）",
+                 "vendor_paths": vendor_hits,
+                 "exits": ["从 --subject 里去掉 .wf/** 后重试",
+                           "框架改动单独作为维护变更（install/upgrade/repair）处理"]})
+    rule_hits = authorize_mod.repo_rule_paths(ctx, commit_paths)
+    if rule_hits:
+        covered, missing = authorize_mod.covers(path, "repo_rules", rule_hits, root=ctx.root)
+        if not covered:
+            return ("WF_REPO_RULES_NOT_AUTHORIZED",
+                    {"missing_action": "repo_rules", "repo_rule_paths": rule_hits,
+                     "uncovered": missing,
+                     "reason": "提交范围含环境级规则文件（K6 第 5 类：环境级规则变更确认），但确认未覆盖这些路径",
+                     "exits": ["把人的确认写成文件（choice=repo_rules + paths 覆盖上面未覆盖的路径 + quote/by/source），经 `wf authorize record --task <id> --file <文件>` 登记后重入——门禁消费的是 authorization-repo_rules.json，写进 archive 决定文件不会生效",
+                               "把这些路径移出本次提交范围"]})
+    deleted = _deleted_paths_in_scope(ctx.root, commit_paths)
+    if deleted:
+        covered, missing = authorize_mod.covers(path, "delete", deleted, root=ctx.root)
+        if not covered:
+            return ("WF_DELETE_NOT_AUTHORIZED",
+                    {"missing_action": "delete", "deleted_paths": missing,
+                     "reason": "提交范围含删除，但缺删除动作的确认（K6 第 2 类）",
+                     "exits": ["把人的确认写成文件（choice=delete + paths 覆盖这些路径 + quote/by/source），经 `wf authorize record --task <id> --file <文件>` 登记后重入——门禁消费的是 authorization-delete.json，写进 archive 决定文件不会生效",
+                               "把删除移出本次提交范围"]})
+    return None
+
+
 def cmd_archive(ctx, args):
     persisted = None      # 首归档路径没有续做分支，必须先初始化（否则引用未定义变量）
     from . import cli, gates, lock
@@ -6119,6 +6343,9 @@ def cmd_archive(ctx, args):
     grants = [item for item in decisions if decisions_mod.accepts("commit_grant", item.get("choice"))]
     if not finish:
         raise TaskError("WF_SEMANTIC_DECISION", {"reason": "finish decision required",
+                                                 "exits": ["先跑 task-check 得到 pass（phase=finish）",
+                                                           "在 --decision 文件里写 choice=finish 的收工决定",
+                                                           "归档入口按 `wf help archive` 的输入形状重试"],
                                                  "choices": [item.get("choice") for item in decisions]})
     write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="archive"):
@@ -6161,13 +6388,19 @@ def cmd_archive(ctx, args):
                             facts=getattr(exc, "facts", {}) or {},
                             next_="按写权现状交接或恢复后再续做归档提交",
                         )
-                    # commit_grants 是 Decision 数组：把每个决定授权的路径摊平后按需提交
-                    granted = []
-                    for grant in task.get("commit_grants") or []:
-                        if isinstance(grant, dict):
-                            granted.extend(_subject_paths(grant.get("subject")))
-                    granted = sorted(set(granted))
-                    business = _commit_paths(ctx.root, granted, f"wf: archive {task_id} (business)")
+                    # 续做只提交**当前仍待交付**的路径，并且仍要核原授权覆盖与 K5/K6
+                    # 不可逆确认：首次归档后新出现的同范围文件不能随续做直接提交
+                    #（2026-12-02 六/七轮审查 b1）。
+                    grant_paths = [p for grant in (task.get("commit_grants") or [])
+                                   if isinstance(grant, dict) for p in _subject_paths(grant.get("subject"))]
+                    pending_now = sorted(set(pending_delivery_paths(ctx, task)))
+                    violation = _commit_scope_violation(ctx, task, path, grant_paths, pending_now)
+                    if violation:
+                        code_, facts_ = violation
+                        return codes.result(code_, facts=facts_,
+                                            next_="按出口修正授权/确认后重入；不提交未授权或未确认的路径")
+                    business = (_commit_paths(ctx.root, pending_now, f"wf: archive {task_id} (business)")
+                                if pending_now else {"committed": False, "paths": []})
                     commit_result = _commit_paths(ctx.root, [record_rel],
                                                   f"wf: archive {task_id}\n\nwf-task: {task_id}",
                                                   moved_from=(_moved_from(ctx.root, old_rel)
@@ -6237,49 +6470,27 @@ def cmd_archive(ctx, args):
                                               ["preflight", "commit_business", "final_gate", "write_terminal",
                                                "move", "persist", "verify"])
         grant_paths = [path for grant in grants for path in _subject_paths(grant.get("subject"))]
-        # K5：含 vendor 的提交一律拒绝（框架自有资产不进业务提交）
-        vendor_hits = scope.vendor_assets(ctx.root, task, grant_paths)
-        if vendor_hits:
-            action = actions.fail(dict(task["action"]), "vendor in commit grant")
+        # 提交入口按**实际待交付文件**核对，不按授权清单原样展开：目录/glob 授权可能
+        # 覆盖同目录的外来改动（2026-12-02 五轮审查 a1）。预检已保证 pending⊆grant；
+        # 这里在提交前重算，防止预检与提交之间又出现未授权路径。
+        pending_at_commit = pending_delivery_paths(ctx, task)
+        uncovered_now = uncovered_commit_paths(pending_at_commit, grant_paths)
+        if uncovered_now:
+            action = actions.fail(dict(task["action"]), "pending paths not covered by grant")
             task["action"] = action
             save_task(ctx.root, path, task)
-            raise TaskError("WF_SCOPE_VIOLATION",
-                            {"reason": "提交范围包含框架自有资产（vendor）",
-                             "vendor_paths": vendor_hits,
-                             "exits": ["从 --subject 里去掉 .wf/** 后重试",
-                                       "框架改动单独作为维护变更（install/upgrade/repair）处理"]})
-        # K6 第 5 类：仓库级规则文件要有该类动作的确认（脱敏原件入库后才算数）
-        from . import authorize as authorize_mod
-
-        rule_hits = authorize_mod.repo_rule_paths(ctx, grant_paths)
-        if rule_hits:
-            # 与 `delete` 同口径：确认必须**覆盖这些路径**，只核"有过该类确认"会让旧确认
-            # 复用到另一组规则文件（dogfood：授权类别存在即放行）。
-            covered, uncovered = authorize_mod.covers(path, "repo_rules", rule_hits, root=ctx.root)
-            if not covered:
-                action = actions.fail(dict(task["action"]), "repo-level rule files without authorization")
-                task["action"] = action
-                save_task(ctx.root, path, task)
-                raise TaskError("WF_REPO_RULES_NOT_AUTHORIZED",
-                                {"missing_action": "repo_rules",
-                                 "repo_rule_paths": rule_hits,
-                                 "uncovered": uncovered,
-                                 "reason": "提交范围含环境级规则文件（K6 第 5 类：环境级规则变更确认），但确认未覆盖这些路径",
-                                 "exits": ["把人的确认写成文件（choice=repo_rules + paths 覆盖上面未覆盖的路径 + quote/by/source），经 `wf authorize record --task <id> --file <文件>` 登记后重入——门禁消费的是 authorization-repo_rules.json，写进 archive 决定文件不会生效",
-                                           "把这些路径移出本次提交范围"]})
-        # K6 第 2 类：本次提交范围里的**删除**要有一次确认（删除是不可逆动作）
-        deleted_in_grant = _deleted_paths_in_scope(ctx.root, grant_paths)
-        if deleted_in_grant:
-            covered, uncovered = authorize_mod.covers(path, "delete", deleted_in_grant, root=ctx.root)
-            if not covered:
-                action = actions.fail(dict(task["action"]), "delete without authorization")
-                task["action"] = action
-                save_task(ctx.root, path, task)
-                raise TaskError("WF_DELETE_NOT_AUTHORIZED",
-                                {"missing_action": "delete", "deleted_paths": uncovered,
-                                 "reason": "提交范围含删除，但缺删除动作的确认（K6 第 2 类）",
-                                 "exits": ["把人的确认写成文件（choice=delete + paths 覆盖这些路径 + quote/by/source），经 `wf authorize record --task <id> --file <文件>` 登记后重入——门禁消费的是 authorization-delete.json，写进 archive 决定文件不会生效",
-                                           "把删除移出本次提交范围"]})
+            raise TaskError("WF_WIP_UNRESOLVED",
+                            {"pending_paths": uncovered_now, "granted": sorted(set(grant_paths)),
+                             "exits": ["把未覆盖路径移出交付面（排除/处置）",
+                                       "或重新出带这些路径的提交授权后重试归档"]})
+        commit_paths = sorted(set(pending_at_commit))
+        violation = _commit_scope_violation(ctx, task, path, grant_paths, commit_paths)
+        if violation:
+            code_, facts_ = violation
+            action = actions.fail(dict(task["action"]), f"archive commit scope: {code_}")
+            task["action"] = action
+            save_task(ctx.root, path, task)
+            raise TaskError(code_, facts_)
         # ⑥ D4：业务提交**之前**跑只读预检（否则"业务已提交、归档因 C3 被拒"无法避免）。
         # 消费钩子先跑：受控写点观察到"放行记录对应的报告已恢复可核实"即让该放行失效。
         from . import review as review_mod
@@ -6293,8 +6504,8 @@ def cmd_archive(ctx, args):
             save_task(ctx.root, path, task)
             raise TaskError(precheck["code"], precheck["facts"])
         chain_head = _chain_trailer(task)
-        business_commit = _commit_paths(ctx.root, sorted(set(grant_paths)),
-                                        f"wf: complete {task_id}\n\nwf-task: {task_id}{chain_head}") if grant_paths else {
+        business_commit = _commit_paths(ctx.root, commit_paths,
+                                        f"wf: complete {task_id}\n\nwf-task: {task_id}{chain_head}") if commit_paths else {
             "committed": False, "reason": "no grant paths"}
         task = records.load_json(os.path.join(path, "task.json"))
         task["commit_grants"] = grants
@@ -6343,7 +6554,9 @@ def cmd_archive(ctx, args):
         from . import paths as paths_mod
 
         dirty = scope.uncommitted_paths(ctx.root)
-        requested = list(grant_paths) + [record_rel]
+        # 只核**本次实际提交**的业务路径（+记录）：原始授权里的目录/glob 若仍覆盖一个
+        # 遗留外来文件，会误报持久化失败（2026-12-02 六轮审查 b1）。
+        requested = list((business_commit or {}).get("paths") or []) + [record_rel]
 
         def covered_by_request(path):
             return any(path == item or path.startswith(item + "/") or paths_mod.match_path(item, path)
@@ -7938,7 +8151,15 @@ def stop_work(ctx, decisions, choice):
         # 此前扩面文件进得了交付，`stop --keep` 却因"超出原 touch_paths"被拒）。
         expand_patterns = scope.expansion_patterns(ctx.root, task)
         receipts = task_receipts(ctx.root)
-        classified = scope.classify_candidates(ctx.root, task, receipts=receipts)
+        try:
+            classified = scope.classify_candidates(ctx.root, task, receipts=receipts)
+        except TaskError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — 分类失败要给结构化出口，不能裸异常
+            raise TaskError("WF_SCOPE_UNRESOLVED", {
+                "reason": "stop classification failed",
+                "error": str(exc)[:300],
+                "exits": ["先修复工作区/记录后重试", "或 `wf repair` 核对记录后重试"]})
         dirty = set(scope.uncommitted_paths(ctx.root))
         pending = sorted(set(classified["buckets"]["e"]) & dirty)
         if not paths and choice_now != "transfer":

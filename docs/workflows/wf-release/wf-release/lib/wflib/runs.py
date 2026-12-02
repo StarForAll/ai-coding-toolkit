@@ -1967,17 +1967,17 @@ def _advance_run_create(ctx, key, session, record, action, text, creation,
         (record.get("holder") or {}).get("generation"), action.get("head_before"),
         ["run"], action)
     writer_mod.save(ctx.root, record)
-    # 定义是 Git 跟踪的用户数据，准备通道不授权提交（设计稿 §5.7）；创建不强制先入库，
-    # 但首任务开工的工作区门禁会把未提交定义当外来改动。这里提前给出可执行事实/出口，
-    # 不在首个任务开工时才暴露（2026-11-29 实例链路实测）。
+    # 定义是 Git 跟踪的用户数据，准备通道不授权提交（设计稿 §5.7）；创建不强制先入库。
+    # 2026-12-02 起未提交的无关路径默认忽略（不再挡开工），所以这里只报告事实与人的处置选择，
+    # 不再宣称"首任务开工前必须提交或移走"。
     from . import scope as _scope_mod
 
     definition_rel = f"{USER_WORKFLOWS_REL}/{workflow_id}.md"
     definition_uncommitted = definition_rel in _scope_mod.uncommitted_paths(ctx.root)
     next_text = "下一步 run advance 推进首个适用步骤"
     if definition_uncommitted:
-        next_text += ("；定义尚未入库：首任务开工前由人提交或移走"
-                      "（准备通道不授权提交）")
+        next_text += ("；定义尚未入库：由人按准备处置决定提交或保留（准备通道不授权提交）；"
+                      "保留时它记为该准备范围的保留 WIP，占写权前置——新对象创建/取写权前需实际处置或重出处置")
     return codes.result(
         "WF_OK",
         object={"id": run_id},

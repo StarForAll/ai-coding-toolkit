@@ -993,20 +993,161 @@ def _external_touches_task(item, task):
     return False
 
 
-def _external_checked(item, decisions, task):
-    """是否已有"已核对无影响"的人判：按提交 OID 整词精确匹配，或用 external-changes 整体声明。
+def commit_time(root, commit):
+    """提交的提交者时间（带时区）；读不到或不可解析返回 None。"""
+    proc = subprocess.run(["git", "-C", str(root), "show", "-s", "--format=%cI", str(commit)],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    text = (proc.stdout or "").strip()
+    try:
+        return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def commit_diff_digest(root, commit):
+    """提交补丁的摘要；与 `wf help task-check` 写给 AI 的命令是同一实现。
+
+    只覆盖补丁本身（`--format=` 去掉提交头），不随颜色/外部 diff 驱动变化。
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(root), "show", "--format=", "--no-color", "--patch",
+         "--no-ext-diff", "--no-textconv", "--root", str(commit)],
+        capture_output=True)
+    if proc.returncode != 0:
+        return None
+    return "sha256:" + records.sha256_hex(proc.stdout)
+
+
+def _head_contains(root, commit, head):
+    """`commit` 是否已在 `head` 里（祖先或相等）：证明运行当时确实包含该提交。"""
+    proc = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor",
+                           str(commit), str(head)], capture_output=True)
+    return proc.returncode == 0
+
+
+def post_commit_runs(ctx, task, commit):
+    """提交之后、当前内容与当前验证定义上通过的运行（草稿候选；正式判定仍在 `_ai_external_problem`）。
+
+    只按时间筛选会推荐正式判定必然拒绝的候选（内容/定义已变）：草稿与判定同源取这三项。
+    运行与提交的**相关性**（是否针对该提交影响的行为）仍是 AI 的语义判断，不在候选过滤里。
+    """
+    floor = commit_time(ctx.root, commit)
+    if floor is None:
+        return []
+    approved = {str(item.get("id")): item for item in ((task.get("plan") or {}).get("verifications") or [])
+                if isinstance(item, dict) and item.get("id")}
+    content = object_content_digest(ctx, task)
+    found = []
+    for run in (task.get("execution") or {}).get("verification_runs") or []:
+        if not isinstance(run, dict) or run.get("status") != "passed":
+            continue
+        item = approved.get(str(run.get("verification_id")))
+        if item is None:
+            continue
+        if str(run.get("verification_digest") or "") != fingerprint.verification_digest(item):
+            continue
+        if str(run.get("content_digest") or "") != str(content):
+            continue
+        try:
+            at = datetime.datetime.fromisoformat(str(run.get("at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at < floor:
+            continue
+        head = str(run.get("head") or "")
+        if not head or not _head_contains(ctx.root, commit, head):
+            # 提交可能是别处产生、稍后才进入当前分支：仅凭提交者时间不能证明运行包含它
+            continue
+        found.append(run)
+    return found
+
+
+def _ai_external_problem(decision, item, task, ctx, content_digest):
+    """AI 自记「已核对无影响」的机械证据核对；返回 None 表示证据成立。"""
+    commit = str((item or {}).get("commit") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return "commit is not a full 40-hex id"
+    if str(decision.get("commit") or "") != commit:
+        return "decision.commit must equal the challenge commit"
+    declared = str(decision.get("diff_digest") or "")
+    if not declared:
+        return "diff_digest is required for an AI decision"
+    actual = commit_diff_digest(ctx.root, commit)
+    if not actual or declared != actual:
+        return "diff_digest does not match the commit patch"
+    floor = commit_time(ctx.root, commit)
+    if floor is None:
+        return "commit time is unreadable; cannot prove the verification ran after it"
+    if content_digest is None:
+        content_digest = object_content_digest(ctx, task)
+    refs = [str(ref) for ref in decision.get("evidence_refs") or []]
+    vids = [ref[2:] for ref in refs if ref.startswith("v:")]
+    if not vids:
+        return "evidence_refs must name a verification run (v:<id>)"
+    approved = {str(item.get("id")): item
+                for item in ((task.get("plan") or {}).get("verifications") or [])
+                if isinstance(item, dict) and item.get("id")}
+    runs = [item for item in (task.get("execution") or {}).get("verification_runs") or []
+            if isinstance(item, dict)]
+    reasons = []
+    for vid in vids:
+        approved_item = approved.get(vid)
+        if approved_item is None:
+            reasons.append(f"v:{vid} is not in the current approved plan")
+            continue
+        expected_definition = fingerprint.verification_digest(approved_item)
+        for run in reversed(runs):
+            if str(run.get("verification_id")) != vid:
+                continue
+            if run.get("status") != "passed":
+                reasons.append(f"v:{vid} latest run is {run.get('status')}")
+                continue
+            # 运行必须来自**当前批准的验证定义**：同名 id + 旧定义/伪造通过的运行不算证据
+            if str(run.get("verification_digest") or "") != expected_definition:
+                reasons.append(f"v:{vid} run definition does not match the approved plan")
+                continue
+            if str(run.get("content_digest") or "") != str(content_digest):
+                reasons.append(f"v:{vid} run content differs from the current delivery")
+                continue
+            try:
+                at = datetime.datetime.fromisoformat(str(run.get("at") or "").replace("Z", "+00:00"))
+            except ValueError:
+                reasons.append(f"v:{vid} run time is unreadable")
+                continue
+            if at < floor:
+                reasons.append(f"v:{vid} run predates the commit")
+                continue
+            head = str(run.get("head") or "")
+            if not head:
+                reasons.append(f"v:{vid} run lacks head (recorded before the head field existed); re-run it")
+                continue
+            if not _head_contains(ctx.root, commit, head):
+                reasons.append(f"v:{vid} run head does not contain the commit")
+                continue
+            return None
+    if reasons:
+        return "; ".join(dict.fromkeys(reasons))
+    return ("no passed verification run (v:<id>) after the commit, on the current content, "
+            "with the approved verification definition")
+
+
+def _external_checked(item, decisions, task, ctx=None, content_digest=None):
+    """是否已有"已核对无影响"的结论：人签，或 AI 附 diff/验证证据。
 
     2026-12-01 修正（#2/#3，机制代码审查）：
     - 归属决定按**完整提交号**精确匹配——与 projection._adjudicated 同口径（六轮复核 b.7
       已把短前缀匹配认定为缺陷：7 位前缀可能命中另一个提交，外部提交核对被误判"已核对"）。
       记录侧 task-attribute 归一为全长；旧短号记录只在"当前候选 commit 是它的完整前缀"时
       视为同一提交（方向固定：记录短、查询长，不会命中另一提交）。
-    - "已核对无影响"决定必须显式带人来源（source=human:<来源>）——这是 decisions.py
-      登记的**人判域**（外部变更核对的人判），AI 自报的"核对无影响"不构成该事实。
-      decision 文件缺人来源时本条决定不生效（仍报待核对，出口指向补人来源）。
+    - "已核对无影响"可由人签（`source=human:*` 直接生效）或 AI 附证据
+      （2026-12-02 人裁：全长提交号 + `diff_digest` + 提交之后、当前内容上通过的
+      针对性验证 `v:<id>`；任一不满足即本条不生效，facts 记 `ai_evidence_problems`）。
     """
     from . import attestation as _attestation_mod
 
+    problems = []
     commit = (item or {}).get("commit")
     # `task-attribute` 登记过的归属也算"已核对"：否则检查侧给出的出口 2 走不到终点
     # （审查实测：登记进 attribution 后 external_findings 原样重现，因为只看了 trailer）
@@ -1019,10 +1160,10 @@ def _external_checked(item, decisions, task):
         if not recorded:
             continue
         if recorded == commit:
-            return True
+            return True, []
         if len(recorded) < len(commit) and commit.startswith(recorded):
             # 记录短、查询长：当前 commit 是该短号的完整展开（同一提交），无前缀歧义。
-            return True
+            return True, []
     from . import tasks as _tasks_mod
 
     plan = (task or {}).get("plan") or {}
@@ -1032,28 +1173,48 @@ def _external_checked(item, decisions, task):
     for decision in decisions or []:
         if decision.get("choice") not in EXTERNAL_CHECKED_CHOICES:
             continue
-        source_value = str(decision.get("source") or "").strip()
-        if not source_value.lower().startswith("human"):
-            # 人判域不吃 AI 自报来源（与排除声明/workspace_exclusion 的乙口径一致）。
-            continue
+        source_value = str(decision.get("source") or "").strip().lower()
         # 签认还必须绑定**它看过的规划**：replan 换了验收口径后，旧规划的"无影响"不能
         # 继续当本轮结论（2026-12-02 盲审 #5）。无版本绑定的签认不消费。
         declared = decision.get("plan_version")
         if declared is not None:
             if str(declared) != str(version):
+                problems.append(f"{commit}: plan_version {declared} != current {version}")
                 continue
         elif decision.get("object_digest") and approved_digest:
             if decision.get("object_digest") != approved_digest:
                 continue
         else:
+            problems.append(f"{commit}: plan_version/object_digest binding missing")
             continue
         subject = str(decision.get("subject") or "")
         # 只认**具名提交**的核对：不再接受 "external-changes" 这类整体别名——它没有绑定
         # 任何提交集合，签名之后才出现的提交会沿用旧确认（2026-12-01 盲审 #1）。逐条核对
         # 也是出口本来的说法（"逐条核对影响并给出决定"）。
-        if commit and commit in subject:
-            return True
-    return False
+        mentioned = set(re.findall(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])", subject.lower()))
+        if not (commit and commit in mentioned):
+            continue
+        # 一份决定只核一个提交：subject 同时列多个提交号时不能让每个提交各取一遍
+        # （2026-12-02 五轮审查 b3；人签清单的"逐条"对 AI 证据同样成立）。
+        if len(mentioned) > 1:
+            problems.append(f"{commit}: subject names {len(mentioned)} commits; one decision per commit")
+            continue
+        if source_value.startswith("human"):
+            return True, []
+        if source_value.startswith("ai"):
+            # 2026-12-02 人裁：AI 可在附 diff 摘要与"提交之后、当前内容上通过的验证"时
+            # 自记「已核对无影响」；证据不足/不符时本条不生效，人只兜底冲突。
+            if ctx is None:
+                problems.append("AI evidence cannot be verified without a project root")
+                continue
+            problem = _ai_external_problem(decision, item, task, ctx, content_digest)
+            if problem is None:
+                return True, []
+            problems.append(f"{commit}: {problem}")
+            continue
+        # 其他来源（model/local 等）不构成结论
+        problems.append(f"{commit}: source must be human:* or ai:*")
+    return False, problems
 
 
 def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=None):
@@ -1284,6 +1445,45 @@ def _decision_targets(decision, object_ids):
     return [item for item in object_ids if _subject_mentions(decision.get("subject"), item)]
 
 
+def _step_decision_current(decision, task):
+    """本次传入的步骤决定也要绑当前规划面：旧版本的动作结果/人判答复不得在新规划上生效。
+
+    任务已有规划版本/批准摘要时，决定必须带匹配的 `plan_version` 或 `object_digest`；
+    两者都缺的只能按 legacy 接受于**尚未有规划面**的任务（单测/旧记录），不能靠缺字段绕过。
+    """
+    from . import tasks as _tasks_mod
+
+    version = _tasks_mod.normalized_plan_version(task or {})
+    approved = ((task or {}).get("plan") or {}).get("approval") or {}
+    approved_digest = approved.get("object_digest")
+    declared = decision.get("plan_version")
+    if declared is None and not decision.get("object_digest"):
+        return not (version or approved_digest)
+    if declared is not None and str(declared) != str(version):
+        return False
+    if decision.get("object_digest") and approved_digest and decision["object_digest"] != approved_digest:
+        return False
+    return True
+
+
+def _recorded_answer_binds(entry, task):
+    """已落盘的人判答复必须与当前规划面一致：版本变了旧答复不沿用（设计稿 §5.8）。"""
+    from . import tasks as _tasks_mod
+
+    version = _tasks_mod.normalized_plan_version(task or {})
+    declared = entry.get("plan_version")
+    if declared is None and not entry.get("object_digest"):
+        # 没有版本/对象绑定的记录不能证明属于当前规划面：不消费（六轮 b5 的 fail-closed）
+        return False
+    if declared is not None and str(declared) != str(version):
+        return False
+    approved = ((task or {}).get("plan") or {}).get("approval") or {}
+    approved_digest = approved.get("object_digest")
+    if entry.get("object_digest") and approved_digest and entry["object_digest"] != approved_digest:
+        return False
+    return True
+
+
 def _decision_binds(decision, target_id, object_ids):
     """一份决定只绑定一个对象：命中集合必须恰好是 `{target_id}`。
 
@@ -1403,6 +1603,7 @@ def _spec_coverage(ctx, task, decisions):
 
 
 TDD_EVIDENCE_FIELDS = ("assertion", "red_command_ref", "red_reason", "green_command_ref", "properties")
+TDD_PROPERTY_KEYS = ("可红", "确定性", "快速", "可无人执行")
 
 
 def _command_index(commands):
@@ -1448,6 +1649,25 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
     missing = [field for field in TDD_EVIDENCE_FIELDS if not str(evidence.get(field) or "").strip()]
     if missing:
         return {"missing": missing}
+    # properties 的四个性质是 TDD 自检，不是"填个非空值"：骨架里的 TODO 原样提交必须被拒，
+    # 并逐项核对键（2026-12-02 五轮审查 b-A1/C3）。
+    properties = evidence.get("properties")
+    if isinstance(properties, dict):
+        for key in TDD_PROPERTY_KEYS:
+            value = str(properties.get(key) or "").strip()
+            if not value or value.upper().startswith("TODO"):
+                return {"reason": "tdd_evidence.properties incomplete or placeholder",
+                        "missing": key, "expected": list(TDD_PROPERTY_KEYS)}
+    elif isinstance(properties, str) and properties.strip() and not properties.strip().upper().startswith("TODO"):
+        # 旧形态（一句话列出四性质）仍接受；骨架形态是四键对象。空串/TODO 一律拒绝。
+        pass
+    else:
+        return {"reason": "tdd_evidence.properties must be a non-placeholder object or string",
+                "expected": list(TDD_PROPERTY_KEYS)}
+    for field in ("assertion", "red_reason"):
+        if str(evidence.get(field) or "").strip().upper().startswith("TODO"):
+            return {"reason": f"tdd_evidence.{field} is still the skeleton placeholder",
+                    "exits": ["按骨架提示写实际的断言/失败原因"]}
     red_ref = str(evidence.get("red_command_ref"))
     green_ref = str(evidence.get("green_command_ref"))
     # 「不同运行」不是「引用串不同」：引用可以是 verification_id（同一验证项的两段运行
@@ -1604,40 +1824,52 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                            buckets=dict(scope_facts["buckets"],
                                         e=sorted(set(scope_facts["buckets"]["e"]) | set(covered_expansion)),
                                         f=[]))
-    if buckets["c"] and task.get("kind") not in ("initialize", "bootstrap"):
+    new_since_start = list(classified.get("new_since_start") or [])
+    if new_since_start:
+        # 开工后才出现、且不在批准触碰面内的未提交路径：不能证明与任务无关
+        # （2026-12-02 二次审查 a1/b-P1）。它会漏掉本任务的面外交付，因此仍按
+        # 「去向未明」停下——出口是扩面（自己的活）或排除（别人的活），不是静默忽略。
         raise CheckError("WF_WORKSPACE_UNRESOLVED",
                          dict(scope_facts,
-                              unattributed_paths=buckets["c"],
-                              vendor_dirty=buckets.get("v", []),
-                              exits=["若这些路径属本任务新增/补测（你亲手写的工作）：先 `authorize record`"
+                              unattributed_new=new_since_start,
+                              # 只列真正被忽略的那部分：新出现的路径没有被忽略
+                              ignored_foreign=[path for path in buckets["c"]
+                                               if path not in new_since_start],
+                              exits=["若这些路径属本任务（开工后才写出的辅助/补测文件）：先 `authorize record`"
                                      "一条 choice=expand（paths）取得人的正面授权，再重跑 task-check；"
-                                     "不要在改动前假定“事后补签”能过——机制只核记录存在，不核先后",
-                                     "若这些确实是不属于本任务的外来改动：逐条写 choice=排除外来改动 的决定"
-                                     "（paths + by/at/quote/source）后用 --workspace-exclusion 重跑 task-check；"
-                                     "复发性噪音写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤），再重跑",
-                                     "由人实际处置这些路径（提交 / 移走 / 具名承接）后重跑"]))
-    pending_external = [item for item in (external_findings or [])
-                        if _external_touches_task(item, task)
-                        and not _external_checked(item, decisions, task)]
+                                     "不要把面外新文件当作无关外来改动",
+                                     "若确不属于本任务：按 `--workspace-exclusion` 写人签排除声明后重跑；"
+                                     "或由人实际处置（提交 / 移走 / 具名承接）",
+                                     "复发性工具产物写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤）"]))
+    if buckets["c"]:
+        # 开工前就已存在、且不在批准触碰面内的外来未提交路径：默认忽略（设计稿 §4.2，2026-12-02 人裁）。
+        # 只报告事实：不进交付集合/内容指纹/审查材料/提交，也不要求人签排除声明；
+        # 人明确要求处置时才走排除声明、提交、移走或具名承接。
+        # 执行期间**新出现**的路径由上一条（开工快照差）与定稿段的分前/后扫描差异分别接住。
+        scope_facts = dict(scope_facts,
+                           ignored_foreign=list(buckets["c"]),
+                           ignored_foreign_note="开工前已存在、与当前任务无关，默认忽略；需要处置时由人明确要求")
+    pending_external = []
+    ai_evidence_problems = []
+    for item in external_findings or []:
+        if not _external_touches_task(item, task):
+            continue
+        checked, problems = _external_checked(item, decisions, task, ctx=ctx)
+        if checked:
+            continue
+        pending_external.append(item)
+        ai_evidence_problems.extend(problems)
     if pending_external:
-        # 2026-12-01（#2）：人判域要求决定带人来源——决定文件缺 source=human:<来源> 时
-        # 决定不生效，出口说明补人来源（不再让 AI 自报的"核对无影响"清空待决提交）。
-        _has_declared = any(
-            decision.get("choice") in EXTERNAL_CHECKED_CHOICES
-            for decision in (decisions or []))
-        _declared_without_human_source = any(
-            decision.get("choice") in EXTERNAL_CHECKED_CHOICES
-            and not str(decision.get("source") or "").strip().lower().startswith("human")
-            for decision in (decisions or []))
         extra_facts = {}
-        exits = ["逐条核对影响并给出『已核对无影响』决定（source=human:<来源>，人给出；"
-                 "并带当前 `plan_version`——replan 后旧签认不沿用）",
+        exits = ["逐条核对影响并给出『已核对无影响』：人签（source=human:<来源>）或 AI 附"
+                 " `diff_digest` + 提交之后、当前内容上通过的针对性验证（`evidence_refs: [\"v:<id>\"]`）；"
+                 "两者都带当前 `plan_version`——replan 后旧结论不沿用",
                  "确认属本任务且已提交的改动用 task-attribute --commit <sha> 裁决归属",
                  "影响验收则回 Plan，影响检查则重检"]
-        if _has_declared and _declared_without_human_source:
-            extra_facts["declared_without_human_source"] = True
-            exits.insert(0, "已给出的『已核对无影响』决定缺人来源（source=human:<来源>）："
-                          "由人给出来源后重跑（AI 不得代签）")
+        if ai_evidence_problems:
+            extra_facts["ai_evidence_problems"] = ai_evidence_problems
+            exits.insert(0, "已给出的 AI 结论证据不足（见 ai_evidence_problems）：补齐 diff 摘要/"
+                          "提交后的通过验证，或改由人签")
         raise CheckError("WF_SEMANTIC_DECISION",
                          dict(scope_facts, external_pending_unchecked=pending_external,
                               **extra_facts, exits=exits))
@@ -1978,6 +2210,8 @@ def check_step_contract(ctx, task, plan, decisions):
     plan_by_id = {str(item.get("id")): item for item in plan.get("verifications") or []
                   if isinstance(item, dict) and item.get("id")}
     approved_ids = set(plan_by_id)
+    current_decisions = [item for item in decisions or []
+                         if isinstance(item, dict) and _step_decision_current(item, task)]
     action_results, pending_actions, applied = [], [], []
     waived_actions = set()
     for entry in execution.get("actions") or []:
@@ -1986,7 +2220,7 @@ def check_step_contract(ctx, task, plan, decisions):
         if entry.get("result") == "waived":
             # 历史事实不回判；但它的动作级人判点不再有执行对象。
             waived_actions.add(entry["id"])
-        decision = _action_decision(decisions, entry["id"], object_ids)
+        decision = _action_decision(current_decisions, entry["id"], object_ids)
         result = None
         if decision is not None:
             normalized = decisions_mod.canonical("action_result", decision.get("choice"))
@@ -2034,15 +2268,20 @@ def check_step_contract(ctx, task, plan, decisions):
                     and point["id"] not in seen_points):
                 points.append(point)
                 seen_points.add(point["id"])
+    # 已落盘的人判答复要在重检/恢复会话时继续生效：否则 AI 得从旧记录里找回再转录，
+    # 找不到就会重复问人（2026-12-02 五轮审查 a6）。版本/对象绑定仍由 _decision_binds 核。
+    recorded_answers = [entry for entry in execution.get("human_decisions") or []
+                        if isinstance(entry, dict) and _recorded_answer_binds(entry, task)]
+    answers = list(current_decisions) + recorded_answers
     missing_points = []
     for point in points:
-        answer = next((decision for decision in decisions or []
+        answer = next((decision for decision in answers
                        if isinstance(decision, dict)
                        and _decision_binds(decision, str(point["id"]), object_ids)), None)
         choices = point.get("choices") if isinstance(point.get("choices"), list) else []
         accepted = [str(item) for item in choices]
         if answer is None:
-            _multi = [decision for decision in decisions or []
+            _multi = [decision for decision in answers
                       if isinstance(decision, dict)
                       and _subject_mentions(decision.get("subject"), point["id"])]
             missing_points.append({"id": point["id"], "question": point.get("question"),
@@ -2210,6 +2449,8 @@ def record_human_point_decisions(task, decisions):
     for decision in decisions or []:
         if not isinstance(decision, dict):
             continue
+        if not _step_decision_current(decision, task):
+            continue
         if not str(decision.get("source") or "").strip().lower().startswith("human"):
             continue
         targets = [pid for pid in point_ids
@@ -2221,6 +2462,15 @@ def record_human_point_decisions(task, decisions):
         record = {key: decision.get(key) for key in
                   ("source", "at", "subject", "object_digest", "plan_version", "choice", "reason")
                   if key in decision}
+        # 首次落盘时补客观绑定：否则后续无法证明该答复属于哪个规划面（六轮 b5）。
+        if not record.get("plan_version"):
+            _version = _tasks_mod.normalized_plan_version(task)
+            if _version:
+                record["plan_version"] = _version
+        if not record.get("object_digest"):
+            _approved = ((task.get("plan") or {}).get("approval") or {}).get("object_digest")
+            if _approved:
+                record["object_digest"] = _approved
         if any(item.get("subject") == record.get("subject")
                and item.get("at") == record.get("at")
                and item.get("choice") == record.get("choice") for item in existing
@@ -2301,8 +2551,11 @@ def run_single_verification(ctx, task, verification_id):
                           "exits": ["人工验收结论走 task-check --decision（choice=passed/failed）",
                                     "只有命令型验证可以用 --run-verification"]})
     # 内容摘要必须在**运行前**取：命令可能改写交付文件，运行后再取会把"执行时看到的内容"
-    # 记成运行后的内容，复用判据因此可能把旧运行挂到新交付上（2026-12-02 盲审 #4）。
+    # 记成运行后的内容，审计/后续判据因此可能把旧运行挂到新交付上（2026-12-02 盲审 #4）。
     content_digest = object_content_digest(ctx, task)
+    # HEAD 必须在**运行前**取：运行期间别处合入的提交不能被记成"这次运行已看到"的
+    # 证据（2026-12-02 六轮审查 b3）。
+    head_before = scope.head(ctx.root)
     command = _run_argv(ctx, task, verification, log_dir)
     execution = dict(task.get("execution") or {})
     runs = [item for item in execution.get("verification_runs") or [] if isinstance(item, dict)]
@@ -2310,109 +2563,21 @@ def run_single_verification(ctx, task, verification_id):
              ("verification_id", "verification_digest", "invocation", "cwd", "exit_code",
               "status", "started_at", "ended_at", "log", "evidence_ref")}
     entry["at"] = run_at
-    # 记录本次运行对应的**内容摘要**：Check 执行段在内容/定义未变时复用它作为正式证据，
-    # 不再重复执行（2026-12-02 盲审 #2；设计稿 §1.1「机制给事实、AI 作判断」的落地）。
+    # 记录本次运行对应的**内容摘要**：作为运行事实供审计与 check 命令身份核对。
+    # 2026-12-02 二次审查 a2：Check **不再**复用该运行作正式证据——锚点只覆盖交付/
+    # 定义/规划，命令实际读取的输入不在其中，复用会把"输入已变"判成通过。
     entry["content_digest"] = content_digest
-    # 复用限定在同一会话内：运行记录证明的是"本会话里这条命令在当前内容上通过过"，
-    # 跨会话复用会把旧环境下的结论带到新会话（2026-12-02 盲审 #4 的环境边界收窄）。
+    # 会话标识记录"这条运行发生在哪个会话"，供审计与身份核对；它不构成复用许可。
     entry["session_key"] = ctx.key()
     entry["check_anchor"] = anchor
+    # 运行时的 HEAD：外部提交证据用它证明"运行当时已包含该提交"——只比提交者时间
+    # 会把别处产生、稍后才进入当前分支的提交错认成已验证（2026-12-02 五轮审查 a3）。
+    entry["head"] = head_before
     entry["log_digest"] = command.get("log_digest")
     runs.append(entry)
     execution["verification_runs"] = runs
     task["execution"] = execution
     return task, entry
-
-
-def _reusable_run(verification, recorded_runs, content_digest, session_key=None, anchor=None):
-    """本任务已记录的同一验证运行（内容与定义都没变）可复用；否则 None。
-
-    2026-12-02 盲审 #2：Check 必须在执行段重跑批准验证，而双轴结论又要在执行前给出。
-    AI 先用 `--run-verification` 留下带内容摘要的运行、据此写结论；Check 复用该运行作为
-    正式证据，不再重复执行——结论因此建立在机制记录过的证据上。内容或验证定义变了就
-    不复用，退回现场重跑。
-    """
-    if not content_digest:
-        return None
-    vid = str(verification.get("id"))
-    digest = fingerprint.verification_digest(verification)
-    newest = None
-    for run in reversed(recorded_runs or []):
-        if not isinstance(run, dict):
-            continue
-        if str(run.get("verification_id")) != vid:
-            continue
-        if str(run.get("verification_digest") or "") != digest:
-            continue
-        if str(run.get("content_digest") or "") != str(content_digest):
-            continue
-        # 只复用本会话记录运行（跨会话无法证明环境仍是当时那个；需要时现场重跑）。
-        if session_key is not None and str(run.get("session_key") or "") != str(session_key):
-            continue
-        # 锚点必须一致：配置/基线/spec/规划/验收任一变化都让旧运行不再适用。
-        if anchor is not None and str(run.get("check_anchor") or "") != str(anchor):
-            continue
-        newest = run
-        break
-    if newest is None:
-        return None
-    # 只复用**最新一条**匹配运行，且必须是**通过**的：先成功后失败时，失败才是当前事实，
-    # 继续往前找更早的通过等于把旧成功挂到新状态上（2026-12-02 盲审 #5）。
-    if newest.get("status") != "passed":
-        return None
-    return {
-            "verification_id": vid,
-            "verification_digest": digest,
-            "invocation": newest.get("invocation"),
-            "cwd": newest.get("cwd"),
-            "input_refs": verification.get("input_refs") or [],
-            "required": bool(verification.get("required", True)),
-            "started_at": newest.get("started_at"),
-            "ended_at": newest.get("ended_at"),
-            "exit_code": newest.get("exit_code"),
-            "status": newest.get("status"),
-            "summary": "reused recorded run",
-            "evidence_ref": newest.get("evidence_ref"),
-            # 原日志的字节身份随复用传递：复制前核对，防止被覆盖的日志冒充原证据。
-            "log_digest": newest.get("log_digest"),
-            "log_bytes": None,
-            "log_truncated": False,
-            "reused_run": True,
-        }
-    return None
-
-
-def _copy_reused_log(ctx, command, log_dir):
-    """把复用运行的日志物化进本次 check 日志目录；源日志缺失则返回 None（退回现场重跑）。
-
-    复杂任务审查的材料只扫本轮 `check-logs/`（2026-12-02 盲审 #4）：复用 `run-logs/`
-    里的运行而不搬日志，reviewer 只能看到命令摘要、读不到支撑结果的输出。
-    """
-    evidence = command.get("evidence_ref")
-    if not evidence:
-        return None
-    source = join(ctx.root, evidence)
-    try:
-        with open(source, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        return None
-    # 原日志的字节身份必须与运行记录一致：日志被覆盖后不能拿新字节冒充原证据
-    # （2026-12-02 盲审 #7）；不一致即退回现场重跑。
-    recorded = command.get("log_digest")
-    if not recorded:
-        return None
-    if "sha256:" + hashlib.sha256(data).hexdigest() != str(recorded):
-        return None
-    os.makedirs(log_dir, exist_ok=True)
-    target = os.path.join(log_dir, f"{_safe_log_name(command.get('verification_id'))}.log")
-    with open(target, "wb") as handle:
-        handle.write(data)
-    command["evidence_ref"] = os.path.relpath(target, str(ctx.root)).replace(os.sep, "/")
-    command["log_digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
-    command["log_bytes"] = len(data)
-    command["log_truncated"] = False
-    return command
 
 
 def run_check_execute(ctx, task, state):
@@ -2444,9 +2609,6 @@ def run_check_execute(ctx, task, state):
     object_ids = tasks_mod_guard.human_object_ids(plan, task.get("execution"))
     declared = plan.get("verifications") or []
     referenced = _referenced_verification_ids(plan)
-    recorded_runs = [item for item in (task.get("execution") or {}).get("verification_runs") or []
-                     if isinstance(item, dict)]
-    content_digest = (state.get("parts") or {}).get("content_digest")
     for verification in declared:
         if not _must_run_verification(verification, referenced):
             continue
@@ -2461,9 +2623,11 @@ def run_check_execute(ctx, task, state):
                                                 (state.get("parts") or {}).get("content_digest")),
                                             object_ids=object_ids))
         else:
-            _reused = _reusable_run(verification, recorded_runs, content_digest, ctx.key(), anchor)
-            _copied = _copy_reused_log(ctx, _reused, log_dir) if _reused is not None else None
-            commands.append(_copied or _run_argv(ctx, task, verification, log_dir))
+            # Check 一律**现场重跑**必需验证（2026-12-02 二次审查 a2）：`--run-verification`
+            # 的记录只覆盖交付内容/定义/锚点，命令实际读取的输入不在锚点里；复用旧通过会把
+            # "输入已变、现在会失败"的验证判成通过。单次运行仍是红证据与取证入口，但不作
+            # Check 的正式证据。
+            commands.append(_run_argv(ctx, task, verification, log_dir))
 
     return commands
 
@@ -2537,6 +2701,16 @@ def run_check_finish(ctx, task, state, commands):
 
     # R21：结束前重算完整范围核对（分类/外部变更/治理面），变化即不判 pass
     reclassified = scope.classify_candidates(ctx.root, task, receipts=_receipts(ctx))
+    # 开工后才出现/内容变化的面外路径可能在验证期间才产生：定稿段与准备段同判据，
+    # 不能只比路径分桶（桶不变、内容已变时旧比较看不出来；2026-12-02 五轮审查 a2）。
+    new_after = list(reclassified.get("new_since_start") or [])
+    if new_after:
+        raise CheckError("WF_CHECK_STALE", {
+            "reason": "检查期间出现开工后新增或内容变化的面外路径",
+            "unattributed_new": new_after,
+            "exits": ["属本任务：`authorize record choice=expand` 后重跑 Check",
+                      "不属本任务：写 `--workspace-exclusion` 人或移除/提交该路径后重跑",
+                      "工具产物：纳入 .gitignore 并 authorize record choice=repo_rules"]})
     external_after, external_after_findings = scope.external_changes(ctx.root, task)
     governance_after, governance_state_after = scope.declaration_violations(
         reclassified["buckets"]["e"], reclassified["touch_paths"], ctx.root

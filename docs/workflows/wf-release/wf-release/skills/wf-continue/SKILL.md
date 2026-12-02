@@ -17,7 +17,7 @@ disable-model-invocation: false
 
 | 当前状态 | 动作 |
 |---|---|
-| 未开工 / plan，未批准 | 呈现 PRD 机读块、复杂度与 TDD（取值与理由取批准入口只读骨架里的 `complexity_proposal`/`tdd`，不要自己猜分级；但机器提议是**下限不是上限**——你读需求/代码时发现提议没覆盖的复杂信号（对外契约、门禁/判定字段、记录 schema、范围扩张），要主动向人指出并建议按 complex 重出草稿，最终分级仍由人确认），请人批准 → `task-approve`（决定文件形状见 `wf help task-approve`）。**复杂任务在批准前同时确认审查环境**：把可用审查 CLI 写进批准决定的 `plan.review_environment`（随 plan 保存，缺失会出 warning）；优先两个异种审查 CLI；只有一个时可走单 reviewer + 人签残余风险接受（完整口径见 `review-flow.md` 与 `wf help review-decide`）（`review-decide` 的单 reviewer 接受子操作，旗标见 help），不是自动改轻量；完全不可用才暂停/异常归档。不要等 Check 后才暴露 |
+| 未开工 / plan，未批准 | **先跑 `task-approve --draft` 消掉全部机检问题，再请人批准**（它的 `facts.repairs` 逐项给 `where/got/expect/fix`；模板/占位/机读块/触碰面问题只在正式批准暴露，人签完才发现必拒）；呈现 PRD 机读块、复杂度与 TDD（取值与理由取批准入口只读骨架里的 `complexity_proposal`/`tdd`，不要自己猜分级；但机器提议是**下限不是上限**——你读需求/代码时发现提议没覆盖的复杂信号（对外契约、门禁/判定字段、记录 schema、范围扩张），要主动向人指出并建议按 complex 重出草稿，最终分级仍由人确认），请人批准 → `task-approve`（决定文件形状见 `wf help task-approve`）。**复杂任务在批准前同时确认审查环境**：把可用审查 CLI 写进批准决定的 `plan.review_environment`（随 plan 保存，缺失会出 warning）；优先两个异种审查 CLI；只有一个时可走单 reviewer + 人签残余风险接受（完整口径见 `review-flow.md` 与 `wf help review-decide`）（`review-decide` 的单 reviewer 接受子操作，旗标见 help），不是自动改轻量；完全不可用才暂停/异常归档。不要等 Check 后才暴露 |
 | 已批准，未开工 | 先看批准结果的 warnings：TDD 提示「未由人确认」时，把缺省值告诉人即可（设计允许按缺省执行，记录已记 `tdd_source`；要记成人的选择或改值，补 `plan.tdd` 重批），然后 `task-start`；复杂分级缺决定在批准时已被拒，不会再出现在本步 |
 | in_progress/execute | 在批准触碰面内实施（开工前已存在的未提交路径若出现在 `preexisting_in_scope` 事实里：先按快照、提交和 WIP 证据判它是本任务交付还是外来——外来走排除声明，是本任务交付就继续；只有证据冲突、或必须决定接管/排除/提交时才问人，判断口径见下节「实施期要自己判的几件事」）；读规则：单份用 `spec` 的单文件入口；开工时多份用它的批量入口（同一预算契约，截断条目再逐份读全；旗标与清单文件写法见 `wf help spec`）；**索引/检查清单等结构文件不要 `task-curate`**（不参与规则匹配，直接用它的单文件入口）；规则才需要时 `task-curate`。**单点面外扩展**：触碰面外一个具体路径、人又同意直接改时，走轻量通道——按 `wf help authorize` 的扩面形态记录（字段名与取值以 help 为准），`delivery_set` 会把它纳入本次交付；只有改验收口径/批量扩面才回 Plan 重批，不为单点走完整 replan。
 **改仓库级规则文件（.gitignore/依赖清单/锁文件/CI 配置等——提交时按 K6 第 5 类确认拦截）**：改动前先取得人的同意；**改动完成后立即** `wf authorize record` 落档（形状与必填字段见 `wf help authorize`）——入口按内容摘要绑定确认，**确认之后再改内容即失效**，需按新内容重新 record。record 必须发生在改动之后（绑定的是实际生效的内容）；人先口头同意、改动、record 落档是认可顺序——**机制只核记录存在与内容摘要，不核先后顺序**（与扩面段同一强度声明：先改后补在记录上同样能过，顺序是纪律不是拦截；删除类 K6② 的"record 必须在前"才是机制可拦的） |
@@ -30,7 +30,7 @@ disable-model-invocation: false
 | 建/删依赖边 | `dep`（建/删边形态见 `wf help dep`）；前置状态与顺序由入口校验，不手改记录 |
 | 基线/项目配置变更 | **首次建立**（`initialize`/`bootstrap`）按 `wf-start` 的初始化序列（写草案 → `baseline-apply` 预览 → 人签摘要 → 应用），不要先 `task-replan`；**已建立后的变更**才把路径纳入已批准 `touch_paths`，`task-replan`+重批+`task-start` 后用 `baseline-apply`（先只读预览，再由人的批准决定承载）；不要用 `--workspace-exclusion` 让配置改动“生效但不提交”；spec 变更走 `wf-spec-update` |
 | 用户工作流定义编辑/校验 | **未绑定会话**才走准备通道：`definition prepare`（先取人的准备范围授权，见 `wf-start`）/ `definition validate`。**已绑定任务或实例的会话不要走它**——入口会报 `WF_BINDING_MISMATCH`；改定义回当前任务的 Plan 重新批准（触碰面覆盖该路径即可），实例推进用 `run advance` |
-| 开工/Check/取写权报 `WF_WORKSPACE_UNRESOLVED`（c 档=未归属的未提交/未跟踪路径，逐条人签；d 档=归属存疑，被另一任务登记为未处置 WIP；x=已排除；复发性噪音写 `.gitignore`，不建项目级忽略清单） | 验证命令把产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）；**不要把验证产物目录写进 `touch_paths`**——命中的未跟踪文件会进交付集合，Check 前后分类/指纹变化会让本次 Check `WF_CHECK_STALE`（2026-12-01 盲审 #5）；确实必须写项目内且要保留的产物，先改 `.gitignore` 并取 `authorize record`（`choice=repo_rules`，在批准面内）；其余项目内未跟踪产物每次都会以 c 档要求新人签； **先把来源分清**：写权前置报的是“其他对象的未处置 WIP”，入口给 `facts.blocked` 与 `exits`——由各持有方实际处置（提交/移走/具名承接）或人 `repair`，排除声明与回 Plan 对该变体无效；开工/Check 的 c 档外来改动才走排除声明。然后：已批准触碰面内的未提交路径按归属规则记录；已提交的历史改动才用 `task-attribute` 裁决归属。人确认"不属于本任务、保持原样"时，按该入口的排除声明输入写一份声明（`choice` 与路径写法见 `wf help task-start` / `wf help task-check`）后重跑。面外路径不猜，回 Plan 或请人确认；排除按记录时摘要绑定，内容一变即失效，且不构成提交授权 |
+| 开工/Check/取写权报 `WF_WORKSPACE_UNRESOLVED` | 按 `facts` 分辨 d 档 / 写权前置两种变体（无关外来路径已默认忽略，不再报此码），读法与出口见下节「WF_WORKSPACE_UNRESOLVED 怎么读」 |
 | in_progress/finish | **先读修复态**（见下节），把 Check 结果、未核实项、待提交路径准备好，再请人核对后由人调用 `wf-finish`；准备完成前不停止。决定文件结构拿不准时先跑 `archive` 的只读草稿（只打印不落盘）。试点期可跑一次 `sampling pick`（先冻结再落盘；不跑不阻断，入口会在 Check next_ 里提示） |
 | 人**明确要求**改方案 | **同批一次签（推荐）**：人出一份决定文件，同时含 `choice=replan`（绑当前规划：subject 含任务 id + object_digest=当前 plan.version/PRD 摘要）与新规划批准两条 → `task-approve --decision <该文件>`（入口先按 replan 判据核验并失效旧批准，再批准新规划；判据核不过给出口）→ `task-start`。分两步也仍可用：`task-replan --decision` → `task-approve` → `task-start` |
 | 实施中发现需要**批量扩面或改验收口径**（单点面外扩展不够用；准备编辑时发现需要范围外路径就在这条） | 同上（人明确要求改方案）那条 replan：先向人说明为什么当前批准面不够，人签一份含 replan 与新规划批准的决定（把新路径写进 touch_paths/改验收）→ `task-approve` → `task-start`。**不要等 Check/范围闸门打回才动**——被 `WF_SCOPE_VIOLATION` 拦后再走同一条路只是多一次往返 |
@@ -43,6 +43,24 @@ disable-model-invocation: false
 | 放弃 | `task-abandon`（**有未提交改动时必须逐项给去向**，覆盖 `preview.uncommitted`；形状见 `wf help task-abandon`）。提交范围含删除时另需 K6 第 2 类确认：**删除前**按 `wf help authorize` 的删除形态记录（paths 覆盖被删路径——摘要绑定被删时的内容；先删后 record 绑不上、会被拒） |
 | `status=archived` 但记录仍在活动区（归档中断：终态已写、目录未移） | 若写权已被释放，先 `writer acquire`（对象来自会话绑定）；再**重入 `archive`（同一决定）续做**。该入口会补做目录移动，不另开恢复命令 |
 | 归档成功但回显 `write_release.released=false` | 按回显事实重跑 `writer release`（对象已终态，`ensure_releasable` 放行）；正常归档成功时入口已自动释放 |
+
+## WF_WORKSPACE_UNRESOLVED 怎么读
+
+开工前已存在的无关外来路径默认忽略（只报 `ignored_foreign`，不产生本码）；先看 `facts` 给的是哪一面：
+
+- **写权前置面**（`facts.blocked`）：报的是「其他对象的未处置 WIP」。排除声明与回 Plan 对本变体无效；
+  由各持有方实际处置（提交 / 移走 / 具名承接）或人 `repair`。
+- **开工后新出现、且面外的未提交路径**（`facts.unattributed_new`；开工入口也会先行回显，Check 才阻断）：开工快照里没有它（或内容与开工时不同），不能证明
+  「与任务无关」——它可能是本任务写出的面外文件。属本任务：先 `authorize record` 一条
+  `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
+  或由人实际处置。工具产物反复出现就写 `.gitignore`（先纳入批准 `touch_paths` 并 `authorize record
+  choice=repo_rules`）。
+- **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 与排除声明都不生效。
+- **同一路径反复出现**：写 `.gitignore`——先纳入批准 `touch_paths` 并 `authorize record
+  choice=repo_rules`（K6⑤）；不建项目级忽略清单。
+- **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
+  分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
+  确实必须写项目内且要保留的产物，先改 `.gitignore` 并取 `authorize record`（在批准面内）。
 
 ## 修复态先读什么（⑥）
 
@@ -69,6 +87,11 @@ disable-model-invocation: false
   人的挑战：「这些新文件是哪条问题逼出来的？总量是不是该回计划？」
 - **补测试 vs 改验证定义**：为已批准的验证项补测试文件是你的事，不需要回 Plan；若要在 PRD 里
   **新增/改一条验证项**（新的必需证据），那是改验收证据、不是等价实现，属规划变化，走回 Plan 重批。
+- **不要把框架资产写进 PRD 的 `touch_paths`**：`.wf/lib/**`、`.wf/workflows/**`、`.wf/bin/**`、
+  `.wf/templates/**`、`.wf/protocol/**` 与安装的 skill 都是框架资产（K5），批准/开工会以
+  `WF_PATH_INVALID` 直接拒绝；Check 的交付集合也会排除它们——
+  计划宣称的交付不会发生，而每次改动都会让 `control_plane_digest` 变化、Check 与审查锚点反复失效。
+  `touch_paths` 只列业务路径与项目数据（`.wf/spec/**`、`.wf/baseline.md`、`.wf/project-config.json` 等）。
 - **vendor_dirty / 框架自有改动**：`status`/`task-check`/归档回显的 `vendor_dirty` 非空即说明工作区有
   `.wf/**` 框架自有改动——它不阻断推进，但**去向**要人裁一次（回源仓库立项/另开任务/保持现场），
   属「偏离裁决」的那一类；一直不裁，就会把框架缺陷悄悄并入业务任务。
@@ -145,11 +168,12 @@ disable-model-invocation: false
 - **人/模型按命令契约填写的输入**：决定文件、主会话复核、双轴审查结论、spec/知识变更、
   处置数组、判断条目、复盘证据、外来改动排除声明。它们不是"五类白名单"能穷举的：**命令名与字段形状
   以 `wf help <命令>` 的 `inputs` 为准**；多数命令另有只读骨架，先用骨架再填（骨架只打印、不落盘、不消费输入）。
-- 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）。
-- **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——工作区分类会把它们当外来改动，开工/Check 会拦。统一放 `.wf/.runtime/` 下（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不触发 c 档；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 仍按入口指引放任务目录。
+- **步骤动作结果/人判答复的条目要带当前 `plan_version`（或批准对象摘要 `object_digest`）**：任务已有规划时，两者都缺的决定不当作当前答复（Check 按未完成/未答复处理）——机制无法区分“旧文件没写版本”与“当前文件没写版本”，所以别省这个绑定。
+- 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定、以及外部提交的「已核对无影响」（附 `diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`）可由你直接记，证据不足或冲突才交人。
+- **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 仍按入口指引放任务目录。
 - 需要知道输入结构：`<python> <项目根>/.wf/bin/wf.py help <命令>`（有最小示例，不必读源码）。
-- "决定文件只能转录人的答复"**不覆盖诊断裁定**：重复调试的「同一问题/不同问题」由你在授权内判（见
-  `wf-diagnosing-bugs`），`task-check` 的决定输入记录的是你的裁定与依据，不是等人的签字；证据不足以
+- "决定文件只能转录人的答复"**不覆盖诊断裁定与外部核对**：重复调试的「同一问题/不同问题」由你在授权内判（见
+  `wf-diagnosing-bugs`）；外部提交的「已核对无影响」在附上述证据时同样由你判。`task-check` 的决定输入记录的是你的裁定/证据与依据，不是等人的签字；证据不足以
   区分根因时才交人。
 
 ## 不做

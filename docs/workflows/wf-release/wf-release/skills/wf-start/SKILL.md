@@ -24,7 +24,10 @@ user-invoked: true
 2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：只恢复原对象，不换对象。人想开新任务时：旧对象已终态，或**暂停或未开工、已释放写权且没有保留 WIP**的，用 `wf.py enable --new-session` 在本边界换新会话后选择下一对象（`task-new`/`bind`；宿主无关）。如果 `stop --decision` 选了保留 WIP，写权虽释放、该 WIP 仍锁住新对象：先 `bind --task <旧任务>` → `writer acquire`（绑定早退不取写权）→ `task-resume` 处置，或由人实际提交/移走/具名承接后再换对象；**不要直接 task-new**。写权未释放的在途对象也拒绝轮换。**不要用 `task-new` 试探**——对象在途时它只会报 `WF_BINDING_MISMATCH` 并给出口。
 3. 未绑定：由人选择
    - 新项目首次接入：先 `task-new --kind initialize` 建立基线/配置/spec 骨架；**存量接入先请人调用 `/wf-bootstrap`**（`user-invoked`，AI 不代建该入口），由它清点本地事实并引导 `task-new --kind bootstrap`。普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（含 index 与 checklist 文件）。
-   **项目配置的 `python_executable` 按"提案→批准→写入→确认"顺序**（顺序与失配后果的完整论述见 `wf-bootstrap`——唯一完整定义位；system/global 键才是"先确认再配置"；确认要求 TTY，AI 不能代确认）。 非交互会话写该键会让项目所有命令（含初始化本身）在下次解析时被 `WF_EXECUTOR_UNCONFIRMED` 阻断，而确认动作要求 TTY——AI 无法代确认。实际顺序的完整论述见 `wf-bootstrap`（初始化与存量接入共用的唯一完整定义位）：核心是先起草 PRD（含三件套路径进 `touch_paths`）→ 人批准 → 开工 → 草案写入工作树 → `baseline-apply` 预览取骨架（`facts.draft` 预填客观字段）→ 人填语义字段后应用 → Check → 归档。旗标与回显字段见 `wf help baseline-apply`；
+   **初始化/接入的完整顺序只在 `wf-bootstrap` 定义**（唯一完整定义位：含 `python_executable` 的
+   "提案→批准→写入→确认"与三件套的落盘次序）。本入口只提醒一条判断：**写未确认的执行器键会让后续
+   命令（含初始化自身）被 `WF_EXECUTOR_UNCONFIRMED` 阻断，而确认要求 TTY、AI 不能代**——所以先按
+   `wf-bootstrap` 取得人的确认再写；旗标与回显字段见 `wf help baseline-apply`；
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`handover_pending` 表示对象在交接中间态）；
    - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时
@@ -81,7 +84,7 @@ user-invoked: true
    准备写权随之释放），或只备不建时 `definition prepare --end`。`--end` 认两条**事实**出路：定义已由人
    提交或移走；或按条件**保留**草稿（disposition 里 `action=retain` + `risk` + `pending`，机制记内容摘要、
    暂存事实与保留范围）。都没有就报 `WF_WORKSPACE_UNRESOLVED`——**准备通道不授权提交**：提交/移走由人做，
-   你只按人给的处置转录；保留的草稿仍在共享工作区，会挡后续 `task-start` 的外来改动核对，别把它当已定稿。
+   你只按人给的处置转录；保留的草稿仍留在共享工作区，并作为**保留 WIP** 占着写权前置——新对象创建（`task-new`/`writer acquire`）前要由人实际处置（提交 / 移走 / 具名承接）或由准备会话重出处置，别把它当已定稿。
 4. **创建实例要人确认确切输入**：先取创建输入的只读骨架补齐输入值与每步适用性，再取创建授权的只读骨架
    （两者形状与旗标见 `wf help run`），请人确认后转录成决定文件，最后带授权创建实例。
    机制会拒的：定义摘要与当前文件字节不符（定义在确认后改过）、必填输入缺失或类型不符、
