@@ -45,7 +45,7 @@
 - 时点：实例创建动作结束
 - enforcement: `wflib/runs.py::create`
 - 动作：消费已签的准备范围授权与人的创建授权（`--authorization`），固定定义快照、输入与
-  步骤适用性并首次绑定；准备写权随之收口释放。意图与写权授予同批落盘，中断按原意图续做。
+  已表态步骤的适用性并首次绑定；可略步骤可省略为 deferred，由首次推进的 `skip.decision_point` 决定；准备写权随之收口释放。意图与写权授予同批落盘，中断按原意图续做。
 - 出口：缺创建授权 → `WF_SEMANTIC_DECISION`（`--authorization-draft` 骨架）；定义未入库 →
   facts 报 `definition_uncommitted`；已绑定会话 → `WF_BINDING_MISMATCH`。
 
@@ -97,7 +97,7 @@
 
 ## 运行子命令（create / pause / resume / finish）
 
-- `run create`：先 `definition prepare`（人的准备范围授权）→ 人的创建授权（`--authorization`）→ 固定快照、输入与步骤适用性并首次绑定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
+- `run create`：先 `definition prepare`（人的准备范围授权）→ 人的创建授权（`--authorization`）→ 固定快照、输入与已表态步骤的适用性并首次绑定；可略步骤省略即 deferred，首次推进时由 `skip.decision_point` 决定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
 - `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不释放写权。恢复实例用 `run resume`，恢复当前任务是另一个决定（`task-resume`）。
 - `run resume`：只清实例 `paused` 并记录依据；不恢复任务、不动游标。实例异常收场走 `run terminate`。
 - `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；记录组提交授权（`--decision` 的 commit 决定，可一条多路径）覆盖实例记录、定义快照与已落盘的声明产物时提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；无授权停在 `persist_pending`（写权不释放，可补授权重入）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。

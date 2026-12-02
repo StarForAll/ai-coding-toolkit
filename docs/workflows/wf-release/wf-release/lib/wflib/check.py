@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import uuid
 
-from . import config as config_mod, decisions as decisions_mod, fingerprint, records, scope
+from . import config as config_mod, decisions as decisions_mod, fingerprint, paths as paths_mod, records, scope
 from .paths import join
 
 
@@ -169,6 +169,80 @@ def workflow_snapshot_digest(ctx, task):
                                                  "snapshot_digest": snapshot_digest})
 
 
+def verification_input_paths(ctx, task):
+    """验证声明里可安全读取的本地输入路径（锚点输入身份，R3）。
+
+    只收 `from: project` 的项目相对路径，以及实例 `from: input` 解析成字符串路径的值；
+    `secret_ref`、绝对路径、越界路径与解不出的值不读取内容。路径本身不进入交付集合，
+    只作为规则输入进入 `verification_inputs_digest`——避免污染提交面、审查材料与
+    `content_paths` 的人工验收语义。
+    """
+    plan = task.get("plan") or {}
+    run_inputs = {}
+    input_types = {}
+    run_id = task.get("run_id")
+    if run_id:
+        from . import runs as runs_mod
+
+        run = runs_mod.load_run(ctx.root, run_id) or {}
+        run_inputs = run.get("inputs") or {}
+        # `from: input` 的值可能是普通文本；只有定义声明为 path/artifact_ref 的才按
+        # 路径读取，避免把“看起来像路径的文本”误纳入锚点。
+        definition = run.get("definition") or {}
+        snapshot_rel = (definition.get("snapshot_path")
+                        or f".wf/workflow-runs/{run_id}/definition.md")
+        try:
+            with open(join(ctx.root, snapshot_rel), "r", encoding="utf-8") as handle:
+                doc, _problems = runs_mod.parse_definition(handle.read())
+        except (OSError, UnicodeError):
+            doc = None
+        if isinstance(doc, dict):
+            input_types = {name: (spec or {}).get("type")
+                           for name, spec in (doc.get("inputs") or {}).items()
+                           if isinstance(spec, dict)}
+    paths = set()
+    referenced = _referenced_verification_ids(plan)
+    for verification in plan.get("verifications") or []:
+        if not isinstance(verification, dict):
+            continue
+        # 可选且未被验收引用的验证不参与 Check，其输入变化不应让旧 Check 失效。
+        if not _must_run_verification(verification, referenced):
+            continue
+        for ref in verification.get("input_refs") or []:
+            if not isinstance(ref, dict):
+                continue
+            kind = ref.get("from")
+            if kind == "project":
+                value = ref.get("path")
+            elif kind == "input":
+                name = ref.get("name")
+                if input_types.get(name) not in ("path", "artifact_ref"):
+                    continue
+                value = run_inputs.get(name) if isinstance(name, str) else None
+            else:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                continue
+            try:
+                normalized = paths_mod.normalize(value)
+            except Exception:
+                continue
+            paths.add(normalized)
+    return sorted(paths)
+
+
+def verification_inputs_digest(ctx, task):
+    """验证输入的内容身份：逐路径三态归因，不折 None（R3）。
+
+    无声明输入时为空集合的常量哈希；该键恒非 None，不进 `current_anchor` 的缺项例外。
+    """
+    entries = {}
+    for path in verification_input_paths(ctx, task):
+        digest, cause, reason = records.file_digest_state(join(ctx.root, path))
+        entries[path] = {"digest": digest, "cause": cause, "reason": reason}
+    return records.H("wf-verification-inputs-v1", entries)
+
+
 def anchor_parts(ctx, task, *, check=None, classified=None):
     """锚点输入快照（check.parts 与 check_anchor 覆盖面同源）。
 
@@ -223,6 +297,9 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
         "acceptance_digest": plan.get("acceptance_digest"),
         "spec_versions": spec_versions(ctx, task, classified=classified),
         "assertions_digest": assertions_digest(ctx, task),
+        # R3：验证声明的本地输入内容身份。交付集外的 fixture 变化也会使旧 Check 失效；
+        # 该键不并入 content_paths（不污染交付/材料/人工验收域）。
+        "verification_inputs_digest": verification_inputs_digest(ctx, task),
         "baseline_digest": records.file_digest(join(ctx.root, ".wf/baseline.md")),
         "config_digest": records.file_digest(join(ctx.root, ".wf/project-config.json")),
         "workflow_snapshot_digest": workflow_snapshot_digest(ctx, task),

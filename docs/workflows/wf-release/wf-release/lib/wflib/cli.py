@@ -3270,11 +3270,15 @@ def _load_decision(path, require_human=True):
                 "value": at_value[:80],
                 "exits": [f"写人答复时刻；无法确知时写当前时刻 {records.now_str()}"]})
         digest_value = str(item.get("object_digest") or "")
-        if digest_value and not re.match(r"^sha256:[0-9a-f]{64}$", digest_value):
+        # run 作用域的决定允许 `run:<id>`（机制稿 §7.3 / runs._decision_bound_to_run）；
+        # 其余命令仍按各自语义比对，接受形态不等于接受该命令的语义。
+        if digest_value and not (re.match(r"^sha256:[0-9a-f]{64}$", digest_value)
+                                 or re.match(r"^run:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", digest_value)):
             raise CliError("WF_RECORD_INVALID", {
-                "reason": "decision object_digest must be 'sha256:' + 64 hex chars (or empty when the command allows)",
+                "reason": "decision object_digest must be 'sha256:' + 64 hex chars, 'run:<run-id>', or empty when the command allows",
                 "value": digest_value[:80],
                 "exits": ["按决定语义填写：approve=PRD 摘要（错误回显 expected_prd_digest）",
+                          "run advance 可用 object_digest=run:<本实例 id> 绑定实例",
                           "archive/stop 可留空"]})
         if not str(item.get("reason") or "").strip():
             raise CliError("WF_RECORD_INVALID", {"reason": "decision reason is empty",
@@ -4426,7 +4430,7 @@ COMMAND_HELP = {
                      "--authorization-draft": "create：只读生成创建授权骨架（需 --creation；摘要预填）",
                      "--id": "create --creation-draft：工作流定义 id",
                      "--decision": "advance/resume：人判决定（可选；subject 须含本实例 id 或 "
-                                   "object_digest=当前定义摘要，否则视为其他实例的答复）；"
+                                   "object_digest=run:<本实例 id>，否则视为其他实例的答复）；"
                                    "pause：保留当前任务 WIP 的人签决定（choice=keep，与 --reason 同给；"
                                    "记录后 `writer release` 按同对象 WIP 例外放行，供人离场/换执行边界）；"
                                    "finish：记录组提交授权（人给的 commit 决定，覆盖记录 + 定义快照 + "
@@ -4440,7 +4444,7 @@ COMMAND_HELP = {
             "inputs": {
                 "--creation": {"definition_id": "工作流定义 id", "definition_digest": "sha256:确认时的定义字节",
                                "inputs": {"<输入名>": "值（secret_ref 只接受引用）"},
-                               "steps": {"<step id>": "applicable|skipped（必须逐步骤表态；skipped 仅限定义声明可略的步骤，略过的条件与下游影响在该步骤推进时由人确认）"}},
+                               "steps": {"<step id>": "可选：applicable|skipped（只写人已明确表态的步骤；必需步骤默认 applicable，可略步骤省略即 deferred，首次推进时由 skip.decision_point 决定）"}},
                 "--authorization": {"source": "human:<来源>", "at": "时间", "subject": "人读的线索",
                                     "object_digest": "sha256:创建输入摘要（--authorization-draft 预填）",
                                     "choice": "创建实例", "reason": "为什么确认这组版本/输入/适用性"},

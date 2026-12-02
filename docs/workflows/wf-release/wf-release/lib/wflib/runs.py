@@ -737,6 +737,20 @@ def _skip_declaration_problems(owner, where, doc, step_id, order, action_order,
     if not isinstance(point, str) or point not in declared_points:
         problems.append(_problem(5, "skip.decision_point must reference a declared human point",
                                  where, decision_point=point, declared=sorted(declared_points)))
+    else:
+        # 判点必须能表达“允许略过 / 执行”两个结论：首项约定为允许略过。没有选项时
+        # 运行期无法判断人是否允许略过，必须在定义入口就拒绝（步骤级与动作级同判据）。
+        candidates = list(owner.get("human_points") or [])
+        if consumer_position is not None:
+            parent = _step_by_id(doc, step_id)
+            candidates.extend((parent or {}).get("human_points") or [])
+        point_obj = next((item for item in candidates
+                          if isinstance(item, dict) and item.get("id") == point), None)
+        choices = point_obj.get("choices") if isinstance(point_obj, dict) else None
+        if not isinstance(choices, list) or len(choices) < 2:
+            problems.append(_problem(
+                5, "skip.decision_point must declare at least two choices (first = allow skip)",
+                where, decision_point=point, choices=choices))
     if not isinstance(skip.get("condition"), str) or not skip.get("condition", "").strip():
         problems.append(_problem(5, "skip.condition must be non-empty text (a human judgement)",
                                  where))
@@ -845,7 +859,9 @@ def _human_id_conflict_problems(doc):
         if not isinstance(step, dict):
             continue
         where = f"steps[{index}]"
-        ids = []
+        # 步骤 id 也是人判答复的对象（human 步骤按步骤 id 取答复）；把它并入冲突集合，
+        # 防止步骤 id 与 skip.decision_point/动作 id 互相包含时一份决定串用两个对象。
+        ids = [step["id"]] if isinstance(step.get("id"), str) else []
         step_points = step.get("human_points")
         if step_points is not None and not isinstance(step_points, list):
             problems.append(_problem(2, "human_points must be an array", where + ".human_points"))
@@ -1505,7 +1521,7 @@ def prepare(ctx, args):
                         facts=dict(facts, ok=True))
 
 
-CREATION_FIELDS = ("definition_id", "definition_digest", "inputs", "steps")
+CREATION_FIELDS = ("definition_id", "definition_digest", "inputs")
 APPLICABILITY = ("applicable", "skipped")
 
 
@@ -1532,8 +1548,14 @@ def creation_problems(creation, doc=None):
     if not isinstance(inputs, dict):
         problems.append({"reason": "inputs must be an object", "field": "inputs"})
     steps = creation.get("steps")
-    if not isinstance(steps, dict) or not steps:
-        problems.append({"reason": "steps must be a non-empty object of step id -> applicability",
+    # `steps` 只承载人**已明确表态**的步骤（机制稿 §7.2）：必需步骤默认适用，可略步骤
+    # 可以声明 applicable/skipped，也可以省略——省略即 deferred，由首次推进时的
+    # skip.decision_point 决定。这样创建时信息不足不必被迫提前定案，同时不把
+    # 「人没看它」推断成「人确认它适用」。
+    if steps is None:
+        steps = {}
+    if not isinstance(steps, dict):
+        problems.append({"reason": "steps must be an object of step id -> applicability",
                          "field": "steps"})
     elif doc is not None:
         declared = {step.get("id") for step in doc.get("steps") or []
@@ -1545,12 +1567,6 @@ def creation_problems(creation, doc=None):
             if value not in APPLICABILITY:
                 problems.append({"reason": f"steps value must be one of {list(APPLICABILITY)}",
                                  "step": step_id, "got": value})
-        # 逐步骤表态（机制稿 §7.2）：未出现的步骤不推断为 applicable——
-        # 「人确认它适用」与「人没看它」在事后追责上不是一回事。
-        missing = sorted(declared - set(steps))
-        if missing:
-            problems.append({"reason": "steps must declare every step of the definition",
-                             "missing": missing})
         # 略过资格由定义给：必需步骤（skip=null）不能在这一层被声明成 skipped，
         # 否则 advance/finish 都会把创建输入当成"人已批准略过"（必需步骤被绕过）。
         by_id = {step.get("id"): step for step in doc.get("steps") or []
@@ -1832,8 +1848,10 @@ def create(ctx, args):
         steps = {}
         inputs = {}
         if doc is not None and not problems:
+            # 只预填必需步骤；可略步骤留空即 deferred，由首次推进时的判点决定。
+            # 人已明确要本次略过/执行的，再按需补 applicable/skipped。
             steps = {step.get("id"): "applicable" for step in doc.get("steps") or []
-                     if isinstance(step, dict) and step.get("id")}
+                     if isinstance(step, dict) and step.get("id") and not step_skippable(step)}
             inputs = {name: "TODO" for name in (doc.get("inputs") or {})}
         skeleton = {"definition_id": workflow_id, "definition_digest": digest,
                     "inputs": inputs,
@@ -1841,8 +1859,9 @@ def create(ctx, args):
         return codes_mod.result(
             "WF_OK", object={"id": workflow_id},
             position_=codes_mod.position(scope="maintenance"),
-            next_=("确认输入值与每个步骤的适用性（skipped 须同步写 creation）后，"
-                   "人确认创建：run create --creation <文件>"
+            next_=("确认输入值；必需步骤已预填 applicable，可略步骤留空即 deferred（首次推进时"
+                   "由 skip.decision_point 决定），要提前表态再补 applicable/skipped。"
+                   "人确认后：run create --creation <文件>"
                    if not problems else "先按 validation.problems 修定义，再取创建骨架"),
             facts={"draft": skeleton, "definition": _rel(ctx.root, path), "digest": digest,
                    "validation": {"ok": not problems, "problems": problems},
@@ -2300,7 +2319,12 @@ def step_skippable(step):
 
 
 def _applicability(creation, doc):
-    """步骤适用性：`creation.steps` 的声明优先；未声明的按定义默认（required 即适用）。"""
+    """步骤适用性：已声明值优先；未声明时必需步骤适用、可略步骤 deferred。
+
+    `deferred` 不是"适用"也不是"略过"：它在首次推进时由 `skip.decision_point` 的
+    人判答复决定（机制稿 §7.3）。创建时已表态的 `applicable`/`skipped` 是人的决定，
+    直接复用，不再重复索取。
+    """
     declared = (creation or {}).get("steps") or {}
     result = {}
     for step in doc.get("steps") or []:
@@ -2309,9 +2333,9 @@ def _applicability(creation, doc):
         step_id = step["id"]
         if step_id in declared:
             result[step_id] = declared[step_id]
+        elif step_skippable(step):
+            result[step_id] = "deferred"
         else:
-            # 未在 creation 里声明的步骤：`required: false` 只说明"可略"，**不等于**已声明略过；
-            # 略过必须由人在创建时逐步骤表态（`creation_problems` 要求全覆盖），这里只给默认适用。
             result[step_id] = "applicable"
     return result
 
@@ -2348,8 +2372,6 @@ def _next_step(doc, step_id, step_results=None):
         return step
     return None
 
-
-SKIP_CHOICES = ("skip", "略过", "跳过")
 
 
 def _replacement_path(ctx, doc, source, step_results, instance_inputs=None, step_id=None):
@@ -2474,11 +2496,17 @@ def step_contract(doc, step, *, run_id, run, workflow_id):
                                          if isinstance(item, dict)],
                         "result": "pending",
                         "result_plan_version": None})
+    # 步骤级 `skip.decision_point` 是实例级“做不做”的控制点，已在推进时消费；
+    # 不再作为任务内人判点重复索取（R1b）。动作级判点保持原样，由 Check 的
+    # waived 逻辑按同一判点选项核。
+    skip_point = _step_skip_point(step)
+    skip_point_id = skip_point.get("id") if isinstance(skip_point, dict) else None
     human_points = [{"id": item.get("id"), "question": item.get("question"),
                      "choices": list(item.get("choices")) if isinstance(item.get("choices"), list)
                      else item.get("choices")}
                     for item in step.get("human_points") or []
-                    if isinstance(item, dict) and isinstance(item.get("id"), str)]
+                    if isinstance(item, dict) and isinstance(item.get("id"), str)
+                    and item.get("id") != skip_point_id]
     verifications = []
     for item in step.get("verifications") or []:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
@@ -2754,19 +2782,60 @@ def _decision_bound_to_run(decision, run_id, definition_digest=None):
     return decision.get("object_digest") == f"run:{run_id}"
 
 
-def _human_answer(decisions, step):
+def _human_answer(decisions, step, exclude_ids=()):
     """人判答复：`subject` 里**整词**出现该步骤 id；`skip` 表示按 skip 处置（仅可略步骤）。
 
     整词匹配（与 `plan-q` 同一口径）：定义同时有 `api` 与 `api-docs` 时，子串匹配会让
-    给 `api-docs` 的答复被 `api` 抢走（六轮复核 b.4）。
+    给 `api-docs` 的答复被 `api` 抢走（六轮复核 b.4）。`exclude_ids` 用于排除
+    “同一份决定同时命中步骤 id 与其 skip 判点”的串用——一份决定只服务一个对象。
     """
     for decision in decisions or []:
         if not isinstance(decision, dict):
+            continue
+        if any(decisions_mod.subject_mentions(decision.get("subject"), str(item))
+               for item in exclude_ids):
             continue
         # 整词覆盖：唯一实现在 `decisions.subject_mentions`（同一判据不在两处维护）
         if decisions_mod.subject_mentions(decision.get("subject"), str(step["id"])):
             return decision
     return None
+
+
+def _step_skip_point(step):
+    """步骤级 `skip.decision_point` 指向的人判点（唯一解析）。
+
+    判点是**实例级控制点**：它决定“这一步本次做不做”，不是任务内的验收人判点；
+    因此任务契约不再重复索取它（见 `step_contract`）。
+    """
+    skip = (step or {}).get("skip")
+    if not isinstance(skip, dict):
+        return None
+    point_id = skip.get("decision_point")
+    if not isinstance(point_id, str) or not point_id:
+        return None
+    for point in (step or {}).get("human_points") or []:
+        if isinstance(point, dict) and point.get("id") == point_id:
+            return point
+    return None
+
+
+def _step_skip_decision(decisions, step, run_id, definition_digest=None):
+    """按判点 id 找绑定本实例的略过答复（不是按步骤 id）。
+
+    返回 `(point, decision)`；判点不存在时 `(None, None)`。答复仍必须绑定本实例：
+    同一份定义可跑多个实例，上一实例的旧答复不能替本次做决定（r3 后续审查 a.2）。
+    """
+    point = _step_skip_point(step)
+    if point is None:
+        return None, None
+    for decision in decisions or []:
+        if not isinstance(decision, dict):
+            continue
+        if not _decision_bound_to_run(decision, run_id, definition_digest):
+            continue
+        if decisions_mod.subject_mentions(decision.get("subject"), str(point.get("id"))):
+            return point, decision
+    return point, None
 
 
 def advance(ctx, args):
@@ -2961,9 +3030,14 @@ def advance(ctx, args):
         _bound_decisions = [item for item in decisions or []
                             if isinstance(item, dict)
                             and _decision_bound_to_run(item, run_id, _definition_digest)]
-        decided = _human_answer(_bound_decisions, step)
+        _skip_point = _step_skip_point(step)
+        decided = _human_answer(_bound_decisions, step,
+                                exclude_ids=[_skip_point["id"]] if _skip_point else [])
 
-        if applicability.get(step_id) == "skipped":
+        applicability_value = applicability.get(step_id)
+        if applicability_value in ("skipped", "deferred"):
+            # 可略步骤的判据是 `skip.decision_point`，不是步骤 id（R1）：动作级 waived
+            # 已按同一判点选项判定，这里复用同一语义，避免两套口径。
             if not step_skippable(step):
                 raise DefinitionError(
                     "WF_SEMANTIC_DECISION",
@@ -2972,39 +3046,96 @@ def advance(ctx, args):
                      "exits": ["按定义执行该步骤（建任务或回答人判点）",
                                "确要略过：改定义声明 skip 后由人重新确认创建输入（新实例）"]},
                     next_="必需步骤不能略过：回到该步骤执行，不要用创建输入绕过")
-            # 可略步骤：不为保存答复强建任务；下游替代链已在静态校验里核过
-            if decided is None:
-                raise DefinitionError("WF_SEMANTIC_DECISION",
-                                      {"reason": "skippable step needs a decision",
-                                       "step": step_id,
-                                       "decision_point": ((step.get("skip") or {}).get("decision_point"))},
-                                      next_="用 --decision 记录略过决定（subject 含该步骤 id）")
-            choice = str(decided.get("choice") or "")
-            if choice not in SKIP_CHOICES:
-                # 创建输入说"这一步骤本次略过"，人判却给了别的答复：两条事实冲突，
-                # 谁也不能覆盖谁——此前一律记成 skipped，人的"不略过"被静默吞掉（七轮 b-2）。
-                raise DefinitionError("WF_SEMANTIC_DECISION",
-                                      {"reason": "decision does not agree with the declared skip",
-                                       "step": step_id, "decision": choice,
-                                       "creation_steps": applicability, "skip_choices": list(SKIP_CHOICES),
-                                       "exits": ["用 choice=skip 的决定确认略过（subject 含该步骤 id）",
-                                                 "要执行该步骤：创建输入已固定为 skipped，需按新的创建输入另开实例"]},
-                                      next_="人判答复与创建输入冲突：按出口统一后再推进")
-            step_results[step_id] = {"kind": "skipped", "at": records.now_str(),
-                                     "decision": decided.get("choice"),
-                                     "decision_detail": decided,
-                                     # 机制稿 §7.1：答复保存实际决定**及适用快照哈希**
-                                     "definition_digest": (run.get("definition") or {}).get("digest")}
-            run = dict(run, step_results=step_results,
-                       cursor={"step_id": step_id, "task_id": None})
-            records.write_json(run_path(ctx.root, run_id), run)
-            return codes.result("WF_OK", object={"id": run_id},
-                                position_=codes.position(scope="run", step_id=step_id),
-                                next_="该步骤已记 skipped；继续 advance 推进下一步",
-                                facts={"run": run_id, "step": step_id, "skipped": True,
-                                       "cursor": run["cursor"], "step_results": step_results})
+            point, skip_decision = _step_skip_decision(_bound_decisions, step, run_id,
+                                                       _definition_digest)
+            if point is None:
+                raise DefinitionError(
+                    "WF_SEMANTIC_DECISION",
+                    {"reason": "skip.decision_point does not resolve to a declared human point",
+                     "step": step_id,
+                     "decision_point": ((step.get("skip") or {}).get("decision_point"))},
+                    next_="修定义后重新准备/创建；在途实例按固定快照继续，不改写历史")
+            choices = point.get("choices") if isinstance(point.get("choices"), list) else []
+            if len(choices) < 2:
+                raise DefinitionError(
+                    "WF_SEMANTIC_DECISION",
+                    {"reason": "skip decision point must declare at least two choices",
+                     "step": step_id, "decision_point": point.get("id"),
+                     "choices": point.get("choices")},
+                    next_="在定义里为该判点补 choices（首项=允许略过，其他项=执行）")
+            if applicability_value == "skipped" and skip_decision is None:
+                # 创建时已明确表态略过：那是人的决定，直接复用，不再重复索取。
+                step_results[step_id] = {"kind": "skipped", "at": records.now_str(),
+                                         "decision": None, "decision_detail": None,
+                                         "decision_point": point.get("id"),
+                                         "decision_source": "creation",
+                                         # 机制稿 §7.1：答复保存实际决定**及适用快照哈希**
+                                         "definition_digest": (run.get("definition") or {}).get("digest")}
+                run = dict(run, step_results=step_results,
+                           cursor={"step_id": step_id, "task_id": None})
+                records.write_json(run_path(ctx.root, run_id), run)
+                return codes.result("WF_OK", object={"id": run_id},
+                                    position_=codes.position(scope="run", step_id=step_id),
+                                    next_="该步骤已按创建决定记 skipped；继续 advance 推进下一步",
+                                    facts={"run": run_id, "step": step_id, "skipped": True,
+                                           "decision_source": "creation",
+                                           "cursor": run["cursor"], "step_results": step_results})
+            if skip_decision is None:
+                # deferred：创建时没有表态，现在到了判点。没有答复就停在原地，
+                # 不把“人没看它”推断成“适用”，也不强建任务。
+                raise DefinitionError(
+                    "WF_SEMANTIC_DECISION",
+                    {"reason": "optional step is deferred; answer its skip decision point first",
+                     "step": step_id, "decision_point": point.get("id"),
+                     "question": point.get("question"), "choices": choices,
+                     "exits": [f"用 --decision 回答判点 {point.get('id')}："
+                               f"choice={choices[0]!r} 表示本次略过，其他声明选项表示执行",
+                               "要改变创建时的表态：按新的创建输入另开实例"]},
+                    next_="该步骤是 deferred：先回答 skip.decision_point，再推进")
+            choice = str(skip_decision.get("choice") or "")
+            if choice not in choices:
+                raise DefinitionError(
+                    "WF_SEMANTIC_DECISION",
+                    {"reason": "skip decision answer is not one of the declared choices",
+                     "step": step_id, "decision_point": point.get("id"),
+                     "got": choice, "choices": choices},
+                    next_="按判点声明的选项重写答复后重入")
+            allowed = choice == choices[0]
+            if applicability_value == "skipped" and not allowed:
+                # 创建输入说“本次略过”，同批判点答复却说“执行”：两条人的事实冲突，
+                # 谁也不能覆盖谁，必须由人统一后重入。
+                raise DefinitionError(
+                    "WF_SEMANTIC_DECISION",
+                    {"reason": "decision does not agree with the declared skip",
+                     "step": step_id, "decision": choice, "decision_point": point.get("id"),
+                     "creation_steps": applicability, "choices": choices,
+                     "exits": ["用判点首项确认略过（subject 含该判点 id）",
+                               "要执行该步骤：按新的创建输入另开实例"]},
+                    next_="人判答复与创建输入冲突：按出口统一后再推进")
+            if applicability_value == "deferred" and not allowed:
+                # 判点回答“执行”：落到下面的 human/task 分支，按正常步骤推进。
+                pass
+            else:
+                step_results[step_id] = {"kind": "skipped", "at": records.now_str(),
+                                         "decision": choice,
+                                         "decision_detail": skip_decision,
+                                         "decision_point": point.get("id"),
+                                         "decision_source": "decision",
+                                         "definition_digest": (run.get("definition") or {}).get("digest")}
+                run = dict(run, step_results=step_results,
+                           cursor={"step_id": step_id, "task_id": None})
+                records.write_json(run_path(ctx.root, run_id), run)
+                return codes.result("WF_OK", object={"id": run_id},
+                                    position_=codes.position(scope="run", step_id=step_id),
+                                    next_="该步骤已记 skipped；继续 advance 推进下一步",
+                                    facts={"run": run_id, "step": step_id, "skipped": True,
+                                           "decision_source": "decision",
+                                           "cursor": run["cursor"], "step_results": step_results})
 
         if step.get("type") == "human":
+            # 人判步骤同样消费 `from: step` 输入：文件是否齐备是机械事实，预览是否合格
+            # 才是人的判断（R2）。不能先落 satisfied 再让下游发现缺件。
+            _require_upstream_outputs(ctx, doc, step, step_results, run.get("inputs") or {})
             if decided is None:
                 raise DefinitionError("WF_SEMANTIC_DECISION",
                                       {"reason": "human step needs an answer", "step": step_id,
