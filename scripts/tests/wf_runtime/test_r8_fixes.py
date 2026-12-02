@@ -15,7 +15,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import review, runs, tasks  # noqa: E402
+from wflib import check, review, runs, tasks  # noqa: E402
 
 
 def _verification(**overrides):
@@ -60,6 +60,36 @@ class StepVerificationMirrorTest(unittest.TestCase):
             problems = tasks.step_verification_problems(execution, bad, root)
             self.assertTrue(any("invocation differs" in item.get("reason", "") for item in problems),
                             problems)
+
+    def test_check_uses_same_invocation_identity(self):
+        with tempfile.TemporaryDirectory() as root:
+            spec_dir = Path(root) / "docs"
+            spec_dir.mkdir()
+            block = {"schema_version": 1,
+                     "verifications": [{"id": "v1", "invocation": {"kind": "argv",
+                                                                   "argv": ["python3", "-m", "pytest"],
+                                                                   "cwd": "."},
+                                        "consume_at": "check"}]}
+            (spec_dir / "qa.md").write_text(
+                "<!-- wf-verifications:v1 -->\n```json\n" + json.dumps(block) + "\n```\n",
+                encoding="utf-8")
+            plan = {"verifications": [{"id": "v1", "consume_at": "check",
+                                       "invocation": {"kind": "argv",
+                                                      "argv": ["echo", "other"], "cwd": "."}}]}
+            task = {"id": "t1", "plan": plan,
+                    "execution": {"step": {"step_id": "build"},
+                                  "verifications": [_verification()]}}
+
+            class _Ctx:
+                pass
+
+            ctx = _Ctx()
+            ctx.root = root
+            contract = check.check_step_contract(ctx, task, plan, [])
+            self.assertIn("declared_verification_not_in_plan",
+                          [item["kind"] for item in contract["problems"]])
+            self.assertTrue(any("invocation differs" in item.get("reason", "")
+                                for item in contract["problems"][0]["verifications"]))
 
 
 class SkipConsumerTest(unittest.TestCase):

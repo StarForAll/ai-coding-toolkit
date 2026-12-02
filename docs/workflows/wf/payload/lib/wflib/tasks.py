@@ -961,8 +961,29 @@ def artifact_digests(root, task, names=None):
         absolute = os.path.join(path, name)
         if os.path.isfile(absolute):
             relative = os.path.relpath(absolute, str(root)).replace(os.sep, "/")
-            entries.append({"path": relative, "digest": records.file_digest(absolute)})
+            entries.append({"path": relative,
+                            "digest": _plan_artifact_digest(absolute, name)})
     return sorted(entries, key=lambda item: item["path"].encode("utf-8"))
+
+
+_PROGRESS_MARK = re.compile(r"(?m)^(\s*[-*+]\s+)\[[ xX]\]")
+
+
+def _plan_artifact_digest(absolute, name):
+    """规划产物的批准摘要：`implement.md` 的进度勾选不进入哈希（r3 后续审查 b.7）。
+
+    勾选/取消勾选是执行进度，不改变目标、验收、触碰面或执行授权；把它算进 plan_version
+    会让"在授权内推进"变成一次人签。只归一化行首任务列表的 `[ ]/[x]/[X]`，正文文字仍
+    全部参与摘要——改计划内容、验收或步骤照旧需要重新批准。
+    """
+    if name != "implement.md":
+        return records.file_digest(absolute)
+    with open(absolute, "rb") as handle:
+        raw = handle.read()
+    text = raw.decode("utf-8", "surrogateescape")
+    normalized = _PROGRESS_MARK.sub(r"\1[ ]", text)
+    return "sha256:" + records.sha256_hex(
+        normalized.encode("utf-8", "surrogateescape"))
 
 
 def compute_plan_version(root, task, plan_block, complexity, complexity_reasons, tdd,
@@ -1236,21 +1257,47 @@ def spec_read_state(ctx, task):
             read[entry["path"]] = entry
     from . import spec as spec_mod
 
-    required = [entry for entry in (task.get("curation") or [])
-                if not entry.get("released") and entry.get("path")
-                and not spec_mod.is_structure_file(entry.get("path"))]
     planned = list((task.get("plan") or {}).get("touch_paths") or [])
     matched_entries, _unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
     matched_paths = [entry["path"] for entry in matched_entries]
     from . import paths as paths_mod
     _wildcard = any(any(paths_mod.has_wild(segment) for segment in str(item).split("/"))
                     for item in planned)
+    # 宽 glob 只推迟**它自己**尚未确定的路径；批准面里同时有具体路径且已命中规则时，
+    # 那是开工前就能确定的要求，不能因为混进一个 glob 就整体推到 Check
+    # （r3 后续审查 b.6）。
+    concrete = [item for item in planned
+                if not any(paths_mod.has_wild(segment) for segment in str(item).split("/"))]
+    concrete_matches = spec_mod.match(ctx.root, concrete)[0] if concrete else []
+    required = [entry for entry in (task.get("curation") or [])
+                if not entry.get("released") and entry.get("path")
+                and not spec_mod.is_structure_file(entry.get("path"))]
+    # 已策展一条不等于其他**具体命中**可以延后：凡是具体路径命中的规则都进必读集，
+    # 否则第二条规则要到 Check 才补读（r3 后续审查 b.6）。
+    curated_paths = {entry.get("path") for entry in required}
+    for entry in concrete_matches:
+        if entry.get("path") and entry["path"] not in curated_paths \
+                and not spec_mod.is_structure_file(entry["path"]):
+            required.append({"path": entry["path"], "released": False,
+                             "uncurated": True})
+            curated_paths.add(entry["path"])
     if not required and spec_mod.all_specs(ctx.root) and not task.get("curation_declared_none"):
-        if _wildcard:
+        if _wildcard and not concrete_matches:
             # 宽 glob 的计划触碰面不能证明实际交付不命中规则：开工不逼策展，
             # 把判定推迟到 Check 的实际 object_paths（2026-11-30 盲审 18-1）。
             return {"complete": True, "missing": [], "specs": [],
                     "matched": matched_paths, "deferred": "wildcard"}
+        if concrete_matches:
+            paths_matched = sorted({entry["path"] for entry in concrete_matches})
+            return {"complete": False,
+                    "missing": [{"path": path,
+                                 "reason": "rule spec matches a concrete approved path"}
+                                for path in paths_matched],
+                    "specs": [], "matched": matched_paths,
+                    "reason": "concrete approved paths match project specs",
+                    "exits": ["`task-curate --spec <路径> --purpose <依据>` 选定命中的规则并读全后重跑"
+                              "（读后判断不适用也写进 purpose，不另立豁免通道）",
+                              "触碰面写错了：回 Plan 修正具体路径后重新批准"]}
         return {"complete": False,
                 "missing": [{"path": ".wf/spec", "reason": "project has rule specs but task curated none"}],
                 "specs": [], "matched": matched_paths,
@@ -1262,6 +1309,14 @@ def spec_read_state(ctx, task):
                           "或 `task-curate --spec <路径> --purpose <依据>` 选相关规则，然后重跑"]}
     missing = []
     for entry in required:
+        if entry.get("uncurated") and not any(
+                item.get("path") == entry["path"] and not item.get("released")
+                for item in (task.get("curation") or [])):
+            # 具体命中必须先策展：开工面与 Check 的 `missing_curation` 同一要求，
+            # 出口不能承诺一个本面并不核实的动作（r3 后续审查 b.2）。
+            missing.append({"path": entry["path"],
+                            "reason": "matched rule is not curated"})
+            continue
         record = read.get(entry["path"])
         if not record:
             missing.append({"path": entry["path"], "reason": "not read in this session"})
@@ -1272,8 +1327,17 @@ def spec_read_state(ctx, task):
         digest = records.file_digest(join(ctx.root, entry["path"]))
         if digest != record.get("digest"):
             missing.append({"path": entry["path"], "reason": "content changed since read"})
-    return {"complete": not missing, "missing": missing, "specs": sorted(read.keys()),
-            "matched": matched_paths}
+    state = {"complete": not missing, "missing": missing, "specs": sorted(read.keys()),
+             "matched": matched_paths}
+    uncurated = [entry["path"] for entry in missing
+                 if any(item.get("path") == entry.get("path") and item.get("uncurated")
+                        for item in required)]
+    if uncurated:
+        state["exits"] = [f"`task-curate --spec <路径> --purpose <依据>` 选定这些具体命中的规则"
+                          f"（{', '.join(uncurated)}）并读全后重跑",
+                          "具体路径确实不在规则范围：回 Plan 修正触碰面后重新批准"]
+        state["reason"] = "concrete approved paths match specs that are not curated/read yet"
+    return state
 
 
 def curation_default(ctx, task):
@@ -1675,6 +1739,26 @@ def archive_precheck(ctx, task):
     """
     from . import gates as gates_mod
 
+    # ④ 实例步骤声明的必需产物：在任务进终态**之前**核真实落盘（r3 后续审查 a.1）。
+    #    `run advance` 的同一核对发生在归档之后，此时任务已终态、出口只剩补产物或终止实例；
+    #    落盘是确定性事实，没有理由拖到那一步才发现。
+    from . import runs as runs_mod
+
+    try:
+        step_id, missing_outputs = runs_mod.required_output_problems_for_task(ctx, task)
+    except runs_mod.DefinitionError as exc:
+        return {"ok": False, "code": exc.code,
+                "facts": exc.facts,
+                "blocking": [{"stage": "step_outputs", "code": exc.code, "facts": exc.facts}]}
+    if missing_outputs:
+        facts = {"reason": "required step output is missing", "step": step_id,
+                 "task": task.get("id"), "missing": missing_outputs,
+                 "exits": ["先产出这些路径再归档本任务（实例步骤按定义声明的落点写）",
+                           "若产物声明写错：改定义并按 §5.7 的实例迁移/新建路径处理",
+                           "不再需要该实例：用 run terminate 按逐任务处置退出"]}
+        return {"ok": False, "code": "WF_OUTPUT_MISSING", "facts": facts,
+                "blocking": [{"stage": "step_outputs", "code": "WF_OUTPUT_MISSING",
+                              "facts": facts}]}
     ok, code, facts = gates_mod.final_gate_nonstep(
         ctx, task, ignore_action_id=(task.get("action") or {}).get("id"))
     if not ok:
@@ -1704,6 +1788,7 @@ def archive_precheck(ctx, task):
                                      if not granted else "授权未覆盖全部待提交路径")},
                 "blocking": [{"stage": "authorization", "code": code,
                               "facts": {"pending_paths": uncovered}}]}
+
     return {"ok": True, "code": None, "facts": {"steps": findings, "pending": pending}, "blocking": []}
 
 
@@ -1802,6 +1887,14 @@ def write_scope(ctx, task_id):
                              "task_run_id": task.get("run_id")},
                             next_="实例内只推进本实例生成的任务或它登记的受控返工；"
                                    "普通任务在自己的会话里选择（开新对象用 `wf enable --new-session`）")
+        _closing_mode = (run.get("closing") or {}).get("mode")
+        if _closing_mode:
+            _resume = "run terminate" if _closing_mode == "abnormal" else "run finish"
+            raise TaskError("WF_SEMANTIC_DECISION",
+                            {"reason": "instance is being closed; its task writes are frozen",
+                             "run": run_id, "task": task_id, "closing_mode": _closing_mode,
+                             "resume": _resume},
+                            next_=f"实例正在结案：用 `{_resume}` 续做结案，不再写它的任务")
         if run.get("paused"):
             raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "instance is paused; its task writes are frozen",
@@ -1914,6 +2007,14 @@ def require_held_for(ctx, task_id):
                              "task_run_id": task.get("run_id")},
                             next_="只写本实例生成的任务或它登记的受控返工；"
                                    "普通任务在自己的会话里选择一个对象")
+        _closing_mode = (run.get("closing") or {}).get("mode")
+        if _closing_mode:
+            _resume = "run terminate" if _closing_mode == "abnormal" else "run finish"
+            raise TaskError("WF_SEMANTIC_DECISION",
+                            {"reason": "instance is being closed; its task writes are frozen",
+                             "run": run_id, "task": task_id, "closing_mode": _closing_mode,
+                             "resume": _resume},
+                            next_=f"实例正在结案：用 `{_resume}` 续做结案，不再写它的任务")
         if run.get("paused"):
             # 实例暂停是明确的停止边界：其任务的写入一并冻结。否则 `task-resume` 会给出
             # 与 `run advance` 相反的结论（七轮审查 b-5）。
@@ -2559,7 +2660,17 @@ def step_acceptance_problems(execution, plan):
     return problems
 
 
-def step_verification_problems(execution, plan, root=None):
+def _prior_step_artifact_path(ctx, task, item):
+    """`prior_step` 验证引用的上游产物当前路径（含合法略过的替代）；解不出返回 None。"""
+    from . import runs as runs_mod
+
+    if ctx is None:
+        return None
+    return runs_mod.step_output_source_path(
+        ctx, task, item.get("stored_in"), consumer_ids=[str(item.get("id"))])
+
+
+def step_verification_problems(execution, plan, root=None, *, ctx=None, task=None):
     """实例步骤声明的验证经**落点 id** 镜像进已批准 plan（批准时核）。
 
     声明 id 是定义侧身份（步骤内人签对象、替代映射等都在定义侧消费）；plan 侧引用键是
@@ -2572,6 +2683,7 @@ def step_verification_problems(execution, plan, root=None):
     approved = {item.get("id"): item for item in (plan.get("verifications") or [])
                 if isinstance(item, dict) and item.get("id")}
     landing = _declaration_landing_map(execution)
+    from . import check as _check_mod
     problems = []
     for item in declared:
         resolved = landing.get(item["id"], item["id"])
@@ -2580,35 +2692,45 @@ def step_verification_problems(execution, plan, root=None):
             problems.append({"id": item["id"], "resolved": resolved,
                              "reason": "missing from plan.verifications"})
             continue
-        if item.get("consume_at") and target.get("consume_at") != item.get("consume_at"):
-            problems.append({"id": item["id"], "resolved": resolved,
-                             "reason": "consume_at mismatch",
-                             "required": item.get("consume_at"),
-                             "approved": target.get("consume_at")})
-        # 定义声明的验证不能被计划改成可选：固定定义复用质量标准（机制稿 §2.4）。
-        if target.get("required") is False:
-            problems.append({"id": item["id"], "resolved": resolved,
-                             "reason": "definition-declared verification cannot be optional in the plan",
-                             "approved": target.get("required")})
         # existing_project 的调用必须与项目文件声明一致：同名不等于同一检查
         # （2026-12-02 盲审 #8）。定义侧声明了 invocation 时逐项比对。
+        declared_invocation = None
+        declared_cwd = None
         stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else {}
         if (root and item.get("source") == "existing_project"
                 and stored.get("kind") == "project_file" and stored.get("path")):
             import types as _types
 
-            from . import check as _check_mod
             _ctx_like = _types.SimpleNamespace(root=str(root))
             entries, _problems = _check_mod.project_file_verifications(_ctx_like, stored["path"])
             declared_entry = next((entry for entry in entries
                                    if str(entry.get("id")) == str(resolved)), None)
             if declared_entry is not None:
-                wanted = declared_entry.get("invocation")
-                got = target.get("invocation")
-                if isinstance(wanted, dict) and wanted and wanted != got:
+                declared_invocation = declared_entry.get("invocation")
+                declared_cwd = declared_entry.get("cwd")
+        # `prior_step`：验证协议在上游产物文件里（机制稿 §2.4）。批准时若上游产物已可解析，
+        # 就核它确实声明了这条验证、且调用与工作目录同计划一致——只核"计划里有同名 id"
+        # 会让计划写成另一条命令（r3 后续审查 b.2）。
+        if item.get("source") == "prior_step" and ctx is not None and task is not None:
+            path = _prior_step_artifact_path(ctx, task, item)
+            if path:
+                entries, block_problems = _check_mod.project_file_verifications(ctx, path)
+                declared_entry = next((entry for entry in entries
+                                       if str(entry.get("id")) == str(resolved)), None)
+                if block_problems or declared_entry is None:
                     problems.append({"id": item["id"], "resolved": resolved,
-                                     "reason": "plan invocation differs from the project-declared verification",
-                                     "declared": wanted, "plan": got})
+                                     "reason": "upstream artifact does not declare this verification "
+                                               "(wf-verifications:v1 block)",
+                                     "path": path, "problems": block_problems})
+                else:
+                    declared_invocation = declared_entry.get("invocation")
+                    declared_cwd = declared_entry.get("cwd")
+        # 批准与 Check 共用同一身份判据（r3 R4）：消费时点、定义项不得变成可选、
+        # existing_project 的调用一致。Check 另核文件存在/声明块等文件面事实。
+        for problem in _check_mod.verification_identity_problems(
+                declared_consume_at=item.get("consume_at"), planned=target,
+                declared_invocation=declared_invocation, declared_cwd=declared_cwd):
+            problems.append(dict(problem, id=item["id"], resolved=resolved))
     return problems
 
 
@@ -2726,7 +2848,7 @@ def cmd_task_approve(ctx, args):
                                  "reason": "instance step acceptance not mirrored in plan.acceptance",
                                  "exits": ["把定义步骤的 acceptance（同 id 与 verification_ids）"
                                            "写进 PRD 机读块后再批准"]})
-            _draft_step_verify = step_verification_problems(task.get("execution"), _block, ctx.root)
+            _draft_step_verify = step_verification_problems(task.get("execution"), _block, ctx.root, ctx=ctx, task=task)
             if _draft_step_verify:
                 problems.append({"instance_step_verifications": _draft_step_verify,
                                  "reason": "instance step verifications not mirrored in plan.verifications",
@@ -3016,7 +3138,7 @@ def cmd_task_approve(ctx, args):
                     "problems": _step_problems,
                     "exits": ["把定义步骤的 acceptance（同 id 与 verification_ids）写进 PRD 机读块的 acceptance，"
                               "再重新批准"]})
-            _verification_problems = step_verification_problems(task.get("execution"), block, ctx.root)
+            _verification_problems = step_verification_problems(task.get("execution"), block, ctx.root, ctx=ctx, task=task)
             if _verification_problems:
                 _exits = ["把定义步骤的 verification id 与 consume_at 写进 PRD 机读块的 verifications，"
                           "再重新批准"]
@@ -3255,6 +3377,31 @@ def _run_start_verifications(ctx, task):
 
     plan = task.get("plan") or {}
     referenced = check_mod._referenced_verification_ids(plan)
+    # 开工时点就要核来源：`consume_at=start` 的验证如果上游产物/声明文件在批准后
+    # 丢失，等到 Check 才拒绝会让已完成的实现返工（r3 后续审查 a.5）。复用步骤契约的
+    # 同一核验（只喂 start 的声明，不引入第二套判据）。
+    _execution = task.get("execution") or {}
+    _step = _execution.get("step") or {}
+    # 任务契约把验证声明放在 `execution.verifications`（`step_contract` 的落点）；
+    # 旧记录可能仍在 `step.verifications`。两处都读，优先契约位置（r3 后续审查 b.5）。
+    _declared_verifications = (_execution.get("verifications")
+                               or _step.get("verifications") or [])
+    _start_items = [item for item in _declared_verifications
+                    if isinstance(item, dict) and item.get("consume_at") == "start"]
+    if _step and _start_items:
+        # `check_step_contract` 从 `execution.verifications` 读声明：probe 必须同形，
+        # 否则核验读到空列表，开工仍会执行来源已失效的命令（r3 后续审查 a.4）。
+        _probe = dict(task, execution={"step": dict(_step, actions=[], human_points=[]),
+                                       "verifications": _start_items})
+        _contract = check_mod.check_step_contract(ctx, _probe, plan, [])
+        _source_problems = [item for item in _contract.get("problems") or []
+                            if item.get("kind") == "declared_verification_not_in_plan"]
+        if _source_problems:
+            raise TaskError("WF_VERIFICATION_UNREADY", {
+                "reason": "start-time verification source is not resolvable",
+                "problems": _source_problems,
+                "exits": ["恢复上游产物/声明文件后重跑 task-start",
+                          "或回 Plan 调整该验证的消费时点与落点后重新批准"]})
     results = []
     for verification in plan.get("verifications") or []:
         if verification.get("consume_at") != "start":
@@ -6161,8 +6308,27 @@ def _archive_draft(ctx, task_id):
     task = load_task(ctx.root, task_id)
     if task is None:
         raise TaskError("WF_RECORD_INVALID", {"missing_task": task_id})
-    pending = pending_delivery_paths(ctx, task) or []
-    granted = [str(item) for item in (commit_grant_paths(task) or [])]
+    receipts = task_receipts(ctx.root)
+    classified = scope.classify_candidates(ctx.root, task, receipts=receipts)
+    delivery = scope.delivery_set(ctx.root, task, receipts=receipts, classified=classified)
+    pending = sorted(set(delivery["paths"]) & set(scope.uncommitted_paths(ctx.root)))
+    preexisting_in_scope = sorted(
+        path for path in (classified.get("preexisting_in_scope") or [])
+        if path in pending)
+    deferred_suggestions = []
+    seen_deferred = set()
+    for record in ((task.get("reviews") or {}).get("main_reviews") or []):
+        if not isinstance(record, dict):
+            continue
+        for item in record.get("deferred_suggestions") or []:
+            if not isinstance(item, dict):
+                continue
+            key = (item.get("round"), item.get("slot"), item.get("finding_id"))
+            if key in seen_deferred:
+                continue
+            seen_deferred.add(key)
+            deferred_suggestions.append({"round": item.get("round"), "slot": item.get("slot"),
+                                         "finding_id": item.get("finding_id")})
 
     def _entry(choice, subject):
         # 六键占位从 DECISION_FIELDS 生成，不手抄（唯一事实源）。
@@ -6207,6 +6373,9 @@ def _archive_draft(ctx, task_id):
         "pilot_sampling_pending": not sampling_mod.selection(task)["picks"],
         "debug_ruled_different": ruled_different,
         "spec_stale": spec_stale,
+        # r3 R5：让人的最终决策看见两类此前只存在于中间事实里的对象。
+        "preexisting_in_scope": preexisting_in_scope,
+        "deferred_suggestions": deferred_suggestions,
     }
 
 

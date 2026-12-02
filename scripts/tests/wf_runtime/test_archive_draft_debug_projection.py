@@ -34,11 +34,13 @@ class ArchiveDraftDebugProjectionTest(unittest.TestCase):
         (self.root / "a.txt").write_text("v1\n", encoding="utf-8")
         _git(self.root, "add", "-A")
         _git(self.root, "commit", "-qm", "init")
+        (self.root / "b.txt").write_text("pre-existing work\n", encoding="utf-8")
         task_dir = self.root / ".wf" / "tasks" / "t-draft"
         task_dir.mkdir(parents=True)
         self.task = {"id": "t-draft", "title": "草稿投影", "status": "in_progress",
                      "phase": "finish", "baseline_head": None,
-                     "entry_snapshot": {"touch_paths": []},
+                     "entry_snapshot": {"touch_paths": ["b.txt"],
+                                        "preexisting_uncommitted": ["b.txt"]},
                      "plan": {"version": "v1", "complexity": "light"},
                      "execution": {"required_steps": [], "actions": [],
                                    "human_decisions": [
@@ -72,6 +74,25 @@ class ArchiveDraftDebugProjectionTest(unittest.TestCase):
         (task_dir / "task.json").write_text(json.dumps(task), encoding="utf-8")
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
         self.assertEqual(draft.get("debug_ruled_different"), [])
+
+    def test_draft_projects_preexisting_in_scope(self):
+        draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
+        self.assertEqual(draft.get("preexisting_in_scope"), ["b.txt"])
+
+    def test_draft_projects_deferred_suggestions_without_duplicates(self):
+        task_dir = self.root / ".wf" / "tasks" / "t-draft"
+        task = dict(self.task)
+        task["reviews"] = {"main_reviews": [
+            {"round": 1, "deferred_suggestions": [
+                {"round": 1, "slot": "dsh", "finding_id": "f1"}]},
+            {"round": 1, "deferred_suggestions": [
+                {"round": 1, "slot": "dsh", "finding_id": "f1"},
+                {"round": 1, "slot": "dsh", "finding_id": "f2"}]},
+        ]}
+        (task_dir / "task.json").write_text(json.dumps(task), encoding="utf-8")
+        draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
+        self.assertEqual([item["finding_id"] for item in draft["deferred_suggestions"]],
+                         ["f1", "f2"])
 
 
 if __name__ == "__main__":

@@ -76,10 +76,47 @@ class BatchBudgetTest(unittest.TestCase):
                     "plan": {"touch_paths": ["src/a.py"]},
                     "curation_declared_none": {"at": "2026-01-01T00:00:00Z", "purpose": "none"}}
             state = tasks.spec_read_state(ctx, task)
-            # 开工面只报事实（命中集可见）；--none 与命中的冲突由 Check 的覆盖核对阻断，
-            # 那里会逐条列出规则名（终审 P2-4）。
-            self.assertTrue(state["complete"])
+            # 具体路径已命中规则时，--none 不能把它藏起来：开工即要求先策展/读全
+            # （r3 后续审查 b.6；宽 glob 的推迟只适用于"没有具体命中"的情形）。
+            self.assertFalse(state["complete"])
             self.assertIn(".wf/spec/rule.md", state["matched"])
+            self.assertIn(".wf/spec/rule.md", [item["path"] for item in state["missing"]])
+
+    def test_concrete_match_is_required_even_with_wildcard(self):
+        """宽 glob 不把已确定命中的具体路径一起推到 Check（b.6）。"""
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf", "spec"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "spec", "api.md"), "w", encoding="utf-8") as handle:
+                handle.write('---\nschema_version: 1\nstatus: "active"\nauthor: "human"\n'
+                             'verified_at: "2026-01-01"\npaths: ["server/**"]\n'
+                             'counterexample: "反例"\n---\n# rule\n')
+            ctx = SimpleNamespace(root=root, key=lambda required=False: "k")
+            task = {"id": "t", "kind": "ordinary", "curation": [],
+                    "plan": {"touch_paths": ["server/api.py", "docs/**"]}}
+            state = tasks.spec_read_state(ctx, task)
+            self.assertFalse(state["complete"])
+            self.assertIn(".wf/spec/api.md", [item["path"] for item in state["missing"]])
+
+    def test_one_curated_rule_does_not_hide_another_concrete_match(self):
+        """策展一条不等于其他具体命中可延后（b.6）。"""
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf", "spec"), exist_ok=True)
+            for name, pattern in (("api.md", "server/**"), ("docs.md", "docs/**")):
+                with open(os.path.join(root, ".wf", "spec", name), "w", encoding="utf-8") as handle:
+                    handle.write('---\nschema_version: 1\nstatus: "active"\nauthor: "human"\n'
+                                 f'verified_at: "2026-01-01"\npaths: ["{pattern}"]\n'
+                                 'counterexample: "反例"\n---\n# rule\n')
+            ctx = SimpleNamespace(root=root, key=lambda required=False: "k")
+            task = {"id": "t", "kind": "ordinary",
+                    "curation": [{"path": ".wf/spec/api.md", "released": False}],
+                    "plan": {"touch_paths": ["server/api.py", "docs/x.md"]}}
+            state = tasks.spec_read_state(ctx, task)
+            self.assertFalse(state["complete"])
+            self.assertIn(".wf/spec/docs.md", [item["path"] for item in state["missing"]])
 
     def test_within_budget_all_complete(self):
         root, paths = self._root([20, 20])

@@ -148,11 +148,29 @@ class DefinitionStaticCheckTest(unittest.TestCase):
         doc = _steps(_doc(), step)
         self.assertIn(3, _stages(doc))
 
-    def test_step_artifact_must_live_under_the_instance_root(self):
+    def test_step_artifact_path_is_relative_to_the_instance_root(self):
+        """`step_artifact` 的 path 是相对实例产物根的片段，而不是项目内任意位置。"""
         step = _base_step(outputs=[{"id": "out", "kind": "step_artifact", "path": "artifacts/x.md",
                                     "description": "d", "required": True}])
         doc = _steps(_doc(), step)
-        self.assertIn(4, _stages(doc))
+        self.assertNotIn(4, _stages(doc), "相对片段应被接受")
+
+    def test_step_artifact_cannot_point_at_shared_project_data(self):
+        """写到 `.wf/user-workflows/` 等共享位置会让两个实例解析到同一路径（a.3）。"""
+        for shared in (".wf/user-workflows/report.json", ".wf/spec/report.md", ".wf/tasks/x/r.md"):
+            step = _base_step(outputs=[{"id": "out", "kind": "step_artifact", "path": shared,
+                                        "description": "d", "required": True}])
+            doc = _steps(_doc(), step)
+            reasons = " ".join(item["reason"] for item in _problems(doc))
+            self.assertIn("instance artifact root", reasons, shared)
+
+    def test_step_artifact_placeholders_are_limited(self):
+        step = _base_step(outputs=[{"id": "out", "kind": "step_artifact",
+                                    "path": "reports/{id}.md",
+                                    "description": "d", "required": True}])
+        doc = _steps(_doc(), step)
+        reasons = " ".join(item["reason"] for item in _problems(doc))
+        self.assertIn("{run} / {step}", reasons)
 
     def test_required_step_cannot_declare_skip(self):
         step = _base_step(skip={"condition": "不需要", "decision_point": "approve-plan",

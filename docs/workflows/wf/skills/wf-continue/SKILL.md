@@ -15,34 +15,31 @@ disable-model-invocation: false
 
 ## 路由
 
-| 当前状态 | 动作 |
+先跑 `status`（短视图）与 `status --json`：入口给出的是**位置、阻断事实与可用入口**（`position` / `next` / `exits`）；状态迁移的合法顺序只有一套，不要另推一套映射。`next` 的粒度是"当前阶段的下一个门禁入口"，不是"本回合唯一该做的事"——在 Execute 阶段里，诊断、实现、补测、核实建议都由你在既有授权内自决（见 §1.1 默认规则），只有越出授权、改变承诺或需要人判时才停。本表只列读完后要做的判断与失败出口；命令旗标与字段形状见 `wf help <命令>`。
+
+| 事实/位置 | 你要判断或做的事 |
 |---|---|
-| 未开工 / plan，未批准 | **先跑 `task-approve --draft` 消掉全部机检问题，再请人批准**（它的 `facts.repairs` 逐项给 `where/got/expect/fix`；模板/占位/机读块/触碰面问题只在正式批准暴露，人签完才发现必拒）；呈现 PRD 机读块、复杂度与 TDD（取值与理由取批准入口只读骨架里的 `complexity_proposal`/`tdd`，不要自己猜分级；但机器提议是**下限不是上限**——你读需求/代码时发现提议没覆盖的复杂信号（对外契约、门禁/判定字段、记录 schema、范围扩张），要主动向人指出并建议按 complex 重出草稿，最终分级仍由人确认），请人批准 → `task-approve`（决定文件形状见 `wf help task-approve`）。**复杂任务在批准前同时确认审查环境**：把可用审查 CLI 写进批准决定的 `plan.review_environment`（随 plan 保存，缺失会出 warning）；优先两个异种审查 CLI；只有一个时可走单 reviewer + 人签残余风险接受（完整口径见 `review-flow.md` 与 `wf help review-decide`）（`review-decide` 的单 reviewer 接受子操作，旗标见 help），不是自动改轻量；完全不可用才暂停/异常归档。不要等 Check 后才暴露 |
-| 已批准，未开工 | 先看批准结果的 warnings：TDD 提示「未由人确认」时，把缺省值告诉人即可（设计允许按缺省执行，记录已记 `tdd_source`；要记成人的选择或改值，补 `plan.tdd` 重批），然后 `task-start`；复杂分级缺决定在批准时已被拒，不会再出现在本步 |
-| in_progress/execute | 在批准触碰面内实施（开工前已存在的未提交路径若出现在 `preexisting_in_scope` 事实里：先按快照、提交和 WIP 证据判它是本任务交付还是外来——外来走排除声明，是本任务交付就继续；只有证据冲突、或必须决定接管/排除/提交时才问人，判断口径见下节「实施期要自己判的几件事」）；读规则：单份用 `spec` 的单文件入口；开工时多份用它的批量入口（同一预算契约，截断条目再逐份读全；旗标与清单文件写法见 `wf help spec`）；**索引/检查清单等结构文件不要 `task-curate`**（不参与规则匹配，直接用它的单文件入口）；规则才需要时 `task-curate`。**单点面外扩展**：触碰面外一个具体路径、人又同意直接改时，走轻量通道——按 `wf help authorize` 的扩面形态记录（字段名与取值以 help 为准），`delivery_set` 会把它纳入本次交付；只有改验收口径/批量扩面才回 Plan 重批，不为单点走完整 replan。
-**改仓库级规则文件（.gitignore/依赖清单/锁文件/CI 配置等——提交时按 K6 第 5 类确认拦截）**：改动前先取得人的同意；**改动完成后立即** `wf authorize record` 落档（形状与必填字段见 `wf help authorize`）——入口按内容摘要绑定确认，**确认之后再改内容即失效**，需按新内容重新 record。record 必须发生在改动之后（绑定的是实际生效的内容）；人先口头同意、改动、record 落档是认可顺序——**机制只核记录存在与内容摘要，不核先后顺序**（与扩面段同一强度声明：先改后补在记录上同样能过，顺序是纪律不是拦截；删除类 K6② 的"record 必须在前"才是机制可拦的） |
-| in_progress/check | `task-check`；实例任务的**步骤契约**（必做动作/步骤内人判点/声明验证）也在这里兑现——动作结果按 `task-check` 的动作结果决定记录（取值域与字段见 `wf help task-check`）；要留一次针对性红测用 `--run-verification`（不产生 Check 结论）。双轴结论与决定输入的字段形状见 `wf help task-check`；人工验证/直接验收先用 `--decision-draft` 取预填摘要的只读骨架，双轴结论用 `--review-notes-draft`。**你要判的是**：双轴结论与依据够不够；人工验收/直接验收的结论是否绑定"人当时看到的交付内容"（内容变了旧结论不沿用——入口会用 `content_digest` 核它，缺该值就按未通过处理；验证项/验收项声明 `content_paths` 时按项取 `status` 回显里的该项内容摘要（键名以入口回显为准），其他路径修复不使该项结论失效）；重复调试的「同一问题/不同问题」是你在授权内的裁定，不要套用验收字段 |
-| 需要记录知识处置（Check/归档前） | `task-knowledge`（取值域见 `wf help task-knowledge`）。轻量任务无知识提议且未执行 `spec-update` 时 Check 自动记 `no-update`（`facts.knowledge_default` 可见）；有提议/执行过 `spec-update` 才需要本条（`--no-update` 会被拒，变更走 `wf-spec-update`）。完整判据见 task-flow 的 `knowledge-dispose`。 |
-| 复盘触发（入口 facts 的触发集合非空） | `task-retrospect`（结论写在 evidence 的 `conclusion`；**refs 必须逐条覆盖门禁回显的 uncovered_triggers**——形状以 `wf help task-retrospect` 为准，ref 原样转写（如 debug-ruling-v2-1），缺 refs 会持续阻断归档，形状见 `wf help task-retrospect`）；触发项与证据缺口由入口 facts 给出，不自行缩减 |
-| 需要返工或替换 | **先取人签决定**（`choice=返工/rework` 或 `替换`；返工/替换是需人签的决定，不由 AI 代作）→ `task-rework`（建 R、挂起 T、继承前置）/ `task-replace`（先可取只读预览）。**R 是 T 的交接承接方**：T 的保留 WIP 不挡 R 的绑定/取写权；T 已暂停且写权已释放后，由人 `enable --new-session` 轮换到新会话再 `bind --task R`（或新开执行边界）；实例内任务按 `run advance` 的游标定位。R 完成后由 `task-reassess` 清挂起并核销 T 的旧登记（`wf help task-rework` 给形状） |
-| 项目有规则 spec 但本任务无相关规则 | 触碰面无通配且无命中时开工自动记 `none`（`facts.curation_default`）；含通配段开工不记 none、不阻塞（`facts.deferred=wildcard`），Check 按实际交付路径判定，有命中再策展。完整匹配/出口见 task-flow 的 `spec-loaded` 段；本步只判命中/缺条，多条用 `--specs` 一次登记、仍须逐条读正文。 |
-| 任务挂起需要复评 | `task-reassess`（单任务复评；未挂起时幂等返回、不写记录） |
-| 建/删依赖边 | `dep`（建/删边形态见 `wf help dep`）；前置状态与顺序由入口校验，不手改记录 |
-| 基线/项目配置变更 | **首次建立**（`initialize`/`bootstrap`）按 `wf-start` 的初始化序列（写草案 → `baseline-apply` 预览 → 人签摘要 → 应用），不要先 `task-replan`；**已建立后的变更**才把路径纳入已批准 `touch_paths`，`task-replan`+重批+`task-start` 后用 `baseline-apply`（先只读预览，再由人的批准决定承载）；不要用 `--workspace-exclusion` 让配置改动“生效但不提交”；spec 变更走 `wf-spec-update` |
-| 用户工作流定义编辑/校验 | **未绑定会话**才走准备通道：`definition prepare`（先取人的准备范围授权，见 `wf-start`）/ `definition validate`。**已绑定任务或实例的会话不要走它**——入口会报 `WF_BINDING_MISMATCH`；改定义回当前任务的 Plan 重新批准（触碰面覆盖该路径即可），实例推进用 `run advance` |
-| 开工/Check/取写权报 `WF_WORKSPACE_UNRESOLVED` | 按 `facts` 分辨 d 档 / 写权前置两种变体（无关外来路径已默认忽略，不再报此码），读法与出口见下节「WF_WORKSPACE_UNRESOLVED 怎么读」 |
-| in_progress/finish | **先读修复态**（见下节），把 Check 结果、未核实项、待提交路径准备好，再请人核对后由人调用 `wf-finish`；准备完成前不停止。决定文件结构拿不准时先跑 `archive` 的只读草稿（只打印不落盘）。试点期可跑一次 `sampling pick`（先冻结再落盘；不跑不阻断，入口会在 Check next_ 里提示） |
-| 人**明确要求**改方案 | **同批一次签（推荐）**：人出一份决定文件，同时含 `choice=replan`（绑当前规划：subject 含任务 id + object_digest=当前 plan.version/PRD 摘要）与新规划批准两条 → `task-approve --decision <该文件>`（入口先按 replan 判据核验并失效旧批准，再批准新规划；判据核不过给出口）→ `task-start`。分两步也仍可用：`task-replan --decision` → `task-approve` → `task-start` |
-| 实施中发现需要**批量扩面或改验收口径**（单点面外扩展不够用；准备编辑时发现需要范围外路径就在这条） | 同上（人明确要求改方案）那条 replan：先向人说明为什么当前批准面不够，人签一份含 replan 与新规划批准的决定（把新路径写进 touch_paths/改验收）→ `task-approve` → `task-start`。**不要等 Check/范围闸门打回才动**——被 `WF_SCOPE_VIOLATION` 拦后再走同一条路只是多一次往返 |
-| PRD 只改排版/转义等、验收与触碰面不变（机械修订） | 取人签的 `choice=机械修订` 决定 → `task-approve`：入口经等价链核验后**不重复人批**，回到执行继续。该签认是对散文等价性（只改排版/转义）的人签，"不重复问人"由"不重复批准"承载；前置是本任务已有批准（改语义仍走上一行的 replan，不经 task-replan） |
-| 写权被占用 / 交接中间态 | 读 `status --short` 的 `writer{state,checkpoint,handover}`：接收方（`handover.receiver_session_key` 是本会话）运行 `writer-handover accept`；发起方/第三方等其接收或 `repair`；持有者是会话且已消失（关终端/崩溃）时直接 `writer acquire`——锁内机械存活探测判死会自动复位并授予（探测判活/不可判才走人 repair）；`checkpoint` 是最后核实点，按它核对占据者是否仍在动作 |
-| 暂停 / 恢复（任务） | `task-pause` / `task-resume`；**交接同一任务**：先 `task-pause`，保持 held 直接 `writer-handover begin`（不要先 release，否则 begin 报 handover requires held writer）；**单纯离场（不交接）**才先 `writer release`，否则写权可能被已消失的会话占住：同一边界（绑定可续）的 `writer acquire` 会探测判死并机械复位；绑定随旧会话丢失、或新边界无绑定时按 `WF_WRITER_BUSY`/`WF_BINDING_MISMATCH` 的出口走 `repair`（判活/不可判同样只走 repair）；要交回 WIP 用 `stop` |
-| 绑定对象是**实例**（`run locate` 显示 `terminal=null`） | `run advance` 推进；`run pause` 受控暂停；只读回读用 `run locate` |
-| 实例处于暂停态（`paused=true`） | 先读 `paused_reason`（原因/时间/停在哪一步）；解除与继续的判读见下节「实例暂停之后」 |
-| 收工 | `stop`（一个去向，取值域见 `wf help stop`）；先看后定用它的只读预览 |
-| 放弃 | `task-abandon`（**有未提交改动时必须逐项给去向**，覆盖 `preview.uncommitted`；形状见 `wf help task-abandon`）。提交范围含删除时另需 K6 第 2 类确认：**删除前**按 `wf help authorize` 的删除形态记录（paths 覆盖被删路径——摘要绑定被删时的内容；先删后 record 绑不上、会被拒） |
-| `status=archived` 但记录仍在活动区（归档中断：终态已写、目录未移） | 若写权已被释放，先 `writer acquire`（对象来自会话绑定）；再**重入 `archive`（同一决定）续做**。该入口会补做目录移动，不另开恢复命令 |
-| 归档成功但回显 `write_release.released=false` | 按回显事实重跑 `writer release`（对象已终态，`ensure_releasable` 放行）；正常归档成功时入口已自动释放 |
+| 批准前（当前规划未批准） | 先 `task-approve --draft` 消掉机检问题；把 PRD 机读块、复杂度与 TDD 的取值/理由（取批准骨架的 `complexity_proposal`/`tdd`）、（复杂任务）审查环境一次呈现给人。机器提议的分级是下限：你发现未覆盖的复杂信号（对外契约、门禁/判定字段、记录 schema、范围扩张）要主动指出并建议重出草稿，最终由人确认。人批准后 `task-approve`。**复杂任务在批准前同时确认审查环境**：把可用审查 CLI 写进批准决定的 `plan.review_environment`；优先两个异种，只有一个时走单 reviewer + 人签残余风险接受（见 `review-flow`/`wf help review-decide`），不是自动改轻量；完全不可用才暂停/异常归档。**不要等 Check 后才暴露**。 |
+| 开工前（已批准未开工） | 看批准 warnings 的 `tdd_source`；把 TDD 缺省值告诉人即可（要记成人的选择或改值，补 `plan.tdd` 重批），然后 `task-start`。 |
+| 实施期 | 在批准触碰面内实施。实例任务的 `task.step_outputs` 列出本步必须产出的路径（`step_artifact` 已展开成实例专属落点）：按它产出，不要等归档预检才补。开工快照的 `preexisting_in_scope` 先按快照/提交/WIP 证据判归属：外来走排除声明，本任务交付就继续；只有证据冲突或要决定接管/排除/提交时才问人。读规则用 `spec` 单文件入口，多份用批量入口（截断再逐份读全）；索引/检查清单不算规则，不要 `task-curate`。单点面外扩展按 `wf help authorize` 记录后纳入交付；批量扩面/改验收口径回 Plan。改 `.gitignore`/依赖清单/锁文件/CI 等 K6⑤ 规则文件：先取得人的同意，改完立即 `authorize record`（内容摘要绑定，改后再改即失效）。 |
+| Check | 跑 `task-check`；实例任务的步骤契约（必做动作/人判点/声明验证）也在这里兑现。要留一次针对性红测用 `--run-verification`（不产生 Check 结论）。你要判：双轴结论与依据够不够；人工验收/直接验收是否绑定人当时看到的交付内容（内容变了旧结论不沿用，入口按 `content_digest` 核）；重复调试的「同一问题/不同问题」是你在授权内的裁定。字段形状见 `wf help task-check`；人工验证/直接验收先用 `--decision-draft` 取预填骨架，双轴用 `--review-notes-draft`。 |
+| 需要记录知识处置 | `task-knowledge`；轻量任务无提议且未执行 `spec-update` 时 Check 自动 `no-update`；有提议或 `spec-update` 才需要本条。完整判据见 task-flow 的 `knowledge-dispose`。 |
+| 复盘触发 | `task-retrospect`，refs 必须覆盖全部 `uncovered_triggers`。 |
+| 需要返工/替换 | 先取人签；`task-rework` / `task-replace`。R 是 T 的 WIP 承接方；T 暂停且写权释放后，由人 `enable --new-session` 轮换到新会话再 `bind --task R`。R 完成后 `task-reassess` 清挂起并核销。 |
+| 项目有规则 spec 但本任务无相关规则 | 无通配且无命中开工自动记 `none`；具体路径已命中就开工前逐条 `task-curate` 并读正文；只有"含通配段且无具体命中"才推迟到 Check 按实际交付判定。 |
+| 任务挂起复评 | `task-reassess`。 |
+| 建/删依赖边 | `dep`；前置与顺序由入口校验。 |
+| 基线/项目配置变更 | 首次建立按 `wf-start` 初始化序列（写草案 → `baseline-apply` 预览 → 人签摘要 → 应用）；已建立后的变更走 replan + `baseline-apply`；不要用 `--workspace-exclusion` 让配置改动“生效但不提交”；spec 变更走 `wf-spec-update`。 |
+| 用户工作流定义编辑/校验 | 未绑定会话走 `definition prepare/validate`；已绑定任务回当前 Plan 重批；实例推进用 `run advance`。 |
+| 写权被占用/交接中间态 | 读 `status --short` 的 `writer{state,checkpoint,handover}`：接收方 `writer-handover accept`；发起方/第三方等其接收或 `repair`；持有会话已消失（关终端/崩溃）时 `writer acquire` 的存活探测会机械复位（判活/不可判才走 `repair`）；`checkpoint` 是最后核实点。 |
+| 暂停/恢复（任务） | `task-pause` / `task-resume`。交接同一任务：先 pause，保持 held 再 `writer-handover begin`；单纯离场才先 release。绑定丢旧会话/新边界按 `WF_WRITER_BUSY`/`WF_BINDING_MISMATCH` 走 `repair`。要交回 WIP 用 `stop`。 |
+| 实例 | `run advance` 推进；`run pause` 受控暂停；`run locate` 只读回读。实例暂停先读 `paused_reason`，解除与继续是两个决定（见下节「实例暂停之后」）。 |
+| 收工/放弃 | `stop`（一个去向；先看后定用只读预览）；`task-abandon`（未提交改动逐项去向；删除需 K6② 先 record）。 |
+| 归档中断 / 归档后释放失败 | `status=archived` 但记录仍在活动区：先 `writer acquire`，再重入 `archive`（同一决定）续做；`write_release.released=false` 时按回显重跑 `writer release`。 |
+| `WF_WORKSPACE_UNRESOLVED` | 按 `facts` 分辨 d 档 / 写权前置 / 开工后面外新增，读法与出口见下节。 |
+| Finish（收工准备） | 先读修复态（见下节），把 Check 结果、未核实项、`archive --draft` 的 `preexisting_in_scope`/`deferred_suggestions`、待提交路径准备好，再请人核对后由人调用 `wf-finish`。决定结构拿不准先跑 `archive --draft`。试点期可跑一次 `sampling pick`（不阻断）。 |
+| 人明确要求改方案 / 批量扩面或改验收口径 | 同批一次签：人出一份决定，同时含 `choice=replan`（绑当前规划）与新规划批准 → `task-approve` → `task-start`；分两步 `task-replan` → `task-approve` → `task-start` 也可。不要等 Check 打回才动。 |
+| PRD 只改排版/转义、验收与触碰面不变 | 取人签 `choice=机械修订` → `task-approve`，入口经等价链核验后不重复人批；改语义仍走 replan。 |
 
 ## WF_WORKSPACE_UNRESOLVED 怎么读
 
@@ -81,9 +78,9 @@ disable-model-invocation: false
   **信号是输入不是判决**；"不确定"必须给理由。多算＝把别人的活提交了；少算＝漏审自己的交付。
   依据写进 `judgments add`（kind=归属）。人的挑战：「这几条为什么算你的？我不认会不会漏掉你的交付？」
 - **扩面**：要碰批准面之外的文件时，先判每条新路径对应哪个问题、为什么非改不可、总量是否该回 Plan 重批；
-  **判断 → 提出 → 人确认 → 才修改**。注意机制的真实强度：`expand` 记录只核存在与**路径覆盖**，
-  **不核内容摘要、不核先后**——路径内容后续再改也不使确认失效，先改后补在记录上同样能过；
-  纪律要求先取得人的正面授权，不要把这类记录当成“拦得住”，也不要把“当时确认过”当成内容没变的保证。
+  **判断 → 提出 → 人确认 → 才修改**。`expand` 的确认是**路径级**的（它证明人同意动这条路径，
+  不证明改成什么样——理由见机制稿 K6 登记段）：所以"改成什么样"由你按这一步的验收口径自己保证，
+  再由 Check 的执行结果、复杂任务的审查与归档提交分别核对；不要把这条记录当成内容没变的证明。
   人的挑战：「这些新文件是哪条问题逼出来的？总量是不是该回计划？」
 - **补测试 vs 改验证定义**：为已批准的验证项补测试文件是你的事，不需要回 Plan；若要在 PRD 里
   **新增/改一条验证项**（新的必需证据），那是改验收证据、不是等价实现，属规划变化，走回 Plan 重批。
@@ -131,7 +128,8 @@ disable-model-invocation: false
 | `answer: <choice>` | human 步骤的答复已记录 | 继续 `advance`；答复内容由人给，不要代答 |
 | `settled: <step>` | 上一任务已正常归档且持久化可核，该步骤记 `satisfied` | 继续 `advance` 推进下一步 |
 | `WF_DEPENDENCY_UNMET` | 顺序前置（上一个未略过 task 步骤的任务）尚未正常归档 | 先把那个任务做完并归档；不要删边绕过，也不要把异常归档当满足 |
-| 所有步骤都有结果 | 实例的业务步骤都记了结果 | 正常结束走 `run finish`，异常终止走 `run terminate`（均已交付）；不要用 `advance` 反复试探。结束前把人给的 commit 授权准备好（覆盖实例记录组与快照；无授权时入口只落终态、停在 `persist_pending`、写权不释放，需要再向人要一次覆盖路径） |
+| `WF_OUTPUT_MISSING` | 该步骤声明的必需产物还没落盘（`facts.missing` 给路径） | 按路径产出后重跑归档/推进；不改定义就不要绕过；不再需要该实例才 `run terminate` |
+| 所有步骤都有结果 | 实例的业务步骤都记了结果 | 正常结束走 `run finish`，异常终止走 `run terminate`（均已交付）；不要用 `advance` 反复试探。结束前先跑 `run finish --draft` 只读取记录组（记录 + 定义快照 + 已落盘的声明产物），把 `facts.records` 一次性呈现给人并取得覆盖全部路径的 commit 授权；无授权时入口只落终态、停在 `persist_pending`、写权不释放，需要再向人要一次覆盖路径 |
 
 **你负责的判断**：某步骤的产物够不够用、能不能记"复用"（机制目前不生成复用事实，需要你自己在任务里核）、
 某个可略步骤此时是否还成立、当前任务的缺口是否该回 Plan。

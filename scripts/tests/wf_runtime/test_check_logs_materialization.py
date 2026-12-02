@@ -87,6 +87,61 @@ class CheckLogsMaterializationTest(unittest.TestCase):
         self.assertIn("passed output line",
                       (logs_dir / "v1.log").read_text(encoding="utf-8"))
 
+    def test_failing_runs_are_summarised_for_the_reviewer(self):
+        """红证据摘要进材料（r3 后续审查 b.2）：只给事实行，不复制日志正文。"""
+        import json
+
+        run_log = self.task_dir / "run-logs" / "20261122103000000000" / "v1.log"
+        run_log.parent.mkdir(parents=True)
+        run_log.write_text("[wf-log] assert 1 == 2 FAILED\n", encoding="utf-8")
+        self.task["execution"] = {"verification_runs": [
+            {"verification_id": "v1", "status": "failed",
+             "at": "2026-11-22T10:29:00Z",
+             "evidence_ref": f".wf/tasks/{self.task_dir.name}/run-logs/"
+                             "20261122103000000000/v1.log"},
+            {"verification_id": "v2", "status": "passed",
+             "at": "2026-11-22T10:29:30Z"},
+        ]}
+        materials = self.task_dir / "review" / "round-1" / "materials"
+        review.write_materials(self._ctx(), self.task, 1, "anchor-1", str(materials), paths=[])
+        tests = json.loads((materials / "tests.json").read_text(encoding="utf-8"))
+        failing = tests.get("failing_runs") or []
+        self.assertEqual([item["verification_id"] for item in failing], ["v1"])
+        self.assertEqual(failing[0]["status"], "failed")
+        self.assertIn("FAILED", failing[0]["last_line"])
+        # 只给摘要行：失败日志正文不进材料目录
+        self.assertFalse((materials / "run-logs").exists())
+
+    def test_no_failing_runs_means_no_field(self):
+        import json
+
+        self.task["execution"] = {"verification_runs": [
+            {"verification_id": "v1", "status": "passed", "at": "2026-11-22T10:29:00Z"}]}
+        materials = self.task_dir / "review" / "round-1" / "materials"
+        review.write_materials(self._ctx(), self.task, 1, "anchor-1", str(materials), paths=[])
+        tests = json.loads((materials / "tests.json").read_text(encoding="utf-8"))
+        self.assertNotIn("failing_runs", tests)
+
+    def test_evidence_ref_cannot_escape_the_project(self):
+        """记录里的 evidence_ref 被污染时，材料不得读取项目外文件（r3 后续审查 b.3）。"""
+        import json
+
+        outside = self.root.parent / "outside-secret.log"
+        outside.write_text("SECRET-LINE-OUTSIDE-PROJECT\n", encoding="utf-8")
+        self.task["execution"] = {"verification_runs": [
+            {"verification_id": "v1", "status": "failed", "at": "2026-11-22T10:29:00Z",
+             "evidence_ref": "../outside-secret.log"},
+            {"verification_id": "v2", "status": "failed", "at": "2026-11-22T10:28:00Z",
+             "evidence_ref": str(outside)},
+        ]}
+        materials = self.task_dir / "review" / "round-1" / "materials"
+        review.write_materials(self._ctx(), self.task, 1, "anchor-1", str(materials), paths=[])
+        tests = json.loads((materials / "tests.json").read_text(encoding="utf-8"))
+        for item in tests.get("failing_runs") or []:
+            self.assertNotIn("last_line", item, item)
+        self.assertNotIn("SECRET-LINE-OUTSIDE-PROJECT",
+                         (materials / "tests.json").read_text(encoding="utf-8"))
+
     def test_tampered_log_is_not_materialized_and_reported(self):
         """日志被改写：**不进材料包**（外发面先核身份再物化），只在 status.json.problems 报告。
 

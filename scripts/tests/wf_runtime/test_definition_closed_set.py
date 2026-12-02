@@ -65,6 +65,25 @@ class ClosedSetTest(unittest.TestCase):
         self.assertTrue(any("skippable step must declare skip" in reason
                             for reason in _problems(_doc(steps=[_step(required=False)]))))
 
+    def test_skippable_action_without_skip_declaration_is_rejected(self):
+        action = {"id": "a1", "text": "do", "inputs": [], "outputs": [],
+                  "required": False, "skip": None, "human_points": []}
+        step = _step()
+        step["actions"] = [action]
+        self.assertTrue(any("skippable action must declare skip" in reason
+                            for reason in _problems(_doc(steps=[step]))))
+
+    def test_action_skip_may_bind_a_step_level_human_point(self):
+        action = {"id": "a1", "text": "do", "inputs": [], "outputs": [],
+                  "required": False,
+                  "skip": {"condition": "本次不做", "decision_point": "step-ok",
+                           "downstream": []},
+                  "human_points": []}
+        step = _step(human_points=[{"id": "step-ok", "question": "可以不做吗？"}])
+        step["actions"] = [action]
+        reasons = _problems(_doc(steps=[step]))
+        self.assertFalse(any("decision_point" in reason for reason in reasons), reasons)
+
     def test_skip_requires_condition(self):
         reasons = _problems(_doc(steps=[_step(required=False,
                                               skip={"decision_point": None, "downstream": []})]))

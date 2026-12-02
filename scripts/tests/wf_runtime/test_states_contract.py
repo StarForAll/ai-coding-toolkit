@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import protocol  # noqa: E402
+from wflib import cli, protocol  # noqa: E402
 
 
 class StatesContractTest(unittest.TestCase):
@@ -40,6 +40,56 @@ class StatesContractTest(unittest.TestCase):
         for code in ("WF_APPROVAL_MISSING", "WF_DEPENDENCY_UNMET", "WF_VERIFICATION_UNREADY",
                      "WF_SEMANTIC_DECISION", "WF_WORKSPACE_UNRESOLVED", "WF_SCOPE_VIOLATION"):
             self.assertIn(code, fail_codes, f"task-start 实际可 raise {code}，fail_codes 应登记")
+
+
+class RunNextTextTest(unittest.TestCase):
+    """绑定实例时的下一步：位置事实，不是"会话未绑定"的文案（r3 后续审查 a.6）。"""
+
+    def setUp(self):
+        self.states = protocol.states(REPO / "docs" / "workflows" / "wf" / "payload" / "protocol")
+
+    def _facts(self, *, kind="run", run=None, terminal=None):
+        return {"binding": {"object": {"kind": kind, "id": "run-1"}},
+                "run": ({"id": "run-1", "terminal": terminal, "paused": False,
+                         "cursor": {}} if run is None else run)}
+
+    def test_bound_run_without_task_points_at_advance(self):
+        text = cli._run_next_text(self._facts(), {}, None)
+        self.assertIn("run advance", text)
+        self.assertNotIn("enable", text)
+
+    def test_bound_run_with_active_task_uses_the_task_phase(self):
+        task = {"status": "in_progress", "phase": "check"}
+        text = cli._run_next_text(self._facts(), task, None)
+        self.assertEqual(text, self.states.next_by_position["in_progress/check"])
+
+    def test_ended_run_reports_read_only(self):
+        text = cli._run_next_text(self._facts(terminal="normal"), {}, None)
+        self.assertIn("run locate", text)
+
+    def test_paused_run_points_at_resume(self):
+        run = {"id": "run-1", "terminal": None, "paused": True, "cursor": {}}
+        text = cli._run_next_text(self._facts(run=run), {}, None)
+        self.assertIn("run resume", text)
+        self.assertNotIn("wf run advance", text)
+
+    def test_persist_pending_points_at_finish_not_locate(self):
+        run = {"id": "run-1", "terminal": "normal", "paused": False,
+               "action_state": "persist_pending", "cursor": {}}
+        text = cli._run_next_text(self._facts(run=run), {}, None)
+        self.assertIn("run finish", text)
+        self.assertIn("--draft", text)
+
+    def test_approved_instance_task_points_at_start(self):
+        task = {"status": "not_started", "phase": "plan"}
+        text = cli._run_next_text(self._facts(), task, None, approved=True)
+        self.assertEqual(text, self.states.next_by_position["in_progress/plan"])
+
+    def test_task_binding_is_not_affected(self):
+        self.assertIsNone(cli._run_next_text(self._facts(kind="task"), {}, None))
+
+    def test_handover_takes_precedence(self):
+        self.assertIsNone(cli._run_next_text(self._facts(), {}, "接收方运行 writer-handover accept"))
 
 
 if __name__ == "__main__":

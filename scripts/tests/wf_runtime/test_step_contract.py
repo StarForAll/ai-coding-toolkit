@@ -73,6 +73,88 @@ class StepContractProducerTest(unittest.TestCase):
         self.assertEqual(execution["verification_runs"], [])
 
 
+class StepContractOutputsTest(unittest.TestCase):
+    """产物契约随任务落盘：开工即见必须产出什么，step_artifact 已展开到实例落点（b.2）。"""
+
+    def test_action_inputs_and_outputs_are_carried(self):
+        step = dict(STEP)
+        step["actions"] = [{"id": "draft", "text": "起草",
+                            "inputs": [{"from": "input", "input": "name"}],
+                            "outputs": [{"id": "draft", "kind": "file", "path": "draft.md"}]}]
+        contract = runs.step_contract({"steps": [step]}, step, run_id="r1",
+                                      run={"definition": {"digest": "sha256:" + "a" * 64}},
+                                      workflow_id="wf-demo")
+        action = contract["actions"][0]
+        self.assertEqual(action["inputs"][0]["input"], "name")
+        self.assertEqual(action["outputs"][0]["path"], "draft.md")
+
+    def test_outputs_are_carried_into_the_task_contract(self):
+        step = dict(STEP)
+        step["outputs"] = [
+            {"id": "report", "kind": "step_artifact", "path": "report.md", "required": True},
+            {"id": "delivery", "kind": "delivery", "path": "area/a.txt", "required": False},
+        ]
+        contract = runs.step_contract({"steps": [step]}, step, run_id="r1",
+                                      run={"definition": {"digest": "sha256:" + "a" * 64}},
+                                      workflow_id="wf-demo")
+        outputs = {item["id"]: item for item in contract["step"]["outputs"]}
+        self.assertEqual(outputs["report"]["path"],
+                         ".wf/workflow-runs/r1/artifacts/build/report.md")
+        self.assertEqual(outputs["delivery"]["path"], "area/a.txt")
+        self.assertTrue(outputs["report"]["required"])
+        self.assertFalse(outputs["delivery"]["required"])
+
+
+class ActionOutputScopeTest(unittest.TestCase):
+    """同名动作/产物 id 在不同步骤里不能互相冒充（a.3）。"""
+
+    def test_output_lookup_is_scoped_to_the_step(self):
+        doc = {"steps": [
+            {"id": "a", "actions": [{"id": "build", "outputs": [
+                {"id": "out", "path": "a.txt"}]}]},
+            {"id": "b", "actions": [{"id": "build", "outputs": [
+                {"id": "out", "path": "b.txt"}]}]}]}
+        self.assertEqual(runs._action_output_path(doc, "build", "out", step_id="b"), "b.txt")
+        self.assertEqual(runs._action_output_path(doc, "build", "out", step_id="a"), "a.txt")
+
+
+class ActionDependencyTest(unittest.TestCase):
+    """下游动作 done 不能绕过未完成的上游动作（a.4）。"""
+
+    def _task(self):
+        task = _task_with_contract()
+        task["execution"]["actions"] = [
+            {"id": "draft", "required": False, "result": None, "skip": None, "human_points": []},
+            {"id": "publish", "required": True, "result": "done", "skip": None,
+             "human_points": [],
+             "inputs": [{"from": "action", "action": "draft", "output": "draft"}]},
+        ]
+        return task
+
+    def test_done_consumer_with_pending_source_blocks(self):
+        task = self._task()
+        contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
+        kinds = _kinds(contract)
+        self.assertIn("action_dependencies", kinds)
+        item = contract["problems"][[k for k in kinds].index("action_dependencies")]
+        self.assertEqual(item["actions"][0]["depends_on"], "draft")
+        self.assertIsNone(item["actions"][0]["depends_on_result"])
+
+    def test_done_consumer_with_waived_source_blocks(self):
+        task = self._task()
+        task["execution"]["actions"][0]["result"] = "waived"
+        task["execution"]["actions"][0]["skip"] = {"condition": "不需要", "decision_point": None,
+                                                   "downstream": []}
+        contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
+        self.assertIn("action_dependencies", _kinds(contract))
+
+    def test_done_consumer_with_done_source_passes(self):
+        task = self._task()
+        task["execution"]["actions"][0]["result"] = "done"
+        contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
+        self.assertNotIn("action_dependencies", _kinds(contract))
+
+
 class StepContractCheckTest(unittest.TestCase):
     def _check(self, decisions, plan=None):
         task = _task_with_contract()
@@ -170,11 +252,11 @@ class StepContractCheckTest(unittest.TestCase):
         actions = contract["problems"][0]["actions"]
         self.assertEqual(actions[0]["reason"], "waived_requires_skip_declaration")
 
-    def test_waived_optional_action_without_skip_is_allowed(self):
+    def test_waived_optional_action_without_skip_blocks(self):
         task, contract = self._check(DONE + [{"subject": "polish", "choice": "waived"}])
-        self.assertEqual(contract["problems"], [])
-        results = {item["id"]: item["result"] for item in contract["applied"]}
-        self.assertEqual(results["polish"], "waived")
+        actions = contract["problems"][0]["actions"]
+        self.assertEqual(actions[0]["reason"], "waived_requires_skip_declaration")
+        self.assertNotIn("polish", [item["id"] for item in contract["applied"]])
 
     def test_human_point_choice_must_be_declared(self):
         task, contract = self._check([
@@ -214,14 +296,109 @@ class StepContractCheckTest(unittest.TestCase):
         self.assertEqual(contract["problems"], [])
         self.assertEqual(contract["legacy_verifications"], [])
 
-    def test_waived_optional_action_skips_its_human_points(self):
+    def _waived_task(self):
+        """可略动作：skip 声明把「本次不做」的判断交给 `polish-ok` 这个人判点。"""
         task = _task_with_contract()
+        task["execution"]["actions"][1]["skip"] = {
+            "condition": "本次不需要打磨", "decision_point": "polish-ok", "downstream": []}
         task["execution"]["actions"][1]["human_points"] = [
-            {"id": "polish-ok", "question": "打磨确认？", "choices": ["yes", "no"]}]
+            {"id": "polish-ok", "question": "打磨确认？", "choices": ["yes", "no"]},
+            {"id": "polish-note", "question": "备注？", "choices": ["yes", "no"]}]
+        return task
+
+    def test_waived_action_still_needs_its_skip_decision_point(self):
+        """waived 不能替代人判点：略过的判断仍要人给出（a.2）。"""
+        task = self._waived_task()
         contract = check.check_step_contract(
             _Ctx(), task, task["plan"], DONE + [{"subject": "polish", "choice": "waived"}])
+        kinds = _kinds(contract)
+        self.assertIn("missing_human_points", kinds)
+        points = contract["problems"][0]["points"]
+        self.assertEqual([item["id"] for item in points], ["polish-ok"])
+
+    def test_skip_answer_that_disallows_skipping_blocks_waived(self):
+        """人答 no 却记 waived：有答复不等于允许略过（b.3）。"""
+        task = self._waived_task()
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"],
+            DONE + [{"subject": "polish", "choice": "waived"},
+                    {"subject": "polish-ok", "choice": "no", "source": "human:reviewer"}])
+        kinds = _kinds(contract)
+        self.assertIn("missing_human_points", kinds)
+        points = contract["problems"][0]["points"]
+        self.assertEqual(points[0]["id"], "polish-ok")
+        self.assertEqual(points[0]["reason"],
+                         "skip decision point answer does not allow skipping")
+
+    def test_waived_action_drops_only_its_non_skip_human_points(self):
+        """人答复 skip 判点后，该动作的其他动作级判点不再要求。"""
+        task = self._waived_task()
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"],
+            DONE + [{"subject": "polish", "choice": "waived"},
+                    {"subject": "polish-ok", "choice": "yes", "source": "human:reviewer"}])
         self.assertEqual(contract["problems"], [])
-        self.assertNotIn("polish-ok", contract["human_points"])
+        self.assertIn("polish-ok", contract["human_points"])
+        self.assertNotIn("polish-note", contract["human_points"])
+
+    def test_stored_action_result_from_old_plan_is_pending(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        task["execution"]["actions"][0].update({"result": "done",
+                                                "result_plan_version": "sha256:" + "a" * 64})
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"], [
+                {"subject": "approve-write", "choice": "yes", "source": "human:reviewer",
+                 "plan_version": "sha256:" + "b" * 64},
+                {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
+                 "plan_version": "sha256:" + "b" * 64},
+            ])
+        actions = contract["problems"][0]["actions"]
+        self.assertEqual(actions[0]["reason"], "result_plan_version_mismatch")
+
+    def test_legacy_action_result_without_version_is_accepted_without_replan(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        task["execution"]["actions"][0]["result"] = "done"
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"], [
+                {"subject": "approve-write", "choice": "yes", "source": "human:reviewer",
+                 "plan_version": "sha256:" + "b" * 64},
+                {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
+                 "plan_version": "sha256:" + "b" * 64},
+            ])
+        self.assertEqual(contract["problems"], [])
+
+    def test_legacy_action_result_without_version_blocks_after_replan(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        task["plan"]["approval_history"] = [{"approved_version": "sha256:" + "a" * 64}]
+        task["execution"]["actions"][0]["result"] = "done"
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"], [
+                {"subject": "approve-write", "choice": "yes", "source": "human:reviewer",
+                 "plan_version": "sha256:" + "b" * 64},
+                {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
+                 "plan_version": "sha256:" + "b" * 64},
+            ])
+        actions = contract["problems"][0]["actions"]
+        self.assertEqual(actions[0]["reason"], "result_plan_version_mismatch")
+
+    def test_action_result_records_current_plan_version(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        decisions = [
+            {"subject": "write", "choice": "done", "plan_version": "sha256:" + "b" * 64},
+            {"subject": "approve-write", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "b" * 64},
+            {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "b" * 64},
+        ]
+        contract = check.check_step_contract(_Ctx(), task, task["plan"], decisions)
+        self.assertEqual(contract["problems"], [])
+        check.apply_action_results(task, contract)
+        self.assertEqual(task["execution"]["actions"][0]["result_plan_version"],
+                         "sha256:" + "b" * 64)
 
     def test_project_file_must_exist(self):
         task = _task_with_contract()

@@ -8,7 +8,7 @@ import re
 import shutil
 import tempfile
 
-from . import check as check_mod, config, protocol as protocol_mod, records, scope as scope_mod, writer as writer_mod
+from . import check as check_mod, config, paths as paths_mod, protocol as protocol_mod, records, scope as scope_mod, writer as writer_mod
 from .paths import join
 
 REPORT_MARKER = "<!-- wf-review-report:v1 -->"
@@ -491,7 +491,8 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
                           if isinstance(launch, dict) else None)
     materials_only = (isinstance(readable_for_empty, dict)
                       and not any(readable_for_empty.get(key)
-                                  for key in ("business_code", "spec", "paths", "prd")))
+                                  for key in ("business_code", "spec", "paths", "prd",
+                                              "artifacts")))
     if "read-scope" in payload:
         reads_declared = [str(item) for item in payload.get("read-scope") or [] if str(item).strip()]
         bad_paths = []
@@ -556,6 +557,8 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
             spec = [normalize_scope_path(item) for item in readable.get("spec") or []
                     if str(item).strip()]
             prd = normalize_scope_path(readable.get("prd") or "")
+            artifacts = [normalize_scope_path(item) for item in
+                         (readable.get("artifacts") or []) if str(item).strip()]
             outside = []
             for read in reads:
                 if read == "materials" or read.startswith("materials/"):
@@ -563,6 +566,8 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
                 if prd and read == prd:
                     continue
                 if any(paths_mod.subsumes(read, pattern) for pattern in spec):
+                    continue
+                if any(read == item for item in artifacts):
                     continue
                 if read in (".wf", ".git") or read.startswith((".wf/", ".git/")):
                     # 运行态/控制面不是业务代码；spec 已在上一条显式放行。
@@ -1554,11 +1559,19 @@ def main_review_draft(ctx, task, round_no, path):
                             "check": "", "basis": ""} for item in findings
                            if item.get("slot") != "main"
                            and item.get("severity") in BLOCKING_SEVERITIES],
+        # 每份报告**实际覆盖了哪些轴**是纯事实：入口读报告时已经算出来，但此前没有交给 AI，
+        # 于是 AI 得重读报告才能决定 `sources`。这里只回显槽位 × 轴结论（pass/fail/uncovered），
+        # 不给并集、不给采信建议——并集取决于 AI 的 reliance 选择，那仍是语义位
+        # （r3 后续审查 b.3：把"读报告"这件事交还给入口，AI 只填判断）。
+        "report_axes": {slot: {axis: _axis_conclusion(axes.get(axis))
+                               for axis in REVIEW_AXES}
+                        for slot, axes in slot_axes.items()},
     }
     target = str(path)
     records.atomic_write(target, json.dumps(draft, ensure_ascii=False, indent=2) + "\n")
     return {"path": target, "round": int(round_no), "slots": slots,
-            "findings": len(findings)}
+            "findings": len(findings),
+            "report_axes": draft["report_axes"]}
 
 
 GAP_ACCEPTANCE_DOMAIN = "wf-gap-acceptance-v1"
@@ -2620,13 +2633,23 @@ def review_scope_facts(ctx, task, launch):
             "legacy": legacy, "scope_recompute_failed": recompute_failed}
 
 
+# 这些键按**整体替换**合并，不逐键下沉：`readable_scope` 是授权边界，显式给空对象就是
+# "只读材料包"；逐键下沉会把默认的 `business_code: ["**"]` 保留下来，等于把声明收窄的授权
+# 又悄悄放大（r3 后续审查 b.4）。
+_REPLACE_ON_MERGE = ("readable_scope", "exclusions")
+
+
 def _deep_merge_launch_request(base, override):
-    """四轮审查：launch 请求的**嵌套字段级**深合并（dict 逐键下沉；列表/标量整体替换）——
-    只覆盖 submitted_scope.diff.paths 之类局部项时不再连带丢掉其余默认材料。
+    """launch 请求的**嵌套字段级**深合并（dict 逐键下沉；列表/标量整体替换）——
+    只覆盖 `submitted_scope.diff.paths` 之类局部项时不再连带丢掉其余默认材料。
+
+    `readable_scope` / `exclusions` 例外：整键替换，保留调用方显式收窄（含显式空）的含义。
     """
     merged = dict(base)
     for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+        if key in _REPLACE_ON_MERGE:
+            merged[key] = value
+        elif isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = _deep_merge_launch_request(merged[key], value)
         else:
             merged[key] = value
@@ -2651,6 +2674,12 @@ def default_launch_request(ctx, task, implementation_cli=None):
                              for excluded in default_exclusions)]
     touch_paths = tasks_mod.approved_touch_paths(task)
     business = sorted(path for path in touch_paths if not str(path).startswith(".wf/"))
+    # 实例步骤的声明产物：它是这一步验收过的内容（Check 已把它并入内容指纹），reviewer
+    # 需要能只读核对；作为可读面而不是外发材料，避免把中间产物整包发出去
+    # （r3 后续审查 b.1）。
+    from . import runs as runs_mod
+
+    artifacts = runs_mod.task_step_artifact_paths(ctx, task)
     curation = [entry.get("path") for entry in task.get("curation") or []
                 if isinstance(entry, dict) and entry.get("path") and not entry.get("released")]
     prd_path = task_prd_path(ctx, task)
@@ -2659,7 +2688,8 @@ def default_launch_request(ctx, task, implementation_cli=None):
                 for item in check.get("commands") or [] if isinstance(item, dict)]
     return {
         "implementation_clis": [implementation_cli] if implementation_cli else [],
-        "slots": [{"slot": "s1"}, {"slot": "s2"}],
+        # 不预填槽位：槽位数量由 `reviewers` 声明决定（缺省 2）。预填两个会让请求里的
+        # `reviewers: 1` 因为"slots 非空"被忽略（r3 后续审查 a.5）。
         "submitted_scope": {
             "diff": {"source": "delivery_set", "diff_base": task.get("baseline_head"),
                      "paths": sorted(diff_paths)},
@@ -2671,6 +2701,7 @@ def default_launch_request(ctx, task, implementation_cli=None):
         },
         # 设计稿 §6.5：允许自主读取的是业务代码、spec 与 PRD；触碰面只是审查重点，不是读取上限。
         "readable_scope": {"business_code": ["**"], "focus_paths": business,
+                           "artifacts": artifacts,
                            # 设计稿 §6.5：spec 是可读面，不止本任务策展过的条目；
                            # 默认放行运行时 spec 树与策展条目，避免“查相邻规则”变成越界。
                            "spec": sorted(set(curation) | {".wf/spec/**", ".wf/baseline.md"}),
@@ -2693,6 +2724,8 @@ def launch_preview(ctx, task, request_path=None, implementation_cli=None):
         supplied = records.load_json(request_path)
         if not isinstance(supplied, dict):
             raise ReviewError("WF_PATH_INVALID", {"reason": "launch request missing or not an object"})
+        supplied_scope = (supplied.get("readable_scope")
+                          if isinstance(supplied.get("readable_scope"), dict) else None)
         request = _deep_merge_launch_request(request, supplied)
     diff_paths = (((request.get("submitted_scope") or {}).get("diff") or {}).get("paths") or [])
     directory = _task_dir(ctx, task)
@@ -2756,6 +2789,8 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
         supplied = records.load_json(request_path)
         if not isinstance(supplied, dict):
             raise ReviewError("WF_PATH_INVALID", {"reason": "launch request missing or not an object"})
+        supplied_scope = (supplied.get("readable_scope")
+                          if isinstance(supplied.get("readable_scope"), dict) else None)
         default = default_launch_request(ctx, task, implementation_cli)
         # 四轮审查：**嵌套字段级**深合并（dict 逐键下沉；列表/标量整体替换）——
         # 只想覆盖 submitted_scope.diff.paths 时不再连带丢掉 requirement/test_results。
@@ -2765,6 +2800,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
         # 固定流转程序化（设计稿 §1.1）：材料三类、只读范围、排除面都是可机械得到的，
         # 不再要求模型手写 JSON；`--launch-request` 仍可用于覆盖/补充。
         request = default_launch_request(ctx, task, implementation_cli)
+        supplied_scope = None
     # Check 的读取与核验移入锁内（见下）：锁外读到的 check 可能在排队期间被替换
     # （第十四轮复审 F14-3）。这里只做一次粗检，锁内会以重读记录为准。
     from_request = request.get("implementation_clis") or []
@@ -2838,6 +2874,19 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
         readable_scope = default_launch_request(ctx, task, implementation_cli=impl).get(
             "readable_scope") or {}
     readable_prd = str((readable_scope or {}).get("prd") or "").strip()
+    # 实例产物可读面由入口按任务记录算出，**不接受请求注入**（否则等于用 readable_scope
+    # 自己扩到任意 `.wf/` 路径）。调用方显式给了 `readable_scope` 时，只保留它与声明产物的
+    # 交集；没给才自动展开——否则"显式空 = 只读材料包"会被重新塞回可读面（b.4）。
+    from . import runs as _runs_mod
+
+    readable_scope = dict(readable_scope or {})
+    computed_artifacts = _runs_mod.task_step_artifact_paths(ctx, task)
+    if supplied_scope is None:
+        readable_scope["artifacts"] = computed_artifacts
+    else:
+        readable_scope["artifacts"] = [item for item in
+                                       (supplied_scope.get("artifacts") or [])
+                                       if item in computed_artifacts]
     expected_prd = task_prd_path(ctx, task)
     if readable_prd and readable_prd != expected_prd:
         raise ReviewError("WF_REVIEW_INVALID", {
@@ -3006,9 +3055,15 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
 
     _declared_env = (task.get("plan") or {}).get("review_environment") or []
     _env_warnings = None
-    if _declared_env and impl and impl not in _declared_env:
-        _env_warnings = [f"批准的 review_environment 未包含本次实施 CLI {impl}；"
-                         "按批准声明的审查环境核对后再发起"]
+    # `review_environment` 是**审查 CLI** 的可用名单，不是"实施 CLI 必须也在其中"。
+    # 只核本次声明的 reviewer CLI 是否在名单里；实施 CLI 与审查 CLI 异种是常态
+    # （r3 后续审查 a.5）。
+    _missing_env = sorted({str(slot.get("reviewer_cli")) for slot in slots
+                           if isinstance(slot, dict) and slot.get("reviewer_cli")
+                           and slot.get("reviewer_cli") not in _declared_env})
+    if _declared_env and _missing_env:
+        _env_warnings = [f"本次声明的 reviewer CLI {', '.join(_missing_env)} 不在批准的 "
+                         "review_environment 名单里；核对审查环境后再发起"]
     return codes.result(
         "WF_OK",
         object={"id": task.get("id"), "name": task.get("title")},
@@ -3622,12 +3677,55 @@ def write_materials(ctx, task, round_no, anchor, materials_dir, paths=None, deli
     tests_payload = {"commands": check_mod.redact_commands(commands)}
     if logs_manifest:
         tests_payload["logs"] = logs_manifest
+    # 红证据摘要（r3 后续审查 b.2）：材料里此前只有通过日志，reviewer 要判断"测试是否真的在测"
+    # 只能靠 diff 自行推断。失败运行的事实**已经存在**于记录与 run-logs 里，这里只补脱敏后的
+    # 摘要行（时间/验证项/状态/末行输出），不复制失败日志正文——外发面按行扩大，不按文件扩大。
+    failing = _failing_run_summaries(ctx, task)
+    if failing:
+        tests_payload["failing_runs"] = failing
     records.write_json(os.path.join(materials_dir, "tests.json"), tests_payload)
     return {"material_paths": len(paths),
             "material_problems": material["problems"][:5],
             "material_problem_count": len(material["problems"]),
             "diff_base": material.get("diff_base"),
             "diff_base_problem": material.get("diff_base_problem")}
+
+
+def _failing_run_summaries(ctx, task, limit=10):
+    """最近若干次失败运行的脱敏摘要（材料外发面：只给事实行，不给日志正文）。
+
+    来源是 `execution.verification_runs` 的真实记录，不是主会话自述；末行输出取自该 run 的
+    日志（`_safe_log_name` 之外的日志目录按记录里的 `evidence_ref` 定位），读不到就留空，
+    不伪造摘要。顺序按时间倒序，最多 `limit` 条，避免材料体量随调试轮次无限增长。
+    """
+    runs = [item for item in (task.get("execution") or {}).get("verification_runs") or []
+            if isinstance(item, dict) and item.get("status") in ("failed", "not_run")]
+    summaries = []
+    for run in sorted(runs, key=lambda item: str(item.get("at") or ""), reverse=True)[:limit]:
+        summary = {"verification_id": run.get("verification_id"),
+                   "status": run.get("status"),
+                   "at": run.get("at")}
+        ref = run.get("evidence_ref")
+        tail = ""
+        if isinstance(ref, str) and ref:
+            # 边界与写入侧同一判据：`evidence_ref` 来自任务记录，可能被旧版本/repair/人工
+            # 修改污染；材料是外发物，不能凭记录里的字符串读项目外文件（r3 后续审查 b.3）。
+            try:
+                normalized = paths_mod.normalize(ref)
+            except paths_mod.InvalidPath:
+                normalized = None
+            if normalized and paths_mod.boundary_violation(ctx.root, normalized) is None:
+                path = join(ctx.root, normalized)
+                try:
+                    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                        lines = [line.strip() for line in handle if line.strip()]
+                    tail = lines[-1][:400] if lines else ""
+                except OSError:
+                    tail = ""
+        if tail:
+            summary["last_line"] = check_mod.redact_text(tail)
+        summaries.append(summary)
+    return summaries
 
 
 def context(ctx, task, round_no=None, reset=False, as_value=None):

@@ -26,7 +26,19 @@ ROUND = 2
 
 DEFINITION_MARKER = "<!-- wf-definition:v1 -->"
 USER_WORKFLOWS_REL = ".wf/user-workflows"
+RUNS_REL = ".wf/workflow-runs"
 PREPARATIONS_REL = ".wf/preparations"
+
+
+def artifact_root(run_id, step_id):
+    """实例/步骤专属产物根的仓库相对路径（机制稿 §7.1、实现稿 §2 的布局唯一定义）。
+
+    `step_artifact` 一律解析到 `<实例产物根>/<step-id>/`：同名产物在不同实例、不同步骤之间
+    不共用一个路径，因此上一轮/其他实例留下的文件不会冒充本次产物（r3 后续审查 a.3）。
+    """
+    return f"{RUNS_REL}/{run_id}/artifacts/{step_id}"
+
+
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 # 这两个前缀由机制稿 §1.3 保留给人判点来源识别（定义里的人判点不得占用）
 RESERVED_HUMAN_POINT_PREFIXES = ("plan-q-", "debug-ruling-")
@@ -50,9 +62,6 @@ class DefinitionError(Exception):
 
 def _problem(stage, reason, location="definition", **extra):
     return dict({"stage": stage, "location": location, "reason": reason}, **extra)
-
-
-RUNS_REL = ".wf/workflow-runs"
 
 
 def run_path(root, run_id):
@@ -283,6 +292,14 @@ def _local_id_problems(doc):
             if not isinstance(point.get("question"), str) or not point.get("question", "").strip():
                 problems.append(_problem(2, "human point question must be non-empty text",
                                          point_where, id=point_id))
+            # 人判点可带选项（`skip.decision_point` 要靠它判定"答复是否允许略过"）；
+            # 之前闭集只允许 id/question，补上选项反而被拒（r3 后续审查 b.5）。
+            if "choices" in point:
+                choices = point.get("choices")
+                if (not isinstance(choices, list) or len(choices) < 2
+                        or not all(isinstance(item, str) and item.strip() for item in choices)):
+                    problems.append(_problem(2, "human point choices must be >=2 non-empty strings",
+                                             point_where, id=point_id, got=choices))
         seen_outputs = set()
         for output in step.get("outputs") or []:
             output_where = f"{where}.outputs"
@@ -301,6 +318,9 @@ def _local_id_problems(doc):
             if output.get("kind") not in OUTPUT_KINDS:
                 problems.append(_problem(2, f"output kind must be one of {list(OUTPUT_KINDS)}",
                                          output_where, got=output.get("kind")))
+            if "required" in output and not isinstance(output.get("required"), bool):
+                problems.append(_problem(2, "output required must be a boolean", output_where,
+                                         got=output.get("required")))
         seen_actions = set()
         for action in step.get("actions") or []:
             action_where = f"{where}.actions"
@@ -373,18 +393,7 @@ def _reference_problems(doc):
                                                    f"{where}.verifications[{position}]",
                                                    step_id, order, action_order))
         # 机制稿 §7.1：`skip` 在必需项为 null，**可略项为 {condition, decision_point, downstream}**。
-        # 两个方向都核：必需项不得带 skip；可略项不得缺声明——否则"可略"退化成"必需且无替代"，
-        # 而人以为自己写的是可略（拼错 `required`/`skip` 时正是这种静默后果）。
-        required_flag = step.get("required")
-        skip_decl = step.get("skip")
-        if required_flag is False and not isinstance(skip_decl, dict):
-            problems.append(_problem(5, "skippable step must declare skip "
-                                        "{condition, decision_point, downstream}", where,
-                                     got=skip_decl))
-        if isinstance(skip_decl, dict):
-            if not isinstance(skip_decl.get("condition"), str) or \
-                    not skip_decl.get("condition", "").strip():
-                problems.append(_problem(5, "skip.condition must be non-empty text", where))
+        # 步骤与动作的 required/skip 声明统一由第 5 阶段 `_skip_problems` 核，避免两处各判一次。
         if step.get("type") == "task" and step.get("task_kind") not in TASK_KINDS:
             problems.append(_problem(3, f"task step requires task_kind in {list(TASK_KINDS)}",
                                      where, got=step.get("task_kind")))
@@ -432,7 +441,7 @@ DEFINITION_KEYS = {
     "action": {"id", "text", "inputs", "outputs", "required", "skip", "human_points"},
     "output": {"id", "kind", "path", "description", "required"},
     "verification": {"id", "source", "established_by", "stored_in", "consume_at"},
-    "human_point": {"id", "question"},
+    "human_point": {"id", "question", "choices"},
     "input": {"type", "required", "description"},
 }
 
@@ -654,63 +663,136 @@ def _path_problems(doc, root):
                 violation = paths_mod.boundary_violation(root, normalized)
                 if violation:
                     problems.append(_problem(4, violation, where, path=normalized))
-            if kind == "step_artifact" and not normalized.startswith(USER_WORKFLOWS_REL):
-                # 产物根由实现方案固定：实例专属产物一律落在 `.wf/user-workflows/` 之下，
-                # 不同实例的同名 step_artifact 因此不会解析到同一路径
-                problems.append(_problem(4, "step_artifact must live under the instance artifact root",
-                                         where, path=normalized, root=USER_WORKFLOWS_REL))
+            if kind == "step_artifact":
+                # `step_artifact` 的基准根是 `<实例>/artifacts/<step>/`（`artifact_root`）：
+                # 定义里的 path 只能是**相对该根的片段**。写成 `.wf/**` 等共享位置会让两个
+                # 实例解析到同一路径，上一轮留下的同名文件因此能冒充下一轮的必需产物
+                # （r3 后续审查 a.3）。
+                segment = _artifact_segment(normalized)
+                if segment is None:
+                    problems.append(_problem(
+                        4, "step_artifact path must be relative to the instance artifact root "
+                           "(no '.wf/' prefix, no shared project-data directory)",
+                        where, path=declared, root=artifact_root("<run-id>", "<step-id>")))
+                else:
+                    problems.extend(_artifact_segment_problems(segment, where, output.get("id")))
+    return problems
+
+
+def _artifact_segment(normalized):
+    """`step_artifact` 声明的路径片段；落到共享位置时返回 None。
+
+    允许的形态是相对片段（`report.md`、`reports/summary.md`）。带 `.wf/` 前缀或指向
+    `protocol.project_data()` 声明的项目数据目录，都会让不同实例解析到同一路径。
+    """
+    from . import protocol as protocol_mod
+
+    if normalized.startswith(".wf/"):
+        return None
+    data = protocol_mod.project_data()
+    if normalized.startswith(tuple(data["prefixes"])) or normalized in tuple(data["files"]):
+        return None
+    return normalized
+
+
+def _artifact_segment_problems(segment, where, output_id):
+    """产物片段自身的形状问题（占位符只能取 `{run}` / `{step}`，且必须指向文件）。"""
+    problems = []
+    placeholders = set(re.findall(r"\{([^}]*)\}", segment or ""))
+    unknown = sorted(placeholders - {"run", "step"})
+    if unknown:
+        problems.append(_problem(4, "step_artifact path may only use {run} / {step} placeholders",
+                                 where, output=output_id, unknown=unknown))
+    if not segment or not segment.strip("/"):
+        problems.append(_problem(4, "step_artifact path must name a file", where,
+                                 output=output_id))
+    return problems
+
+
+def _skip_declaration_problems(owner, where, doc, step_id, order, action_order,
+                               consumer_position=None, extra_points=()):
+    """一个步骤或动作的 required/skip 声明（步骤与动作同一判据）。
+
+    `owner` 可以是步骤，也可以是步骤内的动作；动作的人判点取动作自身的 `human_points`。
+    """
+    problems = []
+    required = owner.get("required", True)
+    skip = owner.get("skip")
+    kind = "action" if consumer_position is not None else "step"
+    if required and skip not in (None, {}):
+        problems.append(_problem(5, f"required {kind} must declare skip=null", where))
+    if required is False and not isinstance(skip, dict):
+        problems.append(_problem(5, f"skippable {kind} must declare skip "
+                                    "{condition, decision_point, downstream}", where,
+                                 got=skip))
+    if skip not in (None, {}) and not isinstance(skip, dict):
+        problems.append(_problem(5, "skip must be null or an object", where))
+        return problems
+    if not isinstance(skip, dict):
+        return problems
+    point = skip.get("decision_point")
+    declared_points = {item.get("id") for item in owner.get("human_points") or []
+                       if isinstance(item, dict)}
+    declared_points.update(str(item) for item in extra_points)
+    if not isinstance(point, str) or point not in declared_points:
+        problems.append(_problem(5, "skip.decision_point must reference a declared human point",
+                                 where, decision_point=point, declared=sorted(declared_points)))
+    if not isinstance(skip.get("condition"), str) or not skip.get("condition", "").strip():
+        problems.append(_problem(5, "skip.condition must be non-empty text (a human judgement)",
+                                 where))
+    downstream = skip.get("downstream")
+    if downstream is None:
+        return problems
+    if not isinstance(downstream, list):
+        problems.append(_problem(5, "skip.downstream must be an array", where))
+        return problems
+    consumers = _consumer_index(doc)
+    for position, item in enumerate(downstream):
+        item_where = f"{where}.skip.downstream[{position}]"
+        if not isinstance(item, dict):
+            problems.append(_problem(5, "downstream entry must be an object", item_where))
+            continue
+        consumer = item.get("consumer")
+        if consumer not in consumers:
+            problems.append(_problem(5, "downstream.consumer must exist in the definition",
+                                     item_where, consumer=consumer))
+        mode = item.get("mode")
+        if mode not in ("unused", "replacement"):
+            problems.append(_problem(5, "downstream.mode must be unused or replacement",
+                                     item_where, got=mode))
+        if mode == "replacement":
+            source = item.get("replacement")
+            problems.extend(_from_problems(source, item_where, doc.get("inputs") or {},
+                                           step_id, order, action_order, doc=doc,
+                                           consumer_position=consumer_position))
     return problems
 
 
 def _skip_problems(doc):
-    """第 5 阶段：required/skip 与替代映射（机制稿 §7.1、§7.2 下游一致性）。"""
+    """第 5 阶段：required/skip 与替代映射（机制稿 §7.1、§7.2 下游一致性）。
+
+    步骤与任务内部动作共用同一套声明判据：`required=false ⇔ skip 声明存在`。
+    动作缺 `skip` 时不能靠 `required=false` 静默变成"可略"，否则 Check 会把
+    `waived` 当作合法结案并移除其动作级人判点（r3 R3）。
+    """
     problems = []
+    order = _step_index(doc)
     for index, step in enumerate(doc.get("steps") or []):
         if not isinstance(step, dict):
             continue
         where = f"steps[{index}]"
-        required = step.get("required", True)
-        skip = step.get("skip")
-        if required and skip not in (None, {}):
-            problems.append(_problem(5, "required step must declare skip=null", where))
-        if skip not in (None, {}) and not isinstance(skip, dict):
-            problems.append(_problem(5, "skip must be null or an object", where))
-            continue
-        if not isinstance(skip, dict):
-            continue
-        point = skip.get("decision_point")
-        declared_points = {item.get("id") for item in step.get("human_points") or []
-                          if isinstance(item, dict)}
-        if not isinstance(point, str) or point not in declared_points:
-            problems.append(_problem(5, "skip.decision_point must reference a declared human point",
-                                     where, decision_point=point, declared=sorted(declared_points)))
-        if not isinstance(skip.get("condition"), str) or not skip.get("condition", "").strip():
-            problems.append(_problem(5, "skip.condition must be non-empty text (a human judgement)",
-                                     where))
-        downstream = skip.get("downstream")
-        if downstream is None:
-            continue
-        if not isinstance(downstream, list):
-            problems.append(_problem(5, "skip.downstream must be an array", where))
-            continue
-        consumers = _consumer_index(doc)
-        for position, item in enumerate(downstream):
-            item_where = f"{where}.skip.downstream[{position}]"
-            if not isinstance(item, dict):
-                problems.append(_problem(5, "downstream entry must be an object", item_where))
-                continue
-            consumer = item.get("consumer")
-            if consumer not in consumers:
-                problems.append(_problem(5, "downstream.consumer must exist in the definition",
-                                         item_where, consumer=consumer))
-            mode = item.get("mode")
-            if mode not in ("unused", "replacement"):
-                problems.append(_problem(5, "downstream.mode must be unused or replacement",
-                                         item_where, got=mode))
-            if mode == "replacement":
-                source = item.get("replacement")
-                problems.extend(_from_problems(source, item_where, doc.get("inputs") or {},
-                                               step.get("id"), _step_index(doc), {}, doc=doc))
+        step_id = step.get("id")
+        action_order = {action.get("id"): position
+                       for position, action in enumerate(step.get("actions") or [])
+                       if isinstance(action, dict)}
+        problems.extend(_skip_declaration_problems(step, where, doc, step_id, order, action_order))
+        for position, action in enumerate(step.get("actions") or []):
+            if isinstance(action, dict):
+                problems.extend(_skip_declaration_problems(
+                    action, f"{where}.actions[{position}]", doc, step_id, order, action_order,
+                    consumer_position=position,
+                    extra_points={item.get("id") for item in step.get("human_points") or []
+                                  if isinstance(item, dict)}))
     return problems
 
 
@@ -788,6 +870,14 @@ def _human_id_conflict_problems(doc):
             for point in action_points or []:
                 if isinstance(point, dict) and isinstance(point.get("id"), str):
                     ids.append(point["id"])
+                    if "choices" in point:
+                        choices = point.get("choices")
+                        if (not isinstance(choices, list) or len(choices) < 2
+                                or not all(isinstance(item, str) and item.strip()
+                                           for item in choices)):
+                            problems.append(_problem(
+                                2, "human point choices must be >=2 non-empty strings",
+                                where + ".actions.human_points", id=point["id"], got=choices))
         # 步骤的直接验收（空 verification_ids）会成为 plan 的直接人签项，与动作/人判点同属
         # 一个决定对象集合（r6 审查 #26 证据 A：定义只核动作与人判点会漏掉验收 id）。
         for item in step.get("acceptance") or []:
@@ -2023,11 +2113,15 @@ def _resume_run_create(ctx, key, session, record, action, text):
 ADVANCE_STEPS = ("resolve_step", "create_or_reuse_task", "record_cursor")
 
 
-def _step_outputs(doc, step_id, instance_inputs, root=None):
+def _step_outputs(doc, step_id, instance_inputs, root=None, run_id=None):
     """步骤产物的引用（机制稿 §7.3：`step_results` 保存本次消费摘要）。
 
     字面路径直接用；`{input: name}` 按实例输入解析；解不出的保留声明并标 `resolved: false`
     ——**不猜路径**（猜出来的路径会让后续"复用"判断建立在假事实上）。
+
+    `kind=step_artifact` 的记录路径是**相对实例产物根**的片段，这里展开成仓库相对路径
+    （`artifact_root(run_id, step_id)`）；没有 `run_id` 时无法确定实例，按未解析记录，
+    不退回项目根（那会让共享位置冒充实例产物，r3 后续审查 a.3）。
     """
     for step in _ordered_steps(doc):
         if step.get("id") != step_id:
@@ -2036,8 +2130,9 @@ def _step_outputs(doc, step_id, instance_inputs, root=None):
         for output in step.get("outputs") or []:
             if not isinstance(output, dict):
                 continue
+            kind = output.get("kind")
             declared = output.get("path")
-            entry = {"id": output.get("id"), "kind": output.get("kind")}
+            entry = {"id": output.get("id"), "kind": kind}
             if isinstance(declared, str):
                 entry.update({"path": declared, "resolved": True})
             elif isinstance(declared, dict) and declared.get("input"):
@@ -2050,13 +2145,148 @@ def _step_outputs(doc, step_id, instance_inputs, root=None):
                                   "from_input": declared["input"]})
             else:
                 entry.update({"path": None, "resolved": False})
+            if entry.get("resolved") and kind == "step_artifact":
+                segment = _artifact_segment(entry["path"])
+                if segment is None or not run_id:
+                    entry.update({"resolved": False, "artifact_root": artifact_root(
+                        str(run_id), step_id)})
+                else:
+                    entry["path"] = (f"{artifact_root(str(run_id), step_id)}/{segment}"
+                                     .replace("{run}", str(run_id)).replace("{step}", step_id))
             # `resolved` 只表示"路径能解出来"，不等于产物存在：两者分开记，
             # 下游据此判断"声明的产物是否真的落地"（六轮审查 b-2）。
             path = entry.get("path") if entry.get("resolved") and isinstance(entry.get("path"), str) else None
             absolute = join(str(root), path) if (path and root) else None
-            found.append(dict(entry, exists=bool(absolute) and os.path.isfile(absolute)))
+            exists = bool(absolute) and os.path.isfile(absolute)
+            found.append(dict(entry, exists=exists,
+                              # 记录当时的字节摘要：归档后产物被替换时，实例收尾要能发现
+                              # "提交的字节不是上游 Check 验过的那份"（r3 后续审查 a.2）。
+                              digest=records.file_digest(absolute) if exists else None,
+                              required=output.get("required") is not False))
         return found
     return []
+
+
+def _missing_required_outputs(step, outputs):
+    """步骤声明的必需产物是否真实落盘（R1，2026-12-02 r3）。
+
+    只核可计算事实：声明里有 required（缺省 true）的 output，其路径能解析且当前文件存在。
+    业务用途是否满足仍由 AI 判断；本函数不替代产物验收，只阻止"声明了必需产物却从未落地"
+    的步骤被记为 satisfied。
+    """
+    found = {str(item.get("id")): item for item in outputs or [] if isinstance(item, dict)}
+    missing = []
+    for output in (step or {}).get("outputs") or []:
+        if not isinstance(output, dict) or output.get("required") is False:
+            continue
+        output_id = str(output.get("id"))
+        item = found.get(output_id)
+        if item is None:
+            missing.append({"output": output_id, "reason": "output was not recorded"})
+            continue
+        if not item.get("resolved") or not item.get("path"):
+            missing.append({"output": output_id, "path": item.get("path"),
+                            "reason": "path is not resolvable"})
+            continue
+        if not item.get("exists"):
+            missing.append({"output": output_id, "path": item.get("path"),
+                            "reason": "required artifact is not on disk"})
+    return missing
+
+
+def task_step_artifact_paths(ctx, task):
+    """本任务所属实例步骤声明的 `step_artifact` 路径（仓库相对，未落盘也返回）。
+
+    供 Check 的内容指纹使用：产物在实例目录里，不是任务交付集合的成员，但它就是这一步
+    验收过的内容。纳入指纹后，产物在 Check 之后被替换会让旧 Check 失效
+    （r3 后续审查 b.1）。快照/记录不可读时返回空——该事实由锚点计算自己报。
+    """
+    run_id = (task or {}).get("run_id")
+    if not run_id:
+        return []
+    run = load_run(ctx.root, run_id)
+    if not isinstance(run, dict):
+        return []
+    try:
+        doc, _bytes = fixed_snapshot(ctx, run)
+    except DefinitionError:
+        return []
+    task_id = task.get("id")
+    step_id = next((sid for sid, mapping in (run.get("task_map") or {}).items()
+                    if isinstance(mapping, dict) and mapping.get("task_id") == task_id), None)
+    if step_id is None:
+        return []
+    outputs = _step_outputs(doc, step_id, run.get("inputs") or {}, root=ctx.root, run_id=run_id)
+    return sorted(item["path"] for item in outputs
+                  if item.get("kind") == "step_artifact" and item.get("resolved") and item.get("path"))
+
+
+def step_output_source_path(ctx, task, stored, consumer_ids=()):
+    """`stored_in {kind: step_output}` 当前解析到的产物路径；解不出返回 None。
+
+    批准与 Check 共用同一来源判定：上游产物被删、被改或换实例后，下游这条验证声明的
+    来源就不成立，不能只凭计划里的同名 id 继续执行（r3 后续审查 b.1）。
+    """
+    run_id = (task or {}).get("run_id")
+    if not run_id or not isinstance(stored, dict):
+        return None
+    run = load_run(ctx.root, run_id)
+    if not isinstance(run, dict):
+        return None
+    step_results = run.get("step_results") or {}
+    result = step_results.get(stored.get("step_id")) or {}
+    found = next((item for item in result.get("outputs") or []
+                  if isinstance(item, dict) and item.get("id") == stored.get("output_id")), None)
+    if found and found.get("resolved") and found.get("path"):
+        return found["path"]
+    # 上游合法略过时，验证来源可以是定义声明的替代文件：推进与批准都接受这条分支，
+    # Check 必须用同一解析，否则合法流程会在 Check 卡死（r3 后续审查 a.3）。
+    try:
+        doc, _bytes = fixed_snapshot(ctx, run)
+    except DefinitionError:
+        return None
+    current_step = next((sid for sid, mapping in (run.get("task_map") or {}).items()
+                         if isinstance(mapping, dict) and mapping.get("task_id") == task.get("id")),
+                        None)
+    candidates = [current_step, stored.get("verification_id"), *consumer_ids]
+    alternative = _declared_alternative(doc, _step_by_id(doc, stored.get("step_id")),
+                                        [item for item in candidates if item],
+                                        stored.get("output_id"))
+    if not alternative or alternative.get("mode") == "unused":
+        return None
+    path, _detail = _replacement_path(ctx, doc, alternative.get("replacement"), step_results,
+                                      run.get("inputs") or {}, step_id=current_step)
+    return path
+
+
+def required_output_problems_for_task(ctx, task):
+    """任务**归档前**就核必需产物：该任务所属实例步骤声明的 `required` 产物是否落盘。
+
+    返回 `(step_id, missing)`；无实例归属、无该步骤或全部落盘时返回 `(None, [])`。
+
+    为什么放在归档前（r3 后续审查 a.1）：`run advance` 的同一核对发生在生产任务正常归档
+    **之后**，此时任务已进终态，出口只能是"补产物/终止实例"——一次漏产物因此升级成流程事故。
+    落盘是确定性事实，归档前就能判；这里只读，不写任何记录。
+    """
+    from . import tasks as tasks_mod
+
+    run_id = (task or {}).get("run_id")
+    if not run_id:
+        return None, []
+    run = load_run(ctx.root, run_id)
+    if not isinstance(run, dict) or run.get("terminal") is not None:
+        return None, []
+    doc, _bytes = fixed_snapshot(ctx, run)
+    task_id = task.get("id")
+    step_id = next((sid for sid, mapping in (run.get("task_map") or {}).items()
+                    if isinstance(mapping, dict) and mapping.get("task_id") == task_id), None)
+    if step_id is None:
+        return None, []
+    step = _step_by_id(doc, step_id)
+    if step is None:
+        return None, []
+    outputs = _step_outputs(doc, step_id, run.get("inputs") or {}, root=ctx.root, run_id=run_id)
+    return step_id, _missing_required_outputs(step, outputs)
 
 
 def step_skippable(step):
@@ -2122,39 +2352,83 @@ def _next_step(doc, step_id, step_results=None):
 SKIP_CHOICES = ("skip", "略过", "跳过")
 
 
-def _replacement_ready(ctx, doc, source, step_results, instance_inputs=None):
-    """`skip.downstream[].replacement` 的引用是否真的落实（只核事实）。
+def _replacement_path(ctx, doc, source, step_results, instance_inputs=None, step_id=None):
+    """`skip.downstream[].replacement` 解析出的真实文件路径（只核事实）。
 
     `from: input` 也在这里解析：静态校验允许它（实例输入可以是路径），运行期就必须给出
     同一结论——否则人写下的合法声明会到"上游真的被略过"那一刻才硬失败（八轮审查 a-3）。
+    推进、批准与 Check 共用这一处解析，避免"推进接受替代、Check 只认原产物"的分叉
+    （r3 后续审查 a.3）。
     """
     if not isinstance(source, dict):
-        return False, "replacement reference missing"
+        return None, "replacement reference missing"
     kind = source.get("from")
     if kind == "project":
         path = source.get("path")
-        return (bool(path) and os.path.isfile(join(ctx.root, str(path))),
-                f"project path not found: {path}")
+        ok = bool(path) and os.path.isfile(join(ctx.root, str(path)))
+        return (str(path) if ok else None), ("" if ok else f"project path not found: {path}")
     if kind == "input":
         name = source.get("name")
         value = (instance_inputs or {}).get(name) if isinstance(instance_inputs, dict) else None
         if not isinstance(value, str) or not value:
-            return False, f"instance input {name!r} is not a path value"
-        return (os.path.isfile(join(ctx.root, value)),
-                f"replacement path from input {name!r} not found: {value}")
+            return None, f"instance input {name!r} is not a path value"
+        ok = os.path.isfile(join(ctx.root, value))
+        return (value if ok else None), ("" if ok else
+                                          f"replacement path from input {name!r} not found: {value}")
+    if kind == "action":
+        # 同一任务内更早动作的既有产物也可作替代：定义校验允许 `from: action`，
+        # 运行期就必须用同一判据解析（r3 后续审查 a.4）。
+        path = _action_output_path(doc, source.get("action"), source.get("output"),
+                                   instance_inputs, step_id=step_id)
+        ok = bool(path) and os.path.isfile(join(ctx.root, str(path)))
+        return (str(path) if ok else None), ("" if ok else
+                                             f"action output missing: {source.get('action')}/{source.get('output')}")
     if kind == "step":
         upstream = step_results.get(source.get("step")) or {}
         output = next((item for item in upstream.get("outputs") or []
                        if isinstance(item, dict) and item.get("id") == source.get("output")), None)
         if output is None:
-            return False, f"replacement output not produced: {source.get('step')}/{source.get('output')}"
+            return None, f"replacement output not produced: {source.get('step')}/{source.get('output')}"
         path = output.get("path")
-        return (bool(path) and os.path.isfile(join(ctx.root, str(path))),
-                f"replacement artifact missing: {path}")
-    return False, f"replacement from must be project|input|step, got {kind}"
+        ok = bool(path) and os.path.isfile(join(ctx.root, str(path)))
+        return (str(path) if ok else None), ("" if ok else f"replacement artifact missing: {path}")
+    return None, f"replacement from must be project|input|step, got {kind}"
 
 
-def _declared_alternative(doc, source_step, consumer_id):
+def _action_output_path(doc, action_id, output_id, instance_inputs=None, step_id=None):
+    """动作声明产物的路径（字面或 `{input: name}`）；找不到返回 None。
+
+    `step_id` 指定所属步骤：不同步骤可以复用同一动作 id/产物 id，不限定步骤会
+    取到前一步的文件，把错误文件当成本动作的完成证据（r3 后续审查 a.3）。
+    """
+    for step in (doc or {}).get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        if step_id is not None and step.get("id") != step_id:
+            continue
+        for action in step.get("actions") or []:
+            if not isinstance(action, dict) or action.get("id") != action_id:
+                continue
+            for output in action.get("outputs") or []:
+                if not isinstance(output, dict) or output.get("id") != output_id:
+                    continue
+                declared = output.get("path")
+                if isinstance(declared, str):
+                    return declared
+                if isinstance(declared, dict) and declared.get("input"):
+                    value = (instance_inputs or {}).get(declared["input"])
+                    return value if isinstance(value, str) else None
+    return None
+
+
+def _replacement_ready(ctx, doc, source, step_results, instance_inputs=None, step_id=None):
+    """替代来源是否落实（`_replacement_path` 的布尔投影，唯一实现）。"""
+    path, detail = _replacement_path(ctx, doc, source, step_results, instance_inputs,
+                                     step_id=step_id)
+    return bool(path), detail
+
+
+def _declared_alternative(doc, source_step, consumer_id, output_id=None):
     """上游略过时，定义里为该消费方声明的替代（`unused` 或 `replacement`）。
 
     `consumer_id` 可以是单个 id，也可以是候选 id 列表：定义校验允许把 consumer 声明到
@@ -2164,8 +2438,13 @@ def _declared_alternative(doc, source_step, consumer_id):
     candidates = [consumer_id] if isinstance(consumer_id, str) else list(consumer_id or [])
     skip = (source_step or {}).get("skip") or {}
     for item in skip.get("downstream") or []:
-        if isinstance(item, dict) and item.get("consumer") in candidates:
-            return item
+        if not isinstance(item, dict) or item.get("consumer") not in candidates:
+            continue
+        # 同一下游消费多份产物时，替代必须对应**这一份**：只匹配 consumer 会让
+        # 第一份的替代给第二份抵账（r3 后续审查 b.4）。
+        if output_id is not None and item.get("output") not in (None, output_id):
+            continue
+        return item
     return None
 
 
@@ -2184,10 +2463,17 @@ def step_contract(doc, step, *, run_id, run, workflow_id):
         actions.append({"id": action["id"],
                         "text": action.get("text"),
                         "required": action.get("required") is not False,
+                        # 动作级引用也要随契约落盘：后续动作/验证声明 `from: action` 时，
+                        # AI 在任务记录里就能看到该动作应产出什么（r3 后续审查 b.3）。
+                        "inputs": [dict(item) if isinstance(item, dict) else item
+                                   for item in action.get("inputs") or []],
+                        "outputs": [dict(item) if isinstance(item, dict) else item
+                                    for item in action.get("outputs") or []],
                         "skip": action.get("skip"),
                         "human_points": [dict(item) for item in action.get("human_points") or []
                                          if isinstance(item, dict)],
-                        "result": "pending"})
+                        "result": "pending",
+                        "result_plan_version": None})
     human_points = [{"id": item.get("id"), "question": item.get("question"),
                      "choices": list(item.get("choices")) if isinstance(item.get("choices"), list)
                      else item.get("choices")}
@@ -2209,12 +2495,49 @@ def step_contract(doc, step, *, run_id, run, workflow_id):
         verifications.append(entry)
     acceptance = [dict(item) if isinstance(item, dict) else item
                   for item in step.get("acceptance") or []]
+    # 产物契约随任务落盘：产物是这一步的交付事实，AI 应在开工时就看见"必须产出哪个路径"，
+    # 而不是等归档预检才发现漏了（r3 后续审查 b.2）。step_artifact 在这里就展开成实例
+    # 专属的仓库相对路径，见 `artifact_root`。
+    outputs = []
+    for item in step.get("outputs") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        declared = item.get("path")
+        entry = {"id": item.get("id"), "kind": kind,
+                 "required": item.get("required") is not False}
+        if isinstance(declared, str):
+            if kind == "step_artifact":
+                segment = _artifact_segment(declared) or declared
+                entry["path"] = (f"{artifact_root(run_id, step.get('id'))}/{segment}"
+                                 .replace("{run}", str(run_id)).replace("{step}", str(step.get("id"))))
+            else:
+                entry["path"] = declared
+        elif isinstance(declared, dict) and declared.get("input"):
+            # `{input: name}` 按实例输入解析成真实落点：AI 在 status 里看到的就是要写的路径，
+            # 不必回读定义与输入记录（r3 后续审查 b.5）。解不出时保留声明并标未解析。
+            value = (run.get("inputs") or {}).get(declared["input"])
+            if isinstance(value, str):
+                if kind == "step_artifact":
+                    segment = _artifact_segment(value) or value
+                    entry["path"] = (f"{artifact_root(run_id, step.get('id'))}/{segment}"
+                                     .replace("{run}", str(run_id)).replace("{step}", str(step.get("id"))))
+                else:
+                    entry["path"] = value
+                entry["from_input"] = declared["input"]
+            else:
+                entry.update({"path": declared, "resolved": False,
+                              "from_input": declared["input"]})
+        elif isinstance(declared, dict):
+            entry["path"] = declared
+        outputs.append(entry)
     return {"step": {"workflow_id": workflow_id, "step_id": step.get("id"),
                      "definition_digest": (run.get("definition") or {}).get("digest"),
                      # 定义步骤的目标与验收随契约落进任务记录：起草 PRD 时可见；
                      # 结构化条目（带 id）由 `task-approve` 核对是否镜像进 plan。
                      "goal": step.get("goal"),
-                     "acceptance": acceptance},
+                     "acceptance": acceptance,
+                     "outputs": outputs},
             "actions": actions,
             "human_points": human_points,
             "verifications": verifications,
@@ -2236,7 +2559,9 @@ def _require_upstream_outputs(ctx, doc, step, step_results, instance_inputs=None
     # 步骤顶层与步骤内动作的声明都是"本步骤要消费的引用"，同一套核验（机制稿 §7.1）
     declared_refs = list(step.get("inputs") or [])
     for action in step.get("actions") or []:
-        if isinstance(action, dict):
+        # 可略动作的输入不是建任务前置：它本次可能不做，缺件应由 Check 在真的
+        # 标记 done 时核，而不是让整个下游任务建不出来（r3 后续审查 b.4）。
+        if isinstance(action, dict) and action.get("required") is not False:
             declared_refs.extend(action.get("inputs") or [])
     # 验证声明里的 `source: prior_step` + `stored_in: {kind: step_output, step_id, output_id}`
     # 与 `from: step` 是**同一条消费语义**（机制稿 §2.4「统一消费规则」）：下游步骤到达时，
@@ -2248,7 +2573,9 @@ def _require_upstream_outputs(ctx, doc, step, step_results, instance_inputs=None
         if isinstance(stored, dict) and stored.get("kind") == "step_output":
             declared_refs.append({"from": "step", "step": stored.get("step_id"),
                                   "output": stored.get("output_id"),
-                                  "id": f"verification:{item.get('id')}"})
+                                  "id": f"verification:{item.get('id')}",
+                                  "verification_id": str(stored.get("verification_id")
+                                                         or item.get("id"))})
     for entry in declared_refs:
         if not isinstance(entry, dict) or entry.get("from") != "step":
             continue
@@ -2262,7 +2589,7 @@ def _require_upstream_outputs(ctx, doc, step, step_results, instance_inputs=None
                 candidates.append(ref_id)
                 if ref_id.startswith("verification:"):
                     candidates.append(ref_id[len("verification:"):])
-            alternative = _declared_alternative(doc, by_id.get(source), candidates)
+            alternative = _declared_alternative(doc, by_id.get(source), candidates, output_id)
             if alternative is None:
                 missing.append({"input": entry.get("id"), "step": source, "output": output_id,
                                 "reason": "upstream step was skipped and no alternative is declared "
@@ -2296,6 +2623,23 @@ def _require_upstream_outputs(ctx, doc, step, step_results, instance_inputs=None
                             "path": path, "resolved": found.get("resolved"),
                             "exists": found.get("exists"),
                             "reason": "declared artifact is not on disk now"})
+            continue
+        if entry.get("verification_id"):
+            # `prior_step` 的验证协议在**产物文件里**（机制稿 §2.4）：下游到达时，产物必须带
+            # `wf-verifications:v1` 块并声明这条验证。只核文件存在会让任意同名文件冒充
+            # 上游验证来源（r3 后续审查 b.2）。
+            from . import check as check_mod
+
+            entries, block_problems = check_mod.project_file_verifications(ctx, str(path))
+            declared = [item for item in entries
+                        if str(item.get("id")) == str(entry["verification_id"])]
+            if block_problems or len(declared) != 1:
+                missing.append({"input": entry.get("id"), "step": source, "output": output_id,
+                                "path": path,
+                                "reason": "upstream artifact does not declare this verification "
+                                          "(wf-verifications:v1 block)",
+                                "expected": entry["verification_id"],
+                                "problems": block_problems})
     if missing:
         raise DefinitionError("WF_DEPENDENCY_UNMET",
                               {"reason": "upstream artifacts required by this step are missing",
@@ -2397,6 +2741,19 @@ def _return_from_rework(ctx, run, sequence, cursor, task_map):
                "sequence_change": entry})
 
 
+def _decision_bound_to_run(decision, run_id, definition_digest=None):
+    """人判答复是否属于本次实例：subject 含实例 id，或对象摘要写成 `run:<id>`。
+
+    定义摘要**不足以**绑定实例：同一份定义可以跑多个实例，输入与交付物不同，
+    上一实例的答复会因此放行本次人判（r3 后续审查 a.2）。
+    """
+    from . import decisions as decisions_mod
+
+    if decisions_mod.subject_mentions(decision.get("subject"), str(run_id)):
+        return True
+    return decision.get("object_digest") == f"run:{run_id}"
+
+
 def _human_answer(decisions, step):
     """人判答复：`subject` 里**整词**出现该步骤 id；`skip` 表示按 skip 处置（仅可略步骤）。
 
@@ -2456,6 +2813,17 @@ def advance(ctx, args):
         if run.get("paused"):
             raise DefinitionError("WF_SEMANTIC_DECISION",
                                   {"reason": "run is paused", "exit": "先 run resume 或终止实例"})
+        # 结案意图一旦写入，实例只能续做结案：终止处置中断时推进仍会移动游标，
+        # 等于绕过人的停止决定（r3 后续审查 b.1）。
+        _closing_mode = (run.get("closing") or {}).get("mode")
+        if _closing_mode:
+            _resume = "run terminate" if _closing_mode == "abnormal" else "run finish"
+            raise DefinitionError("WF_SEMANTIC_DECISION", {
+                "reason": "run is being closed; advance is not allowed",
+                "closing_mode": _closing_mode, "resume": _resume,
+                "exits": [f"续做这次结案：`{_resume}`（按原有记录组/处置计划补完）",
+                          "不要用 advance 移动游标：结案意图已生效"]},
+                next_=f"实例正在结案：用 `{_resume}` 续做，不用 advance")
         # 固定快照：记录里的摘要必须仍等于快照文件本身（源定义改了不影响已固定实例）
         doc, _snapshot_bytes = fixed_snapshot(ctx, run)
         creation = run.get("creation_decision") or {}
@@ -2490,13 +2858,49 @@ def advance(ctx, args):
                                            "task": task_id})
                 persisted = tasks_mod.archive_persisted(ctx.root, task)
                 if task.get("terminal") == "normal" and persisted.get("persisted"):
+                    outputs = _step_outputs(doc, current, run.get("inputs") or {},
+                                            root=ctx.root, run_id=run_id)
+                    missing = _missing_required_outputs(_step_by_id(doc, current), outputs)
+                    if missing:
+                        raise DefinitionError(
+                            "WF_OUTPUT_MISSING",
+                            {"reason": "required step output is missing",
+                             "step": current, "task": task_id, "missing": missing,
+                             "exits": ["任务已归档而产物缺失（例如归档后被删）：优先从 Git 恢复被核过的字节",
+                                       "原字节确实不可恢复：由人确认后用 `run terminate` 接管"
+                                       "（终态记为异常终止；已归档任务不接受返工）",
+                                       "若产物声明写错：改定义中的 output.path/required，"
+                                       "并按 §5.7 的实例迁移/新建路径处理"]},
+                            next_="该步骤的必需产物尚未真实落盘：先补齐产物或调整定义，"
+                                  "不要把步骤记成 satisfied")
+                    # 被核字节以任务 Check 时记录的快照为准：归档后、推进前被替换的
+                    # 产物不能当新基准（r3 后续审查 b.3）。
+                    checked_digests = (task.get("check") or {}).get("step_artifact_digests") or {}
+                    changed = []
+                    for item in outputs:
+                        expected = checked_digests.get(item.get("path"))
+                        if expected is None:
+                            continue
+                        if item.get("digest") != expected:
+                            changed.append({"output": item.get("id"), "path": item.get("path"),
+                                            "checked_digest": expected,
+                                            "current_digest": item.get("digest")})
+                        item["digest"] = expected
+                    if changed:
+                        raise DefinitionError(
+                            "WF_OUTPUT_MISSING",
+                            {"reason": "step artifact content changed after Check",
+                             "step": current, "task": task_id, "changed": changed,
+                             "exits": ["从 Git 恢复被 Check 核过的那份产物字节后重入 run advance",
+                                       "原字节不可恢复、又需要重新验收：由人裁定后 `run terminate` 接管"
+                                       "（异常终止），或按 §5.7 迁移/重建实例",
+                                       "若任务仍可返工：在**当前内容**上重跑 Check 后再推进"]},
+                            next_="产物字节与该任务 Check 时记录的不一致：恢复或重跑 Check 后再推进")
                     settled = current
                     step_results[current] = {"kind": "satisfied", "task_id": task_id,
                                              "at": records.now_str(),
                                              "terminal": task.get("terminal"),
-                                             "outputs": _step_outputs(
-                                                 doc, current, run.get("inputs") or {},
-                                                 root=ctx.root)}
+                                             "outputs": outputs}
                 elif task.get("terminal"):
                     # 任务已异常归档：本步骤不会再被满足，实例层只剩「终止或替换」两条路
                     raise DefinitionError(
@@ -2551,7 +2955,13 @@ def advance(ctx, args):
                                        "step_results": step_results, "settled": settled})
         step_id = step["id"]
         applicability = _applicability(creation, doc)
-        decided = _human_answer(decisions, step)
+        # 人判答复必须绑定**本实例**：只按 subject 里的步骤 id 匹配，会把上一实例
+        # 同一流程的旧答复当成本次确认（r3 后续审查 b.2）。
+        _definition_digest = (run.get("definition") or {}).get("digest")
+        _bound_decisions = [item for item in decisions or []
+                            if isinstance(item, dict)
+                            and _decision_bound_to_run(item, run_id, _definition_digest)]
+        decided = _human_answer(_bound_decisions, step)
 
         if applicability.get(step_id) == "skipped":
             if not step_skippable(step):
@@ -2995,6 +3405,63 @@ def _run_persist_pending(ctx, run, run_id):
     return False
 
 
+def _missing_record_group(root, required, paths):
+    """记录组里"存在但未被本次提交覆盖"或"已经不在磁盘"的路径（唯一判据）。
+
+    `required` 是首次结束时固定的记录组（记录 + 定义快照 + 实例产物）；准备记录不在此列。
+    """
+    missing = []
+    for relative in required or []:
+        if not os.path.exists(join(str(root), relative)):
+            missing.append(relative)
+        elif relative not in paths:
+            missing.append(relative)
+    return missing
+
+
+def _artifact_digest_changes(root, run):
+    """`step_results` 记录的实例产物摘要与当前字节不一致的条目。
+
+    收尾提交只认 Check/推进时核过的字节；persist_pending 续做也不能把中途替换的版本
+    提交进正常终态（r3 后续审查 b.3）。
+    """
+    changes = []
+    for step_id, result in (run.get("step_results") or {}).items():
+        if not isinstance(result, dict):
+            continue
+        for item in result.get("outputs") or []:
+            if not isinstance(item, dict) or item.get("kind") != "step_artifact":
+                continue
+            expected = item.get("digest")
+            path = item.get("path")
+            if not expected or not path:
+                continue
+            absolute = join(str(root), path)
+            current = records.file_digest(absolute) if os.path.isfile(absolute) else None
+            if current != expected:
+                changes.append({"step": step_id, "output": item.get("id"), "path": path,
+                                "recorded_digest": expected, "current_digest": current})
+    return changes
+
+
+def _run_artifact_files(root, run_id, doc, instance_inputs):
+    """实例**声明过的**步骤产物中已落盘的那些（仓库相对路径，排序稳定）。
+
+    只收定义声明的 `step_artifact` 落点，不递归收整棵产物目录：AI/工具额外写进去的
+    调试文件、临时文件不应随记录组一起被提交（r3 后续审查 b.4）。
+    """
+    found = []
+    for step_id in sorted({str(item.get("id")) for item in (doc or {}).get("steps") or []
+                           if isinstance(item, dict) and item.get("id")}):
+        outputs = _step_outputs(doc, step_id, instance_inputs, root=root, run_id=run_id)
+        for item in outputs:
+            if (item.get("kind") == "step_artifact" and item.get("resolved")
+                    and item.get("path")
+                    and os.path.isfile(join(str(root), item["path"]))):
+                found.append(item["path"])
+    return sorted(set(found))
+
+
 def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
     """固定提交步骤（唯一实现）：**先把"完成态"写盘，再提交，然后从 Git 读回核对**。
 
@@ -3018,11 +3485,47 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
         return any(path == relative or paths_mod.match_path(path, relative)
                    for grant in grants for path in _grant_paths(grant.get("subject")))
 
-    wanted = [item for item in (record_rel, snapshot_rel, preparation_rel) if item]
+    # 实例产物是记录组的一部分：它们落在 `.wf/workflow-runs/<run>/artifacts/`，不是任务交付，
+    # 但"实例结束了、记录里说 satisfied"就必须能从 Git 还原（r3 后续审查 b.1）。
+    try:
+        _doc, _bytes = fixed_snapshot(ctx, run)
+    except DefinitionError:
+        _doc = {}
+    artifacts = _run_artifact_files(ctx.root, run_id, _doc, run.get("inputs") or {})
+    # 首次结束把当时的记录组固定进 `closing.record_group`；persist_pending 重入按**同一组**
+    # 核对，不按"此刻还在磁盘上的文件"重算——否则产物在两调用之间消失时，重入会把缺件的
+    # 实例报成已持久化（r3 后续审查 b.2）。
+    recorded_group = [str(item) for item in
+                      ((run.get("closing") or {}).get("record_group") or []) if item]
+    required_group = (recorded_group if recorded_group else
+                      [item for item in (record_rel, snapshot_rel) if item] + artifacts)
+    wanted = recorded_group or ([item for item in (record_rel, snapshot_rel, preparation_rel)
+                                 if item] + artifacts)
     paths = [item for item in wanted if _covered(item) and os.path.exists(join(ctx.root, item))]
+    artifact_changes = _artifact_digest_changes(ctx.root, run) if op == "finish" else []
+    if artifact_changes:
+        # 被替换的产物不进提交组：宁可停在 persist_pending 并列出差异，也不把
+        # 未验收的字节写进"正常结束"。
+        changed_paths = {item["path"] for item in artifact_changes}
+        paths = [item for item in paths if item not in changed_paths]
     result = {"persisted": False, "commit": None, "record": record_rel,
               "records": wanted, "committed": paths,
-              "uncovered": [item for item in wanted if not _covered(item)]}
+              "uncovered": [item for item in wanted if not _covered(item)],
+              "artifact_changes": artifact_changes}
+    # 首次结案就把记录组固定下来——**在缺授权早退之前**：否则首次未授权时没记组，
+    # 重入会按现存文件重算，中间的产物消失就查不出来（r3 后续审查 b.1）。
+    if op == "finish" and not recorded_group:
+        records.write_json(run_path(ctx.root, run_id),
+                           dict(run, closing=dict(run.get("closing") or {},
+                                                  record_group=sorted(set(required_group)))))
+    # 提交**之前**先核记录组完整：缺件时不能把 `action.state=done` 写进 Git——
+    # 那份提交会被历史恢复当成"已完成"，而磁盘随后退回 persist_pending，Git 里的
+    # 假完成态再也回不来（r3 后续审查 a.1）。
+    missing_before = (_missing_record_group(ctx.root, required_group, paths)
+                      if op == "finish" else [])
+    if missing_before:
+        result["missing_records"] = missing_before
+        return result
     if record_rel not in paths:
         return result
 
@@ -3033,12 +3536,20 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
         control_assertion=cli._control_assertion(
             ctx, f"run.{op}", writer_mod.owner_ref("session", key, scope),
             action, [f"run:{run_id}"])))
+    if op == "finish":
+        done_run["closing"] = dict(done_run.get("closing") or {},
+                                   record_group=sorted(set(required_group)))
     records.write_json(run_path(ctx.root, run_id), done_run)
     try:
         result["commit"] = tasks_mod._commit_paths(
             ctx.root, paths, f"wf: run {op} {run_id}\n\nwf-task: {run_id}")
     except Exception as exc:      # noqa: BLE001 — 提交失败不改变"记录组尚未提交"的事实
-        records.write_json(run_path(ctx.root, run_id), pending_run)
+        # 回滚必须保留已固定的记录组：否则重试时按现存文件重算，重试前丢掉的产物
+        # 会从组里消失，done 仍可能被写进 Git（r3 后续审查 a.1）。
+        records.write_json(run_path(ctx.root, run_id),
+                           dict(pending_run,
+                                closing=dict(pending_run.get("closing") or {},
+                                             record_group=sorted(set(required_group)))))
         result["error"] = f"{type(exc).__name__}: {exc}"
         return result
     tracked = subprocess.run(["git", "ls-files", "--error-unmatch", record_rel],
@@ -3064,6 +3575,14 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
                                cwd=str(ctx.root), capture_output=True, text=True, check=False)
         if probe.returncode != 0:
             missing_records.append(relative)
+    # 正常结束要求**记录组完整**：存在的实例产物若未被授权提交，就不能声称 persisted
+    # （否则重新检出会丢产物，而记录仍在）。异常终止不追加这条：终止是把现场留下，不是
+    # 声称完整（r3 后续审查 b.1）。
+    if op == "finish":
+        # 只要求**实例记录组**（记录 + 定义快照 + 实例产物）完整；准备记录是输入材料。
+        # 按首次固定的同一组核对：文件消失与"存在但未被授权"都算缺件。
+        missing_records.extend(_missing_record_group(ctx.root, required_group, paths))
+        missing_records.extend(item["path"] for item in artifact_changes)
     result["missing_records"] = missing_records
     result["persisted"] = (tracked.returncode == 0 and dirty == ""
                            and isinstance(from_git, dict)
@@ -3072,8 +3591,11 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
     if not result["persisted"]:
         # 提交没落地或记录组不齐：把动作退回"目标已成立、提交未完成"，别让磁盘上留下假的完成态。
         # 终态（terminal/ended_at）保留——那是业务事实；只回退动作状态。
-        reverted = dict(pending_run, action=dict(pending_run["action"], state="persist_pending",
-                                                 next_step="persist_record"))
+        reverted = dict(pending_run,
+                        closing=dict(pending_run.get("closing") or {},
+                                     record_group=sorted(set(required_group))),
+                        action=dict(pending_run["action"], state="persist_pending",
+                                    next_step="persist_record"))
         records.write_json(run_path(ctx.root, run_id), reverted)
         result["head_state"] = ((from_git or {}).get("action") or {}).get("state")
     return result
@@ -3098,6 +3620,14 @@ def _persist_failure(run_id, op, outcome):
     )
 
 
+def _normal_closing_incomplete(root, run):
+    """正常结束的记录组是否已不可能补齐（缺件或字节被替换）。"""
+    group = [str(item) for item in
+             ((run.get("closing") or {}).get("record_group") or []) if item]
+    missing = [item for item in group if not os.path.exists(join(str(root), item))]
+    return bool(missing) or bool(_artifact_digest_changes(root, run))
+
+
 def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
     """`persist_pending` 的重入：只重做固定提交步骤，不重做业务。
 
@@ -3107,6 +3637,28 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
     """
     from . import tasks as tasks_mod
 
+    # 结案方式由**首次结案**决定：正常结束（closing.mode=normal）只能由 `run finish`
+    # 续做，异常终止（abnormal）只能由 `run terminate`。否则同一个缺产物实例换一条命令
+    # 就能按更宽松的规则提交并报 persisted=true（r3 后续审查 a.1）。
+    recorded_mode = (run.get("closing") or {}).get("mode")
+    expected_op = {"normal": "finish", "abnormal": "terminate"}.get(recorded_mode)
+    if expected_op and expected_op != op:
+        # 唯一例外：正常结束的记录组已经**不可能补齐**（产物丢失/字节不符且 Git 没有原字节），
+        # 由人显式调用 `run terminate` 接管，把终态如实改为异常终止——否则实例永远占着
+        # 写权，续做提示还一直说"补提交授权"（r3 后续审查 a.3）。
+        if op == "terminate" and expected_op == "finish" and _normal_closing_incomplete(ctx.root, run):
+            run = dict(run, terminal="abnormal",
+                       closing=dict(run.get("closing") or {}, mode="abnormal",
+                                    takeover={"from": "normal",
+                                              "reason": "normal closing record group cannot be completed",
+                                              "at": records.now_str()}))
+        else:
+            raise DefinitionError("WF_SEMANTIC_DECISION", {
+                "reason": "run was closed by a different command",
+                "closing_mode": recorded_mode, "invoked": op, "expected": expected_op,
+                "exits": [f"用 `run {expected_op}` 续做这次结案的记录组提交",
+                          "不要换命令绕过原结案方式的完整性与持久化判定"],
+            }, next_=f"这次结案由 `run {expected_op}` 发起：用同一条命令续做提交")
     outcome = _persist_run_records(ctx, run, run_id, decisions, op, key, scope)
     if not outcome["persisted"] and outcome.get("error"):
         raise _persist_failure(run_id, op, outcome)
@@ -3130,7 +3682,8 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
                # 缺项清单取 `uncovered`（未获授权覆盖的路径）而非 `missing_records`（完整性缺口）：
                # 无授权早退时后者为空，输出会变成"缺提交："后跟空列表（2026-11-27 独立审查 F2）。
                else (f"实例已结束，但**记录组尚未提交**（待授权路径：{', '.join(record_uncovered) or '无'}）："
-                     f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 run {op} 续做")),
+                     f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 run {op} 续做"
+                     f"；缺件无法补齐时由人确认后用 `run terminate` 接管（终态记为异常终止）")),
         facts={"run": run_id, "terminal": run.get("terminal"), "ended_at": run.get("ended_at"),
                "closing": run.get("closing"), "persisted": persisted,
                "write_release": write_release,
@@ -3198,11 +3751,38 @@ def finish(ctx, args):
         raise cli.CliError("WF_USAGE_INVALID",
                            {"reason": "run finish has no preview",
                             "exits": ["只读预览用 `run terminate --preview`（结束前查看处置面），"
-                                      "或 `run locate --run <id>` 读当前状态；finish 不写任何记录"]})
+                                      "或 `run locate --run <id>` 读当前状态；记录组预览用 "
+                                      "`run finish --draft`（只读）；finish 不写任何记录"]})
     run_id = args.value("--run")
     decision_path = args.value("--decision")
     if not run_id:
         raise DefinitionError("WF_PATH_INVALID", {"reason": "run finish requires --run <id>"})
+    if args.flag("--draft"):
+        # 只读草稿：把本次要授权的**记录组**逐路径列出（记录 + 定义快照 + 已落盘的声明产物），
+        # 人据此一次性给出覆盖全部路径的 commit 授权；不落盘、不取锁、不写记录
+        # （r3 后续审查 b.3）。
+        run = load_run(ctx.root, run_id)
+        if not isinstance(run, dict):
+            raise DefinitionError("WF_HISTORY_UNRESOLVED",
+                                  {"reason": "run record missing", "run": run_id})
+        try:
+            doc, _bytes = fixed_snapshot(ctx, run)
+        except DefinitionError:
+            doc = {}
+        artifacts = _run_artifact_files(ctx.root, run_id, doc, run.get("inputs") or {})
+        snapshot_rel = (run.get("definition") or {}).get("snapshot_path")
+        record_paths = [item for item in (f"{RUNS_REL}/{run_id}.json", snapshot_rel) if item]
+        record_paths += artifacts
+        return codes.result("WF_OK", facts={
+            "run": run_id, "records": record_paths, "artifacts": artifacts,
+            # 六字段齐全，照抄即可被 `_load_decision` 接受；人只补 source/reason。
+            "commit_entry": {"source": "human:<来源>", "at": records.now_str(),
+                             "subject": record_paths,
+                             "object_digest": "sha256:" + records.sha256_hex(
+                                 json.dumps(record_paths, ensure_ascii=False).encode("utf-8")),
+                             "choice": "commit",
+                             "reason": "TODO（人填写：为什么授权提交这组记录与产物）"},
+        }, next_="按 facts.records 给出覆盖全部路径的 commit 决定后重跑 run finish")
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run finish"):
@@ -3257,7 +3837,7 @@ def finish(ctx, args):
         # ① 步骤面：每个步骤都要有**本次适用性允许**的落盘结果。
         #    可略资格只看定义的 skip 声明（`step_skippable`），创建输入只能决定"本次是否要略"，
         #    不能把必需步骤变成可略；反过来，可略但本次标 applicable 的步骤也必须真做完。
-        unsatisfied, illegal_skips = [], []
+        unsatisfied, illegal_skips, missing_outputs = [], [], []
         for step in _ordered_steps(doc):
             step_id = step["id"]
             result = step_results.get(step_id) or {}
@@ -3271,6 +3851,36 @@ def finish(ctx, args):
                 illegal_skips.append({"step": step_id, "kind": kind,
                                       "declared": applicability.get(step_id),
                                       "skippable": step_skippable(step)})
+            elif kind == "satisfied":
+                # R1：收尾重核必需产物。记录里的 exists/digest 只是当时事实；产物后来被删、
+                # 移走或被替换时都不能拿旧标记正常结束——最终提交必须是上游核过的那份字节
+                # （r3 后续审查 a.2）。
+                outputs = _step_outputs(doc, step_id, run.get("inputs") or {},
+                                        root=ctx.root, run_id=run_id)
+                missing = _missing_required_outputs(step, outputs)
+                if missing:
+                    missing_outputs.append({"step": step_id, "missing": missing})
+                recorded_outputs = (step_results.get(step_id) or {}).get("outputs") or []
+                changed = []
+                for recorded_item in recorded_outputs:
+                    if (not isinstance(recorded_item, dict)
+                            or not recorded_item.get("digest")
+                            # 共享的 delivery 路径允许后续步骤合法改写（设计稿 §5.7）：
+                            # 只有实例专属的 step_artifact 才要求保持被核过的字节
+                            # （r3 后续审查 b.2）。
+                            or recorded_item.get("kind") != "step_artifact"):
+                        continue
+                    current_item = next((item for item in outputs
+                                         if item.get("id") == recorded_item.get("id")), None)
+                    current_digest = (current_item or {}).get("digest")
+                    if current_digest != recorded_item.get("digest"):
+                        changed.append({"output": recorded_item.get("id"),
+                                        "path": recorded_item.get("path"),
+                                        "recorded_digest": recorded_item.get("digest"),
+                                        "current_digest": current_digest,
+                                        "reason": "content changed after the step was satisfied"})
+                if changed:
+                    missing_outputs.append({"step": step_id, "changed": changed})
         # ② 任务面：每个已生成任务都正常归档且持久化可核
         bad_tasks = []
         for step_id, mapping in sorted(task_map.items()):
@@ -3287,13 +3897,15 @@ def finish(ctx, args):
             if not persisted.get("persisted"):
                 bad_tasks.append({"step": step_id, "task": task_id,
                                   "reason": persisted.get("reason") or "archive not persisted"})
-        if unsatisfied or illegal_skips or bad_tasks:
+        if unsatisfied or illegal_skips or bad_tasks or missing_outputs:
             raise DefinitionError("WF_SEMANTIC_DECISION",
                                   {"reason": "instance is not ready to finish normally",
                                    "unsatisfied_steps": unsatisfied,
                                    "illegal_skips": illegal_skips,
-                                   "tasks_not_normal": bad_tasks},
-                                  next_="把缺口对应的步骤/任务做完（任务 finish 由人调用），或改用 run terminate")
+                                   "tasks_not_normal": bad_tasks,
+                                   "missing_required_outputs": missing_outputs},
+                                  next_="把缺口对应的步骤/任务做完（任务 finish 由人调用），"
+                                        "补齐必需产物后再结束，或改用 run terminate")
         # ③ 真实工作区：本实例任务不得留下未处置的保留 WIP
         from . import scope as scope_mod
 

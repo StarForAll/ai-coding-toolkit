@@ -31,3 +31,28 @@ class ReviewInputExitsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadableScopeMergeTest(unittest.TestCase):
+    """显式空 readable_scope = 只读材料包，不被默认值重新放大（b.4）。"""
+
+    def test_explicit_empty_scope_replaces_defaults(self):
+        from wflib import review
+
+        base = {"submitted_scope": {"diff": {"paths": ["a.py"]}},
+                "readable_scope": {"business_code": ["**"], "spec": [], "prd": "p.md"},
+                "exclusions": [".env"]}
+        merged = review._deep_merge_launch_request(
+            base, {"readable_scope": {}, "exclusions": ["secret/**"]})
+        self.assertEqual(merged["readable_scope"], {})
+        self.assertEqual(merged["exclusions"], ["secret/**"])
+        # 其他键仍按局部深合并
+        self.assertEqual(merged["submitted_scope"]["diff"]["paths"], ["a.py"])
+
+    def test_partial_scope_is_not_merged_with_defaults(self):
+        from wflib import review
+
+        base = {"readable_scope": {"business_code": ["**"], "prd": "p.md"}}
+        merged = review._deep_merge_launch_request(
+            base, {"readable_scope": {"prd": "other.md"}})
+        self.assertEqual(merged["readable_scope"], {"prd": "other.md"})

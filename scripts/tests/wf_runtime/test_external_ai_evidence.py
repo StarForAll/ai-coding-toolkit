@@ -5,6 +5,7 @@
 语义判断（为什么不影响）仍由 AI 给出、人只兜底证据冲突。
 """
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import check, fingerprint, records  # noqa: E402
+from wflib import check, config, fingerprint, records  # noqa: E402
 
 
 class _Ctx:
@@ -35,6 +36,12 @@ class ExternalAiEvidenceTest(unittest.TestCase):
         _git(self.root, "init", "-q")
         (self.root / "pkg").mkdir()
         (self.root / "pkg" / "a.py").write_text("base\n", encoding="utf-8")
+        # 锚点输入齐备（锚点算得出，才能验证「旧锚点证据被拒」这条）：
+        # 缺基线/配置时 `_current_anchor_value` 返回 None，本用例会退化成"不收紧"。
+        (self.root / ".wf").mkdir(exist_ok=True)
+        (self.root / ".wf" / "baseline.md").write_text("# 基线\n", encoding="utf-8")
+        (self.root / ".wf" / "project-config.json").write_text(
+            json.dumps(config.skeleton()), encoding="utf-8")
         _git(self.root, "add", "-A")
         _git(self.root, "commit", "-qm", "base")
         (self.root / "pkg" / "a.py").write_text("external\n", encoding="utf-8")
@@ -45,6 +52,9 @@ class ExternalAiEvidenceTest(unittest.TestCase):
         self.task = {
             "id": "t1", "title": "t",
             "plan": {"version": "v1", "approval": {"object_digest": "sha256:x"},
+                     "acceptance": [{"id": "a1", "statement": "s",
+                                     "verification_ids": ["v1"]}],
+                     "acceptance_digest": "sha256:" + "a" * 64,
                      "verifications": [{"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
                                         "cwd": ".", "input_refs": [], "required": True,
                                         "consume_at": "check"}]},
@@ -53,10 +63,12 @@ class ExternalAiEvidenceTest(unittest.TestCase):
         }
         self.item = {"commit": self.commit, "paths": ["pkg/a.py"]}
         self.content = check.object_content_digest(self.ctx, self.task)
+        self.anchor = check._current_anchor_value(self.ctx, self.task)
         self.run = {"verification_id": "v1", "status": "passed",
                     "at": records.now_str(), "content_digest": self.content,
                     "verification_digest": fingerprint.verification_digest(
                         self.task["plan"]["verifications"][0]),
+                    "check_anchor": self.anchor,
                     "head": _git(self.root, "rev-parse", "HEAD")}
 
     def _decision(self, source="ai:tester", **overrides):
@@ -72,8 +84,24 @@ class ExternalAiEvidenceTest(unittest.TestCase):
         task = dict(self.task, execution={"verification_runs": [run or self.run]})
         return check._external_checked(self.item, [decision], task, ctx=self.ctx)
 
+    def _check_runs(self, decision, runs):
+        task = dict(self.task, execution={"verification_runs": runs})
+        return check._external_checked(self.item, [decision], task, ctx=self.ctx)
+
     def test_ai_with_diff_and_post_commit_run_is_checked(self):
         checked, problems = self._check(self._decision())
+        self.assertTrue(checked, problems)
+
+    def test_later_failure_invalidates_earlier_pass_on_same_content(self):
+        failed = dict(self.run, status="failed", at="2099-01-01T00:00:00Z")
+        checked, problems = self._check_runs(self._decision(), [self.run, failed])
+        self.assertFalse(checked)
+        self.assertTrue(any("latest matching run is failed" in item for item in problems), problems)
+
+    def test_new_pass_after_failure_is_accepted(self):
+        failed = dict(self.run, status="failed", at="2026-01-01T00:00:00Z")
+        passed = dict(self.run, at="2099-01-01T00:00:00Z")
+        checked, problems = self._check_runs(self._decision(), [self.run, failed, passed])
         self.assertTrue(checked, problems)
 
     def test_ai_without_diff_digest_is_refused(self):
@@ -116,6 +144,28 @@ class ExternalAiEvidenceTest(unittest.TestCase):
         run = dict(self.run, content_digest="sha256:other")
         checked, _problems = self._check(self._decision(), run=run)
         self.assertFalse(checked)
+
+    def test_run_under_a_stale_check_anchor_is_refused(self):
+        """规则输入（config/spec）变了：旧锚点下的通过证明的是另一套规则（a.5）。"""
+        run = dict(self.run, check_anchor="sha256:" + "0" * 64)
+        checked, problems = self._check_runs(self._decision(), [run])
+        self.assertFalse(checked)
+        self.assertTrue(any("different check anchor" in item for item in problems), problems)
+
+    def test_draft_candidates_agree_with_the_decision(self):
+        """同一验证先通过后失败：草稿不再推荐旧通过，正式判定也拒绝它。"""
+        failed = dict(self.run, status="failed", at="2099-01-01T00:00:00Z")
+        task = dict(self.task, execution={"verification_runs": [self.run, failed]})
+        self.assertEqual(check.post_commit_runs(self.ctx, task, self.commit), [])
+        checked, _problems = check._external_checked(
+            self.item, [self._decision()], task, ctx=self.ctx)
+        self.assertFalse(checked)
+
+    def test_draft_candidate_is_the_latest_passing_run(self):
+        passed = dict(self.run, at="2099-01-01T00:00:00Z")
+        task = dict(self.task, execution={"verification_runs": [self.run, passed]})
+        candidates = check.post_commit_runs(self.ctx, task, self.commit)
+        self.assertEqual([item.get("at") for item in candidates], [passed["at"]])
 
     def test_human_decision_still_passes_without_ai_evidence(self):
         checked, _problems = self._check(self._decision(source="human:tester",

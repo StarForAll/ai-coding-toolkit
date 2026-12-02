@@ -40,7 +40,9 @@ def _definition():
         "inputs": {},
         "steps": [{
             "id": "build", "type": "task", "title": "实现功能", "task_kind": "ordinary",
-            "inputs": [], "outputs": [], "required": True, "skip": None,
+            "inputs": [], "outputs": [{"id": "artifact", "kind": "delivery",
+                                         "path": "area/a.txt", "required": True}],
+            "required": True, "skip": None,
             "human_points": [], "goal": "实现功能", "acceptance": ["验收通过"],
             "actions": [{"id": "work", "text": "实现", "inputs": [], "outputs": [],
                          "required": True, "skip": None, "human_points": []}],
@@ -231,6 +233,16 @@ def check():
         if "run advance" not in next_text or "writer release" in next_text:
             problems.append(f"实例内归档的下一步不是 run advance：{next_text}")
 
+    # R1：任务正常归档但必需产物不在盘上 → 不得记 satisfied；补回后才推进。
+    os.remove(os.path.join(project, "area/a.txt"))
+    rc, payload = H.cli(project, ["run", "advance", "--run", run_id, "--json"],
+                        sid=SID, inputs={"generation": H.generation(project)})
+    code = (payload or {}).get("code")
+    missing = ((payload or {}).get("facts") or {}).get("missing") or []
+    if code != "WF_OUTPUT_MISSING" or [item.get("output") for item in missing] != ["artifact"]:
+        problems.append(f"缺必需产物仍推进：code={code} missing={missing}")
+    subprocess.run(["git", "checkout", "--", "area/a.txt"], cwd=project,
+                   check=True, capture_output=True)
     rc, payload = H.cli(project, ["run", "advance", "--run", run_id, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     code = (payload or {}).get("code")
@@ -252,6 +264,17 @@ def check():
     on_disk = (json.load(open(run_path, encoding="utf-8")).get("step_results") or {}).get("build") or {}
     if on_disk.get("kind") != "satisfied":
         problems.append(f"末步结果没落盘：{on_disk}")
+
+    # R1：已记 satisfied 后产物被删 → run finish 仍须阻断。
+    os.remove(os.path.join(project, "area/a.txt"))
+    rc, payload = H.cli(project, ["run", "finish", "--run", run_id, "--json"],
+                        sid=SID, inputs={"generation": H.generation(project)})
+    code = (payload or {}).get("code")
+    missing = ((payload or {}).get("facts") or {}).get("missing_required_outputs") or []
+    if code != "WF_SEMANTIC_DECISION" or not missing:
+        problems.append(f"收尾未重核必需产物：code={code} facts={(payload or {}).get('facts')}")
+    subprocess.run(["git", "checkout", "--", "area/a.txt"], cwd=project,
+                   check=True, capture_output=True)
 
     # 单步实例：结案后直接正常结束；无提交授权 → 停 persist_pending 并给出口
     rc, payload = H.cli(project, ["run", "finish", "--run", run_id, "--json"],

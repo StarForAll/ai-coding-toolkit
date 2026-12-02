@@ -1181,6 +1181,13 @@ def cmd_status(ctx, args):
                     action_id=(run.get("action") or {}).get("id"),
                     action_state=(run.get("action") or {}).get("state"),
                 )
+                # 实例自身的位置事实：下一步文案要按它判（游标/暂停/终态），不能只看任务事实
+                facts["run"] = {"id": object_ref.get("id"), "terminal": run.get("terminal"),
+                                "paused": bool(run.get("paused")),
+                                "action_state": (run.get("action") or {}).get("state"),
+                                "closing_mode": (run.get("closing") or {}).get("mode"),
+                                "cursor": {"step_id": cursor.get("step_id"),
+                                           "task_id": cursor.get("task_id")}}
                 # 实例内的当前任务也是**同一个**任务：状态页必须给出与任务绑定同形的
                 # 任务事实（含 `plan_version`/`delivery.content_digest`/`repair_scope`），
                 # 否则人工验收在实例里拿不到 `content_digest`，只能去猜（六轮审查 c-1）。
@@ -1206,6 +1213,9 @@ def cmd_status(ctx, args):
                         review_mod.acceptance_echo(current_task),
                         terminal=current_task.get("status") == "archived")
                     facts["legacy_unverifiable"] = review_mod.legacy_unverifiable(ctx, current_task)
+                    # 短视图与完整视图同一批准口径：否则已批准的实例任务在 --short 下
+                    # 仍提示 task-approve（r3 后续审查 a.6）。
+                    plan_approved = tasks_mod._is_approved_plan(current_task, ctx.root)
                 elif isinstance(current_task, dict):
                     from . import check as check_mod, fingerprint as fingerprint_mod, review as review_mod
 
@@ -1223,7 +1233,12 @@ def cmd_status(ctx, args):
         facts["startup"] = tasks_mod.startup_check(
             ctx, exclude_ids=[_bound_task.get("id")] if _bound_task.get("id") else [])
     task_facts = facts.get("task") or {}
-    next_text = handover_next or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
+    # 绑定实例时 `task_facts` 可能为空（实例本身不是任务，游标也还没指向任何任务）：
+    # 直接落到位置表的会话条目会给出 "wf enable / wf bind"——对本会话是错的动作，
+    # 真正下一步是 `run advance`（r3 后续审查 a.6）。实例分支优先。
+    run_next = _run_next_text(facts, task_facts, handover_next, approved=plan_approved)
+    next_text = run_next or handover_next \
+        or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
         or protocol_mod.states().next_for(
             task_facts.get("status"), task_facts.get("phase"),
             paused=bool(task_facts.get("paused")), suspended=bool(task_facts.get("suspended")),
@@ -1239,6 +1254,44 @@ def cmd_status(ctx, args):
         if session is not None and (session.get("activation") or {}).get("enabled") is True:
             next_text = SESSION_UNBOUND_NEXT
     return ok(facts=facts, position=position, next_=next_text)
+
+
+def _run_next_text(facts, task_facts, handover_next, approved=None):
+    """绑定实例时的下一步（唯一实现）：只描述**位置与可用入口**，不给业务判断。
+
+    - 交接中间态优先交给 `handover_next`（它不是实例推进问题）；
+    - 实例暂停 → 先恢复；实例已终态但记录组还在 `persist_pending` → 补授权续做提交；
+    - 游标指向任务且该任务还在途 → 推进那个任务（四阶段的下一步仍由任务状态表给，
+      `approved` 与任务绑定同一口径传入，避免已批准的任务被提示再批准）；
+    - 其余情况（尚未生成任务、人判步骤、可略步骤、任务已归档待结案）→ `run advance`。
+    """
+    binding = facts.get("binding") or {}
+    object_ref = binding.get("object") or {}
+    if handover_next or object_ref.get("kind") != "run":
+        return None
+    run = facts.get("run") or {}
+    if not isinstance(run, dict) or not run:
+        return None
+    if run.get("terminal"):
+        if run.get("action_state") == "persist_pending":
+            if run.get("closing_mode") == "abnormal":
+                return ("实例已异常终止但记录组尚未提交：按 `run terminate` 的处置/授权续做提交"
+                        "（不要用 run finish）")
+            return ("实例已结束但记录组尚未提交：按 `run finish --draft` 的记录组补 commit 授权后"
+                    "重入 `run finish` 续做提交")
+        return "实例已结束：只读 `run locate` 查看结果"
+    if run.get("closing_mode"):
+        resume = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
+        return f"实例正在结案：用 `{resume}` 续做结案，不用 advance"
+    if run.get("paused"):
+        return "wf run resume（实例已暂停：继续前先恢复；不要用 advance 绕过）"
+    if task_facts.get("status") and task_facts.get("status") != "archived":
+        phase = task_facts.get("phase")
+        if phase in ("plan", "execute", "check", "finish"):
+            return protocol_mod.states().next_for(
+                task_facts.get("status"), phase, paused=bool(task_facts.get("paused")),
+                suspended=bool(task_facts.get("suspended")), approved=approved)
+    return "wf run advance（实例游标的下一步：生成/结案当前步骤）"
 
 
 def _archive_display_position(ctx, task, position):
@@ -1302,6 +1355,9 @@ def _task_facts(ctx, task):
         # （2026-11-30 盲审 F4 的可见性缺口）。
         "knowledge": task.get("knowledge"),
         "knowledge_activity": task.get("knowledge_activity") or [],
+        # 实例任务的产物契约：开工前就能看到必须产出哪些路径（含实例专属落点），
+        # 不必回读定义或等归档预检才发现漏了（r3 后续审查 b.2）。
+        "step_outputs": list(((task.get("execution") or {}).get("step") or {}).get("outputs") or []),
     }
 
 
@@ -4369,18 +4425,22 @@ COMMAND_HELP = {
                      "--authorization": "create：人确认本次创建的决定文件（choice=创建实例 + 创建输入摘要）",
                      "--authorization-draft": "create：只读生成创建授权骨架（需 --creation；摘要预填）",
                      "--id": "create --creation-draft：工作流定义 id",
-                     "--decision": "advance/resume：人判决定（可选）；"
+                     "--decision": "advance/resume：人判决定（可选；subject 须含本实例 id 或 "
+                                   "object_digest=当前定义摘要，否则视为其他实例的答复）；"
                                    "pause：保留当前任务 WIP 的人签决定（choice=keep，与 --reason 同给；"
                                    "记录后 `writer release` 按同对象 WIP 例外放行，供人离场/换执行边界）；"
-                                   "finish：记录组提交授权（人给的 commit 决定；不给只落终态并停在 "
+                                   "finish：记录组提交授权（人给的 commit 决定，覆盖记录 + 定义快照 + "
+                                   "已落盘声明产物；先用 `run finish --draft` 取全路径；不给只落终态并停在 "
                                    "persist_pending、写权不释放）；terminate：记录组提交授权"
                                    "（空计划时是唯一授权通道，与 finish 同形）",
                      "--reason": "pause：暂停原因（必填）", "--plan": "terminate：处置计划 JSON",
-                     "--preview": "terminate：只读预览（不落盘）"},
+                     "--preview": "terminate：只读预览（不落盘）",
+                     "--draft": "finish：只读列出记录组（记录 + 定义快照 + 已落盘的声明产物），"
+                                "不落盘、不取锁；人据此给覆盖全部路径的 commit 授权"},
             "inputs": {
                 "--creation": {"definition_id": "工作流定义 id", "definition_digest": "sha256:确认时的定义字节",
                                "inputs": {"<输入名>": "值（secret_ref 只接受引用）"},
-                               "steps": {"<step id>": "applicable|skipped（skipped 须同步 skip_basis）"}},
+                               "steps": {"<step id>": "applicable|skipped（必须逐步骤表态；skipped 仅限定义声明可略的步骤，略过的条件与下游影响在该步骤推进时由人确认）"}},
                 "--authorization": {"source": "human:<来源>", "at": "时间", "subject": "人读的线索",
                                     "object_digest": "sha256:创建输入摘要（--authorization-draft 预填）",
                                     "choice": "创建实例", "reason": "为什么确认这组版本/输入/适用性"},
@@ -5484,7 +5544,7 @@ COMMAND_FLAGS = {
     "review-launch": {"--task", "--launch-request", "--implementation-cli", "--preview"},
     "review-status": {"--task", "--round"},
     "run": {"--run", "--creation", "--creation-draft", "--authorization", "--authorization-draft",
-            "--id", "--decision", "--reason", "--plan", "--preview"},
+            "--id", "--decision", "--reason", "--plan", "--preview", "--draft"},
     "sampling": {"--task", "--freeze", "--file", "--attestation", "--quote"},
     "spec": {"--file", "--files", "--files-from"},
     "spec-update": {"--task", "--changes", "--changes-draft"},
@@ -5570,7 +5630,7 @@ COMMAND_BOOL_FLAGS = {
     "task-replace": {"--preview"},
     "baseline-apply": {"--preview"},
     # 同一命令只允许登记一次：重复键会被后一条静默覆盖（`--creation-draft` 曾这样丢过一次）
-    "run": {"--preview", "--creation-draft", "--authorization-draft"},
+    "run": {"--preview", "--draft", "--creation-draft", "--authorization-draft"},
 }
 
 # 草稿/预览旗标与"真实输入"互斥（2026-11-26 六轮复核 B3）：此前只有 archive 显式拒绝，
@@ -5593,7 +5653,8 @@ DRAFT_CONFLICTS = {
                       "--single-reviewer-acceptance-draft": ("--single-reviewer-acceptance",),
                       "--plan-draft": ("--plan",)},
     "definition": {"--authorization-draft": ("--authorization",)},
-    "run": {"--creation-draft": ("--creation",), "--authorization-draft": ("--authorization",)},
+    "run": {"--draft": ("--decision", "--plan"),
+            "--creation-draft": ("--creation",), "--authorization-draft": ("--authorization",)},
 }
 
 
