@@ -95,6 +95,11 @@
       "prohibited_repairs": null,
       "tier": "pass"
     },
+    "WF_OUTPUT_MISSING": {
+      "exit": "按 facts.missing 产出缺失的必需产物（实例产物按记录里的实例专属路径写）后重跑归档；产物声明写错则改定义后迁移；不再需要该实例用 run terminate",
+      "prohibited_repairs": "不把缺产物报成依赖未满足（不去推进无关前置任务）；不以占位文件或旧产物冒充",
+      "tier": "blocked"
+    },
     "WF_PATH_INVALID": {
       "exit": "按 facts.reason（有 path 时连同 facts.path）修正后重跑：项目数据路径必须在项目内；决定文件/清单等输入可在项目外；分隔符或清单写法按 `wf help <命令>`；不要绕过路径校验；框架自有资产（.wf/ 下非项目数据、安装的 skill/hook 目标）不是交付面：从 touch_paths 移除，改框架走导出发版",
       "prohibited_repairs": "不跳过非法 touch_paths；不自动扩 glob",

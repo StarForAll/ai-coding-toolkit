@@ -41,6 +41,12 @@ def content_paths(ctx, task, classified=None):
 
     paths = set(object_paths(ctx, task, classified=classified))
     paths.update(tasks_mod.rework_lineage_paths(ctx, task))
+    # 实例步骤产物：它们落在实例目录（控制记录），不进交付集合与提交面，但**它就是这一步
+    # 验收过的内容**——所以必须纳入内容指纹：产物在 Check 之后被替换时，旧 Check 随之失效
+    # （r3 后续审查 b.1）。
+    from . import runs as runs_mod
+
+    paths.update(runs_mod.task_step_artifact_paths(ctx, task))
     return sorted(paths)
 
 
@@ -284,6 +290,40 @@ def _referenced_verification_ids(plan):
         if isinstance(item, dict):
             referenced.update(item.get("verification_ids") or [])
     return referenced
+
+
+def verification_identity_problems(*, declared_consume_at, planned, declared_invocation=None,
+                                   declared_cwd=None):
+    """定义声明与已批准 plan 的验证身份差异（批准与 Check 的唯一判据，r3 R4/R4b）。
+
+    只核可计算事实：消费时点、定义声明项不得被 plan 改成可选、`existing_project`
+    的项目文件调用与**工作目录**必须与 plan 一致。文件存在/声明块/同名 id 等文件面事实
+    仍由调用方核。
+
+    `cwd` 与 `argv` 一起构成「同一条检查」：同一条 `./verify` 在 `service-a` 与
+    `service-b` 里跑的是两个包的检查，只比 `argv` 会让另一个包的绿灯替代目标包
+    （r3 后续审查 a.4）。
+    """
+    problems = []
+    if declared_consume_at is not None and planned.get("consume_at") != declared_consume_at:
+        problems.append({"reason": "consume_at differs from the approved plan entry",
+                         "declared": declared_consume_at,
+                         "approved": planned.get("consume_at")})
+    if planned.get("required") is False:
+        problems.append({"reason": "definition-declared verification cannot be optional in the plan",
+                         "approved": planned.get("required")})
+    if (isinstance(declared_invocation, dict) and declared_invocation
+            and declared_invocation != planned.get("invocation")):
+        problems.append({"reason": "plan invocation differs from the project-declared verification",
+                         "declared": declared_invocation,
+                         "plan": planned.get("invocation")})
+    if declared_cwd is not None:
+        # plan 侧缺 `cwd` 时按执行侧同一缺省（`.`）比较，不把"没写"读成"不同"。
+        planned_cwd = planned.get("cwd") or "."
+        if str(declared_cwd) != str(planned_cwd):
+            problems.append({"reason": "plan cwd differs from the project-declared verification",
+                             "declared": declared_cwd, "plan": planned.get("cwd")})
+    return problems
 
 
 def _must_run_verification(verification, referenced):
@@ -1028,9 +1068,12 @@ def _head_contains(root, commit, head):
 
 
 def post_commit_runs(ctx, task, commit):
-    """提交之后、当前内容与当前验证定义上通过的运行（草稿候选；正式判定仍在 `_ai_external_problem`）。
+    """提交之后、当前内容/定义/锚点上**最新一次**通过的运行（草稿候选）。
 
-    只按时间筛选会推荐正式判定必然拒绝的候选（内容/定义已变）：草稿与判定同源取这三项。
+    草稿与正式判定（`_ai_external_problem`）共用 `_matching_external_runs`：同一验证项在同一
+    内容、定义与锚点下的最新可比较运行说了算——最新是失败时，旧通过不再作为候选，草稿不能
+    推荐一个正式入口必然拒绝的条目（r3 后续审查 a.5）。
+
     运行与提交的**相关性**（是否针对该提交影响的行为）仍是 AI 的语义判断，不在候选过滤里。
     """
     floor = commit_time(ctx.root, commit)
@@ -1039,29 +1082,75 @@ def post_commit_runs(ctx, task, commit):
     approved = {str(item.get("id")): item for item in ((task.get("plan") or {}).get("verifications") or [])
                 if isinstance(item, dict) and item.get("id")}
     content = object_content_digest(ctx, task)
+    anchor = _current_anchor_value(ctx, task)
+    runs = [item for item in (task.get("execution") or {}).get("verification_runs") or []
+            if isinstance(item, dict)]
     found = []
-    for run in (task.get("execution") or {}).get("verification_runs") or []:
-        if not isinstance(run, dict) or run.get("status") != "passed":
+    for vid, item in approved.items():
+        matched, _problems = _matching_external_runs(
+            runs, vid, fingerprint.verification_digest(item), content, floor, ctx.root, commit,
+            check_anchor=anchor)
+        if not matched:
             continue
-        item = approved.get(str(run.get("verification_id")))
-        if item is None:
+        latest = matched[-1]
+        if latest.get("status") != "passed":
             continue
-        if str(run.get("verification_digest") or "") != fingerprint.verification_digest(item):
+        found.append(latest)
+    return sorted(found, key=lambda run: str(run.get("at") or ""))
+
+
+def _current_anchor_value(ctx, task):
+    """当前检查锚点（不可算时返回 None）。
+
+    外部证据核对与草稿候选共用：锚点算不出（基线/配置缺失等）时不额外收紧，
+    只按既有四项事实判；真正的锚点缺失由 Check 主流程自己报。
+    """
+    try:
+        anchor, _parts = current_anchor(ctx, task)
+    except CheckError:
+        return None
+    return anchor
+
+
+def _matching_external_runs(runs, vid, expected_definition, content_digest, floor, root, commit,
+                            check_anchor=None):
+    """同一验证项中可比较的运行：定义、当前内容、锚点、提交时间与运行前 HEAD 都成立。
+
+    返回 `(matched, problems)`：`matched` 保持记录顺序；`problems` 是该 vid 每条运行
+    不成立的原因（只在没有任何匹配运行时用作诊断）。
+
+    `check_anchor` 是**运行当时**的检查锚点：它为旧值时，说明项目配置/spec/规划等规则输入
+    已经变了，那条运行证明的是另一套规则下的通过——不能拿来支撑"外部提交无影响"
+    （r3 后续审查 a.5）。草稿候选与实际判定共用本函数，两边给出同一份证据资格。
+    """
+    matched, problems = [], []
+    for run in runs:
+        if str(run.get("verification_id")) != vid:
             continue
-        if str(run.get("content_digest") or "") != str(content):
-            continue
+        current = []
+        if str(run.get("verification_digest") or "") != expected_definition:
+            current.append(f"v:{vid} run definition does not match the approved plan")
+        if str(run.get("content_digest") or "") != str(content_digest):
+            current.append(f"v:{vid} run content differs from the current delivery")
+        if check_anchor is not None and str(run.get("check_anchor") or "") != str(check_anchor):
+            current.append(f"v:{vid} run was recorded under a different check anchor; re-run it")
         try:
             at = datetime.datetime.fromisoformat(str(run.get("at") or "").replace("Z", "+00:00"))
         except ValueError:
-            continue
-        if at < floor:
-            continue
+            current.append(f"v:{vid} run time is unreadable")
+        else:
+            if at < floor:
+                current.append(f"v:{vid} run predates the commit")
         head = str(run.get("head") or "")
-        if not head or not _head_contains(ctx.root, commit, head):
-            # 提交可能是别处产生、稍后才进入当前分支：仅凭提交者时间不能证明运行包含它
-            continue
-        found.append(run)
-    return found
+        if not head:
+            current.append(f"v:{vid} run lacks head (recorded before the head field existed); re-run it")
+        elif not _head_contains(root, commit, head):
+            current.append(f"v:{vid} run head does not contain the commit")
+        if current:
+            problems.extend(current)
+        else:
+            matched.append(run)
+    return matched, problems
 
 
 def _ai_external_problem(decision, item, task, ctx, content_digest):
@@ -1098,35 +1187,20 @@ def _ai_external_problem(decision, item, task, ctx, content_digest):
             reasons.append(f"v:{vid} is not in the current approved plan")
             continue
         expected_definition = fingerprint.verification_digest(approved_item)
-        for run in reversed(runs):
-            if str(run.get("verification_id")) != vid:
-                continue
-            if run.get("status") != "passed":
-                reasons.append(f"v:{vid} latest run is {run.get('status')}")
-                continue
-            # 运行必须来自**当前批准的验证定义**：同名 id + 旧定义/伪造通过的运行不算证据
-            if str(run.get("verification_digest") or "") != expected_definition:
-                reasons.append(f"v:{vid} run definition does not match the approved plan")
-                continue
-            if str(run.get("content_digest") or "") != str(content_digest):
-                reasons.append(f"v:{vid} run content differs from the current delivery")
-                continue
-            try:
-                at = datetime.datetime.fromisoformat(str(run.get("at") or "").replace("Z", "+00:00"))
-            except ValueError:
-                reasons.append(f"v:{vid} run time is unreadable")
-                continue
-            if at < floor:
-                reasons.append(f"v:{vid} run predates the commit")
-                continue
-            head = str(run.get("head") or "")
-            if not head:
-                reasons.append(f"v:{vid} run lacks head (recorded before the head field existed); re-run it")
-                continue
-            if not _head_contains(ctx.root, commit, head):
-                reasons.append(f"v:{vid} run head does not contain the commit")
-                continue
-            return None
+        matched, problems = _matching_external_runs(
+            runs, vid, expected_definition, content_digest, floor, ctx.root, commit,
+            check_anchor=_current_anchor_value(ctx, task))
+        if not matched:
+            reasons.extend(problems or [
+                f"v:{vid} has no run after the commit on the current content and definition"])
+            continue
+        # 同一验证在同一内容/定义上的最新可比较运行说了算：较新的失败不能被更早的通过覆盖。
+        latest = matched[-1]
+        if latest.get("status") != "passed":
+            reasons.append(f"v:{vid} latest matching run is {latest.get('status')}; "
+                           "re-run after resolving the failure")
+            continue
+        return None
     if reasons:
         return "; ".join(dict.fromkeys(reasons))
     return ("no passed verification run (v:<id>) after the commit, on the current content, "
@@ -2214,14 +2288,26 @@ def check_step_contract(ctx, task, plan, decisions):
                          if isinstance(item, dict) and _step_decision_current(item, task)]
     action_results, pending_actions, applied = [], [], []
     waived_actions = set()
+    current_version = tasks_mod.normalized_plan_version(task)
     for entry in execution.get("actions") or []:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             continue
-        if entry.get("result") == "waived":
-            # 历史事实不回判；但它的动作级人判点不再有执行对象。
-            waived_actions.add(entry["id"])
         decision = _action_decision(current_decisions, entry["id"], object_ids)
-        result = None
+        historical = entry.get("result")
+        historical_problem = None
+        if historical == "waived" and not isinstance(entry.get("skip"), dict):
+            # waived 只对**定义声明可略**的动作成立：没有 skip 声明时，不论 required 取值
+            # 都不能把动作结掉，也不能连带移除它的动作级人判点（r3 R3）。
+            historical_problem = "waived_requires_skip_declaration"
+        elif historical in ("done", "waived"):
+            # 已落盘结果必须属于当前规划面；replan 后旧结果不能静默沿用（r3 R3）。
+            # 旧记录没有 result_plan_version：若无 replan 历史，它只可能属于当前首个批准，
+            # 按当前版本接受（避免升级后无差别重做）；有 replan 历史则不能证明，按 pending 处理。
+            legacy_unversioned = entry.get("result_plan_version") is None
+            replanned = bool((task.get("plan") or {}).get("approval_history"))
+            if (not legacy_unversioned and entry.get("result_plan_version") != current_version) \
+                    or (legacy_unversioned and replanned):
+                historical_problem = "result_plan_version_mismatch"
         if decision is not None:
             normalized = decisions_mod.canonical("action_result", decision.get("choice"))
             if normalized is None:
@@ -2229,30 +2315,158 @@ def check_step_contract(ctx, task, plan, decisions):
                                         "choice": decision.get("choice"),
                                         "accepted": list(decisions_mod.domain("action_result"))})
                 continue
-            # waived 只对**定义声明可略**的动作成立：required 且没有 skip 声明时必须做，
-            # 不能用 waived 把必做动作结掉（2026-11-28 外审 A1-1）。
-            if normalized == "waived" and entry.get("required") and not entry.get("skip"):
+            # 不论 required 取值，waived 都必须有定义声明的 skip（2026-11-28 外审 A1-1
+            # 只拦了 required；r3 R3 收紧到与定义校验同一判据）。
+            if normalized == "waived" and not isinstance(entry.get("skip"), dict):
                 pending_actions.append({"id": entry["id"], "text": entry.get("text"),
                                         "reason": "waived_requires_skip_declaration",
                                         "choice": decision.get("choice"),
                                         "accepted": list(decisions_mod.domain("action_result"))})
                 continue
             result = normalized
-            if result == "waived":
-                waived_actions.add(entry["id"])
             action_results.append({"id": entry["id"], "result": result,
+                                   "plan_version": current_version,
                                    "decision": {"choice": decision.get("choice"),
                                                 "why": decision.get("reason"),
                                                 "by": decision.get("by") or decision.get("source"),
                                                 "at": decision.get("at")}})
             applied.append({"id": entry["id"], "result": result})
+            if result == "waived":
+                waived_actions.add(entry["id"])
             continue
-        if entry.get("required") and entry.get("result") in ("pending", None):
+        if historical_problem:
+            pending_actions.append({"id": entry["id"], "text": entry.get("text"),
+                                    "reason": historical_problem,
+                                    "historical_result": historical,
+                                    "plan_version": entry.get("result_plan_version"),
+                                    "current_plan_version": current_version})
+            continue
+        if historical == "waived":
+            waived_actions.add(entry["id"])
+        if entry.get("required") and historical in ("pending", None):
             pending_actions.append({"id": entry["id"], "text": entry.get("text")})
+
+    # 动作依赖必须真的成立：下游动作报 done，却引用一个未完成（pending/waived）的
+    # 上游动作产物，等于声明了依赖又不兑现（r3 后续审查 a.4）。只看 required 的待办
+    # 会让"人拒绝略过、上游仍 pending"的组合通过。
+    final_results = {}
+    for entry in execution.get("actions") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        decided = next((item.get("result") for item in action_results
+                        if item.get("id") == entry["id"]), None)
+        value = decided or entry.get("result")
+        if value:
+            final_results[entry["id"]] = value
+    from . import runs as runs_mod
+
+    _run_for_deps = None
+    _doc_for_deps = None
+    _deps_loaded = False
+
+    def _load_deps():
+        nonlocal _run_for_deps, _doc_for_deps, _deps_loaded
+        if _deps_loaded:
+            return
+        _deps_loaded = True
+        run_id = (task or {}).get("run_id")
+        if not run_id:
+            return
+        _run_for_deps = runs_mod.load_run(ctx.root, run_id)
+        if isinstance(_run_for_deps, dict):
+            try:
+                _doc_for_deps, _bytes = runs_mod.fixed_snapshot(ctx, _run_for_deps)
+            except runs_mod.DefinitionError:
+                _doc_for_deps = None
+
+    def _waived_source_allows(source_entry, consumer_id, output_id):
+        """源动作 waived 时，只有声明的下游替代成立才允许消费方 done。"""
+        _load_deps()
+        alternative = runs_mod._declared_alternative(_doc_for_deps, source_entry,
+                                                     [consumer_id], output_id)
+        if not alternative:
+            return False
+        if alternative.get("mode") == "unused":
+            return True
+        step_results = (_run_for_deps or {}).get("step_results") or {}
+        path, _detail = runs_mod._replacement_path(
+            ctx, _doc_for_deps, alternative.get("replacement"), step_results,
+            (_run_for_deps or {}).get("inputs") or {}, step_id=step.get("step_id"))
+        return bool(path)
+
+    def _done_source_output_missing(source_id, output_id):
+        """源动作 done 时核它声明的产物是否真的存在（a.4）。"""
+        _load_deps()
+        if _doc_for_deps is None:
+            return False
+        path = runs_mod._action_output_path(_doc_for_deps, source_id, output_id,
+                                            (_run_for_deps or {}).get("inputs") or {},
+                                            step_id=step.get("step_id"))
+        return bool(path) and not os.path.isfile(os.path.join(ctx.root, str(path)))
+
+    action_dependencies = []
+    for entry in execution.get("actions") or []:
+        if not isinstance(entry, dict) or final_results.get(entry.get("id")) != "done":
+            continue
+        for declared_input in entry.get("inputs") or []:
+            if not isinstance(declared_input, dict) or declared_input.get("from") != "action":
+                continue
+            source_id = declared_input.get("action")
+            source_result = final_results.get(source_id)
+            if source_result == "waived":
+                source_entry = next((item for item in execution.get("actions") or []
+                                     if isinstance(item, dict) and item.get("id") == source_id), None)
+                if _waived_source_allows(source_entry, entry["id"],
+                                         declared_input.get("output")):
+                    continue
+            if source_result == "done" and not _done_source_output_missing(
+                    source_id, declared_input.get("output")):
+                continue
+            action_dependencies.append({
+                "action": entry["id"], "depends_on": source_id,
+                "depends_on_result": source_result,
+                "output": declared_input.get("output"),
+                "reason": ("declared output is missing"
+                           if source_result == "done"
+                           else "downstream action is done but the action it consumes is not done")})
+
+    # `from: step` 的动作输入：动作标 done 时也要核上游产物真的存在（可略动作的输入
+    # 不再作为建任务前置，缺件只能在这里发现，r3 后续审查 a.3）。
+    for entry in execution.get("actions") or []:
+        if not isinstance(entry, dict) or final_results.get(entry.get("id")) != "done":
+            continue
+        for declared_input in entry.get("inputs") or []:
+            if not isinstance(declared_input, dict) or declared_input.get("from") != "step":
+                continue
+            _load_deps()
+            upstream = (_run_for_deps or {}).get("step_results", {}).get(
+                declared_input.get("step")) or {}
+            output = next((item for item in upstream.get("outputs") or []
+                           if isinstance(item, dict)
+                           and item.get("id") == declared_input.get("output")), None)
+            if upstream.get("kind") == "satisfied" and output and output.get("resolved") \
+                    and output.get("path") \
+                    and os.path.isfile(os.path.join(ctx.root, str(output["path"]))):
+                continue
+            action_dependencies.append({
+                "action": entry["id"], "depends_on": declared_input.get("step"),
+                "depends_on_result": upstream.get("kind"),
+                "output": declared_input.get("output"),
+                "reason": "declared step output is missing"})
 
     # 步骤级与动作级人判点都是**声明**：只要求"有一条命中 id 的答复"不够，还要答复
     # 真的落在声明的选项域内。动作级此前完全不消费（2026-11-28 外审 A1-1）。
-    # 合法略过的动作没有执行对象，其动作级人判点随之不再要求（否则 waived 无法结案）。
+    # 合法略过的动作没有执行对象，但它**声明用于跳过的人判点仍要有答复**：`skip` 把
+    # "本次不做"的判断交给那一位人判点，waived 只是执行侧结论，不能替代人的判断
+    # （r3 后续审查 a.2；静态校验已要求 `skip.decision_point` 指向真实人判点）。
+    waived_points = {}
+    for entry in execution.get("actions") or []:
+        if not isinstance(entry, dict):
+            continue
+        skip = entry.get("skip") if isinstance(entry.get("skip"), dict) else {}
+        point_id = skip.get("decision_point")
+        if entry.get("id") in waived_actions and isinstance(point_id, str) and point_id:
+            waived_points.setdefault(entry["id"], set()).add(point_id)
     points = []
     seen_points = set()
     for point in execution.get("human_points") or []:
@@ -2261,18 +2475,28 @@ def check_step_contract(ctx, task, plan, decisions):
             points.append(point)
             seen_points.add(point["id"])
     for entry in execution.get("actions") or []:
-        if not isinstance(entry, dict) or entry.get("id") in waived_actions:
+        if not isinstance(entry, dict):
             continue
+        required_points = entry.get("id") not in waived_actions
+        skip_point_ids = waived_points.get(entry["id"]) or set()
         for point in entry.get("human_points") or []:
-            if (isinstance(point, dict) and isinstance(point.get("id"), str)
-                    and point["id"] not in seen_points):
-                points.append(point)
-                seen_points.add(point["id"])
+            if not isinstance(point, dict) or not isinstance(point.get("id"), str):
+                continue
+            if point["id"] in seen_points:
+                continue
+            if not required_points and point["id"] not in skip_point_ids:
+                continue
+            points.append(point)
+            seen_points.add(point["id"])
     # 已落盘的人判答复要在重检/恢复会话时继续生效：否则 AI 得从旧记录里找回再转录，
     # 找不到就会重复问人（2026-12-02 五轮审查 a6）。版本/对象绑定仍由 _decision_binds 核。
     recorded_answers = [entry for entry in execution.get("human_decisions") or []
                         if isinstance(entry, dict) and _recorded_answer_binds(entry, task)]
     answers = list(current_decisions) + recorded_answers
+    # 略过判点的答复必须是**允许略过**的那一项：定义把该判点的第一个选项约定为正向
+    # （机制稿 §7.1）。人答"no"却记录 waived 是自相矛盾，不能按"有答复"放行
+    # （r3 后续审查 b.3）。
+    skip_point_ids = {point_id for ids in waived_points.values() for point_id in ids}
     missing_points = []
     for point in points:
         answer = next((decision for decision in answers
@@ -2309,6 +2533,17 @@ def check_step_contract(ctx, task, plan, decisions):
                                    "choices": point.get("choices"),
                                    "reason": "choice not in declared choices",
                                    "choice": choice, "accepted": accepted})
+            continue
+        if point["id"] in skip_point_ids:
+            if not accepted:
+                # 没有选项就无法判断"人是否允许略过"：有答复不等于允许（r3 后续审查 b.5）。
+                missing_points.append({"id": point["id"], "question": point.get("question"),
+                                       "reason": "skip decision point must declare choices"})
+            elif choice != accepted[0]:
+                missing_points.append({"id": point["id"], "question": point.get("question"),
+                                       "choices": point.get("choices"),
+                                       "reason": "skip decision point answer does not allow skipping",
+                                       "choice": choice, "affirmative": accepted[0]})
 
     # 验证声明：落点必须命中已批准 plan，并把 `consume_at` 对齐到那一项。声明 id 是
     # **本地引用标识**（命令参数、debug-ruling 拼接用），plan 项 id 由 `stored_in.verification_id`
@@ -2331,6 +2566,7 @@ def check_step_contract(ctx, task, plan, decisions):
             continue
         resolved = stored.get("verification_id")
         resolved_id = str(resolved) if isinstance(resolved, str) and resolved else vid
+        declared = []
         # existing_project 的落点是一个真实存在的项目文件；文件不存在时不能拿 plan 里
         # "同名同消费时点"的另一条命令抵账（2026-11-28 外审 A2-3）。文件存在还不够：
         # 它必须带 `wf-verifications:v1` 块并**声明这条验证**（机制稿 §2.4「缺项、重复
@@ -2371,20 +2607,51 @@ def check_step_contract(ctx, task, plan, decisions):
                     "path": path, "expected": resolved_id,
                     "declared": [entry.get("id") for entry in entries]})
                 continue
+        elif stored.get("kind") == "step_output":
+            # `prior_step` 的验证协议也在上游产物文件里。Check 必须重读同一来源：
+            # 只核批准时的计划，上游产物被删/改后仍会执行原命令（r3 后续审查 b.1）。
+            from . import runs as runs_mod
+
+            path = runs_mod.step_output_source_path(
+                ctx, task, stored, consumer_ids=[str(item.get("id")), resolved_id])
+            if not path or not os.path.isfile(os.path.join(ctx.root, str(path))):
+                missing_verifications.append({
+                    "id": item.get("id"),
+                    "reason": "stored_in {kind: step_output} does not resolve to a produced artifact",
+                    "stored_in": stored, "path": path})
+                continue
+            entries, block_problems = project_file_verifications(ctx, str(path))
+            if block_problems:
+                missing_verifications.append({
+                    "id": item.get("id"),
+                    "reason": "stored_in step_output does not carry a usable wf-verifications:v1 block",
+                    "path": path, "problems": block_problems})
+                continue
+            declared = [entry for entry in entries if str(entry.get("id")) == resolved_id]
+            if len(declared) != 1:
+                missing_verifications.append({
+                    "id": item.get("id"),
+                    "reason": "the artifact must declare exactly one verification with this id",
+                    "path": path, "expected": resolved_id,
+                    "declared": [entry.get("id") for entry in entries]})
+                continue
         planned = plan_by_id.get(resolved_id)
         if planned is None:
             missing_verifications.append({
                 "id": item.get("id"), "reason": "stored_in {verification_id} is not in the approved plan",
                 "stored_in": stored, "approved_plan_verifications": sorted(approved_ids)})
             continue
-        planned_point = planned.get("consume_at")
-        if planned_point is not None and item.get("consume_at") != planned_point:
-            missing_verifications.append({
-                "id": item.get("id"),
-                "reason": "consume_at differs from the approved plan entry",
-                "declared": item.get("consume_at"), "approved": planned_point})
+        declared_invocation = declared[0].get("invocation") if declared else None
+        declared_cwd = declared[0].get("cwd") if declared else None
+        for problem in verification_identity_problems(
+                declared_consume_at=item.get("consume_at"), planned=planned,
+                declared_invocation=declared_invocation, declared_cwd=declared_cwd):
+            missing_verifications.append(dict(problem, id=item.get("id"), resolved=resolved_id))
     problems = []
     exits = []
+    if action_dependencies:
+        problems.append({"kind": "action_dependencies", "actions": action_dependencies})
+        exits.append("先让被依赖的动作结案（done）或改定义去掉这条依赖：下游 done 不能绕过上游未完成")
     if pending_actions:
         problems.append({"kind": "pending_actions", "actions": pending_actions})
         exits.append("对每个必做动作下一条决定：subject 含动作 id、choice=done（已做）；"
@@ -2495,6 +2762,7 @@ def apply_action_results(task, contract):
             continue
         record = by_id[entry["id"]]
         actions[index] = dict(entry, **{ACTION_RESULT_FIELD: record["result"],
+                                        "result_plan_version": record.get("plan_version"),
                                         "result_decision": record["decision"]})
     execution["actions"] = actions
     task["execution"] = execution
@@ -2767,6 +3035,15 @@ def run_check_finish(ctx, task, state, commands):
         "spec_review": coverage,
         "governance": {"violations": governance_violations},
     }
+    # 实例步骤产物的**被核字节**随 Check 固定：归档后的推进/收尾拿不到 Check 现场，
+    # 用这份摘要作比对基准，才不会把"归档后、推进前被替换"的版本当基准
+    # （r3 后续审查 b.3）。
+    from . import runs as _runs_mod
+
+    _artifact_paths = _runs_mod.task_step_artifact_paths(ctx, task)
+    check["step_artifact_digests"] = {
+        item["path"]: item["digest"]
+        for item in fingerprint.items(ctx.root, _artifact_paths) if item.get("digest")}
     # 发布端与消费端复用同一份结构校验（机制稿 §3.5/§11.2）：不写出一个 Finish 门禁
     # 会按缺证据拒绝的 pass（2026-11-28 外审 A1-3）。
     if check["result"] == "pass":

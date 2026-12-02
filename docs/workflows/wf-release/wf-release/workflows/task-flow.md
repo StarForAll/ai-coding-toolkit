@@ -19,12 +19,13 @@
 - enforcement: `wflib/cli.py::cmd_spec`（写本会话读取侧车）＋ `wflib/tasks.py::spec_loaded_fact`（核验全文与版本）
 - 动作：按策展清单逐文件读取正文；日志/摘要不算完整读取。多份一起读时用 `spec --files` 走预算总量
   （截断条目只给索引/短提醒，依赖前逐个 `--file` 读全）。
-- **上下文压缩/摘要重建后按 AI 判断重读**：读取留痕只能核"本会话读过这个版本"（会话标识 + 文件摘要），
-  核不到正文是否还在当前模型上下文里。压缩后若你不能确认某条规则正文仍随手可用，就按未读处理、
-  重新 `spec --file` 读一遍再继续——摘要不变不构成"我还记得全文"的证据（2026-12-02 盲审 #6）。
-- 项目存在规则 spec 但本任务无相关规则时：开工入口按批准触碰面用与 Check 相同的匹配重算；**触碰面含通配段时开工不记 none、也不阻塞**（计划 glob 不能证明实际交付不命中；入口把判定推迟到 Check 的实际交付路径，`facts.deferred=wildcard`）；Check 无实际命中不阻断，有命中再逐条 `task-curate`。无通配且无命中才自动记 `curation_declared_none`（`purpose` 标 `auto`，`facts.curation_default` 可见）。
+- **上下文压缩/摘要重建后按动作重读**：读取留痕只能核"本会话读过这个版本"（会话标识 + 文件摘要），
+  核不到正文是否还在当前模型上下文里。压缩后或新会话接续时，对当前步骤要依赖的每条规则重新
+  `spec --file` 读正文；不要用「我还记得」作为跳过依据。摘要不变不构成"我还记得全文"的证据
+  （2026-12-02 盲审 #6；r3 改为可执行动作）。
+- 项目存在规则 spec 但本任务无相关规则时：开工入口按批准触碰面用与 Check 相同的匹配重算；**通配段只推迟它自己尚未确定的路径**：触碰面里有具体路径且已命中规则时，开工按 `WF_SPEC_INCOMPLETE` 要求先策展/读全；只有"含通配段且无具体命中"才不记 none、不阻塞（`facts.deferred=wildcard`，判定推迟到 Check 的实际交付路径）；Check 无实际命中不阻断，有命中再逐条 `task-curate`。无通配且无命中才自动记 `curation_declared_none`（`purpose` 标 `auto`，`facts.curation_default` 可见）。
   有命中的规则仍须逐条记录：单条 `task-curate --spec <路径>`，多条可用 `--specs <p1,p2,...>` 一次登记（同一 purpose；仍须逐条 `spec --file` 读正文）；空策展不再真空通过。命中只表示**必须读并记录**，不等于规则适用：读后可在 purpose 写“已读，不适用”，但不得跳过读取。
-  开工 facts 的 `spec.matched` 直接列出命中（不提前阻断，由 Check 逐条拦）；replan/同批 replan 会清除旧的
+  开工 facts 的 `spec.matched` 列出命中：**具体路径命中且未读/未策展时开工阻断**（纯通配命中不阻断、推迟到 Check 逐条拦）；replan/同批 replan 会清除旧的
   `none` 声明（触碰面已变化）。
   **已读但到期/`extracted` 的条目是事实面**：依赖它就先核实（`spec-update` 更新 `verified_at` 并给证据），
   否则在 purpose 写「依赖但未核实」及原因；Check 不因这类条目阻断，Finish 人判时在归档预览的 `spec_stale`
