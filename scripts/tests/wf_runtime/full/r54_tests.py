@@ -71,8 +71,8 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 
 # ① 仅 contract=true，不显式指定 complexity → 提议 complex，缺产物被拒
 clean()
-task1, gen1, dir1, d1 = make_task("R54 contract", ["pkg/**", ".wf/lib/wflib/gates.py"], "sess-Y1")
-# 2026-11-07：②③④ 改为按事实核对，不再由 inputs 声明；触碰面命中 .wf/lib/** 即②成立
+task1, gen1, dir1, d1 = make_task("R54 contract", ["pkg/**", "api/openapi.yaml"], "sess-Y1")
+# 2026-11-07：②③④ 改为按事实核对，不再由 inputs 声明；触碰面命中项目契约提示（api/**）即②成立（unknown→复杂）
 rc, payload, _ = approve(task1, d1, gen1, {}, plan={"complexity": "complex"})
 rec("R54 contract=true 未指定分级 → 要求复杂产物", "WF_TEMPLATE_INCOMPLETE",
     (payload or {}).get("code"), (payload or {}).get("code") == "WF_TEMPLATE_INCOMPLETE")
@@ -104,8 +104,8 @@ _no_prev, _ = scope_mod.expansion_condition(None, ["pkg/**"])
 rec("R54 ④首次批准不算扩张", "false", _no_prev, _no_prev == "false")
 _acc, _ = scope_mod.acceptance_surface_condition(F, [".wf/baseline.md"])
 rec("R54 ③验收口径来源命中", "true", _acc, _acc == "true")
-_cmp, _ = scope_mod.contract_surface_condition(F, [".wf/lib/wflib/check.py"])
-rec("R54 ②契约面命中", "true", _cmp, _cmp == "true")
+_cmp, _ = scope_mod.contract_surface_condition(F, ["api/openapi.yaml"])
+rec("R54 ②契约面提示", "unknown", _cmp, _cmp == "unknown")
 _none, _ = scope_mod.contract_surface_condition(F, ["pkg/a.py"])
 rec("R54 ②普通业务路径不命中", "false", _none, _none == "false")
 

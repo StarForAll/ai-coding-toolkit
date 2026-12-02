@@ -5,7 +5,6 @@
 （#3 是文档/指引一致性，见机制稿 §3.2 与 wf-code-review 做法 4，无产品断言。）
 """
 
-import hashlib
 import json
 import sys
 import tempfile
@@ -226,46 +225,5 @@ class LogNameUniquenessTest(unittest.TestCase):
     def test_plain_ids_keep_their_name(self):
         self.assertEqual(check._safe_log_name("v1"), "v1")
 
-
-class ReusedRunOnlyPassedTest(unittest.TestCase):
-    """#4：只有通过运行可复用；失败运行必须现场重跑。"""
-
-    def test_failed_run_is_not_reused(self):
-        verification = {"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
-                        "cwd": ".", "required": True, "consume_at": "check"}
-        digest = fingerprint.verification_digest(verification)
-        run = {"verification_id": "v1", "verification_digest": digest,
-               "content_digest": "sha256:c", "status": "failed", "exit_code": 1,
-               "invocation": verification["invocation"], "cwd": ".", "evidence_ref": "x"}
-        self.assertIsNone(check._reusable_run(verification, [run], "sha256:c"))
-
-
-class ReusedLogMaterializationTest(unittest.TestCase):
-    """#4：复用运行的日志要物化进本轮 check 日志目录（复杂任务审查只扫 check-logs/）。"""
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        source = self.root / "run-logs" / "x" / "v1.log"
-        source.parent.mkdir(parents=True)
-        source.write_text("verified output\n", encoding="utf-8")
-        self.ctx = _ctx(self.root)
-        self.log_dir = str(self.root / ".wf" / "tasks" / "T" / "check-logs" / "now")
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def test_log_is_copied_and_digest_recorded(self):
-        digest = "sha256:" + hashlib.sha256(b"verified output\n").hexdigest()
-        command = {"verification_id": "v1", "evidence_ref": "run-logs/x/v1.log",
-                   "log_digest": digest}
-        result = check._copy_reused_log(self.ctx, command, self.log_dir)
-        self.assertIsNotNone(result)
-        copied = self.root / result["evidence_ref"]
-        self.assertTrue(copied.is_file())
-        self.assertEqual(copied.read_text(encoding="utf-8"), "verified output\n")
-        self.assertTrue(result["log_digest"].startswith("sha256:"))
-
-    def test_missing_source_log_returns_none(self):
-        command = {"verification_id": "v1", "evidence_ref": "run-logs/missing.log"}
-        self.assertIsNone(check._copy_reused_log(self.ctx, command, self.log_dir))
+if __name__ == "__main__":
+    unittest.main()

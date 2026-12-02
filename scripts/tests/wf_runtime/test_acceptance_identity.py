@@ -76,11 +76,22 @@ class AmbiguousPlanShapeTest(unittest.TestCase):
             with self.assertRaises(tasks.TaskError) as caught:
                 tasks.cmd_task_approve(ctx, args)
             self.assertEqual(caught.exception.code, "WF_TEMPLATE_INCOMPLETE")
+            self._last_exception = caught.exception
             return caught.exception.facts["problems"]
+
+    def _draft_exception(self, plan, execution=None):
+        self._draft_problems(plan, execution)
+        return self._last_exception
 
     def test_approval_draft_reports_ambiguity_before_human_answers(self):
         problems = self._draft_problems(_plan([MANUAL], [DIRECT]))
         self.assertTrue(any(item.get("ambiguous_human_ids") == ["export"] for item in problems), problems)
+        # 冲突 id 由 PRD 持有：修复清单必须指向"只改 PRD、保留实例"，不能引去重做实例
+        draft = self._draft_exception(_plan([MANUAL], [DIRECT]))
+        repairs = draft.facts.get("repairs") or []
+        entry = next(item for item in repairs if "plan.acceptance" in item["where"])
+        self.assertIn("只改 PRD", entry["fix"])
+        self.assertNotIn("重新 prepare", entry["fix"])
 
     def test_approval_draft_reports_overlapping_ids(self):
         # r3 #22：异名包含同样是一份决定覆盖两项，准入必须按同一关系拒绝。
@@ -313,8 +324,8 @@ class DefinitionOverlapTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_TEMPLATE_INCOMPLETE")
         facts = caught.exception.facts
         self.assertTrue(facts["problems"][0]["definition_owned"])
-        self.assertIn("工作流定义", facts["next_"])
-        self.assertNotIn("先修 PRD", facts["next_"])
+        self.assertIn("工作流定义", caught.exception.next)
+        self.assertNotIn("先修 PRD", caught.exception.next)
 
     def test_definition_conflict_guard_names_run_terminate(self):
         from wflib import runs

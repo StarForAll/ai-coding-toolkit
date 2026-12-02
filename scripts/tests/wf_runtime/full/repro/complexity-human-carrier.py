@@ -79,9 +79,9 @@ def _setup():
 def check():
     problems = []
 
-    # ① ②按事实核对：命中 .wf/lib/** 即按复杂，不能靠"不传条件"关掉
+    # ① ②按事实核对：命中项目契约提示（api/**）即按复杂，不能靠"不传条件"关掉
     root, project = _setup()
-    task_id, task_dir, digest, sid1 = make_task(project, "改门禁", ["pkg/**", ".wf/lib/wflib/gates.py"])
+    task_id, task_dir, digest, sid1 = make_task(project, "改门禁", ["pkg/**", "api/openapi.yaml"])
     rc, payload = approve(project, root, task_id, digest, plan={"complexity": "complex"}, sid=sid1)
     if (payload or {}).get("code") != "WF_TEMPLATE_INCOMPLETE":
         problems.append(f"②未按事实触发复杂：{(payload or {}).get('code')}")
@@ -99,7 +99,7 @@ def check():
 
     # ② 人确认的降级：决定文件带 plan.downgrade 才放行，且必须留痕
     root, project = _setup()
-    task2, dir2, digest2, sid2 = make_task(project, "降级用例", ["pkg/**", ".wf/lib/wflib/check.py"])
+    task2, dir2, digest2, sid2 = make_task(project, "降级用例", ["pkg/**", "api/openapi.yaml"])
     rc, payload = approve(project, root, task2, digest2, plan={"complexity": "light"}, sid=sid2)
     if (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
         problems.append(f"无理由降级未被拒：{(payload or {}).get('code')}")

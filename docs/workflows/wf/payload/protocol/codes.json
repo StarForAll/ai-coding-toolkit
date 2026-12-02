@@ -96,7 +96,7 @@
       "tier": "pass"
     },
     "WF_PATH_INVALID": {
-      "exit": "按 facts.reason（有 path 时连同 facts.path）修正后重跑：项目数据路径必须在项目内；决定文件/清单等输入可在项目外；分隔符或清单写法按 `wf help <命令>`；不要绕过路径校验",
+      "exit": "按 facts.reason（有 path 时连同 facts.path）修正后重跑：项目数据路径必须在项目内；决定文件/清单等输入可在项目外；分隔符或清单写法按 `wf help <命令>`；不要绕过路径校验；框架自有资产（.wf/ 下非项目数据、安装的 skill/hook 目标）不是交付面：从 touch_paths 移除，改框架走导出发版",
       "prohibited_repairs": "不跳过非法 touch_paths；不自动扩 glob",
       "tier": "blocked"
     },

@@ -40,6 +40,14 @@ class TddGateHistoryTest(unittest.TestCase):
         satisfied, code, facts = gates.verify_step(None, self._task(), "task.tdd-verified")
         self.assertTrue(satisfied, (code, facts))
 
+    def test_placeholder_properties_rejected(self):
+        evidence = dict(self._task()["check"]["tdd_evidence"])
+        evidence["properties"] = {"可红": "TODO（先红）", "确定性": "是",
+                                  "快速": "是", "可无人执行": "是"}
+        problem = check.tdd_evidence_problem(evidence, [], [])
+        self.assertIsNotNone(problem)
+        self.assertIn("placeholder", problem.get("reason", ""))
+
     def test_without_verification_runs_still_rejected(self):
         task = self._task()
         task["execution"] = {}

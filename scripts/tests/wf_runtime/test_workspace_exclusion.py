@@ -1,16 +1,17 @@
 """D3：外来未提交改动可被**摘要绑定**地排除（人确认"不属于本任务、保持原样"）。
 
-防的失败（dogfood）：`.unipi/` 与 `.gitignore` 两次把 Check 挡在 `WF_WORKSPACE_UNRESOLVED`，
-而"已核对无影响"的出口只覆盖**已提交**的外部变更；未提交外来改动只能靠人亲自提交/裁决。
+防的失败（dogfood）：`.unipi/` 与 `.gitignore` 两次把 Check 挡在 `WF_WORKSPACE_UNRESOLVED`。
+2026-12-02 人裁后口径改为：**与当前任务无关的外来未提交路径默认忽略**（只报告、不进交付、
+不要求人签），只有人明确要求处置时才走排除声明/提交/移走/具名承接。
 
 契约（本轮）：
 - 声明形状：`{choice: 排除外来改动, paths: [具体路径], by/at/quote/source}`（乙口径）；
 - 记录时按当时内容摘要固定；内容一变即失配 → 路径回到 c 桶（不是永久豁免）；
-- 排除只解除开工/Check 的该项阻断：不进交付面、不进指纹、不构成提交授权；
+- 排除是"人明确要求处置"的通道：不进交付面、不进指纹、不构成提交授权；
 - 路径不在 c 桶（属本任务/其他任务/记录）→ 整批拒绝。
 
 断言：
-1. 无声明时 `run_check_scope` 报 `WF_WORKSPACE_UNRESOLVED` 并给两条出口；
+1. 无声明时 `run_check_scope` 不阻断，`scope_facts.ignored_foreign` 列出这些路径；
 2. 记录后 c 桶清空、x 桶列出被排除路径、交付面不变；
 3. 被排除文件内容变化 → 排除失效、路径回到 c；
 4. glob 与缺确认字段的声明被拒；
@@ -56,6 +57,14 @@ class WorkspaceExclusionTest(unittest.TestCase):
         _run(self.root, "init", "-q")
         (self.root / "pkg").mkdir()
         (self.root / "pkg" / "mine.py").write_text("base\n", encoding="utf-8")
+        # 项目数据：Check 的范围核对要求活基线与治理面可用；放进首个提交，避免它们自己成为外来路径
+        (self.root / ".wf").mkdir()
+        (self.root / ".wf" / "baseline.md").write_text(
+            "# 基线\n\n<!-- wf-governance:v1 -->\n```json\n"
+            '{"paths": [], "reason": "用例", "decided_by": "human:test", '
+            '"decided_at": "2026-12-02T00:00:00Z"}\n```\n', encoding="utf-8")
+        (self.root / ".wf" / "project-config.json").write_text(
+            '{"schema_version": 1}\n', encoding="utf-8")
         _run(self.root, "add", "-A")
         _run(self.root, "commit", "-qm", "base")
         self.baseline = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, check=True,
@@ -83,12 +92,41 @@ class WorkspaceExclusionTest(unittest.TestCase):
         records.write_json(path, payload or _declaration([".unipi/state.json"]))
         return scope.load_exclusion_declarations(str(path))
 
-    def test_without_declaration_the_check_reports_the_blocker_with_exits(self):
-        with self.assertRaises(check.CheckError) as caught:
-            check.run_check_scope(self.ctx, dict(self.task), [], None)
-        self.assertEqual(caught.exception.code, "WF_WORKSPACE_UNRESOLVED")
-        self.assertIn(".unipi/state.json", caught.exception.facts["unattributed_paths"])
-        self.assertTrue(caught.exception.facts["exits"])
+    def test_without_declaration_unrelated_foreign_stays_out_of_delivery(self):
+        """2026-12-02 人裁：无关外来改动默认忽略；不进交付面（端到端回显见
+        `full/repro/check-exclusion-persists.py` 的第一段）。"""
+        classified = scope.classify_candidates(self.root, dict(self.task))
+        self.assertIn(".unipi/state.json", classified["buckets"]["c"])
+        delivery = scope.delivery_set(self.root, dict(self.task), classified=classified)
+        self.assertNotIn(".unipi/state.json", delivery["paths"])
+        self.assertIn("pkg/mine.py", delivery["paths"])
+
+    def test_start_snapshot_splits_preexisting_from_new(self):
+        """开工快照是"无关外来"与"开工后新出现"的分界（2026-12-02 二次审查 a1/b-P1）。"""
+        # 旧记录缺 preexisting_uncommitted：fail-closed，全部按"开工后新出现"
+        classified = scope.classify_candidates(self.root, dict(self.task))
+        self.assertIn(".unipi/state.json", classified["new_since_start"])
+        # 开工快照登记了它：属开工前已存在，默认忽略
+        task = dict(self.task, entry_snapshot={"touch_paths": ["pkg/mine.py"],
+                                               "preexisting_uncommitted": [".unipi/state.json"]})
+        self.assertEqual(scope.classify_candidates(self.root, task)["new_since_start"], [])
+        # 开工后才出现的面外文件：不能证明无关
+        (self.root / "appeared-later.txt").write_text("x\n", encoding="utf-8")
+        again = scope.classify_candidates(self.root, task)
+        self.assertIn("appeared-later.txt", again["new_since_start"])
+        self.assertNotIn(".unipi/state.json", again["new_since_start"])
+
+    def test_preexisting_content_change_is_not_ignored(self):
+        """路径开工前就在，不代表内容没变：摘要比对把"本任务改写过的旧脏文件"识别出来。"""
+        state = scope.working_state(self.root, ".unipi/state.json")
+        task = dict(self.task, entry_snapshot={
+            "touch_paths": ["pkg/mine.py"],
+            "preexisting_uncommitted": [".unipi/state.json"],
+            "preexisting_digests": {".unipi/state.json": state}})
+        self.assertEqual(scope.classify_candidates(self.root, task)["new_since_start"], [])
+        (self.root / ".unipi" / "state.json").write_text('{"local": false}\n', encoding="utf-8")
+        again = scope.classify_candidates(self.root, task)
+        self.assertIn(".unipi/state.json", again["new_since_start"])
 
     def test_declaration_moves_the_path_to_the_excluded_bucket(self):
         entries, problems = self.entries()

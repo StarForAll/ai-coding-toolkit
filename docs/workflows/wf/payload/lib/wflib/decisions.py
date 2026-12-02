@@ -34,7 +34,7 @@ DOMAINS = {
     "stop_choice": ("commit", "keep", "reverse", "transfer"),
     # 提交授权（`stop`/`archive`/`task-abandon` 的 `commit_grants`）
     "commit_grant": ("commit",),
-    # 外部变更「已核对无影响」的人判（Check 的外部提交核对）
+    # 外部变更「已核对无影响」的结论（人签，或 AI 附 diff/验证证据；见 check._external_checked）
     "external_checked": ("已核对无影响", "核对无影响", "checked", "no-impact"),
     # 重复调试裁定（`debug-ruling-<verification_id>-<multiple>`）
     "debug_ruling": ("同一问题", "不同问题"),

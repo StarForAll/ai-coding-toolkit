@@ -462,7 +462,7 @@ AXES_PASS = {"standard": {"conclusion": "pass", "basis": "b"},
              "requirement": {"conclusion": "pass", "basis": "b"}}
 
 
-def write_notes(project, path, body=None, sid="sess-R", inputs=None):
+def write_notes(project, path, body=None, sid="sess-R", inputs=None, exclusion=None):
     """按**当前检查锚点**写双轴结论文件并返回路径（每次 Check 前重写）。
 
     结论绑定整份检查锚点（内容 + 规划版本 + 验收 + spec 版本 + 基线/配置）：骨架由
@@ -480,8 +480,10 @@ def write_notes(project, path, body=None, sid="sess-R", inputs=None):
                    if (semantic.get("object") or {}).get("kind") == "task" else None))
     if not task_id:
         raise Precondition(f"write_notes: {sid} 未绑定任务（{path}）")
-    _rc2, draft = H.cli(project, ["task-check", "--task", task_id, "--review-notes-draft", "--json"],
-                        sid=sid, inputs=inputs)
+    draft_args = ["task-check", "--task", task_id, "--review-notes-draft", "--json"]
+    if exclusion:
+        draft_args += ["--workspace-exclusion", exclusion]
+    _rc2, draft = H.cli(project, draft_args, sid=sid, inputs=inputs)
     skeleton = ((draft or {}).get("facts") or {}).get("draft") or {}
     if not skeleton.get("check_anchor"):
         raise Precondition(f"write_notes: {sid} 的 draft 缺少 check_anchor（{path}）")

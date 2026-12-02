@@ -232,9 +232,63 @@ def safe_write_target(root, rel: str) -> str:
     return target
 
 
+def _prefix_within(prefix, base):
+    """`prefix` 是否落在 `base` 之内（按段边界比较）。"""
+    base = base.rstrip("/")
+    return prefix == base or prefix.startswith(base + "/")
+
+
+def framework_asset_touch_errors(patterns, root=None):
+    """交付面不得含框架自有资产（设计稿 §7.1、机制稿 K5）。
+
+    `.wf/` 下只有 `protocol/project_data.json` 声明的项目数据可以作为交付路径；
+    安装记录登记的投放目标（含各平台 skill 副本）同样不是任务交付面。两者都可从
+    登记表稳定判断，因此在批准/开工入口拦截——而不是让计划改一份按 K5 永远不会被
+    Check 覆盖、不会进提交的安装副本（2026-12-02 四轮审查）。
+
+    纯通配起始的模式没有字面前缀，不在此判定；其 vendor 命中仍由 Check 的交付集合排除。
+    """
+    from . import protocol as protocol_mod
+
+    data = protocol_mod.project_data()
+    project_prefixes = tuple(data.get("prefixes") or ())
+    project_files = tuple(data.get("files") or ())
+    errors = []
+    installed = ()
+    if root is not None:
+        from . import scope as scope_mod
+        try:
+            installed = tuple(scope_mod.installed_asset_paths(root))
+        except Exception as exc:  # noqa: BLE001 — 失败要可见，不能静默降级（设计稿 §1.5）
+            errors.append((None, f"install record unreadable ({exc}); asset guard degraded — run wf repair"))
+        if not installed and os.path.exists(os.path.join(str(root), ".wf/install/installation.json")):
+            errors.append((None, "install record has no readable assets; asset guard degraded — run wf repair"))
+    for pattern in patterns or []:
+        try:
+            normalized = validate_glob(pattern)
+        except InvalidPath:
+            continue          # 非法 glob 由 touch_path_errors 归因
+        prefix = "/".join(literal_prefix(normalized)) or "."
+        # 纯通配起始（`**/*.py`、`**`）没有字面前缀：不能因为"恰好匹配到某个安装资产"
+        # 就拒绝整份业务计划；其 vendor 命中仍由 Check 的交付集合排除（机制稿 §3.1）。
+        if prefix in ("", "."):
+            continue
+        if prefix == ".wf" or prefix.startswith(".wf/"):
+            allowed = prefix in project_files or any(
+                _prefix_within(prefix, base) for base in project_prefixes)
+            if not allowed:
+                errors.append((pattern, "framework asset under .wf/ is not a task deliverable; "
+                                         "project data is allowed (protocol/project_data.json)"))
+                continue
+        if installed and any(match_path(normalized, target) for target in installed):
+            errors.append((pattern, "installed framework asset (skill/hook target) is not a "
+                                     "task deliverable"))
+    return errors
+
+
 def touch_path_errors(patterns, root=None):
     """批准/开工前的 touch_paths 检查；返回 [(pattern, reason)]。"""
-    errors = []
+    errors = list(framework_asset_touch_errors(patterns, root))
     for pattern in patterns:
         try:
             normalized = validate_glob(pattern)

@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from wflib import cli, decisions  # noqa: E402
+from wflib import cli, decisions, judgments  # noqa: E402
 
 
 def _choice_help():
@@ -38,6 +38,25 @@ class HelpDomainTest(unittest.TestCase):
         text = _choice_help()
         for stale in ("approve-light", "approve-complex", "mechanical"):
             self.assertNotIn(stale, text)
+
+
+class JudgmentKindDomainTest(unittest.TestCase):
+    """`judgments` 的 kind 取值域只有一个登记处（`KINDS`），帮助是派生不是手抄。
+
+    2026-12-02：帮助里的取值域此前是手写副本（`归属|关闭|…|框架改动`）。副本能过审，
+    但下一次加 kind 时帮助会静默落后——AI 按帮助写 kind、入口按 KINDS 拒，正是
+    「两处各写一份」的旧病。本用例锁住派生关系。
+    """
+
+    def test_help_kind_domain_equals_registry(self):
+        text = cli.COMMAND_HELP["judgments"]["inputs"]["--file"]["kind"]
+        domain = text.split("（", 1)[0]
+        self.assertEqual(domain.split("|"), list(judgments.KINDS))
+
+    def test_registry_entries_are_unique_and_non_empty(self):
+        self.assertEqual(len(set(judgments.KINDS)), len(judgments.KINDS))
+        for kind in judgments.KINDS:
+            self.assertTrue(kind.strip(), kind)
 
 
 if __name__ == "__main__":

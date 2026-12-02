@@ -323,8 +323,10 @@ class AttributionConsumptionTest(unittest.TestCase):
         from wflib import check
 
         task = {"attribution": {"decisions": [{"commit": "abcdef1234"}]}}
-        self.assertTrue(check._external_checked({"commit": "abcdef1234"}, [], task))
-        self.assertFalse(check._external_checked({"commit": "9999999"}, [], task))
+        matched, _problems = check._external_checked({"commit": "abcdef1234"}, [], task)
+        self.assertTrue(matched)
+        missing, _problems = check._external_checked({"commit": "9999999"}, [], task)
+        self.assertFalse(missing)
 
 
 class SpecPathListTest(unittest.TestCase):

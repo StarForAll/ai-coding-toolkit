@@ -37,8 +37,9 @@ class SingleRunTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="wf-single-run-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.task_dir = self.root / ".wf" / "tasks" / "t1"
+        self.task_dir = self.root / ".wf" / "tasks" / "t1-task"
         self.task_dir.mkdir(parents=True)
+        records.write_json(str(self.task_dir / "task.json"), {"id": "t1", "title": "t"})
         records.write_json(str(self.task_dir / "task.json"),
                            {"id": "t1", "title": "t", "status": "in_progress", "execution": {},
                             "plan": {"verifications": [_verification(0)]}})
@@ -88,40 +89,41 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class RunReuseTest(unittest.TestCase):
-    """Check 复用已记录运行（2026-12-02 盲审 #2）：内容与验证定义都没变才复用。"""
+class CheckAlwaysRerunsTest(unittest.TestCase):
+    """Check 不复用 `--run-verification` 的旧运行（2026-12-02 二次审查 a2）。
 
-    def _task(self):
-        return {"id": "t1", "plan": {"verifications": [_verification(0)]}}
+    复用判据只覆盖内容/定义/锚点，不覆盖命令实际读取的输入；一条匹配的旧运行不能
+    替当前输入作证。Check 执行段必须现场重跑，旧运行只作红证据/取证。
+    """
 
-    def _run(self, verification, digest, content="sha256:content"):
-        return {"verification_id": verification.get("id"),
-                "verification_digest": digest, "content_digest": content,
-                "invocation": verification.get("invocation"), "cwd": ".",
-                "exit_code": 0, "status": "passed", "started_at": "a", "ended_at": "b",
-                "evidence_ref": ".wf/tasks/t1/run-logs/x/v1.log"}
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="wf-no-reuse-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.task_dir = self.root / ".wf" / "tasks" / "t1-task"
+        self.task_dir.mkdir(parents=True)
+        records.write_json(str(self.task_dir / "task.json"), {"id": "t1", "title": "t"})
 
-    def test_matching_run_is_reused(self):
+    def test_matching_run_does_not_replace_execution(self):
         verification = _verification(0)
         digest = fingerprint.verification_digest(verification)
-        command = check._reusable_run(verification, [self._run(verification, digest)],
-                                      "sha256:content")
-        self.assertIsNotNone(command)
-        self.assertTrue(command["reused_run"])
-        self.assertEqual(command["status"], "passed")
+        recorded = {"verification_id": "v1", "verification_digest": digest,
+                    "content_digest": "sha256:content", "invocation": verification["invocation"],
+                    "cwd": ".", "exit_code": 0, "status": "passed",
+                    "started_at": "a", "ended_at": "b",
+                    "evidence_ref": ".wf/tasks/t1-task/run-logs/x/v1.log"}
+        task = {"id": "t1", "plan": {"verifications": [verification]},
+                "execution": {"verification_runs": [recorded]}}
+        state = {"anchor": "sha256:" + "a" * 64, "decisions": [],
+                 "parts": {"content_digest": "sha256:content"},
+                 "started": "2026-12-02T00:00:00.000000Z"}
+        commands = check.run_check_execute(_Ctx(self.root), task, state)
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn("reused_run", commands[0])
+        self.assertEqual(commands[0]["status"], "passed")
+        # 新日志落在本次 check-logs，而不是指向旧 run-logs
+        self.assertIn("check-logs", commands[0]["evidence_ref"])
 
-    def test_content_change_forces_rerun(self):
-        verification = _verification(0)
-        digest = fingerprint.verification_digest(verification)
-        self.assertIsNone(check._reusable_run(verification, [self._run(verification, digest)],
-                                              "sha256:other-content"))
 
-    def test_definition_change_forces_rerun(self):
-        verification = _verification(0)
-        self.assertIsNone(check._reusable_run(verification, [self._run(verification, "sha256:old")],
-                                              "sha256:content"))
-
-    def test_missing_content_digest_is_not_reused(self):
-        verification = _verification(0)
-        digest = fingerprint.verification_digest(verification)
-        self.assertIsNone(check._reusable_run(verification, [self._run(verification, digest)], None))
+if __name__ == "__main__":
+    unittest.main()

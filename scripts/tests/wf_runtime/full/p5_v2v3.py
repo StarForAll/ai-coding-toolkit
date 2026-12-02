@@ -40,7 +40,7 @@ def new_task(title, touch_paths, sid="sess-C", argv=("print(1)",)):
 ```
 """
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    # 2026-11-07：触碰 .wf/workflows/** 属契约面（复杂度②）→ 需三件套；用例本意是「维护组重叠」，
+    # 2026-12-02：框架资产不属交付面，重叠路径改用维护组回执里的共享文件 .gitignore；
     # 不是「轻量任务」，所以补齐 design/implement，保持断言对象不变。
     for name in ("design.md", "implement.md"):
         open(os.path.join(directory, name), "w", encoding="utf-8").write(
@@ -56,7 +56,7 @@ def approve(task_id, digest, gen, sid="sess-C", plan=None):
              "artifacts": wfdrive.plan_artifacts(f"approve {task_id}"),
              "subject": f"approve {task_id}", "choice": "approve", "reason": "用例"}
     # 分级由人的决定承载（0.0.2 起复杂分级缺 plan.complexity 即拒）；
-    # V3 任务触碰 .wf/workflows/** 属契约面，必须显式 human-complex；V2 走轻量提议即可。
+    # V3 任务显式按复杂批准（本用例只测维护组重叠，不测分级提议）。
     if plan:
         entry["plan"] = dict(plan)
     json.dump([entry], open(path, "w"), ensure_ascii=False)
@@ -108,7 +108,7 @@ count = git("log", "--format=%s").count(f"wf: archive {task_v2}")
 rec("V2", "归档提交不重复", "同一任务仅一条 archive 提交", f"count={count}", count == 1)
 
 # ---------- V3(b)：重叠任务被维护组挡住 ----------
-task_v3, gen_v3, digest_v3 = new_task("V3 重叠维护组用例", [".wf/workflows/task-flow.md", ".wf/v3.txt"],
+task_v3, gen_v3, digest_v3 = new_task("V3 重叠维护组用例", [".gitignore", "pkg/v3.txt"],
                                       sid="sess-D")
 rc, payload, _ = approve(task_v3, digest_v3, gen_v3, sid="sess-D", plan={"complexity": "complex"})
 rec("V3", "创建并批准重叠任务", "pass", (payload or {}).get("code"), rc == 0)

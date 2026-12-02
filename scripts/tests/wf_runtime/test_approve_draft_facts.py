@@ -90,6 +90,29 @@ class ApproveDraftFactsTest(unittest.TestCase):
         self.assertEqual(facts["complexity_proposal"]["value"], "light")  # 机器提议仍是事实
         self.assertEqual(facts["draft_complexity"], "complex")
 
+    def test_draft_repairs_are_per_field(self):
+        """F1（2026-12-02）：草稿把机检问题摊成逐项可修清单（字段路径 + 当前值 + 期望形状）。
+
+        人签字前一次改干净；不再"批准后才发现模板占位/机读块占位"。
+        """
+        prd = (self.task_dir / "prd.md")
+        text = prd.read_text(encoding="utf-8")
+        text = text.replace('"cwd": "."', '"cwd": "__WF_REQUIRED__"', 1)
+        prd.write_text("# t\n\n{{WF_REQUIRED:goal}}\n" + text, encoding="utf-8")
+        with self.assertRaises(tasks.TaskError) as caught:
+            self.draft()
+        error = caught.exception
+        self.assertEqual(error.code, "WF_TEMPLATE_INCOMPLETE")
+        repairs = error.facts["repairs"]
+        self.assertTrue(repairs)
+        text_body = json.dumps(repairs, ensure_ascii=False)
+        self.assertIn("{{WF_REQUIRED:goal}}", text_body)
+        self.assertIn("/verifications/0/cwd", text_body)
+        self.assertIn("__WF_REQUIRED__", text_body)
+        for item in repairs:
+            self.assertEqual(set(item), {"where", "got", "expect", "fix"})
+        self.assertIn("repairs[0]", error.next)
+
     def test_draft_rejects_unknown_complexity(self):
         with self.assertRaises(tasks.TaskError) as caught:
             self.draft(complexity="huge")

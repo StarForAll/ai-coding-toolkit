@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""629.s1.c4：开工期分类器用「未开工回退到的 plan.touch_paths」划分未提交路径。
+"""开工期分类器：面内未提交改动属本任务，面外无关改动默认忽略并报告。
 
-obligation（§96 ① s1 × c4）：`task-start` 对普通任务要按批准触碰面分桶——
-面内的未提交改动是 e（本任务自己的活，允许开工），面外的未归属改动是 c（别的活，必须阻断）。
+obligation（2026-12-02 人裁）：`task-start` 按批准触碰面分桶——面内未提交改动是 e（本任务
+自己的活）；面外未归属改动是 c，但**不再阻断**，只作为 `ignored_foreign` 事实报告，不进交付。
 
-注入形态：未开工不回退 plan（批准面变空）→ 面内改动被打成 c，合法开工被误拦。
+注入形态：把开工结果的 `ignored_foreign` 注入成空 → "报告无关外来改动"的断言变红。
 """
 import hashlib
 import json
@@ -55,32 +55,27 @@ def check():
     open(os.path.join(project, "notes.txt"), "w").write("n\n")    # 批准面外
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"),
-                '    if snapshot is None and not started:\n'
-                '        # 未开工：记录默认就带 `entry_snapshot: null`，此时才允许回退 plan\n'
-                '        return list((task.get("plan") or {}).get("touch_paths") or [])\n',
-                '    if snapshot is None and not started:\n'
-                '        return []  # 注入：未开工不回退 plan（批准面变空）\n')
+                '            ignored_foreign = [path for path in classified["buckets"]["c"]\n'
+                '                               if path not in unattributed_new]',
+                '            ignored_foreign = []  # 注入：不报告无关外来改动')
     task_id = approved_not_started(project, root)
     problems = []
 
-    # ① 面外未归属改动存在 → 开工必须阻断，且只点名 notes.txt
+    # ① 面外未归属改动存在 → 开工照常成立，只把它作为 ignored_foreign 报告
     rc, payload = H.cli(project, ["task-start", "--task", task_id, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     H.require_business_code(payload, rc)
-    H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK",
-                        "WF_WORKSPACE_UNRESOLVED", "s1.c4 面外改动")
     facts = (payload or {}).get("facts") or {}
-    if rc == 0:
-        problems.append("面外未归属改动存在时仍开工")
-    elif facts.get("unattributed_paths") != ["notes.txt"]:
-        problems.append(f"阻断项不是 ['notes.txt']：{facts.get('unattributed_paths')}")
-
-    # ② 清掉面外改动后，面内未提交改动属本任务 → 开工成立
-    os.remove(os.path.join(project, "notes.txt"))
-    rc, payload = H.cli(project, ["task-start", "--task", task_id, "--json"], sid=SID,
-                        inputs={"generation": H.generation(project)})
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
-        problems.append(f"面内未提交改动导致开工被拒：{(payload or {}).get('code')}")
+        problems.append(f"面外无关改动仍阻断开工：{(payload or {}).get('code')} "
+                        f"{json.dumps(facts, ensure_ascii=False)[:400]}")
+    elif facts.get("ignored_foreign") != ["notes.txt"]:
+        problems.append(f"ignored_foreign 不是 ['notes.txt']：{facts.get('ignored_foreign')}")
+
+    # ② 面内未提交改动仍按本任务开工（不因"忽略无关路径"放松面内识别）
+    if rc == 0 and not any(item == "pkg/**" for item in
+                           ((facts.get("entry_snapshot") or {}).get("touch_paths") or [])):
+        problems.append(f"批准触碰面未进开工快照：{(facts.get('entry_snapshot') or {}).get('touch_paths')}")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

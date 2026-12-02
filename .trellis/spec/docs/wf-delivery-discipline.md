@@ -140,7 +140,9 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 | `execution.actions[].result` | `pending→done|waived`，由 `--decision` 的 `action_result` 域派生 | `WF_SEMANTIC_DECISION`（`pending_actions`） |
 | `execution.human_points` | 步骤内人判点，须有整词覆盖其 id 的决定 | `WF_SEMANTIC_DECISION`（`missing_human_points`） |
 | `execution.verifications` | 声明摘要；同 id 必须在**已批准 plan** 里 | `WF_SEMANTIC_DECISION`（`declared_verification_not_in_plan`，出口回 Plan） |
-| `execution.verification_runs[]` | 单次运行：`verification_id/verification_digest/invocation/cwd/exit_code/status/at/log` | 只回报运行事实，不判 pass |
+| `execution.verification_runs[]` | 单次运行：`{verification_id, verification_digest, content_digest, session_key, head, invocation, cwd, exit_code, status, at, log, evidence_ref}`；`content_digest`/`session_key`/`head` 是运行时的内容、会话与**运行前** HEAD 事实 | 只回报运行事实，不判 pass；外部提交证据另核 head 祖先 |
+
+**规划绑定（2026-12-02 六/八/九轮）**：本次传入的步骤动作结果/人判答复在任务已有规划面时，必须带匹配的 `plan_version` 或批准对象摘要 `object_digest`；两者都缺的按 legacy 只接受于尚无规划面的任务，不当作当前答复。`record_human_point_decisions` 落盘时补客观绑定，并只记录通过该过滤的答复，避免旧决定被补上当前版本后洗白。
 
 ### 4. Validation & Error Matrix
 
@@ -154,6 +156,8 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 | 单次运行：`kind=manual` | `WF_SEMANTIC_DECISION`（改用 `--decision`） |
 | 单次运行与 `--decision/--review-notes/--workspace-exclusion` 同给 | `WF_USAGE_INVALID`（用法登记一处） |
 | 运行期间任务身份变化（暂停/挂起/重批/另一次 Check） | `WF_CHECK_STALE` |
+| 步骤决定带旧 `plan_version`/`object_digest`（任务已有规划面） | 动作保持 pending / 人判点未答复（`pending_actions`/`missing_human_points`） |
+| 步骤决定两者都不带（任务已有规划面） | 同上；legacy 只接受尚无规划面的任务 |
 
 ### 5. Good / Base / Bad
 
@@ -171,6 +175,7 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 | `canonical` 不折叠语义不同的取值；`subject` 整词覆盖 | `test_decision_canonical` |
 | CLI 端到端（双模）：不写 check/history、与 `--decision` 互斥 | repro `single-verification-run` |
 | 实例内任务走完契约并通过 Check | repro `instance-task-phases` |
+| 旧版本本次决定、无绑定动作决定均不生效；旧版本落盘答复不复用 | `test_step_contract`（2026-12-02 六/八/九轮） |
 
 ### 7. Wrong vs Correct
 
@@ -200,6 +205,26 @@ findings = gates.evaluate(ctx, task, "before_check")
 **同类路径一起核**：同一动作在普通任务与实例内任务两条路径共享时，两个中断窗口同一批检查（实例游标的移动放在最后）。
 
 **反例（本轮实测）**：普通任务返工在 `_finish_task_action` 之后中断 → `suspended=true / paused=false / writer=held`，重入被"已挂起"拒；实例内分支先移游标 → T 既不能重入、复评又永远等未完成动作。
+
+## 5d. 新增"某类路径不可作交付面"判定前，先查夹具与候选审计的耦合（2026-12-02）
+
+**Trigger**：想在批准/开工/Check 增加一条按路径形态判定的门禁（例："框架自有资产不得写进
+`touch_paths`"）。
+
+**先做两步只读核查**：
+
+1. `grep -rn '<路径形态>' scripts/tests` 找出把它当**测试代理**的夹具；
+2. 在 `scripts/tests/wf_runtime/full/candidate-audit.json` 里查这些脚本是否登记了 `script_sha256`。
+
+**为什么**：登记过的脚本一改字节，T0 会在"没有候选/tag"时直接红；重生成审计需要"已提交候选 + 重跑
+candidate 模式"（§8 第 8 条），手改审计记录等于伪造证据。
+
+**规则**：
+- 夹具与候选审计必须**同批**改；不能只在产品侧加门禁、把夹具留红。
+- 若判定的正确性依赖改这类夹具，而本轮又没有候选可用，就只落**指引**部分（把判断与后果写在使用点），
+  机制化登记为下一轮候选；不要留下"批准通过、开工必拒"的两面不一致，也不要为此放宽判据。
+- 反例（本轮实测）：`.wf/lib/** 不可作交付面` 的判定在 `full/r54_tests.py` 上直接红——它用
+  `.wf/lib/wflib/gates.py` 代理契约面，而该脚本的字节绑定候选审计。
 
 ## 6. "有实现、无断言" = 未验证，必须登记或补断言
 

@@ -95,6 +95,60 @@ class StepContractCheckTest(unittest.TestCase):
         task, contract = self._check([{"subject": "write", "choice": "done"}])
         self.assertIn("missing_human_points", _kinds(contract))
 
+    def test_recorded_human_decision_is_reused(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        task["execution"]["human_decisions"] = [
+            {"subject": "approve-write", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "b" * 64},
+            {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "b" * 64},
+        ]
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"],
+            [{"subject": "write", "choice": "done", "plan_version": "sha256:" + "b" * 64}])
+        self.assertEqual(contract["problems"], [])
+
+    def test_unbound_action_decision_is_ignored_when_plan_exists(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"], [{"subject": "write", "choice": "done"}])
+        self.assertIn("pending_actions", _kinds(contract))
+
+    def test_stale_action_decision_is_ignored(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"],
+            [{"subject": "write", "choice": "done", "plan_version": "sha256:" + "a" * 64}])
+        self.assertIn("pending_actions", _kinds(contract))
+
+    def test_stale_human_point_answer_is_ignored(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        contract = check.check_step_contract(_Ctx(), task, task["plan"], [
+            {"subject": "write", "choice": "done"},
+            {"subject": "approve-write", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "a" * 64},
+            {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "a" * 64},
+        ])
+        self.assertIn("missing_human_points", _kinds(contract))
+
+    def test_recorded_answer_for_old_plan_is_not_reused(self):
+        task = _task_with_contract()
+        task["plan"]["version"] = "sha256:" + "b" * 64
+        task["execution"]["human_decisions"] = [
+            {"subject": "approve-write", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "a" * 64},
+            {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
+             "plan_version": "sha256:" + "a" * 64},
+        ]
+        contract = check.check_step_contract(
+            _Ctx(), task, task["plan"], [{"subject": "write", "choice": "done"}])
+        self.assertIn("missing_human_points", _kinds(contract))
+
     def test_declared_verification_must_be_in_plan(self):
         task, contract = self._check(DONE, plan={"verifications": []})
         self.assertIn("declared_verification_not_in_plan", _kinds(contract))
