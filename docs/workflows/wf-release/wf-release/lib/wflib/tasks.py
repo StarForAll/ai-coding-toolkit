@@ -2474,7 +2474,7 @@ def step_acceptance_problems(execution, plan):
     return problems
 
 
-def step_verification_problems(execution, plan):
+def step_verification_problems(execution, plan, root=None):
     """实例步骤声明的验证经**落点 id** 镜像进已批准 plan（批准时核）。
 
     声明 id 是定义侧身份（步骤内人签对象、替代映射等都在定义侧消费）；plan 侧引用键是
@@ -2500,6 +2500,30 @@ def step_verification_problems(execution, plan):
                              "reason": "consume_at mismatch",
                              "required": item.get("consume_at"),
                              "approved": target.get("consume_at")})
+        # 定义声明的验证不能被计划改成可选：固定定义复用质量标准（机制稿 §2.4）。
+        if target.get("required") is False:
+            problems.append({"id": item["id"], "resolved": resolved,
+                             "reason": "definition-declared verification cannot be optional in the plan",
+                             "approved": target.get("required")})
+        # existing_project 的调用必须与项目文件声明一致：同名不等于同一检查
+        # （2026-12-02 盲审 #8）。定义侧声明了 invocation 时逐项比对。
+        stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else {}
+        if (root and item.get("source") == "existing_project"
+                and stored.get("kind") == "project_file" and stored.get("path")):
+            import types as _types
+
+            from . import check as _check_mod
+            _ctx_like = _types.SimpleNamespace(root=str(root))
+            entries, _problems = _check_mod.project_file_verifications(_ctx_like, stored["path"])
+            declared_entry = next((entry for entry in entries
+                                   if str(entry.get("id")) == str(resolved)), None)
+            if declared_entry is not None:
+                wanted = declared_entry.get("invocation")
+                got = target.get("invocation")
+                if isinstance(wanted, dict) and wanted and wanted != got:
+                    problems.append({"id": item["id"], "resolved": resolved,
+                                     "reason": "plan invocation differs from the project-declared verification",
+                                     "declared": wanted, "plan": got})
     return problems
 
 
@@ -2526,6 +2550,30 @@ def _replan_failure_facts(ctx, path, applied):
             "或 task-abandon 放弃该任务",
         ])
         raise TaskError(exc.code, facts, next_=exc.next) from exc
+
+
+def remove_untouched_template_artifacts(ctx, path, names=("design.md", "implement.md")):
+    """删除**未改动的模板副本**（轻量任务 PRD-only 的占位清理，2026-12-01 盲审 #2）。
+
+    判据是可机械核实的同一事实：文件与 `.wf/templates/task/<name>` 逐字节相同且仍含
+    `{{WF_REQUIRED:` 占位。编辑过的文件不是占位——保留给人处置，不再按"含任一占位"
+    整份删除。调用点必须在批准成功之后。返回被删文件名列表。
+    """
+    template_dir = join(ctx.root, ".wf/templates/task")
+    removed = []
+    for name in names:
+        target = join(path, name)
+        try:
+            with open(target, "rb") as handle:
+                target_bytes = handle.read()
+            with open(join(template_dir, name), "rb") as handle:
+                template_bytes = handle.read()
+        except OSError:
+            continue
+        if b"{{WF_REQUIRED:" in target_bytes and target_bytes == template_bytes:
+            os.remove(target)
+            removed.append(name)
+    return removed
 
 
 def cmd_task_approve(ctx, args):
@@ -2586,6 +2634,19 @@ def cmd_task_approve(ctx, args):
                                  "exits": _conflict_exits,
                                  "reason": "human-signed ids overlap: one decision would cover "
                                            "both items; give them non-overlapping ids"})
+            # 实例镜像检查（2026-12-01 盲审 #6）：草稿已经读到 PRD 机读块与固定步骤契约，
+            # 正式批准入口用的同一判据可以在这里先跑——不把"签字后才发现漏镜像"留给人返工。
+            _draft_step_accept = step_acceptance_problems(task.get("execution"), _block)
+            if _draft_step_accept:
+                problems.append({"instance_step_acceptance": _draft_step_accept,
+                                 "reason": "instance step acceptance not mirrored in plan.acceptance",
+                                 "exits": ["把定义步骤的 acceptance（同 id 与 verification_ids）"
+                                           "写进 PRD 机读块后再批准"]})
+            _draft_step_verify = step_verification_problems(task.get("execution"), _block, ctx.root)
+            if _draft_step_verify:
+                problems.append({"instance_step_verifications": _draft_step_verify,
+                                 "reason": "instance step verifications not mirrored in plan.verifications",
+                                 "exits": ["把定义步骤验证的落点 id 与 consume_at 写进 PRD 机读块后再批准"]})
         if problems:
             _definition_conflict = any(item.get("definition_owned") for item in problems
                                        if isinstance(item, dict))
@@ -2866,7 +2927,7 @@ def cmd_task_approve(ctx, args):
                     "problems": _step_problems,
                     "exits": ["把定义步骤的 acceptance（同 id 与 verification_ids）写进 PRD 机读块的 acceptance，"
                               "再重新批准"]})
-            _verification_problems = step_verification_problems(task.get("execution"), block)
+            _verification_problems = step_verification_problems(task.get("execution"), block, ctx.root)
             if _verification_problems:
                 _exits = ["把定义步骤的 verification id 与 consume_at 写进 PRD 机读块的 verifications，"
                           "再重新批准"]
@@ -2906,19 +2967,6 @@ def cmd_task_approve(ctx, args):
                     "contract_changes": plan_decision.get("contract_changes"),
                     "exits": ["把决定 plan.complexity 写成 complex（或删掉 contract_changes 声明）后重批",
                               "复杂分级会要求三件套与外部审查，不能按 light 推进"]})
-            if complexity == "light":
-                # 轻量任务 PRD-only：模板目录带出的 design/implement 占位不是批准产物，
-                # 归档记录不应带着 {{WF_REQUIRED:...}} 进入历史（2026-11-30 盲审 3）。
-                for _name in ("design.md", "implement.md"):
-                    _placeholder = join(path, _name)
-                    try:
-                        with open(_placeholder, "r", encoding="utf-8") as _handle:
-                            _text = _handle.read()
-                    except OSError:
-                        continue
-                    if "{{WF_REQUIRED:" in _text:
-                        os.remove(_placeholder)
-                        _removed_placeholders.append(_name)
             if complexity not in ("light", "complex"):
                 raise TaskError("WF_PATH_INVALID", {"reason": "complexity must be light|complex"})
             # 来源如实声明（2026-11-25 第四轮复审 F1）：决定与 inputs 都没有该值时，取值来自机器提议，
@@ -3001,6 +3049,11 @@ def cmd_task_approve(ctx, args):
                 "acceptance_ids": [item.get("id") for item in block["acceptance"] if isinstance(item, dict)],
             })
             task["plan"] = plan
+            # 升为复杂时清掉轻量默认知识记录：旧默认不能替复杂任务完成知识处置
+            # （2026-12-02 盲审 #5）。
+            if complexity == "complex" and isinstance(task.get("knowledge"), dict) \
+                    and task["knowledge"].get("default"):
+                task["knowledge"] = None
             execution = task.setdefault("execution", {})
             human = execution.setdefault("human_decisions", [])
             for decision in decisions:
@@ -3030,6 +3083,11 @@ def cmd_task_approve(ctx, args):
                 ctx, path, task, "task.transition", holder,
                 {"task": task_id, "phase": "plan", "action": "approve", "plan_version": version}, action,
             )
+            # 轻量任务 PRD-only 的占位清理：批准已成功之后再做（2026-12-01 盲审 #2：
+            # 删文件是批准后的清理，不是校验前的副作用——此前"含任一占位即删"跑在降级
+            # 校验之前，人拒绝降级时已起草的 design/implement 已被删掉且不可恢复）。
+            if complexity == "light":
+                _removed_placeholders.extend(remove_untouched_template_artifacts(ctx, path))
         _warnings = _approval_warnings(complexity, confirmed_source, tdd, tdd_source,
                                        plan.get("review_environment"))
         _direct = [str(item.get("id")) for item in block["acceptance"]
@@ -3106,9 +3164,17 @@ def _run_start_verifications(ctx, task):
     """
     from . import check as check_mod
 
+    plan = task.get("plan") or {}
+    referenced = check_mod._referenced_verification_ids(plan)
     results = []
-    for verification in (task.get("plan") or {}).get("verifications") or []:
+    for verification in plan.get("verifications") or []:
         if verification.get("consume_at") != "start":
+            continue
+        # 可选（required=false）且未被验收项引用的补充验证不属于开工门禁：
+        # 就绪/执行/证据复核三处共用 check._must_run_verification（2026-12-01 盲审 #6——
+        # 此前开工只按 consume_at 收集，可选诊断缺工具就会让整个任务无法开工，
+        # 而同一验证放在 Check 阶段按可选项处理）。
+        if not check_mod._must_run_verification(verification, referenced):
             continue
         invocation = verification.get("invocation") or {}
         if invocation.get("kind") == "manual":
@@ -3116,10 +3182,10 @@ def _run_start_verifications(ctx, task):
                             "status": "human_required",
                             "criterion": invocation.get("criterion")})
             continue
-        ready, reason = check_mod._argv_ready(ctx.root, invocation)
+        cwd = verification.get("cwd") or "."
+        ready, reason = check_mod._argv_ready(ctx.root, invocation, cwd)
         if not ready:
             raise TaskError("WF_VERIFICATION_UNREADY", {"verification_id": verification.get("id"), "reason": reason})
-        cwd = verification.get("cwd") or "."
         workdir = ctx.root if cwd == "." else join(ctx.root, cwd)
         argv = list(invocation.get("argv") or [])
         # 开工验证在项目锁内执行：没有超时界的话，一条挂起的命令会把所有依赖同一把锁的
@@ -3160,9 +3226,19 @@ def _run_start_verifications(ctx, task):
 
 
 def _start_verification_ids(task):
-    """`consume_at=start` 的验证 id 列表（机制稿 §7.1 验证声明的首个消费时点）。"""
-    return [item.get("id") for item in (task.get("plan") or {}).get("verifications") or []
-            if isinstance(item, dict) and item.get("consume_at") == "start"]
+    """`consume_at=start` 且**必须执行**的验证 id 列表（机制稿 §7.1 的首个消费时点）。
+
+    可选且未被验收引用的补充验证不在此列（与 `check._must_run_verification` 同一判据，
+    2026-12-01 盲审 #6）：否则开工证据清单会要求一条根本不必执行的验证留下结果，
+    同一验证放在 Check 阶段却按可选项处理。
+    """
+    from . import check as check_mod
+
+    plan = task.get("plan") or {}
+    referenced = check_mod._referenced_verification_ids(plan)
+    return [item.get("id") for item in plan.get("verifications") or []
+            if isinstance(item, dict) and item.get("consume_at") == "start"
+            and check_mod._must_run_verification(item, referenced)]
 
 
 def _start_verification_evidence(task, action):
@@ -4507,6 +4583,15 @@ def _single_verification(ctx, task_id, verification_id):
             _facts, _next = pause_suspend_refusal(task, "再重跑 task-check --run-verification")
             raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
                             next_=_next)
+        # 单项验证只执行**当前仍有效批准**里的命令：task-replan 已清批准后，旧规划的命令
+        # 不能继续被执行并留痕（2026-12-02 盲审 #5）。
+        if not _is_approved_plan(task, ctx.root):
+            raise TaskError("WF_APPROVAL_MISSING", {
+                "reason": "single verification run requires a current approved plan",
+                "phase": task.get("phase"),
+                "exits": ["重新 `task-approve` 批准当前规划后再跑",
+                          "replan 后的新规划先完成批准，再跑 --run-verification"],
+            }, next_="先重新批准规划")
     try:
         _task_after, entry = check_mod.run_single_verification(ctx, task, verification_id)
     except check_mod.CheckError as exc:
@@ -4628,7 +4713,15 @@ def cmd_task_check(ctx, args):
         # _parse_review_notes 判为非法 conclusion）。
         path = _require_task_dir(ctx, task_id)
         task_record = records.load_json(os.path.join(path, "task.json")) or {}
+        # 结论绑定**整份检查锚点**（内容 + 规划版本 + 验收摘要 + spec 版本 + 基线/配置）：
+        # 只绑交付字节时，replan 换验收或 spec 更新（字节不变）仍会沿用旧结论
+        # （2026-12-02 盲审 #5）。锚点由 draft 现算，Check 定稿段比对。
+        _anchor, _parts = check_mod.current_anchor(ctx, task_record)
         skeleton = {
+            "check_anchor": _anchor,
+            # 结论绑定本次交付内容（2026-12-02 盲审 #4）：Check 会核该摘要与当前交付是否一致，
+            # 修复后沿用旧 notes 会被拒——重新取骨架即可。
+            "content_digest": check_mod.object_content_digest(ctx, task_record),
             "standard": {
                 "conclusion": "TODO（pass|fail|undecided）",
                 "basis": "TODO（依据：规范/契约条款与核对结果）",
@@ -4698,18 +4791,8 @@ def cmd_task_check(ctx, args):
                                  "missing": _missing,
                                  "exits": ["把 `.wf/baseline.md` 与 `.wf/project-config.json` 一起纳入 baseline-apply 提案并请人批准"]},
                                 next_="补齐 baseline-apply 覆盖范围后重新 Check")
-            _changed = []
-            for _path, _digest in (_applied.get("digests") or {}).items():
-                _current = (fingerprint.item(ctx.root, _path) or {}).get("digest")
-                if _current != _digest:
-                    _changed.append({"path": _path, "approved": _digest, "current": _current})
-            if _changed:
-                raise TaskError("WF_SEMANTIC_DECISION",
-                                {"reason": "baseline/config changed after the approved proposal",
-                                 "changed": _changed,
-                                 "exits": ["重新 baseline-apply 预览+人批当前内容，再重跑 task-check",
-                                           "或把内容恢复到已批准摘要"]},
-                                next_="先让当前 baseline/config 重新经人批准，再 Check")
+            # 摘要与当前内容的比对不在本入口重复实现：`check.run_check_scope` 对**所有任务**
+            # 按本任务交付面核已批摘要（2026-12-01 盲审 #1 的唯一实现点）。
         _snapshot = task.get("entry_snapshot") or {}
         _current_plan = (task.get("plan") or {}).get("version")
         _snapshot_paths = set(_snapshot.get("touch_paths") or [])
@@ -4742,6 +4825,9 @@ def cmd_task_check(ctx, args):
         _apply_debug_inputs(task, decisions, ctx.root, ctx.debug_threshold())
         # 动作结果由决定派生、且门禁按它判待办：必须在门禁求值**之前**落进内存态
         check_mod.apply_decisions_to_actions(ctx, task, decisions)
+        # 人判点答复落进 execution.human_decisions（机制稿 §1.3 的既有承载位）：
+        # 只记人来源的答复，正式记录才能还原"人当时选了什么"（2026-12-01 盲审 #1）。
+        check_mod.record_human_point_decisions(task, decisions)
         findings = gates.evaluate(ctx, task, "before_check")
         blocking = [item for item in findings if item["status"] == "missing"]
         if blocking:
@@ -4777,6 +4863,9 @@ def cmd_task_check(ctx, args):
         # 否则定稿段会把准备段算出的结果丢掉（十轮收敛项）。
         if state.get("step_contract"):
             check_mod.apply_action_results(fresh, state["step_contract"])
+        # 人判点答复同样按决定重放：准备段写的是内存态，定稿重读盘上记录后必须补写，
+        # 否则正式记录丢失人判答复、重检会再次要求同一问题（2026-12-02 盲审 #5）。
+        check_mod.record_human_point_decisions(fresh, decisions)
         before_identity = check_identity(task)
         after_identity = check_identity(fresh)
         if after_identity != before_identity:
@@ -4831,6 +4920,9 @@ def cmd_task_check(ctx, args):
         next_=next_hint,
         facts={"check": check["id"], "anchor": check["anchor"], "object_paths": facts.get("object_paths"),
                "acceptance_results": check["acceptance_results"], "commands": check["commands"],
+               # 已读但过期/extracted 的 spec 是事实面（2026-12-01 盲审 #4）：Check 不阻断，
+               # 但 AI 与 finish 人判都要看得见——成功 facts 也回显同一份覆盖核对。
+               "spec": check.get("spec_review"),
                "control_assertion": assertion,
                # vendor_dirty 消费点（2026-11-21 批C）：框架自有改动不入交付/审查，但必须可见——
                # 非阻断；出现时由人确认归属（回源仓库立项），不能悄悄并入业务任务。
@@ -5922,11 +6014,18 @@ def _archive_draft(ctx, task_id):
     ruled_different = [{"subject": subject, "choice": choice}
                        for subject, choice in sorted(_debug_rulings.items())
                        if choice == "不同问题"]
+    # 已读但过期/extracted 的 spec 是 finish 人判的输入（设计稿 §6.4）：Check 不再阻断，
+    # 但人签"已了解结果与未核实项"前必须看得见它们（2026-12-01 盲审 #4）。
+    from . import check as check_mod
+
+    _coverage = check_mod._spec_coverage(ctx, task, [])
+    spec_stale = _coverage.get("stale_curated") or []
     return {
         "title": task.get("title"),
         "entries": entries,
         "pilot_sampling_pending": not sampling_mod.selection(task)["picks"],
         "debug_ruled_different": ruled_different,
+        "spec_stale": spec_stale,
     }
 
 
@@ -7834,6 +7933,10 @@ def stop_work(ctx, decisions, choice):
         # `.wf/tasks/<本任务>/**` 控制记录与 a 桶回执路径，直接拿它判会把"没有业务 WIP 的
         # 正常收工"误拒（2026-11-28 外审 A2-2）。b 桶控制记录、a 桶本任务回执都不算待处置。
         touch = approved_touch_paths(task)
+        # 单点扩面授权（authorize record choice=expand）与分类器同一来源：这些路径虽然不在
+        # 批准触碰面内，但已进交付桶 e，收工覆盖核对必须认它们（2026-12-01 盲审 #6——
+        # 此前扩面文件进得了交付，`stop --keep` 却因"超出原 touch_paths"被拒）。
+        expand_patterns = scope.expansion_patterns(ctx.root, task)
         receipts = task_receipts(ctx.root)
         classified = scope.classify_candidates(ctx.root, task, receipts=receipts)
         dirty = set(scope.uncommitted_paths(ctx.root))
@@ -7853,7 +7956,11 @@ def stop_work(ctx, decisions, choice):
                 raise TaskError("WF_PATH_INVALID", {"reason": str(exc), "path": relative})
 
         def covered(candidate, patterns):
-            return any(candidate == pattern or paths_mod.match_path(pattern, candidate) for pattern in patterns)
+            if any(candidate == pattern or paths_mod.match_path(pattern, candidate) for pattern in patterns):
+                return True
+            # 扩面授权的匹配与 classifier 的 `_expand_hit` 同口径（前缀或 glob）。
+            return any(candidate == pat or candidate.startswith(pat + "/")
+                       or paths_mod.match_path(pat, candidate) for pat in expand_patterns)
 
         unlisted = [item for item in pending if not covered(item, paths)]
         if unlisted:

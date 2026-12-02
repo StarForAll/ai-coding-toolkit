@@ -738,6 +738,15 @@ def _expand_authorization_patterns(root, task):
     return _authorize_mod.declared_patterns(payload)
 
 
+def expansion_patterns(root, task):
+    """已入库 `expand` 确认声明的路径模式（公开入口；分类与收工覆盖共用同一实现）。
+
+    2026-12-01 盲审 #6：单点扩面授权的文件会被分类进交付桶 `e`，但收工的覆盖核对
+    只看批准触碰面时会把它们判成 unlisted——授权进得了交付、却保留不了。
+    """
+    return _expand_authorization_patterns(root, task)
+
+
 def classify_candidates(root, task, receipts=None):
     """返回 {a: [...], b: [...], c: [...], d: [...], e: [...], f: [...], facts...}。"""
     task_id = task.get("id")

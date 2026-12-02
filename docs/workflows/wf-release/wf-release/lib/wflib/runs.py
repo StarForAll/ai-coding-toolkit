@@ -1595,11 +1595,22 @@ def _creation_file(args):
     return loaded
 
 
-def _preparation_problems(root, workflow_id, key, definition_rel):
-    """准备范围重核（机制稿 §1.4、§7.2）：本会话确有该定义的有效准备记录。"""
+def _preparation_problems(root, workflow_id, key, definition_rel,
+                          confirmed_digest=None, current_digest=None):
+    """准备范围重核（机制稿 §1.4、§7.2）：本会话确有该定义的有效准备记录。
+
+    例外（2026-12-02 盲审 #7）：**纯选用已入库定义**不要求本会话的准备记录——创建决定
+    已由人确认确切版本、输入与步骤适用性，且定义文件在 git 里没有未提交修改（不是本会话
+    临时编辑出来的）。准备授权保护的是"编辑定义"的写权范围，不是"选用"。
+    """
     problems = []
     record = records.load_json(preparation_path(root, workflow_id), None)
     if not isinstance(record, dict):
+        if confirmed_digest and current_digest and confirmed_digest == current_digest:
+            from . import scope as _scope_mod
+            _code, dirty = _scope_mod.git(root, "status", "--porcelain", "--", definition_rel)
+            if not (dirty or "").strip():
+                return []
         problems.append({"reason": "no preparation record for this definition",
                          "exit": f"先跑 definition prepare --id {workflow_id}"})
         return problems
@@ -1806,7 +1817,8 @@ def create(ctx, args):
             "definition": definition_rel, "creation_digest": creation_digest(creation),
             "exits": ["由人出具 choice=创建实例 的决定（object_digest 取创建输入摘要）后重跑",
                       "拿不准结构先跑 `run create --authorization-draft --creation <文件>` 取骨架"]})
-    problems = _preparation_problems(ctx.root, workflow_id, key, definition_rel)
+    problems = _preparation_problems(ctx.root, workflow_id, key, definition_rel,
+                                     creation.get("definition_digest"), digest)
     if problems:
         raise DefinitionError("WF_SEMANTIC_DECISION",
                               {"reason": "preparation scope does not authorise this creation",
@@ -2143,10 +2155,16 @@ def _replacement_ready(ctx, doc, source, step_results, instance_inputs=None):
 
 
 def _declared_alternative(doc, source_step, consumer_id):
-    """上游略过时，定义里为该消费方声明的替代（`unused` 或 `replacement`）。"""
+    """上游略过时，定义里为该消费方声明的替代（`unused` 或 `replacement`）。
+
+    `consumer_id` 可以是单个 id，也可以是候选 id 列表：定义校验允许把 consumer 声明到
+    步骤、动作或验证的 id（`_consumer_index`），推进时同一条引用要按这三种身份都能命中
+    （2026-12-02 盲审 #8——此前只按步骤 id 查，合法的动作/验证级声明会在推进时被判缺依赖）。
+    """
+    candidates = [consumer_id] if isinstance(consumer_id, str) else list(consumer_id or [])
     skip = (source_step or {}).get("skip") or {}
     for item in skip.get("downstream") or []:
-        if isinstance(item, dict) and item.get("consumer") == consumer_id:
+        if isinstance(item, dict) and item.get("consumer") in candidates:
             return item
     return None
 
@@ -2220,6 +2238,17 @@ def _require_upstream_outputs(ctx, doc, step, step_results, instance_inputs=None
     for action in step.get("actions") or []:
         if isinstance(action, dict):
             declared_refs.extend(action.get("inputs") or [])
+    # 验证声明里的 `source: prior_step` + `stored_in: {kind: step_output, step_id, output_id}`
+    # 与 `from: step` 是**同一条消费语义**（机制稿 §2.4「统一消费规则」）：下游步骤到达时，
+    # 上游产物必须真实存在，不能只在记录里留一个"已满足"标记（2026-12-01 盲审 #2）。
+    for item in step.get("verifications") or []:
+        if not isinstance(item, dict) or item.get("source") != "prior_step":
+            continue
+        stored = item.get("stored_in")
+        if isinstance(stored, dict) and stored.get("kind") == "step_output":
+            declared_refs.append({"from": "step", "step": stored.get("step_id"),
+                                  "output": stored.get("output_id"),
+                                  "id": f"verification:{item.get('id')}"})
     for entry in declared_refs:
         if not isinstance(entry, dict) or entry.get("from") != "step":
             continue
@@ -2227,7 +2256,13 @@ def _require_upstream_outputs(ctx, doc, step, step_results, instance_inputs=None
         upstream = step_results.get(source) or {}
         kind = upstream.get("kind")
         if kind == "skipped":
-            alternative = _declared_alternative(doc, by_id.get(source), step.get("id"))
+            ref_id = str(entry.get("id") or "")
+            candidates = [str(step.get("id"))]
+            if ref_id:
+                candidates.append(ref_id)
+                if ref_id.startswith("verification:"):
+                    candidates.append(ref_id[len("verification:"):])
+            alternative = _declared_alternative(doc, by_id.get(source), candidates)
             if alternative is None:
                 missing.append({"input": entry.get("id"), "step": source, "output": output_id,
                                 "reason": "upstream step was skipped and no alternative is declared "
@@ -2736,6 +2771,52 @@ def _reassert_current_task_pause(ctx, run, reason):
     return True
 
 
+def record_run_keep(ctx, run, task_id, decision):
+    """把当前任务的在范围内 WIP 记进 `handoff.wip`（§5.4 保留后释放，与 stop --keep 同形）。
+
+    2026-12-01 盲审 #3：实例暂停后没有"保留改动并释放写权"的正常出口——`stop` 拒绝实例、
+    `writer release` 又因未登记 WIP 阻断。这里补上保留记录：只收批准触碰面内的路径
+    （§5.4 的同对象例外只覆盖当前任务批准范围内且归属明确的 WIP）；面外路径不登记，
+    释放仍会被拦。已有保留记录时不覆盖（幂等）。
+    """
+    from . import fingerprint, paths as paths_mod, records as _records
+    from . import scope as scope_mod, tasks as tasks_mod
+
+    directory = tasks_mod.task_dir(ctx.root, task_id)
+    task = tasks_mod.load_task(ctx.root, task_id) if directory else None
+    if not directory or task is None:
+        raise DefinitionError("WF_HISTORY_UNRESOLVED",
+                              {"reason": "current task missing", "task": task_id})
+    if (task.get("handoff") or {}).get("wip"):
+        return task
+    receipts = tasks_mod.task_receipts(ctx.root)
+    classified = scope_mod.classify_candidates(ctx.root, task, receipts=receipts)
+    dirty = set(scope_mod.uncommitted_paths(ctx.root))
+    owned = set(classified["buckets"].get("e") or []) | set(classified["buckets"].get("a") or [])
+    touch = tasks_mod.approved_touch_paths(task)
+    pending = sorted(owned & dirty)
+    in_scope = [path for path in pending
+                if any(paths_mod.match_path(pattern, path) for pattern in touch)]
+    items = []
+    for relative in in_scope:
+        try:
+            items.append(fingerprint.item(ctx.root, relative))
+        except _records.RecordInvalid as exc:
+            raise DefinitionError("WF_PATH_INVALID", {"reason": str(exc), "path": relative})
+    task.setdefault("handoff", {})["wip"] = {
+        "decision": decision,
+        "object": {"kind": "run", "id": run.get("id")},
+        "task_id": task_id,
+        "step_id": (run.get("cursor") or {}).get("step_id"),
+        "paths": items,
+        "risks": [decision.get("reason")],
+        "pending": [],
+        "resolved": None,
+    }
+    tasks_mod.save_task(ctx.root, directory, task)
+    return task
+
+
 def pause(ctx, args):
     """`run pause --run <id> --reason <text>`：受控暂停（机制稿 §7.3、§1.5 的 `paused`）。
 
@@ -2753,6 +2834,21 @@ def pause(ctx, args):
     if not run_id or not isinstance(reason, str) or not reason.strip():
         raise DefinitionError("WF_PATH_INVALID",
                               {"reason": "run pause requires --run <id> --reason <text>"})
+    keep_decision = None
+    decision_path = args.value("--decision")
+    if decision_path:
+        # 人选择"保留当前任务的 WIP"：决定必须带人来源，choice 只接受 keep
+        # （2026-12-01 盲审 #3 的实例保留出口）。
+        from . import cli as _cli, decisions as _decisions
+        _loaded = _cli._load_decision(decision_path, require_human=True)
+        if len(_loaded) != 1:
+            raise DefinitionError("WF_USAGE_INVALID",
+                                  {"reason": "run pause --decision takes exactly one decision"})
+        if _decisions.canonical("stop_choice", _loaded[0].get("choice")) != "keep":
+            raise DefinitionError("WF_SEMANTIC_DECISION",
+                                  {"reason": "run pause --decision only accepts choice=keep",
+                                   "choice": _loaded[0].get("choice")})
+        keep_decision = _loaded[0]
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run pause"):
         ctx.require_held(run=run_id)
@@ -2782,6 +2878,10 @@ def pause(ctx, args):
             # 幂等之外还要**修复不变量**：实例暂停 ⇒ 当前任务也暂停。此前这里直接返回，
             # 于是"实例暂停、任务被 task-resume 解冻"的矛盾状态没人收拾（六轮审查 b-6）。
             repaired = _reassert_current_task_pause(ctx, run, reason)
+            if keep_decision is not None:
+                task_id = (run.get("cursor") or {}).get("task_id")
+                if task_id:
+                    record_run_keep(ctx, run, task_id, keep_decision)
             return codes.result("WF_OK", object={"id": run_id},
                                 position_=codes.position(scope="run"),
                                 next_=("实例已在暂停态（幂等）；已补上当前任务的暂停"
@@ -2816,6 +2916,8 @@ def pause(ctx, args):
                             pause_reason={"reason": reason, "at": records.now_str(),
                                           "by": "run.pause", "run": run_id})
                 tasks_mod.save_task(ctx.root, directory, task)
+            if keep_decision is not None:
+                record_run_keep(ctx, run, task_id, keep_decision)
             paused_task = task_id
         run = dict(run, paused=True,
                    paused_reason={"reason": reason, "at": records.now_str(),

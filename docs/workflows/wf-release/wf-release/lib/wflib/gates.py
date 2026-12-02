@@ -171,13 +171,21 @@ def _failed_checks_for(task, verification_id):
 
 
 def merged_failures(task, verification_id):
-    """双源合并：check_history failed 条目数 + 声明 counted 之和 − dedupe_refs 条目数。"""
+    """三源合并：check_history failed + 单次运行 failed + 声明 counted − dedupe_refs 条目数。
+
+    2026-12-02 盲审 #7：`--run-verification` 已把失败写进 `execution.verification_runs`，
+    计数不再要求 AI 手工补记同一事实；「是否同一根因」仍由 AI 判断。
+    """
     base = len(_failed_checks_for(task, verification_id))
+    runs = [entry for entry in (task.get("execution") or {}).get("verification_runs") or []
+            if isinstance(entry, dict)
+            and entry.get("verification_id") == verification_id
+            and entry.get("status") == "failed"]
     declarations = [entry for entry in (task.get("execution") or {}).get("debug_declarations") or []
                     if entry.get("verification_id") == verification_id]
     counted = sum(int(entry.get("counted") or 0) for entry in declarations)
     deduped = sum(len(entry.get("dedupe_refs") or []) for entry in declarations)
-    return base + counted - deduped
+    return base + len(runs) + counted - deduped
 
 
 def debug_pending(task, threshold=None):
@@ -192,6 +200,10 @@ def debug_pending(task, threshold=None):
         for command in check.get("commands") or []:
             if command.get("status") == "failed" and command.get("verification_id"):
                 verification_ids.add(command["verification_id"])
+    # 单次运行的失败同样进入候选集（上方计数已含它；候选集漏掉会让计数>0 却没有待决项）。
+    for run in (task.get("execution") or {}).get("verification_runs") or []:
+        if isinstance(run, dict) and run.get("status") == "failed" and run.get("verification_id"):
+            verification_ids.add(run["verification_id"])
     rulings = {}          # (verification_id, multiple) -> choice；解析失败的不计入
     rulings_raw = {}      # 原始 subject -> choice，供触发事实引用
     malformed = []        # 2026-12-01（第八轮盲审 P2 后半）：格式坏的 ruling 不静默忽略
@@ -873,6 +885,16 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
                 "reason": "knowledge disposition missing",
                 "exits": ["无知识更新：运行 `wf task-knowledge --task <id> --no-update`；"
                           "有更新：按 `wf help task-knowledge` 的 changes 记录后重跑 archive"],
+            }
+        if (knowledge.get("default") == "light-no-proposals"
+                and (task.get("plan") or {}).get("complexity") != "light"):
+            # 轻量默认只在轻量任务成立：replan 升为复杂后，旧的自动 no-update 不能继续
+            # 替复杂任务完成知识处置（2026-12-02 盲审 #5）。
+            return False, "WF_ACTION_INCOMPLETE", {
+                "reason": "light-task knowledge default no longer applies after complexity change",
+                "complexity": (task.get("plan") or {}).get("complexity"),
+                "exits": ["按 `wf help task-knowledge` 重新登记知识处置"
+                          "（有更新记 changes，无更新记 --no-update）"],
             }
         if knowledge.get("decision") == "no-update":
             from . import tasks as _tasks_mod
