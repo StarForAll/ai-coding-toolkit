@@ -188,6 +188,31 @@ class DecisionPreludeFactsTest(unittest.TestCase):
             path.parent.rmdir()
 
 
+class RunDecisionDigestTest(unittest.TestCase):
+    """R4：`object_digest=run:<id>` 必须经公开加载器可用（机制稿 §7.3）。"""
+
+    def _load(self, digest):
+        path = Path(tempfile.mkdtemp()) / "d.json"
+        path.write_text(json.dumps([{
+            "source": "human:chat", "at": records.now_str(), "subject": "run decision",
+            "object_digest": digest, "choice": "yes", "reason": "人答复"}]), encoding="utf-8")
+        try:
+            return cli._load_decision(str(path))
+        finally:
+            path.unlink()
+            path.parent.rmdir()
+
+    def test_run_marker_is_accepted(self):
+        loaded = self._load("run:0123456789abcdef0123456789abcdef")
+        self.assertEqual(loaded[0]["object_digest"],
+                         "run:0123456789abcdef0123456789abcdef")
+
+    def test_other_non_sha256_shapes_are_still_rejected(self):
+        with self.assertRaises(cli.CliError) as caught:
+            self._load("run:../escape")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+
+
 class SkeletonPrefillTest(unittest.TestCase):
     def test_skeleton_prefills_exclusions_and_materials(self):
         launch = {"exclusions": [".env", "id_rsa"]}

@@ -49,6 +49,11 @@ class CreationStructureTest(unittest.TestCase):
                 problems = runs.creation_problems(broken, DOC)
                 self.assertTrue(any(field in str(item.get("field")) for item in problems))
 
+    def test_steps_may_be_omitted(self):
+        creation = {key: value for key, value in CREATION.items() if key != "steps"}
+        self.assertEqual(runs.creation_problems(creation, DOC), [])
+        self.assertEqual(runs._applicability(creation, DOC)["review"], "deferred")
+
     def test_unknown_step_is_rejected(self):
         broken = dict(CREATION, steps={"nope": "applicable"})
         problems = runs.creation_problems(broken, DOC)

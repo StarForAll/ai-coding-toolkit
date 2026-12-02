@@ -87,6 +87,53 @@ class WorkflowSnapshotTest(Harness):
         self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
 
+class VerificationInputsTest(Harness):
+    """R3：验证声明的本地输入内容进入锚点，交付集外的 fixture 变化也使旧 Check 失效。"""
+
+    def task_with_inputs(self, path="fixture.txt"):
+        return {"id": "t1", "plan": {"version": "v1", "acceptance_digest": "sha256:" + "b" * 64,
+                                     "verifications": [
+            {"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
+             "cwd": ".", "input_refs": [{"from": "project", "path": path}]}]},
+                "entry_snapshot": {"touch_paths": []}, "curation": []}
+
+    def test_project_input_content_changes_the_digest(self):
+        (self.root / "fixture.txt").write_text("one", encoding="utf-8")
+        first = check.verification_inputs_digest(self.ctx, self.task_with_inputs())
+        (self.root / "fixture.txt").write_text("two", encoding="utf-8")
+        second = check.verification_inputs_digest(self.ctx, self.task_with_inputs())
+        self.assertNotEqual(first, second)
+
+    def test_no_inputs_is_a_stable_empty_digest(self):
+        task = self.task_with_inputs()
+        task["plan"]["verifications"] = []
+        first = check.verification_inputs_digest(self.ctx, task)
+        second = check.verification_inputs_digest(self.ctx, task)
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("sha256:"))
+
+    def test_current_anchor_tracks_the_input_file(self):
+        (self.root / ".wf" / "baseline.md").write_text("基线", encoding="utf-8")
+        (self.root / ".wf" / "project-config.json").write_text("{}", encoding="utf-8")
+        (self.root / "fixture.txt").write_text("one", encoding="utf-8")
+        task = self.task_with_inputs()
+        with mock.patch.object(check, "object_paths", return_value=[]), \
+                mock.patch.object(check, "spec_versions", return_value=[]), \
+                mock.patch.object(check, "assertions_digest", return_value="sha256:a"):
+            first, _ = check.current_anchor(self.ctx, task)
+            (self.root / "fixture.txt").write_text("two", encoding="utf-8")
+            second, _ = check.current_anchor(self.ctx, task)
+        self.assertNotEqual(first, second)
+
+    def test_secret_and_outside_paths_are_not_read(self):
+        task = {"id": "t1", "plan": {"version": "v1", "verifications": [
+            {"id": "v1", "input_refs": [{"from": "secret_ref", "provider": "env", "name": "X"}]}]},
+                "entry_snapshot": {"touch_paths": []}, "curation": []}
+        self.assertEqual(check.verification_input_paths(self.ctx, task), [])
+        task["plan"]["verifications"][0]["input_refs"] = [{"from": "project", "path": "../x"}]
+        self.assertEqual(check.verification_input_paths(self.ctx, task), [])
+
+
 class AnchorKeyTest(unittest.TestCase):
     def test_anchor_hash_covers_the_snapshot_key(self):
         base = {key: "x" for key in ("plan_version", "entry_snapshot_digest", "touch_paths_digest",

@@ -84,7 +84,7 @@ def snapshot_digest(snapshot):
 
 
 def check_anchor(parts: dict) -> str:
-    """十一键锚点；键名与顺序取机制稿 §3.2（C 排序后逐键进入哈希）。
+    """十二键锚点；键名与顺序取机制稿 §3.2（C 排序后逐键进入哈希）。
 
     W2-2（三轮裁决③）：新增常开键 control_plane_digest（vendor 脏路径集合的内容
     指纹，v 桶空时为常量摘要）——既有 Check 因新增锚点输入一次性全量失效，升级后
@@ -98,6 +98,7 @@ def check_anchor(parts: dict) -> str:
         "content_digest",
         "acceptance_digest",
         "spec_versions",
+        "verification_inputs_digest",
         "baseline_digest",
         "config_digest",
         "workflow_snapshot_digest",

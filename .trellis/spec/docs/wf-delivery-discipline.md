@@ -138,7 +138,7 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 |---|---|---|
 | `execution.step` | `{workflow_id, step_id, definition_digest, goal, acceptance}`（goal/acceptance 供 PRD 起草；带 id 的结构化 acceptance 由 `task-approve` 核镜像） | `WF_SEMANTIC_DECISION`（`step acceptance not mirrored`） |
 | `execution.actions[].result` | `pending→done|waived`，由 `--decision` 的 `action_result` 域派生 | `WF_SEMANTIC_DECISION`（`pending_actions`） |
-| `execution.human_points` | 步骤内人判点，须有整词覆盖其 id 的决定 | `WF_SEMANTIC_DECISION`（`missing_human_points`） |
+| `execution.human_points` | 步骤内人判点，须有整词覆盖其 id 的决定；**不含步骤级 `skip.decision_point`**（该判点是实例推进时消费的“做不做”控制点） | `WF_SEMANTIC_DECISION`（`missing_human_points`） |
 | `execution.verifications` | 声明摘要；同 id 必须在**已批准 plan** 里 | `WF_SEMANTIC_DECISION`（`declared_verification_not_in_plan`，出口回 Plan） |
 | `execution.verification_runs[]` | 单次运行：`{verification_id, verification_digest, content_digest, session_key, head, invocation, cwd, exit_code, status, at, log, evidence_ref}`；`content_digest`/`session_key`/`head` 是运行时的内容、会话与**运行前** HEAD 事实 | 只回报运行事实，不判 pass；外部提交证据另核 head 祖先 |
 
@@ -158,6 +158,9 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 | 运行期间任务身份变化（暂停/挂起/重批/另一次 Check） | `WF_CHECK_STALE` |
 | 步骤决定带旧 `plan_version`/`object_digest`（任务已有规划面） | 动作保持 pending / 人判点未答复（`pending_actions`/`missing_human_points`） |
 | 步骤决定两者都不带（任务已有规划面） | 同上；legacy 只接受尚无规划面的任务 |
+| 可略步骤 `deferred` 且无 `skip.decision_point` 答复 | `run advance` 阻断（`WF_SEMANTIC_DECISION`，要求判点答复） |
+| 判点答复取非首项且创建声明 `skipped` | `run advance` 阻断（两条人的事实冲突，不静默覆盖） |
+| 步骤级判点 id 与步骤 id/动作 id 互相包含 | 定义入口拒绝（一份决定只服务一个对象） |
 
 ### 5. Good / Base / Bad
 
@@ -176,6 +179,8 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 | CLI 端到端（双模）：不写 check/history、与 `--decision` 互斥 | repro `single-verification-run` |
 | 实例内任务走完契约并通过 Check | repro `instance-task-phases` |
 | 旧版本本次决定、无绑定动作决定均不生效；旧版本落盘答复不复用 | `test_step_contract`（2026-12-02 六/八/九轮） |
+| 步骤 skip 判点按判点 id/选项、deferred 首项/其他项、创建复用/冲突 | `test_run_advance.SkipDecisionTest` |
+| 任务契约排除步骤 skip 判点 | `test_step_contract.StepContractSkipPointTest` |
 
 ### 7. Wrong vs Correct
 
@@ -470,6 +475,7 @@ material = review.materialize_delivery(ctx.root, delivery["paths"])
 | 轮次材料身份 | `review.materials_identity(manifest)`（= 被审 check_id + 逐文件摘要，不含时间戳） | 骨架预填 → 导入（必填；`--restore` 例外）登记 `reviews.imported[].materials` → 判定比对；三处共用 `round_materials_identity` 取当前值；`test_materials_identity.py`。材料先写 staging 再 `os.replace` 发布（半包不再被当成 legacy 采纳）。**材料文件字节必须可确定性重产**：往材料里加任何随时间变化的内容（时间戳、耗时、随机 id）之前，先判它该不该进身份；改 `write_materials` 必须跑 `test_same_content_rematerialization_still_matches`，否则身份链会把"很少触发"的门禁变成高频换轮源 |
 | 验证日志 | `check._log_payload`（头 64 KiB + 尾 192 KiB） | 截断必须可见；记录只留 summary+digest |
 | 实例定义快照 | `check.workflow_snapshot_digest` | 实例任务缺快照报 `WF_RECORD_INVALID`，不折 null |
+| 验证输入内容身份 | `check.verification_inputs_digest`（必须执行的验证项的 `input_refs`：`from: project` + 实例 `from: input` 且声明为 path/artifact_ref） | 锚点键集合 +1、旧 Check 一次性失效；`secret_ref`/项目外/解不出的值不读；`test_anchor_workflow_snapshot.VerificationInputsTest` |
 
 **夹具联动（本次实测）**：把外发确认加成"task + materials"、把报告加首行 `status=done` 之后，
 `full/run_all.sh` 从 12 项失败回到 149 项全过。原因是 **12 个失败全部来自夹具没有跟上接口**，

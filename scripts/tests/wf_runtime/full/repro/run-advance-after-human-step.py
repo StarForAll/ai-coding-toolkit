@@ -35,7 +35,8 @@ def _human(step_id, title, choices=("yes", "no")):
 def _task(step_id, title, skip=None):
     return {"id": step_id, "type": "task", "title": title, "task_kind": "ordinary",
             "inputs": [], "outputs": [], "required": not bool(skip), "skip": skip,
-            "human_points": ([{"id": skip["decision_point"], "question": "是否略过？"}]
+            "human_points": ([{"id": skip["decision_point"], "question": "是否略过？",
+                               "choices": ["skip", "execute"]}]
                              if skip else []),
             "goal": f"完成 {title}", "acceptance": ["验收通过"],
             "actions": [{"id": "work", "text": "实现", "inputs": [], "outputs": [],
@@ -157,7 +158,7 @@ def check():
     skip_run = _create_sid(skip_project, skip_root, "skip-flow", skip_digest,
                            {"opt": "skipped", "final": "applicable"}, "sess-ADV7")
     skip_decision = os.path.join(skip_root, "skip.json")
-    json.dump([dict(F.decision(["opt", "可选步骤"], "skip"), reason="本次不需要")],
+    json.dump([dict(F.decision(["skip-opt", "可选步骤"], "skip"), reason="本次不需要")],
               open(skip_decision, "w"), ensure_ascii=False)
     rc, payload = _advance_sid(skip_project, skip_run, "sess-ADV7", skip_decision)
     if (payload or {}).get("code") != "WF_OK":

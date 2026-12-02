@@ -57,6 +57,21 @@ def _kinds(contract):
     return [item["kind"] for item in contract["problems"]]
 
 
+class StepContractSkipPointTest(unittest.TestCase):
+    def test_step_skip_point_is_not_a_task_human_point(self):
+        step = {"id": "opt", "type": "task", "title": "可选", "required": False,
+                "skip": {"condition": "不需要", "decision_point": "skip-opt", "downstream": []},
+                "human_points": [{"id": "skip-opt", "question": "略过？",
+                                  "choices": ["skip", "execute"]},
+                                 {"id": "confirm", "question": "接受？",
+                                  "choices": ["yes", "no"]}],
+                "actions": [], "verifications": []}
+        contract = runs.step_contract({"steps": [step]}, step, run_id="r1",
+                                      run={"definition": {"digest": "sha256:" + "a" * 64}},
+                                      workflow_id="wf-demo")
+        self.assertEqual([item["id"] for item in contract["human_points"]], ["confirm"])
+
+
 class StepContractProducerTest(unittest.TestCase):
     def test_contract_shape(self):
         task = _task_with_contract()

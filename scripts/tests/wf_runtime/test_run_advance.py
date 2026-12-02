@@ -15,7 +15,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import runs  # noqa: E402
+from wflib import lock as lock_mod, runs, session as session_mod  # noqa: E402
 
 DOC = {
     "steps": [
@@ -47,11 +47,31 @@ class StepOrderTest(unittest.TestCase):
         self.assertIsNone(runs._previous_task_step(DOC, "a"))
 
     def test_applicability_defaults_and_declarations(self):
+        # 必需步骤默认 applicable；可略步骤省略即 deferred（首次推进由判点决定）。
         self.assertEqual(runs._applicability({}, DOC),
                          {"a": "applicable", "gate": "applicable",
-                          "b": "applicable", "c": "applicable"})
+                          "b": "applicable", "c": "deferred"})
         declared = runs._applicability({"steps": {"c": "skipped"}}, DOC)
         self.assertEqual(declared["c"], "skipped")
+        declared = runs._applicability({"steps": {"c": "applicable"}}, DOC)
+        self.assertEqual(declared["c"], "applicable")
+
+    def test_step_skip_point_and_decision_use_point_id(self):
+        step = {"id": "c", "required": False,
+                "skip": {"condition": "不需要", "decision_point": "approve-c"},
+                "human_points": [{"id": "approve-c", "question": "略过？",
+                                  "choices": ["skip", "execute"]}]}
+        point, decision = runs._step_skip_decision(
+            [{"subject": "approve-c", "choice": "skip", "object_digest": "run:r1"}],
+            step, "r1")
+        self.assertEqual(point["id"], "approve-c")
+        self.assertEqual(decision["choice"], "skip")
+        # 按步骤 id 写的答复不再被当成判点答复。
+        point, decision = runs._step_skip_decision(
+            [{"subject": "c", "choice": "skip", "object_digest": "run:r1"}],
+            step, "r1")
+        self.assertEqual(point["id"], "approve-c")
+        self.assertIsNone(decision)
 
 
 class HumanAnswerTest(unittest.TestCase):
@@ -64,6 +84,163 @@ class HumanAnswerTest(unittest.TestCase):
 
     def test_no_decision_returns_none(self):
         self.assertIsNone(runs._human_answer([], {"id": "gate"}))
+
+    def test_skip_point_decision_is_not_reused_as_step_answer(self):
+        step = {"id": "review", "skip": {"decision_point": "skip-review"}}
+        decision = {"subject": "skip-review review", "choice": "execute"}
+        self.assertIsNone(runs._human_answer([decision], step, exclude_ids=["skip-review"]))
+
+
+class SkipDecisionTest(unittest.TestCase):
+    """R1/R1b：步骤级略过按 skip.decision_point 与声明选项判定。"""
+
+    def _advance(self, creation, decisions):
+        import contextlib
+        import tempfile
+        from unittest import mock
+        from wflib import cli as cli_mod
+
+        doc = {"steps": [{
+            "id": "opt", "type": "task", "title": "可选", "task_kind": "ordinary",
+            "inputs": [], "outputs": [], "required": False,
+            "skip": {"condition": "本次不需要", "decision_point": "skip-opt", "downstream": []},
+            "human_points": [{"id": "skip-opt", "question": "是否略过？",
+                              "choices": ["skip", "execute"]}],
+            "goal": "可选步骤", "acceptance": ["验收"],
+            "actions": [], "verifications": [{"id": "v", "source": "current_plan",
+                                              "established_by": {"kind": "current_task"},
+                                              "stored_in": {"kind": "task_plan", "verification_id": "v"},
+                                              "consume_at": "check"}]}]}
+        run = {"id": "r1", "definition": {"digest": "sha256:" + "a" * 64},
+               "inputs": {}, "cursor": {"step_id": None, "task_id": None},
+               "step_results": {}, "task_map": {}, "sequence_changes": [],
+               "paused": False, "terminal": None, "closing": None,
+               "creation_decision": creation}
+
+        class Ctx:
+            def __init__(self):
+                self.root = tempfile.mkdtemp()
+            def key(self):
+                return "k"
+            def require_held(self, **kwargs):
+                return None
+            def writer(self):
+                return {"state": "held", "holder": {"id": "k", "scope": {"object": {"kind": "run", "id": "r1"}}}}
+
+        class Args:
+            def value(self, name):
+                return "r1" if name == "--run" else ("d.json" if name == "--decision" else None)
+
+        with mock.patch.object(lock_mod, "acquire", return_value=contextlib.nullcontext()), \
+                mock.patch.object(session_mod, "load_binding", return_value={"object": {"kind": "run", "id": "r1"}}), \
+                mock.patch.object(runs, "load_run", return_value=run), \
+                mock.patch.object(runs, "fixed_snapshot", return_value=(doc, b"")), \
+                mock.patch.object(runs, "_return_from_rework", return_value=None), \
+                mock.patch.object(cli_mod, "_load_decision", return_value=decisions), \
+                mock.patch.object(runs.records, "write_json") as write_json:
+            outcome = runs.advance(Ctx(), Args())
+        return outcome, write_json
+
+    def test_deferred_first_choice_skips(self):
+        outcome, write_json = self._advance({}, [{"subject": "skip-opt", "choice": "skip", "object_digest": "run:r1"}])
+        self.assertEqual(outcome["code"], "WF_OK")
+        written = write_json.call_args[0][1]
+        self.assertEqual(written["step_results"]["opt"]["kind"], "skipped")
+        self.assertEqual(written["step_results"]["opt"]["decision_source"], "decision")
+
+    def test_deferred_without_answer_blocks(self):
+        with self.assertRaises(runs.DefinitionError) as caught:
+            self._advance({}, [])
+        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertIn("deferred", caught.exception.facts["reason"])
+
+    def test_creation_skip_is_reused_without_answer(self):
+        outcome, write_json = self._advance({"steps": {"opt": "skipped"}}, [])
+        self.assertEqual(outcome["code"], "WF_OK")
+        written = write_json.call_args[0][1]
+        self.assertEqual(written["step_results"]["opt"]["decision_source"], "creation")
+
+    def test_creation_skip_conflicts_with_execute_answer(self):
+        with self.assertRaises(runs.DefinitionError) as caught:
+            self._advance({"steps": {"opt": "skipped"}},
+                          [{"subject": "skip-opt", "choice": "execute", "object_digest": "run:r1"}])
+        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertIn("does not agree", caught.exception.facts["reason"])
+
+
+class HumanStepInputTest(unittest.TestCase):
+    """R2：human 步骤消费 `from: step` 输入前先核产物真实落盘。"""
+
+    def test_missing_upstream_output_blocks_before_satisfied(self):
+        import tempfile
+        from pathlib import Path as _Path
+        from unittest import mock
+
+        root = tempfile.mkdtemp()
+        doc = {"steps": [
+            {"id": "produce", "type": "task", "title": "产出预览",
+             "outputs": [{"id": "preview", "kind": "step_artifact", "path": "preview.md"}],
+             "required": True, "skip": None},
+            {"id": "review", "type": "human", "title": "确认预览",
+             "inputs": [{"from": "step", "step": "produce", "output": "preview"}],
+             "question": "预览合格？", "choices": ["yes", "no"],
+             "required": True, "skip": None},
+        ]}
+        run = {"id": "r1", "definition": {"digest": "sha256:" + "a" * 64},
+               "inputs": {}, "cursor": {"step_id": "produce", "task_id": None},
+               "step_results": {"produce": {"kind": "satisfied",
+                                            "outputs": [{"id": "preview", "resolved": True,
+                                                         "path": ".wf/workflow-runs/r1/artifacts/produce/preview.md"}]}},
+               "task_map": {}, "sequence_changes": [], "paused": False,
+               "terminal": None, "closing": None, "creation_decision": {}}
+
+        class Ctx:
+            def __init__(self):
+                self.root = root
+            def key(self):
+                return "k"
+            def require_held(self, **kwargs):
+                return None
+            def writer(self):
+                return {"state": "held", "holder": {"id": "k", "scope": {"object": {"kind": "run", "id": "r1"}}}}
+
+        class Args:
+            def value(self, name):
+                return "r1" if name == "--run" else None
+
+        with mock.patch.object(lock_mod, "acquire", return_value=__import__("contextlib").nullcontext()), \
+                mock.patch.object(session_mod, "load_binding", return_value={"object": {"kind": "run", "id": "r1"}}), \
+                mock.patch.object(runs, "load_run", return_value=run), \
+                mock.patch.object(runs, "fixed_snapshot", return_value=(doc, b"")), \
+                mock.patch.object(runs, "_return_from_rework", return_value=None), \
+                mock.patch.object(runs.records, "write_json") as write_json:
+            with self.assertRaises(runs.DefinitionError) as caught:
+                runs.advance(Ctx(), Args())
+        self.assertEqual(caught.exception.code, "WF_DEPENDENCY_UNMET")
+        write_json.assert_not_called()
+
+    def test_present_upstream_output_passes_the_same_check(self):
+        import tempfile
+        from pathlib import Path as _Path
+
+        root = tempfile.mkdtemp()
+        rel = ".wf/workflow-runs/r1/artifacts/produce/preview.md"
+        target = _Path(root) / rel
+        target.parent.mkdir(parents=True)
+        target.write_text("preview", encoding="utf-8")
+        doc = {"steps": [
+            {"id": "produce", "type": "task", "title": "产出预览",
+             "outputs": [{"id": "preview", "kind": "step_artifact", "path": "preview.md"}],
+             "required": True, "skip": None},
+            {"id": "review", "type": "human", "title": "确认预览",
+             "inputs": [{"from": "step", "step": "produce", "output": "preview"}],
+             "question": "预览合格？", "choices": ["yes", "no"],
+             "required": True, "skip": None},
+        ]}
+        step_results = {"produce": {"kind": "satisfied",
+                                    "outputs": [{"id": "preview", "resolved": True, "path": rel}]}}
+        runs._require_upstream_outputs(type("C", (), {"root": root})(), doc, doc["steps"][1],
+                                       step_results, {})
 
 
 if __name__ == "__main__":

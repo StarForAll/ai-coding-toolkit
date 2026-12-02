@@ -79,7 +79,8 @@ class ClosedSetTest(unittest.TestCase):
                   "skip": {"condition": "本次不做", "decision_point": "step-ok",
                            "downstream": []},
                   "human_points": []}
-        step = _step(human_points=[{"id": "step-ok", "question": "可以不做吗？"}])
+        step = _step(human_points=[{"id": "step-ok", "question": "可以不做吗？",
+                                    "choices": ["skip", "execute"]}])
         step["actions"] = [action]
         reasons = _problems(_doc(steps=[step]))
         self.assertFalse(any("decision_point" in reason for reason in reasons), reasons)

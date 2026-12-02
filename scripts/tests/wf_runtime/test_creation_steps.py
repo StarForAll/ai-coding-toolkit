@@ -1,7 +1,7 @@
-"""创建输入必须逐步骤声明适用性（机制稿 §7.2）。
+"""创建输入只承载已表态的步骤适用性（机制稿 §7.2/§7.3）。
 
-理由：未出现的步骤不能被推断为 `applicable`——「人确认它适用」与「人没看它」
-在事后追责上不是一回事，脚本也不替人做这个确认。
+必需步骤默认适用；可略步骤可声明 `applicable`/`skipped`，也可省略（`deferred`），
+由首次推进时的 `skip.decision_point` 决定。省略不等于“推断适用”，也不要求人提前定案。
 """
 
 import sys
@@ -33,11 +33,23 @@ class CreationStepsTest(unittest.TestCase):
         problems = runs.creation_problems(_creation({"one": "applicable", "two": "skipped"}), DOC)
         self.assertEqual(problems, [])
 
-    def test_missing_step_is_rejected(self):
+    def test_omitted_optional_step_is_deferred(self):
+        # 可略步骤可以省略：省略不是“推断适用”，而是 deferred，由首次推进的判点决定。
         problems = runs.creation_problems(_creation({"one": "applicable"}), DOC)
-        self.assertTrue(any("declare every step" in item["reason"] for item in problems),
-                        f"未声明 two 应被拒：{problems}")
-        self.assertEqual([item.get("missing") for item in problems if item.get("missing")], [["two"]])
+        self.assertEqual(problems, [])
+        self.assertEqual(runs._applicability({"steps": {"one": "applicable"}}, DOC)["two"],
+                         "deferred")
+
+    def test_omitted_required_step_defaults_applicable(self):
+        doc = {"inputs": {}, "steps": [{"id": "must", "type": "task", "required": True,
+                                        "skip": None}]}
+        problems = runs.creation_problems(_creation({}), doc)
+        self.assertEqual(problems, [])
+        self.assertEqual(runs._applicability({"steps": {}}, doc)["must"], "applicable")
+
+    def test_empty_steps_is_allowed(self):
+        problems = runs.creation_problems(_creation({}), DOC)
+        self.assertEqual(problems, [])
 
     def test_required_step_cannot_be_declared_skipped(self):
         doc = {"inputs": {}, "steps": [{"id": "must", "type": "task", "required": True,
