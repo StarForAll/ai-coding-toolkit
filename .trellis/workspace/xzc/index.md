@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-8.md`
-- **Total Sessions**: 428
+- **Total Sessions**: 429
 - **Last Active**: 2026-12-02
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-8.md` | ~1666 | Active |
+| `journal-8.md` | ~1688 | Active |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
 | `journal-5.md` | ~1974 | Archived |
@@ -36,6 +36,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 429 | 2026-12-02 | wf dogfood 审查修正：控制流、锚点与 §1.1 | `2d4cdab2` | `main` |
 | 428 | 2026-12-02 | wf 控制流 r3 十轮审查修正 | `b04d8c69` | `main` |
 | 427 | 2026-12-02 | wf dogfood 复核第 2 轮收口 | `91d6a1c5` | `main` |
 | 426 | 2026-12-01 | wf 十轮审查收敛批（#24/#26 人裁 + #30–#34 收口） | `3915a07f` | `main` |

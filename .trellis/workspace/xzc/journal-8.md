@@ -1664,3 +1664,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 429: wf dogfood 审查修正：控制流、锚点与 §1.1
+<!-- trellis-session: v=2 fp=8fc00848f7ed999f -->
+
+**Date**: 2026-12-02
+**Task**: wf dogfood 审查修正：控制流、锚点与 §1.1
+**Branch**: `main`
+
+### Summary
+
+按 traffic_monitor dogfood 与两份当前源码审查逐条核实：步骤级略过改按 skip.decision_point/声明选项，可略步骤未表态后移到首次推进；human 步骤先核 from: step 产物；Check 锚点新增 verification_inputs_digest；公开决定加载器接受 run:<id>；§1.1 补阻断作用域与决定消费边界，wf-review 单 reviewer 复用补 plan_version，wf-start 补只读调查出口。T0 2688 OK（setsid），设计闸门/doc-refs/skills 全过；全量 runner 因 sandbox ~/.cache 只读未跑。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2d4cdab2` | fix(wf): 收敛步骤略过、锚点输入与 run 决定契约 |
+
+### Status
+
+[OK] **Completed**
