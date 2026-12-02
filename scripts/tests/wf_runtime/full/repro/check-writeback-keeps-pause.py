@@ -84,10 +84,10 @@ def check():
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"), FROM, TO)
 
     task_id, task_dir = _started(project, root, "锁外暂停")
-    notes = os.path.join(root, "notes.json")
-    json.dump({"standard": {"conclusion": "pass", "basis": "无改动"},
-               "requirement": {"conclusion": "pass", "basis": "验收 a1 由 v1 覆盖"}},
-              open(notes, "w"), ensure_ascii=False)
+    # 结论绑定本次交付摘要（2026-12-02 盲审 #4）
+    notes = H.write_notes(project, os.path.join(root, "notes.json"),
+                          {"standard": {"conclusion": "pass", "basis": "无改动"},
+                           "requirement": {"conclusion": "pass", "basis": "验收 a1 由 v1 覆盖"}}, sid=SID)
 
     # 验证命令跑 2 秒：足够在锁外窗口里完成一次 task-pause
     proc = subprocess.Popen(

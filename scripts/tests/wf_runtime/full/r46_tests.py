@@ -54,8 +54,15 @@ counterexample: "未核实用例"
 '''
 
 NOTES = wfdrive.temp("r46_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-S1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 
 def make_task(title, touch, sid="sess-S1"):
@@ -94,7 +101,7 @@ index_path = os.path.join(F, ".wf/spec/index.md")
 text = open(index_path, encoding="utf-8").read()
 if "only-valid.md" not in text:
     open(index_path, "w", encoding="utf-8").write(text + "- [only-valid.md](.wf/spec/rules/only-valid.md)\n")
-rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
                     {"generation": write_gen()}, "sess-S1")
 rec("R46 对照：合法条目命中即阻断", "WF_SPEC_INCOMPLETE", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SPEC_INCOMPLETE")
@@ -105,7 +112,7 @@ open(os.path.join(F, ".wf/spec/rules/with-bad-entry.md"), "w").write(rule_with_b
 text = open(index_path, encoding="utf-8").read().replace(
     "- [only-valid.md](.wf/spec/rules/only-valid.md)\n", "- [with-bad-entry.md](.wf/spec/rules/with-bad-entry.md)\n")
 open(index_path, "w", encoding="utf-8").write(text)
-rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
                     {"generation": write_gen()}, "sess-S1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
 rec("R46 单条非法不放过合法条目", "WF_SPEC_INCOMPLETE 且 matched 含该规则",

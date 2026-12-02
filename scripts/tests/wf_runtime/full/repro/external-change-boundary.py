@@ -41,15 +41,16 @@ def check():
     task_id, _task_dir = S.started_task(project, root, sid=SID)
     # 任务自己的交付物：否则 work-satisfied 会先于外部边界失败（夹具补齐，不测空交付）
     open(os.path.join(project, "pkg/task.py"), "w").write("task\n")
-    notes = os.path.join(root, "notes-632.json")
-    json.dump({"standard": {"conclusion": "pass", "basis": "单函数"},
-               "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}},
-              open(notes, "w", encoding="utf-8"), ensure_ascii=False)
+    notes_path = os.path.join(root, "notes-632.json")
+    notes_body = {"standard": {"conclusion": "pass", "basis": "单函数"},
+                  "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}}
     decision = os.path.join(root, "ext-632.json")
     problems = []
 
     def run_check(extra=()):
-        return H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes,
+        # 结论绑定本次交付摘要（2026-12-02 盲审 #4）：多次 Check 每次按当前内容重写
+        return H.cli(project, ["task-check", "--task", task_id, "--review-notes",
+                               H.write_notes(project, notes_path, notes_body, sid=SID),
                                "--json", *extra], sid=SID,
                      inputs={"generation": H.generation(project)})
 
@@ -76,8 +77,11 @@ def check():
 
     # ③ 补人判后放行
     if not problems:
+        _rc_s, _status = H.cli(project, ["status", "--json", "--short"], sid=SID)
+        _plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
         json.dump([{"source": "human (test)", "at": "2026-11-06T00:00:00.000000Z",
-                    "subject": [f"已核对无影响 {touched}"], "object_digest": "sha256:" + "0" * 64,
+                    "subject": [f"已核对无影响 {touched}"], "plan_version": _plan_version,
+                    "object_digest": "sha256:" + "0" * 64,
                     "choice": "checked", "reason": "632"}],
                   open(decision, "w", encoding="utf-8"), ensure_ascii=False)
         rc, payload = run_check(("--decision", decision))

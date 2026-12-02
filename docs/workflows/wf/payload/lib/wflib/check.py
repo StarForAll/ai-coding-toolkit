@@ -256,17 +256,24 @@ def current_anchor(ctx, task, *, classified=None):
 # --------------------------------------------------------------------------
 
 
-def _argv_ready(root, invocation):
+def _argv_ready(root, invocation, cwd="."):
+    """就绪检查与执行使用**同一工作目录**解析程序路径（2026-12-01 盲审 #5）。
+
+    此前相对程序路径一律按项目根解析，执行却按批准的 `cwd` 启动：
+    `cwd=services/api` + `./gradlew` 在就绪阶段被判 `WF_VERIFICATION_UNREADY`，
+    而同一命令在批准目录里本来可运行。两处核的是同一客观事实，必须同源。
+    """
     argv = invocation.get("argv") or []
     if not argv:
         return False, "empty argv"
+    base = root if not cwd or cwd == "." else join(root, cwd)
     program = argv[0]
     if os.sep in program:
-        target = program if os.path.isabs(program) else join(root, program)
+        target = program if os.path.isabs(program) else os.path.join(base, program)
         if not os.path.exists(target):
             return False, f"program missing: {program}"
         return True, None
-    if shutil.which(program) is None and not os.path.exists(join(root, program)):
+    if shutil.which(program) is None and not os.path.exists(os.path.join(base, program)):
         return False, f"program not found on PATH: {program}"
     return True, None
 
@@ -304,7 +311,6 @@ def resolve_verifications(ctx, task, point):
         invocation = verification.get("invocation") or {}
         if invocation.get("kind") == "manual":
             continue
-        ready, reason = _argv_ready(ctx.root, invocation)
         cwd = verification.get("cwd") or "."
         if cwd != ".":
             try:
@@ -312,8 +318,10 @@ def resolve_verifications(ctx, task, point):
             except Exception:
                 target = None
             if not os.path.isdir(target):
-                ready = False
-                reason = f"cwd missing: {cwd}"
+                problems.append({"verification_id": verification.get("id"),
+                                 "reason": f"cwd missing: {cwd}"})
+                continue
+        ready, reason = _argv_ready(ctx.root, invocation, cwd)
         if not ready:
             problems.append({"verification_id": verification.get("id"), "reason": reason})
     return problems
@@ -800,6 +808,19 @@ def _log_payload(argv, cwd, exit_code, output):
             "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
 
 
+def _safe_log_name(verification_id):
+    """验证 id → 安全日志文件名（唯一映射，2026-12-02 盲审 #4）。
+
+    只替换非法字符会让 `backend/unit` 与 `backend-unit` 落到同一个 `backend-unit.log`
+    （后一次覆盖前一次）；清洗结果与原 id 不同时追加原 id 的短哈希，映射保持唯一。
+    """
+    raw = str(verification_id or "verification")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-") or "verification"
+    if safe != raw:
+        safe = f"{safe}-{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:8]}"
+    return safe
+
+
 def _run_argv(ctx, task, verification, log_dir):
     invocation = verification.get("invocation") or {}
     argv = list(invocation.get("argv") or [])
@@ -834,7 +855,10 @@ def _run_argv(ctx, task, verification, log_dir):
         summary = f"spawn failed: {exc}"
     ended = records.now_str()
     os.makedirs(log_dir, exist_ok=True)
-    log_path = os.path.join(log_dir, f"{verification.get('id')}.log")
+    # 验证 id 是标识符，不保证是安全文件名：带 `/` 的 id（如 `backend/unit`）会让日志
+    # 落到不存在的子目录，测试跑完才在落证据时中断（2026-12-01 盲审 #7）。落点按 id
+    # 派生安全文件名，id 本身仍原样记在日志头与记录里。
+    log_path = os.path.join(log_dir, f"{_safe_log_name(verification.get('id'))}.log")
     # 日志与 facts 都按秘密边界遮罩；命令参数一并过一遍（argv 可能带内联值）
     masked_argv = redact_argv(argv)
     summary = redact_text(summary)
@@ -999,6 +1023,12 @@ def _external_checked(item, decisions, task):
         if len(recorded) < len(commit) and commit.startswith(recorded):
             # 记录短、查询长：当前 commit 是该短号的完整展开（同一提交），无前缀歧义。
             return True
+    from . import tasks as _tasks_mod
+
+    plan = (task or {}).get("plan") or {}
+    version = _tasks_mod.normalized_plan_version(task or {})
+    approval = plan.get("approval") or {}
+    approved_digest = approval.get("object_digest")
     for decision in decisions or []:
         if decision.get("choice") not in EXTERNAL_CHECKED_CHOICES:
             continue
@@ -1006,9 +1036,21 @@ def _external_checked(item, decisions, task):
         if not source_value.lower().startswith("human"):
             # 人判域不吃 AI 自报来源（与排除声明/workspace_exclusion 的乙口径一致）。
             continue
+        # 签认还必须绑定**它看过的规划**：replan 换了验收口径后，旧规划的"无影响"不能
+        # 继续当本轮结论（2026-12-02 盲审 #5）。无版本绑定的签认不消费。
+        declared = decision.get("plan_version")
+        if declared is not None:
+            if str(declared) != str(version):
+                continue
+        elif decision.get("object_digest") and approved_digest:
+            if decision.get("object_digest") != approved_digest:
+                continue
+        else:
+            continue
         subject = str(decision.get("subject") or "")
-        if "external-changes" in subject:
-            return True
+        # 只认**具名提交**的核对：不再接受 "external-changes" 这类整体别名——它没有绑定
+        # 任何提交集合，签名之后才出现的提交会沿用旧确认（2026-12-01 盲审 #1）。逐条核对
+        # 也是出口本来的说法（"逐条核对影响并给出决定"）。
         if commit and commit in subject:
             return True
     return False
@@ -1136,6 +1178,21 @@ def _parse_review_notes(path):
         return None, {"reason": f"review notes invalid: {exc}"}
     if not isinstance(data, dict):
         return None, {"reason": "review notes must be a JSON object"}
+    # 双轴结论必须绑定**本次交付内容**（2026-12-02 盲审 #4）：只核文件在调用期间没变，
+    # 会让上一轮写的 pass 随新锚点写进新 Check。内容摘要由 `--review-notes-draft` 预填，
+    # 与当前交付不一致即拒——结论对应哪份证据是机制能核的事实。
+    content_digest = data.get("content_digest")
+    if not isinstance(content_digest, str) or not content_digest.startswith("sha256:") or len(content_digest) != 71:
+        return None, {"reason": "review notes must bind the delivery content (content_digest)",
+                      "content_digest": content_digest,
+                      "hint": "用 `task-check --review-notes-draft` 取骨架（已预填 content_digest），"
+                              "按当前交付填写结论后重跑"}
+    check_anchor = data.get("check_anchor")
+    if not isinstance(check_anchor, str) or not check_anchor.startswith("sha256:") or len(check_anchor) != 71:
+        return None, {"reason": "review notes must bind the check anchor (check_anchor)",
+                      "check_anchor": check_anchor,
+                      "hint": "用 `task-check --review-notes-draft` 取骨架（check_anchor 已预填），"
+                              "按当前交付与规划填写结论后重跑"}
     standard = data.get("standard")
     requirement = data.get("requirement")
     allowed = ("pass", "fail", "undecided")
@@ -1155,6 +1212,8 @@ def _parse_review_notes(path):
         "standard": standard,
         "requirement": requirement,
         "tdd_evidence": data.get("tdd_evidence"),
+        "content_digest": content_digest,
+        "check_anchor": check_anchor,
     }, None
 
 
@@ -1237,8 +1296,36 @@ def _decision_binds(decision, target_id, object_ids):
     return _decision_targets(decision, object_ids) == [target_id]
 
 
+def baseline_approval_problems(ctx, task, delivered):
+    """已批 `baseline-apply` 提案的摘要与**当前内容**逐路径比对（2026-12-01 盲审 #1）。
+
+    只核本任务实际交付的路径（`delivered` 取 Check 分类的交付桶）：别的任务改的基线
+    不在本任务交付面内，不能因此把本任务判红；本任务交付了却与批准摘要不一致，
+    说明人批的是另一版内容。返回 `[{path, approved, current}]`，空列表即一致。
+    """
+    applied = task.get("baseline_apply") or {}
+    delivered = {str(item) for item in delivered or []}
+    changed = []
+    for path, digest in (applied.get("digests") or {}).items():
+        if str(path) not in delivered:
+            continue
+        current = (fingerprint.item(ctx.root, path) or {}).get("digest")
+        if current != digest:
+            changed.append({"path": path, "approved": digest, "current": current})
+    return changed
+
+
 def _spec_coverage(ctx, task, decisions):
-    """按「命中 ∪ 策展」逐条核实：未命中策展、到期、extracted/空都要人处置（设计稿 §6.2、§6.4）。"""
+    """按「命中 ∪ 策展」逐条核实（设计稿 §6.2、§6.4）。
+
+    两类事实分开处置（2026-12-01 盲审 #4）：
+    - **命中但未策展** → `missing_curation`，Check 阻断（必须先读并记录，`--none` 不覆盖命中）；
+    - **已读（策展）但过期/extracted/日期不可用** → `stale_curated`，是**事实面**：
+      设计稿 §6.4 要求"核实或明确记录依赖但未核实，交 finish 人判"，因此不阻断 Check，
+      随 facts 进 finish 预览；人已给 `passed` 决定覆盖该路径时不再列（`unresolved` 为空）。
+      此前把这一类与"未策展"同列阻断，而出口指向 `verify resolve`（只接受验收项 id，
+      不接受 spec 路径），实际只剩"把不适用/未核实写成 passed"一条路——门禁逼出假签名。
+    """
     from . import spec as spec_mod
 
     paths = object_paths(ctx, task)
@@ -1289,7 +1376,10 @@ def _spec_coverage(ctx, task, decisions):
 
     plan = task.get("plan") or {}
     version = _tasks_mod.normalized_plan_version(task)
-    unresolved = [item for item in needs
+    # 只有"已读"的条目属于事实面；命中未策展的条目由 missing_curation 单独阻断，
+    # 不在这里再算一遍（避免同一缺口两条清单各说一次）。
+    stale_curated = [item for item in needs if item["path"] in curated]
+    unresolved = [item for item in stale_curated
                   if not any(_decision_covers(decision, item["path"], plan, version)
                              and decisions_mod.canonical("acceptance_conclusion", decision.get("choice")) == "passed"
                              for decision in decisions or [])]
@@ -1304,7 +1394,8 @@ def _spec_coverage(ctx, task, decisions):
                       if item.get("kind") == "metadata" and item.get("path") in paths]
     return {"matched": matched_paths, "curated": sorted(set(curated)),
             "period_days": days, "period_problems": period_problems,
-            "missing_curation": missing, "needs": needs, "unresolved": unresolved,
+            "missing_curation": missing, "needs": needs,
+            "stale_curated": stale_curated, "unresolved": unresolved,
             "unparsed": [item for item in unparsed if item.get("kind") != "path"],
             "path_problems": path_problems, "config_problems": config_problems,
             "evidence": [{"subject": decision.get("subject"), "at": decision.get("at"),
@@ -1363,13 +1454,20 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
     # 本来就同名），红取自历史、绿取自本次，两个集合不相交即已保证是两段运行。
     current = _command_index(commands)
     history = _command_index(history_commands)
-    green = [item for item in current.get(green_ref) or [] if item.get("status") == "passed"]
+    # 红绿必须是**真实命令运行**（argv）：人工验收决定的 entry 没有 exit_code，只记人给
+    # 的结论；两条人工结果不能充当红绿运行（2026-12-01 盲审 #2——TDD 门禁此前按状态+
+    # 验证 id+摘要配对，两次人工验收就能拼出"先红后绿"）。
+    green = [item for item in current.get(green_ref) or []
+             if item.get("status") == "passed" and item.get("exit_code") is not None]
     if not green:
-        return {"reason": "green run not found among current passed commands", "green": green_ref}
-    red = [item for item in history.get(red_ref) or [] if item.get("status") == "failed"]
+        return {"reason": "green run not found among current passed command runs (argv with exit_code)",
+                "green": green_ref}
+    red = [item for item in history.get(red_ref) or []
+           if item.get("status") == "failed" and item.get("exit_code") is not None]
     if not red:
-        return {"reason": "red run not found among historical failed commands", "red": red_ref,
-                "known_history_refs": sorted(history)}
+        return {"reason": "red run not found among historical failed command runs (argv with exit_code)",
+                "red": red_ref, "known_history_refs": sorted(history),
+                "exits": ["用同一条 argv 验证先跑出失败（exit_code 非零）并留档，再在本次 Check 里跑出通过"]}
     # 红绿必须覆盖**同一个验证项**：只核"一次失败 + 一次通过"会被互不相关的两条命令拼凑成功
     # （六轮复核 a.5：R22 正例曾以文件内容检查为红、`print(2)` 为绿）。
     green_ids = {str(item.get("verification_id")) for item in green if item.get("verification_id")}
@@ -1403,6 +1501,13 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
                 "green": green_ref, "red": red_ref,
                 "green_digest": sorted(green_digests), "red_digest": sorted(red_digests),
                 "exits": ["按当前批准的验证定义重新制造一次失败运行，再用它和本次通过运行配对"]}
+    # 红必须在绿**之前**：先绿后红（时间倒序）不能证明"失败之后做过验证"（2026-12-02 盲审 #7）。
+    red_end = max((str(item.get("ended_at") or "") for item in red), default="")
+    green_start = min((str(item.get("started_at") or "") for item in green), default="")
+    if red_end and green_start and red_end > green_start:
+        return {"reason": "red run must precede the green run (TDD order)",
+                "red_ended_at": red_end, "green_started_at": green_start,
+                "exits": ["同一验证先跑出失败（exit_code 非零）再跑出通过，保证红的结束早于绿的开始"]}
     return None
 
 
@@ -1525,7 +1630,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             and not str(decision.get("source") or "").strip().lower().startswith("human")
             for decision in (decisions or []))
         extra_facts = {}
-        exits = ["逐条核对影响并给出『已核对无影响』决定（source=human:<来源>，人给出）",
+        exits = ["逐条核对影响并给出『已核对无影响』决定（source=human:<来源>，人给出；"
+                 "并带当前 `plan_version`——replan 后旧签认不沿用）",
                  "确认属本任务且已提交的改动用 task-attribute --commit <sha> 裁决归属",
                  "影响验收则回 Plan，影响检查则重检"]
         if _has_declared and _declared_without_human_source:
@@ -1662,23 +1768,40 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               exits=["先 `baseline-apply --preview` 取 proposal_digest，请人把摘要写进批准决定后应用；",
                                      "再重跑 task-check；不要用直接编辑绕过提案"]))
 
-    # ①' 知识兜底：按真实触碰路径重匹配，漏策展/未核实一律阻断
+    # 已批提案的摘要必须与**当前内容**一致（唯一实现见 `baseline_approval_problems`）：
+    # 此前只对 initialize/bootstrap 核摘要，普通任务"有 baseline_apply"就放行
+    # （2026-12-01 盲审 #1——先批 D1、再直接改成 D2，Check 仍为当前内容产出有效结论，
+    # 而人从未批过这版规则）。
+    _changed = baseline_approval_problems(ctx, task, buckets.get("e") or [])
+    if _changed:
+        raise CheckError("WF_SEMANTIC_DECISION",
+                         dict(scope_facts,
+                              reason="baseline/config changed after the approved proposal",
+                              changed=_changed,
+                              exits=["重新 baseline-apply 预览+人批当前内容，再重跑 task-check",
+                                     "或把内容恢复到已批准摘要"]))
+
+    # ①' 知识兜底：**命中未策展**一律阻断（必须先读并记录）；已读但过期/extracted 的条目
+    # 是事实面——设计稿 §6.4 要求"核实或记录依赖但未核实，交 finish 人判"，因此不在这里
+    # 阻断，也不再用 `verify resolve`（它只接受验收项 id，不接受 spec 路径）把人逼成
+    # 一条假的 passed 决定（2026-12-01 盲审 #4）。
     coverage = _spec_coverage(ctx, task, decisions)
-    if (coverage["missing_curation"] or coverage["unresolved"]
-            or coverage["period_problems"] or coverage.get("path_problems")):
+    if (coverage["missing_curation"] or coverage["period_problems"]
+            or coverage.get("path_problems")):
         # 出口要可执行，先得说清缺什么：把"缺哪几条"提到 facts 顶层（否则 AI 只看到一句
         # "分批读取全文后重试"，不知道读哪条——这是 K10 的落实，不是措辞偏好）。
         missing_paths = sorted({item.get("path") if isinstance(item, dict) else str(item)
                                 for item in (coverage.get("missing_curation") or [])}
                                | {item.get("path") if isinstance(item, dict) else str(item)
-                                  for item in (coverage.get("unresolved") or [])})
-        exits = ["对缺策展的 spec 先 `task-curate --spec <路径>`",
-                 "对未核实的 spec 用 `spec --file <路径>` 完成读取留痕，或用 verify resolve 处置",
-                 "到期/待核项按 `verify resolve` 或重新核实后重入 Check"]
+                                  for item in (coverage.get("path_problems") or [])})
+        exits = ["对缺策展的 spec 先 `task-curate --spec <路径>`（`--none` 不覆盖机制算出的命中）",
+                 "元数据损坏或周期不可用：按 facts 修正对应 spec 或项目配置后重入 Check",
+                 "已读的过期/extracted 规则不阻断 Check：依赖它就先核实（spec-update），"
+                 "或按“依赖但未核实”写进 purpose，Finish 由人判"]
         raise CheckError("WF_SPEC_INCOMPLETE",
                          dict(scope_facts, spec=coverage, missing=missing_paths,
                               missing_curation=coverage.get("missing_curation"),
-                              unresolved=coverage.get("unresolved"),
+                              stale_curated=coverage.get("stale_curated"),
                               period_problems=coverage.get("period_problems"),
                               path_problems=coverage.get("path_problems"), exits=exits))
 
@@ -1728,6 +1851,28 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               "problem": review_problem,
                               "exits": ["按 `--review-notes-draft` 回显的 path 修正文件位置与内容",
                                         "双轴 pass 必须写 basis；结论取 pass|fail|undecided"]})
+        # 旧结论（锚点/内容摘要不符）在**跑验证之前**就拒：两个摘要执行前就能比，等长测
+        # 跑完再报只是白花一轮（2026-12-02 盲审 #8）。锁外期间被改仍由定稿段重核。
+        if internal_review:
+            _notes_anchor = internal_review.get("check_anchor")
+            if _notes_anchor and str(_notes_anchor) != str(anchor):
+                raise CheckError("WF_SEMANTIC_DECISION", {
+                    "reason": "review notes were written for a different check object (check_anchor mismatch)",
+                    "notes_check_anchor": _notes_anchor,
+                    "current_check_anchor": anchor,
+                    "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填），"
+                              "按本轮结果填写两轴结论后重跑",
+                              "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
+                })
+            _notes_content = internal_review.get("content_digest")
+            if _notes_content and str(_notes_content) != str((parts or {}).get("content_digest")):
+                raise CheckError("WF_SEMANTIC_DECISION", {
+                    "reason": "review notes were written for a different delivery (content_digest mismatch)",
+                    "notes_content_digest": _notes_content,
+                    "current_content_digest": (parts or {}).get("content_digest"),
+                    "exits": ["用 `task-check --review-notes-draft` 取新的骨架（content_digest 已按当前交付预填），"
+                              "按本轮结果填写两轴结论后重跑"],
+                })
 
     return {
         "scope_facts": scope_facts,
@@ -1751,6 +1896,66 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
 
 
 ACTION_RESULT_FIELD = "result"
+
+
+def project_file_verifications(ctx, relative):
+    """解析项目文件里的 `<!-- wf-verifications:v1 -->` 声明块（机制稿 §2.4）。
+
+    返回 `(entries, problems)`：块缺失/不唯一、JSON 不可解析、条目形状非法都进 problems。
+    每项按 §2.3 的验证项最小形状核（id 唯一、invocation argv|manual、consume_at 取值）。
+    """
+    import json
+
+    absolute = os.path.join(ctx.root, relative)
+    try:
+        with open(absolute, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        return [], [f"unreadable: {exc}"]
+    marker = "<!-- wf-verifications:v1 -->"
+    count = text.count(marker)
+    if count != 1:
+        return [], [f"requires exactly one {marker} marker (found {count})"]
+    tail = text.split(marker, 1)[1]
+    fence = tail.find("```json")
+    if fence < 0:
+        return [], ["marker must be followed by a json fence"]
+    body = tail[fence + len("```json"):]
+    close = body.find("```")
+    if close < 0:
+        return [], ["json fence is not closed"]
+    try:
+        payload = json.loads(body[:close])
+    except ValueError as exc:
+        return [], [f"json block is not parseable: {exc}"]
+    if not isinstance(payload, dict) or not isinstance(payload.get("verifications"), list):
+        return [], ["json block must be an object with a verifications array"]
+    raw = payload["verifications"]
+    entries = [entry for entry in raw if isinstance(entry, dict)]
+    problems = []
+    if len(entries) != len(raw):
+        problems.append("every verification entry must be an object")
+    seen = set()
+    for entry in entries:
+        vid = entry.get("id")
+        if not isinstance(vid, str) or not vid.strip():
+            problems.append("verification id missing")
+            continue
+        if vid in seen:
+            problems.append(f"duplicate verification id: {vid}")
+        seen.add(vid)
+        invocation = entry.get("invocation")
+        if not isinstance(invocation, dict) or invocation.get("kind") not in ("argv", "manual"):
+            problems.append(f"verification {vid}: invocation kind must be argv|manual")
+        elif invocation.get("kind") == "argv":
+            argv = invocation.get("argv")
+            if not isinstance(argv, list) or not argv or any(not isinstance(token, str) for token in argv):
+                problems.append(f"verification {vid}: argv must be a non-empty string array")
+        elif not invocation.get("criterion"):
+            problems.append(f"verification {vid}: manual criterion missing")
+        if entry.get("consume_at") not in ("start", "check", "finish"):
+            problems.append(f"verification {vid}: consume_at must be start/check/finish")
+    return entries, problems
 
 
 def check_step_contract(ctx, task, plan, decisions):
@@ -1845,6 +2050,15 @@ def check_step_contract(ctx, task, plan, decisions):
                                    "reason": ("decision matches multiple objects" if _multi
                                               else "no decision")})
             continue
+        # 人判点是 §1.1 人签封闭清单里的决定：机制不核调用者身份，但决定必须**声明**
+        # 人来源（human:<来源>），与 manual/直接验收同一形制（2026-12-01 盲审 #1——
+        # 此前混合输入没有统一人源校验，模型来源的合法选项也能结掉人判点）。
+        if not str(answer.get("source") or "").strip().lower().startswith("human"):
+            missing_points.append({"id": point["id"], "question": point.get("question"),
+                                   "choices": point.get("choices"),
+                                   "reason": "decision source is not human:<来源>",
+                                   "source": answer.get("source")})
+            continue
         choice = answer.get("choice")
         if not isinstance(choice, str) or not choice.strip():
             missing_points.append({"id": point["id"], "question": point.get("question"),
@@ -1876,8 +2090,13 @@ def check_step_contract(ctx, task, plan, decisions):
                 continue
             legacy_verifications.append(vid)
             continue
+        resolved = stored.get("verification_id")
+        resolved_id = str(resolved) if isinstance(resolved, str) and resolved else vid
         # existing_project 的落点是一个真实存在的项目文件；文件不存在时不能拿 plan 里
-        # "同名同消费时点"的另一条命令抵账（2026-11-28 外审 A2-3）。
+        # "同名同消费时点"的另一条命令抵账（2026-11-28 外审 A2-3）。文件存在还不够：
+        # 它必须带 `wf-verifications:v1` 块并**声明这条验证**（机制稿 §2.4「缺项、重复
+        # 验证 id 或引用错位即阻断」）——只核存在会让任意同名文件给计划里的验证抵账
+        # （2026-12-01 盲审 #2）。
         if stored.get("kind") == "project_file":
             path = stored.get("path")
             if not isinstance(path, str) or not path.strip():
@@ -1898,8 +2117,21 @@ def check_step_contract(ctx, task, plan, decisions):
                     "reason": "stored_in {kind: project_file, path} not found",
                     "path": path})
                 continue
-        resolved = stored.get("verification_id")
-        resolved_id = str(resolved) if isinstance(resolved, str) and resolved else vid
+            entries, block_problems = project_file_verifications(ctx, normalized)
+            if block_problems:
+                missing_verifications.append({
+                    "id": item.get("id"),
+                    "reason": "stored_in project_file does not carry a usable wf-verifications:v1 block",
+                    "path": path, "problems": block_problems})
+                continue
+            declared = [entry for entry in entries if str(entry.get("id")) == resolved_id]
+            if len(declared) != 1:
+                missing_verifications.append({
+                    "id": item.get("id"),
+                    "reason": "the file must declare exactly one verification with this id",
+                    "path": path, "expected": resolved_id,
+                    "declared": [entry.get("id") for entry in entries]})
+                continue
         planned = plan_by_id.get(resolved_id)
         if planned is None:
             missing_verifications.append({
@@ -1949,6 +2181,54 @@ def apply_decisions_to_actions(ctx, task, decisions):
     contract = check_step_contract(ctx, task, task.get("plan") or {}, decisions)
     apply_action_results(task, contract)
     return contract
+
+
+def record_human_point_decisions(task, decisions):
+    """把 Check 期的人判点答复落进 `execution.human_decisions`（机制稿 §1.3 的既有承载位）。
+
+    只记**人来源**、且绑定恰好一个 human_points 对象的决定；模型来源的答复由
+    `check_step_contract` 拒绝，不落成"人判记录"（2026-12-01 盲审 #1：此前正式
+    Check 记录无法还原人判点的选择、依据与来源）。同一 subject+choice+at 不重复追加。
+    """
+    from . import decisions as decisions_mod
+
+    execution = task.get("execution") or {}
+    point_ids = {str(item.get("id")) for item in execution.get("human_points") or []
+                 if isinstance(item, dict) and item.get("id")}
+    for entry in execution.get("actions") or []:
+        if not isinstance(entry, dict):
+            continue
+        for item in entry.get("human_points") or []:
+            if isinstance(item, dict) and item.get("id"):
+                point_ids.add(str(item.get("id")))
+    if not point_ids:
+        return task
+    from . import tasks as _tasks_mod
+
+    object_ids = _tasks_mod.human_object_ids(task.get("plan") or {}, execution)
+    existing = execution.setdefault("human_decisions", [])
+    for decision in decisions or []:
+        if not isinstance(decision, dict):
+            continue
+        if not str(decision.get("source") or "").strip().lower().startswith("human"):
+            continue
+        targets = [pid for pid in point_ids
+                   if decisions_mod.subject_mentions(decision.get("subject"), pid)]
+        if len(targets) != 1:
+            continue
+        if not _decision_binds(decision, targets[0], object_ids):
+            continue
+        record = {key: decision.get(key) for key in
+                  ("source", "at", "subject", "object_digest", "plan_version", "choice", "reason")
+                  if key in decision}
+        if any(item.get("subject") == record.get("subject")
+               and item.get("at") == record.get("at")
+               and item.get("choice") == record.get("choice") for item in existing
+               if isinstance(item, dict)):
+            continue
+        existing.append(record)
+    task["execution"] = execution
+    return task
 
 
 def apply_action_results(task, contract):
@@ -2008,6 +2288,9 @@ def run_single_verification(ctx, task, verification_id):
                           "exits": ["用已批准 plan 里的验证 id", "要新增验证：回 Plan 补齐并重新批准"]})
     verification = declared[0]
     invocation = verification.get("invocation") or {}
+    # 运行身份绑定**完整检查锚点**：配置/基线/spec/规划等任一变化都会让旧运行不再适用
+    # （2026-12-02 盲审 #7——只比交付内容/定义会让配置变化后的旧通过顶替当前必需验证）。
+    anchor, _parts = current_anchor(ctx, task)
     task_dir = _task_dir(ctx, task)
     run_at = records.now_str()
     log_dir = os.path.join(task_dir, "run-logs", run_at.replace(":", "").replace(".", ""))
@@ -2017,6 +2300,9 @@ def run_single_verification(ctx, task, verification_id):
                           "verification": verification_id,
                           "exits": ["人工验收结论走 task-check --decision（choice=passed/failed）",
                                     "只有命令型验证可以用 --run-verification"]})
+    # 内容摘要必须在**运行前**取：命令可能改写交付文件，运行后再取会把"执行时看到的内容"
+    # 记成运行后的内容，复用判据因此可能把旧运行挂到新交付上（2026-12-02 盲审 #4）。
+    content_digest = object_content_digest(ctx, task)
     command = _run_argv(ctx, task, verification, log_dir)
     execution = dict(task.get("execution") or {})
     runs = [item for item in execution.get("verification_runs") or [] if isinstance(item, dict)]
@@ -2024,10 +2310,109 @@ def run_single_verification(ctx, task, verification_id):
              ("verification_id", "verification_digest", "invocation", "cwd", "exit_code",
               "status", "started_at", "ended_at", "log", "evidence_ref")}
     entry["at"] = run_at
+    # 记录本次运行对应的**内容摘要**：Check 执行段在内容/定义未变时复用它作为正式证据，
+    # 不再重复执行（2026-12-02 盲审 #2；设计稿 §1.1「机制给事实、AI 作判断」的落地）。
+    entry["content_digest"] = content_digest
+    # 复用限定在同一会话内：运行记录证明的是"本会话里这条命令在当前内容上通过过"，
+    # 跨会话复用会把旧环境下的结论带到新会话（2026-12-02 盲审 #4 的环境边界收窄）。
+    entry["session_key"] = ctx.key()
+    entry["check_anchor"] = anchor
+    entry["log_digest"] = command.get("log_digest")
     runs.append(entry)
     execution["verification_runs"] = runs
     task["execution"] = execution
     return task, entry
+
+
+def _reusable_run(verification, recorded_runs, content_digest, session_key=None, anchor=None):
+    """本任务已记录的同一验证运行（内容与定义都没变）可复用；否则 None。
+
+    2026-12-02 盲审 #2：Check 必须在执行段重跑批准验证，而双轴结论又要在执行前给出。
+    AI 先用 `--run-verification` 留下带内容摘要的运行、据此写结论；Check 复用该运行作为
+    正式证据，不再重复执行——结论因此建立在机制记录过的证据上。内容或验证定义变了就
+    不复用，退回现场重跑。
+    """
+    if not content_digest:
+        return None
+    vid = str(verification.get("id"))
+    digest = fingerprint.verification_digest(verification)
+    newest = None
+    for run in reversed(recorded_runs or []):
+        if not isinstance(run, dict):
+            continue
+        if str(run.get("verification_id")) != vid:
+            continue
+        if str(run.get("verification_digest") or "") != digest:
+            continue
+        if str(run.get("content_digest") or "") != str(content_digest):
+            continue
+        # 只复用本会话记录运行（跨会话无法证明环境仍是当时那个；需要时现场重跑）。
+        if session_key is not None and str(run.get("session_key") or "") != str(session_key):
+            continue
+        # 锚点必须一致：配置/基线/spec/规划/验收任一变化都让旧运行不再适用。
+        if anchor is not None and str(run.get("check_anchor") or "") != str(anchor):
+            continue
+        newest = run
+        break
+    if newest is None:
+        return None
+    # 只复用**最新一条**匹配运行，且必须是**通过**的：先成功后失败时，失败才是当前事实，
+    # 继续往前找更早的通过等于把旧成功挂到新状态上（2026-12-02 盲审 #5）。
+    if newest.get("status") != "passed":
+        return None
+    return {
+            "verification_id": vid,
+            "verification_digest": digest,
+            "invocation": newest.get("invocation"),
+            "cwd": newest.get("cwd"),
+            "input_refs": verification.get("input_refs") or [],
+            "required": bool(verification.get("required", True)),
+            "started_at": newest.get("started_at"),
+            "ended_at": newest.get("ended_at"),
+            "exit_code": newest.get("exit_code"),
+            "status": newest.get("status"),
+            "summary": "reused recorded run",
+            "evidence_ref": newest.get("evidence_ref"),
+            # 原日志的字节身份随复用传递：复制前核对，防止被覆盖的日志冒充原证据。
+            "log_digest": newest.get("log_digest"),
+            "log_bytes": None,
+            "log_truncated": False,
+            "reused_run": True,
+        }
+    return None
+
+
+def _copy_reused_log(ctx, command, log_dir):
+    """把复用运行的日志物化进本次 check 日志目录；源日志缺失则返回 None（退回现场重跑）。
+
+    复杂任务审查的材料只扫本轮 `check-logs/`（2026-12-02 盲审 #4）：复用 `run-logs/`
+    里的运行而不搬日志，reviewer 只能看到命令摘要、读不到支撑结果的输出。
+    """
+    evidence = command.get("evidence_ref")
+    if not evidence:
+        return None
+    source = join(ctx.root, evidence)
+    try:
+        with open(source, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    # 原日志的字节身份必须与运行记录一致：日志被覆盖后不能拿新字节冒充原证据
+    # （2026-12-02 盲审 #7）；不一致即退回现场重跑。
+    recorded = command.get("log_digest")
+    if not recorded:
+        return None
+    if "sha256:" + hashlib.sha256(data).hexdigest() != str(recorded):
+        return None
+    os.makedirs(log_dir, exist_ok=True)
+    target = os.path.join(log_dir, f"{_safe_log_name(command.get('verification_id'))}.log")
+    with open(target, "wb") as handle:
+        handle.write(data)
+    command["evidence_ref"] = os.path.relpath(target, str(ctx.root)).replace(os.sep, "/")
+    command["log_digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+    command["log_bytes"] = len(data)
+    command["log_truncated"] = False
+    return command
 
 
 def run_check_execute(ctx, task, state):
@@ -2059,6 +2444,9 @@ def run_check_execute(ctx, task, state):
     object_ids = tasks_mod_guard.human_object_ids(plan, task.get("execution"))
     declared = plan.get("verifications") or []
     referenced = _referenced_verification_ids(plan)
+    recorded_runs = [item for item in (task.get("execution") or {}).get("verification_runs") or []
+                     if isinstance(item, dict)]
+    content_digest = (state.get("parts") or {}).get("content_digest")
     for verification in declared:
         if not _must_run_verification(verification, referenced):
             continue
@@ -2073,7 +2461,9 @@ def run_check_execute(ctx, task, state):
                                                 (state.get("parts") or {}).get("content_digest")),
                                             object_ids=object_ids))
         else:
-            commands.append(_run_argv(ctx, task, verification, log_dir))
+            _reused = _reusable_run(verification, recorded_runs, content_digest, ctx.key(), anchor)
+            _copied = _copy_reused_log(ctx, _reused, log_dir) if _reused is not None else None
+            commands.append(_copied or _run_argv(ctx, task, verification, log_dir))
 
     return commands
 
@@ -2107,6 +2497,28 @@ def run_check_finish(ctx, task, state, commands):
                               "path": review_notes_path})
         if internal_review is None:
             internal_review, review_problem = _parse_review_notes(review_notes_path)
+    # 结论必须对应**本次交付内容**：notes 的内容摘要与本次 Check 的 content_digest 不一致
+    # （修复后沿用旧文件）即拒，不能把旧结论写进新锚点（2026-12-02 盲审 #4）。
+    _notes_content = (internal_review or {}).get("content_digest")
+    if _notes_content and str(_notes_content) != str((parts or {}).get("content_digest")):
+        raise CheckError("WF_SEMANTIC_DECISION", {
+            "reason": "review notes were written for a different delivery (content_digest mismatch)",
+            "notes_content_digest": _notes_content,
+            "current_content_digest": (parts or {}).get("content_digest"),
+            "exits": ["用 `task-check --review-notes-draft` 取新的骨架（content_digest 已按当前交付预填），"
+                      "按本轮结果填写两轴结论后重跑",
+                      "不要沿用上一轮的 notes 文件"],
+        })
+    _notes_anchor = (internal_review or {}).get("check_anchor")
+    if _notes_anchor and str(_notes_anchor) != str(anchor):
+        raise CheckError("WF_SEMANTIC_DECISION", {
+            "reason": "review notes were written for a different check object (check_anchor mismatch)",
+            "notes_check_anchor": _notes_anchor,
+            "current_check_anchor": anchor,
+            "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填），"
+                      "按本轮结果填写两轴结论后重跑",
+                      "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
+        })
     tdd_evidence = (internal_review or {}).get("tdd_evidence")
     # TDD 适用性由**已批准的规划声明**（`plan.tdd_applicability`，进 plan_version）：文档/调查类
     # 对象按独立可观察验证（验收项的命令通过或人判）承担验收，不再强迫造红绿（task-flow 已承诺）。

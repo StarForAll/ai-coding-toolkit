@@ -64,8 +64,15 @@ def approve(task_id, digest, gen, sid):
 
 
 NOTES = wfdrive.temp("cp4_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-R2"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 # ---------------- T1 / A1：前置依赖核验 ----------------
 clean()
@@ -98,7 +105,7 @@ record["prerequisites"] = []
 json.dump(record, open(os.path.join(dir_b, "task.json"), "w"), ensure_ascii=False)
 open(os.path.join(F, "src/pb.txt"), "w").write("pb\n")
 wf(["task-start", "--task", task_b, "--json"], {"generation": gen_b}, "sess-R2")
-wf(["task-check", "--task", task_b, "--review-notes", NOTES, "--json"], {"generation": gen_b}, "sess-R2")
+wf(["task-check", "--task", task_b, "--review-notes", notes("sess-R2"), "--json"], {"generation": gen_b}, "sess-R2")
 wf(["task-knowledge", "--task", task_b, "--decision", "no-update", "--json"], {"generation": gen_b}, "sess-R2")
 record = json.load(open(os.path.join(dir_b, "task.json")))
 record["prerequisites"] = [task_a]

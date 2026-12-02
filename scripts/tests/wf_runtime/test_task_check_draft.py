@@ -16,7 +16,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
+from unittest import mock  # noqa: E402
+
 from wflib import check, cli, tasks  # noqa: E402
+
+_ANCHOR = ("sha256:" + "a" * 64, {})
 
 
 class ReviewNotesDraftTest(unittest.TestCase):
@@ -46,8 +50,9 @@ class ReviewNotesDraftTest(unittest.TestCase):
         """
         self._write_plan({"tdd": True})
         ctx = type("Ctx", (), {"root": str(self.root)})()
-        payload = tasks.cmd_task_check(ctx, cli.Args(
-            ["--task", "t-20261123-1", "--review-notes-draft"]))
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
         draft = payload["facts"]["draft"]
         self.assertTrue(payload["facts"]["tdd_required"])
         evidence = draft.get("tdd_evidence") or {}
@@ -58,15 +63,17 @@ class ReviewNotesDraftTest(unittest.TestCase):
     def test_draft_omits_tdd_evidence_for_docs_applicability(self):
         self._write_plan({"tdd": True, "tdd_applicability": "docs"})
         ctx = type("Ctx", (), {"root": str(self.root)})()
-        payload = tasks.cmd_task_check(ctx, cli.Args(
-            ["--task", "t-20261123-1", "--review-notes-draft"]))
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
         self.assertFalse(payload["facts"]["tdd_required"])
         self.assertNotIn("tdd_evidence", payload["facts"]["draft"])
 
     def test_draft_prints_path_and_skeleton_without_writing(self):
         ctx = type("Ctx", (), {"root": str(self.root)})()
         args = cli.Args(["--task", "t-20261123-1", "--review-notes-draft"])
-        payload = tasks.cmd_task_check(ctx, args)
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, args)
         facts = payload["facts"]
         self.assertEqual(facts["draft"]["standard"]["conclusion"], "TODO（pass|fail|undecided）")
         self.assertEqual(facts["draft"]["requirement"]["conclusion"], "TODO（pass|fail|undecided）")

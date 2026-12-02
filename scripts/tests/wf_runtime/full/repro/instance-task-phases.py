@@ -183,10 +183,10 @@ def check():
     os.makedirs(os.path.join(project, "area"), exist_ok=True)
     with open(os.path.join(project, "area/a.txt"), "w", encoding="utf-8") as handle:
         handle.write("ok\n")
-    notes = os.path.join(root, "notes.json")
-    json.dump({"standard": {"conclusion": "pass", "basis": "新文件，风格一致"},
-               "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}},
-              open(notes, "w"), ensure_ascii=False)
+    # 结论绑定本次交付摘要（2026-12-02 盲审 #4）
+    notes = H.write_notes(project, os.path.join(root, "notes.json"),
+                          {"standard": {"conclusion": "pass", "basis": "新文件，风格一致"},
+                           "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}}, sid=SID)
     # 步骤契约：定义里声明的必做动作 `work` 要有结果记录（`choice=done`），否则 Check 会停
     action_decision = os.path.join(root, "action-result.json")
     json.dump([{"source": "human terminal (repro)", "at": "2026-11-26T02:05:00.000000Z",

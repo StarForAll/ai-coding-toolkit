@@ -50,7 +50,8 @@ class DraftConflictTest(unittest.TestCase):
     def test_legacy_red_without_verification_digest_is_refused(self):
         """升级前的历史红运行没有验证定义摘要 ⇒ 不能给当前定义的绿运行背书（fail-closed）。"""
         verification = _verification()
-        legacy = {"verification_id": "v1", "status": "failed", "evidence_ref": "run-0"}
+        legacy = {"verification_id": "v1", "status": "failed", "evidence_ref": "run-0",
+                  "exit_code": 1}
         evidence = {"assertion": "a", "red_reason": "r", "red_command_ref": "v1",
                     "green_command_ref": "v1", "properties": "p"}
         problem = check_mod.tdd_evidence_problem(evidence, [_command(verification)], [legacy])
@@ -102,7 +103,8 @@ def _verification(argv=("/usr/bin/python3", "-c", "print(1)")):
 def _command(verification, status="passed", ref="run-1"):
     return {"verification_id": verification.get("id"),
             "verification_digest": fingerprint.verification_digest(verification),
-            "status": status, "evidence_ref": ref}
+            "status": status, "evidence_ref": ref,
+            "exit_code": 0 if status == "passed" else 1}
 
 
 class HumanPlanKeysTest(unittest.TestCase):

@@ -256,14 +256,20 @@ def sidecar_path(root, key):
     return join(root, f".wf/.runtime/spec-reads/{key}.json")
 
 
-def record_read(root, key, relative, *, complete, deliver_codepoints, budget):
+def record_read(root, key, relative, *, complete, deliver_codepoints, budget, digest):
+    """写读取留痕：**摘要必须来自实际交付给 AI 的那份字节**（2026-12-02 盲审 #1）。
+
+    此前这里重新从磁盘取摘要：正文读取与摘要计算之间文件被改时，侧车会把"AI 没看到的
+    新版本"记成已读，后续完整性检查拿新摘要与当前文件比对即通过。调用方把加载时算好的
+    字节摘要传进来，侧车摘要与实际交付内容因此同源。
+    """
     path = sidecar_path(root, key)
     current = records.load_json(path, None) or {"specs": []}
     specs = [entry for entry in current.get("specs") or [] if entry.get("path") != relative]
     specs.append(
         {
             "path": relative,
-            "digest": records.file_digest(join(root, relative)),
+            "digest": digest,
             "read_at": records.now_str(),
             "complete": bool(complete),
             "codepoints": deliver_codepoints,
@@ -281,12 +287,14 @@ def record_read(root, key, relative, *, complete, deliver_codepoints, budget):
 def load_one_with_budget(root, relative, budget):
     """单文件：超预算也完整输出并明示（机制稿 §8.4）。"""
     absolute = join(root, relative)
-    with open(absolute, "r", encoding="utf-8") as handle:
-        text = handle.read()
+    with open(absolute, "rb") as handle:
+        raw = handle.read()
+    text = raw.decode("utf-8")
     codepoints = len(text)
     return {
         "path": relative,
         "text": text,
+        "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
         "codepoints": codepoints,
         "complete": True,
         "over_budget": codepoints > budget,
@@ -315,13 +323,16 @@ def batch_load_with_budget(root, relatives, budget):
     exceeded = False
     for relative in relatives:
         absolute = join(root, relative)
-        with open(absolute, "r", encoding="utf-8") as handle:
-            text = handle.read()
+        with open(absolute, "rb") as handle:
+            raw = handle.read()
+        text = raw.decode("utf-8")
+        file_digest = "sha256:" + hashlib.sha256(raw).hexdigest()
         codepoints = len(text)
         total += codepoints
         single_over = codepoints > budget
         if not exceeded and (codepoints <= remaining or single_over):
-            files.append({"path": relative, "text": text, "codepoints": codepoints,
+            files.append({"path": relative, "text": text, "digest": file_digest,
+                          "codepoints": codepoints,
                           "complete": True, "over_budget": single_over,
                           "truncated": False})
             remaining -= codepoints
@@ -329,7 +340,8 @@ def batch_load_with_budget(root, relatives, budget):
                 exceeded = True
         else:
             exceeded = True
-            files.append({"path": relative, "text": None, "codepoints": codepoints,
+            files.append({"path": relative, "text": None, "digest": file_digest,
+                          "codepoints": codepoints,
                           "complete": False, "over_budget": False, "truncated": True,
                           "reason": "budget",
                           "reminder": _short_reminder(text)})

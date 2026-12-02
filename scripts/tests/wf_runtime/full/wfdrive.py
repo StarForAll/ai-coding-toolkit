@@ -478,6 +478,51 @@ def run_pty(argv, protocol=(), timeout=180, env=None):
     return proc.returncode, output.decode("utf-8", "replace")
 
 
+def content_digest(sid="sess-A", inputs=None, instance_id=None):
+    """当前任务交付内容摘要（双轴 notes 的 `content_digest` 绑定用；2026-12-02 盲审 #4）。"""
+    _rc, parsed, _combined = run(["status", "--json"], inputs=inputs, sid=sid,
+                                 instance_id=instance_id, show=False)
+    facts = (parsed or {}).get("facts") or {}
+    return ((facts.get("delivery") or {}).get("content_digest"))
+
+
+AXES_PASS = {"standard": {"conclusion": "pass", "basis": "b"},
+             "requirement": {"conclusion": "pass", "basis": "b"}}
+
+
+def review_notes_skeleton(sid="sess-A", inputs=None, instance_id=None):
+    """取 `task-check --review-notes-draft` 的骨架（含 check_anchor/content_digest 预填）。"""
+    _rc, status, _ = run(["status", "--json", "--short"], sid=sid, inputs=inputs,
+                         instance_id=instance_id, show=False)
+    facts = (status or {}).get("facts") or {}
+    semantic = (facts.get("binding") or {}).get("object") or {}
+    # 实例绑定的会话：当前任务在 facts.task（binding 指向 run）；普通任务用 binding.object。
+    task_id = ((facts.get("task") or {}).get("id")
+               or (semantic.get("id") if semantic.get("kind") == "task" else None))
+    if not task_id:
+        raise SystemExit(f"review_notes_skeleton: {sid} 未绑定任务，取不到骨架")
+    _rc2, draft, _ = run(["task-check", "--task", task_id, "--review-notes-draft", "--json"],
+                         sid=sid, inputs=inputs, instance_id=instance_id, show=False)
+    skeleton = ((draft or {}).get("facts") or {}).get("draft") or {}
+    if not skeleton.get("check_anchor"):
+        raise SystemExit(f"review_notes_skeleton: {sid} 的 draft 缺少 check_anchor")
+    return skeleton
+
+
+def write_notes(path, body=None, sid="sess-A", inputs=None, instance_id=None):
+    """按**当前检查锚点**写双轴结论文件并返回路径。
+
+    双轴结论绑定整份检查锚点（内容 + 规划版本 + 验收 + spec 版本 + 基线/配置）：
+    骨架由 `--review-notes-draft` 现算，夹具每次 Check 前重写；沿用旧文件会被
+    摘要/锚点不符拒掉（2026-12-02 盲审 #4/#5）。
+    """
+    data = dict(review_notes_skeleton(sid=sid, inputs=inputs, instance_id=instance_id))
+    data.update(body if body is not None else AXES_PASS)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    return path
+
+
 def run(args, inputs=None, sid="sess-A", activation=True, instance_id=None, show=True):
     args = [str(item) for item in args]
     if args and args[0] == "task-new":

@@ -43,35 +43,45 @@ class AcceptanceRecordShapeTest(unittest.TestCase):
 
 
 class PriorAcceptanceReuseTest(unittest.TestCase):
-    """复用挑选逻辑（与判定段同判据的纯函数化验证）。"""
+    """复用挑选逻辑（`reusable_single_acceptance` 是判定段与测试共用的唯一实现）。
 
-    def _prior_pool(self, entries):
-        class _Reviews(dict):
-            pass
-        pool = _Reviews(single_reviewer_acceptances=entries)
-        return pool.get("single_reviewer_acceptances")
+    2026-12-01 盲审 #3：持续范围从「任务 id」收窄到「同一提交范围」——replan 扩面后
+    旧接受不再自动覆盖新范围；范围无法确定时不复用（宁可重签一次）。
+    """
 
-    def test_prior_round_same_task_is_selected(self):
-        entries = [{"round": 1, "task": "t1", "attestation_digest": "sha256:a"},
-                   {"round": 1, "task": "t9", "attestation_digest": "sha256:b"}]
-        prior = [entry for entry in self._prior_pool(entries)
-                 if int(entry.get("round") or 0) != 2
-                 and (not entry.get("task") or str(entry.get("task")) == "t1")]
-        self.assertEqual([e["task"] for e in prior], ["t1"])
+    @staticmethod
+    def _launch(round_no, paths):
+        return {"round": round_no, "submitted_scope": {"diff": {"paths": paths}}}
 
-    def test_legacy_entries_without_task_count_as_same_task(self):
-        # 旧版记录无 task 字段：记录长在该任务上，按同任务处理（向后兼容）
-        entries = [{"round": 1, "attestation_digest": "sha256:a"}]
-        prior = [entry for entry in self._prior_pool(entries)
-                 if int(entry.get("round") or 0) != 2
-                 and (not entry.get("task") or str(entry.get("task")) == "t1")]
-        self.assertEqual(len(prior), 1)
+    def _reviews(self, acceptances, launches):
+        return {"single_reviewer_acceptances": acceptances, "launches": launches}
 
-    def test_current_round_entry_is_not_prior(self):
-        entries = [{"round": 2, "task": "t1", "attestation_digest": "sha256:a"}]
-        prior = [entry for entry in self._prior_pool(entries)
-                 if int(entry.get("round") or 0) != 2
-                 and (not entry.get("task") or str(entry.get("task")) == "t1")]
+    def test_same_scope_prior_round_is_reused(self):
+        reviews = self._reviews(
+            [{"round": 1, "task": "t1", "attestation_digest": "sha256:a"}],
+            [self._launch(1, ["a.py"]), self._launch(2, ["a.py"])])
+        prior = review.reusable_single_acceptance(reviews, 2, "t1", reviews["launches"][1])
+        self.assertEqual([entry["round"] for entry in prior], [1])
+
+    def test_expanded_scope_is_not_reused(self):
+        reviews = self._reviews(
+            [{"round": 1, "task": "t1", "attestation_digest": "sha256:a"}],
+            [self._launch(1, ["a.py"]), self._launch(2, ["a.py", "b.py"])])
+        prior = review.reusable_single_acceptance(reviews, 2, "t1", reviews["launches"][1])
+        self.assertEqual(prior, [])
+
+    def test_unknown_scope_is_not_reused(self):
+        reviews = self._reviews(
+            [{"round": 1, "task": "t1", "attestation_digest": "sha256:a"}],
+            [{"round": 1}, {"round": 2}])
+        prior = review.reusable_single_acceptance(reviews, 2, "t1", reviews["launches"][1])
+        self.assertEqual(prior, [])
+
+    def test_other_task_is_not_reused(self):
+        reviews = self._reviews(
+            [{"round": 1, "task": "t9", "attestation_digest": "sha256:b"}],
+            [self._launch(1, ["a.py"]), self._launch(2, ["a.py"])])
+        prior = review.reusable_single_acceptance(reviews, 2, "t1", reviews["launches"][1])
         self.assertEqual(prior, [])
 
 

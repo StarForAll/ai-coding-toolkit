@@ -17,8 +17,15 @@ AT = "2026-11-10T09:00:00.000000Z"
 REPORT = ("<!-- wf-review-agent:v1 status=done -->\n"
           "<!-- wf-review-report:v1 -->\n```json\n{body}\n```\n")
 NOTES = wfdrive.temp("r70_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"},
-           "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-W1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "b"},
+         "requirement": {"conclusion": "pass", "basis": "b"}},
+        sid=sid)
 
 
 def rec(name, expected, actual, ok):
@@ -196,7 +203,7 @@ def current_anchor():
     return check, (check.get("anchor") or {}).get("check_anchor")
 
 
-wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+wf(["task-check", "--task", task_id, "--review-notes", notes("sess-W1"),
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, "sess-W1")
 check, anchor = current_anchor()
 rc, payload, _ = launch(1)
@@ -227,7 +234,7 @@ rec("2 首轮真失败被记录", "result.verdict=fail 且 outcome=fail",
 
 # 修复后次轮通过
 open(os.path.join(F, "pkg/b.py"), "w").write("b\n")
-wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+wf(["task-check", "--task", task_id, "--review-notes", notes("sess-W1"),
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, "sess-W1")
 check, anchor = current_anchor()
 rc, payload, _ = launch(2)

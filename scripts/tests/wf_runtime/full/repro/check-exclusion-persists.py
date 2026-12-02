@@ -76,10 +76,10 @@ def check():
                "at": "2026-11-26T08:00:00Z", "quote": "保持原样", "source": "user-declared"},
               open(declaration, "w"), ensure_ascii=False)
 
-    notes = os.path.join(root, "notes.json")
-    json.dump({"standard": {"conclusion": "pass", "basis": "只动 pkg/a.txt"},
-               "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}},
-              open(notes, "w"), ensure_ascii=False)
+    # 结论绑定本次交付摘要（2026-12-02 盲审 #4）
+    notes = H.write_notes(project, os.path.join(root, "notes.json"),
+                          {"standard": {"conclusion": "pass", "basis": "只动 pkg/a.txt"},
+                           "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}}, sid=SID)
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes,
                                   "--workspace-exclusion", declaration, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})

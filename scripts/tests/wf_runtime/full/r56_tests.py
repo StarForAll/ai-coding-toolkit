@@ -46,6 +46,21 @@ def dfile(path, items):
 
 
 
+def external_ack():
+    """把夹具的未归属提交逐条写进『已核对无影响』决定（逐条具名，不用整体别名）。"""
+    oids = subprocess.run(["git", "rev-list", f"{BASE}..HEAD"], cwd=F,
+                          capture_output=True, text=True).stdout.split()
+    _rc, _status, _ = wf(["status", "--json"])
+    plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
+    items = [{"source": "human (test)", "at": "2026-11-04T00:00:00.000000Z",
+              "subject": f"外部提交 {oid} 已核对无影响",
+              "plan_version": plan_version,
+              "object_digest": "sha256:" + "0" * 64,
+              "choice": "已核对无影响", "reason": "夹具提交均为本任务改动"} for oid in oids]
+    json.dump(items, open(EXTERNAL_ACK, "w"), ensure_ascii=False)
+    return EXTERNAL_ACK
+
+
 def clean():
     subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
     subprocess.run(["git", "commit", "-qm", "test cleanup", "--allow-empty"], cwd=F, capture_output=True)
@@ -56,8 +71,15 @@ def write_gen():
 
 
 NOTES = wfdrive.temp("r56_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-A1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 old_date = (utc_today() - datetime.timedelta(days=2)).isoformat()
 RULE = f'''---
@@ -90,6 +112,7 @@ rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R56 周期", 
                      f"{F}/.wf/templates/task", "--json"], None, "sess-A1")
 facts = (payload or {}).get("facts", {})
 task_id, gen = facts.get("task_id"), facts.get("generation")
+BASE = subprocess.run(["git", "rev-parse", "HEAD"], cwd=F, capture_output=True, text=True).stdout.strip()
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/spec/**"],
          "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -121,18 +144,23 @@ def set_period(value_json):
 # ① 合法值 1 天 → 两天前算到期
 set_period("1")
 clean()
-rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+external_ack()
+rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-A1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
-rec("R56 合法周期 1 天 → 到期阻断", "WF_SPEC_INCOMPLETE",
-    f"{(payload or {}).get('code')} period={spec_facts.get('period_days')}",
-    (payload or {}).get("code") == "WF_SPEC_INCOMPLETE" and spec_facts.get("period_days") == 1)
+_needs56 = [item.get("reason") for item in spec_facts.get("needs") or []]
+# 2026-12-01 盲审 #4：到期条目是事实面（设计稿 §6.4 交 finish 人判），Check 不阻断。
+rec("R56 合法周期 1 天 → 到期进事实面（不阻断）", "WF_OK 且 period_days=1、needs 含 expired",
+    f"{(payload or {}).get('code')} period={spec_facts.get('period_days')} needs={_needs56}",
+    (payload or {}).get("code") == "WF_OK" and spec_facts.get("period_days") == 1
+    and "expired" in _needs56)
 
 # ② 非法值 → 同样阻断（不再静默按 90 天）
 set_period('"invalid-period"')
 clean()
-rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+external_ack()
+rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-A1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
@@ -143,7 +171,8 @@ rec("R56 非法值阻断（不按 90 天放行）", "WF_SPEC_INCOMPLETE 且 peri
 # ③ 键缺失 → 用发行缺省（90 天），两天前不算到期
 set_period(None)
 clean()
-rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+external_ack()
+rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-A1")
 saved_check = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8")).get("check") or {}

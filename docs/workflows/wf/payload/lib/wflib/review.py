@@ -1592,6 +1592,48 @@ def reuse_single_acceptance(entry, round_no, task_id=None):
     return record
 
 
+def launch_scope_paths(launch):
+    """一轮审查的提交范围（排序后的 diff 路径）；无法确定时 None。"""
+    submitted = (launch or {}).get("submitted_scope") or {}
+    diff = submitted.get("diff") if isinstance(submitted, dict) else None
+    if isinstance(diff, dict) and isinstance(diff.get("paths"), list):
+        return tuple(sorted({str(item) for item in diff.get("paths") or []}))
+    return None
+
+
+def reusable_single_acceptance(reviews, round_no, task_id, launch=None, plan_version=None):
+    """可复用的单 reviewer 残余风险接受：同任务、先前轮、未撤回、**同一提交范围**。
+
+    设计稿 §4.1：已有授权在同一范围内持续有效，不能每步重复请求；§1.1 的残余风险
+    接受因此按**原获准承担的风险范围**持续，而不是按任务 id——replan 扩大范围后，
+    较窄范围的接受不能自动覆盖新范围（2026-12-01 盲审 #3）。范围无法确定（旧记录
+    没有 diff.paths）时不复用：宁可让人重签一次。
+    """
+    launches = [entry for entry in (reviews or {}).get("launches") or [] if isinstance(entry, dict)]
+    current_scope = launch_scope_paths(launch or next(
+        (entry for entry in launches if int(entry.get("round") or 0) == int(round_no)), None))
+    prior = []
+    for entry in (reviews or {}).get("single_reviewer_acceptances") or []:
+        if not isinstance(entry, dict):
+            continue
+        if int(entry.get("round") or 0) >= int(round_no):
+            continue
+        if _single_acceptance_in_round(entry, round_no) or entry.get("revoked"):
+            continue
+        if entry.get("task") and str(entry.get("task")) != str(task_id or ""):
+            continue
+        entry_round = next((item for item in launches
+                            if int(item.get("round") or 0) == int(entry.get("round") or 0)), None)
+        if current_scope is None or launch_scope_paths(entry_round) != current_scope:
+            continue
+        # 同一路径集不等于同一承诺：replan 可能在相同文件上新增目标/验收，旧接受不能
+        # 覆盖新规划面（2026-12-02 盲审 #8）。没有版本绑定的旧记录不复用（宁重签）。
+        if plan_version is not None and str(entry.get("plan_version") or "") != str(plan_version):
+            continue
+        prior.append(entry)
+    return prior
+
+
 def revoke_single_acceptances(entries, round_no, *, by=None, at=None):
     """撤回覆盖某轮的人签接受，并同时撤回同一签名的所有复用副本。
 
@@ -1621,7 +1663,7 @@ def revoke_single_acceptances(entries, round_no, *, by=None, at=None):
     return count
 
 
-def single_reviewer_acceptance(decision, round_no, task_id=None):
+def single_reviewer_acceptance(decision, round_no, task_id=None, plan_version=None):
     """W2-3（三轮裁决④）：人签残余风险接受的单校验点，gap_acceptance 同型。
 
     单 reviewer 判定的**留痕降级**（不默认）：形状与 attestation 同源
@@ -1660,6 +1702,7 @@ def single_reviewer_acceptance(decision, round_no, task_id=None):
                         "task": str(task_id) if task_id is not None else None,
                         "round": int(round_no)})
     return {"round": int(round_no), "residual_risk": decision.get("residual_risk"),
+            "plan_version": plan_version,
             "by": decision.get("by"), "at": decision.get("at"),
             "quote": _masked_quote(decision.get("quote")), "source": decision.get("source"),
             "task": str(task_id) if task_id is not None else None,
@@ -5388,10 +5431,17 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             # 逼人签不可逆的残余风险接受；显式槽位模式原来落到更靠后的 missing_slots 分支。
             # 例外：人**已经**给出单 reviewer 残余风险接受时不再阻断——那说明缺的槽位是"确实不可用"
             # 而不是"还没写完"，此时该走人签降级（否则可用报告永远判定不了）。
+            from . import tasks as _tasks_mod
+
+            _plan_version = _tasks_mod.normalized_plan_version(task)
             pending_acceptance, _pending_problems = single_reviewer_acceptance(
-                single_decision, round_no, task_id=task.get("id"))
+                single_decision, round_no, task_id=task.get("id"), plan_version=_plan_version)
+            # 先前轮、同一提交范围的人签接受同样算"缺的槽位确实不可用"：否则默认两槽位
+            # 请求会先按"材料未到齐"拒绝，把已授权的复用挡在门外（2026-12-02 盲审 #7）。
+            prior_acceptance = reusable_single_acceptance(reviews, round_no, task.get("id"), launch,
+                                                          plan_version=_plan_version)
             if (declared_slots_count and len(imported) < declared_slots_count
-                    and pending_acceptance is None):
+                    and pending_acceptance is None and not prior_acceptance):
                 raise ReviewError("WF_REVIEW_INVALID", {
                     "reason": "本轮声明了更多审查槽位，报告还没导入齐（材料未到齐，不是人数不合格）",
                     "missing": [slot for slot in launch_slots if slot and slot not in imported_slots],
@@ -5406,13 +5456,14 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             # 人数不足，或"声明了更多槽位但人已签单 reviewer 残余风险接受且报告不会再来"：
             # 两种都进同一个降级分支（后者缺的槽位按确实不可用处理）。
             if (len(declared_slot_ids) < 2
-                    or (pending_acceptance is not None and len(imported) < declared_slots_count)):
+                    or ((pending_acceptance is not None or prior_acceptance)
+                        and len(imported) < declared_slots_count)):
                 # 单 reviewer（W2-3，三轮裁决④）：默认仍拒——复杂任务要求两位异种 reviewer。
                 # 有人签残余风险接受记录（--single-reviewer-acceptance）时允许产出 verdict，
                 # 留痕降级（degraded: single-provider + acceptance 引用）；接受只降级"人数"，
                 # 主会话复核/未关闭 blocking 等其余门槛照旧。
                 single_acceptance, single_problems = single_reviewer_acceptance(
-                    single_decision, round_no, task_id=task.get("id"))
+                    single_decision, round_no, task_id=task.get("id"), plan_version=_plan_version)
                 reused_from_round = None
                 if single_acceptance is None and not single_problems:
                     # P2（2026-11-30 修订，推翻 2026-11-22 三轮裁决④的按轮重签）：
@@ -5420,13 +5471,11 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     # （设计稿 §4.1"已有授权在同一范围内持续有效"）。同任务**先前轮**的人签
                     # 接受在本轮继续有效；未来轮不能反向授权当前轮（2026-11-30 盲审 3）。
                     # 本轮提交的新接受文件若非法，single_problems 非空，不能静默回退旧签。
-                    prior = [entry for entry in reviews.get("single_reviewer_acceptances") or []
-                             if isinstance(entry, dict)
-                             and int(entry.get("round") or 0) < int(round_no)
-                             and not _single_acceptance_in_round(entry, round_no)
-                             and not entry.get("revoked")
-                             and (not entry.get("task")
-                                  or str(entry.get("task")) == str(task.get("id") or ""))]
+                    # 复用条件收敛到 `reusable_single_acceptance`（唯一实现）：同任务、
+                    # 先前轮、未撤回、**同一提交范围**——replan 扩面后不再沿用旧接受
+                    # （2026-12-01 盲审 #3）。
+                    prior = reusable_single_acceptance(reviews, round_no, task.get("id"), launch,
+                                                       plan_version=_plan_version)
                     if prior:
                         # 复用不改写入签轮次：round/attestation_digest 必须仍是人实际签的那一轮，
                         # 否则记录声称"第 N 轮人签"、摘要却按第 M 轮计算，字段自相矛盾

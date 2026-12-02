@@ -95,8 +95,15 @@ def approve(task_id, digest, gen, sid="sess-U1", extra=None):
 
 
 NOTES = wfdrive.temp("r17_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-U18"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 RULE = '''---
 schema_version: 1
@@ -188,7 +195,7 @@ wf(["task-curate", "--task", task20a, "--spec", ".wf/spec/old.md", "--purpose", 
 wfok("spec", ["spec", "--file", ".wf/spec/old.md", "--json"],
      {"generation": gen20a}, "sess-U20a")   # 读取留痕（spec-loaded 前置）
 wfok("spec", ["spec", "--file", ".wf/spec/old.md", "--json"], {"generation": gen20a}, "sess-U20a")
-rc, payload, _ = wf(["task-check", "--task", task20a, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task20a, "--review-notes", notes("sess-U20a"), "--json"],
                     {"generation": gen20a}, "sess-U20a")
 json.dump((payload or {}).get("facts"), open(wfdrive.temp("r20_facts.json"), "w"), ensure_ascii=False)
 rec("R20 准备：Check", "WF_OK", f"{(payload or {}).get('code')} facts={json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:400]}", rc == 0)
@@ -242,12 +249,15 @@ wf(["task-curate", "--task", task18, "--spec", ".wf/spec/expired.md", "--purpose
 wfok("spec", ["spec", "--file", ".wf/spec/expired.md", "--json"],
      {"generation": gen18}, "sess-U18")   # 读取留痕（spec-loaded 前置）
 wfok("spec", ["spec", "--file", ".wf/spec/expired.md", "--json"], {"generation": gen18}, "sess-U18")
-rc, payload, _ = wf(["task-check", "--task", task18, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task18, "--review-notes", notes("sess-U18"), "--json"],
                     {"generation": gen18}, "sess-U18")
-needs = [item.get("reason") for item in (((payload or {}).get("facts") or {}).get("spec") or {}).get("needs") or []]
-rec("R18 到期条目阻断", "WF_SPEC_INCOMPLETE 且 needs 含 expired",
-    f"code={(payload or {}).get('code')} needs={needs}",
-    (payload or {}).get("code") == "WF_SPEC_INCOMPLETE" and "expired" in needs)
+_spec18 = ((payload or {}).get("facts") or {}).get("spec") or {}
+stale18 = [item.get("path") for item in _spec18.get("stale_curated") or []]
+# 2026-12-01 盲审 #4：已读但到期/extracted 的条目是事实面（设计稿 §6.4「交 finish 人判」），
+# 不再用 Check 阻断逼出假的 passed 决定；此处核"Check 放行且到期条目在事实里"。
+rec("R18 到期条目进事实面（不阻断）", "WF_OK 且 stale_curated 含 expired",
+    f"code={(payload or {}).get('code')} stale={stale18}",
+    (payload or {}).get("code") == "WF_OK" and ".wf/spec/expired.md" in stale18)
 wf(["task-curate", "--task", task18, "--spec", ".wf/spec/nomatch.md", "--purpose", "未被命中但已策展", "--json"],
    {"generation": gen18}, "sess-U18")
 wfok("spec", ["spec", "--file", ".wf/spec/nomatch.md", "--json"],
@@ -255,15 +265,16 @@ wfok("spec", ["spec", "--file", ".wf/spec/nomatch.md", "--json"],
 wfok("spec", ["spec", "--file", ".wf/spec/nomatch.md", "--json"], {"generation": gen18}, "sess-U18")
 rc, payload, _ = wf(["task-check", "--task", task18, "--decision",
                      dfile(wfdrive.temp("r18_dec.json"), [dec(".wf/spec/expired.md", "passed", d18)]),
-                     "--review-notes", NOTES, "--json"], {"generation": gen18}, "sess-U18")
+                     "--review-notes", notes("sess-U18"), "--json"], {"generation": gen18}, "sess-U18")
 spec_facts = ((payload or {}).get("facts") or {}).get("spec") or {}
-rec("R18 策展未命中条目也参与判定", "curated 含 nomatch 且仍阻断",
-    f"curated={spec_facts.get('curated')} code={(payload or {}).get('code')}",
+_stale18b = [item.get("path") for item in spec_facts.get("stale_curated") or []]
+rec("R18 策展未命中条目也参与判定", "curated 含 nomatch 且进 stale_curated",
+    f"curated={spec_facts.get('curated')} stale={_stale18b} code={(payload or {}).get('code')}",
     ".wf/spec/nomatch.md" in (spec_facts.get("curated") or [])
-    and (payload or {}).get("code") == "WF_SPEC_INCOMPLETE")
+    and ".wf/spec/nomatch.md" in _stale18b)
 rc, payload, _ = wf(["task-check", "--task", task18, "--decision",
                      dfile(wfdrive.temp("r18_dec2.json"), [dec(".wf/spec/expired.md .wf/spec/nomatch.md", "passed", d18)]),
-                     "--review-notes", NOTES, "--json"], {"generation": gen18}, "sess-U18")
+                     "--review-notes", notes("sess-U18"), "--json"], {"generation": gen18}, "sess-U18")
 rec("R18 人判覆盖后通过", "WF_OK", f"{(payload or {}).get('code')} spec={json.dumps(((payload or {}).get('facts') or {}).get('spec'), ensure_ascii=False)[:160]}", rc == 0)
 wf(["task-pause", "--task", task18, "--reason", "R18 收尾", "--json"], {"generation": gen18}, "sess-U18")
 wf(["writer", "release", "--json"], {"generation": gen18}, "sess-U18")
@@ -291,7 +302,7 @@ json.dump([dec(f"replan {task21}", "replan", d21b)], open(wfdrive.temp("r21_repl
 wf(["task-replan", "--task", task21, "--decision", wfdrive.temp("r21_replan.json"), "--json"],
    {"generation": gen21}, "sess-U21")
 approve(task21, d21b, gen21, "sess-U21")
-rc, payload, _ = wf(["task-check", "--task", task21, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task21, "--review-notes", notes("sess-U21"), "--json"],
                     {"generation": gen21}, "sess-U21")
 rec("R21 验证期间新增范围外文件", "WF_CHECK_STALE 或 WF_WORKSPACE_UNRESOLVED",
     f"{(payload or {}).get('code')}",
@@ -310,9 +321,10 @@ approve(task22, d22, gen22, "sess-U22", extra={"tdd": True})
 open(os.path.join(F, "area22/r22.txt"), "w").write("r22\n")
 rc_s22, start22, _ = wfok("task-start", ["task-start", "--task", task22, "--json"], {"generation": gen22}, "sess-U22")
 rec("R22 准备：开工", "WF_OK", (start22 or {}).get("code"), rc_s22 == 0)
-bad_notes = wfdrive.temp("r22_notes_bad.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"}, "requirement": {"conclusion": "pass", "basis": "b"},
-           "tdd_evidence": {"note": "no red/green references"}}, open(bad_notes, "w"))
+bad_notes = wfdrive.write_notes(wfdrive.temp("r22_notes_bad.json"),
+                                 {"standard": {"conclusion": "pass", "basis": "b"},
+                                  "requirement": {"conclusion": "pass", "basis": "b"},
+                                  "tdd_evidence": {"note": "no red/green references"}}, sid="sess-U22")
 rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", bad_notes, "--json"],
                     {"generation": gen22}, "sess-U22")
 rec("R22 非结构化证据不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
@@ -322,9 +334,14 @@ rec("R22 非结构化证据不得通过", "WF_CHECK_FAILED", (payload or {}).get
 good = {"assertion": "add 支持变长加数", "red_reason": "旧实现不接受第三个加数",
         "red_command_ref": "v1", "green_command_ref": "v1",
         "properties": "可红、确定性、快速、可无人执行"}
-good_notes = wfdrive.temp("r22_notes_good.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"}, "requirement": {"conclusion": "pass", "basis": "b"},
-           "tdd_evidence": good}, open(good_notes, "w"))
+good_notes_path = wfdrive.temp("r22_notes_good.json")
+
+
+def good_notes():   # 每次 Check 前重写：红/绿两段交付内容不同，摘要也随之不同
+    return wfdrive.write_notes(good_notes_path,
+                               {"standard": {"conclusion": "pass", "basis": "b"},
+                                "requirement": {"conclusion": "pass", "basis": "b"},
+                                "tdd_evidence": good}, sid="sess-U22")
 block = json.loads(open(os.path.join(dir22, "prd.md"), encoding="utf-8").read().split("```json")[1].split("```")[0])
 block["tdd"] = True
 block["verifications"] = [
@@ -342,19 +359,21 @@ wf(["task-replan", "--task", task22, "--decision", wfdrive.temp("r22_replan.json
 approve(task22, d22b, gen22, "sess-U22", extra={"tdd": True})
 # 制造历史红运行：文件内容不满足 v1 → Check fail
 open(os.path.join(F, "area22/r22.txt"), "w").write("bad\n")
-rc_fail, fail_payload, _ = wf(["task-check", "--task", task22, "--review-notes", good_notes, "--json"],
+rc_fail, fail_payload, _ = wf(["task-check", "--task", task22, "--review-notes", good_notes(), "--json"],
                               {"generation": gen22}, "sess-U22")
 rec("R22 准备：历史红运行", "WF_CHECK_FAILED", (fail_payload or {}).get("code"),
     (fail_payload or {}).get("code") == "WF_CHECK_FAILED")
 open(os.path.join(F, "area22/r22.txt"), "w").write("ok\n")
-rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", good_notes, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", good_notes(), "--json"],
                     {"generation": gen22}, "sess-U22")
 rec("R22 真实红→绿结构通过", "WF_OK", f"{(payload or {}).get('code')}", rc == 0)
 # 红引用指向"没有历史失败运行"的验证项（v2 从未失败过）：证据不成立必须拒
 same = {"assertion": "a", "red_reason": "r", "red_command_ref": "v2", "green_command_ref": "v2",
         "properties": "可红"}
-json.dump({"standard": {"conclusion": "pass", "basis": "b"}, "requirement": {"conclusion": "pass", "basis": "b"},
-           "tdd_evidence": same}, open(wfdrive.temp("r22_notes_same.json"), "w"))
+wfdrive.write_notes(wfdrive.temp("r22_notes_same.json"),
+                    {"standard": {"conclusion": "pass", "basis": "b"},
+                     "requirement": {"conclusion": "pass", "basis": "b"},
+                     "tdd_evidence": same}, sid="sess-U22")
 rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", wfdrive.temp("r22_notes_same.json"), "--json"],
                     {"generation": gen22}, "sess-U22")
 rec("R22 红引用无历史失败运行不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
@@ -369,7 +388,7 @@ task23, gen23, dir23, d23 = make_task("R23 归档续做", ["area23/**"], "sess-U
 approve(task23, d23, gen23, "sess-U23")
 open(os.path.join(F, "area23/r23.txt"), "w").write("r23\n")
 wfok("task-start", ["task-start", "--task", task23, "--json"], {"generation": cur_gen()}, "sess-U23")
-rc_chk23, chk23, _ = wf(["task-check", "--task", task23, "--review-notes", NOTES, "--json"],
+rc_chk23, chk23, _ = wf(["task-check", "--task", task23, "--review-notes", notes("sess-U23"), "--json"],
                                  {"generation": cur_gen()}, "sess-U23")
 if rc_chk23 != 0:
     print("R23 check 原文:", json.dumps((chk23 or {}).get("facts") or {}, ensure_ascii=False)[:400])

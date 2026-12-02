@@ -92,8 +92,13 @@ def release(task_id, gen, sid):
 
 
 PASS_NOTES = wfdrive.temp("cp1_notes_pass.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(PASS_NOTES, "w"))
+
+
+def pass_notes(sid):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(PASS_NOTES,
+                               {"standard": {"conclusion": "pass", "basis": "单文件"},
+                                "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, sid=sid)
 
 clean()
 # ---------------- T1 / A5：开工回执类型 ----------------
@@ -150,18 +155,18 @@ task3, gen3, dir3, d3 = new_task("CP1 A10 锚点绑定", ["src/a10.txt"],
 approve(task3, d3, gen3, sid)
 open(os.path.join(F, "src/a10.txt"), "w").write("a10\n")
 start(task3, gen3, sid)
-rc, payload, out = check(task3, gen3, sid, PASS_NOTES)
+rc, payload, out = check(task3, gen3, sid, pass_notes(sid))
 rec("A10 无 Decision 的 manual", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 wrong = decision_file(wfdrive.temp("cp1_a10_wrong.json"), [dec("m1", "approve", d3), dec("a1", "passed", d3)])
-rc, payload, out = check(task3, gen3, sid, PASS_NOTES, wrong)
+rc, payload, out = check(task3, gen3, sid, pass_notes(sid), wrong)
 rec("A10 choice 非枚举不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 cd10 = content_digest(task3, gen3, sid)
 right = decision_file(wfdrive.temp("cp1_a10_right.json"),
                       [dec("m1", "passed", d3, content_digest=cd10),
                        dec("a1", "passed", d3, content_digest=cd10)])
-rc, payload, out = check(task3, gen3, sid, PASS_NOTES, right)
+rc, payload, out = check(task3, gen3, sid, pass_notes(sid), right)
 ok = rc == 0
 record = json.load(open(os.path.join(dir3, "task.json")))
 cmds = record["check"]["commands"] if record.get("check") else []
@@ -183,7 +188,7 @@ task4, gen4, dir4, d4 = new_task("CP1 A11 扫描前后", ["src/a11.txt"],
 approve(task4, d4, gen4, sid)
 open(os.path.join(F, "src/a11.txt"), "w").write("a11\n")
 start(task4, gen4, sid)
-rc, payload, out = check(task4, gen4, sid, PASS_NOTES)
+rc, payload, out = check(task4, gen4, sid, pass_notes(sid))
 rec("A11 检查期间对象变化", "WF_CHECK_STALE", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_STALE")
 release(task4, gen4, sid)
@@ -200,7 +205,7 @@ task5, gen5, dir5, d5 = new_task("CP1 A12 finish 解析", ["src/a12.txt"],
 approve(task5, d5, gen5, sid)
 open(os.path.join(F, "src/a12.txt"), "w").write("a12\n")
 start(task5, gen5, sid)
-rc, payload, out = check(task5, gen5, sid, PASS_NOTES)
+rc, payload, out = check(task5, gen5, sid, pass_notes(sid))
 rec("A12 finish 必需项在 Check 即执行（R11）", "WF_CHECK_FAILED（命令不可执行）",
     (payload or {}).get("code"), (payload or {}).get("code") == "WF_CHECK_FAILED")
 rec("A12 归档前不得以未执行项通过", "非 WF_OK",
@@ -221,7 +226,7 @@ record["plan"]["complexity_reasons"] = [{"downgrade": True, "reason": "缩范围
 json.dump(record, open(os.path.join(dir6, "task.json"), "w"), ensure_ascii=False)
 open(os.path.join(F, "src/a18.txt"), "w").write("a18\n")
 start(task6, gen6, sid)
-check(task6, gen6, sid, PASS_NOTES)
+check(task6, gen6, sid, pass_notes(sid))
 wf(["task-knowledge", "--task", task6, "--decision", "no-update", "--json"], {"generation": gen6}, sid)
 wf(["sampling", "pick", "--task", task6, "--freeze", "--json"],
                        {"generation": gen6})   # 归档前置：先冻结并落盘选样

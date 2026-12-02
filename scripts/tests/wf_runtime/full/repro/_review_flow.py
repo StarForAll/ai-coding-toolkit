@@ -94,8 +94,8 @@ def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=N
     subprocess.run(["git", "add", ".wf"], cwd=project, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-qm", "task state", "--allow-empty"],
                    cwd=project, check=True, capture_output=True)
-    notes = os.path.join(root, "notes.json")
-    json.dump(NOTE, open(notes, "w"), ensure_ascii=False)
+    # 结论绑定本次交付摘要（2026-12-02 盲审 #4）：每次 Check 前按当前内容重写
+    notes = H.write_notes(project, os.path.join(root, "notes.json"), NOTE, sid=sid)
     ack = os.path.join(root, "ack.json")
     json.dump([decision("external-checked", "external-checked")], open(ack, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes,

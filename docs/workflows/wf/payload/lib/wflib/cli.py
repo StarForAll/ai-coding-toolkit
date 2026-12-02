@@ -2710,20 +2710,11 @@ def _ensure_run_releasable(ctx, run_id):
     if not task_id:
         return
     task = tasks_mod.load_task(ctx.root, task_id) or {}
-    retained = tasks_mod.wip_paths(task)
-    if retained:
-        from . import scope as scope_mod
-
-        dirty = set(scope_mod.uncommitted_paths(ctx.root))
-        still = [path for path in retained if path in dirty]
-        if still:
-            raise CliError("WF_WORKSPACE_UNRESOLVED",
-                           {"reason": "run task keeps undisposed WIP", "task": task_id,
-                            "paths": still},
-                           next_="先处置这些路径（提交/反向修正/承接）再释放")
-    # 已登记 WIP 之外的**本任务归属未提交路径**同样不能因释放而丢交接记录：暂停实例的
-    # 当前任务若尚未登记 `handoff.wip`，旧实现只看到空列表就直接放行（2026-11-28 外审 A1-4）。
-    # 分类失败 fail-closed：读不到工作区不等于可以释放。
+    # 已登记的保留 WIP（`run pause --decision keep`）是 §4.4 的同对象例外：保留后释放
+    # 正是它的用途，不能因为"WIP 仍然脏"就阻断（2026-12-01 盲审 #3——此前实例暂停后
+    # 没有任何"保留改动并释放写权"的正常出口）。只有**未登记**的归属未提交路径才拦：
+    # 释放它们会丢掉交接事实。
+    retained = set(tasks_mod.wip_paths(task))
     if not task.get("terminal"):
         from . import scope as scope_mod
 
@@ -2741,7 +2732,7 @@ def _ensure_run_releasable(ctx, run_id):
                                       "保持写权，不带证据释放"]},
                            next_="先恢复可读的工作区事实，再决定是否释放")
         owned = set(classified["buckets"].get("e") or []) | set(classified["buckets"].get("a") or [])
-        unregistered = sorted(owned & dirty)
+        unregistered = sorted((owned & dirty) - retained)
         if unregistered:
             raise CliError("WF_WORKSPACE_UNRESOLVED",
                            {"reason": "run task has uncommitted work not registered as WIP; "
@@ -3617,13 +3608,14 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
     for item, meta in zip(batch["files"], metadatas):
         entry = {"path": item["path"], "codepoints": item["codepoints"],
                  "complete": item["complete"], "over_budget": item["over_budget"],
-                 "truncated": item["truncated"], "digest": meta["digest"],
+                 "truncated": item["truncated"], "digest": item["digest"],
                  "metadata": meta["metadata"]}
         if item["complete"]:
             entry["content"] = item["text"]
             sidecars.append(spec_mod.record_read(
                 ctx.root, key, item["path"], complete=True,
-                deliver_codepoints=item["codepoints"], budget=budget))
+                deliver_codepoints=item["codepoints"], budget=budget,
+                digest=item["digest"]))
             if item["over_budget"]:
                 warnings.append({"path": item["path"], "note": "超预算完整读取",
                                  "codepoints": item["codepoints"], "budget": budget})
@@ -3721,6 +3713,7 @@ def cmd_spec(ctx, args):
         complete=True,
         deliver_codepoints=loaded["codepoints"],
         budget=budget,
+        digest=loaded["digest"],
     )
     warnings = []
     if loaded["over_budget"]:
@@ -3731,7 +3724,7 @@ def cmd_spec(ctx, args):
     payload = ok(
         facts={
             "path": relative,
-            "digest": loaded_meta["digest"],
+            "digest": loaded["digest"],
             "codepoints": loaded["codepoints"],
             "budget": budget,
             "complete": True,
@@ -4003,7 +3996,7 @@ COMMAND_HELP = {
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
         "purpose": "按批准验证实际执行并写 check 结果（所有任务都要双轴内部审查）",
-        "args": {"--task": "任务 id（必填）", "--review-notes": "双轴内部审查结论 JSON（**所有任务必填**：Check 的双轴是固定步骤；放在当前任务目录内——用 `wf.py status` 回显的 directory（形如 `<id>-<slug>`），如 .wf/tasks/<id>-<slug>/notes.json；放错目录会被当成外来改动）。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
+        "args": {"--task": "任务 id（必填）", "--review-notes": "双轴内部审查结论 JSON（**所有任务必填**：Check 的双轴是固定步骤；结论在调用前写好——Check 会按批准定义重跑验证，先拿到本轮证据再写结论；放在当前任务目录内——用 `wf.py status` 回显的 directory（形如 `<id>-<slug>`），如 .wf/tasks/<id>-<slug>/notes.json；放错目录会被当成外来改动）。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
                                         "打印目标路径与 TODO，不落盘、不要求写权）",
                  "--decision-draft": "只读生成人工验证/直接验收的决定骨架：预填 plan_version/object_digest 与 content_digest（分项按 content_paths 取），"
@@ -4020,8 +4013,14 @@ COMMAND_HELP = {
                                "未跨阈值倍数前无需裁定）",
                  "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\"}（人确认不属于本任务；按记录时摘要绑定，内容一变即失效）",
                  "--run-verification": "只跑一条已批准验证并记一次运行（不产生 Check 结论、不动 check/锚点；供 TDD 红证据），"
-                                       "与 --decision/--review-notes/--workspace-exclusion 互斥"},
-        "inputs": {"--review-notes": {"standard": {"conclusion": "pass|fail|undecided", "basis": "依据"},
+                                       "与 --decision/--review-notes/--workspace-exclusion 互斥。运行带内容摘要："
+                                       "随后正式 Check 在内容与验证定义都没变时**复用这次运行**（不再重复执行），"
+                                       "可先逐条留下运行、据此写双轴结论再跑 Check"},
+        "inputs": {"--review-notes": {"check_anchor": "sha256: 本次检查锚点（`--review-notes-draft` 预填）——"
+                                                     "结论绑定整份证据（内容/规划版本/验收/spec/基线配置）；"
+                                                     "与当前锚点不一致即拒",
+                                      "content_digest": "sha256: 本次交付内容摘要（draft 预填；与当前交付不一致即拒）",
+                                      "standard": {"conclusion": "pass|fail|undecided", "basis": "依据"},
                                       "requirement": {"conclusion": "pass|fail|undecided", "basis": "依据"},
                                       "tdd_evidence": {
                                           "assertion": "先红的断言（TDD 开启且 applicability=code 时必填）",
@@ -4360,6 +4359,8 @@ COMMAND_HELP = {
                      "--authorization-draft": "create：只读生成创建授权骨架（需 --creation；摘要预填）",
                      "--id": "create --creation-draft：工作流定义 id",
                      "--decision": "advance/resume：人判决定（可选）；"
+                                   "pause：保留当前任务 WIP 的人签决定（choice=keep，与 --reason 同给；"
+                                   "记录后 `writer release` 按同对象 WIP 例外放行，供人离场/换执行边界）；"
                                    "finish：记录组提交授权（人给的 commit 决定；不给只落终态并停在 "
                                    "persist_pending、写权不释放）；terminate：记录组提交授权"
                                    "（空计划时是唯一授权通道，与 finish 同形）",
@@ -4374,6 +4375,8 @@ COMMAND_HELP = {
                                     "choice": "创建实例", "reason": "为什么确认这组版本/输入/适用性"},
                 "--decision": {"advance": "人判步骤的答复：Decision 数组；subject 含该 step id，"
                                           "choice 命中该步骤声明的 choices",
+                               "pause": "保留当前任务 WIP：单条 Decision，choice=keep，subject 写对象线索；"
+                                        "只登记批准触碰面内的归属未提交路径",
                                "finish": "记录组提交授权：Decision 数组，choice=commit，subject 写精确路径"
                                          "（实例记录与定义快照；一条可写多路径）",
                                "terminate": "记录组提交授权（与 plan 内联决定同列；空计划时唯一通道）"},

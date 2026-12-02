@@ -67,8 +67,15 @@ def approve(task_id, digest, gen, sid="sess-W1"):
 
 
 NOTES = wfdrive.temp("r25_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-W28"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 RULE = '''---
 schema_version: 1
@@ -107,16 +114,17 @@ for path in (".wf/spec/old.md", ".wf/spec/future.md"):
     wf(["task-curate", "--task", task28, "--spec", path, "--purpose", "核实用例", "--json"],
        {"generation": gen28}, "sess-W28")
     wf(["spec", "--file", path, "--json"], {"generation": gen28}, "sess-W28")
-rc, payload, _ = wf(["task-check", "--task", task28, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task28, "--review-notes", notes("sess-W28"), "--json"],
                     {"generation": gen28}, "sess-W28")
 spec_facts = ((payload or {}).get("facts") or {}).get("spec") or {}
 needs = [item.get("reason") for item in spec_facts.get("needs") or []]
-rec("R28 配置周期生效（1 天）", "needs 含 expired 且 period_days=1",
-    f"needs={needs} period={spec_facts.get('period_days')}",
-    "expired" in needs and spec_facts.get("period_days") == 1)
+# 2026-12-01 盲审 #4：到期/未来日期条目进事实面，Check 不阻断（设计稿 §6.4 交 finish 人判）。
+rec("R28 配置周期生效（1 天）", "WF_OK 且 needs 含 expired、period_days=1",
+    f"code={(payload or {}).get('code')} needs={needs} period={spec_facts.get('period_days')}",
+    (payload or {}).get("code") == "WF_OK" and "expired" in needs and spec_facts.get("period_days") == 1)
 rec("R28 未来日期进入待核对", "needs 含 future-date", needs, "future-date" in needs)
 covered = dfile(wfdrive.temp("r28_decision.json"), [dec(".wf/spec/old.md .wf/spec/future.md", "passed", d28)])
-rc, payload, _ = wf(["task-check", "--task", task28, "--decision", covered, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task28, "--decision", covered, "--review-notes", notes("sess-W28"), "--json"],
                     {"generation": gen28}, "sess-W28")
 record = json.load(open(os.path.join(dir28, "task.json")))
 saved = (record.get("check") or {}).get("spec_review") or {}

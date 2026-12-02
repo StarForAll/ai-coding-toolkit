@@ -61,8 +61,15 @@ def approve(task_id, digest, gen, sid):
 
 
 NOTES = wfdrive.temp("cp3_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-Q1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 # ---------------- T1 / A6：提交不捎带预暂存内容 ----------------
 clean()
@@ -70,7 +77,7 @@ task1, gen1, dir1, d1 = make_task("CP3 A6 提交范围", ["src/c6.txt"], "sess-Q
 approve(task1, d1, gen1, "sess-Q1")
 open(os.path.join(F, "src/c6.txt"), "w").write("c6\n")
 wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-Q1")
-check_rc, check_payload, _ = wf(["task-check", "--task", task1, "--review-notes", NOTES, "--json"],
+check_rc, check_payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-Q1"), "--json"],
                                 {"generation": gen1}, "sess-Q1")
 rec("A6 准备：Check 通过", "pass", (check_payload or {}).get("code"), check_rc == 0)
 if check_rc != 0:
@@ -109,7 +116,7 @@ task2, gen2, dir2, d2 = make_task("CP3 A6 glob 拒绝", ["src/c6b.txt"], "sess-Q
 approve(task2, d2, gen2, "sess-Q2")
 open(os.path.join(F, "src/c6b.txt"), "w").write("c6b\n")
 wf(["task-start", "--task", task2, "--json"], {"generation": gen2}, "sess-Q2")
-wf(["task-check", "--task", task2, "--review-notes", NOTES, "--json"], {"generation": gen2}, "sess-Q2")
+wf(["task-check", "--task", task2, "--review-notes", notes("sess-Q2"), "--json"], {"generation": gen2}, "sess-Q2")
 wf(["task-knowledge", "--task", task2, "--decision", "no-update", "--json"], {"generation": gen2}, "sess-Q2")
 wf(["sampling", "pick", "--task", task2, "--freeze", "--json"],
                        {"generation": gen2}, "sess-Q2")   # 归档前置：先冻结并落盘选样（本任务会话）
@@ -129,7 +136,7 @@ task3, gen3, dir3, d3 = make_task("CP3 A7 审查 attempt", ["src/c7.txt"], "sess
 approve(task3, d3, gen3, "sess-Q3")
 open(os.path.join(F, "src/c7.txt"), "w").write("c7\n")
 wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-Q3")
-wf(["task-check", "--task", task3, "--review-notes", NOTES, "--json"], {"generation": gen3}, "sess-Q3")
+wf(["task-check", "--task", task3, "--review-notes", notes("sess-Q3"), "--json"], {"generation": gen3}, "sess-Q3")
 launch = {"implementation_clis": ["dsh"],
           "slots": [{"slot": "r1", "reviewer_cli": "claude"}, {"slot": "r2", "reviewer_cli": "codex"}],
           "submitted_scope": {"diff": "git diff", "requirements": ["prd"], "test_results": ["v1"]},

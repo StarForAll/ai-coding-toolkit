@@ -52,7 +52,9 @@ def _state(notes_path=None, internal_review=None, digest=None):
 
 class ReviewNotesTest(unittest.TestCase):
     def test_pass_without_basis_is_rejected(self):
-        path = _write_notes({"standard": {"conclusion": "pass"},
+        path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
+                             "content_digest": "sha256:" + "a" * 64,
+                             "standard": {"conclusion": "pass"},
                              "requirement": {"conclusion": "pass"}})
         review, problem = check_mod._parse_review_notes(path)
         self.assertIsNone(review)
@@ -60,7 +62,9 @@ class ReviewNotesTest(unittest.TestCase):
         os.unlink(path)
 
     def test_pass_with_basis_is_accepted(self):
-        path = _write_notes({"standard": {"conclusion": "pass", "basis": "spec 条款"},
+        path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
+                             "content_digest": "sha256:" + "a" * 64,
+                             "standard": {"conclusion": "pass", "basis": "spec 条款"},
                              "requirement": {"conclusion": "pass", "basis": "PRD"}})
         review, problem = check_mod._parse_review_notes(path)
         self.assertIsNone(problem)
@@ -96,7 +100,9 @@ class ScopeParseTest(unittest.TestCase):
             return check_mod.run_check_scope(ctx, task, [], notes_path)
 
     def test_scope_rejects_pass_without_basis_before_execution(self):
-        path = _write_notes({"standard": {"conclusion": "pass", "basis": "ok"},
+        path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
+                             "content_digest": "sha256:" + "a" * 64,
+                             "standard": {"conclusion": "pass", "basis": "ok"},
                              "requirement": {"conclusion": "pass"}})
         with self.assertRaises(check_mod.CheckError) as caught:
             self._scope(path)

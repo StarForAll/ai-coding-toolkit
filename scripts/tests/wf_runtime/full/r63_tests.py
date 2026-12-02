@@ -73,8 +73,9 @@ wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r63_a.json"),
    {"generation": gen, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-H1")
 open(os.path.join(F, "pkg/a.py"), "w").write("x\n")
 wf(["task-start", "--task", task_id, "--json"], {"generation": write_gen()}, "sess-H1")
-NOTES = wfdrive.temp("r63_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"}, "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+NOTES = wfdrive.write_notes(wfdrive.temp("r63_notes.json"),
+                           {"standard": {"conclusion": "pass", "basis": "b"},
+                            "requirement": {"conclusion": "pass", "basis": "b"}}, sid="sess-H1")
 wf(["task-check", "--task", task_id, "--review-notes", NOTES,
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": write_gen()}, "sess-H1")
 saved = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))

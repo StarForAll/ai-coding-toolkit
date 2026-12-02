@@ -35,8 +35,9 @@ PLAN = {"verifications": [{"id": "v1", "consume_at": "check"}]}
 
 DONE = [
     {"subject": "write", "choice": "done", "reason": "已实现"},
-    {"subject": "approve-write", "choice": "yes"},
-    {"subject": "confirm", "choice": "yes"},
+    # 人判点答复必须声明人来源（2026-12-01 盲审 #1：机制核形制，不核调用者身份）
+    {"subject": "approve-write", "choice": "yes", "source": "human:reviewer"},
+    {"subject": "confirm", "choice": "yes", "source": "human:reviewer"},
 ]
 
 
@@ -124,8 +125,8 @@ class StepContractCheckTest(unittest.TestCase):
     def test_human_point_choice_must_be_declared(self):
         task, contract = self._check([
             {"subject": "write", "choice": "done"},
-            {"subject": "approve-write", "choice": "yes"},
-            {"subject": "confirm", "choice": "maybe"},
+            {"subject": "approve-write", "choice": "yes", "source": "human:reviewer"},
+            {"subject": "confirm", "choice": "maybe", "source": "human:reviewer"},
         ])
         points = contract["problems"][0]["points"]
         self.assertIn("choice not in declared choices", [item["reason"] for item in points])

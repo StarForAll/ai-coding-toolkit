@@ -17,8 +17,13 @@ AT = "2026-11-11T09:00:00.000000Z"
 REPORT = ("<!-- wf-review-agent:v1 status=done -->\n"
           "<!-- wf-review-report:v1 -->\n```json\n{body}\n```\n")
 NOTES = wfdrive.temp("r71_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"},
-           "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+
+
+def notes(sid):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(NOTES,
+                               {"standard": {"conclusion": "pass", "basis": "b"},
+                                "requirement": {"conclusion": "pass", "basis": "b"}}, sid=sid)
 AXES = ("range", "acceptance", "contract", "regression", "testability")
 
 
@@ -174,7 +179,7 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
     task_id, directory, sid = build_task(f"R71 轴 {name}", f"sess-Y-{name}")
     os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
     open(os.path.join(F, "pkg/a.py"), "w", encoding="utf-8").write(f"r71 {name}\n")
-    rc_c, payload_c, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+    rc_c, payload_c, _ = wf(["task-check", "--task", task_id, "--review-notes", notes(sid),
                     "--decision", EXTERNAL_ACK, "--json"],
                             {"generation": gen()}, sid)
     if rc_c != 0:

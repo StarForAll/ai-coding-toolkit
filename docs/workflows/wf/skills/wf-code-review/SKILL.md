@@ -20,6 +20,10 @@ Check 的第 ④ 步（双轴内部审查）。结论写入 `check.internal_revi
 1. 逐条对照批准验收与当前 diff；指出未覆盖项，而不是泛泛评级。
 2. 两轴分别给结论，不用一轴掩盖另一轴。
 3. 发现的问题在范围内修复后重跑相关验证；旧结果不挪用。
+4. **先拿到本轮验证证据，再写结论**：用 `task-check --review-notes-draft` 取骨架（`check_anchor`/`content_digest` 已按当前证据预填——修复、replan 换验收或 spec 更新后沿用旧 notes 会被 Check 以锚点不符拒掉），逐条 `task-check --run-verification <id>` 留下带内容摘要的运行，
+   据其结果写双轴结论，再跑 `task-check --review-notes`——Check 在内容与验证定义都没变时**复用这些运行**
+   作为正式证据（不再重复执行）；内容或定义变了它才现场重跑。所以证据在前、结论在后，不是两轮完整执行。
+   不要在结果未知时先写 pass、指望 Check 替你验证。
 4. 按 `wf help task-check` 的 `--review-notes` 输入形状写双轴结论（字段形状以 help 为准，不在此复制）。
 
 ## 不做

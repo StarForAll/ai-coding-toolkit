@@ -20,8 +20,15 @@ REPORT = ("<!-- wf-review-agent:v1 status=done -->\n"
           "<!-- wf-review-report:v1 -->\n```json\n{body}\n```\n")
 AXES = ("range", "acceptance", "contract", "regression", "testability")
 NOTES = wfdrive.temp("r75_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"},
-           "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-A1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "b"},
+         "requirement": {"conclusion": "pass", "basis": "b"}},
+        sid=sid)
 
 
 def rec(name, expected, actual, ok):
@@ -84,7 +91,7 @@ rc, payload, _ = wf(["bind", "--task", task_id, "--json"], {"generation": gen()}
 rec("1c bind 正常携带可接续", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 # ---- 2. 审查：槽位完整性与报告重哈希 ----
-wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, "sess-A1")
 check = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8")).get("check") or {}
 anchor = (check.get("anchor") or {}).get("check_anchor")

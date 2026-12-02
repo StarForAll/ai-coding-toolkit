@@ -26,13 +26,15 @@ def check():
     task_id, task_dir = F.build_task(project, root, title="历史锚点不可达")
     record_path = os.path.join(task_dir, "task.json")
     baseline = json.load(open(record_path, encoding="utf-8"))["baseline_head"]
-    notes = os.path.join(root, "notes.json")
-    json.dump(F.NOTE, open(notes, "w"), ensure_ascii=False)
+    notes_path = os.path.join(root, "notes.json")
+    # 结论绑定本次交付摘要（2026-12-02 盲审 #4）：run_check 可多次调用，各自重写
+    H.write_notes(project, notes_path, F.NOTE, sid="sess-R")
     ack = os.path.join(root, "ack.json")
     json.dump([F.decision("external-checked", "external-checked")], open(ack, "w"))
 
     def run_check():
-        return H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes,
+        return H.cli(project, ["task-check", "--task", task_id, "--review-notes",
+                               H.write_notes(project, notes_path, F.NOTE, sid="sess-R"),
                                "--decision", ack, "--json"],
                      inputs={"generation": H.generation(project)})
 

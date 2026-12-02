@@ -448,6 +448,49 @@ def generation(project):
     with open(os.path.join(project, ".wf/writer.json"), encoding="utf-8") as handle:
         return json.load(handle).get("generation")
 
+
+def content_digest(project, sid="sess-R", inputs=None):
+    """当前任务交付内容摘要（双轴 notes 的 `content_digest` 绑定用；2026-12-02 盲审 #4）。"""
+    import json
+
+    rc, payload = cli(project, ["status", "--json"], sid=sid, inputs=inputs)
+    facts = (payload or {}).get("facts") or {}
+    return ((facts.get("delivery") or {}).get("content_digest"))
+
+
+AXES_PASS = {"standard": {"conclusion": "pass", "basis": "b"},
+             "requirement": {"conclusion": "pass", "basis": "b"}}
+
+
+def write_notes(project, path, body=None, sid="sess-R", inputs=None):
+    """按**当前检查锚点**写双轴结论文件并返回路径（每次 Check 前重写）。
+
+    结论绑定整份检查锚点（内容 + 规划版本 + 验收 + spec 版本 + 基线/配置）：骨架由
+    `--review-notes-draft` 现算；沿用旧文件会被摘要/锚点不符拒掉（2026-12-02 盲审 #4/#5）。
+    """
+    import json
+
+    import _harness as H  # 自身模块别名，便于复用 cli
+
+    _rc, status = H.cli(project, ["status", "--json", "--short"], sid=sid, inputs=inputs)
+    facts = (status or {}).get("facts") or {}
+    semantic = facts.get("binding") or {}
+    task_id = ((facts.get("task") or {}).get("id")
+               or ((semantic.get("object") or {}).get("id")
+                   if (semantic.get("object") or {}).get("kind") == "task" else None))
+    if not task_id:
+        raise Precondition(f"write_notes: {sid} 未绑定任务（{path}）")
+    _rc2, draft = H.cli(project, ["task-check", "--task", task_id, "--review-notes-draft", "--json"],
+                        sid=sid, inputs=inputs)
+    skeleton = ((draft or {}).get("facts") or {}).get("draft") or {}
+    if not skeleton.get("check_anchor"):
+        raise Precondition(f"write_notes: {sid} 的 draft 缺少 check_anchor（{path}）")
+    data = dict(skeleton)
+    data.update(body if body is not None else AXES_PASS)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False)
+    return path
+
 def ensure_project_config(project):
     """普通任务开工要求 `.wf/project-config.json`；用项目内 wflib 的骨架生成并提交。"""
     import json

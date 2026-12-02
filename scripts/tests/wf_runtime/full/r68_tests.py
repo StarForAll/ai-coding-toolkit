@@ -17,8 +17,13 @@ AT = "2026-11-08T09:00:00.000000Z"
 REPORT = ("<!-- wf-review-agent:v1 status=done -->\n"
           "<!-- wf-review-report:v1 -->\n```json\n{body}\n```\n")
 NOTES = wfdrive.temp("r68_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"},
-           "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+
+
+def notes(sid):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(NOTES,
+                               {"standard": {"conclusion": "pass", "basis": "b"},
+                                "requirement": {"conclusion": "pass", "basis": "b"}}, sid=sid)
 
 
 def rec(name, expected, actual, ok):
@@ -113,7 +118,7 @@ def build_task(title, sid):
        {"generation": genv, "complexity": "complex"}, sid)
     open(os.path.join(F, "pkg/a.py"), "w").write(f"a\n{title}\n")
     wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, sid)
-    wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+    wf(["task-check", "--task", task_id, "--review-notes", notes(sid),
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, sid)
     return task_id, directory, sid
 
@@ -205,7 +210,7 @@ rec("1 正常审查可 pass", "WF_OK", code := scenario("R68 审查正例", "ses
 
 def rerun_check(task_id, sid):
     open(os.path.join(F, "pkg/b.py"), "w").write("b\n")
-    wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+    wf(["task-check", "--task", task_id, "--review-notes", notes(sid),
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, sid)
 
 

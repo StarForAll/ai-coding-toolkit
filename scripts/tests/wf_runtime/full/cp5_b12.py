@@ -107,10 +107,14 @@ open(os.path.join(F, "src/other.py"), "a").write("# external change\n")
 git("add", "src/other.py")
 git("commit", "-qm", "外部提交：触碰面内、无任务标记")
 external = git("rev-parse", "HEAD")
-json.dump({"standard": {"conclusion": "pass", "basis": "单函数"},
-           "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}},
-          open(wfdrive.temp("cp5_notes.json"), "w"))
+# notes 绑定本次交付摘要：写在与 Check 紧邻的位置（2026-12-02 盲审 #4）
+wfdrive.write_notes(wfdrive.temp("cp5_notes.json"),
+                    {"standard": {"conclusion": "pass", "basis": "单函数"},
+                     "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}}, sid="sess-F2")
+_rc, _status, _ = wf(["status", "--json"], inputs, "sess-F2")
+_plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
 json.dump([{"source": "human (test)", "at": AT, "subject": f"已核对无影响 {external}",
+            "plan_version": _plan_version,
             "object_digest": "sha256:" + "0" * 64, "choice": "checked", "reason": "CP5 外部提交处置"}],
           open(wfdrive.temp("cp5_ext.json"), "w"))
 rc, payload, out = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("cp5_notes.json"),

@@ -9,8 +9,11 @@ from wflib import tasks as wf_tasks
 F = wfdrive.FIX
 results = []
 NOTES = wfdrive.temp("r87_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"},
-           "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-R89"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(NOTES, sid=sid)
 
 
 def rec(name, expected, actual, ok):
@@ -108,7 +111,7 @@ rec("B0a 开工", "pass", (payload_start or {}).get("code"), rc_start == 0)
 json.dump([{"source": "human", "at": "2026-11-04T00:00:00.000000Z", "subject": "external-changes",
             "object_digest": "sha256:" + "0" * 64, "choice": "已核对无影响", "reason": "夹具"}],
           open(wfdrive.temp("r89_ext.json"), "w"))
-wf(["task-check", "--task", task_id, "--review-notes", NOTES, "--decision", wfdrive.temp("r89_ext.json"), "--json"],
+wf(["task-check", "--task", task_id, "--review-notes", notes(), "--decision", wfdrive.temp("r89_ext.json"), "--json"],
    {"generation": gen()})
 wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {"generation": gen()})
 # 推进到 finish：需要 finish 决定（用 archive 的 finish 分支之前先看 phase）

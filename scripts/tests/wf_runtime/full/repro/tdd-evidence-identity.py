@@ -74,14 +74,16 @@ def _make_task(project, root, sid, block, title):
     return task_id, task_dir
 
 
-def _notes(root, name, evidence):
+def _notes(project, root, name, evidence, sid):
+    """双轴 notes：结论绑定本次交付摘要（2026-12-02 盲审 #4）。
+
+    红/绿两段的内容不同，摘要也不同：每次 Check 前现写，不能复用同一份文件。
+    """
     notes = {"standard": {"conclusion": "pass", "basis": "仅新增文件"},
              "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}}
     if evidence is not None:
         notes["tdd_evidence"] = evidence
-    path = os.path.join(root, name)
-    json.dump(notes, open(path, "w"), ensure_ascii=False)
-    return path
+    return H.write_notes(project, os.path.join(root, name), notes, sid=sid)
 
 
 def check():
@@ -100,7 +102,7 @@ def check():
                 "red_command_ref": "v1", "green_command_ref": "v2",
                 "properties": "可红、确定性、快速、可无人执行"}
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes",
-                                  _notes(root, "n1.json", evidence), "--json"],
+                                  _notes(project, root, "n1.json", evidence, SID), "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     # 第一次：v1 失败（红运行入历史），整体 Check 失败
     if rc == 0:
@@ -109,7 +111,7 @@ def check():
     open(os.path.join(project, "area/x.txt"), "w").write("ok\n")
     # 跨验证项拼凑：红=v1（历史失败），绿=v2（本次通过）→ 必须拒
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes",
-                                  _notes(root, "n2.json", evidence), "--json"],
+                                  _notes(project, root, "n2.json", evidence, SID), "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     code = (payload or {}).get("code")
     facts = (payload or {}).get("facts") or {}
@@ -122,7 +124,7 @@ def check():
     # 同验证项：红=v1（历史失败），绿=v1（本次通过）→ 被接受
     same = dict(evidence, green_command_ref="v1")
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes",
-                                  _notes(root, "n3.json", same), "--json"],
+                                  _notes(project, root, "n3.json", same, SID), "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if (payload or {}).get("code") != "WF_OK":
         problems.append(f"同一验证项的红绿未被接受：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
@@ -145,7 +147,7 @@ def check():
     doc_task, _dir = _make_task(doc_project, doc_root, "sess-TDD2", block, "文档类 TDD")
     open(os.path.join(doc_project, "docs/guide.md"), "w").write("# guide\n\ninstall: wf install\n")
     rc, payload = H.cli(doc_project, ["task-check", "--task", doc_task, "--review-notes",
-                                      _notes(doc_root, "d1.json", None), "--json"],
+                                      _notes(doc_project, doc_root, "d1.json", None, "sess-TDD2"), "--json"],
                         sid="sess-TDD2", inputs={"generation": H.generation(doc_project)})
     code = (payload or {}).get("code")
     if code != "WF_OK":

@@ -21,9 +21,9 @@ class TddGateHistoryTest(unittest.TestCase):
                         "cwd": ".", "required": True, "consume_at": "check"}
         digest = fingerprint.verification_digest(verification)
         red = {"verification_id": "v1", "verification_digest": digest, "status": "failed",
-               "evidence_ref": "run-1"}
+               "evidence_ref": "run-1", "exit_code": 1}
         green = {"verification_id": "v1", "verification_digest": digest, "status": "passed",
-                 "evidence_ref": "check-log"}
+                 "evidence_ref": "check-log", "exit_code": 0}
         return {
             "id": "t-1",
             "plan": {"tdd": True, "tdd_applicability": "code", "verifications": [verification]},

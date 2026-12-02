@@ -120,9 +120,9 @@ json.dump(proposal, open(wfdrive.temp("f0_proposal.json"), "w"), ensure_ascii=Fa
 rc, payload, _ = wf(["baseline-apply", "--task", task_id, "--proposal", wfdrive.temp("f0_proposal.json"), "--json"], inputs)
 rec("初始化落盘骨架", "pass", (payload or {}).get("code"), rc == 0)
 
-json.dump({"standard": {"conclusion": "pass", "basis": "骨架文件核对"},
-           "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}},
-          open(wfdrive.temp("f0_notes.json"), "w"))
+wfdrive.write_notes(wfdrive.temp("f0_notes.json"),
+                    {"standard": {"conclusion": "pass", "basis": "骨架文件核对"},
+                     "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}}, sid=SID)
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("f0_notes.json"), "--json"], inputs)
 rec("Check pass", "pass", (payload or {}).get("code"), rc == 0)
 wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], inputs)

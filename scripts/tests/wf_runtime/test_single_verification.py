@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -16,6 +17,9 @@ class _Ctx:
     def __init__(self, root):
         self.root = str(root)
 
+    def key(self):
+        return "session-test"
+
 
 def _verification(exit_code):
     return {"id": "v1", "invocation": {"kind": "argv",
@@ -25,6 +29,11 @@ def _verification(exit_code):
 
 class SingleRunTest(unittest.TestCase):
     def setUp(self):
+        # 单次运行现在绑定完整检查锚点；裸夹具没有可分类的交付面，锚点按固定值模拟
+        self._anchor_patch = patch.object(check, "current_anchor",
+                                          return_value=("sha256:" + "a" * 64, {}))
+        self._anchor_patch.start()
+        self.addCleanup(self._anchor_patch.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix="wf-single-run-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -65,7 +74,7 @@ class SingleRunTest(unittest.TestCase):
         plan_verification = _verification(0)
         green = {"verification_id": "v1",
                  "verification_digest": fingerprint.verification_digest(plan_verification),
-                 "status": "passed", "evidence_ref": "v1"}
+                 "status": "passed", "evidence_ref": "v1", "exit_code": 0}
         evidence = {"assertion": "a", "red_reason": "r", "red_command_ref": "v1",
                     "green_command_ref": "v1", "properties": "p"}
         runs = check.verification_run_commands({"execution": {"verification_runs": [red_entry]}})
@@ -77,3 +86,42 @@ class SingleRunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunReuseTest(unittest.TestCase):
+    """Check 复用已记录运行（2026-12-02 盲审 #2）：内容与验证定义都没变才复用。"""
+
+    def _task(self):
+        return {"id": "t1", "plan": {"verifications": [_verification(0)]}}
+
+    def _run(self, verification, digest, content="sha256:content"):
+        return {"verification_id": verification.get("id"),
+                "verification_digest": digest, "content_digest": content,
+                "invocation": verification.get("invocation"), "cwd": ".",
+                "exit_code": 0, "status": "passed", "started_at": "a", "ended_at": "b",
+                "evidence_ref": ".wf/tasks/t1/run-logs/x/v1.log"}
+
+    def test_matching_run_is_reused(self):
+        verification = _verification(0)
+        digest = fingerprint.verification_digest(verification)
+        command = check._reusable_run(verification, [self._run(verification, digest)],
+                                      "sha256:content")
+        self.assertIsNotNone(command)
+        self.assertTrue(command["reused_run"])
+        self.assertEqual(command["status"], "passed")
+
+    def test_content_change_forces_rerun(self):
+        verification = _verification(0)
+        digest = fingerprint.verification_digest(verification)
+        self.assertIsNone(check._reusable_run(verification, [self._run(verification, digest)],
+                                              "sha256:other-content"))
+
+    def test_definition_change_forces_rerun(self):
+        verification = _verification(0)
+        self.assertIsNone(check._reusable_run(verification, [self._run(verification, "sha256:old")],
+                                              "sha256:content"))
+
+    def test_missing_content_digest_is_not_reused(self):
+        verification = _verification(0)
+        digest = fingerprint.verification_digest(verification)
+        self.assertIsNone(check._reusable_run(verification, [self._run(verification, digest)], None))

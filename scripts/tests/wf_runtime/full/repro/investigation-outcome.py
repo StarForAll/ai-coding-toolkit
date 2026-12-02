@@ -76,10 +76,11 @@ def check():
     if rc != 0:
         raise H.Precondition(f"task-start 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
 
-    notes = os.path.join(root, "notes.json")
-    json.dump({"standard": {"conclusion": "pass", "basis": "只读分析，无代码改动"},
-               "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖根因结论"}},
-              open(notes, "w"), ensure_ascii=False)
+    # 结论绑定本次交付摘要（2026-12-02 盲审 #4）
+    notes = H.write_notes(project, os.path.join(root, "notes.json"),
+                          {"standard": {"conclusion": "pass", "basis": "只读分析，无代码改动"},
+                           "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖根因结论"}},
+                          sid=SID)
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     code = (payload or {}).get("code")

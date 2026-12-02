@@ -32,8 +32,9 @@ def check():
                 '    raise TaskError("WF_TARGET_MISSING", {  # 注入：原因码不对\n'
                 '        "reason": "task record is missing from the worktree",')
     task_id, task_dir = F.build_task(project, root, title="记录缺失负例")
-    notes = os.path.join(root, "notes.json")
-    json.dump(F.NOTE, open(notes, "w"), ensure_ascii=False)
+    # 结论绑定本次交付摘要（2026-12-02 盲审 #4）：记录随后会被删除，
+    # 必须在状态可读时写（本用例的交付内容此后不再变化）
+    notes = H.write_notes(project, os.path.join(root, "notes.json"), F.NOTE, sid="sess-R")
     ack = os.path.join(root, "ack.json")
     json.dump([F.decision("external-checked", "external-checked")], open(ack, "w"))
     record_path = os.path.join(task_dir, "task.json")

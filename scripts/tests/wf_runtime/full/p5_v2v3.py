@@ -72,8 +72,9 @@ rc, payload, _ = wf(["task-start", "--task", task_v2, "--json"], {"generation": 
 rec("V3", "不重叠任务开工（不带入维护组）", "pass", (payload or {}).get("code"), rc == 0)
 os.makedirs(os.path.join(F, "docs"), exist_ok=True)
 open(os.path.join(F, "docs/v2.txt"), "w").write("v2\n")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"}, "requirement": {"conclusion": "pass", "basis": "a1"}},
-          open(wfdrive.temp("notes_v2.json"), "w"))
+wfdrive.write_notes(wfdrive.temp("notes_v2.json"),
+                    {"standard": {"conclusion": "pass", "basis": "单文件"},
+                     "requirement": {"conclusion": "pass", "basis": "a1"}}, sid="sess-C")
 rc, payload, _ = wf(["task-check", "--task", task_v2, "--review-notes", wfdrive.temp("notes_v2.json"), "--json"],
                     {"generation": gen_v2})
 rec("V2", "Check pass（V2 准备）", "pass", (payload or {}).get("code"), rc == 0)

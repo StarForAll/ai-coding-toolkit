@@ -77,8 +77,15 @@ def approve(task_id, digest, gen, sid):
 
 
 NOTES = wfdrive.temp("r43_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-R1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 # ---------------- R43：Check 后新增命中规则使旧 Check 失效 ----------------
 clean()
@@ -88,7 +95,7 @@ approve(task1, d1, gen1, "sess-R1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
 rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-R1")
 rec("R43 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
-rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", NOTES, "--json"], {"generation": write_gen()}, "sess-R1")
+rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-R1"), "--json"], {"generation": write_gen()}, "sess-R1")
 rec("R43 准备：Check 通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 anchor_before = ((payload or {}).get("facts") or {}).get("anchor") or {}
 # 另一提交新增命中 pkg/** 的规则（不触碰交付文件）

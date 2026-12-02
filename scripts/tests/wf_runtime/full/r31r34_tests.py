@@ -58,8 +58,15 @@ def approve(task_id, digest, gen, sid="sess-X1"):
 
 
 NOTES = wfdrive.temp("r31_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-X1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 # ---------------- R31b：归档「终态已写、目录未移动」的恢复 ----------------
 clean()
@@ -68,7 +75,7 @@ task1, gen1, dir1, d1 = make_task("R31 归档恢复", ["a31/**"], "sess-X1")
 approve(task1, d1, gen1, "sess-X1")
 open(os.path.join(F, "a31/x.txt"), "w").write("x\n")
 wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-X1")
-wf(["task-check", "--task", task1, "--review-notes", NOTES, "--json"], {"generation": gen1}, "sess-X1")
+wf(["task-check", "--task", task1, "--review-notes", notes("sess-X1"), "--json"], {"generation": gen1}, "sess-X1")
 wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {"generation": gen1}, "sess-X1")
 wf(["sampling", "pick", "--task", task1, "--freeze", "--json"],
                        {"generation": gen1}, "sess-X1")   # 归档前置：先冻结并落盘选样

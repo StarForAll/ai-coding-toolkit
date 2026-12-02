@@ -92,7 +92,15 @@ subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
 subprocess.run(["git", "commit", "-qm", "bad", "-m", f"wf-task: {task_id}"], cwd=F, capture_output=True)
 
 NOTES = wfdrive.temp("r58_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"}, "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-C1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "b"},
+         "requirement": {"conclusion": "pass", "basis": "b"}},
+        sid=sid)
 
 
 def run_final_gate():
@@ -118,12 +126,12 @@ def run_final_gate():
 cfg = json.loads(backup); cfg["debug_repeat_threshold"] = 1
 json.dump(cfg, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 clean()
-rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-C1"),
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-C1")
 rec("R58 准备：一次失败留下", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
-rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-C1"),
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-C1")
 rec("R58 准备：第二次失败（历史留痕）", "WF_CHECK_FAILED", (payload or {}).get("code"),
@@ -132,7 +140,7 @@ rec("R58 准备：第二次失败（历史留痕）", "WF_CHECK_FAILED", (payloa
 open(os.path.join(F, "pkg/a.py"), "w").write("ok\n")
 subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
 subprocess.run(["git", "commit", "-qm", "fix", "-m", f"wf-task: {task_id}"], cwd=F, capture_output=True)
-rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-C1"),
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-C1")
 rec("R58 准备：第三次通过", "WF_OK", (payload or {}).get("code"), rc == 0)

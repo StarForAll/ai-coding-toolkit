@@ -64,9 +64,9 @@ def wfk(args, inputs=None, sid="sess-K2"):
 
 open(os.path.join(F, "pkg/a.py"), "w").write("x\n")
 wfk(["task-start", "--task", task_id, "--json"], {"generation": write_gen()})
-notes = wfdrive.temp("r65_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"},
-           "requirement": {"conclusion": "pass", "basis": "b"}}, open(notes, "w"))
+notes = wfdrive.write_notes(wfdrive.temp("r65_notes.json"),
+                            {"standard": {"conclusion": "pass", "basis": "b"},
+                             "requirement": {"conclusion": "pass", "basis": "b"}}, sid="sess-K2")
 wfk(["task-check", "--task", task_id, "--review-notes", notes, "--json"], {"generation": write_gen()})
 wfk(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {"generation": write_gen()})
 record_path = os.path.join(directory, "task.json")

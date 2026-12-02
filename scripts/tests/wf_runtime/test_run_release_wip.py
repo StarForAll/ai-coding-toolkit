@@ -66,10 +66,12 @@ class RunReleaseWipTest(unittest.TestCase):
         code, facts = self._call(task=_task("normal"), dirty=["src/a.py"], e=["src/a.py"])
         self.assertIsNone(code)
 
-    def test_registered_wip_still_blocks_when_dirty(self):
+    def test_registered_wip_allows_release_when_dirty(self):
+        # 2026-12-01 盲审 #3：已登记的保留 WIP（run pause --decision keep）是设计稿 §4.4
+        # 的同对象例外——保留后释放正是它的用途，不能再因"WIP 仍然脏"阻断。
         code, facts = self._call(dirty=["src/a.py"], retained=["src/a.py"])
-        self.assertEqual(code, "WF_WORKSPACE_UNRESOLVED")
-        self.assertIn("undisposed WIP", facts["reason"])
+        self.assertIsNone(code, facts)
+        self.assertIsNone(facts)
 
 
 if __name__ == "__main__":

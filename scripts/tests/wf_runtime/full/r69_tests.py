@@ -17,8 +17,15 @@ AT = "2026-11-09T09:00:00.000000Z"
 REPORT = ("<!-- wf-review-agent:v1 status=done -->\n"
           "<!-- wf-review-report:v1 -->\n```json\n{body}\n```\n")
 NOTES = wfdrive.temp("r69_notes.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "b"},
-           "requirement": {"conclusion": "pass", "basis": "b"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-V1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "b"},
+         "requirement": {"conclusion": "pass", "basis": "b"}},
+        sid=sid)
 
 
 def rec(name, expected, actual, ok):
@@ -34,6 +41,21 @@ def dec(subject, choice, digest="sha256:" + "0" * 64):
     return {"source": "human", "at": AT, "subject": subject, "artifacts": wfdrive.plan_artifacts(subject), "object_digest": digest, "choice": choice,
             "reason": "R69"}
 
+
+
+def external_ack():
+    """把夹具的未归属提交逐条写进『已核对无影响』决定（逐条具名，不用整体别名）。"""
+    oids = subprocess.run(["git", "rev-list", f"{BASE}..HEAD"], cwd=F,
+                          capture_output=True, text=True).stdout.split()
+    _rc, _status, _ = wf(["status", "--json"])
+    plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
+    items = [{"source": "human (test)", "at": "2026-11-04T00:00:00.000000Z",
+              "subject": f"外部提交 {oid} 已核对无影响",
+              "plan_version": plan_version,
+              "object_digest": "sha256:" + "0" * 64,
+              "choice": "已核对无影响", "reason": "夹具提交均为本任务改动"} for oid in oids]
+    json.dump(items, open(EXTERNAL_ACK, "w"), ensure_ascii=False)
+    return EXTERNAL_ACK
 
 
 def clean():
@@ -57,6 +79,7 @@ rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R69 前像",
                      "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-V1")
 facts = (payload or {}).get("facts", {})
 task_id, genv = facts.get("task_id"), facts.get("generation")
+BASE = subprocess.run(["git", "rev-parse", "HEAD"], cwd=F, capture_output=True, text=True).stdout.strip()
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/spec/**"],
          "acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
@@ -108,7 +131,8 @@ rec("2b 前一件未产生写入", "d.md 不存在", os.path.exists(os.path.join
     not os.path.exists(os.path.join(F, ".wf/spec/rules/d.md")))
 
 # ---- 3. 审查导入冲突与门禁引用 ----
-rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", NOTES,
+external_ack()
+rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-V1"),
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": gen()}, "sess-V1")
 check = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8")).get("check") or {}

@@ -60,8 +60,15 @@ def approve(task_id, digest, gen, sid):
 
 
 NOTES = wfdrive.temp("cp5_notes2.json")
-json.dump({"standard": {"conclusion": "pass", "basis": "单文件"},
-           "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, open(NOTES, "w"))
+
+
+def notes(sid="sess-G1"):
+    """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
+    return wfdrive.write_notes(
+        NOTES,
+        {"standard": {"conclusion": "pass", "basis": "单文件"},
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+        sid=sid)
 
 # ---------------- B4 / dedupe 双扣 ----------------
 config_path = os.path.join(F, ".wf/project-config.json")
@@ -81,20 +88,20 @@ task_b4, gen_b4, dir_b4, d_b4 = make_task(
 approve(task_b4, d_b4, gen_b4, "sess-G1")
 open(os.path.join(F, "src/b4.txt"), "w").write("bad\n")
 wf(["task-start", "--task", task_b4, "--json"], {"generation": gen_b4}, "sess-G1")
-wf(["task-check", "--task", task_b4, "--review-notes", NOTES, "--json"], {"generation": gen_b4}, "sess-G1")
+wf(["task-check", "--task", task_b4, "--review-notes", notes("sess-G1"), "--json"], {"generation": gen_b4}, "sess-G1")
 open(os.path.join(F, "src/b4.txt"), "w").write("ok\n")
-rc, payload, _ = wf(["task-check", "--task", task_b4, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task_b4, "--review-notes", notes("sess-G1"), "--json"],
                     {"generation": gen_b4}, "sess-G1")
 rec("B4 重检通过（历史 1 次失败）", "pass", (payload or {}).get("code"), rc == 0)
 record = json.load(open(os.path.join(dir_b4, "task.json")))
 failed_check = [c["id"] for c in record["check_history"] if c["result"] == "fail"][0]
 declare1 = dfile(wfdrive.temp("cp5_b4_decl1.json"), [dec(
     f"debug-declaration:v1:count=2:dedupe={failed_check}/v1:evidence=handoff", "declare", d_b4)])
-wf(["task-check", "--task", task_b4, "--decision", declare1, "--review-notes", NOTES, "--json"],
+wf(["task-check", "--task", task_b4, "--decision", declare1, "--review-notes", notes("sess-G1"), "--json"],
    {"generation": gen_b4}, "sess-G1")
 declare2 = dfile(wfdrive.temp("cp5_b4_decl2.json"), [dec(
     f"debug-declaration:v1:count=1:dedupe={failed_check}/v1", "declare", d_b4)])
-rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare2, "--review-notes", NOTES, "--json"],
+rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare2, "--review-notes", notes("sess-G1"), "--json"],
                     {"generation": gen_b4}, "sess-G1")
 rec("B4 同一失败事件重复计入被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
@@ -171,7 +178,7 @@ task_b3, gen_b3, dir_b3, d_b3 = make_task("CP5 崩溃点", ["src/b3.txt"], "sess
 approve(task_b3, d_b3, gen_b3, "sess-G3")
 open(os.path.join(F, "src/b3.txt"), "w").write("b3\n")
 wf(["task-start", "--task", task_b3, "--json"], {"generation": gen_b3}, "sess-G3")
-wf(["task-check", "--task", task_b3, "--review-notes", NOTES, "--json"], {"generation": gen_b3}, "sess-G3")
+wf(["task-check", "--task", task_b3, "--review-notes", notes("sess-G3"), "--json"], {"generation": gen_b3}, "sess-G3")
 wf(["task-knowledge", "--task", task_b3, "--decision", "no-update", "--json"], {"generation": gen_b3}, "sess-G3")
 rc_s, s_payload, s_out = wf(["sampling", "pick", "--task", task_b3, "--freeze", "--json"],
                        {"generation": json.load(open(os.path.join(F, ".wf/writer.json"),
