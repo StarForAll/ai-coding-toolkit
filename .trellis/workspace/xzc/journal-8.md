@@ -1642,3 +1642,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 428: wf 控制流 r3 十轮审查修正
+<!-- trellis-session: v=2 fp=b8ec4474e8105e5b -->
+
+**Date**: 2026-12-02
+**Task**: wf 控制流 r3 十轮审查修正
+**Branch**: `main`
+
+### Summary
+
+对 docs/workflows/wf 做十轮外部审查的质疑性复核与修正：实例产物闭环、结案/停止冻结、审查材料与读面、验证来源与动作契约、spec/规划与状态投影；wf_runtime 全量 1866 项（1 项基线既有失败），双模 repro 与设计机检通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b04d8c69` | fix(wf): 收敛控制流机制与指引（r3 dogfood 十轮审查） |
+
+### Status
+
+[OK] **Completed**
