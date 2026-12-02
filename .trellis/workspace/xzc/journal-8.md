@@ -1620,3 +1620,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 427: wf dogfood 复核第 2 轮收口
+<!-- trellis-session: v=2 fp=cafd2e23e7018050 -->
+
+**Date**: 2026-12-02
+**Task**: wf dogfood 复核第 2 轮收口
+**Branch**: `main`
+
+### Summary
+
+六至九轮审查收敛：步骤决定规划绑定、归档续做守卫、运行前 HEAD、草稿排除同口径、资产交付面守卫；163 单元全过、GATE-OK。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `91d6a1c5` | wf 修正：dogfood 复核第 2 轮（六至九轮审查收敛） |
+
+### Status
+
+[OK] **Completed**
