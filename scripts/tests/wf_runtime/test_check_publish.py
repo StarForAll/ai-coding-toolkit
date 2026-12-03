@@ -17,7 +17,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import check as check_mod  # noqa: E402
+from wflib import check as check_mod, tasks  # noqa: E402
 
 
 def _write_notes(data):
@@ -72,10 +72,51 @@ class ReviewNotesTest(unittest.TestCase):
         os.unlink(path)
 
 
+class ExecuteModesTest(unittest.TestCase):
+    """两段式准备只跑 argv；定稿再按当前答复重算 manual。"""
+
+    def test_prepare_skips_manual_and_finalize_only_manual(self):
+        import tempfile
+        from types import SimpleNamespace
+
+        root = Path(tempfile.mkdtemp())
+        (root / ".wf" / "tasks" / "t1").mkdir(parents=True)
+        (root / ".wf" / "tasks" / "t1" / "task.json").write_text("{}", encoding="utf-8")
+        ctx = SimpleNamespace(root=str(root))
+        task = {"id": "t1", "plan": {"verifications": [
+            {"id": "v1", "invocation": {"kind": "manual", "criterion": "看"},
+             "consume_at": "check"}]}, "execution": {}}
+        state = {"anchor": "sha256:" + "a" * 64, "decisions": [],
+                 "parts": {"content_digest": "sha256:" + "b" * 64},
+                 "started": "2026-12-03T00:00:00.000000Z"}
+        self.assertEqual(check_mod.run_check_execute(ctx, task, state, skip_manual=True), [])
+        manual = check_mod.run_check_execute(ctx, task, state, only_manual=True)
+        self.assertEqual([item["verification_id"] for item in manual], ["v1"])
+
+
+class PreparedCheckTest(unittest.TestCase):
+    """两段式 Check：同一锚点/内容才复用，任一变化都判 stale。"""
+
+    def test_matching_prepared_is_reused(self):
+        prepared = {"anchor": "A", "content_digest": "C", "commands": []}
+        state = {"anchor": "A", "parts": {"content_digest": "C"}}
+        self.assertTrue(tasks._prepared_check_matches(prepared, state))
+
+    def test_changed_anchor_is_stale(self):
+        prepared = {"anchor": "A", "content_digest": "C", "commands": []}
+        state = {"anchor": "B", "parts": {"content_digest": "C"}}
+        self.assertFalse(tasks._prepared_check_matches(prepared, state))
+
+    def test_changed_content_is_stale(self):
+        prepared = {"anchor": "A", "content_digest": "C", "commands": []}
+        state = {"anchor": "A", "parts": {"content_digest": "D"}}
+        self.assertFalse(tasks._prepared_check_matches(prepared, state))
+
+
 class ScopeParseTest(unittest.TestCase):
     """准备段解析 notes：缺 basis 不进入锁外执行。"""
 
-    def _scope(self, notes_path):
+    def _scope(self, notes_path, require_review_notes=True):
         ctx = mock.Mock(root="/tmp/x")
         task = {"id": "t1", "plan": {"verifications": [], "acceptance": []},
                 "execution": {}, "check": {}}
@@ -97,7 +138,8 @@ class ScopeParseTest(unittest.TestCase):
                 mock.patch.object(check_mod, "current_anchor", return_value=("sha256:" + "a" * 64, {})), \
                 mock.patch.object(check_mod, "check_step_contract", return_value={"problems": []}), \
                 mock.patch.object(check_mod, "resolve_verifications", return_value=[]):
-            return check_mod.run_check_scope(ctx, task, [], notes_path)
+            return check_mod.run_check_scope(ctx, task, [], notes_path,
+                                             require_review_notes=require_review_notes)
 
     def test_scope_rejects_pass_without_basis_before_execution(self):
         path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
@@ -109,6 +151,12 @@ class ScopeParseTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("lacks basis", caught.exception.facts["reason"])
         os.unlink(path)
+
+    def test_scope_without_notes_allows_prepare(self):
+        """两段式准备段不消费 notes；定稿段才要求并解析。"""
+        state = self._scope(None, require_review_notes=False)
+        self.assertIsNone(state.get("internal_review"))
+        self.assertIsNone(state.get("review_notes_path"))
 
     def test_scope_rejects_missing_notes_file_with_hint(self):
         with self.assertRaises(check_mod.CheckError) as caught:

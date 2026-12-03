@@ -15,15 +15,15 @@ disable-model-invocation: false
 
 ## 路由
 
-先跑 `status`（短视图）与 `status --json`：入口给出的是**位置、阻断事实与可用入口**（`position` / `next` / `exits`）；状态迁移的合法顺序只有一套，不要另推一套映射。`next` 的粒度是"当前阶段的下一个门禁入口"，不是"本回合唯一该做的事"——在 Execute 阶段里，诊断、实现、补测、核实建议都由你在既有授权内自决（见 §1.1 默认规则），只有越出授权、改变承诺或需要人判时才停。本表只列读完后要做的判断与失败出口；命令旗标与字段形状见 `wf help <命令>`。
+先跑 `status --short`（短视图）与 `status --json`：入口给出的是**位置、阻断事实与可用入口**（`position` / `next` / `exits`）；状态迁移的合法顺序只有一套，不要另推一套映射。`next` 的粒度是"当前阶段的下一个门禁入口"，不是"本回合唯一该做的事"——在 Execute 阶段里，诊断、实现、补测、核实建议都由你在既有授权内自决（见 §1.1 默认规则），只有越出授权、改变承诺或需要人判时才停。本表只列读完后要做的判断与失败出口；命令旗标与字段形状见 `wf help <命令>`。
 
 | 判断场景 | 要判断什么（入口名只用于定位；状态与下一步以 `status`/`next` 为准） |
 |---|---|
 | 批准前（当前规划未批准） | 机检问题是否已清掉；PRD 机读块、复杂度与 TDD 的取值/理由（取批准骨架的 `complexity_proposal`/`tdd`）、（复杂任务）审查环境是否一次呈现给人。机器提议的分级是下限：发现未覆盖的复杂信号（对外契约、门禁/判定字段、记录 schema、范围扩张）要主动指出并建议重出草稿，最终由人确认。**复杂任务在批准前同时确认审查环境**：把可用**审查** CLI 写进批准决定的 `plan.review_environment`；优先两个异种，只有一个时走单 reviewer + 人签残余风险接受（见 `review-flow`/`wf help review-decide`），不是自动改轻量；完全不可用才暂停/异常归档。**不要等 Check 后才暴露**。 |
 | 开工前（已批准未开工） | 批准 warnings 的 `tdd_source` 要不要告诉人（要记成人的选择或改值，补 `plan.tdd` 重批）。开工入口由 `next` 给。 |
 | 实施期 | 是否在批准触碰面内；实例任务先看 `task.step_outputs` 的本步必需产物（`step_artifact` 已展开成实例专属落点），不要等归档预检才补。开工快照的 `preexisting_in_scope` 先按快照/提交/WIP 证据判归属：外来走排除声明，本任务交付就继续；只有证据冲突或要决定接管/排除/提交时才问人。读规则用 `spec` 单文件入口，多份用批量入口（截断再逐份读全）；索引/检查清单不算规则，不要 `task-curate`。单点面外扩展按 `wf help authorize` 记录后纳入交付；批量扩面/改验收口径回 Plan。改 `.gitignore`/依赖清单/锁文件/CI 等 K6⑤ 规则文件：先取得人的同意，改完立即 `authorize record`（内容摘要绑定，改后再改即失效）。 |
-| Check | 双轴结论与依据够不够；人工验收/直接验收是否绑定人当时看到的交付内容（内容变了旧结论不沿用，入口按 `content_digest` 核）；重复调试的「同一问题/不同问题」是你在授权内的裁定。实例任务的步骤契约（必做动作/人判点/声明验证）也在这里兑现。要留一次针对性红测用 `--run-verification`（不产生 Check 结论）。字段形状见 `wf help task-check`；人工验证/直接验收先用 `--decision-draft` 取预填骨架，双轴用 `--review-notes-draft`。 |
-| 需要记录知识处置 | 轻量任务无提议且未执行 `spec-update` 时 Check 自动 `no-update`；有提议或 `spec-update` 才需要处置。完整判据见 task-flow 的 `knowledge-dispose`；入口 `task-knowledge`。 |
+| Check | 双轴结论与依据够不够；人工验收/直接验收是否绑定人当时看到的交付内容（内容变了旧结论不沿用，入口按 `content_digest` 核）；重复调试的「同一问题/不同问题」是你在授权内的裁定。实例任务的步骤契约（必做动作/人判点/声明验证）也在这里兑现。要留一次针对性红测用 `--run-verification`（不产生 Check 结论）。字段形状见 `wf help task-check`；人工验证/直接验收先用 `--decision-draft` 取预填骨架，双轴用 `--review-notes-draft --out notes.json` 直接落盘（notes 放任务目录，相对任务目录解析；锚点由入口预填，不手抄）。**两段式**（可选）：`--prepare` 先跑 argv 验证并存证（不要求 notes；manual 项延后），写好 notes 后 `--finalize --review-notes notes.json` 在同一锚点/内容下复用，不重跑；锚点/内容变即 `WF_CHECK_STALE`。已有成果用 `--reuse <文件>` 登记（路径须在批准触碰面内）；声明 `observation_allowed: true` 的验证可给 `source=ai:observation` + `observation.paths/digests`（digests 可省略，入口机械补），主观验收仍人签。**Plan 时就判断**：manual/直接验收项若你能用可核证据独立核实，就在 PRD 里写 `observation_allowed: true`；只有必须人看的才留 false——不要等到 Check 才发现要改规划重批。 |
+| 需要记录知识处置 | 轻量任务无提议且未执行 `spec-update` 时 Check 自动 `no-update`；有提议或 `spec-update` 才需要处置。完整判据见 task-flow 的 `task.knowledge-disposed`；入口 `task-knowledge`。 |
 | 复盘触发 | refs 必须覆盖全部 `uncovered_triggers`；入口 `task-retrospect`。 |
 | 需要返工/替换 | 先取人签。R 是 T 的 WIP 承接方；T 暂停且写权释放后，由人 `enable --new-session` 轮换到新会话再绑定 R；R 完成后清挂起并核销。入口 `task-rework`/`task-replace`（形态见 `wf help`）。 |
 | 项目有规则 spec 但本任务无相关规则 | 无通配且无命中开工自动记 `none`；具体路径已命中就开工前逐条策展并读正文；只有"含通配段且无具体命中"才推迟到 Check 按实际交付判定。 |
@@ -37,7 +37,7 @@ disable-model-invocation: false
 | 收工/放弃 | 一个去向；先看后定用只读预览。未提交改动逐项去向，删除需 K6② 先 record。入口 `stop`/`task-abandon`（形态见 `wf help`）。 |
 | 归档中断 / 归档后释放失败 | `status=archived` 但记录仍在活动区：先取写权，再重入归档（同一决定）续做；`write_release.released=false` 时按回显重跑释放。入口由 `next` 给。 |
 | `WF_WORKSPACE_UNRESOLVED` | 按 `facts` 分辨 d 档 / 写权前置 / 开工后面外新增。 |
-| Finish（收工准备） | 先读修复态（见下节），把 Check 结果、未核实项、`archive --draft` 的 `preexisting_in_scope`/`spec_stale`/`deferred_suggestions`、待提交路径准备好，再请人核对后由人调用 `wf-finish`。决定结构拿不准先取 `archive --draft`。试点期可跑一次 `sampling pick`（不阻断）。 |
+| Finish（收工准备） | 先读修复态（见下节），把 Check 结果、未核实项、`archive --draft` 的 `preexisting_in_scope`/`preexisting_suggested_entry`/`spec_stale`/`deferred_suggestions`、待提交路径准备好，再请人核对后由人调用 `wf-finish`。开工前已存在的路径默认**不**纳入提交；要接手须显式加 `--include-preexisting` 重新出草稿，或把建议条目加入 `commits`，不接手就先排除/处置。决定结构拿不准先取 `archive --draft`。试点期可跑一次 `sampling pick`（不阻断）。 |
 | 人明确要求改方案 / 批量扩面或改验收口径 | 同批一次签：人出一份决定，同时含 `choice=replan`（绑当前规划）与新规划批准；分两步也可。不要等 Check 打回才动。入口 `task-replan`/`task-approve`。 |
 | PRD 只改排版/转义、验收与触碰面不变 | 取人签 `choice=机械修订`，入口经等价链核验后不重复人批；改语义仍走 replan。 |
 
@@ -63,7 +63,7 @@ disable-model-invocation: false
 
 进入 finish、或收到 `fail` / `unavailable` / 报告损坏 / 换实施宿主的信号时，先读事实再动作：
 
-命令与对象：`status`（短视图：四条件 + exits + 确定阻断，旗标见 `wf help status`）与 `gate`
+命令与对象：`status --short`（短视图：四条件 + exits + 确定阻断，旗标见 `wf help status`）与 `gate`
 （到期时点为归档前，取值与旗标见 `wf help gate`）。
 
 - `repair_scope` 的四组事实与 `exits` 怎么读：见 `wf-repair-loop`。
@@ -166,9 +166,11 @@ disable-model-invocation: false
   审查材料与轮次记录（`review-*` 记）、安装/维护回执。这些一旦由模型自述，就会和真实事实分叉。
 - **人/模型按命令契约填写的输入**：决定文件、主会话复核、双轴审查结论、spec/知识变更、
   处置数组、判断条目、复盘证据、外来改动排除声明。它们不是"五类白名单"能穷举的：**命令名与字段形状
-  以 `wf help <命令>` 的 `inputs` 为准**；多数命令另有骨架，先用骨架再填。骨架有两种形态：只打印回显
-  （如 `--review-notes-draft` 给 path，需要你按路径写文件）与直接写到给定路径（如 `--main-review-draft <文件>`）；
-  以回显为准，不要假定"骨架一定只打印"。
+  以 `wf help <命令>` 的 `inputs` 为准**；多数命令另有骨架，先用骨架再填。骨架有两种形态：只打印（不带 `--out` 时）与直接写到给定路径
+  （`--out <路径>` / `--main-review-draft <文件>`）；需要落盘时优先 `--out`，避免手抄摘要/路径。
+  `--out` 默认不覆盖已有文件（防把已填结论改回 TODO），覆盖用 `--force`；`--force` 也只放开草稿目标，
+  不能指向 `task.json`/PRD/三件套/`check-logs`。**决定草稿放 `.wf/.runtime/`**（不入库、不进报告面）；
+  只有 `--review-notes` 放任务目录（Check 读取并在记录中绑定摘要）。
 - **步骤动作结果/人判答复的条目要带当前 `plan_version`（或批准对象摘要 `object_digest`）**：任务已有规划时，两者都缺的决定不当作当前答复（Check 按未完成/未答复处理）——机制无法区分“旧文件没写版本”与“当前文件没写版本”，所以别省这个绑定。
 - 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定、以及外部提交的「已核对无影响」（附 `diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`）可由你直接记，证据不足或冲突才交人。
 - **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 仍按入口指引放任务目录。
@@ -192,6 +194,8 @@ disable-model-invocation: false
   须人显式 `wf.py enable` 登记后才放行，且此后与前者共享同一执行会话。
 - **自动模式下不需要手写信封**：直接跑 `wf.py <子命令>`；身份由执行边界派生，
   写权代次由本会话运行态携带（显式 `inputs.generation` 可覆盖，不填不报错）。
+- **已绑定会话可省略 `--task`**：入口按绑定对象（任务或实例游标所指任务）补齐；
+  显式传值仍优先。多对象/复核场景请显式传，避免把“默认”当“确认”。
 
 ## 纪律
 

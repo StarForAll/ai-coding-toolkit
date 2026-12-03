@@ -242,6 +242,120 @@ candidate 模式"（§8 第 8 条），手改审计记录等于伪造证据。
 
 ---
 
+## 6b. 机制能算的绑定字段由入口填（2026-12-03）
+
+### 1. Scope / Trigger
+
+改动批准/归档/Check 的 draft 或正式入口，且该入口要求人/AI 提供摘要、锚点、产物摘要、路径集合等**能由明确输入稳定计算**的字段时适用。触发原因是 dogfood：`object_digest`/`artifacts`/`check_anchor` 要人/AI 手抄，抄错即整轮重来；notes 放错目录又被当成外来改动。
+
+### 2. Signatures
+
+- `task-approve`：`--draft --out <文件>` 在草稿里固定 `object_digest`/`artifacts`；正式入口只消费/核对，不在批准时刻现算；手写决定缺摘要/产物仍拒绝。
+- `archive`：finish/commit 决定可省略 `object_digest`（该字段不被消费）；`preexisting_in_scope` 默认只作 `preexisting_suggested_entry`、不写进 `commits`；显式 `--include-preexisting` 或把建议条目加入 `commits` 才纳入。
+- `task-check --review-notes-draft --out <path>`：相对路径按任务目录解析，只允许任务目录或 `.wf/.runtime/`；写文件核本会话写权；默认不覆盖已有文件，覆盖用 `--force`；不给 `--out` 仍只打印。
+
+### 3. Contracts
+
+- 入口在**生成骨架时**写入 computed 字段，正式入口只消费/核对；不在消费时现算（否则人看 A、批准 B）。
+- 显式给值仍必须与当前对象相等；不等即拒绝，绑定不被“自动填充”削弱。
+- `--out` 写的是输入骨架，不产生判定字段；骨架里的锚点/摘要来自入口，AI 只改结论。
+- `preexisting_in_scope` 默认不纳入提交（只作建议）；未表态不视为同意，要接手须显式加入（`--include-preexisting` 或建议条目入 `commits`）。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|---|---|
+| `task-approve --draft --out` 生成摘要/产物 | 正式入口按草稿值核对并通过 |
+| 手写决定缺 `object_digest` | `WF_APPROVAL_MISSING`（出口指向 `--draft --out`） |
+| 手写决定缺 `artifacts` | `WF_APPROVAL_MISSING`（出口指向 `--draft --out`） |
+| 显式摘要/产物与当前对象不等 | `WF_APPROVAL_MISSING` |
+| `archive` 决定省略 `object_digest` | 通过（字段不被消费） |
+| `--out` 指向任务目录/`.wf/.runtime/` 之外 | `WF_PATH_INVALID` |
+| `--out` 目标已存在且非空、未给 `--force` | `WF_RECORD_INVALID` |
+| `--out` 指向 `task.json`/PRD/三件套/`check-logs`/`authorization-*.json`/`review/**` | `WF_PATH_INVALID`（`--force` 也不放开） |
+| `--out` 而本会话无写权 | 写权错误（与 `task-check` 同口径） |
+
+### 5. Good/Base/Bad Cases
+
+- Good：`task-approve` 决定只写 `source/at/subject/choice/reason`，摘要由入口算；`task-check --review-notes-draft --out notes.json` 直接得到含锚点的骨架。
+- Base：显式给出正确摘要/产物摘要，入口照常核验。
+- Bad：手抄摘要后改 PRD 再批准；把 `--out` 写成项目外路径；把 `--out` 指向 `task.json`/授权/报告；以为不写 `--include-preexisting` 就会自动纳入开工前路径。
+
+### 6. Tests Required
+
+- `scripts/tests/wf_runtime/test_approve_computed_fields.py`：留空通过、错摘要/错产物拒绝、权威记录/授权/报告目标拒绝。
+- `scripts/tests/wf_runtime/test_archive_draft_preexisting.py`：默认只建议、`--include-preexisting` 显式纳入。
+
+## 6c. 两段式 Check、机械修订与观察证据的复用边界（2026-12-03）
+
+### 1. Scope / Trigger
+
+改动 `task-check` 的两段式入口、`--normalize-equivalent`/机械修订、`--reuse` 或 AI 观察证据时适用。触发原因是 dogfood：格式修订/长测双跑/证据替换会让已完成的工作被无谓重做，或让旧结论沿用到已变证据上。
+
+### 2. Signatures
+
+- `task-check --prepare`：只跑批准的 argv 验证并保存 `execution.check_prepared`（anchor/content/inputs/commands）；不要求 notes；manual 项延后。
+- `task-check --finalize --review-notes <文件>`：同锚点/内容复用 argv 结果；manual 项按**当前**答复重算，不复用准备时的 `not_run`。
+- `task-check --reuse <文件>`：记录 `execution.reuse`（paths/digests）；`work-satisfied` 核，`content_paths` 纳入锚点。
+- `task-approve --normalize-equivalent`：只接可证明规范化；`plan.version` 前进，`approved_version` 保持旧值；范围逐条相同时复用旧快照，旧 Check 锚点仍成立。
+- AI 观察证据：验证/验收项声明 `observation_allowed: true`；`source=ai:observation` + `observation.paths`（digests 可省略，入口机械补）；路径进 `verification_inputs_digest`。
+
+### 3. Contracts
+
+- 两段式复用只覆盖锚点已声明的输入/内容；未声明 fixture/测试配置/解释器环境变化不可观测，须先声明或重新准备。
+- `--prepare` 不缓存 manual 结论；`--finalize` 必须用当前答复重算。
+- 机械修订保留批准身份；范围未变时旧快照/旧 Check 不失效；范围变了照常重跑。
+- `task-start` 的插单/WIP 边界用**当前批准 PRD** 重提取的触碰面，不用旧快照。
+- 观察证据进锚点；证据替换使旧 Check 失效。观察准入默认人签，声明后才接受 AI 观察。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|---|---|
+| `--finalize` 缺 `--review-notes` | `WF_USAGE_INVALID` |
+| `--prepare` 与 `--finalize` 同用 | `WF_USAGE_INVALID` |
+| 准备后锚点/内容变化 | `WF_CHECK_STALE` |
+| manual 在准备时未答、定稿补答 | 定稿按当前答复重算（不再 not_run） |
+| 机械修订后范围逐条相同 | 旧快照复用，旧 Check 不失效 |
+| 机械修订后触碰面变化 | 新快照/新 Check；旧结论失效 |
+| AI 观察未声明 `observation_allowed` | `not_run`（发布段同口径拒绝） |
+| 观察路径缺失/摘要不符/越界 | `not_run` 或 `WF_CHECK_FAILED` |
+
+### 5. Good/Base/Bad Cases
+
+- Good：`--prepare` 跑长测 → 写 notes → `--finalize` 复用同一锚点；格式修订后 `task-start` 复用旧快照，旧 Check 仍有效。
+- Base：准备后代码未变但 notes 改了，定稿只重算 manual；范围变了就重准备。
+- Bad：准备时 manual 未答、定稿补答仍用缓存 not_run；格式修订后重拍快照/重跑 Check；观察证据替换后仍消费旧 Check。
+
+### 6. Tests Required
+
+- `scripts/tests/wf_runtime/test_check_publish.py`：prepared 判据、无 notes 准备段、`skip_manual/only_manual`。
+- `scripts/tests/wf_runtime/test_ai_observation.py`：观察准入、摘要机械补、证据进锚点。
+- `scripts/tests/wf_runtime/test_normalize_equivalent.py`：批准身份保留、机械重入快照复用。
+- `scripts/tests/wf_runtime/test_work_reuse.py`：复用路径进内容域。
+- `scripts/tests/wf_runtime/test_wip_disjoint.py`：插单边界与已批准触碰面。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+可证明的格式修订也把 `approved_version` 推到新版本、重拍 `entry_snapshot`，导致旧 Check 的
+`plan_version`/`entry_snapshot_digest` 全部失配；一次 JSON 空白调整就要重跑长测。
+
+#### Correct
+
+`plan.version` 前进、`approved_version` 保持旧值；`normalized_plan_version` 沿等价链归一回旧批准；
+触碰面逐条相同时 `_mechanical_reentry_snapshot` 复用旧快照，旧 Check 锚点仍成立；触碰面变化才重拍/重跑。
+- `scripts/tests/wf_runtime/test_archive_from_draft.py`：省略 `object_digest` 的 finish 决定通过。
+- `scripts/tests/wf_runtime/test_archive_draft_preexisting.py`：默认不带走、显式纳入、draft-only 守卫。
+- `scripts/tests/wf_runtime/test_task_check_draft.py`：`--out` 写出含 `check_anchor` 的骨架；默认仍只打印。
+
+### 7. Wrong vs Correct
+
+Wrong：把机制已经算出的摘要/锚点写进 help 的“必填”，让人/AI 从错误输出里抄。
+
+Correct：入口现算并写回；显式值只作校验；骨架能落盘就落盘（`--out`），默认只打印保留只读语义。
+
 ## 7. 并行纪律：`run_all.sh` 独占夹具
 
 `run_all.sh` 使用 `/tmp/wf-fixtures/*` 与**测试发行副本**（默认 `~/.cache/wf-test-release/<version>`，

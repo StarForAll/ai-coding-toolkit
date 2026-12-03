@@ -10,7 +10,7 @@
 
 - 时点：Plan 末（before_execute）
 - enforcement: `wflib/tasks.py::cmd_task_approve`（处理器）＋ `wflib/gates.py::verify_step`（核验）
-- 动作：人批准当前规划的机读块、复杂度与 TDD 取值；入口提取 PRD 的 `plan-q-<n>` 问题全集并核批答覆盖。
+- 动作：人批准当前规划的机读块、复杂度与 TDD 取值；入口提取 PRD 的 `plan-q-<n>` 问题全集并核批答覆盖。批量作答用 `--plan-answers <文件>`（对象含 `prd_digest`，空 choice/旧 PRD 拒绝）；纯行尾/机读块 JSON 空白/键序/进度勾选变化可用 `--normalize-equivalent` 接等价链，不重复人批。
 - 出口：版本不符、批准缺失或问题未答 → `WF_APPROVAL_MISSING` / `WF_SEMANTIC_DECISION`，回 Plan 重批。
 
 ### task.spec-loaded [required · repeatable]
@@ -36,14 +36,14 @@
 
 - 时点：进入 Check 前（before_check）
 - enforcement: `wflib/tasks.py::work_satisfied_fact`（核验）＋ `cmd_task_check` 在同一 action 内写 completed 回执
-- 动作：声明的必需用户动作已答复，且工作区里至少有一个实际产物（或纯删除/改名/返工谱系成立）；**完整度与验收不在这里判**——由 Check 按批准验收项与验证逐条核。零触碰面的纯调查任务以**已批准规划的验收项**为可观察成果（Check 逐条给结论）。
+- 动作：声明的必需用户动作已答复，且工作区里至少有一个实际产物（或已有成果复用 `execution.reuse`：路径在批准触碰面内、当前存在且摘要匹配；或纯删除/改名/返工谱系成立）；**完整度与验收不在这里判**——由 Check 按批准验收项与验证逐条核。零触碰面的纯调查任务以**已批准规划的验收项**为可观察成果（Check 逐条给结论）。
 - 出口：交付物缺失或用户动作未答 → `WF_CHECK_FAILED` / `WF_SEMANTIC_DECISION`。
 
 ### task.check-passed [required · repeatable]
 
 - 时点：归档前（before_archive）
 - enforcement: `wflib/check.py::run_check_scope` / `run_check_execute` / `run_check_finish`（执行三段）＋ `wflib/gates.py::verify_step`（锚点核验）
-- 动作：固定五步：范围核对 → 验证就绪 → 实际执行 → 双轴内部审查（判断指引见 `wf-code-review`）→ 写结果与指纹。
+- 动作：固定五步：范围核对 → 验证就绪 → 实际执行 → 双轴内部审查（判断指引见 `wf-code-review`）→ 写结果与指纹。可两段式：`--prepare` 只跑 argv 验证并存证（不要求 notes；manual 项延后），写好 notes 后 `--finalize --review-notes` 在**同一锚点/内容**下复用，不重跑；锚点/内容变即 `WF_CHECK_STALE`（人工验证在定稿按当前答复重算，不复用准备时的 not_run）。已有成果用 `--reuse <文件>` 登记。
 - 出口：范围越界 `WF_SCOPE_VIOLATION`；检查失败 `WF_CHECK_FAILED`；对象变化 `WF_CHECK_STALE`。
 
 ### task.tdd-verified [required · repeatable]

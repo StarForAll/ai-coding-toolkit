@@ -137,7 +137,10 @@ class MultiTokenIdTest(unittest.TestCase):
         verification = {"id": "csv totals", "invocation": {"kind": "manual", "criterion": "金额"},
                         "consume_at": "check"}
         plan = _plan([verification], [])
-        entry = check._manual_command(verification, [_decision("csv totals")], "anchor",
+        from types import SimpleNamespace
+
+        entry = check._manual_command(SimpleNamespace(root="/tmp"), verification,
+                                      [_decision("csv totals")], "anchor",
                                       plan, PLAN_VERSION, CONTENT)
         self.assertEqual(entry["status"], "passed")
 

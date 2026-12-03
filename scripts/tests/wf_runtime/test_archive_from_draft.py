@@ -34,6 +34,17 @@ class ArchiveFromDraftTest(unittest.TestCase):
         with self.assertRaises(cli.CliError):
             cli._decisions_from_draft(str(path), "同意", "2026-x", source="human:test")
 
+    def test_finish_decision_may_omit_object_digest(self):
+        """archive 的 finish/commit 决定不消费 object_digest；省略不应被字段校验拒绝。"""
+        path = Path(tempfile.mkdtemp()) / "finish.json"
+        path.write_text(json.dumps([{
+            "source": "human:test", "at": "2026-12-03T00:00:00Z",
+            "subject": "finish t1", "choice": "finish", "reason": "结果已核对",
+        }], ensure_ascii=False), encoding="utf-8")
+        decisions = cli._load_decision(
+            str(path), fields=("source", "at", "subject", "choice", "reason"))
+        self.assertEqual(decisions[0]["choice"], "finish")
+
 
 
 if __name__ == "__main__":

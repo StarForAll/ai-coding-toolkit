@@ -49,6 +49,11 @@ def content_paths(ctx, task, classified=None):
     from . import runs as runs_mod
 
     paths.update(runs_mod.task_step_artifact_paths(ctx, task))
+    # 复用成果也是本次验收实际检验过的内容：不纳入内容指纹/锚点，复用文件在 Check
+    # 之后变化时旧结论仍会被消费（work-satisfied 的摘要只核当时）。
+    reuse = (task.get("execution") or {}).get("reuse")
+    if isinstance(reuse, dict):
+        paths.update(str(item) for item in reuse.get("paths") or [] if str(item).strip())
     return sorted(paths)
 
 
@@ -230,6 +235,13 @@ def verification_input_paths(ctx, task):
             except Exception:
                 continue
             paths.add(normalized)
+    # AI 观察证据同样是被 Check 消费的本地输入：纳入 verification_inputs_digest，
+    # 证据文件在 Check 之后被替换时旧结论不再有效（不污染交付/人工验收域）。
+    for item in (task.get("execution") or {}).get("observation_paths") or []:
+        try:
+            paths.add(paths_mod.normalize(str(item)))
+        except Exception:
+            continue
     return sorted(paths)
 
 
@@ -372,7 +384,7 @@ def _referenced_verification_ids(plan):
 
 
 def verification_identity_problems(*, declared_consume_at, planned, declared_invocation=None,
-                                   declared_cwd=None):
+                                   declared_cwd=None, declared_input_refs=None):
     """定义声明与已批准 plan 的验证身份差异（批准与 Check 的唯一判据，r3 R4/R4b）。
 
     只核可计算事实：消费时点、定义声明项不得被 plan 改成可选、`existing_project`
@@ -402,6 +414,15 @@ def verification_identity_problems(*, declared_consume_at, planned, declared_inv
         if str(declared_cwd) != str(planned_cwd):
             problems.append({"reason": "plan cwd differs from the project-declared verification",
                              "declared": declared_cwd, "plan": planned.get("cwd")})
+    if declared_input_refs is not None:
+        # 来源声明的 input_refs 也是这条检查的一部分：只比 argv/cwd 会让项目文件新增/更换
+        # fixture 后旧 Check 仍有效（内容摘要只覆盖 plan 已列出的输入）。
+        planned_refs = planned.get("input_refs")
+        if planned_refs is None:
+            planned_refs = []
+        if planned_refs != declared_input_refs:
+            problems.append({"reason": "plan input_refs differ from the project-declared verification",
+                             "declared": declared_input_refs, "plan": planned_refs})
     return problems
 
 
@@ -845,9 +866,19 @@ def validate_check_result(task, check):
                                      "reason": "manual decision does not cover this verification",
                                      "subject": decision.get("subject"),
                                      "plan_version": decision.get("plan_version")})
-                # 2026-12-01（第三轮盲审 P2）：发布端同口径复核——非人来源的 manual 决定
-                # 即便 choice=passed 也不得作为 pass 证据（与准备段的人签强制一致）。
-                if not str(decision.get("source") or "").strip().lower().startswith("human"):
+                # 发布端同口径：主观验收只接受人；声明 observation_allowed 的项
+                # 才接受 AI 观察证据（形状由执行段核过，记录里必须有 observation）。
+                source = str(decision.get("source") or "").strip().lower()
+                if source.startswith("ai:"):
+                    if definition.get("observation_allowed") is not True:
+                        problems.append({"field": f"commands[{vid}].decision",
+                                         "reason": "AI observation not allowed for this verification",
+                                         "source": decision.get("source")})
+                    elif not isinstance(decision.get("observation"), dict):
+                        problems.append({"field": f"commands[{vid}].decision",
+                                         "reason": "AI observation decision lacks observation paths/digests",
+                                         "source": decision.get("source")})
+                elif not source.startswith("human"):
                     problems.append({"field": f"commands[{vid}].decision",
                                      "reason": "manual decision source is not human:<来源>",
                                      "source": decision.get("source")})
@@ -1011,7 +1042,29 @@ def _run_argv(ctx, task, verification, log_dir):
     }
 
 
-def _manual_command(verification, decisions, anchor, plan, plan_version, content_digest=None,
+def _ai_observation_problem(ctx, decision, content_digest):
+    """AI 观察证据：路径在项目内、存在、摘要与声明一致；只核事实，不判语义。"""
+    observation = decision.get("observation") if isinstance(decision.get("observation"), dict) else {}
+    paths = [str(item) for item in (observation.get("paths") or []) if str(item).strip()]
+    if not paths:
+        return "AI observation requires observation.paths (project-relative files)"
+    if content_digest is not None and decision.get("content_digest") != content_digest:
+        return "AI observation decision does not bind the current content"
+    digests = observation.get("digests") if isinstance(observation.get("digests"), dict) else {}
+    root_real = os.path.realpath(ctx.root)
+    for item in paths:
+        absolute = os.path.realpath(os.path.join(ctx.root, item))
+        if not absolute.startswith(root_real + os.sep):
+            return f"observation path must stay inside the project: {item}"
+        if not os.path.isfile(absolute):
+            return f"observation path is missing: {item}"
+        current = fingerprint.item(ctx.root, item).get("digest")
+        if digests.get(item) != current:
+            return f"observation digest does not match current content: {item}"
+    return None
+
+
+def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, content_digest=None,
                     object_ids=None):
     """manual 验证：只接受明确 choice=passed 的人判 Decision，并把本次锚点核绑到记录。
 
@@ -1076,13 +1129,35 @@ def _manual_command(verification, decisions, anchor, plan, plan_version, content
     entry["decision"] = decision
     entry["evidence_ref"] = decision.get("source")
     entry["summary"] = f"manual decision: {choice}"
-    # 2026-12-01（第三轮盲审 P2）：manual 验收属设计稿 §1.1 人签封闭清单（手工验证结论
-    # 只接受人的 decision）。同文件的外部变更核对已强制 source=human:<来源>，此处对齐——
-    # 非人来源的 choice=passed 不采信（按 not_run 报告，缺项事实可见），人签形制不再两套强度。
-    if choice in ("passed", "failed") and not str(decision.get("source") or "").strip().lower().startswith("human"):
+    source = str(decision.get("source") or "").strip().lower()
+    # AI 可观察证据：路径/摘要可核时接受；语义覆盖仍由 Check 的验收/双轴判断。
+    if source.startswith("ai:"):
+        if verification.get("observation_allowed") is not True:
+            entry["status"] = "not_run"
+            entry["summary"] = ("AI observation is not allowed for this verification; "
+                                "declare observation_allowed: true in the approved plan")
+            return entry
+        problem = _ai_observation_problem(ctx, decision, content_digest)
+        if problem:
+            entry["status"] = "not_run"
+            entry["summary"] = f"AI observation rejected: {problem}"
+            return entry
+        if choice == "passed":
+            entry["status"] = "passed"
+            entry["summary"] = "AI observation: evidence paths and digests verified"
+            return entry
+        if choice == "failed":
+            entry["status"] = "failed"
+            entry["summary"] = "AI observation: evidence paths and digests verified; observed failure"
+            return entry
+        entry["status"] = "not_run"
+        entry["summary"] = f"AI observation choice is {choice!r}; only passed|failed is usable"
+        return entry
+    # 主观验收结论仍只接受人的 decision（设计稿 §1.1 人签封闭清单）。
+    if choice in ("passed", "failed") and not source.startswith("human"):
         entry["status"] = "not_run"
         entry["summary"] = (f"manual decision choice is {choice!r} but source is not human:<来源> "
-                            "（手工验证结论只接受人的决定；由人给出 source 后重跑）")
+                            "（主观验收只接受人的决定；AI 可观察证据请用 source=ai:observation + observation.paths/digests）")
         return entry
     if choice == "passed":
         entry["status"] = "passed"
@@ -1418,6 +1493,17 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
             # 的验收只接受人的决定）——非人来源不采信，与 manual 项/外部核对同口径。
             and str(decision.get("source") or "").strip().lower().startswith("human")
         ]
+        ai_matches = [] if (ambiguous or matches) else [
+            decision
+            for decision in decisions or []
+            if _decision_covers(decision, str(item.get("id")), plan, plan_version)
+            and _decision_binds(decision, str(item.get("id")), object_ids)
+            and decisions_mod.accepts("acceptance_conclusion", decision.get("choice"))
+            and (item_digest is None or decision.get("content_digest") == item_digest)
+            and item.get("observation_allowed") is True
+            and str(decision.get("source") or "").strip().lower().startswith("ai:")
+            and _ai_observation_problem(ctx, decision, item_digest) is None
+        ]
         if matches:
             decision = matches[-1]
             results.append(
@@ -1427,6 +1513,18 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
                     "decision": decision,
                     "conclusion": decision.get("choice"),
                     "evidence_refs": [decision.get("source")],
+                    "anchor": {"check_anchor": anchor, "plan_version": plan_version},
+                }
+            )
+        elif ai_matches:
+            decision = ai_matches[-1]
+            results.append(
+                {
+                    "acceptance_id": item.get("id"),
+                    "verification_ids": [],
+                    "decision": decision,
+                    "conclusion": decision.get("choice"),
+                    "evidence_refs": ((decision.get("observation") or {}).get("paths") or []),
                     "anchor": {"check_anchor": anchor, "plan_version": plan_version},
                 }
             )
@@ -1884,7 +1982,8 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
     return None
 
 
-def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=None):
+def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=None,
+                    require_review_notes=True):
     """Check 的**锁内准备段**：范围核对、知识兜底、锚点固定（机制稿 §3.5 ①②）。
 
     这一段只读文件与记录，**不执行任何外部命令**——长操作留给 `run_check_execute()` 在锁外跑
@@ -2215,7 +2314,10 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     # 锁外被执行期间被改即让结论失效。
     review_notes_digest = None
     internal_review, review_problem = None, None
-    if not review_notes_path:
+    if not require_review_notes:
+        # 两段式 Check 的准备段只跑验证、不消费 notes；定稿段才要求并解析。
+        pass
+    elif not review_notes_path:
         review_problem = {"reason": "internal review notes missing",
                           "hint": "用 task-check --review-notes-draft 取骨架，填好后带 --review-notes 重跑"}
         # 双轴结论是 Check 的必需输入：缺了就在执行验证之前拒绝（与不可读/非法同分支），
@@ -2531,6 +2633,34 @@ def check_step_contract(ctx, task, plan, decisions):
                     and output.get("path") \
                     and os.path.isfile(os.path.join(ctx.root, str(output["path"]))):
                 continue
+            if upstream.get("kind") == "skipped" and _doc_for_deps is not None:
+                # 上游合法略过时，定义可以为该消费方声明 unused/替代产物；推进侧
+                # `_require_upstream_outputs` 已接受，Check 必须用同一解析，否则合法流程
+                # 会在 Check 卡死（r3 后续审查 a.3）。
+                # 定义允许把 consumer 声明到下游步骤或动作；推进侧按两者都试，
+                # Check 也必须用同一候选集，否则按步骤声明的替代会在 Check 被拒。
+                alternative = runs_mod._declared_alternative(
+                    _doc_for_deps,
+                    runs_mod._step_by_id(_doc_for_deps, declared_input.get("step")),
+                    [entry["id"], step.get("step_id")], declared_input.get("output"))
+                if alternative:
+                    if alternative.get("mode") == "unused":
+                        continue
+                    path, detail = runs_mod._replacement_path(
+                        ctx, _doc_for_deps, alternative.get("replacement"),
+                        (_run_for_deps or {}).get("step_results") or {},
+                        (_run_for_deps or {}).get("inputs") or {},
+                        step_id=step.get("step_id"))
+                    if path:
+                        continue
+                    action_dependencies.append({
+                        "action": entry["id"], "depends_on": declared_input.get("step"),
+                        "depends_on_result": upstream.get("kind"),
+                        "output": declared_input.get("output"),
+                        "reason": "declared replacement is not available",
+                        "detail": detail,
+                        "replacement": alternative.get("replacement")})
+                    continue
             action_dependencies.append({
                 "action": entry["id"], "depends_on": declared_input.get("step"),
                 "depends_on_result": upstream.get("kind"),
@@ -2726,9 +2856,11 @@ def check_step_contract(ctx, task, plan, decisions):
             continue
         declared_invocation = declared[0].get("invocation") if declared else None
         declared_cwd = declared[0].get("cwd") if declared else None
+        declared_input_refs = declared[0].get("input_refs") if declared else None
         for problem in verification_identity_problems(
                 declared_consume_at=item.get("consume_at"), planned=planned,
-                declared_invocation=declared_invocation, declared_cwd=declared_cwd):
+                declared_invocation=declared_invocation, declared_cwd=declared_cwd,
+                declared_input_refs=declared_input_refs):
             missing_verifications.append(dict(problem, id=item.get("id"), resolved=resolved_id))
     problems = []
     exits = []
@@ -2931,7 +3063,7 @@ def run_single_verification(ctx, task, verification_id):
     return task, entry
 
 
-def run_check_execute(ctx, task, state):
+def run_check_execute(ctx, task, state, *, skip_manual=False, only_manual=False):
     """Check 的**锁外执行段**：逐条跑已批准的验证命令（机制稿 §4.1）。
 
     只做执行与取证；不判 pass、不写记录。何时回锁、回锁后如何重核由调用方负责。
@@ -2966,14 +3098,18 @@ def run_check_execute(ctx, task, state):
         # consume_at 只决定「声明与就绪的核对时点」，不豁免必需业务验证在 Check 中执行（机制稿 §3.5）
         invocation = verification.get("invocation") or {}
         if invocation.get("kind") == "manual":
+            if skip_manual:
+                continue
             from . import tasks as tasks_mod
-            commands.append(_manual_command(verification, decisions, anchor, plan,
+            commands.append(_manual_command(ctx, verification, decisions, anchor, plan,
                                             tasks_mod.normalized_plan_version(task),
                                             _verification_content_digest(
                                                 ctx, task, verification,
                                                 (state.get("parts") or {}).get("content_digest")),
                                             object_ids=object_ids))
         else:
+            if only_manual:
+                continue
             # Check 一律**现场重跑**必需验证（2026-12-02 二次审查 a2）：`--run-verification`
             # 的记录只覆盖交付内容/定义/锚点，命令实际读取的输入不在锚点里；复用旧通过会把
             # "输入已变、现在会失败"的验证判成通过。单次运行仍是红证据与取证入口，但不作

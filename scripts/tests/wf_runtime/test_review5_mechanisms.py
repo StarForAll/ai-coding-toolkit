@@ -902,12 +902,14 @@ class ManualDecisionContentBindingTest(unittest.TestCase):
     """十轮复审 b-1（人工验证）：决定必须绑定人看到的**交付内容**，不能只绑规划版本。"""
 
     def _manual(self, content_digest, decisions):
+        from types import SimpleNamespace
+
         from wflib import check
 
         verification = {"id": "v1", "invocation": {"kind": "manual"}, "required": True}
         plan = {"version": 3, "approval": {"object_digest": "sha256:prd"}}
-        return check._manual_command(verification, decisions, "sha256:anchor", plan, 3,
-                                     content_digest)
+        return check._manual_command(SimpleNamespace(root="/tmp"), verification, decisions,
+                                     "sha256:anchor", plan, 3, content_digest)
 
     def test_stale_digest_does_not_satisfy(self):
         entry = self._manual("sha256:content-new", [{

@@ -438,5 +438,85 @@ class StepContractCheckTest(unittest.TestCase):
         self.assertEqual(contract["problems"], [])
 
 
+class StepAlternativeConsumptionTest(unittest.TestCase):
+    """上游合法略过时，动作的 `from: step` 输入必须接受定义声明的替代（P1-3）。
+
+    推进侧 `_require_upstream_outputs` 已接受 `unused`/`replacement`；Check 若只认
+    `satisfied` + 原产物，合法流程会在 Check 卡死。两侧必须用同一解析。
+    """
+
+    def _root(self, consumer="consume"):
+        import json
+        import tempfile
+
+        root = Path(tempfile.mkdtemp())
+        run_dir = root / ".wf" / "workflow-runs" / "r1"
+        run_dir.mkdir(parents=True)
+        doc = {
+            "format_version": 1, "workflow_id": "probe", "content_version": 1,
+            "purpose": "p", "applicability": "a", "inputs": {},
+            "steps": [
+                {"id": "a", "type": "task", "task_kind": "ordinary", "title": "a",
+                 "inputs": [], "required": False,
+                 "skip": {"condition": "c", "decision_point": "p",
+                          "downstream": [{"consumer": consumer, "output": "out",
+                                          "mode": "replacement",
+                                          "replacement": {"from": "project",
+                                                          "path": "alt.txt"}}]},
+                 "human_points": [{"id": "p", "question": "略过？",
+                                   "choices": ["yes", "no"]}],
+                 "outputs": [{"id": "out", "kind": "delivery", "path": "a.md"}],
+                 "actions": [], "verifications": [], "goal": "g", "acceptance": ["a"]},
+                {"id": "b", "type": "task", "task_kind": "ordinary", "title": "b",
+                 "inputs": [], "required": True, "skip": None, "human_points": [],
+                 "outputs": [], "actions": [{"id": "consume", "text": "用上游产物",
+                                             "inputs": [{"from": "step", "step": "a",
+                                                         "output": "out"}],
+                                             "outputs": [], "required": True,
+                                             "skip": None, "human_points": []}],
+                 "verifications": [], "goal": "g", "acceptance": ["a"]},
+            ],
+            "completion": ["done"],
+        }
+        body = json.dumps(doc, ensure_ascii=False, indent=2)
+        text = f"{runs.DEFINITION_MARKER}\n```json\n{body}\n```\n"
+        (run_dir / "definition.md").write_text(text, encoding="utf-8")
+        import hashlib
+
+        digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+        run = {"id": "r1", "terminal": None, "inputs": {},
+               "definition": {"digest": digest,
+                              "snapshot_path": ".wf/workflow-runs/r1/definition.md"},
+               "task_map": {"b": {"task_id": "t1"}},
+               "step_results": {"a": {"kind": "skipped", "outputs": []}}}
+        (root / ".wf" / "workflow-runs" / "r1.json").write_text(
+            json.dumps(run), encoding="utf-8")
+        contract = runs.step_contract(doc, doc["steps"][1], run_id="r1", run=run,
+                                      workflow_id="wf-demo")
+        task = {"id": "t1", "run_id": "r1", "plan": {"verifications": []},
+                "execution": contract}
+        task["execution"]["actions"][0]["result"] = "done"
+        return root, task
+
+    def test_replacement_allows_done_consumer(self):
+        root, task = self._root()
+        (root / "alt.txt").write_text("substitute\n", encoding="utf-8")
+        contract = check.check_step_contract(_Ctx(str(root)), task, task["plan"], [])
+        self.assertNotIn("action_dependencies", _kinds(contract))
+
+    def test_missing_replacement_still_blocks(self):
+        root, task = self._root()
+        contract = check.check_step_contract(_Ctx(str(root)), task, task["plan"], [])
+        self.assertIn("action_dependencies", _kinds(contract))
+
+    def test_step_consumer_declaration_also_allows(self):
+        """定义按下游步骤 id 声明替代时，Check 与推进使用同一候选集。"""
+        root, task = self._root(consumer="b")
+        (root / "alt.txt").write_text("substitute\n", encoding="utf-8")
+        contract = check.check_step_contract(_Ctx(str(root)), task, task["plan"], [])
+        self.assertNotIn("action_dependencies", _kinds(contract))
+
+
+
 if __name__ == "__main__":
     unittest.main()

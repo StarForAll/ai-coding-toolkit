@@ -138,7 +138,7 @@ print("   anchor:", payload["facts"]["anchor"]["check_anchor"])
 rc, payload, _ = wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], inputs)
 step("task-knowledge", rc, payload)
 
-# 归档前置（v42 §0.2）：试点期抽样必须在收工前冻结并落盘，否则 task.sampled 门禁会阻断
+# 试点期自验证（非门禁）：建议收工前冻结一次；未跑只产生提示，不阻断归档
 rc, payload, _ = wf(["sampling", "pick", "--task", task_id, "--freeze", "--json"], inputs)
 payload = step("sampling pick", rc, payload)
 print("   sampling:", json.dumps((payload.get("facts") or {}).get("selection") or {}, ensure_ascii=False)[:300])

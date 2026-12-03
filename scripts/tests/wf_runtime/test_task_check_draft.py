@@ -82,6 +82,40 @@ class ReviewNotesDraftTest(unittest.TestCase):
         self.assertFalse(os.path.exists(facts["path"]))          # 只打印，不落盘
         self.assertIn("--review-notes-draft", payload["next"])
 
+    def test_draft_out_writes_skeleton_to_task_dir(self):
+        """--out 让机制算出的锚点直接落盘，不再要求 AI 抄进任务目录。"""
+        self._write_plan({})
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        args = cli.Args(["--task", "t-20261123-1", "--review-notes-draft",
+                         "--out", "notes.json"])
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR), \
+                mock.patch.object(tasks, "write_scope"), \
+                mock.patch.object(tasks, "require_held_for", return_value=(None, {})):
+            payload = tasks.cmd_task_check(ctx, args)
+        written = payload["facts"]["written"]
+        self.assertTrue(written.endswith("notes.json"))
+        path = self.root / written
+        self.assertTrue(path.exists())
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIn("check_anchor", data)
+        self.assertEqual(payload["facts"]["path"], written)
+
+    def test_decision_draft_out_writes_entries(self):
+        self._write_plan({"verifications": [
+            {"id": "v1", "invocation": {"kind": "manual", "criterion": "看"},
+             "consume_at": "check"}]})
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        args = cli.Args(["--task", "t-20261123-1", "--decision-draft",
+                         "--out", "decision.json"])
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR), \
+                mock.patch.object(tasks, "write_scope"), \
+                mock.patch.object(tasks, "require_held_for", return_value=(None, {})):
+            payload = tasks.cmd_task_check(ctx, args)
+        written = payload["facts"]["written"]
+        self.assertTrue((self.root / written).exists())
+        data = json.loads((self.root / written).read_text(encoding="utf-8"))
+        self.assertEqual(data[0]["subject"], "v1")
+
     def test_draft_requires_existing_task(self):
         ctx = type("Ctx", (), {"root": str(self.root)})()
         args = cli.Args(["--task", "missing", "--review-notes-draft"])
