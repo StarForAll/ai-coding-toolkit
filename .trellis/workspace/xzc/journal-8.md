@@ -1686,3 +1686,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 430: wf 合法路径草稿与低摩擦通道完善
+<!-- trellis-session: v=2 fp=2951f98fb3289c03 -->
+
+**Date**: 2026-12-03
+**Task**: wf 合法路径草稿与低摩擦通道完善
+**Branch**: `main`
+
+### Summary
+
+完成 draft 安全落点/两段式 Check/复用/观察证据/机械修订/归档 preexisting 默认不纳入/插单边界按新批准范围；补齐既有测试漂移；T0、设计机检、skills/docrefs/quickref 全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b29b76cc` | wf 合法路径草稿与低摩擦通道完善 |
+
+### Status
+
+[OK] **Completed**
