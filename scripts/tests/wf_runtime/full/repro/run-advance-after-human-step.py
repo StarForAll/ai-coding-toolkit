@@ -123,7 +123,7 @@ def check():
               open(unbound, "w"), ensure_ascii=False)
     rc, payload = _advance_sid(project, run_id, SID, unbound)
     facts = (payload or {}).get("facts") or {}
-    if ((payload or {}).get("code") != "WF_SEMANTIC_DECISION"
+    if ((payload or {}).get("code") != "WF_RECORD_INVALID"
             or facts.get("reason") != "answer is not bound to this run"):
         raise H.Precondition(
             f"未绑定答复未被准确定性：code={(payload or {}).get('code')} facts={facts}")

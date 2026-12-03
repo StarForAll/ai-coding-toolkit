@@ -3072,6 +3072,7 @@ def cmd_task_approve(ctx, args):
     decision_path = args.value("--decision")
     from_draft = args.value("--from-draft")
     quote = args.value("--quote")
+    source = args.value("--source")
     if decision_path and from_draft:
         raise TaskError("WF_USAGE_INVALID", {"reason": "--decision 与 --from-draft 互斥"})
     if not task_id or (not decision_path and not from_draft):
@@ -3079,7 +3080,7 @@ def cmd_task_approve(ctx, args):
                         {"reason": "task-approve requires --task <id> --decision <path> 或 --from-draft <草稿> --quote <原话>"})
     if from_draft and not str(quote or "").strip():
         raise TaskError("WF_RECORD_INVALID", {"reason": "--from-draft requires --quote（人的原话）"})
-    decisions = (cli._decisions_from_draft(from_draft, quote, task_id)
+    decisions = (cli._decisions_from_draft(from_draft, quote, task_id, source=source)
                  if from_draft else cli._load_decision(decision_path))
     task = _load_or_fail(ctx, task_id)
     write_scope(ctx, task_id)
@@ -3897,7 +3898,7 @@ def cmd_task_start(ctx, args):
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-start requires --task <id>"})
     exclusion_entries, exclusion_problems = scope.load_exclusion_declarations(exclusion_file)
     if exclusion_problems:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"problems": exclusion_problems,
                          "exits": ["按问题清单修正声明文件（paths 只写具体路径，确认要带 by/at/quote/source）"]})
     task = _load_or_fail(ctx, task_id)
@@ -3978,9 +3979,9 @@ def cmd_task_start(ctx, args):
         _spec_unparsed = ((spec_finding or {}).get("facts") or {}).get("unparsed") or []
         blocking = [item for item in findings if item["status"] == "missing"]
         if blocking:
+            _blocking = _blocking_facts(blocking)
             raise TaskError(blocking[0]["code"] or "WF_SEMANTIC_DECISION",
-                            _blocking_facts(blocking),
-                            next_=_blocking_facts(blocking).get("next"))
+                            _blocking, next_=_blocking.get("next"))
         ignored_foreign = []
         unattributed_new = []
         if task.get("kind") == "ordinary":
@@ -4106,9 +4107,17 @@ def cmd_task_start(ctx, args):
         # 快照完整落盘在 task.json；回显只给路径与摘要计数——全量逐路径摘要是锚点输入，
         # 打印它不是消费点，默认安装树下会把 14KB 噪声塞进上下文（2026-12-03 盲审）。
         facts={"baseline_head": task.get("baseline_head"),
-               "entry_snapshot": dict(entry, preexisting_digests={
-                   "count": len(entry.get("preexisting_digests") or {}),
-                   "note": "逐路径摘要已存任务记录，Check 从记录读取；回显不重打全量"}),
+               "entry_snapshot": dict(
+                   entry,
+                   preexisting_uncommitted=[
+                       path for path in (entry.get("preexisting_uncommitted") or [])
+                       if path not in scope.installed_asset_paths(ctx.root)],
+                   preexisting_install_count=len(
+                       [path for path in (entry.get("preexisting_uncommitted") or [])
+                        if path in scope.installed_asset_paths(ctx.root)]),
+                   preexisting_digests={
+                       "count": len(entry.get("preexisting_digests") or {}),
+                       "note": "逐路径摘要已存任务记录，Check 从记录读取；回显不重打全量"}),
                "entry_snapshot_digest": records.plain_digest(entry),
                "start_verifications": start_results, # 无关外来改动默认忽略（2026-12-02 人裁）：只报告，不阻断、不进交付；
                # 开工后新出现的面外路径单列（Check 会要求扩面/排除；开工入口只报告）
@@ -4540,7 +4549,7 @@ def _apply_debug_inputs(task, decisions, root=None, threshold=None):
             if counted is None or counted <= 0:
                 raise TaskError("WF_RECORD_INVALID", {"subject": subject, "reason": "counted must be a positive integer"})
             if len(dedupe) > counted:
-                raise TaskError("WF_SEMANTIC_DECISION", {"subject": subject, "reason": "dedupe_refs exceed counted"})
+                raise TaskError("WF_RECORD_INVALID", {"subject": subject, "reason": "dedupe_refs exceed counted"})
             if root is not None:
                 missing = [ref for ref in evidence if not _evidence_exists(root, task, ref)]
                 if missing:
@@ -5067,7 +5076,7 @@ def _draft_scope(ctx, task, exclusion_file):
         return task, None
     entries, problems = scope.load_exclusion_declarations(exclusion_file)
     if problems:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"problems": problems,
                          "exits": ["按问题清单修正声明文件（paths 只写具体路径，确认要带 by/at/quote/source）"]})
     receipts = task_receipts(ctx.root)
@@ -5247,7 +5256,7 @@ def cmd_task_check(ctx, args):
     decisions = cli._load_decision(decision_path, require_human=False) if decision_path else []
     exclusion_entries, exclusion_problems = scope.load_exclusion_declarations(exclusion_file)
     if exclusion_problems:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"problems": exclusion_problems,
                          "exits": ["按问题清单修正声明文件（paths 只写具体路径，确认要带 by/at/quote/source）"]})
     write_scope(ctx, task_id)
@@ -5305,7 +5314,7 @@ def cmd_task_check(ctx, args):
         _conflict_ids, _conflict_pairs, _conflict_exits = human_id_conflict(
             task.get("plan") or {}, task.get("execution"))
         if _conflict_ids:
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_RECORD_INVALID", {
                 "reason": "human-signed ids overlap (plan/definition)",
                 "ids": _conflict_ids, "pairs": _conflict_pairs, "exits": _conflict_exits,
             })
@@ -5318,9 +5327,9 @@ def cmd_task_check(ctx, args):
         findings = gates.evaluate(ctx, task, "before_check")
         blocking = [item for item in findings if item["status"] == "missing"]
         if blocking:
+            _blocking = _blocking_facts(blocking)
             raise TaskError(blocking[0]["code"] or "WF_SEMANTIC_DECISION",
-                            _blocking_facts(blocking),
-                            next_=_blocking_facts(blocking).get("next"))
+                            _blocking, next_=_blocking.get("next"))
         try:
             state = check_mod.run_check_scope(ctx, task, decisions, review_notes,
                                               exclusion_entries=exclusion_entries)
@@ -5611,6 +5620,91 @@ def cmd_task_retrospect(ctx, args):
                                                     })
 
 
+
+
+
+
+def quarantine_transient_paths(root, task, raw_paths):
+    """把开工后新出现、未跟踪、不在批准触碰面的临时路径移到 `.wf/.runtime/quarantine/`。
+
+    移动不是删除：文件保留、可恢复，因此不触发 K6② 删除确认；Check 看到路径已不在工作区
+    后即可继续。返回 (moved, problems, destination)。
+    """
+    from . import paths as paths_mod
+
+    snapshot = task.get("entry_snapshot") or {}
+    preexisting = set(snapshot.get("preexisting_digests") or {})
+    touch = list((task.get("plan") or {}).get("touch_paths") or [])
+    stamp = records.now_str().replace(":", "-")
+    destination_rel = f".wf/.runtime/quarantine/{stamp}"
+    destination = os.path.join(str(root), destination_rel)
+    moved, problems = [], []
+    for raw in raw_paths:
+        try:
+            rel = paths_mod.normalize(raw)
+        except Exception:
+            problems.append({"path": raw, "reason": "unsafe path"})
+            continue
+        if rel in preexisting:
+            problems.append({"path": rel, "reason": "pre-existing at task start"})
+            continue
+        if any(paths_mod.match_path(pattern, rel) for pattern in touch):
+            problems.append({"path": rel, "reason": "in approved touch face; commit or exclude it"})
+            continue
+        full = os.path.join(str(root), rel)
+        if not os.path.exists(full):
+            problems.append({"path": rel, "reason": "missing"})
+            continue
+        code, _ = scope.git(root, "ls-files", "--error-unmatch", "--", rel)
+        if code == 0:
+            problems.append({"path": rel, "reason": "tracked"})
+            continue
+        if os.path.isdir(full):
+            code, listed = scope.git(root, "ls-files", "--", rel)
+            if code == 0 and str(listed or "").strip():
+                problems.append({"path": rel, "reason": "contains tracked files"})
+                continue
+        moved.append((rel, full))
+    if problems:
+        return [], problems, destination_rel
+    for rel, full in moved:
+        target = os.path.join(destination, rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.move(full, target)
+    return [rel for rel, _full in moved], [], destination_rel
+
+
+def cmd_task_quarantine(ctx, args):
+    from . import lock
+
+    task_id = args.value("--task")
+    raw = args.value("--paths")
+    if not task_id or not raw:
+        raise TaskError("WF_USAGE_INVALID",
+                        {"reason": "task-quarantine requires --task <id> --paths <path[,path...]>"})
+    raw_paths = [item for item in re.split(r"[,;\n]+", raw) if item.strip()]
+    write_scope(ctx, task_id)
+    with lock.acquire(ctx.root, holder_hint="task-quarantine"):
+        _record, holder = require_held_for(ctx, task_id)
+        path = _require_task_dir(ctx, task_id)
+        task = records.load_json(os.path.join(path, "task.json"))
+        if task.get("status") == "archived":
+            raise TaskError("WF_BINDING_MISMATCH", {"reason": "quarantine only for active tasks"})
+        moved, problems, destination = quarantine_transient_paths(ctx.root, task, raw_paths)
+        if problems:
+            raise TaskError("WF_RECORD_INVALID",
+                            {"reason": "some paths cannot be quarantined as transient",
+                             "problems": problems, "moved": moved,
+                             "exits": ["只移动开工后新出现、未跟踪、不在批准触碰面的路径；"
+                                       "有交付价值的走扩面/排除"]})
+        inputs = {"task": task_id, "paths": moved, "destination": destination}
+        task, action = _start_task_action(ctx, path, task, "task.quarantine", holder, inputs, ["record"])
+        task = _finish_task_action(ctx, path, task, "task.quarantine", holder, inputs, action)
+    return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
+                        position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
+                        next_="重跑 task-check",
+                        facts={"moved": moved, "destination": destination,
+                               "note": "移动而非删除；文件保留在 .wf/.runtime/quarantine 下，可恢复"})
 
 
 def cmd_task_attribute(ctx, args):
@@ -6618,6 +6712,7 @@ def cmd_archive(ctx, args):
     decision_path = args.value("--decision")
     from_draft = args.value("--from-draft")
     quote = args.value("--quote")
+    source = args.value("--source")
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path>"})
     if decision_path and from_draft:
@@ -6714,7 +6809,7 @@ def cmd_archive(ctx, args):
             facts=facts_payload)
     if not decision_path and not from_draft:
         raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path> 或 --from-draft <草稿> --quote <原话>"})
-    decisions = (cli._decisions_from_draft(from_draft, quote, task_id)
+    decisions = (cli._decisions_from_draft(from_draft, quote, task_id, source=source)
                  if from_draft else cli._load_decision(decision_path))
     finish = [item for item in decisions if decisions_mod.accepts("archive_finish", item.get("choice"))]
     grants = [item for item in decisions if decisions_mod.accepts("commit_grant", item.get("choice"))]

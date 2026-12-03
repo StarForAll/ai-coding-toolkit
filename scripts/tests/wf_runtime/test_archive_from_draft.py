@@ -20,9 +20,9 @@ class ArchiveFromDraftTest(unittest.TestCase):
             {"choice": "commit", "subject": ["src/a.py"], "object_digest": "",
              "reason": "TODO"},
         ]}}, ensure_ascii=False), encoding="utf-8")
-        decisions = cli._decisions_from_draft(str(path), "同意归档并提交", "2026-x")
+        decisions = cli._decisions_from_draft(str(path), "同意归档并提交", "2026-x", source="human:test")
         self.assertEqual(len(decisions), 2)
-        self.assertEqual(decisions[0]["source"], "human:quote")
+        self.assertEqual(decisions[0]["source"], "human:test")
         self.assertEqual(decisions[0]["reason"], "同意归档并提交")
         self.assertNotIn("TODO", decisions[0]["subject"])
         self.assertEqual(decisions[1]["subject"], ["src/a.py"])
@@ -32,7 +32,7 @@ class ArchiveFromDraftTest(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "draft.json"
         path.write_text("[]", encoding="utf-8")
         with self.assertRaises(cli.CliError):
-            cli._decisions_from_draft(str(path), "同意", "2026-x")
+            cli._decisions_from_draft(str(path), "同意", "2026-x", source="human:test")
 
 
 

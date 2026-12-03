@@ -1994,8 +1994,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "若确不属于本任务：按 `--workspace-exclusion` 写人签排除声明后重跑；"
                                      "或由人实际处置（提交 / 移走 / 具名承接）",
                                      "若确认是本任务开工后生成的未跟踪临时工具产物（无交付价值）："
-                                     "由人实际处置（删除/移走）后重跑；后续临时输入/产物写 `.wf/.runtime/` 或项目外，"
-                                     "避免开工后新出现",
+                                     "用 `task-quarantine --paths <路径>` 移到 `.wf/.runtime/quarantine`（不删除、可恢复）后重跑；"
+                                     "后续临时输入/产物直接写 `.wf/.runtime/` 或项目外",
                                      "复发性工具产物写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤）"]))
     if buckets["c"]:
         # 开工前就已存在、且不在批准触碰面内的外来未提交路径：默认忽略（设计稿 §4.2，2026-12-02 人裁）。
@@ -3062,7 +3062,7 @@ def run_check_finish(ctx, task, state, commands):
             "unattributed_new": new_after,
             "exits": ["属本任务：`authorize record choice=expand` 后重跑 Check",
                       "不属本任务：写 `--workspace-exclusion` 人或移除/提交该路径后重跑",
-                      "本任务刚生成的未跟踪临时工具产物（无交付价值）：由人实际处置（删除/移走）后重跑",
+                      "本任务刚生成的未跟踪临时工具产物（无交付价值）：用 `task-quarantine` 移到隔离区后重跑",
                       "工具产物：纳入 .gitignore 并 authorize record choice=repo_rules"]})
     external_after, external_after_findings = scope.external_changes(ctx.root, task)
     governance_after, governance_state_after = scope.declaration_violations(
@@ -3116,7 +3116,12 @@ def run_check_finish(ctx, task, state, commands):
         "tdd_evidence": tdd_evidence,
         "tdd_applicability": tdd_applicability,
         "invalidation": None,
-        "scope_check": scope_facts,
+        "scope_check": dict(
+            scope_facts,
+            buckets={key: ([path for path in values
+                            if path not in scope.installed_asset_paths(ctx.root)]
+                           if key in ("a", "b") else values)
+                     for key, values in (scope_facts.get("buckets") or {}).items()}),
         "spec_review": coverage,
         "governance": {"violations": governance_violations},
     }

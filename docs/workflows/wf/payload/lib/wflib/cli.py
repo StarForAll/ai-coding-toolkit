@@ -2222,7 +2222,7 @@ def _resume_bind(ctx, key, session, object_ref, target, kind, record):
                 if isinstance(item, dict) and item.get("kind") in ("task", "run")]
     wanted = intended[0].get("id") if intended else None
     if wanted and target and wanted != target:
-        raise CliError("WF_SEMANTIC_DECISION",
+        raise CliError("WF_RECORD_INVALID",
                        {"reason": "resume target differs from the recorded intent",
                         "intended": wanted, "requested": target},
                        next_="按原意图续做同一对象；换对象需先结束当前绑定")
@@ -3329,7 +3329,7 @@ def _validate_decisions(data, require_human=True, fields=None):
 
 
 
-def _decisions_from_draft(path, quote, task_id=None):
+def _decisions_from_draft(path, quote, task_id=None, source=None):
     """按 `--draft` 的条目生成决定：来源写 human:quote、at 取当前、reason 取人的原话。
 
     摘要/路径/choice 原样转录，避免手抄 64 位摘要；草稿里的 TODO 主题按任务重写。
@@ -3346,13 +3346,17 @@ def _decisions_from_draft(path, quote, task_id=None):
     if not isinstance(data, list) or not data:
         raise CliError("WF_RECORD_INVALID", {"reason": "draft must contain a non-empty decision list",
                                              "path": path})
+    if not source or not str(source).lower().startswith("human"):
+        raise CliError("WF_RECORD_INVALID",
+                       {"reason": "--from-draft requires --source human:<来源>（谁批准/授权）",
+                        "exits": ["把批准/授权人的身份写进 --source human:<来源>；--quote 只放原话"]})
     out = []
     for item in data:
         if not isinstance(item, dict):
             raise CliError("WF_RECORD_INVALID", {"reason": "draft entry must be an object",
                                                  "entry": item})
         copy = dict(item)
-        copy["source"] = "human:quote"
+        copy["source"] = str(source)
         copy["at"] = records.now_str()
         copy["reason"] = quote
         if str(copy.get("subject") or "").strip().startswith("TODO") and task_id:
@@ -3516,10 +3520,9 @@ def cmd_stop(ctx, args):
             raise CliError("WF_RECORD_INVALID", {"missing_task": object_ref.get("id")})
         classified = scope_mod.classify_candidates(ctx.root, task)
         _buckets = dict(classified.get("buckets") or {})
-        _install_roots = (".wf/lib/", ".wf/bin/", ".wf/protocol/", ".wf/templates/",
-                          ".wf/workflows/", ".wf/install/", ".agents/", ".claude/", ".codex/")
+        _installed = scope_mod.installed_asset_paths(ctx.root)
         _b_all = list(_buckets.get("b") or [])
-        _b_visible = [path for path in _b_all if not path.startswith(_install_roots)]
+        _b_visible = [path for path in _b_all if path not in _installed]
         _buckets["b"] = _b_visible
         _buckets["b_omitted"] = len(_b_all) - len(_b_visible)
         facts = {
@@ -4085,9 +4088,9 @@ COMMAND_HELP = {
                  "--complexity": "draft 专用：按 light|complex 生成对应产物骨架（人把入口提议改成另一级时用；"
                                  "缺省取入口提议）",
                  "--from-draft": "读取 --draft 保存的 JSON，按 approve 条目转录成决定"
-                                 "（来源 human:quote、at 取当前、reason 取 --quote）；"
-                                 "有 plan-q 时仍需用 --decision 逐条作答",
-                 "--quote": "与 --from-draft 同用：人对本次批准的原话"},
+                                 "（at 取当前、reason 取 --quote）；有 plan-q 时仍需用 --decision 逐条作答",
+                 "--quote": "与 --from-draft 同用：人对本次批准的原话",
+                 "--source": "与 --from-draft 同用：批准人身份 human:<来源>（必填）"},
         "inputs": {"decision[]": {"source": "人答复来源（必填）", "at": "时间（必填）",
                                   "subject": "人读的线索，**必须含任务 id**：摘要只绑内容，"
                                              "两份字节相同的 PRD 靠它区分任务（次级绑定，不是替代摘要）",
@@ -4226,8 +4229,9 @@ COMMAND_HELP = {
                                     "并预演 before_archive 缺项 facts.missing_gates；"
                                     "人确认后把草稿写成决定文件即授权）",
                          "--from-draft": "读取 --draft 保存的 JSON，按条目转录成决定"
-                                         "（来源 human:quote、at 取当前、reason 取 --quote）",
-                         "--quote": "与 --from-draft 同用：人对 finish/commit 的原话"},
+                                         "（at 取当前、reason 取 --quote）",
+                         "--quote": "与 --from-draft 同用：人对 finish/commit 的原话",
+                         "--source": "与 --from-draft 同用：批准/授权人身份 human:<来源>（必填）"},
                 "inputs": {"decision[]": "至少一条 choice=finish；提交需 choice=commit 的授权条目"},
                 "example": "wf.py archive --task \"<id>\" --decision \"finish.json\" --json",
                 "example_file": [
@@ -4587,6 +4591,9 @@ COMMAND_HELP = {
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",
                       "args": {"--task": "必填：任务 id"},
                       "example": "wf.py task-reassess --task \"2026-xxxx\" --json"},
+    "task-quarantine": {"purpose": "把开工后新出现、未跟踪、不在批准触碰面的临时路径移到 .wf/.runtime/quarantine（移动不删除，可恢复）",
+                        "args": {"--task": "必填：任务 id", "--paths": "必填：逗号/分号/换行分隔的项目相对路径"},
+                        "example": "wf.py task-quarantine --task \"2026-xxxx\" --paths \"scratch.txt\" --json"},
     "task-attribute": {"purpose": "历史提交归属裁决（已提交改动归属本任务/他人）",
                        "args": {"--task": "必填：任务 id", "--commit": "必填：提交 sha",
                                  "--decision": "可选：归属决定（source=human:* 或 ai:*；缺省按提交事实记 ai:task-attribute）"},
@@ -5515,6 +5522,7 @@ COMMANDS = {
     "task-knowledge": _task_command("cmd_task_knowledge"),
     "task-retrospect": _task_command("cmd_task_retrospect"),
     "task-attribute": _task_command("cmd_task_attribute"),
+    "task-quarantine": _task_command("cmd_task_quarantine"),
     "task-abandon": _task_command("cmd_task_abandon"),
     "task-reassess": _task_command("cmd_task_reassess"),
     "archive": _task_command("cmd_archive"),
@@ -5603,7 +5611,7 @@ def _needs_activation(command, argv):
 GLOBAL_FLAGS = ("--json", "--envelope", "--envelope-last", "--session")
 
 COMMAND_FLAGS = {
-    "archive": {"--task", "--decision", "--draft", "--from-draft", "--quote"},
+    "archive": {"--task", "--decision", "--draft", "--from-draft", "--quote", "--source"},
     "authorize": {"--task", "--file", "--draft"},
     "baseline-apply": {"--task", "--files", "--files-from", "--decision", "--proposal", "--preview"},
     "bind": {"--task", "--run"},
@@ -5636,8 +5644,9 @@ COMMAND_FLAGS = {
     "status": {"--short"},
     "stop": {"--decision", "--preview", "--draft"},
     "task-abandon": {"--task", "--decision", "--disposition"},
-    "task-approve": {"--task", "--decision", "--draft", "--complexity", "--from-draft", "--quote"},
+    "task-approve": {"--task", "--decision", "--draft", "--complexity", "--from-draft", "--quote", "--source"},
     "task-attribute": {"--task", "--commit", "--decision"},
+    "task-quarantine": {"--task", "--paths"},
     "task-check": {"--task", "--decision", "--review-notes", "--review-notes-draft",
                    "--decision-draft", "--workspace-exclusion", "--run-verification"},
     "task-curate": {"--task", "--spec", "--specs", "--purpose", "--none"},

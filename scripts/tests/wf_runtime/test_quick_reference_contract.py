@@ -44,6 +44,21 @@ class QuickReferenceContractTest(unittest.TestCase):
             self.assertTrue((REPO / "docs" / "workflows" / "wf" / "payload" / script).exists(),
                             f"速查页引用的维护入口 {script} 不存在")
 
+    def test_table_moments_are_unique(self):
+        text = QUICK.read_text(encoding="utf-8")
+        moments = []
+        for line in text.splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if not cells or set(cells[0]) <= set("-: "):
+                continue
+            if cells[0] == "时刻":
+                continue
+            moments.append(cells[0])
+        self.assertTrue(moments)
+        self.assertEqual(len(moments), len(set(moments)), f"速查时刻重复: {moments}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -415,7 +415,7 @@ class DefinitionOverlapTest(unittest.TestCase):
                 patch.object(cli, "_load_decision", return_value=[decision]):
             with self.assertRaises(tasks.TaskError) as caught:
                 tasks.cmd_task_check(ctx, cli.Args(["--task", "T", "--decision", "d.json"]))
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertEqual(caught.exception.facts["ids"], ["confirm"])
         self.assertIn("run terminate", caught.exception.facts["exits"][0])
 

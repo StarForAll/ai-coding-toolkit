@@ -12,7 +12,7 @@
 
 | 时刻 | 入口（由 `status`/`next` 给位置） | 人工动作 / 令牌 | 常见阻断与出口 |
 |---|---|---|---|
-| 安装后 | `wf install`（系统命令） | 人执行；安装入口当面确认解释器（给 `--python` 记 global，否则 system）；之后变更解释器才需 `confirm-executor`（TTY） | `WF_EXECUTOR_UNCONFIRMED` → 人在终端确认解释器 |
+| 安装后 | `wf install`（系统命令） | 人执行；安装入口当面确认解释器（给 `--python` 记 global，否则 system）；之后变更解释器或系统 python 升级（版本/大小/mtime 变）才需 `confirm-executor`（TTY） | `WF_EXECUTOR_UNCONFIRMED` → 人在终端确认解释器 |
 | 启用 | `wf enable` | 人调用 `wf-start`；换对象 `enable --new-session` | `WF_IDENTITY_UNRESOLVED`、`WF_WRITER_BUSY` |
 | 建对象 | `task-new` / `run create` | 人给创建授权或创建输入 | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_BINDING_MISMATCH` |
 | 规划 | `task-approve --draft` → `--decision` | 人批准（`object_digest`/`artifacts`）；复杂分级与审查环境同批 | `WF_APPROVAL_MISSING`、`WF_SEMANTIC_DECISION` |

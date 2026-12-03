@@ -22,7 +22,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | c286e87a6370d6e6ad97073c3c6c742f5866cc0b6c733a3726e74f9339d33fda |
+| wf-framework-design.md | 6203e5088595648044587fa9a3683403cf00e6dcc5877d86268d5b20b234accd |
 | wf-framework-charter.md | 207f911f8bc14f56650c6b000e65702690d90385b5eff02e0e70e100dfabe03c |
 | wf-framework-design.index.md | 06b90a64147cc200c49f55a0c6b6009b7882e29fd32f070fffb113c5d4e6219e |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -70,7 +70,7 @@ authoring 机检统一使用 `scripts/validate-wf-design.py`：保留上位七�
 | `Digest` | `sha256:` 加 64 位小写十六进制 | 内容等同性检测，不作批准或身份认证 |
 | `GitOid` | Git 实际返回的完整对象 id；不固定为 40 位 | 只读可达性与归属检查；缺 HEAD 的安装标记可为 null |
 | `RepoPath` | 仓库相对、以 `/` 分段的 Unicode 路径，区分大小写，保留 Unicode 原码点 | 本文 §3 统一安全判定；不作 shell 字符串插值 |
-| `Decision` | `{source, at, subject, object_digest, choice, reason}` 为必需键；`object_digest` 由 `read_prd_bytes` 一次读取给出（解析文本 + 磁盘原始字节摘要，草稿预填、正式批准、机械修订、replan、开工快照同一读数，CRLF 不产生第二个摘要），批准类**值必填且必须等于当前 PRD 摘要**（缺/不符即 `WF_APPROVAL_MISSING`）；`subject` 是次级绑定，批准类必须写明任务 id——摘要只绑内容，两份字节相同的 PRD 靠它区分任务；批准类决定**必须带** `artifacts`（`{路径: 摘要}`，草稿的 approve 与机械修订两个条目都按当时**适用**产物预填（light 仅 prd，complex 含 design/implement）；核当前值且**必须覆盖当前产物集**——声明后产物被改、被删、或**新出现**都算人没看过，一律 `WF_APPROVAL_MISSING`；0.0.1 起必填，此前版本的决定重导按缺失被拒、按 `expected_artifacts` 补即可）；批准类决定可另带 `plan` 块 `{complexity, tdd, downgrade{reason,evidence}, contract_changes, review_environment, …}`——人名下的方案级取值，键集合由入口的注册表 `HUMAN_PLAN_KEYS` 解释（已登记键的写者/消费者/出口：`contract_changes: bool` 由 task-approve 写、复杂度条件②消费、冲突 `WF_SEMANTIC_DECISION`；`review_environment: string[]` 由 task-approve 写、复杂任务 warning 与 review-launch 核对消费、缺失不阻断）；未登记的键**原样保留**并列入 `plan.unconfirmed_keys`（2026-11-07 增补，charter T7 同批口径） | 入口记录人的决定；脚本核对象/版本与取值合法性，不判断答复真伪；请求 inputs 中的同名取值只作提议 |
+| `Decision` | 通用必需键 `{source, at, subject, choice, reason}`；`object_digest` 按命令语义（批准类必填且必须等于当前 PRD 摘要，handover 不要求、写了也不消费，archive/stop 仅要求字段存在）；归属决定记录 `source/at/subject/reason`；`object_digest` 由 `read_prd_bytes` 一次读取给出（解析文本 + 磁盘原始字节摘要，草稿预填、正式批准、机械修订、replan、开工快照同一读数，CRLF 不产生第二个摘要），批准类**值必填且必须等于当前 PRD 摘要**（缺/不符即 `WF_APPROVAL_MISSING`）；`subject` 是次级绑定，批准类必须写明任务 id——摘要只绑内容，两份字节相同的 PRD 靠它区分任务；批准类决定**必须带** `artifacts`（`{路径: 摘要}`，草稿的 approve 与机械修订两个条目都按当时**适用**产物预填（light 仅 prd，complex 含 design/implement）；核当前值且**必须覆盖当前产物集**——声明后产物被改、被删、或**新出现**都算人没看过，一律 `WF_APPROVAL_MISSING`；0.0.1 起必填，此前版本的决定重导按缺失被拒、按 `expected_artifacts` 补即可）；批准类决定可另带 `plan` 块 `{complexity, tdd, downgrade{reason,evidence}, contract_changes, review_environment, …}`——人名下的方案级取值，键集合由入口的注册表 `HUMAN_PLAN_KEYS` 解释（已登记键的写者/消费者/出口：`contract_changes: bool` 由 task-approve 写、复杂度条件②消费、冲突 `WF_SEMANTIC_DECISION`；`review_environment: string[]` 由 task-approve 写、复杂任务 warning 与 review-launch 核对消费、缺失不阻断）；未登记的键**原样保留**并列入 `plan.unconfirmed_keys`（2026-11-07 增补，charter T7 同批口径） | 入口记录人的决定；脚本核对象/版本与取值合法性，不判断答复真伪；请求 inputs 中的同名取值只作提议 |
 | `ObjectRef` | `{kind, id}`；kind 为 task/run/preparation/writer/installation/config/spec | 定位唯一记录；不是授权可写范围 |
 
 `C(x)` 为 UTF-8 编码的规范 JSON：键按 Unicode 顺序排序，分隔符为 `,`、`:`，不转义非 ASCII，不加末尾换行。已知数字字段均为整数（布尔不算整数）；哈希输入中无浮点数。集合型数组先按元素规范 JSON 的 UTF-8 字节序排序去重（另在所属 schema 声明排序键的从其声明，如本文 §10.2），顺序步骤数组保留顺序。文件字节哈希直接取原始字节，不规范化换行。`H(domain, payload)` 返回 `sha256:` 加 `SHA256(UTF8(domain) + 零字节 + payload)` 的十六进制值；SessionKey 单独取表中哈希的无前缀十六进制，适合作文件名。
@@ -119,7 +119,7 @@ authoring 机检统一使用 `scripts/validate-wf-design.py`：保留上位七�
 | `plan` | `{version, artifacts, touch_paths, acceptance_digest, acceptance_ids, verifications, complexity, complexity_reasons, tdd, contract_changes, review_environment, approval, confirmed_source, human_inputs, unconfirmed_keys, equivalences}`；`confirmed_source` 取 `decision`/`inputs`/`proposed`（`proposed` = 决定与 inputs 都未给值、取机器提议；后两者不构成人确认过分级，复杂分级必须为 `decision`），`human_inputs` 保存决定 `plan` 块原值，`unconfirmed_keys` 列出未登记的人判键（2026-11-07 增补） | continue 从本文 §2.3 的 PRD 块提取并记录批准快照；开工、范围、检查/审查 |
 | `entry_snapshot` | null 或本文 §2.3 的开工核对快照 | 首次开工/再入 Execute 由入口保存；范围/检查/Finish 消费，批准时不写 |
 | `baseline_head` | GitOid 或 null | 首次开工固定，按 2026-11-02 人裁同步的设计稿 §4.2；恢复与外部提交扫描 |
-| `attribution` | `{decisions: [{commit, decision}], inherited: [{source_task, commits, paths, decision}]}` | 归属/替换入口；本文 §3.3 |
+| `attribution` | `{decisions: [{commit, decision, source, at, subject, reason}], inherited: [{source_task, commits, paths, decision}]}` | 归属/替换入口；本文 §3.3 |
 | `check` | null 或本文 §3.5 的当前检查记录 | Check 入口；Finish、审查锚点等当前锚点核对 |
 | `check_history` | 按 check.id 保存的历次检查记录数组，显式空与缺失不同 | Check 入口在写入新结果前移入旧记录（含 failed/not_run/中断及带 invalidation 的失效 pass 的完整历史）；复盘触发计数、检查历史消费从该字段读取 |
 | `execution` | `{required_steps, actions, human_decisions, debug_declarations, workspace_exclusions}`，初值均为空数组 | 通用入口记录任务内实际步骤/动作结果、人答复、重复调试声明与外来改动排除；required 门禁、实例推进、复盘计数/机械检测与范围分类消费 |
@@ -292,7 +292,7 @@ touch_paths 任一非法条目拒绝批准/开工；**交付面准入**：`.wf/`
 
 ### 3.3 提交归属与未提交路径
 
-读取本任务 baseline_head 至当前 HEAD 的可达提交和明确登记的继承提交；提交 trailer `wf-task: <id>` 或人的归属裁决是任务归属依据。一个提交同时出现冲突 id/裁决即交人核对。按 Git 路径差异读取增删和改名两端；不依赖 rename 相似度把旧端漏掉。归属裁决仅指向未归档任务，继承路径保存原来源引用，不给原提交改 trailer。
+读取本任务 baseline_head 至当前 HEAD 的可达提交和明确登记的继承提交；提交 trailer `wf-task: <id>` 或持写权会话按证据的归属裁决（source=ai:* 可自决；证据冲突或改变承诺才人签）是任务归属依据。一个提交同时出现冲突 id/裁决即交人核对。按 Git 路径差异读取增删和改名两端；不依赖 rename 相似度把旧端漏掉。归属裁决仅指向未归档任务，继承路径保存原来源引用，不给原提交改 trailer。
 
 当前未提交路径从工作树与索引相对 HEAD 的并集取得，包括未跟踪的拟交付文件；明确忽略的缓存不计，已批准交付被 ignore 遮住则报告需处理，而非强制暂存。每条先核是否为固定职责控制记录或未结维护组，再核当前 entry_snapshot.touch_paths，并按本文 §2.3 核当前规划与开工快照的对应关系；交叉认领或语义存疑需人裁决；Check 期按本文 §3.5 的 Check 范围核对处理未提交路径全集与本任务已提交触碰路径。未开工任务只能按批准规划预览拟触碰范围，不能凭预览取得交付写入权限。命中宽 glob 不能覆盖原有外来改动归属，开工时的逐路径边界事实优先保留。
 
