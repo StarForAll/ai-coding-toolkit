@@ -106,21 +106,21 @@ class ScopeParseTest(unittest.TestCase):
                              "requirement": {"conclusion": "pass"}})
         with self.assertRaises(check_mod.CheckError) as caught:
             self._scope(path)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("lacks basis", caught.exception.facts["reason"])
         os.unlink(path)
 
     def test_scope_rejects_missing_notes_file_with_hint(self):
         with self.assertRaises(check_mod.CheckError) as caught:
             self._scope("/tmp/definitely-missing-review-notes.json")
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("unreadable", caught.exception.facts["reason"])
 
     def test_scope_rejects_absent_notes_before_execution(self):
         """完全省略 --review-notes 与不可读/非法同分支：先拒绝，不进入执行段。"""
         with self.assertRaises(check_mod.CheckError) as caught:
             self._scope(None)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("internal review notes missing", caught.exception.facts["reason"])
 
 

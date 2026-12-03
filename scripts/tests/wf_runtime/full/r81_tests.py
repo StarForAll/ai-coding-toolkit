@@ -85,13 +85,13 @@ try:
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
-rec("D-B1-1 空决定被拒", "WF_SEMANTIC_DECISION", raised, raised == "WF_SEMANTIC_DECISION")
+rec("D-B1-1 空决定被拒", "WF_RECORD_INVALID", raised, raised == "WF_RECORD_INVALID")
 try:
     wf_spec._require_release_decision({"decision": {"choice": "解除依赖"}}, "t2", ".wf/spec/rules/g.md")
     raised2 = None
 except Exception as exc:  # noqa: BLE001
     raised2 = getattr(exc, "code", None)
-rec("D-B1-1b 缺理由被拒", "WF_SEMANTIC_DECISION", raised2, raised2 == "WF_SEMANTIC_DECISION")
+rec("D-B1-1b 缺理由被拒", "WF_RECORD_INVALID", raised2, raised2 == "WF_RECORD_INVALID")
 ok_release = wf_spec._require_release_decision(
     {"decision": {"source": "human (test)", "choice": "解除依赖", "reason": "合并为通用约定"}},
     "t2", ".wf/spec/rules/g.md")

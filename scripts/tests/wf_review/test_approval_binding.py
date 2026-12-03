@@ -86,7 +86,7 @@ class ApproveBindingTest(unittest.TestCase):
                 mock.patch.object(lock_mod, "acquire", return_value=lock_ctx), \
                 mock.patch.object(tasks, "_start_task_action", self._action), \
                 mock.patch.object(tasks, "_finish_task_action",
-                                  lambda _c, _p, task, *_a, **_k: (task, {"ok": True})):
+                                  lambda _c, _p, task, *_a, **_k: task):
             self.ctx.require_held.return_value = (records.load_json(self.task_dir / "task.json"),
                                                   {"id": "human:test"})
             return tasks.cmd_task_approve(self.ctx, args)

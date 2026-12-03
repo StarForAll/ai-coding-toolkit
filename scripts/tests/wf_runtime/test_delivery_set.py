@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -139,6 +140,80 @@ class DeliverySetTest(unittest.TestCase):
         # 2026-11-21 九轮 b-3：同上——未跟踪新文件经 expand 直接进交付
         self.assertEqual(delivery["buckets"]["uncovered_f"], [])
         self.assertIn("docs/new.md", delivery["paths"])
+
+
+class WorkSatisfiedAttributionTest(unittest.TestCase):
+    """2026-12-03 盲审：只读策展的 spec 不是"实际产物"，不能让 work-satisfied 通过。"""
+
+    def _task(self, curation):
+        return _task(plan={"touch_paths": ["src/app.py"]},
+                     entry_snapshot={"touch_paths": ["src/app.py"]},
+                     curation=curation)
+
+    def test_readonly_curation_alone_does_not_satisfy(self):
+        root = _repo()
+        _write(os.path.join(root, ".wf", "spec", "rules", "noop.md"),
+               "---\nschema_version: 1\npaths: ['src/**']\nstatus: active\n"
+               "verified_at: 2026-01-01\nauthor: t\ncounterexample: x\n---\n\n# rule\n")
+        task = self._task([{"path": ".wf/spec/rules/noop.md", "released": False, "purpose": "read"}])
+        ok, code, facts = tasks.work_satisfied_fact(SimpleNamespace(root=root), task)
+        self.assertFalse(ok)
+        self.assertEqual(code, "WF_CHECK_FAILED")
+
+    def test_attributed_delivery_still_satisfies(self):
+        root = _repo()
+        _write(os.path.join(root, "src", "app.py"), "print('x')\n")
+        task = self._task([])
+        ok, code, facts = tasks.work_satisfied_fact(SimpleNamespace(root=root), task)
+        self.assertTrue(ok, (code, facts))
+
+
+class SpecRuleFrontmatterPreviewTest(unittest.TestCase):
+    """baseline-apply 的 preview 与 apply 用同一 frontmatter 判据（2026-12-03 盲走）。"""
+
+    VALID = ('---\nschema_version: 1\npaths: ["README.md"]\nstatus: "active"\n'
+             'verified_at: "2026-01-01"\nauthor: "ai"\ncounterexample: "x"\n---\n')
+
+    def test_yaml_block_list_is_rejected(self):
+        content = self.VALID.replace('paths: ["README.md"]', 'paths:\n  - "README.md"')
+        self.assertTrue(tasks._spec_rule_frontmatter_problems(".wf/spec/rules/x.md", content))
+
+    def test_valid_rule_passes(self):
+        self.assertEqual(tasks._spec_rule_frontmatter_problems(".wf/spec/rules/x.md", self.VALID), [])
+
+    def test_structure_files_are_skipped(self):
+        self.assertEqual(
+            tasks._spec_rule_frontmatter_problems(".wf/spec/index.md", "# 索引\n"), [])
+
+
+    def test_check_own_logs_do_not_enter_candidates(self):
+        import os
+        import subprocess
+        import tempfile
+        from wflib import scope, tasks
+        root = tempfile.mkdtemp()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as handle:
+            handle.write("x")
+        subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+        subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a",
+                        "commit", "-qm", "init"], cwd=root, check=True)
+        task_id = "2026-" + "d" * 32
+        task_dir = os.path.join(root, ".wf", "tasks", f"{task_id}-s", "check-logs", "t")
+        os.makedirs(task_dir)
+        with open(os.path.join(task_dir, "v1.log"), "w", encoding="utf-8") as handle:
+            handle.write("log")
+        os.makedirs(os.path.join(root, "src"))
+        with open(os.path.join(root, "src", "a.py"), "w", encoding="utf-8") as handle:
+            handle.write("x")
+        task = {"id": task_id, "status": "in_progress", "plan": {
+            "touch_paths": ["src/a.py"], "version": "v1", "approved_version": "v1"},
+            "entry_snapshot": {"preexisting_uncommitted": []}}
+        with mock.patch.object(tasks, "approved_touch_paths", return_value=["src/a.py"]):
+            classified = scope.classify_candidates(root, task)
+        self.assertFalse([p for p in classified["candidates"] if "check-logs" in p])
+        self.assertFalse([p for p in classified["new_since_start"] if "check-logs" in p])
+        self.assertIn("src/a.py", classified["buckets"]["e"])
 
 
 if __name__ == "__main__":

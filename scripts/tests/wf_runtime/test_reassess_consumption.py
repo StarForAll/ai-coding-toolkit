@@ -33,7 +33,7 @@ class ReassessConsumptionTest(unittest.TestCase):
             return t, {"id": "a1", "kind": kind, "state": "open"}
 
         def _finish(ctx, path, t, kind, holder, inputs, action, evidence_refs=None):
-            return t, {"writer": "s-k"}
+            return t
 
         args = mock.Mock()
         args.value = lambda name: {"--task": TASK}.get(name)

@@ -101,7 +101,7 @@ def check():
                 "reason": "不属于本实例"}], open(partial, "w"), ensure_ascii=False)
     rc, payload = run(["run", "terminate", "--run", run_id, "--plan", partial])
     problems = []
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
+    if rc == 0 or (payload or {}).get("code") != "WF_RECORD_INVALID":
         problems.append(f"含未知任务的计划未被拒：rc={rc} code={(payload or {}).get('code')}")
     if json.load(open(run_path, encoding="utf-8")).get("closing"):
         problems.append("被拒的计划仍写了 closing（应零写入）")

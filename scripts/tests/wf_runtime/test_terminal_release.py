@@ -106,7 +106,7 @@ class ReleaseAfterArchiveRunScopeTest(unittest.TestCase):
         ctx, holder = _writer_ctx(scope={"kind": "run", "id": "r1"})
         with mock.patch.object(runs, "load_run", return_value={"id": "r1", "terminal": "normal"}), \
              mock.patch.object(cli, "_release_writer_locked",
-                               return_value=({"generation": 4}, {"ok": True})) as release:
+                               return_value={"generation": 4}) as release:
             fact = tasks._release_after_archive(ctx, "r1", holder=holder)
         self.assertTrue(fact["released"])
         self.assertTrue(release.called)
@@ -155,7 +155,7 @@ class PersistPendingReleaseGateTest(unittest.TestCase):
              mock.patch.object(tasks, "_record_committed", return_value=False):
             with self.assertRaises(tasks.TaskError) as ctx:
                 tasks.ensure_releasable(task, root="/tmp/not-used")
-        self.assertEqual(ctx.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(ctx.exception.code, "WF_ACTION_INCOMPLETE")
         self.assertIn("not committed", (ctx.exception.facts or {}).get("reason", ""))
 
     def test_archived_committed_task_allows_release(self):
@@ -210,7 +210,7 @@ class ReleaseSuccessExitTest(unittest.TestCase):
              mock.patch.object(tasks, "ensure_releasable", return_value=True), \
              mock.patch.object(tasks, "archive_persisted", return_value={"persisted": True}), \
              mock.patch.object(cli, "_release_writer_locked",
-                               return_value=({"generation": 4}, {"ok": True})):
+                               return_value={"generation": 4}):
             result = cli._writer_release(ctx)
         self.assertIn("enable --new-session", result["next"])
         self.assertNotIn("下一对象需在新会话选择", result["next"])
@@ -224,7 +224,7 @@ class ReleaseSuccessExitTest(unittest.TestCase):
              mock.patch.object(tasks, "load_task", return_value=task), \
              mock.patch.object(tasks, "ensure_releasable", return_value=True), \
              mock.patch.object(cli, "_release_writer_locked",
-                               return_value=({"generation": 4}, {"ok": True})):
+                               return_value={"generation": 4}):
             result = cli._writer_release(ctx)
         # 2026-11-29 人裁：暂停并释放写权后可在同边界轮换；仍保留 task-resume 出口。
         self.assertIn("enable --new-session", result["next"])

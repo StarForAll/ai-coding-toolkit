@@ -93,7 +93,7 @@ class RegisterCloseTest(unittest.TestCase):
                                          "blockers": []}), \
                 mock.patch.object(tasks_mod, "_start_task_action", _start), \
                 mock.patch.object(tasks_mod, "_finish_task_action",
-                                  lambda _ctx, _path, task, *_a, **_k: (task, {"ok": True})):
+                                  lambda _ctx, _path, task, *_a, **_k: task):
             return review.decide(self.ctx, {"id": "t1"}, 1, plan_path, **kwargs)
 
     def task(self):

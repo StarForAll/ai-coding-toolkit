@@ -854,7 +854,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 | D05 | 路径集合与内容指纹、检查有效性 | `wflib/fingerprint.py::items/content_digest/check_anchor`、`wflib/check.py::run_check` | 跨轮 | `同路径交替`、`指纹内容源`、`最终知识变更` |
 | D06 | 未提交路径归属、外部变更与提交边界 | `wflib/scope.py::classify_candidates/attributed_paths`、`wflib/tasks.py::cmd_task_attribute` | 跨轮 | `机读触碰面`、`共存与重装`、`紧急变更边界` |
 | D07 | 依赖建删边、返工/替换/放弃 | `wflib/tasks.py::cmd_task_abandon`（首轮仅机制稿 §6.4 的单任务路径）；`dependency.change`/`task.rework`/`task.replace`（2026-11-12 已交付） | 第二轮（首轮异常退出走单任务放弃路径） | `异常归档边界`、`放弃改动处置`、`返工接续` |
-| D08 | 跨任务目标碰撞预检、记录级幂等指纹 | `wflib/actions.py::action_id/targets_digest/new_action/pending/step_done/complete`；碰撞预检在各命令入口就地判定（`task-new`/`archive`/`task-abandon` 与 `spec` 的 `WF_TARGET_COLLISION`），**没有独立的 `preflight_collisions`/`begin`/`apply_steps`/`reenter` 函数** | 跨轮；第二轮加入全部依赖/实例目标 | `数据与恢复`、`受控修复` |
+| D08 | 跨任务目标碰撞预检、记录级幂等指纹 | `wflib/actions.py::action_id/new_action/pending/step_done/complete`；碰撞预检在各命令入口就地判定（`task-new`/`archive`/`task-abandon` 与 `spec` 的 `WF_TARGET_COLLISION`），**没有独立的 `preflight_collisions`/`begin`/`apply_steps`/`reenter` 函数** | 跨轮；第二轮加入全部依赖/实例目标 | `数据与恢复`、`受控修复` |
 | D09 | repair 预览/确认/验证/留痕、关闭残留、历史锚点、不可解析记录 | **全部逻辑自含于 `.wf/bin/repair.py`**（预览、令牌、受控应用、回执、留痕；不导入 `wflib`，坏运行时下仍可达；首轮覆盖写权残留/绑定/锚点，资产修复第三轮）。`wflib/maintenance.py` 不承载 repair 的应用逻辑 | 跨轮+第三轮 | `受控修复`、`历史锚点不可达`、`所有权中断恢复` |
 | D10 | 读未知字段保留、写回不丢未知字段 | `wflib/records.py::merge_unknown`（读写同源） | 跨轮 | `数据与恢复` |
 | D11 | 工作流格式、准备/自举、动作与验证边界、固定快照及版本维护 | `wflib/runs.py::load_definition`（2026-11-12 已交付） | 第二轮 | `定义与实例固定`、`验证分时解析` |

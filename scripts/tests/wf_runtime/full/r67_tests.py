@@ -125,8 +125,8 @@ for state, key in (("paused", "paused"), ("suspended", "suspended")):
         json.dump(record, open(record_path, "w"), ensure_ascii=False)
     rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", proposal(f"{state}"), "--json"],
                         {"generation": gen()}, "sess-M1")
-    rec(f"2 {state} 时拒绝基线写入", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-        (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+    rec(f"2 {state} 时拒绝基线写入", "WF_ACTION_INCOMPLETE", (payload or {}).get("code"),
+        (payload or {}).get("code") == "WF_ACTION_INCOMPLETE")
     record = json.load(open(record_path, encoding="utf-8"))
     record["paused"] = False
     record["suspended"] = False
@@ -137,8 +137,8 @@ rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal",
                      json.dump({"files": [{"path": ".wf/spec/rules/r67c.md", "content": wfdrive.spec_doc("# 三\n"), "before": None}]},
                                open(wfdrive.temp("r67_noapproval.json"), "w")) or wfdrive.temp("r67_noapproval.json"), "--json"],
                     {"generation": gen()}, "sess-M1")
-rec("2b 无批准引用的提案被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("2b 无批准引用的提案被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_RECORD_INVALID")
 
 stale = proposal("stale")
 body = json.load(open(stale, encoding="utf-8"))

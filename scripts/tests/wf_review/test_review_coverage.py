@@ -160,7 +160,7 @@ class DecideHarness(unittest.TestCase):
 
         def _finish(_ctx, path, task, *_args, **_kwargs):
             records.write_json(os.path.join(path, "task.json"), task)
-            return task, {"ok": True}
+            return task
 
         with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
                 mock.patch.object(review, "standard_drift_gate", return_value=[]), \

@@ -111,7 +111,7 @@ class UnavailableExclusiveTest(unittest.TestCase):
                                          "blockers": []}), \
                 mock.patch.object(tasks_mod, "_start_task_action", _start), \
                 mock.patch.object(tasks_mod, "_finish_task_action",
-                                  lambda _c, _p, task, *_a, **_k: (task, {"ok": True})):
+                                  lambda _c, _p, task, *_a, **_k: task):
             result = review.decide(self.ctx, {"id": "t1"}, 1, plan, register_only=True)
         self.assertEqual(result["code"], "WF_OK")
         task = records.load_json(self.task_dir / "task.json")

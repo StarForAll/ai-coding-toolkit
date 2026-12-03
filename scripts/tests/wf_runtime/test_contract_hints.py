@@ -16,11 +16,16 @@ class ContractHintTest(unittest.TestCase):
         # api/**、public/**、db/migrations/** 只匹配根级目录；文件名形态（openapi 等）保留任意深度。
         # src/public/handler.py 不再命中（src/public 是前端静态资源目录，非部署 public/——
         # 第二轮 P4 误升根因）；根级 public/handler.py 仍命中。
-        for path in ("api/openapi.yaml", "db/migrations/0007.sql", "public/handler.py",
+        for path in ("api/openapi.yaml", "db/migrations/0007.sql",
                      "src/api/openapi.yaml"):
             value, facts = scope.contract_surface_condition("/tmp", [path])
             self.assertEqual(value, "unknown", (path, facts))
             self.assertEqual(facts.get("fact"), "contract-surface-hint")
+
+    def test_root_public_is_not_hinted(self):
+        # public/ 常是前端静态资源目录，不是对外契约（盲14 P2）。
+        value, _facts = scope.contract_surface_condition("/tmp", ["public/logo.txt"])
+        self.assertEqual(value, "false")
 
     def test_nested_public_is_not_hinted(self):
         value, facts = scope.contract_surface_condition("/tmp", ["src/public/handler.py"])

@@ -47,13 +47,17 @@ user-invoked: true
    `wf-continue`「复杂任务审查」）、材料身份状态（`review-status` facts 的 `materials.state`
    与判定 facts 的 `materials_state`：非 `fixed` 的 pass 按弱证据对待——结论有效、证据强度如实报）、
    知识处置状态、待提交路径、`archive --draft` 的 `preexisting_in_scope`（开工前已存在的面内未提交路径：
-   单独标来源，不把它说成本次交付）与 `deferred_suggestions`（主会话复核未核实的非阻塞建议：
-   逐条列出 round/slot/finding_id，由人决定是否接受为遗留），以及当前生效的放行清单
+   单独标来源，不把它说成本次交付）、`spec_stale`（已读但过期/extracted 的 spec：逐条说影响，
+   由人决定是否收工）`deferred_suggestions`（主会话复核未核实的非阻塞建议：
+   逐条列出 round/slot/finding_id，由人决定是否接受为遗留，并把接受/拒绝的结论写进 finish 决定的 reason——
+   该清单没有独立决定字段，reason 是它的落点），以及当前生效的放行清单
    （`unknown_acceptances`，归档回显会再列一次）、**K6 不可逆确认项**（收工/归档的只读预览里 `irreversible`：命中的规则文件、删除路径与缺的 `authorize record`——缺删除/规则确认会被 `WF_DELETE_NOT_AUTHORIZED`/`WF_REPO_RULES_NOT_AUTHORIZED` 拦；确认文件结构拿不准先取 `authorize record` 的只读骨架（`--draft`））、**审查降级事实**（同投影的 `review_degraded`：本轮若是人签接受的单 reviewer 留痕降级，单列说明并附接受记录摘要，人基于降级事实决定是否收工）。若 `judgments show` 有 `[vendor]` 框架自有改动，
    单列说明它不计交付/审查/业务提交；归属确认记录（kind=框架改动）按 `wf-continue` 的 vendor 段；
    本任务声称修框架时按 `wf-continue` 的 vendor 段定去向（回源仓库立项/另开任务/保持现场），
    不在收尾里吞掉，也不混入业务提交。
-2. 人确认后，先用 `archive` 的只读草稿入口取决定文件草稿（入口按当前待提交路径生成、只打印不落盘；旗标见 `wf help archive`），
+2. 人确认后，先用 `archive` 的只读草稿入口取决定文件草稿（入口按当前待提交路径生成、只打印不落盘；旗标见 `wf help archive`）。
+   草稿可原样保存为 JSON，用 `archive --from-draft <草稿> --quote <人的原话>` 转录（来源/时刻/理由由入口填，摘要与路径不手抄）；
+   也可以按草稿写成决定文件。
    按草稿把「finish 调用证据 + 按精确路径的提交授权」写成决定文件（授权来自人给出的确认内容；你按该内容
    转录，路径取草稿，不代人选范围）：
    - 一条 `choice=finish` 的 Decision（subject 记本任务与“已了解结果与未核实项”）；

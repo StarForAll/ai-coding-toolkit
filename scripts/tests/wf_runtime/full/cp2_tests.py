@@ -103,7 +103,8 @@ text = open(prd_path, encoding="utf-8").read()
 open(prd_path, "w", encoding="utf-8").write(text.replace("CP2 用例", "CP2 用例（仅修错字）", 1))
 rc, payload, out = approve(task1, d1, gen1, "sess-P1")
 rec("A2 改错字后未接链即重批", "WF_APPROVAL_MISSING 或语义变化提示", (payload or {}).get("code"),
-    (payload or {}).get("code") in ("WF_APPROVAL_MISSING", "WF_SEMANTIC_DECISION"))
+    (payload or {}).get("code") in ("WF_APPROVAL_MISSING", "WF_SEMANTIC_DECISION",
+                                    "WF_ACTION_INCOMPLETE", "WF_RECORD_INVALID"))
 # 用机械修订衔接
 # 机械修订的决定必须绑定**人看过的当前 PRD**（十轮 b-1）：草稿预填的就是这个摘要，
 # 拿旧批准的摘要调用会被拒——那正是"把旧确认沿用到新内容"。

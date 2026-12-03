@@ -62,7 +62,7 @@ class ReworkRetryArchivedTest(unittest.TestCase):
             (Path(directory) / "task.json").write_text(json.dumps(rework), encoding="utf-8")
 
         def finish(_ctx, _path, task, _kind, _holder, _inputs, action, evidence_refs=None):
-            return dict(task, action=dict(action, state="done")), None
+            return dict(task, action=dict(action, state="done"))
 
         with patch.object(cli, "_load_decision", return_value=[dict(_decision())]), \
                 patch.object(tasks, "bind_task_for_write", return_value=("task", None, holder)), \

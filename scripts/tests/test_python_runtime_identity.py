@@ -46,7 +46,15 @@ class IdentityTest(unittest.TestCase):
 
     def test_each_path_field_participates(self):
         base = self.resolve()
-        variants = [probe_for(base="/other"), probe_for(executable="/usr/bin/python3")]
+        variants = [probe_for(base="/other")]
+        # 解释器字段要取一个**与本进程不同**的真实路径；用 /usr/bin/python3 硬编码时，
+        # 恰好用系统 python3 跑测试会让两个变体相同、断言必失败（2026-12-03 盲审报告）。
+        alt = next((item for item in ("/usr/bin/python3", "/usr/local/bin/python3",
+                                      "/softwares/python/bin/python3")
+                    if os.path.exists(item)
+                    and os.path.realpath(item) != os.path.realpath(sys.executable)), None)
+        if alt:
+            variants.append(probe_for(executable=alt))
         for variant in variants:
             self.assertNotEqual(base["path_identity"], self.resolve(probe_fn=variant)["path_identity"])
         other = Path(self.tmp.name) / "other.py"

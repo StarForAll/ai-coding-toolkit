@@ -99,7 +99,7 @@ class LaunchHarness(unittest.TestCase):
                 mock.patch.object(lock, "acquire", lambda *a, **k: _NullLock()), \
                 mock.patch.object(tasks_mod, "_start_task_action", _start), \
                 mock.patch.object(tasks_mod, "_finish_task_action",
-                                  lambda _ctx, _path, task, *_a, **_k: (task, {"ok": True})):
+                                  lambda _ctx, _path, task, *_a, **_k: task):
             return review.launch(self.ctx, dict(self.task), request_path,
                                  implementation_cli="dsh")
 

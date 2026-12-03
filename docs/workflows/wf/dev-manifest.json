@@ -353,6 +353,12 @@
    "executable": false,
    "kind": "workflow",
    "required": true,
+   "source_path": "payload/workflows/quick-reference.md"
+  },
+  {
+   "executable": false,
+   "kind": "workflow",
+   "required": true,
    "source_path": "payload/workflows/review-flow.md"
   },
   {

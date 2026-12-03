@@ -94,6 +94,25 @@ class ArchiveDraftDebugProjectionTest(unittest.TestCase):
         self.assertEqual([item["finding_id"] for item in draft["deferred_suggestions"]],
                          ["f1", "f2"])
 
+    def test_cmd_archive_draft_projects_finish_facts(self):
+        """r5 盲审 #1：三个已算出的收工事实必须出现在 CLI 的草稿 facts 里。
+
+        `_archive_draft` 早已返回它们，但 `cmd_archive` 的 facts_payload 曾只挑 9 个键——
+        `wf-finish` 与设计稿 §4.2 让人在最终决策点看这些事实，命令却根本不返回。
+        """
+        class Args:
+            def value(self, name):
+                return "t-draft" if name == "--task" else None
+
+            def flag(self, name):
+                return name == "--draft"
+
+        payload = tasks_mod.cmd_archive(self._ctx(), Args())
+        facts = payload["facts"]
+        for key in ("preexisting_in_scope", "spec_stale", "deferred_suggestions"):
+            self.assertIn(key, facts)
+        self.assertEqual(facts["preexisting_in_scope"], ["b.txt"])
+
 
 if __name__ == "__main__":
     unittest.main()

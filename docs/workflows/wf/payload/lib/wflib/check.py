@@ -26,6 +26,8 @@ class CheckError(Exception):
 # --------------------------------------------------------------------------
 
 
+
+
 def object_paths(ctx, task, classified=None):
     """本次 Check 对象的内容域：`scope.delivery_set()` 的路径集合（唯一口径）。"""
     return list(scope.delivery_set(ctx.root, task, classified=classified)["paths"])
@@ -1991,6 +1993,9 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "不要把面外新文件当作无关外来改动",
                                      "若确不属于本任务：按 `--workspace-exclusion` 写人签排除声明后重跑；"
                                      "或由人实际处置（提交 / 移走 / 具名承接）",
+                                     "若确认是本任务开工后生成的未跟踪临时工具产物（无交付价值）："
+                                     "由人实际处置（删除/移走）后重跑；后续临时输入/产物写 `.wf/.runtime/` 或项目外，"
+                                     "避免开工后新出现",
                                      "复发性工具产物写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤）"]))
     if buckets["c"]:
         # 开工前就已存在、且不在批准触碰面内的外来未提交路径：默认忽略（设计稿 §4.2，2026-12-02 人裁）。
@@ -2215,7 +2220,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                           "hint": "用 task-check --review-notes-draft 取骨架，填好后带 --review-notes 重跑"}
         # 双轴结论是 Check 的必需输入：缺了就在执行验证之前拒绝（与不可读/非法同分支），
         # 否则已批准的验证会白跑一轮、留下失败 check 再整轮重跑（2026-11-30 复核 A5）。
-        raise CheckError("WF_SEMANTIC_DECISION",
+        raise CheckError("WF_RECORD_INVALID",
                          {"reason": review_problem["reason"], "problem": review_problem,
                           "exits": [review_problem["hint"]]})
     else:
@@ -2229,7 +2234,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         else:
             internal_review, review_problem = _parse_review_notes(review_notes_path)
         if review_problem:
-            raise CheckError("WF_SEMANTIC_DECISION",
+            raise CheckError("WF_RECORD_INVALID",
                              {"reason": review_problem.get("reason"),
                               "problem": review_problem,
                               "exits": ["按 `--review-notes-draft` 回显的 path 修正文件位置与内容",
@@ -2239,17 +2244,18 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         if internal_review:
             _notes_anchor = internal_review.get("check_anchor")
             if _notes_anchor and str(_notes_anchor) != str(anchor):
-                raise CheckError("WF_SEMANTIC_DECISION", {
+                raise CheckError("WF_RECORD_INVALID", {
                     "reason": "review notes were written for a different check object (check_anchor mismatch)",
                     "notes_check_anchor": _notes_anchor,
                     "current_check_anchor": anchor,
-                    "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填），"
+                    "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填；"
+                      "按回显的 path 写文件，骨架只打印不落盘），"
                               "按本轮结果填写两轴结论后重跑",
                               "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
                 })
             _notes_content = internal_review.get("content_digest")
             if _notes_content and str(_notes_content) != str((parts or {}).get("content_digest")):
-                raise CheckError("WF_SEMANTIC_DECISION", {
+                raise CheckError("WF_RECORD_INVALID", {
                     "reason": "review notes were written for a different delivery (content_digest mismatch)",
                     "notes_content_digest": _notes_content,
                     "current_content_digest": (parts or {}).get("content_digest"),
@@ -2875,7 +2881,7 @@ def run_single_verification(ctx, task, verification_id):
     declared = [item for item in plan.get("verifications") or []
                 if isinstance(item, dict) and str(item.get("id")) == str(verification_id)]
     if not declared:
-        raise CheckError("WF_SEMANTIC_DECISION",
+        raise CheckError("WF_RECORD_INVALID",
                          {"reason": "verification id is not in the approved plan",
                           "verification": verification_id,
                           "approved": [item.get("id") for item in plan.get("verifications") or []
@@ -3010,7 +3016,7 @@ def run_check_finish(ctx, task, state, commands):
     # （修复后沿用旧文件）即拒，不能把旧结论写进新锚点（2026-12-02 盲审 #4）。
     _notes_content = (internal_review or {}).get("content_digest")
     if _notes_content and str(_notes_content) != str((parts or {}).get("content_digest")):
-        raise CheckError("WF_SEMANTIC_DECISION", {
+        raise CheckError("WF_RECORD_INVALID", {
             "reason": "review notes were written for a different delivery (content_digest mismatch)",
             "notes_content_digest": _notes_content,
             "current_content_digest": (parts or {}).get("content_digest"),
@@ -3020,11 +3026,12 @@ def run_check_finish(ctx, task, state, commands):
         })
     _notes_anchor = (internal_review or {}).get("check_anchor")
     if _notes_anchor and str(_notes_anchor) != str(anchor):
-        raise CheckError("WF_SEMANTIC_DECISION", {
+        raise CheckError("WF_RECORD_INVALID", {
             "reason": "review notes were written for a different check object (check_anchor mismatch)",
             "notes_check_anchor": _notes_anchor,
             "current_check_anchor": anchor,
-            "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填），"
+            "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填；"
+                      "按回显的 path 写文件，骨架只打印不落盘），"
                       "按本轮结果填写两轴结论后重跑",
                       "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
         })
@@ -3055,6 +3062,7 @@ def run_check_finish(ctx, task, state, commands):
             "unattributed_new": new_after,
             "exits": ["属本任务：`authorize record choice=expand` 后重跑 Check",
                       "不属本任务：写 `--workspace-exclusion` 人或移除/提交该路径后重跑",
+                      "本任务刚生成的未跟踪临时工具产物（无交付价值）：由人实际处置（删除/移走）后重跑",
                       "工具产物：纳入 .gitignore 并 authorize record choice=repo_rules"]})
     external_after, external_after_findings = scope.external_changes(ctx.root, task)
     governance_after, governance_state_after = scope.declaration_violations(
@@ -3136,8 +3144,6 @@ def run_check_finish(ctx, task, state, commands):
         "failed_commands": failed_commands,
         "acceptance": acceptance_failed,
         "internal_review": review_problem,
-        "internal_review_conclusion": check.get("result"),
-        "internal_review_axes": axes_failed,
         "tdd": tdd_problem,
         "object_paths": object_paths(ctx, task),
         # vendor_dirty 消费点（2026-11-21 批C）：结束前重分类的 v 桶如实上抛——

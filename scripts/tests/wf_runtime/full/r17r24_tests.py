@@ -146,14 +146,14 @@ task17, gen17, dir17, d17 = make_task("R17 spec 授权", ["src/**", ".wf/spec/**
 approve(task17, d17, gen17, "sess-U17")
 early = dfile(wfdrive.temp("r17_early.json"), [{"operation": "add", "new_paths": [".wf/spec/early.md"], "content": RULE}])
 rc, payload, _ = wf(["spec-update", "--task", task17, "--changes", early, "--json"], {"generation": gen17}, "sess-U17")
-rec("R17 未开工不得写 spec", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("R17 未开工不得写 spec", "WF_ACTION_INCOMPLETE", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_ACTION_INCOMPLETE")
 open(os.path.join(F, "src/r17.txt"), "w").write("r17\n")
 wfok("task-start", ["task-start", "--task", task17, "--json"], {"generation": gen17}, "sess-U17")
 wf(["task-pause", "--task", task17, "--reason", "R17 暂停", "--json"], {"generation": gen17}, "sess-U17")
 rc, payload, _ = wf(["spec-update", "--task", task17, "--changes", early, "--json"], {"generation": gen17}, "sess-U17")
-rec("R17 暂停任务不得写 spec", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("R17 暂停任务不得写 spec", "WF_ACTION_INCOMPLETE", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_ACTION_INCOMPLETE")
 rec("R17 拒绝时零写入", "early.md 不存在", os.path.exists(os.path.join(F, ".wf/spec/early.md")),
     not os.path.exists(os.path.join(F, ".wf/spec/early.md")))
 wf(["task-resume", "--task", task17, "--json"], {"generation": gen17}, "sess-U17")

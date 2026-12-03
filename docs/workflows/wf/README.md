@@ -149,7 +149,7 @@ python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y  
 payload/bin/{wf.py, repair.py, uninstall.py}   # 引导层与两个自含独立入口
 payload/install.py                             # 发行根安装/升级入口（不投放；自定位发行根/tag）
 payload/lib/wflib/*.py                         # 运行时包（32 个 .py 文件，含 `__init__.py`；仅标准库）
-payload/workflows/*.md                         # 6 份流程文档（每个 required 步骤带 enforcement 行）
+payload/workflows/*.md                         # 7 份流程文档（6 份 required 步骤带 enforcement 行 + quick-reference.md 单页速查）
 payload/templates/**                           # 配置/spec/任务/基线/用户定义模板
 skills/<13 个>/SKILL.md                        # 宿主 skill 副本
 dev-manifest.json                              # 资产登记（打包与开发态部署的输入）

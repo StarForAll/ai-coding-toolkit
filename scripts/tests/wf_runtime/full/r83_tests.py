@@ -36,7 +36,7 @@ try:
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
-rec("A1b 无理由仍被拒", "WF_SEMANTIC_DECISION", raised, raised == "WF_SEMANTIC_DECISION")
+rec("A1b 无理由仍被拒", "WF_RECORD_INVALID", raised, raised == "WF_RECORD_INVALID")
 
 # ---- A2：身份判定只看平台在册（transport/能力证据已随 §1.4 修订取消） ----
 sess = {"provider": "host", "identity": {"host_id": "dsh"}}
@@ -136,7 +136,7 @@ try:
     raised4 = None
 except Exception as exc:  # noqa: BLE001
     raised4 = getattr(exc, "code", None)
-rec("B1 外层 decision 被可见拒绝", "WF_SEMANTIC_DECISION", raised4, raised4 == "WF_SEMANTIC_DECISION")
+rec("B1 外层 decision 被可见拒绝", "WF_RECORD_INVALID", raised4, raised4 == "WF_RECORD_INVALID")
 
 # ---- B2：task-new 中断恢复（意图在 writer 上，按原意图续做） ----
 # 真实夹具：构造「动作已建、写权未取、绑定未写」→ 同会话重入续做

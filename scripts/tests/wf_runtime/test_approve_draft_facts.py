@@ -175,7 +175,7 @@ class ApproveDraftFactsTest(unittest.TestCase):
     def _finish(self, _ctx, _path, task, *_args, **_kwargs):
         # 真实入口在锁内把记录写回任务目录；用例只替换动作簿记，落盘仍按同一点写。
         records.write_json(self.task_dir / "task.json", task)
-        return task, {"ok": True}
+        return task
 
     def approve(self, payload):
         path = self.root / "decision.json"

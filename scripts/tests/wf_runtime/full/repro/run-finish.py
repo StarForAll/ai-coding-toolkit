@@ -2,7 +2,7 @@
 """P1-3：`run finish` 正常结束——前置全是事实核对，不代调任务 finish（机制稿 §7.4）。
 
 断言链：
-1. 只剩一个必需步骤未满足 → `WF_SEMANTIC_DECISION` 并列出缺哪步（不硬结束）；
+1. 只剩一个必需步骤未满足 → `WF_ACTION_INCOMPLETE` 并列出缺哪步（不硬结束；补齐后重试）；
 2. 人判步骤答复后（single human step）→ `terminal=normal`、`closing.mode=normal`、`ended_at` 有值；
 3. 无提交授权时停在 `persist_pending` 并如实说明"记录组尚未提交"；
 4. 终态后 `advance` 被拒。
@@ -72,7 +72,7 @@ def check():
     problems = []
     # ① 未满足必需步骤 → 拒
     rc, payload = run(["run", "finish", "--run", run_id])
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
+    if rc == 0 or (payload or {}).get("code") != "WF_ACTION_INCOMPLETE":
         problems.append(f"未满足步骤仍结束：rc={rc} code={(payload or {}).get('code')}")
     else:
         unsat = ((payload or {}).get("facts") or {}).get("unsatisfied_steps") or []
@@ -81,8 +81,10 @@ def check():
 
     # ② 答复后正常结束
     answer = os.path.join(root, "answer.json")
+    # 人判答复须绑定本实例（机制稿 §7.3）：subject 含 run id 或 object_digest=run:<id>；
+    # 定义摘要不足以绑定实例（同一份定义可跑多个实例）。
     json.dump([{"source": "human", "at": "2026-11-12T00:00:00.000000Z",
-                "subject": ["confirm"], "object_digest": creation["definition_digest"],
+                "subject": ["confirm", run_id], "object_digest": f"run:{run_id}",
                 "choice": "完成", "reason": "人确认交付完成"}],
               open(answer, "w"), ensure_ascii=False)
     rc, payload = run(["run", "advance", "--run", run_id, "--decision", answer])

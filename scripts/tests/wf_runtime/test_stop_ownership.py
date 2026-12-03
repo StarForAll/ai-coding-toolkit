@@ -51,7 +51,7 @@ class StopOwnershipTest(unittest.TestCase):
 
         def finish(ctx_, directory, current, kind, holder, inputs, action, **kwargs):
             current["action"] = {"id": "a1", "state": "done"}
-            return current, {"ok": True}
+            return current
 
         dirty_calls = [list(uncommitted if uncommitted is not None else (e_paths or [])),
                        list(leftover_after_commit if leftover_after_commit is not None else [])]

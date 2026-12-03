@@ -61,6 +61,17 @@ DECLARED_UNVERIFIED = {
                     "『历史授权不能替代当前写权』先重取写权（真实崩溃中断场景写权本就仍持有，不经此步）；"
                     "套件字节变更，候选审计待发行批次重跑",
     "r35r37_tests": "同上（R35 重入先完成移动的 setup 同批补写权重取）；候选审计待发行批次重跑",
+    "r55_tests": "本轮 WF_SEMANTIC_DECISION 重分类：reject 决定改为 WF_RECORD_INVALID，"
+                 "该套件的断言随错误码同批改写；候选审计待发行批次重跑",
+    "r81_tests": "本轮 WF_SEMANTIC_DECISION 重分类：spec release 的空/缺字段决定改为 WF_RECORD_INVALID，"
+                 "套件断言同批改写；候选审计待发行批次重跑",
+    "r82_tests": "同上（spec release 缺理由/外层 decision 改为 WF_RECORD_INVALID）；候选审计待发行批次重跑",
+    "r83_tests": "同上（spec release 无理由/外层 decision 改为 WF_RECORD_INVALID）；候选审计待发行批次重跑",
+    "r17r24_tests": "本轮 WF_SEMANTIC_DECISION 重分类：未开工/暂停写 spec 改为 WF_ACTION_INCOMPLETE；候选审计待发行批次重跑",
+    "r7r15_tests": "同上（未开工应用改为 WF_ACTION_INCOMPLETE）；候选审计待发行批次重跑",
+    "r67_tests": "同上（暂停/挂起基线写入改为 WF_ACTION_INCOMPLETE）；候选审计待发行批次重跑",
+    "cp5_b345": "本轮 C 批次4：调试声明缺证据/提案缺批准引用改为 WF_RECORD_INVALID；候选审计待发行批次重跑",
+    "r68_tests": "同上（基线提案缺前像指纹改为 WF_RECORD_INVALID）；候选审计待发行批次重跑",
     "cp1_tests": "终审 F1/交接：空交付不再由 baseline/config 冒充交付；A21 交接前置改合法 key 并显式"
                  "允许显式信封接收方，套件字节变更，候选审计待发行批次重跑",
     "r58_tests": "终审 F1/TDD：首次 Check 的交付物改为真实提交（wf-task trailer），避免空交付假通过；"

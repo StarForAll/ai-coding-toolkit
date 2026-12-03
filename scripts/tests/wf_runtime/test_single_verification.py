@@ -57,7 +57,7 @@ class SingleRunTest(unittest.TestCase):
         task = records.load_json(str(self.task_dir / "task.json"))
         with self.assertRaises(check.CheckError) as caught:
             check.run_single_verification(_Ctx(self.root), task, "nope")
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
     def test_manual_verification_has_no_command(self):
         task = records.load_json(str(self.task_dir / "task.json"))

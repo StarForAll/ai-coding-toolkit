@@ -110,7 +110,7 @@ class EndPreparationScopeTest(unittest.TestCase):
 
         def _stub(ctx, holder):
             calls.append(holder)
-            return {"state": "idle"}, {"stub": True}
+            return {"state": "idle"}
 
         cli_mod._release_writer_locked = _stub
         try:
@@ -160,7 +160,7 @@ class EndPreparationScopeTest(unittest.TestCase):
         calls = []
         original = cli_mod._release_writer_locked
         cli_mod._release_writer_locked = lambda ctx, holder: (calls.append(holder),
-                                                             ({"state": "idle"}, {"stub": True}))[1]
+                                                             {"state": "idle"})[1]
         try:
             payload = self._end({"kind": "preparation", "id": "alpha"})
         finally:

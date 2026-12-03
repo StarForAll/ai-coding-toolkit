@@ -28,7 +28,7 @@ class ArchiveReleaseTest(unittest.TestCase):
     def test_held_writer_is_released(self):
         ctx = self._ctx()
         with mock.patch.object(cli, "_release_writer_locked",
-                               return_value=({"generation": 4}, {"ok": True})) as release:
+                               return_value={"generation": 4}) as release:
             facts = tasks._release_after_archive(ctx, "t1")
         self.assertTrue(facts["released"])
         self.assertEqual(facts["generation"], 4)

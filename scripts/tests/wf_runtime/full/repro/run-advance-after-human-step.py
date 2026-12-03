@@ -117,8 +117,21 @@ def check():
     rc, payload = _advance_sid(project, run_id, SID)
     if (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
         raise H.Precondition(f"人判步骤未要求答复：rc={rc} code={(payload or {}).get('code')}")
+    # 未绑定本实例的答复：必须报“答复未绑定”，而不是“还没答复”——否则 AI 会原样重交、原地打转。
+    unbound = os.path.join(root, "answer-unbound.json")
+    json.dump([dict(F.decision(["confirm", "确认开工"], "yes"), reason="漏了 run id")],
+              open(unbound, "w"), ensure_ascii=False)
+    rc, payload = _advance_sid(project, run_id, SID, unbound)
+    facts = (payload or {}).get("facts") or {}
+    if ((payload or {}).get("code") != "WF_SEMANTIC_DECISION"
+            or facts.get("reason") != "answer is not bound to this run"):
+        raise H.Precondition(
+            f"未绑定答复未被准确定性：code={(payload or {}).get('code')} facts={facts}")
+
     decision = os.path.join(root, "answer.json")
-    json.dump([dict(F.decision(["confirm", "确认开工"], "yes"), reason="人确认开工")],
+    # 人判答复须绑定本实例（机制稿 §7.3）：subject 含 run id 或 object_digest=run:<id>；
+    # 只写步骤 id 会被当成其他实例的答复拒掉。
+    json.dump([dict(F.decision(["confirm", "确认开工", run_id], "yes"), reason="人确认开工")],
               open(decision, "w"), ensure_ascii=False)
     rc, payload = _advance_sid(project, run_id, SID, decision)
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
@@ -158,7 +171,7 @@ def check():
     skip_run = _create_sid(skip_project, skip_root, "skip-flow", skip_digest,
                            {"opt": "skipped", "final": "applicable"}, "sess-ADV7")
     skip_decision = os.path.join(skip_root, "skip.json")
-    json.dump([dict(F.decision(["skip-opt", "可选步骤"], "skip"), reason="本次不需要")],
+    json.dump([dict(F.decision(["skip-opt", "可选步骤", skip_run], "skip"), reason="本次不需要")],
               open(skip_decision, "w"), ensure_ascii=False)
     rc, payload = _advance_sid(skip_project, skip_run, "sess-ADV7", skip_decision)
     if (payload or {}).get("code") != "WF_OK":

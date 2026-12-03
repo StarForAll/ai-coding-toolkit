@@ -50,7 +50,7 @@ class PrefsDecisionBindingTest(unittest.TestCase):
                 cli.cmd_prefs(_Ctx(root), cli.Args([
                     "set", "--kind", "关闭", "--value", "ask_always",
                     "--decision", str(decision)]))
-            self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+            self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
             self.assertEqual(judgments.load_prefs(root), {})
 
     def test_matching_choice_is_applied(self):

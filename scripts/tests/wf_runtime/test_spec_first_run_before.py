@@ -38,7 +38,7 @@ class SpecFirstRunBeforeImageTest(unittest.TestCase):
                   "before_digests": ["sha256:" + "0" * 64]}
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.validate_changes(root, [change], resume=False)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("before-image", caught.exception.facts["reason"])
         with open(path, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "old body\n")

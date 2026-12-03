@@ -63,7 +63,7 @@ class CombinedReplanInvalidateTest(unittest.TestCase):
                                (dict(t, action={"id": "a1"}), {"id": "a1"})), \
              mock.patch.object(tasks, "_finish_task_action",
                                side_effect=lambda ctx, path, t, kind, holder, inputs, action:
-                               (dict(t, action=action), "assertion")):
+                               dict(t, action=action)):
             out = tasks._combined_replan_invalidate(_Ctx(), "/tmp/none", task, None, decision, "t1")
         self.assertEqual(out["phase"], "plan")
         self.assertIsNone(out["plan"]["approval"])

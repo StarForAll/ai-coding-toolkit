@@ -688,7 +688,8 @@ def default_review_round(task):
     reviews = (task or {}).get("reviews") or {}
     launches = [entry for entry in reviews.get("launches") or [] if isinstance(entry, dict)]
     if not launches:
-        raise ReviewError("WF_SEMANTIC_DECISION", {"reason": "no review round was launched"})
+        raise ReviewError("WF_ACTION_INCOMPLETE", {"reason": "no review round was launched",
+                                              "exits": ["先 review-launch 发起一轮，再导入/判定"]})
     undecided = undecided_rounds(task)
     if len(undecided) == 1:
         return int(undecided[0])
@@ -3046,7 +3047,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
         task, action = tasks_mod._start_task_action(
             ctx, path, task, "review.launch", holder, inputs, ["declare", "stage_requests"]
         )
-        task, assertion = tasks_mod._finish_task_action(
+        task = tasks_mod._finish_task_action(
             ctx, path, task, "review.launch", holder, inputs, action, evidence_refs=temp_paths
         )
     # 2026-11-07：不再输出长命令串；reviewer 侧只需声明任务与轮次（技能自己取其余事实）
@@ -3079,7 +3080,6 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
             "temp_paths": temp_paths,
             "degraded": entry.get("degraded"),
             "paste_text": commands,
-            "control_assertion": assertion,
             # 轻量任务发起外部审查＝把"未关闭 blocking 进归档门禁"的纪律一并接上：
             # 这个后果只写在 skill 里，发起时由机制在 facts 里说一句（七轮审查 a-3）。
             **({"light_task_consequence": {
@@ -3768,7 +3768,7 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
         round_no = default_review_round(record)
     round_no = int(round_no)
     if not any(int(entry.get("round") or 0) == round_no for entry in launches):
-        raise ReviewError("WF_SEMANTIC_DECISION",
+        raise ReviewError("WF_ACTION_INCOMPLETE",
                           {"reason": "round was not launched", "round": round_no,
                            "launched": sorted(int(e.get("round") or 0) for e in launches)})
     launch = next((entry for entry in launches if int(entry.get("round") or 0) == round_no), {})
@@ -4234,7 +4234,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                 launch = entry
                 break
         if not launch:
-            raise ReviewError("WF_SEMANTIC_DECISION", {"reason": "round was not launched", "round": round_no})
+            raise ReviewError("WF_ACTION_INCOMPLETE", {"reason": "round was not launched", "round": round_no})
         # ⑥ 消费写点①：导入命令观察到「放行记录对应的报告当前可核实」→ 该放行失效
         consume_recovered(ctx, task)
         if not _from_discovery:
@@ -4410,7 +4410,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         task, action = tasks_mod._start_task_action(
             ctx, path, task, "review.import", holder, inputs, ["verify_metadata", "verify_anchor", "publish"]
         )
-        task, assertion = tasks_mod._finish_task_action(
+        task = tasks_mod._finish_task_action(
             ctx, path, task, "review.import", holder, inputs, action, evidence_refs=[digest]
         )
     from . import codes
@@ -4439,7 +4439,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                "verdict": payload.get("verdict"), "findings": payload.get("findings"),
                "missing_slots": missing_slots,
                **(dict(agent=identity) if discovered else {}),
-               "control_assertion": assertion},
+               },
     )
 
 
@@ -5083,9 +5083,9 @@ def accept_unknown(ctx, task, decision_path=None, *, revoke=False, batch=None, r
             task["reviews"] = reviews
             task, action = tasks_mod._start_task_action(
                 ctx, path, task, "review.decide", holder, inputs, ["record_unknown_acceptance"])
-            task, assertion = tasks_mod._finish_task_action(
+            task = tasks_mod._finish_task_action(
                 ctx, path, task, "review.decide", holder, inputs, action)
-            return _accept_result(task, {"revoked": changed}, kept, assertion)
+            return _accept_result(task, {"revoked": changed}, kept)
         current = {release_key(entry): entry for entry in unverifiable_evidence(ctx, task)}
         batch_id = str(payload.get("batch") or "").strip()
         bad, accepted = acceptance_problems(task, payload, current)
@@ -5099,12 +5099,12 @@ def accept_unknown(ctx, task, decision_path=None, *, revoke=False, batch=None, r
         task["reviews"] = reviews
         task, action = tasks_mod._start_task_action(
             ctx, path, task, "review.decide", holder, inputs, ["record_unknown_acceptance"])
-        task, assertion = tasks_mod._finish_task_action(
+        task = tasks_mod._finish_task_action(
             ctx, path, task, "review.decide", holder, inputs, action)
-    return _accept_result(task, {"added": added, "already_accepted": already}, kept, assertion)
+    return _accept_result(task, {"added": added, "already_accepted": already}, kept)
 
 
-def _accept_result(task, facts, kept, assertion):
+def _accept_result(task, facts, kept):
     from . import codes
 
     active = acceptance_echo(task)
@@ -5113,7 +5113,7 @@ def _accept_result(task, facts, kept, assertion):
         object={"id": task.get("id"), "name": task.get("title")},
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task.get("id")),
         next_="放行只解除 C3，不改变 C2；撤销用 --revoke",
-        facts=dict(facts, unknown_acceptances=active, control_assertion=assertion))
+        facts=dict(facts, unknown_acceptances=active))
 
 
 def review_input_exits(blockers):
@@ -5200,7 +5200,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
     if unavailable_path:
         unavailable = records.load_json(unavailable_path)
         if not isinstance(unavailable, dict) or not unavailable.get("evidence"):
-            raise ReviewError("WF_SEMANTIC_DECISION", {"reason": "unavailable declaration requires evidence"})
+            raise ReviewError("WF_RECORD_INVALID", {"reason": "unavailable declaration requires evidence"})
     gap_decision = None
     if gap_acceptance_path:
         gap_decision = records.load_json(gap_acceptance_path)
@@ -5456,7 +5456,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 ["verify_dispositions", "record_dispositions"])
             closed = [item for item in dispositions if isinstance(item, dict)
                       and item.get("decision") == "accepted"]
-            task, assertion = tasks_mod._finish_task_action(
+            task = tasks_mod._finish_task_action(
                 ctx, path, task, "review.close", holder, inputs, action)
             from . import codes as codes_mod
 
@@ -5477,7 +5477,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                         "decision": item.get("decision")}
                                        for item in dispositions
                                        if isinstance(item, dict) and item.get("decision") != "accepted"],
-                       "control_assertion": assertion},
+                       },
             )
         launch = None
         for entry in reviews.get("launches") or []:
@@ -6062,7 +6062,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         task, action = tasks_mod._start_task_action(
             ctx, path, task, "review.decide", holder, inputs, ["derive_verdict", "record_dispositions"]
         )
-        task, assertion = tasks_mod._finish_task_action(
+        task = tasks_mod._finish_task_action(
             ctx, path, task, "review.decide", holder, inputs, action,
             evidence_refs=[entry.get("report_path") for entry in imported if entry.get("report_path")],
         )
@@ -6081,7 +6081,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 "有未关闭 blocking：在批准范围内修复→重跑 task-check→用 review-launch 发起新一轮"
                 "（内容变了旧轮不可重判）；误报/重分类经复核登记 accepted 后可同轮重判")),
         facts={"result": result, "reviewer_clis": result.get("reviewer_clis"),
-               "control_assertion": assertion},
+               },
     )
 
 

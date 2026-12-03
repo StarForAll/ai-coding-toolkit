@@ -9,12 +9,14 @@
 
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import check, cli, session  # noqa: E402
+from wflib import check, cli, runs, session, tasks  # noqa: E402
 
 
 class WriterBusyProjectionTest(unittest.TestCase):
@@ -134,6 +136,30 @@ class TddScopeTest(unittest.TestCase):
                                          {"tdd_applicability": "code"}), (False, "docs"))
         self.assertEqual(check.tdd_scope({"tdd": True}, {"tdd_applicability": "investigation"}),
                          (False, "investigation"))
+
+
+class ReceiverStalenessTest(unittest.TestCase):
+    """交接接收 key 的"历史会话"提示只对**终态**绑定成立（2026-12-03 交接盲走）。"""
+
+    def _ctx(self):
+        return SimpleNamespace(root="/tmp/not-used")
+
+    def test_live_binding_gets_a_bound_warning_not_a_stale_one(self):
+        with mock.patch.object(session, "load_binding",
+                               return_value={"object": {"kind": "task", "id": "t1"}}), \
+                mock.patch.object(tasks, "load_task",
+                                  return_value={"id": "t1", "status": "in_progress", "terminal": None}):
+            fact = cli._receiver_staleness_warning(self._ctx(), "k")
+        self.assertEqual(fact["receiver_attachment"], "bound")
+        self.assertNotIn("已终态", fact["note"])
+
+    def test_terminal_binding_gets_the_warning(self):
+        with mock.patch.object(session, "load_binding",
+                               return_value={"object": {"kind": "task", "id": "t1"}}), \
+                mock.patch.object(tasks, "load_task",
+                                  return_value={"id": "t1", "status": "archived", "terminal": "normal"}):
+            fact = cli._receiver_staleness_warning(self._ctx(), "k")
+        self.assertEqual(fact["receiver_attachment"], "stale")
 
 
 if __name__ == "__main__":

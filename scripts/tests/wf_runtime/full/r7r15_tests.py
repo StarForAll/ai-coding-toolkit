@@ -103,8 +103,8 @@ proposal = dfile(wfdrive.temp("r7_prop_ok.json"), _pdict([{"path": ".wf/spec/ok.
                     "subject": "r7 proposal", "choice": "approve",
                     "object_digest": None, "reason": "R7"}))
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", proposal, "--json"], {"generation": gen1})
-rec("R7 未开工不得应用", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("R7 未开工不得应用", "WF_ACTION_INCOMPLETE", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_ACTION_INCOMPLETE")
 rec("R7 未开工零写入", "未写 ok.md", os.path.exists(os.path.join(F, ".wf/spec/ok.md")),
     not os.path.exists(os.path.join(F, ".wf/spec/ok.md")))
 rc_start, start_payload, _ = wf(["task-start", "--task", task1, "--json"], {"generation": gen1})

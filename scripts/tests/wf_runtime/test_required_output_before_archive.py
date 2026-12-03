@@ -217,14 +217,14 @@ class ClosingModeResumeTest(unittest.TestCase):
         with self.assertRaises(runs.DefinitionError) as caught:
             runs._pending_persist(self.ctx, self._run("normal"), RUN_ID, [], "terminate",
                                   "k", {})
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
         self.assertEqual(caught.exception.facts["expected"], "finish")
 
     def test_finish_cannot_resume_an_abnormal_closing(self):
         with self.assertRaises(runs.DefinitionError) as caught:
             runs._pending_persist(self.ctx, self._run("abnormal"), RUN_ID, [], "finish",
                                   "k", {})
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
         self.assertEqual(caught.exception.facts["expected"], "terminate")
 
 
@@ -385,7 +385,7 @@ class AdvanceDuringClosingTest(unittest.TestCase):
             acquire_mock.return_value = acquire.return_value
             with self.assertRaises(runs.DefinitionError) as caught:
                 runs.advance(ctx, cli.Args(["--run", RUN_ID]))
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
         self.assertEqual(caught.exception.facts["resume"], "run terminate")
 
 

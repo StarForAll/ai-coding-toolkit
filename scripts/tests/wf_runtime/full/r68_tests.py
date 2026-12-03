@@ -270,7 +270,7 @@ def baseline(name, choice="approve", bind=True, before="__omit__", content=None)
 for label, kwargs, expect in (
     ("reject", {"choice": "reject"}, "WF_SEMANTIC_DECISION"),
     ("unbound", {"bind": False}, "WF_APPROVAL_MISSING"),
-    ("nobefore", {}, "WF_SEMANTIC_DECISION"),
+    ("nobefore", {}, "WF_RECORD_INVALID"),
 ):
     rc, payload, _ = wf(["baseline-apply", "--task", task_id, "--proposal", baseline(label, **kwargs),
                          "--json"], {"generation": gen()}, sid)

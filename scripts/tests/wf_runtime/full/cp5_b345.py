@@ -103,8 +103,8 @@ declare2 = dfile(wfdrive.temp("cp5_b4_decl2.json"), [dec(
     f"debug-declaration:v1:count=1:dedupe={failed_check}/v1", "declare", d_b4)])
 rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare2, "--review-notes", notes("sess-G1"), "--json"],
                     {"generation": gen_b4}, "sess-G1")
-rec("B4 同一失败事件重复计入被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("B4 同一失败事件重复计入被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_RECORD_INVALID")
 wf(["task-knowledge", "--task", task_b4, "--decision", "no-update", "--json"], {"generation": gen_b4}, "sess-G1")
 wf(["sampling", "pick", "--task", task_b4, "--freeze", "--json"],
                        {"generation": gen_b4}, "sess-G1")   # 归档前置：先冻结并落盘选样

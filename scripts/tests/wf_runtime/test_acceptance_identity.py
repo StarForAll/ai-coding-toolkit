@@ -210,7 +210,7 @@ class LegacyPlanRecoveryTest(unittest.TestCase):
                     patch.object(tasks, "task_dir", return_value=str(task_dir)), \
                     patch.object(records, "load_json", return_value=task), \
                     patch.object(tasks, "_start_task_action", lambda *a, **k: (task, {})), \
-                    patch.object(tasks, "_finish_task_action", lambda *a, **k: (task, None)):
+                    patch.object(tasks, "_finish_task_action", lambda *a, **k: task):
                 result = tasks.cmd_task_replan(ctx, args)
             self.assertEqual(result["code"], "WF_OK")
             self.assertEqual(result["next"], "重新批准规划（task-approve）后 task-start 再入 Execute")

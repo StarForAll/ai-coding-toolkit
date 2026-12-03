@@ -146,7 +146,7 @@ class MaterialsBindingHarness(unittest.TestCase):
                 self.staged(), \
                 mock.patch.object(tasks_mod, "_start_task_action", _start), \
                 mock.patch.object(tasks_mod, "_finish_task_action",
-                                  lambda _ctx, _path, task, *_a, **_k: (task, {"ok": True})):
+                                  lambda _ctx, _path, task, *_a, **_k: task):
             return review.import_report(self.ctx, {"id": "t1"}, 1, None, str(path),
                                         _from_discovery=True, agent="pi", restore=restore)
 

@@ -134,7 +134,7 @@ class ArchiveDraftTest(unittest.TestCase):
         with self.assertRaises(Exception) as caught:
             tasks_mod.cmd_archive(
                 self.ctx, self.ctx.args(["--task", self.task_id, "--decision", "/nonexistent.json"]))
-        self.assertIn("WF_PATH_INVALID", str(caught.exception))
+        self.assertIn("WF_RECORD_INVALID", str(caught.exception))
 
     def test_draft_conflicts_with_decision(self):
         """--draft 与 --decision 同给报错（草稿模式互斥）。"""

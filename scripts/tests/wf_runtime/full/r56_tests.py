@@ -62,6 +62,18 @@ def external_ack():
 
 
 def clean():
+    tid = globals().get("task_id")
+    if tid:
+        # 面内交付（pkg/**、.wf/spec/**）带任务 trailer 提交：产物归属由此可核
+        # （work-satisfied 只认归属本任务的实际交付，不再借用只读策展的 spec 路径）。
+        subprocess.run(["git", "add", "--", "pkg", ".wf/spec"], cwd=F, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", f"test cleanup\n\nwf-task: {tid}", "--allow-empty"],
+                       cwd=F, capture_output=True)
+        # 面外的夹具配置改动单独提交（不带 trailer，不算本任务交付）。
+        subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "test fixture config", "--allow-empty"],
+                       cwd=F, capture_output=True)
+        return
     subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
     subprocess.run(["git", "commit", "-qm", "test cleanup", "--allow-empty"], cwd=F, capture_output=True)
 

@@ -116,7 +116,7 @@ def check():
     rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
                                   "--authorization", wrong_auth, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
-    if (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
+    if (payload or {}).get("code") != "WF_RECORD_INVALID":
         raise H.TargetFailure(f"创建授权摘要不符仍建实例：code={(payload or {}).get('code')}")
 
     # 定义是项目数据：按 §5.7 处置后再推进实例（未提交的项目数据会挡住 task-start 的外来改动核验）
@@ -271,7 +271,7 @@ def check():
                         sid=SID, inputs={"generation": H.generation(project)})
     code = (payload or {}).get("code")
     missing = ((payload or {}).get("facts") or {}).get("missing_required_outputs") or []
-    if code != "WF_SEMANTIC_DECISION" or not missing:
+    if code != "WF_OUTPUT_MISSING" or not missing:
         problems.append(f"收尾未重核必需产物：code={code} facts={(payload or {}).get('facts')}")
     subprocess.run(["git", "checkout", "--", "area/a.txt"], cwd=project,
                    check=True, capture_output=True)

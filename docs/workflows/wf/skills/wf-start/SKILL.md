@@ -7,6 +7,8 @@ user-invoked: true
 
 # wf-start
 
+> 单页速查（时刻→入口→人工动作→阻断出口）见项目内 `.wf/workflows/quick-reference.md`；本 skill 与流程文档仍是判断与机制的权威面。
+
 > **判断指引**：交付面（哪些文件算本次任务的交付）是判断不是判决——口径见 `wf-continue`「实施期要自己判的几件事」。
 
 仅由人显式调用生效。它负责“启用 + 选对象 + 取得写权”；选定后继续该对象的第一步（新任务→PRD/规划；实例→`run advance`），不把“已启用”当终点；不代替人批准、Check 或归档。
@@ -41,7 +43,7 @@ user-invoked: true
      `facts.session_key`（此时项目还没有交接，`writer` 为空或由发起方持有都是正常的），把 key 转交发起方；
      ② 发起方先 `task-pause` 保存进度（未暂停时 begin 会被拒并提示顺序），再按 `wf help writer-handover` 的
      begin 形态出交（要带接收 key 与人签决定；接收方确实无附件时才用它的显式承担选项）。key 打错并不总在 begin 被拒：错 key 无附件时按 typo 拒绝，若恰好命中一个
-     带附件的历史会话则只给 stale warning——务必在接收方 `status --short` 核对 `receiver_session_key`
+     已有绑定的会话（终态标 stale、原会话或在途旧 key 标 bound）则只给提示——务必在接收方 `status --short` 核对 `receiver_session_key`
      后再 accept；③ 接收方运行 `status --short`
      （或再次 `enable`），确认 `writer.handover.receiver_session_key` 是本会话 / `handover_for_me=true`；
      ④ 运行 `writer-handover accept` 接收对象。接收前不要 `task-new`/`bind`。key 打错时：接收前由发起方

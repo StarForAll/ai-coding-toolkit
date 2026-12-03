@@ -71,6 +71,60 @@ class StartupProbeTest(unittest.TestCase):
         self.assertEqual([item for item in findings if item.get("step") == "instances"][0].get("status"),
                          "ok")
 
+    def test_single_active_task_is_not_a_candidate_conflict(self):
+        ctx = self._ctx()
+        active = [("p1", {"id": "t1", "status": "in_progress"})]
+        with mock.patch.object(tasks, "iter_tasks", return_value=active), \
+                mock.patch.object(tasks.session_mod, "load_binding", return_value=None), \
+                mock.patch.object(tasks, "_instance_startup_probe",
+                                  return_value={"step": "instances", "status": "unknown"}), \
+                mock.patch.object(ctx, "writer", return_value={"generation": 1, "state": "idle"}):
+            findings = tasks.startup_check(ctx, None)
+        cand = next(item for item in findings if item.get("step") == "candidates")
+        self.assertEqual(cand["status"], "ok")
+        self.assertEqual(cand.get("active"), ["t1"])
+
+    def test_two_active_tasks_are_a_candidate_conflict(self):
+        ctx = self._ctx()
+        active = [("p1", {"id": "t1", "status": "in_progress"}),
+                  ("p2", {"id": "t2", "status": "in_progress"})]
+        with mock.patch.object(tasks, "iter_tasks", return_value=active), \
+                mock.patch.object(tasks.session_mod, "load_binding", return_value=None), \
+                mock.patch.object(tasks, "_instance_startup_probe",
+                                  return_value={"step": "instances", "status": "unknown"}), \
+                mock.patch.object(ctx, "writer", return_value={"generation": 1, "state": "idle"}):
+            findings = tasks.startup_check(ctx, None)
+        cand = next(item for item in findings if item.get("step") == "candidates")
+        self.assertEqual(cand["status"], "blocked")
+        self.assertEqual(cand["code"], "WF_RECORD_INVALID")
+
+    def test_bound_task_with_another_active_task_is_a_conflict(self):
+        ctx = self._ctx()
+        current = {"id": "2026-" + "b" * 32, "status": "in_progress", "phase": "execute"}
+        other = ("p1", {"id": "t1", "status": "in_progress"})
+        with mock.patch.object(tasks, "iter_tasks", return_value=[other]), \
+                mock.patch.object(tasks.session_mod, "load_binding", return_value=None), \
+                mock.patch.object(tasks, "_reassess_empty_set",
+                                  return_value={"waiting_tasks": [], "waiting": False, "unknown": []}), \
+                mock.patch.object(tasks.dependency_blockers, "__call__", return_value=[]), \
+                mock.patch.object(ctx, "writer", return_value={"generation": 1, "state": "idle"}):
+            findings = tasks.startup_check(ctx, current)
+        cand = next(item for item in findings if item.get("step") == "candidates")
+        self.assertEqual(cand["status"], "blocked")
+
+    def test_archived_bound_task_with_one_active_is_not_a_conflict(self):
+        ctx = self._ctx()
+        archived = {"id": "2026-" + "c" * 32, "status": "archived", "phase": "finish",
+                    "terminal": "normal"}
+        active = ("p1", {"id": "t1", "status": "in_progress"})
+        with mock.patch.object(tasks, "iter_tasks", return_value=[active]), \
+                mock.patch.object(tasks.session_mod, "load_binding", return_value=None), \
+                mock.patch.object(tasks.dependency_blockers, "__call__", return_value=[]), \
+                mock.patch.object(ctx, "writer", return_value={"generation": 1, "state": "idle"}):
+            findings = tasks.startup_check(ctx, archived)
+        cand = next(item for item in findings if item.get("step") == "candidates")
+        self.assertEqual(cand["status"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

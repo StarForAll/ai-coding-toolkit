@@ -52,7 +52,7 @@ try:
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
-rec("D-1e 缺理由仍被拒", "WF_SEMANTIC_DECISION", raised, raised == "WF_SEMANTIC_DECISION")
+rec("D-1e 缺理由仍被拒", "WF_RECORD_INVALID", raised, raised == "WF_RECORD_INVALID")
 
 # B1：只给外层 decision 的形态必须可见地拒绝
 try:
@@ -61,8 +61,8 @@ try:
     raised2 = None
 except Exception as exc:  # noqa: BLE001
     raised2 = getattr(exc, "code", None)
-rec("B1 外层 decision 被拒（不静默跳过）", "WF_SEMANTIC_DECISION", raised2,
-    raised2 == "WF_SEMANTIC_DECISION")
+rec("B1 外层 decision 被拒（不静默跳过）", "WF_RECORD_INVALID", raised2,
+    raised2 == "WF_RECORD_INVALID")
 
 # ---- D-2：归档终态巡检不再全量误报 ----
 archive_dir = os.path.join(root, f".wf/tasks/archive/{ARCHIVE_MONTH}", "2026-abc-样本")

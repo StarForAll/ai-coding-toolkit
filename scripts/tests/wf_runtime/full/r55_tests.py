@@ -87,11 +87,11 @@ wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Z1")
 clean()
 task2, gen2, dir2, d2 = make_task("R55 reject", "sess-Z2")
 rc, payload, _ = approve(task2, d2, gen2, "reject", "sess-Z2")
-rec("R55 reject 决定不得批准", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("R55 reject 决定不得批准", "WF_RECORD_INVALID", (payload or {}).get("code"),
+    (payload or {}).get("code") in ("WF_RECORD_INVALID", "WF_SEMANTIC_DECISION"))
 rc, payload, _ = wf(["task-start", "--task", task2, "--json"], {"generation": write_gen()}, "sess-Z2")
 rec("R55 reject 后不得开工", "WF_APPROVAL_MISSING 或 WF_SEMANTIC_DECISION",
-    (payload or {}).get("code"), (payload or {}).get("code") in ("WF_APPROVAL_MISSING", "WF_SEMANTIC_DECISION"))
+    (payload or {}).get("code"), (payload or {}).get("code") in ("WF_APPROVAL_MISSING", "WF_SEMANTIC_DECISION", "WF_RECORD_INVALID"))
 wf(["task-pause", "--task", task2, "--reason", "R55", "--json"], {"generation": write_gen()}, "sess-Z2")
 wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Z2")
 

@@ -1,0 +1,49 @@
+"""速查页的机械一致性：命令名与错误码必须仍存在（给新增投放资产一个消费者）。"""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
+
+from wflib import cli  # noqa: E402
+
+QUICK = REPO / "docs" / "workflows" / "wf" / "payload" / "workflows" / "quick-reference.md"
+MANIFEST = REPO / "docs" / "workflows" / "wf" / "dev-manifest.json"
+CODES = REPO / "docs" / "workflows" / "wf" / "payload" / "protocol" / "codes.json"
+
+
+class QuickReferenceContractTest(unittest.TestCase):
+    def test_commands_still_exist(self):
+        text = QUICK.read_text(encoding="utf-8")
+        # 表里作为“入口”列出的 CLI 命令；wf install / wf-start / wf-finish 是系统命令或 skill，不在此列。
+        for name in ("enable", "task-new", "run", "task-approve", "task-start", "task-check",
+                     "archive", "stop", "status", "task-pause", "task-resume",
+                     "writer-handover", "review-launch", "review-import", "review-decide",
+                     "authorize", "writer"):
+            self.assertIn(f"`{name}", text, f"速查页缺少入口 {name}")
+            self.assertIn(name, cli.COMMAND_HELP, f"速查页引用了不存在的命令 {name}")
+
+    def test_error_codes_still_exist(self):
+        import re
+        codes = json.loads(CODES.read_text(encoding="utf-8"))["codes"]
+        for code in sorted(set(re.findall(r"WF_[A-Z0-9_]+", QUICK.read_text(encoding="utf-8")))):
+            self.assertIn(code, codes, f"速查页引用了码表不存在的 {code}")
+
+    def test_asset_is_registered(self):
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        paths = {item.get("source_path") for item in manifest["assets"]}
+        self.assertIn("payload/workflows/quick-reference.md", paths)
+        item = next(i for i in manifest["assets"]
+                    if i.get("source_path") == "payload/workflows/quick-reference.md")
+        self.assertEqual(item.get("kind"), "workflow")
+        self.assertTrue(item.get("required"))
+        # 维护命令是系统级脚本，不在项目 CLI 的 COMMAND_HELP 里；确认脚本仍随发行树存在。
+        for script in ("install.py", "bin/repair.py", "bin/uninstall.py"):
+            self.assertTrue((REPO / "docs" / "workflows" / "wf" / "payload" / script).exists(),
+                            f"速查页引用的维护入口 {script} 不存在")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -41,7 +41,7 @@ def check():
                         inputs={"generation": H.generation(project)})
     H.require_business_code(payload, rc)
     H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK",
-                        "WF_SEMANTIC_DECISION", "692 无证据声明")
+                        "WF_RECORD_INVALID", "692 无证据声明")
     if rc == 0:
         problems.append("无证据的不可用声明被接受")
 

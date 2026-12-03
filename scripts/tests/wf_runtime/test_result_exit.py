@@ -38,6 +38,16 @@ class ResultExitTest(unittest.TestCase):
         blocked = cli.render(codes.result("WF_APPROVAL_MISSING", next_="重新批准"))
         self.assertIn("出口:", blocked)
 
+    def test_text_renderer_prefers_specific_facts_exits(self):
+        """raise 点的 facts.exits 才是本次可执行出口；码级通用文案会把 AI 引到无关路径。"""
+        payload = codes.result("WF_SCOPE_UNRESOLVED",
+                               facts={"exits": ["回 Plan 把该路径写进 touch_paths 后重批"]})
+        text = cli.render(payload)
+        self.assertIn("回 Plan 把该路径写进 touch_paths 后重批", text)
+        self.assertNotIn(codes.exit_of("WF_SCOPE_UNRESOLVED"), text)
+        # 不在“事实”行重复打印同一段出口（文本模式）。
+        self.assertEqual(text.count("回 Plan 把该路径写进 touch_paths 后重批"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

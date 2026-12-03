@@ -58,8 +58,8 @@ def check():
     # ── 场景三：`--end` 且无准备记录 → 碰 writer 前拒绝 ──
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "b-def", "--end", "--json"],
                         sid=B, inputs={"generation": H.generation(project)})
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
-        problems.append(f"无记录 --end 未给 WF_SEMANTIC_DECISION：rc={rc} code={(payload or {}).get('code')}")
+    if rc == 0 or (payload or {}).get("code") != "WF_ACTION_INCOMPLETE":
+        problems.append(f"无记录 --end 未给 WF_ACTION_INCOMPLETE：rc={rc} code={(payload or {}).get('code')}")
     if open(path, "rb").read() != before:
         problems.append("无记录 --end 改动了 writer 记录")
     # ── 场景二：A 重新取得写权、边界锚存活 → busy 而非复位 ──
