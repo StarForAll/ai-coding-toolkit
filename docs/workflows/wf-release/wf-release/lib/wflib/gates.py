@@ -1135,13 +1135,16 @@ def evaluate_cli(ctx, due):
         })
         if blocking:
             first = blocking[0]
+            _first_exits = (first.get("facts") or {}).get("exits")
             payload = codes.result(
                 first["code"] or "WF_CHECK_FAILED",
                 object={"id": current_task_id},
                 position_=codes.position(scope="run", task_id=current_task_id,
                                          step_id=(run.get("cursor") or {}).get("step_id")),
                 next_=first.get("next") or "按缺口补齐后重查",
-                facts=dict(facts, due=due),
+                facts=dict(facts, due=due, preview=True, **({"exits": _first_exits}
+                                                           if isinstance(_first_exits, (list, tuple)) and _first_exits
+                                                           else {})),
             )
             return payload
         return codes.result("WF_OK", facts=dict(facts, due=due),
@@ -1162,12 +1165,15 @@ def evaluate_cli(ctx, due):
     )
     if blocking:
         first = blocking[0]
+        _first_exits = (first.get("facts") or {}).get("exits")
         return codes.result(
             first["code"] or "WF_CHECK_FAILED",
             object={"id": task.get("id"), "name": task.get("title")},
             position_=position,
             next_="按 missing 清单补齐对应步骤后重试",
-            facts={"due": due, "missing": blocking, "all": findings},
+            facts=dict({"due": due, "missing": blocking, "all": findings},
+                       **({"exits": _first_exits}
+                          if isinstance(_first_exits, (list, tuple)) and _first_exits else {})),
         )
     return codes.result(
         "WF_OK",

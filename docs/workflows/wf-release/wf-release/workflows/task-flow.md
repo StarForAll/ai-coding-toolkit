@@ -36,7 +36,7 @@
 
 - 时点：进入 Check 前（before_check）
 - enforcement: `wflib/tasks.py::work_satisfied_fact`（核验）＋ `cmd_task_check` 在同一 action 内写 completed 回执
-- 动作：批准范围要求的产物与必需用户动作已实际完成；零触碰面的纯调查任务以**已批准规划的验收项**为可观察成果（Check 逐条给结论）。
+- 动作：声明的必需用户动作已答复，且工作区里至少有一个实际产物（或纯删除/改名/返工谱系成立）；**完整度与验收不在这里判**——由 Check 按批准验收项与验证逐条核。零触碰面的纯调查任务以**已批准规划的验收项**为可观察成果（Check 逐条给结论）。
 - 出口：交付物缺失或用户动作未答 → `WF_CHECK_FAILED` / `WF_SEMANTIC_DECISION`。
 
 ### task.check-passed [required · repeatable]
@@ -189,3 +189,8 @@
 - 提示：未跑抽样时，task-check 的 next_ 与收工预览 facts 附建议语/`pilot_sampling_pending`
   （仅建议，不产生任何错误码）；有 picks 则不提示。
 - 试点结束：由人决定保留/降频/取消，届时一次代码改动删除提示并发版。
+
+
+
+
+

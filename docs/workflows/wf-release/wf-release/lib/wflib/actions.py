@@ -45,39 +45,6 @@ def action_id(owner_ref, base_revision: int, kind: str, inputs: dict, approval_r
     return records.H("wf-action-v1", payload)
 
 
-def targets_digest(targets) -> str:
-    def strip(value):
-        if isinstance(value, dict):
-            return {
-                key: strip(item)
-                for key, item in value.items()
-                if key not in ("action", "write_mark", "revision")
-            }
-        if isinstance(value, list):
-            return [strip(item) for item in value]
-        return value
-
-    return records.plain_digest(strip(targets))
-
-
-def control_projection(owner_ref, action_id_value, operation, inputs_digest_value, targets_digest_value) -> dict:
-    return {
-        "owner_ref": owner_ref,
-        "action_id": action_id_value,
-        "operation": operation,
-        "inputs_digest": inputs_digest_value,
-        "targets_digest": targets_digest_value,
-    }
-
-
-def control_occurrence(projection: dict) -> str:
-    return records.H("wf-control-occurrence-v1", projection)
-
-
-def control_anchor(rule_version, projection: dict) -> str:
-    return records.H("wf-step-anchor-v1", {"rule_version": rule_version, "P": projection})
-
-
 def head_of(root):
     """只读 HEAD；无 HEAD 或不可用返回 None。"""
     import subprocess
@@ -164,7 +131,7 @@ def step_done(action, step_id: str):
     return action
 
 
-def complete(action, summary=None, control_assertion=None):
+def complete(action, summary=None):
     action = dict(action)
     # 收尾即"全部步骤完成"：状态与步骤不再各说一套
     action["steps"] = [dict(item, state="done") if isinstance(item, dict)
@@ -172,14 +139,14 @@ def complete(action, summary=None, control_assertion=None):
                        for item in action.get("steps") or []]
     action["state"] = "done"
     action["next_step"] = None
-    action["result"] = {"summary": summary, "failure": None, "control_assertion": control_assertion}
+    action["result"] = {"summary": summary, "failure": None}
     return action
 
 
 def fail(action, failure: str):
     action = dict(action)
     action["state"] = "applying"
-    action["result"] = {"summary": None, "failure": failure, "control_assertion": None}
+    action["result"] = {"summary": None, "failure": failure}
     return action
 
 

@@ -1060,14 +1060,14 @@ def _prepare_authorization(ctx, args, workflow_id, definition_rel):
             entry = item
             break
     if entry is None:
-        raise DefinitionError("WF_SEMANTIC_DECISION", {
+        raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "authorization file has no choice=准备定义",
             "choices": [item.get("choice") for item in decisions if isinstance(item, dict)],
             "accepted": list(decisions_mod.domain("prepare_definition")),
         })
     raw = entry.get("scope_paths")
     if not isinstance(raw, list) or not raw or any(not isinstance(item, str) for item in raw):
-        raise DefinitionError("WF_SEMANTIC_DECISION", {
+        raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "authorization must list scope_paths (non-empty string array)",
             "got": raw,
             "exits": [f"用 --authorization-draft 取骨架（scope_paths 预填 {definition_rel}）后请人确认"]})
@@ -1082,12 +1082,12 @@ def _prepare_authorization(ctx, args, workflow_id, definition_rel):
                                   {"reason": f"scope path is not a safe project-relative path: {exc}",
                                    "path": item})
     if definition_rel not in scope_paths:
-        raise DefinitionError("WF_SEMANTIC_DECISION", {
+        raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "authorization scope does not cover this definition",
             "scope_paths": scope_paths, "definition": definition_rel})
     expected = prepare_scope_digest(scope_paths)
     if entry.get("object_digest") != expected:
-        raise DefinitionError("WF_SEMANTIC_DECISION", {
+        raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "authorization scope digest mismatch",
             "recorded": entry.get("object_digest"), "expected": expected,
             "exits": ["按当前 scope_paths 重出决定（--authorization-draft 预填该摘要）",
@@ -1205,7 +1205,7 @@ def _staged_paths(root):
 def _require_preparation_record(previous, workflow_id):
     """结束/收口的前提：该准备记录存在。用于**任何 writer 写入之前**（2026-11-30 复核 10）。"""
     if not isinstance(previous, dict) or not previous:
-        raise DefinitionError("WF_SEMANTIC_DECISION",
+        raise DefinitionError("WF_ACTION_INCOMPLETE",
                               {"reason": "no preparation record to end", "workflow_id": workflow_id,
                                "exits": ["先跑 definition prepare --id <id> --authorization <决定>"]})
 
@@ -1673,14 +1673,14 @@ def _creation_authorization(ctx, args, creation):
                   if isinstance(item, dict)
                   and decisions_mod.accepts("create_instance", item.get("choice"))), None)
     if entry is None:
-        raise DefinitionError("WF_SEMANTIC_DECISION", {
+        raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "authorization file has no choice=创建实例",
             "choices": [item.get("choice") for item in entries if isinstance(item, dict)],
             "accepted": list(decisions_mod.domain("create_instance")),
         })
     expected = creation_digest(creation)
     if entry.get("object_digest") != expected:
-        raise DefinitionError("WF_SEMANTIC_DECISION", {
+        raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "authorization does not bind the current creation input",
             "recorded": entry.get("object_digest"), "expected": expected,
             "exits": ["按当前 creation 文件重出决定（run create --authorization-draft --creation <文件> 预填摘要）",
@@ -2066,10 +2066,7 @@ def _advance_run_create(ctx, key, session, record, action, text, creation,
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.create step postcondition missing", "steps": stale},
                               next_="重入 run create 续做缺失后置（不按当前参数重建）")
-    assertion = cli._control_assertion(
-        ctx, "run.create", writer_mod.owner_ref("session", key, (record.get("holder") or {}).get("scope")),
-        action, [f"run:{run_id}"])
-    action = actions_mod.complete(action, summary="run.create", control_assertion=assertion)
+    action = actions_mod.complete(action, summary="run.create")
     record["action"] = action
     record["write_mark"] = cli._write_mark(
         ctx, "run.create", writer_mod.owner_ref("session", key, (record.get("holder") or {}).get("scope")),
@@ -2100,7 +2097,7 @@ def _advance_run_create(ctx, key, session, record, action, text, creation,
                "instance_id": instance_id,
                "binding": {"kind": "run", "id": run_id},
                "steps": [step for step in RUN_STEPS],
-               "control_assertion": assertion},
+               },
     )
 
 
@@ -2753,10 +2750,7 @@ def _return_from_rework(ctx, run, sequence, cursor, task_map):
         targets=[{"kind": "run", "id": run_id}, {"kind": "task", "id": resume_task}])
     restored = dict(run, cursor={"step_id": step_id, "task_id": resume_task},
                     action=actions_mod.complete(
-                        action, summary="run.advance restore cursor after rework",
-                        control_assertion=cli._control_assertion(
-                            ctx, "run.advance", writer_mod.owner_ref("session", key, holder.get("scope")),
-                            action, [f"run:{run_id}", f"task:{resume_task}"])))
+                        action, summary="run.advance restore cursor after rework"))
     records.write_json(run_path(ctx.root, run_id), restored)
     return codes.result(
         "WF_OK", object={"id": run_id},
@@ -2887,7 +2881,7 @@ def advance(ctx, args):
         _closing_mode = (run.get("closing") or {}).get("mode")
         if _closing_mode:
             _resume = "run terminate" if _closing_mode == "abnormal" else "run finish"
-            raise DefinitionError("WF_SEMANTIC_DECISION", {
+            raise DefinitionError("WF_ACTION_INCOMPLETE", {
                 "reason": "run is being closed; advance is not allowed",
                 "closing_mode": _closing_mode, "resume": _resume,
                 "exits": [f"续做这次结案：`{_resume}`（按原有记录组/处置计划补完）",
@@ -3083,15 +3077,28 @@ def advance(ctx, args):
             if skip_decision is None:
                 # deferred：创建时没有表态，现在到了判点。没有答复就停在原地，
                 # 不把“人没看它”推断成“适用”，也不强建任务。
+                unbound_skip = [item for item in decisions or []
+                                if isinstance(item, dict)
+                                and decisions_mod.subject_mentions(item.get("subject"),
+                                                                   str(point.get("id")))
+                                and not _decision_bound_to_run(item, run_id, _definition_digest)]
+                facts = {"reason": "optional step is deferred; answer its skip decision point first",
+                         "step": step_id, "decision_point": point.get("id"),
+                         "question": point.get("question"), "choices": choices,
+                         "exits": [f"用 --decision 回答判点 {point.get('id')}："
+                                   f"choice={choices[0]!r} 表示本次略过，其他声明选项表示执行",
+                                   "要改变创建时的表态：按新的创建输入另开实例"]}
+                if unbound_skip:
+                    facts["reason"] = "skip decision answer is not bound to this run"
+                    facts["unbound_answers"] = len(unbound_skip)
+                    facts["exits"].insert(
+                        0, f"答复须绑定本实例：subject 含 run id（{run_id}）"
+                           f"或 object_digest=run:{run_id}")
                 raise DefinitionError(
-                    "WF_SEMANTIC_DECISION",
-                    {"reason": "optional step is deferred; answer its skip decision point first",
-                     "step": step_id, "decision_point": point.get("id"),
-                     "question": point.get("question"), "choices": choices,
-                     "exits": [f"用 --decision 回答判点 {point.get('id')}："
-                               f"choice={choices[0]!r} 表示本次略过，其他声明选项表示执行",
-                               "要改变创建时的表态：按新的创建输入另开实例"]},
-                    next_="该步骤是 deferred：先回答 skip.decision_point，再推进")
+                    "WF_SEMANTIC_DECISION", facts,
+                    next_=("答复存在但未绑定本实例：按上面第 1 条改好后重入"
+                           if unbound_skip else
+                           "该步骤是 deferred：先回答 skip.decision_point，再推进"))
             choice = str(skip_decision.get("choice") or "")
             if choice not in choices:
                 raise DefinitionError(
@@ -3137,11 +3144,27 @@ def advance(ctx, args):
             # 才是人的判断（R2）。不能先落 satisfied 再让下游发现缺件。
             _require_upstream_outputs(ctx, doc, step, step_results, run.get("inputs") or {})
             if decided is None:
+                # 答复存在但没绑定本实例时，不能报成“还没答复”——那会让 AI 按原样再交一次，
+                # 原地打转（r5 盲审 #2 的同族：机制知道的事实必须写进下一步）。
+                unbound = [item for item in decisions or []
+                           if isinstance(item, dict)
+                           and _human_answer([item], step,
+                                             exclude_ids=[_skip_point["id"]] if _skip_point else [])
+                           is not None
+                           and not _decision_bound_to_run(item, run_id, _definition_digest)]
+                if unbound:
+                    raise DefinitionError(
+                        "WF_SEMANTIC_DECISION",
+                        {"reason": "answer is not bound to this run", "step": step_id,
+                         "question": step.get("question"), "choices": step.get("choices"),
+                         "unbound_answers": len(unbound)},
+                        next_=(f"答复须绑定本实例：subject 含 run id（{run_id}）"
+                               f"或 object_digest=run:{run_id}；按此改好后重入"))
                 raise DefinitionError("WF_SEMANTIC_DECISION",
                                       {"reason": "human step needs an answer", "step": step_id,
                                        "question": step.get("question"),
                                        "choices": step.get("choices")},
-                                      next_="用 --decision 记录答复（subject 含该步骤 id）")
+                                      next_="用 --decision 记录答复（subject 含该步骤 id 与 run id）")
             if decided.get("choice") not in (step.get("choices") or []):
                 raise DefinitionError("WF_SEMANTIC_DECISION",
                                       {"reason": "answer is not one of the declared choices",
@@ -3237,10 +3260,7 @@ def advance(ctx, args):
         run = dict(run, task_map=task_map, step_results=step_results,
                    cursor={"step_id": step_id, "task_id": task["id"]},
                    action=actions_mod.complete(
-                       action, summary="run.advance",
-                       control_assertion=cli._control_assertion(
-                           ctx, "run.advance", writer_mod.owner_ref("session", key, scope),
-                           action, [f"task:{task['id']}"])))
+                       action, summary="run.advance"))
         records.write_json(run_path(ctx.root, run_id), run)
         # 合并写：游标变了不等于"整份侧车重建"，写权代次（`writer_generation`）由写权入口写入，
         # 这里必须原样保留，否则下一步写操作取不到代次（dogfood 实录）。
@@ -3269,6 +3289,7 @@ def advance(ctx, args):
                "predecessors": predecessors, "cursor": run["cursor"],
                "terminated": sequence},
     )
+
 
 
 def _advance_step_done(ctx, run_id, run, step):
@@ -3464,10 +3485,7 @@ def pause(ctx, args):
                    paused_reason={"reason": reason, "at": records.now_str(),
                                   "session_key": key, "step": cursor.get("step_id")},
                    action=actions_mod.complete(
-                       action, summary="run.pause",
-                       control_assertion=cli._control_assertion(
-                           ctx, "run.pause", writer_mod.owner_ref("session", key, scope),
-                           action, [f"run:{run_id}"])))
+                       action, summary="run.pause"))
         records.write_json(run_path(ctx.root, run_id), run)
     stale = []
     if not run.get("paused"):
@@ -3490,7 +3508,7 @@ def pause(ctx, args):
                "是否恢复当前任务另跑 task-resume；要异常收场用 run terminate"),
         facts={"run": run_id, "paused": True, "paused_reason": run["paused_reason"],
                "paused_task": paused_task, "cursor": cursor,
-               "control_assertion": run["action"]["result"]["control_assertion"]},
+               },
     )
 
 
@@ -3663,10 +3681,7 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
     pending_run = dict(run)
     action = dict(run["action"])
     done_run = dict(run, action=actions_mod.complete(
-        action, summary=f"run.{op}",
-        control_assertion=cli._control_assertion(
-            ctx, f"run.{op}", writer_mod.owner_ref("session", key, scope),
-            action, [f"run:{run_id}"])))
+        action, summary=f"run.{op}"))
     if op == "finish":
         done_run["closing"] = dict(done_run.get("closing") or {},
                                    record_group=sorted(set(required_group)))
@@ -3784,7 +3799,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
                                               "reason": "normal closing record group cannot be completed",
                                               "at": records.now_str()}))
         else:
-            raise DefinitionError("WF_SEMANTIC_DECISION", {
+            raise DefinitionError("WF_ACTION_INCOMPLETE", {
                 "reason": "run was closed by a different command",
                 "closing_mode": recorded_mode, "invoked": op, "expected": expected_op,
                 "exits": [f"用 `run {expected_op}` 续做这次结案的记录组提交",
@@ -4029,7 +4044,12 @@ def finish(ctx, args):
                 bad_tasks.append({"step": step_id, "task": task_id,
                                   "reason": persisted.get("reason") or "archive not persisted"})
         if unsatisfied or illegal_skips or bad_tasks or missing_outputs:
-            raise DefinitionError("WF_SEMANTIC_DECISION",
+            # 未完成步骤/缺产物是 AI 能补做的动作（next 也这么写），不是"由人裁定"；
+            # 只有任务 finish 本身由人调用（2026-12-03 盲审 F4）。
+            _code = ("WF_OUTPUT_MISSING" if missing_outputs
+                     and not (unsatisfied or illegal_skips or bad_tasks)
+                     else "WF_ACTION_INCOMPLETE")
+            raise DefinitionError(_code,
                                   {"reason": "instance is not ready to finish normally",
                                    "unsatisfied_steps": unsatisfied,
                                    "illegal_skips": illegal_skips,
@@ -4256,7 +4276,7 @@ def terminate(ctx, args):
             raise DefinitionError("WF_PATH_INVALID", {"reason": "plan file missing", "path": plan_path})
         plan = [loaded] if isinstance(loaded, dict) else loaded
         if not isinstance(plan, list):
-            raise DefinitionError("WF_SEMANTIC_DECISION",
+            raise DefinitionError("WF_RECORD_INVALID",
                                   {"reason": "plan must be an array of {object, decision_ref, reason}"})
     # 机制稿 §7.4「…授权持久化、释放」：实例记录组的提交授权与 `run finish` 同形（`--decision`）。
     # 空计划的合法形态（实例一步未展开）没有任务条目可承载内联 `decision_ref`；缺该通道时
@@ -4380,7 +4400,7 @@ def terminate(ctx, args):
             problems.append({"reason": "plan names tasks that are not part of this run",
                              "unknown": unknown, "generated": generated})
         if problems:
-            raise DefinitionError("WF_SEMANTIC_DECISION",
+            raise DefinitionError("WF_RECORD_INVALID",
                                   {"reason": "termination plan is incomplete or invalid",
                                    "problems": problems},
                                   next_="按 problems 补齐计划后重入；本次未写入任何记录")
@@ -4516,7 +4536,7 @@ def terminate(ctx, args):
                "step_results": run["step_results"], "persisted": persisted,
                "write_release": write_release,
                "record": record_rel, "commit": commit_result,
-               "control_assertion": (run["action"].get("result") or {}).get("control_assertion")},
+               },
     )
 
 
@@ -4632,10 +4652,7 @@ def resume(ctx, args):
         # `paused_reason` 留作历史（历史事实不抹）；`paused=false` 是权威
         run = dict(run, paused=False, resumed=resumed,
                    action=actions_mod.complete(
-                       action, summary="run.resume",
-                       control_assertion=cli._control_assertion(
-                           ctx, "run.resume", writer_mod.owner_ref("session", key, scope),
-                           action, [f"run:{run_id}"])))
+                       action, summary="run.resume"))
         records.write_json(run_path(ctx.root, run_id), run)
     stale = [step for step in RESUME_STEPS if not _resume_step_done(ctx, run_id, step)]
     if stale:
@@ -4653,7 +4670,7 @@ def resume(ctx, args):
         facts={"run": run_id, "paused": False, "resumed": run["resumed"],
                "cursor": run.get("cursor"),
                "current_task_paused": _current_task_paused(ctx, run),
-               "control_assertion": run["action"]["result"]["control_assertion"]},
+               },
     )
 
 

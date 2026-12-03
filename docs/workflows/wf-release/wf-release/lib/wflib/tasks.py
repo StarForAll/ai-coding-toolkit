@@ -548,6 +548,40 @@ def human_id_conflict(plan, execution=None):
     return ids, pairs, exits
 
 
+def _plan_q_visible_lines(text):
+    """PRD 里**可当 plan-q 使用位点**的可见行（唯一口径，两个提取器共用）。
+
+    排除：代码围栏、引用块、HTML 注释。注释是对格式本身的说明/讨论（模板 `prd.md` 就写着
+    `plan-q-<n>：`），不是使用位点——2026-12-03 盲审：只修 near 侧会让同一段注释在提取侧
+    被当成真问题并硬阻断批准。
+    """
+    in_fence = False
+    in_comment = False
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if in_comment:
+            if "-->" in line:
+                in_comment = False
+            continue
+        if "<!--" in line:
+            head, _, tail = line.partition("<!--")
+            if "-->" in tail:
+                line = head + tail.split("-->", 1)[1]
+            else:
+                in_comment = True
+                line = head
+        if not line.strip():
+            continue
+        if line.lstrip().startswith(">"):
+            continue
+        yield line
+
+
 def near_plan_q_lines(text):
     """含 `plan-q-` 但不匹配规范起始行的行（近似格式，不静默丢弃）。
 
@@ -555,34 +589,92 @@ def near_plan_q_lines(text):
     这里收集可见行，供批准 facts 与 warning 投影；不改提取结果（仍只认 PLAN_Q_RE）。
     """
     found = []
-    in_fence = False
-    for line in (text or "").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence or line.lstrip().startswith(">"):
-            continue
+    for line in _plan_q_visible_lines(text):
         if "plan-q-" in line and not PLAN_Q_RE.match(line):
-            found.append(stripped[:200])
+            found.append(line.strip()[:200])
     return found
 
 
-def extract_plan_questions(text):
-    """PRD 正文的 `plan-q-<n>：` 起始行（允许列表/编号/标题前缀；排除代码围栏与引用块）。"""
-    found = []
-    if not text:
-        return found
+
+def plan_q_markup_problems(text):
+    """未闭合的 HTML 注释/代码围栏会让 plan-q 提取静默变空（fail-open）：显式报错。
+
+    2026-12-03 盲审：PRD 漏写 `-->` 时，其后的真问题既不被提取也不进 near 列表，
+    批准会按"无待决问题"通过——必须把"格式坏了"当输入不合法拒绝。
+    """
+    problems = []
     in_fence = False
-    for line in text.splitlines():
+    fence_line = None
+    in_comment = False
+    comment_line = None
+    for number, line in enumerate((text or "").splitlines(), 1):
         stripped = line.strip()
+        if in_comment:
+            if "-->" in line:
+                in_comment = False
+            continue
         if stripped.startswith("```"):
-            in_fence = not in_fence
+            if in_fence:
+                in_fence = False
+                fence_line = None
+            else:
+                in_fence = True
+                fence_line = number
             continue
         if in_fence:
             continue
-        if line.lstrip().startswith(">"):
+        if "<!--" in line:
+            _head, _sep, _tail = line.partition("<!--")
+            if "-->" not in _tail:
+                in_comment = True
+                comment_line = number
+    if in_comment:
+        problems.append({"reason": "unterminated HTML comment (missing -->)", "line": comment_line})
+    if in_fence:
+        problems.append({"reason": "unterminated code fence (missing closing ```)", "line": fence_line})
+    return problems
+
+
+
+
+def plan_q_hidden_lines(text):
+    """注释/引用块里带真实编号的 plan-q 行：不参与提取，但要提示作者（不是硬阻断）。
+
+    机制稿 §1.3：对格式的讨论/示例不计入提取；注释或引用块里的 plan-q 都属"不可见"，
+    与"未闭合格式"不同——它是作者本意，但不该静默消失，也不该拦下已解决/示例。
+    """
+    hidden = []
+    in_comment = False
+    for number, line in enumerate((text or "").splitlines(), 1):
+        if in_comment:
+            if "-->" in line:
+                in_comment = False
+                if re.search(r"plan-q-\d+\s*[：:]", line.split("-->", 1)[0]):
+                    hidden.append(number)
+                continue
+            if re.search(r"plan-q-\d+\s*[：:]", line):
+                hidden.append(number)
             continue
+        if "<!--" in line:
+            _head, _sep, _tail = line.partition("<!--")
+            if "-->" in _tail:
+                if re.search(r"plan-q-\d+\s*[：:]", _tail.split("-->", 1)[0]):
+                    hidden.append(number)
+                continue
+            in_comment = True
+            if re.search(r"plan-q-\d+\s*[：:]", _tail):
+                hidden.append(number)
+            continue
+        if line.lstrip().startswith(">") and re.search(r"plan-q-\d+\s*[：:]", line):
+            hidden.append(number)
+    return hidden
+
+def extract_plan_questions(text):
+    """PRD 正文的 `plan-q-<n>：` 起始行（允许列表/编号/标题前缀；排除代码围栏、引用块与 HTML 注释）。"""
+    found = []
+    if not text:
+        return found
+    for line in _plan_q_visible_lines(text):
         match = PLAN_Q_RE.match(line)
         if match:
             found.append(f"plan-q-{int(match.group(1))}")
@@ -1362,9 +1454,11 @@ def curation_default(ctx, task):
     if not spec_mod.all_specs(ctx.root):
         return None          # 项目里根本没有规则 spec：spec_read_state 不要求声明
     planned = list(plan.get("touch_paths") or [])
-    matched, _unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
-    if matched:
-        return None          # 有命中的规则：仍须显式策展
+    matched, unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
+    if matched or unparsed:
+        # 有命中须显式策展；有不可解析的 spec 元数据也不能自动记 none——那会把
+        # "规则读不了"持久化成"无规则命中"的错误事实（盲13 P4）。
+        return None
     return {"at": records.now_str(),
             "purpose": "auto: 任务批准触碰面无规则 spec 命中（与 Check 同源重算）",
             "auto": True}
@@ -1509,11 +1603,27 @@ def startup_check(ctx, task=None, *, exclude_ids=()):
         findings.append({"step": "candidates", "status": "unknown",
                          "code": "WF_HISTORY_UNRESOLVED", "reason": f"active records unreadable: {exc}"})
     else:
-        if active:
+        # §1.3：执行候选**数量不得大于一**。已绑定/已排除当前对象时，`active` 是"第二个"
+        # 候选（任一即冲突）；旁观会话没有当前对象，恰好一个在途任务是正常状态，只有 ≥2
+        # 才是记录集不变量破坏（2026-12-03 交接盲走：旁观会话把单个在途任务报成红）。
+        _current_candidate = bool(
+            task is not None and task.get("status") == "in_progress"
+            and not task.get("paused") and not task.get("suspended"))
+        _excluded_candidate = False
+        for _excluded in exclude_ids or ():
+            _item = load_task(ctx.root, _excluded)
+            if (isinstance(_item, dict) and _item.get("status") == "in_progress"
+                    and not _item.get("paused") and not _item.get("suspended")):
+                _excluded_candidate = True
+                break
+        _conflict = (len(active) > 1
+                     or (bool(active) and (_current_candidate or _excluded_candidate)))
+        if _conflict:
             findings.append({"step": "candidates", "status": "blocked",
                              "code": "WF_RECORD_INVALID", "others": active})
         else:
-            findings.append({"step": "candidates", "status": "ok"})
+            findings.append({"step": "candidates", "status": "ok",
+                             **({"active": active} if active else {})})
     if task is not None:
         blockers = dependency_blockers(ctx.root, task)
         findings.append({"step": "graph", "status": "blocked" if blockers else "ok", "unmet": blockers})
@@ -1645,14 +1755,16 @@ def work_satisfied_fact(ctx, task):
                 "exits": ["回 Plan 补验收项（含判据与验证/人判消费），重新 task-approve 后重试"]}
         return True, None, {"mode": "investigation",
                             "acceptance_ids": [item.get("id") for item in acceptance]}
-    from . import check as check_mod
-
-    paths = check_mod.object_paths(ctx, task)
-    existing = [path for path in paths if os.path.exists(join(ctx.root, path))]
+    # 只认**归属本任务的实际交付**（e 桶 + 已确认 expand 的 f 桶），不把只读策展的 spec
+    # 或锚点输入当成产物：`delivery_set.paths` 含未释放的策展路径（供指纹/材料消费），
+    # 用它在零交付时也能让本门通过（2026-12-03 盲审实测）。
+    delivery = scope.delivery_set(ctx.root, task, receipts=task_receipts(ctx.root))
+    attributed = sorted(set(delivery["buckets"]["e"]) | set(delivery["buckets"]["covered_f"]))
+    existing = [path for path in attributed if os.path.exists(join(ctx.root, path))]
     if not existing:
         # P2-2：纯删除/改名的交付同样成立——触碰路径上有归属本任务的删除/改名事实即可
         receipts = task_receipts(ctx.root)
-        removed = [path for path in paths
+        removed = [path for path in attributed
                    if not os.path.exists(join(ctx.root, path))
                    and _removal_attributed(ctx, path, task, receipts)]
         if removed:
@@ -1661,6 +1773,9 @@ def work_satisfied_fact(ctx, task):
         if lineage_fact:
             return True, None, lineage_fact
         exits = ["本任务仍有未交付的批准触碰面：实施剩余面后重跑 task-check（暂停时先 task-resume）",
+                 "交付已由人手工提交：用 `task-attribute --task <id> --commit <sha>` 登记归属后重跑 task-check",
+                 "查完确认本任务不需要改动任何文件：回 Plan 用 `task-replan` 收窄触碰面（或改成纯调查任务，"
+                 "以验收项为成果）后重新批准、重新开工",
                  "若剩余面确由返工交付覆盖：核对 R 的交付路径与 T 的触碰面（谱系放行要求 R 全部归档"
                  "且每个触碰面都有 R 的交付路径）"]
         facts = {"reason": "no delivered artifact found in workspace"}
@@ -1669,6 +1784,24 @@ def work_satisfied_fact(ctx, task):
             exits.insert(0, "返工集合尚未全部归档或交付未覆盖全部触碰面：完成剩余返工/续做后重跑 task-check")
         return False, "WF_CHECK_FAILED", dict(facts, exits=exits)
     return True, None, {"objects": existing}
+
+
+
+def _blocking_facts(blocking):
+    """聚合阻断的 facts：把首个缺失项的具体 exits 提到顶层。
+
+    文本渲染器的「出口:」优先读 facts.exits；不提上来就会打印码级通用文案，
+    与本次可执行的 next 冲突（2026-12-03 盲审）。
+    """
+    facts = {"missing": blocking}
+    first = blocking[0] if blocking else {}
+    exits = ((first.get("facts") or {}).get("exits") if isinstance(first, dict) else None)
+    if isinstance(exits, (list, tuple)) and exits:
+        facts["exits"] = list(exits)
+    next_text = (first.get("next") if isinstance(first, dict) else None) or (exits[0] if isinstance(exits, (list, tuple)) and exits else None)
+    if next_text:
+        facts["next"] = next_text
+    return facts
 
 
 def pending_delivery_paths(ctx, task):
@@ -1769,7 +1902,7 @@ def archive_precheck(ctx, task):
                if item.get("id") != "task.changes-persisted" and item.get("status") == "missing"]
     if missing:
         return {"ok": False, "code": missing[0].get("code") or "WF_CHECK_FAILED",
-                "facts": {"missing": missing, "all": findings},
+                "facts": dict(_blocking_facts(missing), all=findings),
                 "blocking": [{"stage": "steps", "id": item.get("id"), "code": item.get("code"),
                               "facts": item.get("facts")} for item in missing]}
     # 与 `changes_persisted_fact` 同一桶与同一覆盖口径（D1 提取为共享函数）：
@@ -1811,12 +1944,6 @@ def _owner(holder):
     return writer_mod.owner_ref(holder.get("kind"), holder.get("id"), holder.get("scope"))
 
 
-def _assertion(ctx, operation, holder, action, evidence_refs=None):
-    from . import cli
-
-    return cli._control_assertion(ctx, operation, _owner(holder), action, evidence_refs)
-
-
 def _start_task_action(ctx, path, task, operation, holder, inputs, steps, targets=None):
     action = actions.new_action(
         operation,
@@ -1834,10 +1961,7 @@ def _start_task_action(ctx, path, task, operation, holder, inputs, steps, target
 
 
 def _finish_task_action(ctx, path, task, operation, holder, inputs, action, evidence_refs=None):
-    from . import cli
-
-    assertion = _assertion(ctx, operation, holder, action, evidence_refs)
-    action = actions.complete(action, summary=operation, control_assertion=assertion)
+    action = actions.complete(action, summary=operation)
     task = dict(task)
     task["action"] = action
     task["write_mark"] = {
@@ -1851,7 +1975,7 @@ def _finish_task_action(ctx, path, task, operation, holder, inputs, action, evid
                        "scope_digest": action.get("inputs_digest")},
     }
     save_task(ctx.root, path, task)
-    return task, assertion
+    return task
 
 
 def write_scope(ctx, task_id):
@@ -2184,7 +2308,7 @@ def cmd_task_new(ctx, args):
         updated = _run_creation_steps(ctx, key, session, updated, action)
 
         # ③ 结案：步骤后置 + 目标完整性全部核过才允许 done
-        assertion = _finish_writer_action(ctx, updated, "task.create",
+        _finish_writer_action(ctx, updated, "task.create",
                                           [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
                                            f".wf/session-bindings/{key}.json"])
     return codes.result(
@@ -2199,8 +2323,7 @@ def cmd_task_new(ctx, args):
             "generation": updated.get("generation"),
             "instance_id": instance_id,
             "template_files": sorted(os.listdir(directory)) if os.path.isdir(directory) else [],
-            "control_assertion": assertion,
-        },
+            },
     )
 
 
@@ -2275,7 +2398,7 @@ def _advance_writer_steps(ctx, record, step_ids):
 
 
 def _finish_writer_action(ctx, record, operation, evidence_refs):
-    """父动作结案：核后置、生成 control_assertion、写 write_mark。"""
+    """父动作结案：核后置、写 write_mark。"""
     record = dict(record)
     action = record.get("action") or {}
     pending = [step.get("id") for step in action.get("steps") or []
@@ -2296,8 +2419,7 @@ def _finish_writer_action(ctx, record, operation, evidence_refs):
                             {"reason": "step postcondition missing at completion", "steps": stale,
                              "task": task_id},
                             next_="重入以重建缺失后置；不据步骤字段判完成")
-    assertion = _assertion(ctx, operation, record.get("holder") or {}, action, evidence_refs)
-    done = actions.complete(action, summary=operation, control_assertion=assertion)
+    done = actions.complete(action, summary=operation)
     record["action"] = done
     from . import cli
 
@@ -2307,7 +2429,6 @@ def _finish_writer_action(ctx, record, operation, evidence_refs):
         done.get("head_before"), ["task"], done,
     )
     writer_mod.save(ctx.root, record)
-    return assertion
 
 
 def _intent_targets(action):
@@ -2442,7 +2563,7 @@ def _resume_task_create(ctx, key, session, record, action):
     record = _run_creation_steps(ctx, key, session, record, action)
     directory = task_dir(ctx.root, task_id)
     task = load_task(ctx.root, task_id) or {}
-    assertion = _finish_writer_action(ctx, record, "task.create",
+    _finish_writer_action(ctx, record, "task.create",
                                       [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
                                        f".wf/session-bindings/{key}.json"])
     binding = session_mod.load_binding(ctx.root, key) or {}
@@ -2457,7 +2578,7 @@ def _resume_task_create(ctx, key, session, record, action):
                "kind": task.get("kind"),
                "instance_id": binding.get("instance_id"),
                "resumed": True,
-               "control_assertion": assertion},
+               },
     )
 
 def acceptance_change(previous_plan, block):
@@ -2949,9 +3070,17 @@ def cmd_task_approve(ctx, args):
 
     task_id = args.value("--task")
     decision_path = args.value("--decision")
-    if not task_id or not decision_path:
-        raise TaskError("WF_USAGE_INVALID", {"reason": "task-approve requires --task <id> --decision <path>"})
-    decisions = cli._load_decision(decision_path)
+    from_draft = args.value("--from-draft")
+    quote = args.value("--quote")
+    if decision_path and from_draft:
+        raise TaskError("WF_USAGE_INVALID", {"reason": "--decision 与 --from-draft 互斥"})
+    if not task_id or (not decision_path and not from_draft):
+        raise TaskError("WF_USAGE_INVALID",
+                        {"reason": "task-approve requires --task <id> --decision <path> 或 --from-draft <草稿> --quote <原话>"})
+    if from_draft and not str(quote or "").strip():
+        raise TaskError("WF_RECORD_INVALID", {"reason": "--from-draft requires --quote（人的原话）"})
+    decisions = (cli._decisions_from_draft(from_draft, quote, task_id)
+                 if from_draft else cli._load_decision(decision_path))
     task = _load_or_fail(ctx, task_id)
     write_scope(ctx, task_id)
     inputs = ctx.inputs()
@@ -2999,7 +3128,7 @@ def cmd_task_approve(ctx, args):
                           "或改用 task-replan → task-approve → task-start"]})
         with _replan_failure_facts(ctx, path, replan_combined):
             if task.get("status") not in ("not_started", "in_progress") or task.get("phase") != "plan":
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_ACTION_INCOMPLETE",
                                 {"reason": "approval only in plan phase",
                                  "status": task.get("status"), "phase": task.get("phase"),
                                  "exits": ["回 Plan：`task-replan --decision <文件>` → `task-approve --decision <文件>` → `task-start`",
@@ -3026,14 +3155,14 @@ def cmd_task_approve(ctx, args):
                         if isinstance(item, dict) and item.get("choice") not in _known_choices
                         and not _answers_plan_q(item)]
             if _unknown:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "unknown decision choice in approval file",
                                  "unknown": _unknown, "known": sorted(_known_choices),
                                  "hint": "分级写在批准决定的 plan 里：{choice=approve, plan:{complexity:...}}"},
                                 next_="改决定文件后重新批准（未知 choice 一律拒绝，不猜意图）")
             approvals = [item for item in decisions if item.get("choice") in APPROVE_CHOICES]
             if not approvals:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "no approval decision", "choices": [item.get("choice") for item in decisions],
                                  "accepted": list(APPROVE_CHOICES)},
                                 next_="用 choice=approve 的决定重新批准")
@@ -3045,14 +3174,16 @@ def cmd_task_approve(ctx, args):
             if not declared_digest:
                 raise TaskError("WF_APPROVAL_MISSING",
                                 {"reason": "approval decision lacks object_digest (PRD digest)",
-                                 "expected_prd_digest": prd_sha},
+                                 "expected_prd_digest": prd_sha,
+                                 "exits": ["按当前 PRD 重新出批准决定（`task-approve --draft` 会预填摘要）后重试"]},
                                 next_="按当前 PRD 重新出批准决定：`task-approve --draft` 会预填摘要；"
                                       "入口不代填——人对 PRD 的批准留痕不可替代")
             if declared_digest != prd_sha:
                 raise TaskError("WF_APPROVAL_MISSING",
                                 {"reason": "approval decision does not cover the current PRD",
                                  "decision_digest": declared_digest, "current_digest": prd_sha,
-                                 "expected_prd_digest": prd_sha},
+                                 "expected_prd_digest": prd_sha,
+                                 "exits": ["用当前 PRD 的摘要（expected_prd_digest）重写批准决定后重试"]},
                                 next_="针对当前 PRD 重新出批准决定（object_digest 应为 expected_prd_digest；"
                                       "入口不代填——人对 PRD 的批准留痕不可替代）")
             declared_artifacts = approval.get("artifacts")
@@ -3070,7 +3201,8 @@ def cmd_task_approve(ctx, args):
                                  "expected_artifacts": {item["path"]: item["digest"]
                                                         for item in artifact_digests(
                                                             ctx.root, task, _artifact_names)},
-                                 "expected_prd_digest": prd_sha},
+                                 "expected_prd_digest": prd_sha,
+                                 "exits": ["按 expected_artifacts 补 `artifacts` 后重试（或重新取 --draft）"]},
                                 next_="重新生成草稿（task-approve --draft --complexity <light|complex>）后请人确认；"
                                       "手写决定时按 expected_artifacts 补 `artifacts`")
             changed_artifacts = artifact_drift(ctx.root, task, declared_artifacts, _artifact_names)
@@ -3080,7 +3212,8 @@ def cmd_task_approve(ctx, args):
                                  "changed": changed_artifacts,
                                  "expected_artifacts": {item["path"]: item["digest"]
                                                         for item in artifact_digests(
-                                                            ctx.root, task, _artifact_names)}},
+                                                            ctx.root, task, _artifact_names)},
+                                 "exits": ["按当前规划重新取 --draft 并请人确认后重试"]},
                                 next_="重新生成草稿（task-approve --draft --complexity <light|complex>）并按当前规划请人确认；"
                                       "答复之后新增或改写 design/implement 同样算没看过")
             # 摘要只绑内容：两份任务 PRD 字节相同时，光凭摘要无法说是哪一项。subject 是
@@ -3089,9 +3222,19 @@ def cmd_task_approve(ctx, args):
                 raise TaskError("WF_APPROVAL_MISSING",
                                 {"reason": "approval decision subject does not name this task",
                                  "subject": approval.get("subject"), "task": task_id,
-                                 "expected_prd_digest": prd_sha},
+                                 "expected_prd_digest": prd_sha,
+                                 "exits": ["在 subject 写明任务 id 后重试"]},
                                 next_="在 subject 写明任务 id（摘要相同不等于同一项任务）；"
                                       "`task-approve --draft` 已按此形态生成")
+            _markup = plan_q_markup_problems(prd_text)
+            if _markup:
+                # 机制稿 §1.3：plan-q 提取失败（格式不可靠）的出口是 WF_SEMANTIC_DECISION，
+                # 不是"模板占位未填"的 WF_TEMPLATE_INCOMPLETE——码表语义不能扩用。
+                raise TaskError("WF_RECORD_INVALID",
+                                {"reason": "plan-q markup malformed; questions cannot be extracted reliably",
+                                 "problems": _markup,
+                                 "exits": ["补齐 `-->` / ``` 后重新批准（未闭合格式会吞掉 plan-q）"]},
+                                next_="修好 PRD 的注释/围栏闭合再重试批准")
             questions = extract_plan_questions(prd_text)
             q_errors = question_errors(questions)
             if q_errors:
@@ -3099,6 +3242,7 @@ def cmd_task_approve(ctx, args):
                     "problems": q_errors,
                     "exits": ["把 plan-q 编号改成从 1 连续（这是 PRD 编辑问题，不需要人裁）"]})
             near = near_plan_q_lines(prd_text)
+            _hidden_q = plan_q_hidden_lines(prd_text)
             unanswered = unanswered_plan_questions(ctx.root, task, decisions)
             if unanswered:
                 raise TaskError("WF_SEMANTIC_DECISION", {"unanswered": unanswered},
@@ -3160,7 +3304,7 @@ def cmd_task_approve(ctx, args):
             if plan_decision is None:
                 plan_decision = {}
             if not isinstance(plan_decision, dict):
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "decision.plan must be an object", "plan": plan_decision})
             unconfirmed = []
             for key, value in plan_decision.items():
@@ -3169,7 +3313,7 @@ def cmd_task_approve(ctx, args):
                     unconfirmed.append(key)
                     continue
                 if not check(value):
-                    raise TaskError("WF_SEMANTIC_DECISION",
+                    raise TaskError("WF_RECORD_INVALID",
                                     {"reason": "invalid human-confirmed value", "key": key, "value": value})
             complexity = plan_decision.get("complexity") or inputs.get("complexity") or proposed
             if plan_decision.get("contract_changes") and complexity != "complex":
@@ -3209,7 +3353,9 @@ def cmd_task_approve(ctx, args):
                         "WF_SEMANTIC_DECISION",
                         {"reason": "complexity condition requires complex", "condition": reasons,
                          "downgrade_required": ["reason", "evidence"],
-                         "hint": "存量项目请先建 bootstrap 任务（建基线+项目配置）再开普通任务"},
+                         "exits": ["在批准决定的 plan.downgrade 里写 reason 与 evidence（人已确认的降级理由）后重批",
+                                   "按复杂分级批准：补齐 design/implement 与审查环境"]},
+                        next_="按人的降级决定补 plan.downgrade 后重新批准；不要用请求 inputs 补理由",
                     )
                 # 降级条目属批准后追加事实，不进 plan 版本哈希域（机制稿 §1.1）
                 downgrade_entry = {"downgrade": True, "reason": downgrade["reason"], "evidence": downgrade["evidence"]}
@@ -3290,7 +3436,7 @@ def cmd_task_approve(ctx, args):
 
             gates.write_receipt(task, "task.plan-approved", mode="once", projection=projection,
                                 rule_version=ctx.rule_version(), evidence_refs=[records.plain_digest(approval)])
-            task, assertion = _finish_task_action(
+            task = _finish_task_action(
                 ctx, path, task, "task.transition", holder,
                 {"task": task_id, "phase": "plan", "action": "approve", "plan_version": version}, action,
             )
@@ -3307,6 +3453,11 @@ def cmd_task_approve(ctx, args):
             _warnings = (_warnings or []) + [
                 "检测到未按规范起始行书写的 plan-q 行，未计入待决问题全集：" + "；".join(near[:3])
                 + "；若它们是待决问题，请改成 `plan-q-<n>：` 起始行后重批"]
+        if _hidden_q:
+            _warnings = (_warnings or []) + [
+                "检测到 HTML 注释/引用块里的 plan-q 行（不参与提取，批准界面看不到）：第 "
+                + ",".join(str(item) for item in _hidden_q[:5])
+                + " 行；若它们是待决问题，请移到可见起始行后重批"]
         if _direct:
             _warnings = (_warnings or []) + [
                 "存在无 verification_ids 的直接验收项：" + "、".join(_direct)
@@ -3334,7 +3485,6 @@ def cmd_task_approve(ctx, args):
                 "touch_paths": block["touch_paths"],
                 "acceptance_digest": plan["acceptance_digest"],
                 "verifications": [item.get("id") for item in block["verifications"]],
-                "control_assertion": assertion,
                 # P2-5：配置了复评提示键就让它们真的出现（提醒复评复杂度，不自动分类）
                 "complexity_hints": _complexity_hints(ctx.root),
             },
@@ -3649,7 +3799,7 @@ def _mechanical_revision(ctx, path, task, holder, decision, decisions):
               "old_version": plan["equivalences"][-1]["old_version"], "new_version": current_version}
     task, action = _start_task_action(ctx, path, task, "task.transition", holder, inputs,
                                       ["verify_synonymy", "record_equivalence"])
-    task, assertion = _finish_task_action(ctx, path, task, "task.transition", holder, inputs, action,
+    task = _finish_task_action(ctx, path, task, "task.transition", holder, inputs, action,
                                           evidence_refs=[records.plain_digest(decision)])
     normalized = normalized_plan_version(task)
     return codes.result(
@@ -3661,7 +3811,7 @@ def _mechanical_revision(ctx, path, task, holder, decision, decisions):
         facts={"mechanical": True, "old_version": plan["equivalences"][-1]["old_version"],
                "new_version": current_version, "normalized_version": normalized,
                "approved_version": plan.get("approved_version"),
-               "control_assertion": assertion},
+               },
     )
 
 
@@ -3825,9 +3975,12 @@ def cmd_task_start(ctx, args):
         # AI 处理完前置还得再跑一次（十六轮 b-4）。
         findings = gates.evaluate(ctx, task, "before_execute")
         spec_finding = next((item for item in findings if item.get("id") == "task.spec-loaded"), None)
+        _spec_unparsed = ((spec_finding or {}).get("facts") or {}).get("unparsed") or []
         blocking = [item for item in findings if item["status"] == "missing"]
         if blocking:
-            raise TaskError(blocking[0]["code"] or "WF_SEMANTIC_DECISION", {"missing": blocking})
+            raise TaskError(blocking[0]["code"] or "WF_SEMANTIC_DECISION",
+                            _blocking_facts(blocking),
+                            next_=_blocking_facts(blocking).get("next"))
         ignored_foreign = []
         unattributed_new = []
         if task.get("kind") == "ordinary":
@@ -3938,7 +4091,7 @@ def cmd_task_start(ctx, args):
             raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "start verifications missing before closing the action",
                              "missing": missing_evidence, "action": action.get("id")})
-        task, assertion = _finish_task_action(
+        task = _finish_task_action(
             ctx, path, task, "task.transition", holder, start_inputs, action,
         )
     return codes.result(
@@ -3947,15 +4100,24 @@ def cmd_task_start(ctx, args):
         position_=codes.position(scope="task", phase="execute", task_id=task_id,
                                  action_id=task["action"]["id"], action_state=task["action"]["state"]),
         next_="在批准触碰面内实施，然后 task-check",
-        facts={"baseline_head": task.get("baseline_head"), "entry_snapshot": entry,
-               "start_verifications": start_results, "control_assertion": assertion,
-               # 无关外来改动默认忽略（2026-12-02 人裁）：只报告，不阻断、不进交付；
+        warnings=([] if not _spec_unparsed else [
+            "spec 有不可解析条目（元数据/路径非法）：修 frontmatter（status=template|active|disabled 等）后重跑 task-start；"
+            "在此之前不会自动记 curation none"]),
+        # 快照完整落盘在 task.json；回显只给路径与摘要计数——全量逐路径摘要是锚点输入，
+        # 打印它不是消费点，默认安装树下会把 14KB 噪声塞进上下文（2026-12-03 盲审）。
+        facts={"baseline_head": task.get("baseline_head"),
+               "entry_snapshot": dict(entry, preexisting_digests={
+                   "count": len(entry.get("preexisting_digests") or {}),
+                   "note": "逐路径摘要已存任务记录，Check 从记录读取；回显不重打全量"}),
+               "entry_snapshot_digest": records.plain_digest(entry),
+               "start_verifications": start_results, # 无关外来改动默认忽略（2026-12-02 人裁）：只报告，不阻断、不进交付；
                # 开工后新出现的面外路径单列（Check 会要求扩面/排除；开工入口只报告）
                "ignored_foreign": ignored_foreign,
                "unattributed_new": unattributed_new,
                # 命中集与读取状态在开工即可见（机制稿 §2.3：start 只报事实、不提前阻断；
                # 2026-11-30 盲审 1-2 补：此前只在 Check 才看到 matched，开工显示 complete）。
                "spec": (spec_finding or {}).get("facts"),
+               "spec_unparsed": _spec_unparsed,
                "curation_default": (task.get("curation_declared_none")
                                     if isinstance(task.get("curation_declared_none"), dict)
                                     and task["curation_declared_none"].get("auto") else None)},
@@ -4029,7 +4191,7 @@ def _combined_replan_invalidate(ctx, path, task, holder, decision, task_id):
     refs.append(records.plain_digest(decision))
     action["decision_refs"] = refs
     task["action"] = action
-    task, _assertion = _finish_task_action(ctx, path, task, "task.transition", holder,
+    task = _finish_task_action(ctx, path, task, "task.transition", holder,
                                            {"task": task_id, "to": "plan", "via": "combined-replan"}, action)
     return task
 
@@ -4147,7 +4309,7 @@ def cmd_task_replan(ctx, args):
         refs.append(records.plain_digest(decision))
         action["decision_refs"] = refs
         task["action"] = action
-        task, assertion = _finish_task_action(ctx, path, task, "task.transition", holder,
+        task = _finish_task_action(ctx, path, task, "task.transition", holder,
                                               {"task": task_id, "to": "plan"}, action)
     return codes.result(
         "WF_OK",
@@ -4155,7 +4317,7 @@ def cmd_task_replan(ctx, args):
         position_=codes.position(scope="task", phase="plan", task_id=task_id),
         next_="重新批准规划（task-approve）后 task-start 再入 Execute",
         facts={"note": "原有批准与检查留历史但当前无效；baseline_head 不变",
-               "curation_declared_none_cleared": cleared_none, "control_assertion": assertion},
+               "curation_declared_none_cleared": cleared_none, },
     )
 
 
@@ -4181,14 +4343,14 @@ def cmd_task_pause(ctx, args):
         handoff["pending"] = list(handoff.get("pending") or []) + ([{"reason": reason}] if reason else [])
         task, action = _start_task_action(ctx, path, task, "task.pause", holder,
                                           {"task": task_id, "reason": reason}, ["pause"])
-        task, assertion = _finish_task_action(ctx, path, task, "task.pause", holder,
+        task = _finish_task_action(ctx, path, task, "task.pause", holder,
                                               {"task": task_id, "reason": reason}, action)
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_="本会话仍持有写权：要继续就 task-resume；要交接：保持 held 直接 writer-handover begin"
                               "（不要先 release，否则 begin 会报 handover requires held writer）；"
                               "要单纯离场（不交接）：先 writer release，或用 stop 处置保留 WIP——不要让写权被已消失的会话占住",
-                        facts={"control_assertion": assertion, "holds_writer": True})
+                        facts={"holds_writer": True})
 
 
 def cmd_task_resume(ctx, args):
@@ -4247,14 +4409,13 @@ def cmd_task_resume(ctx, args):
         task["paused"] = False
         task, action = _start_task_action(ctx, path, task, "task.transition", holder,
                                           {"task": task_id, "action": "resume"}, ["resume"])
-        task, assertion = _finish_task_action(ctx, path, task, "task.transition", holder,
+        task = _finish_task_action(ctx, path, task, "task.transition", holder,
                                               {"task": task_id, "action": "resume"}, action)
     check = task.get("check") or {}
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_="继续当前阶段",
-                        facts={"control_assertion": assertion,
-                               # 交接/暂停后的恢复：既有 Check 若锚点未失效仍 usable，
+                        facts={# 交接/暂停后的恢复：既有 Check 若锚点未失效仍 usable，
                                # 接收方/恢复方可沿用（不强制重跑）；要新证据时再跑一次 task-check。
                                "check_usable_note": ("既有 Check 结果沿用（锚点未失效即有效，跨交接同样适用）；"
                                                       "需要新证据或旧 Check 已失效时重跑 task-check"
@@ -4324,7 +4485,7 @@ def _structured_debug_declaration(structured):
         dedupe.append({"check_id": str(pair.get("check_id")),
                        "verification_id": str(pair.get("verification_id"))})
     if len(dedupe) > counted:
-        raise TaskError("WF_SEMANTIC_DECISION", {"reason": "dedupe_refs exceed counted"})
+        raise TaskError("WF_RECORD_INVALID", {"reason": "dedupe_refs exceed counted"})
     return {"verification_id": str(vid), "counted": counted,
             "evidence_refs": evidence, "dedupe_refs": dedupe}
 
@@ -4416,7 +4577,7 @@ def _apply_debug_inputs(task, decisions, root=None, threshold=None):
                                  "exits": [f"把倍数改成当前已达的 {reached}（或更小）后重跑",
                                            "确实要提前裁时，先让失败累计到该倍数再重跑"]})
             if not decisions_mod.accepts("debug_ruling", decision.get("choice")):
-                raise TaskError("WF_SEMANTIC_DECISION", {"subject": subject,
+                raise TaskError("WF_RECORD_INVALID", {"subject": subject,
                                                          "reason": "ruling choice must be 同一问题/不同问题"})
             if _debug_idempotency_key(decision) not in {_debug_idempotency_key(item) for item in rulings}:
                 rulings.append(decision)
@@ -4425,7 +4586,7 @@ def _apply_debug_inputs(task, decisions, root=None, threshold=None):
     for entry in declarations:
         refs = entry.get("evidence_refs") or []
         if not refs:
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_RECORD_INVALID",
                             {"reason": "declaration requires evidence_refs", "verification_id": entry.get("verification_id")})
         for pair in entry.get("dedupe_refs") or []:
             if pair.get("check_id") not in known_checks:
@@ -4474,12 +4635,12 @@ def cmd_task_curate(ctx, args):
             task["curation_declared_none"] = {"at": records.now_str(), "purpose": purpose}
             task, action = _start_task_action(ctx, path, task, "task.curate", holder,
                                               {"task": task_id, "spec": None, "purpose": purpose}, ["record"])
-            task, assertion = _finish_task_action(ctx, path, task, "task.curate", holder,
+            task = _finish_task_action(ctx, path, task, "task.curate", holder,
                                                   {"task": task_id, "spec": None, "purpose": purpose},
                                                   action, evidence_refs=[])
         facts = {"curation_declared_none": task["curation_declared_none"],
                  "matched": [entry.get("path") for entry in matched],
-                 "control_assertion": assertion}
+                 }
         if matched:
             # 声明不覆盖命中：start 不提前阻断（机制稿 §2.3），但必须让调用方看见；
             # Check 的覆盖核对仍会按命中逐条阻断（设计稿 §6.2）。
@@ -4528,13 +4689,13 @@ def cmd_task_curate(ctx, args):
                       "specs": [entry["path"] for entry in curation if entry.get("path") in raw_paths],
                       "purpose": purpose}
             task, action = _start_task_action(ctx, path, task, "task.curate", holder, inputs, ["record"])
-            task, assertion = _finish_task_action(ctx, path, task, "task.curate", holder, inputs, action,
+            task = _finish_task_action(ctx, path, task, "task.curate", holder, inputs, action,
                                                   evidence_refs=[entry["path"] for entry in curation
                                                                  if entry.get("path") in raw_paths])
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                             position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                             next_="逐条读取正文：wf.py spec --file <path>",
-                            facts={"curation": curation, "control_assertion": assertion})
+                            facts={"curation": curation, })
 
     with lock.acquire(ctx.root, holder_hint="task-curate"):
         _record, holder = require_held_for(ctx, task_id)
@@ -4566,12 +4727,12 @@ def cmd_task_curate(ctx, args):
         task["curation"] = curation
         inputs = {"task": task_id, "spec": normalized, "purpose": purpose}
         task, action = _start_task_action(ctx, path, task, "task.curate", holder, inputs, ["record"])
-        task, assertion = _finish_task_action(ctx, path, task, "task.curate", holder, inputs, action,
+        task = _finish_task_action(ctx, path, task, "task.curate", holder, inputs, action,
                                               evidence_refs=[normalized])
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_="读取正文：wf.py spec --file <path>",
-                        facts={"curation": curation, "control_assertion": assertion})
+                        facts={"curation": curation, })
 
 
 def check_next_hint(task, check, ctx=None):
@@ -4837,7 +4998,7 @@ def _single_verification(ctx, task_id, verification_id):
                                        "再重跑 task-check"]},
                             next_="先 baseline-apply 预览+人批首次基线内容，再 Check")
         if task.get("status") != "in_progress":
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "check requires in_progress", "status": task.get("status"),
                              "exits": ["任务未开工：先 task-start（已批准规划）",
                                        "任务已暂停/挂起：先恢复到 in_progress",
@@ -4876,7 +5037,7 @@ def _single_verification(ctx, task_id, verification_id):
                                           {"task": task_id, "verification": verification_id,
                                            "status": entry.get("status")},
                                           ["run", "record"])
-        fresh, assertion = _finish_task_action(ctx, path, fresh, "task.verify_run", holder,
+        fresh = _finish_task_action(ctx, path, fresh, "task.verify_run", holder,
                                               {"task": task_id, "verification": verification_id,
                                                "status": entry.get("status")}, action,
                                               evidence_refs=[entry.get("evidence_ref") or verification_id])
@@ -4890,7 +5051,7 @@ def _single_verification(ctx, task_id, verification_id):
         facts={"task": task_id, "verification": verification_id,
                "run": entry, "runs": len(execution["verification_runs"]),
                "check": fresh.get("check"), "anchor_unchanged": True,
-               "control_assertion": assertion},
+               },
     )
 
 
@@ -5124,14 +5285,14 @@ def cmd_task_check(ctx, args):
                 and _snapshot.get("plan_version") != _current_plan
                 and _snapshot_paths != _current_paths
                 and not (task.get("plan") or {}).get("equivalences")):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "plan changed after the task entered execute; rerun task-start",
                              "snapshot_plan": _snapshot.get("plan_version"),
                              "current_plan": _current_plan,
                              "exits": ["完成 replan+重批后重新 `task-start`，再 Check/归档"]},
                             next_="重新 task-start 刷新范围快照后再 Check")
         if task.get("status") != "in_progress":
-            raise TaskError("WF_SEMANTIC_DECISION", {"reason": "check requires in_progress", "status": task.get("status"),
+            raise TaskError("WF_ACTION_INCOMPLETE", {"reason": "check requires in_progress", "status": task.get("status"),
                                                      "exits": ["任务未开工：先 task-start（已批准规划）",
                                                                "任务已暂停/挂起：先恢复到 in_progress",
                                                                "任务已归档/放弃：不能重跑 Check"]})
@@ -5157,7 +5318,9 @@ def cmd_task_check(ctx, args):
         findings = gates.evaluate(ctx, task, "before_check")
         blocking = [item for item in findings if item["status"] == "missing"]
         if blocking:
-            raise TaskError(blocking[0]["code"] or "WF_SEMANTIC_DECISION", {"missing": blocking})
+            raise TaskError(blocking[0]["code"] or "WF_SEMANTIC_DECISION",
+                            _blocking_facts(blocking),
+                            next_=_blocking_facts(blocking).get("next"))
         try:
             state = check_mod.run_check_scope(ctx, task, decisions, review_notes,
                                               exclusion_entries=exclusion_entries)
@@ -5233,7 +5396,7 @@ def cmd_task_check(ctx, args):
             knowledge_default = light_knowledge_default(task)
             if knowledge_default:
                 task["knowledge"] = knowledge_default
-        task, assertion = _finish_task_action(ctx, path, task, "task.check", holder, inputs, action,
+        task = _finish_task_action(ctx, path, task, "task.check", holder, inputs, action,
                                               evidence_refs=[check["id"]])
     if code:
         raise TaskError(code, dict(facts, check=check["id"]))
@@ -5249,7 +5412,6 @@ def cmd_task_check(ctx, args):
                # 已读但过期/extracted 的 spec 是事实面（2026-12-01 盲审 #4）：Check 不阻断，
                # 但 AI 与 finish 人判都要看得见——成功 facts 也回显同一份覆盖核对。
                "spec": check.get("spec_review"),
-               "control_assertion": assertion,
                # vendor_dirty 消费点（2026-11-21 批C）：框架自有改动不入交付/审查，但必须可见——
                # 非阻断；出现时由人确认归属（回源仓库立项），不能悄悄并入业务任务。
                "vendor_dirty": facts.get("vendor_dirty") or [],
@@ -5385,7 +5547,7 @@ def cmd_task_knowledge(ctx, args):
         if decision == "updated" and not changes:
             changes = knowledge_changes_from_activity(task)
             if not changes:
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "updated requires --changes or a recorded spec-update activity",
                     "knowledge_activity": task.get("knowledge_activity") or [],
                     "exits": ["补 --changes <文件>（形状见 wf help task-knowledge）",
@@ -5400,13 +5562,13 @@ def cmd_task_knowledge(ctx, args):
                             projection=gates.compute_P(ctx, task, "task.knowledge-disposed",
                                                        rule_version=ctx.rule_version()),
                             rule_version=ctx.rule_version())
-        task, assertion = _finish_task_action(ctx, path, task, "task.knowledge-dispose", holder, inputs, action)
+        task = _finish_task_action(ctx, path, task, "task.knowledge-dispose", holder, inputs, action)
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_="finish 前核对",
                         facts={"knowledge": task["knowledge"],
                                "changes_derived_from_activity": derived_from_activity,
-                               "control_assertion": assertion})
+                               })
 
 
 def cmd_task_retrospect(ctx, args):
@@ -5433,7 +5595,7 @@ def cmd_task_retrospect(ctx, args):
                             next_="归档后只经人确认的 repair 修记录")
         conclusion = evidence.get("conclusion") if isinstance(evidence, dict) else None
         if not conclusion:
-            raise TaskError("WF_SEMANTIC_DECISION", {"reason": "retrospective conclusion missing"})
+            raise TaskError("WF_RECORD_INVALID", {"reason": "retrospective conclusion missing"})
         task["retrospective"] = {"required": required, "evidence": evidence, "conclusion": conclusion}
         inputs = {"task": task_id, "required": required}
         task, action = _start_task_action(ctx, path, task, "task.retrospect", holder, inputs, ["record"])
@@ -5441,12 +5603,14 @@ def cmd_task_retrospect(ctx, args):
                             projection=gates.compute_P(ctx, task, "task.retrospective-done",
                                                        rule_version=ctx.rule_version()),
                             rule_version=ctx.rule_version(), evidence_refs=[evidence_path])
-        task, assertion = _finish_task_action(ctx, path, task, "task.retrospect", holder, inputs, action,
+        task = _finish_task_action(ctx, path, task, "task.retrospect", holder, inputs, action,
                                               evidence_refs=[evidence_path])
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_="继续 Finish", facts={"retrospective": task["retrospective"],
-                                                    "control_assertion": assertion})
+                                                    })
+
+
 
 
 def cmd_task_attribute(ctx, args):
@@ -5454,8 +5618,29 @@ def cmd_task_attribute(ctx, args):
 
     task_id = args.value("--task")
     commit = args.value("--commit")
+    decision_path = args.value("--decision")
     if not task_id or not commit:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-attribute requires --task <id> --commit <oid>"})
+    from . import cli as cli_mod
+    if decision_path:
+        decisions = cli_mod._load_decision(
+            decision_path, require_human=False,
+            fields=("source", "at", "subject", "choice", "reason"))
+        decision = decisions[0] if decisions else {}
+    else:
+        # 归属是 AI 可自决的事实面（机制稿 §4.2：按快照/提交/WIP 证据自己核实）：
+        # 无决定文件时按提交事实记一条 ai:* 来源；证据冲突才要人签。
+        decision = {"source": "ai:task-attribute", "at": records.now_str(),
+                    "subject": f"attribute {commit} to {task_id}",
+                    "choice": "attributed",
+                    "reason": "按提交存在与 trailer/路径事实归属（无冲突）"}
+    _source = str(decision.get("source") or "")
+    if not (_source.startswith("human") or _source.startswith("ai")):
+        raise TaskError("WF_RECORD_INVALID",
+                        {"reason": "attribution source must be human:<来源> or ai:<来源>",
+                         "source": _source,
+                         "exits": ["可核事实（trailer/提交路径）由持写权会话以 ai:<来源> 记录；"
+                                   "证据冲突或改变承诺时由人给 human:<来源>"]})
     write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="task-attribute"):
         _record, holder = require_held_for(ctx, task_id)
@@ -5476,16 +5661,20 @@ def cmd_task_attribute(ctx, args):
         if trailer and trailer != task_id:
             raise TaskError("WF_SEMANTIC_DECISION", {"conflict": {"trailer": trailer, "requested": task_id}})
         attribution = task.setdefault("attribution", {"decisions": [], "inherited": []})
-        attribution.setdefault("decisions", []).append({"commit": commit, "decision": "attributed"})
+        attribution.setdefault("decisions", []).append({
+            "commit": commit, "decision": "attributed",
+            "source": decision.get("source"), "at": decision.get("at"),
+            "subject": decision.get("subject"), "reason": decision.get("reason"),
+        })
         inputs = {"task": task_id, "commit": commit}
         task, action = _start_task_action(ctx, path, task, "task.attribute", holder, inputs, ["record"])
-        task, assertion = _finish_task_action(ctx, path, task, "task.attribute", holder, inputs, action,
+        task = _finish_task_action(ctx, path, task, "task.attribute", holder, inputs, action,
                                               evidence_refs=[commit])
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_="重新 Check 后继续",
                         facts={"commit": commit, "paths": scope.commit_paths(ctx.root, commit),
-                               "control_assertion": assertion})
+                               })
 
 
 # --------------------------------------------------------------------------
@@ -5556,7 +5745,7 @@ def cmd_task_abandon(ctx, args):
 
     if decisions and not any(decisions_mod.accepts("abandon", str(item.get("choice") or "").strip())
                              for item in decisions):
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "abandon decision choice must be 放弃|abandon",
                          "choices": [str(item.get("choice") or "") for item in decisions],
                          "exits": ["由人重写决定文件：choice=放弃，subject 记任务 id 与去向依据，再重跑"]})
@@ -5663,7 +5852,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
     task, action = _start_task_action(ctx, path, task, "task.abandon", holder, inputs,
                                       ["record_decision", "apply_disposition"])
     if task["disposition"]["pending"]:
-        task, assertion = _finish_task_action(ctx, path, task, "task.abandon", holder, inputs, action)
+        task = _finish_task_action(ctx, path, task, "task.abandon", holder, inputs, action)
         raise TaskError("WF_WORKSPACE_UNRESOLVED",
                         {"pending": task["disposition"]["pending"], "reason": "改动去向未落实"})
     task["paused"] = False
@@ -5671,7 +5860,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
     task["terminal"] = "abnormal"
     task["status"] = "archived"
     task["archived_at"] = records.now_str()
-    task, assertion = _finish_task_action(ctx, path, task, "task.abandon", holder, inputs, action)
+    task = _finish_task_action(ctx, path, task, "task.abandon", holder, inputs, action)
     destination = _archive_destination(ctx.root, task)
     old_rel = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
     _move_task(ctx.root, path, destination, task)
@@ -5693,7 +5882,6 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
                     facts={"terminal": "abnormal", "archived_at": task["archived_at"],
                            "record_persisted": True,
                            "write_release": release_fact,
-                           "control_assertion": assertion,
                            "note": "只报告退出完成与保留风险，不报告业务验收通过"})
 
 
@@ -6116,7 +6304,7 @@ def cmd_dep(ctx, args):
             ctx, path, task, "dependency.change", holder, inputs,
             ["validate_graph", "write_prerequisites"], targets=targets,
         )
-        task, assertion = _finish_task_action(
+        task = _finish_task_action(
             ctx, path, task, "dependency.change", holder, inputs, action,
             evidence_refs=[f"dep:{task_id}:{prereq}"],
         )
@@ -6128,7 +6316,7 @@ def cmd_dep(ctx, args):
         next_="前置变化只挡收尾；首次开工/恢复/重入 Execute 仍各自核前置",
         facts={"edge": {"task": task_id, "prereq": prereq},
                "prerequisites": task.get("prerequisites") or [],
-               "control_assertion": assertion},
+               },
     )
 
 
@@ -6287,9 +6475,9 @@ def _release_after_archive(ctx, task_id, holder=None):
             if run.get("terminal") is None:
                 return {"released": False, "kept": "run", "run": scope.get("id"),
                         "next": "实例仍在途：写权属于实例，回到实例用 run advance 记 satisfied"}
-        updated, assertion = cli._release_writer_locked(ctx, holder)
+        updated = cli._release_writer_locked(ctx, holder)
         return {"released": True, "generation": updated.get("generation"),
-                "control_assertion": assertion}
+                }
     except Exception as exc:  # noqa: BLE001 — 归档已持久化，释放失败只报告，不反转结果
         return {"released": False, "code": getattr(exc, "code", type(exc).__name__),
                 "facts": getattr(exc, "facts", {}),
@@ -6343,13 +6531,7 @@ def _archive_draft(ctx, task_id):
             "reason": "TODO（人填写：为什么这样处置）",
         }
 
-    entries = [
-        _entry("finish", "TODO（人写：已了解结果与未核实项）"),
-    ]
     _commit_paths = sorted(set(pending))
-    if _commit_paths:
-        # 一条决定覆盖本次全部待提交路径（入口本就接受多路径 subject）；不逐路径逼人写 N 份理由。
-        entries.append(_entry("commit", _commit_paths))
     from . import sampling as sampling_mod
 
     # 十六轮后 d-1（盲审）：「不同问题」裁定不产生触发事实（复盘只在「同一问题」方向
@@ -6367,6 +6549,10 @@ def _archive_draft(ctx, task_id):
 
     _coverage = check_mod._spec_coverage(ctx, task, [])
     spec_stale = _coverage.get("stale_curated") or []
+    _finish = _entry("finish", "TODO（人写：已了解结果与未核实项）")
+    entries = [_finish]
+    if _commit_paths:
+        entries.append(_entry("commit", _commit_paths))
     return {
         "title": task.get("title"),
         "entries": entries,
@@ -6422,22 +6608,31 @@ def _commit_scope_violation(ctx, task, path, grant_paths, commit_paths):
     return None
 
 
+
+
 def cmd_archive(ctx, args):
     persisted = None      # 首归档路径没有续做分支，必须先初始化（否则引用未定义变量）
     from . import cli, gates, lock
 
     task_id = args.value("--task")
     decision_path = args.value("--decision")
+    from_draft = args.value("--from-draft")
+    quote = args.value("--quote")
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path>"})
+    if decision_path and from_draft:
+        raise TaskError("WF_USAGE_INVALID", {"reason": "--decision 与 --from-draft 互斥"})
+    if from_draft and not str(quote or "").strip():
+        raise TaskError("WF_RECORD_INVALID", {"reason": "--from-draft requires --quote（人的原话）",
+                                             "exits": ["把人对 finish/commit 的原话写进 --quote"]})
     if args.flag("--draft"):
         # 草稿模式（2026-11-21）：只读、免决定；在 _load_decision/action 启动/取锁之前返回，
         # 不要求写权与绑定。由 pending_delivery_paths/commit_grant_paths 生成决定文件草稿
         # （archive_finish + commit_grant 骨架，每条含 DECISION_FIELDS 六键占位；
         # 只有 commit 条目预填 subject 路径；finish 条目 subject/quote 留占位——
         # 框架不替人写"已了解结果与未核实项"）。人把草稿写成决定文件即授权。
-        if decision_path:
-            raise TaskError("WF_PATH_INVALID", {"reason": "--draft 与 --decision 互斥：草稿模式不消费决定文件"})
+        if decision_path or from_draft:
+            raise TaskError("WF_PATH_INVALID", {"reason": "--draft 与 --decision/--from-draft 互斥：草稿模式不消费决定文件"})
         draft = _archive_draft(ctx, task_id)
         from . import scope as _scope_mod
 
@@ -6470,6 +6665,11 @@ def cmd_archive(ctx, args):
             _commit_pending = []
         facts_payload = {"draft": draft["entries"], "pilot_sampling_pending": draft["pilot_sampling_pending"],
                          "debug_ruled_different": draft.get("debug_ruled_different") or [],
+                         # r5 盲审 #1：三个已算出的收工事实必须进人签前的可见面——
+                         # `wf-finish`/`task-flow`/设计稿 §4.2 都承诺它们在草稿里，此前只算不投影。
+                         "preexisting_in_scope": draft.get("preexisting_in_scope") or [],
+                         "spec_stale": draft.get("spec_stale") or [],
+                         "deferred_suggestions": draft.get("deferred_suggestions") or [],
                          "missing_gates": _missing_gates,
                          "commit_pending": _commit_pending,
                          # 2026-11-30 盲审 F1：记录目录内被 ignore 的文件不随记录提交，
@@ -6499,19 +6699,27 @@ def cmd_archive(ctx, args):
         if missing:
             next_ += "；注意：" + "；".join(item["action"] + " 缺确认（" +
                     ",".join(item["paths"][:5]) + "）——" + item["exits"][0] for item in missing)
+        if facts_payload["preexisting_in_scope"]:
+            next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope（与本次交付分开呈现，"
+                      "不随提交授权默认带走）")
+        if facts_payload["spec_stale"]:
+            next_ += "；已读但过期/extracted 的 spec 见 spec_stale（收工前逐条看影响）"
+        if facts_payload["deferred_suggestions"]:
+            next_ += ("；主会话复核未核实的非阻塞建议见 deferred_suggestions（逐条决定是否接受为遗留）")
         return codes.result(
             "WF_OK",
             object={"id": task_id, "name": draft["title"]},
             position_=codes.position(scope="task", task_id=task_id),
             next_=next_,
             facts=facts_payload)
-    if not decision_path:
-        raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path>"})
-    decisions = cli._load_decision(decision_path)
+    if not decision_path and not from_draft:
+        raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path> 或 --from-draft <草稿> --quote <原话>"})
+    decisions = (cli._decisions_from_draft(from_draft, quote, task_id)
+                 if from_draft else cli._load_decision(decision_path))
     finish = [item for item in decisions if decisions_mod.accepts("archive_finish", item.get("choice"))]
     grants = [item for item in decisions if decisions_mod.accepts("commit_grant", item.get("choice"))]
     if not finish:
-        raise TaskError("WF_SEMANTIC_DECISION", {"reason": "finish decision required",
+        raise TaskError("WF_RECORD_INVALID", {"reason": "finish decision required",
                                                  "exits": ["先跑 task-check 得到 pass（phase=finish）",
                                                            "在 --decision 文件里写 choice=finish 的收工决定",
                                                            "归档入口按 `wf help archive` 的输入形状重试"],
@@ -6519,7 +6727,9 @@ def cmd_archive(ctx, args):
     write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="archive"):
         path = task_dir(ctx.root, task_id)
-        task = records.load_json(os.path.join(path, "task.json")) if path else None
+        if path is None:
+            raise TaskError("WF_RECORD_INVALID", {"missing_task": task_id})
+        task = records.load_json(os.path.join(path, "task.json"))
         if task is None:
             raise TaskError("WF_TARGET_COLLISION", {"reason": "task not found", "task": task_id})
         if task.get("status") == "archived":
@@ -6613,7 +6823,7 @@ def cmd_archive(ctx, args):
             )
         _record, holder = require_held_for(ctx, task_id)
         if task.get("status") != "in_progress" or task.get("phase") != "finish":
-            raise TaskError("WF_SEMANTIC_DECISION", {"reason": "normal archive requires finish phase",
+            raise TaskError("WF_ACTION_INCOMPLETE", {"reason": "normal archive requires finish phase",
                                                      "status": task.get("status"), "phase": task.get("phase")})
         task["commit_grants"] = grants
         task["finish_decision"] = finish[0]
@@ -6735,13 +6945,6 @@ def cmd_archive(ctx, args):
         if missing:
             raise TaskError("WF_PERSISTENCE_FAILED", {"uncommitted_after_commit": missing,
                                                       "recovery": "归档记录保持 persist_pending，按可达提交查证后重入"})
-        from . import cli as cli_mod
-
-        assertion = cli_mod._control_assertion(
-            ctx, "task.archive",
-            writer_mod.owner_ref(holder.get("kind"), holder.get("id"), holder.get("scope")),
-            task["action"], [record_rel],
-        )
         reassessment = _reassess_empty_set(ctx)
         # 归档持久化已在锁内完成；写权释放在同一把锁内做，避免与另一个会话的 acquire 竞态。
         write_release = _release_after_archive(ctx, task_id, holder=holder)
@@ -6762,7 +6965,7 @@ def cmd_archive(ctx, args):
         facts={"terminal": "normal", "archived_at": task["archived_at"], "moved_to": record_rel,
                "write_release": write_release,
                "record_ignored": _final_ignored,
-               "commit": commit_result, "control_assertion": assertion, "reassessment": reassessment,
+               "commit": commit_result, "reassessment": reassessment,
                # 归档后"是否已持久化"要能被外部核对（续做路径会带 resumed_commit）：
                # 只给 stages 不够，调用方（含独立进程重入）无法判断终态是否落库。
                "archive_persisted": dict(persisted or {"available": False},
@@ -6923,6 +7126,23 @@ def _finalize_project_config(root, content, generated=None, task_id=None):
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
+
+def _spec_rule_frontmatter_problems(relative, content):
+    """spec 规则文件的 frontmatter 问题（preview 与 apply 共用同一判据）。
+
+    2026-12-03 盲走：preview 只算摘要不校验，apply 才拒——人先按摘要批准，再被拒，
+    批准作废、还要重新 preview/批准。预览必须拒绝与 apply 相同的非法条目。
+    """
+    from . import spec as spec_mod
+
+    if not relative.startswith(".wf/spec/") or spec_mod.is_structure_file(relative):
+        return []
+    _metadata, _problems = spec_mod.parse_frontmatter_text(content)
+    if not _problems:
+        _problems, _valid_paths, _path_problems = spec_mod.validate_metadata(_metadata)
+    return list(_problems or [])
+
+
 def cmd_baseline_apply(ctx, args):
     from . import lock
 
@@ -6995,6 +7215,13 @@ def cmd_baseline_apply(ctx, args):
             before = "sha256:" + records.sha256_hex(content.encode("utf-8"))
             if relative == ".wf/project-config.json":
                 content = _finalize_project_config(ctx.root, content, task_id=task_id)
+            _spec_problems = _spec_rule_frontmatter_problems(relative, content)
+            if _spec_problems:
+                raise TaskError("WF_RECORD_INVALID",
+                                {"reason": "spec rule frontmatter invalid", "path": relative,
+                                 "problems": _spec_problems,
+                                 "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter（paths 用 JSON 单行数组）后重新 --preview"]},
+                                next_="先修 frontmatter 再取提案摘要；不要先批准一份会被 apply 拒绝的提案")
             entries.append({"path": relative, "before": before, "content": content})
         proposal = {"files": entries}
         if approval is not None:
@@ -7054,10 +7281,10 @@ def cmd_baseline_apply(ctx, args):
                             next_="对象结束后只报告结果；恢复未完成的归档动作走专用恢复分支")
         if task.get("paused") or task.get("suspended"):
             _facts, _next = pause_suspend_refusal(task, "再应用基线变更")
-            raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
+            raise TaskError("WF_ACTION_INCOMPLETE", dict(_facts, reason="task is paused or suspended"),
                             next_=_next)
         if task.get("phase") not in ("execute", "check", "finish"):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "baseline apply requires an executing task", "phase": task.get("phase")})
         approved_ok, approved_code, approved_facts = gates_mod.verify_step(ctx, task, "task.plan-approved")
         if not approved_ok:
@@ -7066,7 +7293,7 @@ def cmd_baseline_apply(ctx, args):
         # 提案须带针对本次变更的批准引用（机制稿 §3.4）：规划获批不足以证明任意版本提案已获批
         approval = proposal.get("approval") or proposal.get("decision")
         if not isinstance(approval, dict) or not approval.get("choice") or not approval.get("subject"):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_RECORD_INVALID",
                             {"reason": "proposal requires an approval reference {choice, subject}",
                              "approval": approval},
                             next_="把人对本次基线提案的批准写入 proposal.approval 后重新提交")
@@ -7090,20 +7317,20 @@ def cmd_baseline_apply(ctx, args):
         generated = None
         for entry in files:
             if not isinstance(entry, dict):
-                raise TaskError("WF_SEMANTIC_DECISION", {"reason": "file entry must be an object"})
+                raise TaskError("WF_RECORD_INVALID", {"reason": "file entry must be an object"})
             target = entry.get("path")
             content = entry.get("content")
             if not target or not isinstance(content, str):
-                raise TaskError("WF_SEMANTIC_DECISION", {"reason": "file entry requires path and content",
+                raise TaskError("WF_RECORD_INVALID", {"reason": "file entry requires path and content",
                                                          "path": target})
             if "before" not in entry:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "proposal entry requires before fingerprint (null = must not exist)",
                                  "path": target},
                                 next_="补上旧指纹后重新请人批准")
             declared_before = entry["before"]
             if not isinstance(declared_before, (str, dict, type(None))):
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "before fingerprint must be a digest, fingerprint object or null",
                                  "path": target})
             if isinstance(declared_before, dict):
@@ -7133,16 +7360,13 @@ def cmd_baseline_apply(ctx, args):
             violation = paths_mod.boundary_violation(ctx.root, normalized)
             if violation:
                 raise TaskError("WF_PATH_INVALID", {"reason": violation, "path": normalized})
-            if normalized.startswith(".wf/spec/") and not spec_mod.is_structure_file(normalized):
-                _metadata, _meta_problems = spec_mod.parse_frontmatter_text(content)
-                if not _meta_problems:
-                    _meta_problems, _valid_paths, _path_problems = spec_mod.validate_metadata(_metadata)
-                if _meta_problems:
-                    raise TaskError("WF_SEMANTIC_DECISION",
-                                    {"reason": "spec rule frontmatter invalid", "path": normalized,
-                                     "problems": _meta_problems,
-                                     "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter 后重新预览/批准",
-                                               "结构文件（index/checklist）不在此校验"]})
+            _spec_problems = _spec_rule_frontmatter_problems(normalized, content)
+            if _spec_problems:
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "spec rule frontmatter invalid", "path": normalized,
+                                 "problems": _spec_problems,
+                                 "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter 后重新预览/批准",
+                                           "结构文件（index/checklist）不在此校验"]})
             if normalized == ".wf/project-config.json":
                 existing_cfg = records.load_json(join(ctx.root, ".wf/project-config.json")) or {}
                 # ① 先解析**本任务**可恢复身份（memo → 未结案动作 → 现场）：
@@ -7275,7 +7499,7 @@ def cmd_baseline_apply(ctx, args):
             if _adopted:
                 _migration_fact = "project 级执行器确认记录已归属到本项目 project_id"
         task, _moved = _reenter_check_from_finish(ctx, path, task, action, "baseline.apply")
-        task, assertion = _finish_task_action(ctx, path, task, "baseline.apply", holder, inputs, action,
+        task = _finish_task_action(ctx, path, task, "baseline.apply", holder, inputs, action,
                                               evidence_refs=written)
         _applied_paths = sorted({item.get("path") for item in files if isinstance(item, dict)
                                  and item.get("path")})
@@ -7303,7 +7527,6 @@ def cmd_baseline_apply(ctx, args):
                                if _moved else "重新 Check（基线与配置变化会使旧检查失效）"),
                         facts={"written": written, "skipped": skipped, "unchanged": skipped,
                                "confirmation_adoption": _migration_fact,
-                               "control_assertion": assertion,
                                "phase": task.get("phase"), "reentered_check": _moved})
 
 
@@ -7343,11 +7566,11 @@ def cmd_spec_update(ctx, args):
         from . import gates as gates_mod
 
         if task.get("phase") not in ("execute", "check", "finish"):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "spec update requires an executing task", "phase": task.get("phase"),
                              "allowed": ["execute", "check", "finish"]})
         if task.get("paused") or task.get("suspended"):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "spec update requires a non-paused task",
                              "paused": bool(task.get("paused")), "suspended": bool(task.get("suspended"))})
         approved_ok, approved_code, approved_facts = gates_mod.verify_step(ctx, task, "task.plan-approved")
@@ -7370,9 +7593,15 @@ def cmd_spec_update(ctx, args):
                     normalized = paths_mod.normalize(raw)
                 except paths_mod.InvalidPath as exc:
                     raise TaskError("WF_PATH_INVALID", {"path": raw, "reason": str(exc)})
+                _covered = False
                 if not any(paths_mod.match_path(pattern, normalized) for pattern in touch_paths):
+                    from . import authorize as authorize_mod
+                    _dir = task_dir(ctx.root, task_id)
+                    if _dir:
+                        _covered, _ = authorize_mod.covers(_dir, "expand", [normalized], root=ctx.root)
+                if not any(paths_mod.match_path(pattern, normalized) for pattern in touch_paths) and not _covered:
                     raise TaskError("WF_SCOPE_UNRESOLVED",
-                                    {"reason": "spec target not covered by approved touch_paths",
+                                    {"reason": "spec target not covered by approved touch_paths or expand authorization",
                                      "path": normalized, "touch_paths": touch_paths})
         inputs = {"task": task_id, "changes": len(changes),
                   "digests": [records.plain_digest(item) for item in changes]}
@@ -7415,14 +7644,13 @@ def cmd_spec_update(ctx, args):
         # knowledge 是人判字段，写者只应是 task-knowledge；变更事实由动作证据承载
         # （沿用 execution.actions 的既有载体，不新增未登记字段）
         task, _moved = _reenter_check_from_finish(ctx, path, task, action, "spec.update")
-        task, assertion = _finish_task_action(ctx, path, task, "spec.update", holder, inputs, action,
+        task = _finish_task_action(ctx, path, task, "spec.update", holder, inputs, action,
                                               evidence_refs=[item.get("new_paths") for item in applied][:8])
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_=("已回 check（Finish 期变更使旧检查失效，旧结果保留并登记 invalidation）；重新 Check"
                                if _moved else "知识变更已入记录；重新 Check 后方可 Finish"),
-                        facts={"applied": applied, "control_assertion": assertion,
-                               "phase": task.get("phase"), "reentered_check": _moved})
+                        facts={"applied": applied, "phase": task.get("phase"), "reentered_check": _moved})
 
 
 # --------------------------------------------------------------------------
@@ -7599,7 +7827,7 @@ def cmd_task_reassess(ctx, args):
         inputs = {"task": task_id, "cleared": True}
         task, action = _start_task_action(ctx, path, task, "task.transition", holder, inputs,
                                           ["recheck_conditions", "clear_suspended"])
-        task, assertion = _finish_task_action(ctx, path, task, "task.transition", holder, inputs,
+        task = _finish_task_action(ctx, path, task, "task.transition", holder, inputs,
                                               action, evidence_refs=[f"reassess:{task_id}"])
     return codes.result(
         "WF_OK", object={"id": task_id, "name": task.get("title")},
@@ -7609,7 +7837,7 @@ def cmd_task_reassess(ctx, args):
         facts={"reassessed": True, "suspended": False, "paused": bool(task.get("paused")),
                "waiting_for_human": waiting_for_human, "conditions": conditions,
                "unresolved_after_rework": unresolved_after_rework,
-               "control_assertion": assertion})
+               })
 
 
 def _successor_record(task_id, task, successor_id=None, run_id=None, inherited=None, decision=None):
@@ -7731,7 +7959,7 @@ def cmd_task_replace(ctx, args):
     decisions = cli._load_decision(decision_path)
     decision = decisions[0]
     if str(decision.get("choice") or "") not in REPLACE_CHOICES:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "replace decision choice must be 替换/replace",
                          "got": decision.get("choice"), "accepted": list(REPLACE_CHOICES)})
     successor_paths = [path for path in (decision.get("touch_paths") or []) if isinstance(path, str)]
@@ -7749,10 +7977,10 @@ def cmd_task_replace(ctx, args):
                             {"reason": "archived object does not accept replace", "task": task_id})
         _replace_binding_error(ctx, task, decision, task_id)
         if task.get("suspended"):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "suspended task must dispose its rework first", "task": task_id})
         if task.get("paused"):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "paused task must be resumed before replacement",
                              "task": task_id},
                             next_="先 task-resume 把暂停处置掉（§6.3 的输入条件），再替换")
@@ -7862,10 +8090,9 @@ def cmd_task_replace(ctx, args):
                                                          "task_id": successor_id}))
         task["successor_id"] = successor_id
         if action.get("state") != "done":
-            task, assertion = _finish_task_action(ctx, path, task, "task.replace", holder, inputs,
+            task = _finish_task_action(ctx, path, task, "task.replace", holder, inputs,
                                                   action, evidence_refs=[f"successor:{successor_id}"])
         else:
-            assertion = ((action.get("result") or {}).get("control_assertion"))
             save_task(ctx.root, path, task)
         # ⑥ 按异常归档处置 T（复用放弃本体；未提交改动由决定文件的 disposition 承载）
         payload = _apply_abandon(ctx, task_id, task, path, [decision],
@@ -7886,7 +8113,7 @@ def cmd_task_replace(ctx, args):
                "inherited": inherited, "repointed": repointed,
                "run_mapping_updated": bool(_scope_kind == "run" and _run),
                "abandoned": abandoned,
-               "control_assertion": assertion})
+               })
 
 REWORK_CHOICES = ("rework", "返工")
 
@@ -8004,7 +8231,7 @@ def cmd_task_rework(ctx, args):
     decisions = cli._load_decision(decision_path)
     decision = decisions[0]
     if str(decision.get("choice") or "") not in REWORK_CHOICES:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "rework decision choice must be 返工/rework",
                          "got": decision.get("choice"), "accepted": list(REWORK_CHOICES)})
     # 返工决定必须指向被返工的任务：只认 choice 会把"另一个任务的返工决定"当成 T 的，
@@ -8124,11 +8351,10 @@ def cmd_task_rework(ctx, args):
             # 交接字段与挂起同一次落盘：`done` 之前 T 已带 paused/handoff，不再先标 done 后补交接。
             task = _rework_handover(ctx, task, decision, rework_id)
         if action.get("state") != "done":
-            task, assertion = _finish_task_action(
+            task = _finish_task_action(
                 ctx, path, task, "task.rework", holder, inputs, action,
                 evidence_refs=[f"rework:{rework_id}"])
         else:
-            assertion = ((action.get("result") or {}).get("control_assertion"))
             save_task(ctx.root, path, task)
         # 顺序：T 的挂起/前置/交接与动作 done 先落盘，最后才把实例游标移到 R。
         # 反过来的话，游标已指向 R 而 T 的动作未完成时，T 既不能被本入口续做（游标不符），
@@ -8157,7 +8383,6 @@ def cmd_task_rework(ctx, args):
     # （2026-12-01 r2 审查 #03）。
     paused_for_handover = not same_instance and not archived_rework
     released = False
-    assertion_tail = None
     if paused_for_handover:
         # 交接字段（paused/handoff.wip）已在动作 done 之前与 suspended 同批落盘；这里只补
         # 写权释放。中断后重入时按同一事实补做，不再先标 done 后补交接（2026-11-30 复核 A1）。
@@ -8171,7 +8396,7 @@ def cmd_task_rework(ctx, args):
                 writer_mod.save(ctx.root, updated)
                 from . import cli as cli_mod
 
-                assertion_tail = cli_mod._atomic_writer_action(
+                cli_mod._atomic_writer_action(
                     ctx, updated, "writer.release",
                     {"kind": "session", "id": ctx.key(),
                      "scope": {"object": {"kind": "task", "id": task_id}}},
@@ -8200,8 +8425,7 @@ def cmd_task_rework(ctx, args):
                "same_instance": same_instance, "sequence_changes": sequence, "resumed": resumed,
                "rework_archived": archived_rework is not None,
                "paused_for_handover": paused_for_handover, "released": released,
-               "release_assertion": assertion_tail,
-               "control_assertion": assertion})
+               })
 
 
 def wip_paths(task):
@@ -8234,7 +8458,7 @@ def ensure_releasable(task, root=None):
                 # `archive` 的续做分支不会补提交（authorized=False 必然 WF_PERSISTENCE_FAILED），
                 # 正确重入是 `task-abandon`（其自身失败事实给出口）；正常归档类才重入 `archive`。
                 _by_abandon = task.get("terminal") == "abnormal"
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_ACTION_INCOMPLETE",
                                 {"reason": "task archived but record group not committed; "
                                            "writer is the recovery authority",
                                  "task": task.get("id"), "record": record_rel},
@@ -8493,7 +8717,7 @@ def stop_work(ctx, decisions, choice):
         task["paused"] = True
         inputs = {"task": task_id, "choice": choice}
         task, action = _start_task_action(ctx, path, task, "session.stop", holder, inputs, ["record_wip", "pause"])
-        task, assertion = _finish_task_action(ctx, path, task, "session.stop", holder, inputs, action)
+        task = _finish_task_action(ctx, path, task, "session.stop", holder, inputs, action)
         updated = writer_mod.release(record)
         writer_mod.save(ctx.root, updated)
     return codes.result(
@@ -8502,7 +8726,7 @@ def stop_work(ctx, decisions, choice):
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
         next_="写权已释放；同对象恢复需核真实 WIP 与代次",
         facts={"wip": task["handoff"]["wip"], "commit": commit_result, "generation": updated.get("generation"),
-               "control_assertion": assertion},
+               },
     )
 
 

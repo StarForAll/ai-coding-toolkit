@@ -72,7 +72,7 @@
   （先用 `run finish --draft` 只读取 `facts.records`，一次给全）；无授权停在
   `persist_pending`（写权不释放，可补授权重入续做）；提交失败返回 `WF_PERSISTENCE_FAILED`
   并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（空计划合法）。
-- 出口：步骤未满足 → `WF_ACTION_INCOMPLETE`；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
+- 出口：步骤未满足/跳过非法/任务未正常归档 → `WF_ACTION_INCOMPLETE`；必需产物缺失 → `WF_OUTPUT_MISSING`（补齐后重试；任务 finish 本身仍由人调用）；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
 
 ### control.dependency.change [required · repeatable]
 

@@ -520,14 +520,14 @@ def _release_dependencies(root, dispositions):
         if not entry.get("released"):
             # 只有外层 decision/replacement 的旧形态：人已给决定却没落盘，必须可见而不是静默跳过
             if entry.get("decision") or entry.get("replacement"):
-                raise SpecError("WF_SEMANTIC_DECISION",
+                raise SpecError("WF_RECORD_INVALID",
                                 {"reason": "release must be declared under released.{decision,replacement}",
                                  "task": entry.get("task_id"), "path": entry.get("path")})
             continue
         task_id = entry.get("task_id")
         path = entry.get("path")
         if not task_id or not path:
-            raise SpecError("WF_SEMANTIC_DECISION", {"reason": "release requires task_id and path", "entry": entry})
+            raise SpecError("WF_RECORD_INVALID", {"reason": "release requires task_id and path", "entry": entry})
         # 「人在该任务策展清单记下已解除依赖」：决定本身要有内容，空值不能算人已同意
         _require_release_decision(entry.get("released"), task_id, path)
         directory = tasks_mod.task_dir(root, task_id)
@@ -552,7 +552,7 @@ def _release_dependencies(root, dispositions):
                 }
                 found = True
         if not found:
-            raise SpecError("WF_SEMANTIC_DECISION", {"reason": "curation entry not found", "task": task_id,
+            raise SpecError("WF_RECORD_INVALID", {"reason": "curation entry not found", "task": task_id,
                                                      "path": path})
         # 与常规写入一致地 bump 包络（机制稿 §1.2）
         task["revision"] = int(task.get("revision") or 0) + 1
@@ -566,15 +566,15 @@ def _require_release_decision(released, task_id, path):
     """解除依赖的人判必须是有效决定：对象、结论非空、带理由（设计稿 §6.3、机制稿 §8.4）。"""
     decision = released.get("decision") if isinstance(released, dict) else None
     if not isinstance(decision, dict) or not decision:
-        raise SpecError("WF_SEMANTIC_DECISION",
+        raise SpecError("WF_RECORD_INVALID",
                         {"reason": "release decision is missing or empty",
                          "task": task_id, "path": path})
     if not str(decision.get("choice") or "").strip():
-        raise SpecError("WF_SEMANTIC_DECISION",
+        raise SpecError("WF_RECORD_INVALID",
                         {"reason": "release decision lacks a choice", "task": task_id, "path": path})
     # 只核结构：choice 表达什么由人决定（机制稿 §1.5 语义面）。脚本不自造取值白名单。
     if not str(decision.get("reason") or "").strip():
-        raise SpecError("WF_SEMANTIC_DECISION",
+        raise SpecError("WF_RECORD_INVALID",
                         {"reason": "release decision lacks a reason", "task": task_id, "path": path})
     # 解除依赖是人的语义决定：source 必须是 human:*，不能由 AI 自写结构冒充
     # （2026-11-30 盲审 2）。disable 是试运行开关、不在设计 §6.3 的人签清单，不在此列。
@@ -753,7 +753,7 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
                 task_id = entry.get("task_id")
                 path = entry.get("path")
                 if not task_id or not path:
-                    raise SpecError("WF_SEMANTIC_DECISION",
+                    raise SpecError("WF_RECORD_INVALID",
                                     {"reason": "release requires task_id and path", "entry": entry})
                 _require_release_decision(entry.get("released"), task_id, path)
                 directory = tasks_mod.task_dir(root, task_id)
@@ -763,7 +763,7 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
                 if not isinstance(task, dict):
                     raise SpecError("WF_RECORD_INVALID", {"task": task_id})
                 if not any(item.get("path") == path for item in task.get("curation") or []):
-                    raise SpecError("WF_SEMANTIC_DECISION",
+                    raise SpecError("WF_RECORD_INVALID",
                                     {"reason": "curation entry not found", "task": task_id, "path": path})
             for relative in old_paths:
                 if not os.path.exists(join(root, relative)):
@@ -787,7 +787,7 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
             continue
         if operation == "rename":
             if len(old_paths) != 1 or len(new_paths) != 1:
-                raise SpecError("WF_SEMANTIC_DECISION", {"reason": "rename requires one old and one new path"})
+                raise SpecError("WF_RECORD_INVALID", {"reason": "rename requires one old and one new path"})
             source_exists = os.path.exists(join(root, old_paths[0]))
             target_exists = os.path.exists(join(root, new_paths[0]))
             if resume and not source_exists and target_exists:
@@ -834,7 +834,7 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
                 if current == expected:
                     continue
                 raise SpecError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_RECORD_INVALID",
                     {"reason": "target changed after approval (before-image mismatch)",
                      "path": relative, "expected_before": expected, "current": current,
                      "exits": ["按当前内容重新取前像并重新批准",

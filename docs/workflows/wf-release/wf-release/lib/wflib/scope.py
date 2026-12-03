@@ -254,8 +254,7 @@ CONTRACT_SURFACE = (".wf/bin/**", ".wf/lib/**", ".wf/templates/**", ".wf/workflo
 # 但足以把条件②从 false 提到 unknown（→ 复杂提议，由人确认），避免目标项目的 API/DB
 # 变更被默认判 light。命中只给 unknown 事实，不替人下语义结论。
 CONTRACT_HINTS = ("api/**", "**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yaml",
-                  "db/migrations/**", "migrations/**", "**/schema.sql", "**/*.proto",
-                  "public/**")
+                  "db/migrations/**", "migrations/**", "**/schema.sql", "**/*.proto")
 # 验收口径来源（复杂度条件③）：这些是"验收口径/回退方案/审查面"的载体
 # 只收「验收口径的载体」：改 spec 正文属知识更新，不等于验收口径变化（设计稿 §4.3 ③说的是"变化"）；
 # 验收 id 集合变化另由调用方作为事实传入（tasks._complexity_proposal）。
@@ -771,6 +770,14 @@ def classify_candidates(root, task, receipts=None):
     attributed = set(attributed_paths(root, task_id, task.get("baseline_head")))
     attributed |= set(attributed_by_decision(root, task))
     candidates = sorted(set(uncommitted) | attributed)
+    # Check 自己的证据日志（task_dir/check-logs/**）不是交付/面外工作：它随 Check 写入，
+    # 若参与范围比较会在每次检查后制造新的 b 桶路径 → WF_CHECK_STALE 死循环
+    # （盲12 P1：宿主未忽略 *.log 时必现）。从候选面整体剔除，日志仍按原路径落盘/归档忽略。
+    _task_dir = tasks_mod.task_dir(root, task_id)
+    if _task_dir:
+        _rel = os.path.relpath(_task_dir, str(root)).replace(os.sep, "/")
+        _log_prefix = _rel.rstrip("/") + "/check-logs/"
+        candidates = [path for path in candidates if not path.startswith(_log_prefix)]
     installed = installed_asset_paths(root)
     # 归属语义存疑（机制稿 §3.5 d 档）：命中批准触碰面、却被**另一个任务**显式登记为未处置 WIP。
     # 判定只有一处实现（本函数调 `cross_task_conflicts`），不在这里另写一套争抢判定。
