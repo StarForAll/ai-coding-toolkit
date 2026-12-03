@@ -28,7 +28,7 @@ disable-model-invocation: false
 
 ## 1. 先读什么
 
-**命令与对象**：`status`——先取短视图（四条件 + exits + 确定阻断），需要细节时取全量 facts；
+**命令与对象**：`status --short`——先取短视图（四条件 + exits + 确定阻断），需要细节时取全量 facts；
 旗标与示例见 `wf help status`。
 
 `--short` 里的 `repair_scope` 是**原样过滤**：

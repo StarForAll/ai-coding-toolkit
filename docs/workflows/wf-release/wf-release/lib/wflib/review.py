@@ -1235,9 +1235,24 @@ def merge_main_findings(payload, previous):
     return merged if changed else payload
 
 
+_FORM_ONLY_PREFIXES = (
+    "main review sources must be a list",
+    "main review finding_refs must be a list",
+    "main review report_review must be a list",
+    "main review report_review entry must be an object",
+    "main review report_review has duplicate slot",
+    "main review reliance invalid",
+    "main review report_review requires notes",
+    "main review does not assess every imported report",
+    "main review finding_review must be a list",
+    "main review finding_review entry must be an object",
+)
+
+
 def validate_main_review(payload, *, task_id, round_no, imported, findings, open_blocking,
                          axis_reports, by, file_digest=None,
-                         assertion_ids=None, changed_rules=None, discovery=False, task=None):
+                         assertion_ids=None, changed_rules=None, discovery=False, task=None,
+                         form_tolerant=False):
     """主会话复核的结构校验（不是语义判决）。
 
     返回 `(record, problems, semantic)`：
@@ -1513,6 +1528,11 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
                          "missing": [{"round": key[0], "slot": key[1], "finding_id": key[2]}
                                      for key in missing_blocking]})
 
+    form_warnings = []
+    if form_tolerant and problems:
+        form_warnings = [item for item in problems
+                         if str(item.get("reason") or "").startswith(_FORM_ONLY_PREFIXES)]
+        problems = [item for item in problems if item not in form_warnings]
     if problems or semantic:
         return None, problems, semantic
     record = {"round": int(round_no), "at": records.now_str(), "by": by,
@@ -1522,6 +1542,8 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
               "report_review": report_review, "finding_review": finding_review,
               "coverage": merged_coverage({"axes": axes, "report_review": report_review},
                                            axis_reports)}
+    if form_warnings:
+        record["form_warnings"] = form_warnings
     return record, [], []
 
 
@@ -5139,7 +5161,7 @@ def review_input_exits(blockers):
 
 def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, register_only=False,
            gap_acceptance_path=None, main_review_path=None, single_reviewer_acceptance_path=None,
-           single_reviewer_revoke_path=None):
+           single_reviewer_revoke_path=None, form_tolerant=False):
     """判定（2026-11-07）：round 缺省取最新已发起轮；审核者身份取导入记录里的文件名 token。
 
     `register_only=True`（A8）：**只登记复核关闭**，不产生结论——不推导 verdict、不写
@@ -5403,7 +5425,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     open_blocking=open_items,
                     axis_reports=axis_reports, by=ctx.key(),
                     file_digest=main_digest, assertion_ids=assertion_ids,
-                    changed_rules=changed_rules, discovery=discovery, task=task)
+                    changed_rules=changed_rules, discovery=discovery, task=task,
+                    form_tolerant=form_tolerant)
                 if discovery and main_record is not None:
                     main_record["discovery"] = True
                 if main_problems or main_semantic:
@@ -5732,7 +5755,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 imported=imported, findings=main_findings, open_blocking=open_items,
                 axis_reports=report_facts.get("report_axes") or {},
                 by=ctx.key(), file_digest=main_digest,
-                assertion_ids=assertion_ids, changed_rules=changed_rules, task=task)
+                assertion_ids=assertion_ids, changed_rules=changed_rules, task=task,
+                form_tolerant=form_tolerant)
             if main_problems:
                 raise ReviewError("WF_REVIEW_INVALID", {
                     "problems": main_problems,

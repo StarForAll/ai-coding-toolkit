@@ -2337,6 +2337,53 @@ def _applicability(creation, doc):
     return result
 
 
+def _skipped_result_allowed(step, result):
+    """收尾重算适用性时，承认 advance 已合法落盘的 skipped（唯一判据）。
+
+    - `creation`：创建时已表态，advance 直接复用；
+    - `decision`：deferred 的 `skip.decision_point` 答复，首项=允许略过；advance 已核过
+      判点/选项/实例绑定，finish 只复核记录形制，不重新找人判。
+    缺 `decision_source` 的旧记录不接受：无法证明这次略过合法，出口是重下决定/repair。
+    """
+    if not step_skippable(step):
+        return False
+    if not isinstance(result, dict) or result.get("kind") != "skipped":
+        return False
+    source = result.get("decision_source")
+    if source == "creation":
+        return True
+    if source != "decision":
+        return False
+    point = _step_skip_point(step)
+    choices = (point or {}).get("choices") or []
+    if not choices:
+        return False
+    # advance 的落盘形态是 `decision=<选项字符串>` + `decision_detail=<完整答复>`；
+    # 旧/测试形态可能是 `decision={choice:...}`。两种都按同一语义读，不能只认后者。
+    decision = result.get("decision")
+    if isinstance(decision, dict):
+        choice = decision.get("choice")
+    elif isinstance(decision, str):
+        choice = decision
+    else:
+        detail = result.get("decision_detail") or {}
+        choice = detail.get("choice") if isinstance(detail, dict) else None
+    return choice == choices[0]
+
+
+def _allowed_result_kinds(step, declared, result):
+    """该步骤在收尾时允许的落盘结果类型（唯一判据）。
+
+    `declared` 取创建输入的适用性；`result` 取已落盘的步骤结果。两者都只是输入，
+    结论只在这里产生，advance/finish 不各自维护一套。
+    """
+    if declared == "skipped" and step_skippable(step):
+        return ("skipped", "satisfied")
+    if _skipped_result_allowed(step, result):
+        return ("skipped", "satisfied")
+    return ("satisfied",)
+
+
 def _ordered_steps(doc):
     return [step for step in doc.get("steps") or [] if isinstance(step, dict) and step.get("id")]
 
@@ -3988,14 +4035,14 @@ def finish(ctx, args):
             step_id = step["id"]
             result = step_results.get(step_id) or {}
             kind = result.get("kind")
-            declared_skipped = applicability.get(step_id) == "skipped"
-            allowed_kinds = ("skipped", "satisfied") if (declared_skipped and step_skippable(step)) \
-                else ("satisfied",)
+            declared = applicability.get(step_id)
+            allowed_kinds = _allowed_result_kinds(step, declared, result)
             if kind is None:
                 unsatisfied.append({"step": step_id, "kind": None})
             elif kind not in allowed_kinds:
                 illegal_skips.append({"step": step_id, "kind": kind,
-                                      "declared": applicability.get(step_id),
+                                      "declared": declared,
+                                      "decision_source": result.get("decision_source"),
                                       "skippable": step_skippable(step)})
             elif kind == "satisfied":
                 # R1：收尾重核必需产物。记录里的 exists/digest 只是当时事实；产物后来被删、

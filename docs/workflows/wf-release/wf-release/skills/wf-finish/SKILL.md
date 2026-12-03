@@ -37,7 +37,7 @@ user-invoked: true
 ## 步骤
 
 0. **先读修复态，不要试归档探路**：
-   **命令与对象**：`status` 的短视图（四条件 + exits + 确定阻断）与 `gate` 的归档前到期项；
+   **命令与对象**：`status --short` 的短视图（四条件 + exits + 确定阻断）与 `gate` 的归档前到期项；
    旗标拼写、取值与示例见 `wf help status` / `wf help gate`。
    `repair_scope` 的读法见 `wf-repair-loop`；`unverifiable` 未放行时按 `wf-review-accept-unknown`
    找人裁（先呈现事实、再由人写 quote）。不要用 `archive` 试探（完整理由见 `wf-repair-loop`「不要试归档探路」）；
@@ -47,7 +47,8 @@ user-invoked: true
    `wf-continue`「复杂任务审查」）、材料身份状态（`review-status` facts 的 `materials.state`
    与判定 facts 的 `materials_state`：非 `fixed` 的 pass 按弱证据对待——结论有效、证据强度如实报）、
    知识处置状态、待提交路径、`archive --draft` 的 `preexisting_in_scope`（开工前已存在的面内未提交路径：
-   单独标来源，不把它说成本次交付）、`spec_stale`（已读但过期/extracted 的 spec：逐条说影响，
+   单独标来源，不把它说成本次交付；默认只作 `preexisting_suggested_entry`、**不**纳入提交，
+   要接手须显式 `--include-preexisting` 重新出草稿或把建议条目加入 `commits`）、`spec_stale`（已读但过期/extracted 的 spec：逐条说影响，
    由人决定是否收工）`deferred_suggestions`（主会话复核未核实的非阻塞建议：
    逐条列出 round/slot/finding_id，由人决定是否接受为遗留，并把接受/拒绝的结论写进 finish 决定的 reason——
    该清单没有独立决定字段，reason 是它的落点），以及当前生效的放行清单
