@@ -102,7 +102,7 @@
       "target_relative": ".wf/lib/wflib/authorize.py"
     },
     {
-      "digest": "sha256:9017497316af92e6172455356742843d3711a7fd6683c095ee0863959b770d6a",
+      "digest": "sha256:8ff0e67746befed1aacd71315ab2d0590e4d2753f4ef58cf3bb98f413922c78f",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -112,7 +112,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:1a571d96c2c029ba5d3856be5c5a6f2544ed03a4bf398279a75f7be72833cbe3",
+      "digest": "sha256:445335a5c0db9062922569a8dddb80988d488c5c5ff3022d4048b8523b99fe61",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -162,7 +162,7 @@
       "target_relative": ".wf/lib/wflib/fingerprint.py"
     },
     {
-      "digest": "sha256:5a105871e7e47b77823e0e16826e7f064ffc979ae3986df76631f23ccb87363e",
+      "digest": "sha256:2da6ced1987c997bed26f19089e7efc15a8251a40e4480c78a8d8ca216ae5d2b",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -272,7 +272,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:a7bdd5233ce8417586de4be3c02d4446d9c62220930c21f3262ec470d0986abe",
+      "digest": "sha256:24dd98ba4b5d65f6b3f99d0b2b43e74592f6b867023d34ccc08740ed7b6cdb3f",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -342,7 +342,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:cc4396d8fbc8e80276868c7637be3160b3a53e546493c9465f5b73ac2b85f89e",
+      "digest": "sha256:88e0d2123680194b7bd64477d67aec79b3fb20f7e3793caed17fa89aa2da2c1d",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -582,7 +582,7 @@
       "target_relative": ".wf/workflows/maintenance-flow.md"
     },
     {
-      "digest": "sha256:3eff807d3e5346ba854f2af1f0c98f5afff0977571e22dd39266cf6f346ff8ab",
+      "digest": "sha256:44bce0a2e323edd9e12cdac735088040d07c5b644699ee41c6977bad5e12018c",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -612,7 +612,7 @@
       "target_relative": ".wf/workflows/session-flow.md"
     },
     {
-      "digest": "sha256:b0d4b37c6e43f160d4b9630333ad0d817f039508f7e44f9e69734a50d1f781cb",
+      "digest": "sha256:8c4b7f785ff174a806544c2578d4080939857a1868e922a628ea0aa8dd555b10",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -812,7 +812,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:fb06d40ecfe1e23f2ac9df6024dc4222be9b23058b65f9ba887e25df247b80e9",
+    "rules_digest": "sha256:f0a0183eac405d41abeed1df99b3a8676fa53f17459cac68369c9bc890bedbab",
     "systems": [
       "linux"
     ],
@@ -1319,6 +1319,17 @@
     },
     {
       "applies": {
+        "operation": "task.quarantine"
+      },
+      "delivery_round": 3,
+      "due": "operation_end",
+      "id": "control.task.quarantine",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/task-flow.md#control.task.quarantine"
+    },
+    {
+      "applies": {
         "operation": "baseline.apply"
       },
       "delivery_round": 3,
@@ -1617,5 +1628,5 @@
       }
     ]
   },
-  "version": "0.0.35"
+  "version": "0.0.36"
 }

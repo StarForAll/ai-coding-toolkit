@@ -120,6 +120,13 @@
 - 动作：持写权会话按证据把未归属提交裁决给本任务（证据由入口按记录核对，不由 AI 自证；证据冲突或要改验收/承诺时才交人）；一个提交至多归属一个任务。
 - 出口：提交不存在 → `WF_HISTORY_UNRESOLVED`；trailer 冲突 → `WF_SEMANTIC_DECISION`。
 
+### control.task.quarantine [required · repeatable]
+
+- 时点：把开工后新出现、未跟踪、不在批准触碰面的临时路径移出工作区后
+- enforcement: `wflib/tasks.py::cmd_task_quarantine`
+- 动作：移动到 `.wf/.runtime/quarantine/<时间>/`（移动不是删除，文件保留、可恢复）；随后重跑 Check。
+- 出口：路径已跟踪/开工前已存在/在批准触碰面内 → `WF_RECORD_INVALID`；有交付价值的走扩面/排除。
+
 ### control.baseline.apply [required · repeatable]
 
 - 时点：基线/配置成组应用结束
@@ -189,8 +196,3 @@
 - 提示：未跑抽样时，task-check 的 next_ 与收工预览 facts 附建议语/`pilot_sampling_pending`
   （仅建议，不产生任何错误码）；有 picks 则不提示。
 - 试点结束：由人决定保留/降频/取消，届时一次代码改动删除提示并发版。
-
-
-
-
-

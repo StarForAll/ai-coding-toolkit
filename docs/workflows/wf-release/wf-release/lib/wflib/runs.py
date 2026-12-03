@@ -3154,7 +3154,7 @@ def advance(ctx, args):
                            and not _decision_bound_to_run(item, run_id, _definition_digest)]
                 if unbound:
                     raise DefinitionError(
-                        "WF_SEMANTIC_DECISION",
+                        "WF_RECORD_INVALID",
                         {"reason": "answer is not bound to this run", "step": step_id,
                          "question": step.get("question"), "choices": step.get("choices"),
                          "unbound_answers": len(unbound)},
