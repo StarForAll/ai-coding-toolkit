@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-8.md`
-- **Total Sessions**: 431
+- **Total Sessions**: 432
 - **Last Active**: 2026-12-05
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-8.md` | ~1733 | Active |
+| `journal-8.md` | ~1755 | Active |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
 | `journal-5.md` | ~1974 | Archived |
@@ -36,6 +36,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 432 | 2026-12-05 | 收敛 wf 不可达控制流（审计 2026-12-05 复核） | `e8bd1025` | `main` |
 | 431 | 2026-12-05 | wf 控制流可达性审计与场景收敛规则 | `8d3dc287`, `d6b13e55` | `main` |
 | 430 | 2026-12-03 | wf 合法路径草稿与低摩擦通道完善 | `b29b76cc` | `main` |
 | 429 | 2026-12-02 | wf dogfood 审查修正：控制流、锚点与 §1.1 | `2d4cdab2` | `main` |

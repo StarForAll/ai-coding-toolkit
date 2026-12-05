@@ -1731,3 +1731,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 432: 收敛 wf 不可达控制流（审计 2026-12-05 复核）
+<!-- trellis-session: v=2 fp=68727fc38bb8674e -->
+
+**Date**: 2026-12-05
+**Task**: 收敛 wf 不可达控制流（审计 2026-12-05 复核）
+**Branch**: `main`
+
+### Summary
+
+按控制流可达性审计复核结果收敛 wf：删除 32 个孤儿函数 + 8 个仅测试函数（断言迁到产品入口/原语）、撤回能力桩与 delivery_round 机制、删除无生产者的 reused/skip_basis 回执写读路径、修正 states.json 两条迁移登记、删除复评/交接/审查/TDD 的不可达分支；机制稿/实现稿/交付纪律 §15 同步，审计补 §9 处置表，r59 登记 declared-candidate-unverified。F5/F6/F13 保留待裁；发行树与 0.0.38 版本不变。验证：单测 2781 OK、cp1/cp3/r59/r75/r76 套件 fail=0、validate-wf-design 全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e8bd1025` | refactor(wf): 收敛不可达控制流（审计 2026-12-05 复核） |
+
+### Status
+
+[OK] **Completed**
