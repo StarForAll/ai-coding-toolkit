@@ -156,7 +156,7 @@
 ## 7. 复现
 
 ```bash
-# 顶层函数零消费者 / 仅测试可达（输出 out/dead-functions.json）
+# 顶层函数零消费者 / 仅测试可达（输出 scan/dead-functions.json）
 python3 .trellis/tasks/12-05-wf-unreachable-flow-audit/research/audit/deadscan.py
 
 # F3：桩轮次事实源为空
@@ -170,7 +170,7 @@ PY
 grep -rn 'successor_id' docs/workflows/wf/payload | grep -v '\.pyc'
 ```
 
-输出：`.trellis/tasks/12-05-wf-unreachable-flow-audit/research/audit/out/dead-functions.json`。
+输出：`.trellis/tasks/12-05-wf-unreachable-flow-audit/research/audit/scan/dead-functions.json`。
 行号以本报告基线为准；源码改动后允许漂移，判定结论按函数名与调用关系复核。
 
 ## 8. 对后续实现的约束

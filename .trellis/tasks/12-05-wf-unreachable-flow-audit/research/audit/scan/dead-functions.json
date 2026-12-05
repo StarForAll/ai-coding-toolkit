@@ -1,0 +1,359 @@
+{
+ "definition_count": 1234,
+ "zero_consumer": [
+  {
+   "module": "bin/uninstall.py",
+   "line": 333,
+   "name": "_inside",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "install.py",
+   "line": 3068,
+   "name": "_evidence_entry",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/actions.py",
+   "line": 114,
+   "name": "is_done",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/actions.py",
+   "line": 153,
+   "name": "reentry_state",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/assets.py",
+   "line": 134,
+   "name": "manifest_assets",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/assets.py",
+   "line": 138,
+   "name": "load_required_steps",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/assets.py",
+   "line": 142,
+   "name": "parse_release",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/assets.py",
+   "line": 152,
+   "name": "git_ref_exists",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/assets.py",
+   "line": 182,
+   "name": "branch_source_check",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/cli.py",
+   "line": 2757,
+   "name": "_requester_touch_paths",
+   "test_calls": 0,
+   "release_calls": 2,
+   "release_refs": 2
+  },
+  {
+   "module": "lib/wflib/cli.py",
+   "line": 4218,
+   "name": "_unavailable",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/config.py",
+   "line": 164,
+   "name": "load_global_config",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/config.py",
+   "line": 193,
+   "name": "project_python_key",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/fingerprint.py",
+   "line": 126,
+   "name": "anchor_rule_version",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/identity_store.py",
+   "line": 139,
+   "name": "routes_of_session",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/identity_store.py",
+   "line": 144,
+   "name": "sessions_of_root",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/identity_store.py",
+   "line": 302,
+   "name": "boundary_alive",
+   "test_calls": 0,
+   "release_calls": 1,
+   "release_refs": 1
+  },
+  {
+   "module": "lib/wflib/judgments.py",
+   "line": 171,
+   "name": "required_unverified_items",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/paths.py",
+   "line": 312,
+   "name": "sorted_paths",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/records.py",
+   "line": 46,
+   "name": "sorted_unique",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/records.py",
+   "line": 213,
+   "name": "update_record",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/records.py",
+   "line": 246,
+   "name": "today_str",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/records.py",
+   "line": 250,
+   "name": "parse_time",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/scope.py",
+   "line": 1076,
+   "name": "attributed_by_other_tasks",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/scope.py",
+   "line": 1122,
+   "name": "workspace_groups",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/spec.py",
+   "line": 354,
+   "name": "curation_stats",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/spec.py",
+   "line": 1040,
+   "name": "_frontmatter_meta",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/tasks.py",
+   "line": 4562,
+   "name": "_load_decision_list",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/templates.py",
+   "line": 76,
+   "name": "marker_uses",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/templates.py",
+   "line": 91,
+   "name": "json_value_marker_violations",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/templates.py",
+   "line": 95,
+   "name": "load_template_json",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/templates.py",
+   "line": 105,
+   "name": "double_check",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/writer.py",
+   "line": 527,
+   "name": "new_holder_id",
+   "test_calls": 0,
+   "release_calls": 0,
+   "release_refs": 0
+  }
+ ],
+ "test_only": [
+  {
+   "module": "lib/wflib/actions.py",
+   "line": 118,
+   "name": "step_done",
+   "test_calls": 3,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/assets.py",
+   "line": 147,
+   "name": "compare",
+   "test_calls": 8,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/cli.py",
+   "line": 973,
+   "name": "_binding_for",
+   "test_calls": 1,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/decisions.py",
+   "line": 106,
+   "name": "subject_tokens",
+   "test_calls": 3,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/gates.py",
+   "line": 297,
+   "name": "supported_keys",
+   "test_calls": 1,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/identity_store.py",
+   "line": 213,
+   "name": "verify_attachment_identity",
+   "test_calls": 2,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/lock.py",
+   "line": 235,
+   "name": "verify_holder",
+   "test_calls": 5,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/projection.py",
+   "line": 273,
+   "name": "chain_head_check",
+   "test_calls": 1,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/protocol.py",
+   "line": 308,
+   "name": "threshold_defaults",
+   "test_calls": 1,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/tasks.py",
+   "line": 407,
+   "name": "definition_human_ids",
+   "test_calls": 1,
+   "release_calls": 0,
+   "release_refs": 0
+  },
+  {
+   "module": "lib/wflib/writer.py",
+   "line": 510,
+   "name": "blocking_receipts",
+   "test_calls": 4,
+   "release_calls": 0,
+   "release_refs": 0
+  }
+ ]
+}

@@ -2,7 +2,7 @@
 """wf 控制流可达性审计的静态扫描（只读）。
 
 用途：为 `docs/workflows/wf/analysis/controlflow-unreachable-audit.md` 提供可重跑的机器事实。
-不写入产品树；输出到同目录 out/。
+不写入产品树；输出到同目录 scan/。
 
 判据：
 - 「零消费者」= 在 payload / scripts / wf-cli 的 AST 里，既没有 Call（Name/Attribute），
@@ -24,7 +24,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, *[".."] * 5))
-OUT = os.path.join(HERE, "out")
+OUT = os.path.join(HERE, "scan")
 PAYLOAD = os.path.join(ROOT, "docs/workflows/wf/payload")
 
 
