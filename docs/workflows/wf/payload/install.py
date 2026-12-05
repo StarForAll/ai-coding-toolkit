@@ -263,7 +263,7 @@ def write_global_executor(path):
 
 
 def confirm_executor(target, candidate, scope):
-    """在安装进程的终端里转交 bootstrap 的确认动作：提示与写入都只由那一个实现做。"""
+    """兼容转交：执行器只做配置键 + 版本检查，不再有 TTY 确认/记录。"""
     command = [candidate, os.path.join(target, ".wf/bin/wf.py"), "confirm-executor", "--scope", scope]
     try:
         result = subprocess.run(command)
@@ -1593,8 +1593,8 @@ def upgrade_prerequisites(target):
       handoff.wip 存在且 resolved 为空 ⇒ 未处置 ⇒ 阻断（wip_paths 是唯一语义实现）；
       记录不可读 ⇒ 阻断（含路径与原因）。
     - 实例 workflow-runs {terminal, paused}：terminal==null 须 paused==true；不可读即阻断。
-    - 写权：writer 记录可解释且 state==idle（_writer_problem 同一判据）。
-    返回 (problems, wip_facts)；problems 非空即整批拒绝。
+    - writer 记录只作诊断事实；缺失/损坏不阻断。
+    返回 (problems, wip_facts, writer)；problems 只作应用前置，预览只报事实。
     """
     problems, wip_facts = [], []
     tasks_dir = os.path.join(target, ".wf", "tasks")
@@ -1644,18 +1644,11 @@ def upgrade_prerequisites(target):
                                  "path": os.path.relpath(os.path.join(runs_dir, name), target)})
     writer_path = os.path.join(target, ".wf", "writer.json")
     writer = None
-    if not os.path.isfile(writer_path):
-        # 升级必须取得具名维护写者；缺文件不是“空闲”，伪造 writer 会掩盖损坏。
-        problems.append({"reason": "writer missing", "path": ".wf/writer.json",
-                         "exit": "先按恢复说明运行 .wf/bin/repair.py 重建/核对写权，再重跑 upgrade"})
-    else:
-        writer, error = _load_task_record_safe(writer_path)
+    if os.path.isfile(writer_path):
+        writer, _error = _load_task_record_safe(writer_path)
         if writer is None:
-            problems.append({"reason": "writer unreadable", "detail": error})
-        else:
-            problem = _writer_problem(writer, allow_recovering=True)
-            if problem:
-                problems.append({"reason": "writer not idle", "detail": problem})
+            writer = {"state": "unreadable"}
+    # writer 是诊断记录：缺失/损坏只作 facts，不阻断升级预览或应用。
     return problems, wip_facts, writer
 
 
@@ -2029,18 +2022,27 @@ def run_upgrade(args, manifest, commit):
                           {"installed": installation.get("version"),
                            "requested": manifest.get("version")}, args.json)
         problems, wip_facts, writer = upgrade_prerequisites(target)
-        if problems:
-            return blocked("WF_SEMANTIC_DECISION",
-                           "升级前置不满足（机器判据，见机制稿 §10.4 升级前置段）",
-                           {"problems": problems[:20],
-                            "exit": "三步处置：task-pause → writer release → 重跑 upgrade 预览"
-                                    "（writer release 自身在保留 WIP 未处置时被 WF_WORKSPACE_UNRESOLVED 拦——"
-                                    "先处置 WIP：提交/反向修正/承接）"}, args.json)
+        # 应用前置在算出升级路径之后再按**路径交集**判（见下）；这里只记录事实，
+        # 不用"任意未处置 WIP"抢先拦掉一次与它无关的升级（2026-12-05 复核）。
     # 技能根以**安装记录**为准（老装可能是子集）：升级负责补齐到全部平台
     skill_roots = resolve_skill_roots(target)
     plan, unresolved = three_way_plan(target, installation, manifest, source,
                                       getattr(args, "keep", None),
                                       getattr(args, "restore", None))
+    # 应用前置：只拦与本次升级路径**相交**的在途对象；不重叠的业务 WIP 不阻断。
+    if getattr(args, "apply", False) and problems:
+        _upgrade_paths = {item["path"] for item in plan["actions"]}
+        _upgrade_paths |= {item["path"] for item in plan["deletes"]}
+        _upgrade_paths |= {item["path"] for item in plan.get("unmanaged") or []}
+        _relevant = [p for p in problems
+                     if str(p.get("reason")) == "unreadable-record"
+                     or (set(p.get("wip_paths") or []) & _upgrade_paths)]
+        if _relevant:
+            return blocked("WF_SEMANTIC_DECISION",
+                           "升级应用前置不满足（与本次升级路径相交）",
+                           {"problems": _relevant[:20], "affected_objects": wip_facts,
+                            "not_blocking": [p for p in problems if p not in _relevant][:20],
+                            "exit": "先处置与升级路径相交的在途对象；不相交的 WIP 不影响升级"}, args.json)
     # 导出先返回；必需资产保留删除在下面写前拦截，其余缺失由自检/动作覆盖。
     if args.export_deviations:
         return export_deviations(args, installation, manifest, plan, source, commit)
@@ -2136,6 +2138,7 @@ def run_upgrade(args, manifest, commit):
         "writer_observation": {"state": (writer or {}).get("state"),
                                "problem": _writer_problem(writer) if writer else "missing"},
         "wip_observation": {"unresolved_wip": wip_facts},
+        "apply_preconditions": {"problems": problems[:20], "affected_objects": wip_facts},
         "risks": [f"{item['kind']}: {item['path']}" for item in plan["deletes"]]
                 + [f"deviation kept: {item['path']}" for item in plan["actions"]
                    if item["kind"] in ("deviation", "deviation-kept")]
@@ -2155,6 +2158,8 @@ def run_upgrade(args, manifest, commit):
                  f"动作：update/add/reinstall/register {len(plan['actions'])}，"
                  f"delete-candidate {len(plan['deletes'])}",
                  f"偏离保持：{sum(1 for a in plan['actions'] if a['kind'] in ('deviation', 'deviation-kept'))} 项",
+                 (f"应用前置：{len(problems)} 项（需先暂停/处置保留 WIP；预览本身不受影响）"
+                  if problems else "应用前置：无"),
                  ("宿主 hooks.json：" + "；".join(
                      f"{os.path.relpath(p['path'], target)} {p['action']}" for p in hooks_plans))
                  if hooks_plans else "宿主 hooks.json：无需维护（未声明 codex host_hook）",
@@ -2183,10 +2188,24 @@ def run_upgrade(args, manifest, commit):
         return blocked("WF_WRITER_BUSY", f"锁被占用：{exc}", {"path": lock_path}, args.json)
     try:
         with lock:
-            fresh_problems, _wip, fresh_writer = upgrade_prerequisites(target)
-            if fresh_problems:
-                return blocked("WF_SEMANTIC_DECISION", "锁内重核：升级前置已变化",
-                               {"problems": fresh_problems[:20]}, args.json)
+            fresh_problems, fresh_wip, fresh_writer = upgrade_prerequisites(target)
+            # 只拦**与本次升级路径相交**的在途对象：升级改框架资产，不重叠的业务 WIP
+            # 不构成阻断（2026-12-05 复核）。记录不可读仍需人核对。
+            _upgrade_paths = set(selected)
+            _relevant = []
+            for _problem in fresh_problems:
+                _reason = str(_problem.get("reason") or "")
+                if _reason in ("unreadable-record",):
+                    _relevant.append(_problem)
+                    continue
+                _wip_paths = set(_problem.get("wip_paths") or [])
+                if _wip_paths & _upgrade_paths:
+                    _relevant.append(_problem)
+            if _relevant:
+                return blocked("WF_SEMANTIC_DECISION", "锁内重核：升级前置已变化（与本次升级路径相交）",
+                               {"problems": _relevant[:20],
+                                "not_blocking": [p for p in fresh_problems if p not in _relevant][:20]},
+                               args.json)
             fresh_plan, fresh_unresolved = three_way_plan(
                 target, installation, manifest, os.path.abspath(args.source),
                 getattr(args, "keep", None), getattr(args, "restore", None))
@@ -2451,8 +2470,7 @@ def main(argv=None):
     parser.add_argument("--python", default=None,
                         help="安装时确定用于运行 wf 的 Python 解释器（绝对路径，>=3.11；"
                              "命令行里用单/双引号包住路径）；缺省用系统 python3，系统没有则拒绝安装。"
-                             "安装成功后由同一条命令在终端完成解释器确认（人输入 yes），"
-                             "不再单独跑 confirm-executor")
+                             "安装成功后按配置键 + Python>=3.11 检查；不再需要 TTY 确认")
     parser.add_argument("--strict-source", dest="strict_source", action="store_true",
                         help="发行子树必须与提交一致（脏检出即拒绝）；发行作者仓库通常不带此参数")
     parser.add_argument("--upgrade", action="store_true",
@@ -2481,7 +2499,7 @@ def main(argv=None):
 
     if args.python and args.upgrade:
         return blocked("WF_USAGE_INVALID", "--python 只用于首装", {
-            "exits": ["升级沿用已确认的执行器；要换解释器先改配置并用 confirm-executor 重新确认",
+            "exits": ["升级沿用当前配置的执行器；要换解释器先改 python_executable 键（入口会按新路径+版本重核）",
                       "去掉 --python 后重试"],
             "known": ["--python"], }, args.json)
     python_candidate = None
@@ -2860,7 +2878,7 @@ def main(argv=None):
         # 不改既有安装身份、不覆盖记录（2026-11-23 七轮复审 a-2）。
         return verify_installed(args, manifest, skill_roots, branch_findings)
     # 解释器确认由这条安装命令一并完成：--python 提供时写本机用户级配置并按 global 确认，
-    # 缺省按 system 确认系统 python3。提示与写入仍只在 bootstrap 的 confirm-executor 一处。
+    # 缺省按 system 用系统 python3；入口只做配置键 + 版本检查，不写确认记录。
     scope = "global" if args.python else "system"
     if args.python:
         problem = write_global_executor(python_candidate)
@@ -2868,18 +2886,17 @@ def main(argv=None):
             return blocked("WF_EXECUTOR_UNCONFIRMED", "全局配置无法写入人选解释器", {
                 "candidate": python_candidate, "reason": problem,
                 "installed": True,
-                "exits": ["修正 ~/.wf/config.json 后重跑 confirm-executor --scope global"], }, args.json)
+                "exits": ["修正 ~/.wf/config.json 的 python_executable 后重试"], }, args.json)
     confirm_rc, confirm_facts = confirm_executor(args.target, python_candidate, scope)
-    confirm_line = (f"解释器确认：已完成（{python_candidate}，scope={scope}）" if confirm_rc == 0 else
-                    "解释器确认：未完成（非交互终端或未输入 yes）——为让脚本化安装仍可完成，"
-                    "投放照常保留；在终端运行 "
-                    f"{python_candidate} .wf/bin/wf.py confirm-executor --scope {scope} 后再 /wf-start")
+    confirm_line = (f"解释器检查：通过（{python_candidate}，scope={scope}）" if confirm_rc == 0 else
+                    "解释器检查：未通过——按项目/全局 python_executable 键修正，"
+                    "或安装 Python>=3.11 后重试")
     try:
         head_ready = subprocess.run(["git", "-C", args.target, "rev-parse", "--verify", "HEAD"],
                                     capture_output=True, text=True, check=False).returncode == 0
     except OSError:
         head_ready = False
-    next_line = "/wf-start" if confirm_rc == 0 else "先完成解释器确认，再 /wf-start"
+    next_line = "/wf-start" if confirm_rc == 0 else "先通过解释器检查，再 /wf-start"
     if not head_ready:
         next_line += ("；项目还没有 HEAD：按安装清单提交框架骨架"
                       "（`.wf/`、`.gitignore` 与已投放技能根）产生首个 HEAD 后再 /wf-start")

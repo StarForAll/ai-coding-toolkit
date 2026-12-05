@@ -94,15 +94,14 @@ class TestMaintainRoots(unittest.TestCase):
         self.assertEqual(out["action"], "normal")
         self.assertEqual(len(att["roots"]), 1)
 
-    def test_c2_blocks_and_does_not_upsert(self):
+    def test_c2_is_a_fact_and_upserts(self):
         probe = FakeProbe({5538: proc(5538), 6000: proc(6000)})
         att = attachment(roots=[root(pid=5538)])
         newcomer = root(pid=6000)
         out = store.maintain_roots(att, newcomer, "P1", probe)
-        self.assertEqual(out["action"], "block")
-        self.assertEqual(out["reason"], store.CONCURRENT_CALLER)
-        # 关键：被拒的调用不得把自己登记进 roots
-        self.assertEqual([r["pid"] for r in att["roots"]], [5538])
+        self.assertEqual(out["action"], "disclose")
+        self.assertIsNone(out["reason"])
+        self.assertEqual(sorted(r["pid"] for r in att["roots"]), [5538, 6000])
 
     def test_evidence_unknown_blocks_and_does_not_upsert(self):
         probe = FakeProbe({}, unreadable={5538})

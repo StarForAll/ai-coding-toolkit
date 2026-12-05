@@ -1458,30 +1458,13 @@ def prepare(ctx, args):
         holder = record.get("holder") or {}
         held_scope = (holder.get("scope") or {}).get("object") or {}
         mine = record.get("state") == "held" and holder.get("id") == key
-        state = record.get("state")
-        reset_probe = None
-        if not mine and state != "idle":
-            # 写权判死的机械复位口径与 writer acquire 一致（机制稿 §4.1）：
-            # 会话持有者探测判死（进程不在/PID 复用）才复位；判活/不可判照旧 busy。
-            # `--end` 是收口，不是取写权：别人的写权一律按 busy 报告，绝不代为复位
-            # （2026-12-01 F1 修正后探针读执行边界锚：逐命令 execve 不再误判活会话；
-            #   会话 leader 消失/机器重启仍判死，注释保留原复核背景）。
-            if state == "held" and holder.get("kind") == "session" and not args.flag("--end"):
-                _alive, _probe = writer_mod.probe_holder(record)
-                if _alive is False and _probe.get("reason") in (
-                        "holder process not running", "pid reused by another process"):
-                    reset_probe = _probe
+        # 2026-12-05：写权记录只作诊断，不再有"判死复位"这一判定动作——记录由
+        # `writer release`/`repair` 清理即可，准备入口不代为复位他人记录。
         # 2026-12-04 人裁：写权是诊断事实，准备入口不再按他人持有 / 交接中间态拒绝
         # （准备记录与会话绑定同属本会话侧事实，不与他人写权互斥）。
         if not args.flag("--end"):
             authorization = _resolve_preparation_authorization(
                 authorization_entries, previous, workflow_id, definition_rel)
-        if reset_probe is not None:
-            record = writer_mod.save(
-                ctx.root, writer_mod.dead_holder_reset(record, reset_probe))
-            holder = record.get("holder") or {}
-            state = record.get("state")
-
         if args.flag("--end"):
             # 准备收口（设计稿 §5.7）：事实（未提交路径）先核，再按作用域释放准备写权。
             return _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine,
@@ -1497,8 +1480,7 @@ def prepare(ctx, args):
                                            "scope_paths": [definition_rel]}}
             record = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
                                         checkpoint={"step": "definition-prepare",
-                                                    "at": records.now_str()},
-                                        process_fact=writer_mod.process_fact())
+                                                    "at": records.now_str()})
             writer_mod.save(ctx.root, record)
             holder = record.get("holder") or {}
         if text is None:
@@ -2045,8 +2027,7 @@ def create(ctx, args):
         updated = record
         if _writer_idle:
             updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                         checkpoint={"step": "run-create", "at": records.now_str()},
-                                         process_fact=writer_mod.process_fact())
+                                         checkpoint={"step": "run-create", "at": records.now_str()})
         elif ((record.get("holder") or {}).get("id") == key):
             holder_now = dict(record.get("holder") or {})
             holder_now["scope"] = owner_scope
@@ -4458,7 +4439,7 @@ def terminate(ctx, args):
                     or (_binding.get("object") or {}).get("id") != run_id):
                 receipt = _record_stop_request(ctx, run_id, plan_path, holder)
                 raise cli.CliError(
-                    "WF_WRITER_BUSY",
+                    "WF_STOP_REQUESTED",
                     {"holder": holder, "stop_request": receipt,
                      "reason": "stop request received; no project write was performed"},
                     next_=("停止请求已记在本会话侧车（**未执行任何项目写入**）："
@@ -4666,7 +4647,7 @@ def terminate(ctx, args):
         # 机制稿 §7.4「…授权持久化、释放」：实例异常终止持久化完成即释放写权；
         # 保留任务由新会话按 independent_resume 独立接续（释放失败只报告事实，不反转终止结果）。
         # 释放必须在锁内（机制稿 §4.5、tasks._release_after_archive 的同锁纪律）：锁外读-改-写
-        # 会与另一会话的 writer acquire 竞态（2026-11-27 终审 N2）。
+        # 记录写入由 .wf-lock 串行化（写权只作诊断）。
         write_release = (tasks_mod._release_after_archive(ctx, run_id, holder=holder)
                          if persisted else None)
         run = records.load_json(run_path(ctx.root, run_id)) or run

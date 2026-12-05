@@ -25,14 +25,14 @@ class ConcurrentRegistrationTest(unittest.TestCase):
     def _state(self, root, boot, probe=None):
         return session.ALIVE if root.get("pid") == 111 else session.DEAD
 
-    def test_plain_command_blocks_before_upsert(self):
+    def test_plain_command_registers_as_disclose(self):
         attachment = self._attachment()
         with mock.patch.object(session, "state_of_root", side_effect=self._state):
             verdict = identity_store.maintain_roots(attachment, CURRENT)
-        self.assertEqual(verdict["action"], "block")
-        self.assertEqual(verdict["reason"], identity_store.CONCURRENT_CALLER)
-        # 阻断先于 upsert：附件里仍只有旧根
-        self.assertEqual(attachment["roots"], [OTHER])
+        self.assertEqual(verdict["action"], "disclose")
+        pids = sorted(root["pid"] for root in attachment["roots"])
+        self.assertIn(222, pids)
+        self.assertIn(111, pids)
 
     def test_enable_registers_current_root(self):
         attachment = self._attachment()
@@ -85,19 +85,21 @@ class FailClosedActivationTest(unittest.TestCase):
             "help", "version", "confirm-executor", "enable",
             "status", "ready", "inspect", "lint", "gate", "project",
             "review-status", "spec", "review-context",
+            # 2026-12-05：sampling 已删除，保留的兼容 no-op 不写记录、不需要启用
+            "sampling",
         }))
 
     def test_readonly_subcommands_still_exempt(self):
         from wflib import cli as cli_mod
-        for cmd, sub in (("judgments", "show"), ("authorize", "show"), ("sampling", "report"),
-                         ("run", "locate"), ("prefs", "show")):
+        for cmd, sub in (("judgments", "show"), ("authorize", "show"),
+                         ("run", "locate")):
             self.assertFalse(cli_mod._needs_activation(cmd, [cmd, sub]),
                              f"{cmd} {sub} 应为只读豁免")
 
     def test_write_subcommands_still_require(self):
         from wflib import cli as cli_mod
-        for cmd, sub in (("judgments", "add"), ("authorize", "record"), ("sampling", "pick"),
-                         ("run", "advance"), ("prefs", "set"), ("verify", "resolve"),
-                         ("writer", "acquire"), ("writer-handover", "begin")):
+        for cmd, sub in (("judgments", "add"), ("authorize", "record"),
+                         ("run", "advance"), ("verify", "resolve"),
+                         ("writer", "release")):
             self.assertTrue(cli_mod._needs_activation(cmd, [cmd, sub]),
                             f"{cmd} {sub} 应要求启用")

@@ -125,10 +125,10 @@ class ReleaseAfterArchiveRunScopeTest(unittest.TestCase):
 class TerminalExitTextTest(unittest.TestCase):
     """终态收尾出口统一指向 enable --new-session（机制稿 §1.4 四态③）。"""
 
-    def test_archive_next_released_points_to_rotation(self):
+    def test_archive_next_released_points_to_next_object(self):
         text = tasks._archive_next({"released": True})
-        self.assertIn("enable --new-session", text)
-        self.assertNotIn("新会话选择", text)
+        self.assertIn("task-new", text)
+        self.assertNotIn("必须", text)
 
     def test_archive_next_kept_run_still_points_to_advance(self):
         text = tasks._archive_next({"kept": "run"})
@@ -138,7 +138,8 @@ class TerminalExitTextTest(unittest.TestCase):
         """writer release 幂等出口不再写"下一对象需在新会话选择"。"""
         ctx, _holder = _writer_ctx(state="idle")
         result = cli._writer_release(ctx)
-        self.assertIn("enable --new-session", result["next"])
+        self.assertIn("task-new", result["next"])
+        self.assertIn("task-resume", result["next"])
 
 
 class PersistPendingReleaseGateTest(unittest.TestCase):
@@ -164,18 +165,6 @@ class PersistPendingReleaseGateTest(unittest.TestCase):
         with mock.patch.object(tasks, "task_dir", return_value="/tmp/not-used/.wf/tasks/t1-s"), \
              mock.patch.object(tasks, "_record_committed", return_value=True):
             self.assertTrue(tasks.ensure_releasable(task, root="/tmp/not-used"))
-
-    def test_ended_unpersisted_run_refuses_release(self):
-        from wflib import cli as cli_mod
-
-        ctx, _holder = _writer_ctx(state="held", scope={"kind": "run", "id": "r1"})
-        run = {"id": "r1", "terminal": "normal", "paused": False, "cursor": {}}
-        with mock.patch.object(runs, "load_run", return_value=run), \
-             mock.patch.object(runs, "_run_persist_pending", return_value=True):
-            with self.assertRaises(cli_mod.CliError) as caught:
-                cli_mod._ensure_run_releasable(ctx, "r1")
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-
 
 class TerminateDecisionChannelTest(unittest.TestCase):
     """run terminate 的记录组提交授权通道（2026-11-27 审查 F2）。"""
@@ -212,7 +201,8 @@ class ReleaseSuccessExitTest(unittest.TestCase):
              mock.patch.object(cli, "_release_writer_locked",
                                return_value={"generation": 4}):
             result = cli._writer_release(ctx)
-        self.assertIn("enable --new-session", result["next"])
+        self.assertIn("task-new", result["next"])
+        self.assertIn("task-resume", result["next"])
         self.assertNotIn("下一对象需在新会话选择", result["next"])
 
     def test_released_paused_task_points_to_resume(self):
@@ -226,8 +216,8 @@ class ReleaseSuccessExitTest(unittest.TestCase):
              mock.patch.object(cli, "_release_writer_locked",
                                return_value={"generation": 4}):
             result = cli._writer_release(ctx)
-        # 2026-11-29 人裁：暂停并释放写权后可在同边界轮换；仍保留 task-resume 出口。
-        self.assertIn("enable --new-session", result["next"])
+        # 2026-12-05 收敛：终态/暂停/未开工可直接选新对象；仍保留 task-resume 出口。
+        self.assertIn("task-new", result["next"])
         self.assertIn("task-resume", result["next"])
 
 

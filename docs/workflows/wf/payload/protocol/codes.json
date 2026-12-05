@@ -5,6 +5,11 @@
       "prohibited_repairs": "不另生成重复对象；不重放业务副作用",
       "tier": "blocked"
     },
+    "WF_ACTION_PENDING": {
+      "exit": "原会话续做未结案动作，或走受控恢复",
+      "prohibited_repairs": "不另生成重复对象；不重放业务副作用",
+      "tier": "blocked"
+    },
     "WF_APPROVAL_MISSING": {
       "exit": "若规划已变：task-replan → task-approve → task-start；只是排版/转义走 task-approve 的机械修订",
       "prohibited_repairs": "不补写伪批准；不沿用旧版本批准",
@@ -158,6 +163,11 @@
     "WF_SPEC_INCOMPLETE": {
       "exit": "分批读取全文后重试",
       "prohibited_repairs": "不以摘要或提醒当已读",
+      "tier": "blocked"
+    },
+    "WF_STOP_REQUESTED": {
+      "exit": "由绑定该实例的会话执行 run terminate；预览会带出停止请求",
+      "prohibited_repairs": "不代绑定会话结案；不把请求当已终止",
       "tier": "blocked"
     },
     "WF_TARGET_COLLISION": {

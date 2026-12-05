@@ -1040,18 +1040,7 @@ def _prepare_isolated_home(home):
             Path(__file__).resolve().parents[4] / 'docs/workflows/wf/payload/bin/wf.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    scope, value, error = module.resolve_candidate(str(root), 'system')
-    if error:
-        raise RuntimeError(error)
-    candidate, error = module.candidate_path(str(root), value)
-    if error:
-        raise RuntimeError(error)
-    size, mtime = module.stat_tuple(candidate)
-    write_json(root / '.wf/interpreters.json', {'interpreters': [{
-        'scope': scope, 'project_id': None, 'key': 'python_executable',
-        'config_value': value, 'path_identity': module.path_identity(value, str(root)),
-        'size': size, 'mtime_ns': mtime, 'python_version': module.probe_version(candidate),
-        'confirmed_at': 'test-fixture'}]})
+    # 2026-12-05 收敛：执行器只做配置键 + 版本检查，不再写 interpreters.json。
     return root
 
 

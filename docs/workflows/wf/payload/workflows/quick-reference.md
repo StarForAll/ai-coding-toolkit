@@ -5,31 +5,31 @@
 > 或暂停/异常归档，不以环境不足降级为轻量。本机可用的审查 CLI 在批准前写入 `plan.review_environment`。
 >
 > 本页只做**定位与顺序**；判断、旗标拼写、字段形状与示例以 `.wf/workflows/*.md` 和 `wf help <命令>` 为准。
-> 调用权与会话绑定见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；同一会话身份**不中途换对象**（对象暂停/未开工时可直接选新对象，见下），
-> 换对象走 `enable --new-session` 或新终端。连续独立短任务优先声明为一个用户工作流实例（定义内顺序步骤），
-> 把换会话成本降到实例边界；换会话/短实例的上下文重载成本要如实提示。压缩或恢复原会话**不是新会话**；
-> 原会话仍可查看原对象结果；**终态对象**要承接下一对象需换会话身份（`enable --new-session` 或新终端），暂停/未开工对象可直接 `task-new`。写权只作诊断，不必手工释放。
+> 调用权与会话绑定见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；同一会话当前绑定一个对象，
+> **对象终态/暂停/未开工时可直接 `task-new`/`bind` 选择下一对象**（旧绑定留档）；在途对象先 `task-pause` 或完成；
+> 需要新会话身份时才 `enable --new-session`（或新终端）。连续独立短任务直接在同一会话依次选择，不要求编成实例。
+> 压缩或恢复原会话**不是新会话**；原会话仍可查看原对象结果。写权只作诊断，不必手工释放。
 
 | 时刻 | 入口（由 `status`/`next` 给位置） | 人工动作 / 令牌 | 常见阻断与出口 |
 |---|---|---|---|
 | 安装后（新项目首次） | 人确认后把框架骨架提交为首个 HEAD（按 `.wf/install/installation.json` 的 assets） | 人给提交授权（AI 不代提交框架资产） | `task-start` 报 `WF_CAPABILITY_UNAVAILABLE {missing:"git HEAD"}` |
-| 安装后 | `wf install`（系统命令） | 人执行；安装入口当面确认解释器（给 `--python` 记 global，否则 system）；之后变更解释器或系统 python 升级（版本/大小/mtime 变）才需 `confirm-executor`（TTY） | `WF_EXECUTOR_UNCONFIRMED` → 人在终端确认解释器 |
-| 启用 | `wf enable` | 人调用 `wf-start`；换对象 `enable --new-session`（可选——暂停后同会话可直接开新对象） | `WF_IDENTITY_UNRESOLVED` |
+| 安装后 | `wf install`（系统命令） | 人执行；解释器由项目/全局 `python_executable` 键 + Python>=3.11 检查（给 `--python` 记 global，否则 system）；不再需要 TTY 确认 | `WF_EXECUTOR_UNCONFIRMED` → 按配置键修正或安装 Python>=3.11 |
+| 启用 | `wf enable` | 人调用 `wf-start`；终态/暂停/未开工对象可直接 `task-new`/`bind`，需要新身份才 `enable --new-session` | `WF_IDENTITY_UNRESOLVED` |
 | 建对象 | `task-new` / `run create` | 人给创建授权或创建输入 | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_BINDING_MISMATCH` |
-| 规划 | `task-approve --draft --out .wf/.runtime/approve.json` → `--from-draft <同一路径> --quote <原话> --source human:<来源>`（或 `--decision`；plan-q 用 `--plan-answers` 一轮批量答；文档规范化差异加 `--normalize-equivalent`） | 人给批准原话（摘要/artifacts 由草稿固定） | `WF_APPROVAL_MISSING`、`WF_TEMPLATE_INCOMPLETE`、`WF_SEMANTIC_DECISION` |
+| 规划 | 直批（**仅轻量**）：`task-approve --approve --quote <原话> [--seen-digest <人看过的 PRD 摘要>]`；复杂任务用下面的草稿路径（design/implement 须在草稿落盘时绑定）；或草稿：`--draft --out .wf/.runtime/approve.json` → `--from-draft <同一路径> --quote <原话> --source human:<来源>`（plan-q 用 `--plan-answers`；文档规范化差异加 `--normalize-equivalent`） | 人给批准原话；`--seen-digest` 绑定人看到的 PRD，不符即拒；复杂任务的 design/implement 用草稿路径绑定 | `WF_APPROVAL_MISSING`、`WF_TEMPLATE_INCOMPLETE`、`WF_SEMANTIC_DECISION` |
 | 开工 | `task-start` | 人调用（或授权内） | `WF_APPROVAL_MISSING`、`WF_WORKSPACE_UNRESOLVED`、`WF_SPEC_INCOMPLETE` |
 | 初始化任务实施后 | `baseline-apply --files … --preview` → 人签摘要 → `--decision`（Check 的前置） | 人批提案摘要 | `WF_SEMANTIC_DECISION`（initialize 需先 baseline-apply） |
 | 实施 | 项目自己的工具 | — | 单点扩面 `authorize record`（choice=expand）；规则文件 K6⑤ 先取得人同意 |
 | 规则加载 | `spec --file <路径>`；多份 `spec --files`；命中规则先 `task-curate` | — | `WF_SPEC_INCOMPLETE`（截断条目须逐份读全） |
-| 检查 | `task-check --review-notes-draft --out notes.json`（notes 放任务目录）→ 改结论 → **单段**：`task-check --review-notes notes.json`（直接进 finish）；**两段式**（同一锚点/内容下不重跑验证）：先 `task-check --prepare`（跑 argv 验证并存证）再 `--finalize --review-notes notes.json`——没 `--prepare` 直接 `--finalize` 会被 `WF_ACTION_INCOMPLETE` 退回；已有成果用 `--reuse <路径>` | 双轴结论由 AI 写；人工验收/直接验收由人给 `--decision`；`--finalize` 同锚点/内容复用，锚点/内容变即重准备 | `WF_CHECK_FAILED/STALE`、`WF_RECORD_INVALID`、`WF_VERIFICATION_UNREADY` |
+| 检查 | 人工/直接验收可用 `task-check --accept <id> --conclusion <passed/failed> --reason <依据> [--seen-digest <人看过的交付摘要>]`；双轴审查仍用 `--review-notes-draft --out notes.json` → 改结论 → **单段**：`task-check --review-notes notes.json`（直接进 finish）；**两段式**（同一锚点/内容下不重跑验证）：先 `task-check --prepare`（跑 argv 验证并存证）再 `--finalize --review-notes notes.json`——没 `--prepare` 直接 `--finalize` 会被 `WF_ACTION_INCOMPLETE` 退回；已有成果用 `--reuse <路径>` | 双轴结论由 AI 写；人工验收/直接验收由人给 `--decision`；`--finalize` 同锚点/内容复用，锚点/内容变即重准备 | `WF_CHECK_FAILED/STALE`、`WF_RECORD_INVALID`、`WF_VERIFICATION_UNREADY` |
 | 审查（复杂） | `review-launch` → `review-import` → `review-decide` | 人打开 reviewer 会话；外发确认 `authorize record`（choice=export）；单 reviewer 需人签接受 | `WF_REVIEW_INVALID/UNAVAILABLE/FAILED` |
 | 知识/复盘 | `task-knowledge`（轻量无提议时 Check 自动 `no-update`）；有触发事实才 `task-retrospect` | 知识处置由人判；复盘结论覆盖触发集合 | `WF_ACTION_INCOMPLETE`、`WF_SEMANTIC_DECISION` |
-| 收工（正常归档） | `wf-finish`（人调用）→ `archive --draft --out .wf/.runtime/finish.json` → `--from-draft <同一路径> --quote <原话> --source human:<来源>`（或 `--decision`） | 人给 finish + 逐路径 commit 授权；删除/规则确认走 K6；`preexisting_in_scope` 默认只作 `preexisting_suggested_entry`，**不**纳入提交；要接手加 `--include-preexisting` 或把建议条目加入 commits | `WF_COMMIT_NOT_AUTHORIZED`、`WF_DELETE_NOT_AUTHORIZED`、`WF_REPO_RULES_NOT_AUTHORIZED` |
+| 收工（正常归档） | 直收工：`archive --commit-delivery --quote <原话> [--seen-paths <人看过的路径>]`；或草稿：`archive --draft --out .wf/.runtime/finish.json` → `--from-draft <同一路径> --quote <原话> --source human:<来源>` | 人给 finish + commit 授权；直收工仍走 K6（删除/规则确认缺失即拒）；`--seen-paths` 绑定人看到的交付集合；`preexisting_in_scope` 默认只作 `preexisting_suggested_entry`，**不**纳入提交；要接手加 `--include-preexisting` 或把建议条目加入 commits | `WF_COMMIT_NOT_AUTHORIZED`、`WF_DELETE_NOT_AUTHORIZED`、`WF_REPO_RULES_NOT_AUTHORIZED` |
 | 日常收工（保留/转移） | `stop`（一个去向：commit/transfer/reverse/keep） | 人给去向决定；keep 需未验证风险与待处置项 | `WF_WIP_UNRESOLVED`、`WF_COMMIT_NOT_AUTHORIZED` |
-| 未完成收工就关闭 | 新会话 `status` / `status --short` | 人核对残留并受控恢复：直接 `status`→`task-resume` 接着做（写权不是前置）；确需清理写者记录时才 `writer acquire`/`wf repair`（预览+令牌）→ 实例先 `run resume` → `task-resume` | `WF_WRITER_BUSY`、`WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED` |
-| 换会话后要回到在途对象 | `bind --task <id> --takeover`（旧绑定留档后由本会话接管） | 人确认原会话已停 | `WF_BINDING_MISMATCH`（未加 --takeover） |
-| 对象结束 → 下一对象 | 终态对象：`enable --new-session`（或新终端）后 `task-new`/`bind`；暂停/未开工对象可直接 `task-new`。写权不是前置，无需先释放（自动模式可 `enable --new-session`；或新终端） | 人选择下一对象；旧绑定保留为历史；压缩/恢复原会话不是新会话 | `WF_BINDING_MISMATCH`（在途对象不许会话内改绑） |
-| 交接（**可选留痕**，不阻断并行写） | 需要留痕时：发起方 `task-pause` 再 `writer-handover begin` → 接收方 `accept` | 多会话可并行写同一项目，交接只记录“谁接着做”；接收方仍先 `status --short` 核对 `handover_for_me` | `WF_USAGE_INVALID`（key typo）、`WF_BINDING_MISMATCH` |
+| 未完成收工就关闭 | 新会话 `status` / `status --short` | 人核对残留并受控恢复：直接 `status`→`task-resume` 接着做（写权不是前置）；确需清理诊断记录时才 `writer release`/`wf repair`（预览+令牌）→ 实例先 `run resume` → `task-resume` | `WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED` |
+| 换会话后要回到在途对象 | `bind --task <id> --takeover`（旧绑定留档后由本会话接管；不核验原会话是否存活，接管即视为原会话已停） | 人确认原会话已停 | `WF_BINDING_MISMATCH`（未加 --takeover） |
+| 对象结束 → 下一对象 | 在途对象先 `task-pause`；终态/暂停/未开工对象可直接 `task-new`/`bind`（旧绑定留档）；需要新会话身份才 `enable --new-session` | 人选择下一对象；写权不是前置，无需先释放 | `WF_BINDING_MISMATCH`（在途对象不许会话内改绑） |
+| 交接留痕（**可选**，不阻断并行写） | 在任务记录写进度；接收方直接 `bind --takeover` | 多会话可并行写同一项目；交接不是写权转移，不交换 key | `WF_BINDING_MISMATCH`（在途对象未加 --takeover） |
 | 实例 | `run advance` / `run finish` / `run terminate` | 人判步骤答复；终止处置计划 | `WF_HISTORY_UNRESOLVED`、`WF_OUTPUT_MISSING`、`WF_SEMANTIC_DECISION` |
 | 维护 | `wf upgrade` / `wf repair` / `wf uninstall` | 人执行确认令牌；`repair` 需人确认 | `WF_RELEASE_CONFLICT`、`WF_PERSISTENCE_FAILED` |
 

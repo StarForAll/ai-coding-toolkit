@@ -299,32 +299,23 @@ class HandoverNextTextTest(unittest.TestCase):
             },
         }
 
-    def test_receiver_gets_accept(self):
+    def test_receiver_gets_legacy_takeover(self):
         handover, for_me, text = cli.handover_next_text(self._record(), "receiver-key")
-        self.assertTrue(for_me)
-        self.assertIn("writer-handover accept", text)
-        self.assertIn("task:t-1", text)
+        self.assertFalse(for_me)
+        self.assertIn("bind --takeover", text)
+        self.assertNotIn("writer-handover", text)
         self.assertIn("from", handover)
 
-    def test_initiator_and_third_party_wait(self):
-        for key in ("initiator-key", "someone-else"):
+    def test_all_roles_get_legacy_text(self):
+        for key in ("initiator-key", "receiver-key", "someone-else"):
             _, for_me, text = cli.handover_next_text(self._record(), key)
             self.assertFalse(for_me)
-            self.assertNotIn("writer-handover accept", text)
-        _, _, initiator = cli.handover_next_text(self._record(), "initiator-key")
-        self.assertIn("cancel", initiator)
-        _, _, third = cli.handover_next_text(self._record(), "someone-else")
-        self.assertIn("不是接收者", third)
+            self.assertIn("bind --takeover", text)
 
     def test_non_recovering_has_no_next(self):
         _, for_me, text = cli.handover_next_text({"state": "held", "holder": {}}, "k")
         self.assertFalse(for_me)
         self.assertIsNone(text)
-
-    def test_label_is_not_a_dict_repr(self):
-        label = cli.handover_object_label({"object": {"kind": "task", "id": "t-1"}})
-        self.assertEqual(label, "task:t-1")
-
 
 if __name__ == "__main__":
     unittest.main()

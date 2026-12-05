@@ -23,9 +23,7 @@ TASK_STEP_SPECS = (
     ("task.knowledge-disposed", "once", "all", "before_archive"),
     ("task.retrospective-done", "once", "retrospective", "before_archive"),
     ("task.changes-persisted", "repeatable", "all", "before_archive"),
-    # §0.2 抽样是试点期自验证手段而非交付承诺（2026-11-21 降档）：
-    # 不再作为归档硬门禁；未跑抽样只降为提示（check_next_hint 与收工预览 facts），
-    # 试点结束由人决定，届时一次代码改动删除提示并发版。
+    # 2026-12-05：抽样机制已删除（sampling 命令与提示不再产生），本步骤表只保留归档义务。
     ("task.archived", "once", "all", "after_archive"),
 )
 
@@ -55,11 +53,7 @@ CONTROL_OPERATIONS = (
     "session.bind",
     "task.pause",
     "session.stop",
-    "writer.acquire",
     "writer.release",
-    "writer.handover.begin",
-    "writer.handover.accept",
-    "writer.handover.cancel",
     "run.create",
     "run.pause",
     "run.resume",
@@ -98,11 +92,7 @@ CONTROL_STEP_COMMANDS = {
     "session.bind": "bind",
     "task.pause": "task-pause",
     "session.stop": "stop",
-    "writer.acquire": "writer",
     "writer.release": "writer",
-    "writer.handover.begin": "writer-handover",
-    "writer.handover.accept": "writer-handover",
-    "writer.handover.cancel": "writer-handover",
     "run.create": "run",
     "run.pause": "run",
     "run.resume": "run",

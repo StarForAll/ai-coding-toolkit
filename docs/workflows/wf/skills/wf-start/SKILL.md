@@ -23,38 +23,30 @@ user-invoked: true
      宿主提供会话标识的平台由适配层映射（安装记录 `platforms` 清单 + 宿主映射文件，见会话身份一节；当前仅 codex 有已交付适配层），`/clear` 后新会话标识
      使宿主身份换新；宿主标识缺位时同边界按在途会话续用（`host_identity_present`/`session_provider`
      facts 如实报告），在途期内 /clear 仍不可区分是已声明边界。
-2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：默认继续原对象；**当前对象暂停或未开工时可直接 `task-new` 开第二个对象**（旧绑定留档在 `.wf/session-bindings/history/`，要回到旧对象：旧对象暂停/未开工时直接 `bind --task <id>`（旧绑定留档）；只有当前对象仍在途才需先暂停）。执行中的对象仍要求先收尾。写权只是诊断事实：**不需要**为了建/做对象去 acquire、release 或交接；`writer-handover` 只在需要留痕时用，且发起方必须是当前持有者。
+2. `enable` 的 `facts.binding` 给出当前绑定。已绑定：默认继续原对象；**当前对象暂停或未开工时可直接 `task-new` 开第二个对象**（旧绑定留档在 `.wf/session-bindings/history/`，要回到旧对象：旧对象暂停/未开工时直接 `bind --task <id>`（旧绑定留档）；只有当前对象仍在途才需先暂停）。执行中的对象仍要求先收尾。写权只是诊断事实：**不需要**为了建/做对象去 acquire/release 或交接。
 3. 未绑定：由人选择
    - **只启用、不建对象**（只读调查/了解现状）：本步只完成启用；不 `task-new`/`bind`/`run create`，
      不取写权，不写业务。调查结论直接回报；需要受控任务时再回到下面的选择。只读调查不是“先建任务再补流程”，
      也不产生 PRD/门禁。
    - 新项目首次接入：先 `task-new --kind initialize` 建立基线/配置/spec 骨架；**存量接入先请人调用 `/wf-bootstrap`**（`user-invoked`，AI 不代建该入口），由它清点本地事实并引导 `task-new --kind bootstrap`。普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（保留文件名固定：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md`；别的名字会被当成规则文件、要求 frontmatter）。
    **初始化/接入的完整顺序只在 `wf-bootstrap` 定义**（唯一完整定义位：含 `python_executable` 的
-   "提案→批准→写入→确认"与三件套的落盘次序）。本入口只提醒一条判断：**写未确认的执行器键会让后续
-   命令（含初始化自身）被 `WF_EXECUTOR_UNCONFIRMED` 阻断，而确认要求 TTY、AI 不能代**——所以先按
-   `wf-bootstrap` 取得人的确认再写；旗标与回显字段见 `wf help baseline-apply`；
+   "提案→批准→写入→版本检查"与三件套的落盘次序）。本入口只提醒一条判断：**写不可用的执行器键会让后续
+   命令（含初始化自身）被 `WF_EXECUTOR_UNCONFIRMED` 阻断；执行器只做配置键 + Python>=3.11 检查，
+   不再要求 TTY 确认**——所以按 `wf-bootstrap` 写入可用的键；旗标与回显字段见 `wf help baseline-apply`；
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
-   - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`handover_pending` 表示对象在交接中间态）；
+   - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`legacy_handover` 表示旧交接记录只作历史事实）；
    - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时
      `definition validate` 必然报路径错误，不要先跑它）：`definition prepare`（取准备写权与校验） →
      `run create --authorization <人的创建授权>`；已有实例换到新会话接续用 `bind --run <id>`。
      实例的首次绑定由 `run create` 完成。
-   - **接收写权交接**（四步不可换序）：① 接收方在**新执行边界**运行 `wf.py enable --json` 取得
-     `facts.session_key`（此时项目还没有交接，`writer` 为空或由发起方持有都是正常的），把 key 转交发起方；
-     ② 发起方先 `task-pause` 保存进度（未暂停时 begin 会被拒并提示顺序），再按 `wf help writer-handover` 的
-     begin 形态出交（要带接收 key 与人签决定；接收方确实无附件时才用它的显式承担选项）。key 打错并不总在 begin 被拒：错 key 无附件时按 typo 拒绝，若恰好命中一个
-     已有绑定且不指向同一对象的会话会被 **硬拒**（`WF_USAGE_INVALID`，`receiver_attachment=bound`），只能让它先结束手上的对象（或换一个未绑定的会话）；指向同一对象的历史会话只给提示——务必在接收方 `status --short` 核对 `receiver_session_key`
-     后再 accept；③ 接收方运行 `status --short`
-     （或再次 `enable`），确认 `writer.handover.receiver_session_key` 是本会话 / `handover_for_me=true`；
-     ④ 运行 `writer-handover accept` 接收对象。接收前不要 `task-new`/`bind`。key 打错时：接收前由发起方
-     用正确 key 重发 `begin` 更正（中间态保持 recovering、不动代次）；发起方不再想交接且接收方尚未
-     accept 时，由发起方 `writer-handover cancel` 取消（写权记录回空闲；写权只作诊断，继续做事不需要 acquire）；已接收/接收中断后
-     按 `wf repair` 恢复写者记录，转抄时核对回显。
-4. 写权只作诊断：通常不需要 `writer acquire`（需要留痕/交接时才碰写权）。
+   - **交接留痕**：不需要 key / begin / accept / cancel。旧会话保存进度并暂停；接收方直接
+     `bind --task <id>`（在途对象用 `bind --takeover`）。旧 `recovering` 记录只作历史事实，
+     `status` 会报 `legacy_handover`，需要清理时 `wf repair`。
+4. 写权只作诊断：通常不需要 `writer release`（需要清理记录时才碰）。
 5. **自动模式下不手写 session 信封**：直接 `enable`（JSON 输出按需），身份由执行边界派生
    （会话 leader + 进程链），`activation`/`instance_id` 由入口写进运行态附件并由后续命令自动读取。
    **写权代次同样不用手填**：取得写权时入口把代次记进本会话运行态，后续写命令缺省取它；
-   显式 `inputs.generation` 仍可覆盖，但代次只作诊断投影（过期不影响写入）。
+   代次只作诊断投影，不需要填写（入口不再读取 `inputs.generation`）。
    只有在**拿不到执行边界**（容器逐命令、跨命名空间读不到 `/proc`）或需要兼容旧项目时，才用显式信封。
 6. **把本次启用的结果变成会话缓存**（显式模式：由适配层按本次真实调用形成缓存，不是让运行时猜）：
    `enable` 的 `facts.activation` 就是可缓存的启用事实——`activation_source=carried` 表示请求里已带，

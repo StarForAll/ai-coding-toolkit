@@ -176,7 +176,7 @@ def load_confirmations():
 def adopt_project_confirmations(root, project_id):
     """项目首次落盘 project_id 时，把本项目「落盘前完成」的 project 级确认记录归到该标识。
 
-    initialize/bootstrap 的顺序是：人先 `confirm-executor --scope project`（此时
+    initialize/bootstrap 的顺序是：人先确认项目 `python_executable` 键（此时
     `.wf/project-config.json` 尚未存在，确认记录的 project_id 只能为 null），随后
     baseline-apply 才落盘 project_id。若不迁移，该确认记录在落盘后被引导层
     `matches()` 判为失配，同一人、同一键、同一次接入被迫二次 TTY 确认（盲走 F5）。

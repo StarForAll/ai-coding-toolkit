@@ -6,8 +6,8 @@
   否则 `.wf/.runtime/finish.json` 会落进任务目录内的嵌套目录，并随归档的**记录提交**入库。
 - `--from-draft`：读入按进程 CWD；文件不存在必须报“找不到”，不能报成“内容不是列表”
   （后者会让人去改草稿内容而不是改路径）。
-- `--review-notes`：相对路径先按任务目录、再按 CWD——骨架是用任务目录相对的
-  `--out notes.json` 写出来的，读回时按同一基准才算闭合。
+- `--review-notes`：统一读入规则（绝对路径或 cwd 相对，`.wf/` 前缀按项目根）；
+  骨架的 `--out` 回显绝对 `facts.path`，跨目录时两端给同一个绝对路径。
 """
 
 import json
@@ -89,12 +89,6 @@ class ReviewNotesResolutionTest(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
-
-    def test_relative_notes_found_in_task_dir(self):
-        """`--review-notes notes.json` 必须按任务目录找到骨架写出的那份文件。"""
-        (self.task_dir / "notes.json").write_text("{}", encoding="utf-8")
-        self.assertEqual(Path(tasks._resolve_review_notes(self.ctx, self.task_id, "notes.json")),
-                         self.task_dir / "notes.json")
 
     def test_relative_notes_falls_back_to_cwd(self):
         """原先按项目根传相对路径的脚本不被打破（任务目录里没有时回落 CWD）。"""

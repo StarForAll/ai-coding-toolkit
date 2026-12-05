@@ -61,21 +61,6 @@ class RuntimeMergeTest(unittest.TestCase):
         self.assertEqual(runtime.get("writer_generation"), 7)
         self.assertEqual(runtime.get("cursor"), {"step_id": "s2"})
 
-    def test_generation_reachable_after_binding_style_update(self):
-        root = _root()
-        writer.save(root, _held_record(generation=11))
-        # 模拟 run advance / bind：只提交定位字段
-        session.update_runtime(root, "session-key",
-                               binding_digest="sha256:00", instance_id="i1",
-                               object={"kind": "run", "id": "r1"},
-                               current_task="t1", cursor={"step_id": "s1", "task_id": "t1"})
-        generation, source = cli.resolve_generation(SimpleNamespace(root=root, inputs=lambda: {}),
-                                                    "session-key")
-        self.assertEqual((generation, source), (11, "session-runtime"))
-        runtime = session.load_runtime(root, "session-key") or {}
-        self.assertEqual(runtime.get("object"), {"kind": "run", "id": "r1"})
-        self.assertEqual(runtime.get("instance_id"), "i1")
-
     def test_stop_request_does_not_clear_other_fields(self):
         root = _root()
         session.update_runtime(root, "session-key", writer_generation=2, cursor={"step_id": "s9"})

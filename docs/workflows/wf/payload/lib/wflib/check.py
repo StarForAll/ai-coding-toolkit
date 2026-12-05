@@ -337,6 +337,14 @@ def current_anchor(ctx, task, *, classified=None):
                         "config_digest": ".wf/project-config.json"}
         absent = [anchor_files[key] for key in missing if key in anchor_files
                   and not os.path.exists(join(ctx.root, anchor_files[key]))]
+        # 人已用 `--bootstrap-exception` 明确接下"无基线先做一件小事"：锚点缺基线/配置只作
+        # 事实（`anchor_missing`），不把例外推迟到实现之后才阻断（2026-12-05 复核）。
+        if absent and (task.get("plan") or {}).get("baseline_exception"):
+            parts = dict(parts)
+            for key in list(parts):
+                if parts[key] is None and key in anchor_files:
+                    parts[key] = "absent"
+            return fingerprint.check_anchor(parts), dict(parts, anchor_missing=absent)
         if absent:
             raise CheckError("WF_CAPABILITY_UNAVAILABLE", {
                 "reason": "project anchor input missing",
@@ -2096,23 +2104,16 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                 "（authorize record choice=expand 或回 Plan 改触碰面），否则它只在本机生效"))
     new_since_start = list(classified.get("new_since_start") or [])
     if new_since_start:
-        # 开工后才出现、且不在批准触碰面内的未提交路径：不能证明与任务无关
-        # （2026-12-02 二次审查 a1/b-P1）。它会漏掉本任务的面外交付，因此仍按
-        # 「去向未明」停下——出口是扩面（自己的活）或排除（别人的活），不是静默忽略。
-        raise CheckError("WF_WORKSPACE_UNRESOLVED",
-                         dict(scope_facts,
-                              unattributed_new=new_since_start,
-                              # 只列真正被忽略的那部分：新出现的路径没有被忽略
-                              ignored_foreign=[path for path in buckets["c"]
-                                               if path not in new_since_start],
-                              exits=["**先分两类**：①临时产物**不在**批准触碰面内（如项目根的覆盖率/快照）→ "
-                                     "`task-quarantine --paths <路径>` 挪到 `.wf/.runtime/quarantine` 后重跑；"
-                                     "后续这类产物直接写 `.wf/.runtime/` 或项目外",
-                                     "②落在批准触碰面内、或本任务真正需要的交付/补测文件：`authorize record` 一条 "
-                                     "choice=expand（paths，需人签）后重跑（这类路径 quarantine 会拒）",
-                                     "确属他人或其他任务的改动：按 `--workspace-exclusion` 写人签排除声明后重跑，"
-                                     "或由人实际处置（提交 / 移走 / 具名承接）",
-                                     "复发性工具产物写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤）"]))
+        # 2026-12-05 收敛：开工后新出现、面外的未提交路径只作事实，不阻断 Check。
+        # 它们不进交付集合/内容指纹/材料/提交；要交付须先 authorize record choice=expand。
+        scope_facts = dict(
+            scope_facts, unattributed_new=new_since_start,
+            # 准备时刻的内容摘要：定稿段据此区分"检查期间被改过"与"只是仍然存在"。
+            unattributed_new_digests={path: scope.working_state(ctx.root, path)
+                                      for path in new_since_start},
+            unattributed_new_note=(
+                "开工后新出现、不在批准触碰面内的未提交路径：默认不进交付/指纹/材料/提交；"
+                "要交付先 `authorize record` choice=expand；确属他人可写排除声明或由人处置"))
     if buckets["c"]:
         # 开工前就已存在、且不在批准触碰面内的外来未提交路径：默认忽略（设计稿 §4.2，2026-12-02 人裁）。
         # 只报告事实：不进交付集合/内容指纹/审查材料/提交，也不要求人签排除声明；
@@ -2203,17 +2204,17 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                         break
             except Exception:
                 pass
-        report_side = ("本任务先 `run pause`→`writer release`（实例任务不支持 `stop`）；其自身未提交交付"
+        report_side = ("本任务先 `run pause`（实例任务不支持 `stop`；写权记录不需要手工释放）；其自身未提交交付"
                        "由人在 Git 层处置（提交/反向修正）后用 `task-attribute` 裁决归属，或另立维护任务处理"
                        "（实例内提交入口登记为后续能力）"
                        if is_instance else
                        "本任务先处置自身未提交交付：`stop` 可用，但 subject 只列本任务 e 档路径、"
                        "choice 取 `commit`（需提交授权）/`reverse`/`transfer`，不得 `keep`、"
-                       "不得把争抢路径写进 subject（它一并完成暂停与释放）；无自身交付要处置时用"
-                       " `task-pause`→`writer release`")
-        resume_side = ("`writer acquire` → `run resume` → `task-resume` → 重跑 task-check"
+                       "不得把争抢路径写进 subject（它一并完成暂停）；无自身交付要处置时用"
+                       " `task-pause`")
+        resume_side = ("`run resume` → `task-resume` → 重跑 task-check"
                        if is_instance else
-                       "`writer acquire` → `task-resume` → 重跑 task-check")
+                       "`task-resume` → 重跑 task-check")
         raise CheckError("WF_SCOPE_UNRESOLVED",
                          dict(scope_facts, ambiguous_ownership=buckets["d"],
                               cross_task_claims=classified.get("conflicts") or [],
@@ -2275,16 +2276,21 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         buckets["e"], classified["touch_paths"], ctx.root
     )
     if governance_state.get("unavailable"):
-        raise CheckError(
-            "WF_SEMANTIC_DECISION",
-            dict(scope_facts,
-                 reason="baseline governance block missing or invalid",
-                 file=".wf/baseline.md",
-                 governance_unavailable=governance_state.get("problems"),
-                 exits=["按 `.wf/templates/baseline.md` 的 `wf-governance:v1` 块补齐 "
-                        "paths/reason/decided_by/decided_at，再重跑 Check",
-                        "由人确认后走 `baseline-apply` 重建基线（基线变更会要求重检）"]),
-        )
+        if (task.get("plan") or {}).get("baseline_exception"):
+            # 人已用 `--bootstrap-exception` 接下"无基线先做一件小事"：治理面不可用
+            # 只作事实（`governance_unavailable`），不在 Check 再挡一次（2026-12-05 复核）。
+            scope_facts = dict(scope_facts, governance_unavailable=governance_state.get("problems"))
+        else:
+            raise CheckError(
+                "WF_SEMANTIC_DECISION",
+                dict(scope_facts,
+                     reason="baseline governance block missing or invalid",
+                     file=".wf/baseline.md",
+                     governance_unavailable=governance_state.get("problems"),
+                     exits=["按 `.wf/templates/baseline.md` 的 `wf-governance:v1` 块补齐 "
+                            "paths/reason/decided_by/decided_at，再重跑 Check",
+                            "由人确认后走 `baseline-apply` 重建基线（基线变更会要求重检）"]),
+            )
     if governance_violations:
         raise CheckError("WF_SCOPE_UNRESOLVED", dict(scope_facts, governance=governance_violations))
 
@@ -3241,28 +3247,41 @@ def run_check_finish(ctx, task, state, commands):
     # 开工后才出现/内容变化的面外路径可能在验证期间才产生：定稿段与准备段同判据，
     # 不能只比路径分桶（桶不变、内容已变时旧比较看不出来；2026-12-02 五轮审查 a2）。
     new_after = list(reclassified.get("new_since_start") or [])
-    if new_after:
-        raise CheckError("WF_CHECK_STALE", {
-            "reason": "检查期间出现开工后新增或内容变化的面外路径",
-            "unattributed_new": new_after,
-            "exits": ["属本任务：`authorize record choice=expand` 后重跑 Check",
-                      "不属本任务：写 `--workspace-exclusion` 人或移除/提交该路径后重跑",
-                      "本任务刚生成的未跟踪临时工具产物（无交付价值）：用 `task-quarantine` 移到隔离区后重跑",
-                      "工具产物：纳入 .gitignore 并 authorize record choice=repo_rules"]})
+    # 准备段已把面外新路径作为事实放行（不进交付/指纹/材料）。定稿段只拦**检查期间新出现
+    # 或内容变化**的那部分：准备时就在、且摘要未变的路径不能因为"仍然存在"被判陈旧——
+    # 否则准备段放行、定稿段拒绝，同一批文件得到两个结论（2026-12-05 复核）。
+    known_digests = dict(scope_facts.get("unattributed_new_digests") or {})
+    appeared_during_check = [
+        path for path in new_after
+        if path not in known_digests
+        or known_digests.get(path) != scope.working_state(ctx.root, path)
+    ]
+    # 面外新路径不进交付/指纹/材料/提交，对本次结论没有影响：检查期间出现/变化只作事实，
+    # 不再判陈旧（2026-12-05 复核：否则别的会话正常推进就会让本次 Check 白跑）。
+    if appeared_during_check:
+        scope_facts = dict(
+            scope_facts, unattributed_new_during_check=appeared_during_check,
+            unattributed_new_during_check_note=(
+                "检查期间出现或变化的开工后面外路径：不进交付/指纹/材料/提交；"
+                "要交付须先 `authorize record` choice=expand"))
     external_after, external_after_findings = scope.external_changes(ctx.root, task)
     governance_after, governance_state_after = scope.declaration_violations(
         reclassified["buckets"]["e"], reclassified["touch_paths"], ctx.root
     )
+    # 比**影响本任务判定**的桶：c（开工前外来/其他任务的控制记录，默认忽略）与 b（控制
+    # 记录）不参与；f 必须参与——准备段核过 uncovered_f，验证期间新增的越界改动同样要拦，
+    # 否则"归属本任务但触及未批准路径"的改动会被静默放过（2026-12-05 复核）。
     scope_after = {
-        "buckets": {key: reclassified["buckets"][key] for key in ("a", "b", "c", "d", "e", "f")},
+        "buckets": {key: reclassified["buckets"][key] for key in ("a", "d", "e", "f")},
         "external_changes": external_after_findings,
         "governance": governance_after,
     }
-    if scope_after != {"buckets": scope_facts["buckets"], "external_changes": scope_facts["external_changes"],
+    if scope_after != {"buckets": {key: scope_facts["buckets"][key] for key in ("a", "d", "e", "f")},
+                       "external_changes": scope_facts["external_changes"],
                        "governance": governance_violations}:
         raise CheckError("WF_CHECK_STALE",
                          {"reason": "检查期间范围核对结论发生变化",
-                          "before": {"buckets": scope_facts["buckets"],
+                          "before": {"buckets": {key: scope_facts["buckets"][key] for key in ("a", "d", "e", "f")},
                                      "external_changes": scope_facts["external_changes"],
                                      "governance": governance_violations},
                           "after": scope_after})

@@ -446,39 +446,6 @@ class HookScriptTest(Harness):
                 lib.symlink_to(REPO / "docs/workflows/wf/payload/lib", target_is_directory=True)
         return script
 
-    def test_hook_writes_mapping_and_selfheals(self):
-        project = self.root / "proj"
-        project.mkdir()
-        (project / ".wf").mkdir()
-        script = self._deploy_hook(project)
-        # 先制造 import-error：移走 lib 再跑 → 写标记
-        (project / ".wf/lib").unlink()
-        (project / ".wf").rmdir()
-        (project / ".wf").mkdir()
-        # 没有 .wf/lib 也能跑：hook import wflib 失败 → import-error 标记
-        proc = subprocess.run(
-            [sys.executable, "-I", str(script)],
-            input=json.dumps({"session_id": "sess-X"}),
-            capture_output=True, text=True, timeout=30)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        map_dir = project / ".wf/.runtime/host-session-map"
-        self.assertTrue((map_dir / "import-error").is_file(), "失败必须可见")
-        # 恢复 lib 再跑：成功写映射 ⇒ 标记消失（恢复即自愈）
-        (project / ".wf/lib").symlink_to(REPO / "docs/workflows/wf/payload/lib",
-                                         target_is_directory=True)
-        proc = subprocess.run(
-            [sys.executable, "-I", str(script)],
-            input=json.dumps({"session_id": "sess-Y"}),
-            capture_output=True, text=True, timeout=30)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertFalse((map_dir / "import-error").is_file(), "成功后标记必须消失")
-        payloads = [json.loads((map_dir / name).read_text(encoding="utf-8"))
-                    for name in os.listdir(map_dir) if name.endswith(".json")]
-        self.assertTrue(payloads)
-        for payload in payloads:
-            self.assertEqual(payload["host_id"], "codex")
-            self.assertEqual(payload["session_id"], "sess-Y")
-
     def test_hook_exits_silently_without_wf(self):
         project = self.root / "plain"
         project.mkdir()

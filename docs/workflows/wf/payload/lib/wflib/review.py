@@ -1602,7 +1602,7 @@ SINGLE_REVIEWER_ACCEPTANCE_DOMAIN = "wf-single-reviewer-acceptance-v1"
 
 
 def _masked_quote(value):
-    """人确认原话的人读形态（遮罩+截断）：与 authorize/sampling/scale 同源。"""
+    """人确认原话的人读形态（遮罩+截断）：与 authorize/scale 同源。"""
     from . import authorize as authorize_mod
 
     return authorize_mod.mask_quote(value)
@@ -4042,7 +4042,8 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
     )
 
 
-def evidence_identity_problem(previous, incoming_digest, file_digest, *, restore=False):
+def evidence_identity_problem(previous, incoming_digest, file_digest, *, restore=False,
+                              allow_revision=False):
     """A4：导入端的证据身份判定（纯函数）。返回 None（放行）或问题 facts（拒绝）。
 
     判据只有一条主线：**已登记摘要就是这份证据的身份**。
@@ -4061,6 +4062,8 @@ def evidence_identity_problem(previous, incoming_digest, file_digest, *, restore
         registered = previous.get("report_digest")
         if registered:
             if registered != incoming_digest:
+                if allow_revision:
+                    return None
                 return {"reason": "报告摘要在导入后不可替换",
                         "recorded": registered, "incoming": incoming_digest,
                         "exits": ["换一份报告必须换一轮：先 review-launch 重新发起审查",
@@ -4363,14 +4366,17 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                          if isinstance(entry, dict)
                          and int(entry.get("round") or 0) == int(round_no)
                          and entry.get("slot") == record_slot), None)
+        _decided = bool(latest_decision(task, round_no))
+        allow_revision = (not _decided) and bool(existing_digest)
         identity_problem = evidence_identity_problem(previous, incoming_digest, existing_digest,
-                                                     restore=restore)
+                                                     restore=restore,
+                                                     allow_revision=allow_revision)
         if identity_problem:
             raise ReviewError("WF_REVIEW_INVALID",
                               dict(identity_problem, slot=record_slot, round=int(round_no),
                                    report_path=os.path.relpath(target, str(ctx.root)).replace(os.sep, "/")))
-        if existing_digest and existing_digest != incoming_digest:
-            # 同路径不同摘要即冲突：不覆盖、不留旧结论（机制稿 §9.2）
+        if existing_digest and existing_digest != incoming_digest and not allow_revision:
+            # 判定后同路径不同摘要即冲突：不覆盖、不留旧结论（机制稿 §9.2）
             raise ReviewError("WF_REVIEW_INVALID",
                               {"reason": "report digest differs from the imported one",
                                "slot": record_slot, "existing": existing_digest,
@@ -4378,10 +4384,11 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                                "exits": ["同一轮不覆盖已导入报告：开新一轮 `review-launch` 重新发起审查",
                                          "只是文件被误动过字节：恢复为导入时的原内容（existing 摘要）后重试"]},
                               )
-        if existing_digest:
+        if existing_digest and existing_digest == incoming_digest:
             # 同摘要重入：幂等，不重复写
             pass
         else:
+            # 判定前的修正报告：写入新字节，旧摘要进 revisions（判定后 allow_revision=False）
             records.atomic_write(target, text)
         digest, digest_cause, digest_reason = records.file_digest_state(target)
         if digest_cause:
@@ -4399,6 +4406,14 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         entry_record = {"round": int(round_no), "slot": record_slot,
                         "report_path": os.path.relpath(target, str(ctx.root)).replace(os.sep, "/"),
                         "report_digest": digest, "anchor": entry_anchor}
+        if (allow_revision and previous is not None
+                and previous.get("report_digest") not in (None, digest)):
+            entry_record["revisions"] = list(previous.get("revisions") or []) + [{
+                "digest": previous.get("report_digest"),
+                "path": previous.get("report_path"),
+                "at": records.now_str(),
+                "reason": "pre-verdict revision",
+            }]
         # 报告绑定它读到的那批材料（A1 裁定）：身份在导入时登记，判定按它核对。
         # restore 保留原身份——不拿当前材料替旧报告作证。没有声明过 `materials` 的旧报告
         # 照当前身份记但不宣称绑定（`unbound`），不阻断在途轮。

@@ -909,17 +909,6 @@
         "identity"
       ]
     },
-    "payload/lib/wflib/sampling.py": {
-      "suites": [
-        "r31r34_tests",
-        "f1_ordinary",
-        "r65_tests",
-        "cp5_b345"
-      ],
-      "repro": [
-        "archive"
-      ]
-    },
     "payload/install.py": {
       "suites": [
         "cp4_tests",

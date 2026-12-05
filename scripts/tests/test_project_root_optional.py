@@ -90,8 +90,8 @@ class OptionalProjectTest(unittest.TestCase):
         shutil.copyfile(BIN / "wf.py", copied)
         shutil.copyfile(BIN / "wf.py", self.project / ".wf" / "bin" / "wf.py")
         result = _run(copied, ["confirm-executor", "--json"], cwd=self.project, home=self.home)
-        self.assertEqual(_code_of(result.stdout), "WF_SEMANTIC_DECISION", result.stdout)
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(_code_of(result.stdout), "WF_OK", result.stdout)
+        self.assertEqual(result.returncode, 0)
 
     def test_wf_bootstrap_prefers_its_installed_layout_over_cwd(self):
         shutil.copyfile(BIN / "wf.py", self.project / ".wf" / "bin" / "wf.py")
@@ -99,7 +99,8 @@ class OptionalProjectTest(unittest.TestCase):
         elsewhere.mkdir()
         result = _run(self.project / ".wf" / "bin" / "wf.py", ["confirm-executor", "--json"],
                       cwd=elsewhere, home=self.home)
-        self.assertEqual(_code_of(result.stdout), "WF_SEMANTIC_DECISION", result.stdout)
+        self.assertEqual(_code_of(result.stdout), "WF_OK", result.stdout)
+        self.assertEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

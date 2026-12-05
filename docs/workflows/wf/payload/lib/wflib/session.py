@@ -194,8 +194,8 @@ def object_rotation_ready(root, binding):
             if not isinstance(record, dict):
                 return None
             status = record.get("status")
-            if status == "not_started":
-                # 已创建但尚未开工：没有业务改动，释放写权后可安全留待后续 bind。
+            if status in ("not_started", "archived"):
+                # 未开工或已终态：没有在途对象，可直接选择下一对象。
                 return True
             return status == "in_progress" and bool(record.get("paused") or record.get("suspended"))
         if kind == "run":
@@ -204,7 +204,7 @@ def object_rotation_ready(root, binding):
             run = runs_mod.load_run(root, str(obj.get("id")))
             if not isinstance(run, dict):
                 return None
-            return bool(run.get("paused")) and run.get("terminal") is None
+            return bool(run.get("paused")) or run.get("terminal") is not None
         return None
     except Exception:  # noqa: BLE001
         return None
@@ -387,81 +387,14 @@ def l1_anchor(probe: Probe | None = None):
     }
 
 
-def _is_kernel_thread(probe: Probe, pid: int) -> bool:
-    try:
-        info = probe.stat_of(pid)
-    except OSError:
-        return False
-    return bool(info) and info["ppid"] == 2
+def candidates(probe: Probe | None = None):
+    """只返回 L1（会话 leader）；L2 祖先链已删除（2026-12-05 收敛）。
 
-
-def l2_anchor(probe: Probe | None = None):
-    """进程锚：最近的长命非工具祖先（§2.2）。
-
-    规则（逐条对应文档）：
-    - 跳过自身与**同一解释器可执行文件**的祖先（不按名字前缀跳过，避免跳过 python 系 agent）；
-    - 跳过 SHELLS_OR_UTILS；
-    - 排除 pid 1 / 内核线程 / **init 的直接子进程**（服务进程）；
-    - start 必须早于调用者。
+    无 L1 的环境用显式信封或宿主映射；不再用进程祖先链猜终端。
     """
     probe = probe or Probe()
-    try:
-        me = probe.stat_of(os.getpid())
-    except OSError:
-        return None
-    if me is None:
-        return None
-    interpreters = set()
-    try:
-        interpreters.add(os.path.realpath(sys.executable))
-    except OSError:
-        pass
-    pid = me["ppid"]
-    seen = 0
-    while pid > 1 and seen < 32:
-        seen += 1
-        try:
-            info = probe.stat_of(pid)
-        except OSError:
-            return None
-        if info is None:
-            return None
-        if _is_kernel_thread(probe, pid):
-            return None
-        if info["ppid"] == 1:
-            return None
-        try:
-            real = os.path.realpath(f"/proc/{pid}/exe")
-        except OSError:
-            real = ""
-        if real and real in interpreters:
-            pid = info["ppid"]
-            continue
-        name = probe.name_of(pid) or info["comm"]
-        if name in SHELLS_OR_UTILS:
-            pid = info["ppid"]
-            continue
-        if int(info["start"]) >= int(me["start"]):
-            pid = info["ppid"]
-            continue
-        return {
-            "kind": "pid",
-            "boot": probe.boot,
-            "exe": name,
-            "pid": pid,
-            "start": info["start"],
-        }
-    return None
-
-
-def candidates(probe: Probe | None = None):
-    """返回 [L1?, L2?]（不判定命中，见 §2.2b）。"""
-    probe = probe or Probe()
-    found = []
-    for anchor in (l1_anchor(probe), l2_anchor(probe)):
-        if anchor:
-            found.append(anchor)
-    return found
+    anchor = l1_anchor(probe)
+    return [anchor] if anchor else []
 
 
 def anchor_key(anchor: dict):

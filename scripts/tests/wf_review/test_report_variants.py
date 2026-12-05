@@ -52,3 +52,33 @@ class LegacyScopeExceptionTest(DecideHarness):
         self.decide()
         saved = json.loads(task_path.read_text())
         self.assertEqual(saved['reviews']['result']['verdict'], 'pass')
+
+
+class ReportRevisionTest(ImportHarness):
+    """判定前的报告修正：接受并留 revision；判定后不可替换。"""
+
+    def _record(self):
+        return json.loads((self.task_dir / "task.json").read_text())
+
+    def test_pre_verdict_revision_is_accepted_with_history(self):
+        self.import_report(self.write(payload()))
+        first = self._record()["reviews"]["imported"][0]
+        changed = payload()
+        changed["axes"]["range"] = "uncovered"
+        result = self.import_report(self.write(changed))
+        self.assertEqual(result["code"], "WF_OK")
+        entry = self._record()["reviews"]["imported"][0]
+        self.assertTrue(entry.get("revisions"), entry)
+        self.assertEqual(entry["revisions"][0]["digest"], first["report_digest"])
+        self.assertNotEqual(entry["report_digest"], first["report_digest"])
+
+    def test_post_verdict_revision_is_rejected(self):
+        self.import_report(self.write(payload()))
+        task = self._record()
+        task.setdefault("reviews", {})["result"] = {"verdict": "pass", "round": 1}
+        records.write_json(self.task_dir / "task.json", task)
+        changed = payload()
+        changed["axes"]["range"] = "uncovered"
+        with self.assertRaises(review.ReviewError) as caught:
+            self.import_report(self.write(changed))
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")

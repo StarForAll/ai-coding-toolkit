@@ -100,10 +100,10 @@ class GuidanceLandingTest(unittest.TestCase):
         self.assertIn("人当时看到的交付内容", SKILL_FINISH)
         self.assertIn("wf help task-check", SKILL_FINISH)
 
-    def test_scale_confirmation_names_the_write_command(self):
-        # 只断言"点名了写入命令"（对象：任务）；旗标拼写归 `wf help sampling`（§1.1 单描述面）。
-        self.assertIn("`sampling confirm`", SKILL_FINISH)
-        self.assertIn("wf help sampling", SKILL_FINISH)
+    def test_scale_is_a_readonly_fact_without_a_write_command(self):
+        # 2026-12-05 收敛：sampling 命令族已删除；规模只作只读事实，不再有人确认累计量的写入入口。
+        self.assertNotIn("sampling confirm", SKILL_FINISH)
+        self.assertIn("[规模]", SKILL_FINISH)
 
     def test_review_chain_names_the_round_explicitly(self):
         # 断言的是**能力与判断**（必须显式给轮次、且给出该旗标），不是连续的调用行：
@@ -119,13 +119,6 @@ class GuidanceLandingTest(unittest.TestCase):
         text = str(cli.COMMAND_HELP["task-abandon"]["args"]["--disposition"])
         self.assertIn("必填", text)
         self.assertIn("changes", cli.COMMAND_HELP["task-abandon"]["inputs"]["--disposition"])
-
-    def test_sampling_help_separates_attestation_and_quote(self):
-        args = cli.COMMAND_HELP["sampling"]["args"]
-        self.assertIn("必填", args["--attestation"])
-        self.assertIn("evaluate/reviewed", args["--attestation"])
-        self.assertIn("confirm", args["--quote"])
-        self.assertNotIn("reviewed/confirm", args["--quote"])
 
     def test_manual_plan_version_names_its_source(self):
         self.assertIn("facts.task.plan_version", str(cli.COMMAND_HELP["task-check"]))

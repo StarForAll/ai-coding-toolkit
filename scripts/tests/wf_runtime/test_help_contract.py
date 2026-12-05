@@ -307,17 +307,6 @@ class DescriptionSurfaceTest(unittest.TestCase):
         self.assertIn("tdd_evidence", inputs)
         self.assertEqual(set(inputs["tdd_evidence"]), set(check.TDD_EVIDENCE_FIELDS))
 
-    def test_writer_handover_flags_match_subcommands(self):
-        args = cli.COMMAND_HELP["writer-handover"]["args"]
-        self.assertTrue(args["--decision"].startswith("begin"), args["--decision"])
-        self.assertEqual(cli.COMMAND_SUB_FLAGS["writer-handover"]["accept"], set())
-        with self.assertRaises(cli.CliError) as caught:
-            cli.validate_usage("writer-handover", ["accept", "--decision", "h.json"])
-        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
-        # begin 的两个必填参数仍被放行
-        cli.validate_usage("writer-handover",
-                           ["begin", "--to", "session-key", "--decision", "h.json"])
-
     def test_help_examples_point_to_wf_py_definition(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx = cli.Context(tmp, [])

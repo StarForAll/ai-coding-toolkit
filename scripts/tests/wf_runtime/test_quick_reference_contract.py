@@ -20,7 +20,7 @@ class QuickReferenceContractTest(unittest.TestCase):
         # 表里作为“入口”列出的 CLI 命令；wf install / wf-start / wf-finish 是系统命令或 skill，不在此列。
         for name in ("enable", "task-new", "run", "task-approve", "task-start", "task-check",
                      "archive", "stop", "status", "task-pause", "task-resume",
-                     "writer-handover", "review-launch", "review-import", "review-decide",
+                     "review-launch", "review-import", "review-decide",
                      "authorize", "writer"):
             self.assertIn(f"`{name}", text, f"速查页缺少入口 {name}")
             self.assertIn(name, cli.COMMAND_HELP, f"速查页引用了不存在的命令 {name}")

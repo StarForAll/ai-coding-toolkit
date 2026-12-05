@@ -701,19 +701,6 @@ class RepairScopeTest(unittest.TestCase):
             self.assertFalse(review.repair_scope(self.ctx, task)["unverifiable"][0]["release_allowed"])
 
     # 46：归档回显 + 抽样冻结集含放行记录
-    def test_46_echo_and_sampling(self):
-        task = make_task(self.root)
-        digest = task["reviews"]["imported"][0]["report_digest"]
-        task["reviews"]["unknown_acceptances"] = [
-            {"batch": "b1", "round": 1, "slot": "zcode", "report_digest": digest,
-             "by": "human:x", "at": "now", "quote": "q", "source": "user-declared"}]
-        echo = review.acceptance_echo(task)
-        self.assertEqual(echo[0]["by"], "human:x")
-        skeleton = judgments.skeleton(self.ctx, task)
-        events = [item for item in skeleton["unverified"] if item.get("id") == "accept:1:zcode"]
-        self.assertEqual(len(events), 1)
-
-    # 49：提取行为等价：paused 与 action_incomplete 的交织顺序不变
     def test_49_paused_action_interleaving(self):
         task = make_task(self.root, complexity="light", verdict=None)
         task["paused"] = True

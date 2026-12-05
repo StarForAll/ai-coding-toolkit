@@ -90,7 +90,6 @@ def skeleton(ctx, task):
         "requirement_gap_findings": _review_gaps(task),
         "drift_diffs": _drift_diffs(ctx, task),   # 漂移位置：保存时的 parts vs 当前 parts（K8 可重建）
         "anchor_parts": _anchor_part_names(ctx, task),
-        "prefs": load_prefs(ctx.root),   # 偏好只在本机；预览照实显示，缺失不提示（除非历史有过）   # 实质字段清单；None = 不可得（预览要照实说）
         "verifications": verifications,
         "cumulative": cumulative_facts(ctx, task),
         "rejected": [dict(item) for item in disposals if item.get("decision") == "rejected"],
@@ -197,8 +196,6 @@ def ref_ids(facts):
     以及抽样事件的 `j:`判断 `a:`验收项 `s:`规模 `g:`缺口 `h:`内容摘要。
     抽样与 validate 必须共用这一处，否则"抽中了却无法补写"（历史缺陷）。
     """
-    from . import sampling as sampling_mod
-
     ids = set()
     for verification in facts.get("verifications") or []:
         identifier = verification.get("id") or verification.get("verification_id")
@@ -213,36 +210,7 @@ def ref_ids(facts):
     for item in facts.get("drift_diffs") or []:
         if isinstance(item, dict) and item.get("id"):
             ids.add(str(item["id"]))
-    for pool in (sampling_mod.events_of(facts) or {}).values():
-        ids.update(str(item) for item in pool)
     return ids
-
-
-PREFS = ("ask_always", "ai_decides")
-
-
-def prefs_path(root):
-    """偏好只在本机（v42 §5.3）：`.wf/.runtime/prefs.json`，不入库、不登记 protocol。"""
-    return os.path.join(str(root), ".wf", ".runtime", "prefs.json")
-
-
-def load_prefs(root):
-    payload = records.load_json(prefs_path(root))
-    if not isinstance(payload, dict):
-        return {}
-    return {str(k): v for k, v in payload.items() if v in PREFS}
-
-
-def set_pref(root, kind, value):
-    """人设定某类判断的偏好：`ask_always`（每次都问）/ `ai_decides`（自己定）。"""
-    if kind not in KINDS:
-        raise ValueError(f"unknown judgment kind: {kind}")
-    if value not in PREFS:
-        raise ValueError(f"preference must be one of {PREFS}")
-    payload = dict(load_prefs(root))
-    payload[str(kind)] = value
-    records.write_json(prefs_path(root), payload)
-    return payload
 
 
 def validate(entry, facts):
@@ -260,16 +228,6 @@ def validate(entry, facts):
     if outcome == "escalated" and not str(entry.get("escalated_question") or "").strip():
         problems.append({"reason": "escalated 必须写清你判断不了的那个问题"})
     kind = entry.get("kind")
-    prefs = facts.get("prefs") or {}
-    # ask_always 约束的是"AI 不得自己定"，**不是"不许人回答"**：
-    # 人给出的答复（by=human）本身就是该偏好的目的，拦住它会让求助再次变成死路。
-    by_human = str(entry.get("by") or "") == "human"
-    if prefs.get(kind) == "ask_always" and outcome != "escalated" and not by_human:
-        problems.append({"reason": "该类判断设为 ask_always：必须 escalated 交人，不得自己定",
-                         "kind": kind})
-    if outcome == "escalated" and prefs.get(kind) == "ai_decides" and not str(entry.get("why") or "").strip():
-        problems.append({"reason": "ai_decides 下的越界升级必须写 why（为什么判断不了）",
-                         "kind": kind})
     if entry.get("by") is not None and entry.get("by") not in BY:
         problems.append({"reason": "by 取 ai|human", "by": entry.get("by")})
     # 豁免只能由人给出（v42 §6）：`waived_by` 必须带 human 前缀，AI 不得自行免检
@@ -532,68 +490,7 @@ def _counts(task):
     return {"waived": len(waived), "escalated": len(escalated), "hunk_only": len(hunk_only)}
 
 
-def quality_comparison(root, task):
-    """返回 §5.3 的两段行：`[判断质量]` 与 `[依据对照]`。
-
-    找不到"上次同类任务"时**显式说明**（而不是假装没有退化）：全新项目首次收工就是这种情况。
-    """
-    current_dirs = _top_dirs(task)
-    candidates = []
-    for record in _archive_records(root):
-        if record.get("id") == task.get("id"):
-            continue
-        candidates.append((_overlap(current_dirs, _top_dirs(record)), record))
-    candidates.sort(key=lambda item: (-item[0], str(item[1].get("id"))))
-    if not candidates or candidates[0][0] <= 0:
-        return ["[判断质量] 无同类任务可比（首次收工或没有重叠目录的归档任务）；本项不产生对照",
-                "[依据对照] 同上：无历史依据可并列"]
-
-    overlap, previous = candidates[0]
-    now_kinds = {item.get("kind") for item in task.get("judgments") or [] if isinstance(item, dict)}
-    then_kinds = {item.get("kind") for item in previous.get("judgments") or [] if isinstance(item, dict)}
-    added = sorted(k for k in now_kinds - then_kinds if k)
-    gone = sorted(k for k in then_kinds - now_kinds if k)
-
-    now_counts, then_counts = _counts(task), _counts(previous)
-    weaker = []
-    for kind in sorted(now_kinds & then_kinds):
-        # 「依据变弱」只认**可核事实**：上次有引用、这次没有（引用在不在是事实，字数不是）。
-        # 比字数会鼓励堆字——正好与"提高判断质量"相反。
-        then_refs = sum(len(item.get("evidence_refs") or []) for item in _shared_kind_items(previous, kind))
-        now_refs = sum(len(item.get("evidence_refs") or []) for item in _shared_kind_items(task, kind))
-        if then_refs and not now_refs:
-            weaker.append(kind)
-
-    lines = [
-        f"[判断质量] 与上次同类任务（{previous.get('id')}，目录重叠 {overlap * 100:.0f}%）相比："
-        f"新增 {len(added)} 类{'（' + '、'.join(added) + '）' if added else ''} / "
-        f"消失 {len(gone)} 类{'（' + '、'.join(gone) + '）' if gone else ''} / "
-        f"依据变弱 {len(weaker)} 条{'（' + '、'.join(weaker) + '）' if weaker else ''}",
-        f"          waived {now_counts['waived']}（上次 {then_counts['waived']}）/ "
-        f"escalated {now_counts['escalated']}（上次 {then_counts['escalated']}）/ "
-        f"依据提到 hunk {now_counts['hunk_only']} 条（上次 {then_counts['hunk_only']}；子串计数，不是语义结论）",
-        "          ↑ 以上只是提示，不算分、不设阈值；是否退步由你看下面的新旧依据对照",
-    ]
-    # 依据对照：basis **全文**并列，不摘要化（§5.3 明确要求）
-    lines.append("[依据对照] 同类判断的依据全文（直接读归档记录，不摘要化）：")
-    shared = sorted(now_kinds & then_kinds)
-    if not shared:
-        lines.append("          无同类判断可比")
-    for kind in shared:
-        now_items = _shared_kind_items(task, kind)
-        then_items = _shared_kind_items(previous, kind)
-        now_item = now_items[-1] if now_items else {}
-        then_item = then_items[-1] if then_items else {}
-        lines.append(f"          · {kind}")
-        lines.append(f"            上次 basis：{then_item.get('basis')}")
-        lines.append(f"            本次 basis：{now_item.get('basis')}")
-        lines.append(f"            evidence_refs：上次 {then_item.get('evidence_refs') or []}"
-                     f" → 本次 {now_item.get('evidence_refs') or []}")
-    return lines
-
-
-
-def render_preview(task, facts=None, sampling_line=None, root=None):
+def render_preview(task, facts=None, root=None):
     """收工预览（一屏）：计数必须显式（含"不确定 0"），AI 的说法不替代计数。"""
     facts = facts or skeleton_ids(task)
     judgments = [item for item in task.get("judgments") or [] if isinstance(item, dict)]
@@ -625,18 +522,12 @@ def render_preview(task, facts=None, sampling_line=None, root=None):
     if parts:
         lines.append(f"[不变]    {len(parts)} 项实质字段未变：{'、'.join(sorted(parts)[:6])}"
                      + ("…" if len(parts) > 6 else ""))
-    prefs = facts.get("prefs") or {}
-    if prefs:
-        shown = "、".join(f"{kind}={value}" for kind, value in sorted(prefs.items()))
-        lines.append(f"[偏好]    {shown}（仅本机）")
     vendor = facts.get("vendor_dirty") or []
     if vendor:
         lines.append(f"[vendor]  {len(vendor)} 项框架自有改动（不计入交付、不进审查、不进业务提交）")
     cumulative = facts.get("cumulative") or {}
     if cumulative.get("line"):
         lines.append(cumulative["line"])
-    if sampling_line:
-        lines.append(sampling_line)
     if rejected:
         lines.append(f"[待处置]  被驳回且未处置：{len(rejected)} 条（AI 只能 resolved，waive 需你确认）")
     if escalated:
@@ -692,6 +583,4 @@ def render_preview(task, facts=None, sampling_line=None, root=None):
         for item in entries:
             flag = " [补]" if item.get("backfill") else ""
             lines.append(f"          · {item.get('decision')}{flag} ← {item.get('basis')}")
-    if root:
-        lines.extend(quality_comparison(root, task))
     return "\n".join(lines) + "\n"

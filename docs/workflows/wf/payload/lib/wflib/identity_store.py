@@ -32,7 +32,6 @@ HOST_MAP_REL = ".wf/.runtime/host-session-map"
 HOST_MAP_IMPORT_ERROR = "import-error"
 
 # C2 分级的阻断原因
-CONCURRENT_CALLER = "concurrent_unregistered_caller"
 EVIDENCE_UNKNOWN = "evidence_unknown"
 
 # 会话租约状态（K2 的投影，不落盘）
@@ -228,9 +227,7 @@ def maintain_roots(attachment: dict, current_root, path: str = "P1",
     # 2) C2 分级：未登记的调用者 + 有存活兄弟根 ⇒ 阻断（**先于任何 upsert**）。
     #    启用入口是唯一登记通道：放行下面第 4 步的 upsert，并以 disclose 回报；
     #    机制不辨别人调/模型调，登记不是人批准证明（设计稿 §1.1/§1.3）。
-    if not known and others_alive and not allow_concurrent:
-        return {"action": "block", "reason": CONCURRENT_CALLER,
-                "facts": {"concurrent_callers": others_alive, "unknown": others_unknown}}
+    # 2026-12-05 收敛：未登记的调用者只作事实，不再硬阻断（C2 只提示）。
 
     # 3) 旧根全部确认 dead ⇒ 降级（仍需登记当前 root）
     stale = False

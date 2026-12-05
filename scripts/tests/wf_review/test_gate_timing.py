@@ -20,69 +20,6 @@ def step(name):
     return None
 
 
-class SamplingTimingTest(unittest.TestCase):
-    """2026-11-21 降档：task.sampled 不再是归档硬门禁（试点期手段，见 gates.py 注释）。
-
-    保留的断言改为：步骤已从 SPECS 移除（不阻断归档）、投影仍可供提示消费、
-    verify_step 对残留调用防御性拒绝（触发即测试迁移有遗漏）。
-    """
-
-    def test_sampling_step_removed_from_required_specs(self):
-        spec = step("task.sampled")
-        self.assertIsNone(spec, "task.sampled 不应是 required 步骤（2026-11-21 降档为试点期提示）")
-
-    def test_sampling_not_in_rule_class_steps(self):
-        self.assertNotIn("task.sampled", gates.RULE_CLASS_STEPS)
-
-    def test_sampling_selection_is_the_single_read_surface(self):
-        """提示消费（check_next_hint / 收工预览 facts）唯一读取面是 sampling.selection。"""
-        from wflib import sampling
-
-        task = {"id": "t1"}
-        sampling.freeze(task, {"changed_paths": ["p:a"], "closures": ["f1"]}, seed="s1")
-        sampling.record_picks(task, [{"class": "关闭", "event": "f1"}])
-        selection = sampling.selection(task)
-        self.assertEqual(selection["seed"], "s1")
-        self.assertEqual(selection["picks"][0]["event"], "f1")
-
-    def test_compute_P_rejects_unknown_step(self):
-        """task.sampled 已不在步骤体系：compute_P 对未知步骤 raise KeyError（不留死分支）。"""
-        with self.assertRaises(KeyError):
-            gates.compute_P(None, {"id": "t1"}, "task.sampled")
-
-    def test_verify_step_rejects_unregistered_step(self):
-        """verify_step 对不在 HANDLERS 的步骤拒绝（task.sampled 已移除，无专属分支）。"""
-        class Ctx:
-            root = str(REPO)
-
-            def rule_version(self):
-                return 1
-
-        task = {"id": "t1", "sampling": {}}
-        ok, code, _facts = gates.verify_step(Ctx(), task, "task.sampled")
-        self.assertFalse(ok)
-        self.assertEqual(code, "WF_RECORD_INVALID")
-
-    def test_check_next_hint_mentions_pilot_sampling_when_no_picks(self):
-        from wflib import tasks as tasks_mod
-
-        task = {"id": "t1", "plan": {"complexity": "light"}}
-        hint = tasks_mod.check_next_hint(task, {"result": "pass"})
-        self.assertIn("sampling pick", hint)
-        # 有 picks 时不再提示
-        from wflib import sampling
-
-        sampling.record_picks(task, [{"class": "关闭", "event": "f1"}])
-        hint2 = tasks_mod.check_next_hint(task, {"result": "pass"})
-        self.assertNotIn("sampling pick", hint2)
-
-    def test_failed_check_hint_has_no_sampling_note(self):
-        from wflib import tasks as tasks_mod
-
-        hint = tasks_mod.check_next_hint({"plan": {"complexity": "light"}}, {"result": "fail"})
-        self.assertNotIn("sampling pick", hint)
-
-
 class EscalatedHangsOnlyTheEndingTest(unittest.TestCase):
     """escalated 只挂在**归档口**（final_gate），不冻结中途动作（v42 §5.3）。
 
@@ -180,30 +117,6 @@ class SemanticTriggerTest(unittest.TestCase):
                          "键序或无关字段不得改变实质摘要")
 
 
-class SkeletonPoolsTest(unittest.TestCase):
-    """扩面/标准变更两类事件池必须能从记录派生（此前硬编码 []，抽样永远抽不到它们）。"""
-
-    def test_events_of_reads_fix_scope_and_standard_changes(self):
-        from wflib import sampling
-
-        pool = sampling.events_of({"changed_paths": ["p:a"], "closures": ["f1"],
-                                   "fix_scope": [{"paths": ["src/x"]}],
-                                   "standard_changes": [{"decision": "改了"}]})
-        self.assertIn("扩面", pool)
-        self.assertIn("标准变更", pool)
-
-    def test_skeleton_derives_them_from_judgments(self):
-        source = (REPO / "docs/workflows/wf/payload/lib/wflib/judgments.py").read_text(encoding="utf-8")
-        self.assertIn('item.get("kind") == "扩面"', source)
-        self.assertIn('item.get("kind") == "标准变更"', source)
-        self.assertNotIn('"fix_scope": [],', source)
-        self.assertNotIn('"standard_changes": [],', source)
-
-    def test_repo_rule_files_come_from_protocol(self):
-        source = (REPO / "docs/workflows/wf/payload/lib/wflib/judgments.py").read_text(encoding="utf-8")
-        self.assertIn("authorize_mod.repo_rule_paths", source)
-
-
 class UnavailableIsNotEmptinessTest(unittest.TestCase):
     """锚点算不出来时，预览必须说「清单不可得」，不能长得像「没有不变项」（审查 a.P2）。"""
 
@@ -227,47 +140,6 @@ class UnavailableIsNotEmptinessTest(unittest.TestCase):
 
 class CliEntryPointsTest(unittest.TestCase):
     """P2：评价/人已看过/偏好都必须有 CLI 入口，否则强化期与降级门槛永远空转。"""
-
-    def test_sampling_evaluate_and_reviewed_exist(self):
-        from wflib import cli
-
-        source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
-        self.assertIn('sub == "evaluate"', source)
-        self.assertIn('sub == "reviewed"', source)
-        self.assertIn("sampling_mod.record_result", source)
-        self.assertIn("sampling_mod.mark_reviewed", source)
-
-    def test_prefs_command_exists(self):
-        from wflib import cli
-
-        self.assertIn("prefs", cli.COMMANDS)
-        self.assertIn("prefs", cli.COMMAND_HELP)
-        source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
-        self.assertIn("judgments_mod.set_pref", source)
-
-
-class PreferenceLineTest(unittest.TestCase):
-    """预览要显示偏好（只在本机），否则"每次都问你"与"自己定"对人不可见。"""
-
-    def test_prefs_are_shown(self):
-        from wflib import judgments
-
-        text = judgments.render_preview({"id": "t1"}, {"prefs": {"标准变更": "ask_always"},
-                                                      "anchor_parts": [], "changed_paths": [],
-                                                      "closures": [], "unaddressed_findings": [],
-                                                      "verifications": [], "waived_count": 0})
-        self.assertIn("[偏好]", text)
-        self.assertIn("标准变更=ask_always", text)
-
-    def test_no_prefs_means_no_line(self):
-        from wflib import judgments
-
-        text = judgments.render_preview({"id": "t1"}, {"prefs": {}, "anchor_parts": [],
-                                                      "changed_paths": [], "closures": [],
-                                                      "unaddressed_findings": [], "verifications": [],
-                                                      "waived_count": 0})
-        self.assertNotIn("[偏好]", text)
-
 
 class DriftUnavailableTest(unittest.TestCase):
     """锚点算不出来时，门禁必须交人，不能折叠成"没有漂移"（审查 a-P1）。"""

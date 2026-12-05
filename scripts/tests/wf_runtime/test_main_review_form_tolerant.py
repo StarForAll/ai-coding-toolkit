@@ -41,6 +41,13 @@ class MainReviewFormTolerantTest(unittest.TestCase):
         self.assertIsNone(record)
         self.assertTrue(any("reliance" in item["reason"] for item in problems))
 
+    def test_cli_default_is_tolerant_and_strict_is_opt_in(self):
+        from wflib import cli
+
+        self.assertIn("--strict-form", cli.COMMAND_BOOL_FLAGS["review-decide"])
+        source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
+        self.assertIn('form_tolerant=not args.flag("--strict-form")', source)
+
     def test_coverage_gap_still_blocks_even_when_tolerant(self):
         payload = _payload(reliance="primary")
         payload["axes"]["range"] = {"conclusion": "pass", "basis": "ok",

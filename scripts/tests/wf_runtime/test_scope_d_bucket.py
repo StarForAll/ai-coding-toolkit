@@ -95,15 +95,14 @@ class ScopeDBucketTest(unittest.TestCase):
         self.assertTrue(exits, "d 档缺少可执行出口")
         joined = "；".join(str(item) for item in exits)
         self.assertIn("处置", joined)
-        self.assertIn("writer release", joined)
+        self.assertNotIn("writer release", joined, "写权只作诊断，不是处置的必要步骤")
         self.assertIn("不得把争抢路径写进 subject", joined)
         self.assertNotIn("回 Plan 纳入触碰面", joined, "空操作不能被列为出口")
         self.assertNotIn("run terminate", joined,
                          "d 的 WIP 登记只来自普通任务（实例任务不持有 handoff.wip），"
                          "所以处置方必然是普通任务的 stop（第四轮复审）")
-        # 顺序必须可执行（第七轮复审）：writer acquire 在解除暂停之前——task-resume/run resume 都要求先持写权。
-        self.assertLess(joined.index("writer acquire"), joined.index("task-resume"),
-                        "出口顺序错误：解除暂停需要已持有写权")
+        # 2026-12-05：写权已诊断化，恢复不再要求先取写权；出口只需指向真实可执行的动作。
+        self.assertIn("task-resume", joined)
 
 
     def test_run_bound_session_uses_instance_exits_for_rework_task(self):

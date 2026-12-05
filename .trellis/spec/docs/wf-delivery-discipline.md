@@ -1139,3 +1139,145 @@ verdict = "fail" if open_blocking else "pass"
 **判据边界**："测试未覆盖"不等于"不可达"。判"不可达"至少要给出守卫链与调用方清单
 （本审计的五档口径：可达/条件可达/无出口/结构不可达/证据不足）；给不出就记"证据不足"，
 不得用"没搜到"代替证明。
+
+---
+
+## 16. 并行会话收敛后的可执行契约（2026-12-05，`12-05-wf-parallel-write-convergence`）
+
+**Scope / Trigger**：改动 `docs/workflows/wf/payload/lib/wflib/{cli,tasks,check,scope,writer,runs,session,identity_store}.py`
+中**写权判定、会话绑定、Check 范围比较、归档收口、人签直达通道**任一处时，按本条核。
+来源：本任务把"项目级单写者保护"整体撤除（写权只作诊断），并把人签高频路径单旗标化；
+五轮外部审查各暴露一批"旧语义残留在新契约里"的缺陷，本文固定**新契约的边界与不变量**。
+
+具体触发面：A 任何读/写 `.wf/writer.json` 的路径；B 任何 `bind`/`task-new`/`enable` 的会话解析
+与对象接管路径；C Check 准备段与定稿段的范围比较、归档可达提交查证；
+D `task-approve --approve`/`archive --commit-delivery`/`task-check --accept`。
+
+### 1. Signatures
+
+```python
+# cli.py —— 写权只作诊断：永不因他人持有/记录损坏而阻断业务写入
+Context.writer() -> dict                        # 缺失/损坏/不可解析 → {}
+Context.writer_record_facts() -> dict            # status ∈ {ok,missing,unreadable,legacy_handover,
+                                                 #           inconsistent,maintenance,other_holder,idle}
+Context.require_held() -> (record, holder_view)  # 永不抛；holder_view 恒可当 holder 用
+cmd_writer(ctx, args)                            # 只认 release（无 acquire/handover）
+
+# tasks.py —— 归档收口（唯一实现，task-new 与 bind 共用）
+archive_persisted(root, task, lower_override=None) -> {persisted: bool, reason?: str}
+archive_unpersisted(root, task) -> bool          # 动作在途 或 Git 查证不通过
+
+# tasks.py —— 直达通道（都是入口包装，不新增状态/字段）
+_direct_approve(ctx, args)       # --approve --quote [--seen-digest]（仅轻量任务）
+_direct_archive(ctx, args)       # --commit-delivery --quote [--seen-paths]
+_direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason [--seen-digest] [--seen-plan-version]
+```
+
+### 2. Contracts
+
+**写权（触发面 A）**
+- `writer.json` 的 `state`/`holder`/`generation` **不参与任何判定**；只经 `writer_record_facts()` 投影。
+- 缺记录、JSON 损坏、代次不可读、他人持有：全部只出事实，**不阻断** `bind`/`task-new`/`task-start`/`task-check`。
+- 唯一的写权动作是 `writer release`；它只拒绝"释放他人记录"。
+- 记录写入的互斥由 `.wf-lock` 保证，不由 writer 状态保证。
+
+**会话绑定（触发面 B）**
+- 解析次序（设计稿 §1.4，不得改写）：①宿主映射命中且 host 有附件 → 续用；②宿主映射命中但 host 无附件、边界上有在途会话 → `inflight_reuse`；③否则 `host_establish`；④无映射 → 锚点派生。
+- 同一会话身份只绑定一个对象；换对象用 `bind --takeover`（旧绑定留档，不核验原会话存活）。
+- 已归档但**未收口**（`archive_unpersisted`）的任务仍可被 `bind`，否则续做入口消失。
+
+**Check 范围比较（触发面 C）**
+- 定稿只比 `a/d/e/f` 四桶 + `external_changes` + `governance`；`b`（控制记录）与 `c`（开工前外来）不参与。
+- 准备段放行的面外新路径（`unattributed_new_digests`）在定稿只按"检查期间新出现或摘要变化"判陈旧；仅"仍然存在"不判。
+- `f` 桶必须参与：验证期间新增的"归属本任务但越出批准面"的改动同样要拦。
+
+**归档收口（触发面 C）**
+- `archive_persisted` 的下界来源接受 `task.archive` 与 `task.abandon` 两种动作的 `head_before`；
+  提交比对用**任务自身**的 `terminal`（`normal` 或 `abnormal`），不得硬编码 `normal`。
+- 归档先写终态、后做记录组提交；提交失败时记录"看起来已结束"，只有 Git 可达性查证能证明它没落库。
+
+**直达通道（触发面 D）**
+- 观察绑定：`--seen-digest`/`--seen-paths`/`--seen-plan-version` 给出时与当前值不符即拒；
+  未给出时入口在 facts 回显本次实际绑定的值。
+- 摘要核对与落盘必须用同一份字节：直批在草稿生成后重核 PRD 摘要，且草稿的 `object_digest` 必须等于核对过的那份。
+- **复杂任务不走直批**（design/implement 无法在答复时刻绑定人看过的那一份），出口是决定文件形态。
+- 直批不生成 `机械修订` 条目（避免普通重批误走等价链）。
+- K6 不可绕过：`archive --commit-delivery` 仍走 `_commit_scope_violation`，删除/规则确认缺失即拒。
+- 逐条 `--accept` 累积到 `<task-dir>/acceptance-decisions.json`；普通 `--finalize` 自动续用
+  （显式 `--decision` 优先，同 `subject` 不重复）。
+
+**开工验证（触发面 C）**
+- 锁外执行的结果带 `definition_digest = plain_digest(声明项原样)`；锁内按同一取法比对，不一致即重跑。
+- 不得用"重新拼装 invocation 字段"的摘要：`cwd` 归一差异会把同一条命令误判成变过。
+
+### 3. Validation & Error Matrix
+
+| 条件 | 期望 |
+|---|---|
+| `writer.json` 缺失 / JSON 损坏 | `writer()` 返回 `{}`、`facts.status ∈ {missing,unreadable}`；业务写入照常 |
+| 他人持有写权 | `require_held` 返回合成 holder；不抛 `WF_WRITER_BUSY` |
+| `bind` 目标在途且无 `--takeover` | `WF_BINDING_MISMATCH`，**且旧绑定不被提前归档** |
+| 归档记录已写终态但未进 Git | `task-new` → `WF_ACTION_PENDING`；`bind` 仍允许（续做入口不能消失） |
+| 放弃（abnormal）已提交 | 判为已持久化；`task-new` 正常放行 |
+| 检查期间出现面外新路径 | 只出事实 `unattributed_new_during_check`，不判 `WF_CHECK_STALE` |
+| 检查期间新增 `f` 桶路径 | `WF_CHECK_STALE` |
+| 其他任务记录变化 | 不参与比较，不判陈旧 |
+| `--seen-digest` 与当前 PRD 不符 | `WF_APPROVAL_MISSING`（回显 `seen`/`current`） |
+| 复杂任务用 `--approve` | `WF_SEMANTIC_DECISION`（出口指向 `--draft` → `--from-draft`） |
+| `--seen-paths` 与交付集合不等 | `WF_COMMIT_NOT_AUTHORIZED` |
+| 直收工命中删除/规则文件且无确认 | `WF_DELETE_NOT_AUTHORIZED` / `WF_REPO_RULES_NOT_AUTHORIZED` |
+| 开工验证定义已变 | 锁内重跑，不复用旧退出码 |
+
+### 4. Good / Base / Bad Cases
+
+- **Good**：B 会话在自己的任务里新增记录、改无关文档，A 的 Check 定稿不受影响（`b`/`c` 不参与比较），A 的交付指纹仍被严格核对。
+- **Base**：A 归档后提交被 hook 拒绝；`task-new` 报 `WF_ACTION_PENDING` 并指向重入 `archive`，绑定保留。
+- **Bad**：把 `writer.json` 缺失当成"没有写者所以不能写"；把 `archive_persisted` 的终态硬编码 `normal`；用"重拼 invocation"的摘要比对开工验证。
+
+### 5. Tests Required
+
+| 断言点 | 用例 |
+|---|---|
+| 损坏 writer 不阻断 | `wf_runtime/test_review_convergence_fixes.py` |
+| `bind` 不提前归档旧绑定 / 不因代次不可读抛错 | `wf_runtime/test_w3_session_identity.py`、`wf_runtime/test_review5_mechanisms.py` |
+| 归档未收口仍可绑定、放弃后可换对象 | `wf_runtime/test_terminal_release.py`、`wf_runtime/test_review_convergence_fixes.py` |
+| Check 定稿只比 `a/d/e/f` | `wf_runtime/test_scope_d_bucket.py`、`wf_runtime/test_review_convergence_fixes.py` |
+| 直达通道的观察绑定 | `wf_runtime/test_direct_channels.py` |
+| 验收累积 + `--finalize` 续用 | `wf_runtime/test_direct_channels.py`、`wf_runtime/test_acceptance_identity.py` |
+| 开工验证定义摘要 | `wf_runtime/test_review5_mechanisms.py`、`wf_runtime/test_start_verification_action.py` |
+
+### 6. Wrong vs Correct
+
+#### Wrong
+```python
+# 把诊断记录当门禁
+record = writer_mod.load(root)
+if record.get("state") != "idle":
+    raise CliError("WF_WRITER_BUSY", ...)
+
+# 只认正常归档
+if committed.get("terminal") != "normal":
+    continue
+
+# 重拼摘要比对开工验证
+digest = plain_digest({"argv": argv, "cwd": workdir})
+```
+
+#### Correct
+```python
+# 只出事实，不阻断
+_record, view = ctx.require_held()      # 永不抛
+facts["writer_record"] = view
+
+# 接受任务自身的终态
+expected = task.get("terminal") or "normal"
+if committed.get("terminal") != expected:
+    continue
+
+# 用声明项原样取摘要（两侧同源）
+digest = plain_digest(verification)
+```
+
+**判据边界**：本条不授权删减 charter T4 的必要控制（失败/阻断输出、异常终态、中断恢复、检查有效性、
+复杂任务审查、知识回流）。撤除的只是"项目级单写者"这一层：单人、多会话各干各的前提下，
+它保护的不是真实场景，代价却是每个入口都要为别人的诊断记录让路。

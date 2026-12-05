@@ -44,7 +44,8 @@ class EnvelopeCacheTest(unittest.TestCase):
         self.assertIn(f"{second}.json", names)
         cached = json.loads((directory / f"{second}.json").read_text(encoding="utf-8"))
         self.assertEqual(cached["session"]["identity"]["issued_id"], second)
-        self.assertEqual(cached["inputs"]["generation"], 2)
+        # 2026-12-05：代次已退役，不再缓存进信封
+        self.assertNotIn("generation", cached.get("inputs") or {})
 
     def test_missing_identity_is_not_cached(self):
         cli.remember_envelope(self.root, {"session": {"provider": "wf", "identity": {}}, "inputs": {}},

@@ -239,12 +239,10 @@ class MechanicalRevisionDraftTest(unittest.TestCase):
 class VendorJudgmentKindTest(unittest.TestCase):
     """W2-7：judgments KINDS 含「框架改动」，判断文件条目经 --file 落库可通。"""
 
-    def test_kind_in_kinds_and_prefs_help(self):
+    def test_kind_in_kinds_and_judgments_help(self):
         from wflib import judgments as judgments_mod
 
         self.assertIn("框架改动", judgments_mod.KINDS)
-        help_text = json.dumps(cli.COMMAND_HELP["prefs"], ensure_ascii=False)
-        self.assertIn("框架改动", help_text)
         judgments_help = json.dumps(cli.COMMAND_HELP["judgments"], ensure_ascii=False)
         self.assertIn("框架改动", judgments_help)
         # judgments add 无 --kind 旗标：kind 只在判断文件条目里
@@ -268,12 +266,10 @@ class ArchivedBindingNextTest(unittest.TestCase):
         continue/bind 类指引只留在在途分支（2026-11-27 收口：两档出口统一指向
         同边界轮换入口，不再把 AI 送回"另开一个新会话"的旧路）。"""
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
-        self.assertIn("object terminal", source)
-        # 终态分档：同边界轮换入口是主出口（不再只作为括号里的备选）
-        self.assertIn("旧对象已终态：同边界用 `wf enable --new-session` 换新会话", source)
-        # archived 分档不再给 continue/bind 指引（该出口只留在 in-flight 分支）
-        # 2026-12-04 人裁：暂停后可同会话建第二个对象，出口不再要求“释放写权+轮换”
-        self.assertIn("要开第二个对象：先 `task-pause`", source)
+        self.assertIn("session already bound", source)
+        # 2026-12-05 收敛：终态/暂停/未开工都可在同会话直接选新对象
+        self.assertIn("暂停/终态后同会话可直接建", source)
+        self.assertNotIn("旧对象已终态：同边界用 `wf enable --new-session` 换新会话", source)
         self.assertIn("enable --new-session", source)
 
 

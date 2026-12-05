@@ -20,7 +20,7 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import cli, session, writer  # noqa: E402
+from wflib import records, session, writer  # noqa: E402
 
 
 def _root():
@@ -42,34 +42,6 @@ def _ctx(root, inputs=None):
 
 
 class GenerationCarryTest(unittest.TestCase):
-    def test_writer_save_records_generation_in_session_runtime(self):
-        root = _root()
-        session.update_runtime(root, "session-key", run_cursor={"step": 2})
-        writer.save(root, _held_record(3))
-        runtime = session.load_runtime(root, "session-key") or {}
-        self.assertEqual(runtime.get("writer_generation"), 3)
-        self.assertEqual(runtime.get("run_cursor"), {"step": 2})
-
-    def test_auto_mode_carries_generation_without_explicit_inputs(self):
-        root = _root()
-        writer.save(root, _held_record(4))
-        generation, source = cli.resolve_generation(_ctx(root), "session-key")
-        self.assertEqual(generation, 4)
-        self.assertEqual(source, "session-runtime")
-
-    def test_explicit_generation_wins(self):
-        root = _root()
-        writer.save(root, _held_record(4))
-        generation, source = cli.resolve_generation(_ctx(root, {"generation": 2}), "session-key")
-        self.assertEqual(generation, 2)
-        self.assertEqual(source, "request")
-
-    def test_missing_both_sources_is_reported(self):
-        root = _root()
-        generation, source = cli.resolve_generation(_ctx(root), "session-key")
-        self.assertIsNone(generation)
-        self.assertEqual(source, "session-runtime")
-
     def test_maintenance_holder_does_not_create_session_runtime(self):
         root = _root()
         record = writer.initial_record()

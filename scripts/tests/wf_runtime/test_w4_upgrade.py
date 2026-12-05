@@ -693,11 +693,11 @@ class PrerequisitesTest(Harness):
         problems, _wip = self._run()
         self.assertEqual([p for p in problems if "t-5" in json.dumps(p)], [])
 
-    def test_missing_writer_blocks_instead_of_forging(self):
+    def test_missing_writer_is_diagnostic_not_a_problem(self):
         (self.target / ".wf/writer.json").unlink()
         problems, _wip, writer = install.upgrade_prerequisites(str(self.target))
         self.assertIsNone(writer)
-        self.assertTrue(any(p["reason"] == "writer missing" for p in problems))
+        self.assertFalse(any("writer" in p.get("reason", "") for p in problems), problems)
 
     def test_unresolved_handoff_wip_blocks(self):
         # 收工保留 WIP 未处置：任务记录 handoff.wip（writer.json 的 handover 没有 wip 字段）

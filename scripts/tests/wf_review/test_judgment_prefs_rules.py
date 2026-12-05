@@ -120,53 +120,6 @@ class StandardDriftTest(unittest.TestCase):
             check_mod.anchor_parts = original
 
 
-class PreferenceTest(unittest.TestCase):
-    """偏好只在本机：`ask_always` 强制交人；`ai_decides` 下越界升级必须写 why（v42 §5.3）。"""
-
-    def test_prefs_live_in_runtime_and_round_trip(self):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as root:
-            path = judgments.prefs_path(root)
-            self.assertIn(os.path.join(".wf", ".runtime"), path)
-            judgments.set_pref(root, "标准变更", "ask_always")
-            self.assertEqual(judgments.load_prefs(root), {"标准变更": "ask_always"})
-            self.assertTrue(Path(path).is_file())
-
-    def test_unknown_kind_or_value_is_refused(self):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(ValueError):
-                judgments.set_pref(root, "不存在的类", "ask_always")
-            with self.assertRaises(ValueError):
-                judgments.set_pref(root, "关闭", "always")
-
-    def test_ask_always_forces_escalation(self):
-        facts = dict(base_facts(), prefs={"关闭": "ask_always"})
-        problems = judgments.validate(entry(kind="关闭", evidence_refs=[]), facts)
-        self.assertTrue(any("ask_always" in p["reason"] for p in problems), problems)
-        ok = judgments.validate(entry(kind="关闭", outcome="escalated", escalated_question="该不该修？",
-                                     evidence_refs=[]), facts)
-        self.assertEqual([p for p in ok if "ask_always" in p["reason"]], [])
-
-    def test_ai_decides_escalation_needs_why(self):
-        facts = dict(base_facts(), prefs={"关闭": "ai_decides"})
-        problems = judgments.validate(entry(kind="关闭", outcome="escalated",
-                                           escalated_question="该不该修？", evidence_refs=[]), facts)
-        self.assertTrue(any("why" in p["reason"] for p in problems), problems)
-        ok = judgments.validate(entry(kind="关闭", outcome="escalated", escalated_question="该不该修？",
-                                     why="缺乏该模块的历史约定", evidence_refs=[]), facts)
-        self.assertEqual([p for p in ok if "why" in p["reason"]], [])
-
-
-def base_facts(**extra):
-    data = {"drift_diffs": [], "rejected": [], "findings": [], "verifications": [],
-            "acceptance": [], "closures": [], "unaddressed_findings": [], "rejected_unresolved": []}
-    data.update(extra)
-    return data
-
-
 class BrokenPatternTest(unittest.TestCase):
     """glob 展开为空 = 那份确认不可用，不能算覆盖（v42 同型：位置存不存在是事实）。"""
 
@@ -219,54 +172,6 @@ class PathListTest(unittest.TestCase):
         for name in ("spec.py", "tasks.py"):
             source = (REPO / "docs" / "workflows" / "wf" / "payload" / "lib" / "wflib" / name).read_text(encoding="utf-8")
             self.assertNotIn('(change.get("old_paths") or []) + (change.get("new_paths") or [])', source)
-
-
-class QualityComparisonTest(unittest.TestCase):
-    """v42 §5.3：判断质量对照与依据对照（提示，不算分、不设阈值）。"""
-
-    def _repo(self, archived, current):
-        import json, os, tempfile
-        from pathlib import Path
-
-        root = tempfile.mkdtemp(prefix="wf-qc-")
-        month = Path(root) / ".wf" / "tasks" / "archive" / "2026-11"
-        month.mkdir(parents=True)
-        for record in archived:
-            slot = month / record["id"]
-            slot.mkdir()
-            (slot / "task.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        (Path(root) / "current.json").write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
-        return root
-
-    def test_no_history_is_stated_not_faked(self):
-        from wflib import judgments
-
-        task = {"id": "t1", "entry_snapshot": {"touch_paths": ["pkg/a.py"]}, "judgments": []}
-        root = self._repo([], task)
-        lines = judgments.quality_comparison(root, task)
-        self.assertTrue(lines[0].startswith("[判断质量]"), lines)
-        self.assertIn("无同类任务可比", lines[0])
-
-    def test_diff_counts_and_basis_side_by_side(self):
-        from wflib import judgments
-
-        previous = {"id": "old", "entry_snapshot": {"touch_paths": ["pkg/x.py", "pkg/y.py"]},
-                    "judgments": [{"kind": "关闭", "decision": "d1",
-                                   "basis": "v1 全量通过，覆盖 pkg/x.py 与 pkg/y.py 两个文件",
-                                   "evidence_refs": ["v:1"]}]}
-        current = {"id": "new", "entry_snapshot": {"touch_paths": ["pkg/x.py"]},
-                   "judgments": [{"kind": "关闭", "decision": "d2", "basis": "已通过", "evidence_refs": []},
-                                 {"kind": "扩面", "decision": "d3", "basis": "新增文件", "evidence_refs": []}]}
-        root = self._repo([previous], current)
-        lines = judgments.quality_comparison(root, current)
-        text = "\n".join(lines)
-        self.assertIn("上次同类任务（old", text)
-        self.assertIn("新增 1 类", text)          # 扩面 是本次新增的类别
-        self.assertIn("依据变弱 1 条", text)       # 上次有引用、这次没有 → 依据变弱（可核事实）
-        self.assertIn("上次 basis：v1 全量通过", text)
-        self.assertIn("本次 basis：已通过", text)
-        self.assertIn("v:1", text)                 # evidence_refs 对照
-        self.assertIn("不算分、不设阈值", text)     # 明确只是提示
 
 
 class PreviewBlocksTest(unittest.TestCase):
@@ -333,31 +238,6 @@ class EscalatedSupersedeTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in pending], ["j2"], "只关掉被指向的那条")
 
 
-class SamplingUnevaluatedTest(unittest.TestCase):
-    """审查 a2：没评价的抽样不能算成功样本。"""
-
-    def test_unevaluated_pick_is_not_a_sample(self):
-        from wflib import sampling
-
-        task = {}
-        picks = [{"class": "关闭", "event": "e1"}]
-        state = sampling.record_result(task, picks, evaluations={})   # 空评价
-        self.assertEqual(len(state["results"]), 1)
-        self.assertIs(state["results"][0].get("evaluated"), False)
-        history = sampling.history_from_tasks([task])
-        self.assertEqual(history["关闭"]["samples"], 0, "未评价不能计入样本")
-        self.assertEqual(history["关闭"]["consecutive_ok"], 0)
-
-    def test_evaluated_ok_counts(self):
-        from wflib import sampling
-
-        task = {}
-        sampling.record_result(task, [{"class": "关闭", "event": "e1"}], evaluations={"关闭:e1": "ok"})
-        history = sampling.history_from_tasks([task])
-        self.assertEqual(history["关闭"]["samples"], 1)
-        self.assertEqual(history["关闭"]["consecutive_ok"], 1)
-
-
 class ScaleUntrackedLinesTest(unittest.TestCase):
     """审查 a3：未跟踪新文件的内容行数要计入规模。"""
 
@@ -415,30 +295,6 @@ class SpecStringPathsTest(unittest.TestCase):
             self.assertNotIn("empty path", str(exc.facts))
         except Exception as exc:                           # 但不许出 TypeError/单字符垃圾
             self.fail(f"字符串形态不应导致非结构化异常：{exc!r}")
-
-
-class AskAlwaysAcceptsHumanTest(unittest.TestCase):
-    """审查 a1：ask_always 只约束"AI 不得自己定"，不能拒绝人给出的有效答复。"""
-
-    def _entry(self, **over):
-        entry = {"kind": "关闭", "decision": "算关闭", "basis": "人判断", "outcome": "applied",
-                 "evidence_refs": []}
-        entry.update(over)
-        return entry
-
-    def test_ai_self_decision_still_rejected_under_ask_always(self):
-        from wflib import judgments
-
-        problems = judgments.validate(self._entry(by="ai"), {"prefs": {"关闭": "ask_always"}})
-        self.assertTrue(any("ask_always" in item.get("reason", "") for item in problems), problems)
-
-    def test_human_answer_passes_under_ask_always(self):
-        from wflib import judgments
-
-        problems = judgments.validate(self._entry(by="human", supersedes="j1"),
-                                      {"prefs": {"关闭": "ask_always"}})
-        self.assertEqual([item for item in problems if "ask_always" in item.get("reason", "")], [],
-                         "人的答复就是该偏好的目的，不能反过来拦住它")
 
 
 class NoProjectionRecursionTest(unittest.TestCase):
