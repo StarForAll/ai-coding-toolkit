@@ -1283,10 +1283,13 @@ def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, min
     path = preparation_path(ctx.root, workflow_id)
 
     def _release_if_mine():
-        if mine and held_scope.get("kind") == "preparation" and held_scope.get("id") == workflow_id:
-            cli_mod._release_writer_locked(ctx, holder)
-            return True
-        return False
+        """准备收口事实：作用域匹配即视为"本会话的准备已收口"。
+
+        2026-12-05（写权降级批 1）：准备通道不再取得写权，因此这里没有可释放的持有者；
+        返回的是**收口事实**（供 `facts.released` 与自愈分支使用），不是一次释放动作。
+        """
+        return bool(mine and held_scope.get("kind") == "preparation"
+                    and held_scope.get("id") == workflow_id)
 
     _require_preparation_record(previous, workflow_id)
     if previous.get("ended_at"):
@@ -1470,19 +1473,10 @@ def prepare(ctx, args):
             return _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine,
                                     held_scope, previous)
 
-        # 准备通道持有的是**限定到本次定义路径**的准备写权（`scope.object=preparation`）：
-        # 这样准备期间的编辑仍是"单写者"，其他会话拿不到写权（此前只拒绝他人持权、自己不持权，
-        # 等于准备期的编辑与其他写入并发——三轮审查 a-P1）。
-        # 2026-12-04 人裁：自持其他对象也不再阻断准备（写权是诊断事实，准备记录是本会话侧事实）
-        if (not mine) and record.get("state") == "idle":
-            owner_scope = {"object": {"kind": "preparation", "id": workflow_id},
-                           "preparation": {"id": workflow_id,
-                                           "scope_paths": [definition_rel]}}
-            record = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                        checkpoint={"step": "definition-prepare",
-                                                    "at": records.now_str()})
-            writer_mod.save(ctx.root, record)
-            holder = record.get("holder") or {}
+        # 2026-12-05（写权降级批 1）：准备通道不再取写权。准备期的归属由
+        # `preparation.session_key` 与本会话绑定事实判定（`_preparation_problems`），
+        # 写权记录不参与——它此前保护的是"准备期编辑单写者"，而准备记录本身已经
+        # 按会话隔离（同一定义的并发准备由记录比对拒绝，不靠共享写权）。
         if text is None:
             validation = {"ok": False, "checked_at": records.now_str(),
                           "problems": [_problem(0, "definition file missing",
@@ -1782,7 +1776,7 @@ def _preparation_problems(root, workflow_id, key, definition_rel,
     return problems
 
 
-RUN_STEPS = ("write_snapshot", "write_run", "acquire_writer", "bind")
+RUN_STEPS = ("write_snapshot", "write_run", "bind")
 
 
 def _run_step_done(ctx, key, targets, step):
@@ -1798,17 +1792,6 @@ def _run_step_done(ctx, key, targets, step):
     if step == "write_run":
         record = load_run(ctx.root, run_id)
         return isinstance(record, dict) and record.get("terminal", "missing") is None
-    if step == "acquire_writer":
-        record = ctx.writer() or {}
-        holder = record.get("holder") or {}
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if record.get("state") == "idle":
-            return False
-        if holder.get("id") != key:
-            # 2026-12-04 盲审（r42 P1）：写权只作诊断——他人持有/交接中间态不阻断创建，
-            # 这一步按"已由别的会话记录"视为满足（与 task-new 同口径）。
-            return True
-        return (scope.get("kind") == "run" and scope.get("id") == run_id)
     if step == "bind":
         from . import session as session_mod
 
@@ -1987,16 +1970,6 @@ def create(ctx, args):
 
     with lock.acquire(ctx.root, holder_hint="run create"):
         record = ctx.writer() or {}
-        holder = record.get("holder") or {}
-        scoped = (holder.get("scope") or {}).get("object") or {}
-        if (record.get("state") == "held" and holder.get("id") == key
-                and scoped.get("kind") == "preparation" and scoped.get("id") == workflow_id):
-            # 创建实例是准备的天然收口：释放限定准备写权，随后由本入口取得实例写权。
-            # （显式 `definition prepare --end` 仍用于"只备定义、不建实例"的路径。）
-            from . import cli as _cli_mod
-
-            _cli_mod._release_writer_locked(ctx, holder)
-            record = ctx.writer() or {}
         pending = record.get("action") or {}
         if (pending.get("kind") == "run.create" and pending.get("state") != "done"
                 and (record.get("holder") or {}).get("id") == key):
@@ -2008,11 +1981,15 @@ def create(ctx, args):
                                    "object": (session_mod.load_binding(ctx.root, key) or {}).get("object")},
                                   next_="继续当前对象；要开新实例：完成/放弃当前对象并释放写权后"
                                         "用 `wf enable --new-session` 在同边界换新会话（真正并行才另开终端）")
-        # 2026-12-04 人裁：写权是诊断事实，不是建实例的前置（他人持有也照常创建）。
-        _writer_idle = record.get("state") == "idle"
         # 2026-12-04 人裁：建实例不看其他对象的保留 WIP。
-
-        run_id = uuid.uuid4().hex
+        # 2026-12-05（写权降级批 1）：本会话的创建意图记进**侧车**（与 task-new 同形）。
+        # 此前只有"写权记录上的 action"一条载体：他人持有/交接中间态时意图无处可存，
+        # 中断即丢，且收尾会覆盖他人的 action。
+        _pending_run = session_mod.load_pending_action(ctx.root, key) or {}
+        _pending_targets = {item.get("kind"): item.get("id")
+                            for item in _pending_run.get("targets") or [] if isinstance(item, dict)}
+        run_id = (str(_pending_targets.get("run") or "")
+                  if _pending_run.get("kind") == "run.create" else "") or uuid.uuid4().hex
         record_rel = f"{RUNS_REL}/{run_id}.json"
         for candidate in (join(ctx.root, record_rel), join(ctx.root, f"{RUNS_REL}/{run_id}")):
             if os.path.exists(candidate):
@@ -2022,36 +1999,22 @@ def create(ctx, args):
                   "inputs_digest": records.plain_digest(creation.get("inputs") or {}),
                   # 意图里固定完整创建输入与**人给出的创建授权**：续做时不必再读文件
                   "creation": creation, "authorization": authorization}
-        owner_scope = {"object": {"kind": "run", "id": run_id},
-                       "preparation": {"id": workflow_id, "scope_paths": [definition_rel]}}
-        updated = record
-        if _writer_idle:
-            updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                         checkpoint={"step": "run-create", "at": records.now_str()})
-        elif ((record.get("holder") or {}).get("id") == key):
-            holder_now = dict(record.get("holder") or {})
-            holder_now["scope"] = owner_scope
-            updated = dict(record, holder=holder_now)
-            writer_mod.save(ctx.root, updated)
         action = actions_mod.new_action("run.create", writer_mod.owner_ref(
-            "session", key, owner_scope), int(updated.get("revision", 0)), inputs,
+            "session", key, {"object": {"kind": "run", "id": run_id},
+                             "preparation": {"id": workflow_id,
+                                             "scope_paths": [definition_rel]}}), 0, inputs,
             steps=list(RUN_STEPS), head_before=actions_mod.head_of(ctx.root),
-            targets=[{"kind": "writer", "id": "writer"},
-                     {"kind": "run", "id": run_id},
+            targets=[{"kind": "run", "id": run_id},
                      {"kind": "binding", "id": key},
                      {"kind": "instance", "id": instance_id},
                      {"kind": "definition", "id": workflow_id},
                      {"kind": "definition-digest", "id": digest}])
-        updated = dict(updated)
-        if _writer_idle or ((record.get("holder") or {}).get("id") == key):
-            updated["action"] = action
-            writer_mod.save(ctx.root, updated)
-        # 他人持有/交接中间态：不碰共享写权记录（盲审 P1-1 同型），只建本会话的实例与绑定
-        return _advance_run_create(ctx, key, session, updated, action, text, creation,
+        session_mod.save_pending_action(ctx.root, key, action)
+        return _advance_run_create(ctx, key, session, action, text, creation,
                                    workflow_id, digest, instance_id, authorization)
 
 
-def _advance_run_create(ctx, key, session, record, action, text, creation,
+def _advance_run_create(ctx, key, session, action, text, creation,
                         workflow_id, digest, instance_id, authorization=None):
     from . import actions as actions_mod, cli, session as session_mod, writer as writer_mod
 
@@ -2112,24 +2075,17 @@ def _advance_run_create(ctx, key, session, record, action, text, creation,
         cursor=None,
     )
     # ③ 步骤后置逐个核（手工标 done 不能代替产物）
-    action = dict(action)
     action = dict(action, state="applying", next_step=None)
-    record = dict(record)
-    if (record.get("holder") or {}).get("id") in (None, key):
-        record["action"] = action
-        writer_mod.save(ctx.root, record)
     stale = [step for step in RUN_STEPS if not _run_step_done(ctx, key, targets, step)]
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.create step postcondition missing", "steps": stale},
                               next_="重入 run create 续做缺失后置（不按当前参数重建）")
     action = actions_mod.complete(action, summary="run.create")
-    record["action"] = action
-    record["write_mark"] = cli._write_mark(
-        ctx, "run.create", writer_mod.owner_ref("session", key, (record.get("holder") or {}).get("scope")),
-        (record.get("holder") or {}).get("generation"), action.get("head_before"),
-        ["run"], action)
-    writer_mod.save(ctx.root, record)
+    # 2026-12-05（写权降级批 1）：父动作写回**本会话侧车**。此前写共享 writer.json 且
+    # 收尾无守卫——他人持有写权记录时会被本会话覆盖（task-new 早用 `_skip_writer_write`
+    # 规避，run create 漏了）。意图按定义属本会话，放侧车后该缺陷从结构上消失。
+    session_mod.save_pending_action(ctx.root, key, None)
     # 定义是 Git 跟踪的用户数据，准备通道不授权提交（设计稿 §5.7）；创建不强制先入库。
     # 2026-12-02 起未提交的无关路径默认忽略（不再挡开工），所以这里只报告事实与人的处置选择，
     # 不再宣称"首任务开工前必须提交或移走"。
@@ -3932,9 +3888,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
     # 机制稿 §7.4「最后释放」：重入补完提交后同样释放（终态事实与主路径一致）。
     # 入参 `scope` 是 holder 的 object 引用；按 `_owner_ref` 的形状重组 holder。
     record_uncovered = list(outcome.get("uncovered") or [])
-    holder_like = {"kind": "session", "id": key, "scope": {"object": scope}}
-    write_release = (tasks_mod._release_after_archive(ctx, run_id, holder=holder_like)
-                     if persisted else None)
+    write_release = tasks_mod._write_release_fact() if persisted else None
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -3975,7 +3929,7 @@ def _resume_terminal_release(ctx, run, run_id, key):
         ctx.require_held(run=run_id)
         from . import tasks as tasks_mod
 
-        return tasks_mod._release_after_archive(ctx, run_id, holder=holder)
+        return tasks_mod._write_release_fact()
     return None
 
 
@@ -4220,9 +4174,8 @@ def finish(ctx, args):
             raise _persist_failure(run_id, "finish", outcome)
         persisted = outcome["persisted"]
         commit_result = outcome["commit"]
-        # 机制稿 §7.4「最后释放」：实例已终态且持久化完成即释放；未持久化保持写权待恢复。
-        write_release = (tasks_mod._release_after_archive(ctx, run_id, holder=holder)
-                         if persisted else None)
+        # 写权已退役：持久化完成只产"处置事实"（见 `tasks._write_release_fact`）。
+        write_release = tasks_mod._write_release_fact() if persisted else None
         if persisted:
             run = records.load_json(run_path(ctx.root, run_id)) or run
     next_ = ("实例已正常结束并持久化，写权已释放；同边界 `wf enable --new-session` 换新会话后选择下一对象"
@@ -4644,12 +4597,8 @@ def terminate(ctx, args):
         persisted = outcome["persisted"]
         commit_result = outcome["commit"]
         record_rel = outcome["record"]
-        # 机制稿 §7.4「…授权持久化、释放」：实例异常终止持久化完成即释放写权；
-        # 保留任务由新会话按 independent_resume 独立接续（释放失败只报告事实，不反转终止结果）。
-        # 释放必须在锁内（机制稿 §4.5、tasks._release_after_archive 的同锁纪律）：锁外读-改-写
-        # 记录写入由 .wf-lock 串行化（写权只作诊断）。
-        write_release = (tasks_mod._release_after_archive(ctx, run_id, holder=holder)
-                         if persisted else None)
+        # 实例异常终止持久化完成即产处置事实；保留任务由新会话按 independent_resume 独立接续。
+        write_release = tasks_mod._write_release_fact() if persisted else None
         run = records.load_json(run_path(ctx.root, run_id)) or run
     stale = [step for step in ("save_closing", "apply_tasks", "write_terminal")
              if not _terminate_step_done(ctx, run_id, step, entries)]

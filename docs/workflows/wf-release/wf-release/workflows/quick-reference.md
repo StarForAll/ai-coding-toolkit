@@ -26,7 +26,7 @@
 | 知识/复盘 | `task-knowledge`（轻量无提议时 Check 自动 `no-update`）；有触发事实才 `task-retrospect` | 知识处置由人判；复盘结论覆盖触发集合 | `WF_ACTION_INCOMPLETE`、`WF_SEMANTIC_DECISION` |
 | 收工（正常归档） | 直收工：`archive --commit-delivery --quote <原话> [--seen-paths <人看过的路径>]`；或草稿：`archive --draft --out .wf/.runtime/finish.json` → `--from-draft <同一路径> --quote <原话> --source human:<来源>` | 人给 finish + commit 授权；直收工仍走 K6（删除/规则确认缺失即拒）；`--seen-paths` 绑定人看到的交付集合；`preexisting_in_scope` 默认只作 `preexisting_suggested_entry`，**不**纳入提交；要接手加 `--include-preexisting` 或把建议条目加入 commits | `WF_COMMIT_NOT_AUTHORIZED`、`WF_DELETE_NOT_AUTHORIZED`、`WF_REPO_RULES_NOT_AUTHORIZED` |
 | 日常收工（保留/转移） | `stop`（一个去向：commit/transfer/reverse/keep） | 人给去向决定；keep 需未验证风险与待处置项 | `WF_WIP_UNRESOLVED`、`WF_COMMIT_NOT_AUTHORIZED` |
-| 未完成收工就关闭 | 新会话 `status` / `status --short` | 人核对残留并受控恢复：直接 `status`→`task-resume` 接着做（写权不是前置）；确需清理诊断记录时才 `writer release`/`wf repair`（预览+令牌）→ 实例先 `run resume` → `task-resume` | `WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED` |
+| 未完成收工就关闭 | 新会话 `status` / `status --short` | 人核对残留并受控恢复：直接 `status`→`task-resume` 接着做（会话写权已退役，没有可释放的记录）；记录损坏时才 `wf repair`（预览+令牌）→ 实例先 `run resume` → `task-resume` | `WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED` |
 | 换会话后要回到在途对象 | `bind --task <id> --takeover`（旧绑定留档后由本会话接管；不核验原会话是否存活，接管即视为原会话已停） | 人确认原会话已停 | `WF_BINDING_MISMATCH`（未加 --takeover） |
 | 对象结束 → 下一对象 | 在途对象先 `task-pause`；终态/暂停/未开工对象可直接 `task-new`/`bind`（旧绑定留档）；需要新会话身份才 `enable --new-session` | 人选择下一对象；写权不是前置，无需先释放 | `WF_BINDING_MISMATCH`（在途对象不许会话内改绑） |
 | 交接留痕（**可选**，不阻断并行写） | 在任务记录写进度；接收方直接 `bind --takeover` | 多会话可并行写同一项目；交接不是写权转移，不交换 key | `WF_BINDING_MISMATCH`（在途对象未加 --takeover） |

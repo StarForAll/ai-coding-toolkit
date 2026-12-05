@@ -488,17 +488,11 @@ def rebuild_project_id_preview(root, new_id=None):
     config = raw if isinstance(raw, dict) and "__invalid__" not in raw else {}
     old_id = config.get("project_id")
     new_id = new_id or uuid.uuid4().hex
-    confirm_path = os.path.expanduser("~/.wf/interpreters.json")
-    confirmations = read_json(confirm_path)
-    records = (confirmations or {}).get("interpreters") if isinstance(confirmations, dict) else []
-    affected = [item for item in records or [] if isinstance(item, dict)
-                and old_id is not None and item.get("project_id") == old_id]
     return {
         "operation": "repair-rebuild-project-id", "target_root": os.path.abspath(root),
         "config": config_path, "config_digest": file_digest(config_path),
         "old_project_id": old_id, "new_project_id": new_id,
-        "confirmations_file": confirm_path, "confirmations_affected": len(affected),
-        "intended_after": "写入新 project_id；删除按旧标识登记的解释器确认记录",
+        "intended_after": "写入新 project_id（执行器确认记录已于 2026-12-05 退役，无需失效处理）",
         "writer_state": (read_json(os.path.join(root, ".wf/writer.json")) or {}).get("state")
         if isinstance(read_json(os.path.join(root, ".wf/writer.json")), dict) else None,
     }, None
@@ -518,26 +512,12 @@ def rebuild_project_id_apply(root, preview):
             dst.write(src.read())
     config["project_id"] = preview["new_project_id"]
     write_json(config_path, config)
-    removed = 0
-    confirm_path = preview["confirmations_file"]
-    confirmations = read_json(confirm_path)
-    if isinstance(confirmations, dict) and isinstance(confirmations.get("interpreters"), list):
-        before = list(confirmations["interpreters"])
-        old_id = preview["old_project_id"]
-        kept = [item for item in before if not (isinstance(item, dict)
-                                                and old_id is not None
-                                                and item.get("project_id") == old_id)]
-        removed = len(before) - len(kept)
-        if removed:
-            confirmations["interpreters"] = kept
-            write_json(confirm_path, confirmations)
     problem = _append_ledger(root, f"repair-project-id-{secrets.token_hex(6)}",
                              [{"path": ".wf/project-config.json",
                                "before": preview["config_digest"],
                                "after": file_digest(config_path)}])
-    return ok("OK  WF_OK\n已重建 project_id；旧解释器确认记录已失效/删除",
-              {"project_id": preview["new_project_id"], "confirmations_removed": removed,
-               "ledger": problem}, False)
+    return ok("OK  WF_OK\n已重建 project_id",
+              {"project_id": preview["new_project_id"], "ledger": problem}, False)
 
 
 def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_fn):

@@ -252,6 +252,33 @@ def new_instance_id() -> str:
     return uuid.uuid4().hex
 
 
+# --------------------------------------------------------------------------
+# 会话本地意图（pending_action）
+# --------------------------------------------------------------------------
+# 2026-12-05（写权降级批 1）：`task-new` / `run create` / `bind` 的父动作原本记在
+# `.wf/writer.json` 上。那是**共享**记录，写入必须避让他人（task-new 为此长出
+# `_skip_writer_write`，run create 漏了守卫直接覆盖别人的 action）。这些意图按定义
+# 就是**本会话的**（目标固定、只由本会话续做），所以归侧车：写入不再需要避让，
+# 中断续做语义不变（同一 key 同一文件）。
+PENDING_ACTION = "pending_action"
+
+
+def load_pending_action(root, key: str):
+    """读本会话未结案的父动作；缺失/损坏返回 None（不阻断，按无意图处理）。"""
+    runtime = load_runtime(root, key)
+    action = (runtime or {}).get(PENDING_ACTION) if isinstance(runtime, dict) else None
+    return action if isinstance(action, dict) else None
+
+
+def save_pending_action(root, key: str, action):
+    """写回本会话的父动作（每步落盘，中断可续）。写失败只降级可见。"""
+    return update_runtime(root, key, **{PENDING_ACTION: action})
+
+
+def clear_pending_action(root, key: str):
+    return update_runtime(root, key, **{PENDING_ACTION: None})
+
+
 def check_platforms(platforms, session: dict):
     """运行期身份判定：只看**宿主是否在本项目已安装的平台里**。
 

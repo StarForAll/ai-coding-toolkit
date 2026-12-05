@@ -17,7 +17,6 @@ import sys
 
 MIN_VERSION = (3, 11)
 HOST_CONFIG_REL = (".wf", "config.json")
-CONFIRM_REL = (".wf", "interpreters.json")
 SCOPES = ("system", "global", "project")
 
 
