@@ -10,7 +10,7 @@
 - 时点：准备定义动作结束
 - enforcement: `wflib/runs.py::prepare`
 - 动作：人给出准备范围授权（`--authorization`，`choice=准备定义` + `scope_paths` + 范围摘要）后固定准备范围，
-  并**取得限定到该路径的准备写权**（准备期仍是单写者）；起草/校验定义并保存校验结果与待决项；
+  并**取得限定到该路径的准备写权**（写权只作诊断，准备记录为本会话侧事实）；起草/校验定义并保存校验结果与待决项；
   同范围重跑复用已签授权，改范围须新签；定稿后 `prepare --end` 或直接 `run create` 收口释放写权——`--end` 要求
   范围内未提交路径已由人提交/移走，或按 `retain` 记风险与待处置项保留草稿（准备通道不授权提交）。
 - 出口：缺授权 → `WF_SEMANTIC_DECISION`（给 `--authorization-draft` 骨架）；已绑定会话调用 → `WF_BINDING_MISMATCH`（准备通道只给未绑定会话）；未处置编辑就结束 → `WF_WORKSPACE_UNRESOLVED`；静校失败 → `WF_DEFINITION_INVALID`。
@@ -54,7 +54,7 @@
 - 时点：实例暂停动作结束
 - enforcement: `wflib/runs.py::pause`
 - 动作：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不释放写权。
-- 出口：实例不存在/已终态 → `WF_RECORD_INVALID`/`WF_BINDING_MISMATCH`；未持写权 → `WF_WRITER_BUSY`。
+- 出口：实例不存在/已终态 → `WF_RECORD_INVALID`/`WF_BINDING_MISMATCH`；写权不再是前置（任务/实例写入都照常推进）。
 
 ### control.run.resume [required · repeatable]
 
@@ -101,3 +101,22 @@
 - `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不释放写权。恢复实例用 `run resume`，恢复当前任务是另一个决定（`task-resume`）。
 - `run resume`：只清实例 `paused` 并记录依据；不恢复任务、不动游标。实例异常收场走 `run terminate`。
 - `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；记录组提交授权（`--decision` 的 commit 决定，可一条多路径）覆盖实例记录、定义快照与已落盘的声明产物时提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；无授权停在 `persist_pending`（写权不释放，可补授权重入）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。
+
+## `run advance` 的 facts 对照（唯一定义位）
+
+`run advance` 每次只做一件确定的事，并把**判断留给你**。先读 `facts`，再决定下一步：
+
+| `facts` | 含义 | 你该做什么 |
+|---|---|---|
+| 有 `task`、无 `waiting` | 首达该任务步骤，已建任务（`run_id`=本实例、顺序前置=上一个未略过 task 步骤的任务），游标指向它 | 在那个任务上走四阶段（Plan→批准→开工→Check→Finish→由人归档）。**实例不代批准、不代归档** |
+| `waiting: true` | 当前步骤的任务还没正常归档（含"还在做"与"异常归档"两种，异常归档会另报 `WF_SEMANTIC_DECISION`） | 回到那个任务推进；**任务还没归档时**异常处置是确认放弃范围与逐项去向（保留/反向修正/具名承接），写 `choice=放弃` 停止决定 + `--disposition`，交 `task-abandon`；**任务已异常归档后**实例层只剩两条路：`run terminate` 逐任务处置（放弃/保留），或由人裁定 `task-replace` 后继后重建推进——不要再对已归档任务跑 `task-abandon`，也不要靠再 advance 一次绕过 |
+| `skipped: true` | 该步骤已略过：`decision_source=creation` 表示复用创建时的表态，`decision` 表示按 `skip.decision_point` 的答复 | 继续 `advance`；若你认为这个决定此时不成立（条件变了），回人确认，不要自己改记录 |
+| 需回答判点（deferred） | 可略步骤创建时未表态，`advance` 要求 `skip.decision_point` 的答复 | 由人回答该判点：首项=本次略过，其他声明选项=执行；**按判点 id 作答，不要按步骤 id 作答**，并带实例绑定（subject 含 run id 或 `object_digest=run:<id>`） |
+| `answer: <choice>` | human 步骤的答复已记录 | 继续 `advance`；答复内容由人给，不要代答 |
+| `settled: <step>` | 上一任务已正常归档且持久化可核，该步骤记 `satisfied` | 继续 `advance` 推进下一步 |
+| `WF_DEPENDENCY_UNMET` | 顺序前置（上一个未略过 task 步骤的任务）尚未正常归档 | 先把那个任务做完并归档；不要删边绕过，也不要把异常归档当满足 |
+| `WF_OUTPUT_MISSING` | 该步骤声明的必需产物还没落盘（`facts.missing` 给路径） | 按路径产出后重跑归档/推进；不改定义就不要绕过；不再需要该实例才 `run terminate` |
+| 所有步骤都有结果 | 实例的业务步骤都记了结果 | 正常结束走 `run finish`，异常终止走 `run terminate`（均已交付）；不要用 `advance` 反复试探。结束前先跑 `run finish --draft` 只读取记录组（记录 + 定义快照 + 已落盘的声明产物），把 `facts.records` 一次性呈现给人并取得覆盖全部路径的 commit 授权；无授权时入口只落终态、停在 `persist_pending`、写权不释放，需要再向人要一次覆盖路径 |
+
+**你负责的判断**：某步骤的产物够不够用、能不能记"复用"（机制目前不生成复用事实，需要你自己在任务里核）、
+某个可略步骤的判点条件是否成立（机制只核判点/选项与实例绑定，条件本身由人判断）、当前任务的缺口是否该回 Plan。

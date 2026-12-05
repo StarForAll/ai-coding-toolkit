@@ -1,7 +1,7 @@
 # 任务流程（task-flow）
 
 > 单个任务的四阶段：Plan → Execute → Check → Finish。步骤标 `[required · once|repeatable]`，
-> required 不允许附理由跳过；once 只在产物仍有效且完成判据满足时复用。
+> required 不允许附理由跳过（**控制步骤除外**：`control.*` 只作留痕，缺了不阻断任何写入，见 session-flow）；once 只在产物仍有效且完成判据满足时复用。
 > 本文件是发行资产（随升级覆盖，本地修改按偏离保护）；enforcement 行登记每步的执行/检查面。
 
 ## 一、任务级 required 步骤
@@ -105,6 +105,8 @@
   任务前拦，不能等开工——那时会话已绑定这个不可开工对象，出口（另建 initialize 任务）在本会话不可执行。
 - 出口：目标占用 → `WF_TARGET_COLLISION`；记录不可解析 → `WF_RECORD_INVALID`；
   普通任务缺基线/配置 → `WF_CAPABILITY_UNAVAILABLE`（出口指向 `--kind initialize|bootstrap`）。
+  多会话并行是常态（2026-12-04 人裁）：建控制记录与开工都**不**按其他对象的保留 WIP 阻断，
+  本任务只按自己的批准触碰面核对。
 
 ### control.task.transition [required · repeatable]
 
@@ -117,7 +119,7 @@
 
 - 时点：归属裁决动作结束
 - enforcement: `wflib/tasks.py::cmd_task_attribute`
-- 动作：持写权会话按证据把未归属提交裁决给本任务（证据由入口按记录核对，不由 AI 自证；证据冲突或要改验收/承诺时才交人）；一个提交至多归属一个任务。
+- 动作：绑定该对象的会话按证据把未归属提交裁决给本任务（证据由入口按记录核对，不由 AI 自证；证据冲突或要改验收/承诺时才交人）；一个提交至多归属一个任务。
 - 出口：提交不存在 → `WF_HISTORY_UNRESOLVED`；trailer 冲突 → `WF_SEMANTIC_DECISION`。
 
 ### control.task.quarantine [required · repeatable]
@@ -159,7 +161,8 @@
 - 时点：暂停动作结束
 - enforcement: `wflib/tasks.py::cmd_task_pause`
 - 动作：记暂停与待处理原因；不改变绑定、不释放写权。
-- 出口：未持写权 → `WF_WRITER_BUSY`；代次不符 → `WF_GENERATION_STALE`。
+- 出口：写权不再是前置（2026-12-04 人裁）：任何会话都能暂停/恢复自己绑定的对象；
+  真正的出口是暂停态本身（`WF_SEMANTIC_DECISION`）与内容/前置已变（复评或回 Plan）。
 
 ### control.session.stop [required · repeatable]
 

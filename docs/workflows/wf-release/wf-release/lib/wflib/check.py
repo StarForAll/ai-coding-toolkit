@@ -1581,9 +1581,8 @@ def _parse_review_notes(path):
     # 进程 CWD 解析不到、文件根本没被读到）被掩盖成格式问题，白跑一轮。
     if not os.path.exists(path):
         return None, {"reason": f"review notes file not found: {path}",
-                      "hint": "路径按进程 CWD（通常是项目根）解析；从项目根之外调用 CLI 时相对路径会错位——"
-                              "改传绝对路径（或先 cd 到项目根）。用 `wf.py status` 回显的 "
-                              "directory 拼出任务目录内的路径，或先取 `--review-notes-draft` 骨架回显的确切路径"}
+                      "hint": "相对路径先按任务目录、再按进程 CWD 解析；两处都没有这份文件——"
+                              "按 `task-check --review-notes-draft --out` 回显的落点改名，或改传绝对路径"}
     try:
         data = records.load_json(path)
     except records.RecordInvalid as exc:
@@ -2076,6 +2075,25 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                            buckets=dict(scope_facts["buckets"],
                                         e=sorted(set(scope_facts["buckets"]["e"]) | set(covered_expansion)),
                                         f=[]))
+    # 2026-12-04 盲审（r49 P4）：任务策展并依赖、但不在批准触碰面内的 spec，归档后不会入库；
+    # 这是可稳定计算的事实，必须报出来（不阻断，但别让它静默消失）。
+    _curated_paths = [item.get("path") for item in (task.get("curation") or [])
+                      if isinstance(item, dict) and item.get("path")]
+    _deliverable_paths = set(scope_facts.get("buckets", {}).get("e") or [])
+    curation_outside_delivery = sorted(
+        path for path in _curated_paths
+        if path and path not in _deliverable_paths
+        and path in (classified.get("buckets", {}) or {}).get("c", []))
+
+    if curation_outside_delivery:
+        # 这些规则本任务读过/策展过，但不在交付面内 → 归档不会入库。
+        # 2026-12-05 盲审（r53 F5）：光打印不算消费点。这里把它接进 `next`，让 AI 在
+        # Check 当步就能决定“补进交付面”还是“接受它不入库”，而不是归档后才发现。
+        scope_facts = dict(
+            scope_facts, curation_outside_delivery=curation_outside_delivery,
+            curation_outside_delivery_note=(
+                "本任务策展的规则不在交付面内，归档不会入库；要保留就把它写进批准触碰面"
+                "（authorize record choice=expand 或回 Plan 改触碰面），否则它只在本机生效"))
     new_since_start = list(classified.get("new_since_start") or [])
     if new_since_start:
         # 开工后才出现、且不在批准触碰面内的未提交路径：不能证明与任务无关
@@ -2087,14 +2105,13 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               # 只列真正被忽略的那部分：新出现的路径没有被忽略
                               ignored_foreign=[path for path in buckets["c"]
                                                if path not in new_since_start],
-                              exits=["若这些路径属本任务（开工后才写出的辅助/补测文件）：先 `authorize record`"
-                                     "一条 choice=expand（paths）取得人的正面授权，再重跑 task-check；"
-                                     "不要把面外新文件当作无关外来改动",
-                                     "若确不属于本任务：按 `--workspace-exclusion` 写人签排除声明后重跑；"
+                              exits=["**先分两类**：①临时产物**不在**批准触碰面内（如项目根的覆盖率/快照）→ "
+                                     "`task-quarantine --paths <路径>` 挪到 `.wf/.runtime/quarantine` 后重跑；"
+                                     "后续这类产物直接写 `.wf/.runtime/` 或项目外",
+                                     "②落在批准触碰面内、或本任务真正需要的交付/补测文件：`authorize record` 一条 "
+                                     "choice=expand（paths，需人签）后重跑（这类路径 quarantine 会拒）",
+                                     "确属他人或其他任务的改动：按 `--workspace-exclusion` 写人签排除声明后重跑，"
                                      "或由人实际处置（提交 / 移走 / 具名承接）",
-                                     "若确认是本任务开工后生成的未跟踪临时工具产物（无交付价值）："
-                                     "用 `task-quarantine --paths <路径>` 移到 `.wf/.runtime/quarantine`（不删除、可恢复）后重跑；"
-                                     "后续临时输入/产物直接写 `.wf/.runtime/` 或项目外",
                                      "复发性工具产物写 .gitignore：先纳入批准 touch_paths 并 authorize record choice=repo_rules（K6⑤）"]))
     if buckets["c"]:
         # 开工前就已存在、且不在批准触碰面内的外来未提交路径：默认忽略（设计稿 §4.2，2026-12-02 人裁）。
@@ -2200,8 +2217,15 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         raise CheckError("WF_SCOPE_UNRESOLVED",
                          dict(scope_facts, ambiguous_ownership=buckets["d"],
                               cross_task_claims=classified.get("conflicts") or [],
-                              reason="paths claimed by another active task as un-disposed WIP",
-                              exits=[report_side,
+                              # 2026-12-04 盲审（r51 P1）：d 档不都是“被别的任务登记”。
+                              # 安装回执窗口里改过框架资产也会落到这里，此时原话与事实相反。
+                              reason=("paths claimed by another active task as un-disposed WIP"
+                                      if (classified.get("conflicts") or [])
+                                      else "框架资产或规则文件与安装登记不一致：去向需人裁一次"),
+                              exits=[("先按人裁决定去向：要保留本地修改就在决定里写 "
+                                      "`authorize record choice=repo_rules`（规则文件）或把该资产提交入库；"
+                                      "要回到发行版本就还原文件（`git checkout -- <路径>` 或重跑 install）")
+                                     if not (classified.get("conflicts") or []) else report_side,
                                      "持有该登记的任务会话处置该路径：`stop` 的 choice 从 `commit`（需人提交授权）/"
                                      "`transfer`（承接方须已批准且覆盖该路径）/`reverse` 中选——`keep` 会重新登记"
                                      "保留 WIP 并挡住承接方",
@@ -2217,7 +2241,9 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             _baseline_text = _handle.read()
     except OSError:
         _baseline_text = ""
-    _placeholders = [line.strip() for line in _baseline_text.splitlines() if "{{WF_REQUIRED:" in line]
+    # 2026-12-05 盲审（r56 P4）：模板两种占位都要核（行级与值级 `__WF_REQUIRED__`）。
+    _placeholders = [line.strip() for line in _baseline_text.splitlines()
+                     if "{{WF_REQUIRED:" in line or "__WF_REQUIRED__" in line]
     if _placeholders:
         raise CheckError("WF_TEMPLATE_INCOMPLETE",
                          dict(scope_facts,
@@ -2226,6 +2252,25 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               markers=_placeholders[:5],
                               exits=["把人要的基线内容写进 .wf/baseline.md、删掉 {{WF_REQUIRED:...}} 占位，"
                                      "经人批准后 baseline-apply 再重跑 Check"]))
+    # 2026-12-05 盲审（r56 P2）：初始化/接入任务的唯一目的就是把基线、配置与 spec 骨架
+    # 立起来。此前只核 baseline_apply，不核骨架本身——`.wf/spec/` 完全不存在也能“正常归档”，
+    # 后续任务按索引读规则时无索引可读，自举链路实际是断的。
+    if str(task.get("kind")) in ("initialize", "bootstrap"):
+        _spec_root = join(ctx.root, ".wf/spec")
+        # 索引是"首次没有集合先读索引"的落点，缺它自举就是断的；两份清单属配套，
+        # 缺失只报事实（不阻断），避免把发行模板的选择变成硬门禁。
+        _need = [name for name in ("index.md",)
+                 if not os.path.isfile(join(_spec_root, name))]
+        _optional = [name for name in ("pre-dev-checklist.md", "quality-checklist.md")
+                     if not os.path.isfile(join(_spec_root, name))]
+        if _need:
+            raise CheckError("WF_ACTION_INCOMPLETE",
+                             dict(scope_facts,
+                                  reason="initialize/bootstrap task must leave the spec skeleton in place",
+                                  missing=["/.wf/spec/" + name for name in _need],
+                                  optional_missing=["/.wf/spec/" + name for name in _optional],
+                                  exits=["按发行模板补 .wf/spec/{index,pre-dev-checklist,quality-checklist}.md",
+                                         "把这三个路径写进批准触碰面（回 Plan 改触碰面后重新批准）再重跑 Check"]))
     governance_violations, governance_state = scope.declaration_violations(
         buckets["e"], classified["touch_paths"], ctx.root
     )
@@ -2351,7 +2396,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                     "notes_check_anchor": _notes_anchor,
                     "current_check_anchor": anchor,
                     "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填；"
-                      "按回显的 path 写文件，骨架只打印不落盘），"
+                      "用 `--out <任务目录内的路径>` 直接落盘（目标已存在则加 `--force`）；"
+                      "只打印时按回显抄结构），"
                               "按本轮结果填写两轴结论后重跑",
                               "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
                 })
@@ -2443,7 +2489,9 @@ def project_file_verifications(ctx, relative):
             if not isinstance(argv, list) or not argv or any(not isinstance(token, str) for token in argv):
                 problems.append(f"verification {vid}: argv must be a non-empty string array")
         elif not invocation.get("criterion"):
-            problems.append(f"verification {vid}: manual criterion missing")
+            problems.append(f"verification {vid}: manual 验证项缺少 criterion —— 它必须在 invocation 内"
+                            "（{\"invocation\": {\"kind\": \"manual\", \"criterion\": \"人看什么算通过\"}}），"
+                            "不是条目顶层")
         if entry.get("consume_at") not in ("start", "check", "finish"):
             problems.append(f"verification {vid}: consume_at must be start/check/finish")
     return entries, problems
@@ -3167,7 +3215,8 @@ def run_check_finish(ctx, task, state, commands):
             "notes_check_anchor": _notes_anchor,
             "current_check_anchor": anchor,
             "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填；"
-                      "按回显的 path 写文件，骨架只打印不落盘），"
+                      "用 `--out <任务目录内的路径>` 直接落盘（目标已存在则加 `--force`）；"
+                      "只打印时按回显抄结构），"
                       "按本轮结果填写两轴结论后重跑",
                       "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
         })

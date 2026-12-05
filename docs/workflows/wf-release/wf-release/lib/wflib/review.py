@@ -4187,7 +4187,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                                              "report_digest": slot_facts.get("report_digest"),
                                              "findings": slot_facts.get("findings_count",
                                                                         len(slot_facts.get("findings") or [])),
-                                             "anchor_ok": slot_facts.get("anchor_ok")})
+                                             })
         if import_errors:
             facts["import_errors"] = import_errors
             facts["note"] = "部分报告未入库：按 import_errors 逐槽位处理，已入库的不受影响"

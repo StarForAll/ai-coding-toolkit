@@ -78,9 +78,60 @@ def load_binding(root, key: str, default=None):
     return records.load_json(binding_path(root, key), default)
 
 
+def archive_binding(root, key: str, binding) -> str | None:
+    """把即将被覆盖的旧绑定留档（2026-12-04 人裁：同会话可选新对象，旧绑定保留为历史）。
+
+    落点 `.wf/session-bindings/history/<key>-<时间戳>.json`；同一秒内重复写按序号补齐。
+    """
+    if not isinstance(binding, dict) or not binding:
+        return None
+    history = join(root, ".wf/session-bindings/history")
+    os.makedirs(history, exist_ok=True)
+    stamp = records.now_str().replace(":", "").replace("-", "").replace(".", "")
+    rel = f".wf/session-bindings/history/{key}-{stamp}.json"
+    target = join(root, rel)
+    suffix = 1
+    while os.path.exists(target):
+        rel = f".wf/session-bindings/history/{key}-{stamp}-{suffix}.json"
+        target = join(root, rel)
+        suffix += 1
+    records.write_json(target, binding)
+    # 2026-12-04 盲审（r43 P1/P7）：留档必须同时**解除 live 绑定**——只复制不删会让
+    # “同一在途对象只允许一个会话推进”失效（接管/轮换后旧会话仍能推进同一对象）。
+    live = join(root, f".wf/session-bindings/{key}.json")
+    try:
+        if os.path.exists(live):
+            os.remove(live)
+    except OSError:
+        pass
+    return rel
+
+
 def save_binding(root, key: str, payload: dict):
     records.write_json(binding_path(root, key), payload)
     return payload
+
+
+def binding_owners(root, kind: str, object_id: str, exclude_key: str | None = None):
+    """绑定了同一对象的其他会话键（事实投影：同一在途对象**可以有多个绑定**，
+
+    写权只作诊断，不构成单写者互斥——2026-12-05 人裁删除“只允许一个推进者”的规则）。
+    """
+    base = join(root, ".wf/session-bindings")
+    if not os.path.isdir(base):
+        return []
+    owners = []
+    for name in sorted(os.listdir(base)):
+        if not name.endswith(".json"):
+            continue
+        key = name[:-5]
+        if exclude_key and key == exclude_key:
+            continue
+        record = records.load_json(join(base, name), None) or {}
+        obj = record.get("object") or {}
+        if obj.get("kind") == kind and obj.get("id") == object_id:
+            owners.append(key)
+    return owners
 
 
 def object_terminal_state(root, binding) -> str:

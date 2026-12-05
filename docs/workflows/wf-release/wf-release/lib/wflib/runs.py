@@ -60,8 +60,60 @@ class DefinitionError(Exception):
         self.next = next_
 
 
+def _write_draft_file(ctx, args, skeleton, default_name):
+    """把 draft 骨架写到 `--out`（相对路径按项目根），返回 (path, error)。
+
+    这三个 draft 入口没有任务目录（维护面），落点按项目根解析并限制在项目内；
+    默认不覆盖已有文件（与其它 draft 同口径），覆盖须显式 `--force`。
+    """
+    out = args.value("--out")
+    if not out:
+        return None, None
+    candidate = out if os.path.isabs(out) else os.path.join(ctx.root, out)
+    root_real = os.path.realpath(ctx.root)
+    cand_real = os.path.realpath(candidate)
+    if not (cand_real == root_real or cand_real.startswith(root_real + os.sep)):
+        return None, {"reason": "draft --out must stay inside the project", "path": out}
+    if os.path.isdir(candidate):
+        return None, {"reason": "draft --out must name a file, not a directory", "path": out}
+    # 2026-12-04 盲审（r42 P3）：草稿落点只允许运行态目录——否则 `--force` 能覆盖框架资产
+    # 或业务文件（实测可把 `.wf/protocol/codes.json` 写成草稿）。
+    _rel = os.path.relpath(cand_real, root_real).replace(os.sep, "/")
+    if not (_rel.startswith(".wf/.runtime/") or _rel.startswith(".wf/preparations/")):
+        return None, {"reason": "draft --out must stay under .wf/.runtime/ (or .wf/preparations/)",
+                      "path": out,
+                      "exits": ["把 --out 改到 .wf/.runtime/<name>.json（运行态、已被 gitignore）"]}
+    if os.path.exists(candidate) and os.path.getsize(candidate) > 0 and not args.flag("--force"):
+        return None, {"reason": "draft target exists; remove it or pass --force", "path": out}
+    os.makedirs(os.path.dirname(candidate) or ctx.root, exist_ok=True)
+    records.write_json(candidate, skeleton)
+    return candidate, None
+
+
 def _problem(stage, reason, location="definition", **extra):
     return dict({"stage": stage, "location": location, "reason": reason}, **extra)
+
+
+def _run_id_or_binding(ctx, args):
+    """`--run` 缺省时回落到本会话绑定（绑定对象是实例就取它）。
+
+    2026-12-04 盲审（r45 P1）：文档明说“已绑定会话可省略 --run”，实现此前强制显式 id，
+    而入口自己的 next 又写成省略形态——等于让唯一判定源给出必然被拒的命令。
+    """
+    run_id = args.value("--run")
+    if run_id:
+        return run_id
+    # 2026-12-05 盲审（r53 F2）：模块级从未 import `session_mod`，这里抛 NameError 又被
+    # `except Exception` 吞掉 → 回退永远返回 None，文档写的裸 `run advance` 必然被拒。
+    from . import session as session_mod
+    try:
+        binding = session_mod.load_binding(ctx.root, ctx.key())
+    except Exception:      # noqa: BLE001 — 绑定读不到就按未提供处理
+        binding = None
+    obj = ((binding or {}).get("object") or {})
+    if obj.get("kind") == "run" and obj.get("id"):
+        return obj.get("id")
+    return None
 
 
 def run_path(root, run_id):
@@ -1050,7 +1102,8 @@ def _prepare_authorization(ctx, args, workflow_id, definition_rel):
     """
     from . import cli, decisions as decisions_mod
 
-    path = args.value("--authorization")
+    from . import cli as _cli_mod
+    path = _cli_mod.resolve_input_path(args.value("--authorization"))
     if not path:
         return None
     decisions = cli._load_decision(path)
@@ -1250,6 +1303,8 @@ def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, min
     scope_paths = list(previous.get("scope_paths") or [definition_rel])
     dirty = [item for item in scope_mod.uncommitted_paths(ctx.root) if item in scope_paths]
     staged = _staged_paths(ctx.root)
+    from . import cli as cli_mod
+
     disposition_path = args.value("--disposition")
     declared = []
     if disposition_path:
@@ -1362,10 +1417,17 @@ def prepare(ctx, args):
                     "choice": "准备定义",
                     "scope_paths": scope_paths,
                     "reason": "TODO（人填写：为什么允许准备这份定义、范围是什么）"}
+        written, problem = _write_draft_file(ctx, args, skeleton, "definition-authorization.json")
+        if problem:
+            raise DefinitionError("WF_PATH_INVALID", dict(problem, exits=["换一个项目内路径，或去掉 --out 只看回显"]))
+        next_ = ("草稿已写到 " + written + "；把 TODO 换成人的答复后，用 definition prepare --authorization <该文件> 重跑"
+                 if written else "把 TODO 换成人的答复后，用 definition prepare --authorization <文件> 重跑"
+                 "（或加 --out <路径> 直接落盘）")
         return codes.result("WF_OK", object={"id": workflow_id},
                             position_=codes.position(scope="maintenance"),
-                            next_="把 TODO 换成人的答复后，用 definition prepare --authorization <文件> 重跑",
+                            next_=next_,
                             facts={"draft": skeleton, "definition": definition_rel,
+                                   **({"path": written, "written": written} if written else {}),
                                    "note": "草稿只读；object_digest 随 scope_paths 变化，改范围须重出草稿"})
     authorization_entries = _prepare_authorization(ctx, args, workflow_id, definition_rel)
     existing_binding = session_mod.load_binding(ctx.root, key)
@@ -1409,16 +1471,8 @@ def prepare(ctx, args):
                 if _alive is False and _probe.get("reason") in (
                         "holder process not running", "pid reused by another process"):
                     reset_probe = _probe
-        if not mine and state != "idle" and reset_probe is None:
-            # 准备不例外于写权：held 是别人在写；recovering 是交接中间态（双方都没写权）。
-            # 两种都不能写准备记录——否则入口会回 WF_OK，让 AI 误以为已取得准备写权
-            # （六轮审查 b-4：recovering 下确实跳过取权分支照写了记录）。
-            _busy = _cli_mod.writer_busy_error(
-                record, extra={"reason": "writer is not available for preparation"}, caller=key)
-            # 本入口的契约异常类型保持 DefinitionError（既有消费者按它捕获）；
-            # facts 补 `state` 别名，保留旧断言与旧消费面。
-            raise DefinitionError("WF_WRITER_BUSY", dict(_busy.facts, state=state),
-                                  next_=_busy.next)
+        # 2026-12-04 人裁：写权是诊断事实，准备入口不再按他人持有 / 交接中间态拒绝
+        # （准备记录与会话绑定同属本会话侧事实，不与他人写权互斥）。
         if not args.flag("--end"):
             authorization = _resolve_preparation_authorization(
                 authorization_entries, previous, workflow_id, definition_rel)
@@ -1436,13 +1490,8 @@ def prepare(ctx, args):
         # 准备通道持有的是**限定到本次定义路径**的准备写权（`scope.object=preparation`）：
         # 这样准备期间的编辑仍是"单写者"，其他会话拿不到写权（此前只拒绝他人持权、自己不持权，
         # 等于准备期的编辑与其他写入并发——三轮审查 a-P1）。
-        if mine:
-            if held_scope.get("kind") != "preparation" or held_scope.get("id") != workflow_id:
-                raise DefinitionError("WF_WRITER_BUSY", {
-                    "reason": "本会话持有其他对象的写权，不能同时准备定义",
-                    "scope": held_scope,
-                    "exits": ["先结束该对象的收工/归档（写权随之释放）", "或用 `wf enable --new-session` 换新会话后走准备通道"]})
-        elif record.get("state") == "idle":
+        # 2026-12-04 人裁：自持其他对象也不再阻断准备（写权是诊断事实，准备记录是本会话侧事实）
+        if (not mine) and record.get("state") == "idle":
             owner_scope = {"object": {"kind": "preparation", "id": workflow_id},
                            "preparation": {"id": workflow_id,
                                            "scope_paths": [definition_rel]}}
@@ -1665,7 +1714,8 @@ def _creation_authorization(ctx, args, creation):
     """
     from . import cli, decisions as decisions_mod
 
-    path = args.value("--authorization")
+    from . import cli as _cli_mod
+    path = _cli_mod.resolve_input_path(args.value("--authorization"))
     if not path:
         return None
     entries = cli._load_decision(path)
@@ -1692,7 +1742,8 @@ def _creation_authorization(ctx, args, creation):
 def _creation_file(args):
     from . import records as records_mod
 
-    path = args.value("--creation")
+    from . import cli as _cli_mod
+    path = _cli_mod.resolve_input_path(args.value("--creation"))
     if not path:
         raise DefinitionError("WF_PATH_INVALID", {"reason": "run create requires --creation <path>"})
     loaded = records_mod.load_json(path)
@@ -1769,8 +1820,13 @@ def _run_step_done(ctx, key, targets, step):
         record = ctx.writer() or {}
         holder = record.get("holder") or {}
         scope = (holder.get("scope") or {}).get("object") or {}
-        return (record.get("state") == "held" and holder.get("id") == key
-                and scope.get("kind") == "run" and scope.get("id") == run_id)
+        if record.get("state") == "idle":
+            return False
+        if holder.get("id") != key:
+            # 2026-12-04 盲审（r42 P1）：写权只作诊断——他人持有/交接中间态不阻断创建，
+            # 这一步按"已由别的会话记录"视为满足（与 task-new 同口径）。
+            return True
+        return (scope.get("kind") == "run" and scope.get("id") == run_id)
     if step == "bind":
         from . import session as session_mod
 
@@ -1856,15 +1912,21 @@ def create(ctx, args):
         skeleton = {"definition_id": workflow_id, "definition_digest": digest,
                     "inputs": inputs,
                     "steps": steps}
+        written, problem = _write_draft_file(ctx, args, skeleton, "creation.json")
+        if problem:
+            raise DefinitionError("WF_PATH_INVALID", dict(problem, exits=["换一个项目内路径，或去掉 --out 只看回显"]))
         return codes_mod.result(
             "WF_OK", object={"id": workflow_id},
             position_=codes_mod.position(scope="maintenance"),
-            next_=("确认输入值；必需步骤已预填 applicable，可略步骤留空即 deferred（首次推进时"
-                   "由 skip.decision_point 决定），要提前表态再补 applicable/skipped。"
-                   "人确认后：run create --creation <文件>"
+            next_=(("草稿已写到 " + written + "；确认输入值后用 run create --creation <该文件> 重跑"
+                    if written else
+                    "确认输入值；必需步骤已预填 applicable，可略步骤留空即 deferred（首次推进时"
+                    "由 skip.decision_point 决定），要提前表态再补 applicable/skipped。"
+                    "人确认后：run create --creation <文件>（或加 --out <路径> 直接落盘）")
                    if not problems else "先按 validation.problems 修定义，再取创建骨架"),
             facts={"draft": skeleton, "definition": _rel(ctx.root, path), "digest": digest,
                    "validation": {"ok": not problems, "problems": problems},
+                   **({"path": written, "written": written} if written else {}),
                    "note": "草稿只读；摘要随定义内容变化，改定义后须重出草稿"})
 
     if args.flag("--authorization-draft"):
@@ -1876,11 +1938,18 @@ def create(ctx, args):
                     "object_digest": creation_digest(creation),
                     "choice": "创建实例",
                     "reason": "TODO（人填写：为什么按这些输入与步骤适用性创建实例）"}
+        written, problem = _write_draft_file(ctx, args, skeleton, "creation-authorization.json")
+        if problem:
+            raise DefinitionError("WF_PATH_INVALID", dict(problem, exits=["换一个项目内路径，或去掉 --out 只看回显"]))
         return codes_mod.result(
             "WF_OK", object={"id": (creation or {}).get("definition_id")},
             position_=codes_mod.position(scope="maintenance"),
-            next_="把 TODO 换成人的答复后，用 run create --creation <文件> --authorization <该文件> 重跑",
+            next_=("草稿已写到 " + written + "；把 TODO 换成人的答复后，用 run create --creation <文件> --authorization <该文件> 重跑"
+                   if written else
+                   "把 TODO 换成人的答复后，用 run create --creation <文件> --authorization <该文件> 重跑"
+                   "（或加 --out <路径> 直接落盘）"),
             facts={"draft": skeleton,
+                   **({"path": written, "written": written} if written else {}),
                    "note": "草稿只读；creation 的版本/输入/步骤任一变动都会让摘要失配，须重出草稿"})
 
     creation = _creation_file(args)
@@ -1947,11 +2016,9 @@ def create(ctx, args):
             _cli_mod._release_writer_locked(ctx, holder)
             record = ctx.writer() or {}
         pending = record.get("action") or {}
-        if pending.get("kind") == "run.create" and pending.get("state") != "done":
-            if (record.get("holder") or {}).get("id") != key:
-                raise cli.CliError("WF_WRITER_BUSY",
-                                   {"reason": "unfinished run.create intent owned by another session"},
-                                   next_="由原会话重入续做，或走受控恢复")
+        if (pending.get("kind") == "run.create" and pending.get("state") != "done"
+                and (record.get("holder") or {}).get("id") == key):
+            # 2026-12-04 盲审 F2：未结案意图只挡**它自己的主人**；别人的残留不阻断本会话建对象
             return _resume_run_create(ctx, key, session, record, pending, text)
         if session_mod.load_binding(ctx.root, key):
             raise DefinitionError("WF_BINDING_MISMATCH",
@@ -1959,10 +2026,9 @@ def create(ctx, args):
                                    "object": (session_mod.load_binding(ctx.root, key) or {}).get("object")},
                                   next_="继续当前对象；要开新实例：完成/放弃当前对象并释放写权后"
                                         "用 `wf enable --new-session` 在同边界换新会话（真正并行才另开终端）")
-        # 写权状态先于工作区：recovering 下接收方要先看到 accept 出口，而不是被发送方的 WIP 挡住。
-        if record.get("state") != "idle":
-            raise cli.writer_busy_error(record, caller=key)
-        cli.assert_no_foreign_wip(ctx, exclude_id=None)
+        # 2026-12-04 人裁：写权是诊断事实，不是建实例的前置（他人持有也照常创建）。
+        _writer_idle = record.get("state") == "idle"
+        # 2026-12-04 人裁：建实例不看其他对象的保留 WIP。
 
         run_id = uuid.uuid4().hex
         record_rel = f"{RUNS_REL}/{run_id}.json"
@@ -1976,9 +2042,16 @@ def create(ctx, args):
                   "creation": creation, "authorization": authorization}
         owner_scope = {"object": {"kind": "run", "id": run_id},
                        "preparation": {"id": workflow_id, "scope_paths": [definition_rel]}}
-        updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                     checkpoint={"step": "run-create", "at": records.now_str()},
-                                     process_fact=writer_mod.process_fact())
+        updated = record
+        if _writer_idle:
+            updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
+                                         checkpoint={"step": "run-create", "at": records.now_str()},
+                                         process_fact=writer_mod.process_fact())
+        elif ((record.get("holder") or {}).get("id") == key):
+            holder_now = dict(record.get("holder") or {})
+            holder_now["scope"] = owner_scope
+            updated = dict(record, holder=holder_now)
+            writer_mod.save(ctx.root, updated)
         action = actions_mod.new_action("run.create", writer_mod.owner_ref(
             "session", key, owner_scope), int(updated.get("revision", 0)), inputs,
             steps=list(RUN_STEPS), head_before=actions_mod.head_of(ctx.root),
@@ -1989,8 +2062,10 @@ def create(ctx, args):
                      {"kind": "definition", "id": workflow_id},
                      {"kind": "definition-digest", "id": digest}])
         updated = dict(updated)
-        updated["action"] = action
-        writer_mod.save(ctx.root, updated)
+        if _writer_idle or ((record.get("holder") or {}).get("id") == key):
+            updated["action"] = action
+            writer_mod.save(ctx.root, updated)
+        # 他人持有/交接中间态：不碰共享写权记录（盲审 P1-1 同型），只建本会话的实例与绑定
         return _advance_run_create(ctx, key, session, updated, action, text, creation,
                                    workflow_id, digest, instance_id, authorization)
 
@@ -2059,8 +2134,9 @@ def _advance_run_create(ctx, key, session, record, action, text, creation,
     action = dict(action)
     action = dict(action, state="applying", next_step=None)
     record = dict(record)
-    record["action"] = action
-    writer_mod.save(ctx.root, record)
+    if (record.get("holder") or {}).get("id") in (None, key):
+        record["action"] = action
+        writer_mod.save(ctx.root, record)
     stale = [step for step in RUN_STEPS if not _run_step_done(ctx, key, targets, step)]
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
@@ -2083,7 +2159,7 @@ def _advance_run_create(ctx, key, session, record, action, text, creation,
     next_text = "下一步 run advance 推进首个适用步骤"
     if definition_uncommitted:
         next_text += ("；定义尚未入库：由人按准备处置决定提交或保留（准备通道不授权提交）；"
-                      "保留时它记为该准备范围的保留 WIP，占写权前置——新对象创建/取写权前需实际处置或重出处置")
+                      "保留时它只记为该准备范围的保留 WIP（不占写权前置、不阻断新对象创建），去向由人判断")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -2888,10 +2964,13 @@ def advance(ctx, args):
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
 
-    run_id = args.value("--run")
+    run_id = _run_id_or_binding(ctx, args)
     decision_path = args.value("--decision")
     if not run_id:
-        raise DefinitionError("WF_PATH_INVALID", {"reason": "run advance requires --run <id>"})
+        raise DefinitionError("WF_USAGE_INVALID",
+                              {"reason": "run advance requires --run <id>",
+                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
+                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run advance"):
@@ -2900,8 +2979,10 @@ def advance(ctx, args):
         record = ctx.writer() or {}
         holder = record.get("holder") or {}
         if record.get("state") != "held" or holder.get("id") != key:
-            raise cli.CliError("WF_WRITER_BUSY", {"holder": holder},
-                               next_="由绑定该实例的会话推进；他人持有写权时先走交接/恢复出口")
+            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
+            holder = {"kind": "session", "id": key,
+                      "generation": record.get("generation"),
+                      "scope": {"object": {"kind": "run", "id": run_id}}}
         scope = (holder.get("scope") or {}).get("object") or {}
         if scope.get("kind") != "run" or scope.get("id") != run_id:
             raise DefinitionError("WF_BINDING_MISMATCH",
@@ -3438,7 +3519,7 @@ def pause(ctx, args):
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
 
-    run_id = args.value("--run")
+    run_id = _run_id_or_binding(ctx, args)
     reason = args.value("--reason")
     if not run_id or not isinstance(reason, str) or not reason.strip():
         raise DefinitionError("WF_PATH_INVALID",
@@ -3464,8 +3545,10 @@ def pause(ctx, args):
         record = ctx.writer() or {}
         holder = record.get("holder") or {}
         if record.get("state") != "held" or holder.get("id") != key:
-            raise cli.CliError("WF_WRITER_BUSY", {"holder": holder},
-                               next_="由绑定该实例的会话暂停；他人持有写权时先走交接/恢复出口")
+            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
+            holder = {"kind": "session", "id": key,
+                      "generation": record.get("generation"),
+                      "scope": {"object": {"kind": "run", "id": run_id}}}
         scope = (holder.get("scope") or {}).get("object") or {}
         if scope.get("kind") != "run" or scope.get("id") != run_id:
             raise DefinitionError("WF_BINDING_MISMATCH",
@@ -3693,8 +3776,16 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
     # 实例报成已持久化（r3 后续审查 b.2）。
     recorded_group = [str(item) for item in
                       ((run.get("closing") or {}).get("record_group") or []) if item]
+    # 2026-12-04 盲审（r46 P2）：定义源与准备记录是**用户持久资产**（设计稿 §5.7 称其为
+    # Git 跟踪的用户数据），实例收尾必须把它们一并纳入记录组，否则它们永远是未跟踪文件、
+    # 并在别的任务里被当成“无关外来”。
+    _def_id = (run.get("definition") or {}).get("id") or run_id
+    _definition_rel = f".wf/user-workflows/{_def_id}.md"
+    _prep_rel_all = f".wf/preparations/{_def_id}.json"
+    _assets = [item for item in (_definition_rel, _prep_rel_all)
+               if os.path.exists(join(ctx.root, item))]
     required_group = (recorded_group if recorded_group else
-                      [item for item in (record_rel, snapshot_rel) if item] + artifacts)
+                      [item for item in (record_rel, snapshot_rel) if item] + artifacts + _assets)
     wanted = recorded_group or ([item for item in (record_rel, snapshot_rel, preparation_rel)
                                  if item] + artifacts)
     paths = [item for item in wanted if _covered(item) and os.path.exists(join(ctx.root, item))]
@@ -3946,10 +4037,13 @@ def finish(ctx, args):
                             "exits": ["只读预览用 `run terminate --preview`（结束前查看处置面），"
                                       "或 `run locate --run <id>` 读当前状态；记录组预览用 "
                                       "`run finish --draft`（只读）；finish 不写任何记录"]})
-    run_id = args.value("--run")
+    run_id = _run_id_or_binding(ctx, args)
     decision_path = args.value("--decision")
     if not run_id:
-        raise DefinitionError("WF_PATH_INVALID", {"reason": "run finish requires --run <id>"})
+        raise DefinitionError("WF_USAGE_INVALID",
+                              {"reason": "run finish requires --run <id>",
+                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
+                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
     if args.flag("--draft"):
         # 只读草稿：把本次要授权的**记录组**逐路径列出（记录 + 定义快照 + 已落盘的声明产物），
         # 人据此一次性给出覆盖全部路径的 commit 授权；不落盘、不取锁、不写记录
@@ -3964,7 +4058,15 @@ def finish(ctx, args):
             doc = {}
         artifacts = _run_artifact_files(ctx.root, run_id, doc, run.get("inputs") or {})
         snapshot_rel = (run.get("definition") or {}).get("snapshot_path")
-        record_paths = [item for item in (f"{RUNS_REL}/{run_id}.json", snapshot_rel) if item]
+        # 2026-12-04 盲审（r41 P3）：草稿必须与 `run finish` 实际要提交的记录组一致——
+        # 准备记录（人签的 scope_paths/范围摘要/校验结果）与定义源文件也要在这里列出，
+        # 否则人按草稿授权后它们永远进不了库，而 finish 又报 persisted=true。
+        _def_id = (run.get("definition") or {}).get("id") or run_id
+        _prep_rel_draft = f".wf/preparations/{_def_id}.json"
+        _definition_rel = f".wf/user-workflows/{_def_id}.md"
+        record_paths = [item for item in (f"{RUNS_REL}/{run_id}.json", snapshot_rel,
+                                          _prep_rel_draft, _definition_rel)
+                        if item and os.path.exists(join(ctx.root, item))]
         record_paths += artifacts
         return codes.result("WF_OK", facts={
             "run": run_id, "records": record_paths, "artifacts": artifacts,
@@ -3995,14 +4097,10 @@ def finish(ctx, args):
         record = ctx.writer() or {}
         holder = record.get("holder") or {}
         if record.get("state") != "held" or holder.get("id") != key:
-            # 出口按写权实态分档（2026-11-27 独立审查 F1 后半）：idle 时"他人持有"是假前提，
-            # 本会话重取写权即可继续；他者持有才是等待/交接/恢复。
-            _idle_other = record.get("state") == "idle"
-            raise cli.CliError("WF_WRITER_BUSY",
-                               {"holder": holder, "writer_state": record.get("state")},
-                               next_=("写权空闲而本会话未持有：`wf writer acquire` 取得写权后重入本条命令"
-                                      if _idle_other else
-                                      "由绑定该实例的会话结束实例；他人持有写权时先走交接/恢复出口"))
+            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
+            holder = {"kind": "session", "id": key,
+                      "generation": record.get("generation"),
+                      "scope": {"object": {"kind": "run", "id": run_id}}}
         scope = (holder.get("scope") or {}).get("object") or {}
         if scope.get("kind") != "run" or scope.get("id") != run_id:
             raise DefinitionError("WF_BINDING_MISMATCH",
@@ -4307,11 +4405,16 @@ def terminate(ctx, args):
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
 
-    run_id = args.value("--run")
+    run_id = _run_id_or_binding(ctx, args)
+    from . import cli as cli_mod
+
     plan_path = args.value("--plan")
     preview_only = args.flag("--preview")
     if not run_id:
-        raise DefinitionError("WF_PATH_INVALID", {"reason": "run terminate requires --run <id>"})
+        raise DefinitionError("WF_USAGE_INVALID",
+                              {"reason": "run terminate requires --run <id>",
+                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
+                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
     if preview_only:
         return _terminate_preview(ctx, run_id)
     # 计划只覆盖**已生成的任务**：实例刚建好、一步还没展开时，合法计划就是空数组
@@ -4346,15 +4449,23 @@ def terminate(ctx, args):
         record = ctx.writer() or {}
         holder = record.get("holder") or {}
         if record.get("state") != "held" or holder.get("id") != key:
-            # 机制稿 §7.4：**写权无法核实时只读接收停止请求**，待恢复后再写。
-            # 落点是 §4.4 允许的窄例外——本会话侧车（不进项目记录、不写判定字段、可丢弃）。
-            receipt = _record_stop_request(ctx, run_id, plan_path, holder)
-            raise cli.CliError(
-                "WF_WRITER_BUSY",
-                {"holder": holder, "stop_request": receipt,
-                 "reason": "stop request received; no project write was performed"},
-                next_=("停止请求已记在本会话侧车（**未执行任何项目写入**）：先恢复写权"
-                       "（repair / 交接），再重入 run terminate；预览会把该请求带出来"))
+            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入；但**未绑定本实例**的会话
+            # 仍不能代它结案——只读接收“停止请求”（机制稿 §7.4），由绑定会话执行。
+            from . import session as _session_mod
+
+            _binding = _session_mod.load_binding(ctx.root, key) or {}
+            if ((_binding.get("object") or {}).get("kind") != "run"
+                    or (_binding.get("object") or {}).get("id") != run_id):
+                receipt = _record_stop_request(ctx, run_id, plan_path, holder)
+                raise cli.CliError(
+                    "WF_WRITER_BUSY",
+                    {"holder": holder, "stop_request": receipt,
+                     "reason": "stop request received; no project write was performed"},
+                    next_=("停止请求已记在本会话侧车（**未执行任何项目写入**）："
+                           "由绑定该实例的会话执行 run terminate；预览会把该请求带出来"))
+            holder = {"kind": "session", "id": key,
+                      "generation": record.get("generation"),
+                      "scope": {"object": {"kind": "run", "id": run_id}}}
         # 代次面统一（§47）：写权路径先核代次（预览与"只读收请求"不要求）。
         if not preview_only:
             ctx.require_held(run=run_id)
@@ -4621,10 +4732,13 @@ def resume(ctx, args):
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, writer as writer_mod
 
-    run_id = args.value("--run")
+    run_id = _run_id_or_binding(ctx, args)
     decision_path = args.value("--decision")
     if not run_id:
-        raise DefinitionError("WF_PATH_INVALID", {"reason": "run resume requires --run <id>"})
+        raise DefinitionError("WF_USAGE_INVALID",
+                              {"reason": "run resume requires --run <id>",
+                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
+                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run resume"):
@@ -4632,8 +4746,10 @@ def resume(ctx, args):
         record = ctx.writer() or {}
         holder = record.get("holder") or {}
         if record.get("state") != "held" or holder.get("id") != key:
-            raise cli.CliError("WF_WRITER_BUSY", {"holder": holder},
-                               next_="由绑定该实例的会话解除暂停；他人持有写权时先走交接/恢复出口")
+            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
+            holder = {"kind": "session", "id": key,
+                      "generation": record.get("generation"),
+                      "scope": {"object": {"kind": "run", "id": run_id}}}
         scope = (holder.get("scope") or {}).get("object") or {}
         if scope.get("kind") != "run" or scope.get("id") != run_id:
             raise DefinitionError("WF_BINDING_MISMATCH",
@@ -4745,9 +4861,12 @@ def locate(ctx, args):
     """`run locate --run <id>`：只读定位（机制稿 §2.1 的绑定内定位）。"""
     from . import codes, tasks as tasks_mod
 
-    run_id = args.value("--run")
+    run_id = _run_id_or_binding(ctx, args)
     if not run_id:
-        raise DefinitionError("WF_PATH_INVALID", {"reason": "run locate requires --run <id>"})
+        raise DefinitionError("WF_USAGE_INVALID",
+                              {"reason": "run locate requires --run <id>",
+                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
+                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
     run = load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise DefinitionError("WF_HISTORY_UNRESOLVED",

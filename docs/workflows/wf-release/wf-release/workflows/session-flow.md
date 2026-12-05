@@ -1,16 +1,20 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定、写权与两段交接。身份只经请求信封传递；同一会话身份不换对象（换对象须轮换新身份）；
-> 同一时刻只有一个写者。
+> 会话身份、持久绑定、写权与两段交接。身份只经请求信封传递；同一会话当前绑定一个对象；旧对象暂停/未开工时可直接选新对象（旧绑定留档），在途对象不允许会话内改绑；
+> 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 只保护**记录文件**的原子写，`.wf/writer.json` 是诊断事实，不是写入前置；`writer-handover` 为可选留痕。
 
-## required 步骤
+## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 只接受 before_execute|before_check|before_archive|after_archive）
+
+> 本节的写权五步（acquire/release/handover.*）与 bind 属控制面：这些控制步骤只作事实留痕，`gate` 不核它们，写权是诊断事实，**不做也能继续写**。
+
+## 二、控制步骤清单（`required` 指“该留痕时按序记录”，**不是门禁**：缺了不阻断任何写入）
 
 ### control.session.bind [required · repeatable]
 
 - 时点：首次绑定动作结束
 - enforcement: `wflib/cli.py::cmd_bind`（写权获取动作内成组写入）
 - 动作：空闲态下新会话对既有就绪对象的首次绑定；建立会话实例标识。
-- 出口：已绑定其他对象 → `WF_BINDING_MISMATCH`；写者被占 → `WF_WRITER_BUSY`。
+- 出口：已绑定**在途**的其他对象 → `WF_BINDING_MISMATCH`（暂停/未开工可直接改选）；写者被占不再阻断（写权只作诊断）。
 
 ### control.writer.acquire [required · repeatable]
 
@@ -31,9 +35,9 @@
 - 时点：交接第一段结束
 - enforcement: `wflib/cli.py::_handover_begin`
 - 动作：旧写者保存进度与 WIP 处置，使旧代次失效并写接收者与待恢复范围。`begin` 核接收者 key
-  形态、不得等于发起方 key；接收方无附件（显式信封）须显式 `--allow-unverified-receiver`，
+  形态、不得等于发起方 key；接收方必须在本项目 `enable` 过（附件是本地运行态，跨机不可核），
   普通 auto 模式先让接收方 `enable --json` 回显 key。
-- 出口：中间态双方均无业务写权；未持写权 → `WF_WRITER_BUSY`；**接收前**发起方可用正确 key
+- 出口：写权不是业务写入的前置，中间态双方仍可写（交接只是留痕）；发起 `begin` 的必须是**当前持有者**；**接收前**发起方可用正确 key
   重发 begin 更正接收者（只改 handover 的接收 key/决定，不授写权、不动代次），或用 `cancel`
   取消交接（清 recovering、写权回空闲，接收方不再能 accept）；接收后只能 `wf repair`。
 
@@ -45,6 +49,9 @@
   并按首次绑定同形建立接收方绑定与身份载体（附件 `instance_id`、运行态 `binding_digest`/`instance_id`/`current_task`）——
   只写绑定文件会让自动身份模式的接收方下一条写命令被 `WF_IDENTITY_UNRESOLVED` 拒。
 - 出口：非声明接收者 → `WF_BINDING_MISMATCH`；状态不符 → `WF_WRITER_BUSY`。
+- **接手后第一步是恢复，不是直接推进**：发起方按交接前置先 `task-pause`，所以对象仍是暂停态；
+  接收方 accept 之后先 `task-resume`（清除暂停、保留绑定与写权），再跑 Check/推进——
+  直接 `task-check` 会被 `WF_SEMANTIC_DECISION`（task is paused）挡回。
 
 ### control.writer.handover.cancel [required · repeatable]
 
@@ -60,9 +67,9 @@
 - 时点：归档持久化核实后与启动校验通过后
 - enforcement: `wflib/tasks.py::cmd_task_reassess`（单任务；未挂起时幂等返回）
 - 动作：复评指定任务的挂起条件（`--task` 必填）；未挂起时幂等返回、不写记录。返工由 `task-rework` 承载（建 R、挂起 T、继承前置，已交付）。
-- 出口：未持写权只报告「待复评」；完整复评路径已交付（`task-reassess`）。
+- 出口：复评不再要求写权（写权只作诊断）；完整复评路径已交付（`task-reassess`）。
 
-## 运行约定（会话纪律与执行器）
+## 三、运行约定（会话纪律与执行器）
 
 以下纪律是**唯一完整论述位**：各 skill 只保留一句判断 + 指针指向本节，不在别处复制论述。
 
@@ -93,3 +100,9 @@
 - `WF_EXECUTOR_UNCONFIRMED`（配置的执行器未确认/失效）或宿主审批拒绝：停下并报告事实，由人确认执行器或调整执行策略后重跑。
   **不要换另一个解释器重试同一条命令**，不要改写信封/路径绕过，也不要另做本地包装或 shell shim 来绕开执行器；系统 `wf` 只是转发便利，既不是执行器解析的替代，也不是运行期必需。
 - 卸载/repair 的独立入口例外：它们不导入运行时，可用系统或人显式选择的已核实 Python 直接运行自身。
+
+### 草稿/输入的路径解析（唯一定义）
+
+- **写**（`--out` 等）：以 `.wf/` 开头的相对路径按**项目根**解析；其余相对路径按**任务目录**；绝对路径原样。
+- **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--gap-acceptance`/`--main-review`/`--single-reviewer-acceptance[-revoke]`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`stop`/`task-abandon`/`definition prepare --end` 的 `--disposition`、`run terminate --plan`），跨目录时给绝对路径：以 `.wf/` 开头的相对路径按项目根解析；其余按**当前 cwd**。`--review-notes` 例外：先按任务目录、再按 cwd。
+- 因此「写进任务目录的草稿」要用任务目录内的相对名或绝对路径读回；跨目录操作时把同一个**绝对路径**交给写和读两端。快速核对：`--out` 的回显 `facts.path` 就是权威落点。

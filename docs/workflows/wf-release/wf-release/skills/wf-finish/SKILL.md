@@ -61,15 +61,15 @@ user-invoked: true
    也可以按草稿写成决定文件。
    按草稿把「finish 调用证据 + 按精确路径的提交授权」写成决定文件（授权来自人给出的确认内容；你按该内容
    转录，路径取草稿，不代人选范围）：
-   - 一条 `choice=finish` 的 Decision（subject 记本任务与“已了解结果与未核实项”）；
-   - 若干 `choice=commit` 的 Decision，`subject` 列出本次授权提交的精确路径。
+   决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）；内容上要包含
+   「finish 调用（已了解结果与未核实项）」与「按精确路径的提交授权」两部分。
 3. `archive --task <id> --decision <decision.json>`。
-4. 正常归档持久化成功后，入口自动释放写权（对象已到合法终态）；若回显 `write_release.released=false`，按事实重跑 `writer release`，不要把归档结果说成失败。
+4. 正常归档持久化成功后，入口自动释放写权（对象已到合法终态）；若回显 `write_release.kept` 非空（写权由其他会话持有或留给实例）就照事实说明，**不要**为它重跑 `writer release`——写权只作诊断，不影响已完成的归档。
 
 ## 出口
 
 - `WF_COMMIT_NOT_AUTHORIZED`：等人处理，不自行提交。
-- `WF_SCOPE_UNRESOLVED`：按入口 `facts.exits` 逐路径处置；范围类可回 Plan 补声明重批，归属争抢（d 档）回 Plan 无效——须由持有登记的任务处置其 WIP 后重扫。`WF_WORKSPACE_UNRESOLVED`：按入口 `facts.exits` 分来源处置——写权前置变体（`facts.blocked`）由各持有方实际处置（人裁决只决定由谁处置、不解除阻断）、或 `wf repair`；排除声明对该变体无效。释放前置多数只给 `next_`，以入口回显为准。
+- `WF_SCOPE_UNRESOLVED`：按入口 `facts.exits` 逐路径处置；范围类可回 Plan 补声明重批，归属争抢（d 档）回 Plan 无效——须由该路径的负责会话/人有登记的任务处置其 WIP 后重扫。`WF_WORKSPACE_UNRESOLVED`：按入口 `facts.exits` 分来源处置——其他对象的保留 WIP 只作报告事实，不构成阻断（2026-12-04 人裁）。释放前置多数只给 `next_`，以入口回显为准。
 - `WF_REVIEW_INVALID` / `WF_SEMANTIC_DECISION`：按 `facts` 判断来源——复杂任务缺真实审查/主会话复核不合规、
   知识处置缺失、复盘未覆盖触发事实等都会用这两个码；先按 facts 补齐对应项，审查环境确不可用才按异常退出
   处置（不降级归档）。
