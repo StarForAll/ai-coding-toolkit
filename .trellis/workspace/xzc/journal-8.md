@@ -1708,3 +1708,26 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 431: wf 控制流可达性审计与场景收敛规则
+<!-- trellis-session: v=2 fp=61048e9b6b722a50 -->
+
+**Date**: 2026-12-05
+**Task**: wf 控制流可达性审计与场景收敛规则
+**Branch**: `main`
+
+### Summary
+
+全量审计 docs/workflows/wf 控制面：34 个零产品消费者函数（32 个随 0.0.37 即已死）、10 个仅测试可达、1 个失去事实源的门禁分支（support_report 桩轮次）、1 个死字段（successor_id）、2 处契约无入口（模板占位双向核对、策展引用统计）、2 组同名判据分叉；新增 analysis/controlflow-unreachable-audit.md 与 wf-delivery-discipline §15（场景四元组、T4 必要控制例外、收口三问），index 登记。只审计不改实现，删改列为待裁项。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8d3dc287` | docs(wf): 控制流可达性审计与场景收敛规则 |
+| `d6b13e55` | docs(wf): 审计输出改到可入库的 scan/ 目录 |
+
+### Status
+
+[OK] **Completed**
