@@ -1753,3 +1753,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 433: wf 并行写收敛：撤除项目级单写者保护
+<!-- trellis-session: v=2 fp=8a60f906168fd870 -->
+
+**Date**: 2026-12-05
+**Task**: wf 并行写收敛：撤除项目级单写者保护
+**Branch**: `main`
+
+### Summary
+
+按 12-05-wf-parallel-write-convergence 结论收敛 wf：写权降为纯诊断（require_held 永不抛，缺失/损坏/他人持有都不阻断），删除 acquire/handover/confirm 记录、判死复位、代次侧车链与死代码约 350 行；会话可换对象（bind --takeover），归档未收口仍可绑定续做。Check 定稿只比 a/d/e/f 四桶，其他会话正常推进不再让本次白跑；开工验证按声明项摘要核对。archive_persisted 接受 task.archive/task.abandon 两种下界、终态按任务自身值核。人签高频路径单旗标化：task-approve --approve、archive --commit-delivery、task-check --accept，配合 --seen-digest/--seen-paths/--seen-plan-version 绑定观察内容，--accept 累积到 acceptance-decisions.json 并被 --finalize 续用；复杂任务不走直批。文档与 spec 同批：charter/设计稿/机制稿/索引同步，spec 新增 §16。五轮外部审查逐条复核，采纳可复现项、驳回与设计稿取用次序和 charter T4 冲突的建议。T0 2681 tests OK (skipped=45)，三处门禁全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `19f58101` | refactor(wf): 撤除项目级单写者保护，人签高频路径单旗标化 |
+
+### Status
+
+[OK] **Completed**
