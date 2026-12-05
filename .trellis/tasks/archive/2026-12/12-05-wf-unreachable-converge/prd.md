@@ -93,16 +93,16 @@
 
 ## Acceptance Criteria
 
-- [ ] AC1 审计 F1/F2 删除对象在 `docs/workflows/wf/payload`、`docs/workflows/wf-cli`、`scripts`（排除 `scripts/tests`）中零命中：`rg -n '\b(_inside|_evidence_entry|is_done|reentry_state|manifest_assets|load_required_steps|parse_release|git_ref_exists|branch_source_check|local_branches|compare|_binding_for|_requester_touch_paths|_unavailable|load_global_config|project_python_key|anchor_rule_version|routes_of_session|sessions_of_root|boundary_alive|required_unverified_items|sorted_paths|sorted_unique|update_record|today_str|parse_time|attributed_by_other_tasks|workspace_groups|_frontmatter_meta|_load_decision_list|new_holder_id|step_done|subject_tokens|verify_attachment_identity|verify_holder|chain_head_check|threshold_defaults|definition_human_ids|blocking_receipts)\b'`（`install.py`/`uninstall.py` 自含实现同名属同名不同义，按文件逐个核对）
-- [ ] AC2 桩/轮次机制零残留：`rg -n 'wf_delivery_round|_stub_rounds|CURRENT_DELIVERY_ROUND|STEP_DELIVERY_ROUND|CapabilityUnavailable|delivery_round' docs/workflows/wf/payload docs/workflows/wf-cli scripts`（排除 `wf-release/`）只剩历史说明或测试夹具的显式说明，无读取分支
-- [ ] AC3 回执复用零残留：`rg -n 'reused_from|skip_basis|result.*reused' docs/workflows/wf/payload/lib/wflib` 无命中；`gates.receipt_state` 只返回 `completed`/`None`
-- [ ] AC4 `states.json` 两条迁移指向真实写者，`protocol.py` 自校验通过；从公开入口断言 `suspended=True`（task-rework）与 `terminal=abnormal`（task-abandon）的写入
-- [ ] AC5 `task-reassess` 未持写权不再返回 `pending_reassessment`；条件不齐仍返回 `waiting` + 逐条条件；docstring 与机制稿/实现稿描述一致
-- [ ] AC6 交接 begin 的形态校验在入口只发生一次；出口文案含 `--allow-unverified-receiver`；注释不再声称该参数已删除
-- [ ] AC7 `verify_step` 对 `task.review-passed`（非 complex）与 `task.tdd-verified`（计划未要求）不再有独立分支；TDD 文档适用性与批准降级校验仍通过既有断言
-- [ ] AC8 `python3 scripts/validate-wf-design.py` 全绿（定义命中/消费点命中 ≥90%、三档表与索引结构性检查通过）
-- [ ] AC9 相关单测与场景套件通过：`python3 -m unittest discover -s scripts/tests -p 'test_*.py'`（或按层分批）；`bash scripts/tests/wf_runtime/full/run_all.sh` 的受影响子集（cp1/cp3/r59/r75/r76 与按 `--list --changed` 建议的套件）通过，`units.json` 与实跑断言数一致
-- [ ] AC10 最终 diff 复核：无无关重构、无新增"将来可能用"的占位分支/测试；审计 §9 与上位稿改动与代码一一对应
+- [x] AC1 审计 F1/F2 删除对象在 `docs/workflows/wf/payload`、`docs/workflows/wf-cli`、`scripts`（排除 `scripts/tests`）中零命中：`rg -n '\b(_inside|_evidence_entry|is_done|reentry_state|manifest_assets|load_required_steps|parse_release|git_ref_exists|branch_source_check|local_branches|compare|_binding_for|_requester_touch_paths|_unavailable|load_global_config|project_python_key|anchor_rule_version|routes_of_session|sessions_of_root|boundary_alive|required_unverified_items|sorted_paths|sorted_unique|update_record|today_str|parse_time|attributed_by_other_tasks|workspace_groups|_frontmatter_meta|_load_decision_list|new_holder_id|step_done|subject_tokens|verify_attachment_identity|verify_holder|chain_head_check|threshold_defaults|definition_human_ids|blocking_receipts)\b'`（`install.py`/`uninstall.py` 自含实现同名属同名不同义，按文件逐个核对）
+- [x] AC2 桩/轮次机制零残留：`rg -n 'wf_delivery_round|_stub_rounds|CURRENT_DELIVERY_ROUND|STEP_DELIVERY_ROUND|CapabilityUnavailable|delivery_round' docs/workflows/wf/payload docs/workflows/wf-cli scripts`（排除 `wf-release/`）只剩历史说明或测试夹具的显式说明，无读取分支
+- [x] AC3 回执复用零残留：`rg -n 'reused_from|skip_basis|result.*reused' docs/workflows/wf/payload/lib/wflib` 无命中；`gates.receipt_state` 只返回 `completed`/`None`
+- [x] AC4 `states.json` 两条迁移指向真实写者，`protocol.py` 自校验通过；从公开入口断言 `suspended=True`（task-rework）与 `terminal=abnormal`（task-abandon）的写入
+- [x] AC5 `task-reassess` 未持写权不再返回 `pending_reassessment`；条件不齐仍返回 `waiting` + 逐条条件；docstring 与机制稿/实现稿描述一致
+- [x] AC6 交接 begin 的形态校验在入口只发生一次；出口文案含 `--allow-unverified-receiver`；注释不再声称该参数已删除
+- [x] AC7 `verify_step` 对 `task.review-passed`（非 complex）与 `task.tdd-verified`（计划未要求）不再有独立分支；TDD 文档适用性与批准降级校验仍通过既有断言
+- [x] AC8 `python3 scripts/validate-wf-design.py` 全绿（定义命中/消费点命中 ≥90%、三档表与索引结构性检查通过）
+- [x] AC9 相关单测与场景套件通过：`python3 -m unittest discover -s scripts/tests -p 'test_*.py'`（或按层分批）；`bash scripts/tests/wf_runtime/full/run_all.sh` 的受影响子集（cp1/cp3/r59/r75/r76 与按 `--list --changed` 建议的套件）通过，`units.json` 与实跑断言数一致
+- [x] AC10 最终 diff 复核：无无关重构、无新增"将来可能用"的占位分支/测试；审计 §9 与上位稿改动与代码一一对应
 
 ## Out of Scope
 
