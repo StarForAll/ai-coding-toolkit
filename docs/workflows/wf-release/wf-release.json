@@ -11,7 +11,7 @@
       "target_relative": ".wf/bin/repair.py"
     },
     {
-      "digest": "sha256:f5ff453dbd537fd5b6cfeb142fa1cc6f11ed108bc9b26e1ec0b882fa77e08c54",
+      "digest": "sha256:17434956b5842a67ec1ec8ee6a24f9d8af62ab425279bf10bd63310cc6f9fe39",
       "executable": true,
       "file_kind": "file",
       "kind": "bin",
@@ -21,7 +21,7 @@
       "target_relative": ".wf/bin/uninstall.py"
     },
     {
-      "digest": "sha256:4397cc1389da9a18512eb6fb62327550ab789286458a797d282503ac9a876b17",
+      "digest": "sha256:6848492ced9cb051a2f86629a30f3410d499fa8eca6de040fa0f5bbc52250f28",
       "executable": true,
       "file_kind": "file",
       "kind": "bin",
@@ -31,7 +31,7 @@
       "target_relative": ".wf/bin/wf.py"
     },
     {
-      "digest": "sha256:abf33b6c6ccdece9490348869cd1a8e7fc5b4847424c7cd2ef83e15966a15d6d",
+      "digest": "sha256:68e819cc515c9b44fa5d103b4aa932b855e15394152fce230da6e332e7ad4294",
       "executable": true,
       "file_kind": "file",
       "kind": "hook",
@@ -42,7 +42,7 @@
       "target_relative": ".codex/hooks/wf-session-identity.py"
     },
     {
-      "digest": "sha256:9283edfe62361b1be2b0daddbeafeda5255233827b3c6dcb60ae890de352f2f9",
+      "digest": "sha256:749b7c40293c044a772dee4d30d947321076862ad75fa22de6b38f715579c1d5",
       "executable": true,
       "file_kind": "file",
       "kind": "installer",
@@ -62,7 +62,7 @@
       "target_relative": ".wf/lib/wflib/__init__.py"
     },
     {
-      "digest": "sha256:2cd1c06d2a9323ba630266c00e743a6aa7858cacded69a94b3ff8d6a0cdfd02c",
+      "digest": "sha256:38e95133240a9f86e3405342a6db2d782a2a34c3a7c96e2120d869b764164e3c",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -72,7 +72,7 @@
       "target_relative": ".wf/lib/wflib/actions.py"
     },
     {
-      "digest": "sha256:c64f0119457702dd83267b95d2cdeaed2ac41a6e8d8bb4ce9382e37c1f1d0cb8",
+      "digest": "sha256:2849dc999012116f2c7dd844b035e22eac2e187c88005280b763e65a7c59755a",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -92,7 +92,7 @@
       "target_relative": ".wf/lib/wflib/attestation.py"
     },
     {
-      "digest": "sha256:370bc7d20b5da534d90cf8d75cf5349364f7dd1bf02fbbf0876467341a4f7f59",
+      "digest": "sha256:1c461abe9419cae30c35d9b6c17fa1d04c67a800c07c6b5288dd804ebd4c7b83",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -102,7 +102,7 @@
       "target_relative": ".wf/lib/wflib/authorize.py"
     },
     {
-      "digest": "sha256:210a1dfe33b4b6414a7f5899076ccdeacaeb8b4544e0d669a7d855c0c6c1d2aa",
+      "digest": "sha256:cc60bc3ac35091014e7a1ce07f052d8d9f2f8705b82940b10af8cb7698bcbffb",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -112,7 +112,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:ab052e5c61fd5e1b4b759120c2da4b0f5ef88f51bc57af99608e4b0704f73c9f",
+      "digest": "sha256:f019a997986d4b2ce9e9abac1aa9fb3725363974271995e0e7f5cf0f6704d979",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -132,7 +132,7 @@
       "target_relative": ".wf/lib/wflib/codes.py"
     },
     {
-      "digest": "sha256:3e1cfab24dc2aeb1b00679d27a9d245c6d37533649e99a7d0a00a8fc53f5df3e",
+      "digest": "sha256:7b41a4c4da6e669fd791cd288c33266fa2ea6fd75c268b121e2e7246bbc3e78e",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -142,7 +142,7 @@
       "target_relative": ".wf/lib/wflib/config.py"
     },
     {
-      "digest": "sha256:d35612808178522422f496486996bc726c3be4633488b2b007354e3a6e423a10",
+      "digest": "sha256:ea4c20b076f69868327554a43a82b2495e63a9bc1f7de3feb6ef8943e30a0d5c",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -152,7 +152,7 @@
       "target_relative": ".wf/lib/wflib/decisions.py"
     },
     {
-      "digest": "sha256:17061587395ea5c0ab9518da7c9ce33843b3617e77b88ab0a19b28f5449b534b",
+      "digest": "sha256:3ad5aa8d82ed48193826cd11125b21c5d4bcdacdda0c32d0a2d31527475f8ae5",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -162,7 +162,7 @@
       "target_relative": ".wf/lib/wflib/fingerprint.py"
     },
     {
-      "digest": "sha256:6f2f6a36761f1a5391b4274c44018a6c1ac696a6928442e15244e19d7131e5c4",
+      "digest": "sha256:1e9661c5b123a59044a96d31ebba3e8cc55890f5e0371f35f760c293c192389e",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -172,7 +172,7 @@
       "target_relative": ".wf/lib/wflib/gates.py"
     },
     {
-      "digest": "sha256:7dd1ae5c6b3244349374a9ecfe530e6e35a297a4be14cf2bd2600f4f7dcdb0c7",
+      "digest": "sha256:ae869459e6ec728e4b4eac3c38f59792859af7650b44d813886b312513c0f35b",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -182,7 +182,7 @@
       "target_relative": ".wf/lib/wflib/identity_store.py"
     },
     {
-      "digest": "sha256:2473fb9651e990e7fc98546a10da49d43b3822121b9149f271b883fa9bb36289",
+      "digest": "sha256:0ab5b5f5ff064b32c117fc5655b1a4420b508a473f7b47a2cc3691e494194e70",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -192,7 +192,7 @@
       "target_relative": ".wf/lib/wflib/judgments.py"
     },
     {
-      "digest": "sha256:88f6382cfda939dd72b594723d4f7f166f1faba864a405304f2ef9c2aadab8b2",
+      "digest": "sha256:9394acad0bcf67b31c3c397d985260570bd627c8fa957d1782667a7d4c3552b2",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -222,7 +222,7 @@
       "target_relative": ".wf/lib/wflib/module_main.py"
     },
     {
-      "digest": "sha256:71fb78f89005217cf135fd99b0128e04c2f99a44bda7d55ed3287c9e3c4bb34c",
+      "digest": "sha256:59530099268ab6280644c531c448c0289d01d55fcc337953fcb2b8199965ba1e",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -232,7 +232,7 @@
       "target_relative": ".wf/lib/wflib/paths.py"
     },
     {
-      "digest": "sha256:27cb04e7717ca4af9a62b776d4fc99f9d1fe129afb3ecd12c10cbf9676b39792",
+      "digest": "sha256:4c8f0d241bc2b80eb829b5a214573e6512e34c4f7248604ed9d8af285719d002",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -242,7 +242,7 @@
       "target_relative": ".wf/lib/wflib/projection.py"
     },
     {
-      "digest": "sha256:f4c8bcd33acf07fdce717da037605480981c08d5c5a626bf0063aa6368857364",
+      "digest": "sha256:971f5d893f0023a1ce1159602eb92b017d06efa26ea2cac81631ab29d3e8e60c",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -252,7 +252,7 @@
       "target_relative": ".wf/lib/wflib/protocol.py"
     },
     {
-      "digest": "sha256:06aaed5a2d0cbdbb6c734a608fc2de3f120990cf4296befc2435a24e527d7847",
+      "digest": "sha256:0f44f92662c09c19941784949b5f1e61589ef669a76a1dd88f4ea1fd57f34be8",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -262,7 +262,7 @@
       "target_relative": ".wf/lib/wflib/records.py"
     },
     {
-      "digest": "sha256:d2c2e961dc4c2019b625416f3c6eb1f9c199e5352df49e01f46af5ed113ba367",
+      "digest": "sha256:7f201903fcb5e1635770d248e964c94e9055d86eb37e9f3a3579c1126334ac8c",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -272,7 +272,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:790004340d9a5b157d28c3b15bb1ac265123549ce39d6c220bd6eb0f80b061ee",
+      "digest": "sha256:4240ee70a4f9080045e3a83c92b4edf218a3cfeb41778f3f8e2a6bac8fcaed1b",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -280,16 +280,6 @@
       "source_path": "wf-release/lib/wflib/runs.py",
       "target_class": "project_wf",
       "target_relative": ".wf/lib/wflib/runs.py"
-    },
-    {
-      "digest": "sha256:d9abdeaa6e7d51f01683ea11a8988f1929ededf1ff2d842f88c844d48ecbae6e",
-      "executable": false,
-      "file_kind": "file",
-      "kind": "lib",
-      "required": true,
-      "source_path": "wf-release/lib/wflib/sampling.py",
-      "target_class": "project_wf",
-      "target_relative": ".wf/lib/wflib/sampling.py"
     },
     {
       "digest": "sha256:dc2e23377e239924da0cb9b485ce192d9e7d1d492b013cc7fbf0642c27ab978c",
@@ -302,7 +292,7 @@
       "target_relative": ".wf/lib/wflib/scale.py"
     },
     {
-      "digest": "sha256:63fc39f47f8b2039a13c50e70c28e5b3d0fa1b5c7ed453f5f6cf6897309181fd",
+      "digest": "sha256:430182f8e0e2ed974c5188bd02735d9e84bd24beffd7e47245d2a0ff8b49d083",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -312,7 +302,7 @@
       "target_relative": ".wf/lib/wflib/scope.py"
     },
     {
-      "digest": "sha256:33109c7c94f9d1df876ec10f71045714ce92e283d67c79769fe694e516e3f282",
+      "digest": "sha256:d75dba7d7231e023ab80debb1ca5fcdd6c16ad01537d61411d5dbaef06f1d5a5",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -322,7 +312,7 @@
       "target_relative": ".wf/lib/wflib/session.py"
     },
     {
-      "digest": "sha256:aecd454e3769c4e075236f9bff7391c1de4f4e43f4c78d60d3c8d7c720bdc47e",
+      "digest": "sha256:99b3c7579dec5a4bc5bc9ad9e57d69d0d762d6817ba86ba42d8272e4ee6e7e25",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -342,7 +332,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:0eec93e520491ec54b930d862806fe40dc67ed1155dd89c0219b3a960bf2dc58",
+      "digest": "sha256:b1c318879b09ddf13b7dd8a5b243b9dad8ab6edfbba608c9abd92c61b71e4c1c",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -362,7 +352,7 @@
       "target_relative": ".wf/lib/wflib/templates.py"
     },
     {
-      "digest": "sha256:853f9869a53a0f9bcb16dad242c796e19bcff8417aee2d07dab527f3f6b6d0aa",
+      "digest": "sha256:febc37eb768b0c46e2f7bcd7fa9604320b4603e3b249398c1f18d65fd7ed7e37",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -372,7 +362,7 @@
       "target_relative": ".wf/lib/wflib/writer.py"
     },
     {
-      "digest": "sha256:f1663d930b177fd0ecdb76109608e1f5abd9b31011785a4900c1060cd0f36e8d",
+      "digest": "sha256:e6695a1c585261e7627935ddce3ee893e0897c16ea2677cc491ec063887d3d32",
       "executable": false,
       "file_kind": "file",
       "kind": "protocol",
@@ -392,7 +382,7 @@
       "target_relative": ".wf/protocol/project_data.json"
     },
     {
-      "digest": "sha256:34a5e19ceed177ff1575d4d49343d742d6157715c588cad40eaa2817768ce127",
+      "digest": "sha256:383e8a73da9bc1825758030089e2f3012e74ba0bf502d6282d62c3b5ab68a559",
       "executable": false,
       "file_kind": "file",
       "kind": "protocol",
@@ -402,7 +392,7 @@
       "target_relative": ".wf/protocol/redaction.baseline.json"
     },
     {
-      "digest": "sha256:389533042519d417961f3c43ab7c54158adae642e4b79b6bd308564d0b82e97b",
+      "digest": "sha256:5ed1cfbac6420f1546b78b8fb37f5f8a34eafae953bd302409ce7c9b76546a3b",
       "executable": false,
       "file_kind": "file",
       "kind": "protocol",
@@ -422,7 +412,7 @@
       "target_relative": ".wf/protocol/repo_rules.json"
     },
     {
-      "digest": "sha256:6b4802850493b7d760c94197eecd61fae30d67f3397b00081c5631910c67d1f9",
+      "digest": "sha256:dcd9bac993095caebce6a73d40dea0a2c8bd4b0db8a8c9fbc1fa577a24bfcf8e",
       "executable": false,
       "file_kind": "file",
       "kind": "protocol",
@@ -582,7 +572,7 @@
       "target_relative": ".wf/workflows/maintenance-flow.md"
     },
     {
-      "digest": "sha256:2a4fc7b9ba2502c8c71476b852a8a3b78feb42207481e2b6c65a6cd33e1d5a32",
+      "digest": "sha256:e453e9a28ddbf85707e015ff4839c3ee210accd94f778f4b205278383006dfdf",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -602,7 +592,7 @@
       "target_relative": ".wf/workflows/review-flow.md"
     },
     {
-      "digest": "sha256:5aec1098fd97dbb26c69bd78cd7f678c18d1056a2fe314f5a22cbec4608172c9",
+      "digest": "sha256:b6357b424ba0409afe4bbc3055db7a3b6480bc8bc68f9d39cc7bb5d24057699b",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -612,7 +602,7 @@
       "target_relative": ".wf/workflows/session-flow.md"
     },
     {
-      "digest": "sha256:c7ee672eb9d1bdb15a5aeb16db20beb525773673f97d9696aa4c5b5ff56b259d",
+      "digest": "sha256:4120fbdace30ce5f944b9b9fb9afea1297dbee6bd221cbb7dd8eb8bdbf317504",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -622,7 +612,7 @@
       "target_relative": ".wf/workflows/task-flow.md"
     },
     {
-      "digest": "sha256:a4881901eb5df735b90173987a021608f5d536b371dd1dd0a4ab928c33dd906b",
+      "digest": "sha256:654ec0d324a52db033f31768c963de0a397a619fed939fb9afc006d54cc774c0",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -642,7 +632,7 @@
       "target_relative": "wf-code-review/SKILL.md"
     },
     {
-      "digest": "sha256:b07bf3fe6cbfc83e8b0f2a9eb37e1134d14df961d7ac5384a4af6fa1db5e2d35",
+      "digest": "sha256:5d8b836baf95ade2c013814e78e49d1094c6536a0a6a6f93391d7b708660d08f",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -662,7 +652,7 @@
       "target_relative": "wf-diagnosing-bugs/SKILL.md"
     },
     {
-      "digest": "sha256:5d16e21e07783debc3adcd7ef0d7944d9e56692ef780f6218d26ed27d73c4dbb",
+      "digest": "sha256:477c9b3c498134875c26d9afbd7765a7eceb2a3a43d27d14c385d24fc44b8781",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -732,7 +722,7 @@
       "target_relative": "wf-spec-update/SKILL.md"
     },
     {
-      "digest": "sha256:e3c4eee073f856f446310e2e075bf7b5e5f5360fbba2610be06ed8652217ee4d",
+      "digest": "sha256:636548f27d373ef421ff7553b93fe857a9f5b1f050886a7cb04c4d4c0bba57a5",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -812,7 +802,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:586dceaa1baaf7b8cd5239b747fd6e70fde1f536af743d2b96a706a4b3aa187f",
+    "rules_digest": "sha256:8ef8ff3e3b841151180bc9140f6392141bd7a262c886f3d1d932ac0540a252f1",
     "systems": [
       "linux"
     ],
@@ -823,7 +813,6 @@
       "write": 1
     }
   },
-  "delivery_round": 3,
   "gitignore_managed": {
     "begin_marker": "# wf-managed-v1",
     "end_marker": "# wf-managed-end",
@@ -842,7 +831,6 @@
       "applies": {
         "operation": "definition.prepare"
       },
-      "delivery_round": 2,
       "due": "operation_end",
       "id": "control.definition.prepare",
       "mode": "repeatable",
@@ -853,7 +841,6 @@
       "applies": {
         "operation": "run.advance"
       },
-      "delivery_round": 2,
       "due": "operation_end",
       "id": "control.run.advance",
       "mode": "repeatable",
@@ -864,7 +851,6 @@
       "applies": {
         "operation": "run.terminate"
       },
-      "delivery_round": 2,
       "due": "operation_end",
       "id": "control.run.terminate",
       "mode": "repeatable",
@@ -875,7 +861,6 @@
       "applies": {
         "operation": "run.create"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.run.create",
       "mode": "repeatable",
@@ -886,7 +871,6 @@
       "applies": {
         "operation": "run.pause"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.run.pause",
       "mode": "repeatable",
@@ -897,7 +881,6 @@
       "applies": {
         "operation": "run.resume"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.run.resume",
       "mode": "repeatable",
@@ -908,7 +891,6 @@
       "applies": {
         "operation": "run.finish"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.run.finish",
       "mode": "repeatable",
@@ -919,7 +901,6 @@
       "applies": {
         "operation": "dependency.change"
       },
-      "delivery_round": 2,
       "due": "operation_end",
       "id": "control.dependency.change",
       "mode": "repeatable",
@@ -930,7 +911,6 @@
       "applies": {
         "operation": "task.rework"
       },
-      "delivery_round": 2,
       "due": "operation_end",
       "id": "control.task.rework",
       "mode": "repeatable",
@@ -941,7 +921,6 @@
       "applies": {
         "operation": "task.replace"
       },
-      "delivery_round": 2,
       "due": "operation_end",
       "id": "control.task.replace",
       "mode": "repeatable",
@@ -952,7 +931,6 @@
       "applies": {
         "operation": "spec.update"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.spec.update",
       "mode": "repeatable",
@@ -963,7 +941,6 @@
       "applies": {
         "operation": "task.curate"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.curate",
       "mode": "repeatable",
@@ -974,7 +951,6 @@
       "applies": {
         "operation": "task.knowledge-dispose"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.knowledge-dispose",
       "mode": "repeatable",
@@ -985,7 +961,6 @@
       "applies": {
         "operation": "asset.apply"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.asset.apply",
       "mode": "repeatable",
@@ -996,7 +971,6 @@
       "applies": {
         "operation": "repair.apply"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.repair.apply",
       "mode": "repeatable",
@@ -1007,7 +981,6 @@
       "applies": {
         "operation": "uninstall.apply"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.uninstall.apply",
       "mode": "repeatable",
@@ -1018,7 +991,6 @@
       "applies": {
         "operation": "review.launch"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.review.launch",
       "mode": "repeatable",
@@ -1029,7 +1001,6 @@
       "applies": {
         "operation": "review.import"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.review.import",
       "mode": "repeatable",
@@ -1040,7 +1011,6 @@
       "applies": {
         "operation": "review.decide"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.review.decide",
       "mode": "repeatable",
@@ -1051,7 +1021,6 @@
       "applies": {
         "operation": "session.bind"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.session.bind",
       "mode": "repeatable",
@@ -1060,20 +1029,8 @@
     },
     {
       "applies": {
-        "operation": "writer.acquire"
-      },
-      "delivery_round": 3,
-      "due": "operation_end",
-      "id": "control.writer.acquire",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/session-flow.md#control.writer.acquire"
-    },
-    {
-      "applies": {
         "operation": "writer.release"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.writer.release",
       "mode": "repeatable",
@@ -1082,42 +1039,8 @@
     },
     {
       "applies": {
-        "operation": "writer.handover.begin"
-      },
-      "delivery_round": 3,
-      "due": "operation_end",
-      "id": "control.writer.handover.begin",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/session-flow.md#control.writer.handover.begin"
-    },
-    {
-      "applies": {
-        "operation": "writer.handover.accept"
-      },
-      "delivery_round": 3,
-      "due": "operation_end",
-      "id": "control.writer.handover.accept",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/session-flow.md#control.writer.handover.accept"
-    },
-    {
-      "applies": {
-        "operation": "writer.handover.cancel"
-      },
-      "delivery_round": 3,
-      "due": "operation_end",
-      "id": "control.writer.handover.cancel",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/session-flow.md#control.writer.handover.cancel"
-    },
-    {
-      "applies": {
         "operation": "task.reassess"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.reassess",
       "mode": "repeatable",
@@ -1133,7 +1056,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_execute",
       "id": "task.plan-approved",
       "mode": "once",
@@ -1149,7 +1071,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_execute",
       "id": "task.spec-loaded",
       "mode": "repeatable",
@@ -1165,7 +1086,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_check",
       "id": "task.work-satisfied",
       "mode": "once",
@@ -1181,7 +1101,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_archive",
       "id": "task.check-passed",
       "mode": "repeatable",
@@ -1197,7 +1116,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_archive",
       "id": "task.tdd-verified",
       "mode": "repeatable",
@@ -1213,7 +1131,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_archive",
       "id": "task.review-passed",
       "mode": "repeatable",
@@ -1229,7 +1146,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_archive",
       "id": "task.knowledge-disposed",
       "mode": "once",
@@ -1245,7 +1161,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_archive",
       "id": "task.retrospective-done",
       "mode": "once",
@@ -1261,7 +1176,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "before_archive",
       "id": "task.changes-persisted",
       "mode": "repeatable",
@@ -1277,7 +1191,6 @@
           "bootstrap"
         ]
       },
-      "delivery_round": 3,
       "due": "after_archive",
       "id": "task.archived",
       "mode": "once",
@@ -1288,7 +1201,6 @@
       "applies": {
         "operation": "task.create"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.create",
       "mode": "repeatable",
@@ -1299,7 +1211,6 @@
       "applies": {
         "operation": "task.transition"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.transition",
       "mode": "repeatable",
@@ -1310,7 +1221,6 @@
       "applies": {
         "operation": "task.attribute"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.attribute",
       "mode": "repeatable",
@@ -1321,7 +1231,6 @@
       "applies": {
         "operation": "task.quarantine"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.quarantine",
       "mode": "repeatable",
@@ -1332,7 +1241,6 @@
       "applies": {
         "operation": "baseline.apply"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.baseline.apply",
       "mode": "repeatable",
@@ -1343,7 +1251,6 @@
       "applies": {
         "operation": "task.retrospect"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.retrospect",
       "mode": "repeatable",
@@ -1354,7 +1261,6 @@
       "applies": {
         "operation": "task.check"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.check",
       "mode": "repeatable",
@@ -1365,7 +1271,6 @@
       "applies": {
         "operation": "task.pause"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.pause",
       "mode": "repeatable",
@@ -1376,7 +1281,6 @@
       "applies": {
         "operation": "session.stop"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.session.stop",
       "mode": "repeatable",
@@ -1387,7 +1291,6 @@
       "applies": {
         "operation": "task.archive"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.archive",
       "mode": "repeatable",
@@ -1398,7 +1301,6 @@
       "applies": {
         "operation": "task.abandon"
       },
-      "delivery_round": 3,
       "due": "operation_end",
       "id": "control.task.abandon",
       "mode": "repeatable",
@@ -1628,5 +1530,5 @@
       }
     ]
   },
-  "version": "0.0.38"
+  "version": "0.0.39"
 }

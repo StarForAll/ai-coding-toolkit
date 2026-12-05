@@ -1037,11 +1037,6 @@ def _resume_decision_rename(root, change, source, target):
                      "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
 
 
-def _frontmatter_meta(path):
-    """parse_frontmatter 返回 (metadata, problems)；这里只要元数据与问题。"""
-    return parse_frontmatter(path)
-
-
 def _rewrite_frontmatter(path, metadata):
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()

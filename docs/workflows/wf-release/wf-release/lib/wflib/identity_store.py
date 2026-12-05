@@ -32,7 +32,6 @@ HOST_MAP_REL = ".wf/.runtime/host-session-map"
 HOST_MAP_IMPORT_ERROR = "import-error"
 
 # C2 分级的阻断原因
-CONCURRENT_CALLER = "concurrent_unregistered_caller"
 EVIDENCE_UNKNOWN = "evidence_unknown"
 
 # 会话租约状态（K2 的投影，不落盘）
@@ -136,22 +135,6 @@ def replace_owner(routes: dict, old: str, new: str):
     return routes
 
 
-def routes_of_session(routes: dict, session_key: str) -> list:
-    return [key for key, entry in (routes or {}).items()
-            if session_key in (entry.get("owners") or [])]
-
-
-def sessions_of_root(routes: dict, attachment_loader) -> list:
-    """路由里出现过的全部会话（去重保序）。"""
-    seen, ordered = set(), []
-    for entry in (routes or {}).values():
-        for owner in entry.get("owners") or []:
-            if owner not in seen:
-                seen.add(owner)
-                ordered.append(owner)
-    return ordered
-
-
 # --------------------------------------------------------------------------
 # 会话状态（附件）
 # --------------------------------------------------------------------------
@@ -210,20 +193,6 @@ def sync_attachment_instance(root, session_key: str, instance_id):
     return attachment
 
 
-def verify_attachment_identity(attachment: dict) -> bool:
-    """`SHA256(C({provider, identity})) == session_key`（不变量 I5）。"""
-    if not isinstance(attachment, dict):
-        return False
-    provider = attachment.get("provider")
-    identity_value = attachment.get("identity")
-    key = attachment.get("session_key")
-    if provider not in session_mod.PROVIDERS or not isinstance(identity_value, dict) or not key:
-        return False
-    computed = records.sha256_hex(
-        records.canonical_bytes({"provider": provider, "identity": identity_value}))
-    return computed == key
-
-
 # --------------------------------------------------------------------------
 # roots 维护（§3.4）
 # --------------------------------------------------------------------------
@@ -258,9 +227,7 @@ def maintain_roots(attachment: dict, current_root, path: str = "P1",
     # 2) C2 分级：未登记的调用者 + 有存活兄弟根 ⇒ 阻断（**先于任何 upsert**）。
     #    启用入口是唯一登记通道：放行下面第 4 步的 upsert，并以 disclose 回报；
     #    机制不辨别人调/模型调，登记不是人批准证明（设计稿 §1.1/§1.3）。
-    if not known and others_alive and not allow_concurrent:
-        return {"action": "block", "reason": CONCURRENT_CALLER,
-                "facts": {"concurrent_callers": others_alive, "unknown": others_unknown}}
+    # 2026-12-05 收敛：未登记的调用者只作事实，不再硬阻断（C2 只提示）。
 
     # 3) 旧根全部确认 dead ⇒ 降级（仍需登记当前 root）
     stale = False
@@ -292,24 +259,6 @@ def maintain_roots(attachment: dict, current_root, path: str = "P1",
                           "registered": bool(not known and allow_concurrent),
                           "roots": kept}}
     return {"action": "normal", "reason": None, "facts": {"roots": kept}}
-
-
-# --------------------------------------------------------------------------
-# 会话租约状态（K2 的投影，不落盘）
-# --------------------------------------------------------------------------
-
-
-def boundary_alive(attachment, probe=None):
-    """执行边界是否仍存活：L1 锚或任一 root 存活。读不到不当作存活。"""
-    probe = probe or session_mod.Probe()
-    boot = probe.boot
-    l1 = (attachment or {}).get("attached_l1")
-    if isinstance(l1, dict) and session_mod.state_of_l1(l1, boot, probe) == session_mod.ALIVE:
-        return True
-    for root in (attachment or {}).get("roots") or []:
-        if isinstance(root, dict) and session_mod.state_of_root(root, boot, probe) == session_mod.ALIVE:
-            return True
-    return False
 
 
 def conflicting_owners(routes, anchor_keys, session_key):

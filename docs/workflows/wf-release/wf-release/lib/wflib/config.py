@@ -161,23 +161,6 @@ def confirmations_path():
     return os.path.join(user_dir(), CONFIRMATIONS_REL[1])
 
 
-def load_global_config():
-    """缺失=未设置；非法按配置错误上报（不是回退）。"""
-    path = global_config_path()
-    raw = records.load_json(path)
-    if raw is None:
-        return None, []
-    if not isinstance(raw, dict):
-        return None, ["global config is not a JSON object"]
-    problems = []
-    if raw.get("schema_version") != 1:
-        problems.append("unsupported global config schema_version")
-    executable = raw.get("python_executable")
-    if executable is not None and (not isinstance(executable, str) or not os.path.isabs(executable)):
-        problems.append("global python_executable must be an absolute path")
-    return raw, problems
-
-
 def load_confirmations():
     path = confirmations_path()
     raw = records.load_json(path)
@@ -190,16 +173,10 @@ def load_confirmations():
     return [entry for entry in raw if isinstance(entry, dict)]
 
 
-def project_python_key(root, config):
-    """项目键的显示形态与解析形态（不变换变量，不接 shell）。"""
-    value = (config or {}).get("python_executable")
-    return value
-
-
 def adopt_project_confirmations(root, project_id):
     """项目首次落盘 project_id 时，把本项目「落盘前完成」的 project 级确认记录归到该标识。
 
-    initialize/bootstrap 的顺序是：人先 `confirm-executor --scope project`（此时
+    initialize/bootstrap 的顺序是：人先确认项目 `python_executable` 键（此时
     `.wf/project-config.json` 尚未存在，确认记录的 project_id 只能为 null），随后
     baseline-apply 才落盘 project_id。若不迁移，该确认记录在落盘后被引导层
     `matches()` 判为失配，同一人、同一键、同一次接入被迫二次 TTY 确认（盲走 F5）。

@@ -13,8 +13,7 @@
    "materials/*",
    "日志",
    "决定文件原件",
-   "投影（open-items/attribution/skeleton 缓存）",
-   "judgment_prefs"
+   "投影（open-items/attribution/skeleton 缓存）"
   ],
   "record_digest": [
    "记录内保留 digest 与要点，不保留敏感原文"

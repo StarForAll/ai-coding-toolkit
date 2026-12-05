@@ -71,10 +71,9 @@ QUOTE_MAX_CHARS = 500
 
 
 def mask_quote(value):
-    """人的原话入库形态（遮罩 + 截断）：授权、抽样与规模确认共用一处。
+    """人的原话入库形态（遮罩 + 截断）：授权与规模确认共用一处。
 
-    机制稿 §1.3 对"人的原话"的要求是遮罩+截断摘要；`authorize` 与 `sampling`
-    都存人的 quote，不能只有一处做遮罩。
+    机制稿 §1.3 对"人的原话"的要求是遮罩+截断摘要；多入口存 quote 时不能各写一套。
     """
     from . import check as check_mod
 

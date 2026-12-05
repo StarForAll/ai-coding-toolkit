@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 
 from . import records
 from .paths import join
@@ -17,16 +16,6 @@ class AssetError(Exception):
     def __init__(self, message, code="WF_ASSET_DECISION"):
         super().__init__(message)
         self.code = code
-
-
-class CapabilityUnavailable(Exception):
-    """该轮次未交付的能力（WF_CAPABILITY_UNAVAILABLE）。"""
-
-    def __init__(self, capability, round_no, facts=None):
-        super().__init__(f"{capability} not delivered (round {round_no})")
-        self.capability = capability
-        self.round_no = round_no
-        self.facts = facts or {}
 
 
 def path_of(root, rel):
@@ -129,77 +118,3 @@ def effective_rule_version(manifest: dict, installed_entries) -> str:
 
 def required_steps(manifest: dict) -> list:
     return list(manifest.get("required_steps") or [])
-
-
-def manifest_assets(manifest: dict) -> list:
-    return list(manifest.get("assets") or [])
-
-
-def load_required_steps(root) -> list:
-    return required_steps(load_installed_manifest(root))
-
-
-def parse_release(*_args, **_kwargs):
-    """第三轮交付：发行引用与清单解析。"""
-    raise CapabilityUnavailable("release reference resolution (D22)", 3)
-
-
-def compare(*_args, **_kwargs):
-    """第三轮交付：三方比较的完整适用分支。"""
-    raise CapabilityUnavailable("full asset compare matrix (D31/D33)", 3)
-
-
-def git_ref_exists(root, ref: str):
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", ref],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    return result.returncode == 0
-
-
-def local_branches(root):
-    try:
-        result = subprocess.run(
-            ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return []
-    if result.returncode != 0:
-        return []
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
-
-
-def branch_source_check(root, relative_paths) -> list:
-    """只读核对：当前分支缺失但其他本地分支存在的路径（WF_ASSET_DECISION 事实面）。"""
-    findings = []
-    branches = local_branches(root)
-    if not branches:
-        return findings
-    for path in relative_paths:
-        if os.path.exists(join(root, path)):
-            continue
-        for branch in branches:
-            try:
-                result = subprocess.run(
-                    ["git", "cat-file", "-e", f"{branch}:{path}"],
-                    cwd=str(root),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-            except OSError:
-                break
-            if result.returncode == 0:
-                findings.append({"path": path, "branch": branch})
-                break
-    return findings

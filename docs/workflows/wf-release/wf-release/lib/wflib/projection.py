@@ -268,23 +268,3 @@ def resolve(task, acceptance_id, *, kind, evidence, reason=None, impact=None, co
     resolutions[key] = record
     task["unverified_resolutions"] = resolutions
     return record, []
-
-
-def chain_head_check(ctx, task):
-    """K9 的链头锚定核对：任务记录最后一次提交的 `wf-chain-head` 必须等于当前写链链头。"""
-    relative = task.get("_record_path") or None
-    if not relative:
-        record_dir = os.path.join(".wf", "tasks")
-        relative = record_dir
-    output = _git(ctx.root, ["log", "-1", "--format=%B", "--", relative])
-    head = ((task.get("write_mark") or {}).get("action_id")) or (task.get("action") or {}).get("id")
-    if output is None:
-        return {"available": False, "reason": "读不到该记录路径的提交历史", "head": head}
-    trailer = None
-    for line in output.splitlines():
-        if line.strip().startswith("wf-chain-head:"):
-            trailer = line.split("wf-chain-head:", 1)[1].strip()
-    if trailer is None:
-        return {"available": True, "anchored": False, "head": head,
-                "reason": "最后一条提交没有 wf-chain-head trailer"}
-    return {"available": True, "anchored": trailer == head, "head": head, "trailer": trailer}

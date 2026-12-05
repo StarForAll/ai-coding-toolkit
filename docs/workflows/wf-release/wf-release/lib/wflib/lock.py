@@ -230,26 +230,3 @@ def proc_state(pid):
 def proc_start(pid):
     """该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段）；不可得返回 None。"""
     return proc_state(pid)[1]
-
-
-def verify_holder(root, record=None):
-    """只读判定：登记的持锁者是否仍是同一进程。返回 (alive, facts)。
-
-    只用锁文件与 /proc 的只读事实，不修改任何文件、不获取锁；判定结论供人确认时参考。
-    """
-    mark = holder_mark(root)
-    if not mark:
-        return False, {"reason": "no holder mark recorded"}
-    pid = mark.get("pid")
-    recorded_start = mark.get("start")
-    if not pid:
-        return False, {"reason": "holder mark lacks pid"}
-    state, actual_start = proc_state(pid)
-    if state == "gone":
-        return False, {"reason": "holder process not running", "pid": pid, "start": recorded_start}
-    if state == "unknown":
-        return None, {"reason": "holder process unreadable", "pid": pid, "start": recorded_start}
-    if recorded_start and actual_start != recorded_start:
-        return False, {"reason": "pid reused by another process", "pid": pid,
-                       "recorded_start": recorded_start, "actual_start": actual_start}
-    return True, {"pid": pid, "start": actual_start}

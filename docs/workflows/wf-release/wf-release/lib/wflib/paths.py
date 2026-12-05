@@ -309,9 +309,6 @@ def touch_path_errors(patterns, root=None):
     return errors
 
 
-def sorted_paths(paths):
-    return sorted(set(paths), key=lambda item: item.encode("utf-8"))
-
 # 允许经「基线/配置/spec」通道写入的路径白名单；控制记录一律不在其中（设计稿 §7.3）
 WRITE_TARGET_CLASSES = (".wf/baseline.md", ".wf/project-config.json")
 # 可写目标类别（`baseline-apply` 与 `spec-update` 共用）：知识拒绝项与 spec 同级，

@@ -1,11 +1,11 @@
 # 会话流程（session-flow）
 
 > 会话身份、持久绑定、写权与两段交接。身份只经请求信封传递；同一会话当前绑定一个对象；旧对象暂停/未开工时可直接选新对象（旧绑定留档），在途对象不允许会话内改绑；
-> 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 只保护**记录文件**的原子写，`.wf/writer.json` 是诊断事实，不是写入前置；`writer-handover` 为可选留痕。
+> 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 只保护**记录文件**的原子写，`.wf/writer.json` 是诊断事实，不是写入前置；交接留痕只是任务记录里的进度说明。
 
 ## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 只接受 before_execute|before_check|before_archive|after_archive）
 
-> 本节的写权五步（acquire/release/handover.*）与 bind 属控制面：这些控制步骤只作事实留痕，`gate` 不核它们，写权是诊断事实，**不做也能继续写**。
+> 本节的 writer release 与 bind 属控制面：这些控制步骤只作事实留痕，`gate` 不核它们，写权是诊断事实，**不做也能继续写**。
 
 ## 二、控制步骤清单（`required` 指“该留痕时按序记录”，**不是门禁**：缺了不阻断任何写入）
 
@@ -16,51 +16,12 @@
 - 动作：空闲态下新会话对既有就绪对象的首次绑定；建立会话实例标识。
 - 出口：已绑定**在途**的其他对象 → `WF_BINDING_MISMATCH`（暂停/未开工可直接改选）；写者被占不再阻断（写权只作诊断）。
 
-### control.writer.acquire [required · repeatable]
-
-- 时点：写权获取动作结束
-- enforcement: `wflib/cli.py::_writer_acquire`
-- 动作：核身份、绑定与工作区后授予新代次；旧代次立即失效。持有者仍是会话且锁内存活探测判死（进程不在/PID 复用）时，先作废旧代次并机械复位（`dead_holder_reset`，`origin=auto-probe`）再授予。
-- 出口：身份不可核 → `WF_IDENTITY_UNRESOLVED`；持有者判活或无法判定（含维护/交接残留）→ `WF_WRITER_BUSY`。
-
 ### control.writer.release [required · repeatable]
 
-- 时点：写权释放动作结束
+- 时点：诊断记录清理动作结束
 - enforcement: `wflib/cli.py::_writer_release`
-- 动作：对象已暂停/未开工/终态且工作区满足边界后释放为空闲；绑定保留。
-- 出口：工作区未处置 → `WF_WORKSPACE_UNRESOLVED`。
-
-### control.writer.handover.begin [required · repeatable]
-
-- 时点：交接第一段结束
-- enforcement: `wflib/cli.py::_handover_begin`
-- 动作：旧写者保存进度与 WIP 处置，使旧代次失效并写接收者与待恢复范围。`begin` 核接收者 key
-  形态、不得等于发起方 key；接收方必须在本项目 `enable` 过（附件是本地运行态，跨机不可核），
-  普通 auto 模式先让接收方 `enable --json` 回显 key。
-- 出口：写权不是业务写入的前置，中间态双方仍可写（交接只是留痕）；发起 `begin` 的必须是**当前持有者**；**接收前**发起方可用正确 key
-  重发 begin 更正接收者（只改 handover 的接收 key/决定，不授写权、不动代次），或用 `cancel`
-  取消交接（清 recovering、写权回空闲，接收方不再能 accept）；接收后只能 `wf repair`。
-
-### control.writer.handover.accept [required · repeatable]
-
-- 时点：交接第二段结束
-- enforcement: `wflib/cli.py::_handover_accept`
-- 动作：接收方核自身绑定、对象与真实工作区后授予新代次、补检查点（`step=handover-accepted`），
-  并按首次绑定同形建立接收方绑定与身份载体（附件 `instance_id`、运行态 `binding_digest`/`instance_id`/`current_task`）——
-  只写绑定文件会让自动身份模式的接收方下一条写命令被 `WF_IDENTITY_UNRESOLVED` 拒。
-- 出口：非声明接收者 → `WF_BINDING_MISMATCH`；状态不符 → `WF_WRITER_BUSY`。
-- **接手后第一步是恢复，不是直接推进**：发起方按交接前置先 `task-pause`，所以对象仍是暂停态；
-  接收方 accept 之后先 `task-resume`（清除暂停、保留绑定与写权），再跑 Check/推进——
-  直接 `task-check` 会被 `WF_SEMANTIC_DECISION`（task is paused）挡回。
-
-### control.writer.handover.cancel [required · repeatable]
-
-- 时点：交接取消动作结束
-- enforcement: `wflib/cli.py::_handover_cancel`
-- 动作：发起方在接收方 accept 之前取消交接：清 recovering、写权回空闲（代次递增）、
-  取消回执留痕（checkpoint step=handover-cancelled）。接收方此后不能再 accept。
-- 出口：非发起方调用 → `WF_WRITER_BUSY`；已接收（handover 已消费）→ 只能 `wf repair`；
-  未处于 recovering → 按当前写权状态报错，不重复取消。
+- 动作：清本会话的 `.wf/writer.json` 记录；不要求对象暂停/终态或 WIP 已处置。记录缺失/损坏/代次不一致只作 `status` 事实，不影响业务写入。
+- 出口：他人持有 → `WF_WRITER_BUSY`（不代释放）；没有可释放记录 → 幂等成功。
 
 ### control.task.reassess [required · repeatable]
 
@@ -97,7 +58,7 @@
   ① `.wf/project-config.json` 的 `python_executable` 键（未设置再读 `~/.wf/config.json` 同名键，可直接读文件取值，不必先执行）；
   ② 系统 `python3`。
   不新增第三档回退（含"你自身运行时的 Python"——它不是登记的解析档位）；已设置项失效时**停下人确认，不降级续试**。
-- `WF_EXECUTOR_UNCONFIRMED`（配置的执行器未确认/失效）或宿主审批拒绝：停下并报告事实，由人确认执行器或调整执行策略后重跑。
+- `WF_EXECUTOR_UNCONFIRMED`（配置的执行器不可用/版本不足）或宿主审批拒绝：停下并报告事实，由人修正 `python_executable` 键或安装 Python>=3.11 后重跑。
   **不要换另一个解释器重试同一条命令**，不要改写信封/路径绕过，也不要另做本地包装或 shell shim 来绕开执行器；系统 `wf` 只是转发便利，既不是执行器解析的替代，也不是运行期必需。
 - 卸载/repair 的独立入口例外：它们不导入运行时，可用系统或人显式选择的已核实 Python 直接运行自身。
 

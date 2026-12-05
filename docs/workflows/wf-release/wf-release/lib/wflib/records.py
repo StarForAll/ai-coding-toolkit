@@ -43,15 +43,6 @@ def H(domain: str, obj) -> str:
     return "sha256:" + sha256_hex(domain.encode("utf-8") + b"\x00" + bytes(payload))
 
 
-def sorted_unique(items) -> list:
-    """集合型数组：按元素规范 JSON 的 UTF-8 字节序排序去重。"""
-    seen = {}
-    for item in items:
-        encoded = canonical_bytes(item)
-        seen[encoded] = item
-    return [seen[key] for key in sorted(seen)]
-
-
 def plain_digest(obj) -> str | None:
     """结构的规范 JSON 摘要（用于 entry_snapshot_digest 等既有定义）。"""
     if obj is None:
@@ -200,30 +191,6 @@ def write_json(path, obj, *, exclusive: bool = False) -> dict:
     return obj
 
 
-def merge_unknown(current: dict, updated: dict, owned) -> dict:
-    """写回时保留本操作不拥有的未知字段（D10）。"""
-    owned = set(owned)
-    merged = dict(updated)
-    for key, value in (current or {}).items():
-        if key not in owned and key not in merged:
-            merged[key] = value
-    return merged
-
-
-def update_record(path, mutate, *, owned) -> dict:
-    """读-改-写：保留未知字段、bump revision、刷新 updated_at。"""
-    record = load_json(path)
-    if record is None:
-        raise RecordInvalid(f"missing record: {path}")
-    current = dict(record)
-    mutate(record)
-    record = merge_unknown(current, record, owned)
-    record["revision"] = int(current.get("revision", 0)) + 1
-    record["updated_at"] = now_str()
-    write_json(path, record)
-    return record
-
-
 # --------------------------------------------------------------------------
 # 时间（UTC 固定微秒六位 + Z）
 # --------------------------------------------------------------------------
@@ -241,11 +208,3 @@ def fmt_time(moment: datetime) -> str:
 
 def now_str() -> str:
     return fmt_time(utc_now())
-
-
-def today_str() -> str:
-    return utc_now().strftime("%Y-%m-%d")
-
-
-def parse_time(text: str) -> datetime:
-    return datetime.strptime(text, TIME_FORMAT).replace(tzinfo=timezone.utc)

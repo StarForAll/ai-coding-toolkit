@@ -13,7 +13,11 @@ user-invoked: true
 
 1. 清点本地事实：代码、测试、已有文档、本地命令。命令缺失就写“缺失 + 核验出口”，不猜。
 2. 起草接入 PRD（`task-new --kind bootstrap`），机读块列出触碰面（`.wf/baseline.md`、`.wf/project-config.json`、`.wf/spec/**`）与可立即运行的基本核验。
-   **`python_executable` 的项目键按"提案→批准→写入→确认"顺序**：提案写键与值 → 人批准 → `baseline-apply` 写入 → 人在终端 `confirm-executor --scope project`（project 档确认要求键值已批准且已写入，"先确认再提案"会被 `WF_APPROVAL_MISSING` 挡回）。system/global 键是"先确认再配置"。写入未确认的项目键期间命令被 `WF_EXECUTOR_UNCONFIRMED` 阻断（`help`/`version` 仍可达），确认要求 TTY，AI 不能代确认。**该键可以不写**：未设置即按解析顺序回落到全局键、再回落系统 `python3`（§1.1「执行器解析」的合法默认），所以「配置要完整」不是写它的理由——只在人当场要指定解释器时才提案。解析顺序与失配后果见 session-flow「执行器」节（唯一论述位）。
+   **`python_executable` 的项目键按"提案→批准→写入→版本检查"顺序**：提案写键与值 → 人批准 →
+   `baseline-apply` 写入 → 入口按配置键 + Python>=3.11 检查（不再要求 TTY 确认）。system/global 键
+   仍是"先配置再检查"。写入不可用的项目键期间命令被 `WF_EXECUTOR_UNCONFIRMED` 阻断（`help`/`version`
+   仍可达）。**该键可以不写**：未设置即按解析顺序回落到全局键、再回落系统 `python3`（§1.1「执行器解析」的合法默认），
+   所以「配置要完整」不是写它的理由——只在人当场要指定解释器时才提案。解析顺序与失配后果见 session-flow「执行器」节（唯一论述位）。
 3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 时，**触碰面无通配且无命中**才由开工入口自动记 `none`（`facts.curation_default` 可见）；含通配段不会自动记，需显式策展。有命中才逐条 `task-curate --spec <路径>`。先用 `baseline-apply` 的
    只读预览取 `proposal_digest`，请人对该摘要批准（决定文件的 `object_digest` **直接取 preview 回显的 facts.draft 预填值**，不必手抄摘要），
    再用同一批文件与人的批准决定成组落盘——提案由入口生成，不手写 proposal JSON。

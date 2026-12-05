@@ -60,6 +60,12 @@ def main():
         candidates = session_mod.candidates()
         keys = [session_mod.anchor_key(item) for item in candidates if item]
         if not keys:
+            # import 已成功：即使本环境没有可见锚点，也清掉上次的 import-error 标记。
+            if os.path.isfile(error_path):
+                try:
+                    os.remove(error_path)
+                except OSError:
+                    pass
             return 0
         boot = candidates[-1].get("boot") if candidates else None
         mapped_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

@@ -330,12 +330,6 @@ def _resolve_location(path):
     return os.path.normpath(current)
 
 
-def _inside(base, path):
-    base_real = os.path.realpath(base)
-    path_real = os.path.realpath(path)
-    return path_real == base_real or path_real.startswith(base_real + os.sep)
-
-
 def _contains(base, path):
     return path == base or path.startswith(base + os.sep)
 

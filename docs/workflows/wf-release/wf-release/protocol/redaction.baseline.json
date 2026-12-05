@@ -4,7 +4,7 @@
  "direction": "strictly-tighten",
  "layers": {
   "committed": ["task.json", "任务文档（PRD/design/implement）", "每轮审查报告", "K6 五类动作的确认原件（脱敏后）"],
-  "runtime": ["materials/*", "日志", "决定文件原件", "投影（open-items/attribution/skeleton 缓存）", "judgment_prefs"],
+  "runtime": ["materials/*", "日志", "决定文件原件", "投影（open-items/attribution/skeleton 缓存）"],
   "record_digest": ["记录内保留 digest 与要点，不保留敏感原文"]
  },
  "rules": [
