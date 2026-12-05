@@ -112,9 +112,7 @@ open(os.path.join(F, "src/a5.txt"), "w").write("a5\n")
 rc, payload, out = start(task1, gen1, sid)
 record = json.load(open(os.path.join(dir1, "task.json")))
 steps = record["execution"]["required_steps"]
-bad = [s for s in steps if s["result"] == "reused" and (s.get("skip_basis") or {}).get("completed_ref") is None]
 loaded = [s for s in steps if s["id"] == "task.spec-loaded"]
-rec("A5 开工回执不含非法 reused", "无 reused∧completed_ref=null", f"reused_null={len(bad)}", not bad)
 rec("A5 spec-loaded 写 completed", "result=completed", f"{loaded[-1]['result'] if loaded else None}",
     bool(loaded) and loaded[-1]["result"] == "completed")
 release(task1, gen1, sid)

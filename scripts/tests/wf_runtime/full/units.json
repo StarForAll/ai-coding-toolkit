@@ -4,7 +4,7 @@
     {
       "name": "cp1_tests",
       "kind": "suite",
-      "expect": 20,
+      "expect": 19,
       "tags": [
         "capability",
         "writer"
@@ -26,7 +26,7 @@
     {
       "name": "cp3_tests",
       "kind": "suite",
-      "expect": 19,
+      "expect": 17,
       "tags": [
         "capability",
         "executor",
@@ -318,7 +318,7 @@
     {
       "name": "r59_tests",
       "kind": "suite",
-      "expect": 8,
+      "expect": 6,
       "tags": [
         "maintenance",
         "archive"

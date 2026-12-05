@@ -259,7 +259,7 @@
     },
     {
       "id": "suspend",
-      "action": "task-reassess",
+      "action": "task-rework",
       "from": [
         {
           "status": "not_started"
@@ -270,7 +270,7 @@
       ],
       "to": [],
       "keeps_position": true,
-      "notes": "返工/复评等挂起来源按机制稿 §6；不重写 phase/status，保留阻塞事实；清除挂起同样不改位置",
+      "notes": "返工/复评等挂起来源按机制稿 §6；挂起由 task-rework 建返工任务时写入（task-reassess 只清挂起）；不重写 phase/status，保留阻塞事实",
       "fail_codes": [
         "WF_DEPENDENCY_UNMET",
         "WF_SEMANTIC_DECISION"
@@ -303,7 +303,7 @@
     },
     {
       "id": "archive-abnormal",
-      "action": "archive",
+      "action": "task-abandon",
       "from": [
         {
           "status": "not_started"
@@ -318,7 +318,7 @@
           "terminal": "abnormal"
         }
       ],
-      "notes": "放弃/替换决定与图/改动处置成立；只阻断结案，业务停止决定仍有效",
+      "notes": "放弃/替换决定与图/改动处置成立；task-abandon 写异常终态，task-replace 与 run terminate 复用同一写入；只阻断结案，业务停止决定仍有效",
       "fail_codes": [
         "WF_SEMANTIC_DECISION",
         "WF_WORKSPACE_UNRESOLVED"

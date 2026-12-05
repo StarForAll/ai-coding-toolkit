@@ -103,24 +103,6 @@ def canonical(operation: str, choice):
 SUBJECT_SPLIT = re.compile(r"[\s,，;；、|]+")
 
 
-def subject_tokens(subject):
-    """决定 `subject` 的 token 列表（数组或分隔字符串两种形态，唯一实现）。
-
-    判定"某 id 是否被这份决定覆盖"在四个入口出现过四份实现（正则整词、`re.split` 成员、
-    路径切分）——同一判据多处维护必然漂移。这里给出**唯一**切分：空白与 `,，;；、|` 都是分隔符。
-    """
-    if isinstance(subject, list):
-        items = [str(item) for item in subject]
-    elif isinstance(subject, str):
-        items = [subject]
-    else:
-        return []
-    tokens = []
-    for item in items:
-        tokens.extend(token for token in SUBJECT_SPLIT.split(item) if token and token.strip())
-    return tokens
-
-
 def subject_mentions(subject, target):
     """`subject` 是否以**整词**覆盖 `target`（`api` 不覆盖 `api-docs`）。
 

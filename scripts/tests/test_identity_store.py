@@ -166,15 +166,5 @@ class TestLeaseState(unittest.TestCase):
         self.assertEqual(store.conflicting_owners({}, ["k9"], "K"), [])
 
 
-class TestAttachmentIdentity(unittest.TestCase):
-    def test_verify_round_trip(self):
-        issued = {"issued_id": "u-1"}
-        key = S.records.sha256_hex(S.records.canonical_bytes({"provider": "wf", "identity": issued}))
-        att = store.new_attachment(issued, "wf", key, root(), {"enabled": True}, "t0")
-        self.assertTrue(store.verify_attachment_identity(att))
-        att["identity"] = {"issued_id": "u-2"}
-        self.assertFalse(store.verify_attachment_identity(att))
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -48,8 +48,7 @@ def _current_required_steps():
     steps = []
     for step_id, spec in _gates.required_step_specs().items():
         steps.append({"id": step_id, "scope": spec["scope"], "mode": spec["mode"],
-                      "applies": spec["applies"], "due": spec["due"],
-                      "delivery_round": spec["delivery_round"]})
+                      "applies": spec["applies"], "due": spec["due"]})
     return steps
 
 HOOK_REL = ".codex/hooks/wf-session-identity.py"
@@ -124,7 +123,6 @@ class HookFixture(unittest.TestCase):
             # 用发行清单静态值会在源码先于发行的中间态引入"handler not declared"噪声（46 vs 41），
             # 与本套件测试的 hooks 同步语义无关。发行清单自身的步骤数基线由 test_source_coverage 锁定。
             "required_steps": _current_required_steps(),
-            "delivery_round": RELEASED["delivery_round"],
             "gitignore_managed": {"begin_marker": "# wf-managed-v1",
                                   "end_marker": "# wf-managed-end",
                                   "lines": ["/.wf-lock"]},
@@ -375,7 +373,7 @@ class HalfInstallStateTest(unittest.TestCase):
         self.manifest = {
             "version": "0.1.7",
             "compatibility": {"rules_digest": "sha256:rules"},
-            "required_steps": [], "delivery_round": 3,
+            "required_steps": [],
             "template_markers": [],
             "gitignore_managed": {"begin_marker": "# wf-managed-v1",
                                   "end_marker": "# wf-managed-end",

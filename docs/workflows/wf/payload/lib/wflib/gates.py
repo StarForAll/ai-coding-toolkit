@@ -125,24 +125,6 @@ BOOTSTRAP_ENTRIES = ("repair", "uninstall")
 # 由系统级 wf 命令承接、不在项目运行时 COMMANDS 表中的入口（安装/升级应用）
 EXTERNAL_HANDLERS = ("upgrade",)
 
-# 交付轮次（2026-11-05 人裁 B）：步骤 → 交付轮次；未列出的即首轮交付。
-# 判据：清单声明"本轮已交付"的步骤，其承接命令不得是能力不可用桩；
-# 声明为后续轮次的步骤只报告、不阻断启用（"未交付轮次的可预期不可达"）。
-STEP_DELIVERY_ROUND = {
-    "control.definition.prepare": 2,
-    "control.run.advance": 2,
-    "control.run.terminate": 2,
-    "control.dependency.change": 2,
-    "control.task.rework": 2,
-    "control.task.replace": 2,
-    "control.asset.apply": 3,
-}
-# 当前发行包含到第几轮（此前清单停在 1，而 definition/run/dep/rework/
-# replace/asset 早已交付——按"声明轮次 <= 当前轮次"判桩的自检对它们永远不触发，且与
-# `instance-flow` 的"均为当前发行已交付能力"相反）。第 2/3 轮能力已全部进入 0.0.21 发行，
-# 故当前轮次为 3；步骤自身的交付轮次仍保留历史值（STEP_DELIVERY_ROUND 不改）。
-CURRENT_DELIVERY_ROUND = 3
-
 # 固定分派表：required step id → 处理器（task 走 verify_step；control 走对应子命令）
 HANDLERS = {step_id: "verify_step" for step_id, _mode, _condition, _due in TASK_STEP_SPECS}
 for _operation, _command in CONTROL_STEP_COMMANDS.items():
@@ -281,7 +263,6 @@ def required_step_specs():
             "applies": {"task_kinds": list(TASK_KINDS), "condition": condition},
             "due": due,
             "mode": mode,
-            "delivery_round": STEP_DELIVERY_ROUND.get(step_id, CURRENT_DELIVERY_ROUND),
         }
     for operation in CONTROL_OPERATIONS:
         specs[f"control.{operation}"] = {
@@ -289,7 +270,6 @@ def required_step_specs():
             "applies": {"operation": operation},
             "due": "operation_end",
             "mode": "repeatable",
-            "delivery_round": STEP_DELIVERY_ROUND.get(f"control.{operation}", CURRENT_DELIVERY_ROUND),
         }
     return specs
 
@@ -298,33 +278,14 @@ def supported_keys():
     return set(HANDLERS)
 
 
-def _stub_rounds(commands):
-    """从命令面取"能力不可用桩"的交付轮次（命令名 → 轮次）。"""
-    rounds = {}
-    if isinstance(commands, dict):
-        for name, handler in commands.items():
-            round_no = getattr(handler, "wf_delivery_round", None)
-            if isinstance(round_no, int):
-                rounds[name] = round_no
-    return rounds
-
-
 def support_report(manifest, commands, bootstrap_entries=()):
     """核对发行声明的 required_steps 与固定分派表、命令面是否一一对应。
 
-    2026-11-05（人裁 B）：除"处理面存在"外，还核对**交付轮次可达**——
-    清单声明 `delivery_round <= manifest.delivery_round` 的步骤，其承接命令不得是
-    "能力不可用"桩；声明为后续轮次的步骤只报告覆盖情况，不阻断启用。
+    声明与处理器互相核对：缺处理器、处理器未声明、control 步骤的承接入口不在命令面/
+    引导层/系统命令里，都报成问题。判据是"声明与入口一致"，不推断能力是否已交付。
     """
     available = set(commands) | set(bootstrap_entries) | set(EXTERNAL_HANDLERS)
-    stub_rounds = _stub_rounds(commands)
     problems = []
-    current_round = manifest.get("delivery_round")
-    if (not isinstance(current_round, int) or isinstance(current_round, bool)
-            or current_round <= 0):
-        problems.append({"required_step": "manifest.delivery_round",
-                         "reason": "missing or invalid; cannot decide delivery reachability"})
-        current_round = None
     declared = [step.get("id") for step in manifest.get("required_steps") or [] if step.get("id")]
     for step in manifest.get("required_steps") or []:
         step_id = step.get("id")
@@ -334,10 +295,6 @@ def support_report(manifest, commands, bootstrap_entries=()):
         if handler is None:
             problems.append({"required_step": step_id, "reason": "no fixed handler"})
             continue
-        declared_round = step.get("delivery_round")
-        if (not isinstance(declared_round, int) or isinstance(declared_round, bool)
-                or declared_round <= 0):
-            problems.append({"required_step": step_id, "reason": "delivery_round missing or invalid"})
         if step_id.startswith("control."):
             if handler not in available:
                 if handler in BOOTSTRAP_ENTRIES:
@@ -348,14 +305,6 @@ def support_report(manifest, commands, bootstrap_entries=()):
                 else:
                     problems.append({"required_step": step_id,
                                      "reason": f"handler entry missing: {handler}"})
-            stub_round = stub_rounds.get(handler)
-            if (stub_round is not None and isinstance(declared_round, int) and current_round is not None
-                    and declared_round <= current_round):
-                problems.append({
-                    "required_step": step_id,
-                    "reason": (f"declared delivered in round {declared_round} but its command "
-                               f"`{handler}` is a capability stub (round {stub_round})"),
-                })
         elif not callable(globals().get(handler)):
             problems.append({"required_step": step_id, "reason": f"handler callable missing: {handler}"})
     for step_id in sorted(set(HANDLERS) - set(declared)):
@@ -550,16 +499,13 @@ def receipt_state(task, step_id, projection, rule_version):
     for entry in _receipts(task, step_id):
         if entry.get("occurrence") != occurrence:
             continue
-        if entry.get("result") not in ("completed", "reused"):
+        if entry.get("result") != "completed":
             continue
         if rule_class and entry.get("rule_version") != rule_version:
             continue
         candidates.append(entry)
-    for entry in candidates:
-        if entry.get("result") == "completed":
-            return "completed", entry
     if candidates:
-        return "reused", candidates[-1]
+        return "completed", candidates[0]
     return None, None
 
 
@@ -568,44 +514,28 @@ def _has_stale_rule_receipt(task, step_id, projection, rule_version):
     for entry in _receipts(task, step_id):
         if entry.get("occurrence") != occurrence:
             continue
-        if entry.get("result") in ("completed", "reused") and entry.get("rule_version") != rule_version:
+        if entry.get("result") == "completed" and entry.get("rule_version") != rule_version:
             return True
     return False
 
 
-def write_receipt(task, step_id, *, mode, projection, rule_version, evidence_refs=None, skip_basis=None,
-                  reused_from=None):
+def write_receipt(task, step_id, *, mode, projection, rule_version, evidence_refs=None):
     execution = task.setdefault("execution", {})
     steps = execution.setdefault("required_steps", [])
     rule_class = step_id in RULE_CLASS_STEPS
     now = records.now_str()
     occurrence = step_occurrence(task.get("id"), step_id, projection)
-    if reused_from is not None:
-        entry = {
-            "id": step_id,
-            "rule_version": rule_version if rule_class else None,
-            "mode": mode,
-            "occurrence": occurrence,
-            "result": "reused",
-            "anchor": step_anchor(rule_version, projection, rule_class),
-            "completed_at": reused_from.get("completed_at"),
-            "checked_at": now,
-            "evidence_refs": evidence_refs or [],
-            "skip_basis": skip_basis,
-        }
-    else:
-        entry = {
-            "id": step_id,
-            "rule_version": rule_version if rule_class else None,
-            "mode": mode,
-            "occurrence": occurrence,
-            "result": "completed",
-            "anchor": step_anchor(rule_version, projection, rule_class),
-            "completed_at": now,
-            "checked_at": now,
-            "evidence_refs": evidence_refs or [],
-            "skip_basis": None,
-        }
+    entry = {
+        "id": step_id,
+        "rule_version": rule_version if rule_class else None,
+        "mode": mode,
+        "occurrence": occurrence,
+        "result": "completed",
+        "anchor": step_anchor(rule_version, projection, rule_class),
+        "completed_at": now,
+        "checked_at": now,
+        "evidence_refs": evidence_refs or [],
+    }
     steps.append(entry)
     return entry
 
@@ -855,23 +785,12 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
             if problem:
                 return False, "WF_CHECK_FAILED", dict({"reason": "tdd evidence incomplete"}, **problem)
             return True, None, {}
-        if plan.get("tdd"):
-            # 已批准的适用性=文档/调查：由 Check 的验收结论承担（每条验收项须有命令证据或人判），
-            # 这里只报事实，不再要求红绿。
-            return True, None, {"tdd_applicability": applicability,
-                                "note": "按已批准适用性以独立可观察验证代替红绿"}
-        return True, None, {}
+        # 步骤只在 plan.tdd 成立时进入适用集合；tdd_required=False 即已批准的
+        # 适用性=文档/调查：由 Check 的验收结论承担（每条验收项须有命令证据或人判），
+        # 这里只报事实，不再要求红绿。
+        return True, None, {"tdd_applicability": applicability,
+                            "note": "按已批准适用性以独立可观察验证代替红绿"}
     if step_id == "task.review-passed":
-        if plan.get("complexity") != "complex":
-            downgrades = [item for item in plan.get("complexity_reasons") or [] if item.get("downgrade")]
-            incomplete = [item for item in downgrades
-                          if not item.get("reason") or not item.get("evidence")]
-            if incomplete:
-                return False, "WF_SEMANTIC_DECISION", {
-                    "incomplete_downgrade": incomplete,
-                    "reason": "complex 降级为 light 须有理由与证据（降级条目必须带 reason 与 evidence）",
-                }
-            return True, None, {}
         reviews = task.get("reviews") or {}
         result = reviews.get("result") or {}
         if result.get("verdict") != "pass":
@@ -979,8 +898,6 @@ def evaluate(ctx, task, due, *, rule_version=None):
             findings.append(dict(base, status="missing", code=code, facts=facts))
         elif state == "completed":
             findings.append(dict(base, status="completed", receipt=receipt.get("anchor")))
-        elif state == "reused":
-            findings.append(dict(base, status="reused", code=None, facts=facts))
         else:
             findings.append(dict(base, status="satisfied", code=None, facts=facts))
     if unknown:

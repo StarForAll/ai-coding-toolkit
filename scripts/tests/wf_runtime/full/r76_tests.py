@@ -163,9 +163,10 @@ finally:
     if os.path.exists(wfdrive.temp("r76_holding")):
         os.remove(wfdrive.temp("r76_holding"))
 
-alive, facts = wf_lock.verify_holder(F)
-rec("3b 探测与运行时同一事实源", "返回 (bool, dict)", f"{alive} {sorted(facts)}",
-    isinstance(alive, bool) and isinstance(facts, dict))
+mark = wf_lock.holder_mark(F) or {}
+state = wf_lock.proc_state(mark.get("pid"))[0] if mark.get("pid") else "no-holder-mark"
+rec("3b 探测与运行时同一事实源", "state∈{gone,no-holder-mark}", f"{state} {sorted(mark)}",
+    state in ("gone", "no-holder-mark"))
 
 json.dump(results, open(wfdrive.temp("r76_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

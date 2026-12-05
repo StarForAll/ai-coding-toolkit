@@ -303,12 +303,3 @@ def redaction(root=None):
             return value
         _REDACTION = value
     return _REDACTION
-
-
-def threshold_defaults(root=None):
-    """项目配置缺省值：只取带 `default` 且非生成值的键（与机制稿 §8.1 骨架一致）。"""
-    defaults = {}
-    for name, entry in thresholds(root).items():
-        if entry.get("in_skeleton") and "default" in entry:
-            defaults[name] = entry["default"]
-    return defaults

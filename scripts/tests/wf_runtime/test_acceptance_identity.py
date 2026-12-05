@@ -550,8 +550,6 @@ class BindingMatrixTest(unittest.TestCase):
         }
         self.assertEqual(tasks.human_object_ids(plan, execution),
                          ["act1", "d1", "h1", "h2", "m1", "sa1"])
-        self.assertEqual(sorted(tasks.definition_human_ids(execution)),
-                         ["act1", "h1", "h2", "sa1"])
         self.assertEqual(tasks.definition_verification_ids(execution), ["pv1"])
 
     def test_binding_matrix(self):

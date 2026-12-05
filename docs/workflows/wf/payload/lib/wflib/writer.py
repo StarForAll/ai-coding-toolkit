@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-import uuid
 
 from . import records
 from .paths import join
@@ -266,7 +265,7 @@ def probe_holder(record):
 def dead_holder_reset(record, probe_facts):
     """机械复位：锁内存活探测判「登记持锁者进程已死」时，把写权回 idle（代次+1）。
 
-    前置由调用方在**同一把锁内**用 lock.verify_holder 核实（alive=False 且 reason
+    前置由调用方在**同一把锁内**用 `probe_holder` 核实（alive=False 且 reason
     为进程不在/PID 复用——不可判 reason 一律不走这里，维持人工 repair）。
     与 repair 复位同型：不删绑定、不改业务记录，maintenance_results 追加一条
     程序化复位回执（区别于人跑 repair 的回执：origin=auto-probe，附探测事实）。
@@ -505,27 +504,6 @@ def receipt_expected_digests(record, operation):
             if isinstance(digest, str) and digest:
                 expected[str(change["path"])] = digest
     return expected
-
-
-def blocking_receipts(receipts, requested_paths):
-    """与请求对象/路径重叠的未处置回执（WF_WIP_UNRESOLVED 的事实面）。"""
-    overlaps = []
-    for receipt in receipts:
-        if receipt["state"] != "applied_pending_commit":
-            continue
-        paths = receipt["facts"].get("paths") or []
-        if not paths or not requested_paths:
-            overlaps.append(receipt)
-            continue
-        for path in requested_paths:
-            if any(path == item or path.startswith(item.rstrip("/") + "/") for item in paths):
-                overlaps.append(receipt)
-                break
-    return overlaps
-
-
-def new_holder_id():
-    return uuid.uuid4().hex
 
 
 def exists(root):

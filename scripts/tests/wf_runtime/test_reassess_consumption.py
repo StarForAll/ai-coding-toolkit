@@ -41,7 +41,6 @@ class ReassessConsumptionTest(unittest.TestCase):
         ctx.key = lambda required=True: "s-k"
         with mock.patch.object(tasks.session_mod, "load_binding",
                                return_value={"object": {"kind": "task", "id": TASK}}), \
-                mock.patch.object(tasks, "reassess_write_right", return_value=(True, {})), \
                 mock.patch.object(tasks, "bind_task_for_write", return_value=None), \
                 mock.patch("wflib.lock.acquire", return_value=contextlib.nullcontext()), \
                 mock.patch.object(tasks, "require_held_for", return_value=({"holder": {}}, {"holder": {}})), \

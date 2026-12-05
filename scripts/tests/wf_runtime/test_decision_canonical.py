@@ -45,11 +45,6 @@ class CanonicalTest(unittest.TestCase):
 class SubjectTokensTest(unittest.TestCase):
     """`subject` 覆盖判定的唯一实现：四个入口都委托它（此前有四份实现）。"""
 
-    def test_tokens_accept_list_and_string(self):
-        self.assertEqual(decisions.subject_tokens(["a1", "b 2"]), ["a1", "b", "2"])
-        self.assertEqual(decisions.subject_tokens("确认 a1 通过"), ["确认", "a1", "通过"])
-        self.assertEqual(decisions.subject_tokens(None), [])
-
     def test_whole_word_only(self):
         self.assertTrue(decisions.subject_mentions(["api-docs"], "api-docs"))
         self.assertFalse(decisions.subject_mentions(["api-docs"], "api"))

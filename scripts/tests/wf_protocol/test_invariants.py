@@ -167,7 +167,11 @@ class ProtocolInvariantTest(unittest.TestCase):
 
         self.assertEqual(self.codes.CODES, protocol_mod.codes())
 
-        expected_defaults = protocol_mod.threshold_defaults()
+        expected_defaults = {
+            name: entry["default"]
+            for name, entry in protocol_mod.thresholds().items()
+            if entry.get("in_skeleton") and "default" in entry
+        }
         expected_defaults.pop("schema_version", None)
         self.assertEqual(self.config.DEFAULTS, expected_defaults)
         self.assertEqual(self.config.KNOWN_KEYS, set(protocol_mod.thresholds()))

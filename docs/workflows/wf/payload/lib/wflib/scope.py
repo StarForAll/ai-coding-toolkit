@@ -1073,17 +1073,6 @@ def cross_task_conflicts(root, task, touch_paths=None):
     return conflicts
 
 
-def attributed_by_other_tasks(root, task_id, start):
-    """其它任务显式归属的路径（用于识别跨任务冲突认领）。"""
-    found = set()
-    for _path, task in _iter_task_records(root):
-        other = task.get("id")
-        if not other or other == task_id:
-            continue
-        found.update(attributed_paths(root, other, task.get("baseline_head")))
-    return found
-
-
 def _iter_task_records(root):
     from . import tasks as tasks_mod
 
@@ -1117,11 +1106,6 @@ def external_changes(root, task):
                 }
             )
     return {"baseline": baseline, "commits": findings}, findings
-
-
-def workspace_groups(root, task):
-    """工作区分类：用于开工/换对象/释放前的边界核对。"""
-    return classify_candidates(root, task)
 
 
 def is_project_data(path, root=None):

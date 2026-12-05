@@ -121,19 +121,3 @@ def control_plane_digest(v_paths, root):
         digest, cause, reason = records.file_digest_state(join(root, path))
         entries[path] = {"digest": digest, "cause": cause, "reason": reason}
     return records.H("wf-control-plane-v1", entries)
-
-
-def anchor_rule_version(rules_digest: str, installed_assets) -> str:
-    ordered = sorted(
-        installed_assets,
-        key=lambda entry: (entry.get("root_ref", "").encode("utf-8"), entry.get("target_relative", "").encode("utf-8")),
-    )
-    deduped = []
-    seen = set()
-    for entry in ordered:
-        key = (entry.get("root_ref"), entry.get("target_relative"))
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(entry)
-    return records.H("wf-effective-rules-v1", {"rules_digest": rules_digest, "installed_assets": deduped})

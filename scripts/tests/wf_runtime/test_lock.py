@@ -29,17 +29,6 @@ class LockContractTest(unittest.TestCase):
         with open(self.path, "rb") as stream:
             self.assertEqual(stream.read(), lock.LOCK_MARK)
 
-    def test_verify_holder_reports_live_process(self):
-        handle = lock.acquire(self.root)
-        try:
-            alive, facts = lock.verify_holder(self.root)
-            self.assertTrue(alive)
-            self.assertEqual(str(os.getpid()), str(facts.get("pid")))
-        finally:
-            handle.release()
-        alive_after, _facts = lock.verify_holder(self.root)
-        self.assertFalse(alive_after, "释放后不应再报告存活")
-
     def test_existing_mark_is_reused(self):
         with open(self.path, "wb") as stream:
             stream.write(lock.LOCK_MARK)

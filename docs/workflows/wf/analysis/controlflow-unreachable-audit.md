@@ -1,178 +1,280 @@
 # wf 控制流可达性审计（2026-12-05）
 
-> 范围：`docs/workflows/wf/` 模块源树全量控制面（协议、运行时库、入口、流程文档、技能）。
-> 基线：提交 `e8839b8a`（0.0.37 发行）+ 工作区 64 个已跟踪未提交改动（62 改 + 2 删，用户进行中）。
-> 结论只登记、不改实现；删除/接线/改契约均列为待裁项（charter T6.2、T7.3）。
+> 范围为 `docs/workflows/wf/` 源树的协议、入口、运行时、流程文档与技能，另查作者机工具、系统级 `wf` 转发及测试。
+> 原审计基线为 `e8839b8a`（0.0.37）加当时工作区的 64 个已跟踪改动（62 改、2 删）。本次复核基线为 `dbc29b4d`（`wf-v0.0.38`），以 0.0.37 发行树核对历史结论。
+> 本文记录审计结论与待裁项。涉及删除、接线或契约调整的处置按 charter T6.2、T7.3 裁定。
 
 ## 0. 结论摘要
 
-**有。** 但分布不平均：主干四段、门禁顺序与 11 条状态迁移没有发现"为组合而组合"的死分支；死逻辑集中在**实现层**——被入口遗弃的 helper、自含脚本里另抄一份后失去消费者的原件、以及失去事实源的门禁分支。
+Plan → Execute → Check → Finish 主干有实际执行路径，`phase=check` 也有真实写入。不可达项涉及入口遗留代码、被上游守卫排除的门禁、无生产者的回执以及指错命令的状态迁移。原审计把 `successor_id` 判成死字段有误，0.0.37 就已有写入和巡检消费者。
 
-| 类别 | 数量 | 证据强度 |
-|---|---|---|
-| D 结构不可达：零产品消费者函数 | 34（33 + `_binding_for` 仅测试同名） | AST 全仓调用/引用 + 发行树对照 + 人工核模块 |
-| D 结构不可达：门禁分支失去事实源 | 1（`support_report` 桩轮次分支） | 运行验证：`_stub_rounds` 恒空 |
-| D 结构不可达：死记录字段 | 1（`successor_id`） | 写者/读者全仓检索 |
-| C 无出口：契约要求但无入口 | 2（模板占位双向核对、策展引用统计） | 唯一实现零调用 + 唯一承诺方无其它落点 |
-| C 仅测试可达（产品路径不消费） | 10（另有 1 个同名误报计入 F1） | AST：产品 0 调用、测试有调用 |
-| 双份判据、语义已分叉 | 2（`blocking_receipts`、`branch_source_check`） | 逐行比对两份实现 |
-| 其中随 0.0.37 发行即已死 | 32/34 零消费者函数 | 发行树同口径扫描 |
-
-根因单一：**同一判据有两份实现时，入口用了自含的那份，库内那份就变成死代码**；以及**先写"通用 helper"、后写入口时没回头接线**。这正是"为了逻辑全面而把逻辑都包含进来"的产物。
+| 判定 | 复核结果 |
+|---|---|
+| D 无可达的产品或测试消费者 | 至少 37 个顶层函数，含 2 个只由不可达函数调用的辅助函数。另有 1 个异常类仅由不可达函数抛出（F1） |
+| C 仅测试消费 | 原表校正后 8 个（F2） |
+| D 当前不能触发的分支 | 开发态与正式安装自检的能力桩检测、运行时桩异常转换（F3），复评和交接的旧守卫（F9、F10），被适用性筛掉的门禁（F11），无生产者的 `reused` 写入（F12） |
+| D 按登记的命令无法完成的迁移 | `suspend`、`archive-abnormal` 各有真实写入入口，迁移表指向了别的命令（F8） |
+| C 有契约、缺出口 | 模板占位双向核对、策展引用次数、`skip_basis` 生成与核验、实例引用核实（F5、F6、F12、F13） |
+| 双份判据存在差异 | 维护回执的路径语义、分支来源核对的 Git 调用和失败处理（F7） |
 
 ## 1. 方法与判定口径
 
-五档判定：A 可达 / B 条件可达 / C 无出口 / D 结构不可达 / E 证据不足。举证责任见任务 `design.md`：D 档必须给守卫链与调用方穷举，否则降 E；"测试未覆盖"不构成"不可达"。
+五档判定为 A 可达、B 条件可达、C 无出口、D 结构不可达、E 证据不足。D 要能说明上游守卫、生产者与实际入口。测试未覆盖只能作为复查线索。[原审计设计](../../../../.trellis/tasks/archive/2026-12/12-05-wf-unreachable-flow-audit/design.md)
 
-检查面：`payload/**/*.py`（32 个模块 + 3 个自含入口）、`payload/protocol/*.json`、`payload/workflows/*.md`、`templates/**`、`skills/**`、`scripts/**`（作者机工具 + 测试）。排除：`docs/workflows/wf-release/**`（生成物，仅作对照）、`tmp/**`、`.wf/**` 部署副本。
-
-调用方穷举方法：对每个函数名，在 payload + scripts + wf-cli 的 AST 中统计 `Call(Name/Attribute)`、作为值加载的 `Name/Attribute`、以及字符串字面量（覆盖 `COMMANDS`/`_task_command("...")` 这类固定分派）。仓库内 `getattr` 的动态目标只有固定名（`runs_mod.<sub>`、`tasks_mod.<name>`）和 `globals().get(handler)`（handler 来自固定表），不存在数据驱动 import；因此"零引用"可判 D。
+- 从系统级 `wf`、项目引导层 `bin/wf.py`、`cli.dispatch` 和独立维护入口追踪实际处理器。命令表、步骤表和迁移表分别核查登记、参数或记录守卫、最终状态写入。
+- 对 `payload/`、`scripts/`、`wf-cli/` 的已跟踪 Python 文件按函数名初筛调用、值引用与字符串分派，再按模块和调用链复核。单看名字会把同名函数互相计数，也会遗漏子进程的内嵌 Python 和由已不可达函数形成的调用链。记录字段另查直接写入和按固定字段表读取。
+- 发行树用于版本对照。复核的 51 个 Python、协议与流程文件在模块源和 0.0.38 发行副本中逐字节一致。现场安装副本、`tmp/` 历史探针及仓库之外的调用者不在取证范围内。
 
 ## 2. 清点结果
 
-| 对象 | 声明量 | 实测 |
-|---|---|---|
-| 原因码 `codes.json` | 41 | 全部有产生点或结果语义；无"只登记不产生"的孤立错误码 |
-| 命令 `cli.COMMANDS` | 48 | 全部有 handler；未注册的 `cmd_*` 为零 |
-| required 步骤（流程文档） | 47 | 与 `gates.HANDLERS` 47/47 一一对应 |
-| 状态迁移 `states.json` | 11 | 每条都指向已实现命令；`phase=check` 有唯一写者 |
-| 顶层函数（payload） | 1234 | 零消费者 33；仅测试可达 11（含 1 个同名误报，净 10） |
+| 对象 | 数量 | 可据此判断的事实 |
+|---|---:|---|
+| `codes.json` 原因码 | 41 | 码面计数，分支可达性另查实际产生点 |
+| `cli.COMMANDS` | 48 | 均有注册处理器，注册本身无法证明处理器的每种输入都可达 |
+| 流程文档 required 步骤 | 47 | ID 与 `gates.HANDLERS` 相同，构建器核对无问题，结果与发行清单一致 |
+| `states.json` 迁移条目 | 11 | 登记的命令均存在，两条迁移的实际写者见 F8 |
+| `payload/` Python 顶层函数 | 1,234 | 裸名初筛为 33 个零匹配、11 个仅测试名称匹配，校正见 F1、F2 |
 
 ## 3. 发现
 
-### F1（D）34 个零产品消费者函数
+### F1（D）至少 37 个无可达消费者的顶层函数
 
-判定：AST 全仓零调用、零值引用、零字符串分派；其中 33 个连测试都不调用（`_binding_for` 的 1 次"测试调用"是测试文件里的同名局部函数，不是本实现）。
+裸名初筛的 33 项，加上两个同名误报 `cli._binding_for`、`assets.compare`，逐项归属后为 35 项。再沿不可达函数的调用链确认 `assets.local_branches` 和 `records.merge_unknown`，共 37 项。下表路径相对于 `payload/`，行号以 0.0.38 为准。
 
-| # | 位置 | 函数 | 0.0.37 发行树状态 | 说明 |
+| # | 位置 | 函数 | 0.0.37 消费情况 | 说明 |
 |---|---|---|---|---|
-| 1 | `payload/bin/uninstall.py:333` | `_inside` | 死 | 路径包含判断的旧实现；`paths` 侧已有同义实现 |
-| 2 | `payload/install.py:3068` | `_evidence_entry` | 死 | 注释称"与 dev-deploy 同解析"，但 dev-deploy 已无该解析 |
-| 3 | `lib/wflib/actions.py:114` | `is_done` | 死 | 动作状态判断；调用点直接用 `state == "done"` |
-| 4 | `lib/wflib/actions.py:153` | `reentry_state` | 死 | 四态观察（none/done/persist_pending/resumable/recovering），无消费者 |
-| 5-9 | `lib/wflib/assets.py:134,138,142,152,182` | `manifest_assets`、`load_required_steps`、`parse_release`、`git_ref_exists`、`branch_source_check` | 死 | `parse_release` 是抛 `CapabilityUnavailable` 的第三轮桩；其余被 `install.py` 自含实现或 `scope.git` 取代 |
-| 10 | `lib/wflib/cli.py:973` | `_binding_for` | 死 | 绑定读取的旧 helper；测试里是另一份局部函数 |
-| 11 | `lib/wflib/cli.py:2757` | `_requester_touch_paths` | 发行树有 2 处调用 | 本轮未提交改动移除调用后变死 |
-| 12 | `lib/wflib/cli.py:4218` | `_unavailable` | 死 | 能力桩工厂；无命令再使用 → 见 F3 |
-| 13-14 | `lib/wflib/config.py:164,193` | `load_global_config`、`project_python_key` | 死 | 全局配置解析在 `bin/wf.py` 内联一份 |
-| 15 | `lib/wflib/fingerprint.py:126` | `anchor_rule_version` | 死 | 被 `ctx.rule_version()` 取代 |
-| 16 | `lib/wflib/identity_store.py:139` | `routes_of_session` | 死 | 路由反查；调用点内联列表推导 |
-| 17 | `lib/wflib/identity_store.py:144` | `sessions_of_root` | 死 | 同上 |
-| 18 | `lib/wflib/identity_store.py:302` | `boundary_alive` | 发行树有 1 处调用 | 本轮删除 `lease_state` 后失去唯一调用者 |
-| 19 | `lib/wflib/judgments.py:171` | `required_unverified_items` | 死 | 转发 `projection.required_unverified`；调用点直连 |
-| 20 | `lib/wflib/paths.py:312` | `sorted_paths` | 死 | 各调用点用 `sorted(set(...))` 就地写 |
-| 21-24 | `lib/wflib/records.py:46,213,246,250` | `sorted_unique`、`update_record`、`today_str`、`parse_time` | 死 | 读改写在各入口手写；时间格式化另有 `now_str` |
-| 25-26 | `lib/wflib/scope.py:1076,1122` | `attributed_by_other_tasks`、`workspace_groups` | 死 | `workspace_groups` 只是 `classify_candidates` 的转发 |
-| 27-28 | `lib/wflib/spec.py:354,1040` | `curation_stats`、`_frontmatter_meta` | 死 | `curation_stats` 见 F6 |
-| 29 | `lib/wflib/tasks.py:4562` | `_load_decision_list` | 死 | 决定文件读取被 `decisions` 模块取代 |
-| 30-33 | `lib/wflib/templates.py:76,91,95,105` | `marker_uses`、`json_value_marker_violations`、`load_template_json`、`double_check` | 死 | 见 F5 |
-| 34 | `lib/wflib/writer.py:527` | `new_holder_id` | 死 | holder id 在内联处用 `uuid` 生成 |
+| 1 | `bin/uninstall.py:333` | `_inside` | 无 | 旧路径包含判断 |
+| 2 | `install.py:3068` | `_evidence_entry` | 无 | 开发态部署也未消费这份解析 |
+| 3–4 | `lib/wflib/actions.py:114,153` | `is_done`、`reentry_state` | 无 | 动作状态判断与重入投影 |
+| 5–9 | `lib/wflib/assets.py:134,138,142,152,182` | `manifest_assets`、`load_required_steps`、`parse_release`、`git_ref_exists`、`branch_source_check` | 无 | `parse_release` 是能力桩，分支来源核对由安装器自含实现承接 |
+| 10 | `lib/wflib/cli.py:973` | `_binding_for` | 无 | 测试调用的是 [同名局部函数](../../../../scripts/tests/wf_runtime/full/r87_tests.py#L51) |
+| 11 | `lib/wflib/cli.py:2757` | `_requester_touch_paths` | 有两处调用 | 0.0.38 已无调用 |
+| 12 | `lib/wflib/cli.py:4218` | `_unavailable` | 无 | 命令桩工厂，见 F3 |
+| 13–14 | `lib/wflib/config.py:164,193` | `load_global_config`、`project_python_key` | 无 | 全局配置由 `bin/wf.py` 处理 |
+| 15 | `lib/wflib/fingerprint.py:126` | `anchor_rule_version` | 无 | 产品入口经 `ctx.rule_version()` 取值 |
+| 16–17 | `lib/wflib/identity_store.py:139,144` | `routes_of_session`、`sessions_of_root` | 无 | 反查在调用点内联 |
+| 18 | `lib/wflib/identity_store.py:302` | `boundary_alive` | 由 `lease_state` 调用 | 0.0.38 删除 `lease_state` 后失去唯一调用者 |
+| 19 | `lib/wflib/judgments.py:171` | `required_unverified_items` | 无 | 产品直接调用 `projection.required_unverified` |
+| 20 | `lib/wflib/paths.py:312` | `sorted_paths` | 无 | 调用点就地去重、排序 |
+| 21–24 | `lib/wflib/records.py:46,213,246,250` | `sorted_unique`、`update_record`、`today_str`、`parse_time` | 无 | 记录更新和时间处理走其他路径 |
+| 25–26 | `lib/wflib/scope.py:1076,1122` | `attributed_by_other_tasks`、`workspace_groups` | 无 | 后者只转发 `classify_candidates` |
+| 27–28 | `lib/wflib/spec.py:354,1040` | `curation_stats`、`_frontmatter_meta` | 无 | 引用统计见 F6 |
+| 29 | `lib/wflib/tasks.py:4562` | `_load_decision_list` | 无 | 决定读取走现有入口 |
+| 30–33 | `lib/wflib/templates.py:76,91,95,105` | `marker_uses`、`json_value_marker_violations`、`load_template_json`、`double_check` | 无 | 占位契约见 F5 |
+| 34 | `lib/wflib/writer.py:527` | `new_holder_id` | 无 | 调用点就地生成 UUID |
+| 35 | `lib/wflib/assets.py:147` | `compare` | 无 | 该函数总是抛 `CapabilityUnavailable`。8 个测试名称命中均指向 [host_snapshot.compare](../../../../scripts/tests/wf_runtime/full/host_snapshot.py#L103) |
+| 36 | `lib/wflib/assets.py:166` | `local_branches` | 只由不可达的 `assets.branch_source_check` 调用 | 安装器调用自己的 `local_branches` |
+| 37 | `lib/wflib/records.py:203` | `merge_unknown` | 只由不可达的 `records.update_record` 调用 | 唯一调用在 `update_record` 内，独立入口未找到。[调用点](../payload/lib/wflib/records.py#L220) |
 
-量化：34/1234 = 2.8%；模块内占比最高 `templates.py` 4/6、`assets.py` 5/15、`records.py` 4/22。
+原表 34 项里有 32 项在 0.0.37 发行树中已无消费者，#11 和 #18 的调用在其后移除。0.0.38 已确认的 37 项约占顶层函数的 3.0%，其中 `templates.py` 为 4/6，`assets.py` 为 7/15，`records.py` 为 5/22。
 
-### F2（C）10 个"仅测试可达"函数
+同类的 `templates.TemplateError` 在模块导入时定义，唯一抛出点在 #32 `load_template_json` 内，未找到捕获或其他引用。它的异常用途不可达，按异常类单独登记。[类定义](../payload/lib/wflib/templates.py#L20) · [唯一抛出点](../payload/lib/wflib/templates.py#L102)
 
-产品路径零调用，只有测试在调。**测试绿不代表产品在用**：一旦产品侧另有一份实现，测试断言的是"没人走的代码"。
+### F2（C）8 个仅测试消费的函数
 
-| 位置 | 函数 | 测试调用 | 风险 |
-|---|---|---|---|
-| `actions.py:118` | `step_done` | 3 | 动作步骤推进由 `actions.*` 其它入口做，测试核的是旁路 |
-| `assets.py:147` | `compare` | 8 | 发行比较的自检只在测试里跑 |
-| `decisions.py:106` | `subject_tokens` | 3 | 决定 subject 切分；`subject_mentions` 产品侧另有路径 |
-| `gates.py:297` | `supported_keys` | 1 | 分派表自检 |
-| `identity_store.py:213` | `verify_attachment_identity` | 2 | I5 不变量核对 |
-| `lock.py:235` | `verify_holder` | 5 | 锁持有者核对；产品侧可能内联 |
-| `projection.py:273` | `chain_head_check` | 1 | K9 链头核对 |
-| `protocol.py:308` | `threshold_defaults` | 1 | 配置缺省生成 |
+原表的 `assets.compare` 移入 F1。正式安装器的 [runtime_support](../payload/install.py#L633) 在子进程运行内嵌 Python，实际调用了 `gates.supported_keys()`，所以也从本表移除。仅测试消费可用于直接核实小函数行为。产品另有自己的判据时，这种测试无法覆盖产品入口。
+
+| 位置（`payload/lib/wflib/` 下） | 函数 | 测试调用 | 对象 |
+|---|---|---:|---|
+| `actions.py:118` | `step_done` | 3 | 动作步骤推进 |
+| `decisions.py:106` | `subject_tokens` | 3 | 决定 subject 切分 |
+| `identity_store.py:213` | `verify_attachment_identity` | 2 | 附件身份核对 |
+| `lock.py:235` | `verify_holder` | 5 | 锁持有者核对 |
+| `projection.py:273` | `chain_head_check` | 1 | 链头核对 |
+| `protocol.py:308` | `threshold_defaults` | 1 | 阈值缺省值 |
 | `tasks.py:407` | `definition_human_ids` | 1 | 定义人签对象 |
-| `writer.py:510` | `blocking_receipts` | 4 | 见 F7（与产品逻辑语义不同） |
+| `writer.py:510` | `blocking_receipts` | 4 | 维护回执与请求范围重叠，见 F7 |
 
-### F3（D）`support_report` 的"声明已交付却是桩"分支已无事实源
+### F3（D）能力桩的两处自检和运行时异常转换均无可达事实源
 
-- 事实源只有一个：`cli._unavailable` 给 handler 打 `wf_delivery_round`（`cli.py:4226`），`gates._stub_rounds` 读它（`gates.py:306`）。
-- `_unavailable` 零调用（F1 #12），运行核对：`[k for k,v in cli.COMMANDS.items() if hasattr(v,"wf_delivery_round")] == []`，`gates._stub_rounds(cli.COMMANDS) == {}`。
-- 因此 `gates.py:339-345` 的 `stub_round is not None` 分支永不执行；`support_report` 的"桩交付轮次"自检从 0.0.37 起只剩空转。
-- 反例尝试：要让该分支成立，必须有一个命令用 `_unavailable` 注册——当前命令表里没有，且无测试构造该形态。
+- `cli._unavailable` 是生产代码里唯一给命令处理器写 `wf_delivery_round` 的入口，当前无调用。开发态 `support_report` 从 `cli.COMMANDS` 取属性，经 `_stub_rounds` 得到空字典；正式安装器也通过内嵌 Python 读同一张表，实测导出的 `stub_rounds` 为空。[能力桩工厂](../payload/lib/wflib/cli.py#L4218) · [开发态判定](../payload/lib/wflib/gates.py#L301) · [正式安装判定](../payload/install.py#L815)
+- `cli.main()` 包围 `dispatch()` 的 `except assets.CapabilityUnavailable` 也无可达抛出点。该异常的三处 `raise` 位于 `assets.parse_release`、`assets.compare` 和 `cli._unavailable` 返回的处理器内，所属入口均不可达。其他直接产生 `WF_CAPABILITY_UNAVAILABLE` 的路径仍成立，例如缺少 `writer.json` 时抛出的 `CliError`。[资产桩](../payload/lib/wflib/assets.py#L142) · [工厂内抛出](../payload/lib/wflib/cli.py#L4222) · [异常转换](../payload/lib/wflib/cli.py#L6360) · [独立产生点](../payload/lib/wflib/cli.py#L805)
+- 0.0.37 已有测试向复制的命令表注入带 `wf_delivery_round` 的合成桩，0.0.38 保留该断言。真命令表无桩，合成输入可以覆盖检测分支。[合成桩测试](../../../../scripts/tests/wf_runtime/full/cp3_tests.py#L226)
+- 0.0.38 的顶层交付轮次为 3，步骤轮次全部 ≤ 3。合成更晚轮次只会跳过「已交付却是桩」这一项；两处实现都没有独立的后续轮次报告。缺失或非法轮次的拒绝仍有入口。[轮次配置](../payload/lib/wflib/gates.py#L131) · [开发态轮次守卫](../payload/lib/wflib/gates.py#L322) · [正式发行清单](../../wf-release/wf-release.json)
 
-### F4（D）`successor_id` 是死字段
+### F4（B）`successor_id` 在替换与巡检中可达
 
-- `tasks.py:26` 列入 `RECORD_KEYS`、`tasks.py:203` 初始化为 `None`、`templates/task/task-record.json:16` 登记。
-- 全仓无 `task["successor_id"] = ...`，也无 `.get("successor_id")`；继任者 id 实际写在 `task.action.inputs.successor`（`tasks.py:8804-8816`）。
-- 结论：字段永远为 `None`，读者为零。要么真正写入（来源：`task-replace` 的继任者），要么删除登记。
+原报告的 D 判定撤销。0.0.37 就在旧任务上写入 `task["successor_id"]`，0.0.38 仍由 `task-replace` 写入，随后落盘并复用放弃路径归档。中断续做另从 `action.inputs.successor` 取稳定 ID，两处字段各有用途。[替换续做](../payload/lib/wflib/tasks.py#L8792) · [替换写入](../payload/lib/wflib/tasks.py#L8883)
 
-### F5（C）模板占位"双向核对"没有执行者
+`wf inspect` 经归档引用汇总遍历 `TASK_REF_FIELDS`，用 `task.get(field)` 读取 `successor_id`。内存探针验证了继任者存在时可通过，缺失时会报 `field=successor_id` 的悬空引用。替换回归场景也明确断言落盘值。[巡检入口](../payload/lib/wflib/tasks.py#L9820) · [字段表与读取点](../payload/lib/wflib/tasks.py#L10286) · [替换回归断言](../../../../scripts/tests/wf_runtime/full/repro/task-replace.py#L109)
 
-- `templates.double_check` 的 docstring 承诺"uses 与模板实际占位双向核对，漏登记/悬空即拒"，但它零调用（F1 #30-33）。
-- 构建侧 `scripts/wf_release_common.py:283-313` 自己生成 `template_markers.uses`；安装/检查侧在 `check.py:2244`、`tasks.py:7972` 直接扫 `{{WF_REQUIRED:` / `__WF_REQUIRED__`。
-- 结果：清单里的 `uses` 没有任何消费者核对，承诺的"漏登记/悬空即拒"不成立。属于"契约有、实现无入口"。
+### F5（C）模板占位双向核对缺执行入口
 
-### F6（C）"策展引用统计"只有一份无入口的实现
+构建器从模板生成 `template_markers.uses`，运行时与安装器都把它纳入规则摘要。批准、开工或基线检查也有独立的占位检查。机制稿 §10.2 还要求自检双向核对清单声明与文件中的实际位点，逐项拒绝漏登记、悬空和重复位置，当前缺少执行此契约的入口。0.0.38 清单有 23 个不重复的位点，正常清单成立本身无法证明拒绝路径已交付。[契约](../../wf-framework-mechanism.md#L900) · [构建生成](../../../../scripts/wf_release_common.py#L283) · [正式安装摘要](../payload/install.py#L81)
 
-- 机制稿 §8.5 与设计稿 §6.4 要求周期报告"策展引用统计"；唯一实现是 `spec.curation_stats`（按 `task.curation` 计数、活动+归档）。
-- 该函数零调用；全仓无命令、无 skill 指令、无巡检入口产出该报告（检索"策展引用统计/引用统计"在代码与流程文档中均无落点）。
-- 结论：义务在，实现是孤儿。要么接线（巡检/`inspect` 报告项），要么按 charter T6.2 撤回义务。
+`templates.double_check` 无消费者，且仅用两个集合比较 Markdown 标记。集合会抹掉重复位置，JSON pointer、`format_id` 与资产归属也超出该函数的核对范围。[旧核对函数](../payload/lib/wflib/templates.py#L105)
 
-### F7（C）同名判据的两份实现已分叉
+### F6（C）策展引用次数缺巡检出口
 
-| 判据 | 实现 A（产品在用） | 实现 B（零调用/仅测试） | 差异 |
-|---|---|---|---|
-| 维护回执与请求范围重叠 | `tasks._block_overlapping_maintenance`（`match_path` 逐路径匹配） | `writer.blocking_receipts`（前缀匹配；`paths` 为空即视为重叠） | 空路径与 glob 语义不同，同一输入可给不同结论 |
-| 分支文件来源核对 | `install.py:163` 自含副本（注释自称与 wflib 一致） | `assets.branch_source_check` | 两份独立维护，无对照断言 |
+机制稿 §8.5 与设计稿 §6.4 要求从活动与归档任务的 `task.curation` 重建「策展引用统计」，历史已解除的选用仍计入引用。`spec.curation_stats` 有按任务去重计数的实现，目前无消费者。`inspect` 的治理面已读取活动引用和近期正常归档窗口，输出回收候选与路径漂移，缺少从活动与全部归档任务产出的逐 spec 引用次数。[统计契约](../../wf-framework-mechanism.md#L705) · [计数函数](../payload/lib/wflib/spec.py#L354) · [现有巡检输出](../payload/lib/wflib/tasks.py#L10163)
 
-这类分叉是"同一判定只有一处实现"（交付纪律 §4）的反面：不是两处都在用，而是**一份在用、一份在腐烂**。
+### F7 两份判据的行为差异
 
-## 4. 已核过但不成立的候选（防止下一轮重复找）
-
-| 候选 | 结论 | 证据 |
+| 判据 | 实际产品路径 | 旁路及差异 |
 |---|---|---|
-| `phase=check` 永不发生 | 不成立（B 可达） | 唯一写者 `tasks._reenter_check_from_finish:7843`，由 `baseline-apply`/`spec-update` 在 finish 阶段调用 |
-| `task-pause` 的 `not_started` 迁移不可达 | 不成立 | `cmd_task_pause` 只拒 `archived/terminal`，不检查 status |
-| `WF_FLOW_CONFLICT` 无产生方 | 不成立（B） | `cli._enable_guards:1911`，需 `applicable and trellis_loaded` |
-| 存在字面死代码（`if False`、return 后语句） | 未发现 | AST 扫描全部模块，零命中 |
-| required 步骤有"文档有、处理器无" | 不成立 | 47/47 一一对应（`### <id> [required]` vs `gates.HANDLERS`） |
-| `next_by_position` 有孤儿键 | 不成立（构造上） | `protocol.py:96-117` 从迁移反推必需键并在资产校验时强制 |
-| `STEP_DELIVERY_ROUND` 的"后续轮次只报告"分支不可达 | 不是不可达 | `support_report` 对 `declared_round > current` 走隐式跳过；当前无输入但保留了未来轮次入口 |
+| 维护回执与请求范围重叠 | `task-start` 经 `tasks._block_overlapping_maintenance` 用 `match_path` 逐路径核对 | `writer.blocking_receipts` 做前缀匹配，空路径也视为重叠。内存探针中，请求 `pkg/**`、回执路径 `pkg/a.md` 时，产品阻断，旧函数返回空。[开工判据](../payload/lib/wflib/tasks.py#L4007) · [旧函数](../payload/lib/wflib/writer.py#L510) |
+| 分支文件来源核对 | 安装与升级用 `install.py::branch_source_findings`，Git 调用加 `-c safe.directory=*` | 无消费者的 `assets.branch_source_check` 不加该选项，并捕获启动 Git 的 `OSError`。普通工作树上的判据等价性未做全量对照。[安装器](../payload/install.py#L151) · [库实现](../payload/lib/wflib/assets.py#L166) |
 
-## 5. 待裁项（只登记，不落实现）
+### F8（D）两条迁移登记指错真实写入入口
 
-| 组 | 建议 | 破坏什么承诺 | 影响面 |
-|---|---|---|---|
-| F1 组 A：`install/_evidence_entry`、`uninstall/_inside`、`assets.*`(5)、`config.*`(2) | 删除 | 无（均被自含实现取代；`parse_release` 从未被调用） | payload 5 个文件；无行为变化 |
-| F1 组 B：`actions.*`、`records.*`(4)、`paths.sorted_paths`、`scope.workspace_groups`、`spec._frontmatter_meta`、`judgments.required_unverified_items`、`identity_store.routes_of_session/sessions_of_root`、`fingerprint.anchor_rule_version`、`tasks._load_decision_list`、`writer.new_holder_id`、`cli._binding_for` | 删除或接线 | 无（调用点已有等价实现）；删除前逐条比对等价性 | 12 个模块；建议分批 |
-| F1 组 C：`cli._requester_touch_paths`、`identity_store.boundary_alive` | 随本轮未提交改动一并清理，或恢复调用 | 取决于用户的在途改动 | 当前工作区 |
-| F5 `templates.*`(4) | 接线到构建自检，或删除并在机制稿撤回"双向核对" | 若撤：模板占位的"漏登记/悬空即拒"承诺消失 | 构建链 + 机制稿 §2.3/§10.2 |
-| F6 `spec.curation_stats` | 接线到巡检报告，或按 T6.2 撤回统计义务 | 若撤：机制稿 §8.5 的"策展引用统计"报告 | 机制稿 + 巡检入口 |
-| F7 `blocking_receipts` / `branch_source_check` | 收敛为一份（产品侧），保留测试覆盖真实入口 | 若保留两份：判定分叉会随修改扩大 | `tasks.py` 或 `writer.py` 二选一 |
-| F4 `successor_id` | 删除字段，或让 `task-replace` 真正写入 | 无（当前读者为零） | 记录 schema + 模板 |
-| F3 `support_report` 桩轮次自检 | 删除整段，或恢复"能力桩"命令注册 | 若删：安装自检不再声称能抓"声明已交付却是桩" | `gates.py` + 安装自检输出 |
+| 迁移 | 登记的命令 | 实际守卫与写者 |
+|---|---|---|
+| `suspend` | `task-reassess` | `task-rework` 建返工任务后给原任务写 `suspended=True`；`task-reassess` 在条件不齐时返回等待，满足时写 `False`。[挂起写入](../payload/lib/wflib/tasks.py#L9287) · [复评](../payload/lib/wflib/tasks.py#L8573) |
+| `archive-abnormal` | `archive` | 新归档路径要求 `in_progress/finish`，并写 `terminal=normal`。异常终态由 `task-abandon`、`task-replace` 或 `run terminate` 复用 `_apply_abandon` 写入；`archive` 的已归档重入路径处理已存在终态。[正常归档](../payload/lib/wflib/tasks.py#L7582) · [异常写入](../payload/lib/wflib/tasks.py#L6533) · [实例终止](../payload/lib/wflib/runs.py#L4607) |
 
-## 6. 边界与未覆盖
+两种状态都能由产品生成。按 [states.json](../payload/protocol/states.json#L261) 所登记的命令执行对应迁移不可达。[现有状态图测试](../../../../scripts/tests/wf_protocol/test_invariants.py#L51) 遍历的是声明图，未把登记边与处理器实际写入比对。
 
-- 未做行级覆盖率与符号执行：**分支级 D 只判到"守卫链可穷举"的项**（F3 为本轮唯一一条）。其余未发现 ≠ 不存在；要升级为全量判定需加覆盖率插桩（`coverage.py` 或 `sys.settrace`）并接受"未覆盖 ≠ 不可达"的噪声。
-- 未审 `docs/workflows/wf-release/**`（生成物）与 `tmp/**`（历史探针），仅用发行树做"是否随版已死"的对照。
-- 未运行全量回归：本轮不改实现；且工作区 `__pycache__` 会触发交付纪律 §4c 的假失败。
-- 工作区与本轮基线不同步（64 个已跟踪未提交改动），F1 组 C 的 2 项由该改动引入，报告中已单列，不与已发行事实混算。
+### F9（D）复评的「未持写权只报告」分支恒假
+
+`task-reassess` 读取写权诊断后直接赋值 `mine, holder = True, None`，紧接着判断 `if not mine`。其中的 `pending_reassessment` 输出在该入口无法产生。锁内对返工归档、前置满足等条件的复核仍会走到等待分支。[复评守卫](../payload/lib/wflib/tasks.py#L8553) · [条件等待](../payload/lib/wflib/tasks.py#L8582)
+
+`cmd_task_reassess` 和 `reassess_write_right` 的 docstring、机制稿 §6.2 及实现稿仍保留「未持权只报告待复评」的旧描述。当前会话流程已采用「写权只作诊断」，实际入口继续核对绑定及复评条件。[命令 docstring](../payload/lib/wflib/tasks.py#L8532) · [辅助函数 docstring](../payload/lib/wflib/tasks.py#L8477) · [机制稿](../../wf-framework-mechanism.md#L507) · [实现稿](../../wf-framework-implementation.md#L557) · [会话流程](../payload/workflows/session-flow.md#L65)
+
+### F10（D）交接接收方 key 的三处拒绝不可达
+
+`writer-handover begin` 在读取决定文件之前已核验 `receiver` 形态。后续一处把 `_problem` 设为 `None` 再判断，另外两处分别在重声明和首次交接路径用同一个纯形态校验函数核对同一值。三处拒绝均无触发输入。附件、绑定和锁内状态核对仍分别消费各自的事实。注释称已删除的 `--allow-unverified-receiver` 仍在参数表中，也确实被附件和绑定守卫读取。[前置校验](../payload/lib/wflib/cli.py#L3126) · [恒假分支](../payload/lib/wflib/cli.py#L3186) · [重声明](../payload/lib/wflib/cli.py#L3226) · [首次交接](../payload/lib/wflib/cli.py#L3285) · [参数表](../payload/lib/wflib/cli.py#L6076)
+
+### F11（D）审查和 TDD 的两个兜底路径已被适用性筛选排除
+
+`gates.evaluate` 先走 `applicable()`，只有 `complex` 才选入 `task.review-passed`，只有计划要求 TDD 才选入 `task.tdd-verified`。其余产品对 `verify_step` 的直接调用只核 `task.plan-approved`。因此 `verify_step` 内部检查轻量降级证据的分支，以及 TDD 步骤内计划未要求 TDD 时的兜底，当前产品入口均不会执行。内存探针复现了直接调用 `verify_step` 会拒绝轻量降级证据缺失，而正式求值的适用集合排除了该步骤。批准入口另有实际的降级证据校验。已批准以文档或调查验证代替红绿的 TDD 分支仍有场景。[适用集合](../payload/lib/wflib/gates.py#L453) · [步骤判据](../payload/lib/wflib/gates.py#L842) · [批准入口](../payload/lib/wflib/tasks.py#L3704)
+
+### F12（D/C）required 步骤回执的复用写入与依据核验缺口
+
+- **写入（D）。** `gates.write_receipt()` 只有收到 `reused_from` 才写 `result=reused`。6 处产品调用均未传 `reused_from` 或 `skip_basis`，实际只写 `completed` 和 `skip_basis=null`。[回执写入](../payload/lib/wflib/gates.py#L576) · [开工调用](../payload/lib/wflib/tasks.py#L4496)
+- **依据核验（C）。** 机制稿 §11.2 要求查询找到可核的原 `completed` 回执后给出候选 `skip_basis`，并以 `completed_ref`、`checked_outputs`、`gate_result` 记录依据。机制稿 §9.3 的归档前门禁要求这份依据和当前 gate 均可核。实际 `receipt_state` 按期次、适用的规则版本及结果筛选，优先选 `completed`。如果选中 `reused` 且当前 `verify_step` 通过，即使回执缺少 `skip_basis` 也会报告 `reused`。查询未产出候选依据，最终门禁也未核对三项字段。[复用查询契约](../../wf-framework-mechanism.md#L1057) · [依据字段](../../wf-framework-mechanism.md#L1061) · [最终门禁契约](../../wf-framework-mechanism.md#L854) · [回执选择](../payload/lib/wflib/gates.py#L546) · [步骤求值](../payload/lib/wflib/gates.py#L969) · [最终门禁实现](../payload/lib/wflib/gates.py#L1212)
+- **覆盖边界。** 现有测试只检查出现的 `reused` 行是否有 `completed_ref`，没有 `reused` 行时也能通过。本项仅涉及 required 步骤回执，Check 和审查有各自的复用逻辑。[现有断言](../../../../scripts/tests/wf_runtime/full/cp1_tests.py#L115)
+
+### F13（C）实例引用巡检仍使用第二轮占位输出
+
+`run advance` 已为实例任务写入 `run_id`，实例终止后保留任务时也会写 `independent_resume`，运行时可以加载实例记录。巡检见到这类字段却直接归为 `unknown`，固定输出「第二轮才有实例表」，未加载被引用的记录。内存探针中，有效引用和悬空引用均得到同一结果。该分支会触发，缺的是核实引用后报告结果的路径。[归档引用契约](../../wf-framework-mechanism.md#L717) · [实例任务写入](../payload/lib/wflib/runs.py#L3352) · [终止保留写入](../payload/lib/wflib/runs.py#L4631) · [实例读取](../payload/lib/wflib/runs.py#L119) · [巡检占位](../payload/lib/wflib/tasks.py#L10286)
+
+## 4. 已核对的可达路径和判定边界
+
+| 候选 | 复核结果 |
+|---|---|
+| `phase=check` 永不出现 | B。Finish 中 `baseline-apply` 或 `spec-update` 使旧 Check 失效时经 [`_reenter_check_from_finish`](../payload/lib/wflib/tasks.py#L7828) 写入。 |
+| 未开工任务无法暂停 | B。[`task-pause`](../payload/lib/wflib/tasks.py#L4755) 拒绝归档或已终态对象，符合绑定前置的未开工任务仍可暂停。 |
+| `WF_FLOW_CONFLICT` 无产生点 | B。[启用守卫](../payload/lib/wflib/cli.py#L1893) 在当前宿主配置适用且已确认加载 Trellis 指令时产生该码。 |
+| required 步骤有文档无登记处理器 | 当前 47 个 ID 全量匹配。可达性须进一步核对适用性、守卫与写者，见 F8、F11–F12。 |
+| `next_by_position` 有孤儿键 | 当前 7 个键都对应合法位置或会话、归档出口。[`States._validate`](../payload/lib/wflib/protocol.py#L96) 只检查必需键存在，内存加入任意额外位置键仍可通过。 |
+| `task.archived` 核验完全不可达 | B。独立任务绑定调用 `gate --due after_archive`，已归档时 [`evaluate_cli`](../payload/lib/wflib/gates.py#L1096) 会提前返回；实例游标仍指向已归档任务时可进入任务门禁求值。正常 `archive` 另行执行 [持久化后置查证](../payload/lib/wflib/tasks.py#L7692)。 |
+| 字面上没有 `if False`，所以没有恒假分支 | F9、F10 有局部变量赋定值后恒假的反例。 |
+
+### 脱敏协议的说明性元数据
+
+`redaction.json` 的 `layers` 说明 `committed`、`runtime`、`record_digest` 三层。在运行时、系统 CLI、作者工具及测试中均未找到对该键的读取。加载器校验 `direction` 和 `rules` 后返回整个对象，文档生成器也只读取这两项。现有证据支持将 `layers` 记为说明性元数据，尚无以该键驱动控制行为的契约。文件整体进入资产哈希和发行规则摘要，所以修改这一键会改变重建后的摘要。[协议声明](../payload/protocol/redaction.json#L5) · [加载器](../payload/lib/wflib/protocol.py#L217) · [文档生成器](../../../../scripts/wf-protocol-docs.py#L130) · [资产哈希](../../../../scripts/wf_release_common.py#L128) · [规则摘要](../payload/lib/wflib/assets.py#L61)
+
+## 5. 待裁项
+
+| 组 | 可选处置 | 验收关注点 |
+|---|---|---|
+| F1、F2、F7 | 按实际消费者核对孤儿函数与测试旁路，保留已上线的安装、开工判据 | 按入口验证 Git 分支来源与回执路径匹配，覆盖 glob、空集合、异常及停止原因 |
+| F3 | 明确未来发行是否还允许能力桩。保留时给出真实注册场景，撤回时处理两处自检、运行时桩异常转换和相应契约 | 开发态与正式安装对已交付、后续和非法轮次口径一致。其他 `WF_CAPABILITY_UNAVAILABLE` 场景仍有原出口 |
+| F5、F6、F13 | 接通仍有效的契约，或经裁定修改契约 | 占位覆盖漏登记、悬空、重复和 JSON 位点；引用统计覆盖活动、归档与已解除引用；实例巡检区分有效、悬空及不可核实 |
+| F8 | 对齐迁移登记与实际入口 | 从公开入口断言 `suspended` 与 `terminal` 的真实写入，状态图自检与入口行为分别核对 |
+| F9、F10、F11 | 核对当前守卫与出口后收敛不可达分支，并校准复评的实现说明和契约描述 | 保留复评等待、交接重核、批准降级校验与 TDD 替代验证的真实场景 |
+| F12 | 明确 once 步骤回执的复用写入与依据核验契约，同时评估旧记录的读取兼容性 | 保留复用时，实际推进写出可追溯到原 `completed` 的 `reused`，查询给出候选依据，最终门禁核对依据与当前 gate |
+
+F4 从清理候选中移除，`task-replace` 和巡检均依赖 `successor_id`。
+
+2026-12-05 人裁：F1（除 F5/F6 相关实现）、F2、F3、F7–F12 已按 §9 处置；F5、F6、F13 保留待裁。
+
+## 6. 验证范围
+
+- 0.0.38 复核运行了 19 个协议和状态契约测试，均通过；另有内存探针复核能力桩、悬空引用、维护回执差异、适用性与归档后查询分流。
+- 此结论基于可穷举的入口、调用链与守卫。未做全量分支覆盖、符号执行、全量回归或真实宿主部署；暂无证据的分支不据此判死。
 
 ## 7. 复现
 
-```bash
-# 顶层函数零消费者 / 仅测试可达（输出 scan/dead-functions.json）
-python3 .trellis/tasks/12-05-wf-unreachable-flow-audit/research/audit/deadscan.py
+以下命令从仓库根运行。原扫描器的 `main()` 写出扫描产物，且硬编码的根目录层级已随归档失效。下面直接加载 `scan()`，显式传入仓库跟踪的 Python 路径。0.0.38 基线输出应为 `1234 33 11`，这是裸函数名初筛，符号归属以 F1、F2 的逐项复核为准。[归档扫描器](../../../../.trellis/tasks/archive/2026-12/12-05-wf-unreachable-flow-audit/research/audit/deadscan.py) · [原扫描产物](../../../../.trellis/tasks/archive/2026-12/12-05-wf-unreachable-flow-audit/research/audit/scan/dead-functions.json)
 
-# F3：桩轮次事实源为空
-python3 - <<'PY'
-import sys; sys.path.insert(0, "docs/workflows/wf/payload/lib")
-from wflib import cli, gates
-print(gates._stub_rounds(cli.COMMANDS))
+```bash
+/softwares/python/bin/python3 -B - <<'PY'
+import ast
+from pathlib import Path
+import runpy
+import subprocess
+
+payload = Path("docs/workflows/wf/payload")
+audit = Path(".trellis/tasks/archive/2026-12/12-05-wf-unreachable-flow-audit/research/audit")
+scan = runpy.run_path(str(audit / "deadscan.py"))["scan"]
+tracked = subprocess.check_output(
+    ["git", "ls-files", "-z", str(payload), "scripts", "docs/workflows/wf-cli"],
+    text=True,
+).split("\0")
+paths = [Path(path) for path in tracked if path.endswith(".py")]
+tests = [path for path in paths if path.is_relative_to("scripts/tests")]
+prod_calls, prod_loads, prod_strings = scan([path for path in paths if path not in tests])
+test_calls, _, _ = scan(tests)
+definitions = [
+    node.name
+    for path in paths if path.is_relative_to(payload)
+    for node in ast.parse(path.read_text(encoding="utf-8")).body
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+]
+unmatched = [
+    name for name in definitions
+    if not (prod_calls[name] or prod_loads[name] or prod_strings[name])
+]
+test_only = sum(bool(test_calls[name]) for name in unmatched)
+print(len(definitions), len(unmatched) - test_only, test_only)
 PY
 
-# F4：successor_id 只有登记与初始化
-grep -rn 'successor_id' docs/workflows/wf/payload | grep -v '\.pyc'
+# F4 的写者与动态字段表。历史版本用 git grep 校验，避免把原误判归为新版本差异。
+rg -n 'successor_id|TASK_REF_FIELDS|task.get\(field\)' docs/workflows/wf/payload/lib/wflib/tasks.py
+git grep -n -e 'task\["successor_id"\] =' -e 'TASK_REF_FIELDS =' e8839b8a -- docs/workflows/wf-release
+
+# F1、F3、F12 的传递调用、异常引用与回执依据。
+git grep -n -w -e merge_unknown -e TemplateError -e CapabilityUnavailable -e skip_basis -- docs/workflows/wf/payload docs/workflows/wf-cli scripts
+
+# F8 的迁移登记与实际状态写入。
+rg -n '"id": "(suspend|archive-abnormal)"' docs/workflows/wf/payload/protocol/states.json
+rg -n 'task\["(suspended|terminal)"\] =' docs/workflows/wf/payload/lib/wflib/tasks.py
+
+# F9–F13 的守卫、判定入口与调用点。
+rg -n 'mine, holder = True|_problem = None|handover_receiver_key_problem\(|verify_step\(|write_receipt\(|reused_from=|SECOND_ROUND_REF_FIELDS' docs/workflows/wf/payload/lib/wflib
 ```
 
-输出：`.trellis/tasks/12-05-wf-unreachable-flow-audit/research/audit/scan/dead-functions.json`。
-行号以本报告基线为准；源码改动后允许漂移，判定结论按函数名与调用关系复核。
+能力桩检测、悬空引用与位置表校验用以下只读探针复现。预期为 `{}`、`passed`、`failed`、`unknown`、`accepted`。
+
+```bash
+PYTHONPATH=docs/workflows/wf/payload/lib /softwares/python/bin/python3 -B - <<'PY'
+import json
+from pathlib import Path
+
+from wflib import cli, gates, protocol, tasks
+
+print(gates._stub_rounds(cli.COMMANDS))
+old = ("T", {"id": "T", "successor_id": "S"})
+successor = ("S", {"id": "S"})
+print(tasks._archive_reference_summary(".", [old, successor])["status"])
+print(tasks._archive_reference_summary(".", [old])["status"])
+print(tasks._archive_reference_summary(".", [("T", {"id": "T", "run_id": "R"})])["status"])
+
+states = json.loads(Path("docs/workflows/wf/payload/protocol/states.json").read_text())
+states["next_by_position"]["orphan/unused"] = "accepted"
+print(protocol.States(states).next_by_position["orphan/unused"])
+PY
+```
 
 ## 8. 对后续实现的约束
 
-见 `.trellis/spec/docs/wf-delivery-discipline.md` §15：新增分支/字段/码/命令前写"场景四元组"；必要控制（charter T4）不受该条约束；零产品消费者、零生产者、双份实现三件事在收口时必须回答。
+按 [交付纪律第 15 节](../../../../.trellis/spec/docs/wf-delivery-discipline.md#15-按真实场景收敛分支写不出场景就不加2026-12-05) 记录新增逻辑的触发者、前置事实、触发动作和预期出口。原条文引用的审计统计是历史快照，当前裁定以本文复核结果及源码为准。必要控制按 charter T4 处理。收口时逐项核对消费者、生产者和重复判据，涉及删除或契约变更时说明会改变哪项既有承诺。
+
+## 9. 本轮处置（2026-12-05 人裁）
+
+人裁范围：**全量收敛**——删除零消费者实现、撤回能力桩与交付轮次机制、删除无生产者的回执复用写/读路径、修正迁移登记、收敛不可达分支；F5、F6、F13 属“契约存在但缺出口”，本轮不改实现、不接线，保持待裁。以下“破坏的承诺”按 charter T6.2 记录。
+
+| Finding | 处置 | 破坏的承诺 / 影响 | 证据位置 |
+|---|---|---|---|
+| F1 | 删除 32 个零消费者函数；`spec.curation_stats` 与 `templates` 的 4 个函数 + `TemplateError` 保留（属 F5/F6 契约实现） | 删除对象均无产品消费者；保留项的契约缺口仍按 F5/F6 待裁 | `payload/lib/wflib/*.py`、`payload/install.py`、`payload/bin/uninstall.py` |
+| F2 | 删除 8 个仅测试函数；`threshold_defaults` 的投影等值断言改为就地计算，r75/r76 的锁探针改用 `holder_mark` + `proc_state`，r59 的重复判据断言删除 | 移除 `lock.verify_holder` 诊断包装（产品判死走 `writer.probe_holder`）；不保留只为死函数存在的断言 | `scripts/tests/**`、`full/units.json` |
+| F3 | **撤回**：删 `cli._unavailable`、`wf_delivery_round`、`gates._stub_rounds` 与两处自检、`cli.main` 的 `CapabilityUnavailable` 转换、清单顶层与步骤 `delivery_round` | 发行清单 schema 去掉 `delivery_round`（进入 `rules_digest` 的字段集变小，下一发行由人发起版本时生效）；`WF_CAPABILITY_UNAVAILABLE` 只保留真实能力缺失出口 | `payload/lib/wflib/{gates,cli,assets}.py`、`payload/install.py`、`scripts/wf_release_common.py` |
+| F7 | `assets.branch_source_check`/`local_branches`、`writer.blocking_receipts` 删除；安装器分支来源核对与 `tasks._block_overlapping_maintenance` 保留为唯一产品判据 | 无（此前是零产品调用的第二份判据） | 同上 |
+| F8 | `states.json`：`suspend.action=task-rework`（notes 记 `task-reassess` 只清挂起）、`archive-abnormal.action=task-abandon`（notes 记 replace/terminal 复用） | 无运行时行为变化；只让登记写者与真实写者一致 | `payload/protocol/states.json` |
+| F9 | 删 `reassess_write_right` 与 `mine/holder` 恒假分支；命令 docstring、机制稿 §6.2、实现稿 §6.4 ③ 改为“写权只作诊断，锁内核条件” | 撤回“未持权只报告待复评”；条件不齐的 `waiting` 出口保留 | `payload/lib/wflib/tasks.py`、上位稿 |
+| F10 | 删三处重复接收者 key 形态校验与 `_problem=None` 恒假分支；修正过期注释与缺参数名的出口；补 `--allow-unverified-receiver` 的 `help` 条目 | 无（该参数仍被附件与绑定守卫读取；此前 `help` 缺条目导致 flag 不可发现） | `payload/lib/wflib/cli.py` |
+| F11 | 删 `verify_step` 的“非 complex 降级证据”段与 TDD“计划未要求”兜底返回；批准侧降级校验与文档性 TDD 出口保留 | 无（两分支本就被 `applicable()` 排除） | `payload/lib/wflib/gates.py` |
+| F12 | 删除 `reused` 第二条目与 `skip_basis` 的写/读路径（`write_receipt`/`receipt_state`/`evaluate`/过期判定）；机制稿 §11.2、§9.3 改 completed-only | 撤回“once 回执可写第二条复用条目”的承诺；`once` 重入“只核后置、不重复执行”的行为不变。旧记录里的 `skip_basis` 键无消费者，不迁移、不新增兜底 | `payload/lib/wflib/gates.py`、上位稿、`full/cp1_tests.py` |
+| F4 | 不改（审计已撤销 D 判定） | — | — |
+| F5、F6、F13 | 待裁：实现与契约原样保留 | 契约仍缺执行/巡检出口 | 见 §5 |

@@ -161,23 +161,6 @@ def confirmations_path():
     return os.path.join(user_dir(), CONFIRMATIONS_REL[1])
 
 
-def load_global_config():
-    """缺失=未设置；非法按配置错误上报（不是回退）。"""
-    path = global_config_path()
-    raw = records.load_json(path)
-    if raw is None:
-        return None, []
-    if not isinstance(raw, dict):
-        return None, ["global config is not a JSON object"]
-    problems = []
-    if raw.get("schema_version") != 1:
-        problems.append("unsupported global config schema_version")
-    executable = raw.get("python_executable")
-    if executable is not None and (not isinstance(executable, str) or not os.path.isabs(executable)):
-        problems.append("global python_executable must be an absolute path")
-    return raw, problems
-
-
 def load_confirmations():
     path = confirmations_path()
     raw = records.load_json(path)
@@ -188,12 +171,6 @@ def load_confirmations():
     if not isinstance(raw, list):
         return []
     return [entry for entry in raw if isinstance(entry, dict)]
-
-
-def project_python_key(root, config):
-    """项目键的显示形态与解析形态（不变换变量，不接 shell）。"""
-    value = (config or {}).get("python_executable")
-    return value
 
 
 def adopt_project_confirmations(root, project_id):

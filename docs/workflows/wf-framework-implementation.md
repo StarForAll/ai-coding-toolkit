@@ -554,7 +554,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **`ready` 把实例列为可绑定候选（2026-11-12 补齐 V1 的「就绪候选枚举」）**：`ready` 新增 `run_candidates[]`（`id/workflow_id/terminal/paused/created_at/steps_settled/ready/blockers`）与 `suggested_run`，资格判据与 `_eligible_run_bind` 同一份（终态拒绑、暂停进 blockers）；`next_` 补 `bind --run`。用例：`test_ready_runs.py::ReadyRunCandidatesTest`（2 例：在途实例成为候选并给出 steps_settled；暂停/终态进 blockers 且不出建议）。
 - **`definition prepare` 的准备动作意图（2026-11-12 按机制稿 §5.1 补齐）**：准备动作的主记录是**准备记录本身**，所以 `definition.prepare` 动作登记在 `.wf/preparations/<id>.json` 的 `action` 字段（steps `static_check` / `write_preparation`），**未通过校验的草稿同样登记并结案**（摘要标 `draft-only`）——草稿也是准备动作的结果，不写就等于"做了但没留痕"。`facts` 回显动作 id 与状态。用例：`test_definition.py::PrepareActionTest`（2 例）+ `repro/definition-static-check.py` 的准备记录断言（缺动作或未结案即红）。
 - **巡检四类三态（2026-11-12 按机制稿 §8.5 补齐）**：`inspect` 的 `governance.four_class_verdicts` 给出**四类各自** `passed/failed/unknown`——归档引用、归档终态、归档 id、知识——外加 `uncovered`（未覆盖对象）与 `overall`。口径：结构探针跑通且无处置项 = `passed`；有需处置/待核对条目 = `failed`；样本不足、条目不可解析、配置缺失 = `unknown`。**`unknown` 不等于通过**（有一条 unknown，`overall` 就不是 passed），整体顺序 failed > unknown > passed。只核结构，语义矛盾仍交人对照正文。用例：`test_four_class_verdicts.py`（6 例：全清通过、unknown 不当作过、failed 压过 unknown、归档不完整落 unknown、非 archived 状态落 id 类、治理清单落知识类）。
-- **三处过程义务补齐（2026-11-12，机制稿 §6.2、机制稿 §6.3）**：① **返工普通任务分支在入口内 release**——T 暂停落盘后同一原子段内释放写权（`writer.release` + `_atomic_writer_action`），否则"暂停了但写权还握着"，新会话绑不了 R；同一实例分支不释放（游标还在实例内）。② **替换预览** `task-replace --preview`：只读列出继承路径、`touch_paths` 未覆盖项、下游重连对象、未归档返工、实例映射（`run/step_id/cursor`）与 T 的 `paused/suspended`；不建 S、不改 T、零写入。③ **复评未持权只报告待复评**：`task-reassess` 在写权不在本会话时返回 `waiting + pending_reassessment`（不是 `WF_WRITER_BUSY`）——它不影响任何已成立的归档，原 T 会话取权后补做。
+- **三处过程义务补齐（2026-11-12，机制稿 §6.2、机制稿 §6.3）**：① **返工普通任务分支在入口内 release**——T 暂停落盘后同一原子段内释放写权（`writer.release` + `_atomic_writer_action`），否则"暂停了但写权还握着"，新会话绑不了 R；同一实例分支不释放（游标还在实例内）。② **替换预览** `task-replace --preview`：只读列出继承路径、`touch_paths` 未覆盖项、下游重连对象、未归档返工、实例映射（`run/step_id/cursor`）与 T 的 `paused/suspended`；不建 S、不改 T、零写入。③ **复评按锁内条件核验**：写权只作诊断，`task-reassess` 不再因未持权退回“待复评”；条件不齐返回 `waiting` 与逐条事实（不是 `WF_WRITER_BUSY`），不影响任何已成立的归档。
   用例：`repro/task-replace-preview.py`（双模：注入空壳预览 → 红；另测覆盖后不报未覆盖、预览零写入）、`repro/task-rework.py` 第 ④ 步（复评 waiting）。
 - **`task-replace`（2026-11-12 交付）**：机制稿 §6.3。`--decision` 的 `choice` 必须为 `替换`/`replace`（**该取值由本文定义**），并**必须给 `touch_paths`**（人确认的 S 拟触碰面）。顺序即机制稿 §6.3 的顺序：① 预检——T 未归档、无挂起、**暂停已处置**（`paused` 为真即拒，出口 `task-resume`）、S 的目标与候选图无环、**S 的 `touch_paths` 覆盖继承路径**（不覆盖即 `WF_SEMANTIC_DECISION` 并列出 `uncovered`，**零写入**、回规划）；② 建 S 的规划记录（**不代批准**：S 开工仍须自己当前版本批准，继承的历史触碰面不是许可）；③ 登记继承——写入 S 的 `attribution.inherited`（`{source_task, paths, decision}`，它是机制稿 §3.3「最终触碰集合」的一部分）；④ 下游重连——原本以 T 为前置的活动任务改挂 S；⑤ 在途实例把 `task_map[step].task_id` 改为 S 并记 `superseded_ids`，`cursor` 跟到 S；⑥ 按异常归档处置 T（**复用 `_apply_abandon`**），T 记 `successor_id`。
   **继承路径的口径**：只取 T 的**交付路径**（标记提交/归属裁决），**排除固定职责控制记录**——把 T 自己的任务目录算进继承会让「覆盖继承路径」永远不成立（实现时实测踩到）。
@@ -716,7 +716,6 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 |---|---|---|
 | `schema_version` | 固定 `1` | 清单解释版本 |
 | `version` | 人定版本（`0.x.y`），与 tag 一致 | 可发现标识；不参与兼容判断 |
-| `delivery_round` | 打包脚本取 `gates.CURRENT_DELIVERY_ROUND`（当前 1）；不进入 `rules_digest` | 安装自检判定「当前交付集内步骤的命令不得是能力桩」；缺失/非法即拒绝启用 |
 | `compatibility.python_min` | `{major: 3, minor: 11}` | 执行器确认与自检 |
 | `compatibility.systems` | `["linux"]` | 锁能力与安装声明 |
 | `compatibility.filesystems` | `{local_only: true, advisory_flock_required: true, network_or_sync_supported: false}` | 装前能力核实 |
@@ -724,7 +723,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 | `compatibility.workflow_versions` | `{read: [1], write: 1}` | 用户定义格式 |
 | `compatibility.rules_digest` | 由 `compute_rules_digest()` 计算（本文 §4.3） | `effective_rule_version` |
 | `assets` | 打包脚本生成：`source_path`、`target_class`、`target_relative`、`kind`、`required`、`file_kind`、`executable`、`digest` | 安装/升级/自检/卸载 |
-| `required_steps` | 由流程文档的 `[required · once\|repeatable]` 标记与固定 id 集合双向核对生成，每项含 `delivery_round`（机制稿 §11.2） | 门禁与自检；该字段进入 `rules_digest` |
+| `required_steps` | 由流程文档的 `[required · once\|repeatable]` 标记与固定 id 集合双向核对生成，（机制稿 §11.2） | 门禁与自检；条目进入 `rules_digest` |
 | `template_markers` | `formats`（`required-field`/`{{WF_REQUIRED:<field>}}`、`required-value`/`__WF_REQUIRED__`）与 `uses`（`template_path`/`selector`/`format_id`/`required`） | 模板校验 |
 | `gitignore_managed` | `{begin_marker, end_marker, lines}`（本文 §4.5） | 托管段处理 |
 
@@ -840,8 +839,8 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 ### 6.1 轮次分界与「能力不可用」的表达
 
 - 首轮 = 机制稿 §12.1 的全部「跨轮基础项」；第二轮 = D03、D07（返工/替换/建删边部分）、D11、D12、D13，以及两项延期子项：**D14 的 wf 自签发身份路径**、**D24 的巡检两类治理输出**（「需人工比对」清单与 `author` 复核顺序）；第三轮 = D22 的**运行期升级侧**清单解析（安装侧解析随 `install.py` 首轮交付）、**D24 的知识拒绝项 `.wf/out-of-scope/`**、D31 的完整发行生命周期（三方升级矩阵与卸载覆盖验收）、D09 的全部资产修复验收、D28 的升级/purge 令牌路径、D33 的落点表全部适用分支验收。（2026-11-05 人裁：`install.py` 的正式发行入口属**首轮已交付**，第三轮只剩 `upgrade --apply`、`uninstall --purge` 与上述验收矩阵，见本文 §6.4 与 D37。）（本段为分轮摘要；逐项归属以本文 §6.2 的 D 表与本文 §6.4 的单列为准，二者不一致时以后者为准。）
-- **轮次串行门禁（设计稿 §8.2）**：第一轮未完成时（三夹具与五条最小验证的适用场景未达到各自预期结果——仅有失败记录不算完成，或依赖后续轮次的场景行未按设计稿 §8.1 的轮次归属登记为「等该轮交付」；审查链路既不可用也无不可用留痕；dogfood 未完成轻量闭环与一次中断恢复），第二轮的任何实现动作不得开始——`definition`/`run`/`dep`/`task-rework`/`task-replace` 已随 2026-11-12 交付解封（该门禁对已交付项不再适用；仍未交付的能力仍返回 `WF_CAPABILITY_UNAVAILABLE`）；只允许文档、设计与计划活动。「人尚未安排 dogfood」不是豁免理由；要改这条门禁本身，须按设计稿 §0 的维护协议改判据并经独立复审。
-- 未交付能力的命令**必须已存在且可调用**，行为为 `tier=blocked`、`code=WF_CAPABILITY_UNAVAILABLE`、`facts` 记未交付能力与所属轮次、`exit` 给「等该轮交付」或「改用已交付路径」。不存在的命令不得在文档与 skill 中宣称。
+- **轮次串行门禁（设计稿 §8.2）**：第一轮未完成时（三夹具与五条最小验证的适用场景未达到各自预期结果——仅有失败记录不算完成，或依赖后续轮次的场景行未按设计稿 §8.1 的轮次归属登记为「等该轮交付」；审查链路既不可用也无不可用留痕；dogfood 未完成轻量闭环与一次中断恢复），第二轮的任何实现动作不得开始——`definition`/`run`/`dep`/`task-rework`/`task-replace` 已随 2026-11-12 交付解封（该门禁对已交付项不再适用）；只允许文档、设计与计划活动。「人尚未安排 dogfood」不是豁免理由；要改这条门禁本身，须按设计稿 §0 的维护协议改判据并经独立复审。
+- **能力桩机制已于 2026-12-05 人裁撤回**：命令面不再有“未交付”桩，发行清单不再携带 `delivery_round`，安装自检只核“声明 ↔ 入口”一致。上面两条“未交付能力必须已存在且可调用”的要求只作历史记录，新增能力不得再以桩形态落位。
 
 ### 6.2 逐条落点（D01–D38）
 
@@ -898,12 +897,14 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 | 策展清单与读取留痕 | `wflib/curation.py`、`wflib/spec.py` | 持久策展 + 会话侧车 |
 | 归档与终态 | `wflib/tasks.py::cmd_archive` | 目录移动 + 终态 + 提交后只读派生 |
 
-### 6.4 第二轮与第三轮单列（未交付前只报告能力不可用）
+### 6.4 第二轮与第三轮单列（历史记录；能力桩机制已于 2026-12-05 撤回）
 
 | 轮次 | 条目 | 未交付时的行为 |
 |---|---|---|
 | 第二轮 | 定义准备与静态校验（**2026-11-12 已交付**）、实例创建与推进/暂停/终止（**2026-11-12 已交付**）、挂起复评（**2026-11-12 已交付**）、步骤人判与略过、自动建任务与顺序边（**建删边 `dep` 2026-11-12 已交付**）、返工/替换/建删边、挂起复评、**巡检的「需人工比对」清单与 `author` 复核顺序（D24 的两个治理输出）——2026-11-12 已交付**、**`.wf/out-of-scope/` 知识拒绝项（D24 的另一延期子项，2026-11-12 人裁 A 由第三轮提前到本轮并已交付）**（~~wf 自签发身份路径~~ **已于 2026-11-08 随自动身份模式交付，不属本轮**，见本节后「身份路径」段与机制稿 §1.4） | `definition`/`run`/`dep`/`task-rework`/`task-replace`/`task-reassess` 返回 `WF_CAPABILITY_UNAVAILABLE`，facts 记「第二轮交付」，exit 记「等第二轮」；已可用的单任务放弃路径照常走 `task-abandon`。**身份路径已交付（2026-11-08）**：`provider=wf` 由入口在执行边界上派生并自动签发 `issued_id`（附件承载 activation），显式 wf 信封按设计拒绝（`WF_IDENTITY_UNRESOLVED` + 两条出口）；解析不出执行边界的形态（无锚点宿主、容器逐命令、leader 先死）按 `WF_CAPABILITY_UNAVAILABLE` 阻断，不得由模型自行签发 id 绕过 |
 | 第三轮 | 正式发行引用与清单解析（D22 的升级侧）、~~`.wf/out-of-scope/` 知识拒绝项~~（**2026-11-12 提前到第二轮并已交付**）、完整升级/卸载生命周期（D31，含三方升级矩阵与卸载覆盖验收）、`upgrade --apply` 与 `uninstall --purge` 的令牌路径（D28）、落点表全部适用分支验收（D33）、全部资产修复验收（D09） | **2026-11-22 随 0.1.5 交付**：`install.py --upgrade` 三方匹配、`--export-deviations` 只读导出、`uninstall --purge` 与 `upgrade --apply` 的令牌路径均已实现；未交付前的旧行为（`upgrade` 返回 `WF_CAPABILITY_UNAVAILABLE`、uninstall 只做开发态退出）仅作历史记录。**`install.py` 的首次安装不在此列**：它已在首轮交付并通过 `p5_f0` 实跑（2026-11-05 人裁） |
+
+> 下表的“未交付时的行为”列只作历史记录。2026-12-05 人裁撤回能力桩机制后，命令面不再有“未交付”桩，发行清单不再携带 `delivery_round`；`WF_CAPABILITY_UNAVAILABLE` 只保留给真实的系统/格式/资产能力缺失。
 
 **首轮与复评触发的关系**：机制稿 §5.3、§5.4 要求每次归档持久化核实成功、以及每次启动校验通过后触发挂起复评。首轮不会出现挂起任务（挂起源于返工，属第二轮），因此这两处触发在首轮按**空挂起集合**处理：直接通过、不写记录、不产生待决项，也不得返回 `WF_CAPABILITY_UNAVAILABLE`（否则每次归档/启动都会留下无法补做的待复评）。`task-reassess` 的完整路径与有挂起任务时的复评属第二轮（**2026-11-12 已交付**：单任务复评、未挂起幂等；启动/归档触发面只报告挂起事实）。
 

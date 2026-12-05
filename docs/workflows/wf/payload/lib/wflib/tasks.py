@@ -404,29 +404,6 @@ def validate_plan_block(block):
     return errors
 
 
-def definition_human_ids(execution):
-    """执行契约（定义固定快照）拥有的人签对象 id。
-
-    组成：步骤/动作人判点、动作 id、步骤直接验收（空 `verification_ids`）——最后一项会
-    镜像进 plan.acceptance，但它的**出处是定义**，改 PRD 会违反镜像（r7 审查 #26 证据 B）。
-    """
-    ids = []
-    execution = execution or {}
-    for point in execution.get("human_points") or []:
-        if isinstance(point, dict) and point.get("id"):
-            ids.append(str(point["id"]))
-    for entry in execution.get("actions") or []:
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("id"):
-            ids.append(str(entry["id"]))
-        for point in entry.get("human_points") or []:
-            if isinstance(point, dict) and point.get("id"):
-                ids.append(str(point["id"]))
-    ids.extend(step_acceptance_ids(execution))
-    return ids
-
-
 def step_acceptance_ids(execution):
     """步骤直接验收（空 `verification_ids`）的 id：定义声明、镜像进 plan.acceptance。"""
     ids = []
@@ -1971,7 +1948,7 @@ def archive_precheck(ctx, task):
     ① `final_gate_nonstep(ctx, task, ignore_action_id=<当前动作>)`（含 ⑥ 的 C3）；
     ② `evaluate(ctx, task, "before_archive", rule_version=…)` 先按 `id` 排除
        `task.changes-persisted`，再取 `status == "missing"` 的条目必须为空
-       （`evaluate` 对每个适用步骤都返回条目、`status ∈ {missing, completed, reused, satisfied}`，
+       （`evaluate` 对每个适用步骤都返回条目、`status ∈ {missing, completed, satisfied}`，
        "列表为空"是错的判据）；
     ③ 授权覆盖：本任务的未提交工作 `pending ⊄ 本次提交路径集` → `WF_WIP_UNRESOLVED`。
 
@@ -4557,23 +4534,6 @@ def cmd_task_start(ctx, args):
 # --------------------------------------------------------------------------
 # 命令：task-replan / task-pause / task-resume
 # --------------------------------------------------------------------------
-
-
-def _load_decision_list(path):
-    """读 Decision 文件（对象或数组），核必需字段。"""
-    payload = records.load_json(path)
-    if payload is None:
-        raise TaskError("WF_PATH_INVALID", {"reason": "decision file missing", "path": path})
-    items = payload if isinstance(payload, list) else [payload]
-    required = ("source", "at", "subject", "object_digest", "choice", "reason")
-    for item in items:
-        if not isinstance(item, dict):
-            raise TaskError("WF_RECORD_INVALID", {"reason": "decision must be an object"})
-        missing = [key for key in required if key not in item]
-        if missing:
-            raise TaskError("WF_RECORD_INVALID", {"reason": "decision missing fields", "missing": missing,
-                                                  "hint": "object_digest 填当前 PRD 摘要或 plan.version"})
-    return items
 
 
 def _combined_replan_invalidate(ctx, path, task, holder, decision, task_id):
@@ -8474,14 +8434,6 @@ def rework_set(root, task_id):
     return members
 
 
-def reassess_write_right(ctx):
-    """复评的写权事实：`(是否本会话持有, facts)`（机制稿 §6.2「未持权只报告待复评」）。"""
-    record = ctx.writer() or {}
-    holder = record.get("holder") or {}
-    mine = record.get("state") == "held" and holder.get("id") == ctx.key()
-    return mine, {"writer_state": record.get("state"), "writer_holder": holder.get("id")}
-
-
 def pause_suspend_refusal(task, suffix):
     """暂停/挂起的恢复顺序（单一实现）：挂起先复评，暂停再恢复。
 
@@ -8532,7 +8484,7 @@ def reassess_problems(root, task):
 def cmd_task_reassess(ctx, args):
     """挂起复评（机制稿 §6.2）：条件逐条核，满足则清 `suspended`（保留 `paused`）。
 
-    未持写权只报「待复评」，不夺权；条件不满足不是失败——那正是"还在等返工"的正常状态，
+    写权只作诊断事实，不阻断本入口；条件不满足不是失败——那正是"还在等返工"的正常状态，
     所以返回 `waiting` 与逐条事实，而不是造一个原因码。
     """
     from . import lock
@@ -8540,31 +8492,16 @@ def cmd_task_reassess(ctx, args):
     task_id = args.value("--task")
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-reassess requires --task <id>"})
-    # 十六轮审查 a-4：先核绑定身份（绑定错仍拒绝），但**写权要求后移**——
-    # bind_task_for_write 内含 require_held，未持权调用者会在"待复评"分支之前被拒，
-    # 使机制稿 §6.2 承诺的只读报告不可达。未持权时按只读路径报告待复评；
-    # 实际写入前（锁内）才 require_held。
+    # 先核绑定身份（绑定错仍拒绝）；写权要求后移到锁内（实际写入前 require_held）。
     from . import session as session_mod
 
     binding = session_mod.load_binding(ctx.root, ctx.key())
     if not binding:
         raise TaskError("WF_BINDING_MISMATCH", {"reason": "no binding", "session_key": ctx.key()},
                         next_="先 `bind --task <id>` 选择对象（既有对象），或 `task-new` 新建")
-    # 2026-12-04 人裁：写权是诊断事实，复评不再要求持有——直接进入写路径；
-    # 未持权不再退回“只报告待复评”（那会给出无人可执行的出口）。
-    _mine_early, writer_facts = reassess_write_right(ctx)
+    # 2026-12-04 人裁：写权是诊断事实，复评不再要求持有——直接进入写路径，
+    # 锁内仍按绑定与复评条件核对。
     bind_task_for_write(ctx, task_id)
-    mine, holder = True, None
-    if not mine:
-        current = records.load_json(os.path.join(_require_task_dir(ctx, task_id), "task.json"))
-        return codes.result(
-            "WF_OK",
-            object={"id": task_id, "name": current.get("title")},
-            position_=codes.position(scope="task", phase=current.get("phase"), task_id=task_id),
-            next_="写权不在本会话：只报告待复评，由持有写权的会话补做（不影响已成立的归档）",
-            facts={"reassessed": False, "waiting": True, "pending_reassessment": True,
-                   **writer_facts,
-                   "conditions": reassess_problems(ctx.root, current)})
     with lock.acquire(ctx.root, holder_hint="task-reassess"):
         holder = require_held_for(ctx, task_id)[1]
         path = _require_task_dir(ctx, task_id)

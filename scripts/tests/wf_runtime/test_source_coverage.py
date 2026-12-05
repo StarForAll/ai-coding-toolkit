@@ -128,6 +128,9 @@ DECLARED_UNVERIFIED = {
     "r63_tests": "同上（R63 日志遮罩用例的 notes 改为按当前摘要写盘）；候选审计待发行批次重跑",
     "r75_tests": "同上（R75 的 notes 改为按当前摘要写盘）；候选审计待发行批次重跑",
     "r87_tests": "同上（R89 受控回 Check 用例的 notes 改为按当前摘要写盘）；候选审计待发行批次重跑",
+    "r59_tests": "2026-12-05 收敛轮：删除与产品开工判据重复的 `writer.blocking_receipts` 断言"
+                 "（审计 F7：产品判据是 tasks._block_overlapping_maintenance）；套件字节变更，"
+                 "候选审计待发行批次重跑",
 }
 
 

@@ -355,7 +355,6 @@ class SelfCheckDeviationTest(unittest.TestCase):
         (self.target / ".wf/bin").mkdir(parents=True)
         (self.target / ".wf/bin/wf.py").write_text("# fixture\n", encoding="utf-8")
         self.manifest = {
-            "delivery_round": 1,
             "assets": [{"source_path": "wf-release/lib/wflib/session.py",
                         "target_class": "project_wf", "target_relative": self.rel,
                         "kind": "lib", "required": True, "file_kind": "file",
@@ -435,7 +434,6 @@ class UpgradeApplyTest(unittest.TestCase):
         repair.write_text("local deviation\n", encoding="utf-8")
         self.manifest = {
             "version": "0.1.5",
-            "delivery_round": 1,
             "compatibility": {"rules_digest": "sha256:rules"},
             "gitignore_managed": {"begin_marker": "# wf-managed-v1", "end_marker": "# wf-managed-end",
                                   "lines": ["/.wf/.runtime/"]},

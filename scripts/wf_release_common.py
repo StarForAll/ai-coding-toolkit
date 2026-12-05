@@ -272,7 +272,6 @@ def build_required_steps(source_root=SOURCE_ROOT):
                 "mode": step["mode"],
                 "applies": spec["applies"],
                 "due": spec["due"],
-                "delivery_round": spec["delivery_round"],
             }
         )
     if not parsed and not specs:
@@ -571,10 +570,6 @@ def build_manifest(version, dev_manifest, source_root=SOURCE_ROOT):
     manifest = {
         "schema_version": 1,
         "version": version,
-        # 交付轮次（2026-11-05 人裁 B）：安装自检按"清单声明的当前交付集"判可达；
-        # 每步的交付轮次落在 required_steps 条目内并因此进入 rules_digest，
-        # 本顶层字段只表达"这份清单交付到第几轮"，不参与摘要（改它必伴随步骤变化或版本递增）。
-        "delivery_round": gates.CURRENT_DELIVERY_ROUND,
         "compatibility": compatibility_block(dev_manifest),
         "assets": assets,
         "required_steps": required_steps,

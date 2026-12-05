@@ -168,18 +168,6 @@ def _anchor_part_names(ctx, task):
         return None
 
 
-def required_unverified_items(ctx, task):
-    """required 且未结案的验收项（S5b/4.9）。
-
-    **单向依赖**：judgments → projection，projection **不得**回头 import skeleton，
-    否则会形成 `skeleton → required_unverified → open_items → skeleton` 的环
-    （此前靠 `except Exception` 兜底，结果是算 199 层、3.67 秒、返回空列表）。
-    """
-    from . import projection as projection_mod
-
-    return projection_mod.required_unverified(ctx, task)
-
-
 def _iter_all_tasks(ctx):
     from . import tasks as tasks_mod
 

@@ -111,26 +111,6 @@ def pending(record):
     return None
 
 
-def is_done(action) -> bool:
-    return bool(action) and action.get("state") == "done"
-
-
-def step_done(action, step_id: str):
-    """推进一步：把该步骤标 done，`next_step` 指向下一个步骤 id。"""
-    steps = [dict(item) if isinstance(item, dict) else {"id": item, "state": "pending"}
-             for item in action.get("steps") or []]
-    ids = [str(item.get("id")) for item in steps]
-    if step_id not in ids:
-        raise ValueError(f"unknown step: {step_id}")
-    index = ids.index(step_id)
-    steps[index]["state"] = "done"
-    action = dict(action)
-    action["steps"] = steps
-    action["next_step"] = ids[index + 1] if index + 1 < len(ids) else None
-    action["state"] = "applying"
-    return action
-
-
 def complete(action, summary=None):
     action = dict(action)
     # 收尾即"全部步骤完成"：状态与步骤不再各说一套
@@ -148,17 +128,3 @@ def fail(action, failure: str):
     action["state"] = "applying"
     action["result"] = {"summary": None, "failure": failure}
     return action
-
-
-def reentry_state(record) -> str:
-    """整体重入观察（机制稿 §5.2 四态）。"""
-    action = current(record)
-    if not action:
-        return "none"
-    if action.get("state") == "done":
-        return "done"
-    if action.get("state") == "persist_pending":
-        return "persist_pending"
-    if action.get("state") in ("prepared", "applying"):
-        return "resumable"
-    return "recovering"

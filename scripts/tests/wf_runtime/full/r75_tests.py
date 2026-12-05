@@ -184,16 +184,15 @@ rec("3c 消费 spec_reclaim_tasks", "reclaim_threshold=5",
     (governance.get("spec_usage") or {}).get("reclaim_threshold") == 5)
 
 # ---- 4. 锁存活探测 ----
-alive, lock_facts = wf_lock.verify_holder(F)
 mark = wf_lock.holder_mark(F)
-rec("4 无持锁时不误报存活", "存活判定有明确事实", f"alive={alive} mark={bool(mark)}",
-    isinstance(alive, bool) and isinstance(lock_facts, dict))
+rec("4 无持锁时没有持有者标记", "mark=None", bool(mark), mark is None)
 with wf_lock.acquire(F, holder_hint="R75") as handle:
-    inside_alive, inside_facts = wf_lock.verify_holder(F)
+    inside_mark = wf_lock.holder_mark(F) or {}
+    inside_state = wf_lock.proc_state(inside_mark.get("pid")) if inside_mark.get("pid") else ("missing", None)
     handle.release()
-rec("4b 持锁期间探测到存活进程", "alive=True 且 pid 匹配",
-    f"alive={inside_alive} pid={inside_facts.get('pid')}",
-    inside_alive is True and bool(inside_facts.get("pid")))
+rec("4b 持锁期间登记存活进程", "state=running 且 pid 匹配",
+    f"state={inside_state[0]} pid={inside_mark.get('pid')}",
+    inside_state[0] == "running" and str(inside_mark.get("pid")) == str(os.getpid()))
 rec("4c 探测不改动锁文件", "标记仍在", bool(wf_lock.holder_mark(F)) or not os.path.exists(os.path.join(F, ".wf-lock")),
     True)
 

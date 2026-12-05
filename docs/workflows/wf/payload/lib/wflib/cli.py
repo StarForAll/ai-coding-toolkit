@@ -970,12 +970,6 @@ def _check_layout(root):
         )
 
 
-def _binding_for(ctx):
-    key = ctx.key()
-    record = session_mod.load_binding(ctx.root, key)
-    return key, record
-
-
 def _position_for(record, scope):
     if not record:
         return codes.position(scope=scope)
@@ -2754,27 +2748,6 @@ def wip_blockers(root, exclude_id=None, exclude_scope=None):
     return blocked
 
 
-def _requester_touch_paths(ctx, object_ref):
-    """已批准任务的触碰面；未批准/读不到时 None（按原规则阻断）。"""
-    from . import tasks as tasks_mod
-    obj = object_ref or {}
-    task = None
-    if obj.get("kind") == "task":
-        task = tasks_mod.load_task(ctx.root, obj.get("id"))
-    elif obj.get("kind") == "run":
-        from . import runs as runs_mod
-        run = runs_mod.load_run(ctx.root, obj.get("id"))
-        cursor_task = ((run or {}).get("cursor") or {}).get("task_id")
-        if cursor_task:
-            task = tasks_mod.load_task(ctx.root, cursor_task)
-    if not isinstance(task, dict) or not (task.get("plan") or {}).get("approval"):
-        return None
-    try:
-        return tasks_mod.approved_touch_paths(task)
-    except Exception:  # noqa: BLE001 — 读不到就按原规则阻断，不猜
-        return None
-
-
 def _require_instance_match(ctx, binding):
     """实例标识与身份能力状态：缺失/不同/未核实都不继续依赖它的写入（机制稿 §1.4）。"""
     carried = (ctx.session(required=False) or {}).get("instance_id")
@@ -3154,8 +3127,8 @@ def _handover_begin(ctx, args):
                         "holder": (_real.get("holder") or {}).get("id")},
                        next_="交接由**当前持有者**发起；不持有写权时直接继续写即可，无需交接")
     # 2026-12-05 人裁 ②(a)：把“交接前是否已保存进度”提到接收方 key 校验之前——
-    # 对使用者更有用（“先暂停”比“接收方没附件”可执行）；顺序前置后
-    # `--allow-unverified-receiver` 失去用途，已一并删除。
+    # 对使用者更有用（“先暂停”比“接收方没附件”可执行）。`--allow-unverified-receiver`
+    # 仍是附件与绑定守卫的显式承担入口，不随顺序调整删除。
     from . import tasks as _tasks_mod
     _scope_obj = ((_real.get("holder") or {}).get("scope") or {}).get("object") or {}
     if _scope_obj.get("kind") == "task":
@@ -3183,10 +3156,6 @@ def _handover_begin(ctx, args):
     # “没有附件（可能抄错）”而不是“必须是 64 位小写 hex”，把排查引到错误方向。
     # 形态已在入口核过（2026-12-05 盲审 r57：把 key 校验提到决定文件之前），
     # 这里保留存在性/绑定核验。
-    _problem = None
-    if _problem:
-        raise CliError("WF_USAGE_INVALID", _problem,
-                       next_="核对接收方 key 的形态（64 位小写十六进制）后重发 begin")
     attachment_state = _receiver_attachment_fact(ctx, receiver)
     if attachment_state == "absent" and not args.flag("--allow-unverified-receiver"):
         raise CliError("WF_USAGE_INVALID",
@@ -3213,6 +3182,7 @@ def _handover_begin(ctx, args):
                         "receiver_object": _receiver_binding.get("object"),
                         "exits": ["核对接收方 key：让接收方在它自己的会话运行 enable --json 后原样转抄",
                                   "确认这就是你要的接收方（例如旧轮换会话）时，重跑并加 "
+                                  "--allow-unverified-receiver；"
                                   "确实要交给它：让它先结束手上的对象（或换一个未绑定的会话）"]},
                        next_="核对接收方 key：绑定在别的对象上的会话不能当接收方")
     # 接收前更正接收者：发起方在 recovering 中重发 begin 只改 handover 的接收 key/决定，
@@ -3223,11 +3193,6 @@ def _handover_begin(ctx, args):
         handover = record.get("handover") or {}
         if handover.get("from") != ctx.key():
             raise writer_busy_error(record, caller=ctx.key())
-        key_problem = handover_receiver_key_problem(receiver)
-        if key_problem:
-            raise CliError("WF_USAGE_INVALID", key_problem,
-                           next_="从接收方 `enable --json` 的 facts.session_key 原样转抄"
-                                 "（64 位小写十六进制），再用正确 key 重发 begin 更正")
         object_ref = handover.get("object_or_preparation") or {}
         binding = session_mod.load_binding(ctx.root, ctx.key())
         if binding:
@@ -3282,14 +3247,9 @@ def _handover_begin(ctx, args):
         if problem:
             raise CliError("WF_BINDING_MISMATCH", problem,
                            next_="核对写权作用域：未绑定会话只能交接准备范围")
-    # 接收 key 形态校验对所有对象形态统一前置（2026-12-01 F3：此前只在 task 分支内，
+    # 接收 key 形态校验在入口统一前置（2026-12-01 F3：此前只在 task 分支内，
     # preparation 对象的首次 begin 不校验，打错的 key 直接进入 recovering 交接中间态）。
     # 放在对象核验之后、idle 拒绝之前：对象级语义出口（未保存进度/已归档）仍优先。
-    key_problem = handover_receiver_key_problem(receiver)
-    if key_problem:
-        raise CliError("WF_USAGE_INVALID", key_problem,
-                       next_="从接收方 `enable --json` 的 facts.session_key 原样转抄"
-                             "（64 位小写十六进制）；确认后重跑 begin")
     # （进度前置检查已上移到持有者核验之后，见上）
     if ctx.writer().get("state") == "idle":
         raise CliError("WF_WRITER_BUSY",
@@ -4215,19 +4175,6 @@ def _task_command(name):
     return handler
 
 
-def _unavailable(round_no, capability):
-    def handler(ctx, args):
-        from . import assets
-
-        raise assets.CapabilityUnavailable(capability, round_no)
-
-    # 交付轮次标记（机制/实现 2026-11-05 人裁 B）：安装自检据此判定
-    # "清单声明本轮已交付、但承接命令仍是桩" 的情形，不再只核对命令名存在。
-    handler.wf_delivery_round = round_no
-    handler.wf_capability = capability
-    return handler
-
-
 def _review_command(kind):
     def handler(ctx, args):
         from . import review as review_mod, tasks as tasks_mod
@@ -4911,6 +4858,9 @@ COMMAND_HELP = {
                                  "--decision": "begin：交接决定文件（必填；五字段 source/at/subject/choice/reason；"
                                                "object_digest 不要求——交接对象由写权作用域固定，写了也不消费；"
                                                "choice/subject 建议写清接收会话标识；accept 只核接收者、不收该旗标）",
+                                 "--allow-unverified-receiver": "begin：接收方在本项目无附件、或该 key 已有别的绑定时，"
+                                                                "显式承担不可核的转抄风险（默认拒绝并要求先核对接收方 "
+                                                                "`status --short` 的 handover_for_me）",
                                                                 }, 
                         "example": "wf.py writer-handover begin --to \"<session-key>\" --decision \"handover.json\" --json"},
     "task-pause": {"purpose": "受控暂停任务（挂起点等实际答复）",
@@ -6357,12 +6307,6 @@ def main(argv=None):
         payload = dispatch(ctx, argv)
     except CliError as exc:
         payload = exc.result()
-    except assets.CapabilityUnavailable as exc:
-        payload = codes.result(
-            "WF_CAPABILITY_UNAVAILABLE",
-            next_=f"等第 {exc.round_no} 轮交付，或改用已交付路径",
-            facts=dict(exc.facts, capability=exc.capability, round=exc.round_no),
-        )
     except records.RecordInvalid as exc:
         # carries_id（load_task 的目录名/id 错配）给结构化出口；其余 RecordInvalid
         # 原因（duplicate/unreadable 等）不扩权，保持纯 reason（2026-11-21）。

@@ -123,16 +123,6 @@ class ChainHeadTrailerTest(unittest.TestCase):
         self.assertIn("_chain_trailer(task)", source)
         self.assertGreaterEqual(source.count("wf-chain-head"), 1)
 
-    def test_check_reports_missing_trailer_instead_of_guessing(self):
-        class Ctx:
-            root = str(REPO)
-
-        facts = projection.chain_head_check(Ctx(), {"_record_path": "scripts"})
-        self.assertTrue(facts["available"])
-        self.assertFalse(facts["anchored"])
-        self.assertIn("wf-chain-head", facts["reason"])
-
-
 class CommitClassificationTest(unittest.TestCase):
     """K9 的提交三态解析：记录分隔必须与 git 输出对齐（旧实现把多条压成一条）。"""
 

@@ -159,8 +159,8 @@ def local_branches(root):
 def branch_source_findings(target, relative_paths):
     """安装期分支来源核对（设计稿 §7.1）：当前分支缺失、但其他本地分支存在的同名路径。
 
-    自含实现：`install.py` 不导入框架运行时（发行根安装时尚无 `.wf/lib`）；
-    语义与 `wflib/assets.py::branch_source_check` 一致——只报「工作树缺失且其他分支存在」的路径，
+    自含实现：`install.py` 不导入框架运行时（发行根安装时尚无 `.wf/lib`）；本函数是分支
+    来源核对的唯一落地判据——只报「工作树缺失且其他分支存在」的路径，
     不存在于任何分支的路径不算发现（正常首次投放即如此）。
     """
     findings = []
@@ -641,13 +641,9 @@ def runtime_support(target):
         "import json, sys;"
         f"sys.path.insert(0, {lib!r});"
         "from wflib import gates, cli;"
-        "stubs = {name: getattr(handler, 'wf_delivery_round', None)"
-        " for name, handler in cli.COMMANDS.items()};"
         "print(json.dumps({'supported': sorted(gates.supported_keys()),"
         " 'handlers': gates.HANDLERS, 'commands': sorted(cli.COMMANDS),"
-        " 'external_handlers': list(getattr(gates, 'EXTERNAL_HANDLERS', ())),"
-        " 'delivery_round': getattr(gates, 'CURRENT_DELIVERY_ROUND', None),"
-        " 'stub_rounds': {name: rnd for name, rnd in stubs.items() if isinstance(rnd, int)}}))"
+        " 'external_handlers': list(getattr(gates, 'EXTERNAL_HANDLERS', ()))}))"
     )
     try:
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
@@ -805,31 +801,6 @@ def self_check(target, manifest, skill_roots, installation=None, intentional_mis
                 problems.append({"required_step": step_id, "reason": "no fixed handler entry"})
             elif handler not in commands | bootstrap | external:
                 problems.append({"required_step": step_id, "reason": f"handler entry missing: {handler}"})
-        # 交付轮次可达（2026-11-05）：声明的当前交付集内，承接命令不得是能力不可用桩。
-        current_round = manifest.get("delivery_round")
-        if (not isinstance(current_round, int) or isinstance(current_round, bool)
-                or current_round <= 0):
-            problems.append({"required_step": "manifest.delivery_round",
-                             "reason": "missing or invalid; cannot decide delivery reachability"})
-        else:
-            stub_rounds = support.get("stub_rounds") or {}
-            for step in manifest.get("required_steps") or []:
-                step_id = step.get("id") or ""
-                declared_round = step.get("delivery_round")
-                if (not isinstance(declared_round, int) or isinstance(declared_round, bool)
-                        or declared_round <= 0):
-                    problems.append({"required_step": step_id, "reason": "delivery_round missing or invalid"})
-                    continue
-                if not step_id.startswith("control."):
-                    continue
-                handler = support.get("handlers", {}).get(step_id)
-                stub_round = stub_rounds.get(handler)
-                if stub_round is not None and declared_round <= current_round:
-                    problems.append({
-                        "required_step": step_id,
-                        "reason": (f"declared delivered in round {declared_round} but `{handler}` "
-                                   f"is a capability stub (round {stub_round})"),
-                    })
     if not os.path.isfile(os.path.join(target, ".wf/bin/wf.py")):
         problems.append({"missing": ".wf/bin/wf.py"})
     return problems
@@ -3064,14 +3035,6 @@ def plan_writes(target, skill_roots, manifest):
 
 
 
-
-def _evidence_entry(item):
-    """`kind=<种类>;ref=<观察引用>;by=<声明人>` → 证据条目（与 dev-deploy 同解析）。"""
-    fields = dict(part.split("=", 1) for part in str(item).split(";") if "=" in part)
-    entry = {"declared_by": fields.get("by", "human preview"),
-             "kind": fields.get("kind"),
-             "ref": fields.get("ref")}
-    return {key: value for key, value in entry.items() if value}
 
 OBSERVATION_KINDS = ("compaction", "reentry", "new-session", "transport")
 

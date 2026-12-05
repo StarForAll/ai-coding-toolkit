@@ -69,18 +69,12 @@ sync_journal()
 states = {item["operation"]: item["state"] for item in wf_tasks.task_receipts(F)}
 rec("R59 未提交时为待提交", "applied_pending_commit", states.get("probe-op-1"),
     states.get("probe-op-1") == "applied_pending_commit")
-rec("R59 待提交计入重叠阻断", "非空",
-    len(__import__("wflib.writer", fromlist=["writer"]).blocking_receipts(wf_tasks.task_receipts(F), ["pkg/m.txt"])),
-    bool(__import__("wflib.writer", fromlist=["writer"]).blocking_receipts(wf_tasks.task_receipts(F), ["pkg/m.txt"])))
 
 # 提交回执与全部登记文件终态 → 读取即派生 persisted
 git("add", "-A"); git("commit", "-qm", "提交回执与登记终态")
 states = {item["operation"]: item["state"] for item in wf_tasks.task_receipts(F)}
 rec("R59 完整提交后派生 persisted", "persisted", states.get("probe-op-1"),
     states.get("probe-op-1") == "persisted")
-rec("R59 不再计入门禁重叠", "空",
-    len(__import__("wflib.writer", fromlist=["writer"]).blocking_receipts(wf_tasks.task_receipts(F), ["pkg/m.txt"])),
-    not __import__("wflib.writer", fromlist=["writer"]).blocking_receipts(wf_tasks.task_receipts(F), ["pkg/m.txt"]))
 rec("R59 工作区干净", "", git("status", "--porcelain"), git("status", "--porcelain") == "")
 writer_now = json.load(open(writer_path, encoding="utf-8"))
 rec("R59 回执本身未被改写（不写 writer）", "result 仍是 applied_pending_commit",
