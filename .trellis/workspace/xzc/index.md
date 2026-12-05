@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-8.md`
-- **Total Sessions**: 433
+- **Total Sessions**: 434
 - **Last Active**: 2026-12-05
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-8.md` | ~1777 | Active |
+| `journal-8.md` | ~1799 | Active |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
 | `journal-5.md` | ~1974 | Archived |
@@ -36,6 +36,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 434 | 2026-12-05 | wf 控制流收敛：会话写权退役与悬空机制清理 | `1378ff4a` | `main` |
 | 433 | 2026-12-05 | wf 并行写收敛：撤除项目级单写者保护 | `19f58101` | `main` |
 | 432 | 2026-12-05 | 收敛 wf 不可达控制流（审计 2026-12-05 复核） | `e8bd1025` | `main` |
 | 431 | 2026-12-05 | wf 控制流可达性审计与场景收敛规则 | `8d3dc287`, `d6b13e55` | `main` |

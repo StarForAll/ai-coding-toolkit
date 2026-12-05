@@ -1775,3 +1775,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 434: wf 控制流收敛：会话写权退役与悬空机制清理
+<!-- trellis-session: v=2 fp=3e69f4fab7dd2924 -->
+
+**Date**: 2026-12-05
+**Task**: wf 控制流收敛：会话写权退役与悬空机制清理
+**Branch**: `main`
+
+### Summary
+
+按 dogfood 实测（traffic_monitor 0.0.7，4 份会话日志）与两轮独立审查的可验证证据，对 docs/workflows/wf 做结构性收敛。批 1：会话写权退役（holder/generation/handover/action/write_mark 不再参与判定），意图迁到会话侧车，write_scope 成唯一实例/绑定门禁（7 项逐项回退注入验证），审查四入口在命令层核绑定，删 writer 命令面；维护互斥（maintenance_acquire/bump/release）保留——与会话单写者不是同一件事。批 2：执行器确认记录全链移除（没有写者）、sampling 墓碑与 20 个夹具调用点删除、§1.1 抽样例外、instance-flow 判死复位漂移；驳回两项死码判断（WF_PREVIEW_STALE/WF_RELEASE_CONFLICT 由 repair/安装器产生）。批 3：开工验证 manual 项补 definition_digest（此前恒判过期导致锁外预跑全废）、归档日志回执与 --include-check-logs 同源（人裁 E-2）。批 4：wf-start 补已终态、K6 五类收敛为指针、固定清单措辞、code-review 去仪式化。批 5：框架缺陷隔离态 task-isolate（证据+项目树外补丁+人签；非终态；两个出口）。验证：设计机检绿（定义/消费 100%，二值 93/93，三档 14/14）、skills 校验绿、全量套件相对基线零回归（基线 18 项既有红不变）。遗留：candidate-audit.json 与 wf-release 生成树需在发版批次重生成（同版号换内容构成发行身份冲突）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1378ff4a` | refactor(wf): 会话写权退役、悬空机制清理、行为缺陷与指引对齐 |
+
+### Status
+
+[OK] **Completed**
