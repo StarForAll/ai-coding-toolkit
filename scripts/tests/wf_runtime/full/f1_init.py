@@ -51,7 +51,7 @@ rc, payload, out = wf(["task-new", "--kind", "initialize", "--title", "初始化
 payload = step("task-new", rc, payload)
 task_id = payload["facts"]["task_id"]
 task_dir = os.path.join(F, payload["facts"]["directory"])
-generation = payload["facts"]["generation"]
+# 2026-12-05：写权代次退役（`facts.generation` 不再产出）；夹具不再携带该输入。
 
 prd = '''# 初始化项目基线
 
@@ -115,7 +115,7 @@ approve = [
 ]
 json.dump(approve, open(wfdrive.temp("decision_approve_init.json"), "w"), ensure_ascii=False, indent=2)
 
-inputs = {"generation": generation, "complexity": "light",
+inputs = {"complexity": "light",
           "downgrade": {"reason": "初始化任务只生成骨架文件，不触碰既有治理面与外部契约",
                         "evidence": "治理面块随本任务首次生成且 paths 为空；不修改业务代码与依赖"}}
 rc, payload, _ = wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("decision_approve_init.json"), "--json"],
@@ -176,9 +176,6 @@ payload = step("task-knowledge", rc, payload)
 
 grant_paths = [item["path"] for item in files]
 # 归档前置（v42 §0.2）：试点期抽样必须在收工前冻结并落盘，否则 task.sampled 门禁会阻断
-rc, payload, _ = wf(["sampling", "pick", "--task", task_id, "--freeze", "--json"], inputs)
-payload = step("sampling pick", rc, payload)
-print("   sampling:", json.dumps((payload.get("facts") or {}).get("selection") or {}, ensure_ascii=False)[:300])
 
 archive_decisions = [
     {"source": "human terminal (session A)", "at": "2026-11-03T01:20:00.000000Z",

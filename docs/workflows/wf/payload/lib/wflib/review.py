@@ -3120,6 +3120,11 @@ def _require_held_for_task(ctx, task):
 
     review 的四个入口（launch/import/accept-unknown/decide）都作用在任务上，实例内任务
     的写权作用域是实例——转发而不是各自写一套 `require_held(task=…)`。
+
+    **会话绑定门禁不在这一层**（2026-12-05，写权降级批 1）：由命令入口
+    （`cli._review_command` / `cmd_review_accept_unknown`）在取锁前调 `tasks.write_scope`。
+    放在这里会让直接调用域函数的场景也被连带要求完整会话事实，混淆了"入口校验"与
+    "判定计算"——`task-check` 的同类门禁同样在 `cmd_task_check` 而非 `check.run_check`。
     """
     from . import tasks as tasks_mod
 

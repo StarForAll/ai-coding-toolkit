@@ -37,6 +37,16 @@ SESSION_UNBOUND_NEXT = "人显式选择对象：task-new、bind --task，或 run
 STALE_CHECK_NEXT = "检查已失效：先重跑 `wf task-check` 修复并重检，再考虑归档（不要试归档探路）"
 
 
+def isolation_next(task):
+    """框架缺陷隔离态的出口提示（不是终态：不报完成、不报 Check）。"""
+    isolated = task.get("isolated")
+    if not isinstance(isolated, dict):
+        return None
+    return ("任务处于**框架缺陷隔离态**（不是完成）：① 框架修好后 "
+            "`task-isolate --release --decision <人签 choice=解除隔离>` 恢复原任务；"
+            "② 确认放弃用 `task-abandon`（异常归档）。隔离原因与偏离补丁见 facts.task.isolated。")
+
+
 def finish_check_stale_next(task, scope):
     """finish 且旧 Check 失效时的下一步；暂停/挂起交给位置表（恢复优先）。"""
     if not isinstance(task, dict) or task.get("phase") != "finish":
@@ -550,7 +560,7 @@ class Context:
     # 需要 activation 且参与 roots 的写业务命令（§4.2b 四分类）
     ROOTS_COMMANDS = frozenset({
         "task-new", "task-approve", "task-start", "task-check", "stop", "archive",
-        "bind", "writer", "dep", "spec-update", "definition",
+        "bind", "dep", "spec-update", "definition",
         "run", "baseline-apply", "task-knowledge", "review-launch", "review-import",
         "review-decide",
         # 启用入口也是 roots 的**登记通道**（设计稿 §1.3）：C2 阻断的出口指向它，
@@ -851,57 +861,8 @@ def _position_for(record, scope):
     )
 
 
-def _write_mark(ctx, operation, owner, generation, before_head, changed_fields, action):
-    return {
-        "operation": operation,
-        "owner": owner,
-        "generation": generation,
-        "before_head": before_head,
-        "changed_fields": changed_fields,
-        "action_id": action.get("id"),
-        "invocation": {"entry": operation.split(".")[0], "scope_digest": action.get("inputs_digest")},
-    }
-
-
 def _owner_ref(holder):
     return writer_mod.owner_ref(holder.get("kind"), holder.get("id"), holder.get("scope"))
-
-
-def _atomic_writer_action(ctx, record, operation, owner_ref, inputs, steps, mutate, evidence_refs=None):
-    """在 writer 主记录上登记并完成一个状态动作。"""
-    action = actions.new_action(
-        operation,
-        owner_ref,
-        int(record.get("revision", 0)),
-        inputs,
-        steps=steps,
-        head_before=actions.head_of(ctx.root),
-        targets=[{"kind": "writer", "id": "writer"}],
-    )
-    record = dict(record)
-    record["action"] = action
-    writer_mod.save(ctx.root, record)
-    evidence = mutate(record)
-    if evidence is False:
-        raise CliError("WF_PERSISTENCE_FAILED", {"operation": operation})
-    action = actions.complete(action, summary=operation)
-    record = winner = dict(record)
-    winner["action"] = action
-    winner["write_mark"] = _write_mark(
-        ctx,
-        operation,
-        owner_ref,
-        (winner.get("holder") or {}).get("generation"),
-        action.get("head_before"),
-        sorted(list(inputs.keys())),
-        action,
-    )
-    writer_mod.save(ctx.root, winner)
-
-
-# --------------------------------------------------------------------------
-# 只读命令
-# --------------------------------------------------------------------------
 
 
 def cmd_version(ctx, args):
@@ -1046,7 +1007,8 @@ def cmd_status(ctx, args):
                                      # A6 裁定：缺登记摘要的遗留记录不计入 C3 阻断，单列在 status
                                      "legacy_unverifiable": review_mod.legacy_unverifiable(ctx, task)},
                               position=position,
-                              next_=handover_next or finish_check_stale_next(task, short_scope)
+                              next_=(isolation_next(task) or handover_next
+                                     or finish_check_stale_next(task, short_scope))
                               or protocol_mod.states().next_for(
                                   task.get("status"), task.get("phase"),
                                   paused=bool(task.get("paused")), suspended=bool(task.get("suspended")),
@@ -1237,6 +1199,8 @@ def _task_facts(ctx, task):
         "phase": task.get("phase"),
         "paused": task.get("paused"),
         "suspended": task.get("suspended"),
+        # 2026-12-05：框架缺陷隔离态（不是终态）。status 如实报原因与两个出口。
+        "isolated": task.get("isolated"),
         "terminal": task.get("terminal"),
         "title": task.get("title"),
         # 人工验收决定可用它绑定规划版本（等价链归一后的值，不是 plan.version 原文）。
@@ -2128,12 +2092,12 @@ def _resume_bind(ctx, key, session, object_ref, target, kind, record):
 
     目标一律取自意图本身（`normalized_inputs` 固定目标）；请求目标不符即拒绝，
     不允许"用旧意图结案、绑到另一个对象"（机制稿 §5.1/§5.2）。
+
+    2026-12-05（写权降级批 1）：意图读**本会话侧车**，不再读共享 writer.json——
+    侧车天然只被本会话读写，"是不是我的动作"不再需要 holder 判断。
     """
-    action = record.get("action") or {}
+    action = session_mod.load_pending_action(ctx.root, key) or {}
     if action.get("kind") != "session.bind" or action.get("state") == "done":
-        return None
-    holder = record.get("holder") or {}
-    if holder.get("id") != key:
         return None
     intended = [item for item in (action.get("targets") or [])
                 if isinstance(item, dict) and item.get("kind") in ("task", "run")]
@@ -2170,10 +2134,7 @@ def _resume_bind(ctx, key, session, object_ref, target, kind, record):
         current_task=_runtime_current_task(ctx, kind, target),
         cursor=None,
     )
-    done = actions.complete(action, summary="session.bind")
-    record = dict(record)
-    record["action"] = done
-    writer_mod.save(ctx.root, record)
+    session_mod.clear_pending_action(ctx.root, key)
     return ok(
         facts={"binding": binding, "resumed": True},
         position=codes.position(scope=object_ref.get("kind"), task_id=target),
@@ -2301,52 +2262,21 @@ def cmd_bind(ctx, args, kind="task"):
         resumed = _resume_bind(ctx, key, session, object_ref, target, kind, record)
         if resumed is not None:
             return resumed
-        # 2026-12-04 人裁：写权是诊断事实，**不是绑定/创建的前置**——别的会话持有写权、
-        # 或交接中间态都不再阻断本会话绑定自己的对象（绑定是会话侧记录，不动他人写权）。
-        # 只有写权空闲时才顺带授予；已持有/中间态一律只建绑定。
-        _writer_idle = record.get("state") == "idle"
-        generation = record.get("generation")
-        # 诊断记录不可读只作事实：绑定是会话侧记录，不因 writer.json 缺代次被拦（2026-12-05 复核）。
-        _generation_ok = (isinstance(generation, int) and not isinstance(generation, bool)
-                          and generation >= 0)
-        owner_scope = {"object": object_ref, "preparation": None}
-        updated = record
-        if ((record.get("holder") or {}).get("id") == key
-                and (record.get("holder") or {}).get("scope") != owner_scope):
-            # 2026-12-04 盲审（r40 P1）：本会话自持写权时，换对象后把诊断 scope 跟着绑定走，
-            # 免得 status/repair 读到过期作用域。
-            holder_now = dict(record.get("holder") or {})
-            holder_now["scope"] = owner_scope
-            updated = dict(record, holder=holder_now)
-            writer_mod.save(ctx.root, updated)
-        if _writer_idle and _generation_ok:
-            updated = writer_mod.acquire(
-                record,
-                kind="session",
-                ident=key,
-                scope=owner_scope,
-                checkpoint={"step": "bound", "at": records.now_str()},
-            )
-        elif _writer_idle:
-            # 记录不可解释：不写回、不伪造代次，绑定照常建立。
-            _writer_idle = False
-        # R50-03：写权授予与动作意图**同一次写入**——不再有"已取写权、无意图"的窗口
+        # 2026-12-05（写权降级批 1）：绑定意图写**本会话侧车**（不再写共享 writer.json）。
+        # 此前"只在写权空闲时才登记意图"会让他人持有时绑定中断不可续；意图按定义属本会话，
+        # 放侧车后不再需要避让，也不再需要代次判断。
         bind_inputs = {"task": target if kind == "task" else None,
                        "run": target if kind == "run" else None, "session_key": key}
-        bind_targets = [{"kind": "writer", "id": "writer"},
-                        {"kind": kind, "id": target}]
-        if _writer_idle:
-            updated = dict(updated)
-            updated["action"] = actions.new_action(
-                "session.bind",
-                _owner_ref(updated.get("holder") or {}),
-                int(updated.get("revision", 0)),
-                bind_inputs,
-                steps=["binding", "writer_grant"],
-                head_before=actions.head_of(ctx.root),
-                targets=bind_targets,
-            )
-            writer_mod.save(ctx.root, updated)
+        bind_targets = [{"kind": kind, "id": target}]
+        session_mod.save_pending_action(ctx.root, key, actions.new_action(
+            "session.bind",
+            _owner_ref({"kind": "session", "id": key, "scope": object_ref}),
+            0,
+            bind_inputs,
+            steps=["binding"],
+            head_before=actions.head_of(ctx.root),
+            targets=bind_targets,
+        ))
         instance_id = session.get("instance_id") or session_mod.new_instance_id()
         binding = {
             "schema_version": 1,
@@ -2383,25 +2313,14 @@ def cmd_bind(ctx, args, kind="task"):
             )
             return f".wf/session-bindings/{key}.json"
 
-        holder = updated.get("holder") or {}
-        evidence = _write_binding(updated)
+        evidence = _write_binding(None)
         if evidence is False:
             raise CliError("WF_PERSISTENCE_FAILED", {"operation": "session.bind"})
-        # 2026-12-04 盲审 P1-2：写权不是本会话的（他人持有/中间态）时**不得**改写共享记录：
-        # 那里的 action/write_mark 是别人的续做与归属凭据，侧车也只能写自己的。
-        if _writer_idle:
-            action_done = actions.complete(updated.get("action") or {}, summary="session.bind")
-            winner = dict(updated)
-            winner["action"] = action_done
-            winner["write_mark"] = _write_mark(
-                ctx, "session.bind", _owner_ref(holder),
-                (holder.get("generation")), (action_done.get("head_before")),
-                sorted(list(bind_inputs.keys())), action_done,
-            )
-            writer_mod.save(ctx.root, winner)
-    _rec_now = ctx.writer()
-    _handover_for_me = (_rec_now.get("state") == "recovering"
-                        and ((_rec_now.get("handover") or {}).get("receiver_session_key") == key))
+        # 2026-12-05：意图结案后清空侧车。写入的是**本会话**的记录，不需要避让他人。
+        session_mod.clear_pending_action(ctx.root, key)
+    # 交接中间态（`recovering`/`handover`）已随写权降级退役：旧记录只作历史事实，
+    # 不再影响绑定结果（`status` 仍按 `legacy_handover` 报）。
+    _handover_for_me = False
     inherited = None
     if kind == "task":
         from . import tasks as tasks_mod
@@ -2445,13 +2364,6 @@ def cmd_bind(ctx, args, kind="task"):
 # --------------------------------------------------------------------------
 # 写权
 # --------------------------------------------------------------------------
-
-
-def cmd_writer(ctx, args):
-    sub = (args.positional() or [None])[0]
-    if sub == "release":
-        return _writer_release(ctx)
-    raise CliError("WF_USAGE_INVALID", {"reason": "writer requires release"})
 
 
 def retained_wip(task):
@@ -2667,67 +2579,227 @@ def _require_instance_match(ctx, binding):
         raise CliError(code, platform_facts, next_="install（已装齐全部平台）后重试")
 
 
-def _release_writer_locked(ctx, holder):
-    """释放写权并登记 `writer.release` 动作；调用方必须已持有项目锁。"""
-    record = ctx.writer()
-    if record.get("state") == "recovering":
-        updated = writer_mod.bump(record, state="idle",
-                                  generation=int(record.get("generation", 0)) + 1,
-                                  holder=None, handover=None)
-    else:
-        updated = writer_mod.release(record)
-    writer_mod.save(ctx.root, updated)
-    _atomic_writer_action(
-        ctx,
-        updated,
-        "writer.release",
-        _owner_ref(holder),
-        {"session_key": ctx.key()},
-        ["verify_scope", "release"],
-        lambda current: True,
-    )
-    return updated
-
-
 def _writer_record_facts(ctx):
     fn = getattr(ctx, "writer_record_facts", None)
     return fn() if callable(fn) else {}
 
 
-def _writer_release(ctx):
-    """清本会话的诊断记录；不要求对象暂停/终态或 WIP 已处置（2026-12-05 收敛）。"""
-    current = ctx.writer()
-    if (current or {}).get("state") == "idle":
-        return ok(facts={"already_idle": True, "generation": current.get("generation"),
-                         "writer_record": _writer_record_facts(ctx)},
-                  next_="诊断记录已空闲；对象终态/暂停/未开工时可直接 task-new/bind 选择下一对象，继续当前对象用 task-resume")
-    real = ctx.writer() or {}
-    state = real.get("state")
-    holder = real.get("holder") or {}
-    if state == "held" and holder.get("id") != ctx.key():
-        raise CliError("WF_WRITER_BUSY",
-                       {"reason": "release 只能释放本会话自己的写权",
-                        "writer_state": state,
-                        "holder": holder.get("id"),
-                        "exits": ["写权不是业务写入前置：直接继续你的对象，无需释放别人的记录",
-                                  "确实要接管：等持有人释放，或持有人终端消失后 `wf repair`"]},
-                       next_="别人持有的写权不由本会话释放；继续做自己的对象即可")
-    if state not in ("held", "recovering"):
-        return ok(facts={"released": False, "writer_state": state, "already": True,
-                         "writer_record": _writer_record_facts(ctx)},
-                  next_="没有可释放的写权记录（诊断事实不影响写入）；需要复核时看 status")
-    with _lock(ctx.root, hint="writer release"):
-        ctx.require_held()
-        current_now = ctx.writer() or {}
-        if current_now.get("state") not in ("held", "recovering"):
-            return ok(facts={"released": False, "writer_state": current_now.get("state"),
-                             "already": True,
-                             "writer_record": _writer_record_facts(ctx)},
-                      next_="没有可释放的写权记录（诊断事实不影响写入）")
-        updated = _release_writer_locked(ctx, holder)
-    return ok(facts={"generation": updated.get("generation"),
-                     "writer_record": _writer_record_facts(ctx)},
-              next_="诊断记录已空闲；对象终态/暂停/未开工时可直接 task-new/bind 选择下一对象，继续当前对象用 task-resume")
+def retained_wip(task):
+    """读任务真实保留的 WIP：stop --choice keep 写入 handoff.wip，另有 disposition.pending。"""
+    from . import tasks as tasks_mod
+
+    wip = ((task.get("handoff") or {}).get("wip")) or {}
+    return {"paths": tasks_mod.wip_paths(task),
+            "pending": (task.get("disposition") or {}).get("pending") or [],
+            "resolved": wip.get("resolved"), "step_id": wip.get("step_id"), "has_wip": bool(wip)}
+
+
+def wip_blockers(root, exclude_id=None, exclude_scope=None):
+    """其他活动任务里仍未处置的保留 WIP：路径仍留在工作树差异中，或 disposition.pending 非空。
+
+    `exclude_scope` 是**绑定对象**（`{kind, id}`）：`kind=task` 排除该任务本身，并（返工谱系）
+    排除其 `rework_of` 来源任务；`kind=run` 只排除实例的**当前任务**（`cursor.task_id`）与
+    `sequence_changes` 登记的返工谱系（R 及其恢复目标）——不是实例内全部任务
+    （2026-11-27 人裁口径乙：聚焦＋谱系）。此前只按任务 id 比较，实例内当前任务重新取写权时
+    会被自己的 `e∩dirty` 挡成"外来改动"（第五轮独立审查 F2）。
+    """
+    from . import scope as scope_mod
+    from . import tasks as tasks_mod
+
+    dirty = set(scope_mod.uncommitted_paths(root))
+    all_records = [task for _directory, task in tasks_mod.iter_tasks(root)]
+    tasks = [task for task in all_records if task.get("status") != "archived"]
+    archived = [task for task in all_records if task.get("status") == "archived"]
+    scope_kind = (exclude_scope or {}).get("kind")
+    scope_id = (exclude_scope or {}).get("id")
+    run_record = None
+    if scope_kind == "run" and scope_id:
+        from . import runs as runs_mod
+
+        run_record = runs_mod.load_run(root, scope_id)
+        if not isinstance(run_record, dict):
+            # 绑定对象记录缺失是历史事实不明，不是"工作区有外来 WIP"（第六轮独立审查 F6）。
+            raise CliError("WF_HISTORY_UNRESOLVED",
+                           {"reason": "bound run record missing", "run": scope_id},
+                           next_="先按 `status` 核实例记录，或由人走 `wf repair` 后再重试")
+
+    bound_record = None
+    if scope_kind == "task" and scope_id:
+        bound_record = tasks_mod.load_task(root, scope_id)
+
+    def _mine(task):
+        if scope_kind == "task":
+            if task.get("id") == scope_id:
+                return True
+            # 返工谱系（机制稿 §6.2，2026-11-27 人裁方案①）：绑定 R 时，其**来源 T** 的保留 WIP
+            # 由 R 承接，不构成 R 取得写权的阻断。
+            # 谱系闭包（2026-11-28 人裁 §45）：沿 rework_of 上溯全部祖先，不只一层。
+            source_id = (bound_record or {}).get("rework_of")
+            seen = set()
+            while source_id and source_id not in seen:
+                if task.get("id") == source_id:
+                    return True
+                seen.add(source_id)
+                try:
+                    ancestor = tasks_mod.load_task(root, source_id)
+                except Exception:
+                    break
+                source_id = (ancestor or {}).get("rework_of")
+            return False
+        if scope_kind == "run" and isinstance(run_record, dict):
+            # 聚焦＋谱系（机制稿 §4.3/§4.4，2026-11-27 人裁口径乙）：只排除当前任务与
+            # 返工谱系（R 及其恢复目标 T），不再把实例内所有任务都算"自己"。
+            if task.get("id") == (run_record.get("cursor") or {}).get("task_id"):
+                return True
+            for entry in run_record.get("sequence_changes") or []:
+                if isinstance(entry, dict) and task.get("id") in (entry.get("task_id"),
+                                                                 entry.get("resume_task")):
+                    return True
+            return False
+        return bool(exclude_id) and task.get("id") == exclude_id
+    # 已保存的 WIP 归属优先于 glob 重叠：显式记录过的路径不再算到别的任务头上
+    explicit = {}
+    for task in tasks:
+        for path in tasks_mod.wip_paths(task):
+            explicit.setdefault(path, task.get("id"))
+    # 已处置（resolved，含 transfer）的登记路径：**只**豁免该任务自己已处置的那部分，
+    # 不写全局 `explicit`——否则第三方（无任何 WIP 登记）把同一路径改脏时会被这行掩盖，
+    # 其未提交改动可被别的任务捎带（2026-11-27 第八轮独立审查 F1，只改一处即可复现）。
+    # `stop --transfer` 把 `transferred_to` 写进 `resolved.evidence`（唯一写入点 tasks.stop_work），
+    # 本函数消费它：路径归属承接方——第三方被承接方挡、承接方自取写权不被挡
+    # （2026-11-27 人裁 §13 落地；requrer 匹配按写权作用域，见下）。
+    # 已处置豁免**绑内容**：只豁免登记时摘要仍匹配的路径；之后再变脏即恢复阻断
+    # （第十三轮复审 F2：按路径永久的豁免会让第三方把重新变脏的改动捎带入库）。
+    settled_by = {}
+    transfers = {}
+    # 归属事实要跨归档保留：transfer 的承接方与已处置路径在原持有方归档后仍是"谁拥有这条路径"
+    # 的唯一证据（活动任务列表会丢掉它们，导致第三方在写权前置面畅通——R19 F2）。
+    for task in tasks + archived:
+        wip = ((task.get("handoff") or {}).get("wip")) or {}
+        resolved = wip.get("resolved")
+        if not resolved:
+            continue
+        own_id = task.get("id")
+        evidence = resolved.get("evidence") if isinstance(resolved, dict) else None
+        target = (evidence or {}).get("transferred_to") if isinstance(evidence, dict) else None
+        for item in wip.get("paths") or []:
+            if not isinstance(item, dict):
+                continue
+            path, digest = item.get("path"), item.get("digest")
+            if not path:
+                continue
+            # transfer 后归属承接方（机制稿 §4.3，2026-11-27 人裁 §13）：第三方被该承接方挡，
+            # 承接方自己取写权不被挡。
+            if target:
+                # 链式 transfer：归属收敛到**最近一次**（按 resolved.at），不按目录名顺序；
+                # 否则后处理的归档记录会覆盖较新的承接方（第二十轮复审 F1）。
+                # 承接方失效（归档/记录不存在）时回落原持有方（2026-11-28 人裁 §32+§44）。
+                at = str(resolved.get("at") or "")
+                previous = transfers.get(str(path))
+                if previous is None or at >= previous[0]:
+                    transfers[str(path)] = (at, target, own_id)
+            if digest:
+                settled_by.setdefault(own_id, {})[str(path)] = digest
+    for path, (_at, target, _own) in transfers.items():
+        explicit.setdefault(path, target)
+
+    from . import fingerprint as fp_mod
+
+    def _settled(own_id, path):
+        digest = (settled_by.get(own_id) or {}).get(path)
+        if not digest:
+            return False
+        try:
+            return fp_mod.item(root, path).get("digest") == digest
+        except Exception:      # 读不到就不豁免（fail-closed）
+            return False
+    blocked = []
+    for other in tasks:
+        if _mine(other):
+            continue
+        own_id = other.get("id")
+        info = retained_wip(other)
+        remaining = [path for path in info["paths"]
+                     if path in dirty and not _settled(own_id, path)
+                     and explicit.get(path, own_id) == own_id]
+        owned_dirty = []
+        # 没开工过的任务（无 entry_snapshot）不可能产出脏文件：批准触碰面只说明"允许改哪里"，
+        # 拿它去证明"是谁改的"会把别人新建的文件算成它的保留 WIP，报出不存在的冲突
+        # （2026-12-04 盲审 F1）。开工过的任务仍按 new_since_start 口径 fail-closed。
+        has_snapshot = isinstance(other.get("entry_snapshot"), dict)
+        try:
+            classified = (scope_mod.classify_candidates(root, other, receipts=())
+                          if has_snapshot else {"buckets": {"e": []}})
+            owned_dirty = sorted(path for path in set(classified["buckets"]["e"]) & dirty
+                                 if not _settled(own_id, path) and explicit.get(path, own_id) == own_id)
+        except Exception:  # 分类失败不放大为阻断，按登记事实处理
+            owned_dirty = []
+        paths = sorted(set(remaining) | set(owned_dirty))
+        if paths or info["pending"]:
+            blocked.append({"task": own_id, "paths": paths, "pending": info["pending"],
+                            "registered": bool(remaining)})
+    # 准备通道保留的草稿也占工作区：指名归属并按摘要核（内容变了就要人重新处置，
+    # 不能把"写过的摘要"当装饰；也不再让同一个文件在任务侧被当成来路不明的外来改动）。
+    # transfer 承接的路径：写权前置把归属记在承接方名下（即使承接方尚未登记自己的 WIP）。
+    # 请求方是否就是承接方要按**写权作用域**判：run 绑定的 requester 是实例 id，而 transfers 的键是
+    # 任务 id——直接比较会把实例内的承接任务误判成"别人"（第十四轮复审 F1）。
+    def _requester_matches(target):
+        if scope_kind == "task":
+            return target == scope_id
+        if scope_kind == "run" and isinstance(run_record, dict):
+            if target == (run_record.get("cursor") or {}).get("task_id"):
+                return True
+            for entry in run_record.get("sequence_changes") or []:
+                if isinstance(entry, dict) and target in (entry.get("task_id"), entry.get("resume_task")):
+                    return True
+            return False
+        return target == exclude_id
+
+    active_ids = {task.get("id") for task in tasks}
+    for path, (_at, target, own_id) in sorted(transfers.items()):
+        if path not in dirty:
+            continue
+        effective = target if target in active_ids else own_id
+        if _requester_matches(effective):
+            continue
+        blocked.append({"task": effective, "paths": [path], "pending": [],
+                        "registered": False, "transferred": True})
+
+    from . import runs as runs_mod
+
+    for item in runs_mod.retained_preparation_wip(root):
+        if not item["paths"]:
+            continue
+        blocked.append({"preparation": item["preparation"], "paths": item["paths"],
+                        "pending": item["pending"], "risk": item["risk"],
+                        "record": item["record"], "registered": True,
+                        "stale": item["stale"]})
+    return blocked
+
+
+def _require_instance_match(ctx, binding):
+    """实例标识与身份能力状态：缺失/不同/未核实都不继续依赖它的写入（机制稿 §1.4）。"""
+    carried = (ctx.session(required=False) or {}).get("instance_id")
+    stored = binding.get("instance_id")
+    if not stored:
+        raise CliError("WF_RECORD_INVALID", {"reason": "binding lost instance_id", "session_key": ctx.key()})
+    if not carried:
+        raise CliError("WF_IDENTITY_UNRESOLVED",
+                       {"reason": "instance_id not carried by request", "bound_instance": stored},
+                       next_=(f"把 binding 的 instance_id（{stored}）作为 session.instance_id 随请求重放"
+                              "（显式信封补该键；自动模式重跑 `enable` 会带回）后重入；不要改绑或重建对象"))
+    if carried != stored:
+        raise CliError("WF_BINDING_MISMATCH",
+                       {"reason": "instance_id differs from binding", "carried": carried, "bound": stored},
+                       next_="新会话请走受控恢复/交接，不改绑既有对象")
+    code, platform_facts = session_mod.check_platforms(ctx.platforms(), ctx.session())
+    if code:
+        raise CliError(code, platform_facts, next_="install（已装齐全部平台）后重试")
+
+
+def _writer_record_facts(ctx):
+    fn = getattr(ctx, "writer_record_facts", None)
+    return fn() if callable(fn) else {}
 
 
 def resolve_input_path(path):
@@ -3501,6 +3573,12 @@ def _review_command(kind):
         task = tasks_mod.load_task(ctx.root, task_id)
         if task is None:
             raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
+        # 2026-12-05（写权降级批 1）：写轮次/判定记录的入口必须核会话绑定。
+        # 门禁放在**命令入口**（与 `cmd_task_check` 同层），不放域函数：`review.decide`
+        # 之类的域函数只算判定，直接调用它的场景不该被要求完整会话事实。
+        # `context` 只写项目树外暂存材料，不写项目记录，故不核绑定。
+        if kind in ("launch", "import", "decide"):
+            tasks_mod.write_scope(ctx, task_id)
         if kind == "launch":
             # `--launch-request` 可选：三类材料/只读范围/排除面由入口按当前对象生成；
             # 给了就作为覆盖/补充（例如人工缩小材料面）。
@@ -3983,11 +4061,6 @@ COMMAND_HELP = {
                       "at": "时间", "source": "user-declared", "reason": "为什么需要该确认",
                       "materials": "export 必填：外发材料类集合"}},
                   "example": "wf.py authorize record --task \"2026-xxxx\" --file \"decisions.json\" --json"},
-    "sampling": {"purpose": "兼容 no-op（2026-12-05 已删除抽样；仅为历史夹具保留调用点，不写记录）",
-                 "args": {"pick|report|evaluate|reviewed|confirm": "兼容接受，不产生记录",
-                          "--task": "兼容接受（不读取）", "--freeze": "兼容接受（不读取）",
-                          "--file": "兼容接受（不读取）", "--attestation": "兼容接受（不读取）",
-                          "--quote": "兼容接受（不读取）"}},
     "judgments": {"purpose": "判断清单：add 追加一条（append-only）/ show 渲染收工预览",
                   "args": {"add|show": "子命令", "--task": "任务 id（已绑定会话可省略；入口按绑定对象补齐）", "--file": "判断 JSON（add 必填）",
                            "--attestation": "add：豁免（waived_by=human:…）时的人确认文件",
@@ -4197,11 +4270,6 @@ COMMAND_HELP = {
                            "disposition": "任务有未提交 WIP 时，放弃决定须带逐路径去向"
                                           "（JSON 数组/对象；形状同 task-abandon --disposition）"}},
                 "example": "wf.py run locate --run \"<run-id>\" --json"},
-    "writer": {"purpose": "诊断记录：release 清理本会话的 writer.json 记录（不阻断业务写入）",
-               "args": {"release": "子命令（只清诊断记录；对象暂停/终态或 WIP 未处置都不是前置）"},
-               "notes": ["他人持有的记录不被代释（WF_WRITER_BUSY）；写权不是业务写入前置，通常不需要碰它",
-                         "记录缺失/损坏/代次不一致只作 status 事实，不影响 task-new/bind/task-start/task-check"],
-               "example": "wf.py writer release --json"},
     "task-pause": {"purpose": "受控暂停任务（挂起点等实际答复）",
                    "args": {"--task": "任务 id（已绑定会话可省略；入口按绑定对象补齐）", "--reason": "可选：暂停原因"},
                    "example": "wf.py task-pause --task \"2026-xxxx\" --reason \"等人答复\" --json"},
@@ -4240,6 +4308,16 @@ COMMAND_HELP = {
     "task-quarantine": {"purpose": "把开工后新出现、未跟踪、不在批准触碰面的临时路径移到 .wf/.runtime/quarantine（移动不删除，可恢复）",
                         "args": {"--task": "任务 id（已绑定会话可省略；入口按绑定对象补齐）", "--paths": "必填：逗号/分号/换行分隔的项目相对路径"},
                         "example": "wf.py task-quarantine --task \"2026-xxxx\" --paths \"scratch.txt\" --json"},
+    "task-isolate": {"purpose": "因框架缺陷无法完成时的**可恢复隔离态**（不是终态）：进入需阻塞源证据 + 项目树外的偏离补丁 + 人签；解除用 --release",
+                     "args": {"--task": "任务 id（已绑定会话可省略；入口按绑定对象补齐）",
+                              "--evidence": "进入：阻塞源（框架对象 + 症状），须指名具体文件",
+                              "--patch": "进入：已导出到**项目树外**的偏离补丁路径（项目内的会被拒）",
+                              "--decision": "进入/解除都需要人的决定文件（choice=隔离 / 解除隔离）",
+                              "--release": "解除隔离：回到原任务继续（框架缺陷仍须回源仓库修复）",
+                              "--draft": "只读生成隔离/解除决定骨架（TODO 占位）",
+                              "--out": "draft 专用：把骨架写到该路径（相对任务目录；只允许任务目录或 .wf/.runtime）",
+                              "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
+                     "example": "wf.py task-isolate --task \"2026-xxxx\" --evidence \"review.py:判定恒拒\" --patch \"/tmp/wf-deviation.patch\" --decision \"isolate.json\" --json"},
     "task-attribute": {"purpose": "历史提交归属裁决（已提交改动归属本任务/他人）",
                        "args": {"--task": "任务 id（已绑定会话可省略；入口按绑定对象补齐）", "--commit": "必填：提交 sha",
                                  "--decision": "可选：归属决定（source=human:* 或 ai:*；缺省按提交事实记 ai:task-attribute）"},
@@ -4528,20 +4606,6 @@ def cmd_authorize(ctx, args):
                         facts={"recorded": recorded})
 
 
-def cmd_sampling_compat(ctx, args):
-    """兼容 no-op：sampling 已删除；只为历史夹具保留调用点，不写任何记录。
-
-    仍读取已登记的旗标（help 契约要求"登记即被读"），但不消费其值。
-    """
-    args.value("--task")
-    args.value("--file")
-    args.value("--attestation")
-    args.value("--quote")
-    args.flag("--freeze")
-    return ok(facts={"removed": True, "note": "sampling 已删除；本次调用不产生记录"},
-              next_="无需抽样；继续 Check/归档")
-
-
 def cmd_judgments(ctx, args):
     """`judgments add --task <id> --file <json>` / `judgments show --task <id>`（只读渲染）。"""
     from . import judgments as judgments_mod, tasks as tasks_mod
@@ -4688,6 +4752,8 @@ def cmd_review_accept_unknown(ctx, args):
     task = tasks_mod.load_task(ctx.root, task_id)
     if task is None:
         raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
+    # 2026-12-05（写权降级批 1）：人裁放行写任务记录，与 launch/import/decide 同核会话绑定。
+    tasks_mod.write_scope(ctx, task_id)
     round_no = args.value("--round")
     try:
         return review_mod.accept_unknown(
@@ -4937,7 +5003,6 @@ COMMANDS = {
     "version": cmd_version,
     "enable": cmd_enable,
     "bind": cmd_bind,
-    "writer": cmd_writer,
     "stop": cmd_stop,
     "confirm-executor": cmd_confirm_executor,
     "task-new": _task_command("cmd_task_new"),
@@ -4952,6 +5017,7 @@ COMMANDS = {
     "task-retrospect": _task_command("cmd_task_retrospect"),
     "task-attribute": _task_command("cmd_task_attribute"),
     "task-quarantine": _task_command("cmd_task_quarantine"),
+    "task-isolate": _task_command("cmd_task_isolate"),
     "task-abandon": _task_command("cmd_task_abandon"),
     "task-reassess": _task_command("cmd_task_reassess"),
     "archive": _task_command("cmd_archive"),
@@ -4971,7 +5037,6 @@ COMMANDS = {
     "review-accept-unknown": cmd_review_accept_unknown,
     "review-status": cmd_review_status,
     "lint": cmd_lint,
-    "sampling": cmd_sampling_compat,
     "judgments": cmd_judgments,
     "authorize": cmd_authorize,
     "project": cmd_project,
@@ -4984,7 +5049,7 @@ COMMANDS = {
 # 只读豁免面（2026-12-01 终轮人裁 #5：activation 判定反转为 **fail-closed**）。
 # 此前三批白名单补齐（第三/四轮/终轮盲审）后枚举漂移仍被抓三次——按裁定一次收口：
 # 写命令**默认要求 activation**，只此清单显式豁免。豁免面小且稳定（只读查询 + 引导层入口 +
-# 材料暂存 + sampling 兼容 no-op），新增命令默认进入需启用集合，不再依赖逐轮补登记。
+# 材料暂存），新增命令默认进入需启用集合，不再依赖逐轮补登记。
 # 豁免语义：help/version/confirm-executor 为引导层入口（配置不可用时也须可达，便于诊断）；
 # status/ready/inspect/lint/gate/project/review-status/spec 为只读查询（spec 的读取留痕
 # 落 .wf/.runtime/，gitignore 运行态，不触碰工作区分类）；review-context 只写项目树外的
@@ -4993,7 +5058,7 @@ ACTIVATION_EXEMPT = frozenset({
     "help", "version", "confirm-executor",
     # enable 是启用登记通道本身（§1.3 唯一登记入口，allow_concurrent 路径）——不能要求已启用。
     "enable",
-    "status", "ready", "inspect", "lint", "gate", "project", "review-status", "spec", "sampling",
+    "status", "ready", "inspect", "lint", "gate", "project", "review-status", "spec",
     "review-context",
 })
 
@@ -5011,9 +5076,6 @@ def _needs_activation(command, argv):
     if command in ACTIVATION_EXEMPT:
         return False
     sub = (argv[1:2] or [None])[0]
-    if command == "writer":
-        # release 清诊断记录；无子命令为只读快照（status 同口径）。
-        return sub == "release"
     if command == "authorize":
         return sub == "record"
     if command == "run":
@@ -5061,7 +5123,6 @@ COMMAND_FLAGS = {
     "review-status": {"--task", "--round"},
     "run": {"--run", "--creation", "--creation-draft", "--authorization", "--authorization-draft",
             "--id", "--decision", "--reason", "--plan", "--preview", "--draft", "--out", "--force"},
-    "sampling": {"--task", "--freeze", "--file", "--attestation", "--quote"},
     "spec": {"--file", "--files", "--files-from", "--matched", "--task"},
     "spec-update": {"--task", "--changes", "--changes-draft", "--out", "--force"},
     "status": {"--short"},
@@ -5071,6 +5132,7 @@ COMMAND_FLAGS = {
                      "--plan-answers", "--normalize-equivalent", "--out", "--force"},
     "task-attribute": {"--task", "--commit", "--decision"},
     "task-quarantine": {"--task", "--paths"},
+    "task-isolate": {"--task", "--evidence", "--patch", "--decision", "--release", "--draft", "--out", "--force"},
     "task-check": {"--task", "--decision", "--accept", "--conclusion", "--reason", "--source", "--seen-digest", "--seen-plan-version", "--review-notes", "--review-notes-draft",
                    "--decision-draft", "--workspace-exclusion", "--run-verification",
                    "--prepare", "--finalize", "--reuse", "--out", "--force"},
@@ -5090,7 +5152,6 @@ COMMAND_FLAGS = {
                "--by", "--quote", "--at", "--evidence"},
     "help": set(),
     "version": set(),
-    "writer": set(),
 }
 
 # 子命令级参数集（九轮审查 b-2）：run 各子命令只认自己的参数——
@@ -5141,7 +5202,6 @@ COMMAND_BOOL_FLAGS = {
     "task-curate": {"--none"},
     "task-abandon": {"--draft", "--force"},
     "task-new": {"--bootstrap-exception"},
-    "sampling": {"--freeze"},
     "spec": {"--matched"},
     "task-replace": {"--preview"},
     "baseline-apply": {"--preview"},
@@ -5196,9 +5256,7 @@ def reject_draft_conflicts(command, args):
 COMMAND_SUBS = {
     "definition": set(SUBACTIONS["definition"]),
     "run": set(SUBACTIONS["run"]),
-    "writer": {"release"},
     "judgments": {"add", "show"},
-    "sampling": {"pick", "report", "evaluate", "reviewed", "confirm"},
     "authorize": {"record", "show"},
     "lint": {"report"},
     "verify": {"resolve"},

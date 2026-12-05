@@ -21,7 +21,7 @@ class QuickReferenceContractTest(unittest.TestCase):
         for name in ("enable", "task-new", "run", "task-approve", "task-start", "task-check",
                      "archive", "stop", "status", "task-pause", "task-resume",
                      "review-launch", "review-import", "review-decide",
-                     "authorize", "writer"):
+                     "authorize"):
             self.assertIn(f"`{name}", text, f"速查页缺少入口 {name}")
             self.assertIn(name, cli.COMMAND_HELP, f"速查页引用了不存在的命令 {name}")
 

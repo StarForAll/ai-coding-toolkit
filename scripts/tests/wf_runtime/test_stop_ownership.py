@@ -33,6 +33,11 @@ class StopOwnershipTest(unittest.TestCase):
         (Path(root) / ".wf").mkdir(exist_ok=True)
         ctx = mock.Mock(root=root)
         ctx.key = lambda required=True: "s-k"
+        # 2026-12-05：`stop_work` 现走 `write_scope`（实例/绑定门禁的唯一实现），
+        # 夹具须提供真实 binding 形状（含 instance_id）与可核的会话事实。
+        ctx.session = lambda required=True: {"provider": "wf", "source": "auto",
+                                             "instance_id": "inst-1"}
+        ctx.platforms = lambda: []
         decision = {"source": "human:x", "at": "t", "subject": subject,
                     "object_digest": "", "choice": choice, "reason": "r"}
         decisions = [decision]
@@ -60,7 +65,7 @@ class StopOwnershipTest(unittest.TestCase):
             return dirty_calls.pop(0) if dirty_calls else []
 
         with mock.patch.object(tasks.session_mod, "load_binding",
-                               return_value={"object": {"kind": "task", "id": TASK}}), \
+                               return_value={"object": {"kind": "task", "id": TASK}, "instance_id": "inst-1"}), \
                 mock.patch("wflib.lock.acquire", return_value=contextlib.nullcontext()), \
                 mock.patch.object(tasks, "require_held_for",
                                   return_value=({"holder": {}}, {"holder": {}})), \
@@ -75,8 +80,6 @@ class StopOwnershipTest(unittest.TestCase):
                 mock.patch.object(tasks, "_commit_paths", return_value={"committed": True}), \
                 mock.patch.object(tasks, "_start_task_action", side_effect=start), \
                 mock.patch.object(tasks, "_finish_task_action", side_effect=finish), \
-                mock.patch.object(tasks.writer_mod, "release", return_value={}), \
-                mock.patch.object(tasks.writer_mod, "save", return_value=None), \
                 mock.patch.object(tasks.fingerprint, "item",
                                   side_effect=lambda root_, path: {"path": path, "digest": "sha256:x",
                                                                   "exists": True, "kind": "file"}):

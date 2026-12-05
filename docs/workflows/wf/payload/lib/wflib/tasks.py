@@ -2212,72 +2212,17 @@ def _rework_resume_target(run, cursor):
 
 
 def require_held_for(ctx, task_id):
-    """任务写入口的写权核验（唯一定义）：写权在**本会话**且该任务在**该写权作用域**内。
+    """取本会话的写权视图（**纯诊断**，不做任何门禁）。
 
-    作用域两种形态：task（普通任务）与 run（实例内任务）。run 面按记录事实复核归属，
-    与 `write_scope` 同判据；锁内按持有者事实判，消除「绑定与写权之间」的时间差。
-    返回 `(writer_record, holder)`。
+    2026-12-05（写权降级批 1）：`writer.json` 的状态机已退役——没有 `state`/`holder`/
+    `generation` 可核。此前本函数在 run 分支还承担实例门禁（归属/结案/暂停/终态/游标/
+    实例标识），那些门禁**全部由 `write_scope` 承担**并有正反例断言
+    （`scripts/tests/wf_runtime/test_write_scope_gates.py`，逐项注入验证）。
+
+    本函数现在只回答"本次请求以谁的身份写"，供 action 的 owner 记录使用；
+    记录缺失/损坏/他人持有都返回可用的合成视图，不阻断任何写入。
     """
-    record, holder = ctx.require_held()
-    scope = (holder.get("scope") or {}).get("object") or {}
-    if not scope:
-        # 没有作用域的写者记录（升级前的旧记录、合成夹具）：退回 `require_held(task=…)` 的既有判据，
-        # 它本身在缺 `scope` 时不作作用域核对——不在这里另立第二套判断。
-        return ctx.require_held(task=task_id)
-    kind = scope.get("kind")
-    if kind == "task" and scope.get("id") == task_id:
-        return record, holder
-    if kind == "run":
-        from . import runs as runs_mod
-
-        run_id = scope.get("id")
-        task = load_task(ctx.root, task_id) or {}
-        run = runs_mod.load_run(ctx.root, run_id)
-        if not isinstance(run, dict):
-            raise TaskError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
-        if not _task_in_run(task, task_id, run_id, run, ctx.root):
-            raise TaskError("WF_BINDING_MISMATCH",
-                            {"reason": "task does not belong to the held run",
-                             "writer_scope": scope, "task": task_id,
-                             "task_run_id": task.get("run_id")},
-                            next_="只写本实例生成的任务或它登记的受控返工；"
-                                   "普通任务在自己的会话里选择一个对象")
-        _closing_mode = (run.get("closing") or {}).get("mode")
-        if _closing_mode:
-            _resume = "run terminate" if _closing_mode == "abnormal" else "run finish"
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "instance is being closed; its task writes are frozen",
-                             "run": run_id, "task": task_id, "closing_mode": _closing_mode,
-                             "resume": _resume},
-                            next_=f"实例正在结案：用 `{_resume}` 续做结案，不再写它的任务")
-        if run.get("paused"):
-            # 实例暂停是明确的停止边界：其任务的写入一并冻结。否则 `task-resume` 会给出
-            # 与 `run advance` 相反的结论（七轮审查 b-5）。
-            raise TaskError("WF_SEMANTIC_DECISION",
-                            {"reason": "instance is paused; its task writes are frozen",
-                             "run": run_id, "task": task_id,
-                             "paused_reason": run.get("paused_reason")},
-                            next_="先 run resume 解除实例暂停（只解除实例暂停、保留任务暂停是人的选择）")
-        if run.get("terminal"):
-            raise TaskError("WF_BINDING_MISMATCH",
-                            {"reason": "run already ended", "run": run_id,
-                             "terminal": run.get("terminal")})
-        cursor = run.get("cursor") or {}
-        if not _task_focused(run, cursor, task_id, ctx.root):
-            raise TaskError("WF_BINDING_MISMATCH",
-                            {"reason": "instance cursor is not on this task",
-                             "cursor": cursor, "task": task_id,
-                             "resume_target": _rework_resume_target(run, cursor),
-                             "resume_allowed": _rework_resume_allowed(run, cursor, task_id, ctx.root)},
-                            next_="只推进游标所指的任务；返工任务 R 归档后才能回到原任务 T")
-        return record, holder
-    # 2026-12-04 盲审（r40 P1）：写权作用域**不再**作为写入前置——同会话换对象后旧 scope 会残留，
-    # 用它拦写入等于把诊断事实变回门禁（与 `cli.require_held` 同口径）。这里合成本次视图后放行，
-    # 真正的判据是绑定对象 + 批准范围 + 记录形制。
-    synthetic = dict(holder)
-    synthetic["scope"] = {"object": {"kind": "task", "id": task_id}, "preparation": None}
-    synthetic["parallel"] = True
-    return record, synthetic
+    return ctx.require_held()
 
 
 def _require_instance_match(ctx, binding):
@@ -2329,21 +2274,22 @@ def cmd_task_new(ctx, args):
     if code:
         raise cli.CliError(code, profile_facts, next_="install（已装齐全部平台）后重试")
     with lock.acquire(ctx.root, holder_hint="task-new"):
-        record = ctx.writer()
-        # 中断恢复优先：writer 上的父动作未结案就按原意图续做，不看当前参数
-        pending = _writer_create_intent(record, key)
+        # 中断恢复优先：侧车上的父动作未结案就按原意图续做，不看当前参数
+        # （2026-12-05，写权降级批 1：意图已从共享 writer.json 迁到本会话侧车）
+        pending = _pending_create_intent(ctx, key)
         if pending is not None:
-            return _resume_task_create(ctx, key, session, record, pending)
+            return _resume_task_create(ctx, key, session, pending)
         bound = session_mod.load_binding(ctx.root, key)
-        if bound and (record.get("action") or {}).get("state") != "done":
+        if bound and (session_mod.load_pending_action(ctx.root, key) or {}).get("state") != "done":
             # 有绑定但父动作未结案：先续做结案，再给可见成功（R50-04）
-            unfinished = _writer_create_intent(record, key)
+            unfinished = _pending_create_intent(ctx, key)
             if unfinished is not None:
-                return _resume_task_create(ctx, key, session, record, unfinished)
+                return _resume_task_create(ctx, key, session, unfinished)
         if bound:
             # v42 §4 / dogfood A3：`task-new` 不得把"已绑定的旧任务"当成功返回。
-            # 中断后的续做由 writer 上的 `task.create` 父动作承载（上面 `_writer_create_intent`），
-            # 不靠一个 `already_completed` 标记；绑定终身，第二对象只能由新会话选择。
+            # 中断后的续做由**本会话侧车**上的 `task.create` 父动作承载（上面
+            # `_pending_create_intent`），不靠一个 `already_completed` 标记；绑定终身，
+            # 第二对象只能由新会话选择。
             # W2-6：绑定对象已终态时 next_ 与 enable 终态出口同口径（开新对象需新执行边界/
             # 新会话/换新会话标识）——archived 对象没有"continue/bind"可继续。
             _bound_obj = bound.get("object") or {}
@@ -2376,20 +2322,9 @@ def cmd_task_new(ctx, args):
                                       "或完成/放弃当前对象；需要新会话身份时才 `enable --new-session`")
         # 写权状态先于工作区：交接中间态（holder 已清空）必须先给 accept 出口；否则
         # 发送方登记的 WIP 会让接收方先撞 WF_WORKSPACE_UNRESOLVED，accept 指针不可达。
-        # 未完成的父动作不能被任何会话越过（写权空闲不等于没有遗留动作）
-        leftover = (record.get("action") or {})
-        _leftover_owner = ((record.get("holder") or {}).get("id"))
-        if (leftover.get("kind") == "task.create" and leftover.get("state") != "done"
-                and _leftover_owner == key):
-            raise cli.CliError("WF_ACTION_PENDING",
-                               {"reason": "unfinished task.create intent exists",
-                                "intent_owner": (record.get("holder") or {}).get("id"),
-                                "resume": "由原会话重入 task-new 续做，或走受控恢复"},
-                               next_="原会话续做该意图；其他会话不得越过未完成动作")
-        # 2026-12-04 人裁：写权是诊断事实，不是创建前置——别人持有时照常建对象
-        # （不动他人写权，只建本会话自己的记录与绑定）。
-        _self_held = (record.get("state") == "held"
-                      and ((record.get("holder") or {}).get("id") == key))
+        # 2026-12-05（写权降级批 1）：创建意图已归本会话侧车，"未完成动作被他人越过"
+        # 与"同会话已持写权"这两个判断都不再存在——共享写权记录不承载 action，
+        # 侧车只被本会话读写（上面的 `_pending_create_intent` 已处理续做）。
         # 建任务不看其他对象的保留 WIP（2026-12-04 人裁：并行会话各做各的任务）。
         if kind == "ordinary":
             # 自举前置在**创建时**就核：否则批准后开工才被拦，会话已绑定不可开工对象，
@@ -2430,36 +2365,13 @@ def cmd_task_new(ctx, args):
                                {"path": directory if os.path.exists(directory) else staging})
         instance_id = session.get("instance_id") or session_mod.new_instance_id()
         inputs = {"task": task_id, "kind": kind, "title": title, "template": template}
-        steps = ["create_dir", "write_record", "acquire_writer", "bind"]
-        owner_scope = {"object": {"kind": "task", "id": task_id}, "preparation": None}
-        # ① 意图与写权授予**同一次写入**：从此任何中断都能按原意图续做。
-        # 同会话已持有写权（并行多对象，旧对象已暂停）：只把作用域改到新对象，不重复授予。
-        _skip_writer_write = False
-        if _self_held:
-            holder_now = dict(record.get("holder") or {})
-            holder_now["scope"] = owner_scope
-            holder_now["checkpoint"] = {"step": "task-new", "at": records.now_str()}
-            updated = dict(record, holder=holder_now)
-            writer_mod.save(ctx.root, updated)
-        elif record.get("state") != "idle":
-            # 他人持有或交接中间态：**不碰**写权记录（不在其上写 action，否则会把别人的
-            # 在途动作替换成 task.create，并让原会话续做到错误对象——盲审 P1-1）。
-            _skip_writer_write = True
-            updated = dict(record)
-            # 2026-12-04 盲审（r35 问题 6）：不写共享写权记录时，把创建意图记进**本会话侧车**，
-            # 中断后同一会话重入可按原 task_id 续做（不丢意图、不产第二个半成品对象）。
-            session_mod.update_runtime(
-                ctx.root, key,
-                pending_task_create={"task": task_id, "kind": kind, "title": title,
-                                     "template": template, "at": records.now_str()})
-        else:
-            updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                         checkpoint={"step": "task-new", "at": records.now_str()})
-        action = actions.new_action("task.create", _owner(updated.get("holder") or {}),
-                                    int(updated.get("revision", 0)), inputs,
+        steps = list(CREATION_STEPS)
+        # ① 意图一次写入**本会话侧车**：共享记录不再承载创建意图，因此不需要
+        # "他人持有时改走侧车"的双路径（2026-12-05，写权降级批 1）。
+        action = actions.new_action("task.create", _owner({"kind": "session", "id": key, "scope": None}),
+                                    0, inputs,
                                     steps=steps, head_before=actions.head_of(ctx.root),
-                                    targets=[{"kind": "writer", "id": "writer"},
-                                             {"kind": "task", "id": task_id},
+                                    targets=[{"kind": "task", "id": task_id},
                                              {"kind": "binding", "id": key},
                                              {"kind": "runtime", "id": key},
                                              # 实例标识/模板/标题作为不可变目标固定：重入只按这些值重建
@@ -2467,19 +2379,15 @@ def cmd_task_new(ctx, args):
                                              {"kind": "template", "id": template},
                                              {"kind": "title", "id": title},
                                              {"kind": "task-kind", "id": kind}])
-        updated = dict(updated)
-        if not _skip_writer_write:
-            updated["action"] = action
-            writer_mod.save(ctx.root, updated)
+        session_mod.save_pending_action(ctx.root, key, action)
 
         # ② 逐步推进：每一步都做真实后置断言，缺什么补什么（幂等重放，不整段跳过）
-        updated = _run_creation_steps(ctx, key, session, updated, action)
+        action = _run_creation_steps(ctx, key, session, action)
 
         # ③ 结案：步骤后置 + 目标完整性全部核过才允许 done
-        if not _skip_writer_write:
-            _finish_writer_action(ctx, updated, "task.create",
-                                  [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
-                                   f".wf/session-bindings/{key}.json"])
+        _finish_intent(ctx, key, action, "task.create",
+                       [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
+                        f".wf/session-bindings/{key}.json"])
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": title},
@@ -2489,22 +2397,23 @@ def cmd_task_new(ctx, args):
             "task_id": task_id,
             "directory": os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
             "kind": kind,
-            "generation": updated.get("generation"),
             "instance_id": instance_id,
             "template_files": sorted(os.listdir(directory)) if os.path.isdir(directory) else [],
             },
     )
 
 
-def _writer_create_intent(record, key):
-    """writer 上未结案的 task.create 意图（本会话）→ 返回动作，否则 None。"""
-    action = record.get("action") or {}
-    if action.get("kind") != "task.create" or action.get("state") == "done":
+def _pending_create_intent(ctx, key):
+    """侧车上未结案的 task.create 意图（本会话）→ 返回动作，否则 None。
+
+    2026-12-05（写权降级批 1）：意图从共享 `writer.json` 迁到会话侧车。这些意图按定义
+    就是本会话的（目标固定、只由本会话续做），放在共享记录里只会逼出避让逻辑
+    （`_skip_writer_write`）与漏守卫（run create 覆盖他人 action）。
+    """
+    action = session_mod.load_pending_action(ctx.root, key)
+    if not isinstance(action, dict) or action.get("kind") != "task.create":
         return None
-    holder = record.get("holder") or {}
-    if holder.get("id") != key:
-        return None
-    return action
+    return None if action.get("state") == "done" else action
 
 
 def _publish_task_tree(ctx, directory, staging, template, task):
@@ -2551,27 +2460,30 @@ def _new_binding(key, session, instance_id, task_id):
     }
 
 
-def _advance_writer_steps(ctx, record, step_ids):
-    """把已完成的步骤标 done 并回写 writer（每步都落盘，中断可续）。"""
-    record = dict(record)
-    action = dict(record.get("action") or {})
+def _advance_intent_steps(ctx, key, action, step_ids):
+    """把已完成的步骤标 done 并写回侧车（每步都落盘，中断可续）。"""
+    action = dict(action)
     steps = [dict(item) if isinstance(item, dict) else {"id": item, "state": "pending"}
              for item in action.get("steps") or []]
     for step in steps:
         if step.get("id") in step_ids:
             step["state"] = "done"
     action["steps"] = steps
-    record["action"] = action
-    writer_mod.save(ctx.root, record)
-    return record
+    session_mod.save_pending_action(ctx.root, key, action)
+    return action
 
 
-def _finish_writer_action(ctx, record, operation, evidence_refs):
-    """父动作结案：核后置、写 write_mark。"""
-    record = dict(record)
-    action = record.get("action") or {}
-    pending = [step.get("id") for step in action.get("steps") or []
-               if isinstance(step, dict) and step.get("state") != "done"]
+def _finish_intent(ctx, key, action, operation, evidence_refs):
+    """父动作结案：核后置后写回侧车。
+
+    后置按**当前协议**的步骤集核，不按动作里存的历史步骤集——协议去掉某步后，
+    在途意图不该被一个已不存在的步骤永远卡住。
+    """
+    action = dict(action)
+    protocol = CREATION_STEPS if operation == "task.create" else RUN_STEPS
+    done_ids = {item.get("id") for item in action.get("steps") or []
+                if isinstance(item, dict) and item.get("state") == "done"}
+    pending = [step for step in protocol if step not in done_ids]
     if pending:
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"reason": "action steps unfinished", "pending": pending},
@@ -2580,24 +2492,17 @@ def _finish_writer_action(ctx, record, operation, evidence_refs):
         # 步骤字段只是游标：结案前必须回到真实后置（手工标 done 不能代替产物）
         targets = _intent_targets(action)
         task_id = targets.get("task")
-        key = targets.get("binding")
-        stale = [step for step in [item.get("id") for item in action.get("steps") or []]
-                 if not _step_postcondition(ctx, key, task_id, step, action)]
+        binding_key = targets.get("binding")
+        stale = [step for step in protocol
+                 if not _step_postcondition(ctx, binding_key, task_id, step, action)]
         if stale:
             raise TaskError("WF_PERSISTENCE_FAILED",
                             {"reason": "step postcondition missing at completion", "steps": stale,
                              "task": task_id},
                             next_="重入以重建缺失后置；不据步骤字段判完成")
     done = actions.complete(action, summary=operation)
-    record["action"] = done
-    from . import cli
-
-    record["write_mark"] = cli._write_mark(
-        ctx, operation, _owner(record.get("holder") or {}),
-        (record.get("holder") or {}).get("generation"),
-        done.get("head_before"), ["task"], done,
-    )
-    writer_mod.save(ctx.root, record)
+    session_mod.save_pending_action(ctx.root, key, done)
+    return done
 
 
 def _intent_targets(action):
@@ -2632,12 +2537,16 @@ def _step_postcondition(ctx, key, task_id, step, action):
     return False
 
 
-def _ensure_creation_step(ctx, key, session, record, action, step, task_id):
-    """把某一步做到位（幂等）：已成立就跳过，否则执行该步的真实写入。"""
+def _ensure_creation_step(ctx, key, session, action, step, task_id):
+    """把某一步做到位（幂等）：已成立就跳过，否则执行该步的真实写入。
+
+    2026-12-05（写权降级批 1）：不再接收/返回 writer 记录——意图已在侧车，
+    创建步骤不再读写共享写权记录。
+    """
     from . import session as session_mod
 
     if _step_postcondition(ctx, key, task_id, step, action):
-        return record
+        return action
     directory = task_dir(ctx.root, task_id)
     if step in ("create_dir", "write_record"):
         fixed = _intent_targets(action)
@@ -2656,27 +2565,6 @@ def _ensure_creation_step(ctx, key, session, record, action, step, task_id):
             _publish_task_tree(ctx, final, staging, template, task)
         elif not os.path.isfile(os.path.join(final, "task.json")):
             save_task(ctx.root, final, task)
-    elif step == "acquire_writer":
-        owner_scope = {"object": {"kind": "task", "id": task_id}, "preparation": None}
-        holder_now = record.get("holder") or {}
-        if record.get("state") == "held" and holder_now.get("id") == key:
-            # 同会话已持有（并行多对象）：只把作用域改到新对象，不重复授予、不改代次
-            holder_now = dict(holder_now)
-            holder_now["scope"] = owner_scope
-            holder_now["checkpoint"] = {"step": "task-new:retarget", "at": records.now_str()}
-            record = dict(record, holder=holder_now)
-            record["action"] = action
-            writer_mod.save(ctx.root, record)
-            return record
-        if record.get("state") != "idle":
-            # 2026-12-04 盲审 P0-1：写权被他会话持有（或交接中间态）时**不得**再调
-            # `writer.acquire`（非 idle 会抛 WriterError → 内部错误 + 半成品意图锁死全项目）。
-            # 写权不是创建前置：直接推进本会话的创建，不碰他人记录。
-            return dict(record)
-        record = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                    checkpoint={"step": "task-new:resume", "at": records.now_str()})
-        record["action"] = action
-        writer_mod.save(ctx.root, record)
     elif step == "bind":
         instance_id = _intent_targets(action).get("instance")
         if not instance_id:
@@ -2705,26 +2593,33 @@ def _ensure_creation_step(ctx, key, session, record, action, step, task_id):
         ):
             raise TaskError("WF_PERSISTENCE_FAILED",
                             {"reason": "session runtime cache write failed", "session_key": key})
-    return record
+    return action
 
 
-def _run_creation_steps(ctx, key, session, record, action):
-    """按固定顺序逐个推进 task.create 的四个步骤；每步以真实后置为准。"""
+CREATION_STEPS = ("create_dir", "write_record", "bind")
+
+
+def _run_creation_steps(ctx, key, session, action):
+    """按固定顺序逐个推进 task.create 的步骤；每步以真实后置为准。
+
+    `acquire_writer` 已从协议移除（2026-12-05，写权降级批 1）：写权不再是创建前置，
+    该步的后置本来就对"他人持有"直接放行，等于恒真。
+    """
     task_id = _intent_targets(action).get("task")
     if not task_id:
         raise TaskError("WF_RECORD_INVALID", {"reason": "task.create intent lacks a task target"})
-    for step in ("create_dir", "write_record", "acquire_writer", "bind"):
-        record = _ensure_creation_step(ctx, key, session, record, action, step, task_id)
+    for step in CREATION_STEPS:
+        action = _ensure_creation_step(ctx, key, session, action, step, task_id)
         if not _step_postcondition(ctx, key, task_id, step, action):
             raise TaskError("WF_PERSISTENCE_FAILED",
                             {"reason": "step postcondition not satisfied", "step": step,
                              "task": task_id},
                             next_="修复可写性/产物后重入续做该步骤")
-        record = _advance_writer_steps(ctx, record, [step])
-    return record
+        action = _advance_intent_steps(ctx, key, action, [step])
+    return action
 
 
-def _resume_task_create(ctx, key, session, record, action):
+def _resume_task_create(ctx, key, session, action):
     """按原意图续做 task.create：目标与实例一律取自意图，不按当前参数重建。"""
     from . import session as session_mod
 
@@ -2748,12 +2643,12 @@ def _resume_task_create(ctx, key, session, record, action):
             raise TaskError("WF_BINDING_MISMATCH",
                             {"bound": binding.get("object"), "intended": task_id},
                             next_="按原意图续做同一对象；不改绑")
-    record = _run_creation_steps(ctx, key, session, record, action)
+    action = _run_creation_steps(ctx, key, session, action)
     directory = task_dir(ctx.root, task_id)
     task = load_task(ctx.root, task_id) or {}
-    _finish_writer_action(ctx, record, "task.create",
-                                      [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
-                                       f".wf/session-bindings/{key}.json"])
+    _finish_intent(ctx, key, action, "task.create",
+                   [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
+                    f".wf/session-bindings/{key}.json"])
     binding = session_mod.load_binding(ctx.root, key) or {}
     return codes.result(
         "WF_OK",
@@ -4014,9 +3909,15 @@ def _run_start_verifications(ctx, task):
             continue
         invocation = verification.get("invocation") or {}
         if invocation.get("kind") == "manual":
+            # 2026-12-05（批 3 C1）：manual 项也带声明摘要。此前它不带，而锁内复核对**全部**
+            # 返回项比对 `definition_digest`（见下方"锁内不再重跑"段），于是 manual 项恒判过期
+            # → 整组开工验证在项目锁内重跑：含 manual 项的任务锁外预跑全废，argv 命令恒在锁内跑，
+            # 一条慢命令就能让并发会话撞锁忙。摘要覆盖**整个验证项**（不只 criterion），
+            # 因此 manual→argv 翻转也核得出来（证据核验只查 vid、不查 kind）。
             results.append({"verification_id": verification.get("id"), "kind": "manual",
                             "status": "human_required",
-                            "criterion": invocation.get("criterion")})
+                            "criterion": invocation.get("criterion"),
+                            "definition_digest": records.plain_digest(verification)})
             continue
         cwd = verification.get("cwd") or "."
         ready, reason = check_mod._argv_ready(ctx.root, invocation, cwd)
@@ -6491,6 +6392,108 @@ def quarantine_transient_paths(root, task, raw_paths):
     return [rel for rel, _full in moved], [], destination_rel
 
 
+def cmd_task_isolate(ctx, args):
+    """因**框架缺陷**无法完成时的可恢复隔离态（2026-12-05，设计稿 §4.5）。
+
+    场景四元组（交付纪律 §15 要求写得出才加）：
+    - 触发者：绑定该任务的会话，经 `task-isolate`；解除时同一入口加 `--release`。
+    - 前置事实（进入，缺一即拒）：① 阻塞源证据 `--evidence` 指名的**框架对象**（如
+      `.wf/lib/wflib/review.py` + 症状）；② 偏离已导出到**项目树外**（`--patch` 指向的
+      文件存在且在项目外）；③ 人的决定 `--decision`（`choice=隔离`，subject 含任务 id）。
+    - 触发动作：写 `task.isolated` 标记；`status` 仍为 `in_progress`（**不是终态**）。
+    - 预期出口：① `--release --decision`（人签）恢复原任务；② `task-abandon`（人签）转异常归档。
+
+    为什么不是"放开 `.wf/lib/**` 可写"：那会让业务任务把框架偏离混进交付面与提交面，正是
+    `paths.framework_asset_touch_errors` 修掉的缺陷。隔离态把"阻塞"与"修框架"分开：阻塞被
+    如实登记并可恢复，修框架仍须走 `export-deviations → 源仓库 → 发版 → upgrade`。
+    这是**唯一能收口**的解法（不是"唯一解法"）。
+    """
+    from . import cli as _cli, lock
+
+    task_id = args.value("--task")
+    if not task_id:
+        raise TaskError("WF_USAGE_INVALID", {"reason": "task-isolate requires --task <id>"})
+    if args.flag("--draft"):
+        choice = "解除隔离" if args.flag("--release") else "隔离"
+        entry = {"source": "TODO human:<来源>", "at": records.now_str(),
+                 "subject": f"{choice} {task_id}", "object_digest": "",
+                 "choice": choice,
+                 "reason": "TODO（人填写：为什么隔离/为什么解除；隔离时写清阻塞源与影响）"}
+        return _decision_draft_result(ctx, task_id, [entry], command="task-isolate",
+                                      out=args.value("--out"), force=args.flag("--force"))
+    decision_path = args.value("--decision")
+    write_scope(ctx, task_id)
+    with lock.acquire(ctx.root, holder_hint="task-isolate"):
+        _record, holder = require_held_for(ctx, task_id)
+        path = _require_task_dir(ctx, task_id)
+        task = records.load_json(os.path.join(path, "task.json"))
+        if task.get("status") == "archived" or task.get("terminal"):
+            raise TaskError("WF_BINDING_MISMATCH",
+                            {"reason": "isolate only applies to active tasks", "task": task_id})
+        releasing = bool(args.flag("--release"))
+        decisions = _cli._load_decision(decision_path) if decision_path else []
+        if not decisions:
+            raise TaskError("WF_SEMANTIC_DECISION",
+                            {"reason": "隔离态进入/解除都需要人的决定",
+                             "exits": ["用 `task-isolate --draft` 取骨架，填好后以 --decision 重跑"]},
+                            next_="请人给出决定后重跑（本入口不接受模型代填）")
+        decision = decisions[0]
+        if releasing:
+            if not isinstance(task.get("isolated"), dict):
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"reason": "task is not isolated", "task": task_id})
+            if str(decision.get("choice") or "") not in ("解除隔离", "release-isolation"):
+                raise TaskError("WF_RECORD_INVALID",
+                                {"reason": "release decision choice must be 解除隔离",
+                                 "got": decision.get("choice")})
+            inputs = {"task": task_id, "released": True}
+            task, action = _start_task_action(ctx, path, task, "task.isolate", holder, inputs,
+                                              ["release"])
+            task.pop("isolated", None)
+            task = _finish_task_action(ctx, path, task, "task.isolate", holder, inputs, action)
+            return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
+                                position_=codes.position(scope="task", phase=task.get("phase"),
+                                                         task_id=task_id),
+                                next_="隔离已解除：按原批准范围继续（框架缺陷仍需回源仓库修复）",
+                                facts={"released": True})
+        evidence = args.value("--evidence")
+        patch = args.value("--patch")
+        if not evidence or not patch:
+            raise TaskError("WF_USAGE_INVALID",
+                            {"reason": "entering isolation requires --evidence and --patch",
+                             "exits": ["--evidence：阻塞源（框架对象 + 症状）",
+                                       "--patch：已导出到项目树外的偏离补丁"]})
+        if str(decision.get("choice") or "") not in ("隔离", "isolate"):
+            raise TaskError("WF_RECORD_INVALID",
+                            {"reason": "isolation decision choice must be 隔离",
+                             "got": decision.get("choice")})
+        patch_path = os.path.abspath(patch)
+        root_real = os.path.realpath(str(ctx.root))
+        if not os.path.isfile(patch_path):
+            raise TaskError("WF_PATH_INVALID",
+                            {"reason": "deviation patch not found", "patch": patch_path},
+                            next_="先 `wf upgrade --export-deviations` 导出到项目树外再重跑")
+        if os.path.realpath(patch_path).startswith(root_real + os.sep):
+            raise TaskError("WF_PATH_INVALID",
+                            {"reason": "deviation patch must live outside the project tree",
+                             "patch": patch_path},
+                            next_="导出到项目树外：项目内的补丁会进交付面与提交面")
+        inputs = {"task": task_id, "evidence": evidence, "patch": patch_path}
+        task, action = _start_task_action(ctx, path, task, "task.isolate", holder, inputs,
+                                          ["record", "mark"])
+        task["isolated"] = {"at": records.now_str(), "reason": decision.get("reason"),
+                            "evidence": evidence, "patch": patch_path,
+                            "by": decision.get("source"), "kind": "framework_defect"}
+        task = _finish_task_action(ctx, path, task, "task.isolate", holder, inputs, action)
+    return codes.result(
+        "WF_OK", object={"id": task_id, "name": task.get("title")},
+        position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
+        next_=("任务已进入可恢复隔离态（**不是完成**）。两个出口：① 修好框架后 "
+               "`task-isolate --release --decision <人签>` 恢复原任务；"
+               "② `task-abandon` 转异常归档。修框架仍须回源仓库发版，本入口不放开框架资产写入。"),
+        facts={"isolated": task["isolated"]})
+
+
 def cmd_task_quarantine(ctx, args):
     from . import lock
 
@@ -6614,7 +6617,7 @@ def _abandon_resume(ctx, task_id):
         task = records.load_json(os.path.join(moved, "task.json"))
         record_rel = os.path.relpath(moved, str(ctx.root)).replace(os.sep, "/")
     if _record_committed(ctx.root, record_rel):
-        release_fact = _release_after_archive(ctx, task_id)
+        release_fact = _write_release_fact()
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                             facts={"terminal": "abnormal", "record_persisted": True,
                                    "write_release": release_fact,
@@ -6625,7 +6628,7 @@ def _abandon_resume(ctx, task_id):
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"record": record_rel, "reason": "归档记录尚未进入提交"},
                         next_="持写权重入以续做记录提交")
-    release_fact = _release_after_archive(ctx, task_id)
+    release_fact = _write_release_fact()
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_=_archive_next(release_fact),
@@ -6805,7 +6808,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
     # 机制稿 §5.3「归档成功后处理写权释放」（不分正常/异常）：对象已终态且持久化成功即释放，
     # 终态即释放条件、没有业务语义选择；run terminate 复用本函数但收尾自己调本函数
     # （run 在途时按 §5.8/§5.9 保留为 kept="run"），这里只对任务绑定路径实际释放。
-    release_fact = _release_after_archive(ctx, task_id, holder=holder)
+    release_fact = _write_release_fact()
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                     position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                     next_=_archive_next(release_fact),
@@ -7085,8 +7088,11 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
         return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(root),
                               capture_output=True, text=True, check=False)
 
-    # 人裁 2026-12-04：最后一轮 Check 日志强制入库（`git add -f`），越过用户 ignore，
-    # 但**不改** `.gitignore`、不触发 K6⑤；历史轮次仍按 digest 可核、原文不入库。
+    # 2026-12-05 人裁（E-2）：**可选**。默认尊重用户 `.gitignore`，只有显式
+    # `--include-check-logs` 才把最后一轮 Check 日志 `git add -f` 越过 ignore；
+    # 无论哪种都不改 `.gitignore`、不触发 K6⑤。历史轮次始终按 log_digest 可核、原文不入库。
+    # 已声明的代价：默认路径下 `evidence_ref` 指向的日志可能不入库，归档后该引用悬空——
+    # 人已知情选择可选语义（2026-12-04 的"强制入库"人裁由此被显式取代）。
     for item in (force_paths or []):
         git("add", "-f", "--", item)
     # 目录移动的源路径：用 -A 把"旧路径删除"和新路径一起暂存，避免给项目留下无主删除
@@ -7413,47 +7419,15 @@ def _archive_next(write_release):
     return "对象已终态；写权记录未释放但不影响结果：直接选择下一对象即可"
 
 
-def _release_after_archive(ctx, task_id, holder=None):
-    """对象终态且持久化成功后释放写权（机制稿 §5.3「归档成功后处理写权释放」、§7.4「最后释放」）：终态即释放条件，没有业务语义选择。
+def _write_release_fact():
+    """归档/实例收尾后的"写权处置"事实（2026-12-05，写权降级批 1）。
 
-    实例内任务例外：实例仍在途（terminal 为空），写权属于实例（设计稿 §5.8/§5.9）——释放它会让
-    实例无法 `run advance` 记 satisfied。此时只报告 `kept="run"`，由实例自己的收尾释放。
-    实例自身已终态（run.finish/run.terminate 的收尾调用）同样释放：机制稿 §7.4 明列"最后释放"。
-    释放失败不把归档报成失败：返回事实并给 `writer release` 恢复出口。
+    写权已退役：`writer.json` 只承载维护回执，没有可释放的持有者，交接留痕也退役。
+    本函数保留的是调用方要打印的那个 **fact**（`facts.write_release`），不是一次释放动作；
+    此前它读 holder、判实例在途、给出 `writer release` 恢复出口——那些判断随状态机一起消失。
     """
-    from . import cli
-
-    try:
-        record = ctx.writer()
-        if record.get("state") == "idle":
-            return {"released": True, "already": True}
-        if ((record.get("holder") or {}).get("id") not in (None, ctx.key())):
-            return {"released": False, "kept": "other-session",
-                    "holder": (record.get("holder") or {}).get("id"),
-                    "reason": "写权由其他会话持有，归档不代其释放"}
-        if holder is None:
-            _record, holder = require_held_for(ctx, task_id)
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if scope.get("kind") == "run":
-            from . import runs as runs_mod
-
-            run = runs_mod.load_run(ctx.root, str(scope.get("id") or ""))
-            if run is None:
-                # 记录读不到不得当作"在途保留"放行（unknown 不充当任一侧）：只报事实，
-                # 给 writer release 的人工出口，不自动释放。
-                return {"released": False, "reason": "run record missing or unreadable",
-                        "run": scope.get("id"),
-                        "next": "只读核对实例记录后再 `wf writer release`；不据猜测释放"}
-            if run.get("terminal") is None:
-                return {"released": False, "kept": "run", "run": scope.get("id"),
-                        "next": "实例仍在途：写权属于实例，回到实例用 run advance 记 satisfied"}
-        updated = cli._release_writer_locked(ctx, holder)
-        return {"released": True, "generation": updated.get("generation"),
-                }
-    except Exception as exc:  # noqa: BLE001 — 归档已持久化，释放失败只报告，不反转结果
-        return {"released": False, "code": getattr(exc, "code", type(exc).__name__),
-                "facts": getattr(exc, "facts", {}),
-                "next": "按 status 核对写权后重跑 `wf writer release`"}
+    return {"released": True, "already": True,
+            "note": "写权记录只作诊断/维护回执，无持有者需要释放"}
 
 
 def _archive_draft(ctx, task_id, include_preexisting=False):
@@ -7641,6 +7615,15 @@ def cmd_archive(ctx, args):
     from . import cli, gates, lock
 
     task_id = args.value("--task")
+    if task_id:
+        _probe = load_task(ctx.root, task_id)
+        if isinstance(_probe, dict) and isinstance(_probe.get("isolated"), dict):
+            raise TaskError("WF_SEMANTIC_DECISION",
+                            {"reason": "任务处于框架缺陷隔离态，不能正常归档",
+                             "isolated": _probe["isolated"],
+                             "exits": ["框架修好后 `task-isolate --release --decision <人签>` 恢复原任务，再按正常流程 Check/归档",
+                                       "确认要放弃：`task-abandon`（异常归档，人签）"]},
+                            next_="隔离态只有两个出口：解除隔离继续，或异常归档")
     if args.flag("--commit-delivery"):
         return _direct_archive(ctx, args)
     decision_path = args.value("--decision")
@@ -7734,9 +7717,13 @@ def cmd_archive(ctx, args):
                  "草稿只打印不落盘；人确认后把内容写成决定文件，再以 --decision 正式归档；"
                  "要直接落盘用 --out <路径>")
         if _record_ignored:
-            next_ += ("；记录目录内有 " + str(len(_record_ignored)) +
-                      " 个文件被 gitignore 排除：**最后一轮 Check 日志会随记录提交（强制纳入）**，"
-                      "更早轮次按 log_digest 可核、原文不入库；确需全量保留时由人取消忽略或另行授权提交")
+            _forced = bool(args.flag("--include-check-logs"))
+            next_ += ("；记录目录内有 " + str(len(_record_ignored)) + " 个文件被 gitignore 排除："
+                      + ("**最后一轮 Check 日志将随记录提交（已给 --include-check-logs）**；"
+                         if _forced else
+                         "**最后一轮 Check 日志不会入库**（默认尊重 .gitignore；要强制纳入加 "
+                         "`--include-check-logs`，或由人取消忽略）；")
+                      + "更早轮次按 log_digest 可核、原文不入库")
         if _commit_pending:
             next_ += ("；提交授权待签：按草稿的提交路径写 `choice=commit` 决定后以 --decision 正式归档，"
                       "归档会完成业务提交，不要先手工提交")
@@ -7792,9 +7779,7 @@ def cmd_archive(ctx, args):
             current_dir = task_dir(ctx.root, task_id)
             rel_now = os.path.relpath(current_dir, str(ctx.root)).replace(os.sep, "/") if current_dir else ""
             old_rel = None   # 续做分支：目录可能早已移动过，源路径只在本轮移动时才存在
-            write_holder = None
             if current_dir and not rel_now.startswith(".wf/tasks/archive/"):
-                _record, write_holder = require_held_for(ctx, task_id)
                 destination = _archive_destination(ctx.root, task)
                 if os.path.exists(destination):
                     raise TaskError("WF_TARGET_COLLISION",
@@ -7849,9 +7834,8 @@ def cmd_archive(ctx, args):
                     task = records.load_json(os.path.join(task_dir(ctx.root, task_id), "task.json")) \
                         if task_dir(ctx.root, task_id) else task
             code = "WF_OK" if persisted.get("persisted") else "WF_PERSISTENCE_FAILED"
-            write_release = (_release_after_archive(ctx, task_id, holder=write_holder)
-                             if persisted.get("persisted") else {"released": False,
-                                                                 "reason": "归档尚未持久化"})
+            write_release = (_write_release_fact() if persisted.get("persisted")
+                             else {"released": False, "reason": "归档尚未持久化"})
             _resumed_ignored = ignored_record_paths(ctx.root, [record_rel]) if record_rel else []
             _resumed_next = (_archive_next(write_release)
                              if persisted.get("persisted")
@@ -8010,13 +7994,16 @@ def cmd_archive(ctx, args):
                                                       "recovery": "归档记录保持 persist_pending，按可达提交查证后重入"})
         reassessment = _reassess_empty_set(ctx)
         # 归档持久化已在锁内完成；写权释放在同一把锁内做，避免与另一个会话的 acquire 竞态。
-        write_release = _release_after_archive(ctx, task_id, holder=holder)
+        write_release = _write_release_fact()
     _final_ignored = ignored_record_paths(ctx.root, [record_rel])
     _final_next = _archive_next(write_release)
     if _final_ignored:
-        _final_next += ("；记录目录内有 " + str(len(_final_ignored)) +
-                        " 个文件被 gitignore 排除（**最后一轮 Check 日志已强制入库**；更早轮次按 log_digest 可核，"
-                        "原文不入库；确需全量保留时由人取消忽略或另行授权提交）")
+        _forced = bool(args.flag("--include-check-logs"))
+        _final_next += ("；记录目录内有 " + str(len(_final_ignored)) + " 个文件被 gitignore 排除（"
+                        + ("**最后一轮 Check 日志已强制入库**；"
+                           if _forced else
+                           "**最后一轮 Check 日志未入库**（未给 `--include-check-logs`，尊重 .gitignore）；")
+                        + "更早轮次按 log_digest 可核，原文不入库；确需全量保留时由人取消忽略或另行授权提交）")
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},
@@ -8556,19 +8543,6 @@ def cmd_baseline_apply(ctx, args):
                                 {"reason": f"写入失败：{exc}", "path": normalized, "written": written},
                                 next_="修正可写性后用同一提案重入以续做（已完成路径不重复写入）")
             written.append(normalized)
-        # 项目首次落盘 project_id：把「落盘前完成」的本项目确认记录归到该标识（盲走 F5，
-        # initialize 顺序上确认先于落盘，不迁移则同一次接入被迫二次 TTY 确认）
-        _config_written = any(item == ".wf/project-config.json" for item in written) or \
-            any(item == ".wf/project-config.json" for item in skipped)
-        _migration_fact = None
-        if _config_written and generated:
-            from . import config as _config_for_adopt
-            try:
-                _adopted = _config_for_adopt.adopt_project_confirmations(ctx.root, generated)
-            except Exception:
-                _adopted = 0  # 迁移失败不阻断基线应用；确认门禁本身仍会如实拦截
-            if _adopted:
-                _migration_fact = "project 级执行器确认记录已归属到本项目 project_id"
         task, _moved = _reenter_check_from_finish(ctx, path, task, action, "baseline.apply")
         task = _finish_task_action(ctx, path, task, "baseline.apply", holder, inputs, action,
                                               evidence_refs=written)
@@ -8602,7 +8576,6 @@ def cmd_baseline_apply(ctx, args):
                         next_=("已回 check（Finish 期变更使旧检查失效，旧结果保留并登记 invalidation）；重新 Check"
                                if _moved else "重新 Check（基线与配置变化会使旧检查失效）"),
                         facts={"written": written, "skipped": skipped, "unchanged": skipped,
-                               "confirmation_adoption": _migration_fact,
                                "phase": task.get("phase"), "reentered_check": _moved})
 
 
@@ -9596,30 +9569,10 @@ def cmd_task_rework(ctx, args):
     # R 已归档时返工本身已完成，只剩 T 侧复评：不释放写权，本会话直接 `task-reassess`。
     # 仍按「换会话绑定 R」的出口会让 agent 白换一次会话、且 bind 归档 R 必被拒
     # （2026-12-01 r2 审查 #03）。
+    # 2026-12-05（写权降级批 1）：交接字段（paused/handoff.wip）已与 suspended 同批落盘；
+    # 写权释放已退役，这里只保留"是否移交到新会话"的事实供出口文案使用。
     paused_for_handover = not same_instance and not archived_rework
-    released = False
-    if paused_for_handover:
-        # 交接字段（paused/handoff.wip）已在动作 done 之前与 suspended 同批落盘；这里只补
-        # 写权释放。中断后重入时按同一事实补做，不再先标 done 后补交接（2026-11-30 复核 A1）。
-        writer_now = ctx.writer() or {}
-        if writer_now.get("state") == "held":
-            with lock.acquire(ctx.root, holder_hint="task-rework release"):
-                require_held_for(ctx, task_id)
-                from . import writer as writer_mod
-
-                updated = writer_mod.release(writer_now)
-                writer_mod.save(ctx.root, updated)
-                from . import cli as cli_mod
-
-                cli_mod._atomic_writer_action(
-                    ctx, updated, "writer.release",
-                    {"kind": "session", "id": ctx.key(),
-                     "scope": {"object": {"kind": "task", "id": task_id}}},
-                    {"session_key": ctx.key(), "via": "task-rework"},
-                    ["verify_scope", "release"],
-                    lambda current: True,
-                )
-        released = writer_now.get("state") in ("held", "idle")
+    released = paused_for_handover
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},
@@ -9720,22 +9673,6 @@ def ensure_releasable(task, root=None):
                     next_="先暂停/收工或完成/放弃对象，再释放写权")
 
 
-def release_after_stop(ctx, record):
-    """停写后的写权处理（唯一实现，2026-12-04 盲审 P0）：只释放**本会话自己**的写权。
-
-    空闲（已释放/归档后）或他人持有时都不动记录：前者会让 `writer.release` 抛内部错误，
-    后者会清掉别人的 handover 与代次。返回处理后的记录（供 facts 取代次）。
-    """
-    from . import writer as writer_mod
-
-    if (record.get("state") == "held"
-            and ((record.get("holder") or {}).get("id") == ctx.key())):
-        updated = writer_mod.release(record)
-        writer_mod.save(ctx.root, updated)
-        return updated
-    return dict(record)
-
-
 def stop_work(ctx, decisions, choice):
     from . import cli, lock
 
@@ -9749,6 +9686,10 @@ def stop_work(ctx, decisions, choice):
                         {"reason": "实例对象不用 stop 收工", "bound": object_ref},
                         next_="实例内任务用 task-pause 保存暂停；实例整体用 run pause（可再 run resume）或 run terminate")
     task_id = object_ref.get("id")
+    # 2026-12-05（写权降级批 1）：补 `write_scope`。此前 stop 只核绑定存在与对象类别，
+    # 缺「实例标识匹配」这一项门禁——绑定文件的 instance_id 与请求携带值不符时仍能收工。
+    # `write_scope` 是实例/绑定门禁的唯一实现，stop 不该是唯一绕过它的入口。
+    write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="stop"):
         record, holder = require_held_for(ctx, task_id)
         path = task_dir(ctx.root, task_id)
@@ -9960,14 +9901,12 @@ def stop_work(ctx, decisions, choice):
         inputs = {"task": task_id, "choice": choice}
         task, action = _start_task_action(ctx, path, task, "session.stop", holder, inputs, ["record_wip", "pause"])
         task = _finish_task_action(ctx, path, task, "session.stop", holder, inputs, action)
-        updated = release_after_stop(ctx, record)
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-        next_="写权记录已清理；同对象恢复需核真实 WIP 与批准范围（代次只作诊断，不参与判定）",
-        facts={"wip": task["handoff"]["wip"], "commit": commit_result, "generation": updated.get("generation"),
-               },
+        next_="同对象恢复需核真实 WIP 与批准范围",
+        facts={"wip": task["handoff"]["wip"], "commit": commit_result},
     )
 
 

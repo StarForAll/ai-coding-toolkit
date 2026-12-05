@@ -77,8 +77,6 @@ open(os.path.join(F, "a31/x.txt"), "w").write("x\n")
 wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-X1")
 wf(["task-check", "--task", task1, "--review-notes", notes("sess-X1"), "--json"], {"generation": gen1}, "sess-X1")
 wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {"generation": gen1}, "sess-X1")
-wf(["sampling", "pick", "--task", task1, "--freeze", "--json"],
-                       {"generation": gen1}, "sess-X1")   # 归档前置：先冻结并落盘选样
 rc, payload, _ = wf(["archive", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r31_arch.json"), [dec(f"finish {task1}", "finish", d1),
                                                   dec("a31/**", "commit", d1)]), "--json"],
@@ -96,8 +94,6 @@ rec("R31 准备：目录回到活动位置", "活动目录存在、归档目录�
 # 需要重新取得写权，否则重入会因写权空闲被拒（这正是自动释放后的正常出口）。
 rc, payload, _ = wf(["writer", "acquire", "--json"], {}, "sess-X1")
 gen1 = ((payload or {}).get("facts") or {}).get("generation") or gen1
-wf(["sampling", "pick", "--task", task1, "--freeze", "--json"],
-                       {"generation": gen1}, "sess-X1")   # 归档前置：先冻结并落盘选样
 rc, payload, _ = wf(["archive", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r31_arch2.json"), [dec(f"finish {task1}", "finish", d1),
                                                    dec("a31/**", "commit", d1)]), "--json"],

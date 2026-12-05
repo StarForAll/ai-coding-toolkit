@@ -109,8 +109,6 @@ def run_complex_review(root):
     rec("审查判定落盘", "pass", str(outcome), outcome == "pass")
 
     generation = H.generation(PROJECT)
-    rc, payload = H.cli(PROJECT, ["sampling", "pick", "--task", task_id, "--freeze", "--json"],
-                        sid="sess-CAND", inputs={"generation": generation})
     rec("归档前冻结抽样", "WF_OK", f"rc={rc} code={(payload or {}).get('code')}", rc == 0)
     generation = H.generation(PROJECT)
     rc, payload = H.cli(PROJECT, ["task-knowledge", "--task", task_id, "--decision", "no-update",

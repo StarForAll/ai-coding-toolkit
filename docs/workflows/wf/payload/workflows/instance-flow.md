@@ -14,10 +14,10 @@
   同范围重跑复用已签授权，改范围须新签；定稿后 `prepare --end` 或直接 `run create` 收口释放写权——`--end` 要求
   范围内未提交路径已由人提交/移走，或按 `retain` 记风险与待处置项保留草稿（准备通道不授权提交）。
 - 出口：缺授权 → `WF_SEMANTIC_DECISION`（给 `--authorization-draft` 骨架）；已绑定会话调用 → `WF_BINDING_MISMATCH`（准备通道只给未绑定会话）；未处置编辑就结束 → `WF_WORKSPACE_UNRESOLVED`；静校失败 → `WF_DEFINITION_INVALID`。
-  **准备会话丢失**（终端关闭/宿主会话不可续）时写权仍由旧会话持有：直接重入 `definition prepare`——
-  入口按写权判死机械复位口径（探测判死自动复位并授予，回执 origin=auto-probe）接续；探测判活或
-  不可判才由人确认旧会话已停止后运行 `wf repair`（预览 → 指纹 → `--apply`）复位写者。准备记录与草稿
-  保留，再由新会话接续。不要手改 `.wf/writer.json`，也不要把准备写权当空闲。
+  **准备会话丢失**（终端关闭/宿主会话不可续）时，准备记录仍按 `session_key` 归属旧会话：
+  直接在新会话重入 `definition prepare`——准备通道不持写权（2026-12-05 会话写权退役），
+  重入即把记录转属本会话并接续；准备记录与草稿保留。旧记录损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
+  不要手改 `.wf/writer.json`（它只承载维护互斥与回执）。
 
 ### control.run.advance [required · repeatable]
 

@@ -196,8 +196,6 @@ json.dump([{"source": "human (sess-G)", "at": at, "subject": f"finish {task_id}"
            {"source": "human (sess-G)", "at": at, "subject": ".wf/spec/**", "object_digest": digest,
             "choice": "commit", "reason": "授权提交 spec 变更"}],
           open(wfdrive.temp("spec_archive.json"), "w"), ensure_ascii=False)
-wf(["sampling", "pick", "--task", task_id, "--freeze", "--json"],
-                       {"generation": gen})   # 归档前置：先冻结并落盘选样
 rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("spec_archive.json"), "--json"], inputs)
 rec("归档", "pass", (payload or {}).get("code"), rc == 0)
 wf(["writer", "release", "--json"], inputs)

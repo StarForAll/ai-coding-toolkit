@@ -106,8 +106,6 @@ rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare2, "-
 rec("B4 同一失败事件重复计入被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_RECORD_INVALID")
 wf(["task-knowledge", "--task", task_b4, "--decision", "no-update", "--json"], {"generation": gen_b4}, "sess-G1")
-wf(["sampling", "pick", "--task", task_b4, "--freeze", "--json"],
-                       {"generation": gen_b4}, "sess-G1")   # 归档前置：先冻结并落盘选样
 rc, payload, _ = wf(["archive", "--task", task_b4, "--decision",
                      dfile(wfdrive.temp("cp5_b4_arch.json"), [dec(f"finish {task_b4}", "finish", d_b4),
                                                      dec("src/b4.txt", "commit", d_b4)]), "--json"],
@@ -180,10 +178,6 @@ open(os.path.join(F, "src/b3.txt"), "w").write("b3\n")
 wf(["task-start", "--task", task_b3, "--json"], {"generation": gen_b3}, "sess-G3")
 wf(["task-check", "--task", task_b3, "--review-notes", notes("sess-G3"), "--json"], {"generation": gen_b3}, "sess-G3")
 wf(["task-knowledge", "--task", task_b3, "--decision", "no-update", "--json"], {"generation": gen_b3}, "sess-G3")
-rc_s, s_payload, s_out = wf(["sampling", "pick", "--task", task_b3, "--freeze", "--json"],
-                       {"generation": json.load(open(os.path.join(F, ".wf/writer.json"),
-                                                     encoding="utf-8")).get("generation")},
-                        "sess-G3")   # 归档前置：用**实时代次**冻结并落盘选样
 if rc_s != 0:
     print("B3 sampling 原文:", (s_out or "")[:300])
 archive_decision = dfile(wfdrive.temp("cp5_b3_arch.json"), [dec(f"finish {task_b3}", "finish", d_b3),

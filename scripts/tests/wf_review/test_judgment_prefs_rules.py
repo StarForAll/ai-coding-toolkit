@@ -417,6 +417,6 @@ class HumanAttestationTest(unittest.TestCase):
     def test_missing_file_is_a_refusal_with_exits(self):
         from wflib import attestation
 
-        payload, digest, problems = attestation.load(None, action="sampling.reviewed")
+        payload, digest, problems = attestation.load(None, action="review.decide")
         self.assertIsNone(payload)
         self.assertTrue(any(item.get("exits") for item in problems))

@@ -102,25 +102,11 @@ class EndPreparationScopeTest(unittest.TestCase):
                          "beta")
 
     def test_ending_the_matching_definition_reports_release(self):
-        # 只验"作用域匹配才走释放路径"：真实释放（writer 落盘 + 动作登记）由 repro 覆盖，
-        # 这里把释放桩掉，断言它确实被调用过一次。
-        from wflib import cli as cli_mod
-
-        calls = []
-        original = cli_mod._release_writer_locked
-
-        def _stub(ctx, holder):
-            calls.append(holder)
-            return {"state": "idle"}
-
-        cli_mod._release_writer_locked = _stub
-        try:
-            payload = self._end({"kind": "preparation", "id": "alpha"})
-        finally:
-            cli_mod._release_writer_locked = original
+        # 2026-12-05：准备通道不再持写权，"释放"退化为**收口事实**（作用域匹配即为已收口）。
+        # 这里只验该事实被如实报出；不再有 writer 落盘可桩。
+        payload = self._end({"kind": "preparation", "id": "alpha"})
         facts = payload.get("facts") or {}
         self.assertTrue(facts.get("released"), facts)
-        self.assertEqual(len(calls), 1)
         self.assertIsNone(facts.get("held_scope"))
 
     def test_retain_without_risk_or_pending_is_refused(self):
@@ -158,17 +144,10 @@ class EndPreparationScopeTest(unittest.TestCase):
         record = _preparation(self.root)
         record["ended_at"] = records.now_str()
         records.write_json(runs.preparation_path(str(self.root), "alpha"), record)
-        calls = []
-        original = cli_mod._release_writer_locked
-        cli_mod._release_writer_locked = lambda ctx, holder: (calls.append(holder),
-                                                             {"state": "idle"})[1]
-        try:
-            payload = self._end({"kind": "preparation", "id": "alpha"})
-        finally:
-            cli_mod._release_writer_locked = original
+        # 2026-12-05：写权释放退役；自愈分支的判据变成"收口事实"（ended_at 已写即可重入幂等）。
+        payload = self._end({"kind": "preparation", "id": "alpha"})
         facts = payload.get("facts") or {}
         self.assertTrue(facts.get("released"), facts)
-        self.assertEqual(len(calls), 1, "已结束但写权仍在时没有补做释放")
 
     def test_uncommitted_edits_block_ending(self):
         import subprocess
@@ -342,7 +321,8 @@ class EndedPreparationProbeTest(unittest.TestCase):
 class InstanceBoundTaskGuardTest(unittest.TestCase):
     """实例内任务写入口的三条不变量（七轮审查 b-1 / b-5）：
 
-    ① 实例暂停 ⇒ 其任务写入被冻结（`write_scope` 与 `require_held_for` 两处都要有）；
+    ① 实例暂停 ⇒ 其任务写入被冻结（门禁唯一位置 `write_scope`；`require_held_for` 的
+       run 分支已于 2026-12-05 退役，冻结不再有第二份实现）；
     ② 受控返工的任务与恢复目标在实例写权作用域下可写（判据是 `sequence_changes` 的登记）；
     ③ 返工任务本身**不写** `run_id`（它仍是独立任务，要独立批准/开工）。
     """
@@ -356,7 +336,7 @@ class InstanceBoundTaskGuardTest(unittest.TestCase):
 
     def test_paused_instance_freezes_task_writes(self):
         count = self._tasks_source().count("instance is paused; its task writes are frozen")
-        self.assertGreaterEqual(count, 2, f"两个写入口都要冻结（实际 {count} 处）")
+        self.assertEqual(count, 1, f"冻结判据只应有一处（实际 {count} 处）")
 
     def test_rework_membership_is_checked_by_registered_fact(self):
         source = self._tasks_source()

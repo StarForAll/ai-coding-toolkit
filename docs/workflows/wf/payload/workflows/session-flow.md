@@ -1,11 +1,13 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定、写权与两段交接。身份只经请求信封传递；同一会话当前绑定一个对象；旧对象暂停/未开工时可直接选新对象（旧绑定留档），在途对象不允许会话内改绑；
-> 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 只保护**记录文件**的原子写，`.wf/writer.json` 是诊断事实，不是写入前置；交接留痕只是任务记录里的进度说明。
+> 会话身份、持久绑定与交接留痕。身份只经请求信封传递；同一会话当前绑定一个对象；旧对象暂停/未开工时可直接选新对象（旧绑定留档），在途对象不允许会话内改绑；
+> 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 保护**记录文件**的原子写；`.wf/writer.json` 只承载维护互斥与回执，不是任何会话写入的前置；交接留痕只是任务记录里的进度说明。
 
 ## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 只接受 before_execute|before_check|before_archive|after_archive）
 
-> 本节的 writer release 与 bind 属控制面：这些控制步骤只作事实留痕，`gate` 不核它们，写权是诊断事实，**不做也能继续写**。
+> 本节的 bind 等控制步骤只作事实留痕，`gate` 不核它们，**不做也能继续写**。
+> 会话写权已退役（2026-12-05）：没有 `writer release` 可做，`.wf/writer.json` 只承载
+> 维护互斥与回执；会话本地意图在会话侧车（`.wf/.runtime/sessions/<key>.json`）。
 
 ## 二、控制步骤清单（`required` 指“该留痕时按序记录”，**不是门禁**：缺了不阻断任何写入）
 
@@ -15,13 +17,6 @@
 - enforcement: `wflib/cli.py::cmd_bind`（写权获取动作内成组写入）
 - 动作：空闲态下新会话对既有就绪对象的首次绑定；建立会话实例标识。
 - 出口：已绑定**在途**的其他对象 → `WF_BINDING_MISMATCH`（暂停/未开工可直接改选）；写者被占不再阻断（写权只作诊断）。
-
-### control.writer.release [required · repeatable]
-
-- 时点：诊断记录清理动作结束
-- enforcement: `wflib/cli.py::_writer_release`
-- 动作：清本会话的 `.wf/writer.json` 记录；不要求对象暂停/终态或 WIP 已处置。记录缺失/损坏/代次不一致只作 `status` 事实，不影响业务写入。
-- 出口：他人持有 → `WF_WRITER_BUSY`（不代释放）；没有可释放记录 → 幂等成功。
 
 ### control.task.reassess [required · repeatable]
 

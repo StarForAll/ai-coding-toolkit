@@ -1281,3 +1281,60 @@ digest = plain_digest(verification)
 **判据边界**：本条不授权删减 charter T4 的必要控制（失败/阻断输出、异常终态、中断恢复、检查有效性、
 复杂任务审查、知识回流）。撤除的只是"项目级单写者"这一层：单人、多会话各干各的前提下，
 它保护的不是真实场景，代价却是每个入口都要为别人的诊断记录让路。
+
+---
+
+## 17. 会话写权退役后的可执行契约（2026-12-05，`12-05-wf-controlflow-convergence-2`）
+
+**Scope / Trigger**：改动 `docs/workflows/wf/payload/lib/wflib/{writer,cli,tasks,runs,session}.py`
+的写权/意图载体/门禁接线，或改 `payload/bin/`、`payload/install.py`、`scripts/wf-dev-deploy.py`
+的维护协调。来源：本任务把**会话**写权整体退役，并把 1.4 的半截状态收口；执行中连撞四次
+"只搜了 `wflib/` 就判定零消费者"的同类错误。
+
+### 1. 两条不同的东西，别一起删
+
+| | 会话写权（**已退役**） | 维护互斥（**保留**） |
+|---|---|---|
+| 载体 | `writer.json` 的 `holder`/`generation`/`handover`/`action`/`write_mark` | `writer.json` 的 `state`/`checkpoint` |
+| 谁用 | 曾是 `task-new`/`run create`/`bind`/`release` | `install.py`、`scripts/wf-dev-deploy.py`、`repair.py` |
+| 判据 | 会话绑定 + 批准范围 + 记录形制 | 并发维护不能同时改同一项目 |
+| 现状 | 删除；意图改走**会话侧车** | 保留 |
+
+`writer.maintenance_acquire/bump/release` 属维护面，**不是**会话残留——删了安装/部署会当场断。
+
+### 2. 单一门禁位置
+
+- 实例归属/冻结的唯一门禁是 **`tasks.write_scope`**（7 项：绑定存在、实例归属、结案冻结、
+  暂停冻结、终态、游标聚焦、实例标识匹配）。有正反例断言
+  （`scripts/tests/wf_runtime/test_write_scope_gates.py`，逐项注入验证）。
+- `tasks.require_held_for` 是**纯诊断访问器**（返回 holder 视图供 action owner 记录），不做门禁。
+- 门禁放在**命令入口**（`cmd_*` / `cli._review_command`），不放域函数：域函数（`review.decide`
+  之类）只算判定，直接调用它的场景不该被要求完整会话事实。`task-check` 早就是这个层次。
+
+### 3. 会话本地意图只走侧车
+
+`session.load_pending_action / save_pending_action / clear_pending_action`（`.wf/.runtime/sessions/<key>.json`）。
+共享记录不承载任何会话意图——否则必然长出"避让他人"的双路径，而双路径里总有一条漏守卫
+（本任务实测：`run create` 收尾无条件覆盖他人 `action`，`task-new` 却用 `_skip_writer_write` 规避）。
+
+### 4. 框架缺陷隔离态
+
+业务任务不得改框架资产；框架把任务卡死时用 `task-isolate`（设计稿 §4.5）：
+进入需**证据 + 项目树外补丁 + 人签**，隔离态**不是终态**，出口只有"解除隔离"与"异常归档"。
+
+### 5. 删"死码"前必须全域 grep（本任务连犯四次的错）
+
+```bash
+# 只看 wflib/ 会漏掉这些真实消费者：
+grep -rn "<symbol>" docs/workflows/wf/payload scripts --include=*.py
+```
+实测漏判：`writer.maintenance_acquire`（`scripts/wf-dev-deploy.py`）、
+`WF_PREVIEW_STALE`（27 处，`repair.py`）、`WF_RELEASE_CONFLICT`（13 处，安装器）。
+判"零消费者"必须给出**全域** grep 结果，不能只看被改的那个包。
+
+### 6. 删机制时同步重写它的测试契约
+
+退役一个机制，测试里会有一片断言在描述它的旧语义（本任务：12 项 release 语义测试 +
+generation 租约类 + `f1_init.py` 的 `facts.generation`）。顺序是：
+**先迁代码 → 再跑全量看真实失败面 → 逐条判定"退役/改写/保留"**，不要边删边猜。
+每删一个测试文件/类，在任务记录写明它断言的是哪个已退役机制。

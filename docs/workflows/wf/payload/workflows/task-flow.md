@@ -129,6 +129,17 @@
 - 动作：移动到 `.wf/.runtime/quarantine/<时间>/`（移动不是删除，文件保留、可恢复）；随后重跑 Check。
 - 出口：路径已跟踪/开工前已存在/在批准触碰面内 → `WF_RECORD_INVALID`；有交付价值的走扩面/排除。
 
+### control.task.isolate [required · repeatable]
+
+- 时点：任务因**框架缺陷**无法完成、进入可恢复隔离态或解除隔离后
+- enforcement: `wflib/tasks.py::cmd_task_isolate`
+- 动作：写/清 `task.isolated` 标记（`status` 仍为 `in_progress`，**不是终态**）。
+  进入需三要素齐备：阻塞源证据（指名的框架对象 + 症状）、偏离补丁已导出到**项目树外**、人的决定
+  `choice=隔离`；解除用 `--release --decision`（人签 `choice=解除隔离`）。
+- 出口：缺证据/补丁在项目内/无决定 → `WF_SEMANTIC_DECISION` 或 `WF_PATH_INVALID`；
+  隔离态下正常归档 → `WF_SEMANTIC_DECISION`（两个出口：解除隔离后按正常流程，或 `task-abandon` 异常归档）。
+  修框架仍走 `export-deviations → 源仓库 → 发版 → upgrade`，本步骤**不**放开框架资产写入。
+
 ### control.baseline.apply [required · repeatable]
 
 - 时点：基线/配置成组应用结束

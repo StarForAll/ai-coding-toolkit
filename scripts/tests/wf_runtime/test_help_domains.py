@@ -172,11 +172,11 @@ class UsageValidationTest(unittest.TestCase):
     def test_unknown_subcommand_is_rejected(self):
         self.assertEqual(self._dispatch(["writter", "acquire"]), "WF_USAGE_INVALID")
 
-    def test_unknown_sampling_sub_is_rejected(self):
+    def test_removed_sampling_command_is_rejected(self):
+        """`sampling` 命令族已删除（2026-12-05）；再调用是未知命令而非未知子命令。"""
         self.assertEqual(self._dispatch(["sampling", "pik"]), "WF_USAGE_INVALID")
 
     def test_missing_required_arg_is_usage_code(self):
-        self.assertEqual(self._dispatch(["writer"]), "WF_USAGE_INVALID")
         self.assertEqual(self._dispatch(["help", "no-such-cmd"]), "WF_USAGE_INVALID")
 
 

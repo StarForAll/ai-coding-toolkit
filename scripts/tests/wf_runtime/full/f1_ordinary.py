@@ -139,9 +139,6 @@ rc, payload, _ = wf(["task-knowledge", "--task", task_id, "--decision", "no-upda
 step("task-knowledge", rc, payload)
 
 # 试点期自验证（非门禁）：建议收工前冻结一次；未跑只产生提示，不阻断归档
-rc, payload, _ = wf(["sampling", "pick", "--task", task_id, "--freeze", "--json"], inputs)
-payload = step("sampling pick", rc, payload)
-print("   sampling:", json.dumps((payload.get("facts") or {}).get("selection") or {}, ensure_ascii=False)[:300])
 
 json.dump([
     {"source": "human terminal (session B)", "at": "2026-11-03T02:10:00.000000Z",

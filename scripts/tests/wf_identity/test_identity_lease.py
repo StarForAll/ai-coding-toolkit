@@ -3,8 +3,9 @@
 每条用例都回答「它防的失败实际发生过、或可具体推演吗」：
 - `/clear` 新会话：dogfood A1 实际发生（`/clear` 命中旧绑定）。
 - 冲突钉住：dogfood A4 实际发生（自动模式与写权矛盾，靠人转述解决）。
-- 旧租约接管：`five_state/rotate/mark_superseded` 的现场发明即为此，v42 §4 已删，
-  这里断言替代物（generation 比较）真的能区分新旧持有者。
+- 旧租约接管：`five_state/rotate/mark_superseded` 的现场发明即为此，v42 §4 已删；
+  **代次比较也已退役**（2026-12-05 写权降级批 1：`writer.json` 不再有 generation），
+  该用例随之删除——它断言的机制已不存在。
 """
 
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import cli, identity_store as store, records, session as S, writer  # noqa: E402
+from wflib import cli, identity_store as store, records, session as S  # noqa: E402
 
 
 class TestClearProducesNewIdentity(unittest.TestCase):
@@ -110,32 +111,6 @@ class TestConflictPinning(unittest.TestCase):
             attachment = store.load_attachment(str(root), "K")
             self.assertIsNotNone(attachment, "钉住后必须存在附件")
             self.assertEqual((attachment.get("identity_pin") or {}).get("choice"), "host")
-
-
-class TestLeaseTakeover(unittest.TestCase):
-    """接管 bump generation：旧持有者下次写入即失效（写权门比较 generation）。"""
-
-    def test_takeover_bumps_generation(self):
-        record = writer.initial_record()
-        record = writer.acquire(record, kind="session", ident="OLD", scope={"task": "A"})
-        old_generation = record["generation"]
-        record = writer.release(record)
-        record = writer.acquire(record, kind="session", ident="NEW", scope={"task": "A"})
-        self.assertGreater(record["generation"], old_generation)
-        self.assertEqual(record["generation"], record["holder"]["generation"])
-        self.assertEqual(record["holder"]["id"], "NEW")
-
-    def test_old_holder_lease_projection_is_gone(self):
-        """租约投影已删除（2026-12-05 人裁 A）：旧代次不再有可读的“被接管”状态。"""
-        self.assertFalse(hasattr(store, "lease_state"))
-
-    def test_generation_mismatch_is_rejected_by_writer(self):
-        record = writer.initial_record()
-        record = writer.acquire(record, kind="session", ident="NEW", scope={"task": "A"})
-        broken = dict(record, generation=record["generation"] + 1)
-        with self.assertRaises(Exception) as caught:
-            writer.require_supported(broken)
-        self.assertIn("WF_RECORD_INVALID", str(caught.exception))
 
 
 class TestAuthorizationBoundary(unittest.TestCase):

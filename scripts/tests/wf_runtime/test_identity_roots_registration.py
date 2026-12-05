@@ -85,8 +85,7 @@ class FailClosedActivationTest(unittest.TestCase):
             "help", "version", "confirm-executor", "enable",
             "status", "ready", "inspect", "lint", "gate", "project",
             "review-status", "spec", "review-context",
-            # 2026-12-05：sampling 已删除，保留的兼容 no-op 不写记录、不需要启用
-            "sampling",
+            # 2026-12-05：`sampling` 兼容 no-op 已删除（charter T6.2 不建墓碑），不再占豁免位
         }))
 
     def test_readonly_subcommands_still_exempt(self):

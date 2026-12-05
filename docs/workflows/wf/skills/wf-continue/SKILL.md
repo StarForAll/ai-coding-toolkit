@@ -35,6 +35,18 @@ disable-model-invocation: false
 > 各场景的判断要点按步骤就地写在本文件其余小节与对应步骤 skill 里；**状态→入口的映射不在这里复述**，
 > 一律以 `status`/`next` 与 `.wf/workflows/quick-reference.md` 为准（三问①：删掉重复映射）。
 
+## 框架把任务卡死时（隔离态，不是"改框架"）
+
+业务任务不得改框架自有资产（`.wf/lib/**` 等），修框架只有一条正路：
+`upgrade --export-deviations` → 源仓库修复发版 → `upgrade`。但当**框架本身**把任务卡死时
+（判定恒拒、门禁自相矛盾），上面两条都走不通——这时用 `task-isolate`，**不要**去改 `.wf/lib/**`：
+那会把框架偏离混进交付面与提交面，正是框架禁止的做法。
+
+进入要三样，缺一即拒：阻塞源证据（指名的框架对象 + 症状）、偏离补丁已导出到**项目树外**、
+人的决定 `choice=隔离`。隔离态**不是完成**：`status` 仍报执行中，正常归档被拒，出口只有两个——
+框架修好后 `task-isolate --release`（人签）恢复原任务，或 `task-abandon` 异常归档。
+判据位只此一处，字段与旗标见 `wf help task-isolate`。
+
 ## WF_WORKSPACE_UNRESOLVED 怎么读
 
 开工前已存在的无关外来路径默认忽略（只报 `ignored_foreign`，不产生本码）；先看 `facts` 给的是哪一面：

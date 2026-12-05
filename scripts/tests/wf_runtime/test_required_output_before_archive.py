@@ -353,13 +353,16 @@ class TaskWritesFrozenDuringClosingTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
         self.assertEqual(caught.exception.facts["resume"], "run terminate")
 
-    def test_require_held_for_refuses_during_closing(self):
+    def test_write_scope_refuses_during_closing(self):
+        """结案冻结的门禁在 `write_scope`（2026-12-05：`require_held_for` 的 run 分支已退役）。"""
         run = {"id": RUN_ID, "closing": {"mode": "normal"}}
+        binding = {"object": {"kind": "run", "id": RUN_ID}, "instance_id": "inst-1"}
         with mock.patch.object(tasks, "load_task", return_value={"id": TASK_ID, "run_id": RUN_ID}), \
                 mock.patch.object(tasks, "_task_in_run", return_value=True), \
+                mock.patch.object(tasks.session_mod, "load_binding", return_value=binding), \
                 mock.patch.object(runs, "load_run", return_value=run):
             with self.assertRaises(tasks.TaskError) as caught:
-                tasks.require_held_for(self._ctx(), TASK_ID)
+                tasks.write_scope(self._ctx(), TASK_ID)
         self.assertEqual(caught.exception.facts["resume"], "run finish")
 
 

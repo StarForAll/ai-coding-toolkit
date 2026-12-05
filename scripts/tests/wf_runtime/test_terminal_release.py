@@ -42,86 +42,6 @@ def _writer_ctx(state="held", scope=None, binding=None):
     return ctx, holder
 
 
-class AbandonReleaseTest(unittest.TestCase):
-    """task-abandon 成功路径：记录提交后释放写权，出口走 _archive_next。"""
-
-    def test_apply_abandon_releases_after_commit(self):
-        ctx, holder = _writer_ctx(scope={"kind": "task", "id": "t1"})
-        task = {"id": "t1", "title": "T", "kind": "ordinary", "status": "archived",
-                "phase": "finish", "terminal": "abnormal", "archived_at": "2026-11-27T00:00:00Z",
-                "disposition": {"pending": [], "changes": [], "targets": []},
-                "action": {"id": "a1", "state": "done"}}
-        path = "/tmp/not-used/.wf/tasks/t1-x"
-        with mock.patch.object(tasks, "_abandon_preview",
-                               return_value={"uncommitted": [], "required_disposition_for": []}), \
-             mock.patch.object(tasks, "_archive_destination",
-                               return_value=path + "-arch"), \
-             mock.patch.object(tasks, "_move_task", return_value=path), \
-             mock.patch.object(tasks, "_commit_paths",
-                               return_value={"committed": True, "head": "0" * 40}), \
-             mock.patch.object(tasks, "_record_committed", return_value=True), \
-             mock.patch.object(tasks, "_release_after_archive",
-                               return_value={"released": True, "generation": 4}):
-            result = tasks._apply_abandon(ctx, "t1", task, path, [STOP_DECISION], None, holder)
-        self.assertEqual(result["code"], "WF_OK")
-        self.assertTrue(result["facts"]["write_release"]["released"])
-        self.assertIn("enable --new-session", result["next"])
-
-    def test_apply_abandon_inside_run_terminate_keeps_writer(self):
-        """run terminate 复用 _apply_abandon：holder scope 是在途 run，不得释放。"""
-        ctx, holder = _writer_ctx(scope={"kind": "run", "id": "r1"})
-        task = {"id": "t1", "title": "T", "kind": "ordinary", "status": "archived",
-                "phase": "finish", "terminal": "abnormal", "archived_at": "2026-11-27T00:00:00Z",
-                "disposition": {"pending": [], "changes": [], "targets": []},
-                "action": {"id": "a1", "state": "done"}}
-        path = "/tmp/not-used/.wf/tasks/t1-x"
-        with mock.patch.object(tasks, "_abandon_preview",
-                               return_value={"uncommitted": [], "required_disposition_for": []}), \
-             mock.patch.object(tasks, "_archive_destination",
-                               return_value=path + "-arch"), \
-             mock.patch.object(tasks, "_move_task", return_value=path), \
-             mock.patch.object(tasks, "_commit_paths",
-                               return_value={"committed": True, "head": "0" * 40}), \
-             mock.patch.object(tasks, "_record_committed", return_value=True), \
-             mock.patch.object(tasks, "_release_after_archive",
-                               return_value={"released": False, "kept": "run", "run": "r1"}):
-            result = tasks._apply_abandon(ctx, "t1", task, path, [STOP_DECISION], None, holder)
-        self.assertEqual(result["code"], "WF_OK")
-        self.assertFalse(result["facts"]["write_release"]["released"])
-
-
-class ReleaseAfterArchiveRunScopeTest(unittest.TestCase):
-    """_release_after_archive 对 run scope 的两态：在途保留、终态释放。"""
-
-    def test_inflight_run_is_kept(self):
-        ctx, holder = _writer_ctx(scope={"kind": "run", "id": "r1"})
-        with mock.patch.object(runs, "load_run", return_value={"id": "r1", "terminal": None}), \
-             mock.patch.object(cli, "_release_writer_locked") as release:
-            fact = tasks._release_after_archive(ctx, "t1", holder=holder)
-        self.assertFalse(fact["released"])
-        self.assertEqual(fact.get("kept"), "run")
-        self.assertFalse(release.called)
-
-    def test_terminal_run_is_released(self):
-        ctx, holder = _writer_ctx(scope={"kind": "run", "id": "r1"})
-        with mock.patch.object(runs, "load_run", return_value={"id": "r1", "terminal": "normal"}), \
-             mock.patch.object(cli, "_release_writer_locked",
-                               return_value={"generation": 4}) as release:
-            fact = tasks._release_after_archive(ctx, "r1", holder=holder)
-        self.assertTrue(fact["released"])
-        self.assertTrue(release.called)
-
-    def test_missing_run_record_fails_closed(self):
-        """记录读不到不得当作在途保留（unknown 不放行）：报事实并给 writer release 出口。"""
-        ctx, holder = _writer_ctx(scope={"kind": "run", "id": "r1"})
-        with mock.patch.object(runs, "load_run", return_value=None), \
-             mock.patch.object(cli, "_release_writer_locked") as release:
-            fact = tasks._release_after_archive(ctx, "r1", holder=holder)
-        self.assertFalse(fact["released"])
-        self.assertNotEqual(fact.get("kept"), "run")
-        self.assertFalse(release.called)
-
-
 class TerminalExitTextTest(unittest.TestCase):
     """终态收尾出口统一指向 enable --new-session（机制稿 §1.4 四态③）。"""
 
@@ -133,38 +53,6 @@ class TerminalExitTextTest(unittest.TestCase):
     def test_archive_next_kept_run_still_points_to_advance(self):
         text = tasks._archive_next({"kept": "run"})
         self.assertIn("run advance", text)
-
-    def test_old_idle_release_exit_is_gone(self):
-        """writer release 幂等出口不再写"下一对象需在新会话选择"。"""
-        ctx, _holder = _writer_ctx(state="idle")
-        result = cli._writer_release(ctx)
-        self.assertIn("task-new", result["next"])
-        self.assertIn("task-resume", result["next"])
-
-
-class PersistPendingReleaseGateTest(unittest.TestCase):
-    """终态但记录组未持久化时，`writer release` 必须拒绝（2026-11-27 审查 F1）。
-
-    机制稿 §5.3「归档成功后处理写权释放」：persist_pending 期间写权是续做提交的唯一
-    在途权威，释放后重入只能撞 WF_WRITER_BUSY——那正是审查实测的死路。
-    """
-
-    def test_archived_uncommitted_task_refuses_release(self):
-        task = {"id": "t1", "status": "archived", "terminal": "normal", "paused": False,
-                "suspended": False, "disposition": {"pending": []}}
-        with mock.patch.object(tasks, "task_dir", return_value="/tmp/not-used/.wf/tasks/t1-s"), \
-             mock.patch.object(tasks, "_record_committed", return_value=False):
-            with self.assertRaises(tasks.TaskError) as ctx:
-                tasks.ensure_releasable(task, root="/tmp/not-used")
-        self.assertEqual(ctx.exception.code, "WF_ACTION_INCOMPLETE")
-        self.assertIn("not committed", (ctx.exception.facts or {}).get("reason", ""))
-
-    def test_archived_committed_task_allows_release(self):
-        task = {"id": "t1", "status": "archived", "terminal": "normal", "paused": False,
-                "suspended": False, "disposition": {"pending": []}}
-        with mock.patch.object(tasks, "task_dir", return_value="/tmp/not-used/.wf/tasks/t1-s"), \
-             mock.patch.object(tasks, "_record_committed", return_value=True):
-            self.assertTrue(tasks.ensure_releasable(task, root="/tmp/not-used"))
 
 class TerminateDecisionChannelTest(unittest.TestCase):
     """run terminate 的记录组提交授权通道（2026-11-27 审查 F2）。"""
@@ -179,59 +67,6 @@ class TerminateDecisionChannelTest(unittest.TestCase):
         self.assertEqual(tasks is not None and
                          __import__("wflib.runs", fromlist=["_terminate_decisions"])
                          ._terminate_decisions({}, [grant]), [grant])
-
-
-class ReleaseSuccessExitTest(unittest.TestCase):
-    """释放成功出口按对象状态分档（2026-11-27 审查 F3）。"""
-
-    def _ctx_held_task(self):
-        return _writer_ctx(state="held", scope={"kind": "task", "id": "t1"},
-                           binding={"object": {"kind": "task", "id": "t1"},
-                                    "instance_id": "inst-test"})
-
-    def test_released_ended_task_points_to_rotation(self):
-        ctx, holder = self._ctx_held_task()
-        task = {"id": "t1", "terminal": "normal", "paused": False, "suspended": False,
-                "disposition": {"pending": []}}
-        with ctx._binding_patch, \
-             mock.patch.object(session_mod, "check_platforms", return_value=(None, {})), \
-             mock.patch.object(tasks, "load_task", return_value=task), \
-             mock.patch.object(tasks, "ensure_releasable", return_value=True), \
-             mock.patch.object(tasks, "archive_persisted", return_value={"persisted": True}), \
-             mock.patch.object(cli, "_release_writer_locked",
-                               return_value={"generation": 4}):
-            result = cli._writer_release(ctx)
-        self.assertIn("task-new", result["next"])
-        self.assertIn("task-resume", result["next"])
-        self.assertNotIn("下一对象需在新会话选择", result["next"])
-
-    def test_released_paused_task_points_to_resume(self):
-        ctx, holder = self._ctx_held_task()
-        task = {"id": "t1", "terminal": None, "paused": True, "suspended": False,
-                "disposition": {"pending": []}}
-        with ctx._binding_patch, \
-             mock.patch.object(session_mod, "check_platforms", return_value=(None, {})), \
-             mock.patch.object(tasks, "load_task", return_value=task), \
-             mock.patch.object(tasks, "ensure_releasable", return_value=True), \
-             mock.patch.object(cli, "_release_writer_locked",
-                               return_value={"generation": 4}):
-            result = cli._writer_release(ctx)
-        # 2026-12-05 收敛：终态/暂停/未开工可直接选新对象；仍保留 task-resume 出口。
-        self.assertIn("task-new", result["next"])
-        self.assertIn("task-resume", result["next"])
-
-
-class ReleaseNotStartedTest(unittest.TestCase):
-    """未开工任务没有业务改动，写权可释放（受控换绑的前置）。"""
-
-    def test_not_started_task_is_releasable(self):
-        self.assertTrue(tasks.ensure_releasable({"id": "t", "status": "not_started"}))
-
-    def test_in_flight_unpaused_task_has_exit(self):
-        with self.assertRaises(tasks.TaskError) as caught:
-            tasks.ensure_releasable({"id": "t", "status": "in_progress", "paused": False})
-        self.assertTrue(caught.exception.next)
-        self.assertIn("exits", caught.exception.facts)
 
 
 class TaskFactsDirectoryTest(unittest.TestCase):

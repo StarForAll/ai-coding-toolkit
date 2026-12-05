@@ -1,8 +1,9 @@
-"""config.py — 项目配置与执行器确认记录（机制稿 §8.1、§8.2）。
+"""config.py — 项目配置（机制稿 §8.1、§8.2）。
 
-本模块只读取与校验，不替人写确认记录、不做执行器匹配判定（匹配在引导层）。
-唯一例外：`adopt_project_confirmations` 在项目首次落盘 project_id 时，
-把「落盘前完成」的本项目确认记录归属到该标识——机械身份迁移，不是新确认。
+本模块只读取与校验，不做执行器匹配判定（匹配在引导层）。
+2026-12-05（写权降级批 1）：执行器**确认记录**（`~/.wf/interpreters.json`）整套移除——
+它没有写者（`cmd_confirm_executor` 自述"不再写确认记录"），读取侧只读到一个不存在的文件。
+现在执行器只核"配置键可用 + `--version` 是 Python>=3.11"，运行期每次探测。
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ from .paths import join
 
 PROJECT_CONFIG_REL = ".wf/project-config.json"
 GLOBAL_CONFIG_REL = (".wf", "config.json")
-CONFIRMATIONS_REL = (".wf", "interpreters.json")
 PROJECT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 # 阈值缺省与类型不在本模块：唯一存放处是 `protocol/thresholds.json`（机制稿 §8.1）。
@@ -155,55 +155,3 @@ def user_dir():
 
 def global_config_path():
     return os.path.join(user_dir(), GLOBAL_CONFIG_REL[1])
-
-
-def confirmations_path():
-    return os.path.join(user_dir(), CONFIRMATIONS_REL[1])
-
-
-def load_confirmations():
-    path = confirmations_path()
-    raw = records.load_json(path)
-    if raw is None:
-        return []
-    if isinstance(raw, dict):
-        raw = raw.get("interpreters")
-    if not isinstance(raw, list):
-        return []
-    return [entry for entry in raw if isinstance(entry, dict)]
-
-
-def adopt_project_confirmations(root, project_id):
-    """项目首次落盘 project_id 时，把本项目「落盘前完成」的 project 级确认记录归到该标识。
-
-    initialize/bootstrap 的顺序是：人先确认项目 `python_executable` 键（此时
-    `.wf/project-config.json` 尚未存在，确认记录的 project_id 只能为 null），随后
-    baseline-apply 才落盘 project_id。若不迁移，该确认记录在落盘后被引导层
-    `matches()` 判为失配，同一人、同一键、同一次接入被迫二次 TTY 确认（盲走 F5）。
-
-    迁移是机械的身份归属，不是替人写确认：只把「scope=project、project_id 为 null、
-    config_value 等于**本项目刚落盘的** project-config 值」的记录补上 project_id；
-    四元组其余字段（config_value/path_identity/size/mtime_ns/confirmed_at）原样保留。
-    config_value 不同（别的项目的键）不受影响；已有非 null project_id 的记录不动；
-    无匹配记录时不写文件（bootstrap 前未确认过属正常）。
-    """
-    if not (isinstance(project_id, str) and PROJECT_ID_RE.match(project_id)):
-        return 0
-    config, _problems = load_project_config(root, allow_missing=True)
-    value = (config or {}).get("python_executable")
-    if not value:
-        return 0
-    entries = load_confirmations()
-    changed = 0
-    for entry in entries:
-        if entry.get("scope") != "project":
-            continue
-        if entry.get("key") != "python_executable" or entry.get("config_value") != value:
-            continue
-        if entry.get("project_id") is not None:
-            continue
-        entry["project_id"] = project_id
-        changed += 1
-    if changed:
-        records.write_json(confirmations_path(), {"interpreters": entries})
-    return changed

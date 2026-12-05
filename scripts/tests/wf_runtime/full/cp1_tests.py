@@ -226,8 +226,6 @@ open(os.path.join(F, "src/a18.txt"), "w").write("a18\n")
 start(task6, gen6, sid)
 check(task6, gen6, sid, pass_notes(sid))
 wf(["task-knowledge", "--task", task6, "--decision", "no-update", "--json"], {"generation": gen6}, sid)
-wf(["sampling", "pick", "--task", task6, "--freeze", "--json"],
-                       {"generation": gen6})   # 归档前置：先冻结并落盘选样
 rc, payload, out = wf(["archive", "--task", task6, "--decision",
                        decision_file(wfdrive.temp("cp1_a18_archive.json"), [dec(f"finish {task6}", "finish", d6),
                                                                    dec("src/a18.txt", "commit", d6)]),

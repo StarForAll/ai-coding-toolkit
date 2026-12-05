@@ -205,8 +205,6 @@ rec("R20 准备：Check", "WF_OK", f"{(payload or {}).get('code')} facts={json.d
 # 不再允许 no-update 与实际变更并存（2026-11-30 盲审 F4）。
 wfok("task-knowledge", ["task-knowledge", "--task", task20a, "--decision", "updated", "--json"],
      {"generation": gen20a}, "sess-U20a")
-wfok("sampling", ["sampling", "pick", "--task", task20a, "--freeze", "--json"],
-                       {"generation": gen20a}, "sess-U20a")   # 归档前置：先冻结并落盘选样
 rc, payload, _ = wf(["archive", "--task", task20a, "--decision",
                      dfile(wfdrive.temp("r20_arch.json"), [dec(f"finish {task20a}", "finish", d20a),
                                                   dec(".wf/spec/**", "commit", d20a)]),
@@ -395,8 +393,6 @@ rc_chk23, chk23, _ = wf(["task-check", "--task", task23, "--review-notes", notes
 if rc_chk23 != 0:
     print("R23 check 原文:", json.dumps((chk23 or {}).get("facts") or {}, ensure_ascii=False)[:400])
 wf(["task-knowledge", "--task", task23, "--decision", "no-update", "--json"], {"generation": cur_gen()}, "sess-U23")
-wfok("sampling", ["sampling", "pick", "--task", task23, "--freeze", "--json"],
-     {"generation": cur_gen()}, "sess-U23")   # 正常归档前必须冻结并落盘选样（task.sampled 前置）
 # 制造「已移动、未持久化」：**首次**归档时注入故障，让记录段提交失败
 # （第二次归档会因"已归档"直接返回 WF_OK，故障注入只有落在首次才有意义）
 lock_path = os.path.join(F, ".git", "index.lock")

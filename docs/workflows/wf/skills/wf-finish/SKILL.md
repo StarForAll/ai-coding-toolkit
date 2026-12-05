@@ -62,6 +62,12 @@ user-invoked: true
 3. `archive --task <id> --decision <decision.json>`。
 4. 正常归档持久化成功后，入口自动释放写权（对象已到合法终态）；若回显 `write_release.kept` 非空（写权由其他会话持有或留给实例）就照事实说明，**不要**为它重跑 `writer release`——写权只作诊断，不影响已完成的归档。
 
+## 隔离态不是完成
+
+`facts.task.isolated` 非空时**不要走正常归档**：任务因框架缺陷被隔离，`archive` 会以
+`WF_SEMANTIC_DECISION` 拒绝并给出两个出口——解除隔离（人签）或 `task-abandon`（异常归档）。
+把它们如实呈现给人，不要替人选，也不要把它当"已完成待收工"。
+
 ## 出口
 
 - `WF_COMMIT_NOT_AUTHORIZED`：等人处理，不自行提交。
