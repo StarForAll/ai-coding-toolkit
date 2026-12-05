@@ -111,20 +111,10 @@ rec("P1-3 巡检含归档引用", "archive_references",
 rec("P2-2 删除事实可作交付", "含 _removal_attributed",
     "_removal_attributed" in src, "_removal_attributed" in src)
 
-# ---- P2-3：候选唯一性对所有 kind 生效 ----
-body = src[src.index("def cmd_task_start"):]
-for terminator in ("\ndef cmd_task_pause", "\ndef cmd_task_resume", "\ndef cmd_task_replan"):
-    if terminator in body:
-        body = body[:body.index(terminator)]
-        break
-ordinary_at = body.find('if task.get("kind") == "ordinary":')
-if ordinary_at < 0:
-    ordinary_at = body.find("if task.get(\"kind\") == 'ordinary':")
-others_at = body.find("if others:")
-rec("P2-3 候选唯一性不在 ordinary 分支内",
-    "if others 出现在 ordinary 分支之后且同级缩进",
-    f"ordinary={ordinary_at >= 0} others={others_at >= 0}",
-    ordinary_at >= 0 and others_at > ordinary_at and body[others_at - 4:others_at] == "    ")
+# ---- 2026-12-04 人裁：多会话并行——不再有“执行候选全项目唯一”门禁 ----
+rec("P2-3 已撤：执行候选唯一性不再是门禁", "源码无 others/other_candidates 判据",
+    f"others={src.count('if others:')} other_candidates={src.count('other_candidates')}",
+    "other_candidates" not in src)
 
 # ---- P2-4：审查不可用与不合格分流 ----
 gate_src = open(wf_gates.__file__, encoding="utf-8").read()

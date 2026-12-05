@@ -98,6 +98,17 @@ DECLARED_UNVERIFIED = {
     "r62_tests": "同上（P2-4 降级夹具改决定 plan）；候选审计待发行批次重跑",
     "r7r15_tests": "同上（approve 夹具把降级放决定 plan）；候选审计待发行批次重跑",
     "r81_tests": "2026-11-30 盲审 13-2：release decision 要求 source=human；夹具补 source；候选审计待发行批次重跑",
+    "r85_tests": "2026-12-04 人裁：撤“执行候选全项目唯一”门禁，r85 的 P2-3 结构断言改写；"
+                 "套件字节变更，候选审计待发行批次重跑",
+    "r90_tests": "2026-12-04 人裁撤单写者互斥：R93 的“旧代次写被拒”改为“仍可推进”；"
+                 "套件字节变更，候选审计待发行批次重跑",
+    "p5_v1": "2026-12-04 人裁：同会话可建第二个对象（绑定转到新对象）——p5_v1 的绑定用例"
+              "断言随之改写；套件字节变更，候选审计待发行批次重跑",
+    "r38r39_tests": "2026-12-04 盲审 F1：插单窄例外（设计稿 §4.4）恢复后，本套件断言改为"
+                     "「建控制记录放行、业务写入按不相交判据拒」；套件字节变更，候选审计待发行批次重跑",
+    "r40r42_tests": "同上（task-new 放行改用独立会话，接续用例保持原断言）；候选审计待发行批次重跑",
+    "r47r48_tests": "同上（暂停任务的触碰面收窄到具体文件，避免认领后续用例的新脏路径）；候选审计待发行批次重跑",
+    "r51r52_tests": "同上（R51 触碰面收窄到具体文件）；候选审计待发行批次重跑",
     "r82_tests": "同上（有效 release decision 补 source）；候选审计待发行批次重跑",
     "r76_tests": "2026-12-01 跨月夹具：归档目录写死 2026-11 改 ARCHIVE_MONTH 动态值；套件字节变更，候选审计待发行批次重跑",
     "r77_tests": "同上（r77 归档夹具同批改月份）；候选审计待发行批次重跑",
@@ -129,8 +140,8 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(counts["units_total"], 67)
         self.assertEqual(counts["units_by_kind"],
                          {"candidate": 1, "extra": 1, "flow": 4, "manual": 2, "suite": 59})
-        self.assertEqual(counts["repro_discovered"], 99)
-        self.assertEqual(counts["repro_grouped"], 69)
+        self.assertEqual(counts["repro_discovered"], 98)
+        self.assertEqual(counts["repro_grouped"], 68)
         self.assertEqual(counts["repro_ungrouped"], 30)
         self.assertEqual(counts["repro_with_metadata"], 7)
         self.assertEqual(counts["repro_candidate_clean"], 3)
@@ -188,9 +199,13 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(len(explicit_false), 3)
         self.assertEqual(self.result["rows"]["units"]["r72_tests"]["migration_status"],
                          "kept-dev-only")
-        for name in ("r90_tests", "p5_v1"):
-            self.assertEqual(self.result["rows"]["units"][name]["migration_status"],
-                             "candidate-verified")
+        # r90 的旧代次断言随“撤单写者互斥”改写：候选审计待发行批次重跑
+        self.assertEqual(self.result["rows"]["units"]["r90_tests"]["migration_status"],
+                         "declared-candidate-unverified")
+        # 2026-12-04 多对象改动改了 p5_v1 的绑定用例字节：候选审计待发行批次重跑，
+        # 按 declared-candidate-unverified 登记（同 DECLARED_UNVERIFIED 的口径）。
+        self.assertEqual(self.result["rows"]["units"]["p5_v1"]["migration_status"],
+                         "declared-candidate-unverified")
         r72 = self.result["rows"]["units"]["r72_tests"]
         self.assertIn("candidate audit status=ok", r72["not_migratable_reason"],
                       "dev-only 的实际来源证据必须可追溯")

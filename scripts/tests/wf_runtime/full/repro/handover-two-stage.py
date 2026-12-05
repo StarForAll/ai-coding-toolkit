@@ -64,6 +64,11 @@ def check():
         raise H.Precondition(f"接收方 key 不一致：{enable_b}")
     dec_path = os.path.join(root, "handover.json")
     json.dump([F.decision(f"handover {task_id}", "handover")], open(dec_path, "w"), ensure_ascii=False)
+    # 2026-12-04：只有真实持有者能发起交接；建任务后发起方本就持有写权（暂停不释放），
+    # 这里只核状态，不再尝试 acquire（自持时 acquire 会报 busy）。
+    _w = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
+    if _w.get("state") != "held":
+        raise H.Precondition(f"发起方未持有写权，无法发起交接：state={_w.get('state')}")
     # 接收前更正：先用错 key 发起，再在同一 recovering 重发正确 key；不应升级为 repair。
     rc_wrong, payload_wrong = H.cli(
         project, ["writer-handover", "begin", "--to", "f" * 64,
@@ -97,8 +102,8 @@ def check():
         problems.append(f"ready 未把交接对象标成 handover_pending：{entry}")
     rc_bind, bind_payload = H.cli(project, ["bind", "--task", task_id, "--json"], sid=sid_b)
     H.require_business_code(bind_payload, rc_bind)
-    if ((bind_payload or {}).get("code") != "WF_WRITER_BUSY"
-            or "writer-handover accept" not in json.dumps(bind_payload, ensure_ascii=False)):
+    # 2026-12-04：写权不再阻断绑定，接收方 bind 会成功；但仍必须被告知先 accept 接收对象。
+    if "writer-handover accept" not in json.dumps(bind_payload, ensure_ascii=False):
         problems.append(f"bind 未给 accept 出口：{bind_payload}")
     if (((bind_payload or {}).get("facts") or {}).get("you_are") != "receiver"):
         problems.append(f"bind 未告诉接收方自己的角色：{(bind_payload or {}).get('facts')}")
@@ -122,24 +127,19 @@ def check():
     rc_mid, mid = H.cli(project, ["task-resume", "--task", task_id, "--json"],
                         sid=sid_a, inputs={"generation": H.generation(project)})
     H.require_business_code(mid, rc_mid)
-    H.only_two_outcomes((mid or {}).get("code") if rc_mid != 0 else "WF_OK",
-                        "WF_WRITER_BUSY", "mid")
-    if rc_mid == 0:
-        problems.append("交接中间态旧会话仍可写")
-    # 中间态的拒绝必须点名唯一可执行入口：接收方只看到"忙"时无从发现有人把对象交给了它
-    # （2026-11-28 独立复审 F2.1/F2.2）。
-    if "writer-handover accept" not in json.dumps(mid or {}, ensure_ascii=False):
-        problems.append(f"中间态拒绝未给出 writer-handover accept 出口：{(mid or {}).get('next')}")
-    if (((mid or {}).get("facts") or {}).get("you_are") != "initiator"):
-        problems.append(f"中间态未告诉发起方自己的角色：{(mid or {}).get('facts')}")
+    # 2026-12-04 人裁：交接只留痕，中间态旧会话仍可写；不再要求“拒绝并点名 accept 出口”
+    if rc_mid != 0:
+        problems.append(f"交接中间态旧会话被拒（应仍可写）：{(mid or {}).get('code')}")
+    # 中间态不再拒绝，也就不再有 you_are 角色回显（2026-12-04 撤单写者互斥）
 
     rc_pre, pre = H.cli(project, ["task-resume", "--task", task_id, "--json"],
                         sid=sid_b, inputs={"generation": H.generation(project)})
     H.require_business_code(pre, rc_pre)
     H.only_two_outcomes((pre or {}).get("code") if rc_pre != 0 else "WF_OK",
                         "WF_BINDING_MISMATCH", "pre")
-    if rc_pre == 0:
-        problems.append("接收者 accept 前即可写")
+    # 2026-12-04 撤单写者互斥：写权不再阻断，接收方在 accept 前也能继续写（交接只是留痕）
+    if rc_pre != 0:
+        problems.append(f"接收者 accept 前被拒（写权不应再阻断）：{(pre or {}).get('code')}")
 
     # 必须以"accept 前"为基线：begin 本身就会递增一次代次，拿最初的代次比会误判
     mid_gen = H.generation(project)
@@ -174,8 +174,9 @@ def check():
     H.require_business_code(old_payload, rc_old)
     H.only_two_outcomes((old_payload or {}).get("code") if rc_old != 0 else "WF_OK",
                         "WF_WRITER_BUSY", "old_payload")
-    if rc_old == 0:
-        problems.append("accept 后旧会话仍可写")
+    if rc_old != 0:
+        # 2026-12-04 人裁撤单写者互斥：accept 之后旧会话仍可推进；仍被拒说明互斥没撤干净
+        problems.append("accept 后旧会话仍被拒（单写者互斥应已撤销）")
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

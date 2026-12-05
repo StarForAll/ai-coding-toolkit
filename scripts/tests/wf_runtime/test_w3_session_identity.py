@@ -383,7 +383,7 @@ class NewSessionRotationTest(Harness):
         result = cli.cmd_enable(ctx, _Args(["--json"]))
         self.assertEqual(result["facts"]["binding"]["terminal_state"], "unknown")
 
-    def test_rotate_rejected_when_writer_held(self):
+    def test_rotate_allowed_when_writer_held(self):
         anchors = [_pid_anchor()]
         ctx = _make_ctx(self.root, anchors)
         wf_key, _ = self._establish_wf_session(ctx, anchors)
@@ -391,10 +391,9 @@ class NewSessionRotationTest(Harness):
         records.write_json(self.root / ".wf/writer.json",
                            {"state": "held", "generation": 3,
                             "holder": {"kind": "session", "id": wf_key}})
-        with self.assertRaises(cli.CliError) as caught:
-            cli.cmd_enable(ctx, _Args(["--new-session", "--json"]))
-        self.assertEqual(caught.exception.code, "WF_WRITER_BUSY")
-        self.assertIn("writer release", caught.exception.next or "")
+        # 2026-12-04 人裁：写权是诊断事实，轮换不再以它作前置
+        result = cli.cmd_enable(ctx, _Args(["--new-session", "--json"]))
+        self.assertEqual(result["code"], "WF_OK")
 
 
 class HostMappingVisibilityTest(Harness):

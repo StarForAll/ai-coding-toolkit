@@ -84,7 +84,8 @@ class StartupProbeTest(unittest.TestCase):
         self.assertEqual(cand["status"], "ok")
         self.assertEqual(cand.get("active"), ["t1"])
 
-    def test_two_active_tasks_are_a_candidate_conflict(self):
+    def test_parallel_active_tasks_are_reported_not_blocked(self):
+        """2026-12-04 人裁：多会话并行合法——多个在途任务只作事实投影，不再判非法组合。"""
         ctx = self._ctx()
         active = [("p1", {"id": "t1", "status": "in_progress"}),
                   ("p2", {"id": "t2", "status": "in_progress"})]
@@ -95,10 +96,10 @@ class StartupProbeTest(unittest.TestCase):
                 mock.patch.object(ctx, "writer", return_value={"generation": 1, "state": "idle"}):
             findings = tasks.startup_check(ctx, None)
         cand = next(item for item in findings if item.get("step") == "candidates")
-        self.assertEqual(cand["status"], "blocked")
-        self.assertEqual(cand["code"], "WF_RECORD_INVALID")
+        self.assertEqual(cand["status"], "ok")
+        self.assertEqual(sorted(cand.get("active") or []), ["t1", "t2"])
 
-    def test_bound_task_with_another_active_task_is_a_conflict(self):
+    def test_bound_task_with_another_active_task_is_not_blocked(self):
         ctx = self._ctx()
         current = {"id": "2026-" + "b" * 32, "status": "in_progress", "phase": "execute"}
         other = ("p1", {"id": "t1", "status": "in_progress"})
@@ -110,7 +111,7 @@ class StartupProbeTest(unittest.TestCase):
                 mock.patch.object(ctx, "writer", return_value={"generation": 1, "state": "idle"}):
             findings = tasks.startup_check(ctx, current)
         cand = next(item for item in findings if item.get("step") == "candidates")
-        self.assertEqual(cand["status"], "blocked")
+        self.assertEqual(cand["status"], "ok")
 
     def test_archived_bound_task_with_one_active_is_not_a_conflict(self):
         ctx = self._ctx()

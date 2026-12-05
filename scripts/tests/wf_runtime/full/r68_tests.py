@@ -92,9 +92,18 @@ def reset_writer():
     run_repair()
 
 
+_BUILD_SEQ = [0]
+
+
 def build_task(title, sid):
     reset_writer()
     clean()
+    # 每个任务用唯一的交付子目录（2026-12-04）：暂停中的前序任务会把自己的批准面内
+    # 新出现的脏文件认成保留 WIP，共用 `pkg/**` 会让后续任务的 task-start 被
+    # `WF_WORKSPACE_UNRESOLVED` 挡掉（机制稿 §4.4 的 fail-closed 口径）。
+    _BUILD_SEQ[0] += 1
+    slug = f"r68-{_BUILD_SEQ[0]}"
+    globals()["LAST_SLUG"] = slug
     rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", title,
                          "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
@@ -102,7 +111,7 @@ def build_task(title, sid):
         raise SystemExit(f"build_task failed: {(payload or {}).get('code')} {facts}")
     task_id, genv = facts.get("task_id"), facts.get("generation")
     directory = os.path.join(F, facts["directory"])
-    block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/spec/**"],
+    block = {"schema_version": 1, "touch_paths": [f"pkg/{slug}/**", ".wf/spec/**"],
              "acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
              "verifications": [{"id": "v1", "invocation": {"kind": "argv",
                                                           "argv": ["/usr/bin/python3", "-c", "print(1)"]},
@@ -116,7 +125,8 @@ def build_task(title, sid):
     json.dump([_approve], open(wfdrive.temp("r68_a.json"), "w"))
     wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r68_a.json"), "--json"],
        {"generation": genv, "complexity": "complex"}, sid)
-    open(os.path.join(F, "pkg/a.py"), "w").write(f"a\n{title}\n")
+    os.makedirs(os.path.join(F, "pkg", slug), exist_ok=True)
+    open(os.path.join(F, "pkg", slug, "a.py"), "w").write(f"a\n{title}\n")
     wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, sid)
     wf(["task-check", "--task", task_id, "--review-notes", notes(sid),
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, sid)
@@ -209,7 +219,9 @@ rec("1 正常审查可 pass", "WF_OK", code := scenario("R68 审查正例", "ses
 
 
 def rerun_check(task_id, sid):
-    open(os.path.join(F, "pkg/b.py"), "w").write("b\n")
+    # 改写必须落在本任务批准面内（每个任务用自己的 pkg/<slug>/**），否则 check 会按
+    # 越界拒绝、锚点不变，"导入后锚点失效"这条就测不到。
+    open(os.path.join(F, "pkg", globals().get("LAST_SLUG", "r68-1"), "b.py"), "w").write("b\n")
     wf(["task-check", "--task", task_id, "--review-notes", notes(sid),
                     "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, sid)
 

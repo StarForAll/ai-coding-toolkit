@@ -44,7 +44,8 @@ class RunLocateTest(unittest.TestCase):
     def test_requires_run_id(self):
         with self.assertRaises(runs.DefinitionError) as caught:
             runs.locate(SimpleNamespace(root=_root()), _args(None))
-        self.assertEqual(caught.exception.code, "WF_PATH_INVALID")
+        # 2026-12-04 盲审（r41 P1）：缺 --run 是用法错误，不是路径越界（否则 AI 去查路径）。
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
 
     def test_reads_cursor_and_maps_tasks(self):
         root = _root()

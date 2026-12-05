@@ -253,7 +253,7 @@ CONTRACT_SURFACE = (".wf/bin/**", ".wf/lib/**", ".wf/templates/**", ".wf/workflo
 # 目标项目的契约面提示（2026-11-30 盲审 5）：这些路径形态无法在框架内证明是否“对外契约”，
 # 但足以把条件②从 false 提到 unknown（→ 复杂提议，由人确认），避免目标项目的 API/DB
 # 变更被默认判 light。命中只给 unknown 事实，不替人下语义结论。
-CONTRACT_HINTS = ("api/**", "**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yaml",
+CONTRACT_HINTS = ("**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yaml",
                   "db/migrations/**", "migrations/**", "**/schema.sql", "**/*.proto")
 # 验收口径来源（复杂度条件③）：这些是"验收口径/回退方案/审查面"的载体
 # 只收「验收口径的载体」：改 spec 正文属知识更新，不等于验收口径变化（设计稿 §4.3 ③说的是"变化"）；
@@ -806,15 +806,44 @@ def classify_candidates(root, task, receipts=None):
         expand_covered = {"hit": _expand_hit}
 
     buckets = {"a": [], "b": [], "c": [], "d": [], "e": [], "f": [], "v": [], "x": []}
-    receipt_paths = set()
+    # 回执待提交的路径：登记内容与工作树一致 = 安装留下的"已装未提交"（a 桶，正常等待提交）；
+    # 内容与登记不一致 = 安装后又被改过——框架资产进 v 桶（让 control_plane_digest 变化、Check
+    # 失效、vendor_dirty 可见），非框架资产（如 `.gitignore` 这类环境规则）进 d 桶交人处置
+    # （2026-12-04 盲审 F3：此前一律进 a 桶，任务改 `.wf/lib/**`/`.gitignore` 没有任何信号）。
+    receipt_paths = {}
     for receipt in receipts or []:
         if receipt["state"] in ("applied_pending_commit", "pending_check"):
-            receipt_paths.update(receipt["facts"].get("paths") or [])
+            facts = receipt.get("facts") or {}
+            expected = facts.get("expected") or {}
+            for path in facts.get("paths") or []:
+                receipt_paths[path] = expected.get(path)
     for path in candidates:
         # 顺序要紧：记录/维护组（a/b）先判——`.wf/tasks/**`、`.wf/baseline.md` 是项目数据，
         # 不是框架自有资产；先判 vendor 会把记录一起打成 vendor（演练实测：归档提交被自己挡住）。
         if path in receipt_paths:
-            buckets["a"].append(path)
+            expected_digest = receipt_paths.get(path)
+            modified = False
+            if expected_digest:
+                from . import fingerprint as _fp
+                try:
+                    modified = (_fp.item(root, path).get("digest") != expected_digest)
+                except Exception:      # 读不到就按"被改过"处理（fail-closed 交人）
+                    modified = True
+            if modified:
+                # 2026-12-04 盲审（r35 问题 5）：已批准触碰面内的改动属于本任务交付，
+                # 不因“安装回执登记不同”就被推成“归属存疑”（那会压过人已批准的范围）。
+                from . import tasks as _tasks_mod
+                _approved = []
+                if isinstance(task, dict):
+                    _approved = (_tasks_mod.approved_touch_paths(task) or [])
+                _in_scope = any(path == pat or path.startswith(pat.rstrip("/") + "/")
+                                or paths_mod.match_path(pat, path) for pat in _approved)
+                if _in_scope:
+                    buckets["e"].append(path)
+                else:
+                    buckets["v" if is_vendor_asset(path, root) else "d"].append(path)
+            else:
+                buckets["a"].append(path)
             continue
         if _is_control_record(path, task_id, installed, root):
             buckets["b"].append(path)
@@ -956,10 +985,16 @@ def delivery_set(root, task, receipts=None, classified=None):
             _ok, uncovered = authorize_mod.covers(directory, "expand", out_of_scope, root=root)
             covered = sorted(set(out_of_scope) - set(uncovered))
     paths = set(in_scope) | set(covered)
+    # 2026-12-04 盲审（r47 P1）：读过的 spec ≠ 本任务交付。策展路径只有落在批准触碰面内
+    # （in_scope/covered 或 e 桶）时才进交付集合；否则它与“无关外来”同档——不能因为
+    # “任务读过它”就把别人的在途 spec 捎带提交。
+    _deliverable = set(in_scope) | set(covered) | set(buckets.get("e") or [])
     for entry in task.get("curation") or []:
         if entry.get("released") or not entry.get("path"):
             continue
-        if not is_vendor_asset(entry["path"], root):
+        if is_vendor_asset(entry["path"], root):
+            continue
+        if entry["path"] in _deliverable:
             paths.add(entry["path"])
     return {
         "paths": sorted(paths),

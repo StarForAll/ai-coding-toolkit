@@ -210,7 +210,7 @@ docs/workflows/wf-cli/         # 系统级 wf 命令发行包（不投放项目�
 | 信封**无 `session` 对象**（或空 stdin） | **自动模式** | 身份由锚点派生（`/proc` 会话 leader + 进程链，见 `payload/lib/wflib/session.py`）；`instance_id`/`activation`/启用降级从 `attachments/<session_key>.json` 读；不做 `host_id` 校验 |
 
 - **模式由"有没有 `session` 对象"唯一决定**，不做字段级拼接、不回退；
-- 自动模式下 `inputs.generation` **不再手填**：取得写权时入口把代次记进本会话运行态，写命令缺省取它；显式 `inputs.generation` 只作覆盖，过期仍会被 `WF_GENERATION_STALE` 拒；
+- 自动模式下 `inputs.generation` **不再手填**：取得写权时入口把代次记进本会话运行态，写命令缺省取它；显式 `inputs.generation` 只作覆盖；代次只作诊断投影，过期不拦写入（2026-12-05 人裁：该码已删除）；
 - 自动模式的写业务命令会按机制稿的 roots 维护规则改写 `attachments` 的 `roots`，并可能返回
   `WF_IDENTITY_UNRESOLVED(concurrent_unregistered_caller|evidence_unknown)` 或 `WF_NOT_ENABLED(activation_stale)`；
 - 首次 `enable` 在自动模式下**建立执行会话**：签发 `issued_id`、写附件、登记 `anchors.json`（L1 单主、L2 追加）。
@@ -237,7 +237,7 @@ docs/workflows/wf-cli/         # 系统级 wf 命令发行包（不投放项目�
   - **允许省略（建立代次或根本不写项目判定字段）**：
     - 建立新代次：`writer acquire`、`bind`（在其写权获取动作内成组写入首次绑定）、`writer-handover accept`、`task-new` 内的首次 acquire、**`definition prepare`**（取得 preparation scope）、**`run create`**（取得实例写权并完成首次绑定）、维护类 `upgrade`/`repair`/`uninstall`。入口在这些动作结束时回显新代次。
     - 不写项目判定字段：不带信封的纯只读命令（`status`/`gate`/`inspect`/`version`）、只读断言子动作（`definition validate`、`run locate`）、只做启用检查的 `enable` 与只写本会话侧车的 `spec --file`。
-  - **必须携带**：其余会写项目判定字段、且**不建立新代次**的子动作——`task-approve`/`task-start`/`task-replan`/`task-pause`/`task-resume`/`task-curate`/`task-check`/`task-knowledge`/`task-retrospect`/`task-attribute`/`task-rework`/`task-replace`/`task-abandon`/`task-reassess`、`dep`、`stop`、`archive`、`review-launch`/`review-import`/`review-decide`、`baseline-apply`、`spec-update`、`run advance`/`run pause`/`run resume`/`run finish`/`run terminate`。**未携带与不匹配同判** `WF_GENERATION_STALE`：facts 区分「未携带 generation」与「generation 不符」，出口都是重新读取当前代次后重试，不自行递增、不按当前 writer 补用新代次。
+  - **必须携带**：其余会写项目判定字段、且**不建立新代次**的子动作——`task-approve`/`task-start`/`task-replan`/`task-pause`/`task-resume`/`task-curate`/`task-check`/`task-knowledge`/`task-retrospect`/`task-attribute`/`task-rework`/`task-replace`/`task-abandon`/`task-reassess`、`dep`、`stop`、`archive`、`review-launch`/`review-import`/`review-decide`、`baseline-apply`、`spec-update`、`run advance`/`run pause`/`run resume`/`run finish`/`run terminate`。**代次不匹配不再阻断**（2026-12-05 人裁：`WF_GENERATION_STALE` 已删除，写权只作诊断）：入口按当前 writer 的 scope 继续，不递增、不改记录。
   - **不同写权期不共享代次**：准备写权（`definition prepare`）与实例写权（`run create`）是两个独立代次，创建实例前先完成准备释放与工作区处置，再在 acquire 中建立首次绑定（机制稿 §4.2 末段）；不得把准备代次用于创建，也不得在准备未释放时取得实例写权。
   - 由此，同一会话释放后重新 acquire 得到新代次时，旧调用材料里的旧代次会被判不符而拒绝，不会被套进新的授权期。
 - **重试语义**：结果中回显本次 `action_id`；携带 `retry_of_action` → 入口按该动作已保存的意图走重入四态（机制稿 §5.2），不携带 → 按当前 `revision` 建新 `action`（机制稿 §5.1 的幂等派生，不重放业务副作用）。
@@ -379,7 +379,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 
 ### 2.3.4 写权与保留 WIP 的共享判据
 
-- **锁内重核**：`writer release`、`writer-handover begin` 只把锁外 `require_held` 当快速失败；取到锁后**重新执行同一套完整核验**（状态、持有者 id、scope、以及调用携带的 generation），不匹配即 `WF_WRITER_BUSY`/`WF_GENERATION_STALE`，不写记录。只比较会话 id 不够：同一会话释放后重新取得的**新代次**也不能被旧调用释放（机制稿 §4.2）。
+- **锁内重核**：`writer release`、`writer-handover begin` 只把锁外 `require_held` 当快速失败；取到锁后**重新执行同一套完整核验**（状态、持有者 id、scope、以及调用携带的 generation），不匹配即 `WF_WRITER_BUSY`（代次不匹配只作提示，不再拒绝），不写记录。只比较会话 id 不够：同一会话释放后重新取得的**新代次**也不能被旧调用释放（机制稿 §4.2）。
 - **保留 WIP 共同消费**：判据取自 `stop` 写入的 `handoff.wip`（`paths` 为指纹条目，按 `path` 取值）与 `disposition.pending` 的并集，并用**实际状态**判定——保留路径若已不在工作树差异中即视为已处置，不再阻断（防止「已提交却被旧记录长期挡住」）。
 - **授予写权的统一前置**：`writer acquire`、`bind`、`task-new` 三个入口在各自互斥内调用同一函数 `assert_no_foreign_wip(ctx, exclude_id)`；`writer acquire` 与 `bind` 都排除目标对象（同一对象重新取得写权、新会话接续原对象都不算「外来 WIP」），`task-new` 无可排除对象。任一不过即 `WF_WORKSPACE_UNRESOLVED`。`bind` 的响应交回 `inherited_wip`（登记路径或未登记脏改动 + 原始 WIP 记录），供新会话核验后接续。
 - **未登记的脏改动同样计入**：判据除 `handoff.wip` 与 `disposition.pending` 外，还取该任务可见的未提交交付路径（范围分类 e 桶 ∩ 工作树差异），facts 以 `registered` 标出来源；释放写权不因本任务的未处置改动而阻断（改动仍归属该任务），拦截点统一放在授予侧。
@@ -467,7 +467,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 |---|---|
 | `.wf-lock` + 持有者存活探测 | 所有写入串行化 |
 | `writer.holder.id == session_key` 且 `scope=对象` | 别的会话进入即 `WF_WRITER_BUSY` |
-| `generation` 三处一致 + 请求携带 | 旧代次写入被 `WF_GENERATION_STALE` 拒绝（防丢更新） |
+| `generation` 三处一致 + 请求携带 | 旧代次写入不再拒绝（写权只作诊断；`WF_GENERATION_STALE` 已删除） |
 | 绑定按 `session_key` 分文件、`bind` 要求写权空闲 | 同一时刻只有一个会话推进同一对象 |
 | 检查锚点 / 审批摘要 / 外部变更门禁 | 内容被别人改过就失效 |
 
@@ -988,13 +988,13 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 | 开工 | `wf-continue` → `wf.py task-start --task <id>` | 无（门禁自动） | `WF_SCOPE_UNRESOLVED` → 回 Plan 补可证包含条目；`WF_WORKSPACE_UNRESOLVED` → 逐路径核归属；`WF_WIP_UNRESOLVED` → 同对象核指纹恢复或实际处置；`WF_VERIFICATION_UNREADY` → 补来源/设施 |
 | 读规则 | `wf.py spec --file <RepoPath>` | 无 | `WF_SPEC_INCOMPLETE` → 分批读全文后重试 |
 | 检查 | `wf-continue` → `wf.py task-check --task <id>` | 无 | `WF_SCOPE_VIOLATION` → 回 Plan 扩范围重批；`WF_CHECK_FAILED` → 修复后重跑；`WF_CHECK_STALE` → 重算锚点后重检 |
-| 重新规划（实质变更） | `wf-continue` → `wf.py task-replan --task <id> --decision <文件>`；随后 `task-approve` → `task-start` | 人决定改方案并说明变更范围；重批时确认范围/验收/取舍 | `WF_GENERATION_STALE` → 重读当前代次后重试；未重批即再入 → `WF_APPROVAL_MISSING` |
+| 重新规划（实质变更） | `wf-continue` → `wf.py task-replan --task <id> --decision <文件>`；随后 `task-approve` → `task-start` | 人决定改方案并说明变更范围；重批时确认范围/验收/取舍 | 代次不匹配只作诊断（`WF_GENERATION_STALE` 已删除）；未重批即再入 → `WF_APPROVAL_MISSING` |
 | 放弃任务（异常归档） | `wf-continue` → `wf.py task-abandon --task <id> --decision <path> [--disposition <path>]` | 人给停止决定与逐项去向；未提交改动须先授权提交或由人实际处置 | `WF_COMMIT_NOT_AUTHORIZED` → 先取提交授权或改去向；`WF_WORKSPACE_UNRESOLVED` → 逐路径处置后再结案 |
 | 复杂任务审查发起 | `wf.py review-launch …`，再由人打开两个异种 CLI 会话 | 人声明实施 CLI（`--implementation-cli`）；reviewer 身份与人数不事先声明——由报告文件名 `review-<agent>.md` 承载、`review-decide` 事后核验；授权本次外发材料范围 | `WF_REVIEW_UNAVAILABLE` → 暂停或异常归档；`WF_REVIEW_INVALID` → 补真实审查 |
 | 审查导入与判定 | `wf.py review-import …` → `wf.py review-decide …` | 人核对报告与锚点 | `WF_REVIEW_INVALID` → 锚点失配则重审；报告缺失/身份矛盾不判 pass |
 | 完成门禁与归档 | 人调用 `wf-finish` → `wf.py archive --task <id> --decision <path>` | 人了解结果与未核实项后调用 finish；该 Decision 记调用证据与按精确路径的提交授权 | `WF_COMMIT_NOT_AUTHORIZED` → 等人处理；`WF_SEMANTIC_DECISION` → 裁定未决项；`WF_WORKSPACE_UNRESOLVED` → 处置工作区 |
 | 日常收工 | `wf-continue` → `wf.py stop --decision <path>` | 人给**一个**去向（提交 / 保留 WIP / 反向修正 / 具名承接），`subject` 列出覆盖路径或承接对象；提交与反向修正的授权写在同一 Decision 数组里 | `WF_WORKSPACE_UNRESOLVED` → 落实际处置后再释放；`WF_WIP_UNRESOLVED` → 同对象恢复或处置 |
-| 未完成收工就关闭 | 新会话先人直调 `.wf/bin/repair.py`（预览 + 令牌），再 `wf-start` | 人确认旧写者已停止、核对 Git/产物/WIP、输入令牌 | `WF_HISTORY_UNRESOLVED` → 只读核原文/Git 后 repair；`WF_GENERATION_STALE` → 停止写并重核 |
+| 未完成收工就关闭 | 新会话先人直调 `.wf/bin/repair.py`（预览 + 令牌），再 `wf-start` | 人确认旧写者已停止、核对 Git/产物/WIP、输入令牌 | `WF_HISTORY_UNRESOLVED` → 只读核原文/Git 后 repair；写权代次不匹配只作诊断提示（该码已删除） |
 | 升级（0.1.6 已交付；入口已改系统命令） | `wf upgrade`（取登记源默认分支最新发行）[`--apply`]；冲突逐路径 `--keep/--restore <路径>`（`--keep` 仅可选资产） | 预览 + 终端令牌；另有提交授权 | `WF_PREVIEW_STALE` → 重新预览；`WF_ASSET_DECISION` → 逐项选保留/恢复/合并；`WF_SEMANTIC_DECISION` → 先暂停任务/处置 WIP/释放写权；必需资产保留删除 → 改 `--restore` 或改清单 |
 | 本地偏离回源（只读） | `wf upgrade --export-deviations --out <目录>`（系统命令解析最新发行后由发行根 `install.py --upgrade` 执行） | **不需要**令牌/写权/暂停任务；人确认回源范围 | 非空 `--out`/符号链接/部分写失败 → `WF_ASSET_DECISION`/`WF_PATH_INVALID`/`WF_PERSISTENCE_FAILED`；`pending` 项不等于已接受偏离 |
 | 受控修复 | `.wf/bin/repair.py`（人直调；`--dispose <plan>` 处置维护组、`--restore/--from` 恢复记录、`--rebuild-project-id` 重建标识） | 预览 + 终端令牌；确认旧写者停止 | `WF_RECORD_INVALID` → 保留原文并按人指定事实重建；`WF_HISTORY_UNRESOLVED` → 只读核对 |

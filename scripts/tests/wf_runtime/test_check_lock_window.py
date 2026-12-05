@@ -82,24 +82,45 @@ class CheckLockWindowTest(unittest.TestCase):
         self.assertIn("扫描前后不一致", caught.exception.facts["reason"])
 
     def test_command_check_has_three_phases(self):
-        """结构断言：`cmd_task_check` 必须在两次取锁之间调用执行段。"""
+        """结构断言：`cmd_task_check` 的每条路径都必须是「锁内准备 → 锁外执行 → 锁内定稿」。
+
+        两段式（`--prepare` / `--finalize`）把定稿段分成两个条件分支，因此源码里出现了
+        第三处 `lock.acquire`——不是多了一段锁内执行。断言按「执行段必须落在相邻两段锁之间」
+        逐处核对，`--prepare` 与 `--finalize` 各走一次也一样成立；执行段的实际不持锁仍由
+        上一条线程用例证明。
+        """
         source = (REPO / "docs" / "workflows" / "wf" / "payload" / "lib" / "wflib"
                   / "tasks.py").read_text(encoding="utf-8")
         body = source[source.index("def cmd_task_check("):source.index("def _require_task_dir(")]
-        self.assertEqual(body.count("lock.acquire("), 2, "应当恰好两段锁内")
-        first_lock = body.index("lock.acquire(")
-        second_lock = body.index("lock.acquire(", first_lock + 1)
+
+        def positions(token):
+            found, start = [], 0
+            while True:
+                index = body.find(token, start)
+                if index < 0:
+                    return found
+                found.append(index)
+                start = index + 1
+
+        locks = positions("lock.acquire(")
+        executes = positions("check_mod.run_check_execute(")
+        self.assertGreaterEqual(len(locks), 2, "至少两段锁内（准备段与定稿段）")
+        self.assertTrue(executes, "必须存在锁外执行段")
         scope = body.index("check_mod.run_check_scope(")
-        execute = body.index("check_mod.run_check_execute(")
         finish = body.index("check_mod.run_check_finish(")
-        self.assertLess(first_lock, scope, "准备段在第一段锁内")
-        self.assertLess(scope, second_lock)
-        self.assertLess(execute, second_lock, "执行段必须在第二次取锁之前（即锁外）")
-        self.assertLess(first_lock, execute)
-        self.assertLess(second_lock, finish, "定稿段在第二段锁内")
+        self.assertLess(locks[0], scope, "准备段在第一段锁内")
+        self.assertLess(scope, locks[1])
+        for execute in executes:
+            windows = [(left, right) for left, right in zip(locks, locks[1:])
+                       if left < execute < right]
+            self.assertTrue(windows, "执行段必须落在相邻两段锁之间（即锁外）")
+        self.assertLess(locks[-1], finish, "定稿段在最后一段锁内")
         # 缩进不能区分「锁内」与「try 内」，因此不靠它判：锁外这一事实由上一条线程用例证明。
-        self.assertIn('"WF_CHECK_STALE"', body[execute:second_lock + 2000],
+        self.assertIn('"WF_CHECK_STALE"', body[locks[-1]:locks[-1] + 4000],
                       "回锁后必须重算锚点并以 WF_CHECK_STALE 拒绝")
+        # `--prepare` 分支同样必须回锁写回准备结果（锁外不写盘）。
+        self.assertIn("task-check-prepare", body[locks[1]:locks[2] if len(locks) > 2 else finish],
+                      "--prepare 的准备结果必须在锁内写回")
 
 
 if __name__ == "__main__":

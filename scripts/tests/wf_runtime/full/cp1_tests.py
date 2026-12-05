@@ -248,9 +248,9 @@ task7, gen7, dir7, d7 = new_task("CP1 A21 交接前置", ["src/a21.txt"],
 approve(task7, d7, gen7, sid)
 open(os.path.join(F, "src/a21.txt"), "w").write("a21\n")
 start(task7, gen7, sid)
-rc, payload, out = wf(["writer-handover", "begin", "--to", "d" * 64, "--decision",
+rc, payload, out = wf(["writer-handover", "begin", "--to", "d" * 64, "--allow-unverified-receiver", "--decision",
                        decision_file(wfdrive.temp("cp1_a21_dec.json"), [dec("handover", "accept", d7)]),
-                       "--allow-unverified-receiver", "--json"], {"generation": gen7}, sid)
+                       "--json"], {"generation": gen7}, sid)
 rec("A21 未保存进度即交接", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
 

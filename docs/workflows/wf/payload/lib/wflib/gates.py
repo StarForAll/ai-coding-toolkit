@@ -652,8 +652,13 @@ def check_validity(ctx, task, *, rule_version=None):
                          "result_not_pass" if current_check.get("result") != "pass" else "anchor_missing")
     if anchor != now_anchor.get("anchor"):
         # 锚点不一致要能点名"哪条规则变了"，否则 AI 只能看到两个哈希（终审 P2-4）。
+        # 2026-12-05 盲审（r57 P2）：parts 记在 `check.anchor.parts`，不在 check 顶层——
+        # 从顶层取会恒得空，于是 changed_specs 变成"现在所有 spec 都变了"，把 AI 引去重读
+        # 或改规则。这里按记录的真实层级取（同函数 review 面已是对的）。
+        _saved_parts = ((current_check.get("anchor") or {}).get("parts")
+                        or current_check.get("parts") or {})
         saved_specs = {item.get("path"): item.get("digest")
-                       for item in ((current_check.get("parts") or {}).get("spec_versions") or [])
+                       for item in (_saved_parts.get("spec_versions") or [])
                        if isinstance(item, dict)}
         now_specs = {item.get("path"): item.get("digest")
                      for item in ((now_anchor.get("parts") or {}).get("spec_versions") or [])
@@ -933,6 +938,11 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
     if step_id == "task.changes-persisted":
         return tasks_mod.changes_persisted_fact(ctx, task)
     if step_id == "task.archived":
+        if task.get("status") != "archived":
+            # 2026-12-04 盲审（r50 P3）：未归档不是“持久化失败”——它只是还没发生。
+            # 用 ACTION_INCOMPLETE 表示“该步尚未完成”，别把 AI 推向 repair。
+            return False, "WF_ACTION_INCOMPLETE", {"terminal": task.get("terminal"),
+                                                   "status": task.get("status")}
         if task.get("terminal") != "normal":
             return False, "WF_PERSISTENCE_FAILED", {"terminal": task.get("terminal")}
         return True, None, {}

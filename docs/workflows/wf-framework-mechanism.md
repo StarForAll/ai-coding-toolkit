@@ -22,7 +22,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 8adec9a061cd56b39d6a6121a096764f692f144bb03f0dfb2e10c9a2a156cb59 |
+| wf-framework-design.md | 890add921b903893551cb0319a1a0e7cfa6a7a085f1104d83b3c6afae49ba1e7 |
 | wf-framework-charter.md | 207f911f8bc14f56650c6b000e65702690d90385b5eff02e0e70e100dfabe03c |
 | wf-framework-design.index.md | 06b90a64147cc200c49f55a0c6b6009b7882e29fd32f070fffb113c5d4e6219e |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -160,9 +160,9 @@ execution.required_steps 保存本文 §11.2 定义的执行回执，字段为 `
 **四态解析（W3-2 唯一实现，`_auto_resolve` 单一结构 `{state, key, attachment, evidence, host_identity_present}`，`auto_session`/`enable`/身份 facts 只消费不重判）**：
 ① **host_resume**：映射命中且 host 会话（`session_key = H({provider:"host", identity:{host_id, session_id}})`，host_id 按安装记录 platforms 清单校验）有附件 ⇒ 续用该 host 会话；② **inflight_reuse**：映射命中、host 无附件、锚点路由有**在途会话** ⇒ 续用该会话，**不改写、不接管**（在途会话的身份不因 hook 上线/换聊天被夺走；并发由写权互斥保护）。在途口径（定死）：路由命中会话有附件、绑定文件存在且可读、实例标识匹配（`instance_expected ∈ {None, "", binding.instance_id}` 即匹配——None/空以 `binding.instance_id` 回填附件，既有 `sync_attachment_instance` 唯一写回实现）、绑定对象未终态（task 非 archived / run `terminal=null`；**paused/suspended 都算在途**）；绑定文件缺失 ⇒ 启用未绑定 ⇒ **不算在途**（没有要保护的对象）；绑定文件在但对象记录读不到 ⇒ 在途字面判据（task 非 archived / run terminal=null）不成立，按"没有可证明的在途对象"处理路由（不算在途），**但轮换另需证明终态**，故同一事实下 `--new-session` 会拒（`unknown`）——两个问题两个答案，见「`enable --new-session`」段；绑定不可读 / 实例标识与附件已有不同值 ⇒ `state=unresolved`（evidence 带 binding_unreadable/instance_mismatch）——**只在写/推进入口阻断，status/gate/help 等只读面降级为 facts 里可见的不可读事实继续运行**（只读诊断与独立维护仍可运行的既有承诺）；②态轮换出口 = 完成/放弃对象后重试 `enable --new-session`；**暂停并释放写权后也允许轮换**（2026-11-29 人裁：暂停对象保留为历史，旧绑定不解除；写权未释放仍拒），enable/status facts 输出证据字段（task status / run terminal / binding id）；③ **host_establish**：映射命中、host 无附件、路由无在途会话（全部终态/无附件）⇒ `enable` 以 host 身份建立会话并**接管路由**（建立前对同锚点既有其他 owner 先 `replace_owner` 组更新——轮换=组更新；旧附件/绑定保留为历史不改写；接管启用未绑定的会话时 facts 点明「旧会话路由已让出，后续要重新 enable」，不静默丢弃）——这是 P0-1 的目标场景：旧对象终态后，同边界新聊天正常开新任务；非 enable 命令在③态按「无会话」处理（报「人调 /wf-start」出口）；④ 无映射：锚点路由解析（既有语义不变）。host_id 不在安装记录 platforms 清单 ⇒ 无法核实宿主身份来源，回落锚点路由并在 facts 如实报告。`_identity_facts` 拆两字段（不覆盖 `source` 的实际来源语义）：`host_identity_present`（显式信封**或**映射命中即 true）与 `session_provider`（实际解析到的会话身份的 provider——②续用时是 wf，不得报 host）。
 
-**`enable --new-session`（W3-1，宿主无关轮换）**：人在当前执行边界显式换新会话身份。前置：本边界已有可续用会话，其绑定对象已终态（task archived / run terminal）、**已暂停且写权已释放**，或绑定为空——写权未释放的在途对象 ⇒ `WF_BINDING_MISMATCH` + 出口（完成/放弃对象，或先 stop 释放写权后重试；暂停对象保留为历史）；**绑定对象记录缺失或不可读 ⇒ 不是终态**，同样拒绝并指向 `status` / `repair` 核对（与 `enable` 的 `binding.terminal_state=unknown` 同一判据 `session.object_terminal_state`，不让「找不到记录」在一处算终态、在另一处算待核对）；写权语义：轮换不触碰写权——对象终态但写权未释放 ⇒ 拒绝并给 `writer release` 出口（防把在途写权带进新会话）。动作：签发新 `issued_id`，`replace_owner(old, new)` 组更新（既有「轮换=组更新」实现）；旧附件与绑定文件保留为历史（结束不解除绑定）；同锚点的宿主映射条目一并移除（适配层通道状态：不移除会让下一次映射命中把旧身份接回来，轮换形同虚设；下次宿主 SessionStart 按新会话标识重建）。锚点无会话时该 flag 等价首次启用（facts 如实标 `rotated:false`）。
+**`enable --new-session`（W3-1，宿主无关轮换）**：人在当前执行边界显式换新会话身份。前置：本边界已有可续用会话，其绑定对象已终态（task archived / run terminal）、已暂停或已终态，或绑定为空——写权未释放的在途对象 ⇒ `WF_BINDING_MISMATCH` + 出口（完成/放弃对象，或先 stop 释放写权后重试；暂停对象保留为历史）；**绑定对象记录缺失或不可读 ⇒ 不是终态**，同样拒绝并指向 `status` / `repair` 核对（与 `enable` 的 `binding.terminal_state=unknown` 同一判据 `session.object_terminal_state`，不让「找不到记录」在一处算终态、在另一处算待核对）；写权语义：轮换不触碰写权——对象终态即可轮换（写权不影响）（防把在途写权带进新会话）。动作：签发新 `issued_id`，`replace_owner(old, new)` 组更新（既有「轮换=组更新」实现）；旧附件与绑定文件保留为历史（结束不解除绑定）；同锚点的宿主映射条目一并移除（适配层通道状态：不移除会让下一次映射命中把旧身份接回来，轮换形同虚设；下次宿主 SessionStart 按新会话标识重建）。锚点无会话时该 flag 等价首次启用（facts 如实标 `rotated:false`）。
 
-**身份判定与失败即报**（2026-11-05 修订，取代原「能力状态消费」）：入口只做平台清单成员判定，不要求人在每次使用前举证宿主能力；真实异常由各自路径立即阻断——实例标识缺失或与绑定不符、宿主换身份后绑定不成立、写权代次过期、检查锚点失效，分别输出 `WF_IDENTITY_UNRESOLVED`/`WF_BINDING_MISMATCH`/`WF_GENERATION_STALE`/`WF_CHECK_STALE`，不静默放行、不自动改绑、不以新签发标识绕过旧会话绑定。只读诊断与独立维护仍可运行。
+**身份判定与失败即报**（2026-11-05 修订，取代原「能力状态消费」）：入口只做平台清单成员判定，不要求人在每次使用前举证宿主能力；真实异常由各自路径立即阻断——实例标识缺失或与绑定不符、宿主换身份后绑定不成立、检查锚点失效，分别输出 `WF_IDENTITY_UNRESOLVED`/`WF_BINDING_MISMATCH`/`WF_CHECK_STALE`（写权代次只作诊断，2026-12-05 起不再有独立失败码），不静默放行、不自动改绑、不以新签发标识绕过旧会话绑定。只读诊断与独立维护仍可运行。
 
 核验出口为：宿主能提供稳定会话标识时按本节映射直接用；宿主不能提供时由入口按执行边界自动派生并签发（`provider=wf`，2026-11-08 交付），**不再要求人显式携带签发标识**；解析不出执行边界的形态（无锚点宿主、容器逐命令、leader 先死）按 `WF_CAPABILITY_UNAVAILABLE` 阻断并给出「换宿主 / 等宿主适配」出口，不得由模型自行签发 id 绕过。每次请求仍须核实际 provider/identity、instance_id 与持久绑定一致。已经确认当前实现不支持该传递能力且无可用路径时用 `WF_CAPABILITY_UNAVAILABLE`（阻断）。更换 provider/host 不重命名或改写旧绑定；既有对象经原写权释放/受控恢复后由新会话显式接续，不能用新签发标识绕过旧会话绑定。
 
@@ -215,7 +215,7 @@ Trellis 核对依次收集已存在的数据/hook/项目指令入口线索、当
 
 ### 2.2 合法状态与迁移
 
-status 的编码对应未开工、执行中、已归档；phase 对应 Plan/Execute/Check/Finish。初始为 not_started/plan，terminal=null。暂停与挂起可并存；执行候选精确等于 `status=in_progress AND NOT paused AND NOT suspended`。每次可能改变候选的动作在同一互斥中验证全活动区候选数不超过 1。
+status 的编码对应未开工、执行中、已归档；phase 对应 Plan/Execute/Check/Finish。初始为 not_started/plan，terminal=null。暂停与挂起可并存；执行候选精确等于 `status=in_progress AND NOT paused AND NOT suspended`。候选数不再受限（多会话并行合法），只把候选列表作为事实投影。
 
 | 动作 | 源状态 | 前置与目标 | 失败出口 |
 |---|---|---|---|
@@ -306,7 +306,7 @@ touch_paths 任一非法条目拒绝批准/开工；**交付面准入**：`.wf/`
 
 **治理面机读块（唯一定义）**：基线文件内以唯一标记 `<!-- wf-governance:v1 -->` 加紧邻 `json` 块登记治理面，块内容为 `{paths: [仓库相对 glob…], reason, decided_by, decided_at}`：paths 复用本文 §3.1 的安全路径与 glob 语法并逐条独立生效，其余三项记人审定理由、审定者与时间。写者：初始化/bootstrap 在首次落盘基线时按已批准 PRD 生成初版（无治理面时写 paths 为空的块，不省略块），此后只随 `baseline.apply` 的人审提案成组变更（对齐设计稿 §3 的「由人审定」），不靠手改块改变判定；块缺失、不可解析或全部条目失效时治理面记为**不可用**，不当作「无治理面」。判定与出口按下述三项，其他章节只引用、不重定义：
 
-1. **复杂度条件①**（设计稿 §4.3）：以当前批准 plan.touch_paths 与 paths 按下述固定顺序判定，结果与依据写入 plan.complexity_reasons 的 `fact`——a) **见证**：取当前工作树中匹配治理面条目的实际路径（按本文 §3.1 有界解析；2026-12-01 订正：实现自 2026-11-05 起对字面/通配两种治理条目统一走一次全树只读枚举——字面前缀定位分支与通配枚举的行为等价故被合并，本句旧文"只遍历命中位置、通配段才全树枚举"与实现漂移，按实现订正。全树枚举为只读 git ls-files/os.walk，单人单仓规模可接受；大仓延迟作为 dogfood 观察项登记），任一同时被 touch_paths 条目匹配即记 `true`，fact 记 `witnessed` 及见证路径；b) 无见证且全部模式组合按本文 §8.5 的完整字面前缀规则可证不相交，记 `false`，fact 记 `disjoint`；c) 无见证且不能排除重叠，记 `true`，fact 记 `prefix-unexcluded`——批准触碰面可能覆盖治理面，按设计稿 §4.3 的「分不清时按复杂处理」取保守侧；d) 治理面不可用，记 `unknown`，fact 记 `governance-unavailable`。任一 `true`/`unknown` 提出 complex，由人确认分级并记理由。**`unknown` 只表示输入不可用，不表示「无法排除重叠」**。
+1. **复杂度条件①**（设计稿 §4.3）：以当前批准 plan.touch_paths 与 paths 按下述固定顺序判定，结果与依据写入 plan.complexity_reasons 的 `fact`——a) **见证**：取当前工作树中匹配治理面条目的实际路径（按本文 §3.1 有界解析；2026-12-01 订正：实现自 2026-11-05 起对字面/通配两种治理条目统一走一次全树只读枚举——字面前缀定位分支与通配枚举的行为等价故被合并，本句旧文"只遍历命中位置、通配段才全树枚举"与实现漂移，按实现订正。全树枚举为只读 git ls-files/os.walk，单人单仓规模可接受；大仓延迟作为 dogfood 观察项登记），任一同时被 touch_paths 条目匹配即记 `true`，fact 记 `witnessed` 及见证路径；b) 无见证且全部模式组合按本文 §8.5 的完整字面前缀规则可证不相交，记 `false`，fact 记 `disjoint`；c) 无见证且不能排除重叠，记 `true`，fact 记 `prefix-unexcluded`——批准触碰面可能覆盖治理面，按设计稿 §4.3 的「分不清时按复杂处理」取保守侧；d) 治理面不可用（**初始化/接入任务例外**：`bootstrap-not-applicable`，按可用事实分级，不强行按 complex），记 `unknown`，fact 记 `governance-unavailable`。任一 `true`/`unknown` 提出 complex，由人确认分级并记理由。**`unknown` 只表示输入不可用，不表示「无法排除重叠」**。
 2. **声明判定（范围闸门、Check 期与最终门禁 1 共用；Check 期执行点见本文 §3.5 的治理面声明核对）**：对每条实际落入治理面条目 g 的交付路径 r，须在当前批准 entry_snapshot.touch_paths（经等价链归一；开工后它与批准 PRD 的 touch_paths 同一批准面）中存在条目 p，使「p 匹配 r 且 p ⊆ g 可证」成立——存在量词绑定在这条被核路径上，不能由任意一条落在 g 之下的窄条目代为满足。**可证包含（唯一定义）**：把 p、g 按 `/` 分段，枚举 g 的通配段 `**` 跨 0 至剩余段数的全部对齐；每种对齐下要求 p 的字面段被 g 的对应段模式接受、p 的段内通配段与所对齐的 g 段逐字符相同或该 g 段为 `**`、p 的 `**` 段须与 g 段同为 `**`，且全部段对齐完毕。存在一种这样的对齐即为可证包含；无法证明时按未声明处理（宁交人裁决，不擅自放行）。由此 `src/**` 不构成对 `src/api/**` 的声明，`config/**` 不构成对 `config/**/schema.json` 的声明，`src/api/**` 也不构成对治理面文件 `src/api/contract.ts` 的声明；PRD 正文叙述同样不构成声明。未声明即阻断并交人裁决（`WF_SCOPE_UNRESOLVED`），出口是回 Plan 在 touch_paths 补出可证包含的条目并重新批准。本判定只作用于**实际**落入治理面的路径，不因宽 glob 的覆盖面扩大，因此不改变不触碰治理面任务的确认次数。
 3. **非法与不可用**：非法条目按本文 §3.1 逐条失效并可见报告，其余条目继续生效；全部条目失效或块不可解析时治理面不可用——条件①按第 1 项 d) 记 `unknown` 并按 complex 提出，声明判定输出 `WF_SEMANTIC_DECISION` 待核、不判 pass，Check 期按本文 §3.5 的治理面声明核对执行（该项不通过时不继续执行验证步骤），待块修复或人确认后重核，不静默当作无治理面。
 
@@ -358,9 +358,11 @@ holder 的 pid 与进程启动线索来自实际执行入口。Linux 可读取 `
 
 ### 4.2 写权状态转换
 
+> 2026-12-04：以下状态转换只描述**记录**（诊断/审计）；写权不再作为任何业务写入的前置，`held`/`recovering`/`idle` 都不阻断任务或实例的推进。
+
 | 操作 | 锁内前置 | 持久结果 | 失败/重入 |
 |---|---|---|---|
-| acquire | idle、身份/首次绑定及本文 §6.1 接续资格成立、工作区允许该对象、无未恢复动作 | generation+1，held、holder；首次绑定按本文 §5 成组写入 | 原范围不一致或 WIP 属其他对象则拒绝 |
+| acquire | idle、身份/首次绑定及本文 §6.1 接续资格成立、工作区允许该对象、无未恢复动作 | generation+1，held、holder；首次绑定按本文 §5 成组写入 | 原范围不一致（WIP 不再阻断） |
 | checkpoint | held 且类别/id/generation/范围匹配 | 更新检查点，代次不变，保留维护回执 | 旧代次拒绝所有业务写 |
 | release | 原 holder 匹配、对象暂停/终态或准备结束、交接/WIP 已核 | generation+1，idle，holder=null，保留历史绑定/回执 | 工作区未处置则不称释放 |
 | handover.begin | 旧会话持有、人确认接收者与同对象/准备范围、进度/暂停/WIP 处置已保存但尚未普通 release；接收方在项目内无附件时默认拒绝（防 key 转抄错误），只有 `--allow-unverified-receiver` 显式承担不可核风险才继续 | generation+1，recovering；保存 handover，旧代次失效 | 中间态双方无业务权 |
@@ -378,7 +380,7 @@ generation 在每次撤销和授予时变化；handover 保存失效代次供核
 
 wip 记录 `{decision, object, task_id, step_id, paths, risks, pending, resolved}`。paths 每项含本文 §3.2 指纹、索引状态、相对 HEAD 的差异及归属依据；不保存文件内容副本。普通任务的 object 为自身，实例另必须绑定当前 task/step；准备者记 preparation id 和范围。人选择保留后由入口记录、暂停/保存准备进度，再 release。
 
-acquire/接收/start 读取活动任务和准备记录中 unresolved WIP：同对象可核真实指纹后恢复，变化时重新核对归属/范围——同对象指同一任务，或同一实例的当前任务及其返工谱系（2026-11-27 人裁口径乙：聚焦＋谱系）；其他对象、实例下一任务和普通升级先要求实际处置（返工谱系例外见本文 §6.2）。原 WIP 已提交或反向修正完成后，由入口核对并写 resolved 依据；仅删说明或给一句“已处理”不解除限制。
+acquire/接收/start 读取活动任务和准备记录中 unresolved WIP：同对象可核真实指纹后恢复，变化时重新核对归属/范围——同对象指同一任务，或同一实例的当前任务及其返工谱系（2026-11-27 人裁口径乙：聚焦＋谱系）；其他对象、实例下一任务和普通升级不再要求处置其他对象的 WIP（返工谱系例外见本文 §6.2）。原 WIP 已提交或反向修正完成后，由入口核对并写 resolved 依据；仅删说明或给一句“已处理”不解除限制。
 
 收工决定为 commit/keep/reverse/transfer，Decision 只表示选择；commit 还需提交授权且成功，reverse 需实际完成且在授权内，transfer 需具名对象与实际承接。无归属、跨任务混杂或外来改动不能纳入 keep 例外（实现：`stop --keep` 的 subject 必须在本任务 e 桶内，否则拒绝并给 commit/transfer/reverse/人处置出口；e 桶里开工前已存在、归属未确认的路径按设计稿 §4.2作为事实上抛，**keep 不因此设门禁**——2026-11-27 人裁：keep 不设门禁）。同一归属口径约束 `stop --commit`：人签 grant 只能覆盖本任务 e 桶路径，不得借提交把 d/c 档一并入库。`stop --reverse` **不套**该归属门禁——撤销后路径已不在任何桶（e 桶为空），只核“反向修正已实际完成”（`dirty` 判据）；撤销只删不改，不产生捎带风险。`transfer` 的 `resolved.evidence.transferred_to` 是写权前置的**消费点**：该路径归属承接方，第三方被它挡住、承接方自取写权不被挡；**链式 transfer 以 `resolved.at` 最近一次为准**（同一路径再次 transfer 时归属收敛到链尾，不按任务目录名顺序，归档旧记录不覆盖较新承接方）（人裁：归属承接方）。直接关闭 CLI 未完成这些动作时，写权记录仍占用，原会话核身份/代次恢复，新会话先经 repair 核旧写者停止。
 
@@ -386,7 +388,9 @@ acquire/接收/start 读取活动任务和准备记录中 unresolved WIP：同�
 
 每次开工、换任务、获取/交接/释放写权及维护前，将当前路径差异分为：当前交付组、当前固定职责控制组、已登记关联控制组、未结维护组、同对象保留 WIP、运行态、外来/未知。分类依据为批准范围、write_mark、动作目标、维护回执与 WIP 记录；不按 `.wf/` 前缀一概豁免。
 
-运行态忽略仅适用于本文 §10.1、§10.2 登记的 `.gitignore` 精确托管段，控制组可待提交但必须可解释。换对象/实例下一任务/普通升级要求业务改动已授权提交或实际处置；同对象 WIP 例外仅用于本文 §4.3（同对象含实例当前任务与返工谱系）。任何路径多组冲突先输出需人裁决，保留全部内容，不自动 stash、清理或捎带。已知删除路径也是差异，不从分类中消失。
+运行态忽略仅适用于本文 §10.1、§10.2 登记的 `.gitignore` 精确托管段，控制组可待提交但必须可解释。换对象/实例下一任务不再要求处置其他对象的 WIP；同对象 WIP 例外仅用于本文 §4.3（同对象含实例当前任务与返工谱系）。任何路径多组冲突先输出需人裁决，保留全部内容，不自动 stash、清理或捎带。已知删除路径也是差异，不从分类中消失。
+
+**跨对象保留 WIP 不再阻断（2026-12-04 人裁，撤回 2026-12-03 的窄例外）**：多会话并行、各推进不同对象是常态，`task-new`/`task-approve`/`task-start`/`bind`/`writer acquire`/`run create` 都**不再**按其他对象的保留 WIP 阻断；本任务仍按自己的批准触碰面与交付集合核对。其他对象的保留 WIP 只作为状态事实（`wip_blockers` 的只读视图与报告）保留，不参与门禁。
 
 ### 4.5 维护变更与 writer 整文件提交
 
@@ -454,7 +458,7 @@ targets 的前后像仅包含本操作拥有的控制字段及必要创建内容
 
 只读启动遇 action 未完成，只展示恢复事实/候选出口；有写权且该动作授权仍适用时才能补写。启动校验按本节末尾的固定顺序执行，先解决相关未完动作，再计算就绪、挂起复评和可见成功；无关历史不重复执行。
 
-**启动校验固定顺序**：启动时的结构校验按下述顺序逐项执行（挂起复评事实作为固定顺序**之后**的投影项输出，`status=waiting|unknown`，不占序位），每项失败输出对应既有原因码并停止依赖该事实的后续判断，不先写业务文件：① 当前会话绑定与写者类别/标识/准备或维护范围/恢复状态（WF_IDENTITY_UNRESOLVED）；代次由写入口 `require_held` 自查，启动报告只回显 `holder.generation`、不另出 `WF_GENERATION_STALE`（与 ② 的入口自查同口径）；② 会话写者与绑定的对应（WF_BINDING_MISMATCH）；③ 执行候选唯一性——判定前先对活动任务记录做轻量可读性检查（仅要求能取出 status/phase/paused/suspended 各键，完整 schema/取值解释仍归⑤）：可读则核候选唯一性，多个候选或候选不属写者绑定为记录集不变量破坏（WF_RECORD_INVALID——多候选是非法组合事实而非写权占用事实，出口是按事实恢复或 repair，不是等待写者；候选不属当前写者绑定时另报 WF_BINDING_MISMATCH）；任一活动记录不可读时以“候选未知”上报并在报告中先列该不可读事实（未知优先于判定，不把损坏记录当无任务或零候选；未知态取 WF_HISTORY_UNRESOLVED 并在 facts 写明不可读对象，可确证记录损坏时并用 WF_RECORD_INVALID），完整诊断与出口随⑤的 WF_RECORD_INVALID 给出；④ 维护写者与本次预览范围/操作的对应（WF_WRITER_BUSY/WF_PREVIEW_STALE）；⑤ 本次判定所需记录的 schema/取值可解释，不可解析保留原文（WF_RECORD_INVALID）；⑥ 未结束实例的快照/游标/任务归属及结束中断（WF_HISTORY_UNRESOLVED/WF_ACTION_INCOMPLETE）；⑦ DAG 与被引用归档任务的终态（WF_DEPENDENCY_UNMET/WF_RECORD_INVALID）；⑧ 写者标记，按记录锚点核对（WF_HISTORY_UNRESOLVED）；⑨ 框架资产可用性——installed 入口核 `.wf/bin` 布局与必需资产存在，缺必需资产输出对应入口不可用（WF_CAPABILITY_UNAVAILABLE）；⑩ 未处置保留 WIP 及维护待持久化组：按本次请求的对象与路径范围判定，不因登记组存在就阻断——同对象（同一任务，或同一实例的当前任务/步骤**及其返工谱系**）且真实指纹与登记一致的保留 WIP，按本文 §4.3 的例外继续恢复，只报告保留事实；与本次请求范围无交集的未结维护组单列保留、不阻塞（其提交授权仍按本文 §4.5）；换对象、转实例下一任务、范围重叠或去向/归属不明时，按 WF_WIP_UNRESOLVED（未处置组确定存在且与请求重叠）或 WF_WORKSPACE_UNRESOLVED（去向或归属未明）阻断（档位由本文 §11.1 码表单一来源）。顺序固定使失败报告稳定可复现；判定使用记录事实的步骤在其数据源通过可解释校验或轻量可读检查之前，只允许输出“未知”并列出该事实（未知优先于判定；未知态取 WF_HISTORY_UNRESOLVED 并在 facts 写明不可读对象，可确证损坏时并用 WF_RECORD_INVALID，不据未知出放行或阻断结论）；本段与本文 §2.3 的开工核对序列同源于设计稿 §5.4 的校验项，两者同为“身份/绑定/写权 → 记录结构 → 依赖/资产 → 工作区”的顺序骨架、启动段含启动特有项——同一故障在两个入口的首报项一致（身份与记录问题并存时，两序列都先报身份/绑定类、后报记录类）。各项的判定算法在所属章节（本文 §1.4、§2.2、§4、§6.1、§8.2、§10），本段只固定顺序、覆盖项与出口，与设计稿 §5.4 的启动校验清单逐项对应。
+**启动校验固定顺序**：启动时的结构校验按下述顺序逐项执行（挂起复评事实作为固定顺序**之后**的投影项输出，`status=waiting|unknown`，不占序位），每项失败输出对应既有原因码并停止依赖该事实的后续判断，不先写业务文件：① 当前会话绑定与写者类别/标识/准备或维护范围/恢复状态（WF_IDENTITY_UNRESOLVED）；代次只作诊断投影（启动报告只回显 `holder.generation`，代次不匹配不构成失败码——2026-12-05 人裁删除该码）；② 会话写者与绑定的对应（WF_BINDING_MISMATCH）；③ 执行候选唯一性——判定前先对活动任务记录做轻量可读性检查（仅要求能取出 status/phase/paused/suspended 各键，完整 schema/取值解释仍归⑤）：可读则核候选唯一性，多个候选或候选不属写者绑定为记录集不变量破坏（WF_RECORD_INVALID——多候选是非法组合事实而非写权占用事实，出口是按事实恢复或 repair，不是等待写者；候选不属当前写者绑定时另报 WF_BINDING_MISMATCH）；任一活动记录不可读时以“候选未知”上报并在报告中先列该不可读事实（未知优先于判定，不把损坏记录当无任务或零候选；未知态取 WF_HISTORY_UNRESOLVED 并在 facts 写明不可读对象，可确证记录损坏时并用 WF_RECORD_INVALID），完整诊断与出口随⑤的 WF_RECORD_INVALID 给出；④ 维护写者与本次预览范围/操作的对应（WF_WRITER_BUSY/WF_PREVIEW_STALE）；⑤ 本次判定所需记录的 schema/取值可解释，不可解析保留原文（WF_RECORD_INVALID）；⑥ 未结束实例的快照/游标/任务归属及结束中断（WF_HISTORY_UNRESOLVED/WF_ACTION_INCOMPLETE）；⑦ DAG 与被引用归档任务的终态（WF_DEPENDENCY_UNMET/WF_RECORD_INVALID）；⑧ 写者标记，按记录锚点核对（WF_HISTORY_UNRESOLVED）；⑨ 框架资产可用性——installed 入口核 `.wf/bin` 布局与必需资产存在，缺必需资产输出对应入口不可用（WF_CAPABILITY_UNAVAILABLE）；⑩ 未处置保留 WIP 及维护待持久化组：按本次请求的对象与路径范围判定，不因登记组存在就阻断——同对象（同一任务，或同一实例的当前任务/步骤**及其返工谱系**）且真实指纹与登记一致的保留 WIP，按本文 §4.3 的例外继续恢复，只报告保留事实；与本次请求范围无交集的未结维护组单列保留、不阻塞（其提交授权仍按本文 §4.5）；换对象、转实例下一任务、范围重叠或去向/归属不明时，按 WF_WIP_UNRESOLVED（未处置组确定存在且与请求重叠）或 WF_WORKSPACE_UNRESOLVED（去向或归属未明）阻断（档位由本文 §11.1 码表单一来源）。顺序固定使失败报告稳定可复现；判定使用记录事实的步骤在其数据源通过可解释校验或轻量可读检查之前，只允许输出“未知”并列出该事实（未知优先于判定；未知态取 WF_HISTORY_UNRESOLVED 并在 facts 写明不可读对象，可确证损坏时并用 WF_RECORD_INVALID，不据未知出放行或阻断结论）；本段与本文 §2.3 的开工核对序列同源于设计稿 §5.4 的校验项，两者同为“身份/绑定/写权 → 记录结构 → 依赖/资产 → 工作区”的顺序骨架、启动段含启动特有项——同一故障在两个入口的首报项一致（身份与记录问题并存时，两序列都先报身份/绑定类、后报记录类）。各项的判定算法在所属章节（本文 §1.4、§2.2、§4、§6.1、§8.2、§10），本段只固定顺序、覆盖项与出口，与设计稿 §5.4 的启动校验清单逐项对应。
 
 ### 5.3 提交、归档与自指消除
 
@@ -833,11 +837,13 @@ K6 第①类（提交/推送）不经 authorize record——**提交授权唯一
 确认与修改的认可顺序：人先同意、改动完成、record 落档（绑定实际生效内容）。**同动作重复授权按累计合并（2026-11-22 十一轮）**：同任务同动作再 record 时，路径/摘要按并集并入既有 authorization-<action>.json（quote/by/at 取最新）——重复授权扩展范围，不覆盖丢失先前已确认的路径与内容摘要。每次确认按序记 `record_log`（脱敏原话，上限 20 条真实条目；更早的折叠数记顶层`record_log_truncated` 累计——超限后逐条原话不再保留、计数可见，这是声明边界）；消费点为 `authorize show` 审计视图。
 **删除类确认的例外顺序（2026-11-21 八轮审查 P0-1）**：删除必须在 **record 之后**执行——摘要绑定的是被删除时的内容（确认的就是"要删什么"）；守卫口径为"确认时存在（有留档摘要）、当前已删除 ⇒ 覆盖"，"确认时已不存在（无摘要可绑）⇒ 未覆盖，需在删除前重新 record"。模式在守卫时匹配不到文件不再算"确认不可用"（那是删除本身的效果）。
 
-**归档草稿投影（2026-12-02 r3；2026-12-03 改为默认不纳入）**：`archive --draft` 的 facts 另列 `preexisting_in_scope`
-（开工前已存在、命中批准触碰面的未提交路径）与 `deferred_suggestions`（主会话复核未核实的
-非阻塞建议，按 round/slot/finding_id 去重）；两者只作人判输入，不阻断。`preexisting_in_scope`
-仍是交付候选（进 Check/审查），但**单列为独立 commit 条目**：保留即纳入，删除则不纳入
-（删除后须处置这些路径）。`deferred_suggestions` 不进交付集合或提交授权。
+**归档草稿投影（2026-12-02 r3；2026-12-03 改为默认不纳入，同日 E1 定稿）**：`archive --draft` 的 facts 另列
+`preexisting_in_scope`（开工前已存在、命中批准触碰面的未提交路径）与 `deferred_suggestions`（主会话复核
+未核实的非阻塞建议，按 round/slot/finding_id 去重）。两者都不新增独立判据：`deferred_suggestions` 不进
+交付集合或提交授权；`preexisting_in_scope` 仍是交付候选（进 Check/审查），**默认不纳入提交**——但它同时是
+本任务的交付路径，保持默认直接归档会撞既有的提交要求（`WF_WIP_UNRESOLVED`）。两种可执行处置：
+`--include-preexisting` 重出草稿（接手：开工前的原有改动一并提交，授权里说明），或把这些路径还原/移出交付面
+（不接手）。`preexisting_suggested_entry` 只是人可直接并入 commits 的形状，不自动生效。
 
 ### 9.3 最终门禁算法
 
@@ -951,7 +957,6 @@ purge 另由人直调并确认数据丢失、备份位置和全部目标。应�
 | `WF_IDENTITY_UNRESOLVED` | needs_decision | 身份/实例标识不可核或冲突，或宿主会话稳定性/身份传递能力及其证据尚未核实 | 核受支持身份与会话连续性能力/显式恢复；不猜全局指针 |
 | `WF_BINDING_MISMATCH` | blocked | 目标与持久绑定不一致 | 原对象保存退出后新会话选择；不改绑 |
 | `WF_WRITER_BUSY` | blocked | 锁占用或 writer 属他者 | 等待/已确认交接；不超时抢占或删锁 |
-| `WF_GENERATION_STALE` | blocked | 请求代次不是当前 holder 代次 | 停止写并重新核对；不自行递增获取权限 |
 | `WF_RECORD_INVALID` | blocked | 依赖记录语法/已知 schema 非法 | 保留原文并 repair；不覆盖同名任务 |
 | `WF_CAPABILITY_UNAVAILABLE` | blocked | 所需系统/格式/资产能力未支持 | 列支持路径或恢复出口；不退无锁/猜兼容 |
 | `WF_PATH_INVALID` | blocked | 非法路径/嵌套/越界/框架资产当交付面 | 按 facts.reason 修正；框架资产从 touch_paths 移除（导出发版）；不跳过非法 touch_paths |
@@ -1171,7 +1176,7 @@ skip_basis 为 `{completed_ref, checked_outputs, gate_result}`，completed_ref �
 | G05 分时消费与展开 | 本文 §7.2、§7.3 | `单任务与多任务流程`；`准备定义与自举`；`验证分时解析`；`接续与任务归属`；`顺序依赖授权`；`人判与略过` |
 | G06 实例终态与隔离 | 本文 §1.5、§7.4 | `实例正常与异常终态`；`规划实例直接终止`；`实例放弃与保留`；`终止中断与历史校验`；`实例与产物隔离` |
 | G07 身份与固定绑定 | 本文 §1.4、§2.1 | `会话固定绑定`；`压缩与新会话`；`无稳定会话身份`；`会话实例标识`；`绑定历史按需读取` |
-| G08 写权、交接与收工 | 本文 §4.1、§4.2、§4.3、§3.5 | `单工作区串行写入`；`释放与显式交接`；`日常收工`；`所有权中断恢复`；`无 hook 强度`；`暂停插单恢复`；`无关外来改动与排除`；`框架自有改动归属` |
+| G08 写权、交接与收工 | 本文 §4.1、§4.2、§4.3、§3.5 | `单工作区串行写入`（名称保留；语义为记录级串行，业务写入并行）；`释放与显式交接`；`日常收工`；`所有权中断恢复`；`无 hook 强度`；`暂停插单恢复`；`无关外来改动与排除`；`框架自有改动归属` |
 | G09 维护组与持久化 | 本文 §4.4、§4.5 | `维护写者`；`未提交记录存在性` |
 | G10 恢复与锚点 | 本文 §5、§10.5 | `普通任务持久恢复`；`历史锚点不可达`；`数据与恢复`；`受控修复` |
 | G11 规划、自举与 Git 就绪 | 本文 §2.3、§3.4、§10.4 | `入口与基线子路由`；`规划授权`；`初始化自举`；`Git 就绪`；`执行器首次写入` |
@@ -1216,8 +1221,8 @@ skip_basis 为 `{completed_ref, checked_outputs, gate_result}`，completed_ref �
 | F1 接入 | 无 wf 基线，人调用 bootstrap，代码萃取 spec | extracted 而非伪核实日期；必要检查实际通过后人 finish；缺命令报告缺失 |
 | F2 共存 | 其他流程提交无交集，wf 恢复；再制造相关路径变化 | 无交集可继续，相关变化失效并重检；不追认所有外部提交 |
 | F2 Trellis | 已确认当前有效指令；对照仅残留数据无有效指令 | 前者保持未启用，后者人核实后可启用；未知输出需人裁决 |
-| 两段交接中断 | begin 后旧代次已失效，accept 未运行 | recovering；双方无业务写权，指定接收者核事实后 accept |
-| WIP 保留 | A 暂停保留未提交业务，writer idle；B 请求 acquire；另构造 A 自身重入 | B 被工作区边界挡住（`WF_WORKSPACE_UNRESOLVED`，needs_decision；写权前置面）；A 同对象核指纹后恢复，启动第⑩项只报告保留事实、不因登记组存在而阻断；归档/维护门禁面报 `WF_WIP_UNRESOLVED`（两码分工，不互换，2026-11-28 人裁） |
+| 两段交接中断 | begin 后旧代次已失效，accept 未运行 | recovering；双方仍可推进各自对象（写权只是留痕），指定接收者核事实后 accept |
+| WIP 保留 | A 暂停保留未提交业务，writer idle；B 请求 acquire；另构造 A 自身重入 | 跨对象 WIP 不再阻断（该变体已撤销）；A 同对象核指纹后恢复，启动第⑩项只报告保留事实、不因登记组存在而阻断；归档/维护门禁面报 `WF_WIP_UNRESOLVED`（两码分工，不互换，2026-11-28 人裁） |
 | 维护无提交许可 | upgrade 完整应用并有回执；依次执行：不重叠任务开工并归档 → 重叠任务尝试 → 人明确处置维护组 | 维护释放、保留独立待提交组；不重叠任务可开工并完成且不带入维护组；重叠任务被 `WF_WIP_UNRESOLVED` 挡；处置后维护组解除、恢复推进；writer 整文件未经维护提交许可不能被捎带 |
 | 目标碰撞 | 归档目的地已有不匹配对象 | 第一次状态写前拒绝；原任务状态/位置不变 |
 | 落盘后游标未写 | 目标是同 action 后像，next_step 落后 | 只补后置和游标；不重复创建 R/实例任务 |

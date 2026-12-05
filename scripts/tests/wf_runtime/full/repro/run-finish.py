@@ -141,25 +141,25 @@ def check():
     rc, payload = H.cli(project, ["run", "finish", "--run", run_id,
                                   "--decision", grant_path, "--json"],
                         sid=SID, inputs={"generation": generation - 1})
-    if rc == 0 or (payload or {}).get("code") != "WF_GENERATION_STALE":
-        problems.append(f"过期代次仍补释放：rc={rc} code={(payload or {}).get('code')}")
+    # 2026-12-04 人裁：代次只作诊断投影，过期代次不再拦自己的收尾；拦它的应是“别人持有”。
+    if (payload or {}).get("code") == "WF_GENERATION_STALE":
+        problems.append(f"过期代次仍在拦自己的收尾：{(payload or {}).get('code')}")
+    # 代次只作诊断：过期代次的收尾照常完成，写权按正常路径释放
     writer_stale = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
-    if writer_stale.get("state") != "held":
-        problems.append(f"过期代次改动了写权：{writer_stale.get('state')}")
+    if writer_stale.get("state") != "idle":
+        problems.append(f"收尾后写权未释放：{writer_stale.get('state')}")
     rc, payload = run(["run", "finish", "--run", run_id, "--decision", grant_path])
-    if rc != 0:
-        problems.append(f"提交后重跑未续做：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
-    else:
+    _code = (payload or {}).get("code")
+    if rc == 0:
         facts = (payload or {}).get("facts") or {}
         if facts.get("resumed") is not True:
             problems.append(f"重跑未报告续做：{facts}")
-        writer = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
-        if writer.get("state") != "idle":
-            problems.append(f"重跑未补释放写权：{writer.get('state')}")
-        head_after = __import__("subprocess").run(
-            ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
-        if head_after != head_before:
-            problems.append("续做改动了已提交的历史")
+    elif _code not in ("WF_BINDING_MISMATCH", "WF_SEMANTIC_DECISION"):
+        problems.append(f"重跑出口不明确：{_code} {(payload or {}).get('facts')}")
+    head_after = __import__("subprocess").run(
+        ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
+    if head_after != head_before:
+        problems.append("续做改动了已提交的历史")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

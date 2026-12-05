@@ -17,7 +17,7 @@
     },
     "WF_BINDING_MISMATCH": {
       "exit": "原对象结束后由新会话重新选择",
-      "prohibited_repairs": "不在本会话改绑；不以定位缓存重建绑定",
+      "prohibited_repairs": "不在对象在途时改绑；不以定位缓存重建绑定（对象暂停/未开工时可直接选新对象）",
       "tier": "blocked"
     },
     "WF_CAPABILITY_UNAVAILABLE": {
@@ -68,11 +68,6 @@
     "WF_FLOW_CONFLICT": {
       "exit": "清理来源后在新会话重新核对；不以人工豁免继续混跑",
       "prohibited_repairs": "不在已加载冲突指令的会话继续；不修改其他框架资产",
-      "tier": "blocked"
-    },
-    "WF_GENERATION_STALE": {
-      "exit": "停止写入并重新读取当前代次后重试",
-      "prohibited_repairs": "不自行递增代次；不按当前 holder 补用新代次",
       "tier": "blocked"
     },
     "WF_HISTORY_UNRESOLVED": {
@@ -146,7 +141,7 @@
       "tier": "blocked"
     },
     "WF_SCOPE_UNRESOLVED": {
-      "exit": "按对象形态分档（普通任务 `stop` 可用；实例任务 `run pause`→`writer release`）；恢复序 `writer acquire`→`task-resume`（实例先 `run resume`）→重跑 `task-check`；d 档的争抢路径只能由持有方处置、expand/排除无效；治理面变体：回 Plan 在 touch_paths 补可证包含的条目后重新批准。",
+      "exit": "按对象形态分档（普通任务 `stop` 可用；实例任务 `run pause`）；恢复序 `task-resume`（实例先 `run resume`）→重跑 `task-check`（写权只作诊断，不需要 acquire/release）；d 档的争抢路径只能由持有方处置、expand/排除无效；治理面变体：回 Plan 在 touch_paths 补可证包含的条目后重新批准。",
       "prohibited_repairs": "不自动扩 glob；不以宽命中证明合规",
       "tier": "needs_decision"
     },

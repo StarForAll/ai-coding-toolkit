@@ -72,8 +72,9 @@ def check():
     before_holder = (before_record.get("holder") or {}).get("id")
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "c-def", "--json"],
                         sid=B, inputs={"generation": H.generation(project)})
-    if rc == 0 or (payload or {}).get("code") != "WF_WRITER_BUSY":
-        problems.append(f"活边界持有未被报 busy：rc={rc} code={(payload or {}).get('code')}")
+    # 2026-12-04 撤单写者互斥：他人持有写权不再阻断准备；准备记录（本会话侧事实）不得被改写
+    if (payload or {}).get("code") == "WF_WRITER_BUSY":
+        problems.append(f"他人持有写权仍在阻断准备：{(payload or {}).get('code')}")
     after = open(path, "rb").read()
     if after != before:
         problems.append("busy 请求改动了 writer 记录")

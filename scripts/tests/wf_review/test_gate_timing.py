@@ -308,12 +308,15 @@ class SubjectAndWriterTest(unittest.TestCase):
         self.assertEqual(tasks._subject_paths("src/a.py tests/b.py"), ["src/a.py", "tests/b.py"])
         self.assertEqual(tasks._subject_paths("src/a.py, tests/b.py"), ["src/a.py", "tests/b.py"])
 
-    def test_idle_writer_raises_with_acquire_exit(self):
+    def test_writer_is_not_a_write_precondition(self):
+        """2026-12-04 人裁：写权是诊断事实，不是业务写入前置。
+
+        空闲/他人持有/交接中间态都直接放行（合成本会话视图），不再要求先 `writer acquire`；
+        记录文件本身的并发写由 `.wf-lock` 串行化。原先的“空闲需先取写权”出口文案随之删除。
+        """
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
-        self.assertIn("先取得写权", source)
-        # 2026-11-21：writer 不收 --task（对象来自绑定）；出口文案改为裸 `writer acquire`
-        self.assertIn("writer acquire", source)
-        self.assertNotIn("writer acquire --task", source)
+        self.assertIn("写权是诊断事实，**不是任何业务写入的前置**", source)
+        self.assertNotIn("先取得写权", source)
 
 
 class AttributionConsumptionTest(unittest.TestCase):

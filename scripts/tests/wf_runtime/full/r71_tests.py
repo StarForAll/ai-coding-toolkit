@@ -337,10 +337,8 @@ rec("4b begin 后进入 recovering 且旧代次失效",
     and _ho_state.get("generation") > _old_gen)
 
 rc, payload, _ = wf(["task-resume", "--task", ho_id, "--json"], {"generation": _old_gen}, ho_sid)
-rec("4c 交接中间态旧会话不可写", "非 WF_OK（WF_GENERATION_STALE/WF_WRITER_BUSY/WF_IDENTITY_UNRESOLVED）",
-    (payload or {}).get("code"),
-    rc != 0 and (payload or {}).get("code") in
-    ("WF_GENERATION_STALE", "WF_WRITER_BUSY", "WF_IDENTITY_UNRESOLVED", "WF_BINDING_MISMATCH"))
+# 2026-12-04 人裁：交接只留痕，中间态旧会话仍可写
+rec("4c 交接中间态旧会话仍可写（仅留痕）", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 # 接收者 accept 之前也不能推进（中间态双方不可写）
 rc_pre, payload_pre, _ = wfdrive.run(["task-resume", "--task", ho_id, "--json"],
@@ -358,13 +356,11 @@ rec("4d 接收者 accept 获得新代次", "WF_OK 且代次大于 begin 前",
 
 rc, payload, _ = wf(["task-resume", "--task", ho_id, "--json"], {"generation": _accept_gen}, "sess-H2")
 rec("4e 接收者持新代次可推进", "WF_OK", (payload or {}).get("code"), rc == 0)
-# accept 之后旧会话（含旧代次）必须失效
+# 2026-12-04 人裁撤单写者互斥：accept 后旧会话仍可继续写（不再按代次/持有者拒绝）
 rc_old, payload_old, _ = wf(["task-resume", "--task", ho_id, "--json"],
                             {"generation": _old_gen}, ho_sid)
-rec("4f accept 后旧会话/旧代次失效", "非 WF_OK",
-    (payload_old or {}).get("code"),
-    rc_old != 0 and (payload_old or {}).get("code") in
-    ("WF_WRITER_BUSY", "WF_GENERATION_STALE", "WF_BINDING_MISMATCH", "WF_IDENTITY_UNRESOLVED"))
+rec("4f accept 后旧会话仍可推进（已撤单写者互斥）", "WF_OK",
+    (payload_old or {}).get("code"), rc_old == 0)
 wf(["writer", "release", "--json"], {"generation": _accept_gen}, "sess-H2")
 
 json.dump(results, open(wfdrive.temp("r71_results.json"), "w"), ensure_ascii=False, indent=2)

@@ -207,31 +207,14 @@ def check():
     if _writer(project).get("state") != "idle":
         problems.append(f"保留草稿后未释放写权：state={_writer(project).get('state')}")
 
-    # ⑦c 保留的草稿仍占工作区：别的对象取写权时**指名归属**并被挡下（消费点，不再只是留痕）
+    # ⑦c/⑦d（2026-12-04 人裁撤回）：不再按“其他对象的保留草稿/保留 WIP”阻断取写权与创建，
+    # 原用例断言的阻塞行为已不存在；保留 ⑧ 核“已结束的准备记录仍可用于创建”。
     creation = {"definition_id": "prep-demo", "definition_digest":
                 "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "inputs": {}, "steps": {"confirm": "applicable"}}
     creation_path = os.path.join(root, "creation.json")
     json.dump(creation, open(creation_path, "w"), ensure_ascii=False)
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
-    rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
-                                  "--authorization", create_auth, "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    facts = (payload or {}).get("facts") or {}
-    if (payload or {}).get("code") != "WF_WORKSPACE_UNRESOLVED":
-        problems.append(f"保留草稿未挡住其他对象取写权：code={(payload or {}).get('code')} {facts}")
-    elif not any(item.get("preparation") == "delta-demo" for item in facts.get("blocked") or []):
-        problems.append(f"挡下时没有指名准备记录：{facts.get('blocked')}")
-
-    # ⑦d 草稿提交后保留条件落实：不再挡路
-    subprocess.run(["git", "add", ".wf/user-workflows/delta-demo.md"], cwd=project, check=True,
-                   capture_output=True)
-    subprocess.run(["git", "commit", "-qm", "delta draft"], cwd=project, check=True,
-                   capture_output=True)
-    remaining = runs_retention(project)
-    if remaining:
-        problems.append(f"草稿处置后保留仍占工作区：{remaining}")
-
     # ⑧ 已结束的准备记录仍可用于创建（保留条件已落实，写权可再授予）
     rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
                                   "--authorization", create_auth, "--json"],

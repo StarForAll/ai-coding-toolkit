@@ -31,6 +31,22 @@ class QuickReferenceContractTest(unittest.TestCase):
         for code in sorted(set(re.findall(r"WF_[A-Z0-9_]+", QUICK.read_text(encoding="utf-8")))):
             self.assertIn(code, codes, f"速查页引用了码表不存在的 {code}")
 
+    def test_table_rows_keep_the_header_column_count(self):
+        """2026-12-04 盲审（r50 P1）：表行必须与表头同列数。
+
+        多格会把后段（第二种批准形态/plan-q/退出码）挤出渲染视图；少格会让
+        “人工动作/阻断出口”两列消失——两种都让速查页失去“一眼定位”的作用。
+        """
+        rows = [line for line in QUICK.read_text(encoding="utf-8").splitlines()
+                if line.strip().startswith("|")]
+        header = next(row for row in rows if row.split("|")[1].strip() == "时刻")
+        expected = len(header.split("|")) - 2
+        for row in rows:
+            if set(row.replace("|", "").strip()) <= set("-: "):
+                continue          # 分隔行
+            cells = len(row.split("|")) - 2
+            self.assertEqual(cells, expected, f"速查页列数不一致（应为 {expected}）：{row[:60]}")
+
     def test_asset_is_registered(self):
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         paths = {item.get("source_path") for item in manifest["assets"]}

@@ -145,42 +145,14 @@ class TestLeaseState(unittest.TestCase):
     def _writer(self, state="held", generation=2, holder=None):
         return {"schema_version": 1, "state": state, "generation": generation, "holder": holder}
 
-    def test_live_when_holder_is_me_and_boundary_alive(self):
-        probe = FakeProbe({5538: proc(5538)})
-        att = attachment("K", roots=[root(pid=5538)])
-        writer = self._writer(holder={"kind": "session", "id": "K", "generation": 2})
-        self.assertEqual(store.lease_state(writer, "K", att, probe=probe), store.LIVE)
+    def test_lease_state_is_gone(self):
+        """2026-12-05 人裁（A）：租约四态是纯展示投影、无消费点，已整块删除。
 
-    def test_superseded_when_another_session_holds(self):
-        probe = FakeProbe({5538: proc(5538)})
-        att = attachment("K", roots=[root(pid=5538)])
-        writer = self._writer(generation=3, holder={"kind": "session", "id": "N", "generation": 3})
-        self.assertEqual(store.lease_state(writer, "K", att, probe=probe), store.SUPERSEDED)
-
-    def test_gone_when_boundary_dead(self):
-        probe = FakeProbe({})
-        att = attachment("K", roots=[root(pid=5538)],
-                         l1={"sid": 5538, "sid_start": "100", "boot": BOOT})
-        writer = self._writer(holder={"kind": "session", "id": "K", "generation": 2})
-        self.assertEqual(store.lease_state(writer, "K", att, probe=probe), store.GONE)
-
-    def test_unknown_when_writer_record_unreadable(self):
-        self.assertEqual(store.lease_state({"state": "held"}, "K"), store.UNKNOWN)
-
-    def test_live_without_attachment_when_holder_is_me(self):
-        """显式（宿主）模式下不写附件：持有者是本会话即 live，不因缺附件被判 unknown。"""
-        writer = self._writer(holder={"kind": "session", "id": "K", "generation": 2})
-        self.assertEqual(store.lease_state(writer, "K", None, binding={"object": "t"}), store.LIVE)
-
-    def test_unknown_when_bound_but_held_by_other_and_no_attachment(self):
-        writer = self._writer(generation=3, holder={"kind": "session", "id": "N", "generation": 3})
-        self.assertEqual(store.lease_state(writer, "K", None, binding={"object": "t"}), store.SUPERSEDED)
-        writer_idle = self._writer(state="idle", generation=3, holder=None)
-        self.assertEqual(store.lease_state(writer_idle, "K", None, binding={"object": "t"}), store.UNKNOWN)
-
-
-class TestIdentityConflict(unittest.TestCase):
-    """K1：宿主标识与进程锚不一致时不得猜（多源冲突交人钉住）。"""
+        写权降级为诊断后它不再改变任何动作，保留只会让 AI 去读一个不产生后果的字段。
+        """
+        self.assertFalse(hasattr(store, "lease_state"))
+        for name in ("LIVE", "SUPERSEDED", "GONE", "UNKNOWN", "LEASE_STATES"):
+            self.assertFalse(hasattr(store, name), name)
 
     def test_no_conflict_when_anchor_points_at_me(self):
         routes = {"k1": {"owners": ["K"]}}

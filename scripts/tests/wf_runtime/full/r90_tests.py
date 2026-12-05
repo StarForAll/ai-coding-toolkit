@@ -51,20 +51,19 @@ task_id, generation_a = facts.get("task_id"), facts.get("generation")
 rec("R93 A 建任务并持写权", "WF_OK 且有代次", f"{task_id}/{generation_a}",
     rc == 0 and bool(generation_a))
 rc_b, payload_b, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-R93-B")
-rec("R93 B 在 A 持写权时拿不到对象", "WF_WRITER_BUSY 或 WF_BINDING_MISMATCH（都不得放行）",
-    (payload_b or {}).get("code"),
-    (payload_b or {}).get("code") in ("WF_WRITER_BUSY", "WF_BINDING_MISMATCH"))
+# 2026-12-04 人裁：写权是诊断事实，不是绑定前置——别人持有时照样能绑定自己的对象
+rec("R93 B 在 A 持写权时仍可绑定对象（写权不再是前置）", "WF_OK",
+    (payload_b or {}).get("code"), rc_b == 0)
 wf(["task-pause", "--task", task_id, "--reason", "交接", "--json"], {"generation": generation_a},
    sid="sess-R93-A")
 wf(["writer", "release", "--json"], {"generation": generation_a}, sid="sess-R93-A")
 rc_b2, payload_b2, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-R93-B")
 rec("R93 释放后 B 可接续同一任务", "WF_OK", (payload_b2 or {}).get("code"), rc_b2 == 0)
-# A 拿旧代次再写 → 必须被代次闸拒绝
+# 2026-12-04 人裁撤单写者互斥：A 拿旧代次仍可推进（不再有代次闸）
 rc_a2, payload_a2, _ = wf(["task-resume", "--task", task_id, "--json"],
                           {"generation": generation_a}, sid="sess-R93-A")
-rec("R93 A 用旧代次写被拒", "WF_GENERATION_STALE 或 WF_WRITER_BUSY",
-    (payload_a2 or {}).get("code"),
-    (payload_a2 or {}).get("code") in ("WF_GENERATION_STALE", "WF_WRITER_BUSY"))
+rec("R93 A 用旧代次仍可推进（已撤单写者互斥）", "WF_OK",
+    (payload_a2 or {}).get("code"), rc_a2 == 0)
 
 # 4) 重复部署：安装面向全部平台，"追加平台"这一步已不存在——重跑只做只读核对/补齐
 wf(["writer", "release", "--json"], {"generation": gen()}, sid="sess-R93-B")

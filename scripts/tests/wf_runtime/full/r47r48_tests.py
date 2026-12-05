@@ -71,7 +71,9 @@ def make_task(title, touch, sid="sess-T1"):
 # ---------------- R47：读取侧不跟随越界链接 ----------------
 clean()
 os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
-task1, gen1, dir1, d1 = make_task("R47 读取边界", ["pkg/**", ".wf/spec/**"], "sess-T1")
+# 触碰面按真实落点写具体文件：写 `pkg/**` 会让暂停中的 task1 认领 R48 新建的 pkg/b.py，
+# 从而把 R48 的 task-start 按「与保留 WIP 交叠」挡掉（机制稿 §4.4 的 fail-closed 口径）。
+task1, gen1, dir1, d1 = make_task("R47 读取边界", ["pkg/a.py", ".wf/spec/**"], "sess-T1")
 json.dump([dec(f"approve {task1}", "approve", d1)], open(wfdrive.temp("r47_a.json"), "w"))
 wf(["task-approve", "--task", task1, "--decision", wfdrive.temp("r47_a.json"), "--json"],
    {"generation": gen1, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-T1")

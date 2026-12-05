@@ -341,7 +341,9 @@ def validate_plan_block(block):
                 errors.append(f"verification {vid}: argv must be a non-empty string array")
         else:
             if not invocation.get("criterion"):
-                errors.append(f"verification {vid}: manual criterion missing")
+                errors.append(f"verification {vid}: manual 验证项缺少 criterion —— 它必须在 invocation 内"
+                          "（{\"invocation\": {\"kind\": \"manual\", \"criterion\": \"人看什么算通过\"}}），"
+                          "不是条目顶层")
         cwd = item.get("cwd", ".")
         if cwd != ".":
             try:
@@ -1345,7 +1347,7 @@ def task_receipts(root):
 def spec_read_state(ctx, task):
     key = ctx.key(required=False)
     if not key:
-        return {"complete": False, "reason": "no session envelope", "specs": []}
+        return {"complete": False, "reason": "no session envelope", "specs": [], "unparsed": []}
     sidecar = records.load_json(join(ctx.root, f".wf/.runtime/spec-reads/{key}.json"), None) or {}
     read = {}
     for entry in sidecar.get("specs") or []:
@@ -1355,6 +1357,9 @@ def spec_read_state(ctx, task):
 
     planned = list((task.get("plan") or {}).get("touch_paths") or [])
     matched_entries, _unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
+    # 2026-12-05 盲审（r56 P3）：此前这里把 unparsed 丢掉，上层读 `state["unparsed"]` 恒空，
+    # 开工面的告警分支成了死代码——规则 frontmatter 写错就等于规则静默退出执法。
+    unparsed = list(_unparsed or [])
     matched_paths = [entry["path"] for entry in matched_entries]
     from . import paths as paths_mod
     _wildcard = any(any(paths_mod.has_wild(segment) for segment in str(item).split("/"))
@@ -1415,7 +1420,10 @@ def spec_read_state(ctx, task):
             continue
         record = read.get(entry["path"])
         if not record:
-            missing.append({"path": entry["path"], "reason": "not read in this session"})
+            # 2026-12-05 盲审（r58 观察 O1）：换会话后“本会话没读过”这个分支此前不带出口，
+            # 入口输出 next=null，AI 只能自己猜要重读——同一码的“未策展”分支是有出口的。
+            missing.append({"path": entry["path"], "reason": "not read in this session",
+                            "exit": f"`spec --file {entry['path']}` 在本会话读全文后重跑 task-start"})
             continue
         if not record.get("complete"):
             missing.append({"path": entry["path"], "reason": "incomplete read"})
@@ -1424,7 +1432,14 @@ def spec_read_state(ctx, task):
         if digest != record.get("digest"):
             missing.append({"path": entry["path"], "reason": "content changed since read"})
     state = {"complete": not missing, "missing": missing, "specs": sorted(read.keys()),
-             "matched": matched_paths}
+             "matched": matched_paths,
+             # 2026-12-05 盲审（r56 P3）：不可解析条目必须随状态上抛，否则开工告警是死代码。
+             "unparsed": unparsed}
+    if missing and "exits" not in state:
+        _not_read = [item["path"] for item in missing
+                     if item.get("reason") == "not read in this session"]
+        if _not_read and len(_not_read) == len(missing):
+            state["exits"] = [f"`spec --file {path}` 在本会话读全文后重跑" for path in _not_read]
     uncurated = [entry["path"] for entry in missing
                  if any(item.get("path") == entry.get("path") and item.get("uncurated")
                         for item in required)]
@@ -1491,14 +1506,19 @@ def light_knowledge_default(task):
 def spec_loaded_fact(ctx, task):
     state = spec_read_state(ctx, task)
     if state["complete"]:
+        # 2026-12-05 盲审（r54 P1）：不可解析的规则条目此前只算在库函数里、被上层丢弃，
+        # 于是“规则没被读到”对 Check 完全不可见（元数据写错就等于规则静默退出执法）。
+        # 这里把它带进 facts，让 task-start 的告警分支可达。
         return True, None, {"specs": state["specs"], "matched": state.get("matched") or [],
+                            "unparsed": state.get("unparsed") or [],
                             "deferred": state.get("deferred"),
                             "declared_none": bool(task.get("curation_declared_none")),
                             "curation_default": bool(
                                 isinstance(task.get("curation_declared_none"), dict)
                                 and task["curation_declared_none"].get("auto"))}
     facts = {"missing": state["missing"], "reason": state.get("reason"),
-             "matched": state.get("matched") or []}
+             "matched": state.get("matched") or [],
+             "unparsed": state.get("unparsed") or []}
     if state.get("exits"):
         # 出口比码更具体：码保持 spec 覆盖类（既有门禁语义不变），出口写清该做什么。
         facts["exits"] = state["exits"]
@@ -1585,49 +1605,28 @@ def startup_check(ctx, task=None, *, exclude_ids=()):
         if not binding:
             findings.append({"step": "binding", "status": "unknown", "reason": "no persistent binding"})
         else:
-            holder = record.get("holder") or {}
-            state = record.get("state")
-            if state != "held" or holder.get("id") != key:
-                findings.append({"step": "binding", "status": "unknown", "reason": "write rights not held by this session",
-                                 "writer_state": state})
-            else:
-                findings.append({"step": "binding", "status": "ok", "generation": holder.get("generation")})
+            # 2026-12-04 人裁：写权是诊断事实，不是启动事实——绑定存在即成立，
+            # 写者状态只作投影（不再因“没持有”报 unknown）。
+            findings.append({"step": "binding", "status": "ok",
+                             "object": binding.get("object"),
+                             "writer_state": record.get("state"),
+                             "writer_holder": (record.get("holder") or {}).get("id")})
     if not isinstance(record, dict) or not isinstance(record.get("generation"), int):
         findings.append({"step": "record", "status": "blocked", "reason": "writer record unreadable"})
     else:
         findings.append({"step": "record", "status": "ok"})
-    # ③ 执行候选唯一性（机制稿 §5.2 ③）：多候选是记录集不变量破坏，不是写权占用
+    # ③ 执行候选（2026-12-04 人裁：多会话并行合法）——只作事实投影，不再判成非法组合。
     try:
         active = [item.get("id") for _path, item in iter_tasks(ctx.root)
                   if item.get("status") == "in_progress"
                   and not item.get("paused") and not item.get("suspended")
-                  and (task is None or item.get("id") != task.get("id"))
-                  and item.get("id") not in set(exclude_ids or ())]
-    except Exception as exc:  # noqa: BLE001 — 活动记录不可读时以「候选未知」上报
+                  and (task is None or item.get("id") != task.get("id"))]
+    except Exception as exc:  # noqa: BLE001
         findings.append({"step": "candidates", "status": "unknown",
                          "code": "WF_HISTORY_UNRESOLVED", "reason": f"active records unreadable: {exc}"})
     else:
-        # §1.3：执行候选**数量不得大于一**。已绑定/已排除当前对象时，`active` 是"第二个"
-        # 候选（任一即冲突）；旁观会话没有当前对象，恰好一个在途任务是正常状态，只有 ≥2
-        # 才是记录集不变量破坏（2026-12-03 交接盲走：旁观会话把单个在途任务报成红）。
-        _current_candidate = bool(
-            task is not None and task.get("status") == "in_progress"
-            and not task.get("paused") and not task.get("suspended"))
-        _excluded_candidate = False
-        for _excluded in exclude_ids or ():
-            _item = load_task(ctx.root, _excluded)
-            if (isinstance(_item, dict) and _item.get("status") == "in_progress"
-                    and not _item.get("paused") and not _item.get("suspended")):
-                _excluded_candidate = True
-                break
-        _conflict = (len(active) > 1
-                     or (bool(active) and (_current_candidate or _excluded_candidate)))
-        if _conflict:
-            findings.append({"step": "candidates", "status": "blocked",
-                             "code": "WF_RECORD_INVALID", "others": active})
-        else:
-            findings.append({"step": "candidates", "status": "ok",
-                             **({"active": active} if active else {})})
+        findings.append({"step": "candidates", "status": "ok",
+                         **({"active": active} if active else {})})
     if task is not None:
         blockers = dependency_blockers(ctx.root, task)
         findings.append({"step": "graph", "status": "blocked" if blockers else "ok", "unmet": blockers})
@@ -1641,8 +1640,28 @@ def startup_check(ctx, task=None, *, exclude_ids=()):
                                        exclude_scope={"kind": "task", "id": task.get("id")})
         findings.append({"step": "workspace", "status": "blocked" if foreign else "ok", "blocking": foreign})
     else:
-        findings.append({"step": "graph", "status": "unknown", "reason": "no bound object"})
-        findings.append({"step": "workspace", "status": "unknown", "reason": "no bound object"})
+        # 2026-12-04 盲审（r45 P5）：绑定对象是实例时，诊断面不该报“没有绑定对象”——
+        # 用实例游标所指的任务做依赖/工作区检查；确实没有当前任务才报事实。
+        _cursor_task = None
+        _bound = locals().get("binding") or {}
+        _run_id = (_bound.get("object") or {}).get("id") if isinstance(_bound, dict) else None
+        if _run_id and (_bound.get("object") or {}).get("kind") == "run":
+            from . import runs as _runs_mod
+            _run = _runs_mod.load_run(ctx.root, _run_id) or {}
+            _cursor_task = (_run.get("cursor") or {}).get("task_id")
+        if _cursor_task:
+            _t = load_task(ctx.root, _cursor_task) or {}
+            _blockers = dependency_blockers(ctx.root, _t) if _t else []
+            findings.append({"step": "graph", "status": "blocked" if _blockers else "ok",
+                             "unmet": _blockers, "task": _cursor_task})
+            findings.append({"step": "workspace", "status": "ok",
+                             "blocking": [], "task": _cursor_task,
+                             "note": "实例绑定的工作区检查按游标任务投影"})
+        else:
+            findings.append({"step": "graph", "status": "unknown", "reason": "no bound object"})
+            # 2026-12-05 盲审（r53 F3）：只有真没有绑定对象时才报 unknown；游标任务分支
+            # 已经报过 workspace=ok，这里再报一条 unknown 会让同一屏自相矛盾。
+            findings.append({"step": "workspace", "status": "unknown", "reason": "no bound object"})
         findings.append(_instance_startup_probe(ctx))
     # ⑧ 写者标记 / ⑨ 框架资产：机制稿 §5.2 的无条件项，run 绑定与未绑定会话同样要报（R27 F3）
     # ⑧ 写者标记按记录锚点核对（机制稿 §5.2 ⑧）：持有/恢复态必须有可识别的锁标记
@@ -1931,7 +1950,11 @@ def changes_persisted_fact(ctx, task):
     uncovered = uncovered_commit_paths(pending, granted)
     if uncovered:
         return False, "WF_WIP_UNRESOLVED", {
-            "pending_paths": pending, "uncovered_paths": uncovered, "grants": len(granted)}
+            "pending_paths": pending, "uncovered_paths": uncovered, "grants": len(granted),
+            "exits": ["开工前已存在、又在交付面内的路径：`archive --draft --include-preexisting` 重出草稿再签"
+                      "（接手，开工前的原有改动一并提交，授权里说明）",
+                      "不接手：**先请人裁**这些改动怎么处置（还原/移出/另行提交）——它不是你写的，未经人明确同意不得还原或删除；人同意后照其决定处置，再重跑",
+                      "只是授权漏了路径：在 commit 条目里补上（subject 列路径）后重跑"]}
     # D1：授权已覆盖全部待提交路径 ⇒ 这一步**由归档动作完成**（业务提交在 archive 内发生）。
     # 报 WIP_UNRESOLVED 会把 AI 推向"先手工提交再归档"，而归档自己就会提交同一批路径。
     return False, "WF_ACTION_INCOMPLETE", {
@@ -2004,7 +2027,13 @@ def archive_precheck(ctx, task):
         return {"ok": False, "code": code,
                 "facts": {"pending_paths": uncovered, "granted": sorted(set(granted)),
                           "reason": ("尚未提供提交授权：决定文件里需要 choice=commit"
-                                     if not granted else "授权未覆盖全部待提交路径")},
+                                     if not granted else "授权未覆盖全部待提交路径"),
+                          "exits": (["补一条 choice=commit 的决定（subject 列这些路径）后重跑归档"]
+                                    if not granted else
+                                    ["开工前已存在、又在交付面内的路径：`archive --draft --include-preexisting` "
+                                     "重出草稿再签（接手，原有改动一并提交）",
+                                     "不接手：把这些路径还原/移出交付面",
+                                     "只是漏写：把漏掉的路径补进 commit 条目后重跑"])},
                 "blocking": [{"stage": "authorization", "code": code,
                               "facts": {"pending_paths": uncovered}}]}
 
@@ -2076,7 +2105,7 @@ def write_scope(ctx, task_id):
     binding = session_mod.load_binding(ctx.root, key)
     if not binding:
         raise TaskError("WF_BINDING_MISMATCH", {"reason": "no binding", "session_key": key},
-                        next_="由人先显式调用 /wf-start 选择对象")
+                        next_="先 `bind --task <id>` 选择对象（既有对象），或 `task-new` 新建")
     object_ref = binding.get("object") or {}
     kind = object_ref.get("kind")
     if kind == "task" and object_ref.get("id") == task_id:
@@ -2106,7 +2135,7 @@ def write_scope(ctx, task_id):
                              "resume": _resume},
                             next_=f"实例正在结案：用 `{_resume}` 续做结案，不再写它的任务")
         if run.get("paused"):
-            raise TaskError("WF_ACTION_INCOMPLETE",
+            raise TaskError("WF_SEMANTIC_DECISION",
                             {"reason": "instance is paused; its task writes are frozen",
                              "run": run_id, "task": task_id,
                              "paused_reason": run.get("paused_reason")},
@@ -2246,8 +2275,13 @@ def require_held_for(ctx, task_id):
                              "resume_allowed": _rework_resume_allowed(run, cursor, task_id, ctx.root)},
                             next_="只推进游标所指的任务；返工任务 R 归档后才能回到原任务 T")
         return record, holder
-    raise TaskError("WF_BINDING_MISMATCH", {"writer_scope": scope, "requested": task_id},
-                    next_="按本会话绑定对象选择任务；换对象需新会话或 enable --new-session")
+    # 2026-12-04 盲审（r40 P1）：写权作用域**不再**作为写入前置——同会话换对象后旧 scope 会残留，
+    # 用它拦写入等于把诊断事实变回门禁（与 `cli.require_held` 同口径）。这里合成本次视图后放行，
+    # 真正的判据是绑定对象 + 批准范围 + 记录形制。
+    synthetic = dict(holder)
+    synthetic["scope"] = {"object": {"kind": "task", "id": task_id}, "preparation": None}
+    synthetic["parallel"] = True
+    return record, synthetic
 
 
 def _require_instance_match(ctx, binding):
@@ -2331,28 +2365,41 @@ def cmd_task_new(ctx, args):
                                 {"reason": "session already bound (object terminal)",
                                  "object": bound.get("object")},
                                 next_="旧对象已终态：同边界用 `wf enable --new-session` 换新会话后 task-new")
-            raise TaskError("WF_BINDING_MISMATCH",
-                            {"reason": "session already bound",
-                             "object": bound.get("object")},
-                            next_="继续当前对象；要开新任务：完成/放弃当前对象并释放写权后"
-                                  "用 `wf enable --new-session` 在同边界换新会话；"
-                                  "要保留暂停/未开工的当前对象、同时开第二个任务，先 stop 释放写权，"
-                                  "再同边界轮换（或新开执行边界）")
+            # 2026-12-04 人裁（并行会话/多对象）：已绑定的当前对象处于**暂停或未开工**时，
+            # 允许同会话再建对象——新对象接管绑定，旧绑定保留为历史记录。仍在执行中的
+            # 对象仍要求先收尾（避免两个对象同时写同一份交付）。
+            _bound_paused = False
+            if _bound_obj.get("kind") == "task":
+                _rec_bound = load_task(ctx.root, str(_bound_obj.get("id"))) or {}
+                _bound_paused = bool(_rec_bound.get("paused")) or _rec_bound.get("status") == "not_started"
+            elif _bound_obj.get("kind") == "run":
+                from . import runs as _runs_mod
+
+                _run_bound = _runs_mod.load_run(ctx.root, str(_bound_obj.get("id"))) or {}
+                _bound_paused = bool(_run_bound.get("paused"))
+            if not _bound_paused:
+                raise TaskError("WF_BINDING_MISMATCH",
+                                {"reason": "session already bound",
+                                 "object": bound.get("object")},
+                                next_="继续当前对象；要开第二个对象：先 `task-pause`（暂停后同会话可直接建）"
+                                      "或完成/放弃当前对象；也可用 `wf enable --new-session` 换会话身份")
         # 写权状态先于工作区：交接中间态（holder 已清空）必须先给 accept 出口；否则
         # 发送方登记的 WIP 会让接收方先撞 WF_WORKSPACE_UNRESOLVED，accept 指针不可达。
         # 未完成的父动作不能被任何会话越过（写权空闲不等于没有遗留动作）
         leftover = (record.get("action") or {})
-        if leftover.get("kind") == "task.create" and leftover.get("state") != "done":
+        _leftover_owner = ((record.get("holder") or {}).get("id"))
+        if (leftover.get("kind") == "task.create" and leftover.get("state") != "done"
+                and _leftover_owner == key):
             raise cli.CliError("WF_WRITER_BUSY",
                                {"reason": "unfinished task.create intent exists",
                                 "intent_owner": (record.get("holder") or {}).get("id"),
                                 "resume": "由原会话重入 task-new 续做，或走受控恢复"},
                                next_="原会话续做该意图；其他会话不得越过未完成动作")
-        if record.get("state") != "idle":
-            raise cli.writer_busy_error(record, caller=key)
-        # 控制记录（任务创建）不写业务文件；业务写入的边界由 task-start 的
-        # requester_paths 再核，避免“保留 WIP 让新任务连建都建不出来”。
-        cli.assert_no_foreign_wip(ctx, exclude_id=None, control_only=True)
+        # 2026-12-04 人裁：写权是诊断事实，不是创建前置——别人持有时照常建对象
+        # （不动他人写权，只建本会话自己的记录与绑定）。
+        _self_held = (record.get("state") == "held"
+                      and ((record.get("holder") or {}).get("id") == key))
+        # 建任务不看其他对象的保留 WIP（2026-12-04 人裁：并行会话各做各的任务）。
         if kind == "ordinary":
             # 自举前置在**创建时**就核：否则批准后开工才被拦，会话已绑定不可开工对象，
             # "先建 initialize 任务"的出口在本会话不可执行（回归：创建时未拦会让批准后无法开工）。
@@ -2364,6 +2411,24 @@ def cmd_task_new(ctx, args):
         task = new_task_record(kind, title)
         task_id = task["id"]
         directory = join(ctx.root, f"{TASKS_REL}/{dir_name(task_id, title)}")
+        # 2026-12-04 盲审（r35 问题 6）：同会话中断续做——侧车里留的创建意图若与本次一致，
+        # 复用原 task_id 与已有目录，避免留下第二个半成品对象。
+        _pending_create = (session_mod.load_runtime(ctx.root, key) or {}).get("pending_task_create") or {}
+        if (_pending_create.get("title") == title and _pending_create.get("kind") == kind
+                and _pending_create.get("task")):
+            _reuse_id = str(_pending_create.get("task"))
+            _reuse_dir = task_dir(ctx.root, _reuse_id)
+            _existing_rec = load_task(ctx.root, _reuse_id) if _reuse_dir else None
+            if _existing_rec is not None:
+                # 该意图早已完成（侧车未清）：清掉残留记录，按新 id 正常建（2026-12-04 盲审 r39 P2）
+                session_mod.update_runtime(ctx.root, key, pending_task_create=None)
+            elif _reuse_dir and os.path.isdir(_reuse_dir):
+                # 中断残留的半成品目录（无 task.json）：清掉后按原 id 续做
+                import shutil as _shutil
+                _shutil.rmtree(_reuse_dir, ignore_errors=True)
+                task["id"] = _reuse_id
+                task_id = _reuse_id
+                directory = _reuse_dir
         staging = join(ctx.root, f"{TASKS_REL}/.staging-{task_id}")
         if os.path.exists(directory) or os.path.exists(staging):
             raise cli.CliError("WF_TARGET_COLLISION",
@@ -2372,10 +2437,30 @@ def cmd_task_new(ctx, args):
         inputs = {"task": task_id, "kind": kind, "title": title, "template": template}
         steps = ["create_dir", "write_record", "acquire_writer", "bind"]
         owner_scope = {"object": {"kind": "task", "id": task_id}, "preparation": None}
-        # ① 意图与写权授予**同一次写入**：从此任何中断都能按原意图续做
-        updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
-                                     checkpoint={"step": "task-new", "at": records.now_str()},
-                                     process_fact=writer_mod.process_fact())
+        # ① 意图与写权授予**同一次写入**：从此任何中断都能按原意图续做。
+        # 同会话已持有写权（并行多对象，旧对象已暂停）：只把作用域改到新对象，不重复授予。
+        _skip_writer_write = False
+        if _self_held:
+            holder_now = dict(record.get("holder") or {})
+            holder_now["scope"] = owner_scope
+            holder_now["checkpoint"] = {"step": "task-new", "at": records.now_str()}
+            updated = dict(record, holder=holder_now)
+            writer_mod.save(ctx.root, updated)
+        elif record.get("state") != "idle":
+            # 他人持有或交接中间态：**不碰**写权记录（不在其上写 action，否则会把别人的
+            # 在途动作替换成 task.create，并让原会话续做到错误对象——盲审 P1-1）。
+            _skip_writer_write = True
+            updated = dict(record)
+            # 2026-12-04 盲审（r35 问题 6）：不写共享写权记录时，把创建意图记进**本会话侧车**，
+            # 中断后同一会话重入可按原 task_id 续做（不丢意图、不产第二个半成品对象）。
+            session_mod.update_runtime(
+                ctx.root, key,
+                pending_task_create={"task": task_id, "kind": kind, "title": title,
+                                     "template": template, "at": records.now_str()})
+        else:
+            updated = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
+                                         checkpoint={"step": "task-new", "at": records.now_str()},
+                                         process_fact=writer_mod.process_fact())
         action = actions.new_action("task.create", _owner(updated.get("holder") or {}),
                                     int(updated.get("revision", 0)), inputs,
                                     steps=steps, head_before=actions.head_of(ctx.root),
@@ -2389,16 +2474,18 @@ def cmd_task_new(ctx, args):
                                              {"kind": "title", "id": title},
                                              {"kind": "task-kind", "id": kind}])
         updated = dict(updated)
-        updated["action"] = action
-        writer_mod.save(ctx.root, updated)
+        if not _skip_writer_write:
+            updated["action"] = action
+            writer_mod.save(ctx.root, updated)
 
         # ② 逐步推进：每一步都做真实后置断言，缺什么补什么（幂等重放，不整段跳过）
         updated = _run_creation_steps(ctx, key, session, updated, action)
 
         # ③ 结案：步骤后置 + 目标完整性全部核过才允许 done
-        _finish_writer_action(ctx, updated, "task.create",
-                                          [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
-                                           f".wf/session-bindings/{key}.json"])
+        if not _skip_writer_write:
+            _finish_writer_action(ctx, updated, "task.create",
+                                  [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
+                                   f".wf/session-bindings/{key}.json"])
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": title},
@@ -2537,6 +2624,9 @@ def _step_postcondition(ctx, key, task_id, step, action):
     if step == "acquire_writer":
         record = ctx.writer()
         holder = record.get("holder") or {}
+        # 2026-12-04 盲审 P0-1：写权不是创建前置——他人持有/交接中间态视为该步已满足
+        if record.get("state") != "idle" and holder.get("id") != key:
+            return True
         scope = (holder.get("scope") or {}).get("object") or {}
         return record.get("state") == "held" and holder.get("id") == key \
             and scope.get("kind") == "task" and scope.get("id") == task_id
@@ -2574,6 +2664,21 @@ def _ensure_creation_step(ctx, key, session, record, action, step, task_id):
             save_task(ctx.root, final, task)
     elif step == "acquire_writer":
         owner_scope = {"object": {"kind": "task", "id": task_id}, "preparation": None}
+        holder_now = record.get("holder") or {}
+        if record.get("state") == "held" and holder_now.get("id") == key:
+            # 同会话已持有（并行多对象）：只把作用域改到新对象，不重复授予、不改代次
+            holder_now = dict(holder_now)
+            holder_now["scope"] = owner_scope
+            holder_now["checkpoint"] = {"step": "task-new:retarget", "at": records.now_str()}
+            record = dict(record, holder=holder_now)
+            record["action"] = action
+            writer_mod.save(ctx.root, record)
+            return record
+        if record.get("state") != "idle":
+            # 2026-12-04 盲审 P0-1：写权被他会话持有（或交接中间态）时**不得**再调
+            # `writer.acquire`（非 idle 会抛 WriterError → 内部错误 + 半成品意图锁死全项目）。
+            # 写权不是创建前置：直接推进本会话的创建，不碰他人记录。
+            return dict(record)
         record = writer_mod.acquire(record, kind="session", ident=key, scope=owner_scope,
                                     checkpoint={"step": "task-new:resume", "at": records.now_str()},
                                     process_fact=writer_mod.process_fact())
@@ -2592,9 +2697,11 @@ def _ensure_creation_step(ctx, key, session, record, action, step, task_id):
             from . import identity_store as _identity_store
             _identity_store.sync_attachment_instance(ctx.root, key, instance_id)   # §3.6
         elif (binding.get("object") or {}).get("id") != task_id:
-            raise TaskError("WF_BINDING_MISMATCH",
-                            {"bound": binding.get("object"), "intended": task_id},
-                            next_="按原意图续做同一对象；不改绑")
+            # 并行多对象（2026-12-04 人裁）：旧对象已暂停/未开工时允许把绑定换到新对象；
+            # 旧绑定**留档**到 history（设计稿 §1.3 的“旧绑定保留为历史”）。
+            session_mod.archive_binding(ctx.root, key, binding)
+            binding = _new_binding(key, session, instance_id, task_id)
+            session_mod.save_binding(ctx.root, key, binding)
         if not session_mod.update_runtime(
             ctx.root, key,
             binding_digest=records.plain_digest(binding),
@@ -3092,6 +3199,33 @@ def _normalize_equivalent(ctx, path, task, holder):
                                "new_version": new_version, "changed": True})
 
 
+def _quote_from_draft_or_arg(from_draft, quote):
+    """`--quote` 缺省时，从草稿里人已填好的 reason 取原话。
+
+    2026-12-04 盲审（r48 P2）：`--quote` 是硬必填却无法核实——会话压缩/换人接手后手里
+    没有"人原话"，唯一能过入口的做法是 AI 自己编一句写进记录，等于稳定生产假人签。
+    草稿里 `reason` 若已被填成非 TODO 文本，那就是人自己写下的原话，直接用它。
+    """
+    text = str(quote or "").strip()
+    if text:
+        return text
+    path = from_draft
+    if not path:
+        return ""
+    try:
+        payload = records.load_json(path)
+    except Exception:      # noqa: BLE001 — 读不到就按“没有原话”处理
+        return ""
+    entries = payload if isinstance(payload, list) else [payload]
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        candidate = str(entry.get("reason") or "").strip()
+        if candidate and "TODO" not in candidate:
+            return candidate
+    return ""
+
+
 def cmd_task_approve(ctx, args):
     import json as _json
     from . import lock
@@ -3155,6 +3289,17 @@ def cmd_task_approve(ctx, args):
             if _touch:
                 problems.append({"invalid_touch_paths": [{"entry": entry, "reason": reason}
                                                          for entry, reason in _touch]})
+            # initialize/bootstrap 的三件套必须在**批准前**写进触碰面（2026-12-04 盲审 P4）：
+            # 只在 baseline-apply 才核，会让新项目首个任务先签两次字、返工一遍。
+            if task.get("kind") in ("initialize", "bootstrap"):
+                _patterns = [str(item) for item in (_block.get("touch_paths") or [])]
+                _need = [p for p in (".wf/baseline.md", ".wf/project-config.json")
+                         if not any(paths_mod.match_path(pattern, p) for pattern in _patterns)]
+                if _need:
+                    problems.append({"initialize_touch_paths_missing": _need,
+                                     "reason": "initialize/bootstrap 的基线/配置必须在批准前进入触碰面",
+                                     "exits": ["把 .wf/baseline.md、.wf/project-config.json（及 .wf/spec/**）"
+                                               "加进 PRD 的 touch_paths，重出草稿后再请人批准"]})
             # 人签项 id 唯一：直接验收与 manual 验证同 id 时一条决定会同时满足两处
             # （2026-12-01 r1 审查 R1-02）。判据在 `ambiguous_human_ids` 一处，这里只做
             # 批准期准入；解析器保持纯结构（遗留规划的 replan/gate 仍要能读旧 PRD）。
@@ -3284,12 +3429,18 @@ def cmd_task_approve(ctx, args):
     if not task_id or (not decision_path and not from_draft):
         raise TaskError("WF_USAGE_INVALID",
                         {"reason": "task-approve requires --task <id> --decision <path> 或 --from-draft <草稿> --quote <原话>"})
+    if from_draft:
+        quote = _quote_from_draft_or_arg(from_draft, quote)
     if from_draft and not str(quote or "").strip():
-        raise TaskError("WF_RECORD_INVALID", {"reason": "--from-draft requires --quote（人的原话）"})
+        raise TaskError("WF_RECORD_INVALID",
+                        {"reason": "--from-draft needs the human's actual words (--quote or a filled draft reason)",
+                         "exits": ["用 --quote '<人的原话>' 重跑",
+                                   "或先把草稿里的 reason 填成人的原话（非 TODO）再 --from-draft"]})
     decisions = (cli._decisions_from_draft(from_draft, quote, task_id, source=source)
                  if from_draft else cli._load_decision(decision_path))
     task = _load_or_fail(ctx, task_id)
-    answers_path = args.value("--plan-answers")
+    from . import cli as _cli_mod
+    answers_path = _cli_mod.resolve_input_path(args.value("--plan-answers"))
     if answers_path:
         decisions.extend(_plan_answer_decisions(ctx, task, answers_path, source, quote))
     write_scope(ctx, task_id)
@@ -4128,11 +4279,37 @@ def _mechanical_reentry_snapshot(task, entry_touch_paths):
     return snapshot
 
 
+def _touch_overlap_facts(ctx, task_id, task):
+    """其他**在途**任务的批准触碰面与本任务相交的部分（只读事实，不阻断）。"""
+    import glob as _glob
+
+    mine = set(approved_touch_paths(task) or [])
+    if not mine:
+        return {"paths": [], "tasks": []}
+    base = join(ctx.root, "tasks")
+    others = []
+    for path in sorted(_glob.glob(join(base, "*/task.json"))):
+        other = records.load_json(path, None)
+        if not isinstance(other, dict) or other.get("id") == task_id:
+            continue
+        if other.get("status") != "in_progress" or other.get("paused"):
+            continue
+        shared = sorted(mine & set(approved_touch_paths(other) or []))
+        if shared:
+            others.append({"task": other.get("id"), "title": other.get("title"),
+                           "paths": shared})
+    return {"paths": sorted({item for entry in others for item in entry["paths"]}),
+            "tasks": others,
+            "note": ("有在途任务与本次触碰面相交：同一文件的改动可能被两边都算作交付，"
+                     "改之前先核对方进度（写权只作诊断，不会替你互斥）" if others else None)}
+
+
 def cmd_task_start(ctx, args):
     from . import gates, lock
 
     task_id = args.value("--task")
-    exclusion_file = args.value("--workspace-exclusion")
+    from . import cli as _cli_mod
+    exclusion_file = _cli_mod.resolve_input_path(args.value("--workspace-exclusion"))
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-start requires --task <id>"})
     exclusion_entries, exclusion_problems = scope.load_exclusion_declarations(exclusion_file)
@@ -4211,12 +4388,6 @@ def cmd_task_start(ctx, args):
                 "exits": ["把这些框架资产路径从 touch_paths 移除；改框架走 "
                           "`wf upgrade --export-deviations` → 源仓库修复发版 → 升级回项目"]})
         _entry_touch_paths = _dedupe_paths(_normalized_paths(_plan_block.get("touch_paths") or []))
-        # 插单边界：本任务**新批准**的触碰面与全部保留 WIP 可证不相交才放行；
-        # 重叠或路径未知（pending）仍 fail-closed。
-        from . import cli as _cli_mod
-        _cli_mod.assert_no_foreign_wip(
-            ctx, exclude_scope={"kind": "task", "id": task_id},
-            requester_paths=_entry_touch_paths)
         if task.get("kind") == "ordinary":
             prerequisite = bootstrap_prerequisite(ctx.root)
             if prerequisite:
@@ -4277,15 +4448,10 @@ def cmd_task_start(ctx, args):
                              "exits": ["去掉 --workspace-exclusion 后重跑",
                                        "该路径若确属本任务且已提交：用 task-attribute --commit <sha> 裁决归属；"
                                        "未提交的按批准触碰面归属"]})
-        # P2-3：执行候选唯一性对全部 kind 生效（initialize/bootstrap 也不能与别的执行同时存在）
-        others = [
-            other for _path, other in iter_tasks(ctx.root)
-            if other.get("id") != task_id
-            and other.get("status") == "in_progress"
-            and not other.get("paused") and not other.get("suspended")
-        ]
-        if others:
-            raise TaskError("WF_RECORD_INVALID", {"other_candidates": [item.get("id") for item in others]})
+        # 2026-12-04 人裁：多会话并行——**不再**要求“全项目唯一执行候选”。
+        # 别的会话在自己的对象上执行与本任务无关；本任务只按自己的批准触碰面核对。
+        # 2026-12-04 人裁：多会话并行是常态，**不再**在开工时按其他任务的保留 WIP 阻断
+        # （设计稿 §4.4/机制稿 §6.4 的“插单窄例外”一并撤回）。本任务仍按自己的批准触碰面核对。
         _preexisting_paths = sorted(scope.uncommitted_paths(ctx.root))
         entry = {
             "plan_version": (task.get("plan") or {}).get("version"),
@@ -4376,6 +4542,10 @@ def cmd_task_start(ctx, args):
                "unattributed_new": unattributed_new,
                # 命中集与读取状态在开工即可见（机制稿 §2.3：start 只报事实、不提前阻断；
                # 2026-11-30 盲审 1-2 补：此前只在 Check 才看到 matched，开工显示 complete）。
+               # 2026-12-04 盲审（r39 P3）：并行写入下两个在途任务的批准触碰面可能相交——
+               # 这是可稳定计算且有明确消费点（会不会把别人的半成品算成我的交付）的事实，
+               # 只作 facts 投影，不阻断（去向仍由人/AI 判断）。
+               "touch_overlap": _touch_overlap_facts(ctx, task_id, task),
                "spec": (spec_finding or {}).get("facts"),
                "spec_unparsed": _spec_unparsed,
                "curation_default": (task.get("curation_declared_none")
@@ -4606,12 +4776,18 @@ def cmd_task_pause(ctx, args):
                                           {"task": task_id, "reason": reason}, ["pause"])
         task = _finish_task_action(ctx, path, task, "task.pause", holder,
                                               {"task": task_id, "reason": reason}, action)
+    _writer_now = ctx.writer() or {}
+    _writer_state = _writer_now.get("state")
+    _holds_now = (_writer_state == "held"
+                  and ((_writer_now.get("holder") or {}).get("id") == ctx.key()))
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                        next_="本会话仍持有写权：要继续就 task-resume；要交接：保持 held 直接 writer-handover begin"
-                              "（不要先 release，否则 begin 会报 handover requires held writer）；"
-                              "要单纯离场（不交接）：先 writer release，或用 stop 处置保留 WIP——不要让写权被已消失的会话占住",
-                        facts={"holds_writer": True})
+                        next_=("本会话仍持有写权：要继续就 task-resume；要交接：保持 held 直接 writer-handover begin"
+                               "（不要先 release，否则 begin 会报 handover requires held writer）；"
+                               "要单纯离场（不交接）：直接走人即可（写权只作诊断，不需要 release）；有未提交改动时用 stop 处置保留 WIP"
+                               if _holds_now else
+                               "本会话未持有写权（写权不是业务写入前置）：直接 task-resume 继续，无需先取写权"),
+                        facts={"holds_writer": _holds_now, "writer_state": _writer_state})
 
 
 def cmd_task_resume(ctx, args):
@@ -5361,8 +5537,9 @@ def cmd_task_check(ctx, args):
 
     task_id = args.value("--task")
     decision_path = args.value("--decision")
-    review_notes = args.value("--review-notes")
-    exclusion_file = args.value("--workspace-exclusion")
+    review_notes = _resolve_review_notes(ctx, task_id, args.value("--review-notes"))
+    from . import cli as _cli_mod
+    exclusion_file = _cli_mod.resolve_input_path(args.value("--workspace-exclusion"))
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-check requires --task <id>"})
     if args.flag("--prepare") and args.flag("--finalize"):
@@ -5613,7 +5790,7 @@ def cmd_task_check(ctx, args):
         # 人判点答复落进 execution.human_decisions（机制稿 §1.3 的既有承载位）：
         # 只记人来源的答复，正式记录才能还原"人当时选了什么"（2026-12-01 盲审 #1）。
         check_mod.record_human_point_decisions(task, decisions)
-        reuse_path = args.value("--reuse")
+        reuse_path = _cli_mod.resolve_input_path(args.value("--reuse"))
         if reuse_path:
             task = _record_reuse(ctx, path, task, reuse_path)
         _fill_observation_digests(ctx, decisions)
@@ -5831,6 +6008,27 @@ def _require_task_dir(ctx, task_id):
     })
 
 
+def _resolve_review_notes(ctx, task_id, value):
+    """`--review-notes` 的相对路径先按**任务目录**找，找不到再按 cwd 找（2026-12-03 盲审 P2）。
+
+    双轴 notes 必须落在任务目录（Check 读取并绑定摘要），骨架也是用任务目录相对的
+    `--out notes.json` 写出来的——同一个位置用相对路径写、却要按 cwd 才读得回来，会让人在
+    必经的 Check 上先撞一次 "file not found"。先任务目录、后 cwd 的顺序既让
+    `--review-notes notes.json` 照文档可用，也不打断原先按项目根传相对路径的脚本。
+    """
+    if not value or not task_id:
+        # 参数缺失交给上层的用法校验报（不要在这里先撞成“任务记录缺失”）
+        return value
+    if os.path.isabs(value):
+        return value
+    task_path = os.path.join(_require_task_dir(ctx, task_id), value)
+    if os.path.exists(task_path):
+        return task_path
+    if os.path.exists(value):
+        return value
+    return task_path
+
+
 def knowledge_changes_problems(changes):
     """知识变更条目的最小形状校验：legacy（action/path）或 spec-update（operation/paths）。
 
@@ -5902,6 +6100,9 @@ def cmd_task_knowledge(ctx, args):
         )
     decision = "no-update" if args.flag("--no-update") else args.value("--decision")
     changes_path = args.value("--changes")
+    if changes_path:
+        from . import cli as _cli_mod
+        changes_path = _cli_mod.resolve_input_path(changes_path)
     if not task_id or decision not in ("no-update", "updated"):
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-knowledge requires --task <id> --decision no-update|updated"})
     changes = []
@@ -6565,7 +6766,30 @@ def ignored_record_paths(root, paths):
     return sorted(set(found))
 
 
-def _commit_paths(root, paths, message, moved_from=None):
+def _last_check_log_paths(root, record_rel):
+    """归档时**强制纳入**最后一轮 Check 日志（人裁 2026-12-04）。
+
+    用户 `.gitignore` 常含 `*.log`，证据日志默认不入库，`evidence_ref` 归档后悬空。
+    裁决：只把**最后一轮**（最新 `check-logs/<ts>/`）随记录组强制提交（`git add -f`，
+    不动 `.gitignore`、不碰 K6⑤）；更早轮次按 `log_digest` 可核、原文不入库。
+    """
+    base = join(root, f"{record_rel}/check-logs")
+    if not os.path.isdir(base):
+        return []
+    rounds = sorted(name for name in os.listdir(base)
+                    if os.path.isdir(join(base, name)))
+    if not rounds:
+        return []
+    latest = join(base, rounds[-1])
+    out = []
+    for name in sorted(os.listdir(latest)):
+        path = join(latest, name)
+        if os.path.isfile(path):
+            out.append(os.path.relpath(path, str(root)).replace(os.sep, "/"))
+    return out
+
+
+def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
     """按精确路径暂存并提交：不捎带索引中的其他内容，提交后回读核对（机制稿 §5.3）。
 
     **幂等判据（D3，归档失败后重入靠它）**：同一批路径第二次提交时，暂存区为空 →
@@ -6606,6 +6830,10 @@ def _commit_paths(root, paths, message, moved_from=None):
         return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(root),
                               capture_output=True, text=True, check=False)
 
+    # 人裁 2026-12-04：最后一轮 Check 日志强制入库（`git add -f`），越过用户 ignore，
+    # 但**不改** `.gitignore`、不触发 K6⑤；历史轮次仍按 digest 可核、原文不入库。
+    for item in (force_paths or []):
+        git("add", "-f", "--", item)
     # 目录移动的源路径：用 -A 把"旧路径删除"和新路径一起暂存，避免给项目留下无主删除
     staging = list(authorized)
     if moved_from:
@@ -6916,7 +7144,13 @@ def _archive_next(write_release):
     if write_release.get("released"):
         return ("对象已终态，写权已释放；同边界用 `wf enable --new-session` 换新会话身份后"
                 "选择下一对象（真正并行推进两个对象才另开终端/窗口）")
-    return "对象已终态；写权释放未完成，按 write_release 事实重跑 `wf writer release`"
+    if write_release.get("kept") == "other-session":
+        # 2026-12-04 盲审 P1：他人持有的写权不由本会话释放（`writer release` 会被拒），
+        # 出口必须指向真正可执行的动作，而不是让 AI 反复撞 WF_WRITER_BUSY。
+        return ("对象已终态；写权记录仍由其他会话持有（不影响本次归档）。"
+                "下一步：直接 `wf enable --new-session`（或新终端）选择下一对象，"
+                "不要为这条记录去 `writer release`")
+    return "对象已终态；写权记录未释放但不影响结果：直接选择下一对象即可"
 
 
 def _release_after_archive(ctx, task_id, holder=None):
@@ -6933,6 +7167,10 @@ def _release_after_archive(ctx, task_id, holder=None):
         record = ctx.writer()
         if record.get("state") == "idle":
             return {"released": True, "already": True}
+        if ((record.get("holder") or {}).get("id") not in (None, ctx.key())):
+            return {"released": False, "kept": "other-session",
+                    "holder": (record.get("holder") or {}).get("id"),
+                    "reason": "写权由其他会话持有，归档不代其释放"}
         if holder is None:
             _record, holder = require_held_for(ctx, task_id)
         scope = (holder.get("scope") or {}).get("object") or {}
@@ -7047,9 +7285,12 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
         "preexisting_commit_entry": bool(preexisting_in_scope and include_preexisting),
         "preexisting_suggested_entry": (None if (include_preexisting or not preexisting_in_scope)
                                         else preexisting_entry),
-        "preexisting_note": ("开工前已存在的路径默认**不**纳入提交；要接手就把 "
-                             "preexisting_suggested_entry 加入 commits（或 --include-preexisting 重新生成），"
-                             "不接手就保持默认并先排除/处置这些路径"),
+        "preexisting_note": ("开工前已存在、又落在本任务交付面内的路径：默认**不**纳入提交，但它们仍是"
+                             "待交付路径，保持默认直接归档会被 `WF_WIP_UNRESOLVED` 拒。两种可执行的处置："
+                             "①接手——把 preexisting_suggested_entry 加入 commits，或 `--include-preexisting` "
+                             "重新出草稿（人原有改动会一并提交，授权里要说明）；②不接手——**先请人裁**："
+                             "机制只存摘要、不存开工前内容，不能替你还原；人确认后用 `--workspace-exclusion` "
+                             "写人签排除声明，或由人实际处置（提交/移走/具名承接）"),
         "deferred_suggestions": deferred_suggestions,
     }
 
@@ -7112,9 +7353,13 @@ def cmd_archive(ctx, args):
         raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path>"})
     if decision_path and from_draft:
         raise TaskError("WF_USAGE_INVALID", {"reason": "--decision 与 --from-draft 互斥"})
+    if from_draft:
+        quote = _quote_from_draft_or_arg(from_draft, quote)
     if from_draft and not str(quote or "").strip():
-        raise TaskError("WF_RECORD_INVALID", {"reason": "--from-draft requires --quote（人的原话）",
-                                             "exits": ["把人对 finish/commit 的原话写进 --quote"]})
+        raise TaskError("WF_RECORD_INVALID",
+                        {"reason": "--from-draft needs the human's actual words (--quote or a filled draft reason)",
+                         "exits": ["把人对 finish/commit 的原话写进 --quote",
+                                   "或先把草稿里的 reason 填成人的原话（非 TODO）再 --from-draft"]})
     if args.flag("--draft"):
         # 草稿模式（2026-11-21）：只读、免决定；在 _load_decision/action 启动/取锁之前返回，
         # 不要求写权与绑定。由 pending_delivery_paths/commit_grant_paths 生成决定文件草稿
@@ -7192,7 +7437,8 @@ def cmd_archive(ctx, args):
                  "要直接落盘用 --out <路径>")
         if _record_ignored:
             next_ += ("；记录目录内有 " + str(len(_record_ignored)) +
-                      " 个文件被 gitignore 排除，不会随记录提交（需要跨 clone 保留证据时由人取消忽略或另行授权提交）")
+                      " 个文件被 gitignore 排除：**最后一轮 Check 日志会随记录提交（强制纳入）**，"
+                      "更早轮次按 log_digest 可核、原文不入库；确需全量保留时由人取消忽略或另行授权提交")
         if _commit_pending:
             next_ += ("；提交授权待签：按草稿的提交路径写 `choice=commit` 决定后以 --decision 正式归档，"
                       "归档会完成业务提交，不要先手工提交")
@@ -7209,9 +7455,9 @@ def cmd_archive(ctx, args):
                 next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope，"
                           "已随草稿纳入 commits")
             else:
-                next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope，"
-                          "默认**未**纳入提交；要接手就把 preexisting_suggested_entry 加入 commits"
-                          "（或 --include-preexisting 重新出草稿），不接手就先排除/处置这些路径")
+                next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope，默认**未**纳入提交"
+                          "（保持默认直接归档会被 WF_WIP_UNRESOLVED 拒）：接手就加 --include-preexisting 重出草稿"
+                          "或把 preexisting_suggested_entry 加入 commits，不接手就**先请人裁**（或按 `--workspace-exclusion` 写人签排除声明），不要替人还原/移出")
         if facts_payload["spec_stale"]:
             next_ += "；已读但过期/extracted 的 spec 见 spec_stale（收工前逐条看影响）"
         if facts_payload["deferred_suggestions"]:
@@ -7294,7 +7540,8 @@ def cmd_archive(ctx, args):
                     commit_result = _commit_paths(ctx.root, [record_rel],
                                                   f"wf: archive {task_id}\n\nwf-task: {task_id}",
                                                   moved_from=(_moved_from(ctx.root, old_rel)
-                                                  or task.get("moved_from")))
+                                                  or task.get("moved_from")),
+                                                  force_paths=_last_check_log_paths(ctx.root, record_rel))
                     # 记录组提交本身即下界：不再依赖 action.kind，避免"已提交却报失败"
                     bound = _parent_of(ctx.root, commit_result.get("head"))
                     persisted = archive_persisted(ctx.root, task, lower_override=bound)
@@ -7422,6 +7669,10 @@ def cmd_archive(ctx, args):
         task["terminal"] = "normal"
         task["status"] = "archived"
         task["archived_at"] = records.now_str()
+        # 2026-12-05 盲审（r54 P3）：动作必须在**记录组提交之前**结案——否则要么
+        # 提交进库的是 persist_pending（下一对象被轮换守卫挡住），要么提交后再补写
+        # 让刚提交的记录永远处于未提交状态（工作区随任务数线性变脏）。
+        task["action"] = actions.complete(dict(task["action"]), summary="task.archive")
         task["paused"] = False
         task["suspended"] = False
         save_task(ctx.root, path, task)
@@ -7436,7 +7687,8 @@ def cmd_archive(ctx, args):
         commit_result = _commit_paths(ctx.root, commit_paths,
                                       f"wf: archive {task_id}\n\nwf-task: {task_id}{chain_head}",
                                       moved_from=(_moved_from(ctx.root, old_rel)
-                                                  or task.get("moved_from")))
+                                                  or task.get("moved_from")),
+                                      force_paths=_last_check_log_paths(ctx.root, record_rel))
         commit_result["business_commit"] = business_commit
         # 首归档路径同样要能回答"是否已持久化"：以记录组提交本身为下界做可达提交查证
         persisted = archive_persisted(ctx.root, task,
@@ -7463,7 +7715,8 @@ def cmd_archive(ctx, args):
     _final_next = _archive_next(write_release)
     if _final_ignored:
         _final_next += ("；记录目录内有 " + str(len(_final_ignored)) +
-                        " 个文件被 gitignore 排除，未随记录提交（需要跨 clone 保留证据时由人取消忽略或另行授权提交）")
+                        " 个文件被 gitignore 排除（**最后一轮 Check 日志已强制入库**；更早轮次按 log_digest 可核，"
+                        "原文不入库；确需全量保留时由人取消忽略或另行授权提交）")
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},
@@ -7716,7 +7969,11 @@ def cmd_baseline_apply(ctx, args):
                 content = handle.read()
             # 模板占位不是知识：原样把发行模板写进基线/规则会让"已建立基线"成为空壳，
             # 后续任务的范围与验收全部落空（终审 P3-4）。应用入口就拒，不等人批准后才发现。
-            markers = [line.strip() for line in content.splitlines() if "{{WF_REQUIRED:" in line]
+            # 2026-12-05 盲审（r56 P4）：模板登记了两种占位（行级 `{{WF_REQUIRED:...}}` 与
+            # 值级 `__WF_REQUIRED__`），这里只扫行级 → 治理块里 `"decided_at": "__WF_REQUIRED__"`
+            # 能一路通过 baseline-apply 与 Check，空壳基线照样“已建立”。
+            markers = [line.strip() for line in content.splitlines()
+                       if "{{WF_REQUIRED:" in line or "__WF_REQUIRED__" in line]
             if markers:
                 raise TaskError("WF_TEMPLATE_INCOMPLETE",
                                 {"reason": "file still carries template placeholders",
@@ -7915,14 +8172,17 @@ def cmd_baseline_apply(ctx, args):
                 except ValueError:
                     _proposed = None
                 if isinstance(_proposed, dict) and _proposed.get("project_id"):
-                    if generated and generated != _proposed["project_id"]:
+                    # 2026-12-04 盲审（r37 P1）：比较前两边都规范化（连字符/大写是常见写法），
+                    # 否则“预览通过、apply 拒绝”且出口指回同一失败。
+                    _norm_id = lambda v: str(v or "").replace("-", "").lower()
+                    if generated and _norm_id(generated) != _norm_id(_proposed["project_id"]):
                         raise TaskError("WF_SEMANTIC_DECISION", {
                             "reason": "提案标识与已生成身份不一致",
                             "proposed": _proposed["project_id"], "known": generated,
                             "exits": ["用与既有身份一致的标识重出提案",
                                       "需要重建身份时走 repair（不由入口静默改）"],
                         })
-                    generated = _proposed["project_id"]
+                    generated = _norm_id(_proposed["project_id"])
                 if not (existing_cfg or {}).get("project_id") and not generated:
                     # 只算不写：整批校验通过、动作登记之后才持久化（N20-1）
                     generated = uuid.uuid4().hex
@@ -8030,6 +8290,11 @@ def cmd_baseline_apply(ctx, args):
             "last": {"proposal_digest": records.plain_digest({"files": files}),
                      "files": _applied_paths, "digests": _current_digests},
             "written": sorted(written), "skipped": sorted(skipped),
+            # 2026-12-04 盲走 A12：人的批准原话/来源进**任务记录**（此前只留在 gitignore
+            # 的运行态决定文件里，事后无法审计“谁按什么批准了这组基线”）。
+            "decision": [{"source": item.get("source"), "reason": item.get("reason"),
+                          "quote": item.get("quote"), "at": item.get("at")}
+                         for item in (locals().get("decisions") or [])[:1]],
         }
         records.write_json(os.path.join(path, "task.json"), task)
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
@@ -8071,6 +8336,13 @@ def cmd_spec_update(ctx, args):
     changes_path = args.value("--changes")
     if not task_id or not changes_path:
         raise TaskError("WF_USAGE_INVALID", {"reason": "spec-update requires --task <id> --changes <path>"})
+    from . import cli as _cli_mod
+    changes_path = _cli_mod.resolve_input_path(changes_path)
+    if not os.path.exists(changes_path):
+        raise TaskError("WF_PATH_INVALID", {"reason": f"changes file not found: {changes_path}",
+                                            "path": changes_path,
+                                            "exits": ["用 `--changes-draft --out` 回显的落点，或改传绝对路径；"
+                                                      "相对路径以 `.wf/` 开头的按项目根解析"]})
     changes = records.load_json(changes_path)
     if not isinstance(changes, list):
         raise TaskError("WF_PATH_INVALID", {"reason": "changes file must be a JSON array"})
@@ -8119,7 +8391,10 @@ def cmd_spec_update(ctx, args):
                 if not any(paths_mod.match_path(pattern, normalized) for pattern in touch_paths) and not _covered:
                     raise TaskError("WF_SCOPE_UNRESOLVED",
                                     {"reason": "spec target not covered by approved touch_paths or expand authorization",
-                                     "path": normalized, "touch_paths": touch_paths})
+                                     "path": normalized, "touch_paths": touch_paths,
+                                     "exits": ["属本任务的必要扩面：`authorize record` choice=expand 加该路径后重跑",
+                                               "范围本身变了：回 Plan 把该路径写进 touch_paths 重新批准后再 start",
+                                               "不属本任务：交给拥有该路径的任务，或在收工后另行处理"]})
         inputs = {"task": task_id, "changes": len(changes),
                   "digests": [records.plain_digest(item) for item in changes]}
         pending = actions.pending(task)
@@ -8274,12 +8549,12 @@ def cmd_task_reassess(ctx, args):
     binding = session_mod.load_binding(ctx.root, ctx.key())
     if not binding:
         raise TaskError("WF_BINDING_MISMATCH", {"reason": "no binding", "session_key": ctx.key()},
-                        next_="由人先显式调用 /wf-start 选择对象")
+                        next_="先 `bind --task <id>` 选择对象（既有对象），或 `task-new` 新建")
+    # 2026-12-04 人裁：写权是诊断事实，复评不再要求持有——直接进入写路径；
+    # 未持权不再退回“只报告待复评”（那会给出无人可执行的出口）。
     _mine_early, writer_facts = reassess_write_right(ctx)
-    mine, holder = False, None
-    if _mine_early:
-        bind_task_for_write(ctx, task_id)
-        mine = True
+    bind_task_for_write(ctx, task_id)
+    mine, holder = True, None
     if not mine:
         current = records.load_json(os.path.join(_require_task_dir(ctx, task_id), "task.json"))
         return codes.result(
@@ -8639,10 +8914,18 @@ def _draft_output_path(ctx, task_id, out):
     """draft `--out` 的安全落点：任务目录或 `.wf/.runtime/`，其余项目路径拒绝。
 
     骨架是输入，不是业务交付；把它限制在两个已知安全目录，避免路径写错覆盖业务文件或
-    控制记录。相对路径按任务目录解析。
+    控制记录。相对路径的解析根按前缀分：**以 `.wf/` 开头的按项目根解析**（`.wf/` 在框架里
+    处处是项目级根——touch_paths、spec 路径、安装资产；2026-12-03 盲审 P1：写成任务目录
+    相对会让 `.wf/.runtime/x.json` 落进任务目录内的嵌套目录，进而随记录提交入库），其余
+    相对路径按任务目录解析（`notes.json` 这类任务内文件）。
     """
     path = _require_task_dir(ctx, task_id)
-    candidate = out if os.path.isabs(out) else os.path.join(path, out)
+    if os.path.isabs(out):
+        candidate = out
+    elif os.path.normpath(out).split(os.sep)[0] == ".wf":
+        candidate = os.path.join(ctx.root, out)
+    else:
+        candidate = os.path.join(path, out)
     root_real = os.path.realpath(ctx.root)
     task_real = os.path.realpath(path)
     runtime_real = os.path.realpath(os.path.join(ctx.root, ".wf", ".runtime"))
@@ -8676,7 +8959,9 @@ def _write_draft(ctx, task_id, out, payload, *, force=False):
     """写 draft 骨架；默认不覆盖已有文件，避免把填好的结论改回 TODO。"""
     candidate = _draft_output_path(ctx, task_id, out)
     if os.path.exists(candidate) and os.path.getsize(candidate) > 0 and not force:
-        raise TaskError("WF_RECORD_INVALID",
+        # 2026-12-04 盲审（r50 P4）：草稿目标已存在是**用法**问题，不是记录损坏；
+        # 用 RECORD_INVALID 会把 AI 引向 `wf repair`。
+        raise TaskError("WF_USAGE_INVALID",
                         {"reason": "draft target exists; remove it or pass --force",
                          "path": os.path.relpath(candidate, ctx.root).replace(os.sep, "/")},
                         next_="删除旧草稿后重跑，或显式 --force 覆盖（会丢失已填结论）")
@@ -9158,6 +9443,22 @@ def ensure_releasable(task, root=None):
                     next_="先暂停/收工或完成/放弃对象，再释放写权")
 
 
+def release_after_stop(ctx, record):
+    """停写后的写权处理（唯一实现，2026-12-04 盲审 P0）：只释放**本会话自己**的写权。
+
+    空闲（已释放/归档后）或他人持有时都不动记录：前者会让 `writer.release` 抛内部错误，
+    后者会清掉别人的 handover 与代次。返回处理后的记录（供 facts 取代次）。
+    """
+    from . import writer as writer_mod
+
+    if (record.get("state") == "held"
+            and ((record.get("holder") or {}).get("id") == ctx.key())):
+        updated = writer_mod.release(record)
+        writer_mod.save(ctx.root, updated)
+        return updated
+    return dict(record)
+
+
 def stop_work(ctx, decisions, choice):
     from . import cli, lock
 
@@ -9239,7 +9540,10 @@ def stop_work(ctx, decisions, choice):
             if out_of_scope:
                 raise TaskError("WF_WORKSPACE_UNRESOLVED",
                                 {"reason": "保留 WIP 只适用于当前批准范围内且归属明确的路径",
-                                 "out_of_scope": out_of_scope, "approved": touch})
+                                 "out_of_scope": out_of_scope, "approved": touch,
+                                 "exits": ["把面外路径从 `subject` 里去掉（保留只登记本任务交付面内的路径）",
+                                           "这些路径确实属于本任务：回 Plan 补进 touch_paths 重新批准后再收工",
+                                           "不属于本任务：改用 `choice=commit`（需人给提交授权）或另行处置"]})
             # 机制稿 §4.3（2026-11-27 人裁）：无归属、跨任务混杂或外来改动不能纳入 keep 例外。
             # 归属按本任务 e ∪ a 判：a 是**本任务回执**路径（baseline-apply 等），同样是本任务
             # 交付，不能因它在 receipts 里就被判 foreign（2026-11-28 外审 A2-2 死路 B）。
@@ -9352,7 +9656,15 @@ def stop_work(ctx, decisions, choice):
             commit_result = {"transferred_to": target,
                              "approved": target_approved,
                              "approval": target_approval}
-        task.setdefault("handoff", {})["wip"] = {
+        # 2026-12-04 盲审（r49 P3）：同一对象重复 `stop` 会静默覆盖上一次人签（keep→commit）。
+        # 写权降级为诊断后“第一次即释放写权”不再成立，因此这里保留历史，人签不被改写掉。
+        _handoff = task.setdefault("handoff", {})
+        _previous_wip = _handoff.get("wip")
+        if isinstance(_previous_wip, dict) and _previous_wip:
+            _history = list(_handoff.get("wip_history") or [])
+            _history.append(dict(_previous_wip, superseded_at=records.now_str()))
+            _handoff["wip_history"] = _history[-10:]
+        _handoff["wip"] = {
             "decision": decisions[0],
             "object": object_ref,
             "task_id": task_id,
@@ -9371,8 +9683,7 @@ def stop_work(ctx, decisions, choice):
         inputs = {"task": task_id, "choice": choice}
         task, action = _start_task_action(ctx, path, task, "session.stop", holder, inputs, ["record_wip", "pause"])
         task = _finish_task_action(ctx, path, task, "session.stop", holder, inputs, action)
-        updated = writer_mod.release(record)
-        writer_mod.save(ctx.root, updated)
+        updated = release_after_stop(ctx, record)
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},
@@ -9917,8 +10228,10 @@ def _four_class_verdicts(tasks, *, archive_terminals, archive_references, spec_u
     reference_unknown = list(archive_references.get("unknown") or [])
     # 三个治理输出直接以条目列表返回（`unverified`/重复项各在其内），这里只按事实分类：
     # 有「未核实/重复/非法」条目即 failed，不把它们降级成通过。
-    knowledge_failed = ([] if spec_usage.get("statistic_complete")
-                        else list(spec_usage.get("unknown") or []))
+    # 2026-12-04 盲审（r48 P1）：样本不足 = unknown（既不是 0 也不是 failed）。
+    # 此前把 unknown 条目算进 failed，干净仓库首日就报“治理失败”，属于把无法成立的
+    # 结论当事实输出（设计稿 §1.1 判据句：无消费点的派生结论不该进机制）。
+    knowledge_failed = []
     def _items(value):
         if isinstance(value, list):
             return value

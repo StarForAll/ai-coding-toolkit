@@ -93,13 +93,23 @@ class TestConflictPinning(unittest.TestCase):
             self.assertEqual(saved["identity_pin"]["choice"], "host")
             self.assertEqual(saved["identity_pin"]["conflict_with"], ["OLD"])
 
-    def test_pin_without_attachment_blocks(self):
+    def test_pin_without_attachment_creates_it(self):
+        """2026-12-04 盲审 P4：`--identity host` 是身份冲突时的唯一官方出口。
+
+        冲突恰好发生在宿主 key 尚无附件时，因此钉住必须能**就地建立附件**（值来自当前
+        会话身份，不是伪造），否则该出口不可达、人只能换终端丢掉绑定。
+        """
         import tempfile
 
+        from wflib import identity_store as store
+
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(cli.CliError) as caught:
-                cli._pin_identity(self._ctx(Path(tmp)), "K", {"anchor_conflict": []})
-            self.assertEqual(caught.exception.code, "WF_HISTORY_UNRESOLVED")
+            root = Path(tmp)
+            ctx = self._ctx(root)
+            cli._pin_identity(ctx, "K", {"anchor_conflict": []})
+            attachment = store.load_attachment(str(root), "K")
+            self.assertIsNotNone(attachment, "钉住后必须存在附件")
+            self.assertEqual((attachment.get("identity_pin") or {}).get("choice"), "host")
 
 
 class TestLeaseTakeover(unittest.TestCase):
@@ -115,11 +125,9 @@ class TestLeaseTakeover(unittest.TestCase):
         self.assertEqual(record["generation"], record["holder"]["generation"])
         self.assertEqual(record["holder"]["id"], "NEW")
 
-    def test_old_holder_lease_is_superseded(self):
-        record = writer.initial_record()
-        record = writer.acquire(record, kind="session", ident="NEW", scope={"task": "A"})
-        state = store.lease_state(record, "OLD")
-        self.assertEqual(state, store.SUPERSEDED)
+    def test_old_holder_lease_projection_is_gone(self):
+        """租约投影已删除（2026-12-05 人裁 A）：旧代次不再有可读的“被接管”状态。"""
+        self.assertFalse(hasattr(store, "lease_state"))
 
     def test_generation_mismatch_is_rejected_by_writer(self):
         record = writer.initial_record()

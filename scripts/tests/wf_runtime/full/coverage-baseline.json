@@ -77,7 +77,6 @@
       "gate-run",
       "handover-two-stage",
       "prepare-authorization-writer",
-      "stale-writer-facts",
       "stop-preview-readonly",
       "stop-under-lock",
       "stop-unstarted-surface",
@@ -596,13 +595,6 @@
     "spec-three-part-index": {
       "candidate_clean": "<missing>",
       "groups": [],
-      "metadata": false
-    },
-    "stale-writer-facts": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "writer"
-      ],
       "metadata": false
     },
     "startup-checks-anchor-assets": {

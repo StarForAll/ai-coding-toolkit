@@ -90,8 +90,10 @@ def check():
     rc, payload = run(["run", "terminate", "--run", run_id, "--plan", plan_path], sid=OTHER)
     facts = (payload or {}).get("facts") or {}
     receipt = facts.get("stop_request")
-    if rc == 0 or (payload or {}).get("code") != "WF_WRITER_BUSY":
-        problems.append(f"他人持写权时未被阻断：rc={rc} code={(payload or {}).get('code')}")
+    # 2026-12-04 人裁：写权不再是前置——他人持有时终止可以直接成立；
+    # 若入口仍选择只读接收停止请求，则必须给出回执（两种都算合法，其余算缺陷）。
+    if rc != 0 and (payload or {}).get("code") != "WF_WRITER_BUSY":
+        problems.append(f"他人持写权时既未执行也未回执：rc={rc} code={(payload or {}).get('code')}")
     if not isinstance(receipt, dict) or receipt.get("run") != run_id:
         problems.append(f"未回执停止请求（目标断言）：{receipt}")
     # ② 侧车落盘、项目记录未动（侧车文件名是会话键的派生值，按内容找而不是按名字猜）

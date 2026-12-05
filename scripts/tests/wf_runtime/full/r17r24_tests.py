@@ -121,7 +121,9 @@ counterexample: "未覆盖"
 
 # ---------------- R19：同批改名碰撞 ----------------
 clean()
-task19, gen19, dir19, d19 = make_task("R19 改名碰撞", [".wf/spec/**"], "sess-U19")
+# 触碰面写具体文件：暂停中的任务用 `spec/**` 会认领后续用例新建的 spec 文件，把它们的
+# task-start 按「与保留 WIP 交叠」挡掉（机制稿 §4.4 fail-closed）。
+task19, gen19, dir19, d19 = make_task("R19 改名碰撞", [".wf/spec/a.md", ".wf/spec/b.md", ".wf/spec/c.md"], "sess-U19")
 approve(task19, d19, gen19, "sess-U19")
 wfok("task-start", ["task-start", "--task", task19, "--json"], {"generation": gen19}, "sess-U19")
 for name in ("a", "c"):
@@ -142,7 +144,7 @@ wf(["writer", "release", "--json"], {"generation": gen19}, "sess-U19")
 
 # ---------------- R17：spec-update 动作授权 ----------------
 clean()
-task17, gen17, dir17, d17 = make_task("R17 spec 授权", ["src/**", ".wf/spec/**"], "sess-U17")
+task17, gen17, dir17, d17 = make_task("R17 spec 授权", ["src/r17.txt", ".wf/spec/early.md"], "sess-U17")
 approve(task17, d17, gen17, "sess-U17")
 early = dfile(wfdrive.temp("r17_early.json"), [{"operation": "add", "new_paths": [".wf/spec/early.md"], "content": RULE}])
 rc, payload, _ = wf(["spec-update", "--task", task17, "--changes", early, "--json"], {"generation": gen17}, "sess-U17")
@@ -215,7 +217,7 @@ archived_dir = wf_tasks.task_dir(F, task20a)
 before = open(os.path.join(archived_dir, "task.json"), encoding="utf-8").read()
 
 clean()
-task20b, gen20b, dir20b, d20b = make_task("R20 改名", [".wf/spec/**"], "sess-U20b")
+task20b, gen20b, dir20b, d20b = make_task("R20 改名", [".wf/spec/old.md", ".wf/spec/new.md"], "sess-U20b")
 approve(task20b, d20b, gen20b, "sess-U20b")
 wfok("task-start", ["task-start", "--task", task20b, "--json"], {"generation": gen20b}, "sess-U20b")
 rename20 = dfile(wfdrive.temp("r20_rename.json"), [{"operation": "rename", "old_paths": [".wf/spec/old.md"],
@@ -421,8 +423,11 @@ rc_busy, busy_payload, _ = wf(["archive", "--task", task23, "--decision",
                               {"generation": cur_gen()}, "sess-U23")
 # 期望码由 WF_WRITER_BUSY 改为 WF_ACTION_INCOMPLETE：写权空闲且本会话未持有是机械前置
 # （`writer acquire` 即可），不是语义待决；与"写权被别人持着"的 WF_WRITER_BUSY 分开。
-rec("R23 无写权不得续做", "WF_ACTION_INCOMPLETE 或 WF_WRITER_BUSY", (busy_payload or {}).get("code"),
-    (busy_payload or {}).get("code") in ("WF_ACTION_INCOMPLETE", "WF_WRITER_BUSY"))
+# 2026-12-04 人裁：写权不是业务写入前置——归档不再因“无写权”被拦；此时拦它的是暂停态
+# （WF_SEMANTIC_DECISION，需先 task-resume），而不是写权类错误码。
+rec("R23 无写权不再产生写权类阻断", "WF_OK 或 WF_SEMANTIC_DECISION（不得是写权类码）",
+    (busy_payload or {}).get("code"),
+    (busy_payload or {}).get("code") in ("WF_OK", "WF_SEMANTIC_DECISION"))
 if (payload or {}).get("code") != "WF_OK":
     print("R23 重入 archive reason:", json.dumps((payload or {}).get("facts") or {}, ensure_ascii=False)[:400])
 # 对象仍处于 paused：先恢复，再取写权，然后才能重入续做归档

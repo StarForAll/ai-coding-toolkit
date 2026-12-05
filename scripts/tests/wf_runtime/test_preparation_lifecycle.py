@@ -7,6 +7,7 @@
 
 import json
 import sys
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -273,10 +274,12 @@ class RecoveringWriterTest(unittest.TestCase):
                            {"state": "recovering", "generation": 4,
                             "holder": {"kind": "session", "id": "other",
                                        "scope": {"object": {"kind": "preparation", "id": "alpha"}}}})
+        # 2026-12-04 撤单写者互斥：交接中间态不再阻断准备；现在拦住它的是**人签准备范围**
+        # （真实语义决定），而不是写权。
         with self.assertRaises(runs.DefinitionError) as caught:
             runs.prepare(_Ctx(root), _Args(values={"--id": "alpha"}))
-        self.assertEqual(caught.exception.code, "WF_WRITER_BUSY")
-        self.assertEqual((caught.exception.facts or {}).get("state"), "recovering")
+        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertIn("准备范围", json.dumps(caught.exception.facts or {}, ensure_ascii=False))
 
 
 
@@ -310,7 +313,8 @@ class EndedPreparationProbeTest(unittest.TestCase):
         self.assertEqual((root / ".wf" / "writer.json").read_bytes(), before)
 
     def test_active_end_never_resets_foreign_writer(self):
-        """未结束的准备 --end 遇到别人持权：按 busy 拒绝，不判死复位（复核 10 完整面）。"""
+        """未结束的准备 --end 遇到别人持权：不再 busy 拒绝（2026-12-04 撤单写者互斥），
+        但仍不得判死复位别人的写权记录。"""
         tmp = tempfile.TemporaryDirectory(prefix="wf-prep-active-")
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -330,9 +334,8 @@ class EndedPreparationProbeTest(unittest.TestCase):
                        "process": {"pid": 999999999, "start": "1"}},
         })
         before = (root / ".wf" / "writer.json").read_bytes()
-        with self.assertRaises(runs.DefinitionError) as caught:
-            runs.prepare(_Ctx(root), _Args(flags={"--end"}, values={"--id": "alpha"}))
-        self.assertEqual(caught.exception.code, "WF_WRITER_BUSY")
+        runs.prepare(_Ctx(root), _Args(flags={"--end"}, values={"--id": "alpha"}))
+        # 允许执行，但绝不改写/复位别人的写权记录
         self.assertEqual((root / ".wf" / "writer.json").read_bytes(), before)
 
 

@@ -272,7 +272,8 @@ class ArchivedBindingNextTest(unittest.TestCase):
         # 终态分档：同边界轮换入口是主出口（不再只作为括号里的备选）
         self.assertIn("旧对象已终态：同边界用 `wf enable --new-session` 换新会话", source)
         # archived 分档不再给 continue/bind 指引（该出口只留在 in-flight 分支）
-        self.assertIn("继续当前对象；要开新任务：完成/放弃当前对象并释放写权后", source)
+        # 2026-12-04 人裁：暂停后可同会话建第二个对象，出口不再要求“释放写权+轮换”
+        self.assertIn("要开第二个对象：先 `task-pause`", source)
         self.assertIn("enable --new-session", source)
 
 

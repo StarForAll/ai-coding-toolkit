@@ -100,7 +100,7 @@ def sync_session_generation(root, record):
     """把**本会话取得的写权代次**记进该会话运行态（`require_held` 的缺省来源）。
 
     只记 holder 为会话时的事实；维护写者不建立会话侧车。代次来源是"该会话取得写权时的值"，
-    不是 writer 的当前值——侧车陈旧仍会被 `WF_GENERATION_STALE` 拦下。
+    不是 writer 的当前值——侧车陈旧只作诊断提示，不拦写入。
     """
     holder = (record or {}).get("holder") or {}
     if (record or {}).get("state") != "held" or holder.get("kind") != "session":
@@ -465,6 +465,10 @@ def receipt_state(record, *, probe=None, disposition_probe=None):
                 {"operation": operation, "state": "pending_check",
                  "facts": {"result": entry.get("result"), "paths": _receipt_paths(entry)}}
             )
+    for result in results:
+        # 期望摘要供分类器区分"已装未提交"与"装完又被改"（2026-12-04 盲审 F3）
+        result.setdefault("facts", {})["expected"] = receipt_expected_digests(
+            record, result.get("operation"))
     return results
 
 
@@ -474,6 +478,33 @@ def _receipt_paths(entry):
         if isinstance(change, dict) and change.get("path"):
             paths.append(change["path"])
     return sorted(set(paths))
+
+
+def receipt_expected_digests(record, operation):
+    """该操作登记的各路径期望内容摘要（`changes[].after.digest`）；无登记摘要的路径不列。
+
+    2026-12-04 盲审 F3：安装/升级回执 pending 期间，登记路径本来就该是"已装未提交"的脏文件；
+    只有**内容与登记不一致**才说明它被任务改过，需要按框架资产/环境规则处理。
+    """
+    expected = {}
+    for entry in record.get("maintenance_results") or []:
+        if not isinstance(entry, dict):
+            continue
+        # 2026-12-05 盲审（r59 P5）：安装器写入的 operation 是 `install-<uuid>` /
+        # `upgrade-<uuid>` / `install-repair-<uuid>`，精确相等匹配永远命中不了 →
+        # `status.vendor_dirty` 恒空。改为“同名或以 `<名>-` 开头”。
+        _op = str(entry.get("operation") or "")
+        if not (_op == operation or _op.startswith(operation + "-")
+                or (operation == "repair" and _op.endswith("-repair"))):
+            continue
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict) or not change.get("path"):
+                continue
+            after = change.get("after")
+            digest = after.get("digest") if isinstance(after, dict) else after
+            if isinstance(digest, str) and digest:
+                expected[str(change["path"])] = digest
+    return expected
 
 
 def blocking_receipts(receipts, requested_paths):

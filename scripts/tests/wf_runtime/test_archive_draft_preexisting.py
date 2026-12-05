@@ -104,7 +104,7 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
             with mock.patch.object(tasks_mod, "write_scope"), \
                     mock.patch.object(tasks_mod, "require_held_for", return_value=(None, {})):
                 tasks_mod.cmd_archive(self._ctx(), Args())
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")  # 草稿已存在属用法问题，不是记录损坏
 
 
 if __name__ == "__main__":

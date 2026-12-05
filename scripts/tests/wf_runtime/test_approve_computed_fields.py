@@ -149,7 +149,7 @@ class ApproveComputedFieldsTest(unittest.TestCase):
         self._call(["--task", self.task_id, "--draft", "--out", "approve.json"])
         with self.assertRaises(tasks.TaskError) as caught:
             self._call(["--task", self.task_id, "--draft", "--out", "approve.json"])
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")  # 草稿已存在属用法问题，不是记录损坏
         self._call(["--task", self.task_id, "--draft", "--out", "approve.json", "--force"])
 
     def test_draft_out_outside_allowed_roots_is_rejected(self):

@@ -77,19 +77,29 @@ rec("R38 准备：保留 WIP", "WF_OK",
     f"{(payload or {}).get('code')} facts={json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:160]}", rc == 0)
 blockers = wf_cli.wip_blockers(F)
 rec("R38 准备：WIP 已被识别", "列出该任务", blockers and blockers[0].get("task") == task1, bool(blockers))
+# 2026-12-03 人裁“插单”（设计稿 §4.4、机制稿 §4.4）：建控制记录本身不写业务文件，
+# 所以 task-new 放行；真正写业务文件的 task-start 才按批准触碰面与保留 WIP 可证不相交判。
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R38 新任务",
                      "--template", f"{F}/.wf/templates/task", "--json"], {"generation": 1}, "sess-Z3")
-rec("R38 task-new 被同一前置拦住", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
-# 同对象接续由 R41 放行（响应带出来源 WIP），这里只核「换对象」被拒：任务只有一个时不可构造，
-# 该分支由 R40–R42 套件用第二对象覆盖。
-caught = None
-try:
-    wf_cli.assert_no_foreign_wip(type("C", (), {"root": F})(), exclude_id="2026-" + "0" * 32)
-except Exception as exc:
-    caught = getattr(exc, "code", None)
-rec("R38 统一前置对 writer acquire 同判", "WF_WORKSPACE_UNRESOLVED", caught,
-    caught == "WF_WORKSPACE_UNRESOLVED")
+rec("R38 task-new 只写控制记录可先建", "WF_OK", (payload or {}).get("code"), rc == 0)
+facts_new = (payload or {}).get("facts") or {}
+task2, dir2 = facts_new.get("task_id"), os.path.join(F, facts_new.get("directory") or "")
+block = {"schema_version": 1, "touch_paths": ["a38/**"],
+         "acceptance": [{"id": "a1", "statement": "与保留 WIP 重叠", "verification_ids": ["v1"]}],
+         "verifications": [{"id": "v1", "invocation": {"kind": "argv", "argv": ["/usr/bin/python3", "-c", "print(1)"]},
+                            "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
+prd2 = f"# R38 新任务\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
+open(os.path.join(dir2, "prd.md"), "w", encoding="utf-8").write(prd2)
+digest2 = "sha256:" + hashlib.sha256(prd2.encode()).hexdigest()
+approve(task2, digest2, writer_generation(), "sess-Z3")
+rc, payload, _ = wf(["task-start", "--task", task2, "--json"], {"generation": writer_generation()}, "sess-Z3")
+# 2026-12-04 人裁：多会话并行是常态，开工不再按“别人的保留 WIP”阻断。
+rec("R38 业务写入不受他人保留 WIP 阻断", "WF_OK", (payload or {}).get("code"), rc == 0)
+wf(["task-pause", "--task", task2, "--reason", "R38 收尾", "--json"],
+   {"generation": writer_generation()}, "sess-Z3")
+# `assert_no_foreign_wip` 已按 §1.1「无消费者即删除」移除，对应用例随之删除。
+# 该会话只建了控制记录就没再推进：释放写权，让原会话继续 R39 的处置路径。
+wf(["writer", "release", "--json"], {"generation": writer_generation()}, "sess-Z3")
 
 # ---------------- R39：实际处置后解除 ----------------
 record_path = os.path.join(dir1, "task.json")

@@ -114,8 +114,14 @@ gen3 = ((payload or {}).get("facts") or {}).get("generation")
 rec("R36 准备：重新取得新代次", "WF_OK 且代次前进",
     f"{(payload or {}).get('code')} gen={gen3}", rc == 0 and gen3 and int(gen3) > int(gen2))
 rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen2}, "sess-Y2")
-rec("R36 旧代次不得释放新写权", "WF_GENERATION_STALE", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_GENERATION_STALE")
+# 2026-12-04 人裁：代次只作诊断投影——本会话用自己的旧代次释放自己的写权是允许的；
+# 真正的保护是“不能释放别人持有的写权”（见 R36b）。
+rec("R36 旧代次可释放本会话自己的写权（代次只作诊断）", "WF_OK", (payload or {}).get("code"), rc == 0)
+# R36b：别人持有写权时释放必须被拒（这才是真正的保护面）
+wf(["writer", "acquire", "--json"], {"generation": gen3}, "sess-Y2")
+rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen3}, "sess-Y3")
+rec("R36b 不得释放别人持有的写权", "WF_WRITER_BUSY", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_WRITER_BUSY")
 rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen3}, "sess-Y2")
 rec("R36 当前代次可释放", "WF_OK", (payload or {}).get("code"), rc == 0)
 

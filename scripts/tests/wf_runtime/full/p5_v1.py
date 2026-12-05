@@ -80,15 +80,17 @@ rec("新会话按就绪对象 bind 接续", "pass 并回显新代次",
     rc == 0)
 
 before_tasks = sorted(os.listdir(os.path.join(F, ".wf/tasks")))
-rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "不应成功", "--template",
+rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "第二个对象", "--template",
                      f"{F}/.wf/templates/task", "--json"], sid="sess-B")
-# The existing binding is returned as facts.object, never as a successful new task.
-bound = (payload or {}).get("facts", {}).get("object") or {}
-rec("已绑定会话不能再建对象", "绑定冲突、原对象不变、未创建新目录",
-    f"{(payload or {}).get('code')} bound={bound}",
-    rc != 0 and (payload or {}).get("code") == "WF_BINDING_MISMATCH"
-    and bound == {"kind": "task", "id": task_id}
-    and sorted(os.listdir(os.path.join(F, ".wf/tasks"))) == before_tasks)
+# 2026-12-04 人裁：当前对象已暂停 → 同会话可直接建第二个对象（旧绑定保留为历史）。
+new_task = (payload or {}).get("facts", {}).get("task_id")
+after_bind = wf(["status", "--json"], sid="sess-B")[1]
+bound_now = ((after_bind or {}).get("facts", {}).get("binding") or {})
+rec("同会话可建第二个对象（当前对象已暂停）", "pass、新建任务、绑定转到新任务",
+    f"{(payload or {}).get('code')} new={new_task} bound={bound_now.get('object')}",
+    rc == 0 and bool(new_task) and new_task != task_id
+    and sorted(os.listdir(os.path.join(F, ".wf/tasks"))) != before_tasks
+    and (bound_now.get("object") or {}).get("id") == new_task)
 
 json.dump(results, open(wfdrive.temp("p5_v1_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases")

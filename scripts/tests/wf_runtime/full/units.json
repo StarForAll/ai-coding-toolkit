@@ -153,7 +153,7 @@
     {
       "name": "r35r37_tests",
       "kind": "suite",
-      "expect": 15,
+      "expect": 16,
       "tags": [
         "archive",
         "writer"

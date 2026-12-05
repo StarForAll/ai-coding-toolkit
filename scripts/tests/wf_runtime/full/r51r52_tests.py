@@ -82,7 +82,9 @@ IMPLEMENT = """# 执行
 # ---------------- R51：复杂任务三件套 ----------------
 clean()
 os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
-task1, gen1, dir1, d1 = make_task("R51 复杂产物", ["pkg/**", ".wf/spec/**"], "sess-W1")
+# 触碰面写具体文件：暂停中的 task1 若用 `pkg/**`，会把 R52 新建的 pkg/b.py 认成它的保留
+# 改动，R52 的 task-start 因而按「与保留 WIP 交叠」被挡（机制稿 §4.4 的 fail-closed 口径）。
+task1, gen1, dir1, d1 = make_task("R51 复杂产物", ["pkg/a.py", ".wf/spec/**"], "sess-W1")
 rc, payload, _ = approve(task1, d1, gen1, "complex", "sess-W1")
 rec("R51 缺 design/implement 不得批准", "WF_TEMPLATE_INCOMPLETE", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_TEMPLATE_INCOMPLETE")

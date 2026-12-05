@@ -76,10 +76,12 @@ blockers = wf_cli.wip_blockers(F)
 rec("R40 未登记改动被识别", "列出 a40/x.txt",
     json.dumps(blockers, ensure_ascii=False)[:140],
     bool(blockers) and "a40/x.txt" in (blockers[0].get("paths") or []))
+# 2026-12-03 人裁“插单”（设计稿 §4.4 / 机制稿 §4.4）：建控制记录不写业务文件，task-new 放行；
+# 业务写入边界由 task-start 按批准触碰面与保留 WIP 可证不相交再核（R38 套件覆盖该分支）。
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R40 其他对象",
-                     "--template", f"{F}/.wf/templates/task", "--json"], {"generation": write_gen()}, "sess-Q2")
-rec("R40 其他对象 task-new 被拒", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
+                     "--template", f"{F}/.wf/templates/task", "--json"], {"generation": write_gen()}, "sess-Q4")
+rec("R40 其他对象 task-new 只写控制记录可先建", "WF_OK", (payload or {}).get("code"), rc == 0)
+wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Q4")
 
 # ---------------- R41：同一对象接续允许，且交回保留 WIP ----------------
 rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q2")

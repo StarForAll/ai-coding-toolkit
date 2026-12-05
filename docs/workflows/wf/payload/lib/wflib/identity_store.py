@@ -36,8 +36,8 @@ CONCURRENT_CALLER = "concurrent_unregistered_caller"
 EVIDENCE_UNKNOWN = "evidence_unknown"
 
 # 会话租约状态（K2 的投影，不落盘）
-LIVE, SUPERSEDED, GONE, UNKNOWN = "live", "superseded", "gone", "unknown"
-LEASE_STATES = (LIVE, SUPERSEDED, GONE, UNKNOWN)
+# 2026-12-05 人裁（A）：租约四态（live/superseded/gone/unknown）随 `lease_state` 一起删除——
+# 它是纯展示投影，无任何门禁/路由/写入消费点。
 
 
 class StoreError(Exception):
@@ -310,40 +310,6 @@ def boundary_alive(attachment, probe=None):
         if isinstance(root, dict) and session_mod.state_of_root(root, boot, probe) == session_mod.ALIVE:
             return True
     return False
-
-
-def lease_state(writer, session_key, attachment=None, binding=None, probe=None):
-    """会话租约状态：live / superseded / gone / unknown（派生值，不落盘）。
-
-    判据顺序固定（先"记录是否可解释"，再"谁持有"，最后"边界是否还活着"）：
-
-    1. writer 记录不可解释 → unknown（写入侧不得据此判有效写入权）；
-    2. holder 是别的会话 → superseded（本会话的旧代次已被接管，其写入按 WF_GENERATION_STALE 失效）；
-    3. 有附件且执行边界已不存活 → gone（可经人确认接管，接管 bump generation）；
-    4. holder 是本会话 → live（显式模式下没有附件也成立：身份由信封承载）；
-    5. 有绑定、附件缺失、且持有者不是本会话 → unknown（无从核对边界，不猜）；
-    6. 其余 → live。
-
-    这条取代 v42 §4 要删的五态/轮换：失效由 generation 比较表达，状态本身只作投影。
-    """
-    from . import writer as writer_mod
-
-    writer = writer or {}
-    try:
-        writer_mod.require_supported(writer)
-    except Exception:
-        return UNKNOWN
-    holder = writer.get("holder")
-    holder = holder if isinstance(holder, dict) else {}
-    if holder.get("kind") == "session" and holder.get("id") != session_key:
-        return SUPERSEDED
-    if attachment is not None and not boundary_alive(attachment, probe):
-        return GONE
-    if holder.get("id") == session_key:
-        return LIVE
-    if attachment is None and binding:
-        return UNKNOWN
-    return LIVE
 
 
 def conflicting_owners(routes, anchor_keys, session_key):

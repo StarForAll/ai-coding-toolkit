@@ -135,9 +135,18 @@ class ContractHintConservativeTest(unittest.TestCase):
     架空托管块单列规则）。
     """
 
-    def test_root_api_prefix_touch_yields_unknown(self):
-        # hint 目录条目为根前缀（设计稿 §4.3 :229 原文形态）：touch 命中 api/** → unknown。
+    def test_root_api_prefix_is_not_a_contract_hint(self):
+        """2026-12-04 盲审（r41 P5）：目录名 `api/**` 不再作为契约面提示。
+
+        常规后端仓库几乎都有 `api/` 目录，用目录名把普通改动默认顶到 complex
+        （必须补 design/implement + 双异种审查 CLI）是"每改一次就走重流程"，
+        与"指导 AI 发挥"相反。真正的契约信号（openapi/schema.sql/proto 等）保留。
+        """
         value, fact = scope.contract_surface_condition(None, ["api/users.py"])
+        self.assertEqual(value, "false", fact)
+
+    def test_openapi_touch_still_yields_unknown(self):
+        value, fact = scope.contract_surface_condition(None, ["docs/openapi.yaml"])
         self.assertEqual(value, "unknown", fact)
         self.assertEqual((fact or {}).get("fact"), "contract-surface-hint")
 

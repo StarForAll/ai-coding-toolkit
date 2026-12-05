@@ -61,7 +61,6 @@
       "reason-code-table"
     ],
     "writer": [
-      "stale-writer-facts",
       "stop-preview-readonly",
       "stop-under-lock",
       "stop-unstarted-surface",
