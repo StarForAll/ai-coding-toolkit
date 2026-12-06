@@ -2248,7 +2248,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               reason="baseline still carries template placeholders",
                               file=".wf/baseline.md",
                               markers=_placeholders[:5],
-                              exits=["把人要的基线内容写进 .wf/baseline.md、删掉 {{WF_REQUIRED:...}} 占位，"
+                              exits=["把人要的基线内容写进 .wf/baseline.md、删掉 {{WF_REQUIRED:...}} 与 \"__WF_REQUIRED__\" 占位，"
                                      "经人批准后 baseline-apply 再重跑 Check"]))
     # 2026-12-05 盲审（r56 P2）：初始化/接入任务的唯一目的就是把基线、配置与 spec 骨架
     # 立起来。此前只核 baseline_apply，不核骨架本身——`.wf/spec/` 完全不存在也能“正常归档”，
@@ -2265,8 +2265,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             raise CheckError("WF_ACTION_INCOMPLETE",
                              dict(scope_facts,
                                   reason="initialize/bootstrap task must leave the spec skeleton in place",
-                                  missing=["/.wf/spec/" + name for name in _need],
-                                  optional_missing=["/.wf/spec/" + name for name in _optional],
+                                  missing=[".wf/spec/" + name for name in _need],
+                                  optional_missing=[".wf/spec/" + name for name in _optional],
                                   exits=["按发行模板补 .wf/spec/{index,pre-dev-checklist,quality-checklist}.md",
                                          "把这三个路径写进批准触碰面（回 Plan 改触碰面后重新批准）再重跑 Check"]))
     governance_violations, governance_state = scope.declaration_violations(

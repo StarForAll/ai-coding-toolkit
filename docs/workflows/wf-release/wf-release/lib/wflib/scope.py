@@ -365,11 +365,26 @@ def expansion_condition(previous_touch_paths, touch_paths):
     previous = list(previous_touch_paths or [])
     if not previous:
         return "false", {"fact": "no-previous-approval"}
+    expanded = []
     for touch in touch_paths or []:
         covering = [old for old in previous if paths_mod.subsumes(touch, old)]
         if not covering:
-            return "true", {"fact": "scope-expanded", "touch": touch, "previous": previous}
-    return "false", {"fact": "within-previous"}
+            expanded.append(touch)
+    if not expanded:
+        return "false", {"fact": "within-previous"}
+    # 2026-12-06 盲审 F2：设计稿 §4.3 的条件④是"范围在 Plan 后**明显**扩张"，
+    # 文件数 ≥3 只作提醒信号；此前任何新增路径都判 true，导致"多加一个文件"
+    # 直接升级 complex（双审查/人签降级）。这里只把可稳定判定的"明显"形态判 true：
+    # 新增 ≥3 条、或含通配/目录形态（无法证明是单文件小改）；1-2 条具体路径只给
+    # `scope-expanded-minor` 事实，由人/AI 在批准时判断是否按复杂处理。
+    wildcard = [item for item in expanded
+                if any(paths_mod.has_wild(segment) for segment in str(item).split("/"))]
+    if len(expanded) >= 3 or wildcard:
+        return "true", {"fact": "scope-expanded", "touch": expanded[0],
+                        "expanded": expanded, "previous": previous}
+    return "false", {"fact": "scope-expanded-minor", "expanded": expanded,
+                     "previous": previous,
+                     "note": "新增 1-2 条具体路径：只作提醒，是否按复杂处理由人/AI 判断"}
 
 
 def declaration_violations(actual_paths, touch_paths, root):

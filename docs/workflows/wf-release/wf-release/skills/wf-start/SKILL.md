@@ -17,17 +17,16 @@ user-invoked: true
 
 1. 若用户明确禁写 `.wf/`、明确要求不启用流程，或当前宿主策略已拒绝写运行态：**不要先跑 `enable` 或试写**，直接如实报告并进入下节「启用无法建立时」由人选择出口。否则先跑 `wf.py enable`，取得启用核对结果（Trellis 互斥、宿主身份能力、activation）。
    - `WF_FLOW_CONFLICT` / `WF_SEMANTIC_DECISION`：停，按 facts 清理或交人核实后再换新会话。
-   - `WF_IDENTITY_UNRESOLVED`：停，按 facts 核实宿主身份能力。自动模式会为本会话签发 `issued_id`；
+   - `WF_IDENTITY_UNRESOLVED`：停，按 facts 核实宿主身份能力。自动锚点模式会为本会话签发 `issued_id`；宿主标识模式使用宿主会话标识（`issued_id` 为 null）。
      旧对象终态后直接 `task-new`/`bind` 选择新对象（旧绑定留档）；需要锚点/wf 身份轮换才用
-     `wf.py enable --new-session`（旧附件/绑定保留为历史；对象仍在途会被 `WF_BINDING_MISMATCH` 拒并给出口）。
+     `wf.py enable --new-session`（旧附件/绑定保留为历史；绑定只是指针，在途对象也可轮换，新身份可重新 bind 同一对象）。
      宿主提供会话标识时该命令不适用——新开宿主聊天/终端（新会话标识）后重跑 `enable`。
      宿主提供会话标识的平台由适配层映射（安装记录 `session_identity` 的 `env:` 声明由 bootstrap 适配层实现，命中的宿主会话标识映射成请求信封 `WF_HOST_ENVELOPE`；显式信封优先），`/clear` 后新会话标识
      使宿主身份换新；宿主标识缺位时同边界按在途会话续用（`host_identity_present`/`session_provider`
      facts 如实报告），在途期内 /clear 仍不可区分是已声明边界。
 2. `enable` 的 `facts.binding` 给出当前绑定（`terminal` 为真表示对象已归档/已终止）。已绑定：默认继续原对象；
-   **当前对象暂停、未开工或已终态时可直接 `task-new` 开第二个对象**（旧绑定留档在
-   `.wf/session-bindings/history/`；要回到旧对象：同一条件下直接 `bind --task <id>`）。
-   只有当前对象仍在途（执行中且未暂停）才需先收尾。
+   任何时候都可直接 `task-new`/`bind` 换对象（旧绑定留档在 `.wf/session-bindings/history/`；
+   要回到旧对象直接 `bind --task <id>`）；在途对象也不需要先收尾，需要独立会话身份时才新开聊天/终端。
    **已终态是最常见的换对象场景**：上一件事刚归档、接着做下一件——不需要另开终端、不需要换会话身份，
    直接 `task-new` 即可（2026-12-05：旧文案漏了"已终态"，照它执行会把归档后的会话误判成不能开新对象）。
    会话写权已退役：**不需要**为了建/做对象去 acquire/release 或交接。
@@ -35,7 +34,7 @@ user-invoked: true
    - **只启用、不建对象**（只读调查/了解现状）：本步只完成启用；不 `task-new`/`bind`/`run create`，
      不取写权，不写业务。调查结论直接回报；需要受控任务时再回到下面的选择。只读调查不是“先建任务再补流程”，
      也不产生 PRD/门禁。
-   - 新项目首次接入：先 `task-new --kind initialize` 建立基线/配置/spec 骨架；**存量接入先请人调用 `/wf-bootstrap`**（`user-invoked`，AI 不代建该入口），由它清点本地事实并引导 `task-new --kind bootstrap`。普通任务在缺这些前置时会在创建时被拒并给同一出口。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（保留文件名固定：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md`；别的名字会被当成规则文件、要求 frontmatter）。
+   - 判断 initialize 还是 bootstrap：项目没有既有业务代码/测试/文档（只有空 README 或 init 提交）→ 新项目首次接入，用 `task-new --kind initialize`；已有业务代码/测试/文档/本地命令 → 存量接入，先请人调用 `/wf-bootstrap`（`user-invoked`，AI 不代建该入口），由它清点本地事实并引导 `task-new --kind bootstrap`。普通任务在缺这些前置时会在创建时被拒并给同一出口；**第一个 initialize/bootstrap 任务是串行前置**，它完成并归档前普通任务创建会被拒（多会话也要先等它闭环）。**initialize 任务的产物**：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（保留文件名固定：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md`；别的名字会被当成规则文件、要求 frontmatter）。
    **初始化/接入的完整顺序只在 `wf-bootstrap` 定义**（唯一完整定义位：含 `python_executable` 的
    "提案→批准→写入→版本检查"与三件套的落盘次序）。本入口只提醒一条判断：**写不可用的执行器键会让后续
    命令（含初始化自身）被 `WF_EXECUTOR_UNCONFIRMED` 阻断；执行器只做配置键 + Python>=3.11 检查，
@@ -50,17 +49,18 @@ user-invoked: true
      `bind --task <id>`（绑定只是指针，随时可换；旧绑定留档）。旧 `recovering` 记录只作历史事实，
      `status` 会报 `legacy_handover`，需要清理时 `wf repair`。
 4. 会话写权已退役：没有 `writer release` 可做；`.wf/writer.json` 只作诊断/维护回执，不阻断写入。
-5. **自动模式下不手写 session 信封**：直接 `enable`（JSON 输出按需），身份由执行边界派生
+5. **自动模式默认不手写 session 信封**：直接 `enable`（JSON 输出按需），身份由执行边界派生
    （会话 leader + 进程链），`activation`/`instance_id` 由入口写进运行态附件并由后续命令自动读取。
    **会话标识不用手填**：入口把会话绑定/实例标识记进本会话运行态，后续写命令缺省取它；
    会话写权与代次已退役，只作诊断投影，不需要填写（入口不再读取 `inputs.generation`）。
-   只有在**拿不到执行边界**（容器逐命令、跨命名空间读不到 `/proc`）或需要兼容旧项目时，才用显式信封。
+   只有在**拿不到执行边界**（容器逐命令、跨命名空间读不到 `/proc`）、需要兼容旧项目，
+   或同一聊天内要并行多个 agent/命令流时，才用显式信封（每个流一个 `session.identity.session_id`）。
 6. **启用事实由同一身份的附件读取，不需要每次请求重放 activation**：`enable` 的 `facts.activation`
    供缓存/展示；显式信封可以带 `session.activation`，缺省时入口按同一身份从附件回填（不把“没带”当成未启用）。
    `facts.cache_hint` 只在适配层读不到附件时使用；缓存丢了重跑 `enable` 即可（幂等，不改绑定）。
 7. **显式模式**下适配层只映射身份（`--envelope`/stdin/`WF_HOST_ENVELOPE`），不要求重放 activation；
-   实例标识也由绑定/附件回填。真正会拒的是：身份缺失/不可核（`WF_IDENTITY_UNRESOLVED`）或
-   携带的实例标识与绑定不同（`WF_BINDING_MISMATCH`）。
+   实例标识也由绑定/附件回填。真正会拒的是身份缺失/不可核（`WF_IDENTITY_UNRESOLVED`）；
+   携带的实例标识与绑定不同只作会话事实，不阻断写入（未结的 `task.create` 意图仍按原意图的实例标识续做）。
 
 ## 定义与实例
 
@@ -120,7 +120,7 @@ user-invoked: true
 ## 工作习惯
 
 - 宿主未提供会话标识时同一边界只推进一个任务；逐聊天可区分的通道（如 dsh `env:`）可并行不同对象，hook 映射出现 `inflight_reuse` 时按单槽复用处理（换终端或等对象终态/暂停）。并行写同一项目时 `touch_paths` 用精确文件路径；目录 glob 只用于独占目录/单会话。
-  自动模式不手写信封——完整定义见 `wf-continue`「工作习惯」（唯一完整定义位），此处不重复论述。
+- 同一聊天内并行多个 agent/命令流时，由主进程给每个流不同的显式信封身份（`session.identity.session_id` 不同）；没有独立信封时它们共享 session key 与绑定，默认 `--task` 会作用到最后一个对象，并行请用不同聊天/终端。自动模式不手写信封——完整定义见 `wf-continue`「工作习惯」（唯一完整定义位），此处不重复论述。
 
 ## 纪律
 

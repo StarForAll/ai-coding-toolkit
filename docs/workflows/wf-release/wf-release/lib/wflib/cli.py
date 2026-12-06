@@ -1014,6 +1014,24 @@ def cmd_status(ctx, args):
             object_ref = binding.get("object") or {}
             task_id = object_ref.get("id") if object_ref.get("kind") == "task" else None
             facts["binding"] = {"object": object_ref, "instance_id": binding.get("instance_id")}
+            # 2026-12-06 盲审 P1：同一 session key 的默认指针被另一个 agent/命令流改绑后，
+            # 本流看不到 `rebound_from`。从 history 投影"当前指针从哪个对象切来"，让省略
+            # `--task` 的命令在只读面就能发现自己会作用到新对象（事实，不阻断）。
+            try:
+                import glob as _glob
+
+                _hist = sorted(_glob.glob(os.path.join(
+                    ctx.root, ".wf/session-bindings/history", f"{key}-*.json")))
+                if _hist:
+                    _prev = records.load_json(_hist[-1]) or {}
+                    _prev_obj = _prev.get("object") or {}
+                    if (_prev_obj.get("id") and _prev_obj.get("id") != object_ref.get("id")):
+                        facts["binding_rebound_from"] = _prev_obj
+                        facts["binding_rebound_note"] = (
+                            "本会话的默认指针已从旧对象切到当前对象；省略 --task 的命令会作用到当前对象，"
+                            "要操作旧对象请显式 `--task <id>`")
+            except Exception:  # noqa: BLE001 — 只读投影失败不阻断状态页
+                pass
             # 2026-12-05 人裁（A）：`lease` 是纯展示投影，无门禁/路由/写入消费点；
             # 写权诊断化后它也不再改变任何动作，整块删除（含 lease_state 与四态枚举）。
             if task_id:
@@ -1052,6 +1070,8 @@ def cmd_status(ctx, args):
                                      "repair_scope": short_scope,
                                      "object_owners": facts.get("object_owners"),
                                      "object_shared_note": facts.get("object_shared_note"),
+                                     "binding_rebound_from": facts.get("binding_rebound_from"),
+                                     "binding_rebound_note": facts.get("binding_rebound_note"),
                                      # A6 裁定：缺登记摘要的遗留记录不计入 C3 阻断，单列在 status
                                      "legacy_unverifiable": review_mod.legacy_unverifiable(ctx, task)},
                               position=position,
@@ -1869,7 +1889,9 @@ def _identity_warnings(identity_facts, state, applicable, disabled, rotated=Fals
         warnings.append({"reason": "host_identity_absent",
                          "note": ("本会话身份只能由进程锚派生；该宿主未提供会话标识，"
                                   "框架无法区分同一进程内的新会话（宿主自带的新会话命令、或同终端新开聊天），"
-                                  "换会话优先用 `wf enable --new-session`（同边界轮换）；确实要并行才另开终端"),
+                                  "换会话优先用 `wf enable --new-session`（同边界轮换）；确实要并行才另开终端。"
+                                  "锚点身份要求 enable 与后续命令处于同一 OS 会话：宿主每条命令新起 OS 会话时，"
+                                  "需在持久终端里执行，或由宿主适配层提供显式信封"),
                          "new_session_indistinguishable": True})
     if state.get("data"):
         warnings.append({"clue": state["data"], "note": "仅数据线索；不构成当前激活指令"})
@@ -2050,8 +2072,8 @@ def _cmd_enable_locked(ctx, args):
                 "需要新会话身份时才 `enable --new-session`" if binding_terminal else
                 "绑定对象状态暂无法确认：先跑 `status`（任务）或 `run locate`（实例）核实后再决定；"
                 "不据猜测推进" if binding_terminal_unknown else
-                "已绑定对象：继续当前对象；要开新任务请在新执行边界/新会话里选择"
-                "（同进程内无法区分时开新终端）") if binding is not None
+                "已绑定对象：继续当前对象；要开新任务可直接 `task-new`/`bind` 换对象"
+                "（旧绑定留档，不需要先收尾）；需要新会话身份才 `enable --new-session`") if binding is not None
                else SESSION_UNBOUND_NEXT),
         warnings=warnings,
     )
@@ -3763,12 +3785,15 @@ COMMAND_HELP = {
     "baseline-apply": {"purpose": "把已批准提案成组应用到基线/配置/spec",
                        "args": {"--task": "任务 id（已绑定会话可省略；入口按绑定对象补齐）",
                                 "--preview": "只读：按 --files 生成提案摘要供人批准，不落盘；"
-                                              "facts.draft 是预填好 object_digest 的决定骨架（人只填语义字段）",
+                                              "facts.draft 是预填好 object_digest 的决定骨架（人只填语义字段）；"
+                                              "加 --out <路径> 直接把骨架落盘",
+                                "--out": "preview 专用：把决定骨架写到该路径（相对任务目录；以 `.wf/` 开头按项目根）",
+                                "--force": "preview 专用：覆盖已存在的草稿目标（默认拒绝）",
                                 "--files": "逗号/分号/换行分隔的路径（推荐：由入口读工作树生成提案）",
                                 "--files-from": "路径清单文件（一行一个；路径含逗号/分号时用）",
-                                "--decision": "人的批准决定文件（与 --files 一起用；"
-                                              "object_digest 用 --preview 回显 facts.draft 的预填值，"
-                                              "不必誊写 proposal_digest）",
+                                "--decision": "人的批准决定文件（与 --files 一起用；优先用 "
+                                              "`--preview --out <路径>` 落盘的骨架，object_digest 已预填；"
+                                              "不带 --out 时回显 facts.draft 的预填值）",
                                 "--proposal": "既有格式的提案 JSON（可选，兼容；必须自带 approval 且 "
                                               "object_digest=提案摘要——正常流程用 --files + --preview/--decision 由入口生成）"},
                        "inputs": {"--proposal": {"files": "[{path, before, content}]",
@@ -3949,7 +3974,7 @@ COMMAND_HELP = {
                                  "--gap-acceptance \"gap.json\" --json"},
     # ---- 2026-11-21（五轮审查 P0-1）：help 覆盖补全至全命令面（47/47；upgrade 已移到系统命令）----
     # 参数面以各 handler 实际消费为准；子命令以 dispatch 分支为准。
-    "enable": {"purpose": "启用本会话：身份确认 + 激活登记 + 回显绑定对象与代次",
+    "enable": {"purpose": "启用本会话：身份确认 + 激活登记 + 回显绑定对象与身份事实",
                "args": {"--identity": "可选，仅接受 host（显式确认以宿主标识为准）",
                         "--new-session": "可选：仅锚点/wf 身份可显式换新会话；宿主提供会话标识（如 dsh env:）时会被拒，改用新开聊天/终端。"
                                           "前置＝旧绑定对象已终态，或已暂停/未开工（写权不是前置，不再要求空闲）；"
@@ -3959,7 +3984,9 @@ COMMAND_HELP = {
                "inputs": {"envelope": {
                    "inputs.generation": "已退役（2026-12-05）：代次只作诊断投影，入口不读取该输入；不需要填写",
                    "session.activation": "启用事实（由同一身份的附件回填；不需要每次重放，只有适配层读不到附件时才缓存）",
-                   "session.identity": "provider=host + identity.host_id + identity.session_id（显式模式）",
+                   "session.provider": "显式模式填 host（顶层字段，不在 identity 内）",
+                   "session.identity": "显式模式填 {host_id, session_id}；session_id 是逐流标识，"
+                                       "同一聊天内并行多个 agent 时每个流给不同值",
                    "session.instance_id": "首次绑定生成的实例标识（由附件回填；不需要每次重放）"}},
                "example": "wf.py enable --new-session --json"},
     "status": {"purpose": "只读总览：绑定对象、阶段、门禁/步骤状态、待决与下一步",
@@ -4787,13 +4814,18 @@ def cmd_help(ctx, args):
                 _text.extend(f"    {sub}: {subdesc}" for sub, subdesc in desc.items())
             else:
                 _text.append(f"  {key}: {desc}")
+    _text.append("全局旗标: --json、--envelope <文件>、--envelope-last、--session（所有子命令可用；"
+                 "显式信封形状见 `enable` 的 inputs）")
     if entry.get("example"):
         _text.append(f"示例: {entry['example']}")
     facts["text"] = "\n".join(_text)
     facts["envelope"] = ("自动模式（默认）不手写信封：示例里的 `wf.py` 指项目脚本"
                          "（定义见 `session-flow` 运行约定），身份由执行边界派生、"
-                         "代次已退役、不需要携带。仅显式信封模式（拿不到执行边界时）才从 stdin 或 "
-                         "--envelope <file> 提供请求信封（provider=host + identity.host_id + session_id）")
+                         "代次已退役、不需要携带。仅显式信封模式（拿不到执行边界，或同一聊天内"
+                         "并行多个 agent/命令流）才从 stdin 或 --envelope <file> 提供请求信封；"
+                         "形状：{\"session\": {\"provider\": \"host\", "
+                         "\"identity\": {\"host_id\": \"<宿主>\", \"session_id\": \"<逐流标识>\"}}}"
+                         "（provider 在 session 顶层，不在 identity 内）")
     return ok(facts=facts, position=codes.position(scope="session"), next_="按 example 调用")
 
 
@@ -4900,7 +4932,8 @@ COMMAND_FLAGS = {
     "archive": {"--task", "--decision", "--draft", "--commit-delivery", "--from-draft", "--quote", "--source", "--seen-paths", "--include-check-logs",
                 "--out", "--force", "--include-preexisting"},
     "authorize": {"--task", "--file", "--draft", "--out", "--force"},
-    "baseline-apply": {"--task", "--files", "--files-from", "--decision", "--proposal", "--preview"},
+    "baseline-apply": {"--task", "--files", "--files-from", "--decision", "--proposal", "--preview",
+                       "--out", "--force"},
     "bind": {"--task", "--run"},
     "confirm-executor": {"--scope"},
     "definition": {"--id", "--authorization", "--authorization-draft", "--end", "--disposition",
@@ -5236,6 +5269,84 @@ def dispatch(ctx, argv):
     return payload
 
 
+def _argv_value(argv, name):
+    for index, token in enumerate(argv):
+        if token == name and index + 1 < len(argv):
+            return argv[index + 1]
+        if token.startswith(name + "="):
+            return token.split("=", 1)[1]
+    return None
+
+
+def _error_target(ctx, argv):
+    """错误输出也要点名对象（设计稿 §1.5/§4.1）：显式 `--task`/`--run` 优先，其次本会话默认指针。
+
+    2026-12-06 盲审 P1：阻断时 `object`/`position.task_id` 恒为 null，多对象/同聊天多流下
+    AI 不知道被阻断的是哪个任务。这里只补**入口本来就知道**的身份事实，不重判任何门禁。
+    """
+    kind = value = None
+    for name, candidate in (("--task", "task"), ("--run", "run")):
+        raw = _argv_value(argv, name)
+        if raw:
+            kind, value = candidate, raw
+            break
+    if value is None:
+        try:
+            from . import session as session_mod
+
+            session = ctx.explicit_session()
+            if session is None:
+                session = ctx.auto_session()
+            key = session_mod.session_key(session) if session else None
+            binding = session_mod.load_binding(ctx.root, key) if key else None
+        except Exception:  # 身份未解析/记录损坏时不让错误输出再抛
+            binding = None
+        obj = (binding or {}).get("object") or {}
+        kind, value = obj.get("kind"), obj.get("id")
+    if kind not in ("task", "run") or not value:
+        return None
+    target = {"object": {"kind": kind, "id": str(value)}}
+    task_id = None
+    phase = None
+    if kind == "task":
+        task_id = str(value)
+        try:
+            from . import tasks as tasks_mod
+
+            task = tasks_mod.load_task(ctx.root, str(value)) or {}
+            phase = task.get("phase")
+            if task.get("title"):
+                target["object"]["name"] = task.get("title")
+        except Exception:
+            pass
+    else:
+        try:
+            from . import runs as runs_mod
+
+            run = runs_mod.load_run(ctx.root, str(value)) or {}
+            task_id = (run.get("cursor") or {}).get("task_id")
+        except Exception:
+            pass
+    target["position"] = codes.position(scope=kind, task_id=task_id, phase=phase)
+    return target
+
+
+def _attach_error_target(ctx, argv, payload):
+    if not isinstance(payload, dict):
+        return payload
+    target = _error_target(ctx, argv)
+    if target is None:
+        return payload
+    if not payload.get("object"):
+        payload["object"] = target["object"]
+    position = payload.get("position") or codes.position()
+    for key in ("scope", "task_id", "phase"):
+        if not position.get(key):
+            position[key] = target["position"].get(key)
+    payload["position"] = position
+    return payload
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     root = os.environ.get("WF_PROJECT_ROOT")
@@ -5247,7 +5358,7 @@ def main(argv=None):
     try:
         payload = dispatch(ctx, argv)
     except CliError as exc:
-        payload = exc.result()
+        payload = _attach_error_target(ctx, argv, exc.result())
     except records.RecordInvalid as exc:
         # carries_id（load_task 的目录名/id 错配）给结构化出口；其余 RecordInvalid
         # 原因（duplicate/unreadable 等）不扩权，保持纯 reason（2026-11-21）。
@@ -5256,22 +5367,29 @@ def main(argv=None):
         if carries_id:
             facts["actual_id"] = carries_id
             facts["exits"] = [f"改用记录 id {carries_id} 重试（传入的可能是目录名）"]
-        payload = codes.result("WF_RECORD_INVALID", facts=facts)
+        payload = _attach_error_target(
+            ctx, argv, codes.result("WF_RECORD_INVALID", facts=facts))
     except lock.LockBusy as exc:
-        payload = codes.result("WF_WRITER_BUSY", facts={"reason": str(exc), "path": exc.path})
+        payload = _attach_error_target(
+            ctx, argv, codes.result("WF_WRITER_BUSY",
+                                    facts={"reason": str(exc), "path": exc.path}))
     except lock.LockUnavailable as exc:
         # 锁对象内容不可识别/初始化未完成：机制稿 §4.1 指定 WF_CAPABILITY_UNAVAILABLE，不覆盖、不认领
-        payload = codes.result("WF_CAPABILITY_UNAVAILABLE",
-                               facts=dict({"reason": str(exc), "path": exc.path},
-                                          **(getattr(exc, "facts", {}) or {})))
+        payload = _attach_error_target(
+            ctx, argv,
+            codes.result("WF_CAPABILITY_UNAVAILABLE",
+                         facts=dict({"reason": str(exc), "path": exc.path},
+                                    **(getattr(exc, "facts", {}) or {}))))
     except Exception as exc:  # 子模块的领域错误按各自原因码输出；其余为实现内部错误（70）
         code = getattr(exc, "code", None)
         if isinstance(code, str) and code.startswith("WF_") and code in codes.CODES:
-            payload = codes.result(
-                code,
-                next_=getattr(exc, "next", None) or getattr(exc, "exit_hint", None),
-                facts=getattr(exc, "facts", {}) or {},
-            )
+            payload = _attach_error_target(
+                ctx, argv,
+                codes.result(
+                    code,
+                    next_=getattr(exc, "next", None) or getattr(exc, "exit_hint", None),
+                    facts=getattr(exc, "facts", {}) or {},
+                ))
         else:
             sys.stderr.write(f"internal error: {exc}\n")
             if os.environ.get("WF_DEBUG"):

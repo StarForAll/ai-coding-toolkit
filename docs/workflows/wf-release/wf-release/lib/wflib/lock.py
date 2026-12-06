@@ -91,6 +91,23 @@ def _write_mark(fd):
     os.fsync(fd)
 
 
+def _holder_detail(path):
+    """锁忙时读真实持锁者（pid/start），不把等待者自己的 hint 冒充成持锁者。
+
+    2026-12-06 盲审 P2：`WF_WRITER_BUSY` 的消息此前写的是等待命令的 `holder_hint`
+    （如 `holder: task-curate`），并行时指向受害者自己，找不到真正阻塞的会话。
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(256)
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("holder "):
+            return line.strip()
+    return None
+
+
 def _holder_line():
     try:
         start = proc_start(os.getpid())
@@ -127,10 +144,10 @@ def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
                 raise LockError(f"flock failed: {exc}") from exc
             os.close(fd)
             if time.monotonic() >= deadline:
-                raise LockBusy(
-                    f"lock busy{f' (holder: {holder_hint})' if holder_hint else ''}",
-                    path,
-                )
+                detail = _holder_detail(path)
+                suffix = (f" ({detail})" if detail else
+                          f" (waiter: {holder_hint})" if holder_hint else "")
+                raise LockBusy(f"lock busy{suffix}; waited {timeout:.1f}s", path)
             time.sleep(RETRY_INTERVAL_SECONDS)
             continue
         info = os.fstat(fd)

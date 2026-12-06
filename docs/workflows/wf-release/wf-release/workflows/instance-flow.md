@@ -5,7 +5,7 @@
 
 ## required 步骤
 
-### control.definition.prepare [required · repeatable]
+### control.definition.prepare [record · repeatable]
 
 - 时点：准备定义动作结束
 - enforcement: `wflib/runs.py::prepare`
@@ -19,7 +19,7 @@
   重入即把记录转属本会话并接续；准备记录与草稿保留。旧记录损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
   不要手改 `.wf/writer.json`（它只承载维护互斥与回执）。
 
-### control.run.advance [required · repeatable]
+### control.run.advance [record · repeatable]
 
 - 时点：实例推进动作结束
 - enforcement: `wflib/runs.py::advance`
@@ -35,37 +35,38 @@
   已批准 plan 核对，缺了只能回 Plan 改 PRD 重批（不要等到 Check 才发现）。
 - 出口：快照/游标不明 → `WF_HISTORY_UNRESOLVED`；待决人判 → `WF_SEMANTIC_DECISION`（任务已异常归档时给实例层出口）。
 
-### control.run.terminate [required · repeatable]
+### control.run.terminate [record · repeatable]
 
 - 时点：实例终止动作结束
 - enforcement: `wflib/runs.py::terminate`（已交付）
 - 动作：按人确认的批量计划逐任务放弃或保留，写实例终态并授权提交。
 - 出口：改动去向未落实 → `WF_WORKSPACE_UNRESOLVED`；只报终止与保留风险，不报验收通过。
 
-### control.run.create [required · repeatable]
+### control.run.create [record · repeatable]
 
 - 时点：实例创建动作结束
 - enforcement: `wflib/runs.py::create`
 - 动作：消费已签的准备范围授权与人的创建授权（`--authorization`），固定定义快照、输入与
   已表态步骤的适用性并首次绑定；可略步骤可省略为 deferred，由首次推进的 `skip.decision_point` 决定；准备记录随之收口。意图与首次绑定同批落盘，中断按原意图续做。
 - 出口：缺创建授权 → `WF_SEMANTIC_DECISION`（`--authorization-draft` 骨架）；定义未入库 →
-  facts 报 `definition_uncommitted`；已绑定会话 → `WF_BINDING_MISMATCH`。
+  facts 报 `definition_uncommitted`；已绑定普通任务可直接创建（指针移到新 run，旧绑定留档），
+  只有已绑定**在途 run 且同一创建输入**才 `WF_BINDING_MISMATCH`（防重复创建，不是写权门禁）。
 
-### control.run.pause [required · repeatable]
+### control.run.pause [record · repeatable]
 
 - 时点：实例暂停动作结束
 - enforcement: `wflib/runs.py::pause`
 - 动作：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。
 - 出口：实例不存在/已终态 → `WF_RECORD_INVALID`/`WF_BINDING_MISMATCH`；写权不再是前置（任务/实例写入都照常推进）。
 
-### control.run.resume [required · repeatable]
+### control.run.resume [record · repeatable]
 
 - 时点：实例恢复动作结束
 - enforcement: `wflib/runs.py::resume`
 - 动作：只清实例 `paused` 并记录依据；不恢复任务（那是 `task-resume` 的独立决定）、不动游标。
 - 出口：未暂停时幂等回显；实例异常收场走 `control.run.terminate`。
 
-### control.run.finish [required · repeatable]
+### control.run.finish [record · repeatable]
 
 - 时点：实例正常结束动作结束
 - enforcement: `wflib/runs.py::finish`
@@ -76,21 +77,21 @@
   并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（空计划合法）。
 - 出口：步骤未满足/跳过非法/任务未正常归档 → `WF_ACTION_INCOMPLETE`；必需产物缺失 → `WF_OUTPUT_MISSING`（补齐后重试；任务 finish 本身仍由人调用）；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
 
-### control.dependency.change [required · repeatable]
+### control.dependency.change [record · repeatable]
 
 - 时点：建边/删边动作结束
 - enforcement: `wflib/tasks.py::cmd_dep`（已交付）
 - 动作：校验两端存在、无自环无环后落边；删边只改未归档持有侧。
 - 出口：环或悬空 → `WF_DEPENDENCY_UNMET`；无法解析 → `WF_HISTORY_UNRESOLVED`。
 
-### control.task.rework [required · repeatable]
+### control.task.rework [record · repeatable]
 
 - 时点：返工动作结束
 - enforcement: `wflib/tasks.py::cmd_task_rework`（已交付）
 - 动作：建 R、继承原前置、给 T 挂起，并按实例/普通任务分别处置定位与绑定。
 - 出口：候选图不合法 → `WF_DEPENDENCY_UNMET`；T 挂起未完成 → 阻止 R 提前执行。
 
-### control.task.replace [required · repeatable]
+### control.task.replace [record · repeatable]
 
 - 时点：替换动作结束
 - enforcement: `wflib/tasks.py::cmd_task_replace`（已交付）

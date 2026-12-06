@@ -1539,6 +1539,15 @@ def prepare(ctx, args):
              "action": {"id": preparation["action"]["id"],
                         "state": preparation["action"]["state"]}}
     if not validation["ok"]:
+        if text is None:
+            # 2026-12-06 盲审 F6：定义文件还不存在是"准备范围已固定、等起草"的正常第一步，
+            # 不是阻断。此前返回 WF_DEFINITION_INVALID（exit 1），AI 按纪律停、按流程继续
+            # 都违反一条。这里返回 WF_OK + draft_only，问题清单仍是 facts。
+            return codes.result(
+                "WF_OK", object={"id": workflow_id},
+                position_=codes.position(scope="maintenance"),
+                next_="定义文件还不存在：按 validation.problems 起草后重跑 prepare；准备记录已保留为草稿",
+                facts=dict(facts, ok=False, draft_only=True))
         raise DefinitionError("WF_DEFINITION_INVALID",
                               dict(facts, reason="preparation kept as draft; static validation failed"),
                               next_="按 validation.problems 修正后重跑 validate/prepare")

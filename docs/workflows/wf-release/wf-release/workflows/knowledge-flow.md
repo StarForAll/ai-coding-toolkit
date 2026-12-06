@@ -5,21 +5,21 @@
 
 ## required 步骤
 
-### control.spec.update [required · repeatable]
+### control.spec.update [record · repeatable]
 
 - 时点：知识变更动作结束
 - enforcement: `wflib/spec.py::apply_changes`（`wflib/tasks.py::cmd_spec_update` 调用）
-- 动作：按人审变更成组写 spec 文件、元数据与索引；改名同步活动引用，删除前逐项解除依赖。
+- 动作：按任务内已记录的变更成组写 spec 文件、元数据与索引；改名同步活动引用，删除前逐项解除依赖。删除/合并/降级/语义冲突才由人裁决，普通新增/更新按批准范围执行。
 - 出口：活动依赖未解除 → `WF_SEMANTIC_DECISION`（先解除/推迟/指定替代）；路径非法 → `WF_PATH_INVALID`。
 
-### control.task.curate [required · repeatable]
+### control.task.curate [record · repeatable]
 
 - 时点：策展写入动作结束
 - enforcement: `wflib/tasks.py::cmd_task_curate`
 - 动作：把选定 spec 的路径、摘要、用途与时间写入任务策展清单；Plan 选、执行中补。
 - 出口：文件缺失 → `WF_PATH_INVALID`；清单缺失不等于零引用，须显式写入空数组。
 
-### control.task.knowledge-dispose [required · repeatable]
+### control.task.knowledge-dispose [record · repeatable]
 
 - 时点：知识处置动作结束
 - enforcement: `wflib/tasks.py::cmd_task_knowledge`

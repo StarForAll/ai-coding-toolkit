@@ -9,6 +9,8 @@ user-invoked: true
 
 在已启用的会话内做存量接入。产出是项目基线、项目配置与 spec 骨架；不接管既有开发流程。
 
+**适用范围**：已有业务代码/测试/文档/本地命令的存量项目。只有空仓库、仅占位 README 或没有业务事实的项目走 `initialize`；不要用 bootstrap 代替 initialize（两者产物相同，但任务 kind 与入口不同）。
+
 ## 步骤
 
 1. 清点本地事实：代码、测试、已有文档、本地命令。命令缺失就写“缺失 + 核验出口”，不猜。
@@ -18,9 +20,9 @@ user-invoked: true
    仍是"先配置再检查"。写入不可用的项目键期间命令被 `WF_EXECUTOR_UNCONFIRMED` 阻断（`help`/`version`
    仍可达）。**该键可以不写**：未设置即按解析顺序回落到全局键、再回落系统 `python3`（§1.1「执行器解析」的合法默认），
    所以「配置要完整」不是写它的理由——只在人当场要指定解释器时才提案。解析顺序与失配后果见 session-flow「执行器」节（唯一论述位）。
-3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 时，**触碰面无通配且无命中**才由开工入口自动记 `none`（`facts.curation_default` 可见）；含通配段不会自动记，需显式策展。有命中才逐条 `task-curate --spec <路径>`。先用 `baseline-apply` 的
-   只读预览取 `proposal_digest`，请人对该摘要批准（决定文件的 `object_digest` **直接取 preview 回显的 facts.draft 预填值**，不必手抄摘要），
-   再用同一批文件与人的批准决定成组落盘——提案由入口生成，不手写 proposal JSON。
+3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 时，**触碰面无通配且无命中**才由开工入口自动记 `none`（`facts.curation_default` 可见）；含通配段不会自动记，需显式策展。有命中才逐条 `task-curate --spec <路径>`。先用 `baseline-apply --preview --out <文件>`
+   把决定骨架直接落盘（`object_digest` 已预填；不带 `--out` 时取 facts.draft 的预填值），请人补 source/reason 后，
+   用**同一批 `--files`** 与 `--decision <该文件>` 成组落盘——提案由入口生成，不手写 proposal JSON。
    旗标拼写与示例见 `wf help baseline-apply`。
 4. 从代码推断的技术事实标 `verified_at: extracted`，不伪造核实日期。
    起草的 spec 规则文件须带 frontmatter 结构（照 `.wf/templates/spec/rule.md` 骨架：

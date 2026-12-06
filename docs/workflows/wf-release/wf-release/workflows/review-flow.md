@@ -5,21 +5,21 @@
 
 ## required 步骤
 
-### control.review.launch [required · repeatable]
+### control.review.launch [record · repeatable]
 
 - 时点：审查发起动作结束
 - enforcement: `wflib/review.py::launch`
 - 动作：记录实施 CLI 声明、槽位、锚点与材料范围，为每个槽位写 request.json 并回显可粘贴的 skill 调用文本。
 - 出口：无有效 Check pass → `WF_CHECK_FAILED`；人数/声明不合格 → `WF_REVIEW_INVALID`。
 
-### control.review.import [required · repeatable]
+### control.review.import [record · repeatable]
 
 - 时点：单个槽位报告导入结束
 - enforcement: `wflib/review.py::import_report`
 - 动作：核协议块、元数据、槽位与当前锚点后原子发布到任务目录并记录哈希。
 - 出口：锚点失配/协议不支持 → `WF_REVIEW_INVALID`；报告不在其暂存目录 → `WF_PATH_INVALID`。
 
-### control.review.decide [required · repeatable]
+### control.review.decide [record · repeatable]
 
 - 时点：审查判定动作结束
 - enforcement: `wflib/review.py::decide`

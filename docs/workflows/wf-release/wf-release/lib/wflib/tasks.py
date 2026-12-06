@@ -1395,15 +1395,11 @@ def spec_read_state(ctx, task):
                     "exits": ["`task-curate --spec <路径> --purpose <依据>` 选定命中的规则并读全后重跑"
                               "（读后判断不适用也写进 purpose，不另立豁免通道）",
                               "触碰面写错了：回 Plan 修正具体路径后重新批准"]}
-        return {"complete": False,
-                "missing": [{"path": ".wf/spec", "reason": "project has rule specs but task curated none"}],
-                "specs": [], "matched": matched_paths,
-                "reason": "no curated spec and no explicit none declaration",
-                # 这一支是"动作没做"而不是"读不全"：出口必须是可见的策展动作，
-                # 不能落在通用 WF_SPEC_INCOMPLETE 的"重读全文"上（终审 P3-1）。
-                "exits": ["本项目有规则 spec 但本任务尚未策展："
-                          "`task-curate --none --purpose <依据>` 声明本任务无相关规则，"
-                          "或 `task-curate --spec <路径> --purpose <依据>` 选相关规则，然后重跑"]}
+        # 2026-12-06 盲审 P2：计划触碰面没有任何具体命中、也不是通配时，"项目有规则但本任务
+        # 无相关规则"已可稳定判定；Check 会按**实际交付路径**复核命中（`_spec_coverage`），
+        # 这里再要求一条 `task-curate --none` 只制造停点——另一个会话后加 spec 也会误伤在途任务。
+        return {"complete": True, "missing": [], "specs": [],
+                "matched": matched_paths, "deferred": "no_plan_match"}
     missing = []
     for entry in required:
         if entry.get("uncurated") and not any(
@@ -1874,7 +1870,10 @@ def work_satisfied_fact(ctx, task):
         if lineage_fact:
             return True, None, lineage_fact
         exits = ["本任务仍有未交付的批准触碰面：实施剩余面后重跑 task-check（暂停时先 task-resume）",
-                 "交付已由人手工提交：用 `task-attribute --task <id> --commit <sha>` 登记归属后重跑 task-check",
+                 "内容已在工作区或已由其他任务提交、但确属本任务交付：用 `task-check --reuse <reuse.json>` "
+                 "声明复用（路径须在批准触碰面内、内容摘要匹配；不抢占他人提交归属）",
+                 "交付已由人手工提交且该提交没有其他任务的 `wf-task` trailer：用 "
+                 "`task-attribute --task <id> --commit <sha>` 登记归属后重跑 task-check（已有 trailer 的提交不能抢占，改用 --reuse 或重做）",
                  "查完确认本任务不需要改动任何文件：回 Plan 用 `task-replan` 收窄触碰面（或改成纯调查任务，"
                  "以验收项为成果）后重新批准、重新开工",
                  "若剩余面确由返工交付覆盖：核对 R 的交付路径与 T 的触碰面（谱系放行要求 R 全部归档"
@@ -2385,6 +2384,31 @@ def cmd_task_new(ctx, args):
                 raise TaskError("WF_CAPABILITY_UNAVAILABLE", prerequisite,
                                 next_="先走 initialize（新项目）或 bootstrap（存量接入）自举；"
                                       "普通任务不设无基线旁路")
+        else:
+            # 2026-12-06 盲审 F4：initialize/bootstrap 是项目级唯一前置，但此前只在普通任务
+            # 创建时核基线，两个会话可各建一个自举任务、各自写同一组基线/配置/spec。
+            # 这里把"已有在途自举任务"作为可稳定核实的事实挡在创建前；本会话自己的
+            # 未结案意图已在上面的 `_pending_create_intent` 续做，不重复计。
+            _pending_early = _pending_create_intent(ctx, key) or {}
+            _inflight_bootstrap = []
+            for _path, _other in iter_tasks(ctx.root):
+                if not isinstance(_other, dict):
+                    continue
+                if _other.get("kind") not in ("initialize", "bootstrap"):
+                    continue
+                if _other.get("status") == "archived" or _other.get("terminal"):
+                    continue
+                if _other.get("id") == _pending_early.get("task"):
+                    continue
+                _inflight_bootstrap.append({"id": _other.get("id"), "kind": _other.get("kind"),
+                                            "status": _other.get("status"),
+                                            "phase": _other.get("phase")})
+            if _inflight_bootstrap:
+                raise TaskError(
+                    "WF_TARGET_COLLISION",
+                    {"reason": "another initialize/bootstrap task is in flight",
+                     "tasks": _inflight_bootstrap},
+                    next_="先完成/归档该自举任务，或 `bind --task <id>` 继续它；不要并行建第二份基线")
 
         task = new_task_record(kind, title)
         task_id = task["id"]
@@ -2436,11 +2460,22 @@ def cmd_task_new(ctx, args):
         _finish_intent(ctx, key, action, "task.create",
                        [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
                         f".wf/session-bindings/{key}.json"])
+    _rebound = ((bound or {}).get("object")
+                if bound and ((bound.get("object") or {}).get("id") != task_id) else None)
+    _rebound_task = (load_task(ctx.root, str(_rebound.get("id")))
+                     if isinstance(_rebound, dict) and _rebound.get("kind") == "task" else None)
+    # 2026-12-06 盲审 2.11：换对象后旧对象仍在途时，给一句可执行提醒，避免旧任务被孤儿化。
+    _rebound_active = bool(_rebound_task and _rebound_task.get("status") != "archived"
+                           and not _rebound_task.get("paused"))
+    _next = "起草 PRD 机读块，然后由人批准规划（task-approve）"
+    if _rebound_active:
+        _next += (f"；旧对象 {_rebound.get('id')} 仍在途：先 `task-pause` 保留进度，"
+                  f"或用 `--task {_rebound.get('id')}` 继续它")
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": title},
         position_=codes.position(scope="task", phase="plan", task_id=task_id),
-        next_="起草 PRD 机读块，然后由人批准规划（task-approve）",
+        next_=_next,
         facts={
             "task_id": task_id,
             "directory": os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
@@ -2449,8 +2484,8 @@ def cmd_task_new(ctx, args):
             "template_files": sorted(os.listdir(directory)) if os.path.isdir(directory) else [],
             # 同会话换对象时如实报出被换走的旧对象（旧绑定在 history）：同一宿主会话内的
             # 第二个 agent 会共享绑定，后续命令请显式 --task，避免静默作用到别人的对象。
-            "rebound_from": ((bound or {}).get("object")
-                             if bound and ((bound.get("object") or {}).get("id") != task_id) else None),
+            "rebound_from": _rebound,
+            "rebound_in_progress": _rebound_active,
             },
     )
 
@@ -7472,7 +7507,9 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
 
     _coverage = check_mod._spec_coverage(ctx, task, [])
     spec_stale = _coverage.get("stale_curated") or []
-    _finish = _entry("finish", "TODO（人写：已了解结果与未核实项）")
+    # 2026-12-06 盲审 P2：finish 条目必须绑定当前任务，草稿也预填 task id——否则按 TODO
+    # 填完后仍会被 `_mentions_task` 判成"不属于本任务"，制造一次必然拒绝。
+    _finish = _entry("finish", f"finish {task_id}：TODO（人写：已了解结果与未核实项）")
     _finish["task"] = task_id
     entries = [_finish]
     if _commit_paths:
@@ -7576,7 +7613,10 @@ def _direct_archive(ctx, args):
     entries = records.load_json(path) or []
     source = _human_source_required(args)
     seen = set(p for p in (args.value("--seen-paths") or "").split(",") if p.strip())
-    if not seen:
+    commit_paths = _commit_subject_union(entries)
+    # 零交付任务（纯调查/审查）没有路径可看：`--seen-paths` 为空是合法输入，不再要求
+    # 人看一个空集合；有交付时仍必须绑定人看过的路径集合（2026-12-06 盲审 P2）。
+    if not seen and commit_paths:
         raise TaskError("WF_COMMIT_NOT_AUTHORIZED",
                         {"reason": "direct archive requires --seen-paths",
                          "exits": ["`archive --draft --out <文件>` 生成骨架，"
@@ -7587,11 +7627,10 @@ def _direct_archive(ctx, args):
             item["source"] = source
         if str(item.get("reason") or "").startswith("TODO"):
             item["reason"] = quote
-        if str(item.get("subject") or "").startswith("TODO"):
+        if item.get("choice") == "finish" and "TODO" in str(item.get("subject") or ""):
             item["subject"] = f"finish {task_id}"
     # 人看过的路径集合与草稿算出的**所有 commit 条目的并集**比较；逐条比较会在
     # “本次交付 + 接手既有改动”两条条目时必然误拒（2026-12-06）。
-    commit_paths = _commit_subject_union(entries)
     if commit_paths != seen:
         raise TaskError("WF_COMMIT_NOT_AUTHORIZED",
                         {"reason": "delivery set differs from what the human saw",
@@ -8322,7 +8361,7 @@ def cmd_baseline_apply(ctx, args):
                 raise TaskError("WF_TEMPLATE_INCOMPLETE",
                                 {"reason": "file still carries template placeholders",
                                  "path": relative, "markers": markers[:5],
-                                 "exits": ["把人要的内容写进文件、删掉 {{WF_REQUIRED:...}} 占位后重跑"]})
+                                 "exits": ["把人要的内容写进文件、删掉 {{WF_REQUIRED:...}} 与 \"__WF_REQUIRED__\" 占位后重跑"]})
             # 前像＝当前工作树内容（应用前的真实状态），用来发现"生成后文件又被改过"
             before = "sha256:" + records.sha256_hex(content.encode("utf-8"))
             if relative == ".wf/project-config.json":
@@ -8345,30 +8384,27 @@ def cmd_baseline_apply(ctx, args):
         # 避免"先批准再生成内容"（机制稿 §3.4）。这里把摘要算好回显，供人确认。
         proposal_digest = records.plain_digest({"files": entries})
         if args.flag("--preview"):
-            from . import codes as codes_mod
-
-            return codes_mod.result(
-                "WF_OK",
-                object={"id": task_id},
-                position_=codes_mod.position(scope="task", task_id=task_id),
-                next_="把下方 draft 的 TODO 换成人的真实表述（source=human:<来源>）存成决定文件后，"
-                      "用 --files <...> --decision <该文件> 重跑（去掉 --preview）；"
-                      "object_digest 已预填本次提案摘要，不必誊写",
-                facts={"preview": True, "proposal_digest": proposal_digest,
-                       "files": [{"path": item["path"], "before": item["before"],
-                                  "digest": "sha256:" + records.sha256_hex(item["content"].encode("utf-8"))}
-                                 for item in entries],
-                       # 只读批准骨架（2026-12-01 盲审 P1）：客观字段（object_digest 等）由入口
-                       # 预填转录，人只填语义字段——对照设计稿 §1.2「入口生成的摘要等客观字段
-                       # 即为转录」，与 task-approve --draft 的 expected_prd_digest 同型。
-                       # 不新增旗标/入口；骨架与 preview 同批计算，文件内容变化后须重出。
-                       "draft": [{"choice": "approve", "task": task_id,
-                                  "subject": f"baseline-apply {task_id}",
-                                  "object_digest": proposal_digest,
-                                  "at": records.now_str(),
-                                  "source": "human:<来源>",
-                                  "reason": "TODO（人填写：为什么批准这组基线/配置变更）"}]},
-            )
+            # 2026-12-06 盲审 P0：预填摘要只打印、不可直接消费，AI 必须手抄 71 字符
+            # `object_digest`——违反「机制算出的绑定字段由机制填」。补 `--out` 落盘
+            # （与 task-approve/archive 的 draft 通道同形）；不带 --out 仍只打印。
+            draft = [{"choice": "approve", "task": task_id,
+                      "subject": f"baseline-apply {task_id}",
+                      "object_digest": proposal_digest,
+                      "at": records.now_str(),
+                      "source": "human:<来源>",
+                      "reason": "TODO（人填写：为什么批准这组基线/配置变更）"}]
+            _paths_arg = ",".join(item["path"] for item in entries)
+            return _decision_draft_result(
+                ctx, task_id, draft, command="baseline-apply",
+                extra_facts={"preview": True, "proposal_digest": proposal_digest,
+                             # 2026-12-06 盲审 F7：人审的是内容，不只是路径+摘要；
+                             # 预览带最终内容（project-config 已 finalize），避免"先写后签"看不见差异。
+                             "files": [{"path": item["path"], "before": item["before"],
+                                        "digest": "sha256:" + records.sha256_hex(item["content"].encode("utf-8")),
+                                        "content": item["content"]}
+                                       for item in entries]},
+                out=args.value("--out"), force=args.flag("--force"),
+                formal_extra=f'--files "{_paths_arg}"')
     else:
         proposal = records.load_json(proposal_path)
     if not isinstance(proposal, dict):
@@ -9286,7 +9322,7 @@ def write_draft_checked(ctx, task_id, out, payload, *, force=False):
 
 
 def _decision_draft_result(ctx, task_id, entries, *, command, extra_facts=None,
-                           out=None, force=False):
+                           out=None, force=False, formal_extra=None):
     """决定文件草稿（十六轮批V）：结构由入口算好；`--out` 时直接落盘。
 
     **作决定 vs 转录（设计稿 §1.2）**：决定内容必须是人已明确给出的选择；本骨架只消除
@@ -9304,7 +9340,7 @@ def _decision_draft_result(ctx, task_id, entries, *, command, extra_facts=None,
             formal = (f"{command} --task {task_id} --from-draft {written} "
                       f"--quote <人的原话> --source human:<来源>")
         else:
-            formal = f"{command} --task {task_id} --decision {written}"
+            formal = f"{command} --task {task_id} {formal_extra + ' ' if formal_extra else ''}--decision {written}"
         next_ = (f"草稿已写到 {written}；按人的明确答复填写（去掉 TODO；不得推测或替人选择）后，"
                  f"以 `{formal}` 正式执行")
     else:
@@ -9312,7 +9348,7 @@ def _decision_draft_result(ctx, task_id, entries, *, command, extra_facts=None,
             formal = (f"{command} --task {task_id} --from-draft <文件> "
                       f"--quote <人的原话> --source human:<来源>")
         else:
-            formal = f"{command} --task {task_id} --decision <文件>"
+            formal = f"{command} --task {task_id} {formal_extra + ' ' if formal_extra else ''}--decision <文件>"
         next_ = (f"草稿只打印；按人的明确答复填写（去掉 TODO；不得推测或替人选择）并写成决定文件后，"
                  f"以 `{formal}` 正式执行；要直接落盘用 --out <路径>")
     return codes.result(

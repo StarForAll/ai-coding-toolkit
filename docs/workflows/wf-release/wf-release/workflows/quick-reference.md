@@ -5,7 +5,7 @@
 
 > **环境前提（先读）**：`initialize`/`bootstrap` 任务为创建基线/spec 本身，治理面自指不判复杂（以入口 `complexity_proposal` 为准）；普通任务触碰治理面、改对外契约/门禁/记录 schema、验收或审查面变化、范围明显扩张时
 > 默认需要两个与实施 CLI 不同、彼此也不同的审查 CLI 报告（机制只核名称/差异，实际审查由人承担）；环境不足时按 §6.5 走单 reviewer + 人签残余风险，
-> 或暂停/异常归档，不以环境不足降级为轻量。本机可用的审查 CLI 在批准前写入 `plan.review_environment`。
+> 或暂停/异常归档，不以环境不足降级为轻量。本机可用的审查 CLI 建议在批准前写入 `plan.review_environment`（只作提示，不阻断批准）。
 >
 > 本页只做**定位与顺序**；判断、旗标拼写、字段形状与示例以 `.wf/workflows/*.md` 和 `wf help <命令>` 为准。
 > 调用权与会话绑定见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；同一会话当前绑定一个对象，
@@ -20,7 +20,7 @@
 | 启用 | `wf enable` | 人调用 `wf-start`；任何时候都可直接 `task-new`/`bind`，需要新身份才 `enable --new-session`，在途对象也可轮换 | `WF_IDENTITY_UNRESOLVED` |
 | 建对象 | `task-new` / `run create` | 人给创建授权或创建输入 | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_BINDING_MISMATCH` |
 
-> 计划漏项：先 `task-replan --draft`（决定绑定旧 PRD 摘要）→ 再改 PRD → 重新 `task-approve`；先改 PRD 后 replan 会因 `object_digest` 不符被拒（回显给出应使用的摘要）。
+> 计划漏项：先 `task-replan --draft`（决定绑定当前 PRD 摘要）→ 再改 PRD → 重新 `task-approve`。先改 PRD 再 `task-replan --draft` 也成立（草稿会绑定改后的摘要）；但改完 PRD 后旧草稿的摘要会失配，需按回显重出。
 
 | 时刻 | 入口 | 人工动作 / 令牌 | 常见阻断与出口 |
 |---|---|---|---|
@@ -42,5 +42,5 @@
 | 实例 | `run advance` / `run finish` / `run terminate` | 人判步骤答复；终止处置计划 | `WF_HISTORY_UNRESOLVED`、`WF_OUTPUT_MISSING`、`WF_SEMANTIC_DECISION` |
 | 维护 | `wf upgrade` / `wf repair` / `wf uninstall` | 人执行确认令牌；`repair` 需人确认 | `WF_RELEASE_CONFLICT`、`WF_PERSISTENCE_FAILED` |
 
-> 草稿落点：决定草稿（approve/finish/stop/authorize/judgments/plan-answers/reuse）放 `.wf/.runtime/`，不入库、不进报告面；`--review-notes` 必须放任务目录（Check 读取并在记录中绑定摘要）。`--out` 两种落点都合法，但按此分工。
+> 草稿落点：决定草稿（approve/finish/stop/authorize/judgments/plan-answers/reuse）放 `.wf/.runtime/`，不入库、不进报告面；`--review-notes` 建议放任务目录（读取先按任务目录、再按 cwd；放错目录会作为外来路径出现在报告面）。`--out` 两种落点都合法，但按此分工。
 > **路径解析**：`--out` 写到哪由回显 `facts.path` 给出（`.wf/` 前缀按项目根、其余按任务目录），读入按 cwd（`--review-notes` 先任务目录）；完整规则只在 `session-flow` 的「草稿/输入的路径解析」一节，跨目录时两端给同一个绝对路径。

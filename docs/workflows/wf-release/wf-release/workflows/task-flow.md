@@ -18,7 +18,8 @@
 - 时点：`before_execute`（开工前完成一期）。Check 与 Finish 是对**当前读到的内容**重核（版本/哈希/是否完整），不新开期次、不另建「Check 必须再读一次」的回执。
 - enforcement: `wflib/cli.py::cmd_spec`（写本会话读取侧车）＋ `wflib/tasks.py::spec_loaded_fact`（核验全文与版本）
 - 动作：按策展清单逐文件读取正文；日志/摘要不算完整读取。多份一起读时用 `spec --files` 走预算总量
-  （截断条目只给索引/短提醒，依赖前逐个 `--file` 读全）。
+  （截断条目只给索引/短提醒，依赖前逐个 `--file` 读全）。开工前也可用 `spec --matched` 按批准触碰面
+  一次读全命中规则并留痕（入口回显 matched/unparsed），避免逐条漏读。
 - **上下文压缩/摘要重建后按动作重读**：读取留痕只能核"本会话读过这个版本"（会话标识 + 文件摘要），
   核不到正文是否还在当前模型上下文里。压缩后或新会话接续时，对当前步骤要依赖的每条规则重新
   `spec --file` 读正文；不要用「我还记得」作为跳过依据。摘要不变不构成"我还记得全文"的证据
@@ -30,7 +31,7 @@
   **已读但到期/`extracted` 的条目是事实面**：依赖它就先核实（`spec-update` 更新 `verified_at` 并给证据），
   否则在 purpose 写「依赖但未核实」及原因；Check 不因这类条目阻断，Finish 人判时在归档预览的 `spec_stale`
   里可见（设计稿 §6.4）。`--none` 只覆盖“无相关规则”，不覆盖机制算出的命中。
-- 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；宿主会话标识变化后必须重读（同一 OS 会话内无法区分时共用读取留痕，见 §1.3 已声明边界）。有规则 spec 而本任务未策展也未声明 none、或 `--none` 与已算出的命中冲突 → 同为 `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按 facts 补 `task-curate --none --purpose <依据>` 或 `task-curate --spec <路径>` 后重跑。
+- 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；宿主会话标识变化后必须重读（同一 OS 会话内无法区分时共用读取留痕，见 §1.3 已声明边界）。**有具体命中而本任务未策展/未读**、或 `--none` 与已算出的命中冲突 → 同为 `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按 facts 补 `task-curate --spec <路径>` 后重跑；计划触碰面无具体命中时由 Check 按实际交付路径复核，不要求先声明 `--none`。
 
 ### task.work-satisfied [required · once]
 
@@ -102,7 +103,7 @@
 - enforcement: `wflib/tasks.py::cmd_task_new`（会话侧车单一 task.create 父动作）
 - 动作：创建任务规划记录：目录防撞、写记录与首次绑定成组完成。
   普通任务在**创建时**就核自举前置（项目配置与活基线已存在）；缺前置只能在创建 `initialize`/`bootstrap`
-  任务前拦，不能等开工——那时会话已绑定这个不可开工对象，出口（另建 initialize 任务）在本会话不可执行。
+  任务前拦，不能等开工——那时会话已绑定这个不可开工对象；出口是另建 initialize 任务（可在本会话直接建，旧绑定留档）。
 - 出口：目标占用 → `WF_TARGET_COLLISION`；记录不可解析 → `WF_RECORD_INVALID`；
   普通任务缺基线/配置 → `WF_CAPABILITY_UNAVAILABLE`（出口指向 `--kind initialize|bootstrap`）。
   多会话并行是常态（2026-12-04 人裁）：建控制记录与开工都**不**按其他对象的保留 WIP 阻断，
