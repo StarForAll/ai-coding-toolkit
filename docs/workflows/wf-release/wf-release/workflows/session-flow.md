@@ -1,6 +1,6 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定与交接留痕。身份只经请求信封传递；同一会话当前绑定一个对象；旧对象暂停/未开工时可直接选新对象（旧绑定留档），在途对象不允许会话内改绑；
+> 会话身份、持久绑定与交接留痕。身份只经请求信封传递；同一会话有一个默认绑定对象（指针，不是写权限）；任何时候都可直接 `bind`/`task-new` 换对象，旧绑定留档；
 > 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 保护**记录文件**的原子写；`.wf/writer.json` 只承载维护互斥与回执，不是任何会话写入的前置；交接留痕只是任务记录里的进度说明。
 
 ## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 只接受 before_execute|before_check|before_archive|after_archive）
@@ -9,16 +9,16 @@
 > 会话写权已退役（2026-12-05）：没有 `writer release` 可做，`.wf/writer.json` 只承载
 > 维护互斥与回执；会话本地意图在会话侧车（`.wf/.runtime/sessions/<key>.json`）。
 
-## 二、控制步骤清单（`required` 指“该留痕时按序记录”，**不是门禁**：缺了不阻断任何写入）
+## 二、控制步骤清单（`record` 指“该留痕时建议记录”，**不是门禁**：缺了不阻断任何写入）
 
-### control.session.bind [required · repeatable]
+### control.session.bind [record · repeatable]
 
 - 时点：首次绑定动作结束
 - enforcement: `wflib/cli.py::cmd_bind`（绑定写入成组完成）
 - 动作：空闲态下新会话对既有就绪对象的首次绑定；建立会话实例标识。
-- 出口：已绑定**在途**的其他对象 → `WF_BINDING_MISMATCH`（暂停/未开工可直接改选）；写者被占不再阻断（写权只作诊断）。
+- 出口：绑定只是指针；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。
 
-### control.task.reassess [required · repeatable]
+### control.task.reassess [record · repeatable]
 
 - 时点：归档持久化核实后与启动校验通过后
 - enforcement: `wflib/tasks.py::cmd_task_reassess`（单任务；未挂起时幂等返回）
@@ -41,7 +41,7 @@
 3. **入口输出的 `tier` / `code` / `facts` / `next` 是唯一判定源**；不自行改写状态或补写门禁结论。
 4. **解释器按本节「执行器」选择并整会话固定**；`WF_EXECUTOR_UNCONFIRMED` 或审批拒绝时停下报告，不换解释器重试。
 5. **锁忙（`WF_WRITER_BUSY`）**：来自记录读写窗口（短；归档的 git 提交在锁外）；收到该码时等窗口结束后重试同一命令，不删锁、不抢占。归档提交冲突是 `WF_PERSISTENCE_FAILED`，按幂等重入归档，不要等锁。
-6. **宿主未提供会话标识时，同一执行边界同时只推进一个任务**；逐聊天可区分的通道（如 dsh `env:`）可并行不同对象；hook 映射出现 `inflight_reuse` 时按单槽复用处理。同一对象多个绑定时以最近绑定的会话为当前推进者（写入入口按绑定时间判定）；在途对象换手用 `bind --takeover --quote <人的原话>`，暂停/未开工可直接 bind。**同一聊天内要并行多个 agent/命令流**：由主进程给每个流不同的显式信封身份（`session.identity.session_id` 不同），各自 enable 后为独立会话（受支持的隔离通道）；没有独立信封时不要并行多个 agent/命令流，它们共享 session key 与绑定，默认 `--task` 会指向最后一个对象；并行请用不同聊天/终端（显式 `--task` 不能绕过同一绑定；`task-new` 的 `rebound_from` 报出被换走的旧对象）。完整规则见 `wf-continue` 的「工作习惯」段与本节绑定约束。
+6. **宿主未提供会话标识时，同一执行边界同时只推进一个任务**；逐聊天可区分的通道（如 dsh `env:`）可并行不同对象；hook 映射出现 `inflight_reuse` 时按单槽复用处理。同一对象可被多个会话绑定；绑定只是默认指针，记录写由 `.wf-lock` 串行化。**同一聊天内要并行多个 agent/命令流**：由主进程给每个流不同的显式信封身份（`session.identity.session_id` 不同），各自 enable 后为独立会话（受支持的隔离通道）；没有独立信封时不要并行多个 agent/命令流，它们共享 session key 与绑定，默认 `--task` 会指向最后一个对象；并行请用不同聊天/终端（显式 `--task` 可用于同一对象；`task-new` 的 `rebound_from` 报出被换走的旧对象）。完整规则见 `wf-continue` 的「工作习惯」段与本节绑定约束。
 7. **证据文件纪律**：验证结果、门禁预览、提交清单与摘要等入口自产的结构不落自述性文件（"不要自建"与输入形状的判断见 `wf-continue`「证据文件纪律」）。
 8. **命令取值一律加引号**：路径、标题、ID、决定文件名都可能含空格或 shell 元字符，调用时用单/双引号包住取值
    （引号由 shell 去掉，入口看到的是同一个值）；`wf help <命令>` 的示例已按此写法给出，直接照抄即可。

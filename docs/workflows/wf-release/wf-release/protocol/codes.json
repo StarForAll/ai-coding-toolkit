@@ -21,8 +21,8 @@
       "tier": "needs_decision"
     },
     "WF_BINDING_MISMATCH": {
-      "exit": "暂停/未开工对象直接 `bind --task <id>` 改选；终态直接 task-new；在途换手用 `bind --takeover --quote <人的原话>`；需要新身份才新开聊天/终端",
-      "prohibited_repairs": "不在对象在途时改绑；不以定位缓存重建绑定（对象暂停/未开工时可直接选新对象）",
+      "exit": "任何时候都可直接 `bind --task <id>`/`task-new` 换默认指针（旧绑定留档）；绑定不是写入许可；需要新身份才新开聊天/终端",
+      "prohibited_repairs": "不以定位缓存重建绑定；不把绑定当写入许可；在途对象也可换指针",
       "tier": "blocked"
     },
     "WF_CAPABILITY_UNAVAILABLE": {

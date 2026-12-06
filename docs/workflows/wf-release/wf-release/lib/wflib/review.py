@@ -1235,20 +1235,6 @@ def merge_main_findings(payload, previous):
     return merged if changed else payload
 
 
-_FORM_ONLY_PREFIXES = (
-    "main review sources must be a list",
-    "main review finding_refs must be a list",
-    "main review report_review must be a list",
-    "main review report_review entry must be an object",
-    "main review report_review has duplicate slot",
-    "main review reliance invalid",
-    "main review report_review requires notes",
-    "main review does not assess every imported report",
-    "main review finding_review must be a list",
-    "main review finding_review entry must be an object",
-)
-
-
 def validate_main_review(payload, *, task_id, round_no, imported, findings, open_blocking,
                          axis_reports, by, file_digest=None,
                          assertion_ids=None, changed_rules=None, discovery=False, task=None,
@@ -1355,7 +1341,7 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
             sources = entry.get("sources")
             refs = entry.get("finding_refs") or []
             if not isinstance(refs, list):
-                problems.append({"reason": "main review finding_refs must be a list", "axis": axis})
+                problems.append({"reason": "main review finding_refs must be a list", "axis": axis, "tier": "form"})
                 refs = []
             if conclusion not in AXIS_CONCLUSIONS:
                 problems.append({"reason": "main review axis conclusion invalid", "axis": axis,
@@ -1369,7 +1355,7 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
                                  "hint": "与采信报告一致的轴可写一句指向（如'与 r1 一致'），"
                                          "不必逐轴重述完整依据；分歧轴写清差异"})
             if not isinstance(sources, list):
-                problems.append({"reason": "main review sources must be a list", "axis": axis})
+                problems.append({"reason": "main review sources must be a list", "axis": axis, "tier": "form"})
                 sources = []
             unknown = sorted(set(str(item) for item in sources) - (slot_set | {"main"}))
             if unknown:
@@ -1408,30 +1394,31 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
 
     report_review = payload.get("report_review")
     if not isinstance(report_review, list):
-        problems.append({"reason": "main review report_review must be a list"})
+        problems.append({"reason": "main review report_review must be a list", "tier": "form"})
         report_review = []
     seen_slots = set()
     for item in report_review:
         if not isinstance(item, dict):
-            problems.append({"reason": "main review report_review entry must be an object"})
+            problems.append({"reason": "main review report_review entry must be an object", "tier": "form"})
             continue
         slot = str(item.get("slot") or "")
         if slot not in slot_set:
             problems.append({"reason": "main review report_review slot was not imported", "slot": slot})
             continue
         if slot in seen_slots:
-            problems.append({"reason": "main review report_review has duplicate slot", "slot": slot})
+            problems.append({"reason": "main review report_review has duplicate slot", "slot": slot, "tier": "form"})
             continue
         seen_slots.add(slot)
         if item.get("reliance") not in MAIN_REVIEW_RELIANCE:
             problems.append({"reason": "main review reliance invalid", "slot": slot,
-                             "reliance": item.get("reliance"), "known": list(MAIN_REVIEW_RELIANCE)})
+                             "reliance": item.get("reliance"), "known": list(MAIN_REVIEW_RELIANCE),
+                             "tier": "form"})
         if not str(item.get("notes") or "").strip():
-            problems.append({"reason": "main review report_review requires notes", "slot": slot})
+            problems.append({"reason": "main review report_review requires notes", "slot": slot, "tier": "form"})
     missing_slots = [slot for slot in slots if slot not in seen_slots]
     if missing_slots:
         problems.append({"reason": "main review does not assess every imported report",
-                         "missing": missing_slots})
+                         "missing": missing_slots, "tier": "form"})
     reliance_by_slot = {str(item.get("slot")): item.get("reliance")
                         for item in report_review if isinstance(item, dict)}
     for axis, entry in (axes or {}).items():
@@ -1462,12 +1449,12 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
 
     finding_review = payload.get("finding_review")
     if not isinstance(finding_review, list):
-        problems.append({"reason": "main review finding_review must be a list"})
+        problems.append({"reason": "main review finding_review must be a list", "tier": "form"})
         finding_review = []
     seen_keys = set()
     for item in finding_review:
         if not isinstance(item, dict):
-            problems.append({"reason": "main review finding_review entry must be an object"})
+            problems.append({"reason": "main review finding_review entry must be an object", "tier": "form"})
             continue
         finding_id = item.get("finding_id")
         if not finding_id:
@@ -1528,11 +1515,17 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
                          "missing": [{"round": key[0], "slot": key[1], "finding_id": key[2]}
                                      for key in missing_blocking]})
 
+    # Every problem carries a structured tier. Form-only shape issues may be
+    # downgraded by default; coverage/blocking issues stay hard. Do not infer the
+    # tier from English reason text: a wording change must not change the gate.
+    for item in problems:
+        item.setdefault("tier", "blocking")
+    for item in semantic:
+        item.setdefault("tier", "blocking")
     form_warnings = []
     if form_tolerant and problems:
-        form_warnings = [item for item in problems
-                         if str(item.get("reason") or "").startswith(_FORM_ONLY_PREFIXES)]
-        problems = [item for item in problems if item not in form_warnings]
+        form_warnings = [item for item in problems if item.get("tier") == "form"]
+        problems = [item for item in problems if item.get("tier") != "form"]
     if problems or semantic:
         return None, problems, semantic
     record = {"round": int(round_no), "at": records.now_str(), "by": by,

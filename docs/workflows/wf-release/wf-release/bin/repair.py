@@ -324,7 +324,7 @@ def dispose_flow(root, plan_path, apply_now, nonce, json_mode):
         "wf 维护组处置预览（未写入任何文件）",
         f"目标：{preview['target_root']}",
         f"回执：{preview['receipt_operation']}（result={preview['receipt_result']}）",
-        f"当前写权：state={preview['writer_state']}（回写只改 disposition，不动 holder/代次）",
+        f"当前维护持有：state={preview['writer_state']}（回写只改 disposition，不动 holder/代次）",
         f"回执路径：{len(preview['receipt_paths'])} 项",
         f"处置：{json.dumps(preview['disposition'], ensure_ascii=False, sort_keys=True)}",
         "写入范围：仅该回执的 disposition 字段",

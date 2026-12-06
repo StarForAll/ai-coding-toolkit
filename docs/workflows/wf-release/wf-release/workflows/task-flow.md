@@ -1,7 +1,7 @@
 # 任务流程（task-flow）
 
 > 单个任务的四阶段：Plan → Execute → Check → Finish。步骤标 `[required · once|repeatable]`，
-> required 不允许附理由跳过；**`control.*` 标题里的 `[required]` 只表示留痕义务，不参与任何门禁、缺了不阻断写入**（见 session-flow），不要把它当开工/归档前置。once 只在产物仍有效且完成判据满足时复用。
+> required 不允许附理由跳过；**`control.*` 标题里的 `[record]` 只表示留痕建议，不参与任何门禁、缺了不阻断写入**（见 session-flow），不要把它当开工/归档前置。once 只在产物仍有效且完成判据满足时复用。
 > 本文件是发行资产（随升级覆盖，本地修改按偏离保护）；enforcement 行登记每步的执行/检查面。
 
 ## 一、任务级 required 步骤
@@ -96,7 +96,7 @@
 
 ## 二、控制步骤（scope=control，due=operation_end）
 
-### control.task.create [required · repeatable]
+### control.task.create [record · repeatable]
 
 - 时点：task-new 动作结束
 - enforcement: `wflib/tasks.py::cmd_task_new`（会话侧车单一 task.create 父动作）
@@ -108,53 +108,35 @@
   多会话并行是常态（2026-12-04 人裁）：建控制记录与开工都**不**按其他对象的保留 WIP 阻断，
   本任务只按自己的批准触碰面核对。
 
-### control.task.transition [required · repeatable]
+### control.task.transition [record · repeatable]
 
 - 时点：每次状态/阶段迁移结束
 - enforcement: `wflib/tasks.py::cmd_task_start` / `cmd_task_replan` / `cmd_task_resume`
 - 动作：迁移到 Execute 或 Plan；首次开工写 `entry_snapshot` 与 `baseline_head`，再入保留原基线。
 - 出口：批准缺失 `WF_APPROVAL_MISSING`；门禁缺项按其码返回；越界 `WF_SCOPE_VIOLATION`。
 
-### control.task.attribute [required · repeatable]
+### control.task.attribute [record · repeatable]
 
 - 时点：归属裁决动作结束
 - enforcement: `wflib/tasks.py::cmd_task_attribute`
 - 动作：绑定该对象的会话按证据把未归属提交裁决给本任务（证据由入口按记录核对，不由 AI 自证；证据冲突或要改验收/承诺时才交人）；一个提交至多归属一个任务。
 - 出口：提交不存在 → `WF_HISTORY_UNRESOLVED`；trailer 冲突 → `WF_SEMANTIC_DECISION`。
 
-### control.task.quarantine [required · repeatable]
-
-- 时点：把开工后新出现、未跟踪、不在批准触碰面的临时路径移出工作区后
-- enforcement: `wflib/tasks.py::cmd_task_quarantine`
-- 动作：移动到 `.wf/.runtime/quarantine/<时间>/`（移动不是删除，文件保留、可恢复）；随后重跑 Check。
-- 出口：路径已跟踪/开工前已存在/在批准触碰面内 → `WF_RECORD_INVALID`；有交付价值的走扩面/排除。
-
-### control.task.isolate [required · repeatable]
-
-- 时点：任务因**框架缺陷**无法完成、进入可恢复隔离态或解除隔离后
-- enforcement: `wflib/tasks.py::cmd_task_isolate`
-- 动作：写/清 `task.isolated` 标记（`status` 仍为 `in_progress`，**不是终态**）。
-  进入需三要素齐备：阻塞源证据（指名的框架对象 + 症状）、偏离补丁已导出到**项目树外**、人的决定
-  `choice=隔离`；解除用 `--release --decision`（人签 `choice=解除隔离`）。
-- 出口：缺证据/补丁在项目内/无决定 → `WF_SEMANTIC_DECISION` 或 `WF_PATH_INVALID`；
-  隔离态下正常归档 → `WF_SEMANTIC_DECISION`（两个出口：解除隔离后按正常流程，或 `task-abandon` 异常归档）。
-  修框架仍走 `export-deviations → 源仓库 → 发版 → upgrade`，本步骤**不**放开框架资产写入。
-
-### control.baseline.apply [required · repeatable]
+### control.baseline.apply [record · repeatable]
 
 - 时点：基线/配置成组应用结束
 - enforcement: `wflib/tasks.py::cmd_baseline_apply`
 - 动作：按人审提案成组写活文件与配置；应用后重新核验检查有效性。
 - 出口：提案缺项 → `WF_SEMANTIC_DECISION`；路径越界 → `WF_PATH_INVALID` / `WF_SCOPE_UNRESOLVED`。
 
-### control.task.retrospect [required · repeatable]
+### control.task.retrospect [record · repeatable]
 
 - 时点：复盘记录结束
 - enforcement: `wflib/tasks.py::cmd_task_retrospect`（同一 action 写 `task.retrospective` 与 completed 回执）
 - 动作：记录触发事实引用、结论与是否必需；可选复盘记 `required=false`，不进入门禁。
 - 出口：结论缺失 → `WF_SEMANTIC_DECISION`。
 
-### control.task.check [required · repeatable]
+### control.task.check [record · repeatable]
 
 - 时点：Check 动作结束
 - enforcement: `wflib/tasks.py::cmd_task_check`（五步由 `wflib/check.py::run_check_scope` / `run_check_execute` / `run_check_finish` 执行）
@@ -167,7 +149,7 @@
 - 出口：五步任一失败按其码返回，不写可 pass 的结果；契约未兑现 → `WF_SEMANTIC_DECISION`（列出缺哪类），
   单次运行只回报运行事实（退出码/日志/身份摘要），不据此判 pass。
 
-### control.task.pause [required · repeatable]
+### control.task.pause [record · repeatable]
 
 - 时点：暂停动作结束
 - enforcement: `wflib/tasks.py::cmd_task_pause`
@@ -175,23 +157,25 @@
 - 出口：写权不再是前置（2026-12-04 人裁）：任何会话都能暂停/恢复自己绑定的对象；
   真正的出口是暂停态本身（`WF_SEMANTIC_DECISION`）与内容/前置已变（复评或回 Plan）。
 
-### control.session.stop [required · repeatable]
+### control.session.stop [record · repeatable]
 
 - 时点：收工动作结束
 - enforcement: `wflib/tasks.py::stop_work`
 - 动作：人给一个去向（commit/keep/reverse/transfer）后记录真实 WIP 并暂停。
 - 出口：去向未落实 → `WF_WORKSPACE_UNRESOLVED`；无提交授权 → `WF_COMMIT_NOT_AUTHORIZED`。
 
-### control.task.archive [required · repeatable]
+### control.task.archive [record · repeatable]
 
 - 时点：归档动作结束（含提交步骤）
 - enforcement: `wflib/tasks.py::cmd_archive`
 - 动作：预检 → 写终态 → 移动目录 → 授权提交 → 只读核对；`persist_pending` 表示提交尚未完成。
   replan 后重开工会把本会话已写、未提交的交付记成 `preexisting`；归档时用 `--draft --include-preexisting` 接手（保护用户未提交工作，不是判错）。若只是验证命令/包标记的机械修正，入口提议的 complex 可用 `plan.downgrade` + 人签说明“验收语义未变”。
-  提交前核另一个在途任务是否也把**同一路径**列为待交付（三重交集：本任务交付 ∩ 对方待交付 ∩ 对方批准面）：命中须由人用 `--accept-overlap --quote <人的原话>` 确认；不加宽到单边越面写入（对方 Check 的职责）；其他受控 wf 任务的提交只作 `other_task_commits` 事实，不按外部提交逐条取证。
+  提交前把另一个在途任务的**同一路径**待交付情况作为 `touch_overlap` 事实回显；不阻断归档，
+  也不把单边越面写入当成冲突（那是对方 Check 的职责）。其他受控 wf 任务的提交只作
+  `other_task_commits` 事实，不按外部提交逐条取证。
 - 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`；触碰面相交按 `touch_overlap` 事实由人/AI 判断。
 
-### control.task.abandon [required · repeatable]
+### control.task.abandon [record · repeatable]
 
 - 时点：单任务放弃动作结束
 - enforcement: `wflib/tasks.py::cmd_task_abandon`

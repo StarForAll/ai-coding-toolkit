@@ -148,7 +148,13 @@ def iter_runs(root):
         if not name.endswith(".json"):
             continue
         path = os.path.join(directory, name)
-        found.append((records.load_json(path), path))
+        try:
+            record = records.load_json(path)
+        except records.RecordInvalid:
+            # 无关实例记录损坏只影响它自己；调用方拿到 (None, path) 后按“未知”
+            # 跳过，不得让普通任务的归属反查被一个坏文件全局阻断（§1.1）。
+            record = None
+        found.append((record, path))
     return found
 
 
@@ -1434,15 +1440,9 @@ def prepare(ctx, args):
                                    **({"path": written, "written": written} if written else {}),
                                    "note": "草稿只读；object_digest 随 scope_paths 变化，改范围须重出草稿"})
     authorization_entries = _prepare_authorization(ctx, args, workflow_id, definition_rel)
-    existing_binding = session_mod.load_binding(ctx.root, key)
-    if existing_binding:
-        raise DefinitionError("WF_BINDING_MISMATCH", {
-            "reason": "准备通道只给未绑定会话；本会话已绑定对象",
-            "bound": existing_binding.get("object"),
-            "exits": ["已绑定会话要改定义：走其已批准任务范围（回 Plan 重新批准）",
-                      "确需准备另一份定义：新开宿主聊天/终端后走准备通道；或走已批准任务的 Plan 范围"
-                      "（宿主标识下 `enable --new-session` 会被拒）"],
-        })
+    # Binding is a default pointer, not a permission: a session may prepare a
+    # definition while it also has a task/run pointer. Preparation has its own
+    # human scope authorization; the pointer stays untouched.
     with lock.acquire(ctx.root, holder_hint=f"definition prepare {workflow_id}"):
         # 先判写权，再在任何 writer 写入（含判死复位）之前核准备授权：
         # 无法复位的 busy（held/recovering）直接按既有出口报告，不碰 writer；
@@ -1973,21 +1973,44 @@ def create(ctx, args):
     with lock.acquire(ctx.root, holder_hint="run create"):
         record = ctx.writer() or {}
         pending = record.get("action") or {}
+        _input_digest = records.plain_digest(creation.get("inputs") or {})
         if (pending.get("kind") == "run.create" and pending.get("state") != "done"
-                and (record.get("holder") or {}).get("id") == key):
+                and (record.get("holder") or {}).get("id") == key
+                and _run_creation_matches(pending, digest, _input_digest)):
             # 2026-12-04 盲审 F2：未结案意图只挡**它自己的主人**；别人的残留不阻断本会话建对象
-            return _resume_run_create(ctx, key, session, record, pending, text)
-        if session_mod.load_binding(ctx.root, key):
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "session already bound",
-                                   "object": (session_mod.load_binding(ctx.root, key) or {}).get("object")},
-                                  next_="继续当前对象；要开新实例：完成/放弃当前对象后"
-                                        "用 `wf enable --new-session` 在同边界换新会话（真正并行才另开终端）")
+            return _resume_run_create(ctx, key, session, pending, text)
+        # Binding is a default pointer, not a creation permission: a session bound
+        # to a task may create an instance (pointer moves to the new run; old binding
+        # stays as history). But a session already pointed at a run must not create
+        # a second one on re-entry — that is the idempotency guard, not ownership.
+        _binding_now = session_mod.load_binding(ctx.root, key) or {}
+        _bound_obj = (_binding_now.get("object") or {})
+        if _bound_obj.get("kind") == "run":
+            _bound_run = load_run(ctx.root, str(_bound_obj.get("id")))
+            if isinstance(_bound_run, dict) and _bound_run.get("terminal") is None:
+                _same_inputs = ((_bound_run.get("definition") or {}).get("digest") == digest
+                                and records.plain_digest(_bound_run.get("inputs") or {})
+                                == _input_digest)
+                if _same_inputs:
+                    raise DefinitionError("WF_BINDING_MISMATCH",
+                                          {"reason": "same creation input already points at an in-flight run; refusing duplicate",
+                                           "object": _bound_obj,
+                                           "exits": ["继续/收尾当前实例后用 `task-new`/`bind` 选择对象",
+                                                     "真正并行实例请另开执行边界"]},
+                                          next_="同一创建输入已有在途实例；先收尾或换对象，不重复建实例")
+                # 不同定义/输入：人显式批准的是另一个实例，允许创建并移动指针。
         # 2026-12-04 人裁：建实例不看其他对象的保留 WIP。
         # 2026-12-05（写权降级批 1）：本会话的创建意图记进**侧车**（与 task-new 同形）。
         # 此前只有"写权记录上的 action"一条载体：他人持有/交接中间态时意图无处可存，
         # 中断即丢，且收尾会覆盖他人的 action。
         _pending_run = session_mod.load_pending_action(ctx.root, key) or {}
+        if _pending_run.get("kind") == "run.create":
+            if _run_creation_matches(_pending_run, digest, _input_digest):
+                # 同一意图：按原意图续做，不能再生成新 id 撞自己的快照。
+                return _resume_run_create(ctx, key, session, _pending_run, text)
+            # 不同定义/输入：旧的半成品不是本次请求；清掉侧车意图，按新请求建实例。
+            # 旧快照可能留下，但不会冒充本次创建（run id 不同）。
+            session_mod.clear_pending_action(ctx.root, key)
         _pending_targets = {item.get("kind"): item.get("id")
                             for item in _pending_run.get("targets") or [] if isinstance(item, dict)}
         run_id = (str(_pending_targets.get("run") or "")
@@ -2115,7 +2138,18 @@ def _advance_run_create(ctx, key, session, action, text, creation,
     )
 
 
-def _resume_run_create(ctx, key, session, record, action, text):
+def _run_creation_matches(action, definition_digest, inputs_digest):
+    """A pending run.create intent belongs to this request only if both the
+    definition and the approved inputs match. Comparing inputs alone would
+    collapse two different workflows with empty/equal inputs into a duplicate.
+    """
+    targets = {item.get("kind"): item.get("id") for item in action.get("targets") or []
+               if isinstance(item, dict)}
+    return (targets.get("definition-digest") == definition_digest
+            and (action.get("inputs") or {}).get("inputs_digest") == inputs_digest)
+
+
+def _resume_run_create(ctx, key, session, action, text):
     """按**原意图**续做：目标取自 action.targets，定义字节若已变则拒（快照不可重建）。"""
     targets = {item.get("kind"): item.get("id") for item in action.get("targets") or []
                if isinstance(item, dict)}
@@ -2135,7 +2169,7 @@ def _resume_run_create(ctx, key, session, record, action, text):
                     "degraded": True}
     # 续做分支：授权取证在原始意图里（`inputs.creation` 是固定输入，授权另存 inputs.authorization）
     resumed_authorization = (action.get("inputs") or {}).get("authorization")
-    return _advance_run_create(ctx, key, session, record, action, text, creation,
+    return _advance_run_create(ctx, key, session, action, text, creation,
                                workflow_id, digest, targets.get("instance"),
                                resumed_authorization)
 
