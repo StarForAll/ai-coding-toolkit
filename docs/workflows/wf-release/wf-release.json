@@ -272,7 +272,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:c47e3033b347678f8b21023b188f822e4b2aab76820c792d8b15556506395d7a",
+      "digest": "sha256:8f0cc7ba1c7a29f7a00b217b214cb9518f3df82da8c94606c764e97e9eb30847",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -802,7 +802,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:18a47bf06943485038a549526ae40cde1e09a48f722876ff5df9c94808250bad",
+    "rules_digest": "sha256:e98a0aee33d6fb4abbcc368159d37fc4e35536fda06f58f187399cf264c0880d",
     "systems": [
       "linux"
     ],
@@ -1530,5 +1530,5 @@
       }
     ]
   },
-  "version": "0.0.41"
+  "version": "0.0.42"
 }
