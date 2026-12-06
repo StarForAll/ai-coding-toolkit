@@ -1797,3 +1797,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 435: wf 0.0.43 事实修正与单写者收敛
+<!-- trellis-session: v=2 fp=2f83cd2804deeae9 -->
+
+**Date**: 2026-12-06
+**Task**: wf 0.0.43 事实修正与单写者收敛
+**Branch**: `main`
+
+### Summary
+
+收敛绑定指针；固定提交身份与 seen 绑定；删除 quarantine/isolate 独立状态；归档 preexisting 两档提交；run.create 按定义+输入判重；iter_runs 容错坏记录；同步设计稿/机制稿/spec §18 与回归；T0/全量 runner/design/doc/skills 全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d8a3a124` | fix(wf): 收敛绑定指针并修正归档/实例事实 |
+
+### Status
+
+[OK] **Completed**
