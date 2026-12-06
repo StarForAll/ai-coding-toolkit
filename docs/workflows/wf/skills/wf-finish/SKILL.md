@@ -42,8 +42,9 @@ user-invoked: true
    `wf-continue`「复杂任务审查」）、材料身份状态（`review-status` facts 的 `materials.state`
    与判定 facts 的 `materials_state`：非 `fixed` 的 pass 按弱证据对待——结论有效、证据强度如实报）、
    知识处置状态、待提交路径、`archive --draft` 的 `preexisting_in_scope`（开工前已存在的面内未提交路径：
-   单独标来源，不把它说成本次交付；默认只作 `preexisting_suggested_entry`、**不**纳入提交，
-   要接手须显式 `--include-preexisting` 重新出草稿或把建议条目加入 `commits`）、`spec_stale`（已读但过期/extracted 的 spec：逐条说影响，
+   单独标来源，不把它说成本次交付；内容已变的路径（含本任务修复）默认进 commits，人的原改动
+   会一并提交（文件粒度不可拆，授权里说明）；内容未变只作 `preexisting_suggested_entry`，
+   要接手须显式 `--include-preexisting` 或把建议条目加入 `commits`）、`spec_stale`（已读但过期/extracted 的 spec：逐条说影响，
    由人决定是否收工）`deferred_suggestions`（主会话复核未核实的非阻塞建议：
    逐条列出 round/slot/finding_id，由人决定是否接受为遗留，并把接受/拒绝的结论写进 finish 决定的 reason——
    该清单没有独立决定字段，reason 是它的落点），以及当前生效的放行清单
@@ -62,11 +63,10 @@ user-invoked: true
 3. `archive --task <id> --decision <decision.json>`。
 4. 正常归档持久化成功后，入口自动完成记录处置（对象已到合法终态）；`write_release` 只作事实，会话写权已退役，没有释放动作可做，也不影响已完成的归档。
 
-## 隔离态不是完成
+## 框架缺陷不是完成
 
-`facts.task.isolated` 非空时**不要走正常归档**：任务因框架缺陷被隔离，`archive` 会以
-`WF_SEMANTIC_DECISION` 拒绝并给出两个出口——解除隔离（人签）或 `task-abandon`（异常归档）。
-把它们如实呈现给人，不要替人选，也不要把它当"已完成待收工"。
+旧记录带 `legacy_isolated` 时只作历史事实：先按 `wf-continue`「框架把任务卡死时」暂停、
+登记证据与去向；不要把它当"已完成待收工"，也不要据此正常归档。
 
 ## 出口
 

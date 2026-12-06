@@ -100,7 +100,7 @@ class RuntimeWithoutSystemCommandTest(unittest.TestCase):
         result = self._run(str(self.project / ".wf/bin/wf.py"), "status", "--json")
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertEqual(payload["code"], "WF_OK")
-        self.assertEqual(payload["facts"]["writer_state"], "idle")
+        self.assertEqual(payload["facts"]["writer_record"]["status"], "ok")
 
     def test_local_repair_entry_runs_without_the_system_command(self):
         result = self._run(str(self.project / ".wf/bin/repair.py"), "--json")

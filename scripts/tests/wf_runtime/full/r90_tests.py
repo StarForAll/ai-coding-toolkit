@@ -51,12 +51,12 @@ facts = (payload or {}).get("facts") or {}
 task_id = facts.get("task_id")
 rec("R93 A 建任务并绑定", "WF_OK 且回显 task_id", f"{task_id}",
     rc == 0 and bool(task_id))
-rc_b, payload_b, _ = wf(["bind", "--task", task_id, "--takeover", "--quote", "人决定接管（测试）", "--json"], sid="sess-R93-B")
+rc_b, payload_b, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-R93-B")
 # 会话写权已退役：换手用 bind --takeover（旧绑定留档），不交换 key/代次。
-rec("R93 B 用 bind --takeover 接管同一任务", "WF_OK",
+rec("R93 B 直接 bind 同一任务", "WF_OK",
     (payload_b or {}).get("code"), rc_b == 0)
 wf(["task-pause", "--task", task_id, "--reason", "让位", "--json"], sid="sess-R93-B")
-rc_b2, payload_b2, _ = wf(["bind", "--task", task_id, "--takeover", "--quote", "人决定接管（测试）", "--json"], sid="sess-R93-A")
+rc_b2, payload_b2, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-R93-A")
 rec("R93 暂停后 A 可直接接续同一任务", "WF_OK", (payload_b2 or {}).get("code"), rc_b2 == 0)
 rc_a2, payload_a2, _ = wf(["task-resume", "--task", task_id, "--json"], sid="sess-R93-A")
 rec("R93 A 恢复推进（无代次闸）", "WF_OK",

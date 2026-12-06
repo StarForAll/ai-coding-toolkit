@@ -71,8 +71,8 @@ clean()
 task1, gen1, dir1 = make_task("R67 写权实例", "sess-M1")
 rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": gen1},
                     "sess-M1", instance_id="ffffffffffffffffffffffffffffffff")
-rec("1 绑定拒绝错误实例标识", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_BINDING_MISMATCH")
+rec("1 绑定接受错误实例标识（只作事实）", "WF_OK", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wf(["status", "--json"], {"generation": gen1}, "sess-M1",
                     instance_id=wfdrive._binding_instance("sess-M1"))
 rec("1b 本会话按正确实例标识可读当前绑定", "WF_OK 且 position.task_id 指向该任务",

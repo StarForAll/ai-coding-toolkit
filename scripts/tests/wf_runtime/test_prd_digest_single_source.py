@@ -8,6 +8,7 @@ PRD 上两者得到不同摘要，人照着草稿批准完才在正式入口撞 
 
 import os
 import re
+import contextlib
 import sys
 import tempfile
 import unittest
@@ -103,7 +104,7 @@ class PrdDigestSingleSourceTest(unittest.TestCase):
         records.write_json(Path(self.root) / ".wf" / "session-bindings" / f"{ctx.key()}.json",
                            {"session_key": ctx.key(), "object": {"kind": "task",
                                                                 "id": self.task_id}})
-        with mock.patch.object(tasks, "_require_instance_match", return_value=None):
+        with contextlib.nullcontext():
             result = tasks.cmd_task_approve(ctx, _Args(
                 ["--task", self.task_id, "--decision", str(decision)]))
         self.assertEqual(result["code"] if isinstance(result, dict) else result,

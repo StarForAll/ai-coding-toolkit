@@ -215,29 +215,10 @@ class SpecRuleFrontmatterPreviewTest(unittest.TestCase):
         self.assertFalse([p for p in classified["new_since_start"] if "check-logs" in p])
         self.assertIn("src/a.py", classified["buckets"]["e"])
 
-    def test_quarantine_moves_transient_without_deleting(self):
-        import os
-        import subprocess
-        import tempfile
-        from wflib.tasks import quarantine_transient_paths
-        root = tempfile.mkdtemp()
-        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-        with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as handle:
-            handle.write("x")
-        subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
-        subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a",
-                        "commit", "-qm", "init"], cwd=root, check=True)
-        with open(os.path.join(root, "scratch.txt"), "w", encoding="utf-8") as handle:
-            handle.write("tmp")
-        task = {"entry_snapshot": {"preexisting_digests": {}}, "plan": {"touch_paths": []}}
-        moved, problems, destination = quarantine_transient_paths(root, task, ["scratch.txt"])
-        self.assertEqual(moved, ["scratch.txt"])
-        self.assertEqual(problems, [])
-        self.assertFalse(os.path.exists(os.path.join(root, "scratch.txt")))
-        self.assertTrue(os.path.exists(os.path.join(root, destination, "scratch.txt")))
-        _moved, problems, _dest = quarantine_transient_paths(root, task, ["README.md"])
-        self.assertTrue(problems)
-
+    def test_quarantine_helper_is_removed(self):
+        # 2026-12-06：task-quarantine 没有门禁消费者；unattributed_new 只作事实。
+        from wflib import tasks
+        self.assertFalse(hasattr(tasks, "quarantine_transient_paths"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,7 +47,7 @@ user-invoked: true
      `run create --authorization <人的创建授权>`；已有实例换到新会话接续用 `bind --run <id>`。
      实例的首次绑定由 `run create` 完成。
    - **交接留痕**：不需要 key / begin / accept / cancel。旧会话保存进度并暂停；接收方直接
-     `bind --task <id>`（在途对象用 `bind --takeover --quote <人的原话>`）。旧 `recovering` 记录只作历史事实，
+     `bind --task <id>`（绑定只是指针，随时可换；旧绑定留档）。旧 `recovering` 记录只作历史事实，
      `status` 会报 `legacy_handover`，需要清理时 `wf repair`。
 4. 会话写权已退役：没有 `writer release` 可做；`.wf/writer.json` 只作诊断/维护回执，不阻断写入。
 5. **自动模式下不手写 session 信封**：直接 `enable`（JSON 输出按需），身份由执行边界派生
@@ -72,7 +72,7 @@ user-invoked: true
    （`.wf/preparations/<id>.json`）。准备通道**不持写权**（2026-12-05 退役）；
    别的会话持有写权记录也不阻断准备。**没有授权就停在需人决策**（不会写一条自报 `source=human` 的记录）；
    定义还不存在时也可以先跑这一步固定范围（校验必然不过，准备记录照常保留为草稿）。
-   **准备通道只给未绑定会话**：已绑定对象（含实例内任务）要改定义，走其已批准任务的 Plan 范围，不借准备通道改绑。
+   **准备通道不要求未绑定**：绑定只是默认指针，不阻止起草定义；准备范围仍由独立的人签授权限定。
    准备会话丢失（终端关闭/宿主会话不可续）时，按 `instance-flow` 的出口直接在新会话重入 `definition prepare` 接续；准备记录按会话隔离，不需要 `wf repair` 复位写者。
 2. **在已授权的范围内起草** `.wf/user-workflows/<workflow-id>.md`：唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 `json` 块。
    机制会拒的（`WF_DEFINITION_INVALID`，按 `problems[].stage` 顺序修）：结构/schema、id 重复与保留前缀

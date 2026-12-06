@@ -13,7 +13,7 @@
   并登记该路径的准备范围（准备记录为本会话侧事实）；起草/校验定义并保存校验结果与待决项；
   同范围重跑复用已签授权，改范围须新签；定稿后 `prepare --end` 或直接 `run create` 收口准备记录——`--end` 要求
   范围内未提交路径已由人提交/移走，或按 `retain` 记风险与待处置项保留草稿（准备通道不授权提交）。
-- 出口：缺授权 → `WF_SEMANTIC_DECISION`（给 `--authorization-draft` 骨架）；已绑定会话调用 → `WF_BINDING_MISMATCH`（准备通道只给未绑定会话）；未处置编辑就结束 → `WF_WORKSPACE_UNRESOLVED`；静校失败 → `WF_DEFINITION_INVALID`。
+- 出口：缺授权 → `WF_SEMANTIC_DECISION`（给 `--authorization-draft` 骨架）；未处置编辑就结束 → `WF_WORKSPACE_UNRESOLVED`；静校失败 → `WF_DEFINITION_INVALID`。
   **准备会话丢失**（终端关闭/宿主会话不可续）时，准备记录仍按 `session_key` 归属旧会话：
   直接在新会话重入 `definition prepare`——准备通道不持写权（2026-12-05 会话写权退役），
   重入即把记录转属本会话并接续；准备记录与草稿保留。旧记录损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。

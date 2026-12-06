@@ -80,21 +80,21 @@ class ReviewWriteScopeTest(unittest.TestCase):
             return exc.code
         return None
 
-    def test_unbound_session_rejected(self):
-        self.assertEqual(self._code(), "WF_BINDING_MISMATCH")
+    def test_unbound_session_allowed(self):
+        self.assertIsNone(self._code())
 
-    def test_bound_to_other_task_rejected(self):
+    def test_bound_to_other_task_allowed(self):
         self._make_task(OTHER_TASK)
         self._bind("task", OTHER_TASK)
-        self.assertEqual(self._code(), "WF_BINDING_MISMATCH")
+        self.assertIsNone(self._code())
 
     def test_bound_to_same_task_allowed(self):
         self._bind("task", TASK_ID)
         self.assertIsNone(self._code())
 
-    def test_instance_id_mismatch_rejected(self):
+    def test_instance_id_mismatch_allowed(self):
         self._bind("task", TASK_ID)
-        self.assertEqual(self._code(_Ctx(self.root, instance_id="inst-other")), "WF_BINDING_MISMATCH")
+        self.assertIsNone(self._code(_Ctx(self.root, instance_id="inst-other")))
 
     def test_review_commands_are_wired_to_the_gate(self):
         """门禁在**命令入口**：launch/import/decide 走 `_review_command`，

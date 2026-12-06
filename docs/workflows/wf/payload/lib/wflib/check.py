@@ -144,11 +144,12 @@ def workflow_snapshot_digest(ctx, task):
             from . import runs as runs_mod0
             from . import tasks as tasks_mod0
 
-            for _rid, run in runs_mod0.iter_runs(ctx.root):
+            for run, path in runs_mod0.iter_runs(ctx.root):
                 if not isinstance(run, dict) or run.get("terminal") is not None:
                     continue
-                if tasks_mod0._task_in_run(task, task.get("id"), run.get("id"), run, ctx.root):
-                    run_id = run.get("id")
+                candidate = str(run.get("id") or os.path.basename(path)[:-5])
+                if tasks_mod0._task_in_run(task, task.get("id"), candidate, run, ctx.root):
+                    run_id = candidate
                     break
         except Exception:
             run_id = None
@@ -2190,10 +2191,11 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                 from . import runs as runs_mod3
                 from . import tasks as tasks_mod3
 
-                for _rid, run in runs_mod3.iter_runs(ctx.root):
+                for run, path in runs_mod3.iter_runs(ctx.root):
                     if not isinstance(run, dict) or run.get("terminal") is not None:
                         continue
-                    if tasks_mod3._task_in_run(task, task.get("id"), run.get("id"), run, ctx.root):
+                    candidate = str(run.get("id") or os.path.basename(path)[:-5])
+                    if tasks_mod3._task_in_run(task, task.get("id"), candidate, run, ctx.root):
                         is_instance = True
                         break
             except Exception:
@@ -2228,7 +2230,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "由人裁决归属并留痕（`judgments add` kind=归属，`outcome=applied` 只留痕；"
                                      "`escalated` 会进待决并在归档口阻断）：裁决只决定由谁处置，"
                                      "仍走上一出口把该路径移出登记",
-                                     "持有方会话已不在（终端关闭/会话结束）：用 `bind --takeover` 接管该任务"
+                                     "持有方会话已不在（终端关闭/会话结束）：直接 `bind --task <id>` 接管该任务（绑定只是指针）"
                                      "（旧绑定留档）后按上一出口处置该路径；绑定历史不明确时 `wf repair` 核对",
                                      "WIP 登记残留仍须按上一出口处置"]))
     # 基线正文的模板占位是空壳：治理块齐全也不等于基线可用（终审 P3-4）。

@@ -81,12 +81,12 @@ wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1"
 # ---- 1. bind 缺失实例标识 → 需人裁决 ----
 rc, payload, _ = wfdrive.run(["bind", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1",
                              instance_id="", show=False)
-rec("1 bind 缺实例标识被拒", "WF_IDENTITY_UNRESOLVED 或 WF_RECORD_INVALID",
-    (payload or {}).get("code"), (payload or {}).get("code") in ("WF_IDENTITY_UNRESOLVED", "WF_RECORD_INVALID"))
+rec("1 bind 缺实例标识仍可写（只作事实）", "WF_OK",
+    (payload or {}).get("code"), (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wfdrive.run(["bind", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1",
                              instance_id="ffffffffffffffffffffffffffffffff", show=False)
-rec("1b bind 实例不符被拒", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_BINDING_MISMATCH")
+rec("1b bind 实例不符仍可写（只作事实）", "WF_OK", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wf(["bind", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1")
 rec("1c bind 正常携带可接续", "WF_OK", (payload or {}).get("code"), rc == 0)
 

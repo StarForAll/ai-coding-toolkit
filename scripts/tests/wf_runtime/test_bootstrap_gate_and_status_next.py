@@ -302,7 +302,7 @@ class HandoverNextTextTest(unittest.TestCase):
     def test_receiver_gets_legacy_takeover(self):
         handover, for_me, text = cli.handover_next_text(self._record(), "receiver-key")
         self.assertFalse(for_me)
-        self.assertIn("bind --takeover", text)
+        self.assertIn("bind --task <id>", text)
         self.assertNotIn("writer-handover", text)
         self.assertIn("from", handover)
 
@@ -310,7 +310,7 @@ class HandoverNextTextTest(unittest.TestCase):
         for key in ("initiator-key", "receiver-key", "someone-else"):
             _, for_me, text = cli.handover_next_text(self._record(), key)
             self.assertFalse(for_me)
-            self.assertIn("bind --takeover", text)
+            self.assertIn("bind --task <id>", text)
 
     def test_non_recovering_has_no_next(self):
         _, for_me, text = cli.handover_next_text({"state": "held", "holder": {}}, "k")

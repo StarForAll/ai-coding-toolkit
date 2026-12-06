@@ -126,8 +126,11 @@ def check():
 
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "one-task", "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
-    if (payload or {}).get("code") != "WF_BINDING_MISMATCH":
-        raise H.TargetFailure(f"已绑定实例的会话仍可用准备通道：code={(payload or {}).get('code')}")
+    # 绑定只是默认指针，不再阻断准备通道；同范围已有准备授权时直接复用（WF_OK）。
+    if (payload or {}).get("code") == "WF_BINDING_MISMATCH":
+        raise H.TargetFailure("已绑定实例的会话仍被准备通道按绑定拒绝")
+    if rc != 0:
+        raise H.TargetFailure(f"已绑定会话复用准备授权失败：code={(payload or {}).get('code')}")
 
     rc, payload = H.cli(project, ["run", "advance", "--run", run_id, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})

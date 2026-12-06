@@ -1,12 +1,7 @@
-"""`write_scope` 的实例/绑定门禁（2026-12-05，写权降级批 1）。
+"""`write_scope` 的实例/环境门禁（2026-12-06 收敛）。
 
-背景：`write_scope` 是实例归属与冻结的**唯一**门禁。`writer.json` 状态机删除后，
-`require_held_for` 的 run 分支不再存在——本文件把那七项门禁固定成有断言的事实，
-防止删除时静默丢掉真门禁。
-
-七项（顺序同实现）：
-1 绑定存在        2 实例归属        3 结案冻结        4 暂停冻结
-5 终态            6 游标聚焦        7 实例标识匹配
+绑定是指针，不是写入许可；实例标识只作事实。仍保留的门禁是平台可用、任务存在、
+实例归属/结案/暂停/终态/游标——这些是执行顺序事实，不是会话所有权。
 
 每条都是**正例 + 反例**：正例证明合法路径仍放行，反例证明该门禁真的在拦。
 """
@@ -109,9 +104,9 @@ class WriteScopeGatesTest(unittest.TestCase):
         self.fail(f"write_scope 未拒绝（expected {expected_code}）")
 
     # -- 门禁 1：绑定存在 ---------------------------------------------------
-    def test_gate1_no_binding_rejected(self):
+    def test_gate1_no_binding_allowed(self):
         self._task()
-        self._rejected("WF_BINDING_MISMATCH")
+        self.assertEqual(self._scope(), ("task", None))
 
     def test_gate1_task_bound_ok(self):
         self._task()
@@ -119,11 +114,11 @@ class WriteScopeGatesTest(unittest.TestCase):
         self.assertEqual(self._scope(), ("task", None))
 
     # -- 门禁 2：实例归属 ---------------------------------------------------
-    def test_gate2_task_not_in_run_rejected(self):
-        self._task(run_id="some-other-run")          # 不属于该实例
+    def test_gate2_task_not_in_run_reports_history(self):
+        self._task(run_id="some-other-run")          # 记录不存在
         self._run()
         self._bind(kind="run", obj_id=RUN_ID)
-        self._rejected("WF_BINDING_MISMATCH")
+        self._rejected("WF_HISTORY_UNRESOLVED")
 
     def test_gate2_task_in_run_ok(self):
         self._task(run_id=RUN_ID)
@@ -159,27 +154,27 @@ class WriteScopeGatesTest(unittest.TestCase):
         self._bind(kind="run", obj_id=RUN_ID)
         self._rejected("WF_BINDING_MISMATCH")
 
-    # -- 门禁 7：实例标识匹配 -----------------------------------------------
-    def test_gate7_instance_id_differs_rejected(self):
+    # -- 实例标识：只作事实，不再阻断 ---------------------------------------
+    def test_gate7_instance_id_differs_allowed(self):
         self._task()
         self._bind(kind="task", obj_id=TASK_ID, instance_id="inst-other")
-        self._rejected("WF_BINDING_MISMATCH")
+        self.assertEqual(self._scope(), ("task", None))
 
-    def test_gate7_binding_lost_instance_id_rejected(self):
+    def test_gate7_binding_lost_instance_id_allowed(self):
         self._task()
         self._bind(kind="task", obj_id=TASK_ID, instance_id="")
-        self._rejected("WF_RECORD_INVALID")
+        self.assertEqual(self._scope(), ("task", None))
 
-    def test_gate7_request_lost_instance_id_rejected(self):
+    def test_gate7_request_lost_instance_id_allowed(self):
         self._task()
         self._bind(kind="task", obj_id=TASK_ID)
-        self._rejected("WF_IDENTITY_UNRESOLVED", ctx=_Ctx(self.root, instance_id=None))
+        self.assertEqual(self._scope(_Ctx(self.root, instance_id=None)), ("task", None))
 
-    # -- 绑定到别的任务 -----------------------------------------------------
-    def test_bound_to_other_task_rejected(self):
+    # -- 绑定到别的任务：指针可自由切换 -------------------------------------
+    def test_bound_to_other_task_allowed(self):
         self._task()
         self._bind(kind="task", obj_id="2026-dddddddddddddddddddddddddddddddd")
-        self._rejected("WF_BINDING_MISMATCH")
+        self.assertEqual(self._scope(), ("task", None))
 
 
 if __name__ == "__main__":

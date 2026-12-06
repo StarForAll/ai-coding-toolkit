@@ -30,7 +30,7 @@ GITIGNORE_MANAGED = {
 }
 
 STEP_LINE = re.compile(
-    r"^###\s+(?P<id>(?:task|control)\.[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*)\s+\[required\s+·\s+(?P<mode>once|repeatable)\]"
+    r"^###\s+(?P<id>(?:task|control)\.[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*)\s+\[(?:required|record)\s+·\s+(?P<mode>once|repeatable)\]"
 )
 ENFORCEMENT_LINE = re.compile(r"^-\s+`?enforcement`?\s*[:：]\s*(?P<value>.+)$")
 # enforcement 行里声明的 `module.py::symbol`（登记面指向不存在符号时，

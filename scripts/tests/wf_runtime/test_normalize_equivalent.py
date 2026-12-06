@@ -6,6 +6,7 @@
 
 import json
 import re
+import contextlib
 import sys
 import tempfile
 import unittest
@@ -93,7 +94,7 @@ class NormalizeEquivalentTest(unittest.TestCase):
         return ctx
 
     def _call(self, argv):
-        with mock.patch.object(tasks, "_require_instance_match", return_value=None):
+        with contextlib.nullcontext():
             return tasks.cmd_task_approve(self._ctx(), _Args(argv))
 
     def _approve(self):

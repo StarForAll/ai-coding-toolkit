@@ -64,15 +64,15 @@ rec("同一身份+同一实例标识（压缩后恢复）", "position.task_id �
     (payload or {}).get("position", {}).get("task_id") == task_id)
 
 rc, payload, _ = wf(["bind", "--task", task_id, "--json"], instance="0" * 32)
-rec("实例标识不符（标识丢失/复制）", "WF_BINDING_MISMATCH（绑定层拒绝，不静默改绑）",
+rec("实例标识不符（标识丢失/复制）", "WF_OK（实例标识只作事实，不阻断指针切换）",
     f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") in ("WF_BINDING_MISMATCH", "WF_IDENTITY_UNRESOLVED") and rc != 0)
+    (payload or {}).get("code") == "WF_OK" and rc == 0)
 
 rc, payload, _ = wf(["task-pause", "--task", task_id, "--reason", "V1 交接", "--json"])
 rec("暂停当前任务", "pass", (payload or {}).get("code"), rc == 0)
 
 # 会话写权已退役：暂停/就绪对象直接由新会话 bind，不需要 release 或代次。
-rc, payload, _ = wf(["bind", "--task", task_id, "--takeover", "--quote", "人决定接管（测试）", "--json"], sid="sess-B")
+rc, payload, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-B")
 rec("新会话按就绪对象 bind 接续", "pass 且绑定到原任务",
     f"{(payload or {}).get('code')} bound={(payload or {}).get('facts', {}).get('binding', {}).get('object')}",
     rc == 0 and ((payload or {}).get("facts", {}).get("binding", {}).get("object") or {}).get("id") == task_id)

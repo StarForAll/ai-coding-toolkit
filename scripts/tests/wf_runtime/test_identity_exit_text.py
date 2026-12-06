@@ -39,9 +39,9 @@ class IdentityExitTextTest(unittest.TestCase):
                 self.assertNotIn(bogus, self.source)
 
     def test_every_no_anchor_exit_uses_the_shared_constant(self):
-        """四处（identity 分支 / no execution boundary / roots 未知证据 / bind 侧）都必须引用它。"""
-        self.assertGreaterEqual(self.source.count("EXPLICIT_ENVELOPE_EXIT"), 5,
-                               "常量定义 1 处 + 出口引用至少 4 处")
+        """三处（identity 分支 / no execution boundary / roots 未知证据）都必须引用它。"""
+        self.assertGreaterEqual(self.source.count("EXPLICIT_ENVELOPE_EXIT"), 4,
+                               "常量定义 1 处 + 出口引用至少 3 处")
 
 
 if __name__ == "__main__":

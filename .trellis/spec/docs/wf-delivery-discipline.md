@@ -1168,22 +1168,23 @@ archive_persisted(root, task, lower_override=None) -> {persisted: bool, reason?:
 archive_unpersisted(root, task) -> bool          # 动作在途 或 Git 查证不通过
 
 # tasks.py —— 直达通道（都是入口包装，不新增状态/字段）
-_direct_approve(ctx, args)       # --approve --quote [--seen-digest]（仅轻量任务）
-_direct_archive(ctx, args)       # --commit-delivery --quote [--seen-paths]
-_direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason [--seen-digest] [--seen-plan-version]
+_direct_approve(ctx, args)       # --approve --quote --seen-digest（仅轻量任务；缺摘要改 draft）
+_direct_archive(ctx, args)       # --commit-delivery --quote --seen-paths（缺路径改 draft）
+_direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason --seen-digest --seen-plan-version
 ```
 
 ### 2. Contracts
 
 **写权（触发面 A）**
-- `writer.json` 的 `state`/`holder`/`generation` **不参与任何判定**；只经 `writer_record_facts()` 投影。
+- `writer.json` 的 `state`/`holder`/`generation` 是**已退役历史字段**，不参与任何判定；维护入口仍可写 legacy 字段，但只读容忍。
 - 缺记录、JSON 损坏、代次不可读、他人持有：全部只出事实，**不阻断** `bind`/`task-new`/`task-start`/`task-check`。
 - 唯一的写权动作是 `writer release`；它只拒绝"释放他人记录"。
 - 记录写入的互斥由 `.wf-lock` 保证，不由 writer 状态保证。
 
 **会话绑定（触发面 B）**
 - 解析次序（设计稿 §1.4，不得改写）：①宿主映射命中且 host 有附件 → 续用；②宿主映射命中但 host 无附件、边界上有在途会话 → `inflight_reuse`；③否则 `host_establish`；④无映射 → 锚点派生。
-- 同一会话身份只绑定一个对象；换对象用 `bind --takeover`（旧绑定留档，不核验原会话存活）。
+- 绑定是每会话的默认对象指针，不是写入许可；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。
+- 换对象直接 `bind --task`/`task-new`（旧绑定留档）；不再有 `--takeover`/`--quote`，也不因在途对象拒绝改指针。
 - 已归档但**未收口**（`archive_unpersisted`）的任务仍可被 `bind`，否则续做入口消失。
 
 **Check 范围比较（触发面 C）**
@@ -1197,8 +1198,8 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason [--seen-d
 - 归档先写终态、后做记录组提交；提交失败时记录"看起来已结束"，只有 Git 可达性查证能证明它没落库。
 
 **直达通道（触发面 D）**
-- 观察绑定：`--seen-digest`/`--seen-paths`/`--seen-plan-version` 给出时与当前值不符即拒；
-  未给出时入口在 facts 回显本次实际绑定的值。
+- 观察绑定：直连通道的 `--seen-digest`/`--seen-paths`/`--seen-plan-version` **必填**；与当前值不符即拒；
+  缺任一项一律改走 `--draft`。
 - 摘要核对与落盘必须用同一份字节：直批在草稿生成后重核 PRD 摘要，且草稿的 `object_digest` 必须等于核对过的那份。
 - **复杂任务不走直批**（design/implement 无法在答复时刻绑定人看过的那一份），出口是决定文件形态。
 - 直批不生成 `机械修订` 条目（避免普通重批误走等价链）。
@@ -1216,7 +1217,7 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason [--seen-d
 |---|---|
 | `writer.json` 缺失 / JSON 损坏 | `writer()` 返回 `{}`、`facts.status ∈ {missing,unreadable}`；业务写入照常 |
 | 他人持有写权 | `require_held` 返回合成 holder；不抛 `WF_WRITER_BUSY` |
-| `bind` 目标在途且无 `--takeover` | `WF_BINDING_MISMATCH`，**且旧绑定不被提前归档** |
+| `bind` 目标在途且无 `--takeover` | `WF_OK`（绑定只是指针；旧绑定留档） |
 | 归档记录已写终态但未进 Git | `task-new` → `WF_ACTION_PENDING`；`bind` 仍允许（续做入口不能消失） |
 | 放弃（abnormal）已提交 | 判为已持久化；`task-new` 正常放行 |
 | 检查期间出现面外新路径 | 只出事实 `unattributed_new_during_check`，不判 `WF_CHECK_STALE` |
@@ -1239,6 +1240,9 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason [--seen-d
 | 断言点 | 用例 |
 |---|---|
 | 损坏 writer 不阻断 | `wf_runtime/test_review_convergence_fixes.py` |
+| 同对象多绑定/换指针不阻断 | `wf_runtime/test_binding_pointer.py` |
+| 提交回读固定本次 SHA | `wf_runtime/test_commit_identity.py` |
+| 多条 commit 条目的 seen 并集 | `wf_runtime/test_archive_draft_preexisting.py` |
 | `bind` 不提前归档旧绑定 / 不因代次不可读抛错 | `wf_runtime/test_w3_session_identity.py`、`wf_runtime/test_review5_mechanisms.py` |
 | 归档未收口仍可绑定、放弃后可换对象 | `wf_runtime/test_terminal_release.py`、`wf_runtime/test_review_convergence_fixes.py` |
 | Check 定稿只比 `a/d/e/f` | `wf_runtime/test_scope_d_bucket.py`、`wf_runtime/test_review_convergence_fixes.py` |
@@ -1304,8 +1308,8 @@ digest = plain_digest(verification)
 
 ### 2. 单一门禁位置
 
-- 实例归属/冻结的唯一门禁是 **`tasks.write_scope`**（7 项：绑定存在、实例归属、结案冻结、
-  暂停冻结、终态、游标聚焦、实例标识匹配）。有正反例断言
+- 实例归属/冻结的唯一门禁是 **`tasks.write_scope`**（平台可用、任务存在、实例归属、结案冻结、
+  暂停冻结、终态、游标聚焦；实例标识只作事实，不再是门禁）。有正反例断言
   （`scripts/tests/wf_runtime/test_write_scope_gates.py`，逐项注入验证）。
 - `tasks.require_held_for` 是**纯诊断访问器**（返回 holder 视图供 action owner 记录），不做门禁。
 - 门禁放在**命令入口**（`cmd_*` / `cli._review_command`），不放域函数：域函数（`review.decide`
@@ -1317,10 +1321,11 @@ digest = plain_digest(verification)
 共享记录不承载任何会话意图——否则必然长出"避让他人"的双路径，而双路径里总有一条漏守卫
 （本任务实测：`run create` 收尾无条件覆盖他人 `action`，`task-new` 却用 `_skip_writer_write` 规避）。
 
-### 4. 框架缺陷隔离态
+### 4. 框架缺陷处置（不是独立状态）
 
-业务任务不得改框架资产；框架把任务卡死时用 `task-isolate`（设计稿 §4.5）：
-进入需**证据 + 项目树外补丁 + 人签**，隔离态**不是终态**，出口只有"解除隔离"与"异常归档"。
+业务任务不得改框架资产；框架把任务卡死时用 `task-pause` 保存进度，并在 judgments/任务记录
+登记阻塞证据（指名框架对象 + 症状）与去向；修复发版后 `task-resume`，放弃走 `task-abandon`。
+旧 `isolated` 字段只作 legacy 事实，不阻断阅读/暂停/放弃；没有独立隔离状态机。
 
 ### 5. 删"死码"前必须全域 grep（本任务连犯四次的错）
 
@@ -1338,3 +1343,81 @@ grep -rn "<symbol>" docs/workflows/wf/payload scripts --include=*.py
 generation 租约类 + `f1_init.py` 的 `facts.generation`）。顺序是：
 **先迁代码 → 再跑全量看真实失败面 → 逐条判定"退役/改写/保留"**，不要边删边猜。
 每删一个测试文件/类，在任务记录写明它断言的是哪个已退役机制。
+
+---
+
+## 18. 归档/实例归属的四轮收口契约（2026-12-06，`12-06-wf-fact-binding-pruning`）
+
+**Scope / Trigger**：改 `runs.py::iter_runs/_run_id_or_binding/_resume_run_create`、
+`tasks.py::_archive_draft/cmd_archive/preexisting_unchanged_paths`，或改归档草稿/重试的提交面。
+
+### 1. 签名与返回形状
+
+```python
+# runs.py
+def iter_runs(root) -> list[tuple[dict | None, str]]:
+    """(record, path)；单条记录损坏返回 (None, path)，不抛全局错误。"""
+
+def _run_creation_matches(action, definition_digest, inputs_digest) -> bool:
+    """pending run.create 是否属于本次请求：定义 digest 与输入 digest 都相等。"""
+```
+
+`iter_runs()` 的调用方必须按 `for record, path in ...` 解包；`record is None` 时跳过该条，
+不得把 `path` 当 record。`_task_run_id` 从 `record["id"]` 或 `path` 反推 run id。
+
+### 2. 契约
+
+- `run create` 判重：定义 digest + 输入 digest 都相同才算同一意图；不同定义/输入清掉旧侧车意图后新建。
+- `run create` 中断：同一意图走 `_resume_run_create`，不生成新 id 撞已写快照。
+- 归档 `status=archived` 且记录组未持久化：重试只提交归档记录组；**不再**提交业务路径。
+- 归档草稿 finish 条目必须带 `task` 字段；`cmd_archive` 先核 `decision.task == task_id`，
+  再核 subject 覆盖 task id。
+- `preexisting_in_scope` 两档：
+  - 内容已变（含本任务修复）→ 默认写入 `commits`；
+  - 内容未变 → 只作 `preexisting_suggested_entry`，显式 `--include-preexisting`/加入 commits 才提交。
+- 旧快照无 `preexisting_digests` 时按“未变”保守处理，不把本任务修复误算预存。
+
+### 3. 校验与错误矩阵
+
+| 条件 | 结果 |
+|---|---|
+| 单条实例记录 JSON 损坏 | `iter_runs` 返回 `(None, path)`；普通任务归属反查跳过，不阻断 |
+| 显式 `--task` 且记录完好、无关实例损坏 | `WF_OK`（只受当前对象影响） |
+| pending `run.create` 同定义+同输入 | `_resume_run_create` 续做 |
+| pending `run.create` 不同定义/输入 | 清侧车，新建实例 |
+| 绑定在途实例 + 同定义/输入 | `WF_BINDING_MISMATCH`（重复创建） |
+| 绑定在途实例 + 不同定义/输入 | 允许创建，指针移到新实例 |
+| 归档记录重试 | 只提交记录组；业务路径不重放 |
+| finish 决定 `task` 字段是别的任务 | `WF_SEMANTIC_DECISION` |
+| preexisting 内容已变 | 默认进 commits；人的原改动一并提交并说明 |
+
+### 4. Good / Base / Bad
+
+- Good：A 的草稿传 B → `decision.task=A` 拒绝；B 自己的草稿通过。
+- Base：同一任务重试归档，记录组提交成功；工作区后续改动保持未提交。
+- Bad：只比 `inputs` 判重，两个不同工作流空输入被当重复；或记录重试把后续改动用旧授权提交。
+
+### 5. 必测断言
+
+- `test_rework_bind_scope.py`：`iter_runs` mock 使用真实 `(record, path)`；受控返工仍被拒。
+- `test_archive_draft_preexisting.py`：finish 条目含 `task`；preexisting 默认/显式两档。
+- `run-create-once` repro：同输入重入不建第二个实例；不同输入可建。
+- `instance-task-phases` repro：已绑定实例会话可复用准备授权。
+- `run-terminate`/`run-create-once`：坏实例记录不阻断普通任务。
+
+### 6. Wrong vs Correct
+
+#### Wrong
+```python
+for _rid, run in runs_mod.iter_runs(root):   # 反向解包：_rid 是 record，run 是 path
+    if not isinstance(run, dict):
+        continue                              # 永远跳过 → 归属漏拦
+```
+
+#### Correct
+```python
+for run, path in runs_mod.iter_runs(root):
+    if not isinstance(run, dict):
+        continue
+    run_id = str(run.get("id") or os.path.basename(path)[:-5])
+```

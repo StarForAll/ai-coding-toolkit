@@ -26,7 +26,8 @@ class ReworkBindScopeTest(unittest.TestCase):
         ctx = mock.Mock(root="/tmp/x")
         with mock.patch.object(runs, "binding_state",
                                return_value={"state": runs.BINDING_NONE}), \
-                mock.patch.object(runs, "iter_runs", return_value=[(RUN, run)]):
+                mock.patch.object(runs, "iter_runs",
+                                  return_value=[(run, f"/tmp/x/.wf/workflow-runs/{RUN}.json")]):
             with self.assertRaises(cli.CliError) as caught:
                 cli._eligible_task_bind(ctx, task)
         self.assertEqual(caught.exception.code, "WF_BINDING_MISMATCH")

@@ -236,8 +236,8 @@ class StaleActivationRenewalTest(unittest.TestCase):
         self.assertTrue((payload["facts"]["identity"] or {}).get("activation_renewed"))
         self.assertFalse((store.load_attachment(root, key) or {}).get("activation_stale"))
 
-    def test_refused_rotation_leaves_the_old_session_unrenewed(self):
-        """轮换被拒（对象仍在途）时不得顺手把旧会话续期——命令结果与磁盘状态要一致。"""
+    def test_inflight_rotation_allows_and_preserves_old_binding(self):
+        """写权退役后，在途对象不阻止轮换；旧附件/绑定保留为历史。"""
         from wflib import identity_store as store
 
         root, key, anchor = self._project_with_stale_session()
@@ -247,16 +247,14 @@ class StaleActivationRenewalTest(unittest.TestCase):
         task_dir.mkdir(parents=True)
         records.write_json(str(task_dir / "task.json"),
                            {"id": "t1", "status": "in_progress", "phase": "execute"})
-        before = store.load_attachment(root, key)["activation"]["enabled_at"]
         argv = ["enable", "--new-session", "--json"]
         ctx = cli.Context(root, argv)
         with mock.patch.object(session_mod, "candidates", return_value=[anchor]):
-            with self.assertRaises(cli.CliError) as caught:
-                cli.dispatch(ctx, argv)
-        self.assertEqual(caught.exception.code, "WF_BINDING_MISMATCH")
-        after = store.load_attachment(root, key)
-        self.assertTrue(after.get("activation_stale"))
-        self.assertEqual(after["activation"]["enabled_at"], before)
+            payload = cli.dispatch(ctx, argv)
+        self.assertEqual(payload["code"], "WF_OK")
+        self.assertNotEqual(payload["facts"]["session_key"], key)
+        self.assertTrue((Path(root) / ".wf" / "session-bindings" / f"{key}.json").is_file())
+        self.assertTrue((Path(root) / ".wf" / ".runtime" / "attachments" / f"{key}.json").is_file())
 
     def test_new_session_renews_before_rotating(self):
         from wflib import identity_store as store

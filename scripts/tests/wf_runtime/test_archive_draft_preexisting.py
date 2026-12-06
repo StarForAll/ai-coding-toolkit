@@ -60,6 +60,7 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
 
     def test_default_draft_suggests_but_does_not_include_preexisting(self):
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
+        self.assertEqual(draft["entries"][0]["task"], "t-draft")
         self.assertEqual(draft["preexisting_in_scope"], ["b.txt"])
         self.assertFalse(draft["preexisting_commit_entry"])
         # 本次交付没有独立路径；preexisting 默认不写进 commits，只作建议。
@@ -109,3 +110,18 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeenPathsUnionTest(unittest.TestCase):
+    def test_union_of_two_commit_entries(self):
+        entries = [
+            {"choice": "finish", "subject": "finish t"},
+            {"choice": "commit", "subject": ["a.txt"]},
+            {"choice": "commit", "subject": ["b.txt", "c.txt"]},
+        ]
+        self.assertEqual(tasks_mod._commit_subject_union(entries),
+                         {"a.txt", "b.txt", "c.txt"})
+
+    def test_non_commit_entries_are_ignored(self):
+        entries = [{"choice": "finish", "subject": ["a.txt"]}]
+        self.assertEqual(tasks_mod._commit_subject_union(entries), set())

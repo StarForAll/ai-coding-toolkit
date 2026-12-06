@@ -266,10 +266,9 @@ class ArchivedBindingNextTest(unittest.TestCase):
         continue/bind 类指引只留在在途分支（2026-11-27 收口：两档出口统一指向
         同边界轮换入口，不再把 AI 送回"另开一个新会话"的旧路）。"""
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
-        self.assertIn("session already bound", source)
-        # 2026-12-05 收敛：终态/暂停/未开工都可在同会话直接选新对象
-        self.assertIn("暂停/终态后同会话可直接建", source)
-        self.assertNotIn("旧对象已终态：同边界用 `wf enable --new-session` 换新会话", source)
+        # 2026-12-06 收敛：绑定是指针，同会话可随时换对象；不再有 owner 阻断
+        self.assertIn("rebound_from", source)
+        self.assertNotIn("session already bound", source)
         self.assertIn("enable --new-session", source)
 
 

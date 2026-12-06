@@ -7,6 +7,7 @@
 
 import json
 import re
+import contextlib
 import sys
 import tempfile
 import unittest
@@ -96,12 +97,12 @@ class ApproveComputedFieldsTest(unittest.TestCase):
         decision = self.root / "decision.json"
         records.write_json(decision, [entry])
         ctx = self._ctx()
-        with mock.patch.object(tasks, "_require_instance_match", return_value=None):
+        with contextlib.nullcontext():
             return tasks.cmd_task_approve(ctx, _Args(
                 ["--task", self.task_id, "--decision", str(decision)]))
 
     def _call(self, argv):
-        with mock.patch.object(tasks, "_require_instance_match", return_value=None):
+        with contextlib.nullcontext():
             return tasks.cmd_task_approve(self._ctx(), _Args(argv))
 
     def _entry(self, **overrides):

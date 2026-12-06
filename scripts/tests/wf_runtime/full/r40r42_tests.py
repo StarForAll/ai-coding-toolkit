@@ -82,7 +82,7 @@ rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R40 其他对
 rec("R40 其他对象 task-new 只写控制记录可先建", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 # ---------------- R41：同一对象接续允许，且交回保留 WIP ----------------
-rc, payload, _ = wf(["bind", "--task", task1, "--takeover", "--quote", "人决定接管（测试）", "--json"], {"generation": write_gen()}, "sess-Q2")
+rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q2")
 facts = (payload or {}).get("facts", {})
 rec("R41 同对象接续被允许", "WF_OK", (payload or {}).get("code"), rc == 0)
 rec("R41 接续响应带出保留 WIP", "inherited_wip 含 a40/x.txt",
@@ -99,7 +99,7 @@ record["handoff"] = {"wip": {"paths": [{"path": "a40/x.txt", "exists": True, "ki
                               "pending": [], "resolved": None}}
 json.dump(record, open(rec_path, "w"), ensure_ascii=False)
 clean()
-rc, payload, _ = wf(["bind", "--task", task1, "--takeover", "--quote", "人决定接管（测试）", "--json"], {"generation": write_gen()}, "sess-Q3")
+rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q3")
 rec("R42 准备：接续取得写权", "WF_OK", (payload or {}).get("code"), rc == 0)
 open(os.path.join(F, "a40/x.txt"), "w").write("replaced\n")
 rc, payload, _ = wf(["task-resume", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q3")

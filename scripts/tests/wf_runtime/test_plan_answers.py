@@ -6,6 +6,7 @@ N 份 JSON。`--plan-answers` 接受紧凑 map/array，入口按同一批来源�
 
 import json
 import re
+import contextlib
 import sys
 import tempfile
 import unittest
@@ -96,7 +97,7 @@ class PlanAnswersTest(unittest.TestCase):
         return ctx
 
     def _call(self, argv):
-        with mock.patch.object(tasks, "_require_instance_match", return_value=None):
+        with contextlib.nullcontext():
             return tasks.cmd_task_approve(self._ctx(), _Args(argv))
 
     def test_batch_answers_expand_and_approve(self):

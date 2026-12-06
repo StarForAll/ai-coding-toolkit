@@ -19,17 +19,8 @@ WRITER_FIELDS = (
     "updated_at",
     "write_mark",
     "action",
-    "state",
-    "generation",
-    "holder",
-    "handover",
-    "checkpoint",
     "maintenance_results",
 )
-
-
-class WriterError(Exception):
-    pass
 
 
 def path_of(root):
@@ -46,21 +37,20 @@ def initial_record():
         "updated_at": timestamp,
         "write_mark": None,
         "action": None,
-        "state": "idle",
-        "generation": 0,
-        "holder": None,
-        "handover": None,
-        "checkpoint": None,
         "maintenance_results": [],
     }
 
 
 SUPPORTED_SCHEMA = 1
-WRITER_STATES = ("idle", "held", "recovering")
 
 
 def require_supported(record, error_cls=Exception):
-    """未知 schema 或状态组合矛盾时阻断依赖它的写入（机制稿 §1.2）。"""
+    """Only schema and receipt shape are live facts.
+
+    The old writer state machine (idle/held/recovering, generation, holder,
+    handover, checkpoint) was retired on 2026-12-05. Old records may still carry
+    those keys; they are ignored here so legacy data does not block writes.
+    """
     if not isinstance(record, dict):
         raise error_cls("WF_RECORD_INVALID", {"reason": "writer record is not an object"})
     schema = record.get("schema_version")
@@ -68,26 +58,10 @@ def require_supported(record, error_cls=Exception):
         raise error_cls("WF_RECORD_INVALID",
                         {"reason": "unsupported writer schema", "schema_version": schema,
                          "supported": SUPPORTED_SCHEMA})
-    state = record.get("state")
-    if state not in WRITER_STATES:
-        raise error_cls("WF_RECORD_INVALID", {"reason": "unknown writer state", "state": state})
-    holder = record.get("holder")
-    if state == "idle" and holder:
+    receipts = record.get("maintenance_results")
+    if receipts is not None and not isinstance(receipts, list):
         raise error_cls("WF_RECORD_INVALID",
-                        {"reason": "idle writer must not keep a holder", "holder": holder})
-    if state == "held" and not isinstance(holder, dict):
-        raise error_cls("WF_RECORD_INVALID", {"reason": "held writer requires a holder"})
-    if isinstance(holder, dict):
-        if not isinstance(holder.get("generation"), int):
-            raise error_cls("WF_RECORD_INVALID",
-                            {"reason": "holder generation missing", "holder": holder})
-        if record.get("generation") != holder.get("generation"):
-            # 所有权事实矛盾：任何读写入口都不得据此判断有效写入权
-            raise error_cls("WF_RECORD_INVALID",
-                            {"reason": "writer generation inconsistent",
-                             "writer_generation": record.get("generation"),
-                             "holder_generation": holder.get("generation")},
-                            )
+                        {"reason": "maintenance_results must be an array"})
     return record
 
 
@@ -95,15 +69,8 @@ def load(root, default=None):
     return records.load_json(path_of(root), default)
 
 
-def save(root, record):
-    record = dict(record)
-    record["updated_at"] = records.now_str()
-    records.write_json(path_of(root), record)
-    # 2026-12-05：代次只作诊断，不再同步会话侧车（无判定消费点）。
-    return record
-
-
 def bump(record, **changes):
+    """Compatibility helper for maintenance scripts (not a session write gate)."""
     updated = dict(record)
     updated.update(changes)
     updated["revision"] = int(record.get("revision", 0)) + 1
@@ -114,39 +81,13 @@ def holder_ref(kind, ident, scope, generation):
     return {"kind": kind, "id": ident, "scope": scope, "generation": generation}
 
 
-def acquire(record, *, kind, ident, scope, checkpoint=None):
-    """idle → held，generation 严格递增（代次只作诊断投影）。"""
-    if record.get("state") != "idle":
-        raise WriterError(f"writer not idle: {record.get('state')}")
-    generation = int(record.get("generation", 0)) + 1
-    holder = holder_ref(kind, ident, scope, generation)
-    updated = bump(
-        record,
-        state="held",
-        generation=generation,
-        holder=holder,
-        handover=None,
-        checkpoint=checkpoint or record.get("checkpoint"),
-    )
-    return updated
-
-
-def release(record):
-    if record.get("state") != "held":
-        raise WriterError(f"writer not held: {record.get('state')}")
-    generation = int(record.get("generation", 0)) + 1
-    return bump(record, state="idle", generation=generation, holder=None, handover=None)
-
-
-def checkpoint(record, detail):
-    if record.get("state") != "held":
-        raise WriterError("writer not held")
-    return bump(record, checkpoint=detail)
-
-
 def maintenance_acquire(record, *, operation_id, scope, preview_digest):
-    if record.get("state") != "idle":
-        raise WriterError(f"writer not idle: {record.get('state')}")
+    """Maintenance-only compatibility state.
+
+    Runtime write gating no longer reads state/generation/holder; this helper keeps
+    authoring install/upgrade scripts and their receipts working while they still
+    record the legacy maintenance hold for their own preview/apply protocol.
+    """
     generation = int(record.get("generation", 0)) + 1
     return bump(
         record,
@@ -155,6 +96,22 @@ def maintenance_acquire(record, *, operation_id, scope, preview_digest):
         holder=holder_ref("maintenance", operation_id, scope, generation),
         checkpoint={"operation": operation_id, "preview_digest": preview_digest},
     )
+
+
+def release(record):
+    """Maintenance-only compatibility release; not used as a runtime write gate."""
+    generation = int(record.get("generation", 0)) + 1
+    return bump(record, state="idle", generation=generation, holder=None, handover=None)
+
+
+
+
+def save(root, record):
+    record = dict(record)
+    record["updated_at"] = records.now_str()
+    records.write_json(path_of(root), record)
+    # 2026-12-05：代次只作诊断，不再同步会话侧车（无判定消费点）。
+    return record
 
 
 def owner_ref(kind, ident, scope_ref):

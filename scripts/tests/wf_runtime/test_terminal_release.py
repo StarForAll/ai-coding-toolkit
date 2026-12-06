@@ -32,7 +32,7 @@ def _writer_ctx(state="held", scope=None, binding=None):
     ctx = SimpleNamespace(root="/tmp/not-used", writer=lambda: writer,
                           key=lambda: "sess-test", rule_version=lambda: "sha256:" + "0" * 64)
     ctx.require_held = lambda task=None: (None, holder)
-    # `_require_instance_match` 读会话侧车的 instance_id；单元夹具两侧给同一假 id，
+    # 实例标识只作事实；单元夹具两侧给同一假 id，
     # 与真实"绑定与请求实例标识一致"同形（缺失该链路的其余事实不经此测试面）。
     ctx.session = lambda required=False: {"instance_id": "inst-test"}
     ctx.platforms = lambda: ["dsh"]

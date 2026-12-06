@@ -170,25 +170,6 @@ def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
 # 存活探测（机制稿 §4.1：持锁标记 + 存活探测 + 人工确认）
 # --------------------------------------------------------------------------
 
-def holder_mark(root):
-    """锁文件里登记的持锁事实（pid / 进程启动时刻），供只读探测；无登记返回 None。"""
-    path = lock_path(root)
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError:
-        return None
-    body = text.split("\n", 1)[1] if "\n" in text else ""
-    if not body.startswith("holder "):
-        return None
-    fields = {}
-    for token in body.strip().split():
-        if "=" in token:
-            key, value = token.split("=", 1)
-            fields[key] = value
-    return fields or None
-
-
 def stat_fields(raw):
     """`/proc/<pid>/stat` 的唯一解析实现：从**最后一个** `)` 之后切分字段。
 
@@ -230,3 +211,22 @@ def proc_state(pid):
 def proc_start(pid):
     """该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段）；不可得返回 None。"""
     return proc_state(pid)[1]
+
+
+def holder_mark(root):
+    """锁文件里登记的持锁事实（pid / 进程启动时刻），供只读探测；无登记返回 None。"""
+    path = lock_path(root)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return None
+    body = text.split("\n", 1)[1] if "\n" in text else ""
+    if not body.startswith("holder "):
+        return None
+    fields = {}
+    for token in body.strip().split():
+        if "=" in token:
+            key, value = token.split("=", 1)
+            fields[key] = value
+    return fields or None

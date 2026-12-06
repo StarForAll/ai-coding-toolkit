@@ -62,15 +62,15 @@ wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-L1")
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task1, "--reason", "x", "--json"],
                              {"generation": gen()}, "sess-L1",
                              instance_id="ffffffffffffffffffffffffffffffff", show=False)
-rec("1 实例标识被篡改 → 拒绝", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_BINDING_MISMATCH")
+rec("1 实例标识被篡改 → 只作事实", "WF_OK", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wf(["task-pause", "--task", task1, "--reason", "x", "--json"],
                     {"generation": gen()}, "sess-L1")
 rec("1b 正常携带实例标识 → 通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task1, "--reason", "x", "--json"],
                              {"generation": gen()}, "sess-L1", instance_id="", show=False)
-rec("1c 实例标识缺失 → 需人裁决", "WF_IDENTITY_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_IDENTITY_UNRESOLVED")
+rec("1c 实例标识缺失 → 只作事实", "WF_OK", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_OK")
 clean()
 
 # ---- 2. 写者结构与代次一致性 ----

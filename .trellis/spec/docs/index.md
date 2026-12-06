@@ -26,7 +26,9 @@ Use this document for:
   §16 记「并行会话收敛后的可执行契约」——写权只作诊断（`require_held` 永不抛）、会话解析次序、
   Check 定稿只比 `a/d/e/f`、归档收口（含放弃的 abnormal 终态）、人签直达通道的观察绑定与 K6 不可绕过；
   §17 记「会话写权退役后的可执行契约」——会话写权 vs 维护互斥的界线、单一门禁 `write_scope`、
-  会话意图只走侧车、框架缺陷隔离态、删死码前须全域 grep、删机制时同步重写测试契约。
+  会话意图只走侧车、框架缺陷处置、删死码前须全域 grep、删机制时同步重写测试契约；
+  §18 记「归档/实例归属的四轮收口契约」——`iter_runs` 的 `(record, path)`、run.create 定义+输入判重、
+  归档记录重试只提交记录组、preexisting 两档提交口径、草稿 task 归属与必测断言。
 - [wf Design Revision Gate](./wf-design-revision-gate.md)：改机制稿/设计稿的审批闸门。
 
 ---

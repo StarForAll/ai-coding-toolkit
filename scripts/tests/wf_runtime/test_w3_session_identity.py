@@ -332,7 +332,7 @@ class NewSessionRotationTest(Harness):
         session = ctx2.auto_session()
         self.assertEqual(session["identity"]["issued_id"], facts["issued_id"])
 
-    def test_rotate_rejected_while_object_inflight(self):
+    def test_rotate_allowed_while_object_inflight(self):
         anchors = [_pid_anchor()]
         ctx = _make_ctx(self.root, anchors)
         wf_key, _ = self._establish_wf_session(ctx, anchors)
@@ -340,10 +340,10 @@ class NewSessionRotationTest(Harness):
         attachment = store.load_attachment(str(self.root), wf_key)
         attachment["instance_expected"] = "inst-1"
         store.save_attachment(str(self.root), wf_key, attachment)
-        with self.assertRaises(cli.CliError) as caught:
-            cli.cmd_enable(ctx, _Args(["--new-session", "--json"]))
-        self.assertEqual(caught.exception.code, "WF_BINDING_MISMATCH")
-        self.assertIn("task-abandon", json.dumps(caught.exception.facts, ensure_ascii=False))
+        result = cli.cmd_enable(ctx, _Args(["--new-session", "--json"]))
+        facts = result.get("facts") or {}
+        self.assertTrue(facts["rotated"])
+        self.assertEqual(facts["old_session_key"], wf_key)
 
     def test_enable_survives_non_object_binding(self):
         """绑定文件被写成字符串/对象非 dict：按 unknown 报，不落成内部错误。"""

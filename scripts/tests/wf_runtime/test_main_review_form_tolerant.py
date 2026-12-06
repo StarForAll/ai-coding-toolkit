@@ -35,6 +35,7 @@ class MainReviewFormTolerantTest(unittest.TestCase):
         self.assertEqual(semantic, [])
         self.assertTrue(record["form_warnings"])
         self.assertIn("reliance", record["form_warnings"][0]["reason"])
+        self.assertEqual(record["form_warnings"][0]["tier"], "form")
 
     def test_form_problem_still_blocks_without_flag(self):
         record, problems, _semantic = self._validate(_payload(), False)
