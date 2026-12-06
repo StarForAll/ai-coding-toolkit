@@ -17,9 +17,11 @@ disable-model-invocation: false
 
 开工时若回显 `facts.touch_overlap.tasks` 非空（另一个在途任务与本次批准触碰面相交），按下面判断，不要为此停等或去取写权：
 
+- **replan 后的两步常见连锁**：验证命令写错/补包标记导致 `scope-expanded` 或 `acceptance-changed` 时，入口会提议 complex——这是提示不是死路；若只是机械修正（argv 拼写、包标记、路径），在 `plan.downgrade` 里写清“验收语义未变”的证据后按人签降级。replan 后重开工会把本会话刚写、尚未提交的交付记成 `preexisting`：用 `archive --draft --include-preexisting` 接手自己的交付（它保护的是用户未提交工作，不是判你出错）。
+- **并行写同一项目时，`touch_paths` 用精确文件路径**：目录 glob 只适合独占目录/单会话——共享工作树无法区分 glob 内他人新建的文件，会把对方改动算进你的交付/冲突面（机制只能按“面命中∩未提交”判定，不能证明写者）。
 - 相交文件**只属对方**、你只是路过：把本次实施绕开它，并在 Check 的 standard 轴写明「相交但未改」。
-- 双方都要改同一文件：先与对方会话核对进度（`status --short` 看 `object_owners`）；需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准。
-- 对方已归档/暂停：`touch_overlap` 不会再列出它，无需处理。
+- 双方都要改同一文件：先按 `touch_overlap.tasks[].owners` 找到对方会话，核对它的进度（读 `.wf/tasks/<对方任务>/task.json` 或用 `wf ready` 看 phase/status；`status --short` 只看本会话绑定对象，看不到对方）；需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准。
+- 对方已归档：`touch_overlap` 不再列出它；对方暂停：仍会列出（`paused: true`），其未提交交付仍可能被你带走——归档前按三重交集确认归属，或先与对方协调。
 
 
 ## 路由
@@ -51,10 +53,10 @@ disable-model-invocation: false
 
 开工前已存在的无关外来路径默认忽略（只报 `ignored_foreign`，不产生本码）；先看 `facts` 给的是哪一面：
 
-- **开工后新出现、且面外的未提交路径**（`facts.unattributed_new`；开工入口也会先行回显，Check 才阻断）：开工快照里没有它（或内容与开工时不同），不能证明
-  「与任务无关」——它可能是本任务写出的面外文件。属本任务：先 `authorize record` 一条
+- **开工后新出现、且面外的未提交路径**（`facts.unattributed_new` / `unattributed_new_during_check`）：**只作事实，不阻断 Check**（2026-12-05 收敛；开工入口也会先行回显）。开工快照里没有它（或内容与开工时不同），不能证明
+  「与任务无关」——它可能是本任务写出的面外文件。要把它纳入交付：先 `authorize record` 一条
   `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
-  或由人实际处置。工具产物反复出现就写 `.gitignore`（先纳入批准 `touch_paths` 并 `authorize record
+  或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先纳入批准 `touch_paths` 并 `authorize record
   choice=repo_rules`）。
 - **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 与排除声明都不生效。
 - **同一路径反复出现**：写 `.gitignore`——先纳入批准 `touch_paths` 并 `authorize record
@@ -67,7 +69,7 @@ disable-model-invocation: false
 
 进入 finish、或收到 `fail` / `unavailable` / 报告损坏 / 换实施宿主的信号时，先读事实再动作：
 
-命令与对象：`status --short`（短视图：四条件 + exits + 确定阻断，旗标见 `wf help status`）与 `gate`
+命令与对象：`status --short`（短视图：四条件 + exits + 确定阻断，旗标见 `wf help status`）；`gate --due <时点>` 是可选的时点核对（不带 `--due` 报 `WF_USAGE_INVALID`，`status --short` 已给四条件）
 （到期时点为归档前，取值与旗标见 `wf help gate`）。
 
 - `repair_scope` 的四组事实与 `exits` 怎么读：见 `wf-repair-loop`。
@@ -86,7 +88,7 @@ disable-model-invocation: false
   不证明改成什么样——理由见机制稿 K6 登记段）：所以"改成什么样"由你按这一步的验收口径自己保证，
   再由 Check 的执行结果、复杂任务的审查与归档提交分别核对；不要把这条记录当成内容没变的证明。
   人的挑战：「这些新文件是哪条问题逼出来的？总量是不是该回计划？」
-- **补测试 vs 改验证定义**：为已批准的验证项补测试文件是**实现选择**，属你的事（写几个、写哪些用例不用问）；但**路径**要在批准触碰面里：Plan 时把测试目录（如 `tests/**`）写进 `touch_paths`，否则新文件会被 Check 当成面外交付，需人签 `expand`；若要在 PRD 里
+- **补测试 vs 改验证定义**：为已批准的验证项补测试文件是**实现选择**，属你的事（写几个、写哪些用例不用问）；但**路径**要在批准触碰面里：Plan 时把测试目录（如 `tests/**`）写进 `touch_paths`，否则新文件只作 `unattributed_new` 事实（Check 不拦、归档不提交它），要在本次交付就先人签 `expand`；若要在 PRD 里
   **新增/改一条验证项**（新的必需证据），那是改验收证据、不是等价实现，属规划变化，走回 Plan 重批。
 - **不要把框架资产写进 PRD 的 `touch_paths`**：`.wf/lib/**`、`.wf/workflows/**`、`.wf/bin/**`、
   `.wf/templates/**`、`.wf/protocol/**` 与安装的 skill 都是框架资产（K5），批准/开工会以
@@ -180,9 +182,16 @@ disable-model-invocation: false
 
 ## 工作习惯（唯一完整定义位）
 
-- **同一终端同时只推进一个任务**；并行请另开终端/窗口。
-  理由：同一会话身份只绑定一个对象，同终端的第二个会话共享同一绑定（并行请开新终端）。
-  不再有"并发调用者"阻断——未登记的调用者只作事实披露。
+- **宿主未提供会话标识时（`host_identity_present=false`），同一执行边界同时只推进一个任务**；并行请另开终端/窗口。
+  理由：锚点派生无法区分同一边界内的两个会话，它们共享同一绑定。
+- **宿主提供逐聊天可区分的标识时（如 dsh 的 `env:` 通道），同一边界可并行不同对象**：两个会话各有自己的 session key 与绑定，不需要另开终端。看 `enable` 的 `host_identity_present` 与 `identity.inflight_reuse`：出现 `inflight_reuse` 说明 hook 映射按锚点单槽复用了旧会话，此时换终端或等对象终态/暂停后重开；不要只凭 `host_identity_present` 断言可并行。
+- **同一聊天内要并行多个 agent/命令流**：由主进程为每个流提供**不同的显式信封身份**（`session.identity.session_id` 不同；`--envelope`/stdin），各自 `enable` 后即为独立会话——这是受支持的隔离通道；同一 host 身份（同一 env 值）仍是单一绑定。没有独立信封时不要并行多个 agent/命令流：它们共享同一 session key 与绑定，
+  默认省略 `--task` 会作用到最后一个建的对象，显式 `--task` 也不能绕过同一绑定的在途门禁；并行请用不同聊天/终端
+  （`task-new` 的 `rebound_from` 会报出被换走的旧对象）。宿主身份模式不计算"第二调用者"事实。
+- **同一对象多个绑定时，最近绑定的会话是当前推进者**：写入入口按绑定时间判定，旧绑定写入被
+  `WF_BINDING_MISMATCH` 拒；暂停/未开工对象可直接 `bind` 成为当前推进者，在途对象换手用
+  `bind --task <id> --takeover --quote <人的原话>`（接管是人的决定）。
+- 不再有"并发调用者"阻断——未登记的调用者只作事实披露。
 
 - **自动模式下不需要手写信封**：直接跑 `wf.py <子命令>`；身份由执行边界派生，
   代次只作诊断投影，不需要填写（2026-12-05 起入口不再读取 `inputs.generation`）。

@@ -21,7 +21,7 @@
       "tier": "needs_decision"
     },
     "WF_BINDING_MISMATCH": {
-      "exit": "原对象结束后由新会话重新选择",
+      "exit": "暂停/未开工对象直接 `bind --task <id>` 改选；终态直接 task-new；在途换手用 `bind --takeover --quote <人的原话>`；需要新身份才新开聊天/终端",
       "prohibited_repairs": "不在对象在途时改绑；不以定位缓存重建绑定（对象暂停/未开工时可直接选新对象）",
       "tier": "blocked"
     },
@@ -206,12 +206,12 @@
       "tier": "blocked"
     },
     "WF_WORKSPACE_UNRESOLVED": {
-      "exit": "按 next/facts.exits；若当前入口没有 exits，按 wf help <命令> 的提示处置；只有 task-start/task-check 接受 --workspace-exclusion",
+      "exit": "按 next/facts.exits；`unattributed_new` 只作事实（不进交付，不阻断）；要处置外来改动时只有 task-start/task-check 接受 --workspace-exclusion",
       "prohibited_repairs": "不 stash、不捎带、不丢弃他人改动",
       "tier": "needs_decision"
     },
     "WF_WRITER_BUSY": {
-      "exit": "等待或走已确认的交接/恢复出口",
+      "exit": "锁忙：等 5 秒窗口结束后重试同一命令；持续占用时查 `.wf-lock` 的持锁者事实（status）或按 repair 预览核对；该码名沿用历史，当前只表示项目锁忙",
       "prohibited_repairs": "不超时抢占；不删除锁或写权记录",
       "tier": "blocked"
     }

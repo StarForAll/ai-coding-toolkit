@@ -18,9 +18,10 @@ user-invoked: true
 1. 若用户明确禁写 `.wf/`、明确要求不启用流程，或当前宿主策略已拒绝写运行态：**不要先跑 `enable` 或试写**，直接如实报告并进入下节「启用无法建立时」由人选择出口。否则先跑 `wf.py enable`，取得启用核对结果（Trellis 互斥、宿主身份能力、activation）。
    - `WF_FLOW_CONFLICT` / `WF_SEMANTIC_DECISION`：停，按 facts 清理或交人核实后再换新会话。
    - `WF_IDENTITY_UNRESOLVED`：停，按 facts 核实宿主身份能力。自动模式会为本会话签发 `issued_id`；
-     旧对象的绑定已到终态、人想换新会话身份时用 `wf.py enable --new-session`（宿主无关轮换：
-     旧附件/绑定保留为历史，新对象用 `task-new` 选择；对象仍在途会被 `WF_BINDING_MISMATCH` 拒并给出口）。
-     宿主提供会话标识的平台由适配层映射（安装记录 `platforms` 清单 + 宿主映射文件，见会话身份一节；当前仅 codex 有已交付适配层），`/clear` 后新会话标识
+     旧对象终态后直接 `task-new`/`bind` 选择新对象（旧绑定留档）；需要锚点/wf 身份轮换才用
+     `wf.py enable --new-session`（旧附件/绑定保留为历史；对象仍在途会被 `WF_BINDING_MISMATCH` 拒并给出口）。
+     宿主提供会话标识时该命令不适用——新开宿主聊天/终端（新会话标识）后重跑 `enable`。
+     宿主提供会话标识的平台由适配层映射（安装记录 `session_identity` 的 `env:` 声明由 bootstrap 适配层实现，命中的宿主会话标识映射成请求信封 `WF_HOST_ENVELOPE`；显式信封优先），`/clear` 后新会话标识
      使宿主身份换新；宿主标识缺位时同边界按在途会话续用（`host_identity_present`/`session_provider`
      facts 如实报告），在途期内 /clear 仍不可区分是已声明边界。
 2. `enable` 的 `facts.binding` 给出当前绑定（`terminal` 为真表示对象已归档/已终止）。已绑定：默认继续原对象；
@@ -42,26 +43,24 @@ user-invoked: true
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：`bind --task <id>`（可先 `wf ready` 看候选与阻断；`legacy_handover` 表示旧交接记录只作历史事实）；
    - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时
-     `definition validate` 必然报路径错误，不要先跑它）：`definition prepare`（取准备写权与校验） →
+     `definition validate` 必然报路径错误，不要先跑它）：`definition prepare`（登记准备范围与校验） →
      `run create --authorization <人的创建授权>`；已有实例换到新会话接续用 `bind --run <id>`。
      实例的首次绑定由 `run create` 完成。
    - **交接留痕**：不需要 key / begin / accept / cancel。旧会话保存进度并暂停；接收方直接
-     `bind --task <id>`（在途对象用 `bind --takeover`）。旧 `recovering` 记录只作历史事实，
+     `bind --task <id>`（在途对象用 `bind --takeover --quote <人的原话>`）。旧 `recovering` 记录只作历史事实，
      `status` 会报 `legacy_handover`，需要清理时 `wf repair`。
-4. 写权只作诊断：通常不需要 `writer release`（需要清理记录时才碰）。
+4. 会话写权已退役：没有 `writer release` 可做；`.wf/writer.json` 只作诊断/维护回执，不阻断写入。
 5. **自动模式下不手写 session 信封**：直接 `enable`（JSON 输出按需），身份由执行边界派生
    （会话 leader + 进程链），`activation`/`instance_id` 由入口写进运行态附件并由后续命令自动读取。
-   **写权代次同样不用手填**：取得写权时入口把代次记进本会话运行态，后续写命令缺省取它；
-   代次只作诊断投影，不需要填写（入口不再读取 `inputs.generation`）。
+   **会话标识不用手填**：入口把会话绑定/实例标识记进本会话运行态，后续写命令缺省取它；
+   会话写权与代次已退役，只作诊断投影，不需要填写（入口不再读取 `inputs.generation`）。
    只有在**拿不到执行边界**（容器逐命令、跨命名空间读不到 `/proc`）或需要兼容旧项目时，才用显式信封。
-6. **把本次启用的结果变成会话缓存**（显式模式：由适配层按本次真实调用形成缓存，不是让运行时猜）：
-   `enable` 的 `facts.activation` 就是可缓存的启用事实——`activation_source=carried` 表示请求里已带，
-   `formed_by_enable` 表示由本次启用形成；两种都原样缓存，并按 `facts.cache_hint` 随每次请求放进 `session.activation`。
-   缓存丢了就重跑 `enable` 重新形成（`enable` 幂等，不改对象绑定）。
-7. **显式模式**下由适配层把入口回显的启用事实与实例标识随每次请求重放（字段名、信封形状与
-   缓存口径见 `wf help enable` 的 inputs 与 `session-flow` 运行约定，本 skill 不复制）。
-   **不携带启用事实会被 `WF_NOT_ENABLED` 拒（`bind`/`task-new`/`task-approve` 等都在核验集里）；
-   不携带或携带不一致的实例标识会被 `WF_IDENTITY_UNRESOLVED`/`WF_BINDING_MISMATCH` 拒**。
+6. **启用事实由同一身份的附件读取，不需要每次请求重放 activation**：`enable` 的 `facts.activation`
+   供缓存/展示；显式信封可以带 `session.activation`，缺省时入口按同一身份从附件回填（不把“没带”当成未启用）。
+   `facts.cache_hint` 只在适配层读不到附件时使用；缓存丢了重跑 `enable` 即可（幂等，不改绑定）。
+7. **显式模式**下适配层只映射身份（`--envelope`/stdin/`WF_HOST_ENVELOPE`），不要求重放 activation；
+   实例标识也由绑定/附件回填。真正会拒的是：身份缺失/不可核（`WF_IDENTITY_UNRESOLVED`）或
+   携带的实例标识与绑定不同（`WF_BINDING_MISMATCH`）。
 
 ## 定义与实例
 
@@ -70,11 +69,11 @@ user-invoked: true
 
 1. **先取人的准备范围授权，再起草**：准备入口的只读授权骨架会把范围与摘要预填好（形状见
    `wf help definition`）；请人确认"允许准备哪些路径"后，把 TODO 换成人的答复再落准备记录
-   （`.wf/preparations/<id>.json`）。这一步同时**取得限定到该定义路径的准备写权**——准备期间的编辑
-   写权只作诊断：别的会话持有写权也不阻断准备。**没有授权就停在需人决策**（不会写一条自报 `source=human` 的记录）；
+   （`.wf/preparations/<id>.json`）。准备通道**不持写权**（2026-12-05 退役）；
+   别的会话持有写权记录也不阻断准备。**没有授权就停在需人决策**（不会写一条自报 `source=human` 的记录）；
    定义还不存在时也可以先跑这一步固定范围（校验必然不过，准备记录照常保留为草稿）。
    **准备通道只给未绑定会话**：已绑定对象（含实例内任务）要改定义，走其已批准任务的 Plan 范围，不借准备通道改绑。
-   准备会话丢失（终端关闭/宿主会话不可续）时，按 `instance-flow` 的 repair 出口复位写者后由新会话接续。
+   准备会话丢失（终端关闭/宿主会话不可续）时，按 `instance-flow` 的出口直接在新会话重入 `definition prepare` 接续；准备记录按会话隔离，不需要 `wf repair` 复位写者。
 2. **在已授权的范围内起草** `.wf/user-workflows/<workflow-id>.md`：唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 `json` 块。
    机制会拒的（`WF_DEFINITION_INVALID`，按 `problems[].stage` 顺序修）：结构/schema、id 重复与保留前缀
    （人判点 id 不得以 `plan-q-`/`debug-ruling-` 开头）、引用来源与顺序（`from` 只能取 input/project/secret_ref/step/action，
@@ -84,7 +83,7 @@ user-invoked: true
    某个 `skip.condition` 该不该被认可 —— 这些写不清，定义即使过了校验也没有意义。
 3. **起草后重跑** `definition prepare --id <id>`（同一命令、同一范围）固定校验结果——**同范围复用已签授权，
    不必重复索取**；改范围才要新签。定稿后二选一收口：直接 `run create`（创建实例即准备的天然收口，
-   准备写权随之释放），或只备不建时 `definition prepare --end`。`--end` 认两条**事实**出路：定义已由人
+   准备记录随之收口），或只备不建时 `definition prepare --end`。`--end` 认两条**事实**出路：定义已由人
    提交或移走；或按条件**保留**草稿（disposition 里 `action=retain` + `risk` + `pending`，机制记内容摘要、
    暂存事实与保留范围）。都没有就报 `WF_WORKSPACE_UNRESOLVED`——**准备通道不授权提交**：提交/移走由人做，
    你只按人给的处置转录；保留的草稿仍留在共享工作区，并作为**保留 WIP** 作为保留记录——准备草稿的去向由人判断（status 会报待处置事实），不阻断新对象创建（提交 / 移走 / 具名承接）或由准备会话重出处置，别把它当已定稿。
@@ -115,13 +114,13 @@ user-invoked: true
 ## 不做
 
 - 不批准规划、不 Check、不归档；`run create` 只建实例，不建任务（任务由 `run advance` 在首达步骤时建）。
-  这不算违反：启用、建任务/实例与绑定是本入口的份内事（写权记录由入口顺带维护，不用手工取得）。
+  这不算违反：启用、建任务/实例与绑定是本入口的份内事（写权已退役、只作诊断，不用手工取得）。
 - 不因“只有一个活动任务”推断当前对象。
 
 ## 工作习惯
 
-- 同一终端只推进一个任务；自动模式不手写信封——完整定义见 `wf-continue`「工作习惯」
-  （唯一完整定义位），此处不重复论述。
+- 宿主未提供会话标识时同一边界只推进一个任务；逐聊天可区分的通道（如 dsh `env:`）可并行不同对象，hook 映射出现 `inflight_reuse` 时按单槽复用处理（换终端或等对象终态/暂停）。并行写同一项目时 `touch_paths` 用精确文件路径；目录 glob 只用于独占目录/单会话。
+  自动模式不手写信封——完整定义见 `wf-continue`「工作习惯」（唯一完整定义位），此处不重复论述。
 
 ## 纪律
 

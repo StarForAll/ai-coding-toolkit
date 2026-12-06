@@ -3870,7 +3870,11 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
     narrowed = len(paths) < len(delivery["paths"])
     directory = round_dir(ctx, task_id, round_no)
     materials = os.path.join(directory, "materials")
-    os.makedirs(materials, exist_ok=True)
+    os.makedirs(materials, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(materials, 0o700)
+    except OSError:
+        pass
     # 轮次材料一经物化即固定（manifest 落盘）：同轮重入校验复用、不重写——reviewer
     # 当时读到的材料版本可由 manifest 还原。同锚点重跑 Check（新 check_id）后旧轮
     # 续写仍读首轮材料；当前 Check 与物化 check_id 不同时在 facts 标注，判定按本轮

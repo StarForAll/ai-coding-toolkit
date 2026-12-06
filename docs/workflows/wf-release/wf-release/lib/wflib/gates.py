@@ -1011,11 +1011,11 @@ def evaluate_cli(ctx, due):
         return codes.result(
             "WF_OK",
             facts={"bound": False, "due": due},
-            next_="人显式调用 /wf-start 选择对象后可查询门禁",
+            next_="人显式调用 `wf-start` skill 选择对象后可查询门禁",
         )
     binding = session_mod.load_binding(ctx.root, key)
     if not binding:
-        return codes.result("WF_OK", facts={"bound": False, "due": due}, next_="人显式调用 /wf-start 选择对象")
+        return codes.result("WF_OK", facts={"bound": False, "due": due}, next_="人显式调用 `wf-start` skill 选择对象")
     object_ref = binding.get("object") or {}
     if object_ref.get("kind") == "task":
         task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
@@ -1023,7 +1023,7 @@ def evaluate_cli(ctx, due):
             # 归档是终态：门禁已在归档时消费完；再按"到点"求值会把已经批准的旧版本
             # 报成 WF_APPROVAL_MISSING（归档后计划版本不再等于批准时的版本是正常事实）。
             return codes.result("WF_OK", facts={"archived": True, "due": due},
-                                next_="任务已归档；用 `wf enable --new-session` 选择下一对象")
+                                next_="任务已归档；可直接 `task-new`/`bind` 选择下一对象（旧绑定留档），需要新会话身份才 `wf enable --new-session`")
     if object_ref.get("kind") == "run":
         run = runs_mod.load_run(ctx.root, object_ref.get("id")) or {}
         current_task_id = (run.get("cursor") or {}).get("task_id")

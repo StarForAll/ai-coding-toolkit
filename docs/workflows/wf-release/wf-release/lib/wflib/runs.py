@@ -1265,7 +1265,7 @@ def _require_preparation_record(previous, workflow_id):
 
 def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine, held_scope,
                      previous):
-    """`definition prepare --end [--disposition <文件>]`：定义定稿/暂停后释放准备写权。
+    """`definition prepare --end [--disposition <文件>]`：定义定稿/暂停后收口准备记录。
 
     设计稿 §5.7/§1.3 给两条合法出路，本入口都认，但都按**事实**核：
     - 未提交路径已处置（提交或移走）——事实成立即可结束；
@@ -1387,12 +1387,13 @@ def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, min
     records.write_json(path, ended)
     return codes.result("WF_OK", object={"id": workflow_id},
                         position_=codes.position(scope="maintenance"),
-                        next_=("准备已结束：写权已释放" if released or not mine
-                               else "准备已结束，但本会话持有的是其他对象的写权（未释放）"),
+                        next_=("准备已结束：准备记录已收口" if released or not mine
+                               else "准备已结束；本会话对其他对象的绑定/准备记录不影响本步"),
                         facts={"workflow_id": workflow_id, "ended_at": ended["ended_at"],
                                "released": released, "held_scope": cross_scope,
                                "retained": retained,
-                               "exits": (["本会话还持着别的准备写权：结束那一份定义，或用 `wf enable --new-session` 换新会话后继续准备"]
+                               "exits": (["本会话还持着别的准备记录：结束那一份定义，或新开宿主聊天/终端后继续准备"
+                                          "（宿主标识下 `enable --new-session` 会被拒）"]
                                          if cross_scope else [])})
 
 
@@ -1439,7 +1440,8 @@ def prepare(ctx, args):
             "reason": "准备通道只给未绑定会话；本会话已绑定对象",
             "bound": existing_binding.get("object"),
             "exits": ["已绑定会话要改定义：走其已批准任务范围（回 Plan 重新批准）",
-                      "确需准备另一份定义：用 `wf enable --new-session` 换新会话后走准备通道（准备通道只给未绑定会话）"],
+                      "确需准备另一份定义：新开宿主聊天/终端后走准备通道；或走已批准任务的 Plan 范围"
+                      "（宿主标识下 `enable --new-session` 会被拒）"],
         })
     with lock.acquire(ctx.root, holder_hint=f"definition prepare {workflow_id}"):
         # 先判写权，再在任何 writer 写入（含判死复位）之前核准备授权：
@@ -1469,7 +1471,7 @@ def prepare(ctx, args):
             authorization = _resolve_preparation_authorization(
                 authorization_entries, previous, workflow_id, definition_rel)
         if args.flag("--end"):
-            # 准备收口（设计稿 §5.7）：事实（未提交路径）先核，再按作用域释放准备写权。
+            # 准备收口（设计稿 §5.7）：事实（未提交路径）先核，再按作用域收口准备记录。
             return _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine,
                                     held_scope, previous)
 
@@ -1751,7 +1753,7 @@ def _preparation_problems(root, workflow_id, key, definition_rel,
         problems.append({"reason": "preparation belongs to another session",
                          "exit": f"本会话先重跑 `definition prepare --id {workflow_id}` 接续准备"
                                  "（记录转属本会话后 run create 才可用）；交接后的入口是这条，不是换会话"})
-    # 已结束（`--end`）的准备记录仍可用于创建：结束只表示"准备写权释放 + 未提交编辑已处置"，
+    # 已结束（`--end`）的准备记录仍可用于创建：结束只表示"准备记录释放 + 未提交编辑已处置"，
     # 定义内容由 `validation`/`digest`（创建时按当前字节重核）保证，不因结束而失效。
     if definition_rel not in (record.get("scope_paths") or []):
         problems.append({"reason": "preparation scope does not cover this definition",
@@ -1979,7 +1981,7 @@ def create(ctx, args):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "session already bound",
                                    "object": (session_mod.load_binding(ctx.root, key) or {}).get("object")},
-                                  next_="继续当前对象；要开新实例：完成/放弃当前对象并释放写权后"
+                                  next_="继续当前对象；要开新实例：完成/放弃当前对象后"
                                         "用 `wf enable --new-session` 在同边界换新会话（真正并行才另开终端）")
         # 2026-12-04 人裁：建实例不看其他对象的保留 WIP。
         # 2026-12-05（写权降级批 1）：本会话的创建意图记进**侧车**（与 task-new 同形）。
@@ -2106,7 +2108,6 @@ def _advance_run_create(ctx, key, session, action, text, creation,
         facts={"run": {"id": run_id, "workflow_id": workflow_id, "digest": digest,
                        "snapshot": f"{RUNS_REL}/{run_id}/definition.md"},
                "definition_uncommitted": definition_uncommitted,
-               "generation": record.get("generation"),
                "instance_id": instance_id,
                "binding": {"kind": "run", "id": run_id},
                "steps": [step for step in RUN_STEPS],
@@ -3835,8 +3836,8 @@ def _persist_failure(run_id, op, outcome):
          "uncovered": list(outcome.get("uncovered") or []),
          "exits": [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
                    "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
-                   "不要用 `writer release` / `enable --new-session`：persist_pending 期间"
-                   "写权是续做提交的唯一在途权威，二者会被拒"]},
+                   "不要用 `enable --new-session`：persist_pending 期间记录组还没入库，"
+                   "换身份会看不到未提交记录"]},
         next_=f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交",
     )
 
@@ -3894,9 +3895,10 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
         object={"id": run_id},
         position_=codes.position(scope="run", action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_=("实例已结束并持久化，写权已释放；同边界 `wf enable --new-session` 换新会话后选择下一对象"
+        next_=("实例已结束并持久化；同边界可直接 `task-new`/`bind` 选择下一对象（旧绑定留档），"
+               "需要新会话身份才 `wf enable --new-session`"
                if persisted and (write_release or {}).get("released")
-               else "实例已结束并持久化；写权释放未完成，按 write_release 事实重跑 `wf writer release`"
+               else "实例已结束并持久化；按 write_release 事实选择下一对象"
                if persisted
                # 缺项清单取 `uncovered`（未获授权覆盖的路径）而非 `missing_records`（完整性缺口）：
                # 无授权早退时后者为空，输出会变成"缺提交："后跟空列表（2026-11-27 独立审查 F2）。
@@ -4168,19 +4170,20 @@ def finish(ctx, args):
                    action=dict(action, state="persist_pending", next_step=None))
         records.write_json(run_path(ctx.root, run_id), run)
 
-        # ④ 持久化：有覆盖该路径的提交授权才提交；否则停在 persist_pending 并如实说明
-        outcome = _persist_run_records(ctx, run, run_id, decisions, "finish", key, scope)
-        if not outcome["persisted"] and outcome.get("error"):
-            raise _persist_failure(run_id, "finish", outcome)
-        persisted = outcome["persisted"]
-        commit_result = outcome["commit"]
-        # 写权已退役：持久化完成只产"处置事实"（见 `tasks._write_release_fact`）。
-        write_release = tasks_mod._write_release_fact() if persisted else None
-        if persisted:
-            run = records.load_json(run_path(ctx.root, run_id)) or run
-    next_ = ("实例已正常结束并持久化，写权已释放；同边界 `wf enable --new-session` 换新会话后选择下一对象"
+    # ④ 持久化（锁外）：git 提交可能含 hook/签名；run 已完成终态写，后续只为提交记录组。
+    outcome = _persist_run_records(ctx, run, run_id, decisions, "finish", key, scope)
+    if not outcome["persisted"] and outcome.get("error"):
+        raise _persist_failure(run_id, "finish", outcome)
+    persisted = outcome["persisted"]
+    commit_result = outcome["commit"]
+    # 写权已退役：持久化完成只产"处置事实"（见 `tasks._write_release_fact`）。
+    write_release = tasks_mod._write_release_fact() if persisted else None
+    if persisted:
+        run = records.load_json(run_path(ctx.root, run_id)) or run
+    next_ = ("实例已正常结束并持久化；同边界可直接 `task-new`/`bind` 选择下一对象（旧绑定留档），"
+             "需要新会话身份才 `wf enable --new-session`"
              if persisted and (write_release or {}).get("released")
-             else "实例已正常结束并持久化；写权释放未完成，按 write_release 事实重跑 `wf writer release`"
+             else "实例已正常结束并持久化；按 write_release 事实选择下一对象"
              if persisted
              else "实例已正常结束，但**记录组尚未提交**：给出覆盖该路径的 commit 授权后重入 run finish 续做")
     return codes.result(
@@ -4616,7 +4619,7 @@ def terminate(ctx, args):
         next_=("实例已异常终止并持久化，写权已释放：保留任务在新会话按 independent_resume 独立接续；"
                "**只报告退出完成与保留风险，不报告业务验收通过**"
                if persisted and (write_release or {}).get("released")
-               else "实例已异常终止并持久化；写权释放未完成，按 write_release 事实重跑 `wf writer release`"
+               else "实例已异常终止并持久化；按 write_release 事实选择下一对象"
                if persisted
                else "实例已异常终止，但**记录组尚未提交**：给出覆盖该路径的 commit 授权后重入续做"),
         facts={"run": run_id, "terminal": "abnormal", "ended_at": run["ended_at"],
