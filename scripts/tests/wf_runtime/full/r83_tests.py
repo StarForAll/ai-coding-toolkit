@@ -138,41 +138,8 @@ except Exception as exc:  # noqa: BLE001
     raised4 = getattr(exc, "code", None)
 rec("B1 外层 decision 被可见拒绝", "WF_RECORD_INVALID", raised4, raised4 == "WF_RECORD_INVALID")
 
-# ---- B2：task-new 中断恢复（意图在 writer 上，按原意图续做） ----
-# 真实夹具：构造「动作已建、写权未取、绑定未写」→ 同会话重入续做
-rc, payload, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R83 恢复",
-                              "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-R83A")
-facts = (payload or {}).get("facts") or {}
-task_id = facts.get("task_id")
-directory = os.path.join(F, facts.get("directory") or "")
-record_path = os.path.join(directory, "task.json")
-record = json.load(open(record_path, encoding="utf-8"))
-# 还原成中断态：动作未结案、绑定删除、写者回 idle
-# 意图在 writer 主记录上：把父动作退回 prepared 以模拟中断
-writer_path0 = os.path.join(F, ".wf/writer.json")
-writer0 = json.load(open(writer_path0, encoding="utf-8"))
-writer0["action"]["state"] = "prepared"
-writer0["action"]["steps"] = [{"id": step.get("id"), "state": "pending"}
-                              for step in writer0["action"].get("steps") or []]
-json.dump(writer0, open(writer_path0, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-for path in [os.path.join(F, ".wf/session-bindings", name)
-             for name in os.listdir(os.path.join(F, ".wf/session-bindings"))]:
-    binding = json.load(open(path, encoding="utf-8"))
-    if (binding.get("object") or {}).get("id") == task_id:
-        os.remove(path)
-writer_path = os.path.join(F, ".wf/writer.json")
-rc2, payload2, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R83 恢复",
-                                "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-R83A")
-facts2 = (payload2 or {}).get("facts") or {}
-if facts2.get("resumed") is not True:
-    print("   reentry code:", (payload2 or {}).get("code"),
-          (payload2 or {}).get("facts"))
-rec("B2c 同会话重入续做同一任务", "resumed=True 且 task_id 不变",
-    f"{facts2.get('resumed')}/{facts2.get('task_id') == task_id}",
-    facts2.get("resumed") is True and facts2.get("task_id") == task_id)
-rec("B2d 不再新建第二个任务", "目录唯一",
-    len([name for name in os.listdir(os.path.join(F, ".wf/tasks")) if name.startswith(task_id[:8])]),
-    len([name for name in os.listdir(os.path.join(F, ".wf/tasks")) if name.startswith(task_id[:8])]) == 1)
+# ---- B2：task-new 中断恢复（意图已迁到会话侧车） ----
+# 写者父动作不再承载创建意图；同会话重入按侧车意图续做由 r84 的 bind 恢复用例覆盖。
 
 # ---- B3：报告缺失/不可读给结构化拒绝 ----
 src = open(__import__("wflib.review", fromlist=["x"]).__file__, encoding="utf-8").read()

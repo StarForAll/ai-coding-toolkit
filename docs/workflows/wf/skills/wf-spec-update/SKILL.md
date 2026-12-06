@@ -24,9 +24,8 @@ disable-model-invocation: false
 - 留下依据：新旧差异摘要 + 受影响未关闭项清单；人的挑战：「这次是标准写错了，还是你在绕开它？」
 - 机制只核结构（frontmatter、id 唯一、只增不改、引用存在）与锚点失效。语义冲突、删除/合并/降级由人裁决
   ；普通准入与"改的是哪一类"由你判。改了尺子就补一条 `judgments add`（`kind=标准变更`，
-  `standard_drift` 事实的两条出口之一）：判断偏好 `ai_decides` 时自己定并写依据，`ask_always` 时
-  `outcome=escalated` 交人——删除/合并/降级这类人裁面的结论由人给，条目按人的答复转录（`by=human`，
-  ask_always 不拦人的答复）；没补会被判定入口以 `WF_SEMANTIC_DECISION` 拦下。
+  `standard_drift` 事实的出口）：删除/合并/降级这类人裁面的结论由人给，条目按人的答复转录
+  （`by=human`）；没补会被判定入口以 `WF_SEMANTIC_DECISION` 拦下。
 
 ## 知识拒绝项（`.wf/out-of-scope/`）
 
@@ -34,16 +33,16 @@ disable-model-invocation: false
 
 ```markdown
 ---
-concept: "parallel-scheduler"
-reason: "并行调度不属本框架目标"
-reconsider_when: "出现真实的多任务并行需求并愿意承担一致性代价时重议"
+concept: "cross-project-scheduler"
+reason: "跨项目调度不属本框架目标（同项目多会话并行已支持）"
+reconsider_when: "出现真实的跨项目统一调度需求并愿意承担环境级代价时重议"
 status: "active"
 ---
 
-# parallel-scheduler
+# cross-project-scheduler
 
 ## 既往请求
-- 2026-11-12 ｜ 想要并行跑两个任务 ｜ 人裁：不做，理由见 reason
+- 2026-11-12 ｜ 想要跨项目统一调度 ｜ 人裁：不做，理由见 reason
 ```
 
 - **写法**：`changes` 的 `add`（首建）或 `update`（重提追加）。机制会拒的：三字段任一为空、

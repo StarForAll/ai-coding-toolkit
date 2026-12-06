@@ -90,10 +90,7 @@ shutil.move(archived_dir, active_dir)
 rec("R31 准备：目录回到活动位置", "活动目录存在、归档目录不存在",
     f"active={os.path.exists(active_dir)} archived={os.path.exists(archived_dir)}",
     os.path.exists(active_dir) and not os.path.exists(archived_dir))
-# 正常归档成功后入口已自动释放写权；模拟“终态已写、目录未移动”的中断时，
-# 需要重新取得写权，否则重入会因写权空闲被拒（这正是自动释放后的正常出口）。
-rc, payload, _ = wf(["writer", "acquire", "--json"], {}, "sess-X1")
-gen1 = ((payload or {}).get("facts") or {}).get("generation") or gen1
+# 会话写权已退役：模拟“终态已写、目录未移动”的中断后直接重入 archive 续做。
 rc, payload, _ = wf(["archive", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r31_arch2.json"), [dec(f"finish {task1}", "finish", d1),
                                                    dec("a31/**", "commit", d1)]), "--json"],
@@ -106,7 +103,6 @@ rec("R31 重入先完成移动", "记录回到归档根下",
 rec("R31 重入报告已持久化", "WF_OK 且 persisted=true",
     f"{(payload or {}).get('code')} persisted={(facts.get('archive_persisted') or {}).get('persisted')}",
     (payload or {}).get("code") == "WF_OK" and (facts.get("archive_persisted") or {}).get("persisted") is True)
-wf(["writer", "release", "--json"], {"generation": gen1}, "sess-X1")
 
 # ---------------- R31a：放弃后记录未提交的续做 ----------------
 clean()
@@ -129,11 +125,7 @@ rec("R31 准备：记录未提交", "任务仍归档、记录未入库",
     f"tracked={subprocess.run(['git','ls-files','--error-unmatch',f'{record_rel}/task.json'], cwd=F, capture_output=True).returncode == 0}",
     subprocess.run(["git", "ls-files", "--error-unmatch", f"{record_rel}/task.json"],
                    cwd=F, capture_output=True).returncode != 0)
-# 2026-11-27 终态收口：成功放弃已按机制稿 §5.3「归档成功后处理写权释放」的终态对称口径释放写权（writer=idle）；
-# 重入续做按"历史授权不能替代当前写权与代次"先重取写权（真实崩溃中断场景写权本就仍被
-# 持有，不经此步）。取权后的重入断言不变：WF_OK 且记录已入库。
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": gen2}, "sess-X2")
-gen2 = (payload or {}).get("facts", {}).get("generation", gen2)
+# 会话写权已退役：放弃终态后的重入直接续做提交，不需要重取代次。
 rc, payload, _ = wf(["task-abandon", "--task", task2, "--decision",
                      dfile(wfdrive.temp("r31_stop2.json"), [dec(f"stop {task2}", "abandon", d2),
                                                    dec("a31b/**", "commit", d2)]),
@@ -143,7 +135,6 @@ tracked_now = subprocess.run(["git", "ls-files", "--error-unmatch", f"{record_re
 rec("R31 放弃重入续做记录提交", "WF_OK 且记录已入库",
     f"{(payload or {}).get('code')} tracked={tracked_now}",
     (payload or {}).get("code") == "WF_OK" and tracked_now)
-wf(["writer", "release", "--json"], {"generation": gen2}, "sess-X2")
 
 # ---------------- R32：锁外核验后写权已转移，锁内必须重核 ----------------
 os.makedirs(os.path.join(F, ".wf/session-bindings"), exist_ok=True)
@@ -152,68 +143,10 @@ json.dump({"object": {"kind": "task", "id": real_id}, "instance_id": "r32instanc
           open(os.path.join(F, ".wf/session-bindings", "sess-R32.json"), "w"), ensure_ascii=False)
 
 
-class FakeCtx:
-    def __init__(self, root, key, record):
-        self.root = root
-        self._key = key
-        self._record = record
-        self.writes = 0
+# R32（锁内持有者变更时拒绝释放）随会话写权退役：release 路径已不存在，
+# 多会话各自推进的写入门禁改由 write_scope 覆盖（见 test_write_scope_gates.py）。
 
-    def key(self):
-        return self._key
-
-    def writer(self):
-        return self._record
-
-    def session(self, required=True):
-        return {"provider": "host", "identity": {"host_id": "dsh", "session_id": self._key},
-                "instance_id": "r32instance0000000000000000000000", "activation": None}
-
-    def platforms(self):
-        return ["dsh"]
-
-    def inputs(self):
-        return {}
-
-    def require_held(self, task=None, run=None):
-        self.checks = getattr(self, "checks", 0) + 1
-        holder = self._record.get("holder") or {}
-        if getattr(self, "raise_on_call", None) == self.checks:
-            # 模拟「锁外核验通过、锁内已被交出/换期」
-            raise wf_cli.CliError("WF_WRITER_BUSY", {"holder": holder, "reason": "changed between checks"})
-        if self._record.get("state") != "held" or holder.get("id") != self._key:
-            raise wf_cli.CliError("WF_WRITER_BUSY", {"holder": holder, "reason": "held by another session"})
-        return self._record, holder
-
-
-def writer(case):
-    results.append({"case": case["name"], "expected": case["expected"], "actual": case["actual"],
-                    "pass": bool(case["pass"])})
-    print(f"[{'PASS' if case['pass'] else 'FAIL'}] {case['name']}: {case['actual']}")
-
-
-holder_other = {"kind": "session", "id": "session-B", "generation": 3,
-                "scope": {"object": {"kind": "task", "id": "2026-" + "a" * 32}}}
-fake = FakeCtx(F, "sess-R32", {"state": "held", "generation": 3,
-                               "holder": {"kind": "session", "id": "sess-R32", "generation": 3,
-                                          "scope": {"object": {"kind": "task", "id": "2026-" + "a" * 32}}}})
-fake.raise_on_call = 2
-caught = None
-try:
-    with wf_cli._lock(F, hint="test"):
-        pass
-except Exception:
-    pass
-try:
-    # 直接走释放路径：锁外核验通过（伪造），锁内应发现持有者已变
-    wf_cli._writer_release(fake)
-except Exception as exc:
-    caught = getattr(exc, "code", None)
-writer({"name": "R32 锁内持有者变更时拒绝释放", "expected": "WF_WRITER_BUSY",
-        "actual": f"{caught} checks={getattr(fake, 'checks', 0)}",
-        "pass": caught == "WF_WRITER_BUSY" and getattr(fake, "checks", 0) >= 2})
-
-# ---------------- R33：他任务未处置 WIP 阻断获取；自身 pending 阻断释放 ----------------
+# ---------------- R33：他任务未处置 WIP 阻断获取 ----------------
 clean()
 os.makedirs(os.path.join(F, "a33"), exist_ok=True)
 task3, gen3, dir3, d3 = make_task("R33 WIP", ["a33/**"], "sess-X3")
@@ -221,7 +154,6 @@ approve(task3, d3, gen3, "sess-X3")
 open(os.path.join(F, "a33/z.txt"), "w").write("z\n")
 wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-X3")
 wf(["task-pause", "--task", task3, "--reason", "WIP", "--json"], {"generation": gen3}, "sess-X3")
-wf(["writer", "release", "--json"], {"generation": gen3}, "sess-X3")
 record_path = os.path.join(dir3, "task.json")
 record = json.load(open(record_path))
 record["disposition"] = {"kind": "stop", "changes": [], "targets": [],
@@ -233,12 +165,8 @@ rec("R33 他任务未处置 WIP 被识别", "列出该任务与其 pending",
     f"blocked={json.dumps(blockers, ensure_ascii=False)[:120]}",
     bool(blockers) and blockers[0].get("task") == task3)
 rec("R33 排除自身后不阻断", "空列表", wf_cli.wip_blockers(F, exclude_id=task3), not wf_cli.wip_blockers(F, exclude_id=task3))
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": gen3}, "sess-X3")
-rec("R33 准备：重新获取写权", "WF_OK", (payload or {}).get("code"), rc == 0)
-gen_after = ((payload or {}).get("facts") or {}).get("generation") or gen3
-rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen_after}, "sess-X3")
-rec("R33 自身 pending 阻断释放", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
+# R33 的“自身 pending 阻断释放”随会话写权退役：现在没有 release 动作可阻断，
+# WIP 归属仍由 wip_blockers 事实给出（上面两条断言保留）。
 
 # ---------------- R34：规则版本参与门禁 ----------------
 record = json.load(open(record_path))

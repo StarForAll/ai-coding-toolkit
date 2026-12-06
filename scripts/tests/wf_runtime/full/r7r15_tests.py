@@ -138,7 +138,6 @@ rec("R7 逃逸时未写项目外文件", "outside 未生成 x.md", os.path.exist
     not os.path.exists(wfdrive.temp("outside-target/x.md")))
 os.remove(os.path.join(F, ".wf/spec/link"))
 wf(["task-pause", "--task", task1, "--reason", "R7 收尾", "--json"], {"generation": gen1})
-wf(["writer", "release", "--json"], {"generation": gen1})
 clean()
 
 # 触碰面外目标（窄触碰面任务）
@@ -154,7 +153,6 @@ rc, payload, _ = wf(["baseline-apply", "--task", task1b, "--proposal", offscope,
 rec("R7 目标须在批准触碰面内", "WF_SCOPE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
 wf(["task-pause", "--task", task1b, "--reason", "R7 收尾", "--json"], {"generation": gen1b}, "sess-T1b")
-wf(["writer", "release", "--json"], {"generation": gen1b}, "sess-T1b")
 
 # ---------------- R8：spec-update 目标类别 ----------------
 clean()
@@ -167,7 +165,6 @@ rc, payload, _ = wf(["spec-update", "--task", task8, "--changes", wrong, "--json
 rec("R8 spec 不得写控制记录", "WF_SCOPE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
 wf(["task-pause", "--task", task8, "--reason", "R8 收尾", "--json"], {"generation": gen8}, "sess-T8")
-wf(["writer", "release", "--json"], {"generation": gen8}, "sess-T8")
 
 # ---------------- R10：双轴必须通过 ----------------
 clean()
@@ -188,7 +185,6 @@ rc, payload, _ = wf(["task-check", "--task", task10, "--review-notes", notes("se
                     {"generation": gen10}, "sess-T2")
 rec("R10 双轴 pass 可继续", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task10, "--reason", "R10 收尾", "--json"], {"generation": gen10}, "sess-T2")
-wf(["writer", "release", "--json"], {"generation": gen10}, "sess-T2")
 
 # ---------------- R11：finish 验证必须执行 ----------------
 clean()
@@ -210,7 +206,6 @@ rec("R11 finish 项在 Check 被执行", "commands 含 v2 且 Check 未 pass",
     f"ids={ids} code={(payload or {}).get('code')}",
     "v2" in ids and (payload or {}).get("code") in ("WF_CHECK_FAILED", "WF_VERIFICATION_UNREADY"))
 wf(["task-pause", "--task", task11, "--reason", "R11 收尾", "--json"], {"generation": gen11}, "sess-T3")
-wf(["writer", "release", "--json"], {"generation": gen11}, "sess-T3")
 
 json.dump(results, open(wfdrive.temp("r7r15_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")
@@ -259,7 +254,6 @@ rec("R9 同变更集重入完成剩余步骤", "WF_OK 且索引含 r9b.md",
     # 这里要断言的是「只有一条条目」，改为按路径计数。
     rc == 0 and index_text.count("](.wf/spec/r9b.md)") == 1)
 wf(["task-pause", "--task", task9, "--reason", "R9 收尾", "--json"], {"generation": gen9}, "sess-T9")
-wf(["writer", "release", "--json"], {"generation": gen9}, "sess-T9")
 
 # ---------------- R12：人判绑定对象与版本 ----------------
 clean()
@@ -291,7 +285,6 @@ rc, payload, _ = wf(["task-check", "--task", task12, "--decision", right, "--rev
                     {"generation": gen12}, "sess-T12")
 rec("R12 绑定对象与版本的决定通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task12, "--reason", "R12 收尾", "--json"], {"generation": gen12}, "sess-T12")
-wf(["writer", "release", "--json"], {"generation": gen12}, "sess-T12")
 
 # ---------------- R13：Check 期 spec 兜底 ----------------
 clean()
@@ -360,7 +353,6 @@ rec("R13 人判覆盖后可继续", "WF_OK",
     f"{(payload or {}).get('code')} spec={json.dumps(((payload or {}).get('facts') or {}).get('spec'), ensure_ascii=False)[:160]}",
     rc == 0)
 wf(["task-pause", "--task", task13, "--reason", "R13 收尾", "--json"], {"generation": gen13}, "sess-T13")
-wf(["writer", "release", "--json"], {"generation": gen13}, "sess-T13")
 
 # ---------------- R14：归档持久化只认任务记录 ----------------
 clean()

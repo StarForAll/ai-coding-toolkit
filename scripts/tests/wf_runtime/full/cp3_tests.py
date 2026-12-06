@@ -106,14 +106,13 @@ rec("A6 预暂存内容保持原状", "notes.txt 仍处于暂存区", status.str
     "A  notes.txt" in status or "A notes.txt" in status)
 subprocess.run(["git", "reset", "-q", "HEAD", "notes.txt"], cwd=F, capture_output=True)
 os.remove(os.path.join(F, "notes.txt"))
-wf(["writer", "release", "--json"], {"generation": gen1}, "sess-Q1")
 
 # ---------------- T2 / A6b：glob 不得作为提交路径 ----------------
 clean()
 task2, gen2, dir2, d2 = make_task("CP3 A6 glob 拒绝", ["src/c6b.txt"], "sess-Q2")
 approve(task2, d2, gen2, "sess-Q2")
-open(os.path.join(F, "src/c6b.txt"), "w").write("c6b\n")
 wf(["task-start", "--task", task2, "--json"], {"generation": gen2}, "sess-Q2")
+open(os.path.join(F, "src/c6b.txt"), "w").write("c6b\n")
 wf(["task-check", "--task", task2, "--review-notes", notes("sess-Q2"), "--json"], {"generation": gen2}, "sess-Q2")
 wf(["task-knowledge", "--task", task2, "--decision", "no-update", "--json"], {"generation": gen2}, "sess-Q2")
 rc, payload, out = wf(["archive", "--task", task2, "--decision",
@@ -124,7 +123,6 @@ rec("A6 未覆盖交付的授权被门禁挡住", "WF_WIP_UNRESOLVED 或 WF_COMM
     (payload or {}).get("code"),
     (payload or {}).get("code") in ("WF_WIP_UNRESOLVED", "WF_COMMIT_NOT_AUTHORIZED"))
 wf(["task-pause", "--task", task2, "--reason", "CP3 收尾", "--json"], {"generation": gen2}, "sess-Q2")
-wf(["writer", "release", "--json"], {"generation": gen2}, "sess-Q2")
 
 # ---------------- T3 / A7：同一尝试两轮上限 ----------------
 clean()
@@ -164,7 +162,6 @@ rec("A7 第三轮放行且继续记在同一 attempt", "WF_OK 且 round_ids 含 
     (payload or {}).get("code") == "WF_OK"
     and 3 in ((json.load(open(os.path.join(dir3, "task.json")))["reviews"]["attempts"][0].get("round_ids")) or []))
 wf(["task-pause", "--task", task3, "--reason", "CP3 收尾", "--json"], {"generation": gen3}, "sess-Q3")
-wf(["writer", "release", "--json"], {"generation": gen3}, "sess-Q3")
 
 # ---------------- T4 / A9：执行器解析 ----------------
 WF = os.path.join(F, ".wf/bin/wf.py")
@@ -183,6 +180,7 @@ home_config = os.path.expanduser("~/.wf/config.json")
 project_config = os.path.join(F, ".wf/project-config.json")
 backup = open(project_config, encoding="utf-8").read()
 
+os.makedirs(os.path.dirname(home_config), exist_ok=True)
 open(home_config, "w").write(json.dumps({"schema_version": 1, "python_executable": "python3"}))
 rc, payload = status()
 rec("A9 全局键须为绝对路径", "WF_EXECUTOR_UNCONFIRMED",

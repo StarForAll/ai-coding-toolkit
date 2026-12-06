@@ -198,6 +198,5 @@ json.dump([{"source": "human (sess-G)", "at": at, "subject": f"finish {task_id}"
           open(wfdrive.temp("spec_archive.json"), "w"), ensure_ascii=False)
 rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("spec_archive.json"), "--json"], inputs)
 rec("归档", "pass", (payload or {}).get("code"), rc == 0)
-wf(["writer", "release", "--json"], inputs)
 json.dump(results, open(wfdrive.temp("p5_spec_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results))

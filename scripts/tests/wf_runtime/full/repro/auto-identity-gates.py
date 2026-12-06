@@ -90,13 +90,14 @@ def check():
                                    "start": start, "exe": "python3"}],
                         "attached_l1": attachment.get("attached_l1"),
                         "instance_expected": None, "declared_implementation_cli": None})
-    rc, payload = run(project, ["task-new", "--kind", "ordinary", "--title", "被 C2 拦",
+    rc, payload = run(project, ["task-new", "--kind", "ordinary", "--title", "C2 不再硬拦",
                                 "--template", ".wf/templates/task", "--json"],
                       inputs={"generation": H.generation(project)})
     code = (payload or {}).get("code")
     reason = ((payload or {}).get("facts") or {}).get("reason")
-    if code != "WF_IDENTITY_UNRESOLVED" or reason != "concurrent_unregistered_caller":
-        problems.append(f"C2 未拦住：{code}/{reason}")
+    # 2026-12-05 收敛：未登记的并发调用者只作事实（C2 只提示），不再硬阻断多会话并行。
+    if code == "WF_IDENTITY_UNRESOLVED" and reason == "concurrent_unregistered_caller":
+        problems.append(f"C2 仍在硬阻断（应收敛为事实）：{code}/{reason}")
 
     sleeper.kill()
     if problems:

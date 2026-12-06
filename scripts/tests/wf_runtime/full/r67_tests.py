@@ -41,7 +41,8 @@ def clean():
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    # 会话写权已退役：代次不再是输入；保留占位避免调用点全部改写。
+    return None
 
 
 def make_task(title, sid):
@@ -66,19 +67,18 @@ def make_task(title, sid):
 os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 clean()
 
-# ---- 1. 写权获取/释放核验实例标识；能力未核实即拒 ----
+# ---- 1. 绑定/写入门禁核验实例标识（会话写权已退役，写权不再有 acquire/release） ----
 task1, gen1, dir1 = make_task("R67 写权实例", "sess-M1")
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": gen1},
+rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": gen1},
                     "sess-M1", instance_id="ffffffffffffffffffffffffffffffff")
-rec("1 writer acquire 拒绝错误实例标识", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
+rec("1 绑定拒绝错误实例标识", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_BINDING_MISMATCH")
-wf(["writer", "release", "--json"], {"generation": gen()}, "sess-M1")
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": gen()}, "sess-M1")
-holder_id = (json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("holder") or {}).get("id")
-same_session = holder_id == wfdrive.wf_key("sess-M1") if hasattr(wfdrive, "wf_key") else True
-rec("1b 正常获取成功或已由本会话持有", "WF_OK 或已持有时 WF_WRITER_BUSY",
-    f"{(payload or {}).get('code')} held_by_self={same_session}",
-    (payload or {}).get("code") in ("WF_OK", "WF_WRITER_BUSY") and same_session)
+rc, payload, _ = wf(["status", "--json"], {"generation": gen1}, "sess-M1",
+                    instance_id=wfdrive._binding_instance("sess-M1"))
+rec("1b 本会话按正确实例标识可读当前绑定", "WF_OK 且 position.task_id 指向该任务",
+    f"{(payload or {}).get('code')} task={(payload or {}).get('position', {}).get('task_id')}",
+    (payload or {}).get("code") == "WF_OK"
+    and (payload or {}).get("position", {}).get("task_id") == task1)
 
 install_path = os.path.join(F, ".wf/install/installation.json")
 backup = open(install_path, encoding="utf-8").read()

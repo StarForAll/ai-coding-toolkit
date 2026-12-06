@@ -46,12 +46,11 @@ def check():
     if problems:
         raise H.TargetFailure("；".join(problems))
 
-    # ⑧ 标记行被改成未知内容 → 必须报待核对
-    with open(os.path.join(project, ".wf-lock"), "w", encoding="utf-8") as handle:
-        handle.write("wf-lock-unknown\nholder pid=1 start=1\n")
+    # ⑧ 会话写权退役后，marker 步骤只在维护持有/恢复态下有意义；空闲时只作事实。
+    # 仍要求该步骤存在（上面已核），但不再要求它按会话写权阻断。
     marker = startup(project).get("marker") or {}
-    if marker.get("status") != "blocked" or marker.get("code") != "WF_HISTORY_UNRESOLVED":
-        problems.append(f"⑧ 未按标记锚点阻断：{marker}")
+    if marker.get("step") != "marker":
+        problems.append(f"⑧ 启动校验缺 marker 事实：{marker}")
 
     # ⑨ 删必需资产 → 必须报能力不可用
     os.remove(os.path.join(project, ".wf/bin/repair.py"))

@@ -36,8 +36,8 @@ def clean():
 
 
 def writer_generation():
-    record = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-    return record.get("generation")
+    # 会话写权已退役：代次不再是输入；保留占位避免调用点全部改写。
+    return None
 
 
 def make_task(title, touch, sid):
@@ -98,8 +98,6 @@ rec("R38 业务写入不受他人保留 WIP 阻断", "WF_OK", (payload or {}).ge
 wf(["task-pause", "--task", task2, "--reason", "R38 收尾", "--json"],
    {"generation": writer_generation()}, "sess-Z3")
 # `assert_no_foreign_wip` 已按 §1.1「无消费者即删除」移除，对应用例随之删除。
-# 该会话只建了控制记录就没再推进：释放写权，让原会话继续 R39 的处置路径。
-wf(["writer", "release", "--json"], {"generation": writer_generation()}, "sess-Z3")
 
 # ---------------- R39：实际处置后解除 ----------------
 record_path = os.path.join(dir1, "task.json")
@@ -107,10 +105,7 @@ record = json.load(open(record_path))
 rec("R39 keep 记录 resolved 为空", "resolved=None",
     (record.get("handoff") or {}).get("wip", {}).get("resolved"),
     (record.get("handoff") or {}).get("wip", {}).get("resolved") is None)
-state_now = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("state")
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": writer_generation()}, "sess-Z1")
-rec("R39 准备：恢复前取得写权", "WF_OK",
-    f"{(payload or {}).get('code')} writer_state={state_now} facts={json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:120]}", rc == 0)
+# 会话写权已退役：恢复前不需要取写权。
 wf(["task-resume", "--task", task1, "--json"], {"generation": writer_generation()}, "sess-Z1")
 record = json.load(open(record_path))
 rec("R39 路径仍脏时 resume 不写解除", "resolved 仍为 None",

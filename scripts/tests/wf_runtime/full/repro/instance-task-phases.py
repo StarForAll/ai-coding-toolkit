@@ -24,12 +24,12 @@ MARKER = "<!-- wf-definition:v1 -->"
 FROM = '''    if kind == "run":
         from . import runs as runs_mod
 
-        run_id = scope.get("id")
+        run_id = object_ref.get("id")
 '''
 TO = '''    if kind == "run" and False:
         from . import runs as runs_mod
 
-        run_id = scope.get("id")
+        run_id = object_ref.get("id")
 '''
 
 

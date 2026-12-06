@@ -18,14 +18,12 @@
       "auto-identity-gates",
       "auto-identity-zero-input",
       "bind-instance-mismatch",
-      "bind-resume-under-lock",
       "bind-run",
       "envelope-cache-and-short",
       "executor-approval-chain",
       "executor-project-key-unusable",
-      "executor-tuple-mismatch",
-      "executor-version-change",
       "git-readiness-no-head",
+      "host-session-channel",
       "identity-platform-fact",
       "ready-view",
       "reason-code-table"
@@ -75,12 +73,11 @@
     ],
     "writer": [
       "gate-run",
-      "handover-two-stage",
+      "parallel-sessions",
       "prepare-authorization-writer",
       "stop-preview-readonly",
       "stop-under-lock",
-      "stop-unstarted-surface",
-      "terminate-stop-request"
+      "stop-unstarted-surface"
     ]
   },
   "repro": {
@@ -113,13 +110,6 @@
       "metadata": false
     },
     "bind-instance-mismatch": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
-      "metadata": false
-    },
-    "bind-resume-under-lock": {
       "candidate_clean": "<missing>",
       "groups": [
         "identity"
@@ -182,26 +172,6 @@
       ],
       "metadata": false
     },
-    "d21-executor-set-move": {
-      "candidate_clean": "<missing>",
-      "groups": [],
-      "metadata": false
-    },
-    "d21-executor-set-multi-clone": {
-      "candidate_clean": "<missing>",
-      "groups": [],
-      "metadata": false
-    },
-    "d21-executor-set-purge-reconfirm": {
-      "candidate_clean": "<missing>",
-      "groups": [],
-      "metadata": false
-    },
-    "d21-executor-set-venv-rebuild": {
-      "candidate_clean": "<missing>",
-      "groups": [],
-      "metadata": false
-    },
     "definition-static-check": {
       "candidate_clean": "<missing>",
       "groups": [],
@@ -238,20 +208,6 @@
       ],
       "metadata": false
     },
-    "executor-tuple-mismatch": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
-      "metadata": false
-    },
-    "executor-version-change": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
-      "metadata": false
-    },
     "external-change-boundary": {
       "candidate_clean": "<missing>",
       "groups": [],
@@ -281,13 +237,6 @@
       ],
       "metadata": false
     },
-    "handover-two-stage": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "writer"
-      ],
-      "metadata": false
-    },
     "help-covers-write-commands": {
       "candidate_clean": "<missing>",
       "groups": [],
@@ -296,6 +245,13 @@
     "history-anchor-unreachable": {
       "candidate_clean": "<missing>",
       "groups": [],
+      "metadata": false
+    },
+    "host-session-channel": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "identity"
+      ],
       "metadata": false
     },
     "identity-platform-fact": {
@@ -365,6 +321,13 @@
       "candidate_clean": "<missing>",
       "groups": [
         "task"
+      ],
+      "metadata": false
+    },
+    "parallel-sessions": {
+      "candidate_clean": "<missing>",
+      "groups": [
+        "writer"
       ],
       "metadata": false
     },
@@ -665,13 +628,6 @@
       ],
       "metadata": false
     },
-    "task-rework-handover": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "archive"
-      ],
-      "metadata": false
-    },
     "task-start-surface": {
       "candidate_clean": "<missing>",
       "groups": [],
@@ -681,13 +637,6 @@
       "candidate_clean": "<missing>",
       "groups": [
         "task"
-      ],
-      "metadata": false
-    },
-    "terminate-stop-request": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "writer"
       ],
       "metadata": false
     },
@@ -1027,16 +976,6 @@
       "candidate_clean": true,
       "kind": "suite",
       "script": "r86_tests.py"
-    },
-    "r87_tests": {
-      "candidate_clean": true,
-      "kind": "suite",
-      "script": "r87_tests.py"
-    },
-    "r88_tests": {
-      "candidate_clean": true,
-      "kind": "suite",
-      "script": "r88_tests.py"
     },
     "r89_tests": {
       "candidate_clean": true,

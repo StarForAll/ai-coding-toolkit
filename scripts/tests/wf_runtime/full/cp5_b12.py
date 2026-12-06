@@ -126,7 +126,6 @@ rec("B2 外部提交被列入检查事实", "列出该提交",
     [item.get("commit", "")[:8] for item in external_list],
     any(item.get("commit") == external for item in external_list))
 rec("B2 无交集的外部提交不入列", "只列与触碰面相交的提交", f"count={len(external_list)}", len(external_list) == 1)
-wf(["writer", "release", "--json"], inputs, "sess-F2")
 
 json.dump(results, open(wfdrive.temp("cp5_b12_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

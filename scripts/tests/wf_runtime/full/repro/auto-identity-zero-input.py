@@ -17,19 +17,22 @@ import _harness as H
 # 注入形态：让锚点路由"命中即续用"退化成 no_session，于是每次 enable 都重建会话/附件
 # （模拟"找不到既有路由就新建"）。旧注入点 `if key is None:` 在会话解析重构后已不存在，
 # red 面因此长期 stale——改为注入到唯一的重用判定处（L1 单主命中）。
-FROM = ('        if len(l1_owners) == 1:                       # #1 / #2：L1 单主命中即以此为准\n'
-        '            return dict(base, state="anchor_resume", key=l1_owners[0],')
+FROM = ('        if len(anchor_owners) == 1:                   # 单主命中即以此为准\n'
+        '            return dict(base, state="anchor_resume", key=anchor_owners[0],')
 TO = ('        if False:                                     # 注入：不认续用，总是重建\n'
-      '            return dict(base, state="anchor_resume", key=l1_owners[0],')
+      '            return dict(base, state="anchor_resume", key=anchor_owners[0],')
 
 
 def run(project, args, inputs=None):
     """不带信封、只带业务输入的调用（自动模式的最小请求）。"""
     import subprocess
     payload = json.dumps({"inputs": inputs or {}}, ensure_ascii=False) if inputs is not None else ""
+    # 本用例测纯自动身份：去掉宿主会话标识通道，模拟"宿主不提供标识"的执行边界。
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("DSH_SESSION_ID", "WF_HOST_ENVELOPE")}
     proc = subprocess.run([H.WF_PYTHON, os.path.join(project, ".wf/bin/wf.py")] + list(args),
                           input=payload, capture_output=True, text=True,
-                          cwd=project)   # 真实使用里 agent 就在项目内跑
+                          cwd=project, env=env)   # 真实使用里 agent 就在项目内跑
     text = (proc.stdout or "").strip()
     return proc.returncode, (json.loads(text) if text.startswith("{") else None)
 

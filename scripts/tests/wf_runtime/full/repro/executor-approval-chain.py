@@ -60,8 +60,9 @@ def check():
             problems.append("未批准的键被接受（首次写入没有批准链）")
         elif "WF_APPROVAL_MISSING" not in out:
             raise H.Precondition(f"拒绝原因不是 WF_APPROVAL_MISSING：{out.strip()[-200:]}")
-        if module.load_confirmations():
-            problems.append(f"拒绝路径写了确认记录：{len(module.load_confirmations())} 条")
+        confirmations = os.path.join(os.path.expanduser("~"), ".wf/interpreters.json")
+        if os.path.exists(confirmations):
+            problems.append("拒绝路径写了确认记录（interpreters.json）")
         # 正例：把键与值写进被批准的基线后，同一确认必须成立
         approve_key(project, ".venv/bin/python")
         rc2, out2 = confirm_raw(module, project)

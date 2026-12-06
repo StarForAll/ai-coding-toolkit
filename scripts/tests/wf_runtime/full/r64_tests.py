@@ -46,23 +46,7 @@ proc = subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/wf.py"), "spec",
 out = proc.stdout
 rec("P3-2 非 json 模式仍有正文", "stdout 非空", (out or "")[:12], bool((out or "").strip()))
 
-# P3-6：非法 generation 被识破
-clean()
-record_path = os.path.join(F, ".wf/writer.json")
-backup = open(record_path, encoding="utf-8").read()
-record = json.loads(backup)
-record["generation"] = "3"
-json.dump(record, open(record_path, "w", encoding="utf-8"), ensure_ascii=False)
-rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R64 bind",
-                     "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-J1")
-made = ((payload or {}).get("facts") or {}).get("task_id")
-open(record_path, "w", encoding="utf-8").write(backup)
-record = json.loads(backup); record["generation"] = "3"
-json.dump(record, open(record_path, "w", encoding="utf-8"), ensure_ascii=False)
-rc, payload, _ = wf(["bind", "--task", made, "--json"], {"generation": 3}, "sess-J2")
-rec("P3-6 非法 generation 报可解释错误", "WF_HISTORY_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_HISTORY_UNRESOLVED")
-open(record_path, "w", encoding="utf-8").write(backup)
+# P3-6（非法 generation 被识破）随会话写权退役：代次不再是输入/判定字段。
 
 # P3-8：未知 step 留痕
 clean()

@@ -110,9 +110,7 @@ _none, _ = scope_mod.contract_surface_condition(F, ["pkg/a.py"])
 rec("R54 ②普通业务路径不命中", "false", _none, _none == "false")
 
 wf(["task-pause", "--task", task1, "--reason", "R54 收尾", "--json"],
-   {"generation": json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")}, "sess-Y1")
-wf(["writer", "release", "--json"],
-   {"generation": json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")}, "sess-Y1")
+   {"generation": None}, "sess-Y1")
 task2, gen2, dir2, d2 = make_task("R54 降级", ["pkg/**", ".wf/baseline.md"], "sess-Y2")
 
 # ④ 条件为 true 但人工显式 light 且给理由证据 → 允许降级
@@ -127,9 +125,7 @@ rec("R54 降级留痕", "reasons 含 downgrade", bool(downgraded), bool(downgrad
 # ⑤ 条件 true 但显式 light 且无降级信息 → 拒绝
 clean()
 wf(["task-pause", "--task", task2, "--reason", "R54 收尾", "--json"],
-   {"generation": json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")}, "sess-Y2")
-wf(["writer", "release", "--json"],
-   {"generation": json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")}, "sess-Y2")
+   {"generation": None}, "sess-Y2")
 task3, gen3, dir3, d3 = make_task("R54 无理由降级", ["pkg/**", ".wf/baseline.md"], "sess-Y3")
 rc, payload, _ = approve(task3, d3, gen3, {"complexity": "light"}, "sess-Y3",
                           plan={"complexity": "light"})
@@ -139,9 +135,7 @@ rec("R54 无理由降级被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("co
 # ⑥ 无任何条件 → light，不要求产物
 clean()
 wf(["task-pause", "--task", task3, "--reason", "R54 收尾", "--json"],
-   {"generation": json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")}, "sess-Y3")
-wf(["writer", "release", "--json"],
-   {"generation": json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")}, "sess-Y3")
+   {"generation": None}, "sess-Y3")
 task4, gen4, dir4, d4 = make_task("R54 无条件", ["pkg/**"], "sess-Y4")
 rc, payload, _ = approve(task4, d4, gen4, {}, "sess-Y4")
 rec("R54 无条件为 light 且通过", "WF_OK 且 complex=light",

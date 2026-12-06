@@ -47,13 +47,13 @@ class PlanModeTest(unittest.TestCase):
         result = plan.plan([], make())
         self.assertEqual(result["mode"], "full")
         self.assertEqual(result["full_mode"], 1)
-        self.assertEqual(len(by_kind(result, "suite")), 59)
+        self.assertEqual(len(by_kind(result, "suite")), 57)
         self.assertEqual(by_kind(result, "flow"), ["f0", "p5_spec", "p5_v2v3", "p5_v5"])
         self.assertEqual(by_kind(result, "extra"), ["r72_tests"])
-        self.assertEqual(len(result["units"]), 64)
+        self.assertEqual(len(result["units"]), 62)
         self.assertEqual(result["repro_enabled"], 1)
         self.assertEqual(result["repro_mode"], "green")
-        self.assertEqual(len(result["units"]) + 85, 149)
+        self.assertEqual(len(result["units"]) + 90, 152)
 
     def test_every_plannable_unit_has_a_five_segment_record(self):
         result = plan.plan([], make())
@@ -204,9 +204,10 @@ class FixtureDeployTest(unittest.TestCase):
     def test_candidate_full_applies_one_qualification_to_all_units(self):
         result = plan.plan(["--full"] + self.candidate_args(), make())
         suites = [unit for unit in result["units"] if unit["kind"] == "suite"]
-        # 2026-11-23：r90_tests/p5_v1 经候选实跑通过并提升，候选全量从 57 变 59，
+        # 2026-12-06：r87/r88（writer 父动作）随会话写权退役删除，候选全量 59 → 57；
+        # 2026-11-23 的 r90/p5_v1 提升仍在（57 里含它们）。
         # 它们不再是排除项；只剩 r72_tests（源码安装器/固定旧 ref）被排除。
-        self.assertEqual(len(suites), 59, "候选全量只跑经 candidate-audit 核实的 suite")
+        self.assertEqual(len(suites), 57, "候选全量只跑经 candidate-audit 核实的 suite")
         self.assertTrue(all(unit["name"] not in ("r72_tests",) for unit in suites))
         # flow/extra 与 suite 同一条资格：审计通过的 flow 保留，r72（源码安装器/固定旧 ref）排除。
         kinds = {unit["name"]: unit["kind"] for unit in result["units"]}
@@ -217,7 +218,7 @@ class FixtureDeployTest(unittest.TestCase):
         self.assertEqual(set(excluded), {"r72_tests"})
         for name, reason in excluded.items():
             self.assertIn("candidate_clean=false", reason, name)
-        self.assertEqual(len(result["units"]), 63,
+        self.assertEqual(len(result["units"]), 61,
                          "候选全量分母 = 合格 suite + 合格 flow/extra（排除项被披露）")
 
     def test_candidate_subset_refuses_explicit_dev_only_units(self):

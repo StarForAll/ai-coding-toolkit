@@ -105,7 +105,6 @@ rec("R47 外部正文未进入结果", "正文缺失", (payload or {}).get("fact
     (payload or {}).get("facts", {}).get("content") is None)
 os.remove(link)
 wf(["task-pause", "--task", task1, "--reason", "R47 收尾", "--json"], {"generation": write_gen()}, "sess-T1")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-T1")
 
 # ---------------- R48：写入侧拒绝嵌套仓库 ----------------
 clean()

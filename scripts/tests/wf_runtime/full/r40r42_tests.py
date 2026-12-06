@@ -36,7 +36,8 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    # 会话写权已退役：代次不再是输入；保留占位避免调用点全部改写。
+    return None
 
 
 def make_task(title, touch, sid):
@@ -70,8 +71,6 @@ open(os.path.join(F, "a40/x.txt"), "w").write("x\n")
 rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q1")
 rec("R40 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
 wf(["task-pause", "--task", task1, "--reason", "未登记 WIP", "--json"], {"generation": write_gen()}, "sess-Q1")
-rc, payload, _ = wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Q1")
-rec("R40 释放写权（改动仍归属该任务）", "WF_OK", (payload or {}).get("code"), rc == 0)
 blockers = wf_cli.wip_blockers(F)
 rec("R40 未登记改动被识别", "列出 a40/x.txt",
     json.dumps(blockers, ensure_ascii=False)[:140],
@@ -81,16 +80,14 @@ rec("R40 未登记改动被识别", "列出 a40/x.txt",
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R40 其他对象",
                      "--template", f"{F}/.wf/templates/task", "--json"], {"generation": write_gen()}, "sess-Q4")
 rec("R40 其他对象 task-new 只写控制记录可先建", "WF_OK", (payload or {}).get("code"), rc == 0)
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Q4")
 
 # ---------------- R41：同一对象接续允许，且交回保留 WIP ----------------
-rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q2")
+rc, payload, _ = wf(["bind", "--task", task1, "--takeover", "--quote", "人决定接管（测试）", "--json"], {"generation": write_gen()}, "sess-Q2")
 facts = (payload or {}).get("facts", {})
 rec("R41 同对象接续被允许", "WF_OK", (payload or {}).get("code"), rc == 0)
 rec("R41 接续响应带出保留 WIP", "inherited_wip 含 a40/x.txt",
     json.dumps(facts.get("inherited_wip"), ensure_ascii=False)[:160],
     bool(facts.get("inherited_wip")) and "a40/x.txt" in (facts["inherited_wip"].get("paths") or []))
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Q2")
 
 # ---------------- R42：恢复时核对保存的指纹 ----------------
 clean()
@@ -102,7 +99,7 @@ record["handoff"] = {"wip": {"paths": [{"path": "a40/x.txt", "exists": True, "ki
                               "pending": [], "resolved": None}}
 json.dump(record, open(rec_path, "w"), ensure_ascii=False)
 clean()
-rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q3")
+rc, payload, _ = wf(["bind", "--task", task1, "--takeover", "--quote", "人决定接管（测试）", "--json"], {"generation": write_gen()}, "sess-Q3")
 rec("R42 准备：接续取得写权", "WF_OK", (payload or {}).get("code"), rc == 0)
 open(os.path.join(F, "a40/x.txt"), "w").write("replaced\n")
 rc, payload, _ = wf(["task-resume", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q3")

@@ -22,8 +22,6 @@ MARKER = "<!-- wf-definition:v1 -->"
 
 FROM = '''        run = dict(run, terminal="normal", ended_at=records.now_str(),\n'''
 TO = '''        run = dict(run, ended_at=records.now_str(),  # 注入：不写终态\n'''
-RELEASE = "    write_release = (tasks_mod._release_after_archive(ctx, run_id, holder=holder_like)"
-RELEASE_INJECT = ("    import os as _os; _os._exit(99)\n" + RELEASE)
 
 
 def _definition():
@@ -114,7 +112,7 @@ def check():
     if rc == 0:
         problems.append("终态实例仍可推进")
 
-    # ⑤ 已提交但未释放：同会话重跑只补释放（2026-11-30 复核 11）
+    # ⑤ 已结束后重入：只报已结束/续做，不重复提交（会话写权已退役，没有"补释放"）
     run_path = os.path.join(project, ".wf/workflow-runs", f"{run_id}.json")
     snapshot_rel = ((json.load(open(run_path, encoding="utf-8")).get("definition") or {})
                     .get("snapshot_path")) or f".wf/workflow-runs/{run_id}/definition.md"
@@ -124,30 +122,14 @@ def check():
              "reason": "提交实例结束记录与定义快照"}
     grant_path = os.path.join(root, "commit.json")
     json.dump([grant], open(grant_path, "w"), ensure_ascii=False)
-    runs_py = os.path.join(project, ".wf/lib/wflib/runs.py")
-    H.patch(runs_py, RELEASE, RELEASE_INJECT)
-    try:
-        run(["run", "finish", "--run", run_id, "--decision", grant_path])
-        problems.append("提交后中断注入未生效")
-    except H.Precondition:
-        pass
-    H.patch(runs_py, RELEASE_INJECT, RELEASE)
-    writer = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
-    if writer.get("state") != "held":
-        problems.append(f"中断后写权状态不是 held：{writer.get('state')}")
-    head_before = __import__("subprocess").run(
-        ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
     generation = H.generation(project)
     rc, payload = H.cli(project, ["run", "finish", "--run", run_id,
                                   "--decision", grant_path, "--json"],
-                        sid=SID, inputs={"generation": generation - 1})
-    # 2026-12-04 人裁：代次只作诊断投影，过期代次不再拦自己的收尾；拦它的应是“别人持有”。
-    if (payload or {}).get("code") == "WF_GENERATION_STALE":
-        problems.append(f"过期代次仍在拦自己的收尾：{(payload or {}).get('code')}")
-    # 代次只作诊断：过期代次的收尾照常完成，写权按正常路径释放
-    writer_stale = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
-    if writer_stale.get("state") != "idle":
-        problems.append(f"收尾后写权未释放：{writer_stale.get('state')}")
+                        sid=SID, inputs={"generation": generation})
+    if rc != 0:
+        raise H.Precondition(f"带授权收尾失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
+    head_before = __import__("subprocess").run(
+        ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
     rc, payload = run(["run", "finish", "--run", run_id, "--decision", grant_path])
     _code = (payload or {}).get("code")
     if rc == 0:

@@ -107,9 +107,7 @@ def check():
     rc, payload = run(["run", "pause", "--run", run_id, "--reason", "换会话"], FIRST)
     if rc != 0:
         raise H.Precondition(f"run pause 失败：{(payload or {}).get('code')}")
-    rc, payload = run(["writer", "release"], FIRST)
-    if rc != 0:
-        raise H.Precondition(f"writer release 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
+    # 会话写权已退役：暂停后新会话可直接 bind，不需要 release。
 
     # ① 新会话 bind --run
     rc, payload = run(["bind", "--run", run_id], SECOND)
@@ -151,7 +149,6 @@ def check():
     rc, payload = run(["run", "terminate", "--run", run_id, "--plan", plan_path], SECOND)
     if rc != 0:
         raise H.Precondition(f"terminate 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
-    run(["writer", "release"], SECOND)
     rc, payload = run(["bind", "--run", run_id], "sess-BR3")
     if rc == 0 or (payload or {}).get("code") != "WF_BINDING_MISMATCH":
         problems.append(f"已结束实例仍可绑定：rc={rc} code={(payload or {}).get('code')}")

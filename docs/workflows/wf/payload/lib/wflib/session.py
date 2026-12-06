@@ -113,9 +113,10 @@ def save_binding(root, key: str, payload: dict):
 
 
 def binding_owners(root, kind: str, object_id: str, exclude_key: str | None = None):
-    """绑定了同一对象的其他会话键（事实投影：同一在途对象**可以有多个绑定**，
+    """绑定了同一对象的其他会话键（事实投影：同一对象**可以有多个绑定**）。
 
-    写权只作诊断，不构成单写者互斥——2026-12-05 人裁删除“只允许一个推进者”的规则）。
+    写入面按绑定时间取**最近绑定**为当前推进者（`tasks._require_single_owner`）；
+    旧绑定写入被拒，换手用 `bind --takeover --quote`。写权记录本身仍只作诊断。
     """
     base = join(root, ".wf/session-bindings")
     if not os.path.isdir(base):

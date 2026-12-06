@@ -117,7 +117,6 @@ json.dump([dec(f"approve {task1}", "approve", d1)], open(wfdrive.temp("r51_re.js
 rc, payload, _ = wf(["task-approve", "--task", task1, "--decision", wfdrive.temp("r51_re.json"), "--json"],
                     {"generation": write_gen(), "complexity": "complex"}, "sess-W1")
 wf(["task-pause", "--task", task1, "--reason", "R51 收尾", "--json"], {"generation": write_gen()}, "sess-W1")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-W1")
 
 # ---------------- R52：disable 保留分隔符且可复验 ----------------
 clean()
@@ -154,7 +153,6 @@ rec("R52 结果仍可解析", "无 problems 且 status=disabled",
     not problems and meta.get("status") == "disabled")
 rec("R52 结束分隔符保留", "第二个 --- 存在", text.count("---") >= 2, text.count("---") >= 2)
 wf(["task-pause", "--task", task2, "--reason", "R52 收尾", "--json"], {"generation": write_gen()}, "sess-W2")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-W2")
 
 json.dump(results, open(wfdrive.temp("r51r52_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

@@ -151,7 +151,7 @@ def check():
     if "rework_set_all_archived" not in (facts.get("unmet") or []):
         problems.append(f"未点名未归档的返工：{facts.get('unmet')}")
 
-    # ⑤ 嵌套返工：游标在 R1 上再返工，必须留在实例作用域（不暂停、不释放写权）
+    # ⑤ 嵌套返工：游标在 R1 上再返工，必须留在实例作用域（不暂停、不改绑定）
     record = json.load(open(run_path, encoding="utf-8"))
     record["cursor"] = {"step_id": (record.get("cursor") or {}).get("step_id"),
                         "task_id": rework_id}
@@ -171,12 +171,7 @@ def check():
             problems.append("嵌套返工未按实例作用域判定")
         if facts_nested.get("paused_for_handover"):
             problems.append("嵌套返工暂停/释放了实例对象")
-        writer_record = json.load(open(os.path.join(project, ".wf/writer.json"),
-                                       encoding="utf-8"))
-        holder = writer_record.get("holder") or {}
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if writer_record.get("state") != "held" or scope.get("id") != run_id:
-            problems.append(f"嵌套返工释放/改变了实例写权：{writer_record.get('state')} {scope}")
+        # 会话写权已退役：实例作用域由 same_instance + 游标/绑定事实核（上面已断言）。
         run_nested = json.load(open(run_path, encoding="utf-8"))
         if (run_nested.get("cursor") or {}).get("task_id") != nested_id:
             problems.append(f"嵌套返工游标未指向 R2：{run_nested.get('cursor')}")

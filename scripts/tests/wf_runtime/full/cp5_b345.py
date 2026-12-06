@@ -118,7 +118,6 @@ rec("B4 双扣后合并累计=2（1+2-1）", "WF_SEMANTIC_DECISION 且 merged=2"
 config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 wf(["task-pause", "--task", task_b4, "--reason", "CP5 收尾", "--json"], {"generation": gen_b4}, "sess-G1")
-wf(["writer", "release", "--json"], {"generation": gen_b4}, "sess-G1")
 
 # ---------------- B5 / spec 拆分（add + delete 组合） ----------------
 clean()
@@ -168,7 +167,6 @@ rec("B5 索引同步新条目、移除旧条目", "index 含 pure/effects、不�
     f"pure={'pure.md' in index_text} effects={'effects.md' in index_text} combined={'combined.md' in index_text}",
     "pure.md" in index_text and "effects.md" in index_text and "combined.md" not in index_text)
 wf(["task-pause", "--task", task_b5, "--reason", "CP5 收尾", "--json"], {"generation": gen_b5}, "sess-G2")
-wf(["writer", "release", "--json"], {"generation": gen_b5}, "sess-G2")
 
 # ---------------- B3 / 崩溃点：归档提交后进程被杀 ----------------
 clean()
@@ -178,8 +176,6 @@ open(os.path.join(F, "src/b3.txt"), "w").write("b3\n")
 wf(["task-start", "--task", task_b3, "--json"], {"generation": gen_b3}, "sess-G3")
 wf(["task-check", "--task", task_b3, "--review-notes", notes("sess-G3"), "--json"], {"generation": gen_b3}, "sess-G3")
 wf(["task-knowledge", "--task", task_b3, "--decision", "no-update", "--json"], {"generation": gen_b3}, "sess-G3")
-if rc_s != 0:
-    print("B3 sampling 原文:", (s_out or "")[:300])
 archive_decision = dfile(wfdrive.temp("cp5_b3_arch.json"), [dec(f"finish {task_b3}", "finish", d_b3),
                                                    dec("src/b3.txt", "commit", d_b3)])
 envelope = json.dumps({"session": {"provider": "host",
@@ -222,7 +218,6 @@ commits = subprocess.run(["git", "log", "--format=%s"], cwd=F,
 rec("B3 独立进程重入报告已持久化", "WF_OK 且 persisted=true、不重复归档",
     f"{(payload or {}).get('code')} persisted={persisted} commits={commits}",
     rc == 0 and persisted is True and commits == 1)
-wf(["writer", "release", "--json"], {"generation": gen_b3}, "sess-G3")
 
 json.dump(results, open(wfdrive.temp("cp5_b345_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

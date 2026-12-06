@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """无关外来改动默认忽略 + 排除声明仍可被人明确要求时落盘。
 
-obligation 一（2026-12-02 二次审查 a1/b-P1，设计稿 §4.2）：按**开工快照**分两面——
-开工前已存在的外来路径默认忽略（`ignored_foreign`）；开工后才出现的面外路径不能证明无关，
-Check 以 `WF_WORKSPACE_UNRESOLVED` 停下并报 `unattributed_new`，出口是扩面或排除。
+obligation 一（2026-12-05 收敛，设计稿 §4.2）：按**开工快照**分两面——
+开工前已存在的外来路径默认忽略（`ignored_foreign`）；开工后才出现的面外路径只作事实
+（`unattributed_new`），不阻断 Check，也不进交付/指纹/材料/提交；要交付须先扩面或由人处置。
 
 obligation 二（六轮-A1，机制稿 §3.5）：人明确要求处置时，`--workspace-exclusion` 的声明是
 **人给出的输入**，Check 准备段登记后，定稿段重读盘上记录时必须把它重放（否则前后分类不一致
@@ -100,14 +100,14 @@ def check():
                                     "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}},
                                    sid=SID, exclusion=declaration)
 
-    # ① 不给排除声明：开工后新出现的面外文件必须停下（不能证明无关），
+    # ① 不给排除声明：开工后新出现的面外文件只作事实（不阻断），
     #    开工前已存在的那个只进 ignored_foreign
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     code = (payload or {}).get("code")
     facts = (payload or {}).get("facts") or {}
-    if rc == 0 or code != "WF_WORKSPACE_UNRESOLVED":
-        raise H.TargetFailure(f"开工后新出现的面外文件未阻断：code={code} "
+    if rc != 0 or code != "WF_OK":
+        raise H.TargetFailure(f"开工后新出现的面外文件不应阻断：code={code} "
                               f"facts={json.dumps(facts, ensure_ascii=False)[:600]}")
     if "foreign.txt" not in (facts.get("unattributed_new") or []):
         raise H.TargetFailure(f"未报 unattributed_new：{facts.get('unattributed_new')}")

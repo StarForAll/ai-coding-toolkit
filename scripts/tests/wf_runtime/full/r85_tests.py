@@ -26,13 +26,9 @@ def make_root():
 src = open(wf_tasks.__file__, encoding="utf-8").read()
 rec("R50-01 创建走暂存目录后原子发布", "含 .staging-",
     ".staging-" in src, ".staging-" in src)
-rec("R50-01b 意图写在 writer 主记录（裁 A）", "含 updated[\"action\"] = action",
-    'updated["action"] = action' in src, 'updated["action"] = action' in src)
 
-# ---- R50-02：别的会话不能越过未完成的创建意图 ----
-rec("R50-02 有未完成意图时阻断其他会话", "以 writer 上的父动作为判据",
-    "unfinished task.create intent exists" in src,
-    "unfinished task.create intent exists" in src)
+# R50-01b/R50-02（writer 主记录上的父动作）随会话写权退役：意图已迁到会话侧车，
+# 多会话各自建对象不再被“未完成创建意图”阻断。
 
 # ---- R50-07：动作已结案的重试返回原结果 ----
 rec("R50-07 已完成动作可重试返回原结果", "含 already_completed",

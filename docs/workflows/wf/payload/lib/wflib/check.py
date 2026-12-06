@@ -337,14 +337,6 @@ def current_anchor(ctx, task, *, classified=None):
                         "config_digest": ".wf/project-config.json"}
         absent = [anchor_files[key] for key in missing if key in anchor_files
                   and not os.path.exists(join(ctx.root, anchor_files[key]))]
-        # 人已用 `--bootstrap-exception` 明确接下"无基线先做一件小事"：锚点缺基线/配置只作
-        # 事实（`anchor_missing`），不把例外推迟到实现之后才阻断（2026-12-05 复核）。
-        if absent and (task.get("plan") or {}).get("baseline_exception"):
-            parts = dict(parts)
-            for key in list(parts):
-                if parts[key] is None and key in anchor_files:
-                    parts[key] = "absent"
-            return fingerprint.check_anchor(parts), dict(parts, anchor_missing=absent)
         if absent:
             raise CheckError("WF_CAPABILITY_UNAVAILABLE", {
                 "reason": "project anchor input missing",
@@ -651,7 +643,7 @@ def is_config_path(path):
 def verification_timeout(root):
     """项目配置里的验证超时（秒）；未配置或非法配置都返回 None（无界），非法值抛错。
 
-    **两个执行点（Check 与开工验证）必须共用这一处**：开工验证在项目锁内跑，
+    **两个执行点（Check 与开工验证）必须共用这一处**：开工验证在项目锁外跑，
     没有超时界时一条挂起的命令会卡住所有依赖同一把锁的操作（十四轮 a-3）。
     """
     cfg, problems = config_mod.load_project_config(root, allow_missing=True)
@@ -988,7 +980,7 @@ def _run_argv(ctx, task, verification, log_dir):
     # Check 的验证在**锁外**执行（`cmd_task_check` 的三段式：锁内准备 → 锁外执行 → 锁内定稿，
     # 实现稿 §2.3.11）；项目配置 `verification_timeout_seconds` 只给单条命令加上界，
     # 未配置（0）即无界——这一档是项目选择，不是机制默认兜底。
-    # 开工验证（`tasks._run_start_verifications`）仍在锁内、共用同一个超时键：顺序上它必须
+    # 开工验证（`tasks._run_start_verifications`）在锁外、共用同一个超时键：顺序上它必须
     # 在所有开工前置之后执行。挂起的开工命令需终止该进程后重入/repair，`status`/`gate`/
     # `inspect` 不取项目锁，仍可读。
     timeout = verification_timeout(ctx.root)
@@ -2021,6 +2013,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         "excluded": classified.get("exclusions") or {},
         "external_changes": external_findings,
         "external_pending": len(external_findings or []),
+        # 其他受控 wf 任务在相交路径上的提交：只作事实，不阻断本任务（并行会话各干各的）。
+        "other_task_commits": (external or {}).get("controlled") or [],
     }
     # 任务基线不可达：设计稿 §4.2/§5.4 要求走记录锚点核对并由人裁决，不能静默通过
     if (external or {}).get("unreachable"):
@@ -2234,7 +2228,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "由人裁决归属并留痕（`judgments add` kind=归属，`outcome=applied` 只留痕；"
                                      "`escalated` 会进待决并在归档口阻断）：裁决只决定由谁处置，"
                                      "仍走上一出口把该路径移出登记",
-                                     "写权记录本身残留（旧写者已停止）时由人走 `wf repair` 核写者后再重试；"
+                                     "持有方会话已不在（终端关闭/会话结束）：用 `bind --takeover` 接管该任务"
+                                     "（旧绑定留档）后按上一出口处置该路径；绑定历史不明确时 `wf repair` 核对",
                                      "WIP 登记残留仍须按上一出口处置"]))
     # 基线正文的模板占位是空壳：治理块齐全也不等于基线可用（终审 P3-4）。
     try:
@@ -2276,21 +2271,15 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         buckets["e"], classified["touch_paths"], ctx.root
     )
     if governance_state.get("unavailable"):
-        if (task.get("plan") or {}).get("baseline_exception"):
-            # 人已用 `--bootstrap-exception` 接下"无基线先做一件小事"：治理面不可用
-            # 只作事实（`governance_unavailable`），不在 Check 再挡一次（2026-12-05 复核）。
-            scope_facts = dict(scope_facts, governance_unavailable=governance_state.get("problems"))
-        else:
-            raise CheckError(
-                "WF_SEMANTIC_DECISION",
-                dict(scope_facts,
-                     reason="baseline governance block missing or invalid",
+        raise CheckError(
+            "WF_SEMANTIC_DECISION",
+            dict(scope_facts,
+                 reason="baseline governance block missing or invalid",
                      file=".wf/baseline.md",
                      governance_unavailable=governance_state.get("problems"),
                      exits=["按 `.wf/templates/baseline.md` 的 `wf-governance:v1` 块补齐 "
                             "paths/reason/decided_by/decided_at，再重跑 Check",
-                            "由人确认后走 `baseline-apply` 重建基线（基线变更会要求重检）"]),
-            )
+                            "由人确认后走 `baseline-apply` 重建基线（基线变更会要求重检）"]))
     if governance_violations:
         raise CheckError("WF_SCOPE_UNRESOLVED", dict(scope_facts, governance=governance_violations))
 
@@ -3265,6 +3254,9 @@ def run_check_finish(ctx, task, state, commands):
                 "检查期间出现或变化的开工后面外路径：不进交付/指纹/材料/提交；"
                 "要交付须先 `authorize record` choice=expand"))
     external_after, external_after_findings = scope.external_changes(ctx.root, task)
+    if (external_after or {}).get("controlled"):
+        scope_facts = dict(scope_facts,
+                           other_task_commits=(external_after or {}).get("controlled") or [])
     governance_after, governance_state_after = scope.declaration_violations(
         reclassified["buckets"]["e"], reclassified["touch_paths"], ctx.root
     )

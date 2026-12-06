@@ -87,7 +87,7 @@ class FirstInstallRetryTest(unittest.TestCase):
         self.manifest = {
             "version": "0.1.7",
             "compatibility": {"rules_digest": "sha256:rules"},
-            "required_steps": [], "delivery_round": RELEASED["delivery_round"],
+            "required_steps": [], "delivery_round": RELEASED.get("delivery_round"),
             "template_markers": [],
             "gitignore_managed": {"begin_marker": "# wf-managed-v1",
                                   "end_marker": "# wf-managed-end",

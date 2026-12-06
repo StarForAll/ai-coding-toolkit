@@ -111,7 +111,6 @@ open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
 rc, payload, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-X1")
 rec("R53 补齐后开工通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task1, "--reason", "R53 收尾", "--json"], {"generation": write_gen()}, "sess-X1")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-X1")
 
 json.dump(results, open(wfdrive.temp("r53_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

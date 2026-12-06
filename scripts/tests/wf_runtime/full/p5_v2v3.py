@@ -92,8 +92,7 @@ rec("V3", "不重叠任务归档（维护组仍待提交）", "pass 且提交成
     f"{(payload or {}).get('code')} commit={commit_ok}", rc == 0 and commit_ok)
 
 # ---------- V2：归档提交后的持久化派生 ----------
-rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen_v2})
-rec("V2", "归档后释放写权（另一合法动作改写公共字段）", "pass", (payload or {}).get("code"), rc == 0)
+# 会话写权已退役：归档后没有 release 动作，直接重入 archive 核持久化派生。
 rc, payload, _ = wf(["archive", "--task", task_v2, "--decision", wfdrive.temp("decision_v2_archive.json"), "--json"],
                     {"generation": gen_v2})
 facts = (payload or {}).get("facts", {})

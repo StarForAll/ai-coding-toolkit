@@ -27,7 +27,6 @@ rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "新增 multip
 payload = step("task-new", rc, payload)
 task_id = payload["facts"]["task_id"]
 task_dir = os.path.join(F, payload["facts"]["directory"])
-generation = payload["facts"]["generation"]
 
 prd = '''# 新增 multiply 函数
 
@@ -108,7 +107,7 @@ json.dump([
      "object_digest": prd_digest, "choice": "是", "reason": "接受推荐项"},
 ], open(wfdrive.temp("decision_approve_multiply.json"), "w"), ensure_ascii=False, indent=2)
 
-inputs = {"generation": generation}
+inputs = {}
 rc, payload, _ = wf(["task-approve", "--task", task_id,
                      "--decision", wfdrive.temp("decision_approve_multiply.json"), "--json"], inputs)
 step("task-approve", rc, payload)
@@ -152,6 +151,4 @@ rc, payload, _ = wf(["archive", "--task", task_id,
                      "--decision", wfdrive.temp("decision_archive_multiply.json"), "--json"], inputs)
 payload = step("archive", rc, payload)
 print("   archived:", payload["facts"]["terminal"], payload["facts"]["moved_to"])
-rc, payload, _ = wf(["writer", "release", "--json"], inputs)
-step("writer-release", rc, payload)
 print("TASK_ID", task_id)

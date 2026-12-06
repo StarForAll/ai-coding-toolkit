@@ -9,6 +9,8 @@ normative: 本文件只定义文件布局、脚本接口、命令形态与发行
 
 # wf 独立框架实现方案
 
+> **退役提示（2026-12-05/06）**：会话写权、`writer acquire/release`、`writer-handover`、代次与执行器确认记录已退役；本文中出现的 `writer`/`writer-handover`/代次/确认集合描述属**历史实现记录**，不适用于当前产品。当前行为以设计稿与机制稿为准，命令面以 `wf help` 为准；没有 `wf writer` 子命令。
+
 **目录**：§0 效力与遵循声明 · §1 资产与模块拆分 · §2 CLI 与子命令面 · §3 命令引导与执行器解析 · §4 发行物组装 · §5 审查适配 · §6 首轮最小闭环实现清单 · §7 验证与验收映射 · §8 单页使用速查 · §9 未落地项与已裁定事项
 
 ## 0. 效力、遵循声明与阅读方式
@@ -196,8 +198,8 @@ docs/workflows/wf-cli/         # 系统级 wf 命令发行包（不投放项目�
 
 1. 由 `Path(__file__).resolve()` 上溯确定项目根，核对 `.wf/bin/wf.py` 与 `.wf/` 布局；位置无法确认（重取/复制出来的入口）时缺省取 cwd 再核同一布局，仍不成立才阻断（`WF_CAPABILITY_UNAVAILABLE`，facts 记缺失项）。系统命令已把项目定位结果交给本脚本路径，所以脚本自身位置优先于 cwd；源码/重取恢复入口可给 `--project <绝对路径>` 显式覆盖缺省。
 2. `argv[1] ∈ {repair, uninstall}` → 直接 `os.execv(sys.executable, [sys.executable, <同目录>/repair.py|uninstall.py, *rest])`，不读项目配置、不导入运行时（坏配置仍可达，机制稿 §10.5）。
-3. `argv[1] == confirm-executor` → 由引导层自身在当前解释器内执行：只写 `~/.wf/interpreters.json`、只读项目配置、不写项目数据、不进项目锁，完成后退出。该分支必须在第 4 步之前，否则「未确认即停」会让确认动作本身不可达（机制稿 §8.2 要求该子命令由引导解释器拉起）。该子命令只接受**人在终端**执行：非 TTY 一律返回 `WF_SEMANTIC_DECISION` 且不写记录；写入前把完整元组打印到终端并要求输入确认词，已有相同元组时直接报告「已确认」不再提示（设计稿 §1.1，实测见任务记录 `validation.md` §21）。
-4. 只读 `.wf/project-config.json` 取 `python_executable`，缺失则读 `~/.wf/config.json` 同名键，再回落到 `python3`；按机制稿 §8.2 取候选存在/可执行/路径身份/`size`/`mtime_ns` 并与 `~/.wf/interpreters.json` 元组匹配。未匹配即输出 `WF_EXECUTOR_UNCONFIRMED` 并停（不在引导解释器继续判定，出口是第 3 步的 `confirm-executor`）。
+3. `argv[1] == confirm-executor` → 由引导层自身在当前解释器内执行：只核配置键与版本（`--version` ≥ 3.11）并回显事实，**不再写 `~/.wf/interpreters.json`**（确认记录已移除，2026-12-05）；不写项目数据、不进项目锁，完成后退出。该分支在第 4 步之前（机制稿 §8.2 要求该子命令由引导解释器拉起）。
+4. 只读 `.wf/project-config.json` 取 `python_executable`，缺失则读 `~/.wf/config.json` 同名键，再回落到 `python3`；核候选存在/可执行与 `--version` ≥ 3.11（**不再核确认记录/元组**）。不可用即输出 `WF_EXECUTOR_UNCONFIRMED` 并停（出口是修正配置键或 `confirm-executor` 的配置/版本检查）。
 5. `os.execve(executor, [executor, <lib>/module_main.py, *rest], env)`，env 只追加 `PYTHONPATH=<lib>`、`WF_PROJECT_ROOT=<根>`、`WF_BOOTSTRAP=1`。这三个变量是进程间移交标记，**不作为身份、配置或授权来源**（身份只经请求信封，机制稿 §1.4）。
 
 ### 2.2 请求信封与自动身份模式（两种模式互斥）
@@ -368,7 +370,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 
 - **必需验证全部执行**：`required=true` 与被验收引用的验证都在 Check 中实际执行并写 `check.commands`，`consume_at=finish` 只把「就绪与版本重核」延后到归档前，不豁免本次执行（机制稿 §3.5 第 245 行）。
 - **配置取值统一入口**：所有消费者只经 `config.value_of(config, problems, key)` 取值——键缺失且配置可用时取发行缺省（**不阻断**）；键存在但非法、或配置整体不可读时返回 `(None, problem)`，调用方**必须**用它阻断依赖该键的判断（设计稿 §3），不能只接入函数名而丢弃 problem。
-- **问题分两级**：`load_project_config` 的 problems 是 `{level, key, message}`；`structure`（不受支持的 `schema_version`、配置整体不可读）约束所有相关键，`field`（某键非法）只影响该键，**无关键的字段错误不得扩散**。当前消费者：周期核实（`spec_verify_days`）、调试阈值（`debug_repeat_threshold`，非法走 `WF_CAPABILITY_UNAVAILABLE` 并阻断归档门禁的调试分支）、spec 输出预算（`spec_output_codepoints`）、TDD 默认（`tdd_default`，非法走 `WF_SEMANTIC_DECISION` 并提示可显式传 `inputs.tdd`，不再 `bool()` 静默取反）、身份兜底证据策略（`identity_path`，枚举 P1/P2/P3，非法走 `WF_RECORD_INVALID`，不静默取 P1）。新增配置消费者必须走同一入口，不另写 `isinstance` 兜底——兜底不等于阻断。
+- **问题分两级**：`load_project_config` 的 problems 是 `{level, key, message}`；`structure`（不受支持的 `schema_version`、配置整体不可读）约束所有相关键，`field`（某键非法）只影响该键，**无关键的字段错误不得扩散**。当前消费者：周期核实（`spec_verify_days`）、调试阈值（`debug_repeat_threshold`，非法走 `WF_CAPABILITY_UNAVAILABLE` 并阻断归档门禁的调试分支）、spec 输出预算（`spec_output_codepoints`）、TDD 默认（`tdd_default`，非法走 `WF_SEMANTIC_DECISION` 并提示可显式传 `inputs.tdd`，不再 `bool()` 静默取反）、身份兜底证据策略（`identity_path`，legacy，仅 P1；P2/P3 未实现，非法走 `WF_RECORD_INVALID`，不静默取 P1）。新增配置消费者必须走同一入口，不另写 `isinstance` 兜底——兜底不等于阻断。
 - **核实周期**：周期不可用时仍按缺省值算出到期/未核实候选，但 `period_problems` 让它照常阻断；`period_days` 与 `period_problems` 都写入 `check.spec_review` 供事后核对。其余键的问题只阻断依赖它的判断，不整体阻断项目。
 - **知识兜底**：Check 的判定集合为「本次命中 ∪ 本任务策展」——命中但未进策展清单、`verified_at` 为 `extracted`/空、或核实日期距今超过项目配置的周期（缺省 90 天）且无人判覆盖 → `WF_SPEC_INCOMPLETE`（设计稿 §6.2、§6.4）。已读正文不替代策展与处置；人判覆盖的证据记入检查记录。
 - **规则集合进入锚点**：`check.spec_versions` 取「策展 ∪ 本次交付路径实际命中的 spec」，与机制稿 §3.5 的定义一致；因此 Check 之后由其他提交新增（或改写）的命中规则会改变 `check_anchor`，旧 Check 按 `WF_CHECK_STALE` 失效，需重检。

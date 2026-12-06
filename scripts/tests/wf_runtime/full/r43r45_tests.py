@@ -117,14 +117,12 @@ rec("R43 报告新旧锚点差异", "facts 含 saved/current",
 
 # ---------------- R44：归属优先于 glob 重叠 ----------------
 wf(["task-pause", "--task", task1, "--reason", "R43 收尾", "--json"], {"generation": write_gen()}, "sess-R1")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-R1")
 clean()
 os.makedirs(os.path.join(F, "src"), exist_ok=True)
 # 先建重叠任务 B（无自身 WIP），再让 A 产生并保存 WIP
 task_b, gen_b, dir_b, d_b = make_task("R44 B 重叠", ["src/**"], "sess-RB")
 rec("R44 准备：B 创建", "创建成功", (task_b or "")[:14], bool(task_b))
 wf(["task-pause", "--task", task_b, "--reason", "让位", "--json"], {"generation": write_gen()}, "sess-RB")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-RB")
 clean()
 task_a, gen_a, dir_a, d_a = make_task("R44 A 保留", ["src/**"], "sess-RA")
 approve(task_a, d_a, gen_a, "sess-RA")
@@ -159,14 +157,13 @@ os.remove(os.path.join(F, "del/gone.txt"))
 keep_d = dfile(wfdrive.temp("r45_keep.json"), [dec("del/gone.txt", "keep", d_d)])
 rc, payload, _ = wf(["stop", "--decision", keep_d, "--json"], {"generation": write_gen()}, "sess-RD")
 rec("R45 准备：删除态保留 WIP", "WF_OK", (payload or {}).get("code"), rc == 0)
-rc, payload, _ = wf(["bind", "--task", task_d, "--json"], {"generation": write_gen()}, "sess-RD2")
+rc, payload, _ = wf(["bind", "--task", task_d, "--takeover", "--quote", "人决定接管（测试）", "--json"], {"generation": write_gen()}, "sess-RD2")
 rec("R45 准备：接续取得写权", "WF_OK", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["task-resume", "--task", task_d, "--json"], {"generation": write_gen()}, "sess-RD2")
 rec("R45 未提交删除可恢复", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task_d, "--reason", "R45", "--json"], {"generation": write_gen()}, "sess-RD2")
 clean()
-rec("R45 准备：写权仍在接续会话", "held", json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("state"),
-    json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("state") == "held")
+# 会话写权已退役：接续不再以 writer 持有态为前提；绑定本身由 bind/task-resume 核。
 rc, payload, _ = wf(["task-resume", "--task", task_d, "--json"], {"generation": write_gen()}, "sess-RD2")
 rec("R45 删除已提交后仍可恢复", "WF_OK", (payload or {}).get("code"), rc == 0)
 record = json.load(open(os.path.join(dir_d, "task.json")))

@@ -37,7 +37,6 @@ def decision_file(path, items):
 
 def finish_task(task_id, gen, sid):
     wf(["task-pause", "--task", task_id, "--reason", "CP2 收尾", "--json"], {"generation": gen}, sid)
-    wf(["writer", "release", "--json"], {"generation": gen}, sid)
 
 
 def make_task(title, touch, verifications, acceptance, sid, body_note=""):
@@ -221,8 +220,11 @@ open(os.path.join(F, ".claude-settings"), "w").write("")
 os.makedirs(os.path.join(F, ".claude"), exist_ok=True)
 open(os.path.join(F, ".claude", "settings.json"), "w").write('{"hooks": [{"name": "trellis"}]}')
 rc, payload, out = enable()
-rec("A14 他宿主配置的适用性未知", "needs_decision WF_SEMANTIC_DECISION", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and rc == 2)
+rec("A14 他宿主配置不构成本宿主激活（仅提示）", "WF_OK + trellis_other_host_config 提示",
+    f"{(payload or {}).get('code')} exit={rc} warnings={[w.get('reason') for w in (payload or {}).get('warnings') or []]}",
+    (payload or {}).get("code") == "WF_OK" and rc == 0
+    and any(w.get("reason") == "trellis_other_host_config"
+            for w in (payload or {}).get("warnings") or []))
 os.remove(os.path.join(F, ".claude", "settings.json"))
 os.remove(os.path.join(F, ".claude-settings"))
 

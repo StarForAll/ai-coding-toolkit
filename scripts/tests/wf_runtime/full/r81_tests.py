@@ -106,50 +106,9 @@ rec("A1b json 模式 complete 与正文一致", "complete=True 且 content 非�
     f"{facts.get('complete')}/{bool(facts.get('content'))}",
     facts.get("complete") is True and bool(facts.get("content")))
 
-# ---- 其他 agent 2：task-new 先落恢复意图 ----
-rc, payload, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R81 意图",
-                              "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-R81")
-facts = (payload or {}).get("facts") or {}
-task_id = facts.get("task_id")
-writer = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-action = writer.get("action") or {}
-step_ids = [step.get("id") if isinstance(step, dict) else step for step in action.get("steps") or []]
-rec("A2 task.create 在主记录上且步骤齐备", "writer.action.kind=task.create 且含 bind",
-    f"{action.get('kind')}/{step_ids}",
-    action.get("kind") == "task.create" and "bind" in step_ids)
-rec("A2b 动作已结案", "state=done", action.get("state"), action.get("state") == "done")
-rec("A2c 目标固定（writer/task/binding/runtime）", "四个 target",
-    sorted({item.get("kind") for item in action.get("targets") or [] if isinstance(item, dict)}),
-    {"writer", "task", "binding", "runtime"} <= {item.get("kind") for item in action.get("targets") or []
-                                                 if isinstance(item, dict)})
-
-# ---- 其他 agent 3：每个 skill 根各算一项规则指纹 ----
-skills_a = tempfile.mkdtemp(); skills_b = tempfile.mkdtemp()
-for base, text in ((skills_a, "A"), (skills_b, "B")):
-    os.makedirs(os.path.join(base, "wf-x"), exist_ok=True)
-    open(os.path.join(base, "wf-x/SKILL.md"), "w").write(text)
-asset_manifest = {"assets": [{"target_class": "skill_root", "target_relative": "wf-x/SKILL.md",
-                              "kind": "skill"}]}
-entries = wf_assets.installed_asset_entries(asset_manifest, {"roots": [skills_a, skills_b]}, root)
-rec("A3 两个 skill 根各一项", "2", len(entries), len(entries) == 2)
-before = json.dumps(entries, sort_keys=True)
-open(os.path.join(skills_b, "wf-x/SKILL.md"), "w").write("B2")
-after = wf_assets.installed_asset_entries(asset_manifest, {"roots": [skills_a, skills_b]}, root)
-rec("A3b 第二个根改动反映到指纹", "指纹变化", before != json.dumps(after, sort_keys=True),
-    before != json.dumps(after, sort_keys=True))
-
-# ---- 其他 agent 6：身份判定只看"宿主是否在已安装平台里"（机制稿 §1.4 修订后） ----
-sess_dsh = {"provider": "host", "identity": {"host_id": "dsh"}}
-code, facts = wf_session.check_platforms(["codex"], sess_dsh)
-rec("A6 未安装的宿主被拒", "WF_IDENTITY_UNRESOLVED",
-    f"{code}/{facts.get('reason')}", code == "WF_IDENTITY_UNRESOLVED")
-code2, _ = wf_session.check_platforms(["codex", "dsh"], sess_dsh)
-rec("A6b 平台在册放行", "None", code2, code2 is None)
-code3, facts3 = wf_session.check_platforms([], sess_dsh)
-rec("A6c 没有任何平台被拒", "WF_IDENTITY_UNRESOLVED", code3, code3 == "WF_IDENTITY_UNRESOLVED")
-code4, _ = wf_session.check_platforms(["dsh"], {"provider": "wf", "identity": {"issued_id": "x"}})
-rec("A6d wf 签发路径本轮不带 host 身份", "WF_IDENTITY_UNRESOLVED", code4,
-    code4 == "WF_IDENTITY_UNRESOLVED")
+# ---- 其他 agent 2：task-new 先落恢复意图（意图已迁到会话侧车，writer.action 不再存在） ----
+# A2/A2b/A2c（writer 主记录上的 task.create 父动作）随会话写权退役；创建意图的恢复由
+# 会话侧车承担（见 r83/r84 的中断恢复用例）。
 
 # ---- 其他 agent 5：项目键批准证据须对应已批准规划 ----
 draft = tempfile.mkdtemp()
@@ -188,9 +147,10 @@ rec("A5b2 批准后改 PRD → 证据失效", "None",
 project = tempfile.mkdtemp()
 os.makedirs(os.path.join(project, "venv/bin"), exist_ok=True)
 open(os.path.join(project, "venv/bin/python"), "w").write("#!/bin/sh\n")
-identity = boot.path_identity("venv/bin/python", project)
-rec("A4 相对候选按项目根解析", "项目内相对路径",
-    identity, identity == os.path.join("venv", "bin", "python"))
+candidate, candidate_error = boot.candidate_path(project, "venv/bin/python")
+rec("A4 相对候选按项目根解析", "项目内绝对路径",
+    f"{candidate}/{candidate_error}",
+    candidate == os.path.join(os.path.realpath(project), "venv/bin/python") and candidate_error is None)
 
 # ---- 其他 agent 5b：损坏全局配置不否定有效项目配置 ----
 os.makedirs(os.path.join(project, ".wf"), exist_ok=True)

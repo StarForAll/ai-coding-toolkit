@@ -15,8 +15,8 @@ import _harness as H
 import _snapshot as S
 
 SID = "sess-EN631"
-FROM = '    if state["blocks"] or unknown or (applicable and not disabled):\n'
-TO = '    if state["blocks"] or unknown or applicable:  # 注入：停用分支不可达\n'
+FROM = '    if state["blocks"] or (applicable and not disabled):\n'
+TO = '    if state["blocks"] or applicable:  # 注入：停用分支不可达\n'
 
 
 def check():

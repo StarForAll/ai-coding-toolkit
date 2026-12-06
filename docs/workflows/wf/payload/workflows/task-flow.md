@@ -1,7 +1,7 @@
 # 任务流程（task-flow）
 
 > 单个任务的四阶段：Plan → Execute → Check → Finish。步骤标 `[required · once|repeatable]`，
-> required 不允许附理由跳过（**控制步骤除外**：`control.*` 只作留痕，缺了不阻断任何写入，见 session-flow）；once 只在产物仍有效且完成判据满足时复用。
+> required 不允许附理由跳过；**`control.*` 标题里的 `[required]` 只表示留痕义务，不参与任何门禁、缺了不阻断写入**（见 session-flow），不要把它当开工/归档前置。once 只在产物仍有效且完成判据满足时复用。
 > 本文件是发行资产（随升级覆盖，本地修改按偏离保护）；enforcement 行登记每步的执行/检查面。
 
 ## 一、任务级 required 步骤
@@ -30,7 +30,7 @@
   **已读但到期/`extracted` 的条目是事实面**：依赖它就先核实（`spec-update` 更新 `verified_at` 并给证据），
   否则在 purpose 写「依赖但未核实」及原因；Check 不因这类条目阻断，Finish 人判时在归档预览的 `spec_stale`
   里可见（设计稿 §6.4）。`--none` 只覆盖“无相关规则”，不覆盖机制算出的命中。
-- 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；换会话必须重读。有规则 spec 而本任务未策展也未声明 none、或 `--none` 与已算出的命中冲突 → 同为 `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按 facts 补 `task-curate --none --purpose <依据>` 或 `task-curate --spec <路径>` 后重跑。
+- 出口：正文未完整读取或哈希不符 → `WF_SPEC_INCOMPLETE`，分批读全后重试；宿主会话标识变化后必须重读（同一 OS 会话内无法区分时共用读取留痕，见 §1.3 已声明边界）。有规则 spec 而本任务未策展也未声明 none、或 `--none` 与已算出的命中冲突 → 同为 `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按 facts 补 `task-curate --none --purpose <依据>` 或 `task-curate --spec <路径>` 后重跑。
 
 ### task.work-satisfied [required · once]
 
@@ -58,7 +58,7 @@
 
 - 时点：归档前（before_archive，仅复杂任务适用）
 - enforcement: `wflib/review.py::decide`（判定）＋ `wflib/gates.py::verify_step`（核验结果与当前 check 绑定）
-- 动作：当前对象由两个与实施 CLI 不同、彼此也不同的审查 CLI 实际审查通过，或单 reviewer + 人签残余风险接受（留痕降级、不默认）；锚点与当前 Check 一致。
+- 动作：当前对象有两个与实施 CLI 不同、彼此也不同的审查 CLI 报告（机制只核报告名称/差异，实际审查质量由人承担），或单 reviewer + 人签残余风险接受（留痕降级、不默认）；锚点与当前 Check 一致。
 - 出口：报告缺失/身份或人数不合格/锚点失配 → `WF_REVIEW_INVALID`；环境不足 → `WF_REVIEW_UNAVAILABLE`；审查给出的正当不通过 → `WF_REVIEW_FAILED`。
 
 ### task.knowledge-disposed [required · once]
@@ -99,8 +99,8 @@
 ### control.task.create [required · repeatable]
 
 - 时点：task-new 动作结束
-- enforcement: `wflib/tasks.py::cmd_task_new`（writer 主记录单一父 action）
-- 动作：创建任务规划记录：目录防撞、写记录、首次绑定与写权获取成组完成。
+- enforcement: `wflib/tasks.py::cmd_task_new`（会话侧车单一 task.create 父动作）
+- 动作：创建任务规划记录：目录防撞、写记录与首次绑定成组完成。
   普通任务在**创建时**就核自举前置（项目配置与活基线已存在）；缺前置只能在创建 `initialize`/`bootstrap`
   任务前拦，不能等开工——那时会话已绑定这个不可开工对象，出口（另建 initialize 任务）在本会话不可执行。
 - 出口：目标占用 → `WF_TARGET_COLLISION`；记录不可解析 → `WF_RECORD_INVALID`；
@@ -171,7 +171,7 @@
 
 - 时点：暂停动作结束
 - enforcement: `wflib/tasks.py::cmd_task_pause`
-- 动作：记暂停与待处理原因；不改变绑定、不释放写权。
+- 动作：记暂停与待处理原因；不改变绑定。
 - 出口：写权不再是前置（2026-12-04 人裁）：任何会话都能暂停/恢复自己绑定的对象；
   真正的出口是暂停态本身（`WF_SEMANTIC_DECISION`）与内容/前置已变（复评或回 Plan）。
 
@@ -179,7 +179,7 @@
 
 - 时点：收工动作结束
 - enforcement: `wflib/tasks.py::stop_work`
-- 动作：人给一个去向（commit/keep/reverse/transfer）后记录真实 WIP、暂停并释放写权。
+- 动作：人给一个去向（commit/keep/reverse/transfer）后记录真实 WIP 并暂停。
 - 出口：去向未落实 → `WF_WORKSPACE_UNRESOLVED`；无提交授权 → `WF_COMMIT_NOT_AUTHORIZED`。
 
 ### control.task.archive [required · repeatable]
@@ -187,7 +187,9 @@
 - 时点：归档动作结束（含提交步骤）
 - enforcement: `wflib/tasks.py::cmd_archive`
 - 动作：预检 → 写终态 → 移动目录 → 授权提交 → 只读核对；`persist_pending` 表示提交尚未完成。
-- 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`。
+  replan 后重开工会把本会话已写、未提交的交付记成 `preexisting`；归档时用 `--draft --include-preexisting` 接手（保护用户未提交工作，不是判错）。若只是验证命令/包标记的机械修正，入口提议的 complex 可用 `plan.downgrade` + 人签说明“验收语义未变”。
+  提交前核另一个在途任务是否也把**同一路径**列为待交付（三重交集：本任务交付 ∩ 对方待交付 ∩ 对方批准面）：命中须由人用 `--accept-overlap --quote <人的原话>` 确认；不加宽到单边越面写入（对方 Check 的职责）；其他受控 wf 任务的提交只作 `other_task_commits` 事实，不按外部提交逐条取证。
+- 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`；触碰面相交按 `touch_overlap` 事实由人/AI 判断。
 
 ### control.task.abandon [required · repeatable]
 

@@ -135,7 +135,6 @@ def build_task(title, sid):
 
 def finish(task_id, sid):
     wf(["task-pause", "--task", task_id, "--reason", "R68 收尾", "--json"], {"generation": gen()}, sid)
-    wf(["writer", "release", "--json"], {"generation": gen()}, sid)
 
 
 def write_report(staging, slot, task_id, check, anchor, **over):

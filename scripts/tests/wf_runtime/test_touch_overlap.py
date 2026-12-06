@@ -53,12 +53,17 @@ class TouchOverlapTest(unittest.TestCase):
         self.assertEqual(facts["paths"], [])
         self.assertEqual(facts["tasks"], [])
 
-    def test_paused_or_archived_other_task_is_ignored(self):
+    def test_paused_is_reported_and_archived_is_ignored(self):
         task = self._task("2026-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", ["src/**"])
         other = self._task("2026-ffffffffffffffffffffffffffffffff", ["src/auth.py"])
         other["paused"] = True
-        (self.root / ".wf" / "tasks" / f"{other['id']}-t" / "task.json").write_text(
-            json.dumps(other), encoding="utf-8")
+        path = self.root / ".wf" / "tasks" / f"{other['id']}-t" / "task.json"
+        path.write_text(json.dumps(other), encoding="utf-8")
+        facts = tasks._touch_overlap_facts(SimpleNamespace(root=self.root), task["id"], task)
+        self.assertEqual(facts["paths"], ["src/auth.py"])
+        self.assertTrue(facts["tasks"][0]["paused"])
+        other["status"] = "archived"
+        path.write_text(json.dumps(other), encoding="utf-8")
         facts = tasks._touch_overlap_facts(SimpleNamespace(root=self.root), task["id"], task)
         self.assertEqual(facts["paths"], [])
 

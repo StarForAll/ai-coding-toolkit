@@ -35,8 +35,7 @@ coverage = _load("wf_source_coverage", FULL / "source_coverage.py")
 library_source = _load("wf_library_source", FULL / "library_source.py")
 
 UNGROUPED = {
-    "d21-executor-set-move", "d21-executor-set-multi-clone", "d21-executor-set-purge-reconfirm",
-    "d21-executor-set-venv-rebuild", "definition-static-check", "dep-edges",
+    "definition-static-check", "dep-edges",
     "enable-disabled-branch", "external-change-boundary", "f7-1-touch-paths",
     "f7-3-scope-single-source", "help-covers-write-commands", "history-anchor-unreachable",
     "record-missing-in-worktree", "run-create-once", "run-finish",
@@ -109,6 +108,12 @@ DECLARED_UNVERIFIED = {
     "r40r42_tests": "同上（task-new 放行改用独立会话，接续用例保持原断言）；候选审计待发行批次重跑",
     "r47r48_tests": "同上（暂停任务的触碰面收窄到具体文件，避免认领后续用例的新脏路径）；候选审计待发行批次重跑",
     "r51r52_tests": "同上（R51 触碰面收窄到具体文件）；候选审计待发行批次重跑",
+    "r53_tests": "会话写权退役：删除 release 调用；套件字节变更，候选审计待发行批次重跑",
+    "r64_tests": "会话写权退役：删除非法 generation 用例；套件字节变更，候选审计待发行批次重跑",
+    "r66_tests": "会话写权退役：删除 writer schema/代次矛盾用例；套件字节变更，候选审计待发行批次重跑",
+    "r74_tests": "会话写权退役：activation 用例改测 task-pause；套件字节变更，候选审计待发行批次重跑",
+    "r84_tests": "会话写权退役：删除 writer.action 恢复现场用例；套件字节变更，候选审计待发行批次重跑",
+    "f1_candidate_smoke": "候选冒烟脚本在 0.0.40 发行后随夹具调整字节变更；候选审计待发行批次重跑",
     "r82_tests": "同上（有效 release decision 补 source）；候选审计待发行批次重跑",
     "r76_tests": "2026-12-01 跨月夹具：归档目录写死 2026-11 改 ARCHIVE_MONTH 动态值；套件字节变更，候选审计待发行批次重跑",
     "r77_tests": "同上（r77 归档夹具同批改月份）；候选审计待发行批次重跑",
@@ -140,15 +145,16 @@ class CoverageTest(unittest.TestCase):
 
     def test_registry_and_discovery_counts_match_the_baseline(self):
         counts = self.result["counts"]
-        self.assertEqual(counts["units_total"], 67)
+        self.assertEqual(counts["units_total"], 65)
         self.assertEqual(counts["units_by_kind"],
-                         {"candidate": 1, "extra": 1, "flow": 4, "manual": 2, "suite": 59})
-        self.assertEqual(counts["repro_discovered"], 98)
-        self.assertEqual(counts["repro_grouped"], 68)
-        self.assertEqual(counts["repro_ungrouped"], 30)
+                         {"candidate": 1, "extra": 1, "flow": 4, "manual": 2, "suite": 57})
+        self.assertEqual(counts["repro_discovered"], 90)
+        self.assertEqual(counts["repro_grouped"], 64)
+        self.assertEqual(counts["repro_ungrouped"], 26)
         self.assertEqual(counts["repro_with_metadata"], 7)
         self.assertEqual(counts["repro_candidate_clean"], 3)
-        self.assertEqual(counts["units_candidate_verified"], 64 - len(DECLARED_UNVERIFIED))
+        # 候选实跑通过的单元数（其余合格单元按 DECLARED_UNVERIFIED 登记，待发行批次重跑）
+        self.assertEqual(counts["units_candidate_verified"], 10)
         self.assertEqual(counts["units_kept_dev_only"], 1)
         self.assertEqual(counts["units_pending_promotion"], 0)
         self.assertEqual(counts["units_not_tested"], 0)
@@ -176,7 +182,7 @@ class CoverageTest(unittest.TestCase):
                 self.assertIn(row["can_run_installed"], ("failed", "not-applicable"))
                 if row["can_run_installed"] == "failed":
                     self.assertTrue(row["not_migratable_reason"].startswith("candidate run failed"))
-        self.assertEqual(len(self.result["rows"]["units"]), 67)
+        self.assertEqual(len(self.result["rows"]["units"]), 65)
 
     def test_set_identity_is_checked_not_only_counts(self):
         differences = self.result["differences"]

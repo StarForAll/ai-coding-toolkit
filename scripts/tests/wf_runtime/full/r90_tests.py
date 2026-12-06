@@ -18,7 +18,8 @@ def wf(args, inputs=None, sid="sess-R93", instance=None):
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    # 会话写权已退役：代次不再是输入；保留占位避免调用点全部改写。
+    return None
 
 
 inst_path = os.path.join(F, ".wf/install/installation.json")
@@ -47,26 +48,21 @@ rec("R93 平台在册即放行（无登记、无证据）", "WF_OK", (payload or
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R93 多 agent",
                      "--template", f"{F}/.wf/templates/task", "--json"], sid="sess-R93-A")
 facts = (payload or {}).get("facts") or {}
-task_id, generation_a = facts.get("task_id"), facts.get("generation")
-rec("R93 A 建任务并持写权", "WF_OK 且有代次", f"{task_id}/{generation_a}",
-    rc == 0 and bool(generation_a))
-rc_b, payload_b, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-R93-B")
-# 2026-12-04 人裁：写权是诊断事实，不是绑定前置——别人持有时照样能绑定自己的对象
-rec("R93 B 在 A 持写权时仍可绑定对象（写权不再是前置）", "WF_OK",
+task_id = facts.get("task_id")
+rec("R93 A 建任务并绑定", "WF_OK 且回显 task_id", f"{task_id}",
+    rc == 0 and bool(task_id))
+rc_b, payload_b, _ = wf(["bind", "--task", task_id, "--takeover", "--quote", "人决定接管（测试）", "--json"], sid="sess-R93-B")
+# 会话写权已退役：换手用 bind --takeover（旧绑定留档），不交换 key/代次。
+rec("R93 B 用 bind --takeover 接管同一任务", "WF_OK",
     (payload_b or {}).get("code"), rc_b == 0)
-wf(["task-pause", "--task", task_id, "--reason", "交接", "--json"], {"generation": generation_a},
-   sid="sess-R93-A")
-wf(["writer", "release", "--json"], {"generation": generation_a}, sid="sess-R93-A")
-rc_b2, payload_b2, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-R93-B")
-rec("R93 释放后 B 可接续同一任务", "WF_OK", (payload_b2 or {}).get("code"), rc_b2 == 0)
-# 2026-12-04 人裁撤单写者互斥：A 拿旧代次仍可推进（不再有代次闸）
-rc_a2, payload_a2, _ = wf(["task-resume", "--task", task_id, "--json"],
-                          {"generation": generation_a}, sid="sess-R93-A")
-rec("R93 A 用旧代次仍可推进（已撤单写者互斥）", "WF_OK",
+wf(["task-pause", "--task", task_id, "--reason", "让位", "--json"], sid="sess-R93-B")
+rc_b2, payload_b2, _ = wf(["bind", "--task", task_id, "--takeover", "--quote", "人决定接管（测试）", "--json"], sid="sess-R93-A")
+rec("R93 暂停后 A 可直接接续同一任务", "WF_OK", (payload_b2 or {}).get("code"), rc_b2 == 0)
+rc_a2, payload_a2, _ = wf(["task-resume", "--task", task_id, "--json"], sid="sess-R93-A")
+rec("R93 A 恢复推进（无代次闸）", "WF_OK",
     (payload_a2 or {}).get("code"), rc_a2 == 0)
 
 # 4) 重复部署：安装面向全部平台，"追加平台"这一步已不存在——重跑只做只读核对/补齐
-wf(["writer", "release", "--json"], {"generation": gen()}, sid="sess-R93-B")
 dev_deploy = wfdrive.REPO + "/scripts/wf-dev-deploy.py"
 before_assets = len(installation.get("assets") or [])
 proc = subprocess.run([wfdrive.TOOL_PYTHON, dev_deploy, "--target", F,

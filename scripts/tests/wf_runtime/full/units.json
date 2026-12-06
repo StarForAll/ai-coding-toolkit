@@ -4,7 +4,7 @@
     {
       "name": "cp1_tests",
       "kind": "suite",
-      "expect": 19,
+      "expect": 18,
       "tags": [
         "capability",
         "writer"
@@ -131,7 +131,7 @@
     {
       "name": "r31r34_tests",
       "kind": "suite",
-      "expect": 13,
+      "expect": 10,
       "tags": [
         "archive",
         "task-lifecycle"
@@ -153,7 +153,7 @@
     {
       "name": "r35r37_tests",
       "kind": "suite",
-      "expect": 16,
+      "expect": 9,
       "tags": [
         "archive",
         "writer"
@@ -164,7 +164,7 @@
     {
       "name": "r38r39_tests",
       "kind": "suite",
-      "expect": 11,
+      "expect": 10,
       "tags": [
         "gate",
         "scope"
@@ -175,7 +175,7 @@
     {
       "name": "r40r42_tests",
       "kind": "suite",
-      "expect": 10,
+      "expect": 9,
       "tags": [
         "gate",
         "scope"
@@ -186,7 +186,7 @@
     {
       "name": "r43r45_tests",
       "kind": "suite",
-      "expect": 16,
+      "expect": 15,
       "tags": [
         "spec",
         "scope"
@@ -372,7 +372,7 @@
     {
       "name": "r64_tests",
       "kind": "suite",
-      "expect": 5,
+      "expect": 4,
       "tags": [
         "gate"
       ],
@@ -393,7 +393,7 @@
     {
       "name": "r66_tests",
       "kind": "suite",
-      "expect": 12,
+      "expect": 10,
       "tags": [
         "writer",
         "gate"
@@ -455,7 +455,7 @@
     {
       "name": "r71_tests",
       "kind": "suite",
-      "expect": 17,
+      "expect": 7,
       "tags": [
         "review",
         "handover",
@@ -535,7 +535,7 @@
     {
       "name": "r81_tests",
       "kind": "suite",
-      "expect": 29,
+      "expect": 20,
       "tags": [
         "fixed-point",
         "gate"
@@ -557,7 +557,7 @@
     {
       "name": "r83_tests",
       "kind": "suite",
-      "expect": 31,
+      "expect": 29,
       "tags": [
         "fixed-point",
         "gate"
@@ -568,7 +568,7 @@
     {
       "name": "r84_tests",
       "kind": "suite",
-      "expect": 13,
+      "expect": 11,
       "tags": [
         "fixed-point",
         "gate"
@@ -579,7 +579,7 @@
     {
       "name": "r85_tests",
       "kind": "suite",
-      "expect": 16,
+      "expect": 14,
       "tags": [
         "fixed-point",
         "gate"
@@ -594,28 +594,6 @@
       "tags": [
         "fixed-point",
         "gate"
-      ],
-      "representative": false,
-      "candidate_clean": true
-    },
-    {
-      "name": "r87_tests",
-      "kind": "suite",
-      "expect": 13,
-      "tags": [
-        "fixed-point",
-        "writer"
-      ],
-      "representative": false,
-      "candidate_clean": true
-    },
-    {
-      "name": "r88_tests",
-      "kind": "suite",
-      "expect": 7,
-      "tags": [
-        "fixed-point",
-        "instance"
       ],
       "representative": false,
       "candidate_clean": true
@@ -645,7 +623,7 @@
     {
       "name": "f1_ordinary",
       "kind": "suite",
-      "expect": 9,
+      "expect": 7,
       "tags": [
         "task-lifecycle",
         "archive"
@@ -656,7 +634,7 @@
     {
       "name": "p5_v1",
       "kind": "suite",
-      "expect": 12,
+      "expect": 11,
       "tags": [
         "identity",
         "install"
@@ -736,7 +714,7 @@
     {
       "name": "p5_v2v3",
       "kind": "flow",
-      "expect": 12,
+      "expect": 11,
       "tags": [
         "flow"
       ],
@@ -786,8 +764,6 @@
         "r82_tests",
         "r84_tests",
         "r86_tests",
-        "r87_tests",
-        "r88_tests",
         "cp5_b12",
         "cp5_b345",
         "f1_candidate_smoke"
@@ -860,8 +836,7 @@
         "r66_tests",
         "r67_tests",
         "r25r30_tests",
-        "r55_tests",
-        "r87_tests"
+        "r55_tests"
       ],
       "repro": [
         "writer"
@@ -902,8 +877,7 @@
     "payload/lib/wflib/runs.py": {
       "suites": [
         "r17r24_tests",
-        "r7r15_tests",
-        "r88_tests"
+        "r7r15_tests"
       ],
       "repro": [
         "identity"

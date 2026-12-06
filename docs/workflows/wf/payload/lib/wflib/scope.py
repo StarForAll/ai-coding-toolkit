@@ -1091,21 +1091,24 @@ def external_changes(root, task):
 
     touch_paths = tasks_mod.approved_touch_paths(task)
     findings = []
+    controlled = []
     for sha in commits:
         message = commit_message(root, sha)
-        if commit_trailer_task(message) == task.get("id"):
+        owner = commit_trailer_task(message)
+        if owner == task.get("id"):
             continue
         changed = commit_paths(root, sha) or []
         relevant = [path for path in changed if any(paths_mod.match_path(pattern, path) for pattern in touch_paths)]
-        if relevant:
-            findings.append(
-                {
-                    "commit": sha,
-                    "paths": relevant,
-                    "task_trailer": commit_trailer_task(message),
-                }
-            )
-    return {"baseline": baseline, "commits": findings}, findings
+        if not relevant:
+            continue
+        if owner:
+            # 另一个受控 wf 任务的提交：属并行会话的正常推进，不是"外部提交"。
+            # 只作事实（谁在相交路径上提交了什么），不要求本任务逐条取证/人签。
+            controlled.append({"commit": sha, "paths": relevant, "task_trailer": owner})
+            continue
+        findings.append({"commit": sha, "paths": relevant, "task_trailer": None})
+    return {"baseline": baseline, "commits": findings,
+            "controlled": controlled}, findings
 
 
 def is_project_data(path, root=None):

@@ -113,19 +113,15 @@ def check():
             problems.append("实例记录未固定定义摘要")
         if record.get("terminal") is not None or record.get("ended_at") is not None:
             problems.append("新实例不应带终态")
-        # 首次绑定：会话绑定到 run，且写权 scope 指向同一实例
+        # 首次绑定：会话绑定到 run（会话写权已退役，绑定即门禁）
         bindings = [json.load(open(os.path.join(project, ".wf/session-bindings", name)))
                     for name in os.listdir(os.path.join(project, ".wf/session-bindings"))
                     if name.endswith(".json")]
         if not any((item.get("object") or {}).get("kind") == "run"
                    and (item.get("object") or {}).get("id") == run_id for item in bindings):
             problems.append(f"未建立 run 绑定：{[(i.get('object') or {}) for i in bindings]}")
-        holder = (json.load(open(os.path.join(project, ".wf/writer.json"))) or {}).get("holder") or {}
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if scope.get("kind") != "run" or scope.get("id") != run_id:
-            problems.append(f"写权 scope 未指向实例：{scope}")
-        if not ((holder.get("scope") or {}).get("preparation") or {}).get("id"):
-            problems.append("写权 scope 未记录准备范围（机制稿 §1.4）")
+        if (record.get("creation_decision") or {}).get("source") != "decision":
+            problems.append(f"创建决定未绑定人的授权：{record.get('creation_decision')}")
 
     # ③ 目标断言：重入不建第二个实例
     os.makedirs(os.path.join(project, ".wf/workflow-runs"), exist_ok=True)

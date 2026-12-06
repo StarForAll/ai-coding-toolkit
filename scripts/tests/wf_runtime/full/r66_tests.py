@@ -76,18 +76,8 @@ clean()
 # ---- 2. 写者结构与代次一致性 ----
 record_path = os.path.join(F, ".wf/writer.json")
 backup = open(record_path, encoding="utf-8").read()
-writer = json.loads(backup)
-writer["schema_version"] = 999
-json.dump(writer, open(record_path, "w", encoding="utf-8"), ensure_ascii=False)
-rc, payload, _ = wf(["status", "--json"], {}, "sess-L1")
-rec("2 未知 writer schema 被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_RECORD_INVALID")
-writer = json.loads(backup)
-writer["holder"]["generation"] = int(writer.get("generation") or 0) + 1
-json.dump(writer, open(record_path, "w", encoding="utf-8"), ensure_ascii=False)
-rc, payload, _ = wf(["status", "--json"], {}, "sess-L1")
-rec("2b 顶层与 holder 代次矛盾被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_RECORD_INVALID")
+# 2（未知 writer schema）随会话写权退役：writer.json 只作诊断投影，不再参与判定。
+# 2b（顶层与 holder 代次矛盾）随会话写权退役：holder/代次不再是判定字段。
 open(record_path, "w", encoding="utf-8").write(backup)
 
 # ---- 3. 终态对象不再接受暂停 ----

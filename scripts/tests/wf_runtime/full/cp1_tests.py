@@ -87,8 +87,8 @@ def check(task_id, gen, sid, notes=None, decision=None):
 
 
 def release(task_id, gen, sid):
+    # 会话写权已退役：收尾只需暂停对象，没有 release 动作。
     wf(["task-pause", "--task", task_id, "--reason", "CP1 收尾", "--json"], {"generation": gen}, sid)
-    wf(["writer", "release", "--json"], {"generation": gen}, sid)
 
 
 PASS_NOTES = wfdrive.temp("cp1_notes_pass.json")
@@ -244,11 +244,7 @@ task7, gen7, dir7, d7 = new_task("CP1 A21 交接前置", ["src/a21.txt"],
 approve(task7, d7, gen7, sid)
 open(os.path.join(F, "src/a21.txt"), "w").write("a21\n")
 start(task7, gen7, sid)
-rc, payload, out = wf(["writer-handover", "begin", "--to", "d" * 64, "--allow-unverified-receiver", "--decision",
-                       decision_file(wfdrive.temp("cp1_a21_dec.json"), [dec("handover", "accept", d7)]),
-                       "--json"], {"generation": gen7}, sid)
-rec("A21 未保存进度即交接", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+# A21（交接前置）随会话写权/交接协议退役：换手走 `bind --takeover`，不再要求先保存进度或交换 key。
 
 # ---------------- T8 / A22：收工判定 ----------------
 rc, payload, out = wf(["stop", "--decision",
@@ -323,7 +319,6 @@ with_grant = decision_file(wfdrive.temp("cp1_a23_grant.json"),
 rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", with_grant,
                        "--disposition", wfdrive.temp("cp1_a23_full.json"), "--json"], {"generation": gen9}, sid)
 rec("A23 覆盖全部后异常归档", "pass", (payload or {}).get("code"), rc == 0)
-wf(["writer", "release", "--json"], {"generation": gen9}, sid)
 
 json.dump(results, open(wfdrive.temp("cp1_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

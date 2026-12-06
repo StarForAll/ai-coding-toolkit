@@ -140,7 +140,6 @@ rec("R19 拒绝时零写入", "a.md 与 c.md 都还在",
     f"a={os.path.exists(os.path.join(F, '.wf/spec/a.md'))} c={os.path.exists(os.path.join(F, '.wf/spec/c.md'))}",
     os.path.exists(os.path.join(F, ".wf/spec/a.md")) and os.path.exists(os.path.join(F, ".wf/spec/c.md")))
 wf(["task-pause", "--task", task19, "--reason", "R19 收尾", "--json"], {"generation": gen19}, "sess-U19")
-wf(["writer", "release", "--json"], {"generation": gen19}, "sess-U19")
 
 # ---------------- R17：spec-update 动作授权 ----------------
 clean()
@@ -162,7 +161,6 @@ wf(["task-resume", "--task", task17, "--json"], {"generation": gen17}, "sess-U17
 rc, payload, _ = wf(["spec-update", "--task", task17, "--changes", early, "--json"], {"generation": gen17}, "sess-U17")
 rec("R17 恢复后可写", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task17, "--reason", "R17 收尾", "--json"], {"generation": gen17}, "sess-U17")
-wf(["writer", "release", "--json"], {"generation": gen17}, "sess-U17")
 
 # R26：spec 目标须在批准触碰面内
 clean()
@@ -179,7 +177,6 @@ rec("R26 spec 目标不在触碰面内", "WF_SCOPE_UNRESOLVED", (payload or {}).
 rec("R26 拒绝时零写入", "outside-face.md 不存在", os.path.exists(os.path.join(F, ".wf/spec/outside-face.md")),
     not os.path.exists(os.path.join(F, ".wf/spec/outside-face.md")))
 wf(["task-pause", "--task", task17b, "--reason", "R26 收尾", "--json"], {"generation": gen17b}, "sess-U17b")
-wf(["writer", "release", "--json"], {"generation": gen17b}, "sess-U17b")
 
 json.dump(results, open(wfdrive.temp("r17r24_results.json"), "w"), ensure_ascii=False, indent=2)
 print("part1", sum(1 for r in results if r["pass"]), "/", len(results))
@@ -210,7 +207,6 @@ rc, payload, _ = wf(["archive", "--task", task20a, "--decision",
                                                   dec(".wf/spec/**", "commit", d20a)]),
                      "--json"], {"generation": gen20a}, "sess-U20a")
 rec("R20 准备：归档任务", "WF_OK", f"{(payload or {}).get('code')} facts={json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:300]}", rc == 0)
-wf(["writer", "release", "--json"], {"generation": gen20a}, "sess-U20a")
 archived_dir = wf_tasks.task_dir(F, task20a)
 before = open(os.path.join(archived_dir, "task.json"), encoding="utf-8").read()
 
@@ -229,7 +225,6 @@ rec("R20 归档仍引用旧路径", ".wf/spec/old.md 仍在归档策展里",
     ".wf/spec/old.md" in json.loads(after).get("curation", [{}])[0].get("path", ""),
     ".wf/spec/old.md" in after)
 wf(["task-pause", "--task", task20b, "--reason", "R20 收尾", "--json"], {"generation": gen20b}, "sess-U20b")
-wf(["writer", "release", "--json"], {"generation": gen20b}, "sess-U20b")
 
 # ---------------- R18：到期与策展并集 ----------------
 clean()
@@ -277,7 +272,6 @@ rc, payload, _ = wf(["task-check", "--task", task18, "--decision",
                      "--review-notes", notes("sess-U18"), "--json"], {"generation": gen18}, "sess-U18")
 rec("R18 人判覆盖后通过", "WF_OK", f"{(payload or {}).get('code')} spec={json.dumps(((payload or {}).get('facts') or {}).get('spec'), ensure_ascii=False)[:160]}", rc == 0)
 wf(["task-pause", "--task", task18, "--reason", "R18 收尾", "--json"], {"generation": gen18}, "sess-U18")
-wf(["writer", "release", "--json"], {"generation": gen18}, "sess-U18")
 
 json.dump(results, open(wfdrive.temp("r17r24_results.json"), "w"), ensure_ascii=False, indent=2)
 print("part2", sum(1 for r in results if r["pass"]), "/", len(results))
@@ -304,13 +298,12 @@ wf(["task-replan", "--task", task21, "--decision", wfdrive.temp("r21_replan.json
 approve(task21, d21b, gen21, "sess-U21")
 rc, payload, _ = wf(["task-check", "--task", task21, "--review-notes", notes("sess-U21"), "--json"],
                     {"generation": gen21}, "sess-U21")
-rec("R21 验证期间新增范围外文件", "WF_CHECK_STALE 或 WF_WORKSPACE_UNRESOLVED",
+rec("R21 验证期间新增范围外文件不再判陈旧", "WF_OK（不再 WF_CHECK_STALE/WORKSPACE_UNRESOLVED）",
     f"{(payload or {}).get('code')}",
-    (payload or {}).get("code") in ("WF_CHECK_STALE", "WF_WORKSPACE_UNRESOLVED"))
+    (payload or {}).get("code") == "WF_OK")
 if os.path.exists(os.path.join(F, "rogue.txt")):
     os.remove(os.path.join(F, "rogue.txt"))
 wf(["task-pause", "--task", task21, "--reason", "R21 收尾", "--json"], {"generation": gen21}, "sess-U21")
-wf(["writer", "release", "--json"], {"generation": gen21}, "sess-U21")
 
 # ---------------- R22：TDD 证据结构 ----------------
 clean()
@@ -379,7 +372,6 @@ rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", wfdrive.t
 rec("R22 红引用无历史失败运行不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 wf(["task-pause", "--task", task22, "--reason", "R22 收尾", "--json"], {"generation": gen22}, "sess-U22")
-wf(["writer", "release", "--json"], {"generation": gen22}, "sess-U22")
 
 # ---------------- R23：归档提交失败后按既有授权续做 ----------------
 clean()
@@ -409,10 +401,8 @@ persisted_before = wf_tasks.archive_persisted(F, json.load(open(os.path.join(arc
 rec("R23 未持久化状态已构造", "persisted=False", persisted_before.get("persisted"),
     persisted_before.get("persisted") is False)
 
-# 写权随"对象暂停/终止"释放（机制稿 §4.4）：先暂停，再释放，才能造出"无写权"前提
+# 会话写权已退役：暂停即造出“无写权”前提，不需要 release。
 wf(["task-pause", "--task", task23, "--reason", "R23 无写权前提", "--json"], {"generation": cur_gen()}, "sess-U23")
-rc_rel, rel_payload, _ = wf(["writer", "release", "--json"], {"generation": cur_gen()}, "sess-U23")
-print("R23 release:", rc_rel, (rel_payload or {}).get("code"), (rel_payload or {}).get("facts"))
 rc_busy, busy_payload, _ = wf(["archive", "--task", task23, "--decision",
                                dfile(wfdrive.temp("r23_arch2.json"), [dec(f"finish {task23}", "finish", d23),
                                                    dec("area23/**", "commit", d23)]), "--json"],
@@ -426,8 +416,7 @@ rec("R23 无写权不再产生写权类阻断", "WF_OK 或 WF_SEMANTIC_DECISION�
     (busy_payload or {}).get("code") in ("WF_OK", "WF_SEMANTIC_DECISION"))
 if (payload or {}).get("code") != "WF_OK":
     print("R23 重入 archive reason:", json.dumps((payload or {}).get("facts") or {}, ensure_ascii=False)[:400])
-# 对象仍处于 paused：先恢复，再取写权，然后才能重入续做归档
-wf(["writer", "acquire", "--json"], {"generation": cur_gen()}, "sess-U23")
+# 对象仍处于 paused：恢复后即可重入续做归档（写权不再是前置）。
 wf(["task-resume", "--task", task23, "--json"], {"generation": cur_gen()}, "sess-U23")
 _rec23 = json.load(open(os.path.join(wf_tasks.task_dir(F, task23), "task.json"), encoding="utf-8"))
 print("R23 续做前记录 check.id=", ((_rec23.get("check") or {}).get("id")),
@@ -449,7 +438,6 @@ rec("R23 重入按既有授权续做提交", "WF_OK 且 persisted=true",
     (payload or {}).get("code") == "WF_OK"
     and (facts.get("archive_persisted") or {}).get("persisted") is True
     and (facts.get("archive_persisted") or {}).get("persisted") is True)
-wf(["writer", "release", "--json"], {"generation": cur_gen()}, "sess-U23")
 
 # ---------------- R24：放弃时的真实处置 ----------------
 clean()

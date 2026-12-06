@@ -94,62 +94,8 @@ rec("B4-1（作者侧）d 档在实现稿登记为已交付（不是「已知边
     "d 档" in doc and "d 档（归属语义存疑，2026-11-12 交付）" in doc)
 
 # ---- 其他 agent 3：恢复入口不得绕过实例一致性 ----
-rc, payload, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R84 恢复",
-                              "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-R84")
-facts = (payload or {}).get("facts") or {}
-task_id = facts.get("task_id")
-directory = os.path.join(F, facts.get("directory") or "")
-record_path = os.path.join(directory, "task.json")
-record = json.load(open(record_path, encoding="utf-8"))
-writer_now = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-writer_now["action"]["state"] = "prepared"
-writer_now["action"]["steps"] = [{"id": step.get("id"), "state": "pending"}
-                                 for step in writer_now["action"].get("steps") or []]
-json.dump(writer_now, open(os.path.join(F, ".wf/writer.json"), "w", encoding="utf-8"),
-          ensure_ascii=False, indent=2)
-json.dump(record, open(record_path, "w", encoding="utf-8"), ensure_ascii=False)
-bindings = os.path.join(F, ".wf/session-bindings")
-for name in os.listdir(bindings):
-    path = os.path.join(bindings, name)
-    data = json.load(open(path, encoding="utf-8"))
-    if (data.get("object") or {}).get("id") == task_id:
-        os.remove(path)  # 保留 write 权与动作，删绑定 → 让恢复路径遇到"无绑定"分支
-writer_path = os.path.join(F, ".wf/writer.json")
-rc2, payload2, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R84 恢复",
-                                "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-R84",
-                               instance_id="ffffffffffffffffffffffffffffffff")
-writer_after = json.load(open(writer_path, encoding="utf-8")) \
-    if os.path.exists(writer_path) else {}
-# 现场是「无绑定 + 残留 prepared 动作 + 不同实例」：恢复入口不得靠"无绑定"绕过实例一致性，
-# 也不得把别人的 prepared 动作当成已续做。
-rec("A3-agent 无绑定恢复不绕过实例一致性", "WF_BINDING_MISMATCH 且动作未推进",
-    f"code={(payload2 or {}).get('code')} task={((payload2 or {}).get('facts') or {}).get('task_id')} "
-    f"action={(writer_after.get('action') or {}).get('state')}",
-    (payload2 or {}).get("code") == "WF_BINDING_MISMATCH"
-    and not ((payload2 or {}).get("facts") or {}).get("task_id")
-    and (writer_after.get("action") or {}).get("state") == "prepared")
-
-# 有绑定 + 实例不符 → 必须拒绝
-# 换一个会话建立"有绑定 + 待恢复动作"的现场
-writer = json.load(open(writer_path, encoding="utf-8"))
-writer["state"] = "idle"; writer["holder"] = None
-json.dump(writer, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-rc3, payload3, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R84 恢复二",
-                                "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-R84B")
-facts3 = (payload3 or {}).get("facts") or {}
-tid3 = facts3.get("task_id")
-# 意图在 writer 主记录：把父动作退回未结案（写权仍留在该会话）
-writer = json.load(open(writer_path, encoding="utf-8"))
-writer["action"]["state"] = "prepared"
-writer["action"]["steps"] = [{"id": step.get("id"), "state": "pending"}
-                             for step in writer["action"].get("steps") or []]
-json.dump(writer, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-rc4, payload4, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R84 恢复二",
-                                "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-R84B",
-                               instance_id="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
-rec("A3-agent2 恢复路径核实例标识", "WF_BINDING_MISMATCH 或 WF_WRITER_BUSY（都不得放行）",
-    (payload4 or {}).get("code"),
-    (payload4 or {}).get("code") in ("WF_BINDING_MISMATCH", "WF_WRITER_BUSY"))
+# 会话写权/写者父动作退役后，创建意图在本会话侧车；"无绑定 + 残留 writer.action"的现场
+# 不再存在。实例一致性由 bind/task-new 的 write_scope 与实例标识核验覆盖（见 r71/p5_v1）。
 
 # ---- 其他 agent 4：bind 先落意图，中断后可续做 ----
 src = open(wf_cli.__file__, encoding="utf-8").read()

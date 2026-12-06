@@ -133,7 +133,6 @@ rec("R28 spec_review 写入检查记录", "记录含 needs/period/evidence",
     f"needs={len(saved.get('needs') or [])} evidence={len(saved.get('evidence') or [])}",
     bool(saved.get("needs")) and saved.get("period_days") == 1 and bool(saved.get("evidence")))
 wf(["task-pause", "--task", task28, "--reason", "R28 收尾", "--json"], {"generation": gen28}, "sess-W28")
-wf(["writer", "release", "--json"], {"generation": gen28}, "sess-W28")
 
 # ---------------- R30：冲突判定只看真正引用该路径的活动任务 ----------------
 from wflib import spec as wf_spec  # noqa: E402
@@ -175,7 +174,6 @@ rec("R30 未被引用的路径不阻断", "不抛错", unrelated or "no-raise", 
 rec("R30 判定只读不写文件", "ref.md 仍在",
     os.path.exists(os.path.join(F, ".wf/spec/ref.md")),
     os.path.exists(os.path.join(F, ".wf/spec/ref.md")))
-wf(["writer", "release", "--json"], {"generation": gen30}, "sess-W30")
 
 json.dump(results, open(wfdrive.temp("r25r30_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

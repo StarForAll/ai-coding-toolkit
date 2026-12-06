@@ -132,7 +132,6 @@ rec("R1 接续复用同一动作", "action.id 与失败时一致且 state=done",
     f"same={finished.get('id') == first_action} state={finished.get('state')}",
     finished.get("id") == first_action and finished.get("state") == "done")
 wf(["task-pause", "--task", task1, "--reason", "R1 收尾", "--json"], {"generation": gen1})
-wf(["writer", "release", "--json"], {"generation": gen1})
 
 # ---------------- R1-b：spec-update 整批预校验 ----------------
 clean()
@@ -166,63 +165,60 @@ rec("R1 spec 拦截时零写入", "new-one.md 不存在",
 index_text = open(os.path.join(F, ".wf/spec/index.md"), encoding="utf-8").read()
 rec("R1 spec 拦截时索引不变", "index 不含 new-one.md", "new-one.md" in index_text, "new-one.md" not in index_text)
 wf(["task-pause", "--task", task2, "--reason", "R1 收尾", "--json"], {"generation": gen2}, "sess-R13")
-wf(["writer", "release", "--json"], {"generation": gen2}, "sess-R13")
 
-# ---------------- R2：confirm-executor 交互闸门 ----------------
+# ---------------- R2：confirm-executor 核配置键 + 版本 + 项目键批准证据（确认记录已移除） ----------------
 clean()
 home = os.path.expanduser("~/.wf/interpreters.json")
-backup = open(home, encoding="utf-8").read() if os.path.exists(home) else None
 config_path = os.path.join(F, ".wf/project-config.json")
+baseline_path = os.path.join(F, ".wf/baseline.md")
 config = json.load(open(config_path))
+backup_config = json.dumps(config)
+backup_baseline = open(baseline_path, encoding="utf-8").read()
+
+
+def approve_key(value):
+    text = open(baseline_path, encoding="utf-8").read()
+    if f"python_executable: {value}" not in text:
+        text += f"\npython_executable: {value}\n"
+        open(baseline_path, "w", encoding="utf-8").write(text)
+
+
+def confirm():
+    proc = subprocess.run([wfdrive.PYTHON, WF, "confirm-executor", "--scope", "project", "--json"],
+                          cwd=F, capture_output=True, text=True)
+    try:
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        payload = {}
+    return proc.returncode, payload
+
+
 config["python_executable"] = "/usr/bin/python3"
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
-baseline = os.path.join(F, ".wf/baseline.md")
-text = open(baseline, encoding="utf-8").read()
-if "python_executable" not in text:
-    text += "\npython_executable: /usr/bin/python3\n"
-    open(baseline, "w", encoding="utf-8").write(text)
-clean()
+approve_key("/usr/bin/python3")
+rc, payload = confirm()
+rec("R2 已批准的项目键核对通过", "exit=0 且 confirmed=true",
+    f"rc={rc} confirmed={(payload.get('facts') or {}).get('confirmed')}",
+    rc == 0 and (payload.get("facts") or {}).get("confirmed") is True)
+rec("R2 不再写确认记录", "interpreters.json 不存在",
+    os.path.exists(home), not os.path.exists(home))
 
+config["python_executable"] = "/opt/unapproved/python3"
+json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
+rc, payload = confirm()
+rec("R2 未在批准证据中出现的项目键被拒", "WF_APPROVAL_MISSING",
+    f"rc={rc} code={payload.get('code')}",
+    rc == 1 and payload.get("code") == "WF_APPROVAL_MISSING")
 
-def run_confirm(stdin_kind, answer=None):
-    args = [wfdrive.PYTHON, WF, "confirm-executor", "--scope", "project"]
-    if stdin_kind == "pipe":
-        return subprocess.run(args, cwd=F, capture_output=True, text=True, input=(answer or "") + "\n")
-    master, slave = pty.openpty()
-    proc = subprocess.Popen(args, cwd=F, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    os.close(slave)
-    time.sleep(0.6)
-    if answer:
-        os.write(master, (answer + "\n").encode())
-    out = proc.communicate(timeout=60)[0]
-    os.close(master)
-    return subprocess.CompletedProcess(args, proc.returncode, out, "")
-
-
-def recorded_count():
-    data = json.load(open(home)) if os.path.exists(home) else {"interpreters": []}
-    return len(data.get("interpreters") or [])
-
-
-before = recorded_count()
-pipe = run_confirm("pipe", "yes")
-rec("R2 非 TTY 拒绝写确认记录", "exit=2 且 WF_SEMANTIC_DECISION",
-    f"rc={pipe.returncode} code={'WF_SEMANTIC_DECISION' in pipe.stdout}",
-    pipe.returncode == 2 and "WF_SEMANTIC_DECISION" in pipe.stdout)
-rec("R2 非 TTY 未写记录", f"记录条数仍为 {before}", recorded_count(), recorded_count() == before)
-pty_no = run_confirm("pty", "no")
-rec("R2 TTY 下拒绝确认词不写记录", "非零退出且未写",
-    f"rc={pty_no.returncode} count={recorded_count()}",
-    pty_no.returncode != 0 and recorded_count() == before)
-pty_yes = run_confirm("pty", "yes")
-rec("R2 TTY 下确认词写入记录", f"退出 0 且记录 +1",
-    f"rc={pty_yes.returncode} count={recorded_count()}",
-    pty_yes.returncode == 0 and recorded_count() == before + 1)
-
-if backup is not None:
-    open(home, "w").write(backup)
-else:
-    os.remove(home)
+config["python_executable"] = "/nonexistent/python3"
+json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
+approve_key("/nonexistent/python3")
+rc, payload = confirm()
+rec("R2 已批准但不可执行的配置被拒", "WF_EXECUTOR_UNCONFIRMED",
+    f"rc={rc} code={payload.get('code')}",
+    rc == 1 and payload.get("code") == "WF_EXECUTOR_UNCONFIRMED")
+json.dump(json.loads(backup_config), open(config_path, "w"), ensure_ascii=False, indent=2)
+open(baseline_path, "w", encoding="utf-8").write(backup_baseline)
 
 json.dump(results, open(wfdrive.temp("r1r2_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

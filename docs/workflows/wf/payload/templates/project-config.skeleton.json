@@ -1,6 +1,5 @@
 {
   "debug_repeat_threshold": 3,
-  "identity_path": "P1",
   "inspection_every_tasks": 10,
   "merge_line_hint": 10,
   "review_file_hint": 3,

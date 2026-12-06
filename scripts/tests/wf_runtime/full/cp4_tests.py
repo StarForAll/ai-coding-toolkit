@@ -87,7 +87,6 @@ json.dump(disp, open(wfdrive.temp("cp4_disp.json"), "w"), ensure_ascii=False)
 rc, payload, _ = wf(["task-abandon", "--task", task_a, "--decision", stop,
                      "--disposition", wfdrive.temp("cp4_disp.json"), "--json"], {"generation": gen_a}, "sess-R1")
 rec("A1 准备：被放弃的前置任务", "pass", (payload or {}).get("code"), rc == 0)
-wf(["writer", "release", "--json"], {"generation": gen_a}, "sess-R1")
 clean()
 
 task_b, gen_b, dir_b, d_b = make_task("CP4 前置-依赖方", ["src/pb.txt"], "sess-R2")
@@ -117,7 +116,6 @@ rc, payload, _ = wf(["archive", "--task", task_b, "--decision",
 rec("A1 归档门禁核前置", "WF_DEPENDENCY_UNMET", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_DEPENDENCY_UNMET")
 wf(["task-pause", "--task", task_b, "--reason", "CP4 收尾", "--json"], {"generation": gen_b}, "sess-R2")
-wf(["writer", "release", "--json"], {"generation": gen_b}, "sess-R2")
 
 # ---------------- T2 / A4：spec 模板可被解析 ----------------
 meta, problems = wf_spec.parse_frontmatter(os.path.join(
@@ -155,7 +153,6 @@ rec("A19 --json 输出结构", "tier=pass 且 facts.content 存在",
     f"{parsed.get('tier')} has_content={'content' in parsed.get('facts', {})}",
     parsed.get("tier") == "pass" and "content" in parsed.get("facts", {}))
 wf(["task-pause", "--task", task_c, "--reason", "CP4 收尾", "--json"], {"generation": gen_c}, "sess-R3")
-wf(["writer", "release", "--json"], {"generation": gen_c}, "sess-R3")
 
 json.dump(results, open(wfdrive.temp("cp4_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

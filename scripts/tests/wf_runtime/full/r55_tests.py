@@ -81,7 +81,6 @@ rc, payload, _ = wf(["task-start", "--task", task1, "--json"], {"generation": wr
 rec("R55 approve 后可开工", "WF_OK", (payload or {}).get("code"), rc == 0)
 rec("R55 阶段进入 execute", "execute", plan_of(task1).get("phase"), plan_of(task1).get("phase") == "execute")
 wf(["task-pause", "--task", task1, "--reason", "R55", "--json"], {"generation": write_gen()}, "sess-Z1")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Z1")
 
 # ② 反例：只把 choice 换成 reject
 clean()
@@ -93,7 +92,6 @@ rc, payload, _ = wf(["task-start", "--task", task2, "--json"], {"generation": wr
 rec("R55 reject 后不得开工", "WF_APPROVAL_MISSING 或 WF_SEMANTIC_DECISION",
     (payload or {}).get("code"), (payload or {}).get("code") in ("WF_APPROVAL_MISSING", "WF_SEMANTIC_DECISION", "WF_RECORD_INVALID"))
 wf(["task-pause", "--task", task2, "--reason", "R55", "--json"], {"generation": write_gen()}, "sess-Z2")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Z2")
 
 # ③ 开工门禁复核：把已批准的 approval.choice 改成 reject
 clean()
@@ -109,7 +107,6 @@ rc, payload, _ = wf(["task-start", "--task", task3, "--json"], {"generation": wr
 rec("R55 门禁复核 approval.choice", "WF_APPROVAL_MISSING", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_APPROVAL_MISSING")
 wf(["task-pause", "--task", task3, "--reason", "R55", "--json"], {"generation": write_gen()}, "sess-Z3")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Z3")
 
 # ④ 对象不符：决定指向旧 PRD
 clean()
@@ -118,7 +115,6 @@ rc, payload, _ = approve(task4, "sha256:" + "0" * 64, gen4, "approve", "sess-Z4"
 rec("R55 对象摘要不符被拒", "WF_APPROVAL_MISSING", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_APPROVAL_MISSING")
 wf(["task-pause", "--task", task4, "--reason", "R55", "--json"], {"generation": write_gen()}, "sess-Z4")
-wf(["writer", "release", "--json"], {"generation": write_gen()}, "sess-Z4")
 
 json.dump(results, open(wfdrive.temp("r55_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

@@ -79,7 +79,10 @@ def runs_retention(project):
 
 
 def _writer(project):
-    return json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
+    path = os.path.join(project, ".wf/writer.json")
+    if not os.path.exists(path):
+        return {}
+    return json.load(open(path, encoding="utf-8"))
 
 
 def _held_scope(project):
@@ -97,7 +100,7 @@ def check():
     text = _write_definition(project, "prep-demo")
     record_path = os.path.join(project, ".wf/preparations/prep-demo.json")
 
-    # ① 无授权：停在需人决策、不写准备记录，**也不留下已取得的写权**（授权先定、再动写权）
+    # ① 无授权：停在需人决策、不写准备记录（授权先定，再落准备记录）
     _, payload = _prepare(project, "prep-demo")
     code = (payload or {}).get("code")
     facts = (payload or {}).get("facts") or {}
@@ -105,8 +108,7 @@ def check():
         problems.append(f"无授权仍能 prepare：code={code} facts={facts}")
     if os.path.isfile(record_path):
         problems.append("无授权却写了准备记录")
-    if _writer(project).get("state") != "idle":
-        problems.append(f"无授权时留下了写权：holder={_held_scope(project)}")
+
     if not any("authorization-draft" in str(item) for item in (facts.get("exits") or [])):
         problems.append(f"出口未给草稿入口：{facts.get('exits')}")
 
@@ -125,7 +127,7 @@ def check():
     elif "scope" not in json.dumps((payload or {}).get("facts") or {}, ensure_ascii=False):
         problems.append(f"拒绝未指向范围：{(payload or {}).get('facts')}")
 
-    # ③ 正确授权：prepare 成功，记录 authorization.source=decision 且带范围，并持有准备写权
+    # ③ 正确授权：prepare 成功，记录 authorization.source=decision 且带范围
     auth = H.prepare_authorization(project, root, "prep-demo", sid=SID)
     _, payload = _prepare(project, "prep-demo", auth)
     if (payload or {}).get("code") != "WF_OK":
@@ -137,10 +139,9 @@ def check():
             problems.append(f"授权来源不是决定：{authorization.get('source')}")
         if ".wf/user-workflows/prep-demo.md" not in (authorization.get("scope_paths") or []):
             problems.append(f"授权未记范围：{authorization.get('scope_paths')}")
-    scope_obj = _held_scope(project)
-    if not (_writer(project).get("state") == "held" and scope_obj.get("kind") == "preparation"
-            and scope_obj.get("id") == "prep-demo"):
-        problems.append(f"准备期未持有准备写权：state={_writer(project).get('state')} scope={scope_obj}")
+    # 会话写权已退役：准备期不再持有写权；准备记录本身即本会话侧事实。
+    if not os.path.isfile(record_path):
+        problems.append("带授权 prepare 未落准备记录")
 
     # ④ 同范围重跑：不重复索取授权
     _, payload = _prepare(project, "prep-demo")
@@ -152,17 +153,16 @@ def check():
     if (payload or {}).get("code") != "WF_WORKSPACE_UNRESOLVED":
         problems.append(f"未处置编辑仍能结束准备：code={(payload or {}).get('code')}")
 
-    # ⑥ 只是把路径列进 disposition（未落实去向）不能换到写权
+    # ⑥ 只是把路径列进 disposition（未落实去向）不能结束准备
     fake = os.path.join(root, "fake-disposition.json")
     json.dump({"changes": [{"object": ".wf/user-workflows/prep-demo.md", "action": "commit",
                             "reason": "声称已处置"}]}, open(fake, "w"), ensure_ascii=False)
     _, payload = _end(project, "prep-demo", fake)
     if (payload or {}).get("code") == "WF_OK":
         problems.append("未提交却按 disposition 声明结束了准备")
-    if _writer(project).get("state") != "held":
-        problems.append("声明式 disposition 也释放了写权")
 
-    # ⑦ 提交定义后可结束：ended_at 落盘、写权释放
+
+    # ⑦ 提交定义后可结束：ended_at 落盘
     import subprocess
     subprocess.run(["git", "add", ".wf/user-workflows/prep-demo.md"], cwd=project, check=True,
                    capture_output=True)
@@ -174,10 +174,9 @@ def check():
     ended = json.load(open(record_path, encoding="utf-8"))
     if not ended.get("ended_at"):
         problems.append("结束准备未记 ended_at")
-    if _writer(project).get("state") != "idle":
-        problems.append(f"结束准备未释放写权：state={_writer(project).get('state')}")
 
-    # ⑦b 保留未提交草稿也是合法出路：必须记风险与待处置项，落盘 retained_wip 后释放写权
+
+    # ⑦b 保留未提交草稿也是合法出路：必须记风险与待处置项，落盘 retained_wip
     _write_definition(project, "delta-demo")
     delta_auth = H.prepare_authorization(project, root, "delta-demo", sid=SID)
     _, payload = _prepare(project, "delta-demo", delta_auth)
@@ -204,10 +203,9 @@ def check():
                                   encoding="utf-8"))
     if not (delta_record.get("retained_wip") or []):
         problems.append("保留草稿未落盘 retained_wip")
-    if _writer(project).get("state") != "idle":
-        problems.append(f"保留草稿后未释放写权：state={_writer(project).get('state')}")
 
-    # ⑦c/⑦d（2026-12-04 人裁撤回）：不再按“其他对象的保留草稿/保留 WIP”阻断取写权与创建，
+
+    # ⑦c/⑦d（2026-12-04 人裁撤回）：不再按“其他对象的保留草稿/保留 WIP”阻断创建，
     # 原用例断言的阻塞行为已不存在；保留 ⑧ 核“已结束的准备记录仍可用于创建”。
     creation = {"definition_id": "prep-demo", "definition_digest":
                 "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
@@ -215,7 +213,7 @@ def check():
     creation_path = os.path.join(root, "creation.json")
     json.dump(creation, open(creation_path, "w"), ensure_ascii=False)
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
-    # ⑧ 已结束的准备记录仍可用于创建（保留条件已落实，写权可再授予）
+    # ⑧ 已结束的准备记录仍可用于创建
     rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
                                   "--authorization", create_auth, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})

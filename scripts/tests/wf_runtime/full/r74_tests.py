@@ -26,7 +26,8 @@ def dec(subject, choice, digest="sha256:" + "0" * 64):
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    # 会话写权已退役：代次不再是输入；保留占位避免调用点全部改写。
+    return None
 
 
 
@@ -83,9 +84,9 @@ for command, args in (("bind", ["bind", "--task", task_id, "--json"]),
     rc, payload, _ = wf(args, {"generation": gen()}, "sess-Z2", activation=False)
     rec(f"2 {command} 未启用被拒", "WF_NOT_ENABLED", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_NOT_ENABLED")
-rc, payload, _ = wfdrive.run(["writer", "acquire", "--json"], {"generation": gen()}, "sess-Z3",
-                             activation=False, show=False)
-rec("2c writer acquire 未启用被拒", "WF_NOT_ENABLED", (payload or {}).get("code"),
+rc, payload, _ = wfdrive.run(["task-pause", "--task", task_id, "--reason", "R74 未启用", "--json"],
+                             {"generation": gen()}, "sess-Z3", activation=False, show=False)
+rec("2c 写命令 task-pause 未启用被拒", "WF_NOT_ENABLED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_NOT_ENABLED")
 
 # ---- 3. 工作树枚举与 Git 同源 ----

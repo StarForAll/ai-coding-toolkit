@@ -85,20 +85,8 @@ def build_task(title, sid, complexity="complex"):
 
 os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 
-# ---------- 1. 交接两端都核实例标识 ----------
-task_id, directory, sid = build_task("R71 交接", "sess-X1")
-wf(["task-pause", "--task", task_id, "--reason", "交接准备", "--json"], {"generation": gen()}, sid)
-json.dump([dec(f"handover {task_id}", "handover")], open(wfdrive.temp("r71_ho.json"), "w"))
-rc, payload, _ = wfdrive.run(["writer-handover", "begin", "--to", "b" * 64, "--decision", wfdrive.temp("r71_ho.json"),
-                              "--allow-unverified-receiver", "--json"], {"generation": gen()}, sid,
-                             instance_id="ffffffffffffffffffffffffffffffff", show=False)
-rec("1 交接发起拒绝错误实例标识", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_BINDING_MISMATCH")
-writer_state = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("state")
-rec("1b 交接未进入 recovering", "held", writer_state, writer_state == "held")
-rc, payload, _ = wf(["writer-handover", "begin", "--to", "b" * 64, "--decision", wfdrive.temp("r71_ho.json"),
-                     "--allow-unverified-receiver", "--json"], {"generation": gen()}, sid)
-rec("1c 正常交接发起", "WF_OK", (payload or {}).get("code"), rc == 0)
+# ---------- 1. 交接协议随会话写权退役 ----------
+# 换手改由 `bind --takeover` 完成（旧绑定留档），不再有 writer-handover begin/accept 与代次链。
 
 # ---------- 2. dispose 锁内重核 ----------
 def run_dispose(plan_path, mutator=None):
@@ -143,9 +131,6 @@ rec("2 计划被替换 → 预览失效", "WF_PREVIEW_STALE", f"rc={rc}",
 writer_now = json.load(open(writer_path, encoding="utf-8"))
 disposed = (writer_now.get("maintenance_results") or [{}])[0].get("disposition")
 rec("2b 未按被替换的计划写回", "disposition 仍为空", disposed, disposed is None)
-
-json.dump(results, open(wfdrive.temp("r71_results.json"), "w"), ensure_ascii=False, indent=2)
-print("saved", sum(1 for r in results if r["pass"]), "/", len(results))
 
 # 清理第 2 段的维护回执，避免挡住后续任务的开工程序
 writer_now = json.load(open(writer_path, encoding="utf-8"))
@@ -258,7 +243,6 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
     record = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
     verdict = ((record.get("reviews") or {}).get("result") or {}).get("verdict")
     wf(["task-pause", "--task", task_id, "--reason", "收尾", "--json"], {"generation": gen()}, sid)
-    wf(["writer", "release", "--json"], {"generation": gen()}, sid)
     return (payload or {}).get("code"), verdict, (payload or {}).get("facts") or {}, record
 
 
@@ -312,56 +296,8 @@ rec("3g 同 CLI 双槽位不产生判定结论", "WF_REVIEW_INVALID + result 为
                 for a in ((same_record.get("reviews") or {}).get("attempts") or [])))
 
 
-# ---------- 4. 两段显式交接 E2E（旧代次失效 → 接收者 accept → 新代次生效） ----------
-ho_id, ho_dir, ho_sid = build_task("R71 交接 E2E", "sess-H1")
-wf(["task-pause", "--task", ho_id, "--reason", "交接 E2E", "--json"], {"generation": gen()}, ho_sid)
-json.dump([dec(f"handover {ho_id}", "handover")], open(wfdrive.temp("r71_ho2.json"), "w"))
-_old_gen = gen()
-# receiver 按 session-key 核（不是裸会话名）：先按同一身份派生 H2 的 key
-sys.path.insert(0, os.path.join(F, ".wf/lib"))
-try:
-    from wflib import session as _wf_session
-    _h2_key = _wf_session.session_key({"provider": "host",
-                                       "identity": {"host_id": "dsh", "session_id": "sess-H2"}})
-finally:
-    sys.path.pop(0)
-rc, payload, _ = wf(["writer-handover", "begin", "--to", _h2_key, "--decision", wfdrive.temp("r71_ho2.json"),
-                     "--allow-unverified-receiver", "--json"], {"generation": _old_gen}, ho_sid)
-rec("4 交接 begin 成功", "WF_OK", (payload or {}).get("code"), rc == 0)
-_ho_state = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-rec("4b begin 后进入 recovering 且旧代次失效",
-    "state=recovering，代次已递增",
-    f"{_ho_state.get('state')}/{_ho_state.get('generation')}",
-    _ho_state.get("state") == "recovering"
-    and isinstance(_ho_state.get("generation"), int)
-    and _ho_state.get("generation") > _old_gen)
-
-rc, payload, _ = wf(["task-resume", "--task", ho_id, "--json"], {"generation": _old_gen}, ho_sid)
-# 2026-12-04 人裁：交接只留痕，中间态旧会话仍可写
-rec("4c 交接中间态旧会话仍可写（仅留痕）", "WF_OK", (payload or {}).get("code"), rc == 0)
-
-# 接收者 accept 之前也不能推进（中间态双方不可写）
-rc_pre, payload_pre, _ = wfdrive.run(["task-resume", "--task", ho_id, "--json"],
-                                     {"generation": _old_gen}, "sess-H2", show=False)
-rec("4c2 accept 前接收者不可推进", "非 WF_OK",
-    (payload_pre or {}).get("code"),
-    rc_pre != 0 and (payload_pre or {}).get("code") in
-    ("WF_BINDING_MISMATCH", "WF_WRITER_BUSY", "WF_GENERATION_STALE", "WF_IDENTITY_UNRESOLVED"))
-
-rc, payload, _ = wfdrive.run(["writer-handover", "accept", "--json"], {}, "sess-H2", show=False)
-_accept_gen = ((payload or {}).get("facts") or {}).get("generation")
-rec("4d 接收者 accept 获得新代次", "WF_OK 且代次大于 begin 前",
-    f"{(payload or {}).get('code')}/{_accept_gen}",
-    rc == 0 and isinstance(_accept_gen, int) and _accept_gen > _old_gen)
-
-rc, payload, _ = wf(["task-resume", "--task", ho_id, "--json"], {"generation": _accept_gen}, "sess-H2")
-rec("4e 接收者持新代次可推进", "WF_OK", (payload or {}).get("code"), rc == 0)
-# 2026-12-04 人裁撤单写者互斥：accept 后旧会话仍可继续写（不再按代次/持有者拒绝）
-rc_old, payload_old, _ = wf(["task-resume", "--task", ho_id, "--json"],
-                            {"generation": _old_gen}, ho_sid)
-rec("4f accept 后旧会话仍可推进（已撤单写者互斥）", "WF_OK",
-    (payload_old or {}).get("code"), rc_old == 0)
-wf(["writer", "release", "--json"], {"generation": _accept_gen}, "sess-H2")
+# ---------- 4. 两段显式交接 E2E（随交接协议退役） ----------
+# 多会话各自推进不同对象是常态；同一对象的换手用 `bind --takeover`，不再交换 key/accept。
 
 json.dump(results, open(wfdrive.temp("r71_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

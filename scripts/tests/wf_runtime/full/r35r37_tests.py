@@ -82,10 +82,7 @@ shutil.move(archived_dir, active_dir)
 rec("R35 准备：目录回到活动位置", "活动在、归档不在",
     f"active={os.path.exists(active_dir)} archived={os.path.exists(archived_dir)}",
     os.path.exists(active_dir) and not os.path.exists(archived_dir))
-# 2026-11-27 终态收口：成功放弃后写权已释放（终态对称口径）；重入补完前先重取写权
-# （真实崩溃中断场景写权本就仍被持有，不经此步）。重入断言不变。
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": gen1}, "sess-Y1")
-gen1 = (payload or {}).get("facts", {}).get("generation", gen1)
+# 会话写权已退役：放弃终态后的重入直接续做，不需要重取代次。
 rc, payload, _ = wf(["task-abandon", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r35_stop2.json"), [dec(f"stop {task1}", "abandon", d1),
                                                    dec("a35/**", "commit", d1)]),
@@ -98,32 +95,9 @@ rec("R35 重入先完成移动", "记录回到归档根",
 rec("R35 重入报告已持久化", "WF_OK 且 record_persisted",
     f"{(payload or {}).get('code')} persisted={facts.get('record_persisted')}",
     (payload or {}).get("code") == "WF_OK" and facts.get("record_persisted") is True)
-wf(["writer", "release", "--json"], {"generation": gen1}, "sess-Y1")
 
-# ---------------- R36：同一会话新代次不得被旧调用释放 ----------------
-clean()
-task2, gen2, dir2, d2 = make_task("R36 代次", ["a36/**"], "sess-Y2")
-approve(task2, d2, gen2, "sess-Y2")
-rc_s, start2, _ = wf(["task-start", "--task", task2, "--json"], {"generation": gen2}, "sess-Y2")
-rec("R36 准备：开工", "WF_OK", (start2 or {}).get("code"), rc_s == 0)
-wf(["task-pause", "--task", task2, "--reason", "R36", "--json"], {"generation": gen2}, "sess-Y2")
-rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen2}, "sess-Y2")
-rec("R36 准备：释放第 1 代", "WF_OK", (payload or {}).get("code"), rc == 0)
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": gen2}, "sess-Y2")
-gen3 = ((payload or {}).get("facts") or {}).get("generation")
-rec("R36 准备：重新取得新代次", "WF_OK 且代次前进",
-    f"{(payload or {}).get('code')} gen={gen3}", rc == 0 and gen3 and int(gen3) > int(gen2))
-rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen2}, "sess-Y2")
-# 2026-12-04 人裁：代次只作诊断投影——本会话用自己的旧代次释放自己的写权是允许的；
-# 真正的保护是“不能释放别人持有的写权”（见 R36b）。
-rec("R36 旧代次可释放本会话自己的写权（代次只作诊断）", "WF_OK", (payload or {}).get("code"), rc == 0)
-# R36b：别人持有写权时释放必须被拒（这才是真正的保护面）
-wf(["writer", "acquire", "--json"], {"generation": gen3}, "sess-Y2")
-rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen3}, "sess-Y3")
-rec("R36b 不得释放别人持有的写权", "WF_WRITER_BUSY", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_WRITER_BUSY")
-rc, payload, _ = wf(["writer", "release", "--json"], {"generation": gen3}, "sess-Y2")
-rec("R36 当前代次可释放", "WF_OK", (payload or {}).get("code"), rc == 0)
+# R36（写权代次/释放）随会话写权退役：没有 release/acquire 可测；
+# 多会话并行由 write_scope 门禁覆盖（test_write_scope_gates.py）。
 
 # ---------------- R37：真实 stop --choice keep 的 WIP 被消费 ----------------
 clean()
@@ -151,11 +125,9 @@ except Exception as exc:
     caught = getattr(exc, "code", None)
 rec("R37 保留 WIP 阻断空闲释放", "WF_WORKSPACE_UNRESOLVED", caught, caught == "WF_WORKSPACE_UNRESOLVED")
 # 保留路径消失后再恢复 → 阻断
-rc, payload, _ = wf(["writer", "acquire", "--json"], {"generation": gen3b}, "sess-Y3")
-gen_after = ((payload or {}).get("facts") or {}).get("generation") or gen3b
-rec("R37 准备：恢复前取得写权", "WF_OK", (payload or {}).get("code"), rc == 0)
+# 会话写权已退役：恢复前不需要取写权。
 os.remove(os.path.join(F, "a37/k.txt"))
-rc, payload, _ = wf(["task-resume", "--task", task3, "--json"], {"generation": gen_after}, "sess-Y3")
+rc, payload, _ = wf(["task-resume", "--task", task3, "--json"], {"generation": gen3b}, "sess-Y3")
 rec("R37 保留路径变化时恢复被拒", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
 

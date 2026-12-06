@@ -436,6 +436,9 @@ def deploy(args):
             "version": DEV_VERSION,
             "manifest_digest": manifest_digest,
             "platforms": all_platforms(),
+            # 宿主会话标识声明（数据驱动）：bootstrap 适配层按此尝试 `env:` 通道。
+            "session_identity": {platform: (PLATFORMS.get(platform) or {}).get("session_identity")
+                                 for platform in all_platforms()},
             "roots": [root_record(target, root) for root in skill_roots],
             # `target` 一律是**资产相对路径**，根由 `root_ref` 表达——此前非项目根把根拼进
             # target，升级再拼一次 root_ref，26 份技能副本被认成"新增撞用户文件"

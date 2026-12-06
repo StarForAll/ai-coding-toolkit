@@ -112,8 +112,8 @@ def apply(name, files):
 
 # ---- 1. before: {} 不构成约束 ----
 rc, payload, _ = apply("emptybefore", [{"path": ".wf/spec/rules/a.md", "content": wfdrive.spec_doc("# a\n"), "before": {}}])
-rec("1 空对象前像被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("1 空对象前像被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_RECORD_INVALID")
 rc, payload, _ = apply("existsfalse", [{"path": ".wf/spec/rules/b.md", "content": wfdrive.spec_doc("# b\n"),
                                         "before": {"exists": False}}])
 rec("1b exists=false 前像可用", "WF_OK", (payload or {}).get("code"), rc == 0)

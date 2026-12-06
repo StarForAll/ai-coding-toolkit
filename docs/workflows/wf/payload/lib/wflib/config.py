@@ -27,6 +27,7 @@ DEFAULTS = {
     for name, entry in _THRESHOLDS.items()
     if entry.get("in_skeleton") and name != "schema_version"
 }
+# legacy 键 `identity_path` 不再进骨架/DEFAULTS；value_of 对它保留 P1 缺省（2026-12-06）。
 POSITIVE_INT_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.get("type") == "positive_int")
 # 取值为 0 表示"不设上界"的键：其余整型键仍要求正整数（机制稿 §8.1）
 ZERO_ALLOWED_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.get("type") == "int_zero_unbounded")
@@ -45,7 +46,7 @@ def skeleton():
     `python_executable` 未设置即回落系统 python3；两者都保留已知键名以便校验放行。
     """
     payload = {"schema_version": CONFIG_SCHEMA_VERSION}
-    payload.update(DEFAULTS)
+    payload.update({key: value for key, value in DEFAULTS.items() if key != "identity_path"})
     return payload
 
 
@@ -90,6 +91,9 @@ def load_project_config(root, *, allow_missing=False):
                              "message": f"{key} must be one of {list(allowed)}"})
     if "tdd_default" in config and not isinstance(config["tdd_default"], bool):
         problems.append({"level": "field", "key": "tdd_default", "message": "tdd_default must be a boolean"})
+    if "identity_path" in config and config.get("identity_path") != "P1":
+        problems.append({"level": "field", "key": "identity_path",
+                         "message": "identity_path is retired; only P1 is supported (P2/P3 were not implemented)"})
     executable = config.get("python_executable")
     if executable is not None:
         if not isinstance(executable, str) or executable == "":
@@ -104,6 +108,12 @@ def value_of(config, problems, key):
     structure 级问题约束所有相关键的解释；field 级只影响它自己的键（设计稿 §3）。
     """
     if key not in DEFAULTS:
+        if key == "identity_path":
+            own = [item for item in (problems or [])
+                   if item.get("key") == "identity_path" and item.get("level") != "structure"]
+            if own:
+                return None, own[0]["message"]
+            return "P1", None
         raise ConfigError(f"no default for key: {key}")
     items = list(problems or [])
     structural = [item for item in items if item.get("level") == "structure"]

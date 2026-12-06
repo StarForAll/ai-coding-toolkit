@@ -33,8 +33,7 @@ def _pause_and_release(project, task_id, sid):
                    cwd=project, check=True, capture_output=True)
     H.cli(project, ["task-pause", "--task", task_id, "--reason", "dep 用例", "--json"], sid=sid,
           inputs={"generation": H.generation(project)})
-    H.cli(project, ["writer", "release", "--json"], sid=sid,
-          inputs={"generation": H.generation(project)})
+    # 会话写权已退役：暂停后直接进入下一场景，不需要 release。
 
 
 def check():

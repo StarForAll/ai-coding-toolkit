@@ -16,7 +16,6 @@ class DirectChannelsTest(unittest.TestCase):
         self.assertIn("--commit-delivery", cli.COMMAND_FLAGS["archive"])
         for flag in ("--accept", "--conclusion", "--reason"):
             self.assertIn(flag, cli.COMMAND_FLAGS["task-check"])
-        self.assertIn("--bootstrap-exception", cli.COMMAND_FLAGS["task-new"])
         self.assertIn("--matched", cli.COMMAND_FLAGS["spec"])
 
     def test_approve_requires_quote(self):
@@ -38,3 +37,41 @@ class DirectChannelsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArchiveOverlapGateTest(unittest.TestCase):
+    """D1：三重交集（本任务交付 ∩ 对方待交付 ∩ 对方批准面）才要人签；单边越面不覆盖。"""
+
+    def _shared(self, overlap_paths, other_paths, other_pending, commit_paths):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        ctx = SimpleNamespace(root="/tmp/wf-overlap-test")
+        overlap = {"paths": list(overlap_paths),
+                   "tasks": [{"task": "B", "paths": list(other_paths)}]}
+        with mock.patch.object(tasks, "_touch_overlap_facts", return_value=overlap), \
+                mock.patch.object(tasks, "load_task", return_value={"id": "B"}), \
+                mock.patch.object(tasks, "pending_delivery_paths", return_value=list(other_pending)):
+            return tasks.archive_overlap_shared(ctx, "A", {"id": "A"}, list(commit_paths))[1]
+
+    def test_three_way_intersection_requires_human_accept(self):
+        shared = self._shared(["pkg/shared.txt"], ["pkg/shared.txt"],
+                              ["pkg/shared.txt"], ["pkg/shared.txt"])
+        self.assertEqual(shared, ["pkg/shared.txt"])
+        self.assertTrue(tasks.archive_overlap_requires_accept(shared, False))
+        self.assertFalse(tasks.archive_overlap_requires_accept(shared, True))
+
+    def test_glob_only_overlap_does_not_trigger(self):
+        shared = self._shared(["pkg/a.txt", "pkg/b.txt"], ["pkg/a.txt", "pkg/b.txt"],
+                              ["pkg/b.txt"], ["pkg/a.txt"])
+        self.assertEqual(shared, [])
+        self.assertFalse(tasks.archive_overlap_requires_accept(shared, False))
+
+    def test_other_pending_outside_overlap_does_not_trigger(self):
+        shared = self._shared(["pkg/a.txt"], ["pkg/a.txt"],
+                              ["pkg/other.txt"], ["pkg/a.txt"])
+        self.assertEqual(shared, [])
+
+    def test_one_sided_out_of_face_write_not_covered(self):
+        shared = self._shared(["pkg/a.txt"], [], ["pkg/a.txt"], ["pkg/a.txt"])
+        self.assertEqual(shared, [])
