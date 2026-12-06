@@ -86,7 +86,8 @@ def build_task(title, sid, complexity="complex"):
 os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 
 # ---------- 1. 交接协议随会话写权退役 ----------
-# 换手改由 `bind --takeover` 完成（旧绑定留档），不再有 writer-handover begin/accept 与代次链。
+# 绑定只是每会话指针（2026-12-05 起不再有 takeover/quote）：同对象可被多个会话绑定，
+# 旧绑定留档，记录写由 `.wf-lock` 串行化；不再有 writer-handover begin/accept 与代次链。
 
 # ---------- 2. dispose 锁内重核 ----------
 def run_dispose(plan_path, mutator=None):
@@ -297,7 +298,8 @@ rec("3g 同 CLI 双槽位不产生判定结论", "WF_REVIEW_INVALID + result 为
 
 
 # ---------- 4. 两段显式交接 E2E（随交接协议退役） ----------
-# 多会话各自推进不同对象是常态；同一对象的换手用 `bind --takeover`，不再交换 key/accept。
+# 多会话各自推进不同对象是常态；同一对象也可被多个会话绑定（指针，不是写权限），
+# 不再交换 key/accept，也不需要 takeover。
 
 json.dump(results, open(wfdrive.temp("r71_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

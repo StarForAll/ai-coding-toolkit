@@ -37,8 +37,20 @@ class ExpansionConditionTest(unittest.TestCase):
         value, fact = scope.expansion_condition(["src/**"], ["src/a.py", "src/b.py"])
         self.assertEqual(value, "false", fact)
 
-    def test_unrelated_path_is_an_expansion(self):
+    def test_one_unrelated_file_is_minor_not_complex(self):
+        """2026-12-06 盲审 F2：设计稿条件是"明显扩张"；1-2 条具体路径只作提醒。"""
         value, fact = scope.expansion_condition(["src/**"], ["docs/x.md"])
+        self.assertEqual(value, "false", fact)
+        self.assertEqual(fact.get("fact"), "scope-expanded-minor")
+
+    def test_three_unrelated_files_are_an_expansion(self):
+        value, fact = scope.expansion_condition(
+            ["src/**"], ["docs/a.md", "docs/b.md", "docs/c.md"])
+        self.assertEqual(value, "true", fact)
+        self.assertEqual(fact.get("fact"), "scope-expanded")
+
+    def test_wildcard_expansion_is_an_expansion(self):
+        value, fact = scope.expansion_condition(["pkg/**"], ["docs/**"])
         self.assertEqual(value, "true", fact)
 
     def test_first_approval_has_no_previous(self):

@@ -17,9 +17,16 @@ def check():
     root, _lib, _payload = H.stage()
     project = H.deploy(root)
     if os.environ.get("WF_REPRO_INJECT") == "1":
+        # 注入形态要模拟**旧缺陷**：实例标识不符时按 WF_BINDING_MISMATCH 拒绝写入，
+        # 而不是让整个写入口崩溃（内部错误会被判成前置失败，证不到目标断言）。
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"),
                 "def write_scope(ctx, task_id):",
-                "def write_scope(ctx, task_id):\n    raise RuntimeError(\"注入：重新阻断实例标识\")")
+                "def write_scope(ctx, task_id):\n"
+                "    from . import session as _session_mod\n"
+                "    _bound = _session_mod.load_binding(ctx.root, ctx.key()) or {}\n"
+                "    _given = (ctx.session() or {}).get(\"instance_id\")\n"
+                "    if _given and _bound.get(\"instance_id\") and _given != _bound.get(\"instance_id\"):\n"
+                "        raise TaskError(\"WF_BINDING_MISMATCH\", {\"reason\": \"injected instance mismatch\"})\n")
     task_id, _task_dir = F.build_task(project, root)
     before = H.generation(project)
     rc, payload = H.cli(project, ["task-resume", "--task", task_id, "--json"],

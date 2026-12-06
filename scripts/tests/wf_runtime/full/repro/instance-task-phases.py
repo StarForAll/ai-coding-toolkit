@@ -21,16 +21,13 @@ import _review_flow as F
 SID = "sess-INS"
 MARKER = "<!-- wf-definition:v1 -->"
 
-FROM = '''    if kind == "run":
-        from . import runs as runs_mod
-
-        run_id = object_ref.get("id")
-'''
-TO = '''    if kind == "run" and False:
-        from . import runs as runs_mod
-
-        run_id = object_ref.get("id")
-'''
+FROM = 'def write_scope(ctx, task_id):\n'
+TO = ('def write_scope(ctx, task_id):\n'
+      '    from . import session as _session_mod\n'
+      '    _bound = (_session_mod.load_binding(ctx.root, ctx.key()) or {}).get("object") or {}\n'
+      '    if _bound.get("kind") == "run":\n'
+      '        raise TaskError("WF_BINDING_MISMATCH",\n'
+      '                        {"reason": "injected: only task binding may write"})\n')
 
 
 def _definition():

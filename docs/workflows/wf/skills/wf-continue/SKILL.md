@@ -91,6 +91,10 @@ disable-model-invocation: false
   人的挑战：「这些新文件是哪条问题逼出来的？总量是不是该回计划？」
 - **补测试 vs 改验证定义**：为已批准的验证项补测试文件是**实现选择**，属你的事（写几个、写哪些用例不用问）；但**路径**要在批准触碰面里：Plan 时把测试目录（如 `tests/**`）写进 `touch_paths`，否则新文件只作 `unattributed_new` 事实（Check 不拦、归档不提交它），要在本次交付就先人签 `expand`；若要在 PRD 里
   **新增/改一条验证项**（新的必需证据），那是改验收证据、不是等价实现，属规划变化，走回 Plan 重批。
+- **开工前读规则**：`spec --matched` 可按批准触碰面一次读全命中规则并留痕（入口回显 matched/unparsed），
+  比逐条 `spec --file` 更不易漏读；截断条目仍须逐个 `--file` 读全。
+- **预计沉淀 spec 的任务，Plan 时把 `.wf/spec/**` 写进 `touch_paths`**：`spec-update` 按批准触碰面核目标路径；
+  没写就只能人签 `expand` 或回 Plan 重批，否则实施期学到的规则无法在本次任务内落盘（会被逼成 `task-knowledge --no-update`）。
 - **不要把框架资产写进 PRD 的 `touch_paths`**：`.wf/lib/**`、`.wf/workflows/**`、`.wf/bin/**`、
   `.wf/templates/**`、`.wf/protocol/**` 与安装的 skill 都是框架资产（K5），批准/开工会以
   `WF_PATH_INVALID` 直接拒绝；Check 的交付集合也会排除它们——
@@ -193,7 +197,7 @@ disable-model-invocation: false
   `.wf-lock` 串行化。任何时候都可直接 `bind --task <id>` 换指针，不需要 takeover/quote。
 - 不再有"并发调用者"阻断——未登记的调用者只作事实披露。
 
-- **自动模式下不需要手写信封**：直接跑 `wf.py <子命令>`；身份由执行边界派生，
+- **自动模式下默认不需要手写信封**：直接跑 `wf.py <子命令>`；身份由执行边界派生（同聊天多流并行是例外，每个流不同显式信封），
   代次只作诊断投影，不需要填写（2026-12-05 起入口不再读取 `inputs.generation`）。
 - **有默认指针时可省略 `--task`**：入口按指针（任务或实例游标所指任务）补齐；
   显式传值仍优先；无指针时命令要求显式 `--task`。多对象/复核场景请显式传，避免把“默认”当“确认”。

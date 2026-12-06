@@ -34,7 +34,7 @@
    `bind` 对已有绑定的 key 会给提示（终态 stale / 在途或原会话 bound）而非 typo 拒绝）。要清理时由人删除对应
    孤儿附件文件即可，删除不影响任何门禁事实（绑定以记录内容为准，附件只是身份缓存；写权已退役）。
 
-1. **身份只经请求信封或宿主映射通道传递**：入口不读宿主环境变量、不从命令行猜身份；自动模式下身份由入口按执行边界派生（`issued_id`，`source=auto`），宿主会话标识经适配层映射文件（`.wf/.runtime/host-session-map/`）或适配层映射的请求信封（`WF_HOST_ENVELOPE`，bootstrap 对安装记录 `session_identity` 的 `env:` 声明通用实现）承载；显式信封优先；取用次序＝边界在途会话续用 → 宿主标识 → 进程锚派生（在途续用仅在存在未终态在途对象时生效）。任何来源缺失或不可核时报 `WF_IDENTITY_UNRESOLVED`，不猜。**锚点派生要求 `enable` 与后续命令处于同一 OS 会话**：若宿主每条命令新建 OS 会话且不提供会话标识，自动模式无法跨命令续用（下一条命令 `WF_NOT_ENABLED`），必须由宿主适配层提供显式信封（`--envelope`/stdin/`WF_HOST_ENVELOPE`）或改用持久终端；`wf` 不按 cwd 或全局指针猜身份。
+1. **身份只经请求信封或宿主映射通道传递**：入口不读宿主环境变量、不从命令行猜身份；自动模式下身份由入口按执行边界派生（`issued_id`，`source=auto`），宿主会话标识经适配层映射文件（`.wf/.runtime/host-session-map/`）或适配层映射的请求信封（`WF_HOST_ENVELOPE`，bootstrap 对安装记录 `session_identity` 的 `env:` 声明通用实现）承载；显式信封优先；取用次序＝边界在途会话续用 → 宿主标识 → 进程锚派生（在途续用仅在存在未终态在途对象时生效）。宿主标识缺失时按执行边界派生（不猜）；派生也失败才报 `WF_IDENTITY_UNRESOLVED`。**锚点派生要求 `enable` 与后续命令处于同一 OS 会话**：若宿主每条命令新建 OS 会话且不提供会话标识，自动模式无法跨命令续用（下一条命令 `WF_NOT_ENABLED`），必须由宿主适配层提供显式信封（`--envelope`/stdin/`WF_HOST_ENVELOPE`）或改用持久终端；`wf` 不按 cwd 或全局指针猜身份。
 2. **不代人作答、不代跑终端确认与令牌**；人的决定只经命令契约声明的人类输入通道承载
    （`--decision`/`--plan`/`--disposition` 与 judgments、authorize、accept-unknown 等 `--file` 类输入；
    形状以 `wf help <命令>` 的 `inputs` 为准）。

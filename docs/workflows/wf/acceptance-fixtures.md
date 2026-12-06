@@ -24,15 +24,15 @@
 | 无 MCP 全流程 | F1 | 无任何 MCP 服务、无索引 | 初始化任务全链 + spec 新增/更新/改名/合并/删除 | 全链 `pass`，删除未解除依赖时 `needs_decision/WF_SEMANTIC_DECISION` 并给三个出口；解除后 `pass` | `validation.md` §2、§2.1（13/13） |
 | 机械修订不重复批准 | F1 | 任务已批准开工，PRD 只改排版 | 登记 `equivalences` 后 Check/Finish | 等价链归一，旧 pass 与回执不失效、不重批 | `validation.md` §13（A2） |
 | 机读触碰面 | F1 | 批准 glob 与实际改动混合 | 改同目录另一文件 | 不可证包含即 `WF_SCOPE_UNRESOLVED`；补具体条目后通过 | `validation.md` §23–§25（R7b 等） |
-| 执行器三级解析与确认 | F0 | 项目键/全局键/系统 python3 | `confirm-executor --scope system`；构造元组失配 | 元组匹配直接用；失配 `WF_EXECUTOR_UNCONFIRMED`；非法值拒绝 | `validation.md` §14（A9） |
-| 日常收工（暂停 + 释放） | F1 | 有未提交改动的已绑定任务 | `stop --decision <keep>` → `writer release` | `pass`，writer 空闲；WIP 留痕于 handoff | `validation.md` §15（A22） |
-| 暂停后换会话恢复 | F1v | 已暂停并释放写权 | 新会话 `bind` 同一任务 | `pass` 并回显新代次 | `validation.md` §3、`p5_v1.py` |
+| 执行器三级解析与确认 | F0 | 项目键/全局键/系统 python3 | `confirm-executor --scope system`；构造配置键不可用/版本不足 | 配置键可用且 Python>=3.11 → `pass`；不可用或版本不足 → `WF_EXECUTOR_UNCONFIRMED`；非法值拒绝（确认记录已移除，不再写 `~/.wf/interpreters.json`） | `repro/executor-project-key-unusable.py`、`repro/executor-approval-chain.py` |
+| 日常收工（暂停 + WIP 留痕） | F1 | 有未提交改动的已绑定任务 | `stop --decision <keep>` | `pass`，任务暂停；WIP 留痕于 handoff；会话写权已退役，没有 release 动作 | `repro/stop-preview-readonly.py`、`repro/snapshot-empty-stop.py` |
+| 暂停后换会话恢复 | F1v | 已暂停（绑定保留） | 新会话 `bind` 同一任务 | `pass` 且绑定指向原任务；不交换 key、不要求代次 | `p5_v1.py` |
 | 拆分的停用分支 | F1 | 一条 active 规则待拆成两条 | `spec-update` 一批：新增两条 + `disable` 旧文件 | `pass` 且 applied=3；旧文件保留、`status=disabled`、索引换新；**先以 `src/calc.py` 正对照命中 combined.md，停用后同一候选不再命中**（候选必须是规则 `paths` 的真实取值） | `validation.md` §16.6 |
 | 知识删除与依赖解除 | F1 | spec 被活动任务策展引用 | 直接删除 | `needs_decision/WF_SEMANTIC_DECISION`；记录"已解除依赖"后删除 `pass` | `validation.md` §2.1 |
-| 会话固定绑定 | F1v | 已部署、`.wf/` 无绑定、`writer` idle、`installation.platforms=[dsh]` | `enable` → `task-new`（一次完成写权、首次绑定、建任务）；再重复 `enable`；实例标识不符时 `bind`；暂停并 `writer release` 后由另一个会话 `bind` 接续 | 首次 `pass`；重复 `enable` 幂等；实例标识不符 → `WF_BINDING_MISMATCH`/`WF_IDENTITY_UNRESOLVED` 拒绝（未释放时不能抢占）；**释放后的新会话 `bind` 成功**（回显新代次）；已绑定会话再建对象不产生第二个任务 | `validation.md` §3、`p5_v1.py:60-82` |
-| 无稳定会话身份 | F1v | 把 `installation.platforms` 置空（模拟平台未声明） | `enable` | `WF_IDENTITY_UNRESOLVED`（facts 记 `installation declares no platforms`）；只读诊断仍 `WF_OK` | `validation.md` §3、`p5_v1.py:20-44` |
+| 会话固定绑定 | F1v | 已部署、`.wf/` 无绑定、`installation.platforms=[dsh]` | `enable` → `task-new`（首次绑定 + 建任务）；再重复 `enable`；实例标识不符时 `bind`；暂停后另一会话 `bind` 接续 | 首次 `pass`；重复 `enable` 幂等；实例标识不符仍 `WF_OK`（只作会话事实）；另一会话 `bind` 成功；同会话在对象暂停后可建第二对象（`rebound_from` 指向旧对象） | `p5_v1.py` |
+| 无稳定会话身份 | F1v | 把 `installation.platforms` 置空（模拟平台未声明） | `enable`（宿主标识模式 / 自动锚点模式） | 宿主标识模式：`WF_IDENTITY_UNRESOLVED`（facts 记 `installation declares no platforms`）；自动锚点模式：回落 anchor 并报 `new_session_indistinguishable`；只读诊断仍 `WF_OK` | `p5_v1.py:20-44` |
 | 压缩与新会话 | F1v | 已有绑定 | 压缩后调用、新会话接续 | 压缩沿用同一身份与绑定；新会话不继承绑定 | `validation.md` §3、§85（压缩轴部分） |
-| 释放与显式交接（两段） | F1 | 任务已暂停、写权持有中 | `writer-handover begin --to <接收者 session-key> --decision <交接决定>` → 旧会话尝试写 → 接收者 `writer-handover accept`（不收 --decision）→ 新代次推进 | begin 后 `state=recovering` 且代次递增；旧代次写入被 `WF_WRITER_BUSY`/`WF_GENERATION_STALE` 拒；接收者 accept 得新代次并可推进 | `validation.md` §93、`r71 第 4 组` |
+| 同一对象多会话绑定（并行） | F1 | 两个会话各自启用 | 两边先后 `bind --task <同一 id>`，各自写入 | 两边都可写；绑定只是每会话指针；记录写由 `.wf-lock` 串行化；不要求交接/取 key/代次 | `repro/parallel-sessions.py`（顺序绑定；同一文件的并发写竞争不在夹具范围，见实现稿「未覆盖轴」） |
 | TDD 红绿证据（code 适用） | F2 | TDD 开启且 `tdd_applicability=code` | 同一验证 id 先 `--run-verification` 跑红，再在 Check 跑绿；review-notes 顶层写 `tdd_evidence` | Check pass；缺段/跨验证项/验证定义摘要不符 → `WF_CHECK_FAILED` | `repro/tdd-evidence-identity.py`（跨验证项/docs 适用性）；缺段与定义摘要见 `test_sixth_round_guards.py`、`test_single_verification.py` |
 | 所有权中断恢复 | F1 | 归档已提交但进程未报告；随后同一实例文件被另一合法动作推进 | 独立进程重入 `status` / `archive` | `pass` 且报告"归档已持久化"，派生可达提交查证；无重复归档、无重复提交 | `validation.md` §4（V2） |
 | 维护写者 | F1 | `repair` 完整应用并留回执、无提交授权 | 不重叠任务开工并归档 → 重叠任务开工 → 人处置维护组 | 不重叠 `pass`；重叠 `blocked/WF_WIP_UNRESOLVED` 并给路径组；处置后 `pass`；writer 整文件未被无授权提交 | `validation.md` §5（V3） |
@@ -44,7 +44,7 @@
 | 调试双源合并 / 复盘后再触发 | F1 | 失败事实分处 `check_history` 与 Execute 期声明 | 合并累计跨阈值；复盘后出现新触发 | 跨倍数 `needs_decision/WF_SEMANTIC_DECISION`；裁定后触发复盘；复盘后新事实须补做 | `validation.md` §7（V5，12/12） |
 | 仓位/共存：共存与重装 | F2 | 其他流程资产 + 无交集外部提交 | wf 恢复推进；再制造相关路径变化 | 无交集可继续；相关变化使旧检查失效并重检 | `validation.md` §16 |
 | Trellis 互斥 | F2 | `.trellis/` 残留言据（非激活） | `enable` | 仅残留且人核实后可启用；有效指令存在时 `blocked/WF_FLOW_CONFLICT` | `validation.md` §16 |
-| 执行器配置可信 / 确认记录身份 | F0/F1 | 首次使用系统 `python3` | `confirm-executor --scope system` | 写入确认元组；元组失配 `blocked/WF_EXECUTOR_UNCONFIRMED` | `validation.md` §1、§21+ |
+| 执行器配置可信 | F0/F1 | 首次使用系统 `python3` | `confirm-executor --scope system` | 配置键可用且版本满足 → `pass`；不可用/版本不足 → `blocked/WF_EXECUTOR_UNCONFIRMED`；不写确认记录 | `repro/executor-project-key-unusable.py` |
 
 ## 3. 夹具特有覆盖对照（机制稿 §12.3 的绑定表）
 
@@ -62,7 +62,7 @@
 | F0 的 `准备定义与自举`、`验证分时解析` | 第三轮已交付 | 已由 §3 的 run repro 覆盖，不再是未覆盖项 |
 | 真实压缩的"绑定仍可读"增量观察 | 环境触发 | 下一次真实压缩后按 `d1-compaction-checkpoint.md` §1 补记 |
 | 与旧模块共存/迁移路径 | 不适用范围 | 旧内嵌模块 2026-10-28 退役，无迁移路径；见设计稿 §3 共存策略 |
-| 执行器确认的集合语义与失效传播负例（多 clone 并存不覆盖、目录移动不失效、venv 重建沿用、purge 后须重确认、repair 重建 project_id 时旧记录失效） | **已覆盖**（`repro/d21-executor-set-multi-clone.py`、`d21-executor-set-move.py`、`d21-executor-set-venv-rebuild.py`、`d21-executor-set-purge-reconfirm.py`，2026-11-06 人裁后补，双模可证伪）；`repair --rebuild-project-id` 的旧确认删除由 `test_repair_restore.py` 覆盖（2026-11-29） | 已按设计稿 §8.2「执行器配置可信」行补齐夹具用例 |
+| 执行器确认记录的集合语义与失效传播（多 clone/移动/venv/purge/repair） | **已退役**（2026-12-05 确认记录移除） | 运行期每次入口重新探测配置键与 `--version`，不再有确认记录可失效；不再登记为夹具场景 |
 | spec 多文件预算降级阶梯（缩小策展→退索引→短提醒→汇总、截断标记可见） | 设计稿 §6.2；`spec --files` + `batch_load_with_budget` | 已交付（2026-11-29 人裁 B）；单测 `test_spec_budget.py`，截断条目不记完整读取 |
 | 读取留痕完整性的负例（截断条目标记 `complete=false`） | 单文件读取恒 `complete=true` | **延至第三轮，该轮交付后核**（与 budget 一并，见 `pending-decisions.md` §6）；当前负例不可构造 |
 | 历史锚点不可达（**轮次：首轮适用**） | 构造：任务开工后 `git commit --amend` 重写基线 | **已覆盖**（`repro/history-anchor-unreachable.py`，2026-11-06 人裁后补）：负例 `WF_HISTORY_UNRESOLVED` 带三出口，正例 `git reset --soft` 恢复可达后重检通过；双模可证伪 |

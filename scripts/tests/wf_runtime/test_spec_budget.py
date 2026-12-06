@@ -46,8 +46,12 @@ class BatchBudgetTest(unittest.TestCase):
         self.assertTrue(spec.is_structure_file(".wf/spec/pre-dev-checklist.md"))
         self.assertFalse(spec.is_structure_file(".wf/spec/guides/rule.md"))
 
-    def test_empty_curation_requires_declared_none(self):
-        import json as _json
+    def test_empty_plan_without_match_is_complete(self):
+        """计划触碰面无具体命中时不再要求先声明 none（2026-12-06 盲审 P2）。
+
+        Check 会按实际交付路径复核命中（`_spec_coverage`）；这里再要一条 `--none`
+        只会让另一个会话后加 spec 的在途任务多一个停点。
+        """
         import tempfile
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as root:
@@ -57,7 +61,8 @@ class BatchBudgetTest(unittest.TestCase):
             ctx = SimpleNamespace(root=root, key=lambda required=False: "k")
             task = {"id": "t", "kind": "initialize", "curation": []}
             state = tasks.spec_read_state(ctx, task)
-            self.assertFalse(state["complete"])
+            self.assertTrue(state["complete"])
+            self.assertEqual(state.get("deferred"), "no_plan_match")
             task["curation_declared_none"] = {"at": "2026-01-01T00:00:00Z", "purpose": "none"}
             self.assertTrue(tasks.spec_read_state(ctx, task)["complete"])
 
