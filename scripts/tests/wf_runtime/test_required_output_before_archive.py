@@ -214,18 +214,23 @@ class ClosingModeResumeTest(unittest.TestCase):
                 "action": {"id": "run.finish", "state": "persist_pending"}}
 
     def test_terminate_cannot_resume_a_normal_closing(self):
+        lock_handle = mock.Mock()
         with self.assertRaises(runs.DefinitionError) as caught:
             runs._pending_persist(self.ctx, self._run("normal"), RUN_ID, [], "terminate",
-                                  "k", {})
+                                  lock_handle)
         self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
         self.assertEqual(caught.exception.facts["expected"], "finish")
+        # 判定不成立就直接拒绝：不能先替调用方把项目锁放掉。
+        lock_handle.release.assert_not_called()
 
     def test_finish_cannot_resume_an_abnormal_closing(self):
+        lock_handle = mock.Mock()
         with self.assertRaises(runs.DefinitionError) as caught:
             runs._pending_persist(self.ctx, self._run("abnormal"), RUN_ID, [], "finish",
-                                  "k", {})
+                                  lock_handle)
         self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
         self.assertEqual(caught.exception.facts["expected"], "terminate")
+        lock_handle.release.assert_not_called()
 
 
 class NoFalseDoneCommitTest(unittest.TestCase):
@@ -255,7 +260,7 @@ class NoFalseDoneCommitTest(unittest.TestCase):
             # 首次缺产物授权：早退也必须固定本次记录组（b.1）。
             runs._persist_run_records(ctx, run, RUN_ID,
                                       [{"choice": "commit", "subject": base_grant}],
-                                      "finish", "k", {})
+                                      "finish")
             stored = records.load_json(record_path)
             self.assertIn(artifact_rel, (stored.get("closing") or {}).get("record_group") or [])
             # 产物随后丢失，补授权重入：必须停住且不写 done/不提交。
@@ -264,7 +269,7 @@ class NoFalseDoneCommitTest(unittest.TestCase):
                 outcome = runs._persist_run_records(
                     ctx, stored, RUN_ID,
                     [{"choice": "commit", "subject": base_grant + [artifact_rel]}],
-                    "finish", "k", {})
+                    "finish")
             self.assertFalse(outcome["persisted"])
             self.assertIn(artifact_rel, outcome["missing_records"])
             commit_mock.assert_not_called()
@@ -323,7 +328,7 @@ class CommitFailureKeepsRecordGroupTest(unittest.TestCase):
             with mock.patch("wflib.tasks._commit_paths", side_effect=RuntimeError("boom")):
                 outcome = runs._persist_run_records(
                     ctx, run, RUN_ID, [{"choice": "commit", "subject": grant}],
-                    "finish", "k", {})
+                    "finish")
             self.assertFalse(outcome["persisted"])
             stored = records.load_json(record_path)
             self.assertIn(artifact_rel, (stored.get("closing") or {}).get("record_group") or [])

@@ -3679,8 +3679,8 @@ def _run_artifact_files(root, run_id, doc, instance_inputs):
     return sorted(set(found))
 
 
-def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
-    """固定提交步骤（唯一实现）：**先把"完成态"写盘，再提交，然后从 Git 读回核对**。
+def _persist_run_records(ctx, run, run_id, decisions, op):
+    """固定提交步骤的写盘段（唯一实现）：**先把"完成态"写盘，再提交，然后从 Git 读回核对**。
 
     原先的顺序是"先提交、后把动作标 done"：成功后磁盘上留下的是 `persist_pending`，
     下一次写入才变成 `done`——于是回显 `persisted=true` 时 Git 里的记录还停在待提交
@@ -3688,8 +3688,12 @@ def _persist_run_records(ctx, run, run_id, decisions, op, key, scope):
     核对失败则回退到 `persist_pending` 并如实报 `persisted=false`。
     提交清单只含**该授权覆盖**的路径（记录 + 被覆盖的定义快照）：实例记录引用了快照，
     所以授权覆盖它时一并提交；没覆盖就只提交记录本身——不因为"引用了"就扩权。
+
+    **只允许经 `_commit_run_records` 在项目锁外调用**：这里的 git 提交是子进程，可能含
+    hook/签名。机制稿 §4.1 把锁内事务限定为控制记录的读写，记录组提交由 git 自己的
+    索引锁保证原子性（`task archive` 的记录组提交同样是 release → commit）。
     """
-    from . import actions as actions_mod, cli, paths as paths_mod, tasks as tasks_mod, writer as writer_mod
+    from . import actions as actions_mod, paths as paths_mod, tasks as tasks_mod
 
     record_rel = f"{RUNS_REL}/{run_id}.json"
     snapshot_rel = ((run.get("definition") or {}).get("snapshot_path"))
@@ -3842,6 +3846,27 @@ def _persist_failure(run_id, op, outcome):
     )
 
 
+def _commit_run_records(ctx, run, run_id, decisions, op):
+    """固定提交步骤的**锁外段**（唯一实现）：提交记录组 → 收尾事实 → 按盘上记录刷新。
+
+    三个入口（`run finish`、`run terminate` 主路径与 `persist_pending` 重入）共用同一实现：
+    提交是 git 子进程（可能含 hook/签名），机制稿 §4.1 要求它在项目锁外执行，锁只保护
+    控制记录的读改写（`task archive` 的记录组提交同为 release → commit）。
+    **调用方必须已经离开项目锁**；本函数不取锁、不改判定字段。
+    返回 `(outcome, write_release, run)`。
+    """
+    from . import tasks as tasks_mod
+
+    outcome = _persist_run_records(ctx, run, run_id, decisions, op)
+    if not outcome["persisted"] and outcome.get("error"):
+        raise _persist_failure(run_id, op, outcome)
+    # 写权已退役：持久化完成只产"处置事实"（见 `tasks._write_release_fact`）。
+    write_release = tasks_mod._write_release_fact() if outcome["persisted"] else None
+    if outcome["persisted"]:
+        run = records.load_json(run_path(ctx.root, run_id)) or run
+    return outcome, write_release, run
+
+
 def _normal_closing_incomplete(root, run):
     """正常结束的记录组是否已不可能补齐（缺件或字节被替换）。"""
     group = [str(item) for item in
@@ -3850,15 +3875,19 @@ def _normal_closing_incomplete(root, run):
     return bool(missing) or bool(_artifact_digest_changes(root, run))
 
 
-def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
+def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
     """`persist_pending` 的重入：只重做固定提交步骤，不重做业务。
 
     终态已落盘、只差分提交时，两个入口原来一律报 "run already ended"——入口自己给的
     "补授权后重入"于是变成死出口（六轮审查 b-2）。这里按**事实**续做：有覆盖该路径的
     commit 授权就提交并只读复核，然后把动作收尾；没有就仍停着并给同一个出口。
-    """
-    from . import tasks as tasks_mod
 
+    调用方持项目锁进入；**提交前由本函数释放它**：记录组提交是 git 子进程（可能含
+    hook/签名），机制稿 §4.1 要求它在锁外执行——与 `task archive` 的记录组提交同一处置
+    （release → commit）。释放后不再回锁：余下只有结果投影，盘上写入已由
+    `_commit_run_records` 完成；「done 但 Git 里不是 done」仍由 `_run_persist_pending`
+    当作未完成，重入照旧可续做。
+    """
     # 结案方式由**首次结案**决定：正常结束（closing.mode=normal）只能由 `run finish`
     # 续做，异常终止（abnormal）只能由 `run terminate`。否则同一个缺产物实例换一条命令
     # 就能按更宽松的规则提交并报 persisted=true（r3 后续审查 a.1）。
@@ -3881,15 +3910,14 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
                 "exits": [f"用 `run {expected_op}` 续做这次结案的记录组提交",
                           "不要换命令绕过原结案方式的完整性与持久化判定"],
             }, next_=f"这次结案由 `run {expected_op}` 发起：用同一条命令续做提交")
-    outcome = _persist_run_records(ctx, run, run_id, decisions, op, key, scope)
-    if not outcome["persisted"] and outcome.get("error"):
-        raise _persist_failure(run_id, op, outcome)
+    # 判定到此为止：提交在锁外交给唯一实现（机制稿 §4.1）。
+    run_lock.release()
+    outcome, write_release, run = _commit_run_records(ctx, run, run_id, decisions, op)
     persisted, commit_result = outcome["persisted"], outcome["commit"]
     record_rel = outcome["record"]
-    # 机制稿 §7.4「最后释放」：重入补完提交后同样释放（终态事实与主路径一致）。
-    # 入参 `scope` 是 holder 的 object 引用；按 `_owner_ref` 的形状重组 holder。
+    # 缺项清单取 `uncovered`（未获授权覆盖的路径）而非 `missing_records`（完整性缺口）：
+    # 无授权早退时后者为空，输出会变成"缺提交："后跟空列表（2026-11-27 独立审查 F2）。
     record_uncovered = list(outcome.get("uncovered") or [])
-    write_release = tasks_mod._write_release_fact() if persisted else None
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -3900,8 +3928,6 @@ def _pending_persist(ctx, run, run_id, decisions, op, key, scope):
                if persisted and (write_release or {}).get("released")
                else "实例已结束并持久化；按 write_release 事实选择下一对象"
                if persisted
-               # 缺项清单取 `uncovered`（未获授权覆盖的路径）而非 `missing_records`（完整性缺口）：
-               # 无授权早退时后者为空，输出会变成"缺提交："后跟空列表（2026-11-27 独立审查 F2）。
                else (f"实例已结束，但**记录组尚未提交**（待授权路径：{', '.join(record_uncovered) or '无'}）："
                      f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 run {op} 续做"
                      f"；缺件无法补齐时由人确认后用 `run terminate` 接管（终态记为异常终止）")),
@@ -4017,7 +4043,7 @@ def finish(ctx, args):
         }, next_="按 facts.records 给出覆盖全部路径的 commit 决定后重跑 run finish")
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
-    with lock.acquire(ctx.root, holder_hint="run finish"):
+    with lock.acquire(ctx.root, holder_hint="run finish") as run_lock:
         # 「已结束」是只读诊断（机制稿 §5.2 重入：整体后置成立即返回已完成），先于写权核对——
         # 终态收尾已释放写权，同会话重入不得被 WF_WRITER_BUSY 挡在诊断之外；
         # 写权核对只拦真正的写路径（persist_pending 续做）。
@@ -4052,7 +4078,8 @@ def finish(ctx, args):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
         if run.get("terminal"):
-            return _pending_persist(ctx, run, run_id, decisions, "finish", key, scope)
+            # 重入只补固定提交步骤：判定留在锁内，提交由 `_pending_persist` 释放锁后执行。
+            return _pending_persist(ctx, run, run_id, decisions, "finish", run_lock)
         if run.get("paused"):
             raise DefinitionError("WF_SEMANTIC_DECISION",
                                   {"reason": "run is paused", "exit": "先 run resume 再结束"})
@@ -4170,16 +4197,10 @@ def finish(ctx, args):
                    action=dict(action, state="persist_pending", next_step=None))
         records.write_json(run_path(ctx.root, run_id), run)
 
-    # ④ 持久化（锁外）：git 提交可能含 hook/签名；run 已完成终态写，后续只为提交记录组。
-    outcome = _persist_run_records(ctx, run, run_id, decisions, "finish", key, scope)
-    if not outcome["persisted"] and outcome.get("error"):
-        raise _persist_failure(run_id, "finish", outcome)
+    # ④ 固定提交步骤（锁外）：run 已完成终态写，后续只为提交记录组。
+    outcome, write_release, run = _commit_run_records(ctx, run, run_id, decisions, "finish")
     persisted = outcome["persisted"]
     commit_result = outcome["commit"]
-    # 写权已退役：持久化完成只产"处置事实"（见 `tasks._write_release_fact`）。
-    write_release = tasks_mod._write_release_fact() if persisted else None
-    if persisted:
-        run = records.load_json(run_path(ctx.root, run_id)) or run
     next_ = ("实例已正常结束并持久化；同边界可直接 `task-new`/`bind` 选择下一对象（旧绑定留档），"
              "需要新会话身份才 `wf enable --new-session`"
              if persisted and (write_release or {}).get("released")
@@ -4371,7 +4392,7 @@ def terminate(ctx, args):
     decision_path = args.value("--decision")
     extra_decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
-    with lock.acquire(ctx.root, holder_hint="run terminate"):
+    with lock.acquire(ctx.root, holder_hint="run terminate") as run_lock:
         # 「已结束」是只读诊断（机制稿 §5.2 重入：整体后置成立即返回已完成），先于写权核对——
         # 终态收尾已释放写权，同会话重入不得被 WF_WRITER_BUSY 挡在诊断之外。
         _run_probe = load_run(ctx.root, run_id)
@@ -4440,8 +4461,10 @@ def terminate(ctx, args):
                 entries[item["object"]] = {"decisions": [entry for entry in raw
                                                          if isinstance(entry, dict)] if isinstance(raw, list)
                                             else ([raw] if isinstance(raw, dict) else [])}
-            return _pending_persist(ctx, run, run_id, _terminate_decisions(entries, extra_decisions),
-                                    "terminate", key, scope)
+            # 重入只补固定提交步骤：判定留在锁内，提交由 `_pending_persist` 释放锁后执行。
+            return _pending_persist(ctx, run, run_id,
+                                    _terminate_decisions(entries, extra_decisions),
+                                    "terminate", run_lock)
         # 快照在任何业务写入之前读一次：缺失/失配即零写入退出（不再留半写状态）
         doc, _snapshot_bytes = fixed_snapshot(ctx, run)
 
@@ -4554,6 +4577,9 @@ def terminate(ctx, args):
                 path = tasks_mod.task_dir(ctx.root, task_id)
                 pass_through = [entry["decision"]] + [item for item in entry["decisions"]
                                                        if item is not entry["decision"]]
+                # 边界：`_apply_abandon` 内部还有两处提交（WIP 去向、放弃记录组），它们仍在本锁内。
+                # 与 `task-abandon` 共用同一实现，拆它要连任务侧的重入语义一起改——按「收尾提交锁外」
+                # 的下一档单独立项，本次只收敛实例记录组提交（见 `_commit_run_records`）。
                 payload = tasks_mod._apply_abandon(ctx, task_id, task, path,
                                                    pass_through, entry["wip"], holder)
                 if isinstance(payload, dict) and payload.get("code") not in (None, "WF_OK"):
@@ -4592,17 +4618,14 @@ def terminate(ctx, args):
                    ended_at=records.now_str(),
                    action=dict(action, state="persist_pending", next_step="persist_record"))
         records.write_json(run_path(ctx.root, run_id), run)
-        # ④ 固定提交步骤：与 finish 共用同一实现（先写完成态、再提交、从 Git 读回核对）
-        outcome = _persist_run_records(ctx, run, run_id, _terminate_decisions(entries, extra_decisions),
-                                       "terminate", key, scope)
-        if not outcome["persisted"] and outcome.get("error"):
-            raise _persist_failure(run_id, "terminate", outcome)
-        persisted = outcome["persisted"]
-        commit_result = outcome["commit"]
-        record_rel = outcome["record"]
-        # 实例异常终止持久化完成即产处置事实；保留任务由新会话按 independent_resume 独立接续。
-        write_release = tasks_mod._write_release_fact() if persisted else None
-        run = records.load_json(run_path(ctx.root, run_id)) or run
+
+    # ⑥ 固定提交步骤（锁外）：与 finish 共用同一实现——判定与终态写留在锁内，
+    # 记录组提交（git 子进程，可能含 hook/签名）在锁外（机制稿 §4.1）。
+    outcome, write_release, run = _commit_run_records(
+        ctx, run, run_id, _terminate_decisions(entries, extra_decisions), "terminate")
+    persisted = outcome["persisted"]
+    commit_result = outcome["commit"]
+    record_rel = outcome["record"]
     stale = [step for step in ("save_closing", "apply_tasks", "write_terminal")
              if not _terminate_step_done(ctx, run_id, step, entries)]
     if not persisted:
