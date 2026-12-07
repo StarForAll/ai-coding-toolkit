@@ -1858,3 +1858,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Next Steps
 
 - wf-release 发行树未重建，留待下次版本推进批次
+
+
+## Session 437: wf 创建入口隔离与指引收口
+<!-- trellis-session: v=2 fp=8f998515326d92e2 -->
+
+**Date**: 2026-12-07
+**Task**: wf 创建入口隔离与指引收口
+**Branch**: `main`
+
+### Summary
+
+修正 wf 创建入口共享 project 键/创建即绑定：task-new 仅显式 --request-id 幂等、裸调用直接新建、未结案意图按固定键续做；run create 按 creation_digest 隔离、definition prepare 按定义 id 归属；创建不写共享绑定，随机 instance_id 退役。spec 读取留痕按任务归属（无 key 不写 None.json）。K6 删除收窄到无历史数据删除，repo_rules/delete 接受本次提交授权覆盖（预览/归档/stop/abandon 同判据），archive --draft 汇总实际提交路径并支持 --from-draft 原样复用已确认草稿。验证输入在消费时点核验，缺输入不计通过（开工/Check/单次运行一致）。审查侧 accept-unknown --draft 预填摘要、implementation_cli 跨轮复用并可显式更新。指引侧 wf-start 拆分禁写/不可用出口、速查 notes 与草稿路径对齐、wf-finish 呈现 facts.summary、task-flow 控制步骤迁至 control-flow.md。清理 session 裁决块、writer 零调用函数、ROOTS_COMMANDS、handoff 死字段、scale history/record，任务枚举跳过损坏记录。验证：wf_runtime 全量 1997 例 OK；f1_ordinary/p5_v1/r7r15_tests/r31r34_tests/r35r37_tests GATE-OK；validate-wf-design 100%/100%、validate-skills 25 OK、check-doc-refs 0。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f4ed4f11` | fix(wf): 创建入口按请求身份隔离并收口指引、K6 授权与死代码 |
+
+### Status
+
+[OK] **Completed**
