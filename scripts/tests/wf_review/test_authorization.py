@@ -65,6 +65,25 @@ class AuthorizationFileTest(unittest.TestCase):
                 authorize.record_authorization(tmp, "随便", {})
 
 
+class MinimalTaskRecordEntryTest(unittest.TestCase):
+    """S3/PRD R3：任务记录里的授权只留六个字段，值取脱敏副本。"""
+
+    def test_entry_has_only_the_designed_fields(self):
+        stored = {"action": "delete", "paths": ["build/old.py"], "quote": "人已确认",
+                  "at": "2026-12-07T00:00:00.000000Z", "by": "human:test",
+                  "content": "客户数据全文", "items": [{"detail": "删除明细"}]}
+        entry = authorize.minimal_entry("delete", stored, "sha256:" + "a" * 64)
+        self.assertEqual(sorted(entry), ["action", "at", "by", "content_digest", "paths", "quote"])
+        self.assertEqual(entry["paths"], ["build/old.py"])
+        self.assertEqual(entry["content_digest"], "sha256:" + "a" * 64)
+        self.assertNotIn("客户数据全文", json.dumps(entry, ensure_ascii=False))
+        self.assertNotIn("删除明细", json.dumps(entry, ensure_ascii=False))
+
+    def test_unknown_action_is_refused(self):
+        with self.assertRaises(ValueError):
+            authorize.minimal_entry("随便", {}, "sha256:" + "a" * 64)
+
+
 class RepoRuleSetTest(unittest.TestCase):
     def test_set_comes_from_protocol(self):
         rules = protocol.repo_rules()

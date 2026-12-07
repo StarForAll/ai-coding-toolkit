@@ -49,7 +49,7 @@ def check():
     stop_path = os.path.join(root, "stop-s4.json")
     json.dump([F.decision(["pkg/b.py"], "keep")], open(stop_path, "w", encoding="utf-8"), ensure_ascii=False)
     for label, argv in (
-            ("收工", ["stop", "--decision", stop_path, "--json"]),
+            ("收工", ["stop", "--task", task_id, "--decision", stop_path, "--json"]),
             ("Check", ["task-check", "--task", task_id, "--json"])):
         rc, payload = H.cli(project, argv, sid=SID, inputs={"generation": H.generation(project)})
         H.require_business_code(payload, rc)

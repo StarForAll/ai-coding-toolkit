@@ -111,7 +111,8 @@ def run_final_gate():
     from wflib import cli as wf_cli
     env_path = wfdrive.temp("r58_env.json")
     json.dump(wfdrive.envelope({"generation": write_gen()}, "sess-C1"), open(env_path, "w"), ensure_ascii=False)
-    ctx = wf_cli.Context(F, ["--envelope", env_path])
+    # S1：final_gate 直接调用也需要对象 key（spec 读取回执按对象归属）；用显式 --task。
+    ctx = wf_cli.Context(F, ["--task", task_id])
     import glob
     task = json.load(open(glob.glob(os.path.join(F, ".wf/tasks", "*R58*", "task.json"))[0], encoding="utf-8"))
     # 本套件测的是"重复调试达阈值要求裁定"，不是抽样；把 task.sampled 前置满足掉，

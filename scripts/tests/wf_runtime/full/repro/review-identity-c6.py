@@ -40,7 +40,8 @@ def launch(project, task_id, root, impl):
               open(_auth, "w"), ensure_ascii=False)
     _rc_auth, _payload_auth = H.cli(project, ["authorize", "record", "--task", task_id,
                                               "--file", _auth, "--json"],
-                                    sid=SID, inputs={"generation": H.generation(project)})
+                                    sid=SID, inputs={"generation": H.generation(project)},
+                                    use_envelope=False)
     if _rc_auth != 0:
         raise H.Precondition(f"authorize record(export) 失败：{_payload_auth}")
     args = ["review-launch", "--task", task_id, "--launch-request", request, "--json"]
@@ -160,7 +161,7 @@ def check():
         problems.append(f"launch 不应改写结论 verdict：{result.get('verdict')}")
     if "status" in result:
         problems.append("引入了第二状态字段 status（协议要求只保留 verdict）")
-    rc, payload = H.cli(project, ["gate", "--due", "before_archive", "--json"], sid=SID,
+    rc, payload = H.cli(project, ["gate", "--task", task_id, "--due", "before_archive", "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     missing = ((payload or {}).get("facts") or {}).get("missing") or []
     hit = next((item for item in missing if item.get("id") == "task.review-passed"), None)

@@ -33,7 +33,8 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
     subprocess.run(["git", "commit", "-qm", "task state", "--allow-empty"],
                    cwd=project, check=True, capture_output=True)
     # 结论绑定本次交付摘要（2026-12-02 盲审 #4）
-    notes = H.write_notes(project, os.path.join(root, "notes.json"), F.NOTE, sid=sid)
+    notes = H.write_notes(project, os.path.join(root, "notes.json"), F.NOTE, sid=sid,
+                         task_id=task_id)
     ack = os.path.join(root, "ack.json")
     json.dump([F.decision("external-checked", "external-checked")], open(ack, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes,

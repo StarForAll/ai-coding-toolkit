@@ -65,13 +65,13 @@ def approve(task_id, digest, gen, sid, extra=None):
 NOTES = wfdrive.temp("cp2_notes.json")
 
 
-def notes(sid="sess-P1"):
+def notes(sid="sess-P1", task_id=None):
     """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
          "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+        sid=sid, task_id=task_id)
 
 
 V1 = {"id": "v1", "invocation": {"kind": "argv", "argv": ["/usr/bin/python3", "-c", "print(1)"]},
@@ -84,16 +84,13 @@ task1, gen1, dir1, d1 = make_task("CP2 A3 activation", ["src/p3.txt"], [V1],
 approve(task1, d1, gen1, "sess-P1")
 rc, payload, out = wf(["task-start", "--task", task1, "--json"], {"generation": gen1},
                       "sess-P1", activation=False)
-rec("A3 缺 activation 的开工", "WF_NOT_ENABLED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_NOT_ENABLED" and rc == 1)
-rc, payload, out = wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-P1")
-rec("A3 带 activation 的开工", "pass", (payload or {}).get("code"), rc == 0)
+rec("A3 显式 --task 开工不需要 activation", "pass", (payload or {}).get("code"), rc == 0)
 rc, payload, out = wf(["status", "--json"], None, "sess-P1", activation=False)
 rec("A3 只读查询无需 activation", "pass", (payload or {}).get("code"), rc == 0)
 open(os.path.join(F, "src/p3.txt"), "w").write("p3\n")
 
 # ---------------- T2 / A2：等价链归一 ----------------
-check1 = wf(["task-check", "--task", task1, "--review-notes", notes("sess-P1"), "--json"], {"generation": gen1}, "sess-P1")
+check1 = wf(["task-check", "--task", task1, "--review-notes", notes("sess-P1", task1), "--json"], {"generation": gen1}, "sess-P1")
 record1 = json.load(open(os.path.join(dir1, "task.json")))
 anchor1 = record1["check"]["anchor"]["check_anchor"]
 old_version = record1["plan"]["version"]
@@ -128,7 +125,7 @@ rec("A2 机械修订接链", "pass 且 normalized=approved",
 record2 = json.load(open(os.path.join(dir1, "task.json")))
 rec("A2 等价链已记录", "equivalences 长度 1", len(record2["plan"]["equivalences"]),
     len(record2["plan"]["equivalences"]) == 1)
-check2 = wf(["task-check", "--task", task1, "--review-notes", notes("sess-P1"), "--json"], {"generation": gen1}, "sess-P1")
+check2 = wf(["task-check", "--task", task1, "--review-notes", notes("sess-P1", task1), "--json"], {"generation": gen1}, "sess-P1")
 record3 = json.load(open(os.path.join(dir1, "task.json")))
 anchor2 = record3["check"]["anchor"]["check_anchor"]
 rec("A2 机械修订不改变锚点", "anchor 前后相同且重检通过",
@@ -164,13 +161,13 @@ task3, gen3, dir3, d3 = make_task("CP2 A13 阈值", ["src/p13.txt"],
 approve(task3, d3, gen3, "sess-P3")
 open(os.path.join(F, "src/p13.txt"), "w").write("bad\n")
 wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-P3")
-wf(["task-check", "--task", task3, "--review-notes", notes("sess-P3"), "--json"], {"generation": gen3}, "sess-P3")
+wf(["task-check", "--task", task3, "--review-notes", notes("sess-P3", task3), "--json"], {"generation": gen3}, "sess-P3")
 open(os.path.join(F, "src/p13.txt"), "w").write("ok\n")
-rc, payload, out = wf(["task-check", "--task", task3, "--review-notes", notes("sess-P3"), "--json"],
+rc, payload, out = wf(["task-check", "--task", task3, "--review-notes", notes("sess-P3", task3), "--json"],
                       {"generation": gen3}, "sess-P3")
 rec("A13 首次重检通过（历史 1 次失败）", "pass", (payload or {}).get("code"), rc == 0)
 declare = decision_file(wfdrive.temp("cp2_declare.json"), [dec("debug-declaration:v1:count=1:evidence=handoff", "declare", d3)])
-rc, payload, out = wf(["task-check", "--task", task3, "--decision", declare, "--review-notes", notes("sess-P3"), "--json"],
+rc, payload, out = wf(["task-check", "--task", task3, "--decision", declare, "--review-notes", notes("sess-P3", task3), "--json"],
                       {"generation": gen3}, "sess-P3")
 facts = (payload or {}).get("facts", {})
 pending = ((facts.get("debug_repeat") or {}).get("pending")) or []

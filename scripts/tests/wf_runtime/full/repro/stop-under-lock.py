@@ -45,7 +45,7 @@ def check():
     try:
         if holder.stdout.readline().strip() != "locked":
             raise H.Precondition("锁持有者未就绪")
-        rc, payload = H.cli(project, ["stop", "--decision", keep, "--json"], sid=sid,
+        rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", keep, "--json"], sid=sid,
                             inputs={"generation": H.generation(project)})
         H.require_business_code(payload, rc)
         H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK", "WF_WRITER_BUSY", "stop-under-lock")

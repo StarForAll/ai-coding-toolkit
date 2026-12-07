@@ -364,6 +364,50 @@ def _ensure_fixture_governance():
     open(path, "a", encoding="utf-8").write(block)
 
 
+_LAST_AUTO_TASK = None
+
+TASK_TAKING_COMMANDS = frozenset({
+    "archive", "stop", "task-abandon", "task-approve", "task-attribute", "task-check",
+    "task-curate", "task-knowledge", "task-pause", "task-reassess", "task-replace",
+    "task-replan", "task-resume", "task-rework", "spec", "spec-update",
+    "review-import", "review-launch", "review-status", "status", "gate",
+})
+
+
+def _active_task_ids():
+    import glob as _glob
+    ids = []
+    for path in _glob.glob(os.path.join(FIX, ".wf/tasks", "*", "task.json")):
+        try:
+            record = json.load(open(path, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if record.get("status") == "archived" or record.get("terminal"):
+            continue
+        ids.append(record.get("id"))
+    return [item for item in ids if item]
+
+
+def _auto_task(args, sid):
+    """S1 夹具兼容：老套件省略 `--task`；驱动只把**唯一活动任务**补成显式对象。
+
+    产品不再从绑定补默认（S1 显式对象契约）；这里只为旧套件保留“选对象”这一步，
+    不改变产品的拒绝语义，也不把绑定当授权。
+    """
+    if not args or "--task" in args or "--run" in args:
+        return
+    if args[0] not in TASK_TAKING_COMMANDS:
+        return
+    if args[0] in ("spec", "spec-update") and len(args) > 1 and args[1] in ("update",):
+        return
+    ids = _active_task_ids()
+    if len(ids) == 1:
+        args.insert(1, "--task")
+        args.insert(2, ids[0])
+        global _LAST_AUTO_TASK
+        _LAST_AUTO_TASK = ids[0]
+
+
 def _auto_declare_no_specs(args, inputs, sid, instance_id):
     """测试夹具：未策展且项目有规则时，按产品要求显式声明 --none，避免空交付假绿。
 
@@ -392,7 +436,7 @@ def _auto_declare_no_specs(args, inputs, sid, instance_id):
         for entry in record.get("curation") or []:
             path = entry.get("path")
             if path and not entry.get("released") and path.startswith(".wf/spec/"):
-                _rc, _p, _o = run(["spec", "--file", path, "--json"], inputs=inputs, sid=sid,
+                _rc, _p, _o = run(["spec", "--file", path, "--task", task_id, "--json"], inputs=inputs, sid=sid,
                                   activation=True, instance_id=instance_id, show=False)
         return
     if record.get("curation_declared_none"):
@@ -418,7 +462,7 @@ def _auto_declare_no_specs(args, inputs, sid, instance_id):
             run(["task-curate", "--task", task_id, "--spec", relative, "--purpose",
                  "测试夹具：命中本任务规则", "--json"],
                 inputs=inputs, sid=sid, activation=True, instance_id=instance_id, show=False)
-            run(["spec", "--file", relative, "--json"], inputs=inputs, sid=sid,
+            run(["spec", "--file", relative, "--task", task_id, "--json"], inputs=inputs, sid=sid,
                 activation=True, instance_id=instance_id, show=False)
     else:
         run(["task-curate", "--task", task_id, "--none", "--purpose",
@@ -487,17 +531,23 @@ AXES_PASS = {"standard": {"conclusion": "pass", "basis": "b"},
              "requirement": {"conclusion": "pass", "basis": "b"}}
 
 
-def review_notes_skeleton(sid="sess-A", inputs=None, instance_id=None):
+def review_notes_skeleton(sid="sess-A", inputs=None, instance_id=None, task_id=None):
     """取 `task-check --review-notes-draft` 的骨架（含 check_anchor/content_digest 预填）。"""
     _rc, status, _ = run(["status", "--json", "--short"], sid=sid, inputs=inputs,
                          instance_id=instance_id, show=False)
     facts = (status or {}).get("facts") or {}
     semantic = (facts.get("binding") or {}).get("object") or {}
     # 实例绑定的会话：当前任务在 facts.task（binding 指向 run）；普通任务用 binding.object。
-    task_id = ((facts.get("task") or {}).get("id")
+    task_id = (task_id or _LAST_AUTO_TASK
+               or (facts.get("task") or {}).get("id")
                or (semantic.get("id") if semantic.get("kind") == "task" else None))
     if not task_id:
-        raise SystemExit(f"review_notes_skeleton: {sid} 未绑定任务，取不到骨架")
+        # S1：没有默认指针时，夹具只有一个活动任务才可无歧义推断；多任务必须显式给。
+        active = facts.get("active_tasks") or []
+        if len(active) == 1:
+            task_id = active[0].get("id")
+    if not task_id:
+        raise SystemExit(f"review_notes_skeleton: {sid} 未绑定任务且无法唯一推断；请传 task_id")
     _rc2, draft, _ = run(["task-check", "--task", task_id, "--review-notes-draft", "--json"],
                          sid=sid, inputs=inputs, instance_id=instance_id, show=False)
     skeleton = ((draft or {}).get("facts") or {}).get("draft") or {}
@@ -506,14 +556,14 @@ def review_notes_skeleton(sid="sess-A", inputs=None, instance_id=None):
     return skeleton
 
 
-def write_notes(path, body=None, sid="sess-A", inputs=None, instance_id=None):
+def write_notes(path, body=None, sid="sess-A", inputs=None, instance_id=None, task_id=None):
     """按**当前检查锚点**写双轴结论文件并返回路径。
 
     双轴结论绑定整份检查锚点（内容 + 规划版本 + 验收 + spec 版本 + 基线/配置）：
     骨架由 `--review-notes-draft` 现算，夹具每次 Check 前重写；沿用旧文件会被
     摘要/锚点不符拒掉（2026-12-02 盲审 #4/#5）。
     """
-    data = dict(review_notes_skeleton(sid=sid, inputs=inputs, instance_id=instance_id))
+    data = dict(review_notes_skeleton(sid=sid, inputs=inputs, instance_id=instance_id, task_id=task_id))
     data.update(body if body is not None else AXES_PASS)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
@@ -524,6 +574,12 @@ def run(args, inputs=None, sid="sess-A", activation=True, instance_id=None, show
     args = [str(item) for item in args]
     if args and args[0] == "task-new":
         _ensure_fixture_governance()
+    _auto_task(args, sid)
+    global _LAST_AUTO_TASK
+    if "--task" in args:
+        _idx = args.index("--task")
+        if _idx + 1 < len(args):
+            _LAST_AUTO_TASK = args[_idx + 1]
     _auto_declare_no_specs(args, inputs, sid, instance_id)
     merged = {}
     if os.environ.get("WF_INPUTS"):

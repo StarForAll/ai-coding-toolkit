@@ -33,6 +33,7 @@ def stale(project, task_id):
     path = os.path.join(project, ".wf/writer.json")
     record = json.load(open(path, encoding="utf-8"))
     record["state"] = "held"
+    record["generation"] = int(record.get("generation") or 0)
     record["holder"] = {"kind": "session", "id": "sess-dead", "generation": record["generation"],
                         "scope": {"object": {"kind": "task", "id": task_id}}}
     json.dump(record, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
@@ -83,9 +84,12 @@ def check():
     else:
         if after_good.get("state") != "idle":
             problems.append(f"应用后写权不是 idle：{after_good.get('state')}")
-        if after_good.get("generation") != (before.get("generation") or 0) + 1:
-            problems.append(f"代次未递增：{before.get('generation')} → {after_good.get('generation')}")
-        if not after_good.get("maintenance_results"):
+        if after_good.get("generation") != before.get("generation"):
+            problems.append(f"代次被改写：{before.get('generation')} → {after_good.get('generation')}")
+        journal_path = os.path.join(project, ".wf/install/maintenance.jsonl")
+        journal = [line for line in open(journal_path, encoding="utf-8").read().splitlines()
+                   if line.strip()] if os.path.isfile(journal_path) else []
+        if not journal:
             problems.append("应用后没有维护回执")
     if problems:
         raise H.TargetFailure("；".join(problems))

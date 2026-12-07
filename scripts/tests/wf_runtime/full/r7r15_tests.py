@@ -42,7 +42,7 @@ def dec(subject, choice, digest="sha256:" + "0" * 64, **extra):
 
 def content_digest(task_id, generation, sid):
     """人判决定必须绑定"人看到的交付内容"（`content_digest`）。"""
-    rc, payload, _out = wf(["status", "--json"], {"generation": generation}, sid)
+    rc, payload, _out = wf(["status", "--task", task_id, "--json"], {"generation": generation}, sid)
     return ((payload or {}).get("facts") or {}).get("delivery", {}).get("content_digest")
 
 
@@ -87,13 +87,13 @@ def approve(task_id, digest, gen, sid="sess-T1"):
 NOTES = wfdrive.temp("r7_notes.json")
 
 
-def notes(sid="sess-T2"):
+def notes(sid="sess-T2", task_id=None):
     """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
          "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+        sid=sid, task_id=task_id)
 
 # ---------------- R7：baseline-apply 边界 ----------------
 clean()
@@ -176,12 +176,12 @@ rec("R10 准备：开工", "WF_OK", (start10 or {}).get("code"), rc_s10 == 0)
 fail_notes = wfdrive.write_notes(wfdrive.temp("r7_notes_fail.json"),
                                  {"standard": {"conclusion": "fail", "basis": "契约不一致"},
                                   "requirement": {"conclusion": "fail", "basis": "验收未覆盖"}},
-                                 sid="sess-T2")
+                                 sid="sess-T2", task_id=task10)
 rc, payload, _ = wf(["task-check", "--task", task10, "--review-notes", fail_notes, "--json"],
                     {"generation": gen10}, "sess-T2")
 rec("R10 双轴 fail 不得 pass", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
-rc, payload, _ = wf(["task-check", "--task", task10, "--review-notes", notes("sess-T2"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task10, "--review-notes", notes("sess-T2", task10), "--json"],
                     {"generation": gen10}, "sess-T2")
 rec("R10 双轴 pass 可继续", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task10, "--reason", "R10 收尾", "--json"], {"generation": gen10}, "sess-T2")
@@ -198,7 +198,7 @@ approve(task11, d11, gen11, "sess-T3")
 open(os.path.join(F, "src/r11.txt"), "w").write("r11\n")
 rc_s11, start11, _ = wf(["task-start", "--task", task11, "--json"], {"generation": gen11}, "sess-T3")
 rec("R11 准备：开工", "WF_OK", (start11 or {}).get("code"), rc_s11 == 0)
-rc, payload, _ = wf(["task-check", "--task", task11, "--review-notes", notes("sess-T3"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task11, "--review-notes", notes("sess-T3", task11), "--json"],
                     {"generation": gen11}, "sess-T3")
 record = json.load(open(os.path.join(dir11, "task.json")))
 ids = [c.get("verification_id") for c in (record.get("check") or {}).get("commands") or []]
@@ -267,12 +267,12 @@ open(os.path.join(F, "src/r12.txt"), "w").write("r12\n")
 rc_s12, start12, _ = wf(["task-start", "--task", task12, "--json"], {"generation": gen12}, "sess-T12")
 rec("R12 准备：开工", "WF_OK", (start12 or {}).get("code"), rc_s12 == 0)
 old = dfile(wfdrive.temp("r12_old.json"), [dec("v10 a1", "passed", d12)])
-rc, payload, _ = wf(["task-check", "--task", task12, "--decision", old, "--review-notes", notes("sess-T12"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task12, "--decision", old, "--review-notes", notes("sess-T12", task12), "--json"],
                     {"generation": gen12}, "sess-T12")
 rec("R12 旧 id/旧对象不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 zeros = dfile(wfdrive.temp("r12_zeros.json"), [dec("v1 a1", "passed", "sha256:" + "0" * 64)])
-rc, payload, _ = wf(["task-check", "--task", task12, "--decision", zeros, "--review-notes", notes("sess-T12"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task12, "--decision", zeros, "--review-notes", notes("sess-T12", task12), "--json"],
                     {"generation": gen12}, "sess-T12")
 rec("R12 未绑定批准对象的决定不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
@@ -281,7 +281,7 @@ cd12 = content_digest(task12, gen12, "sess-T12")
 rec("R12 取到交付内容摘要", "sha256:...", (cd12 or "")[:16], bool(cd12))
 right = dfile(wfdrive.temp("r12_right.json"),
               [dec("v1 a1", "passed", d12, content_digest=cd12)])
-rc, payload, _ = wf(["task-check", "--task", task12, "--decision", right, "--review-notes", notes("sess-T12"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task12, "--decision", right, "--review-notes", notes("sess-T12", task12), "--json"],
                     {"generation": gen12}, "sess-T12")
 rec("R12 绑定对象与版本的决定通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task12, "--reason", "R12 收尾", "--json"], {"generation": gen12}, "sess-T12")
@@ -323,7 +323,7 @@ rec("R13 准备：开工", "WF_OK", (start13 or {}).get("code"), rc_s13 == 0)
 rc, payload, _ = wf(["spec-update", "--task", task13, "--changes", wfdrive.temp("r13_seed.json"), "--json"],
                     {"generation": gen13}, "sess-T13")
 open(os.path.join(F, "src/r13.txt"), "w").write("r13\n")
-rc, payload, _ = wf(["task-check", "--task", task13, "--review-notes", notes("sess-T13"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task13, "--review-notes", notes("sess-T13", task13), "--json"],
                     {"generation": gen13}, "sess-T13")
 rec("R13 漏策展的命中被阻断", "WF_SPEC_INCOMPLETE", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SPEC_INCOMPLETE")
@@ -337,7 +337,7 @@ wf(["spec-update", "--task", task13, "--changes", wfdrive.temp("r13_extracted.js
 wf(["task-curate", "--task", task13, "--spec", ".wf/spec/rules/src-extracted.md",
     "--purpose", "提取条目", "--json"], {"generation": gen13}, "sess-T13")
 wf(["spec", "--file", ".wf/spec/rules/src-extracted.md", "--json"], {"generation": gen13}, "sess-T13")
-rc, payload, _ = wf(["task-check", "--task", task13, "--review-notes", notes("sess-T13"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task13, "--review-notes", notes("sess-T13", task13), "--json"],
                     {"generation": gen13}, "sess-T13")
 _spec13 = ((payload or {}).get("facts") or {}).get("spec") or {}
 # 2026-12-01 盲审 #4：已读的 extracted 条目是事实面（设计稿 §6.4 交 finish 人判），
@@ -347,7 +347,7 @@ rec("R13 未核实条目进事实面（不阻断）", "WF_OK 且 stale_curated �
     (payload or {}).get("code") == "WF_OK"
     and ".wf/spec/rules/src-extracted.md" in [i.get("path") for i in _spec13.get("stale_curated") or []])
 decide = dfile(wfdrive.temp("r13_decision.json"), [dec(".wf/spec/rules/src-extracted.md", "passed", d13)])
-rc, payload, _ = wf(["task-check", "--task", task13, "--decision", decide, "--review-notes", notes("sess-T13"), "--json"],
+rc, payload, _ = wf(["task-check", "--task", task13, "--decision", decide, "--review-notes", notes("sess-T13", task13), "--json"],
                     {"generation": gen13}, "sess-T13")
 rec("R13 人判覆盖后可继续", "WF_OK",
     f"{(payload or {}).get('code')} spec={json.dumps(((payload or {}).get('facts') or {}).get('spec'), ensure_ascii=False)[:160]}",

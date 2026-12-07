@@ -100,8 +100,10 @@ def _assert_resume(project, task_id, task_dir, decision, action_id, rework_id, b
     if not ((task.get("handoff") or {}).get("wip") or {}).get("paths"):
         problems.append("未保存 handoff.wip")
     writer = _dump(os.path.join(project, ".wf/writer.json"))
-    if writer.get("state") != "idle":
+    if writer.get("state") not in (None, "idle"):
         problems.append(f"写权未释放：{writer.get('state')}")
+    if os.path.exists(os.path.join(project, ".wf/.runtime/maintenance.json")):
+        problems.append("维护标记未释放")
     if reworks:
         rc, payload = H.cli(project, ["bind", "--task", reworks[0]["id"], "--json"], sid=SID + "-2")
         if rc != 0:

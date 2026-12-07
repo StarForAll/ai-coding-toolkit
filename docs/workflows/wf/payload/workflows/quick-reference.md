@@ -8,17 +8,17 @@
 > 或暂停/异常归档，不以环境不足降级为轻量。本机可用的审查 CLI 建议在批准前写入 `plan.review_environment`（只作提示，不阻断批准）。
 >
 > 本页只做**定位与顺序**；判断、旗标拼写、字段形状与示例以 `.wf/workflows/*.md` 和 `wf help <命令>` 为准。
-> 调用权与会话绑定见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；同一会话当前绑定一个对象，
-> **任何时候都可直接 `task-new`/`bind` 选择下一对象**（旧绑定留档）；绑定是默认指针，不是写入许可；
-> 需要锚点/wf 身份轮换才 `enable --new-session`；宿主提供会话标识时该命令不适用，新开宿主聊天/终端。连续独立短任务直接在同一会话依次选择，不要求编成实例。
-> 压缩或恢复原会话**不是新会话**；原会话仍可查看原对象结果。写权只作诊断，不必手工释放。
+> 调用权与会话绑定见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；
+> **写命令一律带显式 `--task <id>`**（实例用 `--run`）；`task-new` 返回新 id。绑定/旧 `session-bindings` 只是非权威提示，
+> 不再补默认对象；`enable` 可选（Trellis/平台/旧 activation 核对），不是写命令前置。连续独立短任务直接在同一会话依次选择，不要求编成实例。
+> 压缩或恢复原会话不是新会话；写权只作诊断，不必手工释放。
 
 | 时刻 | 入口（由 `status` 或上一命令回显的 `next` 字段给位置） | 人工动作 / 令牌 | 常见阻断与出口 |
 |---|---|---|---|
 | 安装后（新项目首次） | 人确认后把框架骨架提交为首个 HEAD（按 `.wf/install/installation.json` 的 assets） | 人给提交授权（AI 不代提交框架资产） | `task-start` 报 `WF_CAPABILITY_UNAVAILABLE {missing:"git HEAD"}` |
 | 安装后 | `wf install`（系统命令） | 人执行；解释器由项目/全局 `python_executable` 键 + Python>=3.11 检查（给 `--python` 记 global，否则 system）；不再需要 TTY 确认 | `WF_EXECUTOR_UNCONFIRMED` → 按配置键修正或安装 Python>=3.11 |
-| 启用 | `wf enable` | 人调用 `wf-start`；任何时候都可直接 `task-new`/`bind`，需要新身份才 `enable --new-session`，在途对象也可轮换 | `WF_IDENTITY_UNRESOLVED` |
-| 建对象 | `task-new` / `run create` | 人给创建授权或创建输入 | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_BINDING_MISMATCH` |
+| 启用（可选） | `wf enable` | 不是写命令前置；只做 Trellis/平台/旧 activation 核对。写命令带显式 `--task` 即可 | `WF_FLOW_CONFLICT`/`WF_SEMANTIC_DECISION`（只影响 enable） |
+| 建对象 | `task-new` / `run create` | 人给创建授权或创建输入；返回 id，后续写命令带 `--task <id>` | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_USAGE_INVALID`（缺 --task） |
 
 > 计划漏项：先 `task-replan --draft`（决定绑定当前 PRD 摘要）→ 再改 PRD → 重新 `task-approve`。先改 PRD 再 `task-replan --draft` 也成立（草稿会绑定改后的摘要）；但改完 PRD 后旧草稿的摘要会失配，需按回显重出。
 
@@ -37,7 +37,7 @@
 | 收工处置改动（提交/移交/返还/保留） | `stop`（一个去向：commit/transfer/reverse/keep） | 人给去向决定；keep 需未验证风险与待处置项 | `WF_WIP_UNRESOLVED`、`WF_COMMIT_NOT_AUTHORIZED` |
 | 未完成收工就关闭 | 新会话 `status` / `status --short` | 人核对残留并受控恢复：直接 `status`→`task-resume` 接着做（会话写权已退役，没有可释放的记录）；记录损坏时才 `wf repair`（预览+令牌）→ 实例先 `run resume` → `task-resume` | `WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED` |
 | 换会话后要回到在途对象 | `bind --task <id>`（绑定只是指针；旧绑定留档） | 人选择接续对象 | `WF_TARGET_MISSING`（对象不存在） |
-| 对象结束 → 下一对象 | 任何时候都可直接 `task-new`/`bind`（旧绑定留档）；需要保留进度时用 `task-pause`；需要新会话身份才 `enable --new-session` | 人选择下一对象；写权不是前置，无需先释放 | `WF_TARGET_MISSING`（对象不存在） |
+| 对象结束 → 下一对象 | 直接 `task-new`；需要保留进度时用 `task-pause`；写命令带显式 `--task`/`--run` | 人选择下一对象；写权不是前置，无需先释放 | `WF_TARGET_MISSING`（对象不存在）、`WF_USAGE_INVALID`（缺 --task） |
 | 交接留痕（**可选**，不阻断并行写） | 在任务记录写进度；接收方直接 `bind --task <id>` | 多会话可并行写同一项目；交接不是写权转移，不交换 key | `WF_TARGET_MISSING`（对象不存在） |
 | 实例 | `run advance` / `run finish` / `run terminate` | 人判步骤答复；终止处置计划 | `WF_HISTORY_UNRESOLVED`、`WF_OUTPUT_MISSING`、`WF_SEMANTIC_DECISION` |
 | 维护 | `wf upgrade` / `wf repair` / `wf uninstall` | 人执行确认令牌；`repair` 需人确认 | `WF_RELEASE_CONFLICT`、`WF_PERSISTENCE_FAILED` |

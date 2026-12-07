@@ -81,6 +81,44 @@ class VerifyResolveTest(unittest.TestCase):
         self.assertEqual(task["check"], before)
 
 
+class ApplyResolutionsTest(unittest.TestCase):
+    """同批 replan/approve 决定的 resolutions 与 verify resolve 共用同一实现。"""
+
+    def test_missing_human_attestation_is_rejected(self):
+        task = _task("pending")
+        applied, problems = projection.apply_resolutions(
+            task, [{"id": "a1", "kind": "narrow", "evidence": "e",
+                    "reason": "r", "impact": "i", "compensation": "c"}])
+        self.assertEqual(applied, [])
+        self.assertIn("human attestation", problems[0]["reason"])
+        self.assertNotIn("unverified_resolutions", task)
+
+    def test_valid_entry_is_recorded(self):
+        task = _task("pending")
+        applied, problems = projection.apply_resolutions(
+            task, [{"id": "a1", "kind": "narrow", "evidence": "e",
+                    "reason": "r", "impact": "i", "compensation": "c",
+                    "by": "human:test", "quote": "确认"}])
+        self.assertEqual(problems, [])
+        self.assertEqual(len(applied), 1)
+        self.assertEqual(task["unverified_resolutions"]["a1"]["quote"], "确认")
+
+    def test_failed_acceptance_is_rejected_with_index(self):
+        task = _task("failed")
+        applied, problems = projection.apply_resolutions(
+            task, [{"id": "a1", "kind": "narrow", "evidence": "e",
+                    "reason": "r", "impact": "i", "compensation": "c",
+                    "by": "human:test", "quote": "确认"}])
+        self.assertEqual(applied, [])
+        self.assertEqual(problems[0]["index"], 0)
+        self.assertIn("failed 是已核实的缺陷", problems[0]["reason"])
+
+    def test_non_array_is_rejected(self):
+        applied, problems = projection.apply_resolutions(_task(), {"id": "a1"})
+        self.assertEqual(applied, [])
+        self.assertIn("must be an array", problems[0]["reason"])
+
+
 class FinishGateExitTest(unittest.TestCase):
     def test_check_failure_with_pending_required_has_executable_exits(self):
         task = {"id": "t1", "check": {"id": "c1", "result": "fail"}}

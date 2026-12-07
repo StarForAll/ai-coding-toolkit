@@ -57,8 +57,8 @@ rec("D1-3 压缩未携带 activation → 只读诊断可继续", "WF_OK（只读
     code in ("WF_OK", "WF_NOT_ENABLED") and (code != "WF_OK" or rc == 0))
 
 rc, payload, _ = run(["task-start", "--task", task_id, "--json"], {"generation": gen}, REAL, activation=False)
-rec("D1-3b 无 activation 推进业务被拒", "WF_NOT_ENABLED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_NOT_ENABLED")
+rec("D1-3b 显式 --task 不因缺 activation 被拒", "非 WF_NOT_ENABLED", (payload or {}).get("code"),
+    (payload or {}).get("code") != "WF_NOT_ENABLED")
 
 # ---- 4. 重新 start 只恢复原对象 ----
 rc, payload, _ = run(["enable", "--json"], {"generation": gen}, REAL)

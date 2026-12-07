@@ -15,7 +15,7 @@
     {
       "name": "cp2_tests",
       "kind": "suite",
-      "expect": 17,
+      "expect": 16,
       "tags": [
         "capability",
         "identity"
@@ -851,18 +851,6 @@
       ],
       "repro": []
     },
-    "payload/lib/wflib/identity_store.py": {
-      "suites": [
-        "cp2_tests",
-        "r51r52_tests",
-        "r61_tests",
-        "r84_tests",
-        "p5_v1"
-      ],
-      "repro": [
-        "identity"
-      ]
-    },
     "payload/lib/wflib/maintenance.py": {
       "suites": [
         "r59_tests",
@@ -956,6 +944,13 @@
       "suites": [
         "cp4_tests",
         "r89_tests"
+      ],
+      "repro": []
+    },
+    "payload/lib/wflib/session.py": {
+      "suites": [
+        "r51r52_tests",
+        "r61_tests"
       ],
       "repro": []
     }

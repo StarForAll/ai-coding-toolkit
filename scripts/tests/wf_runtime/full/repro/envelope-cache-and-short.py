@@ -37,6 +37,10 @@ def check():
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/cli.py"), FROM, TO)
     task_id, _task_dir = S.started_task(project, root, sid=SID)
+    # S1：显式对象不依赖宿主信封；这里主动 enable 一次，建立 B7 要验证的信封缓存。
+    rc_enable, _payload_enable = H.cli(project, ["enable", "--json"], sid=SID)
+    if rc_enable != 0:
+        raise H.Precondition(f"enable 失败：{_payload_enable}")
     problems = []
 
     # ① 缓存存在：启动任务的命令成功后应当写下来
@@ -49,7 +53,7 @@ def check():
             problems.append(f"缓存里的会话身份不对：{saved.get('session')}")
 
     # ② --envelope-last 能在不给信封的情况下跑通
-    rc, payload = H.cli(project, ["status", "--short", "--envelope-last", "--session", SID, "--json"], sid=SID,
+    rc, payload = H.cli(project, ["status", "--task", task_id, "--short", "--envelope-last", "--session", SID, "--json"], sid=SID,
                         use_envelope=False)
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         problems.append(f"--envelope-last 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")

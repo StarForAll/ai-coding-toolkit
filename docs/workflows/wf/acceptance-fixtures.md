@@ -25,14 +25,14 @@
 | 机械修订不重复批准 | F1 | 任务已批准开工，PRD 只改排版 | 登记 `equivalences` 后 Check/Finish | 等价链归一，旧 pass 与回执不失效、不重批 | `validation.md` §13（A2） |
 | 机读触碰面 | F1 | 批准 glob 与实际改动混合 | 改同目录另一文件 | 不可证包含即 `WF_SCOPE_UNRESOLVED`；补具体条目后通过 | `validation.md` §23–§25（R7b 等） |
 | 执行器三级解析与确认 | F0 | 项目键/全局键/系统 python3 | `confirm-executor --scope system`；构造配置键不可用/版本不足 | 配置键可用且 Python>=3.11 → `pass`；不可用或版本不足 → `WF_EXECUTOR_UNCONFIRMED`；非法值拒绝（确认记录已移除，不再写 `~/.wf/interpreters.json`） | `repro/executor-project-key-unusable.py`、`repro/executor-approval-chain.py` |
-| 日常收工（暂停 + WIP 留痕） | F1 | 有未提交改动的已绑定任务 | `stop --decision <keep>` | `pass`，任务暂停；WIP 留痕于 handoff；会话写权已退役，没有 release 动作 | `repro/stop-preview-readonly.py`、`repro/snapshot-empty-stop.py` |
-| 暂停后换会话恢复 | F1v | 已暂停（绑定保留） | 新会话 `bind` 同一任务 | `pass` 且绑定指向原任务；不交换 key、不要求代次 | `p5_v1.py` |
+| 日常收工（暂停 + WIP 留痕） | F1 | 有未提交改动的进行中任务（显式 `--task`） | `stop --decision <keep>` | `pass`，任务暂停；WIP 留痕于 handoff；会话写权已退役，没有 release 动作 | `repro/stop-preview-readonly.py`、`repro/snapshot-empty-stop.py` |
+| 暂停后换聊天恢复 | F1v | 已暂停的任务 | 另一聊天带 `--task` 继续 | `pass`；不需要绑定/交接，不要求代次 | `p5_v1.py` |
 | 拆分的停用分支 | F1 | 一条 active 规则待拆成两条 | `spec-update` 一批：新增两条 + `disable` 旧文件 | `pass` 且 applied=3；旧文件保留、`status=disabled`、索引换新；**先以 `src/calc.py` 正对照命中 combined.md，停用后同一候选不再命中**（候选必须是规则 `paths` 的真实取值） | `validation.md` §16.6 |
 | 知识删除与依赖解除 | F1 | spec 被活动任务策展引用 | 直接删除 | `needs_decision/WF_SEMANTIC_DECISION`；记录"已解除依赖"后删除 `pass` | `validation.md` §2.1 |
-| 会话固定绑定 | F1v | 已部署、`.wf/` 无绑定、`installation.platforms=[dsh]` | `enable` → `task-new`（首次绑定 + 建任务）；再重复 `enable`；实例标识不符时 `bind`；暂停后另一会话 `bind` 接续 | 首次 `pass`；重复 `enable` 幂等；实例标识不符仍 `WF_OK`（只作会话事实）；另一会话 `bind` 成功；同会话在对象暂停后可建第二对象（`rebound_from` 指向旧对象） | `p5_v1.py` |
-| 无稳定会话身份 | F1v | 把 `installation.platforms` 置空（模拟平台未声明） | `enable`（宿主标识模式 / 自动锚点模式） | 宿主标识模式：`WF_IDENTITY_UNRESOLVED`（facts 记 `installation declares no platforms`）；自动锚点模式：回落 anchor 并报 `new_session_indistinguishable`；只读诊断仍 `WF_OK` | `p5_v1.py:20-44` |
-| 压缩与新会话 | F1v | 已有绑定 | 压缩后调用、新会话接续 | 压缩沿用同一身份与绑定；新会话不继承绑定 | `validation.md` §3、§85（压缩轴部分） |
-| 同一对象多会话绑定（并行） | F1 | 两个会话各自启用 | 两边先后 `bind --task <同一 id>`，各自写入 | 两边都可写；绑定只是每会话指针；记录写由 `.wf-lock` 串行化；不要求交接/取 key/代次 | `repro/parallel-sessions.py`（顺序绑定；同一文件的并发写竞争不在夹具范围，见实现稿「未覆盖轴」） |
+| 显式对象（无 enable 前置） | F1v | 已部署、`.wf/` 无任何绑定 | `task-new` → 后续命令一律 `--task`；两个聊天各做不同任务 | 全流程 `pass`；不出现串对象；`enable` 只作 doctor，不写 activation；旧绑定/activation 只读、不影响判定 | `p5_v1.py`、`test_explicit_object.py` |
+| 无会话身份依赖 | F1v | 旧 `session-bindings`/`activation` 存在且损坏 | 写命令带显式 `--task`；读命令不带 | 写命令正常推进；旧记录只作历史事实、不阻断；读命令列活动任务而不猜对象 | `test_explicit_object.py` |
+| 压缩与新聊天 | F1v | 进行中任务 | 压缩后调用、另一聊天带 `--task` 接续 | 压缩不改变任何判定；另一聊天直接按任务记录接续，不需要交接/绑定 | `validation.md` §3、§85（压缩轴部分） |
+| 同一对象多聊天并行 | F1 | 两个聊天各自显式 `--task <同一 id>` | 两边先后写入 | 两边都可写；`last-object` 只是提示；记录写由 `.wf-lock` 串行化；不要求交接/取 key/代次 | `repro/parallel-sessions.py`（同一文件的并发写竞争不在夹具范围，见实现稿「未覆盖轴」） |
 | TDD 红绿证据（code 适用） | F2 | TDD 开启且 `tdd_applicability=code` | 同一验证 id 先 `--run-verification` 跑红，再在 Check 跑绿；review-notes 顶层写 `tdd_evidence` | Check pass；缺段/跨验证项/验证定义摘要不符 → `WF_CHECK_FAILED` | `repro/tdd-evidence-identity.py`（跨验证项/docs 适用性）；缺段与定义摘要见 `test_sixth_round_guards.py`、`test_single_verification.py` |
 | 所有权中断恢复 | F1 | 归档已提交但进程未报告；随后同一实例文件被另一合法动作推进 | 独立进程重入 `status` / `archive` | `pass` 且报告"归档已持久化"，派生可达提交查证；无重复归档、无重复提交 | `validation.md` §4（V2） |
 | 维护写者 | F1 | `repair` 完整应用并留回执、无提交授权 | 不重叠任务开工并归档 → 重叠任务开工 → 人处置维护组 | 不重叠 `pass`；重叠 `blocked/WF_WIP_UNRESOLVED` 并给路径组；处置后 `pass`；writer 整文件未被无授权提交 | `validation.md` §5（V3） |

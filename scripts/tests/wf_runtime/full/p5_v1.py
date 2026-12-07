@@ -23,8 +23,9 @@ saved = list(installed.get("platforms") or [])
 installed["platforms"] = []
 json.dump(installed, open(inst_path, "w", encoding="utf-8"), ensure_ascii=False)
 rc, payload, _ = wf(["enable", "--json"])
-rec("未安装平台时 enable", "WF_IDENTITY_UNRESOLVED（installation declares no platforms）",
-    f"{(payload or {}).get('code')}", (payload or {}).get("code") == "WF_IDENTITY_UNRESOLVED")
+rec("未安装平台时 enable doctor", "WF_OK（平台在册不再是写前置）",
+    f"{(payload or {}).get('code')} platforms={((payload or {}).get('facts') or {}).get('platforms')}",
+    (payload or {}).get("code") == "WF_OK")
 # 只读诊断在未安装平台时仍可运行
 rc_ro, ro_payload, _ = wf(["status", "--json"])
 rec("未安装平台时只读诊断仍可运行", "WF_OK", (ro_payload or {}).get("code"),
@@ -84,11 +85,11 @@ rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "第二个对�
 new_task = (payload or {}).get("facts", {}).get("task_id")
 after_bind = wf(["status", "--json"], sid="sess-B")[1]
 bound_now = ((after_bind or {}).get("facts", {}).get("binding") or {})
-rec("同会话可建第二个对象（当前对象已暂停）", "pass、新建任务、绑定转到新任务",
+rec("同会话可建第二个对象（当前对象已暂停）", "pass、新建任务；S1 不再把绑定转到新任务",
     f"{(payload or {}).get('code')} new={new_task} bound={bound_now.get('object')}",
     rc == 0 and bool(new_task) and new_task != task_id
     and sorted(os.listdir(os.path.join(F, ".wf/tasks"))) != before_tasks
-    and (bound_now.get("object") or {}).get("id") == new_task)
+    and not (bound_now.get("object") or {}).get("id"))
 
 json.dump(results, open(wfdrive.temp("p5_v1_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases")

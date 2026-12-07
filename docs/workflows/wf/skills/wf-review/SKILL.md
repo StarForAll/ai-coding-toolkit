@@ -7,6 +7,18 @@ user-invoked: true
 
 # wf-review
 
+## 最小报告（S2，推荐）
+
+`review-context --minimal` 生成最小骨架；报告只需：
+
+- 头部 `<!-- wf-review-agent:v1 status=done -->` 与 `<!-- wf-review-report:v1 -->` 标记；
+- JSON 块字段：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`verdict`、`findings`；
+- `findings` 条目只写 `id`/`severity`/`statement`/`evidence`；blocking 由主会话逐条关闭。
+
+主会话复核可用 `protocol: wf-main-min-v1` 的简短文件（`task`/`round`/`findings`/`verdict`），
+入口补成内部覆盖视图；不再要求五轴枚举/reliance 表。旧五轴报告仍可读，不需要重写。
+
+
 > **判断指引**：关闭证据必须指回那个问题（见 `wf-repair-loop`「这条 blocking 真的修了吗」）；"沿用"必须点名 `d:` 位置（见 `wf-review-action`「报告还能不能沿用」）；标准本身该不该改见 `wf-spec-update`「改的是"尺子"还是"判断"」。
 
 由人打开的顺序独立 review CLI 会话调用。**只写暂存目录**，不写项目树、不改源码、不提交。
@@ -27,26 +39,24 @@ user-invoked: true
 
 ## 步骤
 
-1. 运行上面的 `review-context`，拿到 `report_path` 与 `materials`。
+1. 运行上面的 `review-context`（推荐加 `--minimal` 取最小报告），拿到 `report_path` 与 `materials`。
    若它报**轮次未发起**（`WF_SEMANTIC_DECISION`，reason 指向未 launch）：**停止并回报**，
    不要自行组装材料、不要自算锚点；由主会话先 `review-launch`，再重新取材料。
 2. 只读 `materials` 里的材料（`diff.patch` 是相对**任务基线**的差异；`prd.md` 是本次批准的需求；`check.json` 是 Check 锚点；`tests.json` 是已执行的验证命令，其 `logs[]` 只含**通过证据身份核对**的脱敏验证日志（每条带 `verified: true` 与 `recorded_digest`）；Check 引用了但字节不符或读不到的日志**不进包**，改在 `status.json.problems` 列出原因——按"证据不可核实"处理，**必须作为 finding 报出**；`tests.json.failing_runs` 是开发期失败运行的**脱敏摘要行**（`verification_id`/`status`/`at`，末行输出在 `last_line`），不是日志全文——用它判断"测试是否真的经历过失败"，不要把它当成当前 Check 的证据；该键缺失表示没有失败运行）。材料包不足时，可只在 `readable_scope` 内只读仓库补充（业务代码、spec、PRD，以及实例任务的 `readable_scope.artifacts` 列出的步骤产物），把实际读取面写进 `read-scope`；不得越过 `exclusions`。只读材料包、未做仓库补读时 `read-scope` 写 `materials`；本轮 `readable_scope` 显式为空时，空数组表示未补读，不要写仓库路径。**`read-scope` 不得与 `excluded-scope` 或本次 `exclusions` 交叠**：如果某路径已声明排除，就不要把它写进读取面；确实读过就如实写，导入/判定会按越界处理。`.wf/` 运行态与 `.git/` 私有配置不是业务代码，未在 spec/PRD 显式放行时不要申报。
-3. 报告写到 `report_path`（文件名 `review-<agent>.md` **就是身份**，正文不必再写 `reviewer-id`/`source-cli`）。写完后把文件头部的 `status=in-progress` 改成 `status=done`——`review-import` 只认 `done`。**状态行的唯一位置约定**：骨架写在第一行，判定只读报告**开头前 400 字符**；把标题/长前言写在状态行之前并超过这个窗口，等价于没有状态行。
+3. 报告写到 `report_path`（文件名 `review-<agent>.md` **就是身份**，正文不必再写 `reviewer-id`/`source-cli`）。**最小报告**只需一行头 + findings：`<!-- wf-review:v1 task=<id> round=<n> check=<check_id> anchor=<check_anchor> agent=<name> verdict=pass|fail -->`，findings 每条给 `id`/`severity`（blocking|suggestion）/`statement`/`evidence`；正文可自由写五轴。旧协议报告（状态行 + 协议块）仍被接受：若用旧骨架，写完后把文件头部 `status=in-progress` 改成 `status=done`，判定只读报告开头前 400 字符。两种形态都不要求材料身份。
    **报告已存在时先看状态行**：`status=in-progress` 是你自己这次的占位（`review-context` 写的骨架），正常续写；**已是 `status=done`** 说明该槽位本轮已完成一份报告、只是还没导入——**停止并回报给人，不要覆盖**。
 4. 按固定检查轴逐项检查：范围、验收、契约/spec、跨层回归、可测性。
 5. 区分两种不足：
    - **材料包不足**（例如缺测试记录）：先按 `readable_scope` 在仓库内补读并记 `read-scope`；补不到就把该轴记 `uncovered`，在正文写明缺什么。
    - **授权范围不足**（需要读排除面、项目外或其他任务目录）：**停止并回报**，不自行扩大；该轴记 `uncovered`，不要写自造字段。
    报告是辅助证据，主会话会逐轴复核并补足；你按事实写 `uncovered` 比猜测更有用。
-6. 材料目录**只读不改**：`review-context` 物化后即落身份记录（`materials-manifest.json`），
-   并把该身份预填进报告 `materials.identity`；导入与判定都按它核对——手改材料会让入口拒，
+6. 材料目录**只读不改**：`review-context` 物化后即落材料记录（`materials-manifest.json`）。**旧协议**才把材料身份预填进报告 `materials.identity` 并由导入核对（手改材料会让入口拒）；
    重取也不会重写已有字节（新增文件同样算改了）。缺材料就补读到仓库、写 `read-scope`。
-   主会话若在你写报告前后重出了材料，`materials.identity` 会与当前不符：按新 facts 重抄该值，
+   最小报告不写材料身份：材料从同一 Check 重出即同一内容，报告继续有效。旧协议下主会话若在你写报告前后重出了材料，`materials.identity` 会与当前不符：按新 facts 重抄该值，
    然后**重核受影响的结论**（材料换了，你引用的行号、证据、覆盖判断都可能变——重抄不等于重审）；
    或由主会话开新一轮。若只是材料目录被清/重建（Check 未重跑、交付面与规格未变），
    重建会逐字节复现同一身份，报告继续有效；只有锚点或字节变化才需重写/开新一轮（同锚点换 check_id 视为同内容重验）。
-7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；报告 = 头部状态行 + Markdown 正文 + 唯一协议块（`review-context` 已把整套骨架写到
-   `report_path`，含预填的 `task-id`/`round`/`check-anchor`；照它填，不自己另写字段）：
+7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = 一行 `<!-- wf-review:v1 ... -->` 头 + findings；旧协议报告 = 头部状态行 + Markdown 正文 + 唯一协议块（`--minimal` 不给旧协议块；非 minimal 的 `review-context` 仍把整套旧骨架写到 `report_path`）：
 
 ```
 <!-- wf-review-agent:v1 status=done -->

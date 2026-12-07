@@ -63,13 +63,13 @@ def approve(task_id, digest, gen, sid):
 NOTES = wfdrive.temp("cp3_notes.json")
 
 
-def notes(sid="sess-Q1"):
+def notes(sid="sess-Q1", task_id=None):
     """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
          "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+        sid=sid, task_id=task_id)
 
 # ---------------- T1 / A6：提交不捎带预暂存内容 ----------------
 clean()
@@ -130,7 +130,7 @@ task3, gen3, dir3, d3 = make_task("CP3 A7 审查 attempt", ["src/c7.txt"], "sess
 approve(task3, d3, gen3, "sess-Q3")
 open(os.path.join(F, "src/c7.txt"), "w").write("c7\n")
 wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-Q3")
-wf(["task-check", "--task", task3, "--review-notes", notes("sess-Q3"), "--json"], {"generation": gen3}, "sess-Q3")
+wf(["task-check", "--task", task3, "--review-notes", notes("sess-Q3", task3), "--json"], {"generation": gen3}, "sess-Q3")
 launch = {"implementation_clis": ["dsh"],
           "slots": [{"slot": "r1", "reviewer_cli": "claude"}, {"slot": "r2", "reviewer_cli": "codex"}],
           "submitted_scope": {"diff": "git diff", "requirements": ["prd"], "test_results": ["v1"]},

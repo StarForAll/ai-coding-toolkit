@@ -70,8 +70,8 @@ def _build(project, root, sid, title, touch):
     return task_id, task_dir
 
 
-def _bound(project, sid):
-    rc, payload = H.cli(project, ["status", "--json"], sid=sid,
+def _bound(project, sid, task_id):
+    rc, payload = H.cli(project, ["status", "--task", task_id, "--json"], sid=sid,
                         inputs={"generation": H.generation(project)})
     return ((payload or {}).get("facts", {}).get("binding") or {}).get("object") or {}
 
@@ -91,10 +91,10 @@ def check():
         raise H.TargetFailure(f"第二个会话未能并行推进：{exc}")
 
     problems = []
-    if _bound(project, A).get("id") != a_id:
-        problems.append(f"A 绑定不是自己的对象：{_bound(project, A)}")
-    if _bound(project, B).get("id") != b_id:
-        problems.append(f"B 绑定不是自己的对象：{_bound(project, B)}")
+    if _bound(project, A, a_id).get("id") != a_id:
+        problems.append(f"A 绑定不是自己的对象：{_bound(project, A, a_id)}")
+    if _bound(project, B, b_id).get("id") != b_id:
+        problems.append(f"B 绑定不是自己的对象：{_bound(project, B, b_id)}")
     if a_id == b_id:
         problems.append("两个会话落到了同一个对象")
 

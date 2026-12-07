@@ -31,7 +31,7 @@ def check():
     task_id, task_dir = S.started_task(project, root, sid=SID)
     problems = []
 
-    rc, payload = H.cli(project, ["status", "--json"], sid=SID,
+    rc, payload = H.cli(project, ["status", "--task", task_id, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     facts = ((payload or {}).get("facts") or {}).get("task") or {}
     files = facts.get("files") or {}
@@ -40,14 +40,14 @@ def check():
 
     # 自建一个"证据文件" → status 必须把它点名
     open(os.path.join(task_dir, "finish-commit-manifest.json"), "w", encoding="utf-8").write("{}\n")
-    rc, payload = H.cli(project, ["status", "--json"], sid=SID,
+    rc, payload = H.cli(project, ["status", "--task", task_id, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     files = (((payload or {}).get("facts") or {}).get("task") or {}).get("files") or {}
     if "finish-commit-manifest.json" not in (files.get("unexpected") or []):
         problems.append(f"自建证据文件未被点名：{files}")
 
     # 规范文件与 review 目录不该被误报
-    rc, payload = H.cli(project, ["status", "--json"], sid=SID,
+    rc, payload = H.cli(project, ["status", "--task", task_id, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     names = (((payload or {}).get("facts") or {}).get("task") or {}).get("files") or {}
     for canonical in ("prd.md", "task.json"):

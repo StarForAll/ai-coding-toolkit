@@ -79,7 +79,7 @@ def check():
 
     # ③ 补人判后放行
     if not problems:
-        _rc_s, _status = H.cli(project, ["status", "--json", "--short"], sid=SID)
+        _rc_s, _status = H.cli(project, ["status", "--task", task_id, "--json", "--short"], sid=SID)
         _plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
         human_entry = {"source": "human (test)", "at": "2026-11-06T00:00:00.000000Z",
                        "subject": [f"已核对无影响 {touched}"], "plan_version": _plan_version,
@@ -106,7 +106,7 @@ def check():
             ["git", "-C", project, "show", "--format=", "--no-color", "--patch",
              "--no-ext-diff", "--no-textconv", "--root", touched2],
             capture_output=True).stdout
-        _rc_s, _status = H.cli(project, ["status", "--json", "--short"], sid=SID)
+        _rc_s, _status = H.cli(project, ["status", "--task", task_id, "--json", "--short"], sid=SID)
         _plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
         ai_entry = {"source": "ai:repro", "at": "2026-11-06T00:00:01.000000Z",
                     "subject": f"external {touched2}", "plan_version": _plan_version,

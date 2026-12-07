@@ -1451,10 +1451,7 @@ def spec_read_state(ctx, task, extra_curated=()):
         record = read.get(entry["path"])
         problem = spec_receipt_problem(ctx.root, entry["path"], record)
         if problem == "not read in this session":
-            # 2026-12-05 盲审（r58 观察 O1）：换会话后“本会话没读过”这个分支此前不带出口，
-            # 入口输出 next=null，AI 只能自己猜要重读——同一码的“未策展”分支是有出口的。
-            missing.append({"path": entry["path"], "reason": problem,
-                            "exit": f"`spec --file {entry['path']}` 在本会话读全文后重跑 task-start"})
+            # S3：读没读是指引，不是机制闸门；curation/摘要变化仍照常阻断。
             continue
         if problem:
             missing.append({"path": entry["path"], "reason": problem})
@@ -1604,7 +1601,7 @@ def spec_loaded_fact(ctx, task):
                             "curation_default": bool(
                                 isinstance(task.get("curation_declared_none"), dict)
                                 and task["curation_declared_none"].get("auto"))}
-    facts = {"missing": state["missing"], "reason": state.get("reason"),
+    facts = {"missing": state.get("missing") or [], "reason": state.get("reason"),
              "matched": state.get("matched") or [],
              "unparsed": state.get("unparsed") or []}
     if state.get("exits"):
@@ -2403,6 +2400,11 @@ def require_held_for(ctx, task_id):
 
 
 def _load_or_fail(ctx, task_id):
+    if not task_id:
+        raise TaskError("WF_USAGE_INVALID", {
+            "reason": "this command requires an explicit --task <id>",
+            "exits": ["用 `wf status` 列活动任务，取 id 后带 `--task <id>` 重跑",
+                      "新对象用 `wf task-new ...` 创建，回显会给出 id"]})
     task = load_task(ctx.root, task_id)
     if task is None:
         raise TaskError("WF_TARGET_COLLISION", {"reason": "task not found", "task": task_id})
@@ -2768,8 +2770,6 @@ def _ensure_creation_step(ctx, key, session, action, step, task_id):
         if binding is None:
             binding = _new_binding(key, session, instance_id, task_id)
             session_mod.save_binding(ctx.root, key, binding)
-            from . import identity_store as _identity_store
-            _identity_store.sync_attachment_instance(ctx.root, key, instance_id)   # §3.6
         elif (binding.get("object") or {}).get("id") != task_id:
             # 并行多对象（2026-12-04 人裁）：旧对象已暂停/未开工时允许把绑定换到新对象；
             # 旧绑定**留档**到 history（设计稿 §1.3 的“旧绑定保留为历史”）。
@@ -3776,6 +3776,28 @@ def cmd_task_approve(ctx, args):
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
         mechanical = [item for item in decisions if item.get("choice") == MECHANICAL_REVISION]
+        # 同批未核实项处置（2026-12-07）：批准决定里可带 `resolutions`，与 replan 共用同一实现。
+        # 机械修订不改验收/范围语义，不接受该键，避免"看起来收窄了、实际只改了排版"。
+        resolution_entries = None
+        for item in decisions:
+            if isinstance(item, dict) and item.get("resolutions") is not None:
+                resolution_entries = item["resolutions"]
+                break
+        resolution_records = []
+        if resolution_entries is not None:
+            if mechanical:
+                raise TaskError("WF_USAGE_INVALID",
+                                {"reason": "机械修订决定不带 resolutions",
+                                 "exits": ["删掉 resolutions；收窄验收口径走 task-replan / 重批"]})
+            from . import projection as projection_mod
+
+            resolution_records, resolution_problems = projection_mod.apply_resolutions(
+                task, resolution_entries)
+            if resolution_problems:
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"problems": resolution_problems,
+                                 "exits": ["按 problems 修正 resolutions 后重跑（by/quote 必须由人给出）",
+                                           "不改收窄时删掉 resolutions，只提交批准决定"]})
         if mechanical:
             # 机械修订不改阶段、不重复批准；在 execute/check/finish 均可接链（机制稿 §1.3）
             return _mechanical_revision(ctx, path, task, holder, mechanical[0], decisions)
@@ -4164,6 +4186,7 @@ def cmd_task_approve(ctx, args):
             facts={
                 "plan_version": version,
                 "combined_replan": bool(replan_combined),
+                "resolutions": resolution_records,
                 "complexity": complexity,
                 "complexity_reasons": reasons,
                 # 条件③④ 的可算变化（提示档）：不改变分级，只让人在同一份批准里看见。
@@ -4249,6 +4272,20 @@ def _run_start_verifications(ctx, task):
                 "problems": _source_problems,
                 "exits": ["恢复上游产物/声明文件后重跑 task-start",
                           "或回 Plan 调整该验证的消费时点与落点后重新批准"]})
+    # S3：目录/缺失/不可读的 input_refs 在开工前就失败，不等到 Check 才发现。
+    for verification in plan.get("verifications") or []:
+        for ref in verification.get("input_refs") or []:
+            if not isinstance(ref, dict) or ref.get("from") != "project":
+                continue
+            rel = ref.get("path")
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            absolute = rel if os.path.isabs(rel) else os.path.join(ctx.root, rel)
+            if not os.path.isfile(absolute) or not os.access(absolute, os.R_OK):
+                raise TaskError("WF_VERIFICATION_UNREADY", {
+                    "reason": "verification input_refs must name readable files",
+                    "verification": verification.get("id"), "path": rel,
+                    "exits": ["把 input_refs 改成实际文件路径；目录请展开为文件清单后重试"]})
     results = []
     for verification in plan.get("verifications") or []:
         if verification.get("consume_at") != "start":
@@ -4283,7 +4320,15 @@ def _run_start_verifications(ctx, task):
         # 就跑在项目锁内（十五轮 a-1）。只有"未配置"才是合法地无界。
         from . import check as _check_timeout_mod
 
-        _timeout = _check_timeout_mod.verification_timeout(ctx.root)
+        _raw_timeout = verification.get("timeout_seconds")
+        if _raw_timeout is None:
+            _timeout = _check_timeout_mod.verification_timeout(ctx.root)
+        elif isinstance(_raw_timeout, bool) or not isinstance(_raw_timeout, int) or _raw_timeout < 0:
+            raise TaskError("WF_RECORD_INVALID",
+                            {"reason": "verification.timeout_seconds must be an integer >= 0",
+                             "verification": verification.get("id"), "got": _raw_timeout})
+        else:
+            _timeout = _raw_timeout or None
         try:
             result = subprocess.run(argv, cwd=workdir, capture_output=True, text=True,
                                     check=False, timeout=_timeout)
@@ -5141,6 +5186,20 @@ def cmd_task_replan(ctx, args):
         if task.get("status") == "archived":
             raise TaskError("WF_BINDING_MISMATCH", {"reason": "task archived"})
         decision = next(item for item in decisions if decisions_mod.accepts("replan", item.get("choice")))
+        # 同批未核实项处置（2026-12-07）：一次人签同时落档 `verify resolve` 与 replan 决定。
+        # 单独入口仍可用；两处共用 `projection.apply_resolutions`，判据只有一份。
+        resolution_entries = decision.get("resolutions")
+        resolution_records = []
+        if resolution_entries is not None:
+            from . import projection as projection_mod
+
+            resolution_records, resolution_problems = projection_mod.apply_resolutions(
+                task, resolution_entries)
+            if resolution_problems:
+                raise TaskError("WF_SEMANTIC_DECISION",
+                                {"problems": resolution_problems,
+                                 "exits": ["按 problems 修正 resolutions 后重跑（by/quote 必须由人给出）",
+                                           "不改收窄时删掉 resolutions，只提交 replan 决定"]})
         # 决定必须指向本任务：subject 里要出现任务 id，或 object_digest 命中当前规划版本
         subject = decision.get("subject")
         subject_text = ",".join(subject) if isinstance(subject, list) else str(subject or "")
@@ -5206,7 +5265,8 @@ def cmd_task_replan(ctx, args):
         position_=codes.position(scope="task", phase="plan", task_id=task_id),
         next_="重新批准规划（task-approve）后 task-start 再入 Execute",
         facts={"note": "原有批准与检查留历史但当前无效；baseline_head 不变",
-               "curation_declared_none_cleared": cleared_none, },
+               "curation_declared_none_cleared": cleared_none,
+               "resolutions": resolution_records},
     )
 
 
@@ -6062,6 +6122,8 @@ def _direct_check_accept(ctx, args):
     argv = ["--task", task_id, "--decision", draft["facts"]["path"]]
     if args.value("--review-notes"):
         argv += ["--review-notes", args.value("--review-notes")]
+    if args.value("--self-review"):
+        argv += ["--self-review", args.value("--self-review")]
     if args.value("--workspace-exclusion"):
         argv += ["--workspace-exclusion", args.value("--workspace-exclusion")]
     if args.flag("--prepare"):
@@ -6076,6 +6138,15 @@ def _direct_check_accept(ctx, args):
                          "后续 `--finalize` 会自动续用")
         result["facts"] = facts
     return result
+
+
+def _plan_is_light(ctx, task_id):
+    """已批准规划是否为 light：轻量任务的双轴自评可内联一句或省略（设计稿 §1.3）。"""
+    directory = task_dir(ctx.root, task_id) if task_id else None
+    if not directory:
+        return False
+    record = records.load_json(os.path.join(directory, "task.json")) or {}
+    return ((record or {}).get("plan") or {}).get("complexity") == "light"
 
 
 def cmd_task_check(ctx, args):
@@ -6097,22 +6168,32 @@ def cmd_task_check(ctx, args):
         return _direct_check_accept(ctx, args)
     decision_path = args.value("--decision")
     review_notes = _resolve_review_notes(ctx, task_id, args.value("--review-notes"))
+    self_review = args.value("--self-review")
     from . import cli as _cli_mod
     exclusion_file = _cli_mod.resolve_input_path(args.value("--workspace-exclusion"))
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-check requires --task <id>"})
+    if review_notes and self_review:
+        raise TaskError("WF_USAGE_INVALID",
+                        {"reason": "--review-notes 与 --self-review 互斥",
+                         "exits": ["轻量任务用 `--self-review` 内联一句；复杂任务写 notes 文件"]})
     if args.flag("--prepare") and args.flag("--finalize"):
         raise TaskError("WF_USAGE_INVALID",
                         {"reason": "--prepare 与 --finalize 互斥",
                          "exits": ["先 --prepare 跑验证，写好 notes 后再 --finalize --review-notes"]})
-    if args.flag("--finalize") and not review_notes:
+    if args.flag("--finalize") and not review_notes and not self_review and not _plan_is_light(ctx, task_id):
         raise TaskError("WF_USAGE_INVALID",
-                        {"reason": "--finalize requires --review-notes",
-                         "exits": ["用 --review-notes-draft --out 写骨架，填好后带 --review-notes 重跑 --finalize"]})
+                        {"reason": "--finalize requires --review-notes (or --self-review for light tasks)",
+                         "exits": ["用 --review-notes-draft --out 写骨架，填好后带 --review-notes 重跑 --finalize",
+                                   "轻量任务可用 --self-review \"<一句自评>\" 定稿"]})
     if args.flag("--prepare") and review_notes:
         raise TaskError("WF_USAGE_INVALID",
                         {"reason": "--prepare does not consume --review-notes",
                          "exits": ["准备段只跑验证；写好 notes 后用 --finalize --review-notes 定稿"]})
+    if args.flag("--prepare") and self_review:
+        raise TaskError("WF_USAGE_INVALID",
+                        {"reason": "--prepare does not consume --self-review",
+                         "exits": ["准备段只跑验证；定稿时带 --self-review 重跑 --finalize"]})
     if args.flag("--decision-draft"):
         # 人工验证/直接验收的决定里，object_digest 与 content_digest 是机制可算的客观字段
         # （2026-11-30 盲审 2）：只读骨架预填，省掉手抄 SHA-256 的错配。
@@ -6383,7 +6464,8 @@ def cmd_task_check(ctx, args):
         try:
             state = check_mod.run_check_scope(ctx, task, decisions, review_notes,
                                               exclusion_entries=exclusion_entries,
-                                              require_review_notes=not args.flag("--prepare"))
+                                              require_review_notes=not args.flag("--prepare"),
+                                              self_review_text=self_review)
         except check_mod.CheckError as exc:
             raise TaskError(exc.code, exc.facts)
 
@@ -9617,7 +9699,12 @@ def _draft_output_path(ctx, task_id, out):
     if os.path.isabs(out):
         candidate = out
     elif os.path.normpath(out).split(os.sep)[0] == ".wf":
-        candidate = os.path.join(ctx.root, out)
+        rel = os.path.normpath(out).replace("\\", "/").split("/")
+        if rel[:2] == [".wf", ".runtime"] and len(rel) == 3:
+            # S3：裸 `.wf/.runtime/<name>.json` 自动落到本任务子目录，避免跨任务同名草稿互撞。
+            candidate = os.path.join(ctx.root, ".wf", ".runtime", str(task_id), rel[2])
+        else:
+            candidate = os.path.join(ctx.root, out)
     else:
         candidate = os.path.join(path, out)
     root_real = os.path.realpath(ctx.root)
@@ -10120,13 +10207,17 @@ def ensure_releasable(task, root=None):
 def stop_work(ctx, decisions, choice, task_id=None):
     from . import cli, lock
 
-    key = ctx.key()
+    key = ctx.key(required=False)
     if task_id:
         # 显式目标（设计稿 §1.3：绑定只是默认指针，不参与对象选择）。身份歧义下
         # `stop --task <id>` 是唯一不需要换会话的出口。`object_ref` 同时是 WIP 登记
         # 的对象字段，显式分支必须补齐（否则写 WIP 时 UnboundLocalError）。
         object_ref = {"kind": "task", "id": task_id}
     else:
+        if not key:
+            raise TaskError("WF_USAGE_INVALID", {
+                "reason": "stop requires an explicit --task <id>",
+                "exits": ["用 `wf status` 列活动任务，带 `--task <id>` 重跑"]})
         binding = session_mod.load_binding(ctx.root, key)
         if not binding:
             raise TaskError("WF_BINDING_MISMATCH", {"reason": "no binding"})

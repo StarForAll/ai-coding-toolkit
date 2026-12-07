@@ -134,14 +134,14 @@ rec("A1d 符合前像 → 应用", "内容变为 mine", open(target).read(), ope
 sess = {"provider": "host", "identity": {"host_id": "dsh"}}
 rec("A7 平台在册放行", "None", wf_session.check_platforms(["dsh"], sess)[0],
     wf_session.check_platforms(["dsh"], sess)[0] is None)
-rec("A7b 宿主不在平台里被拒", "WF_IDENTITY_UNRESOLVED",
+rec("A7b 平台在册不再是写前置", "None",
     wf_session.check_platforms(["codex"], sess)[0],
-    wf_session.check_platforms(["codex"], sess)[0] == "WF_IDENTITY_UNRESOLVED")
+    wf_session.check_platforms(["codex"], sess)[0] is None)
 check_code, _check_facts = wf_session.check_platforms(["codex"], sess)
 _status_rc, status_payload, _ = wfdrive.run(["status", "--json"], None, "sess-A7c", show=False)
 rec("A7c 只读诊断不依赖平台判定", "平台判定拒绝 codex、status 仍只读成功",
     f"check={check_code} status_rc={_status_rc} code={(status_payload or {}).get('code')}",
-    check_code == "WF_IDENTITY_UNRESOLVED" and _status_rc == 0
+    check_code is None and _status_rc == 0
     and (status_payload or {}).get("code") == "WF_OK")
 
 # ---- 其他 agent 6：恢复分支按多路径解析授权 ----

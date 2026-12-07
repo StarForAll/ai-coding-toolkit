@@ -97,11 +97,13 @@ rec("B4-1（作者侧）d 档在实现稿登记为已交付（不是「已知边
 # 会话写权/写者父动作退役后，创建意图在本会话侧车；"无绑定 + 残留 writer.action"的现场
 # 不再存在。实例一致性由 bind/task-new 的 write_scope 与实例标识核验覆盖（见 r71/p5_v1）。
 
-# ---- 其他 agent 4：bind 先落意图，中断后可续做 ----
+# ---- 其他 agent 4：S1b bind 只写非权威提示 ----
 src = open(wf_cli.__file__, encoding="utf-8").read()
-rec("A4 bind 有恢复入口", "含 _resume_bind", "_resume_bind" in src, "_resume_bind" in src)
-rec("A4b bind 意图先于绑定写入", "mutate 里写绑定",
-    "_write_binding" in src, "_write_binding" in src)
+rec("A4 bind 只写 last-object 提示", "含 last-object.json 与 authoritative",
+    "last-object.json" in src and "authoritative" in src,
+    "last-object.json" in src and "authoritative" in src)
+rec("A4b bind 不再写 session-bindings", "不含 save_binding 调用",
+    "save_binding" in src, "save_binding" not in src)
 
 json.dump(results, open(wfdrive.temp("r84_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

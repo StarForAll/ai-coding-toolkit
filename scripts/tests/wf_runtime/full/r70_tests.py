@@ -91,7 +91,11 @@ def run_uninstall(target, mutator=None):
         [("请输入预览指纹确认", reply, mutator)])
 
 def first_asset(target):
-    for base, _dirs, files in os.walk(os.path.join(target, ".wf")):
+    """取一个**可卸载的发行资产**：优先 .wf/bin/wf.py，避免命中 .wf/install 的保留记录。"""
+    preferred = os.path.join(target, ".wf/bin/wf.py")
+    if os.path.isfile(preferred):
+        return preferred
+    for base, _dirs, files in os.walk(os.path.join(target, ".wf/bin")):
         for name in sorted(files):
             return os.path.join(base, name)
     return None

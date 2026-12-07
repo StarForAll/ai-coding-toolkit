@@ -421,6 +421,18 @@ def cli(project, args, sid="sess-R", inputs=None, instance_id=None, host_id="dsh
     if instance_id is None:
         instance_id = binding_instance(project, sid)
 
+    # S1：显式 --task/--run/task-new 的夹具调用不重放旧会话身份——展示/绑定断言看到的是
+    # 本对象，而不是被旧绑定抢占的 identity（定义/实例等无对象命令仍按宿主通道）。
+    # `run` 推进阶段需要宿主/信封身份（游标/步骤结果归属）；只有 `run create` 与显式任务对象
+    # 不重放旧会话身份。
+    _run_advance = (args[:2] == ["run", "advance"] or (args and args[0] == "run"
+                                                       and "--run" in args
+                                                       and args[1:2] != ["create"]))
+    has_object = (((("--task" in args) and args[0] != "review-context")
+                   or (args and args[0] == "task-new")))
+    if use_envelope and has_object and not _run_advance:
+        use_envelope = False
+
     envelope = {"session": {"provider": "host",
                             "identity": {"host_id": host_id, "session_id": sid},
                             "instance_id": instance_id,
@@ -462,7 +474,8 @@ AXES_PASS = {"standard": {"conclusion": "pass", "basis": "b"},
              "requirement": {"conclusion": "pass", "basis": "b"}}
 
 
-def write_notes(project, path, body=None, sid="sess-R", inputs=None, exclusion=None):
+def write_notes(project, path, body=None, sid="sess-R", inputs=None, exclusion=None,
+                task_id=None):
     """按**当前检查锚点**写双轴结论文件并返回路径（每次 Check 前重写）。
 
     结论绑定整份检查锚点（内容 + 规划版本 + 验收 + spec 版本 + 基线/配置）：骨架由
@@ -475,11 +488,17 @@ def write_notes(project, path, body=None, sid="sess-R", inputs=None, exclusion=N
     _rc, status = H.cli(project, ["status", "--json", "--short"], sid=sid, inputs=inputs)
     facts = (status or {}).get("facts") or {}
     semantic = facts.get("binding") or {}
-    task_id = ((facts.get("task") or {}).get("id")
+    task_id = (task_id
+               or (facts.get("task") or {}).get("id")
                or ((semantic.get("object") or {}).get("id")
                    if (semantic.get("object") or {}).get("kind") == "task" else None))
     if not task_id:
-        raise Precondition(f"write_notes: {sid} 未绑定任务（{path}）")
+        # S1：没有默认指针时，只有“唯一活动任务”才可无歧义推断；多任务必须显式传。
+        active = facts.get("active_tasks") or []
+        if len(active) == 1:
+            task_id = active[0].get("id")
+    if not task_id:
+        raise Precondition(f"write_notes: {sid} 未绑定任务且无法唯一推断（{path}）")
     draft_args = ["task-check", "--task", task_id, "--review-notes-draft", "--json"]
     if exclusion:
         draft_args += ["--workspace-exclusion", exclusion]

@@ -40,9 +40,9 @@ class DraftOutputPathTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_dot_wf_prefix_resolves_against_project_root(self):
-        """`.wf/…` 是项目级根：草稿落到项目运行态，不进任务目录、不随记录提交。"""
+        """S3：裸 `.wf/.runtime/<name>` 自动落到本任务子目录。"""
         path = tasks._draft_output_path(self.ctx, self.task_id, ".wf/.runtime/finish.json")
-        self.assertEqual(Path(path), self.root / ".wf/.runtime/finish.json")
+        self.assertEqual(Path(path), self.root / ".wf/.runtime" / self.task_id / "finish.json")
         self.assertFalse(path.startswith(str(self.task_dir) + os.sep))
 
     def test_plain_relative_resolves_against_task_dir(self):

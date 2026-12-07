@@ -79,12 +79,12 @@ def check():
     rc, payload = run(["run", "advance", "--run", run_id])
     task_id = ((payload or {}).get("facts") or {}).get("task")
     if rc != 0 or not task_id:
-        raise H.Precondition(f"advance 未建任务：{(payload or {}).get('code')}")
+        raise H.Precondition(f"advance 未建任务：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
 
     run_path = os.path.join(project, ".wf/workflow-runs", f"{run_id}.json")
     before = json.load(open(run_path, encoding="utf-8"))
     problems = []
-    rc, payload = run(["gate", "--due", "before_execute"])
+    rc, payload = run(["gate", "--due", "before_execute", "--run", run_id])
     facts = (payload or {}).get("facts") or {}
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         problems.append(f"实例 gate 不可用：rc={rc} code={(payload or {}).get('code')}")

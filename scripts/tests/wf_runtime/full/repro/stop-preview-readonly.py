@@ -36,7 +36,7 @@ def check():
     writer_before = open(os.path.join(project, ".wf/writer.json"), "rb").read()
     problems = []
 
-    rc, payload = H.cli(project, ["stop", "--decision", decision, "--preview", "--json"], sid=SID,
+    rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", decision, "--preview", "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         problems.append(f"预览失败：{(payload or {}).get('code')}")
@@ -55,7 +55,7 @@ def check():
         raise H.TargetFailure("；".join(problems))
 
     # 预览之后，正式收工仍可执行
-    rc, payload = H.cli(project, ["stop", "--decision", decision, "--json"], sid=SID,
+    rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", decision, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         raise H.TargetFailure(f"预览后正式收工失败：{(payload or {}).get('code')}")

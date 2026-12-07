@@ -1,7 +1,7 @@
-"""已绑定会话的 `--task` 缺省：入口按绑定对象补齐，显式值仍优先（P2）。
+"""S1：写命令必须显式 `--task`，绑定不再补默认对象（2026-12-07）。
 
-防的失败：会话已绑定唯一任务，每条命令仍要重复传 32 位 id；AI 在长命令里抄错或
-漏传。缺省只对登记了 `--task` 的命令生效，且不改变绑定/写权核验。
+旧行为（绑定唯一任务时自动补 `--task`）已撤销：默认指针是跨聊天串对象的来源。
+现在绑定只作非权威提示；缺 `--task` 即用法错误，显式值原样传入。
 """
 
 import sys
@@ -44,16 +44,18 @@ class TaskDefaultTest(unittest.TestCase):
         cli.COMMANDS["task-pause"] = self._original
         cli.COMMANDS["authorize"] = self._original_authorize
 
-    def test_bound_task_is_injected(self):
-        payload = cli.dispatch(self.ctx, ["task-pause", "--reason", "休息"])
-        self.assertEqual(payload["code"], "WF_OK")
-        self.assertEqual(self.seen, "t-bound")
+    def test_bound_task_is_not_injected(self):
+        with self.assertRaises(cli.CliError) as caught:
+            cli.dispatch(self.ctx, ["task-pause", "--reason", "休息"])
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
+        self.assertIsNone(self.seen)
 
     def test_explicit_task_wins(self):
-        cli.dispatch(self.ctx, ["task-pause", "--task", "t-other", "--reason", "休息"])
+        payload = cli.dispatch(self.ctx, ["task-pause", "--task", "t-other", "--reason", "休息"])
+        self.assertEqual(payload["code"], "WF_OK")
         self.assertEqual(self.seen, "t-other")
 
-    def test_default_task_keeps_subcommand_position(self):
+    def test_explicit_task_keeps_subcommand_position(self):
         seen = {}
 
         def stub(ctx, args):
@@ -62,14 +64,16 @@ class TaskDefaultTest(unittest.TestCase):
             return {"code": "WF_OK", "facts": {}}
 
         cli.COMMANDS["authorize"] = stub
-        cli.dispatch(self.ctx, ["authorize", "record"])
+        cli.dispatch(self.ctx, ["authorize", "record", "--task", "t-bound"])
         self.assertEqual(seen["positional"][0], "record")
         self.assertEqual(seen["task"], "t-bound")
 
     def test_no_binding_does_not_invent_task(self):
         records.write_json(self.root / ".wf" / "session-bindings" / f"{self.key}.json",
                            {"session_key": self.key, "object": {}})
-        cli.dispatch(self.ctx, ["task-pause", "--reason", "休息"])
+        with self.assertRaises(cli.CliError) as caught:
+            cli.dispatch(self.ctx, ["task-pause", "--reason", "休息"])
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
         self.assertIsNone(self.seen)
 
 

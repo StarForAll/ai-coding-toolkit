@@ -73,22 +73,11 @@ class MatchedCurationTest(unittest.TestCase):
     def test_wildcard_surface_is_deferred(self):
         self.assertEqual(tasks.matched_curation_entries(self.ctx, self._task(("src/**",))), [])
 
-    def test_auto_entry_satisfies_curation_but_still_needs_a_read(self):
+    def test_auto_entry_satisfies_curation_and_read_is_guidance(self):
         task = self._task()
         paths = [entry["path"] for entry in tasks.matched_curation_entries(self.ctx, task)]
         state = tasks.spec_read_state(self.ctx, task, extra_curated=paths)
-        self.assertFalse(state["complete"])
-        self.assertEqual([item["reason"] for item in state["missing"]],
-                         ["not read in this session"])
-        # 写入本会话读回执后，同一状态变 complete —— 策展不再需要单独一条命令
-        side = self.root / ".wf/.runtime/spec-reads/sess-spec.json"
-        side.parent.mkdir(parents=True)
-        side.write_text(json.dumps({"specs": [{
-            "path": ".wf/spec/rules/a.md",
-            "digest": records.file_digest(str(self.root / ".wf/spec/rules/a.md")),
-            "complete": True,
-        }]}), encoding="utf-8")
-        state = tasks.spec_read_state(self.ctx, task, extra_curated=paths)
+        # S3：curation 已满足；本会话读没读不再阻断（读是指引）。
         self.assertTrue(state["complete"], state)
 
 

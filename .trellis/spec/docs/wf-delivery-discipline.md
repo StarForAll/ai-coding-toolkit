@@ -1421,3 +1421,123 @@ for run, path in runs_mod.iter_runs(root):
         continue
     run_id = str(run.get("id") or os.path.basename(path)[:-5])
 ```
+
+## 19. S1 显式对象契约（2026-12-07，`12-07-wf-explicit-object`）
+
+**Trigger**：修改 wf 的对象选择、会话身份、`enable`/`bind`、默认 `--task` 或相关 skill/help。
+
+**Contract**：
+
+- 写命令必须显式 `--task <id>`（实例用 `--run <id>`）；`dispatch` 的 `EXPLICIT_TASK_COMMANDS` 缺 `--task` 直接 `WF_USAGE_INVALID`。`_can_default_task` 恒为 `False`，绑定不再补默认。
+- `task-new` 不需要 `enable`：stateless `project` 会话；返回新 id。`status` 无 `--task` 时输出 `facts.active_tasks`，`next` 指向“带 --task / task-new”，不指向 enable。
+- `Context.session()` 的顺序是 **stateless（有 --task/--run 或 task-new）→ 显式信封 → 自动身份**；显式对象优先，旧 activation 不再阻断。
+- `require_activation` 对 `source=="stateless"` 返回合成 activation；旧 `enable`/信封只影响旧会话。
+- `session.load_binding` 对 `task:<id>`/`run:<id>` 返回合成指针；真实绑定文件仍优先。合成指针不参与写入许可。
+- `bind` 只写非权威提示；旧 `session-bindings`/attachments/anchors 只读。
+- `tasks._load_or_fail` 在 `task_id` 为空时给 `WF_USAGE_INVALID`，不再落到 `WF_TARGET_COLLISION`；`stop_work` 无显式 task 且无旧 key 时同样给用法错误。
+- `check_platforms` 对 `source in ("auto","stateless")` 放行；stateless 不是人批准证明。
+
+**必测断言**：
+
+- `scripts/tests/wf_runtime/test_explicit_object.py`：stateless key/binding、task-new project、显式 task 必填、默认不注入。
+- `test_task_default.py`：绑定存在也不注入；显式 task 原样传入。
+- `test_inflight_reuse_guard.py`：写命令一律显式 task；只读命令不被误拦。
+- 端到端 smoke：无 enable `task-new` → WF_OK；`task-pause --task` → WF_OK；缺 `--task` → `WF_USAGE_INVALID`；`status` 列 active_tasks。
+
+**边界**：S1b 删除身份机器时，行为契约不变；旧记录读取路径保留。S1a 期间 `run`/`definition` 仍走旧身份，不得据此宣称全部命令无 enable。
+
+### 19.1 S1 显式对象的只读入口（2026-12-07 收口补充）
+
+- `status --task <id>`、`gate --task|--run` 是显式对象的只读入口；无对象时 `status` 列 `active_tasks`，`gate` 报 `bound:false`，均不是错误。
+- `spec --file` 是纯读取，不要求会话身份；只有存在 `--task`/会话 key 时才写读取回执。读取回执缺失不得由“无 key”伪装成“已读”。
+- `bind` 的 `runtime` 侧车按 `run:<id>`/`task:<id>` 记录（stateless）；绑定刷新与首次绑定必须返回同一 `inherited_wip` 事实。
+
+### 19.2 S1b 身份机器删除（2026-12-07）
+
+- 唯一对象来源是命令行 `--task/--run`；`session-bindings` 只读为历史，`bind` 只写 `.wf/.runtime/last-object.json`（`authoritative:false`）。
+- `enable` 是 doctor：只读 Trellis/平台事实，不写 activation/附件/路由；平台未在册不再是写前置。
+- `identity_store.py`、anchors/attachments/host-map、`inflight_reuse` 写入歧义、`WF_HOST_ENVELOPE` 身份注入已删除；`.wf-lock` 的进程根三值（Probe/state_of_root）保留，仅用于锁死判定。
+- 审查 claim 仍按 `(task,round,agent)` 落在材料目录，不按 session key。
+
+## 20. S3/S4 契约（2026-12-07，`12-07-wf-reduction-contract`）
+
+**Trigger**：修改 `task-check` 的双轴输入、`authorize` 记录形态、`identity_path` 配置键、审查报告协议，或设计稿/机制稿/实现稿的审查/对象语义。
+
+**Contract**：
+
+- **双轴分级（设计稿 §1.3）**：`plan.complexity=="complex"` → `task-check` 必须有 `--review-notes`（缺 `WF_RECORD_INVALID`；传 `--self-review` 直接 `WF_USAGE_INVALID`）。
+  `complexity=="light"` → 不要求 notes：`--self-review "<一句>"` 合成两轴 `pass`+basis，记 `internal_review.mode="inline"`；都不给记 `{"mode":"not_required","complexity":"light"}`，`validate_check_result` 与 Check 结果均接受。未知/缺省 complexity 仍按严格（要求 notes）。
+  `--review-notes` 与 `--self-review` 互斥；`--prepare` 两者都不消费（定稿时给）。
+- **授权最小记录**：`authorize record` 成功后向 `task.json` 追加 `authorizations[]`；条目字段严格 `action/paths/content_digest/quote/at/by`，值取**脱敏副本**（`authorize.minimal_entry()`），不取人的原始决定。授权原件 `authorization-<action>.json` 仍是审计凭证；`authorize show` 的 facts 增 `entries`。
+- **`identity_path` 已删除**：`protocol/thresholds.json`、`config.DEFAULTS`、`value_of`、`Context.identity_path` 均无该键；旧配置含它时按未知键忽略，不报错。
+- **最小审查报告**：`<!-- wf-review:v1 task/round/check/anchor/agent/verdict -->` + findings（id/severity/statement/evidence）。`review-context --minimal` 生成；`review-import` 对最小报告跳过材料身份/assertion_ref；`wf-review-min-v1` 归一成内部五轴视图。旧五轴报告与 `materials_identity` 只读兼容，不作为新报告要求。单 reviewer：`review-decide --single-reviewer-acceptance --quote --source` 一次记录。
+- **文档同步**：定义名 `显式对象选择`/`最近对象提示`/`对象定位缓存`/`对象内定位` 与索引表、机制稿二值场景映射、§0.1 输入摘要必须同批更新；`validate-wf-design.py` 全绿。
+
+**必测断言**：
+
+- `scripts/tests/wf_runtime/test_check_light_review.py`：light 无 notes 不阻断、内联记录、复杂仍拒、未知复杂度严格、互斥、finish 门禁口径。
+- `scripts/tests/wf_review/test_authorization.py::MinimalTaskRecordEntryTest`：六字段、敏感字段不泄漏。
+- `scripts/tests/wf_protocol/test_invariants.py`：阈值表/设计文档机器事实与 protocol 一致（`identity_path` 已删）。
+- 文档闸门：`validate-wf-design.py`、`check-doc-refs.py`、`validate-skills.sh`。
+
+**边界**：`materials_identity` 状态机与 `--register-only` 仍存在，只服务旧报告路径；删除属后续发行窗口。`verify resolve` 仍是独立命令，未并入 replan/approve。
+
+## 21. 对象/审查/未核实项的最终契约（2026-12-07 第二轮复核）
+
+**Trigger**：修改 `session()` 的对象解析、`definition`/`run create`、审查报告协议、`resolutions` 或材料身份路径。
+
+**Contract**：
+
+- **对象解析**：`_stateless_object()` 依次取 `--task` → `--run` → `task-new`/`definition`/`run create` 的 `project` 键；其余无对象命令返回 None，`session(required=False)` 返回 None，读命令（`status` 等）据此列活动任务而不报身份错误。`EXPLICIT_CONTEXT_COMMANDS` 只保留 `review-context`（无 `--as` 时回退旧信封署名）。
+- **`definition`/`run create`**：以 `project` 键运行，不需要信封/enable/绑定；`run create` 仍写一条 legacy 绑定提示（`session-bindings/project.json`），非权威、不参与判定。
+- **审查协议**：当前 = 最小报告（`wf-review:v1` 头 + findings）；旧协议（`wf-review-v1` JSON 块）只读兼容。最小报告不声明 `materials.identity`，但导入时按本轮材料登记 `unbound` 身份，判定仍核材料变化（变了即 `materials_stale`）。
+- **人数**：默认两个异种 reviewer；只有一个时 `--single-reviewer-acceptance --quote --source` 一次人签后产生判定。代码门禁仍是“两份或一份 + 接受记录”，文档不得写“一份无需接受”。
+- **未核实项处置**：`projection.apply_resolutions(task, entries)` 是唯一实现；`verify resolve` 与 `task-replan`/`task-approve` 决定的 `resolutions[]` 共用。每条必须 `by=human:<来源>` + `quote`；`narrow` 四项缺一即拒，`failed` 项不能收窄。机械修订决定不接受 `resolutions`。
+- **不得用 `if False` 禁用既有守卫**：需要按协议区分时加显式条件（如 `not minimal`/`unbound`），并在文档写明；禁用等于静默放宽门禁。
+
+**必测断言**：
+
+- `test_review_minimal.py::test_minimal_report_is_not_required_to_declare_materials`。
+- `test_verify_resolve.py::ApplyResolutionsTest`（人签缺失、合法落档、failed 拒、非数组拒）。
+- `test_explicit_object.py`（stateless 对象键）。
+- 全量 runner 的 `definition-static-check`、`run-create-once`、`prepare-authorization`。
+
+**边界**：`materials_identity` 状态机与 `--register-only` 是旧报告兼容路径，不是当前协议；S5 维护面收敛按 PRD R6 后置。
+
+## 22. 交接与状态 next（2026-12-07）
+
+**Trigger**：修改 `status` 的 `next` 路由、`handover_next_text` 或 `_run_next_text`。
+
+**Contract**：
+
+- 旧 handover 记录只进 facts：`handover`、`handover_for_me`、`legacy_handover_hint`；**不参与 `next` 链**。`_run_next_text(facts, task_facts, approved=None)` 不再接受 handover 参数，实例下一步只按游标/暂停/终态给。
+- `--short` 与完整视图同一口径：都带 `legacy_handover_hint`，都不让 handover 抢 `next`。
+- 回归：`test_bootstrap_gate_and_status_next.py::HandoverDoesNotHijackNextTest`（完整视图）与 `test_states_contract.py::test_handover_does_not_suppress_run_next`（实例视图）。
+
+## 23. 维护标记与锁生命周期（S5，2026-12-07）
+
+**Trigger**：修改 `install.py`/`repair.py`/`uninstall.py` 的维护持有、`.wf/writer.json` 维护字段、`.wf/.runtime/maintenance.json` 或 `.wf-lock` 生命周期。
+
+**Contract**：
+
+- **唯一持有事实**：`.wf/.runtime/maintenance.json`，字段 `{schema_version, operation, kind, preview_digest, head_before, scope, started_at, pid, boot_id, status}`。不再写 `generation/holder/checkpoint`。
+- **获取**：锁内 `maintenance_acquire()`。活动标记（同 boot_id 且 PID 存活）⇒ `WF_WRITER_BUSY`；中断标记（PID 消失/换 boot）⇒ `WF_WRITER_BUSY` + `facts.maintenance_pending=true`，不自动清理。`allow_interrupted=True` 只给“同一条命令重跑即续做”的入口（install/upgrade/uninstall），沿用原 operation 并刷新 pid/boot_id。
+- **释放**：先追加 `.wf/install/maintenance.jsonl` 回执，再删除标记；删除失败保留 `status=aborting` 事实。
+- **旧 writer**：`state/generation/holder/checkpoint/maintenance_results` 只读；成功后一次性把旧 state 清成 `idle`（不改 generation），新记录不写这些字段。
+- **回执读取**：`wflib.writer.load()` 按 `operation` 合并 journal 与旧 `maintenance_results`，journal 优先。
+- **锁生命周期**：正常维护只创建不删除；uninstall 在确认无活动标记且无持锁进程后删除 `.wf-lock`，回执记 `lock_removed`；损坏锁按 facts 核对，不自动覆盖/删除。
+- **三入口源块一致**：维护标记算法在 install/repair/uninstall 各复制一份，必须逐字一致；`test_maintenance_marker.py` 比对 `# --- 维护标记` 到 `# --- 维护标记结束 ---` 的源块。
+
+**必测断言**：
+
+- `test_maintenance_marker.py`：源块一致、取得/释放、活动忙、中断 pending 不清、显式续做、非法标记拒。
+- `test_w3_hooks_sync.py`：首装回执读 journal（不再读 writer）。
+- `test_review5_mechanisms.py`：旧 writer recovering 重入成功、旧 state 清 idle、代次不变。
+- `test_release_maintenance.py`：真实入口恢复链。
+- 全量 runner：`install/repair/uninstall` 相关 repro 与 85 例。
+
+**Wrong vs Correct**：
+
+- Wrong：PID 消失就直接删标记/当空闲。Correct：保留标记并报 `maintenance_pending`，由人续做或终止。
+- Wrong：维护成功继续递增 `generation`/写 `checkpoint`。Correct：只写 journal 回执，旧字段只读。
+- Wrong：uninstall 无条件删 `.wf-lock`。Correct：确认无活动标记且当前持锁才删，失败保留并报告。

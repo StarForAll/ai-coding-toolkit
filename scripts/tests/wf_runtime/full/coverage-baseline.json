@@ -11,20 +11,15 @@
       "task-replace-binding",
       "task-replace-preview",
       "task-rework",
-      "task-rework-handover",
       "transfer-target-task-field"
     ],
     "identity": [
-      "auto-identity-gates",
-      "auto-identity-zero-input",
       "bind-instance-mismatch",
       "bind-run",
       "envelope-cache-and-short",
       "executor-approval-chain",
       "executor-project-key-unusable",
       "git-readiness-no-head",
-      "host-session-channel",
-      "identity-platform-fact",
       "ready-view",
       "reason-code-table"
     ],
@@ -85,20 +80,6 @@
       "candidate_clean": "<missing>",
       "groups": [
         "archive"
-      ],
-      "metadata": false
-    },
-    "auto-identity-gates": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
-      "metadata": false
-    },
-    "auto-identity-zero-input": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
       ],
       "metadata": false
     },
@@ -182,11 +163,6 @@
       "groups": [],
       "metadata": false
     },
-    "enable-disabled-branch": {
-      "candidate_clean": "<missing>",
-      "groups": [],
-      "metadata": false
-    },
     "envelope-cache-and-short": {
       "candidate_clean": "<missing>",
       "groups": [
@@ -245,20 +221,6 @@
     "history-anchor-unreachable": {
       "candidate_clean": "<missing>",
       "groups": [],
-      "metadata": false
-    },
-    "host-session-channel": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
-      "metadata": false
-    },
-    "identity-platform-fact": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
       "metadata": false
     },
     "inspect-declares-omitted": {

@@ -92,7 +92,7 @@ def check():
                         sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:
         raise H.TargetFailure(f"机械修订失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
-    rc, status = H.cli(project, ["status", "--json"], sid=SID)
+    rc, status = H.cli(project, ["status", "--task", task_id, "--json"], sid=SID)
     normalized = (((status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
     rc, draft = H.cli(project, ["task-check", "--task", task_id, "--decision-draft", "--json"], sid=SID)
     version = ((draft or {}).get("facts") or {}).get("plan_version")

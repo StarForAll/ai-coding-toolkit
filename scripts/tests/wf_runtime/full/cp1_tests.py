@@ -38,7 +38,7 @@ def dec(subject, choice, digest="sha256:" + "0" * 64, source="human (test)", **e
 
 def content_digest(task_id, generation, sid):
     """人判决定必须绑定"人看到的交付内容"（`content_digest`）；这里按公开面取当前值。"""
-    rc, payload, _out = wf(["status", "--json"], {"generation": generation}, sid)
+    rc, payload, _out = wf(["status", "--task", task_id, "--json"], {"generation": generation}, sid)
     return ((payload or {}).get("facts") or {}).get("delivery", {}).get("content_digest")
 
 
@@ -94,11 +94,12 @@ def release(task_id, gen, sid):
 PASS_NOTES = wfdrive.temp("cp1_notes_pass.json")
 
 
-def pass_notes(sid):
+def pass_notes(sid, task_id=None):
     """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
     return wfdrive.write_notes(PASS_NOTES,
                                {"standard": {"conclusion": "pass", "basis": "单文件"},
-                                "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, sid=sid)
+                                "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
+                               sid=sid, task_id=task_id)
 
 clean()
 # ---------------- T1 / A5：开工回执类型 ----------------
@@ -153,18 +154,18 @@ task3, gen3, dir3, d3 = new_task("CP1 A10 锚点绑定", ["src/a10.txt"],
 approve(task3, d3, gen3, sid)
 open(os.path.join(F, "src/a10.txt"), "w").write("a10\n")
 start(task3, gen3, sid)
-rc, payload, out = check(task3, gen3, sid, pass_notes(sid))
+rc, payload, out = check(task3, gen3, sid, pass_notes(sid, task3))
 rec("A10 无 Decision 的 manual", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 wrong = decision_file(wfdrive.temp("cp1_a10_wrong.json"), [dec("m1", "approve", d3), dec("a1", "passed", d3)])
-rc, payload, out = check(task3, gen3, sid, pass_notes(sid), wrong)
+rc, payload, out = check(task3, gen3, sid, pass_notes(sid, task3), wrong)
 rec("A10 choice 非枚举不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 cd10 = content_digest(task3, gen3, sid)
 right = decision_file(wfdrive.temp("cp1_a10_right.json"),
                       [dec("m1", "passed", d3, content_digest=cd10),
                        dec("a1", "passed", d3, content_digest=cd10)])
-rc, payload, out = check(task3, gen3, sid, pass_notes(sid), right)
+rc, payload, out = check(task3, gen3, sid, pass_notes(sid, task3), right)
 ok = rc == 0
 record = json.load(open(os.path.join(dir3, "task.json")))
 cmds = record["check"]["commands"] if record.get("check") else []
@@ -186,7 +187,7 @@ task4, gen4, dir4, d4 = new_task("CP1 A11 扫描前后", ["src/a11.txt"],
 approve(task4, d4, gen4, sid)
 open(os.path.join(F, "src/a11.txt"), "w").write("a11\n")
 start(task4, gen4, sid)
-rc, payload, out = check(task4, gen4, sid, pass_notes(sid))
+rc, payload, out = check(task4, gen4, sid, pass_notes(sid, task4))
 rec("A11 检查期间对象变化", "WF_CHECK_STALE", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_STALE")
 release(task4, gen4, sid)
@@ -203,7 +204,7 @@ task5, gen5, dir5, d5 = new_task("CP1 A12 finish 解析", ["src/a12.txt"],
 approve(task5, d5, gen5, sid)
 open(os.path.join(F, "src/a12.txt"), "w").write("a12\n")
 start(task5, gen5, sid)
-rc, payload, out = check(task5, gen5, sid, pass_notes(sid))
+rc, payload, out = check(task5, gen5, sid, pass_notes(sid, task5))
 rec("A12 finish 必需项在 Check 即执行（R11）", "WF_CHECK_FAILED（命令不可执行）",
     (payload or {}).get("code"), (payload or {}).get("code") == "WF_CHECK_FAILED")
 rec("A12 归档前不得以未执行项通过", "非 WF_OK",
@@ -224,7 +225,7 @@ record["plan"]["complexity_reasons"] = [{"downgrade": True, "reason": "缩范围
 json.dump(record, open(os.path.join(dir6, "task.json"), "w"), ensure_ascii=False)
 open(os.path.join(F, "src/a18.txt"), "w").write("a18\n")
 start(task6, gen6, sid)
-check(task6, gen6, sid, pass_notes(sid))
+check(task6, gen6, sid, pass_notes(sid, task6))
 wf(["task-knowledge", "--task", task6, "--decision", "no-update", "--json"], {"generation": gen6}, sid)
 rc, payload, out = wf(["archive", "--task", task6, "--decision",
                        decision_file(wfdrive.temp("cp1_a18_archive.json"), [dec(f"finish {task6}", "finish", d6),
@@ -247,7 +248,7 @@ start(task7, gen7, sid)
 # A21（交接前置）随会话写权/交接协议退役：换手走 `bind --takeover`，不再要求先保存进度或交换 key。
 
 # ---------------- T8 / A22：收工判定 ----------------
-rc, payload, out = wf(["stop", "--decision",
+rc, payload, out = wf(["stop", "--task", task7, "--decision",
                        decision_file(wfdrive.temp("cp1_a22_keep.json"), [dec("src/a21.txt,docs/other.txt", "keep", d7)]),
                        "--json"], {"generation": gen7}, sid)
 rec("A22 keep 含范围外路径", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
@@ -262,7 +263,7 @@ task7b, gen7b, dir7b, d7b = new_task("CP1 A22 commit 覆盖", ["src/a22.txt"],
 approve(task7b, d7b, gen7b, "sess-M7b")
 open(os.path.join(F, "src/a22.txt"), "w").write("a22\n")
 start(task7b, gen7b, "sess-M7b")
-rc, payload, out = wf(["stop", "--decision",
+rc, payload, out = wf(["stop", "--task", task7b, "--decision",
                        decision_file(wfdrive.temp("cp1_a22_commit.json"), [dec("src/a22.txt,src/a22-extra.txt", "commit", d7b),
                                                                   dec("src/a22.txt", "commit", d7b)]),
                        "--json"], {"generation": gen7b}, "sess-M7b")
@@ -278,7 +279,7 @@ task7c, gen7c, dir7c, d7c = new_task("CP1 A22 transfer", ["src/a22b.txt"],
 approve(task7c, d7c, gen7c, "sess-M7c")
 open(os.path.join(F, "src/a22b.txt"), "w").write("a22b\n")
 start(task7c, gen7c, "sess-M7c")
-rc, payload, out = wf(["stop", "--decision",
+rc, payload, out = wf(["stop", "--task", task7c, "--decision",
                        decision_file(wfdrive.temp("cp1_a22_transfer.json"), [dec("src/a22b.txt", "transfer", d7c)]),
                        "--json"], {"generation": gen7c}, "sess-M7c")
 rec("A22 transfer 承接对象不存在", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),

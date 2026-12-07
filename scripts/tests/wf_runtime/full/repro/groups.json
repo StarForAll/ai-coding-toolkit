@@ -37,7 +37,6 @@
       "task-replace",
       "task-replace-preview",
       "task-rework",
-      "task-rework-handover",
       "maintenance-disposition-s1",
       "transfer-target-task-field",
       "project-key-archived-evidence",
@@ -45,18 +44,14 @@
       "task-replace-binding"
     ],
     "identity": [
-      "auto-identity-gates",
-      "auto-identity-zero-input",
       "bind-instance-mismatch",
       "bind-run",
       "envelope-cache-and-short",
       "executor-approval-chain",
       "executor-project-key-unusable",
       "git-readiness-no-head",
-      "identity-platform-fact",
       "ready-view",
-      "reason-code-table",
-      "host-session-channel"
+      "reason-code-table"
     ],
     "writer": [
       "stop-preview-readonly",

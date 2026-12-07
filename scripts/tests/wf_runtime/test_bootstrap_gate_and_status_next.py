@@ -317,5 +317,32 @@ class HandoverNextTextTest(unittest.TestCase):
         self.assertFalse(for_me)
         self.assertIsNone(text)
 
+class HandoverDoesNotHijackNextTest(unittest.TestCase):
+    """设计稿 §4.4：handover 只进 facts，不抢 next（2026-12-07 复核）。"""
+
+    def test_handover_hint_is_a_fact_not_next(self):
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+        record = {"state": "recovering", "holder": None, "checkpoint": None,
+                  "handover": {"from": "initiator-key",
+                               "receiver_session_key": "receiver-key",
+                               "object_or_preparation": {"kind": "task", "id": "t-1"},
+                               "invalidated_generation": 3}}
+        ctx = cli.Context(root, ["status"])
+        ctx.command = "status"
+        args = cli.Args(["status"])
+        with mock.patch.object(cli, "_check_layout", return_value=None), \
+             mock.patch.object(ctx, "writer", return_value=record), \
+             mock.patch.object(ctx, "key", return_value="receiver-key"), \
+             mock.patch.object(ctx, "session", return_value=None), \
+             mock.patch.object(tasks, "startup_check", return_value={}), \
+             mock.patch.object(protocol, "states") as states:
+            states.return_value.next_for.return_value = "按位置表的下一步"
+            result = cli.cmd_status(ctx, args)
+        self.assertEqual(result["next"], "按位置表的下一步")
+        self.assertIn("legacy_handover_hint", result["facts"])
+        self.assertNotIn("bind --task", result["next"])
+
+
 if __name__ == "__main__":
     unittest.main()

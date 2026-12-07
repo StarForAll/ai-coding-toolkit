@@ -13,6 +13,8 @@ from .paths import join
 
 REPORT_MARKER = "<!-- wf-review-report:v1 -->"
 PROTOCOL = "wf-review-v1"
+MINIMAL_PROTOCOL = "wf-review-min-v1"
+MINIMAL_MAIN = "wf-main-min-v1"
 REVIEW_FOCUS = "范围、验收、契约/spec、跨层回归、可测性"
 
 # 2026-11-07：身份由**文件名** `review-<agent>.md` 承载，正文不再要求 reviewer-id / source-cli。
@@ -73,7 +75,20 @@ AGENT_REPORT = re.compile(r"^review-([a-z0-9._-]+)\.md$")
 AGENT_HEADER = "<!-- wf-review-agent:v1 status={status} -->"
 
 
-def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_identity=None):
+def normalize_minimal_report(payload):
+    """S2：最小报告没有五轴；内部仍用同一记录面，补成“报告覆盖全轴”的兼容视图。"""
+    if not isinstance(payload, dict) or payload.get("protocol") != MINIMAL_PROTOCOL:
+        return payload
+    payload = dict(payload)
+    payload.setdefault("read-scope", [])
+    payload.setdefault("excluded-scope", [])
+    payload.setdefault("axes", {axis: {"conclusion": "pass", "basis": "minimal report"}
+                                for axis in REVIEW_AXES})
+    return payload
+
+
+def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_identity=None,
+                    minimal=False):
     """reviewer 手边的完整骨架：状态行 + 协议块 + 字段占位。
 
     骨架只铺路，不是门禁：未填的轴/verdict 仍会被 `wf lint report` 与导入端报出来。
@@ -89,6 +104,21 @@ def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_ide
     if launch is not None:
         # 与导入校验同一口径（mandatory_exclusions 是唯一合并实现），不另算第二份
         exclusions = sorted(mandatory_exclusions((launch or {}).get("exclusions")))
+    if minimal:
+        payload = {"protocol": MINIMAL_PROTOCOL, "task-id": task_id,
+                   "round": int(round_no),
+                   "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
+                   "verdict": "", "findings": []}
+        return chr(10).join([
+            AGENT_HEADER.format(status="in-progress"),
+            REPORT_MARKER,
+            "```json",
+            json.dumps(payload, ensure_ascii=False, indent=1),
+            "```",
+            "<!-- 最小报告：findings 只写 id/severity/statement/evidence；"
+            "blocking 必须由主会话复核关闭 -->",
+            "",
+        ])
     payload = {
         "protocol": PROTOCOL,
         "task-id": task_id,
@@ -309,7 +339,7 @@ def parse_report(text):
     payload, problems = read_report(text)
     if problems:
         raise ReviewError("WF_REVIEW_INVALID", problems[0])
-    return payload
+    return normalize_minimal_report(payload)
 
 
 # 头部状态行只在**前 400 字符**内找：导入的自动发现只扫这一段，lint 必须与它同源，
@@ -354,6 +384,42 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
     else:
         payload = dict(payload)
         add_problem = []
+
+    if payload.get("protocol") == MINIMAL_PROTOCOL:
+        problems = []
+        for field in ("task-id", "round", "check-anchor", "verdict", "findings"):
+            if field not in payload:
+                problems.append({"reason": f"minimal report missing {field}", "field": field})
+        if payload.get("verdict") not in ("pass", "fail", "unavailable"):
+            problems.append({"reason": "minimal report verdict invalid", "verdict": payload.get("verdict")})
+        findings = payload.get("findings")
+        blocking = []
+        if not isinstance(findings, list):
+            problems.append({"reason": "findings must be an array"})
+            findings = []
+        seen = set()
+        for index, item in enumerate(findings):
+            if not isinstance(item, dict):
+                problems.append({"reason": "finding must be an object", "index": index})
+                continue
+            fid = str(item.get("id") or "").strip()
+            if not fid:
+                problems.append({"reason": "finding requires id", "index": index})
+            elif fid in seen:
+                problems.append({"reason": "finding id must be unique", "id": fid})
+            seen.add(fid)
+            if not str(item.get("statement") or "").strip():
+                problems.append({"reason": "finding requires statement", "id": fid})
+            if not str(item.get("evidence") or "").strip():
+                problems.append({"reason": "finding requires evidence", "id": fid})
+            severity = item.get("severity")
+            if severity not in BLOCKING_SEVERITIES + ("suggestion",):
+                problems.append({"reason": "finding severity is not blocking|suggestion",
+                                 "id": fid, "severity": severity})
+            elif severity in BLOCKING_SEVERITIES:
+                blocking.append(fid)
+        return {"checks": {"minimal": problems}, "notes": [],
+                "verdict": payload.get("verdict"), "gaps": [], "blocking": blocking}
 
     notes = []
 
@@ -752,7 +818,7 @@ def read_imported_report(ctx, entry):
         return None, "unreadable", str(exc)
     if payload is None:
         return None, "unreadable", "report unreadable after import"
-    return payload, None, None
+    return normalize_minimal_report(payload), None, None
 
 
 def finding_key(round_no, slot, finding_id):
@@ -1250,6 +1316,21 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
     problems, semantic = [], []
     if not isinstance(payload, dict):
         return None, [{"reason": "main review must be a JSON object"}], []
+    if payload.get("protocol") == MINIMAL_MAIN:
+        slots = [str(entry.get("slot")) for entry in imported if entry.get("slot")]
+        payload = dict(payload)
+        payload.setdefault("task", task_id)
+        payload.setdefault("round", round_no)
+        payload.setdefault("axes", {axis: {"conclusion": "pass", "basis": "minimal main review",
+                                           "sources": slots, "finding_refs": []}
+                                    for axis in REVIEW_AXES})
+        payload.setdefault("report_review", [{"slot": slot, "reliance": "primary",
+                                              "notes": "minimal main review"} for slot in slots])
+        payload.setdefault("finding_review", [
+            {"finding_id": item.get("finding_id") or item.get("id"),
+             "slot": item.get("slot"), "check": item.get("check", "verified"),
+             "basis": item.get("basis") or "minimal main review"}
+            for item in payload.get("findings") or [] if isinstance(item, dict)])
     missing = [field for field in MAIN_REVIEW_FIELDS if field not in payload]
     if missing:
         problems.append({"reason": "main review missing fields", "missing": missing})
@@ -2785,7 +2866,7 @@ def launch_preview(ctx, task, request_path=None, implementation_cli=None):
     }
 
 
-def launch(ctx, task, request_path=None, implementation_cli=None):
+def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=False, quote=None, source=None):
     from . import cli, lock
 
     # 终态对象没有审查轮次（2026-11-25 第四轮复审 F2）：必须在其它核验之前报真实原因。
@@ -2912,8 +2993,18 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
         })
     # 权威来源是**入库的外发确认**（绑定任务 + 材料类）；请求里的 export_decision
     # 只是旧客户端的标签，不能覆盖入口实际核验的确认摘要。
-    recorded = authorize_mod.require(_task_dir(ctx, task), "export") or {}
-    export_decision = recorded.get("original_digest") or request.get("export_decision")
+    if export_ok:
+        if not str(quote or "").strip() or not str(source or "").strip():
+            raise ReviewError("WF_USAGE_INVALID",
+                              {"reason": "--export-ok requires --quote and --source"})
+        recorded = {"kind": "export", "choice": "export", "quote": quote, "by": source,
+                    "at": records.now_str(), "source": "user-declared"}
+        export_decision = {"source": source, "quote": quote, "choice": "export",
+                           "subject": [str(task.get("id"))]}
+        export_problems = []
+    else:
+        recorded = authorize_mod.require(_task_dir(ctx, task), "export") or {}
+        export_decision = recorded.get("original_digest") or request.get("export_decision")
     exclusions = mandatory_exclusions(raw_exclusions)
     slots_material = (("diff",), ("requirement", "requirements"), ("test_results", "tests"))
     missing_material = [names[0] for names in slots_material
@@ -2927,8 +3018,9 @@ def launch(ctx, task, request_path=None, implementation_cli=None):
     # （任务 + 材料类集合）；只核"曾经有过外发确认"会让旧授权复用到新增材料或另一个任务。
     materials = sorted({names[0] for names in slots_material
                         if any(submitted.get(name) for name in names)})
-    export_problems = authorize_mod.export_scope_problems(_task_dir(ctx, task), task.get("id"),
-                                                          materials)
+    if not export_ok:
+        export_problems = authorize_mod.export_scope_problems(_task_dir(ctx, task), task.get("id"),
+                                                               materials)
     if export_problems:
         # 三轮二审 A6：外发缺确认与提交缺授权是两件不可逆动作——各自有码，
         # 不再让 AI 把外发拦截误读成提交权限问题（码表闭集只增）。
@@ -3748,7 +3840,7 @@ def _failing_run_summaries(ctx, task, limit=10):
     return summaries
 
 
-def context(ctx, task, round_no=None, reset=False, as_value=None):
+def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=False):
     """reviewer 侧入口（2026-11-07）：只给 task id（+ 轮次），其余由本命令提供。
 
     - 身份：取本会话信封的 `host_id` 归一化（`pi`/`zcode`/`codex`…），**不做平台校验**——
@@ -4019,7 +4111,7 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
                                      "报告缺 materials 块（此前版本写的）时，把 materials_check.identity "
                                      "按 `{'materials': {'identity': …}}` 补进协议块再导入",
                                      "换一个审查 agent（须与实施 CLI 及其它审查 CLI 不同）"]})
-    records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor,
+    records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor, minimal=minimal,
                                                  launch=launch,
                                                  materials_identity=materials_check["identity"]))
     from . import codes
@@ -4206,6 +4298,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
     except OSError as exc:
         raise ReviewError("WF_PATH_INVALID", {"reason": f"report unreadable: {exc}", "path": report_path})
     payload = parse_report(text)
+    minimal = payload.get("protocol") == MINIMAL_PROTOCOL
     # 输入面（字段、状态头、读取/排除范围、轴与 verdict 一致性）与 lint、判定同一实现；
     # **先**做形状检查再比身份字段：否则 `round: "bad-round"` 会在共享校验前抛裸 ValueError，
     # 报告格式问题又漏回给调用方自己猜。在取锁前完成，保证"报告不合格"不会被锁内更早的锚点问题遮住。
@@ -4305,7 +4398,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         fix_kind = payload.get("check_fix_kind")
         lifted = []
         for finding in payload.get("findings") or []:
-            if not isinstance(finding, dict):
+            if not isinstance(finding, dict) or minimal:
                 continue
             ref = finding.get("assertion_ref")
             severity = finding.get("severity")
@@ -4662,7 +4755,8 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
                              "report_anchor": report_anchor, "current_anchor": anchor})
             blockers.append("anchor_stale")
         declared_cli = declared_slots.get(entry.get("slot"))
-        if declared_cli and payload.get("source-cli") != declared_cli:
+        if (declared_cli and payload.get("protocol") != MINIMAL_PROTOCOL
+                and payload.get("source-cli") != declared_cli):
             problems.append({"slot": entry.get("slot"), "reason": "report source-cli not declared for slot",
                              "source_cli": payload.get("source-cli"), "declared": declared_cli})
             blockers.append("report_invalid")
@@ -5178,7 +5272,8 @@ def review_input_exits(blockers):
 
 def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, register_only=False,
            gap_acceptance_path=None, main_review_path=None, single_reviewer_acceptance_path=None,
-           single_reviewer_revoke_path=None, form_tolerant=False):
+           single_reviewer_revoke_path=None, form_tolerant=False,
+           single_quote=None, single_source=None):
     """判定（2026-11-07）：round 缺省取最新已发起轮；审核者身份取导入记录里的文件名 token。
 
     `register_only=True`（A8）：**只登记复核关闭**，不产生结论——不推导 verdict、不写
@@ -5248,7 +5343,15 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                               {"reason": "gap acceptance file missing or not an object",
                                "path": gap_acceptance_path})
     single_decision = None
-    if single_reviewer_acceptance_path:
+    if single_quote or single_source:
+        if not str(single_quote or "").strip() or not str(single_source or "").strip():
+            raise ReviewError("WF_USAGE_INVALID",
+                              {"reason": "single reviewer acceptance requires quote and source"})
+        single_decision = {"by": single_source, "at": records.now_str(),
+                           "quote": single_quote, "source": "user-declared",
+                           "residual_risk": single_quote,
+                           "round": int(round_no), "task": str(task.get("id"))}
+    elif single_reviewer_acceptance_path:
         single_decision = records.load_json(single_reviewer_acceptance_path)
         if not isinstance(single_decision, dict):
             raise ReviewError("WF_PATH_INVALID",

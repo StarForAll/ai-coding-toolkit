@@ -100,8 +100,7 @@ def _run_id_or_binding(ctx, args, *, write=True):
     2026-12-04 盲审（r45 P1）：文档明说“已绑定会话可省略 --run”，实现此前强制显式 id，
     而入口自己的 next 又写成省略形态——等于让唯一判定源给出必然被拒的命令。
 
-    `write=True` 时再核可识别的复用歧义（`inflight_reuse`）：这一态下默认绑定可能属于
-    另一个聊天，写命令要求显式 `--run`；`run locate` 是只读，不受影响。
+    S1b：身份复用歧义已退役；绑定只作提示，命令对象由显式 `--run` 给出。
     """
     run_id = args.value("--run")
     if run_id:
@@ -115,18 +114,6 @@ def _run_id_or_binding(ctx, args, *, write=True):
         binding = None
     obj = ((binding or {}).get("object") or {})
     if obj.get("kind") == "run" and obj.get("id"):
-        if write:
-            from . import cli as cli_mod
-
-            if cli_mod.identity_ambiguous(ctx):
-                raise cli_mod.CliError(
-                    "WF_USAGE_INVALID",
-                    {"reason": "identity ambiguous (inflight_reuse): run write requires an explicit --run",
-                     "identity": (getattr(ctx, "_resolution", None) or {}).get("evidence") or {},
-                     "exits": ["显式给 `--run <id>` 指定实例后重跑",
-                               "或换终端/用显式信封重开（session-flow「运行约定」第 6 条）",
-                               "只读定位 `run locate` 可以不带 --run"]},
-                    next_="这一轮写入不替你选实例：默认绑定可能属于另一个聊天")
         return obj.get("id")
     return None
 
@@ -2114,7 +2101,6 @@ def _advance_run_create(ctx, key, session, action, text, creation,
         "bound_at": records.now_str(),
     }
     session_mod.save_binding(ctx.root, key, binding)
-    cli._sync_attachment_instance(ctx, key, instance_id)
     session_mod.update_runtime(
         ctx.root, key,
         binding_digest=records.plain_digest(binding),

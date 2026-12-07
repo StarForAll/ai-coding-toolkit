@@ -48,10 +48,10 @@ def approved_not_started(project, root, title="s1 源任务"):
     return task_id
 
 
-def stop(project, root, subject, tag):
+def stop(project, task_id, root, subject, tag):
     path = os.path.join(root, f"stop-s1-{tag}.json")
     json.dump([F.decision(subject, "keep")], open(path, "w", encoding="utf-8"), ensure_ascii=False)
-    return H.cli(project, ["stop", "--decision", path, "--json"], sid=SID,
+    return H.cli(project, ["stop", "--task", task_id, "--decision", path, "--json"], sid=SID,
                  inputs={"generation": H.generation(project)})
 
 
@@ -69,11 +69,11 @@ def check():
                 '        return list((task.get("plan") or {}).get("touch_paths") or [])\n',
                 '    if snapshot is None and not started:\n'
                 '        return []  # 注入：未开工不回退 plan（批准面变空）\n')
-    approved_not_started(project, root)
+    task_id = approved_not_started(project, root)
     problems = []
 
     # ① 声明漏项：待保留路径没写全 → 拒绝（不得静默放行）
-    rc, payload = stop(project, root, ["notes.txt"], "unlisted")
+    rc, payload = stop(project, task_id, root, ["notes.txt"], "unlisted")
     H.require_business_code(payload, rc)
     H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK",
                         "WF_WORKSPACE_UNRESOLVED", "s1.c1 漏列")
@@ -81,7 +81,7 @@ def check():
         problems.append("漏列时仍放行")
 
     # ② 越界项：两条都声明后，越界判定必须只点名 notes.txt（边界来自 plan.touch_paths）
-    rc, payload = stop(project, root, ["pkg/b.py", "notes.txt"], "out-of-scope")
+    rc, payload = stop(project, task_id, root, ["pkg/b.py", "notes.txt"], "out-of-scope")
     H.require_business_code(payload, rc)
     H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK",
                         "WF_WORKSPACE_UNRESOLVED", "s1.c1 越界")
@@ -92,7 +92,7 @@ def check():
         problems.append(f"越界项不是 ['notes.txt']：{facts.get('out_of_scope')}")
 
     # ③ 正例：只有批准面内的路径 → keep 成立
-    rc, payload = stop(project, root, ["pkg/b.py"], "in-range")
+    rc, payload = stop(project, task_id, root, ["pkg/b.py"], "in-range")
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         problems.append(f"批准面内保留被拒：{(payload or {}).get('code')}")
 

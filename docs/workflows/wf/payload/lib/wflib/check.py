@@ -1027,10 +1027,13 @@ def validate_check_result(task, check):
         problems.append({"field": "acceptance_results", "reason": "unknown acceptance_id", "ids": unknown})
 
     review = check.get("internal_review") or {}
-    for axis in ("standard", "requirement"):
-        entry = review.get(axis) if isinstance(review, dict) else None
-        if not isinstance(entry, dict) or entry.get("conclusion") != "pass" or not entry.get("basis"):
-            problems.append({"field": f"internal_review.{axis}", "reason": "missing, not pass, or lacks basis"})
+    mode = review.get("mode") if isinstance(review, dict) else None
+    # 轻量任务的双轴是事实缺口而不是阻断项（设计稿 §1.3）：记录 not_required 即接受。
+    if mode != "not_required":
+        for axis in ("standard", "requirement"):
+            entry = review.get(axis) if isinstance(review, dict) else None
+            if not isinstance(entry, dict) or entry.get("conclusion") != "pass" or not entry.get("basis"):
+                problems.append({"field": f"internal_review.{axis}", "reason": "missing, not pass, or lacks basis"})
     return problems
 
 
@@ -1091,7 +1094,15 @@ def _run_argv(ctx, task, verification, log_dir):
     # 开工验证（`tasks._run_start_verifications`）在锁外、共用同一个超时键：顺序上它必须
     # 在所有开工前置之后执行。挂起的开工命令需终止该进程后重入/repair，`status`/`gate`/
     # `inspect` 不取项目锁，仍可读。
-    timeout = verification_timeout(ctx.root)
+    raw_timeout = verification.get("timeout_seconds", None)
+    if raw_timeout is None:
+        timeout = verification_timeout(ctx.root)
+    elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
+        raise CheckError("WF_RECORD_INVALID",
+                         {"reason": "verification.timeout_seconds must be an integer >= 0",
+                          "verification": verification.get("id"), "got": raw_timeout})
+    else:
+        timeout = raw_timeout or None
     output = ""
     timed_out = False
     try:
@@ -1736,6 +1747,25 @@ def _parse_review_notes(path):
     }, None
 
 
+def inline_self_review(text, anchor, content_digest):
+    """轻量任务的内联双轴自评（设计稿 §1.3：结论存在是机制，自审质量是指引）。
+
+    把一句自评同时作为两轴 `pass` 的依据：机制能核的是"结论存在且绑定本次交付"，
+    自评内容是否成立由 AI/人判断。任一轴实际不成立时不应跑 Check（写进 findings 先修）。
+    """
+    normalized = " ".join(str(text or "").split())
+    if not normalized:
+        return None
+    return {
+        "mode": "inline",
+        "standard": {"conclusion": "pass", "basis": normalized},
+        "requirement": {"conclusion": "pass", "basis": normalized},
+        "content_digest": content_digest,
+        "check_anchor": anchor,
+        "text": normalized,
+    }
+
+
 def _review_notes_digest(path):
     """notes 文件的字节摘要：锁外执行期间被改即让本次结论失效（与锚点同型）。"""
     with open(path, "rb") as handle:
@@ -2106,7 +2136,7 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
 
 
 def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=None,
-                    require_review_notes=True):
+                    require_review_notes=True, self_review_text=None):
     """Check 的**锁内准备段**：范围核对、知识兜底、锚点固定（机制稿 §3.5 ①②）。
 
     这一段只读文件与记录，**不执行任何外部命令**——长操作留给 `run_check_execute()` 在锁外跑
@@ -2496,9 +2526,25 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     # 锁外被执行期间被改即让结论失效。
     review_notes_digest = None
     internal_review, review_problem = None, None
+    complexity = (plan or {}).get("complexity")
+    if self_review_text and review_notes_path:
+        raise CheckError("WF_USAGE_INVALID", {
+            "reason": "--self-review and --review-notes are mutually exclusive",
+            "exits": ["轻量任务用 `--self-review` 内联一句；复杂任务写 notes 文件后带 `--review-notes`"]})
+    if self_review_text and complexity == "complex":
+        raise CheckError("WF_USAGE_INVALID", {
+            "reason": "complex tasks require a dual-axis notes file (inline self-review is not enough)",
+            "complexity": complexity,
+            "exits": ["用 `task-check --review-notes-draft` 取骨架，填好后带 `--review-notes <文件>` 重跑"]})
     if not require_review_notes:
         # 两段式 Check 的准备段只跑验证、不消费 notes；定稿段才要求并解析。
         pass
+    elif not review_notes_path and complexity == "light":
+        # 轻量任务：双轴降为指引（设计稿 §1.3）。--self-review 内联一句即作为结论；
+        # 未给时只记 not_required 事实，不再阻断 Check。
+        internal_review = (inline_self_review(self_review_text, anchor,
+                                              (parts or {}).get("content_digest"))
+                           or {"mode": "not_required", "complexity": "light"})
     elif not review_notes_path:
         review_problem = {"reason": "internal review notes missing",
                           "hint": "用 task-check --review-notes-draft 取骨架，填好后带 --review-notes 重跑"}
@@ -3436,9 +3482,14 @@ def run_check_finish(ctx, task, state, commands):
                                              (state.get("parts") or {}).get("content_digest"))
     failed_commands = [command for command in commands if command["status"] in ("failed", "not_run")]
     acceptance_failed = [item for item in acceptance_results if item["conclusion"] != "passed"]
-    axes = {axis: ((internal_review or {}).get(axis) or {}).get("conclusion")
-            for axis in ("standard", "requirement")}
-    axes_failed = [axis for axis, conclusion in axes.items() if conclusion != "pass"]
+    review_mode = (internal_review or {}).get("mode") if isinstance(internal_review, dict) else None
+    if review_mode == "not_required":
+        # 轻量任务未写自评：不因缺双轴结论判失败，事实仍进 check.internal_review。
+        axes, axes_failed = {}, []
+    else:
+        axes = {axis: ((internal_review or {}).get(axis) or {}).get("conclusion")
+                for axis in ("standard", "requirement")}
+        axes_failed = [axis for axis, conclusion in axes.items() if conclusion != "pass"]
     passed = (not failed_commands and not acceptance_failed and internal_review is not None
               and not axes_failed and tdd_ok)
     check_id = f"{records.utc_now().strftime('%Y%m%d')}-{uuid.uuid4().hex}"

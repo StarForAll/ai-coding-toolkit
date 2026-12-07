@@ -163,9 +163,10 @@ payload = step("baseline-apply", rc, payload)
 print("   written:", payload["facts"]["written"])
 
 notes_path = wfdrive.write_notes(
-    wfdrive.temp("review_notes_init.json"),
+    wfdrive.temp("tpl-notes.json"),
     {"standard": {"conclusion": "pass", "basis": "生成文件与模板一致，逐项人工核对"},
-     "requirement": {"conclusion": "pass", "basis": "验收项 a1 由 v1 机械核验"}})
+     "requirement": {"conclusion": "pass", "basis": "验收项 a1 由 v1 机械核验"}},
+    task_id=task_id)
 
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes_path, "--json"], inputs)
 payload = step("task-check", rc, payload)

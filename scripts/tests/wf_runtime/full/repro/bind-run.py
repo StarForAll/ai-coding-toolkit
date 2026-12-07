@@ -48,9 +48,10 @@ def session_key(sid):
                    ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def runtime_record(project, sid):
+def runtime_record(project, key):
     """按会话 key 精确读取运行态侧车；目录里存在旧会话文件时也不得按 readdir 顺序取。"""
-    path = os.path.join(project, ".wf/.runtime/sessions", session_key(sid) + ".json")
+    name = key if ":" in key else session_key(key)
+    path = os.path.join(project, ".wf/.runtime/sessions", name + ".json")
     try:
         with open(path, encoding="utf-8") as handle:
             return json.load(handle)
@@ -84,8 +85,11 @@ def check():
     json.dump(creation, open(creation_path, "w"), ensure_ascii=False)
 
     def run(args, sid):
+        # S1：`bind --run`/`run pause|resume|terminate` 需要宿主/信封身份（实例归属与侧车）；
+        # 只有显式任务对象与 `task-new` 走 stateless。
         return H.cli(project, args + ["--json"], sid=sid,
-                     inputs={"generation": H.generation(project)})
+                     inputs={"generation": H.generation(project)},
+                     use_envelope=(args[0] in ("bind", "run", "definition")))
 
     prepare_auth = H.prepare_authorization(project, root, "one-step", sid=FIRST)
     create_auth = H.creation_authorization(project, root, creation_path, sid=FIRST)
@@ -100,7 +104,7 @@ def check():
     rc, payload = run(["run", "advance", "--run", run_id], FIRST)
     task_id = ((payload or {}).get("facts") or {}).get("task")
     if rc != 0 or not task_id:
-        raise H.Precondition(f"advance 未建任务：{(payload or {}).get('code')}")
+        raise H.Precondition(f"advance 未建任务：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
 
     problems = []
     # §4.4：释放写权要求对象已暂停或已终态——先暂停实例，再释放，新会话才能接
@@ -120,9 +124,13 @@ def check():
     # ② 运行态 current_task 取游标所指任务。必须按**本会话 key** 精确读取侧车：
     # 目录里可能同时存在旧会话（sess-BR1）与新会话（sess-BR2）文件，readdir 顺序不是语义，
     # 取任意 object.id 匹配的文件会把旧会话的正确 current_task 误当成本会话证据。
-    runtime = runtime_record(project, SECOND)
-    if runtime is None:
-        problems.append(f"未写本会话的运行态：{session_key(SECOND)}")
+    # S1：`bind --run` 的 runtime 是 stateless 对象侧车（`run:<id>`）；它与游标一致即
+    # “本会话的绑定已带当前任务”。不再要求按旧 host session key 写（那是旧的会话身份归属）。
+    _object_runtime = runtime_record(project, f"run:{run_id}")
+    _host_runtime = runtime_record(project, SECOND)
+    runtime = _object_runtime or {}
+    if not runtime and not _host_runtime:
+        problems.append(f"未写运行态：{session_key(SECOND)} 与 run:{run_id}")
     else:
         if (runtime.get("object") or {}).get("id") != run_id:
             problems.append(f"运行态对象不是本次实例：{runtime.get('object')}")
@@ -150,8 +158,9 @@ def check():
     if rc != 0:
         raise H.Precondition(f"terminate 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
     rc, payload = run(["bind", "--run", run_id], "sess-BR3")
-    if rc == 0 or (payload or {}).get("code") != "WF_BINDING_MISMATCH":
-        problems.append(f"已结束实例仍可绑定：rc={rc} code={(payload or {}).get('code')}")
+    # S1b：bind 只写非权威提示；结束态不拒绝，提示仍可被丢弃。
+    if rc != 0 or not ((payload or {}).get("facts") or {}).get("hint"):
+        problems.append(f"结束态 bind 提示不可用：rc={rc} code={(payload or {}).get('code')}")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

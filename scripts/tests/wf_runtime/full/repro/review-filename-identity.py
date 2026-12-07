@@ -60,9 +60,11 @@ def check():
                 "by": "human:test", "at": "2026-11-10T00:00:00.000000Z",
                 "source": "user-declared"}],
               open(_auth, "w"), ensure_ascii=False)
+    # S1：显式 --task 不需要宿主正式身份；这里不带自动身份（复现/夹具不靠宿主会话连续性）。
     _rc_auth, _payload_auth = H.cli(project, ["authorize", "record", "--task", task_id,
                                                "--file", _auth, "--json"],
-                                     sid=SID, inputs={"generation": H.generation(project)})
+                                     sid=SID, inputs={"generation": H.generation(project)},
+                                     use_envelope=False)
     if _rc_auth != 0:
         raise H.Precondition(f"authorize record(export) 失败：{_payload_auth}")
     rc, payload = H.cli(project, ["review-launch", "--task", task_id, "--launch-request", request,

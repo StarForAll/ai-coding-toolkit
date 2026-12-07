@@ -36,7 +36,7 @@ def check():
         path = os.path.join(root, f"stop_{label}.json")
         decision = dict(F.decision(["pkg/a.py"], "transfer"), target_task=target)
         json.dump([decision], open(path, "w"), ensure_ascii=False)
-        rc, payload = H.cli(project, ["stop", "--decision", path, "--json"], sid=sid,
+        rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", path, "--json"], sid=sid,
                             inputs={"generation": H.generation(project)})
         H.require_business_code(payload, rc)
         H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK", "WF_SEMANTIC_DECISION", "transfer-target-task-field")

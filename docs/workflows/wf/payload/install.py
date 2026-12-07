@@ -22,6 +22,128 @@ import sys
 import uuid
 
 LOCK_MARK = b"wf-lock-v1\n"
+
+# --- 维护标记（.wf/.runtime/maintenance.json；三入口逐字一致，parity 测试比对） ---
+MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
+MAINTENANCE_SCHEMA = 1
+
+
+def maintenance_path(root):
+    return os.path.join(os.path.abspath(root), ".wf", ".runtime", "maintenance.json")
+
+
+def maintenance_read(root):
+    path = maintenance_path(root)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"__invalid__": True}
+    return data if isinstance(data, dict) else {"__invalid__": True}
+
+
+def maintenance_boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def maintenance_alive(marker):
+    if not isinstance(marker, dict) or marker.get("__invalid__"):
+        return False
+    pid = marker.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    boot = marker.get("boot_id")
+    current = maintenance_boot_id()
+    if boot and current and boot != current:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def maintenance_write(root, marker):
+    path = maintenance_path(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(marker, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    return marker
+
+
+def maintenance_clear(root):
+    try:
+        os.remove(maintenance_path(root))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, operation=None,
+                        allow_interrupted=False):
+    """取得维护标记；返回 (marker, problem)。problem 为 None 表示取得。
+
+    `allow_interrupted=True`：同一条命令重跑即续做——沿用原 operation，只刷新持有进程事实；
+    这是显式的重入，不把"PID 消失"当空闲。repair 走另一条路（清理中断标记）。
+    """
+    marker = maintenance_read(root)
+    if marker is not None and marker.get("__invalid__"):
+        return None, {"code": "WF_RECORD_INVALID",
+                      "message": "维护标记不可解析：保留原文，交人核对后移走",
+                      "facts": {"path": maintenance_path(root)}}
+    if marker is not None:
+        if maintenance_alive(marker):
+            return None, {"code": "WF_WRITER_BUSY",
+                          "message": "维护标记仍被活动进程持有：等待其结束或按 facts 核对",
+                          "facts": {"maintenance": marker}}
+        if allow_interrupted:
+            resumed = dict(marker)
+            resumed.update({"pid": os.getpid(), "boot_id": maintenance_boot_id(),
+                            "started_at": now_str(), "status": "running",
+                            "resumed_from": marker.get("started_at")})
+            maintenance_write(root, resumed)
+            return resumed, None
+        return None, {"code": "WF_WRITER_BUSY",
+                      "message": "上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场",
+                      "facts": {"maintenance": marker, "maintenance_pending": True}}
+    operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
+    new = {"schema_version": MAINTENANCE_SCHEMA, "operation": operation_id,
+           "kind": kind, "preview_digest": preview_digest, "head_before": head_before,
+           "scope": scope or {}, "started_at": now_str(), "pid": os.getpid(),
+           "boot_id": maintenance_boot_id(), "status": "running"}
+    maintenance_write(root, new)
+    return new, None
+
+
+def maintenance_release(root, marker):
+    """释放：删除标记；删除失败返回 False（调用方报事实，不假装成功）。"""
+    return maintenance_clear(root)
+
+
+def maintenance_abort_marker(root, marker, *, code, message, facts=None):
+    updated = dict(marker or {})
+    updated.update({"status": "aborting",
+                    "abort": {"code": code, "message": message,
+                              "facts": facts or {}, "at": now_str()}})
+    maintenance_write(root, updated)
+    return updated
+
+
+# --- 维护标记结束 ---
 REF_RE = re.compile(r"^refs/tags/wf-v(\d+)\.(\d+)\.(\d+)$")
 MIN_VERSION = (3, 11)
 
@@ -624,7 +746,7 @@ def recovery_text(target, installation):
 
 ## 锁
 
-`.wf-lock` 只创建不删除。确认无 wf 进程后可人工清理该文件与 `.gitignore` 中的 `/.wf-lock` 行。
+`.wf-lock` 由维护入口创建；uninstall 在确认无活动维护标记且无持锁进程后删除它。异常时按 facts 核对，不自动覆盖或删除。
 """
 
 
@@ -1108,35 +1230,45 @@ def _first_install_takeover(writer_record):
     return f"维护检查点不是安装阶段（phase={phase!r}）"
 
 
-def maintenance_abort(writer_path, writer, operation_id, phase, code, message, facts=None,
-                     json_mode=False):
-    """维护动作在**已开始写入**之后失败时的唯一出口（2026-11-23，五轮复审 P1）。
+def clear_legacy_writer_state(writer_path, writer):
+    """一次性迁移：旧 writer 的 state/holder/checkpoint 只作历史，成功后清成 idle。
 
-    维护写者一旦置为 held，任何"直接 return"都会把项目留在两个坏状态之一：
-    写权 held 无人释放（后续入口全被 WF_WRITER_BUSY 挡住），或半套资产没有对应记录。
-    与"投放后自检失败"同一处置：写 recovering 检查点、递增代次、保留现场，并给出
+    不触碰 generation（代次已退役）与 maintenance_results（旧回执保留）。
+    新维护面写出的 writer 没有 state，本函数直接返回。
+    """
+    if not isinstance(writer, dict) or writer.get("state") not in ("idle", "held", "recovering"):
+        return writer
+    updated = dict(writer)
+    updated.update({"state": "idle", "holder": None, "handover": None,
+                    "checkpoint": None, "updated_at": now_str(),
+                    "revision": int(writer.get("revision") or 0) + 1})
+    try:
+        _dump_json(writer_path, updated)
+    except OSError:
+        return writer
+    return updated
+
+
+def maintenance_abort(root, marker, operation_id, phase, code, message, facts=None,
+                     json_mode=False):
+    """维护动作在**已开始写入**之后失败时的唯一出口。
+
+    维护标记一旦取得，任何"直接 return"都会把项目留在两个坏状态之一：
+    标记无人释放（后续入口全被 WF_WRITER_BUSY 挡住），或半套资产没有对应记录。
+    处置：把标记改为 `status=aborting` 并保留现场，给出
     「按 problems 修正后重跑 / repair 核对恢复后重跑」两个出口——不把 PID 消失当空闲，
-    也不假装成功。来源：安装自检失败分支的既有语义（`self-check-failed`）。
+    也不假装成功。
     """
     problems = list((facts or {}).get("problems") or [])
-    writer.update({
-        "state": "recovering",
-        "holder": None,
-        "generation": int(writer.get("generation") or 0) + 1,
-        "revision": int(writer.get("revision") or 0) + 1,
-        "updated_at": now_str(),
-        "checkpoint": {"operation": operation_id, "phase": phase, "problems": problems[:20]},
-    })
-    try:
-        _dump_json(writer_path, writer)
-    except OSError:
-        pass                      # 写权记录写不下去也不掩盖真正的失败原因
+    updated = maintenance_abort_marker(
+        root, marker, code=code, message=message,
+        facts=dict(facts or {}, phase=phase, problems=problems[:20]))
     payload = dict(facts or {})
     payload.setdefault("exits", [
         "按 problems 修正后重跑同一条命令（已落盘事实按 §5.4 核对，不重复写入）",
         "或运行 .wf/bin/repair.py 核对恢复后再重跑",
     ])
-    payload.setdefault("writer", {"state": "recovering", "checkpoint": writer.get("checkpoint")})
+    payload.setdefault("maintenance", updated)
     return blocked(code, message, payload, json_mode)
 
 
@@ -1344,31 +1476,30 @@ def _repair_missing(args, manifest, writes, pending, installation, hook_repairs)
     if not isinstance(writer, dict):
         return None, blocked("WF_RECORD_INVALID", "写权记录不是对象：先用 repair 核对",
                              {"problems": ["record is not an object"]}, args.json)
-    if writer.get("state") != "idle":
-        # 合法的"忙"（held/recovering）不是坏记录：归因到写权边界，不误报记录非法
+    if writer.get("state") in ("held", "recovering"):
+        # 旧 writer 记录里的会话/维护持有仍按 §4.4 的持有边界拒绝接管。
         return None, blocked("WF_WRITER_BUSY",
-                       "补齐缺失落点需要空闲写权：当前写权不是空闲（先按 §4.4 释放/交接）",
+                       "补齐缺失落点需要空闲：旧 writer 记录仍有持有/待恢复状态",
                        {"writer": writer.get("state"), "holder": writer.get("holder")}, args.json)
     schema_problem = _writer_problem(writer)
     if schema_problem:
         return None, blocked("WF_RECORD_INVALID",
                              "写权记录不合法：补齐前必须先修记录（repair）",
                              {"problems": [schema_problem]}, args.json)
-    operation_id = f"install-repair-{uuid.uuid4().hex}"
     import subprocess
     _probe = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
                             cwd=args.target, capture_output=True, text=True, check=False)
     head_before = _probe.stdout.strip() or None if _probe.returncode == 0 else None
-    generation = int(writer.get("generation") or 0) + 1
-    writer.update({
-        "updated_at": now_str(), "state": "held", "generation": generation,
-        "holder": {"kind": "maintenance", "id": operation_id,
-                   "scope": {"operation": operation_id}, "generation": generation},
-        "checkpoint": {"operation": operation_id, "phase": "install-repair"},
-    })
-    writer.setdefault("maintenance_results", [])
-    with open(writer_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(writer, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    marker, marker_problem = maintenance_acquire(
+        args.target, kind="repair",
+        preview_digest=plain_digest({"operation": "install-repair",
+                                     "target": os.path.abspath(args.target)}),
+        head_before=head_before, scope={"maintenance": "install-repair"},
+        allow_interrupted=True)
+    if marker_problem:
+        return None, blocked(marker_problem["code"], marker_problem["message"],
+                             marker_problem["facts"], args.json)
+    operation_id = marker["operation"]
 
     source = os.path.abspath(args.source)
     restored, changes = [], []
@@ -1381,7 +1512,7 @@ def _repair_missing(args, manifest, writes, pending, installation, hook_repairs)
             write_bytes(destination, content)
         except FileExistsError:
             return None, maintenance_abort(
-                writer_path, writer, operation_id, "install-repair", "WF_ASSET_DECISION",
+                args.target, marker, operation_id, "install-repair", "WF_ASSET_DECISION",
                 "补齐时目标路径已被创建且内容不同：未覆盖，写者转入待恢复",
                 {"path": destination,
                  "problems": [{"path": destination,
@@ -1398,7 +1529,7 @@ def _repair_missing(args, manifest, writes, pending, installation, hook_repairs)
             plan["applied"] = apply_hooks_json(args.target, plan)
         except (ValueError, OSError) as exc:
             return None, maintenance_abort(
-                writer_path, writer, operation_id, "install-repair", "WF_ASSET_DECISION",
+                args.target, marker, operation_id, "install-repair", "WF_ASSET_DECISION",
                 f"hooks.json 落地失败：{exc}",
                 {"hooks_json": hooks_json_path(args.target),
                  "problems": [{"path": hooks_json_path(args.target), "reason": str(exc)}]}, args.json)
@@ -1433,7 +1564,7 @@ def _repair_missing(args, manifest, writes, pending, installation, hook_repairs)
     # 回执与其它维护动作同一契约：head_before + 提交层账本登记，才算"可核的维护变更"
     # （运行期 `maintenance_persisted_probe` 按账本 + 可达提交核验；缺一即永远 pending_check）
     receipt = {"operation": operation_id, "kind": "install-repair",
-               "at": now_str(), "generation": generation,
+               "at": now_str(),
                "preview_digest": plain_digest(installation),
                "head_before": head_before,
                "changes": changes,
@@ -1441,11 +1572,8 @@ def _repair_missing(args, manifest, writes, pending, installation, hook_repairs)
                "result": "applied_pending_commit", "disposition": None,
                "hooks_json": [plan.get("applied") for plan in hook_repairs]}
     append_maintenance_journal(args.target, receipt)
-    writer["maintenance_results"].append(receipt)
-    writer.update({"state": "idle", "holder": None, "checkpoint": None,
-                   "generation": generation + 1, "updated_at": now_str()})
-    with open(writer_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(writer, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    clear_legacy_writer_state(writer_path, writer)
+    maintenance_release(args.target, marker)
     return ({"platforms": all_platforms(), "restored": sorted(restored),
              "receipt": receipt, "note": f"补齐 {len(restored)} 个缺失落点"
                                         + (f"、{len(hook_repairs)} 个 hooks 条目" if hook_repairs else "")},
@@ -1463,6 +1591,9 @@ def _writer_problem(writer, allow_recovering=False):
     if writer.get("schema_version") != 1:
         return f"unsupported schema_version={writer.get('schema_version')!r}"
     state = writer.get("state")
+    if state is None:
+        # 新维护面：writer 只保留 schema/receipt 兼容字段，没有状态机。
+        return None
     if state not in ("idle", "held", "recovering"):
         return f"unknown state={state!r}"
     holder = writer.get("holder")
@@ -2259,14 +2390,14 @@ def run_upgrade(args, manifest, commit):
             if not isinstance(writer, dict):
                 return blocked("WF_RECORD_INVALID", "锁内重核缺写权记录：先 repair 再升级",
                                {"writer": ".wf/writer.json"}, args.json)
-            held_generation = int(writer.get("generation") or 0) + 1
-            writer.update({"state": "held", "generation": held_generation,
-                           "updated_at": now_str(),
-                           "holder": {"kind": "maintenance", "id": operation_id,
-                                      "scope": {"operation": operation_id},
-                                      "generation": held_generation},
-                           "checkpoint": {"operation": operation_id, "phase": "upgrading"}})
-            _dump_json(os.path.join(target, ".wf/writer.json"), writer)
+            marker, marker_problem = maintenance_acquire(
+                target, kind="upgrade", preview_digest=token.digest(),
+                head_before=None, scope={"maintenance": "upgrade"},
+                allow_interrupted=True)
+            if marker_problem:
+                return blocked(marker_problem["code"], marker_problem["message"],
+                               marker_problem["facts"], args.json)
+            operation_id = marker["operation"]
             changes = []
             source = os.path.abspath(args.source)
 
@@ -2387,15 +2518,10 @@ def run_upgrade(args, manifest, commit):
                         os.remove(staged_manifest["tmp"])
                 except OSError:
                     pass
-                released_generation = held_generation + 1
-                writer.update({"state": "recovering", "holder": None,
-                               "generation": released_generation,
-                               "updated_at": now_str(),
-                               "checkpoint": {"operation": operation_id,
-                                              "phase": "self-check-failed",
-                                              "problems": problems[:20]}})
-                writer["revision"] = int(writer.get("revision") or 0) + 1
-                _dump_json(os.path.join(target, ".wf/writer.json"), writer)
+                maintenance_abort_marker(
+                    target, marker, code="WF_PERSISTENCE_FAILED",
+                    message="升级已写入资产但安装自检失败：安装版本未递增（可修复后重跑），现场保留",
+                    facts={"phase": "self-check-failed", "problems": problems[:20]})
                 return blocked("WF_PERSISTENCE_FAILED",
                                "升级已写入资产但安装自检失败：安装版本未递增（可修复后重跑），"
                                "现场保留按 §5.4 处置",
@@ -2408,13 +2534,9 @@ def run_upgrade(args, manifest, commit):
             with open(os.path.join(target, ".wf/install/recovery.md"), "w",
                       encoding="utf-8", newline="\n") as handle:
                 handle.write(recovery_text(target, installation))
-            released_generation = held_generation + 1
-            writer.update({"state": "idle", "holder": None, "generation": released_generation,
-                           "revision": int(writer.get("revision") or 0) + 1,
-                           "checkpoint": {"operation": operation_id, "phase": "upgrade-applied"},
-                           "updated_at": now_str()})
             receipt = {
                 "operation": operation_id,
+                "kind": "upgrade",
                 "preview_digest": token.digest(),
                 "head_before": None,
                 "changes": changes,
@@ -2422,9 +2544,9 @@ def run_upgrade(args, manifest, commit):
                 "result": "applied_pending_commit",
                 "disposition": None,
             }
-            writer["maintenance_results"] = list(writer.get("maintenance_results") or []) + [receipt]
-            _dump_json(os.path.join(target, ".wf/writer.json"), writer)
             append_maintenance_journal(target, receipt)
+            clear_legacy_writer_state(os.path.join(target, ".wf/writer.json"), writer)
+            maintenance_release(target, marker)
             return ok("\n".join([
                 "OK  WF_OK",
                 f"目标：{target}",
@@ -2623,7 +2745,7 @@ def main(argv=None):
         ]
         for base, asset, relative in writes:
             lines.append(f"  - {os.path.join(base, *relative.split('/'))}")
-        lines += ["另将创建：.wf-lock、.wf/、.wf/writer.json（初始维护持有）、.wf/install/*",
+        lines += ["另将创建：.wf-lock、.wf/、.wf/writer.json（兼容记录）、.wf/.runtime/maintenance.json（维护标记）、.wf/install/*",
                   "宿主 hook 配置（用户共享文件 .codex/hooks.json）："]
         if hook_preview:
             lines += [f"  - {os.path.relpath(item['path'], args.target)} {item['action']}"
@@ -2697,7 +2819,6 @@ def main(argv=None):
                     "锁内重核：.gitignore 托管段与发行登记不符（尚未写入任何文件）",
                     {"gitignore": fresh_gitignore}, args.json)
 
-            operation_id = f"install-{uuid.uuid4().hex}"
             os.makedirs(os.path.join(args.target, ".wf"), exist_ok=True)
             writer_path = os.path.join(args.target, ".wf/writer.json")
             existing_writer = None
@@ -2714,9 +2835,8 @@ def main(argv=None):
                                     "exits": ["运行 .wf/bin/repair.py 核对恢复后重跑安装"]}, args.json)
                 takeover = _first_install_takeover(existing_writer)
                 if takeover is not None:
-                    # "没有安装记录"不等于"没人持有"：写权被会话持有时接管，等于绕过 §4.4 的
-                    # 持有边界（六轮复审 a-1 的纯内存复现已证）。只有**无持有者**或**本框架安装
-                    # 维护**留下的检查点才可按首装重试。
+                    # "没有安装记录"不等于"没人持有"：旧 writer 记录里的会话持有/未知检查点
+                    # 仍按 §4.4 的持有边界拒绝接管。
                     return blocked(
                         "WF_WRITER_BUSY",
                         "首装重入被拒：既有写权记录看起来不是未完成的首装",
@@ -2726,23 +2846,25 @@ def main(argv=None):
                          "problem": takeover,
                          "exits": ["让该持有者按 §4.4 正常释放或交接后重跑安装",
                                    "或运行 .wf/bin/repair.py 核对写权记录与现场后再重跑"]}, args.json)
-            retry_generation = int((existing_writer or {}).get("generation") or 0) + 1
-            writer = dict(existing_writer or {}) if existing_writer else {
-                "schema_version": 1, "id": "writer", "revision": 0, "created_at": now_str(),
-                "write_mark": None, "action": None, "handover": None,
-                "maintenance_results": [],
-            }
-            writer.update({
-                "updated_at": now_str(), "state": "held",
-                "generation": retry_generation,
-                "holder": {"kind": "maintenance", "id": operation_id,
-                           "scope": {"operation": operation_id}, "generation": retry_generation},
-                "checkpoint": {"operation": operation_id,
-                               "phase": "installing-retry" if existing_writer else "installing"},
-            })
-            writer.setdefault("maintenance_results", [])
-            with open(os.path.join(args.target, ".wf/writer.json"), "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps(writer, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+            marker, marker_problem = maintenance_acquire(
+                args.target, kind="install",
+                preview_digest=plain_digest({"target": os.path.abspath(args.target),
+                                             "release_ref": args.release_ref, "commit": commit}),
+                head_before=None, scope={"maintenance": "install"},
+                allow_interrupted=True)
+            if marker_problem:
+                return blocked(marker_problem["code"], marker_problem["message"],
+                               marker_problem["facts"], args.json)
+            operation_id = marker["operation"]
+            # writer.json 只保留兼容字段（不含 state/generation/holder）；缺失时创建最小记录。
+            if not isinstance(existing_writer, dict):
+                writer = {"schema_version": 1, "id": "writer", "revision": 0,
+                          "created_at": now_str(), "updated_at": now_str(),
+                          "write_mark": None, "action": None, "maintenance_results": []}
+                with open(writer_path, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(json.dumps(writer, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+            else:
+                writer = existing_writer
 
             deployed = []
             for base, asset, relative in writes:
@@ -2754,7 +2876,7 @@ def main(argv=None):
                     created = write_bytes(destination, content)
                 except FileExistsError:
                     return maintenance_abort(
-                        os.path.join(args.target, ".wf/writer.json"), writer, operation_id,
+                        args.target, marker, operation_id,
                         "deploy-assets", "WF_ASSET_DECISION",
                         "目标路径已存在且内容不同：未覆盖，维护写者转入待恢复",
                         {"path": destination,
@@ -2771,7 +2893,7 @@ def main(argv=None):
                     plan["applied"] = apply_hooks_json(args.target, plan)
                 except (ValueError, OSError) as exc:
                     return maintenance_abort(
-                        os.path.join(args.target, ".wf/writer.json"), writer, operation_id,
+                        args.target, marker, operation_id,
                         "hooks-json-apply", "WF_ASSET_DECISION",
                         f"hooks.json 落地失败：{exc}",
                         {"hooks_json": hooks_json_path(args.target),
@@ -2822,12 +2944,11 @@ def main(argv=None):
             gitignore = apply_gitignore(args.target, manifest, fresh_gitignore)
             problems = self_check(args.target, manifest, skill_roots)
             if problems:
-                writer["state"] = "recovering"
-                writer["checkpoint"] = {"operation": operation_id, "phase": "self-check-failed",
-                                        "problems": problems[:20]}
-                with open(os.path.join(args.target, ".wf/writer.json"), "w", encoding="utf-8") as handle:
-                    handle.write(json.dumps(writer, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
-                return blocked("WF_CAPABILITY_UNAVAILABLE", "投放后自检失败，保留维护检查点",
+                maintenance_abort_marker(
+                    args.target, marker, code="WF_CAPABILITY_UNAVAILABLE",
+                    message="投放后自检失败，保留维护标记",
+                    facts={"phase": "self-check-failed", "problems": problems[:20]})
+                return blocked("WF_CAPABILITY_UNAVAILABLE", "投放后自检失败，保留维护标记",
                                {"problems": problems[:20]}, args.json)
 
             head_before = None
@@ -2853,25 +2974,19 @@ def main(argv=None):
                 changes.append({"path": ".gitignore",
                                 "before": gitignore.get("before_digest"),
                                 "after": gitignore.get("after_digest")})
-            writer["maintenance_results"] = list(writer.get("maintenance_results") or []) + [{
+            receipt = {
                 "operation": operation_id,
+                "kind": "install",
                 "preview_digest": plain_digest(installation),
                 "head_before": head_before,
                 "changes": changes,
                 "receipt_git_state": {"head": head_before, "tracked_paths": len(changes)},
                 "result": "applied_pending_commit",
                 "disposition": None,
-            }]
-            # 代次与修订号按既有记录递增：首装重入不能把上一次中断的代次"归零"，
-            # 否则旧代次持有者会与新代次同时有效（§4.4 的旧代次失效语义被绕过）。
-            writer["state"] = "idle"
-            writer["holder"] = None
-            writer["generation"] = int(writer.get("generation") or 0) + 1
-            writer["checkpoint"] = {"operation": operation_id, "phase": "installed"}
-            writer["revision"] = int(writer.get("revision") or 0) + 1
-            with open(os.path.join(args.target, ".wf/writer.json"), "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps(writer, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
-            append_maintenance_journal(args.target, writer["maintenance_results"][-1])
+            }
+            append_maintenance_journal(args.target, receipt)
+            clear_legacy_writer_state(writer_path, writer)
+            maintenance_release(args.target, marker)
 
     except LockRejected as exc:
         return blocked("WF_ASSET_DECISION", f"锁对象冲突：{exc}", {"path": lock_path}, args.json)

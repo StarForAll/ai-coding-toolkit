@@ -72,7 +72,8 @@ def prepare(project, root, sid, title="审查任务", complexity="complex"):
     git(project, "add", ".wf")
     git(project, "commit", "-qm", "task state", "--allow-empty")
     # 结论绑定本次交付摘要（2026-12-02 盲审 #4）：与 Check 紧邻处按当前内容写盘
-    notes = H.write_notes(project, os.path.join(root, "notes-review.json"), NOTES, sid=sid)
+    notes = H.write_notes(project, os.path.join(root, "notes-review.json"), NOTES, sid=sid,
+                         task_id=task_id)
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes", notes, "--json"],
                         sid=sid, inputs={"generation": H.generation(project)})
     if rc != 0:

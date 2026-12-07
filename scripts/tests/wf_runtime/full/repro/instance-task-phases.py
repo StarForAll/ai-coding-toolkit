@@ -164,7 +164,7 @@ def check():
 
     problems = []
     # 实例绑定的状态页必须给出当前任务的事实与交付摘要（人工验收要 `content_digest`）
-    rc, payload = H.cli(project, ["status", "--json"], sid=SID,
+    rc, payload = H.cli(project, ["status", "--task", task_id, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     facts = (payload or {}).get("facts") or {}
     task_facts = facts.get("task") or {}
@@ -252,7 +252,7 @@ def check():
     if (facts.get("step_results") or {}).get("build", {}).get("kind") != "satisfied":
         problems.append(f"step_results 未记 satisfied：{facts.get('step_results')}")
 
-    rc, payload = H.cli(project, ["gate", "--due", "before_archive", "--json"], sid=SID,
+    rc, payload = H.cli(project, ["gate", "--run", run_id, "--due", "before_archive", "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     gate_facts = (payload or {}).get("facts") or {}
     if "task_gate" not in gate_facts:

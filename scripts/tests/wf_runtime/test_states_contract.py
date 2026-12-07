@@ -54,42 +54,44 @@ class RunNextTextTest(unittest.TestCase):
                          "cursor": {}} if run is None else run)}
 
     def test_bound_run_without_task_points_at_advance(self):
-        text = cli._run_next_text(self._facts(), {}, None)
+        text = cli._run_next_text(self._facts(), {})
         self.assertIn("run advance", text)
         self.assertNotIn("enable", text)
 
     def test_bound_run_with_active_task_uses_the_task_phase(self):
         task = {"status": "in_progress", "phase": "check"}
-        text = cli._run_next_text(self._facts(), task, None)
+        text = cli._run_next_text(self._facts(), task)
         self.assertEqual(text, self.states.next_by_position["in_progress/check"])
 
     def test_ended_run_reports_read_only(self):
-        text = cli._run_next_text(self._facts(terminal="normal"), {}, None)
+        text = cli._run_next_text(self._facts(terminal="normal"), {})
         self.assertIn("run locate", text)
 
     def test_paused_run_points_at_resume(self):
         run = {"id": "run-1", "terminal": None, "paused": True, "cursor": {}}
-        text = cli._run_next_text(self._facts(run=run), {}, None)
+        text = cli._run_next_text(self._facts(run=run), {})
         self.assertIn("run resume", text)
         self.assertNotIn("wf run advance", text)
 
     def test_persist_pending_points_at_finish_not_locate(self):
         run = {"id": "run-1", "terminal": "normal", "paused": False,
                "action_state": "persist_pending", "cursor": {}}
-        text = cli._run_next_text(self._facts(run=run), {}, None)
+        text = cli._run_next_text(self._facts(run=run), {})
         self.assertIn("run finish", text)
         self.assertIn("--draft", text)
 
     def test_approved_instance_task_points_at_start(self):
         task = {"status": "not_started", "phase": "plan"}
-        text = cli._run_next_text(self._facts(), task, None, approved=True)
+        text = cli._run_next_text(self._facts(), task, approved=True)
         self.assertEqual(text, self.states.next_by_position["in_progress/plan"])
 
     def test_task_binding_is_not_affected(self):
-        self.assertIsNone(cli._run_next_text(self._facts(kind="task"), {}, None))
+        self.assertIsNone(cli._run_next_text(self._facts(kind="task"), {}))
 
-    def test_handover_takes_precedence(self):
-        self.assertIsNone(cli._run_next_text(self._facts(), {}, "接收方运行 writer-handover accept"))
+    def test_handover_does_not_suppress_run_next(self):
+        """handover 只进 facts；实例下一步仍按位置给（设计稿 §4.4）。"""
+        text = cli._run_next_text(self._facts(), {})
+        self.assertIn("run advance", text)
 
 
 if __name__ == "__main__":

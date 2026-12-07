@@ -1,0 +1,28 @@
+{
+  "id": "wf-explicit-object",
+  "name": "wf-explicit-object",
+  "title": "wf 显式对象：去掉强制身份/启用/绑定门",
+  "description": "S1：写命令显式 --task，enable 改为 doctor/兼容别名，bind 仅提示，删除 anchors/attachments/host-map/inflight_reuse 写矩阵，保留 .wf-lock；同步 skills/流程/测试。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "xzc",
+  "assignee": "xzc",
+  "createdAt": "2026-12-07",
+  "completedAt": "2026-12-07",
+  "branch": "main",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-07-wf-identity-cleanup"
+  ],
+  "parent": "12-07-wf-reduction-contract",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

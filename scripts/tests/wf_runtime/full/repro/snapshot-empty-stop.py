@@ -29,7 +29,7 @@ def check():
     S.empty_surface(task_dir)
     path = os.path.join(root, "stop-s2.json")
     json.dump([F.decision(["pkg/b.py"], "keep")], open(path, "w", encoding="utf-8"), ensure_ascii=False)
-    rc, payload = H.cli(project, ["stop", "--decision", path, "--json"], sid=SID,
+    rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", path, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     H.require_business_code(payload, rc)
     H.code_problem(payload, {"WF_WORKSPACE_UNRESOLVED"})

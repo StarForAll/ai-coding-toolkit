@@ -77,17 +77,17 @@ rc, payload, _ = wf(["spec-update", "--task", task_id, "--changes", changes, "--
 rec("1d spec-update 拒绝控制记录目标", "WF_SCOPE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
 
-# ---- 2. activation 覆盖 start 路由 ----
+# ---- 2. S1：显式对象不依赖 activation ----
 for command, args in (("bind", ["bind", "--task", task_id, "--json"]),
                       ("task-new", ["task-new", "--kind", "ordinary", "--title", "R74 未启用",
                                     "--template", f"{F}/.wf/templates/task", "--json"])):
     rc, payload, _ = wf(args, {"generation": gen()}, "sess-Z2", activation=False)
-    rec(f"2 {command} 未启用被拒", "WF_NOT_ENABLED", (payload or {}).get("code"),
-        (payload or {}).get("code") == "WF_NOT_ENABLED")
+    rec(f"2 {command} 无 activation 仍可用", "WF_OK", (payload or {}).get("code"),
+        (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task_id, "--reason", "R74 未启用", "--json"],
                              {"generation": gen()}, "sess-Z3", activation=False, show=False)
-rec("2c 写命令 task-pause 未启用被拒", "WF_NOT_ENABLED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_NOT_ENABLED")
+rec("2c 写命令 task-pause 无 activation 仍可用", "WF_OK", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_OK")
 
 # ---- 3. 工作树枚举与 Git 同源 ----
 walked = set(wf_scope._enumerate_tree(F))

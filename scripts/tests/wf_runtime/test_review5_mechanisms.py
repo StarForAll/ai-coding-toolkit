@@ -146,11 +146,14 @@ class FirstInstallRetryTest(unittest.TestCase):
         self.assertEqual(payload["code"], "WF_OK", text)
         self.assertTrue((self.target / ".wf/install/installation.json").is_file())
         writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
+        # 新维护面：旧 state 一次性清成 idle，但不再改 generation（代次已退役）
         self.assertEqual(writer["state"], "idle")
-        self.assertGreater(writer["generation"], 7, "重入不得重置代次")
+        self.assertEqual(writer["generation"], 7, "新维护面不得改写代次")
         self.assertGreaterEqual(writer["revision"], 3)
         # 既有的维护回执不能被覆盖
         self.assertIn("install-old", json.dumps(writer["maintenance_results"]))
+        # 维护标记成功后释放
+        self.assertFalse((self.target / ".wf/.runtime/maintenance.json").exists())
 
     def test_installed_project_still_routes_to_add_platforms(self):
         (self.target / ".wf/install").mkdir(parents=True)
@@ -349,7 +352,9 @@ class FirstInstallTakeoverBoundaryTest(FirstInstallRetryTest):
         self.assertEqual(payload["code"], "WF_OK", text)
         writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
         self.assertEqual(writer["state"], "idle")
-        self.assertGreater(writer["generation"], 9)
+        # 新维护面不再改写代次；旧 state 一次性清成 idle
+        self.assertEqual(writer["generation"], 9)
+        self.assertFalse((self.target / ".wf/.runtime/maintenance.json").exists())
 
     def test_handover_middle_state_is_not_taken_over(self):
         self._seed_writer({"kind": "session", "id": "sess-1", "generation": 9},

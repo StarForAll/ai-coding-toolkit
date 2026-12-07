@@ -71,7 +71,7 @@ def check():
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"), OLD, NEW)
     task_id = _build(project, root)
-    rc, status = H.cli(project, ["status", "--json"], sid=SID)
+    rc, status = H.cli(project, ["status", "--task", task_id, "--json"], sid=SID)
     delivery = (((status or {}).get("facts") or {}).get("delivery") or {})
     item_digest = (delivery.get("item_content_digests") or {}).get("v1")
     rc, draft = H.cli(project, ["task-check", "--task", task_id, "--decision-draft", "--json"], sid=SID)

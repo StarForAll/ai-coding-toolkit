@@ -113,7 +113,7 @@ rec("R39 路径仍脏时 resume 不写解除", "resolved 仍为 None",
     (record.get("handoff") or {}).get("wip", {}).get("resolved") is None)
 commit_stop = dfile(wfdrive.temp("r39_commit.json"), [dec("a38/k.txt", "commit", d1),
                                              dec("a38/k.txt", "commit", d1)])
-rc, payload, _ = wf(["stop", "--decision", commit_stop, "--json"], {"generation": writer_generation()}, "sess-Z1")
+rc, payload, _ = wf(["stop", "--task", task1, "--decision", commit_stop, "--json"], {"generation": writer_generation()}, "sess-Z1")
 rec("R39 收工提交成功", "WF_OK", (payload or {}).get("code"), rc == 0)
 record = json.load(open(record_path))
 resolved = (record.get("handoff") or {}).get("wip", {}).get("resolved")

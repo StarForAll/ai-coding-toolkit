@@ -73,7 +73,7 @@ rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": gen1},
                     "sess-M1", instance_id="ffffffffffffffffffffffffffffffff")
 rec("1 绑定接受错误实例标识（只作事实）", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
-rc, payload, _ = wf(["status", "--json"], {"generation": gen1}, "sess-M1",
+rc, payload, _ = wf(["status", "--task", task1, "--json"], {"generation": gen1}, "sess-M1",
                     instance_id=wfdrive._binding_instance("sess-M1"))
 rec("1b 本会话按正确实例标识可读当前绑定", "WF_OK 且 position.task_id 指向该任务",
     f"{(payload or {}).get('code')} task={(payload or {}).get('position', {}).get('task_id')}",
@@ -83,12 +83,14 @@ rec("1b 本会话按正确实例标识可读当前绑定", "WF_OK 且 position.t
 install_path = os.path.join(F, ".wf/install/installation.json")
 backup = open(install_path, encoding="utf-8").read()
 install = json.loads(backup)
-install["platforms"] = []   # 等价场景：本项目没有为任何平台安装 → 日常入口拒绝
+install["platforms"] = []   # S1：平台未在册不再阻断显式 --task 的日常入口
 json.dump(install, open(install_path, "w", encoding="utf-8"), ensure_ascii=False)
+os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
+open(os.path.join(F, ".wf/spec/rules/r67.md"), "w").write(wfdrive.spec_doc("# 规则\n"))
 rc, payload, _ = wf(["task-curate", "--task", task1, "--spec", ".wf/spec/rules/r67.md",
                      "--purpose", "x", "--json"], {"generation": gen()}, "sess-M1")
-rec("1c 宿主未在册 → 日常入口拒绝", "WF_IDENTITY_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_IDENTITY_UNRESOLVED")
+rec("1c 宿主未在册仍可用显式任务", "WF_OK", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_OK")
 open(install_path, "w", encoding="utf-8").write(backup)
 
 # ---- 2. baseline-apply 状态与提案 ----

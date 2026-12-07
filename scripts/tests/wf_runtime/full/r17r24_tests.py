@@ -191,9 +191,9 @@ add20 = dfile(wfdrive.temp("r20_add.json"), [{"operation": "add", "new_paths": [
 wf(["spec-update", "--task", task20a, "--changes", add20, "--json"], {"generation": gen20a}, "sess-U20a")
 wf(["task-curate", "--task", task20a, "--spec", ".wf/spec/old.md", "--purpose", "旧规则", "--json"],
    {"generation": gen20a}, "sess-U20a")
-wfok("spec", ["spec", "--file", ".wf/spec/old.md", "--json"],
+wfok("spec", ["spec", "--file", ".wf/spec/old.md", "--task", task20a, "--json"],
      {"generation": gen20a}, "sess-U20a")   # 读取留痕（spec-loaded 前置）
-wfok("spec", ["spec", "--file", ".wf/spec/old.md", "--json"], {"generation": gen20a}, "sess-U20a")
+wfok("spec", ["spec", "--file", ".wf/spec/old.md", "--task", task20a, "--json"], {"generation": gen20a}, "sess-U20a")
 rc, payload, _ = wf(["task-check", "--task", task20a, "--review-notes", notes("sess-U20a"), "--json"],
                     {"generation": gen20a}, "sess-U20a")
 json.dump((payload or {}).get("facts"), open(wfdrive.temp("r20_facts.json"), "w"), ensure_ascii=False)
@@ -241,9 +241,9 @@ wf(["spec-update", "--task", task18, "--changes", add18, "--json"], {"generation
 open(os.path.join(F, "lib/r18.txt"), "w") if os.path.isdir(os.path.join(F, "lib")) else None
 wf(["task-curate", "--task", task18, "--spec", ".wf/spec/expired.md", "--purpose", "到期规则", "--json"],
    {"generation": gen18}, "sess-U18")
-wfok("spec", ["spec", "--file", ".wf/spec/expired.md", "--json"],
+wfok("spec", ["spec", "--file", ".wf/spec/expired.md", "--task", task18, "--json"],
      {"generation": gen18}, "sess-U18")   # 读取留痕（spec-loaded 前置）
-wfok("spec", ["spec", "--file", ".wf/spec/expired.md", "--json"], {"generation": gen18}, "sess-U18")
+wfok("spec", ["spec", "--file", ".wf/spec/expired.md", "--task", task18, "--json"], {"generation": gen18}, "sess-U18")
 rc, payload, _ = wf(["task-check", "--task", task18, "--review-notes", notes("sess-U18"), "--json"],
                     {"generation": gen18}, "sess-U18")
 _spec18 = ((payload or {}).get("facts") or {}).get("spec") or {}
@@ -255,9 +255,9 @@ rec("R18 到期条目进事实面（不阻断）", "WF_OK 且 stale_curated 含 
     (payload or {}).get("code") == "WF_OK" and ".wf/spec/expired.md" in stale18)
 wf(["task-curate", "--task", task18, "--spec", ".wf/spec/nomatch.md", "--purpose", "未被命中但已策展", "--json"],
    {"generation": gen18}, "sess-U18")
-wfok("spec", ["spec", "--file", ".wf/spec/nomatch.md", "--json"],
+wfok("spec", ["spec", "--file", ".wf/spec/nomatch.md", "--task", task18, "--json"],
      {"generation": gen18}, "sess-U18")   # 读取留痕（spec-loaded 前置）
-wfok("spec", ["spec", "--file", ".wf/spec/nomatch.md", "--json"], {"generation": gen18}, "sess-U18")
+wfok("spec", ["spec", "--file", ".wf/spec/nomatch.md", "--task", task18, "--json"], {"generation": gen18}, "sess-U18")
 rc, payload, _ = wf(["task-check", "--task", task18, "--decision",
                      dfile(wfdrive.temp("r18_dec.json"), [dec(".wf/spec/expired.md", "passed", d18)]),
                      "--review-notes", notes("sess-U18"), "--json"], {"generation": gen18}, "sess-U18")

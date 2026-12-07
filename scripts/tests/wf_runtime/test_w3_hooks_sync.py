@@ -561,8 +561,8 @@ class PreviewAndReceiptTest(HalfInstallStateTest):
             "--target", str(self.target), "--release-ref", "refs/tags/wf-v0.1.7",
             "--source", str(self.source), "--confirm", "--json"])
         self.assertEqual(payload["code"], "WF_OK", text)
-        writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
-        receipt = writer["maintenance_results"][-1]
+        journal = (self.target / ".wf/install/maintenance.jsonl").read_text(encoding="utf-8")
+        receipt = json.loads([line for line in journal.splitlines() if line.strip()][-1])
         paths = {item["path"] for item in receipt["changes"]}
         self.assertIn(".codex/hooks.json", paths, "首装回执必须逐路径记宿主 hook 配置")
         self.assertIn(".gitignore", paths, "首装回执必须记托管段变更")
@@ -589,8 +589,9 @@ class PreviewAndReceiptTest(HalfInstallStateTest):
             "--target", str(self.target), "--release-ref", "refs/tags/wf-v0.1.7",
             "--source", str(self.source), "--confirm", "--json"])
         self.assertEqual(payload["code"], "WF_OK", text)
-        writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
-        paths = {item["path"] for item in writer["maintenance_results"][-1]["changes"]}
+        journal = (self.target / ".wf/install/maintenance.jsonl").read_text(encoding="utf-8")
+        receipt = json.loads([line for line in journal.splitlines() if line.strip()][-1])
+        paths = {item["path"] for item in receipt["changes"]}
         self.assertIn(".codex/hooks.json", paths)
 
 

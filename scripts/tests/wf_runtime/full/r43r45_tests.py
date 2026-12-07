@@ -131,7 +131,7 @@ rc_sa, start_a, _ = wf(["task-start", "--task", task_a, "--json"], {"generation"
 rec("R44 准备：A 开工", "WF_OK",
     f"{(start_a or {}).get('code')} facts={json.dumps((start_a or {}).get('facts'), ensure_ascii=False)[:220]}", rc_sa == 0)
 keep_a = dfile(wfdrive.temp("r44_keep.json"), [dec("src/a.py", "keep", d_a)])
-rc, payload, _ = wf(["stop", "--decision", keep_a, "--json"], {"generation": write_gen()}, "sess-RA")
+rc, payload, _ = wf(["stop", "--task", task_a, "--decision", keep_a, "--json"], {"generation": write_gen()}, "sess-RA")
 rec("R44 准备：A 保存 WIP 归属", "WF_OK", (payload or {}).get("code"), rc == 0)
 blockers = wf_cli.wip_blockers(F, exclude_id=task_a)
 rec("R44 A 的接续条件不把文件算给 B", "B 不在列或 B 无该路径",
@@ -155,7 +155,7 @@ rc_sd, start_d, _ = wf(["task-start", "--task", task_d, "--json"], {"generation"
 rec("R45 准备：开工", "WF_OK", (start_d or {}).get("code"), rc_sd == 0)
 os.remove(os.path.join(F, "del/gone.txt"))
 keep_d = dfile(wfdrive.temp("r45_keep.json"), [dec("del/gone.txt", "keep", d_d)])
-rc, payload, _ = wf(["stop", "--decision", keep_d, "--json"], {"generation": write_gen()}, "sess-RD")
+rc, payload, _ = wf(["stop", "--task", task_d, "--decision", keep_d, "--json"], {"generation": write_gen()}, "sess-RD")
 rec("R45 准备：删除态保留 WIP", "WF_OK", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["bind", "--task", task_d, "--json"], {"generation": write_gen()}, "sess-RD2")
 rec("R45 准备：接续取得写权", "WF_OK", (payload or {}).get("code"), rc == 0)

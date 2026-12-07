@@ -35,7 +35,7 @@ def check():
             payload_dec["target_task"] = task_id
         path = os.path.join(root, f"stop-s3-{label}.json")
         json.dump([payload_dec], open(path, "w", encoding="utf-8"), ensure_ascii=False)
-        rc, payload = H.cli(project, ["stop", "--decision", path, "--json"], sid=SID,
+        rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", path, "--json"], sid=SID,
                             inputs={"generation": H.generation(project)})
         H.require_business_code(payload, rc)
         H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK",

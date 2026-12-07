@@ -36,7 +36,7 @@ library_source = _load("wf_library_source", FULL / "library_source.py")
 
 UNGROUPED = {
     "definition-static-check", "dep-edges",
-    "enable-disabled-branch", "external-change-boundary", "f7-1-touch-paths",
+    "external-change-boundary", "f7-1-touch-paths",
     "f7-3-scope-single-source", "help-covers-write-commands", "history-anchor-unreachable",
     "record-missing-in-worktree", "run-create-once", "run-finish",
     "run-pause-and-advance", "run-resume", "run-terminate", "skill-frontmatter-selfcheck",
@@ -148,9 +148,9 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(counts["units_total"], 65)
         self.assertEqual(counts["units_by_kind"],
                          {"candidate": 1, "extra": 1, "flow": 4, "manual": 2, "suite": 57})
-        self.assertEqual(counts["repro_discovered"], 90)
-        self.assertEqual(counts["repro_grouped"], 64)
-        self.assertEqual(counts["repro_ungrouped"], 26)
+        self.assertEqual(counts["repro_discovered"], 85)
+        self.assertEqual(counts["repro_grouped"], 60)
+        self.assertEqual(counts["repro_ungrouped"], 25)
         self.assertEqual(counts["repro_with_metadata"], 7)
         self.assertEqual(counts["repro_candidate_clean"], 3)
         # 候选实跑通过的单元数（其余合格单元按 DECLARED_UNVERIFIED 登记，待发行批次重跑）

@@ -56,10 +56,12 @@ def check():
 
     record = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
     problems = []
-    if record.get("state") != "idle" or record.get("holder"):
+    if record.get("state") not in (None, "idle") or record.get("holder"):
         problems.append(f"卸载后未释放维护持有：{record.get('state')}/{record.get('holder')}")
-    if record.get("generation") != (before.get("generation") or 0) + 2:
-        problems.append(f"代次不是 +2：{before.get('generation')} → {record.get('generation')}")
+    if os.path.exists(os.path.join(project, ".wf/.runtime/maintenance.json")):
+        problems.append("卸载后维护标记仍在")
+    if record.get("generation") != before.get("generation"):
+        problems.append(f"代次被改写：{before.get('generation')} → {record.get('generation')}")
 
     # 卸载已删掉项目内的 .wf/lib，导入必须走**暂存 payload**，不能被项目的残路径抢先
     sys.path[:] = [item for item in sys.path if "/proj/.wf/lib" not in item]
@@ -70,7 +72,8 @@ def check():
         sys.path.insert(0, lib)
     from wflib import tasks as wf_tasks
 
-    states = [item for item in wf_tasks.task_receipts(project) if item.get("operation") == "uninstall"]
+    states = [item for item in wf_tasks.task_receipts(project)
+              if str(item.get("operation") or "").startswith("uninstall")]
     if not states:
         problems.append("没有卸载回执")
     else:

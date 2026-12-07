@@ -33,8 +33,8 @@ backup = open(inst_path, encoding="utf-8").read()
 muted = json.loads(backup); muted["platforms"] = ["codex"]
 json.dump(muted, open(inst_path, "w", encoding="utf-8"), ensure_ascii=False)
 rc, payload, _ = wf(["enable", "--json"], sid="sess-R93-dsh")
-rec("R93 未安装的宿主写操作被拒", "WF_IDENTITY_UNRESOLVED",
-    (payload or {}).get("code"), (payload or {}).get("code") == "WF_IDENTITY_UNRESOLVED")
+rec("R93 未安装的宿主仍可 doctor（平台非前置）", "WF_OK",
+    (payload or {}).get("code"), (payload or {}).get("code") == "WF_OK")
 rc_ro, ro_payload, _ = wf(["status", "--json"], sid="sess-R93-dsh")
 rec("R93 未安装的宿主仍可只读诊断", "WF_OK", (ro_payload or {}).get("code"),
     (ro_payload or {}).get("code") == "WF_OK")

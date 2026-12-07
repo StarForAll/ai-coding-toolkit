@@ -43,10 +43,10 @@ sess = {"provider": "host", "identity": {"host_id": "dsh"}}
 rec("A2 平台在册放行", "None", wf_session.check_platforms(["dsh"], sess)[0],
     wf_session.check_platforms(["dsh"], sess)[0] is None)
 code, facts = wf_session.check_platforms(["codex"], sess)
-rec("A2b 宿主未安装被拒并给出出口", "WF_IDENTITY_UNRESOLVED + next",
-    f"{code}/{facts.get('next')}", code == "WF_IDENTITY_UNRESOLVED" and bool(facts.get("next")))
+rec("A2b 平台未在册不再是写前置", "None",
+    f"{code}", code is None)
 code, facts = wf_session.check_platforms([], sess)
-rec("A2c 空平台清单被拒", "WF_IDENTITY_UNRESOLVED", code, code == "WF_IDENTITY_UNRESOLVED")
+rec("A2c 空平台清单也不再拒绝", "None", code, code is None)
 rec("A2d 能力证据常量已删除", "无 SUPPORTED_TRANSPORTS/OBSERVATION_KINDS",
     hasattr(wf_session, "SUPPORTED_TRANSPORTS"),
     not hasattr(wf_session, "SUPPORTED_TRANSPORTS") and not hasattr(wf_session, "OBSERVATION_KINDS"))
@@ -275,7 +275,9 @@ base, target, root, args = _mk_platform_env("repair")
 _rc = [_run_verify(args)][0][0]
 inst = json.load(open(os.path.join(target, ".wf/install/installation.json"), encoding="utf-8"))
 wr = json.load(open(os.path.join(target, ".wf/writer.json"), encoding="utf-8"))
-receipt = (wr.get("maintenance_results") or [{}])[-1]
+_journal = [line for line in open(os.path.join(target, ".wf/install/maintenance.jsonl"),
+                                  encoding="utf-8").read().splitlines() if line.strip()]
+receipt = json.loads(_journal[-1])
 changes = receipt.get("changes") or []
 rec("A1 重复安装补齐缺失落点并登记资产", "assets 含两个平台根的同名技能",
     json.dumps(inst.get("assets"), ensure_ascii=False)[:160],
@@ -286,7 +288,8 @@ rec("A1 回执路径为项目相对", "changes 含 .agents/skills/... 与 .claud
     [item.get("path") for item in changes],
     {item.get("path") for item in changes} >= {".agents/skills/wf-start/SKILL.md",
                                                ".claude/skills/wf-start/SKILL.md"})
-rec("A1 授予与撤销各递增代次", "generation 2 → 4", wr.get("generation"), wr.get("generation") == 4)
+rec("A1 不再改写代次", "generation 保持 2（代次已退役）", wr.get("generation"),
+    wr.get("generation") == 2)
 rec("A1 释放后空闲且无 holder", "state=idle holder=None",
     f"{wr.get('state')}/{wr.get('holder')}", wr.get("state") == "idle" and wr.get("holder") is None)
 rec("A1 安装记录提升为全部平台", "platforms = 全部支持平台",

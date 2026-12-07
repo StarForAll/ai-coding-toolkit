@@ -20,13 +20,6 @@
     },
     {
       "executable": true,
-      "kind": "hook",
-      "required": true,
-      "source_path": "payload/hooks/codex-session-identity.py",
-      "platform": "codex"
-    },
-    {
-      "executable": true,
       "kind": "installer",
       "required": true,
       "source_path": "payload/install.py"
@@ -102,12 +95,6 @@
       "kind": "lib",
       "required": true,
       "source_path": "payload/lib/wflib/gates.py"
-    },
-    {
-      "executable": false,
-      "kind": "lib",
-      "required": true,
-      "source_path": "payload/lib/wflib/identity_store.py"
     },
     {
       "executable": false,
