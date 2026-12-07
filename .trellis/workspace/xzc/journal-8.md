@@ -1819,3 +1819,42 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 436: wf 减法收敛与维护面/锁收敛
+<!-- trellis-session: v=2 fp=0772c9e9ba96008f -->
+
+**Date**: 2026-12-07
+**Task**: wf 减法收敛与维护面/锁收敛
+**Branch**: `main`
+
+### Summary
+
+按 12-07-wf-reduction-contract 及其子任务收口：显式对象（写命令 --task/--run，definition/run create 用 project 键，旧绑定/activation 只读）、审查最小协议（最小报告为当前协议，单 reviewer 一次人签，materials identity/--register-only 收敛为兼容入口）、纪律门降级（轻量任务双轴可内联/省略，verify resolve 并入 replan/approve 的 resolutions）、维护面与锁收敛（maintenance.json 标记 + .wf-lock + journal 回执，install/repair/uninstall 共用算法，uninstall 确认无进程后删锁）。文档/索引/spec 同批更新。
+
+### Main Changes
+
+- 显式对象与无 enable 前置：写命令显式 --task/--run；definition/run create 用 project 键；旧绑定只读
+- 审查最小报告与单 reviewer 人签；materials identity/--register-only 标为兼容入口
+- 轻量任务双轴内联/省略；verify resolve 并入 replan/approve 的 resolutions
+- 维护标记 .wf/.runtime/maintenance.json + journal 回执；旧 writer 只读；锁生命周期收敛
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6468c375` | refactor(wf): 显式对象、审查最小协议与维护面/锁收敛 |
+
+### Testing
+
+- [OK] scripts/tests: Ran 2640 tests OK (skipped=43)
+- [OK] run_all.sh --full: 147 执行单元（57 套件 + 5 流程 + 85 repro），fail=0，GATE-OK
+- [OK] validate-wf-design.py / check-doc-refs.py / validate-skills.sh 全绿
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- wf-release 发行树未重建，留待下次版本推进批次
