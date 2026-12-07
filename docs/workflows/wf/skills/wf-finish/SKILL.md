@@ -45,7 +45,10 @@ user-invoked: true
    单独标来源，不把它说成本次交付；内容已变的路径（含本任务修复）默认进 commits，人的原改动
    会一并提交（文件粒度不可拆，授权里说明）；内容未变只作 `preexisting_suggested_entry`，
    要接手须显式 `--include-preexisting` 或把建议条目加入 `commits`）、`spec_stale`（已读但过期/extracted 的 spec：逐条说影响，
-   由人决定是否收工）`deferred_suggestions`（主会话复核未核实的非阻塞建议：
+   由人决定是否收工）、草稿的 `verification_inputs`（已声明验证输入中、缺失或不在工作树的（`verification_inputs.missing`，验证可能回退默认样本）：
+> （照 `finish` 回显抄）
+
+已声明验证输入中、不随本次提交的部分：从提交检出后相关验证可能失败——接手要把路径纳入批准触碰面与提交授权，不接手也可归档但别宣称交付提交可复现该绿）与 `debug_repeat`（同一验证项反复失败越过诊断阈值：只作诊断提醒，是否复盘由人/AI 判断）`deferred_suggestions`（主会话复核未核实的非阻塞建议：
    逐条列出 round/slot/finding_id，由人决定是否接受为遗留，并把接受/拒绝的结论写进 finish 决定的 reason——
    该清单没有独立决定字段，reason 是它的落点），以及当前生效的放行清单
    （`unknown_acceptances`，归档回显会再列一次）、**K6 不可逆确认项**（收工/归档的只读预览里 `irreversible`：命中的规则文件、删除路径与缺的 `authorize record`——缺删除/规则确认会被 `WF_DELETE_NOT_AUTHORIZED`/`WF_REPO_RULES_NOT_AUTHORIZED` 拦；确认文件结构拿不准先取 `authorize record` 的只读骨架（`--draft`））、**审查降级事实**（同投影的 `review_degraded`：本轮若是人签接受的单 reviewer 留痕降级，单列说明并附接受记录摘要，人基于降级事实决定是否收工）。若 `judgments show` 有 `[vendor]` 框架自有改动，

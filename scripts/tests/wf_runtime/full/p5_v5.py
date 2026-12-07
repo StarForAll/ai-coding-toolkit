@@ -84,8 +84,12 @@ decision(wfdrive.temp("v5_declare.json"), [{"source": "human (sess-E)", "at": at
                                    "object_digest": digest, "choice": "declare", "reason": "Execute 期两次失败"}])
 rc, payload, _ = wf(["task-check", "--task", task_id, "--decision", wfdrive.temp("v5_declare.json"),
                      "--review-notes", wfdrive.temp("v5_notes_pass.json"), "--json"], inputs)
+repeat = ((payload or {}).get("facts", {}).get("debug_repeat") or {})
 rec("声明 Execute 期失败（合并累计 1+2=3）", "pass 且记录 debug_declarations",
     (payload or {}).get("code"), rc == 0)
+rec("达阈值只作诊断提醒", "debug_repeat.pending 且 merged.v1=3（不阻断）",
+    json.dumps(repeat, ensure_ascii=False)[:200],
+    bool(repeat.get("pending")) and (repeat.get("merged") or {}).get("v1") == 3)
 record = json.load(open(os.path.join(directory, "task.json")))
 rec("双源合并累计", "check_history failed(1) + counted(2) = 3",
     json.dumps(record["execution"]["debug_declarations"], ensure_ascii=False),
@@ -96,12 +100,6 @@ decision(wfdrive.temp("v5_archive.json"), [{"source": "human (sess-E)", "at": at
                                   {"source": "human (sess-E)", "at": at, "subject": "flag.txt",
                                    "object_digest": digest, "choice": "commit", "reason": "授权提交"}])
 wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], inputs)
-rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("v5_archive.json"), "--json"], inputs)
-facts = (payload or {}).get("facts", {})
-print("   missing:", json.dumps([m for m in (facts.get("missing") or [])], ensure_ascii=False)[:800])
-rec("未裁定倍数阻断归档", "needs_decision WF_SEMANTIC_DECISION 且列 unruled_debug_multiples",
-    f"{(payload or {}).get('code')} unruled={len(facts.get('unruled_debug_multiples', []))}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and facts.get("unruled_debug_multiples"))
 
 decision(wfdrive.temp("v5_ruling1.json"), [{"source": "human (sess-E)", "at": at, "subject": "debug-ruling-v1-1",
                                    "object_digest": digest, "choice": "同一问题",

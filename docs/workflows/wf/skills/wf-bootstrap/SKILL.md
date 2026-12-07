@@ -20,7 +20,7 @@ user-invoked: true
    仍是"先配置再检查"。写入不可用的项目键期间命令被 `WF_EXECUTOR_UNCONFIRMED` 阻断（`help`/`version`
    仍可达）。**该键可以不写**：未设置即按解析顺序回落到全局键、再回落系统 `python3`（§1.1「执行器解析」的合法默认），
    所以「配置要完整」不是写它的理由——只在人当场要指定解释器时才提案。解析顺序与失配后果见 session-flow「执行器」节（唯一论述位）。
-3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 时，**触碰面无通配且无命中**才由开工入口自动记 `none`（`facts.curation_default` 可见）；含通配段不会自动记，需显式策展。有命中才逐条 `task-curate --spec <路径>`。先用 `baseline-apply --preview --out <文件>`
+3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 时，**触碰面无通配且无命中**才由开工入口自动记 `none`（`facts.curation_default` 可见）；含通配段不会自动记。**具体路径命中由机制登记策展**（`facts.curation_matched` 可见），只需 `spec --file`/`spec --matched` 读全；通配命中在 Check 按实际交付路径逐条 `task-curate`。先用 `baseline-apply --preview --out <文件>`
    把决定骨架直接落盘（`object_digest` 已预填；不带 `--out` 时取 facts.draft 的预填值），请人补 source/reason 后，
    用**同一批 `--files`** 与 `--decision <该文件>` 成组落盘——提案由入口生成，不手写 proposal JSON。
    旗标拼写与示例见 `wf help baseline-apply`。

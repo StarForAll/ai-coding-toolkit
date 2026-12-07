@@ -1,8 +1,9 @@
-"""六轮-6：复杂度四项条件只报**可证事实**（设计稿 §4.3）。
+"""六轮-6 / 2026-12-07：复杂度四项条件只报**可证事实**（设计稿 §4.3）。
 
-三个已知偏差各有唯一判据：
 ① 扩面判包含关系（`paths.subsumes`），不判"是否相交"——`src/a.py → src/**` 相交却扩大了面；
-② 验收口径变化判**摘要**，不只比 id 集合——沿用原 id 只改判据文字同样是新承诺；
+   具体路径条数只说明"改了几处"，是提示档（`hint`），不是"明显扩张"的证明；
+② 验收口径变化判**摘要**并分两档：id/引用/验证定义变了是结构变化（复杂）；
+   只改措辞是提示档，由 AI 判断、人在同一份批准决定里确认；
 ③ `AGENTS.md` 只把安装器托管块（`TRELLIS:START`…`TRELLIS:END`）算契约面，
    块外项目文字改动不因此升为复杂（无法证明时保守判变）。
 """
@@ -37,17 +38,18 @@ class ExpansionConditionTest(unittest.TestCase):
         value, fact = scope.expansion_condition(["src/**"], ["src/a.py", "src/b.py"])
         self.assertEqual(value, "false", fact)
 
-    def test_one_unrelated_file_is_minor_not_complex(self):
-        """2026-12-06 盲审 F2：设计稿条件是"明显扩张"；1-2 条具体路径只作提醒。"""
+    def test_one_unrelated_file_is_a_hint_not_complex(self):
+        """2026-12-07：具体路径不改变批准面形态，只作提示（人同批确认）。"""
         value, fact = scope.expansion_condition(["src/**"], ["docs/x.md"])
-        self.assertEqual(value, "false", fact)
-        self.assertEqual(fact.get("fact"), "scope-expanded-minor")
+        self.assertEqual(value, "hint", fact)
+        self.assertEqual(fact.get("fact"), "scope-expanded-paths")
 
-    def test_three_unrelated_files_are_an_expansion(self):
+    def test_three_unrelated_files_are_a_hint_not_an_expansion(self):
+        """补实现+测试+fixture 是日常：条数不是承诺变化，不得自动升复杂。"""
         value, fact = scope.expansion_condition(
             ["src/**"], ["docs/a.md", "docs/b.md", "docs/c.md"])
-        self.assertEqual(value, "true", fact)
-        self.assertEqual(fact.get("fact"), "scope-expanded")
+        self.assertEqual(value, "hint", fact)
+        self.assertEqual(fact.get("fact"), "scope-expanded-paths")
 
     def test_wildcard_expansion_is_an_expansion(self):
         value, fact = scope.expansion_condition(["pkg/**"], ["docs/**"])
@@ -60,12 +62,52 @@ class ExpansionConditionTest(unittest.TestCase):
 
 
 class AcceptanceChangeTest(unittest.TestCase):
-    def test_same_ids_with_new_criteria_is_a_change(self):
+    def test_same_ids_with_new_wording_is_a_change_but_not_structural(self):
         previous = {"acceptance_ids": ["a1"],
                     "acceptance_digest": fingerprint.acceptance_digest(_acceptance("旧判据"))}
         change = tasks.acceptance_change(previous, {"acceptance": _acceptance("新判据")})
-        self.assertIsNotNone(change, "同 id 改判据文本必须判为验收口径变化")
+        self.assertIsNotNone(change, "同 id 改判据文本仍是变化（要让人看见）")
         self.assertEqual(change["current_ids"], ["a1"])
+        self.assertFalse(change["structural"], "只改措辞属提示档，不是结构变化")
+
+    def test_new_acceptance_id_is_structural(self):
+        previous = {"acceptance_ids": ["a1"],
+                    "acceptance_digest": fingerprint.acceptance_digest(_acceptance())}
+        block = {"acceptance": _acceptance() + [{"id": "a2", "statement": "新增",
+                                                 "verification_ids": []}]}
+        change = tasks.acceptance_change(previous, block)
+        self.assertTrue(change["structural"])
+
+    def test_verification_change_alone_is_a_hint(self):
+        """只改验证命令（验收正文不动）也进提示：不能因验收未变而漏报。"""
+        verifications_old = [{"id": "v1", "invocation": {"kind": "argv", "argv": ["old"]},
+                              "cwd": ".", "input_refs": [], "required": True,
+                              "consume_at": "check"}]
+        verifications_new = [{"id": "v1", "invocation": {"kind": "argv", "argv": ["new"]},
+                              "cwd": ".", "input_refs": [], "required": True,
+                              "consume_at": "check"}]
+        previous = {"acceptance_ids": ["a1"],
+                    "acceptance_digest": fingerprint.acceptance_digest(_acceptance()),
+                    "acceptance": _acceptance(),
+                    "verifications": verifications_old}
+        change = tasks.acceptance_change(
+            previous, {"acceptance": _acceptance(), "verifications": verifications_new})
+        self.assertIsNotNone(change)
+        self.assertFalse(change["acceptance_changed"])
+        self.assertTrue(change["verifications_changed"])
+        self.assertFalse(change["structural"])
+        value, fact = scope.acceptance_surface_condition(None, ["pkg/**"], change)
+        self.assertEqual(value, "hint", fact)
+        self.assertEqual(fact.get("fact"), "verification-definition-changed")
+
+    def test_verification_ref_change_is_structural(self):
+        previous = {"acceptance_ids": ["a1"],
+                    "acceptance_digest": fingerprint.acceptance_digest(_acceptance()),
+                    "acceptance": _acceptance()}
+        block = {"acceptance": [{"id": "a1", "statement": "文件内容为 ok",
+                                 "verification_ids": ["v1"]}]}
+        change = tasks.acceptance_change(previous, block)
+        self.assertTrue(change["structural"], "验收引用的验证变了是承诺形态变化")
 
     def test_identical_acceptance_is_not_a_change(self):
         digest = fingerprint.acceptance_digest(_acceptance())

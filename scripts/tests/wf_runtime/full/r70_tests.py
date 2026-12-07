@@ -257,7 +257,7 @@ reviews = record.get("reviews") or {}
 outcome = (reviews.get("attempts") or [{}])[0].get("outcome")
 from wflib import gates as wf_gates
 
-triggers = [t["kind"] for t in wf_gates.retrospective_triggers(F, record, 3)]
+triggers = [t["kind"] for t in wf_gates.retrospective_triggers(F, record)]
 rec("2b 次轮通过仍保留历史失败", "outcome=fail 且触发含 review_fail",
     f"verdict={(reviews.get('result') or {}).get('verdict')} outcome={outcome} triggers={triggers}",
     (reviews.get("result") or {}).get("verdict") == "pass" and outcome == "fail" and "review_fail" in triggers)

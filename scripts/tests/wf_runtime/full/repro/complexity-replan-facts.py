@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""六轮-7：再次批准时，「扩面」按包含关系判、「验收口径变化」按摘要判（设计稿 §4.3 条件③④）。
+"""六轮-7 / 2026-12-07：再次批准时，「扩面」按包含关系判、「验收措辞变化」按提示判（设计稿 §4.3 条件③④）。
 
-obligation：`src/a.py → src/**` 相交但确实扩大了面（旧判据用"是否相交"漏判）；沿用原验收 id
-只改判据文字同样是新承诺（旧判据只比 id 集合漏判）。两者都必须由 `task-approve --draft`
-的 `complexity_proposal` 如实提议为复杂。
+obligation：`pkg/a.py → pkg/**` 相交但确实扩大了面（旧判据用"是否相交"漏判），且**通配扩面**
+改变 Check 将放行的范围 → 仍按复杂；沿用原验收 id 只改判据文字是"检测到变化"但未证明承诺
+变了 → 只作提示（`complexity_proposal.hints`），由 AI 判断、人同批确认。
 
 红模：把扩面判据退回"是否相交" → 提议里缺 `scope` 条件，目标断言变红。
 """
@@ -88,13 +88,15 @@ def check():
     proposal = facts.get("complexity_proposal") or {}
     conditions = [item.get("condition") for item in proposal.get("reasons") or []
                   if isinstance(item, dict)]
+    hints = [item.get("condition") for item in proposal.get("hints") or []
+             if isinstance(item, dict)]
     problems = []
     if proposal.get("value") != "complex":
         problems.append(f"提议不是复杂：{proposal}")
     if "scope" not in conditions:
         problems.append(f"扩面未按包含关系判出（缺 scope 条件）：{conditions}")
-    if "acceptance" not in conditions:
-        problems.append(f"验收口径变化未按摘要判出（缺 acceptance 条件）：{conditions}")
+    if "acceptance" not in hints:
+        problems.append(f"验收措辞变化未作提示（缺 acceptance 提示）：{hints}")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

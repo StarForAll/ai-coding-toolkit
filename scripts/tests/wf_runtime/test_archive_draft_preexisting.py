@@ -108,10 +108,6 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")  # 草稿已存在属用法问题，不是记录损坏
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SeenPathsUnionTest(unittest.TestCase):
     def test_union_of_two_commit_entries(self):
         entries = [
@@ -125,3 +121,81 @@ class SeenPathsUnionTest(unittest.TestCase):
     def test_non_commit_entries_are_ignored(self):
         entries = [{"choice": "finish", "subject": ["a.txt"]}]
         self.assertEqual(tasks_mod._commit_subject_union(entries), set())
+
+
+class VerificationInputCommitGapTest(unittest.TestCase):
+    """草稿必须报出"本次绿读过、却不随本次提交"的验证输入（事实，不阻断）。
+
+    防的失败：验证在共享工作树执行，未提交的输入让 Check 绿；归档只提交交付集合，
+    从提交检出后相关验证失败，而人签时看不到这层差别。两条口径分别断言：
+    面内未变路径可被接手（`--include-preexisting` 后缺口关闭）；面外路径接手需要扩面。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "tests@example.com")
+        _git(self.root, "config", "user.name", "tests")
+        (self.root / "caller.py").write_text("v1\n", encoding="utf-8")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "init")
+        # 开工前已在、未提交的验证输入
+        (self.root / "parser.py").write_text("user fix\n", encoding="utf-8")
+        (self.root / ".wf" / "tasks" / "t-input").mkdir(parents=True)
+        self._write_task(touch=["caller.py", "parser.py"])
+
+    def _write_task(self, touch):
+        self.task = {
+            "id": "t-input", "title": "验证输入缺口", "status": "in_progress",
+            "phase": "finish", "baseline_head": None,
+            "entry_snapshot": {"touch_paths": list(touch),
+                               "preexisting_uncommitted": ["parser.py"]},
+            "plan": {"version": "v1", "complexity": "light",
+                     "verifications": [{"id": "v1", "required": True,
+                                        "invocation": {"kind": "argv", "argv": ["true"]},
+                                        "cwd": ".", "input_refs": [
+                                            {"from": "project", "path": "parser.py"}]}]},
+            "execution": {"required_steps": [], "actions": [],
+                          "human_decisions": [], "debug_declarations": []},
+        }
+        (self.root / ".wf" / "tasks" / "t-input" / "task.json").write_text(
+            json.dumps(self.task), encoding="utf-8")
+
+    def _ctx(self):
+        import types
+
+        return types.SimpleNamespace(root=str(self.root), debug_threshold=lambda: 3)
+
+    def test_in_surface_input_is_reported_then_takeable(self):
+        draft = tasks_mod._archive_draft(self._ctx(), "t-input")
+        self.assertEqual(draft["verification_inputs"]["uncommitted"], ["parser.py"])
+        self.assertEqual(draft["verification_inputs"]["not_committed"], ["parser.py"])
+        taken = tasks_mod._archive_draft(self._ctx(), "t-input", include_preexisting=True)
+        self.assertEqual(taken["verification_inputs"]["uncommitted"], ["parser.py"])
+        self.assertEqual(taken["verification_inputs"]["not_committed"], [])
+
+    def test_out_of_surface_input_keeps_the_gap(self):
+        """面外输入不在交付集合：接手要走扩面，`--include-preexisting` 关不掉缺口。"""
+        self._write_task(touch=["caller.py"])
+        draft = tasks_mod._archive_draft(self._ctx(), "t-input", include_preexisting=True)
+        self.assertEqual(draft["verification_inputs"]["not_committed"], ["parser.py"])
+
+    def test_draft_next_names_the_gap(self):
+        class Args:
+            def value(self, name):
+                return "t-input" if name == "--task" else None
+
+            def flag(self, name):
+                return name in ("--draft",)
+
+        with mock.patch.object(tasks_mod, "write_scope"), \
+                mock.patch.object(tasks_mod, "require_held_for", return_value=(None, {})):
+            payload = tasks_mod.cmd_archive(self._ctx(), Args())
+        self.assertIn("verification_inputs.not_committed", payload["next"])
+        self.assertIn("parser.py", json.dumps(payload["facts"], ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -87,7 +87,7 @@ clean()
 task = {"id": "2026-" + "d" * 32,
         "reviews": {"attempts": [{"number": 1, "round_ids": [1, 2], "outcome": "fail"}],
                     "result": {"verdict": "pass", "round": 2}}}
-kinds = [t["kind"] for t in wf_gates.retrospective_triggers(F, task, 3)]
+kinds = [t["kind"] for t in wf_gates.retrospective_triggers(F, task)]
 rec("R4 前轮 fail 不被后轮 pass 覆盖", "含 review_fail", kinds, "review_fail" in kinds)
 
 # R5：execution 无 spec_changes（核真实任务记录生成器的字段，而不是自证一个字面量样本）

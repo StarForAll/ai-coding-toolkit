@@ -258,6 +258,87 @@ def verification_inputs_digest(ctx, task):
     return records.H("wf-verification-inputs-v1", entries)
 
 
+def verification_inputs_commit_state(ctx, task):
+    """验证输入里**尚未随交付提交**的路径（事实，不阻断）。
+
+    锚点只回答"输入有没有变"；这里回答另一个问题：本次绿过的验证，它读的本地字节
+    是否随交付一起进提交。两者缺一都会让"Check 绿"与"交付提交可复现"脱钩：
+    验证在共享工作树执行，未提交的输入仍会被读到。
+
+    排除两类不作为提交面的事实：本任务记录目录（随记录组提交或按日志口径忽略）
+    与框架自有资产（不由任务提交）。`not_committed` 按本任务提交授权覆盖计算——
+    Check 时通常尚无授权，因此等于 `uncommitted`；归档预览按授权给出真实缺口。
+    """
+    from . import scope as scope_mod
+    from . import tasks as tasks_mod
+
+    inputs = verification_input_paths(ctx, task)
+    uncommitted = set(scope_mod.uncommitted_paths(ctx.root))
+    directory = tasks_mod.task_dir(ctx.root, task.get("id"))
+    rel_dir = None
+    if directory:
+        rel_dir = os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/").rstrip("/")
+    picked = []
+    for path in inputs:
+        if path not in uncommitted:
+            # 不在 git status 里不等于已提交：被 .gitignore 忽略的本地 fixture、未跟踪但
+            # 已声明的输入同样不随提交走。已声明路径按"是否在 HEAD"判断（2026-12-07 复核）；
+            # 工作树与 HEAD 都没有的按输入缺失归因（由 `verification_inputs_digest` 记录），
+            # 不算提交缺口。
+            code, _out = scope_mod.git(ctx.root, "cat-file", "-e", f"HEAD:{path}")
+            if code == 0:
+                continue
+            if not os.path.exists(join(ctx.root, path)):
+                continue
+        if rel_dir and (path == rel_dir or path.startswith(rel_dir + "/")):
+            continue
+        try:
+            if scope_mod.is_vendor_asset(path, ctx.root):
+                continue
+        except Exception:      # noqa: BLE001 — 判不了就当普通输入，宁可见不静默
+            pass
+        picked.append(path)
+    granted = tasks_mod.commit_grant_paths(task)
+    # 已声明输入不在工作树：摘要计算内部知道"缺失"，这里把它作为事实给 AI/人——
+    # 验证可能回退默认样本或跳过用例而仍绿，是否还支撑相关验收由 AI 判断。
+    missing = [path for path in inputs if not os.path.exists(join(ctx.root, path))]
+    return {
+        "inputs": inputs,
+        "uncommitted": picked,
+        "not_committed": tasks_mod.uncovered_commit_paths(picked, granted),
+        "missing": missing,
+    }
+
+
+def _verification_input_facts(ctx, task):
+    """Check facts 面的窄投影：只给两条路径集合；算不出时如实报 unavailable（不静默成空）。"""
+    try:
+        state = verification_inputs_commit_state(ctx, task)
+    except Exception as exc:      # noqa: BLE001 — 读取失败是事实，不能伪装成"没有缺口"
+        return {"uncommitted": [], "not_committed": [], "missing": [],
+                "unavailable": f"{type(exc).__name__}: {exc}"}
+    return {"uncommitted": state["uncommitted"], "not_committed": state["not_committed"],
+            "missing": state["missing"]}
+
+
+def _debug_repeat_facts(ctx, task):
+    """重复失败只作诊断提醒：给合并累计、阈值与已跨倍数，不产生裁定义务（2026-12-07）。
+
+    阈值配置不可用时降级为 `unavailable` 事实（同一提醒不阻断 Check）；裁定写入仍按严格
+    取值校验倍数（`task-check --decision` 是唯一真正依赖该数字的写入口）。
+    """
+    from . import gates as gates_mod
+
+    state = gates_mod.debug_pending_tolerant(task, ctx.debug_threshold)
+    facts = {"pending": state["pending"], "merged": state["merged"],
+             "malformed_rulings": state.get("malformed_rulings") or []}
+    if state.get("unavailable"):
+        facts["unavailable"] = state["unavailable"]
+    else:
+        facts["threshold"] = state.get("threshold")
+    return facts
+
+
 def anchor_parts(ctx, task, *, check=None, classified=None):
     """锚点输入快照（check.parts 与 check_anchor 覆盖面同源）。
 
@@ -316,7 +397,7 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
         # 该键不并入 content_paths（不污染交付/材料/人工验收域）。
         "verification_inputs_digest": verification_inputs_digest(ctx, task),
         "baseline_digest": records.file_digest(join(ctx.root, ".wf/baseline.md")),
-        "config_digest": records.file_digest(join(ctx.root, ".wf/project-config.json")),
+        "config_digest": config_anchor_digest(ctx.root),
         "workflow_snapshot_digest": workflow_snapshot_digest(ctx, task),
         "control_plane_digest": fingerprint.control_plane_digest(
             (classified.get("buckets") or {}).get("v") or [], ctx.root),
@@ -325,6 +406,32 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
         # v 桶路径集合并排保存，"变了什么"与"变了"同屏可见。空桶为 []（不进缺项判定）。
         "control_plane_paths": sorted((classified.get("buckets") or {}).get("v") or []),
     }
+
+
+# 提醒口径键：只影响"提醒/到期提示是否可用"，不参与任何 Check 判定。
+# 锚点按设计稿 §4.2 的 D2 修订排除它们：修正提醒配置不该让别的任务重跑 Check；
+# 其余键仍逐键纳入（新增键默认参与，避免白名单漏失效）。
+CONFIG_ANCHOR_REMINDER_ONLY = ("debug_repeat_threshold", "spec_verify_days")
+
+
+def config_anchor_digest(root):
+    """检查锚点里的配置身份：整份配置**去掉提醒口径键**后的规范化摘要。
+
+    读不出/不是对象时退回文件字节摘要（fail-closed：任何变化都使旧 Check 失效）。
+    """
+    path = join(root, ".wf/project-config.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        payload = records.load_json(path)
+    except (OSError, records.RecordInvalid):
+        payload = None
+    if not isinstance(payload, dict):
+        return records.H("wf-config-anchor-v1",
+                         {"raw": records.file_digest(path)})
+    kept = {key: value for key, value in payload.items()
+            if key not in CONFIG_ANCHOR_REMINDER_ONLY}
+    return records.H("wf-config-anchor-v1", kept)
 
 
 def current_anchor(ctx, task, *, classified=None):
@@ -1770,7 +1877,8 @@ def _spec_coverage(ctx, task, decisions):
     """按「命中 ∪ 策展」逐条核实（设计稿 §6.2、§6.4）。
 
     两类事实分开处置（2026-12-01 盲审 #4）：
-    - **命中但未策展** → `missing_curation`，Check 阻断（必须先读并记录，`--none` 不覆盖命中）；
+    - **命中但本会话未读全** → `missing_curation`（补读；`--none` 不覆盖命中）；
+    - **命中且已读全** → `auto_curated`：机制按当前交付路径登记策展，不再要求单独 `task-curate`；
     - **已读（策展）但过期/extracted/日期不可用** → `stale_curated`，是**事实面**：
       设计稿 §6.4 要求"核实或明确记录依赖但未核实，交 finish 人判"，因此不阻断 Check，
       随 facts 进 finish 预览；人已给 `passed` 决定覆盖该路径时不再列（`unresolved` 为空）。
@@ -1785,9 +1893,22 @@ def _spec_coverage(ctx, task, decisions):
     curated = [entry.get("path") for entry in task.get("curation") or []
                if not entry.get("released") and entry.get("path")
                and not spec_mod.is_structure_file(entry.get("path"))]
-    missing = [path for path in matched_paths if path not in curated]
-    # `--none` 不得覆盖机制已算出的命中（终审 P2-4）：命中的 active 规则一律进
-    # missing_curation，Check 因此阻断并逐条列出规则名；start 的 spec-loaded 只报事实，不提前抛。
+    from . import tasks as _tasks_mod
+
+    read = _tasks_mod.spec_read_receipts(ctx)
+    missing, auto_curated = [], []
+    for path in matched_paths:
+        if path in curated:
+            continue
+        problem = _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path))
+        if problem:
+            # 命中但本会话没读全：这才是必须补的动作（读正文），不是再登记一次策展
+            missing.append(path)
+        else:
+            # 本会话已读全：机制按当前交付路径登记的策展事实，不再要求 task-curate
+            auto_curated.append(path)
+    # `--none` 不得覆盖机制已算出的命中（终审 P2-4）：未读全的命中仍进 missing_curation，
+    # Check 阻断并逐条列出规则名；start 的 spec-loaded 只报事实，不提前抛。
 
     metadata = {}
     for entry in matched:
@@ -1845,6 +1966,8 @@ def _spec_coverage(ctx, task, decisions):
                       if item.get("kind") == "metadata" and item.get("path") in paths]
     return {"matched": matched_paths, "curated": sorted(set(curated)),
             "period_days": days, "period_problems": period_problems,
+            # 命中且本会话已读全 → 由 Check 调用方登记策展（不再要求单独 task-curate）
+            "auto_curated": auto_curated,
             "missing_curation": missing, "needs": needs,
             "stale_curated": stale_curated, "unresolved": unresolved,
             "unparsed": [item for item in unparsed if item.get("kind") != "path"],
@@ -2012,6 +2135,10 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         "candidates": len(classified["candidates"]),
         "buckets": {key: buckets[key] for key in ("a", "b", "c", "d", "e", "f")},
         "excluded": classified.get("exclusions") or {},
+        # 人签排除后移出交付面的面内未提交路径（并行会话的同面改动；内容再变即回到 e）
+        "excluded_in_scope": classified.get("excluded_in_scope") or [],
+        # 排除仍有效、但对方又改过的面内路径（内容变化只作提示，不重新判定归属）
+        "excluded_content_changed": classified.get("excluded_content_changed") or [],
         "external_changes": external_findings,
         "external_pending": len(external_findings or []),
         # 其他受控 wf 任务在相交路径上的提交：只作事实，不阻断本任务（并行会话各干各的）。
@@ -2315,16 +2442,29 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     # 阻断，也不再用 `verify resolve`（它只接受验收项 id，不接受 spec 路径）把人逼成
     # 一条假的 passed 决定（2026-12-01 盲审 #4）。
     coverage = _spec_coverage(ctx, task, decisions)
-    if (coverage["missing_curation"] or coverage["period_problems"]
-            or coverage.get("path_problems")):
+    curation_records = []
+    if coverage.get("auto_curated"):
+        # 命中且本会话读全：机制登记策展（可推导事实），不让人再跑一次 task-curate。
+        _tasks_mod = tasks_mod
+        curation_records = _tasks_mod.curation_entries_for_paths(
+            ctx, task, coverage["auto_curated"])
+        if curation_records:
+            task["curation"] = list(task.get("curation") or []) + curation_records
+            scope_facts = dict(scope_facts,
+                               curation_auto_registered=[entry["path"]
+                                                         for entry in curation_records])
+    # 到期天数算不出来（`period_problems`）只降级为事实：它只影响"规则是否到期"这条提醒，
+    # 不该在没有命中规则时拦住整个 Check；规则本身读不出来（`path_problems`）仍阻断依赖它的工作。
+    if coverage["missing_curation"] or coverage.get("path_problems"):
         # 出口要可执行，先得说清缺什么：把"缺哪几条"提到 facts 顶层（否则 AI 只看到一句
         # "分批读取全文后重试"，不知道读哪条——这是 K10 的落实，不是措辞偏好）。
         missing_paths = sorted({item.get("path") if isinstance(item, dict) else str(item)
                                 for item in (coverage.get("missing_curation") or [])}
                                | {item.get("path") if isinstance(item, dict) else str(item)
                                   for item in (coverage.get("path_problems") or [])})
-        exits = ["对缺策展的 spec 先 `task-curate --spec <路径>`（`--none` 不覆盖机制算出的命中）",
-                 "元数据损坏或周期不可用：按 facts 修正对应 spec 或项目配置后重入 Check",
+        exits = ["对未读全的 spec 先 `spec --file <路径>` 读全（读全后机制自动登记策展；"
+                 "`--none` 不覆盖机制算出的命中）",
+                 "元数据损坏：按 facts 修正对应 spec 后重入 Check（到期天数不可用只作提示，不阻断）",
                  "已读的过期/extracted 规则不阻断 Check：依赖它就先核实（spec-update），"
                  "或按“依赖但未核实”写进 purpose，Finish 由人判"]
         raise CheckError("WF_SPEC_INCOMPLETE",
@@ -2424,6 +2564,9 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         "review_notes_digest": review_notes_digest,
         # 本次 Check 新登记的排除声明：定稿段重读任务记录后按它重放（见 `cmd_task_check` ③段）
         "exclusion_records": exclusion_records,
+        # 本次 Check 自动登记的策展条目：与排除声明同型，重读记录后必须重放，
+        # 否则 prepare/定稿会用"没有这条策展"再判一次（2026-12-07 复核）。
+        "curation_records": curation_records,
         # 动作结果由决定派生：定稿段重读记录后按同一份决定重放（与排除声明同型）
         "step_contract": contract,
     }
@@ -3355,7 +3498,29 @@ def run_check_finish(ctx, task, state, commands):
         # b-1（九轮→十轮 b-1）：开工前已存在的交付路径经 Check facts 正常回传——
         # 否则 check→task-check facts 断链，AI 无法从正常 Check 结果获知需确认归属。
         "preexisting_in_scope": reclassified.get("preexisting_in_scope") or [],
+        # 未提交的验证输入：本次绿是在含这些字节的共享工作树上取得的，它们不一定进交付提交。
+        # 只报事实与出口；是否接手该输入、或换无它条件重跑，由 AI 判断后交同一份提交授权确认。
+        "verification_inputs": _verification_input_facts(ctx, task),
+        # 重复失败提醒：同一验证项的失败累计与阈值只作诊断事实，是否复盘由 AI 判断。
+        "debug_repeat": _debug_repeat_facts(ctx, task),
     }
+    if facts["verification_inputs"].get("missing"):
+        facts["verification_inputs_note_missing"] = (
+            "已声明的验证输入不在工作树（见 verification_inputs.missing）：验证可能回退默认样本"
+            "或跳过相关用例而仍绿。是否还支撑对应验收由你判断（补回输入、改验证或如实说明）")
+    if facts["verification_inputs"]["uncommitted"]:
+        facts["verification_inputs_note"] = (
+            "已声明的验证输入中，有未提交路径（见 verification_inputs.uncommitted）："
+            "它们不随交付提交，从提交检出后相关验证可能失败。确实依赖就把它纳入交付"
+            "（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证；都不做也可以继续，"
+            "但别把这次绿当成交付提交可复现。未声明的输入（测试导入的模块、被 .gitignore "
+            "忽略的本地 fixture 等）不在本列表的覆盖面里——空列表也不证明交付提交能独立复现")
+    if facts["debug_repeat"].get("pending"):
+        facts["debug_repeat_note"] = (
+            "同一验证项反复失败已跨过诊断阈值（见 debug_repeat.pending）：这是诊断提醒，"
+            "不是归档前置。根因是否相同、是否值得复盘由你按证据判断——判断为同一问题就"
+            "`task-retrospect`（或记一条 debug-ruling 让复盘成为必需），不同问题可不记；"
+            "不要只为消掉提醒而补记录")
     if axes_failed:
         facts["exits"] = ["把 undecided 轴补成 pass/fail 并重跑 Check；不能判时回 Plan 或交人裁",
                           "不要为了让 Check 通过把未判轴改写成 pass"]

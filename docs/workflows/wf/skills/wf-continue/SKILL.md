@@ -17,9 +17,9 @@ disable-model-invocation: false
 
 开工时若回显 `facts.touch_overlap.tasks` 非空（另一个在途任务与本次批准触碰面相交），按下面判断，不要为此停等或去取写权：
 
-- **replan 后的两步常见连锁**：验证命令写错/补包标记导致 `scope-expanded` 或 `acceptance-changed` 时，入口会提议 complex——这是提示不是死路；若只是机械修正（argv 拼写、包标记、路径），在 `plan.downgrade` 里写清“验收语义未变”的证据后按人签降级。replan 后重开工会把本会话刚写、尚未提交的交付记成 `preexisting`：用 `archive --draft --include-preexisting` 接手自己的交付（它保护的是用户未提交工作，不是判你出错）。
+- **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或契约面命中才会提议 complex；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。replan 后重开工会把本会话刚写、尚未提交的交付记成 `preexisting`：用 `archive --draft --include-preexisting` 接手自己的交付（它保护的是用户未提交工作，不是判你出错）。
 - **并行写同一项目时，`touch_paths` 用精确文件路径**：目录 glob 只适合独占目录/单会话——共享工作树无法区分 glob 内他人新建的文件，会把对方改动算进你的交付/冲突面（机制只能按“面命中∩未提交”判定，不能证明写者）。
-- 相交文件**只属对方**、你只是路过：把本次实施绕开它，并在 Check 的 standard 轴写明「相交但未改」。
+- 相交文件**只属对方**、你只是路过：把本次实施绕开它，并在 Check 的 standard 轴写明「相交但未改」。若它已经作为未提交改动落进你的面内交付（对方在你开工后写了同一条 glob 下的文件），请人签 `--workspace-exclusion` 把**当前字节**移出你的交付面；在声明里写 `owner_task: <对方任务 id>` 可绑定归属证据——对方仍在进行且其批准面覆盖该路径时，对方继续编辑只作 `excluded_content_changed` 提示、保持排除（不必反复重签），对方结束或不再覆盖即失效回到交付面；对方保存 WIP（`handoff.wip.paths`）时按同一归属证据直接认作已确认外来（`excluded_owner_claim`），不会反过来推成你的冲突；若你先看到冲突（`d` 档）才发现归属，签一条 `owner_task: <对方任务 id>` 的排除声明即可，不必等对方处置（与谁先登记无关）。分工改由你接手时，签一条 `action: release` 的排除声明撤回它，路径回到你的交付面。本任务已提交过的路径不接受排除。
 - 双方都要改同一文件：先按 `touch_overlap.tasks[].owners` 找到对方会话，核对它的进度（读 `.wf/tasks/<对方任务>/task.json` 或用 `wf ready` 看 phase/status；`status --short` 只看本会话绑定对象，看不到对方）；需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准。
 - 对方已归档：`touch_overlap` 不再列出它；对方暂停：仍会列出（`paused: true`），其未提交交付仍可能被你带走——归档前按三重交集确认归属，或先与对方协调。
 
@@ -65,6 +65,11 @@ disable-model-invocation: false
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
   分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
   确实必须写项目内且要保留的产物，先改 `.gitignore` 并取 `authorize record`（在批准面内）。
+
+## Check facts 里的两类提醒（不阻断）
+
+- **`verification_inputs.uncommitted`**：**已声明**验证输入里未提交的部分（`input_refs` 与观察证据，已排除记录目录与框架资产）；未声明的输入（导入模块、被忽略 fixture）不在覆盖面，空列表不证明交付提交可独立复现。验证在共享工作树执行，所以"Check 绿"不等于"交付提交能复现这个绿"。确实依赖它：把该路径纳入批准触碰面与提交授权（接手）；不依赖或不愿接手：在无它条件下重跑相关验证。归档草稿的 `verification_inputs.not_committed` 是同一集合扣除本次提交路径后的缺口，人在签字前能看到——不要用"这次绿过"替交付提交背书。
+- **`debug_repeat`**：同一验证项反复失败已越过诊断阈值（合并累计/阈值/倍数）。这是诊断提醒，不是归档前置（阈值配置不可用时降级为 `debug_repeat.unavailable` 事实，不阻断你推进）：根因是否相同、是否值得复盘由你按证据判断——判断为同一问题就 `task-retrospect`（或记一条 `debug-ruling` 让复盘成为必需）；判断为不同问题可不记，不要只为消掉提醒补记录。
 
 ## 修复态先读什么（⑥）
 
@@ -189,8 +194,9 @@ disable-model-invocation: false
 
 - **宿主未提供会话标识时（`host_identity_present=false`），同一执行边界同时只推进一个任务**；并行请另开终端/窗口。
   理由：锚点派生无法区分同一边界内的两个会话，它们共享同一绑定。
-- **宿主提供逐聊天可区分的标识时（如 dsh 的 `env:` 通道），同一边界可并行不同对象**：两个会话各有自己的 session key 与绑定，不需要另开终端。看 `enable` 的 `host_identity_present` 与 `identity.inflight_reuse`：出现 `inflight_reuse` 说明 hook 映射按锚点单槽复用了旧会话，此时换终端或等对象终态/暂停后重开；不要只凭 `host_identity_present` 断言可并行。
-- **同一聊天内要并行多个 agent/命令流**：由主进程为每个流提供**不同的显式信封身份**（`session.identity.session_id` 不同；`--envelope`/stdin），各自 `enable` 后即为独立会话——这是受支持的隔离通道；同一 host 身份（同一 env 值）仍是单一绑定。没有独立信封时不要并行多个 agent/命令流：它们共享同一 session key 与绑定，
+- **宿主提供逐聊天可区分的标识时（如 dsh 的 `env:` 通道），同一边界可并行不同对象**：两个会话各有自己的 session key 与绑定，不需要另开终端。看 `enable` 的 `host_identity_present` 与 `identity.inflight_reuse`：出现 `inflight_reuse` 说明 hook 映射按锚点单槽复用了旧会话——此时**写命令不自动补 `--task`**（要显式指定对象），`run` 写命令要显式 `--run`、`stop` 用 `--task <id>` 显式指定（未给才要求换终端/显式信封；预览仍可）；不要只凭 `host_identity_present` 断言可并行。
+
+- **别人改了提醒配置不会让你的 Check 失效**：`debug_repeat_threshold`/`spec_verify_days` 只影响提醒与到期提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。提醒不可用时按 facts 报告，不要为此回 Plan。- **同一聊天内要并行多个 agent/命令流**：由主进程为每个流提供**不同的显式信封身份**（`session.identity.session_id` 不同；`--envelope`/stdin），各自 `enable` 后即为独立会话——这是受支持的隔离通道；同一 host 身份（同一 env 值）仍是单一绑定。没有独立信封时不要并行多个 agent/命令流：它们共享同一 session key 与绑定，
   默认省略 `--task` 会作用到最后一个建的对象；要指定对象请显式 `--task`（绑定不再阻断写入）；并行请用不同聊天/终端
   （`task-new` 的 `rebound_from` 会报出被换走的旧对象）。宿主身份模式不计算"第二调用者"事实。
 - **同一对象可被多个会话绑定**：绑定只是每会话的默认指针，绑定时间只作展示；记录写由

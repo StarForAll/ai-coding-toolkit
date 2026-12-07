@@ -28,7 +28,7 @@
 | 开工 | `task-start` | 人调用（或授权内） | `WF_APPROVAL_MISSING`、`WF_WORKSPACE_UNRESOLVED`、`WF_SPEC_INCOMPLETE` |
 | 初始化任务实施后 | `baseline-apply --files … --preview` → 人签摘要 → `--decision`（Check 的前置） | 人批提案摘要 | `WF_SEMANTIC_DECISION`（initialize 需先 baseline-apply） |
 | 实施 | 项目自己的工具 | — | 单点扩面 `authorize record`（choice=expand）；规则文件 K6⑤ 先取得人同意 |
-| 规则加载 | `spec --file <路径>`；多份 `spec --files`；命中规则先 `task-curate` | — | `WF_SPEC_INCOMPLETE`（截断条目须逐份读全） |
+| 规则加载 | `spec --file <路径>`；多份 `spec --files`；命中规则先读全（具体命中由机制登记策展；通配命中在 Check 按实际交付路径判定，读全即登记、未读全才 `task-curate`） | — | `WF_SPEC_INCOMPLETE`（截断条目须逐份读全） |
 | 检查 | 人工/直接验收用 `task-check --accept <id> --conclusion <passed/failed> --reason <依据> --source human:<来源> --seen-digest <人看过的交付摘要> --seen-plan-version <批准版本>`（缺一项改走 decision-draft） **补充**已写的 notes（notes 仍是所有任务必填；只传 `--accept` 会被 `WF_RECORD_INVALID` 拒）；双轴审查仍用 `--review-notes-draft --out notes.json` → 改结论 → **单段**：`task-check --review-notes notes.json`（直接进 finish）；**两段式**（同一锚点/内容下不重跑验证）：先 `task-check --prepare`（跑 argv 验证并存证）再 `--finalize --review-notes notes.json`——没 `--prepare` 直接 `--finalize` 会被 `WF_ACTION_INCOMPLETE` 退回；已有成果用 `--reuse <路径>` | 双轴结论由 AI 写；人工验收/直接验收由人给 `--decision`；`--finalize` 同锚点/内容复用，锚点/内容变即重准备 | `WF_CHECK_FAILED/STALE`、`WF_RECORD_INVALID`、`WF_VERIFICATION_UNREADY` |
 | 审查（复杂） | `review-launch` → `review-import` → `review-decide` | 人打开 reviewer 会话；外发确认 `authorize record`（choice=export）；单 reviewer 需人签接受 | `WF_REVIEW_INVALID/UNAVAILABLE/FAILED` |
 | 知识/复盘 | `task-knowledge`（轻量无提议时 Check 自动 `no-update`）；有触发事实才 `task-retrospect` | 知识处置由人判；复盘结论覆盖触发集合 | `WF_ACTION_INCOMPLETE`、`WF_SEMANTIC_DECISION` |

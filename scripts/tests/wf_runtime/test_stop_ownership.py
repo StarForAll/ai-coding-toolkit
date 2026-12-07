@@ -28,7 +28,8 @@ class StopOwnershipTest(unittest.TestCase):
                 "handoff": {}, "execution": {"actions": []}, "plan": {}}
 
     def _go(self, choice, subject, e_paths=None, *, a_paths=None, b_paths=None,
-            uncommitted=None, touch=None, leftover_after_commit=None):
+            uncommitted=None, touch=None, leftover_after_commit=None, task_id=None,
+            events=None):
         root = tempfile.mkdtemp()
         (Path(root) / ".wf").mkdir(exist_ok=True)
         ctx = mock.Mock(root=root)
@@ -64,9 +65,28 @@ class StopOwnershipTest(unittest.TestCase):
         def dirty(_root):
             return dirty_calls.pop(0) if dirty_calls else []
 
+        class FakeLock:
+            def __init__(self, hint):
+                self.hint = hint
+
+            def release(self):
+                if events is not None:
+                    events.append("release:" + self.hint)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def acquire(root_, holder_hint="x"):
+            if events is not None:
+                events.append("acquire:" + holder_hint)
+            return FakeLock(holder_hint)
+
         with mock.patch.object(tasks.session_mod, "load_binding",
                                return_value={"object": {"kind": "task", "id": TASK}, "instance_id": "inst-1"}), \
-                mock.patch("wflib.lock.acquire", return_value=contextlib.nullcontext()), \
+                mock.patch("wflib.lock.acquire", side_effect=acquire), \
                 mock.patch.object(tasks, "require_held_for",
                                   return_value=({"holder": {}}, {"holder": {}})), \
                 mock.patch.object(tasks, "task_dir", return_value=root), \
@@ -77,17 +97,74 @@ class StopOwnershipTest(unittest.TestCase):
                 mock.patch.object(tasks.scope, "uncommitted_paths", side_effect=dirty), \
                 mock.patch.object(tasks.scope, "git", return_value=(0, "", "")), \
                 mock.patch.object(tasks, "_commit_gate_problems", return_value=None), \
-                mock.patch.object(tasks, "_commit_paths", return_value={"committed": True}), \
+                mock.patch.object(tasks, "_commit_paths",
+                                  side_effect=lambda *a, **k: (events.append("commit")
+                                                               if events is not None else None)
+                                  or {"committed": True}), \
                 mock.patch.object(tasks, "_start_task_action", side_effect=start), \
                 mock.patch.object(tasks, "_finish_task_action", side_effect=finish), \
                 mock.patch.object(tasks.fingerprint, "item",
                                   side_effect=lambda root_, path: {"path": path, "digest": "sha256:x",
                                                                   "exists": True, "kind": "file"}):
             try:
-                tasks.stop_work(ctx, decisions, choice)
+                tasks.stop_work(ctx, decisions, choice, task_id=task_id)
             except tasks.TaskError as exc:
                 return exc.code, exc.facts
         return None, None
+
+    def test_explicit_task_records_the_wip_object(self):
+        """`stop --task` 正式收工：WIP 记录要带上对象（此前 object_ref 未绑定会内部错误）。"""
+        recorded = {}
+
+        def start_action(ctx_, path_, task_, kind, holder, inputs, steps):
+            fresh = dict(task_, action={"id": "a1"})
+            recorded.clear()
+            recorded.update(fresh)
+            return fresh, {"id": "a1"}
+
+        def finish_action(ctx_, path_, task_, kind, holder, inputs, action, **kwargs):
+            fresh = dict(task_, action={"id": "a1", "state": "done"})
+            recorded.clear()
+            recorded.update(fresh)
+            return fresh
+
+        class FakeLock:
+            def release(self):
+                pass
+
+        with mock.patch.object(tasks.session_mod, "load_binding", return_value=None), \
+                mock.patch("wflib.lock.acquire", return_value=FakeLock()), \
+                mock.patch.object(tasks, "require_held_for",
+                                  return_value=({"holder": {}}, {"holder": {}})), \
+                mock.patch.object(tasks, "task_dir", return_value=tempfile.mkdtemp()), \
+                mock.patch.object(tasks.records, "load_json", return_value=self._task()), \
+                mock.patch.object(tasks.records, "write_json",
+                                  side_effect=lambda path, payload: recorded.update(payload)), \
+                mock.patch.object(tasks, "approved_touch_paths", return_value=["pkg/**"]), \
+                mock.patch.object(tasks, "task_receipts", return_value=[]), \
+                mock.patch.object(tasks.scope, "classify_candidates",
+                                  return_value={"buckets": {key: [] for key in "abcdef"},
+                                                "candidates": [], "attributed": [],
+                                                "touch_paths": ["pkg/**"]}), \
+                mock.patch.object(tasks.scope, "uncommitted_paths", return_value=[]), \
+                mock.patch.object(tasks, "_start_task_action", side_effect=start_action), \
+                mock.patch.object(tasks, "_finish_task_action", side_effect=finish_action):
+            decision = {"source": "human:x", "at": "t", "subject": [], "object_digest": "",
+                        "choice": "keep", "reason": "r"}
+            tasks.stop_work(mock.Mock(root="/tmp/wf-stop-x", key=lambda required=True: "k"),
+                            [decision], "keep", task_id=TASK)
+        self.assertEqual(recorded["handoff"]["wip"]["object"],
+                         {"kind": "task", "id": TASK})
+
+    def test_commit_runs_outside_the_project_lock(self):
+        """git 提交（含 hook/签名）不持项目锁：提交发生在 release 之后、回锁之前。"""
+        events = []
+        code, facts = self._go("commit", ["pkg/a.py"], e_paths=["pkg/a.py"], events=events)
+        self.assertIsNone(code, facts)
+        self.assertIn("commit", events)
+        self.assertLess(events.index("acquire:stop"), events.index("release:stop"))
+        self.assertLess(events.index("release:stop"), events.index("commit"))
+        self.assertIn("acquire:stop-record", events)
 
     def test_keep_rejects_foreign_path(self):
         code, facts = self._go("keep", "pkg/own.py,pkg/theirs.py", ["pkg/own.py"])

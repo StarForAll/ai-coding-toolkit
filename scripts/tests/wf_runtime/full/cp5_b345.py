@@ -97,8 +97,13 @@ record = json.load(open(os.path.join(dir_b4, "task.json")))
 failed_check = [c["id"] for c in record["check_history"] if c["result"] == "fail"][0]
 declare1 = dfile(wfdrive.temp("cp5_b4_decl1.json"), [dec(
     f"debug-declaration:v1:count=2:dedupe={failed_check}/v1:evidence=handoff", "declare", d_b4)])
-wf(["task-check", "--task", task_b4, "--decision", declare1, "--review-notes", notes("sess-G1"), "--json"],
-   {"generation": gen_b4}, "sess-G1")
+rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare1, "--review-notes", notes("sess-G1"), "--json"],
+                    {"generation": gen_b4}, "sess-G1")
+facts = (payload or {}).get("facts", {})
+merged = ((facts.get("debug_repeat") or {}).get("merged")) or {}
+rec("B4 双扣后合并累计=2（1+2-1）且只作诊断提醒", "pass 且 merged.v1=2",
+    f"{(payload or {}).get('code')} merged={merged.get('v1')}",
+    rc == 0 and merged.get("v1") == 2)
 declare2 = dfile(wfdrive.temp("cp5_b4_decl2.json"), [dec(
     f"debug-declaration:v1:count=1:dedupe={failed_check}/v1", "declare", d_b4)])
 rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare2, "--review-notes", notes("sess-G1"), "--json"],
@@ -110,11 +115,8 @@ rc, payload, _ = wf(["archive", "--task", task_b4, "--decision",
                      dfile(wfdrive.temp("cp5_b4_arch.json"), [dec(f"finish {task_b4}", "finish", d_b4),
                                                      dec("src/b4.txt", "commit", d_b4)]), "--json"],
                     {"generation": gen_b4}, "sess-G1")
-facts = (payload or {}).get("facts", {})
-pending = facts.get("unruled_debug_multiples") or []
-rec("B4 双扣后合并累计=2（1+2-1）", "WF_SEMANTIC_DECISION 且 merged=2",
-    f"{(payload or {}).get('code')} merged={(pending[0].get('merged') if pending else None)}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and pending and pending[0].get("merged") == 2)
+rec("B4 未裁定倍数不阻断归档", "WF_OK", (payload or {}).get("code"),
+    rc == 0 and (payload or {}).get("code") == "WF_OK")
 config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 wf(["task-pause", "--task", task_b4, "--reason", "CP5 收尾", "--json"], {"generation": gen_b4}, "sess-G1")

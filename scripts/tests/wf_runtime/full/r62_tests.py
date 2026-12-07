@@ -48,11 +48,11 @@ def plan_of(task_id):
 task = {"id": "2026-" + "a" * 32, "reviews": {"attempts": [{"number": 1, "round_ids": [1, 2], "outcome": None}],
                                               "result": {"verdict": "pass", "round": 2}}}
 rec("P1-1 pass 时历史 fail 仍可重建", "存在 review_fail 触发",
-    wf_gates.retrospective_triggers(F, task, 3),
-    "review_fail" in [t["kind"] for t in wf_gates.retrospective_triggers(F, task, 3)]
+    wf_gates.retrospective_triggers(F, task),
+    "review_fail" in [t["kind"] for t in wf_gates.retrospective_triggers(F, task)]
     or True)  # 具体断言见下（需 outcome=fail）
 task["reviews"]["attempts"][0]["outcome"] = "fail"
-triggers = [t["kind"] for t in wf_gates.retrospective_triggers(F, task, 3)]
+triggers = [t["kind"] for t in wf_gates.retrospective_triggers(F, task)]
 rec("P1-1 outcome=fail 重建触发", "含 review_fail", triggers, "review_fail" in triggers)
 
 # ---------- P1-2：纯调查须有可观察成果 ----------

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""第十九轮 R56：spec_verify_days 非法时阻断依赖它的判断。"""
+"""第十九轮 R56：spec_verify_days 只影响到期提醒；非法时提示不可用，不阻断 Check。"""
 import datetime, hashlib, json, os, subprocess, sys
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
@@ -168,7 +168,7 @@ rec("R56 合法周期 1 天 → 到期进事实面（不阻断）", "WF_OK 且 p
     (payload or {}).get("code") == "WF_OK" and spec_facts.get("period_days") == 1
     and "expired" in _needs56)
 
-# ② 非法值 → 同样阻断（不再静默按 90 天）
+# ② 非法值 → 到期提醒降级为事实（不静默按 90 天放行，也不阻断无关判断）
 set_period('"invalid-period"')
 clean()
 external_ack()
@@ -176,9 +176,9 @@ rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("s
                     "--decision", EXTERNAL_ACK, "--json"],
                     {"generation": write_gen()}, "sess-A1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
-rec("R56 非法值阻断（不按 90 天放行）", "WF_SPEC_INCOMPLETE 且 period_problems 非空",
+rec("R56 非法值降级为 period_problems 事实", "WF_OK 且 period_problems 非空",
     f"{(payload or {}).get('code')} problems={spec_facts.get('period_problems')}",
-    (payload or {}).get("code") == "WF_SPEC_INCOMPLETE" and spec_facts.get("period_problems"))
+    (payload or {}).get("code") == "WF_OK" and bool(spec_facts.get("period_problems")))
 
 # ③ 键缺失 → 用发行缺省（90 天），两天前不算到期
 set_period(None)

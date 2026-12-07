@@ -346,9 +346,26 @@ def contract_surface_condition(root, touch_paths, declared=None):
 
 
 def acceptance_surface_condition(root, touch_paths, acceptance_changed=None):
-    """条件③：触碰验收口径来源，或（再次批准时）验收 id 集合发生变化。"""
+    """条件③：触碰验收口径来源，或（再次批准时）验收声明发生变化。
+
+    全部可算变化都只作提示 `hint`（与设计稿 §1.1「检测到变化 ≠ 改变承诺」一致）：
+    `detail` 区分三类——`structural`（验收 id 集合或同一 id 的 verification_ids 映射变了；
+    改名并同步引用与新增条目都可算）、`acceptance_changed`（正文/措辞）、
+    `verifications_changed`（验证定义）。三者都可能只是重命名/纠错，也可能是放宽检查，
+    由 AI 判断并在同一份批准决定里由人确认；机制不把结构差异直接当成风险变化。
+    三项一起比较：只改验证命令也进提示，不因验收正文未变而漏报。
+    """
     if acceptance_changed:
-        return "true", {"fact": "acceptance-changed", "detail": acceptance_changed}
+        if acceptance_changed.get("structural"):
+            fact = "acceptance-structure"
+        elif acceptance_changed.get("acceptance_changed"):
+            fact = "acceptance-wording"
+        else:
+            fact = "verification-definition-changed"
+        return "hint", {"fact": fact, "detail": acceptance_changed,
+                        "note": ("验收声明/验证定义有可算变化：只作提示。是重命名与引用同步、"
+                                 "命令纠错、排版，还是实质放宽/扩大承诺，由 AI 判断并在"
+                                 "批准决定里留依据")}
     for touch in touch_paths or []:
         for pattern in ACCEPTANCE_SURFACE:
             if _overlaps(pattern, touch):
@@ -372,19 +389,19 @@ def expansion_condition(previous_touch_paths, touch_paths):
             expanded.append(touch)
     if not expanded:
         return "false", {"fact": "within-previous"}
-    # 2026-12-06 盲审 F2：设计稿 §4.3 的条件④是"范围在 Plan 后**明显**扩张"，
-    # 文件数 ≥3 只作提醒信号；此前任何新增路径都判 true，导致"多加一个文件"
-    # 直接升级 complex（双审查/人签降级）。这里只把可稳定判定的"明显"形态判 true：
-    # 新增 ≥3 条、或含通配/目录形态（无法证明是单文件小改）；1-2 条具体路径只给
-    # `scope-expanded-minor` 事实，由人/AI 在批准时判断是否按复杂处理。
+    # 2026-12-06 盲审 F2 / 2026-12-07：设计稿 §4.3 的条件④是"范围在 Plan 后**明显**扩张"。
+    # 通配/目录形态无法证明是单文件小改——它改变的是 Check 将放行的面（风险变化）→ `true`；
+    # 具体路径的条数只说明"改了几处"，不是承诺变化 → `hint`（≥3 条与 1-2 条同档提示，
+    # 是否按复杂处理由 AI 判断并在批准决定里留依据）。
     wildcard = [item for item in expanded
                 if any(paths_mod.has_wild(segment) for segment in str(item).split("/"))]
-    if len(expanded) >= 3 or wildcard:
+    if wildcard:
         return "true", {"fact": "scope-expanded", "touch": expanded[0],
                         "expanded": expanded, "previous": previous}
-    return "false", {"fact": "scope-expanded-minor", "expanded": expanded,
-                     "previous": previous,
-                     "note": "新增 1-2 条具体路径：只作提醒，是否按复杂处理由人/AI 判断"}
+    return "hint", {"fact": "scope-expanded-paths", "expanded": expanded,
+                    "previous": previous,
+                    "note": ("新增具体路径不改变批准面的形态：只作提示，是否按复杂处理"
+                             "由 AI 判断并在批准决定里留依据")}
 
 
 def declaration_violations(actual_paths, touch_paths, root):
@@ -639,8 +656,19 @@ def exclusion_entries(decisions):
             if any(mark in path for mark in ("*", "?", "[")):
                 problems.append({"reason": "排除声明只接受具体路径（不接受 glob）", "path": path})
                 continue
+            owner = decision.get("owner_task")
+            if owner is not None and (not isinstance(owner, str) or not owner.strip()):
+                problems.append({"reason": "owner_task 只接受非空任务 id", "path": path.strip()})
+                continue
+            action = decision.get("action") or "exclude"
+            if action not in ("exclude", "release"):
+                problems.append({"reason": "排除声明的 action 只接受 exclude|release",
+                                 "action": action, "path": path.strip()})
+                continue
             entries.append({"path": path.strip(), "reason": decision.get("reason"),
                             "by": decision.get("by"), "at": decision.get("at"),
+                            "action": action,
+                            "owner_task": (owner.strip() if isinstance(owner, str) else None),
                             "quote": decision.get("quote"), "source": decision.get("source")})
         for problem in attestation_mod.problems_of(
                 {key: decision.get(key) for key in ("by", "at", "quote", "source")},
@@ -649,15 +677,48 @@ def exclusion_entries(decisions):
     return entries, problems
 
 
+def _owner_covers(root, owner_id, path):
+    """归属证据：`owner_task` 未归档/未终态，且其批准触碰面覆盖该路径。
+
+    只用于**延长**摘要绑定排除的有效期（对方还在写同一文件），不重新判定归属本身。
+    """
+    from . import tasks as _tasks_mod
+
+    owner = _tasks_mod.load_task(str(root), str(owner_id))
+    if not isinstance(owner, dict) or owner.get("status") == "archived" or owner.get("terminal"):
+        return False
+    try:
+        patterns = _tasks_mod.approved_touch_paths(owner) or []
+    except Exception:      # noqa: BLE001 — 归属记录坏了就没有归属证据，按失效处理（不拖垮本任务分类）
+        return False
+    for pattern in patterns:
+        if path == pattern or path.startswith(str(pattern).rstrip("/") + "/") \
+                or paths_mod.match_path(str(pattern), path):
+            return True
+    return False
+
+
 def exclusion_records(root, classified, entries, *, now=None):
-    """把排除声明落成**摘要绑定**的记录：路径必须当前在 c 桶（未归属未提交）。
+    """把排除声明落成**摘要绑定**的记录：路径必须未提交，且不属本任务已提交的交付。
+
+    可排除三类：
+    - c 桶（未归属、面外）：人明确要求处置外来改动；
+    - e 桶里的**未提交且本任务未提交过**的路径：并行会话在批准面内的同面改动。
+      文件粒度上无法把"对方的字节"从"本任务的字节"拆开，所以只接本人确认过、
+      且当前字节未变的那份内容；A 自己提交过的路径不接受排除（走归属裁决）。
+    - d 桶（他任务已登记 WIP）里的路径：**只在声明写明 `owner_task` 且等于登记方时**接受——
+      "A 在 B 暂停后才发现归属"与"先排除再登记"是同一份归属证据，必须得出同一结论。
 
     幂等：同一路径已按**相同摘要**排除时不再重复写入（重跑同一声明照常成功）。
     """
-    # 十轮审查 b-1：preexisting_in_scope（开工前已在的未提交交付路径）同样可排除——
-    # 人确认它不属于本任务时，指引所指的排除出口必须可用，不能因"还在 e 桶"被拒。
     c_paths = set(classified["buckets"].get("c") or [])
-    c_paths |= set(classified.get("preexisting_in_scope") or [])
+    _uncommitted = set(uncommitted_paths(root))
+    _attributed = set(classified.get("attributed") or [])
+    c_paths |= {path for path in (classified["buckets"].get("e") or [])
+                if path in _uncommitted and path not in _attributed}
+    claimed = {item["path"]: item.get("claimed_by")
+               for item in (classified.get("conflicts") or [])
+               if isinstance(item, dict) and item.get("path")}
     already = {item["path"]: item
                for item in (classified.get("exclusions") or {}).get("applied") or []}
     # 同一路径在声明里出现多次：后者覆盖前者（按路径收敛），不写重复记录
@@ -670,21 +731,61 @@ def exclusion_records(root, classified, entries, *, now=None):
     entries = list(deduped.values())
     for entry in entries:
         path = entry["path"]
+        if entry.get("action") == "release":
+            # 撤回：人明确改判该路径归本任务（或不再视为外来）。不需要 bucket/摘要校验——
+            # 路径此刻正因排除而落在 x，重新声明不可能通过"在 c/e 桶"的判断。
+            # 保留人签与理由，记录成 released（不进 applied；再次排除会以新记录替换它）。
+            raw_quote = str(entry.get("quote") or "")
+            records_out.append({
+                "path": path,
+                "released": {"by": entry.get("by"), "at": entry.get("at"),
+                             "reason": entry.get("reason"),
+                             "quote": check_mod.redact_text(raw_quote)[:300],
+                             "attestation_digest": records.H(
+                                 "wf-exclusion-attestation-v1",
+                                 {"by": entry.get("by"), "at": entry.get("at"),
+                                  "quote": raw_quote, "source": entry.get("source")}),
+                             "at_recorded": now or records.now_str()},
+            })
+            continue
         item = _fingerprint_item(root, path)
         if not item:
             problems.append({"reason": "无法读取该路径的当前内容摘要", "path": path})
             continue
         current = {"exists": item.get("exists"), "digest": item.get("digest")}
-        if path not in c_paths:
+        claimed_owner = claimed.get(path)
+        confirmed_claim = bool(claimed_owner) and entry.get("owner_task") == claimed_owner
+        if claimed_owner and not confirmed_claim:
+            problems.append({
+                "reason": "该路径被其他任务登记为未处置 WIP：排除须写明 owner_task=<登记方>",
+                "path": path, "claimed_by": claimed_owner,
+                "owner_task": entry.get("owner_task"),
+                "exits": [f"在声明里写 `owner_task: {claimed_owner}` 后重试（人确认归属）",
+                          "或让登记方先处置它的 WIP（提交/移交/撤回）后重试"]})
+            continue
+        if path not in c_paths and not confirmed_claim:
             existing = already.get(path)
             if existing and existing.get("saved") == current:
                 continue
             problems.append({
-                "reason": "排除只适用于未归属的未提交路径；该路径不在 c 桶",
+                "reason": "排除只适用于未提交、且本任务未提交过的路径",
                 "path": path,
                 "exits": ["核对路径拼写与真实状态",
-                          "该路径若属本任务：未提交的按批准触碰面归属；已提交的用 task-attribute --commit <sha> 裁决",
-                          "若属其他任务：先按其他任务收工/交接处置"]})
+                          "该路径若属本任务：已提交的用 task-attribute --commit <sha> 裁决归属",
+                          "面内的并行会话改动：先与对方确认归属，再由人签 `--workspace-exclusion`"
+                          "（摘要绑定；内容再变即失效回到交付面）",
+                          "若属其他任务且在面外：先按其他任务收工/交接处置",
+                          "该路径被其他任务登记为 WIP：在声明里写 `owner_task: <登记方>` "
+                          "即可按归属证据排除（与先后顺序无关）"]})
+            continue
+        owner = entry.get("owner_task")
+        in_scope = path in set(classified["buckets"].get("e") or []) or confirmed_claim
+        if owner and in_scope and not _owner_covers(root, owner, path):
+            problems.append({
+                "reason": "owner_task 不可作为归属证据：任务不存在/已结束，或其批准触碰面不覆盖该路径",
+                "path": path, "owner_task": owner,
+                "exits": ["核对并行任务的 id 与其批准触碰面",
+                          "不指定 owner 也可排除：该记录按当时内容摘要绑定，内容一变即失效"]})
             continue
         # 人的确认原话按脱敏协议只留**摘要**：入库的是遮罩+截断后的文本，
         # `attestation_digest` 固定原文，事后可核对但不把潜在敏感值带进 committed。
@@ -696,6 +797,7 @@ def exclusion_records(root, classified, entries, *, now=None):
             "reason": entry.get("reason"),
             "by": entry.get("by"),
             "at": entry.get("at"),
+            "owner_task": owner if (owner and in_scope) else None,
             "source": entry.get("source"),
             "quote": check_mod.redact_text(raw_quote)[:300],
             "attestation_digest": records.H("wf-exclusion-attestation-v1",
@@ -719,18 +821,32 @@ def persist_exclusions(task, new_records):
 
 def exclusion_states(root, task):
     """逐条重算排除事实：`applied`（摘要仍匹配）/`lapsed`（内容已变，排除失效）。"""
-    applied, lapsed = [], []
+    applied, lapsed, released = [], [], []
     for record in _exclusion_records(task):
+        if record.get("released"):
+            released.append({"path": record["path"],
+                             "released": record.get("released")})
+            continue
         item = _fingerprint_item(root, record["path"])
         current = {"exists": item.get("exists"), "digest": item.get("digest")} if item else {}
         saved = {"exists": record.get("exists"), "digest": record.get("digest")}
         entry = {"path": record["path"], "saved": saved, "current": current,
-                 "reason": record.get("reason")}
+                 "reason": record.get("reason"),
+                 "owner_task": record.get("owner_task")}
         if item and current == saved:
             applied.append(entry)
-        else:
-            lapsed.append(entry)
-    return {"applied": applied, "lapsed": lapsed}
+            continue
+        owner = record.get("owner_task")
+        if owner and item and _owner_covers(root, owner, record["path"]):
+            # 归属证据仍成立（对方任务在进行、其批准面仍覆盖该路径）：内容变化只作提示，
+            # 不把文件重新归回本任务（否则并行开发变成反复排除与重跑）。
+            entry["content_changed"] = True
+            entry["note"] = ("当前字节已变，但归属任务仍进行且其批准触碰面覆盖该路径："
+                             "保持排除；内容变化见此处，不重新判定归属")
+            applied.append(entry)
+            continue
+        lapsed.append(entry)
+    return {"applied": applied, "lapsed": lapsed, "released": released}
 
 
 def _expand_authorization_patterns(root, task):
@@ -800,6 +916,13 @@ def classify_candidates(root, task, receipts=None):
     claimed_by = {}
     for item in conflicts:
         claimed_by.setdefault(item["path"], []).append(item.get("claimed_by"))
+    # 排除事实先算：他任务登记 WIP 的路径要在归类时先与"人签归属证据"比对——归属任务
+    # 恰是登记方时，该路径是**已确认的外来改动**，不能反过来推成本任务的冲突（2026-12-07）。
+    exclusions = exclusion_states(root, task)
+    applied_paths = {item["path"] for item in exclusions["applied"]}
+    excluded_owner = {item["path"]: item.get("owner_task")
+                      for item in exclusions["applied"] if item.get("owner_task")}
+    excluded_owner_claim = []
     # 九轮审查 b-3：已生效的 expand 单点确认把面外路径纳入本次范围——
     # 按指引"先授权再创建"的文件不能仍落进外来桶（c）。
     expand_patterns = _expand_authorization_patterns(root, task)
@@ -868,6 +991,13 @@ def classify_candidates(root, task, receipts=None):
             buckets["v"].append(path)
             continue
         if path in claimed_by:
+            owner = excluded_owner.get(path)
+            if owner and owner in claimed_by[path]:
+                # 人签排除指向的归属任务正是登记 WIP 的一方：归属证据一致，按已确认的
+                # 外来改动处理（x），不再要求本任务去处置对方的 WIP（2026-12-07）。
+                buckets["x"].append(path)
+                excluded_owner_claim.append(path)
+                continue
             # 先判存疑再判归属：宽 glob 命中不能覆盖他任务已显式登记的归属（机制稿 §3.3）
             buckets["d"].append(path)
             continue
@@ -909,19 +1039,22 @@ def classify_candidates(root, task, receipts=None):
     granted_preexisting = sorted(
         path for path in preexisting_in_scope
         if expand_patterns and expand_covered["hit"](path))
-    exclusions = exclusion_states(root, task)
-    applied_paths = {item["path"] for item in exclusions["applied"]}
+    excluded_in_scope = []
     if applied_paths:
-        buckets["x"] = sorted(path for path in buckets["c"] if path in applied_paths)
+        buckets["x"] = sorted(set(buckets["x"]) | {path for path in buckets["c"]
+                                                   if path in applied_paths})
         buckets["c"] = [path for path in buckets["c"] if path not in applied_paths]
-        # 十轮 b-1：preexisting_in_scope 被人排除后同样移出交付（e→x）——
-        # 排除是"不属于本任务"的确认，留在 e 会继续进交付/指纹/材料。
-        pre = sorted(path for path in (preexisting_in_scope or []) if path in applied_paths)
-        if pre:
-            buckets["x"] = sorted(set(buckets["x"]) | set(pre))
-            buckets["e"] = [path for path in buckets["e"] if path not in applied_paths]
-            preexisting_in_scope = [path for path in preexisting_in_scope
-                                    if path not in applied_paths]
+        # 人确认"当前字节不属本任务"的面内未提交路径同样移出交付（e→x）：
+        # 并行会话的同面改动不是本任务交付；内容一变即失配、回到 e。
+        # 本任务提交过的路径不接受排除（已提交交付不能被声明挪出）。
+        excluded_in_scope = sorted(path for path in buckets["e"]
+                                   if path in applied_paths and path in uncommitted
+                                   and path not in attributed)
+        if excluded_in_scope:
+            buckets["x"] = sorted(set(buckets["x"]) | set(excluded_in_scope))
+            buckets["e"] = [path for path in buckets["e"] if path not in excluded_in_scope]
+        preexisting_in_scope = [path for path in preexisting_in_scope
+                                if path not in applied_paths]
     # 开工后新出现、且不在批准触碰面内的未提交路径：不能证明"与任务无关"——
     # `entry_snapshot.preexisting_uncommitted` 是开工时刻的未提交全集，开工后才出现的
     # 只能由任务执行产生或任务期间被写入。它是可计算事实，交 Check 决定处置
@@ -959,6 +1092,14 @@ def classify_candidates(root, task, receipts=None):
         "entry_snapshot": entry,
         # 开工前就在的未提交交付路径：归属需要人/AI 确认（指引见 wf-continue），不是门禁
         "preexisting_in_scope": preexisting_in_scope,
+        # 被人排除的面内未提交路径（移出交付面；内容再变即回到 e）
+        "excluded_in_scope": excluded_in_scope,
+        "excluded_content_changed": sorted(item["path"] for item in exclusions["applied"]
+                                           if item.get("content_changed")),
+        # 他任务登记 WIP、且人签排除的归属任务正是该登记方：按已确认外来处理
+        "excluded_owner_claim": sorted(excluded_owner_claim),
+        # 本任务已提交的触碰路径（排除声明对它不生效；归属裁决走 task-attribute）
+        "attributed": sorted(attributed),
         "vendor_dirty": buckets["v"],
         "exclusions": exclusions,
         # d 档的展开事实（谁在争抢）：交人裁决时要看到双方，不能只给一个裸路径

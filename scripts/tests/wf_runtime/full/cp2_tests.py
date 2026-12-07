@@ -170,19 +170,21 @@ rc, payload, out = wf(["task-check", "--task", task3, "--review-notes", notes("s
                       {"generation": gen3}, "sess-P3")
 rec("A13 首次重检通过（历史 1 次失败）", "pass", (payload or {}).get("code"), rc == 0)
 declare = decision_file(wfdrive.temp("cp2_declare.json"), [dec("debug-declaration:v1:count=1:evidence=handoff", "declare", d3)])
-wf(["task-check", "--task", task3, "--decision", declare, "--review-notes", notes("sess-P3"), "--json"],
-   {"generation": gen3}, "sess-P3")
+rc, payload, out = wf(["task-check", "--task", task3, "--decision", declare, "--review-notes", notes("sess-P3"), "--json"],
+                      {"generation": gen3}, "sess-P3")
+facts = (payload or {}).get("facts", {})
+pending = ((facts.get("debug_repeat") or {}).get("pending")) or []
+print("A13 facts:", json.dumps(facts, ensure_ascii=False)[:500])
+rec("A13 阈值 2 时合并累计 2 只作诊断提醒", "pass 且 debug_repeat.pending threshold=2",
+    f"{(payload or {}).get('code')} threshold={pending[0].get('threshold') if pending else None}",
+    rc == 0 and pending and pending[0].get("threshold") == 2)
 wf(["task-knowledge", "--task", task3, "--decision", "no-update", "--json"], {"generation": gen3}, "sess-P3")
 rc, payload, out = wf(["archive", "--task", task3, "--decision",
                        decision_file(wfdrive.temp("cp2_archive.json"), [dec(f"finish {task3}", "finish", d3),
                                                                dec("src/p13.txt", "commit", d3)]),
                        "--json"], {"generation": gen3}, "sess-P3")
-facts = (payload or {}).get("facts", {})
-pending = facts.get("unruled_debug_multiples") or []
-print("A13 facts:", json.dumps(facts, ensure_ascii=False)[:500])
-rec("A13 阈值 2 时合并累计 2 触发待决", "WF_SEMANTIC_DECISION 且 threshold=2",
-    f"{(payload or {}).get('code')} threshold={pending[0].get('threshold') if pending else None}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and pending and pending[0].get("threshold") == 2)
+rec("A13 未裁定倍数不再阻断归档", "WF_OK", (payload or {}).get("code"),
+    rc == 0 and (payload or {}).get("code") == "WF_OK")
 config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 finish_task(task3, gen3, "sess-P3")

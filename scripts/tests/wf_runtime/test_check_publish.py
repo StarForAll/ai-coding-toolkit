@@ -116,7 +116,7 @@ class PreparedCheckTest(unittest.TestCase):
 class ScopeParseTest(unittest.TestCase):
     """准备段解析 notes：缺 basis 不进入锁外执行。"""
 
-    def _scope(self, notes_path, require_review_notes=True):
+    def _scope(self, notes_path, require_review_notes=True, coverage=None):
         ctx = mock.Mock(root="/tmp/x")
         task = {"id": "t1", "plan": {"verifications": [], "acceptance": []},
                 "execution": {}, "check": {}}
@@ -131,8 +131,9 @@ class ScopeParseTest(unittest.TestCase):
                 mock.patch.object(check_mod.scope, "declaration_violations",
                                   return_value=([], {})), \
                 mock.patch.object(check_mod, "_spec_coverage",
-                                  return_value={"missing_curation": [], "unresolved": [],
-                                                "period_problems": []}), \
+                                  return_value=coverage if coverage is not None else
+                                  {"missing_curation": [], "unresolved": [],
+                                   "period_problems": []}), \
                 mock.patch.object(check_mod.fingerprint, "items", return_value=[]), \
                 mock.patch.object(check_mod, "object_paths", return_value=[]), \
                 mock.patch.object(check_mod, "current_anchor", return_value=("sha256:" + "a" * 64, {})), \
@@ -140,6 +141,25 @@ class ScopeParseTest(unittest.TestCase):
                 mock.patch.object(check_mod, "resolve_verifications", return_value=[]):
             return check_mod.run_check_scope(ctx, task, [], notes_path,
                                              require_review_notes=require_review_notes)
+
+    def test_period_problem_alone_does_not_block(self):
+        """到期天数算不出来只作提示：没有命中规则时不应阻断无关任务。"""
+        coverage = {"missing_curation": [], "unresolved": [], "period_problems": [],
+                    "path_problems": [], "matched": [], "curated": [],
+                    "auto_curated": [], "needs": []}
+        coverage["period_problems"] = [{"path": ".wf/project-config.json",
+                                        "reason": "spec_verify_days invalid"}]
+        state = self._scope(None, require_review_notes=False, coverage=coverage)
+        self.assertTrue(state["coverage"]["period_problems"])
+
+    def test_unreadable_rule_still_blocks(self):
+        """规则本身读不出来（路径/元数据损坏）仍阻断依赖它的工作。"""
+        coverage = {"missing_curation": [], "unresolved": [], "period_problems": [],
+                    "path_problems": [{"path": ".wf/spec/rules/a.md", "reason": "bad"}],
+                    "matched": [], "curated": [], "auto_curated": [], "needs": []}
+        with self.assertRaises(check_mod.CheckError) as caught:
+            self._scope(None, require_review_notes=False, coverage=coverage)
+        self.assertEqual(caught.exception.code, "WF_SPEC_INCOMPLETE")
 
     def test_scope_rejects_pass_without_basis_before_execution(self):
         path = _write_notes({"check_anchor": "sha256:" + "a" * 64,

@@ -70,28 +70,30 @@ class LightCurationDefaultTest(unittest.TestCase):
             _Ctx(), _task(curation_declared_none={"purpose": "人已声明"})))
 
 
-class LightKnowledgeDefaultTest(unittest.TestCase):
-    def test_light_without_proposals_records_no_update(self):
-        default = tasks.light_knowledge_default(_task())
+class KnowledgeDefaultTest(unittest.TestCase):
+    def test_without_proposals_records_no_update(self):
+        default = tasks.knowledge_default(_task())
         self.assertEqual(default["decision"], "no-update")
         self.assertEqual(default["changes"], [])
-        self.assertEqual(default["default"], "light-no-proposals")
+        self.assertEqual(default["default"], "no-proposals")
 
-    def test_complex_task_is_not_defaulted(self):
-        self.assertIsNone(tasks.light_knowledge_default(_task(complexity="complex")))
+    def test_complex_task_gets_same_default(self):
+        # 2026-12-07：空处置不值得一条固定命令，复杂任务与轻量同一口径
+        self.assertEqual(tasks.knowledge_default(_task(complexity="complex"))["decision"],
+                         "no-update")
 
     def test_proposed_changes_still_go_through_task_knowledge(self):
         task = _task(knowledge={"decision": None, "changes": [{"path": "x"}]})
-        self.assertIsNone(tasks.light_knowledge_default(task))
+        self.assertIsNone(tasks.knowledge_default(task))
 
     def test_existing_disposition_is_kept(self):
         task = _task(knowledge={"decision": "no-update", "changes": []})
-        self.assertIsNone(tasks.light_knowledge_default(task))
+        self.assertIsNone(tasks.knowledge_default(task))
 
     def test_actual_spec_update_blocks_the_default(self):
         # 2026-11-30 盲审 1-3：spec-update 是实际知识变更；字段缺失不等于“无更新”
         task = _task(knowledge_activity=[{"operation": "spec.update", "changes": []}])
-        self.assertIsNone(tasks.light_knowledge_default(task))
+        self.assertIsNone(tasks.knowledge_default(task))
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@
     {
       "name": "cp2_tests",
       "kind": "suite",
-      "expect": 16,
+      "expect": 17,
       "tags": [
         "capability",
         "identity"
@@ -62,7 +62,7 @@
     {
       "name": "cp5_b345",
       "kind": "suite",
-      "expect": 8,
+      "expect": 9,
       "tags": [
         "spec",
         "capability"

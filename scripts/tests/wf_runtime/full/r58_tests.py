@@ -143,22 +143,22 @@ rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("s
 rec("R58 准备：第三次通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {"generation": write_gen()}, "sess-C1")
 ok, code, facts = run_final_gate()
-rec("R58 阈值=1 时要求裁定", "WF_SEMANTIC_DECISION 且 pending 非空",
+rec("R58 阈值=1 时不再阻断归档门禁", "ok 且无 debug 待决",
     f"ok={ok} code={code} facts={json.dumps(facts, ensure_ascii=False)[:200]}",
-    ok is False and code == "WF_SEMANTIC_DECISION" and facts.get("unruled_debug_multiples"))
+    ok is True and code is None)
 
 cfg["debug_repeat_threshold"] = "bad"
 json.dump(cfg, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 clean()
-caught_code, caught_facts = None, {}
-try:
-    run_final_gate()
-except Exception as exc:
-    caught_code, caught_facts = getattr(exc, "code", None), getattr(exc, "facts", {}) or {}
-rec("R58 阈值非法时同样阻断（不再按 3 放行）", "WF_CAPABILITY_UNAVAILABLE 且指出该键",
-    f"code={caught_code} facts={json.dumps(caught_facts, ensure_ascii=False)[:90]}",
-    caught_code == "WF_CAPABILITY_UNAVAILABLE"
-    and "debug_repeat_threshold" in json.dumps(caught_facts, ensure_ascii=False))
+# 重复失败已降为诊断提醒：阈值不可用时提醒降级为事实（unavailable），不阻断归档预览，
+# 也不让普通门禁先失败——只有真正依赖这个数字的裁定写入仍按严格取值校验。
+rc, payload, _ = wf(["archive", "--task", task_id, "--draft", "--json"],
+                    {"generation": write_gen()}, "sess-C1")
+repeat = ((payload or {}).get("facts") or {}).get("debug_repeat") or {}
+rec("R58 阈值非法时只降级为事实", "WF_OK 且 debug_repeat.unavailable",
+    f"rc={rc} code={(payload or {}).get('code')} repeat={json.dumps(repeat, ensure_ascii=False)[:120]}",
+    rc == 0 and isinstance(repeat.get("unavailable"), str)
+    and "debug_repeat_threshold" in repeat.get("unavailable", ""))
 
 open(config_path, "w", encoding="utf-8").write(backup)
 json.dump(results, open(wfdrive.temp("r58_results.json"), "w"), ensure_ascii=False, indent=2)

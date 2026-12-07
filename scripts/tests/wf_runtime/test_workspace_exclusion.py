@@ -167,12 +167,37 @@ class WorkspaceExclusionTest(unittest.TestCase):
         _entries, problems = self.entries(_declaration([".unipi/state.json"], choice="排除"))
         self.assertTrue(any(item.get("choice") for item in problems))
 
-    def test_paths_outside_the_c_bucket_are_refused(self):
+    def test_in_scope_uncommitted_foreign_change_can_be_excluded(self):
+        """并行会话在批准面内改了别的文件：人确认"当前字节不属本任务"后移出交付面。
+
+        （2026-12-07：此前只接受 c 桶，A 只能等 B 先收工或回 Plan 缩窄范围。）
+        """
+        entries, _problems = self.entries(_declaration(["pkg/mine.py"]))
+        task = dict(self.task, execution=dict(self.task["execution"]))
+        classified = scope.classify_candidates(self.root, task)
+        self.assertIn("pkg/mine.py", classified["buckets"]["e"])
+        records_out, problems = scope.exclusion_records(self.root, classified, entries)
+        self.assertEqual(problems, [])
+        self.assertEqual([item["path"] for item in records_out], ["pkg/mine.py"])
+        updated = tasks_mod._apply_exclusion_entries(self.ctx, task, classified, entries)
+        self.assertNotIn("pkg/mine.py", updated["buckets"]["e"])
+        self.assertIn("pkg/mine.py", updated["buckets"]["x"])
+        self.assertEqual(updated["excluded_in_scope"], ["pkg/mine.py"])
+        self.assertNotIn("pkg/mine.py", scope.delivery_set(self.root, task, classified=updated)["paths"])
+
+    def test_committed_delivery_cannot_be_excluded(self):
+        """本任务已提交过的路径不接受排除：已提交交付不能靠声明挪出交付面。"""
+        _run(self.root, "add", "-A")
+        subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t",
+                        "commit", "-qm", "work", "-m", "wf-task: t1"], cwd=self.root,
+                       check=True, capture_output=True)
+        (self.root / "pkg" / "mine.py").write_text("later\n", encoding="utf-8")
         entries, _problems = self.entries(_declaration(["pkg/mine.py"]))
         classified = scope.classify_candidates(self.root, dict(self.task))
+        self.assertIn("pkg/mine.py", classified.get("attributed") or [])
         _records, problems = scope.exclusion_records(self.root, classified, entries)
         self.assertTrue(problems)
-        self.assertIn("c 桶", problems[0]["reason"])
+        self.assertIn("未提交", problems[0]["reason"])
 
     def test_task_record_template_declares_the_field(self):
         record = tasks_mod.new_task_record("ordinary", "t")
@@ -221,3 +246,142 @@ class WorkspaceExclusionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerBoundExclusionTest(unittest.TestCase):
+    """面内并行改动按**归属证据**保持排除：对方还在写时，内容变化只作提示。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._decl_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        _run(self.root, "init", "-q")
+        (self.root / "pkg").mkdir()
+        (self.root / "pkg" / "mine.py").write_text("base\n", encoding="utf-8")
+        (self.root / ".wf").mkdir()
+        (self.root / ".wf" / "baseline.md").write_text(
+            "# 基线\n\n<!-- wf-governance:v1 -->\n```json\n"
+            '{"paths": [], "reason": "用例", "decided_by": "human:test", '
+            '"decided_at": "2026-12-02T00:00:00Z"}\n```\n', encoding="utf-8")
+        (self.root / ".wf" / "project-config.json").write_text('{"schema_version": 1}\n',
+                                                              encoding="utf-8")
+        _run(self.root, "add", "-A")
+        _run(self.root, "commit", "-qm", "base")
+        (self.root / "pkg" / "mine.py").write_text("changed\n", encoding="utf-8")
+        (self.root / "pkg" / "other.py").write_text("b v1\n", encoding="utf-8")
+        for name, record in {
+            "t1-owner": {"id": "t1", "title": "t", "status": "in_progress", "phase": "execute",
+                         "entry_snapshot": {"touch_paths": ["pkg/**"]},
+                         "plan": {"complexity": "light", "touch_paths": ["pkg/**"],
+                                  "acceptance": [], "verifications": []},
+                         "execution": {}},
+            "t2-other": {"id": "t2", "title": "o", "status": "in_progress", "phase": "execute",
+                         "entry_snapshot": {"touch_paths": ["pkg/other.py"]},
+                         "plan": {"complexity": "light", "touch_paths": ["pkg/other.py"],
+                                  "acceptance": [], "verifications": []},
+                         "execution": {}},
+        }.items():
+            directory = self.root / ".wf" / "tasks" / name
+            directory.mkdir(parents=True)
+            records.write_json(directory / "task.json", record)
+        self.task = records.load_json(self.root / ".wf" / "tasks" / "t1-owner" / "task.json")
+        self.ctx = Ctx(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+        self._decl_dir.cleanup()
+
+    def _entries(self, owner):
+        path = Path(self._decl_dir.name) / "exclusion.json"
+        records.write_json(path, _declaration(["pkg/other.py"], owner_task=owner))
+        return scope.load_exclusion_declarations(str(path))
+
+    def test_owner_bound_exclusion_survives_owner_edits(self):
+        entries, problems = self._entries("t2")
+        self.assertEqual(problems, [])
+        task = dict(self.task, execution=dict(self.task["execution"]))
+        classified = tasks_mod._apply_exclusion_entries(
+            self.ctx, task, scope.classify_candidates(self.root, task), entries)
+        self.assertEqual(classified["excluded_in_scope"], ["pkg/other.py"])
+        (self.root / "pkg" / "other.py").write_text("b v2\n", encoding="utf-8")
+        again = scope.classify_candidates(self.root, task)
+        self.assertIn("pkg/other.py", again["buckets"]["x"], "对方仍在写：保持排除")
+        self.assertEqual(again["excluded_content_changed"], ["pkg/other.py"])
+
+    def test_exclusion_lapses_when_the_owner_ends(self):
+        entries, _problems = self._entries("t2")
+        task = dict(self.task, execution=dict(self.task["execution"]))
+        tasks_mod._apply_exclusion_entries(
+            self.ctx, task, scope.classify_candidates(self.root, task), entries)
+        (self.root / "pkg" / "other.py").write_text("b v2\n", encoding="utf-8")
+        owner_path = self.root / ".wf" / "tasks" / "t2-other" / "task.json"
+        records.write_json(owner_path, dict(records.load_json(owner_path), status="archived"))
+        again = scope.classify_candidates(self.root, task)
+        self.assertIn("pkg/other.py", again["buckets"]["e"], "归属任务结束后回到本任务交付面")
+        self.assertEqual(again["excluded_content_changed"], [])
+
+    def test_owner_claim_of_wip_is_consumed_not_conflicted(self):
+        """B 保存 WIP 后，归属证据一致：A 的已签排除不再被推成冲突。"""
+        entries, _problems = self._entries("t2")
+        task = dict(self.task, execution=dict(self.task["execution"]))
+        tasks_mod._apply_exclusion_entries(
+            self.ctx, task, scope.classify_candidates(self.root, task), entries)
+        owner_path = self.root / ".wf" / "tasks" / "t2-other" / "task.json"
+        owner = records.load_json(owner_path)
+        owner["handoff"] = {"wip": {"paths": ["pkg/other.py"]}}
+        records.write_json(owner_path, owner)
+        classified = scope.classify_candidates(self.root, task)
+        self.assertIn("pkg/other.py", classified["excluded_owner_claim"])
+        self.assertIn("pkg/other.py", classified["buckets"]["x"])
+        self.assertNotIn("pkg/other.py", classified["buckets"]["d"], "已确认的外来改动不是冲突")
+
+    def test_owner_can_be_confirmed_after_the_wip_is_saved(self):
+        """A 在 B 暂停后才发现归属：同一份归属证据必须得出同一结论。"""
+        owner_path = self.root / ".wf" / "tasks" / "t2-other" / "task.json"
+        owner = records.load_json(owner_path)
+        owner["handoff"] = {"wip": {"paths": ["pkg/other.py"]}}
+        records.write_json(owner_path, owner)
+        classified = scope.classify_candidates(self.root, dict(self.task))
+        self.assertIn("pkg/other.py", classified["buckets"]["d"])
+        # 不写 owner_task：拒绝（不知道归谁）
+        entries, _problems = self._entries(None)
+        _records, problems = scope.exclusion_records(self.root, classified, entries)
+        self.assertTrue(problems)
+        self.assertIn("owner_task", problems[0]["reason"])
+        # 写明 owner_task=<登记方>：接受，并归入已确认外来
+        entries, _problems = self._entries("t2")
+        records_out, problems = scope.exclusion_records(self.root, classified, entries)
+        self.assertEqual(problems, [])
+        self.assertEqual(records_out[0]["owner_task"], "t2")
+        task = dict(self.task, execution={})
+        updated = tasks_mod._apply_exclusion_entries(self.ctx, task, classified, entries)
+        self.assertIn("pkg/other.py", updated["buckets"]["x"])
+        self.assertIn("pkg/other.py", updated["excluded_owner_claim"])
+        self.assertNotIn("pkg/other.py", updated["buckets"]["d"])
+
+    def test_owner_release_returns_the_path_to_delivery(self):
+        """分工改判：人签 release 后，排除撤销、路径回到本任务交付面。"""
+        entries, _problems = self._entries("t2")
+        task = dict(self.task, execution=dict(self.task["execution"]))
+        tasks_mod._apply_exclusion_entries(
+            self.ctx, task, scope.classify_candidates(self.root, task), entries)
+        self.assertEqual(task["execution"]["workspace_exclusions"][0]["path"], "pkg/other.py")
+        release_path = Path(self._decl_dir.name) / "release.json"
+        records.write_json(release_path, _declaration(["pkg/other.py"], action="release",
+                                                      quote="b.py 由我接手，撤回排除"))
+        releases, problems = scope.load_exclusion_declarations(str(release_path))
+        self.assertEqual(problems, [])
+        self.assertEqual(releases[0]["action"], "release")
+        tasks_mod._apply_exclusion_entries(self.ctx, task, scope.classify_candidates(self.root, task),
+                                           releases)
+        again = scope.classify_candidates(self.root, task)
+        self.assertIn("pkg/other.py", again["buckets"]["e"])
+        self.assertEqual(again["excluded_in_scope"], [])
+        self.assertEqual(len(again["exclusions"]["released"]), 1)
+
+    def test_unknown_owner_is_refused(self):
+        entries, _problems = self._entries("t-missing")
+        classified = scope.classify_candidates(self.root, dict(self.task))
+        _records, problems = scope.exclusion_records(self.root, classified, entries)
+        self.assertTrue(problems)
+        self.assertIn("owner_task", problems[0]["reason"])
