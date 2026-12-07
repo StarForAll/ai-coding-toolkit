@@ -2,7 +2,7 @@
   "file": ".wf/project-config.json",
   "keys": {
     "debug_repeat_threshold": {
-      "consumer": "同一 verification_id 双源合并 failed 累计达阈值时产生 WF_SEMANTIC_DECISION 待决项",
+      "consumer": "同一 verification_id 双源合并 failed 累计达阈值时产生诊断提醒事实（debug_repeat，不阻断归档）；是否复盘由 AI 判断。阈值非法时提醒降级为 unavailable（debug_pending_tolerant），只有 task-check --decision 的裁定倍数校验仍严格拒绝",
       "default": 3,
       "generated": false,
       "in_skeleton": true,

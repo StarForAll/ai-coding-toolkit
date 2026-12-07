@@ -2841,6 +2841,18 @@ def _irreversible_projection(root, task):
 
 
 def cmd_stop(ctx, args):
+    # 可识别的复用歧义下不替人选对象：显式 `--task` 或换会话；预览只读，仍可用。
+    explicit_task = (args.value("--task") or "").strip() or None
+    resolve_identity_quietly(ctx)
+    if identity_ambiguous(ctx) and not args.flag("--preview") and not explicit_task:
+        raise CliError(
+            "WF_USAGE_INVALID",
+            {"reason": "identity ambiguous (inflight_reuse): stop requires an explicit --task",
+             "identity": (getattr(ctx, "_resolution", None) or {}).get("evidence") or {},
+             "exits": ["显式给 `--task <id>` 指定收工对象后重跑",
+                       "或换终端/用显式信封（`--envelope`）重开",
+                       "只读预览 `stop --preview` 仍可用"]},
+            next_="收工对象不替你猜：默认绑定可能属于另一个聊天")
     path = args.value("--decision")
     if args.flag("--draft"):
         # 十六轮批V：收工决定草稿——commit 条目的 subject 预填待提交路径，
@@ -2849,6 +2861,8 @@ def cmd_stop(ctx, args):
 
         binding = session_mod.load_binding(ctx.root, ctx.key())
         object_ref = (binding or {}).get("object") or {}
+        if explicit_task:
+            object_ref = {"kind": "task", "id": explicit_task}
         if object_ref.get("kind") != "task":
             # 实例绑定会话的正确出口与 `stop_work` 主路径同口径（六轮复核 A5）：
             # 停止/收工不作用于实例；实例内暂停用 task-pause，实例整体用 run pause/terminate。
@@ -2932,6 +2946,8 @@ def cmd_stop(ctx, args):
 
         binding = session_mod.load_binding(ctx.root, ctx.key())
         object_ref = (binding or {}).get("object") or {}
+        if explicit_task:
+            object_ref = {"kind": "task", "id": explicit_task}
         if object_ref.get("kind") != "task":
             # 与 `stop --draft` / `stop_work` 主路径同口径（三轮审查 b-2）
             raise CliError("WF_BINDING_MISMATCH",
@@ -2982,7 +2998,7 @@ def cmd_stop(ctx, args):
         raise CliError("WF_RECORD_INVALID", {"choices": choices, "reason": "收工选择必须是 commit/keep/reverse/transfer"})
     from . import tasks as tasks_mod
 
-    return tasks_mod.stop_work(ctx, decisions, choices[0])
+    return tasks_mod.stop_work(ctx, decisions, choices[0], task_id=explicit_task)
 
 
 def cmd_ready(ctx, args):
@@ -3631,7 +3647,7 @@ COMMAND_HELP = {
     },
     "task-start": {"purpose": "开工（需要已批准规划；写权不是前置）",
                    "args": {"--task": "任务 id（已绑定会话可省略；入口按绑定对象补齐）",
-                            "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\"}（人确认不属于本任务；按记录时摘要绑定，内容一变即失效）"},
+                            "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）"},
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
         "purpose": "按批准验证实际执行并写 check 结果（所有任务都要双轴内部审查）",
@@ -3674,7 +3690,7 @@ COMMAND_HELP = {
                                "声明 subject `debug-declaration:<verification_id>:count=<n>[:dedupe=<check_id>/<vid>,…][:evidence=<ref>,…]`、"
                                "裁定 subject `debug-ruling-<verification_id>-<multiple>`（choice=同一问题/不同问题，主会话按根因裁定，依据与证据入 reason；"
                                "未跨阈值倍数前无需裁定）",
-                 "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\"}（人确认不属于本任务；按记录时摘要绑定，内容一变即失效）",
+                 "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）",
                  "--run-verification": "只跑一条已批准验证并记一次运行（不产生 Check 结论、不动 check/锚点；供 TDD 红证据/取证），"
                                        "与 --decision/--review-notes/--workspace-exclusion 互斥。运行带内容/会话/锚点事实；"
                                        "正式 Check **不复用**它（会按批准定义现场重跑，避免输入变化后假通过）"},
@@ -3740,7 +3756,8 @@ COMMAND_HELP = {
                                  "（设计稿 §1.1）——与 task-approve 必填的对象摘要不是同一字段语义",
                       "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；"
                                "写文件核会话绑定）",
-                      "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
+                      "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）",
+                     "--task": "收工对象 id（已绑定会话可省略；身份复用歧义下必须显式给出）"},
              "inputs": {"decision[]": "第一条＝收工选择（commit|keep|reverse|transfer，subject 列路径/承接对象）；"
                                       "choice=commit 时其后每条＝commit 授权（subject 精确路径，须逐项覆盖）"},
              "example": "wf.py stop --decision \"stop.json\" --preview --json",
@@ -4961,7 +4978,7 @@ COMMAND_FLAGS = {
     "spec": {"--file", "--files", "--files-from", "--matched", "--task"},
     "spec-update": {"--task", "--changes", "--changes-draft", "--out", "--force"},
     "status": {"--short"},
-    "stop": {"--decision", "--preview", "--draft", "--out", "--force"},
+    "stop": {"--decision", "--preview", "--draft", "--out", "--force", "--task"},
     "task-abandon": {"--task", "--decision", "--disposition", "--draft", "--out", "--force"},
     "task-approve": {"--task", "--decision", "--draft", "--approve", "--complexity", "--from-draft", "--quote", "--source", "--seen-digest",
                      "--plan-answers", "--normalize-equivalent", "--out", "--force"},
@@ -5223,9 +5240,26 @@ def _default_task_id(ctx):
 
 def _can_default_task(command, argv):
     """`--task` 已绑定可省：只对登记了 `--task` 的命令，且调用方没有显式给出。"""
-    if command == "bind" or "--task" not in COMMAND_FLAGS.get(command, ()):
+    if command in ("bind", "stop") or "--task" not in COMMAND_FLAGS.get(command, ()):
         return False
     return not any(token == "--task" or token.startswith("--task=") for token in argv)
+
+
+def identity_ambiguous(ctx):
+    """可识别的身份复用歧义：`inflight_reuse`（hook 单槽复用）下默认指针可能属于另一聊天。
+
+    只有这一态是**可识别**的歧义；宿主无标识时的 OS 锚点无法区分单会话与多聊天，
+    不能据此要求显式目标（会把正常单终端流程变成默认失败）。
+    """
+    return (getattr(ctx, "_resolution", None) or {}).get("state") == "inflight_reuse"
+
+
+def resolve_identity_quietly(ctx):
+    """只读地触发一次身份解析（供不带 `--task` 的写入口自查歧义）。"""
+    try:
+        ctx.key()
+    except Exception:      # noqa: BLE001 — 原有入口会给更具体的身份错误
+        return
 
 
 def dispatch(ctx, argv):
@@ -5251,6 +5285,20 @@ def dispatch(ctx, argv):
         )
     if _can_default_task(command, argv):
         default_task = _default_task_id(ctx)
+        resolution = getattr(ctx, "_resolution", None) or {}
+        if (default_task and identity_ambiguous(ctx)
+                and _needs_activation(command, argv)):
+            # 宿主会话标识与在途会话不一致（hook 单槽复用）：这一轮写入的默认指针可能属于
+            # 另一个聊天。机制能识别到歧义时不替人/模型选对象——只要求显式 --task；
+            # 只读命令不受影响（它们不改对象，默认解析继续可用）。
+            raise CliError(
+                "WF_USAGE_INVALID",
+                {"reason": "identity ambiguous (inflight_reuse): write requires an explicit --task",
+                 "identity": resolution.get("evidence") or {},
+                 "exits": ["显式给 `--task <id>` 指定本次要写的对象后重跑",
+                           "或换终端/等对象终态后重开（session-flow「运行约定」第 6 条）",
+                           "只读查询可以不带 --task（默认指针仍可解析）"]},
+                next_="这一轮写入不替你选对象：默认指针可能属于另一个聊天")
         if default_task:
             # 追加到末尾，保持子命令仍是第一个位置参数：`authorize record` 等
             # 启用判据/子命令解析不能被注入的 --task 改变。

@@ -231,9 +231,28 @@ def parse_debug_ruling(subject):
     return (head, multiple)
 
 
-def debug_repeat_triggers(task, threshold=None):
-    """已裁定为「同一问题」的倍数构成 debug_repeat 触发事实。"""
-    info = debug_pending(task, threshold)
+def debug_pending_tolerant(task, threshold_getter):
+    """诊断提醒的事实面：阈值不可用时降级为 `unavailable`，不让一条提醒挡住业务判断。
+
+    `pending` 依赖阈值口径，配置坏时不给（否则会用一个错误的阈值报待决）；`rulings_raw`
+    与阈值无关，照常返回给归档草稿的"已裁不同问题"投影。
+    """
+    try:
+        value = threshold_getter()
+    except Exception as exc:      # noqa: BLE001 — 计数不可读是事实，不静默成"没有重复"
+        state = debug_pending(task, None)
+        detail = f"{type(exc).__name__}: {exc}"
+        facts = getattr(exc, "facts", None)
+        if isinstance(facts, dict) and facts:
+            # 配置类错误把键名带出来，事实才可定位（CliError 的 args 只有码）
+            detail += " (" + str(facts.get("key") or facts.get("reason") or facts)[:120] + ")"
+        return dict(state, threshold=None, pending=[], unavailable=detail)
+    return dict(debug_pending(task, value), threshold=value, unavailable=None)
+
+
+def debug_repeat_triggers(task):
+    """已裁定为「同一问题」的倍数构成 debug_repeat 触发事实（与阈值口径无关）。"""
+    info = debug_pending(task, None)
     triggers = []
     for subject, choice in (info.get("rulings_raw") or {}).items():
         if choice == "同一问题":
@@ -303,8 +322,12 @@ def support_report(manifest, commands, bootstrap_entries=()):
 # --------------------------------------------------------------------------
 
 
-def retrospective_triggers(root, task, threshold=None):
-    """从既有判定记录重建触发事实集合（不落第二持久清单）。"""
+def retrospective_triggers(root, task):
+    """从既有判定记录重建触发事实集合（不落第二持久清单）。
+
+    不含阈值输入：复盘触发只看"是否裁过同一问题"，阈值配置坏了不该让每个门禁先失败
+    （计数口径只在诊断提醒里体现，见 `debug_pending_tolerant`）。
+    """
     from . import tasks as tasks_mod
 
     triggers = []
@@ -319,7 +342,7 @@ def retrospective_triggers(root, task, threshold=None):
     result = reviews.get("result") or {}
     if result.get("verdict") == "fail":
         triggers.append({"kind": "review_fail", "ref": f"round-{result.get('round')}"})
-    for trigger in debug_repeat_triggers(task, threshold):
+    for trigger in debug_repeat_triggers(task):
         triggers.append(trigger)
     unique = {}
     for trigger in triggers:
@@ -389,7 +412,7 @@ def applicable(ctx, task, rule_version=None):
     plan = task.get("plan") or {}
     complexity = plan.get("complexity")
     tdd = plan.get("tdd")
-    triggers = retrospective_triggers(ctx.root, task, ctx.debug_threshold())
+    triggers = retrospective_triggers(ctx.root, task)
     selected = []
     for step in declared_step_specs(ctx):
         condition = step["condition"]
@@ -444,7 +467,7 @@ def compute_P(ctx, task, step_id, *, check=None, rule_version=None):
             "specs": specs,
         }
     if step_id == "task.retrospective-done":
-        trig = retrospective_triggers(ctx.root, task, ctx.debug_threshold())
+        trig = retrospective_triggers(ctx.root, task)
         return {"triggers": sorted(trig, key=lambda item: (item["kind"], str(item["ref"])))}
     if step_id == "task.changes-persisted":
         return {
@@ -792,21 +815,12 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         knowledge = task.get("knowledge")
         if not isinstance(knowledge, dict) or not knowledge.get("decision"):
             # 知识处置是 AI 在授权内的判断（可合法 no-update），不是人裁语义；
-            # 用 blocked + 可执行出口，别把 AI 送去"找人裁定"。
+            # 用 blocked + 可执行出口，别把 AI 送去"找人裁定"。无提议时 Check 收尾
+            # 已自动记 no-update（含复杂任务），这里只剩旧记录/手改记录的兜底。
             return False, "WF_ACTION_INCOMPLETE", {
                 "reason": "knowledge disposition missing",
                 "exits": ["无知识更新：运行 `wf task-knowledge --task <id> --no-update`；"
                           "有更新：按 `wf help task-knowledge` 的 changes 记录后重跑 archive"],
-            }
-        if (knowledge.get("default") == "light-no-proposals"
-                and (task.get("plan") or {}).get("complexity") != "light"):
-            # 轻量默认只在轻量任务成立：replan 升为复杂后，旧的自动 no-update 不能继续
-            # 替复杂任务完成知识处置（2026-12-02 盲审 #5）。
-            return False, "WF_ACTION_INCOMPLETE", {
-                "reason": "light-task knowledge default no longer applies after complexity change",
-                "complexity": (task.get("plan") or {}).get("complexity"),
-                "exits": ["按 `wf help task-knowledge` 重新登记知识处置"
-                          "（有更新记 changes，无更新记 --no-update）"],
             }
         if knowledge.get("decision") == "no-update":
             from . import tasks as _tasks_mod
@@ -825,7 +839,7 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         evidence_problems = tasks_mod.retrospective_evidence_problems(ctx, task)
         if evidence_problems:
             return False, "WF_SEMANTIC_DECISION", {"unverifiable_debug_evidence": evidence_problems}
-        triggers = retrospective_triggers(ctx.root, task, ctx.debug_threshold())
+        triggers = retrospective_triggers(ctx.root, task)
         if not triggers:
             return True, None, {}
         retrospective = task.get("retrospective") or {}
@@ -1210,27 +1224,9 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
     blockers = tasks_mod.dependency_blockers(ctx.root, task)
     if blockers:
         return False, "WF_DEPENDENCY_UNMET", {"unmet": blockers}
-    debug = debug_pending(task, ctx.debug_threshold())
-    if debug["pending"]:
-        # 把判定所用的阈值一并给出：AI 才知道"到第几次算重复"，否则只看到 pending 列表。
-        # 裁定由主会话在授权内按根因给出（诊断语义属指引判断，机制稿 §1.3/§11.2），
-        # 不把每个倍数都变成一次人签往返；无法消解时按 §1.5 交人。
-        facts = {"unruled_debug_multiples": debug["pending"],
-                 "merged": debug["merged"],
-                 "threshold": ctx.debug_threshold()}
-        # 2026-12-01（第八轮盲审 P2 后半）：格式坏的裁定不再静默忽略——阻断时指出
-        # 哪条 ruling 的 subject 格式不对，报错可指向修复动作。
-        if debug.get("malformed_rulings"):
-            facts["malformed_rulings"] = debug["malformed_rulings"]
-            facts["next"] = ("存在格式无法解析的 debug-ruling（见 malformed_rulings 的 subject）："
-                             "subject 须形如 debug-ruling-<验证项>-<正整数倍数>，修正后经 "
-                             "task-check --decision 重新落账；其余倍数仍按下方口径裁定")
-        else:
-            facts["next"] = ("主会话按根因裁定「同一问题/不同问题」——一条裁定覆盖 "
-                             "covers 列出的全部倍数（依据与证据入裁定 reason，"
-                             "subject 写 debug-ruling-<验证项>-<倍数>，经 "
-                             "task-check --decision 落账；无法消解再交人）")
-        return False, "WF_SEMANTIC_DECISION", facts
+    # 重复调试只作诊断提醒，不再作为归档前置（2026-12-07）：失败次数是事实，根因是否
+    # 相同、是否值得复盘由 AI 按证据判断。提醒在 Check facts 与归档草稿的 `debug_repeat`
+    # 里可见；AI 判断为同一问题时用 `task-retrospect`（或记 debug-ruling）把它转成复盘义务。
     pending = actions.pending(task)
     if pending and pending.get("id") == ignore_action_id:
         pending = None

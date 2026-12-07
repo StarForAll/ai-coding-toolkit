@@ -1340,15 +1340,48 @@ def task_receipts(root):
                                     disposition_probe=maintenance_disposition_probe(root))
 
 
-def spec_read_state(ctx, task):
+def spec_read_receipts(ctx):
+    """本会话的 spec 读取回执（path → 条目）；无会话/无侧车时为空。
+
+    读取侧车只有这一个读入口：开工核验、Check 覆盖核对与"读全即可自动登记策展"共用，
+    不各自解析一份。
+    """
+    key_fn = getattr(ctx, "key", None)
+    if not callable(key_fn):
+        # 只读面（归档草稿等）可能没有会话信封：没有回执就是没有回执，不冒充"已读"
+        return {}
+    try:
+        key = key_fn(required=False)
+    except TypeError:      # 测试夹具的窄 ctx.key() 不接受 required 关键字
+        key = key_fn()
+    if not key:
+        return {}
+    sidecar = records.load_json(join(ctx.root, f".wf/.runtime/spec-reads/{key}.json"), None) or {}
+    return {entry["path"]: entry for entry in sidecar.get("specs") or []
+            if isinstance(entry, dict) and entry.get("path")}
+
+
+def spec_receipt_problem(root, path, record):
+    """读回执是否可用（唯一判据）：缺失/未读完/内容已变 → 原因；可用 → None。"""
+    if not record:
+        return "not read in this session"
+    if not record.get("complete"):
+        return "incomplete read"
+    if records.file_digest(join(root, path)) != record.get("digest"):
+        return "content changed since read"
+    return None
+
+
+def spec_read_state(ctx, task, extra_curated=()):
+    """本会话的 spec 读取状态；`extra_curated` 是机制已算出、尚未落盘的具体命中。
+
+    具体路径命中由机制登记为策展事实（`matched_curation_entries`），这里把同一集合作为
+    参数传入，让"还没落盘就先核一次"的调用面与落盘后同判据，不另写一套。
+    """
     key = ctx.key(required=False)
     if not key:
         return {"complete": False, "reason": "no session envelope", "specs": [], "unparsed": []}
-    sidecar = records.load_json(join(ctx.root, f".wf/.runtime/spec-reads/{key}.json"), None) or {}
-    read = {}
-    for entry in sidecar.get("specs") or []:
-        if isinstance(entry, dict) and entry.get("path"):
-            read[entry["path"]] = entry
+    read = spec_read_receipts(ctx)
     from . import spec as spec_mod
 
     planned = list((task.get("plan") or {}).get("touch_paths") or [])
@@ -1372,6 +1405,10 @@ def spec_read_state(ctx, task):
     # 已策展一条不等于其他**具体命中**可以延后：凡是具体路径命中的规则都进必读集，
     # 否则第二条规则要到 Check 才补读（r3 后续审查 b.6）。
     curated_paths = {entry.get("path") for entry in required}
+    for path in extra_curated or ():
+        if path and path not in curated_paths and not spec_mod.is_structure_file(path):
+            required.append({"path": path, "released": False})
+            curated_paths.add(path)
     for entry in concrete_matches:
         if entry.get("path") and entry["path"] not in curated_paths \
                 and not spec_mod.is_structure_file(entry["path"]):
@@ -1405,24 +1442,22 @@ def spec_read_state(ctx, task):
         if entry.get("uncurated") and not any(
                 item.get("path") == entry["path"] and not item.get("released")
                 for item in (task.get("curation") or [])):
-            # 具体命中必须先策展：开工面与 Check 的 `missing_curation` 同一要求，
+            # 兜底（机制已在开工时自动登记具体命中，见 `matched_curation_entries`；
+            # 这里只剩旧记录/未落盘路径）：开工面与 Check 的 `missing_curation` 同一要求，
             # 出口不能承诺一个本面并不核实的动作（r3 后续审查 b.2）。
             missing.append({"path": entry["path"],
                             "reason": "matched rule is not curated"})
             continue
         record = read.get(entry["path"])
-        if not record:
+        problem = spec_receipt_problem(ctx.root, entry["path"], record)
+        if problem == "not read in this session":
             # 2026-12-05 盲审（r58 观察 O1）：换会话后“本会话没读过”这个分支此前不带出口，
             # 入口输出 next=null，AI 只能自己猜要重读——同一码的“未策展”分支是有出口的。
-            missing.append({"path": entry["path"], "reason": "not read in this session",
+            missing.append({"path": entry["path"], "reason": problem,
                             "exit": f"`spec --file {entry['path']}` 在本会话读全文后重跑 task-start"})
             continue
-        if not record.get("complete"):
-            missing.append({"path": entry["path"], "reason": "incomplete read"})
-            continue
-        digest = records.file_digest(join(ctx.root, entry["path"]))
-        if digest != record.get("digest"):
-            missing.append({"path": entry["path"], "reason": "content changed since read"})
+        if problem:
+            missing.append({"path": entry["path"], "reason": problem})
     state = {"complete": not missing, "missing": missing, "specs": sorted(read.keys()),
              "matched": matched_paths,
              # 2026-12-05 盲审（r56 P3）：不可解析条目必须随状态上抛，否则开工告警是死代码。
@@ -1441,6 +1476,69 @@ def spec_read_state(ctx, task):
                           "具体路径确实不在规则范围：回 Plan 修正触碰面后重新批准"]
         state["reason"] = "concrete approved paths match specs that are not curated/read yet"
     return state
+
+
+def matched_curation_entries(ctx, task):
+    """具体批准触碰面命中的规则 → 可直接推导的策展条目（开工入口的来路）。
+
+    命中的是**已批准的具体路径**：机制已经判定"这条规则落在本任务范围"，登记策展只是把
+    这个事实记下来——规则读后是否真的适用仍由 AI 判断（purpose 可经 `task-curate` 覆写）。
+    通配触碰面不预登记：它推迟到 Check 按实际交付路径逐条判定（同一实现
+    `curation_entries_for_paths`，那条来路另核读回执）。
+    """
+    from . import paths as paths_mod
+    from . import spec as spec_mod
+
+    plan = task.get("plan") or {}
+    concrete = [item for item in (plan.get("touch_paths") or [])
+                if not any(paths_mod.has_wild(segment) for segment in str(item).split("/"))]
+    if not concrete:
+        return []
+    matched, _unparsed = spec_mod.match(ctx.root, concrete)
+    return curation_entries_for_paths(ctx, task, [item.get("path") for item in matched])
+
+
+def curation_entries_for_paths(ctx, task, paths):
+    """把给定规则路径落成**可推导**的策展条目（不重复登记已有条目）。
+
+    具体触碰面命中与 Check 按实际交付路径命中共用这一处：两条来路都只说明"机制算出了
+    这条规则落在本任务范围"，读没读由回执核对，适不适用由 AI 判断（purpose 可覆写）。
+    """
+    from . import spec as spec_mod
+
+    existing = {entry.get("path") for entry in (task.get("curation") or [])
+                if isinstance(entry, dict) and not entry.get("released") and entry.get("path")}
+    entries = []
+    for path in paths:
+        if not path or path in existing or spec_mod.is_structure_file(path):
+            continue
+        digest = records.file_digest(join(ctx.root, path))
+        if digest is None:          # 读不到正文：留给读取核验报"未读/读不到"，不登记假事实
+            continue
+        existing.add(path)
+        entries.append({"path": path, "digest": digest,
+                        "purpose": "auto: 命中本任务范围（读后判断不适用可改写 purpose）",
+                        "selected_at": records.now_str(), "released": None, "auto": True})
+    return entries
+
+
+def pruned_curation_entries(ctx, task, touch_paths):
+    """重新批准时，按新批准面收回**不再命中**的自动策展条目（只对具体面可证）。
+
+    通配面的实际命中推迟到 Check，按计划 glob 收回会误删仍相关的规则——那时不动。
+    人/AI 自己写 purpose 的条目保留（它可能记录"已读，不适用"这类判断）。
+    """
+    from . import paths as paths_mod
+    from . import spec as spec_mod
+
+    planned = [item for item in (touch_paths or []) if isinstance(item, str) and item]
+    if not planned or any(paths_mod.has_wild(segment) for item in planned
+                          for segment in str(item).split("/")):
+        return []
+    matched = {entry.get("path") for entry in spec_mod.match(ctx.root, planned)[0]}
+    return [entry.get("path") for entry in (task.get("curation") or [])
+            if isinstance(entry, dict) and entry.get("auto") and entry.get("path")
+            and entry.get("path") not in matched]
 
 
 def curation_default(ctx, task):
@@ -1467,23 +1565,21 @@ def curation_default(ctx, task):
     planned = list(plan.get("touch_paths") or [])
     matched, unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
     if matched or unparsed:
-        # 有命中须显式策展；有不可解析的 spec 元数据也不能自动记 none——那会把
-        # "规则读不了"持久化成"无规则命中"的错误事实（盲13 P4）。
+        # 具体命中由 `matched_curation_entries` 自动登记；有不可解析的 spec 元数据也不能
+        # 自动记 none——那会把"规则读不了"持久化成"无规则命中"的错误事实（盲13 P4）。
         return None
     return {"at": records.now_str(),
             "purpose": "auto: 任务批准触碰面无规则 spec 命中（与 Check 同源重算）",
             "auto": True}
 
 
-def light_knowledge_default(task):
-    """轻量任务无知识提议时的机制默认（2026-11-30 人裁 A）。
+def knowledge_default(task):
+    """无知识提议时的机制默认（2026-11-30 人裁 A；2026-12-07 扩到所有任务）。
 
-    只在轻量任务、尚未写 knowledge、且没有任何 changes 提议时生效；Check 收尾自动记
-    `no-update`（default 标记 + facts 可见）。有 proposed changes 时仍走 `task-knowledge`。
+    尚未写 knowledge、且没有任何 changes 提议、也没有实际知识变更（`knowledge_activity`）
+    时生效：Check 收尾自动记 `no-update`（default 标记 + facts 可见）。有提议或实际变更
+    时仍走 `task-knowledge`——空处置不值得单独一条命令，真实变更仍要 AI 判断并登记。
     """
-    plan = task.get("plan") or {}
-    if plan.get("complexity") != "light":
-        return None
     # 有实际知识变更（spec-update 等）时不能用默认掩盖；默认只替代“确实没有提议”的仪式。
     if task.get("knowledge_activity"):
         return None
@@ -1492,7 +1588,7 @@ def light_knowledge_default(task):
         if knowledge.get("decision") or knowledge.get("changes"):
             return None
     return {"decision": "no-update", "changes": [], "evidence": [],
-            "default": "light-no-proposals", "at": records.now_str()}
+            "default": "no-proposals", "at": records.now_str()}
 
 
 def spec_loaded_fact(ctx, task):
@@ -2071,7 +2167,16 @@ def archive_precheck(ctx, task):
                               "facts": {"pending_paths": uncovered}}]}
 
 
-    return {"ok": True, "code": None, "facts": {"steps": findings, "pending": pending}, "blocking": []}
+    # 预检不阻断，但要把"本次绿读过、却不随提交走"的验证输入报出来（与草稿同一口径）。
+    from . import check as _check_mod
+
+    _input_state = _check_mod.verification_inputs_commit_state(ctx, task)
+    return {"ok": True, "code": None,
+            "facts": {"steps": findings, "pending": pending,
+                      "verification_inputs": {"uncommitted": _input_state["uncommitted"],
+                                              "not_committed": _input_state["not_committed"],
+                                              "missing": _input_state.get("missing") or []}},
+            "blocking": []}
 
 
 def current_check_anchor(ctx, task):
@@ -2752,10 +2857,17 @@ def _resume_task_create(ctx, key, session, action):
     )
 
 def acceptance_change(previous_plan, block):
-    """条件③的「验收口径变化」事实（唯一实现）：按**摘要**判，不只比 id 集合。
+    """条件③的变化事实（唯一实现）：按**摘要**判，完整呈现三类可算变化。
 
-    沿用原 id、只改判据文字同样是"人没看过的新承诺"；首次批准没有上一版时返回 None，
-    由调用方按路径面（`ACCEPTANCE_SURFACE`）判（六轮复核 a.4）。
+    - `acceptance_changed`：验收条目正文变了（同一 id 也算）；
+    - `verifications_changed`：验证定义（argv/cwd/input_refs/required/consume_at）变了；
+    - `structural`：验收 id 集合或同一 id 的 `verification_ids` 映射变了——只有它能机械
+      证明**承诺形态**变了（条件③按复杂）。
+
+    另两类只说明"检测到了变化"：改命令可能只是纠错，改措辞可能只是排版，反之也可能 weakening
+    检查——由 AI 判断、人在同一份批准决定里确认（设计稿 §1.1、§4.3 条件③）。三项都参与比较：
+    只改验证命令时不能因为验收正文没变就提前返回（2026-12-07 复核）。首次批准没有上一版时
+    返回 None，由调用方按路径面（`ACCEPTANCE_SURFACE`）判（六轮复核 a.4）。
     """
     previous = previous_plan or {}
     previous_digest = previous.get("acceptance_digest")
@@ -2763,31 +2875,51 @@ def acceptance_change(previous_plan, block):
         return None
     entries = (block or {}).get("acceptance") or []
     current_digest = fingerprint.acceptance_digest(entries)
-    if previous_digest == current_digest:
+    verifications_same = (fingerprint.verifications_digest(previous.get("verifications") or [])
+                          == fingerprint.verifications_digest((block or {}).get("verifications") or []))
+    if previous_digest == current_digest and verifications_same:
         return None
-    return {"previous_ids": previous.get("acceptance_ids"),
-            "current_ids": [item.get("id") for item in entries
-                            if isinstance(item, dict) and item.get("id")],
-            "previous_digest": previous_digest, "current_digest": current_digest}
+    previous_ids = list(previous.get("acceptance_ids") or [])
+    current_ids = [item.get("id") for item in entries
+                   if isinstance(item, dict) and item.get("id")]
+    previous_entries = {item.get("id"): item for item in (previous.get("acceptance") or [])
+                        if isinstance(item, dict) and item.get("id")}
+    current_entries = {item.get("id"): item for item in entries
+                       if isinstance(item, dict) and item.get("id")}
+    same_ids = sorted(map(str, previous_ids)) == sorted(map(str, current_ids))
+    refs_same = same_ids and all(
+        sorted(map(str, (previous_entries.get(key) or {}).get("verification_ids") or []))
+        == sorted(map(str, entry.get("verification_ids") or []))
+        for key, entry in current_entries.items())
+    return {"previous_ids": previous_ids, "current_ids": current_ids,
+            "previous_digest": previous_digest, "current_digest": current_digest,
+            "acceptance_changed": previous_digest != current_digest,
+            "verifications_changed": not verifications_same,
+            "structural": not (same_ids and refs_same)}
 
 
 def _complexity_proposal(ctx, task, block, extra_conditions=None):
-    """汇总四项条件后再给提议：任一 true/unknown 即提出 complex（机制稿 §1.3、设计稿 §4.3）。
+    """汇总四项条件后给出提议：任一 true/unknown 即提出 complex（机制稿 §1.3、设计稿 §4.3）。
 
     2026-11-07：②③④ 从"调用方自报"改为**事实核对**——只有证据不可读时才落到 unknown，
     且 unknown 同样按复杂处理（宁高不低）。调用方仍可补声明（`contract_changes`、
     `acceptance_changed`），但不能用"不传"来关掉检查。
+
+    2026-12-07：条件③④ 的"可算变化"（具体路径条数、验收措辞差异）只作 `hint`——它们说明
+    "检测到了变化"，不证明"承诺变了"；是否按复杂处理由 AI 判断、并在同一份批准决定里由人
+    确认（设计稿 §1.1 判据句、§4.3 条件③④）。提示随草稿与批准 facts 呈现并记入
+    `plan.complexity_hints`，不构成降级理由，也不设人签降级门。
     """
-    reasons = []
+    reasons, hints = [], []
     touch_paths = block.get("touch_paths") or []
 
     def record(condition, value, fact):
-        if value not in ("true", "unknown"):
+        if value not in ("true", "unknown", "hint"):
             return
         entry = dict(fact) if isinstance(fact, dict) else {}
         entry["condition"] = condition
         entry["value"] = value
-        reasons.append(entry)
+        (hints if value == "hint" else reasons).append(entry)
 
     # 2026-11-07 人裁：initialize/bootstrap 豁免机械条件——它要**创建**基线/配置/spec，
     # 拿"还不存在的基线"去判①③④ 只会让每个新项目的第一步必然复杂。
@@ -2842,7 +2974,7 @@ def _complexity_proposal(ctx, task, block, extra_conditions=None):
         if isinstance(entry, dict) and entry.get("value") in ("true", "unknown"):
             record(condition, entry["value"], {"fact": entry.get("fact", "")})
     proposed = "complex" if reasons else "light"
-    return proposed, reasons
+    return proposed, reasons, hints
 
 
 def _resolve_tdd(ctx, plan_decision):
@@ -2925,6 +3057,130 @@ def _declaration_landing_map(execution):
     return mapping
 
 
+def _resolved_verification_entry(ctx, task, item, resolved_id, root=None):
+    """定义声明的验证来源在入口可解析时返回那份声明（existing_project / prior_step）。
+
+    批准核对与建任务预填共用这一处：两条来路读的是同一份上游声明，不各解一次。
+    返回 `(entry, problem)`：`entry` 为上游声明里同一落点 id 的条目（找不到为 None）；
+    `problem` 只对 prior_step 的坏声明给出（上游产物存在但没有该验证的声明块/条目）。
+    """
+    from . import check as _check_mod
+
+    stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else {}
+    if (item.get("source") == "existing_project"
+            and stored.get("kind") == "project_file" and stored.get("path")):
+        source_ctx = ctx
+        if source_ctx is None:
+            if not root:
+                return None, None
+            import types as _types
+
+            source_ctx = _types.SimpleNamespace(root=str(root))
+        entries, _problems = _check_mod.project_file_verifications(source_ctx, stored["path"])
+        return next((entry for entry in entries
+                     if str(entry.get("id")) == str(resolved_id)), None), None
+    if item.get("source") == "prior_step" and ctx is not None and task is not None:
+        path = _prior_step_artifact_path(ctx, task, item)
+        if not path:
+            return None, None
+        entries, block_problems = _check_mod.project_file_verifications(ctx, path)
+        entry = next((entry for entry in entries
+                      if str(entry.get("id")) == str(resolved_id)), None)
+        if block_problems or entry is None:
+            return None, {"reason": "upstream artifact does not declare this verification "
+                                    "(wf-verifications:v1 block)",
+                          "path": path, "problems": block_problems}
+        return entry, None
+    return None, None
+
+
+def step_plan_prefill(ctx, task, execution):
+    """实例步骤任务 PRD 机读块里**可机械推导**的字段（机制填，AI 只补语义与执行细节）。
+
+    - `acceptance`：定义里带 `id` 的结构化验收原样镜像（同 id；`verification_ids` 经落点
+      映射解析）；纯文本验收不预填——把它结构化成验收语义是 AI 的判断。
+    - `verifications`：声明 id（落点 id）与 `consume_at` 直接给出；来源可解析时
+      （`existing_project` 的项目声明、已落盘的 `prior_step` 产物）连 `invocation`/`cwd`/
+      `input_refs` 一起预填——批准会按同一份声明逐项核对，抄一遍没有判断价值。
+      来源解析不出时才留 `__WF_REQUIRED__`，由 AI 决定执行方式或人工判据。
+    - `touch_paths` 不预填：交付面是本任务的判断，批准时照常要求非空（调查类显式为空）。
+    """
+    step = (execution or {}).get("step") or {}
+    landing = _declaration_landing_map(execution)
+    acceptance = []
+    for entry in step.get("acceptance") or []:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        acceptance.append({
+            "id": str(entry["id"]),
+            "statement": str(entry.get("statement") or ""),
+            "verification_ids": [landing.get(str(ref), str(ref))
+                                 for ref in entry.get("verification_ids") or []],
+        })
+    verifications = []
+    for entry in (execution or {}).get("verifications") or []:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        stored = entry.get("stored_in") if isinstance(entry.get("stored_in"), dict) else {}
+        landing_id = stored.get("verification_id")
+        vid = landing_id if isinstance(landing_id, str) and landing_id else str(entry["id"])
+        resolved, _problem = _resolved_verification_entry(ctx, task, entry, vid)
+        resolved = resolved or {}
+        verifications.append({
+            "id": vid,
+            # 来源可解析就用它的真实调用：批准会按同一份声明核对，不让人抄写
+            "invocation": dict(resolved.get("invocation") or
+                               {"kind": "argv", "argv": ["__WF_REQUIRED__"]}),
+            "cwd": resolved.get("cwd") or ".",
+            "input_refs": list(resolved.get("input_refs") or []),
+            "required": True,
+            "consume_at": entry.get("consume_at") or "check",
+        })
+    return acceptance, verifications
+
+
+def prefill_step_plan_block(prd_text, acceptance, verifications):
+    """把推导值写进 PRD 的 `wf-plan:v1` 块；块不可解析时原样返回（结构错由正常入口报）。"""
+    match = re.search(r"(<!-- wf-plan:v1 -->\s*```json\s*)(.*?)(\s*```)", prd_text, re.S)
+    if not match:
+        return prd_text, False
+    try:
+        block = json.loads(match.group(2))
+    except (ValueError, TypeError):
+        return prd_text, False
+    if not isinstance(block, dict):
+        return prd_text, False
+    if acceptance:
+        block["acceptance"] = acceptance
+    if verifications:
+        block["verifications"] = verifications
+    body = json.dumps(block, ensure_ascii=False, indent=2)
+    return prd_text[:match.start(2)] + body + prd_text[match.end(2):], True
+
+
+def apply_step_plan_prefill(ctx, directory, task):
+    """实例步骤任务创建后写入推导字段（只改机读块，散文占位仍由 AI 填）。"""
+    execution = task.get("execution") or {}
+    acceptance, verifications = step_plan_prefill(ctx, task, execution)
+    if not acceptance and not verifications:
+        return {"acceptance": [], "verifications": []}
+    prd_path = os.path.join(directory, "prd.md")
+    try:
+        with open(prd_path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return {"acceptance": [], "verifications": [], "problem": "prd.md unreadable"}
+    updated, ok = prefill_step_plan_block(text, acceptance, verifications)
+    if not ok:
+        return {"acceptance": [], "verifications": [], "problem": "plan block unparsable"}
+    try:
+        records.atomic_write(prd_path, updated)
+    except OSError as exc:
+        return {"acceptance": [], "verifications": [], "problem": f"write failed: {exc}"}
+    return {"acceptance": [item["id"] for item in acceptance],
+            "verifications": [item["id"] for item in verifications]}
+
+
 def step_acceptance_problems(execution, plan):
     """定义步骤的结构化验收必须镜像进任务 PRD 的 acceptance（唯一判据）。
 
@@ -2986,41 +3242,17 @@ def step_verification_problems(execution, plan, root=None, *, ctx=None, task=Non
                              "reason": "missing from plan.verifications"})
             continue
         # existing_project 的调用必须与项目文件声明一致：同名不等于同一检查
-        # （2026-12-02 盲审 #8）。定义侧声明了 invocation 时逐项比对。
-        declared_invocation = None
-        declared_cwd = None
-        declared_input_refs = None
-        stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else {}
-        if (root and item.get("source") == "existing_project"
-                and stored.get("kind") == "project_file" and stored.get("path")):
-            import types as _types
-
-            _ctx_like = _types.SimpleNamespace(root=str(root))
-            entries, _problems = _check_mod.project_file_verifications(_ctx_like, stored["path"])
-            declared_entry = next((entry for entry in entries
-                                   if str(entry.get("id")) == str(resolved)), None)
-            if declared_entry is not None:
-                declared_invocation = declared_entry.get("invocation")
-                declared_cwd = declared_entry.get("cwd")
-                declared_input_refs = declared_entry.get("input_refs")
-        # `prior_step`：验证协议在上游产物文件里（机制稿 §2.4）。批准时若上游产物已可解析，
-        # 就核它确实声明了这条验证、且调用与工作目录同计划一致——只核"计划里有同名 id"
-        # 会让计划写成另一条命令（r3 后续审查 b.2）。
-        if item.get("source") == "prior_step" and ctx is not None and task is not None:
-            path = _prior_step_artifact_path(ctx, task, item)
-            if path:
-                entries, block_problems = _check_mod.project_file_verifications(ctx, path)
-                declared_entry = next((entry for entry in entries
-                                       if str(entry.get("id")) == str(resolved)), None)
-                if block_problems or declared_entry is None:
-                    problems.append({"id": item["id"], "resolved": resolved,
-                                     "reason": "upstream artifact does not declare this verification "
-                                               "(wf-verifications:v1 block)",
-                                     "path": path, "problems": block_problems})
-                else:
-                    declared_invocation = declared_entry.get("invocation")
-                    declared_cwd = declared_entry.get("cwd")
-                    declared_input_refs = declared_entry.get("input_refs")
+        # （2026-12-02 盲审 #8）。prior_step 另核上游产物确实声明了这条验证
+        # （r3 后续审查 b.2）——只核"计划里有同名 id"会让计划写成另一条命令。
+        # 两条来路与建任务预填共用 `_resolved_verification_entry`。
+        declared_entry, source_problem = _resolved_verification_entry(
+            ctx, task, item, resolved, root)
+        if source_problem is not None:
+            problems.append(dict(source_problem, id=item["id"], resolved=resolved))
+            continue
+        declared_invocation = (declared_entry or {}).get("invocation")
+        declared_cwd = (declared_entry or {}).get("cwd")
+        declared_input_refs = (declared_entry or {}).get("input_refs")
         # 批准与 Check 共用同一身份判据（r3 R4）：消费时点、定义项不得变成可选、
         # existing_project 的调用一致。Check 另核文件存在/声明块等文件面事实。
         for problem in _check_mod.verification_identity_problems(
@@ -3438,8 +3670,8 @@ def cmd_task_approve(ctx, args):
         # 否则 wf-continue「呈现复杂度与 TDD」没有事实可呈现，人批准的分级也从未被看见
         # （2026-11-25 第四轮复审 F1：此前草稿只给 TODO，正式批准把来源记成 inputs）。
         _request_inputs = ctx.inputs() or {}
-        proposed, reasons = _complexity_proposal(ctx, task, _block,
-                                                 _request_inputs.get("complexity_conditions") or {})
+        proposed, reasons, hints = _complexity_proposal(
+            ctx, task, _block, _request_inputs.get("complexity_conditions") or {})
         # 人可以把分级从入口提议改成另一级（设计稿 §4.3「分不清时按复杂处理」）。
         # 草稿必须能表达人的选择，否则重跑 --draft 只会逐字复现同一份 light 骨架，
         # WF_APPROVAL_MISSING 的"重新生成草稿"出口成为死循环（终审 P2-4）。
@@ -3502,7 +3734,8 @@ def cmd_task_approve(ctx, args):
                                       out=args.value("--out"), force=args.flag("--force"),
                                       extra_facts={"pending_plan_questions": pending_qs,
                                                    "complexity_proposal": {"value": proposed,
-                                                                           "reasons": reasons},
+                                                                           "reasons": reasons,
+                                                                           "hints": hints},
                                                    "draft_complexity": draft_complexity,
                                                    "complex_artifacts": complex_artifacts,
                                                    "combined_replan": combined_replan,
@@ -3748,7 +3981,7 @@ def cmd_task_approve(ctx, args):
                     "exits": _exits})
             # 四项条件先汇总，再定分级；人工指定只能降级且须给理由与证据
             extra = inputs.get("complexity_conditions") or {}
-            proposed, reasons = _complexity_proposal(ctx, task, block, extra)
+            proposed, reasons, hints = _complexity_proposal(ctx, task, block, extra)
             # 人已确认项：优先取决定文件里的 plan 块（人写的），请求 inputs 只作提议；
             # 未登记的键不丢弃，原样留痕并给出 unconfirmed_keys（新增人判项不必改结构）。
             plan_decision = approval.get("plan")
@@ -3823,6 +4056,13 @@ def cmd_task_approve(ctx, args):
                                            artifact_names=artifact_names_for(task, complexity))
             if downgrade_entry is not None:
                 reasons = reasons + [downgrade_entry]
+            # 重新批准后按新面收回不再命中的自动策展：auto 条目是机制按**旧面**推导的，
+            # 缩小范围后不该继续当必读（AI 自己写 purpose 的条目保留）。
+            _pruned_curation = pruned_curation_entries(ctx, task, block.get("touch_paths") or [])
+            if _pruned_curation:
+                task["curation"] = [entry for entry in (task.get("curation") or [])
+                                    if not (isinstance(entry, dict)
+                                            and entry.get("path") in _pruned_curation)]
             artifacts = artifact_digests(ctx.root, task, artifact_names_for(task, complexity))
             snapshot = {"block": block, "artifacts": []}
             for entry in artifacts:
@@ -3844,6 +4084,8 @@ def cmd_task_approve(ctx, args):
                 "acceptance": block["acceptance"],
                 "complexity": complexity,
                 "complexity_reasons": reasons,
+                # 条件③④ 的可算变化：只作提示，随批准留存；不参与版本哈希，也不要求人签降级。
+                "complexity_hints": hints,
                 "tdd": tdd,
                 "tdd_applicability": block.get("tdd_applicability") or "code",
                 "approval": approval,
@@ -3924,11 +4166,15 @@ def cmd_task_approve(ctx, args):
                 "combined_replan": bool(replan_combined),
                 "complexity": complexity,
                 "complexity_reasons": reasons,
+                # 条件③④ 的可算变化（提示档）：不改变分级，只让人在同一份批准里看见。
+                "complexity_observations": hints,
                 "confirmed_source": confirmed_source,
                 "tdd": tdd,
                 "tdd_source": tdd_source,
                 "review_environment": plan.get("review_environment"),
                 "removed_template_placeholders": _removed_placeholders,
+                # 重新批准按新面收回的自动策展条目（空列表=没收回；通配面不可证时不收回）
+                "curation_auto_pruned": _pruned_curation,
                 "near_plan_q": near,
                 # 2026-12-01（第七轮盲审 P5）：提取到的 plan-q 全集进 facts——人签"覆盖遗漏面"
                 # 时可核对提取面（哪些编号被计入）；与 near_plan_q（近似行）互补。
@@ -4277,10 +4523,11 @@ def _mechanical_revision(ctx, path, task, holder, decision, decisions):
 
 
 def _apply_exclusion_entries(ctx, task, classified, entries, *, receipts=None):
-    """把本次声明里的外来改动排除落进记录，并返回**重新分类**的结果。
+    """把本次声明里的排除落进记录，并返回**重新分类**的结果。
 
-    路径必须当前在 c 桶（未归属未提交），摘要按记录时的真实内容固定。
-    校验不通过整批拒绝（零写入）。
+    可排除 c 桶（面外外来改动）与 e 桶里未提交、本任务未提交过的路径（并行会话的
+    同面改动）；`owner_task` 绑定归属证据（该任务未结束且批准面覆盖时内容变化只作提示），
+    `action=release` 撤回旧排除；摘要按记录时的真实内容固定，校验不通过整批拒绝（零写入）。
     """
     from . import scope as scope_mod
 
@@ -4290,8 +4537,10 @@ def _apply_exclusion_entries(ctx, task, classified, entries, *, receipts=None):
     if problems:
         raise TaskError("WF_SEMANTIC_DECISION",
                         {"problems": problems,
-                         "exits": ["只排除未归属未提交的路径；属本任务的路径在批准触碰面内直接计入交付，"
-                                   "已提交的历史改动才用 task-attribute --commit <sha> 裁决归属"]})
+                         "exits": ["只排除未提交、且本任务未提交过的路径；撤回旧排除用 action=release",
+                                   "面内并行会话的改动：先确认归属，再由人签 --workspace-exclusion"
+                                   "（可写 owner_task 绑定归属证据；内容再变只作提示）",
+                                   "本任务已提交的历史改动才用 task-attribute --commit <sha> 裁决归属"]})
     scope_mod.persist_exclusions(task, new_records)
     return scope_mod.classify_candidates(ctx.root, task, receipts=receipts)
 
@@ -4498,10 +4747,15 @@ def cmd_task_start(ctx, args):
     # 先按同一判据算一次（只读），会记自动默认时不在这里拦——否则自动默认永远走不到
     # （2026-12-05 复核）。其余前置照常先拦，避免白跑验证。
     _auto_none = curation_default(ctx, _pre_task)
+    # 具体命中由机制落成策展事实（锁内写），所以这里只核"读全/版本"这一半：
+    # 读取都满足时，spec-loaded 的缺口只剩可自动登记的那部分，不在这里拦。
+    _auto_matched = matched_curation_entries(ctx, _pre_task)
+    _auto_spec = bool(_auto_matched) and spec_read_state(
+        ctx, _pre_task, extra_curated=[entry["path"] for entry in _auto_matched])["complete"]
     _pre = gates.evaluate(ctx, _pre_task, "before_execute")
     _pre_blocking = [item for item in _pre
                      if item.get("status") == "missing"
-                     and not (item.get("id") == "task.spec-loaded" and _auto_none)]
+                     and not (item.get("id") == "task.spec-loaded" and (_auto_none or _auto_spec))]
     if _pre_blocking:
         _facts = _blocking_facts(_pre_blocking)
         raise TaskError(_pre_blocking[0].get("code") or "WF_SEMANTIC_DECISION",
@@ -4592,6 +4846,12 @@ def cmd_task_start(ctx, args):
         curation_auto = curation_default(ctx, task)
         if curation_auto:
             task["curation_declared_none"] = curation_auto
+            save_task(ctx.root, path, task)
+        # 具体路径命中的规则：机制先登记（可推导事实），AI 只需读全；读到后判断
+        # "不适用"仍可经 `task-curate --spec ... --purpose ...` 覆写 purpose。
+        matched_curation = matched_curation_entries(ctx, task)
+        if matched_curation:
+            task["curation"] = list(task.get("curation") or []) + matched_curation
             save_task(ctx.root, path, task)
         # 先核前置条件再跑验证命令：缺 spec 读取记录时，命令跑过也白跑，
         # AI 处理完前置还得再跑一次（十六轮 b-4）。
@@ -4748,6 +5008,11 @@ def cmd_task_start(ctx, args):
                # 开工后新出现的面外路径单列（Check 会要求扩面/排除；开工入口只报告）
                "ignored_foreign": ignored_foreign,
                "unattributed_new": unattributed_new,
+               # 人签排除后移出交付面的面内未提交路径（并行会话的同面改动；内容再变即回到 e）
+               "excluded_in_scope": (classified.get("excluded_in_scope") or []
+                                     if task.get("kind") == "ordinary" else []),
+               "excluded_content_changed": (classified.get("excluded_content_changed") or []
+                                            if task.get("kind") == "ordinary" else []),
                # 命中集与读取状态在开工即可见（机制稿 §2.3：start 只报事实、不提前阻断；
                # 2026-11-30 盲审 1-2 补：此前只在 Check 才看到 matched，开工显示 complete）。
                # 2026-12-04 盲审（r39 P3）：并行写入下两个在途任务的批准触碰面可能相交——
@@ -4758,7 +5023,9 @@ def cmd_task_start(ctx, args):
                "spec_unparsed": _spec_unparsed,
                "curation_default": (task.get("curation_declared_none")
                                     if isinstance(task.get("curation_declared_none"), dict)
-                                    and task["curation_declared_none"].get("auto") else None)},
+                                    and task["curation_declared_none"].get("auto") else None),
+               # 机制按具体命中自动登记的策展条目（可推导事实，不是 AI 的判断）。
+               "curation_matched": [entry.get("path") for entry in matched_curation]},
     )
 
 
@@ -5113,7 +5380,11 @@ def _structured_debug_declaration(structured):
 
 
 def _apply_debug_inputs(task, decisions, root=None, threshold=None):
-    """把 Execute 期重复调试声明与 debug-ruling 裁定落到 execution（机制稿 §1.3）。"""
+    """把 Execute 期重复调试声明与 debug-ruling 裁定落到 execution（机制稿 §1.3）。
+
+    `threshold` 可为**取值函数**：只有真的录入 `debug-ruling` 时才读它（裁定倍数校验
+    依赖这个数字），普通 Check 不带裁定不应因坏配置失败。
+    """
     execution = task.setdefault("execution", {})
     declarations = list(execution.get("debug_declarations") or [])
     rulings = list(execution.get("human_decisions") or [])
@@ -5186,7 +5457,8 @@ def _apply_debug_inputs(task, decisions, root=None, threshold=None):
             # 未来倍数不能提前裁：裁定按最大倍数覆盖之前的全部倍数，写一个还没到的倍数
             # 会把尚未发生的倍数一并"覆盖"掉，之后的失败不再追问（a-P1）。
             # 同一决定文件里的声明还没落盘，先把它计入，否则"补记 + 裁新倍数"会被误拒。
-            limit = threshold or gates_mod.DEBUG_THRESHOLD_DEFAULT
+            _configured = threshold() if callable(threshold) else threshold
+            limit = _configured or gates_mod.DEBUG_THRESHOLD_DEFAULT
             pending = sum(item["counted"] for item in declarations
                           if item.get("verification_id") == parsed[0])
             merged = gates_mod.merged_failures(task, parsed[0]) + pending
@@ -5225,6 +5497,24 @@ def _apply_debug_inputs(task, decisions, root=None, threshold=None):
             seen.add(key)
     execution["debug_declarations"] = declarations
     execution["human_decisions"] = rulings
+
+
+def apply_curation_records(task, records_):
+    """把本次 Check 自动登记的策展条目重放到重读后的记录（幂等，按路径收敛）。
+
+    与排除声明/步骤契约同型：prepare 与定稿都会重读盘上记录，内存态里的推导值必须
+    显式重放，否则"机制登记过"只存在于那一次运行里（2026-12-07 复核）。
+    """
+    if not records_:
+        return task
+    existing = {entry.get("path") for entry in (task.get("curation") or [])
+                if isinstance(entry, dict) and entry.get("path")}
+    new_entries = [entry for entry in records_
+                   if isinstance(entry, dict) and entry.get("path")
+                   and entry.get("path") not in existing]
+    if new_entries:
+        task["curation"] = list(task.get("curation") or []) + new_entries
+    return task
 
 
 def cmd_task_curate(ctx, args):
@@ -6062,7 +6352,7 @@ def cmd_task_check(ctx, args):
                 "reason": "human-signed ids overlap (plan/definition)",
                 "ids": _conflict_ids, "pairs": _conflict_pairs, "exits": _conflict_exits,
             })
-        _apply_debug_inputs(task, decisions, ctx.root, ctx.debug_threshold())
+        _apply_debug_inputs(task, decisions, ctx.root, ctx.debug_threshold)
         # 动作结果由决定派生、且门禁按它判待办：必须在门禁求值**之前**落进内存态
         check_mod.apply_decisions_to_actions(ctx, task, decisions)
         # 人判点答复落进 execution.human_decisions（机制稿 §1.3 的既有承载位）：
@@ -6143,6 +6433,7 @@ def cmd_task_check(ctx, args):
             check_mod.record_human_point_decisions(fresh, decisions)
             if state.get("exclusion_records"):
                 scope.persist_exclusions(fresh, state["exclusion_records"])
+            apply_curation_records(fresh, state.get("curation_records"))
             fresh.setdefault("execution", {})["check_prepared"] = {
                 "anchor": state.get("anchor"),
                 "content_digest": (state.get("parts") or {}).get("content_digest"),
@@ -6178,12 +6469,13 @@ def cmd_task_check(ctx, args):
         # 准备段的调试声明是决定派生值，重读后按同一决定重放；随后比对身份键——
         # 变了就说明"本次结论不再成立"，按 `WF_CHECK_STALE` 退出而不是写回。
         fresh = records.load_json(os.path.join(path, "task.json"))
-        _apply_debug_inputs(fresh, decisions, ctx.root, ctx.debug_threshold())
+        _apply_debug_inputs(fresh, decisions, ctx.root, ctx.debug_threshold)
         # 本次 Check 新登记的排除声明同样是**人给出的输入**：重读后按 state 重放，
         # 否则定稿段会按"没有排除记录"重分类（前后不一致 → 假 WF_CHECK_STALE），
         # 且新声明永远落不到盘上（六轮修复 A1）。
         if state.get("exclusion_records"):
             scope.persist_exclusions(fresh, state["exclusion_records"])
+        apply_curation_records(fresh, state.get("curation_records"))
         # 步骤契约的动作结果同样是**决定派生值**：重读后按同一份决定重放（幂等），
         # 否则定稿段会把准备段算出的结果丢掉（十轮收敛项）。
         if state.get("step_contract"):
@@ -6231,9 +6523,9 @@ def cmd_task_check(ctx, args):
                                                            rule_version=rule_version),
                                 rule_version=rule_version, evidence_refs=[check["id"]])
             task["phase"] = "finish"
-            knowledge_default = light_knowledge_default(task)
-            if knowledge_default:
-                task["knowledge"] = knowledge_default
+            default_knowledge = knowledge_default(task)
+            if default_knowledge:
+                task["knowledge"] = default_knowledge
         task = _finish_task_action(ctx, path, task, "task.check", holder, inputs, action,
                                               evidence_refs=[check["id"]])
     if code:
@@ -6266,10 +6558,15 @@ def cmd_task_check(ctx, args):
                "unattributed_new": (state.get("scope_facts") or {}).get("unattributed_new") or [],
                "unattributed_new_during_check":
                    (state.get("scope_facts") or {}).get("unattributed_new_during_check") or [],
-               # 轻量任务机制默认（2026-11-30 人裁 A）：无知识提议时自动记 no-update，可见
+               # 任务级机制默认（2026-11-30 人裁 A；2026-12-07 扩到所有任务）：无提议自动记 no-update
                "knowledge_default": (task.get("knowledge")
                                      if isinstance(task.get("knowledge"), dict)
                                      and task["knowledge"].get("default") else None),
+               # 未提交的验证输入与重复失败提醒：两条都是事实面，不阻断，但必须在当步可见。
+               "verification_inputs": facts.get("verification_inputs") or {},
+               "verification_inputs_note": facts.get("verification_inputs_note"),
+               "debug_repeat": facts.get("debug_repeat") or {},
+               "debug_repeat_note": facts.get("debug_repeat_note"),
                # 步骤契约（实例生成的任务）：动作结果与剩余缺口一并回显，便于下一跳判断
                "step_contract": {"step": (state.get("step_contract") or {}).get("step"),
                                  "action_results": (state.get("step_contract") or {}).get("action_results"),
@@ -6456,7 +6753,7 @@ def cmd_task_retrospect(ctx, args):
     if evidence is None:
         raise TaskError("WF_PATH_INVALID", {"reason": "evidence file missing", "path": evidence_path})
     write_scope(ctx, task_id)
-    required = bool(gates.retrospective_triggers(ctx.root, _load_or_fail(ctx, task_id), ctx.debug_threshold()))
+    required = bool(gates.retrospective_triggers(ctx.root, _load_or_fail(ctx, task_id)))
     with lock.acquire(ctx.root, holder_hint="task-retrospect"):
         _record, holder = require_held_for(ctx, task_id)
         path = task_dir(ctx.root, task_id)
@@ -7492,12 +7789,20 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
     _default_commit = (set(pending) - _preexisting_set) | set(_preexisting_changed)
     _commit_paths = sorted(set(pending) if include_preexisting else _default_commit)
     _overlap, _shared = archive_overlap_shared(ctx, task_id, task, _commit_paths)
+    # 本次绿依赖、却不随本次提交的验证输入：人在签提交授权前必须看得见——
+    # 否则"Check 绿"与"交付提交可复现"在授权时看不出差别（验证读的是共享工作树）。
+    from . import check as _check_mod
+
+    _input_state = _check_mod.verification_inputs_commit_state(ctx, task)
+    _commit_set = set(_commit_paths)
+    _input_gaps = [path for path in _input_state["uncommitted"] if path not in _commit_set]
     # 十六轮后 d-1（盲审）：「不同问题」裁定不产生触发事实（复盘只在「同一问题」方向
     # 转正），finish 人签前必须有它的可见投影——否则误裁方向无人可见。数据源是
     # debug_pending 的 rulings_raw（与门禁同一重建口径，不落第二份账本）。
     from . import gates as gates_mod
 
-    _debug_rulings = (gates_mod.debug_pending(task, ctx.debug_threshold()).get("rulings_raw") or {})
+    _debug = gates_mod.debug_pending_tolerant(task, ctx.debug_threshold)
+    _debug_rulings = _debug.get("rulings_raw") or {}
     ruled_different = [{"subject": subject, "choice": choice}
                        for subject, choice in sorted(_debug_rulings.items())
                        if choice == "不同问题"]
@@ -7521,6 +7826,8 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
         "title": task.get("title"),
         "entries": entries,
         "debug_ruled_different": ruled_different,
+        # 重复失败提醒（不阻断）：人签前可见计数与阈值，是否复盘由 AI 判断并留痕。
+        "debug_repeat": _debug_repeat_projection(_debug),
         "spec_stale": spec_stale,
         # r3 R5：让人的最终决策看见两类此前只存在于中间事实里的对象。
         "preexisting_in_scope": preexisting_in_scope,
@@ -7533,6 +7840,17 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
         "touch_overlap": _overlap,
         "shared_paths": _shared,
         "deferred_suggestions": deferred_suggestions,
+        # 验证输入缺口：本次绿读到的未提交字节里，哪些不随本次提交走。
+        "verification_inputs": {"uncommitted": _input_state["uncommitted"],
+                                "not_committed": _input_gaps,
+                                "missing": _input_state.get("missing") or []},
+        "verification_inputs_note": ("已声明的验证输入中，缺失的见 verification_inputs.missing"
+                                     "（验证可能回退默认样本或跳过用例而仍绿，是否支撑验收由人/AI 判断）；"
+                                     "未提交的见 verification_inputs.uncommitted；"
+                                     "不在本次提交里的那些（not_committed）不会随交付提交，从提交检出后"
+                                     "相关验证可能失败。要接手就把该路径纳入批准触碰面与提交授权；"
+                                     "不接手也可归档，但别把这次绿当成交付提交可复现。未声明的输入"
+                                     "（导入的模块、被忽略的本地 fixture 等）不在覆盖面内，空列表不构成证明"),
     }
 
 
@@ -7609,6 +7927,9 @@ def _direct_archive(ctx, args):
     draft = cmd_archive(ctx, cli.Args(draft_args))
     if draft.get("code") != "WF_OK":
         return draft
+    # 直收工也用同一份草稿：把"已声明输入里的缺口"带进成功回执——否则人只看到决定文件
+    # 与路径集合，收工回执里看不出"这次绿依赖的字节不随提交走"。
+    input_facts = ((draft.get("facts") or {}).get("verification_inputs") or {})
     path = draft["facts"]["path"]
     entries = records.load_json(path) or []
     source = _human_source_required(args)
@@ -7637,7 +7958,24 @@ def _direct_archive(ctx, args):
                          "seen": sorted(seen), "current": sorted(commit_paths)},
                         next_="把当前交付路径交同一个人确认后再提交；不自动扩大提交面")
     records.write_json(path, entries)
-    return cmd_archive(ctx, cli.Args(["--task", task_id, "--decision", path]))
+    result = cmd_archive(ctx, cli.Args(["--task", task_id, "--decision", path]))
+    if isinstance(result, dict) and input_facts:
+        result.setdefault("facts", {})["verification_inputs"] = input_facts
+        if input_facts.get("not_committed"):
+            result["next"] = (result.get("next") or "") + (
+                "；注意：已声明的验证输入里有不随本次提交的路径（facts.verification_inputs."
+                "not_committed）：从提交检出后相关验证可能失败；未声明的输入不在覆盖面内")
+    return result
+
+
+def _debug_repeat_projection(state):
+    """草稿的重复失败提醒投影：阈值不可用时只报 `unavailable`，不伪造阈值。"""
+    out = {"pending": state.get("pending") or [], "merged": state.get("merged") or {}}
+    if state.get("threshold") is not None:
+        out["threshold"] = state["threshold"]
+    if state.get("unavailable"):
+        out["unavailable"] = state["unavailable"]
+    return out
 
 
 def archive_overlap_shared(ctx, task_id, task, commit_paths):
@@ -7719,6 +8057,7 @@ def cmd_archive(ctx, args):
             _commit_pending = []
         facts_payload = {"draft": draft["entries"],
                          "debug_ruled_different": draft.get("debug_ruled_different") or [],
+                         "debug_repeat": draft.get("debug_repeat") or {},
                          # r5 盲审 #1：三个已算出的收工事实必须进人签前的可见面——
                          # `wf-finish`/`task-flow`/设计稿 §4.2 都承诺它们在草稿里，此前只算不投影。
                          "preexisting_in_scope": draft.get("preexisting_in_scope") or [],
@@ -7729,6 +8068,9 @@ def cmd_archive(ctx, args):
                          "shared_paths": draft.get("shared_paths") or [],
                          "spec_stale": draft.get("spec_stale") or [],
                          "deferred_suggestions": draft.get("deferred_suggestions") or [],
+                         # 未提交的验证输入：本次绿的证据可能不随交付提交，签字前必须可见。
+                         "verification_inputs": draft.get("verification_inputs") or {},
+                         "verification_inputs_note": draft.get("verification_inputs_note"),
                          "missing_gates": _missing_gates,
                          "commit_pending": _commit_pending,
                          # 2026-11-30 盲审 F1：记录目录内被 ignore 的文件不随记录提交，
@@ -7787,6 +8129,20 @@ def cmd_archive(ctx, args):
                       "提交前逐条确认归属，宽 glob 相交本身只提示检查")
         if facts_payload["spec_stale"]:
             next_ += "；已读但过期/extracted 的 spec 见 spec_stale（收工前逐条看影响）"
+        if (facts_payload["debug_repeat"] or {}).get("unavailable"):
+            next_ += ("；`debug_repeat_threshold` 不可用：重复失败提醒的口径不可信（见 "
+                      "debug_repeat.unavailable）；修正配置后重出草稿可恢复该提醒，归档不因此阻断")
+        if (facts_payload["debug_repeat"] or {}).get("pending"):
+            next_ += ("；同一验证项反复失败已跨过诊断阈值（debug_repeat.pending）：只作诊断提醒、"
+                      "不阻断归档；判断为同一问题就 task-retrospect，不同问题可不记")
+        if (facts_payload["verification_inputs"] or {}).get("missing"):
+            next_ += ("；已声明的验证输入不在工作树（verification_inputs.missing）：验证可能已回退"
+                      "默认样本或跳过用例——先确认这次绿覆盖了哪些验收，再决定补回输入、改验证或如实说明")
+        if (facts_payload["verification_inputs"] or {}).get("not_committed"):
+            next_ += ("；已声明的验证输入中，不随本次提交的见 verification_inputs.not_committed"
+                      "（从提交检出后相关验证可能失败）：确属本任务交付就把路径纳入批准触碰面与 "
+                      "commit 条目；不接手也可归档，但别声称交付提交可复现该绿。未声明的输入"
+                      "（导入模块、被忽略 fixture）不在覆盖面内——空列表不是「可独立复现」的证明")
         if facts_payload["deferred_suggestions"]:
             next_ += ("；主会话复核未核实的非阻塞建议见 deferred_suggestions（逐条决定是否接受为遗留）")
         return codes.result(
@@ -8888,10 +9244,11 @@ def reassess_problems(root, task):
 
 
 def cmd_task_reassess(ctx, args):
-    """挂起复评（机制稿 §6.2）：条件逐条核，满足则清 `suspended`（保留 `paused`）。
+    """挂起复评（机制稿 §6.2）：条件逐条核，满足则清 `suspended`（保留 `paused`，不代恢复）。
 
     写权只作诊断事实，不阻断本入口；条件不满足不是失败——那正是"还在等返工"的正常状态，
-    所以返回 `waiting` 与逐条事实，而不是造一个原因码。
+    所以返回 `waiting` 与逐条事实，而不是造一个原因码。复评只解除等待返工这一层；人的暂停
+    由 `task-resume` 解除，其他执行候选只作事实、不影响本任务的暂停状态（设计稿 §5.6）。
     """
     from . import lock
 
@@ -8950,15 +9307,9 @@ def cmd_task_reassess(ctx, args):
                 # facts 面统一成路径字符串（记录里的历史形状可能是字符串或 fingerprint.item）
                 unresolved_after_rework = [item if isinstance(item, str) else item.get("path")
                                            for item in still_dirty]
-        # 清挂起保留 paused；若因此会出现第二个执行候选，同时记 paused + 等待人恢复（机制稿 §6.2）
-        others = [other for _p, other in iter_tasks(ctx.root)
-                  if other.get("id") != task_id and other.get("status") == "in_progress"
-                  and not other.get("paused") and not other.get("suspended")]
-        waiting_for_human = bool(others) and not task.get("paused")
-        if waiting_for_human:
-            task["paused"] = True
-            task["pause_reason"] = {"reason": "reassessment done; another candidate is running",
-                                    "at": records.now_str(), "by": "task.reassess"}
+        # 复评只清 suspended；paused 是人的休息决定，复评不改它（设计稿 §5.6）。
+        # 其他执行候选只作事实、不因它改变本任务的暂停状态（2026-12-04 多候选裁定）；
+        # 本任务若仍暂停（普通返工的交接暂停），出口是 task-resume，不是复评代劳。
         inputs = {"task": task_id, "cleared": True}
         task, action = _start_task_action(ctx, path, task, "task.transition", holder, inputs,
                                           ["recheck_conditions", "clear_suspended"])
@@ -8967,10 +9318,10 @@ def cmd_task_reassess(ctx, args):
     return codes.result(
         "WF_OK", object={"id": task_id, "name": task.get("title")},
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-        next_=("已清挂起；因另有执行候选，本任务同时置暂停，等待人恢复"
-               if waiting_for_human else "已清挂起；按就绪选择恢复"),
+        next_=("已清挂起；本任务仍在暂停（paused 保留）：需要继续推进时 `task-resume --task <id>`"
+               if task.get("paused") else "已清挂起；按就绪选择恢复"),
         facts={"reassessed": True, "suspended": False, "paused": bool(task.get("paused")),
-               "waiting_for_human": waiting_for_human, "conditions": conditions,
+               "conditions": conditions,
                "unresolved_after_rework": unresolved_after_rework,
                })
 
@@ -9766,24 +10117,37 @@ def ensure_releasable(task, root=None):
                     next_="先暂停/收工或完成/放弃对象，再释放写权")
 
 
-def stop_work(ctx, decisions, choice):
+def stop_work(ctx, decisions, choice, task_id=None):
     from . import cli, lock
 
     key = ctx.key()
-    binding = session_mod.load_binding(ctx.root, key)
-    if not binding:
-        raise TaskError("WF_BINDING_MISMATCH", {"reason": "no binding"})
-    object_ref = binding.get("object") or {}
-    if object_ref.get("kind") != "task":
-        raise TaskError("WF_BINDING_MISMATCH",
-                        {"reason": "实例对象不用 stop 收工", "bound": object_ref},
-                        next_="实例内任务用 task-pause 保存暂停；实例整体用 run pause（可再 run resume）或 run terminate")
-    task_id = object_ref.get("id")
+    if task_id:
+        # 显式目标（设计稿 §1.3：绑定只是默认指针，不参与对象选择）。身份歧义下
+        # `stop --task <id>` 是唯一不需要换会话的出口。`object_ref` 同时是 WIP 登记
+        # 的对象字段，显式分支必须补齐（否则写 WIP 时 UnboundLocalError）。
+        object_ref = {"kind": "task", "id": task_id}
+    else:
+        binding = session_mod.load_binding(ctx.root, key)
+        if not binding:
+            raise TaskError("WF_BINDING_MISMATCH", {"reason": "no binding"})
+        object_ref = binding.get("object") or {}
+        if object_ref.get("kind") != "task":
+            raise TaskError("WF_BINDING_MISMATCH",
+                            {"reason": "实例对象不用 stop 收工", "bound": object_ref},
+                            next_="实例内任务用 task-pause 保存暂停；实例整体用 run pause（可再 run resume）或 run terminate")
+        task_id = object_ref.get("id")
     # 2026-12-05（写权降级批 1）：补 `write_scope`。此前 stop 只核绑定存在与对象类别，
     # 缺「实例标识匹配」这一项门禁——绑定文件的 instance_id 与请求携带值不符时仍能收工。
     # `write_scope` 是实例/绑定门禁的唯一实现，stop 不该是唯一绕过它的入口。
-    write_scope(ctx, task_id)
-    with lock.acquire(ctx.root, holder_hint="stop"):
+    scope_kind, _run_id = write_scope(ctx, task_id)
+    if scope_kind == "run":
+        raise TaskError("WF_BINDING_MISMATCH",
+                        {"reason": "实例内任务不用 stop 收工", "task": task_id,
+                         "run": _run_id},
+                        next_="实例内任务用 task-pause 保存暂停；实例整体用 run pause（可再 run resume）或 run terminate")
+    # 与 archive 同一边界：锁只保护记录更新，Git 提交（含 hook/签名）在锁外跑。
+    stop_lock = lock.acquire(ctx.root, holder_hint="stop")
+    try:
         record, holder = require_held_for(ctx, task_id)
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
@@ -9884,6 +10248,9 @@ def stop_work(ctx, decisions, choice):
             # 本任务 e 桶路径，不能借人签 grant 把 d/c 档（他人登记的未处置 WIP）一并入库。
             # 顺序先授权后归属：未覆盖的授权仍报 WF_COMMIT_NOT_AUTHORIZED（既有契约）。
             owned_commit = set(classified["buckets"]["e"]) | set(classified["buckets"]["a"])
+            # 上次执行在"提交后、写记录前"中断时，同一批路径已在 attributed（带本任务 trailer）里：
+            # 重入按幂等续做，不再判 foreign（否则收工永远补不上记录）。
+            owned_commit |= set(classified.get("attributed") or [])
             foreign_commit = [item for item in paths if item not in owned_commit]
             if foreign_commit:
                 raise TaskError("WF_WORKSPACE_UNRESOLVED",
@@ -9894,12 +10261,7 @@ def stop_work(ctx, decisions, choice):
             gate = _commit_gate_problems(ctx, task, paths)
             if gate:
                 raise TaskError(gate[0], gate[1])
-            commit_result = _commit_paths(ctx.root, paths, f"wf: wip {task_id}\n\nwf-task: {task_id}")
-            leftover = [item for item in scope.uncommitted_paths(ctx.root)
-                        if any(item == path or paths_mod.match_path(path, item) for path in paths)]
-            if leftover:
-                raise TaskError("WF_PERSISTENCE_FAILED",
-                                {"reason": "收工提交后仍有未提交差异", "leftover": leftover})
+            commit_result = None      # 锁外提交后再填（见下方提交窗口）
         elif choice == "reverse":
             # reverse 只核"撤销是否已实际完成"：归属门禁不能套用（撤销后路径既不在 uncommitted
             # 也不在 attributed，e 桶为空——门禁会永远拒绝合法的未提交撤销，第十四轮复审 F2）。
@@ -9967,6 +10329,33 @@ def stop_work(ctx, decisions, choice):
             commit_result = {"transferred_to": target,
                              "approved": target_approved,
                              "approval": target_approval}
+        if choice == "commit":
+            # 业务提交可能含 git hook/签名，长于记录写：释放项目锁，交给 git 自身的索引锁
+            # （与 archive 同一边界）。写权仍由本会话持有，回锁后重核并重读记录。
+            stop_lock.release()
+            try:
+                commit_result = _commit_paths(ctx.root, paths,
+                                              f"wf: wip {task_id}\n\nwf-task: {task_id}")
+                leftover = [item for item in scope.uncommitted_paths(ctx.root)
+                            if any(item == path or paths_mod.match_path(path, item)
+                                   for path in paths)]
+                if leftover:
+                    raise TaskError("WF_PERSISTENCE_FAILED",
+                                    {"reason": "收工提交后仍有未提交差异", "leftover": leftover})
+            finally:
+                stop_lock = lock.acquire(ctx.root, holder_hint="stop-record")
+                record, holder = require_held_for(ctx, task_id)
+                fresh = records.load_json(os.path.join(path, "task.json"))
+                if int(fresh.get("revision", 0)) != int(task.get("revision", 0)):
+                    raise TaskError("WF_PERSISTENCE_FAILED", {
+                        "reason": "提交已完成，但收工期间任务记录被改写（本次未写入 WIP 记录）",
+                        "commit": commit_result, "task": task_id,
+                        "saved_revision": int(task.get("revision", 0)),
+                        "current_revision": int(fresh.get("revision", 0)),
+                        "exits": ["按当前状态重跑 `stop --task <id> --decision <同一决定>`"
+                                  "（提交按精确路径幂等，不会重复提交）",
+                                  "或 `wf repair` 核对记录后重试"]})
+                task = fresh
         # 2026-12-04 盲审（r49 P3）：同一对象重复 `stop` 会静默覆盖上一次人签（keep→commit）。
         # 写权降级为诊断后“第一次即释放写权”不再成立，因此这里保留历史，人签不被改写掉。
         _handoff = task.setdefault("handoff", {})
@@ -9994,6 +10383,8 @@ def stop_work(ctx, decisions, choice):
         inputs = {"task": task_id, "choice": choice}
         task, action = _start_task_action(ctx, path, task, "session.stop", holder, inputs, ["record_wip", "pause"])
         task = _finish_task_action(ctx, path, task, "session.stop", holder, inputs, action)
+    finally:
+        stop_lock.release()
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},

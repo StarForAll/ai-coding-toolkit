@@ -29,8 +29,11 @@
   它们随后由 Check 消费（见 `task-flow` 的 `control.task.check`），机制只搬运声明，不解释业务语义。
   步骤的 `goal`/`acceptance` 随契约写进任务记录，供起草 PRD；带 `id` 的结构化 acceptance
   在批准时核是否镜像进 `plan.acceptance`（同 id 且覆盖其 `verification_ids`），纯文本条目仍是指引。
-  机制**不预填 PRD**：定义里的纯文本 acceptance 需要 AI 结构化为 `plan.acceptance`（id/verification_ids
-  是语义映射，机制不能替猜）；只有已带 id/verification_ids 的结构化项才可直接镜像。
+  **机制预填可推导字段**：创建步骤任务时把结构化 acceptance（同 id，引用经落点映射）与声明的
+  验证 id/`consume_at` 直接写进 PRD 机读块；`existing_project`/已落盘 `prior_step` 来源可解析时
+  连 `invocation`/`cwd`/`input_refs` 一起预填（批准按同一份声明核对），解析不出才留
+  `__WF_REQUIRED__`；`run advance` 的 `facts.prefilled_plan` 报写了哪些。纯文本 acceptance 仍由 AI 结构化为 `plan.acceptance`
+  （id/verification_ids 是语义映射，机制不能替猜），`touch_paths`、执行命令与人工判据也由 AI 补。
   **起草/批准前**把步骤声明的 verification id 与 `consume_at` 镜像进 `plan.verifications`；Check 按
   已批准 plan 核对，缺了只能回 Plan 改 PRD 重批（不要等到 Check 才发现）。
 - 出口：快照/游标不明 → `WF_HISTORY_UNRESOLVED`；待决人判 → `WF_SEMANTIC_DECISION`（任务已异常归档时给实例层出口）。

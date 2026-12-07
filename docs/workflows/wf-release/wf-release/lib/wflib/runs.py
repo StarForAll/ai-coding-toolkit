@@ -94,11 +94,14 @@ def _problem(stage, reason, location="definition", **extra):
     return dict({"stage": stage, "location": location, "reason": reason}, **extra)
 
 
-def _run_id_or_binding(ctx, args):
+def _run_id_or_binding(ctx, args, *, write=True):
     """`--run` 缺省时回落到本会话绑定（绑定对象是实例就取它）。
 
     2026-12-04 盲审（r45 P1）：文档明说“已绑定会话可省略 --run”，实现此前强制显式 id，
     而入口自己的 next 又写成省略形态——等于让唯一判定源给出必然被拒的命令。
+
+    `write=True` 时再核可识别的复用歧义（`inflight_reuse`）：这一态下默认绑定可能属于
+    另一个聊天，写命令要求显式 `--run`；`run locate` 是只读，不受影响。
     """
     run_id = args.value("--run")
     if run_id:
@@ -112,6 +115,18 @@ def _run_id_or_binding(ctx, args):
         binding = None
     obj = ((binding or {}).get("object") or {})
     if obj.get("kind") == "run" and obj.get("id"):
+        if write:
+            from . import cli as cli_mod
+
+            if cli_mod.identity_ambiguous(ctx):
+                raise cli_mod.CliError(
+                    "WF_USAGE_INVALID",
+                    {"reason": "identity ambiguous (inflight_reuse): run write requires an explicit --run",
+                     "identity": (getattr(ctx, "_resolution", None) or {}).get("evidence") or {},
+                     "exits": ["显式给 `--run <id>` 指定实例后重跑",
+                               "或换终端/用显式信封重开（session-flow「运行约定」第 6 条）",
+                               "只读定位 `run locate` 可以不带 --run"]},
+                    next_="这一轮写入不替你选实例：默认绑定可能属于另一个聊天")
         return obj.get("id")
     return None
 
@@ -3359,8 +3374,12 @@ def advance(ctx, args):
         staging = join(ctx.root, f"{tasks_mod.TASKS_REL}/.staging-{task['id']}")
         if os.path.exists(staging):
             raise cli.CliError("WF_TARGET_COLLISION", {"path": _rel(ctx.root, staging)})
+        prefilled_plan = None
         if not os.path.exists(directory):
             tasks_mod._publish_task_tree(ctx, directory, staging, template, task)
+            # 步骤声明的结构化验收与验证 id/consume_at：机制能算的字段由机制填，
+            # AI 只补语义、执行细节与需要判断的映射（设计稿 §5.8、判据句）。
+            prefilled_plan = tasks_mod.apply_step_plan_prefill(ctx, directory, task)
         elif not resume_task:
             # 不是本次中断留下的目录：真冲突（别把别人的任务认成自己的）
             raise cli.CliError("WF_TARGET_COLLISION", {"path": _rel(ctx.root, directory)})
@@ -3396,6 +3415,8 @@ def advance(ctx, args):
         facts={"run": run_id, "step": step_id, "task": task["id"],
                "directory": _rel(ctx.root, directory),
                "predecessors": predecessors, "cursor": run["cursor"],
+               # 预填了什么（空列表=定义没有结构化声明；problem 非空=PRD 块没法写，需人工修）
+               "prefilled_plan": prefilled_plan,
                "terminated": sequence},
     )
 
@@ -4406,7 +4427,8 @@ def terminate(ctx, args):
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
 
-    run_id = _run_id_or_binding(ctx, args)
+    # 只读预览不写对象：身份歧义下仍可看（与 `run locate` 同口径）。
+    run_id = _run_id_or_binding(ctx, args, write=not args.flag("--preview"))
     from . import cli as cli_mod
 
     plan_path = args.value("--plan")
@@ -4860,7 +4882,7 @@ def locate(ctx, args):
     """`run locate --run <id>`：只读定位（机制稿 §2.1 的绑定内定位）。"""
     from . import codes, tasks as tasks_mod
 
-    run_id = _run_id_or_binding(ctx, args)
+    run_id = _run_id_or_binding(ctx, args, write=False)
     if not run_id:
         raise DefinitionError("WF_USAGE_INVALID",
                               {"reason": "run locate requires --run <id>",
