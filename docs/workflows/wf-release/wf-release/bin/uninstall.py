@@ -15,8 +15,131 @@ import json
 import os
 import secrets
 import sys
+import uuid
 
 LOCK_MARK = b"wf-lock-v1\n"
+
+# --- 维护标记（.wf/.runtime/maintenance.json；三入口逐字一致，parity 测试比对） ---
+MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
+MAINTENANCE_SCHEMA = 1
+
+
+def maintenance_path(root):
+    return os.path.join(os.path.abspath(root), ".wf", ".runtime", "maintenance.json")
+
+
+def maintenance_read(root):
+    path = maintenance_path(root)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"__invalid__": True}
+    return data if isinstance(data, dict) else {"__invalid__": True}
+
+
+def maintenance_boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def maintenance_alive(marker):
+    if not isinstance(marker, dict) or marker.get("__invalid__"):
+        return False
+    pid = marker.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    boot = marker.get("boot_id")
+    current = maintenance_boot_id()
+    if boot and current and boot != current:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def maintenance_write(root, marker):
+    path = maintenance_path(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(marker, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    return marker
+
+
+def maintenance_clear(root):
+    try:
+        os.remove(maintenance_path(root))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, operation=None,
+                        allow_interrupted=False):
+    """取得维护标记；返回 (marker, problem)。problem 为 None 表示取得。
+
+    `allow_interrupted=True`：同一条命令重跑即续做——沿用原 operation，只刷新持有进程事实；
+    这是显式的重入，不把"PID 消失"当空闲。repair 走另一条路（清理中断标记）。
+    """
+    marker = maintenance_read(root)
+    if marker is not None and marker.get("__invalid__"):
+        return None, {"code": "WF_RECORD_INVALID",
+                      "message": "维护标记不可解析：保留原文，交人核对后移走",
+                      "facts": {"path": maintenance_path(root)}}
+    if marker is not None:
+        if maintenance_alive(marker):
+            return None, {"code": "WF_WRITER_BUSY",
+                          "message": "维护标记仍被活动进程持有：等待其结束或按 facts 核对",
+                          "facts": {"maintenance": marker}}
+        if allow_interrupted:
+            resumed = dict(marker)
+            resumed.update({"pid": os.getpid(), "boot_id": maintenance_boot_id(),
+                            "started_at": now_str(), "status": "running",
+                            "resumed_from": marker.get("started_at")})
+            maintenance_write(root, resumed)
+            return resumed, None
+        return None, {"code": "WF_WRITER_BUSY",
+                      "message": "上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场",
+                      "facts": {"maintenance": marker, "maintenance_pending": True}}
+    operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
+    new = {"schema_version": MAINTENANCE_SCHEMA, "operation": operation_id,
+           "kind": kind, "preview_digest": preview_digest, "head_before": head_before,
+           "scope": scope or {}, "started_at": now_str(), "pid": os.getpid(),
+           "boot_id": maintenance_boot_id(), "status": "running"}
+    maintenance_write(root, new)
+    return new, None
+
+
+def maintenance_release(root, marker):
+    """释放：删除标记；删除失败返回 False（调用方报事实，不假装成功）。"""
+    return maintenance_clear(root)
+
+
+def maintenance_abort_marker(root, marker, *, code, message, facts=None):
+    updated = dict(marker or {})
+    updated.update({"status": "aborting",
+                    "abort": {"code": code, "message": message,
+                              "facts": facts or {}, "at": now_str()}})
+    maintenance_write(root, updated)
+    return updated
+
+
+# --- 维护标记结束 ---
 
 
 def canonical(obj):
@@ -201,6 +324,15 @@ def write_json(path, value):
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, path)
+
+
+def append_maintenance_journal(root, receipt):
+    """提交层回执：`.wf/install/maintenance.jsonl`（append-only，与 install/repair 同形）。"""
+    path = os.path.join(os.path.abspath(root), ".wf", "install", "maintenance.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(receipt, ensure_ascii=False, sort_keys=True) + "\n")
+    return receipt
 
 
 def blocker(code, message, facts=None, json_mode=False):
@@ -622,21 +754,15 @@ def main(argv=None):
             if isinstance(writer, dict) and writer.get("state") in ("held", "recovering"):
                 return blocker("WF_WRITER_BUSY", "写权仍被持有：先确认旧写者停止并走 repair，或等其释放",
                                {"holder": writer.get("holder")}, args.json)
-            # 机制稿 §10.5：writer 合法时正常 acquire maintenance（登记持有 + 代次），
-            # 卸载结束后释放并留下可核回执（kind=uninstall，事实=登记资产已不存在）
-            held_generation = None
-            if isinstance(writer, dict):
-                held_generation = int(writer.get("generation") or 0) + 1
-                writer.update({
-                    "state": "held",
-                    "generation": held_generation,
-                    "holder": {"kind": "maintenance", "id": "uninstall",
-                               "generation": held_generation,
-                               "scope": {"maintenance": "uninstall"}},
-                    "revision": int(writer.get("revision") or 0) + 1,
-                    "updated_at": now_str(),
-                })
-                write_json(os.path.join(root, ".wf/writer.json"), writer)
+            # 机制稿 §10.5：维护标记是唯一持有事实；卸载结束后释放并留下可核回执
+            marker, marker_problem = maintenance_acquire(
+                root, kind="uninstall", preview_digest=token.digest(),
+                head_before=None, scope={"maintenance": "uninstall"},
+                allow_interrupted=True)
+            if marker_problem:
+                return blocker(marker_problem["code"], marker_problem["message"],
+                               marker_problem["facts"], args.json)
+            operation_id = marker["operation"]
             removed = []
             preserved = []
             deviating = {item["path"] for item in deviations}
@@ -689,39 +815,44 @@ def main(argv=None):
                 with open(note_path, "a", encoding="utf-8") as handle:
                     handle.write(f"\n\n卸载记录：{now_str()} 已移除 {len(removed)} 个发行资产；"
                                  "数据、安装记录与锁保留。\n")
-            # 释放维护持有并记录回执：changes 只列**真正被删掉**的路径（偏离项不算）
-            if isinstance(writer, dict) and held_generation is not None:
-                writer.update({
-                    "state": "idle",
-                    "generation": held_generation + 1,
-                    "holder": None,
-                    "revision": int(writer.get("revision") or 0) + 1,
-                    "updated_at": now_str(),
-                })
-                results = writer.get("maintenance_results")
-                if not isinstance(results, list):
-                    results = []
-                results.append({
-                    "operation": "uninstall",
-                    "preview_digest": token.digest(),
-                    "head_before": None,
-                    "changes": [{"path": item["path"], "before": item.get("digest"), "after": None}
-                                for item in removed],
-                    "receipt_git_state": {"head": None, "tracked_paths": len(removed)},
-                    "result": "applied_pending_commit",
-                    "disposition": {
-                        "kind": "uninstall",
-                        "decision": {"choice": "uninstall", "source": "human:terminal",
-                                     "at": now_str()},
-                        "evidence": {"removed": len(removed), "assets_absent": True},
-                    },
-                })
-                writer["maintenance_results"] = results
+            # 释放维护标记并记录回执：changes 只列**真正被删掉**的路径（偏离项不算）
+            lock_removed = False
+            lock_path = os.path.join(os.path.abspath(root), ".wf-lock")
+            try:
+                os.remove(lock_path)
+                lock_removed = True
+            except FileNotFoundError:
+                lock_removed = False
+            except OSError:
+                lock_removed = False
+            receipt = {
+                "operation": operation_id,
+                "kind": "uninstall",
+                "preview_digest": token.digest(),
+                "head_before": None,
+                "changes": [{"path": item["path"], "before": item.get("digest"), "after": None}
+                            for item in removed],
+                "receipt_git_state": {"head": None, "tracked_paths": len(removed)},
+                "result": "applied_pending_commit",
+                "disposition": {
+                    "kind": "uninstall",
+                    "decision": {"choice": "uninstall", "source": "human:terminal",
+                                 "at": now_str()},
+                    "evidence": {"removed": len(removed), "assets_absent": True},
+                },
+                "lock_removed": lock_removed,
+            }
+            append_maintenance_journal(root, receipt)
+            if isinstance(writer, dict) and writer.get("state") in ("idle", "held", "recovering"):
+                writer.update({"state": "idle", "holder": None, "handover": None,
+                               "checkpoint": None, "updated_at": now_str(),
+                               "revision": int(writer.get("revision") or 0) + 1})
                 write_json(os.path.join(root, ".wf/writer.json"), writer)
+            maintenance_release(root, marker)
     except RuntimeError as exc:
         return blocker("WF_WRITER_BUSY", str(exc), {"target": root}, args.json)
     except ValueError as exc:
-        return blocker("WF_CAPABILITY_UNAVAILABLE", f"锁对象异常：{exc}（人工核实后删除该文件再重试）",
+        return blocker("WF_CAPABILITY_UNAVAILABLE", f"锁对象异常：{exc}（按 facts 核对；不自动覆盖或删除锁文件）",
                        {"target": root, "lock": os.path.join(os.path.abspath(root), ".wf-lock")}, args.json)
 
     message = "\n".join([
@@ -731,7 +862,7 @@ def main(argv=None):
         "已保留：.wf/ 项目数据、.wf/install/、.wf-lock",
         "已保留 .gitignore 中的 /.wf-lock 裸行（段外）",
         "已列出但未认领：同目录未知文件（不删除、不改名）",
-        "人工清理顺序：确认无 wf 进程 → 删除 .wf-lock → 移除 /.wf-lock 忽略行",
+        "锁生命周期：确认无活动维护标记且无持锁进程后，uninstall 自动删除 .wf-lock；异常时按 facts 核对",
     ])
     return ok(message, {"removed": removed, "preserved": preserved,
                         "unknown_files": sorted(unknown), "lock_retained": True}, args.json)

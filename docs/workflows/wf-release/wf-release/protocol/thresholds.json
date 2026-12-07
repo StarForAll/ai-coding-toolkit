@@ -8,18 +8,6 @@
       "in_skeleton": true,
       "type": "positive_int"
     },
-    "identity_path": {
-      "consumer": "身份兜底证据策略（legacy，仅 P1 生效；P2/P3 未实现，承诺已撤回；非法值按 WF_RECORD_INVALID，不静默取 P1）",
-      "default": "P1",
-      "generated": false,
-      "in_skeleton": false,
-      "type": "enum",
-      "values": [
-        "P1",
-        "P2",
-        "P3"
-      ]
-    },
     "inspection_every_tasks": {
       "consumer": "正常归档累计数整数倍触发周期巡检",
       "default": 10,

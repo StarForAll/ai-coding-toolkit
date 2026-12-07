@@ -23,9 +23,14 @@ def append(root, entry):
     """把一次维护操作的结果追加进账本（调用方负责把它纳入同一次提交）。"""
     record = {
         "operation": entry.get("operation"),
+        "kind": entry.get("kind"),
         "preview_digest": entry.get("preview_digest"),
         "head_before": entry.get("head_before"),
         "changes": [dict(item) for item in entry.get("changes") or [] if isinstance(item, dict)],
+        "receipt_git_state": entry.get("receipt_git_state"),
+        "result": entry.get("result"),
+        "disposition": entry.get("disposition"),
+        "lock_removed": entry.get("lock_removed"),
         "at": entry.get("at") or records.now_str(),
     }
     path = os.path.join(str(root), JOURNAL_REL)

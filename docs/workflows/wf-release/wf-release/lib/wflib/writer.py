@@ -66,7 +66,34 @@ def require_supported(record, error_cls=Exception):
 
 
 def load(root, default=None):
-    return records.load_json(path_of(root), default)
+    """读 writer 记录；维护回执按 operation 合并 journal（新回执只写 journal）。
+
+    旧记录里的 `maintenance_results` 仍是读取面；journal 里同 operation 的条目优先
+    （新维护路径不再写 writer）。缺失/损坏的 journal 只跳过，不阻断读取。
+    """
+    record = records.load_json(path_of(root), default)
+    if not isinstance(record, dict):
+        return record
+    try:
+        from . import maintenance as maintenance_mod
+
+        entries, _problems = maintenance_mod.load(root)
+    except Exception:  # noqa: BLE001 — 读端不因账本异常丢掉 writer 事实
+        entries = []
+    if not entries:
+        return record
+    merged = {}
+    order = []
+    for entry in list(record.get("maintenance_results") or []) + list(entries):
+        if not isinstance(entry, dict):
+            continue
+        operation = entry.get("operation")
+        if operation not in merged:
+            order.append(operation)
+        merged[operation] = entry
+    record = dict(record)
+    record["maintenance_results"] = [merged[key] for key in order]
+    return record
 
 
 def bump(record, **changes):

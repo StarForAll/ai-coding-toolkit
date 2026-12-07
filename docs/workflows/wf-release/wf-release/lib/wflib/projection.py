@@ -200,6 +200,39 @@ def required_unverified(ctx, task):
     return [item for item in items if item.get("required") and not item.get("resolved")]
 
 
+def apply_resolutions(task, entries):
+    """按顺序落档多条未核实项处置（`verify resolve` 与同批 replan/approve 决定的共用实现）。
+
+    每条先核人的确认（`by=human:<来源>` + `quote`），再交给 `resolve` 做对象/状态判据。
+    返回 `(records, problems)`：任一问题都不写；调用方决定错误码与出口。
+    """
+    if not isinstance(entries, list):
+        return [], [{"reason": "resolutions must be an array", "actual": type(entries).__name__}]
+    applied, problems = [], []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            problems.append({"reason": "resolution must be an object", "index": index})
+            continue
+        by = entry.get("by")
+        quote = entry.get("quote")
+        if not isinstance(by, str) or not by.startswith("human:") or not str(quote or "").strip():
+            problems.append({"reason": "resolution needs a human attestation",
+                             "index": index,
+                             "required": {"by": "human:<来源>", "quote": "人的原话"},
+                             "exits": ["由人给出 by/quote 后重跑", "不要让模型自填 human 署名"]})
+            continue
+        record, item_problems = resolve(
+            task, entry.get("id"), kind=entry.get("kind"), evidence=entry.get("evidence"),
+            reason=entry.get("reason"), impact=entry.get("impact"),
+            compensation=entry.get("compensation"), by=by, quote=quote,
+            source=entry.get("source") or "user-declared", at=entry.get("at"))
+        if item_problems:
+            problems.extend(dict(item, index=index) for item in item_problems)
+            continue
+        applied.append(record)
+    return applied, problems
+
+
 def resolve(task, acceptance_id, *, kind, evidence, reason=None, impact=None, compensation=None,
             by="human", quote=None, source=None, at=None):
     """记录一次未核实项的处置（S8 的 `verify resolve`）。

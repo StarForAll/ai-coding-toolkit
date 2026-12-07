@@ -199,6 +199,25 @@ def export_decision_problems(decision):
     return problems
 
 
+def minimal_entry(action, stored, digest):
+    """任务记录里的最小授权条目（2026-12-07 收敛）：只含设计稿 §1.3 的六个字段。
+
+    值一律取**脱敏后副本**（`stored`），不取人的原始决定：任务记录是 committed 数据，
+    原文只留在 runtime。授权原件仍是可审计凭证，本函数只把它投影成一行摘要。
+    """
+    if action not in ACTIONS:
+        raise ValueError(f"unknown action: {action}")
+    stored = stored if isinstance(stored, dict) else {}
+    return {
+        "action": action,
+        "paths": declared_patterns(stored),
+        "content_digest": digest,
+        "quote": stored.get("quote"),
+        "at": stored.get("at"),
+        "by": stored.get("by"),
+    }
+
+
 def record_authorization(task_dir, action, decision, *, raw_copy_dir=None, root=None):
     """写脱敏原件到**任务目录（committed）**；敏感原文只留在 runtime（若调用方给了目录）。"""
     if action not in ACTIONS:

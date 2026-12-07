@@ -1010,23 +1010,26 @@ def evaluate_instance_cli(ctx, run_id, due):
     )
 
 
-def evaluate_cli(ctx, due):
-    """gate 命令：只读断言，取当前绑定任务。"""
+def evaluate_cli(ctx, due, target=None):
+    """gate 命令：只读断言。S1 起支持显式 `--task`/`--run`；否则取旧绑定。"""
     from . import runs as runs_mod
     from . import session as session_mod
     from . import tasks as tasks_mod
 
     key = ctx.key(required=False)
-    if not key:
-        return codes.result(
-            "WF_OK",
-            facts={"bound": False, "due": due},
-            next_="人显式调用 `wf-start` skill 选择对象后可查询门禁",
-        )
-    binding = session_mod.load_binding(ctx.root, key)
-    if not binding:
-        return codes.result("WF_OK", facts={"bound": False, "due": due}, next_="人显式调用 `wf-start` skill 选择对象")
-    object_ref = binding.get("object") or {}
+    if target:
+        object_ref = dict(target)
+    else:
+        if not key:
+            return codes.result(
+                "WF_OK",
+                facts={"bound": False, "due": due},
+                next_="带 `--task <id>`/`--run <id>` 查询，或人显式调用 `wf-start` 选择对象",
+            )
+        binding = session_mod.load_binding(ctx.root, key)
+        if not binding:
+            return codes.result("WF_OK", facts={"bound": False, "due": due}, next_="带 `--task <id>`/`--run <id>` 查询")
+        object_ref = binding.get("object") or {}
     if object_ref.get("kind") == "task":
         task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
         if task and task.get("status") == "archived":

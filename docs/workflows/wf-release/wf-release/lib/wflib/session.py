@@ -1,8 +1,7 @@
-"""session.py — 会话身份、SessionKey 与持久绑定（机制稿 §1.4）。
+"""session.py — 对象键、旧绑定只读与可丢弃侧车（S1b 后不再承载宿主身份）。
 
-身份只来自请求信封，不读环境变量或命令行。W3-2（三轮）不变量补句：宿主映射文件
-（`.wf/.runtime/host-session-map/`）是适配层持久化的宿主标识通道——入口读它的逻辑
-等价于读信封的宿主会话标识，仅作宿主身份来源，不得用作其他身份通道（机制稿 §1.4）。
+S1b 删除了 anchors/attachments/host-map/auto identity；`load_binding` 的合成对象指针
+只回答“这个 key 指向哪个对象”，不是持久绑定、不是写入许可。
 """
 
 from __future__ import annotations
@@ -18,56 +17,18 @@ from .paths import join
 HOST_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 UUID4_HEX_RE = re.compile(r"^[0-9a-f]{32}$")
 
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 PROVIDERS = ("host", "wf")
 
 
-class IdentityError(Exception):
-    """身份字段缺失/非法（对应 WF_IDENTITY_UNRESOLVED 的事实面）。"""
-
-
-def _identity_value(session: dict) -> dict:
-    provider = session.get("provider")
-    identity = session.get("identity")
-    if provider not in PROVIDERS:
-        raise IdentityError(f"unknown provider: {provider!r}")
-    if not isinstance(identity, dict):
-        raise IdentityError("identity missing")
-    if provider == "host":
-        host_id = identity.get("host_id")
-        session_id = identity.get("session_id")
-        if not isinstance(host_id, str) or not HOST_ID_RE.match(host_id):
-            raise IdentityError("host_id missing or invalid")
-        if not isinstance(session_id, str) or not session_id.strip():
-            raise IdentityError("session_id missing")
-        return {"host_id": host_id, "session_id": session_id}
-    issued_id = identity.get("issued_id")
-    if not isinstance(issued_id, str) or not UUID4_HEX_RE.match(issued_id):
-        raise IdentityError("issued_id missing or not a UUID4 hex")
-    return {"issued_id": issued_id}
-
-
-def validate_session(session) -> dict:
-    if not isinstance(session, dict):
-        raise IdentityError("session object missing")
-    value = _identity_value(session)
-    instance_id = session.get("instance_id")
-    if instance_id is not None and not isinstance(instance_id, str):
-        raise IdentityError("instance_id must be a string or null")
-    activation = session.get("activation")
-    if activation is not None:
-        if not isinstance(activation, dict) or activation.get("enabled") is not True:
-            raise IdentityError("activation invalid")
-    return {
-        "provider": session["provider"],
-        "identity": value,
-        "instance_id": instance_id,
-        "activation": activation,
-    }
-
-
 def session_key(session: dict) -> str:
-    value = _identity_value(session)
-    return records.sha256_hex(records.canonical_bytes({"provider": session["provider"], "identity": value}))
+    """对象/显式会话的稳定键（只作记录归属，不是宿主身份）。"""
+    provider = (session or {}).get("provider")
+    identity = (session or {}).get("identity") or {}
+    return records.sha256_hex(records.canonical_bytes({"provider": provider, "identity": identity}))
+
+
+STATELESS_KEYS = frozenset({"definition", "review-context", "run", "bind"})
 
 
 def binding_path(root, key: str):
@@ -75,7 +36,34 @@ def binding_path(root, key: str):
 
 
 def load_binding(root, key: str, default=None):
-    return records.load_json(binding_path(root, key), default)
+    """读会话绑定；S1 的显式对象键（`task:<id>`/`run:<id>`）返回合成指针。
+
+    合成指针只回答“这个 key 指向哪个对象”，不是持久绑定、不参与写入许可；
+    真实绑定文件存在时始终优先（旧 enable/bind 会话保持原行为）。
+    """
+    data = records.load_json(binding_path(root, key), None)
+    if data is not None:
+        return data
+    if key in STATELESS_KEYS:
+        return None
+    if isinstance(key, str) and ":" in key:
+        kind, _, ident = key.partition(":")
+        if kind in ("task", "run") and ident:
+            return {
+                "schema_version": 1,
+                "id": key,
+                "revision": 0,
+                "created_at": None,
+                "updated_at": None,
+                "write_mark": None,
+                "action": None,
+                "identity": {"provider": "wf", "value": {"issued_id": "stateless"}},
+                "instance_id": "stateless",
+                "object": {"kind": kind, "id": ident},
+                "bound_at": None,
+                "stateless": True,
+            }
+    return default
 
 
 def archive_binding(root, key: str, binding) -> str | None:
@@ -120,6 +108,9 @@ def binding_owners(root, kind: str, object_id: str, exclude_key: str | None = No
     base = join(root, ".wf/session-bindings")
     if not os.path.isdir(base):
         return []
+    if exclude_key in STATELESS_KEYS:
+        # stateless 对象的真实绑定文件不引入其他会话（它们不是“另一个聊天”）。
+        return []
     owners = []
     for name in sorted(os.listdir(base)):
         if not name.endswith(".json"):
@@ -132,82 +123,6 @@ def binding_owners(root, kind: str, object_id: str, exclude_key: str | None = No
         if obj.get("kind") == kind and obj.get("id") == object_id:
             owners.append(key)
     return owners
-
-
-def object_terminal_state(root, binding) -> str:
-    """绑定对象是否已终态：`"terminal"` / `"in_flight"` / `"unknown"`（终态判据的唯一实现）。
-
-    在途**解析**另有 `cli._inflight_session`：那里问的是"这是不是可续用会话"，记录缺失
-    按"没有要保护的对象"处理（不算在途）；这里问的是"能不能换会话"，记录缺失证明不了
-    终态，按 `unknown` 交核对。同一事实两个问题，两个答案都是对的。
-    
-
-    轮换（`enable --new-session`）与普通启用问的是同一个问题——"这个对象还占着本会话吗"。
-    两处各判会把"找不到记录"读成两件事：轮换当终态放行、enable 标 unknown，于是同一事实
-    既能换会话又会在 state 里被报成待核对。`unknown` 只表示**无法证明**终态（记录缺失/
-    读不了），须交核对或恢复，不冒充终态。
-    """
-    try:
-        # 形状防御在 try 内：绑定文件可能被写成非对象或 `{"object": "x"}`，
-        # 那是"无法证明"而不是内部错误（旧实现整块 try 被删后这里会抛 AttributeError）。
-        if not isinstance(binding, dict):
-            return "unknown"
-        obj = binding.get("object")
-        obj = obj if isinstance(obj, dict) else {}
-        kind = obj.get("kind")
-        if kind == "task":
-            from . import tasks as tasks_mod
-
-            record = tasks_mod.load_task(root, str(obj.get("id")))
-            if not isinstance(record, dict):
-                return "unknown"
-            return "terminal" if record.get("status") == "archived" else "in_flight"
-        if kind == "run":
-            from . import runs as runs_mod
-
-            run = runs_mod.load_run(root, str(obj.get("id")))
-            if not isinstance(run, dict):
-                return "unknown"
-            return "terminal" if run.get("terminal") is not None else "in_flight"
-    except Exception:  # noqa: BLE001 — 只读探测失败只降级为 unknown，不阻断 enable
-        return "unknown"
-    return "unknown"
-
-
-def object_rotation_ready(root, binding):
-    """绑定对象是否处于"可安全留待后续接续"的状态：True/False/None(无法证明)。
-
-    2026-11-29 人裁：暂停/未开工并释放写权后允许同边界 `enable --new-session` 换新会话
-    （旧绑定保留为历史），新会话可 task-new/bind；写权未释放仍由 _rotate_session 的
-    writer 检查拒绝。这里只回答问题，不做写权判断。
-    """
-    try:
-        if not isinstance(binding, dict):
-            return None
-        obj = binding.get("object")
-        obj = obj if isinstance(obj, dict) else {}
-        kind = obj.get("kind")
-        if kind == "task":
-            from . import tasks as tasks_mod
-
-            record = tasks_mod.load_task(root, str(obj.get("id")))
-            if not isinstance(record, dict):
-                return None
-            status = record.get("status")
-            if status in ("not_started", "archived"):
-                # 未开工或已终态：没有在途对象，可直接选择下一对象。
-                return True
-            return status == "in_progress" and bool(record.get("paused") or record.get("suspended"))
-        if kind == "run":
-            from . import runs as runs_mod
-
-            run = runs_mod.load_run(root, str(obj.get("id")))
-            if not isinstance(run, dict):
-                return None
-            return bool(run.get("paused")) or run.get("terminal") is not None
-        return None
-    except Exception:  # noqa: BLE001
-        return None
 
 
 def runtime_path(root, key: str):
@@ -234,6 +149,14 @@ def load_runtime(root, key: str):
         return records.load_json(runtime_path(root, key))
     except OSError:
         return None
+
+
+def update_runtime_if_owned(root, key: str, **fields):
+    """S1：只有记录里已有 `object` 时才合并写——防止 newer 侧车被旧宿主的空对象覆盖。"""
+    current = load_runtime(root, key)
+    if not isinstance(current, dict) or not current.get("object"):
+        return None
+    return update_runtime(root, key, **fields)
 
 
 def update_runtime(root, key: str, **fields):
@@ -280,54 +203,13 @@ def clear_pending_action(root, key: str):
 
 
 def check_platforms(platforms, session: dict):
-    """运行期身份判定：只看**宿主是否在本项目已安装的平台里**。
-
-    机制稿 §1.4 修订后：能力由平台表静态声明，不再要求人现场提供证据，也不要求
-    "与安装时那一个宿主逐字相等"——项目不属于任何单个 agent。
-    真实异常（实例丢失、绑定不符、代次过期、检查锚点失效）由各自路径即时报错，fail-closed。
-    """
-    provider = session.get("provider")
-    host = (session.get("identity") or {}).get("host_id")
+    """S1b：平台在册不再是写前置；保留只读事实供 doctor/诊断。"""
+    host = ((session or {}).get("identity") or {}).get("host_id")
     installed = [item for item in (platforms or []) if isinstance(item, str)]
-    facts = {"host_id": host, "provider": provider, "installed_platforms": installed}
-    if provider == "wf":
-        # 自动身份模式（R3）：身份由锚点派生、`issued_id` 落附件，本地已自校验；
-        # 显式传 wf 信封（无 source=auto 标记）仍按原语义拒绝——那条路没有本地证据。
-        if session.get("source") == "auto":
-            return None, {**facts, "identity_source": "auto"}
-        facts["reason"] = "显式 wf 信封未被本地证据支持；自动模式请留空信封由锚点派生"
-        return "WF_IDENTITY_UNRESOLVED", facts
-    if not installed:
-        facts["reason"] = "installation declares no platforms"
-        facts["next"] = "install（已装齐全部平台）"
-        return "WF_IDENTITY_UNRESOLVED", facts
-    if host not in installed:
-        facts["reason"] = "host not installed for this project"
-        facts["next"] = "install（已装齐全部平台）"
-        return "WF_IDENTITY_UNRESOLVED", facts
-    return None, facts
+    return None, {"host_id": host, "provider": (session or {}).get("provider"),
+                  "installed_platforms": installed,
+                  "identity_source": (session or {}).get("source")}
 
-
-# --------------------------------------------------------------------------
-# 锚点与唯一裁决（R1，见 identity-redesign.md v3.31 §2.2/§2.2a/§2.2b/§2.3d）
-#
-# 支持范围以 R0 结论为准（r0-results.md §九）：Linux；P1 覆盖终端/单聊天与
-# 多聊天宿主（须为每聊天派生独立 shell/pty），tmux 仅 L1（P3），
-# 容器逐命令与 leader 先死无锚（fail loud）。
-# --------------------------------------------------------------------------
-
-BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
-
-# 通用工具分类：不是 agent 名单。口径见 §2.2c——basename(readlink(exe)) 全等匹配。
-SHELLS_OR_UTILS = frozenset({
-    "bash", "sh", "zsh", "dash", "fish", "env", "timeout", "xargs", "setsid",
-    "nohup", "sudo", "runuser", "script", "stdbuf", "nice", "ionice", "unshare",
-    "tmux", "screen",
-})
-
-PATHS = ("P1", "P2", "P3")
-
-# 三值证据
 MATCH, GONE, UNVERIFIED = "match", "gone", "unverified"
 ALIVE, DEAD = "alive", "dead"
 
