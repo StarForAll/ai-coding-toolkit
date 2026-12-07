@@ -81,7 +81,7 @@
       "target_relative": ".wf/lib/wflib/attestation.py"
     },
     {
-      "digest": "sha256:65b27b21bcd659fb2a95510d735e9e3550f043fb23819c92d69c9bd54ea2949b",
+      "digest": "sha256:f1b190cf29b2a629077c675c73eec34b5149f1b920478ba0f4ecbdf2e69b2f29",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -91,7 +91,7 @@
       "target_relative": ".wf/lib/wflib/authorize.py"
     },
     {
-      "digest": "sha256:666e949bd90c1dc6cae36a8598e3ce492d5f3edcc76bcc2dd83fbd8bc9101cc2",
+      "digest": "sha256:a9a8e624b33905af22d9e849c6566452c9b7ab90a8de0f0e1b3a7568da1b9e0f",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:1c66af93f566638fea5276998619f52ec9dda040dbfe1278546bb51169e2db7a",
+      "digest": "sha256:829858101526e73949f998fe6c0b62aedc1fe579a73b739713cc0dbbb1791583",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -151,7 +151,7 @@
       "target_relative": ".wf/lib/wflib/fingerprint.py"
     },
     {
-      "digest": "sha256:0fb3749a311fad8ea6eb3ee6b0040a89226a169b06efe3cbf489a3afa349bc73",
+      "digest": "sha256:1b9266882b14ca43257e7f8211de3a99305719576069c9f5bdb5bdcf57608f30",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -161,7 +161,7 @@
       "target_relative": ".wf/lib/wflib/gates.py"
     },
     {
-      "digest": "sha256:0ab5b5f5ff064b32c117fc5655b1a4420b508a473f7b47a2cc3691e494194e70",
+      "digest": "sha256:0485df40b5bef035e8d6f52d51f0a6a532e05f7e284168d28d6e75950a393b64",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -241,7 +241,7 @@
       "target_relative": ".wf/lib/wflib/records.py"
     },
     {
-      "digest": "sha256:37bfe2214389a35dade24d5dece4babb75cda1cbe7e818ec311b09523c5e18d3",
+      "digest": "sha256:6c8930080d41818759cbc9c9d70c5b8d52f63c427c19ae6ff431568537b94595",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -251,7 +251,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:f7f9b4babb97beee2eaa79f0e6ce6fc21593b2ba93bbbc6a7bde5ecc7a3b4088",
+      "digest": "sha256:072f84f55d37b5d0ca78b6f7b2260efefad8035fdedcbbb1aa2633400156b641",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -261,7 +261,7 @@
       "target_relative": ".wf/lib/wflib/runs.py"
     },
     {
-      "digest": "sha256:dc2e23377e239924da0cb9b485ce192d9e7d1d492b013cc7fbf0642c27ab978c",
+      "digest": "sha256:4c0426a684139105aa33d1983f8b439191ce7fa7b6c26e136f2a7eba32756cfe",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -281,7 +281,7 @@
       "target_relative": ".wf/lib/wflib/scope.py"
     },
     {
-      "digest": "sha256:cd9a6c46afb3c10a7dd73a73ded2f6b4b1f2dfdebc4fdfd1b3a3c253f1349c0f",
+      "digest": "sha256:75f7c320a80594e4d5ae895a8cb57a2ed9affde09294e26e285ba7878aefc2b3",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -291,7 +291,7 @@
       "target_relative": ".wf/lib/wflib/session.py"
     },
     {
-      "digest": "sha256:99b3c7579dec5a4bc5bc9ad9e57d69d0d762d6817ba86ba42d8272e4ee6e7e25",
+      "digest": "sha256:5b18e9d93dfb4986a6aae3ab10d0cefc5be87faff45bda06a7e1fa9ef2cd40d2",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:0984e6da0e44ab58b972c11e939651ffa0aab32896b28db0ab6b21c3d6f7c42d",
+      "digest": "sha256:4cc60ef7b512729cdffe1cc6cc99e053a3a0f9338a18428ce34c1cda732fce40",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -331,7 +331,7 @@
       "target_relative": ".wf/lib/wflib/templates.py"
     },
     {
-      "digest": "sha256:1d24296c3150579cb10df68af975555dc58f0427cbb1bef914648c81e9845905",
+      "digest": "sha256:80dc70bd3ae3b98c070a85f03a6b1dee27b1a16126ee8d3728c6bc6f1c69e126",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -521,7 +521,17 @@
       "target_relative": ".wf/templates/user-workflow.md"
     },
     {
-      "digest": "sha256:496e141b4a5fe673f2d5fd74d186e3e5e2058002d7450dec6e9707bcc7648c37",
+      "digest": "sha256:a68bea08ec2277101d1b09c7d8947f0d7d9df366a5c8b899c458bb78b23c2c9a",
+      "executable": false,
+      "file_kind": "file",
+      "kind": "workflow",
+      "required": true,
+      "source_path": "wf-release/workflows/control-flow.md",
+      "target_class": "project_wf",
+      "target_relative": ".wf/workflows/control-flow.md"
+    },
+    {
+      "digest": "sha256:edebe9c9aa561270ddc68fe8625f39b0f3518d49796d747850d2bd2b02d564dc",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -551,7 +561,7 @@
       "target_relative": ".wf/workflows/maintenance-flow.md"
     },
     {
-      "digest": "sha256:6d81fa2078894255776d5cdaf7316a0a4e06f28cc77cfd2d1bade5d2adc77bbb",
+      "digest": "sha256:e3041443fc0a51fa84db824e5e9d98744a51034019fbd68b57cf7434524d1c05",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -571,7 +581,7 @@
       "target_relative": ".wf/workflows/review-flow.md"
     },
     {
-      "digest": "sha256:eaac04fbae8c1f253f02713e06dc84285a299f51dacfc55a1e56a45929302e6b",
+      "digest": "sha256:edf47adc4e28c6d5b869f2f801a3c8d21b099ef0d2dfa3cf08d536a1b3d335b3",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -581,7 +591,7 @@
       "target_relative": ".wf/workflows/session-flow.md"
     },
     {
-      "digest": "sha256:38558078d88f53b9046297ff2734ef7bcb056ffc0f100ef5bf892c79734ce0b1",
+      "digest": "sha256:cf65e25ba4f833b64eb485f324b54582288ac9e070bc9625a7870b2baab22e24",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -611,7 +621,7 @@
       "target_relative": "wf-code-review/SKILL.md"
     },
     {
-      "digest": "sha256:fef12ec3b3e29a215cd86931a61a8ce756b3cfa375e7b29dd88809b7964894e4",
+      "digest": "sha256:340b8e414b07d4a01ce1d8cb6e22e6b2045d4347577b729d35a3c3ae4465db24",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -631,7 +641,7 @@
       "target_relative": "wf-diagnosing-bugs/SKILL.md"
     },
     {
-      "digest": "sha256:5c893bde5394e0fb8a2b66914a8874a2c258f27cd64c73ef3f3e6df888c1c8fb",
+      "digest": "sha256:ae6aa7d378606e9b28fae3da10ce87c9d2685c25b7ba8d43523d6ca8e8e24872",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -671,7 +681,7 @@
       "target_relative": "wf-review-accept-unknown/SKILL.md"
     },
     {
-      "digest": "sha256:1d8c5dc8fc97f409d7a9e0c9983951d0587e9d2e5ab489184959f5db2625936c",
+      "digest": "sha256:3abf8f6f61d4885d6f0d7b3abd52bbd6e2d79897db7303b116396706f1bc95eb",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -701,7 +711,7 @@
       "target_relative": "wf-spec-update/SKILL.md"
     },
     {
-      "digest": "sha256:d1b212c6261721d1204bd7ab8800d324deec7289670ad4dccb70e3cfbbb66526",
+      "digest": "sha256:1182a2abc860583389f4dd553c16fe6c46687413dca1cc8622bad98980c3b5e9",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -781,7 +791,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:339f71e9176e3c9b6e8cac110c33613368a39b67aa4f4bcff826fa9f08497d37",
+    "rules_digest": "sha256:403b4e5a5704d078b7bc8422588d35ea740d4c2bd49a17843fd06c2345be5ca6",
     "systems": [
       "linux"
     ],
@@ -806,6 +816,106 @@
     ]
   },
   "required_steps": [
+    {
+      "applies": {
+        "operation": "task.create"
+      },
+      "due": "operation_end",
+      "id": "control.task.create",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.create"
+    },
+    {
+      "applies": {
+        "operation": "task.transition"
+      },
+      "due": "operation_end",
+      "id": "control.task.transition",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.transition"
+    },
+    {
+      "applies": {
+        "operation": "task.attribute"
+      },
+      "due": "operation_end",
+      "id": "control.task.attribute",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.attribute"
+    },
+    {
+      "applies": {
+        "operation": "baseline.apply"
+      },
+      "due": "operation_end",
+      "id": "control.baseline.apply",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.baseline.apply"
+    },
+    {
+      "applies": {
+        "operation": "task.retrospect"
+      },
+      "due": "operation_end",
+      "id": "control.task.retrospect",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.retrospect"
+    },
+    {
+      "applies": {
+        "operation": "task.check"
+      },
+      "due": "operation_end",
+      "id": "control.task.check",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.check"
+    },
+    {
+      "applies": {
+        "operation": "task.pause"
+      },
+      "due": "operation_end",
+      "id": "control.task.pause",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.pause"
+    },
+    {
+      "applies": {
+        "operation": "session.stop"
+      },
+      "due": "operation_end",
+      "id": "control.session.stop",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.session.stop"
+    },
+    {
+      "applies": {
+        "operation": "task.archive"
+      },
+      "due": "operation_end",
+      "id": "control.task.archive",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.archive"
+    },
+    {
+      "applies": {
+        "operation": "task.abandon"
+      },
+      "due": "operation_end",
+      "id": "control.task.abandon",
+      "mode": "repeatable",
+      "scope": "control",
+      "workflow_ref": "wf-workflows/control-flow.md#control.task.abandon"
+    },
     {
       "applies": {
         "operation": "definition.prepare"
@@ -1165,106 +1275,6 @@
       "mode": "once",
       "scope": "task",
       "workflow_ref": "wf-workflows/task-flow.md#task.archived"
-    },
-    {
-      "applies": {
-        "operation": "task.create"
-      },
-      "due": "operation_end",
-      "id": "control.task.create",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.create"
-    },
-    {
-      "applies": {
-        "operation": "task.transition"
-      },
-      "due": "operation_end",
-      "id": "control.task.transition",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.transition"
-    },
-    {
-      "applies": {
-        "operation": "task.attribute"
-      },
-      "due": "operation_end",
-      "id": "control.task.attribute",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.attribute"
-    },
-    {
-      "applies": {
-        "operation": "baseline.apply"
-      },
-      "due": "operation_end",
-      "id": "control.baseline.apply",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.baseline.apply"
-    },
-    {
-      "applies": {
-        "operation": "task.retrospect"
-      },
-      "due": "operation_end",
-      "id": "control.task.retrospect",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.retrospect"
-    },
-    {
-      "applies": {
-        "operation": "task.check"
-      },
-      "due": "operation_end",
-      "id": "control.task.check",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.check"
-    },
-    {
-      "applies": {
-        "operation": "task.pause"
-      },
-      "due": "operation_end",
-      "id": "control.task.pause",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.pause"
-    },
-    {
-      "applies": {
-        "operation": "session.stop"
-      },
-      "due": "operation_end",
-      "id": "control.session.stop",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.session.stop"
-    },
-    {
-      "applies": {
-        "operation": "task.archive"
-      },
-      "due": "operation_end",
-      "id": "control.task.archive",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.archive"
-    },
-    {
-      "applies": {
-        "operation": "task.abandon"
-      },
-      "due": "operation_end",
-      "id": "control.task.abandon",
-      "mode": "repeatable",
-      "scope": "control",
-      "workflow_ref": "wf-workflows/task-flow.md#control.task.abandon"
     }
   ],
   "schema_version": 1,
@@ -1489,5 +1499,5 @@
       }
     ]
   },
-  "version": "0.0.47"
+  "version": "0.0.48"
 }

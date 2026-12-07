@@ -2866,6 +2866,21 @@ def launch_preview(ctx, task, request_path=None, implementation_cli=None):
     }
 
 
+def resolve_implementation_cli(task, declared, legacy):
+    """实施 CLI：显式值优先；缺省复用同一任务上一轮记录值；都没有返回 (None, None)。
+
+    同一任务的实施 CLI 是已记录事实，不要求每轮重复输入；换实施 CLI 时显式给新值。
+    """
+    impl = declared or (legacy[0] if len(legacy) == 1 else None)
+    source = "declared" if impl else None
+    if not impl:
+        for previous in reversed((task.get("reviews") or {}).get("launches") or []):
+            candidate = review_cli((previous or {}).get("implementation_cli"))
+            if candidate:
+                return candidate, "reused"
+    return impl, source
+
+
 def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=False, quote=None, source=None):
     from . import cli, lock
 
@@ -2911,7 +2926,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         raise ReviewError("WF_REVIEW_INVALID",
                           {"reason": "implementation CLI conflicts with launch request",
                            "declared": declared, "request": legacy})
-    impl = declared or (legacy[0] if len(legacy) == 1 else None)
+    impl, impl_source = resolve_implementation_cli(task, declared, legacy)
     if not impl:
         raise ReviewError("WF_REVIEW_INVALID",
                           {"reason": "implementation CLI must be declared",
@@ -3128,6 +3143,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             "decision": export_decision,
             # 单值口径（C6）；`implementation_clis` 保留为兼容读字段
             "implementation_cli": impl,
+            "implementation_cli_source": impl_source,
             "declared_at": records.now_str(),
             "declared_by": holder,
             "implementation_clis": implementation,
@@ -3181,6 +3197,8 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         facts={
             "round": round_no,
             "attempt": attempt,
+            "implementation_cli": impl,
+            "implementation_cli_source": impl_source,
             "declared_review_environment": (task.get("plan") or {}).get("review_environment"),
             "anchor": {"check_id": check.get("id"), "check_anchor": anchor},
             "scope": scope_fact,
@@ -5155,6 +5173,32 @@ def merge_acceptances(kept, accepted, batch_id, now):
                      "accepted_at": now, "revoked": False, "consumed": False})
         added.append({"round": key[0], "slot": key[1], "report_digest": key[2], "batch": batch_id})
     return added, already
+
+
+def accept_unknown_draft(ctx, task):
+    """`review-accept-unknown --draft`：按当前 unverifiable 列表预填放行决定骨架。
+
+    机制算出的 `round/slot/report_digest` 由入口填；人只补 `quote/by/at/source` 与
+    `waive_unknown_findings`。只列当前可放行（未 released/consumed 且 release_allowed）的条目。
+    """
+    entries = []
+    for item in unverifiable_evidence(ctx, task):
+        if item.get("released") or item.get("consumed") or not item.get("release_allowed"):
+            continue
+        entries.append({
+            "round": int(item.get("round") or 0),
+            "slot": item.get("slot"),
+            "report_digest": item.get("report_digest"),
+            "quote": "TODO（人填写：确认知道该报告的 findings 被一并豁免）",
+            "by": "TODO human:<来源>",
+            "at": records.now_str(),
+            "source": "user-declared",
+            "waive_unknown_findings": True,
+        })
+    return {"batch": f"{task.get('id')}-{records.now_str()}",
+            "acceptances": entries,
+            "note": ("草稿只读；人补齐 quote/by/at/source 后以 --file 提交"
+                     if entries else "当前没有可放行的 unverifiable 条目")}
 
 
 def accept_unknown(ctx, task, decision_path=None, *, revoke=False, batch=None, round_no=None,

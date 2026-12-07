@@ -263,6 +263,9 @@ def record_read(root, key, relative, *, complete, deliver_codepoints, budget, di
     新版本"记成已读，后续完整性检查拿新摘要与当前文件比对即通过。调用方把加载时算好的
     字节摘要传进来，侧车摘要与实际交付内容因此同源。
     """
+    if not key:
+        # 读取留痕按任务归属：没有任务键就不写侧车（更不写 `None.json` 冒充已读）。
+        return {"written": False, "reason": "no task key"}
     path = sidecar_path(root, key)
     current = records.load_json(path, None) or {"specs": []}
     specs = [entry for entry in current.get("specs") or [] if entry.get("path") != relative]

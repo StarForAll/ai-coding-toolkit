@@ -1,6 +1,7 @@
-"""cli.py — 子命令面、请求信封、代次核验与输出（实现稿 §2、机制稿 §11.1）。
+"""cli.py — 子命令面、显式对象解析与输出（实现稿 §2、机制稿 §11.1）。
 
-语义层入口：只负责解析请求、核验身份/绑定/写权、分派固定处理器与渲染结果。
+语义层入口：只负责解析请求、解析显式对象（--task/--run）、分派固定处理器与渲染结果。
+写权/绑定只作诊断，不参与写入判定（设计稿 §4.4、§1.3）。
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import os
 import re
 import sys
 import traceback
-import uuid
 
 from . import actions, assets, attestation as attestation_mod, codes, config, decisions as decisions_mod, lock, protocol as protocol_mod, records, session as session_mod, writer as writer_mod
 from . import judgments as judgments_mod
@@ -167,7 +167,7 @@ def envelope_cache_candidates(root):
 def remember_envelope(root, envelope, payload):
     """把本次生效的信封与回显事实写回缓存（会话内免重复拼装，2026-11-07）。
 
-    只缓存"身份 + activation + instance_id"，不缓存业务输入；
+    只缓存"身份 + activation"，不缓存业务输入；
     目录 `.wf/.runtime/` 已在安装器的 gitignore 托管段里，不会被提交。
     """
     if not isinstance(envelope, dict):
@@ -176,8 +176,6 @@ def remember_envelope(root, envelope, payload):
     session = dict(envelope.get("session") or {})
     if isinstance(facts.get("activation"), dict):
         session["activation"] = facts["activation"]
-    if isinstance(facts.get("instance_id"), str) and facts["instance_id"]:
-        session["instance_id"] = facts["instance_id"]
     merged = dict(envelope, session=session)
     # 缓存按会话分文件：host 用 session_id，wf 用 issued_id；两者都没有时宁可不缓存，
     # 也不共用 `unknown.json`（两个会话会互相读到对方的身份/activation）。
@@ -382,20 +380,6 @@ class Context:
                 next_="带 `--task <id>` 重跑，或人调 /wf-start 建立执行会话",
             )
         return self._session
-
-    # 需要 activation 且参与 roots 的写业务命令（§4.2b 四分类）
-    ROOTS_COMMANDS = frozenset({
-        "task-new", "task-approve", "task-start", "task-check", "stop", "archive",
-        "bind", "dep", "spec-update", "definition",
-        "run", "baseline-apply", "task-knowledge", "review-launch", "review-import",
-        "review-decide",
-        # 启用入口也是 roots 的**登记通道**（设计稿 §1.3）：C2 阻断的出口指向它，
-        # 它必须在写盘前经过同一维护点，否则"由人调用 /wf-start 时启用入口登记"永远不会发生。
-        "enable",
-    })
-
-    def _needs_roots(self) -> bool:
-        return getattr(self, "command", "") in self.ROOTS_COMMANDS
 
     def key(self, required=True):
         session = self.session(required=required)
@@ -1768,7 +1752,7 @@ def _decisions_from_draft(path, quote, task_id=None, source=None):
         out.append(copy)
     return _validate_decisions(out, require_human=True)
 
-def _irreversible_projection(root, task):
+def _irreversible_projection(root, task, draft_grant_paths=None):
     """本次拟提交会触发的 K6 不可逆确认与缺口（与归档门禁同源，预览/草稿共用）。
 
     十轮审查 P1-1：输入集合与归档守卫一致——守卫核的是 `grant_paths`（提交授权路径）
@@ -1783,7 +1767,8 @@ def _irreversible_projection(root, task):
     try:
         _pending = tasks_mod.pending_delivery_paths(
             type("C", (), {"root": str(root)})(), task) or []
-        grant_paths = sorted(set(_pending) | set(tasks_mod.commit_grant_paths(task) or []))
+        grant_paths = sorted(set(_pending) | set(tasks_mod.commit_grant_paths(task) or [])
+                             | {path for path in (draft_grant_paths or []) if isinstance(path, str)})
     except Exception as exc:  # noqa: BLE001 — 只读投影失败不阻断预览，但必须可见
         return {"repo_rule_files": [], "deleted_paths": [], "missing_authorizations": [],
                 "unavailable": f"拟提交路径不可得：{exc}",
@@ -1792,20 +1777,14 @@ def _irreversible_projection(root, task):
     try:
         # 真上下文（十一轮 a P1-1 附带）：不传 None——helper 现在恰好不读 ctx，
         # 一旦读取会被外层 except 折成"不可得"预览静默降级。
+        # 已被本次提交授权精确覆盖的规则文件不再单列（与归档/stop 的守卫同一实现）。
         rule_hits = authorize_mod.repo_rule_paths(
-            type("C", (), {"root": str(root)})(), grant_paths)
+            type("C", (), {"root": str(root)})(), grant_paths, granted=grant_paths)
     except Exception as exc:  # noqa: BLE001
         unavailable.append(f"规则文件命中不可得：{exc}")
-    # S3：已批准 touch_paths 内的规则文件随规划/提交，不再另要 repo_rules 确认。
     try:
-        from . import paths as _paths_mod
-        _approved = tasks_mod.approved_touch_paths(task)
-        rule_hits = [item for item in rule_hits
-                     if not any(_paths_mod.subsumes(item, pattern) for pattern in _approved)]
-    except Exception:  # noqa: BLE001 — 取不到批准面时保留原检查（fail-closed）
-        pass
-    try:
-        deleted = tasks_mod._deleted_paths_in_scope(str(root), grant_paths)
+        deleted = authorize_mod.delete_paths(
+            None, tasks_mod._deleted_paths_in_scope(str(root), grant_paths), granted=grant_paths)
     except Exception as exc:  # noqa: BLE001
         unavailable.append(f"删除路径不可得：{exc}")
     missing = []
@@ -2211,9 +2190,11 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
                "total_codepoints": batch["total_codepoints"],
                "over_budget": batch["over_budget"],
                "truncated": batch["truncated"], "loaded": batch["loaded"],
-               "sidecar": sidecars},
+               "sidecar": sidecars,
+               "receipt": "written" if key else "not_recorded"},
         position=codes.position(scope="session"),
-        next_=next_text,
+        next_=(next_text if key else
+               next_text + "；本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑"),
         warnings=warnings,
     )
     if not ctx.json_output:
@@ -2323,7 +2304,7 @@ def cmd_spec(ctx, args):
         deliver_codepoints=loaded["codepoints"],
         budget=budget,
         digest=loaded["digest"],
-    ) if key else {"written": False, "reason": "no session"})
+    ) if key else {"written": False, "reason": "no task key"})
     warnings = []
     if loaded["over_budget"]:
         warnings.append({"path": relative, "note": "超预算完整读取", "codepoints": loaded["codepoints"],
@@ -2342,9 +2323,11 @@ def cmd_spec(ctx, args):
             # 不能只给摘要却留下成功读取事实（设计稿 §6.2 读取留痕）
             "content": loaded["text"],
             "sidecar": sidecar,
+            "receipt": "written" if sidecar.get("written") else "not_recorded",
         },
         position=codes.position(scope="session"),
-        next_="按正文执行；Check 期会核对读取记录与版本",
+        next_=("按正文执行；Check 期会核对读取记录与版本" if key else
+               "本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑"),
         warnings=warnings,
     )
     if not ctx.json_output:
@@ -2586,7 +2569,8 @@ COMMAND_HELP = {
     "task-new": {
         "purpose": "建任务（ordinary/initialize/bootstrap）；返回新 id，后续写命令带 --task（绑定只是提示）",
         "args": {"--kind": "ordinary|initialize|bootstrap（必填）", "--title": "标题（必填）",
-                 "--template": "任务模板目录（缺省 `.wf/templates/task`；自定义目录时显式传）"},
+                 "--template": "任务模板目录（缺省 `.wf/templates/task`；自定义目录时显式传）",
+                 "--request-id": "可选：显式请求 id，只有它参与幂等——同一次创建超时/回显丢失后，**用同一个 --request-id 重跑**会返回同一任务（facts.resumed）。不传则每次都新建（不按标题判重，所以照原命令重跑会写出第二份任务；同名在途任务只回显 same_title_in_flight）"},
         "example": "wf.py task-new --kind \"ordinary\" --title \"补边界用例\" --json",
     },
     "task-approve": {
@@ -2782,11 +2766,12 @@ COMMAND_HELP = {
                           "`--from-draft <草稿> --quote <人的原话>` 可直接转录 --draft 的摘要/路径（免手抄）",
 "purpose": "正常归档（最终门禁 + 提交授权）",
                 "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--decision": "决定文件（必填）",
-                         "--draft": "只读生成决定文件草稿（免 --decision，不要求写权与绑定；--out 落盘要求已绑定；"
+                         "--draft": "生成决定文件草稿（免 --decision，不要求写权与绑定；--out 落盘要求已绑定；"
+                                    "可同时给 --from-draft <刚展示的草稿>：人确认的就是那份，入口原样复用为决定，不再重出；"
                                     "并预演 before_archive 缺项 facts.missing_gates；"
                                     "内容已变的开工前路径默认写入 commits（含本任务修复；人的原改动一并提交，授权里说明），"
                                     "内容未变的只作 preexisting_suggested_entry；"
-                                    "加 --out 直接落盘，供 --from-draft 转录；人确认后把草稿写成决定文件即授权）",
+                                    "加 --out 直接落盘，供 --from-draft 转录；facts.summary 给出人可读收工摘要（wf-finish 直接呈现，不手工转录）；人确认后把草稿写成决定文件即授权）",
                          "--include-preexisting": "与 --draft/--commit-delivery 同用：把开工前已存在的路径一并写入 commits（显式接手）",
                          "--include-check-logs": "可选：把最后一轮 Check 日志强制纳入记录组提交（默认只记摘要，尊重 .gitignore）",
                          "--commit-delivery": "直接收工：入口按交付集合算 finish/commit 条目，人给 --quote 与 --seen-paths（缺路径改走 --draft；与 --decision/--from-draft 互斥）",
@@ -2854,9 +2839,9 @@ COMMAND_HELP = {
                                                                          " [{task_id, path, released}]；活动任务仍引用目标时"
                                                                          "被拦并给先解除/推迟/替代出口"}},
                     "example": "wf.py spec-update --task \"<id>\" --changes \"changes.json\" --json"},
-    "review-launch": {"purpose": "发起一轮审查（默认要两份；实施 CLI 由 --implementation-cli 声明）",
+    "review-launch": {"purpose": "发起一轮审查（默认要两份；实施 CLI 显式声明，缺省复用上一轮）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
-                               "--implementation-cli": "本次实施所用 CLI（必填，异种审查的判定输入）",
+                               "--implementation-cli": "本次实施所用 CLI（异种审查的判定输入；缺省复用同一任务上一轮的值，facts.implementation_cli_source 标 declared/reused）",
                                "--export-ok": "可选：人已同意本轮材料外发（需 --quote/--source）",
                                "--quote": "人的原话（--export-ok 时必填）",
                                "--source": "人的来源（--export-ok 时必填，如 human:terminal）",
@@ -3016,7 +3001,7 @@ COMMAND_HELP = {
                    "session.provider": "显式模式填 host（顶层字段，不在 identity 内）",
                    "session.identity": "显式模式填 {host_id, session_id}；session_id 是逐流标识，"
                                        "同一聊天内并行多个 agent 时每个流给不同值",
-                   "session.instance_id": "首次绑定生成的实例标识（由附件回填；不需要每次重放）"}},
+                   "session.instance_id": "已退役：实例身份不再参与判定，入口不接受该字段作为事实"}},
                "example": "wf.py enable --new-session --json"},
     "status": {"purpose": "只读总览：活动任务/阶段/门禁/步骤状态/下一步",
                "args": {"--short": "可选：只输出单行摘要",
@@ -3033,7 +3018,7 @@ COMMAND_HELP = {
                                  "对一次加载的总量走降级阶梯（先减本批，余下给索引/短提醒）",
                       "--files-from": "多文件清单：一行一个项目相对路径（路径含空格/逗号时用这个）",
                       "--matched": "按当前任务批准触碰面匹配全部规则并一次读全（逐文件留痕）",
-                      "--task": "与 --matched 同用：任务 id（必填）"},
+                      "--task": "任务 id：读取留痕按任务归属。`--matched` 必填；`--file/--files/--files-from` 不带它时只返回正文、`facts.receipt=not_recorded`（不计入本任务读取）"},
              "inputs": {"--files": {"paths": "项目相对路径列表（逗号/分号/空白分隔）",
                                     "budget": "取项目配置 spec_output_codepoints（正整数）",
                                     "truncated": "未完整装载的路径；依赖前须逐个 --file 读全",
@@ -3209,7 +3194,9 @@ COMMAND_HELP = {
                               "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--file": "accept：放行决定文件（必填）",
                                        "--batch": "可选：批量接受", "--revoke": "可选：撤销已接受",
                                        "--round": "可选：目标轮次", "--slot": "可选：目标槽位",
-                                       "--digest": "revoke：声明的原文摘要"},
+                                       "--digest": "revoke：声明的原文摘要",
+                                       "--draft": "只读生成放行决定骨架（按当前 unverifiable 预填 round/slot/report_digest）",
+                                       "--out": "草稿落点（.wf/.runtime/ 或任务目录）", "--force": "覆盖已有草稿"},
                               # 决定文件形状在此登记（§1.1「入口用法只有一个描述面」）：skill 不再复制该形状，
                               # 只留判断与指针（放行资格、报告损坏时 findings 一并豁免等语义）。
                               "inputs": {"--file": {
@@ -3606,6 +3593,19 @@ def cmd_review_accept_unknown(ctx, args):
         raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
     # 2026-12-05（写权降级批 1）：人裁放行写任务记录，与 launch/import/decide 同核会话绑定。
     tasks_mod.write_scope(ctx, task_id)
+    if args.flag("--draft"):
+        draft = review_mod.accept_unknown_draft(ctx, task)
+        out = args.value("--out")
+        written = (tasks_mod.write_draft_checked(ctx, task_id, out, draft,
+                                                 force=args.flag("--force"))
+                   if out else None)
+        return ok(
+            facts={"draft": draft, **({"path": written, "written": written} if written else {}),
+                   "note": "草稿只读；人补齐 quote/by/at/source 后以 --file 提交"},
+            position=codes.position(scope="task", task_id=task_id),
+            next_=(f"草稿已写到 {written}；补齐 TODO 后以 `review-accept-unknown --task {task_id} --file {written}` 提交"
+                   if written else
+                   "按人答复补齐 quote/by/at/source 后写成决定文件，再以 --file 提交；要直接落盘用 --out <路径>"))
     round_no = args.value("--round")
     try:
         return review_mod.accept_unknown(
@@ -3937,7 +3937,9 @@ ACTIVATION_EXEMPT = frozenset({
 
 
 def _needs_activation(command, argv):
-    """写命令默认需 activation（fail-closed）；只读豁免见 ACTIVATION_EXEMPT。
+    """写命令默认需 activation（fail-closed）；显式 `--task/--run` 与创建入口走 stateless，不需要 enable。
+
+    只读豁免见 ACTIVATION_EXEMPT。
 
     历史口径：2026-12-01 三轮盲审（第三 P1/第四 #8/终轮 1）先后补齐 task-rework/replace/
     judgments add、run 族、verify resolve 等写命令——fail-open 白名单
@@ -3985,7 +3987,7 @@ COMMAND_FLAGS = {
     "lint": {"--file", "--task"},
     "project": {"--kind", "--task", "--check"},
     "ready": set(),
-    "review-accept-unknown": {"--task", "--file", "--batch", "--revoke", "--round", "--slot", "--digest"},
+    "review-accept-unknown": {"--task", "--file", "--batch", "--revoke", "--round", "--slot", "--digest", "--draft", "--out", "--force"},
     "review-context": {"--task", "--round", "--reset", "--as", "--minimal"},
     "review-decide": {"--task", "--round", "--plan", "--unavailable", "--gap-acceptance",
                       "--single-reviewer-acceptance-quote", "--single-reviewer-acceptance-source",
@@ -4013,7 +4015,7 @@ COMMAND_FLAGS = {
     "task-curate": {"--task", "--spec", "--specs", "--purpose", "--none"},
     "task-knowledge": {"--task", "--decision", "--no-update", "--changes", "--changes-draft",
                        "--out", "--force"},
-    "task-new": {"--kind", "--template", "--title"},
+    "task-new": {"--kind", "--template", "--title", "--request-id"},
     "task-pause": {"--task", "--reason"},
     "task-reassess": {"--task"},
     "task-replace": {"--task", "--decision", "--preview"},
@@ -4056,7 +4058,7 @@ COMMAND_BOOL_FLAGS = {
     "authorize": {"--draft", "--force"},
     "enable": {"--new-session"},
     "judgments": {"--draft", "--force"},
-    "review-accept-unknown": {"--revoke"},
+    "review-accept-unknown": {"--revoke", "--draft", "--force"},
     "review-context": {"--reset", "--minimal"},
     "review-decide": {"--register-only", "--form-tolerant", "--strict-form", "--force"},
     "review-launch": {"--preview", "--export-ok"},
@@ -4098,6 +4100,7 @@ DRAFT_CONFLICTS = {
     "spec-update": {"--changes-draft": ("--changes",)},
     # `--changes-draft` 是 `--changes` 的骨架（`--decision` 与 `--no-update` 同给同样会被草稿分支忽略）
     "task-knowledge": {"--changes-draft": ("--changes", "--decision", "--no-update")},
+    "review-accept-unknown": {"--draft": ("--file", "--revoke")},
     "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable"),
                       "--single-reviewer-acceptance-draft": ("--single-reviewer-acceptance",),
                       "--plan-draft": ("--plan",)},
@@ -4263,7 +4266,7 @@ def _default_task_id(ctx):
 
 
 def _can_default_task(command, argv):
-    """写命令必须显式 `--task`（S1，2026-12-07）。
+    """兼容断言：显式对象后不再注入默认对象（测试锁此行为；不是门禁）。
 
     默认指针是跨聊天串对象的来源；现在对象由命令行给出，绑定只作非权威提示。
     保留函数名供调用点/测试识别，不再注入默认值。

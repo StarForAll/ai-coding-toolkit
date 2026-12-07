@@ -446,8 +446,7 @@ def compute_P(ctx, task, step_id, *, check=None, rule_version=None):
              if not entry.get("released")],
             key=lambda item: str(item["path"]).encode("utf-8"),
         )
-        return {"session_key": ctx.key(required=False), "instance_id": (ctx.session(required=False) or {}).get("instance_id"),
-                "specs": specs}
+        return {"session_key": ctx.key(required=False), "specs": specs}
     if step_id == "task.work-satisfied":
         return {"plan_version": plan_version, "content_digest": check_mod.object_content_digest(ctx, task)}
     if step_id in ("task.check-passed", "task.tdd-verified", "task.review-passed"):

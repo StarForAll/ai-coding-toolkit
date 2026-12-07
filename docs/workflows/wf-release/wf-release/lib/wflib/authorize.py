@@ -94,8 +94,49 @@ def is_repo_rule(ctx, path):
     return False
 
 
-def repo_rule_paths(ctx, paths):
-    return sorted(path for path in paths or [] if is_repo_rule(ctx, path))
+def repo_rule_paths(ctx, paths, granted=()):
+    """命中仓库级规则文件的路径；**已被本次提交授权覆盖的路径不再单列**。
+
+    K6 第 5 类的对象是"环境级规则变更"本身：人已按精确路径授权提交这份清单
+    （归档决定 / `--commit-delivery --seen-paths` / `stop` 的提交授权），即已确认该变更，
+    不再要求第二份 `authorize record`。`granted` 由调用方传**本次**授权路径，不读盘上旧
+    授权；预览与各执行入口因此同一口径（不再"预览过滤、执行拦截"）。
+    """
+    hits = sorted(path for path in paths or [] if is_repo_rule(ctx, path))
+    if not hits or not granted:
+        return hits
+    from . import paths as paths_mod
+
+    return [path for path in hits
+            if not any(path == pattern or paths_mod.match_path(pattern, path)
+                       for pattern in granted)]
+
+
+def delete_paths(ctx, paths, granted=()):
+    """K6 第 2 类删除：只覆盖**无历史数据**的删除，且已被本次提交授权覆盖的不再单列。
+
+    已跟踪文件的删除在 Git 中可完全恢复，且已由批准触碰面、Check、归档草稿三处可见；
+    `delete` 确认的对象是不可从 Git 恢复的删除（`.wf/` 记录、用户数据、项目外路径）。
+    """
+    from . import paths as paths_mod
+
+    hits = [path for path in (paths or []) if _needs_delete_authorization(path)]
+    if not hits or not granted:
+        return hits
+    return [path for path in hits
+            if not any(path == pattern or paths_mod.match_path(pattern, path)
+                       for pattern in granted)]
+
+
+def _needs_delete_authorization(path):
+    text = str(path or "")
+    if not text:
+        return False
+    # 项目外/绝对路径：不在本仓库历史里，删除不可从 Git 恢复。
+    if text.startswith("/") or ".." in text.split("/"):
+        return True
+    # `.wf/` 记录/控制面：记录本体的历史可能随任务归档移动，按无第二来源处理。
+    return text.startswith(".wf/")
 
 
 def _kept_value(key, value):

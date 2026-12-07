@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import os
-
 from . import records
 from .paths import join
 
@@ -28,6 +26,7 @@ def path_of(root):
 
 
 def initial_record():
+    """测试夹具用的最小兼容记录；产品入口不调用（首装由 install.py 自建）。"""
     timestamp = records.now_str()
     return {
         "schema_version": 1,
@@ -284,5 +283,3 @@ def receipt_expected_digests(record, operation):
     return expected
 
 
-def exists(root):
-    return os.path.exists(path_of(root))

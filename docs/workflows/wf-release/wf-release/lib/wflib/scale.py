@@ -1,10 +1,10 @@
 """scale.py — 变化规模的事实托底（v42 4.6，S6 第 5 项）。
 
-4.6 的判据本身是判断（"这次改了多少、要不要人确认"），框架只提供两个**事实**：
-1. **自上次人确认以来的累计量**（净增删行、文件数），
-2. **本项目历史上确认过的最大规模**（从归档任务记录派生），并据此高亮"超出历史最大值"。
+4.6 的判据本身是判断（"这次改了多少、要不要人确认"），框架只提供一个**事实**：
+**自任务基线以来的累计量**（净增删行、文件数）。
 
-不设绝对阈值（200/800 等已在 v10 删除）：比较对象是项目自身的历史，不是拍出来的数字。
+2026-12-07 收敛：`cumulative` 没有写者，历史最大值恒 None；“超出历史最大值/首个任务须
+确认一次”的提示已删除，只保留可重建的当前累计量。不设绝对阈值。
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 import os
 import subprocess
 
-from . import records
 
 
 def _git(root, args):
@@ -101,39 +100,14 @@ def changes_since(ctx, task):
             "net": added - deleted}
 
 
-def history_max(tasks):
-    """历史上确认过的最大规模（只从记录派生：归档任务的 `cumulative.confirmed_net`）。"""
-    best = None
-    for task in tasks or []:
-        value = ((task.get("cumulative") or {}).get("confirmed_net"))
-        if isinstance(value, int) and (best is None or value > best):
-            best = value
-    return best
+def describe(current):
+    """预览用的一行事实：只报本次自基线的累计量，不比较历史最大值。
 
-
-def describe(current, historical_max):
-    """预览用的一行事实 + 是否超历史（超了只高亮，不阻断：判断权在人）。"""
+    2026-12-07 收敛：`cumulative` 没有写者（`record` 零调用），历史最大值恒 None，
+    保留“超出历史最大值/首个任务须确认一次”只会输出误导事实。判断权仍在人，
+    事实只报净增删/文件数/是否可得。
+    """
     if not current.get("available"):
-        return {"line": f"[规模]    不可得：{current.get('reason')}", "exceeds_history": None}
+        return {"line": f"[规模]    不可得：{current.get('reason')}"}
     net = current.get("net", 0)
-    if historical_max is None:
-        line = (f"[规模]    净增删 {net} 行 / 新增 {current.get('new_files', 0)} 个文件；"
-                "本项目尚无历史确认记录（首个任务收工须确认一次以建立锚）")
-        return {"line": line, "exceeds_history": None}
-    over = net > historical_max
-    line = (f"[规模]    净增删 {net} 行 / 新增 {current.get('new_files', 0)} 个文件；"
-            f"本项目历史最大 {historical_max} 行" + ("　← 超出历史最大值" if over else ""))
-    return {"line": line, "exceeds_history": over}
-
-
-def record(task, current, *, by="human", quote=None):
-    """人确认规模时把累计量记进任务记录（committed），成为后续任务的"历史最大"输入。"""
-    from . import authorize as authorize_mod
-
-    payload = dict(task.get("cumulative") or {})
-    payload.update({"confirmed_net": current.get("net"), "confirmed_files": current.get("files"),
-                    "added": current.get("added"), "deleted": current.get("deleted"),
-                    "base": current.get("base"), "at": records.now_str(), "by": by,
-                    "quote": authorize_mod.mask_quote(quote)})
-    task["cumulative"] = payload
-    return payload
+    return {"line": (f"[规模]    净增删 {net} 行 / 新增 {current.get('new_files', 0)} 个文件")}

@@ -16,7 +16,8 @@ user-invoked: true
 ## 步骤
 
 1. **不需要先启用**：写命令以显式 `--task <id>` 选择对象；没有 `enable` 也能 `task-new` / `task-approve` / `task-start` 等。`wf.py enable` 只作**兼容/doctor**（Trellis 互斥、平台事实；不写 activation），不是任何写命令的前置。
-   - 若用户明确禁写 `.wf/`、明确要求不启用流程，或宿主策略拒绝运行态写入：**带显式 `--task` 继续**即可；`enable` 的核对不可用只作事实报告，不是停点。
+   - **宿主策略拒绝运行态写入**，或 `enable` 的核对不可用：显式 `--task` 路径不受影响（任务记录可写时）；`enable` 的核对缺失只作事实报告，不是停点。
+   - **用户明确禁写 `.wf/`，或明确要求不启用流程**：wf 无法推进任何任务（`task-new`/`task-approve`/`task-start`/`task-check`/`archive` 都要写 `.wf/`）。停止 wf 推进，按设计稿 §1.1 的三个固定出口由人选择：解除限制 / 换执行边界 / 本次按普通开发；选普通开发时如实标注“本次无任务/无 PRD/无门禁”，不要先做后补流程。
    - `WF_FLOW_CONFLICT` / `WF_SEMANTIC_DECISION`：按 facts 清理或交人核实后再用 `enable`；显式 `--task` 路径不受影响。
    - `WF_IDENTITY_UNRESOLVED` 只在显式信封/旧启用路径出现；带 `--task` 的写命令不依赖它。
 2. **选对象**：新任务直接 `task-new`（不需要绑定）；既有任务直接带 `--task <id>`。`bind --task` 只写非权威提示，**不会**替写命令补默认对象；`enable` 的 `facts.binding` 只作历史/提示。
@@ -28,7 +29,7 @@ user-invoked: true
    **初始化/接入的完整顺序只在 `wf-bootstrap` 定义**（唯一完整定义位：含 `python_executable` 的 "提案→批准→写入→版本检查" 与三件套的落盘次序）。本入口只提醒一条判断：**写不可用的执行器键会让后续命令（含初始化自身）被 `WF_EXECUTOR_UNCONFIRMED` 阻断；执行器只做配置键 + Python>=3.11 检查，不再要求 TTY 确认**——所以按 `wf-bootstrap` 写入可用的键；旗标与回显字段见 `wf help baseline-apply`。
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：`bind --task <id>`（只写提示；写命令仍带 `--task`；可先 `wf ready` 看候选与阻断；`legacy_handover` 表示旧交接记录只作历史事实）；
-   - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时 `definition validate` 必然报路径错误，不要先跑它）：`definition prepare`（登记准备范围与校验） → `run create --authorization <人的创建授权>`；已有实例换到新会话接续用 `bind --run <id>`。实例的首次绑定由 `run create` 完成。
+   - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时 `definition validate` 必然报路径错误，不要先跑它）：`definition prepare`（登记准备范围与校验） → `run create --authorization <人的创建授权>`；已有实例换到新会话接续用 `bind --run <id>`；绑定只是提示，`run create` 不再自动写绑定。
    - **交接留痕**：不需要 key / begin / accept / cancel。旧会话保存进度并暂停；接收方直接带 `--task <id>` 继续。旧 `recovering` 记录只作历史事实，`status` 会报 `legacy_handover`，需要清理时 `wf repair`。
 4. 会话写权已退役：没有 `writer release` 可做；`.wf/writer.json` 只作诊断/维护回执，不阻断写入。
 5. **旧会话兼容**：先 `enable`/`bind` 的旧流程仍可用；旧 `activation`/`instance_id` 重放/附件/绑定只读为提示，不参与显式 `--task` 的写入判定。`enable` 只作 doctor；对象由命令行给出。
