@@ -322,6 +322,12 @@
       "executable": false,
       "kind": "workflow",
       "required": true,
+      "source_path": "payload/workflows/control-flow.md"
+    },
+    {
+      "executable": false,
+      "kind": "workflow",
+      "required": true,
       "source_path": "payload/workflows/knowledge-flow.md"
     },
     {

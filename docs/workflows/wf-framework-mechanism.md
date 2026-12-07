@@ -22,7 +22,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 77b43b8519041917f453d0c974c29cd4f8468e3413e8924db30e9e47bfbb390f |
+| wf-framework-design.md | 09ae3a41d0f67d206ad256a927146995dd92e959f9fc1e9600067390148d965b |
 | wf-framework-charter.md | 099176acf7806a5ab0225f7391d3a6856859f59a53a4d30ac0a0f55c29231899 |
 | wf-framework-design.index.md | 68e57c481bce1f68fb89b9c6a013f359ff03f0e397dd1dd5cc201719bd57edd2 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -149,9 +149,9 @@ execution.required_steps 保存本文 §11.2 定义的执行回执，字段为 `
 | `.wf/.runtime/maintenance.json` | `{schema_version, operation, kind, preview_digest, head_before, scope, started_at, pid, boot_id, status}` | 维护标记（运行态、可丢弃）：取得后唯一持有事实；成功后删除；中断保留 `maintenance_pending`，由人续做或终止 |
 | `.wf/.runtime/sessions/<session-key>.json` | 旧记录的定位缓存（`binding_digest`、`instance_id`、`object`、`current_task`、`cursor`） | 可丢弃提示；丢失不推断对象、不阻断读命令 |
 
-**显式对象协议（2026-12-07 收敛）**：写命令一律显式带 `--task <id>`（实例推进显式 `--run <id>`；定义准备/编辑与实例创建以项目键执行，不需要信封/绑定）；读命令可带 `--task`，不带时列出活动任务与全局事实。入口不再解析请求信封的 session 对象、不再读宿主映射/OS 锚点、不读 `WF_HOST_ENVELOPE`、不消费 `activation`（`review-context` 在无 `--as` 时仍可回退信封 `host_id` 作参与者署名，仅此一例）；`enable` 只做 doctor（安装/Trellis/Git/平台检查），`bind` 只写 `.wf/.runtime/last-object`。幂等由任务记录里的 action id 与审查槽位 `(task, round, agent)` 承担，`.wf-lock` 只保护记录文件原子写。
+**显式对象协议（2026-12-07 收敛）**：写命令一律显式带 `--task <id>`（实例推进显式 `--run <id>`；定义准备/编辑按 workflow id、实例创建按 `creation_digest` 隔离，不需要信封/绑定）；读命令可带 `--task`，不带时列出活动任务与全局事实。入口不再解析请求信封的 session 对象、不再读宿主映射/OS 锚点、不读 `WF_HOST_ENVELOPE`、不消费 `activation`（`review-context` 在无 `--as` 时仍可回退信封 `host_id` 作参与者署名，仅此一例）；`enable` 只做 doctor（安装/Trellis/Git/平台检查），`bind` 只写 `.wf/.runtime/last-object`。幂等由任务记录里的请求身份/action id 与审查槽位 `(task, round, agent)` 承担，`.wf-lock` 只保护记录文件原子写。
 
-**旧身份/绑定记录（只读）**：`.wf/session-bindings/<session-key>.json`、`activation`、`.wf/.runtime/host-session-map/`、anchors/attachments 等旧记录仍可读，只作历史事实，不参与任何判定（`run create` 仍写一条可丢弃的对象提示，属 legacy 路径）；缺失/损坏不阻断新流程，也不迁移或批量改写。旧的宿主身份 hook 资产（`codex-session-identity.py`）不再投放。旧记录的 `instance_id`/`object` 只用于如实报告历史。
+**旧身份/绑定记录（只读）**：`.wf/session-bindings/<session-key>.json`、`activation`、`.wf/.runtime/host-session-map/`、anchors/attachments 等旧记录仍可读，只作历史事实，不参与任何判定（`run create` 不再写绑定；旧绑定只读为历史事实）；缺失/损坏不阻断新流程，也不迁移或批量改写。旧的宿主身份 hook 资产（`codex-session-identity.py`）不再投放。旧记录的 `instance_id`/`object` 只用于如实报告历史。
 
 **会话定位缓存（可丢弃）**：`.wf/.runtime/sessions/` 与 `.wf/.runtime/last-object` 只作提示，由显式对象与任务记录重建；缺失不从全局候选推断对象。旧绑定与缓存都不构成写入许可。
 
@@ -182,7 +182,7 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 
 | skill/入口 | 机制操作 | 共同校验之外的前置 |
 |---|---|---|
-| 人调用 start | 只读启用、准备定义、创建任务/实例、首次绑定 | Trellis 互斥事实、稳定身份；已绑定只恢复同对象 |
+| 人调用 start | 只读启用、准备定义、创建任务/实例；绑定只是可选提示 | Trellis 互斥事实、稳定身份；显式对象/创建身份决定目标 |
 | 人调用 bootstrap | 存量项目接入规划与基线初建 | 已启用、当前接入任务；开工仍核批准 |
 | continue | 批准、开工、Check、暂停/恢复/收工、绑定内定位（run.locate）、归属裁决（task.attribute）、策展记录（task.curate）、复盘记录（task.retrospect）、基线提案、边/返工/替换/放弃、实例推进/暂停/终止、审查记录、已绑定任务范围内的定义编辑与校验（definition.validate） | 已启用、绑定正确；项目写入核 holder/代次/范围 |
 | spec-update | 知识编辑/索引同步与处置记录；**三段同批同步**：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md` 的 `## spec 指针` 段——add 追加、rename 重写标签与路径、delete 移除（2026-11-07 增补，设计稿 §6.1） | 当前批准范围；删除/合并等按既有人工裁决 |
@@ -192,7 +192,7 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 
 启用是当前会话中的人调用事实，记录和缓存不能机器证明。`enable` 只做 doctor（安装/Trellis/Git/平台），不写 activation、不做写前置；skill 核实际人调用上下文，但不把旧绑定或对象提示当启用。已结束对象只返回结果；为下一对象工作不需要新会话身份。只读查询可在无写权下运行；当前会话读取侧车是设计稿 §4.4 的窄例外，不能写他人侧车或判定字段。
 
-start 先直接读当前 SessionKey 的绑定路径及当前 writer，并核本文 §6.1 的实例/独立接续资格；只加载当前对象、相关活动记录和判定需要的历史引用。首次绑定前核该身份路径是否已存在，已知应有而缺失时结合该路径的 Git 历史和引用诊断，不重当未绑定。活动区仍需扫描候选、DAG 和未处置 WIP；历史绑定只在当前 writer/对象引用或周期巡检时解析，不每次遍历全部旧会话。已结束实例只读终态摘要及本次需要的来源，保留任务独立接续不重跑旧实例步骤。
+start 先直接读当前 SessionKey 的绑定路径及当前 writer，并核本文 §6.1 的实例/独立接续资格；只加载当前对象、相关活动记录和判定需要的历史引用。首次绑定只是可选提示；对象由显式 `--task`/`--run` 或创建身份确定，已知应有而缺失时结合 Git 历史和引用诊断，不重当未绑定。活动区仍需扫描候选、DAG 和未处置 WIP；历史绑定只在当前 writer/对象引用或周期巡检时解析，不每次遍历全部旧会话。已结束实例只读终态摘要及本次需要的来源，保留任务独立接续不重跑旧实例步骤。
 
 Trellis 核对依次收集已存在的数据/hook/项目指令入口线索、当前宿主适用的配置/托管指令以及本会话实际加载事实。已确认有效流程指令输出 WF_FLOW_CONFLICT；适用性未知输出 WF_SEMANTIC_DECISION；只有经人核实纯残留且无有效指令时继续。删除文件不能清除已加载上下文，冲突会话需换清理后的新会话。检查不安装 CLI、不调用 update、不自动改其他框架文件；非 Trellis 的其他流程按设计稿共存边界处理。
 
@@ -239,8 +239,8 @@ PRD 改动不会自动扩充 plan.touch_paths；plan 被手改也不能反向授
 
 **验证分时消费（verification.resolve）**：输入为当前批准 plan.verifications、工作流的具名来源声明（若有）和时点 point，point 唯一取 start/check/finish。先按 verification_id 关联、核来源结构/版本与当前批准调用一致（`existing_project` 的落点验证 `invocation/cwd` 必须与项目声明文件里的同 id 条目逐项一致——同名不等于同一检查，2026-12-02 盲审 #8；定义声明的验证在 Plan 里不得改成 `required: false`），再解析 cwd、输入及真实脚本/文件/设施，输出逐项 ready/blocked/needs_decision、具体缺失事实和来源哈希。批准与 Check 共用同一 `verification_identity_problems` 判据（consume_at、required、existing_project 的 invocation **与 cwd**）；`cwd` 与 `argv` 一起构成「同一条检查」——同一条 `./verify` 在不同包目录里跑的是两个检查，只比 argv 会让另一个包的绿灯替代目标包。Check 另核文件存在/声明块/同名 id 等文件面事实（r3 R4/R4b）。它是只读固定处理器，不写检查结果、不执行业务验证；不以“定义可解析”替代真实就绪。
 
-- start：首次/再入 Execute 的 task.transition 必须对 consume_at=start 项调用处理器，缺失任一前置不得迁移；**manual 项在 start 不执行、不阻断**（它没有 argv，语义是「人给结论」）：动作内记一条 `{verification_id, kind: manual, status: human_required, criterion}` 事实，真正的人判证据在 Check 阶段按 manual 规则要求 `decision`（2026-11-23 五轮复审 b-3：此前 start 无条件走命令通道，使合法声明必然报 `WF_VERIFICATION_UNREADY`）；argv 项记 `{verification_id, kind: argv, exit_code}`；批准 PRD 指定的立即基本核验也须实际执行并取证，证据引用纳入本次迁移 action 的步骤后置。check/finish 项可保持待解析而不阻断自举自身；依赖参数仍取既有发行缺省。
-- check：task.check 对全部批准必要验证及被验收引用的项核实际就绪，再实际执行并写 check.commands/acceptance_results。consume_at=finish 只延后最后重核的时点，不豁免必要业务验证在 Check 中通过；缺就绪/结果不明就不能 pass。只有与验收无关、明确非必需的声明可留 not_run 并显示原因。
+- start：首次/再入 Execute 的 task.transition 必须对 consume_at=start 项调用处理器，缺失任一前置不得迁移；**输入存在性只在消费时点核**（`consume_at=check` 的输入在开工时文件可能正是本任务要产出的，开工不得因它缺失阻断；开工只核 `start` 项的目录/不可读这类消费前可修复的问题），可选且未被验收引用的项不进入开工门禁；**manual 项在 start 不执行、不阻断**（它没有 argv，语义是「人给结论」）：动作内记一条 `{verification_id, kind: manual, status: human_required, criterion}` 事实，真正的人判证据在 Check 阶段按 manual 规则要求 `decision`（2026-11-23 五轮复审 b-3：此前 start 无条件走命令通道，使合法声明必然报 `WF_VERIFICATION_UNREADY`）；argv 项记 `{verification_id, kind: argv, exit_code}`；批准 PRD 指定的立即基本核验也须实际执行并取证，证据引用纳入本次迁移 action 的步骤后置。check/finish 项可保持待解析而不阻断自举自身；依赖参数仍取既有发行缺省。
+- check：task.check 对全部批准必要验证及被验收引用的项核实际就绪，再实际执行并写 check.commands/acceptance_results；**执行前核该验证声明的本地输入**（缺失/目录/不可读写进 `command.input_problems`，该命令按未通过计入结果与验收项，脚本退回默认样本的 exit 0 不构成对本次交付的通过）。consume_at=finish 只延后最后重核的时点，不豁免必要业务验证在 Check 中通过；缺就绪/结果不明就不能 pass。只有与验收无关、明确非必需的声明可留 not_run 并显示原因。
 - finish：task.archive 在改归档终态前，对 consume_at=finish 及当前 Check 依赖的来源/输入再核版本与就绪，比较检查锚点。缺失、变化或此时新增必要检查就回 Check（涉及规划实质变化先回 Plan），不得在归档提交后补必要验证或把此处理器的 ready 当测试 pass。
 
 调用结果由承载动作的 steps 后置和 evidence_refs 引用，重入重核真实来源，不建第二份命令注册库；普通只读查询可调用该处理器作诊断，不能写 action 或伪造检查通过。该算法只管理验证来源/就绪，实际执行的命令结果继续唯一保存在对应 Check 与任务验证证据中。
@@ -349,7 +349,7 @@ plan.tdd=true 且对象为可执行行为变更时，tdd_evidence 保存 `{asser
 
 | 操作 | 锁内前置 | 持久结果 | 失败/重入 |
 |---|---|---|---|
-| acquire | idle、身份/首次绑定及本文 §6.1 接续资格成立、工作区允许该对象、无未恢复动作 | generation+1，held、holder；首次绑定按本文 §5 成组写入 | 原范围不一致（WIP 不再阻断） |
+| acquire | idle、显式对象/创建身份及本文 §6.1 接续资格成立、工作区允许该对象、无未恢复动作 | generation+1，held、holder；首次绑定由 `bind` 可选写入，不参与 acquire | 原范围不一致（WIP 不再阻断） |
 | checkpoint | held 且类别/id/generation/范围匹配 | 更新检查点，代次不变，保留维护回执 | 代次只作诊断；旧代次不拒绝业务写 |
 | release | 原 holder 匹配、对象暂停/终态或准备结束、交接/WIP 已核 | generation+1，idle，holder=null，保留历史绑定/回执 | 工作区未处置则不称释放 |
 | handover.begin | 旧会话持有、人确认接收者与同对象/准备范围、进度/暂停/WIP 处置已保存但尚未普通 release；接收方在项目内无附件时默认拒绝（防 key 转抄错误），只有 `--allow-unverified-receiver` 显式承担不可核风险才继续 | generation+1，recovering；保存 handover，旧代次失效 | 中间态只作诊断，不阻断业务写 |
@@ -359,7 +359,7 @@ plan.tdd=true 且对象为可执行行为变更时，tdd_evidence 保存 `{asser
 
 generation 在每次撤销和授予时变化；handover 保存失效代次供核对，交接中断由 repair 清空交接并恢复空闲（不另设工具内 stale 分支）；正常释放后再 acquire 是新路径，不复用显式接收许可。缓存中的 generation 只能用于比对，不能反写 writer。缺 writer 或缺锁且有既有记录不视为首次安装。
 
-准备定义的权限是 session holder 的 preparation scope，只能改已预览定义/准备记录。创建任务/实例时先完成准备释放与工作区处置，再在 acquire 动作中建立首次绑定；直接把准备权限扩成任务权限不合法。**例外（2026-12-02 盲审 #7）**：纯选用**已入库且工作树无未提交修改**的定义创建实例时，不要求本会话的准备记录——创建决定已由人确认确切版本/输入/步骤适用性（`--creation` 的 `definition_digest` 与当前文件一致），准备授权保护的是编辑定义的写权范围，不是选用；定义有未提交修改时仍走准备。
+准备定义的权限是 session holder 的 preparation scope，只能改已预览定义/准备记录。创建任务/实例时先完成准备释放与工作区处置；创建不再自动绑定（`bind` 是可选提示），直接把准备权限扩成任务权限不合法。**例外（2026-12-02 盲审 #7）**：纯选用**已入库且工作树无未提交修改**的定义创建实例时，不要求本会话的准备记录——创建决定已由人确认确切版本/输入/步骤适用性（`--creation` 的 `definition_digest` 与当前文件一致），准备授权保护的是编辑定义的写权范围，不是选用；定义有未提交修改时仍走准备。
 
 ### 4.3 同对象 WIP 与收工
 
@@ -401,9 +401,9 @@ writer 只保留兼容字段；state/generation/holder/handover/checkpoint/write
 
 ### 5.1 内嵌动作描述与幂等键
 
-本文 §11.3 中会写控制状态的具名动作，不论单记录还是跨记录，都在现有主记录的 action 字段先登记意图，不另建事务账本。单记录 task.transition 同样有 action.id；若阶段迁移只是已登记 task.archive/run.advance 等动作的内部步骤，则纳入该父 action 的 targets/steps 和后置核验，不递归建立第二个 action。纯查询/只读断言按本文 §11.3 直接返回结果，不写 action。主记录选择：写权/首次绑定/维护和实例首次创建用 writer，普通任务动作和归档用 task，已有实例推进/批量终止用 run，准备动作使用准备记录（准备记录首次创建同样由 writer 承载）。主记录在动作中途保持不变，不把进度复制/迁移到新记录；关联目标只记录 action.id 作为写入来源。一个未完成动作占有其目标控制字段，后续冲突动作先恢复，不并行覆盖意图。
+本文 §11.3 中会写控制状态的具名动作，不论单记录还是跨记录，都在现有主记录的 action 字段先登记意图，不另建事务账本。单记录 task.transition 同样有 action.id；若阶段迁移只是已登记 task.archive/run.advance 等动作的内部步骤，则纳入该父 action 的 targets/steps 和后置核验，不递归建立第二个 action。纯查询/只读断言按本文 §11.3 直接返回结果，不写 action。主记录选择：维护和实例首次创建用 writer；普通任务动作和归档用 task；普通任务创建意图在按请求身份隔离的会话侧车，已有实例推进/批量终止用 run，准备动作使用准备记录（准备记录首次创建同样由 writer 承载）。主记录在动作中途保持不变，不把进度复制/迁移到新记录；关联目标只记录 action.id 作为写入来源。一个未完成动作占有其目标控制字段，后续冲突动作先恢复，不并行覆盖意图。
 
-主记录的具体归属：baseline.apply、spec.update、task.curate、task.knowledge-dispose、task.retrospect、task.check、task.judge、review.launch、review.import、review.decide 与 task.attribute 均使用发起且获批的当前 task；spec.update 的其他任务引用同步是该主动作的窄目标，不在目标任务另开嵌套动作。初始化配置生成也走 baseline.apply，由同一初始化 task 负责；首次任务创建由 writer 承载 task.create，实例内创建由原 run.advance 的固定步骤承载。挂起复评使用当前写者有权触及的任务作为 task.reassess 主记录；维护修复/安装/退出均用 writer 的维护动作，损坏 writer 独立卸载仅按本文 §10.5 的既定例外，不为该例外伪造记录。
+主记录的具体归属：baseline.apply、spec.update、task.curate、task.knowledge-dispose、task.retrospect、task.check、task.judge、review.launch、review.import、review.decide 与 task.attribute 均使用发起且获批的当前 task；spec.update 的其他任务引用同步是该主动作的窄目标，不在目标任务另开嵌套动作。初始化配置生成也走 baseline.apply，由同一初始化 task 负责；普通任务创建由 task.create 动作承载（**显式 `--request-id`** 才按请求摘要幂等并经侧车续做；裸调用直接新建，不读共享意图），实例内创建由原 run.advance 的固定步骤承载。挂起复评使用当前写者有权触及的任务作为 task.reassess 主记录；维护修复/安装/退出均用 writer 的维护动作，损坏 writer 独立卸载仅按本文 §10.5 的既定例外，不为该例外伪造记录。
 
 所有单记录控制写入也采用意图、原子替换、write_mark 和后置核验，不另造较弱协议。多个动作组合时由一个父 action 固定全部 targets/steps，内部操作按对应固定处理器核后置，不覆盖尚未结束的主 action；不得为了完成同一动作在同一记录递归另开 action。spec/基线的编辑仍可由 AI 在授权内起草，实际已编辑内容作为当前前像/候选，入口的原子恢复承诺覆盖其正式成组应用和关联控制记录，不伪称拦截编辑器的每次键入。
 
@@ -477,7 +477,7 @@ repair 先只读汇总对象原文的安全片段、Git 锚点、引用图、写
 
 **独立接续资格（所有入口共用）**：task.run_id=null 时可作为普通任务候选；非空时先读取该实例的终态和必要任务映射。在途实例的任务只可由绑定该实例且 cursor.task_id 正确的会话推进，不得直接以 task 绑定选取。实例已异常结束时，只有 task.independent_resume 非空、其 decision 明确保留本任务、termination_action 对应实例已持久化的终止动作，且实例处置摘要与任务许可一致，才可在新会话独立接续；正常结束实例没有未完任务可借此恢复。未知、缺失、冲突或 closing 未完成只诊断/恢复，不当作独立任务。历史 run_id 保留，不因独立接续置空。
 
-首次绑定候选过滤、开工/恢复、本文 §5.2 的启动校验和 Check/Finish 都调用同一资格判断；它只授予选择当前对象的资格，仍须核暂停、依赖、批准与写权。合法保留任务后续完成不重开原实例；无许可直接选择在途任务输出 WF_BINDING_MISMATCH，记录事实未明输出 WF_HISTORY_UNRESOLVED。周期巡检按本文 §8.5 检查“非保留任务绕过实例独立执行”的历史非法组合。
+显式对象/创建身份候选过滤、开工/恢复、本文 §5.2 的启动校验和 Check/Finish 都调用同一资格判断；它只授予选择当前对象的资格，仍须核暂停、依赖、批准与写权。合法保留任务后续完成不重开原实例；无许可直接选择在途任务输出 WF_BINDING_MISMATCH，记录事实未明输出 WF_HISTORY_UNRESOLVED。周期巡检按本文 §8.5 检查“非保留任务绕过实例独立执行”的历史非法组合。任务记录枚举跳过损坏记录（由对应对象的诊断入口报告），创建判重与同名提示只扫活动区。
 
 ### 6.2 返工与挂起复评
 
@@ -809,7 +809,7 @@ attempts 每项为 `{number, rework_ref, round_ids, outcome}`；原 T 经返工 
 **K6 五类不可逆确认的唯一通道（登记，2026-11-21 七轮审查 P1-1；三轮修订 W2-1 改通道声明）**：确认由
 `wf authorize record --task <id> --file <决定.json>` 落档，写者是持写权会话（内容由人给）；
 入库形态为任务目录 `authorization-<action>.json`（脱敏副本，committed；原件留 runtime）。
-`authorize record` 覆盖四类动作：`delete`（删除数据）、`export`（外发内容）、
+`authorize record` 覆盖四类动作：`delete`（删除**无历史数据**的数据——`.wf/` 记录、用户数据、项目外路径；已跟踪源码文件的删除在 Git 中可恢复，由批准触碰面、Check 与归档草稿可见，不在此列）、`export`（外发内容）、
 `expand`（越出批准面的单点修改——`delivery_set` 据此把确认路径纳入本次交付）、
 `repo_rules`（环境级规则变更，清单由 `protocol/repo_rules.json` 声明）。
 **四类里只有 `expand` 不绑内容摘要，理由是时序而非强度**：`delete`/`repo_rules` 的确认在
@@ -822,6 +822,7 @@ attempts 每项为 `{number, rework_ref, round_ids, outcome}`；原 T 经返工 
 K6 第①类（提交/推送）不经 authorize record——**提交授权唯一通道是 finish 决定的
 `commit_grants`**（choice=commit 的授权条目在 stop/archive 归档守卫消费，见本文 §2.3）。
 决定文件必填 `choice=action`、`quote`（谁在什么范围确认了什么）与 `by=human:<来源>`+`source=user-declared`。
+**已被同一份提交授权精确覆盖的 `repo_rules` 路径与删除都不再单列**（`authorize.repo_rule_paths`/`delete_paths` 接收调用方实参 `granted`：预览用草稿条目、归档用决定里的 commit 条目、stop/abandon 用本次提交授权；四个入口共用，避免"预览过滤、执行拦截"的分叉）。
 覆盖判定 `covers()`：路径按确认里登记的模式可证包含；`repo_rules`/`delete` 另按**内容摘要绑定**
 （`content_digests` 记录确认时各具体文件的内容摘要，守卫比对当前内容——确认后再改即失效，
 需按新内容重新 record；任一端读不到即按未覆盖处理，不静默放行——删除类的例外见下句）。消费点：归档守卫
@@ -981,7 +982,7 @@ purge 另由人直调并确认数据丢失、备份位置和全部目标。应�
 | `WF_ASSET_DECISION` | needs_decision | 本地偏离/未知文件/分支来源待定 | 预览保留/恢复/合并等具体选择；不认领未知文件 |
 | `WF_COMMIT_NOT_AUTHORIZED` | blocked | 本次提交范围无授权 | 等人处理；不借维护确认执行提交 |
 | `WF_EXPORT_NOT_AUTHORIZED` | blocked | 审查外发缺确认（2026-11-22 三轮增：外发与提交是两件不可逆动作，各自有码） | 先 `authorize record` choice=export（task + materials）后重发；不以声明替代确认文件 |
-| `WF_DELETE_NOT_AUTHORIZED` | blocked | 删除缺确认（三轮三审增：K6 各类不可逆动作各自有码，不共用提交码） | 删除前 choice=delete 确认（绑定被删内容）后重入 |
+| `WF_DELETE_NOT_AUTHORIZED` | blocked | 无历史数据的删除（`.wf/` 记录/用户数据/项目外路径）缺确认；已跟踪源码删除不由本码拦截 | 删除前 choice=delete 确认（绑定被删内容）后重入 |
 | `WF_REPO_RULES_NOT_AUTHORIZED` | blocked | 环境级规则变更缺确认（同上分码） | choice=repo_rules 确认（内容绑定）后重入；确认后再改即失效 |
 | `WF_PERSISTENCE_FAILED` | blocked | 写入/移动/提交失败或结果不明 | 报命令、影响及读回/恢复出口；不盲重试 |
 | `WF_VERIFICATION_UNREADY` | blocked | 验证的来源/输入/命令不就绪 | 补真实来源/设施后重新解析；不以“定义可解析”替代就绪 |
@@ -1068,11 +1069,11 @@ once 步骤的完成判据仍是当前期次的 completed 回执与本次 gate �
 | 状态动作 | `task.create`、`task.transition`、`task.attribute` | 本文 §2、§3；创建规划/归属裁决及包含 entry_snapshot 的迁移后置 |
 | 状态动作 | `baseline.apply`、`spec.update`、`task.curate`、`task.knowledge-dispose`、`task.retrospect` | 本文 §3.4、§8.3、§8.4、§11.2；当前发起任务主记录，成组活文件/索引/窄引用更新或单任务策展/知识处置/复盘记录 |
 | 状态动作 | `task.check`、`review.launch`、`review.import`、`review.decide`、`task.reassess` | 本文 §3.5、§9、§6.2；检查结果/审查记录与导入槽位/归档或启动后的挂起复评 |
-| 状态动作 | `session.bind` | 本文 §1.4、§6.1；唯一绑定、资格及必要首次所有权事实 |
+| 状态动作 | `session.bind` | 本文 §1.4、§6.1；可选提示（不构成所有权或写许可） |
 | 状态动作 | `task.pause`、`session.stop` | 本文 §4.3；实际 WIP、暂停与释放 |
 | 状态动作 | `writer.release` | 本文 §4.2；只清诊断记录，不设所有权/代次门禁 |
 | 状态动作 | `definition.prepare` | 本文 §7.2；限定准备授权、准备记录与定义落盘结果 |
-| 状态动作 | `run.create`（writer 主记录）、`run.advance`、`run.pause`、`run.resume`、`run.finish`、`run.terminate`；`definition.prepare`；`task.rework`、`task.replace`、`dependency.change` | 本文 §7.2、§7.3、§7.4、§6.1–§6.3、§2.2；创建与推进、暂停/恢复、终态、返工/替换/建删边 |
+| 状态动作 | `run.create`（会话侧车，按 `creation_digest` 隔离）、`run.advance`、`run.pause`、`run.resume`、`run.finish`、`run.terminate`；`definition.prepare`；`task.rework`、`task.replace`、`dependency.change` | 本文 §7.2、§7.3、§7.4、§6.1–§6.3、§2.2；创建与推进、暂停/恢复、终态、返工/替换/建删边 |
 | 状态动作 | `task.archive` | 本文 §5.3；碰撞预检、移动及提交后只读事实 |
 | 状态动作 | `dependency.change`、`task.rework`、`task.replace`、`task.abandon` | 本文 §6；完整候选图、来源和改动处置 |
 | 状态动作 | `asset.apply`、`repair.apply`、`uninstall.apply` | 本文 §5.4、§10；安装/升级投放或受控修复/退出；损坏 writer 卸载仅适用既有例外 |

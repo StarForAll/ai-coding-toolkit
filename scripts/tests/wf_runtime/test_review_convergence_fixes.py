@@ -78,8 +78,12 @@ class ConvergenceSourceContractTest(unittest.TestCase):
         self.assertIn("unattributed_new_digests", source)
         self.assertIn("known_digests.get(path)", source)
 
-    def test_archive_pending_stays_bindable(self):
-        self.assertIn("archive is not persisted yet", self._source("tasks.py"))
+    def test_task_new_does_not_block_on_another_archive(self):
+        # 2026-12-07：创建入口按请求身份隔离，不再读共享 project 绑定；
+        # 另一个对象的归档未持久化不阻断新对象创建（归档自己可独立续做）。
+        source = self._source("tasks.py")
+        self.assertNotIn("archive is not persisted yet", source)
+        self.assertIn("CREATE_SESSION_KEY", source)
         self.assertIn("task.archive", self._source("cli.py"))
 
     def test_direct_approve_drops_the_mechanical_entry(self):

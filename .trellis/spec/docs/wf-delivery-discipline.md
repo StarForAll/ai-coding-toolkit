@@ -1541,3 +1541,32 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：PID 消失就直接删标记/当空闲。Correct：保留标记并报 `maintenance_pending`，由人续做或终止。
 - Wrong：维护成功继续递增 `generation`/写 `checkpoint`。Correct：只写 journal 回执，旧字段只读。
 - Wrong：uninstall 无条件删 `.wf-lock`。Correct：确认无活动标记且当前持锁才删，失败保留并报告。
+
+## 24. 创建入口身份与收工摘要（2026-12-07，`12-07-wf-controlflow-convergence`）
+
+**Trigger**：修改 `task-new`/`run create`/`definition prepare` 的对象身份、创建步骤、绑定写入，或 `archive --draft` 的人签呈现面。
+
+**Contract**：
+
+- `task-new` 的请求身份 = `H("wf-task-create-v1", {kind,title,template,request_id})`；幂等扫描活动任务的 `task.creation.request_digest`，命中即返回已有任务（`facts.resumed=true`）并清掉残留 `pending_action`。`--request-id` 显式区分同标题的第二个任务。
+- `run create` 的意图键 = `run-create:<creation_digest>`；重复判据扫 `iter_runs` 的 `creation_decision.creation_digest`（在途 → `WF_TARGET_COLLISION`）。不再读 `project` 侧车的 `pending_action`，也不再写 `.wf/session-bindings/project.json`。
+- `definition prepare` 的键 = `definition:<workflow_id>`；`_preparation_problems` 不再按 `session_key` 拒绝（人签授权、范围摘要、定义覆盖与校验通过仍是硬条件）。
+- 创建步骤只剩 `create_dir`/`write_record`（`task-new`）与 `write_snapshot`/`write_run`（`run create`）；`bind` 不是创建步骤，`bind --task/--run` 只写提示。
+- 创建回显的 `facts.binding` 是合成提示（`authoritative:false`/`synthetic:true`），`facts.instance_id` 仅审计、不持久化。
+- `spec.record_read` 无 key 时返回 `{written:false, reason:"no task key"}`；`spec --file/--files/--files-from` 无 `--task` 时 `facts.receipt=not_recorded`，不写 `None.json`。
+- `archive --draft` 增 `facts.summary`（从同一 facts 渲染）；`wf-finish` 只原样呈现，不再手工列 15 项。
+- `review-accept-unknown --draft` 预填 `round/slot/report_digest`；`review-launch` 缺 `--implementation-cli` 时复用同任务上一轮值（`facts.implementation_cli_source=declared|reused`）。
+
+**必测断言**：
+
+- `test_controlflow_convergence.py`：`CREATION_STEPS`/`RUN_STEPS` 无 `bind`、`_new_binding` 已删、`creation` 在 `TASK_OWNED_FIELDS`、按 key 隔离的 pending 意图、无 key 不写 spec 侧车、`archive_draft_summary` 关键行、accept-unknown 草稿摘要、implementation_cli 复用。
+- `test_review_convergence_fixes.py`：`task-new` 不再因另一个对象归档未持久化而阻断（源码契约断言改为请求身份存在）。
+- `test_explicit_object.py` / `test_binding_pointer.py` / `test_run_create.py` / `test_archive_from_draft.py` 保持通过。
+- 端到端：`f1_ordinary`、`p5_v1`、`r7r15_tests` 全流程 GATE-OK。
+
+**Wrong vs Correct**：
+
+- Wrong：`task-new`/`run create` 用固定 `project` 键读/写 `pending_action` 与绑定。Correct：按请求身份/`creation_digest` 隔离，创建后不写共享绑定。
+- Wrong：`spec --file` 无 `--task` 时静默写 `None.json`，Check 读不到回执。Correct：`receipt=not_recorded` + 带 `--task` 的出口。
+- Wrong：`wf-finish` 手工从 JSON 抄 15 项事实。Correct：`archive --draft` 的 `facts.summary` 原样呈现。
+- Wrong：删除 `writer.maintenance_acquire` 等维护辅助（`scripts/wf-dev-deploy.py` 仍消费）。Correct：只删确认零调用、且无测试/工具消费者的函数。

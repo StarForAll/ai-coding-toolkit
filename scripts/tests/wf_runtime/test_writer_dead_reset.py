@@ -26,7 +26,7 @@ from wflib import lock, writer  # noqa: E402
 class StatParsingSingleSourceTest(unittest.TestCase):
     """`/proc/<pid>/stat` 解析只有一处（2026-12-01 r1 审查 R1-01）。
 
-    授予端（`session.Probe.stat_of`）与探测端（`lock.proc_state`）必须读同一个字段：
+    授予端（`lock.stat_record`）与探测端（`lock.proc_state`）必须读同一个字段：
     comm 可含空格与括号（`prctl(PR_SET_NAME)` 允许），整行按空白切分会把第 22 字段错位，
     活持有者被判成 PID 复用。
     """
@@ -42,11 +42,9 @@ class StatParsingSingleSourceTest(unittest.TestCase):
         self.assertEqual(lock.stat_fields(closed)["comm"], "a)b")
         self.assertEqual(lock.stat_fields(closed)["start"], "20")
 
-    def test_proc_state_and_probe_agree_on_live_pid(self):
-        from wflib import session as session_mod
-
+    def test_proc_state_and_stat_record_agree_on_live_pid(self):
         pid = os.getpid()
-        self.assertEqual(lock.proc_state(pid)[1], session_mod.Probe().stat_of(pid)["start"])
+        self.assertEqual(lock.proc_state(pid)[1], lock.stat_record(pid)["start"])
 
     def test_short_stat_line_is_unknown(self):
         self.assertEqual(lock.proc_state(os.getpid())[0], "running")

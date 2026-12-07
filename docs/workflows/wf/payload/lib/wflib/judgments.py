@@ -116,11 +116,9 @@ def cumulative_facts(ctx, task):
     from . import scale as scale_mod
 
     current = scale_mod.changes_since(ctx, task)
-    historical = scale_mod.history_max([item for _directory, item in _iter_all_tasks(ctx)])
-    described = scale_mod.describe(current, historical)
+    described = scale_mod.describe(current)
     return {"since_last_authorized": current.get("net") if current.get("available") else None,
             "files": current.get("files"), "new_files": current.get("new_files"),
-            "historical_max": historical, "exceeds_history": described["exceeds_history"],
             "line": described["line"], "available": current.get("available", False),
             "reason": current.get("reason")}
 
@@ -165,14 +163,6 @@ def _anchor_part_names(ctx, task):
         return sorted(check_mod.anchor_parts(ctx, task))
     except Exception:
         return None
-
-
-def _iter_all_tasks(ctx):
-    from . import tasks as tasks_mod
-
-    return tasks_mod.iter_tasks(ctx.root)
-
-
 
 
 def pending_escalations(task):

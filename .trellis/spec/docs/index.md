@@ -29,6 +29,9 @@ Use this document for:
   会话意图只走侧车、框架缺陷处置、删死码前须全域 grep、删机制时同步重写测试契约；
   §18 记「归档/实例归属的四轮收口契约」——`iter_runs` 的 `(record, path)`、run.create 定义+输入判重、
   归档记录重试只提交记录组、preexisting 两档提交口径、草稿 task 归属与必测断言。
+  §24 记「创建入口身份与收工摘要」——`task-new`/`run create`/`definition prepare` 的请求身份隔离、
+  创建不写共享绑定、`spec` 无 key 不留痕、`archive --draft` 的 `facts.summary`、`--draft` 预填与
+  `implementation_cli` 复用。
 - [wf Design Revision Gate](./wf-design-revision-gate.md)：改机制稿/设计稿的审批闸门。
 
 ---

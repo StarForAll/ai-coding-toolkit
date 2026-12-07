@@ -37,33 +37,15 @@ user-invoked: true
    `repair_scope` 的读法见 `wf-repair-loop`；`unverifiable` 未放行时按 `wf-review-accept-unknown`
    找人裁（先呈现事实、再由人写 quote）。不要用 `archive` 试探（完整理由见 `wf-repair-loop`「不要试归档探路」）；
    本 skill 只呈现事实，不宣告结论。
-1. 呈现给人：Check 结果与锚点、验收逐项结论、未核实项、复杂任务的审查结论（含每轮 `launch_scope` 的
-   `selected/total/narrowed` 与判定 `scope.unselected`；发起前的人外发确认——choice=export——见
-   `wf-continue`「复杂任务审查」）、材料身份状态（`review-status` facts 的 `materials.state`
-   与判定 facts 的 `materials_state`：非 `fixed` 的 pass 按弱证据对待——结论有效、证据强度如实报）、
-   知识处置状态、待提交路径、`archive --draft` 的 `preexisting_in_scope`（开工前已存在的面内未提交路径：
-   单独标来源，不把它说成本次交付；内容已变的路径（含本任务修复）默认进 commits，人的原改动
-   会一并提交（文件粒度不可拆，授权里说明）；内容未变只作 `preexisting_suggested_entry`，
-   要接手须显式 `--include-preexisting` 或把建议条目加入 `commits`）、`spec_stale`（已读但过期/extracted 的 spec：逐条说影响，
-   由人决定是否收工）、草稿的 `verification_inputs`（已声明验证输入中、缺失或不在工作树的（`verification_inputs.missing`，验证可能回退默认样本）：
-> （照 `finish` 回显抄）
-
-已声明验证输入中、不随本次提交的部分：从提交检出后相关验证可能失败——接手要把路径纳入批准触碰面与提交授权，不接手也可归档但别宣称交付提交可复现该绿）与 `debug_repeat`（同一验证项反复失败越过诊断阈值：只作诊断提醒，是否复盘由人/AI 判断）`deferred_suggestions`（主会话复核未核实的非阻塞建议：
-   逐条列出 round/slot/finding_id，由人决定是否接受为遗留，并把接受/拒绝的结论写进 finish 决定的 reason——
-   该清单没有独立决定字段，reason 是它的落点），以及当前生效的放行清单
-   （`unknown_acceptances`，归档回显会再列一次）、**K6 不可逆确认项**（收工/归档的只读预览里 `irreversible`：命中的规则文件、删除路径与缺的 `authorize record`——缺删除/规则确认会被 `WF_DELETE_NOT_AUTHORIZED`/`WF_REPO_RULES_NOT_AUTHORIZED` 拦；确认文件结构拿不准先取 `authorize record` 的只读骨架（`--draft`））、**审查降级事实**（同投影的 `review_degraded`：本轮若是人签接受的单 reviewer 留痕降级，单列说明并附接受记录摘要，人基于降级事实决定是否收工）。若 `judgments show` 有 `[vendor]` 框架自有改动，
-   单列说明它不计交付/审查/业务提交；归属确认记录（kind=框架改动）按 `wf-continue` 的 vendor 段；
-   本任务声称修框架时按 `wf-continue` 的 vendor 段定去向（回源仓库立项/另开任务/保持现场），
-   不在收尾里吞掉，也不混入业务提交。
-2. 人确认后，先用 `archive` 的只读草稿入口取决定文件草稿（入口按当前待提交路径生成、只打印不落盘；旗标见 `wf help archive`）。
-   草稿可原样保存为 JSON，用 `archive --from-draft <草稿> --quote <人的原话> --source human:<来源>` 转录
-   （时刻/理由由入口填，摘要与路径不手抄；`--source` 是必填）；也可以按草稿写成决定文件。
-   高频路径可直接 `archive --commit-delivery --quote <原话> --source human:<来源> --seen-paths <人看过的路径>`（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（直连通道也接受，会一并提交原有改动，授权里说明）。
-   按草稿把「finish 调用证据 + 按精确路径的提交授权」写成决定文件（授权来自人给出的确认内容；你按该内容
-   转录，路径取草稿，不代人选范围）：
-   决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）；内容上要包含
-   「finish 调用（已了解结果与未核实项）」与「按精确路径的提交授权」两部分。
-3. `archive --task <id> --decision <decision.json>`。
+1. **先跑 `archive --draft --out <任务目录内的草稿文件>`，把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**实际提交路径**/开工前已存在路径/验证输入缺口/K6 缺确认/审查降级/归档前缺项/spec 过期/未核实建议/记录 ignore。你只补两类东西：
+   - 需要人判断的一句话：影响面、规模、缺口、未核实项（见上节四件事）；
+   - `facts.summary` 没覆盖、但人必须知道的残余风险（例如 `deferred_suggestions` 的逐条 round/slot/finding_id 与你的接受/拒绝建议）。
+   不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。
+2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --draft --from-draft <刚才展示的草稿文件> --quote <人的原话> --source human:<来源>`——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 仍会被逐项拒绝，不替人作决定。若工作区在展示后又变了，入口会按那份旧草稿提交并在回显里如实报告，不会用新清单冒用人的授权。
+   `--source` 是必填；`--quote` 是人的原话，不是 AI 代写。
+   高频路径也可直接 `archive --commit-delivery --quote <原话> --source human:<来源> --seen-paths <人看过的路径>`（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
+   决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。
+3. 归档完成后核对回显：提交 SHA、归档路径、写权事实（已退役，只作诊断）。
 4. 正常归档持久化成功后，入口自动完成记录处置（对象已到合法终态）；`write_release` 只作事实，会话写权已退役，没有释放动作可做，也不影响已完成的归档。
 
 ## 框架缺陷不是完成

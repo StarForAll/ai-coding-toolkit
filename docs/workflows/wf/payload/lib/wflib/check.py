@@ -572,6 +572,11 @@ def resolve_verifications(ctx, task, point):
         ready, reason = _argv_ready(ctx.root, invocation, cwd)
         if not ready:
             problems.append({"verification_id": verification.get("id"), "reason": reason})
+            continue
+        # 声明的本地输入在本验证**消费时点**才核：缺失/目录/不可读都只影响依赖它的这一项，
+        # 不再笼统"等 Check 才发现"或只出提示（设计稿 §1.1：机制算事实，AI 判断影响）。
+        for item in declared_input_problems(ctx, verification):
+            problems.append(dict(item, verification_id=verification.get("id")))
     return problems
 
 
@@ -1082,8 +1087,37 @@ def _safe_log_name(verification_id):
     return safe
 
 
+def declared_input_problems(ctx, verification):
+    """该验证**声明**的本地输入在当前时刻是否可读（缺失/目录/不可读）。
+
+    执行前与实际消费时共用这一个判据（设计稿 §1.1：机制算事实，AI 判断影响）。缺失输入
+    只影响依赖它的这一项验证：脚本退回默认样本或跳过用例仍可能 exit 0，不能据此报绿。
+    """
+    problems = []
+    for ref in verification.get("input_refs") or []:
+        if not isinstance(ref, dict) or ref.get("from") != "project":
+            continue
+        rel = ref.get("path")
+        if not isinstance(rel, str) or not rel.strip():
+            continue
+        absolute = rel if os.path.isabs(rel) else join(ctx.root, rel)
+        if os.path.isdir(absolute):
+            problems.append({"reason": f"declared input is a directory: {rel}", "path": rel})
+        elif not os.path.exists(absolute):
+            problems.append({"reason": f"declared input missing: {rel}", "path": rel})
+        elif not os.access(absolute, os.R_OK):
+            problems.append({"reason": f"declared input not readable: {rel}", "path": rel})
+    return problems
+
+
 def _run_argv(ctx, task, verification, log_dir):
     invocation = verification.get("invocation") or {}
+    _input_gaps = []
+    _inputs = declared_input_problems(ctx, verification)
+    if _inputs:
+        # 降级可见而不是换错数据：验证结果仍落盘（脚本退回默认样本/跳过用例时的 exit 0 是
+        # 事实），但输入缺口写进 `inputs`，Check 发布端据此不给 pass 结论。
+        _input_gaps = _inputs
     argv = list(invocation.get("argv") or [])
     cwd = verification.get("cwd") or "."
     workdir = ctx.root if cwd == "." else join(ctx.root, cwd)
@@ -1158,6 +1192,9 @@ def _run_argv(ctx, task, verification, log_dir):
         "log_digest": log["digest"],
         "log_bytes": log["bytes"],
         "log_truncated": log["truncated"],
+        # 声明输入缺口：脚本退回默认样本/跳过用例时的 exit 0 是事实，但这次验证的结论
+        # 建立在不完整输入上——发布端据此不给 pass。
+        **({"input_problems": _input_gaps} if _input_gaps else {}),
     }
 
 
@@ -1473,6 +1510,11 @@ def _ai_external_problem(decision, item, task, ctx, content_digest):
             reasons.append(f"v:{vid} latest matching run is {latest.get('status')}; "
                            "re-run after resolving the failure")
             continue
+        if latest.get("input_problems"):
+            # 声明输入缺失时脚本可能退回默认样本仍 exit 0：这次运行不构成对本次内容的证据。
+            reasons.append(f"v:{vid} latest matching run ran with missing declared inputs: "
+                           + "; ".join(str(item.get("reason")) for item in latest["input_problems"]))
+            continue
         return None
     if reasons:
         return "; ".join(dict.fromkeys(reasons))
@@ -1580,6 +1622,9 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
             statuses = [command["status"] for command in relevant]
             if not relevant:
                 conclusion = "pending"
+            elif any(command.get("input_problems") for command in relevant):
+                # 声明输入缺失：即使命令 exit 0 也不支撑该验收项。
+                conclusion = "failed"
             elif any(status in ("failed", "not_run") for status in statuses):
                 conclusion = "failed" if "failed" in statuses else "pending"
             else:
@@ -2492,7 +2537,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                 for item in (coverage.get("missing_curation") or [])}
                                | {item.get("path") if isinstance(item, dict) else str(item)
                                   for item in (coverage.get("path_problems") or [])})
-        exits = ["对未读全的 spec 先 `spec --file <路径>` 读全（读全后机制自动登记策展；"
+        exits = [f"对未读全的 spec 先 `spec --file <路径> --task {task.get('id')}` 读全"
+                 "（带 --task 才写本任务读取回执；读全后机制自动登记策展；"
                  "`--none` 不覆盖机制算出的命中）",
                  "元数据损坏：按 facts 修正对应 spec 后重入 Check（到期天数不可用只作提示，不阻断）",
                  "已读的过期/extracted 规则不阻断 Check：依赖它就先核实（spec-update），"
@@ -3278,7 +3324,7 @@ def run_single_verification(ctx, task, verification_id):
     runs = [item for item in execution.get("verification_runs") or [] if isinstance(item, dict)]
     entry = {key: command.get(key) for key in
              ("verification_id", "verification_digest", "invocation", "cwd", "exit_code",
-              "status", "started_at", "ended_at", "log", "evidence_ref")}
+              "status", "started_at", "ended_at", "log", "evidence_ref", "input_problems")}
     entry["at"] = run_at
     # 记录本次运行对应的**内容摘要**：作为运行事实供审计与 check 命令身份核对。
     # 2026-12-02 二次审查 a2：Check **不再**复用该运行作正式证据——锚点只覆盖交付/
@@ -3480,7 +3526,11 @@ def run_check_finish(ctx, task, state, commands):
     # ⑤ 写结果与指纹（锚点在 ② 之前固定，扫描前后不一致即不判 pass）
     acceptance_results = _acceptance_results(ctx, task, commands, decisions, anchor,
                                              (state.get("parts") or {}).get("content_digest"))
-    failed_commands = [command for command in commands if command["status"] in ("failed", "not_run")]
+    # 声明输入缺失的验证：脚本退回默认样本/跳过用例仍可能 exit 0，但那不是对**本次交付**
+    # 的验证——按未通过处理（事实仍完整落盘，见 command.input_problems）。
+    failed_commands = [command for command in commands
+                       if command["status"] in ("failed", "not_run")
+                       or command.get("input_problems")]
     acceptance_failed = [item for item in acceptance_results if item["conclusion"] != "passed"]
     review_mode = (internal_review or {}).get("mode") if isinstance(internal_review, dict) else None
     if review_mode == "not_required":

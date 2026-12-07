@@ -53,14 +53,15 @@ rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "V1 绑定用�
                      "--template", f"{F}/.wf/templates/task", "--json"])
 task_id = (payload or {}).get("facts", {}).get("task_id")
 inst = (payload or {}).get("facts", {}).get("instance_id")
-rec("task-new 一次完成首次绑定+创建", "pass 且回显 instance_id",
-    f"task={task_id} inst={inst}", rc == 0 and bool(inst))
+# 2026-12-07：创建不再写共享绑定，也不回显随机 instance_id；断言改为"创建成功且返回任务 id"。
+rec("task-new 创建任务", "pass 且返回任务 id",
+    f"task={task_id}", rc == 0 and bool(task_id))
 
 rc, payload, _ = wf(["enable", "--json"])
 rec("重复调用 enable", "pass（不重复绑定、不新建绑定）", (payload or {}).get("code"), rc == 0)
 
-rc, payload, _ = wf(["status", "--json"], instance=inst)
-rec("同一身份+同一实例标识（压缩后恢复）", "position.task_id 指向原任务",
+rc, payload, _ = wf(["status", "--json"])
+rec("同一身份后续状态（压缩后恢复）", "position.task_id 指向原任务",
     f"task_id={(payload or {}).get('position', {}).get('task_id')}",
     (payload or {}).get("position", {}).get("task_id") == task_id)
 

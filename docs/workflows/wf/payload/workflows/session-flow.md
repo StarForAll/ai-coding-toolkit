@@ -13,9 +13,9 @@
 
 ### control.session.bind [record · repeatable]
 
-- 时点：首次绑定动作结束
-- enforcement: `wflib/cli.py::cmd_bind`（绑定写入成组完成）
-- 动作：空闲态下新会话对既有就绪对象的首次绑定；建立会话实例标识。
+- 时点：显式 `bind` 动作结束（可选提示，不是创建前置）
+- enforcement: `wflib/cli.py::cmd_bind`（只写 `last-object` 提示）
+- 动作：把“最近对象”提示指向指定对象；不建立写入许可，也不是创建前置。
 - 出口：绑定只是指针；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。
 
 ### control.task.reassess [record · repeatable]
