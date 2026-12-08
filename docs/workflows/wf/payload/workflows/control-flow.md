@@ -84,6 +84,10 @@
   提交前把另一个在途任务的**同一路径**待交付情况作为 `touch_overlap` 事实回显；不阻断归档，
   也不把单边越面写入当成冲突（那是对方 Check 的职责）。其他受控 wf 任务的提交只作
   `other_task_commits` 事实，不按外部提交逐条取证。
+  **同一文件、双方都在途**（都没有未处置的 `stop --keep` 登记）时同样只作事实：先归档方按自己的
+  交付集提交整文件，后归档方在 `task.work-satisfied` 以 `committed_by_other_task` 通过，Check 的
+  `other_task_commits` 列出对方提交与路径；不因文件相交阻断任何一方。只有对方显式 `stop --keep`
+  登记的路径（d 档）才要求先表态（排除/对方处置/人裁）。
 - 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`；触碰面相交按 `touch_overlap` 事实由人/AI 判断。
 
 ### control.task.abandon [record · repeatable]

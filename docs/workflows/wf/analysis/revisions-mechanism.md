@@ -452,3 +452,22 @@
   改成按 facts 走（形状错误改字段 / 缺基线补自举）。
 - **P6 实现稿仍把写权/代次写成门禁**：`require_held` 只返回诊断视图，改准；`help definition` 的"准备代次"改为"准备范围"。
 - **P7 `definition prepare`/`run create` 的位置报 `scope=maintenance`**：改为 `project`（维护面另有定义）。
+
+### 2026-12-08 追加二十一（同一文件、双方活跃不阻断；work-satisfied 认受控提交）
+
+- **输入**：人裁两条——① 任务只关注自己关联的文件，和别的在途任务文件相交不阻断，只让相关任务知道改了哪些文件；
+  ② 对方 `stop --keep` 之后，本任务不能不经表态就把这些路径提交走。① 的“同一文件、双方都在途”此前只剩一个
+  真实拦截点：A 先归档提交整文件后，B 的交付集里不再有这条未提交路径，`task.work-satisfied` 报“没有交付物”
+  （`WF_CHECK_FAILED`），B 被迫走 `--reuse` 或改 Plan——这不是机制该管的语义判断，属于并行推进被误当缺失。
+- **机制改动**：`tasks.work_satisfied_fact` 增加 `_controlled_commit_artifacts`：其他受控 wf 任务带
+  `wf-task: <其他任务>` trailer、且触及本任务批准触碰面的提交，作为可观察成果放行
+  （`mode=committed_by_other_task`，facts 带 `paths` 与逐条 `{commit, paths, task}`）。事实源与 Check 的
+  `other_task_commits` 同一处（`scope.external_changes`），不新增判据；无 trailer 的外部提交、面外路径的提交
+  仍按原判据拒绝（外部变更核对不被这条放宽）。
+- **边界（未改）**：d 档（对方 `stop --keep` 写入未处置 `handoff.wip`）仍是“先表态”的门——排除/对方处置/人裁；
+  它按声明而不是按文件相交触发，与本次放宽不冲突。归档的 `touch_overlap`/`shared_paths` 仍只作事实。
+- **文档同批**：`task-flow` 的 `task.work-satisfied`、`control-flow` 的归档段、`wf-continue` 的并行写冲突、
+  `wf-start` 的精确路径指引、`quick-reference` 的并行行；设计稿 §4.2 工作区边界与 §5.7 Check 段、
+  机制稿 §3.5 的 Check 范围核对与 §11.2 的 `task.work-satisfied` 行。均按“AI 指引 + 事实”写，不新增层级/skill。
+- **验证**：新增 `scripts/tests/wf_runtime/test_work_satisfied_controlled.py`（受控提交放行、无 trailer 拒绝、
+  面外受控提交拒绝 3 例）。发行树不手改、版本不随本轮 bump（README 目标版本仍由人发起）。

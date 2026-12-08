@@ -22,7 +22,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | c0174f930cf94ef63406b0a4f37e580b71d0fdb245915752fc6abb3180340f9b |
+| wf-framework-design.md | 887da4fa03333c4d382ec06750a70fb0310409cc0ff1eaf681021c010ef635e7 |
 | wf-framework-charter.md | 099176acf7806a5ab0225f7391d3a6856859f59a53a4d30ac0a0f55c29231899 |
 | wf-framework-design.index.md | 53a77a2f0f7cb8afc23f03f77a32b473f53f65707c30aac8d2ffc15013b4ba56 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -313,7 +313,7 @@ plan.tdd=true 且对象为可执行行为变更时，tdd_evidence 保存 `{asser
 
 保存协议与计算有效性：Check 入口在同一次原子动作内、写入新 check 结果前，将旧 check 记录移入 task.check_history（按 check.id 定位，不删不改历史条目），failed/not_run/中断的记录与带 invalidation 的失效 pass 一并完整保留。当前锚点核对仍用 check；复盘触发计数与触发重建从 check_history 读取 failed 最终结果条目，并按本文 §1.3 的双源合并口径并入 execution.debug_declarations 条目 counted。计算有效性为：当前 anchor 与检查保存值一致，逐项必要检查通过，两轴通过，且无已知外部影响或未决项。失效的旧 pass 保留原结果并给 invalidation 的事实，派生有效性为 false，历史证据留在 check_history；不删除历史结果或把文件还在当有效。框架规则集改变须核兼容声明，影响门禁的项重跑。修复后的验证形成新 check.id，旧记录已按上述协议入 check_history，旧审查不自动沿用。check_history 是任务记录自身字段，不新增独立生命周期账本，周期巡检/统计不单独消费它。
 
-**Check 范围核对（唯一定义）**：核对由三部分构成：候选路径分类、外部变更核对与治理面声明核对；结果都随 check 记录保存。**其他受控 wf 任务的提交不是外部提交**：带 `wf-task: <其他任务>` trailer 且触及本任务触碰面的提交只进 `other_task_commits` 事实，不要求逐条 `diff_digest`/验证/人签；无 trailer 的外部提交仍按原核对。归档提交前另核另一个在途任务是否也把**同一路径**列为待交付；结果只作 `touch_overlap` 事实回显，不阻断归档，归属由 AI/人按事实判断。
+**Check 范围核对（唯一定义）**：核对由三部分构成：候选路径分类、外部变更核对与治理面声明核对；结果都随 check 记录保存。**其他受控 wf 任务的提交不是外部提交**：带 `wf-task: <其他任务>` trailer 且触及本任务触碰面的提交只进 `other_task_commits` 事实，不要求逐条 `diff_digest`/验证/人签；无 trailer 的外部提交仍按原核对。归档提交前另核另一个在途任务是否也把**同一路径**列为待交付；结果只作 `touch_overlap` 事实回显，不阻断归档，归属由 AI/人按事实判断。同一文件、双方都在途且均无未处置 `stop --keep` 登记时，先归档方提交整文件、后归档方以 `committed_by_other_task` 过 `task.work-satisfied`（事实含提交与路径），不因文件相交阻断任何一方；只有对方显式登记未处置 WIP（`handoff.wip`）才要求先表态。
 
 **候选路径分类**：候选路径集合＝本文 §3.3 ¶2 的当前未提交路径全集（工作树与索引相对 HEAD 的并集，含未跟踪拟交付文件，扣除明确忽略项）∪ 本任务标记提交、归属裁决与继承所得的已提交触碰路径（含改名两端与删除路径）；批准面＝当前批准 entry_snapshot.touch_paths。最终触碰集合（本文 §3.3）是本集合中归属本任务的部分，归属仍按本文 §3.3 判定。逐路径按下述顺序分类（先命中者生效、每条路径恰好落入一类；次序与本文 §3.3 的既有核对一致——先判归属与特殊组，再判是否落在批准面内，不能用 glob 命中代替归属判定）：a) 属未结维护组（本文 §4.5 登记的精确路径组）→ 保留：不阻塞、不纳入本任务提交组、不得被本任务重分类，提交与其他处置按本文 §4.5；b) 属固定职责控制记录（成员范围见设计稿 §4.2 工作区边界段：本任务的规划/控制记录、其他在途任务的 `.wf/tasks/<dir>/` 记录（该目录 task.json 可解析出任务 id）、当前实例/绑定/写权记录及本次依赖动作的关联控制记录；分类口径见本文 §4.4）→ 不阻塞，单列为待提交控制组；其他任务的记录只归该任务提交，不进入本任务交付面；c) 不属于本任务、且不与批准触碰面相交的未提交改动（含其他任务与外来改动）按**开工快照**分两面：**开工前已存在**（∈ `entry_snapshot.preexisting_uncommitted`）→ 默认忽略（2026-12-02 人裁）：不阻断开工/Check，作为 `ignored_foreign` 事实报告，不进入交付面、内容指纹、审查材料与提交面；**开工后新出现**（∉ 该集合，含旧记录缺字段的 fail-closed）→ 不能证明与任务无关，Check 只把它作为 `unattributed_new` 事实回显（2026-12-05 收敛：不阻断、不判陈旧），要交付须扩面（自己的活）或人签排除/实际处置（别人的活）。只有人明确要求处置时才把声明落成**摘要绑定的排除记录**（`task.execution.workspace_exclusions`：路径、记录时的 exists 与内容摘要、理由与人的确认），分类时只把摘要仍匹配的路径移入 x 档；x 档同样不进交付面、内容指纹、审查材料与提交面，也不解除换对象/实例下一任务/升级的工作区边界；被排除路径内容一变即失配、回到 c 档（仍按"忽略"处理，报告可见；排除不是永久豁免）。排除声明只接受具体路径（不接受 glob），声明人须按乙口径给出 `by=human:<来源>`/`at`/`quote`/`source`；路径不在 c 档时整批拒绝、零写入。**执行期间新出现的路径不属于本项**：Check 定稿段与准备段按同一 `new_since_start` 判据复核（含开工前已存在、但检查期间内容变化的面外路径），命中只作 `unattributed_new_during_check` 事实并回显（不判陈旧）；再入开工前先按上一快照复核 `new_since_start` 并处置（不得靠重拍快照洗成既有状态）；归档不另设阻断（无关外来按设计稿 §4.2 默认忽略，提交入口只提交本任务待交付集合，不捎带；2026-12-02 六轮审查 b2 的边界）；d) 归属语义存疑 → `WF_SCOPE_UNRESOLVED` 交人裁决（阻断）；e) 归属本任务（标记提交、归属裁决、替换继承或当前明确归属）且命中批准触碰面 → 范围内；f) 归属本任务但不在批准触碰面（已提交或未提交，含改名新端与旧端、删除路径）→ 确定性越界，输出 `WF_SCOPE_VIOLATION` 阻断，出口是回 Plan 扩范围或经人确认必要变更后重新批准，不自动扩 glob、不追认提交。
 
@@ -1018,7 +1018,7 @@ task.due 取 before_execute/before_check/before_archive/after_archive，表示�
 |---|---|---|---|
 | `task.plan-approved` | once / all | before_execute / 当前规划 | 当前规划文件/机读块与批准一致；Decision 及快照 |
 | `task.spec-loaded` | repeatable / all | before_execute / 显式对象 + 当前所需 spec 集合及哈希 | 全文已读；本次完整读取事实，不能借旧会话回执放行 |
-| `task.work-satisfied` | once / all | before_check / 当前规划 + 当前交付指纹 | 规划要求及必需用户动作满足；实际产物、动作结果/人判引用；纯调查也须有可观察成果 |
+| `task.work-satisfied` | once / all | before_check / 当前规划 + 当前交付指纹 | 规划要求及必需用户动作满足；实际产物、动作结果/人判引用；纯调查也须有可观察成果；其他受控任务提交到本任务批准触碰面的路径同样算可观察成果（`committed_by_other_task`，只作事实、不阻断） |
 | `task.check-passed` | repeatable / all | before_archive / 当前检查 | 必要验证与内部双轴均通过，检查对象有效；check 记录 |
 | `task.tdd-verified` | repeatable / tdd | before_archive / 当前检查 | 开关开启时核红绿证据；文档等对象核已批准的适用性与独立可观察验证，不人为造红命令 |
 | `task.review-passed` | repeatable / complex | before_archive / 当前检查 | 当前对象的审查报告有效且通过（结构/锚点/摘要、blocking 已关闭、主会话复核）；人数与独立性只作 advisory |

@@ -356,6 +356,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **恢复前的指纹核对**：`task-resume` 不只判路径是否存在——逐条比较 `handoff.wip.paths` 保存的 `{path, exists, kind, executable, digest}` 与当前指纹，任一不同即 `WF_WORKSPACE_UNRESOLVED`（facts 给 `changed` 的保存值与当前值），要求按实际内容重新核对归属与范围；全部一致才清暂停。
 - **已持久化的删除**：记录即删除（保存指纹 `exists: false`）时，当前仍不存在且已不在差异中视为「合法删除、已处置」，放行并写回 `handoff.wip.resolved`（`evidence.deleted` 列路径）；只有「记录为存在、现在既无差异也不存在」才按去向不明拒绝。
 - 该判据只消费既有字段（`disposition.pending`），不新增状态值或独立 WIP 账本。
+- **现状（2026-12-08）**：写权已退役（2026-12-05），本节“授予侧拦截”只保留历史说明，不再是任何入口的前置；同一文件、双方活跃在开工/Check/归档只作 `touch_overlap`/`other_task_commits` 事实（后归档方以 `committed_by_other_task` 过 `task.work-satisfied`），d 档只按对方显式 `stop --keep` 的 `handoff.wip` 触发。
 
 ### 2.3.5 复杂产物与 spec 结构复验
 

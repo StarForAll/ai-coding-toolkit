@@ -89,7 +89,7 @@ user-invoked: true
 ## 工作习惯
 
 - **写命令一律带显式 `--task <id>`**；不同聊天各带各的 id，不共享默认指针。`status` 不带 `--task` 列活动任务。
-- 并行写同一项目时 `touch_paths` 用精确文件路径；目录 glob 只用于独占目录/单会话。
+- 并行写同一项目时 `touch_paths` 用精确文件路径；目录 glob 只用于独占目录/单会话。同一文件相交不阻断（只作事实）；精确路径是为了少把对方改动算进你的交付面，不是门禁。
 - `bind`/旧 `session-bindings` 只作提示；`enable` 只是 doctor、显式信封只在旧协议命令（`review-context`）需要；换对象不换身份。
 
 ## 纪律
