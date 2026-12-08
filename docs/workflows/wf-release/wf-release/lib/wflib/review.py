@@ -18,6 +18,8 @@ MINIMAL_MAIN = "wf-main-min-v1"
 REVIEW_FOCUS = "范围、验收、契约/spec、跨层回归、可测性"
 
 # 2026-11-07：身份由**文件名** `review-<agent>.md` 承载，正文不再要求 reviewer-id / source-cli。
+# 2026-12-08 人裁：文件名只是"这是另一份报告"的可观察事实，**不证明换了另一个 agent/CLI**——
+# 独立性靠人自觉（见 `review_independence_advisory` 与 review-flow「适用范围」）。
 # 若正文仍写了这两项且与文件名不一致，按「两个事实源冲突」拒绝。
 REPORT_FIELDS = (
     "protocol",
@@ -153,6 +155,12 @@ def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_ide
 
 
 CLI_TOKEN_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+
+
+# 2026-12-08 修订：**审查者独立性整体交给使用人**（人数、是否换了另一个 agent/CLI、审查署名
+# 是否与实施 CLI 相同）。机制证明不了这些自报值，把它们当判决会挡住合法场景（同一 CLI 的独立
+# 会话就是另一次审查），所以只把可观察事实写进 `advisory`（见 `review_independence_advisory`）。
+# 判定只核报告有效性；单 reviewer 的人签接受退为纯留痕，不再是任何完成条件的前置。
 
 
 def normalize_agent(value):
@@ -745,30 +753,33 @@ def undecided_rounds(task):
 
 
 def default_review_round(task):
-    """缺省审查轮次：**唯一的未决轮**；没有或不止一个未决轮都拒绝。
+    """缺省审查轮次：**最新一轮**（且它必须未判定）。
 
-    2026-11-30 盲审 1-1：旧实现先拒绝“多未决轮”，随后却取 max(已发起轮)——当较早轮
-    未决、较晚轮已判定时，缺省会选到已判定的晚轮而不是唯一的未决轮。缺省应取
-    `undecided_rounds` 的唯一项；已判定轮的补复核/登记必须显式 `--round`。
+    2026-11-30 盲审 1-1：缺省不能取已判定的晚轮。
+    2026-12-08：也不能取"被新轮取代的未决旧轮"——结论只属于最新轮，旧轮的报告判不了，
+    缺省把它交给 reviewer 只会白做一份草稿。旧轮只可显式 `--round` 查看/导入留档。
     """
     reviews = (task or {}).get("reviews") or {}
     launches = [entry for entry in reviews.get("launches") or [] if isinstance(entry, dict)]
     if not launches:
         raise ReviewError("WF_ACTION_INCOMPLETE", {"reason": "no review round was launched",
                                               "exits": ["先 review-launch 发起一轮，再导入/判定"]})
+    # 2026-12-08 评审点：**只有最新轮可以继续**。被新轮取代的未决轮不能再被缺省选中——
+    # 它的报告永远判不了（结论只属于最新轮），只会让 reviewer 白做一份草稿。
+    latest = max(int(entry.get("round") or 0) for entry in launches)
     undecided = undecided_rounds(task)
-    if len(undecided) == 1:
-        return int(undecided[0])
-    if len(undecided) > 1:
-        raise ReviewError("WF_USAGE_INVALID", {
-            "reason": "multiple undecided review rounds: default would pick one silently",
-            "undecided_rounds": undecided,
-            "exits": [f"显式指定 --round {r}" for r in undecided[:5]]})
+    superseded = [round_no for round_no in undecided if round_no != latest]
+    if latest in undecided:
+        return latest
+    # 走到这里说明最新轮已判定：缺省没有可"继续"的轮；旧轮只可显式查看/留档。
     raise ReviewError("WF_USAGE_INVALID", {
-        "reason": "no undecided review round",
-        "launched": sorted(int(entry.get("round") or 0) for entry in launches),
-        "exits": ["显式指定 --round <n>：只有对已判定轮补复核/登记时才需要",
-                  "新轮次用 review-launch 发起"]})
+        "reason": "no undecided review round at the latest launch",
+        "latest_round": latest,
+        "undecided_rounds": undecided,
+        "superseded_undecided": superseded,
+        "exits": ["要新一轮请 review-launch（改结论也在新轮）",
+                  "旧轮只可显式查看：`review-status --round <n>`；已完成的报告仍可 `review-import` 留档"],
+    })
 
 
 def inferred_rounds(reviews):
@@ -1683,65 +1694,124 @@ def _masked_quote(value):
 
 
 def _single_acceptance_in_round(entry, round_no):
-    """该接受记录是否覆盖指定轮：人签轮（round）或复用轮（reused_in_round）。"""
+    """该接受记录是否属于指定轮：人签轮（`round`）。
+
+    旧记录可能带 `reused_in_round`（跨轮复用的历史字段，当前不再产生）：仍按覆盖轮识别，
+    保证历史记录在 status/回显里不丢，但判定不再消费它。
+    """
     if not isinstance(entry, dict):
         return False
     return (int(entry.get("round") or 0) == int(round_no)
             or int(entry.get("reused_in_round") or 0) == int(round_no))
 
 
-def reuse_single_acceptance(entry, round_no, task_id=None):
-    """把先前轮的人签接受用于本轮：**不改写入签轮次与摘要**，只记本轮使用事实。
+def acceptance_projection(task_or_reviews, round_no):
+    """本轮人签接受记录的**当前状态**（三态：有效 / 已撤回 / 没有 → None）。
 
-    2026-11-30 盲审 ②-2：改写 round 而保留旧 attestation_digest 会让记录声称的
-    “人签轮次”与摘要绑定的轮次不一致；复用语义由 reused_in_round 承载。
+    唯一实现：`review-decide` 的 facts、`review-status`、`archive --draft` 的收工预览
+    都读这里。此前三者各自读"最近一次调用的参数/上一次判定的 facts"，于是同一个有效
+    记录会因"这次只是重试、没再传 --single-reviewer-acceptance"而从预览里消失
+    （2026-12-08 评审点 2）。记录才是事实来源，调用参数只决定要不要新增一条。
     """
-    record = dict(entry)
-    record["reused_in_round"] = int(round_no)
-    record["task"] = str(task_id or "") or None
-    return record
-
-
-def launch_scope_paths(launch):
-    """一轮审查的提交范围（排序后的 diff 路径）；无法确定时 None。"""
-    submitted = (launch or {}).get("submitted_scope") or {}
-    diff = submitted.get("diff") if isinstance(submitted, dict) else None
-    if isinstance(diff, dict) and isinstance(diff.get("paths"), list):
-        return tuple(sorted({str(item) for item in diff.get("paths") or []}))
+    if isinstance(task_or_reviews, dict) and "reviews" in task_or_reviews:
+        reviews = task_or_reviews.get("reviews") or {}
+    else:
+        reviews = task_or_reviews or {}
+    entries = [item for item in reviews.get("single_reviewer_acceptances") or []
+               if _single_acceptance_in_round(item, round_no)]
+    active = [item for item in entries if not item.get("revoked")]
+    if active:
+        last = active[-1]
+        return {"single_reviewer_accepted": {
+            "attestation_digest": last.get("attestation_digest"),
+            "quote_summary": _masked_quote(last.get("quote"))[:80],
+            "by": last.get("by"), "round": int(round_no),
+            "signed_round": int(last.get("round") or 0),
+            "note": "留痕记录，不是判定前置"}}
+    revoked = [item for item in entries if item.get("revoked")]
+    if revoked:
+        last = revoked[-1]
+        return {"single_reviewer_acceptance_revoked": {
+            "attestation_digest": last.get("attestation_digest"),
+            "round": int(round_no), "signed_round": int(last.get("round") or 0),
+            "revoked_at": last.get("revoked_at"), "revoked_by": last.get("revoked_by"),
+            "note": "该接受已被撤回：记录保留作审计，判定不依赖它"}}
     return None
 
 
-def reusable_single_acceptance(reviews, round_no, task_id, launch=None, plan_version=None):
-    """可复用的单 reviewer 残余风险接受：同任务、先前轮、未撤回、**同一提交范围**。
+def _evidence_image(imported):
+    """证据身份：槽位 → 报告摘要（判定当时）。`slots` 只是名字，这里要能发现"同一槽位换了报告"。"""
+    return {str(entry.get("slot")): entry.get("report_digest")
+            for entry in imported or [] if isinstance(entry, dict) and entry.get("slot")}
 
-    设计稿 §4.1：已有授权在同一范围内持续有效，不能每步重复请求；§1.1 的残余风险
-    接受因此按**原获准承担的风险范围**持续，而不是按任务 id——replan 扩大范围后，
-    较窄范围的接受不能自动覆盖新范围（2026-12-01 盲审 #3）。范围无法确定（旧记录
-    没有 diff.paths）时不复用：宁可让人重签一次。
+
+def frozen_evidence(rounds, round_no):
+    """该轮判定时固定的证据集合 `{slots, image}`；没有可核对记录时返回 None。
+
+    判定记录自 2026-12-08 起带 `slots`/`image`；之前的记录没有，无从核对——此时返回 None，
+    检查退回 `reviews.result`（它只存最近一次判定，旧轮重入时可能被新轮顶替，这是旧记录的已知边界）。
     """
-    launches = [entry for entry in (reviews or {}).get("launches") or [] if isinstance(entry, dict)]
-    current_scope = launch_scope_paths(launch or next(
-        (entry for entry in launches if int(entry.get("round") or 0) == int(round_no)), None))
-    prior = []
-    for entry in (reviews or {}).get("single_reviewer_acceptances") or []:
-        if not isinstance(entry, dict):
+    for item in rounds or []:
+        if not isinstance(item, dict) or int(item.get("round") or 0) != int(round_no):
             continue
-        if int(entry.get("round") or 0) >= int(round_no):
+        if not item.get("verdict"):
             continue
-        if _single_acceptance_in_round(entry, round_no) or entry.get("revoked"):
-            continue
-        if entry.get("task") and str(entry.get("task")) != str(task_id or ""):
-            continue
-        entry_round = next((item for item in launches
-                            if int(item.get("round") or 0) == int(entry.get("round") or 0)), None)
-        if current_scope is None or launch_scope_paths(entry_round) != current_scope:
-            continue
-        # 同一路径集不等于同一承诺：replan 可能在相同文件上新增目标/验收，旧接受不能
-        # 覆盖新规划面（2026-12-02 盲审 #8）。没有版本绑定的旧记录不复用（宁重签）。
-        if plan_version is not None and str(entry.get("plan_version") or "") != str(plan_version):
-            continue
-        prior.append(entry)
-    return prior
+        slots = item.get("slots")
+        if slots is None:
+            return None
+        # 集合存两个维度：槽位名（发现"多了一份/少了一份"）与逐槽位报告摘要
+        # （发现"同一槽位换了报告"）。两者都要，只看名字会让改写后的报告混进旧轮结论。
+        return {"slots": sorted({str(slot) for slot in slots}),
+                "image": dict(item.get("image") or {}) if item.get("image") is not None else None}
+    return None
+
+
+def frozen_evidence_for(task, round_no):
+    """`frozen_evidence` 的唯一消费入口：优先读该轮判定记录，旧记录退回 `reviews.result`。"""
+    reviews = task.get("reviews") or {}
+    frozen = frozen_evidence(reviews.get("rounds"), round_no)
+    if frozen is not None:
+        return frozen
+    result = reviews.get("result") or {}
+    if int(result.get("round") or 0) != int(round_no) or not result.get("verdict"):
+        return None
+    # 旧记录没有 `image`：只按槽位名核对（无法发现"同槽位换报告"，那正是新记录补上的）
+    return {"slots": sorted({str(item.get("slot")) for item in result.get("imported") or []
+                             if isinstance(item, dict)}),
+            "image": None}
+
+
+def missing_declared_slots(launch, imported):
+    """launch 声明了、但本轮还没导入报告的槽位（声明顺序）。
+
+    唯一实现：`decide`、`launch_facts`（review-status 逐轮事实）共用。此前判定在
+    "发现式导入"下按已导入报告反推声明槽位，于是只导入一份时差集恒为空、漏报未到的
+    槽位（2026-12-08 评审点 3）；声明的槽位只应来自 launch 记录。
+    """
+    declared = [str(slot.get("slot")) for slot in (launch or {}).get("slots") or []
+                if isinstance(slot, dict) and slot.get("slot")]
+    present = {str(entry.get("slot")) for entry in imported or [] if entry.get("slot")}
+    # 没有可核对的差集（旧记录把 reviewer 名当槽位写）时返回空：宁可不说，也不把
+    # "已到两份"误报成"两份都没到"。
+    return [] if not declared or not present <= set(declared) else \
+        [slot for slot in declared if slot not in present]
+
+
+def slot_shortfall(launch, imported):
+    """差集在"槽位不同构"时的降级事实：还差几份（`{declared, imported, missing_count}`），否则 None。
+
+    有些历史记录（以及测试夹具）把 reviewer 名当槽位写，这时"差哪几个槽位"没有可核对的身份，
+    但"声明了几份、到了几份"仍是可数事实——如实给出数量，不编造槽位名。
+    """
+    declared = [str(slot.get("slot")) for slot in (launch or {}).get("slots") or []
+                if isinstance(slot, dict) and slot.get("slot")]
+    present = [entry for entry in imported or [] if entry.get("slot")]
+    if not declared or len(present) >= len(declared):
+        return None
+    if missing_declared_slots(launch, imported):
+        return None      # 身份可核对时由 `slots_not_arrived` 报具体槽位
+    return {"declared": len(declared), "imported": len(present),
+            "missing_count": len(declared) - len(present)}
 
 
 def revoke_single_acceptances(entries, round_no, *, by=None, at=None):
@@ -2028,7 +2098,8 @@ def status_of_round(ctx, task, round_no=None):
     stale = [item["slot"] for item in slots if item["state"] == "stale"]
     unreadable = [item["slot"] for item in slots if item["state"] == "unreadable"]
     # B1：材料事实与判定资格**分列**。这里只说"材料齐不齐、能不能用"，
-    # 不承诺"能不能判"——那由 `review_eligibility`（与 review-decide 同一个函数）给出提示。
+    # 不承诺"能不能判"——硬面只有报告有效性；独立性提示由 `review_independence_advisory`
+    # （与 review-decide 同一个函数）给出，不参与判定。
     reviewers = sorted({normalize_agent(item.get("agent") or item.get("slot"))
                         for item in imported if item.get("slot")})
     implementation = {review_cli((launch or {}).get("implementation_cli"))} - {None}
@@ -2054,19 +2125,39 @@ def status_of_round(ctx, task, round_no=None):
                             if isinstance(item, dict) and int(item.get("round") or 0) == round_no
                             for axis in item.get("axes") or []})
     coverage["accepted"] = accepted_axes
-    # W2-3：单 reviewer 留痕降级可见——本轮有人签残余风险接受记录时如实投影
-    single_accepted = [item for item in ((task.get("reviews") or {}).get("single_reviewer_acceptances") or [])
-                       if _single_acceptance_in_round(item, round_no) and not item.get("revoked")]
+    # 单审查者/同名报告的独立性提示：**不阻断**（2026-12-08 人裁：人数靠人自觉）。
+    # 接受记录只作留痕：三态如实投影（有效 / 已撤回 / 没有），唯一实现在
+    # `acceptance_projection`（判定 facts 与收工预览同源，不随最近一次调用参数漂移）。
+    projection = acceptance_projection(task, round_no) or {}
+    accepted_fact = projection.get("single_reviewer_accepted")
+    revoked_fact = projection.get("single_reviewer_acceptance_revoked")
     single_reviewer = None
-    if single_accepted:
-        last = single_accepted[-1]
+    if accepted_fact:
         single_reviewer = {"accepted": True,
-                          "attestation_digest": last.get("attestation_digest"),
-                          "by": last.get("by"), "round": round_no,
-                          "signed_round": int(last.get("round") or 0)}
-    elif reviewers and len(reviewers) < 2 and len(declared) < 2:
+                          "attestation_digest": accepted_fact.get("attestation_digest"),
+                          "by": accepted_fact.get("by"), "round": round_no,
+                          "signed_round": int(accepted_fact.get("signed_round") or 0),
+                          "note": "留痕记录，不是判定前置"}
+    elif revoked_fact:
+        single_reviewer = {"accepted": False, "revoked": True,
+                          "attestation_digest": revoked_fact.get("attestation_digest"),
+                          "revoked_at": revoked_fact.get("revoked_at"),
+                          "revoked_by": revoked_fact.get("revoked_by"),
+                          "note": "该接受已被撤回：记录保留作审计，判定本来也不依赖它"}
+    elif reviewers and len(reviewers) < 2:
         single_reviewer = {"accepted": False,
-                           "note": "单 reviewer：判定需人签残余风险接受记录（--single-reviewer-acceptance）"}
+                           "note": "单 reviewer：建议另开一个不同的 agent/CLI 再看一遍；"
+                                   "判定不要求人签接受（2026-12-08 人裁）"}
+    # 独立性提示与"还差哪几份报告"共用同一实现（与 decide/launch_facts 同源）。
+    advisory_facts = review_independence_advisory(reviewers, implementation,
+                                                  imported_count=len(imported))
+    _missing_declared = missing_declared_slots(launch, imported)
+    _shortfall = slot_shortfall(launch, imported)
+    if _missing_declared or _shortfall:
+        advisory_facts.append({"kind": "slots_not_arrived", "missing": _missing_declared,
+                               **(_shortfall or {}),
+                               "guidance": "可直接按已导入报告 review-decide，也可等齐；"
+                                           "判定后再补要纳入结论须开新一轮"})
     return {"round": round_no, "required": len(declared), "arrived": len(arrived),
             "arrived_slots": [item["slot"] for item in arrived], "missing": missing,
             "stale": stale, "unreadable": unreadable,
@@ -2077,9 +2168,7 @@ def status_of_round(ctx, task, round_no=None):
             "material_ready": (bool(declared) and not missing and not stale and not unreadable
                                and not writing and not staged_unknown),
             "main_review_ready": bool(main) and not bool((main or {}).get("discovery")),
-            "eligibility": review_eligibility(reviewers, implementation,
-                                             imported_count=len(imported),
-                                             declared_slots=len(declared)),
+            "advisory": advisory_facts,
             "coverage": coverage,
             "single_reviewer": single_reviewer,
             "launch_scope": (launch or {}).get("scope"),
@@ -2952,10 +3041,9 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     for slot in slots:
         if not isinstance(slot, dict) or not slot.get("slot"):
             raise ReviewError("WF_REVIEW_INVALID", {"reason": "slot requires slot id"})
-        declared_cli = slot.get("reviewer_cli")
-        if declared_cli and declared_cli in implementation:
-            raise ReviewError("WF_REVIEW_INVALID", {"reason": "reviewer CLI must differ from implementation CLIs",
-                                                    "slot": slot})
+        # 2026-12-08：槽位声明与实施 CLI 相同不再拒绝（同一 CLI 的独立会话是合法审查）。
+        # 这个事实会在 `decide` 的 `facts.advisory`（`implementer_overlap`）里如实回显；
+        # `reviewer_cli` 仍用于把报告身份绑定到声明槽位（`slot_assignment`）。
     from . import authorize as authorize_mod
 
     submitted = request.get("submitted_scope")
@@ -3157,7 +3245,11 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             "temp_paths": temp_paths,
         }
         if len(slots) < 2:
-            entry["degraded"] = "single-provider"
+            # 只作事实标记（这份声明只要一位审查者），不参与准入判定：人数由使用人自觉把握。
+            entry["advisory"] = [{
+                "kind": "single_reviewer", "declared_slots": len(slots),
+                "guidance": "本次只声明了一份审查；建议另开一个与实施不同的 agent/CLI 再看一遍"
+                            "（review-flow「适用范围」），不阻断判定"}]
         launches = list(reviews.get("launches") or [])
         launches.append(entry)
         reviews["launches"] = launches
@@ -3193,7 +3285,11 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         object={"id": task.get("id"), "name": task.get("title")},
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task.get("id"),
                                  action_id=task["action"]["id"], action_state=task["action"]["state"]),
-        next_="由人在 reviewer CLI 会话中调用上述 skill 文本；报告写入各自暂存目录",
+        # 使用要求写在发起结果里（不是门禁）：人数与"是否真的换了另一个 agent/CLI"
+        # 靠人自觉，机制只核报告有效性（review-flow「适用范围」）。
+        next_=("由人**另开一个与实施不同的 agent/CLI 会话**调用上述 skill 文本"
+               "（同一 CLI 的独立会话也算另一次审查，由你判断）；报告写入各自暂存目录；"
+               "报告没到齐时也可按已导入的报告 review-decide"),
         facts={
             "round": round_no,
             "attempt": attempt,
@@ -3203,7 +3299,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             "anchor": {"check_id": check.get("id"), "check_anchor": anchor},
             "scope": scope_fact,
             "temp_paths": temp_paths,
-            "degraded": entry.get("degraded"),
+            "advisory": entry.get("advisory"),
             "paste_text": commands,
             # 轻量任务发起外部审查＝把"未关闭 blocking 进归档门禁"的纪律一并接上：
             # 这个后果只写在 skill 里，发起时由机制在 facts 里说一句（七轮审查 a-3）。
@@ -3901,6 +3997,17 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=False)
         raise ReviewError("WF_ACTION_INCOMPLETE",
                           {"reason": "round was not launched", "round": round_no,
                            "launched": sorted(int(e.get("round") or 0) for e in launches)})
+    # 2026-12-08 评审点：**只有最新轮可以继续取材料/写报告**。旧轮的调用文本（人可能还在用
+    # 早先收到的那份）如果照做，reviewer 会白做一份永远判不了的报告：在物化材料与建占位之前
+    # 就拦下，并给出"用最新轮 / 只用 review-import 留档已完成报告"的出口。
+    _latest_round = max(int(entry.get("round") or 0) for entry in launches)
+    if round_no != _latest_round:
+        raise ReviewError("WF_USAGE_INVALID", {
+            "reason": "该轮已被最新轮取代：不能再取材料/写报告（它的报告判不了）",
+            "round": round_no, "latest_round": _latest_round,
+            "exits": [f"用最新轮重跑 review-context：--round {_latest_round}（或省略 --round）",
+                      "已经写好的旧轮报告仍可显式 review-import --round %s 留档" % round_no],
+        })
     launch = next((entry for entry in launches if int(entry.get("round") or 0) == round_no), {})
     if not isinstance(launch, dict):
         launch = {}
@@ -4193,6 +4300,40 @@ def evidence_identity_problem(previous, incoming_digest, file_digest, *, restore
         return {"reason": "首次导入不得使用 --restore（没有原身份可恢复）",
                 "exits": ["去掉 --restore 直接导入"]}
     return None
+
+
+def import_next_text(task, round_no, *, missing_slots=()):
+    """导入后的下一步（纯函数，便于单测）：一轮导入半完成态该往哪走。
+
+    与判定共用同一条"轮次"规则（2026-12-08）：
+    - 旧轮（被最新轮取代，无论是否已判定）：报告只作留档，不参与判定；
+    - 最新轮已判定且判定后又多了报告：不并入该轮结论，要纳入须开新一轮；
+    - 最新轮报告没到齐：按已导入报告即可判定（要不要等齐由人判断）；
+    - 其余：去生成主会话复核并判定。
+    """
+    reviews = (task or {}).get("reviews") or {}
+    launches = [item for item in reviews.get("launches") or [] if isinstance(item, dict)]
+    latest = max((int(item.get("round") or 0) for item in launches), default=None)
+    if latest is not None and int(round_no) != int(latest):
+        return (f"第 {int(round_no)} 轮已被第 {int(latest)} 轮取代：报告已留档，"
+                f"**不参与判定**（结论只属于最新轮）；要纳入结论请 `review-launch` 发起新一轮")
+    frozen = frozen_evidence_for(task, round_no)
+    late = []
+    if latest_decision(task, round_no) is not None and frozen is not None:
+        imported = [item for item in reviews.get("imported") or []
+                    if isinstance(item, dict) and int(item.get("round") or 0) == int(round_no)]
+        late = sorted(set(_evidence_image(imported)) - set(frozen["slots"]))
+    if late:
+        return (f"第 {int(round_no)} 轮已判定：本报告已留档（{', '.join(late)}），"
+                f"**不并入该轮结论**（证据集合已固定）。要纳入了结论请 `review-launch` 发起新一轮；"
+                f"开新一轮之前不要重复 review-decide（会被拒）")
+    if missing_slots:
+        return (f"还差槽位报告（{'、'.join(missing_slots)}）：现在就可以按已导入的报告"
+                f"`review-decide --round {int(round_no)} --main-review-draft` 判定，也可以等齐再判；"
+                f"判定后再补的报告要纳入结论须开新一轮（pass/unavailable 的复核不可替换）")
+    return (f"第 {int(round_no)} 轮报告已齐：用 `review-decide --round {int(round_no)} "
+            "--main-review-draft` 生成复核骨架，"
+            "填完五轴/逐报告/逐 finding 后 `--main-review` 判定（处置与判定步骤见 wf-review-action）")
 
 
 def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_discovery=False,
@@ -4572,14 +4713,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
     imported_slots_now = sorted({str(entry.get("slot")) for entry in imported
                                if int(entry.get("round") or 0) == int(round_no)})
     missing_slots = [slot for slot in launch_slots_now if slot not in imported_slots_now]
-    next_text = (f"第 {int(round_no)} 轮报告已齐：用 `review-decide --round {int(round_no)} "
-                 "--main-review-draft` 生成复核骨架，"
-                 "填完五轴/逐报告/逐 finding 后 `--main-review` 判定（处置与判定步骤见 wf-review-action）"
-                 if not missing_slots else
-                 f"还差槽位报告：{'、'.join(missing_slots)}——补齐后按 wf-review 产出并 "
-                 f"`review-import --round {int(round_no)}`；"
-                 f"本轮报告已齐后用 `review-decide --round {int(round_no)} --main-review-draft` "
-                 "生成复核骨架再判定")
+    next_text = import_next_text(task, round_no, missing_slots=missing_slots)
     return codes.result(
         "WF_OK",
         object={"id": task.get("id"), "name": task.get("title")},
@@ -4820,24 +4954,39 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
             "report_axes": report_axes}
 
 
-def review_eligibility(distinct, implementation, *, imported_count, declared_slots):
-    """输入是否合格（`input_problems` 通道）：人数与异种。**不与报告问题合并**（矩阵 #28）。
+def review_independence_advisory(reviewers, implementation, *, imported_count):
+    """审查独立性的**不阻断**提示（2026-12-08 修订：全部交给人自觉）。
 
-    返回 `{problems, blockers}`：`implementer_overlap` / `insufficient_reviewers` / `material_missing`
-    只在这里产出——`blocked` 是"已成立的事实"，不做优先级合成。
+    机制无法证明"这次审查是不是另一个人/另一次会话"：审查者身份是自报的文件名，
+    实施 CLI 也是发起时的自报声明。把自报值当判决，会挡住合法场景（同一 CLI 的独立
+    会话就是另一次审查），所以这里只产出**事实 + 使用指引**：
+
+    - `single_reviewer`：本轮只有一位审查者（建议换一个不同的 agent/CLI 再看一遍）；
+    - `implementer_overlap`：审查署名与实施 CLI 相同（可能是自审自证，也可能是同 CLI 的
+      独立会话——由人判断；机制不据此拒绝判定）；
+    - `duplicate_reporter`：多份报告同名（同名即同一份证据，不构成另一份审查）。
+
+    真正的硬面只有报告有效性（锚点/摘要/结构/关闭证据），见 `review_report_problems`
+    与 `decide`。`implementation` 为空集合时不出重叠提示。
     """
-    problems, blockers = [], []
-    if len(distinct) < 2:
-        problems.append({"reason": "人数不合格：需要两个彼此不同的审查 CLI",
-                         "reviewer_clis": distinct})
-        # 材料是否还可能到：已导入数 < 声明槽位数即"还有槽位可能到"（发现式 2/3 已够判定）
-        blockers.append("material_missing" if imported_count < declared_slots else "insufficient_reviewers")
-    overlap = sorted(implementation & set(distinct))
+    advisory = []
+    if len(reviewers) < 2:
+        advisory.append({"kind": "single_reviewer", "reviewer_clis": list(reviewers),
+                         "guidance": "建议换一个与实施不同的 agent/CLI 再看一遍"
+                                     "（review-flow「适用范围」）；不阻断判定，也不要求人签接受"})
+    overlap = sorted(set(reviewers) & set(implementation or ()))
     if overlap:
-        problems.append({"reason": "审查 CLI 与实施 CLI 重叠",
-                         "reviewer_clis": distinct, "implementation": sorted(implementation)})
-        blockers.append("implementer_overlap")
-    return {"problems": problems, "blockers": sorted(set(blockers))}
+        advisory.append({"kind": "implementer_overlap", "reviewer_clis": overlap,
+                         "implementation": sorted(implementation or ()),
+                         "guidance": "审查署名与实施 CLI 相同：机制无法区分'同一份工作的自审'与"
+                                     "'同一 CLI 的独立会话'，请自行确认；确属自审就换人或改走 "
+                                     "`review-decide --unavailable`"})
+    reporter_count = int(imported_count or 0)
+    if reviewers and len(reviewers) < reporter_count:
+        advisory.append({"kind": "duplicate_reporter",
+                         "reviewer_clis": list(reviewers), "reports": reporter_count,
+                         "guidance": "有报告用了同一个文件名的身份：同名即同一份证据，不构成另一份审查"})
+    return advisory
 
 
 def consume_recovered(ctx, task):
@@ -4922,19 +5071,39 @@ def launch_facts(ctx, task):
                                                  imported=imported, anchor=anchor)
             blocked.extend(report_facts["blockers"])
             problems = report_facts["problems"]
-        eligibility = review_eligibility(reviewers, {implementer} if implementer else set(),
-                                         imported_count=len(imported), declared_slots=declared_slots)
-        blocked.extend(eligibility["blockers"])
-        # B3：`blocked` 是组标签（report_invalid / anchor_stale / material_missing /
-        # insufficient_reviewers / implementer_overlap）。标签命中时**并排**给出它概括的事实行，
-        # 否则"哪一份、因为什么"就被 token 遮住了。
+        advisory = review_independence_advisory(
+            reviewers, {implementer} if implementer else set(), imported_count=len(imported))
+        missing = missing_declared_slots(entry, imported)
+        shortfall = slot_shortfall(entry, imported)
+        if missing or shortfall:
+            # 声明了更多槽位而报告没到：不阻断（按已有报告判定），但要如实回显还差几份。
+            advisory.append({"kind": "slots_not_arrived", "missing": missing,
+                             **(shortfall or {}),
+                             "declared": declared_slots, "imported": len(imported),
+                             "guidance": "报告没到齐只作提示：判定前补齐可在同一轮重判，"
+                                         "判定后再补要纳入结论须开新一轮"})
+        # B3：`blocked` 是组标签（report_invalid / anchor_stale）。标签命中时**并排**给出它
+        # 概括的事实行，否则"哪一份、因为什么"就被 token 遮住了；`advisory` 是不阻断的
+        # 使用指引（单审查者/同 CLI/同名报告/槽位未到，见 `review_independence_advisory`）。
+        # 判定后又有报告导入/被替换：本轮的证据集合已固定，旧结论不并入它们（要么开新一轮）。
+        # 同样以**该轮**记录为准（`rounds[].slots`），不读 `reviews.result`（只存最近一次判定）。
+        frozen = frozen_evidence_for(task, round_no)
+        drift, replaced = [], []
+        if frozen is not None:
+            current_image = _evidence_image(imported)
+            drift = sorted(set(current_image) - set(frozen["slots"]))
+            if frozen["image"] is not None:
+                replaced = sorted(key for key in set(current_image) & set(frozen["image"])
+                                  if current_image.get(key) != frozen["image"].get(key))
         out.append({"round": round_no, "form": form, "imported": len(imported),
                     "declared": declared_slots,
                     "decided": latest_decision(task, round_no) is not None,
                     "blocked": sorted(set(blocked)),
                     "problems": problems,
                     "scope": entry.get("scope"),
-                    "eligibility": eligibility})
+                    "advisory": advisory,
+                    "evidence_drift": drift,
+                    "evidence_replaced": replaced})
     return out
 
 
@@ -5033,14 +5202,22 @@ def exits_for(facts):
               or (conclusion.get("verdict") == "pass" and conclusion.get("binding")))
     if not c4_met:
         binding_round = conclusion.get("round") if conclusion.get("binding") else None
+        _rounds = [int(item.get("round") or 0) for item in facts["launches"]]
+        _latest_round = max(_rounds) if _rounds else None
         for launch in facts["launches"]:
             blocked = set(launch.get("blocked") or [])
-            if not blocked and not launch.get("decided"):
+            if (not blocked and not launch.get("decided")
+                    and int(launch["round"]) == _latest_round):
+                # 旧轮未决也只有一个可继续的轮：被新轮取代的未决轮判不了（结论只属于最新轮）。
                 exits.append({"condition": "C4", "action": "resume_inflight", "round": launch["round"]})
-            elif not blocked and launch.get("decided") and launch["round"] != binding_round:
+            elif (not blocked and launch.get("decided") and launch["round"] != binding_round
+                  and not launch.get("evidence_drift")
+                  and int(launch["round"]) == _latest_round):
+                # 只有**最新轮**能改写当前结论（旧轮重判会被拒），且判定后又有报告导入
+                # （evidence_drift）时同轮重判同样会被拒：两种都只留"发起新一轮"。
                 exits.append({"condition": "C4", "action": "redecide_round", "round": launch["round"]})
-            elif blocked and blocked <= {"material_missing"}:
-                exits.append({"condition": "C4", "action": "await_material", "round": launch["round"]})
+            # `material_missing` 只出现在旧记录里（2026-12-08 人裁后不再产出）：未到的槽位是
+            # advisory，不阻断判定，所以这里不再给"等材料"一档——旧轮同样走重判/重发。
         # 常列（不设「check 换代」门槛）：重判的真正前提是报告锚点仍匹配
         exits.append({"condition": "C4", "action": "relaunch_review", "round": None})
     if not c4_met or unreleased:
@@ -5319,6 +5496,10 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
            single_reviewer_revoke_path=None, form_tolerant=False,
            single_quote=None, single_source=None):
     """判定（2026-11-07）：round 缺省取最新已发起轮；审核者身份取导入记录里的文件名 token。
+
+    2026-12-08 修订：**审查者独立性不参与判定**——人数、是否换了另一个 agent/CLI、审查署名是否
+    与实施 CLI 相同，都只在 `facts.advisory` 里如实提示（同一 CLI 的独立会话同样算另一次审查，
+    机制无法区分，交人判断）。判定只核报告有效性：结构/锚点/摘要/关闭证据/主会话复核。
 
     `register_only=True`（A8）：**只登记复核关闭**，不产生结论——不推导 verdict、不写
     `result` / `rounds[]` / `attempts`，因此不需要凑齐人数/异种资格。关闭本身的硬条件照旧：
@@ -5683,15 +5864,32 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         # A7：提出者从**全部历史报告重解析**取（导入记录不存 findings），跨轮有效
         proposers = proposers_from_history(ctx, task)   # (round, slot, finding_id) → 提出者
         main_record = None  # 只有产生 verdict 的路径才写主会话复核
-        single_reviewer_facts = None   # W2-3：单 reviewer 留痕降级的事实（有接受记录时非 None）
+        single_reviewer_facts = None   # 人签残余风险接受的留痕回显（不是判定前置）
+        # **结论只属于最新一轮**：`reviews.result` 是"当前结论"，旧轮重入会把当前结论改回
+        # 旧轮——实施 CLI 一变，归档门禁立刻以"结论产生于另一个实施 CLI"拒绝（2026-12-08
+        # 评审点 1）。旧轮的结论留在 `rounds[]` 里只读；要改就开新一轮。
+        _launch_rounds = [int(item.get("round") or 0)
+                          for item in reviews.get("launches") or [] if isinstance(item, dict)]
+        _latest_round = max(_launch_rounds) if _launch_rounds else None
+        if _latest_round is not None and int(round_no) != _latest_round:
+            _recorded = latest_decision(task, round_no) or {}
+            raise ReviewError("WF_REVIEW_INVALID", {
+                "reason": "结论只属于最新一轮：旧轮重判不会、也不应改写当前结论",
+                "round": int(round_no), "latest_round": _latest_round,
+                "recorded_verdict": _recorded.get("verdict"),
+                "exits": [f"看该轮已记录的结论：`review-status --round {int(round_no)}`（只读）",
+                          "要改结论：用最新一轮的记录判定，或 `review-launch` 发起新一轮",
+                          "只有登记关闭（--register-only）不受此限，它不产生结论"],
+            })
         if unavailable:
             verdict = "unavailable"
             facts = {"unavailable": unavailable}
         else:
             if not imported:
                 raise ReviewError("WF_REVIEW_INVALID", {"reason": "no imported report for this round"})
-            # 人数与异种按**报告文件名**判定（身份由文件名承载）；
-            # 实施 CLI 只读**本轮 launch 记录**（C6）：判定时不从会话猜，避免声明漂移绕过异种门禁。
+            from . import tasks as _tasks_mod
+            # 审查者身份由**报告文件名**承载（同名即同一份证据）；实施 CLI 只读**本轮 launch
+            # 记录**（C6）：判定时不从会话猜，避免声明漂移绕过「实施者不得自审」这个准入闸门。
             implementer = review_cli((launch or {}).get("implementation_cli"))
             if not implementer:
                 raise ReviewError("WF_REVIEW_INVALID", {
@@ -5699,149 +5897,58 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     "round": round_no,
                     "exits": ["用 review-launch --implementation-cli <cli> 重新发起本轮（报告可复用）"],
                 })
-            # 新形态（文件名承载身份）：人数按已导入报告的文件名 token 判；
-            # 旧形态（槽位制，显式 --report）：仍按 launch 声明的槽位判，并核「声明了却没导入」。
-            discovered_mode = any("agent" in entry for entry in imported)
-            launch_slots = [normalize_agent(slot.get("slot")) for slot in (launch or {}).get("slots") or []
-                            if isinstance(slot, dict) and slot.get("slot")]
-            if discovered_mode:
-                declared_slot_ids = sorted({normalize_agent(entry.get("agent") or entry.get("slot"))
-                                            for entry in imported if entry.get("slot")})
-            else:
-                declared_slot_ids = sorted(set(launch_slots))
-            declared_slots_count = len((launch or {}).get("slots") or [])
-            imported_slots = [normalize_agent(entry.get("slot")) for entry in imported]
-            # 材料/报告是否到齐先于人数判定（六轮复核 B1）：两种导入形态共用这一处——
-            # discovered 模式人数取自已导入报告，第二份只是没写完时会被误判成"单个 reviewer"，
-            # 逼人签不可逆的残余风险接受；显式槽位模式原来落到更靠后的 missing_slots 分支。
-            # 例外：人**已经**给出单 reviewer 残余风险接受时不再阻断——那说明缺的槽位是"确实不可用"
-            # 而不是"还没写完"，此时该走人签降级（否则可用报告永远判定不了）。
-            from . import tasks as _tasks_mod
-
-            _plan_version = _tasks_mod.normalized_plan_version(task)
-            pending_acceptance, _pending_problems = single_reviewer_acceptance(
-                single_decision, round_no, task_id=task.get("id"), plan_version=_plan_version)
-            # 先前轮、同一提交范围的人签接受同样算"缺的槽位确实不可用"：否则默认两槽位
-            # 请求会先按"材料未到齐"拒绝，把已授权的复用挡在门外（2026-12-02 盲审 #7）。
-            prior_acceptance = reusable_single_acceptance(reviews, round_no, task.get("id"), launch,
-                                                          plan_version=_plan_version)
-            if (declared_slots_count and len(imported) < declared_slots_count
-                    and pending_acceptance is None and not prior_acceptance):
+            # 已判轮的**证据集合固定**：判定之后又导入的报告不并入旧结论（复核只对当时
+            # 已导入的报告成立）。集合取**该轮**判定时的记录（`rounds[].slots/image`），
+            # 不读 `reviews.result`——后者只保存"最近一次判定"的轮，旧轮重入时会被新轮的
+            # 集合顶替，于是迟到报告又能写进旧轮结论、并覆盖当前结论（2026-12-08 评审点 1）。
+            # 只拦"判定之后又出现的证据"：新槽位、或已判槽位那一轮的导入记录里出现了
+            # 判定时没有的摘要（同轮重判前先换报告、再重判，属于同轮新证据，也要拦）。
+            # 同轮重判本身按"同一 check 重验"允许（该轮尚未定稿，见 `rounds[]` 的更新语义）。
+            _frozen = frozen_evidence_for(task, round_no)
+            if _frozen is not None:
+                _seen = {str(item.get("slot")): set() for item in imported}
+                for item in imported:
+                    _seen[str(item.get("slot"))].add(item.get("report_digest"))
+                current_slots = sorted(_seen)
+                added = sorted(set(current_slots) - set(_frozen["slots"]))
+                changed = []
+                if _frozen["image"] is not None:
+                    changed = sorted(key for key, digests in _seen.items()
+                                     if key in _frozen["image"] and _frozen["image"].get(key) not in digests)
+                if added or changed:
+                    raise ReviewError("WF_REVIEW_INVALID", {
+                        "reason": "该轮已判定，证据集合已固定；判定后补导入/替换的报告不能并入该轮结论",
+                        "round": int(round_no), "decided": _frozen["slots"],
+                        "now": current_slots, "added": added, "changed": changed,
+                        "exits": ["要纳入迟到的报告：review-launch 发起新一轮（复核与报告都属于新轮）",
+                                  "不纳入：保持原结论；迟到报告在 review-status 的 stale_extra 里可见"],
+                    })
+            # 声明但未到的槽位：只来自 launch 记录（发现式导入仍按已导入报告判定）。
+            missing_slots = missing_declared_slots(launch, imported)
+            # 人签残余风险接受是**纯留痕**：形状/对象不符仍拒（提交的输入必须成立），
+            # 但"没有接受"不再是任何判定的前置条件。
+            single_acceptance, single_problems = single_reviewer_acceptance(
+                single_decision, round_no, task_id=task.get("id"),
+                plan_version=_tasks_mod.normalized_plan_version(task))
+            if single_problems:
                 raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "本轮声明了更多审查槽位，报告还没导入齐（材料未到齐，不是人数不合格）",
-                    "missing": [slot for slot in launch_slots if slot and slot not in imported_slots],
-                    "declared_slots": declared_slots_count, "imported": len(imported),
-                    "imported_reports": [{"slot": entry.get("slot"), "report_path": entry.get("report_path")}
-                                         for entry in imported],
-                    "exits": ["等其余 reviewer 写完报告后**在同一轮** review-import 导入，再 review-decide",
-                              "该槽位确实不可用（reviewer 失败/环境不足）：由人签单 reviewer 残余风险接受"
-                              "（同 --single-reviewer-acceptance）后重判——此时不再等报告",
-                              "要换 reviewer：用 review-launch 重新发起新一轮（同轮报告不跨轮复用）"],
+                    "reason": "single reviewer acceptance input is invalid",
+                    "problems": single_problems,
+                    "exits": ["按 problems 修正接受文件后重跑", "或去掉 --single-reviewer-acceptance："
+                              "该记录只作留痕，不是判定前置"],
                 })
-            # 人数不足，或"声明了更多槽位但人已签单 reviewer 残余风险接受且报告不会再来"：
-            # 两种都进同一个降级分支（后者缺的槽位按确实不可用处理）。
-            if (len(declared_slot_ids) < 2
-                    or ((pending_acceptance is not None or prior_acceptance)
-                        and len(imported) < declared_slots_count)):
-                # 单 reviewer（W2-3，三轮裁决④）：默认仍拒——复杂任务要求两位异种 reviewer。
-                # 有人签残余风险接受记录（--single-reviewer-acceptance）时允许产出 verdict，
-                # 留痕降级（degraded: single-provider + acceptance 引用）；接受只降级"人数"，
-                # 主会话复核/未关闭 blocking 等其余门槛照旧。
-                single_acceptance, single_problems = single_reviewer_acceptance(
-                    single_decision, round_no, task_id=task.get("id"), plan_version=_plan_version)
-                reused_from_round = None
-                if single_acceptance is None and not single_problems:
-                    # P2（2026-11-30 修订，推翻 2026-11-22 三轮裁决④的按轮重签）：
-                    # 「接受少一个独立审查的漏检风险」不随轮变化，与 export 授权同构
-                    # （设计稿 §4.1"已有授权在同一范围内持续有效"）。同任务**先前轮**的人签
-                    # 接受在本轮继续有效；未来轮不能反向授权当前轮（2026-11-30 盲审 3）。
-                    # 本轮提交的新接受文件若非法，single_problems 非空，不能静默回退旧签。
-                    # 复用条件收敛到 `reusable_single_acceptance`（唯一实现）：同任务、
-                    # 先前轮、未撤回、**同一提交范围**——replan 扩面后不再沿用旧接受
-                    # （2026-12-01 盲审 #3）。
-                    prior = reusable_single_acceptance(reviews, round_no, task.get("id"), launch,
-                                                       plan_version=_plan_version)
-                    if prior:
-                        # 复用不改写入签轮次：round/attestation_digest 必须仍是人实际签的那一轮，
-                        # 否则记录声称"第 N 轮人签"、摘要却按第 M 轮计算，字段自相矛盾
-                        # （2026-11-30 盲审 ②-2）。本轮使用事实由 reused_in_round 承载。
-                        latest = max(prior, key=lambda item: int(item.get("round") or 0))
-                        reused_from_round = int(latest.get("round") or 0)
-                        single_acceptance = reuse_single_acceptance(latest, round_no, task.get("id"))
-                        single_problems = []
-                if single_problems:
-                    raise ReviewError("WF_REVIEW_INVALID", {
-                        "reason": "single reviewer cannot produce a decision (degraded: single-provider)",
-                        "declared": declared_slot_ids,
-                        "degraded": "single-provider",
-                        "problems": single_problems,
-                        "imported_reports": [{"slot": entry.get("slot"), "report_path": entry.get("report_path")}
-                                             for entry in imported],
-                        "exits": ["人接受残余风险：写接受文件（by/at/quote/source + round + residual_risk）"
-                                  "后用 --single-reviewer-acceptance 重跑 review-decide",
-                                  "补齐第二份报告（**同一轮**导入）后再判；确要换 reviewer 才重发新一轮"],
-                    })
-                if single_acceptance is None:
-                    raise ReviewError("WF_REVIEW_INVALID", {
-                        "reason": "single reviewer cannot produce a decision (degraded: single-provider)",
-                        "declared": declared_slot_ids,
-                        "degraded": "single-provider",
-                        "imported_reports": [{"slot": entry.get("slot"), "report_path": entry.get("report_path")}
-                                             for entry in imported],
-                        "exits": ["人接受残余风险：先 record single-reviewer-acceptance"
-                                  "（by/at/quote/source + round + residual_risk）再判定",
-                                  "补齐第二份报告（**同一轮**导入）后再判；确要换 reviewer 才重发新一轮",
-                                  "按设计稿 §6.5 的不可用处置：review-decide --unavailable <声明文件> 留痕，"
-                                  "复杂任务暂停或异常归档（不得据此判 pass）"],
-                    })
-                # 接受记录落任务记录（按轮绑定，判定后不可替换——main_reviews 幂等同型）
-                existing_single = [entry for entry in reviews.get("single_reviewer_acceptances") or []
-                                   if _single_acceptance_in_round(entry, round_no)]
-                if existing_single:
-                    last = existing_single[-1]
-                    same_digest = (last.get("attestation_digest")
-                                   == single_acceptance["attestation_digest"])
-                    if same_digest and last.get("revoked"):
-                        raise ReviewError("WF_REVIEW_INVALID", {
-                            "reason": "本轮接受已被撤回；同一决定文件不能重放",
-                            "round": int(round_no),
-                            "exits": ["由人重新签一份接受决定（新的 by/at/quote，摘要会变）后再判定",
-                                      "撤回后不再降级：补齐第二份报告或暂停/异常归档"],
-                        })
-                    if not same_digest and not last.get("revoked"):
-                        raise ReviewError("WF_REVIEW_INVALID", {
-                            "reason": "本轮已有单 reviewer 接受记录，判定后不可替换",
-                            "round": int(round_no),
-                            "exits": ["保留既有接受记录直接判定",
-                                      "确需撤回：按需人裁决处置（新轮重发）"],
-                        })
-                    if not same_digest:
-                        # 已撤回的旧签不阻止人重新签一份新的接受（新摘要 / 新轮）。
-                        reviews["single_reviewer_acceptances"] = list(
-                            reviews.get("single_reviewer_acceptances") or []) + [single_acceptance]
-                else:
-                    reviews["single_reviewer_acceptances"] = list(
-                        reviews.get("single_reviewer_acceptances") or []) + [single_acceptance]
-                single_reviewer_facts = {
-                    "degraded": "single-provider",
-                    "single_reviewer_accepted": {
-                        "attestation_digest": single_acceptance["attestation_digest"],
-                        "quote_summary": _masked_quote(single_acceptance.get("quote"))[:80],
-                        "by": single_acceptance.get("by"), "round": int(round_no),
-                        "signed_round": int(single_acceptance.get("round") or 0)}}
-                if reused_from_round is not None:
-                    single_reviewer_facts["single_reviewer_reused"] = {
-                        "from_round": reused_from_round,
-                        "note": "同任务先前轮的人签接受在本轮继续有效（残余风险不随轮变化）；"
-                                "本轮新签优先，未重签时复用"}
-            missing_slots = ([] if discovered_mode
-                             else [slot for slot in declared_slot_ids if slot not in imported_slots])
-            if missing_slots and pending_acceptance is None:
-                # 声明的槽位都要有报告：缺一即输入不完整，不能按已导入的部分判 pass。
-                # 人已签单 reviewer 残余风险接受时，缺的槽位按"确实不可用"处理（下面走降级判定）。
-                raise ReviewError("WF_REVIEW_INVALID",
-                                  {"reason": "declared slots missing reports", "missing": missing_slots,
-                                   "imported": imported_slots})
+            if single_acceptance is not None:
+                entries = list(reviews.get("single_reviewer_acceptances") or [])
+                same = next((entry for entry in entries
+                             if _single_acceptance_in_round(entry, round_no)
+                             and entry.get("attestation_digest")
+                             == single_acceptance["attestation_digest"]), None)
+                if same is None:
+                    # 新签名才落盘；同一签名重入（含已撤回）不重复写、不复活撤回。
+                    reviews["single_reviewer_acceptances"] = entries + [single_acceptance]
+            # 回显读**记录现状**而不是本次参数：重试时不带接受参数，记录仍如实出现在
+            # facts / review-status / 收工预览里（2026-12-08 评审点 2）。
+            single_reviewer_facts = acceptance_projection(reviews, round_no)
             # 报告/锚点问题与人数/异种问题**分列**（矩阵 #28）：两个共享函数不合并。
             report_facts = review_report_problems(ctx, task, round_no=round_no, launch=launch,
                                                  imported=imported, anchor=anchor)
@@ -5857,33 +5964,23 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 })
             distinct = sorted(set(source_clis))
             implementation = {implementer}   # 单值口径：只认本轮声明
-            # 输入不成立先拒绝（设计稿 §6.5、机制稿 §9.2，2026-11-05 第二轮复审 N2）：
-            # 人数不足或与实施 CLI 重叠属「审查人数不合格」，不产生 verdict，也不进入审查失败历史，
-            # 否则会把输入无效记成正式 fail 并触发复盘语义。判据在 `review_eligibility`（矩阵 #28）。
-            eligibility = review_eligibility(distinct, implementation,
-                                             imported_count=len(imported),
-                                             declared_slots=len((launch or {}).get("slots") or []))
-            if single_reviewer_facts is not None:
-                # W2-3：人签接受已消费"人数不合格"——留痕降级只降人数；
-                # 实施 CLI 重叠（异种门禁）不在降级范围，仍拒绝。
-                eligibility_problems = [p for p in eligibility["problems"]
-                                        if "人数不合格" not in str(p.get("reason"))]
-            else:
-                eligibility_problems = eligibility["problems"]
-            if eligibility_problems:
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "problems": eligibility_problems,
-                    "degraded": (launch or {}).get("degraded"),
-                    "imported_reports": [{"slot": entry.get("slot"), "report_path": entry.get("report_path")}
-                                         for entry in imported],
-                    "exits": ["补足两个彼此不同、且均异于实施 CLI 的 reviewer 后**用 review-launch 重新发起新一轮**（已导入的坏报告留在原轮，不跨轮复用）",
-                              "按设计稿 §6.5 的不可用处置：review-decide --unavailable <声明文件> 留痕，"
-                              "复杂任务暂停或异常归档（不得据此判 pass）"],
-                })
+            # 独立性只作提示（2026-12-08）；输入不成立（报告/锚点/范围）已在上面拒绝，
+            # 因此这里不再有"人数/异种不合格"的拒绝分支。
+            advisory = review_independence_advisory(distinct, implementation,
+                                                    imported_count=len(imported))
+            _shortfall = slot_shortfall(launch, imported)
+            if missing_slots or _shortfall:
+                advisory.append({"kind": "slots_not_arrived", "missing": missing_slots,
+                                 **(_shortfall or {}),
+                                 "guidance": "本轮按已导入的报告判定；判定前补齐可在同一轮重判，"
+                                             "判定后再补的报告要纳入结论须开新一轮"
+                                             "（pass/unavailable 的复核不可替换）"})
             verdict = "pass"
             facts = {"reviewer_clis": distinct}
+            if advisory:
+                facts["advisory"] = advisory
             if single_reviewer_facts is not None:
-                # W2-3：留痕降级进判定 facts（degraded + acceptance 引用）
+                # 人签残余风险接受只作留痕回显，不是判定前置（2026-12-08 人裁）
                 facts.update(single_reviewer_facts)
             # 主会话复核（2026-11-13）：报告是辅助证据；产生 verdict 前必须有本轮五轴复核。
             # 覆盖由「主会话复核 + 主会话采信的报告」合并：主会话能补足的轴不触发补轮，两者都未覆盖才交人。
@@ -6178,9 +6275,17 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             facts = dict(facts, not_closing=not_closing)
         # ⑥ 逐轮决策事实（append-only）：`rounds[]` 为空时先把按 `result` 推断的一条**落盘**，再追加本轮
         rounds = inferred_rounds(reviews)
-        rounds.append({"round": int(round_no), "verdict": verdict,
-                       "check_id": (task.get("check") or {}).get("id"),
-                       "decided_at": records.now_str()})
+        _decision = {"round": int(round_no), "verdict": verdict,
+                     "check_id": (task.get("check") or {}).get("id"),
+                     # 判定当时的证据集合：证据集合固定以**该轮**为准，后续轮判定会覆盖
+                     # reviews.result，不能让旧轮的集合检查读成新轮的。
+                     "slots": sorted({str(item.get("slot")) for item in imported
+                                      if isinstance(item, dict)}),
+                     "image": _evidence_image(imported),
+                     "decided_at": records.now_str()}
+        # 同轮再次判定（如 fail 轮重判）只更新该轮记录，不追加第二条：集合以最新判定为准。
+        rounds = [item for item in rounds if int(item.get("round") or 0) != int(round_no)]
+        rounds.append(_decision)
         reviews["rounds"] = rounds
         facts = dict(facts, scope=scope_facts)
         if material_state["state"] != "fixed":
@@ -6224,11 +6329,10 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             "anchor": {"check_id": (task.get("check") or {}).get("id"), "check_anchor": anchor},
             "imported": [{"slot": entry.get("slot"), "report_digest": entry.get("report_digest")} for entry in imported],
             "facts": facts,
-            # 降级事实取**实际发生的**来源：launch 声明（人一开始就只要一位）或本轮人签接受
-            # （声明了多位但只到一份、其余确认不可用）。只认 launch 会让后者的 result 看不出降级
-            # 而 facts 里有——同一事实两个投影不一致（六轮二轮审查 B1 收尾）。
-            "degraded": ((single_reviewer_facts or {}).get("degraded")
-                         or (launch or {}).get("degraded")),
+            # 2026-12-08 人裁：人数门禁已退出决策，"降级"一词不再描述判定过程；独立性提示统一在
+            # `facts.advisory`（本 result 的 facts 已含）。裸 `degraded` 字段保留恒 None 只为读旧
+            # 记录/旧调用方：旧结果里的 `single-provider` 不会让新消费点误判。
+            "degraded": None,
             "materials": _materials_identity,
         }
         reviews["result"] = result

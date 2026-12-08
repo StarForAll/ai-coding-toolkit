@@ -2946,10 +2946,11 @@ def _approval_warnings(complexity, confirmed_source, tdd, tdd_source, review_env
         warnings.append(f"TDD 未由人确认：按{origin}取 {str(tdd).lower()}；"
                         "要定这个值请在决定的 plan.tdd 写明")
     if complexity == "complex" and not review_environment:
-        # 审查环境是复杂任务的承诺边界；它不是 CLI 可验证的事实，但必须在批准记录里有载体。
+        # 审查环境只是使用指引的载体（2026-12-08 人裁：人数与"是否同一 agent/CLI"靠人自觉，
+        # 不是完成条件）；声明会随 plan 保存，缺失不阻断。
         warnings.append("复杂任务未在决定的 plan.review_environment 声明审查 CLI："
-                        "批准前应确认两个异种审查 CLI（或一个 reviewer + 人签残余风险接受）；"
-                        "声明会随 plan 保存，缺失不阻断但会让 Check 后才暴露")
+                        "批准前可先想好用一个与实施不同的 agent/CLI 再审一遍"
+                        "（建议写上可用的审查 CLI；声明只作指引，缺失不阻断）")
     return warnings or None
 
 
@@ -5708,10 +5709,15 @@ def check_next_hint(task, check, ctx=None):
             _review_mod_decided = _review_mod_hint.latest_decision
         except Exception:      # 投影失败退回旧判据，不阻断下一跳本身
             _review_mod_decided = None
+        # 2026-12-08：只有**最新轮**能继续（结论只属于最新轮）。被新轮取代的未决旧轮
+        # 判不了，把它当"在途"会把 AI 送回去继续一轮注定被判拒的审查。
+        _launch_list = [item for item in ((task.get("reviews") or {}).get("launches") or [])
+                        if isinstance(item, dict)]
+        _latest_round = (max(int(item.get("round") or 0) for item in _launch_list)
+                         if _launch_list else None)
         _open_round = None
-        for _launch in ((task.get("reviews") or {}).get("launches") or []):
-            if not isinstance(_launch, dict):
-                continue
+        _superseded_rounds = []
+        for _launch in _launch_list:
             _round = int(_launch.get("round") or 0)
             if _review_mod_decided is not None:
                 _decided = _review_mod_decided(task, _round) is not None
@@ -5720,7 +5726,12 @@ def check_next_hint(task, check, ctx=None):
                                for item in ((task.get("reviews") or {}).get("rounds") or [])
                                if isinstance(item, dict))
             _anchor = (_launch.get("anchor") or {}).get("check_anchor")
-            if not _decided and _anchor and _anchor == _current:
+            if _decided:
+                continue
+            if _latest_round is not None and _round != _latest_round:
+                _superseded_rounds.append(_round)
+                continue
+            if _anchor and _anchor == _current:
                 _open_round = _round
         _binding = False
         if _result.get("verdict") == "pass" and _bound and _bound == _current:
@@ -5832,8 +5843,10 @@ def check_next_hint(task, check, ctx=None):
             _reviewers = {_review_mod_materials.normalize_agent(item.get("agent") or item.get("slot"))
                           for item in _imported}
             if _impl & _reviewers:
-                hint = (f"第 {_open_round} 轮材料已到齐，但审查 CLI 与实施 CLI 重叠："
-                        "先换异种 reviewer/补报告，再判定；资格事实见 review-status")
+                # 只是提示：同 CLI 的独立会话也算另一次审查，由人判断（review-flow「适用范围」）。
+                hint = (f"第 {_open_round} 轮材料已到齐，但审查署名与实施 CLI 相同："
+                        "请确认这是另一次独立审查（换人/换会话）；判定本身不因它被拒，"
+                        "独立性事实见 review-status 的 advisory")
             if _materials_unknown:
                 hint += "（材料身份没核成：先看 `review-status` 再决定是否继续）"
             if _binding and open_blocking:
@@ -5851,12 +5864,22 @@ def check_next_hint(task, check, ctx=None):
             else:
                 hint = ("已有审查结论绑定当前内容锚点（同内容重跑）：可" + protocol_mod.FINISH_NEXT
                         + "；内容或规划再变才需要重新 review-launch")
+                if _superseded_rounds:
+                    # 旧轮未决但已被新轮取代：判不了，只可显式留档——如实说，别让人以为还差它。
+                    hint += ("（第 %s 轮已被第 %s 轮取代：不在本轮结论内，也不需继续；"
+                             "要保留可显式 review-import / review-status --round 查看）"
+                             % ("、".join(str(r) for r in sorted(_superseded_rounds)),
+                                _latest_round))
         elif _result.get("verdict") == "pass" and _bound and _bound == _current:
             hint = ("已有审查结论，但引用报告已失效或不再绑定（摘要失配/文件被改）："
                     "重新导入同一份报告，或 review-launch 换一轮后再" + protocol_mod.FINISH_NEXT)
         else:
             hint = ("复杂任务：先 review-launch 发起一轮审查（reviewer 侧 skill `wf-review`），"
                     "导入/判定通过后再" + protocol_mod.FINISH_NEXT + export_note)
+            if _superseded_rounds:
+                hint += ("；第 %s 轮未判定但已被最新轮取代（结论只属于最新轮），"
+                         "只可显式留档，不要继续它"
+                         % "、".join(str(r) for r in sorted(_superseded_rounds)))
             if open_blocking:
                 hint += "；发起前" + blocking_fix
                 mentions_blocking = True
@@ -8120,8 +8143,14 @@ def archive_draft_summary(task, facts):
     missing = irr.get("missing_authorizations") or []
     if missing:
         lines.append("K6 缺确认: " + "；".join(str(item.get("action")) for item in missing))
+    # 审查独立性提示（2026-12-08 人裁）：人数/同名只是提醒，不是门禁；旧记录里的
+    # `review_degraded` 仍按原样回显，避免历史草稿的措辞突然消失。
+    advisory = facts.get("review_advisory") or irr.get("review_advisory") or {}
     degraded = facts.get("review_degraded") or irr.get("review_degraded") or {}
-    if degraded:
+    if advisory:
+        kinds = "、".join(str(item.get("kind")) for item in advisory.get("items") or [] if item.get("kind"))
+        lines.append(f"审查独立性提示: {kinds or advisory.get('note')}")
+    elif degraded:
         lines.append(f"审查降级: {degraded.get('kind')}（{degraded.get('note')}）")
     gates = facts.get("missing_gates") or []
     if gates:

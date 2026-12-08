@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:829858101526e73949f998fe6c0b62aedc1fe579a73b739713cc0dbbb1791583",
+      "digest": "sha256:45b32a12699978db2d4cbc92fb6bf97d57f0e246d36fac16cb7e75b7d7b8d078",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -151,7 +151,7 @@
       "target_relative": ".wf/lib/wflib/fingerprint.py"
     },
     {
-      "digest": "sha256:1b9266882b14ca43257e7f8211de3a99305719576069c9f5bdb5bdcf57608f30",
+      "digest": "sha256:3043c74af23f779c529d11982d4f6da80ec8f58b07a88f10d7f353f0dbbd228c",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -241,7 +241,7 @@
       "target_relative": ".wf/lib/wflib/records.py"
     },
     {
-      "digest": "sha256:6c8930080d41818759cbc9c9d70c5b8d52f63c427c19ae6ff431568537b94595",
+      "digest": "sha256:65b74ec08744c195155bc1b88350bb76f36a55458b541468b4ed3cdfcbab5a81",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:4cc60ef7b512729cdffe1cc6cc99e053a3a0f9338a18428ce34c1cda732fce40",
+      "digest": "sha256:a5ecb851c94cbd0cdaffb26138519ce7a16de69956fdb42383f520b643d2f4d3",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -561,7 +561,7 @@
       "target_relative": ".wf/workflows/maintenance-flow.md"
     },
     {
-      "digest": "sha256:e3041443fc0a51fa84db824e5e9d98744a51034019fbd68b57cf7434524d1c05",
+      "digest": "sha256:38f30c81fd6b55579f954bbd952a252c2360c2127844fa0117c22da33123242b",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -571,7 +571,7 @@
       "target_relative": ".wf/workflows/quick-reference.md"
     },
     {
-      "digest": "sha256:8bcee6682970079a8bb17fd84a1d413e18304506b325abeaae0f90566b344286",
+      "digest": "sha256:a84edf88bd0b3c1648b38926541abe5c87fc0827f318514e913236e048eb0146",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -591,7 +591,7 @@
       "target_relative": ".wf/workflows/session-flow.md"
     },
     {
-      "digest": "sha256:cf65e25ba4f833b64eb485f324b54582288ac9e070bc9625a7870b2baab22e24",
+      "digest": "sha256:b012839a8d28459af17c301f46504d8605ce34b0e211efa8e9915b74ca60ec57",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -611,7 +611,7 @@
       "target_relative": "wf-bootstrap/SKILL.md"
     },
     {
-      "digest": "sha256:bd40aeba3d1623761cc50fc02fa8acf2fffce6e5d0391a58cf422ffc41cecb18",
+      "digest": "sha256:e13cf753f0ec0797551feb4d8f3127246a0b24fca04586deb60b1a3befc71f33",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -621,7 +621,7 @@
       "target_relative": "wf-code-review/SKILL.md"
     },
     {
-      "digest": "sha256:340b8e414b07d4a01ce1d8cb6e22e6b2045d4347577b729d35a3c3ae4465db24",
+      "digest": "sha256:52a1833addf094523059f4f933a3ac0940aad312df761b10fcc6b0b4f40c69b6",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -641,7 +641,7 @@
       "target_relative": "wf-diagnosing-bugs/SKILL.md"
     },
     {
-      "digest": "sha256:ae6aa7d378606e9b28fae3da10ce87c9d2685c25b7ba8d43523d6ca8e8e24872",
+      "digest": "sha256:b0c857830e70cdef1a007c63cced0fe8b5fd83d7e30736dd5a265a3ee5ef4fb2",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -661,7 +661,7 @@
       "target_relative": "wf-grilling/SKILL.md"
     },
     {
-      "digest": "sha256:087be68d7a7244f1c7829d7f278c3f2fd2485196f5964bb8dd90c2e3d12b0c10",
+      "digest": "sha256:c1f130e6ee5a71e7f8d16d799f9175a43f8323d7703feab7b1a8cc20b291d9f8",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -681,7 +681,7 @@
       "target_relative": "wf-review-accept-unknown/SKILL.md"
     },
     {
-      "digest": "sha256:3abf8f6f61d4885d6f0d7b3abd52bbd6e2d79897db7303b116396706f1bc95eb",
+      "digest": "sha256:6cf16a8d87b34e143e13e3cff9258e3b0218ea253b415fed6ab72ac755c1ef24",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -691,7 +691,7 @@
       "target_relative": "wf-review-action/SKILL.md"
     },
     {
-      "digest": "sha256:a101ea8749eaad1cbed3a0ebe9d0a567ce13ce110fd234d171e752a74f3307f7",
+      "digest": "sha256:1d2a3ac1f1c1ccc6824f131e402828019b53768fe5517a0a97ed6261405a7904",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -791,7 +791,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:403b4e5a5704d078b7bc8422588d35ea740d4c2bd49a17843fd06c2345be5ca6",
+    "rules_digest": "sha256:6c6ecb86e76e0dafbbda42a7f0f7072e7a7df8c74feeed0e4be8a6f927e7449f",
     "systems": [
       "linux"
     ],
@@ -1499,5 +1499,5 @@
       }
     ]
   },
-  "version": "0.0.48"
+  "version": "0.0.49"
 }

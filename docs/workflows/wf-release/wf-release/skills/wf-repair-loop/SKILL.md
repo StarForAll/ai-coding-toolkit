@@ -52,9 +52,9 @@ disable-model-invocation: false
 | `record_disposition` | `review-decide`（登记关闭，或带复核产生判定；旗标见帮助） | C2：关闭 blocking；只有"接受"一类清零（见 `wf-review-action`） |
 | `restore_bytes` | 找回原字节放回原路径 | C3：恢复后该条离开 `unverifiable`（不依赖身份） |
 | `human_release` | `review-accept-unknown`（任务 + 决定文件；旗标见帮助） | C3：只在该条 `release_allowed == true` 时出现 |
-| `resume_inflight` | 继续该轮证据收集后 `review-import` / `review-decide` | C4：该轮 `blocked` 为空且未判定 |
-| `redecide_round` | `review-decide`（对象：任务 + 轮次） | C4：该轮已判定但不是"当前绑定的 pass 轮" |
-| `await_material` | 等材料到达 | C4：该轮 `blocked` 仅含 `material_missing` |
+| `resume_inflight` | 继续该轮证据收集后 `review-import` / `review-decide` | C4：该轮 `blocked` 为空、未判定、且是**最新轮**（被新轮取代的未决轮判不了，只可显式留档） |
+| `redecide_round` | `review-decide`（对象：任务 + 轮次） | C4：该轮已判定、是**最新轮**、且不是"当前绑定的 pass 轮"（旧轮重判不改写当前结论，会被拒） |
+| `await_material` | 等材料到达 | 旧轮历史记录里可能出现；当前判定按已有报告进行，不再产出这一档（未到的槽位见 `launches[].advisory`） |
 | `relaunch_review` | `review-launch` | C4：改变事实（新轮新报告），常列 |
 | `pause_for_human` | `task-pause` | 终局动作之一 |
 | `abandon_task` | `task-abandon` | 终局动作之一；**不得**把"当前推进不动"推成"应放弃" |
@@ -62,10 +62,11 @@ disable-model-invocation: false
 ## 3. `launches[]` 逐轮看，`unverifiable[]` 按三态看
 
 - `launches[]` 每轮一行：`{round, form, imported, declared, decided, blocked}`。
-  `blocked` 是**已成立的事实列表**（`report_invalid` / `anchor_stale` / `implementer_overlap` /
-  `insufficient_reviewers` / `material_missing`），不是分数、不做优先级合成。
-  - `material_missing` = 还可能有材料到（已导入去重后仍 < 2）；
-  - `insufficient_reviewers` = 已无更多材料可等（例如声明只有 1 个槽位）。
+  `blocked` 是**已成立的事实列表**（`report_invalid` / `anchor_stale` / `implementer_overlap`），
+  不是分数、不做优先级合成。**人数与槽位未到不再进 `blocked`**（2026-12-08 人裁：人数靠人自觉）：
+  它们在 `launches[].advisory` 里如实列出（`single_reviewer` / `duplicate_reporter` / `slots_not_arrived`），
+  不阻断判定，`exits` 也不再有"等材料"一档。`slots_not_arrived` 的差集来自 launch 声明；槽位身份
+  不可核对时只报 `missing_count`（还差几份），不编造槽位名。
 - `unverifiable[]` 每条带 `cause`（`missing` / `changed` / `unreadable`）与 `state`：
   - `unresolved`：未放行（C3 未满足，阻断归档）；
   - `accepted-risk`：已由人裁放行（**只**解除 C3，不等于"已处置/已关闭"）；
@@ -77,7 +78,8 @@ disable-model-invocation: false
 
 存量任务的 `rounds[]` 为空时，机制按 `result` **推断一条**（`inferred: true`、`decided_at: null`）。
 推断只说明"最后一次判定是什么"，**其余轮次的历史不可知**：那些轮显示 `decided == false`
-但不代表当时没判过。要处置这些轮，优先 `redecide_round` 取新事实，而不是沿用推断。
+但不代表当时没判过。推断的轮若已不是最新轮，只能只读查看或开新一轮（结论只属于最新轮）；
+最新轮的推断可用 `redecide_round` 取新事实，而不是沿用推断。
 
 ## 5. 四条容易误判的地方
 
@@ -89,8 +91,9 @@ disable-model-invocation: false
    已修复的 finding 会改变内容，旧报告锚点失配，必须新 Check + 新轮。
 3. **你的否定只清 C2**：把 finding 以 `accepted` 关闭可以让 `open_blocking` 清零，
    但 complex 任务的 C4 仍要求一次 `pass`——否定不能替代审查结论。
-4. **`stale_extra` 非空**：判定之后该轮又导入了未被引用的报告。先读这些新报告，
-   再决定重判（`redecide_round`）或在收工时说明为何不重判；不得跳过实质检查。
+4. **`stale_extra` 非空**：判定之后该轮又导入了未被引用的报告。**它们不并入旧轮结论**
+   （同轮重判会被拒，`launch_facts.evidence_drift` / `evidence_replaced` 会标出），出口只有两个：发起新一轮把它们
+   纳入判定，或在收工时如实说明为何不纳入；不得跳过实质检查，也不得靠重跑旧轮"顺带"吸收。
 
 ## 6. 换实施宿主
 

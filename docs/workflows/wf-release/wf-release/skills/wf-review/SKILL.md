@@ -23,7 +23,13 @@ user-invoked: true
 
 由人打开的顺序独立 review CLI 会话调用。**只写暂存目录**，不写项目树、不改源码、不提交。
 
-**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用（复杂任务分级与审查强度）。同一 CLI 的多个会话不能当两位异质 reviewer（host_id 相同、报告名相同）；只装一个 CLI 时走单 reviewer + 人签，或补装第二 CLI；不要用 `--as` 换名冒充异种。复杂任务默认要求两个与实施 CLI 不同、彼此也不同的审查 CLI 报告（机制只核报告名称/差异，实际审查质量由人承担）；只有一个 reviewer 时，判定需人签残余风险接受记录（`review-decide --single-reviewer-acceptance`，留痕降级、不默认）；该接受**按同一提交范围与同一批准规划面持续有效**：同任务、提交范围未变且 `plan_version` 相同的先前轮人签接受在新轮判定时复用；replan（即使路径集不变）或范围变化须重签（残余风险绑的是当时获准承担的范围与规划，不是任务 id）；本轮新签优先；人要撤回用 `review-decide --single-reviewer-acceptance-revoke`（人签撤回决定，该轮接受标记 revoked 后不复用）——这是判定入口的事，reviewer 侧照常产出报告。轻量任务的完成条件是 Check 的内部双轴审查；需要额外意见时可以自发外部审查（可选，不改变分级、也不是轻量完成条件）——但一轮发起后，报告里的未关闭 blocking 会进入归档门禁（与复杂任务同口径），所以发起前要准备好逐条关闭。任务仍属复杂而审查环境不足时，按本适用面暂停或异常归档。
+**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用（复杂任务分级与审查强度）。
+
+- **建议换一个与实施不同的 agent/CLI**（2026-12-08：这是使用要求，不是机制门禁）。同一 CLI 的多个会话、同一 agent 换模型仍算同一审查者；不要用 `--as` 换名冒充另一位审查者。
+- 机制只核**报告有效性**（结构/锚点/摘要/关闭证据/主会话复核）。**独立性不做要求**：单一审查者、审查署名与实施 CLI 相同、报告同名、报告没到齐都照常判定，入口只在 `facts.advisory` 里提示。
+- 人签残余风险接受（`review-decide --single-reviewer-acceptance`）仍可写、会被记录与回显，但**不再是判定前置**；撤回入口 `--single-reviewer-acceptance-revoke` 照旧生效。
+- 轻量任务的完成条件是 Check 的内部双轴审查；需要额外意见时可以自发外部审查（可选，不改变分级、也不是轻量完成条件）——但一轮发起后，报告里的未关闭 blocking 会进入归档门禁（与复杂任务同口径），所以发起前要准备好逐条关闭。
+- 只能由实施者自审时，走 `review-decide --unavailable <声明>` 留痕，任务暂停或异常退出（不以环境不足降级为轻量、不伪造 pass）。
 
 ## 输入（任务 id 与轮次）
 
@@ -34,6 +40,10 @@ user-invoked: true
 旗标拼写、取值与示例只在 `wf help review-context`（入口用法的权威面）。
 
 返回的 `facts` 里给全了你需要的：`report_path`（报告要写到哪）、`materials`（材料目录，文件名以 facts 返回为准）、`submitted_scope` / `readable_scope` / `exclusions`（本次授权边界）、`anchor`（`check_anchor`）、以及 `agent`（你的署名，取自本会话宿主身份）。若 `narrowed` 为真，材料只是交付集合的子集（`submitted_paths` / `delivery_path_count`）：按声明范围审，不把未选路径当作已覆盖；需要更多材料时停止回报，不自行扩大。
+
+**只用最新轮**：`review-context` 对已被新轮取代的旧轮直接拒绝（它的报告判不了）；你手上那份
+早先收到的调用文本若指向旧轮，改用最新轮重跑。已经写完的旧轮报告仍可由主会话 `review-import`
+显式导入留档。
 
 **同一 agent 在同一轮只能审查一次**：`review-context` 会先占位；`status=in-progress` 是你自己的草稿，重入会返回同一 `materials`/`report_path` 让你续写；只有 `status=done` 才拒绝并指向 `review-import`。不要绕过去重跑。
 
@@ -94,6 +104,6 @@ user-invoked: true
 | 来源 | 本仓库全局 `skills/multi-cli-review`（一次性适配源） |
 | 许可 | 跟随本仓库（内部私有源，无第三方 NOTICE 义务；上游为同作者资产） |
 | 基线 | 适配基线＝本仓库上述源文件；本副本为唯一发行件，上游改动不自动流入 |
-| 差异 | 改造成 `<!-- wf-review-report:v1 -->` 协议 + 项目树外暂存、只写自己报告；锚点字段见 `wf help review-context` 与 `review-flow.md` |
+| 差异 | 改造成 `<!-- wf-review-report:v1 -->` 协议 + 项目树外暂存、只写自己报告；锚点字段见 `wf help review-context` 与 `review-flow.md`；2026-12-08 起人数与独立性（含"署名与实施 CLI 相同"）只作 advisory，机制只核报告有效性 |
 | 最近正例 | 2026-11-03 全链路实测：两个异种 reviewer（codex、pi）各自把 `review-<agent>.md` 写进本轮暂存路径、锚点与当前 Check 一致，`review-import` 导入成功，判定 pass（当时验证记录的摘要复述；authoring 任务记录不随发行投放） |
 | 最近反例 | 同次实测：改一个交付文件后重导旧报告 → `WF_REVIEW_INVALID`（锚点失配）；报告缺 `check-anchor` 时无法核对新鲜度 |

@@ -686,6 +686,8 @@ def review_binding(ctx, task, *, result=None):
             "unreadable": unreadable}, "unreadable", binding=False, unreadable=unreadable)
     # ⑥ 新增：结论所在轮的实施 CLI 必须等于**最新** launch 的实施 CLI。
     # 把「已发起过新 launch 时旧 pass 仍可归档」堵在门禁上；换宿主但未 launch 看不到（§5 已披露）。
+    # 这条**不是**"人数/异种"门禁（那类判断已退出机制，见 `review_independence_advisory`）：
+    # 它只防"实施者换人后旧结论冒充新事实"——实施 CLI 是结论的输入之一，换了就要重新声明。
     launches = [item for item in reviews.get("launches") or [] if isinstance(item, dict)]
     conclusion_round = int(result.get("round") or 0)
     conclusion_launch = next((item for item in launches if int(item.get("round") or 0) == conclusion_round), None)
