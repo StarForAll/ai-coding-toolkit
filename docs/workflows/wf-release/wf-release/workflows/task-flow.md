@@ -38,6 +38,7 @@
 - 时点：进入 Check 前（before_check）
 - enforcement: `wflib/tasks.py::work_satisfied_fact`（核验）＋ `cmd_task_check` 在同一 action 内写 completed 回执
 - 动作：声明的必需用户动作已答复，且工作区里至少有一个实际产物（或已有成果复用 `execution.reuse`：路径在批准触碰面内、当前存在且摘要匹配；或纯删除/改名/返工谱系成立）；**完整度与验收不在这里判**——由 Check 按批准验收项与验证逐条核。零触碰面的纯调查任务以**已批准规划的验收项**为可观察成果（Check 逐条给结论）。
+  其他受控 wf 任务已提交到本任务批准触碰面的路径同样算可观察成果（`mode=committed_by_other_task`；Check 的 `other_task_commits` 列出提交与路径）：同一文件、双方都在途时先归档方提交整文件，后归档方不因交付集里少了这条路径而停在这里；验收仍由 Check 判。
 - 出口：交付物缺失或用户动作未答 → `WF_CHECK_FAILED` / `WF_SEMANTIC_DECISION`。
 
 ### task.check-passed [required · repeatable]

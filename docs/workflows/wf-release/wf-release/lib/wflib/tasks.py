@@ -1939,6 +1939,31 @@ def _record_reuse(ctx, path, task, reuse_path):
     return task
 
 
+def _controlled_commit_artifacts(ctx, task):
+    """其他受控 wf 任务提交到本任务批准触碰面的路径（并行会话的正常推进，只作成果事实）。
+
+    与 Check 的 `other_task_commits` 同一事实源（`scope.external_changes`）：带
+    `wf-task: <其他任务>` trailer、且触及本任务批准触碰面的提交才算；无 trailer 的外部提交
+    不在此列（仍走 Check 的外部变更核对）。同一文件、双方都在途时，先归档方提交整文件，
+    后归档方不因交付集里少了这条路径而停在 work-satisfied——提交本身就是可观察成果，
+    验收仍由 Check 按批准验收项/验证逐条判。
+    """
+    try:
+        external, _findings = scope.external_changes(ctx.root, task)
+    except Exception:  # noqa: BLE001 — 读不到历史不把任务卡死，退回原有交付事实
+        return [], []
+    commits = []
+    paths = set()
+    for item in (external or {}).get("controlled") or []:
+        if not isinstance(item, dict):
+            continue
+        item_paths = sorted(str(path) for path in item.get("paths") or [])
+        commits.append({"commit": item.get("commit"), "paths": item_paths,
+                        "task": item.get("task_trailer")})
+        paths.update(item_paths)
+    return sorted(paths), commits
+
+
 def work_satisfied_fact(ctx, task):
     # 统一走批准面判定：快照缺失/损坏即 WF_RECORD_INVALID，不把损坏记录折叠成空批准面（第十二轮复审 M-1）
     try:
@@ -1996,6 +2021,24 @@ def work_satisfied_fact(ctx, task):
         lineage_fact, lineage_detail = _rework_lineage(ctx, task, touch_paths)
         if lineage_fact:
             return True, None, lineage_fact
+        # 同一文件、双方都在途：先归档方的整文件提交会带走后归档方的改动。后归档方不因此
+        # 停在“没有交付物”——其他受控 wf 任务的提交是可观察成果（事实带提交与路径），
+        # 是否算本任务交付、验收是否覆盖仍由 Check 与 AI 判断（2026-12-08 人裁：不阻断）。
+        # 返工谱系例外：存在未满足的谱系（R 未全部归档/未覆盖）时，谱系规则优先，
+        # 不让别的受控提交绕过“T 等 R 归档”的既有契约。
+        if lineage_detail:
+            controlled_paths, controlled_commits = [], []
+        else:
+            controlled_paths, controlled_commits = _controlled_commit_artifacts(ctx, task)
+        if controlled_paths:
+            return True, None, {
+                "mode": "committed_by_other_task",
+                "paths": controlled_paths,
+                "commits": controlled_commits,
+                "note": ("这些路径已由其他受控 wf 任务提交（带 wf-task trailer）：并行会话的正常推进，"
+                         "不阻断本任务；同一文件的整文件提交可能含两边的改动，Check 仍按本任务"
+                         "验收/验证逐条核，事实见 other_task_commits"),
+            }
         exits = ["本任务仍有未交付的批准触碰面：实施剩余面后重跑 task-check（暂停时先 task-resume）",
                  "内容已在工作区或已由其他任务提交、但确属本任务交付：用 `task-check --reuse <reuse.json>` "
                  "声明复用（路径须在批准触碰面内、内容摘要匹配；不抢占他人提交归属）",

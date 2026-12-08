@@ -19,8 +19,10 @@ disable-model-invocation: false
 
 - **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或契约面命中才会提议 complex；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。replan 后重开工会把本会话刚写、尚未提交的交付记成 `preexisting`：用 `archive --draft --include-preexisting` 接手自己的交付（它保护的是用户未提交工作，不是判你出错）。
 - **并行写同一项目时，`touch_paths` 用精确文件路径**：目录 glob 只适合独占目录/单会话——共享工作树无法区分 glob 内他人新建的文件，会把对方改动算进你的交付/冲突面（机制只能按“面命中∩未提交”判定，不能证明写者）。
+- **同一文件、双方都在途**：不阻断。先归档方按自己的交付集提交整文件；后归档方在 `task.work-satisfied` 以 `mode=committed_by_other_task` 通过，Check 的 `other_task_commits` 列出对方提交与路径。不要为此停等；仍按自己的验收/验证核，并在 Check 的 standard 轴写明「与对方同文件、已核对」。
+- **d 档只在对方显式登记时出现**：对方 `stop --keep` 写入 `handoff.wip`（未处置）才算争抢；对方只是活跃/暂停但没登记，路径按 e 桶正常处理，不拦。反过来，你 `stop --keep` 之后，对方不能不经表态就把这些路径提交走（排除/你处置/人裁）。
 - 相交文件**只属对方**、你只是路过：把本次实施绕开它，并在 Check 的 standard 轴写明「相交但未改」。若它已经作为未提交改动落进你的面内交付（对方在你开工后写了同一条 glob 下的文件），请人签 `--workspace-exclusion` 把**当前字节**移出你的交付面；在声明里写 `owner_task: <对方任务 id>` 可绑定归属证据——对方仍在进行且其批准面覆盖该路径时，对方继续编辑只作 `excluded_content_changed` 提示、保持排除（不必反复重签），对方结束或不再覆盖即失效回到交付面；对方保存 WIP（`handoff.wip.paths`）时按同一归属证据直接认作已确认外来（`excluded_owner_claim`），不会反过来推成你的冲突；若你先看到冲突（`d` 档）才发现归属，签一条 `owner_task: <对方任务 id>` 的排除声明即可，不必等对方处置（与谁先登记无关）。分工改由你接手时，签一条 `action: release` 的排除声明撤回它，路径回到你的交付面。本任务已提交过的路径不接受排除。
-- 双方都要改同一文件：先看 `touch_overlap.tasks[]` 列出哪些对象与本次批准面相交，再核对对方进度（`wf status --short` 直接列出**全部活动对象**的 phase/status，`wf ready` 列可接续候选；要看对方细节再读 `.wf/tasks/<对方任务>/task.json`）；需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准。
+- 双方都要改同一文件：先看 `touch_overlap.tasks[]` 列出哪些对象与本次批准面相交，再核对对方进度（`wf status --short` 直接列出**全部活动对象**的 phase/status，`wf ready` 列可接续候选；要看对方细节再读 `.wf/tasks/<对方任务>/task.json`）；机制不按文件相交阻断——需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准；不串行就各自按自己的验收推进，并在 Check 的 standard 轴写明同文件事实。
 - 对方已归档：`touch_overlap` 不再列出它；对方暂停：仍会列出（`paused: true`），其未提交交付仍可能被你带走——归档前按三重交集确认归属，或先与对方协调。
 
 
@@ -59,7 +61,7 @@ disable-model-invocation: false
   `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
   或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先纳入批准 `touch_paths` 并 `authorize record
   choice=repo_rules`）。
-- **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 与排除声明都不生效。
+- **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 不生效；排除声明只有在写明 `owner_task: <登记方>` 且等于登记方时才接受（2026-12-07/12-08），否则仍要等对方处置或人裁。
 - **同一路径反复出现**：写 `.gitignore`——先纳入批准 `touch_paths` 并 `authorize record
   choice=repo_rules`（K6⑤）；不建项目级忽略清单。
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的

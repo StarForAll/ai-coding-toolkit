@@ -12,6 +12,7 @@
 > 本页只做**定位与顺序**；判断、旗标拼写、字段形状与示例见 `.wf/workflows/*.md` 与 `wf help <命令>`（**唯一权威**，本页不复述）。
 > 调用权与会话绑定见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；
 > **写命令一律带显式 `--task <id>`**（实例用 `--run`）；`task-new` 返回新 id。**多会话并行 = 各自带不同的 `--task`**：机制不读宿主会话 id，也没有会话锁（会话身份就是对象键）。
+> 同一文件、双方都在途不阻断：先归档方提交整文件，后归档方以 `committed_by_other_task` 过 `task.work-satisfied`；只有对方显式 `stop --keep` 登记未处置 WIP 才要求先表态。
 > 并行时验证命令**只跑自己的测试文件**（`python3 tests/test_x.py`）或给 `-k`/显式路径——共享 `tests/` 目录用 `discover` 会把对方的失败算到本任务头上。绑定/旧 `session-bindings` 只是非权威提示，
 > 不再补默认对象；`enable` 可选（Trellis/平台/旧 activation 核对），不是写命令前置。连续独立短任务直接在同一会话依次选择，不要求编成实例。
 > 压缩或恢复原会话不是新会话；写权只作诊断，不必手工释放。
