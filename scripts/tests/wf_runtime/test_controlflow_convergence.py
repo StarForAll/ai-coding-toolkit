@@ -60,7 +60,8 @@ class ArchiveSummaryTest(unittest.TestCase):
         facts = {"draft": [{}, {}], "preexisting_in_scope": ["a.py"],
                  "verification_inputs": {"missing": ["fixture.json"]},
                  "irreversible": {"missing_authorizations": [{"action": "delete"}],
-                                  "review_degraded": {"kind": "single-provider", "note": "n"}},
+                                  "review_advisory": {"items": [{"kind": "single_reviewer"}],
+                                                      "note": "n"}},
                  "missing_gates": [{"id": "task.knowledge-disposed"}]}
         facts["draft"] = [
             {"choice": "finish", "subject": "已了解结果"},
@@ -73,7 +74,7 @@ class ArchiveSummaryTest(unittest.TestCase):
         self.assertIn("提交: src/a.py", text)
         self.assertIn("K6 缺确认: delete", text)
         self.assertIn("归档前缺项: task.knowledge-disposed", text)
-        self.assertIn("审查降级: single-provider", text)
+        self.assertIn("审查独立性提示: single_reviewer", text)
 
     def test_declared_inputs_are_checked_at_execution(self):
         import tempfile

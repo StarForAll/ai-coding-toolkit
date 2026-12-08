@@ -1,8 +1,10 @@
 """盲审 r8 的机制修复（2026-12-02）。
 
 覆盖：定义声明的验证不能被计划改成可选、existing_project 的调用必须与项目文件一致、
-skip.downstream 的细粒度 consumer（动作/验证 id）在推进时可命中、单 reviewer 残余风险
-接受按 plan_version 绑定（replan 换验收后不沿用）。
+skip.downstream 的细粒度 consumer（动作/验证 id）在推进时可命中。
+
+原「单 reviewer 接受按 plan_version 绑定」一组已随跨轮复用机制一起退役（2026-12-08：
+接受记录退为纯留痕，判定不消费它；见 `test_single_reviewer_task_scope.py` 的新契约）。
 """
 
 import json
@@ -138,31 +140,6 @@ class SkipConsumerTest(unittest.TestCase):
         self.assertIsNotNone(runs._declared_alternative(doc, source, "validate-file"))
         self.assertIsNotNone(runs._declared_alternative(doc, source, ["compute", "validate-file"]))
         self.assertIsNone(runs._declared_alternative(doc, source, "nope"))
-
-
-class AcceptancePlanVersionTest(unittest.TestCase):
-    def _reviews(self, plan_version):
-        decision = {"by": "human:lead", "at": "2026-12-02T00:00:00Z", "quote": "q",
-                    "source": "user-declared", "residual_risk": "接受只审一轮", "round": 1,
-                    "task": "t1"}
-        record, problems = review.single_reviewer_acceptance(decision, 1, "t1",
-                                                             plan_version=plan_version)
-        self.assertFalse(problems, problems)
-        return {"launches": [{"round": 1, "submitted_scope": {"diff": {"paths": ["a.py"]}}},
-                             {"round": 2, "submitted_scope": {"diff": {"paths": ["a.py"]}}}],
-                "single_reviewer_acceptances": [record]}
-
-    def test_same_paths_same_plan_reuses(self):
-        reviews = self._reviews("sha256:" + "a" * 64)
-        prior = review.reusable_single_acceptance(reviews, 2, "t1", reviews["launches"][1],
-                                                  plan_version="sha256:" + "a" * 64)
-        self.assertEqual([item["round"] for item in prior], [1])
-
-    def test_replan_on_same_paths_requires_new_signature(self):
-        reviews = self._reviews("sha256:" + "a" * 64)
-        prior = review.reusable_single_acceptance(reviews, 2, "t1", reviews["launches"][1],
-                                                  plan_version="sha256:" + "b" * 64)
-        self.assertEqual(prior, [])
 
 
 if __name__ == "__main__":

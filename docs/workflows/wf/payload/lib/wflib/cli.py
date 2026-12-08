@@ -1805,17 +1805,26 @@ def _irreversible_projection(root, task, draft_grant_paths=None):
                "missing_authorizations": missing}
     if unavailable:
         payload["unavailable"] = "; ".join(unavailable)
-    # 三轮二审：单 reviewer 留痕降级随收工预览上抛——人判点必须看到"这轮是接受过
-    # 残余风险的单 reviewer 审查"，不能只看 verdict=pass（与放行清单 unknown_acceptances 同型）。
+    # 单审查者/同名审查者的独立性提示随收工预览上抛：人判点该看到"本轮只有一位审查者"，
+    # 但它是**提醒不是阻断**（2026-12-08 人裁：人数靠人自觉，不设准入）。
     try:
+        from . import review as _review_mod
+
         _result = ((task.get("reviews") or {}).get("result") or {})
-        if (_result.get("verdict") in ("pass", "fail")
-                and (_result.get("facts") or {}).get("degraded") == "single-provider"):
-            payload["review_degraded"] = {
-                "kind": "single-provider",
-                "accepted": (_result.get("facts") or {}).get("single_reviewer_accepted"),
-                "note": "本轮审查为人签残余风险接受的单 reviewer 留痕降级（非两异种 reviewer）",
-            }
+        _facts = (_result.get("facts") or {})
+        if _result.get("verdict") in ("pass", "fail"):
+            # 接受记录只作留痕：读**当前有效记录**（唯一实现），不读上一次判定的调用参数，
+            # 否则"重试时没再传 --single-reviewer-acceptance"会让有效记录从预览里消失
+            # （2026-12-08 评审点 2）。
+            _projection = _review_mod.acceptance_projection(task, int(_result.get("round") or 0)) or {}
+            _items = list(_facts.get("advisory") or [])
+            if _items or _projection:
+                payload["review_advisory"] = {
+                    "items": _items,
+                    "accepted": _projection.get("single_reviewer_accepted"),
+                    "revoked": _projection.get("single_reviewer_acceptance_revoked"),
+                    "note": "本轮审查的独立性提示：是否换个不同的 agent/CLI 再审一遍由人把握",
+                }
     except Exception:   # noqa: BLE001 — 投影失败不阻断预览
         pass
     return payload
@@ -2609,7 +2618,7 @@ COMMAND_HELP = {
                                                "产物被改、被删或**新增**都算没看过，一律拒；"
                                                "0.1.7 及更早的决定重导会被拒，按 `expected_artifacts` 补即可",
                                   "plan.contract_changes": "可选：声明本次改变对外契约（要求 plan.complexity=complex；自动模式下这是声明载体）",
-                                  "plan.review_environment": "复杂任务可选：人确认的**审查** CLI 可用名单（不是实施 CLI）；review-launch 核对本次声明的 reviewer CLI 是否在名单里，不在只给 warning，不阻断发起",
+                                  "plan.review_environment": "复杂任务可选：人确认的**审查** CLI 可用名单（不是实施 CLI）；review-launch 核对本次声明的 reviewer CLI 是否在名单里，不在只给 warning，不阻断发起。人数与独立性靠人自觉（只作 advisory），不是完成条件",
                                   "resolutions": "可选：与批准同批提交的未核实项处置数组（形状同 task-replan；机械修订决定不接受）；入口复用 verify resolve 的同一判据",
                                   "object_digest": "当前 PRD 的 sha256（**必填**：缺或不等即 "
                                                    "WF_APPROVAL_MISSING 并回显 expected_prd_digest。"
@@ -2841,7 +2850,7 @@ COMMAND_HELP = {
                     "example": "wf.py spec-update --task \"<id>\" --changes \"changes.json\" --json"},
     "review-launch": {"purpose": "发起一轮审查（默认要两份；实施 CLI 显式声明，缺省复用上一轮）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
-                               "--implementation-cli": "本次实施所用 CLI（异种审查的判定输入；缺省复用同一任务上一轮的值，facts.implementation_cli_source 标 declared/reused）",
+                               "--implementation-cli": "本次实施所用 CLI（写入 launch 记录，并与审查署名一起进 advisory；缺省复用同一任务上一轮的值，facts.implementation_cli_source 标 declared/reused）。与槽位/报告署名相同不拒绝，只提示",
                                "--export-ok": "可选：人已同意本轮材料外发（需 --quote/--source）",
                                "--quote": "人的原话（--export-ok 时必填）",
                                "--source": "人的来源（--export-ok 时必填，如 human:terminal）",
@@ -2851,10 +2860,10 @@ COMMAND_HELP = {
                       "inputs": {"--launch-request": {
                           "export_decision": "可选：留痕标签；权威是已入库的外发确认（task + materials）",
                           "submitted_scope": "可选：入口默认生成 {diff:{paths}, requirement, test_results:{check}}；旧请求可省略本参数让入口重建",
-                          "reviewers": "可选：要几份审查（默认 2）"}},
+                          "reviewers": "可选：要几份审查（默认 2；份数只是留痕与提示，不构成人数门禁）"}},
                       "example": "wf.py review-launch --task \"<id>\" --implementation-cli \"codex\" --json"},
     "review-context": {"purpose": "reviewer 侧唯一入口：占位 + 物化材料 + 给出报告路径（--minimal 用最小报告）",
-                       "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次（缺省取**唯一的未决轮**；多个或没有未决轮必须显式给）",
+                       "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次（缺省取**最新轮**；旧轮已被新轮取代时不能取材料/建骨架——报告判不了）",
                                 "--reset": "清掉本 agent 本轮的占位/报告",
                                 "--minimal": "可选：用最小报告（findings 只写 id/severity/statement/evidence）",
                                 "--as": "本次审查的 CLI（自动身份模式必填）"},
@@ -2865,8 +2874,8 @@ COMMAND_HELP = {
                        "example": "wf.py review-context --task \"<id>\" --round \"1\" --as \"pi\" --json"},
     "review-import": {"purpose": "导入本轮已完成的报告（按文件名发现，免路径）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
-                               "--round": "轮次（缺省取**唯一的未决轮**；恢复较早/已判定轮时必须显式给，"
-                                          "无报告时 facts.undecided_rounds 列出待处理轮次）",
+                               "--round": "轮次（缺省取**最新轮**；导入较早/已判定的轮必须显式给——旧轮"
+                                          "报告只作留档，判定只认最新轮。无报告时 facts.undecided_rounds 列出待处理轮次）",
                                "--slot": "可选（指定某个 agent）",
                                "--report": "可选（显式路径，兼容旧槽位制）",
                                "--as": "可选（显式声明报告署名）",
@@ -2938,27 +2947,29 @@ COMMAND_HELP = {
     "review-status": {"purpose": "查看本轮审查到位状态（只读：已到 n/目标份数、缺哪份、文件状态）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次（缺省取最新已发起轮）"},
                       "example": "wf.py review-status --task \"2026-xxxx\" --json"},
-    "review-decide": {"purpose": "判定本轮审查（人数/异种按报告文件名；实施 CLI 取 launch 时人声明的值）。"
-                                 "一份异种 reviewer 报告即可判定（单 reviewer 要一次人签接受）；最小报告不绑材料身份，旧报告的 `materials.identity` 仍按当前材料核",
+    "review-decide": {"purpose": "判定本轮审查（审查者取报告文件名，实施 CLI 取 launch 时人声明的值）。"
+                                 "一份报告即可判定：人数、是否换了另一个 agent/CLI、审查署名是否与实施 CLI 相同"
+                                 "都只作 `facts.advisory`（靠人自觉），机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核）；"
+                                 "最小报告不绑材料身份，旧报告的 `materials.identity` 仍按当前材料核",
 
-                      "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次：缺省取**唯一的未决轮**；多个或没有未决轮都拒绝——"
-                                                              "已判定轮的补复核/登记须显式给 --round",
+                      "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次：缺省取**最新轮**（它必须未判定）；已判定/被取代的旧轮不能判定，"
+                                                              "查看用 review-status --round，补复核/登记须显式给 --round",
                                "--main-review": "主会话复核（产生 verdict 时必填；最小形态一句话：采信哪些报告/每条 blocking 处置/verdict/未覆盖轴；旧五轴文件仍可读）",
                                "--main-review-draft": "按本轮已导入报告生成主会话复核待填骨架后退出（必填一个输出路径：`--main-review-draft <文件>`）",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
-                               "--register-only": "旧协议兼容：只登记复核关闭或主会话 finding，不产生结论、不校验人数/异种；新流程用最小复核 + review-decide"
+                               "--register-only": "旧协议兼容：只登记复核关闭或主会话 finding，不产生结论；新流程用最小复核 + review-decide"
                                                   "（需 --plan 或 --main-review；关闭的硬条件照旧）",
                                "--gap-acceptance": "人接受覆盖缺口的确认文件"
                                                    "（by/at/quote/source + round + axes）",
                                "--single-reviewer-acceptance-quote": "单 reviewer 一次性接受：人的原话（与 source 同给）",
                                "--single-reviewer-acceptance-source": "单 reviewer 一次性接受：人的来源",
-                               "--single-reviewer-acceptance": "单 reviewer 判定的留痕降级：人接受残余风险的"
-                                                              "确认文件（by/at/quote/source + round + residual_risk）——"
-                                                              "不默认；两位异种 reviewer 仍是复杂任务默认要求",
+                               "--single-reviewer-acceptance": "单 reviewer 残余风险接受的**留痕**"
+                                                              "（by/at/quote/source + round + residual_risk）——"
+                                                              "它不是判定前置；写入后只在 facts/status 回显，撤回后重交同一签名不会复活",
                                "--single-reviewer-acceptance-draft": "生成上述接受文件骨架并写到该路径"
                                                                     "（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件核会话绑定）",
                                "--single-reviewer-acceptance-revoke": "撤回单 reviewer 残余风险接受（人签撤回决定文件：by/at/quote/source + revoke_round；"
-                                                                      "该轮接受标记 revoked 不删除，之后判定不再复用它；按任务持续有效的复用随之终止）",
+                                                                      "该轮接受标记 revoked 不删除，status/回显按撤回态呈现；判定本来就不依赖它）",
 
                                "--plan-draft": "生成处置数组骨架并写到该路径（当前未关闭 blocking 逐条占位；"
                                                "相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件核会话绑定）",
@@ -3656,6 +3667,13 @@ def cmd_review_status(ctx, args):
     # 与 review.launch 的首报共用 `review.round_entry_gate`（同一判定，不在这里另写一套）。
     gate = review_mod.round_entry_gate(task)
     facts["entry_gate"] = gate
+    # `status_of_round` 只投影本轮槽位；收工/状态要回答"判定后又有报告导入/被替换"时必须看
+    # 逐轮事实（`launch_facts`）。只读投影：取不到事实（记录不完整等）就留空，状态页照常出，
+    # 不因为这条补充投影把只读查询变成报错（2026-12-08 评审点 2）。
+    try:
+        facts["launches"] = review_mod.launch_facts(ctx, task)
+    except Exception:   # noqa: BLE001 — 只读投影失败：留空，逐轮事实见全量 facts/日志
+        facts["launches"] = []
     # A6（三轮二审）：实施宿主与最近 launch 的实施 CLI 是否一致是可稳定计算的客观事实——
     # 换宿主后未重新 launch 时提前可见（F18 残余），不留给 AI 临场发现。
     latest_launch_cli = None
@@ -3667,7 +3685,11 @@ def cmd_review_status(ctx, args):
     coverage = facts.get("coverage") or {}
     uncovered = list(coverage.get("uncovered") or [])
     accepted = set(coverage.get("accepted") or [])
-    result_record = (task.get("reviews") or {}).get("result") or {}
+    # 状态页按**所查轮次自己的结论**给下一步：只读 result 会让 `--round <旧轮>` 落到
+    # "材料已齐、去判定"，而旧轮重判会被"结论只属于最新一轮"拒绝（2026-12-08 评审点 2）。
+    _round_decision = review_mod.latest_decision(task, facts["round"]) or None
+    _launch_rounds = [int(item.get("round") or 0) for item in (facts.get("launches") or [])]
+    _latest_round = max(_launch_rounds) if _launch_rounds else None
     _round_imported = [item for item in (task.get("reviews") or {}).get("imported") or []
                        if isinstance(item, dict) and int(item.get("round") or 0) == facts["round"]]
     _materials_identity = review_mod.round_materials_identity(ctx, task, facts["round"])
@@ -3689,16 +3711,46 @@ def cmd_review_status(ctx, args):
         # 本轮事实上面的 facts 照常报告；这里只固定出口。
         next_ = ("对象已归档：审查轮次已关闭，不再发起或重判；结论看归档记录；"
                  "需要再审请对新对象（新任务）发起")
-    elif result_record.get("round") == facts["round"]:
+    elif _round_decision is not None:
         # 已判定轮优先：资格/材料分支对已判轮只会给出不可修复或重复轮次的出口。
-        if result_record.get("verdict") == "fail":
+        _verdict_now = _round_decision.get("verdict")
+        _launch_now = next((item for item in (facts.get("launches") or [])
+                            if int(item.get("round") or 0) == int(facts["round"])),
+                           None) or {}
+        _drift = list(_launch_now.get("evidence_drift") or [])
+        _replaced = list(_launch_now.get("evidence_replaced") or [])
+        _base = ""
+        if _drift or _replaced:
+            _parts = []
+            if _drift:
+                _parts.append("判定后新导入的报告（%s）" % ", ".join(_drift))
+            if _replaced:
+                _parts.append("判定后被替换的报告（%s）" % ", ".join(_replaced))
+            _base = "；" + "、".join(_parts) + "不并入该轮结论"
+        if _latest_round is not None and int(facts["round"]) != int(_latest_round):
+            # 旧轮：结论只读，下一步只能是"看最新轮 / 开新一轮"，不能劝人重判旧轮。
+            next_ = (f"第 {facts['round']} 轮已判定（{_verdict_now}），结论只读；"
+                     f"当前结论属于最新一轮（第 {int(_latest_round)} 轮）——旧轮重判不会改写它。"
+                     + _base.lstrip("；")
+                     + ("；要改结论请在新一轮判定（review-launch）"))
+        elif _verdict_now == "fail" and (_drift or _replaced):
+            # 判定后证据集合已固定：同轮重判必被拒（2026-12-08 评审点 2），直接指向新轮；
+            # 只是关闭/重分类 finding 仍可用 --register-only（它不产结论）。
+            next_ = ("本轮已 fail，且判定后又出现了报告：" + _base.lstrip("；")
+                     + "——该轮证据集合已固定，不能同轮重判；要纳入请开新一轮（review-launch）。"
+                     "只是关闭/重分类 finding 可用 `review-decide --register-only --plan`（不产结论）")
+        elif _verdict_now == "fail":
             next_ = ("本轮已 fail：先核实是否误报/漏处置；误报可在本轮用 --plan + --main-review "
                      "同轮重判，已实质修复则重跑 Check 后发新轮")
             if materials_state == "drift" or _materials_identity is None:
                 next_ += ("；同轮重判前必须先把原字节放回材料目录（drift）或恢复材料（缺失），"
                           "否则只能开新一轮")
         else:
-            next_ = "本轮已产生判定；如需改结论请开新一轮（review-launch），不覆盖已判轮次"
+            next_ = "本轮已产生判定；如需改结论请开新一轮（review-launch），不覆盖已判轮次" + _base
+    elif _latest_round is not None and int(facts["round"]) != int(_latest_round):
+        # 旧轮未判定：结论只属于最新一轮，判旧轮会被拒（2026-12-08 评审点 2）。
+        next_ = (f"第 {facts['round']} 轮尚未判定，但结论只属于最新一轮（第 {int(_latest_round)} 轮）："
+                 "请用最新轮的记录 review-decide；要保留这一轮，先 review-launch 开新一轮")
     elif materials_state == "drift" and (pending_import or not history_round):
         # 材料在物化后被改动：live 报告必被 decide 拒；有报告待导入时 import 也会拒。
         next_ = ("本轮材料在物化后被改动（drift）：有备份就把原字节放回材料目录并重跑"
@@ -3783,9 +3835,9 @@ def cmd_review_status(ctx, args):
             next_ = ("本轮已发起但未声明槽位（旧 launch 兼容）：先 review-context 取材料，"
                      "再由 reviewer 写报告后 review-import；不要重复 review-launch")
         elif restored_only and waiting:
-            next_ = (f"本轮报告按记录还原（{', '.join(restored_only)}），但还有槽位未到"
-                     f"（{', '.join(waiting)}）：等这些报告到齐后直接 review-decide，"
-                     "不必重导还原项")
+            next_ = (f"本轮报告按记录还原（{', '.join(restored_only)}），还有槽位未到"
+                     f"（{', '.join(waiting)}）：可直接 review-decide（按已导入报告判定），"
+                     "也可等齐再判；判定后再补须开新一轮。还原项不必重导")
         elif restored_only:
             # 还原记录的身份来自记录本身：可直接判定，不必等也不必开新轮；但主会话复核仍是前置。
             if facts.get("main_review_ready"):
@@ -3794,14 +3846,15 @@ def cmd_review_status(ctx, args):
             else:
                 next_ = (f"本轮报告按记录还原（{', '.join(restored_only)}），材料齐；"
                          "先生成并填写主会话复核（review-decide --main-review-draft <file>），再 review-decide")
+        elif facts.get("arrived"):
+            # 2026-12-08：判定按已导入报告进行，未到的槽位只作提示（不再要求等齐）。
+            next_ = (f"还有槽位未到（已到 {facts['arrived']}/{facts['required']}）："
+                     "可按已导入报告直接 review-decide，也可以等齐后再判；"
+                     "判定后再补的报告要纳入结论须开新一轮（已判轮次的复核不可替换）")
         else:
-            next_ = (f"材料未齐（已到 {facts['arrived']}/{facts['required']}）："
-                     "等 reviewer 产出后 review-import")
-    elif facts["eligibility"]["problems"]:
-        next_ = ("材料已齐，但判定资格不足："
-                 + "；".join(item["reason"] for item in facts["eligibility"]["problems"]))
+            next_ = "本轮还没有已导入的报告：等 reviewer 产出后 review-import，或按 wf-review 重新发起"
     elif not facts.get("main_review_ready"):
-        next_ = ("材料已齐、资格检查通过：先生成并填写主会话复核"
+        next_ = ("材料已齐：先生成并填写主会话复核"
                  "（review-decide --main-review-draft <file>），再带 --main-review 判定；"
                  "未覆盖轴由你先补证，补不了再交人")
     elif uncovered and not set(uncovered) <= accepted:

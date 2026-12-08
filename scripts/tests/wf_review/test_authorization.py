@@ -302,6 +302,9 @@ class DeletedPathTest(unittest.TestCase):
     """K6 第 2 类只认**真删除**（HEAD 有、工作树没有），否则每次归档都被要求补确认。
 
     用临时 Git 仓库做夹具：不依赖本仓库的工作区状态（否则干净 clone 里会红）。
+
+    2026-12-07 收窄（设计稿 §1.1）：已跟踪的普通文件删除可从 Git 历史恢复，不再要求人签，
+    因此 `_deleted_paths_in_scope` 只返回 `.wf/` 记录路径；断言随之只核这一类。
     """
 
     def _repo(self, tmp):
@@ -323,7 +326,8 @@ class DeletedPathTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self._repo(tmp)
             found = tasks._deleted_paths_in_scope(tmp, ["keep.md", "no/such/file.md", "gone.md"])
-        self.assertEqual(found, ["gone.md"])
+        # 已跟踪普通文件的删除可从 Git 恢复：不算 K6 删除；从未存在的路径更不算。
+        self.assertEqual(found, [])
 
     def test_empty_input_returns_empty(self):
         from wflib import tasks

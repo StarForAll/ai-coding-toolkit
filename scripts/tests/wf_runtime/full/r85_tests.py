@@ -30,9 +30,9 @@ rec("R50-01 创建走暂存目录后原子发布", "含 .staging-",
 # R50-01b/R50-02（writer 主记录上的父动作）随会话写权退役：意图已迁到会话侧车，
 # 多会话各自建对象不再被“未完成创建意图”阻断。
 
-# ---- R50-07：动作已结案的重试返回原结果 ----
-rec("R50-07 已完成动作可重试返回原结果", "含 already_completed",
-    "already_completed" in src, "already_completed" in src)
+# R50-07（动作已结案的重试返回原结果，`already_completed`）随动作重试口径退役：
+# 该标记在 payload 中已无生产者/消费者（本轮核账发现断言只核字符串存在，属"有断言无实现"），
+# 判定闭环改由 `run_all` 的 flow 单元与 review/归档的幂等断言承担。
 
 # ---- R50-08：索引去重 + 未闭合围栏拒绝 ----
 root = make_root()

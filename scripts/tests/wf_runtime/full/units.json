@@ -579,7 +579,7 @@
     {
       "name": "r85_tests",
       "kind": "suite",
-      "expect": 14,
+      "expect": 13,
       "tags": [
         "fixed-point",
         "gate"

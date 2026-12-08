@@ -13,7 +13,7 @@
   "groups": {
     "review": [
       "review-copies-installed",
-      "review-count-reject",
+      "review-input-independence",
       "review-excluded-scope-covers",
       "review-filename-identity",
       "review-identity-c6",
@@ -147,7 +147,7 @@
       ],
       "candidate_clean": false
     },
-    "review-count-reject": {
+    "review-input-independence": {
       "group": "review",
       "assertion_target": "source",
       "stage_role": "target",

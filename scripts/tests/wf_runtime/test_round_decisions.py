@@ -51,7 +51,9 @@ class RoundDecisionFactsTest(unittest.TestCase):
             {"round": 2, "verdict": "pass", "check_id": "c1", "decided_at": "2026-11-11T11:00:00Z"},
             {"round": 1, "verdict": "pass", "check_id": "c1", "decided_at": "2026-11-11T12:00:00Z"},
         ], result={"verdict": "pass", "round": 1, "check_id": "c1"})
-        self.assertEqual(task["reviews"]["result"]["round"], 1)        # result 回退了……
+        # 存量记录可能这样（旧行为遗留）；`review-decide` 自 2026-12-08 起不会再产生
+        # "旧轮覆盖当前结论"，这里只核 `rounds[]` 的历史不被这种记录抹掉。
+        self.assertEqual(task["reviews"]["result"]["round"], 1)
         rounds = {(item["round"], item["decided_at"][-9:-1]): item["verdict"]
                   for item in review.decision_rounds(task)}
         self.assertEqual(rounds, {(1, "10:00:00"): "fail",
@@ -74,3 +76,32 @@ class RoundDecisionFactsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultRoundSelectionTest(unittest.TestCase):
+    """2026-12-08 评审点：缺省只选**最新轮**；被新轮取代的未决轮不再被选中。"""
+
+    def task(self, rounds=None):
+        task = record(rounds=rounds or [])
+        return task
+
+    def test_latest_undecided_round_is_the_default(self):
+        self.assertEqual(review.default_review_round(self.task()), 2)
+
+    def test_superseded_undecided_round_is_not_selected(self):
+        task = self.task(rounds=[
+            {"round": 2, "verdict": "pass", "check_id": "c1",
+             "decided_at": "2026-12-08T00:00:00Z"}])
+        with self.assertRaises(review.ReviewError) as caught:
+            review.default_review_round(task)
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
+        facts = caught.exception.facts
+        self.assertEqual(facts["latest_round"], 2)
+        self.assertEqual(facts["superseded_undecided"], [1])
+        self.assertTrue(facts.get("exits"))
+
+    def test_undecided_rounds_still_reports_all_for_facts(self):
+        task = self.task(rounds=[
+            {"round": 2, "verdict": "pass", "check_id": "c1",
+             "decided_at": "2026-12-08T00:00:00Z"}])
+        self.assertEqual(review.undecided_rounds(task), [1])   # 事实面照实报（可显式留档）

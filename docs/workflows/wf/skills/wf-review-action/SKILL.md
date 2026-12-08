@@ -14,7 +14,7 @@ disable-model-invocation: false
 
 **命令与对象**：`review-import`（任务、轮次）导入本轮已完成报告（重复调用幂等）→ `review-decide`
 的只读复核骨架（不产生结论；放 `.wf/.runtime/drafts/<task-id>/`，该目录不入库）→ `review-decide`（复核 + 本轮处置）。
-轮次显式给：缺省取**唯一的未决轮**；多个或没有未决轮入口都拒绝（已判定轮的补复核/登记给 `--round`）。旗标拼写、决定/复核文件的
+轮次显式给：缺省取**最新轮**（它必须未判定）；已判定/被新轮取代的旧轮不能判定（结论只属于最新轮），查看用 `review-status --round <n>`、补复核/登记给 `--round`。旗标拼写、决定/复核文件的
 字段形状与示例只在 `wf help review-import` / `wf help review-decide`（入口用法的权威面）。
 
 1. 导入后读 `facts.imported_agents`（本轮报告来自哪些 agent）；报告正文在任务目录 `review/` 下。若本轮 launch 的 `scope.narrowed` 为真，报告只覆盖交付集合的声明子集；这是实施侧对审查输入面的判断：在受影响轴的 `basis` 写清未选路径是否相关、能否补证、还剩什么风险，`review-decide` 的 `scope.unselected` 会随判定记录；只有确实留下需要人接受的残余风险时才登记 judgment，不要为每次收窄机械补一条规模判断。不要把它当作全交付面审查。
@@ -66,7 +66,7 @@ disable-model-invocation: false
 | 随 **fail 轮**那次 `review-decide` 一并写 | 误报 / 重分类（处置结果无需改代码即成立） | 内容未变，锚点仍匹配 |
 | 随**修好 + 重查之后的新一轮** `review-decide` 捎带 | 「已修复」 | 内容必然已变，必须在新锚点下判 |
 
-> 人数与异种由**报告文件名**判定（`review-<agent>.md`）；两个报告同名即视为同一 CLI，会被拒。
+> 审查者身份由**报告文件名**承载（`review-<agent>.md`）。两份报告同名即同一份证据、署名与实施 CLI 相同疑似自审——两者都只作 `facts.advisory`（人数与独立性靠人自觉，见 `wf-review`「适用面」），不拒绝判定。判定只核报告有效性。
 
 ## fail 之后：谁修、怎么算收敛
 
@@ -97,8 +97,8 @@ disable-model-invocation: false
 
 ## 判定边界
 
-`review-decide` 的 pass/fail 由入口按已落盘事实与 AI 声明推导（人数、CLI 差异、锚点、主会话复核与采信报告的覆盖、未关闭 blocking；声明本身不被机制验证）；本 skill 不给 verdict。
-单 reviewer 默认不产生判定；人签残余风险接受（`--single-reviewer-acceptance`）时留痕降级可判定。
+`review-decide` 的 pass/fail 由入口按已落盘事实与 AI 声明推导（报告有效性：锚点/摘要/结构、主会话复核与采信报告的覆盖、未关闭 blocking；声明本身不被机制验证）；本 skill 不给 verdict。
+**独立性不参与判定**（2026-12-08）：人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都只给 `facts.advisory`；人签残余风险接受（`--single-reviewer-acceptance`）仍可写并回显，但只是留痕。
 接受/复用/撤回的完整口径只在 `wf-review` 适用面一处；本入口只按 `wf help review-decide` 的旗标执行。
 
 ## 纪律

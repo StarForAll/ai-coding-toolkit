@@ -165,6 +165,33 @@ class CheckNextHintTest(unittest.TestCase):
         self.assertIn("wf-finish", hint)
         self.assertIn("archive", hint)
 
+    def test_superseded_undecided_round_is_not_treated_as_in_flight(self):
+        """2026-12-08：第 1 轮未决但已被第 2 轮取代——不能劝"继续第 1 轮"，结论已绑定可收工。"""
+        import types
+        from unittest import mock
+
+        stub = types.SimpleNamespace(root="/nonexistent", debug_threshold=lambda: 3)
+        task = {
+            "id": "t-super",
+            "plan": {"complexity": "complex"},
+            "check": {"result": "pass", "anchor": {"check_anchor": "A"}},
+            "reviews": {
+                "launches": [
+                    {"round": 1, "anchor": {"check_anchor": "A"}},
+                    {"round": 2, "anchor": {"check_anchor": "A"}},
+                ],
+                "rounds": [{"round": 2, "verdict": "pass", "check_id": "c1",
+                            "slots": ["s1"], "image": {}}],
+                "result": {"verdict": "pass", "round": 2,
+                           "anchor": {"check_anchor": "A"}},
+            },
+        }
+        with mock.patch("wflib.gates.review_binding", return_value={"binding": True}):
+            hint = tasks.check_next_hint(task, {"result": "pass"}, ctx=stub)
+        self.assertNotIn("第 1 轮审查仍在进行", hint)
+        self.assertIn("wf-finish", hint)
+        self.assertIn("已被第 2 轮取代", hint)
+
     def test_legacy_result_only_record_not_reported_as_in_flight(self):
         """N5（2026-11-24）：存量 rounds=[] + result=pass——判据走 latest_decision 回退。
 

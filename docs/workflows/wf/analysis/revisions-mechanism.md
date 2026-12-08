@@ -29,3 +29,96 @@
 - #26：定义验证声明 id 与落点 id 不同时，**以落点 id（`stored_in.verification_id`，缺省为声明 id 自身）为唯一 plan 侧引用**；声明 id 是定义侧身份，不要求在 plan 中重现。同批改机制稿 §7.2 的镜像句与 `tasks.step_verification_problems`（按落点解析）；冲突识别、Check 消费、批准镜像三处同规则。
 - #24：返工来源 T 的终态——R 全部归档、交付路径覆盖 T 的批准触碰面（可证包含）且 T 无自身交付时，`task.work-satisfied` 按谱系交付放行（`mode: rework-lineage`），T 正常归档；部分覆盖按剩余工作恢复续做。同批改设计稿 §5.6、机制稿 §6.2，并同步 §0.1 的设计稿摘要。
 - 本批不改其他判定、字段、门禁与原因码；版本不 bump。
+
+## 2026-12-08 人裁批（审查独立性交人，机制只核报告有效性）
+
+- **人裁**：人数、是否真的换了另一个 agent/CLI、审查署名是否与实施 CLI 相同，全部由使用人把握；
+  机制只核报告有效性（结构/锚点/摘要、finding 关闭证据、主会话复核、规划与 Check 仍有效）。
+  理由：报告身份是自报文件名、实施 CLI 是自报声明，机制无法区分「同一份工作的自审」与「同一 CLI 的
+  独立会话」；把自报值当判决会挡住合法场景（同一 CLI 的独立审查会话被拒）。
+- **同批改动的句子**：设计稿 §1.1 环境边界行与残余风险接受行、设计稿 §1.1 泄压③、设计稿 §6.3 路由
+  输出句与人工介入句、设计稿 §6.5「辅助审查」首句/「审查人数与轮次」段/「审查判定」段/「不可用处置」
+  段、设计稿 §6.5 最终门禁第 3 条、设计稿 §8.1 速查环境前提、设计稿 §8.2 两行（审查与正常完成、
+  审查 CLI 身份确认）；机制稿 §9.1「审查身份与人数」段、机制稿 §9.2 身份段与「输入不成立」句、
+  机制稿 §11 码表 `WF_REVIEW_INVALID` 行、机制稿 §12 的 `task.review-passed` 行与端到端行。
+- **机制侧落点**：`review_independence_advisory`（唯一实现）产出 `single_reviewer` /
+  `implementer_overlap` / `duplicate_reporter`；`decide`、`launch_facts`、`status_of_round` 同源消费，
+  只进 `facts.advisory`。跨轮复用机制（`reusable_single_acceptance` / `reuse_single_acceptance` /
+  `launch_scope_paths`、`reused_in_round`）随之删除——判定不再消费接受记录。人签接受退为纯留痕：
+  撤回按签名标记、同一签名重交不复活、判定后同签名重入不重复落盘。
+- **影响核对**：报告有效性相关的拒绝面（报告缺失/结构/锚点/摘要/主会话复核/自证关闭）不变；
+  变化只在「人数/署名」这一类自报事实：由拒绝改为提示。归档门禁第 3 条相应改写，其余六条不变。
+- 本批不放宽任何报告有效性或证据面拒绝，不新增 skill 或层级。
+
+### 2026-12-08 追加（审查证据集合与留痕回显，评审点 1–3）
+
+- **判定即固定本轮证据集合**：`result.imported` 只含判定当时已导入的报告；之后导入的报告不并入该轮
+  （`launch_facts[].evidence_drift` 列出差集，同轮重判被 `WF_REVIEW_INVALID` 拒绝并指向新一轮）。
+  这是"复核只对当时已报告成立"的机械化，不是新的人签点。
+- **留痕回显读记录**：`acceptance_projection(task, round)` 成为唯一实现，`review-decide` facts、
+  `review-status`、`archive --draft` 的 `review_advisory` 同源消费；调用参数只决定要不要新增记录，
+  不决定回显什么（重试省略 `--single-reviewer-acceptance` 不再让有效记录消失）。
+- **未到槽位差集同源**：`missing_declared_slots` / `slot_shortfall` 供 `decide`、`launch_facts`、
+  `status_of_round` 共用；槽位身份不可核对（旧记录/夹具以 reviewer 名当槽位）时只报 `missing_count`。
+- **同批改动的句子**：机制稿 §9.2「审查判定」段补上述两条；`review-flow.md`「适用范围」、
+  `wf-repair-loop` 的 `stale_extra` 条与 `launches[]` 条同步；实现稿与设计稿未新增条款（本轮不新增门禁）。
+
+### 2026-12-08 追加二（逐轮证据集合随判定落盘，评审点 1–3）
+
+- **证据集合按轮记录**：`rounds[]` 每条判定记 `slots` 与逐槽位报告摘要 `image`；已判轮重入时按
+  **该轮**记录核对（新增槽位或该槽位摘要被换即拒绝），不再读只存最近一次判定的 `reviews.result`
+  ——否则第 2 轮判定后重试第 1 轮会重新吸收迟到报告并覆盖当前结论。旧记录无该字段时退回
+  `result.imported` 只按槽位名核对（已知边界：发现不了"同槽位换报告"）。
+- **同轮重判语义**：同一轮在未定稿时（如 fail 轮）重判仍成立，重判会把该轮记录更新为最新证据；
+  判定记录不追加重复条目。
+- **提示面**：已判轮的迟到导入在 `review-import` 直接说明"已留档、不并入该轮结论、要纳入请开新一轮"；
+  `review-status` 补 `facts.launches`（逐轮事实）并按 `evidence_drift` / `evidence_replaced` 说明。
+  只读投影失败时留空，不把状态查询变成报错。
+- 同批改 `review-flow.md`「适用范围」、`wf-repair-loop` 的 `stale_extra` 条、机制稿 §9.2；
+  不新增门禁或人签点。
+
+### 2026-12-08 追加三（结论只属于最新一轮，评审点 1–2）
+
+- **结论唯一归属最新轮**：`review-decide` 只在"所判轮次 == 最新 `review-launch` 轮"时写
+  `reviews.result`；旧轮重判一律 `WF_REVIEW_INVALID`（附 `latest_round` / 该轮已记录 verdict 与出口），
+  `--register-only` 不产结论不受限。理由：`result` 是当前结论，旧轮重写会在实施 CLI 变更后被
+  `gates.review_binding` 以"结论产生于另一个实施 CLI"拒绝——把结论改回旧轮只会让归档莫名被拦。
+- **状态提示按所查轮次生成**：`review-status --round <n>` 用该轮自己的判定记录给 next（旧轮→
+  结论只读/指向最新轮；未判定的旧轮→指向最新轮），不再读 `reviews.result` 的轮次。
+  `launch_facts` 只读投影失败时留空。
+- **exports**：`exits_for` 的 `redecide_round` 只给**最新轮**（旧轮重判必被拒，不再产出做不到的出口）。
+- 同批改 `review-flow`「control.review.decide」与「适用范围」、`wf-repair-loop` 的 `redecide_round`
+  与 `inferred` 段、机制稿 §9.2；repro `review-rounds-unbounded` 追加"旧轮重试不改写当前结论"断言。
+  不新增门禁点，只把"当前结论归属于谁"机械化。
+
+### 2026-12-08 追加四（缺省只选最新轮、fail 轮迟到报告指向新轮，评审点 1–2）
+
+- **缺省轮次 = 最新轮（必须未判定）**：`default_review_round` 不再取"唯一未决的旧轮"——
+  结论只属于最新轮，旧轮报告判不了，缺省把它交给 reviewer 只会白做草稿。被新轮取代的未决轮
+  只可显式 `--round` 查看/导入留档；`exits_for` 的 `resume_inflight` 同步只给最新轮。
+- **fail 轮 + 迟到报告**：`review-status` 在已判轮（尤其 fail）发现 `evidence_drift`/`evidence_replaced`
+  时不再劝"同轮重判"，直接指向 `review-launch` 新轮，并说明只关闭/重分类 finding 可用
+  `--register-only`（不产结论）。
+- 同批改 `review-flow`「control.review.decide」、`wf-review-action` 与 `wf-repair-loop` 的轮次提示、
+  `wf help review-import` / `review-decide` 的 `--round` 说明；测试 `test_review_round_default.py`
+  按新契约重写（原"唯一未决轮"口径退役）。不新增门禁点。
+
+### 2026-12-08 追加五（task-check / review-import 的下一步也认最新轮，评审点）
+
+- **task-check 的下一步**：`check_next_hint` 的"在途轮"只认**最新轮**——被新轮取代的旧未决轮
+  不再被当作"继续这一轮"；结论已绑定时提示可直接收工，并如实注明旧轮只可显式留档。
+- **导入的下一步**：文案收口到 `import_next_text`（唯一实现）；旧轮（无论是否已判定）导入只
+  **留档、不参与判定**；最新轮已判定后又导入的仍走"证据集合固定、要纳入开新一轮"。
+- 同批改 `review-flow`「适用范围」与机制稿 §9.2；测试：`test_check_next_route` 增"旧轮不被当在途"、
+  `test_review_round_default` 增 `import_next_text` 三分支、`test_dogfood_round3` 的引线断言随唯一实现走。
+  不新增门禁点。
+
+### 2026-12-08 追加六（旧轮不能再取材料/建报告骨架）
+
+- **reviewer 侧入口同规则**：`review-context` 在"轮次确定后、物化材料/建占位前"拒绝非最新轮
+  （`WF_USAGE_INVALID`，facts 带 `round` / `latest_round`，出口是"用最新轮重跑"与
+  "已完成报告仍可 `review-import --round <n>` 留档"）。此前只拦判定与缺省选轮，人手上一份旧轮
+  调用文本照做会让 reviewer 白写一份永远判不了的报告。
+- 同批改 `wf-review`「只用最新轮」、`review-flow`「适用范围」、机制稿 §9.2 与 `wf help review-context`
+  的 `--round` 说明；测试 `test_review_material_fixed.test_superseded_round_cannot_take_materials`
+  （断言未物化材料、未建目录）。不新增门禁点。

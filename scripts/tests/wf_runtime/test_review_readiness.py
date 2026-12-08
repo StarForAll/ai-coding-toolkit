@@ -2,11 +2,11 @@
 
 历史缺陷：`ready_to_decide = 声明非空 and 无 missing`，只看材料在不在。单 provider
 （`slots` 只声明 1 个）或审查 CLI 与实施 CLI 重叠时，它照样返回 True 并让 CLI 说
-"review-decide 可判"，而 `review-decide` 用 `review_eligibility` 一定拒绝（实测）。
+"review-decide 可判"，而 `review-decide` 当时用资格函数一定拒绝（实测）。
 
 现在 `status` 只报两件事：
 - `material_ready`：每份声明材料都到位且当前可用（无 missing / stale / unreadable）；
-- `eligibility`：与 `review-decide` **同一个函数**给出的资格提示（人数/异种/实施者重叠）。
+- `advisory`：与 `review-decide` **同一个函数**给出的独立性提示（单审查者/同 CLI/同名），**不阻断**。
 """
 
 import json
@@ -73,18 +73,19 @@ class MaterialVsEligibilityTest(unittest.TestCase):
                                   lambda _ctx, _task: os.path.join(self.root, "staging")):
             return review.status_of_round(self.ctx, task, 1)
 
-    def test_single_provider_is_material_ready_but_ineligible(self):
+    def test_single_provider_and_overlap_are_advisory_only(self):
+        # 2026-12-08：人数与"同 CLI"都只作提示；状态页不再有资格拒绝通道。
         facts = self.status(self.make_task(["s1"], ["codex"], implementation="codex"))
         self.assertTrue(facts["material_ready"])
-        reasons = [problem["reason"] for problem in facts["eligibility"]["problems"]]
-        self.assertTrue(any("人数不合格" in reason for reason in reasons), reasons)
-        self.assertTrue(any("重叠" in reason for reason in reasons), reasons)
+        kinds = [item["kind"] for item in facts["advisory"]]
+        self.assertEqual(kinds, ["single_reviewer", "implementer_overlap"])
+        self.assertNotIn("eligibility", facts)          # 阻断通道已退出状态页
         self.assertNotIn("ready_to_decide", facts)     # 混同口径已移除
 
-    def test_two_distinct_reviewers_pass_eligibility(self):
+    def test_two_distinct_reviewers_have_no_advisory(self):
         facts = self.status(self.make_task(["s1", "s2"], ["pi", "zcode"], implementation="dsh"))
         self.assertTrue(facts["material_ready"])
-        self.assertEqual(facts["eligibility"]["problems"], [])
+        self.assertEqual(facts["advisory"], [])
 
     def test_stale_material_is_not_ready(self):
         task = self.make_task(["s1", "s2"], ["pi", "zcode"])

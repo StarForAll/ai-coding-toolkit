@@ -76,12 +76,64 @@ class ReviewStatusNextTest(unittest.TestCase):
             records.atomic_write(materials / name, content)
         review.write_materials_manifest(materials, "c2", ANCHOR, {})
 
-    def _status(self):
+    def _status(self, round_no=None):
         ctx = SimpleNamespace(root=str(self.root))
-        args = cli.Args(["--task", "t1"])
+        argv = ["--task", "t1"] + (["--round", str(round_no)] if round_no else [])
+        args = cli.Args(argv)
         with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
                 mock.patch.object(review, "staging_root", lambda _ctx, _task: str(self.stage)):
             return cli.cmd_review_status(ctx, args)
+
+    def test_older_round_is_reported_as_read_only(self):
+        """2026-12-08 评审点 2：查询旧轮时，next 不能劝人重判（旧轮重判会被拒）。"""
+        task = records.load_json(self.task_dir / "task.json")
+        task["reviews"]["launches"].append(
+            {"round": 2, "implementation_cli": "codex", "slots": [{"slot": "s1"}],
+             "anchor": {"check_anchor": ANCHOR}, "temp_paths": []})
+        task["reviews"]["rounds"] = [
+            {"round": 1, "verdict": "pass", "check_id": "c1", "slots": ["s1", "s2"],
+             "image": {"s1": "sha256:" + "1" * 64, "s2": "sha256:" + "2" * 64},
+             "decided_at": "2026-12-08T00:00:00Z"},
+            {"round": 2, "verdict": "pass", "check_id": "c1", "slots": ["s1"],
+             "image": {"s1": "sha256:" + "1" * 64},
+             "decided_at": "2026-12-08T01:00:00Z"}]
+        task["reviews"]["result"] = {"verdict": "pass", "round": 2, "check_id": "c1",
+                                     "imported": [{"slot": "s1",
+                                                   "report_digest": "sha256:" + "1" * 64}]}
+        records.write_json(self.task_dir / "task.json", task)
+        result = self._status(1)
+        next_ = result["next"]
+        self.assertIn("结论只读", next_)
+        self.assertIn("最新一轮（第 2 轮）", next_)
+        self.assertNotIn("同轮重判", next_)
+
+    def test_undecided_older_round_points_to_the_latest_round(self):
+        """未判定的旧轮同样不能被劝去判定（结论只属于最新一轮）。"""
+        task = records.load_json(self.task_dir / "task.json")
+        task["reviews"]["launches"].append(
+            {"round": 2, "implementation_cli": "codex", "slots": [{"slot": "s1"}],
+             "anchor": {"check_anchor": ANCHOR}, "temp_paths": []})
+        records.write_json(self.task_dir / "task.json", task)
+        next_ = self._status(1)["next"]
+        self.assertIn("尚未判定", next_)
+        self.assertIn("第 2 轮", next_)
+
+    def test_fail_round_with_late_report_points_to_new_round(self):
+        """2026-12-08 评审点 2：最新轮 fail 后补导入报告，状态页不能再说"同轮重判"。"""
+        task = records.load_json(self.task_dir / "task.json")
+        task["reviews"]["rounds"] = [
+            {"round": 1, "verdict": "fail", "check_id": "c1",
+             "slots": ["s1"], "image": {"s1": "sha256:" + "1" * 64},
+             "decided_at": "2026-12-08T00:00:00Z"}]
+        task["reviews"]["result"] = {"verdict": "fail", "round": 1, "check_id": "c1",
+                                     "imported": [{"slot": "s1",
+                                                   "report_digest": "sha256:" + "1" * 64}]}
+        records.write_json(self.task_dir / "task.json", task)
+        next_ = self._status(1)["next"]
+        self.assertIn("证据集合已固定", next_)
+        self.assertIn("开新一轮", next_)
+        self.assertIn("--register-only", next_)
+        self.assertNotIn("可在本轮用 --plan + --main-review", next_)   # 不再劝同轮重判
 
     def test_mixed_baseline_outranks_ready_to_import(self):
         self._write_current_materials()
@@ -113,8 +165,8 @@ class ReviewStatusNextTest(unittest.TestCase):
         self.assertIn("仍可直接判定", slots["s1"]["reason"])
         self.assertNotIn("同轮无法恢复", slots["s1"]["reason"])
 
-    def test_restored_round_with_missing_slot_waits_before_decide(self):
-        """还原记录 + 另一槽位未到：不能说"可直接判定"（人数不足必拒），要说等齐。"""
+    def test_restored_round_with_missing_slot_can_still_decide(self):
+        """还原记录 + 另一槽位未到：按已导入报告可直接判定（2026-12-08 起人数不阻断）。"""
         task = records.load_json(self.task_dir / "task.json")
         task["reviews"]["imported"] = [task["reviews"]["imported"][0]]   # s2 未到
         records.write_json(self.task_dir / "task.json", task)
@@ -122,8 +174,10 @@ class ReviewStatusNextTest(unittest.TestCase):
         self._write_current_materials()
         result = self._status()
         self.assertIn("槽位未到", result["next"])
+        self.assertIn("可直接 review-decide", result["next"])
         self.assertIn("不必重导", result["next"])
-        self.assertNotIn("可直接 review-decide", result["next"])
+        # 判定后再补的报告只能开新一轮，不能声称"同轮补上就行"
+        self.assertIn("开新一轮", result["next"])
 
     def test_no_launch_points_to_review_launch(self):
         """尚未发起任何轮次时，"等 reviewer 产出"永远等不到：先 review-launch。"""

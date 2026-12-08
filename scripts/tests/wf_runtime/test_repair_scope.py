@@ -484,7 +484,7 @@ class RepairScopeTest(unittest.TestCase):
         gates_source = (REPO / "docs/workflows/wf/payload/lib/wflib/gates.py").read_text(encoding="utf-8")
         self.assertNotIn("def exits_for", gates_source)
 
-    # 26：无 launch 时不含 await_material/resume_inflight；blocked 仅 material_missing 才 await
+    # 26：无 launch 时不含 await_material/resume_inflight；槽位未到既不拦判定也不再给"等材料"出口
     def test_26_no_launch_no_resume(self):
         task = make_task(self.root, complexity="complex", verdict="fail")
         with anchor_patch():
@@ -494,7 +494,16 @@ class RepairScopeTest(unittest.TestCase):
         task["reviews"]["launches"] = [launch(1, slots=2)]
         with anchor_patch():
             scope = review.repair_scope(self.ctx, task)
-        self.assertIn("await_material", {item["action"] for item in scope["exits"]})
+        # 只到一份报告时按已有报告判定，未到的槽位只进 advisory——
+        # 因此不再产出"等材料"这一档出口；出口指向重发（判定后可补的报告要开新一轮）。
+        actions = {item["action"] for item in scope["exits"]}
+        self.assertNotIn("await_material", actions)
+        self.assertIn("relaunch_review", actions)
+        # 差集只来自 launch 声明：本夹具导入记录的槽位是 reviewer 名（身份不可核对），
+        # 因此只报可数的"还差几份"，不编造槽位名。
+        kinds = {item.get("kind"): item for item in scope["launches"][0]["advisory"]}
+        self.assertEqual(kinds["slots_not_arrived"]["missing"], [])
+        self.assertEqual(kinds["slots_not_arrived"]["missing_count"], 1)
 
     # 28：共享函数二分，两通道不合并
     def test_28_channels_separate(self):
@@ -504,10 +513,10 @@ class RepairScopeTest(unittest.TestCase):
                 self.ctx, task, round_no=1, launch=launch(1),
                 imported=task["reviews"]["imported"], anchor="sha256:other")
         self.assertEqual(report_facts["blockers"], ["anchor_stale"])
-        eligibility = review.review_eligibility(["codex"], {"codex"}, imported_count=2, declared_slots=2)
-        self.assertEqual(eligibility["blockers"], ["implementer_overlap", "insufficient_reviewers"])
-        self.assertEqual([item["reason"].startswith("审查 CLI 与实施 CLI 重叠")
-                          for item in eligibility["problems"]], [False, True])
+        # 2026-12-08：独立性（人数/同 CLI/同名）全部只作 advisory，不再有输入不成立的通道。
+        advisory = review.review_independence_advisory(["codex"], {"codex"}, imported_count=2)
+        self.assertEqual([item["kind"] for item in advisory],
+                         ["single_reviewer", "implementer_overlap", "duplicate_reporter"])
 
     # 29：部分导入 + 硬失败 ⇒ blocked 含硬失败，不因材料未齐报空
     def test_29_partial_import_hard_failure(self):
@@ -529,9 +538,20 @@ class RepairScopeTest(unittest.TestCase):
                                             "report_digest": digest,
                                             "anchor": {"check_id": CHECK_ID, "check_anchor": ANCHOR}})
         with anchor_patch():
-            self.assertNotIn("material_missing", review.launch_facts(self.ctx, task)[0]["blocked"])
+            first = review.launch_facts(self.ctx, task)[0]
+            self.assertNotIn("material_missing", first["blocked"])
+            # 声明 3 个槽位、导入 2 份：没有阻断，但"还差几份"要如实可见。本夹具的导入槽位是
+            # reviewer 名（与声明槽位不同构），差集按声明全量算，因此报 s1/s2/s3。
+            kinds = {item.get("kind"): item for item in first["advisory"]}
+            self.assertEqual(kinds["slots_not_arrived"]["missing"], [])
+            self.assertEqual(kinds["slots_not_arrived"]["missing_count"], 1)
             task["reviews"]["imported"] = task["reviews"]["imported"][:1]
-            self.assertIn("material_missing", review.launch_facts(self.ctx, task)[0]["blocked"])
+            second = review.launch_facts(self.ctx, task)[0]
+            # 槽位未到不是阻断事实，而是 advisory（按已有报告照常判定）
+            self.assertNotIn("material_missing", second["blocked"])
+            kinds = {item.get("kind") for item in second["advisory"]}
+            self.assertIn("single_reviewer", kinds)
+            self.assertIn("slots_not_arrived", kinds)
 
     # 31：恢复后 findings 重新枚举，此前的 waive 不覆盖新 findings
     def test_31_waiver_does_not_cover_new_findings(self):
@@ -572,12 +592,15 @@ class RepairScopeTest(unittest.TestCase):
             self.assertEqual(len(review.exiting_evidence(self.ctx, task)), 1)
             self.assertEqual(review.repair_scope(self.ctx, task)["unverifiable"][0]["state"], "consumed")
 
-    # 33：资格拆两类（重叠即使材料未齐也立即记硬失败）
-    def test_33_eligibility_split(self):
-        eligibility = review.review_eligibility(["codex"], {"codex"}, imported_count=1, declared_slots=3)
-        self.assertEqual(eligibility["blockers"], ["implementer_overlap", "material_missing"])
-        eligibility = review.review_eligibility(["codex"], {"pi"}, imported_count=3, declared_slots=3)
-        self.assertEqual(eligibility["blockers"], ["insufficient_reviewers"])
+    # 33：独立性提示与报告问题**分列**（矩阵 #28）；提示不含阻断字段
+    def test_33_advisory_separate_from_report_problems(self):
+        advisory = review.review_independence_advisory(["codex"], {"codex"}, imported_count=1)
+        self.assertEqual([item["kind"] for item in advisory], ["single_reviewer", "implementer_overlap"])
+        # 3 份同名报告只贡献 1 个身份：单审查者 + 同名（都只是提示）
+        advisory = review.review_independence_advisory(["codex"], {"pi"}, imported_count=3)
+        self.assertEqual([item["kind"] for item in advisory],
+                         ["single_reviewer", "duplicate_reporter"])
+        self.assertFalse([item for item in advisory if item.get("blockers")])
 
     # 35：decided 语义（无决策记录 ⇒ 未判定）
     def test_35_decided_semantics(self):
@@ -744,8 +767,7 @@ class RepairScopeTest(unittest.TestCase):
         task["reviews"]["launches"] = [launch(1, slots=2)]
         with anchor_patch():
             blocked = review.launch_facts(self.ctx, task)[0]["blocked"]
-        self.assertTrue(set(blocked) <= {"report_invalid", "anchor_stale", "implementer_overlap",
-                                         "insufficient_reviewers", "material_missing"})
+        self.assertTrue(set(blocked) <= {"report_invalid", "anchor_stale"})
         self.assertFalse([token for token in blocked if ":" in token])
 
     # 59 + 61：C4 出口与 blocked/decided 一致；重判不设「check 换代」门槛
@@ -753,6 +775,9 @@ class RepairScopeTest(unittest.TestCase):
         task = make_task(self.root, complexity="complex", verdict="pass",
                          launches=[launch(1, "codex", slots=2), launch(2, "codex", slots=2)],
                          rounds=[{"round": 1, "verdict": "pass", "check_id": CHECK_ID,
+                                  # 判定时的证据集合（判定后冻结）：只含 zcode
+                                  "slots": ["zcode"],
+                                  "image": {"zcode": "sha256:" + "0" * 64},
                                   "decided_at": "2026-11-11T00:00:00Z"}])
         write_report(self.root, "review/round-1/review-pi.md")
         task["reviews"]["imported"].append(
@@ -764,7 +789,9 @@ class RepairScopeTest(unittest.TestCase):
                 mock.patch.object(gates, "check_result_problems", return_value=[]):
             scope = review.repair_scope(self.ctx, task)
         actions = {(item["action"], item["round"]) for item in scope["exits"]}
-        self.assertIn(("redecide_round", 1), actions)
+        # 本夹具在**判定之后**又导入了第二份报告（evidence_drift 非空）：同轮重判必被拒，
+        # 出口只剩 relaunch（2026-12-08 证据集合固定）。
+        self.assertNotIn(("redecide_round", 1), actions)
         self.assertIn(("relaunch_review", None), actions)
 
 
@@ -783,8 +810,9 @@ class SkillDocTest(unittest.TestCase):
 
     def test_52_54_review_action_and_repair_loop(self):
         action = self.text("wf-review-action")
-        self.assertIn("唯一的未决轮", action)
-        self.assertIn("没有未决轮", action)
+        # 2026-12-08：缺省轮次口径从"唯一未决轮"收口为"最新轮（必须未判定）"
+        self.assertIn("最新轮", action)
+        self.assertIn("已判定", action)     # 旧轮/已判定轮的下一步写在那里
         self.assertIn('误报也写 `accepted`', action)
         loop = self.text("wf-repair-loop")
         for token in ("rerun_check", "record_disposition", "restore_bytes", "human_release",
@@ -817,7 +845,7 @@ class SkillDocTest(unittest.TestCase):
             self.assertIn(needle, body)
 
     def test_57_stale_extra_judgement(self):
-        self.assertIn("先读这些新报告", self.text("wf-repair-loop"))
+        self.assertIn("不并入旧轮结论", self.text("wf-repair-loop"))
 
     def test_24_c4_hint_accuracy(self):
         loop = self.text("wf-repair-loop")
@@ -842,3 +870,27 @@ class CheckAttemptedExitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SupersededRoundExitTest(unittest.TestCase):
+    """2026-12-08 评审点：被新轮取代的未决轮不再给"继续审查"出口（判不了，只可显式留档）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self.ctx = Ctx(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_only_latest_undecided_round_offers_resume(self):
+        task = make_task(self.root, complexity="complex", verdict="fail", round_no=2,
+                         launches=[launch(1, slots=1), launch(2, slots=1)],
+                         rounds=[{"round": 2, "verdict": "fail", "check_id": CHECK_ID,
+                                  "slots": ["zcode"], "image": None,
+                                  "decided_at": "2026-12-08T00:00:00Z"}])
+        with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
+            scope = review.repair_scope(self.ctx, task)
+        actions = {(item["action"], item["round"]) for item in scope["exits"]}
+        self.assertNotIn(("resume_inflight", 1), actions)     # 第 1 轮已被第 2 轮取代
+        self.assertIn(("relaunch_review", None), actions)

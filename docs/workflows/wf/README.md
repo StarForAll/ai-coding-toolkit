@@ -159,6 +159,17 @@ dev-manifest.json                              # 资产登记（打包与开发�
 
 目标项目侧的落点、升级/卸载覆盖与项目数据分区见实现方案 §1.1–§1.3。
 
+### 审查独立性的登记口径（2026-12-08 人裁，**不是缺陷**）
+
+多 CLI / 多 agent **刻意保持最低验证需求**：机制只核**报告有效性**（结构/锚点/摘要/关闭证据/
+主会话复核/规划与 Check 仍有效）；人数、"是否真的换了另一个 agent/CLI"、审查署名是否与实施 CLI
+相同，全部由使用人自觉把握（同一个 agent 换会话/换模型仍算同一审查者，同一 CLI 的独立会话也可以
+是另一次审查）。这些事实只进 `facts.advisory`（`review-status`、`archive --draft` 的
+`review_advisory` 同源可见），不阻断判定，也不要求人签接受；人签残余风险接受仍可写并回显，
+但只是留痕（撤回后重交同一签名不会复活）。口径位见 `payload/workflows/review-flow.md`「适用范围」
+与 `skills/wf-review`「适用面」；把"人手不足/只有一个 CLI/署名同 CLI"再报成审查门禁缺失，
+属于与本次人裁冲突的问题提法。
+
 ## 7. 原语与审查副本的来源登记
 
 `skills/` 下 13 个副本中，6 个是改编件（`wf-grilling`、`wf-tdd`、`wf-diagnosing-bugs`、`wf-code-review`、`wf-review`、`wf-review-action`），

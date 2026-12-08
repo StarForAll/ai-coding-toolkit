@@ -303,7 +303,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 }
 ```
 
-  `slots` 至少一项：两项且每个 `reviewer_cli` 与 `implementation_clis` 全项不同、彼此也不同时满足复杂任务的完成条件；只有一项时**同一命令照常放行**（人声明环境不足，见本文 §5.3），入口只在 `task.reviews.launches` 记 `degraded: single-provider`；判定由 `review-decide` 按机制稿 §9.2 处理（单 reviewer 默认属「人数不合格」→ **拒绝输入、不产生 verdict**；2026-11-22 三轮 W2-3 起有人签残余风险接受记录时**留痕降级允许产出 verdict**——口径见机制稿 §9.2「有记录降级路径」，本段为命令行为概述），degraded 事实随 `launches` 条目保留，接受路径的 degraded 写入 result facts（该字段写者与取值见机制稿 §9.2）。**槽位 id 用于暂存目录层名与导入记录**；reviewer 署名由报告文件名 `review-<agent>.md` 承载（`--as` 可选），不设第二套身份。
+  `slots` 至少一项：份数只作留痕与提示（2026-12-08 起人数与署名独立性只进 `facts.advisory`，不是完成条件）；一份或多份都照常放行，判定由 `review-decide` 按机制稿 §9.2 只核报告有效性（结构/锚点/摘要、blocking 关闭、主会话复核），单 reviewer 与「审查署名等于实施 CLI」都不再拒绝。`launches[].advisory` 保留本次声明的独立性事实，接受路径的 degraded 写入 result facts（该字段写者与取值见机制稿 §9.2）。**槽位 id 用于暂存目录层名与导入记录**；reviewer 署名由报告文件名 `review-<agent>.md` 承载（`--as` 可选），不设第二套身份。
 - `run create --creation <path>` 给定义 id 与内容哈希、输入值/引用、已表态步骤的适用性与顺序展开规则的人确认引用；入口据此固定快照、创建实例并完成首次绑定（writer 主记录）。`run terminate --plan <path>` 给逐任务放弃/保留的批量处置（元素为任务，不是路径）。
 
 **`task.retrospect` 的登记说明**：2026-11-02 人裁「复盘作为独立机制操作」，机制稿 §11.3 的状态动作集合与机制稿 §5.1 的主记录归属已同批登记 `task.retrospect`（`control.task.retrospect` 随之按该节公式派生），门禁侧仍由机制稿 §11.2 的 `task.retrospective-done` 核验。本文只给命令与落点：处理器 `wflib/tasks.py::cmd_task_retrospect`，写入 `task.retrospective`，并在同一 action 内写 `task.retrospective-done` 的 completed 回执（机制稿 §11.2 的回执写者句；人裁 ①：该操作即该步骤的执行入口）。该操作不新增判定，只把一个已有记录字段提升为可独立期次化的动作。
@@ -467,7 +467,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **`assets.branch_source_check` 的消费点**（P2-5a，登记未实现）：函数已实现但**首轮无调用方**，第三轮 `upgrade` 才消费；文档若声称它在运行期生效即为不实。
 - **重复执行同一条安装命令 = 补齐/核对语义（2026-11-23 人裁后取代「追加平台」）**：`install.py::verify_installed` 与 `wf-dev-deploy.py::verify_installed` 同形——①**锁内**重读安装记录并重算计划（锁外读取可能已被并发改变）；②hooks 冲突/不可解析先于任何写入 → `needs_decision`，写权保持空闲；③落点**缺失**（中断/被删）→ 补齐：写权须空闲（否则 `WF_WRITER_BUSY`，坏记录按 `WF_RECORD_INVALID`）、只创建不覆盖、补写项登记进 `installation.assets`、`roots`/`platforms` 提升为全部平台、产 `changes` 回执（`head_before` + 提交层账本，路径一律**项目相对**）、授予与释放各递增一次代次；④落点**内容差异**（本地改过）或记录版本与本发行不同 → 拒绝并指向 `--upgrade`（三方匹配保留/恢复）；⑤无任何变化时只读核对并报 `self_check` 结论，**不取写权、不产生空回执**。
 - **安装期的分支来源核对（2026-11-05 已交付）**：设计稿 §7.1／机制稿 §10.4 要求投放前核对「当前分支缺失、其他本地分支存在」的同名路径。`install.py` 自含 `branch_source_findings()`（与 `wflib/assets.py::branch_source_check` 同语义；安装时尚无 `.wf/lib`，故不导入运行时）：预览列出路径与分支并返回 `needs_decision`（`WF_ASSET_DECISION`，exit 2），不写任何文件；人在该分支执行、或重跑同一命令加 `--confirm` 表示在本分支按新安装继续，后者写入 `installation.decisions`（`kind=branch-source`）。只读核对，不保存 branch 字段、不切换分支；未取得的远端引用不假装已扫描。
-- **单 reviewer 的「参考性执行」（2026-11-05 人裁 B；2026-11-22 三轮 W2-3 修订）**：设计稿 §6.5 原允许「只能凑一个时执行单 reviewer 并标 `degraded: single-provider`」，其 2026-11-05 口径为「**发起与报告导入照常留档供参考，但不产生判定结论**」：`review-launch` 记 `degraded` 与槽位；`review-import` 照常导入报告；`review-decide` 以 `WF_REVIEW_INVALID` 拒绝。**2026-11-22 三轮 W2-3（裁决④）修订**：人签残余风险接受记录（`review-decide --single-reviewer-acceptance`，`by/at/quote/source` + `round` + `residual_risk`）时该轮**留痕降级允许产出 verdict**——接受只降级"人数"，主会话复核/未关闭 blocking 照旧，与 unavailable 互斥；完整口径与字段见机制稿 §9.2「有记录降级路径」。无接受记录仍按原口径拒绝；也不得把无接受记录的单 reviewer 报告当作审查 pass。
+- **单 reviewer 的执行（2026-11-05 人裁 B → 2026-11-22 留痕降级 → 2026-12-08 取消人数门槛）**：设计稿 §6.5 的三代口径已收敛为——`review-launch` 记槽位与 `launches[].advisory`；`review-import` 照常导入报告；`review-decide` **直接产出判定**（人数与署名独立性只作提示，机制只核报告有效性）。人签残余风险接受（`review-decide --single-reviewer-acceptance`，`by/at/quote/source` + `round` + `residual_risk`）仍可写并回显，但只是留痕：撤回后同一签名重交不复活、判定不消费它；完整字段见机制稿 §9.2。审查 CLI 起不来时才走 `--unavailable`，不得把无接受记录的单 reviewer 报告当作审查 pass。
 
 - **跨任务碰撞预检**：没有集中的 `preflight_collisions`，各入口就地判定（`task-new`/`archive`/`task-abandon`/`spec` 的 `WF_TARGET_COLLISION`）；新增入口需自行调用同一判定，不得另写。
 - **`dep` 的建删边（2026-11-12 交付）**：`tasks.cmd_dep` 只做四件事——两端存在性（`WF_TARGET_MISSING`）、自环与环（`_prerequisite_graph` + `_find_cycle` 的 DFS 三色）、活动区约束（建边要求前置未归档，删边只改未归档持有侧、目标可在归档区由 repair 处置死引用）、写回 `prerequisites`。动作是 `dependency.change`，**targets 覆盖两端任务**（D08「第二轮加入全部依赖/实例目标」），因此跨任务目标碰撞走既有 `WF_TARGET_COLLISION` 判定而不是新写一份。幂等：重复 `add`/`rm` 返回 `WF_OK` 且注明「幂等」，不重复写入、不产生新动作。用例：`repro/dep-edges.py`（双模：注入把自环守卫与环检测**两层都**退回 → 自环被接受）、`test_dep_edges.py`（环/菱形/只收活动记录）。
@@ -796,7 +796,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 
 主会话交给 reviewer 的锚点：`check-anchor`（`check.id` + 机制稿 §3.2 定义的 `check_anchor`，含 Check 内容指纹、规划版本、相关 spec 与项目配置哈希、基线与定义快照哈希；逐键定义与计算只在该节，本文不重列）。导入前重算并与报告比对，不一致即该报告失效、按审查未通过处理（`WF_REVIEW_INVALID`），不导入为有效结论。
 
-`source-cli` 是自报字段，只与人工声明核对，不是身份认证（设计稿 §1.5）。人数与差异按机制稿 §9.2：两个 reviewer CLI 彼此不同、且不等于本次 launch 声明的实施 CLI（单值）；只能凑一个时用同一 `review-launch`（`slots` 只列一项）发起，入口在 `launches` 记 `degraded: single-provider`；`review-decide` 按机制稿 §9.2 默认**拒绝输入、不产生 verdict**（人数不合格属输入不成立），2026-11-22 三轮 W2-3 起有人签残余风险接受记录时可留痕降级产出 verdict（口径见机制稿 §9.2「有记录降级路径」）；无接受记录时复杂任务据此暂停或异常归档，不得据此判 pass。
+`source-cli` 是自报字段，只与人工声明核对，不是身份认证（设计稿 §1.5）。人数与署名差异按机制稿 §9.2 **只作 `facts.advisory`**（`single_reviewer` / `implementer_overlap` / `duplicate_reporter` / `slots_not_arrived`），不产生判定门槛：一份报告即可判定，报告没到齐时按已导入报告判定。实施 CLI 的机制用途只剩「换实施者后旧结论失效」（`gates.review_binding`）。人签残余风险接受（`review-decide --single-reviewer-acceptance`）只是留痕，撤回后重交同一签名不复活；审查 CLI 起不来时复杂任务只能暂停或异常归档，不得据此判 pass。
 
 ### 5.4 首轮为何必须就绪
 
@@ -887,7 +887,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 | V1 | 显式对象与旧绑定只读（机制稿 §1.4） | F1 | 已开发态部署，`.wf/` 无绑定 | `wf-start` → `task-new` → 后续命令带 `--task`；另开聊天带不同 `--task` 并行；压缩后继续 | pass：`WF_OK` 且对象由参数决定；缺失 `--task` 的写命令 `WF_USAGE_INVALID` 并给 `status` 出口 | 对象串台/丢失先查是否省略了 `--task`；不恢复默认指针 | 2026-12-07 起由 `test_explicit_object.py` 与全量套件覆盖；旧宿主身份路径已删除 |
 | V2 | 恢复协议跨记录组合（机制稿 §5） | F1 | 任务位于 `finish`，归档已提交但进程未报告；随后同一实例文件被另一合法动作推进改写 | 独立进程重入 `status` 与 `archive` | pass：`WF_OK` 且报告「归档已持久化」；派生事实含该归档动作 `head_before` 为下界的可达提交查证；blocked：`WF_ACTION_INCOMPLETE`（动作事实可定位但未完成）；needs_decision：`WF_HISTORY_UNRESOLVED`（锚点/记录来源待核，出口为只读核对后 repair）；facts 给待核对项；不得出现重复归档/重复提交 | 先查「字段隔离/可达提交查证」实现；只有区分不了「未执行」与「已执行」才回修恢复机制 | 归档后另一合法动作改写公共字段再独立进程重入 → `WF_OK` 且 `archive_persisted.persisted=true`；同一任务仅一条 archive 提交；未做真实进程 kill |
 | V3 | 维护组与后续任务共存（机制稿 §4.5） | F1 | 开发态 `repair` 完整应用并留回执、无提交授权 | 依次：不重叠任务开工并归档 → 重叠任务尝试开工 → 人明确处置维护组 → 恢复推进 | 不重叠任务 pass（`WF_OK`，不带入维护组）；重叠任务 blocked（`WF_WIP_UNRESOLVED`，facts 给路径组）；处置后 pass；writer 整文件未被无授权提交 | 失败先查 `writer` 公共字段与 `maintenance_results` 的字段隔离实现，不新增维护账本 | 维护组待提交时不重叠任务通过并归档、重叠任务被 `WF_WIP_UNRESOLVED` 挡、人处置后 `repair --dispose` 回写并恢复推进、任务提交未捎带 writer 整文件 |
-| V4 | 复杂任务审查链路（机制稿 §9、§12.1 D25） | F2 | 复杂任务 Check pass，锚点已固定；已评测出两个异种 reviewer CLI | `review-launch` → 两个 reviewer 在暂存目录产出报告 → `review-import` → `review-decide` → `finish`；随后改一个交付文件再导入旧报告 | 首次全链路 pass（`WF_OK`，锚点核对通过）；改交付后 blocked（`WF_REVIEW_INVALID`，facts 记锚点失配）；材料不足时 reviewer 停止并回报，主会话不得据此 pass | 缺 CLI 只证明该环境不满足条件，不降审查要求；只有材料在既定读取边界内仍无法覆盖固定检查面，才形成机制回修依据 | codex 产出真实协议报告并导入（锚点核对通过）；改交付后重导旧报告 → `WF_REVIEW_INVALID`；claude（`unrecognized_model`）与 dsh（缺凭据）不可用 → `review-decide --unavailable`；复杂任务正常归档被 `WF_REVIEW_INVALID` 拒、异常退出成立；2026-11-03 补跑：codex + pi（glm-5.3-flash）两异种 reviewer 全链路 pass 并正常归档，同 CLI 双槽位 → 人数不合格，`review-decide` 拒绝且不落 verdict（`validation.md` §19 的历史记录为旧口径，按版本语境阅读） |
+| V4 | 复杂任务审查链路（机制稿 §9、§12.1 D25） | F2 | 复杂任务 Check pass，锚点已固定；已评测出可用的审查 agent/CLI | `review-launch` → reviewer 在暂存目录产出报告 → `review-import` → `review-decide` → `finish`；随后改一个交付文件再导入旧报告 | 首次全链路 pass（`WF_OK`，锚点核对通过）；改交付后 blocked（`WF_REVIEW_INVALID`，facts 记锚点失配）；材料不足时 reviewer 停止并回报，主会话不得据此 pass | 缺 CLI 只证明该环境不满足条件，不降审查要求；只有材料在既定读取边界内仍无法覆盖固定检查面，才形成机制回修依据 | codex 产出真实协议报告并导入（锚点核对通过）；改交付后重导旧报告 → `WF_REVIEW_INVALID`；claude（`unrecognized_model`）与 dsh（缺凭据）不可用 → `review-decide --unavailable`；复杂任务正常归档被 `WF_REVIEW_INVALID` 拒、异常退出成立；2026-11-03 补跑：codex + pi（glm-5.3-flash）两异种 reviewer 全链路 pass 并正常归档，同 CLI 双槽位 → 人数不合格，`review-decide` 拒绝且不落 verdict（`validation.md` §19 的历史记录为旧口径；2026-12-08 起人数与署名差异不再是拒绝理由，该观察按历史语境阅读） |
 | V5 | 调试计数与复盘（机制稿 §1.3、§8.1、§11.2） | F2 | 同一 `verification_id` 的失败分布在 `check_history` 与 Execute 期声明 | 观察三种形态：单次 Check 内失败后重试成功；失败先声明后进入检查历史；复盘完成后再出现新触发事实 | 重试不产生 `check_history` failed 条目、机械检测不计数；合并累计跨阈值时 needs_decision（`WF_SEMANTIC_DECISION`，facts 记合并累计/阈值/倍数）；复盘后新触发使 P 与 occurrence 变化，归档前须补做 | 出现「重复判断而不改变结果」时优先收敛既有计算与消费方式，保留复盘承诺 | 12/12 用例通过（单 Check 单条最终结果、双源合并 1+2=3、未裁定倍数阻断归档、裁定后触发复盘、复盘后新事实须补做）；dedupe 双扣构造已在 2026-11-03 补跑（见本文 §7.3 与 `validation.md` §16） |
 
 ### 7.2 门禁 → 设计稿 §8.2 场景行的实现侧验收矩阵
@@ -939,7 +939,7 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 
 - **单人、本机、单一共享工作区**：同一时刻只有一个写者。框架只在人显式启用 `/wf-start` 的会话内生效（设计稿 §1.2、§1.3 调用权分层）；未启用的会话照常做别的开发。
 - **复杂度**：机制稿 §1.3 的四项条件（治理面、对外契约、验收/回退口径、范围扩张）**先汇总再提议**——任一为 `true`/`unknown` 即提出 `complex`；人工可指定 `light` 降级，但须给 `reason` 与 `evidence`，缺一即 `WF_SEMANTIC_DECISION`。条件事实与降级结论都写入 `plan.complexity_reasons`。产物检查使用**最终**分级，顺序在定级之后（详见本文 §2.3.5）。
-- **复杂任务至少三个异种 CLI**：1 个实施 + 2 个彼此不同、且都与实施不同的审查 CLI（机制稿 §9.2）。不足时**只能暂停等待，或按机制稿 §6.4 异常归档**；不得降级完成、不得用单 reviewer 冒充两个 reviewer（charter T4、设计稿 §6.5）——唯一例外是人签残余风险接受的单 reviewer 留痕降级（机制稿 §9.2「有记录降级路径」，不默认），不得把它当作等效的两 reviewer 审查。
+- **复杂任务建议一个与实施不同的审查 agent/CLI**（机制稿 §9.2、设计稿 §6.5）：人数与署名独立性由使用人把握，只进 `facts.advisory`，不构成判定门槛；审查 CLI 起不来时**只能暂停等待，或按机制稿 §6.4 异常归档**，不得降级完成（charter T4）。
 - **连续独立短任务优先声明为用户工作流实例**：定义内顺序任务步骤即可承载，减少换会话来回避对象绑定；实例能力（`definition prepare` 与 `run *`）已在当前发行交付。
 - **人工动作清单**：终端确认与令牌输入（`upgrade --apply`/`repair`/`uninstall --purge`）、`confirm-executor`、`finish` 调用、审查发起与材料外发授权、规划批准与 `plan-q` 作答。模型不代答、不代跑。
 - **不做**：分支状态变更、嵌套仓库扫描、并行调度、常驻服务、外部 MCP（charter T3）。
@@ -959,7 +959,7 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 | 检查 | `wf-continue` → `wf.py task-check --task <id>` | 无 | `WF_SCOPE_VIOLATION` → 回 Plan 扩范围重批；`WF_CHECK_FAILED` → 修复后重跑；`WF_CHECK_STALE` → 重算锚点后重检 |
 | 重新规划（实质变更） | `wf-continue` → `wf.py task-replan --task <id> --decision <文件>`；随后 `task-approve` → `task-start` | 人决定改方案并说明变更范围；重批时确认范围/验收/取舍 | 代次不匹配只作诊断（`WF_GENERATION_STALE` 已删除）；未重批即再入 → `WF_APPROVAL_MISSING` |
 | 放弃任务（异常归档） | `wf-continue` → `wf.py task-abandon --task <id> --decision <path> [--disposition <path>]` | 人给停止决定与逐项去向；未提交改动须先授权提交或由人实际处置 | `WF_COMMIT_NOT_AUTHORIZED` → 先取提交授权或改去向；`WF_WORKSPACE_UNRESOLVED` → 逐路径处置后再结案 |
-| 复杂任务审查发起 | `wf.py review-launch …`，再由人打开异种 CLI 会话（默认两个；只有一个时按设计稿 §6.5 人签接受） | 人声明实施 CLI（`--implementation-cli`）；reviewer 身份与人数不事先声明——由报告文件名 `review-<agent>.md` 承载、`review-decide` 事后核验；授权本次外发材料范围 | `WF_REVIEW_UNAVAILABLE` → 暂停或异常归档；`WF_REVIEW_INVALID` → 补真实审查 |
+| 复杂任务审查发起 | `wf.py review-launch …`，再由人另开审查会话（建议换一个与实施不同的 agent/CLI；份数只作提示） | 人声明实施 CLI（`--implementation-cli`）；reviewer 身份与份数不事先声明——由报告文件名 `review-<agent>.md` 承载、`review-decide` 事后核验；授权本次外发材料范围 | `WF_REVIEW_UNAVAILABLE` → 暂停或异常归档；`WF_REVIEW_INVALID` → 补真实审查 |
 | 审查导入与判定 | `wf.py review-import …` → `wf.py review-decide …` | 人核对报告与锚点 | `WF_REVIEW_INVALID` → 锚点失配则重审；报告缺失/身份矛盾不判 pass |
 | 完成门禁与归档 | 人调用 `wf-finish` → `wf.py archive --task <id> --decision <path>` | 人了解结果与未核实项后调用 finish；该 Decision 记调用证据与按精确路径的提交授权 | `WF_COMMIT_NOT_AUTHORIZED` → 等人处理；`WF_SEMANTIC_DECISION` → 裁定未决项；`WF_WORKSPACE_UNRESOLVED` → 处置工作区 |
 | 日常收工 | `wf-continue` → `wf.py stop --decision <path>` | 人给**一个**去向（提交 / 保留 WIP / 反向修正 / 具名承接），`subject` 列出覆盖路径或承接对象；提交与反向修正的授权写在同一 Decision 数组里 | `WF_WORKSPACE_UNRESOLVED` → 落实际处置后再释放；`WF_WIP_UNRESOLVED` → 同对象恢复或处置 |
@@ -989,7 +989,7 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 ### 8.5 如实提示的成本
 
 - 每换一个独立对象就要新开会话、重新 `wf-start`、重新加载规则与交接材料；连续短任务的会话切换与上下文重载成本是固定绑定的已知代价，不预先认定可忽略（设计稿 §8.2）。
-- 复杂任务每次审查都要人打开异种 CLI 会话（默认两个；只有一个时人签接受）并核对锚点；不可用时只能暂停或异常归档。
+- 复杂任务每次审查都要人另开审查会话（建议换一个与实施不同的 agent/CLI）并核对锚点；审查 CLI 起不来时只能暂停或异常归档。
 - 用户工作流实例已交付（`definition prepare` / `run create` / `run advance`，见 `instance-flow`）：连续独立短任务可声明为实例，把换会话成本降到实例边界（任务级批准与检查不减少）。
 
 ## 9. 未落地项与已裁定事项

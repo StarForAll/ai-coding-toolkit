@@ -48,7 +48,7 @@
       "mechanical-draft-version",
       "repair-controlled-apply",
       "review-copies-installed",
-      "review-count-reject",
+      "review-input-independence",
       "review-excluded-scope-covers",
       "review-filename-identity",
       "review-identity-c6",
@@ -361,13 +361,6 @@
       ],
       "metadata": false
     },
-    "review-count-reject": {
-      "candidate_clean": false,
-      "groups": [
-        "review"
-      ],
-      "metadata": true
-    },
     "review-excluded-scope-covers": {
       "candidate_clean": "<missing>",
       "groups": [
@@ -620,6 +613,13 @@
       "candidate_clean": "<missing>",
       "groups": [],
       "metadata": false
+    },
+    "review-input-independence": {
+      "candidate_clean": false,
+      "groups": [
+        "review"
+      ],
+      "metadata": true
     }
   },
   "schema_version": 1,

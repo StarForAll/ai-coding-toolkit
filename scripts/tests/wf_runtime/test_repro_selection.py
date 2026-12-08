@@ -182,7 +182,7 @@ class SelectionTest(Base):
 
     def test_manifest_cannot_mark_stage_case_as_candidate_clean(self):
         broken = json.loads(json.dumps(select.load_groups()))
-        broken["cases"]["review-count-reject"]["candidate_clean"] = True
+        broken["cases"]["review-input-independence"]["candidate_clean"] = True
         with self.assertRaises(select.SelectError):
             select.select(["review"], fixture_deploy="dev", mode="green", groups_doc=broken)
 
@@ -212,7 +212,7 @@ class CandidateFilterTest(Base):
 
 class IdentityTest(Base):
     def test_subject_ignores_deploy_and_root_but_fingerprint_does_not(self):
-        case = "review-count-reject"
+        case = "review-input-independence"
         dev = select.execution_context()
         subject = subject_of(case, dev)
         fingerprint = fingerprint_of(case, dev)
@@ -224,7 +224,7 @@ class IdentityTest(Base):
         self.assertNotEqual(fingerprint, fingerprint_of(case, candidate))
 
     def test_release_content_change_moves_the_subject(self):
-        case = "review-count-reject"
+        case = "review-input-independence"
         first = subject_of(case, select.execution_context())
         self.context = context_for(subject="sha256:other-release")
         self.assertNotEqual(first, subject_of(case, select.execution_context()))
@@ -232,48 +232,48 @@ class IdentityTest(Base):
 
 class AutoModeTest(Base):
     def test_first_run_forces_both(self):
-        result = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+        result = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                mode="auto")
-        self.assertEqual(result["cases"]["review-count-reject"]["mode"], "both")
+        self.assertEqual(result["cases"]["review-input-independence"]["mode"], "both")
 
     def test_unchanged_case_runs_green_only(self):
-        path, sha, size = self.verify("review-count-reject", "both")
+        path, sha, size = self.verify("review-input-independence", "both")
         self.commit(path, sha, size)
-        result = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+        result = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                mode="auto")
-        self.assertEqual(result["cases"]["review-count-reject"]["mode"], "green")
+        self.assertEqual(result["cases"]["review-input-independence"]["mode"], "green")
 
     def test_green_does_not_certify_red(self):
-        path, sha, size = self.verify("review-count-reject", "green")
+        path, sha, size = self.verify("review-input-independence", "green")
         self.commit(path, sha, size)
-        result = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+        result = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                mode="auto")
-        self.assertEqual(result["cases"]["review-count-reject"]["mode"], "both")
+        self.assertEqual(result["cases"]["review-input-independence"]["mode"], "both")
 
     def test_helper_or_source_change_invalidates_red(self):
-        path, sha, size = self.verify("review-count-reject", "both")
+        path, sha, size = self.verify("review-input-independence", "both")
         self.commit(path, sha, size)
         with mock.patch.object(select, "helpers_digest", return_value="sha256:new-helpers"):
-            result = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+            result = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                    mode="auto")
-            self.assertEqual(result["cases"]["review-count-reject"]["mode"], "both")
+            self.assertEqual(result["cases"]["review-input-independence"]["mode"], "both")
         with mock.patch.object(select, "source_digest", return_value="sha256:new-source"):
-            result = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+            result = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                    mode="auto")
-            self.assertEqual(result["cases"]["review-count-reject"]["mode"], "both")
+            self.assertEqual(result["cases"]["review-input-independence"]["mode"], "both")
 
     def test_target_change_and_unknown_targets(self):
-        path, sha, size = self.verify("review-count-reject", "both")
+        path, sha, size = self.verify("review-input-independence", "both")
         self.commit(path, sha, size)
         with mock.patch.object(select, "targets_digest", return_value="sha256:target-v2"):
-            result = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+            result = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                    mode="auto")
-            self.assertEqual(result["cases"]["review-count-reject"]["mode"], "both")
+            self.assertEqual(result["cases"]["review-input-independence"]["mode"], "both")
         with mock.patch.object(select, "targets_digest", return_value=None):
-            self.verify("review-count-reject", "both") if False else None
-            result = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+            self.verify("review-input-independence", "both") if False else None
+            result = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                    mode="auto")
-            self.assertEqual(result["cases"]["review-count-reject"]["mode"], "both")
+            self.assertEqual(result["cases"]["review-input-independence"]["mode"], "both")
 
     def test_candidate_auto_requires_matching_dev_red(self):
         # candidate-clean 用例：dev red 成功后可被同主体 candidate auto 复用。
@@ -298,7 +298,7 @@ class AutoModeTest(Base):
                           mode="auto")
 
     def test_legacy_state_is_preserved_but_never_reused(self):
-        case = "review-count-reject"
+        case = "review-input-independence"
         for schema in (1, 2, 3):
             with self.subTest(schema=schema):
                 legacy = {"schema_version": schema,
@@ -329,7 +329,7 @@ class AutoModeTest(Base):
 class CommitTest(Base):
     def test_writer_barrier_scans_public_inputs_once(self):
         """唯一 writer 在最终 barrier 各重算一次 public/context（不随 case 数增长）。"""
-        path, sha, size = self.verify("review-count-reject", "both")
+        path, sha, size = self.verify("review-input-independence", "both")
         select.reset_scans()
         self.commit(path, sha, size)
         counts = select.scans()
@@ -340,32 +340,32 @@ class CommitTest(Base):
         self.assertLessEqual(counts["release"], 1)
 
     def test_commit_only_records_verified_cases_and_keeps_others(self):
-        first, path, sha, size = self.bundle("review-count-reject", "both")
+        first, path, sha, size = self.bundle("review-input-independence", "both")
         second = select.select(["review"], only="review-unavailable", fixture_deploy="dev", mode="both")
         document = select.bundle_document(first)
         document["cases"].update(select.bundle_document(second)["cases"])
         sha, size = select.write_bundle(str(path), document)
-        self.record("review-count-reject", "both", sha,
-                    first["cases"]["review-count-reject"]["execution_fingerprint"])
+        self.record("review-input-independence", "both", sha,
+                    first["cases"]["review-input-independence"]["execution_fingerprint"])
         self.record("review-unavailable", "both", sha,
                     second["cases"]["review-unavailable"]["execution_fingerprint"], verified=False)
         path, updated, _kept = self.commit(path, sha, size)
-        self.assertEqual(updated, ["review-count-reject"])
-        entry = select.read_state()["cases"]["review-count-reject"]
+        self.assertEqual(updated, ["review-input-independence"])
+        entry = select.read_state()["cases"]["review-input-independence"]
         self.assertEqual(entry["red"]["subject"],
-                         subject_of("review-count-reject", select.execution_context()))
+                         subject_of("review-input-independence", select.execution_context()))
         self.assertNotIn("review-unavailable", select.read_state()["cases"])
         self.assertTrue(path.endswith("repro-state.json"))
 
     def test_phase_answers_cover_every_frozen_phase(self):
-        first, path, sha, size = self.bundle("review-count-reject", "both")
+        first, path, sha, size = self.bundle("review-input-independence", "both")
         second = select.select(["review"], only="review-unavailable", fixture_deploy="dev",
                                mode="both")
         document = select.bundle_document(first)
         document["cases"].update(select.bundle_document(second)["cases"])
         sha, size = select.write_bundle(str(path), document)
-        self.record("review-count-reject", "both", sha,
-                    first["cases"]["review-count-reject"]["execution_fingerprint"])
+        self.record("review-input-independence", "both", sha,
+                    first["cases"]["review-input-independence"]["execution_fingerprint"])
         bundle = json.loads(path.read_text())
         bundle["__sha256"] = sha
         # 缺记录：只影响该 case 的相位，被记为 unverified。
@@ -378,7 +378,7 @@ class CommitTest(Base):
             counts = report["phases"][phase]
             self.assertEqual(counts["planned"],
                              counts["passed"] + counts["failed"] + counts["unverified"])
-        self.assertTrue(report["records"]["review-count-reject"]["verified"])
+        self.assertTrue(report["records"]["review-input-independence"]["verified"])
         # 坏记录：同样只影响它自己的相位，报告不中断。
         (self.results / "review-unavailable.json").write_text("{broken")
         report = select.validate_repro(
@@ -390,10 +390,10 @@ class CommitTest(Base):
             counts = report["phases"][phase]
             self.assertEqual(counts["planned"],
                              counts["passed"] + counts["failed"] + counts["unverified"])
-        self.assertTrue(report["records"]["review-count-reject"]["verified"])
+        self.assertTrue(report["records"]["review-input-independence"]["verified"])
 
     def test_writer_without_lease_is_refused(self):
-        path, sha, size = self.verify("review-count-reject", "both")
+        path, sha, size = self.verify("review-input-independence", "both")
         with mock.patch.object(fixture_scope, "verify_lease",
                                side_effect=fixture_scope.FixtureError("no lease")):
             with self.assertRaises(fixture_scope.FixtureError):
@@ -404,25 +404,25 @@ class CommitTest(Base):
                 self.commit(path, sha, size)
 
     def test_bundle_token_mismatch_is_refused(self):
-        path, sha, size = self.verify("review-count-reject", "both")
+        path, sha, size = self.verify("review-input-independence", "both")
         with self.assertRaises(select.SelectError):
             self.commit(path, "0" * 64, size)
 
     def test_changed_context_is_refused_at_commit(self):
-        path, sha, size = self.verify("review-count-reject", "both")
+        path, sha, size = self.verify("review-input-independence", "both")
         self.context = context_for(subject="sha256:other-release")
         with self.assertRaises(select.SelectError):
             self.commit(path, sha, size)
 
     def test_missing_or_malformed_results_only_affect_their_phases(self):
-        path, sha, size = self.verify("review-count-reject", "both")
-        (self.results / "review-count-reject.json").unlink()
+        path, sha, size = self.verify("review-input-independence", "both")
+        (self.results / "review-input-independence.json").unlink()
         # 缺失记录不再中断整份报告/写证明：该 case 的相位记为 unverified，其余证书照常。
         self.commit(path, sha, size)
-        self.assertNotIn("review-count-reject", select.read_state()["cases"])
-        self.record("review-count-reject", "both", sha, "wrong-fingerprint")
+        self.assertNotIn("review-input-independence", select.read_state()["cases"])
+        self.record("review-input-independence", "both", sha, "wrong-fingerprint")
         self.commit(path, sha, size)
-        self.assertNotIn("review-count-reject", select.read_state()["cases"],
+        self.assertNotIn("review-input-independence", select.read_state()["cases"],
                          "错代/矛盾记录不得冒充可复用证明")
         # 计划外记录仍是结构问题（不进入任何相位）。
         (self.results / "unexpected-case.json").write_text(
@@ -483,11 +483,11 @@ class ScanCountTest(unittest.TestCase):
             sys.path.insert(0, str(REPRO))
         worker = _load("wf_repro_worker", REPRO / "_worker.py")
         worker.repro_select = select
-        selection = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+        selection = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                   mode="green")
         document = select.bundle_document(selection)
         select.reset_scans()
-        self.assertIsNone(worker.verify_frozen_case(document, "review-count-reject", "green"))
+        self.assertIsNone(worker.verify_frozen_case(document, "review-input-independence", "green"))
         counts = select.scans()
         self.assertEqual(counts["source"], 0, "worker 不得重扫 source")
         self.assertEqual(counts["helpers"], 0, "worker 不得重扫 helpers")
@@ -502,13 +502,13 @@ class PublicHelperIdentityTest(Base):
                      "../fixture_scope.py", "../execute_gate.py", "../run_all.sh",
                      "../../../../wf_test_paths.py"):
             self.assertIn(name, select.HELPERS, f"{name} 必须进入公共 helper 身份")
-        selection = select.select(["review"], only="review-count-reject",
+        selection = select.select(["review"], only="review-input-independence",
                                   fixture_deploy="dev", mode="green")
         document = select.bundle_document(selection)
         self.assertEqual(document["public_inputs"]["helper_set"], "core-v2")
 
     def test_stale_helper_set_bundle_is_refused(self):
-        selection = select.select(["review"], only="review-count-reject",
+        selection = select.select(["review"], only="review-input-independence",
                                   fixture_deploy="dev", mode="green")
         document = select.bundle_document(selection)
         document["public_inputs"].pop("helper_set")
@@ -517,7 +517,7 @@ class PublicHelperIdentityTest(Base):
         self.assertIn("helper set", str(caught.exception))
 
     def test_core_helper_change_moves_the_subject(self):
-        case = "review-count-reject"
+        case = "review-input-independence"
         public = select.public_inputs()
         groups = select.load_groups()
         local = select.local_inputs(case, groups)
@@ -530,17 +530,17 @@ class PublicHelperIdentityTest(Base):
 
 class BundleSchemaTest(Base):
     def test_schema_three_bundle_carries_public_and_local_inputs(self):
-        selection = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+        selection = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                   mode="green")
         document = select.bundle_document(selection)
         self.assertEqual(document["schema_version"], 3)
         self.assertEqual(sorted(document["public_inputs"]),
                          ["executor", "helper_set", "helpers", "runner", "source"])
-        self.assertEqual(sorted(document["cases"]["review-count-reject"]["local_inputs"]),
+        self.assertEqual(sorted(document["cases"]["review-input-independence"]["local_inputs"]),
                          ["case_meta", "script", "targets"])
 
     def test_schema_one_bundle_is_refused(self):
-        selection = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+        selection = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                   mode="green")
         document = select.bundle_document(selection)
         legacy = {"schema_version": 2,
@@ -556,14 +556,14 @@ class BundleSchemaTest(Base):
         self.assertIn("schema 3", str(caught.exception))
 
     def test_tampered_public_inputs_are_refused_at_the_writer_barrier(self):
-        selection, path, sha, size = self.bundle("review-count-reject", "both")
+        selection, path, sha, size = self.bundle("review-input-independence", "both")
         document = json.loads(Path(path).read_text())
         document["public_inputs"]["source"] = "sha256:tampered"
         data = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True).encode() + b"\n"
         Path(path).write_bytes(data)
         new_sha = hashlib.sha256(data).hexdigest()
-        self.record("review-count-reject", "both", new_sha,
-                    selection["cases"]["review-count-reject"]["execution_fingerprint"])
+        self.record("review-input-independence", "both", new_sha,
+                    selection["cases"]["review-input-independence"]["execution_fingerprint"])
         with self.assertRaises(select.SelectError) as caught:
             self.commit(path, new_sha, len(data))
         self.assertIn("public inputs changed", str(caught.exception))
@@ -573,7 +573,7 @@ class BundleSchemaTest(Base):
 class ProofGateTest(Base):
     """R2：proof 只接收本代、相位证据齐全且清理已确认的用例。"""
 
-    def bundle_for(self, case="review-count-reject", mode="both"):
+    def bundle_for(self, case="review-input-independence", mode="both"):
         selection, path, sha, size = self.bundle(case, mode)
         self.record(case, mode, sha, selection["cases"][case]["execution_fingerprint"])
         bundle = json.loads(path.read_bytes())
@@ -602,23 +602,23 @@ class ProofGateTest(Base):
         self.assertEqual(report["phases"]["green"]["passed"], 1)
         self.assertEqual(report["phases"]["red"]["passed"], 1)
         path, updated, _kept = self.commit(bundle_path, sha, size)
-        self.assertEqual(updated, ["review-count-reject"])
+        self.assertEqual(updated, ["review-input-independence"])
         self.assertTrue(str(path).endswith("repro-state.json"))
-        entry = select.read_state()["cases"]["review-count-reject"]
+        entry = select.read_state()["cases"]["review-input-independence"]
         self.assertEqual(set(entry), {"green", "red"},
                          "both 模式记录两相位各自的清理确认")
 
     def test_red_only_proof_does_not_claim_an_unrun_green_phase(self):
         bundle, bundle_path, sha, size = self.bundle_for(mode="red")
         _path, updated, _kept = self.commit(bundle_path, sha, size)
-        self.assertEqual(updated, ["review-count-reject"])
-        entry = select.read_state()["cases"]["review-count-reject"]
+        self.assertEqual(updated, ["review-input-independence"])
+        entry = select.read_state()["cases"]["review-input-independence"]
         self.assertIn("red", entry)
         self.assertNotIn("green", entry, "red-only 运行不得写未运行的 green 证明")
 
     def test_local_cleanup_failure_keeps_the_phase_unverified(self):
         bundle, bundle_path, sha, size = self.bundle_for()
-        self.mutate_receipt("review-count-reject", "green", local_cleanup="failed")
+        self.mutate_receipt("review-input-independence", "green", local_cleanup="failed")
         report = self.phase_report(bundle)
         self.assertEqual(report["phases"]["green"]["unverified"], 1)
         self.assertEqual(report["phases"]["red"]["passed"], 1)
@@ -629,7 +629,7 @@ class ProofGateTest(Base):
 
     def test_explicit_keep_is_never_proof_eligible(self):
         bundle, bundle_path, sha, size = self.bundle_for()
-        self.mutate_receipt("review-count-reject", "red", local_cleanup="retained-keep")
+        self.mutate_receipt("review-input-independence", "red", local_cleanup="retained-keep")
         report = self.phase_report(bundle)
         self.assertEqual(report["phases"]["red"]["unverified"], 1)
         _path, updated, _kept = self.commit(bundle_path, sha, size)
@@ -637,13 +637,13 @@ class ProofGateTest(Base):
 
     def test_mixed_phase_outcome_has_no_case_proof(self):
         # both 模式的部分通过：green 成立、red 断言失败 → 该 case 没有任何可复用证明。
-        selection, path, sha, size = self.bundle("review-count-reject", "both")
-        fingerprint = selection["cases"]["review-count-reject"]["execution_fingerprint"]
-        record = json.loads(self.record("review-count-reject", "both", sha, fingerprint).read_text())
+        selection, path, sha, size = self.bundle("review-input-independence", "both")
+        fingerprint = selection["cases"]["review-input-independence"]["execution_fingerprint"]
+        record = json.loads(self.record("review-input-independence", "both", sha, fingerprint).read_text())
         record["red"] = "fail"
         record["verified"] = False
-        (self.results / "review-count-reject.json").write_text(json.dumps(record))
-        (self.results / "logs" / "review-count-reject.red.log").write_text(
+        (self.results / "review-input-independence.json").write_text(json.dumps(record))
+        (self.results / "logs" / "review-input-independence.red.log").write_text(
             "FAIL red: target assertion still green\n")
         bundle = json.loads(path.read_bytes())
         bundle["__sha256"] = sha
@@ -655,10 +655,10 @@ class ProofGateTest(Base):
 
     def test_missing_or_foreign_receipt_is_unverified(self):
         bundle, bundle_path, sha, size = self.bundle_for()
-        self.receipt_path("review-count-reject", "green").unlink()
+        self.receipt_path("review-input-independence", "green").unlink()
         report = self.phase_report(bundle)
         self.assertEqual(report["phases"]["green"]["unverified"], 1)
-        self.mutate_receipt("review-count-reject", "red", run_id="another-run")
+        self.mutate_receipt("review-input-independence", "red", run_id="another-run")
         report = self.phase_report(bundle)
         self.assertEqual(report["phases"]["red"]["unverified"], 1)
         _path, updated, _kept = self.commit(bundle_path, sha, size)
@@ -696,7 +696,7 @@ class ProofGateTest(Base):
                                 if name.startswith(".state-")), [])
 
     def test_v4_state_is_legacy_and_converts_only_on_a_successful_write(self):
-        case = "review-count-reject"
+        case = "review-input-independence"
         legacy = {"schema_version": 4,
                   "cases": {case: {"green": {"fingerprint": "old"},
                                    "red": {"subject": "old", "fingerprint": "old"}}}}

@@ -110,11 +110,11 @@ class DecideHarness(unittest.TestCase):
                         "imported": imported}})
 
     def main_review(self, axes=None, report_review=None, finding_review=None,
-                    sources=None, **overrides):
+                    sources=None, round_no=1, **overrides):
         conclusions = dict(axes or {axis: "pass" for axis in review.REVIEW_AXES})
         source_map = sources or {}
         payload = {
-            "task": "t1", "round": 1,
+            "task": "t1", "round": int(round_no),
             "axes": {axis: {"conclusion": conclusions.get(axis, "pass"),
                             "basis": "主会话复核依据",
                             "sources": list(source_map.get(axis, ["main"])),
@@ -136,7 +136,7 @@ class DecideHarness(unittest.TestCase):
         return str(path)
 
     def decide(self, acceptance=None, main_review=None, plan=None, register_only=False,
-               check_valid=True, approved=True):
+               check_valid=True, approved=True, round_no=1):
         captured = {}
         file_path = None
         plan_path = None
@@ -172,7 +172,7 @@ class DecideHarness(unittest.TestCase):
                          "facts": {"reason": "invalidated"}, "blockers": ["invalidated"]})
             with mock.patch("wflib.gates.check_validity", return_value=validity), \
                     mock.patch("wflib.tasks._is_approved_plan", return_value=approved):
-                result = review.decide(self.ctx, {"id": "t1"}, 1, gap_acceptance_path=file_path,
+                result = review.decide(self.ctx, {"id": "t1"}, round_no, gap_acceptance_path=file_path,
                                        plan_path=plan_path, main_review_path=main_path,
                                        register_only=register_only)
         return result, captured.get("task") or {}
@@ -989,6 +989,9 @@ class DecideMainReviewTest(DecideHarness):
         task["check"]["commands"] = [{"verification_id": "v2", "status": "passed"}]
         task["check_history"] = [{"id": "c1",
                                   "commands": [{"verification_id": "v1", "status": "passed"}]}]
+        # 同锚点重跑 Check ⇒ 新 check_id：这是"同内容重验"，报告在这一轮**仍未判定**，
+        # 允许按新的 check_id 重写并重判（证据集合尚未固定）。判定记录里的 `rounds[0].image`
+        # 也随之更新为该轮最新证据——旧证据不会被悄悄换掉后仍冒充已判（见 review.py 的冻结检查）。
         for entry in task["reviews"]["imported"]:
             report = self.root / entry["report_path"]
             text = report.read_text(encoding="utf-8").replace('"check_id": "c1"',
@@ -996,7 +999,15 @@ class DecideMainReviewTest(DecideHarness):
             report.write_text(text, encoding="utf-8")
             entry["report_digest"] = records.file_digest(report)
         records.write_json(self.task_dir / "task.json", task)
-        second, _task = self.decide(main_review=main)
+        # 第 1 轮已判定，证据集合固定：同槽位换报告不能再并入该轮——开新一轮重判
+        # （2026-12-08 评审点 1；这是"已判轮不吸收迟到/替换证据"的同一条规则）。
+        task["reviews"]["last_round"] = 2
+        task["reviews"]["launches"].append({"round": 2, "implementation_cli": "codex",
+                                            "slots": [{"slot": "s1"}, {"slot": "s2"}]})
+        for entry in list(task["reviews"]["imported"]):     # 遍历副本：边遍历边追加会死循环
+            task["reviews"]["imported"].append(dict(entry, round=2))
+        records.write_json(self.task_dir / "task.json", task)
+        second, _task = self.decide(main_review=self.main_review(round_no=2), round_no=2)
         self.assertEqual(second["facts"]["result"]["verdict"], "pass")
 
     def test_main_finding_can_be_closed_in_the_same_decision(self):

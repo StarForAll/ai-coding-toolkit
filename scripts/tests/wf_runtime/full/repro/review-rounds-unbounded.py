@@ -60,6 +60,21 @@ def check():
         problems.append(f"launches 未记录两轮：{[item.get('round') for item in launches]}")
     if problems:
         raise H.TargetFailure("；".join(problems))
+    # 2026-12-08 评审点 1：第 2 轮已发起/判定后，**重试第 1 轮**不得把当前结论改回旧轮
+    # （实施 CLI 一变，归档门禁会以"结论产生于另一个实施 CLI"拒绝）。结论只属于最新一轮。
+    before = (json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
+              .get("reviews") or {}).get("result") or {}
+    rc3, payload3 = H.cli(project, ["review-decide", "--task", task_id, "--round", "1",
+                                    "--main-review", os.path.join(root, "main-review.json"), "--json"],
+                          sid="sess-R", inputs={"generation": H.generation(project)})
+    code3 = (payload3 or {}).get("code")
+    facts3 = (payload3 or {}).get("facts") or {}
+    if code3 != "WF_REVIEW_INVALID" or "结论只属于最新一轮" not in str(facts3.get("reason")):
+        raise H.TargetFailure(f"旧轮重试仍改写了当前结论：code={code3} facts={str(facts3)[:300]}")
+    after = (json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
+             .get("reviews") or {}).get("result") or {}
+    if after != before:
+        raise H.TargetFailure(f"旧轮重试改写了当前结论：{before.get('round')} → {after.get('round')}")
     return None
 
 

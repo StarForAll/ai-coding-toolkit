@@ -113,13 +113,13 @@ def check():
             problems.append("实例记录未固定定义摘要")
         if record.get("terminal") is not None or record.get("ended_at") is not None:
             problems.append("新实例不应带终态")
-        # 首次绑定：会话绑定到 run（会话写权已退役，绑定即门禁）
-        bindings = [json.load(open(os.path.join(project, ".wf/session-bindings", name)))
-                    for name in os.listdir(os.path.join(project, ".wf/session-bindings"))
-                    if name.endswith(".json")]
-        if not any((item.get("object") or {}).get("kind") == "run"
-                   and (item.get("object") or {}).get("id") == run_id for item in bindings):
-            problems.append(f"未建立 run 绑定：{[(i.get('object') or {}) for i in bindings]}")
+        # 会话绑定机制已退役（2026-12-07 显式对象）：`run create` 不再写 `.wf/session-bindings`。
+        # 这里只断言"没有再声称绑定"——实例身份由记录本身承载（`run_id` + 定义快照摘要）。
+        if os.path.isdir(os.path.join(project, ".wf/session-bindings")):
+            stale = [name for name in os.listdir(os.path.join(project, ".wf/session-bindings"))
+                     if name.endswith(".json")]
+            if stale:
+                problems.append(f"仍写了已退役的会话绑定：{stale}")
         if (record.get("creation_decision") or {}).get("source") != "decision":
             problems.append(f"创建决定未绑定人的授权：{record.get('creation_decision')}")
 

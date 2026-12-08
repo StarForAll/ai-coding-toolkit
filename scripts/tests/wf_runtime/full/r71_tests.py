@@ -253,24 +253,25 @@ code, verdict, facts, record = review_case("all", all_pass, "WF_OK", "pass")
 rec("3 五轴齐全且通过 → pass", "WF_OK/pass", f"{code}/{verdict}", code == "WF_OK" and verdict == "pass")
 # Invalid axes 3b–3e live in wf_review/test_report_variants.py.
 
-single_code, single_verdict, single_facts, single_record = review_case("single", all_pass, "WF_REVIEW_INVALID", None, single=True)
-rec("3f 单 reviewer 不产生判定结论", "WF_REVIEW_INVALID + degraded + 三个出口（W2-3 增人签接受出口）",
-    f"{single_code} degraded={single_facts.get('degraded')} exits={len(single_facts.get('exits') or [])}",
-    single_code == "WF_REVIEW_INVALID" and single_verdict is None
-    and single_facts.get("degraded") == "single-provider"
-    and len(single_facts.get("exits") or []) == 3
-    and single_facts.get("imported_reports")
-    and ((single_record.get("reviews") or {}).get("result")) is None
-    and not any((a.get("outcome") == "fail") for a in ((single_record.get("reviews") or {}).get("attempts") or [])))
+# 2026-12-07 人裁：人数不再参与判定——单 reviewer 无接受记录也照常产出结论，
+# 只在 facts.advisory 里给"建议另开一个不同的 agent/CLI"的使用指引（不阻断）。
+single_code, single_verdict, single_facts, single_record = review_case("single", all_pass, "WF_OK", "pass", single=True)
+_single_result = ((single_record.get("reviews") or {}).get("result") or {})
+rec("3f 单 reviewer 照常判定（人数只作 advisory）", "WF_OK/pass + facts.advisory(single_reviewer) + 无降级字段",
+    f"{single_code}/{single_verdict} advisory={[(i.get('kind')) for i in (_single_result.get('facts') or {}).get('advisory') or []]} degraded={_single_result.get('degraded')}",
+    single_code == "WF_OK" and single_verdict == "pass"
+    and any(item.get("kind") == "single_reviewer"
+            for item in (_single_result.get("facts") or {}).get("advisory") or [])
+    and _single_result.get("degraded") is None)
 
+# 人签残余风险接受仍可写、会被记录与回显，但它不再是判定前置：判定结果与"不签"一致。
 single_acc_code, single_acc_verdict, single_acc_facts, single_acc_record = review_case(
     "single-acc", all_pass, "WF_OK", "pass", single=True, acceptance=True)
-_acc_facts = (single_acc_record.get("reviews") or {}).get("result") or {}
-rec("3f2 单 reviewer + 人签接受 → 判定可产出（W2-3 留痕降级）", "WF_OK/pass + degraded + acceptance 引用",
-    f"{single_acc_code}/{single_acc_verdict} degraded={single_acc_facts.get('degraded')}",
+_acc_result = (single_acc_record.get("reviews") or {}).get("result") or {}
+rec("3f2 人签接受只作留痕（不是判定前置）", "WF_OK/pass + 接受记录落盘 + 回显",
+    f"{single_acc_code}/{single_acc_verdict} accepted={bool((_acc_result.get('facts') or {}).get('single_reviewer_accepted'))}",
     single_acc_code == "WF_OK" and single_acc_verdict == "pass"
-    and _acc_facts.get("degraded") == "single-provider"
-    and bool((_acc_facts.get("facts") or {}).get("single_reviewer_accepted"))
+    and bool((_acc_result.get("facts") or {}).get("single_reviewer_accepted"))
     and bool(single_acc_record.get("reviews", {}).get("single_reviewer_acceptances")))
 
 # 有效输入但审查结论 fail：必须写 verdict=fail 并留可重建的历史（§91 曾错指 3b）
@@ -287,15 +288,17 @@ rec("3h 有效审查 fail 落判定且历史可重建", "WF_REVIEW_FAILED + verd
     and ((_fail_reviews.get("result") or {}).get("verdict")) == "fail"
     and any(a.get("outcome") == "fail" for a in (_fail_reviews.get("attempts") or [])))
 
+# 两个槽位同名同 CLI：机制只能看到"同一份证据"，不再据此拒绝判定（人数靠人自觉），
+# 但必须如实给出 duplicate_reporter 提示——人该知道这轮其实只有一位审查者。
 same_code, same_verdict, same_facts, same_record = review_case(
-    "samecli", all_pass, "WF_REVIEW_INVALID", None,
+    "samecli", all_pass, "WF_OK", "pass",
     slot_specs=[("slot-a", "codex"), ("slot-b", "codex")])
-rec("3g 同 CLI 双槽位不产生判定结论", "WF_REVIEW_INVALID + result 为空 + 无 fail 历史",
-    f"{same_code} result={((same_record.get('reviews') or {}).get('result'))}",
-    same_code == "WF_REVIEW_INVALID"
-    and ((same_record.get("reviews") or {}).get("result")) is None
-    and not any((a.get("outcome") == "fail")
-                for a in ((same_record.get("reviews") or {}).get("attempts") or [])))
+_same_result = (same_record.get("reviews") or {}).get("result") or {}
+rec("3g 同名同 CLI 仍判定，但如实提示同一份证据", "WF_OK/pass + advisory(duplicate_reporter)",
+    f"{same_code}/{same_verdict} advisory={[(i.get('kind')) for i in (_same_result.get('facts') or {}).get('advisory') or []]}",
+    same_code == "WF_OK" and same_verdict == "pass"
+    and any(item.get("kind") in ("duplicate_reporter", "single_reviewer")
+            for item in (_same_result.get("facts") or {}).get("advisory") or []))
 
 
 # ---------- 4. 两段显式交接 E2E（随交接协议退役） ----------

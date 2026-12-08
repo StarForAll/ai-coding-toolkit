@@ -189,6 +189,29 @@ class MaterialFixedTest(unittest.TestCase):
                          (adopted["facts"] or {})["adopted_at"])
         self.assertTrue(second["facts"]["legacy_materials"])
 
+    def test_superseded_round_cannot_take_materials(self):
+        """2026-12-08：旧轮的调用文本（人可能还在用）不能再取材料/建草稿——报告判不了。
+
+        显式导入已完成报告仍可留档，但"继续写报告"要在物化材料与建占位**之前**拦下。
+        """
+        self.task["reviews"]["launches"].append(
+            {"round": 2, "implementation_cli": "dsh", "slots": [{"slot": "s1"}],
+             "anchor": {"check_id": "c1", "check_anchor": ANCHOR}, "temp_paths": []})
+        self.task["reviews"]["last_round"] = 2
+        records.write_json(self.task_dir / "task.json", self.task)
+        with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
+                mock.patch.object(review, "write_materials",
+                                  return_value={"material_paths": 1}) as wm:
+            with self.assertRaises(review.ReviewError) as caught:
+                review.context(self._ctx(), self.task, 1, as_value="pi")
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
+        facts = caught.exception.facts
+        self.assertEqual(facts["round"], 1)
+        self.assertEqual(facts["latest_round"], 2)
+        self.assertTrue(any("review-import" in text for text in facts["exits"]))
+        self.assertEqual(wm.call_count, 0)          # 没有物化材料
+        self.assertFalse(self._materials_dir().exists())
+
     def test_manifest_keys_use_posix_separator(self):
         records.atomic_write(self._materials_dir() / "check-logs" / "a.log", "x\n")
         review.write_materials_manifest(self._materials_dir(), "c1", ANCHOR, {})

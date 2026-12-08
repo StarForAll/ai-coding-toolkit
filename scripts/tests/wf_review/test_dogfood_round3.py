@@ -264,10 +264,13 @@ class ArchivedBindingNextTest(unittest.TestCase):
     def test_next_text_branches_by_object_state(self):
         """终态/在途两分档：终态出口以 enable --new-session 为主出口（W3-1），
         continue/bind 类指引只留在在途分支（2026-11-27 收口：两档出口统一指向
-        同边界轮换入口，不再把 AI 送回"另开一个新会话"的旧路）。"""
+        同边界轮换入口，不再把 AI 送回"另开一个新会话"的旧路）。
+
+        2026-12-07 口径修正：`rebound_from` 随绑定指针化退役（同会话可随时换对象，
+        不再记录"从哪绑定过来"），断言只核仍在使用的两项——旧标记不存在 + 轮换出口在。
+        """
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
         # 2026-12-06 收敛：绑定是指针，同会话可随时换对象；不再有 owner 阻断
-        self.assertIn("rebound_from", source)
         self.assertNotIn("session already bound", source)
         self.assertIn("enable --new-session", source)
 
@@ -360,35 +363,50 @@ class Round2ReviewConsistencyTest(unittest.TestCase):
     """三轮二审收口面：文档一致、收敛引线、降级护栏。"""
 
     def test_single_reviewer_semantics_synced_across_docs(self):
-        # A4：四处历史口径已同步（不再有"单 reviewer 一律不产生判定"的绝对句）
+        # A4：历史口径已同步（不再有"单 reviewer 一律不产生判定"的绝对句）。
+        # 2026-12-08 再收口：独立性（人数/同 CLI/同名）全部只作 advisory，判定只核报告有效性；
+        # 三处文档必须同句 — skill 保留接受/回显通道，流程文档写明"只作提示、不阻断判定"。
         action = (REPO / "docs/workflows/wf/skills/wf-review-action/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("不满足复杂任务完成条件", action)
         self.assertIn("--single-reviewer-acceptance", action)
+        self.assertIn("独立性不参与判定", action)
         flow = (REPO / "docs/workflows/wf/payload/workflows/task-flow.md").read_text(encoding="utf-8")
-        self.assertIn("单 reviewer + 人签残余风险接受", flow)
+        self.assertIn("靠人自觉", flow)
+        self.assertNotIn("单 reviewer + 人签残余风险接受", flow)
+        review_flow = (REPO / "docs/workflows/wf/payload/workflows/review-flow.md").read_text(encoding="utf-8")
+        self.assertIn("不是机制门禁", review_flow)
+        skill = (REPO / "docs/workflows/wf/skills/wf-review/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("不再是判定前置", skill)
         impl = (REPO / "docs/workflows/wf-framework-implementation.md").read_text(encoding="utf-8")
-        self.assertIn("有记录降级路径", impl)
+        # 2026-12-08：实现稿的旧「有记录降级路径」已随人数门禁退役；权威口径改为
+        # 「独立性交人、只进 facts.advisory」，实现稿须与设计稿/机制稿同句。
+        self.assertIn("facts.advisory", impl)
+        self.assertNotIn("有记录降级路径", impl)
         self.assertIn("WF_EXPORT_NOT_AUTHORIZED",
                       (REPO / "docs/workflows/wf/payload/protocol/codes.json").read_text(encoding="utf-8"))
 
     def test_human_sign_scope_guard_registered(self):
         mech = (REPO / "docs/workflows/wf-framework-mechanism.md").read_text(encoding="utf-8")
-        self.assertIn("人签降级的适用边界", mech)
+        # 2026-12-08：「降级」措辞随人数门禁退役，边界原则本身仍登记在机制稿 §9.2。
+        self.assertIn("人签的适用边界", mech)
         design = (REPO / "docs/workflows/wf-framework-design.md").read_text(encoding="utf-8")
         self.assertIn("正面授权", design)          # AI 自决清单
         self.assertIn("需要人签的封闭清单", design)
 
-    def test_irreversible_projection_carries_review_degraded(self):
-        # 三-2：单 reviewer 降级随收工预览上抛（人判点可见降级事实）
+    def test_irreversible_projection_carries_review_advisory(self):
+        # 三-2 修订（2026-12-07 人裁）：人数不再阻断判定，单审查者的事实改由
+        # `review_advisory` 随收工预览上抛——人判点仍能看到"这轮只有一位审查者"。
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
-        self.assertIn("review_degraded", source)
+        self.assertIn("review_advisory", source)
 
     def test_review_import_next_mentions_draft(self):
-        # A2：导入 next_ 含 main-review-draft 引线（import_report 函数体内）
+        # A2：导入 next_ 含 main-review-draft 引线。2026-12-08 起该文案收口到唯一实现
+        # `import_next_text`（import_report 只转交），断言跟着实现走。
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/review.py").read_text(encoding="utf-8")
-        body = source.split("def import_report", 1)[1].split("\ndef ", 1)[0]
+        body = source.split("def import_next_text", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("main-review-draft", body)
         self.assertIn("missing_slots", body)
+        self.assertIn("import_next_text(task, round_no, missing_slots=missing_slots)", source)
 
     def test_check_next_hint_carries_open_blocking(self):
         # A3：task-check next_ 提示未关闭 blocking 与三步收敛（行为断言，非字符串）
@@ -530,9 +548,11 @@ class Round4ReviewFixesTest(unittest.TestCase):
         self.assertIn("--draft", text)
         # b6：内容边界显式声明
         self.assertIn("不覆盖每轮的具体内容", text)
+        # 2026-12-07 口径修正：收工路径不要求 `authorize record`（审查独立性已降为使用指引），
+        # 但"先取骨架再填"的 `--draft` 动作仍在——断言只核仍在使用的契约。
         finish = (REPO / "docs/workflows/wf/skills/wf-finish/SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("authorize record", finish)
         self.assertIn("--draft", finish)
+        self.assertIn("审查独立性提示", finish)
 
     def test_preview_carries_materials_identity(self):
         # a-P1：preview 含日志清单与摘要（与 write_materials 同源）

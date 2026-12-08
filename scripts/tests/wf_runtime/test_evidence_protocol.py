@@ -145,13 +145,13 @@ class WriterPhaseTest(unittest.TestCase):
                 os.environ[key] = value
 
     def _bundle(self):
-        selection = select.select(["review"], only="review-count-reject", fixture_deploy="dev",
+        selection = select.select(["review"], only="review-input-independence", fixture_deploy="dev",
                                   mode="both")
         path = self.results / "inputs.json"
         sha, size = select.write_bundle(str(path), select.bundle_document(selection))
         return selection, path, sha, size
 
-    def _record(self, selection, sha, case="review-count-reject", log_phase="red"):
+    def _record(self, selection, sha, case="review-input-independence", log_phase="red"):
         record = {"case": case, "mode": "both", "green": "pass", "red": "pass",
                   "verified": True,
                   "execution_fingerprint": selection["cases"][case]["execution_fingerprint"],
@@ -226,7 +226,7 @@ class RuntimeIdentityTest(unittest.TestCase):
 
     def test_same_path_binary_change_moves_subject_and_blocks_reuse(self):
         groups = select.load_groups()
-        case = "review-count-reject"
+        case = "review-input-independence"
         local = select.local_inputs(case, groups)
         first = select.execution_context()
         subject_first = select.red_subject(case, local, select.public_inputs(), first)
