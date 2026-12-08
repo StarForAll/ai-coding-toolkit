@@ -56,13 +56,28 @@ class MainReviewDraftReportAxesTest(unittest.TestCase):
         self.assertEqual(projected[review.REVIEW_AXES[1]], "pass")
         self.assertEqual(result["report_axes"], draft["report_axes"])
 
-    def test_draft_still_leaves_reliance_empty(self):
-        """采信仍是 AI 的语义位：骨架不预填 reliance/结论。"""
+    def test_full_draft_still_leaves_reliance_empty(self):
+        """全量形态下采信仍是 AI 的语义位：骨架不预填 reliance/结论。"""
         axes = {axis: {"conclusion": "pass", "basis": "b"} for axis in review.REVIEW_AXES}
-        _result, draft = self._draft(axes)
+        target = self.root / "draft-full.json"
+        with mock.patch.object(review, "read_imported_report",
+                               return_value=({"axes": axes}, None, None)):
+            review.main_review_draft(self.ctx, {"id": "t-1"}, 1, target, minimal=False)
+        draft = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(draft["report_review"][0]["reliance"], "")
         self.assertEqual({axis: value["conclusion"] for axis, value in draft["axes"].items()},
                          {axis: "" for axis in review.REVIEW_AXES})
+
+    def test_minimal_draft_carries_only_blocking_findings_and_verdict_slot(self):
+        """默认骨架是最小复核：verdict 空、findings 只列 blocking、不带五轴/ reliance。"""
+        axes = {axis: {"conclusion": "pass", "basis": "b"} for axis in review.REVIEW_AXES}
+        _result, draft = self._draft(axes)
+        self.assertEqual(draft["protocol"], review.MINIMAL_MAIN)
+        self.assertEqual(draft["verdict"], "")
+        # 2026-12-08：骨架带 axes 占位（空 = 未覆盖），让"要主张覆盖"可发现；仍不含 reliance 表。
+        self.assertEqual({axis: item["conclusion"] for axis, item in draft["axes"].items()},
+                         {axis: "" for axis in review.REVIEW_AXES})
+        self.assertNotIn("report_review", draft)
 
 
 if __name__ == "__main__":

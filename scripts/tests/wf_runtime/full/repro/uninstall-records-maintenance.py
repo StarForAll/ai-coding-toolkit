@@ -19,8 +19,8 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness as H
 
-FROM = '                        "kind": "uninstall",\n'
-TO = '                        "kind": "commit",  # 注入：用提交语义记卸载\n'
+FROM = '                    "kind": "uninstall",\n'
+TO = '                    "kind": "commit",  # 注入：用提交语义记卸载\n'
 
 
 def uninstall(project, *args, feed=""):

@@ -259,20 +259,20 @@ class VendorJudgmentKindTest(unittest.TestCase):
 
 
 class ArchivedBindingNextTest(unittest.TestCase):
-    """W2-6：绑定对象已终态时 task-new 的 next_ 与 enable 终态出口同口径。"""
+    """W2-6：绑定对象已终态时 task-new 的 next_ 直接指下一对象的真实入口。"""
 
     def test_next_text_branches_by_object_state(self):
-        """终态/在途两分档：终态出口以 enable --new-session 为主出口（W3-1），
-        continue/bind 类指引只留在在途分支（2026-11-27 收口：两档出口统一指向
-        同边界轮换入口，不再把 AI 送回"另开一个新会话"的旧路）。
+        """终态出口直接指 `task-new`/`bind`（身份轮换已退役，不把 AI 送回"另开一个新会话"）。
 
         2026-12-07 口径修正：`rebound_from` 随绑定指针化退役（同会话可随时换对象，
-        不再记录"从哪绑定过来"），断言只核仍在使用的两项——旧标记不存在 + 轮换出口在。
+        不再记录"从哪绑定过来"）。2026-12-08：`enable --new-session` 旗标本身已删除，
+        断言改核两件事——旧 owner 阻断不存在、出口是 `task-new`。
         """
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
         # 2026-12-06 收敛：绑定是指针，同会话可随时换对象；不再有 owner 阻断
         self.assertNotIn("session already bound", source)
-        self.assertIn("enable --new-session", source)
+        self.assertNotIn("enable --new-session", source)
+        self.assertIn("task-new", source)
 
 
 class SingleReviewerAcceptanceTest(unittest.TestCase):

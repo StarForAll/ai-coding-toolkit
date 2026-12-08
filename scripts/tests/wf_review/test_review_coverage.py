@@ -374,13 +374,15 @@ class DecideMainReviewTest(DecideHarness):
         self.assertEqual(coverage["sources"]["contract"], ["main"])
         self.assertTrue(task["reviews"]["main_reviews"])
 
-    def test_all_uncovered_from_both_sources_produces_no_verdict(self):
+    def test_all_uncovered_from_both_sources_needs_gap_acceptance(self):
+        """全部未覆盖不产生结论，但**不是输入不成立**：走覆盖缺口通道（人签接受）。"""
         self.stage({axis: "uncovered" for axis in review.REVIEW_AXES})
         with self.assertRaises(review.ReviewError) as caught:
             self.decide(main_review=self.main_review(
                 axes={axis: "uncovered" for axis in review.REVIEW_AXES}))
-        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
         self.assertEqual(caught.exception.facts["covered"], [])
+        self.assertEqual(sorted(caught.exception.facts["uncovered"]), sorted(review.REVIEW_AXES))
 
     def test_partial_gap_needs_a_human_decision(self):
         self.stage({**AXES, "contract": "uncovered"})
@@ -604,22 +606,32 @@ class DecideMainReviewTest(DecideHarness):
             self.decide(check_valid=False)
         self.assertEqual(caught.exception.code, "WF_CHECK_STALE")
 
-    def test_one_uncovered_reviewer_cannot_be_compensated_by_the_other(self):
+    def test_uncovered_reviewer_becomes_a_visible_slot_fact(self):
+        """一位 reviewer 一轴都没覆盖时：只作事实（`slots_without_coverage`），不拒判。
+
+        2026-12-08：覆盖是语义判断，机制不因"某份报告没声明轴"拒判；缺口走人签通道。
+        """
         self.stage({**AXES}, per_slot={
             "s2": {"axes": {axis: "uncovered" for axis in review.REVIEW_AXES}}})
-        with self.assertRaises(review.ReviewError) as caught:
-            self.decide()
-        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
-        self.assertIn("slots_without_coverage", json.dumps(caught.exception.facts,
-                                                            ensure_ascii=False))
+        _result, task = self.decide()
+        rounds = (task.get("reviews") or {}).get("rounds") or []
+        facts = next((item.get("coverage") for item in rounds
+                      if int(item.get("round") or 0) == 1), None) or \
+            ((((task.get("reviews") or {}).get("result") or {}).get("facts") or {}).get("coverage") or {})
+        self.assertEqual(sorted(facts.get("covered") or []), sorted(review.REVIEW_AXES))
 
-    def test_main_coverage_cannot_replace_uncovered_reports(self):
+    def test_reports_without_axes_do_not_block_main_review_coverage(self):
+        """报告一份轴都没声明时，主会话复核自己声明的轴仍算覆盖（不因报告空白而拒判）。
+
+        2026-12-08：覆盖是语义判断；机制只合并"谁声明了哪些轴"，不要求报告必须写 axes。
+        """
         self.stage({axis: "uncovered" for axis in review.REVIEW_AXES})
-        with self.assertRaises(review.ReviewError) as caught:
-            self.decide()
-        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
-        self.assertIn("独立 reviewer", json.dumps(caught.exception.facts,
-                                                   ensure_ascii=False))
+        _result, task = self.decide()
+        rounds = (task.get("reviews") or {}).get("rounds") or []
+        facts = next((item.get("coverage") for item in rounds
+                      if int(item.get("round") or 0) == 1), None) or \
+            ((((task.get("reviews") or {}).get("result") or {}).get("facts") or {}).get("coverage") or {})
+        self.assertEqual(sorted(facts.get("covered") or []), sorted(review.REVIEW_AXES))
 
     def test_accepted_unable_cannot_close_blocking(self):
         finding = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",
@@ -783,7 +795,8 @@ class DecideMainReviewTest(DecideHarness):
             finding_review=[{"finding_id": "m1", "slot": "main", "check": "unable",
                              "basis": "尚未核实"}]), register_only=True)
         path = self.root / "draft.json"
-        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path)
+        # main_findings / 五轴 / reliance 属**全量形态**（minimal=False）；默认骨架是最小复核。
+        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path, minimal=False)
         draft = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual([item["id"] for item in draft["main_findings"]], ["m1"])
         # 按草稿原样提交（只补五轴与报告采信，不给 m1 写 finding_review）
@@ -1037,7 +1050,7 @@ class DecideMainReviewTest(DecideHarness):
         found = review.all_findings(self.ctx, task)
         self.assertEqual([item["id"] for item in found if item["slot"] == "main"], ["mf1"])
         path = self.root / "draft.json"
-        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path)
+        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path, minimal=False)
         draft = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual([item["id"] for item in draft["main_findings"]], ["mf1"])
         self.assertNotIn("mf1", [item["finding_id"] for item in draft["finding_review"]])
@@ -1050,7 +1063,11 @@ class DecideMainReviewTest(DecideHarness):
         self.stage({**AXES}, findings=[blocking, suggestion],
                    per_slot={"s2": {"findings": []}})
         path = self.root / "draft.json"
+        # 最小骨架用 `findings` 承载"必须逐条处置的 blocking"；全量形态用 `finding_review`。
         review.main_review_draft(self.ctx, {"id": "t1"}, 1, path)
+        draft = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual([item["finding_id"] for item in draft["findings"]], ["b1"])
+        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path, minimal=False)
         draft = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual([item["finding_id"] for item in draft["finding_review"]], ["b1"])
 
@@ -1182,6 +1199,7 @@ class DecideMainReviewTest(DecideHarness):
         self.assertEqual(decided.call_args.kwargs["main_review_path"], "main-review.json")
 
     def test_draft_generates_a_fillable_skeleton(self):
+        """默认（`--main-review-draft`）给最小复核骨架；`--main-review-draft-full` 才给五轴全量。"""
         from wflib import cli
 
         self.stage({**AXES})
@@ -1192,9 +1210,23 @@ class DecideMainReviewTest(DecideHarness):
             result = cli._review_command("decide")(SimpleNamespace(root=self.root), args)
         self.assertEqual(result["code"], "WF_OK")
         draft = json.loads(Path(path).read_text(encoding="utf-8"))
-        self.assertEqual(set(draft["axes"]), set(review.REVIEW_AXES))
-        self.assertEqual([item["slot"] for item in draft["report_review"]], ["s1", "s2"])
-        self.assertEqual(draft["finding_review"], [])
+        self.assertEqual(draft["protocol"], review.MINIMAL_MAIN)
+        self.assertEqual((draft["task"], draft["round"], draft["verdict"]), ("t1", 1, ""))
+        self.assertEqual(draft["report_axes"]["s1"][review.REVIEW_AXES[0]], "pass")
+        # 2026-12-08：最小骨架带 axes 占位（空 = 未覆盖），让"要主张覆盖"可发现、可填。
+        self.assertEqual({axis: item["conclusion"] for axis, item in draft["axes"].items()},
+                         {axis: "" for axis in review.REVIEW_AXES})
+
+        full_path = str(self.root / "draft-full.json")
+        full_args = cli.Args(["--task", "t1", "--main-review-draft-full", full_path])
+        with mock.patch.object(tasks_mod, "load_task", return_value={"id": "t1", "title": "t"}), \
+                mock.patch.object(tasks_mod, "write_scope", return_value=("task", None)):
+            result = cli._review_command("decide")(SimpleNamespace(root=self.root), full_args)
+        self.assertEqual(result["code"], "WF_OK")
+        full = json.loads(Path(full_path).read_text(encoding="utf-8"))
+        self.assertEqual(set(full["axes"]), set(review.REVIEW_AXES))
+        self.assertEqual([item["slot"] for item in full["report_review"]], ["s1", "s2"])
+        self.assertEqual(full["finding_review"], [])
 
     def test_help_lists_the_main_review_flags(self):
         from wflib import cli
@@ -1202,6 +1234,7 @@ class DecideMainReviewTest(DecideHarness):
         text = json.dumps(cli.COMMAND_HELP["review-decide"], ensure_ascii=False)
         self.assertIn("--main-review", text)
         self.assertIn("--main-review-draft", text)
+        self.assertIn("--main-review-draft-full", text)
         self.assertIn("--gap-acceptance", text)
 
     def test_status_projects_main_review_and_acceptance(self):

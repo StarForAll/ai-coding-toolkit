@@ -1139,9 +1139,14 @@ def _run_argv(ctx, task, verification, log_dir):
         timeout = raw_timeout or None
     output = ""
     timed_out = False
+    # 验证命令跑在**清理过的环境**里：wf 入口为了自身转交会写入几个 `WF_` 前缀的实现变量，
+    # 这些是实现细节，不该出现在被验证程序的环境里
+    # （2026-12-08 盲走：一个按 `WF_` 前缀列举环境变量的工具被 wf 自己的变量污染，
+    #  连错两轮才定位）。用户要断言的 `WF_*` 由它自己 set，或走声明的 `input_refs`。
+    _clean_env = {k: v for k, v in os.environ.items() if not k.startswith("WF_")}
     try:
         result = subprocess.run(argv, cwd=workdir, capture_output=True, text=True, check=False,
-                                timeout=timeout)
+                                timeout=timeout, env=_clean_env)
         exit_code = result.returncode
         output = (result.stdout or "") + (result.stderr or "")
         summary = output.strip().splitlines()[-1] if output.strip() else ""
@@ -1971,9 +1976,13 @@ def _spec_coverage(ctx, task, decisions):
     from . import tasks as _tasks_mod
 
     read = _tasks_mod.spec_read_receipts(ctx)
-    missing, auto_curated = [], []
+    missing, auto_curated, unread = [], [], []
     for path in matched_paths:
         if path in curated:
+            # 已策展 ≠ 已读：开工的自动策展只登记"命中"，读没读要单独可见
+            # （2026-12-08 盲审 P1：此前 `continue` 让"命中了但从未读"在 Check 里完全静默）。
+            if _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path)) == "not read in this session":
+                unread.append(path)
             continue
         problem = _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path))
         if problem:
@@ -2040,6 +2049,7 @@ def _spec_coverage(ctx, task, decisions):
     path_problems += [item for item in unparsed
                       if item.get("kind") == "metadata" and item.get("path") in paths]
     return {"matched": matched_paths, "curated": sorted(set(curated)),
+            "unread": sorted(unread),
             "period_days": days, "period_problems": period_problems,
             # 命中且本会话已读全 → 由 Check 调用方登记策展（不再要求单独 task-curate）
             "auto_curated": auto_curated,
@@ -2432,8 +2442,13 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "由人裁决归属并留痕（`judgments add` kind=归属，`outcome=applied` 只留痕；"
                                      "`escalated` 会进待决并在归档口阻断）：裁决只决定由谁处置，"
                                      "仍走上一出口把该路径移出登记",
-                                     "持有方会话已不在（终端关闭/会话结束）：直接 `bind --task <id>` 接管该任务（绑定只是指针）"
+                                     "持有方会话已不在（终端关闭/会话结束）：直接带 `--task <id>` 接着做该任务（不需要接管动作）"
                                      "（旧绑定留档）后按上一出口处置该路径；绑定历史不明确时 `wf repair` 核对",
+                                     # 最轻的一条（2026-12-08 盲审 P2）：路径不在本任务批准面内时，
+                                     # 一条排除声明就够，不必去动另一个会话的对象。
+                                     "这些路径本就不该由本任务处置（例如通配触碰面把它带进来的）："
+                                     "用 `task-check --workspace-exclusion <文件>` 写一份带 `owner_task` 的排除声明"
+                                     "（人签 quote/source）后重跑——这是最轻的出口，不需要对方配合",
                                      "WIP 登记残留仍须按上一出口处置"]))
     # 基线正文的模板占位是空壳：治理块齐全也不等于基线可用（终审 P3-4）。
     try:
@@ -2530,7 +2545,11 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                                          for entry in curation_records])
     # 到期天数算不出来（`period_problems`）只降级为事实：它只影响"规则是否到期"这条提醒，
     # 不该在没有命中规则时拦住整个 Check；规则本身读不出来（`path_problems`）仍阻断依赖它的工作。
-    if coverage["missing_curation"] or coverage.get("path_problems"):
+    # `missing_curation` 只作**事实**（2026-12-08 盲审 F1/F2）：它原本是"命中但未读全/未策展"的
+    # 阻断面，但机制核不了"读没读"——一条不读正文的 `task-curate` 就能解除它，而并行时
+    # 别的会话写进本任务 glob 面内的文件也会替它触发阻断。语义判断（这条规则适不适用、
+    # 读没读）留给 AI，机制只把清单摆出来。**元数据不可解析仍阻断**：那是可稳定核实的坏事实。
+    if coverage.get("path_problems"):
         # 出口要可执行，先得说清缺什么：把"缺哪几条"提到 facts 顶层（否则 AI 只看到一句
         # "分批读取全文后重试"，不知道读哪条——这是 K10 的落实，不是措辞偏好）。
         missing_paths = sorted({item.get("path") if isinstance(item, dict) else str(item)
@@ -2549,6 +2568,20 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               stale_curated=coverage.get("stale_curated"),
                               period_problems=coverage.get("period_problems"),
                               path_problems=coverage.get("path_problems"), exits=exits))
+    if coverage.get("unparsed"):
+        scope_facts = dict(scope_facts)
+        warnings = list(scope_facts.get("spec_warnings") or [])
+        warnings.append("有 spec 条目元数据不可解析（不阻断，但它可能本应命中本任务）："
+                        + "、".join(sorted({str(item.get("path")) for item in coverage["unparsed"]})))
+        scope_facts["spec_warnings"] = warnings
+    if coverage.get("missing_curation"):
+        # 事实 + 提示：不阻断，但必须可见（否则"命中了却没读过/没策展"又变成静默）。
+        scope_facts = dict(scope_facts)
+        warnings = list(scope_facts.get("spec_warnings") or [])
+        warnings.append("以下命中规则本任务尚未读全/未策展（不阻断）："
+                        + "、".join(sorted({item.get("path") if isinstance(item, dict) else str(item)
+                                            for item in coverage["missing_curation"]})))
+        scope_facts["spec_warnings"] = warnings
 
     scan_before = fingerprint.items(ctx.root, object_paths(ctx, task))
     # W2-2：Check 流程把已算分类传给锚点计算（与 delivery_set 同型），

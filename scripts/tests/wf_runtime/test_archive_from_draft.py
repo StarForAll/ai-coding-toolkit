@@ -9,13 +9,24 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
 from wflib import cli  # noqa: E402
+from wflib import tasks  # noqa: E402
 
 
 class ArchiveFromDraftTest(unittest.TestCase):
+    def test_rejects_draft_with_placeholder_subject(self):
+        """占位句不得照抄进决定（2026-12-08 盲审 F1）：subject 里的 TODO 也要人替换。"""
+        path = Path(tempfile.mkdtemp()) / "draft.json"
+        path.write_text(json.dumps({"facts": {"draft": [
+            {"choice": "finish", "subject": "finish t：TODO（人写：已了解结果与未核实项）",
+             "object_digest": "", "reason": "TODO"}]}}, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaises(cli.CliError) as caught:
+            cli._decisions_from_draft(str(path), "同意归档", "t", source="human:test")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+
     def test_transcribes_draft_with_quote(self):
         path = Path(tempfile.mkdtemp()) / "draft.json"
         path.write_text(json.dumps({"facts": {"draft": [
-            {"choice": "finish", "subject": "TODO: 人读的线索", "object_digest": "",
+            {"choice": "finish", "subject": "已了解结果与未核实项：无", "object_digest": "",
              "reason": "TODO"},
             {"choice": "commit", "subject": ["src/a.py"], "object_digest": "",
              "reason": "TODO"},
@@ -24,7 +35,7 @@ class ArchiveFromDraftTest(unittest.TestCase):
         self.assertEqual(len(decisions), 2)
         self.assertEqual(decisions[0]["source"], "human:test")
         self.assertEqual(decisions[0]["reason"], "同意归档并提交")
-        self.assertNotIn("TODO", decisions[0]["subject"])
+        self.assertEqual(decisions[0]["subject"], "已了解结果与未核实项：无")
         self.assertEqual(decisions[1]["subject"], ["src/a.py"])
         self.assertRegex(decisions[0]["at"], r"^\d{4}-\d{2}-\d{2}T")
 
@@ -44,6 +55,53 @@ class ArchiveFromDraftTest(unittest.TestCase):
         decisions = cli._load_decision(
             str(path), fields=("source", "at", "subject", "choice", "reason"))
         self.assertEqual(decisions[0]["choice"], "finish")
+
+
+class ArchiveShownDraftTest(unittest.TestCase):
+    """`archive --draft --from-draft` 走的是 tasks 侧另一条入口：草稿原样复用为决定。
+
+    回归点：该入口曾缺 `tempfile` 导入，人在收工这一步直接拿到 `internal error:
+    name 'tempfile' is not defined`（走不通、也看不出该走哪条等价路径）。
+    """
+
+    def test_reuses_shown_draft_as_decision(self):
+        path = Path(tempfile.mkdtemp()) / "finish.json"
+        path.write_text(json.dumps([
+            {"source": "TODO human:<来源>", "at": "2026-12-08T00:00:00.000000Z",
+             "subject": "TODO: 待办清单", "choice": "finish", "reason": "TODO"},
+            {"source": "TODO human:<来源>", "at": "2026-12-08T00:00:00.000000Z",
+             "subject": ["src/a.py"], "choice": "commit", "reason": "TODO"},
+        ], ensure_ascii=False), encoding="utf-8")
+        captured = {}
+
+        def fake_archive(ctx, args):
+            captured["task"] = args.value("--task")
+            with open(args.value("--decision"), encoding="utf-8") as handle:
+                captured["decisions"] = json.load(handle)
+            return {"code": "WF_OK", "facts": {}}
+
+        original = tasks.cmd_archive
+        tasks.cmd_archive = fake_archive
+        try:
+            result = tasks._archive_with_shown_draft(None, "t-1", str(path), "同意收工", "human:test")
+        finally:
+            tasks.cmd_archive = original
+
+        self.assertEqual(captured["task"], "t-1")
+        self.assertEqual(len(captured["decisions"]), 2)
+        first, second = captured["decisions"]
+        self.assertEqual(first["source"], "human:test")
+        self.assertEqual(first["reason"], "同意收工")
+        self.assertEqual(first["subject"], "finish t-1")
+        self.assertNotIn("TODO", json.dumps(captured["decisions"], ensure_ascii=False))
+        self.assertEqual(second["subject"], ["src/a.py"])
+        self.assertEqual((result or {}).get("facts", {}).get("draft_reused"), str(path))
+
+    def test_requires_quote(self):
+        path = Path(tempfile.mkdtemp()) / "finish.json"
+        path.write_text("[]", encoding="utf-8")
+        with self.assertRaises(tasks.TaskError):
+            tasks._archive_with_shown_draft(None, "t-1", str(path), "   ", "human:test")
 
 
 

@@ -185,6 +185,10 @@ def debug_pending(task, threshold=None):
         # 门禁是唯一消费点：这里只认**裁定域**的取值。此前任意 choice（如 plan-q 答复）
         # 只要 subject 前缀对得上就被当成裁定，任意高位倍数即可静音归档阻断。
         if not decisions.accepts("debug_ruling", choice):
+            # 静默丢弃等于"人写了决定、机制当没看见"：登记为格式坏的同类事实，
+            # 让 facts 里看得见这条决定没有被采纳（2026-12-08 盲审 P5）。
+            malformed.append({"subject": subject, "choice": choice,
+                              "reason": "choice 不在裁定域"})
             continue
         rulings_raw[subject] = choice
         key = parse_debug_ruling(subject)
@@ -1037,7 +1041,7 @@ def evaluate_cli(ctx, due, target=None):
             # 归档是终态：门禁已在归档时消费完；再按"到点"求值会把已经批准的旧版本
             # 报成 WF_APPROVAL_MISSING（归档后计划版本不再等于批准时的版本是正常事实）。
             return codes.result("WF_OK", facts={"archived": True, "due": due},
-                                next_="任务已归档；可直接 `task-new`/`bind` 选择下一对象（旧绑定留档），需要新会话身份才 `wf enable --new-session`")
+                                next_="任务已归档；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象")
     if object_ref.get("kind") == "run":
         run = runs_mod.load_run(ctx.root, object_ref.get("id")) or {}
         current_task_id = (run.get("cursor") or {}).get("task_id")

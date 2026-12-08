@@ -18,7 +18,7 @@ disable-model-invocation: false
 字段形状与示例只在 `wf help review-import` / `wf help review-decide`（入口用法的权威面）。
 
 1. 导入后读 `facts.imported_agents`（本轮报告来自哪些 agent）；报告正文在任务目录 `review/` 下。若本轮 launch 的 `scope.narrowed` 为真，报告只覆盖交付集合的声明子集；这是实施侧对审查输入面的判断：在受影响轴的 `basis` 写清未选路径是否相关、能否补证、还剩什么风险，`review-decide` 的 `scope.unselected` 会随判定记录；只有确实留下需要人接受的残余风险时才登记 judgment，不要为每次收窄机械补一条规模判断。不要把它当作全交付面审查。
-2. **主会话复核（不是可选步骤）**：骨架已把每份报告在各轴的原始结论（pass/fail/uncovered）列成 `report_axes`——那是入口读出来的事实，不必重读报告去重建；你要判的是采信。逐份报告质疑其覆盖、证据与矛盾（`report_review.reliance` 写采信程度，取值拼写**只按 `wf help review-decide`**（机制只认英文枚举，写中文会被拒），并写清为什么）；逐条 finding 本地核实（`finding_review.check` 写已核实/有争议/无法核实）；对五个轴给出**你自己的** 通过/不通过/未覆盖结论与依据（`basis`），来源写 `main` 或具体报告槽位（与某采信报告一致的轴，`basis` 一句指向即可——如"与 r1 一致"——不必逐轴重述完整依据；有分歧或你补核实的轴才写完整依据，把判断力集中在差异处）。判 `fail` 必须指回本轮未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。**覆盖按你的采信计算**：不采信的报告不贡献覆盖，部分采信只贡献你在该轴 `sources` 列出的槽位，主采信贡献它全部通过/不通过轴——并集由入口在判定时统一计算并回显，你只需写清采信与各轴自己的结论，不必自己推一遍并集；不要把不采信的报告当覆盖来源。材料收窄时若你把某轴留未覆盖，就不要把覆盖该轴的报告标主采信；入口会把这对矛盾拒掉，改成部分采信/不采信或把轴改判通过/不通过。
+2. **主会话复核（不是可选步骤）**：骨架已把每份报告在各轴的原始结论（pass/fail/uncovered）列成 `report_axes`——那是入口读出来的事实，不必重读报告去重建；你要判的是采信。逐份报告质疑其覆盖、证据与矛盾（`report_review.reliance` 写采信程度，取值拼写**只按 `wf help review-decide`**（机制只认英文枚举，写中文会被拒），并写清为什么）；逐条 finding 本地核实（`finding_review.check` 写已核实/有争议/无法核实）；对你**要主张覆盖的轴**给出你自己的通过/不通过结论与依据（`basis`；不主张的轴留空 = 未覆盖，走缺口通道——最小形态见 `wf-review`，只填 `verdict` 与 blocking 处置也合法），来源写 `main` 或具体报告槽位（与某采信报告一致的轴，`basis` 一句指向即可——如"与 r1 一致"——不必逐轴重述完整依据；有分歧或你补核实的轴才写完整依据，把判断力集中在差异处）。判 `fail` 必须指回本轮未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。**覆盖按你的采信计算**：不采信的报告不贡献覆盖，部分采信只贡献你在该轴 `sources` 列出的槽位，主采信贡献它全部通过/不通过轴——并集由入口在判定时统一计算并回显，你只需写清采信与各轴自己的结论，不必自己推一遍并集；不要把不采信的报告当覆盖来源。材料收窄时若你把某轴留未覆盖，就不要把覆盖该轴的报告标主采信；入口会把这对矛盾拒掉，改成部分采信/不采信或把轴改判通过/不通过。
 3. 先汇总：按轴列出共识、分歧与互相矛盾的事实，标明来源 agent 与 finding id。**reviewer 报告是辅助证据**：报告未覆盖的轴，你能核实就自己补（写 `pass/fail` + 依据），补不了才留 `uncovered` 交人；不要为补一个 reviewer 的未覆盖轴自动再发一轮。
    - **只有 blocking finding 必须逐条核实**（`finding_review`）；非阻塞建议填不填由你判断，未填会记进 `deferred_suggestions`，不影响本轮成立；草稿骨架只给 blocking 留占位，建议的空占位直接删掉即可视为延后。修正复核只需提交新增/改动的 `main_findings`，入口按 id 并集保留旧的，并沿用它们上次的核实状态（重交草稿也一样；要改状态就显式写 `finding_review`）。
    - 主会话复核 `fail` 轴必须指回一条**未关闭**的 blocking finding；修好后重跑 Check、发**新一轮**，不要改已判轮次的复核。
@@ -38,7 +38,7 @@ disable-model-invocation: false
 - 判"沿用"必须点名漂移差异里的**具体位置**（`d:` + hunk/字段/行号）；框架只校验位置存在，**相关性与粒度是你的判断**——写进 `kind=沿用` 的 judgment（依据写实），判不了才 `outcome=escalated` 交人，不默认请示。
 - **纠错型漂移**（`broken-reference`，旧验证从未成功执行）不给"沿用"这条路：锚点指向被纠错 check 的报告只能重发。
 - 框架不判决后果，只保证"带 `standard_drift` 且没有对应 judgment 的报告不能产出 pass"。
-- **材料身份**只在旧协议报告里存在（`materials.identity`）：旧报告按它核对，材料重出后对不上、判定会拒，这时放回原字节或重写。最小报告（`wf-review:v1`）不写材料身份，材料从同一 Check 重出即同一内容，报告继续有效。
+- **材料身份**只在旧协议报告里存在（`materials.identity`）：旧报告按它核对，材料重出后对不上、判定会拒，这时放回原字节或重写。最小报告（`wf-review-min-v1`，骨架由 `review-context --minimal` 生成）不写材料身份，材料从同一 Check 重出即同一内容，报告继续有效。
 - 关闭证据要指回问题本身：见 `wf-repair-loop`「这条 blocking 真的修了吗」。
 
 ## 处置（只有"接受"一类清零）
@@ -50,7 +50,8 @@ disable-model-invocation: false
   写入后 `open_blocking` 仍在，`facts.not_closing` 会如实回报“未关闭”，别把“已答复”当成“已了结”。
 - **误报也写 `accepted`**（不是 `rejected`），并在 `reason` 里写明性质（经复核认定误报，无需改代码）；`rejected` 不会关闭。
   不要用"驳回"表达“我不同意”——那不会关闭，机制也不追溯翻转历史。
-- 复核人必填且**不得等于提出者**——后果是"同一份报告不能自证"（校验细节见 `wf help review-decide`
+- 复核人必填；**reviewer 报告的 finding 不得由它自己复核**（同一份报告不能自证）。**例外：主会话自己提的
+  `main_findings` 可以由主会话自己复核关闭**（署名是自报字段，逼它换名只是剧场；2026-12-08）（校验细节见 `wf help review-decide`
   与本轮 facts，本 skill 只写后果）。
 - "接受"只能表示「**处置结果已成立**」：① 已修复且已重查通过 ② 经复核认定误报 ③ 已重分类。
   **「同意某种修法但还没做」不得写“接受”**——finding 会立刻从 `open_blocking` 消失，
@@ -103,7 +104,7 @@ disable-model-invocation: false
 
 ## 纪律
 
-- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：身份只经信封或宿主映射通道；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（旧信封只被 `review-context` 消费）；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
 
 ## 来源与差异
 
@@ -114,4 +115,4 @@ disable-model-invocation: false
 | 基线 | 适配基线＝本仓库上述源文件；本副本为唯一发行件，上游改动不自动流入 |
 | 差异 | 只读指定轮次并先汇总后决策，写回 dispositions 而非直接改记录 |
 | 最近正例 | 2026-11-03 全链路实测：两异种 reviewer 的两份报告按轴汇总、主会话写五轴复核后，把处置写成 `--plan` 的 dispositions 元素，`review-decide` 据此判 pass（authoring 任务记录不随发行投放，此处为摘要复述） |
-| 最近反例 | 同次实测：同一 CLI 占两个槽位时 `review-decide` **拒绝输入、不产生 verdict**（旧版曾记为 fail，现按输入不成立拒绝）；把汇总与决策混写会让判定无法回溯到具体报告 |
+| 最近反例 | 同次实测：报告自述的槽位与导入登记冲突、或主会话复核缺失时 `review-decide` **拒绝输入、不产生 verdict**；同一 CLI 占两个槽位只标 `duplicate_reporter` 并照常判定（2026-12-08：独立性交人判断，旧口径的"拒判"已退役）；把汇总与决策混写会让判定无法回溯到具体报告 |

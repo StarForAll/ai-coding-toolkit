@@ -39,7 +39,7 @@
 | 审查与正常完成（charter T4） | F2 | 复杂任务 Check pass，锚点已固定 | `review-launch`（两份报告）→ `review-import` → `review-decide` → `finish` | 全链 `pass`；同名同 CLI 双槽位照常判定并在 `facts.advisory` 标 `duplicate_reporter`；审查署名与实施 CLI 相同同样照常判定、只标 `implementer_overlap`（2026-12-08：独立性全部交人判断）；报告自述与槽位声明冲突 ⇒ `blocked`（输入不成立，拒绝且不落 verdict）；改交付后重导旧报告 `blocked/WF_REVIEW_INVALID` | `validation.md` §6（V4）、§92/§93、`r71` 3f/3g、repro `review-input-independence` |
 | 审查回执锚定 | F2 | 已导入报告 | 改一个交付文件后重导 | `blocked/WF_REVIEW_INVALID`（锚点失配） | `validation.md` §6 |
 | 审查 CLI 身份确认 | F2 | 声明实施 CLI + 两槽位 | `review-decide` | 审查署名与实施 CLI 相同 → 照常判定、只标 `implementer_overlap`（同一 CLI 的独立会话也是合法审查）；`source-cli` 与槽位声明矛盾 → 拒绝输入、不产生 verdict；人数不足只给 `facts.advisory`（2026-12-08；`validation.md` §92/§93、`r71` 3f/3g；§19 为旧口径的历史记录） | `validation.md` §19 |
-| 审查不可用 | F2 | 只有一个可用 reviewer CLI | `review-launch`（单槽位）→ `review-decide --unavailable` | 复杂任务正常归档被拒；异常退出成立 | `validation.md` §6、§19 |
+| 审查不可用 | F2 | **一个 reviewer CLI 都起不来**（审查环境不可用；只有一个可用 CLI 不算） | `review-launch` → `review-decide --unavailable` | 复杂任务正常归档被拒；异常退出成立；单槽位但报告到了 → 照常判定（只进 `facts.advisory`） | `validation.md` §6、§19 |
 | TDD 开关 | F1 | 项目默认关闭、任务未覆盖 | 批准规划 | 取值写入批准记录；未设置按项目默认 | `validation.md` §2 |
 | 调试双源合并 / 复盘后再触发 | F1 | 失败事实分处 `check_history` 与 Execute 期声明 | 合并累计跨阈值；复盘后出现新触发 | 跨倍数 `needs_decision/WF_SEMANTIC_DECISION`；裁定后触发复盘；复盘后新事实须补做 | `validation.md` §7（V5，12/12） |
 | 仓位/共存：共存与重装 | F2 | 其他流程资产 + 无交集外部提交 | wf 恢复推进；再制造相关路径变化 | 无交集可继续；相关变化使旧检查失效并重检 | `validation.md` §16 |

@@ -3,8 +3,8 @@
 防的失败（2026-11-27 主链路实测 + dogfood 会话 2/3/4）：
 1. task.abandon / run.finish / run.terminate 持久化成功后写权仍 held——下一个对象被
    `WF_WRITER_BUSY` 挡住，出口"新会话接续"不可执行；
-2. 终态收尾的出口仍写"下一对象需在新会话选择"，不指向 W3-1 的同边界轮换入口
-   `enable --new-session`（AI/人被送回"另开终端"的旧路）；
+2. 终态收尾的出口仍写"下一对象需在新会话/换身份选择"（身份轮换已退役：
+   出口必须直接指 `task-new`/`bind` 这类可执行入口）；
 3. status 的 facts.task 缺 directory——help 的 --review-notes 指引说"用 status 回显的
    directory"，回显却没有该字段（承诺位与事实位脱节）。
 """
@@ -43,7 +43,7 @@ def _writer_ctx(state="held", scope=None, binding=None):
 
 
 class TerminalExitTextTest(unittest.TestCase):
-    """终态收尾出口统一指向 enable --new-session（机制稿 §1.4 四态③）。"""
+    """终态收尾出口统一指向下一对象的真实入口（`task-new`/`bind`，或实例在途时 `run advance`）。"""
 
     def test_archive_next_released_points_to_next_object(self):
         text = tasks._archive_next({"released": True})

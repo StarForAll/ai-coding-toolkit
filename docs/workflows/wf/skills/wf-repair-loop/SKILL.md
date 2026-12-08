@@ -62,7 +62,8 @@ disable-model-invocation: false
 ## 3. `launches[]` 逐轮看，`unverifiable[]` 按三态看
 
 - `launches[]` 每轮一行：`{round, form, imported, declared, decided, blocked}`。
-  `blocked` 是**已成立的事实列表**（`report_invalid` / `anchor_stale` / `implementer_overlap`），
+  `blocked` 是**已成立的事实列表**（`report_invalid` / `anchor_stale`；`implementer_overlap` 只进
+  `facts.advisory`，不是阻断——2026-12-08 独立性交人），
   不是分数、不做优先级合成。**人数与槽位未到不再进 `blocked`**（2026-12-08 人裁：人数靠人自觉）：
   它们在 `launches[].advisory` 里如实列出（`single_reviewer` / `duplicate_reporter` / `slots_not_arrived`），
   不阻断判定，`exits` 也不再有"等材料"一档。`slots_not_arrived` 的差集来自 launch 声明；槽位身份
@@ -117,4 +118,4 @@ disable-model-invocation: false
 
 ## 纪律
 
-- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：身份只经信封或宿主映射通道；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（旧信封只被 `review-context` 消费）；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。

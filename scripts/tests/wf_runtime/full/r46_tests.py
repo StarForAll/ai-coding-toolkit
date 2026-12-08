@@ -103,8 +103,13 @@ if "only-valid.md" not in text:
     open(index_path, "w", encoding="utf-8").write(text + "- [only-valid.md](.wf/spec/rules/only-valid.md)\n")
 rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
                     {"generation": write_gen()}, "sess-S1")
-rec("R46 对照：合法条目命中即阻断", "WF_SPEC_INCOMPLETE", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SPEC_INCOMPLETE")
+# 2026-12-08：命中未读/未策展改为**事实**（不再阻断）——仍要能看到缺哪条。
+_spec_ok = (((payload or {}).get("facts") or {}).get("spec") or {})
+rec("R46 对照：合法条目命中进 missing_curation 事实",
+    "WF_OK 且 missing_curation 含该规则",
+    f"{(payload or {}).get('code')} missing_curation={_spec_ok.get('missing_curation')}",
+    (payload or {}).get("code") == "WF_OK"
+    and ".wf/spec/rules/only-valid.md" in (_spec_ok.get("missing_curation") or []))
 
 # 只改一个路径项：加一条非法条目，仍应阻断（不能因为非法条目让整份规则逃出门禁）
 os.remove(os.path.join(F, ".wf/spec/rules/only-valid.md"))
@@ -115,10 +120,12 @@ open(index_path, "w", encoding="utf-8").write(text)
 rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
                     {"generation": write_gen()}, "sess-S1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
-rec("R46 单条非法不放过合法条目", "WF_SPEC_INCOMPLETE 且 matched 含该规则",
+# 2026-12-08：非法条目的规则仍进 matched（并作为 path_problems 事实可见），
+# 但"未读/未策展"不再阻断——所以这里核 matched + path_problems，不核错误码。
+rec("R46 单条非法不放过合法条目", "matched 含该规则且 path_problems 非空",
     f"{(payload or {}).get('code')} matched={spec_facts.get('matched')}",
-    (payload or {}).get("code") == "WF_SPEC_INCOMPLETE"
-    and ".wf/spec/rules/with-bad-entry.md" in (spec_facts.get("matched") or []))
+    ".wf/spec/rules/with-bad-entry.md" in (spec_facts.get("matched") or [])
+    and bool(spec_facts.get("path_problems")))
 rec("R46 非法条目作为可见报告", "path_problems 列出该条",
     json.dumps(spec_facts.get("path_problems"), ensure_ascii=False)[:140],
     bool(spec_facts.get("path_problems"))

@@ -22,9 +22,9 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 19e0181c7af6ecb73c0a8dc8ee9a287c943658723d607463990f5390fabfe401 |
+| wf-framework-design.md | c0174f930cf94ef63406b0a4f37e580b71d0fdb245915752fc6abb3180340f9b |
 | wf-framework-charter.md | 099176acf7806a5ab0225f7391d3a6856859f59a53a4d30ac0a0f55c29231899 |
-| wf-framework-design.index.md | 322204ebdecdb7fa55a87053e7ee208b0d158572e762f5d2f15f58445fdf6d57 |
+| wf-framework-design.index.md | 53a77a2f0f7cb8afc23f03f77a32b473f53f65707c30aac8d2ffc15013b4ba56 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
 
 这些摘要只绑定审查输入，不是目标项目字段，也不要求把文档自身哈希写回自身。上位文件变化后按改变的句子及其中每个义务子句，分别核对输入、写入时点、记录载体、消费者与失败出口，并在任务修订记录列出对应关系，再评估本稿有效性；不以同一主题的一处说明代替整句义务落实。
@@ -184,7 +184,7 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 |---|---|---|
 | 人调用 start | 只读启用、准备定义、创建任务/实例；绑定只是可选提示 | Trellis 互斥事实、稳定身份；显式对象/创建身份决定目标 |
 | 人调用 bootstrap | 存量项目接入规划与基线初建 | 已启用、当前接入任务；开工仍核批准 |
-| continue | 批准、开工、Check、暂停/恢复/收工、绑定内定位（run.locate）、归属裁决（task.attribute）、策展记录（task.curate）、复盘记录（task.retrospect）、基线提案、边/返工/替换/放弃、实例推进/暂停/终止、审查记录、已绑定任务范围内的定义编辑与校验（definition.validate） | 已启用、绑定正确；项目写入核 holder/代次/范围 |
+| continue | 批准、开工、Check、暂停/恢复/收工、定位（run.locate）、归属裁决（task.attribute）、策展记录（task.curate）、复盘记录（task.retrospect）、基线提案、边/返工/替换/放弃、实例推进/暂停/终止、审查记录、定义编辑与校验（definition.validate） | 显式对象（`--task`/`--run`）；绑定只是提示，**写权与代次只作诊断、不是前置** |
 | spec-update | 知识编辑/索引同步与处置记录；**三段同批同步**：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md` 的 `## spec 指针` 段——add 追加、rename 重写标签与路径、delete 移除（2026-11-07 增补，设计稿 §6.1） | 当前批准范围；删除/合并等按既有人工裁决 |
 | 人调用 finish | 最终门禁、正常归档、必要实例同步 | 人了解结果与未核实项，且本文 §9.3 前置通过 |
 | 人直调维护 | 安装、upgrade、repair、uninstall | 预览/确认及本文 §4、§10；不以旧会话绑定或对象提示授权维护 |
@@ -192,7 +192,7 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 
 启用是当前会话中的人调用事实，记录和缓存不能机器证明。`enable` 只做 doctor（安装/Trellis/Git/平台），不写 activation、不做写前置；skill 核实际人调用上下文，但不把旧绑定或对象提示当启用。已结束对象只返回结果；为下一对象工作不需要新会话身份。只读查询可在无写权下运行；当前会话读取侧车是设计稿 §4.4 的窄例外，不能写他人侧车或判定字段。
 
-start 先直接读当前 SessionKey 的绑定路径及当前 writer，并核本文 §6.1 的实例/独立接续资格；只加载当前对象、相关活动记录和判定需要的历史引用。首次绑定只是可选提示；对象由显式 `--task`/`--run` 或创建身份确定，已知应有而缺失时结合 Git 历史和引用诊断，不重当未绑定。活动区仍需扫描候选、DAG 和未处置 WIP；历史绑定只在当前 writer/对象引用或周期巡检时解析，不每次遍历全部旧会话。已结束实例只读终态摘要及本次需要的来源，保留任务独立接续不重跑旧实例步骤。
+start 先按显式对象（`--task`/`--run`）或 `ready` 候选确定本次对象——绑定提示存在时只作参考、不作为定位依据，写权记录只作诊断；再核本文 §6.1 的实例/独立接续资格；只加载当前对象、相关活动记录和判定需要的历史引用。首次绑定只是可选提示；对象由显式 `--task`/`--run` 或创建身份确定，已知应有而缺失时结合 Git 历史和引用诊断，不重当未绑定。活动区仍需扫描候选、DAG 和未处置 WIP；历史绑定只在当前 writer/对象引用或周期巡检时解析，不每次遍历全部旧会话。已结束实例只读终态摘要及本次需要的来源，保留任务独立接续不重跑旧实例步骤。
 
 Trellis 核对依次收集已存在的数据/hook/项目指令入口线索、当前宿主适用的配置/托管指令以及本会话实际加载事实。已确认有效流程指令输出 WF_FLOW_CONFLICT；适用性未知输出 WF_SEMANTIC_DECISION；只有经人核实纯残留且无有效指令时继续。删除文件不能清除已加载上下文，冲突会话需换清理后的新会话。检查不安装 CLI、不调用 update、不自动改其他框架文件；非 Trellis 的其他流程按设计稿共存边界处理。
 
@@ -277,7 +277,7 @@ touch_paths 任一非法条目拒绝批准/开工；**交付面准入**：`.wf/`
 
 ### 3.3 提交归属与未提交路径
 
-读取本任务 baseline_head 至当前 HEAD 的可达提交和明确登记的继承提交；提交 trailer `wf-task: <id>` 或持写权会话按证据的归属裁决（source=ai:* 可自决；证据冲突或改变承诺才人签）是任务归属依据。一个提交同时出现冲突 id/裁决即交人核对。按 Git 路径差异读取增删和改名两端；不依赖 rename 相似度把旧端漏掉。归属裁决仅指向未归档任务，继承路径保存原来源引用，不给原提交改 trailer。
+读取本任务 baseline_head 至当前 HEAD 的可达提交和明确登记的继承提交；提交 trailer `wf-task: <id>` 或当前会话按证据的归属裁决（source=ai:* 可自决；证据冲突或改变承诺才人签）是任务归属依据。一个提交同时出现冲突 id/裁决即交人核对。按 Git 路径差异读取增删和改名两端；不依赖 rename 相似度把旧端漏掉。归属裁决仅指向未归档任务，继承路径保存原来源引用，不给原提交改 trailer。
 
 当前未提交路径从工作树与索引相对 HEAD 的并集取得，包括未跟踪的拟交付文件；明确忽略的缓存不计，已批准交付被 ignore 遮住则报告需处理，而非强制暂存。每条先核是否为固定职责控制记录或未结维护组，再核当前 entry_snapshot.touch_paths，并按本文 §2.3 核当前规划与开工快照的对应关系；交叉认领或语义存疑需人裁决；Check 期按本文 §3.5 的 Check 范围核对处理未提交路径全集与本任务已提交触碰路径。未开工任务只能按批准规划预览拟触碰范围，不能凭预览取得交付写入权限。命中宽 glob 不能覆盖原有外来改动归属，开工时的逐路径边界事实优先保留。
 
@@ -453,7 +453,7 @@ Git 操作只在已有明确授权内按精确路径执行。暂存前核工作�
 
 task.action.state=persist_pending 的记录已进入归档提交后，持久化完成按本文 §4.5 的可达提交查证派生：区间下界为该归档动作的 `action.head_before`（本文 §5.1 定义的动作字段：意图写入前的可核对 HEAD；归档动作以 task 为主记录），登记结构为该归档动作登记的终态、目录移动结果与精确路径组登记状态——某个可达提交同时包含这三者即证明该次归档已持久化，保留该检查点不意味着还需再提交一遍。归档组可能含实例记录等共享文件，后续对同组路径的合法推进（游标/任务映射更新等）产生的差异按当前任务/外部变更归属处理，不倒算为该归档未持久化。工作树/索引对该组的额外差异只作“该组当前是否有待处理变化”的独立事实报告，不参与已持久化判定。提交成功但进程未报告时，下次读回相同事实返回完成。任务归档后 write_mark 仍引用写入前 HEAD，不要求它指向包含自身的提交。
 
-每次正常或异常归档的持久化被核实成功后、以及本文 §5.2 的启动校验固定顺序通过后，都触发本文 §6.2 的挂起复评。归档入口先以只读事实确认原归档 action 已结束，再调用 task.reassess；不在已归档任务内追加复评结果，关联未归档 T 的变更由其记录承载并核当前写权范围。复评触发面只报告挂起集合与逐条条件、“待复评”及重入出口（不代写、不撤销已成立归档、不伪称清挂起）；清挂起由持写权会话的 `task-reassess` 执行（2026-11-28 人裁：触发面只报告）。复评与归档本身两个结果分别报告，避免为重试复评重复归档或重复提交。
+每次正常或异常归档的持久化被核实成功后、以及本文 §5.2 的启动校验固定顺序通过后，都触发本文 §6.2 的挂起复评。归档入口先以只读事实确认原归档 action 已结束，再调用 task.reassess；不在已归档任务内追加复评结果，关联未归档 T 的变更由其记录承载并核当前写权范围。复评触发面只报告挂起集合与逐条条件、“待复评”及重入出口（不代写、不撤销已成立归档、不伪称清挂起）；清挂起由任一会话的 `task-reassess` 执行（写权已退役，2026-12-05）（2026-11-28 人裁：触发面只报告）。复评与归档本身两个结果分别报告，避免为重试复评重复归档或重复提交。
 
 正常/异常归档未完成持久化时，依赖与流程推进保持等待，避免只见 archived 就消费未完成动作。绑定仍保留。归档成功后记录处置只作事实（会话写权已退役），其合法待提交公共控制差异按本文 §4.5 单列，不以反复写“已提交”制造无限提交链。
 
@@ -807,7 +807,7 @@ attempts 每项为 `{number, rework_ref, round_ids, outcome}`；原 T 经返工 
 按"确认不可用"处理并在 facts 里列出空展开的模式——人确认了一片不存在的区域，不能当作已确认。
 
 **K6 五类不可逆确认的唯一通道（登记，2026-11-21 七轮审查 P1-1；三轮修订 W2-1 改通道声明）**：确认由
-`wf authorize record --task <id> --file <决定.json>` 落档，写者是持写权会话（内容由人给）；
+`wf authorize record --task <id> --file <决定.json>` 落档，写者是当前会话（内容由人给；写权已退役）；
 入库形态为任务目录 `authorization-<action>.json`（脱敏副本，committed；原件留 runtime）。
 `authorize record` 覆盖四类动作：`delete`（删除**无历史数据**的数据——`.wf/` 记录、用户数据、项目外路径；已跟踪源码文件的删除在 Git 中可恢复，由批准触碰面、Check 与归档草稿可见，不在此列）、`export`（外发内容）、
 `expand`（越出批准面的单点修改——`delivery_set` 据此把确认路径纳入本次交付）、
@@ -999,14 +999,14 @@ purge 另由人直调并确认数据丢失、备份位置和全部目标。应�
 | `definition.validate` | 定义静态校验失败 | `WF_DEFINITION_INVALID` | 首个非法项及规则（id 重复、引用错位、替代不合法、根级字段缺失等）；新增专用码而非复用 `WF_RECORD_INVALID`：后者语义是“依赖记录语法/已知 schema 非法”，指运行态持久记录不可解释，定义文件校验失败属输入文档不合法、记录尚不存在，语义不贴切 |
 | `definition.prepare` / 批准入口模板核验 | 模板必填位未填 | `WF_TEMPLATE_INCOMPLETE` | 批准用模板中声明必填的待填位置及模板标识 |
 | `run.advance` / 实例步骤 pending | 待决人判未完成 | `WF_SEMANTIC_DECISION` | 既有码语义本贴合（语义未决），直接映射，不新增 |
-| `gate.evaluate` | required 步骤缺项/过期 | 二维分派：先按未满足的原因事实选码，再以缺失步骤 id 列清单；每分支一码一档，档位由本文 §11.1 码表单一来源、本表不另标——必需人判/批准未答（待决面）→ `WF_SEMANTIC_DECISION`（plan-approved/retrospective-done 的批准或声明待答、work-satisfied 的必需用户动作未答）；批准缺失或与版本不符（已确定违反）→ `WF_APPROVAL_MISSING`（plan-approved 的批准缺失/失配面）；产物未做或验证 fail/未跑 → `WF_CHECK_FAILED`（work-satisfied/check-passed/tdd-verified 的交付/检查事实不合格）；知识处置缺记录 → `WF_ACTION_INCOMPLETE`（AI 可补）；审查报告/人数/锚点不合格 → `WF_REVIEW_INVALID`（review-passed，出口补真实审查）；提交未获授权 → `WF_COMMIT_NOT_AUTHORIZED`（changes-persisted 的授权缺失面）；提交失败/结果不明 → `WF_PERSISTENCE_FAILED`（changes-persisted 的持久化失败面）；WIP 未处置 → `WF_WIP_UNRESOLVED`（changes-persisted 的未处置组面）；正文未完整读取 → `WF_SPEC_INCOMPLETE`（spec-loaded） | 缺失/过期步骤的 id、未满足的具体原因事实（清单逐项带原因与码） |
+| `gate.evaluate` | required 步骤缺项/过期 | 二维分派：先按未满足的原因事实选码，再以缺失步骤 id 列清单；每分支一码一档，档位由本文 §11.1 码表单一来源、本表不另标——必需人判/批准未答（待决面）→ `WF_SEMANTIC_DECISION`（plan-approved/retrospective-done 的批准或声明待答、work-satisfied 的必需用户动作未答）；批准缺失或与版本不符（已确定违反）→ `WF_APPROVAL_MISSING`（plan-approved 的批准缺失/失配面）；产物未做或验证 fail/未跑 → `WF_CHECK_FAILED`（work-satisfied/check-passed/tdd-verified 的交付/检查事实不合格）；知识处置缺记录 → `WF_ACTION_INCOMPLETE`（AI 可补）；审查报告/锚点不合格 → `WF_REVIEW_INVALID`（review-passed，出口补真实审查；人数与署名独立性只作 advisory，不在此列）；提交未获授权 → `WF_COMMIT_NOT_AUTHORIZED`（changes-persisted 的授权缺失面）；提交失败/结果不明 → `WF_PERSISTENCE_FAILED`（changes-persisted 的持久化失败面）；WIP 未处置 → `WF_WIP_UNRESOLVED`（changes-persisted 的未处置组面）；正文未完整读取 → `WF_SPEC_INCOMPLETE`（spec-loaded） | 缺失/过期步骤的 id、未满足的具体原因事实（清单逐项带原因与码） |
 | `run.locate` | 实例内定位失败 | 按原因事实选码（档位由码表单一来源）：目标与对象记录不一致 → `WF_BINDING_MISMATCH`；快照/游标/映射记录待核 → `WF_HISTORY_UNRESOLVED` | cursor/task_map 与实际任务的差异事实 |
 | `asset.compare` | 三方比较冲突/缺失登记 | 按原因事实选码：本地偏离/未知文件/分支来源待定、新增撞用户文件、上游冲突 → `WF_ASSET_DECISION`（各面共用一枚码，冲突类型写 facts；码的适用事实见本文 §11.1 码表行） | O/L/N 三态与冲突类别 |
 | `task.check`（范围核对步骤） | 交付路径不在批准触碰面、归属不明，或治理面未声明/不可用 | 确定性越界 → `WF_SCOPE_VIOLATION`；归属存疑或治理面未声明 → `WF_SCOPE_UNRESOLVED`；不属本任务的未提交改动 → `WF_WORKSPACE_UNRESOLVED`；治理面不可用 → `WF_SEMANTIC_DECISION` | 越界或存疑路径、改名两端、所属任务或外部来源事实、未声明/不可用的治理面条目 |
 
 ### 11.2 required 步骤清单与完成判定
 
-发行清单的 `required_steps` 是应执行步骤的唯一机读来源，首轮开发态部署也须带同结构清单。流程 Markdown 以稳定 `id` 引用声明并写 `[required · once]` 或 `[required · repeatable]`；安装/升级自检双向核对 id、mode 和 enforcement，缺声明、重复 id、模式不符或找不到执行面均使相关流程不可用。任务中的执行回执不是步骤清单，不能用“已记录的步骤都成功”代替“应有步骤全部满足”。
+发行清单的 `required_steps` 是应执行步骤的唯一机读来源（**`scope=control` 的条目只用于具名操作的本次 action 回执，`gate --due` 不核它们**），首轮开发态部署也须带同结构清单。流程 Markdown 以稳定 `id` 引用声明并写 `[required · once]` 或 `[required · repeatable]`；安装/升级自检双向核对 id、mode 和 enforcement，缺声明、重复 id、模式不符或找不到执行面均使相关流程不可用。任务中的执行回执不是步骤清单，不能用“已记录的步骤都成功”代替“应有步骤全部满足”。
 
 每项声明为 `{id, scope, workflow_ref, mode, applies, due}`：id 为发行集内唯一的稳定 ASCII 名称；scope 取 task/control；workflow_ref 定位发行流程文件及该 id 的步骤标记；mode 取 once/repeatable。task 的 applies 是 `{task_kinds, condition}`，task_kinds 为 ordinary/initialize/bootstrap 的非空子集，condition 只取 all/complex/tdd/retrospective，由当前批准分级、TDD 取值与实际复盘触发事实判定，不接受自然语言或可执行表达式。事实未知就给待核对出口，不能按不适用删除步骤。control 声明只应用于具名操作的本次 action，不加入每个普通任务的收尾清单。
 

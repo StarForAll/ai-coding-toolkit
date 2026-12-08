@@ -21,7 +21,9 @@ class MinimalReportTest(unittest.TestCase):
     def test_skeleton_uses_minimal_protocol(self):
         text = review.report_skeleton("t1", 1, {"id": "c1"}, "sha256:x", minimal=True)
         self.assertIn(review.MINIMAL_PROTOCOL, text)
-        self.assertNotIn('"axes"', text)
+        # 2026-12-08：骨架给 axes 占位（空 = 未覆盖）；不写也不拒判，但写了才算覆盖声明。
+        self.assertIn('"axes"', text)
+        self.assertIn('"conclusion": ""', text)
 
     def test_valid_minimal_report_has_no_problems(self):
         result = review.report_input_problems(self.payload())

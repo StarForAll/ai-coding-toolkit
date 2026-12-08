@@ -21,13 +21,13 @@
       "tier": "needs_decision"
     },
     "WF_BINDING_MISMATCH": {
-      "exit": "任何时候都可直接 `bind --task <id>`/`task-new` 换默认指针（旧绑定留档）；绑定不是写入许可；需要新身份才新开聊天/终端",
+      "exit": "任何时候都可直接带 `--task <id>`/`task-new` 换对象（不需要先取写权或换身份）；对象越界再按 `--run <id>` 回到实例",
       "prohibited_repairs": "不以定位缓存重建绑定；不把绑定当写入许可；在途对象也可换指针",
       "tier": "blocked"
     },
     "WF_CAPABILITY_UNAVAILABLE": {
       "exit": "按 next/facts.exits 给出的具体出口；没有具体出口时报告该能力未交付（不自行降级或绕过）",
-      "prohibited_repairs": "不退回无锁运行；不猜兼容格式",
+      "prohibited_repairs": "不猜兼容格式、不手改运行态文件；缺什么按 facts.missing 补（缺基线/配置就先做 initialize/bootstrap）",
       "tier": "blocked"
     },
     "WF_CHECK_FAILED": {
@@ -117,7 +117,7 @@
     },
     "WF_RECORD_INVALID": {
       "exit": "输入文件不合法：按 facts 修原文后重跑；项目记录损坏才用 `wf repair`",
-      "prohibited_repairs": "不覆盖同名任务；不静默补齐缺字段",
+      "prohibited_repairs": "不静默补齐缺字段、不伪造人签；建对象撞名时才涉及覆盖",
       "tier": "blocked"
     },
     "WF_RELEASE_CONFLICT": {
@@ -136,7 +136,7 @@
       "tier": "blocked"
     },
     "WF_REVIEW_INVALID": {
-      "exit": "补真实审查或重新发起",
+      "exit": "按 facts.problems 的 reason 改对应字段（形状类）或补真实审查/重发一轮（内容类）",
       "prohibited_repairs": "不伪造异种身份；不复用旧报告",
       "tier": "blocked"
     },
@@ -166,8 +166,8 @@
       "tier": "blocked"
     },
     "WF_STOP_REQUESTED": {
-      "exit": "由绑定该实例的会话执行 run terminate；预览会带出停止请求",
-      "prohibited_repairs": "不代绑定会话结案；不把请求当已终止",
+      "exit": "任何会话都可执行 run terminate（带 --run <id> 即可，不需要绑定）；预览会带出停止请求",
+      "prohibited_repairs": "不把请求当已终止；不跳过预览直接改终态",
       "tier": "blocked"
     },
     "WF_TARGET_COLLISION": {

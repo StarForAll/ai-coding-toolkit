@@ -1,6 +1,6 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定与交接留痕。身份只经请求信封传递；同一会话有一个默认绑定对象（指针，不是写权限）；任何时候都可直接 `bind`/`task-new` 换对象，旧绑定留档；
+> 会话身份、持久绑定与交接留痕。身份由**显式对象键**派生（`task:<id>`/`run:<id>`/`project`，不读宿主映射/OS 锚点；旧请求信封只在 `review-context` 兼容署名路径使用）；绑定只是默认对象指针，不是写权限；任何时候都可直接 `bind`/`task-new` 换对象，旧绑定留档；
 > 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 保护**记录文件**的原子写；`.wf/writer.json` 只承载维护互斥与回执，不是任何会话写入的前置；交接留痕只是任务记录里的进度说明。
 
 ## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 只接受 before_execute|before_check|before_archive|after_archive）
@@ -57,12 +57,15 @@
   ① `.wf/project-config.json` 的 `python_executable` 键（未设置再读 `~/.wf/config.json` 同名键，可直接读文件取值，不必先执行）；
   ② 系统 `python3`。
   不新增第三档回退（含"你自身运行时的 Python"——它不是登记的解析档位）；已设置项失效时**停下人确认，不降级续试**。
+  宿主/工具自带的"优先 `.venv`、再解释器链"这类通用规则**不覆盖本节**：项目显式定义（配置键或系统 `python3`）优先，
+  取到的解释器整会话复用；如与宿主规则冲突，按本节执行并在报告里写明实际使用的解释器。
 - `WF_EXECUTOR_UNCONFIRMED`（配置的执行器不可用/版本不足）或宿主审批拒绝：停下并报告事实，由人修正 `python_executable` 键或安装 Python>=3.11 后重跑。
+  **`~/.wf/config.json` 由人写，AI 不代填、不改全局键**（项目内的 `.wf/project-config.json` 按正常写入面走）。
   **不要换另一个解释器重试同一条命令**，不要改写信封/路径绕过，也不要另做本地包装或 shell shim 来绕开执行器；系统 `wf` 只是转发便利，既不是执行器解析的替代，也不是运行期必需。
 - 卸载/repair 的独立入口例外：它们不导入运行时，可用系统或人显式选择的已核实 Python 直接运行自身。
 
 ### 草稿/输入的路径解析（唯一定义）
 
 - **写**（`--out` 等）：以 `.wf/` 开头的相对路径按**项目根**解析；其余相对路径按**任务目录**；绝对路径原样。
-- **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--gap-acceptance`/`--main-review`/`--single-reviewer-acceptance[-revoke]`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`stop`/`task-abandon`/`definition prepare --end` 的 `--disposition`、`run terminate --plan`），跨目录时给绝对路径：以 `.wf/` 开头的相对路径按项目根解析；其余按**当前 cwd**。`--review-notes` 例外：先按任务目录、再按 cwd。
+- **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--gap-acceptance`/`--main-review`/`--single-reviewer-acceptance[-revoke]`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`task-abandon` 的 `--disposition`（`stop` 没有这个旗标，它的去向写在决定文件里）、`run terminate --plan`），跨目录时给绝对路径：以 `.wf/` 开头的相对路径按项目根解析；其余按**当前 cwd**。`--review-notes` 例外：先按任务目录、再按 cwd。
 - 因此「写进任务目录的草稿」要用任务目录内的相对名或绝对路径读回；跨目录操作时把同一个**绝对路径**交给写和读两端。快速核对：`--out` 的回显 `facts.path` 就是权威落点。

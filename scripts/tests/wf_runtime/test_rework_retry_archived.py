@@ -105,7 +105,8 @@ class ReworkRetryArchivedTest(unittest.TestCase):
         active = [path.name for path in (root / ".wf/tasks").iterdir()
                   if path.is_dir() and path.name != "archive"]
         self.assertEqual(len(active), 2, "首次返工仍要发布 R")
-        self.assertIn("bind R", result["next"], "未归档 R 仍按交接路径引导")
+        # 2026-12-08：`bind` 退为"最近对象"提示，出口直接指 R（带 `--task R` 推进）。
+        self.assertIn("--task R", result["next"], "未归档 R 仍按可执行路径引导")
 
 
 if __name__ == "__main__":

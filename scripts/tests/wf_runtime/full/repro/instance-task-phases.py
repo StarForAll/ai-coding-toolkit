@@ -21,13 +21,11 @@ import _review_flow as F
 SID = "sess-INS"
 MARKER = "<!-- wf-definition:v1 -->"
 
-FROM = 'def write_scope(ctx, task_id):\n'
-TO = ('def write_scope(ctx, task_id):\n'
-      '    from . import session as _session_mod\n'
-      '    _bound = (_session_mod.load_binding(ctx.root, ctx.key()) or {}).get("object") or {}\n'
-      '    if _bound.get("kind") == "run":\n'
+FROM = '    run_id = _task_run_id(ctx, task, task_id)\n'
+TO = ('    run_id = _task_run_id(ctx, task, task_id)\n'
+      '    if run_id:\n'
       '        raise TaskError("WF_BINDING_MISMATCH",\n'
-      '                        {"reason": "injected: only task binding may write"})\n')
+      '                        {"reason": "injected: instance tasks are not writable"})\n')
 
 
 def _definition():

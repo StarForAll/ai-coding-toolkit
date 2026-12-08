@@ -122,3 +122,333 @@
 - 同批改 `wf-review`「只用最新轮」、`review-flow`「适用范围」、机制稿 §9.2 与 `wf help review-context`
   的 `--round` 说明；测试 `test_review_material_fixed.test_superseded_round_cannot_take_materials`
   （断言未物化材料、未建目录）。不新增门禁点。
+
+### 2026-12-08 追加七（退役面孔与「下一步」收敛；不改任何判定/门禁）
+
+- **设计稿两处旧口径订正**（只改文本为当前实现，等同上位文档同步，不改判定）：
+  §1.1「读法标注」原写 AI 侧收敛规则含「身份只经信封/宿主映射」，而机制稿 §1.4 已定
+  「入口由显式对象键派生（`task:<id>`/`run:<id>`/`project`），不读宿主映射/OS 锚点」——
+  照旧句去 `session-flow` 会找一条不存在的规则；§1.2「会话启用」原写「写权按 §4.4 核验」，
+  与 §5.3「写权已退役，不再有写入权门禁」直接冲突，且 §4.4 是工作区分类、不是写权定义位。
+  同批改 `session-flow` 首段摘要与本机 help 的全局旗标句（信封旗标只被旧协议命令
+  `review-context` 消费）。**不改字段、门禁与原因码**；设计输入摘要随之更新（4/4）。
+- **审查独立性裁决的使用面补齐**（2026-12-08 人裁批的落点）：`review-flow` 出口、
+  `wf-finish` 出口、`wf-review-action` 最近反例、`acceptance-fixtures` 的「审查不可用」行
+  仍按旧门禁写（「署名与实施 CLI 重叠 → 拒绝输入」「只有一个 reviewer CLI → 复杂任务被拒」），
+  会让 AI 为一个只进 `advisory` 的事实再拉一轮 reviewer 或自伤到异常归档。四处改为：
+  人数/署名/同 CLI 双槽位只进 `facts.advisory`、照常判定；`--unavailable` 只对
+  「一个 reviewer 都起不来」成立。
+- **知识处置归属订正**：`quick-reference` 原写「知识处置由人判」，与 `gates.py`
+  「知识处置是 AI 在授权内的判断（可合法 `no-update`）」及两份 flow 的出口相反，
+  改为「由 AI 在授权内判，不是人裁判点」。
+- **并行可见性订正**：`wf-continue` 原写「`status --short` 只看本会话绑定对象，看不到对方」，
+  与实现相反（`facts.active_tasks` 不按绑定过滤）；改为直接列全部活动对象。
+- **自举前置订正**：`wf-start` 原写「第一个 initialize/bootstrap 任务是串行前置，完成并归档前
+  普通任务创建会被拒」，实现只核 `.wf/project-config.json` 可解析 + 活基线存在
+  （`tasks.py::bootstrap_prerequisite`）；改为按这两条事实陈述，并写明多会话下另一个会话
+  可先建自己的对象、不必等自举闭环。
+- **退役旗标清理**：`enable --new-session` 已无任何效果（只回一句 retired），却仍登记在
+  help 的 args/example 与四个终态 `next_` 里，成为「照它做也不产生推进」的死入口。
+  本批删除该旗标（help/参数面/布尔表/分支同步清理）、把四处终态 `next_` 与
+  `states.json` 的 `session`/`archived` 两条改为可执行的下一步（`task-new`/`bind`/`ready`），
+  并同步 `wf-start` 的兼容段与两条断言（`test_terminal_release`、`test_dogfood_round3`）。
+- **启动面事实语义**：`startup_check` 在没有任何显式对象时（`wf status`/`wf ready`）原报
+  `binding/graph/workspace = unknown "no session envelope" / "no bound object"`，把「本视图不需要身份」
+  说成缺项；改为 `skipped` 并写明原因，`wf status` 的 `next` 也随之指向真实下一步。
+- **repro 红面重锚（双模两面恢复）**：`stop-under-lock`（stop 取锁行已改写）、
+  `uninstall-records-maintenance`（`disposition.kind` 缩进变化）、`bind-run`（侧车 `current_task`
+  已是 `run.advance` 写）、`instance-task-phases`（`write_scope` 实例分支）、
+  `bind-instance-mismatch`（实例标识已无通道，注入改为同一缺陷族的可复现形态「写入要求持久绑定」）。
+  义务不变，只把注入点对到现行实现；逐例 both 面跑通。
+- **崩溃修复**：`archive --draft --from-draft` 的 `tasks._archive_with_shown_draft` 缺 `import tempfile`，
+  人收工时直接拿 `internal error: name 'tempfile' is not defined`；补导入并加定向回归
+  （`test_archive_from_draft::ArchiveShownDraftTest`，含缺导入时必红的形态）。
+
+### 2026-12-08 追加八（第三轮盲审 7 项；只改"下一步"与归属，不改判定/门禁）
+
+- **P1 设计稿 §1.1 自相矛盾**：「强度如实声明」原把「人数、异名」列为 `review-decide` 的**判定形制**，
+  与同节人签清单、§6.5（2026-12-08 人裁：独立性交人，只进 `facts.advisory`）及投放面冲突。
+  改为「锚点、未关闭 blocking、主会话复核、覆盖缺口接受；人数与异名只作 `facts.advisory`」。
+- **P2 `bind` 的消费点为零**：`cmd_bind` 只写 `.wf/.runtime/last-object.json`（全树无读者），
+  `binding_owners` 扫的 `.wf/session-bindings/` 也没有写者（`archive_binding` 无调用者），
+  于是 `touch_overlap.tasks[].owners` 恒空，而 `quick-reference`/`wf-start`/`wf-continue`/`check.py` 的
+  接续出口都让人先 `bind`——"接管/接续"是错觉。按设计稿 §1.1 判据（只被打印不算消费点）
+  **降级为一句 AI 指引**：既有对象直接带 `--task <id>` 继续；`bind` 保留为显式留痕提示（命令面
+  与"同一对象可被多会话看"的事实仍可见），但不再出现在任何"下一步"里；`inspect` 的
+  `bindings` 计数改为 `bindings_present`（那个数字没有任何下游动作）。
+- **P3 `wf ready` 的 next 不可执行**：无 ready 候选时一律回「用 task-new 建新对象」，在"对象都在等批准/
+  等自己推进"的项目里会把 AI 送去建重复对象。改为按**实际存在**分档：可接续对象 → 带 `--task` 继续；
+  有在途对象 → 指向它的 `status --task`；只有待批准规划 → `task-approve --task <id>`；
+  真的空 → `task-new`（新项目提示 `--kind initialize`）。
+- **P4 主会话复核骨架只给全量形态**：设计稿声明"只需一段简短复核"（`wf-main-min-v1`），机制也接受，
+  但 `--main-review-draft` 只生成五轴 + 逐报告 reliance 骨架、help 也未登记最小形态字段。
+  改为默认生成**最小复核**骨架（protocol/task/round/verdict/findings[blocking] + `report_axes` 事实），
+  全量形态走新旗标 `--main-review-draft-full`；help 的 `inputs.--main-review` 补 `protocol`。
+- **P5 覆盖缺口的接受载体**：设计稿写"写进 finish 决定的残余风险接受"，实现只认
+  `--gap-acceptance` 文件。按实现改文档（接受文件 `{by,at,quote,source,round,axes}`，同一条记录既是
+  判定输入也是收工留痕），并在 `WF_SEMANTIC_DECISION` 的出口里写清。
+- **P6 机制稿/实现稿/索引未同批回扫**：清掉"人数不合格 → `WF_REVIEW_INVALID`"、"持写权会话"、
+  "准备不例外于写权"等残留（写权 2026-12-05 已退役）；索引 114 行的两处消费点措辞同步。
+- **P7 提交授权出口不分路径来源**：`WF_COMMIT_NOT_AUTHORIZED` 的 exits 把"例外路径处置"排第一，
+  本任务新交付的路径根本用不上。改为先给"人授权本次提交"（`--commit-delivery --seen-paths` /
+  `choice=commit`），只在确有 `preexisting` 路径时追加例外处置。
+- **盲走摩擦**：PRD 模板补"JSON 里拼 Markdown 围栏用 `chr(96)*3`"的可复制示例（此前只有一句警告，
+  两轮盲走都在这条上卡住过一次）；`quick-reference` 顶部补"新项目第一次"一条判据。
+- 同批：`main_review_draft` 测试拆成最小/全量两档；`review_coverage` 与 `draft_axes` 断言同步。
+  不新增 skill、不新增层级、不放宽任何拒绝（唯一"收窄"是把人数的 advisory 语义在文档里写准）。
+
+### 2026-12-08 追加九（第四轮盲审 8 项：退役死门、修正码值/档位、对齐"事实 vs 阻断"）
+
+- **P2 激活门是一道永远打不开的门**：`auto_session()` 早在 S1b 就恒返回 None，所以
+  `require_activation` 对任何"非 stateless"命令都只能产出 `WF_NOT_ENABLED`；同时"显式对象"
+  被拆成 `EXPLICIT_TASK_COMMANDS` 与 `ACTIVATION_EXEMPT` 两张枚举。按设计稿 §1.3「无宿主拦截时
+  启用仍属纪律约定，不建常驻检测」删除该门：`require_activation` 只返回事实，
+  `_needs_activation` 恒 False（名字保留给旧调用点/测试引用），命令前置只剩"需要对象就给 `--task/--run`"。
+- **P3 `review-context` 被旧身份通道拦住**：命令名在 `EXPLICIT_CONTEXT_COMMANDS` 里，
+  `session()` 因此跳过 stateless 派生 → 带 `--task` 也报"没有执行边界"，而出口还写着"带 `--task` 重跑"。
+  改为**显式对象优先**（能派生对象就不走信封），并把该错误的 `next/exits` 改成
+  "带显式对象重跑 / 审查侧用 `--as <cli>` 自报署名"。
+- **P4 同一事实两个码**：`_load_or_fail` 与归档移动路径把"任务不存在"报成 `WF_TARGET_COLLISION`
+  （"已占用"），与 `cli.py` 的 `WF_TARGET_MISSING` 相反。统一为 `WF_TARGET_MISSING` 并给核对 id 的出口；
+  机制稿 §11.2 的码数从"34+7=41"改为实际值（43）。
+- **P5 未登记 choice 被静默丢弃**：`debug_ruling` 域外的 choice 原先 `continue` 掉，等于"人写了决定、
+  机制当没看见"。改为登记进同一份 `malformed_rulings` 事实（带 reason），仍不参与判定。
+- **P6 `verify resolve` 把输入错误报成人裁**：验收项 id 不在 plan/Check 时报 `WF_SEMANTIC_DECISION`，
+  人签也补不出记录。改为 `WF_RECORD_INVALID` 并列出已知验收项 id；设计稿 §8.2 三档表头写明
+  "本表只承载需人裁决档，确定性阻断属二值面、出口由 `exits` 给"。
+- **P1/P7/P8 文档对齐**：机制稿 §2.1 的"绑定正确/持写权核"与"start 先读绑定"改为
+  "显式对象定对象、绑定只作提示、写权只作诊断"；设计稿 §1.3 start 路由同批改；
+  复杂度提示句补"要不要真的降级仍走人签（两者不是同一件事）"；"开工后新路径只作事实"补
+  "归属本任务的越界不在此列"；机制稿 §11.2 补 "`scope=control` 的 `required_steps` 只用于具名操作回执，
+  `gate --due` 不核"。
+- **盲走摩擦（第 4 轮）**：`task-approve` help 的 `--from-draft` 说明原写"有 plan-q 时仍需 `--decision`"，
+  与实际（`--from-draft` + `--plan-answers` 即可）不符，按实现改准；`archive --draft` 落点统一到
+  `.wf/.runtime/drafts/<task-id>/`（与 `wf-continue` 唯一论述一致）；`baseline.md` 模板补治理面块可抄示例；
+  `quick-reference` 的"首个 HEAD"行写明"HEAD 存在即可推进，骨架提交是人事项、不是门禁"，
+  初始化行写明 `baseline-apply` 读工作树生成提案、`project_id` 由入口补。
+
+### 2026-12-08 追加十（第五轮盲审 8 项：关闭自证、外发口径、bind 消费点、spec 口径）
+
+- **P1 主会话无法关闭自己提的 blocking**：`dispositions_problems` 对 `recheck_by == proposer` 一律硬拒，
+  而 `main_findings` 的 proposer 恒为 `main`——单个 AI 会话要关闭它就只能换名（`wf-review` 又明令禁止），
+  或永远过不了 C4。改为：**reviewer 报告提的 finding 仍须他人复核**（报告是数据、关闭是判断），
+  **`main_findings` 允许主会话自己复核关闭**；设计稿 §6.5 同批补一句。署名是自报字段，
+  逼它换名只是制造一次不可核实的剧场（与 2026-12-08 人裁同口径）。
+- **P2 同机材料被当成"外发"且替代出口不可执行**：`review-launch` 的 `WF_EXPORT_NOT_AUTHORIZED`
+  理由写"材料离开本机"，实际是写到 `<tmp>/wf-review/` 的暂存目录；出口里的"同机只读审阅"
+  没有任何可实现路径。**门禁保留**（K6③ 是不可逆动作面，放宽需人裁），只把理由与出口改准：
+  材料“离开项目树、本机任何进程可见”，放行通道只有 `authorize record choice=export` 一条。
+- **P3 `bind` 零消费点**：按设计稿 §1.1 判据二选一——**让读命令真的消费它**：新增
+  `last_object_hint()`，`status`/`ready` 回显 `facts.last_object`（唯一消费点），
+  `bind` 的 next 与 §1.3 的承诺同步改准；同时把仍推荐 `bind` 的 `next_`（task-pause、归档、
+  task-reassess 的绑定前置）全部改成"直接带 `--task`"，并删掉 `cmd_task_reassess` 里
+  对（合成的）绑定的硬校验。
+- **P4 轻量→复杂被自己删掉的文件卡住**：`WF_TEMPLATE_INCOMPLETE` 的出口补 `restore_from`
+  （`.wf/templates/task/`）与"补完重新出草稿"（产物摘要变、旧草稿必失配）。
+- **P5 退役角色仍在用户可见文案里**：`status` 的"由持写权会话清挂起"、`task-attribute` 的
+  "持写权会话记录"、`WF_STOP_REQUESTED` 的"由绑定该实例的会话执行"、`control-flow` 的
+  "自己绑定的对象"、`runs.py` 的"持写权重入"全部改为"任何会话带 `--task/--run` 即可"。
+- **P6 `spec --matched` 两处口径冲突**：缺 `--task` 时改报 `WF_USAGE_INVALID`（原来报
+  "requires a bound task" 且无出口）；**只有通配段且无命中**时返回 `deferred=wildcard` 不阻断
+  （与 `task-flow` 一致），不再要求 `task-curate --none`。
+- **P7 裸调用覆盖他人未结案创建意图**：创建意图键按请求身份分（`task-create` / `task-create:<digest>`），
+  两个会话的未结案意图互不覆盖。
+- **P8 help 的 `--decision` 形状**：`baseline-apply` 的 inputs 补"数组"这一层（骨架就是数组）。
+- 同批：设计稿 §1.1 的"已登记例外"清单补 `quick-reference` 与 `states.json`（否则并行口径
+  的副本超出登记面，属同一口径多处漂移）；测试：`test_bootstrap_gate_and_status_next` 的交接文案断言。
+
+### 2026-12-08 追加十一（第六轮盲走：验证环境不被自己污染、spec 口径三处对齐）
+
+- **验证命令的环境**：wf 入口为转交会写 `WF_PROJECT_ROOT`/`WF_BOOTSTRAP`/`WF_HOST_ENVELOPE`，
+  Check 与开工验证的 `subprocess.run` 原样继承——一个按 `WF_` 前缀列举环境变量的被验证程序
+  会被 wf 自己的实现变量污染（2026-12-08 盲走连错两轮才定位）。两处执行改为**清理 `WF_*` 前缀**
+  后再跑（用户要断言的变量由它自己 set，或走声明的 `input_refs`）。
+- **`spec --matched` 的"无命中"分支**：与 `task-flow`/开工口径对齐——**无通配段且无命中**时
+  返回 `deferred=no-match`（开工/Check 会按同一判据自动登记 `none`），不再要求先跑
+  `task-curate --none`；只有通配段才有 `deferred=wildcard`。
+- **机读块解析错误**补一条成因提示：JSON 字符串里出现三反引号会把块提前截断
+  （三轮盲走都撞过），错误里直接给 `chr(96)*3` 的写法。
+
+### 2026-12-08 追加十二（第六轮盲审 6 项：读规则可见、人签清单写准、幂等与归属措辞）
+
+- **P1 「规则读全」是空的机制**：契约写「具体路径命中未读全 → 开工阻断」，实现里 `not read in this session`
+  被 `continue` 掉（注释自称"是指引不是闸门"），且开工的自动策展让 Check 直接跳过这些路径的读回执核对，
+  于是"命中了但从未读"在任何出口都不可见，`spec_review.evidence` 恒为 `[]`。按设计稿 §1.1 判据统一为
+  **事实 + 指引**：开工 `facts.spec.unread`、Check `spec.review.unread` 列出"命中但本会话未读全"的规则
+  （不阻断），门禁只保留可稳定核实的三类——正文被预算截断、元数据不可解析、留痕版本与当前文件不符；
+  同时删掉 `_not_read` 的不可达出口分支。同步改设计稿 §6.2 的"读取留痕"作用面、`:304`、task-flow、quick-reference。
+- **P2 §1.1 人签清单与实现不一致**：「规划批准（含复杂度与 TDD 取值）」被读成"每个任务都要人签复杂度/TDD"。
+  按实现写准：复杂分级要人确认或显式改判（含降级），轻量按机器提议随批准一并确认（`confirmed_source=proposed`+提示），
+  TDD 未写按项目缺省（`tdd_source=project-default`）不单独要签。
+- **P3 `task-new` 幂等承诺过度**：设计稿写"以 kind+title+template(+--request-id) 幂等"，实现只有显式
+  `--request-id` 才幂等。改文档为实际条件（裸调用每次新建，同名只在途时回显 `same_title_in_flight`）。
+- **P4 重叠路径的归属措辞**：归档草稿在 `shared_paths` 非空时仍写"人的原改动会一并提交"——实际可能是
+  另一个会话未完成的 WIP。改为按来源分档：有共享路径时说"可能含另一个会话尚未完成的工作，逐条确认归属"。
+- **P5 `status` 缺 `last_object` 键**：只在有提示时才写该键，读 §1.3 的人会以为漏字段。改为**总是投影**
+  （无提示时 `null`）。
+- **P6 §1.1 读法标注残留**：仍把"确认记录"当现行禁令，而本机确认记录 2026-12-05 已移除。改为只约束
+  `~/.wf/config.json` 的值。
+- **附带（盲审登记项）**：`stop --preview` 的 `uncommitted` 原是全工作区清单（6 个在途任务时列出 20+ 条
+  别人的记录），改为只列本任务处置面（e/a/c/d 桶），其余给 `uncommitted_other.count` 与一句"不要替它们处置"。
+
+### 2026-12-08 追加十三（第七轮盲审 9 项：策展门禁降为事实、直批分级来源、文档回扫）
+
+- **F1/F2 策展门禁的消费点不成立**：`missing_curation` 原会阻断 Check，但机制核不了"读没读"——
+  一条不读正文的 `task-curate` 就能解除它；并行时别的会话写进本任务 glob 面内的文件也会替它触发阻断
+  （`object_paths` = 面内全部未提交路径，不区分写者）。按 §1.1 判据改为**事实 + 提示**
+  （`facts.spec.missing_curation` + 一条 warning），阻断只留**元数据不可解析**（可稳定核实的坏事实）。
+  读取与"规则适不适用"仍是 AI 的判断，机制只把清单摆出来。
+- **F3 直批把机器提议记成人的决定**：`task-approve --approve` 会把草稿骨架里预填的
+  `plan.complexity` 一起转录成 `source=human:*` 的决定，于是"人只说了批准"被记成"人选了 light"。
+  改为：直批时（且未给 `--complexity`）剥掉该字段 → 记录 `confirmed_source=proposed` 并回提示；
+  人真要定分级就显式给值或走草稿路径。
+- **F4 §1.1「主动触发」措辞**：原句「机制不核调用者是不是人」与宿主 skill 的
+  `disable-model-invocation` 并存易被读成矛盾。写清分层：**调用权由宿主 skill 声明约束**，
+  **CLI 机制只核记录形制**，两者不互相替代。
+- **F5 退役批次未同批回扫**：10 个 skill 的"纪律"行仍写"身份只经信封或宿主映射通道"（现行是
+  "对象由显式 `--task`/`--run` 给出，旧信封只被 `review-context` 消费"）；`wf-repair-loop` 仍把
+  `implementer_overlap` 列进 `blocked`（实际只进 advisory）；`wf-review-action` 的"复核人不得等于
+  提出者"缺主会话例外。三处同批改。
+- **F6 坏 frontmatter 静默**：元数据不可解析且规则不在交付路径时，Check 原样 pass 且只在
+  `facts.spec.unparsed` 深处。保持"不阻断"（无法判断它是否适用），但把 unparsed 提升为 Check 的
+  warning 事实，避免"写错 frontmatter 即免检"变成静默。
+- **F7 收工两次人签**：`/wf-finish` 的人工调用与 `archive --quote` 是同一次确认的两种载体，
+  不是两次独立签署——`wf-finish` 正文写清"这次调用给的原话就是 archive 的 --quote"。
+- **F8/F9**：多值旗标逗号分隔写进 `quick-reference` 的规则加载行；开工行"人调用（或授权内）"
+  改为"AI 在授权内推进（规划已批准）"，不再制造"开工要人敲"的错觉。
+- 另：本批曾试把目标项目的 `__pycache__` 纳入托管忽略段，但 2026-12-05 已裁定托管段**只覆盖
+  `.wf/` 内**派生文件——按既有契约回退，改在盲走记录里登记为环境级边界（本机靠全局 gitignore 干净）。
+
+### 2026-12-08 追加十四（第七轮批的验证面收口）
+
+- 两条套件原先锁的是"命中未策展 → `WF_SPEC_INCOMPLETE`"（R46 对照、R7/R15 的 R13），
+  与追加十三的"改为事实"冲突。按新契约改断言：**仍要核事实**——`facts.spec.missing_curation`
+  含该规则（R13）、`matched` 含规则且 `path_problems` 非空（R46 单条非法），不再核错误码。
+  这不是放松验证：被核的事实恰好是设计稿承诺的"让遗漏可见"。
+
+### 2026-12-08 追加十五（第八轮盲审 10 项：最小报告、覆盖合成、规则静默、占用出口）
+
+- **P1 最小报告格式三处不一致**：skill/help 教的是"一行 `<!-- wf-review:v1 ... -->` 头"，而机制真正接受的是
+  `review-context --minimal` 生成的骨架（`wf-review-agent:v1` + `wf-review-report:v1` + JSON 块）。
+  按实际骨架改写 `wf-review`、`wf-review-action`、`help review-context` 三处，并写明"写完把
+  `status=in-progress` 改成 `status=done`"。
+- **P2 规则静默失效**：`spec --matched` 的"相关性"过滤拿**规则文件路径**去比触碰面（方向反了——规则与任务
+  通过规则声明的 `paths` 关联），于是元数据坏掉的规则被丢掉、报"本任务无相关规则"。改为：不可解析条目
+  **一律回显并拒绝**（列出文件 + 常见成因 `author` 只接受 `human|ai`），已匹配规则的正文输出不受影响。
+- **P3 轻量任务的双轴没有执行面**：`task.check-passed` 文档写"固定五步（含双轴内部审查）"，实现里轻量可省略
+  且记 `not_required`。按实现登记进 §1.1 的**已登记例外**（与"无知识提议自动 no-update"同性质），
+  不再留两套口径。
+- **P4 最小报告的五轴覆盖由机制合成 pass**：`normalize_minimal_report` 与 `wf-main-min-v1` 的
+  `setdefault(axes=pass)` 把"审查覆盖了哪些轴"变成机制常量——`uncovered` 永远为空、覆盖缺口的人签
+  `--gap-acceptance` 不可达。改为**未声明即 `uncovered`**（不贡献覆盖），由主会话补证或人签接受缺口。
+- **P5 交付为空时出口全指错方向**：另一任务保留的 WIP 会把路径分到 d 档，本任务 `work_satisfied_fact`
+  报"没有交付物"，出口却是"实施/复用/归属/收窄"。改为先点名 `blocked_by_retained_wip`，第一条出口是
+  "由该任务处置或人裁归属"。
+- **P6 `review-import` 两条显式导入的报错都在劝错动作**：缺 `--slot` 时 `prohibited_repairs` 写"重新发起"、
+  `--report` 指向槽位外时不给可行路径。两处改为"省掉 `--report` 走发现模式（推荐）"。
+- **P7 help 里 12 处"写文件核会话绑定"**：绑定早已不是写权限，落草稿只核路径边界与 `--force`。同批改写。
+- **P8 reviewer 入口没写 `--as` 必填**：`wf-review` 的步骤 1 补可执行命令形态。
+- **P9/P10 口径残留**：`task-flow` 的"元数据不可解析 → WF_SPEC_INCOMPLETE"在 Check 侧不成立（改为事实 +
+  说明 `spec --matched` 才拒）；`states.json` 的 `archived` next 仍提 `bind`（改为"只是提示"）。
+- 同批（盲走摩擦）：`task-start` 的 facts 增 `repo_rules_hits`（K6⑤ 提前可见，别到 archive 才发现）；
+  `quick-reference` 的实施行与检查行补"机读加 `--json`"。
+
+### 2026-12-08 追加十六（第九轮盲审 7 项：覆盖交回语义判断、开工事实、status/ready 不替调用者判断）
+
+- **P1 推荐的最小审查路径必然被拒**：上一批把"未声明轴"改成 `uncovered` 后，最小报告（没有 axes）会命中
+  `no_coverage` / `all_uncovered` 两条硬拒——复杂任务反而走不通。按判据把**覆盖交回语义判断**：
+  两条硬拒删除，未声明轴一律走覆盖缺口通道（主会话补证，或人签 `--gap-acceptance`）；两份最小骨架
+  （`wf-review --minimal` 与 `wf-main-min-v1`）增加 `axes` 占位（空 = 未覆盖），让"要主张覆盖"可发现、可填；
+  设计稿 §6.5 的两句自相矛盾（"不再要求覆盖并集" vs "缺口要人接受"）同批收口。
+- **P2 直收工路径的 `touch_overlap` 在提交后才出现**：`--commit-delivery` 先提交再回显相交事实，
+  与"提交前确认"的承诺相反。该路径不阻断（设计稿如此），但把出口文案改成事实描述，并在
+  `control-flow` 写明"要看提交前的相交事实用 `--draft`"。
+- **P3 开工看不到 `spec.unread`**：`spec_loaded_fact` 在 complete 分支丢了 `unread`。
+  补上（开工 facts 带 `spec.unread`，不阻断），与 task-flow/quick-reference 的承诺一致。
+- **P4 `status` 把同伴的正常在途交付报成 workspace blocked**：只有 `registered=true`（对方 `stop --keep`
+  留下的保留 WIP）才配 `blocked`；其他在途交付降为 `peer_wip` 事实 + 一句"不是本任务的阻断"。
+- **P5 `ready` 在多候选中替调用者挑一个**：改为"唯一在途任务才点名"，多候选只列清单；有 `last_object`
+  提示时优先提它（与 §1.3"读命令不替调用者选择"一致）。
+- **P6 设计稿仍留"固定绑定/默认指针"旧模型**：environment frontmatter、§2.1、开工门禁、§5.4 四处改准。
+- **P7 索引表登记了已退役契约**：`主会话复核` 一行仍写"五轴/依据/来源/逐报告"，`项目标识` 行仍写
+  "确认记录按标识匹配"，`试点期抽样` 行仍写 sampling 写者——按现行契约改准并刷新索引摘要。
+- **次要**：`review-launch` 的 `paste_text` 补"用 `--as` 且两槽位不同署名"（否则第二个会话撞占位）；
+  `WF_RECORD_INVALID` 的 `prohibited_repairs` 去掉只适用于建对象的"不覆盖同名任务"。
+
+### 2026-12-08 追加十七（第十轮盲审 10 项：骨架与校验器对齐、出口只给存在的路、preview 不灌全文）
+
+- **P1-1 主会话复核骨架被自己的校验器拒**：`--main-review-draft` 给 `axes` 占位（空结论），
+  校验器却把空串当"非法结论"报 5 条 blocking。改为**空结论 = 该轴未声明**（跳过校验，按未覆盖处理），
+  骨架与校验器同一口径。
+- **P1-2 覆盖缺口接受文件缺 `task` 必被拒**：文档/help/出口三处都没写该字段，校验器却要求匹配。
+  改为**可省略**（命令已用 `--task` 指定对象，机制按绑定字段填），help 同步注明。
+- **P1-3 `review-import --report` 的显式路径在标准流程下不存在**：reviewer 写的是
+  `round-<n>/review-<agent>.md`，而校验只认槽位子目录。改为**文件名与该槽位 agent 对应即接受**，
+  出口保留"省掉 `--report` 走发现模式"这条推荐。
+- **P1-4 外发阻断的出口自相矛盾**：同一条 exits 里既写"改用不外发的审阅方式"，又写"没有免确认路径"。
+  删掉不存在的那条，改为"审查环境确实不可用 → `review-decide --unavailable` 留痕 + 暂停/异常归档"。
+- **P2-1 `baseline-apply --preview` 灌整份正文**（实测 112KB → 322KB，中文转义再翻倍）：
+  `files[]` 改为 `digest` + `content_preview`（前 400 字）+ `content_bytes`；正文仍在工作树，apply 按工作树重算。
+- **P2-2 `paste_text` 里漏出 Python dict repr**（`槽位 {'slot': 's1'}`）：取 `slot` 字段。
+- **P2-3/P2-4/P2-5/P2-6 文案**：`spec --files` 的分隔符口径统一为"逗号/分号/换行，不接受空格分词"；
+  `--finalize` 补轻量豁免；`wf-review` 的 `agent` 改"就是 `--as` 传的名字"；
+  `wf-review-action` 的主会话复核改为"主张覆盖的轴才填"，与最小形态一致。
+- 同批（盲走摩擦）：`task-approve --approve --complexity <light|complex>` 直接记成人选定的分级
+  （不必为定分级再走一趟草稿）；`quick-reference` 补"验证命令先手动跑一遍再写进 PRD"
+  （`discover -s tests` 需要 `tests/__init__.py` 这类前提最容易漏）、`--seen-digest` 带 `sha256:` 前缀、
+  并行时只跑自己的测试文件。
+
+### 2026-12-08 追加十八（第十一轮盲审 11 项：人签面要含相交路径、出口给最轻一条、码义对齐）
+
+- **P1 人签摘要不含"与另一在途任务相交的路径"**：`shared_paths` 只在 facts 与提交后的结果里，
+  人在签收工摘要时看不到"这次提交会把另一个会话未完成的工作一起提交"。`archive_draft_summary()`
+  增加一行 `⚠ 与另一在途任务相交的路径`（逐条列出 + 一句"确认这些改动确属本任务再签"）。
+- **P2 通配面撞上别人保留 WIP 时缺最轻出口**：`WF_SCOPE_UNRESOLVED` 的 exits 全是"让对方处置/人裁/暂停"，
+  实测可用的 `--workspace-exclusion`（带 `owner_task`）不在其中。补上，并写明"这是最轻的出口"。
+- **P3 `blocked_by_retained_wip` 不看本任务触碰面**：会把全项目别人的保留 WIP 都列出来，AI 会去动无关对象。
+  改为只保留与本任务批准触碰面相交的占用。
+- **P4 交付集合为空时的出口不可执行**：`--commit-delivery` 报"把当前交付路径交人确认"，而当前交付是空集。
+  改为在 `facts.exits` 给出 `--include-preexisting` 与 `--draft`（草稿有 `preexisting_suggested_entry`）。
+- **P5/P6 设计稿两处口径残留**：最终门禁仍写"命中 spec 已读当前内容"（现行是事实）；
+  §4.3 的"双轴不减少"未指向 §1.1 已登记例外。同批改准；索引「读取留痕」补 §6.5 消费点。
+- **P7 README 资产数**：写"7 份流程文档"，实际 8 份（多 `control-flow.md`）；只有 `task-flow.md` 带 `[required]`。
+- **P8 `spec_uncurated` 只算不用**：按 §1.1 判据句它本不该留在机制里；改为给它真消费点——
+  `status` 在有规则而本任务零策展时回一条 `spec_uncurated_hint`（判适不适用、相关的读全、不相关的 `--curate --none`）。
+- **P10 `review-import` 未定稿报告用错码**：`WF_PATH_INVALID/staging_evicted` → `WF_ACTION_INCOMPLETE/report not finalized`。
+- **P11 主会话复核 `sources` 缺取值域提示**：报错补"填 `main` 或本轮槽位名；不想主张就留空"。
+
+### 2026-12-08 追加十九（第十二轮盲审 9 项：自审不是不可用、互斥上写入路径、快通道可独立用）
+
+- **P1 自审被写成"审查不可用"**：`review-flow`/`wf-review`/`quick-reference` 三处仍写"只能自审 →
+  `--unavailable` → 暂停/异常归档"，与 2026-12-08 人裁（独立性只作 advisory）冲突。改为"照常审"，
+  `--unavailable` 只用于"一个 reviewer CLI 都起不来"。
+- **P2 Trellis 互斥只在 `enable` 里**：设计稿要求阻断，但 `enable` 不是写命令前置，于是 Trellis 项目里
+  能直接跑 wf。改为在 `task-start` 的 facts 里给 `trellis_conflict`（目录 + `AGENTS.md`/`CLAUDE.md` 托管块）
+  + 一句"不要两套流程并用"；设计稿同步登记为"事实 + 提示"的例外（硬阻断会误伤已接入项目）。
+- **P3 自举固定产物到 Check 才暴露**：`task-new` 的 next 直接点名 `initialize/bootstrap` 必须写进
+  `touch_paths` 的五个路径，不必等到 Check 才被打回重批。
+- **P4 knowledge/maintenance 两份文档把 control 记录标成 "required 步骤"**：改成"门禁（required）"列出
+  `task.spec-loaded` / `task.knowledge-disposed`，并把原有的 control 条目归到"控制记录"下。
+- **P5 直批/直收工的"快通道"永远要多跑一次 draft**：`status` 的 task facts 增加 `prd_digest`
+  （= `--draft` 的 `object_digest`）与 `delivery.path_list`（不只是计数），两条快通道可独立使用。
+- **P6 PRD 机读块的 `contract_changes` 被静默忽略**（fail-open，契约变更漏审）：`_complexity_proposal`
+  也读块内声明，按复杂处理。
+- **P7 收工摘要把 `tdd=false` 渲染成"未记录"**：改为"关（来源 project-default）"这类明确取值。
+- **P8 外发拦截文案称"唯一放行通道"**：与 `--export-ok` 一次性确认并存，改为"二选一"。
+- **P9 §1.1 的"六处同批对齐"含 `states.json` 一项不实**：改为五处，并写明 `states.json` 只写下一步。
+
+### 2026-12-08 追加二十（第十三轮盲审 7 项：骨架补 sources、准备记录归属写准、码表文案收敛）
+
+- **P1 主会话复核骨架缺 `sources`**：校验器要求 pass/fail 轴至少一个来源，骨架只给 `conclusion`/`basis`，
+  照骨架填必被 5 条 blocking 拒。两份最小骨架（`review-context --minimal` 与 `wf-main-min-v1`）的轴占位补 `sources: []`。
+- **P2 `task-abandon` 在项目锁内提交**：实测 8s pre-commit hook 下 abandon 期间并发写命令 5s 后
+  `WF_WRITER_BUSY`（archive 同场景不受影响）。它与 `run terminate` 共用 `_apply_abandon`，拆锁要同批改实例路径 →
+  **登记为已知例外**（设计稿 §1.1 与 control-flow 各写一处 + 代价），列入待办；不在本轮擅自重构。
+- **P3 准备记录"按会话隔离"不成立**：落点是 `.wf/preparations/<定义 id>.json` 单槽，后一次 prepare 覆盖前一次的人签授权。
+  文档改准（`wf-start`、`instance-flow`）：按定义 id 归属，并行实例各用不同定义 id。
+- **P4 `review-launch` 的粘贴文本教"两个槽位用不同署名"**，与 `wf-review`"不要用 `--as` 换名冒充"矛盾。
+  改为"用你真实的 CLI 名，不要换名冒充"。
+- **P5 码表固定文案不收敛**：`WF_REVIEW_INVALID` 的 exit 与 `WF_CAPABILITY_UNAVAILABLE` 的 `prohibited_repairs`
+  改成按 facts 走（形状错误改字段 / 缺基线补自举）。
+- **P6 实现稿仍把写权/代次写成门禁**：`require_held` 只返回诊断视图，改准；`help definition` 的"准备代次"改为"准备范围"。
+- **P7 `definition prepare`/`run create` 的位置报 `scope=maintenance`**：改为 `project`（维护面另有定义）。

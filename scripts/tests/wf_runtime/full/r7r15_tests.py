@@ -325,8 +325,12 @@ rc, payload, _ = wf(["spec-update", "--task", task13, "--changes", wfdrive.temp(
 open(os.path.join(F, "src/r13.txt"), "w").write("r13\n")
 rc, payload, _ = wf(["task-check", "--task", task13, "--review-notes", notes("sess-T13", task13), "--json"],
                     {"generation": gen13}, "sess-T13")
-rec("R13 漏策展的命中被阻断", "WF_SPEC_INCOMPLETE", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SPEC_INCOMPLETE")
+# 2026-12-08：命中未策展/未读改为事实（不再阻断），但仍必须在 facts 里可见。
+_r13_spec = (((payload or {}).get("facts") or {}).get("spec") or {})
+rec("R13 漏策展的命中进 missing_curation 事实", "WF_OK 且 missing_curation 含 src.md",
+    f"{(payload or {}).get('code')} missing_curation={_r13_spec.get('missing_curation')}",
+    (payload or {}).get("code") == "WF_OK"
+    and ".wf/spec/rules/src.md" in (_r13_spec.get("missing_curation") or []))
 wf(["task-curate", "--task", task13, "--spec", ".wf/spec/rules/src.md", "--purpose", "src 规范", "--json"],
    {"generation": gen13}, "sess-T13")
 wf(["spec", "--file", ".wf/spec/rules/src.md", "--json"], {"generation": gen13}, "sess-T13")

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""F5-6／R50-04（2026-12-06 收敛）：实例标识只作会话事实，不再阻断写入。
+"""F5-6／R50-04（2026-12-06 收敛，2026-12-08 对齐）：对象标识只作定位事实，不是写入许可。
 
-缺陷形态：把实例标识重新当成写权限，导致同一会话的不同实例/压缩后恢复被误拒。
-green 面：实例标识不符仍可推进；red 面：注入后写入口重新阻断即失败。
+缺陷形态：把「绑定/实例标识」重新当成写权限——没有持久绑定、或标识与记录不符时就拒绝写入，
+导致同一会话换个入口（或压缩后恢复）被误拒。
+green 面：显式对象的写入不需要持久绑定；red 面：注入「写入必须先有绑定文件」后目标断言变红。
+
+（2026-12-08：原注入点 `write_scope` 的实例标识分支已随「实例标识不作写权限」退役，
+注入改为模拟同一缺陷族的当前可复现形态：写入口要求持久绑定文件存在。）
 """
 import json
 import os
@@ -17,21 +21,21 @@ def check():
     root, _lib, _payload = H.stage()
     project = H.deploy(root)
     if os.environ.get("WF_REPRO_INJECT") == "1":
-        # 注入形态要模拟**旧缺陷**：实例标识不符时按 WF_BINDING_MISMATCH 拒绝写入，
-        # 而不是让整个写入口崩溃（内部错误会被判成前置失败，证不到目标断言）。
+        # 注入形态要模拟**旧缺陷**：写入要求「本会话已有持久绑定文件」，否则按
+        # WF_BINDING_MISMATCH 拒绝——而不是让整个写入口崩溃（内部错误会被判成前置失败，
+        # 证不到目标断言）。
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"),
-                "def write_scope(ctx, task_id):",
-                "def write_scope(ctx, task_id):\n"
+                "def cmd_task_resume(ctx, args):",
+                "def cmd_task_resume(ctx, args):\n"
+                "    import os as _os\n"
                 "    from . import session as _session_mod\n"
-                "    _bound = _session_mod.load_binding(ctx.root, ctx.key()) or {}\n"
-                "    _given = (ctx.session() or {}).get(\"instance_id\")\n"
-                "    if _given and _bound.get(\"instance_id\") and _given != _bound.get(\"instance_id\"):\n"
-                "        raise TaskError(\"WF_BINDING_MISMATCH\", {\"reason\": \"injected instance mismatch\"})\n")
+                "    if not _os.path.isfile(_session_mod.binding_path(ctx.root, ctx.key())):\n"
+                "        raise TaskError(\"WF_BINDING_MISMATCH\",\n"
+                "                        {\"reason\": \"injected: write requires a persisted binding\"})\n")
     task_id, _task_dir = F.build_task(project, root)
     before = H.generation(project)
     rc, payload = H.cli(project, ["task-resume", "--task", task_id, "--json"],
-                        sid="sess-R", inputs={"generation": before},
-                        instance_id="f" * 32)
+                        sid="sess-R", inputs={"generation": before})
     H.require_business_code(payload, rc)
     after = H.generation(project)
 

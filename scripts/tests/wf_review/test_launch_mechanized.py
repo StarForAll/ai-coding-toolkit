@@ -318,7 +318,8 @@ class MechanizedLaunchTest(LaunchHarness):
         result = self.launch()
         facts = result["facts"]
         self.assertEqual(facts["round"], 1)
-        self.assertEqual(len(facts["temp_paths"]), 2)
+        # 2026-12-08：默认份数改为 1（独立性交人）；要两份在 launch-request 里声明。
+        self.assertEqual(len(facts["temp_paths"]), 1)
         self.assertFalse(facts["scope"]["narrowed"])
         self.assertEqual(facts["scope"]["selected"], facts["scope"]["total"])
         request = json.loads((Path(facts["temp_paths"][0]) / "request.json").read_text(encoding="utf-8"))

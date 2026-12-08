@@ -28,9 +28,11 @@ def check():
     project = H.deploy(root)
     if os.environ.get("WF_REPRO_INJECT") == "1":
         # 注入：把 stop_work 的锁去掉（模拟"锁外核验 + 锁内写回"）
+        # 注入：把 stop 的取锁换成空上下文（模拟"锁外核验 + 锁内写回"）
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"),
-                'with lock.acquire(ctx.root, holder_hint="stop"):',
-                'with __import__("contextlib").nullcontext():  # 注入：stop 不取锁')
+                '    stop_lock = lock.acquire(ctx.root, holder_hint="stop")',
+                '    stop_lock = __import__("types").SimpleNamespace(release=lambda: None)'
+                '  # 注入：stop 不取锁')
     sid = "sess-S1"
     task_id, task_dir = F.build_task(project, root, "stop 锁", sid=sid)
     keep = os.path.join(root, "keep.json")

@@ -37,11 +37,15 @@ user-invoked: true
    `repair_scope` 的读法见 `wf-repair-loop`；`unverifiable` 未放行时按 `wf-review-accept-unknown`
    找人裁（先呈现事实、再由人写 quote）。不要用 `archive` 试探（完整理由见 `wf-repair-loop`「不要试归档探路」）；
    本 skill 只呈现事实，不宣告结论。
-1. **先跑 `archive --draft --out <任务目录内的草稿文件>`，把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**实际提交路径**/开工前已存在路径/验证输入缺口/K6 缺确认/审查独立性提示/归档前缺项/spec 过期/未核实建议/记录 ignore。你只补两类东西：
+0. **这次调用本身不是额外的一次人签**：`/wf-finish` 是人把收工决定交给你这一步；随后 `archive` 要的
+   `--quote` 就是人刚才这句话，`--source human:<来源>` 是同一个来源——不要为了"再签一次"让人重复确认。
+1. **先跑 `archive --draft --out .wf/.runtime/drafts/<task-id>/finish.json`（草稿落点纪律见 `wf-continue`「证据文件纪律」：决定草稿按对象隔离、不入库），把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**实际提交路径**/开工前已存在路径/验证输入缺口/K6 缺确认/审查独立性提示/归档前缺项/spec 过期/未核实建议/记录 ignore。你只补两类东西：
    - 需要人判断的一句话：影响面、规模、缺口、未核实项（见上节四件事）；
    - `facts.summary` 没覆盖、但人必须知道的残余风险（例如 `deferred_suggestions` 的逐条 round/slot/finding_id 与你的接受/拒绝建议）。
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。
-2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --draft --from-draft <刚才展示的草稿文件> --quote <人的原话> --source human:<来源>`——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 仍会被逐项拒绝，不替人作决定。若工作区在展示后又变了，入口会按那份旧草稿提交并在回显里如实报告，不会用新清单冒用人的授权。
+2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件> --quote <人的原话> --source human:<来源>`
+（`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO（含 `subject` 里的"已了解结果与未核实项"占位）会被逐项拒绝，不替人作决定——
+那句话必须是人写的。若工作区在展示后又变了，入口会按那份旧草稿提交并在回显里如实报告，不会用新清单冒用人的授权。
    `--source` 是必填；`--quote` 是人的原话，不是 AI 代写。
    高频路径也可直接 `archive --commit-delivery --quote <原话> --source human:<来源> --seen-paths <人看过的路径>`（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
    决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。
@@ -57,9 +61,11 @@ user-invoked: true
 
 - `WF_COMMIT_NOT_AUTHORIZED`：等人处理，不自行提交。
 - `WF_SCOPE_UNRESOLVED`：按入口 `facts.exits` 逐路径处置；范围类可回 Plan 补声明重批，归属争抢（d 档）回 Plan 无效——须由该路径的负责会话/人有登记的任务处置其 WIP 后重扫。`WF_WORKSPACE_UNRESOLVED`：按入口 `facts.exits` 分来源处置——其他对象的保留 WIP 只作报告事实，不构成阻断（2026-12-04 人裁）。记录处置只作事实；出口以入口回显为准。
-- `WF_REVIEW_INVALID` / `WF_SEMANTIC_DECISION`：按 `facts` 判断来源——复杂任务缺真实审查/主会话复核不合规、
-  知识处置缺失、复盘未覆盖触发事实等都会用这两个码；先按 facts 补齐对应项（审查 CLI 与实施 CLI 重叠时换一个
-  不同的 agent/CLI 重发审查），审查环境确不可用才按异常退出处置（不降级归档）。
+- `WF_REVIEW_INVALID` / `WF_SEMANTIC_DECISION`：按 `facts` 判断来源——复杂任务缺真实审查/主会话复核缺失或
+  不合规、报告自述与槽位声明冲突、知识处置缺失、复盘未覆盖触发事实等都会用这两个码；先按 facts 补齐对应项。
+  **人数不足、审查署名与实施 CLI 相同、同一 CLI 占两个槽位都不是拒绝理由**（2026-12-08：独立性由人把握，
+  机制只核报告有效性）——这些只进 `facts.advisory`，不需要为此再拉一轮 reviewer。审查环境确不可用
+  （一个 reviewer 都起不来）才按异常退出处置（不降级归档）。
 
 ## 工作习惯
 

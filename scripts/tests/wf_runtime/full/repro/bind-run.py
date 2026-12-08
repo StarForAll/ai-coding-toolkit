@@ -22,9 +22,8 @@ FIRST = "sess-BR1"
 SECOND = "sess-BR2"
 MARKER = "<!-- wf-definition:v1 -->"
 
-FROM = '''    run = runs_mod.load_run(ctx.root, target) or {}
-    return (run.get("cursor") or {}).get("task_id")'''
-TO = '''    return None  # 注入：实例绑定不带当前任务'''
+FROM = '            current_task=task["id"],'
+TO = '            current_task=None,  # 注入：实例侧车不带当前任务'
 
 STEP = {
     "id": "change", "type": "task", "title": "实施变更", "task_kind": "ordinary",
@@ -72,7 +71,7 @@ def check():
     project = H.deploy(root)
     H.ensure_project_config(project)
     if os.environ.get("WF_REPRO_INJECT") == "1":
-        H.patch(os.path.join(project, ".wf/lib/wflib/cli.py"), FROM, TO)
+        H.patch(os.path.join(project, ".wf/lib/wflib/runs.py"), FROM, TO)
 
     text = _definition()
     os.makedirs(os.path.join(project, ".wf/user-workflows"), exist_ok=True)

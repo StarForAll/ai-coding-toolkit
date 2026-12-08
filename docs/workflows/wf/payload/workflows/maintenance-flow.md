@@ -6,7 +6,7 @@
 > 有自含单文件入口（`.wf/bin/repair.py`、`.wf/bin/uninstall.py`），系统命令卸载后仍可直接运行。
 > 这里说的都是维护动作——日常控制流走 `.wf/bin/wf.py`，不依赖系统命令。
 
-## required 步骤
+## 控制记录（control：维护面的留痕，缺了不阻断写入；本流程没有 required 门禁）
 
 ### control.asset.apply [record · repeatable]
 

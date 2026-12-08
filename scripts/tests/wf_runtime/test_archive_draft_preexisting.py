@@ -75,7 +75,10 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
 
     def test_from_draft_can_include_the_suggested_entry(self):
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
-        entries = list(draft["entries"]) + [draft["preexisting_suggested_entry"]]
+        entries = [dict(item, subject=(item.get("subject") or "").replace(
+            "TODO（人写：已了解结果与未核实项）", "已了解结果与未核实项：无")
+            if item.get("choice") == "finish" else item.get("subject"))
+            for item in draft["entries"]] + [draft["preexisting_suggested_entry"]]
         path = self.root / "draft.json"
         path.write_text(json.dumps({"facts": {"draft": entries}}), encoding="utf-8")
         from wflib import cli
