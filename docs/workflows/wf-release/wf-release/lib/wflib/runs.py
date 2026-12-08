@@ -1401,7 +1401,7 @@ def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, min
                                "released": released, "held_scope": cross_scope,
                                "retained": retained,
                                "exits": (["本会话还持着别的准备记录：结束那一份定义，或新开宿主聊天/终端后继续准备"
-                                          "（宿主标识下 `enable --new-session` 会被拒）"]
+                                          "（换对象用 `task-new`/`bind`：本记录组未持久化前不要换对象重做）"]
                                          if cross_scope else [])})
 
 
@@ -1547,15 +1547,15 @@ def prepare(ctx, args):
             # 都违反一条。这里返回 WF_OK + draft_only，问题清单仍是 facts。
             return codes.result(
                 "WF_OK", object={"id": workflow_id},
-                position_=codes.position(scope="maintenance"),
+                position_=codes.position(scope="project"),
                 next_="定义文件还不存在：按 validation.problems 起草后重跑 prepare；准备记录已保留为草稿",
                 facts=dict(facts, ok=False, draft_only=True))
         raise DefinitionError("WF_DEFINITION_INVALID",
                               dict(facts, reason="preparation kept as draft; static validation failed"),
                               next_="按 validation.problems 修正后重跑 validate/prepare")
     return codes.result("WF_OK", object={"id": workflow_id},
-                        position_=codes.position(scope="maintenance"),
-                        next_="准备代次已固定：下一步 run create",
+                        position_=codes.position(scope="project"),
+                        next_="准备范围已固定：下一步 run create（不需要写权/代次）",
                         facts=dict(facts, ok=True))
 
 
@@ -3846,7 +3846,7 @@ def _persist_failure(run_id, op, outcome):
          "uncovered": list(outcome.get("uncovered") or []),
          "exits": [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
                    "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
-                   "不要用 `enable --new-session`：persist_pending 期间记录组还没入库，"
+                   "不要在这时换对象（`task-new`/`bind`）：persist_pending 期间记录组还没入库，"
                    "换身份会看不到未提交记录"]},
         next_=f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交",
     )
@@ -3929,8 +3929,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
         object={"id": run_id},
         position_=codes.position(scope="run", action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_=("实例已结束并持久化；同边界可直接 `task-new`/`bind` 选择下一对象（旧绑定留档），"
-               "需要新会话身份才 `wf enable --new-session`"
+        next_=("实例已结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
                if persisted and (write_release or {}).get("released")
                else "实例已结束并持久化；按 write_release 事实选择下一对象"
                if persisted
@@ -4207,8 +4206,7 @@ def finish(ctx, args):
     outcome, write_release, run = _commit_run_records(ctx, run, run_id, decisions, "finish")
     persisted = outcome["persisted"]
     commit_result = outcome["commit"]
-    next_ = ("实例已正常结束并持久化；同边界可直接 `task-new`/`bind` 选择下一对象（旧绑定留档），"
-             "需要新会话身份才 `wf enable --new-session`"
+    next_ = ("实例已正常结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
              if persisted and (write_release or {}).get("released")
              else "实例已正常结束并持久化；按 write_release 事实选择下一对象"
              if persisted
@@ -4640,7 +4638,7 @@ def terminate(ctx, args):
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.terminate step postcondition missing", "steps": stale},
-                              next_="持写权重入 run terminate（已归档任务不重复放弃）")
+                              next_="带 `--run <id>` 重入 run terminate（已归档任务不重复放弃；不需要写权）")
     return codes.result(
         "WF_OK",
         object={"id": run_id},

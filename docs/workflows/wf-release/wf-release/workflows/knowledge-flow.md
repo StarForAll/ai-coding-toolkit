@@ -3,7 +3,14 @@
 > 本地 spec 的准入、策展、读取、变更与统计。默认路径不依赖外部 MCP、索引服务或知识图谱；
 > 全部操作在项目内以文件与只读 Git 事实完成。
 
-## required 步骤
+## 门禁（required，定义在 `gates.py`）
+
+- `task.spec-loaded`（required · repeatable，due=before_execute）：批准触碰面命中的规则必须先读全/策展；
+  元数据不可解析或正文被截断才阻断，**"命中但未读"只作事实**（`facts.spec.unread`）。
+- `task.knowledge-disposed`（required · once，due=before_archive）：收工前必须有知识处置；
+  无知识提议时入口自动写 `no-update`（已登记例外）。
+
+## 控制记录（control，缺了不阻断写入）
 
 ### control.spec.update [record · repeatable]
 

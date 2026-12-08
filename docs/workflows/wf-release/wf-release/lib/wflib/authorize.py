@@ -200,9 +200,12 @@ def export_scope_problems(task_dir, task_id, materials):
     if payload is None:
         return [{"reason": "本次审查要把材料外发，但缺外发动作的确认（K6 第 3 类）",
                  "missing_action": "export",
+                 # 出口只给**存在**的路径（2026-12-08 盲审 P1-4：此前还写"改用不外发的审阅方式"，
+                 # 但 review-context 必须由 review-launch 产出，没有免确认的同机审阅路径）。
                  "exits": ["人执行 `wf authorize record --task <id> --file <决定.json>`，"
                            "文件里写一条 choice=export 的确认（task + materials + 人 + quote）后重跑",
-                           "改用不外发的审阅方式（例如同机只读审阅）"]}]
+                           "审查环境确实不可用时：按 `review-decide --unavailable` 留痕，"
+                           "复杂任务暂停或按设计稿 §6.5 异常归档（不是免确认地继续）"]}]
     declared = payload.get("scope_digest")
     if not declared:
         return [{"reason": "外发确认没有绑定范围（缺 scope_digest）：不能用于本次外发",

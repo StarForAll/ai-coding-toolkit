@@ -32,6 +32,12 @@
 <!-- 受特别约束的路径（spec、构建配置、对外接口、记录 schema 等）；由人审定。
      paths 为空表示本项目当前没有治理面条目，但块不可省略。 -->
 
+<!-- 治理面 = 改动后需要人重新确认风险的那组路径。`paths` 可写精确路径或 glob；
+     治理面判定按"路径包含"：被某个条目包含即算命中（`.wf/spec/index.md` 被 `.wf/spec/**` 覆盖）。
+     拿不准就先按真实风险枚举具体文件，别把整个目录写进去（宽泛会让日常任务全被判复杂）。
+     例：{"paths": [".wf/spec/**", ".wf/project-config.json"], "reason": "spec 与配置决定验收口径",
+           "decided_by": "human:<来源>", "decided_at": "<ISO 时间>"} -->
+
 <!-- wf-governance:v1 -->
 ```json
 {

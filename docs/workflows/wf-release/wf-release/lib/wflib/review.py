@@ -78,13 +78,21 @@ AGENT_HEADER = "<!-- wf-review-agent:v1 status={status} -->"
 
 
 def normalize_minimal_report(payload):
-    """S2：最小报告没有五轴；内部仍用同一记录面，补成“报告覆盖全轴”的兼容视图。"""
+    """S2：最小报告没有五轴；内部用同一记录面，但**不替它编造覆盖结论**。
+
+    此前这里把五轴一律补成 `pass`，于是"审查覆盖了哪些轴"变成机制常量：
+    `uncovered` 永远为空、覆盖缺口的人签（`--gap-acceptance`）不可达，
+    这正是设计稿 §1.1 护栏①禁止的"用输入里出现某字段直接推出语义结论"
+    （2026-12-08 盲审 P4）。现在缺轴就记 `uncovered`（未声明 = 未覆盖），
+    由主会话复核补证或人签接受缺口。
+    """
     if not isinstance(payload, dict) or payload.get("protocol") != MINIMAL_PROTOCOL:
         return payload
     payload = dict(payload)
     payload.setdefault("read-scope", [])
     payload.setdefault("excluded-scope", [])
-    payload.setdefault("axes", {axis: {"conclusion": "pass", "basis": "minimal report"}
+    payload.setdefault("axes", {axis: {"conclusion": "uncovered",
+                                       "basis": "minimal report: axis not declared"}
                                 for axis in REVIEW_AXES})
     return payload
 
@@ -110,6 +118,9 @@ def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_ide
         payload = {"protocol": MINIMAL_PROTOCOL, "task-id": task_id,
                    "round": int(round_no),
                    "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
+                   # 空结论 = 未覆盖：要主张某轴已覆盖就把结论填成 pass/fail（并给依据）。
+                   "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
+                            for axis in REVIEW_AXES},
                    "verdict": "", "findings": []}
         return chr(10).join([
             AGENT_HEADER.format(status="in-progress"),
@@ -183,8 +194,10 @@ def participant_cli(ctx, as_value=None):
     token = review_cli(as_value)
     if token:
         return token
-    session = ctx.session() or {}
-    legacy = review_cli((session.get("identity") or {}).get("host_id"))
+    # 只在"还拿得到旧信封"时才读宿主身份：显式对象/审查兜底会话根本没有 host_id，
+    # 直接 `ctx.session()` 也会把一次本来只缺署名的用法错误变成"没有执行边界"。
+    session = ctx.explicit_session() or {}
+    legacy = review_cli(((session.get("identity") or {}) if isinstance(session, dict) else {}).get("host_id"))
     if legacy:
         return legacy
     raise ReviewError("WF_IDENTITY_UNRESOLVED", {
@@ -1332,8 +1345,11 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
         payload = dict(payload)
         payload.setdefault("task", task_id)
         payload.setdefault("round", round_no)
-        payload.setdefault("axes", {axis: {"conclusion": "pass", "basis": "minimal main review",
-                                           "sources": slots, "finding_refs": []}
+        # 最小复核同理：不声明轴就是"未覆盖"，由 `--gap-acceptance` 或补证收口，
+        # 不能由机制替主会话填 pass（2026-12-08 盲审 P4）。
+        payload.setdefault("axes", {axis: {"conclusion": "uncovered",
+                                           "basis": "minimal main review: axis not declared",
+                                           "sources": [], "finding_refs": []}
                                     for axis in REVIEW_AXES})
         payload.setdefault("report_review", [{"slot": slot, "reliance": "primary",
                                               "notes": "minimal main review"} for slot in slots])
@@ -1435,6 +1451,10 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
             if not isinstance(refs, list):
                 problems.append({"reason": "main review finding_refs must be a list", "axis": axis, "tier": "form"})
                 refs = []
+            if conclusion in ("", None):
+                # 空结论 = 该轴未声明（骨架就是这么给的）：不算非法，按"未覆盖"处理
+                # （2026-12-08 盲审 P1-1：此前骨架产出的文件被自己的校验器判 5 条 blocking）。
+                continue
             if conclusion not in AXIS_CONCLUSIONS:
                 problems.append({"reason": "main review axis conclusion invalid", "axis": axis,
                                  "conclusion": conclusion, "known": list(AXIS_CONCLUSIONS)})
@@ -1454,8 +1474,11 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
                 problems.append({"reason": "main review sources must be main or imported slots",
                                  "axis": axis, "unknown": unknown})
             if conclusion in ("pass", "fail") and not sources:
+                # 反馈要说清取值域（2026-12-08 盲审 P11）：`main` 或本轮已导入的槽位名。
                 problems.append({"reason": "main review pass/fail requires at least one source",
-                                 "axis": axis})
+                                 "axis": axis,
+                                 "hint": "sources 填 `main`（你自己核实的）或本轮报告槽位名（如 s1）；"
+                                         "不想主张该轴覆盖就留空结论（空 = 未覆盖）"})
             if conclusion == "uncovered" and refs:
                 problems.append({"reason": "main review uncovered axis must not cite finding_refs",
                                  "axis": axis})
@@ -1632,8 +1655,15 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
     return record, [], []
 
 
-def main_review_draft(ctx, task, round_no, path):
-    """生成主会话复核的待填骨架：不产生结论，只铺路。"""
+def main_review_draft(ctx, task, round_no, path, minimal=True):
+    """生成主会话复核的待填骨架：不产生结论，只铺路。
+
+    默认给**最小形态**（`wf-main-min-v1`）的事实骨架：已导入槽位各报告实际覆盖了哪些轴、
+    以及必须逐条处置的 blocking finding（`report_axes` / `findings`）。机制接受的最小复核就是
+    这一份：填 verdict、逐条 blocking 给 check/basis 即可；全量形态（五轴 + reliance）只在
+    `minimal=False` 时生成。此前骨架只给全量形态，等于逼 AI 为机制并不要求的五轴/reliance 填表
+    （2026-12-08 盲审 P4）。
+    """
     task = records.load_json(os.path.join(_task_dir(ctx, task), "task.json")) or task
     reviews = task.get("reviews") or {}
     if round_no is None:
@@ -1648,10 +1678,37 @@ def main_review_draft(ctx, task, round_no, path):
         payload, cause, _reason = read_imported_report(ctx, entry)
         if cause is None:
             slot_axes[str(entry.get("slot"))] = (payload or {}).get("axes") or {}
+    report_axes = {slot: {axis: _axis_conclusion(axes.get(axis))
+                          for axis in REVIEW_AXES}
+                   for slot, axes in slot_axes.items()}
     main_findings = []
     for entry in reviews.get("main_reviews") or []:
         if isinstance(entry, dict) and int(entry.get("round") or 0) == int(round_no):
             main_findings = list(entry.get("main_findings") or [])
+    if minimal:
+        draft = {
+            "protocol": MINIMAL_MAIN,
+            "task": task.get("id"),
+            "round": int(round_no),
+            # 覆盖是语义判断：要主张某轴已覆盖就填 pass/fail + basis（空 = 未覆盖，
+            # 由人签 `--gap-acceptance` 或补证收口）。见 `report_axes` 里各报告的实际声明。
+            # 带 `sources` 占位：判 pass/fail 必须有来源（`main` 或槽位名），
+            # 骨架不给出这一格就等于让人/AI 从报错里反推（2026-12-08 盲审 P1）。
+            "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
+                     for axis in REVIEW_AXES},
+            "verdict": "",
+            # blocking 必须逐条核实；suggestion 留在报告里，机制不据此判。
+            "findings": [{"finding_id": item.get("id"), "slot": item.get("slot"),
+                          "check": "", "basis": ""} for item in findings
+                         if item.get("slot") != "main"
+                         and item.get("severity") in BLOCKING_SEVERITIES],
+            "report_axes": report_axes,
+        }
+        target = str(path)
+        records.atomic_write(target, json.dumps(draft, ensure_ascii=False, indent=2) + "\n")
+        return {"path": target, "round": int(round_no), "protocol": MINIMAL_MAIN,
+                "slots": slots, "findings": len(draft["findings"]),
+                "report_axes": report_axes}
     axes = {}
     for axis in REVIEW_AXES:
         axes[axis] = {"conclusion": "", "basis": "", "sources": [], "finding_refs": []}
@@ -1671,13 +1728,12 @@ def main_review_draft(ctx, task, round_no, path):
         # 于是 AI 得重读报告才能决定 `sources`。这里只回显槽位 × 轴结论（pass/fail/uncovered），
         # 不给并集、不给采信建议——并集取决于 AI 的 reliance 选择，那仍是语义位
         # （r3 后续审查 b.3：把"读报告"这件事交还给入口，AI 只填判断）。
-        "report_axes": {slot: {axis: _axis_conclusion(axes.get(axis))
-                               for axis in REVIEW_AXES}
-                        for slot, axes in slot_axes.items()},
+        "report_axes": report_axes,
     }
     target = str(path)
     records.atomic_write(target, json.dumps(draft, ensure_ascii=False, indent=2) + "\n")
-    return {"path": target, "round": int(round_no), "slots": slots,
+    return {"path": target, "round": int(round_no), "protocol": PROTOCOL,
+            "slots": slots,
             "findings": len(findings),
             "report_axes": draft["report_axes"]}
 
@@ -1916,7 +1972,9 @@ def gap_acceptance(decision, uncovered, round_no, task_id=None):
         problems.append({"reason": "gap acceptance round does not match this round",
                          "accepted_round": decision.get("round"), "round": int(round_no)})
     if task_id is not None:
-        accepted_task = str(decision.get("task") or decision.get("task-id") or "")
+        # `task` 可省略：命令本身已经用 `--task` 指定了对象，机制按绑定字段填
+        # （2026-12-08 盲审 P1-2：此前文档/help/出口三处都没写这个字段，按文档写必被拒）。
+        accepted_task = str(decision.get("task") or decision.get("task-id") or "") or str(task_id)
         if accepted_task != str(task_id):
             problems.append({"reason": "gap acceptance task does not match this task",
                              "accepted_task": accepted_task, "task": str(task_id)})
@@ -2492,7 +2550,10 @@ def dispositions_problems(dispositions, proposers):
                              "round": key[0], "slot": key[1],
                              "reason": "关闭需复核人：recheck_by 缺失",
                              "exits": ["补 recheck_by（不得由提出该 finding 的报告复核）"]})
-        elif proposer and recheck_by == proposer:
+        elif proposer and recheck_by == proposer and proposer != "main":
+            # reviewer 报告提的 finding 不能由它自己复核关闭（报告是数据，关闭是主会话的判断）；
+            # 但**主会话自己提的 finding 可以自己复核关闭**：署名是自报字段，逼它换个名字等于
+            # 制造一次不可核实的剧场（2026-12-08 人裁：独立性交人把握，只留留痕）。
             problems.append({"index": index, "finding_id": finding_id,
                              "round": key[0], "slot": key[1],
                              "reason": "关闭复核不得自证：复核人与提出者是同一份报告",
@@ -3034,7 +3095,9 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                 raise ReviewError("WF_REVIEW_INVALID",
                                   {"reason": "reviewers must be >= 1", "reviewers": count})
         else:
-            count = 2
+            # 独立性交人（2026-12-08）：份数不再是机制替人做的判断，默认**一份**；
+            # 要两份就在 launch-request 里写 reviewers=2（多数环境只有一个可用 CLI）。
+            count = 1
         slots = [{"slot": f"s{index + 1}"} for index in range(count)]
     if not isinstance(slots, list) or not slots:
         raise ReviewError("WF_REVIEW_INVALID", {"reason": "at least one slot required"})
@@ -3117,8 +3180,9 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         raise ReviewError("WF_REVIEW_INVALID",
                           {"reason": "submitted_scope lacks required material",
                            "missing": missing_material, "submitted": sorted(submitted)})
-    # K6 第 3 类：材料离开本机属不可逆动作——**声明不等于确认**，且确认必须覆盖**本次范围**
-    # （任务 + 材料类集合）；只核"曾经有过外发确认"会让旧授权复用到新增材料或另一个任务。
+    # K6 第 3 类：审查材料写到项目树外的本机暂存目录（`<tmp>/wf-review/<project>/<task>`），
+    # 任何本机进程/人可见——它"离开项目树"这件事不可撤回，所以仍要人确认本次范围
+    # （任务 + 材料类集合）；只核"曾经有过确认"会让旧授权复用到新增材料或另一个任务。
     materials = sorted({names[0] for names in slots_material
                         if any(submitted.get(name) for name in names)})
     if not export_ok:
@@ -3132,7 +3196,10 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                            "materials": materials,
                            "problems": export_problems,
                            "exits": [item for problem in export_problems
-                                     for item in problem.get("exits") or []]})
+                                     for item in problem.get("exits") or []]
+                                   + ["人核对本次材料范围后执行 `wf authorize record --task <id> "
+                                      "--file <确认文件>`（choice=export）再重跑这条 review-launch"
+                                      "（放行方式二选一：`authorize record choice=export` 的长期确认，或本次 `--export-ok --quote/--source` 的一次性确认；没有免确认的路径）"]})
     with lock.acquire(ctx.root, holder_hint="review-launch"):
         _record, holder = _require_held_for_task(ctx, task)
         path = _task_dir(ctx, task)
@@ -3266,7 +3333,12 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             ctx, path, task, "review.launch", holder, inputs, action, evidence_refs=temp_paths
         )
     # 2026-11-07：不再输出长命令串；reviewer 侧只需声明任务与轮次（技能自己取其余事实）
-    commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮）" for _slot in slots]
+    # 每个槽位给一句可粘贴的调用文本；**带上各自的 `--as`**，否则两个会话用同一个署名会撞
+    # "this agent already has a report for the round"（2026-12-08 盲审）。
+    commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时用 `--as <你的 CLI 名>`"
+                f"（就是你这个会话的真实 CLI 名，**不要换名冒充另一个审查者**），"
+                f"槽位 {(_slot or {}).get('slot') if isinstance(_slot, dict) else _slot}）"
+                for _slot in slots]
     from . import codes
 
     _declared_env = (task.get("plan") or {}).get("review_environment") or []
@@ -4357,7 +4429,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
     # 这里只确定**身份 token**；槽位在锁内由 `slot_assignment` 的唯一分配点给出。
     identity = normalize_agent(agent) if agent else normalize_agent(slot)
     if scan:
-        # 扫描本轮暂存目录里所有**已完成**的 `review-<agent>.md`（导入由持写权的主会话执行，
+        # 扫描本轮暂存目录里所有**已完成**的 `review-<agent>.md`（导入由主会话执行，写权已退役，
         # 因此不能用调用方身份定位报告——那是 reviewer 侧的事）。
         path = _task_dir(ctx, task)
         record = records.load_json(os.path.join(path, "task.json"))
@@ -4392,10 +4464,12 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                                    "exits": ["由该 reviewer 会话重跑 review-context --as "
                                              + declared + " 生成占位与材料"]})
             if not targets:
-                raise ReviewError("WF_PATH_INVALID",
-                                  {"reason": "staging_evicted", "as": declared, "round": round_no,
-                                   "report": claim,
-                                   "exits": ["确认报告已把头部 status 改成 done 后重试导入"]})
+                # 码义要对得上原因（2026-12-08 盲审 P10）：路径是合法的，问题在"报告还没定稿"。
+                raise ReviewError("WF_ACTION_INCOMPLETE",
+                                  {"reason": "report not finalized (status is not done)",
+                                   "as": declared, "round": round_no, "report": claim,
+                                   "exits": ["把报告头部的 `status=in-progress` 改成 `status=done` 后重试导入",
+                                             "报告内容确实还没写完：由该 reviewer 会话写完再导入"]})
         if not targets:
             undecided = undecided_rounds(record)
             raise ReviewError("WF_PATH_INVALID",
@@ -4520,12 +4594,30 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
             slot_paths = [directory for directory in launch.get("temp_paths") or []
                           if os.path.basename(directory.rstrip(os.sep)) == slot]
             if not slot_paths:
-                raise ReviewError("WF_REVIEW_INVALID", {"reason": "slot not declared in launch", "slot": slot})
+                raise ReviewError("WF_REVIEW_INVALID", {
+                    "reason": "显式导入需要 `--slot`，且槽位必须在本次 launch 里声明过",
+                    "slot": slot,
+                    "declared": [os.path.basename(directory.rstrip(os.sep))
+                                 for directory in launch.get("temp_paths") or []],
+                    "exits": ["省掉 `--report`：`review-import --task <id> --round <n>` 会按文件名"
+                              "自动发现 `review-<agent>.md`（推荐，也是 reviewer 侧实际写出的路径）",
+                              "确要显式导入时，`--report` 指向该槽位的暂存目录下那份报告"],
+                })
             staging = os.path.realpath(slot_paths[0])
             real_report = os.path.realpath(report_path)
-            if not real_report.startswith(staging + os.sep):
-                raise ReviewError("WF_PATH_INVALID", {"reason": "report must come from its staging directory",
-                                                      "expected": staging, "actual": real_report})
+            # reviewer 实际写在 `round-<n>/review-<agent>.md`（不是槽位子目录）：只要文件名
+            # 与该槽位的 agent 对应，就按同一份报告接受（2026-12-08 盲审 P1-3）。
+            _round_dir = os.path.dirname(staging)
+            _slot_agent = str(slot or "").strip()
+            _name_ok = (os.path.dirname(real_report) == os.path.realpath(_round_dir)
+                        and os.path.basename(real_report) == f"review-{_slot_agent}.md")
+            if not real_report.startswith(staging + os.sep) and not _name_ok:
+                raise ReviewError("WF_PATH_INVALID", {
+                    "reason": "report must come from its staging directory",
+                    "expected": staging, "actual": real_report,
+                    "exits": ["省掉 `--report` 走发现模式：`review-import --task <id> --round <n>`"
+                              "（reviewer 写的是 `round-<n>/review-<agent>.md`，不是槽位子目录）"],
+                })
         anchor, _parts = _current_anchor(ctx, task)
         record_slot = slot
         if discovered:
@@ -6176,21 +6268,12 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             no_coverage = [slot for slot, axes in report_axes.items()
                            if not any(_axis_conclusion(axis_entry) in ("pass", "fail")
                                       for axis_entry in (axes or {}).values())]
-            if no_coverage and not coverage["all_uncovered"] and not open_blocking_now:
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "有独立 reviewer 报告没有实际覆盖任何轴；两位独立审查不能由一位代偿",
-                    "report_axes": report_axes, "slots_without_coverage": no_coverage,
-                    "exits": ["让每份 reviewer 报告至少实际覆盖一个可核对轴并重新导入",
-                              "审查环境确实不足时按不可用处置留痕，不得据此判 pass"],
-                })
-            if coverage["all_uncovered"] and not open_blocking_now:
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "本轮主会话复核与 reviewer 报告都没有真正覆盖任何轴：这不构成审查结论",
-                    "covered": coverage["covered"], "uncovered": coverage["uncovered"],
-                    "report_axes": report_facts.get("report_axes") or {},
-                    "exits": ["主会话补做五轴复核并写 pass/fail + 依据后重跑",
-                              "审查环境确实不足时按设计稿 §6.5 的不可用处置留痕（不得据此判 pass）"],
-                })
+            # 覆盖是**语义判断**（2026-12-08 盲审 P1）：机制只合并"谁声明了哪些轴"这个事实，
+            # 不替任何人编造 pass，也不因为"报告没写 axes"就拒判——推荐的最小报告本来就不写轴。
+            # 未声明轴 = 未覆盖，交给下面的覆盖缺口通道（主会话补证 / 人签 `--gap-acceptance`）。
+            if (no_coverage or coverage["all_uncovered"]) and not open_blocking_now:
+                coverage_facts = dict(coverage_facts)
+                coverage_facts["undeclared_axes"] = True
             if coverage["uncovered"] and not open_blocking_now:
                 acceptance, gap_problems = gap_acceptance(gap_decision, coverage["uncovered"], round_no,
                                                           task_id=task.get("id"))
@@ -6207,8 +6290,9 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                         "covered": coverage["covered"], "uncovered": coverage["uncovered"],
                         "sources": coverage["sources"],
                         "exits": ["主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据）",
-                                  "人确认接受该覆盖缺口：写接受文件（by/at/quote/source + round + axes）"
-                                  "后用 --gap-acceptance 重跑 review-decide"],
+                                  "人确认接受该覆盖缺口：写接受文件 {by, at, quote, source, round, axes}"
+                                  "（axes 等于本轮未覆盖集合）后用 --gap-acceptance 重跑 review-decide；"
+                                  "这次接受同时就是收工残留痕，不另开文件"],
                     })
                 reviews["coverage_acceptances"] = list(reviews.get("coverage_acceptances") or []) + [acceptance]
                 coverage_facts["acceptance"] = acceptance

@@ -28,8 +28,9 @@
   归档门禁会因"结论产生于另一个实施 CLI"拒绝。
 - 人签接受这条留痕在 `decide` 的 facts、`review-status` 与收工预览里都**读当前记录**，不读
   "最近一次调用传了什么参数"：重试时省略 `--single-reviewer-acceptance` 不会让有效记录消失。
-- 若确实只能由实施者自审，走 `review-decide --unavailable <声明>` 留痕，复杂任务暂停或异常退出
-  （不以环境不足降级为轻量、不伪造 pass）。
+- **只能由实施者自审时照常审查即可**：独立性（人数/同 CLI/同名）只进 `facts.advisory`，机制照收报告、
+  照常判定（2026-12-08 人裁）。`--unavailable` 只用于"**一个 reviewer CLI 都起不来**"——那时复杂任务
+  暂停或异常退出（不以环境不足降级为轻量、不伪造 pass）。
 
 ## required 步骤
 
@@ -58,5 +59,5 @@
 - enforcement: `wflib/review.py::decide`
 - 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据，覆盖由两源合并。
   已导入的报告不足声明的槽位数时按已有报告判定（未到的槽位进 `facts.advisory`），要不要等齐由你判断。
-- 出口：与实施 CLI 重叠、主会话复核缺失或不合规 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`/`WF_SEMANTIC_DECISION`）；缺 CLI → `WF_REVIEW_UNAVAILABLE`；
+- 出口：**人数不足、署名与实施 CLI 重叠、同一 CLI 占两个槽位只进 `facts.advisory`，照常判定**（2026-12-08：审查独立性由人把握，机制只核报告有效性）；主会话复核缺失/不合规、报告自述与槽位声明冲突 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`/`WF_SEMANTIC_DECISION`）；一个 reviewer 都起不来 → `WF_REVIEW_UNAVAILABLE`；
   输入成立且有未关闭 blocking 的**正当不通过** → `WF_REVIEW_FAILED`（与输入不成立分码，按 findings 修复后重跑 Check 再发起新一轮）。

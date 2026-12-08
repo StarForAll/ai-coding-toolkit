@@ -20,7 +20,7 @@ disable-model-invocation: false
 - **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或契约面命中才会提议 complex；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。replan 后重开工会把本会话刚写、尚未提交的交付记成 `preexisting`：用 `archive --draft --include-preexisting` 接手自己的交付（它保护的是用户未提交工作，不是判你出错）。
 - **并行写同一项目时，`touch_paths` 用精确文件路径**：目录 glob 只适合独占目录/单会话——共享工作树无法区分 glob 内他人新建的文件，会把对方改动算进你的交付/冲突面（机制只能按“面命中∩未提交”判定，不能证明写者）。
 - 相交文件**只属对方**、你只是路过：把本次实施绕开它，并在 Check 的 standard 轴写明「相交但未改」。若它已经作为未提交改动落进你的面内交付（对方在你开工后写了同一条 glob 下的文件），请人签 `--workspace-exclusion` 把**当前字节**移出你的交付面；在声明里写 `owner_task: <对方任务 id>` 可绑定归属证据——对方仍在进行且其批准面覆盖该路径时，对方继续编辑只作 `excluded_content_changed` 提示、保持排除（不必反复重签），对方结束或不再覆盖即失效回到交付面；对方保存 WIP（`handoff.wip.paths`）时按同一归属证据直接认作已确认外来（`excluded_owner_claim`），不会反过来推成你的冲突；若你先看到冲突（`d` 档）才发现归属，签一条 `owner_task: <对方任务 id>` 的排除声明即可，不必等对方处置（与谁先登记无关）。分工改由你接手时，签一条 `action: release` 的排除声明撤回它，路径回到你的交付面。本任务已提交过的路径不接受排除。
-- 双方都要改同一文件：先按 `touch_overlap.tasks[].owners` 找到对方会话，核对它的进度（读 `.wf/tasks/<对方任务>/task.json` 或用 `wf ready` 看 phase/status；`status --short` 只看本会话绑定对象，看不到对方）；需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准。
+- 双方都要改同一文件：先看 `touch_overlap.tasks[]` 列出哪些对象与本次批准面相交，再核对对方进度（`wf status --short` 直接列出**全部活动对象**的 phase/status，`wf ready` 列可接续候选；要看对方细节再读 `.wf/tasks/<对方任务>/task.json`）；需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准。
 - 对方已归档：`touch_overlap` 不再列出它；对方暂停：仍会列出（`paused: true`），其未提交交付仍可能被你带走——归档前按三重交集确认归属，或先与对方协调。
 
 
