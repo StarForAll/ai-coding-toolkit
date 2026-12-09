@@ -209,7 +209,7 @@ docs/workflows/wf-cli/         # 系统级 wf 命令发行包（不投放项目�
 入口不再读取请求信封的 `session` 对象、不派生锚点身份、不读 `attachments`/`anchors.json`/`host-session-map`、不消费 `activation`。对象选择只有一条路径：写命令显式 `--task <id>`（实例推进 `--run <id>`；定义准备/编辑与实例创建用项目键），读命令不带时列活动任务。`review-context` 在无 `--as` 时仍可回退旧信封署名，仅作参与者标识。
 
 - `--envelope` 仍可被旧客户端传入，但内容只作无关输入忽略；不再有 provider/identity/instance_id 校验，也不再产生 `WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED`（这两个码只保留给旧记录读取路径的兼容投影）。
-- `enable` 只做 doctor（只读报告 Trellis 残留/迁移状态、安装/Git/平台）：不签发身份、不写附件、不登记 anchors、不做写前置；`bind` 只写 `.wf/.runtime/last-object` 提示。
+- `enable` 只做 doctor（只读报告 Trellis 迁移/集成状态、安装/Git/平台）：不签发身份、不写附件、不登记 anchors、不做写前置；`bind` 只写 `.wf/.runtime/last-object` 提示。
 - `.wf/.runtime/last-envelope.json` 只保留可丢弃的状态短视图，不含身份/activation/代次；丢失不影响任何判定。
 - `inputs` 仍承载命令行参数的规范化值（如决定文件路径、排除声明），不携带身份或授权；旧客户端可能带 `generation`/`retry_of_action`，入口只忽略。
 
@@ -220,11 +220,11 @@ docs/workflows/wf-cli/         # 系统级 wf 命令发行包（不投放项目�
 | 子命令 | 关键参数 | 机制操作（机制稿 §11.3） | 状态机动作（机制稿 §2.2、机制稿 §5.1） | 路径判定（机制稿 §3） | 轮次 |
 |---|---|---|---|---|---|
 | `help` | `[<命令>]` | 无（只读注册表） | 自报输入结构/最小示例/出口 | 实现稿本节（2026-11-07 增补，消"读源码猜字段"） | 1 |
-| `status` | `[--json]` | `gate.evaluate`（只读） | 只读断言，不迁移 | 机制稿 §3.1 边界核对 | 1 |
+| `status` | `[--json] [--deep]` | `gate.evaluate`（只读；`--deep` 用于迁移收尾的深度确认） | 只读断言，不迁移 | 机制稿 §3.1 边界核对 | 1 |
 | `gate` | `--due before_execute\|before_check\|before_archive\|after_archive` | `gate.evaluate`（只读） | 只读断言 | 机制稿 §3.2（指纹）、机制稿 §3.5（范围） | 1 |
 | `spec` | `--file <RepoPath>`（信封必需） | 只读查询 + 本会话读取侧车 | 无（不写判定字段） | 机制稿 §3.1 | 1 |
 | `inspect` | `[--json]` | 只读巡检（机制稿 §8.5） | 无 | 全库只读视图 | 1 |
-| `enable` | 显式参数 | 只读 doctor（Trellis 残留/迁移状态、安装/Git/平台）；不写 activation、不做写前置（见机制稿 §2.1） | 无迁移 | 机制稿 §3.1 | 1 |
+| `enable` | 显式参数 | 只读 doctor（Trellis 迁移/集成状态、安装/Git/平台）；不写 activation、不做写前置（见机制稿 §2.1） | 无迁移 | 机制稿 §3.1 | 1 |
 | `ready` | `[--json]` | 只读就绪视图（机制稿 §6.1 候选枚举） | 无（不写判定字段） | 设计稿 §5.6 / 机制稿 §6.1 | 1 |
 | `bind` | `--task <id>` \| `--run <id>`（**2026-11-12 交付**：新会话接续在途实例） | `session.bind`（在写权获取动作内成组写入；机制稿 §4.2「首次绑定按本文 §5 成组写入」） | 空闲态下新会话对**既有就绪对象**的首次绑定；实例绑定只确认「接哪个在途实例」，游标正确性由写入口核（`tasks.bind_task_for_write`）；**不承担首次创建**（见 `task-new` / `run create`），**不承担交接接收**（见 `writer-handover accept`） | 机制稿 §3.1、机制稿 §6.1、机制稿 §4.4 工作区分类 | 1（实例分支属第二轮，2026-11-12 交付） |
 | `writer` | `acquire` \| `release` | `writer.acquire` / `writer.release` | 写权获取/释放 | 机制稿 §4.4 | 1 |
@@ -370,7 +370,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **调查任务成果**：`touch_paths` 为空的纯调查任务，`task.work-satisfied` 要求可观察成果——复盘、策展所依据的 spec、或已通过 Check；**人判记录不算**（`plan-q` 批复就会写它），全无则 `WF_CHECK_FAILED`（机制稿 §11.2）。
 - **`knowledge` 只由 `task-knowledge` 写**：`spec-update` 只留动作证据，不替人写 `knowledge`，也不新增未登记字段（机制稿 §0.2、§5.3），`task.knowledge-disposed` 保留「人处置」语义。
 - **debug 声明证据**：声明必须带 `evidence_refs` 且逐条可定位（任务内文件、check id、`check:`/`handoff:` 具名引用）；`dedupe_refs` 的 `check_id` 必须存在。缺失分别 `WF_SEMANTIC_DECISION` / `WF_HISTORY_UNRESOLVED`（机制稿 §1.3、§11.2）。
-- **Trellis 硬门**：目标项目只要存在 `.trellis/`、指令文件托管块、copilot 块、平台 `trellis-*`/hook 文件、host hook 配置条目、`.codex/config.toml` 的 Trellis keys、`.dsh/DSH.md`、`.snow/SNOW.md`、`.gitattributes`/`.gitignore` 的 `.trellis` 残留，业务写命令即 `WF_FLOW_CONFLICT`；`install` 允许并打印迁移清单，`upgrade` 阻断，`repair`/`uninstall` 放行，`enable`/`status` 只读报告。解除条件=无残留 + `.wf/install/trellis-migration.json` 覆盖并校验通过（机制稿 §2.1）。删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。不再有 `trellis_loaded`/`trellis_disabled_confirmed` 豁免。
+- **Trellis 迁移（一次性验收 + 活跃集成硬门，2026-12-09 收敛）**：迁移窗口内 `.trellis/`、精确 HTML 注释托管块、copilot 块、平台集成目录的 `trellis-*`/内容引用 Trellis 的已知 hook、host hook 配置条目存在时，业务写命令即 `WF_FLOW_CONFLICT`；共享宿主文档（`.dsh/DSH.md`/`.snow/SNOW.md`）的历史说明/旧命令示例只作 `clues`，精确托管块仍阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与草稿/预览分支放行，带正式输入的同名旗标（`archive --draft --from-draft`/`--commit-delivery`、`task-approve --draft --approve`）不算只读；`install` 允许并打印线索，`repair`/`uninstall` 放行，`enable`/`status` 只读报告，`upgrade` 不设 Trellis 前置。迁移记录只在 `.trellis/spec` 仍存在时校验（缺项逐条报告，`acceptance_evidence=true` 才是验收证据）；源资料删除后不再重验，窗口关闭后的日常命令只跑轻量检查、不再遍历平台目录。平台残留只在迁移期 `deep` 盘点（`install` 预览）中识别/清理；窗口关闭后不再遍历平台目录，不进入日常门禁。迁移收尾的最终确认用 `status --deep`（覆盖平台目录与宿主配置，含 `.claude/settings.local.json`），`clues` 中的 DSH/SNOW、Git 行/config 项是否只是历史/惰性残留由 AI/人判断；`status` 的 `--deep` 是本入口唯一新增旗标，不另设命令。删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。不再有 `trellis_loaded`/`trellis_disabled_confirmed` 豁免。
 - **未交付能力的出口**：run 绑定遇 `gate` 抛 `WF_CAPABILITY_UNAVAILABLE`（tier=round 2），不落内部错误码。
 - **降级条目与哈希域**：`{"downgrade": true, …}` 在 `compute_plan_version` 之后追加，重算（含机械修订）一律剔除，与机制稿 §1.1 的哈希域一致。降级齐全性（`reason`+`evidence`）在 `final_gate` 核，轻量任务归档同样受检；`task.review-passed` 仍按机制稿 §11.2 只对复杂任务适用。
 - **归档后写入**：`task-knowledge` / `task-curate` / `task-retrospect` 遇 `status=archived` 一律 `WF_BINDING_MISMATCH`，只有人确认的 `repair` 可修记录（设计稿 §5.1）。

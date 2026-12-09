@@ -1,16 +1,19 @@
-"""Trellis 存在性硬门 + spec 迁移记录校验（2026-12-08 人裁）。
+"""Trellis 一次性迁移验收 + 活跃集成硬门（2026-12-09 收敛）。
 
 覆盖：
-- 检测面：`.trellis/`、托管块、平台 `trellis-*`/hook 文件、host hook 条目、`.gitattributes`；
-- 反例：普通文档/项目资产名 `trellis-library/` 不误报；
-- 迁移记录：sources 覆盖、migrated 目标可用、stale review 字段、dropped reason；
-- 门禁：业务写阻断、只读/诊断/repair/uninstall 放行。
+- 检测面：`.trellis/`、托管块、平台 `trellis-*`/hook 文件、host hook 条目、DSH 指令文档；
+- 线索面：`.gitattributes`/`.gitignore`、`.codex/config.toml` 注释、JSON 解析异常不阻断；
+- 反例：普通 Codex 配置/项目资产名/`.github/workflows` 同名文件不误报；
+- 迁移记录：源资料仍在时校验 sources/去向/target 可读；源资料删除后不再重验；
+- 门禁：业务写阻断，只读/诊断/`--draft`/`--preview`/repair/uninstall 放行。
 """
 
 import json
+import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,30 +87,92 @@ class TrellisDetectTest(unittest.TestCase):
     def test_platform_and_hook_entries_are_present(self):
         (self.root / ".claude" / "commands" / "trellis").mkdir(parents=True)
         (self.root / ".claude" / "hooks").mkdir(parents=True)
-        (self.root / ".claude" / "hooks" / "session-start.py").write_text("print('x')\n",
-                                                                          encoding="utf-8")
+        (self.root / ".claude" / "hooks" / "inject-spec-context.py").write_text(
+            "print('.trellis/config.yaml')\n", encoding="utf-8")
         (self.root / ".claude" / "settings.json").write_text(json.dumps({
-            "hooks": {"SessionStart": [{"hooks": [{"command": "python3 .claude/hooks/session-start.py"}]}]}
+            "hooks": {"SessionStart": [{"hooks": [{"command": "python3 .claude/hooks/inject-spec-context.py"}]}]}
         }), encoding="utf-8")
         (self.root / ".gitattributes").write_text(".trellis/workspace/*/journal-*.md merge=union\n",
                                                   encoding="utf-8")
-        state = trellis.detect(self.root)
+        state = trellis.detect(self.root, deep=True)
         items = {item["path"]: item for item in state["artifacts"]}
+        clues = {item["path"]: item for item in state["clues"]}
         self.assertIn(".claude/commands/trellis", items)
-        self.assertIn(".claude/hooks/session-start.py", items)
+        self.assertIn(".claude/hooks/inject-spec-context.py", items)
         self.assertIn(".claude/settings.json", items)
-        self.assertIn(".gitattributes", items)
+        self.assertNotIn(".gitattributes", items)
+        self.assertIn(".gitattributes", clues)
         self.assertEqual(items[".claude/commands/trellis"]["cleanup"], "delete")
-        self.assertEqual(items[".claude/hooks/session-start.py"]["cleanup"], "delete")
+        self.assertEqual(items[".claude/hooks/inject-spec-context.py"]["cleanup"], "delete")
         self.assertEqual(items[".claude/settings.json"]["cleanup"], "strip")
-        self.assertEqual(items[".gitattributes"]["cleanup"], "strip")
+        self.assertEqual(clues[".gitattributes"]["cleanup"], "strip")
 
-    def test_shared_platform_doc_is_review(self):
+    def test_generic_hook_basename_without_trellis_content_is_ignored(self):
+        (self.root / ".claude" / "hooks").mkdir(parents=True)
+        (self.root / ".claude" / "hooks" / "session-start.py").write_text(
+            "print('user hook')\n", encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        self.assertEqual(state["clues"], [])
+
+    def test_shared_platform_doc_with_history_mention_is_a_clue(self):
         (self.root / ".dsh").mkdir()
-        (self.root / ".dsh" / "DSH.md").write_text("# Trellis on DSH\n", encoding="utf-8")
+        (self.root / ".dsh" / "DSH.md").write_text("# We migrated from Trellis\n", encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        item = next(item for item in state["clues"] if item["path"] == ".dsh/DSH.md")
+        self.assertEqual(item["cleanup"], "review")
+
+    def test_shared_platform_doc_with_history_command_example_is_a_clue(self):
+        (self.root / ".dsh").mkdir()
+        (self.root / ".dsh" / "DSH.md").write_text(
+            "# 历史说明\n\n以前用 trellis init --dsh，现已移除。\n", encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        item = next(item for item in state["clues"] if item["path"] == ".dsh/DSH.md")
+        self.assertEqual(item["cleanup"], "review")
+
+    def test_shared_platform_doc_with_managed_block_is_present(self):
+        (self.root / ".dsh").mkdir()
+        (self.root / ".dsh" / "DSH.md").write_text(
+            "<!-- TRELLIS:START -->\ntrellis init --dsh\n<!-- TRELLIS:END -->\n",
+            encoding="utf-8")
         state = trellis.detect(self.root)
         item = next(item for item in state["artifacts"] if item["path"] == ".dsh/DSH.md")
         self.assertEqual(item["cleanup"], "review")
+
+    def test_settings_local_hook_is_only_visible_in_deep_scan(self):
+        (self.root / ".claude").mkdir()
+        (self.root / ".claude" / "settings.local.json").write_text(json.dumps({
+            "hooks": {"SessionStart": [{"hooks": [
+                {"command": "python3 .claude/hooks/inject-spec-context.py"}]}]}
+        }), encoding="utf-8")
+        fast = trellis.detect(self.root)
+        self.assertFalse(fast["present"])
+        deep = trellis.status_facts(self.root, deep=True)
+        self.assertTrue(deep["trellis"]["present"])
+        self.assertEqual(deep["trellis"]["artifacts"][0]["path"], ".claude/settings.local.json")
+
+    def test_history_mention_is_not_a_managed_block(self):
+        (self.root / "AGENTS.md").write_text(
+            "# AGENTS\n\nWe removed the old `TRELLIS:START` block.\n", encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        self.assertEqual(state["artifacts"], [])
+
+    def test_closed_window_does_not_scan_platform_roots(self):
+        with unittest.mock.patch.object(trellis, "_scan_platform_root") as scan:
+            state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        scan.assert_not_called()
+
+    def test_leftover_platform_skill_needs_deep_scan_after_window_closed(self):
+        (self.root / ".claude" / "skills" / "trellis-x").mkdir(parents=True)
+        fast = trellis.detect(self.root)
+        self.assertFalse(fast["present"])
+        deep = trellis.detect(self.root, deep=True)
+        self.assertTrue(deep["present"])
+        self.assertEqual(deep["artifacts"][0]["path"], ".claude/skills/trellis-x")
 
     def test_trellis_library_is_not_a_false_positive(self):
         (self.root / "trellis-library").mkdir()
@@ -123,6 +188,36 @@ class TrellisDetectTest(unittest.TestCase):
         }), encoding="utf-8")
         state = trellis.detect(self.root)
         self.assertFalse(state["present"])
+
+    def test_plain_codex_fallback_is_not_trellis(self):
+        (self.root / ".codex").mkdir()
+        (self.root / ".codex" / "config.toml").write_text(
+            'project_doc_fallback_filenames = ["TEAM.md"]\n[agents]\nmax_depth = 1\n',
+            encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        self.assertEqual(state["clues"], [])
+
+    def test_json_top_level_null_is_not_a_scan_error(self):
+        (self.root / ".cursor").mkdir()
+        (self.root / ".cursor" / "mcp.json").write_text("null", encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        self.assertEqual(state["clues"], [])
+
+    def test_github_workflow_name_collision_is_ignored(self):
+        (self.root / ".github" / "workflows").mkdir(parents=True)
+        (self.root / ".github" / "workflows" / "trellis-library-ci.yml").write_text(
+            "name: ci\n", encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertFalse(state["present"])
+        self.assertEqual(state["artifacts"], [])
+
+    def test_inert_gitignore_line_is_a_clue_only(self):
+        (self.root / ".gitignore").write_text("/.trellis\n", encoding="utf-8")
+        state = trellis.detect(self.root, deep=True)
+        self.assertFalse(state["present"])
+        self.assertEqual([item["path"] for item in state["clues"]], [".gitignore"])
 
 
 class MigrationStateTest(unittest.TestCase):
@@ -165,11 +260,13 @@ class MigrationStateTest(unittest.TestCase):
         self.assertTrue(state["ok"], state["problems"])
         self.assertEqual(state["sources"], 1)
         self.assertEqual(state["migrated"], 1)
+        self.assertTrue(state["acceptance_evidence"])
 
     def test_missing_stale_fields_block(self):
         self._record(stale_removed="", evidence="")
         state = trellis.migration_state(self.root)
         self.assertFalse(state["ok"])
+        self.assertFalse(state["acceptance_evidence"])
         self.assertTrue(any("stale_removed" in item for item in state["problems"]))
         self.assertTrue(any("evidence" in item for item in state["problems"]))
 
@@ -208,6 +305,38 @@ class MigrationStateTest(unittest.TestCase):
         self.assertFalse(state["ok"])
         self.assertTrue(any("dropped requires" in item for item in state["problems"]))
 
+    def test_obsolete_source_entry_does_not_block(self):
+        record = self._record()
+        record["sources"].append({"path": ".trellis/spec/gone.md", "digest": None})
+        record["entries"].append({"source": ".trellis/spec/gone.md", "disposition": "dropped",
+                                  "reason": "已被并入 rule.md",
+                                  "reviewed_at": "2026-12-08T12:00:00Z", "by": "ai:test"})
+        (self.root / ".wf" / "install" / "trellis-migration.json").write_text(
+            json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        state = trellis.migration_state(self.root)
+        self.assertTrue(state["ok"], state["problems"])
+        self.assertEqual(state["obsolete_sources"], [".trellis/spec/gone.md"])
+
+    def test_disabled_target_is_still_readable(self):
+        (self.root / ".wf" / "spec" / "rule.md").write_text(
+            RULE.replace('status: "active"', 'status: "disabled"')
+                .replace('verified_at: "2026-12-08"\n', "")
+                .replace('counterexample: "把同一个校验函数复制到第二个脚本。"\n', ""),
+            encoding="utf-8")
+        self._record()
+        state = trellis.migration_state(self.root)
+        self.assertTrue(state["ok"], state["problems"])
+
+    def test_source_gone_closes_migration_without_revalidation(self):
+        self._record()
+        (self.root / ".wf" / "spec" / "rule.md").unlink()
+        shutil.rmtree(self.root / ".trellis")
+        state = trellis.migration_state(self.root)
+        self.assertEqual(state["phase"], "closed")
+        self.assertTrue(state["ok"], state["problems"])
+        self.assertEqual(state["problems"], [])
+        self.assertFalse(state["acceptance_evidence"])
+
 
 class GateTest(unittest.TestCase):
     def setUp(self):
@@ -227,6 +356,83 @@ class GateTest(unittest.TestCase):
         for command in ("status", "spec", "enable", "repair", "uninstall"):
             self.assertIsNone(trellis.gate(self.ctx, command), command)
 
+    def test_draft_and_preview_are_read_only(self):
+        self.assertTrue(cli._declared_read_only("archive", ["archive", "--task", "t", "--draft"]))
+        self.assertTrue(cli._declared_read_only("stop", ["stop", "--task", "t", "--preview"]))
+        self.assertFalse(cli._declared_read_only("archive", ["archive", "--task", "t"]))
+        # 取值旗标吃掉同名 token 时不算只读，避免用参数值绕过门禁
+        self.assertFalse(cli._declared_read_only(
+            "archive", ["archive", "--task", "t", "--quote", "--draft"]))
+        # 草稿旗标与正式分支同给时按正式动作处理
+        self.assertFalse(cli._declared_read_only(
+            "archive", ["archive", "--task", "t", "--draft", "--from-draft", "f"]))
+        self.assertFalse(cli._declared_read_only(
+            "archive", ["archive", "--task", "t", "--draft", "--commit-delivery"]))
+        self.assertFalse(cli._declared_read_only(
+            "task-approve", ["task-approve", "--task", "t", "--draft", "--approve"]))
+        self.assertIsNone(trellis.gate(self.ctx, "archive", read_only=True))
+        self.assertIsNotNone(trellis.gate(self.ctx, "archive"))
+
+    def test_status_deep_is_a_declared_read_only_flag(self):
+        self.assertIn("--deep", cli.COMMAND_FLAGS["status"])
+        self.assertIn("--deep", cli.COMMAND_BOOL_FLAGS["status"])
+        cli.validate_usage("status", ["--deep"])
+
+    def test_dsh_history_command_example_does_not_block_gate(self):
+        shutil.rmtree(self.root / ".trellis")
+        (self.root / ".dsh").mkdir()
+        (self.root / ".dsh" / "DSH.md").write_text(
+            "# 历史说明\n\n以前用 trellis init --dsh，现已移除。\n", encoding="utf-8")
+        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+
+    def test_definition_validate_and_draft_entries_are_read_only(self):
+        self.assertTrue(cli._declared_read_only("definition", ["definition", "validate", "--id", "x"]))
+        self.assertFalse(cli._declared_read_only("definition", ["definition", "prepare", "--id", "x"]))
+        self.assertTrue(cli._declared_read_only(
+            "review-decide", ["review-decide", "--task", "t", "--main-review-draft", "out"]))
+        self.assertTrue(cli._declared_read_only("run", ["run", "locate", "--run", "r"]))
+        self.assertTrue(cli._declared_read_only(
+            "run", ["run", "terminate", "--run", "r", "--preview", "--plan", "f"]))
+        self.assertFalse(cli._declared_read_only(
+            "run", ["run", "finish", "--run", "r", "--draft", "--decision", "f"]))
+        self.assertFalse(cli._declared_read_only(
+            "review-decide", ["review-decide", "--task", "t", "--main-review-draft", "out",
+                              "--main-review", "f"]))
+
+    def test_history_mention_does_not_block_but_exact_block_does(self):
+        shutil.rmtree(self.root / ".trellis")
+        (self.root / "AGENTS.md").write_text(
+            "# AGENTS\n\nWe removed the old `TRELLIS:START` block.\n", encoding="utf-8")
+        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+        (self.root / "AGENTS.md").write_text(
+            "# AGENTS\n<!-- TRELLIS:START -->\nx\n<!-- TRELLIS:END -->\n", encoding="utf-8")
+        self.assertIsNotNone(trellis.gate(self.ctx, "task-new"))
+
+    def test_closed_migration_does_not_block(self):
+        (self.root / ".wf" / "install").mkdir(parents=True)
+        (self.root / ".wf" / "install" / "trellis-migration.json").write_text(
+            json.dumps({"schema_version": 1, "sources": "broken", "entries": []}),
+            encoding="utf-8")
+        shutil.rmtree(self.root / ".trellis")
+        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+
+    def test_closed_window_leftover_platform_skill_is_not_a_daily_gate(self):
+        # 平台残留属于迁移期盘点（deep=True / install 预览）；窗口关闭后的日常
+        # 检查不再遍历平台目录，避免把一次性清理拖成永久扫描。
+        shutil.rmtree(self.root / ".trellis")
+        (self.root / ".claude" / "skills" / "trellis-x").mkdir(parents=True)
+        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+        self.assertTrue(trellis.detect(self.root, deep=True)["present"])
+
+    def test_inert_clues_do_not_block(self):
+        shutil.rmtree(self.root / ".trellis")
+        (self.root / ".gitignore").write_text("/.trellis\n", encoding="utf-8")
+        (self.root / ".codex").mkdir()
+        (self.root / ".codex" / "config.toml").write_text(
+            "# Trellis notes\nproject_doc_fallback_filenames = [\"AGENTS.md\"]\n",
+            encoding="utf-8")
+        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+
     def test_first_command_parser(self):
         self.assertEqual(cli._first_command(["--json", "status"]), "status")
         self.assertEqual(cli._first_command(["--envelope", "{}", "task-start"]), "task-start")
@@ -243,25 +449,56 @@ class InstallCluesTest(unittest.TestCase):
     def test_install_clues_detect_hook_and_residual(self):
         (self.root / ".trellis").mkdir()
         (self.root / ".claude" / "hooks").mkdir(parents=True)
-        (self.root / ".claude" / "hooks" / "session-start.py").write_text("print('x')\n",
-                                                                          encoding="utf-8")
+        (self.root / ".claude" / "hooks" / "inject-spec-context.py").write_text(
+            "print('.trellis/config.yaml')\n", encoding="utf-8")
         (self.root / ".claude" / "settings.json").write_text(json.dumps({
-            "hooks": {"SessionStart": [{"hooks": [{"command": "python3 .claude/hooks/session-start.py"}]}]}
+            "hooks": {"SessionStart": [{"hooks": [{"command": "python3 .claude/hooks/inject-spec-context.py"}]}]}
         }), encoding="utf-8")
         clues = install.trellis_clues(str(self.root))
         items = {item["path"]: item for item in clues}
         self.assertIn(".trellis/", items)
-        self.assertIn(".claude/hooks/session-start.py", items)
+        self.assertIn(".claude/hooks/inject-spec-context.py", items)
         self.assertIn(".claude/settings.json", items)
         self.assertEqual(items[".trellis/"]["cleanup"], "review")
-        self.assertEqual(items[".claude/hooks/session-start.py"]["cleanup"], "delete")
+        self.assertEqual(items[".claude/hooks/inject-spec-context.py"]["cleanup"], "delete")
         self.assertEqual(items[".claude/settings.json"]["cleanup"], "strip")
-        self.assertTrue(install.trellis_checklist())
+        runtime_steps = "\n".join(trellis.checklist())
+        install_steps = "\n".join(install.trellis_checklist())
+        for token in (".wf/install/trellis-migration.json", "cleanup", ".trellis/spec"):
+            self.assertIn(token, runtime_steps)
+            self.assertIn(token, install_steps)
 
     def test_install_clues_ignore_trellis_library(self):
         (self.root / "trellis-library").mkdir()
         (self.root / "trellis-library" / "note.md").write_text("普通项目资产\n", encoding="utf-8")
         (self.root / "README.md").write_text("说明 trellis-library\n", encoding="utf-8")
+        self.assertEqual(install.trellis_clues(str(self.root)), [])
+
+    def test_install_clues_detect_claude_settings_local(self):
+        (self.root / ".claude").mkdir()
+        (self.root / ".claude" / "settings.local.json").write_text(json.dumps({
+            "hooks": {"SessionStart": [{"hooks": [
+                {"command": "python3 .claude/hooks/inject-spec-context.py"}]}]}
+        }), encoding="utf-8")
+        clues = install.trellis_clues(str(self.root))
+        self.assertEqual([item["path"] for item in clues], [".claude/settings.local.json"])
+
+    def test_install_clues_use_exact_managed_blocks(self):
+        (self.root / "AGENTS.md").write_text(
+            "# AGENTS\n\nWe removed the old `TRELLIS:START` block.\n", encoding="utf-8")
+        self.assertEqual(install.trellis_clues(str(self.root)), [])
+        (self.root / "AGENTS.md").write_text(
+            "# AGENTS\n<!-- TRELLIS:START -->\nx\n<!-- TRELLIS:END -->\n", encoding="utf-8")
+        clues = install.trellis_clues(str(self.root))
+        self.assertEqual([item["path"] for item in clues], ["AGENTS.md"])
+
+    def test_install_clues_ignore_plain_codex_and_github_workflow(self):
+        (self.root / ".codex").mkdir()
+        (self.root / ".codex" / "config.toml").write_text(
+            'project_doc_fallback_filenames = ["TEAM.md"]\n', encoding="utf-8")
+        (self.root / ".github" / "workflows").mkdir(parents=True)
+        (self.root / ".github" / "workflows" / "trellis-library-ci.yml").write_text(
+            "name: ci\n", encoding="utf-8")
         self.assertEqual(install.trellis_clues(str(self.root)), [])
 
 

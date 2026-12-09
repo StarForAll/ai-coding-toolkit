@@ -22,9 +22,9 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | d3ed2e2362eaf0f1fde68529e6443403bafd66cd8d6bbcc7d173d20a4928345c |
+| wf-framework-design.md | 07983e1c47f53adde05b53fc75ae8902050220534f9c49a7eb77bb1557f02a03 |
 | wf-framework-charter.md | 099176acf7806a5ab0225f7391d3a6856859f59a53a4d30ac0a0f55c29231899 |
-| wf-framework-design.index.md | e15510f6d091d6b346b4f0bfffad40c0159481ca6f6d0c214222569e040ca18b |
+| wf-framework-design.index.md | 19c02d6aa782daeea8ae7428c1df267c0ef14481c24e1cd7926cc5a313916d85 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
 
 这些摘要只绑定审查输入，不是目标项目字段，也不要求把文档自身哈希写回自身。上位文件变化后按改变的句子及其中每个义务子句，分别核对输入、写入时点、记录载体、消费者与失败出口，并在任务修订记录列出对应关系，再评估本稿有效性；不以同一主题的一处说明代替整句义务落实。
@@ -182,7 +182,7 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 
 | skill/入口 | 机制操作 | 共同校验之外的前置 |
 |---|---|---|
-| 人调用 start | 只读启用、准备定义、创建任务/实例；绑定只是可选提示 | 只读 Trellis 事实（业务写由前置门禁拦）、稳定身份；显式对象/创建身份决定目标 |
+| 人调用 start | 只读启用、准备定义、创建任务/实例；绑定只是可选提示 | 只读 Trellis 迁移/集成事实（业务写由前置门禁拦）、稳定身份；显式对象/创建身份决定目标 |
 | 人调用 bootstrap | 存量项目接入规划与基线初建 | 已启用、当前接入任务；开工仍核批准 |
 | continue | 批准、开工、Check、暂停/恢复/收工、定位（run.locate）、归属裁决（task.attribute）、策展记录（task.curate）、复盘记录（task.retrospect）、基线提案、边/返工/替换/放弃、实例推进/暂停/终止、审查记录、定义编辑与校验（definition.validate） | 显式对象（`--task`/`--run`）；绑定只是提示，**写权与代次只作诊断、不是前置** |
 | spec-update | 知识编辑/索引同步与处置记录；**三段同批同步**：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md` 的 `## spec 指针` 段——add 追加、rename 重写标签与路径、delete 移除（2026-11-07 增补，设计稿 §6.1） | 当前批准范围；删除/合并等按既有人工裁决 |
@@ -194,7 +194,7 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 
 start 先按显式对象（`--task`/`--run`）或 `ready` 候选确定本次对象——绑定提示存在时只作参考、不作为定位依据，写权记录只作诊断；再核本文 §6.1 的实例/独立接续资格；只加载当前对象、相关活动记录和判定需要的历史引用。首次绑定只是可选提示；对象由显式 `--task`/`--run` 或创建身份确定，已知应有而缺失时结合 Git 历史和引用诊断，不重当未绑定。活动区仍需扫描候选、DAG 和未处置 WIP；历史绑定只在当前 writer/对象引用或周期巡检时解析，不每次遍历全部旧会话。已结束实例只读终态摘要及本次需要的来源，保留任务独立接续不重跑旧实例步骤。
 
-Trellis 核对是**存在性硬门**，不再区分“线索/激活/纯残留”：目标项目只要还有 `.trellis/`、指令文件托管块、copilot 块、平台 `trellis-*`/hook 文件、host hook 配置条目、`.codex/config.toml` 的 Trellis keys、`.dsh/DSH.md`、`.snow/SNOW.md`、`.gitattributes`/`.gitignore` 的 `.trellis` 残留，业务写命令输出 `WF_FLOW_CONFLICT`；`install` 允许投放 `.wf/` 资产并打印迁移清单，`upgrade` 阻断，`repair`/`uninstall` 放行，`enable`/`status` 只读报告。解除条件=无上述残留 **且** `.wf/install/trellis-migration.json` 覆盖 `.trellis/spec/**/*.md` 每一条：`migrated` 目标须 frontmatter 合法、paths 非空、active、verified_at、counterexample、无占位符、无 Trellis 过时标记，并带 `reviewed_at`/`by`/`stale_removed`/`evidence`；`dropped` 须带 `reason`/`reviewed_at`/`by`。每次命中都阻断，无首次/后续分档、无人工豁免、不写“已提示”标记；不要求安装 Trellis CLI，也不自动删除/改写 Trellis 文件或自动转换 spec。删除前按 `cleanup` 分类：`strip` 只剥 Trellis 块/条目/行并保留用户内容；`review` 先备份/迁移/确认无其他 agent 引用；`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。
+Trellis 迁移是**一次性验收 + 活跃集成硬门**（2026-12-09 收敛）。迁移窗口内的运行期阻断面只取会实际加载/执行 Trellis 的结构：`.trellis/`、指令文件里的 HTML 注释形式 `TRELLIS:` 托管块、copilot 块（历史提及不算）、平台集成目录中的 `trellis-*` 文件/目录与内容引用 Trellis 的已知 hook 文件、host hook 配置条目的 Trellis 引用；共享宿主文档（`.dsh/DSH.md`/`.snow/SNOW.md`）只在出现精确托管块时阻断，普通历史说明/旧命令示例进 `clues`。这些阻断面存在时业务写命令输出 `WF_FLOW_CONFLICT`。只读/诊断命令、只读子命令（`definition validate`、`run locate`、`judgments show`、`authorize show`）与入口声明的草稿/预览分支（含 `--draft`/`--preview`/`--*-draft` 及 `review-decide --main-review-draft` 等取值型草稿旗标）一律放行；带正式输入的同名旗标（如 `archive --draft --from-draft`、`task-approve --draft --approve`）不算只读；`install` 允许投放 `.wf/` 资产并打印迁移线索，`repair`/`uninstall` 放行，`enable`/`status` 只读报告；`upgrade` 不设 Trellis 专用前置。迁移记录 `.wf/install/trellis-migration.json` 只在 `.trellis/spec/**/*.md` 仍存在时校验（`migration.phase=open`）：`sources` 覆盖全部源文件，`migrated` 目标须是 `.wf/spec/` 下 wf 能正常读取的规则（frontmatter 可解析、paths 非空、可路由、无占位符、无 Trellis 过时标记），并带 `reviewed_at`/`by`/`stale_removed`/`evidence`；`dropped` 带 `reason`/`reviewed_at`/`by`。源资料删除后 `phase=closed`、记录只作历史，不再重验；规则后来的改名/合并/停用由项目自己的 spec 维护流程负责。`phase=closed, ok=true` 只表示窗口关闭，不作为验收证据；验收证据是源资料仍在时的 `acceptance_evidence=true`。不加载的残留（`.gitattributes`/`.gitignore` 的 `.trellis` 行、`.codex/config.toml` 的注释/键、`trellis.json`/`.trellisrc`、扫描异常）与共享宿主文档的历史说明只在迁移期深度盘点/轻量层进 `clues`，不阻断业务写；平台残留属迁移期清理项，窗口关闭后不再遍历平台目录。日常命令只跑轻量检查（`.trellis/`、精确托管块）；迁移收尾的最终确认用 `status --deep` 覆盖平台与宿主配置，`clues` 的历史/惰性判断交 AI/人；JSON 顶层 null/数组与无法解析的宿主配置不再触发仓库级检测错误。每次阻断都由迁移窗口内当前存在的阻断面触发，无首次/后续分档、无人工豁免、不写“已提示”标记；删除迁移记录本身不解除 `.trellis/` 阻断；不要求安装 Trellis CLI，也不自动删除/改写 Trellis 文件或自动转换 spec。删除前按 `cleanup` 分类：`strip` 只剥 Trellis 块/条目/行并保留用户内容；`review` 先备份/迁移/确认无其他 agent 引用；`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。
 
 ### 2.2 合法状态与迁移
 
@@ -947,7 +947,7 @@ purge 另由人直调并确认数据丢失、备份位置和全部目标。应�
 |---|---|---|---|
 | `WF_OK` | pass | 当前操作所有适用前后置成立 | 继续当前绑定步骤；不推断其他对象已完成 |
 | `WF_NOT_ENABLED` | blocked | 当前会话未声明有效 start 启用或 activation 缓存缺失/非法 | 提示人调用；不靠绑定文件伪造启用 |
-| `WF_FLOW_CONFLICT` | blocked | 目标项目仍有 Trellis 工件/残留，或迁移记录未覆盖/未通过 | 按 `facts.checklist` 吸收 spec 并卸载 Trellis；每次命中都阻断，不以人工豁免或删除记录绕过 |
+| `WF_FLOW_CONFLICT` | blocked | `.trellis/` 或仍在加载 Trellis 的集成存在（迁移尚未结束） | 在 `.trellis/spec` 仍在时按 `facts.checklist` 吸收规则并写迁移记录，随后卸载 Trellis；阻断只由当前阻断面触发，不以人工豁免或删除记录绕过 |
 | `WF_IDENTITY_UNRESOLVED` | needs_decision | 身份/实例标识不可核或冲突，或宿主会话稳定性/身份传递能力及其证据尚未核实 | 核受支持身份与会话连续性能力/显式恢复；不猜全局指针 |
 | `WF_BINDING_MISMATCH` | blocked | 目标与对象记录不一致（已归档/已结束/不存在，或与显式对象不符） | 按 `status` 列出的活动对象重选；不改绑 |
 | `WF_WRITER_BUSY` | blocked | 锁占用或 writer 属他者 | 等待/已确认交接；不超时抢占或删锁 |
@@ -1206,14 +1206,14 @@ once 步骤的完成判据仍是当前期次的 completed 回执与本次 gate �
 | `工作流动作/验证语义存疑` | G04、G05 | 本文 §7.2、§7.3：核来源/范围/恢复事实，澄清或回 Plan |
 | `审查覆盖缺口` | G19、G20 | 本文 §9.2：列出未覆盖轴与已覆盖轴，补齐重发或由人接受缺口后重判；全部轴未覆盖按输入不成立处理 |
 
-三个运行夹具分别为 F0（空目录、无 Git/基线）、F1（有代码与本地测试、无流程/基线）、F2（有其他流程与普通外部提交）。F2 的其他流程资产保持不变；Trellis 残留/迁移单独夹具，不再有“激活/纯残留”两分支。每个夹具各跑普通正常闭环与必要拒绝，另用下表的初态/触发/输出区分特有边界。下列全为待实现运行的断言，不记为已运行。
+三个运行夹具分别为 F0（空目录、无 Git/基线）、F1（有代码与本地测试、无流程/基线）、F2（有其他流程与普通外部提交）。F2 的其他流程资产保持不变；Trellis 迁移/集成单独夹具，不再有“激活/纯残留”两分支。每个夹具各跑普通正常闭环与必要拒绝，另用下表的初态/触发/输出区分特有边界。下列全为待实现运行的断言，不记为已运行。
 
 | 夹具/窗口 | 初始事实与触发 | 预期输出与恢复 |
 |---|---|---|
 | F0 自举 | 无 HEAD/基线，安装后直接请求开工 | 缺 Git/批准时 blocked；授权建立 HEAD、批准初始化后可开工；后续命令待建立不阻止规划 |
 | F1 接入 | 无 wf 基线，人调用 bootstrap，代码萃取 spec | extracted 而非伪核实日期；必要检查实际通过后人 finish；缺命令报告缺失 |
 | F2 共存 | 其他流程提交无交集，wf 恢复；再制造相关路径变化 | 无交集可继续，相关变化失效并重检；不追认所有外部提交 |
-| F2 Trellis | 任一残留（`.trellis/`、托管块、平台 `trellis-*`、hook 条目、`.gitattributes` 等）；对照迁移记录覆盖且目标可用 | 残留时业务写 `WF_FLOW_CONFLICT`、install 放行+清单、upgrade 阻断、repair/uninstall 放行；迁移记录缺项/目标不可用逐条阻断；无残留且记录通过后放行 |
+| F2 Trellis | 迁移窗口内 `.trellis/`、精确托管块、平台 `trellis-*`、host hook 条目等阻断面；共享宿主文档历史说明与 `.gitattributes`/`.gitignore`/config 属线索；对照迁移记录在 `.trellis/spec` 仍在时覆盖且目标可读 | 阻断面存在时业务写 `WF_FLOW_CONFLICT`、install 放行+线索、repair/uninstall 放行、只读子命令与草稿/预览分支放行；历史提及不阻断；`archive --draft --from-draft`/`--commit-delivery` 仍按正式动作阻断；迁移记录缺项/目标不可读逐条报告，`acceptance_evidence=true` 才是验收证据；源资料删除后记录不再重验、窗口关闭后日常不遍历平台目录，收尾 `status --deep` 覆盖平台/宿主配置；upgrade 不因 Trellis 中断 |
 | 两段交接中断 | begin 后旧代次已失效，accept 未运行 | recovering；双方仍可推进各自对象（写权只是留痕），指定接收者核事实后 accept |
 | WIP 保留 | A 暂停保留未提交业务，writer idle；B 请求 acquire；另构造 A 自身重入 | 跨对象 WIP 不再阻断（该变体已撤销）；A 同对象核指纹后恢复，启动第⑩项只报告保留事实、不因登记组存在而阻断；归档/维护门禁面报 `WF_WIP_UNRESOLVED`（两码分工，不互换，2026-11-28 人裁） |
 | 维护无提交许可 | upgrade 完整应用并有回执；依次执行：不重叠任务开工并归档 → 重叠任务尝试 → 人明确处置维护组 | 维护释放、保留独立待提交组；不重叠任务可开工并完成且不带入维护组；重叠任务被 `WF_WIP_UNRESOLVED` 挡；处置后维护组解除、恢复推进；writer 整文件未经维护提交许可不能被捎带 |
@@ -1244,7 +1244,7 @@ once 步骤的完成判据仍是当前期次的 completed 回执与本次 gate �
 |---|---|---|
 | F0 全新项目 | `准备定义与自举`、`验证分时解析`、`初始化自举`、`Git 就绪` | 从无 HEAD/基线开始；验证“未来建立的命令”不阻止规划，但消费前必须真实就绪；无 MCP 全流程至少跑一次 |
 | F1 存量无流程 | `extracted 生命周期`、`无 MCP 全流程` | 先 bootstrap 再进入普通任务；初始代码/测试/文档作为本地证据，extracted 不得伪造日期；spec 新增/更新/拆分/合并/改名/删除及 index/metadata 同步至少各有一次正反断言 |
-| F2 存量有其他流程 | `共存与重装` | 保留其他流程资产和无交集外部提交；另跑 Trellis 迁移夹具（install 放行+清单、upgrade 阻断、repair/uninstall 放行、迁移记录缺项/目标不可用逐条阻断）、卸载期提交以及相关路径外部变更 |
+| F2 存量有其他流程 | `共存与重装` | 保留其他流程资产和无交集外部提交；另跑 Trellis 迁移夹具（install 放行+线索、repair/uninstall 放行、`.trellis/` 与活跃集成逐项阻断、历史提及不阻断、只读子命令/草稿分支放行、正式归档不被草稿旗标放行、迁移记录在证据窗口内逐条报告）、卸载期提交以及相关路径外部变更 |
 
 三夹具都必须覆盖普通正常闭环、至少一条范围/授权拒绝和一次暂停/接续；实现阶段把每个场景记录为 F0/F1/F2、入口、初态、输出和实际结果。缺少夹具专属场景的正反样本时，该夹具不算完成，即使另外两个夹具通过。
 

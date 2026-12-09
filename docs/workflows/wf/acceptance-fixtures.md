@@ -10,7 +10,7 @@
 |---|---|---|---|
 | F0 | 全新项目：无 Git / 无基线 | `payload/install.py` 从打包发行树安装（`refs/tags/wf-vX.Y.Z`），随后人执行 `confirm-executor --scope system` | 安装器即夹具构造器；实跑见 `validation.md` §1 |
 | F1 | 存量无流程 | 同一安装 + 空仓库初始提交；具体用例脚本 `scripts/tests/wf_runtime/full/f1_init.py`、`f1_ordinary.py` | 初始化任务 → 普通任务闭环 |
-| F2 | 存量有其他流程 | `scripts/tests/wf_runtime/full/f2_setup.sh`（无 Trellis 残留 + 一条与本任务无交集的外部提交） | 共存、Trellis 迁移门禁、卸载期提交 |
+| F2 | 存量有其他流程 | `scripts/tests/wf_runtime/full/f2_setup.sh`（无 Trellis 阻断面 + 一条与本任务无交集的外部提交） | 共存、Trellis 迁移门禁、卸载期提交 |
 | F1v | F1 的身份能力变体 | 同 F1，`installation.platforms` 置空/恢复（R93 起没有 `capability` 状态） | 会话身份轴，实跑见 §3 |
 
 ## 2. 场景行 → 夹具 → 初态 / 触发 / 预期输出
@@ -43,7 +43,7 @@
 | TDD 开关 | F1 | 项目默认关闭、任务未覆盖 | 批准规划 | 取值写入批准记录；未设置按项目默认 | `validation.md` §2 |
 | 调试双源合并 / 复盘后再触发 | F1 | 失败事实分处 `check_history` 与 Execute 期声明 | 合并累计跨阈值；复盘后出现新触发 | 跨倍数 `needs_decision/WF_SEMANTIC_DECISION`；裁定后触发复盘；复盘后新事实须补做 | `validation.md` §7（V5，12/12） |
 | 仓位/共存：共存与重装 | F2 | 其他流程资产 + 无交集外部提交 | wf 恢复推进；再制造相关路径变化 | 无交集可继续；相关变化使旧检查失效并重检 | `validation.md` §16 |
-| Trellis 互斥 | F2/独立迁移夹具 | `.trellis/`、托管块、平台 `trellis-*`/hook 条目、`.gitattributes` 等任一残留 | `enable`/`status` 只读报告；`task-new`/`task-start` 等业务写 | `enable`/`status` 放行并给 checklist；业务写 `blocked/WF_FLOW_CONFLICT`；install 放行+清单、upgrade 阻断、repair/uninstall 放行；迁移记录覆盖且目标可用后解除；删除前 `cleanup` 分类（strip/review/delete） | `test_trellis_gate.py`、`cp2_tests.py` A14、`cp5_b12.py` B1 |
+| Trellis 互斥 | F2/独立迁移夹具 | 迁移窗口内 `.trellis/`、精确托管块、平台 `trellis-*`/hook 条目、DSH/SNOW 指令文档等阻断面；历史提及、一次性线索、源资料删除后的窗口关闭态 | `enable`/`status` 只读报告；`task-new`/`task-start` 等业务写；`archive --draft`/`stop --preview`/`definition validate`/`run locate`/`review-decide --main-review-draft` 等只读调用；`archive --draft --from-draft` 正式分支 | `enable`/`status` 放行并给 checklist；业务写 `blocked/WF_FLOW_CONFLICT`；install 放行+线索、repair/uninstall 放行、upgrade 不因 Trellis 中断；精确托管块阻断、历史提及不阻断；迁移记录在 `.trellis/spec` 仍在时逐条报告缺项，`acceptance_evidence=true` 才是验收证据，源资料删除后不再重验；窗口关闭后日常不再遍历平台目录，收尾 `status --deep` 覆盖平台/宿主配置（含 `.claude/settings.local.json`）并核对 `clues`；未加载残留与 DSH/SNOW 历史说明只作迁移期线索；删除前 `cleanup` 分类（strip/review/delete） | `test_trellis_gate.py`、`cp2_tests.py` A14、`cp5_b12.py` B1 |
 | 执行器配置可信 | F0/F1 | 首次使用系统 `python3` | `confirm-executor --scope system` | 配置键可用且版本满足 → `pass`；不可用/版本不足 → `blocked/WF_EXECUTOR_UNCONFIRMED`；不写确认记录 | `repro/executor-project-key-unusable.py` |
 
 ## 3. 夹具特有覆盖对照（机制稿 §12.3 的绑定表）
@@ -54,7 +54,7 @@
 | F0 | `准备定义与自举`、`验证分时解析` | **已覆盖（第三轮）**：`definition prepare`/`run *` 由 `scripts/tests/wf_runtime/full/repro/prepare-authorization.py`、`run-create-once.py`、`run-advance-creates-task.py`、`run-advance-after-human-step.py`、`instance-task-phases.py` 断言，并随 `run_all.sh --full --repro both` 实跑；`CURRENT_DELIVERY_ROUND=3` |
 | F1 | `extracted 生命周期`、`无 MCP 全流程`、spec 新增/更新/拆分/合并/改名/删除各至少一次正反断言 | 全部覆盖：`extracted`、新增/更新/合并/改名/删除见 `validation.md` §2.1；拆分的「原文件移除」分支见 §16.1（B5），「旧文件停用并保留」分支见 §16.6（2026-11-05 补跑，`p5_spec` 6 条用例，含拆分前 active 正对照） |
 | F2 | `共存与重装`、卸载期提交、相关路径外部变更 | 已覆盖（`validation.md` §16） |
-| 独立 Trellis 迁移夹具 | `Trellis 互斥`（残留检测/迁移记录/命令矩阵） | `test_trellis_gate.py`、`cp2_tests.py` A14 |
+| 独立 Trellis 迁移夹具 | `Trellis 互斥`（阻断面/线索面/精确托管块与历史提及/迁移记录与 `acceptance_evidence` 证据窗口/只读子命令与草稿分支/正式归档不被草稿旗标放行/窗口关闭后零平台扫描/收尾 `status --deep` 覆盖宿主配置/共享文档历史说明只作线索） | `test_trellis_gate.py`、`cp2_tests.py` A14 |
 
 ## 4. 未覆盖清单（不得当作已通过）
 
