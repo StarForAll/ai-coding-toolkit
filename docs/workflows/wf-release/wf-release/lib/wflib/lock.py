@@ -45,8 +45,22 @@ class LockHandle:
         self.fd = fd
         self._released = False
 
+    def adopt(self, other):
+        """接管另一个句柄已经取得的锁，保持本对象身份不变（见 `outside`）。
+
+        `outside()` 必须在提交后回锁，但调用方是用 `with lock.acquire(...) as handle`
+        持有本对象的；若改成把"新句柄"赋回变量，`with` 退出时释放的仍是旧对象、新锁会泄漏。
+        因此重新取到的锁装回同一个对象：句柄身份稳定，锁的所有权事实也稳定。
+        """
+        if not isinstance(other, LockHandle) or other._released or other.fd is None:
+            raise LockError("cannot adopt a released lock handle")
+        self.fd = other.fd
+        self._released = False
+        other.fd = None
+        other._released = True
+
     def release(self):
-        if self._released:
+        if self._released or self.fd is None:
             return
         try:
             # 释放即撤销持锁者事实：保留标记行，避免陈旧 pid 被当成存活
@@ -182,6 +196,25 @@ def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
             os.close(fd)
             raise LockUnavailable("lock object removed during acquire", path) from exc
         return LockHandle(path, fd)
+
+
+def outside(handle, root, run, holder_hint=None):
+    """在**锁外**执行一次 git 子进程，随后把锁重新装回同一个句柄（机制稿 §4.1）。
+
+    归档、收工与放弃的记录组提交都是 git 子进程（可能含 hook/签名），持锁时长不应等于
+    提交时长——锁只保护控制记录的读改写。调用方必须先持有 `handle`；本函数释放它、
+    执行 `run()`、再重新取得锁并装回同一对象，所以调用方的 `with` 退出仍会释放当前锁。
+
+    期间别的写者有合法机会取锁：回锁后必须**重读记录**并按 revision/对象事实判定未被
+    改写，不能拿锁外的内存快照继续写（`_apply_abandon` 的 reload 就是这个义务）。
+    """
+    if not isinstance(handle, LockHandle) or handle._released:
+        raise LockError("outside() requires a held lock handle")
+    handle.release()
+    try:
+        return run()
+    finally:
+        handle.adopt(acquire(root, holder_hint=holder_hint))
 
 # --------------------------------------------------------------------------
 # 存活探测（机制稿 §4.1：持锁标记 + 存活探测 + 人工确认）

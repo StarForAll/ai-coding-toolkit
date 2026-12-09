@@ -1,11 +1,13 @@
-"""templates.py — 模板占位标记集（机制稿 §2.3、§10.2）。
+"""templates.py — 模板占位标记集（机制稿 §2.3）。
 
 只检查模板声明的待填位置；讨论这些标记的普通正文不是使用位点。
+清单 `template_markers.uses` 与实际模板的双向核对在**发行校验**处（`payload/install.py::template_marker_problems`）：
+它核的是发行字节与清单声明，运行时这里只提供「模板正文里实际有哪些位点」的枚举。
+两处扫描语义由 `test_template_marker_manifest.py` 的 parity 断言钉住。
 """
 
 from __future__ import annotations
 
-import json
 import re
 
 MARKER_PATTERN = re.compile(r"\{\{WF_REQUIRED:([A-Za-z0-9_-]+)\}\}")
@@ -15,10 +17,6 @@ FORMATS = [
     {"id": "required-field", "pattern": "{{WF_REQUIRED:<field>}}"},
     {"id": "required-value", "pattern": "__WF_REQUIRED__"},
 ]
-
-
-class TemplateError(Exception):
-    pass
 
 
 def find_markers(text: str) -> list:
@@ -73,46 +71,7 @@ def find_value_markers(value, pointer="") -> list:
     return found
 
 
-def marker_uses(path: str, text: str, *, json_targets=()) -> list:
-    """生成该模板实际使用的占位位点（供清单 template_markers.uses 双向核对）。"""
-    uses = []
-    for field, _offset in find_markers(text):
-        uses.append(
-            {
-                "template_path": path,
-                "selector": {"kind": "markdown_marker", "value": f"{{{{WF_REQUIRED:{field}}}}}"},
-                "format_id": "required-field",
-                "required": True,
-            }
-        )
-    return uses
-
-
-def json_value_marker_violations(path, value) -> list:
-    return [{"template": path, "pointer": pointer, "kind": "required-value"} for pointer in find_value_markers(value)]
-
-
-def load_template_json(path):
-    import pathlib
-
-    data = pathlib.Path(path).read_text(encoding="utf-8")
-    try:
-        return json.loads(data), data
-    except ValueError as exc:
-        raise TemplateError(f"template is not valid JSON: {path}: {exc}") from exc
-
-
-def double_check(template_text: str, uses) -> list:
-    """自检：uses 与模板实际占位标记双向核对，漏登记/悬空即拒。"""
-    actual = {f"{{{{WF_REQUIRED:{field}}}}}" for field, _ in find_markers(template_text)}
-    declared = {
-        use["selector"]["value"]
-        for use in uses
-        if isinstance(use.get("selector"), dict) and use["selector"].get("kind") == "markdown_marker"
-    }
-    problems = []
-    for marker in sorted(actual - declared):
-        problems.append(f"unregistered marker: {marker}")
-    for marker in sorted(declared - actual):
-        problems.append(f"dangling use: {marker}")
-    return problems
+# 清单 `uses` 的枚举与双向核对只保留一处权威实现：`payload/install.py::template_marker_problems`
+# （它需要发行字节与资产归属，且随安装器单文件投放）。本模块不再保留未被消费的
+# `marker_uses`/`double_check`/`json_value_marker_violations`/`load_template_json`——
+# 同一判定两份实现是审计 F5 的根因之一（弱实现用集合比较，会漏「重复位置」与 JSON pointer）。

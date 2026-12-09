@@ -4085,6 +4085,10 @@ def finish(ctx, args):
         if run.get("terminal"):
             # 重入只补固定提交步骤：判定留在锁内，提交由 `_pending_persist` 释放锁后执行。
             return _pending_persist(ctx, run, run_id, decisions, "finish", run_lock)
+        abnormal = _abnormal_closing_block(run)
+        if abnormal:
+            raise DefinitionError("WF_ACTION_INCOMPLETE", dict(abnormal, run=run_id),
+                                  next_="实例正在异常终止：用 `run terminate` 续做，不用 finish 覆盖")
         if run.get("paused"):
             raise DefinitionError("WF_SEMANTIC_DECISION",
                                   {"reason": "run is paused", "exit": "先 run resume 再结束"})
@@ -4248,6 +4252,74 @@ def _terminate_decisions(entries, extra=None):
         found.extend(item for item in entry.get("decisions") or [] if isinstance(item, dict))
     found.extend(item for item in (extra or []) if isinstance(item, dict))
     return found
+
+
+def _closing_conflict(run, entries):
+    """在途结案只允许沿用**已记录的计划**（机制稿 §5.1、§7.4）。
+
+    返回 None（无在途结案，或本次 task→处置映射与已记录的一致）或冲突 facts。
+    不同计划必须停：两次 terminate 各自持锁时，一份写 keep、一份写 abandon 会得到
+    "实例记录写 keep、任务已异常归档"的矛盾终态（2026-12-09 复核 P1）。同计划重入
+    （中断续做）照常放行——处置映射相同即同一意图，不因 closing.at 不同而拒绝。
+    """
+    if run.get("terminal"):
+        return None
+    closing = run.get("closing")
+    if not isinstance(closing, dict) or not closing.get("mode"):
+        return None
+    if closing.get("mode") != "abnormal":
+        return {"reason": "run is being closed by another entry",
+                "closing_mode": closing.get("mode"), "closing_at": closing.get("at")}
+    recorded = closing.get("task_dispositions")
+    recorded_map = recorded if isinstance(recorded, dict) else {}
+    submitted = {task_id: entry["disposition"] for task_id, entry in entries.items()}
+    if recorded_map != submitted:
+        return {"reason": "run termination already in progress with a different plan",
+                "closing_at": closing.get("at"),
+                "recorded": recorded_map, "submitted": submitted}
+    return None
+
+
+def _abnormal_closing_block(run):
+    """`run finish` 不得覆盖在途异常终止（结案方式由首次结案决定，机制稿 §7.4）。
+
+    返回 None 或冲突 facts。异常终止在锁外提交任务时，`run finish` 可能进入并想写正常终态；
+    那会把"部分任务已异常归档"的实例标成正常完成。续做方向由已记录的 closing.mode 决定。
+    """
+    if run.get("terminal"):
+        return None
+    closing = run.get("closing")
+    if not isinstance(closing, dict) or closing.get("mode") != "abnormal":
+        return None
+    return {"reason": "run is being closed by run terminate",
+            "closing_mode": "abnormal", "closing_at": closing.get("at"),
+            "exits": ["用 run terminate 续做这次结案（同一计划）",
+                      "不要用 run finish 覆盖在途异常终止"]}
+
+
+def _reload_terminate_run(ctx, run_id, closing_at, action_id):
+    """回锁后按落盘事实继续（机制稿 §4.1、§5.2）：这次结案被改写/接管时停下。
+
+    `_apply_abandon` 会在锁外提交；期间另一调用可能已写掉 `closing`/`action`。
+    回锁后只认自己写下的 (closing.at, action.id)，不拿锁外旧内存写实例终态。
+    """
+    fresh = load_run(ctx.root, run_id)
+    if not isinstance(fresh, dict):
+        raise DefinitionError("WF_HISTORY_UNRESOLVED",
+                              {"reason": "run record missing", "run": run_id})
+    closing = fresh.get("closing") if isinstance(fresh.get("closing"), dict) else {}
+    action = fresh.get("action") if isinstance(fresh.get("action"), dict) else {}
+    if closing.get("at") != closing_at or action.get("id") != action_id:
+        raise DefinitionError(
+            "WF_ACTION_INCOMPLETE",
+            {"reason": "run termination was taken over or rewritten by another invocation",
+             "run": run_id,
+             "expected": {"closing_at": closing_at, "action_id": action_id},
+             "current": {"closing_at": closing.get("at"), "action_id": action.get("id")},
+             "exits": ["按当前 closing/action 事实重入 run terminate（同一计划）",
+                       "不要用锁外旧内存写实例终态"]},
+            next_="另一调用已改写这次结案：按 facts.current 续做，不覆盖它的终态")
+    return fresh
 
 
 def _record_stop_request(ctx, run_id, plan_path, holder):
@@ -4528,6 +4600,12 @@ def terminate(ctx, args):
                                    "problems": problems},
                                   next_="按 problems 补齐计划后重入；本次未写入任何记录")
 
+        # ①b 在途结案不得被另一份计划覆盖（机制稿 §5.1：未完成动作占有目标字段）
+        conflict = _closing_conflict(run, entries)
+        if conflict:
+            raise DefinitionError("WF_ACTION_INCOMPLETE", dict(conflict, run=run_id),
+                                  next_="按当前 closing 事实续做同一计划；不换处置覆盖在途结案")
+
         # ② 整批预检：放弃项的 WIP 去向必须覆盖，否则零写入（机制稿 §7.4「先校改动处置」）
         preflight = []
         for task_id, entry in entries.items():
@@ -4582,11 +4660,15 @@ def terminate(ctx, args):
                 path = tasks_mod.task_dir(ctx.root, task_id)
                 pass_through = [entry["decision"]] + [item for item in entry["decisions"]
                                                        if item is not entry["decision"]]
-                # 边界：`_apply_abandon` 内部还有两处提交（WIP 去向、放弃记录组），它们仍在本锁内。
-                # 与 `task-abandon` 共用同一实现，拆它要连任务侧的重入语义一起改——按「收尾提交锁外」
-                # 的下一档单独立项，本次只收敛实例记录组提交（见 `_commit_run_records`）。
-                payload = tasks_mod._apply_abandon(ctx, task_id, task, path,
-                                                   pass_through, entry["wip"], holder)
+                # `_apply_abandon` 的两处提交（WIP 去向、放弃记录组）经 `lock.outside` 在锁外执行：
+                # 它释放本入口已取得的锁、提交、再把锁装回同一句柄（机制稿 §4.1）。
+                closing_at = (run.get("closing") or {}).get("at")
+                action_id = (run.get("action") or {}).get("id")
+                payload, run_lock = tasks_mod._apply_abandon(ctx, task_id, task, path,
+                                                             pass_through, entry["wip"], holder,
+                                                             run_lock)
+                # 锁外窗口里另一调用可能已改写这次结案：回锁后只认自己写下的 (closing.at, action.id)
+                run = _reload_terminate_run(ctx, run_id, closing_at, action_id)
                 if isinstance(payload, dict) and payload.get("code") not in (None, "WF_OK"):
                     # `_apply_abandon` 的软停（缺去向/缺授权）原样上抛；实例保持 closing 待决
                     run = dict(run, closing=dict(run["closing"],
