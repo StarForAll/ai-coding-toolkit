@@ -4832,30 +4832,6 @@ def _touch_overlap_facts(ctx, task_id, task):
                      "改之前先核对方进度（写权只作诊断，不会替你互斥）" if others else None)}
 
 
-def _trellis_conflict(root):
-    """项目里是否有 Trellis 数据/托管块（wf 与 Trellis 互斥，见设计稿 §3）。"""
-    import glob as _glob
-
-    hits = []
-    try:
-        if os.path.isdir(join(root, ".trellis")):
-            hits.append(".trellis/")
-        for name in ("AGENTS.md", "CLAUDE.md"):
-            path = join(root, name)
-            if os.path.isfile(path):
-                try:
-                    with open(path, "r", encoding="utf-8") as handle:
-                        if "TRELLIS:START" in handle.read():
-                            hits.append(name)
-                except OSError:
-                    continue
-    except Exception:      # noqa: BLE001 — 只作提示
-        return None
-    return {"present": hits,
-            "note": "wf 与 Trellis 互斥：同一项目不要两套流程并用；"
-                    "确实要在这里用 wf 就先明确停用 Trellis（或换项目）"}
-
-
 def _repo_rules_hits(ctx, task):
     """批准触碰面里命中 `protocol/repo_rules.json` 的路径（K6⑤ 的提前可见面）。"""
     from . import authorize as authorize_mod
@@ -5195,12 +5171,7 @@ def cmd_task_start(ctx, args):
                "curation_matched": [entry.get("path") for entry in matched_curation],
                # K6⑤：批准触碰面里命中"仓库级规则文件"的路径——归档前要人签 `authorize record`。
                # 只在归档才暴露等于让 AI 干完活才撞墙（2026-12-08 盲走：做到 archive 才发现）。
-               "repo_rules_hits": _repo_rules_hits(ctx, task),
-               # Trellis 互斥（设计稿 §3）：目录与 AGENTS.md 托管块都是可机械判的事实。
-               # 这里只报事实 + 提示、不硬阻断（2026-12-08 判据：阻断会误伤已接入项目；
-               # 已登记为例外），但必须在**写入路径**上可见，不能只在 `wf enable` 里。
-               **({"trellis_conflict": _trellis_conflict(ctx.root)}
-                  if _trellis_conflict(ctx.root) else {})},
+               "repo_rules_hits": _repo_rules_hits(ctx, task)}
     )
 
 
