@@ -7,6 +7,7 @@ disable-model-invocation: false
 # wf-review-action
 
 主会话（该对象的推进者）在 `review-import` 之后使用。它汇总报告、准备处置；本轮之后的**范围内修复仍由本会话完成**——reviewer 不修代码，写处置记录也不等于修好。
+报告是**待核对的假设清单**，不是任务清单：先自己复现/定位、自己定修复面，口径见 `wf-repair-loop` 0 节；不要按 finding 逐条排产。
 
 ## 步骤（任务 id 已知；主会话复核文件按下面命令生成/填写）
 
@@ -18,17 +19,17 @@ disable-model-invocation: false
 字段形状与示例只在 `wf help review-import` / `wf help review-decide`（入口用法的权威面）。
 
 1. 导入后读 `facts.imported_agents`（本轮报告来自哪些 agent）；报告正文在任务目录 `review/` 下。若本轮 launch 的 `scope.narrowed` 为真，报告只覆盖交付集合的声明子集；这是实施侧对审查输入面的判断：在受影响轴的 `basis` 写清未选路径是否相关、能否补证、还剩什么风险，`review-decide` 的 `scope.unselected` 会随判定记录；只有确实留下需要人接受的残余风险时才登记 judgment，不要为每次收窄机械补一条规模判断。不要把它当作全交付面审查。
-2. **主会话复核（不是可选步骤）**：骨架已把每份报告在各轴的原始结论（pass/fail/uncovered）列成 `report_axes`——那是入口读出来的事实，不必重读报告去重建；你要判的是采信。逐份报告质疑其覆盖、证据与矛盾（`report_review.reliance` 写采信程度，取值拼写**只按 `wf help review-decide`**（机制只认英文枚举，写中文会被拒），并写清为什么）；逐条 finding 本地核实（`finding_review.check` 写已核实/有争议/无法核实）；对你**要主张覆盖的轴**给出你自己的通过/不通过结论与依据（`basis`；不主张的轴留空 = 未覆盖，走缺口通道——最小形态见 `wf-review`，只填 `verdict` 与 blocking 处置也合法），来源写 `main` 或具体报告槽位（与某采信报告一致的轴，`basis` 一句指向即可——如"与 r1 一致"——不必逐轴重述完整依据；有分歧或你补核实的轴才写完整依据，把判断力集中在差异处）。判 `fail` 必须指回本轮未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。**覆盖按你的采信计算**：不采信的报告不贡献覆盖，部分采信只贡献你在该轴 `sources` 列出的槽位，主采信贡献它全部通过/不通过轴——并集由入口在判定时统一计算并回显，你只需写清采信与各轴自己的结论，不必自己推一遍并集；不要把不采信的报告当覆盖来源。材料收窄时若你把某轴留未覆盖，就不要把覆盖该轴的报告标主采信；入口会把这对矛盾拒掉，改成部分采信/不采信或把轴改判通过/不通过。
-3. 先汇总：按轴列出共识、分歧与互相矛盾的事实，标明来源 agent 与 finding id。**reviewer 报告是辅助证据**：报告未覆盖的轴，你能核实就自己补（写 `pass/fail` + 依据），补不了才留 `uncovered` 交人；不要为补一个 reviewer 的未覆盖轴自动再发一轮。
+2. **主会话复核（不是可选步骤）**：骨架已把每份报告在各轴的原始结论（pass/fail/uncovered）列成 `report_axes`——那是入口读出来的事实，不必重读报告去重建；你要判的是采信。逐份报告质疑其覆盖、证据与矛盾（`report_review.reliance` 写采信程度，取值拼写**只按 `wf help review-decide`**（机制只认英文枚举，写中文会被拒），并写清为什么）；逐条 finding 本地核实（`finding_review.check` 写 `verified`/`disputed`/`unable`，即已核实/有争议/无法核实）；对你**要主张覆盖的轴**给出你自己的通过/不通过结论与依据（`basis`；不主张的轴留空 = 未覆盖，走缺口通道——最小形态见 `wf-review`，只填 `verdict` 与 blocking 处置也合法），来源写 `main` 或具体报告槽位（与某采信报告一致的轴，`basis` 一句指向即可——如"与 r1 一致"——不必逐轴重述完整依据；有分歧或你补核实的轴才写完整依据，把判断力集中在差异处）。判 `fail` 必须指回本轮未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。**采信与否是你的判断**：报告覆盖率、证据与结论都要质疑，不要为了与报告对齐而改自己的核实结论。**覆盖按你的采信计算**：并集由入口按采信统一计算并回显（`reliance` 的取值与各档贡献规则见 `wf help review-decide`），你只需写清采信与各轴自己的结论，别把不采信的报告当覆盖来源。材料收窄时若某轴留未覆盖，就不要把覆盖该轴的报告标主采信（入口会拒绝这对矛盾）。
+3. 先汇总、再自己核：按轴列出共识、分歧与互相矛盾的事实，标明来源 agent 与 finding id。**reviewer 报告是辅助证据**：报告未覆盖的轴，你能核实就自己补（写 `pass/fail` + 依据），补不了才留 `uncovered` 交人；不要为补一个 reviewer 的未覆盖轴自动再发一轮。每条 blocking 的处置按 `wf-repair-loop` 0 节走（先自己复现/定位，再定修复面）。
    - **只有 blocking finding 必须逐条核实**（`finding_review`）；非阻塞建议填不填由你判断，未填会记进 `deferred_suggestions`，不影响本轮成立；草稿骨架只给 blocking 留占位，建议的空占位直接删掉即可视为延后。修正复核只需提交新增/改动的 `main_findings`，入口按 id 并集保留旧的，并沿用它们上次的核实状态（重交草稿也一样；要改状态就显式写 `finding_review`）。
    - 主会话复核 `fail` 轴必须指回一条**未关闭**的 blocking finding；修好后重跑 Check、发**新一轮**，不要改已判轮次的复核。
-   - **形制容错（默认）**：sources/finding_refs/report_review 形状、reliance/notes、缺报告评估默认降为 warnings；覆盖缺口、未关闭 blocking、结构缺失仍硬拒。只有需要收紧时才加 `--strict-form`。
+   - **形制默认容错**：形状/notes 类问题只作 warning，覆盖缺口、未关闭 blocking 与结构缺失仍硬拒（收紧方式见 `wf help review-decide`）。
    - 主会话自己核实、reviewer 未提出的 blocking：写进 `main_findings[]`（按 `wf help review-decide` 的 inputs 填字段），失败轴的 finding 引用用"主会话"槽位，关闭时处置也写该槽位；这不是伪造 reviewer finding。逐条核实状态可省（默认已核实），要写有争议/无法核实时才补。
    - `finding_review.check=unable` 的 finding 不能靠 accepted 关闭；先补核实，或保持 open 让判定 fail。blocking main finding 的 severity 降级/关闭必须先走 dispositions；`broken-reference` 只有所引规则确实被本任务改过才要求人复核。
    - 缺陷落在已批准验收项/验证/spec 条款之外时，先判断是否仍在原触碰面内、能否直接修：能修就继续修，并把 `assertion_ref` 写成 `t:<触碰面内路径>`、**finding 同时补 location 字段**（入口核验：路径在批准触碰面内且覆盖 location，即按 blocking 处理）；不要为凑 `assertion_ref` 降成 suggestion 或先停下请批。只有要改验收/承诺/授权，或需要人确认残余风险时，才登记 `judgment`（kind=缺口/未核实, outcome=escalated）请人扩判据。
-   - 报告未到齐时，可先用 `review-decide` 的登记入口提交已核实 main_findings（不产生 verdict；文件形状见 `wf help review-decide`），入口补 discovery 并标未就绪。正式判否仍要完整审查。已判 `pass/unavailable` 后不能用登记入口改写复核；先关闭、后核实为 verified 的 finding，核实那次必须补可解析的 evidence_refs。
+   - 报告未到齐时，可先用 `review-decide` 的登记入口提交已核实 main_findings（不产生 verdict；文件形状见 `wf help review-decide`），入口补 discovery 并标未就绪。正式判否仍要完整审查。已判 `pass/unavailable` 后不能用登记入口改写复核；先关闭、后核实为 verified 的 finding，核实那次必须补可解析的 evidence_refs（至少一条 `v:`/`p:`/`d:`）。
    - 你认为某条 finding 是误报/重分类时，主会话复核对应轴写 `pass`、`finding_review.check=disputed`，按处置规则写 `accepted`；同一轮重判可在 finding 关闭后通过。判定为 `pass`/`unavailable` 后不可替换复核；判定为 `fail` 或尚未判定时，可提交修正复核（旧复核保留并标 `supersedes`）。若复核仍有 `fail` 轴，不能据此产 `pass`。
-4. 逐条给出处置：最终取值为 `accepted|rejected|amended`——已修复/误报/已重分类都写 `accepted`（才关闭），`rejected`/`amended` 只留痕不关闭（见下节）。finding 命中多轮/多槽位时，在处置元素里补上轮次与槽位重交即可，不需要请人裁。
+4. 逐条给出处置：已修复/误报/已重分类都写 `accepted`（才关闭），其余取值只留痕不关闭（取值与形状见 `wf help review-decide`，后果见下节）。finding 命中多轮/多槽位时，在处置元素里补上轮次与槽位重交即可，不需要请人裁。关闭证据要指回问题本身，且必须是修复侧自己的执行/产物证据（类别与判据见 `wf-repair-loop` 0 节；报告陈述、验收项与判断记录不能单独关闭）。
 5. 把处置写成处置文件的元素数组，再交 `review-decide`（形状见 `wf help review-decide`）。
 6. 驳回必须本地核实；「作者不认可」不是证据。
 
@@ -39,7 +40,7 @@ disable-model-invocation: false
 - **纠错型漂移**（`broken-reference`，旧验证从未成功执行）不给"沿用"这条路：锚点指向被纠错 check 的报告只能重发。
 - 框架不判决后果，只保证"带 `standard_drift` 且没有对应 judgment 的报告不能产出 pass"。
 - **材料身份**只在旧协议报告里存在（`materials.identity`）：旧报告按它核对，材料重出后对不上、判定会拒，这时放回原字节或重写。最小报告（`wf-review-min-v1`，骨架由 `review-context --minimal` 生成）不写材料身份，材料从同一 Check 重出即同一内容，报告继续有效。
-- 关闭证据要指回问题本身：见 `wf-repair-loop`「这条 blocking 真的修了吗」。
+- 关闭证据要指回问题本身：见 `wf-repair-loop` 0 节。
 
 ## 处置（只有"接受"一类清零）
 
@@ -76,21 +77,19 @@ disable-model-invocation: false
 1. 在**当前批准触碰面内**修（要碰面外路径：单点且人同意直接改时走轻量通道——`authorize record` 一条 `choice=expand` 后按 `wf-continue` 扩面段处理；批量扩面/改验收口径才回 Plan 扩范围）；
 2. 重跑 `task-check`（旧 Check 与旧锚点一律失效，不能沿用旧 pass）；
 3. 外发确认**同任务、同材料类集合持续有效**（见 `wf-continue`「复杂任务审查」——仅换任务或新增材料类才需人重签，不逐轮重取），新锚点上直接 `review-launch` 重新判。
-   **换实施宿主/会话接着修时要更新实施 CLI**：`review-launch` 缺 `--implementation-cli` 会复用同一任务上一轮记录值（`facts.implementation_cli_source=reused`）。若本轮的实施者已不是原来那个 CLI（例如 A 写初版、B 接手修复），必须显式给 `--implementation-cli <B>`；否则异种核验会把 B 参与实施后的报告当成独立审查。沿用只在"同一实施 CLI 继续"时成立。
+   **换实施 CLI 接着修时要显式给 `--implementation-cli <新 CLI>`**（缺省复用上一轮记录值，见 `wf help review-launch`）；否则旧 pass 仍绑在上一轮的实施者上，B 参与实施后的报告会被当成独立审查。
 
 - 轮次不设上限；"这轮算过"的唯一依据是 `review-decide` 的 pass 加上既有 disposition 关闭事实，
   不是"报告读完了"或"建议都登记了"。
 - 本轮有**主会话复核与主会话采信的报告都未覆盖的轴**时 `review-decide` 输出需人裁决（`WF_SEMANTIC_DECISION`）：主会话能补就补，补不了才由人写接受文件（字段形状见 `wf help review-decide`）后用 `--gap-acceptance` 重判；缺口既不判 fail，也不等于审查通过。
-- 关闭证据与处置类型见 `wf-repair-loop`「这条 blocking 真的修了吗」；定位与写权事实见 `wf-continue`。
+- 关闭证据与处置类型见 `wf-repair-loop` 0 节；定位与写权事实见 `wf-continue`。
 
 ## pass 之后：建议取舍与主动收敛
 
 - `review-decide` 判 pass 后，纯建议**不阻塞收工**。逐条判断本轮是否采纳：明显值得且不改验收/范围才改。
-  采纳后按**锚点重算结果**判断后果（机制事实，不按改动类型的文字分类推断）：
-  改动进交付面 ⇒ 内容指纹变化 ⇒ 重跑 Check + 发新轮；改动落在框架自有资产（`.wf/` vendor 面，
-  `control_plane_digest` 入锚点）⇒ 锚点失效 ⇒ 重跑 Check + 发新轮；只改任务内非判定叙述或
-  审查处置记录 ⇒ 锚点不变 ⇒ 报告继续有效——拿不准就重算锚点比对，以工具输出为准
-  （完整判定口径见 `wf-continue`「复杂任务审查」与 `wf-repair-loop`，此处不重复论述）。不要拿旧 pass 掩盖实质变更。
+  采纳后**按锚点重算结果**判断后果：进交付面或改 `.wf/` vendor 面 ⇒ 重跑 Check + 发新轮；
+  只改任务内非判定叙述或处置记录 ⇒ 锚点不变、报告继续有效——拿不准就重算比对，以工具输出为准
+  （完整口径见 `wf-continue`「复杂任务审查」与 `wf-repair-loop`）。不要拿旧 pass 掩盖实质变更。
 - **多条采纳合成一批**：把本轮要采纳的建议一次改完，再重跑一次 Check、发一轮审查即可；
   逐条判断的是"是否采纳"，不是"每条各走一遍门禁"（同一批改动落在同一份新锚点下被审）。
 - 不采纳的留档并写明理由（影响面、为什么不值得本轮做、是否留作后续）；不要为了“把所有建议都做完”无限加轮。

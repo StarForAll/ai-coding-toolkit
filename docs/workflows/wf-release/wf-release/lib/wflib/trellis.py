@@ -10,6 +10,9 @@
   `upgrade` 不设 Trellis 专用前置（迁移验收属于项目切换那次操作）。
 - 迁移记录 `.wf/install/trellis-migration.json` 只在 `.trellis/spec/**/*.md`
   仍存在（证据窗口）时校验并逐条报告缺项；源资料删除后记录只留作历史，不再重验。
+- 迁移窗口内另提供只读 `absorption` facts（研究记录、workspace journal、jsonl 上下文
+  清单、未完成任务）：只报位置与数量，蒸馏/采纳由 AI/人判断；未做完的 Trellis 任务
+  直接忽略（不迁移、不重建、不新建 Trellis 任务），其 research 不计入可吸收来源。
 - 不加载的残留（`.gitattributes`/`.gitignore` 的 `.trellis` 行、`.codex/config.toml`
   的注释/键、`trellis.json`/`.trellisrc`、扫描异常）只作一次性盘点线索，不阻断业务写。
 
@@ -28,6 +31,11 @@ from .paths import join
 
 RECORD_REL = ".wf/install/trellis-migration.json"
 SOURCE_ROOT = ".trellis/spec"
+TASKS_ROOT = ".trellis/tasks"
+WORKSPACE_ROOT = ".trellis/workspace"
+SHARED_RESEARCH = ("research", "_research")
+ABSORB_SAMPLE_LIMIT = 12
+ABSORB_LIST_LIMIT = 20
 
 # 平台集成目录。只扫会加载 skill/agent/command/hook 的根；`.github` 只取
 # `.github/copilot`（`.github/workflows` 等用户 CI 不属于 Trellis 集成面，
@@ -550,17 +558,151 @@ def migration_state(root):
     return facts
 
 
+def _relative(root, path):
+    return os.path.relpath(path, str(root)).replace(os.sep, "/")
+
+
+def _walk_files(directory):
+    for current, dirs, files in os.walk(directory):
+        dirs.sort()
+        for name in sorted(files):
+            yield os.path.join(current, name)
+
+
+def _collect_markdown(directory, markdown):
+    for absolute in _walk_files(directory):
+        if absolute.endswith(".md"):
+            markdown.append(absolute)
+
+
+def _count_jsonl(directory):
+    return sum(1 for absolute in _walk_files(directory) if absolute.endswith(".jsonl"))
+
+
+def _task_status(directory):
+    """读取 Trellis 任务的 `status`；缺失/不可解析返回 None（按未完成处理）。"""
+    try:
+        with open(join(directory, "task.json"), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    status = data.get("status")
+    return status if isinstance(status, str) else None
+
+
+def _workspace_files(root, limit=ABSORB_LIST_LIMIT):
+    directory = join(root, WORKSPACE_ROOT)
+    if not os.path.isdir(directory):
+        return [], []
+    paths = [absolute for absolute in _walk_files(directory)
+             if absolute.endswith(".md")]
+    journals = []
+    for absolute in paths[:limit]:
+        try:
+            with open(absolute, "r", encoding="utf-8", errors="replace") as handle:
+                lines = sum(1 for _ in handle)
+        except OSError:
+            lines = None
+        journals.append({"path": _relative(root, absolute), "lines": lines})
+    return paths, journals
+
+
+def absorption_facts(root):
+    """列出迁移窗口内可承接的 Trellis 资料来源；只报事实，不判断有效性。
+
+    - 可吸收：共享 `tasks/research`/`tasks/_research`、已归档任务
+      （`tasks/archive/**/research`）与 `task.json status=completed` 的未归档任务的 `.md`；
+    - 只报数量、不吸收：`tasks/**` 下的 `.jsonl`（Trellis sub-agent 上下文清单）；
+    - 忽略：`task.json status != completed`（含缺失/不可解析）的任务及其 research；
+    - workspace：`.md` 文件与行数（journal 为主），供 AI/人翻阅，不整册搬运。
+    """
+    facts = {
+        "research": {"roots": [f"{TASKS_ROOT}/research/", f"{TASKS_ROOT}/_research/",
+                               f"{TASKS_ROOT}/archive/**/research/"],
+                     "files": 0, "sample": [], "truncated": False},
+        "workspace": {"root": f"{WORKSPACE_ROOT}/", "files": 0,
+                      "sample": [], "truncated": False},
+        "context_lists": {"files": 0, "absorb": False,
+                          "note": "Trellis sub-agent context lists; wf has no counterpart"},
+        "unfinished_tasks": {"count": 0, "names": [], "research_files": 0,
+                             "ignored": True,
+                             "note": "未做完的 Trellis 任务直接忽略（status 缺失/不可解析"
+                                     "按未完成）：不补做、不迁移、不重建、不新建 Trellis 任务"},
+        "problems": [],
+    }
+    try:
+        tasks = join(root, TASKS_ROOT)
+        if os.path.isdir(tasks):
+            markdown, ignored_markdown = [], []
+            for name in SHARED_RESEARCH:
+                directory = join(tasks, name)
+                if os.path.isdir(directory):
+                    _collect_markdown(directory, markdown)
+            archive = join(tasks, "archive")
+            if os.path.isdir(archive):
+                for current, dirs, _files in os.walk(archive):
+                    dirs.sort()
+                    if os.path.basename(current) != "research":
+                        continue
+                    _collect_markdown(current, markdown)
+                    dirs[:] = []      # 已递归收集，避免嵌套 research 重复计数
+            for name in sorted(os.listdir(tasks)):
+                directory = join(tasks, name)
+                if not os.path.isdir(directory):
+                    continue
+                if name in ("archive",) + SHARED_RESEARCH or name.startswith("."):
+                    continue
+                research = join(directory, "research")
+                if _task_status(directory) == "completed":
+                    if os.path.isdir(research):
+                        _collect_markdown(research, markdown)
+                    continue
+                facts["unfinished_tasks"]["names"].append(f"{TASKS_ROOT}/{name}")
+                if os.path.isdir(research):
+                    _collect_markdown(research, ignored_markdown)
+            sample = [_relative(root, path) for path in markdown]
+            facts["research"]["files"] = len(sample)
+            facts["research"]["sample"] = sample[:ABSORB_SAMPLE_LIMIT]
+            facts["research"]["truncated"] = len(sample) > ABSORB_SAMPLE_LIMIT
+            facts["context_lists"]["files"] = _count_jsonl(tasks)
+            facts["unfinished_tasks"]["count"] = len(facts["unfinished_tasks"]["names"])
+            facts["unfinished_tasks"]["research_files"] = len(ignored_markdown)
+        workspace, sample = _workspace_files(root)
+        facts["workspace"]["files"] = len(workspace)
+        facts["workspace"]["sample"] = sample
+        facts["workspace"]["truncated"] = len(workspace) > ABSORB_LIST_LIMIT
+    except OSError as exc:
+        facts["problems"].append(f"absorption scan failed: {exc}")
+    return facts
+
+
 def checklist():
     """迁移期的一次性清单；源资料删除后不再要求复核。"""
     return [
-        "先吸收 spec：在 `.trellis/spec/**/*.md` 仍在时逐条盘点，写 `.wf/spec/*.md`"
+        "先盘点再删除：运行 `status`（非 `--short`）看 `facts.absorption`"
+        "（research/workspace/jsonl/未完成任务）与 `facts.trellis.migration`（spec 清单）——"
+        "`.trellis/spec/**/*.md`（规则）、已完成任务（`tasks/archive/**` 或 `task.json` 的 "
+        "`status=completed`）与共享 research 目录（`tasks/research/**`、`tasks/_research/**`）"
+        "中的研究记录（路径形如 `tasks/**/research/**`）、`.trellis/workspace/**`（开发者 journal）。"
+        "**未做完的 Trellis 任务直接忽略**（`status` 缺失/不可解析按未完成处理）："
+        "不补做、不迁移、不重建、不新建 Trellis 任务，也不写成迁移缺项；其 research 不计入"
+        "可吸收来源。任务目录下的 jsonl（如 `implement/check/debug.jsonl`）是 Trellis 的 "
+        "sub-agent 上下文清单，wf 无对应物，不吸收。",
+        "吸收 spec：在 `.trellis/spec/**/*.md` 仍在时逐条盘点，写 `.wf/spec/*.md`"
         "（模板 `.wf/templates/spec/rule.md`）；正文写「约定/为什么/正例/反例」，"
         "并删掉 Trellis 与过时内容（`.trellis/`、`TRELLIS:`、`trellis-*` 命令、旧流程/旧路径），"
         "保留项目资产名（如 `trellis-library/`）。",
+        "顺带吸收经验（判断，不是文件搬运）：research 里仍有效的调查结论（技术事实、方案对比）"
+        "蒸馏进 `.wf/spec/` 规则；暂无落点或属于后续任务的，留给新任务 Plan 期调查。"
+        "journal 是自由文本线索，翻阅仍有效的项目约定/踩坑教训，写成 `.wf/spec/` 规则或并入"
+        "`.wf/baseline.md`，不整册搬运。拿不准的先对照当前代码/基线核验，不把过期经验当事实。",
         f"写 `{RECORD_REL}`：`sources` 覆盖全部 `.trellis/spec/**/*.md`；每条 migrated/dropped + "
         "reason；migrated 另带 target、reviewed_at、by、stale_removed、evidence；dropped 带 "
         "reviewed_at、by。写完后用 `status` 核 `facts.trellis.migration.acceptance_evidence=true`；"
-        "源资料删除后该值必为 false（窗口关闭不等于验收通过）。",
+        "源资料删除后该值必为 false（窗口关闭不等于验收通过）。研究记录/journal 不要求逐文件登记"
+        "（蒸馏是判断，落点可能是后续 Plan），但吸收结果应已在 spec/baseline 可见。",
         "删除前逐项核 `cleanup`：`strip` 只删托管块/hook 条目/keys/行，保留用户内容；"
         "`review` 先备份/迁移/确认无其他 agent 引用；`delete` 只对 `trellis-*`/hook 等 Trellis 专属文件，"
         "且确认无其他 agent 使用。`.gitattributes`/`.gitignore` 的 `.trellis` 行与 `.codex/config.toml`"
@@ -575,11 +717,14 @@ def checklist():
     ]
 
 
-def status_facts(root, deep=None):
+def status_facts(root, deep=None, absorption=None):
+    """Trellis 迁移的只读事实；`absorption=False` 时省略来源清单（`status --short`）。"""
     state = detect(root, deep=deep)
     migration = migration_state(root)
     facts = {"trellis": state, "migration": migration}
     if state["present"] or migration["phase"] == "open":
+        if absorption is not False:
+            facts["absorption"] = absorption_facts(root)
         facts["checklist"] = checklist()
     return facts
 
@@ -599,12 +744,14 @@ def gate(ctx, command, read_only=False):
         return None
     migration = migration_state(ctx.root)
     if migration["phase"] == "open" and not migration["ok"]:
-        next_ = ("先按 facts.checklist 在 `.trellis/spec` 仍在时补齐迁移记录"
-                 "（sources/去向/目标可读），再卸载 Trellis；业务写阻断到 `.trellis/` "
-                 "与仍在加载 Trellis 的集成清除")
+        next_ = ("先按 facts.checklist 吸收 spec/研究记录/经验（jsonl 不吸收；未做完的 "
+                 "Trellis 任务忽略，不新建 Trellis 任务），补齐迁移记录（sources/去向/"
+                 "目标可读），再卸载 Trellis；业务写阻断到 `.trellis/` 与仍在加载 "
+                 "Trellis 的集成清除")
     else:
-        next_ = ("按 facts.checklist 完成 Trellis 迁移与卸载；业务写阻断到 `.trellis/` "
-                 "与仍在加载 Trellis 的集成清除")
+        next_ = ("按 facts.checklist 完成 Trellis 迁移与卸载（吸收 spec/研究记录/经验；"
+                 "未做完的 Trellis 任务忽略，不新建 Trellis 任务）；业务写阻断到 "
+                 "`.trellis/` 与仍在加载 Trellis 的集成清除")
     return codes.result(
         "WF_FLOW_CONFLICT",
         next_=next_,

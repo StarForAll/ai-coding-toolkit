@@ -43,6 +43,11 @@ MAIN_REVIEW_FIELDS = ("task", "round", "axes", "report_review", "finding_review"
 MAIN_REVIEW_RELIANCE = ("primary", "partial", "none")
 MAIN_REVIEW_CHECKS = ("verified", "disputed", "unable")
 
+# 2026-12-09：修复侧自己的执行/产物证据。`a:`（验收项存在）、`j:`（判断记录）、
+# `f:`（finding 存在）只说明"报告或计划里有这条东西"，不能证明修复侧做过什么——
+# 报告陈述不是修复证据，这也是"辅助报告发现问题、修复方照单执行"回路的机械入口。
+OWN_EVIDENCE_PREFIXES = ("v:", "d:", "p:")
+
 # 外部审查的固定五轴（机制稿 §9.2、skill wf-review）；内部两轴属 Check 自审，不在此列
 REVIEW_AXES = ("range", "acceptance", "contract", "regression", "testability")
 AXIS_CONCLUSIONS = ("pass", "fail", "uncovered")
@@ -2561,11 +2566,14 @@ def dispositions_problems(dispositions, proposers):
     return problems
 
 
-def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None):
+def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None,
+                          finding_key=None):
     """关闭证据的可解析性：引用必须存在，verification 必须 passed。
 
     证据是否足以证明修复仍是 AI 判断；这里只核"引用能不能解析、验证是否通过"这两类
     可直接核对的事实，避免不存在的 `v:` 或未通过的验证被当成关闭证据。
+    `finding_key=(round, slot, finding_id)` 是**被关闭的那条** finding：`f:` 指向它自己
+    属于自证（报告/记录存在不是修复），按不可解析处理。
     """
     plan = task.get("plan") or {}
     acceptance = {str(item.get("id")) for item in plan.get("acceptance") or []
@@ -2640,6 +2648,14 @@ def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None)
         elif text.startswith("f:"):
             if text[2:] not in findings:
                 problems.append({"reason": "evidence_ref finding does not exist", "ref": ref})
+            elif finding_key is not None and text[2:] == str(finding_key[2]):
+                # 2026-12-09：拿"这条 finding 自己存在"当关闭证据，等于把辅助报告/主会话
+                # 自己的断言当成修复事实。允许引用**别条** finding（重复/合并），不允许自证。
+                problems.append({"reason": "evidence_ref points at the finding being closed; "
+                                           "a finding's own statement is not repair evidence",
+                                 "ref": ref, "finding_id": text[2:],
+                                 "exits": ["用 v:<本次 Check 通过的验证> 或 p:<交付面内路径> 作关闭证据",
+                                           "没有改动的误报/重分类用 finding_review.check=disputed + basis"]})
         elif text.startswith("p:"):
             if text[2:] not in paths:
                 problems.append({"reason": "evidence_ref path is not in delivery/touch paths",
@@ -2662,7 +2678,8 @@ def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None)
         else:
             problems.append({"reason": "evidence_ref prefix is not a resolvable closure evidence",
                              "ref": ref,
-                             "exits": ["用 v:/a:/f:/p:/j: 中可解析的引用",
+                             "exits": ["用 v:/p:（修复侧自己的执行/产物）或 d: 中可解析的引用；"
+                                       "a:/f:/j: 只能随附，不能单独关闭",
                                        "改规则/基线用 p:<该路径>（须在交付面内），并重跑 Check",
                                        "d: 只有在当前锚点差异中确有该位置时才可用"]})
     return problems
@@ -2671,7 +2688,13 @@ def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None)
 def verified_closure_problems(dispositions, main_record, proposers, round_no, main_checks=None,
                               evidence_check=None, historical_evidence_check=None,
                               current_dispositions=None):
-    """`verified` finding 的 accepted 关闭必须有 evidence_refs。
+    """`verified` finding 的 accepted 关闭必须有**修复侧自己的** evidence_refs。
+
+    两段判据（2026-12-09 收紧，仍只核可解析事实）：
+    - 至少一条 `v:`/`p:`/`d:`：本次 Check 通过的验证、交付/触碰面内路径，或当前锚点差异位置。
+      `a:`/`j:`/`f:` 只说明计划或报告里有这条东西，不能单独作关闭证据；`f:` 指向被关闭的
+      finding 自己时按自证拒绝（见 `evidence_ref_problems`）。
+    - 每条引用都可解析，`v:` 以绑定 Check 的实际结果为准。
 
     同时检查**已落盘**与**本次** dispositions：`--register-only` 先写入的空证据关闭，
     不能靠下一次无 plan 的 decide 绕过。
@@ -2715,13 +2738,23 @@ def verified_closure_problems(dispositions, main_record, proposers, round_no, ma
                              "exits": ["补 evidence_refs 指向关闭所用的验证/证据",
                                        "或把 finding_review.check 改为 disputed（误报/重分类）"]})
             continue
-        current_problems = (evidence_check(refs, item.get("check_id"))
+        if not any(str(ref).strip().split("@", 1)[0].startswith(OWN_EVIDENCE_PREFIXES)
+                   for ref in refs):
+            problems.append({"reason": "verified closure requires repair-side evidence "
+                                       "(v:/p:/d:); a report statement, an acceptance item or "
+                                       "a judgment record cannot close a finding",
+                             "finding_id": item.get("finding_id"), "slot": item.get("slot"),
+                             "evidence_refs": list(refs),
+                             "exits": ["补一条 v:<本次 Check 实际通过的验证> 或 p:<交付面内路径>",
+                                       "没有改动的误报/重分类用 finding_review.check=disputed + basis"]})
+            continue
+        current_problems = (evidence_check(refs, item.get("check_id"), key)
                             if evidence_check is not None else [])
         # 有 check_id 的关闭已经绑定那次 Check；历史回退只给没有绑定的旧关闭。
         is_current = current_keys is not None and key in current_keys
         if (current_problems and not is_current and not item.get("check_id")
                 and historical_evidence_check is not None):
-            historical_problems = historical_evidence_check(refs)
+            historical_problems = historical_evidence_check(refs, key)
             if not historical_problems:
                 current_problems = []
         for problem in current_problems:
@@ -5896,10 +5929,10 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                      str(item["finding_id"]))] = item.get("check")
             problems = problems + verified_closure_problems(
                 dispositions, None, proposers, round_no, main_checks=main_checks,
-                evidence_check=lambda refs, check_id=None: evidence_ref_problems(
-                    ctx, task, refs, check_id=check_id),
-                historical_evidence_check=lambda refs: evidence_ref_problems(
-                    ctx, task, refs, include_history=True),
+                evidence_check=lambda refs, check_id=None, finding_key=None: evidence_ref_problems(
+                    ctx, task, refs, check_id=check_id, finding_key=finding_key),
+                historical_evidence_check=lambda refs, finding_key=None: evidence_ref_problems(
+                    ctx, task, refs, include_history=True, finding_key=finding_key),
                 current_dispositions=dispositions)
             if problems:
                 raise ReviewError("WF_REVIEW_INVALID", {
@@ -6211,10 +6244,10 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             problems = problems + verified_closure_problems(
                 list(reviews.get("dispositions") or []) + list(dispositions),
                 main_record, proposers, round_no, main_checks=main_checks,
-                evidence_check=lambda refs, check_id=None: evidence_ref_problems(
-                    ctx, task, refs, check_id=check_id),
-                historical_evidence_check=lambda refs: evidence_ref_problems(
-                    ctx, task, refs, include_history=True),
+                evidence_check=lambda refs, check_id=None, finding_key=None: evidence_ref_problems(
+                    ctx, task, refs, check_id=check_id, finding_key=finding_key),
+                historical_evidence_check=lambda refs, finding_key=None: evidence_ref_problems(
+                    ctx, task, refs, include_history=True, finding_key=finding_key),
                 current_dispositions=dispositions)
             if problems:
                 raise ReviewError("WF_REVIEW_INVALID",

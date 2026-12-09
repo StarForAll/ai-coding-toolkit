@@ -7,6 +7,8 @@
 > **审查独立性是使用要求，不是机制门禁**（2026-12-08 人裁）：复杂任务建议换一个**与实施不同的 agent/CLI** 再审一遍，要几份、要不要新开会话或换模型
 > 由使用人自觉把握（同一个 agent 换会话/换模型仍算同一审查者）。机制只核**报告有效性**（结构/锚点/摘要/关闭证据/主会话复核）；
 > 单一审查者、审查署名与实施 CLI 相同、报告同名、报告没到齐都只进 `facts.advisory`，**不阻断判定**、也不要求人签接受。
+> **报告是辅助输入，不是任务清单**：修复侧先自己复现/定位、自己定修复面；blocking 关闭须带自己的执行/产物证据（`v:`/`p:`/`d:`），
+> 报告陈述、验收项与判断记录不能单独关闭（判断口径见 `wf-repair-loop` 0 节）。
 > 只能自审时**照常审**（独立性只作 advisory）；`--unavailable` 只用于一个 reviewer CLI 都起不来，那时暂停/异常归档，不以环境不足降级为轻量。可用审查 CLI 仍建议在批准前写入 `plan.review_environment`（只作提示）。
 >
 > 本页只做**定位与顺序**；判断、旗标拼写、字段形状与示例见 `.wf/workflows/*.md` 与 `wf help <命令>`（**唯一权威**，本页不复述）。
@@ -22,7 +24,7 @@
 | 安装后（新项目首次） | HEAD 只需**存在**（空提交即可推进，不是门禁）；框架骨架**建议**由人按 `.wf/install/installation.json` 的 assets 提交为首个 HEAD | 人给提交授权（AI 不代提交框架资产）；不提交也能开工 | 仓库连 HEAD 都没有时 `task-start` 报 `WF_CAPABILITY_UNAVAILABLE {missing:"git HEAD"}` |
 | 安装后 | `wf install`（系统命令） | 人执行；解释器由项目/全局 `python_executable` 键 + Python>=3.11 检查（给 `--python` 记 global，否则 system）；不再需要 TTY 确认 | `WF_EXECUTOR_UNCONFIRMED` → 按配置键修正或安装 Python>=3.11 |
 | 启用（可选） | `wf enable` | 不是写命令前置；只读报告 Trellis 迁移/集成状态、平台、旧 activation。写命令带显式 `--task` 即可 | 平台/旧 activation 事实；Trellis 迁移见下一行 |
-| Trellis 迁移未完成 | 在 `.trellis/spec` 仍在时按 `status`/`enable` 的 `facts.trellis.checklist` 吸收 spec、写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`（DSH/SNOW 历史说明、平台/宿主残留）；删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用 | `install` 允许并打印线索；`repair`/`uninstall` 放行；`spec`/`status`/`enable`、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与草稿/预览分支（含 `review-decide --*-draft`）放行；`archive --draft --from-draft`/`--commit-delivery` 仍按正式归档阻断；`upgrade` 不因 Trellis 中断 | 业务写命令 `WF_FLOW_CONFLICT`（`.trellis/` 或仍在加载 Trellis 的集成清除后解除；精确托管块阻断、历史提及不阻断；源资料删除后不再重验，窗口关闭后不再遍历平台目录） |
+| Trellis 迁移未完成 | 在 `.trellis/spec` 仍在时按 `status`/`enable` 的 checklist 先看 `facts.absorption`（`status --short` 省略），吸收 spec、已完成/共享 research 结论与 workspace 经验（jsonl 不吸收，journal 不整册搬运），写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`（DSH/SNOW 历史说明、平台/宿主残留）；删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用 | `install` 允许并打印线索；`repair`/`uninstall` 放行；`spec`/`status`/`enable`、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与草稿/预览分支（含 `review-decide --*-draft`）放行；`archive --draft --from-draft`/`--commit-delivery` 仍按正式归档阻断；`upgrade` 不因 Trellis 中断 | 业务写命令 `WF_FLOW_CONFLICT`（`.trellis/` 或仍在加载 Trellis 的集成清除后解除；精确托管块阻断、历史提及不阻断；源资料删除后不再重验，窗口关闭后不再遍历平台目录） |
 | 建对象 | `task-new` / `run create` | 人给创建授权或创建输入；返回 id，后续写命令带 `--task <id>` | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_USAGE_INVALID`（缺 --task） |
 
 > 计划漏项：先 `task-replan --draft`（决定绑定当前 PRD 摘要）→ 再改 PRD → 重新 `task-approve`。先改 PRD 再 `task-replan --draft` 也成立（草稿会绑定改后的摘要）；但改完 PRD 后旧草稿的摘要会失配，需按回显重出。

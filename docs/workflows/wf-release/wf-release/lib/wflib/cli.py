@@ -965,8 +965,11 @@ def cmd_status(ctx, args):
         next_text = ("选择任务：带 `--task <id>` 重跑（`status` 已列活动任务），"
                      "或 `task-new` 新建；不需要先 `enable`")
     _trellis = trellis_mod.status_facts(
-        ctx.root, deep=True if args.flag("--deep") else None)
+        ctx.root, deep=True if args.flag("--deep") else None,
+        absorption=not args.flag("--short"))
     facts["trellis"] = _trellis
+    if "absorption" in _trellis:
+        facts["absorption"] = _trellis["absorption"]
     if _trellis["trellis"]["present"]:
         next_text = "先按 facts.trellis.checklist 完成 Trellis 迁移与卸载；业务命令会被阻断"
     return ok(facts=facts, position=position, next_=next_text)
@@ -1250,8 +1253,9 @@ def _enable_guards(ctx, session_like):
     if trellis_facts["trellis"]["present"]:
         warnings.append({
             "reason": "trellis_present",
-            "note": ("Trellis 集成/未迁移资料仍在：业务命令会被阻断；"
-                     "按 facts.doctor.checklist 在 `.trellis/spec` 仍在时补齐迁移记录并卸载 Trellis"),
+            "note": ("Trellis 集成/未迁移资料仍在：业务命令会被阻断；按 "
+                     "facts.doctor.checklist 先盘点并吸收 spec/研究记录/经验（未做完的 "
+                     "Trellis 任务忽略，不新建 Trellis 任务），再写迁移记录并卸载 Trellis"),
             "trellis": trellis_facts["trellis"],
             "migration": trellis_facts["migration"],
         })
@@ -1271,16 +1275,16 @@ def cmd_enable(ctx, args):
     activation = {"enabled": True, "start_source": "doctor", "enabled_at": records.now_str()}
     _next = "enable 仅作诊断；写命令带 `--task <id>`，不需要启用"
     if (_trellis.get("trellis") or {}).get("present"):
-        _next = "先按 facts.doctor.checklist 完成 Trellis 迁移与卸载；业务命令会被阻断"
-    return ok(
-        warnings=_warnings,
-        facts={"enabled": True, "activation": activation, "doctor": _trellis,
-               "trellis": _trellis.get("trellis"),
-               "migration": _trellis.get("migration"),
-               "platforms": guards.get("platforms"), "session_key": None, "binding": None,
-               "template": {"session": None, "inputs": {}}},
-        next_=_next,
-    )
+        _next = ("先按 facts.doctor.checklist 盘点并吸收 spec/研究记录/经验，"
+                 "再完成 Trellis 迁移与卸载；业务命令会被阻断")
+    facts = {"enabled": True, "activation": activation, "doctor": _trellis,
+             "trellis": _trellis.get("trellis"),
+             "migration": _trellis.get("migration"),
+             "platforms": guards.get("platforms"), "session_key": None, "binding": None,
+             "template": {"session": None, "inputs": {}}}
+    if "absorption" in _trellis:
+        facts["absorption"] = _trellis["absorption"]
+    return ok(warnings=_warnings, facts=facts, next_=_next)
 
 
 def _runtime_current_task(ctx, kind, target):
@@ -2540,7 +2544,10 @@ def _review_command(kind):
             _open = _review_mod.open_findings(ctx, task)["blocking"]
             skeleton = [{"finding_id": item.get("id"),
                          "decision": "TODO（accepted|rejected|amended——只有 accepted 关闭）",
-                         "reason": "TODO（处置依据：已修复并重查通过 / 经复核认定误报 / 已重分类）",
+                         "evidence_refs": ["TODO（verified 关闭至少一条 v:<本次 Check 通过的验证> / "
+                                           "p:<交付/触碰面内路径> / d:<当前锚点差异位置，有差异时>；"
+                                           "报告陈述/验收项/判断记录不能单独关闭）"],
+                         "reason": "TODO（处置依据：自己复现后修好并重查通过 / 经复核认定误报 / 已重分类）",
                          "recheck_by": "TODO human:<来源>（不得等于提出者槽位）"}
                         for item in _open]
             if not skeleton:
@@ -3006,7 +3013,7 @@ COMMAND_HELP = {
                       "topics": ["交付面 → `wf-continue` 实施期要自己判的几件事",
                                  "扩面（先确认再改）→ `wf-continue` 同上",
                                  "与人的限制冲突（停下报告）→ `wf-continue` 同上 / 各 skill「纪律」",
-                                 "blocking 关闭：证据指回问题 → `wf-repair-loop` 0 节",
+                                 "blocking 关闭：报告是假设、关闭要有修复侧自己的证据 → `wf-repair-loop` 0 节",
                                  "报告有效性：沿用必须点名 d: 位置 → `wf-review-action`",
                                  "影响面 / 规模 / 计划没覆盖的缺口 / 未核实项 → `wf-finish` 收工四项",
                                  "标准变更：改的是尺子还是判断 → `wf-spec-update`",
@@ -3068,10 +3075,17 @@ COMMAND_HELP = {
                                              "round": "提出该 finding 的轮次；同 id 跨轮/跨槽位时必填，否则拒并给候选",
                                              "slot": "该轮导入报告的槽位名（同 round 必填）",
                                              "decision": "accepted|rejected|amended（必填）",
-                                             "reason": "处置理由（必填、非空）",
+                                             "reason": "处置理由（必填、非空；写清自己复现/核实的事实）",
+                                             "evidence_refs": "verified 的 accepted 关闭必填：至少一条修复侧自己的执行/产物证据"
+                                                              "（v:<本次 Check 通过的验证> / p:<交付或触碰面内路径> / d:<当前锚点差异位置>）；"
+                                                              "a:/j:/f: 只能随附，f: 不得指向被关闭的 finding 自己",
                                              "recheck_by": "复核人（finding_id 可解析即必填，不限 decision；不得等于提出该 finding 的报告槽位）"}],
                                     "校验": "finding_id 必须属已导入报告；只有 accepted 且复核为 verified 的关闭"
-                                          "须带可解析 evidence_refs（v/a/f/p/j 或当前锚点差异中的 d:）；"
+                                          "须带可解析 evidence_refs，且至少一条是修复侧自己的执行/产物证据"
+                                          "（v: 本次 Check 通过的验证 / p: 交付或触碰面内路径 / d: 当前锚点差异位置）；"
+                                          "a:/j:/f: 只说明报告或计划里有这条东西，不能单独关闭；f: 指向被关闭的"
+                                          "finding 自己按自证拒绝。报告陈述不是修复证据；没有改动的误报/重分类用"
+                                          "finding_review.check=disputed（写清本地核实依据）。"
                                           "rejected/amended 不关闭、不需要证据；unable 的 accepted 不关闭 blocking"},
                       "example": "wf.py review-decide --task \"<id>\" --main-review \"main-review.json\" "
                                  "--gap-acceptance \"gap.json\" --json"},

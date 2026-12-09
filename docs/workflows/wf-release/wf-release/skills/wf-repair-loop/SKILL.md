@@ -9,15 +9,33 @@ disable-model-invocation: false
 `repair_scope` 是**事实集**，不是状态机：它同时给出全部四组事实与可执行出口，
 **不排顺序**、不产生"等待评审"状态。怎么走由你判断；判断不是自由发挥，要按下面的事实读。
 
-## 0. 「这条 blocking 真的修了吗」（判据，不是格式）
+## 0. 报告是假设，修复是你的判断（判据，不是格式）
+
+辅助审查（其他 agent/CLI 的报告）只提供**待核对的线索**：它不是任务清单、不是修法说明、也不是验收标准。
+不要按 finding 逐条排产，也不因为报告写了就一直认为问题成立——否则就退化成"辅助方发现问题、你执行修复"的回路。
+这一轮的题目始终是「这个对象还差什么」，不是「这份报告说了什么」。
+
+每条 blocking 走同一动作链（同一根因的多条可合成一次修复、一次重查）：
+
+1. **先自己复现/定位**：读代码、跑验证、比对行为，拿到"问题在哪、为什么发生"的第一手结论；
+   报告里的位置与解释只是需要核对的说法。
+2. **自己定修复面**：按根因与影响面决定改什么、改多宽——可以比报告更宽（根因在别处）或更窄
+   （报告描述不准）。触碰面外的改动先取 `expand` 授权（判断要点见 `wf-continue`「实施期要自己判的几件事」）。
+3. **留自己的证据**：至少一条 `v:`（本次 Check 实际通过的验证）或 `p:`（交付/触碰面内路径），
+   或当前锚点差异里的 `d:`；报告陈述、验收项存在与判断记录（`f:`/`a:`/`j:`）只能随附，不能单独关闭。
+   机制按类别核这一条，`f:` 指向被关闭的 finding 自己会被当自证拒绝。
+4. **否定就指回核实的事实**：`finding_review.check=disputed` + `accepted`，reason 写你看过什么、
+   为什么该断言不成立；"作者不认可"不是证据。判不了就保持 open（`unable`）或交人，不要为清零而否定。
+5. **报告没提但影响判定的问题**：写成 `main_findings[]`（不是伪造 reviewer finding）；
+   不影响判定的顺手修复按正常实现处理，不必都变成 finding。
 
 - **关闭证据必须指回那个问题**：用哪条证据、它为什么覆盖该问题。不拿"某条宽标准通过了"搪塞。
 - 框架只核可解析事实：引用存在、`v:` 验证确实通过、复核人不是提出者（K4b）；
   `a:`/`p:` 只核引用存在，**不核内容是否变化**（没有“修复前后字节比较”）。**是否真修好由你判**，
   依据写进 disposition 的 `reason` 与 `judgments add`（kind=关闭）；不要把“引用能解析”当成“已修好”。
-  `evidence_refs` 用 `v/a/f/p/j` 或当前锚点差异里的 `d:`；`v:` 的 passed 以 Check 实际记录为准
-  （计划只提供验证项定义），`s/g/h` 不作关闭证据。关闭会记 `check_id`：本次关闭只认这次 Check，
-  不能借同名旧 passed；后来补证据用新的 accepted 覆盖旧空记录，或 amended 撤回关闭。
+  `v:` 的 passed 以 Check 实际记录为准（计划只提供验证项定义），`s/g/h` 不作关闭证据。
+  关闭会记 `check_id`：本次关闭只认这次 Check，不能借同名旧 passed；后来补证据用新的 accepted
+  覆盖旧空记录，或 amended 撤回关闭。
   **修复是改规则/基线**（spec 规则、`.wf/baseline.md`）时用 `p:<该路径>` 作证据——它必须已在
   交付面内，且规则变动会改锚点，需重跑 Check 后再关。
   旧轮把某项标 `unable` 不算死结：后续轮提交带证据的 `accepted` 即视为核实完成（不必回头改旧轮复核）。
@@ -42,7 +60,7 @@ disable-model-invocation: false
 | `unverifiable` | 不可核实的证据（见 §3） |
 | `rounds` | 逐轮决策（`inferred: true` 见 §4） |
 
-## 2. 十个动作 token
+## 2. 九个动作 token
 
 `exits[].condition` 说明是哪个条件未满足，`action` 是要执行的动作：
 
@@ -54,7 +72,6 @@ disable-model-invocation: false
 | `human_release` | `review-accept-unknown`（任务 + 决定文件；旗标见帮助） | C3：只在该条 `release_allowed == true` 时出现 |
 | `resume_inflight` | 继续该轮证据收集后 `review-import` / `review-decide` | C4：该轮 `blocked` 为空、未判定、且是**最新轮**（被新轮取代的未决轮判不了，只可显式留档） |
 | `redecide_round` | `review-decide`（对象：任务 + 轮次） | C4：该轮已判定、是**最新轮**、且不是"当前绑定的 pass 轮"（旧轮重判不改写当前结论，会被拒） |
-| `await_material` | 等材料到达 | 旧轮历史记录里可能出现；当前判定按已有报告进行，不再产出这一档（未到的槽位见 `launches[].advisory`） |
 | `relaunch_review` | `review-launch` | C4：改变事实（新轮新报告），常列 |
 | `pause_for_human` | `task-pause` | 终局动作之一 |
 | `abandon_task` | `task-abandon` | 终局动作之一；**不得**把"当前推进不动"推成"应放弃" |

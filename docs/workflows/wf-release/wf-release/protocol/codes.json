@@ -71,8 +71,8 @@
       "tier": "blocked"
     },
     "WF_FLOW_CONFLICT": {
-      "exit": "在 `.trellis/spec` 仍在时按 facts.checklist 吸收规则并写 .wf/install/trellis-migration.json，随后卸载 Trellis；业务写阻断到 .trellis/ 与仍在加载 Trellis 的集成清除",
-      "prohibited_repairs": "不以人工豁免/删记录绕过；不自动删除或改写 Trellis 文件；不自动转换 spec",
+      "exit": "在 `.trellis/spec` 仍在时按 facts.checklist 吸收 spec/研究记录/经验（jsonl 不吸收，journal 不整册搬运；未做完的 Trellis 任务忽略）并写 .wf/install/trellis-migration.json，随后卸载 Trellis；业务写阻断到 .trellis/ 与仍在加载 Trellis 的集成清除",
+      "prohibited_repairs": "不以人工豁免/删记录绕过；不自动删除或改写 Trellis 文件；不自动转换 spec；不新建或改写 Trellis 任务",
       "tier": "blocked"
     },
     "WF_HISTORY_UNRESOLVED": {
