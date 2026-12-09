@@ -1,13 +1,17 @@
-"""trellis.py — 目标项目 Trellis 工件检测与 spec 迁移门禁（设计稿 §3、机制稿 §2.1）。
+"""trellis.py — 目标项目 Trellis 迁移的一次性验收与活跃集成门禁（设计稿 §3、机制稿 §2.1）。
 
-2026-12-08 人裁：wf 不再考虑与 Trellis 共存。目标项目里只要还有 Trellis 安装
-产物或残留，业务写命令一律阻断；`install` 允许先装 `.wf/` 资产（否则没有模板
-与 `spec` 校验可用），`upgrade` 阻断，`repair`/`uninstall` 放行，`enable`/`status`
-只读报告。解除条件有两个：
+2026-12-09 收敛：Trellis 迁移是**切换项目时的一次性操作**，不是每次写入的长期前置。
 
-1. 目标项目不再有本模块识别的 Trellis 工件/残留；
-2. `.wf/install/trellis-migration.json` 覆盖 `.trellis/spec/**/*.md` 的每一条，
-   `migrated` 目标必须是可用的 wf spec，且每条都带 stale review 证据。
+- 运行期只阻断会实际加载/执行 Trellis 的结构面：`.trellis/`（未迁移的资料）、
+  指令文件里的 `TRELLIS:` 托管块、平台集成目录中的 `trellis-*`/已知 hook 文件、
+  host hook 配置里的 Trellis 条目、`.dsh/DSH.md`/`.snow/SNOW.md` 的 Trellis 内容。
+- 只读/诊断命令与 `--draft`/`--preview` 调用一律放行；`install` 允许投放 `.wf/`
+  资产并打印迁移线索；`repair`/`uninstall` 放行；`status`/`enable` 只读报告。
+  `upgrade` 不设 Trellis 专用前置（迁移验收属于项目切换那次操作）。
+- 迁移记录 `.wf/install/trellis-migration.json` 只在 `.trellis/spec/**/*.md`
+  仍存在（证据窗口）时校验并逐条报告缺项；源资料删除后记录只留作历史，不再重验。
+- 不加载的残留（`.gitattributes`/`.gitignore` 的 `.trellis` 行、`.codex/config.toml`
+  的注释/键、`trellis.json`/`.trellisrc`、扫描异常）只作一次性盘点线索，不阻断业务写。
 
 本模块只做检测、校验与门禁；不删除、不改写任何 Trellis 文件，也不自动转换 spec。
 """
@@ -25,11 +29,12 @@ from .paths import join
 RECORD_REL = ".wf/install/trellis-migration.json"
 SOURCE_ROOT = ".trellis/spec"
 
-# 探针（/tmp 空项目 + trellis init 全平台）确认的平台根。只扫这些根，避免全仓
-# 字符串搜索把普通文档里的 “Trellis” 误判成工件。
+# 平台集成目录。只扫会加载 skill/agent/command/hook 的根；`.github` 只取
+# `.github/copilot`（`.github/workflows` 等用户 CI 不属于 Trellis 集成面，
+# 同名 `trellis-*` 文件不应被误判）。
 PLATFORM_ROOTS = (
     ".agent", ".agents", ".claude", ".codebuddy", ".codex", ".cursor",
-    ".devin", ".dsh", ".factory", ".gemini", ".github", ".grok",
+    ".devin", ".dsh", ".factory", ".gemini", ".github/copilot", ".grok",
     ".kilocode", ".kimi-code", ".kiro", ".omp", ".opencode", ".pi",
     ".qoder", ".reasonix", ".snow", ".trae", ".zcode",
 )
@@ -59,10 +64,19 @@ HOOK_BASENAMES = (
     "session-start.js", "inject-spec-context.js", "inject-subagent-context.js",
     "inject-workflow-state.js", "write-trellis-context.py",
 )
+# 配置串里只认 Trellis 专属 hook 名；`session-start.*` 是通用名，仅内容命中才算。
+TRELLIS_HOOK_MARKERS = tuple(name for name in HOOK_BASENAMES
+                             if not name.startswith("session-start"))
 
 # 只认 Trellis 工件标记，不认裸 `trellis`：`trellis-library/` 是项目资产名，
 # 迁移后的 wf spec 合法引用它，不能被当成过时内容。
 TRELLIS_COMPONENT_RE = re.compile(r"(^|[/\\])trellis([/\\]|$)")
+TRELLIS_CONTENT_RE = re.compile(r"\btrellis-(?!library\b)[a-z0-9][a-z0-9-]*")
+# 托管块只认 Trellis 实际写入的 HTML 注释标记；AGENTS.md 等文件里一句
+# “我们删掉了 TRELLIS:START”之类的历史说明不构成仍在加载的指令。
+TRELLIS_BLOCK_RE = re.compile(
+    r"^\s*<!--\s*TRELLIS:(?:COPILOT-GUIDANCE:)?(?:START|END)\s*-->\s*$",
+    re.MULTILINE)
 
 STALE_PATTERNS = (
     re.compile(r"\.trellis/"),
@@ -73,8 +87,9 @@ STALE_PATTERNS = (
                r"agent-[a-z-]+|workflow-state)\b"),
 )
 
-# 只读/诊断/退出命令：Trellis 残留时仍可用。`spec` 用于吸收后的正文读取与校验；
+# 只读/诊断/退出命令：Trellis 迁移期间仍可用。`spec` 用于吸收后的正文读取与校验；
 # `status`/`enable` 用于看事实；`repair`/`uninstall` 在引导层直接转交，不经过本门禁。
+# 任何带 `--draft`/`--preview` 的调用同样只读（草稿文件不是业务进度）。
 ALLOWED_COMMANDS = frozenset({
     "status", "ready", "inspect", "gate", "review-status", "spec",
     "help", "version", "lint", "project", "enable", "confirm-executor",
@@ -117,7 +132,8 @@ def _add(artifacts, path, kind, detail=None):
     artifacts.append(item)
 
 
-def _scan_platform_root(root, relative, artifacts):
+def _scan_platform_root(root, relative, artifacts, clues):
+    """扫描一个平台集成根：可加载/执行的工件进 artifacts，解析异常只进 clues。"""
     base = join(root, relative)
     if not os.path.isdir(base):
         return
@@ -133,8 +149,15 @@ def _scan_platform_root(root, relative, artifacts):
         for name in files:
             absolute = os.path.join(current, name)
             rel = os.path.relpath(absolute, str(root)).replace(os.sep, "/")
-            if _is_trellis_name(name) or name in HOOK_BASENAMES:
+            if _is_trellis_name(name):
                 _add(artifacts, rel, "platform", "file")
+                continue
+            if name in HOOK_BASENAMES:
+                # 通用 hook 文件名本身不足以证明 Trellis 仍在运行：内容没有
+                # Trellis 引用时按用户自己的 hook 处理，不阻断也不打扰。
+                text = _text(absolute)
+                if text and _mentions_trellis_text(text):
+                    _add(artifacts, rel, "platform", "hook")
                 continue
             text = None
             hook_path = "/hooks/" in f"/{rel}/" or "/plugins/" in f"/{rel}/" \
@@ -149,10 +172,14 @@ def _scan_platform_root(root, relative, artifacts):
                     with open(absolute, "r", encoding="utf-8") as handle:
                         data = json.load(handle)
                 except (OSError, ValueError):
+                    # 解析不了的宿主配置不构成“Trellis 仍在加载”的证据：只作盘点线索。
                     if text is None:
                         text = _text(absolute)
                     if text and _mentions_trellis_text(text):
-                        _add(artifacts, rel, "host-config", "unparsed")
+                        _add(clues, rel, "host-config", "unparsed")
+                    continue
+                if not isinstance(data, dict):
+                    # 顶层 null/数组/标量没有 hook/plugin 条目可查，不再触发仓库级检测错误。
                     continue
                 hits = []
                 for key in JSON_SCAN_KEYS:
@@ -163,18 +190,18 @@ def _scan_platform_root(root, relative, artifacts):
 
 
 def _mentions_trellis_text(text):
-    """文本里是否有 Trellis 工件线索；不认裸小写 `trellis`，避免误伤 `trellis-library`。"""
+    """文本里是否有 Trellis 工件线索；`trellis-library` 是项目资产名，不按工件处理。"""
     if not isinstance(text, str):
         return False
-    if "Trellis" in text or "project_doc_fallback_filenames" in text:
+    if "Trellis" in text:
         return True
     if TRELLIS_COMPONENT_RE.search(text):
         return True
-    if re.search(r"\btrellis-(?!library\b)[a-z0-9][a-z0-9-]*", text):
+    if TRELLIS_CONTENT_RE.search(text):
         return True
     if _stale_hits(text):
         return True
-    return any(name in text for name in HOOK_BASENAMES)
+    return any(name in text for name in TRELLIS_HOOK_MARKERS)
 
 
 def _json_trellis_hits(value, path=""):
@@ -191,56 +218,98 @@ def _json_trellis_hits(value, path=""):
     return hits
 
 
-def detect(root):
-    """返回目标项目里的 Trellis 工件/残留；只读、不抛异常。"""
-    artifacts = []
-    try:
-        if os.path.exists(join(root, ".trellis")):
-            _add(artifacts, ".trellis/", "data", "directory" if os.path.isdir(join(root, ".trellis")) else "file")
-        for name in INSTRUCTION_FILES:
-            text = _text(join(root, name))
-            if text and "TRELLIS:" in text:
-                _add(artifacts, name, "managed-block")
-        text = _text(join(root, COPILOT_FILE))
-        if text and "TRELLIS:" in text:
-            _add(artifacts, COPILOT_FILE, "managed-block")
-        for name in ROOT_FILES:
-            if os.path.exists(join(root, name)):
-                _add(artifacts, name, "root-file")
-        for relative in PLATFORM_ROOTS:
-            _scan_platform_root(root, relative, artifacts)
-        text = _text(join(root, CODEX_CONFIG))
-        if text and _mentions_trellis_text(text):
-            _add(artifacts, CODEX_CONFIG, "config")
-        for relative in DOC_FILES:
-            text = _text(join(root, relative))
-            if text and _mentions_trellis_text(text):
-                _add(artifacts, relative, "doc")
-        text = _text(join(root, GITATTRIBUTES))
-        if text:
-            for line in text.splitlines():
-                if _stale_hits(line):
-                    _add(artifacts, GITATTRIBUTES, "gitattributes", line.strip()[:200])
-                    break
-        text = _text(join(root, GITIGNORE))
-        if text:
-            for line in text.splitlines():
-                if _stale_hits(line):
-                    _add(artifacts, GITIGNORE, "gitignore", line.strip()[:200])
-                    break
-    except Exception as exc:      # noqa: BLE001 — 检测失败按 fail-closed 报工件，不静默放行
-        _add(artifacts, ".", "detect-error", str(exc)[:300])
-    # 同一路径可能被多个规则命中：按 (path, kind) 去重，保留首条 detail。
+def _stale_lines(text):
+    """`.gitattributes`/`.gitignore` 里的 Trellis 行；只作线索，不区分具体写法。"""
+    hits = []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped and (".trellis" in stripped.lower() or _stale_hits(stripped)):
+            hits.append(stripped[:200])
+    return hits
+
+
+def _dedupe(items):
     seen = set()
     unique = []
-    for item in sorted(artifacts, key=lambda entry: (entry["path"], entry["kind"])):
+    for item in sorted(items, key=lambda entry: (entry["path"], entry["kind"])):
         key = (item["path"], item["kind"])
         if key in seen:
             continue
         seen.add(key)
         unique.append(item)
-    return {"present": bool(unique), "artifacts": unique,
-            "count": len(unique)}
+    return unique
+
+
+def _detect_base(root, artifacts, clues):
+    """轻量检查：不遍历平台目录，日常命令只跑这一层。"""
+    if os.path.exists(join(root, ".trellis")):
+        _add(artifacts, ".trellis/", "data",
+             "directory" if os.path.isdir(join(root, ".trellis")) else "file")
+    for name in INSTRUCTION_FILES:
+        text = _text(join(root, name))
+        if text and TRELLIS_BLOCK_RE.search(text):
+            _add(artifacts, name, "managed-block")
+    text = _text(join(root, COPILOT_FILE))
+    if text and TRELLIS_BLOCK_RE.search(text):
+        _add(artifacts, COPILOT_FILE, "managed-block")
+    for relative in DOC_FILES:
+        text = _text(join(root, relative))
+        if not text:
+            continue
+        if TRELLIS_BLOCK_RE.search(text):
+            _add(artifacts, relative, "managed-block")
+        elif _mentions_trellis_text(text):
+            # 共享宿主文档里的历史说明/旧命令示例：进盘点线索；是否仍在生效
+            # 由迁移当次的 AI/人判断，不由日常门禁按字样猜。
+            _add(clues, relative, "doc-mention")
+
+
+def _detect_deep(root, artifacts, clues):
+    """迁移期盘点：平台集成目录、host 配置、Git 行等；窗口关闭后日常不再调用。"""
+    for name in ROOT_FILES:
+        if os.path.exists(join(root, name)):
+            _add(clues, name, "root-file")
+    for relative in PLATFORM_ROOTS:
+        try:
+            _scan_platform_root(root, relative, artifacts, clues)
+        except Exception as exc:      # noqa: BLE001 — 单个平台根不可读不拖垮其余根
+            _add(clues, relative, "scan-error", str(exc)[:300])
+    text = _text(join(root, CODEX_CONFIG))
+    if text and _mentions_trellis_text(text):
+        # `.codex/config.toml` 不定义 hook，只可能是模板注释/fallback 键；作盘点线索。
+        _add(clues, CODEX_CONFIG, "config")
+    text = _text(join(root, GITATTRIBUTES))
+    if text:
+        lines = _stale_lines(text)
+        if lines:
+            _add(clues, GITATTRIBUTES, "gitattributes", lines[0])
+    text = _text(join(root, GITIGNORE))
+    if text:
+        lines = _stale_lines(text)
+        if lines:
+            _add(clues, GITIGNORE, "gitignore", lines[0])
+
+
+def detect(root, deep=None):
+    """返回目标项目里**会阻断业务写**的 Trellis 集成面与一次性盘点线索。
+
+    `deep=None` 时按当前状态自动选择：`.trellis/` 或轻量阻断面存在（迁移窗口
+    仍开）才遍历平台目录；迁移窗口关闭后的日常命令只跑轻量检查，不再扫平台
+    残留。需要完整盘点（安装预览/迁移诊断）时显式传 `deep=True`。
+    """
+    artifacts = []
+    clues = []
+    try:
+        _detect_base(root, artifacts, clues)
+        if deep is None:
+            deep = bool(artifacts) or os.path.exists(join(root, ".trellis"))
+        if deep:
+            _detect_deep(root, artifacts, clues)
+    except Exception as exc:      # noqa: BLE001 — 扫描异常只作线索，不把无关文件抬成仓库级阻断
+        _add(clues, ".", "scan-error", str(exc)[:300])
+    unique = _dedupe(artifacts)
+    return {"present": bool(unique), "artifacts": unique, "clues": _dedupe(clues),
+            "count": len(unique), "deep": bool(deep)}
 
 
 def _non_empty(value):
@@ -270,7 +339,12 @@ def _stale_hits(text):
 
 
 def _target_problems(root, target):
-    """校验一个 migrated 目标是否是“可用”的 wf spec。"""
+    """校验一个 migrated 目标是否是“wf 能正常读取”的规则文件。
+
+    只核迁移当时可判定的事实（位置、可解析、可路由、paths 非空、无占位符与
+    Trellis 过时标记）；规则的 status/verified_at/counterexample 由 wf 自己的
+    spec-update/Check 维护，不在每次迁移复查里重新立法。
+    """
     problems = []
     if not isinstance(target, str) or not target.strip():
         return ["target missing"]
@@ -290,13 +364,6 @@ def _target_problems(root, target):
         problems.append("target is not routable")
     if not entry.get("paths"):
         problems.append("target paths must be non-empty")
-    metadata = entry.get("metadata") or {}
-    if metadata.get("status") != "active":
-        problems.append("target status must be active")
-    if metadata.get("verified_at") is None:
-        problems.append("target verified_at must be set")
-    if not metadata.get("counterexample"):
-        problems.append("target counterexample must be non-empty")
     text = _text(join(root, target)) or ""
     if "{{WF_REQUIRED:" in text:
         problems.append("target still contains template placeholders")
@@ -317,7 +384,11 @@ def _actual_sources(root):
                 continue
             absolute = os.path.join(current, name)
             relative = os.path.relpath(absolute, str(root)).replace(os.sep, "/")
-            found.append({"path": relative, "digest": records.file_digest(absolute)})
+            try:
+                digest = records.file_digest(absolute)
+            except OSError:
+                digest = None      # 扫描瞬间消失/不可读：保留清单项，不中断整个迁移核对
+            found.append({"path": relative, "digest": digest})
     return sorted(found, key=lambda item: item["path"])
 
 
@@ -372,7 +443,10 @@ def _entry_problems(entry, source, root, target_cache):
         else:
             target = target.strip()
             if target not in target_cache:
-                target_cache[target] = _target_problems(root, target)
+                try:
+                    target_cache[target] = _target_problems(root, target)
+                except Exception as exc:      # noqa: BLE001 — 目标读不了只报该项，不中断整张记录
+                    target_cache[target] = [f"target unreadable: {exc}"]
             problems.extend(f"{source}: {item}" for item in target_cache[target])
         if not _non_empty(entry.get("stale_removed")):
             problems.append(f"{source}: migrated requires stale_removed")
@@ -382,18 +456,40 @@ def _entry_problems(entry, source, root, target_cache):
 
 
 def migration_state(root):
-    """校验迁移记录与目标 spec；返回可序列化事实，不抛异常。"""
-    record = _migration_record(root)
-    actual = _actual_sources(root)
-    facts = {"record": RECORD_REL, "available": record is not None,
-             "source_root": SOURCE_ROOT, "sources": 0, "migrated": 0,
-             "dropped": 0, "missing": [], "problems": [], "ok": True}
-    if record is None:
-        if actual:
-            facts["ok"] = False
-            facts["problems"] = ["migration record missing"]
-            facts["missing"] = [item["path"] for item in actual]
+    """校验迁移记录与目标 spec；返回可序列化事实，不抛异常。
+
+    `phase=open` 只在 `.trellis/spec` 仍有源资料时出现；那时记录缺项会逐条报告，
+    供 AI 在删除旧资料前补齐。源资料删除后 `phase=closed`、`ok=true`，记录只作历史，
+    不再参与任何判定，也不再因目标规则后来改名/合并/停用而阻断无关业务。
+    `acceptance_evidence` 只在 `phase=open` 且记录通过时为 true；窗口关闭后的
+    `ok=true` 只表示不再校验，不能当作“迁移已验收”的证据。
+    """
+    record_exists = os.path.isfile(join(root, RECORD_REL))
+    try:
+        actual = _actual_sources(root)
+    except Exception as exc:      # noqa: BLE001 — 证据窗口内扫描失败按 fail-closed 报告
+        return {"record": RECORD_REL, "available": record_exists,
+                "source_root": SOURCE_ROOT, "phase": "open",
+                "sources": 0, "migrated": 0, "dropped": 0,
+                "missing": [], "obsolete_sources": [],
+                "problems": [f"migration source scan failed: {exc}"], "ok": False,
+                "acceptance_evidence": False}
+    facts = {"record": RECORD_REL, "available": record_exists,
+             "source_root": SOURCE_ROOT,
+             "phase": "open" if actual else "closed",
+             "sources": 0, "migrated": 0, "dropped": 0,
+             "missing": [], "obsolete_sources": [], "problems": [], "ok": True,
+             "acceptance_evidence": False}
+    if not actual:
+        # 窗口已关闭：ok=true 只表示“不再校验”，不是验收通过；验收证据只看
+        # 源资料仍在时的 open + ok。
         return facts
+    if not record_exists:
+        facts["ok"] = False
+        facts["problems"] = ["migration record missing"]
+        facts["missing"] = [item["path"] for item in actual]
+        return facts
+    record = _migration_record(root)
     if not isinstance(record, dict) or record.get("__invalid__"):
         facts["ok"] = False
         facts["problems"] = [record.get("__invalid__") if isinstance(record, dict) else "record must be an object"]
@@ -404,18 +500,19 @@ def migration_state(root):
     if record.get("source_root") != SOURCE_ROOT:
         problems.append(f"source_root must be {SOURCE_ROOT}")
     sources = _source_map(record, problems)
-    if actual is not None:
-        actual_map = {item["path"]: item["digest"] for item in actual}
-        missing = sorted(set(actual_map) - set(sources))
-        extra = sorted(set(sources) - set(actual_map))
-        if missing:
-            facts["missing"] = sorted(set(facts["missing"]) | set(missing))
-            problems.append("sources inventory missing actual files: " + ", ".join(missing[:5]))
-        if extra:
-            problems.append("sources inventory lists files that no longer exist: " + ", ".join(extra[:5]))
-        for path, digest in sources.items():
-            if digest and actual_map.get(path) and digest != actual_map[path]:
-                problems.append(f"source digest changed: {path}")
+    actual_map = {item["path"]: item["digest"] for item in actual}
+    missing = sorted(set(actual_map) - set(sources))
+    extra = sorted(set(sources) - set(actual_map))
+    if missing:
+        facts["missing"] = sorted(set(facts["missing"]) | set(missing))
+        problems.append("sources inventory missing actual files: " + ", ".join(missing[:5]))
+    if extra:
+        # 已处置的源文件被先行删除是迁移的正常中间态：记录仍保留它的去向，
+        # 不因清单比当前目录多就阻断；真正要核的是当前文件是否都有 disposition。
+        facts["obsolete_sources"] = extra
+    for path, digest in sources.items():
+        if digest and actual_map.get(path) and digest != actual_map[path]:
+            problems.append(f"source digest changed: {path}")
     entries = record.get("entries")
     if not isinstance(entries, list):
         problems.append("entries must be an array")
@@ -441,7 +538,7 @@ def migration_state(root):
             facts["dropped"] += 1
     missing_entries = sorted(set(sources) - set(by_source))
     if missing_entries:
-        facts["missing"] = missing_entries
+        facts["missing"] = sorted(set(facts["missing"]) | set(missing_entries))
         problems.append("sources without disposition: " + ", ".join(missing_entries[:5]))
     target_cache = {}
     for source, entry in by_source.items():
@@ -449,47 +546,68 @@ def migration_state(root):
     facts["sources"] = len(sources)
     facts["problems"] = problems
     facts["ok"] = not problems
+    facts["acceptance_evidence"] = bool(facts["ok"] and facts["phase"] == "open")
     return facts
 
 
 def checklist():
-    """首次与之后每次命中都给同一份清单；机制不自动执行。"""
+    """迁移期的一次性清单；源资料删除后不再要求复核。"""
     return [
-        "先吸收 spec：盘点 `.trellis/spec/**/*.md`，逐条写 `.wf/spec/*.md`"
-        "（模板 `.wf/templates/spec/rule.md`），frontmatter 至少含 schema_version=1、paths、"
-        "status=active、verified_at、author、counterexample；正文写「约定/为什么/正例/反例」。",
-        "删除迁移内容里的 Trellis 与过时内容：`.trellis/`、`TRELLIS:`、`trellis-*` 命令、"
-        "旧流程/旧路径/旧平台行为；保留项目资产名（如 `trellis-library/`）。",
+        "先吸收 spec：在 `.trellis/spec/**/*.md` 仍在时逐条盘点，写 `.wf/spec/*.md`"
+        "（模板 `.wf/templates/spec/rule.md`）；正文写「约定/为什么/正例/反例」，"
+        "并删掉 Trellis 与过时内容（`.trellis/`、`TRELLIS:`、`trellis-*` 命令、旧流程/旧路径），"
+        "保留项目资产名（如 `trellis-library/`）。",
         f"写 `{RECORD_REL}`：`sources` 覆盖全部 `.trellis/spec/**/*.md`；每条 migrated/dropped + "
         "reason；migrated 另带 target、reviewed_at、by、stale_removed、evidence；dropped 带 "
-        "reviewed_at、by。",
+        "reviewed_at、by。写完后用 `status` 核 `facts.trellis.migration.acceptance_evidence=true`；"
+        "源资料删除后该值必为 false（窗口关闭不等于验收通过）。",
         "删除前逐项核 `cleanup`：`strip` 只删托管块/hook 条目/keys/行，保留用户内容；"
         "`review` 先备份/迁移/确认无其他 agent 引用；`delete` 只对 `trellis-*`/hook 等 Trellis 专属文件，"
-        "且确认无其他 agent 使用。",
+        "且确认无其他 agent 使用。`.gitattributes`/`.gitignore` 的 `.trellis` 行与 `.codex/config.toml`"
+        " 的注释/键属一次性盘点线索，不阻断业务写。",
         "卸载 Trellis：优先 `trellis uninstall --dry-run` 核对后执行（内容感知，保留用户字段）；"
         "`.dsh/DSH.md`/`.snow/SNOW.md` 若被其他 agent 使用，保留文件并只剥 Trellis 内容；"
-        "`.gitattributes` 的 `.trellis/` 规则要手动清；不要整目录删除平台目录，只删 Trellis 条目。",
-        "重跑 wf 命令：门禁会校验迁移记录与目标 spec；每次命中都会阻断，直到无残留且记录通过。",
+        "不要整目录删除平台目录，只删 Trellis 条目。",
+        "验收：源资料仍在时先用 `status` 核 `migration.acceptance_evidence=true`；清理后用 "
+        "`status --deep` 核 `trellis.present=false`，并检查 `clues` 中 DSH/SNOW、平台残留与 "
+        "`.gitattributes`/`.gitignore`/config 项是否只是历史/惰性残留。日常 `status` 只跑轻量结果，"
+        "这次深度确认覆盖平台与宿主配置；迁移记录留作历史，不参与后续命令。",
     ]
 
 
-def status_facts(root):
-    return {"trellis": detect(root), "migration": migration_state(root),
-            "checklist": checklist()}
+def status_facts(root, deep=None):
+    state = detect(root, deep=deep)
+    migration = migration_state(root)
+    facts = {"trellis": state, "migration": migration}
+    if state["present"] or migration["phase"] == "open":
+        facts["checklist"] = checklist()
+    return facts
 
 
-def gate(ctx, command):
-    """业务命令前置门禁；只读/诊断命令放行。返回结果 dict 或 None。"""
+def gate(ctx, command, read_only=False):
+    """业务写命令前置门禁；只读/诊断/入口声明的草稿/预览分支放行。
+
+    `read_only` 由 `cli` 按命令的布尔旗标注册表判定（`--draft`/`--preview`/
+    `--*-draft` 被取值旗标吃掉时不算），本模块不复制第二份旗标清单。
+    """
+    if read_only:
+        return None
     if not command or command in ALLOWED_COMMANDS:
         return None
     state = detect(ctx.root)
-    migration = migration_state(ctx.root)
-    if not state["present"] and not (migration["available"] and not migration["ok"]):
+    if not state["present"]:
         return None
+    migration = migration_state(ctx.root)
+    if migration["phase"] == "open" and not migration["ok"]:
+        next_ = ("先按 facts.checklist 在 `.trellis/spec` 仍在时补齐迁移记录"
+                 "（sources/去向/目标可读），再卸载 Trellis；业务写阻断到 `.trellis/` "
+                 "与仍在加载 Trellis 的集成清除")
+    else:
+        next_ = ("按 facts.checklist 完成 Trellis 迁移与卸载；业务写阻断到 `.trellis/` "
+                 "与仍在加载 Trellis 的集成清除")
     return codes.result(
         "WF_FLOW_CONFLICT",
-        next_=("先按 facts.checklist 完成 spec 吸收并卸载 Trellis；"
-               "每次命中都会阻断，直到无残留且迁移记录通过"),
+        next_=next_,
         facts={
             "trellis": state,
             "migration": migration,

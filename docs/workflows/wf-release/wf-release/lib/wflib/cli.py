@@ -964,11 +964,11 @@ def cmd_status(ctx, args):
     if not task_facts and not facts.get("binding") and facts.get("active_tasks"):
         next_text = ("选择任务：带 `--task <id>` 重跑（`status` 已列活动任务），"
                      "或 `task-new` 新建；不需要先 `enable`")
-    _trellis = trellis_mod.status_facts(ctx.root)
+    _trellis = trellis_mod.status_facts(
+        ctx.root, deep=True if args.flag("--deep") else None)
     facts["trellis"] = _trellis
-    if (_trellis["trellis"]["present"]
-            or (_trellis["migration"]["available"] and not _trellis["migration"]["ok"])):
-        next_text = "先按 facts.trellis.checklist 吸收 spec 并卸载 Trellis；业务命令会被阻断"
+    if _trellis["trellis"]["present"]:
+        next_text = "先按 facts.trellis.checklist 完成 Trellis 迁移与卸载；业务命令会被阻断"
     return ok(facts=facts, position=position, next_=next_text)
 
 
@@ -1241,19 +1241,17 @@ def cmd_inspect(ctx, args):
 
 
 def _enable_guards(ctx, session_like):
-    """启用 doctor：Trellis 工件事实 + 平台可用性。只读；Trellis 不再豁免或阻断启用。"""
+    """启用 doctor：Trellis 集成面 + 平台可用性。只读；Trellis 不豁免或阻断启用。"""
     trellis_facts = trellis_mod.status_facts(ctx.root)
     code, profile_facts = session_mod.check_platforms(ctx.platforms(), session_like)
     if code:
         raise CliError(code, profile_facts, next_="install（已装齐全部平台）后重试，或换用已安装的宿主")
     warnings = []
-    if (trellis_facts["trellis"]["present"]
-            or (trellis_facts["migration"]["available"] and not trellis_facts["migration"]["ok"])):
+    if trellis_facts["trellis"]["present"]:
         warnings.append({
-            "reason": "trellis_present" if trellis_facts["trellis"]["present"] else "trellis_migration_incomplete",
-            "note": ("Trellis 工件/残留存在：业务命令会被阻断；先按 facts.doctor.checklist 吸收 spec 并卸载 Trellis"
-                     if trellis_facts["trellis"]["present"] else
-                     "Trellis 迁移记录未通过：业务命令会被阻断；先按 facts.doctor.checklist 修正记录与目标 spec"),
+            "reason": "trellis_present",
+            "note": ("Trellis 集成/未迁移资料仍在：业务命令会被阻断；"
+                     "按 facts.doctor.checklist 在 `.trellis/spec` 仍在时补齐迁移记录并卸载 Trellis"),
             "trellis": trellis_facts["trellis"],
             "migration": trellis_facts["migration"],
         })
@@ -1272,10 +1270,8 @@ def cmd_enable(ctx, args):
     _trellis = guards.get("trellis") or {}
     activation = {"enabled": True, "start_source": "doctor", "enabled_at": records.now_str()}
     _next = "enable 仅作诊断；写命令带 `--task <id>`，不需要启用"
-    if ((_trellis.get("trellis") or {}).get("present")
-            or ((_trellis.get("migration") or {}).get("available")
-                and not (_trellis.get("migration") or {}).get("ok"))):
-        _next = "先按 facts.doctor.checklist 吸收 spec 并卸载 Trellis；业务命令会被阻断"
+    if (_trellis.get("trellis") or {}).get("present"):
+        _next = "先按 facts.doctor.checklist 完成 Trellis 迁移与卸载；业务命令会被阻断"
     return ok(
         warnings=_warnings,
         facts={"enabled": True, "activation": activation, "doctor": _trellis,
@@ -3079,7 +3075,8 @@ COMMAND_HELP = {
                "example": "wf.py enable --json"},
     "status": {"purpose": "只读总览：活动任务/阶段/门禁/步骤状态/下一步",
                "args": {"--short": "可选：只输出单行摘要",
-                        "--task": "可选：只看指定任务（缺省列活动任务；S1 写命令不再从绑定补对象）"},
+                        "--task": "可选：只看指定任务（缺省列活动任务；S1 写命令不再从绑定补对象）",
+                        "--deep": "可选：迁移收尾的深度确认（遍历平台目录与宿主配置）；日常 status 用轻量结果"},
                "example": "wf.py status --json"},
     "gate": {"purpose": "按 due 时点只读核对 required 步骤（不写任何记录）",
              "args": {"--due": "必填：before_execute | before_check | before_archive | after_archive",
@@ -4120,7 +4117,7 @@ COMMAND_FLAGS = {
             "--id", "--decision", "--reason", "--plan", "--preview", "--draft", "--out", "--force"},
     "spec": {"--file", "--files", "--files-from", "--matched", "--task"},
     "spec-update": {"--task", "--changes", "--changes-draft", "--out", "--force"},
-    "status": {"--short", "--task"},
+    "status": {"--short", "--task", "--deep"},
     "stop": {"--decision", "--preview", "--draft", "--out", "--force", "--task"},
     "task-abandon": {"--task", "--decision", "--disposition", "--draft", "--out", "--force"},
     "task-approve": {"--task", "--decision", "--draft", "--approve", "--complexity", "--from-draft", "--quote", "--source", "--seen-digest",
@@ -4183,7 +4180,7 @@ COMMAND_BOOL_FLAGS = {
     "bind": {},
     "definition": {"--authorization-draft", "--end", "--force"},
     "run": {"--preview", "--draft", "--creation-draft", "--authorization-draft", "--force"},
-    "status": {"--short"},
+    "status": {"--short", "--deep"},
     "stop": {"--preview", "--draft", "--force"},
     "archive": {"--draft", "--force", "--include-preexisting", "--include-check-logs", "--commit-delivery"},
     "task-approve": {"--draft", "--approve", "--normalize-equivalent", "--force"},
@@ -4581,6 +4578,103 @@ def _first_command(argv):
     return None
 
 
+# 入口声明为只读的草稿/预览分支与子命令。与 `COMMAND_BOOL_FLAGS` 同区维护：
+# flags=触发只读分支的旗标；veto=同一调用里一旦出现就说明是正式动作的旗标。
+READ_ONLY_SUBCOMMANDS = {
+    "definition": {"validate"},
+    "run": {"locate"},
+    "judgments": {"show"},
+    "authorize": {"show"},
+}
+READ_ONLY_BRANCH_FLAGS = {
+    "archive": {"--draft"},
+    "task-approve": {"--draft"},
+    "task-replan": {"--draft"},
+    "task-rework": {"--draft"},
+    "task-abandon": {"--draft"},
+    "authorize": {"--draft"},
+    "judgments": {"--draft"},
+    "review-accept-unknown": {"--draft"},
+    "review-decide": {"--main-review-draft", "--main-review-draft-full",
+                      "--plan-draft", "--single-reviewer-acceptance-draft"},
+    "review-launch": {"--preview"},
+    "baseline-apply": {"--preview"},
+    "task-replace": {"--preview"},
+    "task-knowledge": {"--changes-draft"},
+    "spec-update": {"--changes-draft"},
+    "task-check": {"--review-notes-draft", "--decision-draft"},
+    "run": {"--draft", "--preview", "--creation-draft", "--authorization-draft"},
+    "stop": {"--draft", "--preview"},
+    "definition": {"--authorization-draft"},
+}
+READ_ONLY_BRANCH_VETO = {
+    "archive": {"--from-draft", "--commit-delivery", "--decision"},
+    "task-approve": {"--approve", "--from-draft", "--decision"},
+    "task-replan": {"--decision"},
+    "task-rework": {"--decision"},
+    "task-abandon": {"--decision", "--disposition"},
+    "authorize": {"--file"},
+    "judgments": {"--file"},
+    "review-accept-unknown": {"--file", "--revoke"},
+    "review-decide": {"--plan", "--main-review", "--single-reviewer-acceptance"},
+    "task-knowledge": {"--changes", "--decision", "--no-update"},
+    "spec-update": {"--changes", "--decision"},
+    "task-check": {"--decision", "--review-notes", "--accept", "--conclusion",
+                   "--prepare", "--finalize", "--run-verification"},
+    "run": {"--decision", "--plan", "--creation", "--authorization"},
+    "stop": {"--decision"},
+    "definition": {"--authorization", "--end"},
+}
+
+
+def _arg_tokens(command, argv):
+    """返回命令后实际出现的旗标名与位置参数；取值旗标的值不算旗标。"""
+    rest = _command_rest(argv, command)
+    booleans = set(GLOBAL_BOOL_FLAGS) | set(COMMAND_BOOL_FLAGS.get(command) or ())
+    flags, positionals = set(), []
+    index = 0
+    while index < len(rest):
+        token = rest[index]
+        if not token.startswith("--"):
+            positionals.append(token)
+            index += 1
+            continue
+        name = token.split("=", 1)[0]
+        flags.add(name)
+        if "=" in token or name in booleans:
+            index += 1
+            continue
+        index += 2
+    return flags, positionals
+
+
+def _declared_read_only(command, argv):
+    """命令是否落在入口声明的只读分支（子命令/草稿/预览）。"""
+    if not command:
+        return False
+    flags, positionals = _arg_tokens(command, argv)
+    sub = positionals[0] if positionals else None
+    if sub and sub in (READ_ONLY_SUBCOMMANDS.get(command) or ()):
+        return True
+    # `run terminate --preview` 先于 `--plan`/`--decision` 返回，计划只用于展示。
+    if command == "run" and sub == "terminate" and "--preview" in flags:
+        return True
+    if command == "stop" and "--preview" in flags:
+        return True
+    branch = READ_ONLY_BRANCH_FLAGS.get(command) or set()
+    if not (flags & branch):
+        return False
+    return not (flags & (READ_ONLY_BRANCH_VETO.get(command) or set()))
+
+
+def _command_rest(argv, command):
+    """取命令名之后的参数；跳过前置全局旗标及其取值（与 `_first_command` 同口径）。"""
+    for index, token in enumerate(argv):
+        if token == command:
+            return list(argv[index + 1:])
+    return list(argv[1:])
+
+
 def _maintenance_block(ctx, argv):
     command = _first_command(argv)
     if not command or command in _READ_ONLY_COMMANDS:
@@ -4615,7 +4709,9 @@ def main(argv=None):
     _maintenance = _maintenance_block(ctx, argv)
     if _maintenance is not None:
         return emit(_maintenance, json_output="--json" in argv)
-    _trellis = trellis_mod.gate(ctx, _first_command(argv))
+    _command = _first_command(argv)
+    _trellis = trellis_mod.gate(ctx, _command,
+                                read_only=_declared_read_only(_command, argv))
     if _trellis is not None:
         return emit(_trellis, json_output="--json" in argv)
     try:

@@ -511,12 +511,13 @@ def verify_assets(source, manifest, commit=None):
 
 TRELLIS_PLATFORM_ROOTS = (
     ".agent", ".agents", ".claude", ".codebuddy", ".codex", ".cursor",
-    ".devin", ".dsh", ".factory", ".gemini", ".github", ".grok",
+    ".devin", ".dsh", ".factory", ".gemini", ".github/copilot", ".grok",
     ".kilocode", ".kimi-code", ".kiro", ".omp", ".opencode", ".pi",
     ".qoder", ".reasonix", ".snow", ".trae", ".zcode",
 )
 TRELLIS_HOST_FILES = (
-    ".claude/settings.json", ".cursor/hooks.json", ".codex/hooks.json",
+    ".claude/settings.json", ".claude/settings.local.json",
+    ".cursor/hooks.json", ".codex/hooks.json",
     ".trae/hooks.json", ".github/copilot/hooks.json",
     ".dsh/hooks.json", ".dsh/settings.json", ".codebuddy/settings.json",
     ".factory/settings.json", ".gemini/settings.json", ".qoder/settings.json",
@@ -529,6 +530,9 @@ TRELLIS_HOOK_BASENAMES = (
     "session-start.js", "inject-spec-context.js", "inject-subagent-context.js",
     "inject-workflow-state.js", "write-trellis-context.py",
 )
+TRELLIS_BLOCK_RE = re.compile(
+    r"^\s*<!--\s*TRELLIS:(?:COPILOT-GUIDANCE:)?(?:START|END)\s*-->\s*$",
+    re.MULTILINE)
 TRELLIS_SHARED_STRIP = frozenset({
     "AGENTS.md", "CLAUDE.md", "CONTEXT.md", ".github/copilot-instructions.md",
     ".claude/settings.json", ".claude/settings.local.json", ".cursor/hooks.json",
@@ -569,10 +573,14 @@ def _read_text(path):
 
 
 def _mentions_trellis_text(text):
-    """不认裸小写 trellis，避免把项目资产名 trellis-library 当成工件。"""
+    """`trellis-library` 是项目资产名，不按工件处理。
+
+    `project_doc_fallback_filenames` 是普通 Codex 配置也可能设置的键，不再作为
+    Trellis 线索；Trellis 模板注释里的 “Trellis” 仍会命中（只进盘点线索）。
+    """
     if not isinstance(text, str):
         return False
-    if "Trellis" in text or "project_doc_fallback_filenames" in text:
+    if "Trellis" in text:
         return True
     if re.search(r"(^|[/\\])trellis([/\\]|$)", text):
         return True
@@ -582,7 +590,7 @@ def _mentions_trellis_text(text):
         return True
     if re.search(r"\btrellis\s+(?:init|update|uninstall|upgrade|workflow|platforms|channel|mem)\b", text):
         return True
-    return any(name in text for name in ("session-start.py", "inject-spec-context.py",
+    return any(name in text for name in ("inject-spec-context.py",
                                          "inject-subagent-context.py", "inject-workflow-state.py",
                                          "inject-shell-session-context.py", "write-trellis-context.py"))
 
@@ -598,7 +606,7 @@ def trellis_clues(target):
         add(".trellis/", "data")
     for name in ("AGENTS.md", "CLAUDE.md", "CONTEXT.md", ".github/copilot-instructions.md"):
         text = _read_text(os.path.join(target, name))
-        if text and "TRELLIS:" in text:
+        if text and TRELLIS_BLOCK_RE.search(text):
             add(name, "managed-block")
     for root in TRELLIS_PLATFORM_ROOTS:
         base = os.path.join(target, root)
@@ -614,9 +622,15 @@ def trellis_clues(target):
                     keep.append(name)
             dirs[:] = keep
             for name in files:
-                if _trellis_name(name) or name in TRELLIS_HOOK_BASENAMES:
-                    rel = os.path.relpath(os.path.join(current, name), target).replace(os.sep, "/")
+                absolute = os.path.join(current, name)
+                rel = os.path.relpath(absolute, target).replace(os.sep, "/")
+                if _trellis_name(name):
                     add(rel, "platform")
+                elif name in TRELLIS_HOOK_BASENAMES:
+                    # 通用 hook 文件名本身不作证据；内容引用 Trellis 才算线索。
+                    text = _read_text(absolute)
+                    if text and _mentions_trellis_text(text):
+                        add(rel, "platform")
     for relative in TRELLIS_HOST_FILES:
         text = _read_text(os.path.join(target, relative))
         if text and _mentions_trellis_text(text):
@@ -637,19 +651,23 @@ def trellis_clues(target):
 
 def trellis_checklist():
     return [
-        "先吸收 spec：盘点 .trellis/spec/**/*.md，逐条写 .wf/spec/*.md（模板 .wf/templates/spec/rule.md），"
-        "frontmatter 至少含 schema_version=1、paths、status=active、verified_at、author、counterexample；"
-        "正文写「约定/为什么/正例/反例」。",
-        "删除迁移内容里的 Trellis 与过时内容：.trellis/、TRELLIS:、trellis-* 命令、旧流程/旧路径；"
+        "先吸收 spec：在 .trellis/spec/**/*.md 仍在时逐条盘点，写 .wf/spec/*.md"
+        "（模板 .wf/templates/spec/rule.md）；正文写「约定/为什么/正例/反例」，"
+        "并删掉 Trellis 与过时内容（.trellis/、TRELLIS:、trellis-* 命令、旧流程/旧路径），"
         "保留项目资产名（如 trellis-library/）。",
-        "写 .wf/install/trellis-migration.json：sources 覆盖全部 .trellis/spec/**/*.md；每条 migrated/dropped + reason；"
-        "migrated 另带 target、reviewed_at、by、stale_removed、evidence；dropped 带 reviewed_at、by。",
+        "写 .wf/install/trellis-migration.json：sources 覆盖全部 .trellis/spec/**/*.md；每条 "
+        "migrated/dropped + reason；migrated 另带 target、reviewed_at、by、stale_removed、evidence；"
+        "dropped 带 reviewed_at、by。写完后用 wf status 核 "
+        "facts.trellis.migration.acceptance_evidence=true（源资料删除后该值必为 false）。",
         "删除前逐项核 cleanup：strip 只删托管块/hook 条目/keys/行，保留用户内容；review 先备份/迁移/"
-        "确认无其他 agent 引用；delete 只对 trellis-*/hook 等 Trellis 专属文件，且确认无其他 agent 使用。",
+        "确认无其他 agent 引用；delete 只对 trellis-*/hook 等 Trellis 专属文件，且确认无其他 agent 使用。"
+        ".gitattributes/.gitignore 的 .trellis 行与 .codex/config.toml 的注释/键属一次性盘点线索，不阻断业务写。",
         "卸载 Trellis：优先 trellis uninstall --dry-run 核对后执行（内容感知，保留用户字段）；"
-        ".dsh/DSH.md/.snow/SNOW.md 若被其他 agent 使用，保留文件并只剥 Trellis 内容；"
-        ".gitattributes 的 .trellis/ 规则要手动清；不要整目录删除平台目录，只删 Trellis 条目。",
-        "重跑 wf 命令：门禁会校验迁移记录与目标 spec，直到无残留且记录通过。",
+        ".dsh/DSH.md/.snow/SNOW.md 若被其他 agent 使用，保留文件并只剥 Trellis 内容；不要整目录删除平台目录。",
+        "验收：源资料仍在时先用 wf status 核 migration.acceptance_evidence=true；清理后用 "
+        "wf status --deep 核 trellis.present=false，并检查 clues 中 DSH/SNOW、平台残留与 "
+        ".gitattributes/.gitignore/config 项是否只是历史/惰性残留；日常 status 只跑轻量结果。"
+        "迁移记录留作历史，不参与后续命令。",
     ]
 
 
@@ -2272,16 +2290,8 @@ def run_upgrade(args, manifest, commit):
     installation, _error = _load_task_record_safe(installation_path)
     if installation is None:
         return blocked("WF_RECORD_INVALID", "安装记录不可读", {"path": installation_path}, args.json)
-    # 只读导出不受升级前置约束；升级（预览/应用）在 Trellis 残留时直接阻断。
-    if not args.export_deviations:
-        clues = trellis_clues(target)
-        if clues:
-            return blocked(
-                "WF_FLOW_CONFLICT",
-                "目标项目仍有 Trellis 工件/残留：先完成 spec 吸收并卸载 Trellis，再升级",
-                {"trellis": clues, "record": ".wf/install/trellis-migration.json",
-                 "checklist": trellis_checklist()}, args.json)
     # 只读导出不受升级前置约束：它不取写权、不改安装记录、不应用版本。
+    # 升级只按本次升级自己的资产/路径冲突检查；Trellis 迁移验收不是升级动作的前置。
     # 同版也允许导出——补丁基线是本次发行 N，与目标版本是否相等无关。
     if not args.export_deviations:
         if str(manifest.get("version")) == str(installation.get("version")):
@@ -2893,7 +2903,7 @@ def main(argv=None):
                   f"平台：{json.dumps(install_platforms, ensure_ascii=False)}（全部支持平台，一次装齐）",
                   f"技能目录（目标项目内）：{json.dumps([os.path.relpath(root, args.target) for root in skill_roots], ensure_ascii=False)}"]
         if clues:
-            lines.append("Trellis 工件/残留（install 可继续；业务命令会被阻断，先吸收 spec 并卸载）：")
+            lines.append("Trellis 线索（不阻断安装；`.trellis/` 或仍在加载 Trellis 的集成存在时业务写会被阻断）：")
             lines += [f"  - {clue['path']} ({clue['kind']}, {clue.get('cleanup')})" for clue in clues]
             lines.append("  迁移清单：")
             lines += [f"  {index}. {step}" for index, step in enumerate(trellis_checklist(), 1)]
