@@ -12,7 +12,9 @@
 4. 部分未覆盖且无人接受 → 需人裁决档（`WF_SEMANTIC_DECISION`）；
 5. 人接受缺口（`by/at/quote/source + round + axes`）→ 可产生判定，接受记录入库；
 6. 主会话 `fail` 必须指回未关闭 blocking；`pass` 不能覆盖未关闭 blocking；
-7. 复核不可在判定后替换；`report_review`/`finding_review` 必须覆盖每份报告与每条 finding。
+7. 复核不可在判定后替换；`report_review`/`finding_review` 必须覆盖每份报告与每条 finding；
+8. `verified` 关闭须引修复侧自己的执行/产物证据（`v:`/`p:`/`d:`）：报告陈述、验收项与判断记录
+   不能单独关闭，`f:` 不得指向被关闭的 finding 自己（报告是辅助输入，不是修复事实）。
 """
 
 import json
@@ -248,6 +250,69 @@ class CoverageMergeTest(unittest.TestCase):
         self.assertIn("acceptance", state["uncovered"])
 
 
+class RepairSideEvidenceTest(DecideHarness):
+    """2026-12-09：报告陈述不是修复证据。
+
+    防的失败（"辅助报告发现问题 → 修复方照单执行"回路）：修复方拿"这条 finding 存在"
+    或"计划里有这个验收项"当关闭证据，机制照单放行。关闭必须是修复侧自己的执行/产物证据
+    （`v:`/`p:`/`d:`）；报告/计划/判断记录只能随附。
+    """
+
+    FINDING = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",
+               "location": "pkg/a.py:1", "assertion_ref": "a:1"}
+
+    def _plan(self, *refs):
+        return [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "accepted",
+                 "reason": "已修", "recheck_by": "human:xzc",
+                 "evidence_refs": list(refs)} for slot in ("s1", "s2")]
+
+    def _task(self):
+        return records.load_json(self.task_dir / "task.json")
+
+    def _patch_task(self, **patch):
+        task = self._task()
+        task.update(patch)
+        records.write_json(self.task_dir / "task.json", task)
+
+    def _decide_error(self, plan):
+        with self.assertRaises(review.ReviewError) as caught:
+            self.decide(plan=plan)
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+        return json.dumps(caught.exception.facts, ensure_ascii=False)
+
+    def test_a_finding_cannot_be_its_own_closure_evidence(self):
+        self.stage({**AXES}, findings=[self.FINDING])
+        message = self._decide_error(self._plan("v:v1", "f:f1"))
+        self.assertIn("points at the finding being closed", message)
+
+    def test_acceptance_item_presence_is_not_repair_evidence(self):
+        self.stage({**AXES}, findings=[self.FINDING])
+        message = self._decide_error(self._plan("a:a:1"))
+        self.assertIn("repair-side evidence", message)
+
+    def test_judgment_record_is_not_repair_evidence(self):
+        self.stage({**AXES}, findings=[self.FINDING])
+        self._patch_task(judgments=[{"id": "j1", "kind": "关闭", "decision": "已修",
+                                     "basis": "b", "outcome": "applied", "by": "ai",
+                                     "at": "2026-12-09T00:00:00.000000Z",
+                                     "evidence_refs": []}])
+        message = self._decide_error(self._plan("j:j1"))
+        self.assertIn("repair-side evidence", message)
+
+    def test_delivered_path_is_own_evidence(self):
+        self.stage({**AXES}, findings=[self.FINDING])
+        task = self._task()
+        task["plan"]["touch_paths"] = ["pkg/a.py"]
+        records.write_json(self.task_dir / "task.json", task)
+        result, _task = self.decide(plan=self._plan("p:pkg/a.py"))
+        self.assertEqual(result["facts"]["result"]["verdict"], "pass")
+
+    def test_verification_evidence_still_closes(self):
+        self.stage({**AXES}, findings=[self.FINDING])
+        result, _task = self.decide(plan=self._plan("v:v1"))
+        self.assertEqual(result["facts"]["result"]["verdict"], "pass")
+
+
 class CrossRoundClosureTest(unittest.TestCase):
     """旧轮 unable 被后续轮 accepted 取代时，证据要求照旧（不能"换一轮就免证据"）。"""
 
@@ -270,7 +335,7 @@ class CrossRoundClosureTest(unittest.TestCase):
         problems = review.verified_closure_problems(
             [self._disposition(evidence_refs=["v:v1"])], None, {self.KEY: "main"}, 2,
             main_checks={self.KEY: "unable"},
-            evidence_check=lambda refs, check_id=None: [],
+            evidence_check=lambda refs, check_id=None, finding_key=None: [],
             current_dispositions=[self._disposition(evidence_refs=["v:v1"])])
         self.assertEqual(problems, [])
 

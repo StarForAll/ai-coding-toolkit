@@ -35,7 +35,7 @@
 
 1. **对象由命令行给出**：写命令必须带显式 `--task <id>`（实例用 `--run <id>`）；`task-new` 返回新 id。
    不再从会话绑定补默认对象；`bind`/旧 `session-bindings` 只写非权威提示。
-   `enable` 可选：它只做 Trellis 迁移/集成状态、平台、旧 activation 的只读报告，不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery` 等正式分支仍阻断。迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。旧自动身份/信封只在
+   `enable` 可选：它只做 Trellis 迁移/集成状态、平台、旧 activation 的只读报告，不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。旧自动身份/信封只在
    兼容旧会话时使用；带显式 `--task` 的命令不依赖它。`WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED` 不再
    阻断显式对象路径。
 2. **不代人作答、不代跑终端确认与令牌**；人的决定只经命令契约声明的人类输入通道承载

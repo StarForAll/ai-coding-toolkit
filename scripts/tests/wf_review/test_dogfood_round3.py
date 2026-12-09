@@ -654,6 +654,16 @@ class DraftSurfacesCompleteTest(unittest.TestCase):
         self.assertIn("框架改动", _judgments_mod.KINDS)
         self.assertIn("open_findings", source.split("--plan-draft")[1][:1200])
 
+    def test_plan_draft_evidence_hint_lists_every_own_evidence_category(self):
+        # 2026-12-09：骨架是 AI 实际照填的提示，必须与机制的 own-evidence 类别同源——
+        # 此前只列 v:/p: 漏了 d:（当前锚点差异位置），提示与 help/机制/spec 断言行不一致。
+        from wflib import review
+
+        source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
+        block = source.split("plan_draft = args.value", 1)[1][:2000]
+        for prefix in review.OWN_EVIDENCE_PREFIXES:
+            self.assertIn(prefix, block, f"--plan-draft 骨架缺少 own-evidence 类别 {prefix}")
+
 
 import importlib  # noqa: E402,F401
 

@@ -5,6 +5,8 @@
 - 线索面：`.gitattributes`/`.gitignore`、`.codex/config.toml` 注释、JSON 解析异常不阻断；
 - 反例：普通 Codex 配置/项目资产名/`.github/workflows` 同名文件不误报；
 - 迁移记录：源资料仍在时校验 sources/去向/target 可读；源资料删除后不再重验；
+- 吸收来源：共享/归档/`status=completed` 未归档任务的 research `.md`、workspace `.md`、
+  `tasks/**` jsonl 计数；未完成任务（含 status 缺失/不可解析）忽略；
 - 门禁：业务写阻断，只读/诊断/`--draft`/`--preview`/repair/uninstall 放行。
 """
 
@@ -337,6 +339,107 @@ class MigrationStateTest(unittest.TestCase):
         self.assertEqual(state["problems"], [])
         self.assertFalse(state["acceptance_evidence"])
 
+    def test_unfinished_task_research_is_not_a_migration_source(self):
+        active = self.root / ".trellis" / "tasks" / "12-09-active" / "research"
+        active.mkdir(parents=True)
+        (active / "note.md").write_text("# note\n", encoding="utf-8")
+        self._record()
+        state = trellis.migration_state(self.root)
+        self.assertTrue(state["ok"], state["problems"])
+        self.assertEqual(state["missing"], [])
+
+
+class AbsorptionFactsTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        (self.root / ".trellis" / "spec").mkdir(parents=True)
+        (self.root / ".trellis" / "spec" / "rule.md").write_text("# old\n", encoding="utf-8")
+        (self.root / ".trellis" / "tasks" / "research").mkdir(parents=True)
+        (self.root / ".trellis" / "tasks" / "research" / "shared.md").write_text(
+            "# shared\n", encoding="utf-8")
+        archived = self.root / ".trellis" / "tasks" / "archive" / "2026-12" / "done" / "research"
+        archived.mkdir(parents=True)
+        (archived / "finished.md").write_text("# finished\n", encoding="utf-8")
+        (self.root / ".trellis" / "tasks" / "archive" / "2026-12" / "done" / "check.jsonl").write_text(
+            "{}\n", encoding="utf-8")
+        completed = self.root / ".trellis" / "tasks" / "12-09-done"
+        (completed / "research").mkdir(parents=True)
+        (completed / "research" / "completed.md").write_text("# completed\n", encoding="utf-8")
+        (completed / "task.json").write_text('{"status": "completed"}', encoding="utf-8")
+        (completed / "implement.jsonl").write_text("{}\n", encoding="utf-8")
+        active = self.root / ".trellis" / "tasks" / "12-09-active" / "research"
+        active.mkdir(parents=True)
+        (active / "unfinished.md").write_text("# unfinished\n", encoding="utf-8")
+        (self.root / ".trellis" / "tasks" / "12-09-active" / "task.json").write_text(
+            '{"status": "in_progress"}', encoding="utf-8")
+        (self.root / ".trellis" / "tasks" / "12-09-active" / "debug.jsonl").write_text(
+            "{}\n", encoding="utf-8")
+        workspace = self.root / ".trellis" / "workspace" / "dev"
+        workspace.mkdir(parents=True)
+        (workspace / "journal-1.md").write_text("a\nb\nc\n", encoding="utf-8")
+
+    def test_inventory_separates_finished_and_unfinished(self):
+        facts = trellis.absorption_facts(self.root)
+        self.assertEqual(facts["research"]["files"], 3)
+        self.assertIn(".trellis/tasks/research/shared.md", facts["research"]["sample"])
+        self.assertIn(".trellis/tasks/archive/2026-12/done/research/finished.md",
+                      facts["research"]["sample"])
+        self.assertIn(".trellis/tasks/12-09-done/research/completed.md",
+                      facts["research"]["sample"])
+        self.assertNotIn(".trellis/tasks/12-09-active/research/unfinished.md",
+                         facts["research"]["sample"])
+        self.assertEqual(facts["context_lists"]["files"], 3)
+        self.assertFalse(facts["context_lists"]["absorb"])
+        self.assertEqual(facts["unfinished_tasks"]["count"], 1)
+        self.assertEqual(facts["unfinished_tasks"]["names"],
+                         [".trellis/tasks/12-09-active"])
+        self.assertEqual(facts["unfinished_tasks"]["research_files"], 1)
+        self.assertTrue(facts["unfinished_tasks"]["ignored"])
+        self.assertEqual(facts["workspace"]["files"], 1)
+        self.assertEqual(facts["workspace"]["sample"][0]["lines"], 3)
+
+    def test_missing_task_status_is_treated_as_unfinished(self):
+        unknown = self.root / ".trellis" / "tasks" / "12-09-unknown" / "research"
+        unknown.mkdir(parents=True)
+        (unknown / "note.md").write_text("# note\n", encoding="utf-8")
+        facts = trellis.absorption_facts(self.root)
+        self.assertIn(".trellis/tasks/12-09-unknown",
+                      facts["unfinished_tasks"]["names"])
+        self.assertNotIn(".trellis/tasks/12-09-unknown/research/note.md",
+                         facts["research"]["sample"])
+        self.assertEqual(facts["unfinished_tasks"]["research_files"], 2)
+
+    def test_samples_are_capped_and_truncation_is_reported(self):
+        research = self.root / ".trellis" / "tasks" / "research"
+        for index in range(13):
+            (research / f"note-{index}.md").write_text("# note\n", encoding="utf-8")
+        workspace = self.root / ".trellis" / "workspace" / "dev"
+        for index in range(21):
+            (workspace / f"journal-{index}.md").write_text("a\n", encoding="utf-8")
+        facts = trellis.absorption_facts(self.root)
+        self.assertEqual(facts["research"]["files"], 3 + 13)
+        self.assertEqual(len(facts["research"]["sample"]), 12)
+        self.assertTrue(facts["research"]["truncated"])
+        self.assertEqual(facts["workspace"]["files"], 21)
+        self.assertEqual(len(facts["workspace"]["sample"]), 20)
+        self.assertTrue(facts["workspace"]["truncated"])
+
+    def test_status_facts_adds_absorption_only_while_window_open(self):
+        state = trellis.status_facts(self.root)
+        self.assertIn("absorption", state)
+        self.assertIn("checklist", state)
+        shutil.rmtree(self.root / ".trellis")
+        state = trellis.status_facts(self.root)
+        self.assertNotIn("absorption", state)
+        self.assertNotIn("checklist", state)
+
+    def test_short_status_can_skip_absorption(self):
+        state = trellis.status_facts(self.root, absorption=False)
+        self.assertNotIn("absorption", state)
+        self.assertIn("checklist", state)
+
 
 class GateTest(unittest.TestCase):
     def setUp(self):
@@ -464,7 +567,11 @@ class InstallCluesTest(unittest.TestCase):
         self.assertEqual(items[".claude/settings.json"]["cleanup"], "strip")
         runtime_steps = "\n".join(trellis.checklist())
         install_steps = "\n".join(install.trellis_checklist())
-        for token in (".wf/install/trellis-migration.json", "cleanup", ".trellis/spec"):
+        for token in (".wf/install/trellis-migration.json", "cleanup", ".trellis/spec",
+                      "research", "workspace", "journal", "jsonl", "未做完",
+                      "不新建 Trellis 任务", "不要求逐文件登记",
+                      "facts.trellis.migration", "不吸收", "不整册搬运",
+                      "未做完的 Trellis 任务直接忽略"):
             self.assertIn(token, runtime_steps)
             self.assertIn(token, install_steps)
 

@@ -344,6 +344,36 @@ class HandoverDoesNotHijackNextTest(unittest.TestCase):
         self.assertIn("legacy_handover_hint", result["facts"])
         self.assertNotIn("bind --task", result["next"])
 
+    def _status_with_trellis(self, short):
+        root = tempfile.mkdtemp()
+        research = os.path.join(root, ".trellis", "tasks", "research")
+        os.makedirs(research)
+        with open(os.path.join(research, "note.md"), "w", encoding="utf-8") as handle:
+            handle.write("# note\n")
+        os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+        ctx = cli.Context(root, ["status"])
+        ctx.command = "status"
+        args = cli.Args(["status", "--short"] if short else ["status"])
+        with mock.patch.object(cli, "_check_layout", return_value=None), \
+             mock.patch.object(ctx, "writer", return_value={"state": "idle"}), \
+             mock.patch.object(ctx, "key", return_value="receiver-key"), \
+             mock.patch.object(ctx, "session", return_value=None), \
+             mock.patch.object(tasks, "startup_check", return_value={}), \
+             mock.patch.object(protocol, "states") as states:
+            states.return_value.next_for.return_value = "按位置表的下一步"
+            return cli.cmd_status(ctx, args)
+
+    def test_short_status_omits_absorption_facts_while_trellis_present(self):
+        result = self._status_with_trellis(short=True)
+        self.assertNotIn("absorption", result["facts"])
+        self.assertIn("checklist", result["facts"]["trellis"])
+
+    def test_full_status_includes_absorption_facts_while_trellis_present(self):
+        result = self._status_with_trellis(short=False)
+        self.assertEqual(result["facts"]["absorption"]["research"]["files"], 1)
+        self.assertIn(".trellis/tasks/research/note.md",
+                      result["facts"]["absorption"]["research"]["sample"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -816,9 +816,11 @@ class SkillDocTest(unittest.TestCase):
         self.assertIn('误报也写 `accepted`', action)
         loop = self.text("wf-repair-loop")
         for token in ("rerun_check", "record_disposition", "restore_bytes", "human_release",
-                      "resume_inflight", "redecide_round", "await_material", "relaunch_review",
+                      "resume_inflight", "redecide_round", "relaunch_review",
                       "pause_for_human", "abandon_task"):
             self.assertIn(token, loop)
+        # `material_missing` 不再产出（2026-12-08 人裁）：文档不应再列一个永远不会出现的出口。
+        self.assertNotIn("await_material", loop)
         self.assertIn("inferred", loop)
         self.assertIn("fail 轮重判看未关闭项", loop)
         self.assertIn("同轮重判可转 pass", loop)

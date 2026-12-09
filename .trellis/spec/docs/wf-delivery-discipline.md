@@ -638,6 +638,7 @@ Correct：`result.materials.identity` 取报告登记值，当前值只在不等
 | 主会话五轴复核 | `review.validate_main_review` | `review-decide --main-review` 产生 verdict 时必填；`--main-review-draft` 只生成骨架、不写记录；`reviews.main_reviews[]` 按 `(round, file_digest)` 幂等，判定后不可替换 |
 | 本轮覆盖 | `review.merged_coverage` | 轴由主会话复核或**主会话采信的报告** `pass/fail` 覆盖：`reliance=none` 不贡献、`partial` 只贡献主会话该轴 `sources` 列出的槽位、`primary` 贡献其全部 `pass/fail` 轴；两者都未覆盖才是缺口；全未覆盖 = 输入不成立；`review-status` 同源投影 `main_review_ready`/`adopted`/`sources` |
 | 报告边界 | `review.report_input_problems` | `read-scope` 与 `excluded-scope` 不得交叠（lint/import/decide 同源）；`scope-exceptions`/`material-gaps` 不再消费；全轴 uncovered 的报告自报 `unavailable` |
+| 关闭证据 | `review.verified_closure_problems` + `review.evidence_ref_problems` | `verified` 的 accepted 关闭至少一条 `v:`/`p:`/`d:`（修复侧自己的执行/产物）；`a:`/`j:`/`f:` 只说明报告或计划里有这条东西，不能单独关闭；`f:` 指向被关闭 finding 自己按自证拒绝；register-only 与正式判定同源（已落盘 + 本次），报告陈述不是修复证据 |
 | reviewer 入口范围 | `review.context` | facts 返回 `submitted_scope`/`readable_scope`/`exclusions`；`readable_scope.business_code=["**"]`、`focus_paths` 是审查重点不是读取上限 |
 | 归档收尾 | `tasks._release_after_archive` + `cli._release_writer_locked` | 正常归档持久化成功后锁内释放；释放失败只写 `write_release` facts，不反转归档结果；`writer release` 空闲时幂等成功 |
 | 旧口径 | skill/README/注释 | `bind --run`、`run create/advance/pause/resume/locate/terminate/finish` 已交付；`upgrade --apply` 仍第三轮；自动模式 `generation` 不必填；diff 比任务基线；报告名 `review-<agent>.md` |
@@ -649,10 +650,10 @@ Correct：`result.materials.identity` 取报告登记值，当前值只在不等
 
 **反例（本轮修复的失败）**：`scope-exceptions` 自述越界只进 gaps、`read-scope: [".env"]` 与排除面并存仍 pass；
 A 全 pass、B 全 uncovered 仍算全覆盖；归档后 `writer release` 返回 `WF_SEMANTIC_DECISION` 把 fixture 初始化打断；
-`review-decide` 缺主会话复核时直接按报告 pass。
+`review-decide` 缺主会话复核时直接按报告 pass；拿 finding 自身存在、验收项存在或判断记录当 blocking 关闭证据（报告是辅助输入，不是修复事实）。
 
 **Tests Required**：
-- `scripts/tests/wf_review/test_review_coverage.py`：无主会话复核 → `WF_REVIEW_INVALID`；主会话覆盖 reviewer 缺口 → pass；两源都未覆盖 → 缺口；`reliance=none` 不贡献覆盖、`partial` 仅采信轴贡献；`fail` 无 finding → `WF_REVIEW_INVALID`；`pass` 不能覆盖未关闭 blocking；误报 `accepted` 关闭后同轮可重判 pass；复核判定后不可替换。
+- `scripts/tests/wf_review/test_review_coverage.py`：无主会话复核 → `WF_REVIEW_INVALID`；主会话覆盖 reviewer 缺口 → pass；两源都未覆盖 → 缺口；`reliance=none` 不贡献覆盖、`partial` 仅采信轴贡献；`fail` 无 finding → `WF_REVIEW_INVALID`；`pass` 不能覆盖未关闭 blocking；误报 `accepted` 关闭后同轮可重判 pass；复核判定后不可替换。`RepairSideEvidenceTest`：blocking 的 `verified` 关闭只引 `a:`/`j:` ⇒ `WF_REVIEW_INVALID`；`f:` 指向被关闭 finding 自己 ⇒ 拒绝；`v:`/`p:` 可关闭。
 - `scripts/tests/wf_review/test_report_boundary.py`：`read-scope` 与 `excluded-scope` 矛盾在 lint/input 同源；`scope-exceptions`/`material-gaps` 不再产生缺口/失败；全 uncovered 报告自报 `unavailable`；`review-context` 返回授权范围。
 - `scripts/tests/wf_runtime/test_archive_writer_release.py`：归档释放成功、失败只报告、空闲幂等。
 - `scripts/tests/wf_runtime/test_envelope_cache.py`：按 `session_id`/`issued_id` 分文件，缺标识不缓存。
@@ -901,6 +902,7 @@ verdict、`submitted_scope` 不参与物化。
 | 发起请求 `submitted_scope.diff.paths` 缺失或超出交付集合 | `WF_REVIEW_INVALID`，不写 launch |
 | 主会话 `sources` 引用 `reliance=none`、未覆盖该轴的报告，或 `pass` 引用该轴判 `fail` 的报告 | `WF_REVIEW_INVALID` |
 | `verified` finding 的 `accepted` 关闭无 `evidence_refs` | `WF_REVIEW_INVALID`；跨轮按提出轮复核 check 核，不在当前轮找不到就放过 |
+| `verified` 关闭只有 `a:`/`j:`/`f:`（报告陈述、验收项、判断记录） | `WF_REVIEW_INVALID`：至少一条 `v:`/`p:`/`d:`（修复侧自己的执行/产物）；`f:` 指向被关闭 finding 自己按自证拒绝 |
 | `evidence_refs` 指向不存在的验证/项或 `v:` 未 passed | `WF_REVIEW_INVALID`（引用可解析、验证通过是事实；证据是否足够仍归 AI） |
 | `evidence_refs` 使用 `s/g/h` 或不在当前漂移里的 `d:` | `WF_REVIEW_INVALID`（关闭证据只收可解析的 `v/a/f/p/j` 或当前 `d:`） |
 | 同一 finding 先空证据关闭、后补有效证据/amended | 按最新处置（含 amended），旧空记录不阻断；历史证据只回退它绑定的 Check |
