@@ -1981,7 +1981,7 @@ def _spec_coverage(ctx, task, decisions):
         if path in curated:
             # 已策展 ≠ 已读：开工的自动策展只登记"命中"，读没读要单独可见
             # （2026-12-08 盲审 P1：此前 `continue` 让"命中了但从未读"在 Check 里完全静默）。
-            if _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path)) == "not read in this session":
+            if _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path)) == "not read under this object key":
                 unread.append(path)
             continue
         problem = _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path))
@@ -2044,10 +2044,14 @@ def _spec_coverage(ctx, task, decisions):
                              and decisions_mod.canonical("acceptance_conclusion", decision.get("choice")) == "passed"
                              for item in needs)]
     path_problems = [item for item in unparsed if item.get("kind") == "path"]
-    # 被触碰的 spec 元数据损坏不能静默消失：实际路径命中但不可路由的条目进阻断面
-    # （2026-11-30 盲审 7：此前只在 unparsed facts 里，Check 不阻断）。
+    # 已策展条目元数据损坏不能静默退出执法：unparsed 是"按规则声明的 paths 匹配不上/
+    # 元数据不可解析"的规则清单，已策展条目与它求交即可——此前拿规则文件路径去比
+    # 交付的源码路径（方向反了），正常任务永远空命中，等于没有这条阻断面
+    # （2026-12-09 复核：真正的阻断靠 run_check_scope 开头的 curated frontmatter
+    # 循环，此处并入同一集合后两路同判据，该循环成为预检、这里是覆盖核对兜底）。
+    curated_set = set(curated)
     path_problems += [item for item in unparsed
-                      if item.get("kind") == "metadata" and item.get("path") in paths]
+                      if item.get("kind") == "metadata" and item.get("path") in curated_set]
     return {"matched": matched_paths, "curated": sorted(set(curated)),
             "unread": sorted(unread),
             "period_days": days, "period_problems": period_problems,
@@ -2266,13 +2270,14 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         # 覆盖面的具体清单（matched/missing_curation/path_problems）先算出来再抛：
         # 否则 AI 只看到"重读"而看不到规则名与非法条目（终审 P2-4）。
         raise CheckError("WF_SPEC_INCOMPLETE",
-                         {"reason": "curated spec not fully read in this session",
+                         {"reason": "curated spec not fully read under this object key",
                           "missing": spec_state.get("missing") or [],
                           "specs": spec_state.get("specs") or [],
                           "spec": _spec_coverage(ctx, task, decisions),
                           "exits": ["若项目有规则 spec 但本任务无相关规则：`task-curate --none --purpose <依据>` 后重跑 Check",
-                                    "若已有策展：用 `spec --file <path>` 逐份读全后重跑 Check",
-                                    "换会话后需重新读取（读取留痕不跨会话）"]})
+                                    "若已有策展：用 `spec --file <path> --task <id>` 逐份读全后重跑 Check",
+                                    "回执按对象键（--task/--run）归属、跨宿主会话共用；上下文压缩或换会话接续时"
+                                    "按纪律重读要依赖的规则（机制分不清宿主会话）"]})
     delivery = scope.delivery_set(ctx.root, task, receipts=receipts, classified=classified)
     covered_expansion = delivery["buckets"]["covered_f"]
     uncovered_expansion = delivery["buckets"]["uncovered_f"]

@@ -22,9 +22,9 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 07983e1c47f53adde05b53fc75ae8902050220534f9c49a7eb77bb1557f02a03 |
+| wf-framework-design.md | 6234b3f9a544a4641567e51785365b36d1408b1fd656aba19ef74881e5224bf7 |
 | wf-framework-charter.md | 099176acf7806a5ab0225f7391d3a6856859f59a53a4d30ac0a0f55c29231899 |
-| wf-framework-design.index.md | 19c02d6aa782daeea8ae7428c1df267c0ef14481c24e1cd7926cc5a313916d85 |
+| wf-framework-design.index.md | 65592de132b41a0d33c8ec556b2c8c22a183b5f39f59ce0b7d8dfcb961953e3f |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
 
 这些摘要只绑定审查输入，不是目标项目字段，也不要求把文档自身哈希写回自身。上位文件变化后按改变的句子及其中每个义务子句，分别核对输入、写入时点、记录载体、消费者与失败出口，并在任务修订记录列出对应关系，再评估本稿有效性；不以同一主题的一处说明代替整句义务落实。
@@ -188,9 +188,9 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 | spec-update | 知识编辑/索引同步与处置记录；**三段同批同步**：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md` 的 `## spec 指针` 段——add 追加、rename 重写标签与路径、delete 移除（2026-11-07 增补，设计稿 §6.1） | 当前批准范围；删除/合并等按既有人工裁决 |
 | 人调用 finish | 最终门禁、正常归档、必要实例同步 | 人了解结果与未核实项，且本文 §9.3 前置通过 |
 | 人直调维护 | 安装、upgrade、repair、uninstall | 预览/确认及本文 §4、§10；不以旧会话绑定或对象提示授权维护 |
-| 只读查询 | 状态/视图、`wf spec --file <path>` | 无项目写权前置；按本文 §8.3 仅可写本会话读取侧车，身份不可核时只读且不给完整读取回执 |
+| 只读查询 | 状态/视图、`wf spec --file <path>` | 无项目写权前置；按本文 §8.3 仅可写本对象键（`--task`/`--run` 派生）的读取侧车，无对象键时只读且不写读取回执 |
 
-启用是当前会话中的人调用事实，记录和缓存不能机器证明。`enable` 只做 doctor（安装/Trellis/Git/平台），不写 activation、不做写前置；skill 核实际人调用上下文，但不把旧绑定或对象提示当启用。已结束对象只返回结果；为下一对象工作不需要新会话身份。只读查询可在无写权下运行；当前会话读取侧车是设计稿 §4.4 的窄例外，不能写他人侧车或判定字段。
+启用是当前会话中的人调用事实，记录和缓存不能机器证明。`enable` 只做 doctor（安装/Trellis/Git/平台），不写 activation、不做写前置；skill 核实际人调用上下文，但不把旧绑定或对象提示当启用。已结束对象只返回结果；为下一对象工作不需要新会话身份。只读查询可在无写权下运行；读取侧车是设计稿 §4.4 的窄例外，按对象键归属，不能写其他对象键侧车或判定字段。
 
 start 先按显式对象（`--task`/`--run`）或 `ready` 候选确定本次对象——绑定提示存在时只作参考、不作为定位依据，写权记录只作诊断；再核本文 §6.1 的实例/独立接续资格；只加载当前对象、相关活动记录和判定需要的历史引用。首次绑定只是可选提示；对象由显式 `--task`/`--run` 或创建身份确定，已知应有而缺失时结合 Git 历史和引用诊断，不重当未绑定。活动区仍需扫描候选、DAG 和未处置 WIP；历史绑定只在当前 writer/对象引用或周期巡检时解析，不每次遍历全部旧会话。已结束实例只读终态摘要及本次需要的来源，保留任务独立接续不重跑旧实例步骤。
 
@@ -660,7 +660,7 @@ spec frontmatter 使用 `---` 分隔，内部采用标准库可解析的受限�
 
 `author` 只影响复核排序，不改变真伪或门禁结果：同一检查周期内，若多个命中规则都到期或存在冲突，复核队列先列 `author=ai`，再把 extracted 列在日期项之前、日期项按 verified_at 升序，最后按路径字典序排序；human 条目仍必须按同一到期和冲突规则处理。排序结果只写当前巡检报告/读取顺序，不写可变优先级到账本，也不允许用 human 身份跳过核实。
 
-task.curate 由当前任务入口在同记录 action 中把选择的 path/digest/purpose/time 写 task.curation；Plan 从索引选，Execute/Check 新发现时补充。运行读取只写当前会话侧车 `{spec_path, digest, read_at, complete}`；侧车完整读取以输出全文为前提，不把提醒/摘要标为 complete。侧车写失败可当次重读并可见报告，由当前入口核全文已交付；不因缓存不可写永久阻断。但未获得完整正文仍保持相关门禁未满足，新会话必须重读。
+task.curate 由当前任务入口在同记录 action 中把选择的 path/digest/purpose/time 写 task.curation；Plan 从索引选，Execute/Check 新发现时补充。运行读取只写当前对象键（`--task`/`--run` 派生）侧车 `{spec_path, digest, read_at, complete}`；侧车完整读取以输出全文为前提，不把提醒/摘要标为 complete；同一版本已完整交付过的条目不被后续预算截断读取降级（门禁凭据是「该版本完整读过没有」，版本变化由新条目接管）。侧车写失败可当次重读并可见报告，由当前入口核全文已交付；不因缓存不可写永久阻断；侧车损坏（非法 JSON 或形状不对）按丢失处理（重读即自愈），同样不放大为阻断。但未获得完整正文仍保持相关门禁未满足，换宿主会话或上下文压缩后必须按纪律重读（回执按对象键跨宿主会话共用，机制分不清宿主会话）。
 
 当前依赖以未解除条目的逻辑路径去重，digest 表示选用时的内容而非锁定旧规则；正文变化时读取当前文件并由策展入口刷新已选版本，原事实由写入标记/Git 追溯。已选路径不会因自动匹配结果减少而被删除，解除条目也保留历史引用。无绑定会话只能读新版并写本会话侧车；持久策展更新按对应入口的绑定与授权执行。
 
@@ -873,7 +873,7 @@ task.archive 在本节前置中消费本文 §2.3 的 verification.resolve(finis
 | 用户定义、实例、快照、项目配置 | 设计稿明确的 `.wf/` 路径 | 项目数据，升级不 O/L/N 替换 |
 | 会话绑定、项目写入权记录 | `.wf/session-bindings/`、`.wf/writer.json` | 运行态（gitignore，忽略集合由本文 §10.2 的托管段枚举）：可丢弃重建，写入权以记录内容为事实、不以提交状态为准；克隆/换检出后由安装初始化重建；writer 只经维护协调修改 |
 | 安装清单、偏离/删除裁决、恢复说明 | `.wf/` 的独立安装恢复数据区 | 本机投放事实，默认卸载保留；purge 单独确认 |
-| 活动缓存与读取侧车 | `.wf/.runtime/`，按会话隔离 | 可丢弃运行态，忽略后不进任务提交 |
+| 活动缓存与读取侧车 | `.wf/.runtime/`，读取侧车按对象键（`task:<id>`/`run:<id>`）隔离 | 可丢弃运行态（损坏按丢失处理，重读自愈），忽略后不进任务提交 |
 | 最小互斥文件 | 项目根 `.wf-lock` | 运行态；正常维护只创建不删除，uninstall 确认无进程后删除并记事实；忽略行保留 |
 | `.gitignore` 托管段 | 首行 `# wf-managed-v1` 至尾行 `# wf-managed-end` 界定的连续段，段内为框架运行态忽略行（含 `/.wf-lock` 保留行） | 发行资产约定：追加/升级/卸载按标记串定位整段处理，重复运行核对已有标记串、不重复追加；段外内容属用户，见本文 §10.2 的清单登记；安装/升级自检须核段内每条运行态路径的实际忽略生效（见本文 §10.4），不以标记存在代替；卸载移除整段后保留的 `/.wf-lock` 行为**段外裸行**（不带标记串），安装/升级/卸载核对时对段外内容严格等于 `/.wf-lock` 的行予以容忍、不重复追加；uninstall 删除锁文件后一并移除该裸行 |
 | 系统级命令（发行工具，不投放项目） | 人本机 Python 工具环境（`uv tool` / `pipx`）；发行源缓存与按版本 worktree 在用户缓存目录 | 发行工具；随命令重新安装，不由项目升级/卸载覆盖，也不写入项目 Git |
@@ -1032,7 +1032,7 @@ task.due 取 before_execute/before_check/before_archive/after_archive，表示�
 | step_id | P 的精确对象形状 | 固定处理器读取的证据 |
 |---|---|---|
 | `task.plan-approved` | `{plan_version}` | plan.approval、可读快照、当前 PRD 提取值与 execution.human_decisions 的覆盖核对（本文 §1.3 的问题全集均有对应 Decision）；当前 plan.version 经本文 §1.3 的等价链归一到批准版本时，原 completed 回执按归一后的期次可复用（依据为等价链 Decision，不另写回执） |
-| `task.spec-loaded` | `{session_key, instance_id, specs: [{path, digest}]}` | 当前会话完整读取侧车/本次全文读取事实 |
+| `task.spec-loaded` | `{session_key, instance_id, specs: [{path, digest}]}` | 对象键（`session_key` 承载 `--task`/`--run` 派生的键）下完整读取侧车/本次全文读取事实 |
 | `task.work-satisfied` | `{plan_version, content_digest}` | 批准目标、实际交付与 execution.actions |
 | `task.check-passed` | `{check_id, check_anchor}` | 范围核对结果、commands、acceptance_results、internal_review |
 | `task.tdd-verified` | `{check_id, check_anchor}` | plan.tdd、check.tdd_evidence 或文档适用依据 |

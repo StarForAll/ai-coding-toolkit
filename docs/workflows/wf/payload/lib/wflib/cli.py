@@ -2189,7 +2189,8 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
         batch = spec_mod.batch_load_with_budget(ctx.root, relatives, budget)
     except OSError as exc:
         raise CliError("WF_PATH_INVALID", {"reason": f"unreadable: {exc}"})
-    entries, sidecars, warnings = [], [], []
+    entries, warnings = [], []
+    reads = []
     for item, meta in zip(batch["files"], metadatas):
         entry = {"path": item["path"], "codepoints": item["codepoints"],
                  "complete": item["complete"], "over_budget": item["over_budget"],
@@ -2197,11 +2198,6 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
                  "metadata": meta["metadata"]}
         if item["complete"]:
             entry["content"] = item["text"]
-            if key:
-                sidecars.append(spec_mod.record_read(
-                    ctx.root, key, item["path"], complete=True,
-                    deliver_codepoints=item["codepoints"], budget=budget,
-                    digest=item["digest"]))
             if item["over_budget"]:
                 warnings.append({"path": item["path"], "note": "超预算完整读取",
                                  "codepoints": item["codepoints"], "budget": budget})
@@ -2209,23 +2205,43 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
             entry["reminder"] = item["reminder"]
             warnings.append({"path": item["path"], "note": "预算降级：短提醒，未完整读取",
                              "codepoints": item["codepoints"], "budget": budget})
+        if key:
+            # 截断条目也入册（complete=false，机制稿 §8.3「不把提醒/摘要标为 complete」）：
+            # 「正文被预算截断」是设计稿 §6.2 的门禁事实，不记下来就退化成"没读"（unread
+            # 事实、不阻断），Check 无从核起。截断条目的 codepoints 记实际交付的提醒长度。
+            reads.append({"path": item["path"], "digest": item["digest"],
+                          "complete": item["complete"],
+                          "codepoints": item["codepoints"] if item["complete"]
+                          else len(item["reminder"]),
+                          "budget": budget})
         if meta["problems"]:
             warnings.append({"path": item["path"], "note": "metadata not parseable",
                              "problems": meta["problems"]})
         entries.append(entry)
-    next_text = ("预算已满：其余文件只有索引/短提醒；依赖前用 `spec --file <path>` 逐个读全，"
-                 "或缩小本次策展范围" if batch["truncated"]
-                 else "按正文执行；Check 期会核对读取记录与版本")
+    # 一次读改写落盘整批回执：写失败如实回执（不因带 key 就报 written），并提示重读自愈。
+    sidecar = (spec_mod.record_reads(ctx.root, key, reads)
+               if key else {"written": False, "reason": "no task key"})
+    receipt = "written" if sidecar.get("written") else "not_recorded"
+    if key and not sidecar.get("written"):
+        warnings.append({"note": "读取回执未写入", "reason": sidecar.get("reason"),
+                         "effect": "开工/Check 按未读处理；重跑一次本命令即恢复"})
+    next_text = "按正文执行；Check 期会核对读取记录与版本"
+    if batch["truncated"]:
+        next_text = ("预算已满：其余文件只有索引/短提醒（已按未完整读取留痕）；依赖前用 "
+                     "`spec --file <path>` 逐个读全，或缩小本次策展范围")
+    if key and not sidecar.get("written"):
+        next_text += "；读取回执写入失败（见 warnings）：重跑一次本命令即恢复，否则开工/Check 按未读处理"
+    if not key:
+        next_text += "；本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑"
     payload = ok(
         facts={"files": entries, "budget": budget,
                "total_codepoints": batch["total_codepoints"],
                "over_budget": batch["over_budget"],
                "truncated": batch["truncated"], "loaded": batch["loaded"],
-               "sidecar": sidecars,
-               "receipt": "written" if key else "not_recorded"},
+               "sidecar": sidecar,
+               "receipt": receipt},
         position=codes.position(scope="session"),
-        next_=(next_text if key else
-               next_text + "；本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑"),
+        next_=next_text,
         warnings=warnings,
     )
     if not ctx.json_output:
@@ -2313,13 +2329,8 @@ def cmd_spec(ctx, args):
                                      "不需要额外的 task-curate --none"},
                       next_="直接开工；需要自证无相关规则时再 `task-curate --none --purpose <依据>`")
         # `spec.match` 返回的是规则对象（含 metadata/排序键），批量读取只接受路径字符串。
-        result = _cmd_spec_batch(ctx, args, [item["path"] for item in matched], key, spec_mod)
-        if unparsed and isinstance(result, dict):
-            facts = dict(result.get("facts") or {})
-            facts["unrelated_unparsed"] = unparsed
-            facts["unrelated_unparsed_note"] = "与本次触碰面无关的规则元数据问题：只提示，不阻断"
-            result["facts"] = facts
-        return result
+        # unparsed 非空已在上面对所有条目直接拒绝，这里不再有"无关不可解析"的分支。
+        return _cmd_spec_batch(ctx, args, [item["path"] for item in matched], key, spec_mod)
     if files_arg:
         return _cmd_spec_batch(ctx, args, files_arg, key, spec_mod)
 
@@ -2361,6 +2372,10 @@ def cmd_spec(ctx, args):
                          "budget": budget})
     if loaded_meta["problems"]:
         warnings.append({"path": relative, "note": "metadata not parseable", "problems": loaded_meta["problems"]})
+    if key and not sidecar.get("written"):
+        # 回执写失败如实可见（设计稿 §6.2「写失败只降级可见并重读」），不因带 key 就报 written。
+        warnings.append({"note": "读取回执未写入", "reason": sidecar.get("reason"),
+                         "effect": "开工/Check 按未读处理；重跑一次本命令即恢复"})
     payload = ok(
         facts={
             "path": relative,
@@ -2376,8 +2391,10 @@ def cmd_spec(ctx, args):
             "receipt": "written" if sidecar.get("written") else "not_recorded",
         },
         position=codes.position(scope="session"),
-        next_=("按正文执行；Check 期会核对读取记录与版本" if key else
-               "本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑"),
+        next_=("按正文执行；Check 期会核对读取记录与版本" if sidecar.get("written") else
+               ("读取回执写入失败（见 warnings）：重跑一次本命令即恢复；不恢复则开工/Check 按未读处理"
+                if key else
+                "本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑")),
         warnings=warnings,
     )
     if not ctx.json_output:

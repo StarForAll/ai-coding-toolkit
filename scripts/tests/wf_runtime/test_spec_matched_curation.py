@@ -91,7 +91,7 @@ class IncompleteReadStillBlocksTest(unittest.TestCase):
             task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]}, "curation": []}
             side = Path(root) / ".wf/.runtime/spec-reads/sess-spec.json"
             side.parent.mkdir(parents=True)
-            side.write_text(json.dumps({"specs": [{
+            side.write_text(json.dumps({"schema_version": 1, "specs": [{
                 "path": ".wf/spec/rules/a.md",
                 "digest": records.file_digest(str(rules / "a.md")),
                 "complete": False,
@@ -141,7 +141,7 @@ class CheckAndPruneCurationTest(unittest.TestCase):
     def _receipt(self, path):
         side = self.root / ".wf/.runtime/spec-reads/sess-spec.json"
         side.parent.mkdir(parents=True, exist_ok=True)
-        side.write_text(json.dumps({"specs": [{
+        side.write_text(json.dumps({"schema_version": 1, "specs": [{
             "path": path, "digest": records.file_digest(str(self.root / path)), "complete": True,
         }]}), encoding="utf-8")
 

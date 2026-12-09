@@ -123,7 +123,7 @@ normative: 本文件只定义文件布局、脚本接口、命令形态与发行
 | 对象 | 位置 | 谁写 | 说明 |
 |---|---|---|---|
 | 会话定位缓存 | `.wf/.runtime/sessions/<session-key>.json` | 入口（可丢弃） | 丢失不推断对象（机制稿 §1.4）；旧记录只读 |
-| 读取留痕侧车 | `.wf/.runtime/spec-reads/<session-key>.json` | 当前会话入口，按会话隔离 | 无写权会话可写本会话侧车，不写判定字段（设计稿 §4.4）；`complete=false` 表示未完整装载 |
+| 读取留痕侧车 | `.wf/.runtime/spec-reads/<对象键>.json`（`--task`/`--run` 派生 `task:<id>`/`run:<id>`；`schema_version: 1`） | 读取入口，按对象键隔离、跨宿主会话共用 | 无写权会话可写本对象键侧车，不写判定字段（设计稿 §4.4）；`complete=false` 表示未完整装载；同版本已完整交付的条目不被后续截断读取降级；损坏（含合法 JSON 坏形状）按丢失处理（重读自愈），不阻断读取/开工/Check |
 | 锁对象 | `<项目根>/.wf-lock` | 锁原语 | 正常维护只创建不删除；uninstall 确认无活动维护标记/持锁进程后删除并记事实。内容固定 `wf-lock-v1\n`（机制稿 §4.1）。首次以**排他创建**（`O_CREAT\|O_EXCL`）新建并写标记；已存在时只有「普通文件、真实落点属于项目根、内容完整等于标记」三条同时满足才复用；空文件或部分标记一律 `WF_CAPABILITY_UNAVAILABLE` 交人核实，普通入口不认领、不覆写 |
 | 维护标记 | `.wf/.runtime/maintenance.json` | 维护入口（install/upgrade/repair/uninstall） | 唯一持有事实；成功后删除，中断保留 `maintenance_pending`；不写 generation/holder/checkpoint（机制稿 §4.5） |
 | 用户层全局配置 | `~/.wf/config.json` | 人（或人显式执行的确认动作） | `{schema_version: 1, python_executable?: 绝对路径}`；缺失=未设置（机制稿 §8.2） |
