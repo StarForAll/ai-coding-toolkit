@@ -462,12 +462,196 @@ def _committed_bytes(source, commit, path):
     return result.stdout
 
 
+TEMPLATE_MARKER_RE = re.compile(r"\{\{WF_REQUIRED:([A-Za-z0-9_-]+)\}\}")
+TEMPLATE_VALUE_MARKER = "__WF_REQUIRED__"
+TEMPLATE_FORMATS = (("required-field", "{{WF_REQUIRED:<field>}}"),
+                    ("required-value", "__WF_REQUIRED__"))
+TEMPLATE_SELECTOR_KINDS = ("json_pointer", "markdown_marker")
+
+
+def template_markers(text):
+    """Markdown 模板里**实际使用**的占位标记，按出现次数计（返回标记字符串列表）。
+
+    行内代码（`...`）与围栏代码块（```）内的标记不是使用位点——那里是讨论语法的正文。
+    口径与运行时 `wflib/templates.find_markers` 一致（parity 测试钉住两处）。
+    """
+    found = []
+    in_fence = False
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        inline = []
+        base = 0
+        while True:
+            left = line.find("`", base)
+            if left < 0:
+                break
+            right = line.find("`", left + 1)
+            if right < 0:
+                break
+            inline.append((left, right))
+            base = right + 1
+        for match in TEMPLATE_MARKER_RE.finditer(line):
+            if any(left <= match.start() <= right for left, right in inline):
+                continue
+            found.append(f"{{{{WF_REQUIRED:{match.group(1)}}}}}")
+    return found
+
+
+def template_value_markers(value, pointer=""):
+    """JSON 模板里的整值占位，返回 JSON pointer 列表（与 `wflib/templates.find_value_markers` 同口径）。"""
+    found = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found.extend(template_value_markers(item, f"{pointer}/{key}"))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(template_value_markers(item, f"{pointer}/{index}"))
+    elif isinstance(value, str) and value.strip() == TEMPLATE_VALUE_MARKER:
+        # 只认整值占位；正文里合法引用该字面量不算待填位点
+        found.append(pointer or "/")
+    return found
+
+
+def _release_asset_bytes(source, asset, commit):
+    """取发行资产的字节（与摘要核验同一来源）：标签树优先，否则工作树。"""
+    source_path = (asset or {}).get("source_path") or ""
+    if not source_path:
+        return None
+    root = os.path.realpath(source)
+    target = os.path.realpath(os.path.join(root, source_path))
+    if not target.startswith(root + os.sep):
+        return None
+    if commit:
+        return _committed_bytes(source, commit, source_path)
+    try:
+        with open(target, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def template_marker_problems(source, manifest, commit=None):
+    """机制稿 §10.2：模板占位的双向核对（清单声明 ↔ 发行模板的实际位点）。
+
+    拒绝面：uses 指向不在 assets 的模板、未知 format_id、未知 selector kind、
+    selector 与 format 不一致、同一 (模板, selector) 重复声明、模板里漏登记的实际标记、
+    声明了但模板里找不到（悬空）、同一 Markdown 标记出现多次（位置不唯一）。
+    任一成立即"模板不可用"：调用方按发行校验失败拒绝整份发行，不猜哪一条是笔误。
+    """
+    markers = manifest.get("template_markers")
+    if not isinstance(markers, dict):
+        return [{"reason": "template_markers missing or not an object"}]
+    problems = []
+    declared_formats = {}
+    raw_formats = markers.get("formats")
+    if isinstance(raw_formats, list):
+        for entry in raw_formats:
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                declared_formats[entry["id"]] = entry.get("pattern")
+        if sorted(declared_formats.items()) != list(TEMPLATE_FORMATS):
+            problems.append({"reason": "formats must be the fixed required-field/required-value pair",
+                             "declared": raw_formats})
+    else:
+        problems.append({"reason": "template_markers.formats must be an array"})
+    assets = [item for item in (manifest.get("assets") or []) if isinstance(item, dict)]
+    project_assets = {item.get("target_relative"): item for item in assets
+                      if item.get("target_class") == "project_wf"}
+    uses = markers.get("uses")
+    if not isinstance(uses, list):
+        return problems + [{"reason": "template_markers.uses must be an array"}]
+    declared = {}
+    for index, use in enumerate(uses):
+        where = {"use_index": index}
+        if not isinstance(use, dict):
+            problems.append(dict(where, reason="use entry is not an object"))
+            continue
+        path = use.get("template_path")
+        selector = use.get("selector")
+        format_id = use.get("format_id")
+        if not isinstance(path, str) or not path:
+            problems.append(dict(where, reason="template_path missing"))
+            continue
+        asset = project_assets.get(path)
+        if not asset or asset.get("kind") != "template":
+            problems.append(dict(where, template=path,
+                                 reason="template is not a registered template asset"))
+        if format_id not in declared_formats:
+            problems.append(dict(where, template=path, reason="format_id is not declared"))
+        if not isinstance(selector, dict) or selector.get("kind") not in TEMPLATE_SELECTOR_KINDS:
+            problems.append(dict(where, template=path,
+                                 reason="selector kind is not json_pointer/markdown_marker"))
+            continue
+        value = selector.get("value")
+        if not isinstance(value, str) or not value:
+            problems.append(dict(where, template=path, reason="selector value missing"))
+            continue
+        expected_format = ("required-field" if selector["kind"] == "markdown_marker"
+                           else "required-value")
+        if format_id != expected_format:
+            problems.append(dict(where, template=path,
+                                 reason=f"format_id/selector mismatch (expect {expected_format})"))
+        key = (path, selector["kind"], value)
+        if key in declared:
+            problems.append(dict(where, template=path, reason="duplicate use declaration",
+                                 selector={"kind": selector["kind"], "value": value}))
+        else:
+            declared[key] = use
+    actual = {}
+    for asset in assets:
+        if asset.get("kind") != "template":
+            continue
+        path = asset.get("target_relative")
+        blob = _release_asset_bytes(source, asset, commit)
+        if blob is None:
+            problems.append({"template": path, "reason": "template not readable in the release tree"})
+            continue
+        try:
+            text = blob.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            problems.append({"template": path, "reason": f"template is not UTF-8: {exc}"})
+            continue
+        if str(asset.get("source_path") or "").endswith(".json"):
+            try:
+                value = json.loads(text)
+            except ValueError as exc:
+                problems.append({"template": path, "reason": f"template is not valid JSON: {exc}"})
+                continue
+            for pointer in template_value_markers(value):
+                key = (path, "json_pointer", pointer)
+                actual[key] = actual.get(key, 0) + 1
+        else:
+            for marker in template_markers(text):
+                key = (path, "markdown_marker", marker)
+                actual[key] = actual.get(key, 0) + 1
+    for key in sorted(actual):
+        path, kind, value = key
+        if kind == "markdown_marker" and actual[key] > 1:
+            problems.append({"template": path, "reason": "duplicate marker position",
+                             "selector": {"kind": kind, "value": value},
+                             "count": actual[key]})
+        if key not in declared:
+            problems.append({"template": path, "reason": "unregistered marker",
+                             "selector": {"kind": kind, "value": value}})
+    for key in sorted(declared):
+        if key not in actual:
+            path, kind, value = key
+            problems.append({"template": path, "reason": "dangling use (selector not found)",
+                             "selector": {"kind": kind, "value": value}})
+    return problems
+
+
 def verify_assets(source, manifest, commit=None):
     """核清单登记与发行资产一致。
 
     `commit` 给出时按**该提交的树**取字节（默认路径，2026-11-06 起），
     否则退回工作树（仅当无法解析提交时的降级，且必须已被上层判为冲突）。
     非对象条目按"不可解释"整批拒绝（不抛裸异常）。
+    模板占位的双向核对（机制稿 §10.2）在这里执行：它核的是**发行字节**与清单声明，
+    不是目标项目里可能被 `--keep` 保留的本地副本。
     """
     root = os.path.realpath(source)
     problems = []
@@ -487,13 +671,9 @@ def verify_assets(source, manifest, commit=None):
         if not target.startswith(root + os.sep):
             problems.append({"asset": source_path, "reason": "source path escapes release root"})
             continue
-        if commit:
-            blob = _committed_bytes(source, commit, source_path)
-            actual = None if blob is None else "sha256:" + hashlib.sha256(blob).hexdigest()
-            missing_reason = "missing in tag commit tree"
-        else:
-            actual = file_digest(target)
-            missing_reason = "missing in release tree"
+        blob = _release_asset_bytes(source, asset, commit)
+        actual = None if blob is None else "sha256:" + hashlib.sha256(blob).hexdigest()
+        missing_reason = "missing in tag commit tree" if commit else "missing in release tree"
         if actual is None:
             problems.append({"asset": source_path, "reason": missing_reason})
             continue
@@ -502,6 +682,7 @@ def verify_assets(source, manifest, commit=None):
                              "expected": asset.get("digest"), "actual": actual})
     if any(item.get("reason") == "asset entry is not an object" for item in problems):
         return problems  # 结构不可解释时不再算摘要：那只会把同一件事报两遍
+    problems.extend(template_marker_problems(source, manifest, commit=commit))
     recomputed = compute_rules_digest(manifest)
     declared = (manifest.get("compatibility") or {}).get("rules_digest")
     if recomputed != declared:

@@ -168,6 +168,9 @@ def build(version, destination_root, dev_manifest=None):
     dev_manifest = dev_manifest or preflight()
     _assert_version_consistency(dev_manifest, version)
     manifest = common.build_manifest(version, dev_manifest)
+    # 模板位点先在**源树**上核（清单的 source_path 指向源树）：坏清单在复制任何资产之前失败，
+    # 不在发行根留下半套新文件；复制的字节与源字节逐字相同，所以发行侧无需再核一遍。
+    verify_template_markers(common.SOURCE_ROOT, manifest)
 
     os.makedirs(destination_root, exist_ok=True)
     rewritten = []
@@ -191,21 +194,39 @@ def build(version, destination_root, dev_manifest=None):
 
 
 
-def verify_rules_digest_parity(manifest):
-    """install.py 自含一份 rules_digest 实现；打包时与运行时实现比对，防止分叉。"""
+def _load_installer():
+    """按发行根位置加载独立安装器（单文件、仅标准库；打包期复用它的发行校验）。"""
     import importlib.util
 
-    from wflib import assets as wf_assets
-
     path = os.path.join(common.PAYLOAD, "install.py")
-    spec = importlib.util.spec_from_file_location("wf_install_parity", path)
+    spec = importlib.util.spec_from_file_location("wf_install_build", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    theirs = module.compute_rules_digest(manifest)
+    return module
+
+
+def verify_rules_digest_parity(manifest):
+    """install.py 自含一份 rules_digest 实现；打包时与运行时实现比对，防止分叉。"""
+    from wflib import assets as wf_assets
+
+    theirs = _load_installer().compute_rules_digest(manifest)
     ours = wf_assets.compute_rules_digest(manifest)
     if theirs != ours:
         raise BuildError(f"rules_digest implementations diverge: install={theirs} runtime={ours}")
     return ours
+
+
+def verify_template_markers(source_root, manifest):
+    """打包期复用安装器的模板占位双向核对（机制稿 §10.2）。
+
+    在**源树**上核（清单 `source_path` 指向源树）：坏清单在复制任何资产之前失败，
+    不在发行根留下半套文件。复制的字节与源字节逐字相同，发行侧因此不需要第二遍核对；
+    与安装/升级入口共用 `install.py::template_marker_problems` 同一实现。
+    """
+    problems = _load_installer().template_marker_problems(source_root, manifest)
+    if problems:
+        raise BuildError(f"template markers inconsistent with release bytes: {problems[:8]}")
+    return None
 
 
 def diff_tree(left, right):

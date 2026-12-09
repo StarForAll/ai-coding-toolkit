@@ -278,3 +278,27 @@ PY
 | F12 | 删除 `reused` 第二条目与 `skip_basis` 的写/读路径（`write_receipt`/`receipt_state`/`evaluate`/过期判定）；机制稿 §11.2、§9.3 改 completed-only | 撤回“once 回执可写第二条复用条目”的承诺；`once` 重入“只核后置、不重复执行”的行为不变。旧记录里的 `skip_basis` 键无消费者，不迁移、不新增兜底 | `payload/lib/wflib/gates.py`、上位稿、`full/cp1_tests.py` |
 | F4 | 不改（审计已撤销 D 判定） | — | — |
 | F5、F6、F13 | 待裁：实现与契约原样保留 | 契约仍缺执行/巡检出口 | 见 §5 |
+
+### 2026-12-09 处置（F5 / F6 / F13 与放弃的锁边界）
+
+按用户要求修复 F5、F6、F13，并同批修掉 `revisions-mechanism.md` 登记的 P2（`task-abandon` 锁内提交）。
+不改判定字段、原因码与发行版本；三处契约都在**原定位置**接通，同一判据的第二份实现删除。
+
+| Finding | 处置 | 破坏的承诺 / 影响 | 证据位置 |
+|---|---|---|---|
+| F5 | `template_markers.uses` ↔ 发行模板实际位点的双向核对接进发行校验（安装/升级共用的 `verify_assets`）：漏登记、悬空、重复声明、重复位置、selector/format 失配、模板不在 assets、模板不可读一律拒绝；删除零消费者的运行时弱实现 `marker_uses`/`double_check`/`json_value_marker_violations`/`load_template_json`/`TemplateError` | 发行清单与模板不一致时安装/升级在写入前 `WF_RELEASE_CONFLICT`；不再保留会抹掉"重复位置"与 JSON pointer 的集合比较判据 | `payload/install.py::template_marker_problems`、`payload/lib/wflib/templates.py`、`test_template_marker_manifest.py` |
+| F6 | 巡检输出"策展引用统计"：`spec.curation_stats` 用同一次遍历的活动+归档记录按任务去重计数（历史已解除仍计入），读不出的记录让统计标 `statistic_complete=false` | 知识治理报告新增一项事实；不新增判定字段、不阻断任务 | `payload/lib/wflib/{spec,tasks}.py`、`test_inspect_references.py` |
+| F13 | 巡检按一次遍历建立 task/run/binding 视图：`run_id`、`independent_resume.termination_action`、历史绑定的 `object` 都按已落盘记录核对；读不出→unknown，视图完整且确实找不到才 dangling；`instance_id` 明确按会话本地标识处理，不当引用 | `archive_references` 不再对实例任务恒为 unknown；只剩真实悬空才 failed | `payload/lib/wflib/tasks.py::_reference_view/_dangling_archive_refs`、`test_inspect_references.py` |
+| P2 | 放弃的两处 git 提交（WIP 去向、放弃记录组）改经 `lock.outside` 在锁外执行；回锁后重读任务记录并按 revision 判定未被改写；`task-abandon`/`task-replace`/`run terminate` 同一实现 | 提交期间不再持有项目锁（pre-commit hook 不再把并发写拖成 `WF_WRITER_BUSY`）；机制稿 §4.1 的锁边界由实现补齐 | `payload/lib/wflib/{lock,tasks,runs}.py`、`test_abandon_lock_window.py` |
+
+### 2026-12-09 复核补修（并发终止与巡检/打包缺口）
+
+独立复核发现上一条处置引入了一个并发窗口，并指出三处仍可复现的缺漏。逐条核实成立后按原契约补修，
+不新增原因码、不新增记录字段：
+
+| 问题 | 处置 | 影响 | 证据位置 |
+|---|---|---|---|
+| 并发 terminate 可写出矛盾终态（P1） | 入口在应用任务前核"在途结案"：已有 `closing` 时只接受同一份 task→处置映射（中断续做），另一份计划 `WF_ACTION_INCOMPLETE` 零写入；每次锁外提交回锁后重读实例记录，只认自己写下的 `(closing.at, action.id)`，被改写/接管即停；`run finish` 对称地拒绝覆盖在途异常终止（首次结案方式优先） | 同一实例不会被两份终止计划分别写成"实例 keep / 任务 abnormal"；同计划重入照常 | `payload/lib/wflib/runs.py::_closing_conflict/_abnormal_closing_block/_reload_terminate_run`、`test_terminate_closing_guard.py` |
+| 巡检漏反向实例映射与 `history/` 绑定（P2） | 实例侧 `task_map`/`sequence_changes` 的任务引用按同一视图核对；绑定视图同时读 `.wf/session-bindings/` 与 `history/`（设计稿 §5.3「周期巡检覆盖历史绑定及引用」） | 映射指向不存在任务、历史绑定指向不存在实例不再报 passed | `payload/lib/wflib/tasks.py::_instance_mapping_refs/_binding_record_view`、`test_inspect_references.py` |
+| 坏记录导致内部错误或误报完整（P2） | 绑定 `object` 非对象、run `action` 非对象、引用非字符串都按 unknown 报告；合法 JSON `null` 的任务记录进 `unreadable`（不再被当成空记录跳过）；`inspect` 的 id 归组不因不可哈希值抛错 | 巡检与归档提示不再抛 `AttributeError`；策展统计对坏记录标 `statistic_complete=false` | 同上、`test_inspect_references.py` |
+| 模板错误通过打包、到安装才拒（P2） | `build-wf-release.py::build()` 调 `verify_template_markers`，复用安装器的 `template_marker_problems` 在**复制资产前**核源树（与发行字节逐字相同）；坏清单在清单落盘前 `BuildError`，不留半套发行树 | 重复位置/漏登记/悬空在发行前失败，不等到目标项目安装 | `scripts/build-wf-release.py`、`test_build_template_gate.py` |

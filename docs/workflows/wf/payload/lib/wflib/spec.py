@@ -432,17 +432,38 @@ def batch_load_with_budget(root, relatives, budget):
             "loaded": [item["path"] for item in files if item["complete"]]}
 
 
-def curation_stats(root):
+def curation_stats(root, tasks=None):
+    """策展引用统计（机制稿 §8.4/§8.5 的知识治理部分）：逐 spec 路径的任务引用数。
+
+    - 按任务去重计数；**历史曾选用、当前已解除（`released` 非空）仍计入该次任务的引用**；
+    - `tasks` 由调用方传入巡检的同一次遍历（`(path, record)`），不为统计再扫一遍；
+      缺省时自行遍历活动与归档记录；
+    - 非法记录/条目进 `problems`：未知不当零，不静默折成「零引用」。
+    """
+    entries = list(tasks) if tasks is not None else list(_iter_all_tasks(root))
     counts = {}
-    for _path, task in _iter_all_tasks(root):
+    problems = []
+    for _path, task in entries:
+        label = task.get("id")
+        records = task.get("curation")
+        if not isinstance(records, list):
+            problems.append({"task": label,
+                             "reason": "curation list missing or unparsable"})
+            continue
         known = set()
-        for entry in task.get("curation") or []:
-            known.add(entry.get("path"))
-        for path in known:
-            if not path:
+        for entry in records:
+            if not isinstance(entry, dict):
+                problems.append({"task": label, "reason": "curation entry is not an object"})
                 continue
+            path = entry.get("path")
+            if not isinstance(path, str) or not path:
+                problems.append({"task": label, "reason": "curation entry lacks path"})
+                continue
+            known.add(path)
+        for path in known:
             counts[path] = counts.get(path, 0) + 1
-    return dict(sorted(counts.items()))
+    return {"counts": dict(sorted(counts.items())), "tasks": len(entries),
+            "problems": problems}
 
 
 def _iter_all_tasks(root):

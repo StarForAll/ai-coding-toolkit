@@ -71,7 +71,13 @@ class SourceLayoutTest(unittest.TestCase):
                         "target": ".wf/bin/wf.py", "digest": digest, "required": True}],
             "gitignore_managed": {"lines": [], "begin_marker": "# begin", "end_marker": "# end"},
             "required_steps": [],
-            "template_markers": [],
+            # 清单 schema 的 template_markers 是对象（formats/uses）；空对象表示没有模板位点。
+            # 发行校验现在会双向核对它（机制稿 §10.2），缺键或形状不符即拒。
+            "template_markers": {"formats": [{"id": "required-field",
+                                              "pattern": "{{WF_REQUIRED:<field>}}"},
+                                             {"id": "required-value",
+                                              "pattern": "__WF_REQUIRED__"}],
+                                 "uses": []},
             "schema_version": 1,
         }
         manifest["compatibility"] = {"rules_digest": module.compute_rules_digest(manifest)}

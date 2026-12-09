@@ -7061,14 +7061,18 @@ def cmd_task_attribute(ctx, args):
 # --------------------------------------------------------------------------
 
 
-def _abandon_resume(ctx, task_id):
-    """放弃的续做：按目录位置与提交事实逐步恢复（调用方必须已持有互斥与写权）。"""
+def _abandon_resume(ctx, task_id, lock_handle):
+    """放弃的续做：按目录位置与提交事实逐步恢复（调用方必须已持有互斥与写权）。
+
+    记录组提交是 git 子进程（可能含 hook/签名）：经 `lock.outside` 在锁外执行，
+    回锁后只做只读核对（机制稿 §4.1）。调用方用返回的同一句柄继续持锁。
+    """
     task = load_task(ctx.root, task_id)
     if task is None or task.get("status") != "archived" or task.get("terminal") != "abnormal":
-        return None
+        return None, lock_handle
     directory = task_dir(ctx.root, task_id)
     if not directory:
-        return None
+        return None, lock_handle
     record_rel = os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/")
     old_rel = None
     if not record_rel.startswith(".wf/tasks/archive/"):
@@ -7086,9 +7090,15 @@ def _abandon_resume(ctx, task_id):
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                             facts={"terminal": "abnormal", "record_persisted": True,
                                    "write_release": release_fact,
-                                   "note": "放弃已结案，无需重复"})
-    _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
-                  moved_from=(_moved_from(ctx.root, old_rel) or task.get("moved_from")))
+                                   "note": "放弃已结案，无需重复"}), lock_handle
+    from . import lock as lock_mod
+
+    moved_from = _moved_from(ctx.root, old_rel) or task.get("moved_from")
+    lock_mod.outside(
+        lock_handle, ctx.root,
+        lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
+                              moved_from=moved_from),
+        holder_hint="task-abandon")
     if not _record_committed(ctx.root, record_rel):
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"record": record_rel, "reason": "归档记录尚未进入提交"},
@@ -7099,7 +7109,7 @@ def _abandon_resume(ctx, task_id):
                         next_=_archive_next(release_fact),
                         facts={"terminal": "abnormal", "record_persisted": True, "resumed_commit": True,
                                "write_release": release_fact,
-                               "note": "只报告退出完成与保留风险，不报告业务验收通过"})
+                               "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
 
 
 def cmd_task_abandon(ctx, args):
@@ -7107,8 +7117,9 @@ def cmd_task_abandon(ctx, args):
 
     绑定、写权与「已异常归档但记录组未提交」的续做入口留在这里；
     放弃本体（预览 → 逐项去向 → 提交授权 → 异常终态 → 目录移动 → 记录组提交）
-    在 `_apply_abandon()`，供本入口与 `run terminate` 共用（两个入口的绑定对象不同：
-    任务 vs 实例，但「放弃一个任务」的判定只有一处）。
+    在 `_apply_abandon()`，供本入口、`task-replace` 与 `run terminate` 共用（入口的绑定
+    对象不同：任务 vs 实例，但「放弃一个任务」的判定只有一处）。两处 git 提交经
+    `lock.outside` 在锁外执行（机制稿 §4.1），回锁后重读记录再继续。
     """
     from . import cli, lock
 
@@ -7157,23 +7168,68 @@ def cmd_task_abandon(ctx, args):
             raise TaskError("WF_PATH_INVALID", {"reason": "disposition file missing"})
         disposition = loaded
     write_scope(ctx, task_id)
-    with lock.acquire(ctx.root, holder_hint="task-abandon"):
+    with lock.acquire(ctx.root, holder_hint="task-abandon") as abandon_lock:
         pending_resume = load_task(ctx.root, task_id)
         if pending_resume is not None and pending_resume.get("status") == "archived" \
                 and pending_resume.get("terminal") == "abnormal":
             require_held_for(ctx, task_id)
-            return _abandon_resume(ctx, task_id)
+            payload, abandon_lock = _abandon_resume(ctx, task_id, abandon_lock)
+            return payload
         _record, holder = require_held_for(ctx, task_id)
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
         if task.get("status") == "archived":
             raise TaskError("WF_BINDING_MISMATCH", {"reason": "task archived"})
-        return _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder)
+        payload, abandon_lock = _apply_abandon(ctx, task_id, task, path, decisions,
+                                               disposition, holder, abandon_lock)
+        return payload
 
 
-def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
-    """放弃本体（机制稿 §6.4）：调用方负责绑定/写权/锁与「任务未归档」的前置。"""
+def _reload_after_git(ctx, task_id, path, expected_revision):
+    """锁外 git 提交后重读本任务记录（机制稿 §4.1 的锁边界义务）。
+
+    提交期间项目锁已交出，别的写者可以合法改写同一条记录。回锁后一律重读：
+    记录不在原位 / 已归档 / revision 变了都停在这里给重入出口，不拿锁外的旧内存继续写，
+    也不覆盖别人刚落盘的记录。本次提交按精确路径幂等，重入不会重复提交。
+    """
+    fresh = records.load_json(os.path.join(path, "task.json"))
+    if not isinstance(fresh, dict):
+        elsewhere = load_task(ctx.root, task_id)
+        if isinstance(elsewhere, dict) and (elsewhere.get("status") == "archived"
+                                            or elsewhere.get("terminal")):
+            raise TaskError("WF_BINDING_MISMATCH",
+                            {"reason": "task archived during abandon commit",
+                             "task": task_id, "terminal": elsewhere.get("terminal")},
+                            next_="对象已归档，不再接受放弃；按 `wf status` 的当前位置选择")
+        raise TaskError("WF_TARGET_MISSING",
+                        {"task": task_id,
+                         "path": os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")},
+                        next_="重入 task-abandon 前先用 `wf status` 核对任务目录与记录")
+    if fresh.get("status") == "archived" or fresh.get("terminal"):
+        raise TaskError("WF_BINDING_MISMATCH",
+                        {"reason": "task archived during abandon commit",
+                         "task": task_id, "terminal": fresh.get("terminal")},
+                        next_="对象已归档，不再接受放弃；按 `wf status` 的当前位置选择")
+    if int(fresh.get("revision") or 0) != int(expected_revision or 0):
+        raise TaskError("WF_PERSISTENCE_FAILED",
+                        {"reason": "task record changed during abandon commit",
+                         "task": task_id,
+                         "saved_revision": int(expected_revision or 0),
+                         "current_revision": int(fresh.get("revision") or 0)},
+                        next_="重入 `task-abandon --task <id> --decision <同一决定文件>`："
+                              "提交按精确路径幂等，不会重复提交")
+    return fresh
+
+
+def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, lock_handle):
+    """放弃本体（机制稿 §6.4）：调用方负责绑定/写权与「任务未归档」的前置。
+
+    两处 git 提交（WIP 去向、放弃记录组）是子进程（可能含 hook/签名），经
+    `lock.outside` 在锁外执行；回锁后重读记录再继续（机制稿 §4.1）。返回
+    `(payload, lock_handle)`，调用方用同一句柄继续持锁。
+    """
     from . import cli  # noqa: F401  （保留入口层引用，便于调试时同源调用）
+    from . import lock as lock_mod
 
     preview = _abandon_preview(ctx, task)
     # 输入形态归一：`--disposition` 传 JSON 数组（AI 首用的高概率写法）按 {"changes": [...]} 解释；
@@ -7197,7 +7253,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
             facts={"preview": preview,
                    "need": ["--disposition 覆盖 preview.uncommitted 的每一项"],
                    "note": "预览只读；本次未写入任何记录"},
-        )
+        ), lock_handle
     uncovered = _uncovered_paths(preview["uncommitted"], disposition)
     if uncovered:
         return codes.result(
@@ -7206,7 +7262,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
             position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
             next_="在 disposition.changes 中为每个未提交路径给出实际去向后重入",
             facts={"preview": preview, "uncovered": uncovered},
-        )
+        ), lock_handle
     # R24：未提交改动须「已授权提交」或「由人实际处置」，不遗留无主 WIP（机制稿 §6.4）
     from . import paths as paths_mod
 
@@ -7221,7 +7277,14 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
         gate = _commit_gate_problems(ctx, task, sorted(to_commit), granted=grant_paths)
         if gate:
             raise TaskError(gate[0], gate[1])
-        _commit_paths(ctx.root, sorted(to_commit), f"wf: abandon {task_id}\n\nwf-task: {task_id}")
+        # 业务提交可能含 git hook/签名：释放项目锁交给 git 自己的索引锁，回锁后重读记录
+        # （与 archive/stop 同一边界；锁外窗口里别的写者可以取锁）。
+        lock_mod.outside(
+            lock_handle, ctx.root,
+            lambda: _commit_paths(ctx.root, sorted(to_commit),
+                                  f"wf: abandon {task_id}\n\nwf-task: {task_id}"),
+            holder_hint="task-abandon")
+        task = _reload_after_git(ctx, task_id, path, task.get("revision"))
     # 设计稿 §5.6：放弃可「保留现状」并记录风险——retain 是合法去向，不再要求
     # 提交/反向修正/承接才放行（2026-11-30 盲审 16-①-2）。
     changes = (disposition or {}).get("changes") or []
@@ -7237,7 +7300,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
             position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
             next_="为残留路径补提交授权，或由人实际处置（提交/反向修正/承接）后重入",
             facts={"leftover": leftover, "granted": sorted(to_commit), "preview": preview},
-        )
+        ), lock_handle
     pending = (disposition or {}).get("pending") or []
     task["disposition"] = {
         "kind": "abandon",
@@ -7266,8 +7329,13 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
     old_rel = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
     _move_task(ctx.root, path, destination, task)
     record_rel = os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")
-    _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
-                  moved_from=_moved_from(ctx.root, old_rel))
+    moved_from = _moved_from(ctx.root, old_rel)
+    # 记录组提交同样是 git 子进程（可能含 hook/签名）：锁外执行，回锁后只做只读核对。
+    lock_mod.outside(
+        lock_handle, ctx.root,
+        lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
+                              moved_from=moved_from),
+        holder_hint="task-abandon")
     if not _record_committed(ctx.root, record_rel):
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"record": record_rel, "reason": "归档记录尚未进入提交",
@@ -7283,7 +7351,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder):
                     facts={"terminal": "abnormal", "archived_at": task["archived_at"],
                            "record_persisted": True,
                            "write_release": release_fact,
-                           "note": "只报告退出完成与保留风险，不报告业务验收通过"})
+                           "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
 
 
 
@@ -8893,7 +8961,9 @@ def _inspection_hint(ctx):
     """
     try:
         _active, archived = _task_dirs(ctx.root)
-        inspection = _governance_summary(ctx.root, list(iter_tasks(ctx.root)), archived)["inspection"]
+        view = _reference_view(ctx.root)
+        inspection = _governance_summary(ctx.root, view["tasks"], archived,
+                                         view=view)["inspection"]
     except OSError:
         return {"due": None, "reason": "archive scan failed"}
     facts = {"archived": inspection.get("normal_archived"),
@@ -9846,7 +9916,7 @@ def cmd_task_replace(ctx, args):
         _replace_binding_error(ctx, task, decision, task_id)
         return _replace_preview(ctx, task, decision, successor_paths, decision_path)
     _scope_kind, _run, holder = bind_task_for_write(ctx, task_id)
-    with lock.acquire(ctx.root, holder_hint="task-replace"):
+    with lock.acquire(ctx.root, holder_hint="task-replace") as replace_lock:
         holder = require_held_for(ctx, task_id)[1]
         path = _require_task_dir(ctx, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
@@ -9973,8 +10043,8 @@ def cmd_task_replace(ctx, args):
         else:
             save_task(ctx.root, path, task)
         # ⑥ 按异常归档处置 T（复用放弃本体；未提交改动由决定文件的 disposition 承载）
-        payload = _apply_abandon(ctx, task_id, task, path, [decision],
-                                 decision.get("disposition"), holder)
+        payload, replace_lock = _apply_abandon(ctx, task_id, task, path, [decision],
+                                               decision.get("disposition"), holder, replace_lock)
         abandoned = (payload or {}).get("code") in (None, "WF_OK")
     next_ = ("T 已异常归档、S 已建立但**未批准**：S 须自己当前版本批准后开工（继承的触碰面不是开工许可）"
              if abandoned else
@@ -10920,10 +10990,16 @@ def _looks_like_commit(value):
 
 def inspect(ctx, short=False):
     active, archived = _task_dirs(ctx.root)
-    tasks = list(iter_tasks(ctx.root))
+    # 一次遍历建立 task/run/binding 引用视图（机制稿 §8.5）；读不出的记录进 unknown，
+    # 引用核对与策展统计都不把「读不出」当成「不存在」。
+    view = _reference_view(ctx.root)
+    tasks = view["tasks"]
     ids = {}
     for path, task in tasks:
-        ids.setdefault(task.get("id"), []).append(os.path.relpath(path, str(ctx.root)))
+        identifier = task.get("id")
+        # 非字符串 id 是记录结构缺口：按"未知 id"归组，不让不可哈希值把 inspect 抛成内部错误
+        key = identifier if isinstance(identifier, str) else None
+        ids.setdefault(key, []).append(os.path.relpath(path, str(ctx.root)))
     duplicates = {key: value for key, value in ids.items() if len(value) > 1}
     broken_dirs = broken_task_dirs(ctx.root)
     writer = writer_mod.load(ctx.root) or {}
@@ -10943,7 +11019,7 @@ def inspect(ctx, short=False):
                     "receipts": receipts}),
         "bindings_present": bindings_present,
         "spec": _spec_summary(ctx.root),
-        "governance": _governance_summary(ctx.root, tasks, archived),
+        "governance": _governance_summary(ctx.root, tasks, archived, view=view),
         # 治理面声明本轮**未输出**的类别（A5 纪律）：交付后不得再有「未声明且未输出」的类。
         # 2026-11-12：`manual_compare`/`author_order`/`out_of_scope_duplicates` 均已交付，
         # 清单据此清空——空列表本身是断言（「没有隐瞒的类别」），不是省略。
@@ -11138,13 +11214,18 @@ def _out_of_scope_duplicates(root):
     return {"duplicates": duplicates, "unverified": unverified, "files": files}
 
 
-def _governance_summary(root, tasks, archived):
+def _governance_summary(root, tasks, archived, view=None):
     """巡检治理面（设计稿 §6.2 回收、机制稿 §8.4 周期触发）。
 
     原则：**未知不当零**。样本不足、样本缺清单、条目不可解析、配置非法、改名/合并无法映射，
     一律只报 unknown 并**不再给出候选或触发结论**，避免"带着错误结论去人工回收"。
+    `view` 是同一次遍历的 task/run/binding 引用视图；`inspect` 与归档提示都传同一份，
+    缺省时自建（保留给只取 `inspection` 计数的调用面，避免它们被迫构造完整视图）。
     """
     from . import config as config_mod
+    from . import spec as spec_mod
+
+    view = view or _reference_view(root)
 
     project_config, problems = config_mod.load_project_config(root, allow_missing=True)
     window, window_problem = config_mod.value_of(project_config, problems, "spec_reclaim_tasks")
@@ -11266,9 +11347,16 @@ def _governance_summary(root, tasks, archived):
     if not count_unreliable and every:
         due = bool(len(normal) and len(normal) % every == 0)
 
+    # 策展引用统计（机制稿 §8.4：报告名称固定为"策展引用统计"；§8.5 的知识治理部分）。
+    # 单一实现在 `spec.curation_stats`，这里传同一次遍历的记录；读不出的记录并入 unknown，
+    # 统计不完整就不给出"完整"结论（未知不当零）。
+    curation = spec_mod.curation_stats(root, tasks=tasks)
+    curation_unknown = list(curation["problems"]) + list(
+        (view.get("unreadable") or {}).get("tasks") or [])
+
     return {
         "archive_terminals": {"problems": _archive_terminal_problems(root, tasks)},
-        "archive_references": _archive_reference_summary(root, tasks),
+        "archive_references": _archive_reference_summary(root, tasks, view),
         "spec_usage": {
             "reclaim_threshold": window,
             "window_samples": [task_id for _at, task_id, _task in recent],
@@ -11276,6 +11364,12 @@ def _governance_summary(root, tasks, archived):
             "unknown": unknown,
             "problem": window_problem,
             "statistic_complete": not unknown,
+        },
+        "curation_references": {
+            "counts": curation["counts"],
+            "tasks_scanned": curation["tasks"],
+            "statistic_complete": not curation_unknown,
+            "unknown": curation_unknown,
         },
         # 两级治理输出（机制稿 §8.5）：只给事实与分类，语义矛盾交人对照正文。
         "manual_compare": _manual_compare(root),
@@ -11294,7 +11388,7 @@ def _governance_summary(root, tasks, archived):
         "four_class_verdicts": _four_class_verdicts(
             tasks,
             archive_terminals=_archive_terminal_problems(root, tasks),
-            archive_references=_archive_reference_summary(root, tasks),
+            archive_references=_archive_reference_summary(root, tasks, view),
             spec_usage={"unknown": unknown, "problem": window_problem,
                         "statistic_complete": not unknown},
             incomplete=incomplete,
@@ -11390,13 +11484,226 @@ def _parse_stamp(value):
 
 
 TASK_REF_FIELDS = ("prerequisites", "rework_of", "successor_id")
-SECOND_ROUND_REF_FIELDS = ("run_id", "instance_id", "independent_resume")
 
 
-def _dangling_archive_refs(root, tasks):
-    """引用悬空：活动与归档记录都扫（机制稿 §8.5 归档引用类）；第二轮字段给 unknown 不当通过。"""
-    known_tasks = {task.get("id") for _path, task in tasks if task.get("id")}
+def _task_record_view(root):
+    """任务记录视图：可解析记录 + 读不出的路径（未知不当零）。
+
+    与 `iter_tasks` 同形（`(path, record)`），但**不静默跳过**损坏记录：引用核对与策展
+    统计据此区分「不存在」与「读不出」。缺 `task.json` 的非空目录（`broken_task_dirs`）
+    同样让视图不完整，一并进 `unreadable`。
+    """
+    active, archived = _task_dirs(root)
+    items, unreadable = [], []
+    for path in active + archived:
+        rel = os.path.relpath(path, str(root)).replace(os.sep, "/")
+        record_path = os.path.join(path, "task.json")
+        if not os.path.isfile(record_path):
+            # 缺记录目录由 broken_task_dirs 另行报告（空壳跳过，非空并入 unreadable）
+            continue
+        try:
+            record = records.load_json(record_path)
+        except records.RecordInvalid as exc:
+            unreadable.append({"path": rel, "reason": f"task record unreadable: {exc}"})
+            continue
+        if isinstance(record, dict):
+            items.append((path, record))
+        else:
+            # 合法 JSON 但非对象（含 `null`）：记录没有可核事实，不能当"没有引用"
+            unreadable.append({"path": rel, "reason": "task record is not an object"})
+    for broken in broken_task_dirs(root):
+        rel = os.path.relpath(broken["path"], str(root)).replace(os.sep, "/")
+        unreadable.append({"path": rel, "reason": "task record missing (broken task directory)"})
+    return items, unreadable
+
+
+def _run_record_view(root):
+    """实例记录视图 `{run_id: record}` + 读不出的路径（`iter_runs` 的 (None, path) 不当不存在）。"""
+    from . import runs as runs_mod
+
+    found, unreadable = {}, []
+    try:
+        entries = runs_mod.iter_runs(root)
+    except OSError as exc:
+        return {}, [{"path": ".wf/workflow-runs", "reason": f"run directory unreadable: {exc}"}]
+    for record, path in entries:
+        rel = os.path.relpath(path, str(root)).replace(os.sep, "/")
+        if not isinstance(record, dict):
+            unreadable.append({"path": rel, "reason": "run record unreadable"})
+            continue
+        run_id = record.get("id")
+        # 实例的**定位**按文件名（`load_run` 就是 `<id>.json`）；记录里的 id 只作身份事实。
+        filename_id = os.path.basename(path)[:-5]
+        if not isinstance(run_id, str) or not run_id:
+            unreadable.append({"path": rel, "reason": "run record lacks a string id (filename used)"})
+        elif run_id != filename_id:
+            unreadable.append({"path": rel,
+                               "reason": "run record id does not match its filename"})
+        found[filename_id] = record
+    return found, unreadable
+
+
+def _binding_dir_records(directory, prefix, found, unreadable):
+    """读一个绑定目录（live 与 history 同形）；读不出进 `unreadable`，未知不当零。"""
+    if not os.path.isdir(directory):
+        return
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError as exc:
+        unreadable.append({"path": prefix, "reason": f"binding directory unreadable: {exc}"})
+        return
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        rel = f"{prefix}/{name}"
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            record = records.load_json(path)
+        except records.RecordInvalid as exc:
+            unreadable.append({"path": rel, "reason": f"binding unreadable: {exc}"})
+            continue
+        if isinstance(record, dict):
+            found[rel] = record
+        else:
+            unreadable.append({"path": rel, "reason": "binding record is not an object"})
+
+
+def _binding_record_view(root):
+    """历史绑定视图（机制稿 §8.5「历史绑定」）：live 与 `history/` 都读。
+
+    `session.archive_binding` 轮换时把旧绑定移到 `.wf/session-bindings/history/`；
+    设计稿 §5.3 要求周期巡检覆盖历史绑定及其引用，所以两处同形解析、同口径报告。
+    """
+    found, unreadable = {}, []
+    base = join(root, ".wf/session-bindings")
+    _binding_dir_records(base, ".wf/session-bindings", found, unreadable)
+    _binding_dir_records(join(base, "history"), ".wf/session-bindings/history",
+                         found, unreadable)
+    return found, unreadable
+
+
+def _reference_view(root):
+    """巡检引用视图（机制稿 §8.5「一次遍历建立仅存内存的 task/run/binding 引用视图」）。
+
+    `instance_id` 是旧绑定里的**会话本地标识**（`session.new_instance_id()` 生成），不是
+    被引用对象的 id：引用核对按绑定的 `object`（task/run）与任务的 `run_id` /
+    `independent_resume` 进行，不把 `instance_id` 当悬空引用。
+    """
+    tasks, unreadable_tasks = _task_record_view(root)
+    runs, unreadable_runs = _run_record_view(root)
+    bindings, unreadable_bindings = _binding_record_view(root)
+    return {
+        "tasks": tasks,
+        "runs": runs,
+        "bindings": bindings,
+        "unreadable": {"tasks": unreadable_tasks, "runs": unreadable_runs,
+                       "bindings": unreadable_bindings},
+    }
+
+
+def _instance_mapping_refs(run):
+    """实例映射里的任务引用（机制稿 §8.5「实例映射」）：`task_map`、`sequence_changes` 与 `cursor`。
+
+    返回 `(refs, structural)`：`refs` 为 `(field, ref)`；`structural` 表示映射本身不可解析
+    （非对象/非数组/条目非对象），调用方按 unknown 报告，不静默当成"没有引用"。
+    """
+    refs, structural = [], False
+    task_map = run.get("task_map")
+    if task_map is None:
+        task_map = {}
+    if not isinstance(task_map, dict):
+        structural = True
+    else:
+        for _step_id, mapping in task_map.items():
+            if not isinstance(mapping, dict):
+                structural = True
+                continue
+            if mapping.get("task_id") is not None:
+                refs.append(("task_map.task_id", mapping.get("task_id")))
+            superseded = mapping.get("superseded_ids")
+            if superseded is None:
+                continue
+            if not isinstance(superseded, list):
+                structural = True
+                continue
+            refs.extend(("task_map.superseded_ids", item) for item in superseded
+                        if item is not None)
+    sequence = run.get("sequence_changes")
+    if sequence is None:
+        sequence = []
+    if not isinstance(sequence, list):
+        structural = True
+    else:
+        for entry in sequence:
+            if not isinstance(entry, dict):
+                structural = True
+                continue
+            for field in ("source_task", "task_id", "resume_task"):
+                if entry.get(field) is not None:
+                    refs.append((f"sequence_changes.{field}", entry.get(field)))
+    cursor = run.get("cursor")
+    if cursor is not None:
+        if not isinstance(cursor, dict):
+            structural = True
+        elif cursor.get("task_id") is not None:
+            refs.append(("cursor.task_id", cursor.get("task_id")))
+    return refs, structural
+
+
+def _dangling_archive_refs(root, tasks, view=None):
+    """归档引用核对（机制稿 §8.5 归档引用类）：任务引用、实例映射与历史绑定。
+
+    「读不出」与「不存在」分开：引用视图不完整时只报 unknown（无法排除被引用对象藏在
+    读不出的记录里）；视图完整且确实找不到才判 dangling。实例映射按**双向**核：
+    任务指向 `run_id`，实例的 `task_map`/`sequence_changes` 也必须指向现存任务。
+    `independent_resume` 的引用键是 `termination_action`（实例终止动作 id，按 `run.action.id` 定位）。
+    """
+    view = view or _reference_view(root)
+    known_tasks = {task.get("id") for _path, task in tasks
+                   if isinstance(task.get("id"), str) and task.get("id")}
+    run_index = view.get("runs") or {}
+    run_actions = {}
+    action_view_incomplete = False
+    malformed_actions = []
+    for run_id, run in run_index.items():
+        action = run.get("action")
+        if action is None:
+            continue
+        if not isinstance(action, dict):
+            action_view_incomplete = True
+            malformed_actions.append({"path": f".wf/workflow-runs/{run_id}.json",
+                                      "field": "action",
+                                      "reason": "run action is not an object"})
+            continue
+        if action.get("id"):
+            run_actions[str(action["id"])] = run_id
+    unreadable = view.get("unreadable") or {}
+    task_view_incomplete = bool(unreadable.get("tasks"))
+    run_view_incomplete = bool(unreadable.get("runs"))
     problems, unknown = [], []
+
+    for area, entries in unreadable.items():
+        for entry in entries or []:
+            unknown.append(dict(entry, area=area))
+    unknown.extend(malformed_actions)
+
+    def _missing(rel, field, ref, incomplete, reason, **extra):
+        entry = dict({"path": rel, "field": field, "ref": ref}, **extra)
+        if incomplete:
+            unknown.append(dict(entry, reason="record view incomplete; cannot verify reference"))
+        else:
+            problems.append(dict(entry, reason=reason))
+
+    def _reference_value(rel, field, ref, owner):
+        """引用值必须是字符串：非字符串是结构缺口，不静默跳过、也不冒充悬空。"""
+        if isinstance(ref, str) and ref:
+            return True
+        unknown.append({"path": rel, "field": field, "ref": None, "owner": owner,
+                        "reason": "reference is not a non-empty string"})
+        return False
+
     for path, task in tasks:
         rel = os.path.relpath(path, str(root)).replace(os.sep, "/")
         for field in TASK_REF_FIELDS:
@@ -11404,18 +11711,80 @@ def _dangling_archive_refs(root, tasks):
             if not value:
                 continue
             for ref in (value if isinstance(value, list) else [value]):
-                if ref and ref not in known_tasks:
-                    problems.append({"path": rel, "field": field, "ref": ref,
-                                     "reason": "referenced task is not in the archive/active view"})
-        for field in SECOND_ROUND_REF_FIELDS:
-            if task.get(field):
-                unknown.append({"path": rel, "field": field,
-                                "reason": "instance/run tables land in round 2; cannot verify"})
+                if not _reference_value(rel, field, ref, task.get("id")):
+                    continue
+                if ref not in known_tasks:
+                    _missing(rel, field, ref, task_view_incomplete,
+                             "referenced task is not in the archive/active view")
+        run_id = task.get("run_id")
+        if run_id not in (None, ""):
+            if _reference_value(rel, "run_id", run_id, task.get("id")):
+                if run_id not in run_index:
+                    _missing(rel, "run_id", run_id, run_view_incomplete,
+                             "referenced run is not in the run view")
+        resume = task.get("independent_resume")
+        if resume is not None:
+            if not isinstance(resume, dict):
+                problems.append({"path": rel, "field": "independent_resume", "ref": None,
+                                 "reason": "independent_resume is not an object"})
+                continue
+            action_id = resume.get("termination_action")
+            if not resume.get("decision") or not action_id:
+                problems.append({"path": rel, "field": "independent_resume", "ref": action_id,
+                                 "reason": "independent_resume lacks decision/termination_action"})
+            elif str(action_id) not in run_actions:
+                _missing(rel, "independent_resume", action_id,
+                         run_view_incomplete or action_view_incomplete,
+                         "termination action is not in any run record")
+            else:
+                owner = run_actions[str(action_id)]
+                if not run_index[owner].get("terminal"):
+                    problems.append({"path": rel, "field": "independent_resume", "ref": action_id,
+                                     "reason": "termination action belongs to a run without terminal",
+                                     "run": owner})
+    for run_id, run in run_index.items():
+        rel = f".wf/workflow-runs/{run_id}.json"
+        refs, structural = _instance_mapping_refs(run)
+        if structural:
+            unknown.append({"path": rel, "field": "task_map",
+                            "reason": "instance mapping is not parsable"})
+        for field, ref in refs:
+            if not isinstance(ref, str) or not ref:
+                unknown.append({"path": rel, "field": field, "ref": None,
+                                "reason": "instance mapping reference is not a non-empty string"})
+                continue
+            if ref not in known_tasks:
+                _missing(rel, field, ref, task_view_incomplete,
+                         "instance mapping names a task not in the task view")
+    for rel, binding in (view.get("bindings") or {}).items():
+        obj = binding.get("object")
+        if not isinstance(obj, dict):
+            problems.append({"path": rel, "field": "object", "ref": None,
+                             "reason": "binding object is not an object"})
+            continue
+        kind, ident = obj.get("kind"), obj.get("id")
+        if kind == "task":
+            if not isinstance(ident, str) or not ident:
+                problems.append({"path": rel, "field": "object", "ref": None,
+                                 "reason": "bound task id is not a non-empty string"})
+            elif ident not in known_tasks:
+                _missing(rel, "object", ident, task_view_incomplete,
+                         "bound task is not in the task view")
+        elif kind == "run":
+            if not isinstance(ident, str) or not ident:
+                problems.append({"path": rel, "field": "object", "ref": None,
+                                 "reason": "bound run id is not a non-empty string"})
+            elif ident not in run_index:
+                _missing(rel, "object", ident, run_view_incomplete,
+                         "bound run is not in the run view")
+        else:
+            problems.append({"path": rel, "field": "object", "ref": ident,
+                             "reason": "binding object kind is not task/run"})
     return problems, unknown
 
 
-def _archive_reference_summary(root, tasks):
-    dangling, unknown = _dangling_archive_refs(root, tasks)
+def _archive_reference_summary(root, tasks, view=None):
+    dangling, unknown = _dangling_archive_refs(root, tasks, view)
     return {"dangling": dangling, "unknown": unknown,
             "status": "failed" if dangling else ("unknown" if unknown else "passed")}
 

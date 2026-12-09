@@ -444,6 +444,12 @@
 - **P2 `task-abandon` 在项目锁内提交**：实测 8s pre-commit hook 下 abandon 期间并发写命令 5s 后
   `WF_WRITER_BUSY`（archive 同场景不受影响）。它与 `run terminate` 共用 `_apply_abandon`，拆锁要同批改实例路径 →
   **登记为已知例外**（设计稿 §1.1 与 control-flow 各写一处 + 代价），列入待办；不在本轮擅自重构。
+  **2026-12-09 处置（已知例外取消）**：`lock.outside()` 接进 `_apply_abandon`/`_abandon_resume`
+  （两处提交锁外、回锁后重读任务记录并按 revision 判定未被改写），`task-abandon`/`task-replace`/
+  `run terminate` 共用同一实现；行为由 `test_abandon_lock_window.py` 钉住（提交期间另一执行单元
+  能取到项目锁）。同日复核补上实例层的并发面：`run terminate` 只接受同一份在途结案计划，
+  并在每次回锁后核 `(closing.at, action.id)`（`_closing_conflict`/`_reload_terminate_run`，
+  `test_terminate_closing_guard.py`），避免两份终止计划写出矛盾终态。
 - **P3 准备记录"按会话隔离"不成立**：落点是 `.wf/preparations/<定义 id>.json` 单槽，后一次 prepare 覆盖前一次的人签授权。
   文档改准（`wf-start`、`instance-flow`）：按定义 id 归属，并行实例各用不同定义 id。
 - **P4 `review-launch` 的粘贴文本教"两个槽位用不同署名"**，与 `wf-review`"不要用 `--as` 换名冒充"矛盾。
