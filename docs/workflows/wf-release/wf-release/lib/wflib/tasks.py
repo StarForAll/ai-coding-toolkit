@@ -1354,10 +1354,12 @@ def task_receipts(root):
 
 
 def spec_read_receipts(ctx):
-    """本会话的 spec 读取回执（path → 条目）；无会话/无侧车时为空。
+    """当前对象键下的 spec 读取回执（path → 条目）；无对象键/无侧车/侧车损坏时为空。
 
     读取侧车只有这一个读入口：开工核验、Check 覆盖核对与"读全即可自动登记策展"共用，
-    不各自解析一份。
+    不各自解析一份。侧车按对象键（--task/--run → task:<id>/run:<id>）归属、跨宿主会话
+    共用（机制分不清宿主会话，已声明边界）；它是可丢弃运行态，损坏按"没有回执"处理
+    （重读即自愈），不阻断读取/开工/Check。
     """
     key_fn = getattr(ctx, "key", None)
     if not callable(key_fn):
@@ -1369,7 +1371,9 @@ def spec_read_receipts(ctx):
         key = key_fn()
     if not key:
         return {}
-    sidecar = records.load_json(join(ctx.root, f".wf/.runtime/spec-reads/{key}.json"), None) or {}
+    from . import spec as spec_mod
+
+    sidecar = spec_mod.load_sidecar(ctx.root, key) or {}
     return {entry["path"]: entry for entry in sidecar.get("specs") or []
             if isinstance(entry, dict) and entry.get("path")}
 
@@ -1377,7 +1381,7 @@ def spec_read_receipts(ctx):
 def spec_receipt_problem(root, path, record):
     """读回执是否可用（唯一判据）：缺失/未读完/内容已变 → 原因；可用 → None。"""
     if not record:
-        return "not read in this session"
+        return "not read under this object key"
     if not record.get("complete"):
         return "incomplete read"
     if records.file_digest(join(root, path)) != record.get("digest"):
@@ -1386,7 +1390,7 @@ def spec_receipt_problem(root, path, record):
 
 
 def spec_read_state(ctx, task, extra_curated=()):
-    """本会话的 spec 读取状态；`extra_curated` 是机制已算出、尚未落盘的具体命中。
+    """当前对象键下的 spec 读取状态；`extra_curated` 是机制已算出、尚未落盘的具体命中。
 
     具体路径命中由机制登记为策展事实（`matched_curation_entries`），这里把同一集合作为
     参数传入，让"还没落盘就先核一次"的调用面与落盘后同判据，不另写一套。
@@ -1464,7 +1468,7 @@ def spec_read_state(ctx, task, extra_curated=()):
             continue
         record = read.get(entry["path"])
         problem = spec_receipt_problem(ctx.root, entry["path"], record)
-        if problem == "not read in this session":
+        if problem == "not read under this object key":
             # S3：读没读是指引，不是机制闸门；但"命中了却没读"必须是**可见事实**，
             # 否则设计稿承诺的"让遗漏可见"落空（2026-12-08 盲审 P1）。
             unread.append(entry["path"])
@@ -1478,7 +1482,7 @@ def spec_read_state(ctx, task, extra_curated=()):
     if unread:
         # 只作提示：开工不会被"未读"拦住（S3 口径），但 AI 应当在动手前读全这些规则。
         state.setdefault("notes", []).append(
-            "以下命中规则本会话尚未读全（不是阻断）：" + "、".join(sorted(unread)))
+            "以下命中规则当前对象键下尚未读全（不是阻断）：" + "、".join(sorted(unread)))
     uncurated = [entry["path"] for entry in missing
                  if any(item.get("path") == entry.get("path") and item.get("uncurated")
                         for item in required)]

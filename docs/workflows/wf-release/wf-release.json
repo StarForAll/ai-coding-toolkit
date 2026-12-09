@@ -91,7 +91,7 @@
       "target_relative": ".wf/lib/wflib/authorize.py"
     },
     {
-      "digest": "sha256:d12620706cbb912c61fe44ecc5e8bf9f40540c9df278a1987fd532b2acda010a",
+      "digest": "sha256:22d471a4e42a8be741c4e504aa691f5df51e94990729476d5adb8a77da3ee8cd",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:11ff0cd7f7b6102e6871c64df34a80a3481bb27ee99fc2f321618e68da050647",
+      "digest": "sha256:1dcbd328951548a0f11fb1ece094c34fac1c5d4dd88379cfb0006a3772f1e3e7",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -291,7 +291,7 @@
       "target_relative": ".wf/lib/wflib/session.py"
     },
     {
-      "digest": "sha256:5b18e9d93dfb4986a6aae3ab10d0cefc5be87faff45bda06a7e1fa9ef2cd40d2",
+      "digest": "sha256:27561bba38ef9a6a3c76d9629224b6471210d63f4bbd364f001f558ff24a5188",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:47861bb0a552571733a77153c85067477c69206536b9bfc9d48b7630f7f68877",
+      "digest": "sha256:c80a3431fd7b4f2649c848e5a63ea4b1bf1749964f5a6c9e8ad27147df5a2548",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -551,7 +551,7 @@
       "target_relative": ".wf/workflows/instance-flow.md"
     },
     {
-      "digest": "sha256:333d9c04caa02ee865b2b8b81a025fe46120fac72bcc448055f03d00ed4f277a",
+      "digest": "sha256:784448234e96012ba73aee0194190f1b1c2a6c95582cccc42733ed56f6597c10",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -571,7 +571,7 @@
       "target_relative": ".wf/workflows/maintenance-flow.md"
     },
     {
-      "digest": "sha256:16b50b478857fd1fca774f4cd59e6c88f9c32b22410598ed19691a6c88b9defb",
+      "digest": "sha256:8bb06596abf6ad783de62e15b1651086b48bd2d0ba007c9d19a03be4a4cad474",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -601,7 +601,7 @@
       "target_relative": ".wf/workflows/session-flow.md"
     },
     {
-      "digest": "sha256:5fea632cb37deece7e03c2ad2f32a903b4ae83131ed6372736d1f54f06dbb7c7",
+      "digest": "sha256:95d00e1b407390d2a49efdbcc94cec08b65f705d90bed2c9ddd2cda23c69c984",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -801,7 +801,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:c2a7804e9007218128b222bce2753a5d342cfd43a082d80dd3fe295bfdb61822",
+    "rules_digest": "sha256:a474e62e54ec68e74fcf753820a37d002a70459c4e3f6f8c656d35e5f689102a",
     "systems": [
       "linux"
     ],
@@ -1509,5 +1509,5 @@
       }
     ]
   },
-  "version": "0.0.53"
+  "version": "0.0.54"
 }
