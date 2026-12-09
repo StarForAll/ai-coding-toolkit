@@ -202,6 +202,12 @@
       "executable": false,
       "kind": "lib",
       "required": true,
+      "source_path": "payload/lib/wflib/trellis.py"
+    },
+    {
+      "executable": false,
+      "kind": "lib",
+      "required": true,
       "source_path": "payload/lib/wflib/writer.py"
     },
     {

@@ -21,5 +21,6 @@ __all__ = [
     "assets",
     "config",
     "templates",
+    "trellis",
     "codes",
 ]

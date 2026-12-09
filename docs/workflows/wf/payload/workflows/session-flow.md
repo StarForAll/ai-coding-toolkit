@@ -35,7 +35,7 @@
 
 1. **对象由命令行给出**：写命令必须带显式 `--task <id>`（实例用 `--run <id>`）；`task-new` 返回新 id。
    不再从会话绑定补默认对象；`bind`/旧 `session-bindings` 只写非权威提示。
-   `enable` 可选：它只做 Trellis/平台/旧 activation 核对，不是任何写命令的前置。旧自动身份/信封只在
+   `enable` 可选：它只做 Trellis 残留/迁移状态、平台、旧 activation 的只读报告，不是任何写命令的前置。Trellis 残留/迁移未完成时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断。旧自动身份/信封只在
    兼容旧会话时使用；带显式 `--task` 的命令不依赖它。`WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED` 不再
    阻断显式对象路径。
 2. **不代人作答、不代跑终端确认与令牌**；人的决定只经命令契约声明的人类输入通道承载
@@ -44,7 +44,7 @@
 3. **入口输出的 `tier` / `code` / `facts` / `next` 是唯一判定源**；不自行改写状态或补写门禁结论。
 4. **解释器按本节「执行器」选择并整会话固定**；`WF_EXECUTOR_UNCONFIRMED` 或审批拒绝时停下报告，不换解释器重试。
 5. **锁忙（`WF_WRITER_BUSY`）**：来自记录读写窗口（短；归档的 git 提交在锁外）；收到该码时等窗口结束后重试同一命令，不删锁、不抢占。归档提交冲突是 `WF_PERSISTENCE_FAILED`，按幂等重入归档，不要等锁。
-6. **并行写同一项目**：每个会话各自带显式 `--task <id>`，不共享默认指针；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。写命令不再自动补 `--task`；缺了就是用法错误，用 `status` 列活动任务取 id。同一文件相交不阻断：只作 `touch_overlap`/`other_task_commits` 事实（后归档方以 `committed_by_other_task` 过 `task.work-satisfied`）；对方显式 `stop --keep` 的未处置 WIP 才要求先表态（d 档）。旧身份文件（anchors/attachments/host-map）不再参与判定。完整规则见 `wf-continue` 的「工作习惯」段。
+6. **并行写同一项目**：每个会话各自带显式 `--task <id>`，不共享默认指针；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。写命令不再自动补 `--task`；缺了就是用法错误，用 `status` 列活动任务取 id。同一文件相交不阻断：只作 `touch_overlap`/`other_task_commits` 事实（后归档方以 `committed_by_other_task` 过 `task.work-satisfied`）；对方显式 `stop --keep` 的未处置 WIP 才要求先表态（d 档）。Trellis 删除前按 `cleanup` 分类：共享文件只剥内容，归属不明先 review，Trellis 专属文件才 delete。旧身份文件（anchors/attachments/host-map）不再参与判定。完整规则见 `wf-continue` 的「工作习惯」段。
 7. **证据文件纪律**：验证结果、门禁预览、提交清单与摘要等入口自产的结构不落自述性文件（"不要自建"与输入形状的判断见 `wf-continue`「证据文件纪律」）。
 8. **命令取值一律加引号**：路径、标题、ID、决定文件名都可能含空格或 shell 元字符，调用时用单/双引号包住取值
    （引号由 shell 去掉，入口看到的是同一个值）；`wf help <命令>` 的示例已按此写法给出，直接照抄即可。

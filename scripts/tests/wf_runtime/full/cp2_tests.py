@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CP2（A2 等价链 / A3 activation / A13 阈值 / A14 Trellis 三档）回归用例。"""
+"""CP2（A2 等价链 / A3 activation / A13 阈值 / A14 Trellis 硬门）回归用例。"""
 import hashlib, json, os, subprocess, sys
 
 import wfdrive
@@ -186,46 +186,70 @@ config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 finish_task(task3, gen3, "sess-P3")
 
-# ---------------- T4 / A14：Trellis 三档 ----------------
+# ---------------- T4 / A14：Trellis 硬门 ----------------
 clean()
 def enable():
     return wf(["enable", "--json"], None, "sess-P9")
 
 
+def present_in(payload):
+    facts = (payload or {}).get("facts") or {}
+    state = facts.get("trellis") or {}
+    if isinstance(state.get("trellis"), dict):
+        state = state["trellis"]
+    return bool(state.get("present"))
+
+
+def blocked_task_new():
+    return wf(["task-new", "--kind", "ordinary", "--title", "trellis blocked",
+               "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-P9")
+
+
 os.makedirs(os.path.join(F, ".trellis"), exist_ok=True)
 open(os.path.join(F, ".trellis", "README.md"), "w").write("residual\n")
 rc, payload, out = enable()
-rec("A14 仅数据线索", "pass（附警告）", f"{(payload or {}).get('code')} warnings={len((payload or {}).get('warnings') or [])}",
-    rc == 0)
+rec("A14 仅数据残留 → enable 只读报告", "WF_OK + facts.trellis.present",
+    f"{(payload or {}).get('code')} present={present_in(payload)}",
+    rc == 0 and present_in(payload))
+rc, payload, out = blocked_task_new()
+rec("A14 数据残留 → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
+    (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
+rc, payload, out = wf(["status", "--json"], None, "sess-P9")
+rec("A14 status 只读放行", "WF_OK + facts.trellis.present",
+    f"{(payload or {}).get('code')} present={present_in(payload)}",
+    rc == 0 and present_in(payload))
 
 open(os.path.join(F, "AGENTS.md"), "w").write("# AGENTS\n\n<!-- TRELLIS:START -->\nmanaged\n<!-- TRELLIS:END -->\n")
 rc, payload, out = enable()
-rec("A14 托管块适用性未知", "needs_decision WF_SEMANTIC_DECISION", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and rc == 2)
+rec("A14 托管块 → enable 只读报告", "WF_OK + facts.trellis.present",
+    f"{(payload or {}).get('code')} present={present_in(payload)}",
+    rc == 0 and present_in(payload))
+rc, payload, out = blocked_task_new()
+rec("A14 托管块 → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
+    (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
 os.remove(os.path.join(F, "AGENTS.md"))
 
 os.makedirs(os.path.join(F, ".dsh"), exist_ok=True)
 open(os.path.join(F, ".dsh", "hooks.json"), "w").write('{"hooks": [{"name": "trellis-sync"}]}')
 rc, payload, out = enable()
-rec("A14 当前宿主配置存在但未声明已加载 → 待核", "needs_decision WF_SEMANTIC_DECISION",
-    f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and rc == 2)
-rc, payload, out = wf(["enable", "--json"], {"trellis_loaded": True}, "sess-P9")
-rec("A14 声明本会话已加载 → 冲突阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
+rec("A14 host hook 条目 → enable 只读报告", "WF_OK + facts.trellis.present",
+    f"{(payload or {}).get('code')} present={present_in(payload)}",
+    rc == 0 and present_in(payload))
+rc, payload, out = blocked_task_new()
+rec("A14 host hook 条目 → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
     (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
 os.remove(os.path.join(F, ".dsh", "hooks.json"))
 
-open(os.path.join(F, ".claude-settings"), "w").write("")
 os.makedirs(os.path.join(F, ".claude"), exist_ok=True)
 open(os.path.join(F, ".claude", "settings.json"), "w").write('{"hooks": [{"name": "trellis"}]}')
 rc, payload, out = enable()
-rec("A14 他宿主配置不构成本宿主激活（仅提示）", "WF_OK + trellis_other_host_config 提示",
-    f"{(payload or {}).get('code')} exit={rc} warnings={[w.get('reason') for w in (payload or {}).get('warnings') or []]}",
-    (payload or {}).get("code") == "WF_OK" and rc == 0
-    and any(w.get("reason") == "trellis_other_host_config"
-            for w in (payload or {}).get("warnings") or []))
+rec("A14 宿主配置 trellis → enable 只读报告", "WF_OK + facts.trellis.present",
+    f"{(payload or {}).get('code')} present={present_in(payload)}",
+    rc == 0 and present_in(payload))
+rc, payload, out = blocked_task_new()
+rec("A14 宿主配置 trellis → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
+    (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
 os.remove(os.path.join(F, ".claude", "settings.json"))
-os.remove(os.path.join(F, ".claude-settings"))
 
 json.dump(results, open(wfdrive.temp("cp2_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

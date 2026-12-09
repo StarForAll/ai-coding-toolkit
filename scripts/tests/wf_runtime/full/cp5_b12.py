@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""CP5 / B1+B2：F2 上的 Trellis 两分支与「共存 + 外部提交处置」。"""
+"""CP5 / B1+B2：F2（无 Trellis 残留）的部署来源与「共存 + 外部提交处置」。"""
 import hashlib, json, os, subprocess, sys
 import wfdrive
 HERE = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(wfdrive.legacy_root(), "f2")
-# 孤儿套件回接（2026-11-06 W1）：自带 F2 夹具（含 .trellis 残留言据与无交集外部提交）
+# 孤儿套件回接（2026-11-06 W1）：自带 F2 夹具（无 Trellis 残留 + 无交集外部提交）
 subprocess.run(["bash", os.path.join(HERE, "f2_setup.sh")], check=True, capture_output=True)
 # F2 初始态还包含一个已归档的初始化任务（与历史 V2/V3 用例同构），否则 F 无基线/无确认
 _environ = {**os.environ, "WF_FIX": F, "PYTHONPATH": HERE}
@@ -36,37 +36,22 @@ def git(*args):
                           capture_output=True, text=True).stdout.strip()
 
 
-# ---------------- B1：Trellis 两分支（F2 自带 .trellis/ 残留言据） ----------------
+# ---------------- B1：F2 无 Trellis 残留 + 部署来源 ----------------
 _identity_problems = wfdrive.deployment_identity_problems(F)
 rec("B1 F2 部署来源可核验", "installation.json 与本次部署身份一致",
     f"problems={_identity_problems or 'none'}", not _identity_problems)
-_legacy = open(os.path.join(F, ".trellis", "README.md"), encoding="utf-8").read()
 _notes = open(os.path.join(F, "NOTES.md"), encoding="utf-8").read()
 _history = git("log", "--format=%s")
-rec("B1 部署保留原始项目数据与历史", ".trellis/README.md、NOTES.md 与两次提交原样保留",
-    f"readme={_legacy.strip()[:12]!r} notes={_notes.strip()!r}",
-    _legacy == "# Trellis 残留言据（非激活指令）\n" and _notes == "external note\n"
+rec("B1 部署保留原始项目数据与历史", "NOTES.md 与两次提交原样保留",
+    f"notes={_notes.strip()!r}",
+    _notes == "external note\n"
     and "legacy import" in _history.splitlines()
     and "other process: add notes" in _history.splitlines())
 rc, payload, _ = wf(["enable", "--json"], None, "sess-F1")
-rec("B1 纯残留数据可启用", "pass + 警告", f"{(payload or {}).get('code')} warnings={len((payload or {}).get('warnings') or [])}",
-    rc == 0 and (payload or {}).get("warnings"))
-
-open(os.path.join(F, "AGENTS.md"), "w").write("# AGENTS\n\n<!-- TRELLIS:START -->\nmanaged\n<!-- TRELLIS:END -->\n")
-rc, payload, _ = wf(["enable", "--json"], None, "sess-F1")
-rec("B1 托管指令块（适用性未知）", "needs_decision WF_SEMANTIC_DECISION",
-    f"{(payload or {}).get('code')} exit={rc}", (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and rc == 2)
-os.remove(os.path.join(F, "AGENTS.md"))
-
-os.makedirs(os.path.join(F, ".dsh"), exist_ok=True)
-open(os.path.join(F, ".dsh", "hooks.json"), "w").write('{"hooks":[{"name":"trellis-sync"}]}')
-rc, payload, _ = wf(["enable", "--json"], None, "sess-F1")
-rec("B1 当前宿主有配置但未确认加载 → 待核", "needs_decision WF_SEMANTIC_DECISION",
-    f"{(payload or {}).get('code')} exit={rc}", (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and rc == 2)
-rc, payload, _ = wf(["enable", "--json"], {"trellis_loaded": True}, "sess-F1")
-rec("B1 已确认本会话加载 → 冲突阻断", "blocked WF_FLOW_CONFLICT",
-    f"{(payload or {}).get('code')} exit={rc}", (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
-os.remove(os.path.join(F, ".dsh", "hooks.json"))
+_facts = (payload or {}).get("facts") or {}
+_present = bool((_facts.get("trellis") or {}).get("present"))
+rec("B1 无 Trellis 残留 → enable 通过", "WF_OK 且 facts.trellis.present=false",
+    f"{(payload or {}).get('code')} present={_present}", rc == 0 and not _present)
 
 # ---------------- B2：共存 + 外部提交 ----------------
 rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", "CP5 外部提交",

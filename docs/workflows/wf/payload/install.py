@@ -509,21 +509,148 @@ def verify_assets(source, manifest, commit=None):
     return problems
 
 
+TRELLIS_PLATFORM_ROOTS = (
+    ".agent", ".agents", ".claude", ".codebuddy", ".codex", ".cursor",
+    ".devin", ".dsh", ".factory", ".gemini", ".github", ".grok",
+    ".kilocode", ".kimi-code", ".kiro", ".omp", ".opencode", ".pi",
+    ".qoder", ".reasonix", ".snow", ".trae", ".zcode",
+)
+TRELLIS_HOST_FILES = (
+    ".claude/settings.json", ".cursor/hooks.json", ".codex/hooks.json",
+    ".trae/hooks.json", ".github/copilot/hooks.json",
+    ".dsh/hooks.json", ".dsh/settings.json", ".codebuddy/settings.json",
+    ".factory/settings.json", ".gemini/settings.json", ".qoder/settings.json",
+    ".pi/settings.json", ".zcode/config.json",
+)
+TRELLIS_DOC_FILES = (".dsh/DSH.md", ".snow/SNOW.md")
+TRELLIS_HOOK_BASENAMES = (
+    "session-start.py", "inject-spec-context.py", "inject-subagent-context.py",
+    "inject-workflow-state.py", "inject-shell-session-context.py",
+    "session-start.js", "inject-spec-context.js", "inject-subagent-context.js",
+    "inject-workflow-state.js", "write-trellis-context.py",
+)
+TRELLIS_SHARED_STRIP = frozenset({
+    "AGENTS.md", "CLAUDE.md", "CONTEXT.md", ".github/copilot-instructions.md",
+    ".claude/settings.json", ".claude/settings.local.json", ".cursor/hooks.json",
+    ".codex/hooks.json", ".trae/hooks.json", ".github/copilot/hooks.json",
+    ".dsh/hooks.json", ".dsh/settings.json", ".codebuddy/settings.json",
+    ".factory/settings.json", ".gemini/settings.json", ".qoder/settings.json",
+    ".pi/settings.json", ".zcode/config.json", ".codex/config.toml",
+    ".gitattributes", ".gitignore",
+})
+TRELLIS_REVIEW = frozenset({".dsh/DSH.md", ".snow/SNOW.md", "trellis.json", ".trellisrc"})
+
+
+def _trellis_cleanup(path, kind):
+    if path in TRELLIS_SHARED_STRIP:
+        return "strip"
+    if path in TRELLIS_REVIEW or path == ".trellis/":
+        return "review"
+    if kind in ("host-config", "config", "managed-block", "residual"):
+        return "strip"
+    if kind == "platform":
+        return "delete"
+    return "review"
+
+
+def _trellis_name(name):
+    lower = str(name).lower()
+    if lower == "trellis-library":
+        return False
+    return lower == "trellis" or lower.startswith("trellis-")
+
+
+def _read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _mentions_trellis_text(text):
+    """不认裸小写 trellis，避免把项目资产名 trellis-library 当成工件。"""
+    if not isinstance(text, str):
+        return False
+    if "Trellis" in text or "project_doc_fallback_filenames" in text:
+        return True
+    if re.search(r"(^|[/\\])trellis([/\\]|$)", text):
+        return True
+    if re.search(r"\btrellis-(?!library\b)[a-z0-9][a-z0-9-]*", text):
+        return True
+    if ".trellis/" in text or "TRELLIS:" in text:
+        return True
+    if re.search(r"\btrellis\s+(?:init|update|uninstall|upgrade|workflow|platforms|channel|mem)\b", text):
+        return True
+    return any(name in text for name in ("session-start.py", "inject-spec-context.py",
+                                         "inject-subagent-context.py", "inject-workflow-state.py",
+                                         "inject-shell-session-context.py", "write-trellis-context.py"))
+
+
 def trellis_clues(target):
+    """安装器自含的 Trellis 工件/残留检测（只读，不导入 wflib）。"""
     clues = []
-    for name in ("AGENTS.md", "CLAUDE.md", ".codex/config.toml"):
-        path = os.path.join(target, name)
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                    if "TRELLIS:START" in handle.read():
-                        clues.append({"path": name, "kind": "managed-block"})
-            except OSError:
-                pass
-    for name in (".trellis", ".claude", ".codex/hooks.json"):
-        if os.path.exists(os.path.join(target, name)):
-            clues.append({"path": name, "kind": "clue"})
-    return clues
+    def add(path, kind):
+        item = {"path": path, "kind": kind, "cleanup": _trellis_cleanup(path, kind)}
+        if item not in clues:
+            clues.append(item)
+    if os.path.exists(os.path.join(target, ".trellis")):
+        add(".trellis/", "data")
+    for name in ("AGENTS.md", "CLAUDE.md", "CONTEXT.md", ".github/copilot-instructions.md"):
+        text = _read_text(os.path.join(target, name))
+        if text and "TRELLIS:" in text:
+            add(name, "managed-block")
+    for root in TRELLIS_PLATFORM_ROOTS:
+        base = os.path.join(target, root)
+        if not os.path.isdir(base):
+            continue
+        for current, dirs, files in os.walk(base):
+            keep = []
+            for name in dirs:
+                rel = os.path.relpath(os.path.join(current, name), target).replace(os.sep, "/")
+                if _trellis_name(name):
+                    add(rel, "platform")
+                else:
+                    keep.append(name)
+            dirs[:] = keep
+            for name in files:
+                if _trellis_name(name) or name in TRELLIS_HOOK_BASENAMES:
+                    rel = os.path.relpath(os.path.join(current, name), target).replace(os.sep, "/")
+                    add(rel, "platform")
+    for relative in TRELLIS_HOST_FILES:
+        text = _read_text(os.path.join(target, relative))
+        if text and _mentions_trellis_text(text):
+            add(relative, "host-config")
+    for relative in (".codex/config.toml",) + TRELLIS_DOC_FILES:
+        text = _read_text(os.path.join(target, relative))
+        if text and _mentions_trellis_text(text):
+            add(relative, "config" if relative.endswith(".toml") else "doc")
+    for relative in (".gitattributes", ".gitignore"):
+        text = _read_text(os.path.join(target, relative))
+        if text and any(".trellis" in line.lower() for line in text.splitlines()):
+            add(relative, "residual")
+    for relative in ("trellis.json", ".trellisrc"):
+        if os.path.exists(os.path.join(target, relative)):
+            add(relative, "root-file")
+    return sorted(clues, key=lambda item: (item["path"], item["kind"]))
+
+
+def trellis_checklist():
+    return [
+        "先吸收 spec：盘点 .trellis/spec/**/*.md，逐条写 .wf/spec/*.md（模板 .wf/templates/spec/rule.md），"
+        "frontmatter 至少含 schema_version=1、paths、status=active、verified_at、author、counterexample；"
+        "正文写「约定/为什么/正例/反例」。",
+        "删除迁移内容里的 Trellis 与过时内容：.trellis/、TRELLIS:、trellis-* 命令、旧流程/旧路径；"
+        "保留项目资产名（如 trellis-library/）。",
+        "写 .wf/install/trellis-migration.json：sources 覆盖全部 .trellis/spec/**/*.md；每条 migrated/dropped + reason；"
+        "migrated 另带 target、reviewed_at、by、stale_removed、evidence；dropped 带 reviewed_at、by。",
+        "删除前逐项核 cleanup：strip 只删托管块/hook 条目/keys/行，保留用户内容；review 先备份/迁移/"
+        "确认无其他 agent 引用；delete 只对 trellis-*/hook 等 Trellis 专属文件，且确认无其他 agent 使用。",
+        "卸载 Trellis：优先 trellis uninstall --dry-run 核对后执行（内容感知，保留用户字段）；"
+        ".dsh/DSH.md/.snow/SNOW.md 若被其他 agent 使用，保留文件并只剥 Trellis 内容；"
+        ".gitattributes 的 .trellis/ 规则要手动清；不要整目录删除平台目录，只删 Trellis 条目。",
+        "重跑 wf 命令：门禁会校验迁移记录与目标 spec，直到无残留且记录通过。",
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -2145,6 +2272,15 @@ def run_upgrade(args, manifest, commit):
     installation, _error = _load_task_record_safe(installation_path)
     if installation is None:
         return blocked("WF_RECORD_INVALID", "安装记录不可读", {"path": installation_path}, args.json)
+    # 只读导出不受升级前置约束；升级（预览/应用）在 Trellis 残留时直接阻断。
+    if not args.export_deviations:
+        clues = trellis_clues(target)
+        if clues:
+            return blocked(
+                "WF_FLOW_CONFLICT",
+                "目标项目仍有 Trellis 工件/残留：先完成 spec 吸收并卸载 Trellis，再升级",
+                {"trellis": clues, "record": ".wf/install/trellis-migration.json",
+                 "checklist": trellis_checklist()}, args.json)
     # 只读导出不受升级前置约束：它不取写权、不改安装记录、不应用版本。
     # 同版也允许导出——补丁基线是本次发行 N，与目标版本是否相等无关。
     if not args.export_deviations:
@@ -2757,8 +2893,10 @@ def main(argv=None):
                   f"平台：{json.dumps(install_platforms, ensure_ascii=False)}（全部支持平台，一次装齐）",
                   f"技能目录（目标项目内）：{json.dumps([os.path.relpath(root, args.target) for root in skill_roots], ensure_ascii=False)}"]
         if clues:
-            lines.append("Trellis 线索（人确认后可继续，但本会话不得混跑两套流程）：")
-            lines += [f"  - {clue['path']} ({clue['kind']})" for clue in clues]
+            lines.append("Trellis 工件/残留（install 可继续；业务命令会被阻断，先吸收 spec 并卸载）：")
+            lines += [f"  - {clue['path']} ({clue['kind']}, {clue.get('cleanup')})" for clue in clues]
+            lines.append("  迁移清单：")
+            lines += [f"  {index}. {step}" for index, step in enumerate(trellis_checklist(), 1)]
         if branch_findings:
             lines.append("分支来源核对（设计稿 §7.1）：以下路径在当前分支缺失，但其他本地分支存在：")
             lines += [f"  - {item['path']}（分支 {item['branch']}）" for item in branch_findings]

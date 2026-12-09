@@ -15,6 +15,7 @@ import traceback
 
 from . import actions, assets, attestation as attestation_mod, codes, config, decisions as decisions_mod, lock, protocol as protocol_mod, records, session as session_mod, writer as writer_mod
 from . import judgments as judgments_mod
+from . import trellis as trellis_mod
 from .paths import join
 
 DECISION_FIELDS = ("source", "at", "subject", "object_digest", "choice", "reason")
@@ -963,6 +964,11 @@ def cmd_status(ctx, args):
     if not task_facts and not facts.get("binding") and facts.get("active_tasks"):
         next_text = ("选择任务：带 `--task <id>` 重跑（`status` 已列活动任务），"
                      "或 `task-new` 新建；不需要先 `enable`")
+    _trellis = trellis_mod.status_facts(ctx.root)
+    facts["trellis"] = _trellis
+    if (_trellis["trellis"]["present"]
+            or (_trellis["migration"]["available"] and not _trellis["migration"]["ok"])):
+        next_text = "先按 facts.trellis.checklist 吸收 spec 并卸载 Trellis；业务命令会被阻断"
     return ok(facts=facts, position=position, next_=next_text)
 
 
@@ -1234,117 +1240,24 @@ def cmd_inspect(ctx, args):
 # --------------------------------------------------------------------------
 
 
-TRELLIS_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "CONTEXT.md")
-# 宿主 → 该宿主的 hook/配置文件落点（含目录形式）；用于区分「当前宿主可适用」与「适用性未知」
-# 平台名与 `installation.platforms` 同一取值域（2026-11-05 修正：原先只扫 3 个宿主、
-# 且用 "claude" 而非平台名 "claudecode"，导致 cursor/geminicli/copilot 与 claudecode 的
-# "仅 hook 激活、无托管块"场景漏检并直接放行，属互斥检查的假阴性）。
-TRELLIS_HOST_CONFIGS = {
-    "claudecode": (".claude/settings.json", ".claude/settings.local.json", ".claude/hooks"),
-    "codex": (".codex/hooks.json", ".codex/config.toml"),
-    "dsh": (".dsh/hooks.json", ".dsh/settings.json", ".dsh/plugins"),
-    "cursor": (".cursor/hooks.json", ".cursor/mcp.json", ".cursor/rules"),
-    "geminicli": (".gemini/settings.json", ".gemini/hooks"),
-    "copilot": (".github/copilot-instructions.md", ".github/instructions"),
-}
-
-
-def _mentions_trellis(path):
-    """只读判断落点是否出现 Trellis 线索；目录按其下文件逐个看。"""
-    def hit(text):
-        lower = text.lower()
-        # 只认托管块标记/配置键/路径引用；普通说明文字里的 "trellis" 不是激活线索
-        # （盲14 P1：一句"历史上用过 trellis，现已停用"不应卡死 enable）。
-        return ("trellis:start" in lower or "trellis:end" in lower
-                or re.search(r'"trellis"|\btrellis[/"\]]|/trellis[/"]|trellis[-_]', lower) is not None)
-
-    try:
-        if os.path.isfile(path):
-            with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                return hit(handle.read())
-        if os.path.isdir(path):
-            for base, _dirs, files in os.walk(path):
-                for name in files:
-                    try:
-                        with open(os.path.join(base, name), "r", encoding="utf-8", errors="replace") as handle:
-                            if hit(handle.read()):
-                                return True
-                    except OSError:
-                        continue
-    except OSError:
-        return False
-    return False
-
-
-def _trellis_state(root, host_id):
-    """返回托管块、数据线索与宿主配置文件三类事实（设计稿 §3 的「线索 ≠ 激活」）。"""
-    blocks = []
-    for name in TRELLIS_INSTRUCTION_FILES:
-        path = join(root, name)
-        if not os.path.isfile(path):
-            continue
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                if "TRELLIS:START" in handle.read():
-                    blocks.append(name)
-        except OSError:
-            continue
-    data = [".trellis/"] if os.path.isdir(join(root, ".trellis")) else []
-    host_files = []
-    for host, paths in TRELLIS_HOST_CONFIGS.items():
-        for relative in paths:
-            path = join(root, relative)
-            if os.path.exists(path) and _mentions_trellis(path):
-                host_files.append({"path": relative, "host": host})
-    return {"blocks": blocks, "data": data, "host_files": host_files, "host_id": host_id}
-
-
 def _enable_guards(ctx, session_like):
-    """启用前置（唯一实现）：Trellis 互斥 + 平台可用性。**只读，两个启用入口共用**。
-
-    必须在写任何记录之前跑完：此前普通 `enable` 先写附件/路由再查冲突，命令拒绝了却留下
-    `activation.enabled=true`，后续命令的 `require_activation` 就会放行。
-    `session_like` 只需 `{provider, identity, source}`——会话还没建立时
-    由调用方按将要签发的身份合成。
-    """
-    state = _trellis_state(ctx.root, (session_like.get("identity") or {}).get("host_id"))
-    host_id = state["host_id"]
-    applicable = [item for item in state["host_files"] if item["host"] == host_id]
-    unknown = [item for item in state["host_files"] if item["host"] != host_id]
-    # 「已确认有效」需本会话确实加载：只有人声明本次已加载 Trellis 指令才按冲突阻断（机制稿 §2.1）
-    loaded = bool((ctx.inputs() or {}).get("trellis_loaded"))
-    # 设计稿 §3 的「停用」分支：人核实「有效性已移除/停用」后可以继续（此前无输入通道，不可达）
-    disabled = bool((ctx.inputs() or {}).get("trellis_disabled_confirmed"))
-    if applicable and loaded:
-        raise CliError(
-            "WF_FLOW_CONFLICT",
-            {"trellis_host_config": applicable, "host_id": host_id, "trellis_loaded": True,
-             "trellis_managed_blocks": state["blocks"], "trellis_data": state["data"]},
-            next_="清理 Trellis 有效指令后在新会话重新启用；不以人工豁免继续混跑",
-        )
-    warnings = []
-    if unknown:
-        warnings.append({"reason": "trellis_other_host_config",
-                         "note": "其他宿主的 Trellis 配置不构成本宿主激活；仅提示，不阻断",
-                         "host_files": unknown})
-    if state["blocks"] and disabled and not loaded:
-        warnings.append({"reason": "trellis_disabled_confirmed",
-                         "note": "人已确认 Trellis 指令停用；托管块只作提示",
-                         "trellis_managed_blocks": state["blocks"]})
-    elif state["blocks"] or (applicable and not disabled):
-        raise CliError(
-            "WF_SEMANTIC_DECISION",
-            {"trellis_managed_blocks": state["blocks"], "trellis_other_host_config": unknown,
-             "trellis_host_config": applicable, "host_id": host_id, "trellis_data": state["data"],
-             "trellis_loaded": loaded,
-             "exits": ["核实该托管块/配置对当前宿主是否生效并清理后换新会话",
-                       "确认仅是残留数据与历史引用后重入"]},
-            next_="人核实适用性；已确认激活则清理后换新会话，仅残留可继续",
-        )
+    """启用 doctor：Trellis 工件事实 + 平台可用性。只读；Trellis 不再豁免或阻断启用。"""
+    trellis_facts = trellis_mod.status_facts(ctx.root)
     code, profile_facts = session_mod.check_platforms(ctx.platforms(), session_like)
     if code:
         raise CliError(code, profile_facts, next_="install（已装齐全部平台）后重试，或换用已安装的宿主")
-    return {"trellis": state, "platforms": profile_facts, "warnings": warnings}
+    warnings = []
+    if (trellis_facts["trellis"]["present"]
+            or (trellis_facts["migration"]["available"] and not trellis_facts["migration"]["ok"])):
+        warnings.append({
+            "reason": "trellis_present" if trellis_facts["trellis"]["present"] else "trellis_migration_incomplete",
+            "note": ("Trellis 工件/残留存在：业务命令会被阻断；先按 facts.doctor.checklist 吸收 spec 并卸载 Trellis"
+                     if trellis_facts["trellis"]["present"] else
+                     "Trellis 迁移记录未通过：业务命令会被阻断；先按 facts.doctor.checklist 修正记录与目标 spec"),
+            "trellis": trellis_facts["trellis"],
+            "migration": trellis_facts["migration"],
+        })
+    return {"trellis": trellis_facts, "platforms": profile_facts, "warnings": warnings}
 
 
 def cmd_enable(ctx, args):
@@ -1356,18 +1269,21 @@ def cmd_enable(ctx, args):
                                   "identity": {"issued_id": "doctor", "host_id": _host_id},
                                   "source": "stateless"})
     _warnings = list(guards.get("warnings") or [])
-    _state = guards.get("trellis") or {}
-    if _state.get("data") and not _state.get("blocks"):
-        _warnings.append({"reason": "trellis_residual_data",
-                          "note": "只有 .trellis/ 数据线索，不构成本会话激活",
-                          "trellis_data": _state.get("data")})
+    _trellis = guards.get("trellis") or {}
     activation = {"enabled": True, "start_source": "doctor", "enabled_at": records.now_str()}
+    _next = "enable 仅作诊断；写命令带 `--task <id>`，不需要启用"
+    if ((_trellis.get("trellis") or {}).get("present")
+            or ((_trellis.get("migration") or {}).get("available")
+                and not (_trellis.get("migration") or {}).get("ok"))):
+        _next = "先按 facts.doctor.checklist 吸收 spec 并卸载 Trellis；业务命令会被阻断"
     return ok(
         warnings=_warnings,
-        facts={"enabled": True, "activation": activation, "doctor": guards.get("trellis"),
+        facts={"enabled": True, "activation": activation, "doctor": _trellis,
+               "trellis": _trellis.get("trellis"),
+               "migration": _trellis.get("migration"),
                "platforms": guards.get("platforms"), "session_key": None, "binding": None,
                "template": {"session": None, "inputs": {}}},
-        next_="enable 仅作诊断；写命令带 `--task <id>`，不需要启用",
+        next_=_next,
     )
 
 
@@ -4636,11 +4552,37 @@ def _attach_error_target(ctx, argv, payload):
 # 只挡**写命令**：读命令（status/ready/help/version 等）照常，便于人观察。
 MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
 _READ_ONLY_COMMANDS = {"status", "ready", "help", "version", "inspect", "gate", "review-status",
-                       "spec", "judgments"}
+                       "spec"}
+
+
+def _first_command(argv):
+    """从 argv 里取命令名：跳过全局旗标及其取值；`--help`/`--version` 归一。"""
+    if any(token in ("--help", "-h") for token in argv):
+        return "help"
+    if any(token in ("--version", "-V") for token in argv):
+        return "version"
+    value_flags = {"--envelope", "--session"}
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token in ("--json", "--envelope-last"):
+            index += 1
+            continue
+        if token in value_flags:
+            index += 2
+            continue
+        if token.startswith("--envelope=") or token.startswith("--session="):
+            index += 1
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        return token
+    return None
 
 
 def _maintenance_block(ctx, argv):
-    command = next((item for item in argv if not item.startswith("-")), None)
+    command = _first_command(argv)
     if not command or command in _READ_ONLY_COMMANDS:
         return None
     path = os.path.join(str(ctx.root), MAINTENANCE_REL)
@@ -4673,6 +4615,9 @@ def main(argv=None):
     _maintenance = _maintenance_block(ctx, argv)
     if _maintenance is not None:
         return emit(_maintenance, json_output="--json" in argv)
+    _trellis = trellis_mod.gate(ctx, _first_command(argv))
+    if _trellis is not None:
+        return emit(_trellis, json_output="--json" in argv)
     try:
         payload = dispatch(ctx, argv)
     except CliError as exc:

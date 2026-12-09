@@ -471,3 +471,11 @@
   机制稿 §3.5 的 Check 范围核对与 §11.2 的 `task.work-satisfied` 行。均按“AI 指引 + 事实”写，不新增层级/skill。
 - **验证**：新增 `scripts/tests/wf_runtime/test_work_satisfied_controlled.py`（受控提交放行、无 trailer 拒绝、
   面外受控提交拒绝 3 例）。发行树不手改、版本不随本轮 bump（README 目标版本仍由人发起）。
+
+### 2026-12-08 追加二十二（Trellis 改为存在性硬门 + spec 迁移记录）
+
+- **输入**：人裁——目标项目不再考虑与 Trellis 共存；只要存在 Trellis 工件/残留就阻断业务写命令；先吸收 `.trellis/spec/**` 并卸载 Trellis，之后每次仍按同一清单阻断，直到无残留且迁移记录通过。`install` 允许投放 `.wf/` 资产（否则没有模板与 `spec` 校验可用），`upgrade` 阻断，`repair`/`uninstall` 放行，`enable`/`status` 只读报告；不开放 initialize 任务/`spec-update` 例外。
+- **探针**：`/tmp` 空项目 + `trellis init` 全 22 平台安装，`trellis uninstall --dry-run` 删除 992 项、修改 3–7 个宿主文件；`.trellis/` 整目录删除（含 spec/tasks/workspace，无备份警告），平台 `trellis-*`/hook 文件按文件删；`AGENTS.md`/`.codex/config.toml`/`.github/copilot-instructions.md`/host settings 内容感知保留用户字段；`.dsh/DSH.md` 整文件删除；`.gitattributes` 的 `.trellis/` 规则 uninstall 不处理。
+- **机制**：新增 `wflib/trellis.py`：`detect` 扫 `.trellis/`、指令文件 `TRELLIS:` 块、copilot 块、平台 `trellis-*`/已知 hook 文件、hook 配置条目、`.codex/config.toml`、`.dsh/DSH.md`、`.snow/SNOW.md`、`.gitattributes`/`.gitignore` 残留；`migration_state` 校验 `.wf/install/trellis-migration.json`：`sources` 覆盖全部 `.trellis/spec/**/*.md`，`migrated` 目标须 frontmatter 合法、paths 非空、active、verified_at、counterexample、无占位符、无 Trellis 过时标记，并带 `reviewed_at`/`by`/`stale_removed`/`evidence`；`dropped` 带 `reason`/`reviewed_at`/`by`。`gate` 在 `cli.main` 前置：只读/诊断/`repair`/`uninstall` 放行，其余业务写 `WF_FLOW_CONFLICT`；`status`/`enable` 只读投影。`task-start` 的旧 `trellis_conflict` 事实删除。工件事实带 `cleanup=strip|review|delete`：共享文件只剥 Trellis 内容，归属不明先 review，Trellis 专属文件才 delete，且确认无其他 agent 使用。
+- **文档**：设计稿 §3、§4.1、§7.1、§8.2/§8.3；机制稿 §2.1、§11.1、§12.2/§12.3；实现稿 §2.3、§6.4、§7.2；`quick-reference`/`session-flow`/`wf-start`/`wf-bootstrap`；索引第 110 行。旧「线索 ≠ 激活/纯残留可继续/人确认可混跑」全部作废。
+- **验证**：`/tmp/wf-spec-absorb-probe` 手工转换 2 个 spec（`code-reuse`、`python-scripts`）经 `spec.load_spec`/`spec.match` 校验可路由；2 个 Trellis 专属 spec drop；157 个源 spec 中 153 个尚无 disposition，迁移门禁正确阻断。全量 `scripts/tests/wf_runtime` 与 `validate-wf-design`/`check-doc-refs`/`validate-skills` 见实现提交记录。发行树不手改、版本不随本轮 bump。

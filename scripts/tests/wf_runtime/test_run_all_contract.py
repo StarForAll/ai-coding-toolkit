@@ -902,7 +902,7 @@ class RunAllContractTest(unittest.TestCase):
         dev = self.f2_setup(case, case.private / "f2-compare" / "dev", "dev")
         installed = self.f2_setup(case, case.private / "f2-compare" / "candidate",
                                   "candidate", candidate, version, ref)
-        for relative in (".trellis/README.md", "NOTES.md"):
+        for relative in ("NOTES.md",):
             self.assertEqual((dev / relative).read_bytes(), (installed / relative).read_bytes(),
                              f"{relative} 在候选安装后被改写")
         for subject in ("legacy import", "other process: add notes"):
@@ -930,7 +930,7 @@ class RunAllContractTest(unittest.TestCase):
                              timeout=case.budget.timeout(CALL_TIMEOUT))
         self.assertEqual(cp5.returncode, 0, cp5.stdout[-3000:] + cp5.stderr[-2000:])
         self.assertNotIn(": FAIL", cp5.stdout)
-        self.assertIn("saved 11 cases; 11 passed", cp5.stdout)
+        self.assertIn("saved 8 cases; 8 passed", cp5.stdout)
         self.assertIn("[PASS] B1 F2 部署来源可核验", cp5.stdout)
         self.assertIn("[PASS] B1 部署保留原始项目数据与历史", cp5.stdout)
 

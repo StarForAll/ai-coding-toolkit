@@ -1,6 +1,6 @@
 ---
 name: wf-start
-description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；enable 只作 doctor。
+description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；enable 只作 Trellis 残留/迁移状态的只读 doctor。
 disable-model-invocation: true
 user-invoked: true
 ---
@@ -11,14 +11,14 @@ user-invoked: true
 
 > **判断指引**：交付面（哪些文件算本次任务的交付）是判断不是判决——口径见 `wf-continue`「实施期要自己判的几件事」。
 
-仅由人显式调用生效。它负责“选对象”（`enable` 只做安装/Trellis/Git/平台 doctor，写权只作诊断）；选定后继续该对象的第一步（新任务→PRD/规划；实例→`run advance`），不把 doctor 当终点；不代替人批准、Check 或归档。
+仅由人显式调用生效。它负责“选对象”（`enable` 只读报告 Trellis 残留/迁移状态、安装/Git/平台，写权只作诊断）；选定后继续该对象的第一步（新任务→PRD/规划；实例→`run advance`），不把 doctor 当终点；不代替人批准、Check 或归档。
 
 ## 步骤
 
-1. **不需要先启用**：写命令以显式 `--task <id>` 选择对象；没有 `enable` 也能 `task-new` / `task-approve` / `task-start` 等。`wf.py enable` 只作**兼容/doctor**（Trellis 互斥、平台事实；不写 activation），不是任何写命令的前置。
+1. **不需要先启用**：写命令以显式 `--task <id>` 选择对象；没有 `enable` 也能 `task-new` / `task-approve` / `task-start` 等。`wf.py enable` 只作**兼容/doctor**（Trellis 残留/迁移状态、平台事实；不写 activation），不是任何写命令的前置。
    - **宿主策略拒绝运行态写入**，或 `enable` 的核对不可用：显式 `--task` 路径不受影响（任务记录可写时）；`enable` 的核对缺失只作事实报告，不是停点。
    - **用户明确禁写 `.wf/`，或明确要求不启用流程**：wf 无法推进任何任务（`task-new`/`task-approve`/`task-start`/`task-check`/`archive` 都要写 `.wf/`）。停止 wf 推进，按设计稿 §1.1 的三个固定出口由人选择：解除限制 / 换执行边界 / 本次按普通开发；选普通开发时如实标注“本次无任务/无 PRD/无门禁”，不要先做后补流程。
-   - `WF_FLOW_CONFLICT` / `WF_SEMANTIC_DECISION`：按 facts 清理或交人核实后再用 `enable`；显式 `--task` 路径不受影响。
+   - `WF_FLOW_CONFLICT`：目标项目仍有 Trellis 工件/残留，或迁移记录未通过；按 facts.doctor.checklist（enable）或 facts.trellis.checklist（status）完成 spec 吸收 + 卸载后重跑；删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。显式 `--task` 路径**同样**会被该门禁阻断。
    - `WF_IDENTITY_UNRESOLVED` 只在显式信封/旧启用路径出现；带 `--task` 的写命令不依赖它。
 2. **选对象**：新任务直接 `task-new`（不需要绑定）；既有任务直接带 `--task <id>`。`bind` 只是留痕提示，**不改变任何后续判定**（`enable` 的 `facts.binding` 同样只作历史/提示）——不要为了"接管/接续"去先跑它。
    - 上一件事刚归档、接着做下一件：直接 `task-new`，不需要另开终端或换会话身份。
@@ -73,10 +73,10 @@ user-invoked: true
 
 ## 启用（可选，不是前置）
 
-`enable` 仍可用于 Trellis/平台/宿主身份核对；它写 `.wf/.runtime`，不写任务/批准/Check。写命令不依赖它：
+`enable` 仍可用于只读报告 Trellis 残留/迁移状态、平台/宿主身份；它写 `.wf/.runtime`，不写任务/批准/Check。写命令不依赖它：
 
 - 未被要求启用、或宿主拒绝写运行态：直接 `task-new` / 带 `--task` 推进；`enable` 的核对缺失只作事实。
-- `WF_FLOW_CONFLICT` / `WF_SEMANTIC_DECISION`：按 facts 清理或交人核实；不影响显式 `--task` 路径。
+- `WF_FLOW_CONFLICT`：按 facts.doctor.checklist（enable）或 facts.trellis.checklist（status）完成 spec 吸收 + 卸载 Trellis；显式 `--task` 路径同样被阻断。
 - `WF_IDENTITY_UNRESOLVED`：只在显式信封/旧启用路径出现；带 `--task` 不依赖。
 - 人明确选择“本次按普通开发继续”：如实说明本次没有任务/PRD/门禁；不要先做后补流程。
 

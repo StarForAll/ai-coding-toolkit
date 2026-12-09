@@ -71,8 +71,8 @@
       "tier": "blocked"
     },
     "WF_FLOW_CONFLICT": {
-      "exit": "清理来源后在新会话重新核对；不以人工豁免继续混跑",
-      "prohibited_repairs": "不在已加载冲突指令的会话继续；不修改其他框架资产",
+      "exit": "先按 facts.checklist 吸收 .trellis/spec/**/*.md 并卸载 Trellis，再写 .wf/install/trellis-migration.json；每次命中都会阻断",
+      "prohibited_repairs": "不以人工豁免/删除记录绕过；不自动删除或改写 Trellis 文件；不自动转换 spec",
       "tier": "blocked"
     },
     "WF_HISTORY_UNRESOLVED": {
