@@ -160,8 +160,7 @@ def reset_writer():
         [("请输入预览指纹确认", reply)])
 
 
-def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot_specs=None,
-                acceptance=False):
+def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot_specs=None):
     reset_writer()
     task_id, directory, sid = build_task(f"R71 轴 {name}", f"sess-Y-{name}")
     os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
@@ -229,14 +228,6 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
                                          findings=_findings)
     decide_argv = ["review-decide", "--task", task_id, "--round", "1",
                    "--main-review", main_path]
-    if acceptance:
-        # W2-3：单 reviewer + 人签残余风险接受 → 允许产出 verdict（留痕降级）
-        single_path = wfdrive.temp(f"r71_single_{name}.json")
-        json.dump({"by": "human:test", "at": AT, "quote": "只审一遍可接受",
-                   "source": "user-declared", "residual_risk": "漏检风险由我承担",
-                   "round": 1, "task": task_id},
-                  open(single_path, "w"), ensure_ascii=False)
-        decide_argv += ["--single-reviewer-acceptance", single_path]
     rc, payload, _ = wf(decide_argv + ["--json"],
                         {"generation": gen()}, sid)
     if rc != 0:
@@ -263,16 +254,6 @@ rec("3f 单 reviewer 照常判定（人数只作 advisory）", "WF_OK/pass + fac
     and any(item.get("kind") == "single_reviewer"
             for item in (_single_result.get("facts") or {}).get("advisory") or [])
     and _single_result.get("degraded") is None)
-
-# 人签残余风险接受仍可写、会被记录与回显，但它不再是判定前置：判定结果与"不签"一致。
-single_acc_code, single_acc_verdict, single_acc_facts, single_acc_record = review_case(
-    "single-acc", all_pass, "WF_OK", "pass", single=True, acceptance=True)
-_acc_result = (single_acc_record.get("reviews") or {}).get("result") or {}
-rec("3f2 人签接受只作留痕（不是判定前置）", "WF_OK/pass + 接受记录落盘 + 回显",
-    f"{single_acc_code}/{single_acc_verdict} accepted={bool((_acc_result.get('facts') or {}).get('single_reviewer_accepted'))}",
-    single_acc_code == "WF_OK" and single_acc_verdict == "pass"
-    and bool((_acc_result.get("facts") or {}).get("single_reviewer_accepted"))
-    and bool(single_acc_record.get("reviews", {}).get("single_reviewer_acceptances")))
 
 # 有效输入但审查结论 fail：必须写 verdict=fail 并留可重建的历史（§91 曾错指 3b）
 fail_axes = {axis: {"conclusion": "fail", "basis": "b"} for axis in AXES}

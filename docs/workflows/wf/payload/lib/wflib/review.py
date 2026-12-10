@@ -1744,7 +1744,6 @@ def main_review_draft(ctx, task, round_no, path, minimal=True):
 
 
 GAP_ACCEPTANCE_DOMAIN = "wf-gap-acceptance-v1"
-SINGLE_REVIEWER_ACCEPTANCE_DOMAIN = "wf-single-reviewer-acceptance-v1"
 
 
 def _masked_quote(value):
@@ -1752,52 +1751,6 @@ def _masked_quote(value):
     from . import authorize as authorize_mod
 
     return authorize_mod.mask_quote(value)
-
-
-def _single_acceptance_in_round(entry, round_no):
-    """该接受记录是否属于指定轮：人签轮（`round`）。
-
-    旧记录可能带 `reused_in_round`（跨轮复用的历史字段，当前不再产生）：仍按覆盖轮识别，
-    保证历史记录在 status/回显里不丢，但判定不再消费它。
-    """
-    if not isinstance(entry, dict):
-        return False
-    return (int(entry.get("round") or 0) == int(round_no)
-            or int(entry.get("reused_in_round") or 0) == int(round_no))
-
-
-def acceptance_projection(task_or_reviews, round_no):
-    """本轮人签接受记录的**当前状态**（三态：有效 / 已撤回 / 没有 → None）。
-
-    唯一实现：`review-decide` 的 facts、`review-status`、`archive --draft` 的收工预览
-    都读这里。此前三者各自读"最近一次调用的参数/上一次判定的 facts"，于是同一个有效
-    记录会因"这次只是重试、没再传 --single-reviewer-acceptance"而从预览里消失
-    （2026-12-08 评审点 2）。记录才是事实来源，调用参数只决定要不要新增一条。
-    """
-    if isinstance(task_or_reviews, dict) and "reviews" in task_or_reviews:
-        reviews = task_or_reviews.get("reviews") or {}
-    else:
-        reviews = task_or_reviews or {}
-    entries = [item for item in reviews.get("single_reviewer_acceptances") or []
-               if _single_acceptance_in_round(item, round_no)]
-    active = [item for item in entries if not item.get("revoked")]
-    if active:
-        last = active[-1]
-        return {"single_reviewer_accepted": {
-            "attestation_digest": last.get("attestation_digest"),
-            "quote_summary": _masked_quote(last.get("quote"))[:80],
-            "by": last.get("by"), "round": int(round_no),
-            "signed_round": int(last.get("round") or 0),
-            "note": "留痕记录，不是判定前置"}}
-    revoked = [item for item in entries if item.get("revoked")]
-    if revoked:
-        last = revoked[-1]
-        return {"single_reviewer_acceptance_revoked": {
-            "attestation_digest": last.get("attestation_digest"),
-            "round": int(round_no), "signed_round": int(last.get("round") or 0),
-            "revoked_at": last.get("revoked_at"), "revoked_by": last.get("revoked_by"),
-            "note": "该接受已被撤回：记录保留作审计，判定不依赖它"}}
-    return None
 
 
 def _evidence_image(imported):
@@ -1873,81 +1826,6 @@ def slot_shortfall(launch, imported):
         return None      # 身份可核对时由 `slots_not_arrived` 报具体槽位
     return {"declared": len(declared), "imported": len(present),
             "missing_count": len(declared) - len(present)}
-
-
-def revoke_single_acceptances(entries, round_no, *, by=None, at=None):
-    """撤回覆盖某轮的人签接受，并同时撤回同一签名的所有复用副本。
-
-    2026-11-30 盲审 1：复用副本保留人签轮（round=1）另记 reused_in_round；只标记
-    “覆盖该轮”的副本会让原件与更早副本继续被复用，撤回不能终止降级。这里按
-    attestation_digest 把同一签名的原件与全部副本一起标记；没有摘要的遗留条目按
-    覆盖轮标记。返回本次新标记的条目数。
-    """
-    targets = [entry for entry in entries
-               if isinstance(entry, dict) and not entry.get("revoked")
-               and _single_acceptance_in_round(entry, round_no)]
-    if not targets:
-        return 0
-    digests = {str(entry.get("attestation_digest")) for entry in targets
-               if entry.get("attestation_digest")}
-    target_ids = {id(entry) for entry in targets}
-    count = 0
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("revoked"):
-            continue
-        same_signature = bool(digests) and str(entry.get("attestation_digest")) in digests
-        if id(entry) in target_ids or same_signature:
-            entry["revoked"] = True
-            entry["revoked_at"] = at
-            entry["revoked_by"] = by
-            count += 1
-    return count
-
-
-def single_reviewer_acceptance(decision, round_no, task_id=None, plan_version=None):
-    """W2-3（三轮裁决④）：人签残余风险接受的单校验点，gap_acceptance 同型。
-
-    单 reviewer 判定的**留痕降级**（不默认）：形状与 attestation 同源
-    （`by/at/quote/source`，AI 自述不被接受），另要求 `round` 精确等于本轮、
-    `residual_risk` 声明（人对"只审一遍"残余风险的具体接受说明）。
-    接受只降级"人数"：主会话复核、未关闭 blocking 等其余门槛照旧，不豁免。
-    记录作者归属是声明边界（DSGN §1.5）：文件记录无法可靠辨别人写/模型代笔，
-    沿用乙口径来源声明，不新增防伪声明。
-    """
-    from . import attestation as attestation_mod
-
-    if decision is None:
-        return None, []
-    problems = list(attestation_mod.problems_of(decision, action="review.single-reviewer-acceptance"))
-    if not str(decision.get("residual_risk") or "").strip():
-        problems.append({"reason": "single reviewer acceptance requires a residual_risk statement",
-                         "action": "review.single-reviewer-acceptance"})
-    try:
-        accepted_round = int(decision.get("round"))
-    except (TypeError, ValueError):
-        accepted_round = None
-    if accepted_round != int(round_no):
-        problems.append({"reason": "single reviewer acceptance round does not match this round",
-                         "accepted_round": decision.get("round"), "round": int(round_no)})
-    if task_id is not None:
-        accepted_task = str(decision.get("task") or decision.get("task-id") or "")
-        if accepted_task != str(task_id):
-            problems.append({"reason": "single reviewer acceptance task does not match this task",
-                             "accepted_task": accepted_task, "task": str(task_id)})
-    if problems:
-        return None, problems
-    digest = records.H(SINGLE_REVIEWER_ACCEPTANCE_DOMAIN,
-                       {"by": decision.get("by"), "at": decision.get("at"),
-                        "quote": decision.get("quote"), "source": decision.get("source"),
-                        "residual_risk": decision.get("residual_risk"),
-                        "task": str(task_id) if task_id is not None else None,
-                        "round": int(round_no)})
-    return {"round": int(round_no), "residual_risk": decision.get("residual_risk"),
-            "plan_version": plan_version,
-            "by": decision.get("by"), "at": decision.get("at"),
-            "quote": _masked_quote(decision.get("quote")), "source": decision.get("source"),
-            "task": str(task_id) if task_id is not None else None,
-            "attestation_digest": digest}, []
 
 
 def gap_acceptance(decision, uncovered, round_no, task_id=None):
@@ -2188,26 +2066,10 @@ def status_of_round(ctx, task, round_no=None):
                             if isinstance(item, dict) and int(item.get("round") or 0) == round_no
                             for axis in item.get("axes") or []})
     coverage["accepted"] = accepted_axes
-    # 单审查者/同名报告的独立性提示：**不阻断**（2026-12-08 人裁：人数靠人自觉）。
-    # 接受记录只作留痕：三态如实投影（有效 / 已撤回 / 没有），唯一实现在
-    # `acceptance_projection`（判定 facts 与收工预览同源，不随最近一次调用参数漂移）。
-    projection = acceptance_projection(task, round_no) or {}
-    accepted_fact = projection.get("single_reviewer_accepted")
-    revoked_fact = projection.get("single_reviewer_acceptance_revoked")
+    # 单审查者提示：**不阻断**（2026-12-08 人裁：人数靠人自觉）。没有专用接受记录；
+    # 可观察事实只进 advisory，判定不依赖任何“接受”签名。
     single_reviewer = None
-    if accepted_fact:
-        single_reviewer = {"accepted": True,
-                          "attestation_digest": accepted_fact.get("attestation_digest"),
-                          "by": accepted_fact.get("by"), "round": round_no,
-                          "signed_round": int(accepted_fact.get("signed_round") or 0),
-                          "note": "留痕记录，不是判定前置"}
-    elif revoked_fact:
-        single_reviewer = {"accepted": False, "revoked": True,
-                          "attestation_digest": revoked_fact.get("attestation_digest"),
-                          "revoked_at": revoked_fact.get("revoked_at"),
-                          "revoked_by": revoked_fact.get("revoked_by"),
-                          "note": "该接受已被撤回：记录保留作审计，判定本来也不依赖它"}
-    elif reviewers and len(reviewers) < 2:
+    if reviewers and len(reviewers) < 2:
         single_reviewer = {"accepted": False,
                            "note": "单 reviewer：建议另开一个不同的 agent/CLI 再看一遍；"
                                    "判定不要求人签接受（2026-12-08 人裁）"}
@@ -4059,11 +3921,11 @@ def _failing_run_summaries(ctx, task, limit=10):
     return summaries
 
 
-def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=False):
+def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
     """reviewer 侧入口（2026-11-07）：只给 task id（+ 轮次），其余由本命令提供。
 
-    - 身份：取本会话信封的 `host_id` 归一化（`pi`/`zcode`/`codex`…），**不做平台校验**——
-      审查 CLU 不必是项目的已安装平台，它只是报告署名人；写权限仍在主会话。
+    - 身份：`--as` 自报 CLI 名（`pi`/`zcode`/`codex`…），**不做平台校验**；旧信封
+      `host_id` 只作兼容回退。审查 CLI 不必是项目的已安装平台，它只是报告署名人；写权限仍在主会话。
     - 占位：同一 agent 同一轮只允许一次审查调用；已有占位/已完成即拒绝（人可 `--reset` 清）。
     - 材料：把 diff/PRD/Check 记录物化到 `round-N/materials/`，reviewer 不再自己算。
     """
@@ -5617,9 +5479,7 @@ def review_input_exits(blockers):
 
 
 def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, register_only=False,
-           gap_acceptance_path=None, main_review_path=None, single_reviewer_acceptance_path=None,
-           single_reviewer_revoke_path=None, form_tolerant=False,
-           single_quote=None, single_source=None):
+           gap_acceptance_path=None, main_review_path=None, form_tolerant=False):
     """判定（2026-11-07）：round 缺省取最新已发起轮；审核者身份取导入记录里的文件名 token。
 
     2026-12-08 修订：**审查者独立性不参与判定**——人数、是否换了另一个 agent/CLI、审查署名是否
@@ -5649,11 +5509,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
     if register_only and unavailable_path:
         raise ReviewError("WF_SEMANTIC_DECISION",
                           {"reason": "--register-only 只登记关闭，不能同时声明审查不可用"})
-    if single_reviewer_acceptance_path and (register_only or unavailable_path):
-        raise ReviewError("WF_SEMANTIC_DECISION", {
-            "reason": "单 reviewer 接受文件只对产生判定的那次 review-decide 有效",
-            "exits": ["去掉 --single-reviewer-acceptance 只做登记/不可用声明",
-                      "需要判定时单独跑一次 review-decide（带 --single-reviewer-acceptance）"]})
     if register_only and not (plan_path or main_review_path):
         raise ReviewError("WF_SEMANTIC_DECISION",
                           {"reason": "--register-only 需要 --plan 或 --main-review（没有可登记的内容）"})
@@ -5692,41 +5547,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             raise ReviewError("WF_PATH_INVALID",
                               {"reason": "gap acceptance file missing or not an object",
                                "path": gap_acceptance_path})
-    single_decision = None
-    if single_quote or single_source:
-        if not str(single_quote or "").strip() or not str(single_source or "").strip():
-            raise ReviewError("WF_USAGE_INVALID",
-                              {"reason": "single reviewer acceptance requires quote and source"})
-        single_decision = {"by": single_source, "at": records.now_str(),
-                           "quote": single_quote, "source": "user-declared",
-                           "residual_risk": single_quote,
-                           "round": int(round_no), "task": str(task.get("id"))}
-    elif single_reviewer_acceptance_path:
-        single_decision = records.load_json(single_reviewer_acceptance_path)
-        if not isinstance(single_decision, dict):
-            raise ReviewError("WF_PATH_INVALID",
-                              {"reason": "single reviewer acceptance file missing or not an object",
-                               "path": single_reviewer_acceptance_path})
-    # B3：人签撤回（by/at/quote/source + revoke_round）——该轮接受标记 revoked，
-    # 之后判定不再复用（按任务持续有效的复用随撤回终止）。撤回只标记不删除（审计留痕）。
-    single_revoke = None
-    if single_reviewer_revoke_path:
-        single_revoke = records.load_json(single_reviewer_revoke_path)
-        if not isinstance(single_revoke, dict):
-            raise ReviewError("WF_PATH_INVALID",
-                              {"reason": "single reviewer revocation file missing or not an object",
-                               "path": single_reviewer_revoke_path})
-        from . import attestation as _att
-        _revoke_problems = list(_att.problems_of(single_revoke, action="review.single-reviewer-revoke"))
-        try:
-            _revoke_round = int(single_revoke.get("revoke_round"))
-        except (TypeError, ValueError):
-            _revoke_round = None
-        if _revoke_round is None:
-            _revoke_problems.append({"reason": "revocation requires revoke_round (the round being revoked)"})
-        if _revoke_problems:
-            raise ReviewError("WF_REVIEW_INVALID", {"reason": "invalid single reviewer revocation",
-                                                    "problems": _revoke_problems})
     with lock.acquire(ctx.root, holder_hint="review-decide"):
         _record, holder = _require_held_for_task(ctx, task)
         path = _task_dir(ctx, task)
@@ -5734,19 +5554,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
 
         task = records.load_json(os.path.join(path, "task.json"))
         reviews = task.get("reviews") or {}
-        # B3：人签撤回——锁内把目标轮的接受记录标记 revoked（只标记不删除；撤回决定留痕进
-        # 该条目的 revoked_at/by）。撤回与判定可同批执行（撤回后本轮若无人签接受即按原样拒绝）。
-        if single_revoke is not None:
-            _target_round = int(single_revoke.get("revoke_round"))
-            _revoked_count = revoke_single_acceptances(
-                reviews.get("single_reviewer_acceptances") or [], _target_round,
-                by=single_revoke.get("by"), at=records.now_str())
-            if not _revoked_count:
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "no active single reviewer acceptance at that round to revoke",
-                    "revoke_round": _target_round,
-                    "exits": ["核对要撤回的轮次（记录在 task.reviews.single_reviewer_acceptances）",
-                              "已撤销（revoked）的接受不能再撤"]})
         current_check_id = (task.get("check") or {}).get("id")
         for item in dispositions:
             if isinstance(item, dict):
@@ -5989,7 +5796,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         # A7：提出者从**全部历史报告重解析**取（导入记录不存 findings），跨轮有效
         proposers = proposers_from_history(ctx, task)   # (round, slot, finding_id) → 提出者
         main_record = None  # 只有产生 verdict 的路径才写主会话复核
-        single_reviewer_facts = None   # 人签残余风险接受的留痕回显（不是判定前置）
         # **结论只属于最新一轮**：`reviews.result` 是"当前结论"，旧轮重入会把当前结论改回
         # 旧轮——实施 CLI 一变，归档门禁立刻以"结论产生于另一个实施 CLI"拒绝（2026-12-08
         # 评审点 1）。旧轮的结论留在 `rounds[]` 里只读；要改就开新一轮。
@@ -6050,30 +5856,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     })
             # 声明但未到的槽位：只来自 launch 记录（发现式导入仍按已导入报告判定）。
             missing_slots = missing_declared_slots(launch, imported)
-            # 人签残余风险接受是**纯留痕**：形状/对象不符仍拒（提交的输入必须成立），
-            # 但"没有接受"不再是任何判定的前置条件。
-            single_acceptance, single_problems = single_reviewer_acceptance(
-                single_decision, round_no, task_id=task.get("id"),
-                plan_version=_tasks_mod.normalized_plan_version(task))
-            if single_problems:
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "single reviewer acceptance input is invalid",
-                    "problems": single_problems,
-                    "exits": ["按 problems 修正接受文件后重跑", "或去掉 --single-reviewer-acceptance："
-                              "该记录只作留痕，不是判定前置"],
-                })
-            if single_acceptance is not None:
-                entries = list(reviews.get("single_reviewer_acceptances") or [])
-                same = next((entry for entry in entries
-                             if _single_acceptance_in_round(entry, round_no)
-                             and entry.get("attestation_digest")
-                             == single_acceptance["attestation_digest"]), None)
-                if same is None:
-                    # 新签名才落盘；同一签名重入（含已撤回）不重复写、不复活撤回。
-                    reviews["single_reviewer_acceptances"] = entries + [single_acceptance]
-            # 回显读**记录现状**而不是本次参数：重试时不带接受参数，记录仍如实出现在
-            # facts / review-status / 收工预览里（2026-12-08 评审点 2）。
-            single_reviewer_facts = acceptance_projection(reviews, round_no)
             # 报告/锚点问题与人数/异种问题**分列**（矩阵 #28）：两个共享函数不合并。
             report_facts = review_report_problems(ctx, task, round_no=round_no, launch=launch,
                                                  imported=imported, anchor=anchor)
@@ -6104,9 +5886,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             facts = {"reviewer_clis": distinct}
             if advisory:
                 facts["advisory"] = advisory
-            if single_reviewer_facts is not None:
-                # 人签残余风险接受只作留痕回显，不是判定前置（2026-12-08 人裁）
-                facts.update(single_reviewer_facts)
             # 主会话复核（2026-11-13）：报告是辅助证据；产生 verdict 前必须有本轮五轴复核。
             # 覆盖由「主会话复核 + 主会话采信的报告」合并：主会话能补足的轴不触发补轮，两者都未覆盖才交人。
             if not main_review_path:

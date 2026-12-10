@@ -16,7 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import cli, review, runs, session, tasks  # noqa: E402
+from wflib import cli, records, review, runs, session, tasks  # noqa: E402
 
 KEY = "sess-A"
 INSTANCE = "inst-1"
@@ -70,8 +70,8 @@ class ReviewWriteScopeTest(unittest.TestCase):
         return task
 
     def _bind(self, kind, obj_id):
-        session.save_binding(str(self.root), KEY,
-                             {"object": {"kind": kind, "id": obj_id}, "instance_id": INSTANCE})
+        records.write_json(session.binding_path(str(self.root), KEY),
+                           {"object": {"kind": kind, "id": obj_id}, "instance_id": INSTANCE})
 
     def _code(self, ctx=None):
         try:

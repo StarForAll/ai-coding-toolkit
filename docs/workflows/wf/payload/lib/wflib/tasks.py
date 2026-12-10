@@ -1429,8 +1429,11 @@ def spec_read_state(ctx, task, extra_curated=()):
             if current_substantive != recorded_substantive:
                 missing.append({"path": path, "reason": "substantive rule changed since curation"})
         elif current_substantive is not None:
-            # 结构化规则以 check/clauses 为实质；排版/正文标题变化不阻断。
-            continue
+            # 旧记录没有 substantive_digest：不能用当前实质摘要证明“当时已核过”。
+            # 至少回退到整文件 digest；不同即要求重新策展，不静默沿用。
+            if entry.get("digest") and digest != entry["digest"]:
+                missing.append({"path": path,
+                                "reason": "substantive rule changed since curation (legacy record)"})
         elif entry.get("digest") and digest != entry["digest"]:
             missing.append({"path": path, "reason": "content changed since curation"})
     state = {"complete": not missing, "missing": missing,
@@ -2527,7 +2530,7 @@ def cmd_task_new(ctx, args):
     - 裸调用不按标题判重（两个会话各修不同模块、恰好同名很常见），只回显 `same_title_in_flight`；
     - 未结案意图按**请求身份分键**（`task-create` 裸调用／`task-create:<digest>` 显式请求）续做：
       中断后用同一命令重试不会写出第二份任务，两个会话的未结案意图也不会互相覆盖；
-    - 创建成功不写任何共享绑定（绑定只是提示，由 `bind` 按对象 id 显式写入）。
+    - 创建成功不写任何共享绑定；对象由后续命令的显式 `--task` 给出。
     """
     from . import cli, lock
 
@@ -2766,8 +2769,8 @@ def _intent_targets(action):
 def _step_postcondition(ctx, key, task_id, step, action):
     """某一步的真实后置是否成立（不看步骤字段，看文件/记录）。
 
-    创建不再有 bind 步骤：绑定只是提示，由 `bind` 按对象 id 显式写入，不能成为
-    创建的前置或后置（2026-12-07 收敛）。
+    创建没有 bind 步骤：绑定已退役，对象由命令行显式给出，不能成为
+    创建的前置或后置。
     """
     directory = task_dir(ctx.root, task_id)
     if step == "create_dir":
@@ -2814,7 +2817,7 @@ def _run_creation_steps(ctx, key, action):
     """按固定顺序逐个推进 task.create 的步骤；每步以真实后置为准。
 
     创建只剩"建目录 + 写记录"两步：发布用 staging → rename 原子完成；中断后按同一请求
-    身份重入，缺失的后置补齐。绑定不在创建路径里（`bind` 是可选提示）。
+    身份重入，缺失的后置补齐。绑定不在创建路径里；对象由后续命令显式给出。
     """
     task_id = _intent_targets(action).get("task")
     if not task_id:
@@ -5496,10 +5499,11 @@ def _structured_debug_declaration(structured):
             "evidence_refs": evidence, "dedupe_refs": dedupe}
 
 
-def _apply_debug_inputs(task, decisions, root=None, threshold=None):
+def _apply_debug_inputs(task, decisions, root=None):
     """把 Execute 期重复调试声明落到 execution（简单失败计数；不再有裁定）。
 
-    `threshold` 仅保留签名兼容；debug 不再产生倍数额度或裁定义务。
+    debug 只保留失败计数事实；提醒口径由 `gates.debug_pending_tolerant` 读取，
+    本函数不需要阈值，也不因提醒配置不可用阻断 Check。
     """
     execution = task.setdefault("execution", {})
     declarations = list(execution.get("debug_declarations") or [])
@@ -6488,7 +6492,7 @@ def cmd_task_check(ctx, args):
                 "reason": "human-signed ids overlap (plan/definition)",
                 "ids": _conflict_ids, "pairs": _conflict_pairs, "exits": _conflict_exits,
             })
-        _apply_debug_inputs(task, decisions, ctx.root, ctx.debug_threshold)
+        _apply_debug_inputs(task, decisions, ctx.root)
         # 动作结果由决定派生、且门禁按它判待办：必须在门禁求值**之前**落进内存态
         check_mod.apply_decisions_to_actions(ctx, task, decisions)
         # 人判点答复落进 execution.human_decisions（机制稿 §1.3 的既有承载位）：
@@ -6606,7 +6610,7 @@ def cmd_task_check(ctx, args):
         # 准备段的调试声明是决定派生值，重读后按同一决定重放；随后比对身份键——
         # 变了就说明"本次结论不再成立"，按 `WF_CHECK_STALE` 退出而不是写回。
         fresh = records.load_json(os.path.join(path, "task.json"))
-        _apply_debug_inputs(fresh, decisions, ctx.root, ctx.debug_threshold)
+        _apply_debug_inputs(fresh, decisions, ctx.root)
         # 本次 Check 新登记的排除声明同样是**人给出的输入**：重读后按 state 重放，
         # 否则定稿段会按"没有排除记录"重分类（前后不一致 → 假 WF_CHECK_STALE），
         # 且新声明永远落不到盘上（六轮修复 A1）。
@@ -10541,6 +10545,20 @@ def stop_work(ctx, decisions, choice, task_id=None):
         record, holder = require_held_for(ctx, task_id)
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
+        _previous_wip = (task.get("handoff") or {}).get("wip") or {}
+        if (isinstance(_previous_wip, dict) and _previous_wip
+                and not _previous_wip.get("resolved")
+                and not decisions[0].get("replace_previous")):
+            raise TaskError("WF_SEMANTIC_DECISION", {
+                "reason": "previous WIP disposition is still unresolved",
+                "previous": {
+                    "decision": _previous_wip.get("decision"),
+                    "paths": _previous_wip.get("paths"),
+                    "at": (_previous_wip.get("decision") or {}).get("at"),
+                },
+                "exits": ["确认要覆盖上一次收工去向时，在本次决定第一条加 `replace_previous=true` 后重试",
+                          "先按上一次去向处置（提交/保留/返还/移交）后再收工"],
+            })
         from . import paths as paths_mod
 
         paths = _subject_paths(decisions[0].get("subject"))
@@ -10746,14 +10764,10 @@ def stop_work(ctx, decisions, choice, task_id=None):
                                   "（提交按精确路径幂等，不会重复提交）",
                                   "或 `wf repair` 核对记录后重试"]})
                 task = fresh
-        # 2026-12-04 盲审（r49 P3）：同一对象重复 `stop` 会静默覆盖上一次人签（keep→commit）。
-        # 写权降级为诊断后“第一次即释放写权”不再成立，因此这里保留历史，人签不被改写掉。
+        # 同一对象重复 `stop` 不得静默覆盖上一次人签：已有未处置 WIP 时，本次决定
+        # 必须显式 `replace_previous=true`（上方守卫）。这里不再保留只写不读的
+        # `wip_history`；上一次去向要么已处置，要么由人的显式覆盖决定取代。
         _handoff = task.setdefault("handoff", {})
-        _previous_wip = _handoff.get("wip")
-        if isinstance(_previous_wip, dict) and _previous_wip:
-            _history = list(_handoff.get("wip_history") or [])
-            _history.append(dict(_previous_wip, superseded_at=records.now_str()))
-            _handoff["wip_history"] = _history[-10:]
         _handoff["wip"] = {
             "decision": decisions[0],
             "object": object_ref,
@@ -11492,7 +11506,7 @@ def _binding_dir_records(directory, prefix, found, unreadable):
 def _binding_record_view(root):
     """历史绑定视图（机制稿 §8.5「历史绑定」）：live 与 `history/` 都读。
 
-    `session.archive_binding` 轮换时把旧绑定移到 `.wf/session-bindings/history/`；
+    旧版本轮换可能把旧绑定留在 `.wf/session-bindings/history/`；当前不再写绑定。
     设计稿 §5.3 要求周期巡检覆盖历史绑定及其引用，所以两处同形解析、同口径报告。
     """
     found, unreadable = {}, []

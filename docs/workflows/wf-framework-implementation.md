@@ -471,7 +471,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **`assets.branch_source_check` 的消费点**（P2-5a，登记未实现）：函数已实现但**首轮无调用方**，第三轮 `upgrade` 才消费；文档若声称它在运行期生效即为不实。
 - **重复执行同一条安装命令 = 补齐/核对语义（2026-11-23 人裁后取代「追加平台」）**：`install.py::verify_installed` 与 `wf-dev-deploy.py::verify_installed` 同形——①**锁内**重读安装记录并重算计划（锁外读取可能已被并发改变）；②hooks 冲突/不可解析先于任何写入 → `needs_decision`，写权保持空闲；③落点**缺失**（中断/被删）→ 补齐：写权须空闲（否则 `WF_WRITER_BUSY`，坏记录按 `WF_RECORD_INVALID`）、只创建不覆盖、补写项登记进 `installation.assets`、`roots`/`platforms` 提升为全部平台、产 `changes` 回执（`head_before` + 提交层账本，路径一律**项目相对**）、授予与释放各递增一次代次；④落点**内容差异**（本地改过）或记录版本与本发行不同 → 拒绝并指向 `--upgrade`（三方匹配保留/恢复）；⑤无任何变化时只读核对并报 `self_check` 结论，**不取写权、不产生空回执**。
 - **安装期的分支来源核对（2026-11-05 已交付）**：设计稿 §7.1／机制稿 §10.4 要求投放前核对「当前分支缺失、其他本地分支存在」的同名路径。`install.py` 自含 `branch_source_findings()`（与 `wflib/assets.py::branch_source_check` 同语义；安装时尚无 `.wf/lib`，故不导入运行时）：预览列出路径与分支并返回 `needs_decision`（`WF_ASSET_DECISION`，exit 2），不写任何文件；人在该分支执行、或重跑同一命令加 `--confirm` 表示在本分支按新安装继续，后者写入 `installation.decisions`（`kind=branch-source`）。只读核对，不保存 branch 字段、不切换分支；未取得的远端引用不假装已扫描。
-- **单 reviewer 的执行（2026-11-05 人裁 B → 2026-11-22 留痕降级 → 2026-12-08 取消人数门槛）**：设计稿 §6.5 的三代口径已收敛为——`review-launch` 记槽位与 `launches[].advisory`；`review-import` 照常导入报告；`review-decide` **直接产出判定**（人数与署名独立性只作提示，机制只核报告有效性）。人签残余风险接受（`review-decide --single-reviewer-acceptance`，`by/at/quote/source` + `round` + `residual_risk`）仍可写并回显，但只是留痕：撤回后同一签名重交不复活、判定不消费它；完整字段见机制稿 §9.2。审查 CLI 起不来时才走 `--unavailable`，不得把无接受记录的单 reviewer 报告当作审查 pass。
+- **单 reviewer 的执行（2026-11-05 人裁 B → 2026-11-22 留痕降级 → 2026-12-08 取消人数门槛）**：设计稿 §6.5 的三代口径已收敛为——`review-launch` 记槽位与 `launches[].advisory`；`review-import` 照常导入报告；`review-decide` **直接产出判定**（人数与署名独立性只作提示，机制只核报告有效性）。单 reviewer 只进 `facts.advisory`；不设专用接受/撤回入口，判定不依赖任何“接受”签名。审查 CLI 起不来时才走 `--unavailable`，不得把无接受记录的单 reviewer 报告当作审查 pass。
 
 - **跨任务碰撞预检**：没有集中的 `preflight_collisions`，各入口就地判定（`task-new`/`archive`/`task-abandon`/`spec` 的 `WF_TARGET_COLLISION`）；新增入口需自行调用同一判定，不得另写。
 - **`dep` 的建删边（2026-11-12 交付）**：`tasks.cmd_dep` 只做四件事——两端存在性（`WF_TARGET_MISSING`）、自环与环（`_prerequisite_graph` + `_find_cycle` 的 DFS 三色）、活动区约束（建边要求前置未归档，删边只改未归档持有侧、目标可在归档区由 repair 处置死引用）、写回 `prerequisites`。动作是 `dependency.change`，**targets 覆盖两端任务**（D08「第二轮加入全部依赖/实例目标」），因此跨任务目标碰撞走既有 `WF_TARGET_COLLISION` 判定而不是新写一份。幂等：重复 `add`/`rm` 返回 `WF_OK` 且注明「幂等」，不重复写入、不产生新动作。用例：`repro/dep-edges.py`（双模：注入把自环守卫与环检测**两层都**退回 → 自环被接受）、`test_dep_edges.py`（环/菱形/只收活动记录）。
@@ -800,7 +800,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 
 主会话交给 reviewer 的锚点：`check-anchor`（`check.id` + 机制稿 §3.2 定义的 `check_anchor`，含 Check 内容指纹、规划版本、相关 spec 与项目配置哈希、基线与定义快照哈希；逐键定义与计算只在该节，本文不重列）。导入前重算并与报告比对，不一致即该报告失效、按审查未通过处理（`WF_REVIEW_INVALID`），不导入为有效结论。
 
-`source-cli` 是自报字段，只与人工声明核对，不是身份认证（设计稿 §1.5）。人数与署名差异按机制稿 §9.2 **只作 `facts.advisory`**（`single_reviewer` / `implementer_overlap` / `duplicate_reporter` / `slots_not_arrived`），不产生判定门槛：一份报告即可判定，报告没到齐时按已导入报告判定。实施 CLI 的机制用途只剩「换实施者后旧结论失效」（`gates.review_binding`）。人签残余风险接受（`review-decide --single-reviewer-acceptance`）只是留痕，撤回后重交同一签名不复活；审查 CLI 起不来时复杂任务只能暂停或异常归档，不得据此判 pass。
+`source-cli` 是自报字段，只与人工声明核对，不是身份认证（设计稿 §1.5）。人数与署名差异按机制稿 §9.2 **只作 `facts.advisory`**（`single_reviewer` / `implementer_overlap` / `duplicate_reporter` / `slots_not_arrived`），不产生判定门槛：一份报告即可判定，报告没到齐时按已导入报告判定。实施 CLI 的机制用途只剩「换实施者后旧结论失效」（`gates.review_binding`）。单 reviewer 只进 `facts.advisory`；审查 CLI 起不来时复杂任务只能暂停或异常归档，不得据此判 pass。
 
 ### 5.4 首轮为何必须就绪
 

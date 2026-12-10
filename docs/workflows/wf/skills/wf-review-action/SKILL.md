@@ -39,7 +39,7 @@ disable-model-invocation: false
 - 判"沿用"必须点名漂移差异里的**具体位置**（`d:` + hunk/字段/行号）；框架只校验位置存在，**相关性与粒度是你的判断**——写进 `kind=沿用` 的 judgment（依据写实），判不了才 `outcome=escalated` 交人，不默认请示。
 - **纠错型漂移**（`broken-reference`，旧验证从未成功执行）不给"沿用"这条路：锚点指向被纠错 check 的报告只能重发。
 - 框架不判决后果，只保证"带 `standard_drift` 且没有对应 judgment 的报告不能产出 pass"。
-- **材料身份**只在旧协议报告里存在（`materials.identity`）：旧报告按它核对，材料重出后对不上、判定会拒，这时放回原字节或重写。最小报告（`wf-review-min-v1`，骨架由 `review-context --minimal` 生成）不写材料身份，材料从同一 Check 重出即同一内容，报告继续有效。
+- **材料身份**只在旧协议报告里存在（`materials.identity`）：旧报告按它核对，材料重出后对不上、判定会拒，这时放回原字节或重写。最小报告（`wf-review-min-v1`，骨架由 `review-context` 默认生成）不写材料身份，材料从同一 Check 重出即同一内容，报告继续有效。
 - 关闭证据要指回问题本身：见 `wf-repair-loop` 0 节。
 
 ## 处置（只有"接受"一类清零）
@@ -100,7 +100,7 @@ disable-model-invocation: false
 ## 判定边界
 
 `review-decide` 的 pass/fail 由入口按已落盘事实与 AI 声明推导（报告有效性：锚点/摘要/结构、主会话复核与采信报告的覆盖、未关闭 blocking；声明本身不被机制验证）；本 skill 不给 verdict。
-**独立性不参与判定**（2026-12-08）：人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都只给 `facts.advisory`；人签残余风险接受（`--single-reviewer-acceptance`）仍可写并回显，但只是留痕。
+**独立性不参与判定**（2026-12-08）：人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都只给 `facts.advisory`；不设专用接受/撤回入口；独立性只作 advisory。
 接受/复用/撤回的完整口径只在 `wf-review` 适用面一处；本入口只按 `wf help review-decide` 的旗标执行。
 
 ## 纪律

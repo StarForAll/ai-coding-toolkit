@@ -1620,3 +1620,27 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：结构化规则只改标题空格就用整文件哈希阻断。Correct：按 `check`/active `clauses` 实质摘要比较。
 - Wrong：另一条规则的坏 glob 让当前任务 Check 报 `WF_SPEC_INCOMPLETE`。Correct：`spec.match` 标 `matches=false`，只作 warning。
 - Wrong：用单进程交替冒充并行验收。Correct：两个独立进程经 `.wf-lock` 写同一记录，断言无丢更新。
+
+## 26. 阶段 B 清理契约（2026-12-10，`12-10-wf-phase-b-cleanup`）
+
+**Scope / Trigger**：改 `wf-framework-design.md`/`wf-framework-mechanism.md`/`wf-framework-design.index.md` 的机制契约段、`payload/lib/wflib/{tasks,review,cli,session,check}.py` 的退役面、或 `payload/workflows`/`skills` 的默认入口文案。
+
+**Contract**：
+
+- **help/设计稿事实先修**：`wf help` 是旗标/字段形状权威；不得再出现已删除的自动身份模式、`bind`、`--form-tolerant`、`--single-reviewer-acceptance`、`--minimal`（默认最小报告，旧五轴用 `--full`）。设计稿不得同时写“没有 bind”和“bind --task”；`status/ready` 不承诺 `last_object`。
+- **提醒键不阻断 Check**：`debug_repeat_threshold` 只影响提醒；`task-check` 主路径不得调用严格 `ctx.debug_threshold`，非法值只进 `debug_repeat.unavailable`。
+- **旧策展 fail-closed**：旧记录缺 `substantive_digest` 时不得静默 `continue`；至少用整文件 digest 比较，变化即要求重新策展。
+- **无消费点即删**：`wip_history` 不再只写不读；第二次 `stop` 覆盖未处置 WIP 必须在决定第一条显式 `replace_previous=true`。`save_binding`/`archive_binding` 无调用者即删；`load_binding`/`binding_owners` 保留为只读历史/合成提示。`--form-tolerant` 空操作删除；`single_reviewer_acceptance` 专用命令面删除，只保留 `facts.advisory.single_reviewer`。
+- **指引结构**：`wf-start` 只保留选对象/普通任务/指针；定义与实例完整步骤只在 `instance-flow.md`。审查独立性完整论述只在设计稿 §6.5，其余位置一句判断 + 指针。
+- **机制稿当前语义**：已退役的 `bind`/`acquire`/`generation`/`activation`/`debug-ruling` 旧状态机移入文末历史附录；正文只保留当前语义与只读兼容句。设计稿 §1.1 的机制契约移到 §1.6，索引/`validate-wf-design.py` 同批更新。
+- **不改承诺**：不恢复会话写权/绑定/代次；不删除复杂任务审查、必要验证、人签完成门禁；`stop` 混合去向、`archive` preexisting 默认、review gap acceptance、runs 裁剪、Trellis 硬阻断需单独人裁。
+
+**Validation**：`validate-wf-design.py` 七项 + 覆盖率、`validate-wf-docs.py`、`validate-skills.sh`、`test_help_contract`、`test_debug_threshold_lazy`、`test_spec_matched_curation`、`test_stop_ownership`、`test_register_close`；payload 变化时跑目标 `run_all.sh` 子集与 review repro 组。发行树重建只在人发起版本 bump 时做；`build-wf-release.py --verify` 在源树先行提交时预期差异。
+
+**Wrong vs Correct**：
+
+- Wrong：`--form-tolerant` 帮助说“兼容保留”但实现不读。Correct：删除旗标，默认容错由 `--strict-form` 反向控制。
+- Wrong：旧策展记录缺 substantive_digest 就放行。Correct：整文件 digest 变化即要求重新策展。
+- Wrong：非法 `debug_repeat_threshold` 让 Check 失败。Correct：`debug_repeat.unavailable` 事实，不阻断。
+- Wrong：`single_reviewer_acceptance` 只回显却继续占命令面。Correct：删专用入口，保留 advisory。
+- Wrong：机制稿顶部一句“历史记录”继续保留旧状态机。Correct：旧状态机移入 §13 历史附录。

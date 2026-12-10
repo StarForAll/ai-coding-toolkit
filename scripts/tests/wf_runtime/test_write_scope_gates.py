@@ -16,7 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import cli, runs, session, tasks  # noqa: E402
+from wflib import cli, records, runs, session, tasks  # noqa: E402
 
 KEY = "sess-A"
 INSTANCE = "inst-1"
@@ -86,9 +86,9 @@ class WriteScopeGatesTest(unittest.TestCase):
         return run
 
     def _bind(self, *, kind, obj_id, instance_id=INSTANCE):
-        session.save_binding(str(self.root), KEY,
-                             {"object": {"kind": kind, "id": obj_id},
-                              "instance_id": instance_id})
+        records.write_json(session.binding_path(str(self.root), KEY),
+                           {"object": {"kind": kind, "id": obj_id},
+                            "instance_id": instance_id})
 
     # -- 断言辅助 -----------------------------------------------------------
     def _scope(self, ctx=None):

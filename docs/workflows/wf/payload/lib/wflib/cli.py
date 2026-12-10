@@ -224,9 +224,9 @@ class Context:
             "WF_IDENTITY_UNRESOLVED",
             {"reason": "request envelope missing",
              "fields": ["session.provider", "session.identity"],
-             "exits": ["在保留的终端里重跑 /wf-start（自动身份模式）",
-                       "或从标准输入 / --envelope 提供会话请求信封"]},
-            next_="人调 /wf-start 建立执行会话后重试",
+             "exits": ["带显式 `--task <id>`/`--run <id>` 重跑（对象由命令行给出）",
+                       "审查侧（`review-context`）用 `--as <cli>` 自报署名；它不需要信封"]},
+            next_="带显式对象（`--task`/`--run`）重跑；审查侧用 `--as <cli>`",
         )
 
     def _read_explicit(self, required=True):
@@ -1785,16 +1785,10 @@ def _irreversible_projection(root, task, draft_grant_paths=None):
         _result = ((task.get("reviews") or {}).get("result") or {})
         _facts = (_result.get("facts") or {})
         if _result.get("verdict") in ("pass", "fail"):
-            # 接受记录只作留痕：读**当前有效记录**（唯一实现），不读上一次判定的调用参数，
-            # 否则"重试时没再传 --single-reviewer-acceptance"会让有效记录从预览里消失
-            # （2026-12-08 评审点 2）。
-            _projection = _review_mod.acceptance_projection(task, int(_result.get("round") or 0)) or {}
             _items = list(_facts.get("advisory") or [])
-            if _items or _projection:
+            if _items:
                 payload["review_advisory"] = {
                     "items": _items,
-                    "accepted": _projection.get("single_reviewer_accepted"),
-                    "revoked": _projection.get("single_reviewer_acceptance_revoked"),
                     "note": "本轮审查的独立性提示：是否换个不同的 agent/CLI 再审一遍由人把握",
                 }
     except Exception:   # noqa: BLE001 — 投影失败不阻断预览
@@ -2438,7 +2432,7 @@ def _review_command(kind):
             try:
                 return review_mod.context(ctx, task, int(round_no) if round_no else None,
                                           reset=args.flag("--reset"), as_value=args.value("--as"),
-                                          minimal=args.flag("--minimal"))
+                                          minimal=not args.flag("--full"))
             except review_mod.ReviewError as exc:
                 raise CliError(exc.code, exc.facts)
         if kind == "import":
@@ -2496,38 +2490,13 @@ def _review_command(kind):
                 facts={"draft": skeleton, "path": written, "written": written,
                        "open_blocking": len(_open)},
             )
-        acceptance_draft = args.value("--single-reviewer-acceptance-draft")
-        if acceptance_draft:
-            # 三轮三审 b9：单 reviewer 接受文件只读骨架（与其他 --draft 同型，只打印不落盘）
-            _launches = [entry for entry in ((task.get("reviews") or {}).get("launches") or [])
-                         if isinstance(entry, dict)]
-            _round = int(round_no) if round_no else (max((int(e.get("round") or 0) for e in _launches),
-                                                         default=0))
-            skeleton = {"by": "TODO human:<来源>", "at": records.now_str(),
-                        "quote": "TODO（人填写：接受只审一遍的原话）",
-                        "source": "user-declared",
-                        "residual_risk": "TODO（人填写：接受的残余风险具体是什么）",
-                        "round": _round, "task": task.get("id")}
-            written = tasks_mod.write_draft_checked(
-                ctx, task.get("id"), acceptance_draft, skeleton, force=args.flag("--force"))
-            return codes.result(
-                "WF_OK", object={"id": task.get("id"), "name": task.get("title")},
-                position_=codes.position(scope="task", phase=task.get("phase"), task_id=task.get("id")),
-                next_=f"骨架已写到 {written}；人填 TODO 后用 --single-reviewer-acceptance {written} 判定",
-                facts={"draft": skeleton, "path": written, "written": written},
-            )
-        args.flag("--form-tolerant")  # 兼容旧旗标：默认已容错；--strict-form 优先
         try:
             return review_mod.decide(ctx, task, int(round_no) if round_no else None,
                                      resolve_input_path(args.value("--plan")), args.value("--unavailable"),
                                      register_only=args.flag("--register-only"),
                                      gap_acceptance_path=resolve_input_path(args.value("--gap-acceptance")),
                                      main_review_path=resolve_input_path(args.value("--main-review")),
-                                     single_reviewer_acceptance_path=resolve_input_path(args.value("--single-reviewer-acceptance")),
-                                     single_reviewer_revoke_path=resolve_input_path(args.value("--single-reviewer-acceptance-revoke")),
-                                     form_tolerant=not args.flag("--strict-form"),
-                                     single_quote=args.value("--single-reviewer-acceptance-quote"),
-                                     single_source=args.value("--single-reviewer-acceptance-source"))
+                                     form_tolerant=not args.flag("--strict-form"))
         except review_mod.ReviewError as exc:
             raise CliError(exc.code, exc.facts)
 
@@ -2766,7 +2735,8 @@ COMMAND_HELP = {
                       "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）",
                      "--task": "收工对象 id（必填）"},
              "inputs": {"decision[]": "第一条＝收工选择（commit|keep|reverse|transfer，subject 列路径/承接对象）；"
-                                      "choice=commit 时其后每条＝commit 授权（subject 精确路径，须逐项覆盖）"},
+                                      "choice=commit 时其后每条＝commit 授权（subject 精确路径，须逐项覆盖）；"
+                                      "已有未处置 handoff.wip 时，第一条须显式 `replace_previous=true` 才允许覆盖上一次去向"},
              "example": "wf.py stop --decision \"stop.json\" --preview --json",
              "example_file": [
                  {"source": "human:chat", "at": "2026-11-21T02:00:00Z",
@@ -2868,12 +2838,12 @@ COMMAND_HELP = {
                           "submitted_scope": "可选：入口默认生成 {diff:{paths}, requirement, test_results:{check}}；旧请求可省略本参数让入口重建",
                           "reviewers": "可选：要几份审查（默认 1；独立性交人——份数只是留痕与提示，不构成人数门禁）"}},
                       "example": "wf.py review-launch --task \"<id>\" --implementation-cli \"codex\" --json"},
-    "review-context": {"purpose": "reviewer 侧唯一入口：占位 + 物化材料 + 给出报告路径（--minimal 用最小报告）",
+    "review-context": {"purpose": "reviewer 侧唯一入口：占位 + 物化材料 + 给出报告路径（默认最小报告；--full 用旧五轴骨架）",
                        "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次（缺省取**最新轮**；旧轮已被新轮取代时不能取材料/建骨架——报告判不了）",
                                 "--reset": "清掉本 agent 本轮的占位/报告",
-                                "--minimal": "可选：用最小报告（findings 只写 id/severity/statement/evidence）",
-                                "--as": "本次审查的 CLI（自动身份模式必填）"},
-                       "inputs": {"report": {"header": "最小报告用 `--minimal` 生成的骨架：首行 `<!-- wf-review-agent:v1 status=in-progress|done -->`、"
+                                "--full": "可选：生成旧五轴骨架（只读兼容旧报告；默认是最小报告）",
+                                "--as": "本次审查的 CLI（必填；没有宿主身份回退）"},
+                       "inputs": {"report": {"header": "最小报告用默认骨架：首行 `<!-- wf-review-agent:v1 status=in-progress|done -->`、"
                                              "次行 `<!-- wf-review-report:v1 -->`，随后一个 JSON 块（protocol=wf-review-min-v1）",
                                              "findings": "最小报告条目只需 id/severity/statement/evidence；旧协议报告的 axes/basis/location/assertion_ref 仍可读（blocking 的 assertion_ref 是旧要求）",
                                              "verdict": "pass|fail|unavailable",
@@ -2970,22 +2940,10 @@ COMMAND_HELP = {
                                                   "（需 --plan 或 --main-review；关闭的硬条件照旧）",
                                "--gap-acceptance": "人接受覆盖缺口的确认文件"
                                                    "（by/at/quote/source + round + axes；`task` 可省略，入口按 `--task` 填）",
-                               "--single-reviewer-acceptance-quote": "单 reviewer 一次性接受：人的原话（与 source 同给）",
-                               "--single-reviewer-acceptance-source": "单 reviewer 一次性接受：人的来源",
-                               "--single-reviewer-acceptance": "单 reviewer 残余风险接受的**留痕**"
-                                                              "（by/at/quote/source + round + residual_risk）——"
-                                                              "它不是判定前置；写入后只在 facts/status 回显，撤回后重交同一签名不会复活",
-                               "--single-reviewer-acceptance-draft": "生成上述接受文件骨架并写到该路径"
-                                                                    "（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（不核绑定））",
-                               "--single-reviewer-acceptance-revoke": "撤回单 reviewer 残余风险接受（人签撤回决定文件：by/at/quote/source + revoke_round；"
-                                                                      "该轮接受标记 revoked 不删除，status/回显按撤回态呈现；判定本来就不依赖它）",
 
                                "--plan-draft": "生成处置数组骨架并写到该路径（当前未关闭 blocking 逐条占位；"
                                                "相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（不核绑定））",
                                "--strict-form": "可选：恢复严格表单校验；默认只把非核心形制问题降为 warning",
-                               "--form-tolerant": "兼容保留：默认已是容错；只把 sources/finding_refs/report_review 形状、"
-                                                  "reliance/notes、缺报告评估降为 warnings；覆盖缺口、未关闭 blocking、"
-                                                  "结构缺失仍硬拒",
                                "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
                       "inputs": {"--main-review": {
                                      "protocol": "可选：写 `wf-main-min-v1` 即最小复核（只需 task/round/verdict/findings 四项；"
@@ -3945,13 +3903,11 @@ def cmd_help(ctx, args):
     if entry.get("example"):
         _text.append(f"示例: {entry['example']}")
     facts["text"] = "\n".join(_text)
-    facts["envelope"] = ("自动模式（默认）不手写信封：示例里的 `wf.py` 指项目脚本"
-                         "（定义见 `session-flow` 运行约定），身份由执行边界派生、"
-                         "代次已退役、不需要携带。仅显式信封模式（拿不到执行边界，或同一聊天内"
-                         "并行多个 agent/命令流）才从 stdin 或 --envelope <file> 提供请求信封；"
-                         "形状：{\"session\": {\"provider\": \"host\", "
-                         "\"identity\": {\"host_id\": \"<宿主>\", \"session_id\": \"<逐流标识>\"}}}"
-                         "（provider 在 session 顶层，不在 identity 内）")
+    facts["envelope"] = ("对象由命令行显式给出：写命令带 `--task <id>`（实例用 `--run <id>`），"
+                         "审查侧用 `--as <cli>` 自报署名。没有自动身份/执行边界派生；"
+                         "定义见 `session-flow` 运行约定；"
+                         "`--envelope` 只保留给旧协议 `review-context` 的兼容署名路径，"
+                         "不参与其他命令的对象判定。")
     return ok(facts=facts, position=codes.position(scope="session"), next_="按 example 调用")
 
 
@@ -4037,13 +3993,10 @@ COMMAND_FLAGS = {
     "project": {"--kind", "--task", "--check"},
     "ready": set(),
     "review-accept-unknown": {"--task", "--file", "--batch", "--revoke", "--round", "--slot", "--digest", "--draft", "--out", "--force"},
-    "review-context": {"--task", "--round", "--reset", "--as", "--minimal"},
+    "review-context": {"--task", "--round", "--reset", "--as", "--full"},
     "review-decide": {"--task", "--round", "--plan", "--unavailable", "--gap-acceptance",
-                      "--single-reviewer-acceptance-quote", "--single-reviewer-acceptance-source",
                       "--main-review", "--main-review-draft", "--main-review-draft-full", "--register-only",
-                      "--single-reviewer-acceptance", "--single-reviewer-acceptance-draft",
-                      "--single-reviewer-acceptance-revoke",
-                      "--plan-draft", "--form-tolerant", "--strict-form", "--force"},
+                      "--plan-draft", "--strict-form", "--force"},
     "review-import": {"--task", "--round", "--slot", "--report", "--as", "--restore"},
     "review-launch": {"--task", "--launch-request", "--implementation-cli", "--preview",
                       "--export-ok", "--quote", "--source"},
@@ -4108,8 +4061,8 @@ COMMAND_BOOL_FLAGS = {
     "enable": set(),
     "judgments": {"--draft", "--force"},
     "review-accept-unknown": {"--revoke", "--draft", "--force"},
-    "review-context": {"--reset", "--minimal"},
-    "review-decide": {"--register-only", "--form-tolerant", "--strict-form", "--force"},
+    "review-context": {"--reset", "--full"},
+    "review-decide": {"--register-only", "--strict-form", "--force"},
     "review-launch": {"--preview", "--export-ok"},
     "review-import": {"--restore"},
     "definition": {"--authorization-draft", "--end", "--force"},
@@ -4151,7 +4104,6 @@ DRAFT_CONFLICTS = {
     "review-accept-unknown": {"--draft": ("--file", "--revoke")},
     "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable"),
                       "--main-review-draft-full": ("--main-review", "--plan", "--unavailable"),
-                      "--single-reviewer-acceptance-draft": ("--single-reviewer-acceptance",),
                       "--plan-draft": ("--plan",)},
     "definition": {"--authorization-draft": ("--authorization",)},
     "run": {"--draft": ("--decision", "--plan"),
@@ -4565,8 +4517,7 @@ READ_ONLY_BRANCH_FLAGS = {
     "authorize": {"--draft"},
     "judgments": {"--draft"},
     "review-accept-unknown": {"--draft"},
-    "review-decide": {"--main-review-draft", "--main-review-draft-full",
-                      "--plan-draft", "--single-reviewer-acceptance-draft"},
+    "review-decide": {"--main-review-draft", "--main-review-draft-full", "--plan-draft"},
     "review-launch": {"--preview"},
     "baseline-apply": {"--preview"},
     "task-replace": {"--preview"},
@@ -4586,7 +4537,7 @@ READ_ONLY_BRANCH_VETO = {
     "authorize": {"--file"},
     "judgments": {"--file"},
     "review-accept-unknown": {"--file", "--revoke"},
-    "review-decide": {"--plan", "--main-review", "--single-reviewer-acceptance"},
+    "review-decide": {"--plan", "--main-review", "--unavailable"},
     "task-knowledge": {"--changes", "--decision", "--no-update"},
     "spec-update": {"--changes", "--decision"},
     "task-check": {"--decision", "--review-notes", "--accept", "--conclusion",

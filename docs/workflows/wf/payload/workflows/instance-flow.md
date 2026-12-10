@@ -3,6 +3,12 @@
 > 用户工作流定义、准备通道与实例编排。`definition prepare` 与 `run *` 均为当前发行已交付能力，
 > 子命令均已实现；升级/导出入口属维护面（系统级 `wf upgrade`，说明见 maintenance-flow），启动与推进的日常子命令用项目脚本 `.wf/bin/wf.py` 运行，不依赖系统命令。
 
+## 定义文件（入口）
+
+- 格式：唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 `json` 块；以 `.wf/templates/user-workflow.md` 为骨架。
+- 字段闭集、引用来源/顺序、产物路径、可略条件等结构问题：由 `definition validate` 的 `problems[].stage` 逐项给出；不要另写一份 schema。
+- `purpose`/`applicability`/`completion` 是否真的覆盖目标、某个 `skip.condition` 该不该认可，由 AI 判断；机制只核结构。
+
 ## required 步骤
 
 ### control.definition.prepare [record · repeatable]

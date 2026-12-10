@@ -29,7 +29,7 @@ class StopOwnershipTest(unittest.TestCase):
 
     def _go(self, choice, subject, e_paths=None, *, a_paths=None, b_paths=None,
             uncommitted=None, touch=None, leftover_after_commit=None, task_id=None,
-            events=None):
+            events=None, handoff=None, replace_previous=False):
         root = tempfile.mkdtemp()
         (Path(root) / ".wf").mkdir(exist_ok=True)
         ctx = mock.Mock(root=root)
@@ -41,6 +41,8 @@ class StopOwnershipTest(unittest.TestCase):
         ctx.platforms = lambda: []
         decision = {"source": "human:x", "at": "t", "subject": subject,
                     "object_digest": "", "choice": choice, "reason": "r"}
+        if replace_previous:
+            decision["replace_previous"] = True
         decisions = [decision]
         if choice == "commit":
             decisions.append({"source": "human:x", "at": "t", "subject": subject,
@@ -50,6 +52,8 @@ class StopOwnershipTest(unittest.TestCase):
                       "candidates": list(e_paths or []) + list(a_paths or []),
                       "touch_paths": list(touch or ["pkg/**"])}
         task = self._task()
+        if handoff is not None:
+            task["handoff"] = handoff
 
         def start(ctx_, directory, current, kind, holder, inputs, steps):
             current["action"] = {"id": "a1", "state": "doing"}
@@ -111,6 +115,21 @@ class StopOwnershipTest(unittest.TestCase):
             except tasks.TaskError as exc:
                 return exc.code, exc.facts
         return None, None
+
+    def test_second_stop_requires_explicit_replace_previous(self):
+        wip = {"decision": {"choice": "keep", "at": "t"}, "paths": ["pkg/a.py"],
+               "resolved": None}
+        code, facts = self._go("keep", "pkg/a.py", e_paths=["pkg/a.py"],
+                               handoff={"wip": wip})
+        self.assertEqual(code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(facts["previous"]["paths"], ["pkg/a.py"])
+
+    def test_second_stop_with_replace_previous_proceeds(self):
+        wip = {"decision": {"choice": "keep", "at": "t"}, "paths": ["pkg/a.py"],
+               "resolved": None}
+        code, _facts = self._go("keep", "pkg/a.py", e_paths=["pkg/a.py"],
+                                handoff={"wip": wip}, replace_previous=True)
+        self.assertIsNone(code)
 
     def test_explicit_task_records_the_wip_object(self):
         """`stop --task` 正式收工：WIP 记录要带上对象（此前 object_ref 未绑定会内部错误）。"""

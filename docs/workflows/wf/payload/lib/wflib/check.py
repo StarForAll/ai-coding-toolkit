@@ -49,8 +49,8 @@ def content_paths(ctx, task, classified=None):
     from . import runs as runs_mod
 
     paths.update(runs_mod.task_step_artifact_paths(ctx, task))
-    # 复用成果也是本次验收实际检验过的内容：不纳入内容指纹/锚点，复用文件在 Check
-    # 之后变化时旧结论仍会被消费（work-satisfied 的摘要只核当时）。
+    # 复用成果也是本次验收实际检验过的内容：必须纳入内容指纹/锚点，否则复用文件在
+    # Check 之后变化时旧结论仍会被消费。
     reuse = (task.get("execution") or {}).get("reuse")
     if isinstance(reuse, dict):
         paths.update(str(item) for item in reuse.get("paths") or [] if str(item).strip())

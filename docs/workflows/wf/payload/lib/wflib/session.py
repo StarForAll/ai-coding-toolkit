@@ -60,40 +60,6 @@ def load_binding(root, key: str, default=None):
     return default
 
 
-def archive_binding(root, key: str, binding) -> str | None:
-    """把即将被覆盖的旧绑定留档（2026-12-04 人裁：同会话可选新对象，旧绑定保留为历史）。
-
-    落点 `.wf/session-bindings/history/<key>-<时间戳>.json`；同一秒内重复写按序号补齐。
-    """
-    if not isinstance(binding, dict) or not binding:
-        return None
-    history = join(root, ".wf/session-bindings/history")
-    os.makedirs(history, exist_ok=True)
-    stamp = records.now_str().replace(":", "").replace("-", "").replace(".", "")
-    rel = f".wf/session-bindings/history/{key}-{stamp}.json"
-    target = join(root, rel)
-    suffix = 1
-    while os.path.exists(target):
-        rel = f".wf/session-bindings/history/{key}-{stamp}-{suffix}.json"
-        target = join(root, rel)
-        suffix += 1
-    records.write_json(target, binding)
-    # 留档同时解除 live 绑定：旧绑定只作历史提示，不保留一个会继续被读命令当成默认对象的
-    # 指针。绑定不是写许可——同一对象仍可被其他聊天显式处理（见 `binding_owners`）。
-    live = join(root, f".wf/session-bindings/{key}.json")
-    try:
-        if os.path.exists(live):
-            os.remove(live)
-    except OSError:
-        pass
-    return rel
-
-
-def save_binding(root, key: str, payload: dict):
-    records.write_json(binding_path(root, key), payload)
-    return payload
-
-
 def binding_owners(root, kind: str, object_id: str, exclude_key: str | None = None):
     """绑定了同一对象的其他会话键（事实投影：同一对象**可以有多个绑定**）。
 

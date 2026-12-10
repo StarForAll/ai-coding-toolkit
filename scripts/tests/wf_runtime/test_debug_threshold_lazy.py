@@ -51,8 +51,16 @@ class DebugThresholdLazyTest(unittest.TestCase):
 
         task = {"execution": {"debug_declarations": [], "human_decisions": []}}
         tasks._apply_debug_inputs(task, [{"subject": "debug-ruling-v1-1",
-                                          "choice": "同一问题"}], threshold=_raise)
+                                          "choice": "同一问题"}])
         self.assertEqual(task["execution"]["human_decisions"], [])
+
+    def test_task_check_does_not_read_debug_threshold(self):
+        """提醒键不得阻断 Check：task-check 主路径不调用严格 getter。"""
+        import inspect
+        from wflib import tasks
+
+        source = inspect.getsource(tasks.cmd_task_check)
+        self.assertNotIn("ctx.debug_threshold", source)
 
     def test_trigger_derivation_does_not_include_debug(self):
         task = {"execution": {"human_decisions": [

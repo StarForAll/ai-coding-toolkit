@@ -76,9 +76,9 @@
 它更新「目标版本」与发行树、提交、建 tag、推送并发布。`scripts/build-wf-release.py` 只重建/校验，
 不建 tag、不推送；不要把它的 `--version` 当成自动版本决策。
 
-**义务的机械核对（2026-11-23 起，dogfood 五轮 b-P0）**：上面这条"三者同批"过去只写在本文里——
-实况是仓库长期只有 `wf-v0.1.0` 一个 tag，而本文却记载过 0.1.5→0.1.6 可用 upgrade 升级；安装器
-只认真实存在的 tag，于是**文档承诺的升级通道在字段上不可执行**。现在同一条义务有可执行核对：
+**义务的机械核对（2026-11-23 起，dogfood 五轮 b-P0）**：上面这条"三者同批"过去只写在本文里，
+而安装器只认真实存在的 tag；文档若列举了不存在的版本，**升级通道在字段上就不可执行**。
+现在同一条义务有可执行核对：
 
 ```bash
 python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y   # 七项只读核对
@@ -92,9 +92,8 @@ python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y  
 `python3 scripts/release-wf.py`（先提交工作区，再一次性递增版本/打 tag/推送/上传）。
 如果只改发行树未发布，`verify-wf-release.py` 会报告 tag 不存在。
 
-**现有发行 tag 的事实（勿据旧文推测）**：已发行 tag 以 `git tag --list 'wf-v*'` 实况为准；
-`0.1.1`–`0.1.6` 是未打 tag 的开发版本，**既不是升级来源、也不能作为升级目标**——升级引用只认
-真实 tag。
+**现有发行 tag 的事实（勿据旧文推测）**：本文不列举 tag 清单；已发行 tag 以
+`git tag --list 'wf-v*'` 实况为准，升级引用只认真实 tag。历史版本叙述不再作为当前事实使用。
 
 ## 4. 产物校验
 
@@ -148,8 +147,8 @@ python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y  
 ```
 payload/bin/{wf.py, repair.py, uninstall.py}   # 引导层与两个自含独立入口
 payload/install.py                             # 发行根安装/升级入口（不投放；自定位发行根/tag）
-payload/lib/wflib/*.py                         # 运行时包（32 个 .py 文件，含 `__init__.py`；仅标准库）
-payload/workflows/*.md                         # 7 份流程文档（6 份 required 步骤带 enforcement 行 + quick-reference.md 单页速查）
+payload/lib/wflib/*.py                         # 运行时包（含 `__init__.py`；仅标准库）
+payload/workflows/*.md                         # 流程文档（required 步骤带 enforcement 行 + quick-reference.md 单页速查）
 payload/templates/**                           # 配置/spec/任务/基线/用户定义模板
 skills/<13 个>/SKILL.md                        # 宿主 skill 副本
 dev-manifest.json                              # 资产登记（打包与开发态部署的输入）
@@ -165,8 +164,7 @@ dev-manifest.json                              # 资产登记（打包与开发�
 主会话复核/规划与 Check 仍有效）；人数、"是否真的换了另一个 agent/CLI"、审查署名是否与实施 CLI
 相同，全部由使用人自觉把握（同一个 agent 换会话/换模型仍算同一审查者，同一 CLI 的独立会话也可以
 是另一次审查）。这些事实只进 `facts.advisory`（`review-status`、`archive --draft` 的
-`review_advisory` 同源可见），不阻断判定，也不要求人签接受；人签残余风险接受仍可写并回显，
-但只是留痕（撤回后重交同一签名不会复活）。口径位见 `payload/workflows/review-flow.md`「适用范围」
+`review_advisory` 同源可见），不阻断判定，也不要求人签接受；不设专用接受/撤回入口，独立性只作 advisory。口径位见 `payload/workflows/review-flow.md`「适用范围」
 与 `skills/wf-review`「适用面」；把"人手不足/只有一个 CLI/署名同 CLI"再报成审查门禁缺失，
 属于与本次人裁冲突的问题提法。
 

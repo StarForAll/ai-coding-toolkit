@@ -183,32 +183,30 @@ def check():
     if facts_after.get("now") != ["slot-0", "slot-1"] or facts_after.get("decided") != ["slot-0"]:
         raise H.TargetFailure(f"证据集合事实不对：{facts_after}")
 
-    # ---- 项目 2：人签残余风险接受仍被记录与回显，但它不再是判定前置 ----
+    # ---- 项目 2：单 reviewer 只作 advisory，不再有接受记录 ----
     root2, _lib2, _payload2 = H.stage()
     project2 = H.deploy(root2)
     H.ensure_project_config(project2)
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project2, ".wf/lib/wflib/review.py"), FROM, TO)
-    task2, task_dir2 = F.build_task(project2, root2, "人签留痕", sid=SID, complexity="complex")
-    _launch_and_import(project2, root2, task2, task_dir2, ["codex", "gemini"], SID)
+    task2, task_dir2 = F.build_task(project2, root2, "单审 advisory", sid=SID, complexity="complex")
+    _launch_and_import(project2, root2, task2, task_dir2, ["codex"], SID)
     review2 = os.path.join(root2, "main-review.json")
     json.dump(F.main_review(task2, ["slot-0"]), open(review2, "w"), ensure_ascii=False)
-    acceptance = _single_acceptance(root2, task2)
     rc, payload = H.cli(project2, ["review-decide", "--task", task2, "--round", "1",
-                                   "--main-review", review2,
-                                   "--single-reviewer-acceptance", acceptance, "--json"],
+                                   "--main-review", review2, "--json"],
                         sid=SID, inputs={"generation": H.generation(project2)})
     code = (payload or {}).get("code")
     facts = (payload or {}).get("facts") or {}
     result = facts.get("result") or {}
     record = json.load(open(os.path.join(task_dir2, "task.json"), encoding="utf-8"))
-    accepted = (result.get("facts") or {}).get("single_reviewer_accepted")
+    advisory = (result.get("facts") or {}).get("advisory") or []
     if code != "WF_OK" or result.get("verdict") != "pass":
-        raise H.TargetFailure(f"带人签接受时判不了：code={code} facts={str(facts)[:300]}")
-    if not accepted:
-        raise H.TargetFailure(f"人签接受没有被回显：facts={str(result.get('facts'))[:300]}")
-    if not ((record.get("reviews") or {}).get("single_reviewer_acceptances")):
-        raise H.TargetFailure("人签接受没有落盘")
+        raise H.TargetFailure(f"单 reviewer 判不了：code={code} facts={str(facts)[:300]}")
+    if not any(item.get("kind") == "single_reviewer" for item in advisory):
+        raise H.TargetFailure(f"单 reviewer 没有进 advisory：facts={str(result.get('facts'))[:300]}")
+    if (record.get("reviews") or {}).get("single_reviewer_acceptances"):
+        raise H.TargetFailure("单 reviewer 接受记录不应再落盘")
     return None
 
 if __name__ == "__main__":

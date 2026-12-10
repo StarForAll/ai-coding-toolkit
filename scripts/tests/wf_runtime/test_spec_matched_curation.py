@@ -211,6 +211,23 @@ check: "grep -n x"
             state = tasks.spec_read_state(ctx, task)
             self.assertTrue(state["complete"], state)
 
+    def test_legacy_record_without_substantive_digest_falls_back_to_file_digest(self):
+        """旧记录没有 substantive_digest：不能静默沿用；整文件变化即要求重新策展。"""
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            rule = rules / "a.md"
+            rule.write_text(self.RULE, encoding="utf-8")
+            ctx = _Ctx(root)
+            entry = {"path": ".wf/spec/rules/a.md",
+                     "digest": records.file_digest(str(rule))}
+            rule.write_text(self.RULE.replace('check: "grep -n x"', 'check: "grep -n y"'), encoding="utf-8")
+            task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]},
+                    "curation": [entry]}
+            state = tasks.spec_read_state(ctx, task)
+            self.assertFalse(state["complete"])
+            self.assertIn("legacy record", state["missing"][0]["reason"])
+
     def test_substantive_change_blocks(self):
         with tempfile.TemporaryDirectory() as root:
             rules = Path(root) / ".wf/spec/rules"

@@ -323,3 +323,30 @@ def textwrap_dedent(text):
 
     return textwrap.dedent(text)
 
+
+
+class RemovedSurfaceTest(unittest.TestCase):
+    """2026-12-10：空操作/已退役命令面不得继续出现在帮助或旗标表。"""
+
+    def test_form_tolerant_is_gone(self):
+        self.assertNotIn("--form-tolerant", cli.COMMAND_FLAGS["review-decide"])
+        self.assertNotIn("--form-tolerant",
+                         json.dumps(cli.COMMAND_HELP["review-decide"], ensure_ascii=False))
+
+    def test_single_reviewer_acceptance_surface_is_gone(self):
+        flags = cli.COMMAND_FLAGS["review-decide"]
+        self.assertFalse(any("single-reviewer" in flag for flag in flags))
+        help_text = json.dumps(cli.COMMAND_HELP["review-decide"], ensure_ascii=False)
+        self.assertNotIn("single-reviewer", help_text)
+
+    def test_review_context_defaults_to_minimal_and_full_is_opt_in(self):
+        self.assertIn("--full", cli.COMMAND_FLAGS["review-context"])
+        self.assertNotIn("--minimal", cli.COMMAND_FLAGS["review-context"])
+        help_text = json.dumps(cli.COMMAND_HELP["review-context"], ensure_ascii=False)
+        self.assertIn("默认最小报告", help_text)
+        self.assertIn("--full", help_text)
+
+    def test_review_context_as_is_documented_required(self):
+        help_text = json.dumps(cli.COMMAND_HELP["review-context"], ensure_ascii=False)
+        self.assertIn("必填；没有宿主身份回退", help_text)
+        self.assertNotIn("自动身份模式必填", help_text)

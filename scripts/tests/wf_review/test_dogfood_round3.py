@@ -275,39 +275,6 @@ class ArchivedBindingNextTest(unittest.TestCase):
         self.assertIn("task-new", source)
 
 
-class SingleReviewerAcceptanceTest(unittest.TestCase):
-    """W2-3：单 reviewer 接受记录校验（gap_acceptance 同型）与 CLI 注册。"""
-
-    def test_acceptance_validation(self):
-        from wflib import review as review_mod
-
-        decision = {"by": "human:xzc", "at": "2026-11-22T00:00:00Z",
-                    "quote": "只审一遍可接受", "source": "user-declared",
-                    "residual_risk": "漏检风险由我承担", "round": 1, "task": "t1"}
-        record, problems = review_mod.single_reviewer_acceptance(decision, 1, task_id="t1")
-        self.assertEqual(problems, [])
-        self.assertEqual(record["round"], 1)
-        self.assertTrue(record["attestation_digest"].startswith("sha256:"))
-        # 轮次不符拒绝
-        _record, problems = review_mod.single_reviewer_acceptance(
-            dict(decision, round=2), 1, task_id="t1")
-        self.assertTrue(any("round" in p["reason"] for p in problems))
-        # 缺 residual_risk 拒绝
-        _record, problems = review_mod.single_reviewer_acceptance(
-            {k: v for k, v in decision.items() if k != "residual_risk"}, 1, task_id="t1")
-        self.assertTrue(any("residual_risk" in p["reason"] for p in problems))
-        # AI 自述拒绝（乙口径）
-        _record, problems = review_mod.single_reviewer_acceptance(
-            dict(decision, by="ai:agent"), 1, task_id="t1")
-        self.assertTrue(any("human:" in p["reason"] for p in problems))
-
-    def test_cli_flag_and_help_registered(self):
-        self.assertIn("--single-reviewer-acceptance", cli.COMMAND_FLAGS["review-decide"])
-        help_entry = json.dumps(cli.COMMAND_HELP["review-decide"], ensure_ascii=False)
-        self.assertIn("--single-reviewer-acceptance", help_entry)
-        self.assertIn("残余风险", help_entry)
-
-
 class HelpConsistencyTest(unittest.TestCase):
     """三轮外部审查 b4：help 文本与登记域一致（help 是 AI 唯一发现面）。"""
 
@@ -363,20 +330,21 @@ class Round2ReviewConsistencyTest(unittest.TestCase):
     """三轮二审收口面：文档一致、收敛引线、降级护栏。"""
 
     def test_single_reviewer_semantics_synced_across_docs(self):
-        # A4：历史口径已同步（不再有"单 reviewer 一律不产生判定"的绝对句）。
-        # 2026-12-08 再收口：独立性（人数/同 CLI/同名）全部只作 advisory，判定只核报告有效性；
-        # 三处文档必须同句 — skill 保留接受/回显通道，流程文档写明"只作提示、不阻断判定"。
+        # 2026-12-10：单 reviewer 专用接受命令面已删除；独立性只作 advisory。
+        # 文档不得再教 --single-reviewer-acceptance，但必须保留“不阻断判定”的判断。
         action = (REPO / "docs/workflows/wf/skills/wf-review-action/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("不满足复杂任务完成条件", action)
-        self.assertIn("--single-reviewer-acceptance", action)
+        self.assertNotIn("--single-reviewer-acceptance", action)
         self.assertIn("独立性不参与判定", action)
         flow = (REPO / "docs/workflows/wf/payload/workflows/task-flow.md").read_text(encoding="utf-8")
         self.assertIn("靠人自觉", flow)
         self.assertNotIn("单 reviewer + 人签残余风险接受", flow)
         review_flow = (REPO / "docs/workflows/wf/payload/workflows/review-flow.md").read_text(encoding="utf-8")
         self.assertIn("不是机制门禁", review_flow)
+        self.assertNotIn("--single-reviewer-acceptance", review_flow)
         skill = (REPO / "docs/workflows/wf/skills/wf-review/SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("不再是判定前置", skill)
+        self.assertIn("只进 `facts.advisory`", skill)
+        self.assertNotIn("--single-reviewer-acceptance", skill)
         impl = (REPO / "docs/workflows/wf-framework-implementation.md").read_text(encoding="utf-8")
         # 2026-12-08：实现稿的旧「有记录降级路径」已随人数门禁退役；权威口径改为
         # 「独立性交人、只进 facts.advisory」，实现稿须与设计稿/机制稿同句。
@@ -473,7 +441,6 @@ class Round3ReviewFixesTest(unittest.TestCase):
     def test_draft_and_preview_surfaces_registered(self):
         self.assertIn("--draft", cli.COMMAND_FLAGS["authorize"])
         self.assertIn("--preview", cli.COMMAND_FLAGS["review-launch"])
-        self.assertIn("--single-reviewer-acceptance-draft", cli.COMMAND_FLAGS["review-decide"])
         # preview 是只读：不取锁不落盘（launch_preview 独立函数，不写 task.json）
         import inspect
         from wflib import review as review_mod
@@ -636,13 +603,12 @@ class DraftSurfacesCompleteTest(unittest.TestCase):
 
     def test_all_decision_surfaces_have_drafts(self):
         # 每类"AI 必须手写的结构化文件"都有只读骨架：approve/replan/rework/stop/
-        # archive(main-review)/authorize/single-reviewer-acceptance/plan/judgments
+        # archive(main-review)/authorize/plan/judgments
         from wflib import cli
 
         self.assertIn("--draft", cli.COMMAND_FLAGS["authorize"])
         self.assertIn("--draft", cli.COMMAND_FLAGS["judgments"])
         self.assertIn("--main-review-draft", cli.COMMAND_FLAGS["review-decide"])
-        self.assertIn("--single-reviewer-acceptance-draft", cli.COMMAND_FLAGS["review-decide"])
         self.assertIn("--plan-draft", cli.COMMAND_FLAGS["review-decide"])
         self.assertIn("--draft", cli.COMMAND_FLAGS["task-approve"])
         # judgments --draft 骨架按运行时 KINDS 全类列出（含框架改动）；

@@ -455,7 +455,7 @@
     {
       "name": "r71_tests",
       "kind": "suite",
-      "expect": 7,
+      "expect": 6,
       "tags": [
         "review",
         "handover",

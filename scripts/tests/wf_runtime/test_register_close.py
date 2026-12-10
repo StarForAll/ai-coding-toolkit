@@ -189,20 +189,6 @@ class RevokedAcceptanceEchoTest(unittest.TestCase):
                                     "finding_review": []}, ensure_ascii=False), encoding="utf-8")
         return str(path)
 
-    def _acceptance_file(self):
-        decision = {"by": "human:x", "at": "2026-12-08T00:00:00Z", "quote": "q",
-                    "source": "user-declared", "residual_risk": "r", "round": 1, "task": "t1"}
-        record, problems = review.single_reviewer_acceptance(decision, 1, "t1")
-        self.assertEqual(problems, [])
-        path = Path(self.root) / "single.json"
-        path.write_text(json.dumps(decision, ensure_ascii=False), encoding="utf-8")
-        return record, str(path)
-
-    def _store(self, entries):
-        task = self.task()
-        task["reviews"]["single_reviewer_acceptances"] = entries
-        records.write_json(self.task_dir / "task.json", task)
-
     def task(self):
         return records.load_json(self.task_dir / "task.json")
 
@@ -229,41 +215,6 @@ class RevokedAcceptanceEchoTest(unittest.TestCase):
 
     def decide_round(self, round_no):
         return self.decide(round_no=round_no)
-
-    def test_resubmitting_revoked_signature_echoes_revoked_only(self):
-        record, acceptance = self._acceptance_file()
-        self._store([dict(record, revoked=True, revoked_at="2026-12-08T01:00:00Z",
-                          revoked_by="human:x")])
-        result = self.decide(single_reviewer_acceptance_path=acceptance)
-        self.assertEqual(result["code"], "WF_OK")
-        facts = ((result["facts"]["result"]) or {}).get("facts") or {}
-        self.assertNotIn("single_reviewer_accepted", facts)
-        revoked = facts.get("single_reviewer_acceptance_revoked") or {}
-        self.assertTrue(revoked.get("revoked_at"))
-        # 不重复落盘：同一签名重入只有原来那一条
-        self.assertEqual(len(self.task()["reviews"]["single_reviewer_acceptances"]), 1)
-
-    def test_new_signature_is_recorded_as_trace(self):
-        _record, acceptance = self._acceptance_file()
-        self._store([])
-        result = self.decide(single_reviewer_acceptance_path=acceptance)
-        self.assertEqual(result["code"], "WF_OK")
-        facts = ((result["facts"]["result"]) or {}).get("facts") or {}
-        self.assertIn("single_reviewer_accepted", facts)
-        self.assertEqual(len(self.task()["reviews"]["single_reviewer_acceptances"]), 1)
-
-    def test_retry_without_argument_keeps_the_recorded_trace(self):
-        """2026-12-08 评审点 2：重试时不带接受参数，回显仍读记录，不从 facts 消失。"""
-        _record, acceptance = self._acceptance_file()
-        self._store([])
-        first = self.decide(single_reviewer_acceptance_path=acceptance)
-        self.assertEqual(first["code"], "WF_OK")
-        retry = self.decide()                      # 同一份报告与复核，不再传接受参数
-        self.assertEqual(retry["code"], "WF_OK")
-        facts = ((retry["facts"]["result"]) or {}).get("facts") or {}
-        self.assertIn("single_reviewer_accepted", facts)
-        # 留痕只有一条：重试不重复落盘
-        self.assertEqual(len(self.task()["reviews"]["single_reviewer_acceptances"]), 1)
 
     def test_older_round_cannot_rewrite_the_current_conclusion(self):
         """2026-12-08 评审点 1：第 2 轮判定后重试第 1 轮，不得把当前结论改回旧轮。

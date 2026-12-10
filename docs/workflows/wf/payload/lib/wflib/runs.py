@@ -2065,8 +2065,8 @@ def _advance_run_create(ctx, key, action, text, creation,
         "ended_at": None,
     }
     records.write_json(run_path(ctx.root, run_id), run_record)
-    # ② 步骤后置逐个核（手工标 done 不能代替产物）。创建不再写共享绑定：
-    # 绑定只是提示，由 `bind --run` 按对象 id 显式写入（2026-12-07 收敛）。
+    # ② 步骤后置逐个核（手工标 done 不能代替产物）。创建不写共享绑定；
+    # 对象由后续命令的显式 `--run` 给出。
     action = dict(action, state="applying", next_step=None)
     stale = [step for step in RUN_STEPS if not _run_step_done(ctx, targets, step)]
     if stale:
