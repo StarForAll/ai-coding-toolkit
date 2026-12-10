@@ -77,9 +77,9 @@ rc, payload, _ = wf(["task-curate", "--task", task_id, "--spec", ".wf/spec/rules
 rec("策展引用", "pass", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["spec", "--file", ".wf/spec/rules/calc.md", "--task", task_id, "--json"], inputs)
 facts = (payload or {}).get("facts", {})
-rec("读取正文并留痕", "complete=true 且写入本会话侧车",
+rec("读取正文（无侧车）", "complete=true 且无 sidecar 字段",
     f"complete={facts.get('complete')} codepoints={facts.get('codepoints')}",
-    facts.get("complete") is True and facts.get("sidecar", {}).get("written") is True)
+    facts.get("complete") is True and "sidecar" not in facts)
 
 rule2 = rule.replace('status: "extracted"', 'status: "active"').replace('verified_at: "extracted"',
                                                                    'verified_at: "2026-11-03"')

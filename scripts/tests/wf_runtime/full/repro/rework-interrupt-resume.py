@@ -105,9 +105,9 @@ def _assert_resume(project, task_id, task_dir, decision, action_id, rework_id, b
     if os.path.exists(os.path.join(project, ".wf/.runtime/maintenance.json")):
         problems.append("维护标记未释放")
     if reworks:
-        rc, payload = H.cli(project, ["bind", "--task", reworks[0]["id"], "--json"], sid=SID + "-2")
+        rc, payload = H.cli(project, ["status", "--task", reworks[0]["id"], "--json"], sid=SID + "-2")
         if rc != 0:
-            problems.append(f"新会话无法绑定 R：{(payload or {}).get('code')}")
+            problems.append(f"新会话无法定位 R：{(payload or {}).get('code')}")
     return problems
 
 

@@ -170,11 +170,11 @@ class SelectionTest(Base):
             select.select(["review"], fixture_deploy="dev", mode="green", groups_doc=broken)
 
     def test_only_intersects_with_group_and_zero_match_fails(self):
-        result = select.select(["identity"], only="bind", fixture_deploy="dev", mode="green")
+        result = select.select(["review"], only="review", fixture_deploy="dev", mode="green")
         self.assertTrue(result["cases"])
-        self.assertTrue(all("bind" in case for case in result["cases"]))
+        self.assertTrue(all("review" in case for case in result["cases"]))
         with self.assertRaises(select.SelectError):
-            select.select(["review"], only="bind", fixture_deploy="dev", mode="green")
+            select.select(["identity"], only="review", fixture_deploy="dev", mode="green")
 
     def test_red_mode_only_red(self):
         result = select.select(["review"], fixture_deploy="dev", mode="red")

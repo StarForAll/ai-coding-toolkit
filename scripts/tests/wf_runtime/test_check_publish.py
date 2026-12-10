@@ -153,13 +153,23 @@ class ScopeParseTest(unittest.TestCase):
         self.assertTrue(state["coverage"]["period_problems"])
 
     def test_unreadable_rule_still_blocks(self):
-        """规则本身读不出来（路径/元数据损坏）仍阻断依赖它的工作。"""
+        """规则元数据损坏仍阻断依赖它的工作；非法 glob 按条失效不在此列。"""
         coverage = {"missing_curation": [], "unresolved": [], "period_problems": [],
                     "path_problems": [{"path": ".wf/spec/rules/a.md", "reason": "bad"}],
                     "matched": [], "curated": [], "auto_curated": [], "needs": []}
         with self.assertRaises(check_mod.CheckError) as caught:
             self._scope(None, require_review_notes=False, coverage=coverage)
         self.assertEqual(caught.exception.code, "WF_SPEC_INCOMPLETE")
+
+    def test_explicit_none_conflict_blocks_with_curation_exit(self):
+        """显式 --none 与后来命中冲突必须阻断，不能只给 warning。"""
+        coverage = {"missing_curation": [".wf/spec/rules/a.md"], "unresolved": [],
+                    "period_problems": [], "path_problems": [], "matched": [],
+                    "curated": [], "auto_curated": [], "needs": []}
+        with self.assertRaises(check_mod.CheckError) as caught:
+            self._scope(None, require_review_notes=False, coverage=coverage)
+        self.assertEqual(caught.exception.code, "WF_SPEC_INCOMPLETE")
+        self.assertIn("task-curate", " ".join(caught.exception.facts.get("exits") or []))
 
     def test_scope_rejects_pass_without_basis_before_execution(self):
         path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
@@ -177,6 +187,18 @@ class ScopeParseTest(unittest.TestCase):
         state = self._scope(None, require_review_notes=False)
         self.assertIsNone(state.get("internal_review"))
         self.assertIsNone(state.get("review_notes_path"))
+
+    def test_first_match_registers_curation_without_name_error(self):
+        """有效规则首次命中时自动登记策展；不得因未定义 tasks_mod 退出 70。"""
+        coverage = {"missing_curation": [], "unresolved": [], "period_problems": [],
+                    "path_problems": [], "matched": [".wf/spec/rules/a.md"],
+                    "curated": [], "auto_curated": [".wf/spec/rules/a.md"], "needs": []}
+        record = {"path": ".wf/spec/rules/a.md", "digest": "sha256:" + "d" * 64,
+                  "substantive_digest": None, "purpose": "auto", "released": None}
+        with mock.patch.object(tasks, "curation_entries_for_paths", return_value=[record]):
+            state = self._scope(None, require_review_notes=False, coverage=coverage)
+        self.assertEqual(state["scope_facts"].get("curation_auto_registered"),
+                         [".wf/spec/rules/a.md"])
 
     def test_scope_rejects_missing_notes_file_with_hint(self):
         with self.assertRaises(check_mod.CheckError) as caught:

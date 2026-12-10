@@ -112,7 +112,7 @@ def _unknown_acceptances(task):
 
 
 def cumulative_facts(ctx, task):
-    """4.6 的事实托底：自基线以来的累计量 vs 本项目历史最大值（只给事实，不给阈值）。"""
+    """4.6 的事实托底：自基线以来的累计量（只给事实，不给阈值，不比较历史最大值）。"""
     from . import scale as scale_mod
 
     current = scale_mod.changes_since(ctx, task)

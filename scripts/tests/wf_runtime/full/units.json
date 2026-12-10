@@ -175,7 +175,7 @@
     {
       "name": "r40r42_tests",
       "kind": "suite",
-      "expect": 9,
+      "expect": 6,
       "tags": [
         "gate",
         "scope"
@@ -186,7 +186,7 @@
     {
       "name": "r43r45_tests",
       "kind": "suite",
-      "expect": 15,
+      "expect": 14,
       "tags": [
         "spec",
         "scope"
@@ -467,7 +467,7 @@
     {
       "name": "r74_tests",
       "kind": "suite",
-      "expect": 9,
+      "expect": 8,
       "tags": [
         "scope",
         "writer",
@@ -479,7 +479,7 @@
     {
       "name": "r75_tests",
       "kind": "suite",
-      "expect": 12,
+      "expect": 9,
       "tags": [
         "review",
         "instance",
@@ -524,7 +524,7 @@
     {
       "name": "r80_tests",
       "kind": "suite",
-      "expect": 22,
+      "expect": 21,
       "tags": [
         "fixed-point",
         "gate"
@@ -568,7 +568,7 @@
     {
       "name": "r84_tests",
       "kind": "suite",
-      "expect": 11,
+      "expect": 10,
       "tags": [
         "fixed-point",
         "gate"
@@ -612,7 +612,7 @@
     {
       "name": "r90_tests",
       "kind": "suite",
-      "expect": 13,
+      "expect": 11,
       "tags": [
         "identity",
         "install"
@@ -724,7 +724,7 @@
     {
       "name": "p5_v5",
       "kind": "flow",
-      "expect": 12,
+      "expect": 10,
       "tags": [
         "flow"
       ],

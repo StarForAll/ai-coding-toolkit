@@ -96,7 +96,8 @@ class LintReportTest(unittest.TestCase):
         self.assertFalse(missing["ok"])
         self.assertIn("status-head", {item["check"] for item in missing["checks"] if not item["ok"]})
         tail = (f"{review.REPORT_MARKER}\n\n```json\n{json.dumps(report(), ensure_ascii=False)}\n```\n"
-                "<!-- wf-review-agent:v1 status=done -->\n")
+                + "x" * review.STATUS_HEAD_CHARS
+                + "<!-- wf-review-agent:v1 status=done -->\n")
         facts = review.lint_report(None, None, tail)
         self.assertFalse(facts["ok"], "状态行在末尾时导入扫不到，lint 不能放行")
         # 草稿阶段 in-progress 是预期状态：lint 不报错，只给“导入前须改 done”的提示。

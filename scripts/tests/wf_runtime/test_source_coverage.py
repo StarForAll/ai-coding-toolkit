@@ -77,6 +77,16 @@ DECLARED_UNVERIFIED = {
                  "套件字节变更，候选审计待发行批次重跑",
     "p5_v5": "终审 F1/TDD：首次失败 Check 先落一个真实失败交付物，再修复；套件字节变更，"
              "候选审计待发行批次重跑",
+    "r79_tests": "debug 倍数/裁定退役：套件改为简单失败计数；套件字节变更，候选审计待发行批次重跑",
+    "f1_candidate_smoke": "debug 倍数/裁定退役与 bind 清理：候选用例字节变更，候选审计待发行批次重跑",
+    "r80_tests": "debug 倍数/裁定退役：套件字节变更，候选审计待发行批次重跑",
+    "r84_tests": "bind 已移除：套件断言改为“CLI 无 bind”，字节变更，候选审计待发行批次重跑",
+    "r90_tests": "bind 已移除：套件改为显式 --task 交替，字节变更，候选审计待发行批次重跑",
+    "r40r42_tests": "bind 已移除：套件改为显式 --task，字节变更，候选审计待发行批次重跑",
+    "r43r45_tests": "bind 已移除：套件改为显式 --task，字节变更，候选审计待发行批次重跑",
+    "r74_tests": "activation 清退：套件字节变更，候选审计待发行批次重跑",
+    "r75_tests": "bind 已移除：套件字节变更，候选审计待发行批次重跑",
+    "r7r15_tests": "spec 策展语义收敛：套件字节变更，候选审计待发行批次重跑",
     "r1r2_tests": "终审 spec frontmatter：R1 基线提案夹具改用合法规则文档；套件字节变更，"
                   "候选审计待发行批次重跑",
     "r67_tests": "终审 spec frontmatter：R67 规则内容迁移为合法规则文档；套件字节变更，"
@@ -148,13 +158,13 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(counts["units_total"], 65)
         self.assertEqual(counts["units_by_kind"],
                          {"candidate": 1, "extra": 1, "flow": 4, "manual": 2, "suite": 57})
-        self.assertEqual(counts["repro_discovered"], 85)
-        self.assertEqual(counts["repro_grouped"], 60)
+        self.assertEqual(counts["repro_discovered"], 84)
+        self.assertEqual(counts["repro_grouped"], 59)
         self.assertEqual(counts["repro_ungrouped"], 25)
         self.assertEqual(counts["repro_with_metadata"], 7)
         self.assertEqual(counts["repro_candidate_clean"], 3)
         # 候选实跑通过的单元数（其余合格单元按 DECLARED_UNVERIFIED 登记，待发行批次重跑）
-        self.assertEqual(counts["units_candidate_verified"], 10)
+        self.assertEqual(counts["units_candidate_verified"], 8)
         self.assertEqual(counts["units_kept_dev_only"], 1)
         self.assertEqual(counts["units_pending_promotion"], 0)
         self.assertEqual(counts["units_not_tested"], 0)

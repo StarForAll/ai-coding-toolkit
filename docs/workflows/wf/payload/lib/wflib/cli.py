@@ -148,6 +148,9 @@ class Args:
 
 ENVELOPE_CACHE_DIR = ".wf/.runtime/envelopes"
 
+_ACTIVE_ROOT = None
+_ACTIVE_TASK_ID = None
+
 
 def envelope_cache_dir(root):
     return os.path.join(str(root), *ENVELOPE_CACHE_DIR.split("/"))
@@ -938,7 +941,6 @@ def cmd_status(ctx, args):
             ctx, exclude_ids=[_bound_task.get("id")] if _bound_task.get("id") else [])
     # 无论有没有提示都投影这个键：`null` 也是事实（"没有最近对象"），
     # 免得读 §1.3 的人以为 `status` 漏了字段（2026-12-08 盲审 P5）。
-    facts["last_object"] = last_object_hint(ctx.root)
     task_facts = facts.get("task") or {}
     # 绑定实例时 `task_facts` 可能为空（实例本身不是任务，游标也还没指向任何任务）：
     # 直接落到位置表的会话条目会给出 "wf enable / wf bind"——对本会话是错的动作，
@@ -1218,10 +1220,10 @@ GATE_DUE_VALUES = ("before_execute", "before_check", "before_archive", "after_ar
 def cmd_gate(ctx, args):
     from . import gates as gates_mod
 
-    due = args.value("--due")
+    due = args.value("--due") or "before_archive"
     if due not in GATE_DUE_VALUES:
         raise CliError("WF_USAGE_INVALID",
-                       {"reason": "gate requires --due " + "|".join(GATE_DUE_VALUES),
+                       {"reason": "gate --due must be one of " + "|".join(GATE_DUE_VALUES),
                         "known": list(GATE_DUE_VALUES)})
     task_id = args.value("--task")
     run_id = args.value("--run")
@@ -1265,6 +1267,8 @@ def _enable_guards(ctx, session_like):
 def cmd_enable(ctx, args):
     """兼容 doctor（S1b）：只诊断，不写 activation/附件/路由，不阻断写命令。"""
     _check_layout(ctx.root)
+    # 读取（并因此缓存）显式信封：enable 成功后仍应留下可复用的会话缓存。
+    ctx.envelope(required=False)
     # S1b：doctor 不再从身份/平台猜宿主；wf 的宿主是 dsh（其他宿主配置只作提示）。
     _host_id = "dsh"
     guards = _enable_guards(ctx, {"provider": "wf",
@@ -1272,12 +1276,11 @@ def cmd_enable(ctx, args):
                                   "source": "stateless"})
     _warnings = list(guards.get("warnings") or [])
     _trellis = guards.get("trellis") or {}
-    activation = {"enabled": True, "start_source": "doctor", "enabled_at": records.now_str()}
     _next = "enable 仅作诊断；写命令带 `--task <id>`，不需要启用"
     if (_trellis.get("trellis") or {}).get("present"):
         _next = ("先按 facts.doctor.checklist 盘点并吸收 spec/研究记录/经验，"
                  "再完成 Trellis 迁移与卸载；业务命令会被阻断")
-    facts = {"enabled": True, "activation": activation, "doctor": _trellis,
+    facts = {"doctor": _trellis,
              "trellis": _trellis.get("trellis"),
              "migration": _trellis.get("migration"),
              "platforms": guards.get("platforms"), "session_key": None, "binding": None,
@@ -1349,50 +1352,6 @@ def _eligible_run_bind(ctx, run_id):
     if run.get("terminal") is not None:
         raise CliError("WF_BINDING_MISMATCH", {"reason": "run already terminal", "run": run_id})
     return {"kind": "run", "id": run_id}
-
-
-def last_object_hint(root):
-    """读 `.wf/.runtime/last-object.json`（`bind` 写的"最近对象"提示）。
-
-    它是**提示不是判定**：`status`/`ready` 回显它，帮人多会话时确认"上次看到的是哪个对象"；
-    写命令仍要求显式 `--task`/`--run`，不从这里补默认对象。
-    """
-    try:
-        data = records.load_json(join(root, ".wf/.runtime/last-object.json"), None)
-    except records.RecordInvalid:
-        return None
-    if not isinstance(data, dict) or not data.get("id"):
-        return None
-    return data
-
-
-def cmd_bind(ctx, args, kind="task"):
-    """记"最近对象"提示（`status`/`ready` 会回显它）；**不参与任何判定**，也不补默认对象。"""
-    _check_layout(ctx.root)
-    if kind == "task" and args.value("--run"):
-        kind = "run"
-    target = args.value("--task") or args.value("--run")
-    if not target:
-        raise CliError("WF_USAGE_INVALID", {"reason": "bind requires --task <id> or --run <id>"})
-    from . import runs as runs_mod
-    from . import tasks as tasks_mod
-    if kind == "task":
-        record = tasks_mod.load_task(ctx.root, target)
-    else:
-        record = runs_mod.load_run(ctx.root, target)
-    if not isinstance(record, dict):
-        raise CliError("WF_TARGET_MISSING", {"reason": f"{kind} not found", kind: target})
-    hint = {"kind": kind, "id": target, "at": records.now_str(), "authoritative": False}
-    path = join(ctx.root, ".wf/.runtime/last-object.json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    records.write_json(path, hint)
-    binding = {"schema_version": 1, "id": f"{kind}:{target}", "object": {"kind": kind, "id": target},
-               "instance_id": None, "hint": True, "updated_at": hint["at"]}
-    return ok(
-        facts={"binding": binding, "hint": hint, "inherited_wip": _inherited_wip(ctx, kind, target)},
-        position=codes.position(scope=kind, task_id=target),
-        next_="已记为「最近对象」提示（status/ready 会回显）；写命令仍带 `--task <id>`",
-    )
 
 
 def retained_wip(task):
@@ -1603,9 +1562,24 @@ def resolve_input_path(path):
     """
     if not path or os.path.isabs(path):
         return path
+    root = _ACTIVE_ROOT or os.environ.get("WF_PROJECT_ROOT")
+    # 裸文件名先任务目录、再 cwd：与 `--out` 的落点同一规则，避免“写进任务目录、
+    # 读却按 cwd”这类一跑就空的摩擦。带目录的相对路径仍按 cwd/`.wf/` 规则。
+    if (os.path.normpath(path).split(os.sep)[0] != ".wf"
+            and os.sep not in path and "/" not in path):
+        task_id = _ACTIVE_TASK_ID
+        if task_id and root:
+            try:
+                from . import tasks as tasks_mod
+                directory = tasks_mod.task_dir(root, task_id)
+                candidate = os.path.join(directory, path) if directory else None
+                if candidate and os.path.exists(candidate):
+                    return candidate
+            except Exception:
+                pass
+        return path
     if os.path.normpath(path).split(os.sep)[0] != ".wf":
         return path
-    root = _ACTIVE_ROOT or os.environ.get("WF_PROJECT_ROOT")
     if not root:
         return path
     candidate = os.path.join(root, path)
@@ -1712,9 +1686,9 @@ def _decisions_from_draft(path, quote, task_id=None, source=None):
         raise CliError("WF_RECORD_INVALID", {
             "reason": f"draft file not found: {path}",
             "path": path,
-            "hint": "按 `--draft --out` 回显的 facts.path 取草稿确切落点；`--out` 的相对路径以 `.wf/` "
-                    "开头的落在项目根、其余落在任务目录，而 `--from-draft` 按进程 CWD 解析——"
-                    "对不上时把同一个绝对路径交给两端"})
+            "hint": "按 `--draft --out` 回显的 facts.path 取草稿确切落点；`--out` 的裸文件名落任务目录、"
+                    "带目录的相对路径按 cwd（`.wf/` 前缀按项目根）；`--from-draft` 在任务上下文同样"
+                    "裸文件名先任务目录、再 cwd，带目录按 cwd——对不上时把同一个绝对路径交给两端"})
     try:
         data = records.load_json(path)
     except records.RecordInvalid as exc:
@@ -2124,19 +2098,15 @@ def cmd_ready(ctx, args):
     # 没有 ready 候选时的下一步必须**可执行**（2026-12-08 盲审 P3：此前一律回"用 task-new
     # 建新对象"，在"有对象但都在等批准/等自己推进"时会把 AI 送去建重复对象）。
     # 多候选时**不替调用者挑一个**（设计稿 §1.3：读命令列出事实、不选对象）：
-    # 只有唯一在途任务时才能点名；多个时只给候选清单。有 `last_object` 提示时优先提它。
+    # 只有唯一在途任务时才能点名；多个时只给候选清单（读命令不替调用者挑对象）。
     _in_progress = [(item.get("id"), item.get("phase")) for item in entries
                     if item.get("status") == "in_progress"]
-    _last_hint = last_object_hint(ctx.root) or {}
-    if _last_hint.get("kind") == "task" and any(item[0] == _last_hint.get("id") for item in _in_progress):
-        _in_progress = [item for item in _in_progress if item[0] == _last_hint["id"]] + [
-            item for item in _in_progress if item[0] != _last_hint["id"]]
     suggested_phase = _in_progress[0] if len(_in_progress) == 1 else None
     suggested_approval = next((item.get("id") for item in entries
                                if item.get("status") == "not_started"
                                or (item.get("status") == "in_progress"
                                    and item.get("phase") == "plan")), None)
-    facts = {"tasks": entries, "suggested": suggested, "last_object": last_object_hint(ctx.root),
+    facts = {"tasks": entries, "suggested": suggested,
              "run_candidates": run_candidates, "suggested_run": suggested_run,
              "runs": groups}
     warnings = []
@@ -2161,7 +2131,7 @@ def _files_arg_entries(files_arg):
     return [item.strip() for item in re.split(r"[,;\n]+", files_arg or "") if item.strip()]
 
 
-def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
+def _cmd_spec_batch(ctx, args, files_arg, spec_mod):
     """多文件读取：按 `spec_output_codepoints` 一次加载的总量走降级阶梯（设计稿 §6.2）。"""
     from .paths import normalize
 
@@ -2194,7 +2164,6 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
     except OSError as exc:
         raise CliError("WF_PATH_INVALID", {"reason": f"unreadable: {exc}"})
     entries, warnings = [], []
-    reads = []
     for item, meta in zip(batch["files"], metadatas):
         entry = {"path": item["path"], "codepoints": item["codepoints"],
                  "complete": item["complete"], "over_budget": item["over_budget"],
@@ -2209,41 +2178,19 @@ def _cmd_spec_batch(ctx, args, files_arg, key, spec_mod):
             entry["reminder"] = item["reminder"]
             warnings.append({"path": item["path"], "note": "预算降级：短提醒，未完整读取",
                              "codepoints": item["codepoints"], "budget": budget})
-        if key:
-            # 截断条目也入册（complete=false，机制稿 §8.3「不把提醒/摘要标为 complete」）：
-            # 「正文被预算截断」是设计稿 §6.2 的门禁事实，不记下来就退化成"没读"（unread
-            # 事实、不阻断），Check 无从核起。截断条目的 codepoints 记实际交付的提醒长度。
-            reads.append({"path": item["path"], "digest": item["digest"],
-                          "complete": item["complete"],
-                          "codepoints": item["codepoints"] if item["complete"]
-                          else len(item["reminder"]),
-                          "budget": budget})
         if meta["problems"]:
             warnings.append({"path": item["path"], "note": "metadata not parseable",
                              "problems": meta["problems"]})
         entries.append(entry)
-    # 一次读改写落盘整批回执：写失败如实回执（不因带 key 就报 written），并提示重读自愈。
-    sidecar = (spec_mod.record_reads(ctx.root, key, reads)
-               if key else {"written": False, "reason": "no task key"})
-    receipt = "written" if sidecar.get("written") else "not_recorded"
-    if key and not sidecar.get("written"):
-        warnings.append({"note": "读取回执未写入", "reason": sidecar.get("reason"),
-                         "effect": "开工/Check 按未读处理；重跑一次本命令即恢复"})
-    next_text = "按正文执行；Check 期会核对读取记录与版本"
+    next_text = "按正文执行；Check 期会按策展清单与 spec 哈希核对版本"
     if batch["truncated"]:
-        next_text = ("预算已满：其余文件只有索引/短提醒（已按未完整读取留痕）；依赖前用 "
-                     "`spec --file <path>` 逐个读全，或缩小本次策展范围")
-    if key and not sidecar.get("written"):
-        next_text += "；读取回执写入失败（见 warnings）：重跑一次本命令即恢复，否则开工/Check 按未读处理"
-    if not key:
-        next_text += "；本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑"
+        next_text = ("预算已满：其余文件只有索引/短提醒；依赖前用 `spec --file <path>` "
+                     "逐个读全，或缩小本次策展范围")
     payload = ok(
         facts={"files": entries, "budget": budget,
                "total_codepoints": batch["total_codepoints"],
                "over_budget": batch["over_budget"],
-               "truncated": batch["truncated"], "loaded": batch["loaded"],
-               "sidecar": sidecar,
-               "receipt": receipt},
+               "truncated": batch["truncated"], "loaded": batch["loaded"]},
         position=codes.position(scope="session"),
         next_=next_text,
         warnings=warnings,
@@ -2278,8 +2225,7 @@ def cmd_spec(ctx, args):
         raise CliError("WF_USAGE_INVALID",
                        {"reason": "spec requires --file <RepoPath>, --files <a,b,...> or --files-from <清单文件>",
                         "exits": ["路径含空格/逗号时把逐行路径写进清单文件，用 --files-from 传入"]})
-    # 只读读取不要求会话身份：没有 `--task`/信封时仍应返回正文（回执只在有 key 时记）。
-    key = ctx.key(required=False)
+    # 只读读取不要求会话身份：没有 `--task`/信封时仍应返回正文。
     from . import spec as spec_mod
     if files_from:
         list_path = files_from if os.path.isabs(files_from) else join(ctx.root, files_from)
@@ -2299,7 +2245,7 @@ def cmd_spec(ctx, args):
             raise CliError("WF_USAGE_INVALID", {
                 "reason": "spec --matched requires an explicit --task <id>",
                 "exits": ["`wf status` 列活动任务，取 id 后带 `--task <id> --matched` 重跑",
-                          "只为读正文、不记读取回执时用 `spec --file <路径>`（不需要 --task）"],
+                          "只为读正文时用 `spec --file <路径>`（不需要 --task）"],
             })
         paths = tasks_mod.approved_touch_paths(task) or []
         matched, unparsed = spec_mod.match(ctx.root, paths)
@@ -2307,10 +2253,12 @@ def cmd_spec(ctx, args):
         # 触碰面（方向反了——规则与任务是通过规则声明的 `paths` 关联的），于是元数据坏掉的
         # 规则被静默丢掉、`--matched` 报"本任务无相关规则"，规则就此不参与策展/覆盖/读取。
         # 现在：全部列为 facts.unparsed 并提示先修；不阻断已匹配规则的正文输出（那些是另一批文件）。
-        if unparsed:
+        blocking_unparsed = [item for item in unparsed
+                             if item.get("kind") == "metadata" and item.get("matches")]
+        if blocking_unparsed:
             raise CliError("WF_SPEC_INCOMPLETE", {
-                "reason": "有 spec 条目元数据不可解析：无法判断它们是否命中本任务",
-                "unparsed": unparsed,
+                "reason": "有 spec 条目元数据不可解析，或路径错误命中本任务：无法判断/读取它们",
+                "unparsed": blocking_unparsed,
                 "matched": matched,
                 "exits": ["按 `.wf/templates/spec/rule.md` 修好这些文件的 frontmatter 后重跑 `spec --matched`",
                           "`author` 只接受 `human|ai`（不是 `human:<来源>`）；`verified_at` 用 ISO 时间"],
@@ -2320,23 +2268,27 @@ def cmd_spec(ctx, args):
             # 不记 `none`、不阻断；具体路径全部无命中才是"无相关规则"（可 `task-curate --none`）。
             wildcard_only = bool(paths) and all(any(ch in str(item) for ch in "*?[") for item in paths)
             if wildcard_only:
-                return ok(facts={"matched": [], "unparsed": [], "deferred": "wildcard",
+                return ok(facts={"matched": [], "unparsed": unparsed, "deferred": "wildcard",
                                  "task": task_id, "touch_paths": paths},
                           next_="通配触碰面暂无可核规则：按实际交付路径在 Check 时判定；"
                                 "现在不需要 `task-curate --none`")
             # 无通配段且无命中 = "本任务没有相关规则"：开工入口会自动记 `curation_declared_none`
             # （2026-11-30 人裁 A），这里不阻断、也不要求先跑 `task-curate --none`
             # （2026-12-08 盲走：此前 `spec --matched` 与速查表/开工口径三处不一致）。
-            return ok(facts={"matched": [], "unparsed": [], "deferred": "no-match",
+            return ok(facts={"matched": [], "unparsed": unparsed, "deferred": "no-match",
                              "task": task_id, "touch_paths": paths,
                              "note": "触碰面无通配段且无命中：开工/Check 会按同一判据自动登记 none，"
                                      "不需要额外的 task-curate --none"},
                       next_="直接开工；需要自证无相关规则时再 `task-curate --none --purpose <依据>`")
         # `spec.match` 返回的是规则对象（含 metadata/排序键），批量读取只接受路径字符串。
-        # unparsed 非空已在上面对所有条目直接拒绝，这里不再有"无关不可解析"的分支。
-        return _cmd_spec_batch(ctx, args, [item["path"] for item in matched], key, spec_mod)
+        # 无关条目的路径错误只作 facts.unparsed 回显，不阻断本任务。
+        payload = _cmd_spec_batch(ctx, args, [item["path"] for item in matched], spec_mod)
+        if unparsed:
+            payload.setdefault("facts", {})["unparsed"] = unparsed
+            payload["next"] = (payload.get("next") or "") + "；另有无关 spec 路径错误见 facts.unparsed"
+        return payload
     if files_arg:
-        return _cmd_spec_batch(ctx, args, files_arg, key, spec_mod)
+        return _cmd_spec_batch(ctx, args, files_arg, spec_mod)
 
     try:
         from .paths import normalize
@@ -2363,23 +2315,12 @@ def cmd_spec(ctx, args):
         loaded = spec_mod.load_one_with_budget(ctx.root, relative, budget)
     except OSError as exc:
         raise CliError("WF_PATH_INVALID", {"reason": f"unreadable: {exc}", "path": relative})
-    sidecar = (spec_mod.record_read(
-        ctx.root, key, relative,
-        complete=True,
-        deliver_codepoints=loaded["codepoints"],
-        budget=budget,
-        digest=loaded["digest"],
-    ) if key else {"written": False, "reason": "no task key"})
     warnings = []
     if loaded["over_budget"]:
         warnings.append({"path": relative, "note": "超预算完整读取", "codepoints": loaded["codepoints"],
                          "budget": budget})
     if loaded_meta["problems"]:
         warnings.append({"path": relative, "note": "metadata not parseable", "problems": loaded_meta["problems"]})
-    if key and not sidecar.get("written"):
-        # 回执写失败如实可见（设计稿 §6.2「写失败只降级可见并重读」），不因带 key 就报 written。
-        warnings.append({"note": "读取回执未写入", "reason": sidecar.get("reason"),
-                         "effect": "开工/Check 按未读处理；重跑一次本命令即恢复"})
     payload = ok(
         facts={
             "path": relative,
@@ -2388,17 +2329,10 @@ def cmd_spec(ctx, args):
             "budget": budget,
             "complete": True,
             "metadata": loaded_meta["metadata"],
-            # 正文两路都交付：读取留痕记「完整读取」就必须真的把正文交出去，
-            # 不能只给摘要却留下成功读取事实（设计稿 §6.2 读取留痕）
             "content": loaded["text"],
-            "sidecar": sidecar,
-            "receipt": "written" if sidecar.get("written") else "not_recorded",
         },
         position=codes.position(scope="session"),
-        next_=("按正文执行；Check 期会核对读取记录与版本" if sidecar.get("written") else
-               ("读取回执写入失败（见 warnings）：重跑一次本命令即恢复；不恢复则开工/Check 按未读处理"
-                if key else
-                "本次读取未计入任何任务：要计入本任务读取，带 `--task <id>` 重跑")),
+        next_="按正文执行；Check 期会按策展清单与 spec 哈希核对版本",
         warnings=warnings,
     )
     if not ctx.json_output:
@@ -2725,7 +2659,7 @@ COMMAND_HELP = {
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
         "purpose": "按批准验证实际执行并写 check 结果（复杂任务要双轴内部审查文件；轻量任务可内联一句或省略）",
-        "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--review-notes": "双轴内部审查结论 JSON（**复杂任务必填**：复杂/行为变更的双轴仍是固定步骤；结论在调用前写好——Check 会按批准定义重跑验证，先拿到本轮证据再写结论；放在当前任务目录内——用 `wf.py status` 回显的 directory（形如 `<id>-<slug>`），如 .wf/tasks/<id>-<slug>/notes.json；相对路径先按任务目录解析、找不到再按进程 CWD，任务目录内的 `notes.json` 可直接写；放错目录会被当成外来改动）。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
+        "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--review-notes": "双轴内部审查结论 JSON（**复杂任务必填**：复杂/行为变更的双轴仍是固定步骤；结论在调用前写好——Check 会按批准定义重跑验证，先拿到本轮证据再写结论）。路径：绝对路径；裸文件名先任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。跨目录时用 `--review-notes-draft --out` 回显的绝对路径。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--self-review": "轻量任务的内部双轴自评（可选；与 `--review-notes` 互斥，复杂任务不接受）：一句结论同时作为两轴 pass 的依据并绑定本次 Check 锚点；不写则记 `not_required` 事实，不再阻断 Check",
                  "--accept": "直接给一条人工/直接验收结论：验收项 id（与 --decision 互斥）",
                  "--source": "与 --accept 同用：人身份 human:<来源>（必填）",
@@ -2743,15 +2677,13 @@ COMMAND_HELP = {
                  "--reuse": "已有成果复用声明文件 {paths, reason, by}：路径须在批准触碰面内且当前存在；"
                             "记录摘要后由 work-satisfied 核，Check 仍按验收/验证逐条核",
                  "--out": "与 --review-notes-draft / --decision-draft 同用：把骨架写到该路径"
-                          "（相对路径按任务目录解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（不核绑定：绑定不是写权限））；"
+                          "（裸文件名按任务目录；带目录的相对路径按 cwd；`.wf/` 前缀按项目根；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（不核绑定：绑定不是写权限））；"
                           "默认不覆盖已有文件。不给则只打印。写的是输入骨架，不产生判定字段",
                  "--force": "与 --out 同用：覆盖已存在的草稿目标（默认拒绝，避免把已填结论改回 TODO）",
                  "--decision-draft": "只读生成决定骨架：人工验证/直接验收项预填 plan_version/object_digest 与 content_digest（分项按 content_paths 取；与 --workspace-exclusion 同用，摘要按排除后的分类）；"
                                      "触及批准面的外部提交也给出 `commit`/`diff_digest` 与提交后通过的验证候选（`v:<id>`）。"
                                      "不落盘、不要求写权；与 --review-notes-draft 互斥",
-                 "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。**调试裁定**"
-                               "（`subject=debug-ruling-<verification>-<multiple>`）也要 `object_digest`"
-                               "（取 `status --json` 的 `facts.task.plan_version`；先跑 `--decision-draft` 可拿到预填值）。"
+                 "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。"
                                "**外部提交影响核对**：条目带 `choice=已核对无影响`、"
                                "`commit`（全长）、`diff_digest`（`sha256(git show --format= --no-color --patch --no-ext-diff --no-textconv --root <commit>)`）、"
                                "`evidence_refs:[\"v:<id>\"]`（该运行须在提交之后、当前内容上通过）、当前 `plan_version`；`source` 可为 `ai:<来源>`（证据成立即生效）或 `human:<来源>`（人签）。"
@@ -2764,10 +2696,8 @@ COMMAND_HELP = {
                                "`content_digest` = `status --json` 的 `facts.delivery.content_digest`——该项声明了 `content_paths` 时改取 `facts.delivery.item_content_digests[该项id]`（分项摘要：其他路径的修复不影响本项结论，未声明项仍取全任务摘要）"
                                "（人看到的交付内容变了，旧结论不沿用；缺 `content_digest`：manual 项 `not_run`、直接验收 `pending`）。"
                                "重复调试声明另有结构化形态（推荐）：决定条目带 `debug_declaration` 对象（{verification_id, counted, evidence_refs[], dedupe_refs[{check_id, verification_id}]}），与 subject 字符串 `debug-declaration:<vid>:count=…` 同判据校验。"
-                               "除人工验收外还承载重复调试两处落账——"
-                               "声明 subject `debug-declaration:<verification_id>:count=<n>[:dedupe=<check_id>/<vid>,…][:evidence=<ref>,…]`、"
-                               "裁定 subject `debug-ruling-<verification_id>-<multiple>`（choice=同一问题/不同问题，主会话按根因裁定，依据与证据入 reason；"
-                               "未跨阈值倍数前无需裁定）",
+                               "另承载重复调试声明：subject `debug-declaration:<verification_id>:count=<n>[:dedupe=<check_id>/<vid>,…][:evidence=<ref>,…]`。"
+                               "debug-ruling 裁定已退役，不再接受。",
                  "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）",
                  "--run-verification": "只跑一条已批准验证并记一次运行（不产生 Check 结论、不动 check/锚点；供 TDD 红证据/取证），"
                                        "与 --decision/--review-notes/--workspace-exclusion 互斥。运行带内容/会话/锚点事实；"
@@ -2799,8 +2729,7 @@ COMMAND_HELP = {
                                              "object_digest": "规划批准的对象摘要",
                                              "plan_version": "status --json 的 facts.task.plan_version（归一后的值）",
                                              "content_digest": "status --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"},
-                       "debug-declaration": "subject 形状见 --decision args",
-                       "debug-ruling": "subject 形状见 --decision args"}},
+                       "debug-declaration": "subject 形状见 --decision args"}},
         # 示例路径按进程 CWD（项目根）解析，结论文件按本命令的指引放在任务目录内——
         # 裸 `notes.json` 照抄必然读不到（2026-11-27 独立审查）：示例写成任务目录内的路径形状，
         # 确切路径以 `--review-notes-draft` 回显为准。
@@ -2925,7 +2854,7 @@ COMMAND_HELP = {
                                                                          " [{task_id, path, released}]；活动任务仍引用目标时"
                                                                          "被拦并给先解除/推迟/替代出口"}},
                     "example": "wf.py spec-update --task \"<id>\" --changes \"changes.json\" --json"},
-    "review-launch": {"purpose": "发起一轮审查（默认要两份；实施 CLI 显式声明，缺省复用上一轮）",
+    "review-launch": {"purpose": "发起一轮审查（默认 1 份；要两份在 launch-request 写 reviewers=2；实施 CLI 显式声明，缺省复用上一轮）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
                                "--implementation-cli": "本次实施所用 CLI（写入 launch 记录，并与审查署名一起进 advisory；缺省复用同一任务上一轮的值，facts.implementation_cli_source 标 declared/reused）。与槽位/报告署名相同不拒绝，只提示",
                                "--export-ok": "可选：人已同意本轮材料外发（需 --quote/--source）",
@@ -3110,7 +3039,7 @@ COMMAND_HELP = {
                         "--deep": "可选：迁移收尾的深度确认（遍历平台目录与宿主配置）；日常 status 用轻量结果"},
                "example": "wf.py status --json"},
     "gate": {"purpose": "按 due 时点只读核对 required 步骤（不写任何记录）",
-             "args": {"--due": "必填：before_execute | before_check | before_archive | after_archive",
+             "args": {"--due": "可选：before_execute | before_check | before_archive | after_archive（缺省 before_archive）",
                       "--task": "可选：显式任务（S1 起不再依赖绑定）",
                       "--run": "可选：显式实例"},
              "example": "wf.py gate --due \"before_archive\" --json"},
@@ -3119,16 +3048,13 @@ COMMAND_HELP = {
                       "--files": "多文件：逗号/分号/换行分隔的项目相对路径（**不接受空格分词**，路径含这些字符时用清单文件）；按 spec_output_codepoints "
                                  "对一次加载的总量走降级阶梯（先减本批，余下给索引/短提醒）",
                       "--files-from": "多文件清单：一行一个项目相对路径（路径含空格/逗号时用这个）",
-                      "--matched": "按当前任务批准触碰面匹配全部规则并一次读全（逐文件留痕）",
-                      "--task": "任务 id：读取留痕按任务归属。`--matched` 必填；`--file/--files/--files-from` 不带它时只返回正文、`facts.receipt=not_recorded`（不计入本任务读取）"},
+                      "--matched": "按当前任务批准触碰面匹配全部规则并一次返回命中正文（不写回执）",
+                      "--task": "任务 id：`--matched` 必填；`--file/--files/--files-from` 只读正文，不写回执、不依赖它"},
              "inputs": {"--files": {"paths": "项目相对路径列表（逗号/分号/换行分隔；不接受空格分词）",
                                     "budget": "取项目配置 spec_output_codepoints（正整数）",
                                     "truncated": "未完整装载的路径；依赖前须逐个 --file 读全",
                                     "single_over": "单个文件超预算时整文件完整输出并标注"}},
              "example": "wf.py spec --files \".wf/spec/index.md,.wf/spec/guides/x.md\""},
-    "bind": {"purpose": "把本会话绑定到既有对象（不新建）",
-             "args": {"--task": "二选一：任务 id", "--run": "二选一：实例 id" },
-             "example": "wf.py bind --task \"2026-xxxx\" --json"},
     "dep": {"purpose": "任务依赖边维护（建边/删边校验）",
             "args": {"add|rm": "子命令（位置参数）", "--task": "任务 id（必填；不再从绑定补默认）",
                      "--prereq": "必填：前置任务 id",
@@ -3286,10 +3212,10 @@ COMMAND_HELP = {
     "task-retrospect": {"purpose": "复盘结论留痕（覆盖触发事实集合）",
                         "args": {"--task": "任务 id（必填；不再从绑定补默认）",
                                  "--evidence": "必填：复盘证据文件（conclusion 记入复盘；refs 必须覆盖门禁回显的全部 uncovered_triggers——"
-                                                "每条 {kind, ref}，ref 原样使用触发事实的 ref 值（如 debug-ruling-v2-1），"
+                                                "每条 {kind, ref}，ref 原样使用触发事实的 ref 值（如 review_fail/round-1），"
                                                 "缺 refs 或未覆盖时归档前门禁持续报 WF_SEMANTIC_DECISION uncovered_triggers）"},
                         "inputs": {"--evidence": {"conclusion": "复盘结论（必填，字符串）",
-                                                  "refs": "触发事实覆盖清单（门禁要求必填）：[{kind: 'debug_repeat', ref: 'debug-ruling-v2-1'}]——"
+                                                  "refs": "触发事实覆盖清单（门禁要求必填）：[{kind: 'review_fail', ref: 'round-1'}]——"
                                                           "取 status --short / gate 回显的 uncovered_triggers 逐条转写"}},
                         "example": "wf.py task-retrospect --task \"2026-xxxx\" --evidence \"r.json\" --json"},
     "review-accept-unknown": {"purpose": "不可核实证据（unverifiable）的人裁放行/撤销（批次全有或全无；码级留痕）",
@@ -4038,7 +3964,6 @@ COMMANDS = {
     "inspect": cmd_inspect,
     "version": cmd_version,
     "enable": cmd_enable,
-    "bind": cmd_bind,
     "stop": cmd_stop,
     "confirm-executor": cmd_confirm_executor,
     "task-new": _task_command("cmd_task_new"),
@@ -4085,29 +4010,9 @@ COMMANDS = {
 # 写命令**默认要求 activation**，只此清单显式豁免。豁免面小且稳定（只读查询 + 引导层入口 +
 # 材料暂存），新增命令默认进入需启用集合，不再依赖逐轮补登记。
 # 豁免语义：help/version/confirm-executor 为引导层入口（配置不可用时也须可达，便于诊断）；
-# status/ready/inspect/lint/gate/project/review-status/spec 为只读查询（spec 的读取留痕
-# 落 .wf/.runtime/，gitignore 运行态，不触碰工作区分类）；review-context 只写项目树外的
+# status/ready/inspect/lint/gate/project/review-status/spec 为只读查询（spec 只读正文，
+# 不写运行态回执，不触碰工作区分类）；review-context 只写项目树外的
 # 审查材料暂存（材料身份由 review-launch/decide 核验，不触碰项目记录）。
-ACTIVATION_EXEMPT = frozenset({
-    "help", "version", "confirm-executor",
-    # enable 是启用登记通道本身（§1.3 唯一登记入口，allow_concurrent 路径）——不能要求已启用。
-    "enable",
-    "status", "ready", "inspect", "lint", "gate", "project", "review-status", "spec",
-    "review-context",
-})
-
-
-def _needs_activation(command, argv):
-    """**已退役**（2026-12-08）：不再有命令需要"先启用"。
-
-    历史：2026-12-01 曾把按命令枚举的白名单反转为"默认拦截、豁免显式登记"，理由是新增写命令
-    会漏；但自动身份模式删除后 activation 不再可能被机器证明，这道门只会把命令挡在
-    `WF_NOT_ENABLED` 上（2026-12-08 盲审 P2：同一份"显式对象"语义被拆成两张枚举）。
-    现在命令前置只有一条：需要对象就用 `--task/--run` 显式给。
-    """
-    return False
-
-
 
 # ---- 命令用法注册表（2026-11-21 五轮审查 P0-2/P0-3）----
 # 唯一口径：flags 来自各 handler 实际消费（args.value/flag 静态提取），subs 来自 dispatch 分支。
@@ -4120,7 +4025,6 @@ COMMAND_FLAGS = {
     "authorize": {"--task", "--file", "--draft", "--out", "--force"},
     "baseline-apply": {"--task", "--files", "--files-from", "--decision", "--proposal", "--preview",
                        "--out", "--force"},
-    "bind": {"--task", "--run"},
     "confirm-executor": {"--scope"},
     "definition": {"--id", "--authorization", "--authorization-draft", "--end", "--disposition",
                    "--out", "--force"},
@@ -4208,7 +4112,6 @@ COMMAND_BOOL_FLAGS = {
     "review-decide": {"--register-only", "--form-tolerant", "--strict-form", "--force"},
     "review-launch": {"--preview", "--export-ok"},
     "review-import": {"--restore"},
-    "bind": {},
     "definition": {"--authorization-draft", "--end", "--force"},
     "run": {"--preview", "--draft", "--creation-draft", "--authorization-draft", "--force"},
     "status": {"--short", "--deep"},
@@ -4462,6 +4365,9 @@ def resolve_identity_quietly(ctx):
 
 
 def dispatch(ctx, argv):
+    global _ACTIVE_TASK_ID
+    argv = _normalize_task_alias(ctx.root, argv)
+    _ACTIVE_TASK_ID = _argv_value(argv, "--task")
     # `--help` / `-h` 是第一次接触入口的通用写法：此前落进 "unknown subcommand"
     # （dogfood 会话 4 实录），AI 要先吃一次失败再改用 `wf.py help`。别名到同一命令，
     # 不新增输出面；带命令名时仍可 `--help <命令>`。
@@ -4484,8 +4390,6 @@ def dispatch(ctx, argv):
         )
     require_explicit_task(command, argv)
     validate_usage(command, list(argv[1:]))
-    if _needs_activation(command, argv):
-        ctx.require_activation()
     ctx.args = Args(argv[1:])
     reject_draft_conflicts(command, ctx.args)
     payload = handler(ctx, ctx.args)
@@ -4495,6 +4399,41 @@ def dispatch(ctx, argv):
         # reviewer 的身份不需要被后续复用；不写缓存可避免与主会话互相覆盖
         remember_envelope(ctx.root, ctx._envelope, payload)
     return payload
+
+
+
+def _normalize_task_alias(root, argv):
+    """把精确的任务目录 basename 解析成记录 id；其他形态原样返回。"""
+    from . import records as records_mod
+    from . import tasks as tasks_mod
+
+    out = list(argv)
+    for index, token in enumerate(out):
+        prefix = None
+        value = None
+        if token == "--task" and index + 1 < len(out):
+            value = out[index + 1]
+            prefix = None
+        elif token.startswith("--task="):
+            value = token.split("=", 1)[1]
+            prefix = "--task="
+        if not value or os.path.isabs(value) or "/" in value or "\\" in value:
+            continue
+        try:
+            path = tasks_mod.task_dir(root, value)
+        except records_mod.RecordInvalid:
+            continue
+        if not path or os.path.basename(path) != value:
+            continue
+        try:
+            record = records_mod.load_json(os.path.join(path, "task.json"))
+        except records_mod.RecordInvalid:
+            continue
+        record_id = (record or {}).get("id") if isinstance(record, dict) else None
+        if record_id and record_id != value:
+            out[index + 1 if prefix is None else index] = (
+                f"{prefix}{record_id}" if prefix else record_id)
+    return out
 
 
 def _argv_value(argv, name):

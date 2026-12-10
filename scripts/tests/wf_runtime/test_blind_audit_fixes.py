@@ -128,10 +128,11 @@ class SpecStalenessTest(unittest.TestCase):
         with patch.object(check, "object_paths", return_value=["src/a.py"]):
             return check._spec_coverage(self.ctx, task, list(decisions))
 
-    def test_uncurated_hit_is_blocking(self):
+    def test_uncurated_hit_is_auto_curated(self):
         task = dict(self.task, curation=[])
         coverage = self._coverage(task)
-        self.assertEqual(coverage["missing_curation"], [self.RULE])
+        self.assertEqual(coverage["missing_curation"], [])
+        self.assertEqual(coverage["auto_curated"], [self.RULE])
         self.assertEqual(coverage["stale_curated"], [])
 
     def test_curated_stale_is_fact_not_blocker(self):

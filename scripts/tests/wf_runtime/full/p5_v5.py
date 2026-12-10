@@ -101,30 +101,16 @@ decision(wfdrive.temp("v5_archive.json"), [{"source": "human (sess-E)", "at": at
                                    "object_digest": digest, "choice": "commit", "reason": "授权提交"}])
 wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], inputs)
 
+# debug-ruling 已退役：写入不再产生裁定义务，也不再触发复盘。
 decision(wfdrive.temp("v5_ruling1.json"), [{"source": "human (sess-E)", "at": at, "subject": "debug-ruling-v1-1",
                                    "object_digest": digest, "choice": "同一问题",
                                    "reason": "同一断言重复失败，属同一问题"}])
 rc, payload, _ = wf(["task-check", "--task", task_id, "--decision", wfdrive.temp("v5_ruling1.json"),
                      "--review-notes", wfdrive.temp("v5_notes_pass.json"), "--json"], inputs)
-rec("裁定「同一问题」留痕", "pass 且写入 human_decisions",
+rec("debug-ruling 退役后只留事实", "pass 且不写 human_decisions",
     (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("v5_archive.json"), "--json"], inputs)
-facts = (payload or {}).get("facts", {})
-missing = facts.get("missing") or []
-rec("裁定后触发复盘要求", "blocked，缺 task.retrospective-done",
-    f"{(payload or {}).get('code')} missing={[m.get('id') for m in missing]}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
-
-decision(wfdrive.temp("v5_retro.json"), [{"source": "human (sess-E)", "at": at, "subject": f"retro {task_id}",
-                                 "object_digest": digest, "choice": "record", "reason": "复盘完成"}])
-json.dump({"conclusion": "重复失败源于验收文件未创建；改为先建文件再检查",
-           "refs": [{"kind": "debug_repeat", "ref": "debug-ruling-v1-1"}]},
-          open(wfdrive.temp("v5_evidence.json"), "w"), ensure_ascii=False)
-rc, payload, _ = wf(["task-retrospect", "--task", task_id, "--evidence", wfdrive.temp("v5_evidence.json"),
-                     "--json"], inputs)
-rec("复盘记录覆盖触发集合", "pass", (payload or {}).get("code"), rc == 0)
-rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("v5_archive.json"), "--json"], inputs)
-rec("复盘后归档", "pass", f"{(payload or {}).get('code')}", rc == 0)
+rec("无复盘触发时归档", "pass", f"{(payload or {}).get('code')}", rc == 0)
 
 json.dump(results, open(wfdrive.temp("p5_v5_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results))

@@ -71,13 +71,13 @@ disable-model-invocation: false
 ## Check facts 里的两类提醒（不阻断）
 
 - **`verification_inputs.uncommitted`**：**已声明**验证输入里未提交的部分（`input_refs` 与观察证据，已排除记录目录与框架资产）；未声明的输入（导入模块、被忽略 fixture）不在覆盖面，空列表不证明交付提交可独立复现。验证在共享工作树执行，所以"Check 绿"不等于"交付提交能复现这个绿"。确实依赖它：把该路径纳入批准触碰面与提交授权（接手）；不依赖或不愿接手：在无它条件下重跑相关验证。归档草稿的 `verification_inputs.not_committed` 是同一集合扣除本次提交路径后的缺口，人在签字前能看到——不要用"这次绿过"替交付提交背书。
-- **`debug_repeat`**：同一验证项反复失败已越过诊断阈值（合并累计/阈值/倍数）。这是诊断提醒，不是归档前置（阈值配置不可用时降级为 `debug_repeat.unavailable` 事实，不阻断你推进）：根因是否相同、是否值得复盘由你按证据判断——判断为同一问题就 `task-retrospect`（或记一条 `debug-ruling` 让复盘成为必需）；判断为不同问题可不记，不要只为消掉提醒补记录。
+- **`debug_repeat`**：同一验证项历史失败次数达到诊断阈值（只报 `{verification_id, failures}`）。这是诊断提醒，不是归档前置（阈值配置不可用时降级为 `debug_repeat.unavailable` 事实，不阻断你推进）：根因是否相同、是否值得复盘由你按证据判断——需要时 `task-retrospect`；判断为不同问题可不记，不要只为消掉提醒补记录。
 
 ## 修复态先读什么（⑥）
 
 进入 finish、或收到 `fail` / `unavailable` / 报告损坏 / 换实施宿主的信号时，先读事实再动作：
 
-命令与对象：`status --short`（短视图：四条件 + exits + 确定阻断，旗标见 `wf help status`）；`gate --due <时点>` 是可选的时点核对（不带 `--due` 报 `WF_USAGE_INVALID`，`status --short` 已给四条件）
+命令与对象：`status --short`（短视图：四条件 + exits + 确定阻断，旗标见 `wf help status`）；`gate --due <时点>` 是可选的时点核对（缺省 `before_archive`；`status --short` 已给四条件）
 （到期时点为归档前，取值与旗标见 `wf help gate`）。
 
 - `repair_scope` 的四组事实与 `exits` 怎么读：见 `wf-repair-loop`。
@@ -176,13 +176,13 @@ disable-model-invocation: false
   （`--out <路径>` / `--main-review-draft <文件>`）；需要落盘时优先 `--out`，避免手抄摘要/路径。
   `--out` 默认不覆盖已有文件（防把已填结论改回 TODO），覆盖用 `--force`；`--force` 也只放开草稿目标，
   不能指向 `task.json`/PRD/三件套/`check-logs`。**决定草稿放 `.wf/.runtime/drafts/<task-id>/`**（按对象隔离，不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；
-  只有 `--review-notes` 放任务目录（Check 读取并在记录中绑定摘要）。
-  **路径解析**：以 `--out` 回显的 `facts.path` 为准；读入按 cwd（`--review-notes` 先任务目录）——
+  `--review-notes` 不再有任务目录隐式例外；用 `--review-notes-draft --out` 回显的绝对路径。
+  **路径解析**：以 `--out` 回显的 `facts.path` 为准；裸文件名先任务目录、带目录按 cwd（`.wf/` 前缀按项目根）——
   完整规则只在 `session-flow`「草稿/输入的路径解析」，跨目录时两端给同一个绝对路径。
 
 - **步骤动作结果/人判答复的条目要带当前 `plan_version`（或批准对象摘要 `object_digest`）**：任务已有规划时，两者都缺的决定不当作当前答复（Check 按未完成/未答复处理）——机制无法区分“旧文件没写版本”与“当前文件没写版本”，所以别省这个绑定。
 - 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定、以及外部提交的「已核对无影响」（附 `diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`）可由你直接记，证据不足或冲突才交人。
-- **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 仍按入口指引放任务目录。
+- **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 用 `--review-notes-draft --out` 回显的绝对路径。
 - 需要知道输入结构：`<python> <项目根>/.wf/bin/wf.py help <命令>`（有最小示例，不必读源码）。
 - "决定文件只能转录人的答复"**不覆盖诊断裁定与外部核对**：重复调试的「同一问题/不同问题」由你在授权内判（见
   `wf-diagnosing-bugs`）；外部提交的「已核对无影响」在附上述证据时同样由你判。`task-check` 的决定输入记录的是你的裁定/证据与依据，不是等人的签字；证据不足以
@@ -198,10 +198,10 @@ disable-model-invocation: false
 
 ## 工作习惯（唯一完整定义位）
 
-- **写命令一律带显式 `--task <id>`**：不同聊天各带各的 id，不共享默认指针；`status` 不带 `--task` 列活动任务。`bind`/旧 `session-bindings` 只作提示，不影响写入判定。
-- **同一对象可被多个聊天显式处理**；记录写由 `.wf-lock` 串行化。`bind --task <id>` 只更新 `.wf/.runtime/last-object` 提示，不是写许可。
+- **写命令一律带显式 `--task <id>`**：不同聊天各带各的 id，不共享默认指针；`status` 不带 `--task` 列活动任务。旧 `session-bindings` 只读为历史提示，不影响写入判定。
+- **同一对象可被多个聊天显式处理**；记录写由 `.wf-lock` 串行化。没有 `bind` 命令，对象由 `--task/--run` 显式给出。
 - **并行写同一项目**：各会话带各自的 `--task`；`touch_paths` 用精确文件路径，目录 glob 只用于独占目录/单会话。
-- **旧会话兼容**：先 `enable`/`bind` 的旧流程仍可用；旧 `activation`/身份文件只作历史事实，显式 `--task` 不受影响。
+- **旧会话兼容**：旧 `activation`/身份文件只作历史事实，显式 `--task` 不受影响；`enable` 只作 doctor。
 - **别人改了提醒配置不会让你的 Check 失效**：`debug_repeat_threshold`/`spec_verify_days` 只影响提醒与到期提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。提醒不可用时按 facts 报告，不要为此回 Plan。
 - 代次只作诊断投影，不需要填写（2026-12-05 起入口不再读取 `inputs.generation`）。
 

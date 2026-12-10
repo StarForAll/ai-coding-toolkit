@@ -19,7 +19,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import records, spec as spec_mod, tasks  # noqa: E402
+from wflib import cli, records, spec as spec_mod, tasks  # noqa: E402
 
 RULE = """---
 schema_version: 1
@@ -81,24 +81,22 @@ class MatchedCurationTest(unittest.TestCase):
         self.assertTrue(state["complete"], state)
 
 
-class IncompleteReadStillBlocksTest(unittest.TestCase):
-    def test_partial_read_is_reported(self):
+class DigestChangedStillBlocksTest(unittest.TestCase):
+    def test_curated_content_change_is_reported(self):
         with tempfile.TemporaryDirectory() as root:
             rules = Path(root) / ".wf/spec/rules"
             rules.mkdir(parents=True)
-            (rules / "a.md").write_text(RULE, encoding="utf-8")
+            rule = rules / "a.md"
+            rule.write_text(RULE, encoding="utf-8")
             ctx = _Ctx(root)
-            task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]}, "curation": []}
-            side = Path(root) / ".wf/.runtime/spec-reads/sess-spec.json"
-            side.parent.mkdir(parents=True)
-            side.write_text(json.dumps({"schema_version": 1, "specs": [{
-                "path": ".wf/spec/rules/a.md",
-                "digest": records.file_digest(str(rules / "a.md")),
-                "complete": False,
-            }]}), encoding="utf-8")
-            state = tasks.spec_read_state(ctx, task, extra_curated=[".wf/spec/rules/a.md"])
+            old_digest = records.file_digest(str(rule))
+            task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]},
+                    "curation": [{"path": ".wf/spec/rules/a.md", "digest": old_digest,
+                                  "purpose": "auto"}]}
+            rule.write_text(RULE.replace("规则正文", "规则正文（已改）"), encoding="utf-8")
+            state = tasks.spec_read_state(ctx, task)
             self.assertFalse(state["complete"])
-            self.assertEqual(state["missing"][0]["reason"], "incomplete read")
+            self.assertEqual(state["missing"][0]["reason"], "content changed since curation")
 
 
 if __name__ == "__main__":
@@ -138,23 +136,16 @@ class CheckAndPruneCurationTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _receipt(self, path):
-        side = self.root / ".wf/.runtime/spec-reads/sess-spec.json"
-        side.parent.mkdir(parents=True, exist_ok=True)
-        side.write_text(json.dumps({"schema_version": 1, "specs": [{
-            "path": path, "digest": records.file_digest(str(self.root / path)), "complete": True,
-        }]}), encoding="utf-8")
-
-    def test_read_rule_is_auto_curated_at_check(self):
+    def test_match_is_auto_curated_at_check_without_read_proof(self):
         from wflib import check
-        self._receipt(".wf/spec/rules/a.md")
         coverage = check._spec_coverage(self.ctx, dict(self.task), [])
         self.assertEqual(coverage["auto_curated"], [".wf/spec/rules/a.md"])
         self.assertEqual(coverage["missing_curation"], [])
 
-    def test_unread_rule_still_blocks(self):
+    def test_explicit_none_conflicts_with_actual_match(self):
         from wflib import check
-        coverage = check._spec_coverage(self.ctx, dict(self.task), [])
+        task = dict(self.task, curation_declared_none={"purpose": "人写：无相关规则"})
+        coverage = check._spec_coverage(self.ctx, task, [])
         self.assertEqual(coverage["auto_curated"], [])
         self.assertEqual(coverage["missing_curation"], [".wf/spec/rules/a.md"])
 
@@ -187,3 +178,242 @@ class CheckAndPruneCurationTest(unittest.TestCase):
         entries = tasks.curation_entries_for_paths(self.ctx, task, [".wf/spec/rules/a.md",
                                                                    ".wf/spec/index.md"])
         self.assertEqual(entries, [])
+
+
+class SubstantiveCurationDigestTest(unittest.TestCase):
+    RULE = '''---
+schema_version: 1
+paths: ["src/**"]
+status: "active"
+verified_at: "2026-01-01"
+author: "human"
+counterexample: "反例"
+check: "grep -n x"
+---
+
+# 规则
+'''
+
+    def test_formatting_only_change_does_not_block(self):
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            rule = rules / "a.md"
+            rule.write_text(self.RULE, encoding="utf-8")
+            ctx = _Ctx(root)
+            info = spec_mod.load_spec(root, ".wf/spec/rules/a.md")
+            entry = {"path": ".wf/spec/rules/a.md",
+                     "digest": records.file_digest(str(rule)),
+                     "substantive_digest": spec_mod.rule_digest(info["metadata"])}
+            rule.write_text(self.RULE.replace("# 规则", "#   规则   "), encoding="utf-8")
+            task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]},
+                    "curation": [entry]}
+            state = tasks.spec_read_state(ctx, task)
+            self.assertTrue(state["complete"], state)
+
+    def test_substantive_change_blocks(self):
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            rule = rules / "a.md"
+            rule.write_text(self.RULE, encoding="utf-8")
+            ctx = _Ctx(root)
+            info = spec_mod.load_spec(root, ".wf/spec/rules/a.md")
+            entry = {"path": ".wf/spec/rules/a.md",
+                     "digest": records.file_digest(str(rule)),
+                     "substantive_digest": spec_mod.rule_digest(info["metadata"])}
+            rule.write_text(self.RULE.replace('check: "grep -n x"', 'check: "grep -n y"'), encoding="utf-8")
+            task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]},
+                    "curation": [entry]}
+            state = tasks.spec_read_state(ctx, task)
+            self.assertFalse(state["complete"])
+            self.assertEqual(state["missing"][0]["reason"], "substantive rule changed since curation")
+
+
+class UnrelatedPathProblemTest(unittest.TestCase):
+    def _write(self, root, name, paths):
+        rules = Path(root) / ".wf/spec/rules"
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / name).write_text(
+            f'''---
+schema_version: 1
+paths: {json.dumps(paths)}
+status: "active"
+verified_at: "2026-01-01"
+author: "human"
+counterexample: "反例"
+---
+
+# 规则
+''', encoding="utf-8")
+
+    def test_unrelated_path_error_is_not_a_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, "other.md", ["other/**", "../bad/**"])
+            _matched, unparsed = spec_mod.match(root, ["src/a.py"])
+            path_items = [item for item in unparsed if item.get("kind") == "path"]
+            self.assertTrue(path_items)
+            self.assertFalse(path_items[0]["matches"])
+
+    def test_related_path_error_is_a_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, "src.md", ["src/**", "../bad/**"])
+            _matched, unparsed = spec_mod.match(root, ["src/a.py"])
+            path_items = [item for item in unparsed if item.get("kind") == "path"]
+            self.assertTrue(path_items)
+            self.assertTrue(path_items[0]["matches"])
+
+
+class UnrelatedMetadataProblemTest(unittest.TestCase):
+    def _write(self, root, name, paths, author="human"):
+        rules = Path(root) / ".wf/spec/rules"
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / name).write_text(
+            f'''---
+schema_version: 1
+paths: {json.dumps(paths)}
+status: "active"
+verified_at: "2026-01-01"
+author: "{author}"
+counterexample: "反例"
+---
+
+# 规则
+''', encoding="utf-8")
+
+    def test_unrelated_metadata_error_is_not_a_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, "other.md", ["other/**"], author="not-a-valid-author")
+            _matched, unparsed = spec_mod.match(root, ["src/a.py"])
+            metadata = [item for item in unparsed if item.get("kind") == "metadata"]
+            self.assertTrue(metadata)
+            self.assertFalse(metadata[0]["matches"])
+
+    def test_related_metadata_error_is_a_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, "src.md", ["src/**"], author="not-a-valid-author")
+            _matched, unparsed = spec_mod.match(root, ["src/a.py"])
+            metadata = [item for item in unparsed if item.get("kind") == "metadata"]
+            self.assertTrue(metadata)
+            self.assertTrue(metadata[0]["matches"])
+
+
+class MatchedBatchIgnoresUnrelatedMetadataTest(unittest.TestCase):
+    def test_valid_rule_is_read_even_if_unrelated_rule_metadata_is_bad(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            (rules / "src.md").write_text('''---
+schema_version: 1
+paths: ["src/**"]
+status: "active"
+verified_at: "2026-01-01"
+author: "human"
+counterexample: "反例"
+---
+
+# src
+''', encoding="utf-8")
+            (rules / "other.md").write_text('''---
+schema_version: 1
+paths: ["other/**"]
+status: "active"
+verified_at: "2026-01-01"
+author: "not-a-valid-author"
+counterexample: "反例"
+---
+
+# other
+''', encoding="utf-8")
+            task_dir = Path(root) / ".wf/tasks/t-1"
+            task_dir.mkdir(parents=True)
+            (task_dir / "task.json").write_text(json.dumps({
+                "id": "t-1", "title": "t", "status": "in_progress", "phase": "plan",
+                "plan": {"touch_paths": ["src/a.py"]}}), encoding="utf-8")
+            payload = cli.cmd_spec(SimpleNamespace(root=root, json_output=True), cli.Args(["--task", "t-1", "--matched"]))
+            self.assertEqual(payload.get("code"), "WF_OK")
+            paths = [item.get("path") for item in payload["facts"]["files"]]
+            self.assertIn(".wf/spec/rules/src.md", paths)
+            self.assertEqual([item.get("path") for item in payload["facts"]["unparsed"]],
+                             [".wf/spec/rules/other.md"])
+
+
+class SpecIncompleteExitTest(unittest.TestCase):
+    def test_default_exit_is_actionable(self):
+        from wflib import codes
+        text = codes.exit_of("WF_SPEC_INCOMPLETE")
+        self.assertIn("task-curate", text)
+        self.assertNotIn("分批读取全文", text)
+
+
+class MatchedBadRuleBlocksTest(unittest.TestCase):
+    def _write(self, root, author="human"):
+        rules = Path(root) / ".wf/spec/rules"
+        rules.mkdir(parents=True)
+        (rules / "src.md").write_text(
+            f'''---
+schema_version: 1
+paths: ["src/**"]
+status: "active"
+verified_at: "2026-01-01"
+author: "{author}"
+counterexample: "反例"
+---
+
+# src
+''', encoding="utf-8")
+
+    def test_matched_metadata_problem_enters_path_problems(self):
+        from types import SimpleNamespace
+        from wflib import check as check_mod
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, author="bad")
+            task = {"id": "t", "status": "in_progress", "phase": "execute",
+                    "entry_snapshot": {"touch_paths": ["src/a.py"]}, "curation": []}
+            with mock.patch.object(check_mod, "object_paths", return_value=["src/a.py"]):
+                coverage = check_mod._spec_coverage(SimpleNamespace(root=root), task, [])
+            self.assertEqual([item["path"] for item in coverage["path_problems"]],
+                             [".wf/spec/rules/src.md"])
+
+    def test_explicit_none_conflict_enters_missing_curation(self):
+        from types import SimpleNamespace
+        from wflib import check as check_mod
+        with tempfile.TemporaryDirectory() as root:
+            self._write(root, author="human")
+            task = {"id": "t", "status": "in_progress", "phase": "execute",
+                    "entry_snapshot": {"touch_paths": ["src/**"]}, "curation": [],
+                    "curation_declared_none": {"at": "2026-01-01", "purpose": "none"}}
+            with mock.patch.object(check_mod, "object_paths", return_value=["src/a.py"]):
+                coverage = check_mod._spec_coverage(SimpleNamespace(root=root), task, [])
+            self.assertEqual(coverage["missing_curation"], [".wf/spec/rules/src.md"])
+
+
+class MatchedBatchAcceptsBadPathEntryTest(unittest.TestCase):
+    def test_valid_rule_with_bad_sibling_path_still_reads(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            (rules / "src.md").write_text('''---
+schema_version: 1
+paths: ["src/**", "../bad/**"]
+status: "active"
+verified_at: "2026-01-01"
+author: "human"
+counterexample: "反例"
+---
+
+# src
+''', encoding="utf-8")
+            task_dir = Path(root) / ".wf/tasks/t-1"
+            task_dir.mkdir(parents=True)
+            (task_dir / "task.json").write_text(json.dumps({
+                "id": "t-1", "title": "t", "status": "in_progress", "phase": "plan",
+                "plan": {"touch_paths": ["src/a.py"]}}), encoding="utf-8")
+            payload = cli.cmd_spec(SimpleNamespace(root=root, json_output=True),
+                                   cli.Args(["--task", "t-1", "--matched"]))
+            self.assertEqual(payload.get("code"), "WF_OK")
+            self.assertIn(".wf/spec/rules/src.md",
+                          [item.get("path") for item in payload["facts"]["files"]])
+            self.assertTrue(payload["facts"].get("unparsed"))

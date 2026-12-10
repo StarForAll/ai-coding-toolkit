@@ -53,6 +53,7 @@ def check():
     request = os.path.join(root, "launch.json")
     json.dump({"export_decision": {"source": "human", "at": "2026-11-07T00:00:00.000000Z",
                                    "subject": ["授权外发"], "choice": "export"},
+               "reviewers": 2,
                "submitted_scope": {"diff": True, "requirement": True, "test_results": True}},
               open(request, "w", encoding="utf-8"), ensure_ascii=False)
     _auth = os.path.join(root, "export.json")
@@ -122,7 +123,7 @@ def check():
                                   "--main-review", main_path, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
-        problems.append(f"判定失败：{(payload or {}).get('code')}")
+        problems.append(f"判定失败：{(payload or {}).get('code')} {json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:600]}")
     else:
         clis = ((payload or {}).get("facts") or {}).get("reviewer_clis")
         if sorted(clis or []) != ["pi", "zcode"]:

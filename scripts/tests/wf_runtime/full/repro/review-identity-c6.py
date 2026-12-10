@@ -31,6 +31,7 @@ def launch(project, task_id, root, impl):
     request = os.path.join(root, "c6-launch.json")
     json.dump({"export_decision": {"source": "human", "at": "2026-11-08T00:00:00.000000Z",
                                    "subject": ["授权外发"], "choice": "export"},
+               "reviewers": 2,
                "submitted_scope": {"diff": True, "requirement": True, "test_results": True}},
               open(request, "w", encoding="utf-8"), ensure_ascii=False)
     _auth = os.path.join(root, "export.json")

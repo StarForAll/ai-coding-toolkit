@@ -330,8 +330,7 @@ def _debug_repeat_facts(ctx, task):
     from . import gates as gates_mod
 
     state = gates_mod.debug_pending_tolerant(task, ctx.debug_threshold)
-    facts = {"pending": state["pending"], "merged": state["merged"],
-             "malformed_rulings": state.get("malformed_rulings") or []}
+    facts = {"pending": state["pending"], "merged": state["merged"]}
     if state.get("unavailable"):
         facts["unavailable"] = state["unavailable"]
     else:
@@ -1750,7 +1749,7 @@ def _parse_review_notes(path):
     # 进程 CWD 解析不到、文件根本没被读到）被掩盖成格式问题，白跑一轮。
     if not os.path.exists(path):
         return None, {"reason": f"review notes file not found: {path}",
-                      "hint": "相对路径先按任务目录、再按进程 CWD 解析；两处都没有这份文件——"
+                      "hint": "裸文件名先按任务目录、再按 cwd；带目录的相对路径按 cwd；都没有这份文件——"
                               "按 `task-check --review-notes-draft --out` 回显的落点改名，或改传绝对路径"}
     try:
         data = records.load_json(path)
@@ -1973,26 +1972,18 @@ def _spec_coverage(ctx, task, decisions):
     curated = [entry.get("path") for entry in task.get("curation") or []
                if not entry.get("released") and entry.get("path")
                and not spec_mod.is_structure_file(entry.get("path"))]
-    from . import tasks as _tasks_mod
-
-    read = _tasks_mod.spec_read_receipts(ctx)
-    missing, auto_curated, unread = [], [], []
+    missing, auto_curated = [], []
+    declared_none = isinstance(task.get("curation_declared_none"), dict)
+    auto_none = bool(declared_none and task.get("curation_declared_none", {}).get("auto"))
     for path in matched_paths:
         if path in curated:
-            # 已策展 ≠ 已读：开工的自动策展只登记"命中"，读没读要单独可见
-            # （2026-12-08 盲审 P1：此前 `continue` 让"命中了但从未读"在 Check 里完全静默）。
-            if _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path)) == "not read under this object key":
-                unread.append(path)
             continue
-        problem = _tasks_mod.spec_receipt_problem(ctx.root, path, read.get(path))
-        if problem:
-            # 命中但本会话没读全：这才是必须补的动作（读正文），不是再登记一次策展
+        if declared_none and not auto_none:
+            # 显式 --none 与机制算出的命中冲突：仍阻断，逐条列出规则名。
             missing.append(path)
         else:
-            # 本会话已读全：机制按当前交付路径登记的策展事实，不再要求 task-curate
+            # 机制按当前实际交付路径登记的策展事实；读取由 AI 判断，机制不再证明。
             auto_curated.append(path)
-    # `--none` 不得覆盖机制已算出的命中（终审 P2-4）：未读全的命中仍进 missing_curation，
-    # Check 阻断并逐条列出规则名；start 的 spec-loaded 只报事实，不提前抛。
 
     metadata = {}
     for entry in matched:
@@ -2043,23 +2034,21 @@ def _spec_coverage(ctx, task, decisions):
                       if any(_decision_covers(decision, item["path"], plan, version)
                              and decisions_mod.canonical("acceptance_conclusion", decision.get("choice")) == "passed"
                              for item in needs)]
-    path_problems = [item for item in unparsed if item.get("kind") == "path"]
-    # 已策展条目元数据损坏不能静默退出执法：unparsed 是"按规则声明的 paths 匹配不上/
-    # 元数据不可解析"的规则清单，已策展条目与它求交即可——此前拿规则文件路径去比
-    # 交付的源码路径（方向反了），正常任务永远空命中，等于没有这条阻断面
-    # （2026-12-09 复核：真正的阻断靠 run_check_scope 开头的 curated frontmatter
-    # 循环，此处并入同一集合后两路同判据，该循环成为预检、这里是覆盖核对兜底）。
+    # 非法 glob 按条失效（设计稿 §6.1）：它只作 warning，不阻断合法条目/其他任务。
+    path_warnings = [item for item in unparsed if item.get("kind") == "path"]
+    # 元数据坏才可能让规则无法参与策展/读取；命中本任务或已策展的才阻断。
     curated_set = set(curated)
-    path_problems += [item for item in unparsed
-                      if item.get("kind") == "metadata" and item.get("path") in curated_set]
+    path_problems = [item for item in unparsed
+                     if item.get("kind") == "metadata"
+                     and (item.get("matches") or item.get("path") in curated_set)]
     return {"matched": matched_paths, "curated": sorted(set(curated)),
-            "unread": sorted(unread),
             "period_days": days, "period_problems": period_problems,
-            # 命中且本会话已读全 → 由 Check 调用方登记策展（不再要求单独 task-curate）
+            # 命中且尚未策展 → 由 Check 调用方登记策展（不再要求单独 task-curate）
             "auto_curated": auto_curated,
             "missing_curation": missing, "needs": needs,
             "stale_curated": stale_curated, "unresolved": unresolved,
             "unparsed": [item for item in unparsed if item.get("kind") != "path"],
+            "path_warnings": path_warnings,
             "path_problems": path_problems, "config_problems": config_problems,
             "evidence": [{"subject": decision.get("subject"), "at": decision.get("at"),
                           "choice": decision.get("choice")} for decision in decisions_used]}
@@ -2241,16 +2230,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               exits=["只读核对记录锚点（wf inspect / status）后由人裁决",
                                      "确认基线被重写后重做本任务的锚点/检查",
                                      "如属历史迁移，先 repair 核旧写者与记录来源"]))
-    # Check 兜底 spec 读取完整性（设计稿 §6.2）：会话轮换/Execute 期新增策展都可能丢侧车；
-    # 不能等到 archive 的 task.spec-loaded 才报（2026-11-29 终审 F3）。
-    from . import tasks as tasks_mod
-
-    try:
-        _session_key = ctx.key(required=False)
-    except Exception:  # noqa: BLE001 — 单测的哑 ctx 没有会话；真实 Check 已由 require_held 核
-        _session_key = None
-    spec_state = (tasks_mod.spec_read_state(ctx, task)
-                  if isinstance(_session_key, str) else {"complete": True})
+    # Check 兜底已策展 spec 的 frontmatter 可解析；覆盖面的 missing/path_problems
+    # 由 `_spec_coverage` 另行给出（同一判据不重复实现）。
     from . import spec as spec_mod
 
     for entry in task.get("curation") or []:
@@ -2262,22 +2243,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             raise CheckError("WF_SPEC_INCOMPLETE",
                              {"reason": "curated spec frontmatter is invalid",
                               "path": _path, "problems": _problems,
-                              "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter 后重新读取并重跑 Check"]})
-    if not spec_state.get("complete") and not spec_state.get("exits"):
-        # 策展类问题（未策展/--none 与命中冲突）交给 ①' 的覆盖核对统一出事实
-        # （matched/missing_curation/path_problems）；这里只报"读取不完整"，
-        # 否则一个入口先抛会遮蔽覆盖面的具体清单。
-        # 覆盖面的具体清单（matched/missing_curation/path_problems）先算出来再抛：
-        # 否则 AI 只看到"重读"而看不到规则名与非法条目（终审 P2-4）。
-        raise CheckError("WF_SPEC_INCOMPLETE",
-                         {"reason": "curated spec not fully read under this object key",
-                          "missing": spec_state.get("missing") or [],
-                          "specs": spec_state.get("specs") or [],
-                          "spec": _spec_coverage(ctx, task, decisions),
-                          "exits": ["若项目有规则 spec 但本任务无相关规则：`task-curate --none --purpose <依据>` 后重跑 Check",
-                                    "若已有策展：用 `spec --file <path> --task <id>` 逐份读全后重跑 Check",
-                                    "回执按对象键（--task/--run）归属、跨宿主会话共用；上下文压缩或换会话接续时"
-                                    "按纪律重读要依赖的规则（机制分不清宿主会话）"]})
+                              "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter 后重跑 Check"]})
     delivery = scope.delivery_set(ctx.root, task, receipts=receipts, classified=classified)
     covered_expansion = delivery["buckets"]["covered_f"]
     uncovered_expansion = delivery["buckets"]["uncovered_f"]
@@ -2540,7 +2506,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     curation_records = []
     if coverage.get("auto_curated"):
         # 命中且本会话读全：机制登记策展（可推导事实），不让人再跑一次 task-curate。
-        _tasks_mod = tasks_mod
+        from . import tasks as _tasks_mod
         curation_records = _tasks_mod.curation_entries_for_paths(
             ctx, task, coverage["auto_curated"])
         if curation_records:
@@ -2550,42 +2516,44 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                                          for entry in curation_records])
     # 到期天数算不出来（`period_problems`）只降级为事实：它只影响"规则是否到期"这条提醒，
     # 不该在没有命中规则时拦住整个 Check；规则本身读不出来（`path_problems`）仍阻断依赖它的工作。
-    # `missing_curation` 只作**事实**（2026-12-08 盲审 F1/F2）：它原本是"命中但未读全/未策展"的
-    # 阻断面，但机制核不了"读没读"——一条不读正文的 `task-curate` 就能解除它，而并行时
-    # 别的会话写进本任务 glob 面内的文件也会替它触发阻断。语义判断（这条规则适不适用、
-    # 读没读）留给 AI，机制只把清单摆出来。**元数据不可解析仍阻断**：那是可稳定核实的坏事实。
-    if coverage.get("path_problems"):
+    # `missing_curation` 只作**事实**（2026-12-08 盲审 F1/F2）：命中未策展由 Check 自动登记，
+    # 只有显式 `--none` 与命中冲突才阻断；语义判断（这条规则适不适用、读没读）留给 AI。
+    # **命中本任务或已策展的元数据错误仍阻断**：那是可稳定核实的坏事实；非法 glob 按条失效。
+    _path_problems = coverage.get("path_problems") or []
+    _missing_curation = coverage.get("missing_curation") or []
+    if _path_problems or _missing_curation:
         # 出口要可执行，先得说清缺什么：把"缺哪几条"提到 facts 顶层（否则 AI 只看到一句
-        # "分批读取全文后重试"，不知道读哪条——这是 K10 的落实，不是措辞偏好）。
+        # 默认出口，不知道修哪条——这是 K10 的落实，不是措辞偏好）。
         missing_paths = sorted({item.get("path") if isinstance(item, dict) else str(item)
-                                for item in (coverage.get("missing_curation") or [])}
+                                for item in _missing_curation}
                                | {item.get("path") if isinstance(item, dict) else str(item)
-                                  for item in (coverage.get("path_problems") or [])})
-        exits = [f"对未读全的 spec 先 `spec --file <路径> --task {task.get('id')}` 读全"
-                 "（带 --task 才写本任务读取回执；读全后机制自动登记策展；"
-                 "`--none` 不覆盖机制算出的命中）",
-                 "元数据损坏：按 facts 修正对应 spec 后重入 Check（到期天数不可用只作提示，不阻断）",
-                 "已读的过期/extracted 规则不阻断 Check：依赖它就先核实（spec-update），"
-                 "或按“依赖但未核实”写进 purpose，Finish 由人判"]
+                                  for item in _path_problems})
+        exits = []
+        if _path_problems:
+            exits.append("元数据损坏：按 facts.path_problems 修正对应 spec 的 frontmatter 后重跑 Check"
+                         "（到期天数不可用只作提示，不阻断）")
+        if _missing_curation:
+            exits.append("显式 `--none` 与命中冲突：用 `task-curate --spec <路径> --purpose <依据>` "
+                         "选定命中规则后重跑（`--none` 不覆盖机制算出的命中）")
+        exits.append("已策展的过期/extracted 规则不阻断 Check：依赖它就先核实（spec-update），"
+                     "或按“依赖但未核实”写进 purpose，Finish 由人判")
         raise CheckError("WF_SPEC_INCOMPLETE",
                          dict(scope_facts, spec=coverage, missing=missing_paths,
-                              missing_curation=coverage.get("missing_curation"),
+                              missing_curation=_missing_curation,
                               stale_curated=coverage.get("stale_curated"),
                               period_problems=coverage.get("period_problems"),
-                              path_problems=coverage.get("path_problems"), exits=exits))
+                              path_problems=_path_problems, exits=exits))
+    if coverage.get("path_warnings"):
+        scope_facts = dict(scope_facts)
+        warnings = list(scope_facts.get("spec_warnings") or [])
+        warnings.append("以下 spec 规则含非法路径条目（已按条失效，合法路径仍生效）："
+                        + "、".join(sorted({str(item.get("path")) for item in coverage["path_warnings"]})))
+        scope_facts["spec_warnings"] = warnings
     if coverage.get("unparsed"):
         scope_facts = dict(scope_facts)
         warnings = list(scope_facts.get("spec_warnings") or [])
         warnings.append("有 spec 条目元数据不可解析（不阻断，但它可能本应命中本任务）："
                         + "、".join(sorted({str(item.get("path")) for item in coverage["unparsed"]})))
-        scope_facts["spec_warnings"] = warnings
-    if coverage.get("missing_curation"):
-        # 事实 + 提示：不阻断，但必须可见（否则"命中了却没读过/没策展"又变成静默）。
-        scope_facts = dict(scope_facts)
-        warnings = list(scope_facts.get("spec_warnings") or [])
-        warnings.append("以下命中规则本任务尚未读全/未策展（不阻断）："
-                        + "、".join(sorted({item.get("path") if isinstance(item, dict) else str(item)
-                                            for item in coverage["missing_curation"]})))
         scope_facts["spec_warnings"] = warnings
 
     scan_before = fingerprint.items(ctx.root, object_paths(ctx, task))
@@ -3077,7 +3045,7 @@ def check_step_contract(ctx, task, plan, decisions):
                                        "choice": choice, "affirmative": accepted[0]})
 
     # 验证声明：落点必须命中已批准 plan，并把 `consume_at` 对齐到那一项。声明 id 是
-    # **本地引用标识**（命令参数、debug-ruling 拼接用），plan 项 id 由 `stored_in.verification_id`
+    # **本地引用标识**（命令参数、debug 声明拼接用），plan 项 id 由 `stored_in.verification_id`
     # 解析，两者可以不同；旧契约没有 stored_in 时按声明 id 消费（legacy，不回写历史）。
     missing_verifications = []
     legacy_verifications = []
@@ -3658,8 +3626,7 @@ def run_check_finish(ctx, task, state, commands):
         facts["debug_repeat_note"] = (
             "同一验证项反复失败已跨过诊断阈值（见 debug_repeat.pending）：这是诊断提醒，"
             "不是归档前置。根因是否相同、是否值得复盘由你按证据判断——判断为同一问题就"
-            "`task-retrospect`（或记一条 debug-ruling 让复盘成为必需），不同问题可不记；"
-            "不要只为消掉提醒而补记录")
+            "`task-retrospect`；不同问题可不记；不要只为消掉提醒而补记录")
     if axes_failed:
         facts["exits"] = ["把 undecided 轴补成 pass/fail 并重跑 Check；不能判时回 Plan 或交人裁",
                           "不要为了让 Check 通过把未判轴改写成 pass"]

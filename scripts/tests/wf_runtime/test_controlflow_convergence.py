@@ -39,15 +39,11 @@ class CreationIsolationTest(unittest.TestCase):
             self.assertFalse((Path(root) / ".wf" / ".runtime" / "sessions" / "project.json").exists())
 
 
-class SpecReceiptTest(unittest.TestCase):
-    def test_record_read_without_key_does_not_write_none_file(self):
-        with tempfile.TemporaryDirectory() as root:
-            result = spec.record_read(root, None, ".wf/spec/x.md", complete=True,
-                                      deliver_codepoints=1, budget=10,
-                                      digest="sha256:" + "0" * 64)
-            self.assertFalse(result["written"])
-            self.assertEqual(result["reason"], "no task key")
-            self.assertFalse((Path(root) / ".wf" / ".runtime" / "spec-reads").exists())
+class SpecReceiptRetiredTest(unittest.TestCase):
+    def test_spec_has_no_record_read(self):
+        self.assertFalse(hasattr(spec, "record_read"))
+        self.assertFalse(hasattr(spec, "record_reads"))
+        self.assertFalse(hasattr(spec, "load_sidecar"))
 
 
 class ArchiveSummaryTest(unittest.TestCase):

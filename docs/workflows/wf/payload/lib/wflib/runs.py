@@ -41,7 +41,7 @@ def artifact_root(run_id, step_id):
 
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 # 这两个前缀由机制稿 §1.3 保留给人判点来源识别（定义里的人判点不得占用）
-RESERVED_HUMAN_POINT_PREFIXES = ("plan-q-", "debug-ruling-")
+RESERVED_HUMAN_POINT_PREFIXES = ("plan-q-",)
 INPUT_TYPES = ("text", "path", "artifact_ref", "secret_ref")
 STEP_TYPES = ("task", "human")
 TASK_KINDS = ("ordinary", "initialize", "bootstrap")

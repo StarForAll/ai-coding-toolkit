@@ -48,10 +48,10 @@ class BindingPointerTest(unittest.TestCase):
                 }), encoding="utf-8")
             self.assertEqual(tasks.write_scope(_Ctx(root), task_id), ("task", None))
 
-    def test_bind_no_longer_requires_takeover_quote(self):
-        self.assertEqual(cli.COMMAND_FLAGS["bind"], {"--task", "--run"})
-        self.assertNotIn("--takeover", cli.COMMAND_FLAGS["bind"])
-        self.assertNotIn("--quote", cli.COMMAND_FLAGS["bind"])
+    def test_bind_command_removed(self):
+        self.assertNotIn("bind", cli.COMMANDS)
+        self.assertNotIn("bind", cli.COMMAND_HELP)
+        self.assertNotIn("bind", cli.COMMAND_FLAGS)
 
 
 if __name__ == "__main__":

@@ -101,8 +101,8 @@ class BatchBudgetTest(unittest.TestCase):
             task = {"id": "t", "kind": "ordinary", "curation": [],
                     "plan": {"touch_paths": ["server/api.py", "docs/**"]}}
             state = tasks.spec_read_state(ctx, task)
-            self.assertFalse(state["complete"])
-            self.assertIn(".wf/spec/api.md", [item["path"] for item in state["missing"]])
+            self.assertTrue(state["complete"])
+            self.assertIn(".wf/spec/api.md", state["uncurated"])
 
     def test_one_curated_rule_does_not_hide_another_concrete_match(self):
         """策展一条不等于其他具体命中可延后（b.6）。"""
@@ -120,8 +120,8 @@ class BatchBudgetTest(unittest.TestCase):
                     "curation": [{"path": ".wf/spec/api.md", "released": False}],
                     "plan": {"touch_paths": ["server/api.py", "docs/x.md"]}}
             state = tasks.spec_read_state(ctx, task)
-            self.assertFalse(state["complete"])
-            self.assertIn(".wf/spec/docs.md", [item["path"] for item in state["missing"]])
+            self.assertTrue(state["complete"])
+            self.assertIn(".wf/spec/docs.md", state["uncurated"])
 
     def test_within_budget_all_complete(self):
         root, paths = self._root([20, 20])

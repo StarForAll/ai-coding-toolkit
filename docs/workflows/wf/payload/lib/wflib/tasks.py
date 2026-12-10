@@ -290,21 +290,21 @@ def parse_plan_block(text):
     if occurrences > 1:
         return None, ["wf-plan block duplicated"]
     tail = text.split(PLAN_MARKER, 1)[1]
-    fence = tail.find("```json")
-    if fence < 0:
+    match = re.search(r"(?m)^(`{3,})json\s*$", tail)
+    if not match:
         return None, ["wf-plan block has no json fence"]
-    start = fence + len("```json")
-    end = tail.find("```", start)
+    fence = match.group(1)
+    start = match.end()
+    end = tail.find("\n" + fence, start)
+    if end < 0:
+        end = tail.find(fence, start)
     if end < 0:
         return None, ["wf-plan json fence not closed"]
     try:
         block = records.loads(tail[start:end])
     except records.RecordInvalid as exc:
-        # 最常见的成因：机读块的 JSON 字符串里出现了三反引号，Markdown 先把块截断了一半。
-        # 这一条要写在错误里，否则 AI 会去猜 JSON 语法（2026-12-08 三轮盲走都撞过）。
         return None, [f"wf-plan block invalid: {exc}",
-                      "常见成因：块内 JSON 字符串出现三反引号（如拼接 Markdown 围栏），"
-                      "导致块被提前截断——用 chr(96)*3 或 raw_decode 生成，别写字面围栏"]
+                      "机读块使用 `json` 围栏；需要写入围栏字面量时用四个反引号包围整个块"]
     if not isinstance(block, dict):
         return None, ["wf-plan block must be a JSON object"]
     errors = validate_plan_block(block)
@@ -1353,74 +1353,29 @@ def task_receipts(root):
                                     disposition_probe=maintenance_disposition_probe(root))
 
 
-def spec_read_receipts(ctx):
-    """当前对象键下的 spec 读取回执（path → 条目）；无对象键/无侧车/侧车损坏时为空。
-
-    读取侧车只有这一个读入口：开工核验、Check 覆盖核对与"读全即可自动登记策展"共用，
-    不各自解析一份。侧车按对象键（--task/--run → task:<id>/run:<id>）归属、跨宿主会话
-    共用（机制分不清宿主会话，已声明边界）；它是可丢弃运行态，损坏按"没有回执"处理
-    （重读即自愈），不阻断读取/开工/Check。
-    """
-    key_fn = getattr(ctx, "key", None)
-    if not callable(key_fn):
-        # 只读面（归档草稿等）可能没有会话信封：没有回执就是没有回执，不冒充"已读"
-        return {}
-    try:
-        key = key_fn(required=False)
-    except TypeError:      # 测试夹具的窄 ctx.key() 不接受 required 关键字
-        key = key_fn()
-    if not key:
-        return {}
-    from . import spec as spec_mod
-
-    sidecar = spec_mod.load_sidecar(ctx.root, key) or {}
-    return {entry["path"]: entry for entry in sidecar.get("specs") or []
-            if isinstance(entry, dict) and entry.get("path")}
-
-
-def spec_receipt_problem(root, path, record):
-    """读回执是否可用（唯一判据）：缺失/未读完/内容已变 → 原因；可用 → None。"""
-    if not record:
-        return "not read under this object key"
-    if not record.get("complete"):
-        return "incomplete read"
-    if records.file_digest(join(root, path)) != record.get("digest"):
-        return "content changed since read"
-    return None
-
-
 def spec_read_state(ctx, task, extra_curated=()):
-    """当前对象键下的 spec 读取状态；`extra_curated` 是机制已算出、尚未落盘的具体命中。
+    """当前任务的 spec 策展/可读性状态（不再有读取回执）。
 
-    具体路径命中由机制登记为策展事实（`matched_curation_entries`），这里把同一集合作为
-    参数传入，让"还没落盘就先核一次"的调用面与落盘后同判据，不另写一套。
+    机制只核可稳定核实的事实：命中是否已策展、策展文件是否可解析、文件内容是否仍与
+    策展记录一致。读取正文是 AI 的判断指引；`unread` 不再作为事实或门禁。
     """
-    key = ctx.key(required=False)
-    if not key:
-        return {"complete": False, "reason": "no session envelope", "specs": [], "unparsed": []}
-    read = spec_read_receipts(ctx)
     from . import spec as spec_mod
 
     planned = list((task.get("plan") or {}).get("touch_paths") or [])
     matched_entries, _unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
-    # 2026-12-05 盲审（r56 P3）：此前这里把 unparsed 丢掉，上层读 `state["unparsed"]` 恒空，
-    # 开工面的告警分支成了死代码——规则 frontmatter 写错就等于规则静默退出执法。
     unparsed = list(_unparsed or [])
     matched_paths = [entry["path"] for entry in matched_entries]
     from . import paths as paths_mod
     _wildcard = any(any(paths_mod.has_wild(segment) for segment in str(item).split("/"))
                     for item in planned)
-    # 宽 glob 只推迟**它自己**尚未确定的路径；批准面里同时有具体路径且已命中规则时，
-    # 那是开工前就能确定的要求，不能因为混进一个 glob 就整体推到 Check
-    # （r3 后续审查 b.6）。
     concrete = [item for item in planned
                 if not any(paths_mod.has_wild(segment) for segment in str(item).split("/"))]
     concrete_matches = spec_mod.match(ctx.root, concrete)[0] if concrete else []
     required = [entry for entry in (task.get("curation") or [])
                 if not entry.get("released") and entry.get("path")
                 and not spec_mod.is_structure_file(entry.get("path"))]
-    # 已策展一条不等于其他**具体命中**可以延后：凡是具体路径命中的规则都进必读集，
-    # 否则第二条规则要到 Check 才补读（r3 后续审查 b.6）。
+    declared_none = isinstance(task.get("curation_declared_none"), dict)
+    auto_none = bool(declared_none and task.get("curation_declared_none", {}).get("auto"))
     curated_paths = {entry.get("path") for entry in required}
     for path in extra_curated or ():
         if path and path not in curated_paths and not spec_mod.is_structure_file(path):
@@ -1434,8 +1389,6 @@ def spec_read_state(ctx, task, extra_curated=()):
             curated_paths.add(entry["path"])
     if not required and spec_mod.all_specs(ctx.root) and not task.get("curation_declared_none"):
         if _wildcard and not concrete_matches:
-            # 宽 glob 的计划触碰面不能证明实际交付不命中规则：开工不逼策展，
-            # 把判定推迟到 Check 的实际 object_paths（2026-11-30 盲审 18-1）。
             return {"complete": True, "missing": [], "specs": [],
                     "matched": matched_paths, "deferred": "wildcard"}
         if concrete_matches:
@@ -1446,51 +1399,47 @@ def spec_read_state(ctx, task, extra_curated=()):
                                 for path in paths_matched],
                     "specs": [], "matched": matched_paths,
                     "reason": "concrete approved paths match project specs",
-                    "exits": ["`task-curate --spec <路径> --purpose <依据>` 选定命中的规则并读全后重跑"
-                              "（读后判断不适用也写进 purpose，不另立豁免通道）",
+                    "exits": ["`task-curate --spec <路径> --purpose <依据>` 选定命中的规则后重跑",
                               "触碰面写错了：回 Plan 修正具体路径后重新批准"]}
-        # 2026-12-06 盲审 P2：计划触碰面没有任何具体命中、也不是通配时，"项目有规则但本任务
-        # 无相关规则"已可稳定判定；Check 会按**实际交付路径**复核命中（`_spec_coverage`），
-        # 这里再要求一条 `task-curate --none` 只制造停点——另一个会话后加 spec 也会误伤在途任务。
         return {"complete": True, "missing": [], "specs": [],
                 "matched": matched_paths, "deferred": "no_plan_match"}
     missing = []
-    unread = []
+    uncurated_facts = []
     for entry in required:
         if entry.get("uncurated") and not any(
                 item.get("path") == entry["path"] and not item.get("released")
                 for item in (task.get("curation") or [])):
-            # 兜底（机制已在开工时自动登记具体命中，见 `matched_curation_entries`；
-            # 这里只剩旧记录/未落盘路径）：开工面与 Check 的 `missing_curation` 同一要求，
-            # 出口不能承诺一个本面并不核实的动作（r3 后续审查 b.2）。
-            missing.append({"path": entry["path"],
-                            "reason": "matched rule is not curated"})
+            if declared_none and not auto_none:
+                # 显式 --none 与机制算出的命中冲突：仍阻断。
+                missing.append({"path": entry["path"],
+                                "reason": "matched rule is not curated"})
+            else:
+                # 命中未策展只作事实：Check 会按实际交付路径自动登记；开工不因它阻断。
+                uncurated_facts.append(entry["path"])
             continue
-        record = read.get(entry["path"])
-        problem = spec_receipt_problem(ctx.root, entry["path"], record)
-        if problem == "not read under this object key":
-            # S3：读没读是指引，不是机制闸门；但"命中了却没读"必须是**可见事实**，
-            # 否则设计稿承诺的"让遗漏可见"落空（2026-12-08 盲审 P1）。
-            unread.append(entry["path"])
+        path = entry["path"]
+        digest = records.file_digest(join(ctx.root, path))
+        if digest is None:
+            missing.append({"path": path, "reason": "spec file missing or unreadable"})
             continue
-        if problem:
-            missing.append({"path": entry["path"], "reason": problem})
-    state = {"complete": not missing, "missing": missing, "specs": sorted(read.keys()),
-             "matched": matched_paths, "unread": sorted(unread),
-             # 2026-12-05 盲审（r56 P3）：不可解析条目必须随状态上抛，否则开工告警是死代码。
-             "unparsed": unparsed}
-    if unread:
-        # 只作提示：开工不会被"未读"拦住（S3 口径），但 AI 应当在动手前读全这些规则。
-        state.setdefault("notes", []).append(
-            "以下命中规则当前对象键下尚未读全（不是阻断）：" + "、".join(sorted(unread)))
-    uncurated = [entry["path"] for entry in missing
-                 if any(item.get("path") == entry.get("path") and item.get("uncurated")
-                        for item in required)]
-    if uncurated:
-        state["exits"] = [f"`task-curate --spec <路径> --purpose <依据>` 选定这些具体命中的规则"
-                          f"（{', '.join(uncurated)}）并读全后重跑",
-                          "具体路径确实不在规则范围：回 Plan 修正触碰面后重新批准"]
-        state["reason"] = "concrete approved paths match specs that are not curated/read yet"
+        info = spec_mod.load_spec(ctx.root, path) or {}
+        current_substantive = spec_mod.rule_digest(info.get("metadata") or {})
+        recorded_substantive = entry.get("substantive_digest")
+        if recorded_substantive is not None:
+            if current_substantive != recorded_substantive:
+                missing.append({"path": path, "reason": "substantive rule changed since curation"})
+        elif current_substantive is not None:
+            # 结构化规则以 check/clauses 为实质；排版/正文标题变化不阻断。
+            continue
+        elif entry.get("digest") and digest != entry["digest"]:
+            missing.append({"path": path, "reason": "content changed since curation"})
+    state = {"complete": not missing, "missing": missing,
+             "specs": sorted({entry["path"] for entry in required}),
+             "matched": matched_paths, "unparsed": unparsed,
+             "uncurated": sorted(uncurated_facts)}
+    if uncurated_facts:
+        state["note"] = ("以下命中规则尚未策展；Check 会按实际交付路径自动登记："
+                         + "、".join(sorted(uncurated_facts)))
     return state
 
 
@@ -1531,8 +1480,11 @@ def curation_entries_for_paths(ctx, task, paths):
         digest = records.file_digest(join(ctx.root, path))
         if digest is None:          # 读不到正文：留给读取核验报"未读/读不到"，不登记假事实
             continue
+        info = spec_mod.load_spec(ctx.root, path) or {}
+        substantive = spec_mod.rule_digest(info.get("metadata") or {})
         existing.add(path)
         entries.append({"path": path, "digest": digest,
+                        "substantive_digest": substantive,
                         "purpose": "auto: 命中本任务范围（读后判断不适用可改写 purpose）",
                         "selected_at": records.now_str(), "released": None, "auto": True})
     return entries
@@ -1614,9 +1566,7 @@ def spec_loaded_fact(ctx, task):
         # 于是“规则没被读到”对 Check 完全不可见（元数据写错就等于规则静默退出执法）。
         # 这里把它带进 facts，让 task-start 的告警分支可达。
         return True, None, {"specs": state["specs"], "matched": state.get("matched") or [],
-                            # 命中了但本会话没读全：开工时就要可见（不阻断），
-                            # 否则"命中即须读"的指引在最需要它的时点缺席（2026-12-08 盲审 P3）。
-                            "unread": state.get("unread") or [],
+                            "uncurated": state.get("uncurated") or [],
                             "unparsed": state.get("unparsed") or [],
                             "deferred": state.get("deferred"),
                             "declared_none": bool(task.get("curation_declared_none")),
@@ -1625,7 +1575,6 @@ def spec_loaded_fact(ctx, task):
                                 and task["curation_declared_none"].get("auto"))}
     facts = {"missing": state.get("missing") or [], "reason": state.get("reason"),
              "matched": state.get("matched") or [],
-             "unread": state.get("unread") or [],
              "unparsed": state.get("unparsed") or []}
     if state.get("exits"):
         # 出口比码更具体：码保持 spec 覆盖类（既有门禁语义不变），出口写清该做什么。
@@ -3189,11 +3138,11 @@ def step_plan_prefill(ctx, task, execution):
 
 def prefill_step_plan_block(prd_text, acceptance, verifications):
     """把推导值写进 PRD 的 `wf-plan:v1` 块；块不可解析时原样返回（结构错由正常入口报）。"""
-    match = re.search(r"(<!-- wf-plan:v1 -->\s*```json\s*)(.*?)(\s*```)", prd_text, re.S)
+    match = re.search(r"(?s)(<!-- wf-plan:v1 -->\s*)(?P<fence>`{3,})json\s*(?P<body>.*?)(?P<close>\s*(?P=fence))", prd_text)
     if not match:
         return prd_text, False
     try:
-        block = json.loads(match.group(2))
+        block = json.loads(match.group("body"))
     except (ValueError, TypeError):
         return prd_text, False
     if not isinstance(block, dict):
@@ -3203,7 +3152,7 @@ def prefill_step_plan_block(prd_text, acceptance, verifications):
     if verifications:
         block["verifications"] = verifications
     body = json.dumps(block, ensure_ascii=False, indent=2)
-    return prd_text[:match.start(2)] + body + prd_text[match.end(2):], True
+    return prd_text[:match.start("body")] + body + prd_text[match.end("body"):], True
 
 
 def apply_step_plan_prefill(ctx, directory, task):
@@ -3367,13 +3316,13 @@ def _normalize_artifact_text(name, text):
     """
     text = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
     if name == "prd.md":
-        match = re.search(r"(<!-- wf-plan:v1 -->\s*```json\s*)(.*?)(\s*```)", text, re.S)
+        match = re.search(r"(?s)(<!-- wf-plan:v1 -->\s*)(?P<fence>`{3,})json\s*(?P<body>.*?)(?P<close>\s*(?P=fence))", text)
         if match:
             try:
-                block = json.loads(match.group(2))
+                block = json.loads(match.group("body"))
                 canonical = json.dumps(block, ensure_ascii=False, sort_keys=True,
                                        separators=(",", ":"))
-                text = text[:match.start(2)] + canonical + text[match.end(2):]
+                text = text[:match.start("body")] + canonical + text[match.end("body"):]
             except (ValueError, TypeError):
                 pass
     if name == "implement.md":
@@ -3487,6 +3436,8 @@ def _quote_from_draft_or_arg(from_draft, quote):
     path = from_draft
     if not path:
         return ""
+    from . import cli as _cli_mod
+    path = _cli_mod.resolve_input_path(path)
     try:
         payload = records.load_json(path)
     except Exception:      # noqa: BLE001 — 读不到就按“没有原话”处理
@@ -4197,15 +4148,16 @@ def cmd_task_approve(ctx, args):
             human = execution.setdefault("human_decisions", [])
             for decision in decisions:
                 if decision is not approval:
-                    # 保留 subject 只经专用通道入账：`task-check --decision` 会核倍数已到场与
-                    # choice 域；通用批准路径原样 append 会把任意 subject 变成裁定/声明，
-                    # 例如一条 plan-q 答复写成 `debug-ruling-<vid>-99` 即可静音归档阻断。
+                    # 保留 subject 只经专用通道入账：`task-check --decision` 会核
+                    # debug-declaration 的形状；通用批准路径原样 append 会把任意 subject
+                    # 变成声明。
                     subject = str(decision.get("subject") or "")
-                    if subject.startswith(("debug-ruling-", "debug-declaration:")):
+                    if subject.startswith("debug-declaration:"):
                         raise TaskError("WF_SEMANTIC_DECISION", {
-                            "reason": "debug ruling/declaration decisions must go through task-check --decision",
+                            "reason": "debug declaration decisions must go through task-check --decision",
                             "subject": subject,
-                            "exits": ["改用 task-check --decision 提交裁定/声明（入口核倍数与 choice 域）",
+                            "exits": ["改用 task-check --decision 提交 debug-declaration"
+                                      "（入口核 evidence/count/去重形状）",
                                       "若是普通答复，把 subject 改回 plan-q-<n> / 任务主题"]})
                     human.append(decision)
             task, action = _start_task_action(
@@ -5545,10 +5497,9 @@ def _structured_debug_declaration(structured):
 
 
 def _apply_debug_inputs(task, decisions, root=None, threshold=None):
-    """把 Execute 期重复调试声明与 debug-ruling 裁定落到 execution（机制稿 §1.3）。
+    """把 Execute 期重复调试声明落到 execution（简单失败计数；不再有裁定）。
 
-    `threshold` 可为**取值函数**：只有真的录入 `debug-ruling` 时才读它（裁定倍数校验
-    依赖这个数字），普通 Check 不带裁定不应因坏配置失败。
+    `threshold` 仅保留签名兼容；debug 不再产生倍数额度或裁定义务。
     """
     execution = task.setdefault("execution", {})
     declarations = list(execution.get("debug_declarations") or [])
@@ -5611,35 +5562,6 @@ def _apply_debug_inputs(task, decisions, root=None, threshold=None):
                 continue
             declarations.append(entry)
             continue
-        if subject.startswith("debug-ruling-"):
-            from . import gates as gates_mod
-
-            parsed = gates_mod.parse_debug_ruling(subject)
-            if parsed is None:
-                raise TaskError("WF_RECORD_INVALID",
-                                {"subject": subject,
-                                 "reason": "debug-ruling subject must be debug-ruling-<verification_id>-<multiple>"})
-            # 未来倍数不能提前裁：裁定按最大倍数覆盖之前的全部倍数，写一个还没到的倍数
-            # 会把尚未发生的倍数一并"覆盖"掉，之后的失败不再追问（a-P1）。
-            # 同一决定文件里的声明还没落盘，先把它计入，否则"补记 + 裁新倍数"会被误拒。
-            _configured = threshold() if callable(threshold) else threshold
-            limit = _configured or gates_mod.DEBUG_THRESHOLD_DEFAULT
-            pending = sum(item["counted"] for item in declarations
-                          if item.get("verification_id") == parsed[0])
-            merged = gates_mod.merged_failures(task, parsed[0]) + pending
-            reached = merged // limit if limit else 0
-            if parsed[1] > reached:
-                raise TaskError("WF_SEMANTIC_DECISION",
-                                {"subject": subject, "multiple": parsed[1],
-                                 "verification_id": parsed[0], "merged": merged,
-                                 "threshold": limit, "reached": reached,
-                                 "exits": [f"把倍数改成当前已达的 {reached}（或更小）后重跑",
-                                           "确实要提前裁时，先让失败累计到该倍数再重跑"]})
-            if not decisions_mod.accepts("debug_ruling", decision.get("choice")):
-                raise TaskError("WF_RECORD_INVALID", {"subject": subject,
-                                                         "reason": "ruling choice must be 同一问题/不同问题"})
-            if _debug_idempotency_key(decision) not in {_debug_idempotency_key(item) for item in rulings}:
-                rulings.append(decision)
     # 证据必须真实存在，且 counted 不得少于去重后仍成立的证据条目（机制稿 §1.3、§11.2）
     known_checks = {entry.get("id") for entry in task.get("check_history") or []} | {(task.get("check") or {}).get("id")}
     for entry in declarations:
@@ -5759,7 +5681,10 @@ def cmd_task_curate(ctx, args):
                 digest = records.file_digest(join(ctx.root, normalized))
                 if digest is None:
                     raise TaskError("WF_PATH_INVALID", {"reason": "spec file missing", "spec": normalized})
-                curation.append({"path": normalized, "digest": digest, "purpose": purpose,
+                info = spec_mod.load_spec(ctx.root, normalized) or {}
+                curation.append({"path": normalized, "digest": digest,
+                                 "substantive_digest": spec_mod.rule_digest(info.get("metadata") or {}),
+                                 "purpose": purpose,
                                  "selected_at": records.now_str(), "released": None})
             task["curation"] = curation
             inputs = {"task": task_id,
@@ -5798,8 +5723,11 @@ def cmd_task_curate(ctx, args):
         digest = records.file_digest(join(ctx.root, normalized))
         if digest is None:
             raise TaskError("WF_PATH_INVALID", {"reason": "spec file missing", "spec": normalized})
+        info = spec_mod.load_spec(ctx.root, normalized) or {}
         curation = [entry for entry in task.get("curation") or [] if entry.get("path") != normalized]
-        curation.append({"path": normalized, "digest": digest, "purpose": purpose,
+        curation.append({"path": normalized, "digest": digest,
+                         "substantive_digest": spec_mod.rule_digest(info.get("metadata") or {}),
+                         "purpose": purpose,
                          "selected_at": records.now_str(), "released": None})
         task["curation"] = curation
         inputs = {"task": task_id, "spec": normalized, "purpose": purpose}
@@ -6798,16 +6726,14 @@ def _require_task_dir(ctx, task_id):
 
 
 def _resolve_review_notes(ctx, task_id, value):
-    """`--review-notes` 走统一读入规则：绝对路径或 cwd 相对（`.wf/` 前缀按项目根）。
-
-    骨架的 `--out` 回显绝对 `facts.path`；跨目录时把同一个绝对路径交给写和读两端。
+    """`--review-notes` 解析：绝对路径原样；裸文件名先任务目录、再 cwd；
+    带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。跨目录时用 `--out` 回显的绝对路径。
     """
     if not value:
         return value
     from . import cli as _cli_mod
 
-    # help 的契约：相对路径先按**任务目录**解析，找不到再按进程 CWD（`.wf/` 前缀仍按项目根）。
-    if not os.path.isabs(value):
+    if not os.path.isabs(value) and os.sep not in value and "/" not in value:
         directory = task_dir(ctx.root, task_id)
         if directory:
             candidate = os.path.join(directory, value)
@@ -8086,14 +8012,9 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
     _input_gaps = [path for path in _input_state["uncommitted"] if path not in _commit_set]
     # 十六轮后 d-1（盲审）：「不同问题」裁定不产生触发事实（复盘只在「同一问题」方向
     # 转正），finish 人签前必须有它的可见投影——否则误裁方向无人可见。数据源是
-    # debug_pending 的 rulings_raw（与门禁同一重建口径，不落第二份账本）。
     from . import gates as gates_mod
 
     _debug = gates_mod.debug_pending_tolerant(task, ctx.debug_threshold)
-    _debug_rulings = _debug.get("rulings_raw") or {}
-    ruled_different = [{"subject": subject, "choice": choice}
-                       for subject, choice in sorted(_debug_rulings.items())
-                       if choice == "不同问题"]
     # 已读但过期/extracted 的 spec 是 finish 人判的输入（设计稿 §6.4）：Check 不再阻断，
     # 但人签"已了解结果与未核实项"前必须看得见它们（2026-12-01 盲审 #4）。
     from . import check as check_mod
@@ -8113,7 +8034,6 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
     return {
         "title": task.get("title"),
         "entries": entries,
-        "debug_ruled_different": ruled_different,
         # 重复失败提醒（不阻断）：人签前可见计数与阈值，是否复盘由 AI 判断并留痕。
         "debug_repeat": _debug_repeat_projection(_debug),
         "spec_stale": spec_stale,
@@ -8506,7 +8426,6 @@ def cmd_archive(ctx, args):
         else:
             _commit_pending = []
         facts_payload = {"draft": draft["entries"],
-                         "debug_ruled_different": draft.get("debug_ruled_different") or [],
                          "debug_repeat": draft.get("debug_repeat") or {},
                          # r5 盲审 #1：三个已算出的收工事实必须进人签前的可见面——
                          # `wf-finish`/`task-flow`/设计稿 §4.2 都承诺它们在草稿里，此前只算不投影。
@@ -8547,9 +8466,6 @@ def cmd_archive(ctx, args):
             # `--from-draft <刚展示的草稿>`：人确认的就是那份文件，**原样复用**为决定，
             # 不再按当前工作区重算（否则人看过 A、入口授权 B）。
             return _archive_with_shown_draft(ctx, task_id, from_draft, quote, source)
-        if facts_payload["debug_ruled_different"]:
-            facts_payload["note"] += ("；已裁「不同问题」的重复调试倍数见 debug_ruled_different"
-                                      "（该方向不产生复盘触发事实，收工前可复核）")
         missing = facts_payload["irreversible"]["missing_authorizations"]
         next_ = (f"草稿已写到 {written}；人确认后按该文件修改，再以 "
                  f"`archive --task {task_id} --from-draft {written} --quote <原话> --source human:<来源>` "
@@ -10085,8 +10001,11 @@ def _draft_output_path(ctx, task_id, out):
             candidate = os.path.join(ctx.root, ".wf", ".runtime", str(task_id), rel[2])
         else:
             candidate = os.path.join(ctx.root, out)
-    else:
+    elif os.sep not in out and "/" not in out:
+        # 裸文件名按任务目录（notes.json 这类任务内输入）；带目录的相对路径按 cwd。
         candidate = os.path.join(path, out)
+    else:
+        candidate = os.path.join(os.getcwd(), out)
     root_real = os.path.realpath(ctx.root)
     task_real = os.path.realpath(path)
     runtime_real = os.path.realpath(os.path.join(ctx.root, ".wf", ".runtime"))

@@ -67,11 +67,10 @@ def make_task(title, sid):
 os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 clean()
 
-# ---- 1. 绑定/写入门禁核验实例标识（会话写权已退役，写权不再有 acquire/release） ----
+# ---- 1. bind 已移除；显式对象不再依赖绑定 ----
 task1, gen1, dir1 = make_task("R67 写权实例", "sess-M1")
-rc, payload, _ = wf(["bind", "--task", task1, "--json"], {"generation": gen1},
-                    "sess-M1", instance_id="ffffffffffffffffffffffffffffffff")
-rec("1 绑定接受错误实例标识（只作事实）", "WF_OK", (payload or {}).get("code"),
+rc, payload, _ = wf(["status", "--task", task1, "--json"], {"generation": gen1}, "sess-M1")
+rec("1 显式对象可读（无 bind）", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wf(["status", "--task", task1, "--json"], {"generation": gen1}, "sess-M1",
                     instance_id=wfdrive._binding_instance("sess-M1"))

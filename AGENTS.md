@@ -32,6 +32,9 @@ Primary asset types:
 # Validate trellis-library manifest and asset sync
 /softwares/python/bin/python3 trellis-library/cli.py validate --strict-warnings
 
+# Validate wf docs/help consistency
+python3 scripts/validate-wf-docs.py
+
 # Validate skills structure
 ./scripts/validate-skills.sh
 

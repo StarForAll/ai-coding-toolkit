@@ -78,9 +78,8 @@ rec("1d spec-update 拒绝控制记录目标", "WF_SCOPE_UNRESOLVED", (payload o
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
 
 # ---- 2. S1：显式对象不依赖 activation ----
-for command, args in (("bind", ["bind", "--task", task_id, "--json"]),
-                      ("task-new", ["task-new", "--kind", "ordinary", "--title", "R74 未启用",
-                                    "--template", f"{F}/.wf/templates/task", "--json"])):
+for command, args in (("task-new", ["task-new", "--kind", "ordinary", "--title", "R74 未启用",
+                                    "--template", f"{F}/.wf/templates/task", "--json"]),):
     rc, payload, _ = wf(args, {"generation": gen()}, "sess-Z2", activation=False)
     rec(f"2 {command} 无 activation 仍可用", "WF_OK", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_OK")

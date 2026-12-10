@@ -78,17 +78,7 @@ wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r75_a.json"),
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
 wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1")
 
-# ---- 1. bind 缺失实例标识 → 需人裁决 ----
-rc, payload, _ = wfdrive.run(["bind", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1",
-                             instance_id="", show=False)
-rec("1 bind 缺实例标识仍可写（只作事实）", "WF_OK",
-    (payload or {}).get("code"), (payload or {}).get("code") == "WF_OK")
-rc, payload, _ = wfdrive.run(["bind", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1",
-                             instance_id="ffffffffffffffffffffffffffffffff", show=False)
-rec("1b bind 实例不符仍可写（只作事实）", "WF_OK", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_OK")
-rc, payload, _ = wf(["bind", "--task", task_id, "--json"], {"generation": gen()}, "sess-A1")
-rec("1c bind 正常携带可接续", "WF_OK", (payload or {}).get("code"), rc == 0)
+# ---- 1. bind 已移除；对象由显式 --task 给出 ----
 
 # ---- 2. 审查：槽位完整性与报告重哈希 ----
 wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),

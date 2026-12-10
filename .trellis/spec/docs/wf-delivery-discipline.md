@@ -1553,9 +1553,9 @@ for run, path in runs_mod.iter_runs(root):
 - `task-new` 的请求身份 = `H("wf-task-create-v1", {kind,title,template,request_id})`；幂等扫描活动任务的 `task.creation.request_digest`，命中即返回已有任务（`facts.resumed=true`）并清掉残留 `pending_action`。`--request-id` 显式区分同标题的第二个任务。
 - `run create` 的意图键 = `run-create:<creation_digest>`；重复判据扫 `iter_runs` 的 `creation_decision.creation_digest`（在途 → `WF_TARGET_COLLISION`）。不再读 `project` 侧车的 `pending_action`，也不再写 `.wf/session-bindings/project.json`。
 - `definition prepare` 的键 = `definition:<workflow_id>`；`_preparation_problems` 不再按 `session_key` 拒绝（人签授权、范围摘要、定义覆盖与校验通过仍是硬条件）。
-- 创建步骤只剩 `create_dir`/`write_record`（`task-new`）与 `write_snapshot`/`write_run`（`run create`）；`bind` 不是创建步骤，`bind --task/--run` 只写提示。
+- 创建步骤只剩 `create_dir`/`write_record`（`task-new`）与 `write_snapshot`/`write_run`（`run create`）；`bind` 已删除（2026-12-10），对象由显式 `--task/--run` 给出。
 - 创建回显的 `facts.binding` 是合成提示（`authoritative:false`/`synthetic:true`），`facts.instance_id` 仅审计、不持久化。
-- `spec.record_read` 无 key 时返回 `{written:false, reason:"no task key"}`；`spec --file/--files/--files-from` 无 `--task` 时 `facts.receipt=not_recorded`，不写 `None.json`。
+- spec 读取侧车已移除（2026-12-10）：`spec --file/--files/--files-from` 只读正文，不写回执；Check 只核策展、spec 哈希与已策展元数据可解析。
 - `archive --draft` 增 `facts.summary`（从同一 facts 渲染）；`wf-finish` 只原样呈现，不再手工列 15 项。
 - `review-accept-unknown --draft` 预填 `round/slot/report_digest`；`review-launch` 缺 `--implementation-cli` 时复用同任务上一轮值（`facts.implementation_cli_source=declared|reused`）。
 
@@ -1572,3 +1572,51 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：`spec --file` 无 `--task` 时静默写 `None.json`，Check 读不到回执。Correct：`receipt=not_recorded` + 带 `--task` 的出口。
 - Wrong：`wf-finish` 手工从 JSON 抄 15 项事实。Correct：`archive --draft` 的 `facts.summary` 原样呈现。
 - Wrong：删除 `writer.maintenance_acquire` 等维护辅助（`scripts/wf-dev-deploy.py` 仍消费）。Correct：只删确认零调用、且无测试/工具消费者的函数。
+
+
+## 25. 文档真相对齐与退役清退（2026-12-10，`12-10-wf-controlflow-truth-cleanup`）
+
+**Trigger**：修改 `payload/workflows/*.md`、`skills/*/SKILL.md`、`cli.py::COMMAND_HELP/COMMAND_FLAGS`、`states.json` 的默认值/锁说明/审查口径，或退役 `bind`/activation/spec 读取侧车/debug 倍数裁定。
+
+**Contract**：
+
+- **构建期文档一致性**：`python3 scripts/validate-wf-docs.py` 必须绿。它核对：`review-launch` 默认 1（要两份写 `reviewers: 2`）、`task-abandon` 提交在锁外、spec 命中只要求策展（未读是事实）、报告未到齐按已导入报告判定、`states.json` 不引用退役身份码、每个 `[required]` 步骤有 `enforcement:` 行且命令名在 `COMMAND_HELP` 中；`COMMAND_HELP` 文本不得再教 `facts.receipt`/读取留痕/`debug-ruling`/`last-object` 等退役键。
+- **`bind` 已删除**：CLI/help/流程/skill 不再有 `bind`；`status/ready` 不回显 `last_object`；旧 `session-bindings` 只读为历史提示。`task-new`/`run create`/`definition prepare` 的创建身份不变。
+- **`enable` 纯 doctor**：不写/不返回 `activation`；`_needs_activation` 与 `ACTIVATION_EXEMPT` 已删。写命令只要求显式对象。
+- **spec 读取侧车已移除**：不写 `.wf/.runtime/spec-reads/`；`spec --file` 纯读；`task.spec-loaded` 只核策展命中、已策展内容与锚点一致、已策展元数据可解析。结构化规则（`check`/active `clauses`）按实质摘要比较，排版/正文标题变化不阻断；未策展的具体命中是事实，Check 按实际交付路径自动登记策展；显式 `--none` 与命中冲突仍阻断。**非法 glob 按条失效**：`spec.match` 的 `kind=path` 只进 `path_warnings`，合法路径继续参与匹配；`spec --matched` 不因路径坏条目阻断，Check 不把它当门禁。**元数据坏**才区分：`matches=true` 或已策展 → 阻断；无关 → 只进 `unparsed` warning。显式 `--none` 与后来命中冲突也阻断（不是 warning）。`WF_SPEC_INCOMPLETE` 的默认出口必须给可执行修复：修 frontmatter、`task-curate` 刷新或 Finish 人判，不再写“分批读取全文”。
+- **debug 倍数/裁定已退役**：`debug_pending` 只回显 `{verification_id, failures}`；不解析 `debug-ruling`、不计算倍数/覆盖、不自动触发复盘。复盘触发只保留返工/审查 fail；调试判断归 `wf-diagnosing-bugs`。
+- **机械化可用性**：PRD 机读块支持 3+ 反引号（模板用 4）；报告状态行窗口 4096；`--task` 接受精确任务目录 basename；`gate` 缺省 `before_archive`；路径规则为“任务上下文的裸文件名先任务目录、带目录按 cwd、`.wf/` 前缀按项目根”，`--out`、`--review-notes` 与全部走 `resolve_input_path` 的任务读入旗标同规则；实例/定义命令没有任务目录，裸文件名按 cwd。
+- **保留项**：实例子系统是实际需要的能力，不是删除候选；Trellis 硬门禁是有意强阻断，迁移前阻断一切业务；`writer.save/maintenance_acquire/release/holder_ref`、`gates.support_report/required_step_specs`、`paths.safe_write_target`、`lock.holder_mark` 有 dev/release/测试消费者，不是死代码。
+
+**Validation & Error Matrix**：
+
+| 条件 | 结果 |
+|---|---|
+| `validate-wf-docs.py` 报旧默认/旧锁口径/退役码 | 非零退出，必须修文档或帮助 |
+| 文档再引入 `bind`/`last_object`/`spec-reads` | 构建期校验或 `rg` 检查失败 |
+| `review-launch` 未写 `reviewers: 2` 却期待两份 | 实际只开 1 槽；未到槽位只作 advisory |
+| `task-check` 命中未策展 | 自动登记策展；显式 `--none` 冲突才阻断 |
+| 结构化规则只改正文/标题空格 | 实质摘要不变，不阻断 |
+| 结构化规则改 `check`/active `clauses` | 实质摘要变，阻断并重估 |
+| spec 任意非法 glob 条目 | 按条失效，只作 `path_warnings`；合法路径仍生效 |
+| 无关 spec 的 author/元数据写错 | `spec --matched` 仍返回命中规则正文，坏条目进 `facts.unparsed` |
+| `debug-ruling` 决定 | 被忽略，不产生裁定/复盘触发 |
+
+**Tests Required**：
+
+- `scripts/tests/test_wf_docs_consistency.py`：当前文档绿；注入 `默认要两份` 即红。
+- `scripts/tests/wf_runtime/test_mechanical_usability.py`：task dir alias、3/4 反引号、4096 状态行。
+- `scripts/tests/wf_runtime/test_parallel_processes.py`：两个独立进程经 `.wf-lock` 写记录不丢更新。
+- `scripts/tests/wf_runtime/test_spec_budget.py` / `test_spec_matched_curation.py`：未策展是事实、显式 none 冲突阻断、策展内容变化阻断、结构化规则排版不阻断、实质变化阻断、无关 spec 非法路径/元数据 `matches=false`、命中规则仍可批量读取。
+- `scripts/tests/wf_runtime/test_check_publish.py`：有效规则首次命中时自动登记策展，不得因未定义 `tasks_mod` 退出 70。
+- `scripts/tests/wf_runtime/test_path_resolution_20261203.py`：任务上下文裸文件名经共享 `resolve_input_path` 读任务目录，`--from-draft` 同规则。
+- `scripts/tests/wf_runtime/full/units.json` 的 expect 与 `DECLARED_UNVERIFIED` 必须随删除/改写用例同批更新；候选审计冻结时登记待发行批次重跑，不伪造审计。
+
+**Wrong vs Correct**：
+
+- Wrong：文档写“默认两份”而实现默认 1。Correct：帮助/流程统一 1，要两份显式声明。
+- Wrong：把 `writer.save/maintenance_acquire` 当会话写权死代码删除。Correct：它们服务 `scripts/wf-dev-deploy.py`，保留并改注为维护面辅助。
+- Wrong：未策展命中在开工/Check 阻断。Correct：开工是事实，Check 自动登记；显式 `--none` 冲突才阻断。
+- Wrong：结构化规则只改标题空格就用整文件哈希阻断。Correct：按 `check`/active `clauses` 实质摘要比较。
+- Wrong：另一条规则的坏 glob 让当前任务 Check 报 `WF_SPEC_INCOMPLETE`。Correct：`spec.match` 标 `matches=false`，只作 warning。
+- Wrong：用单进程交替冒充并行验收。Correct：两个独立进程经 `.wf-lock` 写同一记录，断言无丢更新。

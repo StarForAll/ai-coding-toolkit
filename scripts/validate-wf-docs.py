@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Read-only consistency checks for wf product docs vs the CLI/help surface.
+
+This is a build-time check, not a runtime gate. It catches the specific drift
+classes that already happened: a docs-only default, a retired lock statement,
+a stale report-arrival rule, a "must read" claim the mechanism no longer
+enforces, and required steps without an enforcement line.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PAYLOAD = ROOT / "docs/workflows/wf/payload"
+WORKFLOWS = PAYLOAD / "workflows"
+SKILLS = ROOT / "docs/workflows/wf/skills"
+DESIGN = ROOT / "docs/workflows/wf-framework-design.md"
+
+
+def _rel(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def _text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _cli():
+    sys.path.insert(0, str(PAYLOAD / "lib"))
+    from wflib import cli  # noqa: PLC0415
+
+    return cli
+
+
+def _check_required_enforcement(problems: list[dict]) -> None:
+    for path in sorted(WORKFLOWS.glob("*.md")):
+        lines = _text(path).splitlines()
+        current = None
+        has_enforcement = False
+        for line in lines + ["### __end__"]:
+            if line.startswith("### "):
+                if current and has_enforcement is False:
+                    problems.append({
+                        "file": _rel(path),
+                        "line": current[0],
+                        "reason": "required step has no enforcement line",
+                        "step": current[1],
+                    })
+                current = None
+                has_enforcement = False
+                if "[required" in line:
+                    current = (line, line.strip())
+                continue
+            if current and line.lstrip().startswith("- enforcement:"):
+                has_enforcement = True
+
+
+def _check_commands(problems: list[dict], cli) -> None:
+    commands = set(cli.COMMANDS) | {
+        "install", "upgrade", "repair", "uninstall", "self-upgrade", "self-uninstall",
+    }
+    for path in sorted(WORKFLOWS.glob("*.md")):
+        for number, line in enumerate(_text(path).splitlines(), 1):
+            if "wf " not in line:
+                continue
+            for name in re.findall(r"`wf ([a-z][a-z0-9-]*)", line):
+                if name not in commands:
+                    problems.append({
+                        "file": _rel(path),
+                        "line": number,
+                        "reason": "doc names a command not registered in cli.COMMANDS",
+                        "command": name,
+                    })
+
+
+def _check_known_drift(problems: list[dict]) -> None:
+    docs = list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md")) + [DESIGN]
+    patterns = [
+        ("task-abandon lock", re.compile(r"task-abandon[^\n]{0,40}提交在项目锁内")),
+        ("review default two", re.compile(r"(默认要两份|缺省 2)")),
+        ("report arrival verdict", re.compile(r"报告未到齐时不得产出 verdict")),
+        ("spec must read", re.compile(r"命中规则必须先读全")),
+        ("retired spec batch read", re.compile(r"分批读取全文")),
+        ("retired spec unread", re.compile(r"facts\.spec\.unread|spec\.unread")),
+        ("retired read receipt", re.compile(r"facts\.receipt|读取留痕|读取回执|spec-reads")),
+        ("retired debug ruling", re.compile(r"debug-ruling")),
+        ("retired bind command", re.compile(r"wf bind")),
+        ("old review-notes path", re.compile(r"--review-notes[^\n]{0,60}先按任务目录")),
+    ]
+    for path in docs:
+        for number, line in enumerate(_text(path).splitlines(), 1):
+            if any(token in line for token in ("已退役", "已移除", "没有 `bind` 命令", "不再", "不写")):
+                continue
+            for reason, pattern in patterns:
+                if pattern.search(line):
+                    problems.append({
+                        "file": _rel(path),
+                        "line": number,
+                        "reason": reason,
+                        "text": line.strip()[:240],
+                    })
+
+
+def _check_help_text(problems: list[dict], cli) -> None:
+    retired = [
+        ("facts.receipt", "retired read receipt key in help"),
+        ("读取留痕", "retired read receipt in help"),
+        ("debug-ruling", "retired debug ruling in help"),
+        ("last-object", "retired last-object hint in help"),
+    ]
+    for name, entry in cli.COMMAND_HELP.items():
+        text = json.dumps(entry, ensure_ascii=False)
+        for token, reason in retired:
+            if token in text and "已退役" not in text and "不再接受" not in text:
+                problems.append({"file": "cli.py", "line": 0, "reason": reason,
+                                 "command": name, "token": token})
+
+
+def _check_states(problems: list[dict]) -> None:
+    path = PAYLOAD / "protocol/states.json"
+    try:
+        data = json.loads(_text(path))
+    except json.JSONDecodeError as exc:
+        problems.append({"file": _rel(path), "line": 0,
+                         "reason": f"invalid JSON: {exc}"})
+        return
+    for transition in data.get("transitions") or []:
+        for code in transition.get("fail_codes") or []:
+            if code == "WF_IDENTITY_UNRESOLVED":
+                problems.append({
+                    "file": _rel(path),
+                    "line": 0,
+                    "reason": "retired identity code still listed as a transition failure",
+                    "transition": transition.get("id"),
+                })
+
+
+def run() -> dict:
+    problems: list[dict] = []
+    cli = _cli()
+    _check_required_enforcement(problems)
+    _check_commands(problems, cli)
+    _check_known_drift(problems)
+    _check_help_text(problems, cli)
+    _check_states(problems)
+    return {"ok": not problems, "problems": problems,
+            "checked": {
+                "workflows": len(list(WORKFLOWS.glob("*.md"))),
+                "skills": len(list(SKILLS.glob("*/SKILL.md"))),
+                "commands": len(cli.COMMANDS),
+            }}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    result = run()
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        if result["ok"]:
+            print("OK: wf docs consistent with CLI/help surface")
+        else:
+            print(f"FAIL: {len(result['problems'])} problem(s)")
+            for item in result["problems"]:
+                print(f"- {item.get('file')}:{item.get('line')} {item.get('reason')}"
+                      f" {item.get('text') or item.get('step') or item.get('command') or ''}")
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

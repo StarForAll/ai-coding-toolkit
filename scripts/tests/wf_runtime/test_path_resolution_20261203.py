@@ -109,3 +109,53 @@ class ReviewNotesResolutionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedInputTaskDirFallbackTest(unittest.TestCase):
+    """共享读入解析：裸文件名先任务目录，再 cwd；与 --out 的落点同一规则。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.task_id = "t-20261203-3"
+        self.task_dir = self.root / ".wf/tasks" / f"{self.task_id}-gamma"
+        self.task_dir.mkdir(parents=True)
+        (self.task_dir / "task.json").write_text(
+            json.dumps({"id": self.task_id, "title": "draft"}), encoding="utf-8")
+        (self.task_dir / "approval.json").write_text("[]", encoding="utf-8")
+        self._old = (cli._ACTIVE_ROOT, cli._ACTIVE_TASK_ID)
+        cli._ACTIVE_ROOT = str(self.root)
+        cli._ACTIVE_TASK_ID = self.task_id
+
+    def tearDown(self):
+        cli._ACTIVE_ROOT, cli._ACTIVE_TASK_ID = self._old
+        self._tmp.cleanup()
+
+    def test_bare_name_reads_from_task_dir(self):
+        resolved = cli.resolve_input_path("approval.json")
+        self.assertEqual(Path(resolved).resolve(), (self.task_dir / "approval.json").resolve())
+
+    def test_missing_bare_name_falls_back_to_cwd(self):
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            (self.root / "elsewhere.json").write_text("[]", encoding="utf-8")
+            resolved = cli.resolve_input_path("elsewhere.json")
+            self.assertEqual(Path(resolved).resolve(), (self.root / "elsewhere.json").resolve())
+        finally:
+            os.chdir(cwd)
+
+    def test_from_draft_loader_reads_bare_name_from_task_dir(self):
+        self.assertEqual(cli._load_decision("approval.json"), [])
+
+    def test_quote_extraction_reads_same_task_draft(self):
+        (self.task_dir / "quote.json").write_text(
+            json.dumps([{"reason": "task words"}]), encoding="utf-8")
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            (self.root / "quote.json").write_text(
+                json.dumps([{"reason": "cwd words"}]), encoding="utf-8")
+            self.assertEqual(tasks._quote_from_draft_or_arg("quote.json", ""), "task words")
+        finally:
+            os.chdir(cwd)

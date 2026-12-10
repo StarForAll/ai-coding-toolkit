@@ -5,10 +5,11 @@
 
 ## 门禁（required，定义在 `gates.py`）
 
-- `task.spec-loaded`（required · repeatable，due=before_execute）：批准触碰面命中的规则必须先读全/策展；
-  截断（回执 `complete=false`）与留痕版本不符在该门禁阻断，**"命中但未读"只作事实**（`facts.spec.unread`）；
-  元数据不可解析开工只提示（`facts.spec_unparsed`）、Check 对已策展条目阻断（无关条目只提示），
-  `spec --matched` 对任何不可解析条目直接拒绝。
+- `task.spec-loaded`（required · repeatable，due=before_execute）：批准触碰面命中的规则必须**策展**；读取正文是 AI 的判断指引（`uncurated` 只作事实，不阻断）；
+  只有正文被预算截断、已策展文件的当前内容与锚点记录不符、或**命中本任务/已策展**的元数据不可解析才阻断（`WF_SPEC_INCOMPLETE`）；
+  元数据不可解析开工只提示（`facts.spec_unparsed`），Check 对命中本任务或已策展条目阻断（无关条目只提示），
+  `spec --matched` 只对 `matches=true` 的元数据坏条目拒绝；无关条目列 `facts.unparsed` 警告。
+  **非法 glob 按条失效**：只作 `path_warnings`，合法路径继续生效，不阻断本任务。
 - `task.knowledge-disposed`（required · once，due=before_archive）：收工前必须有知识处置；
   无知识提议时入口自动写 `no-update`（已登记例外）。
 

@@ -8,7 +8,7 @@ disable-model-invocation: false
 
 > **判断指引**：判定"这条缺陷是否真的修好"要看证据能否指回问题本身——完整口径见 `wf-repair-loop` 0 节。
 
-用于 Execute 期的调试循环。重复失败达到 `debug_repeat_threshold` 时只产生**诊断提醒**（Check facts 与归档草稿的 `debug_repeat`：合并累计、阈值、已跨倍数；不阻断归档；阈值配置不可用时降级为 `unavailable` 事实）：由你（主会话）按根因判断是否同一问题——判断为同一问题就 `task-retrospect`（或记一条 debug-ruling 让复盘成为必需，一条裁定覆盖 `covers` 列出的全部已越过倍数）；判断为不同问题可不记，不要只为消掉提醒补记录；证据不足以区分根因时才交人。
+用于 Execute 期的调试循环。重复失败达到 `debug_repeat_threshold` 时只产生**诊断提醒**（Check facts 与归档草稿的 `debug_repeat`：同一验证项的失败次数；不阻断归档；阈值配置不可用时降级为 `unavailable` 事实）：由你（主会话）按根因判断是否同一问题——判断为同一问题就 `task-retrospect`；判断为不同问题可不记，不要只为消掉提醒补记录；证据不足以区分根因时才交人。
 
 ## 做法
 

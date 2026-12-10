@@ -65,19 +65,18 @@ rec("同一身份后续状态（压缩后恢复）", "position.task_id 指向原
     f"task_id={(payload or {}).get('position', {}).get('task_id')}",
     (payload or {}).get("position", {}).get("task_id") == task_id)
 
-rc, payload, _ = wf(["bind", "--task", task_id, "--json"], instance="0" * 32)
-rec("实例标识不符（标识丢失/复制）", "WF_OK（实例标识只作事实，不阻断指针切换）",
-    f"{(payload or {}).get('code')} exit={rc}",
+rc, payload, _ = wf(["status", "--task", task_id, "--json"], instance="0" * 32)
+rec("显式对象不依赖实例标识", "WF_OK", f"{(payload or {}).get('code')} exit={rc}",
     (payload or {}).get("code") == "WF_OK" and rc == 0)
 
 rc, payload, _ = wf(["task-pause", "--task", task_id, "--reason", "V1 交接", "--json"])
 rec("暂停当前任务", "pass", (payload or {}).get("code"), rc == 0)
 
-# 会话写权已退役：暂停/就绪对象直接由新会话 bind，不需要 release 或代次。
-rc, payload, _ = wf(["bind", "--task", task_id, "--json"], sid="sess-B")
-rec("新会话按就绪对象 bind 接续", "pass 且绑定到原任务",
-    f"{(payload or {}).get('code')} bound={(payload or {}).get('facts', {}).get('binding', {}).get('object')}",
-    rc == 0 and ((payload or {}).get("facts", {}).get("binding", {}).get("object") or {}).get("id") == task_id)
+# 暂停后新会话直接以 --task 接续；没有 bind 提示。
+rc, payload, _ = wf(["status", "--task", task_id, "--json"], sid="sess-B")
+rec("新会话按显式对象接续", "pass 且定位到原任务",
+    f"{(payload or {}).get('code')} task={(payload or {}).get('position', {}).get('task_id')}",
+    rc == 0 and (payload or {}).get("position", {}).get("task_id") == task_id)
 
 before_tasks = sorted(os.listdir(os.path.join(F, ".wf/tasks")))
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "第二个对象", "--template",

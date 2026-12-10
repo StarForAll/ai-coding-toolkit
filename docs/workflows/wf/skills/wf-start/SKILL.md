@@ -20,7 +20,7 @@ user-invoked: true
    - **用户明确禁写 `.wf/`，或明确要求不启用流程**：wf 无法推进任何任务（`task-new`/`task-approve`/`task-start`/`task-check`/`archive` 都要写 `.wf/`）。停止 wf 推进，按设计稿 §1.1 的三个固定出口由人选择：解除限制 / 换执行边界 / 本次按普通开发；选普通开发时如实标注“本次无任务/无 PRD/无门禁”，不要先做后补流程。
    - `WF_FLOW_CONFLICT`：`.trellis/` 或仍在加载 Trellis 的集成还在；按 facts.doctor.checklist（enable）或 facts.trellis.checklist（status）先看 `facts.absorption`（`status` 需非 `--short`），在 `.trellis/spec` 仍在时吸收 spec、已完成/共享 research 结论与 workspace 经验（jsonl 不吸收，journal 不整册搬运）、写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`（DSH/SNOW 历史说明、平台/宿主残留）；删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery`、`task-approve --draft --approve` 仍按正式动作阻断。迁移记录只在源资料仍在时校验，源资料删除后不再重验；历史提及不阻断。显式 `--task` 路径**同样**会被该门禁阻断。
    - `WF_IDENTITY_UNRESOLVED` 只在显式信封/旧启用路径出现；带 `--task` 的写命令不依赖它。
-2. **选对象**：新任务直接 `task-new`（不需要绑定）；既有任务直接带 `--task <id>`。`bind` 只是留痕提示，**不改变任何后续判定**（`enable` 的 `facts.binding` 同样只作历史/提示）——不要为了"接管/接续"去先跑它。
+2. **选对象**：新任务直接 `task-new`（不需要绑定）；既有任务直接带 `--task <id>`。没有 `bind` 命令；对象由命令行给出（旧 `session-bindings` 只读为历史提示）。
    - 上一件事刚归档、接着做下一件：直接 `task-new`，不需要另开终端或换会话身份。
    - 会话写权/代次已退役：不需要 acquire/release/交接。
 3. **未绑定/无启用**：由人选择
@@ -29,10 +29,10 @@ user-invoked: true
    **初始化/接入的完整顺序只在 `wf-bootstrap` 定义**（唯一完整定义位：含 `python_executable` 的 "提案→批准→写入→版本检查" 与三件套的落盘次序）。本入口只提醒一条判断：**写不可用的执行器键会让后续命令（含初始化自身）被 `WF_EXECUTOR_UNCONFIRMED` 阻断；执行器只做配置键 + Python>=3.11 检查，不再要求 TTY 确认**——所以按 `wf-bootstrap` 写入可用的键；旗标与回显字段见 `wf help baseline-apply`。
    - 新普通任务：`task-new`（`kind`/`title`/`template` 的取值见 `wf help task-new`）；
    - 既有就绪任务：直接带 `--task <id>` 继续（可先 `wf ready` 看候选与阻断，它直接给出可执行入口；`legacy_handover` 表示旧交接记录只作历史事实）；
-   - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时 `definition validate` 必然报路径错误，不要先跑它）：`definition prepare`（登记准备范围与校验） → `run create --authorization <人的创建授权>`；已有实例换到新会话接续直接带 `--run <id>`（`bind --run` 只是留痕提示，不影响判定）。
+   - **工作流实例**（顺序见下节「定义与实例」：先取人的准备范围授权，再起草；定义还不存在时 `definition validate` 必然报路径错误，不要先跑它）：`definition prepare`（登记准备范围与校验） → `run create --authorization <人的创建授权>`；已有实例换到新会话接续直接带 `--run <id>`。
    - **交接留痕**：不需要 key / begin / accept / cancel。旧会话保存进度并暂停；接收方直接带 `--task <id>` 继续。旧 `recovering` 记录只作历史事实，`status` 会报 `legacy_handover`，需要清理时 `wf repair`。
 4. 会话写权已退役：没有 `writer release` 可做；`.wf/writer.json` 只作诊断/维护回执，不阻断写入。
-5. **旧会话兼容**：先 `enable`/`bind` 的旧流程仍可用；旧 `activation`/`instance_id` 重放/附件/绑定只读为提示，不参与显式 `--task` 的写入判定。`enable` 只作 doctor；对象由命令行给出。
+5. **旧会话兼容**：旧 `activation`/`instance_id` 重放/附件/绑定只读为提示，不参与显式 `--task` 的写入判定。`enable` 只作 doctor；对象由命令行给出。
 
 ## 定义与实例
 
@@ -48,7 +48,7 @@ user-invoked: true
    准备会话丢失（终端关闭/宿主会话不可续）时，按 `instance-flow` 的出口直接在新会话重入 `definition prepare` 接续；准备记录按**定义 id** 归属（`.wf/preparations/<id>.json` 单槽：同一 definition 再 prepare 会覆盖前一次的授权与范围——并行时给每个实例用不同定义 id），不需要 `wf repair` 复位写者。
 2. **在已授权的范围内起草** `.wf/user-workflows/<workflow-id>.md`：唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 `json` 块。
    机制会拒的（`WF_DEFINITION_INVALID`，按 `problems[].stage` 顺序修）：结构/schema、id 重复与保留前缀
-   （人判点 id 不得以 `plan-q-`/`debug-ruling-` 开头）、引用来源与顺序（`from` 只能取 input/project/secret_ref/step/action，
+   （人判点 id 不得以 `plan-q-` 开头）、引用来源与顺序（`from` 只能取 input/project/secret_ref/step/action，
    `step` 必须指向更早步骤且引用它已声明的产物）、产物路径（`delivery` 相对项目根、`step_artifact` 落在实例产物根）、
    必需与可略的冲突、`skip.downstream.consumer` 必须真实存在、每条任务步骤都要承载验证。
    **机制不会替你判**：`purpose`/`applicability` 写得够不够清楚、`completion` 的条件是否真的覆盖目标、
@@ -69,7 +69,7 @@ user-invoked: true
 创建后 `run locate --run <id>` 可以随时只读回读（`cursor`/`step_results`/`task_map`/各步骤任务的状态）。
 推进、暂停、以及"实例暂停怎么恢复"的判读口径见 `wf-continue`。
 
-**旧会话兼容**：先 `enable`/`bind` 的旧流程仍可用；旧 `activation`/`session-bindings` 只读为提示，不参与显式 `--task` 的写入判定。身份轮换旗标已移除：下一对象直接 `task-new`，不用换身份。
+**旧会话兼容**：旧 `activation`/`session-bindings` 只读为提示，不参与显式 `--task` 的写入判定。身份轮换旗标已移除：下一对象直接 `task-new`，不用换身份。
 
 ## 启用（可选，不是前置）
 
@@ -90,7 +90,7 @@ user-invoked: true
 
 - **写命令一律带显式 `--task <id>`**；不同聊天各带各的 id，不共享默认指针。`status` 不带 `--task` 列活动任务。
 - 并行写同一项目时 `touch_paths` 用精确文件路径；目录 glob 只用于独占目录/单会话。同一文件相交不阻断（只作事实）；精确路径是为了少把对方改动算进你的交付面，不是门禁。
-- `bind`/旧 `session-bindings` 只作提示；`enable` 只是 doctor、显式信封只在旧协议命令（`review-context`）需要；换对象不换身份。
+- 旧 `session-bindings` 只读为提示；`enable` 只是 doctor、显式信封只在旧协议命令（`review-context`）需要；换对象不换身份。
 
 ## 纪律
 

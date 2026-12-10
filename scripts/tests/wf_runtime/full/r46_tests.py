@@ -2,6 +2,8 @@
 """第十一轮 R46：单条非法路径只失效该条，整份规则仍参与门禁。"""
 import hashlib, json, os, subprocess, sys
 import wfdrive
+# 本用例验证“开工后新增规则由 Check 自动登记”，不要夹具自动写显式 --none。
+os.environ["WF_NO_AUTO_SPEC_NONE"] = "1"
 sys.path.insert(0, wfdrive.LIB)
 from wflib import spec as wf_spec
 
@@ -103,33 +105,33 @@ if "only-valid.md" not in text:
     open(index_path, "w", encoding="utf-8").write(text + "- [only-valid.md](.wf/spec/rules/only-valid.md)\n")
 rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
                     {"generation": write_gen()}, "sess-S1")
-# 2026-12-08：命中未读/未策展改为**事实**（不再阻断）——仍要能看到缺哪条。
+# 2026-12-10：命中未策展由 Check 自动登记策展，不再要求先 task-curate。
 _spec_ok = (((payload or {}).get("facts") or {}).get("spec") or {})
-rec("R46 对照：合法条目命中进 missing_curation 事实",
-    "WF_OK 且 missing_curation 含该规则",
-    f"{(payload or {}).get('code')} missing_curation={_spec_ok.get('missing_curation')}",
+rec("R46 对照：合法条目命中自动登记策展",
+    "WF_OK 且 auto_curated 含该规则",
+    f"{(payload or {}).get('code')} auto_curated={_spec_ok.get('auto_curated')}",
     (payload or {}).get("code") == "WF_OK"
-    and ".wf/spec/rules/only-valid.md" in (_spec_ok.get("missing_curation") or []))
+    and ".wf/spec/rules/only-valid.md" in (_spec_ok.get("auto_curated") or []))
 
-# 只改一个路径项：加一条非法条目，仍应阻断（不能因为非法条目让整份规则逃出门禁）
-os.remove(os.path.join(F, ".wf/spec/rules/only-valid.md"))
+# 只改一个路径项：非法条目按条失效；合法路径仍生效，坏条目录入 path_warnings。
+# 保留已策展的 only-valid，避免把“已策展文件被删除”混进本用例；新增坏条目规则。
 open(os.path.join(F, ".wf/spec/rules/with-bad-entry.md"), "w").write(rule_with_bad_entry)
-text = open(index_path, encoding="utf-8").read().replace(
-    "- [only-valid.md](.wf/spec/rules/only-valid.md)\n", "- [with-bad-entry.md](.wf/spec/rules/with-bad-entry.md)\n")
-open(index_path, "w", encoding="utf-8").write(text)
+text = open(index_path, encoding="utf-8").read()
+if "with-bad-entry.md" not in text:
+    open(index_path, "w", encoding="utf-8").write(text + "- [with-bad-entry.md](.wf/spec/rules/with-bad-entry.md)\n")
 rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
                     {"generation": write_gen()}, "sess-S1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
-# 2026-12-08：非法条目的规则仍进 matched（并作为 path_problems 事实可见），
-# 但"未读/未策展"不再阻断——所以这里核 matched + path_problems，不核错误码。
-rec("R46 单条非法不放过合法条目", "matched 含该规则且 path_problems 非空",
+# 2026-12-10：非法 glob 按条失效（设计稿 §6.1），合法路径仍进 matched；
+# 坏条目录入 path_warnings，不作为 Check 门禁。
+rec("R46 单条非法只失效该条", "WF_OK 且 matched 含该规则",
     f"{(payload or {}).get('code')} matched={spec_facts.get('matched')}",
-    ".wf/spec/rules/with-bad-entry.md" in (spec_facts.get("matched") or [])
-    and bool(spec_facts.get("path_problems")))
-rec("R46 非法条目作为可见报告", "path_problems 列出该条",
-    json.dumps(spec_facts.get("path_problems"), ensure_ascii=False)[:140],
-    bool(spec_facts.get("path_problems"))
-    and "invalid path entry" in (spec_facts["path_problems"][0].get("problems") or [""])[0])
+    (payload or {}).get("code") == "WF_OK"
+    and ".wf/spec/rules/with-bad-entry.md" in (spec_facts.get("matched") or []))
+rec("R46 非法条目作为可见报告", "path_warnings 列出该条",
+    json.dumps(spec_facts.get("path_warnings"), ensure_ascii=False)[:140],
+    bool(spec_facts.get("path_warnings"))
+    and "invalid path entry" in (spec_facts["path_warnings"][0].get("problems") or [""])[0])
 
 # 元数据整体不可解析 → 整文件不可路由
 broken = open(os.path.join(F, ".wf/spec/rules/with-bad-entry.md"), encoding="utf-8").read()

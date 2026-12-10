@@ -18,7 +18,7 @@
   `missing_count`，不编造槽位名。
 - 人签残余风险接受（`review-decide --single-reviewer-acceptance`）仍可写、会被记录与回显，但它
   不是判定前置；撤回后用同一份签名重交不会复活（回显按撤回态）。它只回答"人知道这轮独立性不足"。
-- 报告没到齐时按**已导入的报告**判定；要不要等齐由你判断。导入、`task-check` 的下一步与
+- 报告没到齐时按**已导入的报告**判定；**至少一份有效报告即可产生结论**，未到的声明槽位只进 `facts.advisory`，要不要等齐由你判断。导入、`task-check` 的下一步与
   状态页也都只认最新轮：给旧轮（已被新轮取代）导入报告只作留档，提示会直接说明"不参与判定"；
   旧轮也不能再取材料/建报告骨架（`review-context` 直接拒绝，避免 reviewer 白写一份判不了报告）。**判定即固定本轮证据集合**
   （`rounds[].slots/image` 记判定当时的槽位与报告摘要）：结论只引用这些报告，之后导入或替换的
@@ -40,7 +40,7 @@
 - 时点：审查发起动作结束
 - enforcement: `wflib/review.py::launch`
 - 动作：记录实施 CLI 声明、槽位、锚点与材料范围，为每个槽位写 request.json 并回显可粘贴的 skill 调用文本。
-  槽位份数只作留痕与提示（缺省 2），不构成准入。
+  槽位份数只作留痕与提示（缺省 1；要两份在 launch-request 写 `reviewers=2`），不构成准入。
 - 出口：无有效 Check pass → `WF_CHECK_FAILED`；声明形状不合格（缺槽位 id、份数非法）→ `WF_REVIEW_INVALID`。槽位声明与实施 CLI 相同不拒绝（只进 advisory）。
 
 ### control.review.import [record · repeatable]

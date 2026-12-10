@@ -45,12 +45,11 @@ class DebugDeclarationIdempotencyTest(unittest.TestCase):
         tasks_mod._apply_debug_inputs(task, [second])
         self.assertEqual(len(task["execution"]["debug_declarations"]), 2)
 
-    def test_ruling_is_idempotent_too(self):
+    def test_ruling_is_ignored(self):
         task = _task()
         ruling = {"choice": "同一问题", "subject": "debug-ruling-test-run-1", "evidence_refs": ["check:C1"]}
         tasks_mod._apply_debug_inputs(task, [ruling])
-        tasks_mod._apply_debug_inputs(task, [ruling])
-        self.assertEqual(len(task["execution"]["human_decisions"]), 1)
+        self.assertEqual(task["execution"].get("human_decisions") or [], [])
 
     def test_removing_the_key_reproduces_duplication(self):
         """注入：让幂等键恒不相等（等于旧实现）→ 同一决定文件被累计两次。"""

@@ -1,10 +1,4 @@
-"""十六轮后 d-1（盲审）：archive --draft 投影已裁「不同问题」的重复调试倍数。
-
-防的失败：「不同问题」裁定不产生复盘触发事实（复盘只在「同一问题」方向转正），
-若 finish 人签前没有它的可见投影，误裁方向对人是不可见的——§11.2 的
-「人可在 finish 人签时复核」声明在该方向不成立。投影数据与归档门禁同源
-（gates.debug_pending 的 rulings_raw），不落第二份账本。
-"""
+"""archive --draft 的重复调试投影：debug 只保留简单失败计数，裁定已退役。"""
 
 import json
 import subprocess
@@ -60,20 +54,18 @@ class ArchiveDraftDebugProjectionTest(unittest.TestCase):
 
         return types.SimpleNamespace(root=str(self.root), debug_threshold=lambda: 3)
 
-    def test_draft_projects_ruled_different_multiples(self):
+    def test_draft_does_not_project_retired_rulings(self):
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
-        ruled = draft.get("debug_ruled_different")
-        self.assertEqual([item["subject"] for item in ruled], ["debug-ruling-v1-1"])
-        self.assertEqual(ruled[0]["choice"], "不同问题")
+        self.assertNotIn("debug_ruled_different", draft)
 
-    def test_draft_without_rulings_projects_empty_list(self):
+    def test_draft_without_rulings_projects_no_deprecated_key(self):
         task_dir = self.root / ".wf" / "tasks" / "t-draft"
         task = dict(self.task)
         task["execution"] = {"required_steps": [], "actions": [],
                              "human_decisions": [], "debug_declarations": []}
         (task_dir / "task.json").write_text(json.dumps(task), encoding="utf-8")
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
-        self.assertEqual(draft.get("debug_ruled_different"), [])
+        self.assertNotIn("debug_ruled_different", draft)
 
     def test_draft_projects_preexisting_in_scope(self):
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft")

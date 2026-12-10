@@ -368,9 +368,9 @@ def parse_report(text):
     return normalize_minimal_report(payload)
 
 
-# 头部状态行只在**前 400 字符**内找：导入的自动发现只扫这一段，lint 必须与它同源，
+# 头部状态行只在**前 4096 字符**内找：导入的自动发现只扫这一段，lint 必须与它同源，
 # 否则"状态行写在报告末尾"的报告会在 lint 处通过、在导入处静默跳过（dogfood 实录）。
-STATUS_HEAD_CHARS = 400
+STATUS_HEAD_CHARS = 4096
 STATUS_LINE = re.compile(r"<!-- wf-review-agent:v1 status=([a-z-]+) -->")
 
 
@@ -2968,7 +2968,7 @@ def default_launch_request(ctx, task, implementation_cli=None):
                 for item in check.get("commands") or [] if isinstance(item, dict)]
     return {
         "implementation_clis": [implementation_cli] if implementation_cli else [],
-        # 不预填槽位：槽位数量由 `reviewers` 声明决定（缺省 2）。预填两个会让请求里的
+        # 不预填槽位：槽位数量由 `reviewers` 声明决定（缺省 1；要两份写 reviewers=2）。预填两个会让请求里的
         # `reviewers: 1` 因为"slots 非空"被忽略（r3 后续审查 a.5）。
         "submitted_scope": {
             "diff": {"source": "delivery_set", "diff_base": task.get("baseline_head"),

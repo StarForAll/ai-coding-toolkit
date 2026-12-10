@@ -234,10 +234,7 @@
       ],
       "to": [],
       "keeps_position": true,
-      "notes": "人的休息决定；恢复核身份、真实 WIP、候选和前置（写权只作诊断，不参与判定）；不清挂起",
-      "fail_codes": [
-        "WF_IDENTITY_UNRESOLVED"
-      ]
+      "notes": "人的休息决定；恢复核真实 WIP、候选和前置（写权只作诊断，不参与判定）；不清挂起"
     },
     {
       "id": "resume",
@@ -252,10 +249,7 @@
       ],
       "to": [],
       "keeps_position": true,
-      "notes": "恢复暂停；不改变 phase/status（写权只作诊断，不参与判定）",
-      "fail_codes": [
-        "WF_IDENTITY_UNRESOLVED"
-      ]
+      "notes": "恢复暂停；不改变 phase/status（写权只作诊断，不参与判定）"
     },
     {
       "id": "suspend",
@@ -332,7 +326,7 @@
     "in_progress/execute": "wf task-check（对象稳定且范围合法后执行检查）",
     "in_progress/check": "wf task-check（按 fail 项修复后重新检查；失败不改变阶段）",
     "in_progress/finish": "收工：先读 repair_scope.blocking——有缺项就按它点名补齐（审查/知识处置等），没有就由人调用 wf-finish 归档；C1 失效先 wf task-check 重检",
-    "archived": "对象已终态：直接 `wf task-new` 建下一对象，或带 `--task <id>` 指向已有对象；`wf enable`/`wf bind` 都只是提示，不是下一步"
+    "archived": "对象已终态：直接 `wf task-new` 建下一对象，或带 `--task <id>` 指向已有对象；对象由 `--task <id>` 给出"
   },
   "next_by_mark": {
     "paused": "wf task-resume（人恢复后再推进）",

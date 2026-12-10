@@ -21,7 +21,6 @@ class CanonicalTest(unittest.TestCase):
         self.assertEqual(decisions.canonical("acceptance_conclusion", "pending"), "pending")
         self.assertEqual(decisions.canonical("stop_choice", "keep"), "keep")
         self.assertEqual(decisions.canonical("stop_choice", "commit"), "commit")
-        self.assertEqual(decisions.canonical("debug_ruling", "不同问题"), "不同问题")
 
     def test_aliases_normalise_to_one_value(self):
         self.assertEqual(decisions.canonical("plan_approval", "批准"), "approve")

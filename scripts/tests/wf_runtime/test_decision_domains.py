@@ -21,7 +21,7 @@ from wflib import decisions, tasks as tasks_mod  # noqa: E402
 
 EXPECTED = {
     "plan_approval", "mechanical_revision", "replan", "archive_finish", "stop_choice",
-    "commit_grant", "external_checked", "debug_ruling", "acceptance_conclusion",
+    "commit_grant", "external_checked", "acceptance_conclusion",
 }
 
 
@@ -41,7 +41,6 @@ class DecisionDomainTest(unittest.TestCase):
         for name, bogus in (("plan_approval", "approved"),
                             ("archive_finish", "done"),
                             ("external_checked", "looks-fine"),
-                            ("debug_ruling", "同一问题重复"),
                             ("acceptance_conclusion", "ok"),
                             ("stop_choice", "stash")):
             with self.subTest(domain=name):

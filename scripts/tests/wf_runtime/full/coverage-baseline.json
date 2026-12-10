@@ -15,7 +15,6 @@
     ],
     "identity": [
       "bind-instance-mismatch",
-      "bind-run",
       "envelope-cache-and-short",
       "executor-approval-chain",
       "executor-project-key-unusable",
@@ -91,13 +90,6 @@
       "metadata": false
     },
     "bind-instance-mismatch": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
-      "metadata": false
-    },
-    "bind-run": {
       "candidate_clean": "<missing>",
       "groups": [
         "identity"

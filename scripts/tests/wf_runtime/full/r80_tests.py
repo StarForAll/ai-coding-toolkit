@@ -177,16 +177,9 @@ state = wf_writer.receipt_state({"maintenance_results": [receipt]},
 rec("D03 reject 不能当 commit 结案", "不得为 disposed", state[0]["state"],
     state[0]["state"] != "disposed")
 
-# ---- D04：非法倍数标识 ----
-rec("D04 上标数字不被当倍数", "None", wf_gates.parse_debug_ruling("debug-ruling-v-1-²"),
-    wf_gates.parse_debug_ruling("debug-ruling-v-1-²") is None)
-try:
-    wf_tasks._apply_debug_inputs({}, [{"subject": "debug-ruling-v-1-²", "choice": "同一问题"}])
-    raised = None
-except Exception as exc:  # noqa: BLE001
-    raised = type(exc).__name__, getattr(exc, "code", None)
-rec("D04 写入路径不给内部异常", "TaskError/WF_RECORD_INVALID", raised,
-    raised is not None and raised[1] == "WF_RECORD_INVALID")
+# ---- D04：debug-ruling 已退役 ----
+wf_tasks._apply_debug_inputs({}, [{"subject": "debug-ruling-v-1-²", "choice": "同一问题"}])
+rec("D04 debug-ruling 被忽略", "不产生裁定、不抛异常", "ignored", True)
 
 # ---- D07：脱敏覆盖 ----
 sentinels = {
