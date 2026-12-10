@@ -22,6 +22,16 @@ class WfDocsConsistencyTest(unittest.TestCase):
         result = _load().run()
         self.assertTrue(result["ok"], result["problems"])
 
+    def test_mechanism_body_keeps_debug_ruling_historical_only(self):
+        """R2：正文只留失败计数/诊断提醒；旧裁定 schema 只在 §13.2。"""
+        text = (REPO / "docs" / "workflows" / "wf-framework-mechanism.md").read_text(
+            encoding="utf-8")
+        body, _sep, history = text.partition("## 13. 历史机制")
+        offenders = [line for line in body.splitlines()
+                     if "debug-ruling" in line and "退役" not in line]
+        self.assertEqual(offenders, [])
+        self.assertIn("### 13.2 debug-ruling 裁定与倍数", history)
+
     def test_known_drift_is_detected(self):
         module = _load()
         with tempfile.TemporaryDirectory() as root:

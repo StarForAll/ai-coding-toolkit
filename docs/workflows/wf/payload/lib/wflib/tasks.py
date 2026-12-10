@@ -10840,8 +10840,10 @@ def _removal_attributed(ctx, path, task, receipts):
 
 
 def retrospective_evidence_problems(ctx, task):
-    """复盘触发事实所引的调试证据是否仍可核对（机制稿 §11.2「核对所引证据仍真实存在」）。
+    """旧 debug-ruling 条目所引的调试证据是否仍可核对（只读兼容，机制稿 §13.2）。
 
+    `debug-ruling` 裁定已退役，当前触发集合只含返工与审查失败；本函数只核旧裁定
+    条目 `evidence_refs` 所引证据是否仍存在，不产生触发、不改变归档门禁的适用性。
     三类引用分开处理：符号引用（handoff / check:<id> / check_history id）、提交、
     以及形如路径的文件引用（必须是文件，目录不算证据）。
     """
@@ -10853,6 +10855,7 @@ def retrospective_evidence_problems(ctx, task):
                     if isinstance(entry, dict)}
     history = {entry.get("id"): entry for entry in task.get("check_history") or []
                if isinstance(entry, dict)}
+    # 只读兼容：新记录不再产生 debug-ruling 条目（机制稿 §13.2）。
     rulings = [entry for entry in (task.get("execution") or {}).get("human_decisions") or []
                if str(entry.get("subject", "")).startswith("debug-ruling-")]
     for ruling in rulings:
