@@ -808,6 +808,27 @@ class SkillDocTest(unittest.TestCase):
         self.assertIn("不得写“接受”", body)
         self.assertIn("accepted", str(cli.COMMAND_HELP["review-decide"].get("inputs") or {}))
 
+    def test_repair_side_questions_report_and_converges(self):
+        # 2026-12-09：修复侧不照单执行——先质疑报告，再按根因收敛到关联面；
+        # 不打补丁、不引入新问题、不遗留。口径完整论述在 wf-repair-loop 0 节。
+        loop = self.text("wf-repair-loop")
+        for needle in ("质疑，而不是执行", "修正收敛到关联面", "不打补丁", "不引入新问题", "不遗留"):
+            self.assertIn(needle, loop)
+        # 关闭出口按核实结论分档：verified 要自有证据，disputed 不要求修复证据。
+        self.assertIn("误报/重分类用 `disputed` + 依据关闭", loop)
+        # 关联面核对有停止条件；非阻塞建议按价值取舍，不逐条强制。
+        self.assertIn("不要求穷举所有同类模式", loop)
+        self.assertIn("未处理的会记进 `deferred_suggestions`", loop)
+        action = self.text("wf-review-action")
+        self.assertIn("待质疑", action)
+        self.assertIn("按根因与关联面修", action)
+        self.assertIn("误报/重分类走 `disputed` + 依据", action)
+        # 通过后的建议取舍按价值判断；未处理项进 deferred_suggestions，不逐条补理由。
+        self.assertIn("按价值判断本轮是否采纳", action)
+        self.assertIn("不必逐条补理由", action)
+        finish = self.text("wf-finish")
+        self.assertIn("整体取舍建议", finish)
+
     def test_52_54_review_action_and_repair_loop(self):
         action = self.text("wf-review-action")
         # 2026-12-08：缺省轮次口径从"唯一未决轮"收口为"最新轮（必须未判定）"

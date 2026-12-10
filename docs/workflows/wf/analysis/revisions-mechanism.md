@@ -552,3 +552,44 @@
 - **文档同批**：设计稿 §3 吸收范围段、§7.1 install 线索句、§8.2 Trellis 行；机制稿 §2.1、§11.1 `WF_FLOW_CONFLICT`、§12.2/§12.3 F2 行、§0.1 输入摘要（设计稿/索引字节变化）；实现稿 §2.3.6 新条目、§4.6 安装预览条；索引第 110 行消费格；`acceptance-fixtures` Trellis 行与独立夹具行；`quick-reference`/`session-flow`/`wf-start`/`wf-bootstrap`。
 - **未改**：不新增 skill/层级/命令/记录字段/原因码；不改迁移记录 schema 与 `acceptance_evidence` 证据窗口；不自动删除/改写 Trellis、不自动转换 spec、不新建 Trellis 任务；未完成任务不进入缺项/阻断判定；发行树不手改、版本不随本轮 bump。
 - **验证**：`test_trellis_gate.py` 49 例 OK（新增 `AbsorptionFactsTest` 5 例、未完成任务 research 不进迁移来源 1 例、两处 checklist 新 token）；`test_bootstrap_gate_and_status_next.py` 新增 2 例锁 `status --short` 省略/完整 `status` 投影；全量 `scripts/tests` **2749 例 OK（skipped 43）**；`validate-wf-design` 100%/100%、输入摘要 4/4；`check-doc-refs` 0；`check-wf-analysis` 0；`validate-skills` 25 OK。发行树不手改、版本不随本轮 bump。
+
+### 2026-12-09 追加三十一（修正侧质疑与收敛：质疑报告、按根因修、不打补丁、不留尾巴）
+
+- **输入**：用户要求——多 agent/CLI 审查里，执行修正的 agent 已具备主动性（追加二十八），但还需明确：
+  其他 agent 的分析输出可以作参考，但必须以质疑的角度分析、判断、审查，再对相关联内容做完善修正；
+  修正过程避免打补丁式修正，不引入新问题，不遗留问题；同时分清机制与 AI 指引，不新增层级或 skill。
+- **判定**：① 这是**判断质量**要求，不是新的可稳定判定事实：机制已要求 `report_review.reliance`、
+  `finding_review.check` 与关闭证据类别，能核的是“有没有声明/证据”，核不了“质疑得对不对、是否根因修复、
+  关联面是否完整”。因此落在 `wf-repair-loop` 0 节（完整论述）与 `wf-review-action`/`review-flow`/
+  `task-flow`/`quick-reference`/`wf-continue` 的判断位（一句判断 + 指针），不新增 skill、层级、字段或门禁。
+  ② 不把“质疑”写成“逐条反驳”：核实成立的照收，不成立的写 `disputed`，判不了的保持 open/交人；
+  否定权与采纳权都在修复侧。③ 不新增“必须修关联面”的机械义务：关联面由 AI 按根因与影响面判断，
+  机制只在关闭证据与 Check 结果上核事实。
+- **文档同批**：`wf-repair-loop` 0 节新增“质疑/收敛到关联面/不打补丁/不引入新问题/不遗留”判断段，
+  并把“是否真修好”扩为“是否只是打补丁、关联面是否完整、是否引入回归”；`wf-review-action` 顶部判断与
+  fail 后修复段、`review-flow` 头部与 decide 动作、`task-flow` 的 `task.review-passed` 动作、
+  `quick-reference` 审查段、`wf-continue`「复杂任务审查」各留一句同口径判断 + 指针；`README` §6
+  的审查口径段补一句同口径登记与指针；`wf-finish` 的收工摘要把 `deferred_suggestions` 从“逐条
+  接受/拒绝建议”改为整体取舍建议（不必逐条写理由）。指针里的关闭证据限定为 `verified`，并注明
+  误报/重分类走 `disputed`，避免把“自有证据”误读成所有关闭的前置。
+- **复核处置（2026-12-10）**：外部审查 4 条中 3 条成立并收口——① 新文案把关闭出口写成“每条 blocking
+  都要自有证据”，与 `disputed` 误报/重分类关闭冲突；改为按 `verified`（要 `v:/p:/d:`）/`disputed`
+  （依据即可）/`unable`（open/交人）分档，并在步骤 3 补同一例外。② 非阻塞建议“逐条决定”过强；
+  改为按价值取舍，未处理进 `deferred_suggestions`；`wf-finish` 的收工摘要同步改为整体取舍建议，
+  不再要求逐条写接受/拒绝理由。③ 关联面核对缺停止条件；补“按影响面与风险判断，
+  不要求穷举所有同类模式，超出本轮价值登记去向”。第 4 条为阶段口径提示：本轮是用户直接要求的实施
+  改动（2026-12-09 首轮“需要补充该要求”“对相关联内容进行完善修正”；2026-12-10 复核轮
+  “对相关联内容进行完善修正”），不是只读分析，也不是方案审查阶段的提案评审；`test_repair_scope.py`
+  的文档断言属实施期回归护栏（若按方案审查阶段口径，则只保留 `docs/**`、移除该断言）。
+- **复核处置（2026-12-10 第二轮）**：① 审查称“上一条用户指令只要求只读分析”不成立——首轮明确
+  “需要补充该要求”、复核轮明确“对相关联内容进行完善修正”，且“先深度读取”是前置不是只读约束；
+  阶段来源已在前一条复核处置里按原话与日期登记。② `wf-review-action` pass 段的“逐条判断/不采纳
+  留档理由”与“未处理进 `deferred_suggestions`”有张力：改为“按价值判断（不必为每条都写处置）”；
+  明确不采纳的留档写理由，未处理的记进 `deferred_suggestions`、不必逐条补理由；`wf-finish` 的收工
+  摘要同步改为整体取舍建议。
+- **未改**：判定、字段、原因码、轮次、覆盖缺口、材料、外发、主会话复核结构、审查独立性口径；
+  不新增 skill/层级/状态/记录字段/门禁；发行树不手改、版本不随本轮 bump。
+- **验证**：`test_repair_scope.py` 的 `SkillDocTest` 新增 1 例锁住判断段、指针与建议取舍口径（`test_repair_scope` 56 例 OK）；
+  全量 `python3 -m unittest discover -s scripts/tests` **2825 例 OK（skipped 43）**；`test_dogfood_round3` 43 例 OK；
+  `check-doc-refs` 0；`check-wf-analysis` 0；`validate-skills` 25 OK；`validate-wf-design` 100%/100%、输入摘要 4/4。
+  发行树不手改、版本不随本轮 bump。

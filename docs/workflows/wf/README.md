@@ -170,6 +170,10 @@ dev-manifest.json                              # 资产登记（打包与开发�
 与 `skills/wf-review`「适用面」；把"人手不足/只有一个 CLI/署名同 CLI"再报成审查门禁缺失，
 属于与本次人裁冲突的问题提法。
 
+修复侧对报告的口径同批登记（2026-12-09）：报告是**待质疑的参考输入**，不是任务清单；修复侧先核其
+覆盖/证据/因果，按根因收敛到关联面，避免打补丁式修正、引入新问题与问题遗留。完整论述只在
+`skills/wf-repair-loop` 0 节，其余位置留一句判断 + 指针。
+
 ## 7. 原语与审查副本的来源登记
 
 `skills/` 下 13 个副本中，6 个是改编件（`wf-grilling`、`wf-tdd`、`wf-diagnosing-bugs`、`wf-code-review`、`wf-review`、`wf-review-action`），
