@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-8.md`
-- **Total Sessions**: 437
-- **Last Active**: 2026-12-07
+- **Total Sessions**: 438
+- **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-8.md` | ~1882 | Active |
+| `journal-8.md` | ~1904 | Active |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
 | `journal-5.md` | ~1974 | Archived |
@@ -36,6 +36,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 438 | 2026-12-10 | wf 控制流真相对齐与退役清退 | `164740a7` | `main` |
 | 437 | 2026-12-07 | wf 创建入口隔离与指引收口 | `f4ed4f11` | `main` |
 | 436 | 2026-12-07 | wf 减法收敛与维护面/锁收敛 | `6468c375` | `main` |
 | 435 | 2026-12-06 | wf 0.0.43 事实修正与单写者收敛 | `d8a3a124` | `main` |

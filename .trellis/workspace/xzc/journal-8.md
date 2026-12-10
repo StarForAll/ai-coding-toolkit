@@ -1880,3 +1880,25 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 438: wf 控制流真相对齐与退役清退
+<!-- trellis-session: v=2 fp=5886909cb9a85719 -->
+
+**Date**: 2026-12-10
+**Task**: wf 控制流真相对齐与退役清退
+**Branch**: `main`
+
+### Summary
+
+完成 wf 控制流/审查/知识/任务文档与 CLI 真相对齐；移除 bind/activation/spec 读取侧车、debug 倍数裁定；新增构建期文档一致性校验与机械化测试；T0 2823 tests、T2 146 units/84 repro 全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `164740a7` | fix(wf): align control-flow truth and retire stale mechanisms |
+
+### Status
+
+[OK] **Completed**
