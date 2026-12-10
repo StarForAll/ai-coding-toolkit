@@ -41,11 +41,11 @@
 
 ## Acceptance Criteria
 
-- [ ] A1 每个 R1 项都有明确的人裁结论（实施/拒绝/继续观察），并记录理由与影响；未获人裁的项不实施。
+- [x] A1 每个 R1 项都有明确的人裁结论（实施/拒绝/继续观察），并记录理由与影响；未获人裁的项不实施。
 - [x] A2 机制稿正文不再把 debug-ruling 当当前机制；历史 schema 只在 §13 或只读兼容段出现。
 - [x] A3 `validate-wf-design.py` 七项 + 覆盖率通过；相关 `wf_runtime`/`wf_review` 用例通过。
-- [ ] A4 版本 bump 后发行树逐字节可复现；`build-wf-release.py --verify` 与 `verify-wf-release.py` 通过。
-- [ ] A5 未混入阶段 B 已归档任务的范围；提交/推送按人授权执行。
+- [ ] A4 版本 bump 后发行树逐字节可复现；`build-wf-release.py --verify` 与 `verify-wf-release.py` 通过。（R3 由人手动执行；本任务不 bump、不重建，故不在归档前完成）
+- [x] A5 未混入阶段 B 已归档任务的范围；提交已按授权执行，未推送。
 
 ## Out of Scope
 
@@ -58,9 +58,20 @@
 - 本任务目前只登记候选，未进入设计/实施；`design.md`/`implement.md` 待 R1 人裁结论后再写。
 - 阶段 B 证据与验证记录见归档任务 `.trellis/tasks/archive/2026-12/12-10-wf-phase-b-cleanup/`。
 
+## Decisions（2026-12-10，人确认）
+
+按 2026-12-10 指令“执行该任务后续操作，版本 bump 和重建发行树都由人手动执行”，R1 五项均按建议维持现状，不实施变更：
+
+- **R1.1 `stop` 混合去向：拒绝实施。** 维持 2026-11-30 人裁的单选边界；改 wip schema 的收益没有真实使用证据支撑，成本与收工语义风险更高。
+- **R1.2 `archive` preexisting 默认：拒绝实施。** 维持 2026-12-07 口径（内容已变默认进 commits）；改为默认阻断会改变近期口径并给每个含面内既存改动的任务增加摩擦。若需安全提示，另以事实/警告处理，不改默认。
+- **R1.3 review gap acceptance 收窄：继续观察。** 维持现状；收窄会改变审查强度，先收集“非承诺轴缺口被用来放行”的证据，再单独立项。
+- **R1.4 runs 冻结/裁剪：继续观察，冻结功能。** 只修 bug，不裁剪；以实例数/步骤数/失败恢复次数作为 T6 复审数据，暂不改代码。
+- **R1.5 Trellis 硬阻断：维持 2026-12-10 人裁。** 若 wf 对外分发，安装前提示/迁移出口另立任务，不在本任务内改。
+- **R3 版本 bump 与发行树重建：由人手动执行。** 本任务不 bump 版本、不重建发行树、不推送；`build-wf-release.py --verify` 的当前差异由该手动发行流程收口。
+
 ## Progress（2026-12-10）
 
 - R2 已完成：机制稿正文只保留 `debug_declarations` 失败计数与 `debug_repeat` 诊断提醒；旧裁定/倍数 schema 收进 §13.2；相邻过期引用（`thresholds.json`、`gates.py` 注释、`tasks.py` 只读兼容说明、`wf-repair-loop`、实现稿输入通道表、`acceptance-fixtures.md` 场景行、设计稿 §4.4 复盘句）同批对齐。
 - R2 验证：`validate-wf-design.py`、`validate-wf-docs.py`、`validate-skills.sh`、目标单测与 full 套件 `r79_tests`/`r80_tests`/`r85_tests`/`r86_tests`/`p5_v5` 通过；`build-wf-release.py --verify` 因未 bump 版本仍报预期差异（R3）。
-- R1 五项未实施：等待逐项人裁结论（A1）。
-- R3 未实施：版本 bump 由人发起；未重建发行树、未推送。
+- R1 五项按 2026-12-10 人确认维持现状（见 Decisions）；未实施变更。
+- R3 未实施：版本 bump 与发行树重建由人手动执行；本任务未推送。
