@@ -1941,3 +1941,25 @@ R2 完成：机制稿正文只留 debug_declarations 失败计数与 debug_repea
 ### Next Steps
 
 - R3：人手动 bump 版本并重建发行树，随后跑 build-wf-release.py --verify 与 verify-wf-release.py
+
+
+## Session 440: wf dogfood 收敛：复核修正与发行 0.0.60
+<!-- trellis-session: v=2 fp=abad6c1fae9355e7 -->
+
+**Date**: 2026-12-11
+**Task**: wf dogfood 收敛：复核修正与发行 0.0.60
+**Branch**: `main`
+
+### Summary
+
+按 dogfood 与多轮外部复核收敛 wf：面外新增进收工摘要、TDD 候选与 Check 执行同判据、审查取消份数声明、触碰面字面条目隔离（动态路由 [id]）、治理声明/见证/展开同步字面规则、轻量 TDD 草稿与 parser 对齐、定稿失败保留 check_prepared、prepare next 合并输入缺失与失败、tdd_default 移出检查锚点。验证：wf_runtime 2198 / wf_review 481 / wf_protocol 8 / 顶层 116；flow 13 套件与 review repro 17/17 全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6ea6b19d` | fix(wf): 收敛触碰面与 Check 复核（0.0.60 后） |
+
+### Status
+
+[OK] **Completed**
