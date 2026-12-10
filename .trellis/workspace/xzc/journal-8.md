@@ -1902,3 +1902,42 @@ r1–r10 审查修正收口：台账 34 行（21 已修/12 观察/1 驳回）、
 ### Status
 
 [OK] **Completed**
+
+
+## Session 439: wf 后续：debug-ruling 历史 schema 清理与 R1 结论
+<!-- trellis-session: v=2 fp=f2d82209af3740f8 -->
+
+**Date**: 2026-12-10
+**Task**: wf 后续：debug-ruling 历史 schema 清理与 R1 结论
+**Branch**: `main`
+
+### Summary
+
+R2 完成：机制稿正文只留 debug_declarations 失败计数与 debug_repeat 诊断提醒，旧裁定/倍数 schema 移入 §13.2，并同步设计稿 §4.4、thresholds、skills、实现稿与验收夹具；R1 五项按人确认维持现状，R3 版本 bump/发行树重建留给人手动执行。
+
+### Main Changes
+
+- 机制稿 §1.3/§8.1/§11.2/§12.2/§12.4 清理 debug-ruling 裁定/倍数表述，新增 §13.2 历史附录
+- 设计稿 §4.4 复盘句改为可选复盘；§0.1 输入摘要同步
+- thresholds.json、wf-repair-loop、实现稿输入通道表、acceptance-fixtures 同步；新增机制稿正文退役断言
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b30ea7e8` | docs(wf): move debug-ruling schema to history appendix |
+| `8af526af` | chore(task): record wf phase B followups R2 |
+| `a8120149` | chore(task): record R1 dispositions for wf phase B followups |
+
+### Testing
+
+- [OK] validate-wf-design.py 七项+覆盖率；validate-wf-docs.py；validate-skills.sh
+- [OK] 目标单测 38 例；full 套件 r79/r80/r85/r86/p5_v5 5/5；wf_review 481 例
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- R3：人手动 bump 版本并重建发行树，随后跑 build-wf-release.py --verify 与 verify-wf-release.py
