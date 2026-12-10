@@ -1,0 +1,29 @@
+{
+  "id": "wf-phase-b-followups",
+  "name": "wf-phase-b-followups",
+  "title": "wf 后续候选：R6 人裁项、debug-ruling 残留与发行重建",
+  "description": "承接阶段 B 未实施项：stop 混合去向、archive preexisting 默认、review gap acceptance、runs 冻结/测量、Trellis 分发边界、debug-ruling 历史 schema 清理、下一版发行树重建与 verify。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "xzc",
+  "assignee": "xzc",
+  "createdAt": "2026-12-10",
+  "completedAt": null,
+  "branch": "main",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": "b30ea7e8",
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "notes": "R2 done; R1 decisions and R3 release rebuild pending",
+    "commit": "b30ea7e8"
+  }
+}
