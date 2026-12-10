@@ -571,7 +571,7 @@
       "target_relative": ".wf/workflows/maintenance-flow.md"
     },
     {
-      "digest": "sha256:b54e46d7303358d3f3527f683d1c352b6667b1c07fd3ff7147b59dbf4754f198",
+      "digest": "sha256:6e2f3e04b88759fe835e39594c70450ff3d2df4cac7494322731d95b7f30fe95",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -581,7 +581,7 @@
       "target_relative": ".wf/workflows/quick-reference.md"
     },
     {
-      "digest": "sha256:54f752414b90281ef06f941baf325665317f2dac8f4db1015a29cd004812460f",
+      "digest": "sha256:cead15e79ea751bd9630994d994fc2a1b7b8a8fd86b2642c3be8830764d595a8",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -601,7 +601,7 @@
       "target_relative": ".wf/workflows/session-flow.md"
     },
     {
-      "digest": "sha256:2c30fe126636d9937080c6613a427bf80f3c6a14eeb3d858b3b255ba6d785569",
+      "digest": "sha256:59e66918d605d5f996f3d369c5526ecaae8fdd0e573e65e50887b70ec36361a4",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -631,7 +631,7 @@
       "target_relative": "wf-code-review/SKILL.md"
     },
     {
-      "digest": "sha256:cdac46d8f710d417a9fa7545d7c4cfb9bebbc0942a9db497aa216a9300b1e7be",
+      "digest": "sha256:ae43925525e0946a9befca9f082fc9bc119e3d836ed2af0faf176eedc00badaa",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -651,7 +651,7 @@
       "target_relative": "wf-diagnosing-bugs/SKILL.md"
     },
     {
-      "digest": "sha256:baaab115016131ac9c960fca3264c530eec62a0278a9b1d6e0823908073000af",
+      "digest": "sha256:9f0ac7e7683a233dc7db0fb911bc96798326711466a6030ee5cdcd5164662cb5",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -671,7 +671,7 @@
       "target_relative": "wf-grilling/SKILL.md"
     },
     {
-      "digest": "sha256:ea3a634f2ee93a158dd296a10ecf0fc48280a4a58b0c612b0be64cb2b6b55426",
+      "digest": "sha256:ce71c81d27b14c00554eedcef4500e8de74581f0fee66b7bac5d41c2fc4c9a7c",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -691,7 +691,7 @@
       "target_relative": "wf-review-accept-unknown/SKILL.md"
     },
     {
-      "digest": "sha256:8f18dd45c7c9572fe6b5001cb1f05204e0b91287e9ca2c77255ee63f7f8679e4",
+      "digest": "sha256:2b5cc997d3fe078de64633dd96c062978893ae4432d773f7f16d2988981efdd7",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -801,7 +801,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:0c882391b9c6d8995618f45c2e026aad55ff5817a1c49a491803de261a775552",
+    "rules_digest": "sha256:8bf97d2819b1e3a209978507d357efd7e67150f3144af7acbf42f6d65af4b267",
     "systems": [
       "linux"
     ],
@@ -1509,5 +1509,5 @@
       }
     ]
   },
-  "version": "0.0.56"
+  "version": "0.0.57"
 }
