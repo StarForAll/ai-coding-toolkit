@@ -49,7 +49,6 @@ CONTROL_OPERATIONS = (
     "review.import",
     "review.decide",
     "task.reassess",
-    "session.bind",
     "task.pause",
     "session.stop",
     "run.create",
@@ -86,7 +85,6 @@ CONTROL_STEP_COMMANDS = {
     "review.import": "review-import",
     "review.decide": "review-decide",
     "task.reassess": "task-reassess",
-    "session.bind": "bind",
     "task.pause": "task-pause",
     "session.stop": "stop",
     "run.create": "run",
@@ -159,7 +157,11 @@ def merged_failures(task, verification_id):
 
 
 def debug_pending(task, threshold=None):
-    """返回未裁定倍数清单（阻断归档的事实面）与每个 verification_id 的合并累计。"""
+    """同一 verification_id 的历史失败次数（简单事实，不含倍数/裁定）。
+
+    只作诊断提醒：达到项目阈值时回显 `{verification_id, failures}`，不阻断、不要求
+    复盘、不产生任何裁定义务。
+    """
     if threshold is None:
         threshold = DEBUG_THRESHOLD_DEFAULT
     verification_ids = set()
@@ -170,98 +172,36 @@ def debug_pending(task, threshold=None):
         for command in check.get("commands") or []:
             if command.get("status") == "failed" and command.get("verification_id"):
                 verification_ids.add(command["verification_id"])
-    # 单次运行的失败同样进入候选集（上方计数已含它；候选集漏掉会让计数>0 却没有待决项）。
     for run in (task.get("execution") or {}).get("verification_runs") or []:
         if isinstance(run, dict) and run.get("status") == "failed" and run.get("verification_id"):
             verification_ids.add(run["verification_id"])
-    rulings = {}          # (verification_id, multiple) -> choice；解析失败的不计入
-    rulings_raw = {}      # 原始 subject -> choice，供触发事实引用
-    malformed = []        # 2026-12-01（第八轮盲审 P2 后半）：格式坏的 ruling 不静默忽略
-    for decision in (task.get("execution") or {}).get("human_decisions") or []:
-        subject = str(decision.get("subject", ""))
-        if not subject.startswith("debug-ruling-"):
-            continue
-        choice = decision.get("choice")
-        # 门禁是唯一消费点：这里只认**裁定域**的取值。此前任意 choice（如 plan-q 答复）
-        # 只要 subject 前缀对得上就被当成裁定，任意高位倍数即可静音归档阻断。
-        if not decisions.accepts("debug_ruling", choice):
-            # 静默丢弃等于"人写了决定、机制当没看见"：登记为格式坏的同类事实，
-            # 让 facts 里看得见这条决定没有被采纳（2026-12-08 盲审 P5）。
-            malformed.append({"subject": subject, "choice": choice,
-                              "reason": "choice 不在裁定域"})
-            continue
-        rulings_raw[subject] = choice
-        key = parse_debug_ruling(subject)
-        if key is not None:
-            rulings[key] = choice
-        elif subject.startswith("debug-ruling-"):
-            malformed.append({"subject": subject, "choice": decision.get("choice")})
-    # 一次裁定覆盖**它之前的所有倍数**：根因判断是对"到目前为止这条验证为什么反复失败"的回答，
-    # 后来的裁定天然包含更早的。存档仍按 subject 精确记 (verification_id, multiple)，
-    # 计数与去重不变——只是不再要求为每个已越过的倍数各签一条。
-    # **倍数已到场**同样是门禁判据：还没发生的倍数不能提前覆盖（写入口会拒，但
-    # 通用决定入账路径可以塞进来）；门禁只按"当前已跨过的倍数"取覆盖上界。
     pending = []
     totals = {}
     for verification_id in sorted(verification_ids):
         merged = merged_failures(task, verification_id)
         totals[verification_id] = merged
-        multiples = merged // threshold if threshold else 0
-        covered = max([multiple for (vid, multiple) in rulings
-                       if vid == verification_id and multiple <= multiples] or [0])
-        if multiples > covered:
-            pending.append({"verification_id": verification_id, "multiple": multiples,
-                            "covers": list(range(covered + 1, multiples + 1)),
-                            "merged": merged, "threshold": threshold})
-    return {"pending": pending, "merged": totals, "rulings": rulings, "rulings_raw": rulings_raw,
-            "malformed_rulings": malformed}
-
-
-def parse_debug_ruling(subject):
-    """`debug-ruling-<verification_id>-<multiple>` → (verification_id, multiple)；非法返回 None。
-
-    verification_id 自身可能含连字符，因此按"最后一个 `-` 后是正整数"切分。
-    """
-    if not subject.startswith("debug-ruling-"):
-        return None
-    body = subject[len("debug-ruling-"):]
-    head, sep, tail = body.rpartition("-")
-    # 只认 ASCII 十进制数字：`²` 之类 isdigit() 为真但 int() 会抛，不能当倍数
-    if not sep or not head or not tail or not (tail.isascii() and tail.isdigit()):
-        return None
-    multiple = int(tail)
-    if multiple <= 0:
-        return None
-    return (head, multiple)
+        if merged >= threshold:
+            pending.append({"verification_id": verification_id,
+                            "failures": merged, "threshold": threshold})
+    return {"pending": pending, "merged": totals}
 
 
 def debug_pending_tolerant(task, threshold_getter):
-    """诊断提醒的事实面：阈值不可用时降级为 `unavailable`，不让一条提醒挡住业务判断。
-
-    `pending` 依赖阈值口径，配置坏时不给（否则会用一个错误的阈值报待决）；`rulings_raw`
-    与阈值无关，照常返回给归档草稿的"已裁不同问题"投影。
-    """
+    """诊断提醒的事实面：阈值不可用时降级为 `unavailable`，不阻断业务判断。"""
     try:
         value = threshold_getter()
     except Exception as exc:      # noqa: BLE001 — 计数不可读是事实，不静默成"没有重复"
-        state = debug_pending(task, None)
         detail = f"{type(exc).__name__}: {exc}"
         facts = getattr(exc, "facts", None)
         if isinstance(facts, dict) and facts:
-            # 配置类错误把键名带出来，事实才可定位（CliError 的 args 只有码）
             detail += " (" + str(facts.get("key") or facts.get("reason") or facts)[:120] + ")"
-        return dict(state, threshold=None, pending=[], unavailable=detail)
+        return {"pending": [], "merged": {}, "threshold": None, "unavailable": detail}
     return dict(debug_pending(task, value), threshold=value, unavailable=None)
 
 
 def debug_repeat_triggers(task):
-    """已裁定为「同一问题」的倍数构成 debug_repeat 触发事实（与阈值口径无关）。"""
-    info = debug_pending(task, None)
-    triggers = []
-    for subject, choice in (info.get("rulings_raw") or {}).items():
-        if choice == "同一问题":
-            triggers.append({"kind": "debug_repeat", "ref": subject})
-    return triggers
+    """调试复盘不再自动触发；保留函数形状给旧调用面，返回空集合。"""
+    return []
 
 
 def required_step_specs():
@@ -346,8 +286,6 @@ def retrospective_triggers(root, task):
     result = reviews.get("result") or {}
     if result.get("verdict") == "fail":
         triggers.append({"kind": "review_fail", "ref": f"round-{result.get('round')}"})
-    for trigger in debug_repeat_triggers(task):
-        triggers.append(trigger)
     unique = {}
     for trigger in triggers:
         unique[(trigger["kind"], trigger["ref"])] = trigger
@@ -1234,7 +1172,7 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
         return False, "WF_DEPENDENCY_UNMET", {"unmet": blockers}
     # 重复调试只作诊断提醒，不再作为归档前置（2026-12-07）：失败次数是事实，根因是否
     # 相同、是否值得复盘由 AI 按证据判断。提醒在 Check facts 与归档草稿的 `debug_repeat`
-    # 里可见；AI 判断为同一问题时用 `task-retrospect`（或记 debug-ruling）把它转成复盘义务。
+    # 里可见；AI 判断为同一问题时按需 `task-retrospect`，不再由机制转成复盘义务。
     pending = actions.pending(task)
     if pending and pending.get("id") == ignore_action_id:
         pending = None

@@ -22,7 +22,7 @@ def session_key(session: dict) -> str:
     return records.sha256_hex(records.canonical_bytes({"provider": provider, "identity": identity}))
 
 
-STATELESS_KEYS = frozenset({"definition", "review-context", "run", "bind"})
+STATELESS_KEYS = frozenset({"definition", "review-context", "run"})
 
 
 def binding_path(root, key: str):

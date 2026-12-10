@@ -1,22 +1,15 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定与交接留痕。身份由**显式对象键**派生（`task:<id>`/`run:<id>`/`project`，不读宿主映射/OS 锚点；旧请求信封只在 `review-context` 兼容署名路径使用）；绑定只是默认对象指针，不是写权限；任何时候都可直接 `bind`/`task-new` 换对象，旧绑定留档；
+> 会话身份、持久绑定与交接留痕。身份由**显式对象键**派生（`task:<id>`/`run:<id>`/`project`，不读宿主映射/OS 锚点；旧请求信封只在 `review-context` 兼容署名路径使用）；对象由命令行给出，没有 `bind` 命令；旧绑定留档。
 > 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 保护**记录文件**的原子写；`.wf/writer.json` 只承载维护互斥与回执，不是任何会话写入的前置；交接留痕只是任务记录里的进度说明。
 
-## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 只接受 before_execute|before_check|before_archive|after_archive）
+## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 接受 before_execute|before_check|before_archive|after_archive（缺省 before_archive））
 
-> 本节的 bind 等控制步骤只作事实留痕，`gate` 不核它们，**不做也能继续写**。
+> 本节的 `control.*` 步骤只作事实留痕，`gate` 不核它们，**不做也能继续写**。
 > 会话写权已退役（2026-12-05）：没有 `writer release` 可做，`.wf/writer.json` 只承载
 > 维护互斥与回执；会话本地意图在会话侧车（`.wf/.runtime/sessions/<key>.json`）。
 
 ## 二、控制步骤清单（`record` 指“该留痕时建议记录”，**不是门禁**：缺了不阻断任何写入）
-
-### control.session.bind [record · repeatable]
-
-- 时点：显式 `bind` 动作结束（可选提示，不是创建前置）
-- enforcement: `wflib/cli.py::cmd_bind`（只写 `last-object` 提示）
-- 动作：把“最近对象”提示指向指定对象；不建立写入许可，也不是创建前置。
-- 出口：绑定只是指针；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。
 
 ### control.task.reassess [record · repeatable]
 
@@ -34,8 +27,8 @@
    由人按需清理即可。不要为了让旧附件/绑定“干净”而阻塞任务。
 
 1. **对象由命令行给出**：写命令必须带显式 `--task <id>`（实例用 `--run <id>`）；`task-new` 返回新 id。
-   不再从会话绑定补默认对象；`bind`/旧 `session-bindings` 只写非权威提示。
-   `enable` 可选：它只做 Trellis 迁移/集成状态、平台、旧 activation 的只读报告，不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。旧自动身份/信封只在
+   不再从会话绑定补默认对象；旧 `session-bindings` 只读为历史提示。
+   `enable` 可选：它只做 Trellis 迁移/集成状态、平台的只读报告，不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。旧自动身份/信封只在
    兼容旧会话时使用；带显式 `--task` 的命令不依赖它。`WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED` 不再
    阻断显式对象路径。
 2. **不代人作答、不代跑终端确认与令牌**；人的决定只经命令契约声明的人类输入通道承载
@@ -66,6 +59,6 @@
 
 ### 草稿/输入的路径解析（唯一定义）
 
-- **写**（`--out` 等）：以 `.wf/` 开头的相对路径按**项目根**解析；其余相对路径按**任务目录**；绝对路径原样。
-- **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--gap-acceptance`/`--main-review`/`--single-reviewer-acceptance[-revoke]`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`task-abandon` 的 `--disposition`（`stop` 没有这个旗标，它的去向写在决定文件里）、`run terminate --plan`），跨目录时给绝对路径：以 `.wf/` 开头的相对路径按项目根解析；其余按**当前 cwd**。`--review-notes` 例外：先按任务目录、再按 cwd。
-- 因此「写进任务目录的草稿」要用任务目录内的相对名或绝对路径读回；跨目录操作时把同一个**绝对路径**交给写和读两端。快速核对：`--out` 的回显 `facts.path` 就是权威落点。
+- **写**（`--out` 等）：以 `.wf/` 开头的相对路径按**项目根**解析；**裸文件名**按**任务目录**；带目录的相对路径按 **cwd**；绝对路径原样。
+- **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--gap-acceptance`/`--main-review`/`--single-reviewer-acceptance[-revoke]`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`task-abandon` 的 `--disposition`（`stop` 没有这个旗标，它的去向写在决定文件里）、`run terminate --plan`），跨目录时给绝对路径：以 `.wf/` 开头的相对路径按项目根解析；**任务上下文的裸文件名**（如 `notes.json`）先按任务目录、再按 cwd；带目录的相对路径按 **cwd**。实例/定义命令没有任务目录，裸文件名按 cwd。`--review-notes` 与任务上下文读入同规则；`--out` 的裸文件名按任务目录，带目录的相对路径按 cwd。
+- 因此「写进任务目录的草稿」用同一个裸文件名或绝对路径读回；跨目录操作时把同一个**绝对路径**交给写和读两端。快速核对：`--out` 的回显 `facts.path` 就是权威落点。

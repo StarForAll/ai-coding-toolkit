@@ -230,139 +230,36 @@ def sort_key(entry, matched_path):
 
 
 def match(root, candidate_paths):
-    """按 paths 匹配并按固定排序键排序。"""
+    """按 paths 匹配并按固定排序键排序。
+
+    不可解析条目仍回显；`matches` 表示该条目**合法路径**是否命中本次候选面。非法 glob
+    按条失效（设计稿 §6.1）：路径类问题只作 warning，合法条目继续生效；元数据问题才可能
+    让整条规则不可路由，由调用方按 `matches`/策展状态决定是否阻断。
+    """
     hits = {}
     unparsed = []
     for entry in all_specs(root):
+        routable = bool(entry.get("routable", not entry.get("problems")))
+        matched_entry = False
+        if entry["metadata"].get("status") == "active":
+            for candidate in candidate_paths:
+                key = sort_key(entry, candidate)
+                if key is None:
+                    continue
+                matched_entry = True
+                if routable:
+                    hits.setdefault(entry["path"], (key, entry))
+        if not routable:
+            # 元数据坏了但仍能算出合法 paths 是否命中：无关任务只 warning，
+            # 命中本任务的才进入阻断（否则一条无关规则的 author 笔误会挡住批量读取）。
+            unparsed.append({"path": entry["path"], "problems": entry["problems"],
+                             "kind": "metadata", "matches": matched_entry})
         if entry.get("path_problems"):
-            # 单条非法路径可见报告，但合法条目仍参与匹配
             unparsed.append({"path": entry["path"], "problems": entry["path_problems"],
-                             "kind": "path", "routable": bool(entry.get("routable"))})
-        if not entry.get("routable", not entry["problems"]):
-            unparsed.append({"path": entry["path"], "problems": entry["problems"], "kind": "metadata"})
-            continue
-        if entry["metadata"].get("status") != "active":
-            continue
-        for candidate in candidate_paths:
-            key = sort_key(entry, candidate)
-            if key is None:
-                continue
-            hits.setdefault(entry["path"], (key, entry))
+                             "kind": "path", "routable": routable,
+                             "matches": matched_entry})
     ordered = sorted(hits.values(), key=lambda item: item[0])
     return [entry for _key, entry in ordered], unparsed
-
-
-def sidecar_path(root, key):
-    return join(root, f".wf/.runtime/spec-reads/{key}.json")
-
-
-SIDEKAR_SCHEMA_VERSION = 1
-
-
-def _sidecar_wellformed(data):
-    """侧车形状校验：顶层对象、specs 数组、条目为对象、schema_version 可识别。
-
-    侧车是可丢弃运行态：坏形状与坏 JSON 同等对待（按丢失处理、重读自愈），
-    不让一个缓存文件把读取/开工/Check 炸穿。未知的 schema_version 属未来格式，
-    同样按丢失处理——重读一次即按当前版本重建。
-    """
-    if not isinstance(data, dict):
-        return False
-    if data.get("schema_version") != SIDEKAR_SCHEMA_VERSION:
-        return False
-    specs = data.get("specs")
-    if not isinstance(specs, list):
-        return False
-    return all(isinstance(entry, dict) for entry in specs)
-
-
-def load_sidecar(root, key):
-    """读读取留痕侧车；缺失/损坏（含坏形状）都返回 None。
-
-    侧车是可丢弃运行态（设计稿 §6.2「丢失则重读」）：损坏按丢失处理，由调用方
-    按"没有回执"走重读路径——重读会整份覆盖重建，即自愈；不得放大为读取/开工/Check
-    的阻断。读取留痕的读入口只有这一个（`tasks.spec_read_receipts` 与写入共用）。
-    """
-    if not key:
-        return None
-    try:
-        data = records.load_json(sidecar_path(root, key), None)
-    except records.RecordInvalid:
-        return None
-    return data if _sidecar_wellformed(data) else None
-
-
-def _merge_read(existing, read):
-    """同路径回执合并：门禁问的是「这个版本有没有完整读过」，不是「最近一次读全没有」。
-
-    - 同 digest 且已有 complete=true：后来的截断读取（同版本、只交付了提醒）不把
-      完整事实降级——该版本此前已完整交付过，门禁凭据仍成立；
-    - digest 变了：旧完整读取对应旧版本，不能继续背书新版本 → 用新条目。
-    """
-    if not (isinstance(existing, dict) and existing.get("complete")
-            and existing.get("digest") == read.get("digest")
-            and not read.get("complete")):
-        return None                      # 常规覆盖
-    merged = dict(read)
-    merged["complete"] = True
-    merged["codepoints"] = existing.get("codepoints")
-    merged["read_at"] = existing.get("read_at")
-    return merged
-
-
-def record_reads(root, key, reads):
-    """批量写读取留痕：一次读改写落盘本批全部条目（机制稿 §8.3「不把提醒/摘要标为 complete」）。
-
-    - `reads` 每项 `{path, digest, complete, codepoints, budget}`；截断条目也入册
-      （`complete=False`），否则"正文被预算截断"这一门禁事实无处可核，会退化成"没读"；
-    - 摘要必须来自实际交付给 AI 的那份字节（2026-12-02 盲审 #1）：调用方把加载时算好的
-      字节摘要传进来，侧车摘要与实际交付内容同源；截断条目的摘要是文件当前版本，仅作
-      版本对账，不证明读全；
-    - 既有侧车损坏（含坏形状）按丢失处理：整份覆盖重建，不阻断本次读取；
-    - 写失败只降级可见（返回 `written=False` + 原因），由调用方如实回执并提示重读。
-    """
-    if not key:
-        # 读取留痕按对象键归属（--task/--run → task:<id>/run:<id>）：没有对象键就不写侧车
-        # （更不写 `None.json` 冒充已读）。
-        return {"written": False, "reason": "no task key"}
-    current = load_sidecar(root, key) or {}
-    kept = [entry for entry in current.get("specs") or []]
-    by_path = {entry.get("path"): entry for entry in kept if isinstance(entry, dict)}
-    for read in reads:
-        carried = _merge_read(by_path.get(read["path"]), read)
-        if carried is not None:
-            by_path[read["path"]] = carried
-            continue
-        by_path[read["path"]] = dict(read)
-    # 以 by_path 的归一结果重建整份：先旧条目（保持原序），新路径追加在后；
-    # 合并保留的条目沿用原 read_at，其余按本次读取时间。旧侧车可能含重复路径
-    # （手工编辑等），按首见去重，不把同一条目写两份。
-    ordered_paths = [entry.get("path") for entry in kept if entry.get("path")]
-    for read in reads:
-        if read["path"] not in ordered_paths:
-            ordered_paths.append(read["path"])
-    ordered_paths = list(dict.fromkeys(ordered_paths))
-    specs = []
-    for path in ordered_paths:
-        entry = by_path.get(path)
-        if entry is None:
-            continue
-        record = dict(entry)
-        record.setdefault("read_at", records.now_str())
-        specs.append(record)
-    payload = {"schema_version": SIDEKAR_SCHEMA_VERSION, "specs": specs}
-    try:
-        records.write_json(sidecar_path(root, key), payload)
-    except OSError as exc:
-        return {"written": False, "reason": str(exc)}
-    return {"written": True, "specs": specs}
-
-
-def record_read(root, key, relative, *, complete, deliver_codepoints, budget, digest):
-    """单条读取留痕（`record_reads` 的单条形态；语义与批量完全一致）。"""
-    return record_reads(root, key, [{"path": relative, "complete": complete,
-                                     "codepoints": deliver_codepoints, "budget": budget,
-                                     "digest": digest}])
 
 
 def load_one_with_budget(root, relative, budget):
@@ -713,7 +610,7 @@ def _check_reference_conflicts(root, old_paths, current_task_id=None):
 
 
 OUT_OF_SCOPE_PREFIX = ".wf/out-of-scope/"
-OUT_OF_SCOPE_FIELDS = ("concept", "reason", "reconsider_when")
+OUT_OF_SCOPE_FIELDS = ("concept", "reason")
 HISTORY_HEADING = "## 既往请求"
 
 
@@ -753,8 +650,8 @@ def out_of_scope_problems(root, change):
         if not isinstance(value, str) or not value.strip():
             problems.append({"reason": f"`{field}` 必须是非空字符串"})
     history = _history_lines(content)
-    if history is None:
-        problems.append({"reason": f"缺少 `{HISTORY_HEADING}` 段"})
+    if operation == "update" and history is None:
+        problems.append({"reason": f"重提追加需要 `{HISTORY_HEADING}` 段"})
     for relative in _path_list(change, "new_paths"):
         concept = metadata.get("concept")
         stem = os.path.basename(relative)[:-3] if relative.endswith(".md") else os.path.basename(relative)

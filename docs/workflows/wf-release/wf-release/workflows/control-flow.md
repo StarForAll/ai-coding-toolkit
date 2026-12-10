@@ -9,7 +9,7 @@
 
 - 时点：task-new 动作结束
 - enforcement: `wflib/tasks.py::cmd_task_new`（会话侧车单一 task.create 父动作）
-- 动作：创建任务规划记录：目录防撞、按请求身份幂等、写记录；不写共享绑定（`bind` 是可选提示）。
+- 动作：创建任务规划记录：目录防撞、按请求身份幂等、写记录；不写共享绑定（没有 `bind` 命令）。
   普通任务在**创建时**就核自举前置（项目配置与活基线已存在）；缺前置只能在创建 `initialize`/`bootstrap`
   任务前拦，不能等开工——那时会话已绑定这个不可开工对象；出口是另建 initialize 任务（可在本会话直接建，旧绑定留档）。
 - 出口：目标占用 → `WF_TARGET_COLLISION`；记录不可解析 → `WF_RECORD_INVALID`；
@@ -64,7 +64,7 @@
 - enforcement: `wflib/tasks.py::cmd_task_pause`
 - 动作：记暂停与待处理原因；不改变绑定。
 - 出口：写权不再是前置（2026-12-04 人裁；2026-12-05 写权退役）：任何会话带 `--task <id>` 都能暂停/恢复该对象，不需要先绑定；
-  两个会话同时归档时，业务/记录提交由 git 自身串行（**例外：`task-abandon` 的提交在项目锁内**，并发时可能等 5s 后 `WF_WRITER_BUSY`，重试即可）（`.wf-lock` 只护记录写、提交在锁外）；
+  两个会话同时归档时，业务/记录提交由 git 自身串行（`.wf-lock` 只护记录写、提交在锁外）；
   撞上 git `index.lock` 时按 `WF_PERSISTENCE_FAILED` 幂等重入归档即可，不要删锁或手工提交。
   真正的出口是暂停态本身（`WF_SEMANTIC_DECISION`）与内容/前置已变（复评或回 Plan）。
 

@@ -83,12 +83,14 @@
     "WF_IDENTITY_UNRESOLVED": {
       "exit": "核实受支持宿主身份与会话连续性能力，或显式选择 wf 签发路径",
       "prohibited_repairs": "不猜环境变量；不退回项目全局指针；不先绑定后补核验",
-      "tier": "needs_decision"
+      "tier": "needs_decision",
+      "retired": "2026-12-08 会话启用/自动身份门退役；仅旧协议路径兼容，显式对象不依赖"
     },
     "WF_NOT_ENABLED": {
       "exit": "提示人调用 start；不靠绑定文件伪造启用",
       "prohibited_repairs": "不把持久绑定、定位缓存或写权记录当作人调用事实",
-      "tier": "blocked"
+      "tier": "blocked",
+      "retired": "2026-12-08 会话启用/自动身份门退役；仅旧协议路径兼容，显式对象不依赖"
     },
     "WF_OK": {
       "exit": "继续当前绑定步骤；不推断其他对象已完成",
@@ -161,7 +163,7 @@
       "tier": "needs_decision"
     },
     "WF_SPEC_INCOMPLETE": {
-      "exit": "分批读取全文后重试",
+      "exit": "按 facts 修正：元数据坏修对应 spec frontmatter；显式 --none 冲突用 task-curate 选定命中规则；实质摘要变化重新核对规则后 task-curate 刷新；过期/extracted 交 Finish 人判",
       "prohibited_repairs": "不以摘要或提醒当已读",
       "tier": "blocked"
     },

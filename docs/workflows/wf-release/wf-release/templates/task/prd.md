@@ -19,10 +19,7 @@
 ## 机读块
 
 <!-- 唯一 wf-plan 块；批准/开工按此块核验。touch_paths 为仓库相对 glob。
-     块内 JSON 字符串不要出现三反引号字面量（会让 Markdown 代码块提前结束）。要在验证脚本里
-     拼出 Markdown 代码围栏时，别在 JSON 字符串里写围栏字面量——用 `chr(96)*3`（反引号 = 0x60）
-     生成，例：["/usr/bin/python3","-c","import re,sys;t=open('.wf/baseline.md').read();"
-     "assert re.search(r'^'+chr(96)*3+r'json',t,re.M)"]。
+     块用四个反引号包围，内部 JSON 字符串可以安全包含三反引号（Markdown 围栏）。
      manual 验证项与无 verification_ids 的验收项可加 "content_paths": ["路径", ...]：
      人工结论只绑这些路径的内容摘要（其他路径的修复不使本项结论失效）；不声明则绑全任务交付摘要。
      需要人判断的验证项写 "invocation": {"kind": "manual", "criterion": "人看什么算通过"}——
@@ -30,7 +27,7 @@
      "manual 验证项缺少 criterion"。 -->
 
 <!-- wf-plan:v1 -->
-```json
+````json
 {
   "schema_version": 1,
   "touch_paths": [],
@@ -49,7 +46,7 @@
   ]
 
 }
-```
+````
 
 ## 待决问题
 
