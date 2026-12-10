@@ -48,6 +48,13 @@ class ConfigAnchorDigestTest(unittest.TestCase):
         self._write({"schema_version": 1, "spec_output_codepoints": 40000})
         self.assertEqual(check.config_anchor_digest(self.root), before)
 
+    def test_planning_default_does_not_change_the_digest(self):
+        """tdd_default 只在批准时解析为 plan.tdd；已批准任务的实际要求已固化。"""
+        self._write({"schema_version": 1, "tdd_default": False})
+        before = check.config_anchor_digest(self.root)
+        self._write({"schema_version": 1, "tdd_default": True})
+        self.assertEqual(check.config_anchor_digest(self.root), before)
+
     def test_other_keys_still_change_the_digest(self):
         self._write({"schema_version": 1, "verification_timeout_seconds": 600})
         before = check.config_anchor_digest(self.root)

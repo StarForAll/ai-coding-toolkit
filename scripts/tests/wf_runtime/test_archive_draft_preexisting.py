@@ -88,6 +88,34 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         self.assertEqual(len(commit), 1)
         self.assertEqual(commit[0]["subject"], ["b.txt"])
 
+    def test_draft_projects_out_of_scope_new_paths_into_facts_and_summary(self):
+        """面外新增路径必须出现在 `archive --draft` 的 facts 与 summary 里。
+
+        2026-12-10 复核：`_archive_draft` 已算出 `unattributed_new`，但正式入口的
+        `facts_payload` 是白名单、没投影它，收工摘要读不到——"工作树跑绿"仍可能被
+        当成"回归测试已交付"。
+        """
+        (self.root / "tests").mkdir()
+        (self.root / "tests" / "test_regression.py").write_text("def test_x(): pass\n",
+                                                                encoding="utf-8")
+        (self.root / "b.txt").write_text("pre-existing work\n", encoding="utf-8")
+
+        class Args:
+            def value(self, name):
+                return "t-draft" if name == "--task" else None
+
+            def flag(self, name):
+                return name == "--draft"
+
+        with mock.patch.object(tasks_mod, "write_scope"), \
+                mock.patch.object(tasks_mod, "require_held_for", return_value=(None, {})):
+            payload = tasks_mod.cmd_archive(self._ctx(), Args())
+        facts = payload["facts"]
+        self.assertIn("tests/test_regression.py", facts["unattributed_new"])
+        summary = "\n".join(facts["summary"])
+        self.assertIn("面外新增、不会随本次提交", summary)
+        self.assertIn("tests/test_regression.py", summary)
+
     def test_draft_out_writes_entries_and_refuses_overwrite(self):
         class Args:
             def value(self, name):

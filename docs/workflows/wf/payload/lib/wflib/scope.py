@@ -239,7 +239,7 @@ def governance_condition(root, touch_paths):
             if not paths_mod.match_path(pattern, actual):
                 continue
             for touch in touch_paths or []:
-                if paths_mod.match_path(touch, actual):
+                if paths_mod.match_repo(root, touch, actual):
                     return "true", {"fact": "witnessed", "path": actual, "governance": pattern}
     for governance_pattern in block["paths"]:
         for touch in touch_paths or []:
@@ -429,6 +429,21 @@ def expansion_condition(previous_touch_paths, touch_paths):
                              "由 AI 判断并在批准决定里留依据")}
 
 
+def _entry_covers_governance(root, entry, actual, governance_pattern):
+    """批准条目 p 是否覆盖实际路径 r 且可证 p ⊆ 治理面 g。
+
+    当 p 就是 r 的**字面书写**（字符串相等）时，p 声明的是这个文件本身：包含成立当且
+    仅当 g 命中 r（r 按字面参与匹配）。不能再拿 `subsumes` 把 `[id]` 当 glob 段去和
+    `*` 比较——那会把已精确批准的文件判成未声明（2026-12-10 复核：治理面写成
+    `app/governed/*/page.tsx` 时复现）。其余形状仍走 `subsumes` 的逐段包含。
+    """
+    if not paths_mod.match_repo(root, entry, actual):
+        return False
+    if str(entry) == str(actual):
+        return paths_mod.match_path(governance_pattern, actual)
+    return paths_mod.subsumes(entry, governance_pattern)
+
+
 def declaration_violations(actual_paths, touch_paths, root):
     """声明判定：每条实际落入治理面的路径须有可证包含的批准条目。"""
     block, problems = parse_governance(root)
@@ -440,7 +455,7 @@ def declaration_violations(actual_paths, touch_paths, root):
             if not paths_mod.match_path(governance_pattern, actual):
                 continue
             declared = any(
-                paths_mod.match_path(entry, actual) and paths_mod.subsumes(entry, governance_pattern)
+                _entry_covers_governance(root, entry, actual, governance_pattern)
                 for entry in touch_paths or []
             )
             if not declared:
@@ -1038,9 +1053,11 @@ def classify_candidates(root, task, receipts=None):
             except Exception:
                 _repo_rules_ok = False
         owned = (path in attributed
-                 or any(paths_mod.match_path(entry_pattern, path) for entry_pattern in touch_paths)
+                 or any(paths_mod.match_repo(root, entry_pattern, path, known=candidates)
+                        for entry_pattern in touch_paths)
                  or _expand_ok or _sync_owned or _repo_rules_ok)
-        in_scope = (any(paths_mod.match_path(entry_pattern, path) for entry_pattern in touch_paths)
+        in_scope = (any(paths_mod.match_repo(root, entry_pattern, path, known=candidates)
+                    for entry_pattern in touch_paths)
                     or _expand_ok or _sync_owned or _repo_rules_ok)
         # 九轮审查 b-1（收敛为事实+指引，不阻断）：开工前已存在的未提交路径命中触碰面，
         # 只证明"允许改"、不证明"是本任务改的"——仍进交付（"把在途工作补进任务"是合法主流程），
@@ -1249,7 +1266,7 @@ def cross_task_conflicts(root, task, touch_paths=None):
         for path in _wip_path_strings(wip.get("paths") or []):
             if path not in live:
                 continue
-            if any(paths_mod.match_path(pattern, path) for pattern in touch_paths):
+            if any(paths_mod.match_repo(root, pattern, path, known=live) for pattern in touch_paths):
                 conflicts.append({"path": path, "claimed_by": other_id})
     return conflicts
 
@@ -1279,7 +1296,9 @@ def external_changes(root, task):
         if owner == task.get("id"):
             continue
         changed = commit_paths(root, sha) or []
-        relevant = [path for path in changed if any(paths_mod.match_path(pattern, path) for pattern in touch_paths)]
+        relevant = [path for path in changed
+                if any(paths_mod.match_repo(root, pattern, path, known=changed)
+                       for pattern in touch_paths)]
         if not relevant:
             continue
         if owner:

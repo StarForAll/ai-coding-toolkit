@@ -79,3 +79,62 @@ class CommitIdempotencyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiteralCommitPathTest(unittest.TestCase):
+    """2026-12-10：精确路径含 glob 元字符（如 `[id]`）时按字面提交。
+
+    git pathspec 默认按 glob 解析，`app/items/[id]/page.tsx` 会被当字符类而漏提交；
+    Check 通过、归档却永远报“还有待提交路径”。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        git(self.root, "init", "-q")
+        git(self.root, "config", "user.email", "tests@example.com")
+        git(self.root, "config", "user.name", "tests")
+        self.target = self.root / "app" / "items" / "[id]" / "page.tsx"
+        self.target.parent.mkdir(parents=True)
+        self.target.write_text("v1\n", encoding="utf-8")
+        (self.root / "unrelated.txt").write_text("keep\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "init")
+
+    def test_bracketed_literal_path_is_committed_and_nothing_else(self):
+        self.target.write_text("v2\n", encoding="utf-8")
+        result = tasks_mod._commit_paths(self.root, ["app/items/[id]/page.tsx"], "wf: complete t")
+        self.assertTrue(result["committed"], result)
+        self.assertIn("app/items/[id]/page.tsx", result["paths"])
+        shown = git(self.root, "show", "HEAD:app/items/[id]/page.tsx").stdout
+        self.assertEqual(shown, "v2\n")
+        # 未授权路径不得被捎带
+        status = git(self.root, "status", "--porcelain", "--", ":(literal)unrelated.txt")
+        self.assertEqual(status.stdout.strip(), "")
+
+    def test_glob_authorization_still_expands(self):
+        (self.root / "src").mkdir()
+        (self.root / "src" / "a.py").write_text("a\n", encoding="utf-8")
+        (self.root / "src" / "b.py").write_text("b\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "src")
+        (self.root / "src" / "a.py").write_text("a2\n", encoding="utf-8")
+        (self.root / "src" / "b.py").write_text("b2\n", encoding="utf-8")
+        result = tasks_mod._commit_paths(self.root, ["src/*.py"], "wf: complete t")
+        self.assertTrue(result["committed"], result)
+        self.assertEqual(sorted(result["paths"]), ["src/a.py", "src/b.py"])
+
+class TouchOverlapLiteralTest(unittest.TestCase):
+    """两个任务都精确声明含 `[` 的同一文件时，触碰面展开要能相交。"""
+
+    def test_dynamic_route_touch_expands_to_the_real_file(self):
+        root = Path(tempfile.mkdtemp(prefix="wf-overlap-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        git(root, "init", "-q")
+        target = root / "app" / "items" / "[id]" / "page.tsx"
+        target.parent.mkdir(parents=True)
+        target.write_text("x\n", encoding="utf-8")
+        git(root, "add", "-A")
+        expanded = tasks_mod._expand_touch_patterns(root, ["app/items/[id]/page.tsx"])
+        self.assertEqual(expanded, {"app/items/[id]/page.tsx"})

@@ -167,6 +167,25 @@ class MechanizedLaunchTest(LaunchHarness):
         self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
                      request_path=request)
 
+    def test_launch_without_declared_slots_returns_paste_text(self):
+        """不声明份数时也要给可粘贴的调用文本（2026-12-10：去掉默认槽位后不能回空数组）。"""
+        self.authorize_export()
+        request = self.write_request({
+            "diff": {"source": "delivery_set", "paths": ["pkg/a.py"]},
+            "requirement": ".wf/tasks/t1/prd.md",
+            "test_results": {"check": "c1"},
+        })
+        payload = json.loads(Path(request).read_text(encoding="utf-8"))
+        payload.pop("slots", None)
+        Path(request).write_text(json.dumps(payload), encoding="utf-8")
+        result = self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
+                              request_path=request)
+        self.assertEqual(result["code"], "WF_OK")
+        self.assertTrue(result["facts"]["paste_text"])
+        self.assertIn("/wf-review", result["facts"]["paste_text"][0])
+        launch = records.load_json(self.task_dir / "task.json")["reviews"]["launches"][-1]
+        self.assertEqual(launch["slots"], [])
+
     def test_legacy_string_exclusions_are_normalized(self):
         self.authorize_export()
         request = self.write_request({

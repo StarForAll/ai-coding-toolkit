@@ -102,3 +102,52 @@
 | 发行树重建 / 版本 bump | **本地完成，推送待授权** | README 目标版本、`build-wf-release.py --version`、发行树重建、本地 tag 同一批；Forgejo 推送/release 上传属外部副作用，等明确授权 |
 | `workspace_exclusions` 简化 | **登记为观察项，未改** | dogfood 无使用证据；删除会退回"要么接手要么 replan"，属需人裁的取舍，不在无证据时动 |
 | 治理面 `paths` 旋钮 | **人所有，未改** | 治理面 `paths` 写在项目基线里、由人决定；框架侧只保留"命不中/可证不相交"的判定，不替目标项目改规则 |
+
+## 8. 第四轮外部审查复核（2026-12-10 晚，0.0.60 发布后）
+
+| 结论 | 裁定 | 证据/处置 |
+|---|---|---|
+| 面外新增仍到不了收工摘要 | **成立（我上轮只算不投影）** | `_archive_draft` 已返回 `unattributed_new`，但 `cmd_archive --draft` 的 `facts_payload` 是白名单、没投影；补两个键，新增 `test_draft_projects_out_of_scope_new_paths_into_facts_and_summary` |
+| TDD 骨架选中 Check 不执行的验证项 | **成立** | `tdd_red_candidate` 只按 id/摘要筛；补 `_must_run_verification` 与 `consume_at == "check"` 过滤（可选未引用、start 时点都不产生本次绿运行）；新增三验证项用例 |
+| 无槽位时 `paste_text` 为空 | **成立** | `commands` 仍按槽位生成；无槽位时给一句通用可粘贴文本；新增 `test_launch_without_declared_slots_returns_paste_text` |
+| 治理面对精确文件仍误升 | **成立（可精确判定被保守规则挡）** | `provably_disjoint` 只比字面前缀；任一侧纯字面时改为直接 `match_path` 判定（可证）；glob-vs-glob 同前缀仍保守。新增两条治理面用例（精确文件不相交 / 精确文件命中见证） |
+
+## 9. 第五轮外部审查复核（2026-12-10 晚，0.0.60 之后）
+
+| 结论 | 裁定 | 证据/处置 |
+|---|---|---|
+| 含 `[id]` 的路由文件 Check 通过却无法归档 | **成立** | `_commit_paths` 把含 `*?[` 的 token 当 glob 展开，`app/items/[id]/page.tsx` 被当字符类 → 空授权；且 git pathspec 默认 glob。修正：先按实际路径（存在或在未提交集合）判定为字面，否则才展开；`git add/status/commit` 统一用 `:(literal)` pathspec。新增两条用例（dotted literal 提交且不捎带 / glob 授权仍展开）；机制稿 §5.3 补一句 |
+| TDD 草稿漏掉 `consume_at=start` 的必需红测 | **成立（我上轮过滤过严）** | `run_check_execute` 执行全部 `_must_run_verification`，`consume_at` 只决定声明/就绪时点；候选改为同一判据，去掉 `consume_at == "check"`。测试改为：可选未引用项跳过、start 必需项被选中 |
+| `--prepare` 失败仍引导写结论 | **成立** | 准备段保存了 failed，但 next 恒指向 finalize。新增纯函数 `prepare_next_text`：有非 passed 项时指向“先定位修复、重跑 --prepare 取证”，facts 列 `failed_commands`；新增 3 条单测 |
+
+## 10. 第六轮外部审查复核（2026-12-10 晚间）
+
+| 结论 | 裁定 | 证据/处置 |
+|---|---|---|
+| 含 `[id]` 的文件在 Check 前被漏掉 | **成立（提交修好、交付面没修）** | `classify_candidates`/`work_satisfied` 等触碰面匹配只用 `match_path`，`app/items/[id]/page.tsx` 被当字符类 → 不算交付。新增 `paths.match_or_exact`（字面相等优先），用于 scope 的 owned/in_scope/冲突/外部提交、tasks 的 reuse/work-satisfied、check 的外部提交触面；新增路径级用例 |
+| `--prepare` 输入缺失仍引导定稿 | **成立** | 准备段只看退出状态，`input_problems`（脚本回退默认样本 exit 0）被当成通过。`prepare_next_text` 分三档：输入缺失 → 补齐输入重跑；失败/未跑 → 修复重跑；全过 → 复杂任务写 notes，**轻量任务直接定稿**。新增 3 条用例 |
+| 只改 `tdd_default` 也让当前任务 Check 失效 | **成立** | `tdd_default` 只在批准时解析为 `plan.tdd`，Check 只读 plan；把它加入 `CONFIG_ANCHOR_NON_JUDGMENT`，设计稿/机制稿同批注明“规划时解析”。新增锚点用例 |
+
+## 11. 第七轮外部审查复核（2026-12-10 深夜）
+
+| 结论 | 裁定 | 证据/处置 |
+|---|---|---|
+| 治理门禁拒绝已批准的动态路由文件 | **成立（同族漏点）** | `declaration_violations` 仍用 `match_path(entry, actual)`，`[id]` 被当字符类 → 判未声明。改用 `match_or_exact`；`subsumes` 不变。新增治理声明用例 |
+| 两任务声明同一动态路由，收工预览漏报重叠 | **成立** | `_expand_touch_patterns` 用 `match_path` 展开，`[id]` 展不开 → `touch_overlap`/`shared_paths` 空。改用 `match_or_exact`；新增展开用例 |
+| 轻量 TDD 被引向必然失败的定稿 | **成立** | 轻量可免双轴自评，但已批准 TDD 的 `tdd_evidence` 仍从 notes 读；`prepare_next_text` 增 `tdd` 参数，light+tdd 指向 `--review-notes-draft`（红绿已预填）→ `--finalize`。新增用例 |
+| 输入缺失+回归失败只报前者 | **成立** | 分支互斥、只返回 input gaps。改为合并去重 `blocked`（含两类），next 同时点名“补齐输入 / 验证未通过”。新增用例 |
+
+## 12. 第八轮外部审查复核（2026-12-10 深夜）
+
+| 结论 | 裁定 | 证据/处置 |
+|---|---|---|
+| 逐项人工验收丢掉已跑完的自动验证 | **成立** | 定稿在任何结果前就把 `check_prepared` 清掉，失败定稿（第二项未答）也让准备结果失效。改为**只有 `check.result == "pass"` 才消费**；失败/待补保留，补完答复按同一锚点重试 finalize。新增 mock 级用例钉住“失败定稿后 prepared 仍在” |
+| 轻量 TDD 指引与门禁两处相反 | **成立** | ① `_parse_review_notes` 对轻量任务也强制双轴，只带 `tdd_evidence` 被拒；改为 light 时缺轴按 `not_required`（显式轴仍校验），TDD 证据仍进定稿。② `prepare_next_text` 只看 `plan.tdd`，文档任务 `tdd_applicability=docs` 也被要求红绿；改用 `tdd_scope(plan)` 的 required。新增 notes/tdd_scope 用例 |
+| 治理面单段 `*` 拒绝精确批准的动态路由 | **成立（包含判定没走字面）** | `subsumes` 把 `[id]` 当 glob 段与 `*` 比较。`declaration_violations` 增加 `_entry_covers_governance`：条目**字符串等于实际路径**时按字面声明，包含成立 = 治理规则命中该文件；其余形状仍走 `subsumes`。补充 `*/page.tsx` 用例 |
+
+## 13. 第九轮外部审查复核（2026-12-11 凌晨）
+
+| 结论 | 裁定 | 证据/处置 |
+|---|---|---|
+| 精确列出的动态路由仍把同形文件算成交付 | **成立（上轮只加了“相等也算”，没去掉 glob）** | `match_or_exact` 是 `pattern == path or match_path`，`[id]` 仍会命中 `i`/`d`。改为 `paths.match_repo(root, pattern, path, known)`：条目是真实路径（存在或属于当前候选，覆盖删除）时**只按字面**，否则 glob；替换 scope（分类/冲突/外部提交/治理见证/声明）、tasks（reuse/work-satisfied/提示/展开）、check（外部提交触面）的调用。新增“只命中自身、不命中 `i`”用例 |
+| 轻量 TDD 默认草稿拒绝按提示填写 | **成立** | 草稿无条件塞两个 TODO 轴，parser 只把 `None` 当缺失，`TODO` 结论被判非法。① 轻量草稿不再列双轴，只保留锚点 + `tdd_evidence`；② parser 对轻量把 `TODO`/占位轴当缺失（显式非法值仍拒）；next 文案按轻量/复杂分写。新增草稿与 parser 用例 |

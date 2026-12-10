@@ -8,6 +8,7 @@
    块外项目文字改动不因此升为复杂（无法证明时保守判变）。
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -275,3 +276,108 @@ class DeclaredContractChangesTest(unittest.TestCase):
                 tasks._complexity_proposal(
                     ctx, task, block, {"contract": {"contract_changes": 123}})
         self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+
+class GovernanceLiteralDisjointTest(unittest.TestCase):
+    """2026-12-10：触碰面是**精确文件**时，治理面是否命中可精确判定。
+
+    此前 `src/*-schema.py` 对 `src/date-utils.py` 只因共享 `src/` 就无法排除相交，
+    精确列出的文件仍被提议为复杂任务。
+    """
+
+    def _root(self, patterns):
+        root = tempfile.mkdtemp(prefix="wf-gov-")
+        os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+        block = {"paths": patterns, "reason": "用例", "decided_by": "human:test",
+                 "decided_at": "2026-12-10T00:00:00Z"}
+        text = ("# 基线\n\n## 治理面\n\n<!-- wf-governance:v1 -->\n````json\n"
+                + json.dumps(block, ensure_ascii=False) + "\n````\n")
+        with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.makedirs(os.path.join(root, "src"), exist_ok=True)
+        return root
+
+    def test_literal_touch_outside_the_governance_glob_is_disjoint(self):
+        root = self._root(["src/*-schema.py"])
+        open(os.path.join(root, "src", "date-utils.py"), "w").write("x\n")
+        value, fact = scope.governance_condition(root, ["src/date-utils.py"])
+        self.assertEqual(value, "false", fact)
+        self.assertEqual(fact.get("fact"), "disjoint")
+
+    def test_literal_touch_inside_the_governance_glob_is_witnessed(self):
+        root = self._root(["src/*-schema.py"])
+        open(os.path.join(root, "src", "user-schema.py"), "w").write("x\n")
+        value, fact = scope.governance_condition(root, ["src/user-schema.py"])
+        self.assertEqual(value, "true", fact)
+        self.assertEqual(fact.get("fact"), "witnessed")
+
+
+class TouchPatternLiteralTest(unittest.TestCase):
+    """touch_paths 按 glob 解析，但文件名本身可能含 `[`/`*`（2026-12-10）。
+
+    批准时写的就是这个实际路径时按字面命中它本身；否则才交给 glob。此前
+    `app/items/[id]/page.tsx` 被当字符类，Check 判"未交付"。
+    """
+
+    def _root(self):
+        root = tempfile.mkdtemp(prefix="wf-touch-")
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        target = os.path.join(root, "app", "items", "[id]")
+        os.makedirs(target, exist_ok=True)
+        with open(os.path.join(target, "page.tsx"), "w", encoding="utf-8") as handle:
+            handle.write("x\n")
+        return root
+
+    def test_literal_pattern_matches_only_its_exact_path(self):
+        from wflib import paths
+        root = self._root()
+        self.assertTrue(paths.match_repo(root, "app/items/[id]/page.tsx",
+                                         "app/items/[id]/page.tsx"))
+        # 字面文件存在时，条目不再按 glob 命中 `i`/`d` 等同形路由
+        self.assertFalse(paths.match_repo(root, "app/items/[id]/page.tsx",
+                                          "app/items/i/page.tsx"))
+        self.assertFalse(paths.match_repo(root, "app/items/[id]/page.tsx",
+                                          "app/items/other/page.tsx"))
+
+    def test_glob_still_matches(self):
+        from wflib import paths
+        root = self._root()
+        self.assertTrue(paths.match_repo(root, "src/*.py", "src/a.py"))
+        self.assertFalse(paths.match_repo(root, "src/*.py", "src/sub/a.py"))
+
+class GovernanceDeclarationLiteralTest(unittest.TestCase):
+    """治理门禁：实际路径名含 `[` 时，批准条目写的就是它本身要能算作已声明。"""
+
+    def _root(self, patterns):
+        root = tempfile.mkdtemp(prefix="wf-gov-decl-")
+        os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+        block = {"paths": patterns, "reason": "用例", "decided_by": "human:t",
+                 "decided_at": "2026-12-10T00:00:00Z"}
+        with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+            handle.write("# 基线\n\n## 治理面\n\n<!-- wf-governance:v1 -->\n````json\n"
+                         + json.dumps(block, ensure_ascii=False) + "\n````\n")
+        return root
+
+    def test_literal_dynamic_route_is_witnessed(self):
+        root = self._root(["app/governed/**"])
+        target = os.path.join(root, "app", "governed", "[id]", "page.tsx")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("x\n")
+        value, fact = scope.governance_condition(root, ["app/governed/[id]/page.tsx"])
+        self.assertEqual(value, "true", fact)
+        self.assertEqual(fact.get("fact"), "witnessed")
+
+    def test_literal_dynamic_route_counts_as_declared(self):
+        root = self._root(["app/governed/**"])
+        actual = "app/governed/[id]/page.tsx"
+        violations, _facts = scope.declaration_violations(
+            [actual], ["app/governed/[id]/page.tsx"], root)
+        self.assertEqual(violations, [])
+
+    def test_literal_dynamic_route_declared_under_single_star(self):
+        """治理面写成 `app/governed/*/page.tsx` 时，精确条目仍算包含。"""
+        root = self._root(["app/governed/*/page.tsx"])
+        actual = "app/governed/[id]/page.tsx"
+        violations, _facts = scope.declaration_violations(
+            [actual], ["app/governed/[id]/page.tsx"], root)
+        self.assertEqual(violations, [])

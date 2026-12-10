@@ -1700,3 +1700,61 @@ for run, path in runs_mod.iter_runs(root):
   不要按“测试专用”删除；测试专用的读口 `holder_mark` 已删，r75/r76 直接读锁文件/`/proc`。
 - **发行树**：版本 bump 由人发起，同批改 README 目标版本 → `build-wf-release.py --version X` → 本地 tag/推送。
   开发轮只重建不推送；`--verify` 在重建后必须字节复现。
+
+**2026-12-10 复核修正（0.0.60 发布后）**：
+
+- **“算出的事实”必须跟到消费面**：`_archive_draft` 返回的 `unattributed_new` 还要进 `cmd_archive --draft`
+  的 `facts_payload` 白名单，否则 `archive_draft_summary` 读不到（“只算不投影”等于没算）。
+  新增事实字段时同时核：渲染器读了哪个键、入口有没有投影它。
+- **预填只在“本次真的会执行”的范围内选**：TDD 红候选除定义摘要外，还要过
+  `_must_run_verification` 且 `consume_at == "check"`；可选未引用项/start 时点不会产生本次绿运行。
+- **空集合不能回空交接**：不声明审查份数时 `paste_text` 仍要给一句可粘贴的 `/wf-review` 文本；
+  任何“给调用文本”的入口在集合为空时都要有默认项。
+- **保守规则只用在真正无法精确判定的地方**：`provably_disjoint` 对任一侧纯字面路径直接按
+  `match_path` 判定（可证）；两侧都含通配才退回字面前缀规则。不要把“未证明相交”当成命中。
+
+**2026-12-10 第五批复核修正（0.0.60 之后）**：
+
+- **精确路径提交要压住 git 的 pathspec glob**：`_commit_paths` 先按“实际存在或在未提交集合”
+  判定字面路径，含 `[`/`*` 的真实文件名原样提交；`git add/status/commit` 统一用 `:(literal)`
+  pathspec。新增用例锁“`[id]` 文件能提交且不捎带”和“glob 授权仍展开”。
+- **“本次会执行”的唯一判据是 `run_check_execute` 的**：TDD 红候选只用
+  `_must_run_verification`（`consume_at` 只决定声明/就绪时点，不豁免执行）；不要把
+  “check 时点”当成“Check 会跑”。
+- **准备段失败要改下一步**：`prepare_next_text(commands)` 在存在非 passed 项时指向
+  “先修复、重跑 --prepare 取证”，facts 列 `failed_commands`；不得引导先写必然作废的结论。
+
+**2026-12-10 第六批**：
+
+- **触碰面匹配与提交同一条字面规则**：`paths.match_or_exact(pattern, path)` = 字符串相等优先，
+  否则 glob；用于 `scope` 归属/交付/冲突/外部提交、`tasks` 的 reuse/work-satisfied、`check`
+  的外部提交触面。文件名含 `[`/`*` 时不要再让调用方自己转义。
+- **准备段的 next 必须反映证据**：`prepare_next_text(commands, complexity)` 三档——
+  输入缺失（`input_problems`）→ 补齐重跑；失败/未跑 → 修复重跑；全过 → 复杂写 notes、
+  轻量直接定稿。判断“准备好了”不能只看退出码。
+- **规划时默认值不进 Check 锚点**：`tdd_default` 只在批准时解析为 `plan.tdd`，已批准任务的
+  要求固化在 plan；把它加入 `CONFIG_ANCHOR_NON_JUDGMENT`，其余键仍整份纳入。
+
+**2026-12-10 第七批**：
+
+- **触碰面字面规则的覆盖要全**：批准面匹配、治理声明核对、触碰面展开、交付分类、reuse/work-satisfied
+  统一走 `paths.match_or_exact`；新增一个消费点时先问“它用不用 `match_path` 比触碰面”。
+- **准备段 next 要合并报告**：同一批里既有输入缺失又有失败时，`blocked` 去重合并、next 同时点名；
+  轻量 + TDD 必须指向 `--review-notes-draft`（红绿已预填），不能只说“直接 finalize”。
+
+**2026-12-10 第八批**：
+
+- **准备结果只在通过时消费**：`check_prepared` 是“自动验证已跑完”的证据；失败/待补的定稿必须保留它，
+  否则逐项验收会逼人重跑长测。清理动作放在 `check.result == "pass"` 之后。
+- **轻量双轴可省不等于 TDD 可省**：notes 只带 `tdd_evidence` 对轻量任务合法（缺轴按未要求，显式轴仍须合法）；
+  `prepare` 的 TDD 指引用 `tdd_scope(plan)` 的 required，`tdd_applicability=docs` 不再要红绿。
+- **治理包含对字面条目走匹配**：条目字符串等于实际路径时，`p ⊆ g` = `match_path(g, actual)`；
+  不要拿 `subsumes` 把 `[id]` 当段模式去和 `*` 比较。
+
+**2026-12-11 第九批**：
+
+- **“字面条目”要隔离，不是“相等也算”**：`paths.match_repo(root, pattern, path, known)` 在条目是真实路径
+  （存在或在当前候选，含删除）时只按相等匹配；否则 glob。不要把 `pattern == path or match_path` 当最终判据——
+  那仍会让 `[id]` 吃掉 `i`/`d`。新增触碰面消费点时用 `match_repo`，不要退回 `match_path`。
+- **轻量草稿别塞双轴 TODO**：`--review-notes-draft` 对轻量任务只给锚点与 `tdd_evidence`；
+  解析侧把 `TODO`/占位轴当“未填”（仅轻量），显式非法结论仍拒。

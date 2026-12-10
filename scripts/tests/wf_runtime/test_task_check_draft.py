@@ -42,6 +42,18 @@ class ReviewNotesDraftTest(unittest.TestCase):
         record["plan"] = plan
         (task_dir / "task.json").write_text(json.dumps(record), encoding="utf-8")
 
+    def test_light_draft_omits_axes_but_keeps_tdd(self):
+        """轻量任务双轴可省：骨架不应塞 TODO 轴，只保留锚点与 TDD 证据。"""
+        self._write_plan({"tdd": True, "complexity": "light"})
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
+        draft = payload["facts"]["draft"]
+        self.assertNotIn("standard", draft)
+        self.assertNotIn("requirement", draft)
+        self.assertTrue(draft.get("tdd_evidence"))
+
     def test_draft_includes_tdd_evidence_when_tdd_code(self):
         """TDD 开启（applicability=code）时，骨架必须列出 Check 真正读取的 `tdd_evidence`。
 
@@ -119,6 +131,45 @@ class ReviewNotesDraftTest(unittest.TestCase):
         evidence = payload["facts"]["draft"]["tdd_evidence"]
         self.assertTrue(str(evidence["red_command_ref"]).startswith("TODO"))
         self.assertIn("--run-verification", payload["next"])
+
+    def test_draft_only_picks_verifications_check_will_actually_run(self):
+        """与 `run_check_execute` 同判据：可选未引用项跳过；必需项不论 consume_at 都会执行。
+
+        预填不会执行的项会让 AI 照骨架填完、定稿时报"找不到绿运行"
+        （2026-12-10 复核：诊断项比回归项更新，骨架选了诊断项；而 start 时点的必需项
+        在 Check 里仍会重跑并产生本次绿运行，不该被漏掉）。
+        """
+        v1 = {"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
+              "consume_at": "check", "required": True}
+        v2 = {"id": "v2", "invocation": {"kind": "argv", "argv": ["false"]},
+              "consume_at": "check", "required": False}
+        v3 = {"id": "v3", "invocation": {"kind": "argv", "argv": ["true"]},
+              "consume_at": "start", "required": True}
+        self._write_plan({"tdd": True, "verifications": [v1, v2, v3],
+                          "acceptance": [{"id": "a1", "statement": "x",
+                                          "verification_ids": ["v1"]}]})
+        task_dir = self.root / ".wf/tasks/t-20261123-1-alpha"
+        record = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+        record["check_history"] = [{"id": "c-old", "commands": [
+            {"verification_id": "v1", "status": "failed", "exit_code": 1,
+             "verification_digest": fingerprint.verification_digest(v1),
+             "at": "2026-12-10T00:00:00Z"},
+            {"verification_id": "v2", "status": "failed", "exit_code": 1,
+             "verification_digest": fingerprint.verification_digest(v2),
+             "at": "2026-12-10T01:00:00Z"},
+            {"verification_id": "v3", "status": "failed", "exit_code": 1,
+             "verification_digest": fingerprint.verification_digest(v3),
+             "at": "2026-12-10T02:00:00Z"}]}]
+        (task_dir / "task.json").write_text(json.dumps(record), encoding="utf-8")
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
+        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        # v2 可选且未被验收引用 → 跳过；v3 是 start 时点的**必需**项，Check 仍会执行 →
+        # 它是最新的有效候选（不是 v1）。
+        self.assertEqual(evidence["red_command_ref"], "v3")
+        self.assertEqual(evidence["green_command_ref"], "v3")
 
     def test_draft_without_history_keeps_todo_and_names_the_exit(self):
         self._write_plan({"tdd": True,

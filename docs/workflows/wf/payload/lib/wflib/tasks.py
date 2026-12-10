@@ -1319,7 +1319,7 @@ def maintenance_disposition_probe(root):
                 return False
             from . import paths as paths_mod
 
-            return all(any(paths_mod.match_path(pattern, path) for pattern in touch)
+            return all(any(paths_mod.match_repo(ctx.root, pattern, path) for pattern in touch)
                        for path in paths if path)
         return False
 
@@ -1874,7 +1874,7 @@ def _record_reuse(ctx, path, task, reuse_path):
         raise TaskError("WF_RECORD_INVALID", {"reason": "reuse requires at least one path", "path": reuse_path})
     touch = approved_touch_paths(task)
     outside = [item for item in paths
-               if not any(paths_mod.match_path(pattern, item) for pattern in touch)]
+               if not any(paths_mod.match_repo(ctx.root, pattern, item) for pattern in touch)]
     if outside:
         raise TaskError("WF_SEMANTIC_DECISION",
                         {"reason": "reuse paths are outside the approved touch_paths",
@@ -1949,7 +1949,7 @@ def work_satisfied_fact(ctx, task):
         reuse_paths = [str(item) for item in reuse["paths"]]
         problems = []
         for item in reuse_paths:
-            if not any(paths_mod.match_path(pattern, item) for pattern in touch_paths):
+            if not any(paths_mod.match_repo(ctx.root, pattern, item) for pattern in touch_paths):
                 problems.append({"path": item, "reason": "outside approved touch_paths"})
             elif not os.path.exists(join(ctx.root, item)):
                 problems.append({"path": item, "reason": "missing"})
@@ -2018,7 +2018,7 @@ def work_satisfied_fact(ctx, task):
             _blocked = [item for item in _cli_mod.wip_blockers(
                 ctx.root, exclude_id=task.get("id"),
                 exclude_scope={"kind": "task", "id": task.get("id")}) or []
-                        if any(paths_mod.match_path(pattern, path)
+                        if any(paths_mod.match_repo(ctx.root, pattern, path)
                                for path in (item.get("paths") or [])
                                for pattern in _scope_paths)]
         except Exception:      # noqa: BLE001 — 只作提示；诊断失败不影响原出口
@@ -4742,6 +4742,11 @@ def _expand_touch_patterns(root, patterns):
             # 要求文件已存在会让这条相交提示在最需要时恒为空（2026-12-08 盲审 F4）。
             matched.add(str(pattern))
             continue
+        if str(pattern) in candidates or os.path.lexists(os.path.join(str(root), str(pattern))):
+            # 条目就是真实路径（如动态路由 `[id]`）：按字面只算它自己，不再让它按 glob
+            # 命中 `i`/`d` 等同形文件（2026-12-10 复核）。
+            matched.add(str(pattern))
+            continue
         for candidate in candidates:
             if paths_mod.match_path(str(pattern), candidate):
                 matched.add(candidate)
@@ -6204,6 +6209,52 @@ def _plan_is_light(ctx, task_id):
     return ((record or {}).get("plan") or {}).get("complexity") == "light"
 
 
+def prepare_next_text(commands, complexity=None, tdd=False):
+    """`task-check --prepare` 之后的下一步（纯函数，便于单测）。
+
+    准备段的价值是把验证证据**先存下来**，但下一步必须反映实际结果：
+    - 声明的本地输入缺失（脚本可能退回默认样本而 exit 0）→ 这次绿不是对本次交付的验证，
+      补齐输入后重跑准备段，不写结论；
+    - 必需验证失败/未跑 → 先定位修复，不写必然作废的结论（定稿复用同一批结果）；
+    - 都通过 → 复杂任务写双轴 notes 再定稿；**轻量任务不需要 notes**，可直接定稿。
+    """
+    items = [item for item in commands or [] if isinstance(item, dict)]
+    input_gaps = [item for item in items if item.get("input_problems")]
+    failures = [item for item in items if item.get("status") != "passed"]
+    blocked, seen_ids = [], set()
+    for item in input_gaps + failures:
+        key = item.get("verification_id") or id(item)
+        if key in seen_ids:
+            continue
+        seen_ids.add(key)
+        blocked.append(item)
+    if blocked:
+        gap_ids = sorted({str(item.get("verification_id")) for item in input_gaps
+                          if item.get("verification_id")})
+        fail_ids = sorted({str(item.get("verification_id")) for item in failures
+                           if item.get("verification_id")})
+        reasons = []
+        if gap_ids:
+            reasons.append(f"缺少声明的本地输入（{'、'.join(gap_ids)}；脚本可能已回退默认样本而 exit 0，"
+                           "这次结果不是对本次交付的验证）")
+        if fail_ids:
+            reasons.append(f"验证未通过（{'、'.join(fail_ids)}）")
+        return (f"准备阶段：{'；'.join(reasons)}。先补齐输入并定位修复，再重跑 `task-check --prepare` "
+                "取证；不要先写审查结论——定稿会按同一批结果判失败",
+                [{"verification_id": item.get("verification_id"), "status": item.get("status"),
+                  **({"input_problems": item.get("input_problems")} if item.get("input_problems") else {}),
+                  "evidence_ref": item.get("evidence_ref")} for item in blocked])
+    if complexity == "light" and not tdd:
+        return ("验证已准备；轻量任务可直接 `task-check --finalize`（无需双轴 notes；"
+                "同一锚点下不重跑）", [])
+    if complexity == "light" and tdd:
+        return ("验证已准备；轻量任务可免双轴自评，但已批准的 TDD 仍需红绿证据："
+                "用 `task-check --review-notes-draft` 生成 notes（红绿引用已预填），"
+                "补确认后 `task-check --finalize`（同一锚点下不重跑）", [])
+    return ("验证已准备；写好双轴 notes 后带 --review-notes 重跑 task-check --finalize"
+            "（同一锚点下不重跑）", [])
+
+
 def cmd_task_check(ctx, args):
     """Check 的固定五步（机制稿 §3.5），**验证命令在锁外执行**（机制稿 §4.1）。
 
@@ -6308,7 +6359,7 @@ def cmd_task_check(ctx, args):
         except Exception:  # noqa: BLE001 — 草稿只读：读不到就只给通用提示，不阻断
             _findings = []
         for item in _findings or []:
-            if not _check_mod._external_touches_task(item, task_record):
+            if not _check_mod._external_touches_task(ctx.root, item, task_record):
                 continue
             commit = str(item.get("commit") or "")
             candidates = _check_mod.post_commit_runs(ctx, task_record, commit)
@@ -6370,19 +6421,22 @@ def cmd_task_check(ctx, args):
             # 修复后沿用旧 notes 会被拒——重新取骨架即可。
             "content_digest": _parts.get("content_digest")
             or check_mod.object_content_digest(ctx, _working),
-            "standard": {
+        }
+        plan = task_record.get("plan") or {}
+        if plan.get("complexity") != "light":
+            # 轻量任务的双轴可省（设计稿 §1.3）：骨架不列 TODO 轴，避免“按骨架只补
+            # TDD 证据”被 TODO 占位判非法（2026-12-10 复核）。
+            skeleton["standard"] = {
                 "conclusion": "TODO（pass|fail|undecided）",
                 "basis": "TODO（依据：规范/契约条款与核对结果）",
-            },
-            "requirement": {
+            }
+            skeleton["requirement"] = {
                 "conclusion": "TODO（pass|fail|undecided）",
                 "basis": "TODO（依据：PRD/验收项与实际结果）",
-            },
-        }
+            }
         # TDD 开启且 applicability=code 时，Check 还从同一文件顶层读 `tdd_evidence`
         # （check._parse_review_notes）；骨架不列该块会让"按骨架填写"永远过不了 Check
         # （2026-11-28 独立复审 F1.1/F3.4：字段只存在于消费方，不在任何描述面）。
-        plan = task_record.get("plan") or {}
         tdd_required, _applicability = check_mod.tdd_scope(plan)
         red_candidate = check_mod.tdd_red_candidate(task_record, plan) if tdd_required else None
         if tdd_required:
@@ -6402,12 +6456,20 @@ def cmd_task_check(ctx, args):
             written = write_draft_checked(ctx, task_id, out, skeleton,
                                           force=args.flag("--force"))
         target = written or os.path.join(path, "review-notes.json")
-        next_ = ("把两个轴的 TODO 换成结论与依据"
-                 + ("，并补齐 tdd_evidence 的断言/失败原因/四性质"
-                    + ("（红/绿引用已按历史失败运行预填）" if red_candidate
-                       else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
-                    if tdd_required else "")
-                 + f"，写到 {target} 后再去掉 --review-notes-draft 重跑 task-check")
+        if plan.get("complexity") == "light":
+            next_ = ("轻量任务可省略双轴；"
+                     + ("补齐 tdd_evidence 的断言/失败原因/四性质"
+                        + ("（红/绿引用已按历史失败运行预填）" if red_candidate
+                           else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
+                        if tdd_required else "这份草稿只用于绑定内容/锚点；无 TDD 时可直接 finalize（无需 notes）")
+                     + f"，写到 {target} 后重跑 task-check")
+        else:
+            next_ = ("把两个轴的 TODO 换成结论与依据"
+                     + ("，并补齐 tdd_evidence 的断言/失败原因/四性质"
+                        + ("（红/绿引用已按历史失败运行预填）" if red_candidate
+                           else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
+                        if tdd_required else "")
+                     + f"，写到 {target} 后再去掉 --review-notes-draft 重跑 task-check")
         return codes.result(
             "WF_OK",
             object={"id": task_id, "name": task_record.get("title")},
@@ -6585,12 +6647,16 @@ def cmd_task_check(ctx, args):
                 "at": records.now_str(),
             }
             save_task(ctx.root, path, fresh)
+        _tdd_required, _ = check_mod.tdd_scope(task.get("plan") or {})
+        next_text, failed_commands = prepare_next_text(
+            commands, (task.get("plan") or {}).get("complexity"), _tdd_required)
         return codes.result(
             "WF_OK",
             object={"id": task_id, "name": task.get("title")},
             position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-            next_="验证已准备；写好双轴 notes 后带 --review-notes 重跑 task-check --finalize（同一锚点下不重跑）",
+            next_=next_text,
             facts={"prepared": True, "anchor": state.get("anchor"),
+                   "failed_commands": failed_commands,
                    "content_digest": (state.get("parts") or {}).get("content_digest"),
                    "inputs_digest": (state.get("parts") or {}).get("verification_inputs_digest"),
                    "commands": [{"verification_id": item.get("verification_id"),
@@ -6635,8 +6701,6 @@ def cmd_task_check(ctx, args):
                              "exits": ["按当前状态重新 task-check（暂停/挂起先解除）",
                                        "若期间改了规划：重新批准后重检"]})
         task = fresh
-        if isinstance(task.get("execution"), dict):
-            task["execution"].pop("check_prepared", None)
         anchor_now, _parts_now = check_mod.current_anchor(ctx, task)
         if anchor_now != state["anchor"]:
             raise TaskError("WF_CHECK_STALE",
@@ -6647,6 +6711,12 @@ def cmd_task_check(ctx, args):
             check, code, facts = check_mod.run_check_finish(ctx, task, state, commands)
         except check_mod.CheckError as exc:
             raise TaskError(exc.code, exc.facts)
+        # 只有**通过**的定稿才消费掉准备结果：逐项验收时先交一项、另一项未答会让定稿
+        # 失败（WF_CHECK_FAILED），此时自动验证的结果仍然有效——清掉它等于逼人把长测
+        # 再跑一遍（2026-12-10 复核）。失败/待补的定稿保留 check_prepared，补完答复后
+        # 按同一锚点直接重试 finalize。
+        if check.get("result") == "pass" and isinstance(task.get("execution"), dict):
+            task["execution"].pop("check_prepared", None)
         history = list(task.get("check_history") or [])
         if task.get("check"):
             history.append(task["check"])
@@ -7577,17 +7647,28 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
         token = str(raw).strip()
         if not token:
             continue
-        if any(char in token for char in "*?["):
-            # 授权可以写 glob，但提交按展开后的精确路径执行；无匹配即视为无效授权
+        has_meta = any(char in token for char in "*?[")
+        try:
+            literal = paths_mod.normalize(token)
+        except paths_mod.InvalidPath as exc:
+            if not has_meta:
+                raise TaskError("WF_PATH_INVALID", {"reason": str(exc), "path": token})
+            literal = None
+        if has_meta:
+            # 先按**实际路径**判定：真实文件名叫 `[id]`/`*.py` 时原样提交，否则才当 glob
+            # 展开（2026-12-10 dogfood：`app/items/[id]/page.tsx` 被当字符类漏提交，
+            # Check 通过却永远归档不完）。删除路径看未提交集合（工作树已无文件）。
             if pending is None:
                 pending = scope.uncommitted_paths(root)
+            if literal is not None and (os.path.lexists(os.path.join(str(root), literal))
+                                        or literal in pending):
+                authorized.append(literal)
+                continue
+            # 授权可以写 glob，但提交按展开后的精确路径执行；无匹配即视为无效授权
             matches = [item for item in pending if paths_mod.match_path(token, item)]
             authorized.extend(matches)
             continue
-        try:
-            authorized.append(paths_mod.normalize(token))
-        except paths_mod.InvalidPath as exc:
-            raise TaskError("WF_PATH_INVALID", {"reason": str(exc), "path": token})
+        authorized.append(literal)
     authorized = sorted(set(authorized))
     if not authorized:
         return {"committed": False, "reason": "no paths"}
@@ -7595,13 +7676,18 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
         return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(root),
                               capture_output=True, text=True, check=False)
 
+    def _spec(path):
+        # git 的 pathspec 默认按 glob 解析：`[id]` 会被当字符类、`*` 会被当通配。
+        # 本函数提交的是**精确路径**，统一加 literal magic（2026-12-10 复核）。
+        return ":(literal)" + str(path)
+
     # 2026-12-05 人裁（E-2）：**可选**。默认尊重用户 `.gitignore`，只有显式
     # `--include-check-logs` 才把最后一轮 Check 日志 `git add -f` 越过 ignore；
     # 无论哪种都不改 `.gitignore`、不触发 K6⑤。历史轮次始终按 log_digest 可核、原文不入库。
     # 已声明的代价：默认路径下 `evidence_ref` 指向的日志可能不入库，归档后该引用悬空——
     # 人已知情选择可选语义（2026-12-04 的"强制入库"人裁由此被显式取代）。
     for item in (force_paths or []):
-        git("add", "-f", "--", item)
+        git("add", "-f", "--", _spec(item))
     # 目录移动的源路径：用 -A 把"旧路径删除"和新路径一起暂存，避免给项目留下无主删除
     staging = list(authorized)
     if moved_from:
@@ -7622,12 +7708,12 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
         staging = sorted(set(staging))
     # 分类：已暂存的删除（索引里就是 D，工作树没有文件）不能再 add；未跟踪但已消失的路径也不能 add。
     def _staged_deleted(path):
-        status = git("status", "--porcelain", "--", path)
+        status = git("status", "--porcelain", "--", _spec(path))
         line = (status.stdout or "").strip()
         return bool(line) and line[0] == "D"
 
     to_add = [path for path in staging if not _staged_deleted(path)]
-    add = git("add", "-A", "--", *to_add) if to_add else git("status", "--porcelain")
+    add = git("add", "-A", "--", *[_spec(item) for item in to_add]) if to_add else git("status", "--porcelain")
     if add.returncode != 0:
         # 逐路径剔除"git 认为不匹配"的项后重试一次（未跟踪且已消失的旧路径）
         keep = []
@@ -7636,15 +7722,15 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
             if status.returncode == 0 and status.stdout.strip():
                 keep.append(path)
         if keep != to_add and keep:
-            add = git("add", "-A", "--", *keep)
+            add = git("add", "-A", "--", *[_spec(item) for item in keep])
             to_add = keep
         if add.returncode != 0:
             raise TaskError("WF_PERSISTENCE_FAILED", {"command": "git add", "stderr": add.stderr[-500:]})
-    staged = git("status", "--porcelain", "--", *staging)
+    staged = git("status", "--porcelain", "--", *[_spec(item) for item in staging])
     if staged.returncode == 0 and not staged.stdout.strip():
         return {"committed": True, "already_clean": True, "paths": staging, "head": scope.head(root)}
     before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
-    commit = git("commit", "-m", message, "--", *staging)
+    commit = git("commit", "-m", message, "--", *[_spec(item) for item in staging])
     if commit.returncode != 0:
         raise TaskError("WF_PERSISTENCE_FAILED", {"command": "git commit", "stderr": commit.stderr[-500:],
                                                   "stdout": commit.stdout[-500:]})
@@ -8471,6 +8557,10 @@ def cmd_archive(ctx, args):
                          "preexisting_commit_entry": bool(draft.get("preexisting_commit_entry")),
                          "preexisting_suggested_entry": draft.get("preexisting_suggested_entry"),
                          "preexisting_note": draft.get("preexisting_note"),
+                         # 面外新增路径：Check 已作事实回显，收工摘要/人签面必须同源可见
+                         # （2026-12-10 复核：只算不投影，摘要渲染器读不到）。
+                         "unattributed_new": draft.get("unattributed_new") or [],
+                         "unattributed_new_note": draft.get("unattributed_new_note"),
                          "touch_overlap": draft.get("touch_overlap") or {},
                          "shared_paths": draft.get("shared_paths") or [],
                          "spec_stale": draft.get("spec_stale") or [],
