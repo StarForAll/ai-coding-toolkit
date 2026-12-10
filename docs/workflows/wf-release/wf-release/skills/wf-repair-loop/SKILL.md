@@ -143,7 +143,7 @@ disable-model-invocation: false
 ## 7. 不要试归档探路
 
 归档会先做业务提交；虽然 `archive` 现在有提交前只读预检（阻断会先于提交返回），
-预检通过也**不等于**可以归档——步骤面、escalated 待答、required 未核实、依赖、debug 未裁
+预检通过也**不等于**可以归档——步骤面、escalated 待答、required 未核实、依赖
 各自还有自己的门禁。要问"还差什么"就读 `status --short` / `gate --due before_archive`，
 不要用 `archive` 试探。
 

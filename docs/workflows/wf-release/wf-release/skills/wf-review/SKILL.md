@@ -9,7 +9,7 @@ user-invoked: true
 
 ## 最小报告（S2，推荐）
 
-`review-context --minimal` 生成最小骨架；报告只需：
+`review-context` 默认生成最小骨架；报告只需：
 
 - 头部 `<!-- wf-review-agent:v1 status=done -->` 与 `<!-- wf-review-report:v1 -->` 标记；
 - JSON 块字段：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`verdict`、`findings`；
@@ -23,20 +23,14 @@ user-invoked: true
 
 由人打开的顺序独立 review CLI 会话调用。**只写暂存目录**，不写项目树、不改源码、不提交。
 
-**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用（复杂任务分级与审查强度）。
-
-- **建议换一个与实施不同的 agent/CLI**（2026-12-08：这是使用要求，不是机制门禁）。同一 CLI 的多个会话、同一 agent 换模型仍算同一审查者；不要用 `--as` 换名冒充另一位审查者。
-- 机制只核**报告有效性**（结构/锚点/摘要/关闭证据/主会话复核）。**独立性不做要求**：单一审查者、审查署名与实施 CLI 相同、报告同名、报告没到齐都照常判定，入口只在 `facts.advisory` 里提示。
-- 人签残余风险接受（`review-decide --single-reviewer-acceptance`）仍可写、会被记录与回显，但**不再是判定前置**；撤回入口 `--single-reviewer-acceptance-revoke` 照旧生效。
-- 轻量任务的完成条件是 Check 的内部双轴审查；需要额外意见时可以自发外部审查（可选，不改变分级、也不是轻量完成条件）——但一轮发起后，报告里的未关闭 blocking 会进入归档门禁（与复杂任务同口径），所以发起前要准备好逐条关闭。
-- **只能由实施者自审时照常审**（独立性只作 advisory，机制照收报告）；`--unavailable` 只用于"一个 reviewer CLI 都起不来"，那时任务暂停或异常退出（不以环境不足降级为轻量、不伪造 pass）。
+**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用。**建议换一个与实施不同的 agent/CLI**；机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核），独立性只进 `facts.advisory`、不阻断判定。完整口径见设计稿 §6.5。轻量任务的外部审查可选，但发起后未关闭 blocking 仍进归档门禁；`--unavailable` 只用于“一个 reviewer CLI 都起不来”。
 
 ## 输入（任务 id 与轮次）
 
 **任务 id** 与 **轮次**，其余信息由入口给出。**任务 id 是 `task.json` 的 id（长十六进制），
 不是带 slug 的目录名**；目录名只用于定位记录，把它当 `--task` 会报 `WF_RECORD_INVALID`。
 **命令与对象**：`review-context --task <id> --round <n> --as <你的 CLI 名>`（**`--as` 是必填**：
-署名是自报字段，自动身份模式下没有别的来源；不传会直接 `WF_IDENTITY_UNRESOLVED`）。
+署名是自报字段，没有宿主身份回退；不传会直接 `WF_IDENTITY_UNRESOLVED`）。
 旗标拼写、取值与示例只在 `wf help review-context`（入口用法的权威面）。
 
 返回的 `facts` 里给全了你需要的：`report_path`（报告要写到哪）、`materials`（材料目录，文件名以 facts 返回为准）、`submitted_scope` / `readable_scope` / `exclusions`（本次授权边界）、`anchor`（`check_anchor`）、以及 `agent`（你的署名——就是 `--as` 传的那个名字，机制不从宿主身份推断）。若 `narrowed` 为真，材料只是交付集合的子集（`submitted_paths` / `delivery_path_count`）：按声明范围审，不把未选路径当作已覆盖；需要更多材料时停止回报，不自行扩大。
@@ -49,11 +43,11 @@ user-invoked: true
 
 ## 步骤
 
-1. 运行上面的 `review-context`（推荐加 `--minimal` 取最小报告），拿到 `report_path` 与 `materials`。
+1. 运行上面的 `review-context`（默认就是最小报告；旧五轴骨架才加 `--full`），拿到 `report_path` 与 `materials`。
    若它报**轮次未发起**（`WF_SEMANTIC_DECISION`，reason 指向未 launch）：**停止并回报**，
    不要自行组装材料、不要自算锚点；由主会话先 `review-launch`，再重新取材料。
 2. 只读 `materials` 里的材料（`diff.patch` 是相对**任务基线**的差异；`prd.md` 是本次批准的需求；`check.json` 是 Check 锚点；`tests.json` 是已执行的验证命令，其 `logs[]` 只含**通过证据身份核对**的脱敏验证日志（每条带 `verified: true` 与 `recorded_digest`）；Check 引用了但字节不符或读不到的日志**不进包**，改在 `status.json.problems` 列出原因——按"证据不可核实"处理，**必须作为 finding 报出**；`tests.json.failing_runs` 是开发期失败运行的**脱敏摘要行**（`verification_id`/`status`/`at`，末行输出在 `last_line`），不是日志全文——用它判断"测试是否真的经历过失败"，不要把它当成当前 Check 的证据；该键缺失表示没有失败运行）。材料包不足时，可只在 `readable_scope` 内只读仓库补充（业务代码、spec、PRD，以及实例任务的 `readable_scope.artifacts` 列出的步骤产物），把实际读取面写进 `read-scope`；不得越过 `exclusions`。只读材料包、未做仓库补读时 `read-scope` 写 `materials`；本轮 `readable_scope` 显式为空时，空数组表示未补读，不要写仓库路径。**`read-scope` 不得与 `excluded-scope` 或本次 `exclusions` 交叠**：如果某路径已声明排除，就不要把它写进读取面；确实读过就如实写，导入/判定会按越界处理。`.wf/` 运行态与 `.git/` 私有配置不是业务代码，未在 spec/PRD 显式放行时不要申报。
-3. 报告写到 `report_path`（文件名 `review-<agent>.md` **就是身份**，正文不必再写 `reviewer-id`/`source-cli`）。**最小报告**就是 `review-context --minimal` 给你的那份骨架（照它填，不要另写一行头）：
+3. 报告写到 `report_path`（文件名 `review-<agent>.md` **就是身份**，正文不必再写 `reviewer-id`/`source-cli`）。**最小报告**就是 `review-context` 默认给你的那份骨架（照它填，不要另写一行头）：
 第一行 `<!-- wf-review-agent:v1 status=in-progress -->`、第二行 `<!-- wf-review-report:v1 -->`，随后一个 ```json 块，
 块里只需 `protocol`（`wf-review-min-v1`）/`task-id`/`round`/`check-anchor`/`verdict`/`findings`；findings 每条给
 `id`/`severity`（blocking|suggestion）/`statement`/`evidence`。写完把 `status=in-progress` 改成 `status=done`。
@@ -72,7 +66,7 @@ user-invoked: true
    然后**重核受影响的结论**（材料换了，你引用的行号、证据、覆盖判断都可能变——重抄不等于重审）；
    或由主会话开新一轮。若只是材料目录被清/重建（Check 未重跑、交付面与规格未变），
    重建会逐字节复现同一身份，报告继续有效；只有锚点或字节变化才需重写/开新一轮（同锚点换 check_id 视为同内容重验）。
-7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = `<!-- wf-review-agent:v1 status=done -->` + `<!-- wf-review-report:v1 -->` + JSON 块（骨架由 `--minimal` 生成）；旧协议报告 = 头部状态行 + Markdown 正文 + 唯一协议块（`--minimal` 不给旧协议块；非 minimal 的 `review-context` 仍把整套旧骨架写到 `report_path`）：
+7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = `<!-- wf-review-agent:v1 status=done -->` + `<!-- wf-review-report:v1 -->` + JSON 块（骨架由默认生成）；旧协议报告 = 头部状态行 + Markdown 正文 + 唯一协议块（只有 `--full` 才生成旧骨架并写到 `report_path`）：
 
 ```
 <!-- wf-review-agent:v1 status=done -->
