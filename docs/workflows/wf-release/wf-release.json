@@ -651,7 +651,7 @@
       "target_relative": "wf-diagnosing-bugs/SKILL.md"
     },
     {
-      "digest": "sha256:c5f6e67120c9b08941d4bb19af6afe1908ec341f631e979b97805c79873220f0",
+      "digest": "sha256:bbc45149f35aa3523ee28ab371ffb45d8dc705a3165c18116a3b09fcf779a616",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -671,7 +671,7 @@
       "target_relative": "wf-grilling/SKILL.md"
     },
     {
-      "digest": "sha256:dc9e1130cfc2a2d81324694597b0fce47c47f41d8b1e24bb5030a482ea09a0e9",
+      "digest": "sha256:aa79839c4993a23f0eb86af25433962724aacc8ce2cd94239b02cceb3b06f9e9",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -801,7 +801,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:dd30f11ca381a5bad94ab18a15c8d8446c020520ad566bae725d3868413941f0",
+    "rules_digest": "sha256:b68a9e83db39a3a5495931e462fadcb4f25af64c2ec7b7eea904775422052b91",
     "systems": [
       "linux"
     ],

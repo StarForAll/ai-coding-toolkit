@@ -104,7 +104,7 @@ disable-model-invocation: false
   `facts.advisory`，不是阻断——2026-12-08 独立性交人），
   不是分数、不做优先级合成。**人数与槽位未到不再进 `blocked`**（2026-12-08 人裁：人数靠人自觉）：
   它们在 `launches[].advisory` 里如实列出（`single_reviewer` / `duplicate_reporter` / `slots_not_arrived`），
-  不阻断判定，`exits` 也不再有"等材料"一档。`slots_not_arrived` 的差集来自 launch 声明；槽位身份
+  不阻断判定，`exits` 也不再有"等材料"一档。不声明份数的轮次没有“未到槽位”；旧声明轮的 `slots_not_arrived` 差集来自 launch 记录，槽位身份
   不可核对时只报 `missing_count`（还差几份），不编造槽位名。
 - `unverifiable[]` 每条带 `cause`（`missing` / `changed` / `unreadable`）与 `state`：
   - `unresolved`：未放行（C3 未满足，阻断归档）；
