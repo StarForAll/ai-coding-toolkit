@@ -33,6 +33,8 @@ scope 内 HOME 会让候选流程 f0 的 `task-check` 变成 `WF_CHECK_STALE`（
 
 ## 用例
 
+> 2026-12-10：请求信封的**身份**语义已退役（`--envelope`/stdin 只承载 inputs）。下表中 `d1_tests.py`/`d1_wf_tests.py`/`d2_codex_hook.md` 是当时的手动核验登记，不再对应当前机制面；保留为历史清单。
+
 | 脚本 | 覆盖 |
 |---|---|
 | `f1_init.py` | 初始化任务闭环（baseline-apply → Check → 知识处置 → 归档） |

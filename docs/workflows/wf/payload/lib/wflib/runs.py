@@ -1930,10 +1930,6 @@ def create(ctx, args):
     # 创建意图按**创建输入身份**隔离：同一 creation_digest 的请求共享续做状态，
     # 不同请求互不可见（不再用固定的 project 键）。
     key = f"run-create:{creation_digest(creation)}"
-    session = ctx.session()
-    code, profile_facts = session_mod.check_platforms(ctx.platforms(), session)
-    if code:
-        raise cli.CliError(code, profile_facts, next_="install（已装齐全部平台）后重试")
     workflow_id = creation.get("definition_id")
     doc, problems, text, definition_abs = load_definition(ctx.root, workflow_id or "")
     if text is None:

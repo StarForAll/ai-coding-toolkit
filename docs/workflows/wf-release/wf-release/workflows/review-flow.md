@@ -20,7 +20,7 @@
 - 时点：审查发起动作结束
 - enforcement: `wflib/review.py::launch`
 - 动作：记录实施 CLI 声明、槽位、锚点与材料范围，为每个槽位写 request.json 并回显可粘贴的 skill 调用文本。
-  槽位份数只作留痕与提示（缺省 1；要两份在 launch-request 写 `reviewers=2`），不构成准入。
+  **不再声明审查份数**：报告文件名 `review-<agent>.md` 就是身份，来几份就按几份判定（`reviewers` 旧字段接受但忽略）；未到的只作 advisory，不构成准入。
 - 出口：无有效 Check pass → `WF_CHECK_FAILED`；声明形状不合格（缺槽位 id、份数非法）→ `WF_REVIEW_INVALID`。槽位声明与实施 CLI 相同不拒绝（只进 advisory）。
 
 ### control.review.import [record · repeatable]

@@ -1,12 +1,9 @@
-"""写权诊断出口语义（判死复位机制已于 2026-12-05 删除，记录只作诊断）。
+"""`/proc/<pid>/stat` 解析与独立入口对拍（2026-12-01 r1/R1-01；2026-12-10 收敛）。
 
-场景：会话持写权后直接关终端（未 release）。旧实现 acquire 一律 WF_WRITER_BUSY，
-恢复必须人跑两遍 repair + 指纹；锁内存活探测（lock.verify_holder）明明已能机械判定
-「登记持锁者进程已死」。现在 acquire 在同一把锁内消费该事实：判死→复位回 idle
-（代次+1、maintenance_results 追加 origin=auto-probe 回执）后正常授予；
-判活/不可判/维护持有/recovering → 维持原 busy 出口（人工 repair）。
-
-
+写权判死复位已在 2026-12-05 退役；锁仍把持锁者事实（pid/start）写进锁文件供
+`WF_WRITER_BUSY` 诊断，所以 starttime 解析必须与 repair/uninstall 的自含实现同口径：
+comm 可含空格与括号，整行按空白切分会错位并把活持有者判成 PID 复用。
+本文件只锁这两件事：运行时解析只有一处、两个独立入口的读数与真进程一致。
 """
 
 import json

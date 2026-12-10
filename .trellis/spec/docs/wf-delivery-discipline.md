@@ -1644,3 +1644,59 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：非法 `debug_repeat_threshold` 让 Check 失败。Correct：`debug_repeat.unavailable` 事实，不阻断。
 - Wrong：`single_reviewer_acceptance` 只回显却继续占命令面。Correct：删专用入口，保留 advisory。
 - Wrong：机制稿顶部一句“历史记录”继续保留旧状态机。Correct：旧状态机移入 §13 历史附录。
+
+## 27. dogfood 收敛契约（2026-12-10，`12-10-wf-dogfood-convergence`）
+
+**Scope / Trigger**：改 `payload/lib/wflib/{scope,tasks,review,gates,cli,session,judgments,check}.py` 的
+判定/记录面，或改 `payload/workflows`/`skills` 的入口与默认步骤文案时按本条核。
+
+**Contract**：
+
+- **指引与实现相反时以实现为准**：`wf-continue`/`control-flow` 曾教「replan 后重开工会把本任务交付记成
+  preexisting」，而 `task-start` 复用首次 `entry_snapshot`。修法是删错误断言，不是改实现；多副本只留
+  「一句判断 + 指针」，同一具体断言只在实现行为处写一次（五处同批对齐的例外已实测漂移）。
+- **机制算得出的绑定字段不再让 AI 转写**：TDD 红/绿引用就是 `verification_id`，`--review-notes-draft`
+  按历史失败运行预填；AI 只写断言、失败原因与四性质。新增「让 AI 填机制已知事实」的字段前先答
+  「为什么不能预填」。
+- **声明类型在消费点收口**：`contract_changes` 接受 bool/str/list 并归一到 `list[str]`；非法类型是
+  `WF_RECORD_INVALID`，不得被裸 `except Exception` 吞成「证据不可读」。
+- **复盘只由返工触发**：审查轮次 fail 已由 finding/处置/重检记录，不再进 `retrospective_triggers`；
+  有返工 R 的任务仍必须复盘。历史失败由 append-only `reviews.rounds[]`（每轮 verdict）承载，
+  不新增 `attempts[]`/失败轮次容器（返工是独立任务 R）。
+- **命令面退役要连测试与基线一起退役**：`enable` 退为 `status` 的 doctor 兼容名；请求信封的身份语义退役，
+  `--envelope <file>`/stdin 只承载 `inputs`；`--envelope-last`/`--session`、信封缓存、`WF_HOST_ENVELOPE`、
+  `session_identity` 声明一并删除。删 `test_envelope_cache.py`、`repro/envelope-cache-and-short.py` 时
+  同步更新 `coverage-baseline.json`（组与条目）与 `test_source_coverage.py` 的计数。
+- **错目录直接拒绝**：读入/写出目标落在 `.wf/tasks/` 下但不是当前 `--task` 的任务目录 → `WF_PATH_INVALID`
+  （facts 带 `current_task_dir` 与出口），不要让它变成「其他任务的路径」。
+- **归档提交后不整组重跑门禁**：提交前记 `(check_identity, check_anchor)`，提交后比对；未变只核
+  `task.changes-persisted` + `final_gate_nonstep`，任何不等回退原 `final_gate`（fail-closed）。
+- **发行树不在开发轮重建**：源树先行时 `build-wf-release.py --verify` 预期差异；版本/tag 由人 bump，
+  不手改 `docs/workflows/wf-release/`。`--verify-token-parity` 仍须绿。
+
+**Validation**：`validate-wf-design.py`（含输入摘要 4/4）、`wf_runtime` 单元层、`wf_review`、
+`wf_protocol`、`validate-skills.sh`、`test_source_coverage`、`test_help_contract`、`test_task_check_draft`、
+`test_complexity_conditions`、`test_task_dir_guard`；受影响 flow 套件（`cp3/r70/r71/r79`）与 review repro 组。
+
+**Wrong vs Correct**：
+
+- Wrong：为实现「重入不把交付洗成 preexisting」改 `task-start`。Correct：实现已正确，删错误指引。
+- Wrong：把 `contract_changes: true` 的 `TypeError` 当「证据不可读」。Correct：声明类型归一，非法类型报记录错误。
+- Wrong：审查 fail 后强制复盘。Correct：finding/处置/重检已是轨迹；只有返工触发复盘。
+- Wrong：保留 `attempts[]` 只为「历史可重建」。Correct：`rounds[]` 已逐轮记录 verdict，attempt 概念随轮次上限一起退役。
+- Wrong：删 `redaction.baseline.json`（以为是死资产）。Correct：`wf_protocol` 的不变量⑥用它守护「只增不减」。
+- Wrong：删 `writer.maintenance_acquire/save/release`。Correct：`scripts/wf-dev-deploy.py` 仍消费，属维护面。
+
+**2026-12-10 第二批（同任务剩余待办）**：
+
+- **回执期次不存冗余哈希**：`execution.required_steps[]` 只存 `{id, rule_version, mode, occurrence, result, completed_at, checked_at, evidence_refs}`；
+  期次由 `occurrence=H("wf-step-occurrence-v1", C({task_id, step_id, P}))` 唯一决定，规则类另核 `rule_version`。
+  删除 `step_anchor`/`wf-step-anchor-v1` 时同批改 `r79`、回执 schema 与哈希域登记表。
+- **审查不声明份数**：`review-launch` 的 `reviewers` 接受但忽略；新轮 `slots=[]`，`review-context` 读本轮公共
+  `round-N/request.json`，`review-import` 以报告文件名 `review-<agent>` 为身份（`slot=agent`）。旧 `slots` 只读兼容，
+  旧轮的 `slots_not_arrived` 仍按声明差集报。材料五态身份机与主会话复核的“最小/全量”是**证据完整性/同一校验器的可选字段**，
+  不是独立性时代残留，删除会放行材料被改而无人知或引入第二套校验——不改。
+- **锁文件持锁者事实是活实现**：`stat_fields/stat_record/proc_state/proc_start` 服务 `_holder_line()`（`WF_WRITER_BUSY` 诊断），
+  不要按“测试专用”删除；测试专用的读口 `holder_mark` 已删，r75/r76 直接读锁文件/`/proc`。
+- **发行树**：版本 bump 由人发起，同批改 README 目标版本 → `build-wf-release.py --version X` → 本地 tag/推送。
+  开发轮只重建不推送；`--verify` 在重建后必须字节复现。

@@ -162,10 +162,6 @@ def build(ctx, task, kind):
     raise ValueError(f"unknown projection: {kind}")
 
 
-def cache_path(root, task_id, kind):
-    return os.path.join(str(root), ".wf/.runtime/projections", str(task_id), f"{kind}.json")
-
-
 def check(ctx, task, kind):
     """K8 的 `--check`：① 连算两次等值；② 若存在缓存副本，与之等值。"""
     first = build(ctx, task, kind)
@@ -173,11 +169,8 @@ def check(ctx, task, kind):
     problems = []
     if first != second:
         problems.append({"reason": "同一记录两算不等值（投影不是纯函数）", "kind": kind})
-    cached = records.load_json(cache_path(ctx.root, task.get("id"), kind))
-    if cached is not None and cached != first:
-        problems.append({"reason": "缓存副本与重算不等值（缓存已漂移）", "kind": kind})
     return {"kind": kind, "equal": not problems, "problems": problems,
-            "cached": cached is not None, "projection": first}
+            "projection": first}
 
 
 def is_required(task, acceptance_id):

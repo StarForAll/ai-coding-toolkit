@@ -191,25 +191,18 @@ def review_cli(value):
 
 
 def participant_cli(ctx, as_value=None):
-    """审查参与者 CLI（设计稿 §6.5 C6）：`--as` 优先，显式模式回退信封 host_id。
+    """审查参与者 CLI（设计稿 §6.5 C6）：只认 `--as` 自报署名。
 
-    自动身份模式不提供 host 身份（锚点只派生执行边界），因此那边**必须**显式 `--as`；
-    这不是"适配某个 agent"，而是"参与者身份自报 + 三处交叉核对"。
+    2026-12-10：信封身份退役后不再有 host_id 回退——审查者身份本来就只能自报
+    （机制无法区分"同一次会话"与"同一 CLI 的独立会话"），`--as` 必填比一条读不到的
+    回退更诚实。
     """
     token = review_cli(as_value)
     if token:
         return token
-    # 只在"还拿得到旧信封"时才读宿主身份：显式对象/审查兜底会话根本没有 host_id，
-    # 直接 `ctx.session()` 也会把一次本来只缺署名的用法错误变成"没有执行边界"。
-    session = ctx.explicit_session() or {}
-    legacy = review_cli(((session.get("identity") or {}) if isinstance(session, dict) else {}).get("host_id"))
-    if legacy:
-        return legacy
     raise ReviewError("WF_IDENTITY_UNRESOLVED", {
         "reason": "reviewer CLI not declared",
-        "identity_mode": session.get("source") or "explicit",
-        "exits": ["用 --as <cli> 声明本次审查的 CLI（如 --as pi）",
-                  "或在显式信封模式下由信封携带 session.identity.host_id"],
+        "exits": ["用 --as <cli> 声明本次审查的 CLI（如 --as pi）"],
     })
 
 
@@ -2830,8 +2823,7 @@ def default_launch_request(ctx, task, implementation_cli=None):
                 for item in check.get("commands") or [] if isinstance(item, dict)]
     return {
         "implementation_clis": [implementation_cli] if implementation_cli else [],
-        # 不预填槽位：槽位数量由 `reviewers` 声明决定（缺省 1；要两份写 reviewers=2）。预填两个会让请求里的
-        # `reviewers: 1` 因为"slots 非空"被忽略（r3 后续审查 a.5）。
+        # 不预填槽位：2026-12-10 起不再声明审查份数（报告文件名即身份）；旧 `slots` 只作兼容读。
         "submitted_scope": {
             "diff": {"source": "delivery_set", "diff_base": task.get("baseline_head"),
                      "paths": sorted(diff_paths)},
@@ -2978,30 +2970,18 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                            "requested": legacy,
                            "exits": ["用 --implementation-cli <cli> 声明本次实施所用 CLI 后重发 launch"]})
     implementation = [impl]
-    # 2026-11-07：身份由报告文件名承载，launch 不再要求预先声明审查 CLI；
-    # `slots` 缺省即"要两份审查"，只作计数用（可显式给 --reviewers N）。
-    # 三轮三审：显式 reviewers=1 是**声明的降级**（单 reviewer 轮）——按声明值生成，
-    # 不再被 max(2, …) 吞掉；判定侧的人数门禁照旧（无接受记录仍拒）。
+    # 2026-12-10 收敛：**不再声明审查份数**。报告的文件名 `review-<agent>.md` 就是身份，
+    # 来几份就按几份判定（独立性只作 advisory）；`reviewers` 旧字段接受但忽略。
+    # 显式 `slots` 只作旧请求的只读兼容（旧记录里的槽位身份继续有效）。
     slots = request.get("slots")
-    if not slots:
-        if "reviewers" in request:
-            count = int(request.get("reviewers") or 0)
-            if count < 1:
-                raise ReviewError("WF_REVIEW_INVALID",
-                                  {"reason": "reviewers must be >= 1", "reviewers": count})
-        else:
-            # 独立性交人（2026-12-08）：份数不再是机制替人做的判断，默认**一份**；
-            # 要两份就在 launch-request 里写 reviewers=2（多数环境只有一个可用 CLI）。
-            count = 1
-        slots = [{"slot": f"s{index + 1}"} for index in range(count)]
-    if not isinstance(slots, list) or not slots:
-        raise ReviewError("WF_REVIEW_INVALID", {"reason": "at least one slot required"})
-    for slot in slots:
-        if not isinstance(slot, dict) or not slot.get("slot"):
-            raise ReviewError("WF_REVIEW_INVALID", {"reason": "slot requires slot id"})
-        # 2026-12-08：槽位声明与实施 CLI 相同不再拒绝（同一 CLI 的独立会话是合法审查）。
-        # 这个事实会在 `decide` 的 `facts.advisory`（`implementer_overlap`）里如实回显；
-        # `reviewer_cli` 仍用于把报告身份绑定到声明槽位（`slot_assignment`）。
+    if slots:
+        if not isinstance(slots, list):
+            raise ReviewError("WF_REVIEW_INVALID", {"reason": "slots must be a list"})
+        for slot in slots:
+            if not isinstance(slot, dict) or not slot.get("slot"):
+                raise ReviewError("WF_REVIEW_INVALID", {"reason": "slot requires slot id"})
+    else:
+        slots = []
     from . import authorize as authorize_mod
 
     submitted = request.get("submitted_scope")
@@ -3164,32 +3144,32 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         }
         reviews = task.setdefault("reviews", {})
         round_no = int(reviews.get("last_round") or 0) + 1
-        attempts = list(reviews.get("attempts") or [])
-        if not attempts:
-            attempts = [{"number": 1, "rework_ref": None, "round_ids": [], "outcome": None}]
-        current_attempt = attempts[-1]
-        used = list(current_attempt.get("round_ids") or [])
-        # 轮次不设上限（2026-11-09 人裁，机制稿 §9.1/§9.2）：是否继续由完成条件与未关闭项决定，
-        # `round_ids` 只作观察与历史重建，不再作为拒绝依据。
-        attempt = current_attempt.get("number") or 1
+        # 轮次不设上限（2026-11-09 人裁，机制稿 §9.1/§9.2）：是否继续由完成条件与未关闭项决定。
+        # 2026-12-10：`attempts[]` 容器删除——返工是独立任务 R，一个任务恒只有一次实施尝试；
+        # 旧记录里的 `attempts` 只作历史，无消费者。
+        request_payload = {
+            "task-id": task.get("id"),
+            "round": round_no,
+            "review-focus": REVIEW_FOCUS,
+            "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
+            "submitted_scope": request.get("submitted_scope") or {},
+            "readable_scope": readable_scope,
+            "exclusions": list(exclusions),
+        }
         temp_paths = []
         for slot in slots:
             directory = slot_dir(ctx, task.get("id"), round_no, slot["slot"])
             os.makedirs(directory, exist_ok=True)
-            request_payload = {
-                "task-id": task.get("id"),
-                "round": round_no,
-                "review-focus": REVIEW_FOCUS,
-                "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
-                "submitted_scope": request.get("submitted_scope") or {},
-                "readable_scope": readable_scope,
-                "exclusions": list(exclusions),
-            }
+            records.write_json(os.path.join(directory, "request.json"), request_payload)
+            temp_paths.append(directory)
+        if not slots:
+            # 不声明份数时，授权请求原件放本轮公共目录；reviewer 取材料时读这一份。
+            directory = round_dir(ctx, task.get("id"), round_no)
+            os.makedirs(directory, exist_ok=True)
             records.write_json(os.path.join(directory, "request.json"), request_payload)
             temp_paths.append(directory)
         entry = {
             "round": round_no,
-            "attempt": attempt,
             "decision": export_decision,
             # 单值口径（C6）；`implementation_clis` 保留为兼容读字段
             "implementation_cli": impl,
@@ -3206,20 +3186,12 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             "export_decision": export_decision,
             "temp_paths": temp_paths,
         }
-        if len(slots) < 2:
-            # 只作事实标记（这份声明只要一位审查者），不参与准入判定：人数由使用人自觉把握。
-            entry["advisory"] = [{
-                "kind": "single_reviewer", "declared_slots": len(slots),
-                "guidance": "本次只声明了一份审查；建议另开一个与实施不同的 agent/CLI 再看一遍"
-                            "（review-flow「适用范围」），不阻断判定"}]
         launches = list(reviews.get("launches") or [])
         launches.append(entry)
         reviews["launches"] = launches
         # v66：失效不再由 launch 改写 `result.verdict` 表达（那会让合法的 pass 被误杀）。
         # 失效判定统一落在 `gates.review_binding` 的 CLI 校验上；`rounds[]` 只记决策。
         reviews["last_round"] = round_no
-        current_attempt["round_ids"] = sorted(set(used) | {round_no})
-        reviews["attempts"] = attempts
         inputs = {"task": task.get("id"), "round": round_no}
         task, action = tasks_mod._start_task_action(
             ctx, path, task, "review.launch", holder, inputs, ["declare", "stage_requests"]
@@ -3259,7 +3231,6 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                "报告没到齐时也可按已导入的报告 review-decide"),
         facts={
             "round": round_no,
-            "attempt": attempt,
             "implementation_cli": impl,
             "implementation_cli_source": impl_source,
             "declared_review_environment": (task.get("plan") or {}).get("review_environment"),
@@ -4140,11 +4111,10 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
         if _cli and _cli == agent:
             request_path = _path
     if request_path is None:
-        # 未声明 reviewer_cli 绑定时槽位由位置分配推导；每槽位请求内容相同，任取一份
-        # 都代表本轮授权事实（优先排序第一份，槽位缺失时按 agent 名回退）。
+        # 旧请求有声明槽位时任取一份（内容相同）；新请求不声明份数，读本轮公共 request.json。
         request_path = (sorted(request_paths.values())[0]
                         if request_paths
-                        else os.path.join(slot_dir(ctx, task_id, round_no, agent), "request.json"))
+                        else os.path.join(round_dir(ctx, task_id, round_no), "request.json"))
     materials_facts = {"diff": os.path.join(materials, "diff.patch"),
                        "prd": os.path.join(materials, "prd.md"),
                        "check": os.path.join(materials, "check.json"),
@@ -4524,6 +4494,9 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                                          staged_agents(ctx, task.get("id"), round_no))
             record_slot = next((name for name, item in assignment.items()
                                 if item.get("agent") == identity), None)
+            if not record_slot and not declared_slots(launch):
+                # 2026-12-10：本轮没有声明槽位——报告文件名就是身份，槽位记 agent 名。
+                record_slot = identity
             if not record_slot:
                 raise ReviewError("WF_REVIEW_INVALID", {
                     "reason": "no declared slot left for this reviewer",
@@ -5487,7 +5460,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
     机制无法区分，交人判断）。判定只核报告有效性：结构/锚点/摘要/关闭证据/主会话复核。
 
     `register_only=True`（A8）：**只登记复核关闭**，不产生结论——不推导 verdict、不写
-    `result` / `rounds[]` / `attempts`，因此不需要凑齐人数/异种资格。关闭本身的硬条件照旧：
+    `result` / `rounds[]`，因此不需要凑齐人数/异种资格。关闭本身的硬条件照旧：
     结构、`recheck_by` 不得自证、finding 必须属已导入报告（A9 的精确身份）。
 
     `gap_acceptance_path`：人接受覆盖缺口的确认文件（`by/at/quote/source` + `round` + `axes`）。
@@ -5601,7 +5574,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                               "不手改材料目录；结果记的是报告绑定的材料身份"]})
         if register_only:
             # A8：只登记复核关闭或主会话已核实 finding。与判定共用同一把锁、同一套处置校验，
-            # 但**不产生结论**：result / rounds[] / attempts 一律不动。
+            # 但**不产生结论**：result / rounds[] 一律不动。
             # 但“用证据关闭”仍必须绑定一个当前有效的批准与 Check，不能借失效 Check 的旧 passed。
             if plan_path:
                 from . import gates as gates_mod
@@ -6232,17 +6205,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             "materials": _materials_identity,
         }
         reviews["result"] = result
-        # 历史 fail 事实须能重建：把本轮结论落到所在尝试的 outcome（机制稿 §9.2、§11.2）
-        attempts = list(reviews.get("attempts") or [])
-        for entry in attempts:
-            if int(round_no) in (entry.get("round_ids") or []):
-                # 尝试级 outcome 单调保留历史失败：同一尝试内前轮 fail 不被后轮 pass 覆盖，
-                # 否则 retrospective_triggers 重建不出 review_fail（机制稿 §11.2 的「历史 result=fail」）
-                if entry.get("outcome") != "fail":
-                    entry["outcome"] = verdict
-                break
-        if attempts:
-            reviews["attempts"] = attempts
+        # 历史 fail 事实由上面的 append-only `rounds[]`（每轮 verdict）承载，不另落
+        # "尝试/失败轮次"容器——无消费点的字段不写（判据句：只被打印不算消费点）。
         reviews["dispositions"] = list(reviews.get("dispositions") or []) + dispositions
         task["reviews"] = reviews
         inputs = {"task": task.get("id"), "round": int(round_no), "verdict": verdict,

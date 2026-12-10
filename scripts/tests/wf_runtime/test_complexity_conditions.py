@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
@@ -223,3 +224,54 @@ class ContractHintConservativeTest(unittest.TestCase):
             value, fact = scope.contract_surface_condition(root, ["AGENTS.md"])
             self.assertNotEqual((value, (fact or {}).get("fact")), ("unknown", "contract-surface-hint"),
                                 f"AGENTS.md 触碰被 hint 劫持：{fact}")
+
+
+class DeclaredContractChangesTest(unittest.TestCase):
+    """2026-12-10 dogfood 复核：PRD 机读块写 `contract_changes: true` 是合法声明。
+
+    旧实现把布尔值直接交给 `list(declared)`，抛 `TypeError` 后被调用方吞成
+    `contract-surface-unavailable`——分级侥幸仍 complex，facts 却把"类型不匹配"
+    说成"证据不可读"。声明形态在此收口，非法类型报记录错误。
+    """
+
+    def test_true_declaration_is_normalized(self):
+        self.assertEqual(scope.declared_contract_changes(True), ["<prd-plan-block>"])
+        self.assertIsNone(scope.declared_contract_changes(False))
+        self.assertIsNone(scope.declared_contract_changes(None))
+        self.assertEqual(scope.declared_contract_changes(["api/openapi.yaml"]),
+                         ["api/openapi.yaml"])
+        self.assertEqual(scope.declared_contract_changes("openapi"), ["openapi"])
+
+    def test_bool_declaration_yields_truthful_facts(self):
+        value, fact = scope.contract_surface_condition(None, ["src/**"], True)
+        self.assertEqual(value, "true", fact)
+        self.assertEqual(fact.get("fact"), "declared")
+        self.assertEqual(fact.get("declared_type"), "bool")
+        self.assertTrue(fact.get("contract_changes"))
+
+    def test_unsupported_declaration_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            scope.contract_surface_condition(None, ["src/**"], 123)
+
+    def test_complexity_proposal_reports_declared_contract(self):
+        with tempfile.TemporaryDirectory() as root:
+            ctx = mock.Mock()
+            ctx.root = root
+            task = {"id": "t", "kind": "ordinary", "plan": {}}
+            block = {"touch_paths": ["src/**"], "acceptance": [], "verifications": []}
+            proposed, reasons, _hints = tasks._complexity_proposal(
+                ctx, task, block, {"contract": {"contract_changes": True}})
+        self.assertEqual(proposed, "complex")
+        self.assertTrue(any(item.get("condition") == "contract"
+                            and item.get("value") == "true" for item in reasons), reasons)
+
+    def test_complexity_proposal_rejects_bad_declaration(self):
+        with tempfile.TemporaryDirectory() as root:
+            ctx = mock.Mock()
+            ctx.root = root
+            task = {"id": "t", "kind": "ordinary", "plan": {}}
+            block = {"touch_paths": ["src/**"], "acceptance": [], "verifications": []}
+            with self.assertRaises(tasks.TaskError) as caught:
+                tasks._complexity_proposal(
+                    ctx, task, block, {"contract": {"contract_changes": 123}})
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")

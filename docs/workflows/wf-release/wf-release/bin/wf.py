@@ -376,31 +376,6 @@ def cmd_confirm_executor(root, argv, json_mode=False):
     return 0
 
 
-def host_session_envelope(root):
-    """数据驱动的宿主会话标识适配：按安装记录里各平台的 `session_identity` 声明，
-    逐个尝试 `env:<VAR>` 通道，把命中的宿主会话标识映射成请求信封。
-
-    只做映射，不猜平台：哪个平台的变量有值就用哪个（按安装记录 platforms 顺序）；
-    没有声明/没有值时不产生身份，交回运行期的锚点/显式信封路径。
-    """
-    record = read_json(os.path.join(root, ".wf/install/installation.json"))
-    if not isinstance(record, dict):
-        return None
-    declared = record.get("session_identity") or {}
-    for platform in record.get("platforms") or []:
-        spec = declared.get(platform) if isinstance(declared, dict) else None
-        value = spec.get("value") if isinstance(spec, dict) else None
-        if not isinstance(value, str) or not value.startswith("env:"):
-            continue
-        variable = value.split(":", 1)[1].strip()
-        session_id = os.environ.get(variable)
-        if isinstance(session_id, str) and session_id.strip():
-            return {"session": {"provider": "host",
-                                "identity": {"host_id": platform, "session_id": session_id}},
-                    "inputs": {}}
-    return None
-
-
 def main(argv):
     json_mode = "--json" in argv
     if sys.version_info < MIN_PYTHON:
@@ -414,12 +389,6 @@ def main(argv):
         return fail(error[1], {"detail": error[0]},
                     "在项目根运行、或用 --project <绝对路径> 指定目标（缺省取脚本安装位置、"
                     "再缺省取当前目录）；布局缺失时按恢复说明重取入口", json_mode)
-    # 宿主适配层：把已声明的宿主会话标识映射进请求信封（不改变运行期的身份来源）。
-    # 显式 --envelope/stdin 仍优先于该通道（运行期先读显式信道）。
-    if "WF_HOST_ENVELOPE" not in os.environ:
-        _host_envelope = host_session_envelope(root)
-        if _host_envelope is not None:
-            os.environ["WF_HOST_ENVELOPE"] = json.dumps(_host_envelope, ensure_ascii=False)
     if rest and rest[0] == "upgrade":
         # 升级由系统级 wf 命令承接：本层不再接受发行检出根/发行引用，也不转交安装器。
         # 保留这条显式出口而不是让未知子命令落到运行时，避免旧调用者误把本地路径当入口。

@@ -229,12 +229,13 @@ rc, payload, _ = wf(["review-decide", "--task", task_id, "--round", "1",
                     {"generation": gen()}, "sess-W1")
 record = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
 first = (record.get("reviews") or {}).get("result") or {}
-outcome = ((record.get("reviews") or {}).get("attempts") or [{}])[0].get("outcome")
+rounds = (record.get("reviews") or {}).get("rounds") or []
+round_verdicts = {int(item.get("round") or 0): item.get("verdict") for item in rounds if isinstance(item, dict)}
 if (payload or {}).get("code") != "WF_OK":
     print("② decide 原文:", json.dumps(payload or {}, ensure_ascii=False)[:4000])
-rec("2 首轮真失败被记录", "result.verdict=fail 且 outcome=fail",
-    f"code={(payload or {}).get('code')} verdict={first.get('verdict')} outcome={outcome}",
-    first.get("verdict") == "fail" and outcome == "fail")
+rec("2 首轮真失败被记录", "result.verdict=fail 且 rounds[1].verdict=fail",
+    f"code={(payload or {}).get('code')} verdict={first.get('verdict')} rounds={round_verdicts}",
+    first.get("verdict") == "fail" and round_verdicts.get(1) == "fail")
 
 # 修复后次轮通过
 open(os.path.join(F, "pkg/b.py"), "w").write("b\n")
@@ -258,13 +259,16 @@ rc, payload, _ = wf(["review-decide", "--task", task_id, "--round", "2",
                     {"generation": gen()}, "sess-W1")
 record = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
 reviews = record.get("reviews") or {}
-outcome = (reviews.get("attempts") or [{}])[0].get("outcome")
+round_verdicts = {int(item.get("round") or 0): item.get("verdict")
+                  for item in (reviews.get("rounds") or []) if isinstance(item, dict)}
 from wflib import gates as wf_gates
 
 triggers = [t["kind"] for t in wf_gates.retrospective_triggers(F, record)]
-rec("2b 次轮通过仍保留历史失败", "outcome=fail 且触发含 review_fail",
-    f"verdict={(reviews.get('result') or {}).get('verdict')} outcome={outcome} triggers={triggers}",
-    (reviews.get("result") or {}).get("verdict") == "pass" and outcome == "fail" and "review_fail" in triggers)
+rec("2b 次轮通过仍保留历史失败", "rounds 保留 1=fail、2=pass；审查 fail 不单独触发复盘",
+    f"verdict={(reviews.get('result') or {}).get('verdict')} rounds={round_verdicts} triggers={triggers}",
+    (reviews.get("result") or {}).get("verdict") == "pass"
+    and round_verdicts.get(1) == "fail" and round_verdicts.get(2) == "pass"
+    and "review_fail" not in triggers)
 
 json.dump(results, open(wfdrive.temp("r70_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

@@ -479,7 +479,7 @@
     {
       "name": "r75_tests",
       "kind": "suite",
-      "expect": 9,
+      "expect": 8,
       "tags": [
         "review",
         "instance",

@@ -20,14 +20,6 @@ from .paths import join
 
 DECISION_FIELDS = ("source", "at", "subject", "object_digest", "choice", "reason")
 
-# 身份出口的唯一文案（机制稿 §1.4）：显式 `provider=wf` 信封**会被拒**（无本地证据），
-# 唯一可用的显式通道是 `provider=host` 且宿主能给出稳定 `session_id`。
-# 此前四处出口写「用显式信封」而未点明 provider，读者会以为 wf 信封可行（实现稿 §2.3.11 文案债）。
-EXPLICIT_ENVELOPE_EXIT = (
-    "改用 provider=host 的显式信封（--envelope/stdin，需宿主提供 session_id；"
-    "provider=wf 的显式信封会被拒）"
-)
-
 # `judgments` 的 kind 取值域由 `judgments.KINDS` 生成：帮助是唯一自述面，但取值域
 # 不许在第二处手写（`test_help_domains` 锁派生关系；`test_help_contract` 锁读取面）。
 _JUDGMENT_KIND_DOMAIN = "|".join(judgments_mod.KINDS)
@@ -146,56 +138,10 @@ class Args:
         return [token for index, token in enumerate(self.argv) if index not in self.used]
 
 
-ENVELOPE_CACHE_DIR = ".wf/.runtime/envelopes"
-
+# 2026-12-10：信封缓存（`.wf/.runtime/envelopes/`）随身份旗标一并退役。
+# `--envelope <file>` / stdin 只承载 `inputs`，不再缓存、不再承担会话身份。
 _ACTIVE_ROOT = None
 _ACTIVE_TASK_ID = None
-
-
-def envelope_cache_dir(root):
-    return os.path.join(str(root), *ENVELOPE_CACHE_DIR.split("/"))
-
-
-def envelope_cache_path(root, session_id):
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(session_id or "unknown"))[:64]
-    return os.path.join(envelope_cache_dir(root), f"{safe}.json")
-
-
-def envelope_cache_candidates(root):
-    directory = envelope_cache_dir(root)
-    if not os.path.isdir(directory):
-        return []
-    return sorted(os.path.join(directory, name) for name in os.listdir(directory) if name.endswith(".json"))
-
-
-def remember_envelope(root, envelope, payload):
-    """把本次生效的信封与回显事实写回缓存（会话内免重复拼装，2026-11-07）。
-
-    只缓存"身份 + activation"，不缓存业务输入；
-    目录 `.wf/.runtime/` 已在安装器的 gitignore 托管段里，不会被提交。
-    """
-    if not isinstance(envelope, dict):
-        return
-    facts = (payload or {}).get("facts") or {}
-    session = dict(envelope.get("session") or {})
-    if isinstance(facts.get("activation"), dict):
-        session["activation"] = facts["activation"]
-    merged = dict(envelope, session=session)
-    # 缓存按会话分文件：host 用 session_id，wf 用 issued_id；两者都没有时宁可不缓存，
-    # 也不共用 `unknown.json`（两个会话会互相读到对方的身份/activation）。
-    identity = session.get("identity") or {}
-    session_id = identity.get("session_id") or identity.get("issued_id")
-    if not session_id:
-        return
-    try:
-        path = envelope_cache_path(root, session_id)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(merged, handle, ensure_ascii=False, indent=2)
-            handle.write(chr(10))
-    except OSError:
-        # 缓存不可写不影响业务结果：下一次显式给信封即可
-        return
 
 
 class Context:
@@ -210,64 +156,44 @@ class Context:
 
     # -- 兼容：旧自动身份已退役（S1b）--------------------------------------
     def auto_session(self, establish=False):
-        """S1b：自动身份（anchors/host-map/attachments）已删除；只保留显式信封/stateless。"""
+        """S1b：自动身份（anchors/host-map/attachments）与信封身份均已删除；只剩 stateless 对象键。"""
         return None
 
-    # -- 信封 ------------------------------------------------------------
-    def envelope(self, required=True):
+    # -- inputs 载体 ------------------------------------------------------
+    # 2026-12-10：请求信封的**身份**语义退役（会话写权/激活均已退役，对象由显式
+    # `--task`/`--run` 给出）。`--envelope <file>` 与 stdin 只作为 `inputs` 的载体保留：
+    # 决定文件内联、`--plan-answers` 等输入走这里，不再承载 provider/identity/activation。
+    def envelope(self, required=False):
+        """读 inputs 载体（`--envelope <file>` 或 stdin）；缺失返回 None。"""
         data = self._read_explicit(required=required)
         if data is not None:
             return data
         if not required:
             return None
         raise CliError(
-            "WF_IDENTITY_UNRESOLVED",
-            {"reason": "request envelope missing",
-             "fields": ["session.provider", "session.identity"],
-             "exits": ["带显式 `--task <id>`/`--run <id>` 重跑（对象由命令行给出）",
-                       "审查侧（`review-context`）用 `--as <cli>` 自报署名；它不需要信封"]},
-            next_="带显式对象（`--task`/`--run`）重跑；审查侧用 `--as <cli>`",
+            "WF_USAGE_INVALID",
+            {"reason": "inputs payload missing",
+             "exits": ["用 stdin 传 JSON（`... --json <<'JSON' {...} JSON`），或 `--envelope <文件>`"]},
+            next_="按出口传 inputs；对象仍由显式 `--task`/`--run` 给出",
         )
 
-    def _read_explicit(self, required=True):
-        """读取显式信封（stdin/--envelope/--envelope-last）；没有信道时返回 None。"""
+    def _read_explicit(self, required=False):
+        """读取 `inputs` 载体（stdin 或 `--envelope <file>`）；没有信道时返回 None。"""
         if self._envelope is not None:
             return self._envelope
         path = self.args.value("--envelope")
-        if not path and self.args.flag("--envelope-last"):
-            # 缓存按会话分文件（2026-11-07）：同一项目里主会话与多个 reviewer 会话并存，
-            # 单一"最后写入者"的缓存会让 A 用上 B 的身份（实测可复现）。
-            session_id = self.args.value("--session")
-            candidates = envelope_cache_candidates(self.root)
-            if session_id:
-                path = envelope_cache_path(self.root, session_id)
-                if not os.path.isfile(path):
-                    raise CliError("WF_IDENTITY_UNRESOLVED",
-                                   {"reason": "no cached envelope for this session", "session": session_id,
-                                    "known": [os.path.basename(item) for item in candidates]},
-                                   next_="先成功调用一次该会话的命令，或用 --envelope/stdin 提供")
-            elif len(candidates) == 1:
-                path = candidates[0]
-            elif not candidates:
-                raise CliError("WF_IDENTITY_UNRESOLVED",
-                               {"reason": "no cached envelope yet", "expected": envelope_cache_dir(self.root)},
-                               next_="先成功调用一次带完整信封的命令（会缓存），或用 --envelope/stdin 提供")
-            else:
-                raise CliError("WF_IDENTITY_UNRESOLVED",
-                               {"reason": "multiple cached sessions; pass --session <id>",
-                                "known": [os.path.basename(item) for item in candidates]},
-                               next_="用 --session <会话 id> 指定要复用哪个会话的信封")
         text = ""
         if path:
             try:
                 with open(path, "r", encoding="utf-8") as handle:
                     text = handle.read()
             except OSError as exc:
-                raise CliError("WF_IDENTITY_UNRESOLVED", {"reason": f"envelope unreadable: {exc}", "path": path})
+                raise CliError("WF_PATH_INVALID", {"reason": f"inputs file unreadable: {exc}", "path": path},
+                               next_="核对 --envelope 的路径与权限后重跑")
         else:
             try:
                 if sys.stdin is None or sys.stdin.isatty():
-                    # 人手直接跑命令时不要静默挂起：没有显式信道 ⇒ 交给自动模式判定
+                    # 人手直接跑命令时不要静默挂起：没有显式信道 ⇒ 视为没有 inputs
                     return None
                 text = sys.stdin.read()
             except OSError:
@@ -277,36 +203,11 @@ class Context:
         try:
             data = records.loads(text)
         except records.RecordInvalid as exc:
-            raise CliError("WF_IDENTITY_UNRESOLVED", {"reason": f"envelope invalid: {exc}"})
+            raise CliError("WF_RECORD_INVALID", {"reason": f"inputs payload invalid: {exc}"})
         if not isinstance(data, dict):
-            raise CliError("WF_IDENTITY_UNRESOLVED", {"reason": "envelope is not a JSON object"})
-        if "session" not in data and ("provider" in data or "identity" in data):
-            raise CliError("WF_USAGE_INVALID",
-                           {"reason": "envelope identity must be wrapped in a `session` object",
-                            "got_keys": sorted(data.keys())},
-                           next_="按 `wf help enable` 的 inputs.envelope 形状："
-                                 "`{\"session\": {\"provider\": ..., \"identity\": {...}}}`")
+            raise CliError("WF_RECORD_INVALID", {"reason": "inputs payload is not a JSON object"})
         self._envelope = data
         return data
-
-    def explicit_session(self):
-        """显式信封：只校验身份字段本身；activation/实例不再是写前置。"""
-        envelope = self._read_explicit(required=False)
-        if not isinstance(envelope, dict):
-            return None
-        payload = envelope.get("session")
-        if not isinstance(payload, dict):
-            return None
-        provider = payload.get("provider")
-        identity = payload.get("identity")
-        if provider not in ("host", "wf") or not isinstance(identity, dict):
-            raise CliError("WF_IDENTITY_UNRESOLVED",
-                           {"reason": "session.provider/identity invalid",
-                            "fields": ["session.provider", "session.identity"]})
-        return {"provider": provider, "identity": identity,
-                "instance_id": payload.get("instance_id"),
-                "activation": payload.get("activation"),
-                "source": "explicit"}
 
     def _first_positional(self):
         """命令后的第一个位置参数（子命令）；不含命令自身。"""
@@ -376,40 +277,22 @@ class Context:
     def session(self, required=True):
         """S1 会话解析：显式对象/无对象创建入口一律 stateless。
 
-        只有 `review-context` 在无 `--as` 时回退旧信封署名；其余命令（`--task`/`--run`/
-        `task-new`/`definition`/`run create`）由命令行或 project 键决定，不读绑定。
+        `--task`/`--run`/`task-new`/`definition`/`run create` 由命令行或 project 键决定，
+        不读绑定、不读信封身份；审查侧署名只认 `--as`（2026-12-10）。
         """
-        _cmd = getattr(self, "command", "")
         # 显式对象（--task/--run/创建入口）优先：能由命令行给出对象时不需要任何身份通道。
-        # 旧信封只在"没有对象可派生"的命令上作为兼容入口（2026-12-08 盲审 P3：
-        # review-context 曾因命令名在 EXPLICIT_CONTEXT_COMMANDS 里而被强制走信封，
-        # 于是带 `--task` 也报"没有执行边界"，出口还写着"带 --task 重跑"）。
-        _legacy_identity = _cmd in EXPLICIT_CONTEXT_COMMANDS
+        # 2026-12-10：旧信封身份分支退役——`review-context` 由 `--task` 派生对象、由 `--as`
+        # 自报署名，不再有"信封署名"这条回退。
         if self._session is None:
             self._session = self._stateless_session()
-        if self._session is not None:
-            return self._session
-        if _legacy_identity:
-            # 旧协议命令（审查侧）：先取 `--run` 的显式对象；否则用显式信封（署名兼容路径）；
-            # 两者都没有时**不在这里报身份错误**——reviewer 的署名可由 `--as` 给出，对象由 `--task` 派生
-            # （2026-12-08 盲审 P3：此前带 `--task` 也报"没有执行边界"，出口还写着"带 --task 重跑"）。
-            self._session = self._stateless_session()
-            if self._session is not None:
-                return self._session
-            _explicit = self.explicit_session()
-            if _explicit is not None:
-                self._session = _explicit
-                return _explicit
+        if self._session is None:
             self._session = self._review_session()
-        if self._session is None:
-            self._session = self.auto_session()
         if self._session is None and required:
             raise CliError(
                 "WF_IDENTITY_UNRESOLVED",
                 {"reason": "no execution boundary resolved",
                  "exits": ["带显式 `--task <id>`/`--run <id>` 重跑（对象由命令行给出）",
-                           "审查侧（`review-context`）用 `--as <cli>` 自报署名——它不需要信封",
-                           EXPLICIT_ENVELOPE_EXIT]},
+                           "审查侧（`review-context`）用 `--task` 取对象、`--as <cli>` 自报署名"]},
                 next_="带显式对象（`--task`/`--run`）重跑；审查侧用 `--as <cli>`",
             )
         return self._session
@@ -1245,12 +1128,14 @@ def cmd_inspect(ctx, args):
 # --------------------------------------------------------------------------
 
 
-def _enable_guards(ctx, session_like):
-    """启用 doctor：Trellis 集成面 + 平台可用性。只读；Trellis 不豁免或阻断启用。"""
-    trellis_facts = trellis_mod.status_facts(ctx.root)
-    code, profile_facts = session_mod.check_platforms(ctx.platforms(), session_like)
-    if code:
-        raise CliError(code, profile_facts, next_="install（已装齐全部平台）后重试，或换用已安装的宿主")
+def _doctor_facts(ctx, *, deep=None, absorption=True):
+    """doctor 事实（唯一实现）：Trellis 集成面 + 平台清单 + 迁移 checklist。
+
+    `status` 与兼容名 `enable` 共用同一份数据源（`trellis_mod.status_facts`）；
+    2026-12-10 起不再有"启用"语义——它只是只读诊断。
+    """
+    trellis_facts = trellis_mod.status_facts(ctx.root, deep=deep, absorption=absorption)
+    _code, profile_facts = session_mod.check_platforms(ctx.platforms(), {})
     warnings = []
     if trellis_facts["trellis"]["present"]:
         warnings.append({
@@ -1265,26 +1150,19 @@ def _enable_guards(ctx, session_like):
 
 
 def cmd_enable(ctx, args):
-    """兼容 doctor（S1b）：只诊断，不写 activation/附件/路由，不阻断写命令。"""
+    """兼容名：`status` 的 doctor 视图（只读诊断，不写 activation/附件/路由，不阻断写命令）。"""
     _check_layout(ctx.root)
-    # 读取（并因此缓存）显式信封：enable 成功后仍应留下可复用的会话缓存。
-    ctx.envelope(required=False)
-    # S1b：doctor 不再从身份/平台猜宿主；wf 的宿主是 dsh（其他宿主配置只作提示）。
-    _host_id = "dsh"
-    guards = _enable_guards(ctx, {"provider": "wf",
-                                  "identity": {"issued_id": "doctor", "host_id": _host_id},
-                                  "source": "stateless"})
+    guards = _doctor_facts(ctx)
     _warnings = list(guards.get("warnings") or [])
     _trellis = guards.get("trellis") or {}
-    _next = "enable 仅作诊断；写命令带 `--task <id>`，不需要启用"
+    _next = "只读诊断；写命令带 `--task <id>`，不需要启用"
     if (_trellis.get("trellis") or {}).get("present"):
         _next = ("先按 facts.doctor.checklist 盘点并吸收 spec/研究记录/经验，"
                  "再完成 Trellis 迁移与卸载；业务命令会被阻断")
     facts = {"doctor": _trellis,
              "trellis": _trellis.get("trellis"),
              "migration": _trellis.get("migration"),
-             "platforms": guards.get("platforms"), "session_key": None, "binding": None,
-             "template": {"session": None, "inputs": {}}}
+             "platforms": guards.get("platforms")}
     if "absorption" in _trellis:
         facts["absorption"] = _trellis["absorption"]
     return ok(warnings=_warnings, facts=facts, next_=_next)
@@ -1552,6 +1430,37 @@ def _writer_record_facts(ctx):
     return fn() if callable(fn) else {}
 
 
+def _task_scoped_input_problem(root, resolved):
+    """落在 `.wf/tasks/` 下、但不是当前任务目录的读入目标 → 事实与出口。
+
+    2026-12-10 dogfood：把 `review-notes.json` 写进 `.wf/tasks/<id>/`（少了目录 slug）
+    时，入口把它当成"其他任务的路径"拒绝，AI 会去查归属而不是查自己写错了目录。
+    这里把"不是本任务目录"作为可核事实直接说出来，并指向 `--out` 的回显路径。
+    """
+    task_id = _ACTIVE_TASK_ID
+    if not task_id or not root or not resolved:
+        return None
+    root_real = os.path.realpath(root)
+    target = os.path.realpath(resolved)
+    tasks_root = os.path.join(root_real, ".wf", "tasks")
+    if not (target == tasks_root or target.startswith(tasks_root + os.sep)):
+        return None
+    try:
+        from . import tasks as tasks_mod
+        current = tasks_mod.task_dir(root, task_id)
+    except Exception:      # noqa: BLE001 — 解析不出当前任务目录时不扩大阻断
+        current = None
+    if not current:
+        return None
+    current_real = os.path.realpath(current)
+    if target == current_real or target.startswith(current_real + os.sep):
+        return None
+    rel = lambda value: os.path.relpath(value, root_real).replace(os.sep, "/")
+    return {"path": rel(target), "current_task_dir": rel(current_real),
+            "exits": ["用该命令 `--out` 回显的 `facts.path`（裸文件名按任务目录解析）",
+                      "或改用绝对路径指向当前任务目录内的文件"]}
+
+
 def resolve_input_path(path):
     """读入用的相对路径解析（2026-12-04 盲审 F2）：`.wf/` 开头按项目根，其余按 CWD。
 
@@ -1559,7 +1468,21 @@ def resolve_input_path(path):
     目录里读不回机制自己刚写出的文件（`session-flow` 明确支持其他 cwd 用脚本绝对路径）。
     项目根以本次进程的上下文为准；解析结果不存在而 CWD 下的同名文件存在时沿用旧行为，
     读不到时报出的仍是项目根口径的路径，便于一眼看出该写在哪。
+
+    解析出结果后再过一道任务目录守卫：落在 `.wf/tasks/` 下却不是当前任务目录时直接拒绝，
+    不让它变成"其他任务的路径"这种误导性结论。
     """
+    resolved = _resolve_input_path(path)
+    problem = _task_scoped_input_problem(_ACTIVE_ROOT or os.environ.get("WF_PROJECT_ROOT"),
+                                         resolved)
+    if problem:
+        raise CliError("WF_PATH_INVALID",
+                       dict(problem, reason="input path is under .wf/tasks but not the current task directory"),
+                       next_="按出口改用当前任务目录内的路径")
+    return resolved
+
+
+def _resolve_input_path(path):
     if not path or os.path.isabs(path):
         return path
     root = _ACTIVE_ROOT or os.environ.get("WF_PROJECT_ROOT")
@@ -2824,7 +2747,7 @@ COMMAND_HELP = {
                                                                          " [{task_id, path, released}]；活动任务仍引用目标时"
                                                                          "被拦并给先解除/推迟/替代出口"}},
                     "example": "wf.py spec-update --task \"<id>\" --changes \"changes.json\" --json"},
-    "review-launch": {"purpose": "发起一轮审查（默认 1 份；要两份在 launch-request 写 reviewers=2；实施 CLI 显式声明，缺省复用上一轮）",
+    "review-launch": {"purpose": "发起一轮审查（不声明份数：报告按 CLI 名各自到位；实施 CLI 显式声明，缺省复用上一轮）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
                                "--implementation-cli": "本次实施所用 CLI（写入 launch 记录，并与审查署名一起进 advisory；缺省复用同一任务上一轮的值，facts.implementation_cli_source 标 declared/reused）。与槽位/报告署名相同不拒绝，只提示",
                                "--export-ok": "可选：人已同意本轮材料外发（需 --quote/--source）",
@@ -2836,7 +2759,7 @@ COMMAND_HELP = {
                       "inputs": {"--launch-request": {
                           "export_decision": "可选：留痕标签；权威是已入库的外发确认（task + materials）",
                           "submitted_scope": "可选：入口默认生成 {diff:{paths}, requirement, test_results:{check}}；旧请求可省略本参数让入口重建",
-                          "reviewers": "可选：要几份审查（默认 1；独立性交人——份数只是留痕与提示，不构成人数门禁）"}},
+                          "reviewers": "已退役（2026-12-10）：不再声明份数，接受但忽略；报告文件名即身份"}},
                       "example": "wf.py review-launch --task \"<id>\" --implementation-cli \"codex\" --json"},
     "review-context": {"purpose": "reviewer 侧唯一入口：占位 + 物化材料 + 给出报告路径（默认最小报告；--full 用旧五轴骨架）",
                        "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次（缺省取**最新轮**；旧轮已被新轮取代时不能取材料/建骨架——报告判不了）",
@@ -2978,18 +2901,9 @@ COMMAND_HELP = {
                                  "--gap-acceptance \"gap.json\" --json"},
     # ---- 2026-11-21（五轮审查 P0-1）：help 覆盖补全至全命令面（47/47；upgrade 已移到系统命令）----
     # 参数面以各 handler 实际消费为准；子命令以 dispatch 分支为准。
-    "enable": {"purpose": "兼容 doctor：只检查 Trellis/平台事实，不写 activation/附件/路由；"
-                          "不是推进的前置（写命令带 `--task <id>`/`--run <id>` 即可）",
+    "enable": {"purpose": "`status` 的 doctor 视图（兼容名，只读）：Trellis 迁移/集成状态 + 平台清单；"
+                          "不写任何记录，也不是推进的前置（写命令带 `--task <id>`/`--run <id>` 即可）",
                "args": {},
-               # 显式信封的字段形状唯一登记处（设计稿 §1.1 入口用法单描述面）：
-               # wf-start 等 skill 只写"要携带哪些事实"，不复制这些路径与形状。
-               "inputs": {"envelope": {
-                   "inputs.generation": "已退役（2026-12-05）：代次只作诊断投影，入口不读取该输入；不需要填写",
-                   "session.activation": "启用事实（由同一身份的附件回填；不需要每次重放，只有适配层读不到附件时才缓存）",
-                   "session.provider": "显式模式填 host（顶层字段，不在 identity 内）",
-                   "session.identity": "显式模式填 {host_id, session_id}；session_id 是逐流标识，"
-                                       "同一聊天内并行多个 agent 时每个流给不同值",
-                   "session.instance_id": "已退役：实例身份不再参与判定，入口不接受该字段作为事实"}},
                "example": "wf.py enable --json"},
     "status": {"purpose": "只读总览：活动任务/阶段/门禁/步骤状态/下一步",
                "args": {"--short": "可选：只输出单行摘要",
@@ -3226,8 +3140,8 @@ def cmd_project(ctx, args):
     code = "WF_OK" if facts["equal"] else "WF_TARGET_COLLISION"
     return codes.result(code, object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                        next_="等值即投影未漂移；不等值说明缓存/记录已分叉" if facts["equal"]
-                        else "按 problems 核对缓存或记录后再重算",
+                        next_="等值即投影未漂移；不等值说明投影不是纯函数（同一记录两算不同）" if facts["equal"]
+                        else "按 problems 核对记录后再重算；投影不落盘，没有缓存副本可对",
                         facts=facts)
 
 
@@ -3897,17 +3811,15 @@ def cmd_help(ctx, args):
                 _text.extend(f"    {sub}: {subdesc}" for sub, subdesc in desc.items())
             else:
                 _text.append(f"  {key}: {desc}")
-    _text.append("全局旗标: --json（所有子命令）；--envelope <文件>、--envelope-last、--session 只被"
-                 "旧协议命令 `review-context` 消费（其余命令按显式对象键工作，给了也不参与判定；"
-                 "信封形状见 `enable` 的 inputs）")
+    _text.append("全局旗标: --json（所有子命令）；--envelope <文件> 只承载 inputs（stdin 同），"
+                 "不承载身份、不参与对象判定")
     if entry.get("example"):
         _text.append(f"示例: {entry['example']}")
     facts["text"] = "\n".join(_text)
     facts["envelope"] = ("对象由命令行显式给出：写命令带 `--task <id>`（实例用 `--run <id>`），"
                          "审查侧用 `--as <cli>` 自报署名。没有自动身份/执行边界派生；"
                          "定义见 `session-flow` 运行约定；"
-                         "`--envelope` 只保留给旧协议 `review-context` 的兼容署名路径，"
-                         "不参与其他命令的对象判定。")
+                         "`--envelope`/stdin 只承载 inputs（决定内联等），不承载身份、不参与对象判定。")
     return ok(facts=facts, position=codes.position(scope="session"), next_="按 example 调用")
 
 
@@ -3973,7 +3885,7 @@ COMMANDS = {
 # ---- 命令用法注册表（2026-11-21 五轮审查 P0-2/P0-3）----
 # 唯一口径：flags 来自各 handler 实际消费（args.value/flag 静态提取），subs 来自 dispatch 分支。
 # dispatch() 据此拒绝未知参数与多余/未知位置参数（WF_USAGE_INVALID）——入口对"输入不成立"不再沉默。
-GLOBAL_FLAGS = ("--json", "--envelope", "--envelope-last", "--session")
+GLOBAL_FLAGS = ("--json", "--envelope")
 
 COMMAND_FLAGS = {
     "archive": {"--task", "--decision", "--draft", "--commit-delivery", "--from-draft", "--quote", "--source", "--seen-paths", "--include-check-logs",
@@ -4054,7 +3966,7 @@ COMMAND_SUB_FLAGS = {
 # 布尔旗标注册表（十一轮 a P1-1 重构）：**按命令**登记（--check 在 project 是布尔、
 # 在 task-curate 取值——全局名单无法表达）；未列出的该命令 flag 一律要求紧跟值。
 # 来源：各 handler 的 args.flag(...) 静态提取；升级由系统级 wf 命令承接，本层不注册 upgrade。
-GLOBAL_BOOL_FLAGS = frozenset({"--json", "--envelope-last"})
+GLOBAL_BOOL_FLAGS = frozenset({"--json"})
 COMMAND_BOOL_FLAGS = {
     "project": {"--check"},
     "authorize": {"--draft", "--force"},
@@ -4276,7 +4188,6 @@ def _can_default_task(command, argv):
 
 
 # reviewer 侧仍需 `--as` 署名与占位隔离；其余入口一律由显式对象或 project 键决定。
-EXPLICIT_CONTEXT_COMMANDS = frozenset({"review-context"})
 
 
 EXPLICIT_TASK_COMMANDS = frozenset({
@@ -4347,9 +4258,6 @@ def dispatch(ctx, argv):
     payload = handler(ctx, ctx.args)
     if payload is None:
         raise CliError("WF_PERSISTENCE_FAILED", {"reason": "handler returned no result"})
-    if (payload or {}).get("code") == "WF_OK" and command != "review-context":
-        # reviewer 的身份不需要被后续复用；不写缓存可避免与主会话互相覆盖
-        remember_envelope(ctx.root, ctx._envelope, payload)
     return payload
 
 
@@ -4410,18 +4318,9 @@ def _error_target(ctx, argv):
             kind, value = candidate, raw
             break
     if value is None:
-        try:
-            from . import session as session_mod
-
-            session = ctx.explicit_session()
-            if session is None:
-                session = ctx.auto_session()
-            key = session_mod.session_key(session) if session else None
-            binding = session_mod.load_binding(ctx.root, key) if key else None
-        except Exception:  # 身份未解析/记录损坏时不让错误输出再抛
-            binding = None
-        obj = (binding or {}).get("object") or {}
-        kind, value = obj.get("kind"), obj.get("id")
+        # 2026-12-10：不再从旧信封/绑定推断被阻断对象——对象只由显式 `--task`/`--run` 给出，
+        # 推断出来的"对象"会让错误输出指向调用者没指定的东西。
+        binding = None
     if kind not in ("task", "run") or not value:
         return None
     target = {"object": {"kind": kind, "id": str(value)}}
@@ -4480,17 +4379,17 @@ def _first_command(argv):
         return "help"
     if any(token in ("--version", "-V") for token in argv):
         return "version"
-    value_flags = {"--envelope", "--session"}
+    value_flags = {"--envelope"}
     index = 0
     while index < len(argv):
         token = argv[index]
-        if token in ("--json", "--envelope-last"):
+        if token == "--json":
             index += 1
             continue
         if token in value_flags:
             index += 2
             continue
-        if token.startswith("--envelope=") or token.startswith("--session="):
+        if token.startswith("--envelope="):
             index += 1
             continue
         if token.startswith("-"):

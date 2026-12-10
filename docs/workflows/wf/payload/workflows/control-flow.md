@@ -80,7 +80,7 @@
 - 时点：归档动作结束（含提交步骤）
 - enforcement: `wflib/tasks.py::cmd_archive`
 - 动作：预检 → 写终态 → 移动目录 → 授权提交 → 只读核对；`persist_pending` 表示提交尚未完成。
-  replan 后重开工会把本会话已写、未提交的交付记成 `preexisting`；归档时用 `--draft --include-preexisting` 接手（保护用户未提交工作，不是判错）。若只是验证命令/包标记的机械修正，入口提议的 complex 可用 `plan.downgrade` + 人签说明“验收语义未变”。
+  replan 后重入**沿用首次开工快照**，本任务已写、未提交的交付不会被记成 `preexisting`；只有开工前已存在且内容未变的面内路径才需要 `--include-preexisting`（会一并提交原有改动）。若只是验证命令/包标记的机械修正，入口提议的 complex 可用 `plan.downgrade` + 人签说明“验收语义未变”。
   提交前把另一个在途任务的**同一路径**待交付情况作为 `touch_overlap` 事实回显；不阻断归档，
   也不把单边越面写入当成冲突（那是对方 Check 的职责）。其他受控 wf 任务的提交只作
   `other_task_commits` 事实，不按外部提交逐条取证。

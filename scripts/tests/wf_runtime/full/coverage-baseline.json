@@ -15,7 +15,6 @@
     ],
     "identity": [
       "bind-instance-mismatch",
-      "envelope-cache-and-short",
       "executor-approval-chain",
       "executor-project-key-unusable",
       "git-readiness-no-head",
@@ -153,13 +152,6 @@
     "dep-edges": {
       "candidate_clean": "<missing>",
       "groups": [],
-      "metadata": false
-    },
-    "envelope-cache-and-short": {
-      "candidate_clean": "<missing>",
-      "groups": [
-        "identity"
-      ],
       "metadata": false
     },
     "executor-approval-chain": {

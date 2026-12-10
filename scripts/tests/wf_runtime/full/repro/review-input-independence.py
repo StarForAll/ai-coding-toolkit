@@ -143,9 +143,10 @@ def check():
         problems.append(f"输入不成立未按 WF_REVIEW_INVALID 拒绝：code={code}")
     if (record.get("reviews") or {}).get("result") is not None:
         problems.append(f"仍写了判定：{((record.get('reviews') or {}).get('result') or {}).get('verdict')}")
-    if any((item.get("outcome") == "fail")
-           for item in ((record.get("reviews") or {}).get("attempts") or [])):
-        problems.append("attempts 落了 fail 历史")
+    _rounds = [item.get("verdict") for item in ((record.get("reviews") or {}).get("rounds") or [])
+               if isinstance(item, dict)]
+    if "fail" in _rounds:
+        problems.append(f"输入不成立却落了 fail 轮次历史：{_rounds}")
     if not any("changed after import" in str(item.get("reason"))
                for item in facts.get("problems") or []):
         problems.append(f"拒绝理由不是报告被改写：{facts.get('problems')}")

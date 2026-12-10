@@ -8,7 +8,7 @@ disable-model-invocation: false
 
 > **判断指引**：实施期的归属与扩面判断见下节「实施期要自己判的几件事」；关闭证据见 `wf-repair-loop`；收工四项见 `wf-finish`。
 
-显式对象内的推进入口。写命令带 `--task <id>`（或 `--run`）；`enable` 不是前置。先按对象状态路由。
+显式对象内的推进入口。写命令带 `--task <id>`（或 `--run`）；不需要先启用。先按对象状态路由。
 门禁规则在 `.wf/workflows/task-flow.md` 与 `session-flow.md`（`control.*` 步骤见 `control-flow.md`，不进 gate），本 skill 只做路由。
 
 **持续推进**：在现有授权与批准目标内，持续完成调查、实现、必要修复、验证与下一步准备，直到完成条件满足或出现需要人新增授权/改变承诺/明确人判的事项。不因一个 skill 段落结束、一条命令返回或一份报告读完而停下；也不要为“把所有建议做完”无限加轮。
@@ -17,7 +17,7 @@ disable-model-invocation: false
 
 开工时若回显 `facts.touch_overlap.tasks` 非空（另一个在途任务与本次批准触碰面相交），按下面判断，不要为此停等或去取写权：
 
-- **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或契约面命中才会提议 complex；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。replan 后重开工会把本会话刚写、尚未提交的交付记成 `preexisting`：用 `archive --draft --include-preexisting` 接手自己的交付（它保护的是用户未提交工作，不是判你出错）。
+- **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或契约面命中才会提议 complex；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。重入/重规划**沿用首次开工快照**，本任务已写、未提交的交付不会被记成 `preexisting`；只有**开工前已存在**且内容未变的面内路径才需要 `--include-preexisting`（它会一并提交原有改动，授权里要说明）。
 - **并行写同一项目时，`touch_paths` 用精确文件路径**：目录 glob 只适合独占目录/单会话——共享工作树无法区分 glob 内他人新建的文件，会把对方改动算进你的交付/冲突面（机制只能按“面命中∩未提交”判定，不能证明写者）。
 - **同一文件、双方都在途**：不阻断。先归档方按自己的交付集提交整文件；后归档方在 `task.work-satisfied` 以 `mode=committed_by_other_task` 通过，Check 的 `other_task_commits` 列出对方提交与路径。不要为此停等；仍按自己的验收/验证核，并在 Check 的 standard 轴写明「与对方同文件、已核对」。
 - **d 档只在对方显式登记时出现**：对方 `stop --keep` 写入 `handoff.wip`（未处置）才算争抢；对方只是活跃/暂停但没登记，路径按 e 桶正常处理，不拦。反过来，你 `stop --keep` 之后，对方不能不经表态就把这些路径提交走（排除/你处置/人裁）。
@@ -162,7 +162,7 @@ disable-model-invocation: false
 
 **报告是辅助输入**：修复侧先质疑报告的覆盖/证据/因果，再自行复现/定位、按根因收敛到关联面；不打补丁、不引入新问题、不遗留；blocking 的 `verified` 关闭须带自己的执行/产物证据（`v:`/`p:`/`d:`），误报/重分类走 `disputed`；报告陈述、验收项与判断记录不能单独关闭（口径见 `wf-repair-loop` 0 节）。
 
-之后按 `wf-review` 的流程发起、导入、主会话复核与正式判定；导入用一次调用导入本轮全部已完成报告，导入/判定时轮次显式给 `--round <n>`（缺省只取唯一未决轮，多个/没有未决轮入口拒绝）。命令旗标与报告字段以 `wf help review-context`/`wf help review-import`/`wf help review-decide` 为准，本 skill 不重复；报告/复核的只读骨架（`--draft`）先用骨架再填。
+之后按 `wf-review` 的流程发起、导入、主会话复核与正式判定；判 pass 后要不要采纳建议、采纳后按锚点重算什么后果，见 `wf-review-action`「pass 之后」（唯一完整论述）。导入用一次调用导入本轮全部已完成报告，导入/判定时轮次显式给 `--round <n>`（缺省只取唯一未决轮，多个/没有未决轮入口拒绝）。命令旗标与报告字段以 `wf help review-context`/`wf help review-import`/`wf help review-decide` 为准，本 skill 不重复；报告/复核的只读骨架（`--draft`）先用骨架再填。
 
 ## 证据文件纪律（按"谁生成"分类）
 
@@ -201,7 +201,7 @@ disable-model-invocation: false
 - **写命令一律带显式 `--task <id>`**：不同聊天各带各的 id，不共享默认指针；`status` 不带 `--task` 列活动任务。旧 `session-bindings` 只读为历史提示，不影响写入判定。
 - **同一对象可被多个聊天显式处理**；记录写由 `.wf-lock` 串行化。没有 `bind` 命令，对象由 `--task/--run` 显式给出。
 - **并行写同一项目**：各会话带各自的 `--task`；`touch_paths` 用精确文件路径，目录 glob 只用于独占目录/单会话。
-- **旧会话兼容**：旧 `activation`/身份文件只作历史事实，显式 `--task` 不受影响；`enable` 只作 doctor。
+- **旧会话兼容**：旧 `activation`/身份文件只作历史事实，显式 `--task` 不受影响；`enable` 是 `status` 的 doctor 兼容名，不需要调用。
 - **别人改了提醒配置不会让你的 Check 失效**：`debug_repeat_threshold`/`spec_verify_days` 只影响提醒与到期提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。提醒不可用时按 facts 报告，不要为此回 Plan。
 - 代次只作诊断投影，不需要填写（2026-12-05 起入口不再读取 `inputs.generation`）。
 

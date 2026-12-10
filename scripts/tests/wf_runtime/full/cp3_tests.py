@@ -151,16 +151,16 @@ rc, payload, _ = wf(["review-launch", "--task", task3, "--launch-request", wfdri
                     {"generation": gen3}, "sess-Q3")
 rec("A7 round 2 发起", "pass", (payload or {}).get("code"), rc == 0)
 record = json.load(open(os.path.join(dir3, "task.json")))
-attempts = record["reviews"]["attempts"]
-rec("A7 两轮落在同一 attempt", "attempts=[{number:1,round_ids:[1,2]}]",
-    json.dumps(attempts, ensure_ascii=False), len(attempts) == 1 and attempts[0]["round_ids"] == [1, 2])
+launch_rounds = [item.get("round") for item in record["reviews"]["launches"]]
+rec("A7 两轮各有一条 launch 记录", "launches.rounds=[1,2]",
+    json.dumps(launch_rounds, ensure_ascii=False), launch_rounds == [1, 2])
 rc, payload, _ = wf(["review-launch", "--task", task3, "--launch-request", wfdrive.temp("cp3_launch.json"), "--json"],
                     {"generation": gen3}, "sess-Q3")
 # round_ids 现在只作观察与历史重建，不再作为拒绝依据（见 review.py 对应注释）：
 # 轮次上限不是机械门禁，是否再开一轮由人/判定决定。故第三轮应放行并继续记在同一 attempt。
-rec("A7 第三轮放行且继续记在同一 attempt", "WF_OK 且 round_ids 含 3", (payload or {}).get("code"),
+rec("A7 第三轮放行且 last_round=3", "WF_OK 且 last_round=3", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK"
-    and 3 in ((json.load(open(os.path.join(dir3, "task.json")))["reviews"]["attempts"][0].get("round_ids")) or []))
+    and (json.load(open(os.path.join(dir3, "task.json")))["reviews"].get("last_round")) == 3)
 wf(["task-pause", "--task", task3, "--reason", "CP3 收尾", "--json"], {"generation": gen3}, "sess-Q3")
 
 # ---------------- T4 / A9：执行器解析 ----------------

@@ -173,18 +173,15 @@ rec("3c 消费 spec_reclaim_tasks", "reclaim_threshold=5",
     (governance.get("spec_usage") or {}).get("reclaim_threshold"),
     (governance.get("spec_usage") or {}).get("reclaim_threshold") == 5)
 
-# ---- 4. 锁存活探测 ----
-mark = wf_lock.holder_mark(F)
-rec("4 无持锁时没有持有者标记", "mark=None", bool(mark), mark is None)
+# ---- 4. 锁文件里的持锁者事实（2026-12-10：holder_mark 读口删除，测试直接读文件） ----
+lock_path = os.path.join(F, ".wf-lock")
+_absent = (not os.path.exists(lock_path)) or "holder " not in open(lock_path, encoding="utf-8").read()
+rec("4 无持锁时没有持有者标记", "absent", _absent, _absent)
 with wf_lock.acquire(F, holder_hint="R75") as handle:
-    inside_mark = wf_lock.holder_mark(F) or {}
-    inside_state = wf_lock.proc_state(inside_mark.get("pid")) if inside_mark.get("pid") else ("missing", None)
+    inside = open(lock_path, encoding="utf-8").read()
     handle.release()
-rec("4b 持锁期间登记存活进程", "state=running 且 pid 匹配",
-    f"state={inside_state[0]} pid={inside_mark.get('pid')}",
-    inside_state[0] == "running" and str(inside_mark.get("pid")) == str(os.getpid()))
-rec("4c 探测不改动锁文件", "标记仍在", bool(wf_lock.holder_mark(F)) or not os.path.exists(os.path.join(F, ".wf-lock")),
-    True)
+rec("4b 持锁期间登记存活进程", "holder pid 匹配本进程",
+    inside.strip(), "holder " in inside and f"pid={os.getpid()}" in inside)
 
 json.dump(results, open(wfdrive.temp("r75_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

@@ -9,7 +9,6 @@ import errno
 import fcntl
 import os
 import time
-import uuid
 
 LOCK_NAME = ".wf-lock"
 LOCK_MARK = b"wf-lock-v1\n"
@@ -261,22 +260,3 @@ def proc_state(pid):
 def proc_start(pid):
     """该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段）；不可得返回 None。"""
     return proc_state(pid)[1]
-
-
-def holder_mark(root):
-    """锁文件里登记的持锁事实（pid / 进程启动时刻），供只读探测；无登记返回 None。"""
-    path = lock_path(root)
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError:
-        return None
-    body = text.split("\n", 1)[1] if "\n" in text else ""
-    if not body.startswith("holder "):
-        return None
-    fields = {}
-    for token in body.strip().split():
-        if "=" in token:
-            key, value = token.split("=", 1)
-            fields[key] = value
-    return fields or None

@@ -6,7 +6,8 @@
 ## 门禁（required，定义在 `gates.py`）
 
 - `task.spec-loaded`（required · repeatable，due=before_execute）：批准触碰面命中的规则必须**策展**；读取正文是 AI 的判断指引（`uncurated` 只作事实，不阻断）；
-  只有正文被预算截断、已策展文件的当前内容与锚点记录不符、或**命中本任务/已策展**的元数据不可解析才阻断（`WF_SPEC_INCOMPLETE`）；
+  只有已策展文件的当前内容与锚点记录不符、或**命中本任务/已策展**的元数据不可解析才阻断（`WF_SPEC_INCOMPLETE`）；
+  **预算截断不是门禁失败**：入口返回 `facts.truncated` 并提示"依赖前逐个 `--file` 读全"，截断只说明这次没装入全部正文，不写成"已完整读取"，也不据此判 pass；
   元数据不可解析开工只提示（`facts.spec_unparsed`），Check 对命中本任务或已策展条目阻断（无关条目只提示），
   `spec --matched` 只对 `matches=true` 的元数据坏条目拒绝；无关条目列 `facts.unparsed` 警告。
   **非法 glob 按条失效**：只作 `path_warnings`，合法路径继续生效，不阻断本任务。

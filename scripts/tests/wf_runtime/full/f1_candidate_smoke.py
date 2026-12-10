@@ -104,8 +104,7 @@ def run_complex_review(root):
     reviews = record.get("reviews") or {}
     imported = [item for item in (reviews.get("imported") or []) if item.get("round") == 1]
     rec("两份协议报告已入库", "2 slots", f"imported={len(imported)}", len(imported) == 2)
-    attempts = reviews.get("attempts") or []
-    outcome = attempts[-1].get("outcome") if attempts else None
+    outcome = (reviews.get("result") or {}).get("verdict")
     rec("审查判定落盘", "pass", str(outcome), outcome == "pass")
 
     generation = H.generation(PROJECT)

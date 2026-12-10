@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 
 from . import protocol as protocol_mod
@@ -16,7 +15,6 @@ from . import records
 from .paths import join
 
 PROJECT_CONFIG_REL = ".wf/project-config.json"
-GLOBAL_CONFIG_REL = (".wf", "config.json")
 PROJECT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 # 阈值缺省与类型不在本模块：唯一存放处是 `protocol/thresholds.json`（机制稿 §8.1）。
@@ -147,11 +145,3 @@ def effective(config, key):
     if key in DEFAULTS:
         return DEFAULTS[key]
     raise ConfigError(f"no default for key: {key}")
-
-
-def user_dir():
-    return os.path.join(os.path.expanduser("~"), GLOBAL_CONFIG_REL[0])
-
-
-def global_config_path():
-    return os.path.join(user_dir(), GLOBAL_CONFIG_REL[1])

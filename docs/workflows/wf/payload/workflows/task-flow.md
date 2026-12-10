@@ -91,8 +91,9 @@
 
 - 时点：归档前（before_archive，仅存在触发事实时适用）
 - enforcement: `wflib/tasks.py::cmd_task_retrospect`（写入）＋ `wflib/gates.py::retrospective_triggers`（触发集合重建）
-- 动作：复盘结论覆盖当前触发集合（返工、审查失败；调试复盘按 `wf-diagnosing-bugs` 判断，不自动触发）。
-- 出口：触发事实未被覆盖 → `WF_SEMANTIC_DECISION`；复盘后新增事实形成新期次。
+- 动作：复盘结论覆盖当前触发集合（**只有返工**；审查轮次的 fail 已由 finding/处置/重检记录，
+  不再单独触发复盘；调试复盘按 `wf-diagnosing-bugs` 判断，也不自动触发）。
+- 出口：返工触发未被覆盖 → `WF_SEMANTIC_DECISION`；复盘后新增事实形成新期次。
 
 ### task.changes-persisted [required · repeatable]
 

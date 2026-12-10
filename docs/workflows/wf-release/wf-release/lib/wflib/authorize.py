@@ -7,8 +7,10 @@
 
 两条性质：
 - **授权是可审计凭证**：脱敏后的确认原件进 **committed**（任务目录），敏感原文留 runtime；
-- **脱敏是单向不变量**：口径唯一来自 `protocol/redaction.json`，只可加严（`redaction.baseline.json`
-  由不变量⑥守护），本模块不另立一份规则表。
+- **脱敏是单向不变量**：策略与 keep 规则声明在 `protocol/redaction.json`（供文档生成与
+  protocol 校验），`protocol/redaction.baseline.json` 冻结基线并由
+  `scripts/tests/wf_protocol` 的不变量⑥守护"只增不减"；**运行期遮罩正则在 `check.py`**，
+  三者改一处即须同批核对——本模块只做 keep 字段映射，不另立一份规则表。
 """
 
 from __future__ import annotations

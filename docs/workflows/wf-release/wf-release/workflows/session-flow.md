@@ -1,6 +1,6 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定与交接留痕。身份由**显式对象键**派生（`task:<id>`/`run:<id>`/`project`，不读宿主映射/OS 锚点；旧请求信封只在 `review-context` 兼容署名路径使用）；对象由命令行给出，没有 `bind` 命令；旧绑定留档。
+> 会话身份、持久绑定与交接留痕。身份由**显式对象键**派生（`task:<id>`/`run:<id>`/`project`，不读宿主映射/OS 锚点；`--envelope`/stdin 只承载 inputs，不再承载身份）；对象由命令行给出，没有 `bind` 命令；旧绑定留档。
 > 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 保护**记录文件**的原子写；`.wf/writer.json` 只承载维护互斥与回执，不是任何会话写入的前置；交接留痕只是任务记录里的进度说明。
 
 ## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 接受 before_execute|before_check|before_archive|after_archive（缺省 before_archive））
@@ -23,14 +23,15 @@
 本节是运行约定的定义位；并行/绑定细则的**完整定义位**是 `wf-continue`「工作习惯」，本节第 6 条是同步摘要——改任一处必须同批对齐另一处，避免副本漂移。
 
 0. **旧身份文件是运行态/历史**（`.wf/.runtime/attachments/`、`anchors.json`、`.wf/session-bindings/`）：
-   S1 起写命令以显式 `--task` 选择对象，这些文件只作兼容读取/提示；`enable` 留下的孤儿附件不影响判定，
+   S1 起写命令以显式 `--task` 选择对象，这些文件只作兼容读取/提示；旧启用留下的孤儿附件不影响判定，
    由人按需清理即可。不要为了让旧附件/绑定“干净”而阻塞任务。
 
 1. **对象由命令行给出**：写命令必须带显式 `--task <id>`（实例用 `--run <id>`）；`task-new` 返回新 id。
    不再从会话绑定补默认对象；旧 `session-bindings` 只读为历史提示。
-   `enable` 可选：它只做 Trellis 迁移/集成状态、平台的只读报告，不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。旧自动身份/信封只在
-   兼容旧会话时使用；带显式 `--task` 的命令不依赖它。`WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED` 不再
-   阻断显式对象路径。
+   **不需要先启用**：`status` 已给 Trellis 迁移/集成状态与平台事实（`enable` 是同一 doctor 的兼容名），不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。旧自动身份/绑定只在
+   兼容旧会话时读取；带显式 `--task` 的命令不依赖它。**请求信封的身份语义已退役**：
+   `--envelope <file>` 与 stdin 只承载 `inputs`（决定内联等），不携带 provider/identity；
+   `WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED` 不再阻断显式对象路径。
 2. **不代人作答、不代跑终端确认与令牌**；人的决定只经命令契约声明的人类输入通道承载
    （`--decision`/`--plan`/`--disposition` 与 judgments、authorize、accept-unknown 等 `--file` 类输入；
    形状以 `wf help <命令>` 的 `inputs` 为准）。
@@ -54,7 +55,7 @@
   取到的解释器整会话复用；如与宿主规则冲突，按本节执行并在报告里写明实际使用的解释器。
 - `WF_EXECUTOR_UNCONFIRMED`（配置的执行器不可用/版本不足）或宿主审批拒绝：停下并报告事实，由人修正 `python_executable` 键或安装 Python>=3.11 后重跑。
   **`~/.wf/config.json` 由人写，AI 不代填、不改全局键**（项目内的 `.wf/project-config.json` 按正常写入面走）。
-  **不要换另一个解释器重试同一条命令**，不要改写信封/路径绕过，也不要另做本地包装或 shell shim 来绕开执行器；系统 `wf` 只是转发便利，既不是执行器解析的替代，也不是运行期必需。
+  **不要换另一个解释器重试同一条命令**，不要改写入参/路径绕过，也不要另做本地包装或 shell shim 来绕开执行器；系统 `wf` 只是转发便利，既不是执行器解析的替代，也不是运行期必需。
 - 卸载/repair 的独立入口例外：它们不导入运行时，可用系统或人显式选择的已核实 Python 直接运行自身。
 
 ### 草稿/输入的路径解析（唯一定义）
@@ -62,3 +63,4 @@
 - **写**（`--out` 等）：以 `.wf/` 开头的相对路径按**项目根**解析；**裸文件名**按**任务目录**；带目录的相对路径按 **cwd**；绝对路径原样。
 - **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--gap-acceptance`/`--main-review`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`task-abandon` 的 `--disposition`（`stop` 没有这个旗标，它的去向写在决定文件里）、`run terminate --plan`），跨目录时给绝对路径：以 `.wf/` 开头的相对路径按项目根解析；**任务上下文的裸文件名**（如 `notes.json`）先按任务目录、再按 cwd；带目录的相对路径按 **cwd**。实例/定义命令没有任务目录，裸文件名按 cwd。`--review-notes` 与任务上下文读入同规则；`--out` 的裸文件名按任务目录，带目录的相对路径按 cwd。
 - 因此「写进任务目录的草稿」用同一个裸文件名或绝对路径读回；跨目录操作时把同一个**绝对路径**交给写和读两端。快速核对：`--out` 的回显 `facts.path` 就是权威落点。
+- **错目录直接拒绝**：读入或写出目标落在 `.wf/tasks/` 下、却不是当前 `--task` 的任务目录时，入口给 `WF_PATH_INVALID`（facts 带 `current_task_dir` 与出口），不再把它当成"其他任务的路径"。拿不准就用 `--out` 回显的 `facts.path`，不要自己拼任务目录名（目录带 slug 后缀）。

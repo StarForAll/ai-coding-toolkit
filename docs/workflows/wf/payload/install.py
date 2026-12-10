@@ -1280,49 +1280,31 @@ def self_check(target, manifest, skill_roots, installation=None, intentional_mis
 #   .claude/skills   仅 Claude Code 读（Cursor 与 Copilot 为兼容另读它）
 #   .cursor/skills   Cursor 自有；.gemini/skills Gemini CLI 自有；.github/skills Copilot 自有
 # 规则：平台能读共享层就用共享层，否则用其自有目录；同一项目可给多个平台，取并集。
-# 平台 → 技能根 + 会话标识来源（设计稿 §1.2；S12 口径 A：平台知识只许出现在安装期部署表与适配层）
-# `session_identity.source` 只取 official-docs / user-declared / unknown：
-#   - user-declared 需记明声明者与实测事实；unknown 表示"未核实"，适配层不得据此猜（走 WF_SEMANTIC_DECISION）
-#   - `clear_resets` 表示"宿主自带的 /clear（若存在）之后会话标识是否变化"；null = 未核实或该宿主无此命令
-#   - **`env:` 声明由 bootstrap 适配层实现**（2026-12-06）：安装记录把本表逐平台写入
-#     `installation.json.session_identity`；bootstrap 按已装平台逐个尝试 `env:<VAR>`，命中的
-#     宿主会话标识映射成请求信封（`WF_HOST_ENVELOPE`）。运行期仍只读信封，不直接读宿主环境变量；
-#     显式 `--envelope`/stdin 优先于该通道。未声明/未设置的平台不产生身份，回落到锚点派生。
+# 平台 → 技能根（设计稿 §1.2；S12 口径 A：平台知识只许出现在安装期部署表与适配层）。
+# 2026-12-10：`session_identity` 声明随请求信封身份退役——运行期不再读宿主会话标识，
+# 也不再写 `installation.json.session_identity`（旧记录里的该键只作历史，无消费者）。
 PLATFORMS = {
     "dsh": {
         "dir": ".agents/skills",
         "reads_shared": True,
-        # DSH 托管 shell 注入 DSH_SESSION_ID；DSH 无 /clear 命令（2026-11-09 用户实测）
-        # `env:` 声明由 bootstrap 适配层实现（2026-12-06）：逐命令新会话的宿主靠该稳定值
-        # 映射进请求信封，跨命令保持同一会话；显式信封仍优先。
-        "session_identity": {"value": "env:DSH_SESSION_ID", "source": "user-declared", "clear_resets": None},
     },
     "codex": {
         "dir": ".agents/skills",
         "reads_shared": True,
-        # Codex SessionStart hook 提供会话标识；/clear 之后会话标识真实变化（2026-11-09 用户实测）
-        "session_identity": {"value": "host-hook:SessionStart", "source": "user-declared", "clear_resets": True},
     },
-    # v42 S12 口径 A：部署表 8 项。`zcode`/`pi` 的技能根由用户声明（读共享根），
-    # 其"会话标识来源"**未核实**——按口径不猜，适配层遇到它们只能走 WF_SEMANTIC_DECISION。
+    # v42 S12 口径 A：部署表 8 项。
     "zcode": {
         "dir": ".agents/skills",
         "reads_shared": True,
-        "session_identity": {"value": None, "source": "unknown", "clear_resets": None},
     },
     "pi": {
         "dir": ".agents/skills",
         "reads_shared": True,
-        "session_identity": {"value": None, "source": "unknown", "clear_resets": None},
     },
-    "cursor": {"dir": ".cursor/skills", "reads_shared": True,
-               "session_identity": {"value": None, "source": "unknown", "clear_resets": None}},
-    "geminicli": {"dir": ".gemini/skills", "reads_shared": True,
-                  "session_identity": {"value": None, "source": "unknown", "clear_resets": None}},
-    "copilot": {"dir": ".github/skills", "reads_shared": True,
-                "session_identity": {"value": None, "source": "unknown", "clear_resets": None}},
-    "claudecode": {"dir": ".claude/skills", "reads_shared": False,
-                   "session_identity": {"value": None, "source": "unknown", "clear_resets": None}},
+    "cursor": {"dir": ".cursor/skills", "reads_shared": True},
+    "geminicli": {"dir": ".gemini/skills", "reads_shared": True},
+    "copilot": {"dir": ".github/skills", "reads_shared": True},
+    "claudecode": {"dir": ".claude/skills", "reads_shared": False},
 }
 SHARED_SKILL_DIR = ".agents/skills"
 
@@ -3261,10 +3243,6 @@ def main(argv=None):
                 "manifest_digest": manifest_digest,
                 # 记录为**事实**：本次装齐的全部支持平台（不再是人选的子集）
                 "platforms": install_platforms,
-                # 宿主会话标识声明（数据驱动）：bootstrap 适配层按此逐个尝试 `env:` 通道，
-                # 把宿主会话标识映射进请求信封；未声明/未设置的平台不产生身份。
-                "session_identity": {platform: (PLATFORMS.get(platform) or {}).get("session_identity")
-                                     for platform in install_platforms},
                 "roots": [os.path.relpath(root, args.target).replace(os.sep, "/") for root in skill_roots],
                 # W4-1 写入侧：O 哈希=digest + 可重取来源引用（upstream_version/指纹）——
                 # 升级的"偏离保持/同一已接受偏离"行依赖这些字段，此前从未落盘

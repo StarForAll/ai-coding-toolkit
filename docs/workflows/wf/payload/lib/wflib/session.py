@@ -7,7 +7,6 @@ S1b 删除了 anchors/attachments/host-map/auto identity；`load_binding` 的合
 from __future__ import annotations
 
 import os
-import uuid
 
 from . import records
 from .paths import join
@@ -111,14 +110,6 @@ def load_runtime(root, key: str):
         return None
 
 
-def update_runtime_if_owned(root, key: str, **fields):
-    """S1：只有记录里已有 `object` 时才合并写——防止 newer 侧车被旧宿主的空对象覆盖。"""
-    current = load_runtime(root, key)
-    if not isinstance(current, dict) or not current.get("object"):
-        return None
-    return update_runtime(root, key, **fields)
-
-
 def update_runtime(root, key: str, **fields):
     """**合并写**本会话侧车：游标与写权代次共用同一条记录，写者不得互相覆盖。
 
@@ -129,10 +120,6 @@ def update_runtime(root, key: str, **fields):
     payload = dict(current) if isinstance(current, dict) else {}
     payload.update(fields)
     return payload if _replace_runtime(root, key, payload) else None
-
-
-def new_instance_id() -> str:
-    return uuid.uuid4().hex
 
 
 # --------------------------------------------------------------------------

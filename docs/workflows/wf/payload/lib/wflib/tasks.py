@@ -232,7 +232,7 @@ def new_task_record(kind, title):
         "check_history": [],
         "execution": {"required_steps": [], "actions": [], "human_decisions": [],
                       "debug_declarations": [], "workspace_exclusions": []},
-        "reviews": {"last_round": 0, "attempts": [], "launches": [], "imported": [], "dispositions": [], "result": None},
+        "reviews": {"last_round": 0, "launches": [], "imported": [], "dispositions": [], "result": None},
         "curation": [],
         "knowledge": None,
         "retrospective": None,
@@ -2326,17 +2326,8 @@ def write_scope(ctx, task_id):
     """
     from . import runs as runs_mod
 
-    # Platform compatibility is an environment fact, not a session-ownership gate.
-    # Keep it on the write path even though instance_id is no longer a hard block.
-    try:
-        platforms = ctx.platforms()
-        session_facts = ctx.session()
-    except AttributeError:
-        platforms, session_facts = None, None
-    if isinstance(platforms, list) and isinstance(session_facts, dict):
-        code, platform_facts = session_mod.check_platforms(platforms, session_facts)
-        if code:
-            raise TaskError(code, platform_facts, next_="install（已装齐全部平台）后重试")
+    # 2026-12-10：平台在册自 S1b 起就不是写前置（`check_platforms` 恒返回 None），
+    # 这里的 `if code:` 分支不可达——删除，保留单一门禁（对象/实例归属/冻结）。
     task = load_task(ctx.root, task_id)
     if not isinstance(task, dict):
         raise TaskError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
@@ -2554,10 +2545,6 @@ def cmd_task_new(ctx, args):
     # 因此两个会话各自新建时写的是各自的侧车文件。
     key = (f"{CREATE_SESSION_KEY}:{request_digest[:16]}" if request_digest
            else f"{CREATE_SESSION_KEY}:{new_task_id()}")
-    session = ctx.session()
-    code, profile_facts = session_mod.check_platforms(ctx.platforms(), session)
-    if code:
-        raise cli.CliError(code, profile_facts, next_="install（已装齐全部平台）后重试")
     with lock.acquire(ctx.root, holder_hint="task-new"):
         # 同一显式请求已创建过：幂等返回已有任务，不产生第二个。
         if request_digest:
@@ -2942,6 +2929,15 @@ def _complexity_proposal(ctx, task, block, extra_conditions=None):
             declared = True
     try:
         value, fact = scope.contract_surface_condition(ctx.root, touch_paths, declared)
+    except ValueError as exc:
+        # 声明形态非法是**记录错误**，不是"证据不可读"：让 AI 去修基线会永远修不好
+        # （2026-12-10 dogfood 复核：`contract_changes: true` 曾被吞成 unknown）。
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "contract_changes declaration has an unsupported type",
+            "declared_type": type(declared).__name__,
+            "exits": ["PRD 机读块写 `contract_changes: true`（或字符串数组）后重跑",
+                      "不声明契约变更就删掉该键"],
+        }) from exc
     except Exception as exc:  # noqa: BLE001 — 证据不可读按 unknown（不静默放行）
         value, fact = "unknown", {"fact": f"contract-surface-unavailable: {exc}"}
     record("contract", value, fact)
@@ -6388,12 +6384,15 @@ def cmd_task_check(ctx, args):
         # （2026-11-28 独立复审 F1.1/F3.4：字段只存在于消费方，不在任何描述面）。
         plan = task_record.get("plan") or {}
         tdd_required, _applicability = check_mod.tdd_scope(plan)
+        red_candidate = check_mod.tdd_red_candidate(task_record, plan) if tdd_required else None
         if tdd_required:
             skeleton["tdd_evidence"] = {
                 "assertion": "TODO（先红的断言：针对哪个目标行为）",
-                "red_command_ref": "TODO（`--run-verification` 记录的失败运行所用验证 id）",
+                # 引用值就是验证 id：机制已持有历史失败运行与本次通过运行，可推导的那一半
+                # 由骨架预填，AI 只写语义部分（2026-12-10）。
+                "red_command_ref": red_candidate or "TODO（先 `--run-verification <id>` 跑出失败，再取骨架）",
                 "red_reason": "TODO（为什么失败源于行为缺失，而不是环境启动失败）",
-                "green_command_ref": "TODO（同一验证 id 在本次 Check 中的通过运行）",
+                "green_command_ref": red_candidate or "TODO（同一验证 id 在本次 Check 中的通过运行）",
                 "properties": {"可红": "TODO", "确定性": "TODO",
                                "快速": "TODO", "可无人执行": "TODO"},
             }
@@ -6404,7 +6403,10 @@ def cmd_task_check(ctx, args):
                                           force=args.flag("--force"))
         target = written or os.path.join(path, "review-notes.json")
         next_ = ("把两个轴的 TODO 换成结论与依据"
-                 + ("，并按 tdd_evidence 填红/绿运行引用" if tdd_required else "")
+                 + ("，并补齐 tdd_evidence 的断言/失败原因/四性质"
+                    + ("（红/绿引用已按历史失败运行预填）" if red_candidate
+                       else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
+                    if tdd_required else "")
                  + f"，写到 {target} 后再去掉 --review-notes-draft 重跑 task-check")
         return codes.result(
             "WF_OK",
@@ -8057,6 +8059,12 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
                               "要接手可加入 commits 或 `--include-preexisting`。")),
         "touch_overlap": _overlap,
         "shared_paths": _shared,
+        # 开工后新出现、面外的未提交路径：Check 已作事实回显，收工摘要必须让它跟到人签
+        # （2026-12-10 复核：否则"工作树跑绿"会被当成"回归测试已交付"）。
+        "unattributed_new": sorted(classified.get("new_since_start") or []),
+        "unattributed_new_note": ("开工后新出现、不在批准触碰面内的未提交路径：不会随本次提交；"
+                                  "若是本任务产物，先扩面（authorize record choice=expand）或回 Plan，"
+                                  "重跑 Check 后再归档；确属他人改动可忽略/排除"),
         "deferred_suggestions": deferred_suggestions,
         # 验证输入缺口：本次绿读到的未提交字节里，哪些不随本次提交走。
         "verification_inputs": {"uncommitted": _input_state["uncommitted"],
@@ -8320,6 +8328,16 @@ def archive_draft_summary(task, facts):
                      "（glob 触碰面的常见后果；确认确属本任务再签，否则先 `task-attribute`/排除）")
         for item in _unattributed:
             lines.append(f"  未归属: {item}")
+    # 面外新增但**不在**提交里的路径：最容易被误当成"已经交付"（例如顺手补的回归测试
+    # 被自动发现命令跑绿）。它是事实，不阻断归档，但必须在人签摘要里可见。
+    _offscope = [path for path in (facts.get("unattributed_new") or [])
+                 if path not in set(commit_paths)]
+    if _offscope:
+        lines.append(f"面外新增、不会随本次提交: {len(_offscope)} 条"
+                     "（若是本任务产物：先扩面或回 Plan，重跑 Check 后再归档；"
+                     "否则按他人改动忽略/排除）")
+        for item in _offscope:
+            lines.append(f"  面外: {item}")
     _shared = facts.get("shared_paths") or []
     if _shared:
         lines.append(f"⚠ 与另一在途任务相交的路径: {len(_shared)} 条"
@@ -8366,6 +8384,22 @@ def archive_draft_summary(task, facts):
     if facts.get("record_ignored"):
         lines.append(f"记录目录内被 gitignore 排除的文件: {len(facts.get('record_ignored'))} 个")
     return lines
+
+
+def _archive_state(ctx, task):
+    """归档快速路径的"提交窗口前后是否同一判定对象"（唯一实现）。
+
+    三项都必须参与：记录侧判定身份（`check_identity`）、交付内容锚点（`check_anchor`），
+    以及**批准绑定的实际 PRD**（`current_plan_version` 读工作树 PRD 重算）。前两项都取自
+    记录/交付指纹，PRD 本身不在交付集里——只比前两项时，Git hook 在提交期间改了 PRD
+    也会被判"未变"，快速路径就跳过了本应报 `WF_APPROVAL_MISSING` 的步骤面复核
+    （2026-12-10 复核）。
+    """
+    return {
+        "identity": check_identity(task),
+        "anchor": current_check_anchor(ctx, task),
+        "plan_version": current_plan_version(ctx.root, task),
+    }
 
 
 def cmd_archive(ctx, args):
@@ -8742,6 +8776,10 @@ def cmd_archive(ctx, args):
             task["action"] = action
             save_task(ctx.root, path, task)
             raise TaskError(precheck["code"], precheck["facts"])
+        # 2026-12-10：提交后不再整组重跑 `evaluate`。提交前记下判定身份与内容锚点，
+        # 提交后比对：未变则只核"提交事实 + nonstep（评审/知识/终态）"；任何不等
+        # 回退到原 `final_gate`（fail-closed），覆盖 hook/签名改内容或并行写记录。
+        state_before = _archive_state(ctx, task)
         chain_head = _chain_trailer(task)
         # 业务提交可能含 git hook/签名，长于记录写：释放项目锁，交给 git 自己的索引锁。
         archive_lock.release()
@@ -8752,7 +8790,19 @@ def cmd_archive(ctx, args):
         task = records.load_json(os.path.join(path, "task.json"))
         task["commit_grants"] = grants
         task["finish_decision"] = finish[0]
-        ok, code, facts = gates.final_gate(ctx, task, ignore_action_id=(task.get("action") or {}).get("id"))
+        unchanged = _archive_state(ctx, task) == state_before
+        if unchanged:
+            # 同一判据一次命令只权威求值一遍：提交窗口没改内容时，步骤面结论仍成立。
+            persisted_ok, persisted_code, persisted_facts = gates.verify_step(
+                ctx, task, "task.changes-persisted")
+            ok, code, facts = ((True, None, {}) if persisted_ok
+                               else (False, persisted_code, persisted_facts))
+            if ok:
+                ok, code, facts = gates.final_gate_nonstep(
+                    ctx, task, ignore_action_id=(task.get("action") or {}).get("id"))
+        else:
+            ok, code, facts = gates.final_gate(
+                ctx, task, ignore_action_id=(task.get("action") or {}).get("id"))
         if not ok:
             action = actions.fail(dict(task["action"]), f"final gate: {code}")
             task["action"] = action
@@ -11523,7 +11573,7 @@ def _binding_record_view(root):
 def _reference_view(root):
     """巡检引用视图（机制稿 §8.5「一次遍历建立仅存内存的 task/run/binding 引用视图」）。
 
-    `instance_id` 是旧绑定里的**会话本地标识**（`session.new_instance_id()` 生成），不是
+    `instance_id` 是旧绑定里的**会话本地标识**（历史字段，生成入口已删除），不是
     被引用对象的 id：引用核对按绑定的 `object`（task/run）与任务的 `run_id` /
     `independent_resume` 进行，不把 `instance_id` 当悬空引用。
     """

@@ -306,14 +306,39 @@ def _agents_block_changed(root, relative="AGENTS.md"):
     return _agents_block(proc.stdout) != current
 
 
+def declared_contract_changes(declared):
+    """把 Plan 的 `contract_changes` 声明归一到 `list[str]`；未声明返回 None。
+
+    PRD 机读块写 `contract_changes: true` 是合法声明（设计稿 §4.3 条件②"声明优先"），
+    但此前直接把布尔值传进来，`list(True)` 抛 `TypeError` 被调用方吞成
+    `contract-surface-unavailable`——分级侥幸仍是 complex，facts 却把"类型不匹配"
+    说成"证据不可读"（2026-12-10 dogfood 复核）。声明形态在此收口：
+    `true` / 非空字符串 / 字符串数组都算已声明；其余类型抛 `ValueError`，由调用方
+    转成记录错误（不冒充证据不可读）。
+    """
+    if declared is None or declared is False:
+        return None
+    if declared is True:
+        return ["<prd-plan-block>"]
+    if isinstance(declared, str):
+        text = declared.strip()
+        return [text] if text else ["<prd-plan-block>"]
+    if isinstance(declared, (list, tuple)):
+        items = [str(item) for item in declared if str(item).strip()]
+        return items or ["<prd-plan-block>"]
+    raise ValueError(f"contract_changes must be bool, str or list; got {type(declared).__name__}")
+
+
 def contract_surface_condition(root, touch_paths, declared=None):
     """条件②：触碰面命中契约面，或 Plan 显式声明 contract_changes。
 
     `AGENTS.md` 单列：安装器托管块（流程路由）属于契约面，块外项目文字不属于——
     只要路径命中就算，会把"改一句项目说明"也提成复杂（六轮复核 a.4 的误升）。
     """
-    if declared:
-        return "true", {"fact": "declared", "contract_changes": list(declared)}
+    declared_items = declared_contract_changes(declared)
+    if declared_items:
+        return "true", {"fact": "declared", "contract_changes": declared_items,
+                        "declared_type": type(declared).__name__}
     # AGENTS.md 单列，但**必须最后判**：早退会让"结果取决于 touch_paths 顺序"
     # （`AGENTS.md` 排在契约路径之前就把整条条件判成 false，六轮审查 b-5）。
     agents_hit = None

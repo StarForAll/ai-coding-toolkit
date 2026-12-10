@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
 from unittest import mock  # noqa: E402
 
-from wflib import check, cli, tasks  # noqa: E402
+from wflib import check, cli, fingerprint, tasks  # noqa: E402
 
 _ANCHOR = ("sha256:" + "a" * 64, {})
 
@@ -68,6 +68,70 @@ class ReviewNotesDraftTest(unittest.TestCase):
                 ["--task", "t-20261123-1", "--review-notes-draft"]))
         self.assertFalse(payload["facts"]["tdd_required"])
         self.assertNotIn("tdd_evidence", payload["facts"]["draft"])
+
+    def test_draft_prefills_red_green_refs_from_history(self):
+        """2026-12-10：红/绿引用的取值就是验证 id，机制两侧都有运行——骨架直接预填。
+
+        AI 只写断言、失败原因与四性质；手填一个机制已知的字段是"把可推导事实
+        转嫁给 AI"，也正是 dogfood 里反复猜字段的来源。
+        """
+        verification = {"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
+                        "consume_at": "check", "required": True}
+        self._write_plan({"tdd": True, "verifications": [verification]})
+        task_dir = self.root / ".wf/tasks/t-20261123-1-alpha"
+        record = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+        record["check_history"] = [{"id": "c-old", "commands": [
+            {"verification_id": "v1", "status": "failed", "exit_code": 1,
+             "verification_digest": fingerprint.verification_digest(verification),
+             "at": "2026-12-10T00:00:00Z"}]}]
+        (task_dir / "task.json").write_text(json.dumps(record), encoding="utf-8")
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
+        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        self.assertEqual(evidence["red_command_ref"], "v1")
+        self.assertEqual(evidence["green_command_ref"], "v1")
+        self.assertIn("预填", payload["next"])
+
+    def test_draft_skips_failed_runs_from_an_old_definition(self):
+        """重规划保留 id、换了命令：旧定义下的失败运行不能作为红候选。
+
+        正式 Check 按 `verification_digest` 核"红绿同一定义"；骨架若预填旧定义的 id，
+        AI 填完仍会被拒——等于白跑一轮。这里锁住候选筛选与正式核验同口径。
+        """
+        old_verification = {"id": "v2", "invocation": {"kind": "argv", "argv": ["false"]},
+                            "consume_at": "check", "required": True}
+        new_verification = {"id": "v2", "invocation": {"kind": "argv", "argv": ["true"]},
+                            "consume_at": "check", "required": True}
+        self._write_plan({"tdd": True, "verifications": [new_verification]})
+        task_dir = self.root / ".wf/tasks/t-20261123-1-alpha"
+        record = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+        record["check_history"] = [{"id": "c-old", "commands": [
+            {"verification_id": "v2", "status": "failed", "exit_code": 1,
+             "verification_digest": fingerprint.verification_digest(old_verification),
+             "at": "2026-12-10T00:00:00Z"}]}]
+        (task_dir / "task.json").write_text(json.dumps(record), encoding="utf-8")
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
+        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        self.assertTrue(str(evidence["red_command_ref"]).startswith("TODO"))
+        self.assertIn("--run-verification", payload["next"])
+
+    def test_draft_without_history_keeps_todo_and_names_the_exit(self):
+        self._write_plan({"tdd": True,
+                          "verifications": [{"id": "v1", "invocation": {"kind": "argv",
+                                                                        "argv": ["true"]},
+                                             "consume_at": "check", "required": True}]})
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
+        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        self.assertTrue(str(evidence["red_command_ref"]).startswith("TODO"))
+        self.assertIn("--run-verification", payload["next"])
 
     def test_draft_prints_path_and_skeleton_without_writing(self):
         ctx = type("Ctx", (), {"root": str(self.root)})()

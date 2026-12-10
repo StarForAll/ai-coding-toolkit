@@ -144,7 +144,7 @@ def check():
     if (payload or {}).get("code") != "WF_OK":
         raise H.Precondition(f"导入失败：{payload}")
     main_path = os.path.join(root, "main-review.json")
-    json.dump(F.main_review(task_id, ["s1", "s2"]), open(main_path, "w"), ensure_ascii=False)
+    json.dump(F.main_review(task_id, ["pi", "zcode"]), open(main_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id,
                                   "--main-review", main_path, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})

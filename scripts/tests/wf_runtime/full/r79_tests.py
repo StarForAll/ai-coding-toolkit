@@ -16,17 +16,21 @@ def rec(name, expected, actual, ok):
     print(f"[{'PASS' if ok else 'FAIL'}] {name}: {actual}")
 
 
-# ---- D01：内容类锚点 = H(domain, C(P)) ----
+# ---- D01：期次由 occurrence 唯一决定；回执不再存冗余 anchor 哈希（2026-12-10） ----
 P = {"plan_version": "sha256:" + "a" * 64, "content_digest": "sha256:" + "b" * 64}
-content = wf_gates.step_anchor(None, P, False)
-rec("D01 内容类锚点不额外包一层", records.H("wf-step-anchor-v1", P), content,
-    content == records.H("wf-step-anchor-v1", P))
-rec("D01b 与旧形状不同", "different", content == records.H("wf-step-anchor-v1", {"P": P}),
-    content != records.H("wf-step-anchor-v1", {"P": P}))
-rule = wf_gates.step_anchor("sha256:" + "c" * 64, P, True)
-rec("D01c 规则类仍含 rule_version", records.H("wf-step-anchor-v1",
-                                              {"rule_version": "sha256:" + "c" * 64, "P": P}), rule,
-    rule == records.H("wf-step-anchor-v1", {"rule_version": "sha256:" + "c" * 64, "P": P}))
+occ = wf_gates.step_occurrence("t1", "task.plan-approved", P)
+rec("D01 同一 (task,step,P) 期次稳定", "equal",
+    occ == wf_gates.step_occurrence("t1", "task.plan-approved", P),
+    occ == wf_gates.step_occurrence("t1", "task.plan-approved", P))
+rec("D01b 不同 P 产生不同期次", "different",
+    occ == wf_gates.step_occurrence("t1", "task.plan-approved",
+                                    {"plan_version": "sha256:" + "9" * 64}),
+    occ != wf_gates.step_occurrence("t1", "task.plan-approved",
+                                    {"plan_version": "sha256:" + "9" * 64}))
+_entry = wf_gates.write_receipt({"id": "t1"}, "task.plan-approved", mode="once",
+                                projection=P, rule_version=None)
+rec("D01c 回执只存 occurrence，不存冗余 anchor 哈希", "no anchor",
+    sorted(_entry), "anchor" not in _entry and _entry.get("occurrence") == occ)
 
 # ---- D02：Check 门禁结构复核 ----
 healthy = {"check": {"result": "pass", "anchor": {"rule_version": "sha256:" + "d" * 64},

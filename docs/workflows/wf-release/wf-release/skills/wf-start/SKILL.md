@@ -1,6 +1,6 @@
 ---
 name: wf-start
-description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；enable 只作 Trellis 迁移/集成状态的只读 doctor。
+description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；Trellis 迁移/集成状态用 `status`（`enable` 是兼容名）。
 disable-model-invocation: true
 user-invoked: true
 ---
@@ -11,14 +11,14 @@ user-invoked: true
 > 定义/实例的完整步骤见 `payload/workflows/instance-flow.md` 与 `wf help definition`/`wf help run`。
 > 本 skill 只负责“选对象 + 走对象的第一步”，不批准规划、不 Check、不归档。
 
-仅由人显式调用生效。`enable` 只读报告 Trellis 迁移/集成状态、安装/Git/平台；写权只作诊断，不是任何写命令的前置。
+仅由人显式调用生效。Trellis 迁移/集成、安装/Git/平台事实由 `status` 只读报告（`enable` 是同一 doctor 的兼容名）；写权只作诊断，不是任何写命令的前置。
 
 ## 1. 启用不是前置
 
-- 写命令以显式 `--task <id>`（实例 `--run <id>`）选择对象；没有 `enable` 也能 `task-new`/`task-approve`/`task-start`。
+- 写命令以显式 `--task <id>`（实例 `--run <id>`）选择对象；不需要先启用就能 `task-new`/`task-approve`/`task-start`。
 - **用户明确禁写 `.wf/`，或明确要求不启用流程**：wf 无法推进（所有受控命令都要写 `.wf/`）。停止推进，按设计稿 §1.1 的三个固定出口由人选择：解除限制 / 换执行边界 / 本次按普通开发；选普通开发时如实标注“本次无任务/无 PRD/无门禁”，不要先做后补。
-- **宿主拒绝运行态写入或 `enable` 核对不可用**：显式 `--task` 路径不受影响（任务记录可写时）；`enable` 的核对缺失只作事实报告，不是停点。
-- `WF_IDENTITY_UNRESOLVED` 只在显式信封/旧启用路径出现；带 `--task` 的写命令不依赖它。
+- **宿主拒绝运行态写入或 doctor 事实不可用**：显式 `--task` 路径不受影响（任务记录可写时）；`status` 的核对缺失只作事实报告，不是停点。
+- `WF_IDENTITY_UNRESOLVED` 只在缺显式对象（既无 `--task` 也无 `--run`）时出现；带 `--task` 的写命令不依赖身份通道。
 
 ## 2. 选对象
 
@@ -64,5 +64,5 @@ user-invoked: true
 
 ## 8. 出口
 
-- `WF_FLOW_CONFLICT`：`.trellis/` 或仍在加载 Trellis 的集成还在。按 `facts.doctor.checklist`（`enable`）或 `facts.trellis.checklist`（`status`）先看 `facts.absorption`（`status` 需非 `--short`），吸收 spec/已完成或共享 research/workspace 经验，写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；未做完的 Trellis 任务忽略，不新建 Trellis 任务。清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`。显式 `--task` 路径**同样**被阻断；只读/诊断、只读子命令与草稿/预览分支放行。
+- `WF_FLOW_CONFLICT`：`.trellis/` 或仍在加载 Trellis 的集成还在。按 `facts.trellis.checklist`（`status`；`enable` 是同一 doctor 的兼容名）先看 `facts.absorption`（`status` 需非 `--short`），吸收 spec/已完成或共享 research/workspace 经验，写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；未做完的 Trellis 任务忽略，不新建 Trellis 任务。清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`。显式 `--task` 路径**同样**被阻断；只读/诊断、只读子命令与草稿/预览分支放行。
 - `WF_EXECUTOR_UNCONFIRMED`：按 `session-flow` 的执行器段修正配置键或安装 Python>=3.11 后重跑；不换解释器重试同一条命令。

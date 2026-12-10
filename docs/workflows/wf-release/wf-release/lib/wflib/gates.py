@@ -269,6 +269,11 @@ def support_report(manifest, commands, bootstrap_entries=()):
 def retrospective_triggers(root, task):
     """从既有判定记录重建触发事实集合（不落第二持久清单）。
 
+    **2026-12-10 收敛**：只保留 `rework`。审查轮次的 fail 已由 finding、disposition、
+    修复提交与新 Check 完整记录，同一事实再要求一份复盘不改变任何下游动作
+    （设计稿 §4.4 的复盘判据；护栏②：只要求"登记/说明"的指引会制造停点）。
+    复盘本身仍是可选动作（`task-retrospect`），由 AI 判断是否值得。
+
     不含阈值输入：复盘触发只看"是否裁过同一问题"，阈值配置坏了不该让每个门禁先失败
     （计数口径只在诊断提醒里体现，见 `debug_pending_tolerant`）。
     """
@@ -279,13 +284,6 @@ def retrospective_triggers(root, task):
     for path, other in tasks_mod.iter_tasks(root):
         if other.get("rework_of") == task_id:
             triggers.append({"kind": "rework", "ref": other.get("id")})
-    reviews = task.get("reviews") or {}
-    for attempt in reviews.get("attempts") or []:
-        if attempt.get("outcome") == "fail":
-            triggers.append({"kind": "review_fail", "ref": f"attempt-{attempt.get('number')}"})
-    result = reviews.get("result") or {}
-    if result.get("verdict") == "fail":
-        triggers.append({"kind": "review_fail", "ref": f"round-{result.get('round')}"})
     unique = {}
     for trigger in triggers:
         unique[(trigger["kind"], trigger["ref"])] = trigger
@@ -431,13 +429,6 @@ def check_result_problems(task):
     return check_mod.validate_check_result(task, task.get("check") or {})
 
 
-def step_anchor(rule_version, projection, rule_class):
-    """机制稿 §11.2 的唯一公式：规则类 C({rule_version, P})，内容类 C(P)。"""
-    if rule_class:
-        return records.H("wf-step-anchor-v1", {"rule_version": rule_version, "P": projection})
-    return records.H("wf-step-anchor-v1", projection)
-
-
 def _receipts(task, step_id):
     return [entry for entry in (task.get("execution") or {}).get("required_steps") or [] if entry.get("id") == step_id]
 
@@ -481,7 +472,6 @@ def write_receipt(task, step_id, *, mode, projection, rule_version, evidence_ref
         "mode": mode,
         "occurrence": occurrence,
         "result": "completed",
-        "anchor": step_anchor(rule_version, projection, rule_class),
         "completed_at": now,
         "checked_at": now,
         "evidence_refs": evidence_refs or [],
@@ -840,7 +830,7 @@ def evaluate(ctx, task, due, *, rule_version=None):
         if not satisfied:
             findings.append(dict(base, status="missing", code=code, facts=facts))
         elif state == "completed":
-            findings.append(dict(base, status="completed", receipt=receipt.get("anchor")))
+            findings.append(dict(base, status="completed"))
         else:
             findings.append(dict(base, status="satisfied", code=None, facts=facts))
     if unknown:

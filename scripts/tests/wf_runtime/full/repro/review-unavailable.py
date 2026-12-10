@@ -59,11 +59,14 @@ def check():
             problems.append(f"不可用未按 WF_REVIEW_UNAVAILABLE 留痕：{(payload or {}).get('code')}")
         record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
         outcome = ((record.get("reviews") or {}).get("result") or {}).get("verdict")
-        attempts = [item.get("outcome") for item in (record.get("reviews") or {}).get("attempts") or []]
         if outcome != "unavailable":
             problems.append(f"reviews.result.verdict 不是 unavailable：{outcome}")
-        if "unavailable" not in attempts:
-            problems.append(f"尝试级 outcome 未记录 unavailable：{attempts}")
+        # unavailable 与 fail 分档：逐轮记录里这一轮必须是 unavailable，不是 fail
+        _rounds = {int(item.get("round") or 0): item.get("verdict")
+                   for item in ((record.get("reviews") or {}).get("rounds") or [])
+                   if isinstance(item, dict)}
+        if _rounds.get(int(round_no)) != "unavailable":
+            problems.append(f"逐轮记录不是 unavailable：{_rounds}")
 
     # ③ 复杂任务不得因此归档
     if not problems:

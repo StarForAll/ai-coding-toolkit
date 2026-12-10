@@ -37,23 +37,11 @@ class ProjectionTest(unittest.TestCase):
         for kind in ("open-items", "audit", "attribution", "skeleton"):
             facts = projection.check(FakeCtx(), task(), kind)
             self.assertTrue(facts["equal"], f"{kind}: {facts['problems']}")
-            self.assertFalse(facts["cached"], "投影不应落盘：没有缓存副本才对")
 
     def test_open_items_lists_required_unverified_and_findings(self):
         items = projection.open_items(FakeCtx(), task())
         self.assertEqual([item["acceptance_id"] for item in items["unverified"]], ["a1"])
         self.assertTrue(items["unverified"][0]["required"])
-
-    def test_cached_copy_drift_is_detected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = FakeCtx(tmp)
-            path = Path(projection.cache_path(tmp, "t1", "audit"))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('{"actions": 99}', encoding="utf-8")
-            facts = projection.check(ctx, task(), "audit")
-        self.assertFalse(facts["equal"])
-        self.assertTrue(any("缓存" in item["reason"] for item in facts["problems"]))
-
 
 class AuditChainTest(unittest.TestCase):
     def test_clean_chain_passes(self):

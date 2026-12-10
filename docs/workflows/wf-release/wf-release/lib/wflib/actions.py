@@ -2,24 +2,7 @@
 
 from __future__ import annotations
 
-import os
-
 from . import records
-
-ACTION_FIELDS = (
-    "id",
-    "kind",
-    "scope",
-    "decision_refs",
-    "base_revision",
-    "head_before",
-    "inputs_digest",
-    "targets",
-    "steps",
-    "next_step",
-    "state",
-    "result",
-)
 
 STATES = ("prepared", "applying", "persist_pending", "done")
 

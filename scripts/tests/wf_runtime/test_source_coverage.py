@@ -158,8 +158,8 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(counts["units_total"], 65)
         self.assertEqual(counts["units_by_kind"],
                          {"candidate": 1, "extra": 1, "flow": 4, "manual": 2, "suite": 57})
-        self.assertEqual(counts["repro_discovered"], 84)
-        self.assertEqual(counts["repro_grouped"], 59)
+        self.assertEqual(counts["repro_discovered"], 83)
+        self.assertEqual(counts["repro_grouped"], 58)
         self.assertEqual(counts["repro_ungrouped"], 25)
         self.assertEqual(counts["repro_with_metadata"], 7)
         self.assertEqual(counts["repro_candidate_clean"], 3)

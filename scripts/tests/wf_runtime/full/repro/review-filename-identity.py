@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """审查身份由文件名承载：reviewer 只给 task id + 轮次；同一 agent 同一轮不得二次审查。
 
-obligation（2026-11-07 人裁）：
-- reviewer 侧只调 `review-context --task <id> [--round n]`，其余信息（锚点/材料/报告路径）由它提供；
+obligation（2026-11-07 人裁；2026-12-10 收敛）：
+- reviewer 侧调 `review-context --task <id> [--round n] --as <cli>`：其余信息（锚点/材料/报告路径）
+  由入口提供；**署名只认 `--as`**，没有信封 host_id 回退（缺 `--as` 即 `WF_IDENTITY_UNRESOLVED`）；
 - 报告文件名 `review-<agent>.md` 就是身份，正文不必声明；
 - 同一 agent 同一轮的 in-progress 草稿可续写；status=done 后不能再起一份，只能导入；
 - 判定按文件名 token 判人数与异种，实施 CLI 取 action 会话身份。
@@ -38,8 +39,8 @@ def report_body(task_id, round_no, anchor, agent, materials_identity=None):
 
 
 def context(project, task_id, round_no, agent):
-    return H.cli(project, ["review-context", "--task", task_id, "--round", str(round_no), "--json"],
-                 sid=f"sess-{agent}", host_id=agent)
+    return H.cli(project, ["review-context", "--task", task_id, "--round", str(round_no),
+                           "--as", agent, "--json"], sid=f"sess-{agent}")
 
 
 def check():
@@ -78,7 +79,14 @@ def check():
     anchor = facts.get("anchor") or {}
     problems = []
 
-    # ① reviewer 只给 task id + 轮次：路径/材料/锚点都由 context 给
+    # ⓪ 署名只认 `--as`：缺它必须报 WF_IDENTITY_UNRESOLVED（不再回退信封 host_id）
+    rc_missing, payload_missing = H.cli(
+        project, ["review-context", "--task", task_id, "--round", str(round_no), "--json"],
+        sid="sess-nosign", use_envelope=False)
+    if rc_missing == 0 or (payload_missing or {}).get("code") != "WF_IDENTITY_UNRESOLVED":
+        problems.append(f"缺 --as 未按身份错误拒绝：{rc_missing}/{(payload_missing or {}).get('code')}")
+
+    # ① reviewer 给 task id + 轮次 + 署名：路径/材料/锚点都由 context 给
     rc, payload = context(project, task_id, round_no, "pi")
     if rc != 0:
         raise H.Precondition(f"review-context(pi) 失败：{payload}")
@@ -118,7 +126,7 @@ def check():
     if rc != 0:
         raise H.Precondition(f"review-import 失败：{payload}")
     main_path = os.path.join(root, "main-review.json")
-    json.dump(F.main_review(task_id, ["s1", "s2"]), open(main_path, "w"), ensure_ascii=False)
+    json.dump(F.main_review(task_id, ["pi", "zcode"]), open(main_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id,
                                   "--main-review", main_path, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})

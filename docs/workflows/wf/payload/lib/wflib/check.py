@@ -407,14 +407,15 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
     }
 
 
-# 提醒口径键：只影响"提醒/到期提示是否可用"，不参与任何 Check 判定。
-# 锚点按设计稿 §4.2 的 D2 修订排除它们：修正提醒配置不该让别的任务重跑 Check；
-# 其余键仍逐键纳入（新增键默认参与，避免白名单漏失效）。
-CONFIG_ANCHOR_REMINDER_ONLY = ("debug_repeat_threshold", "spec_verify_days")
+# 不参与任何 Check 判定的配置键：提醒口径（阈值/到期）与 spec 读取预算。
+# 它们只影响提示与一次输出多少正文，不改变任何门禁结论；放进锚点会让"别人调大
+# 输出预算"把无关任务的 Check 判失效（2026-12-10 复核）。其余键仍整份参与。
+CONFIG_ANCHOR_NON_JUDGMENT = ("debug_repeat_threshold", "spec_verify_days",
+                              "spec_output_codepoints")
 
 
 def config_anchor_digest(root):
-    """检查锚点里的配置身份：整份配置**去掉提醒口径键**后的规范化摘要。
+    """检查锚点里的配置身份：整份配置**去掉不参与判定的键**后的规范化摘要。
 
     读不出/不是对象时退回文件字节摘要（fail-closed：任何变化都使旧 Check 失效）。
     """
@@ -429,7 +430,7 @@ def config_anchor_digest(root):
         return records.H("wf-config-anchor-v1",
                          {"raw": records.file_digest(path)})
     kept = {key: value for key, value in payload.items()
-            if key not in CONFIG_ANCHOR_REMINDER_ONLY}
+            if key not in CONFIG_ANCHOR_NON_JUDGMENT}
     return records.H("wf-config-anchor-v1", kept)
 
 
@@ -2091,6 +2092,49 @@ def tdd_scope(plan, check=None):
     applicability = ((plan or {}).get("tdd_applicability")
                      or (check or {}).get("tdd_applicability") or "code")
     return bool((plan or {}).get("tdd")) and applicability == "code", applicability
+
+
+def tdd_red_candidate(task, plan=None):
+    """机制已知道的红证据候选：返回"当前验证定义下"最近一条历史失败运行的 id。
+
+    红/绿引用的取值本来就是 `verification_id`，所以骨架不需要 AI 手填。但只按 id +
+    `failed` 选会踩一个坑：重规划可以保留 id 换命令，旧定义下的失败运行与本次新定义
+    的通过运行配不成对（`tdd_evidence_problem` 按 `verification_digest` 核这一点），
+    预填它等于让 AI 白跑一轮 Check。这里按**当前 plan 的验证定义摘要**筛候选；
+    哪条失败真正复现了目标行为，仍由 AI 判断。
+
+    找不到候选时返回 None，由骨架留 TODO 并给"先跑红"的出口。
+    """
+    from . import fingerprint
+
+    plan = plan or ((task or {}).get("plan") or {})
+    current = {}
+    for item in plan.get("verifications") or []:
+        if isinstance(item, dict) and item.get("id"):
+            current[str(item["id"])] = fingerprint.verification_digest(item)
+    history = [entry for entry in (task or {}).get("check_history") or [] if isinstance(entry, dict)]
+    if (task or {}).get("check"):
+        history.append(task["check"])
+    runs = [command for entry in history for command in entry.get("commands") or []
+            if isinstance(command, dict)]
+    runs.extend(verification_run_commands(task))
+    failed = []
+    for command in runs:
+        if command.get("status") != "failed" or command.get("exit_code") is None:
+            continue
+        vid = str(command.get("verification_id") or "")
+        if vid not in current:
+            continue
+        digest = str(command.get("verification_digest") or "")
+        # 缺摘要（升级前旧记录）或与当前定义不符：不能证明它属于当前定义，不作为候选。
+        if not digest or digest != current[vid]:
+            continue
+        stamp = str(command.get("ended_at") or command.get("started_at") or command.get("at") or "")
+        failed.append((stamp, vid))
+    if not failed:
+        return None
+    failed.sort()
+    return failed[-1][1]
 
 
 def tdd_evidence_problem(evidence, commands, history_commands=None):

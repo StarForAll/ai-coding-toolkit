@@ -262,12 +262,13 @@ fail_code, fail_verdict, fail_facts, fail_record = review_case("real-fail", fail
 _fail_reviews = fail_record.get("reviews") or {}
 if fail_verdict != "fail":
     print("3h facts:", json.dumps(fail_facts, ensure_ascii=False)[:500])
-rec("3h 有效审查 fail 落判定且历史可重建", "WF_REVIEW_FAILED + verdict=fail + attempts.outcome=fail",
-    f"{fail_code}/{fail_verdict}/"
-    f"{[a.get('outcome') for a in (_fail_reviews.get('attempts') or [])]}",
+_fail_rounds = [item.get("verdict") for item in (_fail_reviews.get("rounds") or [])
+                if isinstance(item, dict)]
+rec("3h 有效审查 fail 落判定且历史可重建", "WF_REVIEW_FAILED + verdict=fail + rounds 含 fail",
+    f"{fail_code}/{fail_verdict}/{_fail_rounds}",
     fail_code == "WF_REVIEW_FAILED" and fail_verdict == "fail"
     and ((_fail_reviews.get("result") or {}).get("verdict")) == "fail"
-    and any(a.get("outcome") == "fail" for a in (_fail_reviews.get("attempts") or [])))
+    and "fail" in _fail_rounds)
 
 # 两个槽位同名同 CLI：机制只能看到"同一份证据"，不再据此拒绝判定（人数靠人自觉），
 # 但必须如实给出 duplicate_reporter 提示——人该知道这轮其实只有一位审查者。

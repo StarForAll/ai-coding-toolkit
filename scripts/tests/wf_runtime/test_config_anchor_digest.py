@@ -1,8 +1,9 @@
-"""提醒口径配置不进检查锚点（2026-12-07）。
+"""不参与判定的配置不进检查锚点（2026-12-07 / 2026-12-10）。
 
-`debug_repeat_threshold` / `spec_verify_days` 只影响提醒与到期提示，不参与任何 Check
-判定。D2（整份配置纳入锚点）保留，但这两项按其自身的"提醒口径"定位排除：修正提醒配置
-不该让别的任务重跑 Check。其余键（含新增键）仍逐键参与，避免白名单漏失效。
+`debug_repeat_threshold` / `spec_verify_days`（提醒口径）与 `spec_output_codepoints`
+（spec 读取/输出预算）只影响提示与一次显示多少正文，不参与任何 Check 判定。D2（整份配置
+纳入锚点）保留，但这三项按其"不改变门禁结论"的定位排除：别人调大输出预算不该让本任务
+重跑 Check。其余键（含新增键）仍逐键参与，避免白名单漏失效。
 
 区分力：把排除清单去掉，`test_reminder_keys_do_not_change_the_digest` 即红。
 """
@@ -38,6 +39,13 @@ class ConfigAnchorDigestTest(unittest.TestCase):
         before = check.config_anchor_digest(self.root)
         self._write({"schema_version": 1, "debug_repeat_threshold": 5,
                      "spec_verify_days": 30, "verification_timeout_seconds": 600})
+        self.assertEqual(check.config_anchor_digest(self.root), before)
+
+    def test_spec_budget_does_not_change_the_digest(self):
+        """读取预算只影响一次显示多少正文；调大它不该让无关任务的 Check 失效。"""
+        self._write({"schema_version": 1, "spec_output_codepoints": 12000})
+        before = check.config_anchor_digest(self.root)
+        self._write({"schema_version": 1, "spec_output_codepoints": 40000})
         self.assertEqual(check.config_anchor_digest(self.root), before)
 
     def test_other_keys_still_change_the_digest(self):

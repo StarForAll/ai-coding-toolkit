@@ -202,3 +202,28 @@ class VerificationInputCommitGapTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArchiveDraftSummaryUnattributedTest(unittest.TestCase):
+    """2026-12-10：面外新增路径必须跟到人签摘要，别让"工作树跑绿"冒充"已交付"。"""
+
+    def _summary(self, facts):
+        task = {"check": {"id": "c1", "result": "pass"}, "plan": {}, "knowledge": {},
+                "reviews": {}}
+        return "\n".join(tasks_mod.archive_draft_summary(task, facts))
+
+    def test_out_of_scope_new_paths_are_visible_and_not_delivered(self):
+        text = self._summary({
+            "draft": [{"choice": "commit", "subject": ["src/fix.py"]}],
+            "unattributed_new": ["tests/test_regression.py"],
+        })
+        self.assertIn("面外新增、不会随本次提交: 1 条", text)
+        self.assertIn("tests/test_regression.py", text)
+
+    def test_unattributed_paths_inside_commit_keep_the_warning(self):
+        text = self._summary({
+            "draft": [{"choice": "commit", "subject": ["src/fix.py", "tests/test_regression.py"]}],
+            "unattributed_new": ["tests/test_regression.py"],
+        })
+        self.assertIn("未确认属本任务的路径也在提交里", text)
+        self.assertNotIn("面外新增、不会随本次提交", text)

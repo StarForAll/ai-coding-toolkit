@@ -163,10 +163,15 @@ finally:
     if os.path.exists(wfdrive.temp("r76_holding")):
         os.remove(wfdrive.temp("r76_holding"))
 
-mark = wf_lock.holder_mark(F) or {}
-state = wf_lock.proc_state(mark.get("pid"))[0] if mark.get("pid") else "no-holder-mark"
-rec("3b 探测与运行时同一事实源", "state∈{gone,no-holder-mark}", f"{state} {sorted(mark)}",
-    state in ("gone", "no-holder-mark"))
+lock_path = os.path.join(F, ".wf-lock")
+holder_pid = None
+if os.path.exists(lock_path):
+    for line in open(lock_path, encoding="utf-8").read().splitlines():
+        if line.startswith("holder ") and "pid=" in line:
+            holder_pid = line.split("pid=", 1)[1].split()[0]
+alive = bool(holder_pid) and os.path.exists(f"/proc/{holder_pid}")
+rec("3b 持锁者进程已消失", "pid 不再存在", f"pid={holder_pid} alive={alive}",
+    holder_pid is None or not alive)
 
 json.dump(results, open(wfdrive.temp("r76_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))
