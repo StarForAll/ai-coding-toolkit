@@ -59,8 +59,7 @@ def attribution(ctx, task):
     if output:
         attributed, adjudicated, external = classify_commits(output, task_id, task)
     return {"base": base, "attributed": attributed, "adjudicated": adjudicated,
-            "external": external, "available": output is not None,
-            "unattributed_paths": [] if output else []}
+            "external": external, "available": output is not None}
 
 
 def classify_commits(raw, task_id, task=None):  # noqa: D401 — 说明见 docstring

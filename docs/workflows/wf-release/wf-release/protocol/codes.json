@@ -8,6 +8,7 @@
     "WF_ACTION_PENDING": {
       "exit": "原会话续做未结案动作，或走受控恢复",
       "prohibited_repairs": "不另生成重复对象；不重放业务副作用",
+      "retired": "2026-12-11 收敛：未结案动作统一报 WF_ACTION_INCOMPLETE；当前入口不再产生此码，旧输出按原语义读取",
       "tier": "blocked"
     },
     "WF_APPROVAL_MISSING": {

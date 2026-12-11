@@ -186,18 +186,19 @@ def review_cli(value):
 
 
 def participant_cli(ctx, as_value=None):
-    """审查参与者 CLI（设计稿 §6.5 C6）：只认 `--as` 自报署名。
+    """审查参与者标识（设计稿 §6.5）：只认 `--as` 自报署名。
 
     2026-12-10：信封身份退役后不再有 host_id 回退——审查者身份本来就只能自报
     （机制无法区分"同一次会话"与"同一 CLI 的独立会话"），`--as` 必填比一条读不到的
-    回退更诚实。
+    回退更诚实。标识默认填本会话 CLI 名；同一 CLI 的第二个独立会话用区分标识
+    （如 `codex-b`）即可，仍是同一 CLI，不是冒充另一个审查者。
     """
     token = review_cli(as_value)
     if token:
         return token
     raise ReviewError("WF_IDENTITY_UNRESOLVED", {
-        "reason": "reviewer CLI not declared",
-        "exits": ["用 --as <cli> 声明本次审查的 CLI（如 --as pi）"],
+        "reason": "reviewer identity not declared",
+        "exits": ["用 --as <评审者标识> 声明本次审查（默认填本会话 CLI 名，如 --as pi）"],
     })
 
 
@@ -1350,6 +1351,39 @@ def merge_main_findings(payload, previous):
     return merged if changed else payload
 
 
+MINIMAL_ADOPTION_VALUES = ("all", "none")
+
+
+def _minimal_adoption(slots, adopt, problems):
+    """把最小复核的一句 `adopt` 展开成逐报告采信（未声明 = 不采信）。
+
+    `adopt` 取值：`all`（全采信）、`none`（不采信）、槽位数组（列出的采信）。
+    未写或空串按 `none` 记，并在 notes 里写明来源；未知槽位/非法取值进 `problems`。
+    """
+    known = set(slots)
+    if adopt in (None, ""):
+        return [{"slot": slot, "reliance": "none",
+                 "notes": "minimal main review: adopt not declared（未声明的报告不贡献覆盖）"}
+                for slot in slots]
+    if adopt in MINIMAL_ADOPTION_VALUES:
+        reliance = "primary" if adopt == "all" else "none"
+        return [{"slot": slot, "reliance": reliance,
+                 "notes": f"minimal main review: adopt={adopt}"} for slot in slots]
+    if isinstance(adopt, list):
+        chosen = {str(item) for item in adopt}
+        unknown = sorted(chosen - known)
+        if unknown:
+            problems.append({"reason": "minimal main review adopt cites slots not imported",
+                             "unknown": unknown, "slots": sorted(known)})
+        return [{"slot": slot,
+                 "reliance": "primary" if slot in chosen else "none",
+                 "notes": f"minimal main review: adopt={sorted(chosen)}"} for slot in slots]
+    problems.append({"reason": "minimal main review adopt must be all / none / [slots]",
+                     "adopt": adopt, "slots": sorted(known), "tier": "form"})
+    return [{"slot": slot, "reliance": "none", "notes": "minimal main review: adopt invalid"}
+            for slot in slots]
+
+
 def validate_main_review(payload, *, task_id, round_no, imported, findings, open_blocking,
                          axis_reports, by, file_digest=None,
                          assertion_ids=None, changed_rules=None, discovery=False, task=None,
@@ -1376,8 +1410,10 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
                                            "basis": "minimal main review: axis not declared",
                                            "sources": [], "finding_refs": []}
                                     for axis in REVIEW_AXES})
-        payload.setdefault("report_review", [{"slot": slot, "reliance": "primary",
-                                              "notes": "minimal main review"} for slot in slots])
+        # 采信是主会话的语义判断，机制只执行它声明的结果：最小复核用一句 `adopt`
+        # （`all` / `none` / 槽位数组）。未声明 = 不采信（报告轴不贡献覆盖），
+        # 走缺口通道；显式 `report_review` 仍优先（要逐报告写理由时用它）。
+        payload.setdefault("report_review", _minimal_adoption(slots, payload.get("adopt"), problems))
         payload.setdefault("finding_review", [
             {"finding_id": item.get("finding_id") or item.get("id"),
              "slot": item.get("slot"), "check": item.get("check", "verified"),
@@ -1721,6 +1757,9 @@ def main_review_draft(ctx, task, round_no, path, minimal=True):
             # 骨架不给出这一格就等于让人/AI 从报错里反推（2026-12-08 盲审 P1）。
             "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
                      for axis in REVIEW_AXES},
+            # 采信是语义判断：填 all / none / [槽位]（一句话）；空 = 不采信，
+            # 报告轴不贡献覆盖（见 report_axes 里各报告的实际声明）。
+            "adopt": "",
             "verdict": "",
             # blocking 必须逐条核实；suggestion 留在报告里，机制不据此判。
             "findings": [{"finding_id": item.get("id"), "slot": item.get("slot"),
@@ -2091,7 +2130,8 @@ def status_of_round(ctx, task, round_no=None):
     single_reviewer = None
     if reviewers and len(reviewers) < 2:
         single_reviewer = {"accepted": False,
-                           "note": "单 reviewer：建议另开一个不同的 agent/CLI 再看一遍；"
+                           "note": "单 reviewer：建议另开一个独立 reviewer 会话再看一遍"
+                                   "（同一 CLI 新会话即可）；"
                                    "判定不要求人签接受（2026-12-08 人裁）"}
     # 独立性提示与"还差哪几份报告"共用同一实现（与 decide/launch_facts 同源）。
     advisory_facts = review_independence_advisory(reviewers, implementation,
@@ -3230,8 +3270,8 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     # 2026-11-07：不再输出长命令串；reviewer 侧只需声明任务与轮次（技能自己取其余事实）
     # 每个槽位给一句可粘贴的调用文本；**带上各自的 `--as`**，否则两个会话用同一个署名会撞
     # "this agent already has a report for the round"（2026-12-08 盲审）。
-    _as_hint = ("用 `--as <你的 CLI 名>`（就是你这个会话的真实 CLI 名，"
-                "**不要换名冒充另一个审查者**）")
+    _as_hint = ("用 `--as <评审者标识>`：默认填本会话的真实 CLI 名；同一 CLI 的第二个独立会话"
+                "用区分标识（如 `codex-b`）即可，它仍是同一 CLI，不算冒充另一个审查者；同轮同名只能有一份报告")
     if slots:
         commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时{_as_hint}，"
                     f"槽位 {(_slot or {}).get('slot') if isinstance(_slot, dict) else _slot}）"
@@ -3260,8 +3300,8 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                                  action_id=task["action"]["id"], action_state=task["action"]["state"]),
         # 使用要求写在发起结果里（不是门禁）：人数与"是否真的换了另一个 agent/CLI"
         # 靠人自觉，机制只核报告有效性（review-flow「适用范围」）。
-        next_=("由人**另开一个与实施不同的 agent/CLI 会话**调用上述 skill 文本"
-               "（同一 CLI 的独立会话也算另一次审查，由你判断）；报告写入各自暂存目录；"
+        next_=("由人**另开一个独立 reviewer 会话**调用上述 skill 文本"
+               "（同一 CLI 的新会话即可；换不同 agent/CLI 更好，但不是前置）；报告写入各自暂存目录；"
                "报告没到齐时也可按已导入的报告 review-decide"),
         facts={
             "round": round_no,
@@ -3937,7 +3977,8 @@ def _failing_run_summaries(ctx, task, limit=10):
 def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
     """reviewer 侧入口（2026-11-07）：只给 task id（+ 轮次），其余由本命令提供。
 
-    - 身份：`--as` 自报 CLI 名（`pi`/`zcode`/`codex`…），**不做平台校验**；旧信封
+    - 身份：`--as` 自报评审者标识（默认 CLI 名，如 `pi`/`zcode`/`codex`；同一 CLI 的第二个
+      独立会话用区分标识如 `codex-b`），**不做平台校验**；旧信封
       `host_id` 只作兼容回退。审查 CLI 不必是项目的已安装平台，它只是报告署名人；写权限仍在主会话。
     - 占位：同一 agent 同一轮只允许一次审查调用；已有占位/已完成即拒绝（人可 `--reset` 清）。
     - 材料：把 diff/PRD/Check 记录物化到 `round-N/materials/`，reviewer 不再自己算。
@@ -4213,7 +4254,8 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
                            "exits": ["报告已完成，下一步 review-import",
                                      "报告缺 materials 块（此前版本写的）时，把 materials_check.identity "
                                      "按 `{'materials': {'identity': …}}` 补进协议块再导入",
-                                     "换一个审查 agent（须与实施 CLI 及其它审查 CLI 不同）"]})
+                                     "同一轮要第二份报告就换一个评审者标识（`--as` 不同，如 codex-b；"
+                                     "同一 CLI 的新会话即可，不必换 CLI），或先导入这份再按新锚点开新一轮"]})
     records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor, minimal=minimal,
                                                  launch=launch,
                                                  materials_identity=materials_check["identity"]))
@@ -4971,7 +5013,8 @@ def review_independence_advisory(reviewers, implementation, *, imported_count):
     实施 CLI 也是发起时的自报声明。把自报值当判决，会挡住合法场景（同一 CLI 的独立
     会话就是另一次审查），所以这里只产出**事实 + 使用指引**：
 
-    - `single_reviewer`：本轮只有一位审查者（建议换一个不同的 agent/CLI 再看一遍）；
+    - `single_reviewer`：本轮只有一位审查者（建议另开一个独立 reviewer 会话再看一遍；
+      同一 CLI 新会话即可，不是拒绝理由）；
     - `implementer_overlap`：审查署名与实施 CLI 相同（可能是自审自证，也可能是同 CLI 的
       独立会话——由人判断；机制不据此拒绝判定）；
     - `duplicate_reporter`：多份报告同名（同名即同一份证据，不构成另一份审查）。
@@ -4982,14 +5025,16 @@ def review_independence_advisory(reviewers, implementation, *, imported_count):
     advisory = []
     if len(reviewers) < 2:
         advisory.append({"kind": "single_reviewer", "reviewer_clis": list(reviewers),
-                         "guidance": "建议换一个与实施不同的 agent/CLI 再看一遍"
-                                     "（review-flow「适用范围」）；不阻断判定，也不要求人签接受"})
+                         "guidance": "建议另开一个独立 reviewer 会话再看一遍"
+                                     "（同一 CLI 新会话即可；review-flow「适用范围」）；"
+                                     "不是拒绝理由，不阻断判定，也不要求人签接受"})
     overlap = sorted(set(reviewers) & set(implementation or ()))
     if overlap:
         advisory.append({"kind": "implementer_overlap", "reviewer_clis": overlap,
                          "implementation": sorted(implementation or ()),
                          "guidance": "审查署名与实施 CLI 相同：机制无法区分'同一份工作的自审'与"
-                                     "'同一 CLI 的独立会话'，请自行确认；确属自审就换人或改走 "
+                                     "'同一 CLI 的独立会话'，请自行确认；要更强独立性就换一位 reviewer，"
+                                     "同一 CLI 的独立会话本就是合法审查，仅在审查 CLI 全部起不来时才走 "
                                      "`review-decide --unavailable`"})
     reporter_count = int(imported_count or 0)
     if reviewers and len(reviewers) < reporter_count:
@@ -6182,9 +6227,12 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                         "covered_by": covered_by,
                         "covered": coverage["covered"], "uncovered": coverage["uncovered"],
                         "sources": coverage["sources"],
-                        "next": ("两条出口：① 主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据）"
+                        "report_reliance": coverage["report_reliance"],
+                        "next": ("两条出口：① 主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据；"
+                                 "报告确实可用时在最小复核写 `adopt: all` 或列出采信槽位后重跑）"
                                  "② 人确认接受该覆盖缺口后带 --gap-acceptance 重跑 review-decide"),
-                        "exits": ["主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据）",
+                        "exits": ["主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据；"
+                                  "报告确实可用时写 `adopt: all` 或列出采信槽位）",
                                   "人确认接受该覆盖缺口：写接受文件 {by, at, quote, source, round, axes}"
                                   "（axes 等于本轮未覆盖集合）后用 --gap-acceptance 重跑 review-decide；"
                                   "这次接受同时就是收工残留痕，不另开文件"],

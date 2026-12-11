@@ -559,10 +559,6 @@ def _position_for(record, scope):
     )
 
 
-def _owner_ref(holder):
-    return writer_mod.owner_ref(holder.get("kind"), holder.get("id"), holder.get("scope"))
-
-
 def cmd_version(ctx, args):
     _check_layout(ctx.root)
     manifest = ctx.manifest()
@@ -1145,43 +1141,6 @@ def cmd_enable(ctx, args):
     return ok(warnings=_warnings, facts=facts, next_=_next)
 
 
-def _runtime_current_task(ctx, kind, target):
-    if kind == "task":
-        return target
-    from . import runs as runs_mod
-
-    run = runs_mod.load_run(ctx.root, target) or {}
-    return (run.get("cursor") or {}).get("task_id")
-
-
-def _inherited_wip(ctx, kind, target):
-    """绑定提示返回的保留 WIP；只读事实，不参与判定。"""
-    if kind != "task":
-        return None
-    from . import tasks as tasks_mod
-
-    task = tasks_mod.load_task(ctx.root, target)
-    if not isinstance(task, dict):
-        return None
-    retained = tasks_mod.wip_paths(task)
-    registered = bool(retained)
-    if not retained:
-        from . import scope as scope_mod
-
-        try:
-            classified = scope_mod.classify_candidates(ctx.root, task, receipts=())
-            dirty = set(scope_mod.uncommitted_paths(ctx.root))
-            retained = sorted(set(classified["buckets"]["e"]) & dirty)
-        except Exception:  # noqa: BLE001
-            retained = []
-    if not retained:
-        return None
-    return {"task": target, "paths": retained, "registered": registered,
-            "wip": (task.get("handoff") or {}).get("wip")}
-
-
-
-
 def _eligible_task_bind(ctx, task):
     """只读资格投影（ready 使用）：在途实例成员不得按独立任务接续。"""
     from . import runs as runs_mod
@@ -1680,7 +1639,7 @@ def _irreversible_projection(root, task, draft_grant_paths=None):
             if _items:
                 payload["review_advisory"] = {
                     "items": _items,
-                    "note": "本轮审查的独立性提示：是否换个不同的 agent/CLI 再审一遍由人把握",
+                    "note": "本轮审查的独立性提示：是否另开独立 reviewer 会话再核一遍由人把握（同一 CLI 新会话即可）",
                 }
     except Exception:   # noqa: BLE001 — 投影失败不阻断预览
         pass
@@ -2736,7 +2695,8 @@ COMMAND_HELP = {
                        "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次（缺省取**最新轮**；旧轮已被新轮取代时不能取材料/建骨架——报告判不了）",
                                 "--reset": "清掉本 agent 本轮的占位/报告",
                                 "--full": "可选：生成旧五轴骨架（只读兼容旧报告；默认是最小报告）",
-                                "--as": "本次审查的 CLI（必填；没有宿主身份回退）"},
+                                "--as": "评审者标识（必填；没有宿主身份回退）：决定报告文件名 review-<as>.md；"
+                                        "同一 CLI 的第二个独立会话用不同标识（如 codex-b）即可，不必换 CLI、也不必谎称另一个 CLI"},
                        "inputs": {"report": {"header": "最小报告用默认骨架：首行 `<!-- wf-review-agent:v1 status=in-progress|done -->`、"
                                              "次行 `<!-- wf-review-report:v1 -->`，随后一个 JSON 块（protocol=wf-review-min-v1）",
                                              "findings": "最小报告条目只需 id/severity/statement/evidence；旧协议报告的 axes/basis/location/assertion_ref 仍可读（blocking 的 assertion_ref 是旧要求）",
@@ -2827,8 +2787,8 @@ COMMAND_HELP = {
 
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次：缺省取**最新轮**（它必须未判定）；已判定/被取代的旧轮不能判定，"
                                                               "查看用 review-status --round，补复核/登记须显式给 --round",
-                               "--main-review": "主会话复核（产生 verdict 时必填；最小形态一句话：采信哪些报告/每条 blocking 处置/verdict/未覆盖轴；旧五轴文件仍可读）",
-                               "--main-review-draft": "按本轮已导入报告生成本轮**最小复核**待填骨架（`wf-main-min-v1`：task/round/verdict/findings[blocking]，"
+                               "--main-review": "主会话复核（产生 verdict 时必填；最小形态一句话：`adopt`（all/none/槽位）表示采信哪些报告、每条 blocking 处置、verdict、未覆盖轴；旧五轴文件仍可读）",
+                               "--main-review-draft": "按本轮已导入报告生成本轮**最小复核**待填骨架（`wf-main-min-v1`：task/round/adopt/verdict/findings[blocking]，"
                                                       "填完即用；必填一个输出路径）",
                                "--main-review-draft-full": "同上但生成**全量形态**骨架（五轴 + 逐报告 reliance + 逐 finding），只在需要写全量复核时用",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
@@ -2842,8 +2802,11 @@ COMMAND_HELP = {
                                "--strict-form": "可选：恢复严格表单校验；默认只把非核心形制问题降为 warning",
                                "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
                       "inputs": {"--main-review": {
-                                     "protocol": "可选：写 `wf-main-min-v1` 即最小复核（只需 task/round/verdict/findings 四项；"
+                                     "protocol": "可选：写 `wf-main-min-v1` 即最小复核（task/round/adopt/verdict/findings；"
                                                  "findings 逐条 {finding_id, slot, check: verified|disputed|unable, basis}，只覆盖 blocking）",
+                                     "adopt": "最小复核的采信表达：`all`（全采信）/ `none` / 槽位数组（只采信列出的）。"
+                                              "不写 = 不采信（报告轴不贡献覆盖，未声明轴走缺口通道）；"
+                                              "要逐报告写理由时改用 report_review",
                                      "task": "任务 id（与 --task 一致）",
                                      "round": "轮次（与 --round 或唯一未决轮一致）",
                                      "axes": "五轴 {range,acceptance,contract,regression,testability}；每轴 "
@@ -4119,25 +4082,6 @@ def validate_usage(command, rest):
                           "多值旗标用逗号/分号/换行分隔（如 `--files a,b`），不要用空格分隔"]})
 
 
-def _default_task_id(ctx):
-    """已绑定会话的默认任务：任务绑定取对象 id；实例绑定取游标所指任务。"""
-    try:
-        binding = session_mod.load_binding(ctx.root, ctx.key())
-    except Exception:  # noqa: BLE001 — 无身份/未启用时不给默认，后续入口按原错误报
-        return None
-    obj = (binding or {}).get("object") or {}
-    if obj.get("kind") == "task":
-        return obj.get("id")
-    if obj.get("kind") == "run":
-        from . import runs as runs_mod
-        try:
-            run = runs_mod.load_run(ctx.root, obj.get("id"))
-        except Exception:  # noqa: BLE001
-            return None
-        return ((run or {}).get("cursor") or {}).get("task_id")
-    return None
-
-
 def _can_default_task(command, argv):
     """兼容断言：显式对象后不再注入默认对象（测试锁此行为；不是门禁）。
 
@@ -4497,13 +4441,17 @@ def main(argv=None):
     except CliError as exc:
         payload = _attach_error_target(ctx, argv, exc.result())
     except records.RecordInvalid as exc:
-        # carries_id（load_task 的目录名/id 错配）给结构化出口；其余 RecordInvalid
-        # 原因（duplicate/unreadable 等）不扩权，保持纯 reason（2026-11-21）。
+        # carries_id（load_task 的目录名/id 错配）给结构化出口（actual_id + task_dir +
+        # 可执行 exit）；其余 RecordInvalid 原因（duplicate/unreadable 等）不扩权，保持纯 reason。
         carries_id = getattr(exc, "carries_id", None)
         facts = {"reason": str(exc)}
         if carries_id:
             facts["actual_id"] = carries_id
-            facts["exits"] = [f"改用记录 id {carries_id} 重试（传入的可能是目录名）"]
+            facts["task_dir"] = getattr(exc, "task_dir", None)
+            facts["exits"] = [
+                f"改用记录 id {carries_id} 重试（传入的可能是目录名）",
+                "目录名只用于定位；不要把它写进 --task",
+            ]
         payload = _attach_error_target(
             ctx, argv, codes.result("WF_RECORD_INVALID", facts=facts))
     except lock.LockBusy as exc:

@@ -173,11 +173,13 @@ def load_task(root, task_id):
     task = records.load_json(os.path.join(path, "task.json"))
     if isinstance(task, dict) and task.get("id") not in (None, task_id):
         # carries_id：目录名被当 task id 传入时的结构化出口（2026-11-21）——cli 兜底
-        # 分支据此给 "改用记录 id <X>" 提示；其余 RecordInvalid 原因不携带该属性。
+        # 分支据此给 "改用记录 id <X>" 提示；task_dir 只给目录 basename，便于调用方
+        # 对照而不用二次扫描。其余 RecordInvalid 原因不携带这两个属性。
         error = records.RecordInvalid(
             f"task record {os.path.basename(path)} carries id {task.get('id')!r}, expected {task_id!r}"
         )
         error.carries_id = task.get("id")
+        error.task_dir = os.path.basename(path)
         raise error
     return task
 
@@ -1417,21 +1419,6 @@ def maintenance_disposition_probe(root):
         return False
 
     return probe
-
-
-def archive_unpersisted(root, task):
-    """归档未收口：动作仍在途，或记录组没真正进入历史（2026-12-05 复核）。
-
-    归档会先写 `status=archived` 并结案动作，再做记录组提交；提交失败（hook 拒绝等）
-    时记录看起来"已结束"，只有 Git 可达性查证能证明它没落库。
-    """
-    if not isinstance(task, dict):
-        return False
-    if task.get("status") != "archived":
-        return False
-    if (actions.pending(task) or {}).get("kind") == "task.archive":
-        return True
-    return not archive_persisted(root, task).get("persisted")
 
 
 def task_receipts(root):
@@ -2722,8 +2709,8 @@ def cmd_task_new(ctx, args):
             # 同一显式键上的另一请求：它自己的意图由它自己的请求摘要决定是否续做。
             _clear_create_intent(ctx, key, None)
         if kind == "ordinary":
-            # 自举前置在**创建时**就核：否则批准后开工才被拦，会话已绑定不可开工对象，
-            # "先建 initialize 任务"的出口在本会话不可执行（回归：创建时未拦会让批准后无法开工）。
+            # 自举前置在**创建时**就核：否则批准后开工才被拦，已建成的对象不可开工，
+            # "先建 initialize 任务"的出口还得先放弃对象（回归：创建时未拦会让批准后无法开工）。
             prerequisite = bootstrap_prerequisite(ctx.root)
             if prerequisite:
                 raise TaskError("WF_CAPABILITY_UNAVAILABLE", prerequisite,
@@ -3185,7 +3172,7 @@ def _approval_warnings(complexity, confirmed_source, tdd, tdd_source, review_env
         # 审查环境只是使用指引的载体（2026-12-08 人裁：人数与"是否同一 agent/CLI"靠人自觉，
         # 不是完成条件）；声明会随 plan 保存，缺失不阻断。
         warnings.append("复杂任务未在决定的 plan.review_environment 声明审查 CLI："
-                        "批准前可先想好用一个与实施不同的 agent/CLI 再审一遍"
+                        "批准前可先想好用一个独立 reviewer 会话再审一遍（同一 CLI 新会话即可）"
                         "（建议写上可用的审查 CLI；声明只作指引，缺失不阻断）")
     return warnings or None
 
@@ -4792,7 +4779,7 @@ def bootstrap_prerequisite(root):
     """普通任务开工前的自举前置（唯一实现）：项目配置与活基线必须已存在。
 
     `task-new` 与 `task-start` 共用同一判据：**首次偏离发生在创建时**——若只在开工时才拦，
-    会话已绑定这个不可开工的任务，而"先建 initialize 任务"的出口要求先放弃对象并换会话，
+    对象已建成却不可开工，而"先建 initialize 任务"的出口要求先放弃对象，
     对一个尚未开工的责任来说是不可执行的指引（新项目第一个普通任务的失败形态）。
     """
     config_record, config_problems = config.load_project_config(root, allow_missing=True)
@@ -7125,6 +7112,42 @@ def cmd_task_retrospect(ctx, args):
 
 
 
+def _commit_identity_matches(stored, full):
+    """归属记录里的提交号与待归属提交是否同一提交。
+
+    新记录的写侧已归一为全长（六轮复核 b.7）；升级前的存量记录可能仍是短号，
+    只做精确相等会让同一条提交在查重时漏掉旧归属，于是被第二个任务再归属一次。
+    这里按"短号是全长前缀"接受存量值（≥7 位，与 Git 短号最短长度一致），
+    不做写侧改写——读侧兼容，写侧仍只记全长。
+    """
+    value = str(stored or "").strip().lower()
+    if not value:
+        return False
+    if value == full:
+        return True
+    return len(value) >= 7 and full.startswith(value)
+
+
+def attribution_owner(root, commit, exclude_task_id=None):
+    """该提交当前已归属的任务（活动区 + 归档区，唯一性契约见设计稿 §4.2）。
+
+    归属只认任务记录的 `attribution.decisions`：带 `wf-task` trailer 的提交由 trailer 本身
+    指明归属，不走本函数。返回 `{task, dir}`（dir 只给目录 basename）或 None。
+    """
+    full = str(commit or "").strip().lower()
+    for path, record in iter_tasks(root):
+        identifier = record.get("id")
+        if not identifier or identifier == exclude_task_id:
+            continue
+        if not isinstance(record.get("attribution"), dict):
+            # 结构异常的其他任务记录不阻断本次归属：它由所属对象的诊断入口报告。
+            continue
+        if any(_commit_identity_matches(stored, full)
+               for stored in scope.attribution_commits(root, record)):
+            return {"task": identifier, "dir": os.path.basename(path)}
+    return None
+
+
 def cmd_task_attribute(ctx, args):
     from . import lock, scope as scope_mod
 
@@ -7172,6 +7195,16 @@ def cmd_task_attribute(ctx, args):
         trailer = scope_mod.commit_trailer_task(message)
         if trailer and trailer != task_id:
             raise TaskError("WF_SEMANTIC_DECISION", {"conflict": {"trailer": trailer, "requested": task_id}})
+        owner = attribution_owner(ctx.root, commit, exclude_task_id=task_id)
+        if owner:
+            # 设计稿 §4.2：一个提交至多归属一个任务。归属是跨任务事实，不能靠"再记一次"并存。
+            raise TaskError("WF_SEMANTIC_DECISION", {
+                "reason": "commit already attributed to another task",
+                "commit": commit, "owner_task": owner["task"], "owner_dir": owner["dir"],
+                "exits": [
+                    "先由人确认这个提交的唯一归属；对现有归属任务做受控修正（repair 预览）后再重试",
+                    "不要用两次 task-attribute 让同一提交进入两个任务的交付面",
+                ]})
         attribution = task.setdefault("attribution", {"decisions": [], "inherited": []})
         attribution.setdefault("decisions", []).append({
             "commit": commit, "decision": "attributed",
