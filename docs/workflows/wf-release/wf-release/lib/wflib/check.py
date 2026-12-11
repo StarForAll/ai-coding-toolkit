@@ -54,6 +54,10 @@ def content_paths(ctx, task, classified=None):
     reuse = (task.get("execution") or {}).get("reuse")
     if isinstance(reuse, dict):
         paths.update(str(item) for item in reuse.get("paths") or [] if str(item).strip())
+    # 其他受控任务或未归属外部提交到本批准触碰面的路径：不进本任务提交面，但它是
+    # 本次验收实际可观察的内容——必须进内容指纹/锚点，否则之后同路径再变，旧 Check
+    # 仍会被消费（2026-12-11 复核）。
+    paths.update(tasks_mod.external_content_paths(ctx, task))
     return sorted(paths)
 
 
@@ -305,7 +309,7 @@ def verification_inputs_commit_state(ctx, task):
     return {
         "inputs": inputs,
         "uncommitted": picked,
-        "not_committed": tasks_mod.uncovered_commit_paths(picked, granted),
+        "not_committed": tasks_mod.uncovered_commit_paths(picked, granted, root=ctx.root),
         "missing": missing,
     }
 
@@ -1363,17 +1367,8 @@ def commit_time(root, commit):
 
 
 def commit_diff_digest(root, commit):
-    """提交补丁的摘要；与 `wf help task-check` 写给 AI 的命令是同一实现。
-
-    只覆盖补丁本身（`--format=` 去掉提交头），不随颜色/外部 diff 驱动变化。
-    """
-    proc = subprocess.run(
-        ["git", "-C", str(root), "show", "--format=", "--no-color", "--patch",
-         "--no-ext-diff", "--no-textconv", "--root", str(commit)],
-        capture_output=True)
-    if proc.returncode != 0:
-        return None
-    return "sha256:" + records.sha256_hex(proc.stdout)
+    """提交补丁的摘要；唯一实现在 `scope.commit_diff_digest`（外部提交 facts 也用它）。"""
+    return scope.commit_diff_digest(root, commit)
 
 
 def _head_contains(root, commit, head):
@@ -1659,8 +1654,9 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
             and _decision_binds(decision, str(item.get("id")), object_ids)
             and decisions_mod.accepts("acceptance_conclusion", decision.get("choice"))
             and (item_digest is None or decision.get("content_digest") == item_digest)
-            # 2026-12-01（第三轮盲审 P2）：直接验收结论同属人签封闭清单（空 verification_ids
-            # 的验收只接受人的决定）——非人来源不采信，与 manual 项/外部核对同口径。
+            # 2026-12-01（第三轮盲审 P2）：直接验收默认由人签（空 verification_ids 的验收
+            # 只接受人的决定）；下方 `ai_matches` 是 2026-12-11 已有的窄例外——
+            # 仅当该验收项显式声明 `observation_allowed: true` 且 AI 给出可核观察时采纳。
             and str(decision.get("source") or "").strip().lower().startswith("human")
         ]
         ai_matches = [] if (ambiguous or matches) else [
@@ -2377,30 +2373,36 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         scope_facts = dict(scope_facts,
                            ignored_foreign=list(buckets["c"]),
                            ignored_foreign_note="开工前已存在、与当前任务无关，默认忽略；需要处置时由人明确要求")
-    pending_external = []
+    external_checked = []
+    external_unreviewed = []
     ai_evidence_problems = []
     for item in external_findings or []:
         if not _external_touches_task(ctx.root, item, task):
             continue
         checked, problems = _external_checked(item, decisions, task, ctx=ctx)
         if checked:
+            external_checked.append(item)
             continue
-        pending_external.append(item)
+        external_unreviewed.append(item)
         ai_evidence_problems.extend(problems)
-    if pending_external:
-        extra_facts = {}
-        exits = ["逐条核对影响并给出『已核对无影响』：人签（source=human:<来源>）或 AI 附"
-                 " `diff_digest` + 提交之后、当前内容上通过的针对性验证（`evidence_refs: [\"v:<id>\"]`）；"
-                 "两者都带当前 `plan_version`——replan 后旧结论不沿用",
-                 "确认属本任务且已提交的改动用 task-attribute --commit <sha> 裁决归属",
-                 "影响验收则回 Plan，影响检查则重检"]
+    if external_unreviewed or external_checked:
+        # 外部提交的影响判断是 AI 的语义判断：机制只给提交/路径/主题/补丁摘要事实，
+        # 不再要求每个提交单独的人签/AI 证据文件。人签或 AI 证据若给出，仍作为
+        # `external_checked` 的留痕消费；归属变更用 task-attribute，影响验收回 Plan，
+        # 影响既有检查按内容指纹重检。
+        scope_facts = dict(
+            scope_facts,
+            external_checked=external_checked,
+            external_unreviewed=external_unreviewed,
+            # 兼容旧 facts 名：值从“阻断项”变为“待 AI 在 Check 判断的事实”。
+            external_pending_unchecked=external_unreviewed,
+            external_unreviewed_note=(
+                "触及批准触碰面的未归属提交：用 facts 里的 paths/subject/diff_digest "
+                "在 standard/regression 轴判断影响；无影响即继续。归属变更用 "
+                "`task-attribute --commit <sha>`，影响验收回 Plan，影响既有检查重检；"
+                "人签/AI 证据只作留痕，不是逐提交前置"))
         if ai_evidence_problems:
-            extra_facts["ai_evidence_problems"] = ai_evidence_problems
-            exits.insert(0, "已给出的 AI 结论证据不足（见 ai_evidence_problems）：补齐 diff 摘要/"
-                          "提交后的通过验证，或改由人签")
-        raise CheckError("WF_SEMANTIC_DECISION",
-                         dict(scope_facts, external_pending_unchecked=pending_external,
-                              **extra_facts, exits=exits))
+            scope_facts["external_decision_problems"] = ai_evidence_problems
     if buckets.get("d"):
         # 归属语义存疑：交人裁决，不当通过（机制稿 §3.5 d 档）。
         # 争抢判定由 `scope.classify_candidates` 单次给出（它自己调 `cross_task_conflicts`），
@@ -2549,6 +2551,33 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                             "由人确认后走 `baseline-apply` 重建基线（基线变更会要求重检）"]))
     if governance_violations:
         raise CheckError("WF_SCOPE_UNRESOLVED", dict(scope_facts, governance=governance_violations))
+    # 批准时文件可能尚不存在，宽 glob 只给 `prefix-unexcluded` 提示（不误升轻量）；
+    # 实施后 Check 看到实际交付已命中治理面，就必须按复杂任务走审查——
+    # 否则轻量任务可以在实施阶段"先斩后奏"改治理面（charter T4）。
+    if str(task.get("kind")) not in ("initialize", "bootstrap"):
+        governance_actual, _governance_state = scope.governance_witnessed(
+            buckets.get("e") or [], ctx.root)
+        # `.wf/` 控制/知识面有自己的门禁（baseline-apply、spec-update、Check 锚点），
+        # 不在这里重复要求复杂审查；业务治理面（构建配置、对外接口、策略文件等）才升复杂。
+        governance_actual = [item for item in governance_actual
+                             if not str(item.get("path") or "").startswith(".wf/")]
+        # 开工前就已脏、且内容未变的治理面路径不是本任务的改动：只作 preexisting 事实，
+        # 不因它把轻量任务误升复杂；内容变了（快照摘要不符）仍按实际治理面改动处理。
+        _snapshot = task.get("entry_snapshot") if isinstance(task.get("entry_snapshot"), dict) else {}
+        _pre_paths = set(_snapshot.get("preexisting_uncommitted") or [])
+        _pre_digests = _snapshot.get("preexisting_digests") or {}
+        governance_actual = [
+            item for item in governance_actual
+            if not (str(item.get("path") or "") in _pre_paths
+                    and _pre_digests.get(str(item.get("path") or ""))
+                    == scope.working_state(ctx.root, str(item.get("path") or "")))]
+        if governance_actual and str((task.get("plan") or {}).get("complexity")) != "complex":
+            raise CheckError("WF_SEMANTIC_DECISION", dict(
+                scope_facts, governance_actual=governance_actual,
+                reason="actual delivery changes the governance surface under a non-complex plan",
+                exits=["回 Plan `task-replan` 重批为 complex：说明实际治理面改动，"
+                       "按复杂任务要求审查后再 Check",
+                       "若该路径不应属治理面：由人先修正基线治理面（baseline-apply）后重检"]))
 
     # 基线/配置是项目级承诺：普通任务直接编辑它们会绕过 baseline-apply 的人审提案
     # （2026-11-30 盲审 1）。要求本任务有 baseline_apply 记录，且本任务实际交付了这两条路径。

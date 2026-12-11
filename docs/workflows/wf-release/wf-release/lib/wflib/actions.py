@@ -69,7 +69,7 @@ def new_action(
         "base_revision": int(base_revision),
         "head_before": head_before,
         "inputs_digest": inputs_digest(inputs),
-        # 意图本体也要留：恢复时（如 identity/project_id）需要取值而不只是校验摘要
+        # 意图本体也要留：恢复时需要取值而不只是校验摘要
         "inputs": dict(inputs or {}),
         "targets": targets or [],
         # `steps` 的唯一形状：`{"id","state"}` 列表（写入流程与入口都在这一步之后按 id 标状态）。

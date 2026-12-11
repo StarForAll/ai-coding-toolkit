@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 
 WILDCARD_CHARS = ("*", "?", "[")
@@ -112,25 +113,35 @@ def _match(psegs, nsegs) -> bool:
     return _match(psegs[1:], nsegs[1:])
 
 
-def match_repo(root, pattern: str, path: str, known=()) -> bool:
-    """批准触碰面匹配：条目本身是**真实路径**时按字面，否则按 glob。
+def match_declared(root, pattern: str, item: str, *, candidates=()) -> bool:
+    """声明路径的**字面优先**匹配（唯一实现）。
 
-    `touch_paths` 支持 glob，但真实文件名本身可能含 `[`（动态路由）。若只加
-    “相等也算”再退回 glob，`app/items/[id]/page.tsx` 仍会命中 `app/items/i/page.tsx`，
-    把并行会话的改动算进本任务（2026-12-10 复核）。因此：条目存在（或是当前候选
-    路径之一，覆盖删除路径）时只按相等匹配；否则才交给 glob。
+    - 声明等于实际条目：真；
+    - 声明本身是真实路径（存在，或属于调用方给的当前候选集合）：只按相等匹配；
+    - 否则按既有 glob 语义。
+
+    真实文件名可能含 `[`（动态路由）。若不这样判，`app/items/[id]/page.tsx` 会被当字符类
+    命中 `app/items/i/page.tsx`，把并行会话的改动算进本任务（2026-12-10 复核）。
     """
-    pattern, path = str(pattern), str(path)
-    if pattern == path:
+    pattern, item = str(pattern), str(item)
+    if pattern == item:
         return True
-    if pattern in known:
-        return False
     try:
-        if os.path.lexists(os.path.join(str(root), pattern)):
+        if pattern in candidates or os.path.lexists(os.path.join(str(root), pattern)):
             return False
     except (OSError, TypeError, ValueError):
         pass
-    return match_path(pattern, path)
+    return match_path(pattern, item)
+
+
+def match_repo(root, pattern: str, path: str, known=()) -> bool:
+    """批准触碰面匹配：历史命名，转发 `match_declared`（同一判定一处实现）。"""
+    return match_declared(root, pattern, path, candidates=known)
+
+
+def git_literal(path: str) -> str:
+    """Git pathspec：把实际路径按字面处理（`[id]`/`*`/`?` 不被当通配）。"""
+    return ":(literal)" + str(path)
 
 
 def subsumes(p: str, g: str) -> bool:
@@ -252,6 +263,15 @@ def boundary_violation(root, rel: str):
 
 def real_root(root) -> str:
     return os.path.realpath(str(root))
+
+
+def project_key(root) -> str:
+    """项目根哈希：审查暂存目录等的稳定分组键（不再有项目谱系 `project_id`）。
+
+    同一根得到同一键；不同工作树得到不同键。只作本机临时目录分组，不入项目记录。
+    """
+    digest = hashlib.sha256(real_root(root).encode("utf-8")).hexdigest()
+    return digest[:16]
 
 
 def safe_write_target(root, rel: str) -> str:

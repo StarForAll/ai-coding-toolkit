@@ -2,8 +2,8 @@
 """repair.py — 独立受控修复入口（实现稿 §3.3、§4.5.1；机制稿 §5.4）。
 
 单文件、仅标准库、**不导入 wflib**：坏运行时下仍可达。
-预览 → 终端短指纹 → 同锁重核 → 受控应用 → 回执。支持写权复位、维护组处置（--dispose）、
-按人指定来源恢复记录（--restore/--from）与重建 project_id（--rebuild-project-id）。
+预览 → 终端短指纹 → 同锁重核 → 受控应用 → 回执。支持写权复位、维护组处置（--dispose）
+与按人指定来源恢复记录（--restore/--from）。
 """
 
 from __future__ import annotations
@@ -606,44 +606,6 @@ def restore_apply(root, preview):
               {"path": relative, "backup": backup, "ledger": problem}, False)
 
 
-def rebuild_project_id_preview(root, new_id=None):
-    config_path = os.path.join(root, ".wf/project-config.json")
-    raw = read_json(config_path)
-    config = raw if isinstance(raw, dict) and "__invalid__" not in raw else {}
-    old_id = config.get("project_id")
-    new_id = new_id or uuid.uuid4().hex
-    return {
-        "operation": "repair-rebuild-project-id", "target_root": os.path.abspath(root),
-        "config": config_path, "config_digest": file_digest(config_path),
-        "old_project_id": old_id, "new_project_id": new_id,
-        "intended_after": "写入新 project_id（执行器确认记录已于 2026-12-05 退役，无需失效处理）",
-        "writer_state": (read_json(os.path.join(root, ".wf/writer.json")) or {}).get("state")
-        if isinstance(read_json(os.path.join(root, ".wf/writer.json")), dict) else None,
-    }, None
-
-
-def rebuild_project_id_apply(root, preview):
-    config_path = preview["config"]
-    raw = read_json(config_path)
-    config = raw if isinstance(raw, dict) and "__invalid__" not in raw else {}
-    if not config:
-        skeleton = read_json(os.path.join(root, ".wf/templates/project-config.skeleton.json"))
-        config = skeleton if isinstance(skeleton, dict) else {"schema_version": 1}
-    backup_dir = os.path.join(root, ".wf/.runtime/repair-backups", now_str().replace(":", "-"))
-    os.makedirs(backup_dir, exist_ok=True)
-    if os.path.exists(config_path):
-        with open(config_path, "rb") as src, open(os.path.join(backup_dir, "project-config.json"), "wb") as dst:
-            dst.write(src.read())
-    config["project_id"] = preview["new_project_id"]
-    write_json(config_path, config)
-    problem = _append_ledger(root, f"repair-project-id-{secrets.token_hex(6)}",
-                             [{"path": ".wf/project-config.json",
-                               "before": preview["config_digest"],
-                               "after": file_digest(config_path)}])
-    return ok("OK  WF_OK\n已重建 project_id",
-              {"project_id": preview["new_project_id"], "ledger": problem}, False)
-
-
 def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_fn):
     base = {key: value for key, value in preview.items() if not key.startswith("__")}
     token = PreviewToken()
@@ -689,8 +651,6 @@ def main(argv=None):
     parser.add_argument("--dispose", default=None, help="维护组处置计划（预览 → 短指纹 → 回写）")
     parser.add_argument("--restore", default=None, help="按人指定来源恢复一条项目记录（相对路径）")
     parser.add_argument("--from", dest="source", default=None, help="--restore 的来源文件")
-    parser.add_argument("--rebuild-project-id", action="store_true",
-                        help="重建 project_id 并失效旧解释器确认记录")
     parser.add_argument("--token-parity-check", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -717,15 +677,6 @@ def main(argv=None):
         preview["__fresh__"] = lambda: restore_preview(root, args.restore, args.source)[0]
         return _repair_token_flow(root, preview, args.apply, args.nonce, args.json,
                                   "记录恢复", restore_apply)
-
-    if args.rebuild_project_id:
-        preview, error = rebuild_project_id_preview(root)
-        if error is not None:
-            return error
-        _new_id = preview["new_project_id"]
-        preview["__fresh__"] = lambda: rebuild_project_id_preview(root, new_id=_new_id)[0]
-        return _repair_token_flow(root, preview, args.apply, args.nonce, args.json,
-                                  "项目标识重建", rebuild_project_id_apply)
 
     preview = build_preview(root, "repair")
     token = PreviewToken()

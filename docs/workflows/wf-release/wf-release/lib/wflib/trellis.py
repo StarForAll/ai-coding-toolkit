@@ -75,6 +75,10 @@ HOOK_BASENAMES = (
 # 配置串里只认 Trellis 专属 hook 名；`session-start.*` 是通用名，仅内容命中才算。
 TRELLIS_HOOK_MARKERS = tuple(name for name in HOOK_BASENAMES
                              if not name.startswith("session-start"))
+# 轻量检测的宿主配置文件（只读、有界）：来自共享 strip 清单里的 JSON 宿主配置。
+# `.codex/config.toml` 不定义 hook，仍只作盘点线索（与深度扫描同口径）。
+HOST_CONFIG_FILES = tuple(sorted(path for path in SHARED_STRIP_FILES
+                                 if path.endswith(".json")))
 
 # 只认 Trellis 工件标记，不认裸 `trellis`：`trellis-library/` 是项目资产名，
 # 迁移后的 wf spec 合法引用它，不能被当成过时内容。
@@ -248,6 +252,46 @@ def _dedupe(items):
     return unique
 
 
+def _detect_host_surface(root, artifacts, clues):
+    """轻量宿主面：已知配置文件的 hook 条目 + 已知 hook 文件名（有界，不遍历平台树）。
+
+    只把**可加载的 hook/plugin 引用**算作仍在运行的 Trellis；历史注释、文档提及、
+    解析不了的配置只进 clues。文件名本身是通用名（`session-start.*`），因此必须看内容。
+    """
+    for relative in HOST_CONFIG_FILES:
+        absolute = join(root, relative)
+        if not os.path.isfile(absolute):
+            continue
+        try:
+            with open(absolute, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            text = _text(absolute)
+            if text and _mentions_trellis_text(text):
+                _add(clues, relative, "host-config", "unparsed")
+            continue
+        if not isinstance(data, dict):
+            continue
+        hits = []
+        for key in JSON_SCAN_KEYS:
+            if key in data:
+                hits.extend(_json_trellis_hits(data[key], key))
+        if hits:
+            _add(artifacts, relative, "host-config", hits[:10])
+    for platform in PLATFORM_ROOTS:
+        hooks_dir = join(root, f"{platform}/hooks")
+        if not os.path.isdir(hooks_dir):
+            continue
+        for name in HOOK_BASENAMES:
+            absolute = os.path.join(hooks_dir, name)
+            if not os.path.isfile(absolute):
+                continue
+            text = _text(absolute)
+            if text and _mentions_trellis_text(text):
+                _add(artifacts, os.path.relpath(absolute, str(root)).replace(os.sep, "/"),
+                     "platform", "hook")
+
+
 def _detect_base(root, artifacts, clues):
     """轻量检查：不遍历平台目录，日常命令只跑这一层。"""
     if os.path.exists(join(root, ".trellis")):
@@ -270,6 +314,9 @@ def _detect_base(root, artifacts, clues):
             # 共享宿主文档里的历史说明/旧命令示例：进盘点线索；是否仍在生效
             # 由迁移当次的 AI/人判断，不由日常门禁按字样猜。
             _add(clues, relative, "doc-mention")
+    # 2026-12-11：`.trellis/` 被删但宿主 hook 仍在加载时必须继续阻断：
+    # 轻量面覆盖已知宿主配置的 hook 条目与已知 hook 文件内容。
+    _detect_host_surface(root, artifacts, clues)
 
 
 def _detect_deep(root, artifacts, clues):

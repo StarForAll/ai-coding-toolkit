@@ -22,7 +22,6 @@ TASK_STEP_SPECS = (
     ("task.review-passed", "repeatable", "complex", "before_archive"),
     ("task.knowledge-disposed", "once", "all", "before_archive"),
     ("task.retrospective-done", "once", "retrospective", "before_archive"),
-    ("task.changes-persisted", "repeatable", "all", "before_archive"),
     # 2026-12-05：抽样机制已删除（sampling 命令与提示不再产生），本步骤表只保留归档义务。
     ("task.archived", "once", "all", "after_archive"),
 )
@@ -31,7 +30,6 @@ RULE_CLASS_STEPS = (
     "task.check-passed",
     "task.tdd-verified",
     "task.review-passed",
-    "task.changes-persisted",
 )
 
 # 机制稿 §11.3 状态动作的固定名称（scope=control）
@@ -408,11 +406,6 @@ def compute_P(ctx, task, step_id, *, check=None, rule_version=None):
     if step_id == "task.retrospective-done":
         trig = retrospective_triggers(ctx.root, task)
         return {"triggers": sorted(trig, key=lambda item: (item["kind"], str(item["ref"])))}
-    if step_id == "task.changes-persisted":
-        return {
-            "content_digest": check_mod.object_content_digest(ctx, task),
-            "paths": sorted(check_mod.object_paths(ctx, task), key=lambda value: value.encode("utf-8")),
-        }
     if step_id == "task.archived":
         return {"archive_action_id": (task.get("action") or {}).get("id")}
     raise KeyError(step_id)
@@ -552,12 +545,11 @@ def review_binding(ctx, task, *, result=None):
     `binding` = （`result.check_id == check.id` ∨ `result.anchor.check_anchor == check.check_anchor`）
                  ∧ 结论至少引用一份已导入报告
                  ∧ 引用报告 `result_digest == recorded == 文件当前摘要`
-                 ∧ 结论所在轮的 `implementation_cli` == 最新 launch 的 `implementation_cli`
+                 ∧ 结论属于**最新已发起轮**（没有更新的未决轮）
 
+    实施 CLI 只作 advisory：换 CLI 不再单独使旧结论失效（2026-12-11）。
     不含 `verdict == "pass"`：verdict 是独立事实（判 fail 的结论也可能仍绑定当前 Check）。
     """
-    from . import review as review_mod
-
     reviews = task.get("reviews") or {}
     result = result if result is not None else (reviews.get("result") or {})
     check = task.get("check") or {}
@@ -616,22 +608,17 @@ def review_binding(ctx, task, *, result=None):
         return _judgment(False, "WF_REVIEW_INVALID", {
             "reason": "review result cites reports that cannot be read",
             "unreadable": unreadable}, "unreadable", binding=False, unreadable=unreadable)
-    # ⑥ 新增：结论所在轮的实施 CLI 必须等于**最新** launch 的实施 CLI。
-    # 把「已发起过新 launch 时旧 pass 仍可归档」堵在门禁上；换宿主但未 launch 看不到（§5 已披露）。
-    # 这条**不是**"人数/异种"门禁（那类判断已退出机制，见 `review_independence_advisory`）：
-    # 它只防"实施者换人后旧结论冒充新事实"——实施 CLI 是结论的输入之一，换了就要重新声明。
+    # ⑥ 结论必须属于最新已发起轮：发起过新一轮但尚未判定时，旧 pass 不能冒充当前事实。
+    # 实施 CLI 变化不再单独使结论失效（2026-12-11）：它只进 `review_independence_advisory`。
     launches = [item for item in reviews.get("launches") or [] if isinstance(item, dict)]
     conclusion_round = int(result.get("round") or 0)
-    conclusion_launch = next((item for item in launches if int(item.get("round") or 0) == conclusion_round), None)
-    latest_launch = max(launches, key=lambda item: int(item.get("round") or 0), default=None)
-    conclusion_cli = review_mod.review_cli((conclusion_launch or {}).get("implementation_cli"))
-    latest_cli = review_mod.review_cli((latest_launch or {}).get("implementation_cli"))
-    if conclusion_cli and latest_cli and conclusion_cli != latest_cli:
+    launched_rounds = [int(item.get("round") or 0) for item in launches]
+    latest_round = int(reviews.get("last_round") or 0) or max(launched_rounds, default=0)
+    # 旧记录可能完全没有轮次台账：没有可比的“最新轮”时不据此拒绝（只读兼容）。
+    if latest_round and conclusion_round != latest_round:
         return _judgment(False, "WF_REVIEW_INVALID", {
-            "reason": "review result was produced under a different implementation CLI",
-            "round": conclusion_round, "implementation_cli": conclusion_cli,
-            "latest_round": int((latest_launch or {}).get("round") or 0),
-            "latest_implementation_cli": latest_cli}, "implementation_cli_changed", binding=False)
+            "reason": "review result belongs to a superseded round",
+            "round": conclusion_round, "latest_round": latest_round}, "stale_round", binding=False)
     return _judgment(True, None, {}, None, binding=True)
 
 
@@ -787,8 +774,6 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         if not retrospective.get("conclusion"):
             return False, "WF_SEMANTIC_DECISION", {"reason": "retrospective conclusion missing"}
         return True, None, {}
-    if step_id == "task.changes-persisted":
-        return tasks_mod.changes_persisted_fact(ctx, task)
     if step_id == "task.archived":
         if task.get("status") != "archived":
             # 2026-12-04 盲审（r50 P3）：未归档不是“持久化失败”——它只是还没发生。

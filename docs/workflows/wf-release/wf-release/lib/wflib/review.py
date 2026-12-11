@@ -68,9 +68,7 @@ class ReviewError(Exception):
 
 
 def staging_root(ctx, task_id):
-    project_config, _problems = config.load_project_config(ctx.root, allow_missing=True)
-    project_id = (project_config or {}).get("project_id") or "unknown-project"
-    return os.path.join(tempfile.gettempdir(), "wf-review", str(project_id), task_id)
+    return os.path.join(tempfile.gettempdir(), "wf-review", paths_mod.project_key(ctx.root), task_id)
 
 
 def slot_dir(ctx, task_id, round_no, slot):
@@ -123,6 +121,9 @@ def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_ide
         payload = {"protocol": MINIMAL_PROTOCOL, "task-id": task_id,
                    "round": int(round_no),
                    "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
+                   # 读取边界是报告的最低自述：默认只读材料包；排除面取本轮 launch 口径。
+                   "read-scope": ["materials"],
+                   "excluded-scope": exclusions,
                    # 空结论 = 未覆盖：要主张某轴已覆盖就把结论填成 pass/fail（并给依据）。
                    "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
                             for axis in REVIEW_AXES},
@@ -406,9 +407,46 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
 
     if payload.get("protocol") == MINIMAL_PROTOCOL:
         problems = []
-        for field in ("task-id", "round", "check-anchor", "verdict", "findings"):
+        for field in ("task-id", "round", "check-anchor", "read-scope", "excluded-scope",
+                      "verdict", "findings"):
             if field not in payload:
                 problems.append({"reason": f"minimal report missing {field}", "field": field})
+        # 最小报告也必须有读取自述（2026-12-11）：两字段必填、路径仓库相对、
+        # 读取面不得与本轮排除面交叠；旧最小报告按缺字段拒绝并给重出出口。
+        for field in ("read-scope", "excluded-scope"):
+            value = payload.get(field)
+            if field in payload and (not isinstance(value, list) or not value):
+                problems.append({"reason": f"minimal report requires a non-empty {field} array",
+                                 "field": field,
+                                 "exits": ["用当前 `review-context` 重新生成骨架后重写报告"]})
+        reads = [str(item) for item in payload.get("read-scope") or [] if str(item).strip()]
+        bad_paths = []
+        for read in reads:
+            if read == "materials" or read.startswith("materials/"):
+                continue
+            normalized = read.replace("\\", "/")
+            if (normalized.startswith(("/", "~"))
+                    or (len(normalized) > 1 and normalized[1] == ":")
+                    or ".." in normalized.split("/")):
+                bad_paths.append(read)
+        if bad_paths:
+            problems.append({"reason": "report read-scope must use project-relative paths",
+                             "paths": bad_paths,
+                             "exits": ["改成仓库相对路径", "项目外/绝对路径不在可读面内；停止并回报"]})
+        gaps = exclusion_gaps(payload)
+        if gaps:
+            problems.append({"reason": "excluded-scope does not cover sensitive surfaces",
+                             "missing": gaps})
+        problems.extend(read_scope_problems(
+            payload, allowed_prd=str(((launch or {}).get("readable_scope") or {}).get("prd") or "").strip()
+            or None))
+        overlaps = read_scope_launch_problems(reads, launch)
+        if overlaps:
+            problems.append({"reason": "report read-scope intersects the launch exclusions",
+                             "overlaps": overlaps,
+                             "exits": ["把该路径从 read-scope 移除（若确实未读）",
+                                       "或说明为何需要范围外材料并停止，不自行扩大读取面"]})
+        problems.extend(readable_scope_problems(reads, launch))
         if payload.get("verdict") not in ("pass", "fail", "unavailable"):
             problems.append({"reason": "minimal report verdict invalid", "verdict": payload.get("verdict")})
         findings = payload.get("findings")
@@ -608,24 +646,9 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
         allowed_prd = str(((launch or {}).get("readable_scope") or {}).get("prd") or "").strip()
         add("read-scope-excluded", read_scope_problems(payload, allowed_prd=allowed_prd))
     if launch is not None:
-        from . import paths as paths_mod
-
         reads = [normalize_scope_path(item) for item in payload.get("read-scope") or []
                  if str(item).strip()]
-        exclusions = mandatory_exclusions(launch.get("exclusions"))
-        overlaps = []
-        prd_path = normalize_scope_path(
-            ((launch or {}).get("readable_scope") or {}).get("prd") or "")
-        for read in reads:
-            if read == "materials" or read.startswith("materials/"):
-                continue
-            if prd_path and read == prd_path:
-                continue
-            for excluded in exclusions:
-                reason = pattern_overlap(read, excluded)
-                if reason:
-                    overlaps.append({"read": read, "excluded": excluded, "overlap": reason})
-                    break
+        overlaps = read_scope_launch_problems(reads, launch)
         if overlaps:
             add("read-scope-launch", [{
                 "reason": "report read-scope intersects the launch exclusions",
@@ -633,42 +656,7 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
                 "exits": ["把该路径从 read-scope 移除（若确实未读）",
                           "或说明为何需要范围外材料并停止，不自行扩大读取面"],
             }])
-        readable = (launch.get("readable_scope")
-                    if isinstance(launch.get("readable_scope"), dict) else {})
-        if "readable_scope" in launch:
-            business = [normalize_scope_path(item) for item in
-                        (readable.get("business_code") or readable.get("paths") or [])
-                        if str(item).strip()]
-            spec = [normalize_scope_path(item) for item in readable.get("spec") or []
-                    if str(item).strip()]
-            prd = normalize_scope_path(readable.get("prd") or "")
-            artifacts = [normalize_scope_path(item) for item in
-                         (readable.get("artifacts") or []) if str(item).strip()]
-            outside = []
-            for read in reads:
-                if read == "materials" or read.startswith("materials/"):
-                    continue
-                if prd and read == prd:
-                    continue
-                if any(paths_mod.subsumes(read, pattern) for pattern in spec):
-                    continue
-                if any(read == item for item in artifacts):
-                    continue
-                if read in (".wf", ".git") or read.startswith((".wf/", ".git/")):
-                    # 运行态/控制面不是业务代码；spec 已在上一条显式放行。
-                    outside.append(read)
-                    continue
-                if any(paths_mod.subsumes(read, pattern) for pattern in business):
-                    continue
-                outside.append(read)
-            if outside:
-                add("read-scope-readable", [{
-                    "reason": "report read-scope is outside the launch readable_scope",
-                    "paths": outside,
-                    "readable_scope": {"business_code": business, "spec": spec, "prd": prd},
-                    "exits": ["把读取面收回到 launch 声明的业务代码/spec/PRD",
-                              "只读材料包时写 materials；需要范围外材料时停止并回报"],
-                }])
+        add("read-scope-readable", readable_scope_problems(reads, launch))
 
     axes_value = payload.get("axes")
     if isinstance(axes_value, dict):
@@ -2964,12 +2952,9 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                           {"reason": "implementation CLI conflicts with launch request",
                            "declared": declared, "request": legacy})
     impl, impl_source = resolve_implementation_cli(task, declared, legacy)
-    if not impl:
-        raise ReviewError("WF_REVIEW_INVALID",
-                          {"reason": "implementation CLI must be declared",
-                           "requested": legacy,
-                           "exits": ["用 --implementation-cli <cli> 声明本次实施所用 CLI 后重发 launch"]})
-    implementation = [impl]
+    # 2026-12-11：实施 CLI 可选。它只进独立性 advisory（同 CLI 可能自审），
+    # 不再是发起轮次/判定结论的硬资格；没有声明时本轮记录 null，不编造来源。
+    implementation = [impl] if impl else []
     # 2026-12-10 收敛：**不再声明审查份数**。报告的文件名 `review-<agent>.md` 就是身份，
     # 来几份就按几份判定（独立性只作 advisory）；`reviewers` 旧字段接受但忽略。
     # 显式 `slots` 只作旧请求的只读兼容（旧记录里的槽位身份继续有效）。
@@ -3305,7 +3290,8 @@ def _git_capture(root, args):
 
 def _path_status(root, path):
     text, problem = _git_capture(root, ["status", "--porcelain=v1", "-z",
-                                       "--untracked-files=all", "--", path])
+                                       "--untracked-files=all", "--",
+                                       paths_mod.git_literal(path)])
     if problem:
         return None, problem
     for entry in text.split("\0"):
@@ -3347,7 +3333,8 @@ def materialize_delivery(root, paths, *, base=None):
                                                "/dev/null", path])
         else:
             kind = "deleted" if not exists else "modified"
-            text, problem = _git_capture(root, ["diff", "--no-color", diff_base, "--", path])
+            text, problem = _git_capture(root, ["diff", "--no-color", diff_base, "--",
+                                               paths_mod.git_literal(path)])
         if problem:
             problems.append({"path": path, "reason": problem})
             chunks.append(f"{MATERIAL_MISSING} {path}: {problem}")
@@ -4784,6 +4771,74 @@ def read_scope_problems(payload, allowed_prd=None):
     return problems
 
 
+def read_scope_launch_problems(reads, launch):
+    """声明读取面与本轮 launch 排除面的交叠（最小/完整报告共用）。"""
+    if not isinstance(launch, dict):
+        return []
+    from . import paths as paths_mod
+
+    exclusions = mandatory_exclusions(launch.get("exclusions"))
+    prd_path = normalize_scope_path(
+        ((launch.get("readable_scope") or {}).get("prd") or ""))
+    overlaps = []
+    for read in reads or []:
+        read = normalize_scope_path(read)
+        if read == "materials" or read.startswith("materials/"):
+            continue
+        if prd_path and read == prd_path:
+            continue
+        for excluded in exclusions:
+            reason = pattern_overlap(read, excluded)
+            if reason:
+                overlaps.append({"read": read, "excluded": excluded, "overlap": reason})
+                break
+    return overlaps
+
+
+def readable_scope_problems(reads, launch):
+    """声明读取面是否落在 launch 的 readable_scope 内（最小/完整报告共用）。"""
+    if not isinstance(launch, dict) or "readable_scope" not in launch:
+        return []
+    from . import paths as paths_mod
+
+    readable = launch.get("readable_scope") if isinstance(launch.get("readable_scope"), dict) else {}
+    business = [normalize_scope_path(item) for item in
+                (readable.get("business_code") or readable.get("paths") or [])
+                if str(item).strip()]
+    spec = [normalize_scope_path(item) for item in readable.get("spec") or []
+            if str(item).strip()]
+    prd = normalize_scope_path(readable.get("prd") or "")
+    artifacts = [normalize_scope_path(item) for item in
+                 (readable.get("artifacts") or []) if str(item).strip()]
+    outside = []
+    for raw in reads or []:
+        read = normalize_scope_path(raw)
+        if read == "materials" or read.startswith("materials/"):
+            continue
+        if prd and read == prd:
+            continue
+        if any(paths_mod.subsumes(read, pattern) for pattern in spec):
+            continue
+        if any(read == item for item in artifacts):
+            continue
+        if read in (".wf", ".git") or read.startswith((".wf/", ".git/")):
+            # 运行态/控制面不是业务代码；spec 已在上一条显式放行。
+            outside.append(read)
+            continue
+        if any(paths_mod.subsumes(read, pattern) for pattern in business):
+            continue
+        outside.append(read)
+    if not outside:
+        return []
+    return [{
+        "reason": "report read-scope is outside the launch readable_scope",
+        "paths": outside,
+        "readable_scope": {"business_code": business, "spec": spec, "prd": prd},
+        "exits": ["把读取面收回到 launch 声明的业务代码/spec/PRD",
+                  "只读材料包时写 materials；需要范围外材料时停止并回报"],
+    }]
+
+
 def anchor_identity_problems(anchor, task=None):
     """`check-anchor` 的形状与 Check 身份（`check_id` + `check_anchor`）。
 
@@ -5801,12 +5856,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             # 审查者身份由**报告文件名**承载（同名即同一份证据）；实施 CLI 只读**本轮 launch
             # 记录**（C6）：判定时不从会话猜，避免声明漂移绕过「实施者不得自审」这个准入闸门。
             implementer = review_cli((launch or {}).get("implementation_cli"))
-            if not implementer:
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "implementation CLI not declared for this round",
-                    "round": round_no,
-                    "exits": ["用 review-launch --implementation-cli <cli> 重新发起本轮（报告可复用）"],
-                })
             # 已判轮的**证据集合固定**：判定之后又导入的报告不并入旧结论（复核只对当时
             # 已导入的报告成立）。集合取**该轮**判定时的记录（`rounds[].slots/image`），
             # 不读 `reviews.result`——后者只保存"最近一次判定"的轮，旧轮重入时会被新轮的
@@ -5849,7 +5898,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     "exits": review_input_exits(report_facts.get("blockers")),
                 })
             distinct = sorted(set(source_clis))
-            implementation = {implementer}   # 单值口径：只认本轮声明
+            implementation = {implementer} if implementer else set()   # 单值口径：只认本轮声明
             # 独立性只作提示（2026-12-08）；输入不成立（报告/锚点/范围）已在上面拒绝，
             # 因此这里不再有"人数/异种不合格"的拒绝分支。
             advisory = review_independence_advisory(distinct, implementation,

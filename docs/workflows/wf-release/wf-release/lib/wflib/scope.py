@@ -95,6 +95,20 @@ def commit_trailer_task(message):
     return None
 
 
+def commit_diff_digest(root, commit):
+    """提交补丁的摘要（`--format=` 去掉提交头；只覆盖补丁本身，不随颜色/外部 diff 驱动变化）。"""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "show", "--format=", "--no-color", "--patch",
+             "--no-ext-diff", "--no-textconv", "--root", str(commit)],
+            capture_output=True)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return "sha256:" + records.sha256_hex(proc.stdout)
+
+
 def commit_paths(root, sha):
     # `-z`：普通按行读取会把带引号/制表符/换行的路径转义，归属与外部变更都会漏核（第十八轮复审 N18-4）
     code, out = git(root, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--no-renames", sha)
@@ -227,7 +241,12 @@ def _git_ls_files(root):
 
 
 def governance_condition(root, touch_paths):
-    """条件①：witnessed / disjoint / prefix-unexcluded / governance-unavailable。"""
+    """条件①：witnessed / disjoint / prefix-unexcluded（hint）/ governance-unavailable。
+
+    `prefix-unexcluded` 只表示"前缀上没能证明不相交"，不证明触碰了治理面——它是
+    complexity **提示**，不自动把任务提成 complex（2026-12-11）；真正命中治理面
+    仍返回 `witnessed`（复杂）。
+    """
     block, problems = parse_governance(root)
     if block is None:
         return "unknown", {"fact": "governance-unavailable", "problems": problems}
@@ -244,7 +263,7 @@ def governance_condition(root, touch_paths):
     for governance_pattern in block["paths"]:
         for touch in touch_paths or []:
             if not paths_mod.provably_disjoint(governance_pattern, touch):
-                return "true", {"fact": "prefix-unexcluded", "governance": governance_pattern, "touch": touch}
+                return "hint", {"fact": "prefix-unexcluded", "governance": governance_pattern, "touch": touch}
     return "false", {"fact": "disjoint"}
 
 
@@ -442,6 +461,21 @@ def _entry_covers_governance(root, entry, actual, governance_pattern):
     if str(entry) == str(actual):
         return paths_mod.match_path(governance_pattern, actual)
     return paths_mod.subsumes(entry, governance_pattern)
+
+
+def governance_witnessed(actual_paths, root):
+    """实际交付路径里命中治理面的条目（只读事实；用于 Check 复核实际发生的治理面改动）。"""
+    block, problems = parse_governance(root)
+    if block is None:
+        return [], {"unavailable": True, "problems": problems}
+    known = [str(path) for path in (actual_paths or [])]
+    witnessed = []
+    for actual in known:
+        for governance_pattern in block["paths"]:
+            if paths_mod.match_repo(root, governance_pattern, actual, known=known):
+                witnessed.append({"path": actual, "governance": governance_pattern})
+                break
+    return witnessed, {"unavailable": False}
 
 
 def declaration_violations(actual_paths, touch_paths, root):
@@ -1277,8 +1311,12 @@ def _iter_task_records(root):
     return tasks_mod.iter_tasks(root)
 
 
-def external_changes(root, task):
-    """从任务基线到 HEAD 中触及批准触碰面却无本任务归属的提交。"""
+def external_changes(root, task, *, include_diff=True):
+    """从任务基线到 HEAD 中触及批准触碰面却无本任务归属的提交。
+
+    `include_diff=False` 供只需要路径的内容域调用：补丁摘要要逐提交跑 `git show`，
+    status/锚点重算不应为它付成本；Check facts 需要摘要时取默认 True。
+    """
     baseline = task.get("baseline_head")
     if not baseline:
         return {"baseline": None, "commits": []}, []
@@ -1301,12 +1339,17 @@ def external_changes(root, task):
                        for pattern in touch_paths)]
         if not relevant:
             continue
+        subject = (message or "").splitlines()[0][:200] if message else ""
+        detail = {"commit": sha, "paths": relevant, "task_trailer": owner,
+                  "subject": subject}
+        if include_diff:
+            detail["diff_digest"] = commit_diff_digest(root, sha)
         if owner:
             # 另一个受控 wf 任务的提交：属并行会话的正常推进，不是"外部提交"。
             # 只作事实（谁在相交路径上提交了什么），不要求本任务逐条取证/人签。
-            controlled.append({"commit": sha, "paths": relevant, "task_trailer": owner})
+            controlled.append(detail)
             continue
-        findings.append({"commit": sha, "paths": relevant, "task_trailer": None})
+        findings.append(dict(detail, task_trailer=None))
     return {"baseline": baseline, "commits": findings,
             "controlled": controlled}, findings
 

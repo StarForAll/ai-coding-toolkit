@@ -1075,7 +1075,7 @@ def validate(ctx, args):
                               next_="按 problems 逐条修正定义；不猜承载步骤，不用自由文本占位")
     return codes.result("WF_OK", object={"id": workflow_id},
                         position_=codes.position(scope="maintenance"),
-                        next_="静态校验通过：下一步 prepare 固定准备代次，再 run create",
+                        next_="静态校验通过：下一步 run create（人签确认版本/输入/适用性；准备记录可选）",
                         facts=dict(facts, ok=True))
 
 
@@ -1095,414 +1095,73 @@ def _prepare_action_done(action, ok):
     return action
 
 
-def prepare_scope_digest(scope_paths):
-    """准备范围的身份（唯一定义）：决定里的 `object_digest` 就是它。"""
-    return records.H("wf-prepare-scope-v1",
-                     {"paths": sorted(str(item) for item in scope_paths or [])})
-
-
-def _prepare_authorization(ctx, args, workflow_id, definition_rel):
-    """`definition prepare --authorization <决定>` 的核验（设计稿 §5.7）。
-
-    决定必须是人给出的（`_load_decision` 六键与 TODO 预检）、取值在 `prepare_definition` 域内，
-    并且 `scope_paths` **可证覆盖**本次定义路径；`object_digest` 必须等于按 `scope_paths`
-    重算的范围摘要（防止"答复后改范围"）。通过返回准备记录里的 authorization 对象。
-    """
-    from . import cli, decisions as decisions_mod
-
-    from . import cli as _cli_mod
-    path = _cli_mod.resolve_input_path(args.value("--authorization"))
-    if not path:
-        return None
-    decisions = cli._load_decision(path)
-    entry = None
-    for item in decisions:
-        if isinstance(item, dict) and decisions_mod.accepts("prepare_definition", item.get("choice")):
-            entry = item
-            break
-    if entry is None:
-        raise DefinitionError("WF_RECORD_INVALID", {
-            "reason": "authorization file has no choice=准备定义",
-            "choices": [item.get("choice") for item in decisions if isinstance(item, dict)],
-            "accepted": list(decisions_mod.domain("prepare_definition")),
-        })
-    raw = entry.get("scope_paths")
-    if not isinstance(raw, list) or not raw or any(not isinstance(item, str) for item in raw):
-        raise DefinitionError("WF_RECORD_INVALID", {
-            "reason": "authorization must list scope_paths (non-empty string array)",
-            "got": raw,
-            "exits": [f"用 --authorization-draft 取骨架（scope_paths 预填 {definition_rel}）后请人确认"]})
-    from . import paths as paths_mod
-
-    scope_paths = []
-    for item in raw:
-        try:
-            scope_paths.append(paths_mod.normalize(item))
-        except paths_mod.InvalidPath as exc:
-            raise DefinitionError("WF_PATH_INVALID",
-                                  {"reason": f"scope path is not a safe project-relative path: {exc}",
-                                   "path": item})
-    if definition_rel not in scope_paths:
-        raise DefinitionError("WF_RECORD_INVALID", {
-            "reason": "authorization scope does not cover this definition",
-            "scope_paths": scope_paths, "definition": definition_rel})
-    expected = prepare_scope_digest(scope_paths)
-    if entry.get("object_digest") != expected:
-        raise DefinitionError("WF_RECORD_INVALID", {
-            "reason": "authorization scope digest mismatch",
-            "recorded": entry.get("object_digest"), "expected": expected,
-            "exits": ["按当前 scope_paths 重出决定（--authorization-draft 预填该摘要）",
-                      "把 scope_paths 改回已确认的范围"]})
-    return {"source": "decision", "by": entry.get("source"), "at": entry.get("at"),
-            "subject": entry.get("subject"), "scope_paths": scope_paths,
-            "scope_digest": expected}
-
-
-def _resolve_preparation_authorization(authorization_entries, previous, workflow_id, definition_rel):
-    """准备授权**只来自人给出的决定**：同范围重跑复用既有授权，范围变化必须新签。
-
-    在取写权**之前**调用：缺授权是"请求不成立"，不该先占住写权再拒绝。
-    """
-    previous_authorization = (previous.get("authorization") or {})
-    if authorization_entries is not None:
-        return authorization_entries
-    if (previous_authorization.get("source") == "decision"
-            and definition_rel in (previous_authorization.get("scope_paths") or [])):
-        return previous_authorization
-    raise DefinitionError("WF_SEMANTIC_DECISION", {
-        "reason": "准备定义需要人先授予准备范围（--authorization <决定>）",
-        "definition": definition_rel,
-        "exits": ["由人出具 choice=准备定义 的决定（scope_paths 覆盖该定义路径）后重跑",
-                  f"拿不准结构先跑 `definition prepare --id {workflow_id} --authorization-draft`"],
-    })
-
-
-def _retention_drift(root, entries):
-    """关闭保留时核对：记录里的路径现在还是不是那个内容（变了就是"离开准备通道期间被改过"）。"""
-    import os as os_mod
-
-    drifted = []
-    for entry in entries or []:
-        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-            continue
-        absolute = os.path.join(str(root), entry["path"])
-        exists = os_mod.path.isfile(absolute)
-        digest = _file_digest(absolute) if exists else None
-        if not exists or digest != entry.get("content_digest"):
-            drifted.append({"path": entry["path"], "recorded": entry.get("content_digest"),
-                            "current": digest, "exists": exists})
-    return drifted
-
-
-def _file_digest(absolute):
-    with open(absolute, "rb") as handle:
-        return "sha256:" + records.sha256_hex(handle.read())
-
-
-def retained_preparation_wip(root):
-    """未关闭的**准备通道保留草稿**（消费点）：只把"仍占着工作区"的条目算作占用。
-
-    记录里的摘要不是装饰：仍属未提交的条目按摘要核，内容变了标 `stale`（要人重新出处置）；
-    已提交或已移走的条目算**已解除**（`cleared`），不再阻挡别的对象取写权——否则人把草稿
-    处理掉了，记录却还在挡路，等于逼人删准备记录。
-    """
-    import os as os_mod
-
-    from . import scope as scope_mod
-
-    directory = os.path.join(str(root), PREPARATIONS_REL)
-    if not os.path.isdir(directory):
-        return []
-    dirty = set(scope_mod.uncommitted_paths(root))
-    found = []
-    for name in sorted(os_mod.listdir(directory)):
-        if not name.endswith(".json"):
-            continue
-        record = records.load_json(os.path.join(directory, name), {}) or {}
-        entries = record.get("retained_wip") or []
-        if not isinstance(entries, list) or not entries:
-            continue
-        blocking, stale, cleared = [], [], []
-        for entry in entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                continue
-            absolute = os.path.join(str(root), entry["path"])
-            exists = os_mod.path.isfile(absolute)
-            digest = _file_digest(absolute) if exists else None
-            item = {"path": entry["path"], "recorded": entry.get("content_digest"),
-                    "current": digest, "exists": exists}
-            if entry["path"] not in dirty:
-                cleared.append(item)          # 已提交或已移走：保留条件已落实
-                continue
-            blocking.append(item)
-            if not exists or digest != entry.get("content_digest"):
-                stale.append(item)
-        if not blocking:
-            continue
-        found.append({"preparation": record.get("id") or name[:-5],
-                      "record": f"{PREPARATIONS_REL}/{name}",
-                      "paths": [item["path"] for item in blocking],
-                      "verified": [item for item in blocking if item not in stale],
-                      "stale": stale, "cleared": cleared,
-                      "risk": [entry.get("risk") for entry in entries
-                               if isinstance(entry, dict) and entry.get("risk")],
-                      "pending": [text for entry in entries if isinstance(entry, dict)
-                                  for text in (entry.get("pending") or [])]})
-    return found
-
-
-def _staged_paths(root):
-    """索引里已暂存的路径（`git diff --cached --name-only`）；无 git 时为空。"""
-    from . import scope as scope_mod
-
-    if not scope_mod.has_git(root):
-        return set()
-    code, out = scope_mod.git(root, "diff", "--cached", "--name-only", "-z")
-    if code != 0:
-        return set()
-    return {item for item in out.split("\0") if item}
-
-
 def _require_preparation_record(previous, workflow_id):
-    """结束/收口的前提：该准备记录存在。用于**任何 writer 写入之前**（2026-11-30 复核 10）。"""
+    """结束/收口的前提：该准备记录存在（只读核对，不取写权）。"""
     if not isinstance(previous, dict) or not previous:
         raise DefinitionError("WF_ACTION_INCOMPLETE",
                               {"reason": "no preparation record to end", "workflow_id": workflow_id,
-                               "exits": ["先跑 definition prepare --id <id> --authorization <决定>"]})
+                               "exits": [f"先跑 definition prepare --id {workflow_id}"]})
 
 
-def _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine, held_scope,
-                     previous):
-    """`definition prepare --end [--disposition <文件>]`：定义定稿/暂停后收口准备记录。
+def _end_preparation(ctx, workflow_id, previous):
+    """`definition prepare --end`：只做准备记录收口，不再处置工作区 WIP。
 
-    设计稿 §5.7/§1.3 给两条合法出路，本入口都认，但都按**事实**核：
-    - 未提交路径已处置（提交或移走）——事实成立即可结束；
-    - **保留**未提交的定义草稿：仅限本次授权准备范围，且必须在 `retained_wip` 里记人选择、
-      准备范围、具体路径、存在/删除、内容哈希、暂存事实、未验证风险与待处置项
-      （缺风险或待处置项就不是"明确处置"，只是自述）。
-    顺序：**先落记录、后释放写权**，并让"已结束但写权仍在"的分支自愈补释放。两个方向都能
-    恢复：写完记录中断 → 重入补释放（幂等分支）；释放完中断 → 重入补记录（事实仍成立）。
-    反过来（先释放后落记录）在中断时会把保留事实丢掉，草稿就成了无交接记录的无主内容。
+    准备记录不再是创建实例的前置，也不再承载范围授权；结束只写 `ended_at`/`updated_at`，
+    其余旧字段原样保留（旧记录只读兼容）。
     """
-    import os as os_mod
-
-    from . import cli as cli_mod, scope as scope_mod
-
     path = preparation_path(ctx.root, workflow_id)
-
-    def _release_if_mine():
-        """准备收口事实：作用域匹配即视为"本会话的准备已收口"。
-
-        2026-12-05（写权降级批 1）：准备通道不再取得写权，因此这里没有可释放的持有者；
-        返回的是**收口事实**（供 `facts.released` 与自愈分支使用），不是一次释放动作。
-        """
-        return bool(mine and held_scope.get("kind") == "preparation"
-                    and held_scope.get("id") == workflow_id)
-
-    _require_preparation_record(previous, workflow_id)
     if previous.get("ended_at"):
-        # 自愈：上一次可能写完 ended_at 却在释放前中断
-        healed = _release_if_mine()
         return codes.result("WF_OK", object={"id": workflow_id},
                             position_=codes.position(scope="maintenance"),
-                            next_=("准备已结束（幂等）；本次补做了写权释放"
-                                   if healed else "准备已结束（幂等）；下一步 run create 或重新 prepare"),
-                            facts={"workflow_id": workflow_id, "ended_at": previous["ended_at"],
-                                   "released": healed,
-                                   "held_scope": (None if healed or not mine else held_scope)})
-
-    scope_paths = list(previous.get("scope_paths") or [definition_rel])
-    dirty = [item for item in scope_mod.uncommitted_paths(ctx.root) if item in scope_paths]
-    staged = _staged_paths(ctx.root)
-    from . import cli as cli_mod
-
-    disposition_path = args.value("--disposition")
-    declared = []
-    if disposition_path:
-        loaded = records.load_json(disposition_path)
-        entries = (loaded or {}).get("changes") if isinstance(loaded, dict) else loaded
-        for item in entries or []:
-            if isinstance(item, dict) and isinstance(item.get("object"), str):
-                declared.append({"path": item["object"], "action": item.get("action"),
-                                 "risk": item.get("risk"), "pending": item.get("pending"),
-                                 "by": item.get("by") or item.get("source")})
-    by_path = {item["path"]: item for item in declared}
-
-    problems, mismatched, retained = [], [], []
-    for item in dirty:
-        entry = by_path.get(item)
-        if entry is None:
-            problems.append({"path": item, "reason": "no disposition entry"})
-            continue
-        if entry.get("action") == "retain":
-            pending = [text for text in (entry.get("pending") or []) if isinstance(text, str) and text.strip()]
-            if not isinstance(entry.get("risk"), str) or not entry["risk"].strip() or not pending:
-                problems.append({"path": item,
-                                 "reason": "retain requires risk and pending（保留未验证风险与待处置项）"})
-                continue
-            if not str(entry.get("by") or "").strip().startswith("human"):
-                problems.append({"path": item,
-                                 "reason": "retain must be transcribed from human (by=human:<来源>); AI 不自造保留决定"})
-                continue
-            absolute = os.path.join(ctx.root, item)
-            exists = os_mod.path.isfile(absolute)
-            retained.append({
-                "path": item,
-                "preparation_scope": scope_paths,
-                "exists": exists,
-                "content_digest": _file_digest(absolute) if exists else None,
-                "staged": item in staged,
-                "uncommitted": item in dirty,
-                "risk": entry["risk"].strip(),
-                "pending": pending,
-                "recorded_at": records.now_str(),
-            })
-        elif entry.get("action") in ("commit", "delete"):
-            mismatched.append(dict(entry, fact="path still uncommitted; commit/delete did not happen"))
-        else:
-            mismatched.append(dict(entry, fact="action must be commit|delete|retain"))
-    unresolved = [item for item in dirty if item not in by_path]
-    # 声明了但工作区里根本没这条未提交路径：声明与事实不符，不能静默丢弃
-    for item in declared:
-        if item["path"] in dirty:
-            continue
-        if item.get("action") == "retain":
-            mismatched.append(dict(item, fact="path is not uncommitted at end（保留的是已提交/已移走的内容）"))
-        elif item.get("action") in ("commit", "delete"):
-            continue      # 已落实：无需处置，声明与事实一致
-        else:
-            mismatched.append(dict(item, fact="action must be commit|delete|retain"))
-    if problems or mismatched or unresolved:
-        raise DefinitionError("WF_WORKSPACE_UNRESOLVED",
-                              {"reason": "preparation scope still has un-disposed edits",
-                               "uncommitted": dirty,
-                               "undisposed": [entry["path"] for entry in problems] or unresolved,
-                               "mismatched": mismatched, "declared": declared, "staged": sorted(staged),
-                               "exits": ["由人提交该定义或移走它，然后重跑 definition prepare --end",
-                                         "要继续起草就保留：写一份 disposition（action=retain + "
-                                         "risk + pending）记录保留条件后重跑",
-                                         "不要结束准备也可以：写权继续由本会话持有"]})
-
-    # 先释放、后落记录（见 docstring 的崩溃顺序）
-    released = _release_if_mine()
-    cross_scope = None if released or not mine else held_scope
-    ended = dict(records.load_json(path) or dict(previous),
-                 ended_at=records.now_str(), updated_at=records.now_str(),
-                 # 只留**事实**：处置声明、结束时仍未提交的路径、真正保留的条目。
-                 # 不写 `verified: true` 这类恒真自报——它没有消费点，等于给记录加装饰。
-                 end_disposition={"declared": declared, "uncommitted_at_end": dirty},
-                 retained_wip=retained)
+                            next_="准备已结束（幂等）；下一步 run create 或重新 prepare",
+                            facts={"workflow_id": workflow_id, "ended_at": previous["ended_at"]})
+    ended = dict(previous, ended_at=records.now_str(), updated_at=records.now_str())
     records.write_json(path, ended)
     return codes.result("WF_OK", object={"id": workflow_id},
                         position_=codes.position(scope="maintenance"),
-                        next_=("准备已结束：准备记录已收口" if released or not mine
-                               else "准备已结束；本会话对其他对象的绑定/准备记录不影响本步"),
-                        facts={"workflow_id": workflow_id, "ended_at": ended["ended_at"],
-                               "released": released, "held_scope": cross_scope,
-                               "retained": retained,
-                               "exits": (["本会话还持着别的准备记录：结束那一份定义，或新开宿主聊天/终端后继续准备"
-                                          "（换对象用 `task-new`/`bind`：本记录组未持久化前不要换对象重做）"]
-                                         if cross_scope else [])})
+                        next_="准备已结束：准备记录已收口",
+                        facts={"workflow_id": workflow_id, "ended_at": ended["ended_at"]})
 
 
 def prepare(ctx, args):
-    """`definition prepare --id <workflow-id>`：建立/更新准备记录（机制稿 §1.4、§7.2）。
+    """`definition prepare --id <workflow-id>`：建立/更新**可选**准备记录。
 
-    准备记录落 `.wf/preparations/<id>.json`（控制记录，见 `scope._is_control_record`）：
-    `{session_key, scope_paths, authorization, definition_refs, validation, progress, wip, ended_at}`。
-    未通过校验的草稿**照常保留**（机制稿 §7.2：「准备结束或取消可以保留未通过草稿」），
-    失败出口是 `WF_DEFINITION_INVALID` + 问题清单。
+    准备记录落 `.wf/preparations/<id>.json`：`{definition_refs, validation, progress, ended_at}`。
+    它只用于中断接续与审计，不是 `run create` 的前置，也不承载范围授权；未通过静态校验的
+    草稿照常保留（机制稿 §7.2），失败出口是 `WF_DEFINITION_INVALID` + 问题清单。
     """
-    from . import cli as _cli_mod
-    from . import codes, lock, scope, session as session_mod, writer as writer_mod
+    from . import actions as actions_mod
+    from . import codes, lock
 
     workflow_id = _require_workflow_id(args)
-    key = f"definition:{workflow_id}"
     definition_rel = f"{USER_WORKFLOWS_REL}/{workflow_id}.md"
     text, path = _definition_text(ctx.root, workflow_id)
-    if args.flag("--authorization-draft"):
-        scope_paths = [definition_rel]
-        skeleton = {"source": "TODO human:<来源>（例如 human terminal）",
-                    "at": records.now_str(),
-                    "subject": f"准备定义 {workflow_id}",
-                    "object_digest": prepare_scope_digest(scope_paths),
-                    "choice": "准备定义",
-                    "scope_paths": scope_paths,
-                    "reason": "TODO（人填写：为什么允许准备这份定义、范围是什么）"}
-        written, problem = _write_draft_file(ctx, args, skeleton, "definition-authorization.json")
-        if problem:
-            raise DefinitionError("WF_PATH_INVALID", dict(problem, exits=["换一个项目内路径，或去掉 --out 只看回显"]))
-        next_ = ("草稿已写到 " + written + "；把 TODO 换成人的答复后，用 definition prepare --authorization <该文件> 重跑"
-                 if written else "把 TODO 换成人的答复后，用 definition prepare --authorization <文件> 重跑"
-                 "（或加 --out <路径> 直接落盘）")
-        return codes.result("WF_OK", object={"id": workflow_id},
-                            position_=codes.position(scope="maintenance"),
-                            next_=next_,
-                            facts={"draft": skeleton, "definition": definition_rel,
-                                   **({"path": written, "written": written} if written else {}),
-                                   "note": "草稿只读；object_digest 随 scope_paths 变化，改范围须重出草稿"})
-    authorization_entries = _prepare_authorization(ctx, args, workflow_id, definition_rel)
-    # Binding is a default pointer, not a permission: a session may prepare a
-    # definition while it also has a task/run pointer. Preparation has its own
-    # human scope authorization; the pointer stays untouched.
     with lock.acquire(ctx.root, holder_hint=f"definition prepare {workflow_id}"):
-        # 先判写权，再在任何 writer 写入（含判死复位）之前核准备授权：
-        # 无法复位的 busy（held/recovering）直接按既有出口报告，不碰 writer；
-        # 只有"可判死复位"或"idle/本会话持权"才可能写，此时缺授权先拒绝（2026-11-30 复核 10）。
         previous = records.load_json(preparation_path(ctx.root, workflow_id), {}) or {}
         if args.flag("--end"):
-            # 无记录的结束请求在碰 writer 之前拒绝（否则判死复位会把别人的写权撤掉）。
             _require_preparation_record(previous, workflow_id)
-            if previous.get("ended_at"):
-                # 已结束的幂等收口只读 writer（本会话持权才释放），不得判死复位别人（复核 10）。
-                record = writer_mod.load(ctx.root) or {}
-                holder = record.get("holder") or {}
-                held_scope = (holder.get("scope") or {}).get("object") or {}
-                mine = record.get("state") == "held" and holder.get("id") == key
-                return _end_preparation(ctx, args, workflow_id, definition_rel, record, holder,
-                                        mine, held_scope, previous)
-        record = writer_mod.load(ctx.root) or {}
-        holder = record.get("holder") or {}
-        held_scope = (holder.get("scope") or {}).get("object") or {}
-        mine = record.get("state") == "held" and holder.get("id") == key
-        # 2026-12-05：写权记录只作诊断，不再有"判死复位"这一判定动作——记录由
-        # `writer release`/`repair` 清理即可，准备入口不代为复位他人记录。
-        # 2026-12-04 人裁：写权是诊断事实，准备入口不再按他人持有 / 交接中间态拒绝
-        # （准备记录与会话绑定同属本会话侧事实，不与他人写权互斥）。
-        if not args.flag("--end"):
-            authorization = _resolve_preparation_authorization(
-                authorization_entries, previous, workflow_id, definition_rel)
-        if args.flag("--end"):
-            # 准备收口（设计稿 §5.7）：事实（未提交路径）先核，再按作用域收口准备记录。
-            return _end_preparation(ctx, args, workflow_id, definition_rel, record, holder, mine,
-                                    held_scope, previous)
-
-        # 2026-12-05（写权降级批 1）：准备通道不再取写权。准备期的归属由
-        # `preparation.session_key` 与本会话绑定事实判定（`_preparation_problems`），
-        # 写权记录不参与——它此前保护的是"准备期编辑单写者"，而准备记录本身已经
-        # 按会话隔离（同一定义的并发准备由记录比对拒绝，不靠共享写权）。
+            return _end_preparation(ctx, workflow_id, previous)
         if text is None:
             validation = {"ok": False, "checked_at": records.now_str(),
                           "problems": [_problem(0, "definition file missing",
                                                 expected=f"{USER_WORKFLOWS_REL}/{workflow_id}.md")]}
             digest = None
         else:
-            doc, problems, _text, _path = load_definition(ctx.root, workflow_id)
+            doc, problems, _text, _p = load_definition(ctx.root, workflow_id)
             if doc is not None:
                 problems = validate_definition(doc, ctx.root, workflow_id=workflow_id)
             validation = {"ok": not problems, "checked_at": records.now_str(),
                           "problems": problems}
             digest = "sha256:" + records.sha256_hex(text.encode("utf-8"))
         # 机制稿 §5.1：具名动作先在**主记录**登记意图——准备动作的主记录是准备记录本身。
-        # 未通过校验时同样登记（草稿也是准备动作的结果），steps 按事实标 applied 与否。
         action = actions_mod.new_action(
             "definition.prepare",
-            {"kind": "session", "id": key,
+            {"kind": "session", "id": f"definition:{workflow_id}",
              "scope": {"object": {"kind": "preparation", "id": workflow_id},
                        "preparation": None}},
             int(previous.get("revision", 0)),
             {"workflow_id": workflow_id,
-             "definition": f"{USER_WORKFLOWS_REL}/{workflow_id}.md",
+             "definition": definition_rel,
              "digest": digest, "problems": len(validation.get("problems") or [])},
             steps=["static_check", "write_preparation"],
             head_before=actions_mod.head_of(ctx.root),
@@ -1510,25 +1169,10 @@ def prepare(ctx, args):
         preparation = {
             "schema_version": 1,
             "id": workflow_id,
-            "session_key": key,
-            "scope_paths": list(authorization.get("scope_paths") or [definition_rel]),
-            # 重新准备＝重新取得写权、继续占有这份草稿：上次的保留在这里**关闭**并留下审计
-            # （含当时摘要与本次进入时的实际摘要差异），而不是原样复制成一条永不过期的声明。
-            "retained_wip": None,
-            "retention_closed": ({"at": records.now_str(),
-                                  "previous": previous.get("retained_wip"),
-                                  "drifted": _retention_drift(ctx.root,
-                                                              previous.get("retained_wip"))}
-                                 if (isinstance(previous, dict)
-                                     and previous.get("retained_wip")) else
-                                 previous.get("retention_closed")),
-            "authorization": authorization,
-            "definition_refs": ([{"path": f"{USER_WORKFLOWS_REL}/{workflow_id}.md",
-                                  "digest": digest}] if digest else []),
+            "definition_refs": ([{"path": definition_rel, "digest": digest}] if digest else []),
             "validation": validation,
             "progress": {"attempts": int((previous.get("progress") or {}).get("attempts") or 0) + 1,
                          "last_ok": validation["ok"]},
-            "end_disposition": previous.get("end_disposition"),
             "ended_at": None,
             "updated_at": records.now_str(),
             "action": _prepare_action_done(action, validation["ok"]),
@@ -1536,15 +1180,11 @@ def prepare(ctx, args):
         records.write_json(preparation_path(ctx.root, workflow_id), preparation)
     facts = {"workflow_id": workflow_id, "preparation": _rel(ctx.root, preparation_path(ctx.root, workflow_id)),
              "validation": validation, "progress": preparation["progress"],
-             # 上次结束保留的草稿在这里**关闭**；离开准备通道期间被改过的路径在 drifted 里如实列出
-             "retention_closed": ((preparation.get("retention_closed") or {}).get("drifted") or None),
              "action": {"id": preparation["action"]["id"],
                         "state": preparation["action"]["state"]}}
     if not validation["ok"]:
         if text is None:
-            # 2026-12-06 盲审 F6：定义文件还不存在是"准备范围已固定、等起草"的正常第一步，
-            # 不是阻断。此前返回 WF_DEFINITION_INVALID（exit 1），AI 按纪律停、按流程继续
-            # 都违反一条。这里返回 WF_OK + draft_only，问题清单仍是 facts。
+            # 定义文件还不存在是"准备范围已固定、等起草"的正常第一步，不是阻断。
             return codes.result(
                 "WF_OK", object={"id": workflow_id},
                 position_=codes.position(scope="project"),
@@ -1555,7 +1195,7 @@ def prepare(ctx, args):
                               next_="按 validation.problems 修正后重跑 validate/prepare")
     return codes.result("WF_OK", object={"id": workflow_id},
                         position_=codes.position(scope="project"),
-                        next_="准备范围已固定：下一步 run create（不需要写权/代次）",
+                        next_="准备记录已更新：下一步 run create（准备记录不是前置）",
                         facts=dict(facts, ok=True))
 
 
@@ -1741,53 +1381,6 @@ def _creation_file(args):
     return loaded
 
 
-def _preparation_problems(root, workflow_id, definition_rel,
-                          confirmed_digest=None, current_digest=None):
-    """准备范围重核（机制稿 §1.4、§7.2）：本会话确有该定义的有效准备记录。
-
-    例外（2026-12-02 盲审 #7）：**纯选用已入库定义**不要求本会话的准备记录——创建决定
-    已由人确认确切版本、输入与步骤适用性，且定义文件在 git 里没有未提交修改（不是本会话
-    临时编辑出来的）。准备授权保护的是"编辑定义"的写权范围，不是"选用"。
-    """
-    problems = []
-    record = records.load_json(preparation_path(root, workflow_id), None)
-    if not isinstance(record, dict):
-        if confirmed_digest and current_digest and confirmed_digest == current_digest:
-            from . import scope as _scope_mod
-            _code, dirty = _scope_mod.git(root, "status", "--porcelain", "--", definition_rel)
-            if not (dirty or "").strip():
-                return []
-        problems.append({"reason": "no preparation record for this definition",
-                         "exit": f"先跑 definition prepare --id {workflow_id}"})
-        return problems
-    # 准备记录按**定义 id** 归属（2026-12-07）：无会话身份时 `session_key` 没有区分力，
-    # 保留它只会让另一个聊天被无意义地拒绝。人签授权、范围摘要、定义覆盖与校验通过
-    # 仍是硬条件；并发准备同一份定义由 `.wf-lock` 串行化。
-    # 已结束（`--end`）的准备记录仍可用于创建：结束只表示"准备记录释放 + 未提交编辑已处置"，
-    # 定义内容由 `validation`/`digest`（创建时按当前字节重核）保证，不因结束而失效。
-    if definition_rel not in (record.get("scope_paths") or []):
-        problems.append({"reason": "preparation scope does not cover this definition",
-                         "scope_paths": record.get("scope_paths")})
-    authorization = record.get("authorization") or {}
-    if authorization.get("source") != "decision":
-        problems.append({"reason": "preparation record has no human authorization",
-                         "authorization": authorization.get("source"),
-                         "exit": f"由人出具 choice=准备定义 的决定后重跑 definition prepare --id {workflow_id}"})
-    elif definition_rel not in (authorization.get("scope_paths") or []):
-        problems.append({"reason": "preparation authorization does not cover this definition",
-                         "authorization_scope": authorization.get("scope_paths")})
-    elif authorization.get("scope_digest") != prepare_scope_digest(authorization.get("scope_paths")):
-        # 记录里的范围被改过（或旧记录缺摘要）：摘要与范围必须自洽，消费点重算一遍
-        problems.append({"reason": "preparation authorization scope digest mismatch",
-                         "recorded": authorization.get("scope_digest"),
-                         "expected": prepare_scope_digest(authorization.get("scope_paths")),
-                         "exit": "由人重新出具准备范围授权后重跑 definition prepare"})
-    if not (record.get("validation") or {}).get("ok"):
-        problems.append({"reason": "preparation validation did not pass",
-                         "problems": (record.get("validation") or {}).get("problems")})
-    return problems
-
-
 RUN_STEPS = ("write_snapshot", "write_run")
 
 
@@ -1964,14 +1557,6 @@ def create(ctx, args):
             "definition": definition_rel, "creation_digest": creation_digest(creation),
             "exits": ["由人出具 choice=创建实例 的决定（object_digest 取创建输入摘要）后重跑",
                       "拿不准结构先跑 `run create --authorization-draft --creation <文件>` 取骨架"]})
-    problems = _preparation_problems(ctx.root, workflow_id, definition_rel,
-                                     creation.get("definition_digest"), digest)
-    if problems:
-        raise DefinitionError("WF_SEMANTIC_DECISION",
-                              {"reason": "preparation scope does not authorise this creation",
-                               "problems": problems},
-                              next_=f"先跑 definition prepare --id {workflow_id}（校验通过后重试）")
-
     with lock.acquire(ctx.root, holder_hint="run create"):
         _input_digest = records.plain_digest(creation.get("inputs") or {})
         expected_creation = creation_digest(creation)
@@ -1986,7 +1571,7 @@ def create(ctx, args):
                     {"reason": "same creation input already has an in-flight run",
                      "run": _other_run.get("id"),
                      "record": _rel(ctx.root, _other_path),
-                     "exits": ["继续/收尾该实例后用 `task-new`/`bind` 选择对象",
+                     "exits": ["继续/收尾该实例（`run advance --run <id>`），或 `task-new` 建新对象",
                                "真正并行实例请换不同的创建输入/执行边界"]},
                     next_="同一创建输入已有在途实例；先收尾或换对象，不重复建实例")
         # 同一创建输入的中断意图：按原意图续做；key 已按 creation_digest 隔离，
@@ -3328,16 +2913,9 @@ def advance(ctx, args):
                    action=actions_mod.complete(
                        action, summary="run.advance"))
         records.write_json(run_path(ctx.root, run_id), run)
-        # 合并写：游标变了不等于"整份侧车重建"，写权代次（`writer_generation`）由写权入口写入，
-        # 这里必须原样保留，否则下一步写操作取不到代次（dogfood 实录）。
-        session_mod.update_runtime(
-            ctx.root, key,
-            binding_digest=records.plain_digest(binding),
-            instance_id=binding.get("instance_id"),
-            object={"kind": "run", "id": run_id},
-            current_task=task["id"],
-            cursor=run["cursor"],
-        )
+        # 侧车只承载**有读取方**的会话本地意图（`pending_action`/`stop_request`）。
+        # 2026-12-11：`binding_digest`/`instance_id`/`object`/`current_task`/`cursor`
+        # 在这条写入后没有任何读取方（实例/游标事实都在 run 记录里），不再写。
     stale = [step for step in ADVANCE_STEPS if not _advance_step_done(ctx, run_id, run, step)]
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
@@ -3782,7 +3360,9 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         return result
     tracked = subprocess.run(["git", "ls-files", "--error-unmatch", record_rel],
                              cwd=str(ctx.root), capture_output=True, text=True, check=False)
-    dirty = subprocess.run(["git", "status", "--porcelain", "--", record_rel],
+    from . import paths as _paths_mod
+    dirty = subprocess.run(["git", "status", "--porcelain", "--",
+                            _paths_mod.git_literal(record_rel)],
                            cwd=str(ctx.root), capture_output=True, text=True,
                            check=False).stdout.strip()
     committed = subprocess.run(["git", "show", f"HEAD:{record_rel}"], cwd=str(ctx.root),
@@ -3842,7 +3422,7 @@ def _persist_failure(run_id, op, outcome):
          "uncovered": list(outcome.get("uncovered") or []),
          "exits": [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
                    "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
-                   "不要在这时换对象（`task-new`/`bind`）：persist_pending 期间记录组还没入库，"
+                   "不要在这时新建/切换对象（`task-new` 或显式 `--run` 指向别的实例）：persist_pending 期间记录组还没入库，"
                    "换身份会看不到未提交记录"]},
         next_=f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交",
     )
