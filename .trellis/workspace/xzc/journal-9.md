@@ -27,3 +27,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 443: wf 控制流真值收敛与机制退役（12-11）
+<!-- trellis-session: v=2 fp=313b8596898c07bb -->
+
+**Date**: 2026-12-11
+**Task**: wf 控制流真值收敛与机制退役（12-11）
+**Branch**: `main`
+
+### Summary
+
+完成 12-11-wf-controlflow-truth-convergence：审查最小路径（材料漂移只作事实、报告去 excluded-scope、缺口两出口）、验证未就绪三出口与验证环境只清注入面、预览指纹并接通系统命令、准备记录/definition prepare 退役、§1.1 拆分为 §0.1/§4.6、机制稿 §11.2 真值与索引/机检同步；新增退役词/所有权/索引/states 子命令/共享块同源机检。verify: validate-wf-design/docs/skills rc=0；wf_cli 58、wf_review 483、wf_protocol 8、wf_runtime 全量 OK(skipped=43)；token parity OK。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `723e4db7` | fix(wf): 控制流真值收敛与机制退役（R1–R15） |
+
+### Status
+
+[OK] **Completed**
