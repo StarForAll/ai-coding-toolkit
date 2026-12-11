@@ -91,7 +91,7 @@
       "target_relative": ".wf/lib/wflib/authorize.py"
     },
     {
-      "digest": "sha256:b1f01653604a4cd869a3dd1093d6b5542c6420af6ee9dc94e1ab69c678084f68",
+      "digest": "sha256:1b036a0f1c941629d8037d9ab263941604d6ce081cec18b60d6e6993a2c61759",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -201,7 +201,7 @@
       "target_relative": ".wf/lib/wflib/module_main.py"
     },
     {
-      "digest": "sha256:59530099268ab6280644c531c448c0289d01d55fcc337953fcb2b8199965ba1e",
+      "digest": "sha256:2932144dd6b2117f73c6afa71339194b31bfb3b986edc5e3b77850edc0e05f06",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -241,7 +241,7 @@
       "target_relative": ".wf/lib/wflib/records.py"
     },
     {
-      "digest": "sha256:779634671528450066fe41651878dc57d0bb10a4f4dae8d0d935d2a9cf240585",
+      "digest": "sha256:c8f3f1aeab0faba6ff31ca05ea6dce4991249d1fe639abd16d25a15f4140d5ec",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -271,7 +271,7 @@
       "target_relative": ".wf/lib/wflib/scale.py"
     },
     {
-      "digest": "sha256:8d7116c77650f7a56fc7325c20dd9b493e8457317afb2ede24f7e318f5092849",
+      "digest": "sha256:28ce1ae9dd52a98ad0a046f1d9676aa5ea43f5767fa61766db7bb5a9669e6e71",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:b73ffccf57644dfda465ae6b573e1f57c3d9d7680bdff7c8ecc0386bc4a4f087",
+      "digest": "sha256:f5899136002aa9f9a9b4153450e859b8b043c8cfbd18ed7bcc81ece490956989",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -801,7 +801,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:b68a9e83db39a3a5495931e462fadcb4f25af64c2ec7b7eea904775422052b91",
+    "rules_digest": "sha256:4ad0c0bedde3998b95a91dba1ffeeeffbb58e2266991531e64ef97ecc54ef4cc",
     "systems": [
       "linux"
     ],
@@ -1499,5 +1499,5 @@
       }
     ]
   },
-  "version": "0.0.60"
+  "version": "0.0.61"
 }

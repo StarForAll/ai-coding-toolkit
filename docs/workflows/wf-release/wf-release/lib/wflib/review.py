@@ -3202,10 +3202,16 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     # 2026-11-07：不再输出长命令串；reviewer 侧只需声明任务与轮次（技能自己取其余事实）
     # 每个槽位给一句可粘贴的调用文本；**带上各自的 `--as`**，否则两个会话用同一个署名会撞
     # "this agent already has a report for the round"（2026-12-08 盲审）。
-    commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时用 `--as <你的 CLI 名>`"
-                f"（就是你这个会话的真实 CLI 名，**不要换名冒充另一个审查者**），"
-                f"槽位 {(_slot or {}).get('slot') if isinstance(_slot, dict) else _slot}）"
-                for _slot in slots]
+    _as_hint = ("用 `--as <你的 CLI 名>`（就是你这个会话的真实 CLI 名，"
+                "**不要换名冒充另一个审查者**）")
+    if slots:
+        commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时{_as_hint}，"
+                    f"槽位 {(_slot or {}).get('slot') if isinstance(_slot, dict) else _slot}）"
+                    for _slot in slots]
+    else:
+        # 不声明份数时没有槽位可列；给一句可直接粘贴的调用文本（否则 next 说的
+        # "上述 skill 文本"是空数组，人无从交接）。
+        commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时{_as_hint}）"]
     from . import codes
 
     _declared_env = (task.get("plan") or {}).get("review_environment") or []

@@ -112,6 +112,27 @@ def _match(psegs, nsegs) -> bool:
     return _match(psegs[1:], nsegs[1:])
 
 
+def match_repo(root, pattern: str, path: str, known=()) -> bool:
+    """批准触碰面匹配：条目本身是**真实路径**时按字面，否则按 glob。
+
+    `touch_paths` 支持 glob，但真实文件名本身可能含 `[`（动态路由）。若只加
+    “相等也算”再退回 glob，`app/items/[id]/page.tsx` 仍会命中 `app/items/i/page.tsx`，
+    把并行会话的改动算进本任务（2026-12-10 复核）。因此：条目存在（或是当前候选
+    路径之一，覆盖删除路径）时只按相等匹配；否则才交给 glob。
+    """
+    pattern, path = str(pattern), str(path)
+    if pattern == path:
+        return True
+    if pattern in known:
+        return False
+    try:
+        if os.path.lexists(os.path.join(str(root), pattern)):
+            return False
+    except (OSError, TypeError, ValueError):
+        pass
+    return match_path(pattern, path)
+
+
 def subsumes(p: str, g: str) -> bool:
     """可证包含 p ⊆ g（机制稿 §3.4 第 2 项唯一定义）。"""
     return _subsumes(p.split("/"), g.split("/"))
@@ -150,8 +171,25 @@ def literal_prefix(pattern: str) -> list:
     return prefix
 
 
+def _is_literal(pattern: str) -> bool:
+    return not any(has_wild(segment) or segment == "**" for segment in str(pattern).split("/"))
+
+
 def provably_disjoint(a: str, b: str) -> bool:
-    """§8.5 的前缀规则：共有位置上出现不同字面段即可证明不相交。"""
+    """§8.5 的前缀规则：共有位置上出现不同字面段即可证明不相交。
+
+    2026-12-10：任一侧是**纯字面路径**时直接按 `match_path` 判定——字面路径能否被
+    另一个模式命中是可精确计算的，不应用前缀保守规则。此前 `src/*-schema.py` 对
+    `src/date-utils.py` 只因共享 `src/` 就无法排除相交，导致精确列出的文件仍被治理面
+    提为复杂任务（复核实测）。
+    """
+    a, b = str(a), str(b)
+    if _is_literal(a) or _is_literal(b):
+        if _is_literal(a) and _is_literal(b):
+            return a != b
+        if _is_literal(a):
+            return not match_path(b, a)
+        return not match_path(a, b)
     pa = literal_prefix(a)
     pb = literal_prefix(b)
     for left, right in zip(pa, pb):

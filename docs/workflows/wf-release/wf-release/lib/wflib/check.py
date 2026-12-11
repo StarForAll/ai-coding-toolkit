@@ -411,7 +411,7 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
 # 它们只影响提示与一次输出多少正文，不改变任何门禁结论；放进锚点会让"别人调大
 # 输出预算"把无关任务的 Check 判失效（2026-12-10 复核）。其余键仍整份参与。
 CONFIG_ANCHOR_NON_JUDGMENT = ("debug_repeat_threshold", "spec_verify_days",
-                              "spec_output_codepoints")
+                              "spec_output_codepoints", "tdd_default")
 
 
 def config_anchor_digest(root):
@@ -1334,16 +1334,17 @@ def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, co
 EXTERNAL_CHECKED_CHOICES = decisions_mod.domain("external_checked")
 
 
-def _external_touches_task(item, task):
+def _external_touches_task(root, item, task):
     """该外部提交是否触及本任务批准触碰面（未触及的不构成待决项）。"""
     from . import paths as paths_mod
 
     from . import tasks as tasks_module
 
     touch = tasks_module.approved_touch_paths(task)
-    for path in (item or {}).get("paths") or []:
+    changed = list((item or {}).get("paths") or [])
+    for path in changed:
         for pattern in touch:
-            if paths_mod.match_path(pattern, path):
+            if paths_mod.match_repo(root, pattern, path, known=changed):
                 return True
     return False
 
@@ -1742,7 +1743,7 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
     return results
 
 
-def _parse_review_notes(path):
+def _parse_review_notes(path, light=False):
     if not path:
         return None, {"reason": "internal review notes missing"}
     # 缺失与"内容不是对象"分开归因（2026-11-27 独立审查）：`load_json` 对不存在的文件返回
@@ -1776,6 +1777,26 @@ def _parse_review_notes(path):
     standard = data.get("standard")
     requirement = data.get("requirement")
     allowed = ("pass", "fail", "undecided")
+    # 轻量任务的双轴是**指引**（设计稿 §1.3）：只带 TDD 红绿证据的 notes 是合法输入。
+    # 缺轴按“未要求”处理；显式给了轴就必须是合法结论（不替 AI 猜）。
+    light_default = {"conclusion": "undecided", "basis": "light task: dual-axis not required"}
+    light_missing = False
+
+    def _axis_placeholder(entry):
+        # 草稿里的 `TODO（pass|fail|undecided）` 是“未填”而不是非法结论；轻量任务按
+        # 未要求处理（否则按草稿只补 TDD 证据仍会被拒，2026-12-10 复核）。
+        if not isinstance(entry, dict):
+            return True
+        conclusion = entry.get("conclusion")
+        return conclusion is None or str(conclusion).startswith("TODO")
+
+    if light:
+        if _axis_placeholder(standard):
+            standard = dict(light_default)
+            light_missing = True
+        if _axis_placeholder(requirement):
+            requirement = dict(light_default)
+            light_missing = True
     if not isinstance(standard, dict) or standard.get("conclusion") not in allowed:
         return None, {"reason": "standard axis conclusion missing or invalid", "conclusion": (standard or {}).get("conclusion")}
     if not isinstance(requirement, dict) or requirement.get("conclusion") not in allowed:
@@ -1788,13 +1809,18 @@ def _parse_review_notes(path):
             return None, {"reason": f"{axis} axis pass lacks basis",
                           "field": f"internal_review.{axis}",
                           "hint": "在 review notes 的该轴补 basis（规范/契约/PRD 依据与核对结果）后重跑"}
-    return {
+    parsed = {
         "standard": standard,
         "requirement": requirement,
         "tdd_evidence": data.get("tdd_evidence"),
         "content_digest": content_digest,
         "check_anchor": check_anchor,
-    }, None
+    }
+    if light_missing:
+        # 没写双轴就不按双轴判失败；TDD 证据仍随 notes 进入定稿。
+        parsed["mode"] = "not_required"
+        parsed["complexity"] = "light"
+    return parsed, None
 
 
 def inline_self_review(text, anchor, content_digest):
@@ -2108,10 +2134,17 @@ def tdd_red_candidate(task, plan=None):
     from . import fingerprint
 
     plan = plan or ((task or {}).get("plan") or {})
+    referenced = _referenced_verification_ids(plan)
     current = {}
     for item in plan.get("verifications") or []:
-        if isinstance(item, dict) and item.get("id"):
-            current[str(item["id"])] = fingerprint.verification_digest(item)
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        # 只在 Check 实际会执行的验证项里选：与 `run_check_execute` 同判据——它执行全部
+        # 必须运行的验证，`consume_at` 只决定声明/就绪的核对时点，不豁免执行
+        # （2026-12-10 复核：可选未引用项跳过；start 时点的必需项**仍会产生本次绿运行**）。
+        if not _must_run_verification(item, referenced):
+            continue
+        current[str(item["id"])] = fingerprint.verification_digest(item)
     history = [entry for entry in (task or {}).get("check_history") or [] if isinstance(entry, dict)]
     if (task or {}).get("check"):
         history.append(task["check"])
@@ -2347,7 +2380,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     pending_external = []
     ai_evidence_problems = []
     for item in external_findings or []:
-        if not _external_touches_task(item, task):
+        if not _external_touches_task(ctx.root, item, task):
             continue
         checked, problems = _external_checked(item, decisions, task, ctx=ctx)
         if checked:
@@ -2658,7 +2691,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               "hint": "用 task-check --review-notes-draft 取骨架，填好后带 "
                                       "--review-notes 重跑"}
         else:
-            internal_review, review_problem = _parse_review_notes(review_notes_path)
+            internal_review, review_problem = _parse_review_notes(
+                review_notes_path, light=(complexity == "light"))
         if review_problem:
             raise CheckError("WF_RECORD_INVALID",
                              {"reason": review_problem.get("reason"),
