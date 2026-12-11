@@ -840,6 +840,30 @@ def finding_key(round_no, slot, finding_id):
     return (int(round_no or 0), str(slot or ""), str(finding_id))
 
 
+# 处置枚举（2026-12-11 R5 / 人裁 D6）：关闭语义只由 `resolved`/`invalid` 承担。
+# 旧值只作**读取兼容**：`accepted` → `resolved`（已修复/已核实）、`amended` → `deferred`
+# （本轮不处理）。旧 `rejected` 语义不变（不关闭）。映射只在这里实现一次，写侧只产生新值。
+CLOSING_DISPOSITIONS = ("resolved", "invalid")
+OPEN_DISPOSITIONS = ("deferred", "rejected")
+LEGACY_DISPOSITION_MAP = {"accepted": "resolved", "amended": "deferred"}
+
+
+def disposition_value(decision):
+    """处置取值的规范形（唯一映射）：旧 `accepted`/`amended` 映射到新值，其余原样。"""
+    text = str(decision or "")
+    return LEGACY_DISPOSITION_MAP.get(text, text)
+
+
+def is_closing_disposition(decision):
+    """该处置是否**关闭** finding（只有 `resolved`/`invalid` 关闭）。"""
+    return disposition_value(decision) in CLOSING_DISPOSITIONS
+
+
+def disposition_choices():
+    """当前写侧接受的取值（帮助与校验同源；旧值只在兼容读取处出现）。"""
+    return list(CLOSING_DISPOSITIONS) + list(OPEN_DISPOSITIONS)
+
+
 def disposition_keys(dispositions, known):
     """把 dispositions 归到 finding 精确身份：`(resolved, ambiguous, unknown)`。
 
@@ -848,8 +872,9 @@ def disposition_keys(dispositions, known):
     - 命中多个身份 → **歧义**：不关闭；由 AI 在 plan 里补 `round`+`slot` 后重交（机械消歧，不需要人裁）；
     - 命中零个 → 未知（不属任何已导入报告）。
 
-    `known` 是身份集合；`resolved` 是 `{身份: decision}`（三值都收，关闭判定由调用方按
-    `accepted` 过滤）。`finding_id` 为空的条目直接跳过（F2：历史形状，读取端容忍）。
+    `known` 是身份集合；`resolved` 是 `{身份: 规范 decision}`（旧 `accepted`/`amended` 在这里
+    归一为新值，关闭与否由调用方按 `is_closing_disposition` 过滤）。`finding_id` 为空的条目
+    直接跳过（F2：历史形状，读取端容忍）。
     """
     resolved, ambiguous, unknown = {}, [], []
     for item in dispositions or []:
@@ -867,14 +892,14 @@ def disposition_keys(dispositions, known):
         if round_no and slot:
             key = finding_key(round_no, slot, finding_id)
             if key in known:
-                resolved[key] = decision
+                resolved[key] = disposition_value(decision)
             else:
                 unknown.append({"finding_id": finding_id, "round": round_no, "slot": slot,
                                 "decision": decision})
             continue
         matches = sorted(key for key in known if key[2] == str(finding_id))
         if len(matches) == 1:
-            resolved[matches[0]] = decision
+            resolved[matches[0]] = disposition_value(decision)
         elif matches:
             ambiguous.append({"finding_id": finding_id, "decision": decision,
                               "candidates": [{"round": key[0], "slot": key[1]} for key in matches],
@@ -943,7 +968,8 @@ def open_findings(ctx, task):
             if slot is None:
                 continue
             checks[(int(round_no), str(slot), str(review_item["finding_id"]))] = review_item.get("check")
-    accepted = {key for key, decision in resolved.items() if decision == "accepted"}
+    # 关闭只认 resolved/invalid；旧 accepted 已在 `disposition_keys` 归一为 resolved。
+    accepted = {key for key, decision in resolved.items() if is_closing_disposition(decision)}
     # 关闭记录提交在哪个轮：用于判断"旧轮 unable 是否已被后续轮的核实取代"。
     submitted = {}
     for item in reviews.get("dispositions") or []:
@@ -960,16 +986,16 @@ def open_findings(ctx, task):
     # accepted 但主会话复核仍是 unable（或没有复核状态）不算关闭：unable 保持待核实，
     # 不能靠一条没有证据的 accepted 让 blocking 消失。
     unverified = accepted - closed
-    # 已写 rejected/amended 但**不关闭**的处置：如实标注，供 status 显示"已驳回未关闭"（B5）
+    # 已写 deferred/rejected 但**不关闭**的处置：如实标注，供 status 显示"未关闭"（B5）
     unclosed = {key: decision for key, decision in resolved.items()
-                if decision in ("rejected", "amended")}
+                if disposition_value(decision) in OPEN_DISPOSITIONS}
     for key, item in found:
         if key in closed:
             continue
         if key in unclosed:
             item["disposition"] = unclosed[key]
         if key in unverified:
-            item["disposition"] = "accepted"
+            item["disposition"] = resolved.get(key)
             item["check"] = checks.get(key)
             item["unverified"] = True
         unaddressed.append(item)
@@ -1074,7 +1100,15 @@ def lint_report(ctx, task, text):
         done("recheck", bad)
 
     axes_value = payload.get("axes") if isinstance(payload.get("axes"), dict) else {}
-    return {"ok": not problems, "problems": problems, "checks": checks,
+    # R7（2026-12-11）：`verdict=pass` 但有未覆盖轴时，lint 绿**不等于**可以判定——
+    # 缺口由判定入口按 `gap_acceptance` 处置，报告不能单独产生 pass。这里给 warning
+    # （不改 `ok`：报告本身可导入可判定，只是结论不完整），并在 CLI 的 next 里明说。
+    warnings = []
+    if verdict == "pass" and gaps:
+        warnings.append({"reason": "verdict=pass 但存在未覆盖轴：这份报告不能单独产生 pass"
+                                   "（缺口交判定入口按 gap_acceptance 处置）",
+                         "uncovered": [item.get("axis") for item in gaps]})
+    return {"ok": not problems, "problems": problems, "checks": checks, "warnings": warnings,
             "notes": shared.get("notes") or [],
             "axes": axes_value, "verdict": verdict, "gaps": gaps,
             "deprecated_refs": deprecated,
@@ -1235,20 +1269,20 @@ def coverage_conflicts(main_record, axis_reports, narrowed):
     return conflicts
 
 
-def main_review_revision_problems(previous, current_findings, accepted, round_no):
+def main_review_revision_problems(previous, current_findings, closed, round_no):
     """主会话复核「替换上一份」的合法边界（唯一定义：register-only 与正式判定共用）。
 
     两条：① 不能静默丢掉上一份复核里仍开着的 finding；② 不能只改 severity 把 blocking 降级。
-    两者都允许"先由 dispositions（slot=main）记录关闭/重分类"——`accepted` 是已接受关闭的
-    `(round, "main", finding_id)` 集合。此前 register-only 与正式判定各写一套、结论不一致
-    （六轮复核 b.6）。
+    两者都允许"先由 dispositions（slot=main）记录关闭/重分类"——`closed` 是已**关闭**的
+    `(round, "main", finding_id)` 集合（`resolved`/`invalid`，旧 `accepted` 归一后同样计入）。
+    此前 register-only 与正式判定各写一套、结论不一致（六轮复核 b.6）。
     """
     previous_ids = {str(item.get("id")) for item in (previous or {}).get("main_findings") or []
                     if isinstance(item, dict) and item.get("id")}
     current_ids = {str(item.get("id")) for item in current_findings
                    if isinstance(item, dict) and item.get("id")}
     still_open = [finding_id for finding_id in sorted(previous_ids - current_ids)
-                  if (int(round_no), "main", finding_id) not in accepted]
+                  if (int(round_no), "main", finding_id) not in closed]
     previous_severity = {str(item.get("id")): item.get("severity")
                          for item in (previous or {}).get("main_findings") or []
                          if isinstance(item, dict) and item.get("id")}
@@ -1259,7 +1293,7 @@ def main_review_revision_problems(previous, current_findings, accepted, round_no
                   if severity in BLOCKING_SEVERITIES
                   and current_severity.get(finding_id) not in BLOCKING_SEVERITIES
                   and finding_id in current_severity
-                  and (int(round_no), "main", finding_id) not in accepted]
+                  and (int(round_no), "main", finding_id) not in closed]
     problems = []
     if still_open:
         problems.append({"reason": "复核不能丢掉上一份里仍开着的 finding", "missing": still_open})
@@ -2315,7 +2349,7 @@ def broken_reference_problems(lifted, dispositions):
         problems.append({"finding": item.get("finding"), "assertion_ref": item.get("assertion_ref"),
                          "round": key[0], "slot": key[1],
                          "reason": "broken-reference 豁免需人复核：缺 recheck_by=human:<来源>",
-                         "exits": ["为该 finding 补一条 dispositions（decision=accepted，recheck_by=human:<来源>）",
+                         "exits": ["为该 finding 补一条 dispositions（decision=resolved，recheck_by=human:<来源>）",
                                    "同一 finding_id 出现在多个槽位时，处置需同时写 round 与 slot",
                                    "或撤回豁免声明，改用未被本任务修改的判据"]})
     return problems
@@ -2368,9 +2402,13 @@ def dispositions_problems(dispositions, proposers):
             problems.append({"index": index, "reason": "disposition must be an object"})
             continue
         decision = item.get("decision")
-        if decision not in ("accepted", "rejected", "amended"):
-            problems.append({"index": index, "reason": "decision must be accepted|rejected|amended",
-                             "decision": decision})
+        # 写侧只接受规范值；旧 `accepted`/`amended` 仍按兼容读取（不迁移、不追溯），
+        # 但新写入不再产生它们（R5 / D6）。
+        if disposition_value(decision) not in disposition_choices():
+            problems.append({"index": index,
+                             "reason": "decision must be " + "|".join(disposition_choices())
+                                       + "（旧 accepted/amended 只作兼容读取）",
+                             "decision": decision, "accepted": disposition_choices()})
         if not str(item.get("reason") or "").strip():
             problems.append({"index": index, "reason": "disposition requires a non-empty reason"})
         finding_id = item.get("finding_id")
@@ -2547,7 +2585,7 @@ def verified_closure_problems(dispositions, main_record, proposers, round_no, ma
         if isinstance(item, dict) and item.get("slot") and item.get("finding_id"):
             checks[(int(round_no), str(item["slot"]), str(item["finding_id"]))] = item.get("check")
     # 同一 finding 的关闭是 append-only；判定按**最新一条**处置，旧空证据被后续有效处置
-    # 或 amended 覆盖后不应继续阻断（否则“补齐证据/撤回关闭再重试”永远过不了）。
+    # 或 deferred 覆盖后不应继续阻断（否则“补齐证据/撤回关闭再重试”永远过不了）。
     latest = {}
     for item in dispositions:
         if not isinstance(item, dict):
@@ -2564,7 +2602,7 @@ def verified_closure_problems(dispositions, main_record, proposers, round_no, ma
         current_keys.update(keys)
     problems = []
     for key, item in latest.items():
-        if item.get("decision") != "accepted":
+        if not is_closing_disposition(item.get("decision")):
             continue
         status = checks.get(key)
         later_round = int(item.get("submitted_round") or 0) > int(key[0])
@@ -3271,6 +3309,8 @@ def _task_dir(ctx, task):
 
 
 MATERIAL_MISSING = "# [wf-material-missing]"
+# 逐路径材料片段的内容身份域（归档草稿的归属证据复用它，不另写算法）。
+MATERIAL_DIFF_DOMAIN = "wf-material-diff-v1"
 MATERIAL_EMPTY = "# 本任务交付面为空（无已归属路径）"
 
 
@@ -3323,7 +3363,9 @@ def materialize_delivery(root, paths, *, base=None):
         entry = {"path": path, "status": status, "generated": False}
         if problem:
             problems.append({"path": path, "reason": problem})
-            chunks.append(f"{MATERIAL_MISSING} {path}: {problem}")
+            chunk = f"{MATERIAL_MISSING} {path}: {problem}"
+            chunks.append(chunk)
+            entry["diff_digest"] = records.H(MATERIAL_DIFF_DOMAIN, chunk)
             files.append(entry)
             continue
         untracked = str(status or "").strip() == "??"
@@ -3337,7 +3379,9 @@ def materialize_delivery(root, paths, *, base=None):
                                                paths_mod.git_literal(path)])
         if problem:
             problems.append({"path": path, "reason": problem})
-            chunks.append(f"{MATERIAL_MISSING} {path}: {problem}")
+            chunk = f"{MATERIAL_MISSING} {path}: {problem}"
+            chunks.append(chunk)
+            entry["diff_digest"] = records.H(MATERIAL_DIFF_DOMAIN, chunk)
             files.append(entry)
             continue
         body = (text or "").strip()
@@ -3353,12 +3397,12 @@ def materialize_delivery(root, paths, *, base=None):
                 note = f"deleted at or after the task baseline ({diff_base[:12]})"
             else:
                 note = f"no change between the task baseline ({diff_base[:12]}) and the worktree"
-        chunks.append(f"# ==== {kind} {path} ====")
-        if body:
-            chunks.append(body)
-        if note:
-            chunks.append(f"# ({note})")
-        entry.update(generated=bool(body), kind=kind, bytes=len(body), note=note)
+        chunk = "\n".join([f"# ==== {kind} {path} ===="] + ([body] if body else [])
+                          + ([f"# ({note})"] if note else []))
+        chunks.append(chunk)
+        entry.update(generated=bool(body), kind=kind, bytes=len(body), note=note,
+                     # 逐路径片段摘要：归档草稿的归属证据与"人看过哪份 diff"共用一个口径。
+                     diff_digest=records.H(MATERIAL_DIFF_DOMAIN, chunk))
         files.append(entry)
     return {"text": "\n".join(chunks).strip(), "files": files,
             "problems": problems, "empty": not list(paths or []),
@@ -5178,32 +5222,74 @@ def legacy_unverifiable(ctx, task):
     return out
 
 
-def exiting_evidence(ctx, task):
-    """C3 的**阻断口径**（唯一实现）：只统计仍承载未完成义务、且未被放行的不可核实证据。
+def passed_rounds(task):
+    """记录里**已判定为 pass** 的轮次（`rounds[]` 逐轮 verdict + `result`）。
 
-    ① 当前 `result` 引用的报告；② 所属轮最新 verdict ≠ pass（含未判定）；③ 属于当前
-    `result` 那一轮的任何报告。仅「已 pass ∧ 不在 result 轮 ∧ 未被引用」的历史报告豁免。
-    **A6 裁定**：登记摘要缺失（`report_digest` 为 null）的遗留记录**不计入阻断**——机制既
-    不能核验也不能证明身份，阻断只会让旧任务永久卡死；它们在 `status` 的 `legacy_unverifiable`
-    里单列。
+    只看记录、不看报告文件现状：文件后来丢失/被改不改变"这轮已经判过 pass"。
+    消费点：`split_unverifiable` 用它分档（已判定 → 保管事实；未判定 → fail-closed）。
     """
     reviews = task.get("reviews") or {}
+    verdicts = {}
+    for entry in reviews.get("rounds") or []:
+        if isinstance(entry, dict) and entry.get("round") is not None:
+            verdicts[int(entry.get("round") or 0)] = entry.get("verdict")
     result = reviews.get("result") or {}
-    result_round = int(result.get("round") or 0)
-    cited = cited_keys(reviews)
-    out = []
+    if result.get("verdict") and int(result.get("round") or 0):
+        verdicts[int(result["round"])] = result["verdict"]
+    return {round_no for round_no, verdict in verdicts.items() if verdict == "pass"}
+
+
+def covered_by_pass_decision(task, item):
+    """该条不可核证据是否**被某次 pass 判定覆盖**（即：判定时它就在证据集合里）。
+
+    判据取该轮**判定当时固定的证据集合**（`frozen_evidence_for`），不是"该轮有 pass"：
+    判定之后才导入的报告（`stale_extra`/`evidence_drift`）从没进过任何结论——它可读时以
+    未关闭 finding 的形式进归档门禁，那它不可读时也必须同样进（否则"删掉报告"就能让已知缺陷消失）。
+    旧记录没有可核对的证据集合时按"已判定"处理：那时引用了哪份报告已无从还原，fail-closed
+    会把所有旧任务永久卡死，这是声明的兼容边界。
+    """
+    frozen = frozen_evidence_for(task, int(item.get("round") or 0))
+    if frozen is None:
+        return True
+    slot = str(item.get("slot") or "")
+    image = frozen.get("image")
+    if image is not None:
+        return image.get(slot) == item.get("report_digest")
+    return slot in (frozen.get("slots") or [])
+
+
+def split_unverifiable(ctx, task):
+    """把不可核实证据按"是否被 pass 判定覆盖"分成 `(decided, undecided)`（唯一分档实现）。
+
+    - `decided`：判定当时它就在证据集合里、且该轮判定为 pass → 判定按记录成立，报告后来
+      丢失/损坏/被改只是**保管事实**（`evidence_unavailable`），不再阻断归档（R4 / 人裁 D5）；
+    - `undecided`：未判定、判定非 pass，或**判定之后才导入**（从未进过证据集合）→ 说不清
+      是否还有未关闭项，fail-closed 交回：让报告恢复可核、重新判定，或由人按
+      `review-accept-unknown` 放行。已由人放行（`released`）的条目移出这一档。
+      这一档与可读迟到报告的处置一致：它可读时它的 blocking 会进归档门禁，不可读时同样进。
+
+    **A6**：登记摘要缺失（`report_digest` 为 null）的遗留记录不进入任一档——机制既不能核验
+    也不能证明身份，阻断只会让旧任务永久卡死；它们在 `status` 的 `legacy_unverifiable` 单列。
+    """
+    passed = passed_rounds(task)
+    decided, undecided = [], []
     for item in unverifiable_evidence(ctx, task):   # 缺登记摘要的记录已在此被排除
-        key = release_key(item)
+        if item.get("round") in passed and covered_by_pass_decision(task, item):
+            decided.append(item)
+            continue
         if item.get("released"):
             continue
-        carries = (key[:2] in cited) or (int(item.get("round") or 0) == result_round)
-        if not carries:
-            decision = latest_decision(task, int(item.get("round") or 0))
-            verdict = (decision or {}).get("verdict")
-            carries = verdict != "pass"
-        if carries:
-            out.append(item)
-    return out
+        undecided.append(item)
+    return decided, undecided
+
+
+def exiting_evidence(ctx, task):
+    """仍**未被通过判定覆盖**的不可核实证据（fail-closed 的唯一实现）。
+
+    等价于 `split_unverifiable(...)[1]`：判定已完成的报告不在这里（它们只作 `evidence_unavailable`
+    事实）；这里只留"还没判定通过、又没有可核报告"的轮次，归档/退出都必须先处置它们。
+    """
+    return split_unverifiable(ctx, task)[1]
 
 
 def exits_for(facts):
@@ -5214,11 +5300,8 @@ def exits_for(facts):
         exits.append({"condition": "C1", "action": "rerun_check", "round": None})
     if facts["open_blocking"]:
         exits.append({"condition": "C2", "action": "record_disposition", "round": None})
-    unreleased = [item for item in facts["unverifiable"] if not item.get("released")]
-    if unreleased:
-        exits.append({"condition": "C3", "action": "restore_bytes", "round": None})
-        if any(item.get("release_allowed") for item in unreleased):
-            exits.append({"condition": "C3", "action": "human_release", "round": None})
+    # C3 已降为事实（2026-12-11 R4）：判定后报告不可核不再产生"找回原字节/人裁放行"这类
+    # 完成条件出口；不可核条目仍完整列在 `unverifiable`/`evidence_unavailable` 里作事实。
     c4_met = (not facts["review_required"]
               or (conclusion.get("verdict") == "pass" and conclusion.get("binding")))
     if not c4_met:
@@ -5241,8 +5324,9 @@ def exits_for(facts):
             # advisory，不阻断判定，所以这里不再给"等材料"一档——旧轮同样走重判/重发。
         # 常列（不设「check 换代」门槛）：重判的真正前提是报告锚点仍匹配
         exits.append({"condition": "C4", "action": "relaunch_review", "round": None})
-    if not c4_met or unreleased:
-        terminal = "C4" if facts["review_required"] else "C3"
+    if not c4_met:
+        # 终态出口只挂在真完成条件上（C4）：C3 降为事实后不再单列"因为报告不可核而暂停/放弃"。
+        terminal = "C4"
         exits.append({"condition": terminal, "action": "pause_for_human", "round": None})
         exits.append({"condition": terminal, "action": "abandon_task", "round": None})
     return exits
@@ -5291,12 +5375,18 @@ def repair_scope(ctx, task):
     }
     # 便利派生（§2.1）：**仅作展示**，不是任何完成条件（条件用 C1/C4 各自的原始事实）
     conclusion["applicable"] = bool(conclusion["binding"] and conclusion["check_valid"])
+    unverifiable = unverifiable_evidence(ctx, task, findings=findings)
+    passed = passed_rounds(task)
     facts = {
         "review_required": review_required(task),
         "rounds": [dict(item) for item in decision_rounds(task)],
         "launches": launch_facts(ctx, task),
         "open_blocking": findings["blocking"],
-        "unverifiable": unverifiable_evidence(ctx, task, findings=findings),
+        # `unverifiable` 是全集（人要看得到全部不可核事实）；
+        # `evidence_unavailable` 只取"已判定通过"的那一档——它不是完成条件，只作保管事实。
+        "unverifiable": unverifiable,
+        "evidence_unavailable": [item for item in unverifiable
+                                 if item.get("round") in passed],
         "conclusion": conclusion,
     }
     return dict(facts, exits=exits_for(facts))
@@ -5691,7 +5781,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                         list(reviews.get("dispositions") or []) + list(dispositions),
                         set(proposers))
                     accepted = {key for key, decision in resolved.items()
-                                if decision == "accepted"}
+                                if is_closing_disposition(decision)}
                     revision_problems = main_review_revision_problems(
                         previous, main_payload.get("main_findings") or [], accepted, round_no)
                     if revision_problems:
@@ -5808,9 +5898,10 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                        "registered_main_findings": registered_main,
                        "closing": len(closed),
                        "not_closing": [{"finding_id": item.get("finding_id"),
-                                        "decision": item.get("decision")}
+                                        "decision": disposition_value(item.get("decision"))}
                                        for item in dispositions
-                                       if isinstance(item, dict) and item.get("decision") != "accepted"],
+                                       if isinstance(item, dict)
+                                       and not is_closing_disposition(item.get("decision"))],
                        },
             )
         launch = None
@@ -5985,7 +6076,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     list(reviews.get("dispositions") or []) + list(dispositions),
                     set(proposers))
                 accepted = {key for key, decision in resolved.items()
-                            if decision == "accepted"}
+                            if is_closing_disposition(decision)}
                 revision_problems = main_review_revision_problems(
                     previous_main[-1], main_record.get("main_findings") or [], accepted, round_no)
                 if revision_problems:
@@ -6185,16 +6276,20 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         resolved_keys, _ambiguous_keys, _unknown_keys = disposition_keys(
             dispositions, set(proposers))
         for item in dispositions:
-            if item.get("decision") != "accepted" or (item.get("round") and item.get("slot")):
+            if not is_closing_disposition(item.get("decision")) \
+                    or (item.get("round") and item.get("slot")):
                 continue
             matches = [key for key, decision in resolved_keys.items()
-                       if decision == "accepted" and key[2] == str(item.get("finding_id"))]
+                       if is_closing_disposition(decision)
+                       and key[2] == str(item.get("finding_id"))]
             if len(matches) == 1:
                 item["round"], item["slot"] = matches[0][0], matches[0][1]
-        # ⑥：`facts.not_closing` 如实回报**未关闭**项（closed 集不改，仍只收 accepted；B5）
-        not_closing = [{"finding_id": item.get("finding_id"), "decision": item.get("decision")}
+        # ⑥：`facts.not_closing` 如实回报**未关闭**项（closed 集只收 resolved/invalid；B5/R5）
+        not_closing = [{"finding_id": item.get("finding_id"),
+                        "decision": disposition_value(item.get("decision"))}
                        for item in dispositions
-                       if isinstance(item, dict) and item.get("decision") != "accepted"]
+                       if isinstance(item, dict)
+                       and not is_closing_disposition(item.get("decision"))]
         if not_closing:
             facts = dict(facts, not_closing=not_closing)
         # ⑥ 逐轮决策事实（append-only）：`rounds[]` 为空时先把按 `result` 推断的一条**落盘**，再追加本轮

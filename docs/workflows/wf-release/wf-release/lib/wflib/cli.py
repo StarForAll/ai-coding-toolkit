@@ -23,6 +23,11 @@ DECISION_FIELDS = ("source", "at", "subject", "object_digest", "choice", "reason
 # `judgments` 的 kind 取值域由 `judgments.KINDS` 生成：帮助是唯一自述面，但取值域
 # 不许在第二处手写（`test_help_domains` 锁派生关系；`test_help_contract` 锁读取面）。
 _JUDGMENT_KIND_DOMAIN = "|".join(judgments_mod.KINDS)
+# 处置取值域（review-decide 的 `--plan[].decision`）：帮助与校验同源（R5）。
+# 跨模块取常量不引入循环：`review` 只在函数内延迟导入 `cli`。
+from . import review as _review_mod  # noqa: E402  （放在其它模块级常量之后，保持原导入区不动）
+
+_DISPOSITION_DOMAIN = "|".join(_review_mod.disposition_choices())
 
 # 已启用、无绑定对象时的会话级下一步（唯一实现）：启用入口与只读状态页共用。
 SESSION_UNBOUND_NEXT = "人显式选择对象：task-new 新建，或直接带 --task <id> 指既有对象 / run create 开实例"
@@ -683,7 +688,7 @@ def cmd_status(ctx, args):
                 facts["startup"] = tasks_mod.startup_check(ctx, task)
                 if ctx.args.flag("--short"):
                     # 只回"我该知道什么"，避免整份 task.json 进上下文（dogfood：13 次全量 cat）。
-                    # ⑥：四条件 + `exits`（原样，含 round）+ 与 D4 预检**同一个函数**给出的确定阻断。
+                    # ⑥：三条件 + `exits`（原样，含 round）+ 与 D4 预检**同一个函数**给出的确定阻断。
                     from . import review as review_mod
 
                     plan = task.get("plan") or {}
@@ -1011,16 +1016,17 @@ def _short_status_precheck(ctx, task, tasks_mod):
 
 
 def _short_repair(scope, precheck, acceptances=(), *, terminal=False, task=None):
-    """`--short` 的修复态投影：四条件 + `exits` 原样 + D4 预检的确定阻断。
+    """`--short` 的修复态投影：三条件 + `exits` 原样 + D4 预检的确定阻断。
 
     不重新推导任何判据：条件取自 `repair_scope`（本身来自共享子判定），`exits` 原样过滤。
     """
     conclusion = scope.get("conclusion") or {}
-    unreleased = [item for item in scope.get("unverifiable") or [] if not item.get("released")]
+    # C3 分两档（2026-12-11 R4）：已通过判定的报告不可核只作事实（`evidence_unavailable`），
+    # 未判定轮次的不可核证据仍是阻断（由归档预检报出，`blocking` 里可见）。
+    evidence_unavailable = list(scope.get("evidence_unavailable") or [])
     conditions = {
         "C1_check_valid": bool(conclusion.get("check_valid")),
         "C2_no_open_blocking": not scope.get("open_blocking"),
-        "C3_no_unreleased_evidence": not unreleased,
         "C4_review_bound_pass": (not scope.get("review_required")) or (
             conclusion.get("verdict") == "pass" and bool(conclusion.get("binding"))),
     }
@@ -1053,6 +1059,8 @@ def _short_repair(scope, precheck, acceptances=(), *, terminal=False, task=None)
             "blocking_scope": "finish",
             "open_blocking": scope.get("open_blocking") or [],
             "unverifiable": scope.get("unverifiable") or [],
+            # 判定后报告不可核：只作事实（判定时不可读仍会被 review-decide 拒）。
+            "evidence_unavailable": evidence_unavailable,
             "rounds": [{"round": item.get("round"), "verdict": item.get("verdict"),
                         "inferred": bool(item.get("inferred"))}
                        for item in scope.get("rounds") or []],
@@ -1679,6 +1687,21 @@ def _irreversible_projection(root, task, draft_grant_paths=None):
     return payload
 
 
+def _stop_requires_explicit_task(entry, explicit_task):
+    """只读入口（`--draft`/`--preview`）的显式对象要求（R3，唯一实现）。
+
+    读命令可以只读，但不能**替人猜对象**：旧 `session-bindings` 只作历史提示，不再补默认
+    对象。缺 `--task` 时给用法错误与可执行出口（`status` 列活动任务 → 带 `--task` 重跑）。
+    """
+    if explicit_task:
+        return
+    raise CliError("WF_USAGE_INVALID", {
+        "reason": f"{entry} requires an explicit --task <id>",
+        "exits": ["用 `wf status` 列活动任务，带 `--task <id>` 重跑",
+                  "对象由命令行给出：旧会话绑定不再补默认对象"]},
+        next_="对象由命令行给出：带 `--task <id>` 重跑")
+
+
 def cmd_stop(ctx, args):
     # 可识别的复用歧义下不替人选对象：显式 `--task` 或换会话；预览只读，仍可用。
     explicit_task = (args.value("--task") or "").strip() or None
@@ -1693,24 +1716,10 @@ def cmd_stop(ctx, args):
     path = args.value("--decision")
     if args.flag("--draft"):
         # 十六轮批V：收工决定草稿——commit 条目的 subject 预填待提交路径，
-        # choice/reason 由人定（TODO 占位，照抄会被预检拒）；不要求写权，只读绑定。
-        import os as _os
-
-        _key_now = ctx.key(required=False)
-        binding = session_mod.load_binding(ctx.root, _key_now) if _key_now else None
-        object_ref = (binding or {}).get("object") or {}
-        if explicit_task:
-            object_ref = {"kind": "task", "id": explicit_task}
-        if object_ref.get("kind") != "task":
-            # 实例绑定会话的正确出口与 `stop_work` 主路径同口径（六轮复核 A5）：
-            # 停止/收工不作用于实例；实例内暂停用 task-pause，实例整体用 run pause/terminate。
-            raise CliError("WF_BINDING_MISMATCH",
-                           {"reason": ("本会话没有绑定对象" if not object_ref else "实例对象不用 stop 收工"),
-                            "bound": object_ref},
-                           next_=("先选择对象：直接带 `--task <id>`（既有）或 `task-new`（新建）；"
-                                  "没有绑定就没有可收工的对象" if not object_ref else
-                                  "实例内任务用 task-pause 保存暂停；实例整体用 run pause（可 run resume）"
-                                  "或 run terminate"))
+        # choice/reason 由人定（TODO 占位，照抄会被预检拒）；不要求写权。
+        # R3（2026-12-11）：只读草稿同样不替人选对象——旧 binding 不再补默认对象。
+        _stop_requires_explicit_task("stop --draft", explicit_task)
+        object_ref = {"kind": "task", "id": explicit_task}
         from . import tasks as _tasks_mod
 
         task = _tasks_mod.load_task(ctx.root, object_ref.get("id"))
@@ -1789,19 +1798,9 @@ def cmd_stop(ctx, args):
             choice = _choices[0]
         from . import scope as scope_mod
 
-        binding = session_mod.load_binding(ctx.root, ctx.key()) if ctx.key(required=False) else None
-        object_ref = (binding or {}).get("object") or {}
-        if explicit_task:
-            object_ref = {"kind": "task", "id": explicit_task}
-        if object_ref.get("kind") != "task":
-            # 与 `stop --draft` / `stop_work` 主路径同口径（三轮审查 b-2）
-            raise CliError("WF_BINDING_MISMATCH",
-                           {"reason": ("本会话没有绑定对象" if not object_ref else "实例对象不用 stop 收工"),
-                            "bound": object_ref},
-                           next_=("先选择对象：直接带 `--task <id>`（既有）或 `task-new`（新建）；"
-                                  "没有绑定就没有可收工的对象" if not object_ref else
-                                  "实例内任务用 task-pause 保存暂停；实例整体用 run pause（可 run resume）"
-                                  "或 run terminate"))
+        # R3：只读预览也不再从旧 binding 推断对象（与 `--draft` 同一口径）。
+        _stop_requires_explicit_task("stop --preview", explicit_task)
+        object_ref = {"kind": "task", "id": explicit_task}
         from . import tasks as tasks_mod
 
         task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
@@ -2356,12 +2355,12 @@ def _review_command(kind):
         plan_draft = args.value("--plan-draft")
         if plan_draft:
             # 五轮审查 b5 尾项：处置数组只读骨架——当前轮未关闭 blocking 逐条占位，
-            # decision=TODO 占位照抄会被 dispositions 校验拒（decision 只认 accepted/rejected/amended）
+            # decision=TODO 占位照抄会被 dispositions 校验拒（取值域由 disposition_choices 生成）
             from . import review as _review_mod
 
             _open = _review_mod.open_findings(ctx, task)["blocking"]
             skeleton = [{"finding_id": item.get("id"),
-                         "decision": "TODO（accepted|rejected|amended——只有 accepted 关闭）",
+                         "decision": "TODO（" + _DISPOSITION_DOMAIN + "——只有 resolved/invalid 关闭）",
                          "evidence_refs": ["TODO（verified 关闭至少一条 v:<本次 Check 通过的验证> / "
                                            "p:<交付/触碰面内路径> / d:<当前锚点差异位置，有差异时>；"
                                            "报告陈述/验收项/判断记录不能单独关闭）"],
@@ -2703,6 +2702,8 @@ COMMAND_HELP = {
                              "--changes-draft": "只读生成 changes 骨架（打印目标路径与 TODO；加 --out 直接落盘）",
                              "--out": "changes-draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（不核绑定））",
                              "--force": "changes-draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
+                    # 知识写入口径（设计稿 §6.1）：`.wf/spec/**`、`.wf/out-of-scope/**` 是固定职责，
+                    # 不需要写进批准 touch_paths；其余目标仍按批准范围/expand 核。
                     "inputs": {"--changes[]": {"operation": "add|update|merge|rename|delete|disable",
                                                "new_paths": "新路径（数组或逗号/分号/空白分隔的字符串，单条可直写字符串）",
                                                "old_paths": "旧路径（同上：数组或分隔字符串）",
@@ -2772,7 +2773,9 @@ COMMAND_HELP = {
                   "inputs": {"--file": {
                       "choice": "delete|export|expand|repo_rules",
                       "task": "任务 id",
-                      "paths": ["delete/expand/repo_rules 的覆盖路径；export 的 paths 仅审计留痕，不构成逐文件过滤——实际外发范围是 materials 类"],
+                      "paths": ["delete/expand/repo_rules 的覆盖路径；export 的 paths 仅审计留痕，不构成逐文件过滤——实际外发范围是 materials 类。"
+                                "repo_rules 是任务级路径授权：同一任务内再次编辑同一规则文件不需重签，新增路径仍需新记录；"
+                                "delete 仍按确认时内容摘要绑定"],
                       "quote": "人给出的原话（谁在什么范围确认了什么）",
                       "by": "human:<来源>（必填，不由 source 合成）",
                       "at": "时间", "source": "user-declared", "reason": "为什么需要该确认",
@@ -2854,19 +2857,21 @@ COMMAND_HELP = {
                                  "--plan": [{"finding_id": "待处置 finding 的 id（必填）",
                                              "round": "提出该 finding 的轮次；同 id 跨轮/跨槽位时必填，否则拒并给候选",
                                              "slot": "该轮导入报告的槽位名（同 round 必填）",
-                                             "decision": "accepted|rejected|amended（必填）",
+                                             "decision": _DISPOSITION_DOMAIN + "（必填；"
+                                                         "旧 accepted=resolved、amended=deferred 只作兼容读取）",
                                              "reason": "处置理由（必填、非空；写清自己复现/核实的事实）",
                                              "evidence_refs": "verified 的 accepted 关闭必填：至少一条修复侧自己的执行/产物证据"
                                                               "（v:<本次 Check 通过的验证> / p:<交付或触碰面内路径> / d:<当前锚点差异位置>）；"
                                                               "a:/j:/f: 只能随附，f: 不得指向被关闭的 finding 自己",
                                              "recheck_by": "复核人（finding_id 可解析即必填，不限 decision；不得等于提出该 finding 的报告槽位）"}],
-                                    "校验": "finding_id 必须属已导入报告；只有 accepted 且复核为 verified 的关闭"
+                                    "校验": "finding_id 必须属已导入报告；只有 resolved 且复核为 verified 的关闭"
                                           "须带可解析 evidence_refs，且至少一条是修复侧自己的执行/产物证据"
                                           "（v: 本次 Check 通过的验证 / p: 交付或触碰面内路径 / d: 当前锚点差异位置）；"
                                           "a:/j:/f: 只说明报告或计划里有这条东西，不能单独关闭；f: 指向被关闭的"
                                           "finding 自己按自证拒绝。报告陈述不是修复证据；没有改动的误报/重分类用"
                                           "finding_review.check=disputed（写清本地核实依据）。"
-                                          "rejected/amended 不关闭、不需要证据；unable 的 accepted 不关闭 blocking"},
+                                          "invalid 关闭误报/重分类（需 disputed 复核 + 理由，不需修复证据）；"
+                                          "deferred/rejected 不关闭、不需要证据；unable 的 resolved 不关闭 blocking"},
                       "example": "wf.py review-decide --task \"<id>\" --main-review \"main-review.json\" "
                                  "--gap-acceptance \"gap.json\" --json"},
     # ---- 2026-11-21（五轮审查 P0-1）：help 覆盖补全至全命令面（47/47；upgrade 已移到系统命令）----
@@ -3449,7 +3454,9 @@ def cmd_lint(ctx, args):
         "WF_OK" if facts["ok"] else "WF_REVIEW_INVALID",
         object={"id": (task or {}).get("id"), "name": (task or {}).get("title"), "file": path},
         position_=codes.position(scope="task", phase=(task or {}).get("phase")),
-        next_="按 problems 一次改全后重跑；lint 通过不等于门禁通过（锚点/材料/人数在导入与判定处核）",
+        next_=("按 problems 一次改全后重跑；lint 通过不等于门禁通过（锚点/材料/人数在导入与判定处核）"
+               + ("；注意：" + "；".join(item["reason"] for item in facts.get("warnings") or [])
+                  if facts.get("warnings") else "")),
         facts=facts,
     )
 

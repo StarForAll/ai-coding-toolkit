@@ -17,11 +17,12 @@ disable-model-invocation: false
 
 开工时若回显 `facts.touch_overlap.tasks` 非空（另一个在途任务与本次批准触碰面相交），按下面判断，不要为此停等或去取写权：
 
-- **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或契约面命中才会提议 complex；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。重入/重规划**沿用首次开工快照**，本任务已写、未提交的交付不会被记成 `preexisting`；只有**开工前已存在**且内容未变的面内路径才需要 `--include-preexisting`（它会一并提交原有改动，授权里要说明）。
+- **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或**已证实的契约面**命中才会提议 complex
+  （`openapi*`/`*.proto`/`schema.sql`/`migrations/**` 这类**文件名形态只作提示**：看实际 diff 判断是否改调用方契约）；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。重入/重规划**沿用首次开工快照**，本任务已写、未提交的交付不会被记成 `preexisting`；只有**开工前已存在**且内容未变的面内路径才需要 `--include-preexisting`（它会一并提交原有改动，授权里要说明）。
 - **并行写同一项目时，`touch_paths` 用精确文件路径**：目录 glob 只适合独占目录/单会话——共享工作树无法区分 glob 内他人新建的文件，会把对方改动算进你的交付/冲突面（机制只能按“面命中∩未提交”判定，不能证明写者）。
 - **同一文件、双方都在途**：不阻断。先归档方按自己的交付集提交整文件；后归档方在 `task.work-satisfied` 以 `mode=committed_by_other_task` 通过，Check 的 `other_task_commits` 列出对方提交与路径。不要为此停等；仍按自己的验收/验证核，并在 Check 的 standard 轴写明「与对方同文件、已核对」。
 - **d 档只在对方显式登记时出现**：对方 `stop --keep` 写入 `handoff.wip`（未处置）才算争抢；对方只是活跃/暂停但没登记，路径按 e 桶正常处理，不拦。反过来，你 `stop --keep` 之后，对方不能不经表态就把这些路径提交走（排除/你处置/人裁）。
-- 相交文件**只属对方**、你只是路过：把本次实施绕开它，并在 Check 的 standard 轴写明「相交但未改」。若它已经作为未提交改动落进你的面内交付（对方在你开工后写了同一条 glob 下的文件），请人签 `--workspace-exclusion` 把**当前字节**移出你的交付面；在声明里写 `owner_task: <对方任务 id>` 可绑定归属证据——对方仍在进行且其批准面覆盖该路径时，对方继续编辑只作 `excluded_content_changed` 提示、保持排除（不必反复重签），对方结束或不再覆盖即失效回到交付面；对方保存 WIP（`handoff.wip.paths`）时按同一归属证据直接认作已确认外来（`excluded_owner_claim`），不会反过来推成你的冲突；若你先看到冲突（`d` 档）才发现归属，签一条 `owner_task: <对方任务 id>` 的排除声明即可，不必等对方处置（与谁先登记无关）。分工改由你接手时，签一条 `action: release` 的排除声明撤回它，路径回到你的交付面。本任务已提交过的路径不接受排除。
+- 相交文件**只属对方**、你只是路过：把本次实施绕开它，并在 Check 的 standard 轴写明「相交但未改」。若它已经作为未提交改动落进你的面内交付（对方在你开工后写了同一条 glob 下的文件），请人签 `--workspace-exclusion` 把**当前字节**移出你的交付面；在声明里写 `owner_task: <对方任务 id>` 可绑定归属证据——排除的去留按两步判（与 `scope.exclusion_states` 一致）：**先按内容摘要**——当前字节与声明时相同就保持排除，即使归属任务已结束；**内容变化后才看归属**——归属任务仍在进行且其批准面覆盖该路径时，只作 `excluded_content_changed` 提示、保持排除（不必反复重签），归属任务结束或不再覆盖才失效回到交付面；对方保存 WIP（`handoff.wip.paths`）时按同一归属证据直接认作已确认外来（`excluded_owner_claim`），不会反过来推成你的冲突；若你先看到冲突（`d` 档）才发现归属，签一条 `owner_task: <对方任务 id>` 的排除声明即可，不必等对方处置（与谁先登记无关）。分工改由你接手时，签一条 `action: release` 的排除声明撤回它，路径回到你的交付面。本任务已提交过的路径不接受排除。
 - 双方都要改同一文件：先看 `touch_overlap.tasks[]` 列出哪些对象与本次批准面相交，再核对对方进度（`wf status --short` 直接列出**全部活动对象**的 phase/status，`wf ready` 列可接续候选；要看对方细节再读 `.wf/tasks/<对方任务>/task.json`）；机制不按文件相交阻断——需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准；不串行就各自按自己的验收推进，并在 Check 的 standard 轴写明同文件事实。
 - 对方已归档：`touch_overlap` 不再列出它；对方暂停：仍会列出（`paused: true`），其未提交交付仍可能被你带走——归档前按三重交集确认归属，或先与对方协调。
 
@@ -63,7 +64,8 @@ disable-model-invocation: false
   choice=repo_rules`）。
 - **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 不生效；排除声明只有在写明 `owner_task: <登记方>` 且等于登记方时才接受（2026-12-07/12-08），否则仍要等对方处置或人裁。
 - **同一路径反复出现**：写 `.gitignore`——先纳入批准 `touch_paths` 并 `authorize record
-  choice=repo_rules`（K6⑤）；不建项目级忽略清单。
+  choice=repo_rules`（K6⑤）；不建项目级忽略清单。`repo_rules` 是**任务级路径授权**：同一任务内
+  反复改同一规则文件不用重签；新增一条规则文件路径才需要新的 record。
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
   分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
   确实必须写项目内且要保留的产物，先改 `.gitignore` 并取 `authorize record`（在批准面内）。
@@ -88,9 +90,11 @@ disable-model-invocation: false
 
 ## 实施期要自己判的几件事（这些不是机制结论）
 
-- **交付面**：逐路径判"这是我改的 / 不确定 / 别人的"。框架给信号（开工快照、提交 trailer、他人 WIP 声明），
-  **信号是输入不是判决**；"不确定"必须给理由。多算＝把别人的活提交了；少算＝漏审自己的交付。
-  依据写进 `judgments add`（kind=归属）。人的挑战：「这几条为什么算你的？我不认会不会漏掉你的交付？」
+- **交付面**：逐路径判"这是我改的 / 不确定 / 别人的"。框架给信号（开工快照、提交 trailer、他人 WIP 声明、
+  `archive --draft` 的 `delivery_evidence`：逐路径 `diff_digest`/`preexisting`/`shared_path`/`other_task_pending`），
+  **信号是输入不是判决**（`delivery_evidence` 同样是输入，不是判决）；"不确定"必须给理由。多算＝把别人的活提交了；
+  少算＝漏审自己的交付。依据写进 `judgments add`（kind=归属）。
+  人的挑战：「这几条为什么算你的？我不认会不会漏掉你的交付？」
 - **扩面**：要碰批准面之外的文件时，先判每条新路径对应哪个问题、为什么非改不可、总量是否该回 Plan 重批；
   **判断 → 提出 → 人确认 → 才修改**。`expand` 的确认是**路径级**的（它证明人同意动这条路径，
   不证明改成什么样——理由见机制稿 K6 登记段）：所以"改成什么样"由你按这一步的验收口径自己保证，
@@ -100,8 +104,10 @@ disable-model-invocation: false
   **新增/改一条验证项**（新的必需证据），那是改验收证据、不是等价实现，属规划变化，走回 Plan 重批。
 - **开工前读规则**：`spec --matched` 可按批准触碰面一次读全命中规则并留痕（入口回显 matched/unparsed），
   比逐条 `spec --file` 更不易漏读；截断条目仍须逐个 `--file` 读全。
-- **预计沉淀 spec 的任务，Plan 时把 `.wf/spec/**` 写进 `touch_paths`**：`spec-update` 按批准触碰面核目标路径；
-  没写就只能人签 `expand` 或回 Plan 重批，否则实施期学到的规则无法在本次任务内落盘（会被逼成 `task-knowledge --no-update`）。
+- **沉淀 spec 不需要往 `touch_paths` 里写 `.wf/spec/**`**：知识面（`.wf/spec/**`、`.wf/out-of-scope/**`）是
+  `spec-update` 的**固定职责**——"这次学到了什么"没法在 Plan 期预告；范围由知识通道自己的校验承担
+  （可写类别/边界/引用冲突/结构），事后面对人是提交签名与 Check 的规则版本锚点（改规则会让旧 Check 失效重跑）。
+  非知识面目标（基线/配置）仍要批准触碰面或 `expand`。
 - **不要把框架资产写进 PRD 的 `touch_paths`**：`.wf/lib/**`、`.wf/workflows/**`、`.wf/bin/**`、
   `.wf/templates/**`、`.wf/protocol/**` 与安装的 skill 都是框架资产（K5），批准/开工会以
   `WF_PATH_INVALID` 直接拒绝；Check 的交付集合也会排除它们——

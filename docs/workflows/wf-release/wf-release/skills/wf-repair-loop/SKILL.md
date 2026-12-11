@@ -44,7 +44,7 @@ disable-model-invocation: false
    或当前锚点差异里的 `d:`；报告陈述、验收项存在与判断记录（`f:`/`a:`/`j:`）只能随附，不能单独关闭
    （误报/重分类走第 4 步的 `disputed`，不要求修复证据）。机制按类别核这一条，`f:` 指向被关闭的
    finding 自己会被当自证拒绝。
-4. **否定就指回核实的事实**：`finding_review.check=disputed` + `accepted`，reason 写你看过什么、
+4. **否定就指回核实的事实**：`finding_review.check=disputed` + `invalid`（误报/重分类），reason 写你看过什么、
    为什么该断言不成立；"作者不认可"不是证据。判不了就保持 open（`unable`）或交人，不要为清零而否定。
 5. **报告没提但影响判定的问题**：写成 `main_findings[]`（不是伪造 reviewer finding）；
    不影响判定的顺手修复按正常实现处理，不必都变成 finding。
@@ -55,30 +55,31 @@ disable-model-invocation: false
   打补丁、关联面是否完整、是否引入回归，都由你判**，依据写进 disposition 的 `reason` 与 `judgments add`
   （kind=关闭）；不要把“引用能解析”当成“已修好”。
   `v:` 的 passed 以 Check 实际记录为准（计划只提供验证项定义），`s/g/h` 不作关闭证据。
-  关闭会记 `check_id`：本次关闭只认这次 Check，不能借同名旧 passed；后来补证据用新的 accepted
-  覆盖旧空记录，或 amended 撤回关闭。
+  关闭会记 `check_id`：本次关闭只认这次 Check，不能借同名旧 passed；后来补证据用新的 `resolved`
+  覆盖旧空记录，或 `deferred` 撤回关闭。
   **修复是改规则/基线**（spec 规则、`.wf/baseline.md`）时用 `p:<该路径>` 作证据——它必须已在
   交付面内，且规则变动会改锚点，需重跑 Check 后再关。
-  旧轮把某项标 `unable` 不算死结：后续轮提交带证据的 `accepted` 即视为核实完成（不必回头改旧轮复核）。
+  旧轮把某项标 `unable` 不算死结：后续轮提交带证据的 `resolved` 即视为核实完成（不必回头改旧轮复核）。
 - **"不处置"不是"关闭"**：blocking 无处置即阻断项，三条正路是 resolved / reclassification / task-abandon。
-- **"同意某种修法但还没做"不能写 `accepted`**：保持 open，或写 `amended` + 理由（不关闭）——
-  完整论述（后果、`rejected/amended` 不关闭、误报写法）在 `wf-review-action`「处置（只有"接受"一类清零）」一处，此处只留判断。
+- **"同意某种修法但还没做"不能写 `resolved`/`invalid`**：保持 open，或写 `deferred` + 理由（不关闭）——
+  完整论述（后果、`deferred`/`rejected` 不关闭、误报写 `invalid`）在 `wf-review-action`「处置（只有 `resolved`/`invalid` 清零）」一处，此处只留判断。
 - 人的挑战：「这条测试/这段改动，和这个问题是怎么对上的？」
 
 ## 1. 先读什么
 
-**命令与对象**：`status --short`——先取短视图（四条件 + exits + 确定阻断），需要细节时取全量 facts；
+**命令与对象**：`status --short`——先取短视图（三条件 + exits + 确定阻断），需要细节时取全量 facts；
 旗标与示例见 `wf help status`。
 
 `--short` 里的 `repair_scope` 是**原样过滤**：
 
 | 字段 | 含义 |
 |---|---|
-| `conditions` | `C1_check_valid` / `C2_no_open_blocking` / `C3_no_unreleased_evidence` / `C4_review_bound_pass` 的真假 |
+| `conditions` | `C1_check_valid` / `C2_no_open_blocking` / `C4_review_bound_pass` 的真假（C3 已降为事实，不再是完成条件） |
 | `exits` | `[{condition, action, round}]`——机制产出的全部出口，没有优先级 |
 | `blocking` | 与归档预检**同一个函数**给出的"还有哪些确定阻断"（`stage` 标明来自 nonstep 还是步骤面） |
-| `open_blocking` | 未关闭的 blocking（每条带 `round`；已写 `rejected`/`amended` 的条目带 `disposition`，仍算**未关闭**） |
+| `open_blocking` | 未关闭的 blocking（每条带 `round`；已写 `deferred`/`rejected` 的条目带 `disposition`，仍算**未关闭**） |
 | `unverifiable` | 不可核实的证据（见 §3） |
+| `evidence_unavailable` | 判定后仍不可核的报告（只作事实，不阻断归档） |
 | `rounds` | 逐轮决策（`inferred: true` 见 §4） |
 
 ## 2. 九个动作 token
@@ -89,8 +90,6 @@ disable-model-invocation: false
 |---|---|---|
 | `rerun_check` | `task-check` | C1：当前检查不能用于完成任务（内容变了 / 规则版本变了 / 失效登记） |
 | `record_disposition` | `review-decide`（登记关闭，或带复核产生判定；旗标见帮助） | C2：关闭 blocking；只有"接受"一类清零（见 `wf-review-action`） |
-| `restore_bytes` | 找回原字节放回原路径 | C3：恢复后该条离开 `unverifiable`（不依赖身份） |
-| `human_release` | `review-accept-unknown`（任务 + 决定文件；旗标见帮助） | C3：只在该条 `release_allowed == true` 时出现 |
 | `resume_inflight` | 继续该轮证据收集后 `review-import` / `review-decide` | C4：该轮 `blocked` 为空、未判定、且是**最新轮**（被新轮取代的未决轮判不了，只可显式留档） |
 | `redecide_round` | `review-decide`（对象：任务 + 轮次） | C4：该轮已判定、是**最新轮**、且不是"当前绑定的 pass 轮"（旧轮重判不改写当前结论，会被拒） |
 | `relaunch_review` | `review-launch` | C4：改变事实（新轮新报告），常列 |
@@ -107,9 +106,17 @@ disable-model-invocation: false
   不阻断判定，`exits` 也不再有"等材料"一档。不声明份数的轮次没有“未到槽位”；旧声明轮的 `slots_not_arrived` 差集来自 launch 记录，槽位身份
   不可核对时只报 `missing_count`（还差几份），不编造槽位名。
 - `unverifiable[]` 每条带 `cause`（`missing` / `changed` / `unreadable`）与 `state`：
-  - `unresolved`：未放行（C3 未满足，阻断归档）；
-  - `accepted-risk`：已由人裁放行（**只**解除 C3，不等于"已处置/已关闭"）；
+  - `unresolved`：未放行；
+  - `accepted-risk`：已由人裁放行（不等于"已处置/已关闭"）；
   - `consumed`：放行已失效（报告曾恢复又被再次损坏；需要新的放行决定）。
+  **C3（报告保管）按"是否被 pass 判定覆盖"分两档**（2026-12-11 R4 / 人裁 D5，判据是记录不是文件）：
+  - 判定当时**就在证据集合里**、且该轮 verdict 为 pass → 报告后来丢失/损坏/被改只是**保管事实**
+    （`evidence_unavailable`），不阻断归档；
+  - **未判定/非 pass**，或**判定之后才导入**（从没进过任何结论）→ 报告不可核就说不清"还有没有未关闭的
+    已知缺陷"，**仍阻断**（归档预检报 `WF_REVIEW_INVALID`）：找回原字节、重新导入/判定，或由人按
+    `wf-review-accept-unknown` 放行。迟到报告可读时它的 blocking 同样进归档门禁——两种状态必须一致，
+    不能靠"删掉报告"过关。
+  判定时刻（还没判定时）报告必须可读，这一条没变。
 - `release_allowed` 取**当前** complexity，complex→light 降级会翻转同一份损坏证据的放行资格——
   读条目现值，不要凭记忆；取值公式与含义见 `wf-review-accept-unknown`「`release_allowed` 的取值含义」。
 
@@ -125,10 +132,10 @@ disable-model-invocation: false
 1. **`check_valid == false` 必须先重查**：正式判定会拒绝失效 Check，不存在“先重判”的合法路径；
    内容/规则/失效登记处理完后重跑 Check，再判定。结论写入后再重查会让结论失绑，所以顺序是重查在前。
 2. **fail 轮重判看未关闭项**：报告载荷可能仍是 fail，但本轮 verdict 由**未关闭** blocking
-   推导。误报/重分类经复核写 `accepted`（未改内容、锚点仍匹配）后，同轮重判可转 pass；
+   推导。误报/重分类经复核写 `invalid`、已修复写 `resolved`（未改内容、锚点仍匹配）后，同轮重判可转 pass；
    修正复核可追加（旧记录保留并标 `supersedes`），但 pass/unavailable 后不可替换。
    已修复的 finding 会改变内容，旧报告锚点失配，必须新 Check + 新轮。
-3. **你的否定只清 C2**：把 finding 以 `accepted` 关闭可以让 `open_blocking` 清零，
+3. **你的否定只清 C2**：把 finding 以 `invalid` 关闭可以让 `open_blocking` 清零，
    但 complex 任务的 C4 仍要求一次 `pass`——否定不能替代审查结论。
 4. **`stale_extra` 非空**：判定之后该轮又导入了未被引用的报告。**它们不并入旧轮结论**
    （同轮重判会被拒，`launch_facts.evidence_drift` / `evidence_replaced` 会标出），出口只有两个：发起新一轮把它们

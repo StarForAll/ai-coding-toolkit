@@ -25,11 +25,11 @@ disable-model-invocation: false
    - 主会话复核 `fail` 轴必须指回一条**未关闭**的 blocking finding；修好后重跑 Check、发**新一轮**，不要改已判轮次的复核。
    - **形制默认容错**：形状/notes 类问题只作 warning，覆盖缺口、未关闭 blocking 与结构缺失仍硬拒（收紧方式见 `wf help review-decide`）。
    - 主会话自己核实、reviewer 未提出的 blocking：写进 `main_findings[]`（按 `wf help review-decide` 的 inputs 填字段），失败轴的 finding 引用用"主会话"槽位，关闭时处置也写该槽位；这不是伪造 reviewer finding。逐条核实状态可省（默认已核实），要写有争议/无法核实时才补。
-   - `finding_review.check=unable` 的 finding 不能靠 accepted 关闭；先补核实，或保持 open 让判定 fail。blocking main finding 的 severity 降级/关闭必须先走 dispositions；`broken-reference` 只有所引规则确实被本任务改过才要求人复核。
+   - `finding_review.check=unable` 的 finding 不能靠 `resolved` 关闭；先补核实，或保持 open 让判定 fail。blocking main finding 的 severity 降级/关闭必须先走 dispositions；`broken-reference` 只有所引规则确实被本任务改过才要求人复核。
    - 缺陷落在已批准验收项/验证/spec 条款之外时，先判断是否仍在原触碰面内、能否直接修：能修就继续修，并把 `assertion_ref` 写成 `t:<触碰面内路径>`、**finding 同时补 location 字段**（入口核验：路径在批准触碰面内且覆盖 location，即按 blocking 处理）；不要为凑 `assertion_ref` 降成 suggestion 或先停下请批。只有要改验收/承诺/授权，或需要人确认残余风险时，才登记 `judgment`（kind=缺口/未核实, outcome=escalated）请人扩判据。
    - 报告未到齐时，可先用 `review-decide` 的登记入口提交已核实 main_findings（不产生 verdict；文件形状见 `wf help review-decide`），入口补 discovery 并标未就绪。**正式判定按已导入报告进行**：至少一份有效报告即可判 fail/pass；“完整审查”指主会话复核覆盖已导入报告，不是等齐所有声明槽位；未到槽位只作 `facts.advisory`。已判 `pass/unavailable` 后不能用登记入口改写复核；先关闭、后核实为 verified 的 finding，核实那次必须补可解析的 evidence_refs（至少一条 `v:`/`p:`/`d:`）。
-   - 你认为某条 finding 是误报/重分类时，主会话复核对应轴写 `pass`、`finding_review.check=disputed`，按处置规则写 `accepted`；同一轮重判可在 finding 关闭后通过。判定为 `pass`/`unavailable` 后不可替换复核；判定为 `fail` 或尚未判定时，可提交修正复核（旧复核保留并标 `supersedes`）。若复核仍有 `fail` 轴，不能据此产 `pass`。
-4. 对要处置的 finding 逐条给出处置：已修复/误报/已重分类都写 `accepted`（才关闭），其余取值只留痕不关闭（取值与形状见 `wf help review-decide`，后果见下节）。finding 命中多轮/多槽位时，在处置元素里补上轮次与槽位重交即可，不需要请人裁。`verified` 关闭的证据要指回问题本身，且必须是修复侧自己的执行/产物证据（类别与判据见 `wf-repair-loop` 0 节；报告陈述、验收项与判断记录不能单独关闭）；误报/重分类走 `disputed` + 依据，不要求修复证据。
+   - 你认为某条 finding 是误报/重分类时，主会话复核对应轴写 `pass`、`finding_review.check=disputed`，按处置规则写 `invalid`（误报/重分类）或 `resolved`（已修复）；同一轮重判可在 finding 关闭后通过。判定为 `pass`/`unavailable` 后不可替换复核；判定为 `fail` 或尚未判定时，可提交修正复核（旧复核保留并标 `supersedes`）。若复核仍有 `fail` 轴，不能据此产 `pass`。
+4. 对要处置的 finding 逐条给出处置：已修复/已核实写 `resolved`、误报/重分类写 `invalid`（这两类才关闭），其余取值（`deferred`/`rejected`）只留痕不关闭（取值与形状见 `wf help review-decide`，后果见下节）。finding 命中多轮/多槽位时，在处置元素里补上轮次与槽位重交即可，不需要请人裁。`verified` 关闭的证据要指回问题本身，且必须是修复侧自己的执行/产物证据（类别与判据见 `wf-repair-loop` 0 节；报告陈述、验收项与判断记录不能单独关闭）；误报/重分类走 `disputed` + 依据，不要求修复证据。
 5. 把处置写成处置文件的元素数组，再交 `review-decide`（形状见 `wf help review-decide`）。
 6. 驳回必须本地核实；「作者不认可」不是证据。
 
@@ -42,21 +42,25 @@ disable-model-invocation: false
 - **材料身份**只在旧协议报告里存在（`materials.identity`）：旧报告按它核对，材料重出后对不上、判定会拒，这时放回原字节或重写。最小报告（`wf-review-min-v1`，骨架由 `review-context` 默认生成）不写材料身份，材料从同一 Check 重出即同一内容，报告继续有效。
 - 关闭证据要指回问题本身：见 `wf-repair-loop` 0 节。
 
-## 处置（只有"接受"一类清零）
+## 处置（只有 `resolved`/`invalid` 清零）
 
 每条处置按 `wf help review-decide` 的 inputs 写（finding 身份、处置种类、理由、复核人；
 字段形状与取值只在帮助里）。
 
-- **只有 `accepted` 会关闭**（从 `open_blocking` 消失）；`rejected` 与 `amended` 只记录、**不关闭**：
+- **只有 `resolved`（已修复/已核实）与 `invalid`（误报/重分类）会关闭**（从 `open_blocking` 消失）；
+  `deferred`（本轮不处理）与 `rejected`（驳回该处置）只记录、**不关闭**：
   写入后 `open_blocking` 仍在，`facts.not_closing` 会如实回报“未关闭”，别把“已答复”当成“已了结”。
-- **误报也写 `accepted`**（不是 `rejected`），并在 `reason` 里写明性质（经复核认定误报，无需改代码）；`rejected` 不会关闭。
+- **误报写 `invalid`**（不是 `rejected`、也不是 `resolved`），并在 `reason` 里写明性质（经复核认定误报，
+  无需改代码），复核侧 `finding_review.check` 写 `disputed`；`resolved` 需要修复侧证据（`v:`/`p:`/`d:`），
+  `invalid` 不需要修复证据、但需要 `disputed` 复核与理由。
+- 旧值 `accepted`/`amended` 只作**读取兼容**（分别按 `resolved`/`deferred` 处理），新写入不要再产生它们。
   不要用"驳回"表达“我不同意”——那不会关闭，机制也不追溯翻转历史。
 - 复核人必填；**reviewer 报告的 finding 不得由它自己复核**（同一份报告不能自证）。**例外：主会话自己提的
   `main_findings` 可以由主会话自己复核关闭**（署名是自报字段，逼它换名只是剧场；2026-12-08）（校验细节见 `wf help review-decide`
   与本轮 facts，本 skill 只写后果）。
-- "接受"只能表示「**处置结果已成立**」：① 已修复且已重查通过 ② 经复核认定误报 ③ 已重分类。
-  **「同意某种修法但还没做」不得写“接受”**——finding 会立刻从 `open_blocking` 消失，
-  light 任务又没有 C4 兜底；此时保持 open，或写"修正" + 理由（不关闭）。
+- `resolved` 只能表示「**处置结果已成立**」：已修复且已重查通过（或已核实）；`invalid` 表示
+  「经复核认定误报/已重分类」。**「同意某种修法但还没做」不得写这两个值**——finding 会立刻从
+  `open_blocking` 消失，light 任务又没有 C4 兜底；此时保持 open，或写 `deferred` + 理由（不关闭）。
 
 ## 处置时机与类型的对应
 
