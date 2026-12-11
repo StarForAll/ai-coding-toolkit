@@ -1,0 +1,29 @@
+# Journal - xzc (Part 9)
+
+> Continuation from `journal-8.md` (archived at ~2000 lines)
+> Started: 2026-12-11
+
+---
+
+
+
+## Session 442: wf phase-b：提交一致性、C3 分档与三项减法收口
+<!-- trellis-session: v=2 fp=3cd5b50914af93b4 -->
+
+**Date**: 2026-12-11
+**Task**: wf phase-b：提交一致性、C3 分档与三项减法收口
+**Branch**: `main`
+
+### Summary
+
+按用户四轮回审判定执行：批次 A（归档内容身份 mode+blob 三处同口径、拒绝不动索引、提交失败按快照恢复、逐路径归属证据、stop 显式对象）、批次 B（C3 按 pass 判定覆盖分档 + 迟到报告 fail-closed、处置枚举 resolved/invalid/deferred/rejected、repo_rules 任务级路径授权）、批次 C（排除说明/§1.1/退役概念/lint warning/速查分页）；并按人裁补 R8 spec-update 知识面固定职责（含 Check 声明门禁同口径豁免）与 R9 复杂度提示降级。验证：unittest 2937 例 OK，四个验证器全绿，发行树未重建（--verify 报 22 文件差异）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a51fde74` | fix(wf): 归档提交一致性与 phase-b 减法收口 |
+
+### Status
+
+[OK] **Completed**
