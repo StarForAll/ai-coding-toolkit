@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-8.md`
-- **Total Sessions**: 440
+- **Total Sessions**: 441
 - **Last Active**: 2026-12-11
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-8.md` | ~1965 | Active |
+| `journal-8.md` | ~1987 | Active |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
 | `journal-5.md` | ~1974 | Archived |
@@ -36,6 +36,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 441 | 2026-12-11 | 收敛 wf 控制流残留与路径/审查判据 | `06a5b470` | `main` |
 | 440 | 2026-12-11 | wf dogfood 收敛：复核修正与发行 0.0.60 | `6ea6b19d` | `main` |
 | 439 | 2026-12-10 | wf 后续：debug-ruling 历史 schema 清理与 R1 结论 | `b30ea7e8`, `8af526af`, `a8120149` | `main` |
 | 438 | 2026-12-10 | wf 控制流真相对齐与退役清退 | `164740a7` | `main` |

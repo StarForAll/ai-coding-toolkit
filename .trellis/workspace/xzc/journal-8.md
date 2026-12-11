@@ -1963,3 +1963,25 @@ R2 完成：机制稿正文只留 debug_declarations 失败计数与 debug_repea
 ### Status
 
 [OK] **Completed**
+
+
+## Session 441: 收敛 wf 控制流残留与路径/审查判据
+<!-- trellis-session: v=2 fp=5e357d8a7e25ec90 -->
+
+**Date**: 2026-12-11
+**Task**: 收敛 wf 控制流残留与路径/审查判据
+**Branch**: `main`
+
+### Summary
+
+删除单写者/绑定/谱系残留；统一字面路径与 Check 内容域；治理面实际改动复核；外部提交改为 facts + AI 判断；同步设计/机制/实现/流程/skill 与回归用例。T0 2881 OK，repro 84/84 green/red。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `06a5b470` | fix(wf): 收敛控制流残留与路径/审查判据 |
+
+### Status
+
+[OK] **Completed**
