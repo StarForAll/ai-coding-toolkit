@@ -49,3 +49,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 444: wf 控制流可用性收敛（阶段 B）
+<!-- trellis-session: v=2 fp=f72e30049ab34ffc -->
+
+**Date**: 2026-12-12
+**Task**: wf 控制流可用性收敛（阶段 B）
+**Branch**: `main`
+
+### Summary
+
+完成 R1–R5：文档 enable/bind 语义对齐、审查独立性收敛与最小/严格复核分层、任务目录名结构化出口、五个零引用函数清理；补齐 §1.1 形态、归属唯一性（含存量短号）、最小复核 adopt 采信、launch 身份提示与历史 spec 节超代指针；validators 全绿、全量单测 2984 例 OK。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e4f0cf06` | fix(wf): 控制流可用性收敛（阶段 B，R1–R5） |
+
+### Status
+
+[OK] **Completed**

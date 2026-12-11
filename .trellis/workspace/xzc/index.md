@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-9.md`
-- **Total Sessions**: 443
-- **Last Active**: 2026-12-11
+- **Total Sessions**: 444
+- **Last Active**: 2026-12-12
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-9.md` | ~51 | Active |
+| `journal-9.md` | ~73 | Active |
 | `journal-8.md` | ~1987 | Archived |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
@@ -37,6 +37,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 444 | 2026-12-12 | wf 控制流可用性收敛（阶段 B） | `e4f0cf06` | `main` |
 | 443 | 2026-12-11 | wf 控制流真值收敛与机制退役（12-11） | `723e4db7` | `main` |
 | 442 | 2026-12-11 | wf phase-b：提交一致性、C3 分档与三项减法收口 | `a51fde74` | `main` |
 | 441 | 2026-12-11 | 收敛 wf 控制流残留与路径/审查判据 | `06a5b470` | `main` |
