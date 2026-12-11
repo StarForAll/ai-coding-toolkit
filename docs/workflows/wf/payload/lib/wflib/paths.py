@@ -369,14 +369,22 @@ def touch_path_errors(patterns, root=None):
 
 # 允许经「基线/配置/spec」通道写入的路径白名单；控制记录一律不在其中（设计稿 §7.3）
 WRITE_TARGET_CLASSES = (".wf/baseline.md", ".wf/project-config.json")
-# 可写目标类别（`baseline-apply` 与 `spec-update` 共用）：知识拒绝项与 spec 同级，
-# 由知识处置入口（spec-update）写入（机制稿 §8.4）。
-WRITE_TARGET_PREFIXES = (".wf/spec/", ".wf/out-of-scope/")
+# 知识面（项目规则 + 知识拒绝项）：`spec-update` 的**固定职责**目标类（机制稿 §8.4）。
+# 它不是实现触碰面的一部分——"这次学到了什么"无法在 Plan 期预告，因此不需要写进
+# `touch_paths`；范围由知识通道自己的校验（可写类别、边界、引用冲突、结构）承担。
+KNOWLEDGE_TARGET_PREFIXES = (".wf/spec/", ".wf/out-of-scope/")
+# 可写目标类别（`baseline-apply` 与 `spec-update` 共用）：知识拒绝项与 spec 同级。
+WRITE_TARGET_PREFIXES = KNOWLEDGE_TARGET_PREFIXES
+
+
+def knowledge_target_allowed(normalized):
+    """该目标是否属**知识面**（`spec-update` 的固定职责，不需要在批准触碰面里声明）。"""
+    return str(normalized).startswith(KNOWLEDGE_TARGET_PREFIXES)
 
 
 def write_target_allowed(normalized):
     """spec-update 与 baseline-apply 共用的目标类别判定，不各自另写判据。"""
-    return normalized in WRITE_TARGET_CLASSES or normalized.startswith(WRITE_TARGET_PREFIXES)
+    return normalized in WRITE_TARGET_CLASSES or knowledge_target_allowed(normalized)
 
 
 def write_target_allowed_list():

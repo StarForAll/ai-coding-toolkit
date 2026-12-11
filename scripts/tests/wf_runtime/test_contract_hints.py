@@ -11,15 +11,15 @@ from wflib import scope  # noqa: E402
 
 
 class ContractHintTest(unittest.TestCase):
-    def test_contract_root_prefixes_are_unknown(self):
-        # 2026-12-01（第十轮盲审 P1）：hint 目录条目回归**根前缀**（设计稿 §4.3 :229 原文）——
-        # api/**、public/**、db/migrations/** 只匹配根级目录；文件名形态（openapi 等）保留任意深度。
-        # src/public/handler.py 不再命中（src/public 是前端静态资源目录，非部署 public/——
-        # 第二轮 P4 误升根因）；根级 public/handler.py 仍命中。
+    def test_contract_root_prefixes_are_hints(self):
+        # 2026-12-01（第十轮盲审 P1）：hint 目录条目回归**根前缀**（设计稿 §4.3 原文）——
+        # api/**、db/migrations/** 只匹配根级目录；文件名形态（openapi 等）保留任意深度。
+        # 2026-12-11：命中只作**提示**（hint），不再直接提出复杂——文件名不区分"改注释"与
+        # "改调用方契约"，判定交 AI 看实际 diff、人在同一份批准决定里看到提示。
         for path in ("api/openapi.yaml", "db/migrations/0007.sql",
                      "src/api/openapi.yaml"):
             value, facts = scope.contract_surface_condition("/tmp", [path])
-            self.assertEqual(value, "unknown", (path, facts))
+            self.assertEqual(value, "hint", (path, facts))
             self.assertEqual(facts.get("fact"), "contract-surface-hint")
 
     def test_root_public_is_not_hinted(self):

@@ -61,7 +61,8 @@ class DispositionTest(unittest.TestCase):
         problems = review.dispositions_problems(
             [{"finding_id": "f2", "decision": "closed", "reason": ""}], self.PROPOSERS)
         reasons = " ".join(item["reason"] for item in problems)
-        self.assertIn("accepted|rejected|amended", reasons)
+        # R5：写侧只接受 resolved|invalid|deferred|rejected，旧值只作兼容读取
+        self.assertIn("resolved|invalid|deferred|rejected", reasons)
         self.assertIn("non-empty reason", reasons)
         self.assertIn("recheck_by", reasons)
 

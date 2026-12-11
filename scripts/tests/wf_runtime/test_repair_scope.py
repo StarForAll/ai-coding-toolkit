@@ -187,20 +187,30 @@ class RepairScopeTest(unittest.TestCase):
         self.assertIn("check_id_changed", scope["conclusion"]["binding_blockers"])
 
     # 7：只有 accepted 清零；amended 不关闭且有 disposition 标注；rejected 同
-    def test_07_only_accepted_closes(self):
+    def test_07_only_resolved_and_invalid_close(self):
+        """关闭只由 resolved/invalid 承担；旧 accepted 归一为 resolved（R5 / 人裁 D6）。"""
         findings = [{"id": "f1", "severity": "blocking"}]
-        accepted = make_task(self.root,
-                             findings=findings,
-                             dispositions=[{"finding_id": "f1", "decision": "accepted",
-                                            "reason": "已修复", "recheck_by": "pi"}])
-        self.assertEqual(review.open_findings(self.ctx, accepted)["blocking"], [])
-        for decision in ("amended", "rejected"):
+        for decision in ("resolved", "accepted"):
+            closed = make_task(self.root,
+                               findings=findings,
+                               dispositions=[{"finding_id": "f1", "decision": decision,
+                                              "reason": "已修复", "recheck_by": "pi"}])
+            self.assertEqual(review.open_findings(self.ctx, closed)["blocking"], [], decision)
+        # 误报/重分类（invalid，复核为 disputed）同样关闭
+        invalid = make_task(self.root, findings=findings,
+                            dispositions=[{"finding_id": "f1", "decision": "invalid",
+                                           "reason": "误报", "recheck_by": "pi"}])
+        invalid["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
+            {"finding_id": "f1", "slot": "zcode", "check": "disputed"}]}]
+        self.assertEqual(review.open_findings(self.ctx, invalid)["blocking"], [])
+        for decision, expected in (("deferred", "deferred"), ("amended", "deferred"),
+                                   ("rejected", "rejected")):
             task = make_task(self.root, findings=findings,
                              dispositions=[{"finding_id": "f1", "decision": decision,
                                             "reason": "不关闭", "recheck_by": "pi"}])
             blocking = review.open_findings(self.ctx, task)["blocking"]
             self.assertEqual([item["finding_id"] for item in blocking], ["f1"], decision)
-            self.assertEqual(blocking[0]["disposition"], decision)
+            self.assertEqual(blocking[0]["disposition"], expected)
 
     # 8：fail + binding + 无 open blocking ⇒ C4 未满足；exits 含 relaunch_review / resume_inflight
     def test_08_fail_round_needs_pass(self):
@@ -220,39 +230,39 @@ class RepairScopeTest(unittest.TestCase):
         self.assertIn(("C4", "resume_inflight", 2), actions)
         self.assertNotIn(("C2", "record_disposition", None), actions)
 
-    # 9 + 60：C3 只统计仍承载未完义务的证据（引用 / 未 pass 轮 / result 轮）
-    def test_09_c3_coverage(self):
-        task = make_task(self.root, complexity="complex", verdict=None,
-                         rounds=[{"round": 1, "verdict": "pass", "check_id": CHECK_ID,
-                                  "decided_at": "2026-11-11T00:00:00Z"}])
+    # 9 + 60：C3 按"**判定当时的证据集合**是否覆盖它"分两档（记录判据，不看文件现状）
+    def test_09_c3_two_tiers(self):
+        task = make_task(self.root, complexity="complex", verdict="pass", round_no=1)
+        digest = task["reviews"]["imported"][0]["report_digest"]
+        # 新式判定记录：该轮固定了证据集合（槽位 → 报告摘要）
+        task["reviews"]["rounds"] = [{"round": 1, "verdict": "pass", "check_id": CHECK_ID,
+                                      "decided_at": "2026-11-11T00:00:00Z",
+                                      "slots": ["zcode"], "image": {"zcode": digest}}]
         path = Path(self.root) / "review/round-1/review-zcode.md"
         path.unlink()
         with anchor_patch():
-            # round 1 最新 verdict = pass、未被引用、也不在 result 轮 → 不阻断
+            # 判定当时就在证据集合里 → 文件丢失只是保管事实
+            decided, undecided = review.split_unverifiable(self.ctx, task)
+            self.assertEqual((len(decided), undecided), (1, []))
             self.assertEqual(review.exiting_evidence(self.ctx, task), [])
-            # 属于当前 result 那一轮的任何报告（即使未被引用）→ 阻断
-            # （结论引用的报告必然属于结论那一轮：`review_binding` 的键就是 result.round + slot）
-            task["reviews"]["result"] = {"verdict": "pass", "round": 1, "check_id": CHECK_ID,
-                                         "imported": []}
-            self.assertEqual(len(review.exiting_evidence(self.ctx, task)), 1)
-            write_report(self.root, "review/round-2/review-pi.md", round_no=2)
-            round2 = Path(self.root) / "review/round-2/review-pi.md"
+            # 判定之后才导入的报告（不在证据集合里）→ 与"它可读时进归档门禁"一致：仍按未判定处理
+            write_report(self.root, "review/round-1/review-late.md", round_no=1)
+            late = Path(self.root) / "review/round-1/review-late.md"
             task["reviews"]["imported"].append(
-                {"round": 2, "slot": "pi", "agent": "pi", "report_path": "review/round-2/review-pi.md",
-                 "report_digest": records.file_digest(round2),
+                {"round": 1, "slot": "late", "agent": "late",
+                 "report_path": "review/round-1/review-late.md",
+                 "report_digest": records.file_digest(late),
                  "anchor": {"check_id": CHECK_ID, "check_anchor": ANCHOR}})
-            task["reviews"]["result"] = {"verdict": "pass", "round": 2, "check_id": CHECK_ID,
-                                         "imported": [{"slot": "zcode", "report_digest": "sha256:x"}]}
-            round2.unlink()
-            # 只有 result 那一轮（round 2）的损坏报告阻断；round 1 已 pass 且不再被引用 → 豁免
-            self.assertEqual(len(review.exiting_evidence(self.ctx, task)), 1)
-            # 未判定轮（最新 verdict 缺）→ 阻断
-            task["reviews"]["result"] = {"verdict": "pass", "round": 3, "check_id": CHECK_ID,
-                                         "imported": []}
+            late.unlink()
+            decided, undecided = review.split_unverifiable(self.ctx, task)
+            self.assertEqual((len(decided), [item["slot"] for item in undecided]), (1, ["late"]))
+            # 未判定轮（没有 pass 记录）→ 全部进 undecided（fail-closed）
             task["reviews"]["rounds"] = []
-            self.assertEqual(len(review.exiting_evidence(self.ctx, task)), 2)
+            task["reviews"].pop("result", None)
+            decided, undecided = review.split_unverifiable(self.ctx, task)
+            self.assertEqual((len(decided), len(undecided)), (0, 2))
 
-    # 10：light 的引用损坏仍阻断，且 release_allowed=true；放行后 C3 满足
+    # 10：已判定轮的引用损坏只作事实（release_allowed 事实仍成立）；放行后离开 unverifiable
     def test_10_light_cited_damage_releasable(self):
         task = make_task(self.root, complexity="light")
         digest = task["reviews"]["imported"][0]["report_digest"]
@@ -263,8 +273,13 @@ class RepairScopeTest(unittest.TestCase):
             self.assertTrue(entry["cited"])
             self.assertTrue(entry["release_allowed"])
             self.assertEqual(entry["cause"], "missing")
-            self.assertIn(("C3", "human_release", None),
-                          {(item["condition"], item["action"], item["round"]) for item in scope["exits"]})
+            # 已 pass 的轮次：进 `evidence_unavailable` 事实，不进 fail-closed 档
+            self.assertEqual([item["round"] for item in scope["evidence_unavailable"]], [1])
+            self.assertEqual(review.exiting_evidence(self.ctx, task), [])
+            # C3 降为事实（R4）：不再产出"人裁放行"出口；不可核条目仍在 unverifiable 里，
+            # 并随 status --short 的 `evidence_unavailable` 投影给人。
+            self.assertNotIn("C3", {item["condition"] for item in scope["exits"]})
+            self.assertNotIn("human_release", {item["action"] for item in scope["exits"]})
             task["reviews"]["unknown_acceptances"] = [
                 {"batch": "b1", "round": 1, "slot": "zcode", "report_digest": digest,
                  "by": "human:x", "at": "now", "quote": "q", "source": "user-declared",
@@ -369,15 +384,19 @@ class RepairScopeTest(unittest.TestCase):
                 findings = review.open_findings(self.ctx, task)
         self.assertEqual(findings["unavailable"][0]["cause"], "unreadable")
 
-    # 16：权限/IO 故障不崩：open_findings 与 review_binding 都走归因分支
+    # 16：权限/IO 故障不崩；且 binding 只核**记录级**身份（文件现状只作事实）
     def test_16_read_failure_is_attributed(self):
         task = make_task(self.root)
         with anchor_patch(), mock.patch.object(records, "file_digest", side_effect=OSError("denied")):
             findings = review.open_findings(self.ctx, task)
             binding = gates.review_binding(self.ctx, task)
+            decided, undecided = review.split_unverifiable(self.ctx, task)
         self.assertEqual(findings["unavailable"][0]["cause"], "unreadable")
-        self.assertFalse(binding["binding"])
-        self.assertEqual(binding["blockers"], ["unreadable"])
+        # 判定已完成（round 1 为 pass）：文件读不出是保管事实，不让结论失绑（R4）
+        self.assertTrue(binding["binding"])
+        self.assertEqual(binding["blockers"], [])
+        self.assertEqual([item["cause"] for item in decided], ["unreadable"])
+        self.assertEqual(undecided, [])
 
     # 17：并存无遮蔽：open_blocking 与未放行 unverifiable 同时出现
     def test_17_coexistence(self):
@@ -395,7 +414,9 @@ class RepairScopeTest(unittest.TestCase):
         self.assertTrue(scope["unverifiable"])
         actions = {item["action"] for item in scope["exits"]}
         self.assertIn("record_disposition", actions)
-        self.assertIn("restore_bytes", actions)
+        # C3 不再是完成条件：不可核条目只作事实，不产出"找回原字节"出口。
+        self.assertNotIn("restore_bytes", actions)
+        self.assertTrue(scope["unverifiable"])
 
     # 18：light 不承担 C4（fail / unavailable / invalidated 都不产生"新审查"义务）
     def test_18_light_has_no_c4(self):
@@ -406,18 +427,24 @@ class RepairScopeTest(unittest.TestCase):
             self.assertFalse(scope["review_required"])
             self.assertFalse([item for item in scope["exits"] if item["condition"] == "C4"], verdict)
 
-    # 19：light 的 C2/C3 仍成立
+    # 19：light 的 C2 仍成立；C3 分档——"未判定轮 + 报告不可核"按 fail-closed 交回
     def test_19_light_c2_c3_apply(self):
         task = make_task(self.root, findings=[{"id": "f1", "severity": "blocking"}], verdict=None)
         ok, code, _facts = gates.final_gate_nonstep(self.ctx, task)
         self.assertEqual((ok, code), (False, "WF_UNRESOLVED_BLOCKING"))
-        (Path(self.root) / "review/round-1/review-zcode.md").unlink()
         task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "accepted",
                                             "reason": "ok", "recheck_by": "pi"}]
         with anchor_patch():
+            # 正例：报告可核 + finding 已关闭 → 通过
+            ok, code, _facts = gates.final_gate_nonstep(self.ctx, task)
+            self.assertEqual((ok, code), (True, None))
+            # 反例：同一轮还没判定、报告又不可核 → 说不清是否还有未关闭项，fail-closed
+            (Path(self.root) / "review/round-1/review-zcode.md").unlink()
             ok, code, facts = gates.final_gate_nonstep(self.ctx, task)
         self.assertEqual((ok, code), (False, "WF_REVIEW_INVALID"))
         self.assertEqual(facts["reason"], "unverifiable_evidence")
+        self.assertTrue(any("human_release" in item for item in facts["exits"]),
+                        "light 的可放行证据必须给 `human_release` 出口")
 
     # 20：不含"等待评审/待评审"类状态
     def test_20_no_waiting_state(self):
@@ -425,7 +452,8 @@ class RepairScopeTest(unittest.TestCase):
         with anchor_patch():
             scope = review.repair_scope(self.ctx, task)
         self.assertEqual(set(scope), {"review_required", "rounds", "launches", "open_blocking",
-                                      "unverifiable", "conclusion", "exits"})
+                                      "unverifiable", "evidence_unavailable", "conclusion",
+                                      "exits"})
         self.assertEqual(set(scope["conclusion"]), {
             "decided", "verdict", "round", "check_id", "binding", "binding_blockers",
             "check_valid", "check_blockers", "check_attempted", "stale_extra", "applicable"})
@@ -440,8 +468,8 @@ class RepairScopeTest(unittest.TestCase):
         precheck = {"ok": False, "blocking": [{"stage": "steps", "id": "task.sampled"}]}
         short = cli._short_repair(scope, precheck, ["acceptance"])
         self.assertEqual(set(short["conditions"]),
-                         {"C1_check_valid", "C2_no_open_blocking",
-                          "C3_no_unreleased_evidence", "C4_review_bound_pass"})
+                         {"C1_check_valid", "C2_no_open_blocking", "C4_review_bound_pass"})
+        self.assertIn("evidence_unavailable", short)
         self.assertEqual(short["exits"], scope["exits"])
         self.assertNotIn("launches", short)
         self.assertNotIn("conclusion", short)
@@ -589,8 +617,11 @@ class RepairScopeTest(unittest.TestCase):
             self.assertEqual(len(consumed), 1)
             self.assertTrue(task["reviews"]["unknown_acceptances"][0]["consumed"])
             path.unlink()
-            self.assertEqual(len(review.exiting_evidence(self.ctx, task)), 1)
-            self.assertEqual(review.repair_scope(self.ctx, task)["unverifiable"][0]["state"], "consumed")
+            # 该轮已判定 pass：再次损坏只作事实（放行已 consumed），不再阻断归档
+            self.assertEqual(review.exiting_evidence(self.ctx, task), [])
+            scope = review.repair_scope(self.ctx, task)
+            self.assertEqual(scope["unverifiable"][0]["state"], "consumed")
+            self.assertEqual([item["round"] for item in scope["evidence_unavailable"]], [1])
 
     # 33：独立性提示与报告问题**分列**（矩阵 #28）；提示不含阻断字段
     def test_33_advisory_separate_from_report_problems(self):
@@ -746,13 +777,24 @@ class RepairScopeTest(unittest.TestCase):
                                               "paused": True, "suspended": None}))
 
     # 50：C3 分支位于 final_gate_nonstep 内（预检在提交前即可看到）
-    def test_50_c3_inside_nonstep(self):
-        task = make_task(self.root, complexity="light", verdict=None)
+    def test_50_c3_two_tiers_inside_nonstep(self):
+        """C3 在 nonstep 段内按"该轮是否已判定 pass"分两档（R4 + fail-closed）。"""
+        # 已判定 pass：报告丢失只作事实
+        decided_task = make_task(self.root, complexity="light", verdict="pass")
         (Path(self.root) / "review/round-1/review-zcode.md").unlink()
         with anchor_patch():
-            ok, code, facts = gates.final_gate_nonstep(self.ctx, task)
+            ok, code, facts = gates.final_gate_nonstep(self.ctx, decided_task)
+        self.assertEqual((ok, code), (True, None))
+        self.assertEqual([item["round"] for item in facts["evidence_unavailable"]], [1])
+        self.assertEqual(facts["evidence_unavailable"][0]["cause"], "missing")
+        # 未判定：同一份丢失证据必须阻断（否则已知缺陷会随文件消失而"消失"）
+        open_task = make_task(self.root, complexity="light", verdict=None)
+        (Path(self.root) / "review/round-1/review-zcode.md").unlink()
+        with anchor_patch():
+            ok, code, facts = gates.final_gate_nonstep(self.ctx, open_task)
         self.assertEqual((ok, code), (False, "WF_REVIEW_INVALID"))
         self.assertEqual(facts["reason"], "unverifiable_evidence")
+        self.assertEqual([item["round"] for item in facts["unverifiable"]], [1])
 
     # 16 的补充：摘要一致但正文结构坏了 → 归因为报告问题，status/预检不抛栈
     def test_16b_unparseable_report_is_attributed(self):
@@ -813,9 +855,10 @@ class SkillDocTest(unittest.TestCase):
     def test_48_c2_semantics(self):
         body = self.text("wf-review-action")
         # 判断语义留在 skill；处置取值拼写归 `wf help review-decide` 的 inputs（§1.1 单描述面）。
-        self.assertIn("只有 `accepted` 会关闭", body)
-        self.assertIn("不得写“接受”", body)
-        self.assertIn("accepted", str(cli.COMMAND_HELP["review-decide"].get("inputs") or {}))
+        # R5（2026-12-11）：关闭语义只由 resolved/invalid 承担，旧 accepted/amended 只作兼容读取。
+        self.assertIn("只有 `resolved`（已修复/已核实）与 `invalid`（误报/重分类）会关闭", body)
+        self.assertIn("不得写这两个值", body)
+        self.assertIn("resolved", str(cli.COMMAND_HELP["review-decide"].get("inputs") or {}))
 
     def test_repair_side_questions_report_and_converges(self):
         # 2026-12-09：修复侧不照单执行——先质疑报告，再按根因收敛到关联面；
@@ -843,12 +886,15 @@ class SkillDocTest(unittest.TestCase):
         # 2026-12-08：缺省轮次口径从"唯一未决轮"收口为"最新轮（必须未判定）"
         self.assertIn("最新轮", action)
         self.assertIn("已判定", action)     # 旧轮/已判定轮的下一步写在那里
-        self.assertIn('误报也写 `accepted`', action)
+        self.assertIn("误报写 `invalid`", action)
         loop = self.text("wf-repair-loop")
-        for token in ("rerun_check", "record_disposition", "restore_bytes", "human_release",
+        # C3 降为事实（R4）：`restore_bytes`/`human_release` 不再是产出出口，文档也不再列它们。
+        for token in ("rerun_check", "record_disposition",
                       "resume_inflight", "redecide_round", "relaunch_review",
                       "pause_for_human", "abandon_task"):
             self.assertIn(token, loop)
+        for gone in ("restore_bytes", "human_release"):
+            self.assertNotIn(gone, loop)
         # `material_missing` 不再产出（2026-12-08 人裁）：文档不应再列一个永远不会出现的出口。
         self.assertNotIn("await_material", loop)
         self.assertIn("inferred", loop)
@@ -927,3 +973,58 @@ class SupersededRoundExitTest(unittest.TestCase):
         actions = {(item["action"], item["round"]) for item in scope["exits"]}
         self.assertNotIn(("resume_inflight", 1), actions)     # 第 1 轮已被第 2 轮取代
         self.assertIn(("relaunch_review", None), actions)
+
+
+class LateReportBoundaryTest(unittest.TestCase):
+    """判定之后才导入的报告：可读与否都不能改变"它有没有把缺陷带进归档门禁"。
+
+    旧行为：可读的迟到报告里的 blocking 进 `open_findings` 阻断归档，文件被删后阻断消失——
+    "删掉报告"就能让一份从未被审查的 blocking 消失。分档判据改成"是否在判定当时的证据集合里"。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.ctx = Ctx(self.root)
+
+    def _task(self):
+        task = make_task(self.root, complexity="light", verdict="pass", round_no=1)
+        digest = task["reviews"]["imported"][0]["report_digest"]
+        task["reviews"]["rounds"] = [{"round": 1, "verdict": "pass", "check_id": CHECK_ID,
+                                      "decided_at": "2026-11-11T00:00:00Z",
+                                      "slots": ["zcode"], "image": {"zcode": digest}}]
+        write_report(self.root, "review/round-1/review-late.md", round_no=1,
+                     findings=[{"id": "f2", "severity": "blocking"}])
+        late = Path(self.root) / "review/round-1/review-late.md"
+        task["reviews"]["imported"].append(
+            {"round": 1, "slot": "late", "agent": "late",
+             "report_path": "review/round-1/review-late.md",
+             "report_digest": records.file_digest(late),
+             "anchor": {"check_id": CHECK_ID, "check_anchor": ANCHOR}})
+        return task, late
+
+    def test_readable_late_report_blocks_the_archive(self):
+        task, _late = self._task()
+        with anchor_patch():
+            ok, code, facts = gates.final_gate_nonstep(self.ctx, task)
+        self.assertEqual((ok, code), (False, "WF_UNRESOLVED_BLOCKING"))
+        self.assertEqual([item["finding_id"] for item in facts["unaddressed_blocking"]], ["f2"])
+
+    def test_deleted_late_report_still_blocks(self):
+        task, late = self._task()
+        late.unlink()
+        with anchor_patch():
+            ok, code, facts = gates.final_gate_nonstep(self.ctx, task)
+        self.assertEqual((ok, code), (False, "WF_REVIEW_INVALID"))
+        self.assertEqual(facts["reason"], "unverifiable_evidence")
+        self.assertEqual([item["slot"] for item in facts["unverifiable"]], ["late"])
+
+    def test_cited_report_loss_stays_a_fact(self):
+        task, late = self._task()
+        late.unlink()
+        (Path(self.root) / "review/round-1/review-zcode.md").unlink()
+        with anchor_patch():
+            decided, undecided = review.split_unverifiable(self.ctx, task)
+        self.assertEqual([item["slot"] for item in decided], ["zcode"])
+        self.assertEqual([item["slot"] for item in undecided], ["late"])

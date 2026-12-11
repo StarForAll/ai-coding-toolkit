@@ -544,7 +544,7 @@ def review_binding(ctx, task, *, result=None):
 
     `binding` = （`result.check_id == check.id` ∨ `result.anchor.check_anchor == check.check_anchor`）
                  ∧ 结论至少引用一份已导入报告
-                 ∧ 引用报告 `result_digest == recorded == 文件当前摘要`
+                 ∧ 引用报告 `result_digest == 记录里的导入摘要`（记录级身份；文件现状只作事实）
                  ∧ 结论属于**最新已发起轮**（没有更新的未决轮）
 
     实施 CLI 只作 advisory：换 CLI 不再单独使旧结论失效（2026-12-11）。
@@ -580,34 +580,23 @@ def review_binding(ctx, task, *, result=None):
         return _judgment(False, "WF_REVIEW_INVALID",
                          {"reason": "review result cites no imported reports"}, "no_cited_reports",
                          binding=False)
-    # 三重核对：结论引用的摘要 == 记录里的导入摘要 == **报告文件当前实际摘要**
-    paths = {(int(item.get("round") or 0), item.get("slot")): item.get("report_path")
-             for item in reviews.get("imported") or []}
-    stale, unreadable = [], []
+    # 记录级核对：结论引用的摘要 == 记录里的导入摘要（"判的就是这份报告"）。
+    # **不核报告文件当前字节**（2026-12-11 R4）：判定后文件丢失/损坏/被改是**保管事实**，
+    # 由 `review.split_unverifiable` 统一投影成 `evidence_unavailable`；这里用文件现状判
+    # binding 会让"判定已完成"的结论因为一份文件消失而失效，与 R4 相矛盾。判定时刻的可读
+    # 要求由 `review-decide` 自己核（`report_input_problems` / `material_state`）。
+    stale = []
     for entry in cited:
         key = (int(result.get("round") or 0), entry.get("slot"))
         recorded = imported.get(key)
-        actual = None
-        rel = paths.get(key)
-        if rel:
-            actual, read_cause, read_reason = records.file_digest_state(join(ctx.root, rel))
-            if read_cause == "unreadable":
-                # ⑥ C1：摘要读取的权限/IO 故障按「读不到」归因，不抛出
-                unreadable.append({"slot": entry.get("slot"), "round": key[0], "path": rel,
-                                   "reason": read_reason})
-                continue
-        if recorded != entry.get("report_digest") or actual != entry.get("report_digest"):
+        if recorded != entry.get("report_digest"):
             stale.append({"slot": entry.get("slot"), "round": key[0],
                           "result_digest": entry.get("report_digest"),
-                          "recorded_digest": recorded, "file_digest": actual})
+                          "recorded_digest": recorded})
     if stale:
         return _judgment(False, "WF_REVIEW_INVALID", {
             "reason": "review result cites reports that are no longer the imported ones",
             "stale": stale}, "digest_mismatch", binding=False, stale=stale)
-    if unreadable:
-        return _judgment(False, "WF_REVIEW_INVALID", {
-            "reason": "review result cites reports that cannot be read",
-            "unreadable": unreadable}, "unreadable", binding=False, unreadable=unreadable)
     # ⑥ 结论必须属于最新已发起轮：发起过新一轮但尚未判定时，旧 pass 不能冒充当前事实。
     # 实施 CLI 变化不再单独使结论失效（2026-12-11）：它只进 `review_independence_advisory`。
     launches = [item for item in reviews.get("launches") or [] if isinstance(item, dict)]
@@ -1158,19 +1147,24 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
                                                "paused": task.get("paused"), "suspended": task.get("suspended")}
     if pending:
         return False, "WF_ACTION_INCOMPLETE", {"action": pending.get("id"), "state": pending.get("state")}
-    # C3（⑥）：仍承载未完成义务、且未被放行的不可核实证据 → 阻断。
-    # **必须在这里**（nonstep 段内）：归档前的只读预检才能在业务提交之前看到它，
-    # 否则"业务已提交、归档因 C3 被拒"无法避免。
-    unreleased = review_mod.exiting_evidence(ctx, task)
-    if unreleased:
-        releasable = any(item.get("release_allowed") for item in unreleased)
+    # C3（⑥）分两档（2026-12-11 R4 / 人裁 D5，唯一分档实现 `review.split_unverifiable`）：
+    # - 该轮已有 pass 判定：报告后来缺失/损坏/被改只是**保管事实**（`evidence_unavailable`），
+    #   不阻断归档——verdict 按记录成立；
+    # - 该轮未判定/非 pass：报告不可核就说不清"还有没有未关闭的已知缺陷"，fail-closed 交回
+    #   （恢复可核 / 重新判定 / 人按 `review-accept-unknown` 放行）。判定时刻的报告可读要求
+    #   （`review-decide` 的 material_state 与报告校验）一行未动。
+    decided_evidence, undecided_evidence = review_mod.split_unverifiable(ctx, task)
+    if undecided_evidence:
+        releasable = any(item.get("release_allowed") for item in undecided_evidence)
         return False, "WF_REVIEW_INVALID", {
             "reason": "unverifiable_evidence",
-            "unverifiable": unreleased,
+            "unverifiable": undecided_evidence,
+            "evidence_unavailable": decided_evidence,
             "exits": ["找回原字节（restore_bytes）：报告重新可核实后该条离开 unverifiable",
                       "由人裁放行（human_release）：决定文件写 quote 与 waive_unknown_findings: true"
                       if releasable else
                       "本条的引用证据不可放行（complex）：完成一次新审查，使旧报告变成非引用证据后再人裁放行",
+                      "该轮尚未判定：补回报告后 `review-import` / `review-decide` 正常判定",
                       "按设计稿 §5.6 异常归档（不把放弃当成满足条件的手段）"],
         }
-    return True, None, {}
+    return True, None, ({"evidence_unavailable": decided_evidence} if decided_evidence else {})

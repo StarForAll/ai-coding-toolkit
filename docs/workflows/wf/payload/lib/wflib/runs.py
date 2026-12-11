@@ -2982,10 +2982,10 @@ def _reassert_current_task_pause(ctx, run, reason):
 def record_run_keep(ctx, run, task_id, decision):
     """把当前任务的在范围内 WIP 记进 `handoff.wip`（§5.4 保留后释放，与 stop --keep 同形）。
 
-    2026-12-01 盲审 #3：实例暂停后没有"保留改动并释放写权"的正常出口——`stop` 拒绝实例、
-    `writer release` 又因未登记 WIP 阻断。这里补上保留记录：只收批准触碰面内的路径
-    （§5.4 的同对象例外只覆盖当前任务批准范围内且归属明确的 WIP）；面外路径不登记，
-    释放仍会被拦。已有保留记录时不覆盖（幂等）。
+    2026-12-01 盲审 #3：实例暂停后没有"保留改动"的正常出口——`stop` 拒绝实例，而保留记录
+    缺失时实例推进的 WIP 事实不可见。这里补上保留记录：只收批准触碰面内的路径
+    （§5.4 的同对象例外只覆盖当前任务批准范围内且归属明确的 WIP）；面外路径不登记。
+    已有保留记录时不覆盖（幂等）。会话写权已退役（2026-12-05），本函数不涉及释放动作。
     """
     from . import fingerprint, paths as paths_mod, records as _records
     from . import scope as scope_mod, tasks as tasks_mod

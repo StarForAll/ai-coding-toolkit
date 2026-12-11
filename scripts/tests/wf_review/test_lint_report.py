@@ -72,12 +72,21 @@ class LintReportTest(unittest.TestCase):
         self.assertEqual(len(facts["problems"]), 1)
         self.assertIn("marker", facts["problems"][0]["reason"])
 
-    def test_uncovered_axis_is_a_gap_not_a_failure(self):
+    def test_uncovered_axis_is_a_gap_with_a_warning(self):
+        """R7：缺口不是失败，但 pass + 未覆盖轴必须给 warning（这份报告不能单独产生 pass）。"""
         payload = report()
         payload["axes"]["acceptance"] = "uncovered"
         facts = review.lint_report(None, None, render(payload))
         self.assertTrue(facts["ok"], facts["problems"])
         self.assertEqual([item["axis"] for item in facts["gaps"]], ["acceptance"])
+        self.assertEqual(len(facts["warnings"]), 1)
+        self.assertIn("不能单独产生 pass", facts["warnings"][0]["reason"])
+        self.assertEqual(facts["warnings"][0]["uncovered"], ["acceptance"])
+
+    def test_full_coverage_pass_has_no_warning(self):
+        facts = review.lint_report(None, None, render(report()))
+        self.assertTrue(facts["ok"], facts["problems"])
+        self.assertEqual(facts["warnings"], [])
 
     def test_input_surface_matches_the_importer(self):
         """lint 与导入/判定同一套输入校验：空读范围/窄排除面/状态行位置都由共享实现报出。"""

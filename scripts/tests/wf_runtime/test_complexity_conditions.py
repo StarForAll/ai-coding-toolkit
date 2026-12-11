@@ -151,12 +151,33 @@ class AgentsManagedBlockTest(unittest.TestCase):
         self.assertEqual(value, "true", fact)
         self.assertEqual(fact.get("fact"), "agents-managed-block")
 
-    def test_untracked_agents_file_is_conservative(self):
+    def test_agents_without_head_is_a_hint_not_a_change(self):
+        """无 HEAD 时"托管块变了没有"无法证明：作提示交 AI 判断，不转成复杂任务义务。
+
+        （2026-12-11 降级；旧行为是保守判变 ⇒ 直接提出 complex，把初始化/环境问题变成流程成本。）
+        """
         root = tempfile.mkdtemp(prefix="wf-agents-untracked-")
         with open(os.path.join(root, "AGENTS.md"), "w", encoding="utf-8") as handle:
             handle.write(self.BLOCK)
         value, fact = scope.contract_surface_condition(root, ["AGENTS.md"])
+        self.assertEqual(value, "hint", fact)
+        self.assertEqual(fact.get("fact"), "agents-block-unavailable")
+        self.assertIn("HEAD", fact.get("reason", ""))
+
+    def test_new_managed_block_in_tracked_repo_is_a_contract_change(self):
+        """HEAD 里没有该文件、工作树新增托管块 = 块是新增的（可证变），仍按契约面判。"""
+        root = tempfile.mkdtemp(prefix="wf-agents-newblock-")
+        with open(os.path.join(root, "AGENTS.md"), "w", encoding="utf-8") as handle:
+            handle.write("# 项目\n")
+        for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "t@example.com"],
+                    ["git", "config", "user.name", "t"], ["git", "add", "-A"],
+                    ["git", "commit", "-qm", "init"]):
+            subprocess.run(cmd, cwd=root, check=True, capture_output=True)
+        with open(os.path.join(root, "AGENTS.md"), "w", encoding="utf-8") as handle:
+            handle.write("# 项目\n\n" + self.BLOCK)
+        value, fact = scope.contract_surface_condition(root, ["AGENTS.md"])
         self.assertEqual(value, "true", fact)
+        self.assertEqual(fact.get("fact"), "agents-managed-block")
 
     def test_no_managed_block_on_both_sides_is_outside_block(self):
         """纯 wf 项目（两侧都无托管块）改 AGENTS.md 不因单列规则升复杂（F1 盲审 2026-11-29）。"""
@@ -201,10 +222,12 @@ class ContractHintConservativeTest(unittest.TestCase):
         value, fact = scope.contract_surface_condition(None, ["api/users.py"])
         self.assertEqual(value, "false", fact)
 
-    def test_openapi_touch_still_yields_unknown(self):
+    def test_openapi_touch_is_a_hint(self):
+        """2026-12-11：路径形态只作提示（文件里可能只是改注释），由 AI 看实际 diff 判断。"""
         value, fact = scope.contract_surface_condition(None, ["docs/openapi.yaml"])
-        self.assertEqual(value, "unknown", fact)
+        self.assertEqual(value, "hint", fact)
         self.assertEqual((fact or {}).get("fact"), "contract-surface-hint")
+        self.assertIn("contract_changes", fact.get("note", ""))
 
     def test_wide_glob_outside_contract_roots_is_false(self):
         # touch=src/** 与根前缀 api/** 可证不相交（目录前缀域不重叠）→ false；
@@ -213,13 +236,20 @@ class ContractHintConservativeTest(unittest.TestCase):
         self.assertEqual(value, "false", fact)
 
     def test_filename_hint_still_matches_any_depth(self):
-        # 文件名形态（openapi/schema/proto）保留任意深度匹配：计划触碰 openapi.yaml → unknown。
+        # 文件名形态（openapi/schema/proto）保留任意深度匹配：计划触碰 openapi.yaml → 提示（hint）。
         value, fact = scope.contract_surface_condition(None, ["config/openapi.yaml"])
-        self.assertEqual(value, "unknown", fact)
+        self.assertEqual(value, "hint", fact)
+
+    def test_hint_does_not_mask_a_real_contract_surface(self):
+        """同一计划既碰 .proto 又碰契约面：提示不得抢先返回（旧实现早退会漏掉真证据）。"""
+        value, fact = scope.contract_surface_condition(
+            None, ["schema.sql", ".wf/templates/x.md"])
+        self.assertEqual(value, "true", fact)
+        self.assertEqual(fact.get("fact"), "contract-surface")
 
     def test_agents_md_not_hijacked_by_hints(self):
         # AGENTS.md 触碰走托管块单列规则：纯 wf 项目（无块）改 AGENTS.md 不因 hint 升复杂。
-        # （用无 HEAD 的临时根：_agents_block_changed 保守判变→true 也合法；
+        # （无 HEAD 的临时根走 `agents-block-unavailable` 提示档；
         # 本断言锁的是"不被 **/api/** hint 判成 unknown"。）
         with tempfile.TemporaryDirectory() as root:
             value, fact = scope.contract_surface_condition(root, ["AGENTS.md"])
@@ -381,3 +411,41 @@ class GovernanceDeclarationLiteralTest(unittest.TestCase):
         violations, _facts = scope.declaration_violations(
             [actual], ["app/governed/[id]/page.tsx"], root)
         self.assertEqual(violations, [])
+
+
+class ProposalFromHintsTest(unittest.TestCase):
+    """2026-12-11：路径形态与"证据不可读"只作提示，不再直接提出复杂（提案层的正反例）。"""
+
+    def setUp(self):
+        import tempfile as _tempfile
+        from types import SimpleNamespace
+
+        self._tmp = _tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        (root / ".wf").mkdir()
+        (root / ".wf" / "baseline.md").write_text(
+            '# 基线\n\n<!-- wf-governance:v1 -->\n```json\n{"paths": [".wf/lib/**"]}\n```\n',
+            encoding="utf-8")
+        (root / ".wf" / "project-config.json").write_text("{}\n", encoding="utf-8")
+        self.ctx = SimpleNamespace(root=str(root))
+
+    def _proposal(self, touch):
+        task = {"id": "t1", "kind": "feature", "plan": {},
+                "entry_snapshot": {"touch_paths": list(touch)}}
+        return tasks._complexity_proposal(self.ctx, task, {"touch_paths": list(touch)})
+
+    def test_proto_touch_proposes_light_with_a_hint(self):
+        proposed, reasons, hints = self._proposal(["proto/x.proto"])
+        self.assertEqual(proposed, "light")
+        self.assertEqual(reasons, [])
+        self.assertEqual([item["fact"] for item in hints], ["contract-surface-hint"])
+
+    def test_framework_contract_surface_is_still_complex(self):
+        proposed, reasons, _hints = self._proposal([".wf/lib/wflib/x.py"])
+        self.assertEqual(proposed, "complex")
+        self.assertIn("contract-surface", [item["fact"] for item in reasons])
+
+    def test_ordinary_source_has_no_hint(self):
+        proposed, reasons, hints = self._proposal(["src/a.py"])
+        self.assertEqual((proposed, reasons, hints), ("light", [], []))

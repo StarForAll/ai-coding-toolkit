@@ -9,6 +9,7 @@
 归档提交之后仍有待交付路径时，`cmd_archive` 把它映射为 `WF_PERSISTENCE_FAILED`。
 """
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -63,7 +64,9 @@ class ChangesPersistedFactTest(unittest.TestCase):
     def test_archive_maps_unpersisted_paths_to_failure(self):
         source = Path(tasks_mod.__file__).read_text(encoding="utf-8")
         self.assertIn('"WF_PERSISTENCE_FAILED"', source)
-        self.assertIn("changes_persisted_fact(ctx, task)", source)
+        # 后置核验收敛成一处实现：归档把**实际业务提交**传给同一函数（R1）。
+        flat = re.sub(r"\s+", " ", source)
+        self.assertIn("changes_persisted_fact( ctx, task, business_commit)", flat)
         self.assertNotIn('gates.verify_step(\n                ctx, task, "task.changes-persisted")', source)
 
     def test_coverage_matching_is_shared_and_exact(self):

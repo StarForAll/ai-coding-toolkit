@@ -1,6 +1,6 @@
 ---
 name: wf-review-accept-unknown
-description: 当需要人裁放行不可核实证据或撤销放行时使用：向人呈现登记事实、采集 quote、写放行记录或撤销。
+description: 当**判定时刻**确实无法核实报告、需人裁放行（或撤销放行）时使用：向人呈现登记事实、采集 quote、写放行记录或撤销。判定之后文件丢失不走这里。
 disable-model-invocation: false
 ---
 
@@ -9,13 +9,22 @@ disable-model-invocation: false
 放行是**人对"当次不可核实情形"的决定**，不是永久豁免，也不是"缺陷已处置"。
 本 skill 只管人机分工与文件形状；判据在入口（`status` 的 `unverifiable[]` 与 `release_allowed`）。
 
+**适用范围（2026-12-11 R4 / 人裁 D5）**：只用于"**这一轮还没判定通过**、而它的报告已经核不了"。
+判定已经通过、之后报告文件才丢失/损坏/被改的，**不走这里**：那份 verdict 按记录成立，
+归档不再因它阻断，`status`/归档预览会把 `evidence_unavailable` 当事实列出。
+判据是**记录**（它是否在判定当时的证据集合里、且该轮 verdict 为 pass），不是"文件什么时候不见的"：同一份损坏
+报告，被 pass 判定覆盖就是事实，未判定就仍是阻断。**判定之后才导入的报告**（迟到报告）从没进过结论：它可读时
+其 blocking 进归档门禁，不可读时同样交回——要么开新一轮把它纳入判定，要么在这里人裁放行。
+
 ## 1. 什么时候问人
 
-只有一种情形值得问：`unverifiable[]` 里有条目 **且** 找回原字节已经不可行（`cause` 为
-`missing` / `changed` / `unreadable`，`restore_bytes` 走不通）。
+只有一种情形值得问：**判定还没完成**、而 `unverifiable[]` 里有条目，且找回原字节已经不可行
+（`cause` 为 `missing` / `changed` / `unreadable`，`restore_bytes` 走不通）。
 
 - **不要**在还能 `restore_bytes` 时问人：先把原字节找回来放回原路径，该条会离开 `unverifiable`。
-- **不要**把放行说成"问题解决了"：放行只解除 C3；`open_blocking`（C2）不会因此变化。
+- **判定后再丢了文件不要来问**：那不是放行问题，是事实（`evidence_unavailable`），
+  既不阻断归档、也不需要人签一条放行来"解锁"。
+- **不要**把放行说成"问题解决了"：放行只解除判定时刻的不可核实；`open_blocking`（C2）不会因此变化。
 - 若是 complex 的**引用证据**（`release_allowed == false`），**不能放行**：
   先 `review-launch` 做一次新审查，让旧报告变成非引用证据，再回头问人。
 
@@ -64,7 +73,8 @@ disable-model-invocation: false
 撤销入口只标记不删除；按批次与按轮次/槽位/摘要同时给出会报错（不猜优先级；旗标见
 `wf help review-accept-unknown`）。
 一次一事件：报告一旦恢复可核实，受控写点（`archive` 预检 / `review-import` / `review-decide`）
-会把该放行标 `consumed`，旧放行不再生效。**归档时报告仍损坏**不在兜底范围——如实说，不要承诺。
+会把该放行标 `consumed`，旧放行不再生效。**归档时报告仍损坏**不再是阻断面：它只进
+`facts.evidence_unavailable`（判定按记录成立，可核性如实报告）。
 
 ## 6. `quote` 怎么采集
 

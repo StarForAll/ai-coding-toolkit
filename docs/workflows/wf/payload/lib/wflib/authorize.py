@@ -279,10 +279,10 @@ def record_authorization(task_dir, action, decision, *, raw_copy_dir=None, root=
             raise ValueError(f"export authorization is incomplete: {problems}")
         redacted["materials"] = sorted(str(item) for item in decision.get("materials") or [])
         redacted["scope_digest"] = export_scope(decision.get("task"), decision.get("materials") or [])
-    if action in ("repo_rules", "delete") and root is not None:
-        # 确认时尝试内容绑定的模式清单（十六轮 a-1）：covers 用它区分
-        # "缺摘要 = legacy 路径级"与"缺摘要 = 确认后新增的匹配文件"——
-        # 后者承诺了内容绑定，须重新 record 才覆盖，不得按 legacy 放行。
+    if action == "delete" and root is not None:
+        # 内容绑定只保留给 **delete**（2026-12-11 R6 / 人裁 D7）：`repo_rules` 改为任务级
+        # 路径授权——同一任务内再次编辑同一规则文件不因内容变化失效，也不再按"确认后新增的
+        # 匹配文件"逐次重签（旧记录里的这两个字段只读忽略）。
         _bound_patterns = sorted({str(item)
                                   for key in ("paths", "path")
                                   for item in (_as_list_value(decision.get(key)))})
@@ -474,6 +474,11 @@ def covers(task_dir, action, paths, *, root=None):
     def _pattern_usable(pattern):
         if _pattern_hits(pattern, root):
             return True
+        if action == "repo_rules" and any(
+                paths_mod.match_declared(root, pattern, path) for path in (paths or [])):
+            # repo_rules 的任务级路径授权（R6）：人确认的是**这条路径**；它当前不在工作树
+            # （本任务正要删除它）不等于"确认了一片不存在的区域"，按声明路径覆盖。
+            return True
         if action in ("delete", "repo_rules") and "content_digests" in payload:
             # 十六轮 a-2：规则文件"确认后按计划删除"——模式匹配不到是删除本身的效果，
             # 与删除类同型不算"确认不可用"；旧模式留在累计记录不再产生新前置。
@@ -493,8 +498,10 @@ def covers(task_dir, action, paths, *, root=None):
     # 同一路径在确认之后又改动（或确认时留档缺失）即未覆盖，需按当前内容重新确认。
     # 内容绑定只对**带留档**的确认生效：旧确认（无 content_digests 键）保持原路径级语义，
     # 不追溯失效——新确认一律经 authorize record 落档后即受内容绑定。
-    if (action in ("repo_rules", "delete") and not uncovered
-            and "content_digests" in payload):
+    # 内容绑定只对 **delete** 生效（R6）：`repo_rules` 只按任务+路径集合覆盖，同一任务内
+    # 再次编辑同一路径不失效；旧 `repo_rules` 记录里的 `content_digests`/
+    # `content_bound_patterns` 只读忽略，不追溯失效。
+    if action == "delete" and not uncovered and "content_digests" in payload:
         recorded = payload.get("content_digests") or {}
         from . import records as _records_mod
 

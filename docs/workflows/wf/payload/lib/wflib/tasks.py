@@ -1166,6 +1166,99 @@ def _committed_fingerprint(root, sha, path):
     return {"path": path, "exists": True, "kind": kind, "executable": executable, "digest": digest}
 
 
+def delivery_blob_ids(root, paths):
+    """交付路径的 **git 内容身份**：`{path: "<mode>:<blob>" | None | "unreadable"}`。
+
+    `mode` 取 git 的三种文件模式（`100644`/`100755`/`120000`），`blob` 用
+    `git hash-object -- <路径>` 取"git 眼里的这份内容"（`.gitattributes` 的换行/clean 过滤器
+    已经应用）。**模式必须一起进身份**：`chmod +x` 只改索引/提交树里的 100644↔100755，
+    blob 不变——只比 blob 会让"Check 之后被改的权限"随提交落库（实测：Check 时 0644、
+    提交记录 100755 仍返回 WF_OK）。三处时点因此可比：预检前的工作树、`git add` 之前的
+    工作树、提交树里的条目（`_tree_entries` 的 mode+blob）。
+
+    **不用原始字节摘要**（2026-12-11 实测纠正）：`text eol=crlf` 下工作树字节与 blob 天然
+    不同，逐字节比对会把正确提交判成"内容不符"。删除/不存在记 `None`；读不到记 `unreadable`
+    （按"不一致"处理，不静默放行）。符号链接按 git 的存法（链接目标字符串）取身份。
+    """
+    rels = sorted({str(item) for item in paths or []})
+    ids = {}
+    plain, links = [], []
+    for rel in rels:
+        absolute = join(root, rel)
+        if os.path.islink(absolute):
+            links.append(rel)
+        elif os.path.lexists(absolute):
+            plain.append(rel)
+        else:
+            ids[rel] = None
+
+    def _mode(rel):
+        """工作树文件对应的 git 模式：可执行位决定 100644/100755（git 只有这两档）。"""
+        try:
+            info = os.stat(join(root, rel))
+        except OSError:
+            return None
+        return "100755" if info.st_mode & 0o111 else "100644"
+
+    # `git hash-object` 接受的是**文件名**（不是 pathspec）：直接给相对路径即可，
+    # 文件名里的 `[`/`*` 不会被当通配；`:(literal)` 反而会让它读不到文件。
+    if plain:
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "hash-object", "--", *plain],
+                              cwd=str(root), capture_output=True, text=True, check=False)
+        lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+        if proc.returncode == 0 and len(lines) == len(plain):
+            for path, digest in zip(plain, lines):
+                mode = _mode(path)
+                ids[path] = f"{mode}:{digest}" if mode and digest else "unreadable"
+        else:
+            for path in plain:
+                single = subprocess.run(["git", "-c", "core.quotePath=false", "hash-object", "--", path],
+                                        cwd=str(root), capture_output=True, text=True, check=False)
+                digest = (single.stdout or "").strip()
+                mode = _mode(path)
+                ids[path] = f"{mode}:{digest}" if single.returncode == 0 and digest and mode else "unreadable"
+    for rel in links:
+        # 符号链接在 git 里存的是"链接目标字符串"这个 blob，不是目标文件内容。
+        target = os.readlink(join(root, rel))
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "hash-object", "--stdin"],
+                              cwd=str(root), input=target, capture_output=True, text=True,
+                              check=False)
+        digest = (proc.stdout or "").strip()
+        ids[rel] = f"120000:{digest}" if proc.returncode == 0 and digest else "unreadable"
+    return ids
+
+
+def post_commit_edits(root, paths, *, commit=None):
+    """提交之后**这些路径又出现的差异**（只报事实，不判持久化失败）。
+
+    判据用 git 自己的 `status --porcelain -- <字面路径>`，不做原始字节比对：`.gitattributes`
+    的换行/clean 过滤会让工作树字节与提交 blob 天然不同（`text eol=crlf` 实测），逐字节比较
+    会把"内容其实一致"误报成提交后编辑。提交刚落地时这些路径应当是干净的——非空即后续变化
+    （工作树或索引任一面的差异都算），`status` 原样留给人看。
+    """
+    from . import paths as paths_mod
+
+    sha = commit or scope.head(root)
+    rels = sorted({str(item) for item in paths or []})
+    if not rels:
+        return []
+    out = []
+    for rel in rels:
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "status", "--porcelain", "--",
+                               paths_mod.git_literal(rel)],
+                              cwd=str(root), capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            out.append({"path": rel, "commit": sha, "status": None,
+                        "reason": "git status failed", "stderr": (proc.stderr or "")[-200:]})
+            continue
+        # 只去行尾换行：porcelain 的前两列是"索引面/工作树面"，前导空格有意义。
+        line = (proc.stdout or "").rstrip("\n")
+        if not line:
+            continue
+        out.append({"path": rel, "commit": sha, "status": line})
+    return out
+
+
 def _fp_matches(expected, actual):
     """登记项与实际状态比较：完整指纹按字段比；纯摘要只比 digest；空对象一律不成立。"""
     if expected is None:
@@ -2151,8 +2244,30 @@ def uncovered_commit_paths(pending, granted, root=None):
             if not _covered_by_grants(item, granted, root, candidates=pending)]
 
 
-def changes_persisted_fact(ctx, task):
+def changes_persisted_fact(ctx, task, commit_result=None):
+    """归档提交后的后置核验：**按实际提交的 blob** 判持久化（唯一实现）。
+
+    `commit_result` 给定时以这次提交的**实际路径**为判据：仍然待交付、却不在这次提交里的
+    路径才是失败（`WF_PERSISTENCE_FAILED`）；已提交路径在提交之后又被改动的，只作
+    `post_commit_edits` 事实——提交已然落地，后续编辑不是"没持久化"（R1 修掉的误报：
+    Git hook/并行会话说过的同一句"提交后工作树变脏"曾被判成持久化失败）。
+    不给 `commit_result` 时保持提交前的旧口径（授权覆盖判据）。
+    """
     pending = pending_delivery_paths(ctx, task)
+    committed = None
+    if isinstance(commit_result, dict) and commit_result.get("committed"):
+        committed = sorted({str(item) for item in (commit_result.get("paths") or [])})
+    if committed is not None:
+        missing = [item for item in pending if item not in committed]
+        if missing:
+            return False, "WF_PERSISTENCE_FAILED", {
+                "pending_paths": missing, "committed_paths": committed,
+                "reason": "commit did not include these pending delivery paths",
+                "exits": ["按实际待交付集合重跑归档（不要只提交预检时看到的那部分）",
+                          "路径是预检之后才出现的：先重跑 Check 再归档，不提交未验证的字节"]}
+        return True, None, {"paths": committed,
+                            "post_commit_edits": post_commit_edits(
+                                ctx.root, committed, commit=commit_result.get("head"))}
     if not pending:
         return True, None, {"paths": []}
     granted = commit_grant_paths(task)
@@ -2260,8 +2375,11 @@ def archive_precheck(ctx, task):
     from . import check as _check_mod
 
     _input_state = _check_mod.verification_inputs_commit_state(ctx, task)
+    # C3 已降为事实（R4）：预检不因"判定后报告不可核"阻断，但要在预览里看见它。
+    _evidence_unavailable = (facts or {}).get("evidence_unavailable") or []
     return {"ok": True, "code": None,
             "facts": {"steps": findings, "pending": pending,
+                      "evidence_unavailable": _evidence_unavailable,
                       "verification_inputs": {"uncommitted": _input_state["uncommitted"],
                                               "not_committed": _input_state["not_committed"],
                                               "missing": _input_state.get("missing") or []}},
@@ -7669,8 +7787,13 @@ def _commit_sha(root, stdout, before_head, git):
     return sha
 
 
-def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
+def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None):
     """按精确路径暂存并提交：不捎带索引中的其他内容，提交后回读核对（机制稿 §5.3）。
+
+    **提交内容一致性（R1）**：`expected_ids` 给定时在任何 `git add` 之前核对（见
+    `_require_expected_delivery`）：不一致即拒绝且不动索引；提交后再按**提交树里的 blob 身份**
+    兜底一次（同一 git 内容身份，过滤器无关），不一致即报 `WF_PERSISTENCE_FAILED` 并给出提交号——
+    此时提交已产生，只能如实报告、交人核对（记录不进终态）。
 
     **幂等判据（D3，归档失败后重入靠它）**：同一批路径第二次提交时，暂存区为空 →
     返回 `{"committed": True, "already_clean": True}` 且 **HEAD 不变**；也就是说重入
@@ -7682,7 +7805,8 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
 
     用户 ignore（含全局 `*.log`）不被越过：记录目录内被 ignore 的文件不随记录提交，
     由调用方在归档/完成回显 `record_ignored` 与出口（2026-11-30 盲审 F1：机制稿要求
-    “报告需处理，而非强制暂存”）。
+    “报告需处理，而非强制暂存”）。`--include-check-logs` 是越过 ignore 的**可选**通道：
+    只有调用方显式把它转成 `force_paths` 才对那些日志 `git add -f`。
     """
     from . import paths as paths_mod
 
@@ -7726,13 +7850,6 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
         # 本函数提交的是**精确路径**，统一走共享的 literal helper。
         return paths_mod.git_literal(path)
 
-    # 2026-12-05 人裁（E-2）：**可选**。默认尊重用户 `.gitignore`，只有显式
-    # `--include-check-logs` 才把最后一轮 Check 日志 `git add -f` 越过 ignore；
-    # 无论哪种都不改 `.gitignore`、不触发 K6⑤。历史轮次始终按 log_digest 可核、原文不入库。
-    # 已声明的代价：默认路径下 `evidence_ref` 指向的日志可能不入库，归档后该引用悬空——
-    # 人已知情选择可选语义（2026-12-04 的"强制入库"人裁由此被显式取代）。
-    for item in (force_paths or []):
-        git("add", "-f", "--", _spec(item))
     # 目录移动的源路径：用 -A 把"旧路径删除"和新路径一起暂存，避免给项目留下无主删除
     staging = list(authorized)
     if moved_from:
@@ -7751,6 +7868,20 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
                                   "如属历史遗留，走 repair 处置"],
                     })
         staging = sorted(set(staging))
+    # R1：提交前核对"要提交的内容 == 预检看过的那一份"（在**任何** `git add` 之前，索引原样保留）。
+    if expected_ids is not None:
+        _require_expected_delivery(root, staging, expected_ids)
+    # 2026-12-05 人裁（E-2）：**可选**。默认尊重用户 `.gitignore`，只有显式
+    # `--include-check-logs` 才把最后一轮 Check 日志 `git add -f` 越过 ignore；
+    # 无论哪种都不改 `.gitignore`、不触发 K6⑤。历史轮次始终按 log_digest 可核、原文不入库。
+    # 已声明的代价：默认路径下 `evidence_ref` 指向的日志可能不入库，归档后该引用悬空——
+    # 人已知情选择可选语义（2026-12-04 的"强制入库"人裁由此被显式取代）。
+    for item in (force_paths or []):
+        git("add", "-f", "--", _spec(item))
+    # 提交会失败（hook/签名/身份），而 `git add` 已经把"工作树整份内容"写进了索引——
+    # 不恢复就把用户的分块暂存换成了整份内容（实测）。所以在任何 add 之前留一份快照，
+    # 只在提交失败时按它逐路径恢复（正常路径不写索引）。
+    index_before = _index_snapshot(root, staging, git, _spec)
     # 分类：已暂存的删除（索引里就是 D，工作树没有文件）不能再 add；未跟踪但已消失的路径也不能 add。
     def _staged_deleted(path):
         status = git("status", "--porcelain", "--", _spec(path))
@@ -7773,13 +7904,41 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
             raise TaskError("WF_PERSISTENCE_FAILED", {"command": "git add", "stderr": add.stderr[-500:]})
     staged = git("status", "--porcelain", "--", *[_spec(item) for item in staging])
     if staged.returncode == 0 and not staged.stdout.strip():
-        return {"committed": True, "already_clean": True, "paths": staging, "head": scope.head(root)}
+        return {"committed": True, "already_clean": True, "paths": staging,
+                "head": scope.head(root)}
     before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     commit = git("commit", "-m", message, "--", *[_spec(item) for item in staging])
     if commit.returncode != 0:
-        raise TaskError("WF_PERSISTENCE_FAILED", {"command": "git commit", "stderr": commit.stderr[-500:],
-                                                  "stdout": commit.stdout[-500:]})
+        restored, restore_detail = _restore_index(root, index_before, git, _spec)
+        raise TaskError("WF_PERSISTENCE_FAILED", {"command": "git commit",
+                                                  "stderr": commit.stderr[-500:],
+                                                  "stdout": commit.stdout[-500:],
+                                                  "index_restored": restored,
+                                                  "index_restore_detail": restore_detail,
+                                                  "exits": (["提交未成功；索引已按提交前的状态恢复，修正提交问题后重入"]
+                                                            if restored else
+                                                            ["提交未成功，索引恢复失败：按 facts 里的快照人工核对暂存区后再重入"])})
     sha = _commit_sha(root, commit.stdout, before_head, git)
+    if expected_ids is not None:
+        # 提交后的兜底：真正进历史的内容必须就是预检看过的那一份。两侧都用 git 内容身份
+        # （过滤器已应用），所以 `.gitattributes` 的换行/clean 规则不会造成假阳性。
+        tree = _tree_entries(root, sha)
+
+        def _tree_id(path):
+            entry = tree.get(path)
+            # 提交树里的 mode 与工作树侧同形（100644/100755/120000）；删除的路径没有条目
+            return f"{entry[0]}:{entry[1]}" if entry else None
+
+        changed = sorted(path for path in staging
+                         if _tree_id(path) != (expected_ids or {}).get(path))
+        if changed:
+            raise TaskError("WF_PERSISTENCE_FAILED", {
+                "reason": "commit content does not match the precheck content",
+                "commit": sha, "paths": changed,
+                "expected": {path: (expected_ids or {}).get(path) for path in changed},
+                "exits": ["核对这次提交与 Check 的差异后重跑 Check 再归档（记录尚未写入终态）",
+                          "另一会话正在改同一路径：先让对方处置，或把这些路径移出本次提交面"],
+            })
     shown = git("show", "--name-only", "-z", "--format=", sha)
     committed = [item for item in (shown.stdout or "").split("\0") if item.strip()]
     extra = [path for path in committed
@@ -7789,6 +7948,91 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None):
                         {"reason": "提交包含授权路径之外的内容", "extra": extra, "authorized": authorized,
                          "commit": sha})
     return {"committed": True, "paths": committed, "head": sha}
+
+
+def _require_expected_delivery(root, staging, expected):
+    """R1 的提交前核对：工作树的 **git 内容身份**必须仍等于预检看过的那一份（唯一实现）。
+
+    为什么在 `git add` 之前：`git add` 会改索引，而"撤销本次暂存"只能用 `git reset`——
+    它把该路径的索引恢复成 HEAD，会连用户已暂存的部分改动一起清掉（实测丢暂存）。
+    在 add 之前拒绝就没有需要撤销的副作用，索引原样留给开发者。
+
+    **声明边界**：`git commit -m <msg> -- <精确路径>` 会再读一次工作树；这次读取与提交之间
+    仍有极小窗口。窗口内的并发改写无法在提交前原子拦住（那要持有 git 的索引锁），由提交后的
+    **提交树 blob 身份**兜底报出（`commit content does not match the precheck content`，
+    记录不进终态），不伪造"已拦住"。
+    """
+    actual = delivery_blob_ids(root, staging)
+    changed = sorted(path for path in staging if actual.get(path) != (expected or {}).get(path))
+    if not changed:
+        return
+    raise TaskError("WF_PERSISTENCE_FAILED", {
+        "reason": "delivery content changed after precheck",
+        "paths": changed,
+        "expected": {path: (expected or {}).get(path) for path in changed},
+        "actual": {path: actual.get(path) for path in changed},
+        "index_untouched": True,
+        "exits": ["重跑 Check 后再归档：让 Check 看到的字节就是将要提交的字节",
+                  "另一会话正在改同一路径时，先让对方提交或把这些路径移出本次提交面",
+                  "索引未被 reset：已暂存的其他改动原样保留"],
+    })
+
+
+def _index_snapshot(root, paths, git, spec):
+    """提交前记录这些路径的索引状态：`{path: (mode, blob) | None}`（None = 不在索引里）。
+
+    唯一用途是"提交失败时把索引放回原样"。只取 stage 0；冲突条目（非 0 stage）按缺省处理——
+    归档提交的路径上出现冲突本身就会让 `git add` 失败，不会走到提交阶段。
+    """
+    snapshot = {path: None for path in paths}
+    proc = git("ls-files", "-s", "-z", "--", *[spec(item) for item in paths])
+    for record in (proc.stdout or "").split("\0"):
+        if not record:
+            continue
+        meta, _, path = record.partition("\t")
+        parts = meta.split(" ")
+        if len(parts) < 3:
+            continue
+        mode, blob, stage = parts[0], parts[1], parts[2]
+        if stage != "0" or path not in snapshot:
+            continue
+        snapshot[path] = (mode, blob)
+    return snapshot
+
+
+def _restore_index(root, snapshot, git, spec):
+    """按快照恢复这些路径的索引（只在提交失败后调用）。返回 `(ok, detail)`。
+
+    两条动作：有快照条目的用 `update-index --index-info` 写回原 blob（不碰工作树），
+    快照里不在索引的用 `--force-remove` 移出（保留工作树文件）。恢复失败如实返回，不静默。
+    """
+    lines, remove_paths = [], []
+    for path, entry in (snapshot or {}).items():
+        if entry is None:
+            remove_paths.append(path)
+        else:
+            mode, blob = entry
+            lines.append(f"{mode} {blob} 0\t{path}")
+    detail = {"restored": [], "removed": [], "problems": []}
+    if lines:
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "update-index", "--index-info"],
+                              cwd=str(root), input="\n".join(lines) + "\n",
+                              capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            detail["problems"].append({"command": "update-index --index-info",
+                                       "stderr": (proc.stderr or "")[-300:]})
+        else:
+            detail["restored"] = sorted(path for path, value in (snapshot or {}).items() if value)
+    for path in remove_paths:
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "update-index", "--force-remove",
+                               "--", spec(path)],
+                              cwd=str(root), capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            detail["problems"].append({"command": "update-index --force-remove", "path": path,
+                                       "stderr": (proc.stderr or "")[-300:]})
+        else:
+            detail["removed"].append(path)
+    return (not detail["problems"]), detail
 
 
 
@@ -8139,6 +8383,8 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
     _default_commit = (set(pending) - _preexisting_set) | set(_preexisting_changed)
     _commit_paths = sorted(set(pending) if include_preexisting else _default_commit)
     _overlap, _shared = archive_overlap_shared(ctx, task_id, task, _commit_paths)
+    # 共享结构文件（索引/两份 checklist）是整文件提交：并行写者的知识条目会被一起带走。
+    _shared_knowledge_index = shared_knowledge_index(ctx, task_id, _commit_paths)
     # 本次绿依赖、却不随本次提交的验证输入：人在签提交授权前必须看得见——
     # 否则"Check 绿"与"交付提交可复现"在授权时看不出差别（验证读的是共享工作树）。
     from . import check as _check_mod
@@ -8189,6 +8435,13 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
                               "要接手可加入 commits 或 `--include-preexisting`。")),
         "touch_overlap": _overlap,
         "shared_paths": _shared,
+        # 共享知识结构文件的并行写者（只作事实：索引整文件提交会带上对方未提交的条目）
+        "shared_knowledge_index": _shared_knowledge_index,
+        # R2：逐路径归属证据——人签"提交这些路径"时看得见每条路径是谁的（本任务触碰面/
+        # 开工前就脏/另一在途任务也在交付/面外新增）。只给事实与摘要，不新增门禁。
+        "delivery_evidence": delivery_evidence(
+            ctx, task, sorted(set(_commit_paths) | set(preexisting_in_scope)),
+            overlap=_overlap, classified=classified),
         # 开工后新出现、面外的未提交路径：Check 已作事实回显，收工摘要必须让它跟到人签
         # （2026-12-10 复核：否则"工作树跑绿"会被当成"回归测试已交付"）。
         "unattributed_new": sorted(classified.get("new_since_start") or []),
@@ -8398,20 +8651,128 @@ def _debug_repeat_projection(state):
     return out
 
 
+def _other_pending_by_task(ctx, overlap):
+    """`{other_task_id: set(该任务仍待交付的路径)}`：来自同一份 `_touch_overlap_facts`。
+
+    判据与 `archive_overlap_shared` 同源：只算对方**实际可能改过**的路径——开工前已存在
+    且内容未变的路径不算（否则对方只声明了同一 glob、从未改过该文件也会被算成待交付）。
+    """
+    found = {}
+    for other in (overlap or {}).get("tasks") or []:
+        other_task = load_task(ctx.root, other.get("task")) or {}
+        if not other_task:
+            continue
+        found[other.get("task")] = (set(pending_delivery_paths(ctx, other_task))
+                                   - preexisting_unchanged_paths(ctx, other_task))
+    return found
+
+
+def shared_knowledge_index(ctx, task_id, commit_paths):
+    """共享知识结构文件的并行写者事实（`{paths, tasks}`；没有命中时返回 `{}`）。
+
+    索引是**一个整文件**：本任务提交它会连对方已写、尚未提交的条目一起带走（Git 对共享文件
+    的既有模型：先归档方提交整文件）。但知识面不在触碰面里、`touch_overlap` 看不到它，
+    所以单独给一条事实——只说"这个文件也被别的在途任务改过"，判不判由人/AI 看。
+    """
+    from . import spec as spec_mod
+
+    shared = sorted(path for path in set(str(item) for item in (commit_paths or []))
+                    if spec_mod.is_structure_file(path))
+    if not shared:
+        return {}
+    import glob as _glob
+
+    others = []
+    for path in sorted(_glob.glob(join(join(ctx.root, TASKS_REL), "*/task.json"))):
+        other = records.load_json(path, None)
+        if not isinstance(other, dict) or other.get("id") == task_id:
+            continue
+        if other.get("status") != "in_progress":
+            continue
+        if not any(isinstance(entry, dict) and entry.get("operation") == "spec.update"
+                   for entry in other.get("knowledge_activity") or []):
+            continue
+        others.append({"task": other.get("id"), "title": other.get("title")})
+    if not others:
+        return {}
+    return {"paths": shared, "tasks": others}
+
+
 def archive_overlap_shared(ctx, task_id, task, commit_paths):
     """三重交集：本任务提交路径 ∩ 对方待交付路径 ∩ 对方批准触碰面。"""
     overlap = _touch_overlap_facts(ctx, task_id, task)
     shared = set()
+    pending_by_task = _other_pending_by_task(ctx, overlap)
     for other in overlap.get("tasks") or []:
-        other_task = load_task(ctx.root, other.get("task")) or {}
-        # 对方“待交付”只用它实际可能改过的路径：开工前已存在且内容未变的路径不算
-        # （否则对方只声明了同一 glob、从未改过该文件，也会把归档变成人签）。
-        other_pending = (set(pending_delivery_paths(ctx, other_task))
-                         - preexisting_unchanged_paths(ctx, other_task)) if other_task else set()
+        other_pending = pending_by_task.get(other.get("task")) or set()
         for candidate in commit_paths:
             if candidate in other_pending and candidate in (other.get("paths") or []):
                 shared.add(candidate)
     return overlap, sorted(shared)
+
+
+def delivery_evidence(ctx, task, paths, *, overlap=None, classified=None):
+    """逐路径归属证据（R2）：只给事实，不做判决、不新增门禁。
+
+    人签"提交这些路径"时最需要看到的是**这条路径是谁的**：本任务触碰面内？开工前就脏？
+    另一在途任务也在交付它？`diff_digest` 复用审查材料的逐路径片段摘要（同一算法），
+    只给摘要、不展开 diff 正文。
+    """
+    from . import paths as paths_mod
+    from . import review as review_mod
+
+    overlap = overlap if overlap is not None else _touch_overlap_facts(ctx, task.get("id"), task)
+    pending_by_task = _other_pending_by_task(ctx, overlap)
+    approved_by_task = {}
+    for other in overlap.get("tasks") or []:
+        approved_by_task[other.get("task")] = list(other.get("paths") or [])
+    approved = list(approved_touch_paths(task) or [])
+    candidates = sorted({str(item) for item in paths or []})
+    material = review_mod.materialize_delivery(ctx.root, candidates,
+                                               base=task.get("baseline_head"))
+    digests = {entry.get("path"): entry.get("diff_digest")
+               for entry in material.get("files") or [] if isinstance(entry, dict)}
+    preexisting = set((classified or {}).get("preexisting_in_scope") or [])
+    unattributed = set((classified or {}).get("new_since_start") or [])
+    evidence = []
+    for path in candidates:
+        other_pending = sorted(key for key, values in pending_by_task.items() if path in values)
+        other_approved = any(paths_mod.match_declared(ctx.root, pattern, path, candidates=candidates)
+                             for pattern in (pattern for values in approved_by_task.values()
+                                             for pattern in values))
+        evidence.append({
+            "path": path,
+            "diff_digest": digests.get(path),
+            "in_scope": any(paths_mod.match_declared(ctx.root, pattern, path, candidates=candidates)
+                            for pattern in approved),
+            "preexisting": path in preexisting,
+            "shared_path": bool(other_pending),
+            "other_task_pending": other_pending,
+            "other_task_approved": bool(other_approved),
+            "unattributed_new": path in unattributed,
+        })
+    return evidence
+
+
+def _evidence_line(path, evidence):
+    """一条路径的归属行：标记 + 路径 + 片段摘要（人签时看得出"这是谁的路径"）。"""
+    marks = []
+    if evidence.get("shared_path"):
+        marks.append("shared: " + ",".join(evidence.get("other_task_pending") or []))
+    elif evidence.get("other_task_approved"):
+        marks.append("对方触碰面覆盖（尚未改动）")
+    if evidence.get("preexisting"):
+        marks.append("开工前已存在")
+    if evidence.get("in_scope") is False:
+        marks.append("面外(仅扩面授权)")
+    if evidence.get("unattributed_new"):
+        marks.append("面外新增")
+    digest = evidence.get("diff_digest")
+    head = marks[0] if marks else "本任务"
+    line = f"{head}: {path}" + (f"（diff {str(digest)[:19]}…）" if digest else "")
+    for extra in marks[1:]:
+        line += f"；{extra}"
+    return line
 
 
 def archive_draft_summary(task, facts):
@@ -8447,6 +8808,14 @@ def archive_draft_summary(task, facts):
                  + (f"（提交 {len(commit_paths)} 条路径）" if commit_paths else ""))
     for path in commit_paths:
         lines.append(f"  提交: {path}")
+    # R2：逐路径归属证据（人签前要看得出"这条路径也属于另一个在途任务"）。
+    # 只给摘要与归属标记，不展开 diff 正文（正文在审查材料里）。
+    _evidence = {item.get("path"): item for item in (facts.get("delivery_evidence") or [])
+                 if isinstance(item, dict)}
+    if commit_paths and _evidence:
+        lines.append("逐路径归属: 我改的 / 不确定 / 别人的（shared=另一在途任务也在交付）")
+        for path in commit_paths:
+            lines.append("  " + _evidence_line(path, _evidence.get(path) or {}))
     # 与另一在途任务相交的路径要出现在**人签摘要**里（2026-12-08 盲审 P1）：
     # 此前只在 facts 与提交后的结果里，人签时看不到"这次提交会把另一个会话未完成的工作一起提交"。
     # 面内"开工后才出现、且不是本任务写入"的路径若进了提交，必须在人签摘要里点名
@@ -8478,8 +8847,8 @@ def archive_draft_summary(task, facts):
     if pre:
         lines.append(f"开工前已存在的面内路径: {len(pre)} 条"
                      "（内容已变的默认进 commits，人的原改动会一并提交；内容未变的只作建议）")
-        for item in pre:
-            lines.append(f"  既有: {item}")
+        for path in pre:
+            lines.append("  既有: " + _evidence_line(path, _evidence.get(path) or {}))
     vi = facts.get("verification_inputs") or {}
     for key, label in (("uncommitted", "已声明验证输入未提交"),
                        ("missing", "已声明验证输入缺失"),
@@ -8503,6 +8872,27 @@ def archive_draft_summary(task, facts):
     gates = facts.get("missing_gates") or []
     if gates:
         lines.append("归档前缺项: " + "、".join(str(item.get("id")) for item in gates))
+    _evidence_gap = facts.get("evidence_unavailable") or []
+    if _evidence_gap:
+        lines.append(f"判定后报告不可核: {len(_evidence_gap)} 条"
+                     "（verdict 仍按记录成立；只作事实，不阻断归档）")
+        for item in _evidence_gap:
+            lines.append(f"  不可核: 轮次 {item.get('round')} / {item.get('slot')}"
+                         f"（{item.get('cause') or item.get('reason') or 'unavailable'}）")
+    _shared_index = facts.get("shared_knowledge_index") or {}
+    if _shared_index.get("tasks"):
+        _ids = ", ".join(item.get("task") for item in _shared_index.get("tasks") or [])
+        lines.append("共享知识索引: " + ", ".join(_shared_index.get("paths") or [])
+                     + f" 同时被在途任务改过（{_ids}）"
+                     "：这是整文件提交，会带上对方已写但未提交的条目——确认对方的规则文件也会"
+                     "提交，或等对方先归档")
+    _evidence_pending = facts.get("unverifiable_evidence_pending") or []
+    if _evidence_pending:
+        lines.append(f"未判定轮的不可核证据: {len(_evidence_pending)} 条"
+                     "（会阻断归档：找回原字节 / 重新判定 / 人按 review-accept-unknown 放行）")
+        for item in _evidence_pending:
+            lines.append(f"  待处置: 轮次 {item.get('round')} / {item.get('slot')}"
+                         f"（{item.get('cause') or item.get('reason') or 'unavailable'}）")
     stale = facts.get("spec_stale") or []
     if stale:
         lines.append(f"已读但过期/extracted 的 spec: {len(stale)} 条")
@@ -8530,6 +8920,26 @@ def _archive_state(ctx, task):
         "anchor": current_check_anchor(ctx, task),
         "plan_version": current_plan_version(ctx.root, task),
     }
+
+
+def _content_only_delta(before, after):
+    """两个 `_archive_state` 快照是否**只**差在交付内容摘要上。
+
+    R1 用：提交窗口里只有工作树字节变了（提交后的新编辑）时，记录身份、批准 PRD 与其余
+    锚点输入都必须完全相同——只比 `content_digest` 是不够的，任何一项不同都要回退
+    `final_gate`（fail-closed）。
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict) or before == after:
+        return False
+
+    def _rest(state):
+        anchor = state.get("anchor") or {}
+        parts = dict(anchor.get("parts") or {})
+        parts.pop("content_digest", None)
+        return {"identity": state.get("identity"), "plan_version": state.get("plan_version"),
+                "error": anchor.get("error"), "parts": parts}
+
+    return _rest(before) == _rest(after)
 
 
 def cmd_archive(ctx, args):
@@ -8587,6 +8997,14 @@ def cmd_archive(ctx, args):
         # 提交授权是本次要签的输入，不是“先补齐”的门禁缺项（`changes-persisted` 已从
         # required 步骤移出，作为归档提交后的后置核验）。
         _commit_pending = []
+        from . import review as review_mod
+
+        try:
+            _draft_decided, _draft_pending = review_mod.split_unverifiable(ctx, _draft_task)
+        except Exception as exc:      # noqa: BLE001 — 草稿是只读预览：读不出就报事实，不抛
+            _draft_decided = [{"reason": "review evidence unreadable",
+                               "detail": f"{type(exc).__name__}: {exc}"[:200]}]
+            _draft_pending = []
         facts_payload = {"draft": draft["entries"],
                          "debug_repeat": draft.get("debug_repeat") or {},
                          # r5 盲审 #1：三个已算出的收工事实必须进人签前的可见面——
@@ -8601,6 +9019,14 @@ def cmd_archive(ctx, args):
                          "unattributed_new_note": draft.get("unattributed_new_note"),
                          "touch_overlap": draft.get("touch_overlap") or {},
                          "shared_paths": draft.get("shared_paths") or [],
+                         # R2：逐路径归属证据（算出来就必须投影出来，否则摘要读不到）。
+                         "delivery_evidence": draft.get("delivery_evidence") or [],
+                         # 共享知识结构文件（索引/两份 checklist）也被别的在途任务改过：只作事实。
+                         "shared_knowledge_index": draft.get("shared_knowledge_index") or {},
+                         # R4：判定后报告不可核只作事实（判定时的可读要求不变）；
+                         # 未判定轮次的不可核证据会阻断归档，必须在人签前面就看见。
+                         "evidence_unavailable": _draft_decided,
+                         "unverifiable_evidence_pending": _draft_pending,
                          "spec_stale": draft.get("spec_stale") or [],
                          "deferred_suggestions": draft.get("deferred_suggestions") or [],
                          # 未提交的验证输入：本次绿的证据可能不随交付提交，签字前必须可见。
@@ -8899,6 +9325,10 @@ def cmd_archive(ctx, args):
 
         if review_mod.consume_recovered(ctx, task):
             save_task(ctx.root, path, task)
+        # R1：交付内容摘要**在预检之前**取。这样"预检 → 状态快照 → 提交"整段窗口都被覆盖：
+        # 预检之后（含预检与状态快照之间）任何人改过交付路径，`_commit_paths` 的提交前核对
+        # 都会看到工作树与这份摘要不符而拒绝；窗口内改动不再只靠状态比对兜底。
+        expected_ids = delivery_blob_ids(ctx.root, commit_paths) if commit_paths else None
         precheck = archive_precheck(ctx, task)
         if not precheck["ok"]:
             action = actions.fail(dict(task["action"]), f"archive precheck: {precheck['code']}")
@@ -8913,18 +9343,28 @@ def cmd_archive(ctx, args):
         # 业务提交可能含 git hook/签名，长于记录写：释放项目锁，交给 git 自己的索引锁。
         archive_lock.release()
         business_commit = _commit_paths(ctx.root, commit_paths,
-                                        f"wf: complete {task_id}\n\nwf-task: {task_id}{chain_head}") if commit_paths else {
+                                        f"wf: complete {task_id}\n\nwf-task: {task_id}{chain_head}",
+                                        expected_ids=expected_ids) if commit_paths else {
             "committed": False, "reason": "no grant paths"}
         archive_lock = lock.acquire(ctx.root, holder_hint="archive-record")
         task = records.load_json(os.path.join(path, "task.json"))
         task["commit_grants"] = grants
         task["finish_decision"] = finish[0]
-        unchanged = _archive_state(ctx, task) == state_before
-        if unchanged:
+        state_after = _archive_state(ctx, task)
+        committed_paths = sorted({str(item) for item in (business_commit or {}).get("paths") or []})
+        post_edits = post_commit_edits(ctx.root, committed_paths,
+                                       commit=(business_commit or {}).get("head"))
+        # 提交窗口里只有**已提交交付路径**的工作树内容变了：提交本身已按暂存区摘要核过
+        # （R1），这类差异只可能是提交之后的新编辑 → 作事实，不重跑整组门禁。其余任何
+        # 不等（记录身份/PRD/外部提交/其他内容路径）仍回退 `final_gate`（fail-closed）。
+        explained = bool(post_edits) and _content_only_delta(state_before, state_after)
+        if state_after == state_before or explained:
             # 同一判据一次命令只权威求值一遍：提交窗口没改内容时，步骤面结论仍成立。
             # `changes-persisted` 已从 required 步骤移出，作为**归档提交后**的后置核验：
-            # 仍有待交付路径即持久化失败（不是"下一步再做"）。
-            persisted_ok, _persisted_code, persisted_facts = changes_persisted_fact(ctx, task)
+            # 仍待交付、却不在本次提交里的路径即持久化失败（不是"下一步再做"）。
+            persisted_ok, _persisted_code, persisted_facts = changes_persisted_fact(
+                ctx, task, business_commit)
+            persisted_facts = dict(persisted_facts, post_commit_edits=post_edits)
             ok, code, facts = ((True, None, {}) if persisted_ok
                                else (False, "WF_PERSISTENCE_FAILED",
                                      dict(persisted_facts,
@@ -8983,22 +9423,12 @@ def cmd_archive(ctx, args):
         # 首归档路径同样要能回答"是否已持久化"：以记录组提交本身为下界做可达提交查证
         persisted = archive_persisted(ctx.root, task,
                                       lower_override=_parent_of(ctx.root, commit_result.get("head")))
-        from . import paths as paths_mod
-
-        dirty = scope.uncommitted_paths(ctx.root)
-        # 只核**本次实际提交**的业务路径（+记录）：原始授权里的目录/glob 若仍覆盖一个
-        # 遗留外来文件，会误报持久化失败（2026-12-02 六轮审查 b1）。
-        requested = list((business_commit or {}).get("paths") or []) + [record_rel]
-
-        def covered_by_request(path):
-            # requested 是**实际提交路径**（不是声明 glob）：只按字面相等/目录前缀，
-            # 不再展开（否则 `a/[id]/x` 会把 `a/i/x` 算成已提交）。
-            return any(path == item or path.startswith(item + "/") for item in requested)
-
-        missing = [item for item in dirty if covered_by_request(item)]
-        if missing:
-            raise TaskError("WF_PERSISTENCE_FAILED", {"uncommitted_after_commit": missing,
-                                                      "recovery": "归档记录保持 persist_pending，按可达提交查证后重入"})
+        # R1：提交之后工作树里又出现的改动只作事实。此前这里按 `uncommitted_paths` 里的
+        # 实际提交路径直接判 `WF_PERSISTENCE_FAILED`——提交已然落地，后续编辑（hook 改写、
+        # 并行会话）被误报成"没持久化"。持久化判据已由 `changes_persisted_fact` 按实际
+        # 提交的 blob 给出；这里只把差异投影成人可见的事实。
+        post_edits = post_commit_edits(ctx.root, committed_paths,
+                                       commit=(business_commit or {}).get("head"))
         reassessment = _reassess_empty_set(ctx)
         # 归档持久化已在锁内完成；写权处置只作事实（会话写权已退役）。
         write_release = _write_release_fact(task)
@@ -9031,6 +9461,12 @@ def cmd_archive(ctx, args):
                "touch_overlap": (archive_overlap or {}).get("touch_overlap") or {},
                "overlap_shared_paths": (archive_overlap or {}).get("shared_paths") or [],
                "record_ignored": _final_ignored,
+               # R1：提交后又被改动的已提交路径（只作事实；持久化已按提交 blob 判定）
+               "post_commit_edits": post_edits,
+               # R4：判定后报告不可核（只作事实；未判定轮次的不可核证据在预检就已阻断）
+               "evidence_unavailable": review_mod.split_unverifiable(ctx, task)[0],
+               # 共享知识结构文件的并行写者（索引整文件提交会带上对方尚未提交的条目）
+               "shared_knowledge_index": shared_knowledge_index(ctx, task_id, grant_paths),
                "commit": commit_result, "reassessment": reassessment,
                # 归档后"是否已持久化"要能被外部核对（续做路径会带 resumed_commit）：
                # 只给 stages 不够，调用方（含独立进程重入）无法判断终态是否落库。
@@ -9495,6 +9931,37 @@ def cmd_baseline_apply(ctx, args):
                                "phase": task.get("phase"), "reentered_check": _moved})
 
 
+def _spec_update_scope_problem(ctx, task_id, touch_paths, normalized):
+    """`spec-update` 的逐路径范围判定（唯一实现）：知识面是**固定职责**，其余仍要覆盖。
+
+    知识面（`.wf/spec/**`、`.wf/out-of-scope/**`）不需要写进批准触碰面——"这次学到了什么"
+    无法在 Plan 期预告；它的范围由知识通道自己的校验承担（可写类别、项目边界、引用冲突、
+    结构/元数据、策展同步），事后面对人是提交签名与 Check 的规则版本锚点（改规则会让旧 Check
+    失效重跑）。非知识面目标（例如 `.wf/baseline.md`/`.wf/project-config.json`）仍要求批准
+    触碰面或 `expand` 确认——那条路本来就不该由 spec-update 顺手走。
+
+    返回 `None`（允许）或错误 facts（`WF_SCOPE_UNRESOLVED`）。
+    """
+    from . import paths as paths_mod
+
+    if paths_mod.knowledge_target_allowed(normalized):
+        return None
+    if any(paths_mod.match_path(pattern, normalized) for pattern in touch_paths):
+        return None
+    from . import authorize as authorize_mod
+
+    directory = task_dir(ctx.root, task_id)
+    if directory and authorize_mod.covers(directory, "expand", [normalized], root=ctx.root)[0]:
+        return None
+    return {"reason": "spec target not covered by approved touch_paths or expand authorization",
+            "path": normalized, "touch_paths": touch_paths,
+            "fixed_duty": list(paths_mod.KNOWLEDGE_TARGET_PREFIXES),
+            "exits": ["属本任务的必要扩面：`authorize record` choice=expand 加该路径后重跑",
+                      "范围本身变了：回 Plan 把该路径写进 touch_paths 重新批准后再 start",
+                      "不属本任务：交给拥有该路径的任务，或在收工后另行处理",
+                      "知识面（.wf/spec/**、.wf/out-of-scope/**）不需要这一条：直接 spec-update"]}
+
+
 def cmd_spec_update(ctx, args):
     from . import lock, spec as spec_mod
 
@@ -9571,19 +10038,9 @@ def cmd_spec_update(ctx, args):
                     normalized = paths_mod.normalize(raw)
                 except paths_mod.InvalidPath as exc:
                     raise TaskError("WF_PATH_INVALID", {"path": raw, "reason": str(exc)})
-                _covered = False
-                if not any(paths_mod.match_path(pattern, normalized) for pattern in touch_paths):
-                    from . import authorize as authorize_mod
-                    _dir = task_dir(ctx.root, task_id)
-                    if _dir:
-                        _covered, _ = authorize_mod.covers(_dir, "expand", [normalized], root=ctx.root)
-                if not any(paths_mod.match_path(pattern, normalized) for pattern in touch_paths) and not _covered:
-                    raise TaskError("WF_SCOPE_UNRESOLVED",
-                                    {"reason": "spec target not covered by approved touch_paths or expand authorization",
-                                     "path": normalized, "touch_paths": touch_paths,
-                                     "exits": ["属本任务的必要扩面：`authorize record` choice=expand 加该路径后重跑",
-                                               "范围本身变了：回 Plan 把该路径写进 touch_paths 重新批准后再 start",
-                                               "不属本任务：交给拥有该路径的任务，或在收工后另行处理"]})
+                problem = _spec_update_scope_problem(ctx, task_id, touch_paths, normalized)
+                if problem:
+                    raise TaskError("WF_SCOPE_UNRESOLVED", problem)
         inputs = {"task": task_id, "changes": len(changes),
                   "digests": [records.plain_digest(item) for item in changes]}
         pending = actions.pending(task)

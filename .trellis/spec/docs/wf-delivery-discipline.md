@@ -1840,3 +1840,78 @@ for run, path in runs_mod.iter_runs(root):
 
 - **Check 内容域覆盖所有外部来源**：`content_paths` 不只纳受控任务提交，也纳**未归属外部提交**到本任务批准触碰面的路径。它们不进交付/提交面，但首次 Check 后同路径再被外部提交修改，旧 `check_anchor` 必须失配（`WF_CHECK_STALE`）。
 - **交付路径清单与内容摘要分开取**：`status.delivery.path_list` / `paths` 取实际交付集合（`object_paths`，供 `archive --commit-delivery --seen-paths`）；`content_digest` 仍取内容域（含谱系、步骤产物、外部提交），供人工验收绑定“人当时看到的内容”。两者不能混用。
+
+## 28. 提交内容一致性与"退役概念"的连带面（2026-12-11，`12-11-wf-phase-b-reduction`）
+
+**Scope / Trigger**：改归档提交路径（`tasks._commit_paths` / `cmd_archive` / `changes_persisted_fact` /
+`archive --draft` 的 facts 与摘要）、处置枚举（`review.dispositions_problems` / `open_findings` /
+`exits_for`）、`authorize.covers` 的覆盖判据，或从设计稿 §8.2 删除/退役一个验收场景时适用。
+
+**Contract**：
+
+- **`git commit -m <msg> -- <精确路径>` 提交的是工作树内容，不是暂存区快照**（临时索引语义，实测：
+  `git add` 后改文件，提交带的是改后的字节）。因此"将要提交的字节"与"暂存区字节"是同名不同物：
+  用 index 摘要做提交前判据会漏掉窗口内的改动。
+- **内容身份必须带文件模式**：`chmod +x` 只改 git 的 100644↔100755、不改 blob；只比 blob 会让"Check 之后
+  被改的权限"随提交落库（实测：Check 时 0644、提交记录 100755 仍返回 `WF_OK`）。`delivery_blob_ids` 返回
+  `<mode>:<sha>`（100644/100755/120000），提交树侧用 `_tree_entries` 的 mode+blob——三处同形才能比。
+- **提交内容一致性用 git 自己的内容身份，不用原始字节摘要**（`tasks.delivery_blob_ids`：
+  `git hash-object` → blob 身份，与 `git add` 写入的是同一个对象，过滤器已应用）。三处同口径：
+  预检**之前**取一份、`git add` **之前**再取一份比对、提交后按**提交树 blob** 兜底。逐字节比对工作树与
+  blob 会被 `.gitattributes` 的 `text eol=crlf`/clean 过滤器打成假阳性（实测：正确提交被判失败、HEAD 已推进）；
+  用 blob 身份则天然免疫。
+- **拒绝路径不得写索引**：比对必须发生在**任何 `git add` 之前**——`git add` 之后的拒绝只能用 `git reset`
+  撤销，而它把该路径的索引恢复成 HEAD，会连开发者已暂存的部分改动一起清掉（实测丢暂存：`index=v2` → `index=v1`）。
+  摘要取在 `archive_precheck` 之前，是为了让"预检 → 状态快照 → 提交"整段窗口都被同一次核对覆盖。
+- **提交失败要按快照恢复索引**：`git add` 已在提交失败（hook/签名/身份）前改过索引时，按**提交前快照**
+  逐路径恢复（`update-index --index-info` 写回原 blob、`--force-remove` 移出新增项），否则用户的分块暂存
+  被换成整份工作树内容（实测）。
+- **最后几毫秒的窗口如实声明并断言**：`git commit` 与提交前核对之间仍可被并发改写；这一档由提交后的提交树
+  blob 比对报 `WF_PERSISTENCE_FAILED`（带提交号，记录不进终态），并有专门用例把这条边界钉住——
+  不伪造"提交前已原子拦住"。
+- 逐路径的**提交后**差异（工作树/索引任一面）用 `git status --porcelain` 报告（过滤器感知），不判持久化失败。
+- **提交后差异只作事实**：提交已经落地时，工作树里又出现的改动（hook 改写、并行会话）是
+  `post_commit_edits` 事实；持久化只按**实际提交路径**判（`changes_persisted_fact(..., commit_result)`），
+  不得用 `uncommitted_paths` 命中即报 `WF_PERSISTENCE_FAILED`。`_archive_state` 差异只有在
+  "只差交付内容摘要、且确有提交后编辑"时才走快速通道（`_content_only_delta`），其余仍回退
+  `final_gate`（fail-closed）。
+- **降级/改名类减法要连退出模型一起收口**：把一个门禁降为事实（本例 C3）时，`exits_for` 的同条件
+  出口与 `repair_scope.conditions` 的同名条件必须同批删除或改写——只删阻断分支会留下
+  "条件 false 但放行"或"给一个不再需要的人裁出口"。
+- **降级"保管类"门禁要按"判定是否已完成"分档，不能整条删掉**：报告文件不可核有两种含义——被 pass 判定
+  覆盖的报告丢失（保管事实）与未判定/非 pass 轮的报告丢失（说不清还有没有未关闭缺陷）。只删阻断会让后者随
+  文件消失而"消失"（实测：轻量任务的未处置 blocking 在报告丢失后门禁转通过）；只留阻断会让前者与
+  "判定已完成"矛盾。分档判据取**记录**：该轮 verdict 为 pass **且**该报告在判定当时的证据集合里
+  （`review.covered_by_pass_decision` ← `frozen_evidence_for`），一处实现 `review.split_unverifiable`；
+  `review_binding` 只核记录级身份（不再重读文件现状），文件现状统一投影成
+  `evidence_unavailable`（已判定）/`unverifiable_evidence_pending`（未判定）。
+- **固定职责写入必须在入口与门禁两侧同口径**：给一条通道免掉前置声明（本例 spec-update 的知识面），
+  Check 的声明门禁也要认同一条豁免——只改入口会得到"能写、但 Check 报 `WF_SCOPE_UNRESOLVED`"，
+  职责形同虚设（实测：基线模板把 `.wf/spec/**` 声明为治理面时必现）。豁免判据取**实际写过的路径**
+  （`scope._spec_update_paths`），不是整类目录。
+- **共享的框架维护文件（知识索引/清单）只能按"整文件提交"处理**：并行会话各自改不同条目时，先归档方
+  会带走对方已写、未提交的条目（可能留下指向未提交规则的索引行）。这类共享文件不在触碰面里、
+  `touch_overlap` 看不到，必须单独给事实（`shared_knowledge_index`）+ 一句"等对方先归档或确认对方规则
+  也会提交"，不新增门禁。
+- **"判定之后才导入"的报告在可读与不可读两侧必须同处置**：它从没进过任何结论，可读时其 blocking 进
+  归档门禁；不可读时若按"该轮已 pass"算事实，就会形成"删掉报告即可过关"的缺口（实测）。因此它归
+  未判定档：开新一轮纳入判定，或由人放行。
+- **枚举改名只在一个映射实现里做**：新写 `resolved`/`invalid`/`deferred`/`rejected`，旧
+  `accepted`→`resolved`、`amended`→`deferred` 只在 `review.disposition_value` 归一；帮助的取值域
+  由 `review.disposition_choices()` 生成，不手抄（`test_help_domains.DispositionDomainTest`）。
+- **退役概念的连带面**（删一条验收场景时）：设计稿 §8.2 行 → 机制稿 §12.2 场景映射 → 实现稿 §7.2
+  矩阵行 → 机制稿 §0.1 输入摘要，四处同批；只删 §8.2 行会让 `validate-wf-design.py` 报"二值场景悬空"。
+  代码注释里的退役命令（如 `writer release`）同样是"当前指引"，要改成现存的出口形态。
+
+**Validation**：`test_archive_commit_consistency.py`（提交前拒绝/提交后事实/幂等摘要）、
+`test_archive_delivery_evidence.py`（逐路径归属证据）、`test_stop_explicit_object.py`（只读入口不猜对象）、
+`test_repair_scope.py`（三条件 + C3 事实）、`test_dogfood_round2_mechanization.py` /
+`test_dogfood_round3.py`（repo_rules 路径级覆盖、delete 内容绑定）、
+`validate-wf-design.py`（§0.1 摘要 + 场景双向映射）、`validate-wf-docs.py`、`validate-skills.sh`。
+
+**Wrong vs Correct**：
+
+- Wrong：用 `git ls-files -s` 的 index 摘要判"将要提交的内容"。Correct：按工作树取（这才是 `git commit -- <路径>` 的输入），提交后再按提交树回算一次兜底。
+- Wrong：提交后看到 `uncommitted_paths` 命中实际提交路径就报持久化失败。Correct：按实际提交路径判持久化，差异投影成 `post_commit_edits`。
+- Wrong：把 C3 的阻断分支删掉就完事。Correct：同批删 `exits_for` 的 C3 出口、改 `repair_scope.conditions` 与 `wf-repair-loop` 的表。
+- Wrong：只删设计稿 §8.2 的退役验收行。Correct：同批删机制稿 §12.2 的场景名映射并刷新 §0.1 输入摘要。

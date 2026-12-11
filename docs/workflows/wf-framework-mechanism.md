@@ -24,9 +24,9 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | e7c70615d553cfb32344abb489bfbe5d5b291da6387c0fb00b78df2e1823f6e8 |
+| wf-framework-design.md | 6c06fadd5ed88ba6fad88b59c29e0b094cbce5ba3947b6d7bde61444811b130b |
 | wf-framework-charter.md | 099176acf7806a5ab0225f7391d3a6856859f59a53a4d30ac0a0f55c29231899 |
-| wf-framework-design.index.md | 885ada35f5d3191c70dddc94f5bce49ecfe1dda9e109b9589d533b58076b45e3 |
+| wf-framework-design.index.md | bb5926173d8f4f10daa731e6fa90560145fcee3e43b6c62e76b21474d8b27a11 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
 
 这些摘要只绑定审查输入，不是目标项目字段，也不要求把文档自身哈希写回自身。上位文件变化后按改变的句子及其中每个义务子句，分别核对输入、写入时点、记录载体、消费者与失败出口，并在任务修订记录列出对应关系，再评估本稿有效性；不以同一主题的一处说明代替整句义务落实。
@@ -187,7 +187,7 @@ step_results 的 kind 只取 satisfied/skipped/not_executed；尚未完成的步
 | 人调用 start | 只读启用、准备定义、创建任务/实例；绑定只是可选提示 | 只读 Trellis 迁移/集成事实（业务写由前置门禁拦）、稳定身份；显式对象/创建身份决定目标 |
 | 人调用 bootstrap | 存量项目接入规划与基线初建 | 已启用、当前接入任务；开工仍核批准 |
 | continue | 批准、开工、Check、暂停/恢复/收工、定位（run.locate）、归属裁决（task.attribute）、策展记录（task.curate）、复盘记录（task.retrospect）、基线提案、边/返工/替换/放弃、实例推进/暂停/终止、审查记录、定义编辑与校验（definition.validate） | 显式对象（`--task`/`--run`）；绑定只是提示，**写权与代次只作诊断、不是前置** |
-| spec-update | 知识编辑/索引同步与处置记录；**三段同批同步**：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md` 的 `## spec 指针` 段——add 追加、rename 重写标签与路径、delete 移除（2026-11-07 增补，设计稿 §6.1） | 当前批准范围；删除/合并等按既有人工裁决 |
+| spec-update | 知识编辑/索引同步与处置记录；**三段同批同步**：`index.md`、`pre-dev-checklist.md`、`quality-checklist.md` 的 `## spec 指针` 段——add 追加、rename 重写标签与路径、delete 移除（2026-11-07 增补，设计稿 §6.1） | **知识面是固定职责**（2026-12-11 R8）：`.wf/spec/**`、`.wf/out-of-scope/**` 不需要写进批准触碰面——「学到了什么」无法在 Plan 期预告；范围由知识通道自己的校验承担（可写类别 `paths.write_target_allowed`、项目边界、引用冲突、结构/元数据、三段同步）。非知识面目标仍要批准触碰面或 `expand`。任务归属只认**本任务实际写过的路径**（`knowledge_activity` 的 old/new paths + 三段结构文件，`scope._spec_update_paths` 唯一实现）——别人的知识改动不被认领。**与 Check 的声明门禁一致**：这些固定职责路径不构成"未声明的治理面改动"（`scope.declaration_violations(fixed_duty=…)`），否则基线把 `.wf/spec/**` 声明为治理面时，"spec-update 能写、task-check 却报 `WF_SCOPE_UNRESOLVED`"会让固定职责形同虚设。删除/合并等按既有人工裁决 |
 | 人调用 finish | 最终门禁、正常归档、必要实例同步 | 人了解结果与未核实项，且本文 §9.3 前置通过 |
 | 人直调维护 | 安装、upgrade、repair、uninstall | 预览/确认及本文 §4、§10；不以旧会话绑定或对象提示授权维护 |
 | 只读查询 | 状态/视图、`wf spec --file <path>` | 无项目写权前置；按本文 §8.3 仅可写本对象键（`--task`/`--run` 派生）的读取侧车，无对象键时只读且不写读取回执 |
@@ -803,20 +803,24 @@ task.reviews.imported 保存 `{round, slot, report_path, report_digest, anchor, 
 `authorize record` 覆盖四类动作：`delete`（删除**无历史数据**的数据——`.wf/` 记录、用户数据、项目外路径；已跟踪源码文件的删除在 Git 中可恢复，由批准触碰面、Check 与归档草稿可见，不在此列）、`export`（外发内容）、
 `expand`（越出批准面的单点修改——`delivery_set` 据此把确认路径纳入本次交付）、
 `repo_rules`（环境级规则变更，清单由 `protocol/repo_rules.json` 声明）。
-**四类里只有 `expand` 不绑内容摘要，理由是时序而非强度**：`delete`/`repo_rules` 的确认在
-**预期终态已知**时作出（删除的内容、要生效的规则字节），所以能把"确认的是什么"钉在摘要上；
-`expand` 的确认在**改动之前**作出（否则"先授权再改"就退化成事后追认），此时目标内容要么
-还不存在、要么正是要被改掉的那一版——绑定它会让确认在正常编辑后立即失效，通道不可用。
-因此 `expand` 的强度是路径级：它证明"人同意动这条路径"，不证明"改成什么样"；改动内容是否
-合规由 Check、审查与归档提交分别核对。这一强度如实声明在 `wf authorize` 的 help 与
-`wf-continue` 的扩面段，不靠 AI 记住一条"机制拦不住"的免责句。
+**四类确认里只有 `delete` 绑内容摘要（2026-12-11 R6 / 人裁 D7 起）**：`delete` 的确认在
+**预期终态已知**时作出（删的就是那份内容），所以能把"确认的是什么"钉在摘要上；`expand` 与
+`repo_rules` 的强度都是路径级——`expand` 的理由是时序（确认在改动之前作出，绑定内容会让确认
+在正常编辑后立即失效），`repo_rules` 的理由是**任务级路径授权**（人确认的是"本次任务可改这些
+环境级规则路径"，同一路径反复编辑属同一授权范围，逐次内容重签只会制造无效重签；事后核对面是
+`record_log`、提交授权与 `repo_rule_paths` 合并判据）。两者都只证明"人同意动这条路径"，不证明
+"改成什么样"：改动内容是否合规由 Check、审查与归档提交分别核对。这一强度如实声明在
+`wf authorize` 的 help 与 `wf-continue` 的扩面/规则文件段，不靠 AI 记住一条"机制拦不住"的免责句。
 K6 第①类（提交/推送）不经 authorize record——**提交授权唯一通道是 finish 决定的
 `commit_grants`**（choice=commit 的授权条目在 stop/archive 归档守卫消费，见本文 §2.3）。
 决定文件必填 `choice=action`、`quote`（谁在什么范围确认了什么）与 `by=human:<来源>`+`source=user-declared`。
 **已被同一份提交授权精确覆盖的 `repo_rules` 路径与删除都不再单列**（`authorize.repo_rule_paths`/`delete_paths` 接收调用方实参 `granted`：预览用草稿条目、归档用决定里的 commit 条目、stop/abandon 用本次提交授权；四个入口共用，避免"预览过滤、执行拦截"的分叉）。
-覆盖判定 `covers()`：路径按确认里登记的模式可证包含；`repo_rules`/`delete` 另按**内容摘要绑定**
-（`content_digests` 记录确认时各具体文件的内容摘要，守卫比对当前内容——确认后再改即失效，
-需按新内容重新 record；任一端读不到即按未覆盖处理，不静默放行——删除类的例外见下句）。消费点：归档守卫
+覆盖判定 `covers()`：路径按确认里登记的模式可证包含；**`repo_rules` 只按任务+路径集合覆盖**
+（R6 / D7：同一任务内再次编辑同一规则文件不因内容变化失效；不再写/核 `content_digests` 与
+`content_bound_patterns`，旧记录里的这两个字段只读忽略、不追溯失效；字面声明的规则路径即使
+已被本任务删除仍算覆盖——人确认的是这条路径，不是"一片存在的区域"）。`delete` 仍按
+**内容摘要绑定**（`content_digests` 记录确认时各具体文件的内容摘要，守卫比对当前内容——确认后
+再改即失效，需按新内容重新 record；任一端读不到即按未覆盖处理，不静默放行——删除类的例外见下句）。消费点：归档守卫
 （repo_rules/delete，缺确认分码 `WF_REPO_RULES_NOT_AUTHORIZED`/`WF_DELETE_NOT_AUTHORIZED`）、`review-launch`（export 经 `scope_digest`）、
 `delivery_set`（expand）。失败出口统一为"把人的确认写成文件经 authorize record 登记后重入"——
 写进其他决定文件（如 archive 的 finish.json）不生效：门禁只读 `authorization-*.json`。
@@ -829,6 +833,35 @@ K6 第①类（提交/推送）不经 authorize record——**提交授权唯一
 交付集合或提交授权；`preexisting_in_scope` 仍是交付候选（进 Check/审查）。提交口径按内容分两档：内容已变（含本任务修复）
 默认进 commits（文件粒度不可拆，人的原改动一并提交，授权里说明）；内容未变只作
 `preexisting_suggested_entry`，要接手须 `--include-preexisting` 或加入 commits，不自动生效。
+
+**提交一致性与归属事实（2026-12-11 R1/R2/R4）**：提交内容一致性用 **git 自己的内容身份**
+（`delivery_blob_ids`：`<mode>:<sha>`——`git hash-object` 的 blob 身份、与 `git add` 写入的是同一对象、
+过滤器已应用，**并带 git 文件模式** 100644/100755/120000：`chmod +x` 只改模式不改 blob，只比 blob 会让
+"Check 之后被改的权限"随提交落库），
+三处同口径——**预检之前**取一份（`cmd_archive` 在 `archive_precheck` 之前算，覆盖"预检 → 状态快照 → 提交"
+整段窗口）、`_commit_paths` 在**任何 `git add` 之前**重算比对（不一致即拒绝且**不动索引**：`git reset` 会把
+用户已暂存的部分改动恢复成 HEAD，实测丢暂存）、提交后按**提交树 blob** 兜底（最后几毫秒的并发改写报
+`WF_PERSISTENCE_FAILED` 带提交号，记录不进终态）。不用原始字节摘要：`.gitattributes` 的换行/clean 过滤会让
+工作树字节与 blob 天然不同，逐字节比对会把正确提交判成失败（实测）。
+提交失败（hook/签名/身份）时索引已被 `git add` 写过，必须按**提交前快照**逐路径恢复
+（`_index_snapshot`/`_restore_index`：有原条目的写回原 blob、原本不在索引的移出），恢复失败如实报
+`index_restore_detail`，不静默把用户的分块暂存换成整份内容。判据只有一处实现（`_require_expected_delivery`），
+不为归档主路径另写摘要算法。**不比对提交树的 blob**：`.gitattributes` 的 `text eol=crlf`/clean 过滤器会让
+blob 与工作树字节天然不同，逐字节比对会把正确提交判成"内容不符"；提交后的差异由**状态比对**回答
+（`_archive_state` → `WF_CHECK_STALE`，记录不进终态）——这是声明的边界，不伪造"提交前已原子拦住"。
+归档结果与草稿的 facts 另列**只读投影**（不落任务记录为判定字段）：`post_commit_edits`（提交之后同一路径
+又出现的差异：用 git 自己的 `status --porcelain`，过滤器感知，只报事实，不判持久化失败——持久化只按
+**实际提交的路径**判）、`delivery_evidence[]`（逐路径 `diff_digest`/`in_scope`/`preexisting`/`shared_path`/
+`other_task_pending`/`other_task_approved`/`unattributed_new`：人签"提交这些路径"时的归属输入，不新增门禁）、
+`shared_knowledge_index`（本任务提交的共享知识结构文件（`spec.SPEC_STRUCTURE_FILES`）同时被别的在途任务改过：
+索引是整文件提交，会带上对方已写但未提交的条目——只报事实，判不判由人看）、
+`evidence_unavailable`（**被 pass 判定覆盖**的报告后来不可核：只作保管事实）、`unverifiable_evidence_pending`
+（未判定/非 pass 轮、或**判定之后才导入**的不可核证据：仍阻断归档，草稿与预检必须先让人看见）。C3 的分档判据只有
+一处实现（`review.split_unverifiable`：该轮 verdict 为 pass **且** `covered_by_pass_decision`——它在该轮判定当时
+固定的证据集合（`frozen_evidence_for` 的 `slots`/`image`）里）。"判定之后才导入"的报告从没进过任何结论：它可读时
+其 blocking 进归档门禁，不可读时同样按未判定交回（否则删掉报告就能让已知缺陷消失）。旧记录没有可核对的证据集合时
+按"已判定"处理（那时引用了哪份报告无从还原，fail-closed 会卡死旧任务——声明边界）。判定入口"报告必须可读"一行未动。
+消费点：`archive --draft` 的 `facts.summary` 与 `wf-finish` 的五项判断；`status --short` 的 `repair_scope.evidence_unavailable`。
 
 ### 9.3 最终门禁算法
 
@@ -1166,7 +1199,7 @@ once 步骤的完成判据仍是当前期次的 completed 回执与本次 gate �
 | G14 依赖和异常退出 | 本文 §6 | `返工接续`；`异常归档边界`；`放弃改动处置`；`复盘触发（2026-12-10 收敛）` |
 | G15 本地知识与真实复用 | 本文 §8.3、§8.4、§8.5、§9.3 | `extracted 生命周期`；`spec 正向积累`；`spec 跨任务复用`；`知识删除与依赖解除`；`策展引用统计`；`spec 策展与哈希`；`无 MCP 全流程` |
 | G16 配置、升级与发行 | 本文 §8.1、§10.2、§10.4 | `升级三方判断`；`流程与配置`；`发行身份` |
-| G17 执行器、身份与引导 | 本文 §8.1、§8.2、§5.4 | `Python 执行器`；`本地命令引导`；`执行器配置可信`；`项目标识生命周期` |
+| G17 执行器、身份与引导 | 本文 §8.1、§8.2、§5.4 | `Python 执行器`；`本地命令引导`；`执行器配置可信` |
 | G18 预算与固定执行面 | 本文 §8.4、§11 | `spec 预算`；`固定流转程序化`；`判定物与原因码` |
 | G19 审查身份、人数及适配 | 本文 §9、§10.1 | `审查与正常完成（charter T4）`；`审查 CLI 身份确认`；`审查适配副本` |
 | G20 审查读取、外发、写权及锚点 | 本文 §9.1、§9.2 | `审查材料外发`；`审查读取范围`；`审查报告写权`；`审查回执锚定` |

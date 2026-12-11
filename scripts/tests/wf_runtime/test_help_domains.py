@@ -276,3 +276,34 @@ class HelpExampleUsableTest(unittest.TestCase):
                 except cli.CliError as exc:
                     problems.append(f"{name}.{key}: {exc.facts.get('reason')}")
         self.assertFalse(problems, f"help 示例被用法校验拒绝: {problems}")
+
+
+class DispositionDomainTest(unittest.TestCase):
+    """R5：`review-decide` 的处置取值域由 `review.disposition_choices()` 生成。
+
+    帮助与校验各写一份的旧病在这里锁住：列出的每个值都必须被校验接受，旧值不得再出现在
+    帮助的取值域里（只作兼容读取）。
+    """
+
+    def _domain(self):
+        text = cli.COMMAND_HELP["review-decide"]["inputs"]["--plan"][0]["decision"]
+        return text.split("（", 1)[0].split("|")
+
+    def test_help_matches_the_validator(self):
+        from wflib import review
+
+        listed = self._domain()
+        self.assertEqual(listed, review.disposition_choices())
+        proposers = {review.finding_key(1, "pi", "f1"): {"slot": "pi", "round": 1}}
+        for value in listed:
+            problems = review.dispositions_problems(
+                [{"finding_id": "f1", "decision": value, "reason": "r", "recheck_by": "pi"}],
+                proposers)
+            domain_problems = [item for item in problems
+                               if "decision must be" in str(item.get("reason"))]
+            self.assertEqual(domain_problems, [], value)
+
+    def test_legacy_values_are_not_in_the_help_domain(self):
+        listed = self._domain()
+        for stale in ("accepted", "amended"):
+            self.assertNotIn(stale, listed)

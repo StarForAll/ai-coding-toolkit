@@ -85,6 +85,8 @@ user-invoked: true
 9. **先在 `status=in-progress` 下用 `lint report` 只读核对一遍**（对象：报告文件与任务；
    旗标与示例见 `wf help lint`），按 `problems` 一次改全。草稿阶段的 `in-progress` 不是格式错误（lint 只在 `notes` 里提示
    “导入前须改 done”，`ok` 仍为 true）；`import`/`decide` 才要求 `status=done`。
+   **lint 绿 ≠ 判定绿**：`verdict=pass` 但有未覆盖轴时 lint 会给 `warnings`（"这份报告不能单独产生
+   pass"）；缺口由判定入口按 `gap_acceptance` 处置。lint 不核锚点/材料/人数，判定以 `review-decide` 为准。
 10. 结束时回显三项事实：`round`、`agent`（= 你的文件名 token）、实际输出路径。回显后停止，不宣称流程已推进、不标记修复已完成、不宣称已验证。
 
 ## 不做

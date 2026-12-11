@@ -131,7 +131,7 @@ normative: 本文件只定义文件布局、脚本接口、命令形态与发行
 | 锁对象 | `<项目根>/.wf-lock` | 锁原语 | 正常维护只创建不删除；uninstall 确认无活动维护标记/持锁进程后删除并记事实。内容固定 `wf-lock-v1\n`（机制稿 §4.1）。首次以**排他创建**（`O_CREAT\|O_EXCL`）新建并写标记；已存在时只有「普通文件、真实落点属于项目根、内容完整等于标记」三条同时满足才复用；空文件或部分标记一律 `WF_CAPABILITY_UNAVAILABLE` 交人核实，普通入口不认领、不覆写 |
 | 维护标记 | `.wf/.runtime/maintenance.json` | 维护入口（install/upgrade/repair/uninstall） | 唯一持有事实；成功后删除，中断保留 `maintenance_pending`；不写 generation/holder/checkpoint（机制稿 §4.5） |
 | 用户层全局配置 | `~/.wf/config.json` | 人（或人显式执行的确认动作） | `{schema_version: 1, python_executable?: 绝对路径}`；缺失=未设置（机制稿 §8.2） |
-| 解释器确认集合 | `~/.wf/interpreters.json` | 只由 `confirm-executor` 子命令写 | 独立于 `config.json`；按完整元组集合保存，多条并存互不覆盖（机制稿 §8.2） |
+| 解释器确认集合（已退役 2026-12-05） | ~~`~/.wf/interpreters.json`~~ | 无写者 | 本机确认记录已整套移除：`confirm-executor` 只核配置键与 `--version`，不写任何文件；日常解析每次探测版本（机制稿 §8.2） |
 | 审查暂存目录 | `<临时根>/wf-review/<project_key>/<task-id>/round-<N>/<slot>/` | reviewer 进程 | 项目树外；`project_key` 为项目根哈希；隔离键为任务/轮次/槽位（本文 §5.2）；署名由报告文件名 `review-<agent>.md` 承载；卸载清单不覆盖，只列残留位置 |
 
 临时根取 `tempfile.gettempdir()`，不读环境变量拼接；用项目根哈希（`paths.project_key`）而非项目路径分目录，避免把本机路径带进 reviewer 可见范围；不再读取 `project_id`。
@@ -640,7 +640,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 顺序固定（机制稿 §8.2）：项目配置键 → `~/.wf/config.json` 全局键 → 系统 `python3`，按「已设置」选唯一候选。
 
 - 全局键只接受绝对路径；项目键接受绝对路径或相对项目根且不以 `..` 越出项目根的路径；两者都不做变量展开、不接管道或 shell 片段；空串是非法配置，不回退。
-- 解析取候选存在/可执行/`path_identity`/`size`/`mtime_ns`，与 `~/.wf/interpreters.json` 的完整元组集合精确匹配（字段名以机制稿 §8.2 的确认集合定义为准，本文不复述语义）。
+- 解析只取候选存在/可执行与 `--version` 探测结果（本机确认记录已移除，2026-12-05：不再有 `~/.wf/interpreters.json` 的元组集合核对；机制稿 §8.2 为准）。
 - 未匹配或元组失配 → `WF_EXECUTOR_UNCONFIRMED`，出口提示人执行 `confirm-executor`。日常解析不自行探测版本（版本只用于展示与核对）。
 - 已设置的项目键失效不得向下回退到全局/系统；系统 `python3` 不存在且两级键未设置时，出口是人把已核实可用的绝对路径配置到已有全局键后重入（不新增第四档回退）。
 - `confirm-executor` 由引导解释器拉起，人在终端执行，启动候选取 `--version`、核 Python 3 与最低小版本（3.11），写入新元组；不写项目数据、不进项目锁、不覆盖其他 clone 的条目。模型不写、不代填。
@@ -915,7 +915,7 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 | G14 | `wflib/tasks.py::cmd_task_abandon`（首轮单任务）、`task-rework`/`task-replace`（第二轮） | `返工接续`、`异常归档边界`、`放弃改动处置` | F1/F2 |
 | G15 | `wflib/spec.py`、`wflib/curation.py`、`wflib/gates.py::final_gate` | `extracted 生命周期`、`spec 正向积累`、`spec 跨任务复用`、`知识删除与依赖解除`、`策展引用统计`、`读取留痕完整性`、`无 MCP 全流程` | F0/F1 |
 | G16 | `wflib/config.py`、`wflib/assets.py`、`docs/workflows/wf-cli/`（发行解析/入口）、`payload/install.py --upgrade` | `升级三方判断`、`流程与配置`、`发行身份` | F1/F2 |
-| G17 | `.wf/bin/wf.py` 引导段、`wflib/config.py`、`wflib/maintenance.py` | `Python 执行器`、`本地命令引导`、`执行器配置可信`、`执行器确认绑定`、`确认记录身份`、`项目标识生命周期` | F0/F1 |
+| G17 | `.wf/bin/wf.py` 引导段、`wflib/config.py`、`wflib/maintenance.py` | `Python 执行器`、`本地命令引导`、`执行器配置可信`（`项目标识生命周期` 已退役，2026-12-11） | F0/F1 |
 | G18 | `wflib/spec.py`（预算）、`wflib/codes.py`、`wflib/gates.py` | `spec 预算`、`固定流转程序化`、`判定物与原因码` | F1 |
 | G19 | `wflib/review.py`、`<skill 根>/wf-review`、`wf-review-action` | `审查与正常完成（charter T4）`、`审查 CLI 身份确认`、`审查适配副本` | F2 |
 | G20 | `wflib/review.py::import_report`、`_current_anchor` | `审查材料外发`、`审查读取范围`、`审查报告写权`、`审查回执锚定` | F2 |

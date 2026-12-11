@@ -299,30 +299,36 @@ def _agents_block(text):
     return text[start:end]
 
 
-def _agents_block_changed(root, relative="AGENTS.md"):
-    """托管块内容是否与 HEAD 不同（机制可证的唯一判据）。
+def _agents_block_state(root, relative="AGENTS.md"):
+    """托管块与 HEAD 的差异：`("changed"|"unchanged"|"unknown", reason)`（唯一判据）。
 
-    没有 HEAD / 文件未入库 / 读不到任一端时**保守判为变**（不知道就不降级）：
-    这些情形都无法证明"块外文字改动"，宁可提出复杂由人裁。
+    三态而不是布尔，"证据不可读"与"确实变了"是两件事（2026-12-11 复杂度提示降级）：
+    - 工作树读不到 / HEAD 不可用（还没有 HEAD、git 失败）→ `unknown`：既不能证明变了、
+      也不能证明没变，**不判"变"**（那会把环境/初始化问题变成复杂任务义务）；作提示交 AI 判。
+    - HEAD 里没有这个文件、而工作树里有托管块 → `changed`（块是新增的，属于契约面）。
+    - 两侧都读到 → 比块内容；两侧都无块（纯 wf 项目）判 `unchanged`，改块外文字不升复杂。
     """
     import subprocess
 
     try:
         with open(os.path.join(root, relative), "r", encoding="utf-8") as handle:
             current = _agents_block(handle.read())
-    except OSError:
-        return True
+    except OSError as exc:
+        return "unknown", f"工作树 {relative} 读不到：{exc}"
+    head_available = git(root, "rev-parse", "--verify", "HEAD")[0] == 0
+    if not head_available:
+        return "unknown", "仓库还没有 HEAD：无法与已提交内容比对托管块"
     try:
-        proc = subprocess.run(["git", "show", f"HEAD:{relative}"], cwd=str(root),
-                              capture_output=True, text=True, check=False)
-    except OSError:
-        return True
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "show", f"HEAD:{relative}"],
+                              cwd=str(root), capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return "unknown", f"读取 HEAD:{relative} 失败：{exc}"
     if proc.returncode != 0:
-        return True
-    # 两侧都无托管块（纯 wf 项目）＝"块外文字"本身可证：None==None 判未变，
-    # 改 AGENTS.md 的普通项目文字不再因本单列规则误升复杂（F1，2026-11-29 盲审）。
-    # 工作树无块而 HEAD 有块（块被删）由 None != 块内容 判变；文件读不到走 OSError 保守分支。
-    return _agents_block(proc.stdout) != current
+        # HEAD 里没有该文件：工作树里有托管块＝块是新增的（changed）；两侧都没有＝未变
+        return ("changed", f"HEAD 里的 {relative} 不存在，工作树新增了托管块") if current is not None \
+            else ("unchanged", f"{relative} 两侧都没有托管块")
+    return ("changed" if _agents_block(proc.stdout) != current else "unchanged", f"托管块与 HEAD 比对")
+
 
 
 def declared_contract_changes(declared):
@@ -360,32 +366,52 @@ def contract_surface_condition(root, touch_paths, declared=None):
                         "declared_type": type(declared).__name__}
     # AGENTS.md 单列，但**必须最后判**：早退会让"结果取决于 touch_paths 顺序"
     # （`AGENTS.md` 排在契约路径之前就把整条条件判成 false，六轮审查 b-5）。
+    # 路径形态提示同理**只收集、不早退**：同一个计划可能既有 `x.proto` 又有真正契约面，
+    # 早退会让"提示"盖掉后面更强的证据（2026-12-11 降级为 hint 时一并修正）。
     agents_hit = None
+    hint = None
     for touch in touch_paths or []:
         for pattern in CONTRACT_SURFACE:
             if _overlaps(pattern, touch):
                 return "true", {"fact": "contract-surface", "pattern": pattern, "touch": touch}
         if _overlaps("AGENTS.md", touch):
             agents_hit = touch
+        if hint is not None:
+            continue
         for pattern in CONTRACT_HINTS:
             # 2026-12-01（第十轮盲审 P1）：hint 目录条目为**根前缀形态**（api/**、public/**——
-            # 设计稿 §4.3 :229 原文），与宽 glob 触碰面（src/**）可证不相交、match_path 字面语义
+            # 设计稿 §4.3 原文），与宽 glob 触碰面（src/**）可证不相交、match_path 字面语义
             # 即正确；此前实现把目录条目写成任意深度（**/api/**、**/public/**），既造成宽 glob
             # 下的假阴性争议，也把无关子目录（任何叫 api/public 的目录）误提复杂（第二轮 P4 的
             # 过宽根因）。目录条目回归根前缀；文件名形态（openapi*/swagger/schema/proto）保留 **。
+            #
+            # 2026-12-11：命中只作 **hint**（此前是 unknown ⇒ 直接提出 complex）。文件名不区分
+            # "改注释"与"改调用方契约"，把它当复杂证据会让低风险文档性改动承担整套复杂手续；
+            # 判定交给 AI 看实际 diff，人在同一份批准决定里看到提示。
             if paths_mod.match_path(pattern, touch):
-                return "unknown", {"fact": "contract-surface-hint", "pattern": pattern, "touch": touch,
-                                   "note": ("目标项目契约路径需人确认是否属条件②；在 Plan 声明 "
-                                            "contract_changes 或按复杂推进")}
+                hint = {"fact": "contract-surface-hint", "pattern": pattern, "touch": touch,
+                        "note": ("路径形态提示：看实际 diff 判断是否改变调用方契约（改注释/内部字段"
+                                 "不算）；要按契约面推进就在 Plan 声明 contract_changes")}
+                break
     if agents_hit is not None:
-        if _agents_block_changed(root):
-            return "true", {"fact": "agents-managed-block", "touch": agents_hit}
+        state, reason = _agents_block_state(root)
+        if state == "changed":
+            return "true", {"fact": "agents-managed-block", "touch": agents_hit, "reason": reason}
+        if state == "unknown":
+            # 证据不可读（无 HEAD / 文件读不到）不等于"块变了"：作提示交 AI 判断，
+            # 不把环境/初始化问题变成复杂任务义务（2026-12-11 降级）。
+            return "hint", {"fact": "agents-block-unavailable", "touch": agents_hit,
+                            "reason": reason,
+                            "note": ("无法核对 AGENTS.md 托管块是否改动；要改托管块就在 Plan 声明 "
+                                     "contract_changes，否则按块外文字处理")}
         # 托管块此刻未变只说明"还没改"，不能证明计划只改块外文字——机制给事实，
         # 语义由方案/人给：计划确实要改托管块时在 Plan 声明 `contract_changes`（声明优先）。
         return "false", {"fact": "agents-outside-block", "touch": agents_hit,
                          "basis": "managed-block-unchanged-at-approval",
                          "note": ("托管块与 HEAD 一致：按块外文字处理；若本计划会改托管块"
                                   "（流程路由/指令注入），在 Plan 里声明 contract_changes 即按契约面判")}
+    if hint is not None:
+        return "hint", hint
     return "false", {"fact": "no-contract-surface"}
 
 
@@ -478,13 +504,23 @@ def governance_witnessed(actual_paths, root):
     return witnessed, {"unavailable": False}
 
 
-def declaration_violations(actual_paths, touch_paths, root):
-    """声明判定：每条实际落入治理面的路径须有可证包含的批准条目。"""
+def declaration_violations(actual_paths, touch_paths, root, fixed_duty=()):
+    """声明判定：每条实际落入治理面的路径须有可证包含的批准条目。
+
+    `fixed_duty`：**固定职责写入面**（本任务经知识通道实际写过的 `.wf/spec/**`、
+    `.wf/out-of-scope/**`，见 `_spec_update_paths`）。它们由 spec-update 自己的校验把关
+    （可写类别/边界/引用冲突/结构/三段同步），不需要在批准触碰面里预先声明——否则
+    "Plan 期把 `.wf/spec/**` 写进 touch_paths"会重新变成前置条件，知识沉淀又被卡住
+    （设计稿 §6.1「知识写入口径」、2026-12-11 R8）。所以它们不构成"未声明的治理面改动"。
+    """
     block, problems = parse_governance(root)
     if block is None:
         return [], {"unavailable": True, "problems": problems}
+    exempt = {str(item) for item in (fixed_duty or [])}
     violations = []
     for actual in actual_paths:
+        if str(actual) in exempt:
+            continue
         for governance_pattern in block["paths"]:
             if not paths_mod.match_path(governance_pattern, actual):
                 continue
@@ -963,6 +999,37 @@ def working_state(root, relative):
     return cause or "unknown"
 
 
+def _spec_update_paths(task):
+    """本任务**实际写过**的知识面路径（固定职责窄写入的归属面，唯一实现）。
+
+    来源是 `knowledge_activity`（`spec-update` 每次应用后追加的 old/new paths）。三段结构文件
+    （索引与两份 checklist）由同一步的同步写入产生、不逐条登记在 changes 里，因此只要该任务
+    有过知识变更就一并归它——它们是框架固定写入面，不是他人待处置的在途交付。
+
+    没有该记录（从未 spec-update 的旧任务）时返回空集：知识面路径仍按普通未提交路径归类，
+    不凭空认领（并行会话各自改不同规则时不会互相抢）。
+    """
+    written = set()
+    for entry in task.get("knowledge_activity") or []:
+        if not isinstance(entry, dict) or entry.get("operation") != "spec.update":
+            continue
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict):
+                continue
+            for key in ("old_paths", "new_paths"):
+                values = change.get(key) or []
+                if isinstance(values, str):
+                    values = [values]
+                written.update(str(item) for item in values if item)
+    if written:
+        from . import spec as spec_mod
+
+        # 三段结构文件由同一步的同步写入产生：只要该任务有过知识变更就一并归它。
+        # 清单只有一个来源（`spec.SPEC_STRUCTURE_FILES`），不在这里另抄一份。
+        written |= {f".wf/spec/{name}" for name in spec_mod.SPEC_STRUCTURE_FILES}
+    return written
+
+
 def classify_candidates(root, task, receipts=None):
     """返回 {a: [...], b: [...], c: [...], d: [...], e: [...], f: [...], facts...}。"""
     task_id = task.get("id")
@@ -1000,13 +1067,11 @@ def classify_candidates(root, task, receipts=None):
     # 九轮审查 b-3：已生效的 expand 单点确认把面外路径纳入本次范围——
     # 按指引"先授权再创建"的文件不能仍落进外来桶（c）。
     expand_patterns = _expand_authorization_patterns(root, task)
-    # spec-update 的三段同步是框架固定职责窄写入（机制稿 §8.4）：索引/两份 checklist
-    # 不在批准触碰面里也会被 spec.update 改写；有该动作时按本任务交付归类，不能落 c
-    # 外来桶（2026-11-30 盲审 1/5；2026-12-02 起 c 桶默认忽略，但归类仍要正确）。
-    _spec_sync = {".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
-                  ".wf/spec/quality-checklist.md"}
-    _has_spec_update = any(isinstance(action, dict) and action.get("operation") == "spec.update"
-                           for action in ((task.get("execution") or {}).get("actions") or []))
+    # spec-update 的写入是框架固定职责窄写入（机制稿 §8.4）：知识面路径 + 三段同步
+    # （索引/两份 checklist）不在批准触碰面里也会被 spec.update 改写。归属按**本任务实际
+    # 写过的路径**判（`knowledge_activity`），不能落 c 外来桶、也不能把别的任务的知识改动
+    # 算成自己的交付（2026-11-30 盲审 1/5；2026-12-11 固定职责授权）。
+    _spec_owned_paths = _spec_update_paths(task)
     expand_covered = {}
     if expand_patterns:
         from . import paths as _p
@@ -1076,7 +1141,7 @@ def classify_candidates(root, task, receipts=None):
             buckets["d"].append(path)
             continue
         _expand_ok = bool(expand_covered) and expand_covered["hit"](path)
-        _sync_owned = bool(_has_spec_update and path in _spec_sync)
+        _sync_owned = path in _spec_owned_paths
         _repo_rules_ok = False
         if path == ".gitignore":
             try:

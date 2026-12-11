@@ -61,7 +61,7 @@
       "tier": "blocked"
     },
     "WF_EXECUTOR_UNCONFIRMED": {
-      "exit": "人执行 confirm-executor 确认当前解释器，或按批准修复配置",
+      "exit": "人执行 confirm-executor 核对当前解释器；配置值本身失效（venv 移动/改名）时由人把 `.wf/project-config.json` 的 `python_executable` 改回可用路径——该文件的变更按基线通道（`baseline-apply`）提交，本任务批准触碰面没覆盖它就先开一个只碰该路径的小任务，或删掉该键回落全局键（`~/.wf/config.json`）",
       "prohibited_repairs": "不自动回退到低优先级执行器",
       "tier": "blocked"
     },

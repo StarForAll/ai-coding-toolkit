@@ -2410,7 +2410,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         # 出口按对象形态条件化（2026-11-27 人裁：§7 条件式全序列）：
         # d 只报命中批准触碰面的路径（"回 Plan 纳触碰面"是空操作）；`handoff.wip` 只由普通任务的
         # stop 与 rework 普通分支写入，所以持有方必然是普通任务、按 stop 的 choice 处置；
-        # 报告方若为实例步骤任务，`stop` 不可用，只能 `run pause`→`writer release`。
+        # 报告方若为实例步骤任务，`stop` 不可用，只能 `run pause`（写权记录不需要手工释放）。
         # 形态按"在途实例"判：异常终止实例的保留任务按 task 绑定，出口用普通任务支
         # （run pause/resume 对已终态实例必拒；第十四轮复审 F5）。
         run_record = None
@@ -2428,8 +2428,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               "run_id": task.get("run_id"),
                               "exits": ["先恢复/补齐实例记录（`wf repair`）后重试",
                                         "或由人确认旧写者已停止后按 §5.5 核对工作区与记录"]})
-        # 出口的可执行性由**会话绑定形态**决定（第二十四轮 F24-3）：run 绑定的会话只能用
-        # `run pause`→`writer release`；task 绑定的会话只能用 `stop`/`task-pause`。任务形态
+        # 出口的可执行性由**会话绑定形态**决定（第二十四轮 F24-3）：run 绑定的会话用
+        # `run pause`（写权记录不需要手工释放）；task 绑定的会话用 `stop`/`task-pause`。任务形态
         # （run_id / sequence_changes）只作关联事实，不能替代绑定事实。
         bound_kind = None
         try:
@@ -2536,8 +2536,12 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                   optional_missing=[".wf/spec/" + name for name in _optional],
                                   exits=["按发行模板补 .wf/spec/{index,pre-dev-checklist,quality-checklist}.md",
                                          "把这三个路径写进批准触碰面（回 Plan 改触碰面后重新批准）再重跑 Check"]))
+    # 固定职责的知识写入（本任务经 spec-update 实际写过的 `.wf/spec/**` 等）不需要在批准
+    # 触碰面里预先声明：那条前置会重新卡住知识沉淀（设计稿 §6.1、R8）。它们仍受知识通道
+    # 自己的校验与 Check 的规则版本锚点约束。
     governance_violations, governance_state = scope.declaration_violations(
-        buckets["e"], classified["touch_paths"], ctx.root
+        buckets["e"], classified["touch_paths"], ctx.root,
+        fixed_duty=scope._spec_update_paths(task),
     )
     if governance_state.get("unavailable"):
         raise CheckError(

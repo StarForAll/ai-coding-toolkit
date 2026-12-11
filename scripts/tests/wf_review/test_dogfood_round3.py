@@ -25,8 +25,9 @@ sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 from wflib import authorize, cli, fingerprint  # noqa: E402
 
 
-class ContentBoundPatternsMergeTest(unittest.TestCase):
-    """a-1：合并段并入 content_bound_patterns——追加确认的绑定模式不再丢。"""
+class RepoRulesMergeTest(unittest.TestCase):
+    """a-1 修订（R6）：`repo_rules` 改为任务级路径授权——追加确认按路径并集合并，
+    不再写内容绑定字段；已声明 glob 覆盖的新匹配文件同样按路径集合覆盖。"""
 
     def _repo(self, tmp, files):
         for name, text in files.items():
@@ -34,7 +35,7 @@ class ContentBoundPatternsMergeTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
 
-    def test_second_record_merges_bound_patterns(self):
+    def test_second_record_merges_paths_without_content_binding(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._repo(tmp, {".gitignore": "a\n", "requirements-dev.txt": "x\n"})
             authorize.record_authorization(
@@ -44,20 +45,20 @@ class ContentBoundPatternsMergeTest(unittest.TestCase):
                 tmp, "repo_rules",
                 {"choice": "repo_rules", "paths": ["requirements-*.txt"], "quote": "人确认"},
                 root=tmp)
-            # 回退注入点：旧实现不合并 patterns，追加确认的绑定模式丢失
             stored = authorize.require(tmp, "repo_rules")
-            self.assertEqual(stored.get("content_bound_patterns"),
-                             sorted({".gitignore", "requirements-*.txt"}))
-            # 组合场景：新增匹配文件按"确认后才出现"判未覆盖，须重新 record
+            self.assertEqual(sorted(stored.get("paths") or []),
+                             [".gitignore", "requirements-*.txt"])
+            self.assertNotIn("content_bound_patterns", stored)
+            self.assertNotIn("content_digests", stored)
+            # 声明过的 glob 覆盖新出现的匹配文件（不再要求重签）
             self._repo(tmp, {"requirements-prod.txt": "y\n"})
             covered, uncovered = authorize.covers(
                 tmp, "repo_rules", ["requirements-prod.txt"], root=tmp)
-            self.assertFalse(covered)
-            self.assertEqual(uncovered, ["requirements-prod.txt"])
-            # 既有未变文件仍覆盖
+            self.assertTrue(covered, uncovered)
+            # 既有文件同样覆盖
             covered, uncovered = authorize.covers(
                 tmp, "repo_rules", ["requirements-dev.txt"], root=tmp)
-            self.assertTrue(covered)
+            self.assertTrue(covered, uncovered)
 
 
 class CoversThreeStateTest(unittest.TestCase):
@@ -87,16 +88,16 @@ class CoversThreeStateTest(unittest.TestCase):
             self.assertTrue(covered)
 
     def test_record_side_uses_file_digest_state(self):
-        # 记录侧统一三态归因：内容留档段不再内联 except OSError
+        """记录侧统一三态归因（R6 后只剩 `delete` 绑内容，源断言不变）。"""
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/authorize.py").read_text(encoding="utf-8")
         self.assertIn("file_digest_state(hit)", source)
         self.assertNotIn("except OSError:\n                    digests[rel] = None", source)
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "a.txt").write_text("A\n", encoding="utf-8")
             authorize.record_authorization(
-                tmp, "repo_rules", {"choice": "repo_rules", "paths": ["a.txt"], "quote": "人确认"},
+                tmp, "delete", {"choice": "delete", "paths": ["a.txt"], "quote": "人确认"},
                 root=tmp)
-            stored = authorize.require(tmp, "repo_rules")
+            stored = authorize.require(tmp, "delete")
             self.assertTrue((stored.get("content_digests") or {}).get("a.txt", "").startswith("sha256:"))
 
 

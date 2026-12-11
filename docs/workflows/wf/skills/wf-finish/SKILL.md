@@ -7,11 +7,11 @@ user-invoked: true
 
 # wf-finish
 
-> **判断指引**：收工四项判断（影响面 / 规模 / 缺口 / 未核实）见下节「收工前要自己判的四件事」；关闭证据见 `wf-repair-loop`。
+> **判断指引**：收工五项判断（影响面 / 规模 / 缺口 / 未核实 / 归属）见下节「收工前要自己判的五件事」；关闭证据见 `wf-repair-loop`。
 
 仅由人调用。它是正常收工的人调用入口（落到 CLI 的 `archive`）；机制只核决定形状、不核调用者，**AI 不发起正常归档**是纪律。
 
-## 收工前要自己判的四件事
+## 收工前要自己判的五件事
 
 - **影响面**：缺口影响谁、什么后果、能否回退；建议（补计划 / 接受 / 异常归档）。
   **`required` 验收项不得以"接受风险"结案**——只能按下面"收窄"或异常归档。人的挑战：「这个缺口影响谁？接受之后出问题谁负责？」
@@ -23,16 +23,24 @@ user-invoked: true
 - **未核实项**：哪些本机验不了、影响多大、能否收窄。收窄必须同时给**四项依据**：被收窄/去除的验收项 id、
   不可验证的客观原因、影响与被放弃的保障、补偿措施——缺一不予接受；`required` 只能收窄或异常归档。
   收窄依据经 `verify resolve` 落档，人工核验证据走它的核验入口（取值与旗标见 `wf help verify`；`--by human:<来源>` 与 `--quote` 必须由人给出）；
+  **报告保管与"未核实项"不是一回事**：已判定通过那轮的报告后来丢失/损坏只作事实（`evidence_unavailable`），
+  不找人签放行；**还没判定**（或判定非 pass）的轮次报告不可核时，草稿的 `unverifiable_evidence_pending`
+  会点名——那要先找回原字节/重新判定，或由人按 `wf-review-accept-unknown` 放行，归档才会通过。
   **`verify resolve` 只落档、不改变当前 Check**——实质收窄是规划变化，须按 `task-replan` 改 PRD 验收口径、
   重新批准并重检；失败项先修复后重检，不能以收窄结案。
   **手工验证与直接验收默认都不是收窄**：它们要的是人给的验收结论，且该结论必须绑定"人当时看到的交付内容"（批准规划显式声明 `observation_allowed: true` 的项可由 AI 观察证据，见 `wf-continue`；未声明仍只接受人签）
   （入口按 `content_digest` 核这个绑定）——缺它该项按未运行/待定处理，不能当成通过。决定文件的字段形状见
   `wf help task-check`。
+- **归属**：逐条列出的提交路径是哪来的——**我改的 / 不确定 / 别人的**。输入是草稿
+  `facts.delivery_evidence`（每条给 `diff_digest`、`preexisting`、`shared_path`、
+  `other_task_pending`）与 `facts.summary` 的「逐路径归属」行；**它是输入，不是判决**。
+  "不确定"交人；"别人的"走排除或让对方先处置（`shared_path` 只作事实，机制不加单写者锁）。
+  人的挑战：「这条路径是谁的？你凭什么把它算进这次交付？」
 
 ## 步骤
 
 0. **先读修复态，不要试归档探路**：
-   **命令与对象**：`status --short` 的短视图（四条件 + exits + 确定阻断）与 `gate` 的归档前到期项；
+   **命令与对象**：`status --short` 的短视图（三条件 + exits + 确定阻断）与 `gate` 的归档前到期项；
    旗标拼写、取值与示例见 `wf help status` / `wf help gate`。
    `repair_scope` 的读法见 `wf-repair-loop`；`unverifiable` 未放行时按 `wf-review-accept-unknown`
    找人裁（先呈现事实、再由人写 quote）。不要用 `archive` 试探（完整理由见 `wf-repair-loop`「不要试归档探路」）；

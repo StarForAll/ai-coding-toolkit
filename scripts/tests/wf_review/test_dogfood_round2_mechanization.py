@@ -322,8 +322,9 @@ class ArchiveVendorDirtyFactsTest(unittest.TestCase):
                          f"cmd_archive 引用未定义名字: {sorted(free)}")
 
 
-class RepoRulesContentBindingTest(unittest.TestCase):
-    """六轮审查 a-2：repo_rules/delete 确认按内容摘要绑定——同一路径确认后再改，旧确认失效。"""
+class RepoRulesPathAuthorizationTest(unittest.TestCase):
+    """R6（2026-12-11 / 人裁 D7）：`repo_rules` 是**任务级路径授权**——同一任务内再次编辑同一
+    规则文件不因内容变化失效；`delete` 的内容绑定不变（见 `DeleteAuthorizationFlowTest`）。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -353,15 +354,19 @@ class RepoRulesContentBindingTest(unittest.TestCase):
                                               root=str(self.root))
         self.assertTrue(covered, uncovered)
 
-    def test_changed_content_not_covered(self):
+    def test_same_task_edit_keeps_coverage(self):
+        """AC7：同一任务内改同一规则文件不再要求重签（内容不参与判据）。"""
         self._record()
         (self.root / ".gitignore").write_text("*.log\n*.tmp\n", encoding="utf-8")  # 确认后再改
         from wflib import authorize
 
         covered, uncovered = authorize.covers(str(self.task_dir), "repo_rules", [".gitignore"],
                                               root=str(self.root))
-        self.assertFalse(covered)
-        self.assertEqual(uncovered, [".gitignore"])
+        self.assertTrue(covered, uncovered)
+        # 也不再把内容摘要/绑定模式写进新记录（旧记录里的字段只读忽略）
+        stored = authorize.require(str(self.task_dir), "repo_rules") or {}
+        self.assertNotIn("content_digests", stored)
+        self.assertNotIn("content_bound_patterns", stored)
 
 
 class TouchRefLocationBindingTest(unittest.TestCase):
@@ -753,8 +758,8 @@ class RecordLogCapTest(unittest.TestCase):
         self.assertEqual(payload["record_log_truncated"], 5)
         self.assertEqual([e["quote"] for e in payload["record_log"][:1]], ["q5"])   # 最早的被折叠
 
-    def test_legacy_content_digests_start_on_new_record(self):
-        """十四轮 P1：legacy 无 content_digests 时新确认照档——确认后改内容即失效。"""
+    def test_legacy_content_digests_are_read_only(self):
+        """R6：旧记录里的 `content_digests` 只读忽略——同路径内容变化不追溯失效。"""
         import json as _json
 
         from wflib import authorize
@@ -762,18 +767,14 @@ class RecordLogCapTest(unittest.TestCase):
         td = str(self.root / ".wf" / "tasks" / "t-cap")
         (self.root / "r.toml").write_text("a\n", encoding="utf-8")
         _json.dump({"action": "repo_rules", "choice": "repo_rules", "by": "human:old",
-                    "at": "2026-11-01T00:00:00Z", "source": "user-declared", "quote": "旧式"},
+                    "at": "2026-11-01T00:00:00Z", "source": "user-declared", "quote": "旧式",
+                    "paths": ["r.toml"], "content_digests": {"r.toml": "sha256:" + "b" * 64}},
                    open(f"{td}/authorization-repo_rules.json", "w", encoding="utf-8"))
-        authorize.record_authorization(td, "repo_rules",
-                                      {"choice": "repo_rules", "paths": ["r.toml"], "quote": "新确认",
-                                       "by": "human:t", "at": "2026-11-22T00:00:00Z",
-                                       "source": "user-declared"}, root=str(self.root))
-        covered, _u = authorize.covers(td, "repo_rules", ["r.toml"], root=str(self.root))
-        self.assertTrue(covered)
+        covered, uncovered = authorize.covers(td, "repo_rules", ["r.toml"], root=str(self.root))
+        self.assertTrue(covered, uncovered)
         (self.root / "r.toml").write_text("changed\n", encoding="utf-8")
-        covered2, uncovered = authorize.covers(td, "repo_rules", ["r.toml"], root=str(self.root))
-        self.assertFalse(covered2)
-        self.assertEqual(uncovered, ["r.toml"])
+        covered2, uncovered2 = authorize.covers(td, "repo_rules", ["r.toml"], root=str(self.root))
+        self.assertTrue(covered2, uncovered2)
 
 
 class LegacyMixedCoverageTest(unittest.TestCase):
@@ -795,7 +796,7 @@ class LegacyMixedCoverageTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_append_keeps_legacy_path_level_semantics(self):
+    def test_append_keeps_path_level_semantics(self):
         from wflib import authorize
 
         td = str(self.root / ".wf" / "tasks" / "t1")
@@ -806,12 +807,17 @@ class LegacyMixedCoverageTest(unittest.TestCase):
                                       root=str(self.root))
         covered, uncovered = authorize.covers(td, "repo_rules", [".gitignore", "pyproject.toml"],
                                              root=str(self.root))
-        self.assertTrue(covered, uncovered)          # legacy 路径 + 新绑定并存
+        self.assertTrue(covered, uncovered)          # legacy 路径 + 新记录都是路径级
         (self.root / "pyproject.toml").write_text("changed\n", encoding="utf-8")
         covered2, uncovered2 = authorize.covers(td, "repo_rules", [".gitignore", "pyproject.toml"],
                                                 root=str(self.root))
-        self.assertFalse(covered2)                    # 新确认的路径改内容即失效
-        self.assertEqual(uncovered2, ["pyproject.toml"])  # legacy 路径不受影响
+        self.assertTrue(covered2, uncovered2)         # 内容变化不再使 repo_rules 失效
+        # 未声明的路径仍要重新 record（路径集合变化）
+        (self.root / "new-rule.toml").write_text("x\n", encoding="utf-8")
+        covered3, uncovered3 = authorize.covers(td, "repo_rules", ["new-rule.toml"],
+                                                root=str(self.root))
+        self.assertFalse(covered3)
+        self.assertEqual(uncovered3, ["new-rule.toml"])
 
 
 class ShowProjectionTest(unittest.TestCase):
@@ -987,7 +993,8 @@ class ContentBoundPatternsTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_new_file_matching_bound_pattern_needs_rerecord(self):
+    def test_declared_glob_covers_new_matching_file(self):
+        """R6：repo_rules 按声明路径集合覆盖——匹配已声明 glob 的新文件不再要求重签。"""
         from wflib import authorize
 
         td = str(self.root / ".wf" / "tasks" / "t-cb")
@@ -999,8 +1006,7 @@ class ContentBoundPatternsTest(unittest.TestCase):
         (self.root / "requirements-prod.txt").write_text("y\n", encoding="utf-8")
         covered, uncovered = authorize.covers(td, "repo_rules", ["requirements-prod.txt"],
                                               root=str(self.root))
-        self.assertFalse(covered)
-        self.assertEqual(uncovered, ["requirements-prod.txt"])
+        self.assertTrue(covered, uncovered)
 
     def test_repo_rules_deleted_rule_file_still_passes(self):
         from wflib import authorize
