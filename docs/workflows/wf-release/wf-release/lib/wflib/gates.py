@@ -53,7 +53,6 @@ CONTROL_OPERATIONS = (
     "run.pause",
     "run.resume",
     "run.finish",
-    "definition.prepare",
     "run.advance",
     "run.terminate",
     "task.archive",
@@ -89,7 +88,6 @@ CONTROL_STEP_COMMANDS = {
     "run.pause": "run",
     "run.resume": "run",
     "run.finish": "run",
-    "definition.prepare": "definition",
     "run.advance": "run",
     "run.terminate": "run",
     "task.archive": "archive",
@@ -195,11 +193,6 @@ def debug_pending_tolerant(task, threshold_getter):
             detail += " (" + str(facts.get("key") or facts.get("reason") or facts)[:120] + ")"
         return {"pending": [], "merged": {}, "threshold": None, "unavailable": detail}
     return dict(debug_pending(task, value), threshold=value, unavailable=None)
-
-
-def debug_repeat_triggers(task):
-    """调试复盘不再自动触发；保留函数形状给旧调用面，返回空集合。"""
-    return []
 
 
 def required_step_specs():

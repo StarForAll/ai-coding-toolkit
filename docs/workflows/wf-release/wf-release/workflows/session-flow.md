@@ -32,7 +32,7 @@
    兼容旧会话时读取；带显式 `--task` 的命令不依赖它。**请求信封的身份语义已退役**：
    `--envelope <file>` 与 stdin 只承载 `inputs`（决定内联等），不携带 provider/identity；
    `WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED` 不再阻断显式对象路径。
-2. **不代人作答、不代跑终端确认与令牌**；人的决定只经命令契约声明的人类输入通道承载
+2. **不代人作答、不代跑终端确认与维护预览指纹**；人的决定只经命令契约声明的人类输入通道承载
    （`--decision`/`--plan`/`--disposition` 与 judgments、authorize、accept-unknown 等 `--file` 类输入；
    形状以 `wf help <命令>` 的 `inputs` 为准）。
 3. **入口输出的 `tier` / `code` / `facts` / `next` 是唯一判定源**；不自行改写状态或补写门禁结论。

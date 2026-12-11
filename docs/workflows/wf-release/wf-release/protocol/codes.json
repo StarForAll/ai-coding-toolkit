@@ -114,7 +114,7 @@
     },
     "WF_PREVIEW_STALE": {
       "exit": "重新预览并确认",
-      "prohibited_repairs": "不扩大旧许可；不复用旧令牌",
+      "prohibited_repairs": "不扩大旧许可；不复用旧预览指纹",
       "tier": "blocked"
     },
     "WF_RECORD_INVALID": {

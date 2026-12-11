@@ -1,6 +1,6 @@
 # 实例流程（instance-flow）
 
-> 用户工作流定义、准备通道与实例编排。`definition prepare` 与 `run *` 均为当前发行已交付能力，
+> 用户工作流定义、定义校验与实例编排。`definition validate` 与 `run *` 均为当前发行已交付能力，
 > 子命令均已实现；升级/导出入口属维护面（系统级 `wf upgrade`，说明见 maintenance-flow），启动与推进的日常子命令用项目脚本 `.wf/bin/wf.py` 运行，不依赖系统命令。
 
 ## 定义文件（入口）
@@ -8,19 +8,12 @@
 - 格式：唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 `json` 块；以 `.wf/templates/user-workflow.md` 为骨架。
 - 字段闭集、引用来源/顺序、产物路径、可略条件等结构问题：由 `definition validate` 的 `problems[].stage` 逐项给出；不要另写一份 schema。
 - `purpose`/`applicability`/`completion` 是否真的覆盖目标、某个 `skip.condition` 该不该认可，由 AI 判断；机制只核结构。
-
-## required 步骤
-
-### control.definition.prepare [record · repeatable]
-
-- 时点：准备定义动作结束
-- enforcement: `wflib/runs.py::prepare`
-- 动作：直接起草 `.wf/user-workflows/<workflow-id>.md`，用 `definition prepare --id <id>` 记录定义引用、静态校验结果与进度。准备**不再需要范围授权**；准备记录是**每个定义的最新快照**，只作审计/接续，不是锁或权限——并发 prepare 可能覆盖审计信息，但同一定义仍可创建多个独立实例，不需要为此复制定义 id。定稿后 `prepare --end` 只写结束时间收口记录，或直接 `run create`（准备记录不是创建前置）。
-- 出口：静校失败 → `WF_DEFINITION_INVALID`；无记录的 `--end` → `WF_ACTION_INCOMPLETE`。旧准备记录（含 `authorization`/`wip`）只读兼容，不迁移、不阻断。
-  **准备会话丢失**（终端关闭/宿主会话不可续）时，直接在新会话重入 `definition prepare`——
-  准备通道不持写权（2026-12-05 会话写权退役），记录按定义 id 落盘、重入即接续；准备记录与草稿保留。
-  同一定义可被多个会话准备/创建独立实例，记录只保留最新快照，不是锁；不需要复制定义 id。旧记录损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
+- 校验：起草后跑 `definition validate --id <id>`（**只读**，重入即重算）。它不写任何记录（准备记录 2026-12-11 退役），
+  失败 → `WF_DEFINITION_INVALID`；通过后直接 `run create`（无"准备"步骤，也无创建前置记录）。
+  旧 `.wf/preparations/` 目录只读忽略：不写、不迁移、不参与任何门禁。定义文件损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
   不要手改 `.wf/writer.json`（它只承载维护互斥与回执）。
+
+## 控制步骤（scope=control，不进 gate）
 
 ### control.run.advance [record · repeatable]
 
@@ -106,7 +99,7 @@
 
 ## 运行子命令（create / pause / resume / finish）
 
-- `run create`：人的创建授权（`--authorization`）→ 固定快照、输入与已表态步骤的适用性（`definition prepare` 可选，只用于记录/审计）；可略步骤省略即 deferred，首次推进时由 `skip.decision_point` 决定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
+- `run create`：人的创建授权（`--authorization`）→ 固定快照、输入与已表态步骤的适用性（无准备记录；定义校验 `definition validate` 只读）；可略步骤省略即 deferred，首次推进时由 `skip.decision_point` 决定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
 - `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。恢复实例用 `run resume`，恢复当前任务是另一个决定（`task-resume`）。
 - `run resume`：只清实例 `paused` 并记录依据；不恢复任务、不动游标。实例异常收场走 `run terminate`。
 - `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；记录组提交授权（`--decision` 的 commit 决定，可一条多路径）覆盖实例记录、定义快照与已落盘的声明产物时提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；无授权停在 `persist_pending`（记录组未提交，可补授权重入）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。

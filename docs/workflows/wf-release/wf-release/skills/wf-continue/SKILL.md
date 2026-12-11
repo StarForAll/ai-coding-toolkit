@@ -90,6 +90,9 @@ disable-model-invocation: false
 
 ## 实施期要自己判的几件事（这些不是机制结论）
 
+- **进展写哪里**：执行期的进展与偏差写任务记录（`judgments add` / progress），或只勾选 `implement.md`
+  的复选框；**改计划正文**等于改批准快照（`plan_version`），要按规划变化处理（`task-replan` / 机械修订），
+  不能拿"更新计划"代替记录进展。
 - **交付面**：逐路径判"这是我改的 / 不确定 / 别人的"。框架给信号（开工快照、提交 trailer、他人 WIP 声明、
   `archive --draft` 的 `delivery_evidence`：逐路径 `diff_digest`/`preexisting`/`shared_path`/`other_task_pending`），
   **信号是输入不是判决**（`delivery_evidence` 同样是输入，不是判决）；"不确定"必须给理由。多算＝把别人的活提交了；

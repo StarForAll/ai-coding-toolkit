@@ -207,6 +207,23 @@ PARITY_PREVIEW = {"operation": "token-parity-check", "target_root": "<parity>",
                   "selected_paths": ["a", "b"], "intended_after": "unchanged"}
 
 
+def preview_confirmation(preview_digest=None):
+    """`--preview-digest <8位>` 或终端输入二选一（2026-12-11，R10）。
+
+    两者都必须等于**本次预览指纹**：绑定"所批即所应用"。非交互且未给旗标时返回 None，
+    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。
+    与另外两份自含脚本的同名助手逐字一致（副本是单文件自含契约，不合并）。
+    """
+    supplied = str(preview_digest or "").strip()
+    if supplied:
+        return supplied
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    sys.stdout.write("请输入预览指纹确认：")
+    sys.stdout.flush()
+    return sys.stdin.readline().strip()
+
+
 def token_parity_check(nonce=None):
     token = PreviewToken()
     issued = token.issue(PARITY_PREVIEW, nonce=nonce)
@@ -438,7 +455,7 @@ def dispose_preview(root, plan_path):
     }, None
 
 
-def dispose_flow(root, plan_path, apply_now, nonce, json_mode):
+def dispose_flow(root, plan_path, apply_now, nonce, json_mode, preview_digest=None):
     preview, error = dispose_preview(root, plan_path)
     if error is not None:
         return error
@@ -458,16 +475,14 @@ def dispose_flow(root, plan_path, apply_now, nonce, json_mode):
     sys.stdout.write("\n".join(lines) + "\n")
     sys.stdout.flush()
     if not apply_now:
-        sys.stdout.write("确认后在同一个终端加 --apply 重跑并输入预览指纹。\n")
+        sys.stdout.write("确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
         sys.stdout.flush()
         return ok("", {"preview": base, "token_digest": token.digest()}, json_mode)
-    if not sys.stdin.isatty():
+    supplied = preview_confirmation(preview_digest)
+    if supplied is None:
         return blocker("WF_SEMANTIC_DECISION",
-                       "确认动作须由人在终端执行（当前 stdin 不是 TTY）",
-                       {"reason": "non-tty stdin", "preview_digest": token.digest()}, json_mode)
-    sys.stdout.write("请输入预览指纹确认：")
-    sys.stdout.flush()
-    supplied = sys.stdin.readline().strip() if sys.stdin else ""
+                       "确认动作须由人给出：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",
+                       {"reason": "no confirmation supplied", "preview_digest": token.digest()}, json_mode)
     if not token.confirm(supplied):
         return blocker("WF_PREVIEW_STALE", "预览指纹不匹配或预览已失效（需在同一进程重新预览）", {}, json_mode)
     try:
@@ -515,7 +530,7 @@ def _inside_root(root, relative):
            for prefix in RECORD_SUFFIXES):
         allowed = True
     if not allowed:
-        return None, "只接受任务/实例/绑定/准备记录（task.json、session-bindings/*.json、workflow-runs/*.json、preparations/*.json）"
+        return None, "只接受任务/实例/绑定/旧准备记录（task.json、session-bindings/*.json、workflow-runs/*.json、preparations/*.json；preparations 为 legacy）"
     absolute = os.path.realpath(os.path.join(root, *norm.split("/")))
     root_real = os.path.realpath(root)
     if absolute != root_real and not absolute.startswith(root_real + os.sep):
@@ -606,7 +621,8 @@ def restore_apply(root, preview):
               {"path": relative, "backup": backup, "ledger": problem}, False)
 
 
-def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_fn):
+def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_fn,
+                       preview_digest=None):
     base = {key: value for key, value in preview.items() if not key.startswith("__")}
     token = PreviewToken()
     issued = token.issue(base, nonce=nonce)
@@ -620,11 +636,13 @@ def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_
     sys.stdout.write("\n".join(lines) + "\n")
     sys.stdout.flush()
     if not apply_now:
-        sys.stdout.write("确认后在同一个终端加 --apply 重跑并输入预览指纹。\n")
+        sys.stdout.write("确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
         return ok("", {"preview": preview, "token_digest": token.digest()}, json_mode)
-    sys.stdout.write("请输入预览指纹确认：")
-    sys.stdout.flush()
-    supplied = sys.stdin.readline().strip() if sys.stdin else ""
+    supplied = preview_confirmation(preview_digest)
+    if supplied is None:
+        return blocker("WF_PREVIEW_STALE",
+                       "未给预览确认：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",
+                       {"preview_digest": token.digest()}, json_mode)
     if not token.confirm(supplied):
         return blocker("WF_PREVIEW_STALE", "预览指纹不匹配或预览已失效（需在同一进程重新预览）", {}, json_mode)
     try:
@@ -646,6 +664,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="wf 受控修复（独立单文件入口；缺省取当前目录为项目根）")
     parser.add_argument("--project", required=False,
                         help="项目根绝对路径（可选）；缺省取 WF_PROJECT_ROOT，再缺省取当前目录")
+    parser.add_argument("--preview-digest", default=None,
+                        help="预览回显的指纹（8 位十六进制）：与终端输入二选一，绑定本次预览")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--nonce", default=None, help="仅测试形态：注入固定预览指纹")
     parser.add_argument("--dispose", default=None, help="维护组处置计划（预览 → 短指纹 → 回写）")
@@ -666,7 +686,8 @@ def main(argv=None):
         return blocker("WF_CAPABILITY_UNAVAILABLE", "目标不是 wf 项目（缺 .wf/）", {"target": root}, args.json)
 
     if args.dispose:
-        return dispose_flow(root, args.dispose, args.apply, args.nonce, args.json)
+        return dispose_flow(root, args.dispose, args.apply, args.nonce, args.json,
+                            preview_digest=getattr(args, "preview_digest", None))
 
     if args.restore:
         if not args.source:
@@ -676,7 +697,8 @@ def main(argv=None):
             return error
         preview["__fresh__"] = lambda: restore_preview(root, args.restore, args.source)[0]
         return _repair_token_flow(root, preview, args.apply, args.nonce, args.json,
-                                  "记录恢复", restore_apply)
+                                  "记录恢复", restore_apply,
+                                  preview_digest=getattr(args, "preview_digest", None))
 
     preview = build_preview(root, "repair")
     token = PreviewToken()
@@ -696,12 +718,14 @@ def main(argv=None):
     sys.stdout.write("\n".join(lines) + "\n")
     sys.stdout.flush()
     if not args.apply:
-        sys.stdout.write("确认旧写者已停止后，在同一终端加 --apply 重跑并输入预览指纹。\n")
+        sys.stdout.write("确认旧写者已停止后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
         sys.stdout.flush()
         return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
-    sys.stdout.write("请输入预览指纹确认：")
-    sys.stdout.flush()
-    supplied = sys.stdin.readline().strip() if sys.stdin else ""
+    supplied = preview_confirmation(getattr(args, "preview_digest", None))
+    if supplied is None:
+        return blocker("WF_PREVIEW_STALE",
+                       "未给预览确认：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",
+                       {"preview_digest": token.digest()}, args.json)
     if not token.confirm(supplied):
         return blocker("WF_PREVIEW_STALE", "预览指纹不匹配或预览已失效（需在同一进程重新预览）", {}, args.json)
     try:

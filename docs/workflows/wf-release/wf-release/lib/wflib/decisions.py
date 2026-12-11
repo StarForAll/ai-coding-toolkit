@@ -40,9 +40,6 @@ DOMAINS = {
     "acceptance_conclusion": ("passed", "failed", "pending"),
     # 外来未提交改动的排除（人确认"不属于本任务、保持原样"；路径 + 记录时内容摘要绑定）
     "workspace_exclusion": ("排除外来改动", "exclude-foreign"),
-    # 工作流定义准备范围授权（`definition prepare --authorization`）：人授予"可写这些定义路径"的
-    # 准备权限；内容本身仍由创建实例时的定义摘要单独确认（设计稿 §5.7）
-    "prepare_definition": ("准备定义", "prepare-definition"),
     # 实例创建授权（`run create --authorization`）：人确认"用这个定义版本/输入/步骤适用性创建实例"；
     # 决定里的 `object_digest` 是创建输入的规范摘要（`runs.creation_digest`）
     "create_instance": ("创建实例", "create-instance"),
@@ -52,6 +49,10 @@ DOMAINS = {
     # `done` = 该项已做；`waived` = 经人/审查认定本次不适用（理由写在 reason）
     "action_result": ("done", "完成", "waived", "不适用"),
 }
+
+
+# 2026-12-11（R14）：`prepare_definition` 域随准备记录退役。旧记录可能仍带该 domain，
+# 但没有任何入口再按它取域（准备不再需要范围授权）；按零消费者删除，不做兼容别名。
 
 
 class UnknownDomain(Exception):
@@ -81,7 +82,6 @@ ALIAS_GROUPS = {
     "external_checked": {"核对无影响": "已核对无影响", "checked": "已核对无影响",
                          "no-impact": "已核对无影响"},
     "workspace_exclusion": {"exclude-foreign": "排除外来改动"},
-    "prepare_definition": {"prepare-definition": "准备定义"},
     "create_instance": {"create-instance": "创建实例"},
     "action_result": {"完成": "done", "不适用": "waived"},
 }

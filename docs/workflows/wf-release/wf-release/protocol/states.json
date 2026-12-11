@@ -320,7 +320,7 @@
     }
   ],
   "next_by_position": {
-    "session": "还没有可推进的对象：`wf ready` 看可接续候选；没有就 `task-new` 建对象（新项目首次接入用 `task-new --kind initialize`），或用 `definition prepare` → `run create` 开实例",
+    "session": "还没有可推进的对象：`wf ready` 看可接续候选；没有就 `task-new` 建对象（新项目首次接入用 `task-new --kind initialize`），或先起草定义并用 `definition validate` 校验，再 `run create` 开实例",
     "not_started/plan": "wf task-approve（人批准当前规划与复杂度）",
     "in_progress/plan": "wf task-start（核对批准与开工前置后进入 Execute）",
     "in_progress/execute": "wf task-check（对象稳定且范围合法后执行检查）",

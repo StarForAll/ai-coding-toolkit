@@ -12,7 +12,7 @@ user-invoked: true
 `review-context` 默认生成最小骨架；报告只需：
 
 - 头部 `<!-- wf-review-agent:v1 status=done -->` 与 `<!-- wf-review-report:v1 -->` 标记；
-- JSON 块字段：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`read-scope`、`excluded-scope`、`verdict`、`findings`（`read-scope` 默认 `["materials"]`，`excluded-scope` 取骨架预填；两者必填且不得交叠）；
+- JSON 块字段：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`read-scope`、`verdict`、`findings`（`read-scope` 默认 `["materials"]`，必填、仓库相对、不得与本轮 `exclusions` 交叠；排除面由本轮 launch 记录承载，报告不再自报 `excluded-scope`——旧报告带它仍可导入，内容忽略）；
 - `findings` 条目只写 `id`/`severity`/`statement`/`evidence`；blocking 由主会话逐条关闭。
 
 主会话复核可用 `protocol: wf-main-min-v1` 的简短文件（`task`/`round`/`findings`/`verdict`），
@@ -46,10 +46,10 @@ user-invoked: true
 1. 运行上面的 `review-context`（默认就是最小报告；旧五轴骨架才加 `--full`），拿到 `report_path` 与 `materials`。
    若它报**轮次未发起**（`WF_SEMANTIC_DECISION`，reason 指向未 launch）：**停止并回报**，
    不要自行组装材料、不要自算锚点；由主会话先 `review-launch`，再重新取材料。
-2. 只读 `materials` 里的材料（`diff.patch` 是相对**任务基线**的差异；`prd.md` 是本次批准的需求；`check.json` 是 Check 锚点；`tests.json` 是已执行的验证命令，其 `logs[]` 只含**通过证据身份核对**的脱敏验证日志（每条带 `verified: true` 与 `recorded_digest`）；Check 引用了但字节不符或读不到的日志**不进包**，改在 `status.json.problems` 列出原因——按"证据不可核实"处理，**必须作为 finding 报出**；`tests.json.failing_runs` 是开发期失败运行的**脱敏摘要行**（`verification_id`/`status`/`at`，末行输出在 `last_line`），不是日志全文——用它判断"测试是否真的经历过失败"，不要把它当成当前 Check 的证据；该键缺失表示没有失败运行）。材料包不足时，可只在 `readable_scope` 内只读仓库补充（业务代码、spec、PRD，以及实例任务的 `readable_scope.artifacts` 列出的步骤产物），把实际读取面写进 `read-scope`；不得越过 `exclusions`。只读材料包、未做仓库补读时 `read-scope` 写 `materials`；本轮 `readable_scope` 显式为空时，空数组表示未补读，不要写仓库路径。**`read-scope` 不得与 `excluded-scope` 或本次 `exclusions` 交叠**：如果某路径已声明排除，就不要把它写进读取面；确实读过就如实写，导入/判定会按越界处理。`.wf/` 运行态与 `.git/` 私有配置不是业务代码，未在 spec/PRD 显式放行时不要申报。
+2. 只读 `materials` 里的材料（`diff.patch` 是相对**任务基线**的差异；`prd.md` 是本次批准的需求；`check.json` 是 Check 锚点；`tests.json` 是已执行的验证命令，其 `logs[]` 只含**通过证据身份核对**的脱敏验证日志（每条带 `verified: true` 与 `recorded_digest`）；Check 引用了但字节不符或读不到的日志**不进包**，改在 `status.json.problems` 列出原因——按"证据不可核实"处理，**必须作为 finding 报出**；`tests.json.failing_runs` 是开发期失败运行的**脱敏摘要行**（`verification_id`/`status`/`at`，末行输出在 `last_line`），不是日志全文——用它判断"测试是否真的经历过失败"，不要把它当成当前 Check 的证据；该键缺失表示没有失败运行）。材料包不足时，可只在 `readable_scope` 内只读仓库补充（业务代码、spec、PRD，以及实例任务的 `readable_scope.artifacts` 列出的步骤产物），把实际读取面写进 `read-scope`；不得越过 `exclusions`。只读材料包、未做仓库补读时 `read-scope` 写 `materials`；本轮 `readable_scope` 显式为空时，空数组表示未补读，不要写仓库路径。**`read-scope` 不得与本次 `exclusions` 交叠**：如果某路径已声明排除，就不要把它写进读取面；确实读过就如实写，导入/判定会按越界处理。`.wf/` 运行态与 `.git/` 私有配置不是业务代码，未在 spec/PRD 显式放行时不要申报。
 3. 报告写到 `report_path`（文件名 `review-<agent>.md` **就是身份**，正文不必再写 `reviewer-id`/`source-cli`）。**最小报告**就是 `review-context` 默认给你的那份骨架（照它填，不要另写一行头）：
 第一行 `<!-- wf-review-agent:v1 status=in-progress -->`、第二行 `<!-- wf-review-report:v1 -->`，随后一个 ```json 块，
-块里只需 `protocol`（`wf-review-min-v1`）/`task-id`/`round`/`check-anchor`/`read-scope`/`excluded-scope`/`verdict`/`findings`；findings 每条给
+块里只需 `protocol`（`wf-review-min-v1`）/`task-id`/`round`/`check-anchor`/`read-scope`/`verdict`/`findings`；findings 每条给
 `id`/`severity`（blocking|suggestion）/`statement`/`evidence`。写完把 `status=in-progress` 改成 `status=done`。
 骨架里的 `axes` 每轴留空 = **未覆盖**（机制不会替你补 pass）：核实过哪轴就填 `pass`/`fail` + `basis`；
 留空的轴走覆盖缺口通道——主会话补证，或人写一份 `{by,at,quote,source,round,axes}` 接受文件后
@@ -77,7 +77,7 @@ user-invoked: true
 ```
 
 报告协议**以 `review-context` 生成的骨架为权威版本**（字段、必填、枚举一次给全，不在此复制）：
-骨架已预填 `excluded-scope`（必排敏感面）与 `read-scope=["materials"]`，按需自行申报仍受同一套导入校验约束。
+骨架已预填 `read-scope=["materials"]`；本轮排除面只在 launch 记录里（报告不自报），按需自行申报读取面仍受同一套导入校验约束。
 
 同一份报告内 `findings[].id` 必须唯一；不同报告之间可以复用同名 id（身份由 round+slot+id 组成）。
 

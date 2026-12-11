@@ -38,11 +38,11 @@ user-invoked: true
 
 ## 4. 定义与实例（只给入口，不展开）
 
-人要把一件事做成多步流程时，走「定义 → 准备 → 创建实例」：
+人要把一件事做成多步流程时，走「定义 → 校验 → 创建实例」：
 
-1. 直接起草 `.wf/user-workflows/<workflow-id>.md`；准备不再需要人签范围，准备记录只作中断接续/审计（可选）。
+1. 直接起草 `.wf/user-workflows/<workflow-id>.md`；定义校验不需要人签范围，也不写准备记录（准备记录已退役）。
 2. 定义文件格式以 `.wf/templates/user-workflow.md` 为骨架；字段闭集与引用规则由 `definition validate` 的 `problems[].stage` 逐项给出。`purpose`/`applicability`/`completion` 是否真的覆盖目标由你判断，机制不替你判。
-3. 起草后重跑 `definition prepare --id <id>` 记录校验结果；定稿后直接 `run create`（准备记录不是创建前置），或只备不建时 `definition prepare --end`（只收口记录，不处置工作区）。
+3. 起草后重跑 `definition validate --id <id>` 看 `problems`；定稿后直接 `run create`（无准备记录，也不需要 `--end`）。旧 `.wf/preparations/` 目录只读忽略。
 4. 创建实例要人确认确切输入；创建授权绑定这份输入，版本/输入/已表态适用性任一变动都要重出决定。实例创建只取得规划权限，不批准业务、不建任务、不推进游标。
 
 完整步骤、出口与 `run advance` 的 facts 对照只在 `instance-flow.md`；旗标与字段形状只在 `wf help definition`/`wf help run`。
