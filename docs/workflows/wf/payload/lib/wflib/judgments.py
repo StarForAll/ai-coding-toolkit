@@ -19,7 +19,6 @@ from . import codes, records
 # W2-7（三轮）：增中文类「框架改动」——vendor 改动归属确认（回源仓库立项/另开任务/保持现场）
 # 的可审计记录载体；不参与判定、纯事实投影（task-check/archive 的 vendor_judgments 消费）。
 KINDS = ("归属", "关闭", "沿用", "扩面", "标准变更", "缺口", "未核实", "规模", "框架改动")
-DECISIONS = ("applied", "escalated")
 OUTCOMES = ("applied", "escalated")
 BY = ("ai", "human")
 

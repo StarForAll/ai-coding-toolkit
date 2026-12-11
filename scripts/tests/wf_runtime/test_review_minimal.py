@@ -91,20 +91,64 @@ class MinimalReportTest(unittest.TestCase):
 
 
 class MinimalMainReviewTest(unittest.TestCase):
-    def test_minimal_main_review_is_normalized(self):
+    """最小主会话复核：采信（`adopt`）是主会话的语义判断，机制只执行它声明的结果。
+
+    历史缺口：不写 `report_review` 时机制默认 `reliance=primary`，报告声明的轴全部计入覆盖，
+    主会话不必表达采信也能产 pass——机制替 AI 做了"采不采信"的判断。
+    现在 `adopt` 缺省 = 不采信：报告轴不贡献覆盖，未声明轴走缺口通道。
+    """
+
+    def _validate(self, **payload_overrides):
         payload = {"protocol": review.MINIMAL_MAIN, "task": "t1", "round": 1,
                    "findings": [], "verdict": "pass"}
-        record, problems, semantic = review.validate_main_review(
+        payload.update(payload_overrides)
+        return review.validate_main_review(
             payload, task_id="t1", round_no=1,
             imported=[{"slot": "s1"}, {"slot": "s2"}], findings=[],
             open_blocking=[], axis_reports={
-                "s1": {axis: {"conclusion": "pass", "basis": "minimal"}
-                       for axis in review.REVIEW_AXES},
-                "s2": {axis: {"conclusion": "pass", "basis": "minimal"}
-                       for axis in review.REVIEW_AXES}}, by="main")
+                slot: {axis: {"conclusion": "pass", "basis": "minimal"}
+                       for axis in review.REVIEW_AXES}
+                for slot in ("s1", "s2")}, by="main")
+
+    def test_undeclared_adoption_does_not_borrow_report_coverage(self):
+        record, problems, semantic = self._validate()
         self.assertEqual(problems, [])
         self.assertEqual(semantic, [])
+        self.assertEqual(record["coverage"]["uncovered"], list(review.REVIEW_AXES))
+        self.assertEqual(set(record["coverage"]["report_reliance"].values()), {"none"})
+
+    def test_adopt_all_covers_report_axes(self):
+        record, problems, _semantic = self._validate(adopt="all")
+        self.assertEqual(problems, [])
         self.assertEqual(record["coverage"]["uncovered"], [])
+        self.assertEqual(set(record["coverage"]["report_reliance"].values()), {"primary"})
+
+    def test_adopt_subset_only_covers_listed_reports(self):
+        record, problems, _semantic = self._validate(adopt=["s1"])
+        self.assertEqual(problems, [])
+        self.assertEqual(record["coverage"]["report_reliance"], {"s1": "primary", "s2": "none"})
+        self.assertEqual(record["coverage"]["uncovered"], [])
+
+    def test_adopt_none_is_explicit_and_equivalent_to_undeclared(self):
+        record, problems, _semantic = self._validate(adopt="none")
+        self.assertEqual(problems, [])
+        self.assertEqual(set(record["coverage"]["report_reliance"].values()), {"none"})
+
+    def test_adopt_unknown_slot_is_rejected(self):
+        _record, problems, _semantic = self._validate(adopt=["s9"])
+        self.assertTrue(any(item.get("unknown") == ["s9"] for item in problems), problems)
+
+    def test_adopt_invalid_shape_is_rejected(self):
+        _record, problems, _semantic = self._validate(adopt={"s1": "primary"})
+        self.assertTrue(any("adopt must be" in item.get("reason", "") for item in problems), problems)
+
+    def test_explicit_report_review_wins_over_adopt(self):
+        record, problems, _semantic = self._validate(
+            adopt="none",
+            report_review=[{"slot": "s1", "reliance": "primary", "notes": "逐报告写理由"},
+                           {"slot": "s2", "reliance": "none", "notes": "不采信"}])
+        self.assertEqual(problems, [])
+        self.assertEqual(record["coverage"]["report_reliance"], {"s1": "primary", "s2": "none"})
 
 
 if __name__ == "__main__":

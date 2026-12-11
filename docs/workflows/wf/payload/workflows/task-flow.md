@@ -72,7 +72,7 @@
 
 - 时点：归档前（before_archive，仅复杂任务适用）
 - enforcement: `wflib/review.py::decide`（判定）＋ `wflib/gates.py::verify_step`（核验结果与当前 check 绑定）
-- 动作：当前对象有一份或多份审查报告，审查者**建议**与实施不同（人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都靠人自觉，只作 `facts.advisory`，不是完成条件）；机制只核报告有效性：结构/锚点/摘要/关闭证据/主会话复核，且锚点与当前 Check 一致。**报告是辅助证据**（判断口径只在 `wf-repair-loop` 0 节）。
+- 动作：当前对象有一份或多份审查报告，审查者**建议**另开独立 reviewer 会话（同一 CLI 的新会话即可；人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都靠人自觉，只作 `facts.advisory`，不是完成条件）；机制只核报告有效性：结构/锚点/摘要/关闭证据/主会话复核，且锚点与当前 Check 一致。**报告是辅助证据**（判断口径只在 `wf-repair-loop` 0 节）。
 - 出口：报告缺失或输入不成立/锚点失配 → `WF_REVIEW_INVALID`；环境不足 → `WF_REVIEW_UNAVAILABLE`；审查给出的正当不通过 → `WF_REVIEW_FAILED`。
 
 ### task.knowledge-disposed [required · once]

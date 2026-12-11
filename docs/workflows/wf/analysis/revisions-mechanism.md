@@ -453,7 +453,9 @@
 - **P3 准备记录"按会话隔离"不成立**：落点是 `.wf/preparations/<定义 id>.json` 单槽，后一次 prepare 覆盖前一次的人签授权。
   文档改准（`wf-start`、`instance-flow`）：按定义 id 归属，并行实例各用不同定义 id。
 - **P4 `review-launch` 的粘贴文本教"两个槽位用不同署名"**，与 `wf-review`"不要用 `--as` 换名冒充"矛盾。
-  改为"用你真实的 CLI 名，不要换名冒充"。
+  改为"用你真实的 CLI 名，不要换名冒充"。（2026-12-11 修订：同轮同名只能一份报告；同一 CLI 的
+  第二个独立会话用区分标识如 `codex-b` 是合法身份、不算冒充另一个 CLI，以 `wf-review` 与
+  `wf help review-context` 为准。）
 - **P5 码表固定文案不收敛**：`WF_REVIEW_INVALID` 的 exit 与 `WF_CAPABILITY_UNAVAILABLE` 的 `prohibited_repairs`
   改成按 facts 走（形状错误改字段 / 缺基线补自举）。
 - **P6 实现稿仍把写权/代次写成门禁**：`require_held` 只返回诊断视图，改准；`help definition` 的"准备代次"改为"准备范围"。

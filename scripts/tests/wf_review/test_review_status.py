@@ -104,6 +104,8 @@ class ReviewStatusTest(unittest.TestCase):
             slots = {item["slot"]: item for item in facts["slots"]}
             self.assertEqual(slots["zcode"]["state"], "stale")
             self.assertIn("改写", slots["zcode"]["reason"])
+            # stale_cause 是状态输出的一行解释（AI 据此判断报告为何失效），不是死写字段。
+            self.assertEqual(slots["zcode"]["stale_cause"], "report")
 
 
 class ReportShapeTest(unittest.TestCase):

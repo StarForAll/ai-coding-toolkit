@@ -183,6 +183,11 @@ class MechanizedLaunchTest(LaunchHarness):
         self.assertEqual(result["code"], "WF_OK")
         self.assertTrue(result["facts"]["paste_text"])
         self.assertIn("/wf-review", result["facts"]["paste_text"][0])
+        # 同 CLI 第二个独立会话用区分标识是合法身份；提示不得再教"不要换名冒充"。
+        hint = result["facts"]["paste_text"][0]
+        self.assertIn("评审者标识", hint)
+        self.assertIn("codex-b", hint)
+        self.assertNotIn("不要换名", hint)
         launch = records.load_json(self.task_dir / "task.json")["reviews"]["launches"][-1]
         self.assertEqual(launch["slots"], [])
 

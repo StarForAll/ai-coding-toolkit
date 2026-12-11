@@ -78,6 +78,8 @@ class MainReviewDraftReportAxesTest(unittest.TestCase):
         self.assertEqual({axis: item["conclusion"] for axis, item in draft["axes"].items()},
                          {axis: "" for axis in review.REVIEW_AXES})
         self.assertNotIn("report_review", draft)
+        # 采信是语义位：骨架给出 `adopt` 占位（填 all/none/[槽位]），不预填采信结论。
+        self.assertEqual(draft["adopt"], "")
 
 
 if __name__ == "__main__":

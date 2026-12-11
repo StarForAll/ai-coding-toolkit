@@ -628,6 +628,12 @@ Correct：`result.materials.identity` 取报告登记值，当前值只在不等
 
 ## 11. 审查判定：主会话复核与两源覆盖（2026-11-13）
 
+> **状态（2026-12-11 复核）**：本节判定实现（`validate_main_review`/`merged_coverage`/
+> `report_input_problems`/关闭证据、`review-status` 投影）仍是现行契约；"归档收尾
+> `_release_after_archive` + `cli._release_writer_locked`、`writer release` 幂等"已随会话写权通道移除
+> （见 §19 显式对象、§30 收口契约与设计稿 §4.4/§5.3），`bind --run` 也无此命令。
+> 读本节按此分档，不按旧函数名调用。
+
 **Trigger**：改动 `review.decide`、`review.validate_main_review`、`review.merged_coverage`、
 报告输入面、`review-context` facts、归档收尾或 `writer release` 时。
 
@@ -1146,6 +1152,11 @@ verdict = "fail" if open_blocking else "pass"
 
 ## 16. 并行会话收敛后的可执行契约（2026-12-05，`12-05-wf-parallel-write-convergence`）
 
+> **状态（2026-12-11 复核）**：本节记录"撤除项目级单写者保护"当时的契约；下文签名块里的
+> `cmd_writer`/`writer release`、`archive_unpersisted` 与 `bind` 均已不存在。现行对象选择见 §19，
+> 维护面与写权现状见 §17、§30 与设计稿 §4.4/§5.3；归档可达性只认 `archive_persisted`。
+> 本节保留为历史，不按其中签名调用。
+
 **Scope / Trigger**：改动 `docs/workflows/wf/payload/lib/wflib/{cli,tasks,check,scope,writer,runs,session,identity_store}.py`
 中**写权判定、会话绑定、Check 范围比较、归档收口、人签直达通道**任一处时，按本条核。
 来源：本任务把"项目级单写者保护"整体撤除（写权只作诊断），并把人签高频路径单旗标化；
@@ -1163,11 +1174,11 @@ Context.writer() -> dict                        # 缺失/损坏/不可解析 →
 Context.writer_record_facts() -> dict            # status ∈ {ok,missing,unreadable,legacy_handover,
                                                  #           inconsistent,maintenance,other_holder,idle}
 Context.require_held() -> (record, holder_view)  # 永不抛；holder_view 恒可当 holder 用
-cmd_writer(ctx, args)                            # 只认 release（无 acquire/handover）
+cmd_writer(ctx, args)                            # 历史：该命令已移除（无 writer 写入权通道）
 
-# tasks.py —— 归档收口（唯一实现，task-new 与 bind 共用）
+# tasks.py —— 归档收口（唯一实现；task-new/bind 的旧接线已退役）
 archive_persisted(root, task, lower_override=None) -> {persisted: bool, reason?: str}
-archive_unpersisted(root, task) -> bool          # 动作在途 或 Git 查证不通过
+# archive_unpersisted 已于 2026-12-11 删除（§30）；要判"未收口"用 archive_persisted 取反
 
 # tasks.py —— 直达通道（都是入口包装，不新增状态/字段）
 _direct_approve(ctx, args)       # --approve --quote --seen-digest（仅轻量任务；缺摘要改 draft）
@@ -1180,14 +1191,14 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason --seen-di
 **写权（触发面 A）**
 - `writer.json` 的 `state`/`holder`/`generation` 是**已退役历史字段**，不参与任何判定；维护入口仍可写 legacy 字段，但只读容忍。
 - 缺记录、JSON 损坏、代次不可读、他人持有：全部只出事实，**不阻断** `bind`/`task-new`/`task-start`/`task-check`。
-- 唯一的写权动作是 `writer release`；它只拒绝"释放他人记录"。
+- 唯一的写权动作是 `writer release`（**历史**：该命令已移除；现行没有写权动作，维护持有见设计稿 §4.4）。
 - 记录写入的互斥由 `.wf-lock` 保证，不由 writer 状态保证。
 
 **会话绑定（触发面 B）**
 - 解析次序（设计稿 §1.4，不得改写）：①宿主映射命中且 host 有附件 → 续用；②宿主映射命中但 host 无附件、边界上有在途会话 → `inflight_reuse`；③否则 `host_establish`；④无映射 → 锚点派生。
 - 绑定是每会话的默认对象指针，不是写入许可；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。
-- 换对象直接 `bind --task`/`task-new`（旧绑定留档）；不再有 `--takeover`/`--quote`，也不因在途对象拒绝改指针。
-- 已归档但**未收口**（`archive_unpersisted`）的任务仍可被 `bind`，否则续做入口消失。
+- 换对象直接带显式 `--task`/`--run`（**历史**：本句写的是 `bind --task`；该命令已退役，旧绑定只读）。
+- 已归档但**未收口**（`archive_persisted` 为 false）的任务由 `archive` 续做入口按 id 访问；没有 `bind`。
 
 **Check 范围比较（触发面 C）**
 - 定稿只比 `a/d/e/f` 四桶 + `external_changes` + `governance`；`b`（控制记录）与 `c`（开工前外来）不参与。
@@ -1291,6 +1302,11 @@ digest = plain_digest(verification)
 ---
 
 ## 17. 会话写权退役后的可执行契约（2026-12-05，`12-05-wf-controlflow-convergence-2`）
+
+> **状态（2026-12-11 复核）**：本节描述"会话写权刚退役"的中间态；`cmd_writer`/`writer release`、
+> `bind`、`archive_unpersisted` 现均已不存在。现行只读对象与归属见 §19/§30、设计稿 §4.2/§5.3；
+> 下文第 1、2、3 节的判定（`tasks.write_scope` 单一门禁、`require_held_for` 诊断访问器、侧车意图）
+> 仍有效，"唯一的写权动作是 writer release"与 `bind` 相关条目按历史读取。
 
 **Scope / Trigger**：改动 `docs/workflows/wf/payload/lib/wflib/{writer,cli,tasks,runs,session}.py`
 的写权/意图载体/门禁接线，或改 `payload/bin/`、`payload/install.py`、`scripts/wf-dev-deploy.py`
@@ -1985,3 +2001,64 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：把 `writer.maintenance_acquire` 当零消费者删掉（`scripts/wf-dev-deploy.py` 仍在用）。Correct：维护面辅助的消费者
   用 `test_maintenance_surface_consumers` 钉住；三份自含副本走 parity，不在运行时包内合并。
 - Wrong：§1.1 继续定义人签清单/判据句，只加一句"见附录"。Correct：定义搬到 §0.1/§4.6，§1.1 只留动作与指针，全仓指针同批改。
+
+## 30. 可用性收敛的可执行契约（2026-12-11，`12-11-wf-usability-convergence`）
+
+**Scope / Trigger**：改任务 id/目录名的入口出口、审查独立性文案落点、主会话复核的默认形态，
+或清理 `wflib` 里"看起来没人用"的函数。
+
+**Contract**：
+
+- **目录名两档出口，身份不变**：`dispatch._normalize_task_alias` 只把**精确目录 basename**
+  解析成记录 id（输入归一，不写记录、不改 `task_id`）；其他形态走 `tasks.load_task` 的
+  `RecordInvalid`，异常挂 `carries_id` 与 `task_dir`（只给 basename，不给绝对路径），CLI 兜底 facts 给
+  `actual_id` + `task_dir` + 两条 `exits`（改用记录 id / 目录名只用于定位）。记录 id 仍可用；
+  完全不存在 id 仍是 `WF_TARGET_MISSING` 且不含 `actual_id`；归档目录同样给 `actual_id`。
+  回归见 `scripts/tests/wf_runtime/test_task_lookup_alias.py`。
+- **审查独立性只有一个完整论述位**：设计稿 §6.5 与 `review-flow.md`「适用范围」；其他位置写
+  "一句判断 + 指针"，动作句统一为"另开一个独立 reviewer 会话（同一 CLI 的新会话即可；
+  换不同 agent/CLI 更好，但不是前置）"，并保留"不要为找 CLI 反复探测"。机制侧只有
+  `facts.advisory`（`single_reviewer`/`implementer_overlap`/`duplicate_reporter`），人数与署名不参与判定。
+- **主会话复核两层**：默认最小形态（`wf-main-min-v1`）只要求 `adopt`（`all`/`none`/槽位数组，一句话表达采信）、
+  verdict、每条 blocking 的核实与证据、要主张覆盖轴的 conclusion/basis；不要求 `report_review`/`reliance`/逐 finding 全表。
+  采信是 AI 的判断：不写 `adopt` = 不采信，报告轴不贡献覆盖，未声明轴走缺口通道；`report_review` 对 `adopt` 优先。
+  `reliance` 三档与英文枚举只在"可选严格形态"出现，取值拼写只按 `wf help review-decide` 的 inputs。
+  两条硬规则不变：blocking 关闭须有修复侧 `v:`/`p:`/`d:` 证据；报告锚点须与当前 Check 一致。
+- **删死码前先做全域证据**：按 `\b名称\b` 同时 grep `docs/workflows/wf` 与 `scripts`（含 `scripts/tests`、
+  authoring 工具），只删仅剩定义行的函数；`gates.support_report`、`paths.safe_write_target`、
+  `gates.required_step_specs`、`review.exiting_evidence`、`writer.maintenance_acquire/release`
+  被 `wf-dev-deploy.py`/`wf-release-common.py`/测试消费，不是死代码。删后重跑同一 grep 并修掉
+  文档里的函数名引用（如实现稿的 `_runtime_current_task`）。
+- **改设计稿/索引后同批刷新机制稿 §0.1 输入摘要**：`validate-wf-design.py` 按 sha256 比对设计稿与索引；
+  新出现的跨节词面（如 §4.1 写了"调用权分层"）必须回写到该索引行的词面候选列，否则消费点缺项立即红。
+- **历史契约节要有"状态"横幅**：按轮记录的 spec 节写成可执行契约后，后续退役机制会让旧签名变成
+  "可调用但不存在"的指引。处理是**节首状态横幅 + 就地退役标注**（点名已移除的入口与当前替身），
+  不重写历史、也不留裸签名；新节取代旧节时同批给旧节加指针（§11/§16/§17 已按此法处理）。
+- **`--as` 是评审者标识，不是 CLI 名**：报告文件名 `review-<as>.md` 即证据身份，同轮同名只能一份；
+  同一 CLI 的第二个独立会话用不同标识（如 `codex-b`）即可，不需要换 CLI，也不需要谎称另一个 CLI。
+- **`stale_cause` 是状态输出解释**：`review-status` 槽位的 `stale_cause`（report/anchor/restored-historical/materials）
+  供 AI 判断报告为何失效，属输出契约而非死写字段；改它时同步 `test_review_status` 的断言。
+- **"恒空字段/死常量/未产码"按类处置**：恒空字段（`projection.attribution` 的 `unattributed_paths` 写作
+  `[] if output else []`，无生产者无读者）→ 删字段，不留"看起来有事实、实际恒空"的输出；代码内死常量
+  （`judgments.DECISIONS`）→ 删；已登记但当前无抛出点的原因码**不删**（码值只增不改义）——在 `codes.json`
+  加 `retired` 说明并在机制稿码表行注明"当前入口不产生、按替代码处置"（先例 `WF_NOT_ENABLED`）。
+  有读者的事实不在此列（`review-status` 的 `stale_cause` 见下条）；归属记录的存量短号按
+  "短号是全长前缀"兼容读，写侧仍只记全长。
+
+**Wrong vs Correct**：
+
+- Wrong：reviewer 把目录名当 `--task` 后只看到一条 reason，自己去翻源码找 id。Correct：facts 给
+  `actual_id`/`task_dir` 与可执行 exit；`wf-review` 的"任务 id"段指向该出口，不让人自行组装材料。
+- Wrong：为了"按目录名拒绝"去掉精确 basename 的输入归一（上一轮刚落地，测试已钉住）。
+  Correct：只对非精确形态拒绝；精确 basename 归一，`task_id` 身份与记录都不变。
+- Wrong：每份 skill/流程/设计段都完整重复"换一个与实施不同的 agent/CLI"，AI 把它读成必填并去探测 CLI。
+  Correct：完整论述留 §6.5 + review-flow，其余一句 + 指针，动作句写"同一 CLI 新会话即可"。
+- Wrong：默认复核也要求 `reliance`/五轴全表，把可选表单当必填。Correct：默认最小三段；严格形态才 `reliance`。
+- Wrong：只 grep `wflib` 包内就删函数。Correct：全仓 grep（含 `docs/workflows/wf/`、`scripts/`、`scripts/tests/` 与发行树）
+  并先核对 authoring 工具消费者。
+- Wrong：改完设计稿不刷机制稿 §0.1 摘要、不回写索引词面列。Correct：同批更新摘要与索引，再跑两个 validator。
+- Wrong：`task-attribute` 只向当前任务追加记录，两个任务各归属同一提交。Correct：追加前跨任务（含归档）查重，
+  冲突报 `WF_SEMANTIC_DECISION` + `owner_task`/`owner_dir`；归属唯一性由机制核，AI 不靠"记得先查"。
+- Wrong：最小复核不写 `report_review` 就默认全采信（机制替 AI 决定采信）。Correct：采信用 `adopt` 一句话表达；
+  不写 = 不采信，报告轴不贡献覆盖，`coverage.report_reliance` 逐槽位回显。
+- Wrong：报告已完成后的出口写"必须换不同 CLI"。Correct：换 agent 名即可（同一 CLI 新会话），或开新一轮。

@@ -11,7 +11,7 @@
 - enforcement: `wflib/tasks.py::cmd_task_new`（会话侧车单一 task.create 父动作）
 - 动作：创建任务规划记录：目录防撞、按请求身份幂等、写记录；不写共享绑定（没有 `bind` 命令）。
   普通任务在**创建时**就核自举前置（项目配置与活基线已存在）；缺前置只能在创建 `initialize`/`bootstrap`
-  任务前拦，不能等开工——那时会话已绑定这个不可开工对象；出口是另建 initialize 任务（可在本会话直接建，旧绑定留档）。
+  任务前拦，不能等开工——那时对象已存在但不可开工，出口是另建 initialize/bootstrap 任务（可在本会话直接建）。
 - 出口：目标占用 → `WF_TARGET_COLLISION`；记录不可解析 → `WF_RECORD_INVALID`；
   普通任务缺基线/配置 → `WF_CAPABILITY_UNAVAILABLE`（出口指向 `--kind initialize|bootstrap`）。
   多会话并行是常态（2026-12-04 人裁）：建控制记录与开工都**不**按其他对象的保留 WIP 阻断，
@@ -28,8 +28,8 @@
 
 - 时点：归属裁决动作结束
 - enforcement: `wflib/tasks.py::cmd_task_attribute`
-- 动作：绑定该对象的会话按证据把未归属提交裁决给本任务（证据由入口按记录核对，不由 AI 自证；证据冲突或要改验收/承诺时才交人）；一个提交至多归属一个任务。
-- 出口：提交不存在 → `WF_HISTORY_UNRESOLVED`；trailer 冲突 → `WF_SEMANTIC_DECISION`。
+- 动作：按证据把未归属提交裁决给显式 `--task` 对象（证据由入口按记录核对，不由 AI 自证；证据冲突或要改验收/承诺时才交人）；**一个提交至多归属一个任务**——已被其他任务归属的提交拒绝并回显现归属，不并存两份裁决。
+- 出口：提交不存在 → `WF_HISTORY_UNRESOLVED`；trailer 冲突或提交已被其他任务归属 → `WF_SEMANTIC_DECISION`（后者 facts 含 `owner_task`/`owner_dir` 与两条出口）。
 
 ### control.baseline.apply [record · repeatable]
 
