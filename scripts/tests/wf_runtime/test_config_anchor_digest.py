@@ -55,6 +55,24 @@ class ConfigAnchorDigestTest(unittest.TestCase):
         self._write({"schema_version": 1, "tdd_default": True})
         self.assertEqual(check.config_anchor_digest(self.root), before)
 
+    def test_hint_and_cadence_keys_do_not_change_the_digest(self):
+        """R3（2026-12-11）：提示/巡检节奏/回收观察键只产提醒，不改变门禁结论。"""
+        self._write({"schema_version": 1, "split_line_hint": 120,
+                     "inspection_every_tasks": 10, "spec_reclaim_tasks": 30})
+        before = check.config_anchor_digest(self.root)
+        self._write({"schema_version": 1, "split_line_hint": 400,
+                     "inspection_every_tasks": 3, "spec_reclaim_tasks": 90})
+        self.assertEqual(check.config_anchor_digest(self.root), before)
+
+    def test_verification_timeout_still_binds_the_anchor(self):
+        """它改变单条命令的通过/失败（超时即 failed），所以必须参与锚点。"""
+        self._write({"schema_version": 1, "split_line_hint": 120,
+                     "verification_timeout_seconds": 60})
+        before = check.config_anchor_digest(self.root)
+        self._write({"schema_version": 1, "split_line_hint": 120,
+                     "verification_timeout_seconds": 120})
+        self.assertNotEqual(check.config_anchor_digest(self.root), before)
+
     def test_other_keys_still_change_the_digest(self):
         self._write({"schema_version": 1, "verification_timeout_seconds": 600})
         before = check.config_anchor_digest(self.root)

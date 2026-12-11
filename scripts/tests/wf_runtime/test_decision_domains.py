@@ -51,6 +51,32 @@ class DecisionDomainTest(unittest.TestCase):
         with self.assertRaises(decisions.UnknownDomain):
             decisions.accepts("no-such-domain", "anything")
 
+    def test_unknown_domain_is_mapped_at_the_cli_boundary(self):
+        """R9（2026-12-11）：未登记域到顶层不再是 traceback/exit 70，而是结构化 `WF_RECORD_INVALID`。"""
+        import contextlib
+        import io
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+
+        from wflib import cli
+
+        with tempfile.TemporaryDirectory() as root:
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"WF_PROJECT_ROOT": root}, clear=False), \
+                    mock.patch.object(cli, "_maintenance_block", return_value=None), \
+                    mock.patch.object(cli.trellis_mod, "gate", return_value=None), \
+                    mock.patch.object(cli, "dispatch",
+                                      side_effect=decisions.UnknownDomain("no-such-domain")), \
+                    contextlib.redirect_stdout(out):
+                code = cli.main(["status", "--json"])
+        # 错误码本身可能带非零退出（错误 envelope），关键是不再是内部错误 exit 70。
+        self.assertNotEqual(code, 70)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload.get("code"), "WF_RECORD_INVALID")
+        self.assertEqual(payload.get("facts", {}).get("domain"), "no-such-domain")
+
     def test_call_sites_share_the_registry(self):
         """三处历史字面量必须与登记表同源（不是各留一份）。"""
         self.assertEqual(tuple(tasks_mod.APPROVE_CHOICES),

@@ -13,7 +13,7 @@
 - 只认最新轮：旧轮报告只作留档，不参与判定；判定即固定本轮证据集合，之后导入/替换的报告要进入结论须开新一轮。
 - `--unavailable` 只用于“一个 reviewer CLI 都起不来”；那时复杂任务暂停或异常退出，不以环境不足降级为轻量、不伪造 pass。
 
-## required 步骤
+## 控制步骤（scope=control，不进 gate）
 
 ### control.review.launch [record · repeatable]
 
@@ -28,6 +28,9 @@
 - 时点：单个槽位报告导入结束
 - enforcement: `wflib/review.py::import_report`
 - 动作：核协议块、元数据、槽位与当前锚点后原子发布到任务目录并记录哈希。
+  报告只自报 `read-scope`（必填、仓库相对、不得与本轮排除面交叠）；排除面由 launch 记录承载，
+  不再要求报告抄写 `excluded-scope`。材料物化后被改动只作事实（`materials.state=drift` + 逐文件差异），
+  不拒绝导入——材料是派生数据，`review-context` 会按当前 Check 重建。
 - 出口：锚点失配/协议不支持 → `WF_REVIEW_INVALID`；报告不在其暂存目录 → `WF_PATH_INVALID`。
 
 ### control.review.decide [record · repeatable]
@@ -38,7 +41,10 @@
   （`review-status --round <n>` 可看），重判旧轮会被拒并指向"用最新轮判定 / 开新一轮"；
   `--register-only` 不受此限，它不产生结论。
 - enforcement: `wflib/review.py::decide`
-- 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据，覆盖由两源合并；修复侧先质疑报告的覆盖/证据/因果、按根因收敛到关联面，再自行复现/定位处置，`verified` 关闭须带自己的执行/产物证据（`v:`/`p:`/`d:`；报告陈述、验收项与判断记录不能单独关闭，`f:` 不得指向被关闭的 finding 自己）。
+- 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据（判断口径只在 `wf-repair-loop` 0 节，本处不复述），覆盖由两源合并。
   已导入的报告不足声明的槽位数时按已有报告判定（未到的槽位进 `facts.advisory`），要不要等齐由你判断。
 - 出口：**人数不足、署名与实施 CLI 重叠、同一 CLI 占两个槽位只进 `facts.advisory`，照常判定**（2026-12-08：审查独立性由人把握，机制只核报告有效性）；主会话复核缺失/不合规、报告自述与槽位声明冲突 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`/`WF_SEMANTIC_DECISION`）；**关闭证据不可解析或只有报告/计划/判断陈述 → `WF_REVIEW_INVALID`，同样不产生结论**；一个 reviewer 都起不来 → `WF_REVIEW_UNAVAILABLE`；
-  输入成立且有未关闭 blocking 的**正当不通过** → `WF_REVIEW_FAILED`（与输入不成立分码，按 findings 修复后重跑 Check 再发起新一轮）。
+  主会话复核与报告都未覆盖的轴 → `WF_SEMANTIC_DECISION`，facts 给 `uncovered_axes`、`covered_by` 与两条出口
+（主会话补轴 / 人签 `--gap-acceptance`）；**留空的轴不会自动变成 pass**。材料身份与当前材料不同只作
+`facts.materials_drift`，不阻断判定（锚点仍是硬门禁）。
+输入成立且有未关闭 blocking 的**正当不通过** → `WF_REVIEW_FAILED`（与输入不成立分码；修复与重开轮的完整路径见 `wf-review-action`「fail 之后」）。

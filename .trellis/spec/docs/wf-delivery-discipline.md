@@ -1915,3 +1915,73 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：提交后看到 `uncommitted_paths` 命中实际提交路径就报持久化失败。Correct：按实际提交路径判持久化，差异投影成 `post_commit_edits`。
 - Wrong：把 C3 的阻断分支删掉就完事。Correct：同批删 `exits_for` 的 C3 出口、改 `repair_scope.conditions` 与 `wf-repair-loop` 的表。
 - Wrong：只删设计稿 §8.2 的退役验收行。Correct：同批删机制稿 §12.2 的场景名映射并刷新 §0.1 输入摘要。
+
+## 29. 真值收敛与机制退役的可执行契约（2026-12-11，`12-11-wf-controlflow-truth-convergence`）
+
+**Scope / Trigger**：改审查材料身份/报告边界、验证未就绪出口、检查锚点的配置排除、维护预览确认、
+准备记录/定义校验、§1.1 的规则所有权，或索引与 `validate-wf-design.py` 的机检面。
+
+**Contract**：
+
+- **材料是派生数据，漂移只作事实**：`materials_drift` / `materials_stale` 不再阻断 import/decide
+  （锚点仍是硬门禁，报告审的内容没变）；`review-context` 在 manifest drift 时**确定性重建**并记
+  `materials_rebuilt`。恢复路径不能要求人知道内部文件名（"删内容+manifest"）。
+- **报告的排除面只有一个来源**：本轮排除面在 `review-launch` 记录里；报告只写 `read-scope`
+  （必填、仓库相对、不得与 launch 排除面交叠）。`excluded-scope` 的自报与"覆盖四类敏感面"格式门禁已退役；
+  旧报告带该字段仍可导入（忽略）。lint 必须从任务记录的 launch 取排除面，否则同一份报告在 lint/导入处结论不同。
+- **未覆盖轴 = 缺口，不是 pass**：判定缺口 facts 必须点名 `uncovered_axes`、`covered_by` 与两条出口
+  （主会话补轴 / 人签 `--gap-acceptance`）。"只填 verdict"不构成覆盖，文档不得再暗示它合法。
+- **验证未就绪三出口并列**：`WF_VERIFICATION_UNREADY`（开工/Check/归档）共用 `check.verification_unready_facts`，
+  `exits` 与 `next` 同时列"补设施 / 回 Plan 收窄（人签）/ 暂停或异常归档"。只写"补设施"会把合法动作藏起来。
+- **验证子进程只清注入面**：`check.clean_verification_env()` 只移除 `bin/wf.py` 注入的变量
+  （`WF_PROJECT_ROOT`/`WF_BOOTSTRAP`/`WF_PROJECT`），项目自己的 `WF_*` 保留；开工验证复用同一实现。
+- **检查锚点的配置排除是例外不是默认**：`CONFIG_ANCHOR_NON_JUDGMENT` 只收"只影响提示/节奏/回收观察"的键；
+  `verification_timeout_seconds` 改变单条命令的通过/失败，必须参与；新增键默认参与。
+- **准备记录已退役**：`definition validate` 是唯一定义校验入口（只读文件、不写记录）；`definition prepare`/`--end`
+  与 `.wf/preparations/*.json` 的写入已删除。旧目录按 legacy 只读忽略（仍算项目数据，避免误报外来），不写、不迁移、不进门禁。
+- **维护确认是预览指纹**：本次预览摘要前 8 位，`--preview-digest` 与终端输入二选一；两者都必须等于本次指纹
+  （"所批即所应用"）。不要再写"128 位 nonce / 必须在 TTY 重跑"。
+- **规则所有权按落点核查，不看章节号**：修订判据（判据句/护栏/指引就地）只在设计稿 §0.1，人签与交人判据只在 §4.6，
+  机制契约（执行器/命令启动/分支边界/本地 spec）只在 §1.6；§1.1 只留运行时指引与指针。移动规则时同批改所有指针
+  （含代码注释里的"设计稿 §x.y"）并回写索引的词面列与语义列。
+- **只读动作不进 control 步骤**：`definition validate` 不写 action、不落记录，是只读校验而非控制步骤——流程文档不要给它
+  `control.* [record]` 标题（否则读者会以为存在一个不存在的机械门禁）。退役一个写型动作时同批重判它是否仍是控制步骤。
+- **自含脚本的共享块靠机检同源**：`install.py`/`bin/repair.py`/`bin/uninstall.py` 各自持有副本（发行约束，不合并），
+  但 `preview_confirmation`/`maintenance_acquire`/`maintenance_release`/`_proc_start` 必须逐字一致，由
+  `build-wf-release.py --verify-token-parity` 的源文本比对拦住；`writer.*` 是开发者工具面（`scripts/wf-dev-deploy.py` 消费），
+  不参与该比对，也不当死代码删。
+- **系统入口要转发维护参数**：`--preview-digest` 这类新确认通道必须在系统命令的参数表/转发里同批接通
+  （`docs/workflows/wf-cli/wf_cli/main.py` 的 `_parse_flags`、`commands.installer_command`/`independent_command`、
+  两处 help 与测试）；只改底层脚本会让主入口 `wf upgrade/repair/uninstall` 拒绝该旗标，非交互路径等于不可用。
+- **全量 unittest 用真实退出码验收**：`python -m unittest ... | tail` 的退出码是 `tail` 的，会把失败吞成 0。
+  跑全量一律重定向到日志后取 `$?`（或 `set -o pipefail`），再按 `OK/FAILED` 摘要与失败列表核对；
+  本次就因此漏掉 `test_w4_upgrade` 的旧文案断言与 `test_cli_exit_accuracy` 的旧子命令断言。
+- **退役词检查要覆盖发行面与运行时文案**：设计/机制稿之外，`payload/protocol/*.json`、`payload/workflows/*.md`、
+  `payload/skills/*/SKILL.md`、`wflib/*.py` 与安装/维护脚本里的 `definition prepare`/`预览令牌`/`终端令牌` 同样要拦
+  （`validate-wf-docs.py` 的 `_check_retired_release_terms`；历史注释按行内“退役/legacy/历史”豁免）。机制稿 §13 是历史附录，
+  旧命令/旧确认物只允许出现在那里。
+- **机检要自报新增覆盖**：`validate-wf-design.py` 新增的退役句/所有权/索引短语检查必须出现在 OK 输出里，
+  并配注入用例（触发即红、不触发即绿）。改设计稿/索引后同批刷新机制稿 §0.1 的输入摘要，不靠 `--update` 自动洗掉失败。
+
+**Wrong vs Correct**：
+
+- Wrong：材料 manifest 漂移就拒绝 import/decide，让人先删目录。Correct：记 `materials_drift` 事实，`review-context` 重建。
+- Wrong：报告必须抄 `excluded-scope` 并覆盖敏感面。Correct：排除面来自 launch，报告只申报 `read-scope`。
+- Wrong：最小复核"只填 verdict 也合法"。Correct：逐轴给结论；留空 = 未覆盖 → `WF_SEMANTIC_DECISION`。
+- Wrong：`WF_VERIFICATION_UNREADY` 只给"补真实来源/设施"。Correct：三出口并列，收窄走 `task-replan` + `task-approve`。
+- Wrong：验证子进程按 `WF_` 前缀整族清空。Correct：只清注入的三个名字（唯一实现 `clean_verification_env`）。
+- Wrong：把提示/节奏键也塞进锚点（或反过来把 timeout 排除）。Correct：按"是否改变门禁结论"划界。
+- Wrong：退役 `definition prepare` 只删命令、留着 `run finish` 读准备记录。Correct：同批删读取面、记录组与 `--out` 允许面，保留 legacy 目录声明。
+- Wrong：`--preview-digest` 只是多一个旗标、仍要求 TTY。Correct：旗标与终端输入二选一，二者都绑定本次指纹。
+- Wrong：退役 `definition prepare` 只改机制稿/流程文档，设计稿的入口表/路由表/记录分类/交付清单仍写“记录可选准备记录”，
+  `states.json` 的 next 仍让新会话跑 `definition prepare`。Correct：命令、记录、协议 next、设计稿入口面与索引行同批清，
+  退役词进机检（设计稿/机制稿禁 `definition prepare`/`预览令牌`；states 的 `definition <子命令>` 必须存在）。
+- Wrong：三份自含脚本各改各的维护助手。Correct：`--verify-token-parity` 同时比行为与源文本，改一处必须三处一起改。
+- Wrong：用 `unittest ... | tail` 的退出码判断全量是否绿。Correct：写日志 + `$?`（或用 `pipefail`），再核对失败列表。
+- Wrong：只改 `install.py`/`repair.py`/`uninstall.py` 支持 `--preview-digest`，系统级 `wf` 仍拒绝该旗标。
+  Correct：参数表、命令构造、help 与测试同批接通（`wf_cli_tests` 覆盖 upgrade/uninstall/repair 的转发与"无 --apply 即拒"）。
+- Wrong：只把设计/机制稿纳入退役词机检，运行时的 `exits` 与 `codes.json` 仍写旧确认物。Correct：发行面/运行时文案同网；
+  用户被阻断时读到的第一句出口必须与当前确认通道一致。
+- Wrong：把 `writer.maintenance_acquire` 当零消费者删掉（`scripts/wf-dev-deploy.py` 仍在用）。Correct：维护面辅助的消费者
+  用 `test_maintenance_surface_consumers` 钉住；三份自含副本走 parity，不在运行时包内合并。
+- Wrong：§1.1 继续定义人签清单/判据句，只加一句"见附录"。Correct：定义搬到 §0.1/§4.6，§1.1 只留动作与指针，全仓指针同批改。

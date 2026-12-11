@@ -26,15 +26,15 @@ RETIRED = {
     "--strict-source": "发行源由系统 wf 命令校验：不再接受 --strict-source",
     "--target": "统一用 --project <绝对路径>；--target 属发行安装器内部参数",
     "--upgrade": "升级由 `wf upgrade` 承接；不再对 install 传入 --upgrade",
-    "--nonce": "预览指纹只由终端预览生成；不接受注入令牌的测试形态",
+    "--nonce": "预览指纹来自预览回显（--preview-digest 或终端输入）；不接受注入 nonce 的测试形态",
 }
 
 COMMAND_HELP = {
     "install": "wf install [--project <绝对路径>] [--confirm] [--python <绝对路径>] [--json]",
-    "upgrade": "wf upgrade [--project <绝对路径>] [--apply | --export-deviations --out <目录>] "
+    "upgrade": "wf upgrade [--project <绝对路径>] [--apply [--preview-digest <8位>] | --export-deviations --out <目录>] "
                "[--keep <项目相对路径> ...] [--restore <项目相对路径> ...] [--json]",
-    "uninstall": "wf uninstall [--project <绝对路径>] [--purge] [--apply] [--json]",
-    "repair": "wf repair [--project <绝对路径>] [--apply] [--dispose <处置计划>] [--json]",
+    "uninstall": "wf uninstall [--project <绝对路径>] [--purge] [--apply [--preview-digest <8位>]] [--json]",
+    "repair": "wf repair [--project <绝对路径>] [--apply [--preview-digest <8位>]] [--dispose <处置计划>] [--json]",
     "version": "wf version [--project <绝对路径>] [--json]",
     "self-upgrade": "wf self-upgrade [--manager uv|pipx|pip] [--json]",
     "self-uninstall": "wf self-uninstall [--manager uv|pipx|pip] [--apply] [--json]",
@@ -47,14 +47,14 @@ COMMAND_DESC = {
     "install": "在尚无 .wf/ 的项目中安装系统 wf 命令自身版本对应的发行；首跑只预览，确认后加 "
                "--confirm。--python 选定运行 wf 的解释器（>=3.11 绝对路径，写入本机用户级配置）。",
     "upgrade": "把项目资产升级到登记发行源默认分支上的最新发行（按 tag 创建时间取最新，"
-               "不指定版本、不指定本地发行目录）：首跑只预览，--apply 后在终端输入预览指纹执行；"
+               "不指定版本、不指定本地发行目录）：首跑只预览，--apply 后用 --preview-digest <8位> 或在终端输入预览指纹执行；"
                "--export-deviations 是只读回源，导出本地偏离清单与补丁。",
     "uninstall": "转交已安装版本的独立卸载入口 .wf/bin/uninstall.py（缺该单文件时从对应发行重取同一文件）："
-                 "预览将删除的资产，默认保留项目数据；--apply 输入预览指纹后执行。",
+                 "预览将删除的资产，默认保留项目数据；--apply 后用 --preview-digest <8位> 或在终端输入预览指纹执行。",
     "repair": "转交已安装版本的独立修复入口 .wf/bin/repair.py（缺该单文件时从对应发行重取同一文件）："
               "修复被中断或残留的写入记录——把 .wf/writer.json 复位为空闲（代次 +1、保留维护回执），"
               "不动业务记录与 skill 资产；--dispose <处置计划> 只回写指定维护回执的处置字段。"
-              "首跑只预览，--apply 输入预览指纹才执行；旧写者进程仍存活时拒绝。",
+              "首跑只预览，--apply 后用 --preview-digest <8位> 或终端输入预览指纹才执行；旧写者进程仍存活时拒绝。",
     "version": "显示系统 wf 版本、登记发行源与当前项目已安装的版本。",
     "self-upgrade": "升级系统 wf 命令本身到登记源最新发行（区别于项目内 wf upgrade）：资产基址与安装同源"
                     "（WF_FORGEJO_BASE → 本机安装记录 ~/.wf/system-command.json → 登记实例缺省）；"
@@ -72,12 +72,12 @@ HELP = """wf — 系统级 wf 命令
 用法：
   wf install  [--project <绝对路径>] [--confirm] [--python <绝对路径>] [--json]
       {install}
-  wf upgrade  [--project <绝对路径>] [--apply | --export-deviations --out <目录>]
+  wf upgrade  [--project <绝对路径>] [--apply [--preview-digest <8位>] | --export-deviations --out <目录>]
               [--keep <项目相对路径> ...] [--restore <项目相对路径> ...] [--json]
       {upgrade}
-  wf uninstall [--project <绝对路径>] [--purge] [--apply] [--json]
+  wf uninstall [--project <绝对路径>] [--purge] [--apply [--preview-digest <8位>]] [--json]
       {uninstall}
-  wf repair    [--project <绝对路径>] [--apply] [--dispose <处置计划>] [--json]
+  wf repair    [--project <绝对路径>] [--apply [--preview-digest <8位>]] [--dispose <处置计划>] [--json]
       {repair}
   wf version   [--project <绝对路径>] [--json]
       {version}
@@ -151,9 +151,11 @@ def _parse_flags(command, argv):
     spec = {
         "install": ({"--confirm", "--json"}, {"--project", "--python"}),
         "upgrade": ({"--apply", "--export-deviations", "--json"},
-                    {"--project", "--out", "--keep", "--restore"}),
-        "uninstall": ({"--purge", "--apply", "--json"}, {"--project"}),
-        "repair": ({"--apply", "--json"}, {"--project", "--dispose"}),
+                    {"--project", "--out", "--keep", "--restore", "--preview-digest"}),
+        "uninstall": ({"--purge", "--apply", "--json"},
+                      {"--project", "--preview-digest"}),
+        "repair": ({"--apply", "--json"},
+                   {"--project", "--dispose", "--preview-digest"}),
         "version": ({"--json"}, {"--project"}),
         "self-upgrade": ({"--json"}, {"--manager"}),
         "self-uninstall": ({"--json", "--apply"}, {"--manager"}),
@@ -178,7 +180,7 @@ def _parse_flags(command, argv):
         if command == "upgrade" and name in ("--confirm", "--python"):
             raise UsageError(f"{name} 不适用于 upgrade",
                              {"command": command, "flag": name},
-                             "升级用 --apply + 终端预览令牌；解释器沿用已确认执行器")
+                             "升级用 --apply + 预览指纹（--preview-digest 或终端输入）；解释器沿用已确认执行器")
         if name in RETIRED:
             raise UsageError(f"{name} 已停用：{RETIRED[name]}",
                              {"command": command, "retired": name,
@@ -218,6 +220,16 @@ def _parse_flags(command, argv):
     for name, items in repeated.items():
         if items:
             parsed[name] = items
+    # 预览指纹只服务于应用：没有 --apply 时给结构化拒绝，避免“传了却被静默忽略”。
+    if parsed.get("--preview-digest"):
+        if not parsed.get("--apply"):
+            raise UsageError("--preview-digest 只能与 --apply 同用",
+                             {"flag": "--preview-digest", "command": command},
+                             f"按 `{COMMAND_HELP[command]}` 修正参数：先预览，再 --apply --preview-digest <8位>")
+        if command == "upgrade" and parsed.get("--export-deviations"):
+            raise UsageError("--preview-digest 不适用于 --export-deviations",
+                             {"flag": "--preview-digest", "command": command},
+                             "回源导出是只读动作，不需要预览指纹")
     return parsed
 
 
@@ -306,7 +318,7 @@ def cmd_upgrade(argv, leading, exec_fn):
         root, project.root, upgrade=True, apply=bool(parsed.get("--apply")),
         export_deviations=bool(parsed.get("--export-deviations")), out=parsed.get("--out"),
         keep=parsed.get("--keep") or (), restore=parsed.get("--restore") or (),
-        json_mode=json_mode)
+        preview_digest=parsed.get("--preview-digest"), json_mode=json_mode)
     _status(
         f"已安装 {installed}；最新发行 {release.tag}（{release.commit[:12]}）；"
         f"入口 {root}",
@@ -334,7 +346,8 @@ def _independent(kind, argv, leading, exec_fn):
     command = commands.independent_command(
         project.root, kind, local_script=local_script, release_root=release_root,
         purge=bool(parsed.get("--purge")), apply=bool(parsed.get("--apply")),
-        dispose=parsed.get("--dispose"), json_mode=json_mode)
+        dispose=parsed.get("--dispose"), preview_digest=parsed.get("--preview-digest"),
+        json_mode=json_mode)
     return commands.exec_replace(command, exec_fn)
 
 

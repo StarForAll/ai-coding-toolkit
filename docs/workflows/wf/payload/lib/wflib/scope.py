@@ -418,7 +418,7 @@ def contract_surface_condition(root, touch_paths, declared=None):
 def acceptance_surface_condition(root, touch_paths, acceptance_changed=None):
     """条件③：触碰验收口径来源，或（再次批准时）验收声明发生变化。
 
-    全部可算变化都只作提示 `hint`（与设计稿 §1.1「检测到变化 ≠ 改变承诺」一致）：
+    全部可算变化都只作提示 `hint`（与设计稿 §0.1「检测到变化 ≠ 改变承诺」一致）：
     `detail` 区分三类——`structural`（验收 id 集合或同一 id 的 verification_ids 映射变了；
     改名并同步引用与新增条目都可算）、`acceptance_changed`（正文/措辞）、
     `verifications_changed`（验证定义）。三者都可能只是重命名/纠错，也可能是放宽检查，
@@ -600,6 +600,8 @@ def _is_control_record(path, task_id, installed=None, root=None):
             except Exception:  # noqa: BLE001 — 损坏/缺失按非控制面处理，交正常分类
                 return False
             return isinstance(sibling, dict) and bool(sibling.get("id"))
+    # `.wf/preparations/` 是 legacy（准备记录已退役，2026-12-11）：仍算项目数据，
+    # 这样旧目录存在时不会被误报成外来路径；不写、不迁移、不参与门禁。
     if path.startswith(
         (".wf/session-bindings/", ".wf/writer.json", ".wf/.runtime/", ".wf/workflow-runs/",
          ".wf/install/", ".wf/preparations/")

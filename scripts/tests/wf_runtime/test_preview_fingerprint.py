@@ -69,6 +69,33 @@ class PreviewFingerprintTest(unittest.TestCase):
         issue_body = issue_body[:issue_body.index("    def confirm(self")]
         self.assertNotIn("token_hex", issue_body)
 
+    def test_preview_digest_flag_is_accepted_instead_of_stdin(self):
+        """R10（2026-12-11）：`--preview-digest` 与终端输入二选一；非交互给旗标即可应用。"""
+        self.assertEqual(self.repair.preview_confirmation("0123abcd"), "0123abcd")
+        self.assertEqual(self.repair.preview_confirmation("  0123abcd  "), "0123abcd")
+
+    def test_missing_confirmation_in_non_tty_returns_none(self):
+        """没有旗标、stdin 又不是 TTY：返回 None，由调用方给带回旗标提示的出口。"""
+        import io
+        from unittest import mock
+
+        class _NoTty(io.StringIO):
+            def isatty(self):
+                return False
+
+        with mock.patch.object(self.repair.sys, "stdin", _NoTty("")):
+            self.assertIsNone(self.repair.preview_confirmation(None))
+
+    def test_three_scripts_expose_the_flag_and_the_shared_helper(self):
+        payload = REPO / "docs" / "workflows" / "wf" / "payload"
+        for path in (payload / "install.py", BIN / "repair.py", BIN / "uninstall.py"):
+            source = path.read_text(encoding="utf-8")
+            self.assertIn('"--preview-digest"', source, f"{path.name} 未暴露 --preview-digest")
+            self.assertIn("def preview_confirmation(preview_digest=None):", source,
+                          f"{path.name} 缺唯一确认助手")
+            self.assertNotIn('sys.stdin.readline().strip() if sys.stdin else ""', source,
+                             f"{path.name} 仍在直接读 stdin 确认")
+
     def test_parity_check_prints_an_8_hex_fingerprint(self):
         for name in ("repair.py", "uninstall.py"):
             result = subprocess.run([sys.executable, str(BIN / name), "--token-parity-check"],

@@ -48,11 +48,6 @@ def paths_digest(rels) -> str:
     return records.H("wf-check-paths-v1", ordered)
 
 
-def touch_paths_digest(patterns) -> str:
-    ordered = sorted(set(patterns), key=lambda value: value.encode("utf-8"))
-    return records.H("wf-check-paths-v1", ordered)
-
-
 def acceptance_digest(acceptance) -> str:
     return records.H("wf-acceptance-v1", acceptance)
 

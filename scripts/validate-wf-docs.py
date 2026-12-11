@@ -157,7 +157,32 @@ def _check_thresholds_retired(problems: list[dict]) -> None:
                                  "key": name, "token": token})
 
 
-def _check_states(problems: list[dict]) -> None:
+RETIRED_RELEASE_PHRASES = ("definition prepare", "预览令牌", "终端令牌", "旧令牌")
+
+
+def _check_retired_release_terms(problems: list[dict]) -> None:
+    """发行面/运行时文案不得回流退役命令与退役确认物。
+
+    覆盖 `payload/protocol/*.json`、流程文档、skill、`wflib`、安装/维护脚本——这些是 AI 与人在
+    被阻断时直接读到的文案（2026-12-11 实测：`WF_WIP_UNRESOLVED` 的 exits 仍写“终端令牌”，
+    `codes.json` 仍写“旧令牌”）。历史注释按行内“退役/legacy/历史”豁免，历史只留在机制稿 §13。
+    """
+    targets = list((PAYLOAD / "protocol").glob("*.json"))
+    targets += list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md"))
+    targets += list((PAYLOAD / "lib" / "wflib").glob("*.py"))
+    targets += [PAYLOAD / "install.py"] + list((PAYLOAD / "bin").glob("*.py"))
+    for path in sorted(set(targets)):
+        for lineno, line in enumerate(_text(path).splitlines(), 1):
+            if any(marker in line for marker in ("退役", "legacy", "历史")):
+                continue
+            for phrase in RETIRED_RELEASE_PHRASES:
+                if phrase in line:
+                    problems.append({"file": _rel(path), "line": lineno,
+                                     "reason": "retired command/token wording in release surface",
+                                     "token": phrase})
+
+
+def _check_states(problems: list[dict], cli=None) -> None:
     path = PAYLOAD / "protocol/states.json"
     try:
         data = json.loads(_text(path))
@@ -179,6 +204,16 @@ def _check_states(problems: list[dict]) -> None:
         if token in text:
             problems.append({"file": _rel(path), "line": 0,
                              "reason": "retired concept in states table", "token": token})
+    # 状态表里的 next 是用户第一条可见指引：它点名的子命令必须真的存在
+    # （2026-12-11：`definition prepare` 退役后这里仍指它，新会话第一条建议就是死路）。
+    if cli is not None:
+        known = set(cli.SUBACTIONS.get("definition") or ())
+        for match in re.finditer(r"`definition ([a-z][a-z-]*)`", text):
+            if match.group(1) not in known:
+                problems.append({
+                    "file": _rel(path), "line": 0,
+                    "reason": "states next names an unknown definition subcommand",
+                    "subaction": match.group(1), "known": sorted(known)})
 
 
 def run() -> dict:
@@ -188,7 +223,8 @@ def run() -> dict:
     _check_commands(problems, cli)
     _check_known_drift(problems)
     _check_help_text(problems, cli)
-    _check_states(problems)
+    _check_states(problems, cli)
+    _check_retired_release_terms(problems)
     _check_skill_authoring_paths(problems)
     _check_thresholds_retired(problems)
     return {"ok": not problems, "problems": problems,

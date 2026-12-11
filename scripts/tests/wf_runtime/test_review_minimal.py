@@ -16,7 +16,6 @@ class MinimalReportTest(unittest.TestCase):
         data = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
                 "check-anchor": {"check_id": "c1", "check_anchor": "sha256:x"},
                 "read-scope": ["materials"],
-                "excluded-scope": review.mandatory_exclusions(),
                 "verdict": "pass", "findings": []}
         data.update(overrides)
         return data
@@ -27,28 +26,32 @@ class MinimalReportTest(unittest.TestCase):
         # 2026-12-08：骨架给 axes 占位（空 = 未覆盖）；不写也不拒判，但写了才算覆盖声明。
         self.assertIn('"axes"', text)
         self.assertIn('"conclusion": ""', text)
-        # 2026-12-11：最小报告骨架必须给出读取边界。
+        # 2026-12-11：最小报告骨架必须给出读取边界；排除面不再由报告自报（R7）。
         self.assertIn('"read-scope"', text)
-        self.assertIn('"excluded-scope"', text)
+        self.assertNotIn('"excluded-scope"', text)
 
-    def test_minimal_requires_read_scope_and_excluded_scope(self):
+    def test_minimal_requires_read_scope_but_not_excluded_scope(self):
         payload = self.payload()
         payload.pop("read-scope")
-        payload.pop("excluded-scope")
         result = review.report_input_problems(payload)
         reasons = [item["reason"] for item in result["checks"]["minimal"]]
         self.assertIn("minimal report missing read-scope", reasons)
-        self.assertIn("minimal report missing excluded-scope", reasons)
+        # R7：排除面由 launch/导入记录承载，报告不再自报。
+        self.assertNotIn("minimal report missing excluded-scope", reasons)
+        with_exclusion = self.payload(**{"excluded-scope": ["node_modules/**"]})
+        self.assertEqual(review.report_input_problems(with_exclusion)["checks"]["minimal"], [])
 
     def test_minimal_read_scope_must_be_repo_relative(self):
         result = review.report_input_problems(self.payload(**{"read-scope": ["/etc/passwd"]}))
         reasons = [item["reason"] for item in result["checks"]["minimal"]]
         self.assertIn("report read-scope must use project-relative paths", reasons)
 
-    def test_minimal_read_scope_must_not_intersect_exclusions(self):
-        result = review.report_input_problems(self.payload(**{"read-scope": ["secrets.json"]}))
+    def test_minimal_read_scope_must_not_intersect_launch_exclusions(self):
+        launch = {"exclusions": review.mandatory_exclusions()}
+        result = review.report_input_problems(
+            self.payload(**{"read-scope": [".env"]}), launch=launch)
         reasons = [item["reason"] for item in result["checks"]["minimal"]]
-        self.assertIn("read-scope intersects excluded-scope", json.dumps(reasons))
+        self.assertIn("report read-scope intersects the launch exclusions", json.dumps(reasons))
 
     def test_minimal_read_scope_must_stay_in_launch_readable_scope(self):
         """最小报告也受 launch 可读面约束（此前只有完整协议核这一项）。"""

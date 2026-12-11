@@ -243,7 +243,8 @@ wf install --confirm
 
 # later
 wf upgrade          # preview of the newest project release
-wf upgrade --apply  # apply after the terminal preview token
+wf upgrade --apply --preview-digest 0123abcd  # apply non-interactively
+wf upgrade --apply  # or apply after typing the preview fingerprint in the terminal
 
 wf uninstall        # forwards to the installed independent uninstall entry
 wf repair           # repairs a leftover write record (writer.json → idle)

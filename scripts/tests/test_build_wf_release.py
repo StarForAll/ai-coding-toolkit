@@ -35,6 +35,35 @@ class BuildOrderingTest(unittest.TestCase):
         build_body = self.source.split("def build(", 1)[1].split("\ndef ", 1)[0]
         self.assertNotIn("unlisted", build_body, "检查不该回到 build()：那会在删树之后才失败")
 
+    def test_shared_block_drift_is_detected(self):
+        """三份自含维护脚本的共享块漂移必须被 `--verify-token-parity` 挡住。"""
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            payload = Path(root) / "payload"
+            (payload / "bin").mkdir(parents=True)
+            source = REPO / "docs/workflows/wf/payload"
+            shutil.copy(source / "install.py", payload / "install.py")
+            for name in ("repair.py", "uninstall.py"):
+                shutil.copy(source / "bin" / name, payload / "bin" / name)
+            target = payload / "bin" / "repair.py"
+            text = target.read_text(encoding="utf-8")
+            target.write_text(text.replace('supplied = str(preview_digest or "").strip()',
+                                           'supplied = str(preview_digest or "").strip() + "-x"'),
+                              encoding="utf-8")
+            old_payload = MODULE.common.PAYLOAD
+            MODULE.common.PAYLOAD = str(payload)
+            try:
+                with self.assertRaises(MODULE.BuildError):
+                    MODULE.verify_shared_blocks()
+            finally:
+                MODULE.common.PAYLOAD = old_payload
+
+    def test_shared_blocks_are_identical_today(self):
+        lines = MODULE.verify_shared_blocks()
+        self.assertTrue(any("preview_confirmation" in line for line in lines), lines)
+
     def test_readme_version_must_match_the_release(self):
         # 版本唯一源 = README「目标版本」+ builder --version；断言不写死版本号，
         # 只要求"当前 README 版本通过、相邻版本被拒"（否则每次 bump 都要改测试）。

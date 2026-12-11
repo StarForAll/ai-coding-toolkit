@@ -90,9 +90,10 @@ class LintReportTest(unittest.TestCase):
 
     def test_input_surface_matches_the_importer(self):
         """lint 与导入/判定同一套输入校验：空读范围/窄排除面/状态行位置都由共享实现报出。"""
+        # R7：排除面不再由报告自报；输入面剩下的可核项是读取自述本身与路径形状。
         cases = {
             "read-scope": report(**{"read-scope": []}),
-            "excluded-scope": report(**{"excluded-scope": ["node_modules/**"]}),
+            "read-scope-path": report(**{"read-scope": ["/etc/passwd"]}),
         }
         for check, payload in cases.items():
             facts = review.lint_report(None, None, render(payload))

@@ -137,26 +137,29 @@ class MaterialFixedTest(unittest.TestCase):
         expected = Path(review.slot_dir(self._ctx(), self.task_id, 1, "s1")) / "request.json"
         self.assertEqual(Path(result["facts"]["materials"]["request"]), expected)
 
-    def test_tampered_material_is_rejected_not_silently_reused(self):
+    def test_tampered_material_is_rebuilt_and_recorded_as_fact(self):
+        """R8（2026-12-11）：材料被改动不再拒绝——确定性重建并记 `materials_rebuilt` 事实。"""
         with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
                 mock.patch.object(review.scope_mod, "delivery_set",
                                   return_value=self._delivery()), \
                 mock.patch.object(review, "write_materials",
-                                  side_effect=lambda *_a, **_kw: (
-                                      records.atomic_write(
-                                          Path(_a[4]) / "diff.patch", "original\n"),
-                                      {})[1]):
+                                  side_effect=_complete_materials("original\n")):
             review.context(self._ctx(), self.task, 1, as_value="pi")
         records.atomic_write(self._materials_dir() / "diff.patch", "tampered\n")
         with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
                 mock.patch.object(review.scope_mod, "delivery_set",
-                                  return_value=self._delivery()):
-            with self.assertRaises(review.ReviewError) as caught:
-                review.context(self._ctx(), self.task, 1, as_value="pi")
-        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
-        drift = caught.exception.facts["drift"]
-        self.assertEqual(drift[0]["file"], "diff.patch")
-        self.assertEqual(drift[0]["reason"], "digest mismatch")
+                                  return_value=self._delivery()), \
+                mock.patch.object(review, "write_materials",
+                                  side_effect=_complete_materials("original\n")):
+            result = review.context(self._ctx(), self.task, 1, as_value="pi")
+        rebuilt = result["facts"]["materials_rebuilt"]
+        self.assertEqual(rebuilt["reason"], "manifest drift")
+        self.assertEqual(rebuilt["drift"][0]["file"], "diff.patch")
+        self.assertEqual(rebuilt["drift"][0]["reason"], "digest mismatch")
+        # 重建后的字节回到当前 Check 的物化结果，身份恢复 fixed。
+        self.assertEqual((self._materials_dir() / "diff.patch").read_text(encoding="utf-8"),
+                         "original\n")
+        self.assertEqual(result["facts"]["materials_check"]["state"], "fixed")
 
     def test_adopted_round_can_be_contexted_again(self):
         """采纳过的轮次再取材料不得崩，且不重写字节 / 不换被审 check_id 与采纳时间。"""

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""P1-1：`definition validate/prepare` 必须可跑，且静态校验会挡住保留前缀（机制稿 §7.2）。
+"""P1-1：`definition validate` 必须可跑，且静态校验会挡住保留前缀（机制稿 §7.2）。
 
-此前 `definition` 是 `_unavailable(2, ...)` 桩。现在：`validate` 只读跑六阶段静态校验
-（问题清单按阶段排序），`prepare` 落**可选**准备记录（`{definition_refs, validation,
-progress, ended_at}`，不需要范围授权），未通过的草稿照常保留。
+此前 `definition` 是 `_unavailable(2, ...)` 桩；现在 `validate` 只读跑六阶段静态校验
+（问题清单按阶段排序），不写任何准备记录（准备记录 2026-12-11 退役）。
 
 注入形态 = 去掉「人判点 id 不得占用保留前缀」这一检查 → 违例定义被放行，目标断言必须变红。
 """
@@ -70,30 +69,6 @@ def check():
         problems.append(f"合法定义未通过：{(payload or {}).get('code')} "
                         f"{((payload or {}).get('facts') or {}).get('problems')}")
 
-    prepare_auth = H.prepare_authorization(project, root, "bounded-change", sid=SID)
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "bounded-change",
-                                  "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    preparation = os.path.join(project, ".wf/preparations/bounded-change.json")
-    if rc != 0 or (payload or {}).get("code") != "WF_OK":
-        problems.append(f"prepare 失败：{(payload or {}).get('code')}")
-    elif not os.path.isfile(preparation):
-        problems.append("prepare 未落准备记录")
-    else:
-        record = json.load(open(preparation, encoding="utf-8"))
-        for field in ("schema_version", "id", "definition_refs", "validation",
-                      "progress", "ended_at", "updated_at"):
-            if field not in record:
-                problems.append(f"准备记录缺字段：{field}")
-        if not (record.get("validation") or {}).get("ok"):
-            problems.append("准备记录未记录校验结果")
-        # 机制稿 §5.1：准备动作要在主记录（准备记录）上登记意图并结案
-        action = record.get("action") or {}
-        if action.get("kind") != "definition.prepare":
-            problems.append(f"准备记录未登记 definition.prepare 动作：{action.get('kind')}")
-        elif action.get("state") != "done":
-            problems.append(f"准备动作未结案：{action.get('state')}")
-
     # 目标断言：保留前缀必须被拒
     _write(project, _document("plan-q-1"))
     rc, payload = H.cli(project, ["definition", "validate", "--id", "bounded-change", "--json"],
@@ -105,17 +80,6 @@ def check():
         found = ((payload or {}).get("facts") or {}).get("problems") or []
         if not any("reserved prefix" in str(item.get("reason") or "") for item in found):
             problems.append(f"拒绝原因未点名保留前缀：{found[:2]}")
-
-    # 草稿保留：未通过的 prepare 仍写记录，但 ok=false
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "bounded-change",
-                                  "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    if rc == 0:
-        problems.append("未通过的 prepare 报了成功")
-    else:
-        record = json.load(open(preparation, encoding="utf-8"))
-        if (record.get("validation") or {}).get("ok") is not False:
-            problems.append("未通过的草稿未被记录为 ok=false")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

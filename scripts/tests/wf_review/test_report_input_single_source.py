@@ -102,7 +102,8 @@ class SingleSourceTest(ImportHarness):
     def test_bad_inputs_are_named_the_same_by_lint_and_importer(self):
         cases = {
             "read-scope": payload(**{"read-scope": []}),
-            "excluded-scope": payload(**{"excluded-scope": ["node_modules/**"]}),
+            # R7：排除面不再由报告自报；输入面剩下的可核项是读取路径形状。
+            "read-scope-path": payload(**{"read-scope": ["/etc/passwd"]}),
             "required-fields": {k: v for k, v in payload().items() if k != "verdict"},
             "axes-and-verdict": payload(axes={**AXES, "contract": "fail"}),
             "declared-verdict": payload(verdict="fail"),

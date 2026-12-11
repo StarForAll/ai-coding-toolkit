@@ -518,6 +518,54 @@ def check_hash_domains(doc_lines):
     return len(seen_domains)
 
 
+# ---------------------------------------------------------------------------
+# 2026-12-11 新增检查（R15）：退役句、定义所有权、索引退役短语
+# ---------------------------------------------------------------------------
+
+RETIRED_MECHANISM_PHRASES = ("完整读取侧车", "换会话或哈希变化必须重读", "侧车缺失则重读")
+# 已删除的入口与已改名的确认物：设计稿/机制稿里出现即退役语义回流。
+RETIRED_COMMAND_PHRASES = ("definition prepare", "预览令牌")
+RETIRED_INDEX_PHRASES = ("（换会话重读）", "（当前会话重读）", "（侧车）", "（bind）", "槽位声明")
+NEW_CHECKS = ("退役句（§11.2 侧车 / 命令与令牌词面）", "§1.1 所有权", "索引退役短语")
+
+
+def check_retired_terms(design_secs):
+    """退役语义不得回流：机制稿 §11.2 的旧读取口径、§1.1 的旧所有权、索引的退役消费短语。"""
+    found = []
+    try:
+        m_lines, _m_heads, m_hlines = parse_doc(MECHANISM, r"^#{2,3} (\d+(?:\.\d+)?)\b")
+    except (OSError, UnicodeError):
+        # 机制稿缺失/不可读由 check_mechanism 报；这里不重复、也不因缺文件崩栈。
+        return found
+    m_secs = section_text(m_lines, m_hlines)
+    section_112 = m_secs.get("11.2", "")
+    for phrase in RETIRED_MECHANISM_PHRASES:
+        if phrase in section_112:
+            found.append(f"机制稿 §11.2 仍含退役句「{phrase}」——当前语义是策展条目可解析且与锚点一致")
+    design_text = "\n".join(design_secs.values())
+    # 机制稿 §13 是历史附录（"已退役，不适用"）：旧命令/旧确认物在那里出现是合法的记录，
+    # 不当作退役语义回流（与 debug-ruling 的历史附录处理同口径）。
+    mechanism_text = "\n".join(text for sec, text in m_secs.items()
+                                if not sec.startswith("13"))
+    for phrase in RETIRED_COMMAND_PHRASES:
+        for tag, body in (("设计稿", design_text), ("机制稿", mechanism_text)):
+            if phrase in body:
+                found.append(f"{tag}仍含退役词「{phrase}」——当前口径见 §5.7/§10.3（准备记录退役、预览指纹）")
+    section_11 = design_secs.get("1.1", "")
+    if "需要人签的封闭清单" in section_11:
+        found.append("设计稿 §1.1 仍拥有人签封闭清单——归一定义位在 §4.6")
+    if "§4.6" not in section_11:
+        found.append("设计稿 §1.1 缺 §4.6 指针——人签判据的唯一定义不在本节")
+    if "**判据句**" in section_11:
+        found.append("设计稿 §1.1 仍含判据句定义——归一定义位在 §0.1")
+    if INDEX.exists():
+        text = INDEX.read_text(encoding="utf-8")
+        for phrase in RETIRED_INDEX_PHRASES:
+            if phrase in text:
+                found.append(f"索引表仍含退役消费短语「{phrase}」——改成当前语义（策展/哈希、对象键、显式对象）")
+    return found
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
@@ -535,6 +583,7 @@ if __name__ == "__main__":
     domain_count = check_hash_domains(lines)
 
     secs = section_text(lines, hlines)
+    errors.extend(check_retired_terms(secs))
     sec_lines = section_lines(lines, hlines)
     check_tier(sec_lines)
     check_mechanism(headings, ch_heads, sec_lines)
@@ -565,7 +614,7 @@ if __name__ == "__main__":
             f"OK：设计 {len(lines)} 行 / charter {len(ch_lines)} 行；定义位点 {len(sites)}+{len(ch_sites)} 个；"
             f"索引表 {len(raw_rows)} 行；消费点缺项 {gaps}；三率：定义命中 {def_rate:.0%} / "
             f"消费点命中 {consume_rate:.0%} / 引用检查残差 {skipped} 行（输出不设阈值）；"
-            f"七项检查 + 覆盖率断言通过"
+            f"七项检查 + 覆盖率断言通过；新增检查：{' / '.join(NEW_CHECKS)} 通过"
         )
         sys.exit(0)
     sys.exit(1)

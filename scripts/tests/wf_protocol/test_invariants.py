@@ -22,7 +22,9 @@ LIB = os.path.join(PAYLOAD, "lib")
 PROTOCOL_DIR = os.path.join(PAYLOAD, "protocol")
 
 # 非原因码的 `WF_*` 字面量：环境变量与模板占位标记（机制稿 §2.3 的 `{{WF_REQUIRED:<field>}}`）。
-NON_CODE_TOKENS = frozenset({"WF_DEBUG", "WF_PROJECT_ROOT", "WF_REQUIRED", "WF_REQUIRED__"})
+# 非原因码的 `WF_` 词面：入口转交/验证子进程的环境变量名（不是码表条目）。
+NON_CODE_TOKENS = frozenset({"WF_DEBUG", "WF_PROJECT_ROOT", "WF_PROJECT", "WF_BOOTSTRAP",
+                             "WF_TEST_MODE", "WF_REQUIRED", "WF_REQUIRED__"})
 
 
 def _load_script(name, filename):

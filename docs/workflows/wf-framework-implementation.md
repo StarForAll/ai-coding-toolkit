@@ -13,9 +13,9 @@ normative: 本文件只定义文件布局、脚本接口、命令形态与发行
 >
 > **追加退役提示（2026-12-10）**：`bind`、activation、spec 读取侧车、`debug-ruling` 已退役；本文相关描述属历史实现记录。当前行为以 `wf help`、`payload/workflows/*.md` 与设计稿 §6.2、设计稿 §6.5 为准。
 >
-> **追加退役提示（2026-12-11）**：项目谱系 `project_id`、`repair --rebuild-project-id`、`definition prepare --authorization/--disposition`、`task.changes-persisted` 这个 required 步骤、实施 CLI 的发起/失效门禁均已退役；审查暂存目录改用项目根哈希，归档提交后置核验替代该步骤。本文相关段落属历史记录。
+> **追加退役提示（2026-12-11）**：项目谱系 `project_id`、`repair --rebuild-project-id`、**`definition prepare` 整条命令与准备记录**（子命令只剩 `definition validate`）、`task.changes-persisted` 这个 required 步骤、实施 CLI 的发起/失效门禁均已退役；审查暂存目录改用项目根哈希，归档提交后置核验替代该步骤。本文相关段落属历史记录。
 
-**目录**：§0 效力与遵循声明 · §1 资产与模块拆分 · §2 CLI 与子命令面 · §3 命令引导与执行器解析 · §4 发行物组装 · §5 审查适配 · §6 首轮最小闭环实现清单 · §7 验证与验收映射 · §8 单页使用速查 · §9 未落地项与已裁定事项
+**目录**：§0 效力与遵循声明 · §1 资产与模块拆分 · §2 CLI 与子命令面 · §3 命令引导与执行器解析 · §4 发行物组装 · §5 审查适配 · §6 首轮最小闭环实现清单 · §7 验证与验收映射 · §8 单页速查（由发行资产承载） · §9 未落地项与已裁定事项
 
 ## 0. 效力、遵循声明与阅读方式
 
@@ -55,7 +55,7 @@ normative: 本文件只定义文件布局、脚本接口、命令形态与发行
     ├── tasks/                                    # 项目数据：任务记录与内容
     │   ├── <task-id>-<slug>/{task.json, prd.md, design.md, implement.md, review/review-round-<N>/<slot>.md}
     │   └── archive/<YYYY-MM>/<task-id>-<slug>/...
-    ├── preparations/<preparation-id>.json        # 项目数据：准备记录
+    ├── preparations/<preparation-id>.json        # 旧准备记录（legacy，只读；2026-12-11 退役）
     ├── user-workflows/<workflow-id>.md           # 项目数据：用户工作流定义
     ├── workflow-runs/<run-id>.json               # 项目数据：实例记录
     ├── workflow-runs/<run-id>/definition.md      # 项目数据：固定快照
@@ -107,8 +107,8 @@ normative: 本文件只定义文件布局、脚本接口、命令形态与发行
 |---|---|---|---|---|---|
 | 任务记录与内容 | `.wf/tasks/<task-id>-<slug>/` | 入口写判定字段；AI 起草 PRD/design/implement | 不替换 | 保留 | 删除 |
 | 归档任务 | `.wf/tasks/archive/<YYYY-MM>/` | 归档入口 | 不替换 | 保留 | 删除 |
-| 准备记录 | `.wf/preparations/<preparation-id>.json` | 准备入口 | 不替换 | 保留 | 删除 |
-| 用户定义 | `.wf/user-workflows/<workflow-id>.md` | 已绑定/准备会话按授权 | 不替换 | 保留 | 删除 |
+| 旧准备记录（legacy） | `.wf/preparations/<preparation-id>.json` | 无（2026-12-11 退役，旧文件只读忽略） | 不替换 | 保留 | 删除 |
+| 用户定义 | `.wf/user-workflows/<workflow-id>.md` | 人在授权范围内起草；`definition validate` 只读校验 | 不替换 | 保留 | 删除 |
 | 实例、快照与步骤产物 | `.wf/workflow-runs/<run-id>.json`、`<run-id>/definition.md`、`<run-id>/artifacts/<step-id>/` | 实例入口；步骤产物由对应任务在其批准范围内写 | 不替换；格式不兼容保留原文并阻断相关实例 | 保留 | 删除 |
 | 旧会话绑定（legacy） | `.wf/session-bindings/<session-key>.json` | 无（旧版本写入） | 不替换 | 只读 | 删除 |
 | 维护回执 | `.wf/writer.json` | 维护入口（只写 maintenance_results；历史 state 字段只读容忍，机制稿 §4.5） | 不替换，只有专门维护入口更新 | 保留 | 删除（最后一步） |
@@ -252,7 +252,7 @@ docs/workflows/wf-cli/         # 系统级 wf 命令发行包（不投放项目�
 | `archive` | `--task <id> --decision <path>`（人调用 finish 的证据 + 提交授权 `commit_grants`） | `task.archive` | 正常归档（由 `wf-finish` 调用） | 机制稿 §3.5、机制稿 §9.3 门禁 | 1 |
 | `baseline-apply` | `--task <id> --files a,b,c --decision <path>`（或 `--proposal <path>`；`--preview` 只读） | `baseline.apply` | 基线/配置成组应用 | 机制稿 §3.4 | 1 |
 | `spec-update` | `--task <id> --changes <path>`（可先 `--changes-draft`） | `spec.update` | 知识变更成组应用 | 机制稿 §3.1、§8.4 | 1 |
-| `definition` | `prepare --id <workflow-id> [--end]`（可选准备记录；`--end` 只收口记录） \| `validate --id <workflow-id>`（只读校验） | `definition.prepare` / `definition.validate` | 准备记录 / 静态校验（不做范围授权、不处置 WIP） | 机制稿 §3.1、§7.2 | 2（2026-11-12 已交付） |
+| `definition` | `validate --id <workflow-id>`（只读校验） | `definition.validate` | 静态校验（只读、不写记录；准备记录 2026-12-11 退役） | 机制稿 §7.2 | 2（2026-11-12 交付，2026-12-11 收敛） |
 | `run` | `create --creation <path>`（建立实例代次并首次绑定） \| `advance --run <id> [--decision <path>]` \| `pause --run <id> --reason <text>` \| `resume --run <id> [--decision <path>]`（解除**实例**暂停；`--decision` 可选） \| `locate --run <id>`（只读） \| `finish --run <id> [--decision <path>]`（正常结束；有覆盖实例记录的 `commit` 授权才提交，否则停在 `persist_pending`） \| `terminate --run <id> --plan <path>`（批量处置计划，元素 `{object, decision_ref, reason}`；`decision_ref` 为内联 `Decision`，其 `choice` 声明处置：`放弃`/`abandon` 或 `保留`/`keep`——**这两个取值由本文定义**） | `run.advance` / `run.terminate`（`create` 由会话侧车意图承载首次创建、`pause`/`resume` 是该动作的受控字段写入、`locate` 是只读断言） | 实例创建、推进、暂停/恢复与终态 | 机制稿 §2.2（实例暂停/恢复）、机制稿 §7.3、机制稿 §7.4 | 2（2026-11-12 **已交付**：`create`/`locate`/`advance`/`pause`/`resume`/`terminate`/`finish` 全部可用） |
 | 系统级 `wf install` / `wf upgrade` | 见本文 §4.1.1；本层不注册 `upgrade` | `asset.apply`（外部承接标识 `upgrade`） | 维护（机制稿 §10.3） | 全路径 | 3 |
 | 系统级 `wf repair` | 转交已安装 `repair.py`（预览 + 令牌）；第二形态 `--dispose <plan>` 做维护组处置回写（见本文 §4.6） | `repair.apply` | 受控修复（机制稿 §5.4） | 机制稿 §5.4 | 1（写权/绑定/锚点最小恢复）、3（全部资产修复） |
@@ -260,7 +260,7 @@ docs/workflows/wf-cli/         # 系统级 wf 命令发行包（不投放项目�
 | `confirm-executor` | `--scope system\|global\|project` | 引导层例外（机制稿 §8.2） | 无（只核配置键与版本；不写确认记录） | — | 1 |
 | `version` | `[--json]` | 只读 | 无 | — | 1 |
 
-**阶段回退的承载与再入路径（实质规划变更）**：机制稿 §2.2 的「实质规划变更」行只给目标状态（进入 `phase=plan`、原批准/检查留历史但当前无效、`status` 不回未开工）与失败出口（人澄清并重批），调用形态由本文补：`task-replan --task <id> --decision <文件>`（决定须 `choice=replan`），机制操作 `task.transition`，与其他迁移共用同一套迁移入口（`wflib/tasks.py::cmd_task_replan` 等 `cmd_task_*` 处理器，动作记 `task.transition`，见本文 §6.3）。它的边界是**只做这一行迁移**——不改写 PRD、不写 `touch_paths`、不产生新批准、不改既有 `entry_snapshot` 的内容；原批准/检查的留史与失效按机制稿 §1.3 的 `check_history` 与机制稿 §2.2 该行定义，本文不在命令面复述状态机。回 Plan 之后仍是既有两步：`task-approve`（批准规划，源态含 `in_progress/plan`）→ `task-start`（再入 Execute：重新提取 PRD 并与当前有效批准核对后替换 `entry_snapshot`，按机制稿 §2.3），不设第三个迁移入口，也不允许在 Execute/Check/Finish 直接改 `task.phase`。速查中「回 Plan 补可证包含条目」「回 Plan 扩范围重批」的出口即这条命令加上述两步（本文 §8.2）。
+**阶段回退的承载与再入路径（实质规划变更）**：机制稿 §2.2 的「实质规划变更」行只给目标状态（进入 `phase=plan`、原批准/检查留历史但当前无效、`status` 不回未开工）与失败出口（人澄清并重批），调用形态由本文补：`task-replan --task <id> --decision <文件>`（决定须 `choice=replan`），机制操作 `task.transition`，与其他迁移共用同一套迁移入口（`wflib/tasks.py::cmd_task_replan` 等 `cmd_task_*` 处理器，动作记 `task.transition`，见本文 §6.3）。它的边界是**只做这一行迁移**——不改写 PRD、不写 `touch_paths`、不产生新批准、不改既有 `entry_snapshot` 的内容；原批准/检查的留史与失效按机制稿 §1.3 的 `check_history` 与机制稿 §2.2 该行定义，本文不在命令面复述状态机。回 Plan 之后仍是既有两步：`task-approve`（批准规划，源态含 `in_progress/plan`）→ `task-start`（再入 Execute：重新提取 PRD 并与当前有效批准核对后替换 `entry_snapshot`，按机制稿 §2.3），不设第三个迁移入口，也不允许在 Execute/Check/Finish 直接改 `task.phase`。速查中「回 Plan 补可证包含条目」「回 Plan 扩范围重批」的出口即这条命令加上述两步（速查里对应的时点行见发行资产 `payload/workflows/quick-reference.md`）。
 
 **结构化人工输入（约定）**
 
@@ -362,7 +362,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 ### 2.3.5 复杂产物与 spec 结构复验
 
 - **批准决定的消费**：`task-approve` 从决定集中筛出 `choice ∈ {approve, 批准}` 的那一条作为批准；没有即 `WF_SEMANTIC_DECISION`（facts 列实际 choice 与可接受值）。该决定的 `object_digest` 若存在必须等于当前 PRD 摘要（`subject` 含任务 id 时兜底），不符即 `WF_APPROVAL_MISSING`。开工门禁 `task.plan-approved` 复核 `plan.approval.choice` 仍在可接受集合内——拒绝或无关决定不得因「记录存在」放行。
-- **复杂产物门禁**（分级先按本文 §8.5「复杂度」的四项汇总定稿，再执行本节检查）：复杂度为 `complex` 时，`design.md` 与 `implement.md` 必须在批准前存在、**非空**且不含未填占位（`{{WF_REQUIRED:…}}` 与 `__WF_REQUIRED__`）；`task-start` 在既有 PRD 占位校验后复核同一集合。空文件记 `empty`、去掉标题行与空行后无内容记 `empty body`——只有标题不算填完。任一不合即 `WF_TEMPLATE_INCOMPLETE`（facts 逐份列产物与 reason：`missing`/`empty`/`empty body`/`unfilled placeholders` 并带具体 `fields`）。文件摘要参与版本哈希，不替代「齐全且已填」；轻量任务仍是 PRD-only，不受影响。
+- **复杂产物门禁**（分级先按设计稿 §4.3 的四项条件汇总定稿，再执行本节检查）：复杂度为 `complex` 时，`design.md` 与 `implement.md` 必须在批准前存在、**非空**且不含未填占位（`{{WF_REQUIRED:…}}` 与 `__WF_REQUIRED__`）；`task-start` 在既有 PRD 占位校验后复核同一集合。空文件记 `empty`、去掉标题行与空行后无内容记 `empty body`——只有标题不算填完。任一不合即 `WF_TEMPLATE_INCOMPLETE`（facts 逐份列产物与 reason：`missing`/`empty`/`empty body`/`unfilled placeholders` 并带具体 `fields`）。文件摘要参与版本哈希，不替代「齐全且已填」；轻量任务仍是 PRD-only，不受影响。
 - **标记字段名**：`{{WF_REQUIRED:<field>}}` 的 field 允许 `[A-Za-z0-9_-]`（机制稿 §10.2「非空 ASCII 字段名」）——发行模板自身使用的 `data-flow`、`non-goals`、`verification-commands`、`example-good`、`example-bad` 必须被识别，否则成品校验与 `template_markers` 双向登记都会漏。
 - **spec 结构复验**：改写 frontmatter 必须保留起止分隔符；`disable` 写盘后重新解析并核对 `status=disabled` 且无 problems，不成立即 `WF_RECORD_INVALID`——报成功之前先证明文件仍可路由。
 
@@ -502,9 +502,9 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **skill 正文的否定式禁令与设计稿 §1.1 写作纪律（外部 7，2026-11-23 收口）**：设计稿现行规则是「精确权限边界的否定句须写明手段与对象并给一个正例；`不做` 段保持简短即可」；13 个 skill 中 9 个含「不做」段，按此口径保留；提交、项目树写入、`.wf/**` 等关键边界已补正例（`.wf/**` 见 `wf-continue` 的 vendor 段）。
 - - **宿主会话标识适配层已移除（2026-12-07）**：`payload/hooks/codex-session-identity.py` 与 `.wf/.runtime/host-session-map/` 不再投放/写入；入口不读请求信封 session、不读环境变量、不解析 OS 锚点。旧映射文件与旧绑定只读容忍；`enable` 只做 doctor，`bind` 只写 `.wf/.runtime/last-object`。
 - **无锚点出口的语气债已修（2026-11-12）**：机制稿 §1.4 规定显式 `provider=wf` 信封**一律** `WF_IDENTITY_UNRESOLVED`（无本地证据），自动模式下 `issued_id` 由入口在执行边界派生；唯一可用的显式通道是 `provider=host`（宿主给出稳定 `session_id`）。此前四处出口写「用显式信封（--envelope/stdin）」而未点明 provider，等于把一条会被拒的路写成出路（本任务 `prework.md` §1 登记的残余）。现在四处共用一个常量 `cli.EXPLICIT_ENVELOPE_EXIT`，文案本身说明「`provider=wf` 的显式信封会被拒」。用例：`scripts/tests/wf_runtime/test_identity_exit_text.py`（文本断言：四处不再出现裸「用显式信封」）。**这是文案订正，不改任何身份判定**。
-- **定义的准备与静态校验（2026-11-12 交付；2026-12-11 收敛）**：`definition validate --id <id>` 只读跑机制稿 §7.2 的六阶段（格式/schema → 局部 id 与保留前缀 → 引用来源与顺序 → 路径 → required/skip 与替代映射 → 完成/验证/人判声明），问题清单按 `stage` 排序返回、`ok=false` 时给 `WF_DEFINITION_INVALID`；`definition prepare --id <id>` 落**可选**准备记录 `.wf/preparations/<id>.json`（`{definition_refs, validation, progress, ended_at}`；旧记录的 `session_key`/`scope_paths`/`authorization`/`wip` 只读兼容），不再需要范围授权、不处置工作区，**未通过的草稿照常保留**并在 `validation.ok=false` 中留痕；准备通道**不取写权**（2026-12-05 退役）：别的会话持写权也不阻断 `prepare`，并发同一目标由 `.wf-lock` 的记录写互斥串行（记录是每个定义的最新快照，不是锁）。
+- **定义的静态校验（2026-11-12 交付；2026-12-11 收敛）**：`definition validate --id <id>` 只读跑机制稿 §7.2 的六阶段（格式/schema → 局部 id 与保留前缀 → 引用来源与顺序 → 路径 → required/skip 与替代映射 → 完成/验证/人判声明），问题清单按 `stage` 排序返回、`ok=false` 时给 `WF_DEFINITION_INVALID`；**准备记录已退役**（2026-12-11）：不再有 `definition prepare` 子命令、也不再写 `.wf/preparations/<id>.json`（旧文件只读忽略），校验不取写权、不处置工作区，**未通过的草稿照常保留**并在 `validation.ok=false` 中留痕；准备通道**不取写权**（2026-12-05 退役）：别的会话持写权也不阻断 `prepare`，并发同一目标由 `.wf-lock` 的记录写互斥串行（记录是每个定义的最新快照，不是锁）。
   **机械/判断分界**：结构、id 唯一与保留前缀、引用存在与顺序、路径边界、跳过替代的下游一致性、必要验证是否被步骤承载——全是事实；「定义写得够不够清楚」「某个 skip 条件该不该被认可」由人判。`completion` 的自然语言不被求值，`content_version` 只作展示不参与门禁（机制稿 §7.1）。
-  **已交付（2026-11-12；2026-12-11 收敛）**：① 实例的推进/暂停/终止（`run advance/pause/terminate`）已实现（`run create`/`locate` 同批于 2026-11-12 交付，见下条）；② `run create` **不再要求准备记录**，也不核 `session_key`/`scope_paths`——创建只看人确认的定义摘要、输入与已表态步骤适用性；③ `definition prepare` 仍写 `definition.prepare` 动作意图，准备期的中断恢复按记录级/动作级事实读取。用例：`scripts/tests/wf_runtime/test_definition.py`（18 例）与 `repro/definition-static-check.py`（双模）。
+  **已交付（2026-11-12；2026-12-11 收敛）**：① 实例的推进/暂停/终止（`run advance/pause/terminate`）已实现（`run create`/`locate` 同批于 2026-11-12 交付，见下条）；② `run create` **不再要求准备记录**，也不核 `session_key`/`scope_paths`——创建只看人确认的定义摘要、输入与已表态步骤适用性；③ 准备记录与 `definition.prepare` 动作已删除（2026-12-11）：校验是只读动作，没有待恢复的记录；旧 `.wf/preparations/` 只读忽略。用例：`scripts/tests/wf_runtime/test_definition.py`（18 例）与 `repro/definition-static-check.py`（双模）。
 - **第二轮二次审计的六处补齐（2026-11-12）**：逐句核机制稿 §7.1–§7.4 后又发现六处，全部修在实现侧：
   ① **受控返工的返回定位**（机制稿 §6.2、§7.3）：`run advance` 现在识别「游标停在 `sequence_changes` 登记的 R 上」——R 未归档报等待、R 已归档但 T 仍挂起报等待复评、R 已归档且 T 已复评则**按 `resume_task` 把游标返回 T** 并在 `run.advance` 动作里留痕；R 的归档不算原定义步骤完成。用例：`test_rework_cursor.py`（4 例）。
   ② **可略步骤必须声明 skip**（机制稿 §7.1）：`required=false` 却无 `skip` 对象即拒；`skip.condition` 必须非空文本。此前"可略"会静默退化成"必需且无替代"。
@@ -514,7 +514,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
   ⑥ **拒绝未登记键**（机制稿 §7.1 字段闭集，人裁甲）：根/step/action/output/verification/human_point/input 七处按闭集核，`required`/`skip` 之类拼错不再静默改变行为（此前实测：`requird` → 步骤静默变必需、`skp` → 可略声明整块丢失）。影响面已测：仓库内 3 个含定义标记的 `.md` 均 0 未知键；`run advance` 只 `parse_definition` 不重跑静态校验，**在途实例不受影响**。用例：`test_definition_closed_set.py`（8 例）。
   **顺带修掉的实现缺陷**：`_previous_task_step` 此前不过滤被略过的任务步骤，导致"前一任务步骤略过 → `WF_DEPENDENCY_UNMET` 找不到任务"；机制稿 §7.3 要求顺序前置只引用**上一未略过**的任务步骤，现已按声明 `skipped` 与实例 `step_results[].kind=skipped` 两个来源过滤。用例：`test_order_edges.py`（5 例）。
 - **定义版本迁移：本版不实现，且这是有意的（2026-11-12 登记）**：机制稿 §7.3 要求「必需步骤变更必须按定义版本迁移/退出路径处理」，设计稿 §8.2 的「工作流兼容与迁移」行要求「只对**主动采用新执行语义**做迁移预览/人确认并处置旧实例」。本版的处置是**不做迁移能力**，理由与边界逐条写清：
-  ① **在途实例不受源定义变更影响**——`run advance` 只解析 `.wf/workflow-runs/<run-id>/definition.md` 的固定快照（`load_definition` 只服务 prepare/validate/create 的源定义定位），源文件改了既不改快照也不改已完成步骤；
+  ① **在途实例不受源定义变更影响**——`run advance` 只解析 `.wf/workflow-runs/<run-id>/definition.md` 的固定快照（`load_definition` 只服务 validate/create 的源定义定位），源文件改了既不改快照也不改已完成步骤；
   ② **版本不兼容在静态校验阶段拒绝**——`format_version != 1` 直接是 `WF_DEFINITION_INVALID`（`parse_definition` 第 1 阶段），不会「把不支持版本当兼容」；
   ③ **退出路径已有**——不符新语义的实例走 `run terminate`（保留任务写 `independent_resume` 独立接续），不靠迁移把旧任务重新认领；
   ④ **「主动迁移」属未登记能力**：若将来要做，须先加「迁移预览 + 人确认 + 旧实例处置」三件，并按 charter T7 同批改机制稿 §7.3 与设计稿场景行；现在**不存在**这条路径，也不以兼容问题阻断无关普通任务。
@@ -523,7 +523,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **`gate` 的实例分支（2026-11-12 补齐 G05 点名的 `gates.py` 第二轮面）**：绑到实例的会话现在能只读查门禁。`evaluate_instance()` 报每个步骤的 `type/required/applicability/result/task/current`，以及**当前在等什么**（人判步骤待答 → `WF_SEMANTIC_DECISION`；等任务 → 说明 advance 只认正常归档+持久化；未完成动作 → `WF_ACTION_INCOMPLETE`；快照不可解析 → `WF_HISTORY_UNRESOLVED`）。**零写入**：不写游标、`step_results`、不建任务。用例：`repro/gate-run.py`（双模：注入"只回空门禁" → 红；另测零写入）。
 - **`load_definition` 成为唯一定义加载入口（2026-11-12 补齐 G04 点名的第二轮面）**：此前是抛 `CapabilityUnavailable(round 2)` 的死桩（零调用者），实际加载散在 `_definition_text`。现在 `load_definition(root, id)` 返回 `(doc, problems, text, path)`，`definition validate`、`definition prepare`、`run create` 三处共用；文件缺失时 `text=None` + 一条 `stage 0` 问题。用例：既有 `repro/definition-static-check.py`、`repro/run-create-once.py` 双模全绿。
 - **`ready` 把实例列为可绑定候选（2026-11-12 补齐 V1 的「就绪候选枚举」）**：`ready` 新增 `run_candidates[]`（`id/workflow_id/terminal/paused/created_at/steps_settled/ready/blockers`）与 `suggested_run`，资格判据与 `_eligible_run_bind` 同一份（终态拒绑、暂停进 blockers）；`next_` 补 `bind --run`。用例：`test_ready_runs.py::ReadyRunCandidatesTest`（2 例：在途实例成为候选并给出 steps_settled；暂停/终态进 blockers 且不出建议）。
-- **`definition prepare` 的准备动作意图（2026-11-12 按机制稿 §5.1 补齐）**：准备动作的主记录是**准备记录本身**，所以 `definition.prepare` 动作登记在 `.wf/preparations/<id>.json` 的 `action` 字段（steps `static_check` / `write_preparation`），**未通过校验的草稿同样登记并结案**（摘要标 `draft-only`）——草稿也是准备动作的结果，不写就等于"做了但没留痕"。`facts` 回显动作 id 与状态。用例：`test_definition.py::PrepareActionTest`（2 例）+ `repro/definition-static-check.py` 的准备记录断言（缺动作或未结案即红）。
+- **`definition prepare` 的准备动作意图（2026-11-12 交付；2026-12-11 随准备记录退役删除，以下为历史实现记录）**：当时准备动作的主记录是**准备记录本身**，所以 `definition.prepare` 动作登记在 `.wf/preparations/<id>.json` 的 `action` 字段（steps `static_check` / `write_preparation`），**未通过校验的草稿同样登记并结案**（摘要标 `draft-only`）——草稿也是准备动作的结果，不写就等于"做了但没留痕"。`facts` 回显动作 id 与状态。用例：`test_definition.py::PrepareActionTest`（2 例）+ `repro/definition-static-check.py` 的准备记录断言（缺动作或未结案即红）。
 - **巡检四类三态（2026-11-12 按机制稿 §8.5 补齐）**：`inspect` 的 `governance.four_class_verdicts` 给出**四类各自** `passed/failed/unknown`——归档引用、归档终态、归档 id、知识——外加 `uncovered`（未覆盖对象）与 `overall`。口径：结构探针跑通且无处置项 = `passed`；有需处置/待核对条目 = `failed`；样本不足、条目不可解析、配置缺失 = `unknown`。**`unknown` 不等于通过**（有一条 unknown，`overall` 就不是 passed），整体顺序 failed > unknown > passed。只核结构，语义矛盾仍交人对照正文。用例：`test_four_class_verdicts.py`（6 例：全清通过、unknown 不当作过、failed 压过 unknown、归档不完整落 unknown、非 archived 状态落 id 类、治理清单落知识类）。
 - **三处过程义务补齐（2026-11-12，机制稿 §6.2、机制稿 §6.3）**：① **返工普通任务分支在入口内 release**——T 暂停落盘后同一原子段内释放写权（`writer.release` + `_atomic_writer_action`），否则"暂停了但写权还握着"，新会话绑不了 R；同一实例分支不释放（游标还在实例内）。② **替换预览** `task-replace --preview`：只读列出继承路径、`touch_paths` 未覆盖项、下游重连对象、未归档返工、实例映射（`run/step_id/cursor`）与 T 的 `paused/suspended`；不建 S、不改 T、零写入。③ **复评按锁内条件核验**：写权只作诊断，`task-reassess` 不再因未持权退回“待复评”；条件不齐返回 `waiting` 与逐条事实（不是 `WF_WRITER_BUSY`），不影响任何已成立的归档。
   用例：`repro/task-replace-preview.py`（双模：注入空壳预览 → 红；另测覆盖后不报未覆盖、预览零写入）、`repro/task-rework.py` 第 ④ 步（复评 waiting）。
@@ -574,7 +574,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **状态短视图（2026-11-07 B7；2026-12-07 收敛）**：`.wf/.runtime/last-envelope.json` 只保存可丢弃的状态短视图，不含身份/activation/代次；丢失不影响判定。`status --short` 回 `{id,title,status,phase,complexity,tdd,check,directory,plan_version,repair_scope,writer,handover_for_me,legacy_unverifiable}`（2026-11-29 增 directory/plan_version；避免整份 `task.json` 进上下文）。用例：`repro/envelope-cache-and-short.py`。
 - **任务目录规范文件集（2026-11-07 B6）**：规范文件只有 `task.json`/`prd.md`/`design.md`/`implement.md` 与 `review/round-N/review-<agent>.md`；`status` 在绑定时回 `facts.task.files {count, unexpected}`，把自建的"证据/协议"文件点名出来（只读，不阻断）。审查导入目录同步改为 `review/round-N/review-<agent>.md`（旧名 `review/review-round-N/<slot>.md` 仍可读）。用例：`repro/task-dir-canonical.py`。
 - **证据输入命令化（2026-11-07 B5，针对 dogfood 的"僵硬"）**：`baseline-apply` 新增 `--files a,b,c --decision <批准文件> [--preview]`——提案（哪些文件/前像/内容摘要）由入口从工作树生成，人只看摘要批准（`object_digest` 绑定提案内容）；`task-knowledge` 新增 `--no-update` 简写；`wf.py help <命令>` 给出各写命令的输入结构与最小示例。配套纪律写进 `wf-continue`/`wf-finish`/`wf-bootstrap` 技能：可写的只有决定文件/`--review-notes`/`--changes`/基线提案，验证结果、门禁预览、提交清单与摘要一律由入口生成，不自建。用例：`repro/baseline-apply-generated.py`、`repro/help-covers-write-commands.py`。
-- **审查读取范围：排除声明必须有内容覆盖（2026-11-07 审计 665 后补）**：`review.decide` 现在核 `excluded-scope` 是否覆盖凭据（`.env`/`id_rsa`/`.npmrc`…）、私密配置（`.codex/config.toml`…）、项目外路径（以 `..`/`/` 开头）、其他任务目录（`.wf/tasks/**`）；缺任一类 → `WF_REVIEW_INVALID` 并点名缺失类别，**拒绝时同时给三档出口**。审计结论：此前只核「非空」，写 `["node_modules/**"]` 即可通过——该承诺从未有机制兜底；**无法核的部分**是 reviewer 实际读了什么（无遥测），如实登记。用例：`repro/review-excluded-scope-covers.py`。
+- **审查读取范围：排除面由 launch 承载（2026-11-07 审计 665 后补；2026-12-11 R7 收窄）**：报告不再自报 `excluded-scope`——本轮排除面只在 `review-launch` 记录里（凭据/私密配置/项目外路径/其他任务目录由入口合并，只增不减）；报告只写 `read-scope`（必填、仓库相对、不得与本轮排除面交叠，交叠即 `WF_REVIEW_INVALID`）。`excluded-scope` 的“必须覆盖敏感面”格式门禁已退役：它只能约束 reviewer 的抄写，核不到实际读取面（无遥测），却制造格式返工。旧报告带该字段仍可导入（内容忽略）。用例：`repro/review-excluded-scope-covers.py`（现核读取面交叠）。
 - **复杂度条件②③④已改为事实核对（2026-11-07 关闭 外部 8）**：`scope.py` 新增三支探针——②`contract_surface_condition`（`.wf/bin/**`、`.wf/lib/**`、`.wf/templates/**`、`.wf/workflows/**` 命中，或 `AGENTS.md` 含 `TRELLIS:START` 托管块）；③`acceptance_surface_condition`（`.wf/baseline.md`、`.wf/project-config.json` 命中，或再次批准时 acceptance id 集合变化）；④`expansion_condition`（再次批准时触碰面覆盖上一版批准面之外）。`_complexity_proposal` 汇总四项，任一 true/**unknown** 即提出 complex（证据取不到时按 unknown 处理，不静默放行）。口径：改 spec 正文属知识更新，**不**自动算③（设计稿 §4.3 说的是「变化」不是「触碰」）。用例同上。
 - **`cmd_enable` 的「人确认已停用」分支已删除（2026-12-08 人裁）**：不再有 `trellis_disabled_confirmed`/`trellis_loaded` 输入，也不再有 `WF_SEMANTIC_DECISION` 待核档；Trellis 存在即业务写 `WF_FLOW_CONFLICT`，`enable` 只读报告。原 `repro/enable-disabled-branch.py` 用例随口径删除。
 - **巡检整数倍只算不触发（外部 10，**2026-11-12 已交付**）**：`inspect` 会算 `inspection.due`，但归档成功后不提示；设计稿 §5.4 的周期触发退化为「人恰好去看 inspect」。现在 `cmd_archive` 尾部的 `inspection_hint` **复用同一判定**（`_governance_summary` 的 `inspection`），删掉了原先硬编码的 `every = 10` 与「数全部归档（含异常与坏记录）」的第二份算法——两份算法必然漂移成「提示说到点、巡检说没到」。
@@ -827,7 +827,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 | D08 | 跨任务目标碰撞预检、记录级幂等指纹 | `wflib/actions.py::action_id/new_action/pending/step_done/complete`；碰撞预检在各命令入口就地判定（`task-new`/`archive`/`task-abandon` 与 `spec` 的 `WF_TARGET_COLLISION`），**没有独立的 `preflight_collisions`/`begin`/`apply_steps`/`reenter` 函数** | 跨轮；第二轮加入全部依赖/实例目标 | `数据与恢复`、`受控修复` |
 | D09 | repair 预览/确认/验证/留痕、关闭残留、历史锚点、不可解析记录 | **全部逻辑自含于 `.wf/bin/repair.py`**（预览、令牌、受控应用、回执、留痕；不导入 `wflib`，坏运行时下仍可达；首轮覆盖写权残留/绑定/锚点，资产修复第三轮）。`wflib/maintenance.py` 不承载 repair 的应用逻辑 | 跨轮+第三轮 | `受控修复`、`历史锚点不可达`、`所有权中断恢复` |
 | D10 | 读未知字段保留、写回不丢未知字段 | `wflib/records.py::merge_unknown`（读写同源） | 跨轮 | `数据与恢复` |
-| D11 | 工作流格式、准备/自举、动作与验证边界、固定快照及版本维护 | `wflib/runs.py::load_definition`（2026-11-12 已交付） | 第二轮 | `定义与实例固定`、`验证分时解析` |
+| D11 | 工作流格式、定义校验/自举、动作与验证边界、固定快照及版本维护 | `wflib/runs.py::load_definition`（2026-11-12 已交付） | 第二轮 | `定义与实例固定`、`验证分时解析` |
 | D12 | 步骤人判/略过、动作消费、自动任务/边与幂等映射 | `wflib/runs.py::advance`（2026-11-12 已交付） | 第二轮 | `人判与略过`、`顺序依赖授权` |
 | D13 | 实例正常结束、批量异常终止、保留任务独立接续 | `wflib/runs.py::finish/terminate`（2026-11-12 已交付） | 第二轮 | `实例正常与异常终态`、`实例放弃与保留` |
 | D14 | 显式对象（`--task`）与旧绑定只读 | `wflib/session.py`（对象键/只读绑定）、`wflib/cli.py::require_explicit_task`、`cmd_bind`（last-object 提示） | 跨轮（2026-12-07 收敛：不再有身份判定/自动身份/持久绑定） | `显式对象选择`、`压缩与新会话`、`无会话身份依赖`、`旧绑定按需读取` |
@@ -872,7 +872,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 
 | 轮次 | 条目 | 未交付时的行为 |
 |---|---|---|
-| 第二轮 | 定义准备与静态校验（**2026-11-12 已交付**）、实例创建与推进/暂停/终止（**2026-11-12 已交付**）、挂起复评（**2026-11-12 已交付**）、步骤人判与略过、自动建任务与顺序边（**建删边 `dep` 2026-11-12 已交付**）、返工/替换/建删边、挂起复评、**巡检的「需人工比对」清单与 `author` 复核顺序（D24 的两个治理输出）——2026-11-12 已交付**、**`.wf/out-of-scope/` 知识拒绝项（D24 的另一延期子项，2026-11-12 人裁 A 由第三轮提前到本轮并已交付）**（~~wf 自签发身份路径~~ **已于 2026-11-08 随自动身份模式交付，不属本轮**，见本节后「身份路径」段与机制稿 §1.4） | `definition`/`run`/`dep`/`task-rework`/`task-replace`/`task-reassess` 返回 `WF_CAPABILITY_UNAVAILABLE`，facts 记「第二轮交付」，exit 记「等第二轮」；已可用的单任务放弃路径照常走 `task-abandon`。**身份路径已交付（2026-11-08）**：`provider=wf` 由入口在执行边界上派生并自动签发 `issued_id`（附件承载 activation），显式 wf 信封按设计拒绝（`WF_IDENTITY_UNRESOLVED` + 两条出口）；解析不出执行边界的形态（无锚点宿主、容器逐命令、leader 先死）按 `WF_CAPABILITY_UNAVAILABLE` 阻断，不得由模型自行签发 id 绕过 |
+| 第二轮 | 定义静态校验（**2026-11-12 已交付**）、实例创建与推进/暂停/终止（**2026-11-12 已交付**）、挂起复评（**2026-11-12 已交付**）、步骤人判与略过、自动建任务与顺序边（**建删边 `dep` 2026-11-12 已交付**）、返工/替换/建删边、挂起复评、**巡检的「需人工比对」清单与 `author` 复核顺序（D24 的两个治理输出）——2026-11-12 已交付**、**`.wf/out-of-scope/` 知识拒绝项（D24 的另一延期子项，2026-11-12 人裁 A 由第三轮提前到本轮并已交付）**（~~wf 自签发身份路径~~ **已于 2026-11-08 随自动身份模式交付，不属本轮**，见本节后「身份路径」段与机制稿 §1.4） | `definition`/`run`/`dep`/`task-rework`/`task-replace`/`task-reassess` 返回 `WF_CAPABILITY_UNAVAILABLE`，facts 记「第二轮交付」，exit 记「等第二轮」；已可用的单任务放弃路径照常走 `task-abandon`。**身份路径已交付（2026-11-08）**：`provider=wf` 由入口在执行边界上派生并自动签发 `issued_id`（附件承载 activation），显式 wf 信封按设计拒绝（`WF_IDENTITY_UNRESOLVED` + 两条出口）；解析不出执行边界的形态（无锚点宿主、容器逐命令、leader 先死）按 `WF_CAPABILITY_UNAVAILABLE` 阻断，不得由模型自行签发 id 绕过 |
 | 第三轮 | 正式发行引用与清单解析（D22 的升级侧）、~~`.wf/out-of-scope/` 知识拒绝项~~（**2026-11-12 提前到第二轮并已交付**）、完整升级/卸载生命周期（D31，含三方升级矩阵与卸载覆盖验收）、`upgrade --apply` 与 `uninstall --purge` 的令牌路径（D28）、落点表全部适用分支验收（D33）、全部资产修复验收（D09） | **2026-11-22 随 0.1.5 交付**：`install.py --upgrade` 三方匹配、`--export-deviations` 只读导出、`uninstall --purge` 与 `upgrade --apply` 的令牌路径均已实现；未交付前的旧行为（`upgrade` 返回 `WF_CAPABILITY_UNAVAILABLE`、uninstall 只做开发态退出）仅作历史记录。**`install.py` 的首次安装不在此列**：它已在首轮交付并通过 `p5_f0` 实跑（2026-11-05 人裁） |
 
 > 下表的“未交付时的行为”列只作历史记录。2026-12-05 人裁撤回能力桩机制后，命令面不再有“未交付”桩，发行清单不再携带 `delivery_round`；`WF_CAPABILITY_UNAVAILABLE` 只保留给真实的系统/格式/资产能力缺失。
@@ -934,66 +934,30 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 
 审查 CLI 可用性以本次探测为准：`codex` 可用；`claude` 返回 `unrecognized_model`、`dsh headless` 缺凭据，二者在本机不可作非交互 reviewer。三夹具已建立并可重建（仓库外临时目录），宿主会话身份能力只在 `platforms=[dsh]` 下验证过（R93 起身份事实＝平台清单，不再有 `--host-id` 与能力声明）。
 
-## 8. 单页使用速查
+## 8. 单页速查（由发行资产承载）
 
-本章是设计稿 §8.1 第 2 项要求的「时刻 → 入口 → 人工动作/令牌 → 阻断出口」。它只引用调用权与命令，不复制门禁规则；表中的原因码与出口摘自机制稿 §11.1 的码表并作速查缩写，冲突时以码表为准，本章不新增、不改义任何原因码。
+> 2026-11 的实现轮次曾在本章维护「时刻 → 入口 → 人工动作/令牌 → 阻断出口」速查表。**该表已退役**：
+> 设计稿 §8.1 第 2 项要求的单页速查现在由发行资产 [`payload/workflows/quick-reference.md`](./wf/payload/workflows/quick-reference.md) 承载，
+> 目标项目内的 AI 与人按它执行；本文件不再保存第二份，也不再以旧快照充当使用指引。
 
-### 8.1 环境前提
+### 8.1 当前落点
 
-- **单人、本机、单一共享工作区**：同一时刻只有一个写者。框架只在人显式启用 `/wf-start` 的会话内生效（设计稿 §1.2、§1.3 调用权分层）；未启用的会话照常做别的开发。
-- **复杂度**：机制稿 §1.3 的四项条件（治理面、对外契约、验收/回退口径、范围扩张）**先汇总再提议**——任一为 `true`/`unknown` 即提出 `complex`；人工可指定 `light` 降级，但须给 `reason` 与 `evidence`，缺一即 `WF_SEMANTIC_DECISION`。条件事实与降级结论都写入 `plan.complexity_reasons`。产物检查使用**最终**分级，顺序在定级之后（详见本文 §2.3.5）。
-- **复杂任务建议一个与实施不同的审查 agent/CLI**（机制稿 §9.2、设计稿 §6.5）：人数与署名独立性由使用人把握，只进 `facts.advisory`，不构成判定门槛；审查 CLI 起不来时**只能暂停等待，或按机制稿 §6.4 异常归档**，不得降级完成（charter T4）。
-- **连续独立短任务优先声明为用户工作流实例**：定义内顺序任务步骤即可承载，减少换会话来回避对象绑定；实例能力（`definition prepare` 与 `run *`）已在当前发行交付。
-- **人工动作清单**：终端确认与令牌输入（`upgrade --apply`/`repair`/`uninstall --purge`）、`confirm-executor`、`finish` 调用、审查发起与材料外发授权、规划批准与 `plan-q` 作答。模型不代答、不代跑。
-- **不做**：分支状态变更、嵌套仓库扫描、并行调度、常驻服务、外部 MCP（charter T3）。
+- 时刻 → 入口 → 人工动作 / 阻断出口：`payload/workflows/quick-reference.md`
+- 定义校验与实例编排：`payload/workflows/instance-flow.md`
+- 安装 / 升级 / 受控修复 / 卸载：`payload/workflows/maintenance-flow.md`
+- 旗标、字段形状与取值域：`wf help <命令>`（唯一权威）
 
-### 8.2 时刻 → 入口 → 人工动作/令牌 → 阻断出口
+### 8.2 2026-11 快照与当前口径的差异（历史证据）
 
-| 时刻 | 入口 | 人工动作/令牌 | 阻断出口（原因码 → 出口） |
-|---|---|---|---|
-| 首次投放（开发态/正式发行） | 开发态 `python3 scripts/wf-dev-deploy.py --target <abs> [--confirm]`（先出预览）；正式发行在目标项目运行系统级 `wf install`（预览）→ `wf install --confirm`（均无平台参数：一次装齐全部支持平台） | 系统 wf 版本与目标路径；确认预览与投放根；Trellis 资产风险确认 | `WF_ASSET_DECISION` → 保留/移走/改名；`WF_RELEASE_CONFLICT` → 核系统 wf 版本/登记源；`WF_TARGET_COLLISION` → 保留双方并确认目标 |
-| 首次解释器确认 | `<python> .wf/bin/wf.py confirm-executor --scope system\|global\|project`（终端，人执行） | 人在终端执行，入口探测 `--version` | `WF_EXECUTOR_UNCONFIRMED` → 确认当前解释器 / 换已批准解释器 / 回到未设置 |
-| 开始会话 | 宿主 skill `wf-start`（唯一启用方式） | 人显式调用 | `WF_FLOW_CONFLICT` → 清理 Trellis 来源后换新会话；`WF_IDENTITY_UNRESOLVED` → 核实宿主身份或改用受支持宿主（wf 签发路径属第二轮，首轮不可选）；`WF_WRITER_BUSY` → 等待或已确认交接 |
-| 选择对象 | `wf-start` → `wf.py task-new`（普通任务）/ `run create`（第二轮） | 人选对象；实例另需确认版本/输入/展开规则 | `WF_BINDING_MISMATCH` → 原对象结束后新会话选择；`WF_DEPENDENCY_UNMET` → 等前置或人确认返工/重连；`WF_APPROVAL_MISSING` → 先批准规划 |
-| 准备定义 | `wf-start` → `wf.py definition prepare --id <workflow-id>` | 无（可选准备记录；准备不是创建前置） | `WF_DEFINITION_INVALID` → 按校验清单改定义；`WF_TEMPLATE_INCOMPLETE` → 填模板必填位 |
-| 批准规划 | `wf-continue` → `wf.py task-approve --task <id> --decision <path>` | 人批准规划+复杂度+TDD；一轮内批量作答 `plan-q-<n>` | `WF_APPROVAL_MISSING` → 重新呈现规划；`WF_SEMANTIC_DECISION` → 澄清未决语义；`WF_TEMPLATE_INCOMPLETE` → 填模板 |
-| 开工 | `wf-continue` → `wf.py task-start --task <id>` | 无（门禁自动） | `WF_SCOPE_UNRESOLVED` → 回 Plan 补可证包含条目；`WF_WORKSPACE_UNRESOLVED` → 逐路径核归属；`WF_WIP_UNRESOLVED` → 同对象核指纹恢复或实际处置；`WF_VERIFICATION_UNREADY` → 补来源/设施 |
-| 读规则 | `wf.py spec --file <RepoPath>` | 无 | `WF_SPEC_INCOMPLETE` → 分批读全文后重试 |
-| 检查 | `wf-continue` → `wf.py task-check --task <id>` | 无 | `WF_SCOPE_VIOLATION` → 回 Plan 扩范围重批；`WF_CHECK_FAILED` → 修复后重跑；`WF_CHECK_STALE` → 重算锚点后重检 |
-| 重新规划（实质变更） | `wf-continue` → `wf.py task-replan --task <id> --decision <文件>`；随后 `task-approve` → `task-start` | 人决定改方案并说明变更范围；重批时确认范围/验收/取舍 | 代次不匹配只作诊断（`WF_GENERATION_STALE` 已删除）；未重批即再入 → `WF_APPROVAL_MISSING` |
-| 放弃任务（异常归档） | `wf-continue` → `wf.py task-abandon --task <id> --decision <path> [--disposition <path>]` | 人给停止决定与逐项去向；未提交改动须先授权提交或由人实际处置 | `WF_COMMIT_NOT_AUTHORIZED` → 先取提交授权或改去向；`WF_WORKSPACE_UNRESOLVED` → 逐路径处置后再结案 |
-| 复杂任务审查发起 | `wf.py review-launch …`，再由人另开审查会话（建议换一个与实施不同的 agent/CLI；份数只作提示） | 人声明实施 CLI（`--implementation-cli`）；reviewer 身份与份数不事先声明——由报告文件名 `review-<agent>.md` 承载、`review-decide` 事后核验；授权本次外发材料范围 | `WF_REVIEW_UNAVAILABLE` → 暂停或异常归档；`WF_REVIEW_INVALID` → 补真实审查 |
-| 审查导入与判定 | `wf.py review-import …` → `wf.py review-decide …` | 人核对报告与锚点 | `WF_REVIEW_INVALID` → 锚点失配则重审；报告缺失/身份矛盾不判 pass |
-| 完成门禁与归档 | 人调用 `wf-finish` → `wf.py archive --task <id> --decision <path>` | 人了解结果与未核实项后调用 finish；该 Decision 记调用证据与按精确路径的提交授权 | `WF_COMMIT_NOT_AUTHORIZED` → 等人处理；`WF_SEMANTIC_DECISION` → 裁定未决项；`WF_WORKSPACE_UNRESOLVED` → 处置工作区 |
-| 日常收工 | `wf-continue` → `wf.py stop --decision <path>` | 人给**一个**去向（提交 / 保留 WIP / 反向修正 / 具名承接），`subject` 列出覆盖路径或承接对象；提交与反向修正的授权写在同一 Decision 数组里 | `WF_WORKSPACE_UNRESOLVED` → 落实际处置后再释放；`WF_WIP_UNRESOLVED` → 同对象恢复或处置 |
-| 未完成收工就关闭 | 新会话先人直调 `.wf/bin/repair.py`（预览 + 令牌），再 `wf-start` | 人确认旧写者已停止、核对 Git/产物/WIP、输入令牌 | `WF_HISTORY_UNRESOLVED` → 只读核原文/Git 后 repair；写权代次不匹配只作诊断提示（该码已删除） |
-| 升级（0.1.6 已交付；入口已改系统命令） | `wf upgrade`（取登记源默认分支最新发行）[`--apply`]；冲突逐路径 `--keep/--restore <路径>`（`--keep` 仅可选资产） | 预览 + 终端令牌；另有提交授权 | `WF_PREVIEW_STALE` → 重新预览；`WF_ASSET_DECISION` → 逐项选保留/恢复/合并；`WF_SEMANTIC_DECISION` → 先暂停任务/处置 WIP/释放写权；必需资产保留删除 → 改 `--restore` 或改清单 |
-| 本地偏离回源（只读） | `wf upgrade --export-deviations --out <目录>`（系统命令解析最新发行后由发行根 `install.py --upgrade` 执行） | **不需要**令牌/写权/暂停任务；人确认回源范围 | 非空 `--out`/符号链接/部分写失败 → `WF_ASSET_DECISION`/`WF_PATH_INVALID`/`WF_PERSISTENCE_FAILED`；`pending` 项不等于已接受偏离 |
-| 受控修复 | `.wf/bin/repair.py`（人直调；`--dispose <plan>` 处置维护组、`--restore/--from` 恢复记录） | 预览 + 终端令牌；确认维护标记已停止 | `WF_RECORD_INVALID` → 保留原文并按人指定事实重建；`WF_HISTORY_UNRESOLVED` → 只读核对 |
-| 卸载（0.1.6 已交付） | `.wf/bin/uninstall.py`（`--purge` 另确认） | 预览 + 确认；确认无 wf 进程后手工清理 `.wf-lock` 与 `/.wf-lock` 忽略行 | `WF_ASSET_DECISION` → 逐项选保留/移走/删除；`WF_WRITER_BUSY` → 先核实旧写者 |
-| 巡检 | `wf.py inspect`（人发起，或每 10 个正常归档的整数倍） | 无 | 只读报告三类结果；要修复则另取授权 |
+| 快照里的说法 | 当前口径 |
+|---|---|
+| 连续独立短任务**优先**声明为用户工作流实例 | 同一会话可依次处理短任务；只有确实要复用多步编排时才建实例，实例不是默认形态 |
+| 换独立对象要新开会话、重新 `wf-start` | 写命令显式带 `--task`/`--run` 即可换对象，不需要新会话或启用 |
+| `definition prepare --id` 记录校验结果（可选准备记录） | 子命令只剩 `definition validate`（只读、不写记录）；准备记录 2026-12-11 退役 |
+| 维护确认输入“终端令牌” | 预览指纹：`--preview-digest <8 位>` 或终端输入二选一，非交互合法 |
+| 写权 / 代次 / 绑定的恢复步骤 | 会话写权与代次已退役；恢复只核记录与 `.wf-lock` 的原子性，业务 WIP 归属按 §4.4 处置 |
 
-表中 `WF_ASSET_DECISION`、`WF_IDENTITY_UNRESOLVED`、`WF_SCOPE_UNRESOLVED`、`WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED`、`WF_SEMANTIC_DECISION` 属 `needs_decision` 档（列名沿用设计稿 §8.1 的「阻断出口」，档位以机制稿 §11.1 码表为准）；其余码为 `blocked` 档。速查不合并两档，只为省行。
-
-- **安装维护组处置（首轮真实使用最先撞上的维护语义）**：`inspect` 显示 `applied_pending_commit` 时只有两条出口——按登记路径提交（须明确覆盖维护组），或走 `repair --dispose`；否则触碰 `.wf/bin`、`.wf/lib`、`.wf/workflows` 等路径的任务会在开工时被判与维护组重叠。
-
-### 8.3 收工与关闭
-
-- 日常收工：`wf-continue` 走 `wf.py stop`，预览逐路径归属与状态，人就整份 WIP **选择一个**去向（`commit`/`keep`/`reverse`/`transfer`）并用 `--decision` 给出覆盖路径或承接对象；入口记录真实状态后暂停并释放写权（设计稿 §4.4）。混合处理要拆成多轮或先改机制稿，命令面不表达。保留后释放只适用于当前任务批准范围内、归属明确的 WIP；同一对象可恢复，其他对象与普通升级必须先行实际处置。
-- 直接关闭终端/崩溃/未完成上述动作**不算释放**：写权记录仍占用。原会话恢复需核身份与代次；新会话先经 `repair.py` 确认旧写者停止、核对 Git/产物/WIP 去向，再恢复（机制稿 §5.4；设计稿 §5.5 的受控修复）。不按超时抢占、不补称「关闭前已交接」。
-
-### 8.4 对象结束后的下一个对象
-
-1. 所绑定普通任务或整个实例**正常/异常结束** → 按机制稿 §4.4 处理工作区（提交/保留/反向修正/具名承接）并释放写权。对象**暂停并释放写权后**也进入可选下一对象的状态（暂停对象保留为历史，可稍后 `bind` 回来）。
-2. 直接在同一聊天选择下一对象（`task-new` 或对既有任务带 `--task`）；旧对象保留进度，可继续查看结果。不需要新的会话身份或轮换入口。
-3. 任何聊天都可以显式处理任意未归档对象；并行时各聊天各自携带对象 id，不共享默认指针。
-4. 同一实例内任务结束后仍按机制稿 §7.3 继续推进，不因此要求新会话；只有换对象（另一普通任务或另一实例）才需要轮换。
-
-### 8.5 如实提示的成本
-
-- 每换一个独立对象就要新开会话、重新 `wf-start`、重新加载规则与交接材料；连续短任务的会话切换与上下文重载成本是固定绑定的已知代价，不预先认定可忽略（设计稿 §8.2）。
-- 复杂任务每次审查都要人另开审查会话（建议换一个与实施不同的 agent/CLI）并核对锚点；审查 CLI 起不来时只能暂停或异常归档。
-- 用户工作流实例已交付（`definition prepare` / `run create` / `run advance`，见 `instance-flow`）：连续独立短任务可声明为实例，把换会话成本降到实例边界（任务级批准与检查不减少）。
+D38（机制/实现分工、使用速查与后续验证责任）仍成立：本文件保留实现轮次证据；**使用口径以发行资产为准**，本章不再复制。
 
 ## 9. 未落地项与已裁定事项
 
@@ -1021,8 +985,8 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 
 | 编号 | 复审原文摘要 | 复核结论 | 证据（修订前绑定的行号） | 类 | 改动落点 | 联动 |
 |---|---|---|---|---|---|---|
-| M1 | 实质重新规划的状态动作没有明确调用形态 | 成立 | 本文 §2.3 原 230–231 行（只登记「批准规划」「首次开工／再入 Execute」）、原 300 行（本表外的操作名不因存在于机制稿就成为命令）、本文 §8.2 原 638/640 行（已把「回 Plan」当出口）；机制稿 §2.2 的「实质规划变更」行、机制稿 §11.3 的状态动作集合 | A | 本文 §2.3 新增 `task-replan` 行与「阶段回退的承载与再入路径」段；本文 §2.2 的代次列举；本文 §8.2 新增「重新规划（实质变更）」行 | 无：映射到已登记的 `task.transition`，不新增操作名、不改机制稿 |
-| M2 | 首轮 `task-abandon` 的人工输入接口仍是省略号 | 成立 | 本文 §2.3 原 239 行（`--task <id> …`）、原 261–262 行（`--decision` 用途表与 `--plan` 的「只用于」）、本文 §6.4 原 563 行（首轮「照常走 `task-abandon`」）；机制稿 §6.4 的停止决定与逐项去向、机制稿 §1.3 的 `disposition`/`commit_grants` | A | 本文 §2.3 拆出 `task-abandon` 行并写显式参数；`--decision` 用途补该命令、新增 `--disposition` 承载与记录映射；本文 §8.2 新增「放弃任务（异常归档）」行 | 无：字段、取值与落实判据均引用机制稿 §1.3、§6.4 |
+| M1 | 实质重新规划的状态动作没有明确调用形态 | 成立 | 本文 §2.3 原 230–231 行（只登记「批准规划」「首次开工／再入 Execute」）、原 300 行（本表外的操作名不因存在于机制稿就成为命令）、当时本文 §8.2 原 638/640 行（已把「回 Plan」当出口；该表 2026-12-11 起由发行速查承载）；机制稿 §2.2 的「实质规划变更」行、机制稿 §11.3 的状态动作集合 | A | 本文 §2.3 新增 `task-replan` 行与「阶段回退的承载与再入路径」段；本文 §2.2 的代次列举；当时本文 §8.2 新增「重新规划（实质变更）」行 | 无：映射到已登记的 `task.transition`，不新增操作名、不改机制稿 |
+| M2 | 首轮 `task-abandon` 的人工输入接口仍是省略号 | 成立 | 本文 §2.3 原 239 行（`--task <id> …`）、原 261–262 行（`--decision` 用途表与 `--plan` 的「只用于」）、本文 §6.4 原 563 行（首轮「照常走 `task-abandon`」）；机制稿 §6.4 的停止决定与逐项去向、机制稿 §1.3 的 `disposition`/`commit_grants` | A | 本文 §2.3 拆出 `task-abandon` 行并写显式参数；`--decision` 用途补该命令、新增 `--disposition` 承载与记录映射；当时本文 §8.2 新增「放弃任务（异常归档）」行 | 无：字段、取值与落实判据均引用机制稿 §1.3、§6.4 |
 
 **本轮绑定**：修订前 700 行 / `sha256 75667055f3efbfe28824bc6d434af7cc26fefd799c5b05b809f010f8d989163e` / HEAD `fdc328b`，该绑定**作废**。修订后的行数与 sha256 由本轮修订回复与任务记录给出（文件内写自身哈希会自指）；HEAD 仍为 `fdc328b`（本轮未提交）。两条均属 A 类，无需同批复审，无「需人裁决」项；`task-rework`/`task-replace` 的参数仍按其第二轮交付轮次确定，本轮只拆行、不改其形态（复审原文允许）。
 

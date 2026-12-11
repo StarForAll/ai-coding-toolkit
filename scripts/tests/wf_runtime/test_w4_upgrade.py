@@ -772,8 +772,12 @@ class TokenAndDispatchTest(unittest.TestCase):
                                                   "compatibility": {"rules_digest": "r"},
                                                   "assets": []}, "c1")
             self.assertEqual(code, 0)
-            self.assertIn("预览指纹", buffer.getvalue())
-            self.assertIn("重跑并输入预览指纹", buffer.getvalue())
+            output = buffer.getvalue()
+            self.assertIn("预览指纹", output)
+            # R10（2026-12-11）：预览后的引导给出两条等价确认通道——
+            # `--preview-digest` 非交互，或终端交互输入；不再只写“输入”一种。
+            self.assertIn("--preview-digest", output)
+            self.assertIn("终端", output)
 
     def test_same_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

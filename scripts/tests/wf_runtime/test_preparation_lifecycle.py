@@ -1,9 +1,7 @@
-"""准备记录的生命周期（2026-12-11 收敛：准备不再是人签/范围/WIP 通道）。
+"""准备记录已退役（2026-12-11，R14）：`definition validate` 是唯一定义校验入口。
 
-- `definition prepare` 不需要 `--authorization`，只写可选准备记录；
-- `--end` 只写 `ended_at`，不因未提交定义路径阻断，也不写 WIP 处置；
-- 旧准备记录（含 `authorization`/`retained_wip`）只读：结束时不改写、不消费、不阻断；
-- 准备记录不再是 `run create` 的前置。
+`definition prepare` 与 `.wf/preparations/<id>.json` 的写入已删除。旧目录按 **legacy** 忽略：
+存在时不写、不迁移、不报外来、不参与任何门禁。校验只读定义文件本身。
 """
 
 import json
@@ -15,7 +13,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import records, runs  # noqa: E402
+from wflib import cli, records, runs  # noqa: E402
 
 
 class _Ctx:
@@ -25,116 +23,70 @@ class _Ctx:
     def key(self):
         return "sess-test"
 
-    def writer(self):
-        return records.load_json(str(Path(self.root) / ".wf" / "writer.json"), {}) or {}
-
 
 class _Args:
-    def __init__(self, flags=(), values=None):
-        self._flags = set(flags)
+    def __init__(self, values=None):
         self._values = dict(values or {})
 
     def flag(self, name):
-        return name in self._flags
+        return False
 
     def value(self, name):
         return self._values.get(name)
 
 
-def _preparation(root, workflow_id="alpha"):
-    return records.load_json(runs.preparation_path(str(root), workflow_id), None)
-
-
-class PrepareWithoutAuthorizationTest(unittest.TestCase):
+class PrepareRetiredTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="wf-prep-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="wf-prep-retired-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / ".wf" / "preparations").mkdir(parents=True)
         (self.root / ".wf" / "user-workflows").mkdir(parents=True)
 
-    def test_prepare_without_authorization_writes_record(self):
-        result = runs.prepare(_Ctx(self.root), _Args(values={"--id": "alpha"}))
-        self.assertEqual((result or {}).get("code", "WF_OK"), "WF_OK")
-        record = _preparation(self.root) or {}
-        self.assertEqual(record.get("id"), "alpha")
-        self.assertNotIn("authorization", record)
-        self.assertNotIn("scope_paths", record)
-        self.assertNotIn("retained_wip", record)
-        self.assertFalse((result.get("facts") or {}).get("ok"), "定义缺失时应报草稿事实")
+    def test_prepare_command_is_gone(self):
+        self.assertEqual(tuple(cli.SUBACTIONS["definition"]), ("validate",))
+        self.assertFalse(hasattr(runs, "prepare"))
+        self.assertFalse(hasattr(runs, "preparation_path"))
+        self.assertNotIn("--end", cli.COMMAND_FLAGS["definition"])
 
-    def test_removed_flags_are_not_registered(self):
-        """准备不再接受范围授权/`--disposition`：入口注册表直接按未知旗标拒绝。"""
-        from wflib import cli
+    def test_validate_writes_no_preparation_record(self):
+        (self.root / ".wf" / "user-workflows" / "alpha.md").write_text(
+            "# alpha\n\n没有定义标记的草稿\n", encoding="utf-8")
+        with self.assertRaises(runs.DefinitionError):
+            runs.validate(_Ctx(self.root), _Args({"--id": "alpha"}))
+        self.assertEqual(list((self.root / ".wf" / "preparations").iterdir()), [],
+                         "定义校验不得写准备记录")
 
-        registered = cli.COMMAND_FLAGS["definition"]
-        self.assertNotIn("--authorization", registered)
-        self.assertNotIn("--authorization-draft", registered)
-        self.assertNotIn("--disposition", registered)
-        self.assertEqual(registered, {"--id", "--end"})
+    def test_legacy_preparation_directory_is_ignored(self):
+        legacy = self.root / ".wf" / "preparations" / "alpha.json"
+        legacy_payload = {"schema_version": 1, "id": "alpha",
+                          "authorization": {"scope_paths": [".wf/user-workflows/alpha.md"]},
+                          "retained_wip": [{"path": ".wf/user-workflows/alpha.md"}],
+                          "validation": {"ok": False, "problems": []}, "ended_at": None}
+        records.write_json(legacy, legacy_payload)
+        before = legacy.read_bytes()
+        (self.root / ".wf" / "user-workflows" / "alpha.md").write_text(
+            "# alpha\n\n没有定义标记的草稿\n", encoding="utf-8")
+        with self.assertRaises(runs.DefinitionError):
+            runs.validate(_Ctx(self.root), _Args({"--id": "alpha"}))
+        self.assertEqual(legacy.read_bytes(), before, "旧准备记录只读：不改写、不收口")
+        self.assertEqual(json.loads(legacy.read_text(encoding="utf-8")), legacy_payload)
 
-
-class EndPreparationTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="wf-prep-end-")
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        (self.root / ".wf" / "preparations").mkdir(parents=True)
-        (self.root / ".wf" / "user-workflows").mkdir(parents=True)
-        (self.root / ".wf" / "user-workflows" / "alpha.md").write_text("# alpha\n", encoding="utf-8")
-
-    def test_end_does_not_block_on_uncommitted_definition(self):
-        records.write_json(runs.preparation_path(str(self.root), "alpha"), {
-            "schema_version": 1, "id": "alpha",
-            "definition_refs": [{"path": ".wf/user-workflows/alpha.md", "digest": "sha256:" + "0" * 64}],
-            "validation": {"ok": True, "problems": []}, "ended_at": None,
-        })
-        (self.root / ".wf" / "user-workflows" / "alpha.md").write_text("# alpha 改过\n", encoding="utf-8")
-        result = runs.prepare(_Ctx(self.root), _Args(flags={"--end"}, values={"--id": "alpha"}))
-        self.assertEqual((result or {}).get("code", "WF_OK"), "WF_OK")
-        record = _preparation(self.root) or {}
-        self.assertTrue(record.get("ended_at"))
-        self.assertNotIn("retained_wip", record)
-
-    def test_old_record_fields_are_preserved_read_only(self):
-        old = {
-            "schema_version": 1, "id": "alpha",
-            "authorization": {"source": "decision", "scope_paths": [".wf/user-workflows/alpha.md"]},
-            "retained_wip": [{"path": ".wf/user-workflows/alpha.md", "risk": "r", "pending": ["p"]}],
-            "validation": {"ok": True, "problems": []}, "ended_at": None,
-        }
-        records.write_json(runs.preparation_path(str(self.root), "alpha"), old)
-        runs.prepare(_Ctx(self.root), _Args(flags={"--end"}, values={"--id": "alpha"}))
-        record = _preparation(self.root) or {}
-        self.assertEqual(record.get("authorization"), old["authorization"])
-        self.assertEqual(record.get("retained_wip"), old["retained_wip"])
-
-    def test_end_without_record_is_incomplete(self):
-        with self.assertRaises(runs.DefinitionError) as caught:
-            runs.prepare(_Ctx(self.root), _Args(flags={"--end"}, values={"--id": "alpha"}))
-        self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
-
-    def test_idempotent_end(self):
-        records.write_json(runs.preparation_path(str(self.root), "alpha"), {
-            "schema_version": 1, "id": "alpha", "validation": {"ok": True, "problems": []},
-            "ended_at": records.now_str(),
-        })
-        before = _preparation(self.root)
-        result = runs.prepare(_Ctx(self.root), _Args(flags={"--end"}, values={"--id": "alpha"}))
-        self.assertEqual((result or {}).get("code", "WF_OK"), "WF_OK")
-        self.assertEqual(_preparation(self.root), before)
-
-
-class PreparationNoLongerPrerequisiteTest(unittest.TestCase):
-    def test_run_create_has_no_preparation_gate(self):
+    def test_run_finish_record_group_does_not_read_preparations(self):
         source = Path(runs.__file__).read_text(encoding="utf-8")
-        self.assertNotIn("_preparation_problems", source)
-        self.assertNotIn("retained_preparation_wip", source)
+        self.assertNotIn("PREPARATIONS_REL", source)
+        self.assertNotIn("_prep_rel", source)
+        # 旧目录仍可作为 `--out` 之外的路径存在，但不再进记录组。
+        self.assertNotIn('".wf/preparations/"', source)
 
-    def test_preparation_helper_not_exported(self):
-        for name in ("prepare_scope_digest", "_prepare_authorization",
-                     "_resolve_preparation_authorization", "retained_preparation_wip"):
-            self.assertFalse(hasattr(runs, name), name)
+    def test_draft_out_cannot_target_legacy_preparations(self):
+        class _DraftArgs(_Args):
+            def value(self, name):
+                return ".wf/preparations/alpha.json" if name == "--out" else None
+
+        path, problem = runs._write_draft_file(_Ctx(self.root), _DraftArgs(), {}, "x.json")
+        self.assertIsNone(path)
+        self.assertIn(".wf/.runtime/", (problem or {}).get("reason", ""))
 
 
 if __name__ == "__main__":

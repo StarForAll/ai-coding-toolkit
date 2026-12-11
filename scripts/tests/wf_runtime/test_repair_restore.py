@@ -17,9 +17,11 @@ class RepairRestoreTest(unittest.TestCase):
         env = dict(os.environ)
         if home:
             env["HOME"] = home
+        # 2026-12-11（R10）：非交互确认走 `--preview-digest`（与终端输入二选一）；
+        # 管道 stdin 不再是确认通道，脚本化调用必须显式给指纹。
         return subprocess.run([sys.executable, str(REPAIR), "--project", str(root), *args,
-                               "--nonce", "12345678", "--apply"],
-                              input="12345678\n", capture_output=True, text=True, env=env)
+                               "--nonce", "12345678", "--preview-digest", "12345678", "--apply"],
+                              capture_output=True, text=True, env=env)
 
     def test_restore_record_replaces_and_backs_up(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as src_dir:

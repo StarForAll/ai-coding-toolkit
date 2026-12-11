@@ -19,7 +19,7 @@ disable-model-invocation: false
 字段形状与示例只在 `wf help review-import` / `wf help review-decide`（入口用法的权威面）。
 
 1. 导入后读 `facts.imported_agents`（本轮报告来自哪些 agent）；报告正文在任务目录 `review/` 下。若本轮 launch 的 `scope.narrowed` 为真，报告只覆盖交付集合的声明子集；这是实施侧对审查输入面的判断：在受影响轴的 `basis` 写清未选路径是否相关、能否补证、还剩什么风险，`review-decide` 的 `scope.unselected` 会随判定记录；只有确实留下需要人接受的残余风险时才登记 judgment，不要为每次收窄机械补一条规模判断。不要把它当作全交付面审查。
-2. **主会话复核（不是可选步骤）**：默认用最小复核（`protocol: wf-main-min-v1`）：只写 verdict、每条 blocking 的核实与证据、未覆盖轴；五轴 `report_review`/`reliance` 全量形态是可选严格形态。骨架已把每份报告在各轴的原始结论（pass/fail/uncovered）列成 `report_axes`——那是入口读出来的事实，不必重读报告去重建；你要判的是采信。逐份报告质疑其覆盖、证据与矛盾（`report_review.reliance` 写采信程度，取值拼写**只按 `wf help review-decide`**（机制只认英文枚举，写中文会被拒），并写清为什么）；逐条 finding 本地核实（`finding_review.check` 写 `verified`/`disputed`/`unable`，即已核实/有争议/无法核实）；对你**要主张覆盖的轴**给出你自己的通过/不通过结论与依据（`basis`；不主张的轴留空 = 未覆盖，走缺口通道——最小形态见 `wf-review`，只填 `verdict` 与 blocking 处置也合法），来源写 `main` 或具体报告槽位（与某采信报告一致的轴，`basis` 一句指向即可——如"与 r1 一致"——不必逐轴重述完整依据；有分歧或你补核实的轴才写完整依据，把判断力集中在差异处）。判 `fail` 必须指回本轮未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。**采信与否是你的判断**：报告覆盖率、证据与结论都要质疑，不要为了与报告对齐而改自己的核实结论。**覆盖按你的采信计算**：并集由入口按采信统一计算并回显（`reliance` 的取值与各档贡献规则见 `wf help review-decide`），你只需写清采信与各轴自己的结论，别把不采信的报告当覆盖来源。材料收窄时若某轴留未覆盖，就不要把覆盖该轴的报告标主采信（入口会拒绝这对矛盾）。
+2. **主会话复核（不是可选步骤）**：默认用最小复核（`protocol: wf-main-min-v1`）：只写 verdict、每条 blocking 的核实与证据、未覆盖轴；五轴 `report_review`/`reliance` 全量形态是可选严格形态。骨架已把每份报告在各轴的原始结论（pass/fail/uncovered）列成 `report_axes`——那是入口读出来的事实，不必重读报告去重建；你要判的是采信。逐份报告质疑其覆盖、证据与矛盾（`report_review.reliance` 写采信程度，取值拼写**只按 `wf help review-decide`**（机制只认英文枚举，写中文会被拒），并写清为什么）；逐条 finding 本地核实（`finding_review.check` 写 `verified`/`disputed`/`unable`，即已核实/有争议/无法核实）；对你**要主张覆盖的轴**给出你自己的通过/不通过结论与依据（`basis`；不主张的轴留空 = 未覆盖，判定会转 `WF_SEMANTIC_DECISION` 并要人签缺口——最小形态见 `wf-review`；只填 `verdict` 不填轴不构成覆盖），来源写 `main` 或具体报告槽位（与某采信报告一致的轴，`basis` 一句指向即可——如"与 r1 一致"——不必逐轴重述完整依据；有分歧或你补核实的轴才写完整依据，把判断力集中在差异处）。判 `fail` 必须指回本轮未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。**采信与否是你的判断**：报告覆盖率、证据与结论都要质疑，不要为了与报告对齐而改自己的核实结论。**覆盖按你的采信计算**：并集由入口按采信统一计算并回显（`reliance` 的取值与各档贡献规则见 `wf help review-decide`），你只需写清采信与各轴自己的结论，别把不采信的报告当覆盖来源。材料收窄时若某轴留未覆盖，就不要把覆盖该轴的报告标主采信（入口会拒绝这对矛盾）。
 3. 先汇总、再自己核：按轴列出共识、分歧与互相矛盾的事实，标明来源 agent 与 finding id。**reviewer 报告是辅助证据**：报告未覆盖的轴，你能核实就自己补（写 `pass/fail` + 依据），补不了才留 `uncovered` 交人；不要为补一个 reviewer 的未覆盖轴自动再发一轮。每条 blocking 的处置按 `wf-repair-loop` 0 节走（先自己复现/定位，再定修复面）。
    - **只有 blocking finding 必须逐条核实**（`finding_review`）；非阻塞建议填不填由你判断，未填会记进 `deferred_suggestions`，不影响本轮成立；草稿骨架只给 blocking 留占位，建议的空占位直接删掉即可视为延后。修正复核只需提交新增/改动的 `main_findings`，入口按 id 并集保留旧的，并沿用它们上次的核实状态（重交草稿也一样；要改状态就显式写 `finding_review`）。
    - 主会话复核 `fail` 轴必须指回一条**未关闭**的 blocking finding；修好后重跑 Check、发**新一轮**，不要改已判轮次的复核。
@@ -104,7 +104,7 @@ disable-model-invocation: false
 ## 判定边界
 
 `review-decide` 的 pass/fail 由入口按已落盘事实与 AI 声明推导（报告有效性：锚点/摘要/结构、主会话复核与采信报告的覆盖、未关闭 blocking；声明本身不被机制验证）；本 skill 不给 verdict。
-**独立性不参与判定**（2026-12-08）：人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都只给 `facts.advisory`；不设专用接受/撤回入口；独立性只作 advisory。
+**独立性不参与判定**（2026-12-08）：只进 `facts.advisory`，不设专用接受/撤回入口（完整口径见设计稿 §6.5）。
 接受/复用/撤回的完整口径只在 `wf-review` 适用面一处；本入口只按 `wf help review-decide` 的旗标执行。
 
 ## 纪律

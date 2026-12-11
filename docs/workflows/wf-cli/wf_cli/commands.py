@@ -17,7 +17,7 @@ def _python():
 
 def installer_command(release_root, target, *, upgrade=False, confirm=False, python=None,
                       apply=False, export_deviations=False, out=None, keep=(), restore=(),
-                      json_mode=False):
+                      preview_digest=None, json_mode=False):
     installer = os.path.join(release_root, "install.py")
     command = [_python(), installer, "--target", target, "--strict-source"]
     if upgrade:
@@ -28,6 +28,9 @@ def installer_command(release_root, target, *, upgrade=False, confirm=False, pyt
         command.extend(["--python", python])
     if apply:
         command.append("--apply")
+    if preview_digest:
+        # 非交互确认：与终端输入二选一，绑定同一次预览的指纹（install.py 自己再核一次）。
+        command.extend(["--preview-digest", preview_digest])
     if export_deviations:
         command.append("--export-deviations")
     if out:
@@ -42,7 +45,7 @@ def installer_command(release_root, target, *, upgrade=False, confirm=False, pyt
 
 
 def independent_command(project, kind, *, local_script=None, release_root=None, purge=False,
-                        apply=False, dispose=None, json_mode=False):
+                        apply=False, dispose=None, preview_digest=None, json_mode=False):
     if kind not in ("uninstall", "repair"):
         raise ValueError(kind)
     if local_script and os.path.isfile(local_script):
@@ -60,6 +63,8 @@ def independent_command(project, kind, *, local_script=None, release_root=None, 
         command.append("--apply")
     if dispose:
         command.extend(["--dispose", dispose])
+    if preview_digest:
+        command.extend(["--preview-digest", preview_digest])
     if json_mode:
         command.append("--json")
     return command

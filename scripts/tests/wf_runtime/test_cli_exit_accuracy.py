@@ -21,7 +21,11 @@ class UsageExitTest(unittest.TestCase):
         with self.assertRaises(cli.CliError) as caught:
             handler(object(), cli.Args([]))
         self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
-        self.assertIn("prepare", caught.exception.facts.get("known") or [])
+        # 2026-12-11（R14）：`definition prepare` 已删除，合法子动作只剩 `validate`；
+        # 未知子动作的 facts 必须列出当前集合，不能继续教育旧的 `prepare`。
+        known = caught.exception.facts.get("known") or []
+        self.assertIn("validate", known)
+        self.assertNotIn("prepare", known)
 
     def test_run_without_subaction_is_usage_error(self):
         handler = cli._runs_command("run")

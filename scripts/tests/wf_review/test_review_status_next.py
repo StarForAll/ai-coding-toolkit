@@ -210,7 +210,9 @@ class ReviewStatusNextTest(unittest.TestCase):
         (materials / "diff.patch").write_text("changed\n", encoding="utf-8")
         result = self._status()
         slots = {item["slot"]: item for item in result["facts"]["slots"]}
-        self.assertIn("drift 会阻断整轮判定", slots["s1"]["reason"])
+        # R8（2026-12-11）：drift 只作事实，不再宣称阻断整轮判定。
+        self.assertIn("材料已被改动", slots["s1"]["reason"])
+        self.assertNotIn("阻断整轮判定", slots["s1"]["reason"])
 
     def test_legacy_slots_point_to_adoption_not_missing_directory(self):
         """legacy（只丢 manifest）：槽位应说采纳现场字节，不是目录已不在。"""

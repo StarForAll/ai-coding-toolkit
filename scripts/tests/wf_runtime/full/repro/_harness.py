@@ -544,22 +544,22 @@ def ensure_project_config(project):
 
 
 def prepare_definition(project, workflow_id, sid="sess-R", inputs=None):
-    """跑一次准备记录（2026-12-11 起不再需要准备范围授权）。
+    """兼容名：准备记录已退役（2026-12-11），改为跑 `definition validate`。
 
-    旧脚本仍按 `prepare_authorization` 名字调用；它现在只负责执行 prepare 并返回 None，
-    调用方后续再跑一次 `definition prepare --id` 是幂等的。
+    旧 repro 仍按 `prepare_authorization` 名字调用；它只做定义静态校验（只读、不落记录），
+    定义文件必须已由调用方写好。校验失败按 Precondition 报出（不是目标断言）。
     """
-    rc, payload = cli(project, ["definition", "prepare", "--id", workflow_id, "--json"],
+    rc, payload = cli(project, ["definition", "validate", "--id", workflow_id, "--json"],
                       sid=sid, inputs=inputs or {"generation": generation(project)})
     if rc != 0:
-        raise Precondition(f"definition prepare 失败：{(payload or {}).get('code')} "
+        raise Precondition(f"definition validate 失败：{(payload or {}).get('code')} "
                            f"{(payload or {}).get('facts')}")
     return None
 
 
 def prepare_authorization(project, root, workflow_id, sid="sess-R", inputs=None,
                           scope_paths=None):
-    """兼容名：准备不再需要授权文件，直接写准备记录。"""
+    """兼容名：准备记录已退役，只做定义静态校验。"""
     return prepare_definition(project, workflow_id, sid=sid, inputs=inputs)
 
 

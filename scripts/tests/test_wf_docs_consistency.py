@@ -32,6 +32,46 @@ class WfDocsConsistencyTest(unittest.TestCase):
         self.assertEqual(offenders, [])
         self.assertIn("### 13.2 debug-ruling 裁定与倍数", history)
 
+    def test_states_next_cannot_name_a_retired_subcommand(self):
+        """状态表 next 点名的 definition 子命令必须存在（R14：prepare 退役后不得再指它）。"""
+        module = _load()
+        with tempfile.TemporaryDirectory() as root:
+            payload = Path(root) / "docs/workflows/wf/payload"
+            (payload / "protocol").mkdir(parents=True)
+            (payload / "protocol" / "states.json").write_text(
+                '{"next_by_position": {"session": "用 `definition prepare` 开实例"}}',
+                encoding="utf-8")
+            old_payload = module.PAYLOAD
+            try:
+                module.PAYLOAD = payload
+                problems: list[dict] = []
+                module._check_states(problems, module._cli())
+            finally:
+                module.PAYLOAD = old_payload
+        self.assertTrue(any(item.get("reason") == "states next names an unknown definition subcommand"
+                            for item in problems), problems)
+
+    def test_retired_release_wording_is_detected(self):
+        """发行面/运行时文案里的退役命令与退役确认物必须被抓到（2026-12-11 实测两处漏网）。"""
+        module = _load()
+        with tempfile.TemporaryDirectory() as root:
+            payload = Path(root) / "payload"
+            (payload / "protocol").mkdir(parents=True)
+            (payload / "protocol" / "codes.json").write_text(
+                '{"WF_PREVIEW_STALE": {"prohibited_repairs": "不复用旧令牌"}}', encoding="utf-8")
+            empty = Path(root) / "empty"
+            empty.mkdir()
+            old = (module.PAYLOAD, module.WORKFLOWS, module.SKILLS)
+            try:
+                module.PAYLOAD = payload
+                module.WORKFLOWS = empty
+                module.SKILLS = empty
+                problems: list[dict] = []
+                module._check_retired_release_terms(problems)
+            finally:
+                module.PAYLOAD, module.WORKFLOWS, module.SKILLS = old
+        self.assertTrue(any(item.get("token") == "旧令牌" for item in problems), problems)
+
     def test_known_drift_is_detected(self):
         module = _load()
         with tempfile.TemporaryDirectory() as root:

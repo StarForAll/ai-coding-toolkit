@@ -340,7 +340,7 @@ class Context:
         return {"enabled": True, "start_source": "unspecified"}
 
     def debug_threshold(self):
-        """阈值不可用时抛错：非法值不得静默用缺省继续判断（设计稿 §3、§1.1「不能静默放宽门禁」）。"""
+        """阈值不可用时抛错：非法值不得静默用缺省继续判断（设计稿 §3、§0.1「不能静默放宽门禁」）。"""
         config_record, problems = config.load_project_config(self.root, allow_missing=True)
         value, problem = config.value_of(config_record, problems, "debug_repeat_threshold")
         if problem:
@@ -2004,7 +2004,7 @@ def cmd_ready(ctx, args):
                 f"{suggested_phase[0]}` 推进") if suggested_phase else
                (f"待批准的规划：`task-approve --task {suggested_approval}`（人批后 `task-start`）")
                if suggested_approval else
-               "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition prepare` → `run create` 开实例）"),
+               "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）"),
         warnings=warnings,
     )
 
@@ -2238,7 +2238,7 @@ def config_mod():
 
 # `definition` 与 `run` 的子动作均由 runs.py 承接；不可用分支由对应 handler 抛 `WF_CAPABILITY_UNAVAILABLE`
 SUBACTIONS = {
-    "definition": ("prepare", "validate"),
+    "definition": ("validate",),
     "run": ("create", "advance", "pause", "resume", "locate", "terminate", "finish"),
 }
 
@@ -2618,7 +2618,7 @@ COMMAND_HELP = {
                       "--draft": "只读生成收工决定草稿（commit 条目预填待提交路径；"
                                  "加 --out 直接落盘）。**finish/commit 条目的 object_digest 留空是口径**："
                                  "收工决定与提交授权只按对象/路径与范围绑定，内容是否变化由当次 Check 锚点兜底"
-                                 "（设计稿 §1.1）——与 task-approve 必填的对象摘要不是同一字段语义",
+                                 "（设计稿 §4.6）——与 task-approve 必填的对象摘要不是同一字段语义",
                       "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；"
                                "写文件只核路径边界与 --force（不核绑定））",
                       "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）",
@@ -2920,16 +2920,14 @@ COMMAND_HELP = {
     "confirm-executor": {"purpose": "兼容入口：执行器只做配置键 + 版本检查，不再写确认记录",
                          "args": {"--scope": "兼容保留：system | global | project（当前不消费）"},
                          "example": "wf.py confirm-executor --scope \"project\""},
-    "definition": {"purpose": "工作流实例定义：prepare 建**可选**准备记录（不做范围授权）/ validate 静态校验",
-                   "args": {"prepare|validate": "子命令", "--id": "必填：工作流定义 id",
-                            "--end": "prepare：只收口准备记录（ended_at），不处置工作区 WIP（幂等）"},
+    "definition": {"purpose": "工作流实例定义：validate 静态校验（不建准备记录——准备记录已退役）",
+                   "args": {"validate": "子命令", "--id": "必填：工作流定义 id"},
                    # 定义文件格式的唯一定位（entry usage 单描述面）：骨架与字段闭集在模板，
                    # 结构问题由 `definition validate` 按 stage 返回；help 不复制第二份 schema。
                    "format": "定义文件 = 唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 json 块；"
                              "以 `.wf/templates/user-workflow.md` 为骨架，字段闭集与引用规则由 "
                              "`definition validate` 的 problems[].stage 逐项给出",
-                   "example": "wf.py definition prepare --id \"<wf-id>\" --json"},
-    # `prepare --end` 结束准备代次：与 `prepare` 同命令，属于同一入口的动作切换（见 args）。
+                   "example": "wf.py definition validate --id \"<wf-id>\" --json"},
     "run": {"purpose": "实例生命周期：create / advance / pause / resume / locate / finish / terminate",
             "args": {"create": "子命令：建实例并首次绑定",
                      "advance|pause|resume|finish": "子命令（pause 必填理由）",
@@ -3060,7 +3058,7 @@ COMMAND_HELP = {
                                        "--digest": "revoke：声明的原文摘要",
                                        "--draft": "只读生成放行决定骨架（按当前 unverifiable 预填 round/slot/report_digest）",
                                        "--out": "草稿落点（.wf/.runtime/ 或任务目录）", "--force": "覆盖已有草稿"},
-                              # 决定文件形状在此登记（§1.1「入口用法只有一个描述面」）：skill 不再复制该形状，
+                              # 决定文件形状在此登记（设计稿 §0.1「入口用法只有一个描述面」）：skill 不再复制该形状，
                               # 只留判断与指针（放行资格、报告损坏时 findings 一并豁免等语义）。
                               "inputs": {"--file": {
                                               "batch": "批次标识（字符串，必填；同批内一致）",
@@ -3859,7 +3857,7 @@ COMMAND_FLAGS = {
     "baseline-apply": {"--task", "--files", "--files-from", "--decision", "--proposal", "--preview",
                        "--out", "--force"},
     "confirm-executor": {"--scope"},
-    "definition": {"--id", "--end"},
+    "definition": {"--id"},
     "dep": {"--task", "--op", "--prereq"},
     "enable": set(),
     "gate": {"--due", "--task", "--run"},
@@ -3941,7 +3939,6 @@ COMMAND_BOOL_FLAGS = {
     "review-decide": {"--register-only", "--strict-form", "--force"},
     "review-launch": {"--preview", "--export-ok"},
     "review-import": {"--restore"},
-    "definition": {"--end"},
     "run": {"--preview", "--draft", "--creation-draft", "--authorization-draft", "--force"},
     "status": {"--short", "--deep"},
     "stop": {"--preview", "--draft", "--force"},
@@ -4405,7 +4402,6 @@ READ_ONLY_BRANCH_VETO = {
                    "--prepare", "--finalize", "--run-verification"},
     "run": {"--decision", "--plan", "--creation", "--authorization"},
     "stop": {"--decision"},
-    "definition": {"--end"},
 }
 
 
@@ -4521,6 +4517,14 @@ def main(argv=None):
             codes.result("WF_CAPABILITY_UNAVAILABLE",
                          facts=dict({"reason": str(exc), "path": exc.path},
                                     **(getattr(exc, "facts", {}) or {}))))
+    except decisions_mod.UnknownDomain as exc:
+        # 未登记的判定域是入口/实现写错：给结构化码，不落 traceback/exit 70。
+        # `UnknownDomain` 类保留（`decisions.domain()` 仍抛它），这里只做顶层转换。
+        payload = _attach_error_target(
+            ctx, argv,
+            codes.result("WF_RECORD_INVALID",
+                         facts={"reason": "unregistered decision domain", "domain": str(exc)},
+                         next_="核对判定域登记（decisions.DOMAINS）后重跑；这是入口缺陷，不是数据问题"))
     except Exception as exc:  # 子模块的领域错误按各自原因码输出；其余为实现内部错误（70）
         code = getattr(exc, "code", None)
         if isinstance(code, str) and code.startswith("WF_") and code in codes.CODES:

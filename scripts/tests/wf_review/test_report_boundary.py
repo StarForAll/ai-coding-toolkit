@@ -37,19 +37,24 @@ def payload(**overrides):
 
 
 class ReadScopeBoundaryTest(unittest.TestCase):
-    def test_read_scope_must_not_intersect_excluded_scope(self):
-        problems = review.read_scope_problems(payload(**{"read-scope": [".env"]}))
+    # R7（2026-12-11）：报告不再自报排除面——排除面的唯一来源是本轮 launch 记录。
+    # 下面的交叠判据因此全部经 `read_scope_launch_problems`（lint/导入/判定共用）。
+    def test_read_scope_must_not_intersect_launch_exclusions(self):
+        launch = {"exclusions": list(COVERED)}
+        result = review.report_input_problems(
+            payload(**{"read-scope": [".env"]}), launch=launch)
+        problems = result["checks"].get("read-scope-launch") or []
         self.assertEqual(len(problems), 1)
-        self.assertEqual(problems[0]["reason"], "read-scope intersects excluded-scope")
+        self.assertEqual(problems[0]["reason"], "report read-scope intersects the launch exclusions")
 
     def test_broad_read_scope_that_includes_exclusions_is_a_contradiction(self):
-        problems = review.read_scope_problems(payload(**{"read-scope": ["**"],
-                                                          "excluded-scope": [".env"]}))
+        launch = {"exclusions": [".env"]}
+        problems = review.read_scope_launch_problems(["**"], launch)
         self.assertEqual(len(problems), 1)
 
     def test_legitimate_supplementary_read_passes(self):
-        problems = review.read_scope_problems(payload(**{"read-scope": ["pkg/dependency.py",
-                                                                        "spec/rules.md"]}))
+        problems = review.read_scope_launch_problems(
+            ["pkg/dependency.py", "spec/rules.md"], {"exclusions": list(COVERED)})
         self.assertEqual(problems, [])
 
     def test_read_scope_must_not_hit_launch_exclusions(self):
@@ -115,7 +120,6 @@ class ReadScopeBoundaryTest(unittest.TestCase):
                   "exclusions": list(COVERED)}
         result = review.report_input_problems(
             payload(**{"read-scope": [prd]}), launch=launch)
-        self.assertEqual(result["checks"].get("read-scope-excluded") or [], [])
         self.assertEqual(result["checks"].get("read-scope-launch") or [], [])
         self.assertEqual(result["checks"].get("read-scope-readable") or [], [])
 
@@ -142,9 +146,12 @@ class ReadScopeBoundaryTest(unittest.TestCase):
         text = ("<!-- wf-review-agent:v1 status=done -->\n" + review.REPORT_MARKER
                 + "\n\n```json\n" + json.dumps(payload(**{"read-scope": [".env"]}),
                                                ensure_ascii=False) + "\n```\n")
-        lint = review.lint_report(None, None, text)
+        # lint 从任务记录的 launch 取排除面：同一份报告在 lint 与导入处得到同一结论。
+        task = {"id": "t1", "reviews": {"launches": [
+            {"round": 1, "exclusions": list(COVERED), "readable_scope": {}}]}}
+        lint = review.lint_report(None, task, text)
         self.assertFalse(lint["ok"])
-        self.assertIn("read-scope-excluded",
+        self.assertIn("read-scope-launch",
                       {item["check"] for item in lint["checks"] if not item["ok"]})
 
 

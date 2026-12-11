@@ -390,7 +390,7 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
     return {
         "plan_version": tasks_mod.normalized_plan_version(task),
         "entry_snapshot_digest": fingerprint.snapshot_digest(entry) if entry else None,
-        "touch_paths_digest": fingerprint.touch_paths_digest(entry.get("touch_paths") or []),
+        "touch_paths_digest": fingerprint.paths_digest(entry.get("touch_paths") or []),
         "paths_digest": fingerprint.paths_digest(paths),
         "content_digest": fingerprint.content_digest(fingerprint.items(ctx.root, paths)),
         "acceptance_digest": plan.get("acceptance_digest"),
@@ -414,8 +414,14 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
 # 不参与任何 Check 判定的配置键：提醒口径（阈值/到期）与 spec 读取预算。
 # 它们只影响提示与一次输出多少正文，不改变任何门禁结论；放进锚点会让"别人调大
 # 输出预算"把无关任务的 Check 判失效（2026-12-10 复核）。其余键仍整份参与。
+# 只影响提示、节奏与回收观察的配置键：它们不改变任何门禁结论，因此不进检查锚点
+# （2026-12-11，R3）。`verification_timeout_seconds` **不在**此列——它改变单条命令的
+# 通过/失败（超时即 failed），必须参与。新增键默认参与：排除是例外，不是默认。
 CONFIG_ANCHOR_NON_JUDGMENT = ("debug_repeat_threshold", "spec_verify_days",
-                              "spec_output_codepoints", "tdd_default")
+                              "spec_output_codepoints", "tdd_default",
+                              "split_file_hint", "split_line_hint", "merge_line_hint",
+                              "review_file_hint", "review_line_hint",
+                              "inspection_every_tasks", "spec_reclaim_tasks")
 
 
 def config_anchor_digest(root):
@@ -549,6 +555,25 @@ def _must_run_verification(verification, referenced):
     return verification.get("required") is not False or verification.get("id") in referenced
 
 
+VERIFICATION_UNREADY_EXITS = (
+    "补真实来源/设施后重跑（开工 / Check / 归档）",
+    "回 Plan 收窄验收口径并重新批准（人签：`task-replan` + `task-approve`）",
+    "暂停等待环境，或按异常归档收口",
+)
+
+
+def verification_unready_facts(facts=None):
+    """`WF_VERIFICATION_UNREADY` 的统一事实：三处产生点（开工 / Check / 归档）共用一份出口。
+
+    三个出口**并列**出现：只写"补设施"会让"设施确实不再该是验收前提"的任务没有合法动作
+    （2026-12-11 复核）。收窄出口是重新批准，不是改已批准的计划正文。
+    """
+    merged = dict(facts or {})
+    merged["exits"] = list(VERIFICATION_UNREADY_EXITS)
+    merged["next"] = "；".join(VERIFICATION_UNREADY_EXITS)
+    return merged
+
+
 def resolve_verifications(ctx, task, point):
     """返回 [{id, ready, facts}]；只读，不执行。"""
     problems = []
@@ -578,7 +603,7 @@ def resolve_verifications(ctx, task, point):
             problems.append({"verification_id": verification.get("id"), "reason": reason})
             continue
         # 声明的本地输入在本验证**消费时点**才核：缺失/目录/不可读都只影响依赖它的这一项，
-        # 不再笼统"等 Check 才发现"或只出提示（设计稿 §1.1：机制算事实，AI 判断影响）。
+        # 不再笼统"等 Check 才发现"或只出提示（设计稿 §0.1：机制算事实，AI 判断影响）。
         for item in declared_input_problems(ctx, verification):
             problems.append(dict(item, verification_id=verification.get("id")))
     return problems
@@ -1094,7 +1119,7 @@ def _safe_log_name(verification_id):
 def declared_input_problems(ctx, verification):
     """该验证**声明**的本地输入在当前时刻是否可读（缺失/目录/不可读）。
 
-    执行前与实际消费时共用这一个判据（设计稿 §1.1：机制算事实，AI 判断影响）。缺失输入
+    执行前与实际消费时共用这一个判据（设计稿 §0.1：机制算事实，AI 判断影响）。缺失输入
     只影响依赖它的这一项验证：脚本退回默认样本或跳过用例仍可能 exit 0，不能据此报绿。
     """
     problems = []
@@ -1112,6 +1137,18 @@ def declared_input_problems(ctx, verification):
         elif not os.access(absolute, os.R_OK):
             problems.append({"reason": f"declared input not readable: {rel}", "path": rel})
     return problems
+
+
+# `bin/wf.py` 为了自身转交写入的实现变量（`WF_PROJECT` 是被它显式清掉的旧转交键）。
+# 验证子进程只移除这几个名字：此前按 `WF_` 前缀整族清空，会把项目自己的 `WF_*`
+# （例如测试夹具的 `WF_TEST_MODE`）一并删掉——删除面大于注入面（2026-12-11 复核）。
+VERIFICATION_INJECTED_ENV = ("WF_PROJECT_ROOT", "WF_BOOTSTRAP", "WF_PROJECT")
+
+
+def clean_verification_env(environ=None):
+    """验证/开工验证子进程的环境（唯一实现）：只去 wf 注入的变量，项目自己的 `WF_*` 保留。"""
+    source = os.environ if environ is None else environ
+    return {key: value for key, value in source.items() if key not in VERIFICATION_INJECTED_ENV}
 
 
 def _run_argv(ctx, task, verification, log_dir):
@@ -1146,8 +1183,9 @@ def _run_argv(ctx, task, verification, log_dir):
     # 验证命令跑在**清理过的环境**里：wf 入口为了自身转交会写入几个 `WF_` 前缀的实现变量，
     # 这些是实现细节，不该出现在被验证程序的环境里
     # （2026-12-08 盲走：一个按 `WF_` 前缀列举环境变量的工具被 wf 自己的变量污染，
-    #  连错两轮才定位）。用户要断言的 `WF_*` 由它自己 set，或走声明的 `input_refs`。
-    _clean_env = {k: v for k, v in os.environ.items() if not k.startswith("WF_")}
+    #  连错两轮才定位）。清理面**只覆盖注入面**：项目自己的 `WF_*` 由它自己 set，原样保留
+    # （2026-12-11 复核，`clean_verification_env` 是唯一实现）。
+    _clean_env = clean_verification_env()
     try:
         result = subprocess.run(argv, cwd=workdir, capture_output=True, text=True, check=False,
                                 timeout=timeout, env=_clean_env)
@@ -1318,7 +1356,7 @@ def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, co
         entry["status"] = "not_run"
         entry["summary"] = f"AI observation choice is {choice!r}; only passed|failed is usable"
         return entry
-    # 主观验收结论仍只接受人的 decision（设计稿 §1.1 人签封闭清单）。
+    # 主观验收结论仍只接受人的 decision（设计稿 §4.6 人签封闭清单）。
     if choice in ("passed", "failed") and not source.startswith("human"):
         entry["status"] = "not_run"
         entry["summary"] = (f"manual decision choice is {choice!r} but source is not human:<来源> "
@@ -2681,7 +2719,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     # ② verification.resolve(check)
     unresolved = resolve_verifications(ctx, task, "check")
     if unresolved:
-        raise CheckError("WF_VERIFICATION_UNREADY", {"unresolved": unresolved})
+        raise CheckError("WF_VERIFICATION_UNREADY",
+                         verification_unready_facts({"consume_at": "check", "unresolved": unresolved}))
 
     # ③ 双轴 notes 在**执行验证之前**解析：路径错、结论非法、pass 缺 basis 都不该先跑长测
     # 再拒绝。先取字节摘要、再解析，保证状态里的结论对应同一份输入；定稿段重算摘要，
@@ -3123,7 +3162,7 @@ def check_step_contract(ctx, task, plan, decisions):
                                    "reason": ("decision matches multiple objects" if _multi
                                               else "no decision")})
             continue
-        # 人判点是 §1.1 人签封闭清单里的决定：机制不核调用者身份，但决定必须**声明**
+        # 人判点是设计稿 §4.6 人签封闭清单里的决定：机制不核调用者身份，但决定必须**声明**
         # 人来源（human:<来源>），与 manual/直接验收同一形制（2026-12-01 盲审 #1——
         # 此前混合输入没有统一人源校验，模型来源的合法选项也能结掉人判点）。
         if not str(answer.get("source") or "").strip().lower().startswith("human"):

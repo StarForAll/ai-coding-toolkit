@@ -280,6 +280,50 @@ def verify_byte_reproduction():
         shutil.rmtree(temp_root, ignore_errors=True)
 
 
+# 只比行为上必须同源的函数块；`PreviewToken` 类由上面的行为 parity 覆盖（两份类只差
+# 注释里的"与哪份一致"字样，按源文本比会变成噪声）。
+SHARED_BLOCKS = ("preview_confirmation", "maintenance_acquire", "maintenance_release",
+                 "_proc_start")
+
+
+def _shared_block(text, name):
+    match = re.search(rf"^(?:def|class) {re.escape(name)}\b.*?(?=^(?:def|class) |\Z)",
+                      text, re.S | re.M)
+    return match.group(0).strip() if match else None
+
+
+def verify_shared_blocks():
+    """三份自含维护脚本的共享实现必须逐字一致（副本是发行约束，不是重复实现）。
+
+    只比双方都有的块：`_proc_start` 只在 repair/uninstall 出现（install 不需要）。
+    `preview_confirmation` 是 2026-12-11 新增的确认助手，同样绑"所批即所应用"；
+    漂移会让其中一个入口接受另一个入口的确认口径。返回自报行，供 `--verify-token-parity` 输出。
+    """
+    files = {"install.py": os.path.join(common.PAYLOAD, "install.py"),
+             "repair.py": os.path.join(common.PAYLOAD, "bin", "repair.py"),
+             "uninstall.py": os.path.join(common.PAYLOAD, "bin", "uninstall.py")}
+    texts = {}
+    for name, path in files.items():
+        with open(path, "r", encoding="utf-8") as handle:
+            texts[name] = handle.read()
+    lines, problems = [], []
+    for block_name in SHARED_BLOCKS:
+        blocks = {name: _shared_block(text, block_name) for name, text in texts.items()}
+        present = {name: block for name, block in blocks.items() if block}
+        if not present:
+            continue
+        reference_name = next((name for name in ("repair.py", "uninstall.py", "install.py")
+                               if name in present), None)
+        reference = present[reference_name]
+        for name, block in present.items():
+            if block != reference:
+                problems.append(f"{block_name}: {name} differs from {reference_name}")
+        lines.append(f"shared {block_name}: {len(present)} copies identical")
+    if problems:
+        raise BuildError("shared maintenance blocks differ:\n" + "\n".join(problems))
+    return lines
+
+
 def verify_token_parity(nonce="0123456789abcdef0123456789abcdef"):
     # W4-1（三轮）：比对路径集扩为含 payload/install.py——升级的令牌实现同源。
     # install.py 的 --token-parity-check 在其 argparse 三必填之前分支（parity 调用不带
@@ -313,7 +357,8 @@ def verify_token_parity(nonce="0123456789abcdef0123456789abcdef"):
             f"\n  length {len(first)} vs {len(second)}" if len(first) != len(second) else ""))
     if "first=ok" not in first or "after=expired" not in first:
         raise BuildError("token lifecycle assertion failed: " + " / ".join(first))
-    return first
+    # 行为 parity 之外再做源文本 parity：共享块漂移是"四份副本各自演化"的唯一机械拦点。
+    return first + verify_shared_blocks()
 
 
 def print_summary(manifest, manifest_path):
@@ -328,7 +373,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="wf 发行打包（authoring）")
     parser.add_argument("--version", default=None, help="0.x.y；与 tag wf-vX.Y.Z 一致")
     parser.add_argument("--verify", action="store_true", help="重建并与现有发行树字节比对")
-    parser.add_argument("--verify-token-parity", action="store_true", help="比对 repair/uninstall/install 的令牌实现")
+    parser.add_argument("--verify-token-parity", action="store_true",
+                        help="比对 repair/uninstall/install 的令牌实现与共享维护块")
     args = parser.parse_args(argv)
 
     try:

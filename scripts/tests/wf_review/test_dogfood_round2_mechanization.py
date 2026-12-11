@@ -214,21 +214,21 @@ class RunDecisionDigestTest(unittest.TestCase):
 
 
 class SkeletonPrefillTest(unittest.TestCase):
-    def test_skeleton_prefills_exclusions_and_materials(self):
+    def test_skeleton_prefills_read_scope_only(self):
+        """R7（2026-12-11）：骨架只预填读取面；排除面由 launch 记录承载，报告不再自报。"""
         launch = {"exclusions": [".env", "id_rsa"]}
         skeleton = review.report_skeleton("t-1", 3, {"id": "c1"}, "sha256:abc", launch=launch)
         block = skeleton.split("```json")[1]
         payload = json.loads(block.split("```")[0])
         self.assertEqual(payload["read-scope"], ["materials"])
-        expected = sorted(review.mandatory_exclusions(launch.get("exclusions")))
-        self.assertEqual(sorted(payload["excluded-scope"]), expected)
+        self.assertNotIn("excluded-scope", payload)
 
     def test_skeleton_without_launch_leaves_defaults(self):
-        """无 launch（异常防御路径）时 excluded-scope 为空数组——导入校验兜底。"""
         skeleton = review.report_skeleton("t-1", 3, {"id": "c1"}, "sha256:abc")
         block = skeleton.split("```json")[1]
         payload = json.loads(block.split("```")[0])
         self.assertEqual(payload["read-scope"], ["materials"])
+        self.assertNotIn("excluded-scope", payload)
 
 
 if __name__ == "__main__":

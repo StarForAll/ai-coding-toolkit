@@ -217,7 +217,7 @@ def resolve_candidate(root, scope=None):
 
 
 def candidate_path(root, config_value):
-    """配置值 → 可执行路径；项目相对值不得越出项目根（设计稿 §1.1）。"""
+    """配置值 → 可执行路径；项目相对值不得越出项目根（设计稿 §1.6）。"""
     if not isinstance(config_value, str) or not config_value:
         return None, ("python_executable must be a non-empty string", "WF_EXECUTOR_UNCONFIRMED")
     if os.path.isabs(config_value):

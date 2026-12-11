@@ -246,6 +246,60 @@ class CheckerTest(unittest.TestCase):
         self.assertIn("输入文件不可读", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_retired_mechanism_sentence_fails(self):
+        """R15 新增检查：机制稿 §11.2 的退役读取口径不得回流。"""
+        self.edit("wf-framework-mechanism.md", "spec-loaded 不是", "完整读取侧车。spec-loaded 不是")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("退役句", result.stdout)
+
+    def test_design_section_11_ownership_fails(self):
+        """R15 新增检查：人签清单只能定义在 §4.6；§1.1 必须留 §4.6 指针。"""
+        self.edit("wf-framework-design.md", "**判据的落点**：",
+                  "需要人签的封闭清单：见下。\n\n**判据的落点**：")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("仍拥有人签封闭清单", result.stdout)
+
+    def test_design_section_11_pointer_fails(self):
+        # §1.1 的两处 §4.6 指针都去掉：检查必须报"缺指针"（只改一处会被另一处掩盖）。
+        self.edit("wf-framework-design.md", "只有触及 §4.6 的人签清单",
+                  "只有触及人签清单")
+        self.edit("wf-framework-design.md", "人签与交人判据在 §4.6；",
+                  "人签与交人判据见下；")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("缺 §4.6 指针", result.stdout)
+
+    def test_retired_command_and_token_words_fail(self):
+        """R14/R10：`definition prepare` 与 `预览令牌` 不得回流到设计稿/机制稿。"""
+        self.edit("wf-framework-design.md", "**判据的落点**：",
+                  "definition prepare 仍可用；预览令牌由入口生成。\n\n**判据的落点**：")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("退役词", result.stdout)
+        self.assertIn("definition prepare", result.stdout)
+
+    def test_retired_word_in_history_appendix_is_allowed(self):
+        """机制稿 §13 是历史附录：旧命令在那里出现不应被当成退役语义回流。"""
+        self.edit("wf-framework-mechanism.md", "## 13. 历史机制（已退役，不适用）",
+                  "## 13. 历史机制（已退役，不适用）\n\n旧入口 `definition prepare` 与旧确认物「预览令牌」记录在此。")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_retired_index_phrase_fails(self):
+        self.edit("wf-framework-design.index.md", "§6.2（三时点加载按策展/哈希核，读取是使用纪律）",
+                  "§6.2（换会话重读）")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("退役消费短语", result.stdout)
+
+    def test_new_checks_are_self_reported(self):
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("新增检查", result.stdout)
+        self.assertIn("退役句", result.stdout)
+
     def test_mechanism_metrics_are_reported(self):
         result = self.run_checker()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

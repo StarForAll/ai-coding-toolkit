@@ -141,12 +141,27 @@ class DecideAllBlockingTest(unittest.TestCase):
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return str(path)
 
+    def _main_review_uncovered(self):
+        """主会话与报告都不覆盖任何轴：缺口须点名轴名、覆盖来源与两条出口（R6）。"""
+        payload = {
+            "task": "t1", "round": 2,
+            "axes": {axis: {"conclusion": "uncovered", "basis": "本轮未覆盖",
+                            "sources": [], "finding_refs": []}
+                     for axis in review.REVIEW_AXES},
+            "report_review": [{"slot": "s1", "reliance": "none", "notes": "不采信"},
+                              {"slot": "s2", "reliance": "none", "notes": "不采信"}],
+            "finding_review": [],
+        }
+        path = self.root / "main-review-uncovered.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return str(path)
+
     def _plan_file(self, plan):
         path = self.root / "plan.json"
         path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
         return str(path)
 
-    def _decide(self, plan=None):
+    def _decide(self, plan=None, main_review=None):
         def _start(_ctx, path, task, *_a, **_kw):
             task = dict(task)
             task["action"] = {"id": "a1", "state": "started"}
@@ -166,7 +181,7 @@ class DecideAllBlockingTest(unittest.TestCase):
                                          "blockers": []}), \
                 mock.patch("wflib.tasks._is_approved_plan", return_value=True):
             return review.decide(self.ctx, {"id": "t1"}, 2, plan_path=plan,
-                                 main_review_path=self._main_review_round2())
+                                 main_review_path=main_review or self._main_review_round2())
 
     def test_pass_is_rejected_while_an_earlier_blocking_stays_open(self):
         self._stage()
@@ -202,16 +217,38 @@ class DecideAllBlockingTest(unittest.TestCase):
         records.write_json(self.task_dir / "task.json", task)
         return materials
 
-    def test_drifted_materials_block_verdict(self):
-        """P1：材料物化后被改 —— 判定必须拒，不能只把 manifest 摘要抄进结果。"""
+    def test_uncovered_axes_name_the_gap_and_two_exits(self):
+        """R6：缺口 exit 必须点名未覆盖轴、覆盖来源与两条处置路径（补轴 / 人签接受）。"""
+        self._stage()
+        plan = {"finding_id": "f1", "decision": "accepted", "round": 1, "slot": "s1",
+                "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
+                "evidence_refs": ["v:v1"], "reason": "已修复"}
+        with self.assertRaises(review.ReviewError) as caught:
+            self._decide(plan=self._plan_file([plan]),
+                         main_review=self._main_review_uncovered())
+        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        facts = caught.exception.facts
+        self.assertEqual(sorted(facts["uncovered_axes"]), sorted(review.REVIEW_AXES))
+        self.assertEqual(facts["covered_by"], {})
+        self.assertIn("两条出口", facts["next"])
+        self.assertTrue(any("gap-acceptance" in item for item in facts["exits"]))
+
+    def test_drifted_materials_are_a_fact_not_a_blocker(self):
+        """R8（2026-12-11）：材料物化后被改只作事实——判定按锚点与报告证据照常成立。
+
+        锚点仍是硬门禁（被审内容没变）；材料是派生数据，drift 的事实落进
+        `facts.materials_drift`，恢复可核身份的动作是重跑 review-context。
+        """
         self._stage()
         self._stage_materials(tamper=True)
-        with self.assertRaises(review.ReviewError) as caught:
-            self._decide()
-        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
-        self.assertEqual(caught.exception.facts["drift"][0]["file"], "diff.patch")
-        task = records.load_json(self.task_dir / "task.json")
-        self.assertNotIn("result", task.get("reviews") or {})
+        plan = {"finding_id": "f1", "decision": "accepted", "round": 1, "slot": "s1",
+                "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
+                "evidence_refs": ["v:v1"], "reason": "已修复"}
+        result = self._decide(plan=self._plan_file([plan]))
+        self.assertEqual(result["facts"]["result"]["verdict"], "pass")
+        drift = result["facts"]["result"]["facts"].get("materials_drift") or {}
+        # 唯一事实形状：`manifest`（本轮材料被改）与 `reports`（报告绑定另一版材料）分键。
+        self.assertEqual(drift.get("manifest", {}).get("drift", [{}])[0].get("file"), "diff.patch")
 
     def test_restored_round_tolerates_drifted_materials(self):
         """restore 还原的是历史记录：现场材料漂移时仍可判，身份按记录、漂移只作事实。"""
@@ -295,14 +332,18 @@ class DecideAllBlockingTest(unittest.TestCase):
         again = self._decide(plan=self._plan_file([plan]))
         self.assertEqual(again["facts"]["result"]["materials"]["state"], "legacy_adopted")
 
-    def test_new_material_file_counts_as_drift(self):
-        """物化后新增的文件不属于 reviewer 读到的那一版。"""
+    def test_new_material_file_counts_as_drift_fact(self):
+        """物化后新增的文件不属于 reviewer 读到的那一版——记 drift 事实，不阻断判定。"""
         self._stage()
         materials = self._stage_materials()
         (materials / "extra-notes.md").write_text("x\n", encoding="utf-8")
-        with self.assertRaises(review.ReviewError) as caught:
-            self._decide()
-        self.assertEqual(caught.exception.facts["drift"][0]["reason"], "not in manifest")
+        plan = {"finding_id": "f1", "decision": "accepted", "round": 1, "slot": "s1",
+                "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
+                "evidence_refs": ["v:v1"], "reason": "已修复"}
+        result = self._decide(plan=self._plan_file([plan]))
+        drift = result["facts"]["result"]["facts"]["materials_drift"]["manifest"]["drift"]
+        self.assertEqual([item["file"] for item in drift], ["extra-notes.md"])
+        self.assertEqual(drift[0]["reason"], "not in manifest")
 
     def test_legacy_materials_pass_with_weak_identity_fact(self):
         """manifest 丢失但材料在：采纳现场字节继续，结果明确标 legacy。"""

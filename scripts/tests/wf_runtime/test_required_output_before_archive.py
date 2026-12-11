@@ -480,7 +480,7 @@ class RunFinishDraftTest(unittest.TestCase):
 
 
 class RecordGroupCompletenessTest(unittest.TestCase):
-    """正常结束的记录组 = 记录 + 快照 + 产物；准备记录不计入（r3 后续审查 b.1）。"""
+    """正常结束的记录组 = 记录 + 快照 + 产物（准备记录已退役，不再计入）。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -488,8 +488,7 @@ class RecordGroupCompletenessTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
         for rel in (f".wf/workflow-runs/{RUN_ID}.json",
                     f".wf/workflow-runs/{RUN_ID}/definition.md",
-                    f".wf/workflow-runs/{RUN_ID}/artifacts/{STEP_ID}/report.md",
-                    ".wf/preparations/wf-demo.json"):
+                    f".wf/workflow-runs/{RUN_ID}/artifacts/{STEP_ID}/report.md"):
             target = self.root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("x\n", encoding="utf-8")

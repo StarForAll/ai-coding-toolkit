@@ -63,9 +63,17 @@ class DebugThresholdLazyTest(unittest.TestCase):
         self.assertNotIn("ctx.debug_threshold", source)
 
     def test_trigger_derivation_does_not_include_debug(self):
-        task = {"execution": {"human_decisions": [
+        """复盘触发只有返工：`debug-ruling` 的历史答复不产生触发项。
+
+        R9（2026-12-11）：旧的 `gates.debug_repeat_triggers` 桩函数（恒返回空集合、
+        产品零调用）已删除；这里直接核触发集合的派生判据，而不是再养一个空壳。
+        """
+        import tempfile
+
+        task = {"id": "t1", "execution": {"human_decisions": [
             {"subject": "debug-ruling-v1-1", "choice": "同一问题"}]}}
-        self.assertEqual(gates.debug_repeat_triggers(task), [])
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(gates.retrospective_triggers(root, task), [])
 
 
 if __name__ == "__main__":

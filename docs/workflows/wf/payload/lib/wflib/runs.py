@@ -1,7 +1,7 @@
 """runs.py — 用户工作流定义与实例（机制稿 §7）。
 
-已交付：**定义静态校验**（§7.2，`definition validate`）、**准备记录**（§1.4 的准备记录字段，
-`definition prepare`）与**实例创建/推进/暂停/恢复/结束/异常终止**（`run *`）。实现边界（异步验证、
+已交付：**定义静态校验**（§7.2，`definition validate`，无准备记录）与**实例创建/推进/暂停/恢复/结束/异常终止**
+（`run *`）。准备记录已退役（2026-12-11）：`.wf/preparations/` 只按 legacy 目录忽略，不写、不进门禁。实现边界（异步验证、
 定义内动作的承载等）见实现稿「已知边界」节，不在本模块伪装成能力不可用。
 
 静态校验只做**可机械判定**的部分：格式与 schema、局部 id 与保留前缀、引用来源与顺序、
@@ -27,7 +27,6 @@ ROUND = 2
 DEFINITION_MARKER = "<!-- wf-definition:v1 -->"
 USER_WORKFLOWS_REL = ".wf/user-workflows"
 RUNS_REL = ".wf/workflow-runs"
-PREPARATIONS_REL = ".wf/preparations"
 
 
 def artifact_root(run_id, step_id):
@@ -79,8 +78,8 @@ def _write_draft_file(ctx, args, skeleton, default_name):
     # 2026-12-04 盲审（r42 P3）：草稿落点只允许运行态目录——否则 `--force` 能覆盖框架资产
     # 或业务文件（实测可把 `.wf/protocol/codes.json` 写成草稿）。
     _rel = os.path.relpath(cand_real, root_real).replace(os.sep, "/")
-    if not (_rel.startswith(".wf/.runtime/") or _rel.startswith(".wf/preparations/")):
-        return None, {"reason": "draft --out must stay under .wf/.runtime/ (or .wf/preparations/)",
+    if not _rel.startswith(".wf/.runtime/"):
+        return None, {"reason": "draft --out must stay under .wf/.runtime/",
                       "path": out,
                       "exits": ["把 --out 改到 .wf/.runtime/<name>.json（运行态、已被 gitignore）"]}
     if os.path.exists(candidate) and os.path.getsize(candidate) > 0 and not args.flag("--force"):
@@ -204,10 +203,6 @@ def definition_drift(root, run):
     if current is None or current == pinned:
         return None
     return {"workflow_id": workflow_id, "pinned": pinned, "current": current}
-
-
-def preparation_path(root, workflow_id):
-    return join(root, f"{PREPARATIONS_REL}/{workflow_id}.json")
 
 
 def _definition_text(root, workflow_id):
@@ -507,7 +502,7 @@ DEFINITION_KEYS = {
 
 
 def _unknown_key_problems(doc):
-    """未登记键一律拒绝（机制稿 §7.1 的字段表是闭集；§1.1 要求每个键有消费者与失败出口）。
+    """未登记键一律拒绝（机制稿 §7.1 的字段表是闭集；设计稿 §0.1 要求每个键有消费者与失败出口）。
 
     静默忽略的后果是**行为静默变化**：`required` 拼错 → 该步骤变成必需；`skip` 拼错 → 可略声明整块丢失。
     说明文本写进 Markdown 正文，机读块只放机读字段。
@@ -1075,128 +1070,12 @@ def validate(ctx, args):
                               next_="按 problems 逐条修正定义；不猜承载步骤，不用自由文本占位")
     return codes.result("WF_OK", object={"id": workflow_id},
                         position_=codes.position(scope="maintenance"),
-                        next_="静态校验通过：下一步 run create（人签确认版本/输入/适用性；准备记录可选）",
+                        next_="静态校验通过：下一步 run create（人签确认版本/输入/适用性；无准备记录）",
                         facts=dict(facts, ok=True))
 
 
 def _rel(root, path):
     return os.path.relpath(path, str(root)).replace(os.sep, "/")
-
-
-def _prepare_action_done(action, ok):
-    """准备动作的结案：步骤状态按事实标，结果摘要区分「通过」与「只留草稿」。"""
-    from . import actions as actions_mod
-
-    action = actions_mod.complete(
-        action, summary=("definition.prepare ok" if ok else "definition.prepare draft-only"))
-    action = dict(action)
-    action["steps"] = [{"id": "static_check", "state": "done"},
-                       {"id": "write_preparation", "state": "done"}]
-    return action
-
-
-def _require_preparation_record(previous, workflow_id):
-    """结束/收口的前提：该准备记录存在（只读核对，不取写权）。"""
-    if not isinstance(previous, dict) or not previous:
-        raise DefinitionError("WF_ACTION_INCOMPLETE",
-                              {"reason": "no preparation record to end", "workflow_id": workflow_id,
-                               "exits": [f"先跑 definition prepare --id {workflow_id}"]})
-
-
-def _end_preparation(ctx, workflow_id, previous):
-    """`definition prepare --end`：只做准备记录收口，不再处置工作区 WIP。
-
-    准备记录不再是创建实例的前置，也不再承载范围授权；结束只写 `ended_at`/`updated_at`，
-    其余旧字段原样保留（旧记录只读兼容）。
-    """
-    path = preparation_path(ctx.root, workflow_id)
-    if previous.get("ended_at"):
-        return codes.result("WF_OK", object={"id": workflow_id},
-                            position_=codes.position(scope="maintenance"),
-                            next_="准备已结束（幂等）；下一步 run create 或重新 prepare",
-                            facts={"workflow_id": workflow_id, "ended_at": previous["ended_at"]})
-    ended = dict(previous, ended_at=records.now_str(), updated_at=records.now_str())
-    records.write_json(path, ended)
-    return codes.result("WF_OK", object={"id": workflow_id},
-                        position_=codes.position(scope="maintenance"),
-                        next_="准备已结束：准备记录已收口",
-                        facts={"workflow_id": workflow_id, "ended_at": ended["ended_at"]})
-
-
-def prepare(ctx, args):
-    """`definition prepare --id <workflow-id>`：建立/更新**可选**准备记录。
-
-    准备记录落 `.wf/preparations/<id>.json`：`{definition_refs, validation, progress, ended_at}`。
-    它只用于中断接续与审计，不是 `run create` 的前置，也不承载范围授权；未通过静态校验的
-    草稿照常保留（机制稿 §7.2），失败出口是 `WF_DEFINITION_INVALID` + 问题清单。
-    """
-    from . import actions as actions_mod
-    from . import codes, lock
-
-    workflow_id = _require_workflow_id(args)
-    definition_rel = f"{USER_WORKFLOWS_REL}/{workflow_id}.md"
-    text, path = _definition_text(ctx.root, workflow_id)
-    with lock.acquire(ctx.root, holder_hint=f"definition prepare {workflow_id}"):
-        previous = records.load_json(preparation_path(ctx.root, workflow_id), {}) or {}
-        if args.flag("--end"):
-            _require_preparation_record(previous, workflow_id)
-            return _end_preparation(ctx, workflow_id, previous)
-        if text is None:
-            validation = {"ok": False, "checked_at": records.now_str(),
-                          "problems": [_problem(0, "definition file missing",
-                                                expected=f"{USER_WORKFLOWS_REL}/{workflow_id}.md")]}
-            digest = None
-        else:
-            doc, problems, _text, _p = load_definition(ctx.root, workflow_id)
-            if doc is not None:
-                problems = validate_definition(doc, ctx.root, workflow_id=workflow_id)
-            validation = {"ok": not problems, "checked_at": records.now_str(),
-                          "problems": problems}
-            digest = "sha256:" + records.sha256_hex(text.encode("utf-8"))
-        # 机制稿 §5.1：具名动作先在**主记录**登记意图——准备动作的主记录是准备记录本身。
-        action = actions_mod.new_action(
-            "definition.prepare",
-            {"kind": "session", "id": f"definition:{workflow_id}",
-             "scope": {"object": {"kind": "preparation", "id": workflow_id},
-                       "preparation": None}},
-            int(previous.get("revision", 0)),
-            {"workflow_id": workflow_id,
-             "definition": definition_rel,
-             "digest": digest, "problems": len(validation.get("problems") or [])},
-            steps=["static_check", "write_preparation"],
-            head_before=actions_mod.head_of(ctx.root),
-            targets=[{"kind": "preparation", "id": workflow_id}])
-        preparation = {
-            "schema_version": 1,
-            "id": workflow_id,
-            "definition_refs": ([{"path": definition_rel, "digest": digest}] if digest else []),
-            "validation": validation,
-            "progress": {"attempts": int((previous.get("progress") or {}).get("attempts") or 0) + 1,
-                         "last_ok": validation["ok"]},
-            "ended_at": None,
-            "updated_at": records.now_str(),
-            "action": _prepare_action_done(action, validation["ok"]),
-        }
-        records.write_json(preparation_path(ctx.root, workflow_id), preparation)
-    facts = {"workflow_id": workflow_id, "preparation": _rel(ctx.root, preparation_path(ctx.root, workflow_id)),
-             "validation": validation, "progress": preparation["progress"],
-             "action": {"id": preparation["action"]["id"],
-                        "state": preparation["action"]["state"]}}
-    if not validation["ok"]:
-        if text is None:
-            # 定义文件还不存在是"准备范围已固定、等起草"的正常第一步，不是阻断。
-            return codes.result(
-                "WF_OK", object={"id": workflow_id},
-                position_=codes.position(scope="project"),
-                next_="定义文件还不存在：按 validation.problems 起草后重跑 prepare；准备记录已保留为草稿",
-                facts=dict(facts, ok=False, draft_only=True))
-        raise DefinitionError("WF_DEFINITION_INVALID",
-                              dict(facts, reason="preparation kept as draft; static validation failed"),
-                              next_="按 validation.problems 修正后重跑 validate/prepare")
-    return codes.result("WF_OK", object={"id": workflow_id},
-                        position_=codes.position(scope="project"),
-                        next_="准备记录已更新：下一步 run create（准备记录不是前置）",
-                        facts=dict(facts, ok=True))
 
 
 CREATION_FIELDS = ("definition_id", "definition_digest", "inputs")
@@ -3277,8 +3156,6 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
 
     record_rel = f"{RUNS_REL}/{run_id}.json"
     snapshot_rel = ((run.get("definition") or {}).get("snapshot_path"))
-    _prep_rel = f"{PREPARATIONS_REL}/{((run.get('definition') or {}).get('workflow_id'))}.json"
-    preparation_rel = _prep_rel if os.path.exists(join(ctx.root, _prep_rel)) else None
     grants = [item for item in decisions if isinstance(item, dict)
               and decisions_mod.accepts("commit_grant", item.get("choice"))]
     def _covered(relative):
@@ -3303,12 +3180,12 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     # 并在别的任务里被当成“无关外来”。
     _def_id = (run.get("definition") or {}).get("id") or run_id
     _definition_rel = f".wf/user-workflows/{_def_id}.md"
-    _prep_rel_all = f".wf/preparations/{_def_id}.json"
-    _assets = [item for item in (_definition_rel, _prep_rel_all)
+    # 准备记录已退役（2026-12-11）：记录组只含定义源本身；旧 `.wf/preparations/` 不再读。
+    _assets = [item for item in (_definition_rel,)
                if os.path.exists(join(ctx.root, item))]
     required_group = (recorded_group if recorded_group else
                       [item for item in (record_rel, snapshot_rel) if item] + artifacts + _assets)
-    wanted = recorded_group or ([item for item in (record_rel, snapshot_rel, preparation_rel)
+    wanted = recorded_group or ([item for item in (record_rel, snapshot_rel)
                                  if item] + artifacts)
     paths = [item for item in wanted if _covered(item) and os.path.exists(join(ctx.root, item))]
     artifact_changes = _artifact_digest_changes(ctx.root, run) if op == "finish" else []
@@ -3606,10 +3483,9 @@ def finish(ctx, args):
         # 准备记录（人签的 scope_paths/范围摘要/校验结果）与定义源文件也要在这里列出，
         # 否则人按草稿授权后它们永远进不了库，而 finish 又报 persisted=true。
         _def_id = (run.get("definition") or {}).get("id") or run_id
-        _prep_rel_draft = f".wf/preparations/{_def_id}.json"
         _definition_rel = f".wf/user-workflows/{_def_id}.md"
         record_paths = [item for item in (f"{RUNS_REL}/{run_id}.json", snapshot_rel,
-                                          _prep_rel_draft, _definition_rel)
+                                          _definition_rel)
                         if item and os.path.exists(join(ctx.root, item))]
         record_paths += artifacts
         return codes.result("WF_OK", facts={

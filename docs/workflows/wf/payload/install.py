@@ -1997,6 +1997,23 @@ def token_parity_check(nonce=None):
     return 0
 
 
+def preview_confirmation(preview_digest=None):
+    """`--preview-digest <8位>` 或终端输入二选一（2026-12-11，R10）。
+
+    两者都必须等于**本次预览指纹**：绑定"所批即所应用"。非交互且未给旗标时返回 None，
+    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。
+    与另外两份自含脚本的同名助手逐字一致（副本是单文件自含契约，不合并）。
+    """
+    supplied = str(preview_digest or "").strip()
+    if supplied:
+        return supplied
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    sys.stdout.write("请输入预览指纹确认：")
+    sys.stdout.flush()
+    return sys.stdin.readline().strip()
+
+
 def _preview_digest(obj):
     text = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -2621,20 +2638,18 @@ def run_upgrade(args, manifest, commit):
                  if hooks_plans else "宿主 hooks.json：无需维护（未声明 codex host_hook）",
                  f"预览摘要：{token.digest()}",
                  f"预览指纹：{issued}",
-                 "确认后在同一个终端加 --apply 重跑并输入预览指纹。"]
+                 "确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。"]
         sys.stdout.write("\n".join(lines) + "\n")
         sys.stdout.flush()
         return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
-    sys.stdout.write("请输入预览指纹确认：")
-    sys.stdout.flush()
-    if not sys.stdin or not sys.stdin.isatty():
+    supplied = preview_confirmation(getattr(args, "preview_digest", None))
+    if supplied is None:
         return blocked("WF_PREVIEW_STALE",
-                       "非交互终端：预览→令牌→应用须在同一交互入口进程完成；"
-                       "请在 TTY 重跑（重跑预览即销毁，进程退出不恢复）", {}, args.json)
-    supplied = sys.stdin.readline().strip()
+                       "未给预览确认：把预览回显的指纹用 `--preview-digest <指纹>` 带上重跑，"
+                       "或在 TTY 里交互输入（预览一变指纹就变）", {}, args.json)
     if not token.confirm(supplied):
         return blocked("WF_PREVIEW_STALE", "预览指纹不匹配或预览已失效（同一进程重新预览）",
-                       {}, args.json)
+                       {"preview_digest": token.digest()}, args.json)
     lock_path = os.path.join(target, ".wf-lock")
     try:
         lock = Lock(lock_path, root=target)
@@ -2922,6 +2937,8 @@ def main(argv=None):
                         help="发行子树必须与提交一致（脏检出即拒绝）；发行作者仓库通常不带此参数")
     parser.add_argument("--upgrade", action="store_true",
                         help="三方升级模式（W4-1）：O=安装记录/L=本地/N=新发行 逐路径匹配")
+    parser.add_argument("--preview-digest", default=None,
+                        help="预览回显的指纹（8 位十六进制）：与终端输入二选一，绑定本次预览")
     parser.add_argument("--apply", action="store_true",
                         help="升级：应用预览（交互 TTY 输入预览指纹；同一进程完成，重跑预览即销毁）")
     parser.add_argument("--export-deviations", dest="export_deviations", action="store_true",

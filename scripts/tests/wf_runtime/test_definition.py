@@ -209,26 +209,17 @@ if __name__ == "__main__":
 
 
 
-class PrepareActionTest(unittest.TestCase):
-    """准备动作的结案形状（机制稿 §5.1：具名动作在主记录上登记意图并核后置）。"""
+class PreparationRetiredTest(unittest.TestCase):
+    """R14（2026-12-11）：准备动作与准备记录已退役，`definition validate` 只读。"""
 
-    def test_done_action_marks_both_steps(self):
+    def test_prepare_entrypoints_are_gone(self):
         from wflib import runs
 
-        action = runs._prepare_action_done(
-            {"id": "act-1", "kind": "definition.prepare", "state": "applying",
-             "steps": [{"id": "static_check", "state": "pending"},
-                       {"id": "write_preparation", "state": "pending"}],
-             "result": None, "next_step": "write_preparation"}, True)
-        self.assertEqual(action["state"], "done")
-        self.assertEqual([step["state"] for step in action["steps"]], ["done", "done"])
-        self.assertEqual(action["result"]["summary"], "definition.prepare ok")
+        for name in ("prepare", "_prepare_action_done", "_end_preparation",
+                     "preparation_path", "_require_preparation_record"):
+            self.assertFalse(hasattr(runs, name), name)
 
-    def test_draft_only_action_is_labelled(self):
-        from wflib import runs
+    def test_validate_is_the_only_definition_subaction(self):
+        from wflib import cli
 
-        action = runs._prepare_action_done(
-            {"id": "act-2", "kind": "definition.prepare", "state": "applying",
-             "steps": [], "result": None, "next_step": None}, False)
-        self.assertEqual(action["state"], "done")
-        self.assertEqual(action["result"]["summary"], "definition.prepare draft-only")
+        self.assertEqual(tuple(cli.SUBACTIONS["definition"]), ("validate",))

@@ -351,7 +351,6 @@ class MechanizedLaunchTest(LaunchHarness):
         for required in (".env", "id_rsa", ".npmrc", ".netrc", "secrets.json",
                          ".codex/config.toml", "config.local.json", "../**", ".wf/tasks/**"):
             self.assertIn(required, request["exclusions"])
-        self.assertEqual(review.exclusion_gaps({"excluded-scope": request["exclusions"]}), [])
 
     def test_missing_export_authorization_still_blocks(self):
         # 三轮二审 A6：外发缺确认改用专属码 WF_EXPORT_NOT_AUTHORIZED（与提交授权分离）

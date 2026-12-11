@@ -1,7 +1,6 @@
 """维护面三处 draft 的 `--out` 落盘（2026-12-04 盲审 F4）。
 
-`definition prepare --authorization-draft`、`run create --creation-draft/--authorization-draft`
-原先只能打印骨架，人要手抄 64 位摘要（抄错即摘要失配、多跑一轮）。设计稿 §1.1 要求
+`run create --creation-draft/--authorization-draft` 原先只能打印骨架，人要手抄 64 位摘要（抄错即摘要失配、多跑一轮）。设计稿 §1.1 要求
 「机制产出的骨架应可直接消费（写文件/被正式入口读取）」，因此补 `--out`：
 - 相对路径按**项目根**解析（维护面没有任务目录），且只允许落在项目内；
 - 默认不覆盖已有文件（与其它 draft 同口径），覆盖须显式 `--force`；

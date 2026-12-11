@@ -500,6 +500,50 @@ class CliDispatchTest(GitFixture):
         self.assertNotIn("--release-ref", argv)
         self.assertNotIn("--source", argv)
 
+    def test_upgrade_forwards_preview_digest(self):
+        """R10 的非交互确认必须能从系统入口 `wf upgrade` 传到底层 install.py。"""
+        self.make_releases()
+        self._install_record("0.0.8")
+        code, _out = self._run(["upgrade", "--project", str(self.project), "--apply",
+                                "--preview-digest", "0123abcd", "--json"])
+        self.assertEqual(code, 0)
+        _path, argv, _env = self.exec_calls[0]
+        self.assertIn("--preview-digest", argv)
+        self.assertEqual(argv[argv.index("--preview-digest") + 1], "0123abcd")
+
+    def test_uninstall_and_repair_forward_preview_digest(self):
+        _write(self.project / ".wf/bin/uninstall.py", "print('uninstall')\n")
+        self._install_record("0.0.8")
+        code, _out = self._run(["uninstall", "--project", str(self.project), "--apply",
+                                "--preview-digest", "0123abcd", "--json"])
+        self.assertEqual(code, 0)
+        _path, argv, _env = self.exec_calls[0]
+        self.assertEqual(argv[argv.index("--preview-digest") + 1], "0123abcd")
+
+        self.exec_calls = []
+        self.make_releases()
+        code, _out = self._run(["repair", "--project", str(self.project), "--apply",
+                                "--preview-digest", "0123abcd", "--json"])
+        self.assertEqual(code, 0)
+        _path, argv, _env = self.exec_calls[0]
+        self.assertEqual(argv[argv.index("--preview-digest") + 1], "0123abcd")
+
+    def test_preview_digest_without_apply_is_rejected(self):
+        self.make_releases()
+        self._install_record("0.0.8")
+        code, out = self._run(["upgrade", "--project", str(self.project),
+                               "--preview-digest", "0123abcd", "--json"])
+        self.assertEqual(code, 1)
+        payload = json.loads(out)
+        self.assertEqual(payload["code"], "WF_USAGE_INVALID")
+        self.assertEqual(payload["facts"]["flag"], "--preview-digest")
+        self.assertEqual(self.exec_calls, [])
+
+    def test_help_mentions_preview_digest(self):
+        for command in ("upgrade", "uninstall", "repair"):
+            text = wf_main.command_text(command)
+            self.assertIn("--preview-digest", text, command)
+
     def test_upgrade_is_noop_at_latest(self):
         self.make_releases()
         self._install_record("0.0.9")

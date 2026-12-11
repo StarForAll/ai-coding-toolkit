@@ -824,7 +824,7 @@ def _draft_repairs(problems, block):
                 # 冲突 id 由工作流定义持有：改 PRD 不解决，实例的固定快照也不允许就地改
                 add("工作流定义（步骤 human_points / actions id）", problem.get("ambiguous_human_ids"),
                     "人签对象 id 互不包含（一份决定只命中一个对象）",
-                    "改定义后重新 `definition prepare`/`run create`；已固定的实例先 `run terminate` 再重建")
+                    "改定义后用 `definition validate` 复核、再 `run create`；已固定的实例先 `run terminate` 再重建")
             else:
                 add("plan.acceptance / plan.verifications 的 id", problem.get("ambiguous_human_ids"),
                     "人签对象 id 互不包含（一份决定只命中一个对象）",
@@ -2996,7 +2996,7 @@ def acceptance_change(previous_plan, block):
       证明**承诺形态**变了（条件③按复杂）。
 
     另两类只说明"检测到了变化"：改命令可能只是纠错，改措辞可能只是排版，反之也可能 weakening
-    检查——由 AI 判断、人在同一份批准决定里确认（设计稿 §1.1、§4.3 条件③）。三项都参与比较：
+    检查——由 AI 判断、人在同一份批准决定里确认（设计稿 §4.6、§4.3 条件③）。三项都参与比较：
     只改验证命令时不能因为验收正文没变就提前返回（2026-12-07 复核）。首次批准没有上一版时
     返回 None，由调用方按路径面（`ACCEPTANCE_SURFACE`）判（六轮复核 a.4）。
     """
@@ -3042,7 +3042,7 @@ def _complexity_proposal(ctx, task, block, extra_conditions=None):
 
     2026-12-07：条件③④ 的"可算变化"（具体路径条数、验收措辞差异）只作 `hint`——它们说明
     "检测到了变化"，不证明"承诺变了"；是否按复杂处理由 AI 判断、并在同一份批准决定里由人
-    确认（设计稿 §1.1 判据句、§4.3 条件③④）。提示随草稿与批准 facts 呈现并记入
+    确认（设计稿 §0.1 判据句、§4.3 条件③④）。提示随草稿与批准 facts 呈现并记入
     `plan.complexity_hints`，不构成降级理由，也不设人签降级门。
     """
     reasons, hints = [], []
@@ -3618,7 +3618,7 @@ def _direct_approve(ctx, args):
     if args.flag("--draft") or args.value("--decision") or args.value("--from-draft"):
         raise TaskError("WF_USAGE_INVALID",
                         {"reason": "--approve 与 --draft/--decision/--from-draft 互斥"})
-    # 摘要必须绑定**人观察时的内容**（§1.1）。直批无法在答复后证明人看过哪一版，
+    # 摘要必须绑定**人观察时的内容**（设计稿 §4.6）。直批无法在答复后证明人看过哪一版，
     # 因此 `--seen-digest` 是必填；缺它一律改走 draft（draft 在落盘时固定当时摘要）。
     seen = args.value("--seen-digest")
     if not seen:
@@ -4503,7 +4503,9 @@ def _run_start_verifications(ctx, task):
         cwd = verification.get("cwd") or "."
         ready, reason = check_mod._argv_ready(ctx.root, invocation, cwd)
         if not ready:
-            raise TaskError("WF_VERIFICATION_UNREADY", {"verification_id": verification.get("id"), "reason": reason})
+            raise TaskError("WF_VERIFICATION_UNREADY",
+                            check_mod.verification_unready_facts(
+                                {"verification_id": verification.get("id"), "reason": reason}))
         workdir = ctx.root if cwd == "." else join(ctx.root, cwd)
         argv = list(invocation.get("argv") or [])
         # 开工验证在项目锁外执行：没有超时界的话，一条挂起的命令会阻塞本条命令，
@@ -4522,8 +4524,9 @@ def _run_start_verifications(ctx, task):
         else:
             _timeout = _raw_timeout or None
         try:
-            # 与 Check 的验证执行同一环境口径：wf 自己的环境变量（前缀 WF_）不传给被验证程序。
-            _clean_env = {k: v for k, v in os.environ.items() if not k.startswith("WF_")}
+            # 与 Check 的验证执行同一环境口径（`check.clean_verification_env` 是唯一实现）：
+            # 只移除 wf 注入的变量，项目自己的 `WF_*` 保留。
+            _clean_env = check_mod.clean_verification_env()
             result = subprocess.run(argv, cwd=workdir, capture_output=True, text=True,
                                     check=False, timeout=_timeout, env=_clean_env)
         except subprocess.TimeoutExpired:
@@ -4626,7 +4629,8 @@ def _block_overlapping_maintenance(ctx, task):
                         {"overlapping_receipts": overlapping,
                          "exits": ["按回执登记路径提交（提交范围须覆盖该维护组）后重跑",
                                    "或由人执行 `wf repair --dispose <plan> --apply` 写维护组处置"
-                                   "（预览 + 终端令牌）后重跑；处置回写只改该回执的 disposition"],
+                                   "（预览指纹：`--preview-digest <8 位>` 或终端输入）后重跑；"
+                                   "处置回写只改该回执的 disposition"],
                          "next": "按登记路径提交或经 `wf repair --dispose` 处置该维护组后重跑"},
                         next_="先处置与本任务触碰面重叠的维护组，再重跑 task-start")
 
@@ -6010,8 +6014,6 @@ def check_next_hint(task, check, ctx=None):
         _materials_drift = False
         _materials_mixed = False
         _materials_current_missing = False
-        _materials_history = False
-        _materials_legacy = False
         _materials_present = False
         _materials_waiting = False
         _open_launch = (next((item for item in ((task.get("reviews") or {}).get("launches") or [])
@@ -6035,63 +6037,29 @@ def check_next_hint(task, check, ctx=None):
                 _basis = _review_mod_materials.round_materials_basis(_imported, _now)
                 _materials_stale = _materials_drift or _basis["stale"]
                 _materials_mixed = _basis["mixed"]
-                _materials_history = _review_mod_materials.round_is_history(_imported)
-                _materials_legacy = _state["state"] in ("legacy", "legacy_adopted")
                 _materials_present = bool(_state.get("present"))
                 _materials_waiting = bool(_open_launch is not None and
                                           len(_imported) < len(_open_launch.get("slots") or []))
             except Exception:      # noqa: BLE001 — 只读投影失败：不明说失配，但让下一跳先看状态
                 _materials_stale = False
                 _materials_unknown = True
-        if _open_round is not None and _materials_current_missing and (_materials_stale or _materials_mixed):
-            # `write_materials` 是确定性的：同 Check 重建会逐字节复现身份，原报告继续有效；
-            # 只有 Check 已换 id 或交付面/规格已变才需要重写/开新一轮。
-            if _materials_legacy:
-                hint = (f"第 {_open_round} 轮审查在途，当前无材料身份（目录仍在、缺 manifest 或按现场字节采纳）："
-                        "重跑 review-context 采纳现场字节（现场字节未改过时身份会复现，原报告继续有效；"
-                        "采纳沿用导入记录的被审 check_id；字节改过才需重写/新轮）后 review-decide")
-            elif _materials_present:
-                hint = (f"第 {_open_round} 轮审查在途，但本轮材料包不完整（缺必需文件）："
-                        "删 materials/ 下全部内容后重跑 review-context 重建（同 Check 身份会复现），"
-                        "再 review-decide；不要按旧包采纳")
+        if _open_round is not None and (_materials_drift or _materials_mixed or _materials_stale):
+            # 2026-12-11（R8）：材料身份问题只作事实，不阻断判定，也不再要求人手工删目录
+            # （`review-context` 按当前 Check 确定性重建）。一行事实 + 一个动作，够用；
+            # 混合基线（还原记录 + 现场条目）仍要人二选一，那是证据集合问题，不是材料身份问题。
+            if _materials_mixed:
+                hint = (f"第 {_open_round} 轮审查在途，事实：还原记录与现场材料混在一轮——"
+                        "把正常条目也按 `--restore` 重导（标成历史证据），或按新材料重写并开新一轮")
             else:
-                hint = (f"第 {_open_round} 轮审查在途，但本轮材料目录已不在（当前无材料身份）："
-                        "重跑 review-context 重建材料（同 Check 身份会逐字节复现，原报告继续有效），"
-                        "再 review-decide；只有锚点或交付面/规格已变才需重写/开新一轮")
+                _material_fact = ("材料被改动（drift）" if _materials_drift
+                                  else "导入记录与当前材料身份不同")
+                hint = (f"第 {_open_round} 轮审查在途，事实：{_material_fact}——材料身份不阻断判定；"
+                        "要恢复可核身份就重跑 review-context（同 Check 重建，原报告继续有效），"
+                        "否则直接 review-decide")
+                if _materials_present:
+                    hint += "；材料包缺必需文件时先删 materials/ 下内容再重建"
             if _materials_waiting:
                 hint += "；还有槽位未到，等齐后再判定"
-        elif _open_round is not None and _materials_current_missing and _materials_history:
-            hint = (f"第 {_open_round} 轮审查在途，材料目录已不在，但报告都是还原记录/无现场身份的历史证据："
-                    "重跑 review-context 重建材料（同 Check 身份会复现），再 review-decide；"
-                    "有槽位未到先等齐、有报告待导入先 review-import")
-        elif _open_round is not None and _materials_drift and not _materials_history:
-            if not _imported:
-                hint = (f"第 {_open_round} 轮审查在途，材料已被改动（drift），但本轮还没有导入报告："
-                        "有备份就把原字节放回材料目录并重跑 review-context；没有备份则删材料内容与 "
-                        "manifest 后重建（同 Check 身份会复现），再让 reviewer 继续/写报告；"
-                        "直接 review-decide 会被拒")
-            else:
-                hint = (f"第 {_open_round} 轮审查在途，材料已被改动（drift）且有 live 报告："
-                        "有备份就把原字节放回材料目录并重跑 review-context；没有备份则删材料内容与 "
-                        "manifest 后重建（同 Check 身份会复现，原报告继续有效），再 review-decide；"
-                        "只有锚点或交付面/规格已变才需重写/开新一轮")
-        elif _open_round is not None and _materials_drift:
-            if _materials_waiting:
-                hint = (f"第 {_open_round} 轮审查在途，材料已被改动（drift），报告都是还原/无身份的历史证据，"
-                        "但还有槽位未到：等齐后再 review-decide；若还有报告待导入，先恢复材料再导入")
-            else:
-                hint = (f"第 {_open_round} 轮审查在途，材料已被改动（drift），但报告都是还原/无身份的历史证据："
-                        "可直接 review-decide；若还有报告待导入，先把原字节放回材料目录并重跑 "
-                        "review-context 再导入")
-            hint += ("；要恢复可核身份也走同一恢复动作——此时先取材料会撞 drift 校验")
-        elif _open_round is not None and _materials_mixed:
-            hint = (f"第 {_open_round} 轮审查在途，且还原记录与现场材料混在一轮："
-                    "把正常条目也按 `--restore` 重导（标成历史证据），或按新材料重写并开新一轮；"
-                    "直接判定会撞混合基线")
-        elif _open_round is not None and _materials_stale:
-            hint = (f"第 {_open_round} 轮审查在途，但材料已被换过（导入记录与当前材料身份不符）："
-                    "同轮不能重导——有备份就把原字节放回材料目录并重跑 review-context，"
-                    "没有备份则按新材料重写并开新一轮；等 reviewer 重交解决不了")
         elif _open_round is not None:
             hint = (f"第 {_open_round} 轮审查仍在进行且锚点未变（同内容重验）："
                     "继续这一轮——review-context 取材料（本轮材料按首轮物化固定，"
@@ -6298,7 +6266,7 @@ def _direct_check_accept(ctx, args):
         return draft
     entries = records.load_json(draft["facts"]["path"]) or []
     matched = [item for item in entries if str(item.get("subject")) == accept_id]
-    # 验收结论必须绑定人看到的那份交付内容**与当时的验收口径**（§1.1）。
+    # 验收结论必须绑定人看到的那份交付内容**与当时的验收口径**（设计稿 §4.6）。
     if seen and matched and str(matched[0].get("content_digest") or "") != seen:
         raise TaskError("WF_SEMANTIC_DECISION",
                         {"reason": "delivery content changed since the human saw it",
@@ -7316,7 +7284,7 @@ def cmd_task_abandon(ctx, args):
     if not task_id or not decision_path:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-abandon requires --task <id> --decision <path>"})
     decisions = cli._load_decision(decision_path)
-    # 放弃是 §1.1 人签封闭清单：决定的 choice 必须是人给出的"放弃"语义，
+    # 放弃是 §4.6 人签封闭清单：决定的 choice 必须是人给出的"放弃"语义，
     # 不能拿一份"批准"决定把任务异常归档（终审 P2-2；与 rework/replace/stop 同口径）。
     from . import decisions as decisions_mod
 
@@ -7647,7 +7615,7 @@ def _deleted_paths_in_scope(root, paths):
     只按"工作树不存在"判会把从未存在过的路径（glob 展开结果、拼错的路径）也算成删除，
     于是每次归档都被要求补一条 delete 确认——那是假阻断。
 
-    2026-12-07 收窄（设计稿 §1.1 K6 的"不可逆"定性）：已跟踪的普通文件删除在 Git 历史里
+    2026-12-07 收窄（设计稿 §4.6 K6 的"不可逆"定性）：已跟踪的普通文件删除在 Git 历史里
     可完全恢复，且已由批准 `touch_paths`、Check、归档草稿三处可见，不再要求第二份人签。
     K6 覆盖的是**无历史数据**的删除：`.wf/` 记录、用户数据与项目外路径（工作树外无从恢复）。
     """
@@ -9273,8 +9241,8 @@ def cmd_archive(ctx, args):
         unresolved = check_mod.resolve_verifications(ctx, task, "finish")
         if unresolved:
             raise TaskError("WF_VERIFICATION_UNREADY",
-                            {"consume_at": "finish", "unresolved": unresolved,
-                             "next": "补真实来源/设施后回到 Check 或重新归档"})
+                            check_mod.verification_unready_facts(
+                                {"consume_at": "finish", "unresolved": unresolved}))
         inputs = {"task": task_id, "archive": os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")}
         pending_action = actions.pending(task)
         if pending_action and pending_action.get("kind") == "task.archive":
@@ -11882,7 +11850,7 @@ def _four_class_verdicts(tasks, *, archive_terminals, archive_references, spec_u
     # 有「未核实/重复/非法」条目即 failed，不把它们降级成通过。
     # 2026-12-04 盲审（r48 P1）：样本不足 = unknown（既不是 0 也不是 failed）。
     # 此前把 unknown 条目算进 failed，干净仓库首日就报“治理失败”，属于把无法成立的
-    # 结论当事实输出（设计稿 §1.1 判据句：无消费点的派生结论不该进机制）。
+    # 结论当事实输出（设计稿 §0.1 判据句：无消费点的派生结论不该进机制）。
     knowledge_failed = []
     def _items(value):
         if isinstance(value, list):
