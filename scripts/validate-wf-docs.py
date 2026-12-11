@@ -126,6 +126,37 @@ def _check_help_text(problems: list[dict], cli) -> None:
                                  "command": name, "token": token})
 
 
+def _check_skill_authoring_paths(problems: list[dict]) -> None:
+    """skill 是投放给目标项目的运行面：不得把 authoring 路径当操作指针。"""
+    tokens = ("payload/", "docs/workflows/")
+    for path in sorted(SKILLS.glob("*/SKILL.md")):
+        for number, line in enumerate(_text(path).splitlines(), 1):
+            if any(token in line for token in tokens):
+                problems.append({
+                    "file": _rel(path), "line": number,
+                    "reason": "skill points at an authoring path",
+                    "text": line.strip()[:240],
+                })
+
+
+def _check_thresholds_retired(problems: list[dict]) -> None:
+    """thresholds.json 的 consumer 文本不得保留已退役语义（它是发行协议面）。"""
+    path = PAYLOAD / "protocol/thresholds.json"
+    try:
+        data = json.loads(_text(path))
+    except json.JSONDecodeError as exc:
+        problems.append({"file": _rel(path), "line": 0, "reason": f"invalid JSON: {exc}"})
+        return
+    retired = ("解释器确认", "确认记录", "generation", "project_id", "绑定")
+    for name, entry in (data.get("keys") or {}).items():
+        text = json.dumps(entry or {}, ensure_ascii=False)
+        for token in retired:
+            if token in text:
+                problems.append({"file": _rel(path), "line": 0,
+                                 "reason": "threshold consumer keeps a retired concept",
+                                 "key": name, "token": token})
+
+
 def _check_states(problems: list[dict]) -> None:
     path = PAYLOAD / "protocol/states.json"
     try:
@@ -143,6 +174,11 @@ def _check_states(problems: list[dict]) -> None:
                     "reason": "retired identity code still listed as a transition failure",
                     "transition": transition.get("id"),
                 })
+    text = json.dumps(data, ensure_ascii=False)
+    for token in ("activation", "last-object", "spec-reads", "project_id"):
+        if token in text:
+            problems.append({"file": _rel(path), "line": 0,
+                             "reason": "retired concept in states table", "token": token})
 
 
 def run() -> dict:
@@ -153,6 +189,8 @@ def run() -> dict:
     _check_known_drift(problems)
     _check_help_text(problems, cli)
     _check_states(problems)
+    _check_skill_authoring_paths(problems)
+    _check_thresholds_retired(problems)
     return {"ok": not problems, "problems": problems,
             "checked": {
                 "workflows": len(list(WORKFLOWS.glob("*.md"))),

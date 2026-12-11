@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""632 紧急变更边界：外部提交「是否触及批准面」决定它要不要人判。
+"""632 外部变更边界：机制给事实，AI 在 Check 判断影响（2026-12-11 收敛）。
 
-obligation（设计稿 §8.2「紧急变更边界」、实现稿 §2.3.11 P1-1）：
+obligation（设计稿 §4.2、实现稿 §2.3.11 P1-1）：
 - 与批准面**不相交**的外部提交：只记事实，不阻断；
-- 与批准面**相交**的外部提交：必须有人签或 AI 证据的「已核对无影响」，否则 `WF_SEMANTIC_DECISION`；
-- 人签（source=human）直接生效；AI 结论须附 `diff_digest` 且 `evidence_refs` 含提交之后、
-  当前内容上通过的验证（`v:<id>`）——2026-12-02 人裁。
+- 与批准面**相交**的未归属提交：Check facts 逐条给 `commit`/`paths`/`subject`/`diff_digest`，
+  由 AI 在 standard/regression 轴判断影响；**不再要求逐提交的人签/AI 证据文件**；
+- 人签或 AI 证据仍可选留痕：给出时进 `external_checked`，不再作为前置；
+- 归属不明、验收/契约变化或证据冲突才交人。
 
-注入形态：把「是否触及」判成恒假——相交的提交被当成无关，静默放行。
+注入形态：把「是否触及」判成恒假——相交的提交不再出现在 `external_unreviewed` facts，
+AI 看不到需要判断的外部变更，目标断言变红。
 """
-import hashlib
 import json
 import os
 import subprocess
@@ -56,71 +57,74 @@ def check():
                                "--json", *extra], sid=SID,
                      inputs={"generation": H.generation(project)})
 
-    # ① 面外外部提交：不阻断
+    def plan_version():
+        _rc, status = H.cli(project, ["status", "--task", task_id, "--json", "--short"], sid=SID)
+        return (((status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
+
+    # ① 面外外部提交：不阻断，也不进待判断面
     os.makedirs(os.path.join(project, "docs"), exist_ok=True)
     open(os.path.join(project, "docs/x.md"), "w").write("x\n")
     git(project, "add", "docs/x.md")
     git(project, "commit", "-qm", "外部：文档更新")
     rc, payload = run_check()
+    facts = (payload or {}).get("facts") or {}
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         problems.append(f"面外外部提交被阻断：{(payload or {}).get('code')}")
+    if facts.get("external_unreviewed"):
+        problems.append(f"面外提交进了待判断面：{facts.get('external_unreviewed')}")
 
-    # ② 面内外部提交：必须人判
+    # ② 面内外部提交：不阻断；facts 给 commit/paths/subject/diff_digest，由 AI 判断
     open(os.path.join(project, "pkg/a.py"), "w").write("a-changed\n")
     git(project, "add", "pkg/a.py")
     git(project, "commit", "-qm", "外部：紧急改了任务文件")
     touched = git(project, "rev-parse", "HEAD")
     rc, payload = run_check()
-    H.require_business_code(payload, rc)
-    H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK",
-                        "WF_SEMANTIC_DECISION", "632 面内外部提交")
-    if rc == 0:
-        problems.append("面内外部提交被静默放行")
+    facts = (payload or {}).get("facts") or {}
+    if rc != 0 or (payload or {}).get("code") != "WF_OK":
+        problems.append(f"面内外部提交被阻断（应只给事实）：{(payload or {}).get('code')}")
+    pending = facts.get("external_unreviewed") or []
+    entry = next((item for item in pending if item.get("commit") == touched), None)
+    if entry is None:
+        problems.append(f"面内外部提交未进入 external_unreviewed：{pending}")
+    else:
+        if not str(entry.get("diff_digest") or "").startswith("sha256:"):
+            problems.append(f"外部提交缺 diff_digest：{entry}")
+        if not entry.get("subject"):
+            problems.append(f"外部提交缺 subject：{entry}")
 
-    # ③ 补人判后放行
+    # ③ 可选留痕：人签后同一提交进 external_checked，不再阻断
     if not problems:
-        _rc_s, _status = H.cli(project, ["status", "--task", task_id, "--json", "--short"], sid=SID)
-        _plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
         human_entry = {"source": "human (test)", "at": "2026-11-06T00:00:00.000000Z",
-                       "subject": [f"已核对无影响 {touched}"], "plan_version": _plan_version,
+                       "subject": f"已核对无影响 {touched}", "plan_version": plan_version(),
                        "object_digest": "sha256:" + "0" * 64,
                        "choice": "checked", "reason": "632"}
         json.dump([human_entry], open(decision, "w", encoding="utf-8"), ensure_ascii=False)
         rc, payload = run_check(("--decision", decision))
+        facts = (payload or {}).get("facts") or {}
         if rc != 0 or (payload or {}).get("code") != "WF_OK":
-            problems.append(f"补人判后仍未放行：{(payload or {}).get('code')}")
+            problems.append(f"可选人签后未放行：{(payload or {}).get('code')} "
+                            f"{facts.get('external_decision_problems')}")
+        checked = facts.get("external_checked") or []
+        if not any(item.get("commit") == touched for item in checked):
+            problems.append(f"人签未进 external_checked：{checked}")
+        if any(item.get("commit") == touched for item in (facts.get("external_unreviewed") or [])):
+            problems.append("人签后同一提交仍在 external_unreviewed")
 
-    # ④ 再来一个面内外部提交：AI 附 diff 摘要 + 提交后通过的验证即可放行（2026-12-02 人裁）
+    # ④ 同路径再来一次外部提交：内容域包含该路径，旧 Check 的锚点必须对不上
     if not problems:
+        import sys as _sys
+        from types import SimpleNamespace
+        _sys.path.insert(0, os.path.join(project, ".wf/lib"))
+        from wflib import tasks as wf_tasks
+
         open(os.path.join(project, "pkg/a.py"), "w").write("a-changed-again\n")
         git(project, "add", "pkg/a.py")
         git(project, "commit", "-qm", "外部：再次改任务文件")
-        touched2 = git(project, "rev-parse", "HEAD")
-        rc, payload = H.cli(project, ["task-check", "--task", task_id,
-                                      "--run-verification", "v1", "--json"],
-                            sid=SID, inputs={"generation": H.generation(project)})
-        run = ((payload or {}).get("facts") or {}).get("run") or {}
-        if rc != 0 or run.get("status") != "passed":
-            problems.append(f"提交后取证运行未通过：{rc} {(payload or {}).get('code')} {run.get('status')}")
-        diff = subprocess.run(
-            ["git", "-C", project, "show", "--format=", "--no-color", "--patch",
-             "--no-ext-diff", "--no-textconv", "--root", touched2],
-            capture_output=True).stdout
-        _rc_s, _status = H.cli(project, ["status", "--task", task_id, "--json", "--short"], sid=SID)
-        _plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
-        ai_entry = {"source": "ai:repro", "at": "2026-11-06T00:00:01.000000Z",
-                    "subject": f"external {touched2}", "plan_version": _plan_version,
-                    "object_digest": "sha256:" + "0" * 64,
-                    "choice": "已核对无影响", "commit": touched2,
-                    "diff_digest": "sha256:" + hashlib.sha256(diff).hexdigest(),
-                    "evidence_refs": ["v:v1"], "reason": "632：diff 未改验收，验证在提交后通过"}
-        # 第一笔外部提交仍由人签覆盖；第二笔由 AI 证据覆盖（同一次 Check 的完整决定文件）
-        json.dump([human_entry, ai_entry], open(decision, "w", encoding="utf-8"), ensure_ascii=False)
-        rc, payload = run_check(("--decision", decision))
-        if rc != 0 or (payload or {}).get("code") != "WF_OK":
-            _facts = (payload or {}).get("facts") or {}
-            problems.append(f"AI 证据后仍未放行：{(payload or {}).get('code')} "
-                            + json.dumps(_facts.get("ai_evidence_problems"), ensure_ascii=False)[:600])
+        record = json.load(open(os.path.join(_task_dir, "task.json"), encoding="utf-8"))
+        old_anchor = ((record.get("check") or {}).get("anchor") or {}).get("check_anchor")
+        now = wf_tasks.current_check_anchor(SimpleNamespace(root=project), record)
+        if now.get("error") or now.get("anchor") == old_anchor:
+            problems.append(f"同路径外部变更后旧 Check 锚点仍成立：{now.get('anchor')}")
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

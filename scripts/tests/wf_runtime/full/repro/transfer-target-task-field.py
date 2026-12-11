@@ -50,6 +50,24 @@ def check():
             problems.append(f"{label}：未回显 target_task（{facts.get('target')}）")
         if not facts.get("exits"):
             problems.append(f"{label}：未给出口")
+    # 成功 transfer：wip.paths 必须保留移交路径 + 承接方，归属面才能继续识别
+    if not problems:
+        target_id, _target_dir = F.build_task(project, root, "transfer 承接任务", sid="sess-T2")
+        path = os.path.join(root, "stop_ok.json")
+        decision = dict(F.decision(["pkg/a.py"], "transfer"), target_task=target_id)
+        json.dump([decision], open(path, "w"), ensure_ascii=False)
+        rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", path, "--json"], sid=sid,
+                            inputs={"generation": H.generation(project)})
+        if rc != 0 or (payload or {}).get("code") != "WF_OK":
+            raise H.TargetFailure(f"合法 transfer 被拒：{(payload or {}).get('code')} "
+                                  f"{(payload or {}).get('facts')}")
+        record = json.load(open(os.path.join(_task_dir, "task.json"), encoding="utf-8"))
+        wip = (record.get("handoff") or {}).get("wip") or {}
+        paths = [item.get("path") for item in wip.get("paths") or [] if isinstance(item, dict)]
+        if "pkg/a.py" not in paths:
+            problems.append(f"transfer 未保留移交路径：{paths}")
+        if ((wip.get("resolved") or {}).get("evidence") or {}).get("transferred_to") != target_id:
+            problems.append(f"transfer 未记录承接方：{wip.get('resolved')}")
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

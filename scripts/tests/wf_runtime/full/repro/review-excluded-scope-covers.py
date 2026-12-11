@@ -19,8 +19,10 @@ import _review_flow as F
 import _review_launch as L
 
 SID = "sess-665"
-FROM = '        gaps = exclusion_gaps(payload)\n'
-TO = '        gaps = []  # 注入：不核覆盖\n'
+FROM = ('        gaps = exclusion_gaps(payload)\n'
+        '        add("excluded-scope"')
+TO = ('        gaps = []  # 注入：不核覆盖\n'
+      '        add("excluded-scope"')
 COVERED = ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"]
 NARROW = ["node_modules/**"]
 

@@ -136,9 +136,7 @@ disable-model-invocation: false
 
 ## 6. 换实施宿主
 
-`review_binding` 的 CLI 校验只能比较 **launch 对 launch**：已发起过新 launch 时旧 pass 会被门禁拦住；
-但**换了实施 CLI 却没有 launch** 时两边都是旧值，机制看不见这次交接。
-所以换实施宿主时**先 `review-launch`**，再继续该轮审查。
+实施 CLI 是可选 advisory：`review-launch --implementation-cli` 记事实、进独立性提示，不决定发起资格；`gates.review_binding` 只核**结论属于最新已发起轮**（发起过新一轮但尚未判定时，旧 pass 不能归档）。换实施宿主不需要为新 CLI 重发同一轮；是否再审查按内容/风险判断。
 
 ## 7. 不要试归档探路
 

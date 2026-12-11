@@ -2,8 +2,8 @@
 """P1-1：`definition validate/prepare` 必须可跑，且静态校验会挡住保留前缀（机制稿 §7.2）。
 
 此前 `definition` 是 `_unavailable(2, ...)` 桩。现在：`validate` 只读跑六阶段静态校验
-（问题清单按阶段排序），`prepare` 落准备记录（`{session_key, scope_paths, authorization,
-definition_refs, validation, progress, wip, ended_at}`），未通过的草稿照常保留。
+（问题清单按阶段排序），`prepare` 落**可选**准备记录（`{definition_refs, validation,
+progress, ended_at}`，不需要范围授权），未通过的草稿照常保留。
 
 注入形态 = 去掉「人判点 id 不得占用保留前缀」这一检查 → 违例定义被放行，目标断言必须变红。
 """
@@ -72,7 +72,7 @@ def check():
 
     prepare_auth = H.prepare_authorization(project, root, "bounded-change", sid=SID)
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "bounded-change",
-                                  "--authorization", prepare_auth, "--json"],
+                                  "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     preparation = os.path.join(project, ".wf/preparations/bounded-change.json")
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
@@ -81,8 +81,8 @@ def check():
         problems.append("prepare 未落准备记录")
     else:
         record = json.load(open(preparation, encoding="utf-8"))
-        for field in ("session_key", "scope_paths", "authorization", "definition_refs",
-                      "validation", "progress", "ended_at"):
+        for field in ("schema_version", "id", "definition_refs", "validation",
+                      "progress", "ended_at", "updated_at"):
             if field not in record:
                 problems.append(f"准备记录缺字段：{field}")
         if not (record.get("validation") or {}).get("ok"):
@@ -108,7 +108,7 @@ def check():
 
     # 草稿保留：未通过的 prepare 仍写记录，但 ok=false
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "bounded-change",
-                                  "--authorization", prepare_auth, "--json"],
+                                  "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if rc == 0:
         problems.append("未通过的 prepare 报了成功")

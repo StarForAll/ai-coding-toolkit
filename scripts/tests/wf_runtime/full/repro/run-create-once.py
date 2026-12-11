@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """P1-2：`run create` 建立实例、固定快照、首次绑定，且**重入不建第二个实例**（机制稿 §7.2）。
 
-此前 `run` 是 `_unavailable(2, ...)` 桩。现在：
-- 必须先在**同一会话**跑过 `definition prepare`（准备范围授权，机制稿 §1.4）；
+此前 `run` 是 `_unavailable(2, ...)` 桩。现在（2026-12-11 收敛）：
+- 准备记录**不是**创建前置；只要求人的创建授权（`--authorization`）；
 - 创建时固定定义**原字节**到 `.wf/workflow-runs/<id>/definition.md`，摘要进实例记录；
 - 同会话重入 `run create` 按**原意图**续做/幂等返回，不产生第二个实例；
 - `run locate` 只读回读。
@@ -70,27 +70,11 @@ def check():
     digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     problems = []
-    # ① 没有准备记录时不得创建（准备范围授权）
+    # ① 没有准备记录也可创建（准备记录不是前置）；快照必须等于确认的原字节
     creation = {"definition_id": "bounded-change", "definition_digest": digest,
                 "inputs": {"request": "改 X"}, "steps": {"change": "applicable"}}
     creation_path = os.path.join(root, "creation.json")
     json.dump(creation, open(creation_path, "w"), ensure_ascii=False)
-    create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
-    rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
-                                  "--authorization", create_auth, "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
-        problems.append(f"无准备记录仍创建成功：{(payload or {}).get('code')}")
-    if os.path.isdir(os.path.join(project, ".wf/workflow-runs")):
-        problems.append("被拒的创建仍然写了实例目录")
-
-    # ② 准备后创建成功，快照与记录就位
-    prepare_auth = H.prepare_authorization(project, root, "bounded-change", sid=SID)
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "bounded-change",
-                                  "--authorization", prepare_auth, "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    if rc != 0:
-        raise H.Precondition(f"definition prepare 失败：{(payload or {}).get('code')}")
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
     rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
                                   "--authorization", create_auth, "--json"],
@@ -100,28 +84,25 @@ def check():
     if rc != 0 or (payload or {}).get("code") != "WF_OK" or not run_id:
         # 目标断言就在这一步：快照必须等于确认的原字节，否则创建失败（注入即走这里）
         raise H.TargetFailure(f"创建失败：{(payload or {}).get('code')} {facts}")
+    snapshot = os.path.join(project, ".wf/workflow-runs", run_id, "definition.md")
+    if not os.path.isfile(snapshot):
+        problems.append("未落定义快照")
     else:
-        snapshot = os.path.join(project, ".wf/workflow-runs", run_id, "definition.md")
-        if not os.path.isfile(snapshot):
-            problems.append("未落定义快照")
-        else:
-            with open(snapshot, encoding="utf-8") as handle:
-                if "sha256:" + hashlib.sha256(handle.read().encode("utf-8")).hexdigest() != digest:
-                    problems.append("快照字节与确认的定义不一致")
-        record = json.load(open(os.path.join(project, ".wf/workflow-runs", f"{run_id}.json")))
-        if (record.get("definition") or {}).get("digest") != digest:
-            problems.append("实例记录未固定定义摘要")
-        if record.get("terminal") is not None or record.get("ended_at") is not None:
-            problems.append("新实例不应带终态")
-        # 会话绑定机制已退役（2026-12-07 显式对象）：`run create` 不再写 `.wf/session-bindings`。
-        # 这里只断言"没有再声称绑定"——实例身份由记录本身承载（`run_id` + 定义快照摘要）。
-        if os.path.isdir(os.path.join(project, ".wf/session-bindings")):
-            stale = [name for name in os.listdir(os.path.join(project, ".wf/session-bindings"))
-                     if name.endswith(".json")]
-            if stale:
-                problems.append(f"仍写了已退役的会话绑定：{stale}")
-        if (record.get("creation_decision") or {}).get("source") != "decision":
-            problems.append(f"创建决定未绑定人的授权：{record.get('creation_decision')}")
+        with open(snapshot, encoding="utf-8") as handle:
+            if "sha256:" + hashlib.sha256(handle.read().encode("utf-8")).hexdigest() != digest:
+                problems.append("快照字节与确认的定义不一致")
+    record = json.load(open(os.path.join(project, ".wf/workflow-runs", f"{run_id}.json")))
+    if (record.get("definition") or {}).get("digest") != digest:
+        problems.append("实例记录未固定定义摘要")
+    if record.get("terminal") is not None or record.get("ended_at") is not None:
+        problems.append("新实例不应带终态")
+    if os.path.isdir(os.path.join(project, ".wf/session-bindings")):
+        stale = [name for name in os.listdir(os.path.join(project, ".wf/session-bindings"))
+                 if name.endswith(".json")]
+        if stale:
+            problems.append(f"仍写了已退役的会话绑定：{stale}")
+    if (record.get("creation_decision") or {}).get("source") != "decision":
+        problems.append(f"创建决定未绑定人的授权：{record.get('creation_decision')}")
 
     # ③ 目标断言：重入不建第二个实例
     os.makedirs(os.path.join(project, ".wf/workflow-runs"), exist_ok=True)

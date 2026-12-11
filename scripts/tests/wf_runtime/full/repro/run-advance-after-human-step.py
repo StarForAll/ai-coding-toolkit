@@ -103,7 +103,7 @@ def check():
     digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     prepare_auth = H.prepare_authorization(project, root, "human-first", sid=SID)
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "human-first",
-                                  "--authorization", prepare_auth, "--json"],
+                                  "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:
         raise H.Precondition(f"prepare 失败：{(payload or {}).get('code')}")
@@ -164,7 +164,7 @@ def check():
     skip_digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     skip_auth = H.prepare_authorization(skip_project, skip_root, "skip-flow", sid="sess-ADV7")
     rc, payload = H.cli(skip_project, ["definition", "prepare", "--id", "skip-flow",
-                                       "--authorization", skip_auth, "--json"],
+                                       "--json"],
                         sid="sess-ADV7", inputs={"generation": H.generation(skip_project)})
     if rc != 0:
         raise H.Precondition(f"prepare(skip-flow) 失败：{(payload or {}).get('code')}")

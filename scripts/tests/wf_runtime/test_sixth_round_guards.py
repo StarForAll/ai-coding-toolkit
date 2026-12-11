@@ -72,7 +72,6 @@ class DraftConflictTest(unittest.TestCase):
             ("authorize", "--draft", "--file"),
             ("task-knowledge", "--changes-draft", "--changes"),
             ("judgments", "--draft", "--file"),
-            ("definition", "--authorization-draft", "--authorization"),
             ("run", "--authorization-draft", "--authorization"),
             ("run", "--creation-draft", "--creation"),
         ]

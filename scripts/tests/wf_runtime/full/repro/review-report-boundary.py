@@ -18,8 +18,10 @@ import _harness as H
 import _review_launch as L
 
 SID = "sess-666"
-FROM = '    return os.path.join(tempfile.gettempdir(), "wf-review", str(project_id), task_id)\n'
-TO = '    return os.path.join(ctx.root, ".wf", "review", str(project_id), task_id)  # 注入：暂存写进项目树\n'
+FROM = ('    return os.path.join(tempfile.gettempdir(), "wf-review", '
+        'paths_mod.project_key(ctx.root), task_id)\n')
+TO = ('    return os.path.join(ctx.root, ".wf", "review", '
+      'paths_mod.project_key(ctx.root), task_id)  # 注入：暂存写进项目树\n')
 
 
 def git(project, *args):

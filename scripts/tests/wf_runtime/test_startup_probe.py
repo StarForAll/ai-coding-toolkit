@@ -64,7 +64,8 @@ class StartupProbeTest(unittest.TestCase):
         self.assertIn("instances", steps)
         # ⑧⑨ 是无条件项（R27 F3 / R28 F2）：未绑定/ run 绑定会话也必须出现；
         # tempdir 没有 .wf/bin → assets 必须是 blocked（锚事实而不是锚措辞）。
-        self.assertIn("marker", steps)
+        # ⑧ 现名 `lock`（锁标记 + 维护事实），不再读已退役的 writer state。
+        self.assertIn("lock", steps)
         assets = [item for item in findings if item.get("step") == "assets"][0]
         self.assertEqual(assets.get("status"), "blocked")
         self.assertIn(".wf/bin/wf.py", assets.get("missing") or [])

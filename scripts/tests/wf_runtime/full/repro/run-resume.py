@@ -71,7 +71,7 @@ def check():
 
     prepare_auth = H.prepare_authorization(project, root, "one-step", sid=SID)
     rc, payload = _run(project, ["definition", "prepare", "--id", "one-step",
-                                 "--authorization", prepare_auth])
+                                 ])
     if rc != 0:
         raise H.Precondition(f"prepare 失败：{(payload or {}).get('code')}")
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)

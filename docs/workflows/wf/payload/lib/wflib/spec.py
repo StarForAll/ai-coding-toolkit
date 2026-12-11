@@ -610,7 +610,7 @@ def _check_reference_conflicts(root, old_paths, current_task_id=None):
 
 
 OUT_OF_SCOPE_PREFIX = ".wf/out-of-scope/"
-OUT_OF_SCOPE_FIELDS = ("concept", "reason")
+OUT_OF_SCOPE_FIELDS = ("concept",)
 HISTORY_HEADING = "## 既往请求"
 
 
@@ -630,10 +630,12 @@ def _history_lines(text):
 
 
 def out_of_scope_problems(root, change):
-    """`.wf/out-of-scope/` 拒绝项的结构与「只增不改」核对（机制稿 §8.4）。
+    """`.wf/out-of-scope/` 拒绝项的机械核对（机制稿 §8.4）。
 
-    只做**可机械判定**的部分：字段齐全、文件名与 concept 一致、`## 既往请求` 段存在、
-    重提只追加不重写。**「什么算已拒绝、何时可重议」是人的判断**，不在这里。
+    硬问题只占三件：`concept` 非空唯一、文件名与 concept 一致、`add` 不覆盖已有文件、
+    `update` 只追加不重写既有正文。`## 既往请求` 段与追加行格式、`reason` 只作
+    **warning**（合法自由文本不再被格式执法拦住；2026-12-11）。
+    **「什么算已拒绝、何时可重议」是人的判断**，不在这里。
     """
     operation = change.get("operation")
     problems = []
@@ -649,9 +651,13 @@ def out_of_scope_problems(root, change):
         value = metadata.get(field)
         if not isinstance(value, str) or not value.strip():
             problems.append({"reason": f"`{field}` 必须是非空字符串"})
+    if not isinstance(metadata.get("reason"), str) or not str(metadata.get("reason")).strip():
+        problems.append({"severity": "warning",
+                         "reason": "`reason` 建议填写（为什么拒绝）；不阻断"})
     history = _history_lines(content)
     if operation == "update" and history is None:
-        problems.append({"reason": f"重提追加需要 `{HISTORY_HEADING}` 段"})
+        problems.append({"severity": "warning",
+                         "reason": f"重提建议保留 `{HISTORY_HEADING}` 段；不阻断"})
     for relative in _path_list(change, "new_paths"):
         concept = metadata.get("concept")
         stem = os.path.basename(relative)[:-3] if relative.endswith(".md") else os.path.basename(relative)
@@ -682,9 +688,24 @@ def out_of_scope_problems(root, change):
                 if not line.strip():
                     continue
                 if not line.startswith("- ") or line.count("｜") < 2:
-                    problems.append({"reason": "追加行必须形如 `- <YYYY-MM-DD> ｜ <摘要> ｜ <裁决引用>`",
+                    problems.append({"severity": "warning",
+                                     "reason": "追加行建议形如 `- <YYYY-MM-DD> ｜ <摘要> ｜ <裁决引用>`；不阻断",
                                      "path": relative, "line": line})
     return problems
+
+
+def out_of_scope_warnings(root, changes):
+    """拒绝项的 warning 面（不阻断；由入口放进 facts 供人看）。"""
+    warnings = []
+    for change in changes or []:
+        if not isinstance(change, dict):
+            continue
+        targets = _path_list(change, "old_paths") + _path_list(change, "new_paths")
+        if not any(str(path).startswith(OUT_OF_SCOPE_PREFIX) for path in targets if isinstance(path, str)):
+            continue
+        warnings.extend(item for item in out_of_scope_problems(root, change)
+                        if item.get("severity") == "warning")
+    return warnings
 
 
 def normalize_changes(changes):
@@ -805,7 +826,8 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
         if not any(paths_mod.normalize(path).startswith(OUT_OF_SCOPE_PREFIX)
                    for path in targets if isinstance(path, str)):
             continue
-        problems = out_of_scope_problems(root, change)
+        problems = [item for item in out_of_scope_problems(root, change)
+                    if item.get("severity") != "warning"]
         if problems:
             raise SpecError("WF_SEMANTIC_DECISION",
                             {"reason": "rejection item rejected by schema", "problems": problems})

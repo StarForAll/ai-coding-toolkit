@@ -1758,3 +1758,85 @@ for run, path in runs_mod.iter_runs(root):
   那仍会让 `[id]` 吃掉 `i`/`d`。新增触碰面消费点时用 `match_repo`，不要退回 `match_path`。
 - **轻量草稿别塞双轴 TODO**：`--review-notes-draft` 对轻量任务只给锚点与 `tdd_evidence`；
   解析侧把 `TODO`/占位轴当“未填”（仅轻量），显式非法结论仍拒。
+
+**2026-12-11 第十批（controlflow residue r2）**：
+
+- **声明路径只有一个字面优先判定**：`paths.match_declared(root, pattern, item, *, candidates=())`
+  是唯一实现（`match_repo` 只是历史命名转发）。条目等于实际路径、或条目是真实路径/当前候选时
+  只按相等匹配；否则才按 glob。所有实际路径比较改用它：`_covered_by_grants`、
+  `covered_by_request`、`stop` 的覆盖、`authorize` 的 granted/确认覆盖。不要再用
+  `pattern == path or match_path(pattern, path)` 作最终判据。
+- **Git pathspec 一律 literal**：`paths.git_literal(path)` 返回 `:(literal)<path>`；`_commit_paths`、
+  `review._path_status`、审查 `git diff <base> -- <path>`、`runs` 的记录状态核对统一使用。
+  未加 literal 时，文件名里的 `[id]`/`*` 会被 git 当通配，材料与回读都会串到同形文件。
+- **Check 内容域包含他人受控提交**：`check.content_paths` 追加
+  `tasks.other_task_content_paths(ctx, task)`（`scope.external_changes` 的 controlled 路径），
+  这些路径进内容指纹/锚点但**不进** `pending_delivery_paths`/提交面；读取失败要传播，
+  不静默漏掉。`work_satisfied_fact` 的对应 facts 标 `in_check_content_domain=true`。
+- **Trellis 轻量检测覆盖宿主 hook 面**：`trellis._detect_base` 增加有界扫描——已知宿主 JSON
+  配置（`HOST_CONFIG_FILES`）的 hook/plugin 条目与平台 `hooks/` 下已知 hook 文件的 Trellis 引用；
+  不再等 `.trellis/` 存在才深扫。历史提及/解析失败的配置只进 `clues`，不阻断。
+- **启动诊断只报真实对象/记录/锁**：`STARTUP_STEPS` 为
+  object/records/candidates/graph/lock/assets/workspace/instances；`records` 只核 writer schema
+  与回执形状（不要求 `generation`）；`lock` 只核 `.wf-lock` 与 `.wf/.runtime/maintenance.json`；
+  没有显式对象时 `object=skipped`，不报“没有持久绑定”。`status` 不再投影
+  `object_owners`/`binding_history`/旧 writer state/generation。
+- **项目谱系退役**：`project_id` 不再生成/校验/消费；旧配置键按未知键保留。审查暂存目录用
+  `paths.project_key(root)`（根哈希），`repair --rebuild-project-id` 删除。删除前先全域 grep
+  真实消费者；`writer.maintenance_*` 仍被 `scripts/wf-dev-deploy.py` 消费，不能按目录 grep 判死。
+- **准备通道不再是人签/WIP 通道**：`definition prepare` 只写可选记录
+  `{definition_refs, validation, progress, ended_at}`；`--end` 只写 `ended_at`，不处置工作区；
+  `run create` 不再要求准备记录存在。旧记录（含 `authorization`/`retained_wip`）只读兼容、
+  不迁移、不阻断。入口注册表不再接受 `--authorization/--authorization-draft/--disposition`。
+- **stop 支持同批 commit+keep**：`decisions[0]` 是收工选择（`choice=commit` 时 subject 为提交子集）；
+  `decisions[1:]` 的 `choice=keep` 条目是保留子集，`choice=commit` 条目仍是提交授权。两组
+  不得重叠、不得遗漏 pending；`handoff.wip.paths` 只记 keep 组，提交组按实际提交事实收口。
+- **changes-persisted 后置化**：从 `TASK_STEP_SPECS`/`RULE_CLASS_STEPS` 删除
+  `task.changes-persisted`；`archive` 业务提交后用 `changes_persisted_fact` 做后置核验，
+  未持久化映射 `WF_PERSISTENCE_FAILED`。`task-flow.md` 只保留 `task.archived` 一行。
+- **复杂度与审查降级**：`prefix-unexcluded` 返回 `hint`（`plan.complexity_hints`），只有
+  `witnessed`/契约变化/unknown 提 complex；`implementation_cli` 可选、只进 advisory，
+  `review_binding` 只核“结论属于最新已发起轮”（`reviews.last_round`），CLI 变化不再使旧结论失效。
+- **拒绝项与最小报告**：`out-of-scope` 只硬核 concept/文件名/覆盖旧正文；`## 既往请求`、行格式、
+  `reason` 降为 warning（`out_of_scope_warnings` 进 `spec-update` facts）。最小审查报告新增
+  `read-scope`（默认 `["materials"]`）与 `excluded-scope`，必填、仓库相对、不得与排除面交叠。
+- **文档闸门同批**：`validate-wf-docs.py` 新增 skill authoring 路径与 thresholds 退役 consumer
+  检查；`validate-wf-design.py` 的索引消费列随定义名/落点回写（project_id 行删除、维护标记
+  补 §5.4/§5.5）。改设计稿后重算机制稿 §0.1 的输入摘要。
+
+**2026-12-11 复核补充（消费面同批）**：
+
+- **`stop` 分组能力的消费面必须同批**：`wf help stop` 的 `inputs.decision[]` 是形状权威；
+  `quick-reference`、`control-flow`、`wf-continue` 只给一句判断 + 指针，不复制整表。
+  `stop --draft` 在有 pending 时同时预填 commit 授权与 keep 条目（keep 的 subject 为空，
+  由人按实际保留路径填；不保留就删除），避免 AI 只看到单选形状。
+- **准备记录的语义是“每个定义的最新快照”**：它只作审计/接续，不是锁、不是创建前置；
+  同一定义可创建多个独立实例，并发 prepare 只覆盖审计信息，**不要为此要求复制 definition id**。
+  新记录不再写 `authorization/scope_paths/retained_wip`；旧记录只读兼容。
+- **退役命令不得留在错误出口**：`run create` 重复实例、归档收尾等出口只指向
+  `--task/--run`/`task-new`/`run advance`，不再出现 `bind` 或“换会话绑定”。
+- **准备授权退役要清到所有当前面**：设计稿的人签清单/入口路由/§4.4/§5.7/验收表、实现稿 §8.2
+  与交付说明都不得再写“人批准准备范围/准备权释放”；机制稿历史节只保留只读旧记录说明。
+
+**2026-12-11 第三批复核契约**：
+
+- **收工分组与路径身份**：`stop` 的 commit/keep 分组之外，单独 `transfer` 必须在
+  `handoff.wip.paths` 保留移交路径（与 `resolved.evidence.transferred_to` 一起供归属读取）；
+  commit/reverse 组不写入 `wip.paths`。`subject` 只拒真正的通配声明：真实文件名含
+  `[`/`*`/`?` 时按字面接受（存在或在未提交集合内），与归档提交同口径。
+- **最小报告与完整报告共用读取面核对**：最小报告同样受 launch `exclusions` 与
+  `readable_scope` 约束；实现只保留一份 helper，不复制两套判据。
+- **治理面实际改动**：Plan 期宽 glob 无实际文件时只给 `prefix-unexcluded` 提示；
+  Check 按实际交付路径复核，命中治理面且 plan 非 complex（`initialize/bootstrap` 与
+  `.wf/` 控制/知识面除外）→ `WF_SEMANTIC_DECISION`，回 Plan 重批 complex 或由人修正治理面。
+- **外部提交**：Check facts 逐条给 `commit`/`paths`/`subject`/`diff_digest`，由 AI 在
+  standard/regression 轴判断影响；不再要求逐提交的人签/AI 证据文件。人签/AI 证据仍可
+  留痕进 `external_checked`；归属不明、验收/契约变化或证据冲突才交人。
+- **AI 观察路径**：批准规划显式声明 `observation_allowed: true` 的 manual/直接验收项，
+  可用 `source=ai:observation` + `observation:{paths,digests}` 采纳可核观察；未声明仍只接受
+  human，主观验收/例外放行仍由人决定。
+
+**2026-12-11 第四批复核契约**：
+
+- **Check 内容域覆盖所有外部来源**：`content_paths` 不只纳受控任务提交，也纳**未归属外部提交**到本任务批准触碰面的路径。它们不进交付/提交面，但首次 Check 后同路径再被外部提交修改，旧 `check_anchor` 必须失配（`WF_CHECK_STALE`）。
+- **交付路径清单与内容摘要分开取**：`status.delivery.path_list` / `paths` 取实际交付集合（`object_paths`，供 `archive --commit-delivery --seen-paths`）；`content_digest` 仍取内容域（含谱系、步骤产物、外部提交），供人工验收绑定“人当时看到的内容”。两者不能混用。

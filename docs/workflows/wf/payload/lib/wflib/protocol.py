@@ -199,7 +199,7 @@ def _thresholds(payload):
     for name, entry in raw.items():
         entry = entry or {}
         kind = entry.get("type")
-        if kind not in ("positive_int", "bool", "int_zero_unbounded", "optional_path", "uuid4_hex", "enum"):
+        if kind not in ("positive_int", "bool", "int_zero_unbounded", "optional_path", "enum"):
             problems.append({"key": name, "reason": "type", "actual": kind})
         if kind in ("positive_int", "int_zero_unbounded", "bool") and "default" not in entry:
             problems.append({"key": name, "reason": "default missing"})

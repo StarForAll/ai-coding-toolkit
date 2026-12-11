@@ -1,4 +1,4 @@
-"""repair 的记录恢复与 project_id 重建（2026-11-29 人裁 A）。"""
+"""repair 的记录恢复（`project_id` 重建已随项目谱系退役而删除）。"""
 
 import json
 import os
@@ -34,19 +34,12 @@ class RepairRestoreTest(unittest.TestCase):
             backups = list(Path(root, ".wf/.runtime/repair-backups").rglob("task.json"))
             self.assertTrue(backups, "原记录必须备份")
 
-    def test_rebuild_project_id_rewrites_config(self):
-        """重建 project_id 只改配置（执行器确认记录已于 2026-12-05 退役，不再有失效处理）。"""
-        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
-            os.makedirs(os.path.join(root, ".wf", "templates"))
-            Path(root, ".wf", "templates", "project-config.skeleton.json").write_text(
-                '{"schema_version": 1}\n', encoding="utf-8")
-            Path(root, ".wf", "project-config.json").write_text(
-                json.dumps({"schema_version": 1, "project_id": "old", "tdd_default": True}), encoding="utf-8")
-            result = self._run(root, "--rebuild-project-id", home=home)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            config = json.loads(Path(root, ".wf", "project-config.json").read_text(encoding="utf-8"))
-            self.assertNotEqual(config["project_id"], "old")
-            self.assertTrue(config["tdd_default"])
+    def test_rebuild_project_id_flag_is_removed(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"))
+            result = self._run(root, "--rebuild-project-id")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unrecognized arguments", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

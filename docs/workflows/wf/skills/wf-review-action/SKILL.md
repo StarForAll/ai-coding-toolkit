@@ -77,7 +77,7 @@ disable-model-invocation: false
 1. 在**当前批准触碰面内**修（要碰面外路径：单点且人同意直接改时走轻量通道——`authorize record` 一条 `choice=expand` 后按 `wf-continue` 扩面段处理；批量扩面/改验收口径才回 Plan 扩范围）；按根因与关联面修，不按报告逐条打补丁；改动后重跑受影响的验证，不把“报告没再提”当已解决（口径见 `wf-repair-loop` 0 节）；
 2. 重跑 `task-check`（旧 Check 与旧锚点一律失效，不能沿用旧 pass）；
 3. 外发确认**同任务、同材料类集合持续有效**（见 `wf-continue`「复杂任务审查」——仅换任务或新增材料类才需人重签，不逐轮重取），新锚点上直接 `review-launch` 重新判。
-   **换实施 CLI 接着修时要显式给 `--implementation-cli <新 CLI>`**（缺省复用上一轮记录值，见 `wf help review-launch`）；否则旧 pass 仍绑在上一轮的实施者上，B 参与实施后的报告会被当成独立审查。
+   **换实施 CLI 只影响独立性 advisory**：`--implementation-cli` 可选，缺省复用上一轮记录值；它不使旧结论失效，也不阻止新轮发起。`review_binding` 只核结论属于最新已发起轮。
 
 - 轮次不设上限；"这轮算过"的唯一依据是 `review-decide` 的 pass 加上既有 disposition 关闭事实，
   不是"报告读完了"或"建议都登记了"。

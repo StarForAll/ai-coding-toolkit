@@ -543,31 +543,24 @@ def ensure_project_config(project):
                    cwd=project, check=True, capture_output=True)
 
 
-def prepare_authorization(project, root, workflow_id, sid="sess-R", inputs=None, scope_paths=None):
-    """写一份「准备定义」的人授权文件并按它跑（流程用例的公共入口）。
+def prepare_definition(project, workflow_id, sid="sess-R", inputs=None):
+    """跑一次准备记录（2026-12-11 起不再需要准备范围授权）。
 
-    走产品自己的 `definition prepare --authorization-draft` 取骨架——不在测试里手抄范围摘要，
-    顺便把草稿入口一起证伪；只把 TODO 换成人的答复。
+    旧脚本仍按 `prepare_authorization` 名字调用；它现在只负责执行 prepare 并返回 None，
+    调用方后续再跑一次 `definition prepare --id` 是幂等的。
     """
-    import json
-
-    rc, payload = cli(project, ["definition", "prepare", "--id", workflow_id,
-                                "--authorization-draft", "--json"],
+    rc, payload = cli(project, ["definition", "prepare", "--id", workflow_id, "--json"],
                       sid=sid, inputs=inputs or {"generation": generation(project)})
     if rc != 0:
-        raise Precondition(f"prepare --authorization-draft 失败：{(payload or {}).get('code')} "
+        raise Precondition(f"definition prepare 失败：{(payload or {}).get('code')} "
                            f"{(payload or {}).get('facts')}")
-    draft = dict(((payload or {}).get("facts") or {}).get("draft") or {})
-    if not draft.get("object_digest"):
-        raise Precondition("授权草稿缺 object_digest")
-    if scope_paths is not None:
-        draft["scope_paths"] = list(scope_paths)
-    draft["source"] = "human terminal (repro)"
-    draft["reason"] = "repro：人同意准备这份定义"
-    path = os.path.join(str(root), f"prepare-auth-{workflow_id}.json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump([draft], handle, ensure_ascii=False)
-    return path
+    return None
+
+
+def prepare_authorization(project, root, workflow_id, sid="sess-R", inputs=None,
+                          scope_paths=None):
+    """兼容名：准备不再需要授权文件，直接写准备记录。"""
+    return prepare_definition(project, workflow_id, sid=sid, inputs=inputs)
 
 
 def creation_authorization(project, root, creation_path, sid="sess-R", inputs=None):

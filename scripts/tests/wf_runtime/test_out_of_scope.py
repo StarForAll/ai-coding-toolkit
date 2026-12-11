@@ -69,13 +69,40 @@ class OutOfScopeTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(metadata["concept"], "scheduler")
 
-    def test_empty_reason_is_rejected(self):
+    def test_empty_reason_is_only_a_warning(self):
+        """2026-12-11：拒绝项的格式检查降为 warning；concept/文件名/覆盖仍是硬门。"""
         root = _root()
         change = _add(".wf/out-of-scope/x.md", "x", reason='""')
-        with self.assertRaises(spec_mod.SpecError) as caught:
-            spec_mod.validate_changes(root, [change])
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        self.assertIn("reason", json.dumps(caught.exception.facts, ensure_ascii=False))
+        self.assertTrue(spec_mod.validate_changes(root, [change]))
+        warnings = spec_mod.out_of_scope_warnings(root, [change])
+        self.assertEqual([item.get("severity") for item in warnings], ["warning"])
+        self.assertIn("reason", json.dumps(warnings, ensure_ascii=False))
+
+    def test_free_text_update_is_not_blocked_by_format(self):
+        root = _root()
+        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        path = os.path.join(root, ".wf/out-of-scope/scheduler.md")
+        with open(path, encoding="utf-8") as handle:
+            previous = handle.read()
+        appended = previous + "## 补记\n\n这次又提到要并行调度，先记下。\n"
+        self.assertTrue(spec_mod.validate_changes(root, [{
+            "operation": "update", "new_paths": [".wf/out-of-scope/scheduler.md"],
+            "content": appended}]))
+        warnings = spec_mod.out_of_scope_warnings(root, [{
+            "operation": "update", "new_paths": [".wf/out-of-scope/scheduler.md"],
+            "content": appended}])
+        self.assertTrue(warnings, "自由文本不阻断，但要能看到格式提示")
+
+    def test_missing_history_heading_is_a_warning_for_update(self):
+        root = _root()
+        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        path = os.path.join(root, ".wf/out-of-scope/scheduler.md")
+        with open(path, encoding="utf-8") as handle:
+            previous = handle.read()
+        appended = previous + "重提说明（无固定段）\n"
+        self.assertTrue(spec_mod.validate_changes(root, [{
+            "operation": "update", "new_paths": [".wf/out-of-scope/scheduler.md"],
+            "content": appended}]))
 
     def test_concept_must_match_filename(self):
         root = _root()

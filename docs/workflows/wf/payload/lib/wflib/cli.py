@@ -608,26 +608,6 @@ def cmd_status(ctx, args):
                             "paused": bool(_task.get("paused")),
                             "suspended": bool(_task.get("suspended"))})
         facts["active_tasks"] = sorted(_active, key=lambda item: str(item.get("id") or ""))
-    if _bound_obj.get("id"):
-        _others = [owner for owner in session_mod.binding_owners(
-            ctx.root, _bound_obj.get("kind"), str(_bound_obj.get("id")),
-            exclude_key=ctx.key(required=False)) if owner != ctx.key(required=False)]
-        facts["object_owners"] = _others
-        if _others:
-            facts["object_shared_note"] = ("该对象同时被其他会话绑定：绑定只是默认指针，"
-                                           "记录写由 `.wf-lock` 串行化；改状态前先核对方进度，"
-                                           "必要时直接带 `--task <id>` 继续（旧绑定留档）")
-    # 被接管/换手后 live 绑定已移除：从 history 报出"曾被接管"，不把同一身份重新解释为未绑定。
-    _key_now = ctx.key(required=False)
-    if _key_now and not session_mod.load_binding(ctx.root, _key_now):
-        import glob as _glob
-        _history = sorted(_glob.glob(os.path.join(ctx.root, ".wf/session-bindings/history",
-                                                   f"{_key_now}-*.json")))
-        if _history:
-            facts["binding_history"] = os.path.relpath(_history[-1], ctx.root).replace(os.sep, "/")
-            facts["binding_taken_over"] = True
-            facts["binding_taken_over_note"] = ("本会话的 live 绑定已被另一会话接管/换手；"
-                                                 "要回手直接带 `--task <id>` 继续，不要当成从未绑定")
     # 交接发现面（与 enable 共用 `handover_next_text`）：只把"有交接给我"与 accept 出口
     # 放进 facts；next 仍按真实位置给，不因 handover 抢走（wf-start 读 status --short 的 facts）。
     handover, handover_for_me, handover_hint = handover_next_text(record, ctx.key(required=False))
@@ -660,16 +640,8 @@ def cmd_status(ctx, args):
         facts["vendor_dirty"] = None
     if handover:
         facts["handover"] = handover
-        # 统一投影：未绑定/实例绑定的只读面也要看到交接与检查点（不能只在 task 绑定的
-        # --short 分支里出现）。
-        facts["writer"] = {"state": record.get("state"), "generation": record.get("generation"),
-                           "holder": record.get("holder"), "checkpoint": record.get("checkpoint"),
-                           "handover": handover}
-    else:
-        facts["writer"] = ({"state": record.get("state"), "generation": record.get("generation"),
-                            "holder": record.get("holder"), "checkpoint": record.get("checkpoint"),
-                            "handover": None}
-                           if record.get("state") != "idle" else None)
+    # 旧 writer state/generation/holder/checkpoint 已退役（2026-12-11）：status 不再投影它们，
+    # 只保留维护回执事实（writer_record）与 handover 历史提示。
     facts["writer_record"] = _writer_record_facts(ctx)
     position = codes.position(scope="maintenance" if (record.get("holder") or {}).get("kind") == "maintenance" else None)
     key = ctx.key(required=False)
@@ -730,25 +702,19 @@ def cmd_status(ctx, args):
                                               "directory": _task_directory_fact(ctx, task_id),
                                               "plan_version": tasks_mod.normalized_plan_version(task),
                                               **_short_check(ctx, task)},
-                                     "writer": facts.get("writer"),
                                      "handover_for_me": facts.get("handover_for_me"),
                                      "legacy_handover_hint": facts.get("legacy_handover_hint"),
                                      "repair_scope": short_scope,
-                                     "object_owners": facts.get("object_owners"),
-                                     "object_shared_note": facts.get("object_shared_note"),
                                      "binding_rebound_from": facts.get("binding_rebound_from"),
                                      "binding_rebound_note": facts.get("binding_rebound_note"),
                                      # A6 裁定：缺登记摘要的遗留记录不计入 C3 阻断，单列在 status
                                      "legacy_unverifiable": review_mod.legacy_unverifiable(ctx, task)},
                               position=position,
-                              next_=(facts.get("object_shared_note") and
-                                     "另一会话也看过该对象（只是提示）：直接带 `--task <id>` 继续即可；"
-                                     "不要按短视图的 task-check 继续")
-                              or finish_check_stale_next(task, short_scope)
+                              next_=(finish_check_stale_next(task, short_scope)
                               or protocol_mod.states().next_for(
                                   task.get("status"), task.get("phase"),
                                   paused=bool(task.get("paused")), suspended=bool(task.get("suspended")),
-                                  approved=tasks_mod._is_approved_plan(task, ctx.root)))
+                                  approved=tasks_mod._is_approved_plan(task, ctx.root))))
                 facts["task"] = _task_facts(ctx, task)
                 plan_approved = tasks_mod._is_approved_plan(task, ctx.root)
                 from . import check as check_mod, fingerprint as fingerprint_mod, review as review_mod
@@ -991,13 +957,16 @@ def _delivery_facts(ctx, task, check_mod, fingerprint_mod):
         from . import scope as scope_mod
 
         classified = scope_mod.classify_candidates(ctx.root, task)
-        delivery = check_mod.content_paths(ctx, task, classified=classified)
-        facts = {"paths": len(delivery),
+        # 路径清单取**实际交付集合**（`--commit-delivery --seen-paths` 与提交面同口径）；
+        # 摘要仍取内容域（含谱系/步骤产物/外部提交），供人工验收绑定"人当时看到的内容"。
+        delivery_paths = check_mod.object_paths(ctx, task, classified=classified)
+        content = check_mod.content_paths(ctx, task, classified=classified)
+        facts = {"paths": len(delivery_paths),
                  # 路径清单本身（不只是计数）：`archive --commit-delivery --seen-paths` 要用它，
                  # 否则人只能先跑一次 `--draft` 才拿到（2026-12-08 盲审 P5）。
-                 "path_list": sorted(delivery),
+                 "path_list": sorted(delivery_paths),
                  "content_digest": fingerprint_mod.content_digest(
-                     fingerprint_mod.items(ctx.root, delivery)),
+                     fingerprint_mod.items(ctx.root, content)),
                  "granted_preexisting": classified.get("granted_preexisting") or []}
         # 分项摘要（P3）：声明 content_paths 的 manual/直验项在此回显其绑定摘要，
         # 人工验收决定按项取这里（全局 content_digest 只覆盖未声明项）。
@@ -1413,15 +1382,6 @@ def wip_blockers(root, exclude_id=None, exclude_scope=None):
         blocked.append({"task": effective, "paths": [path], "pending": [],
                         "registered": False, "transferred": True})
 
-    from . import runs as runs_mod
-
-    for item in runs_mod.retained_preparation_wip(root):
-        if not item["paths"]:
-            continue
-        blocked.append({"preparation": item["preparation"], "paths": item["paths"],
-                        "pending": item["pending"], "risk": item["risk"],
-                        "record": item["record"], "registered": True,
-                        "stale": item["stale"]})
     return blocked
 
 
@@ -1786,14 +1746,21 @@ def cmd_stop(ctx, args):
                           "subject": list(pending), "object_digest": "",
                           "choice": "commit",
                           "reason": "TODO（仅当收工选择为 commit 时保留：逐路径提交授权）"})
+            # 混合收工：第一条 commit 的 subject 是提交子集；把要保留的路径移到这条 keep 条目。
+            draft.append({"source": "TODO human:<来源>", "at": records.now_str(),
+                          "subject": [], "object_digest": "",
+                          "choice": "keep",
+                          "reason": "TODO（可选：要保留部分 WIP 时把保留路径填到这里；提交子集留在第一条；"
+                                    "不保留就删掉本条目）"})
         out = args.value("--out")
         written = None
         if out:
             written = _tasks_mod.write_draft_checked(
                 ctx, task.get("id"), out, draft, force=args.flag("--force"))
         facts = {"draft": draft,
-                 "note": "草稿只读；第一条是收工选择，choice=commit 时其后每条是提交授权；"
-                         "照抄 TODO 会被预检拒绝，非 commit 去向可删掉授权条目",
+                 "note": "草稿只读；第一条是收工选择，choice=commit 时其 subject 是提交子集，"
+                         "后续 choice=keep 条目是保留子集、choice=commit 条目仍是提交授权；"
+                         "照抄 TODO 会被预检拒绝，非 commit/混合去向可删掉无关条目",
 }
         if written:
             facts["path"] = written
@@ -2658,8 +2625,11 @@ COMMAND_HELP = {
                       "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）",
                      "--task": "收工对象 id（必填）"},
              "inputs": {"decision[]": "第一条＝收工选择（commit|keep|reverse|transfer，subject 列路径/承接对象）；"
-                                      "choice=commit 时其后每条＝commit 授权（subject 精确路径，须逐项覆盖）；"
-                                      "已有未处置 handoff.wip 时，第一条须显式 `replace_previous=true` 才允许覆盖上一次去向"},
+                                      "choice=commit 时其 subject 是**提交子集**，decisions[1:] 里 choice=keep 的条目是**保留子集**"
+                                      "（handoff.wip 记 keep 组；单独 transfer 记移交路径 + 承接方），choice=commit 的条目仍是提交授权（subject 精确路径，须逐项覆盖）；"
+                                      "两组不得重叠或遗漏本次待处置路径；subject 是字面路径——真实文件名含 "
+                                      "`[`/`*`/`?` 时按字面接受，只有真正的通配声明才拒；已有未处置 handoff.wip 时，"
+                                      "第一条须显式 `replace_previous=true` 才允许覆盖上一次去向"},
              "example": "wf.py stop --decision \"stop.json\" --preview --json",
              "example_file": [
                  {"source": "human:chat", "at": "2026-11-21T02:00:00Z",
@@ -2749,7 +2719,7 @@ COMMAND_HELP = {
                     "example": "wf.py spec-update --task \"<id>\" --changes \"changes.json\" --json"},
     "review-launch": {"purpose": "发起一轮审查（不声明份数：报告按 CLI 名各自到位；实施 CLI 显式声明，缺省复用上一轮）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
-                               "--implementation-cli": "本次实施所用 CLI（写入 launch 记录，并与审查署名一起进 advisory；缺省复用同一任务上一轮的值，facts.implementation_cli_source 标 declared/reused）。与槽位/报告署名相同不拒绝，只提示",
+                               "--implementation-cli": "可选：本次实施所用 CLI（只写入 launch 记录并进独立性 advisory；缺省为空/复用上一轮值，facts.implementation_cli_source 标 declared/reused）。不再影响发起或判定资格",
                                "--export-ok": "可选：人已同意本轮材料外发（需 --quote/--source）",
                                "--quote": "人的原话（--export-ok 时必填）",
                                "--source": "人的来源（--export-ok 时必填，如 human:terminal）",
@@ -2945,27 +2915,15 @@ COMMAND_HELP = {
     "confirm-executor": {"purpose": "兼容入口：执行器只做配置键 + 版本检查，不再写确认记录",
                          "args": {"--scope": "兼容保留：system | global | project（当前不消费）"},
                          "example": "wf.py confirm-executor --scope \"project\""},
-    "definition": {"purpose": "工作流实例定义：prepare 建准备代次（需人授予准备范围）/ validate 静态校验",
+    "definition": {"purpose": "工作流实例定义：prepare 建**可选**准备记录（不做范围授权）/ validate 静态校验",
                    "args": {"prepare|validate": "子命令", "--id": "必填：工作流定义 id",
-                            "--authorization": "prepare：人给出的准备范围授权（choice=准备定义 + scope_paths）",
-                            "--authorization-draft": "prepare：只读生成授权文件骨架（含范围摘要）。加 `--out <项目内路径>` 直接落盘（默认不覆盖，覆盖用 `--force`）；不给只打印 facts.draft，抄成文件后用 --authorization 重跑",
-                            "--end": "prepare：处置未提交定义并收口准备记录（幂等）",
-                            "--disposition": "prepare --end：逐路径去向文件（changes[].object）",
-                            "--out": "draft 专用：把骨架写到该路径（相对路径按项目根；只允许项目内；默认不覆盖）",
-                            "--force": "与 --out 同用：覆盖已存在的草稿目标"},
-                   "inputs": {
-                       "--authorization": {"source": "human:<来源>", "at": "时间", "subject": "人读的线索（含定义 id）",
-                                           "object_digest": "sha256:准备范围摘要（--authorization-draft 预填）",
-                                           "choice": "准备定义", "scope_paths": ["项目相对路径（须覆盖该定义）"],
-                                           "reason": "为什么允许准备这份定义、范围是什么"},
-                       "--disposition": {"changes": [{"object": "项目相对路径", "action": "commit|delete|retain",
-                                                      "risk": "retain 必填", "pending": ["retain 必填的待处置项"]}]}},
+                            "--end": "prepare：只收口准备记录（ended_at），不处置工作区 WIP（幂等）"},
                    # 定义文件格式的唯一定位（entry usage 单描述面）：骨架与字段闭集在模板，
                    # 结构问题由 `definition validate` 按 stage 返回；help 不复制第二份 schema。
                    "format": "定义文件 = 唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 json 块；"
                              "以 `.wf/templates/user-workflow.md` 为骨架，字段闭集与引用规则由 "
                              "`definition validate` 的 problems[].stage 逐项给出",
-                   "example": "wf.py definition prepare --id \"<wf-id>\" --authorization \"auth.json\" --json"},
+                   "example": "wf.py definition prepare --id \"<wf-id>\" --json"},
     # `prepare --end` 结束准备代次：与 `prepare` 同命令，属于同一入口的动作切换（见 args）。
     "run": {"purpose": "实例生命周期：create / advance / pause / resume / locate / finish / terminate",
             "args": {"create": "子命令：建实例并首次绑定",
@@ -3894,8 +3852,7 @@ COMMAND_FLAGS = {
     "baseline-apply": {"--task", "--files", "--files-from", "--decision", "--proposal", "--preview",
                        "--out", "--force"},
     "confirm-executor": {"--scope"},
-    "definition": {"--id", "--authorization", "--authorization-draft", "--end", "--disposition",
-                   "--out", "--force"},
+    "definition": {"--id", "--end"},
     "dep": {"--task", "--op", "--prereq"},
     "enable": set(),
     "gate": {"--due", "--task", "--run"},
@@ -3977,7 +3934,7 @@ COMMAND_BOOL_FLAGS = {
     "review-decide": {"--register-only", "--strict-form", "--force"},
     "review-launch": {"--preview", "--export-ok"},
     "review-import": {"--restore"},
-    "definition": {"--authorization-draft", "--end", "--force"},
+    "definition": {"--end"},
     "run": {"--preview", "--draft", "--creation-draft", "--authorization-draft", "--force"},
     "status": {"--short", "--deep"},
     "stop": {"--preview", "--draft", "--force"},
@@ -4017,7 +3974,6 @@ DRAFT_CONFLICTS = {
     "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable"),
                       "--main-review-draft-full": ("--main-review", "--plan", "--unavailable"),
                       "--plan-draft": ("--plan",)},
-    "definition": {"--authorization-draft": ("--authorization",)},
     "run": {"--draft": ("--decision", "--plan"),
             "--creation-draft": ("--creation",), "--authorization-draft": ("--authorization",)},
 }
@@ -4425,7 +4381,6 @@ READ_ONLY_BRANCH_FLAGS = {
     "task-check": {"--review-notes-draft", "--decision-draft"},
     "run": {"--draft", "--preview", "--creation-draft", "--authorization-draft"},
     "stop": {"--draft", "--preview"},
-    "definition": {"--authorization-draft"},
 }
 READ_ONLY_BRANCH_VETO = {
     "archive": {"--from-draft", "--commit-delivery", "--decision"},
@@ -4443,7 +4398,7 @@ READ_ONLY_BRANCH_VETO = {
                    "--prepare", "--finalize", "--run-verification"},
     "run": {"--decision", "--plan", "--creation", "--authorization"},
     "stop": {"--decision"},
-    "definition": {"--authorization", "--end"},
+    "definition": {"--end"},
 }
 
 

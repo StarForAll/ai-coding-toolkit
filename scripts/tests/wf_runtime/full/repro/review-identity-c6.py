@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """C6：审查参与者身份的声明与交叉核对（review-identity-protocol.md §1–§3）。
 
-obligation（2026-11-08 C6 交付）：
-- 实施 CLI 必须在 `review-launch --implementation-cli` 时**声明**；缺失即拒绝（不能等判定时从会话猜）；
+obligation（2026-11-08 C6 交付；2026-12-11 收敛）：
+- 实施 CLI **可选**：缺失照常发起，只记 null；声明值只进独立性 advisory；
 - reviewer 用 `--as <cli>` 声明身份，**它优先于信封里的 host_id**（同一会话不能靠换信封冒充另一个 CLI）；
 - `--as` 必须等于本轮报告文件名 token；从未调用过 `review-context --as X` ⇒ `no_claim`；
-- 实施 CLI 实质变化 ⇒ **不改写** `reviews.result.verdict`（v66：失效判定唯一落点是
-  `review_binding` 的 CLI 校验，`rounds[]` 不记失效）；门禁须以
-  `review result was produced under a different implementation CLI` 拒绝 `review-passed`。
+- 发起新一轮但未判定 ⇒ 旧结论不被改写；`review_binding` 以
+  `review result belongs to a superseded round` 拒绝 `review-passed`（CLI 名称变化不再是理由）。
 
 注入形态：让 `context` 忽略 `--as`、退回 host_id（旧的"身份取自信封"行为）。
 """
@@ -89,14 +88,13 @@ def check():
     task_id, task_dir = L.prepare(project, root, SID)
     problems = []
 
-    # ① 未声明实施 CLI ⇒ 直接拒绝
+    # ① 未声明实施 CLI ⇒ 可选，照常发起（只记 null/source=none）
     rc, payload = launch(project, task_id, root, None)
-    facts = (payload or {}).get("facts") or {}
-    if (payload or {}).get("code") != "WF_REVIEW_INVALID" or \
-            facts.get("reason") != "implementation CLI must be declared":
-        problems.append(f"未声明实施 CLI 未被拒：{(payload or {}).get('code')}/{facts.get('reason')}")
+    if rc != 0 or (payload or {}).get("code") != "WF_OK":
+        problems.append(f"未声明实施 CLI 未被接受：{(payload or {}).get('code')}/"
+                        f"{((payload or {}).get('facts') or {}).get('reason')}")
 
-    # ② 声明后开一轮
+    # ② 声明后开新一轮
     rc, payload = launch(project, task_id, root, "codex")
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         raise H.Precondition(f"声明式 launch 失败：{payload}")
@@ -144,7 +142,7 @@ def check():
     if (payload or {}).get("code") != "WF_OK":
         raise H.Precondition(f"导入失败：{payload}")
     main_path = os.path.join(root, "main-review.json")
-    json.dump(F.main_review(task_id, ["pi", "zcode"]), open(main_path, "w"), ensure_ascii=False)
+    json.dump(F.main_review(task_id, ["pi", "zcode"], round_no=round_no), open(main_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id,
                                   "--main-review", main_path, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
@@ -153,7 +151,7 @@ def check():
     if result_of(project, task_id).get("verdict") != "pass":
         problems.append(f"判定未给出 pass：{result_of(project, task_id).get('verdict')}")
 
-    # ⑥ 实施 CLI 实质变化 ⇒ 结论**不被改写**（v66），门禁侧拒：失效判定唯一落点是 binding 的 CLI 校验
+    # ⑥ 发起新一轮但未判定 ⇒ 旧结论不被改写，门禁按“不是最新已发起轮”拒绝（CLI 变化不再是理由）
     rc, payload = launch(project, task_id, root, "pi")
     if (payload or {}).get("code") != "WF_OK":
         problems.append(f"补录式 relaunch 失败：{(payload or {}).get('code')}")
@@ -168,8 +166,8 @@ def check():
     hit = next((item for item in missing if item.get("id") == "task.review-passed"), None)
     if not hit or hit.get("code") != "WF_REVIEW_INVALID" or \
             (hit.get("facts") or {}).get("reason") != \
-            "review result was produced under a different implementation CLI":
-        problems.append(f"换实施 CLI 后 review-passed 未被门禁拒绝：{hit}")
+            "review result belongs to a superseded round":
+        problems.append(f"新 launch 未判定时 review-passed 未被门禁拒绝：{hit}")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

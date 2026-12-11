@@ -160,7 +160,11 @@ class ApproveDraftFactsTest(unittest.TestCase):
             '{"paths": [".wf/spec/**"], "reason": "用例", "decided_by": "human:test", '
             '"decided_at": "2026-11-25T00:00:00Z"}\n```\n', encoding="utf-8")
         prd = (self.task_dir / "prd.md")
-        prd.write_text(PRD.replace('["pkg/**"]', '[".wf/spec/**"]'), encoding="utf-8")
+        # 条件②（契约面）用显式声明触发：宽 glob 的 prefix-unexcluded 只给提示（2026-12-11）。
+        prd.write_text(PRD.replace('["pkg/**"]', '[".wf/spec/**"]')
+                       .replace('"schema_version": 1,',
+                                '"schema_version": 1, "plan": {"contract_changes": true},'),
+                       encoding="utf-8")
         (self.task_dir / "design.md").write_text("# design\n\n{{WF_REQUIRED:contract}}\n", encoding="utf-8")
         result = self.draft()
         facts = result["facts"]

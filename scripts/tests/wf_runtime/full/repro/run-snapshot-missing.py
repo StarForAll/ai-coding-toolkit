@@ -91,7 +91,7 @@ def check():
     digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     prepare_auth = H.prepare_authorization(project, root, "snap", sid=SID)
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "snap",
-                                  "--authorization", prepare_auth, "--json"],
+                                  "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:
         raise H.Precondition(f"prepare 失败：{_code(payload)}")

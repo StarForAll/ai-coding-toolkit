@@ -25,7 +25,7 @@ user-invoked: true
   收窄依据经 `verify resolve` 落档，人工核验证据走它的核验入口（取值与旗标见 `wf help verify`；`--by human:<来源>` 与 `--quote` 必须由人给出）；
   **`verify resolve` 只落档、不改变当前 Check**——实质收窄是规划变化，须按 `task-replan` 改 PRD 验收口径、
   重新批准并重检；失败项先修复后重检，不能以收窄结案。
-  **手工验证与直接验收都不是收窄**：它们要的是人给的验收结论，且该结论必须绑定"人当时看到的交付内容"
+  **手工验证与直接验收默认都不是收窄**：它们要的是人给的验收结论，且该结论必须绑定"人当时看到的交付内容"（批准规划显式声明 `observation_allowed: true` 的项可由 AI 观察证据，见 `wf-continue`；未声明仍只接受人签）
   （入口按 `content_digest` 核这个绑定）——缺它该项按未运行/待定处理，不能当成通过。决定文件的字段形状见
   `wf help task-check`。
 

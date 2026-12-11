@@ -8,14 +8,11 @@
 
 from __future__ import annotations
 
-import re
-
 from . import protocol as protocol_mod
 from . import records
 from .paths import join
 
 PROJECT_CONFIG_REL = ".wf/project-config.json"
-PROJECT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 # 阈值缺省与类型不在本模块：唯一存放处是 `protocol/thresholds.json`（机制稿 §8.1）。
 _THRESHOLDS = protocol_mod.thresholds()
@@ -37,11 +34,7 @@ class ConfigError(Exception):
 
 
 def skeleton():
-    """发行骨架：缺省值齐全；不含 project_id 与 python_executable 的键。
-
-    `project_id` 由初始化/接入生成后才写入（机制稿 §8.1「不在骨架给值」），
-    `python_executable` 未设置即回落系统 python3；两者都保留已知键名以便校验放行。
-    """
+    """发行骨架：缺省值齐全；不含 python_executable 的键（未设置即回落系统 python3）。"""
     payload = {"schema_version": CONFIG_SCHEMA_VERSION}
     payload.update(DEFAULTS)
     return payload
@@ -68,9 +61,6 @@ def load_project_config(root, *, allow_missing=False):
     if config.get("schema_version") != 1:
         problems.append({"level": "structure", "key": "schema_version",
                          "message": f"unsupported schema_version: {config.get('schema_version')!r}"})
-    project_id = config.get("project_id")
-    if project_id is not None and not (isinstance(project_id, str) and PROJECT_ID_RE.match(project_id)):
-        problems.append({"level": "field", "key": "project_id", "message": "project_id is not a UUID4 hex"})
     for key in POSITIVE_INT_KEYS:
         if key in config:
             value = config[key]

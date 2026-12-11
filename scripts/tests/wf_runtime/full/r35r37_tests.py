@@ -118,12 +118,11 @@ rec("R37 真实 WIP 被识别", "列出该任务与路径",
     bool(blockers) and blockers[0].get("task") == task3 and "a37/k.txt" in (blockers[0].get("paths") or []))
 record_path = os.path.join(dir3, "task.json")
 record = json.load(open(record_path))
-caught = None
-try:
-    wf_tasks.ensure_releasable(record, F)
-except Exception as exc:
-    caught = getattr(exc, "code", None)
-rec("R37 保留 WIP 阻断空闲释放", "WF_WORKSPACE_UNRESOLVED", caught, caught == "WF_WORKSPACE_UNRESOLVED")
+# `ensure_releasable` 已随单写者退役删除；保留 WIP 的当前事实由 `wip_paths` 与
+# `task-resume` 的处置重核承担（下方即测 resume 阻断）。
+retained_paths = wf_tasks.wip_paths(record)
+rec("R37 保留 WIP 记入任务事实", "handoff.wip.paths 含 a37/k.txt",
+    json.dumps(retained_paths, ensure_ascii=False), "a37/k.txt" in retained_paths)
 # 保留路径消失后再恢复 → 阻断
 # 会话写权已退役：恢复前不需要取写权。
 os.remove(os.path.join(F, "a37/k.txt"))

@@ -75,7 +75,7 @@ def check():
 
     prepare_auth = H.prepare_authorization(project, root, "two-step", sid=SID)
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "two-step",
-                                  "--authorization", prepare_auth, "--json"],
+                                  "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:
         raise H.Precondition(f"prepare 失败：{(payload or {}).get('code')}")

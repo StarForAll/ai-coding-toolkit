@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""651 固定流转程序化：启动校验必须含「写者标记锚点」与「框架资产可用性」两步。
+"""651 固定流转程序化：启动校验必须含「锁标记/维护事实」与「框架资产可用性」两步。
 
-obligation（机制稿 §5.2 的启动固定顺序 ⑧⑨）：
-- ⑧ 持有/恢复态下，`.wf-lock` 的标记行必须可识别；标记缺失/未知 → `WF_HISTORY_UNRESOLVED`；
+obligation（机制稿 §5.2 的启动固定顺序 ⑧⑨；2026-12-11 收敛）：
+- ⑧ `.wf-lock` 标记（若存在）必须可识别、维护标记不得处于进行中；不再读 writer state；
 - ⑨ 必需框架资产缺失 → 报对应入口不可用 `WF_CAPABILITY_UNAVAILABLE`。
-「status 四步 ok」曾经不等于完整启动校验，本用例把后两步钉死。
 
 注入形态：资产缺失也报 ok（不核资产）。
 """
@@ -40,17 +39,16 @@ def check():
     problems = []
 
     steps = startup(project)
-    for name in ("candidates", "marker", "assets"):
+    for name in ("candidates", "lock", "assets"):
         if name not in steps:
             problems.append(f"启动校验缺步骤 {name}")
     if problems:
         raise H.TargetFailure("；".join(problems))
 
-    # ⑧ 会话写权退役后，marker 步骤只在维护持有/恢复态下有意义；空闲时只作事实。
-    # 仍要求该步骤存在（上面已核），但不再要求它按会话写权阻断。
-    marker = startup(project).get("marker") or {}
-    if marker.get("step") != "marker":
-        problems.append(f"⑧ 启动校验缺 marker 事实：{marker}")
+    # ⑧ 现名 lock：只核锁标记与维护事实，不再读已退役的 writer state。
+    lock = startup(project).get("lock") or {}
+    if lock.get("step") != "lock" or lock.get("status") != "ok":
+        problems.append(f"⑧ 启动校验 lock 事实不符：{lock}")
 
     # ⑨ 删必需资产 → 必须报能力不可用
     os.remove(os.path.join(project, ".wf/bin/repair.py"))

@@ -110,7 +110,8 @@ def repo_rule_paths(ctx, paths, granted=()):
     from . import paths as paths_mod
 
     return [path for path in hits
-            if not any(path == pattern or paths_mod.match_path(pattern, path)
+            if not any(path == pattern
+                       or paths_mod.match_declared(ctx.root, pattern, path)
                        for pattern in granted)]
 
 
@@ -126,7 +127,8 @@ def delete_paths(ctx, paths, granted=()):
     if not hits or not granted:
         return hits
     return [path for path in hits
-            if not any(path == pattern or paths_mod.match_path(pattern, path)
+            if not any(path == pattern
+                       or paths_mod.match_declared(ctx.root, pattern, path)
                        for pattern in granted)]
 
 
@@ -477,14 +479,15 @@ def covers(task_dir, action, paths, *, root=None):
             # 与删除类同型不算"确认不可用"；旧模式留在累计记录不再产生新前置。
             recorded_keys = payload.get("content_digests") or {}
             return any(key == pattern or key.startswith(pattern + "/")
-                       or paths_mod.match_path(pattern, key)
+                       or paths_mod.match_declared(root, pattern, key)
                        for key in recorded_keys)
         return False
 
     broken = [pattern for pattern in declared if not _pattern_usable(pattern)]
     usable = [pattern for pattern in declared if pattern not in broken]
     uncovered = [path for path in paths or []
-                 if not any(path == pattern or paths_mod.match_path(pattern, path)
+                 if not any(path == pattern
+                            or paths_mod.match_declared(root, pattern, path)
                             for pattern in usable)]
     # 内容绑定（2026-11-21 六轮）：repo_rules/delete 的确认按确认时内容摘要核对——
     # 同一路径在确认之后又改动（或确认时留档缺失）即未覆盖，需按当前内容重新确认。
@@ -509,7 +512,8 @@ def covers(task_dir, action, paths, *, root=None):
                 # ③ 其余 → legacy 路径级确认（合并前已授权、当时未绑摘要；不追溯失效）。
                 bound_patterns = payload.get("content_bound_patterns") or []
                 if any(path == pat or path.startswith(pat + "/")
-                       or paths_mod.match_path(pat, path) for pat in bound_patterns):
+                       or paths_mod.match_declared(root, pat, path)
+                       for pat in bound_patterns):
                     uncovered.append(path)
                 elif action == "delete" and current is None:
                     uncovered.append(path)

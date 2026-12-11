@@ -34,7 +34,7 @@ disable-model-invocation: false
 
 - **人工验收**必须是人的结论，且绑定「人当时看到的交付内容」——内容变了旧结论就作废，不能沿用；
   字段形状（`content_digest`、`manual` 等）以 `wf help task-check` 的 `inputs` 为准，本文件不复述。
-- **直接验收**（无验证项的验收项）同口径：要人的结论 + 绑定「人当时看到的交付内容」。
+- **直接验收**（无验证项的验收项）默认同口径：要人的结论 + 绑定「人当时看到的交付内容」。**已有例外**：批准规划显式声明 `observation_allowed: true` 的验收项/手工验证，可用 `source=ai:observation` + `observation:{paths,digests}` 采纳你项目内、存在且摘要匹配的可核观察（如文档核对、只读调查结果）；主观验收、未核实项收窄、例外放行仍由人决定。未声明 `observation_allowed` 的项仍只接受人签。
 
 > 各场景的判断要点按步骤就地写在本文件其余小节与对应步骤 skill 里；**状态→入口的映射不在这里复述**，
 > 一律以 `status`/`next` 与 `.wf/workflows/quick-reference.md` 为准（三问①：删掉重复映射）。
@@ -181,12 +181,11 @@ disable-model-invocation: false
   完整规则只在 `session-flow`「草稿/输入的路径解析」，跨目录时两端给同一个绝对路径。
 
 - **步骤动作结果/人判答复的条目要带当前 `plan_version`（或批准对象摘要 `object_digest`）**：任务已有规划时，两者都缺的决定不当作当前答复（Check 按未完成/未答复处理）——机制无法区分“旧文件没写版本”与“当前文件没写版本”，所以别省这个绑定。
-- 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定、以及外部提交的「已核对无影响」（附 `diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`）可由你直接记，证据不足或冲突才交人。
+- 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定可直接记；外部提交的影响由你在 Check 的 standard/regression 轴判断（facts 已给 `commit`/`paths`/`subject`/`diff_digest`），要留痕时可按证据格式记「已核对无影响」（`diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`），不是逐提交前置。
 - **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 用 `--review-notes-draft --out` 回显的绝对路径。
 - 需要知道输入结构：`<python> <项目根>/.wf/bin/wf.py help <命令>`（有最小示例，不必读源码）。
 - "决定文件只能转录人的答复"**不覆盖诊断裁定与外部核对**：重复调试的「同一问题/不同问题」由你在授权内判（见
-  `wf-diagnosing-bugs`）；外部提交的「已核对无影响」在附上述证据时同样由你判。`task-check` 的决定输入记录的是你的裁定/证据与依据，不是等人的签字；证据不足以
-  区分根因时才交人。
+  `wf-diagnosing-bugs`）；外部提交的影响由你在 Check 内判，事实不足或证据冲突才交人。`task-check` 的决定输入记录的是你的裁定/证据与依据，不是等人的签字。
 
 ## 不做
 
@@ -204,6 +203,7 @@ disable-model-invocation: false
 - **旧会话兼容**：旧 `activation`/身份文件只作历史事实，显式 `--task` 不受影响；`enable` 是 `status` 的 doctor 兼容名，不需要调用。
 - **别人改了提醒配置不会让你的 Check 失效**：`debug_repeat_threshold`/`spec_verify_days` 只影响提醒与到期提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。提醒不可用时按 facts 报告，不要为此回 Plan。
 - 代次只作诊断投影，不需要填写（2026-12-05 起入口不再读取 `inputs.generation`）。
+- **收工可以混合处置**：需要保留一部分 WIP、提交另一部分时，按 `wf help stop` 的 `decision[]` 形状写——第一条 `choice=commit` 的 `subject` 是提交子集，后续 `choice=keep` 条目是保留子集，`choice=commit` 条目仍是提交授权；两组不得重叠或遗漏本次待处置路径。`stop --draft` 会同时给出这两类骨架，按实际去向删改即可。
 
 ## 纪律
 

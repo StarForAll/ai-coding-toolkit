@@ -612,7 +612,7 @@ class RepairScopeTest(unittest.TestCase):
                                       "decided_at": "2026-11-11T02:00:00Z"}]
         self.assertEqual(review.latest_decision(task, 1)["verdict"], "pass")
 
-    # 36 + 51：失效判定唯一落点是 binding 的 CLI 校验
+    # 36 + 51：失效判定唯一落点是 binding 的**轮次**校验（2026-12-11：CLI 变化不再是理由）
     def test_36_invalidation_only_in_binding(self):
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/review.py").read_text(encoding="utf-8")
         self.assertNotIn('result_now["verdict"] = "invalidated"', source)
@@ -621,10 +621,20 @@ class RepairScopeTest(unittest.TestCase):
         with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
             binding = gates.review_binding(self.ctx, task)
         self.assertFalse(binding["binding"])
-        self.assertEqual(binding["blockers"], ["implementation_cli_changed"])
+        self.assertEqual(binding["blockers"], ["stale_round"])
         self.assertEqual(task["reviews"]["result"]["verdict"], "pass")
 
-    # 37：D4 预检契约（不调 final_gate、evaluate 只传 rule_version、按 id 过滤 changes-persisted）
+    # 36b：实施 CLI 变化本身不再使旧结论失效
+    def test_36b_cli_change_alone_does_not_invalidate(self):
+        task = make_task(self.root, complexity="complex", verdict="pass",
+                         launches=[launch(1, "codex")], round_no=1)
+        task["reviews"]["last_round"] = 1
+        with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
+            binding = gates.review_binding(self.ctx, task)
+        self.assertTrue(binding["binding"], binding)
+        self.assertEqual(binding["blockers"], [])
+
+    # 37：D4 预检契约（不调 final_gate、evaluate 只传 rule_version、任何 missing 都阻断）
     def test_37_d4_contract(self):
         task = make_task(self.root)
         task["action"] = {"id": "a1", "state": "applying"}
@@ -637,8 +647,7 @@ class RepairScopeTest(unittest.TestCase):
         def fake_evaluate(ctx, tsk, due, *, rule_version=None):
             calls["due"] = due
             calls["rule_version"] = rule_version
-            return [{"id": "task.changes-persisted", "status": "missing", "code": "WF_WIP_UNRESOLVED"},
-                    {"id": "task.sampled", "status": "completed", "code": None}]
+            return [{"id": "task.spec-loaded", "status": "completed", "code": None}]
 
         with mock.patch.object(gates, "final_gate_nonstep", side_effect=fake_nonstep), \
                 mock.patch.object(gates, "evaluate", side_effect=fake_evaluate), \
@@ -847,7 +856,8 @@ class SkillDocTest(unittest.TestCase):
         self.assertIn("同轮重判可转 pass", loop)
         self.assertIn("你的否定只清 C2", loop)
         self.assertIn("stale_extra", loop)
-        self.assertIn("先 `review-launch`", loop)
+        self.assertIn("不决定发起资格", loop)
+        self.assertIn("只核**结论属于最新已发起轮**", loop)
 
     def test_53_timing_table(self):
         action = self.text("wf-review-action")

@@ -143,17 +143,27 @@ class TrellisDetectTest(unittest.TestCase):
         item = next(item for item in state["artifacts"] if item["path"] == ".dsh/DSH.md")
         self.assertEqual(item["cleanup"], "review")
 
-    def test_settings_local_hook_is_only_visible_in_deep_scan(self):
+    def test_settings_local_hook_is_visible_in_light_scan(self):
+        """2026-12-11：删掉 `.trellis/` 但宿主 hook 仍在加载时，轻量面也必须阻断。"""
         (self.root / ".claude").mkdir()
         (self.root / ".claude" / "settings.local.json").write_text(json.dumps({
             "hooks": {"SessionStart": [{"hooks": [
                 {"command": "python3 .claude/hooks/inject-spec-context.py"}]}]}
         }), encoding="utf-8")
         fast = trellis.detect(self.root)
-        self.assertFalse(fast["present"])
+        self.assertTrue(fast["present"])
+        self.assertEqual(fast["artifacts"][0]["path"], ".claude/settings.local.json")
         deep = trellis.status_facts(self.root, deep=True)
         self.assertTrue(deep["trellis"]["present"])
         self.assertEqual(deep["trellis"]["artifacts"][0]["path"], ".claude/settings.local.json")
+
+    def test_known_hook_file_with_trellis_reference_blocks_light_scan(self):
+        (self.root / ".codex" / "hooks").mkdir(parents=True)
+        (self.root / ".codex" / "hooks" / "inject-spec-context.py").write_text(
+            "print('.trellis/config.yaml')\n", encoding="utf-8")
+        state = trellis.detect(self.root)
+        self.assertTrue(state["present"])
+        self.assertEqual(state["artifacts"][0]["path"], ".codex/hooks/inject-spec-context.py")
 
     def test_history_mention_is_not_a_managed_block(self):
         (self.root / "AGENTS.md").write_text(

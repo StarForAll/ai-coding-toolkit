@@ -1,14 +1,12 @@
-"""D1：`changes-persisted` 缺项要说清楚"这一步由归档动作完成"。
+"""`changes-persisted` 已从 required 步骤移出（2026-12-11），只保留为归档提交后的后置核验。
 
 历史缺陷：只要存在待提交路径就返回 `WF_WIP_UNRESOLVED`——即使本任务已经拿到覆盖这些
-路径的提交授权。于是归档前看门禁的 AI 被推向"先手工提交再归档"，而归档自己就会提交
-同一批路径（`archive` 内的业务提交），等于多一条重复路径、还制造"归档探路"。
-
-现在分三种事实：
+路径的提交授权。现在分三种事实：
 - 有待提交路径、**没有**提交授权 → `WF_COMMIT_NOT_AUTHORIZED`（先拿授权）；
 - 有授权但**没覆盖全** → `WF_WIP_UNRESOLVED`（列出未覆盖路径）；
-- 有授权且**全覆盖** → `WF_ACTION_INCOMPLETE` + `fulfilled_by: "archive_commit"` +
-  `resumable: true`（直接归档，不要先手工提交）。
+- 有授权且**全覆盖** → `WF_ACTION_INCOMPLETE`（提交发生在 archive 内；不再有
+  `fulfilled_by`/`resumable` 这层解释）。
+归档提交之后仍有待交付路径时，`cmd_archive` 把它映射为 `WF_PERSISTENCE_FAILED`。
 """
 
 import sys
@@ -46,14 +44,27 @@ class ChangesPersistedFactTest(unittest.TestCase):
         self.assertEqual(code, "WF_WIP_UNRESOLVED")
         self.assertEqual(facts["uncovered_paths"], ["docs/b.md"])
 
-    def test_full_coverage_points_at_the_archive_commit(self):
+    def test_full_coverage_is_committed_by_archive(self):
         satisfied, code, facts = self.facts(["pkg/a.py", "docs/b.md"],
                                             ["pkg/**", "docs/b.md"])
-        self.assertFalse(satisfied)              # 步骤本身仍未完成……
+        self.assertFalse(satisfied)              # 提交前仍未完成……
         self.assertEqual(code, "WF_ACTION_INCOMPLETE")
-        self.assertEqual(facts["fulfilled_by"], "archive_commit")   # ……但由归档提交完成
-        self.assertTrue(facts["resumable"])
-        self.assertTrue(any("wf archive" in item for item in facts["exits"]))
+        self.assertEqual(sorted(facts["pending_paths"]), ["docs/b.md", "pkg/a.py"])
+        self.assertNotIn("fulfilled_by", facts)
+        self.assertNotIn("resumable", facts)
+
+    def test_step_is_not_in_required_projection(self):
+        from wflib import gates
+
+        ids = [item[0] for item in gates.TASK_STEP_SPECS]
+        self.assertNotIn("task.changes-persisted", ids)
+        self.assertNotIn("task.changes-persisted", gates.RULE_CLASS_STEPS)
+
+    def test_archive_maps_unpersisted_paths_to_failure(self):
+        source = Path(tasks_mod.__file__).read_text(encoding="utf-8")
+        self.assertIn('"WF_PERSISTENCE_FAILED"', source)
+        self.assertIn("changes_persisted_fact(ctx, task)", source)
+        self.assertNotIn('gates.verify_step(\n                ctx, task, "task.changes-persisted")', source)
 
     def test_coverage_matching_is_shared_and_exact(self):
         self.assertEqual(tasks_mod.uncovered_commit_paths(["pkg/a.py"], ["pkg/**"]), [])

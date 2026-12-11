@@ -22,13 +22,6 @@
       "in_skeleton": true,
       "type": "positive_int"
     },
-    "project_id": {
-      "consumer": "本机解释器确认匹配；缺失只阻断依赖身份的判断",
-      "default": null,
-      "generated": "初始化/接入时随机生成，不在骨架给值",
-      "in_skeleton": false,
-      "type": "uuid4_hex"
-    },
     "python_executable": {
       "consumer": "机制稿 §8.2 执行器解析；设置但失效不得向下回退",
       "default": null,

@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""缺准备授权不得先落准备记录（会话写权退役后重写）。
+"""准备记录按定义隔离，且不再需要授权（2026-12-11）。
 
-场景一（缺授权）：B 运行 `definition prepare`（无 --authorization）→ 结构化拒绝
-       （WF_SEMANTIC_DECISION），且不创建 `.wf/preparations/b-def.json`。
-场景二（他人已有准备记录）：A 按人授权准备 a-def；B 无授权准备 b-def 仍被拒，
-       A 的准备记录字节不变（准备记录是会话侧事实，不被无授权请求改写）。
-场景三（`--end` 且无准备记录）：拒绝为 WF_ACTION_INCOMPLETE，不创建记录。
-red：注入「先跳过授权核验」→ 场景一落下 b-def 记录 → 目标断言变红。
+场景一：B 无 `--authorization` 准备 b-def → WF_OK 并落记录。
+场景二：A 准备 a-def；B 准备 b-def 不改写 A 的记录。
+场景三：`--end` 且无准备记录 → WF_ACTION_INCOMPLETE，不创建记录。
+red：注入「无记录时要求授权」→ 场景一变红。
 """
-
 import json
 import os
 import sys
@@ -19,16 +16,21 @@ import _harness as H
 A = "sess-PA"
 B = "sess-PB"
 MARKER = "<!-- wf-definition:v1 -->"
-OLD = '''        if not args.flag("--end"):
-            authorization = _resolve_preparation_authorization(
-                authorization_entries, previous, workflow_id, definition_rel)'''
-NEW = '''        if not args.flag("--end"):
-            authorization = {"source": "decision", "scope_paths": [definition_rel]}  # 注入：跳过人的授权'''
+OLD = '''        if args.flag("--end"):
+            _require_preparation_record(previous, workflow_id)
+            return _end_preparation(ctx, workflow_id, previous)
+'''
+NEW = '''        if not args.flag("--end") and not previous:
+            raise DefinitionError("WF_SEMANTIC_DECISION", {"reason": "injected: authorization required"})
+        if args.flag("--end"):
+            _require_preparation_record(previous, workflow_id)
+            return _end_preparation(ctx, workflow_id, previous)
+'''
 
 
 def _definition(workflow_id):
     doc = {"format_version": 1, "workflow_id": workflow_id, "content_version": 1,
-           "purpose": "准备授权零写入场景", "applicability": "已有基线", "inputs": {},
+           "purpose": "准备记录隔离场景", "applicability": "已有基线", "inputs": {},
            "steps": [{"id": "confirm", "type": "human", "title": "确认", "required": True,
                       "skip": None, "inputs": [], "outputs": [], "question": "确认？",
                       "choices": ["yes", "no"], "human_points": []}],
@@ -50,44 +52,44 @@ def _prep_path(project, workflow_id):
 def check():
     root, _lib, _payload = H.stage()
     project = H.deploy(root)
+    H.ensure_project_config(project)
     _write_definition(project, "a-def")
     _write_definition(project, "b-def")
     inputs = {"generation": H.generation(project)}
 
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/runs.py"), OLD, NEW)
+    problems = []
 
-    # ── 场景一：B 无授权 → WF_SEMANTIC_DECISION，且不落准备记录 ──
+    # 场景一：B 无授权 → WF_OK 且落记录
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "b-def", "--json"],
                         sid=B, inputs=inputs)
-    problems = []
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
-        problems.append(f"缺授权未给 WF_SEMANTIC_DECISION：rc={rc} code={(payload or {}).get('code')}")
-    if os.path.exists(_prep_path(project, "b-def")):
-        problems.append("缺授权请求落下了准备记录")
+    if rc != 0 or (payload or {}).get("code") != "WF_OK":
+        problems.append(f"无授权 prepare 被拒：rc={rc} code={(payload or {}).get('code')}")
+    if not os.path.exists(_prep_path(project, "b-def")):
+        problems.append("无授权 prepare 未落记录")
 
-    # ── 场景三：`--end` 且无准备记录 → 拒绝且不创建记录 ──
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "b-def", "--end", "--json"],
+    # 场景三：`--end` 且无记录 → WF_ACTION_INCOMPLETE
+    rc, payload = H.cli(project, ["definition", "prepare", "--id", "c-def", "--end", "--json"],
                         sid=B, inputs=inputs)
     if rc == 0 or (payload or {}).get("code") != "WF_ACTION_INCOMPLETE":
         problems.append(f"无记录 --end 未给 WF_ACTION_INCOMPLETE：rc={rc} code={(payload or {}).get('code')}")
-    if os.path.exists(_prep_path(project, "b-def")):
+    if os.path.exists(_prep_path(project, "c-def")):
         problems.append("无记录 --end 创建了准备记录")
 
-    # ── 场景二：A 按授权准备 a-def；B 的无授权请求不得改写 A 的记录 ──
-    auth = H.prepare_authorization(project, root, "a-def", sid=A, inputs=inputs)
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "a-def",
-                                  "--authorization", auth, "--json"], sid=A, inputs=inputs)
+    # 场景二：A 准备 a-def；B 准备 b-def 不改写 A 的记录
+    rc, payload = H.cli(project, ["definition", "prepare", "--id", "a-def", "--json"],
+                        sid=A, inputs=inputs)
     if rc != 0:
-        raise H.Precondition(f"A 准备 a-def 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
+        problems.append(f"A 准备 a-def 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
     a_path = _prep_path(project, "a-def")
-    before = open(a_path, "rb").read()
+    before = open(a_path, "rb").read() if os.path.exists(a_path) else None
     rc, payload = H.cli(project, ["definition", "prepare", "--id", "b-def", "--json"],
                         sid=B, inputs=inputs)
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
-        problems.append(f"他人已有准备记录时仍放行无授权准备：rc={rc} code={(payload or {}).get('code')}")
-    if open(a_path, "rb").read() != before:
-        problems.append("无授权请求改动了他人准备记录")
+    if rc != 0:
+        problems.append(f"B 准备 b-def 失败：{(payload or {}).get('code')}")
+    if before is not None and open(a_path, "rb").read() != before:
+        problems.append("B 的准备请求改动了 A 的准备记录")
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

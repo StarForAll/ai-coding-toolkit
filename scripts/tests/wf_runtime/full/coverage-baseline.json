@@ -197,6 +197,11 @@
       ],
       "metadata": false
     },
+    "governance-actual-check": {
+      "candidate_clean": "<missing>",
+      "groups": [],
+      "metadata": false
+    },
     "help-covers-write-commands": {
       "candidate_clean": "<missing>",
       "groups": [],
@@ -365,6 +370,13 @@
         "review"
       ],
       "metadata": false
+    },
+    "review-input-independence": {
+      "candidate_clean": false,
+      "groups": [
+        "review"
+      ],
+      "metadata": true
     },
     "review-material-pending": {
       "candidate_clean": "<missing>",
@@ -597,13 +609,6 @@
       "candidate_clean": "<missing>",
       "groups": [],
       "metadata": false
-    },
-    "review-input-independence": {
-      "candidate_clean": false,
-      "groups": [
-        "review"
-      ],
-      "metadata": true
     }
   },
   "schema_version": 1,
