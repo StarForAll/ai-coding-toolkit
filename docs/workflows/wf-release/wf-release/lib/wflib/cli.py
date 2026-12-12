@@ -70,28 +70,11 @@ class CliError(Exception):
         )
 
 
-def writer_handover_projection(record):
-    """`WF_WRITER_BUSY` 与 `status` 共用的交接投影（唯一实现，2026-11-28 终审 F1/F3.1）。
-
-    只投影审计与发现所需字段：谁发起、接收会话 key、对象、失效代次。决定内容留在
-    `writer.handover.decision`（审计面），不扩大投影面。
-    """
-    handover = (record or {}).get("handover") or {}
-    if not handover:
-        return None
-    return {
-        "from": handover.get("from"),
-        "receiver_session_key": handover.get("receiver_session_key"),
-        "object": handover.get("object_or_preparation"),
-        "invalidated_generation": handover.get("invalidated_generation"),
-    }
-
-
 def writer_snapshot(root):
     """容错读 writer 记录：缺失返回空、损坏返回 `(空, True)`，供只读/enable 事实面使用。
 
     只读面不能因运行态文件缺失/损坏在写盘后才拒绝；损坏要如实报告（由 repair 处置），
-    但 enable 的启用核对不应因此写后失败。
+    但启用核对不应因此写后失败。
     """
     try:
         record = writer_mod.load(root, {}) or {}
@@ -100,15 +83,6 @@ def writer_snapshot(root):
     if not isinstance(record, dict):
         return {}, True
     return record, False
-
-
-def handover_next_text(record, key):
-    """旧 handover 记录只给历史事实出口（提示进 facts，不抢 next）；不再有 accept/cancel 协议。"""
-    handover = writer_handover_projection(record)
-    if not handover:
-        return handover, False, None
-    return handover, False, ("旧交接记录只作历史事实：接收方直接带 `--task <id>` 继续；"
-                             "需要清理时 `wf repair`")
 
 
 class Args:
@@ -158,11 +132,6 @@ class Context:
         self._session = None
         self._key = None
         self._manifest = None
-
-    # -- 兼容：旧自动身份已退役（S1b）--------------------------------------
-    def auto_session(self, establish=False):
-        """S1b：自动身份（anchors/host-map/attachments）与信封身份均已删除；只剩 stateless 对象键。"""
-        return None
 
     # -- inputs 载体 ------------------------------------------------------
     # 2026-12-10：请求信封的**身份**语义退役（会话写权/激活均已退役，对象由显式
@@ -222,11 +191,6 @@ class Context:
             parts = parts[1:]
         return parts[0] if parts else None
 
-    def _has_explicit_object(self):
-        task = (self.args.value("--task") or "").strip() or None
-        run = (self.args.value("--run") or "").strip() or None
-        return bool(task or run)
-
     def _stateless_object(self):
         """显式对象：`--task`/`--run` 直接决定对象；无对象的创建/编排入口用 project 键。"""
         task = (self.args.value("--task") or "").strip() or None
@@ -262,23 +226,6 @@ class Context:
             "stateless": {"kind": kind, "id": ident},
         }
 
-    def _review_session(self):
-        """审查侧（旧协议命令）的兜底会话：key 编码 `review:<task>`，只用于署名/路径定位。"""
-        task = (self.args.value("--task") or "").strip() or None
-        if not task:
-            return None
-        raw = f"wf-review-v1:task:{task}"
-        issued = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
-        return {
-            "provider": "wf",
-            "identity": {"issued_id": issued},
-            "instance_id": None,
-            "activation": {"enabled": True, "start_source": "review",
-                           "enabled_at": records.now_str()},
-            "source": "stateless",
-            "stateless": {"kind": "review", "id": task},
-        }
-
     def session(self, required=True):
         """S1 会话解析：显式对象/无对象创建入口一律 stateless。
 
@@ -288,10 +235,11 @@ class Context:
         # 显式对象（--task/--run/创建入口）优先：能由命令行给出对象时不需要任何身份通道。
         # 2026-12-10：旧信封身份分支退役——`review-context` 由 `--task` 派生对象、由 `--as`
         # 自报署名，不再有"信封署名"这条回退。
+        # 会话键只由**显式对象**派生（`--task`/`--run`，或对象产生之前的 project 键）；
+        # 审查侧不再有独立的兜底会话（R12 收尾）：那条分支要求 `--task`，而带 `--task`
+        # 的调用必然已由上面派生成功，属于不可达代码。
         if self._session is None:
             self._session = self._stateless_session()
-        if self._session is None:
-            self._session = self._review_session()
         if self._session is None and required:
             raise CliError(
                 "WF_IDENTITY_UNRESOLVED",
@@ -321,23 +269,6 @@ class Context:
         envelope = self.envelope(required=False) or {}
         value = envelope.get("inputs")
         return value if isinstance(value, dict) else {}
-
-    def activation(self):
-        session = self.session(required=False)
-        return (session or {}).get("activation")
-
-    def require_activation(self):
-        """**已退役**（2026-12-08）：会话启用是纪律约定，不是机制门禁。
-
-        原实现按 `activation.enabled` 拦非 stateless 命令；而自动身份模式已删除
-        （`auto_session()` 恒 None），这条路只能产出 `WF_NOT_ENABLED`——一道永远打不开、
-        也从不被真实需要打开的门。设计稿 §1.3 明确「无宿主拦截时启用仍属纪律约定，不建常驻检测」，
-        因此本方法只返回事实，不做判断；保留名字是为了让旧调用点与测试仍可引用。
-        """
-        session = self.session(required=False)
-        if isinstance(session, dict):
-            return session.get("activation") or {"enabled": True, "start_source": "stateless"}
-        return {"enabled": True, "start_source": "unspecified"}
 
     def debug_threshold(self):
         """阈值不可用时抛错：非法值不得静默用缺省继续判断（设计稿 §3、§0.1「不能静默放宽门禁」）。"""
@@ -404,8 +335,6 @@ class Context:
         except CliError as exc:
             return {"status": "unreadable", "detail": getattr(exc, "facts", None)}
         status = "ok"
-        if record.get("state") == "recovering" or record.get("handover"):
-            status = "legacy_handover"
         return {"status": status,
                 "receipts_count": len(record.get("maintenance_results") or [])}
 
@@ -421,8 +350,6 @@ class Context:
         status = "ok"
         if not record:
             status = "missing"
-        elif state == "recovering" or (record or {}).get("handover"):
-            status = "legacy_handover"
         elif state not in ("idle", "held", "recovering"):
             status = "unreadable"
         elif state == "held" and holder.get("generation") != record.get("generation"):
@@ -609,13 +536,6 @@ def cmd_status(ctx, args):
                             "paused": bool(_task.get("paused")),
                             "suspended": bool(_task.get("suspended"))})
         facts["active_tasks"] = sorted(_active, key=lambda item: str(item.get("id") or ""))
-    # 交接发现面（与 enable 共用 `handover_next_text`）：只把"有交接给我"与 accept 出口
-    # 放进 facts；next 仍按真实位置给，不因 handover 抢走（wf-start 读 status --short 的 facts）。
-    handover, handover_for_me, handover_hint = handover_next_text(record, ctx.key(required=False))
-    facts["handover_for_me"] = handover_for_me
-    if handover_hint:
-        # 提示只作事实，不参与 next 路由（设计稿 §4.4：handover 只进 facts）。
-        facts["legacy_handover_hint"] = handover_hint
     # 2026-12-04 盲审（r45 P6）：`wf-continue` 让 AI 在 status 里核 `vendor_dirty`，
     # 而 status 从来没这个键（只在 Check/归档出现）→ 补上只读投影。
     try:
@@ -639,10 +559,8 @@ def cmd_status(ctx, args):
         facts["vendor_dirty"] = sorted(_dirty)
     except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
         facts["vendor_dirty"] = None
-    if handover:
-        facts["handover"] = handover
     # 旧 writer state/generation/holder/checkpoint 已退役（2026-12-11）：status 不再投影它们，
-    # 只保留维护回执事实（writer_record）与 handover 历史提示。
+    # 只保留维护回执事实（writer_record）。R12（2026-12-12）：交接（handover）投影也已删除。
     facts["writer_record"] = _writer_record_facts(ctx)
     position = codes.position(scope="maintenance" if (record.get("holder") or {}).get("kind") == "maintenance" else None)
     key = ctx.key(required=False)
@@ -652,24 +570,6 @@ def cmd_status(ctx, args):
             object_ref = binding.get("object") or {}
             task_id = object_ref.get("id") if object_ref.get("kind") == "task" else None
             facts["binding"] = {"object": object_ref, "instance_id": binding.get("instance_id")}
-            # 2026-12-06 盲审 P1：同一 session key 的默认指针被另一个 agent/命令流改绑后，
-            # 本流看不到 `rebound_from`。从 history 投影"当前指针从哪个对象切来"，让省略
-            # `--task` 的命令在只读面就能发现自己会作用到新对象（事实，不阻断）。
-            try:
-                import glob as _glob
-
-                _hist = sorted(_glob.glob(os.path.join(
-                    ctx.root, ".wf/session-bindings/history", f"{key}-*.json")))
-                if _hist:
-                    _prev = records.load_json(_hist[-1]) or {}
-                    _prev_obj = _prev.get("object") or {}
-                    if (_prev_obj.get("id") and _prev_obj.get("id") != object_ref.get("id")):
-                        facts["binding_rebound_from"] = _prev_obj
-                        facts["binding_rebound_note"] = (
-                            "本会话的旧默认指针已换过；S1 起写命令不再省略 --task，绑定只作提示。"
-                            "要操作哪个对象就在命令里写 `--task <id>`")
-            except Exception:  # noqa: BLE001 — 只读投影失败不阻断状态页
-                pass
             # 2026-12-05 人裁（A）：`lease` 是纯展示投影，无门禁/路由/写入消费点；
             # 写权诊断化后它也不再改变任何动作，整块删除（含 lease_state 与四态枚举）。
             if task_id:
@@ -703,11 +603,7 @@ def cmd_status(ctx, args):
                                               "directory": _task_directory_fact(ctx, task_id),
                                               "plan_version": tasks_mod.normalized_plan_version(task),
                                               **_short_check(ctx, task)},
-                                     "handover_for_me": facts.get("handover_for_me"),
-                                     "legacy_handover_hint": facts.get("legacy_handover_hint"),
                                      "repair_scope": short_scope,
-                                     "binding_rebound_from": facts.get("binding_rebound_from"),
-                                     "binding_rebound_note": facts.get("binding_rebound_note"),
                                      # A6 裁定：缺登记摘要的遗留记录不计入 C3 阻断，单列在 status
                                      "legacy_unverifiable": review_mod.legacy_unverifiable(ctx, task)},
                               position=position,
@@ -830,7 +726,6 @@ def cmd_status(ctx, args):
 def _run_next_text(facts, task_facts, approved=None):
     """绑定实例时的下一步（唯一实现）：只描述**位置与可用入口**，不给业务判断。
 
-    - 交接事实只进 facts（`handover_for_me`），不抢 next；
     - 实例暂停 → 先恢复；实例已终态但记录组还在 `persist_pending` → 补授权续做提交；
     - 游标指向任务且该任务还在途 → 推进那个任务（四阶段的下一步仍由任务状态表给，
       `approved` 与任务绑定同一口径传入，避免已批准的任务被提示再批准）；
@@ -917,7 +812,6 @@ def _task_facts(ctx, task):
         "paused": task.get("paused"),
         "suspended": task.get("suspended"),
         # 旧版隔离字段只作 legacy 事实；它不再阻断归档，也不产生独立状态。
-        "legacy_isolated": task.get("isolated"),
         "terminal": task.get("terminal"),
         "title": task.get("title"),
         # 人工验收决定可用它绑定规划版本（等价链归一后的值，不是 plan.version 原文）。
@@ -1833,7 +1727,7 @@ def cmd_ready(ctx, args):
             continue
         run_records.append(record)
     _ready_record, _ = writer_snapshot(ctx.root)
-    _ready_handover = writer_handover_projection(_ready_record)
+    # R12（2026-12-12）：`_ready_record` 仍作只读维护事实保留；交接中间态（handover）已删除。
     for _path, task in tasks_mod.iter_tasks(ctx.root):
         if task.get("status") == "archived":
             continue
@@ -1867,13 +1761,6 @@ def cmd_ready(ctx, args):
         record = _ready_record
         # 2026-12-04 人裁：写权是诊断事实，不是就绪前置——他会话持有写权不再算阻断。
 
-        # 交接中间态不是"就绪"：目标被交接给某个接收方时，先列 handover_pending（细节见
-        # status/enable 的 writer.handover），不要让接收方按 ready 去 bind 撞零出口（终审 F1.6）。
-        _handover = writer_handover_projection(record) if isinstance(record, dict) else None
-        if (_handover and (record or {}).get("state") == "recovering"
-                and (_handover.get("object") or {}).get("kind") == "task"
-                and (_handover.get("object") or {}).get("id") == task.get("id")):
-            blockers.append("handover_pending")
         entries.append({
             "id": task.get("id"),
             "title": task.get("title"),
@@ -1920,10 +1807,6 @@ def cmd_ready(ctx, args):
             blockers_for_run.append(exc.code)
         if record.get("paused"):
             blockers_for_run.append("paused")
-        if (_ready_handover and _ready_record.get("state") == "recovering"
-                and (_ready_handover.get("object") or {}).get("kind") == "run"
-                and (_ready_handover.get("object") or {}).get("id") == run_id):
-            blockers_for_run.append("handover_pending")
         run_candidates.append({
             "id": run_id,
             "workflow_id": record.get("workflow_id"),
@@ -2399,7 +2282,8 @@ COMMAND_HELP = {
         "purpose": "建任务（ordinary/initialize/bootstrap）；返回新 id，后续写命令带 --task（绑定只是提示）",
         "args": {"--kind": "ordinary|initialize|bootstrap（必填）", "--title": "标题（必填）",
                  "--template": "任务模板目录（缺省 `.wf/templates/task`；自定义目录时显式传）",
-                 "--request-id": "可选：显式请求 id，只有它参与幂等——同一次创建超时/回显丢失后，**用同一个 --request-id 重跑**会返回同一任务（facts.resumed）。不传则每次都新建（不按标题判重，所以照原命令重跑会写出第二份任务；同名在途任务只回显 same_title_in_flight）"},
+                 "--request-id": "可选：显式请求 id。**创建中断后重跑同一条命令**（带或不带该参数）都按内容身份命中未结案意图、续做同一任务（facts.resumed）；"
+                                "两者只在「已经建成之后」分叉：带同一 --request-id 重跑幂等返回同一任务，不带的裸调用是人的新请求、会新建第二份（不按标题判重；同名在途任务只回显 same_title_in_flight）"},
         "example": "wf.py task-new --kind \"ordinary\" --title \"补边界用例\" --json",
     },
     "task-approve": {
@@ -2493,6 +2377,10 @@ COMMAND_HELP = {
                  "--finalize": "用 --prepare 保存的验证结果定稿；要求 --review-notes；锚点/内容变化即 WF_CHECK_STALE",
                  "--reuse": "已有成果复用声明文件 {paths, reason, by}：路径须在批准触碰面内且当前存在；"
                             "记录摘要后由 work-satisfied 核，Check 仍按验收/验证逐条核",
+                 "--post-pass-adoption": "审查通过后采纳建议的一次修订声明文件 {round, finding_ids, basis}："
+                                         "只覆盖该轮**已判定 pass** 且 severity=suggestion 的建议（blocking 走正常关闭路径）；"
+                                         "`passed_check_id` 由入口从该轮结论取、`check_id` 取本次新 Check；"
+                                         "同一轮只允许一条；记录后重跑 Check 即 C4 继续成立，不要求新轮（超出建议范围仍要新轮）",
                  "--out": "与 --review-notes-draft / --decision-draft 同用：把骨架写到该路径"
                           "（裸文件名按任务目录；带目录的相对路径按 cwd；`.wf/` 前缀按项目根；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（不核绑定：绑定不是写权限））；"
                           "默认不覆盖已有文件。不给则只打印。写的是输入骨架，不产生判定字段",
@@ -2512,9 +2400,8 @@ COMMAND_HELP = {
                                "`object_digest` 取规划批准的对象摘要（或给 `plan_version` = `status --json` 的 `facts.task.plan_version`）、"
                                "`content_digest` = `status --json` 的 `facts.delivery.content_digest`——该项声明了 `content_paths` 时改取 `facts.delivery.item_content_digests[该项id]`（分项摘要：其他路径的修复不影响本项结论，未声明项仍取全任务摘要）"
                                "（人看到的交付内容变了，旧结论不沿用；缺 `content_digest`：manual 项 `not_run`、直接验收 `pending`）。"
-                               "重复调试声明另有结构化形态（推荐）：决定条目带 `debug_declaration` 对象（{verification_id, counted, evidence_refs[], dedupe_refs[{check_id, verification_id}]}），与 subject 字符串 `debug-declaration:<vid>:count=…` 同判据校验。"
-                               "另承载重复调试声明：subject `debug-declaration:<verification_id>:count=<n>[:dedupe=<check_id>/<vid>,…][:evidence=<ref>,…]`。"
-                               "debug-ruling 裁定已退役，不再接受。",
+                               "重复调试声明（`debug_declaration`）与 debug-ruling 裁定均已退役："
+                               "失败次数由 Check 记录与 `--run-verification` 的运行自动计数，不再接受人工声明。",
                  "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）",
                  "--run-verification": "只跑一条已批准验证并记一次运行（不产生 Check 结论、不动 check/锚点；供 TDD 红证据/取证），"
                                        "与 --decision/--review-notes/--workspace-exclusion 互斥。运行带内容/会话/锚点事实；"
@@ -2545,8 +2432,7 @@ COMMAND_HELP = {
                        "acceptance-direct": {"choice": "passed|failed", "subject": "以整词含验收项 id",
                                              "object_digest": "规划批准的对象摘要",
                                              "plan_version": "status --json 的 facts.task.plan_version（归一后的值）",
-                                             "content_digest": "status --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"},
-                       "debug-declaration": "subject 形状见 --decision args"}},
+                                             "content_digest": "status --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"}}},
         # 示例路径按进程 CWD（项目根）解析，结论文件按本命令的指引放在任务目录内——
         # 裸 `notes.json` 照抄必然读不到（2026-11-27 独立审查）：示例写成任务目录内的路径形状，
         # 确切路径以 `--review-notes-draft` 回显为准。
@@ -2700,18 +2586,17 @@ COMMAND_HELP = {
                        "inputs": {"report": {"header": "最小报告用默认骨架：首行 `<!-- wf-review-agent:v1 status=in-progress|done -->`、"
                                              "次行 `<!-- wf-review-report:v1 -->`，随后一个 JSON 块（protocol=wf-review-min-v1）",
                                              "findings": "最小报告条目只需 id/severity/statement/evidence；旧协议报告的 axes/basis/location/assertion_ref 仍可读（blocking 的 assertion_ref 是旧要求）",
-                                             "verdict": "pass|fail|unavailable",
-                                             "materials.identity": "旧协议的轮次材料身份（最小报告不写；旧报告按它核材料）"}},
+                                             "verdict": "pass|fail|unavailable"}},
                        "example": "wf.py review-context --task \"<id>\" --round \"1\" --as \"pi\" --json"},
     "review-import": {"purpose": "导入本轮已完成的报告（按文件名发现，免路径）",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
                                "--round": "轮次（缺省取**最新轮**；导入较早/已判定的轮必须显式给——旧轮"
                                           "报告只作留档，判定只认最新轮。无报告时 facts.undecided_rounds 列出待处理轮次）",
-                               "--slot": "可选（指定某个 agent）",
-                               "--report": "可选（显式路径，兼容旧槽位制）",
+                               "--slot": "可选（指定某个 agent；R12 起槽位即身份，等同于 `--as`）",
+                               "--report": "可选（显式路径；须落在本轮暂存目录，通常省掉让入口按文件名发现）",
                                "--as": "可选（显式声明报告署名）",
                                "--restore": "只在恢复**已存在的记录**时用（缺登记摘要的遗留记录重导；"
-                                            "保留原登记的报告摘要与材料身份，不按当前材料冒充）"},
+                                            "保留原登记的报告摘要与锚点身份，不按当前内容冒充）"},
                       "example": "wf.py review-import --task \"<id>\" --json"},
     "project": {"purpose": "可重建投影（K8）：open-items / attribution / audit / skeleton；--check 断言等值",
                 "args": {"--kind": "投影类型（必填）", "--task": "任务 id（必填；不再从绑定补默认）", "--check": "断言重建等值"},
@@ -2783,7 +2668,7 @@ COMMAND_HELP = {
     "review-decide": {"purpose": "判定本轮审查（审查者取报告文件名，实施 CLI 取 launch 时人声明的值）。"
                                  "一份报告即可判定：人数、是否换了另一个 agent/CLI、审查署名是否与实施 CLI 相同"
                                  "都只作 `facts.advisory`（靠人自觉），机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核）；"
-                                 "最小报告不绑材料身份，旧报告的 `materials.identity` 仍按当前材料核",
+                                 "材料身份已退役（旧报告的 `materials.identity` 按忽略处理，锚点是唯一新鲜度门禁）",
 
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--round": "轮次：缺省取**最新轮**（它必须未判定）；已判定/被取代的旧轮不能判定，"
                                                               "查看用 review-status --round，补复核/登记须显式给 --round",
@@ -2894,6 +2779,7 @@ COMMAND_HELP = {
     "run": {"purpose": "实例生命周期：create / advance / pause / resume / locate / finish / terminate",
             "args": {"create": "子命令：建实例并首次绑定",
                      "advance|pause|resume|finish": "子命令（pause 必填理由）",
+                     "--keep-task-paused": "resume：只解除实例暂停，保留当前任务的暂停态（默认连同一并恢复由 `run pause` 暂停的任务）",
                      "locate": "子命令：只读回读",
                      "terminate": "子命令：批量处置",
                      "--run": "实例 id（子命令用）", "--creation": "create：创建输入 JSON",
@@ -3008,10 +2894,11 @@ COMMAND_HELP = {
     "task-retrospect": {"purpose": "复盘结论留痕（覆盖触发事实集合）",
                         "args": {"--task": "任务 id（必填；不再从绑定补默认）",
                                  "--evidence": "必填：复盘证据文件（conclusion 记入复盘；refs 必须覆盖门禁回显的全部 uncovered_triggers——"
-                                                "每条 {kind, ref}，ref 原样使用触发事实的 ref 值（如 review_fail/round-1），"
+                                                "每条 {kind, ref}，ref 原样使用触发事实的 ref 值（当前唯一触发是 rework/<返工任务 id>），"
                                                 "缺 refs 或未覆盖时归档前门禁持续报 WF_SEMANTIC_DECISION uncovered_triggers）"},
-                        "inputs": {"--evidence": {"conclusion": "复盘结论（必填，字符串）",
-                                                  "refs": "触发事实覆盖清单（门禁要求必填）：[{kind: 'review_fail', ref: 'round-1'}]——"
+                        "inputs": {"--evidence": {"conclusion": "复盘结论（必填，字符串）。这是**判断留痕**，不是长文要求："
+                                                              "机械修复类返工写一句「不需要复盘 + 理由」即可；判断该复盘时才记录真实轨迹与规则缺口",
+                                                  "refs": "触发事实覆盖清单（门禁要求必填）：[{kind: 'rework', ref: '<返工任务 id>'}]——"
                                                           "取 status --short / gate 回显的 uncovered_triggers 逐条转写"}},
                         "example": "wf.py task-retrospect --task \"2026-xxxx\" --evidence \"r.json\" --json"},
     "review-accept-unknown": {"purpose": "不可核实证据（unverifiable）的人裁放行/撤销（批次全有或全无；码级留痕）",
@@ -3401,11 +3288,8 @@ def cmd_lint(ctx, args):
         raise CliError("WF_PATH_INVALID", {"reason": f"report unreadable: {exc}", "path": path})
     task = None
     task_id = args.value("--task")
-    if (not task_id and re.search(r'"materials"\s*:', text_value)
-            and re.search(r'"identity"\s*:\s*"sha256:[0-9a-f]{64}"', text_value)):
-        raise CliError("WF_USAGE_INVALID",
-                       {"reason": "lint report sees materials.identity but no --task to resolve the round",
-                        "exits": ["补 --task <任务 id> 后重跑 lint report"]})
+    # 材料身份已退役（2026-12-12，R4）：旧报告的 `materials.identity` 按忽略处理，不再要求
+    # 用 --task 解析轮次；--task 仍用于 read-scope/排除面核对。
     if task_id:
         task = tasks_mod.load_task(ctx.root, task_id)
         if task is None:
@@ -3512,6 +3396,10 @@ def cmd_review_status(ctx, args):
         if isinstance(entry, dict) and int(entry.get("round") or 0) == facts["round"]:
             latest_launch_cli = review_mod.review_cli(entry.get("implementation_cli"))
     facts["implementation_cli_of_round"] = latest_launch_cli
+    # R9（2026-12-12）：审查通过后采纳建议的一次修订记录（供 AI/人核对"这轮改过什么"）。
+    facts["post_pass_adoptions"] = [
+        entry for entry in (task.get("reviews") or {}).get("post_pass_adoptions") or []
+        if isinstance(entry, dict) and int(entry.get("round") or 0) == int(facts["round"])]
     # B1：status 只报材料与资格，不承诺判定资格（结论只能由 review-decide 产生）
     coverage = facts.get("coverage") or {}
     uncovered = list(coverage.get("uncovered") or [])
@@ -3523,20 +3411,9 @@ def cmd_review_status(ctx, args):
     _latest_round = max(_launch_rounds) if _launch_rounds else None
     _round_imported = [item for item in (task.get("reviews") or {}).get("imported") or []
                        if isinstance(item, dict) and int(item.get("round") or 0) == facts["round"]]
-    _materials_identity = review_mod.round_materials_identity(ctx, task, facts["round"])
-    # 基线口径与 decide/check_next_hint 同一实现（review.round_materials_basis）
-    _basis = review_mod.round_materials_basis(_round_imported, _materials_identity)
-    material_stale = [str(item.get("slot")) for item in _basis["live_mismatch"]]
-    restored_only = [str(item.get("slot")) for item in _basis["restored"]]
-    mixed = _basis["mixed"]
+    # 材料身份已退役（2026-12-12，R4）：状态页不再有"材料漂移/身份强弱"分支——材料是纯派生
+    # 数据，新鲜度只由锚点判；`review-context` 按当前 Check 确定性重建。
     pending_import = list(facts.get("ready_to_import") or [])
-    import_note = (("；另有报告已写完待导入（%s）：导入不改变上述基线问题，按上面处置"
-                    % ", ".join(pending_import)) if pending_import else "")
-    materials_state = (facts.get("materials") or {}).get("state")
-    materials_present = list((facts.get("materials") or {}).get("present") or [])
-    waiting = sorted(set(facts["missing"]) | set(facts["writing"]) | set(facts["staged_unknown"]))
-    # decide 的 drift 豁免判据（唯一实现）：全部 restored 或无身份才是历史轮。
-    history_round = review_mod.round_is_history(_round_imported)
     if gate["terminal"]:
         # 终态对象：无论此前有没有判定，都不能再发起或重判（2026-11-25 第四轮复审 F2）。
         # 本轮事实上面的 facts 照常报告；这里只固定出口。
@@ -3573,76 +3450,12 @@ def cmd_review_status(ctx, args):
         elif _verdict_now == "fail":
             next_ = ("本轮已 fail：先核实是否误报/漏处置；误报可在本轮用 --plan + --main-review "
                      "同轮重判，已实质修复则重跑 Check 后发新轮")
-            if materials_state == "drift" or _materials_identity is None:
-                next_ += ("；同轮重判前必须先把原字节放回材料目录（drift）或恢复材料（缺失），"
-                          "否则只能开新一轮")
         else:
             next_ = "本轮已产生判定；如需改结论请开新一轮（review-launch），不覆盖已判轮次" + _base
     elif _latest_round is not None and int(facts["round"]) != int(_latest_round):
         # 旧轮未判定：结论只属于最新一轮，判旧轮会被拒（2026-12-08 评审点 2）。
         next_ = (f"第 {facts['round']} 轮尚未判定，但结论只属于最新一轮（第 {int(_latest_round)} 轮）："
                  "请用最新轮的记录 review-decide；要保留这一轮，先 review-launch 开新一轮")
-    elif materials_state == "drift" and (pending_import or not history_round):
-        # 材料在物化后被改动：live 报告必被 decide 拒；有报告待导入时 import 也会拒。
-        next_ = ("本轮材料在物化后被改动（drift）：有备份就把原字节放回材料目录并重跑"
-                 "review-context；没有备份则删 materials/ 下内容与 manifest 后重跑 review-context "
-                 "重建（同 Check 身份会逐字节复现，原报告继续有效），再 review-decide；"
-                 + ("待导入报告（%s）也要等材料重建后再 review-import；" % ", ".join(pending_import)
-                    if pending_import else "")
-                 + "只有锚点或交付面/规格已变才需重写报告/开新一轮；"
-                 "直接 review-decide 会被拒")
-    elif materials_state == "drift" and history_round:
-        # 全部 restored/无身份：drift 不阻断 decide；仍可放回原字节恢复可核身份。
-        if waiting:
-            next_ = ("本轮材料在物化后被改动（drift），报告都是还原记录/无现场身份的历史证据，"
-                     "但还有槽位未到（%s）：等齐后再 review-decide" % ", ".join(waiting))
-        else:
-            next_ = ("本轮材料在物化后被改动（drift），但报告都是还原记录/无现场身份的历史证据："
-                     "可直接 review-decide")
-        next_ += "；要恢复可核身份就把原字节放回材料目录并重跑 review-context"
-    elif materials_state == "unmaterialized" and materials_present:
-        next_ = ("本轮材料包不完整（缺必需文件）：删除 materials/ 下全部内容后重跑 review-context "
-                 "按当前 Check 重建（同 Check 身份会复现）；不要按旧包采纳")
-        if pending_import:
-            next_ += "，重建后先 review-import（%s）" % ", ".join(pending_import)
-        if waiting:
-            next_ += "，等槽位到齐（%s）" % ", ".join(waiting)
-        next_ += "，再 review-decide" + import_note
-    elif _materials_identity is None and (material_stale or restored_only):
-        # 当前轮没有材料身份，但报告绑着身份（含 restore）：材料目录被清/丢失或只剩旧包。
-        if materials_state in ("legacy", "legacy_adopted"):
-            next_ = ("当前无材料身份（目录仍在、缺 manifest 或按现场字节采纳）：重跑 review-context "
-                     "采纳现场字节（现场字节未改过时身份会复现，原报告继续有效；采纳沿用导入记录的"
-                     "被审 check_id；字节改过才需重写/新轮）")
-            if pending_import:
-                next_ += "，先 review-import（%s）" % ", ".join(pending_import)
-            if waiting:
-                next_ += "，等槽位到齐（%s）" % ", ".join(waiting)
-            next_ += ("，再 review-decide" if (pending_import or waiting) else "后直接 review-decide")
-            next_ += "；有备份也可放回原字节" + import_note
-        elif material_stale:
-            next_ = ("本轮材料目录已不在（当前无材料身份，报告仍绑定原身份）：有备份就把原字节"
-                     "放回材料目录；没有备份则重跑 review-context 重建（同 Check 身份会逐字节复现，"
-                     "原报告继续有效），再 review-decide；只有锚点或交付面/规格已变"
-                     "才需按新材料重写报告/开新一轮" + import_note)
-        else:
-            next_ = ("本轮材料目录已不在（当前无材料身份，报告含按记录还原的历史证据）："
-                     "重跑 review-context 按当前 Check 重建材料（同 Check 身份会复现）")
-            if pending_import:
-                next_ += "，先 review-import（%s）" % ", ".join(pending_import)
-            if waiting:
-                next_ += "，等槽位到齐（%s）" % ", ".join(waiting)
-            next_ += ("，再 review-decide（还原记录仍有效）" if (pending_import or waiting)
-                      else "后直接 review-decide（还原记录仍有效）")
-            next_ += "；有原字节也可放回材料目录" + import_note
-    elif mixed:
-        next_ = (f"本轮既有还原记录（{', '.join(restored_only)}）也有对不上当前材料的正常条目"
-                 f"（{', '.join(material_stale)}）：把后者也按 `--restore` 重导，"
-                 "或按新材料重写并开新一轮；直接判定会撞混合基线" + import_note)
-    elif material_stale:
-        next_ = (f"材料身份已变（{', '.join(material_stale)}）：同轮不能重导——"
-                 "有备份就把原字节放回材料目录并重跑 review-context；"
-                 "没有备份则按新材料重写报告并开新一轮" + import_note)
     elif pending_import:
         next_ = (f"报告已写完待导入（{', '.join(pending_import)}）："
                  "先 review-import；其余槽位可继续写，不必等齐再导入")
@@ -3665,18 +3478,6 @@ def cmd_review_status(ctx, args):
             # 已发起但旧 launch 没有声明槽位：不能再说"尚未发起"，也不能让 AI 重复 launch。
             next_ = ("本轮已发起但未声明槽位（旧 launch 兼容）：先 review-context 取材料，"
                      "再由 reviewer 写报告后 review-import；不要重复 review-launch")
-        elif restored_only and waiting:
-            next_ = (f"本轮报告按记录还原（{', '.join(restored_only)}），还有槽位未到"
-                     f"（{', '.join(waiting)}）：可直接 review-decide（按已导入报告判定），"
-                     "也可等齐再判；判定后再补须开新一轮。还原项不必重导")
-        elif restored_only:
-            # 还原记录的身份来自记录本身：可直接判定，不必等也不必开新轮；但主会话复核仍是前置。
-            if facts.get("main_review_ready"):
-                next_ = (f"本轮报告按记录还原（{', '.join(restored_only)}），可直接 review-decide；"
-                         "要恢复可核身份再放回原字节并重跑 review-context")
-            else:
-                next_ = (f"本轮报告按记录还原（{', '.join(restored_only)}），材料齐；"
-                         "先生成并填写主会话复核（review-decide --main-review-draft <file>），再 review-decide")
         elif facts.get("arrived"):
             # 2026-12-08：判定按已导入报告进行，未到的槽位只作提示（不再要求等齐）。
             next_ = (f"还有槽位未到（已到 {facts['arrived']}/{facts['required']}）："
@@ -3799,15 +3600,6 @@ COMMANDS = {
 }
 
 
-# 只读豁免面（2026-12-01 终轮人裁 #5：activation 判定反转为 **fail-closed**）。
-# 此前三批白名单补齐（第三/四轮/终轮盲审）后枚举漂移仍被抓三次——按裁定一次收口：
-# 写命令**默认要求 activation**，只此清单显式豁免。豁免面小且稳定（只读查询 + 引导层入口 +
-# 材料暂存），新增命令默认进入需启用集合，不再依赖逐轮补登记。
-# 豁免语义：help/version/confirm-executor 为引导层入口（配置不可用时也须可达，便于诊断）；
-# status/ready/inspect/lint/gate/project/review-status/spec 为只读查询（spec 只读正文，
-# 不写运行态回执，不触碰工作区分类）；review-context 只写项目树外的
-# 审查材料暂存（材料身份由 review-launch/decide 核验，不触碰项目记录）。
-
 # ---- 命令用法注册表（2026-11-21 五轮审查 P0-2/P0-3）----
 # 唯一口径：flags 来自各 handler 实际消费（args.value/flag 静态提取），subs 来自 dispatch 分支。
 # dispatch() 据此拒绝未知参数与多余/未知位置参数（WF_USAGE_INVALID）——入口对"输入不成立"不再沉默。
@@ -3839,7 +3631,8 @@ COMMAND_FLAGS = {
                       "--export-ok", "--quote", "--source"},
     "review-status": {"--task", "--round"},
     "run": {"--run", "--creation", "--creation-draft", "--authorization", "--authorization-draft",
-            "--id", "--decision", "--reason", "--plan", "--preview", "--draft", "--out", "--force"},
+            "--id", "--decision", "--reason", "--plan", "--preview", "--draft", "--out", "--force",
+            "--keep-task-paused"},
     "spec": {"--file", "--files", "--files-from", "--matched", "--task"},
     "spec-update": {"--task", "--changes", "--changes-draft", "--out", "--force"},
     "status": {"--short", "--task", "--deep"},
@@ -3850,7 +3643,8 @@ COMMAND_FLAGS = {
     "task-attribute": {"--task", "--commit", "--decision"},
     "task-check": {"--task", "--decision", "--accept", "--conclusion", "--reason", "--source", "--seen-digest", "--seen-plan-version", "--review-notes", "--self-review", "--review-notes-draft",
                    "--decision-draft", "--workspace-exclusion", "--run-verification",
-                   "--prepare", "--finalize", "--reuse", "--out", "--force"},
+                   "--prepare", "--finalize", "--reuse", "--post-pass-adoption",
+                   "--out", "--force"},
     "task-curate": {"--task", "--spec", "--specs", "--purpose", "--none"},
     "task-knowledge": {"--task", "--decision", "--no-update", "--changes", "--changes-draft",
                        "--out", "--force"},
@@ -3877,7 +3671,7 @@ COMMAND_SUB_FLAGS = {
                    "--authorization-draft", "--id", "--out", "--force"},
         "advance": {"--run", "--decision"},
         "pause": {"--run", "--reason"},
-        "resume": {"--run", "--decision"},
+        "resume": {"--run", "--decision", "--keep-task-paused"},
         "locate": {"--run"},
         # finish 本身没有预览；登记 --preview 只为把"帮助里见过它"的误用
         # 变成明确出口（runs.finish 拒绝并指向 terminate 的只读预览）。
@@ -3902,7 +3696,8 @@ COMMAND_BOOL_FLAGS = {
     "review-decide": {"--register-only", "--strict-form", "--force"},
     "review-launch": {"--preview", "--export-ok"},
     "review-import": {"--restore"},
-    "run": {"--preview", "--draft", "--creation-draft", "--authorization-draft", "--force"},
+    "run": {"--preview", "--draft", "--creation-draft", "--authorization-draft", "--force",
+            "--keep-task-paused"},
     "status": {"--short", "--deep"},
     "stop": {"--preview", "--draft", "--force"},
     "archive": {"--draft", "--force", "--include-preexisting", "--include-check-logs", "--commit-delivery"},
@@ -4082,16 +3877,8 @@ def validate_usage(command, rest):
                           "多值旗标用逗号/分号/换行分隔（如 `--files a,b`），不要用空格分隔"]})
 
 
-def _can_default_task(command, argv):
-    """兼容断言：显式对象后不再注入默认对象（测试锁此行为；不是门禁）。
-
-    默认指针是跨聊天串对象的来源；现在对象由命令行给出，绑定只作非权威提示。
-    保留函数名供调用点/测试识别，不再注入默认值。
-    """
-    return False
-
-
-# reviewer 侧仍需 `--as` 署名与占位隔离；其余入口一律由显式对象或 project 键决定。
+def _argv_has_flag(argv, name):
+    return any(token == name or token.startswith(name + "=") for token in argv)
 
 
 EXPLICIT_TASK_COMMANDS = frozenset({
@@ -4100,10 +3887,6 @@ EXPLICIT_TASK_COMMANDS = frozenset({
     "task-reassess", "spec-update", "baseline-apply",
     "review-launch", "review-import", "review-decide", "review-context",
 })
-
-
-def _argv_has_flag(argv, name):
-    return any(token == name or token.startswith(name + "=") for token in argv)
 
 
 def require_explicit_task(command, argv):

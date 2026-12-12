@@ -14,8 +14,8 @@
 > 调用权与会话绑定见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；
 > **写命令一律带显式 `--task <id>`**（实例用 `--run`）；`task-new` 返回新 id。**多会话并行 = 各自带不同的 `--task`**：机制不读宿主会话 id，也没有会话锁（会话身份就是对象键）。
 > 同一文件、双方都在途不阻断：先归档方提交整文件，后归档方以 `committed_by_other_task` 过 `task.work-satisfied`；只有对方显式 `stop --keep` 登记未处置 WIP 才要求先表态。
-> 并行时验证命令**只跑自己的测试文件**（`python3 tests/test_x.py`）或给 `-k`/显式路径——共享 `tests/` 目录用 `discover` 会把对方的失败算到本任务头上。**若自己的测试会导入另一会话正在改的共享源码**，把该源码声明为验证输入（`input_refs`），或在该源码未改动的条件下重跑；否则这次绿可能不可复现。绑定/旧 `session-bindings` 只是非权威提示，
-> 不再补默认对象；**不需要先启用**（`status` 已含 Trellis 迁移/集成与平台事实；`enable` 只是同一 doctor 的兼容名）；`.trellis/` 或仍在加载 Trellis 的集成存在时业务写命令仍会被前置门禁阻断。连续独立短任务直接在同一会话依次选择，不要求编成实例。
+> 并行时验证范围是个**权衡**：先跑受影响范围（自己的测试文件、`-k`/显式路径）成本最低，也能避免把对方**当前**的失败算到本任务头上；需要全量回归时，先确认对方改动状态（或等其归档），并把自己测试会导入的共享源码声明为验证输入（`input_refs`）——**若共享源码正被另一会话改**，这次绿可能不可复现，先在该源码未改动的条件下重跑或如实声明。对象只由显式 `--task <id>`/`--run <id>` 给出（绑定文件读取已删除，旧 `session-bindings`
+> 目录只是运行态残留），不补默认对象；**不需要先启用**（`status` 已含 Trellis 迁移/集成与平台事实；`enable` 只是同一 doctor 的兼容名）；`.trellis/` 或仍在加载 Trellis 的集成存在时业务写命令仍会被前置门禁阻断。连续独立短任务直接在同一会话依次选择，不要求编成实例。
 > 压缩或恢复原会话不是新会话；写权只作诊断，不必手工释放。
 
 | 时刻 | 入口（由 `status` 或上一命令回显的 `next` 字段给位置） | 人工动作 / 确认物 | 常见阻断与出口 |
@@ -41,7 +41,7 @@
 | 收工（正常归档） | 草稿形状：`draft[]` 里 `finish` 条目 `{choice,subject,reason,source,object_digest:""}`、`commit` 条目 `subject` 是**路径数组**（`object_digest` 留空是口径，不是漏填）。Check 日志默认不入库（`record_ignored` 会列出；要全量保留加 `--include-check-logs`，或由人取消忽略）。直收工：`archive --commit-delivery --quote <原话> --source human:<来源> --seen-paths <人看过的路径>`（缺路径改走 draft）；或草稿：`archive --draft --out .wf/.runtime/drafts/<task-id>/finish.json` → `--from-draft <同一路径> --quote <原话> --source human:<来源>` | 人给 finish + commit 授权；直收工仍走 K6（删除/规则确认缺失即拒）；`--seen-paths` 绑定人看到的交付集合；内容已变的 `preexisting_in_scope` 默认进 commits（含本任务修复；文件粒度不可拆，人的原改动一并提交，授权里说明）；内容未变只作 `preexisting_suggested_entry`，要接手加 `--include-preexisting` 或加入 commits | `WF_COMMIT_NOT_AUTHORIZED`、`WF_DELETE_NOT_AUTHORIZED`、`WF_REPO_RULES_NOT_AUTHORIZED` |
 | 今天先停 | `task-pause`（保存暂停原因与待办） | 人决定休息；未提交改动不影响暂停 | `WF_BINDING_MISMATCH`（对象已结束） |
 | 收工处置改动（提交/移交/返还/保留） | `stop`：一次可给**多个路径组**——第一条 `choice=commit` 的 `subject` 是提交子集，后续 `choice=keep` 条目是保留子集，`choice=commit` 条目仍是提交授权；也可单选 commit/transfer/reverse/keep。形状与示例以 `wf help stop` 为准，`stop --draft` 会预填骨架 | 人给去向与分组决定；keep 需未验证风险与待处置项；两组不得重叠/遗漏；subject 是字面路径，动态路由名含 `[]` 也按字面接受 | `WF_WIP_UNRESOLVED`、`WF_COMMIT_NOT_AUTHORIZED`、`WF_SEMANTIC_DECISION`（分组重叠/遗漏或旧 WIP 未覆盖） |
-| 未完成收工就关闭 | 新会话 `status` / `status --short` | 人核对残留并受控恢复：直接 `status`→`task-resume` 接着做（会话写权已退役，没有可释放的记录）；记录损坏时才 `wf repair`（预览+预览指纹）→ 实例先 `run resume` → `task-resume` | `WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED` |
+| 未完成收工就关闭 | 新会话 `status` / `status --short` | 人核对残留并受控恢复：直接 `status`→`task-resume` 接着做（会话写权已退役，没有可释放的记录；保留 WIP 内容变化只回显 `wip_changed` 事实）；记录损坏时才 `wf repair`（预览+预览指纹）→ 实例先 `run resume`（`run pause` 暂停的任务默认一并恢复），单独暂停的任务才需 `task-resume` | `WF_WORKSPACE_UNRESOLVED`、`WF_HISTORY_UNRESOLVED` |
 | 换会话后要回到在途对象 | 直接带 `--task <id>` 继续（`wf ready` 列可接续候选；没有 `bind` 命令，对象由命令行给出） | 人选择接续对象 | `WF_TARGET_MISSING`（对象不存在） |
 | 对象结束 → 下一对象 | 直接 `task-new`；需要保留进度时用 `task-pause`；写命令带显式 `--task`/`--run` | 人选择下一对象；写权不是前置，无需先释放 | `WF_TARGET_MISSING`（对象不存在）、`WF_USAGE_INVALID`（缺 --task） |
 | 交接留痕（**可选**，不阻断并行写） | 在任务记录写进度；接收方直接带 `--task <id>` 继续 | 多会话可并行写同一项目；交接不是写权转移，不交换 key | `WF_TARGET_MISSING`（对象不存在） |

@@ -2193,7 +2193,7 @@ def tdd_red_candidate(task, plan=None):
         if vid not in current:
             continue
         digest = str(command.get("verification_digest") or "")
-        # 缺摘要（升级前旧记录）或与当前定义不符：不能证明它属于当前定义，不作为候选。
+        # 缺摘要或与当前定义不符：不能证明它属于当前定义，不作为候选（R12 起没有"旧记录"例外）。
         if not digest or digest != current[vid]:
             continue
         stamp = str(command.get("ended_at") or command.get("started_at") or command.get("at") or "")
@@ -2508,7 +2508,9 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                        "choice 取 `commit`（需提交授权）/`reverse`/`transfer`，不得 `keep`、"
                        "不得把争抢路径写进 subject（它一并完成暂停）；无自身交付要处置时用"
                        " `task-pause`")
-        resume_side = ("`run resume` → `task-resume` → 重跑 task-check"
+        # R7（2026-12-12）：`run resume` 默认一并恢复本次 `run pause` 暂停的任务——
+        # 出口只写"恢复后重跑 task-check"，不再要求多跑一次 `task-resume`。
+        resume_side = ("`run resume`（默认连同一并恢复当前任务）→ 重跑 task-check"
                        if is_instance else
                        "`task-resume` → 重跑 task-check")
         raise CheckError("WF_SCOPE_UNRESOLVED",
@@ -2889,8 +2891,9 @@ def check_step_contract(ctx, task, plan, decisions):
     """实例步骤契约的兑现核对（唯一实现）：必做动作、步骤内人判点、声明验证。
 
     只核**声明是否被兑现**，不判业务内容：动作"做没做完"由 AI 给出结论（`--decision` 的
-    `action_result` 域），人判点由人按声明选项给结论，验证声明要求落点（新契约取
-    `stored_in.verification_id`，旧契约取声明 id）出现在**已批准 plan** 并对齐 `consume_at`。
+    `action_result` 域），人判点由人按声明选项给结论，验证声明要求落点
+    （`stored_in.verification_id`）出现在**已批准 plan** 并对齐 `consume_at`。
+    2026-12-12（R12）：缺 `stored_in` 的声明不再按声明 id 消费——直接拒绝（fail-closed）。
     非实例任务（无 `execution.step`）直接通过——不给普通任务新增门禁。
     """
     from . import decisions as decisions_mod
@@ -2900,7 +2903,7 @@ def check_step_contract(ctx, task, plan, decisions):
     step = execution.get("step") or {}
     if not step:
         return {"problems": [], "exits": [], "action_results": [], "human_points": [],
-                "legacy_verifications": [], "applied": []}
+                "applied": []}
     object_ids = tasks_mod.human_object_ids(plan, execution)
     plan_by_id = {str(item.get("id")): item for item in plan.get("verifications") or []
                   if isinstance(item, dict) and item.get("id")}
@@ -3196,22 +3199,21 @@ def check_step_contract(ctx, task, plan, decisions):
 
     # 验证声明：落点必须命中已批准 plan，并把 `consume_at` 对齐到那一项。声明 id 是
     # **本地引用标识**（命令参数、debug 声明拼接用），plan 项 id 由 `stored_in.verification_id`
-    # 解析，两者可以不同；旧契约没有 stored_in 时按声明 id 消费（legacy，不回写历史）。
+    # 解析，两者可以不同。R12（2026-12-12）：缺 `stored_in` 的声明不再"按声明 id 消费"，
+    # 直接按"落点缺失"拒绝——旧形状没有消费者，容忍它等于让落点核对静默失效。
     missing_verifications = []
-    legacy_verifications = []
     for item in execution.get("verifications") or []:
         if not isinstance(item, dict):
             continue
         vid = str(item.get("id"))
         stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else None
         if stored is None:
-            # 旧契约没有落点：只按 id 消费，不拿新增的 consume_at 对齐去追溯阻断。
-            if vid not in plan_by_id:
-                missing_verifications.append({
-                    "id": item.get("id"), "reason": "declaration id is not in the approved plan",
-                    "approved_plan_verifications": sorted(approved_ids)})
-                continue
-            legacy_verifications.append(vid)
+            missing_verifications.append({
+                "id": item.get("id"),
+                "reason": "declaration is missing stored_in (落点)",
+                "approved_plan_verifications": sorted(approved_ids),
+                "exits": ["按定义契约补 `stored_in`（kind=task_plan/project_file/step_output）后重新批准",
+                          "不要用声明 id 代替落点"]})
             continue
         resolved = stored.get("verification_id")
         resolved_id = str(resolved) if isinstance(resolved, str) and resolved else vid
@@ -3324,7 +3326,6 @@ def check_step_contract(ctx, task, plan, decisions):
                             "已固定实例先 `run terminate` 再重建")
     return {"problems": problems, "exits": exits, "action_results": action_results,
             "human_points": [item.get("id") for item in points],
-            "legacy_verifications": legacy_verifications,
             "applied": applied, "step": step}
 
 

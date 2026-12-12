@@ -512,7 +512,6 @@ def dispose_flow(root, plan_path, apply_now, nonce, json_mode, preview_digest=No
 RECORD_SUFFIXES = (
     ".wf/session-bindings/",
     ".wf/workflow-runs/",
-    ".wf/preparations/",
 )
 
 
@@ -530,7 +529,7 @@ def _inside_root(root, relative):
            for prefix in RECORD_SUFFIXES):
         allowed = True
     if not allowed:
-        return None, "只接受任务/实例/绑定/旧准备记录（task.json、session-bindings/*.json、workflow-runs/*.json、preparations/*.json；preparations 为 legacy）"
+        return None, "只接受任务/实例/绑定记录（task.json、session-bindings/*.json、workflow-runs/*.json）"
     absolute = os.path.realpath(os.path.join(root, *norm.split("/")))
     root_real = os.path.realpath(root)
     if absolute != root_real and not absolute.startswith(root_real + os.sep):

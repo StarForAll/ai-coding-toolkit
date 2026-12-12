@@ -1439,6 +1439,43 @@ def create(ctx, args):
     with lock.acquire(ctx.root, holder_hint="run create"):
         _input_digest = records.plain_digest(creation.get("inputs") or {})
         expected_creation = creation_digest(creation)
+        # 中断续做先于判重（R1）：写记录与清意图之间中断时，重试必须按原意图续做，
+        # 不能被下面的"在途实例判重"先挡成 WF_TARGET_COLLISION。
+        # key 已按 creation_digest 隔离，不同创建输入不会命中同一侧车。
+        _pending_run = session_mod.load_pending_action(ctx.root, key) or {}
+        if _pending_run.get("kind") == "run.create":
+            if not _run_creation_matches(_pending_run, digest, _input_digest):
+                raise DefinitionError(
+                    "WF_RECORD_INVALID",
+                    {"reason": "pending run.create intent does not match the current creation input",
+                     "intent": _pending_run.get("inputs")},
+                    next_="按同一创建输入重入，或清掉损坏的意图后重试")
+            _intent_targets = {item.get("kind"): item.get("id")
+                               for item in _pending_run.get("targets") or []
+                               if isinstance(item, dict)}
+            _intent_run_id = str(_intent_targets.get("run") or "")
+            _intent_record = load_run(ctx.root, _intent_run_id) if _intent_run_id else None
+            if _intent_record is None:
+                # 记录未落盘：按原意图从快照与记录开始续做。
+                return _resume_run_create(ctx, key, _pending_run, text)
+            if _intent_record.get("terminal") is None:
+                # 记录已落盘、意图未清：上次停在"落盘后、清意图前"。只核后置，
+                # **不重写记录**（游标可能已被推进，重写会覆盖已发生的推进）。
+                _stale = [step for step in RUN_STEPS
+                          if not _run_step_done(ctx, _intent_targets, step)]
+                if _stale:
+                    raise DefinitionError(
+                        "WF_PERSISTENCE_FAILED",
+                        {"reason": "run.create step postcondition missing", "steps": _stale},
+                        next_="重入 run create 续做缺失后置（不按当前参数重建）")
+                session_mod.save_pending_action(ctx.root, key, None)
+                return _run_create_result(
+                    ctx, _intent_run_id,
+                    _intent_targets.get("definition") or workflow_id,
+                    _intent_targets.get("definition-digest") or digest, _pending_run)
+            # 目标实例已终态：陈旧意图不得继续阻塞新创建（清掉后按新创建处理）。
+            session_mod.save_pending_action(ctx.root, key, None)
+            _pending_run = {}
         # 同一创建输入已有在途实例：拒绝重复。判据是创建输入身份，不是会话绑定/所有权。
         for _other_run, _other_path in iter_runs(ctx.root):
             if not isinstance(_other_run, dict) or _other_run.get("terminal") is not None:
@@ -1453,21 +1490,7 @@ def create(ctx, args):
                      "exits": ["继续/收尾该实例（`run advance --run <id>`），或 `task-new` 建新对象",
                                "真正并行实例请换不同的创建输入/执行边界"]},
                     next_="同一创建输入已有在途实例；先收尾或换对象，不重复建实例")
-        # 同一创建输入的中断意图：按原意图续做；key 已按 creation_digest 隔离，
-        # 不同创建输入不会命中同一侧车。
-        _pending_run = session_mod.load_pending_action(ctx.root, key) or {}
-        if _pending_run.get("kind") == "run.create":
-            if _run_creation_matches(_pending_run, digest, _input_digest):
-                return _resume_run_create(ctx, key, _pending_run, text)
-            raise DefinitionError(
-                "WF_RECORD_INVALID",
-                {"reason": "pending run.create intent does not match the current creation input",
-                 "intent": _pending_run.get("inputs")},
-                next_="按同一创建输入重入，或清掉损坏的意图后重试")
-        _pending_targets = {item.get("kind"): item.get("id")
-                            for item in _pending_run.get("targets") or [] if isinstance(item, dict)}
-        run_id = (str(_pending_targets.get("run") or "")
-                  if _pending_run.get("kind") == "run.create" else "") or uuid.uuid4().hex
+        run_id = uuid.uuid4().hex
         record_rel = f"{RUNS_REL}/{run_id}.json"
         for candidate in (join(ctx.root, record_rel), join(ctx.root, f"{RUNS_REL}/{run_id}")):
             if os.path.exists(candidate):
@@ -1538,6 +1561,16 @@ def _advance_run_create(ctx, key, action, text, creation,
     # 收尾无守卫——他人持有写权记录时会被本会话覆盖（task-new 早用 `_skip_writer_write`
     # 规避，run create 漏了）。意图按定义属本会话，放侧车后该缺陷从结构上消失。
     session_mod.save_pending_action(ctx.root, key, None)
+    return _run_create_result(ctx, run_id, workflow_id, digest, action)
+
+
+def _run_create_result(ctx, run_id, workflow_id, digest, action):
+    """`run create` 的成功结果（唯一实现）。
+
+    两个调用点：本次创建完成（`_advance_run_create`）与"记录已落盘、只差清意图"的重入
+    （`create` 的续做分支，不重写记录）。两者出口形状必须一致，否则重试与首次调用
+    给出的下一步会不同。
+    """
     # 定义是 Git 跟踪的用户数据，准备通道不授权提交（设计稿 §5.7）；创建不强制先入库。
     # 2026-12-02 起未提交的无关路径默认忽略（不再挡开工），所以这里只报告事实与人的处置选择，
     # 不再宣称"首任务开工前必须提交或移走"。
@@ -1817,7 +1850,7 @@ def _skipped_result_allowed(step, result):
     - `creation`：创建时已表态，advance 直接复用；
     - `decision`：deferred 的 `skip.decision_point` 答复，首项=允许略过；advance 已核过
       判点/选项/实例绑定，finish 只复核记录形制，不重新找人判。
-    缺 `decision_source` 的旧记录不接受：无法证明这次略过合法，出口是重下决定/repair。
+    缺 `decision_source` 不接受：无法证明这次略过合法，出口是重下决定/repair。
     """
     if not step_skippable(step):
         return False
@@ -2033,7 +2066,8 @@ def step_contract(doc, step, *, run_id, run, workflow_id):
                  "consume_at": item.get("consume_at")}
         # 验证来源的身份必须随契约一起落进任务记录：Check 要在**已批准 plan** 里解析
         # `stored_in.verification_id` 与 `consume_at`。只留 id 会让"同名不同消费时点"的
-        # 声明通过契约核对（2026-11-28 外审 A1-1）。旧契约没有这两项时按 legacy 消费。
+        # 声明通过契约核对（2026-11-28 外审 A1-1）。R12（2026-12-12）：缺这两项的契约在
+        # Check 侧直接拒绝（不再"按声明 id 消费"），所以这里不再需要 legacy 分支。
         if isinstance(item.get("established_by"), dict):
             entry["established_by"] = dict(item["established_by"])
         if isinstance(item.get("stored_in"), dict):
@@ -2911,8 +2945,9 @@ def pause(ctx, args):
     机制稿 §7.3 明确「实例暂停须保存当前任务的暂停或等待原因及当前步骤，
     不能只移动游标绕过任务门禁」，所以这里不动 `cursor`。
 
-    **解除路径是 `run resume`**：它只清 `paused`、记录谁/何时/依据，不恢复任务、不动游标。
-    是否恢复当前步骤的任务是第二个决定（`task-resume`），异常收场走 `run terminate`。
+    **解除路径是 `run resume`**：它清实例 `paused`、记录谁/何时/依据，并**默认连同一并恢复**
+    由本次 `run pause` 暂停的任务（R7，2026-12-12；判据是 `pause_reason.by=run.pause` 且指向本实例），
+    不动游标；`--keep-task-paused` 要求保留任务暂停时才另跑 `task-resume`。异常收场走 `run terminate`。
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
 
@@ -3031,8 +3066,9 @@ def pause(ctx, args):
         position_=codes.position(scope="run", step_id=cursor.get("step_id"), task_id=paused_task,
                                  action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_=("人确认后 run resume 解除实例暂停（只清 paused、不恢复任务、不动游标）；"
-               "是否恢复当前任务另跑 task-resume；要异常收场用 run terminate"),
+        next_=("人确认后 run resume 解除实例暂停（默认一并恢复本次暂停的当前任务；"
+               "加 --keep-task-paused 才只清实例、另跑 task-resume；不动游标）；"
+               "要异常收场用 run terminate"),
         facts={"run": run_id, "paused": True, "paused_reason": run["paused_reason"],
                "paused_task": paused_task, "cursor": cursor,
                },
@@ -3312,18 +3348,15 @@ def _commit_run_records(ctx, run, run_id, decisions, op):
     提交是 git 子进程（可能含 hook/签名），机制稿 §4.1 要求它在项目锁外执行，锁只保护
     控制记录的读改写（`task archive` 的记录组提交同为 release → commit）。
     **调用方必须已经离开项目锁**；本函数不取锁、不改判定字段。
-    返回 `(outcome, write_release, run)`。
+    返回 `(outcome, run)`。R12（2026-12-12）：不再产 `write_release` 事实——写权记录已退役，
+    "释放"没有可执行的动作，留在 facts 里只会让 AI 去找不存在的步骤。
     """
-    from . import tasks as tasks_mod
-
     outcome = _persist_run_records(ctx, run, run_id, decisions, op)
     if not outcome["persisted"] and outcome.get("error"):
         raise _persist_failure(run_id, op, outcome)
-    # 写权已退役：持久化完成只产"处置事实"（见 `tasks._write_release_fact`）。
-    write_release = tasks_mod._write_release_fact() if outcome["persisted"] else None
     if outcome["persisted"]:
         run = records.load_json(run_path(ctx.root, run_id)) or run
-    return outcome, write_release, run
+    return outcome, run
 
 
 def _normal_closing_incomplete(root, run):
@@ -3371,7 +3404,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
             }, next_=f"这次结案由 `run {expected_op}` 发起：用同一条命令续做提交")
     # 判定到此为止：提交在锁外交给唯一实现（机制稿 §4.1）。
     run_lock.release()
-    outcome, write_release, run = _commit_run_records(ctx, run, run_id, decisions, op)
+    outcome, run = _commit_run_records(ctx, run, run_id, decisions, op)
     persisted, commit_result = outcome["persisted"], outcome["commit"]
     record_rel = outcome["record"]
     # 缺项清单取 `uncovered`（未获授权覆盖的路径）而非 `missing_records`（完整性缺口）：
@@ -3383,47 +3416,24 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
         position_=codes.position(scope="run", action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
         next_=("实例已结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
-               if persisted and (write_release or {}).get("released")
-               else "实例已结束并持久化；按 write_release 事实选择下一对象"
                if persisted
                else (f"实例已结束，但**记录组尚未提交**（待授权路径：{', '.join(record_uncovered) or '无'}）："
                      f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 run {op} 续做"
                      f"；缺件无法补齐时由人确认后用 `run terminate` 接管（终态记为异常终止）")),
         facts={"run": run_id, "terminal": run.get("terminal"), "ended_at": run.get("ended_at"),
                "closing": run.get("closing"), "persisted": persisted,
-               "write_release": write_release,
                "record": record_rel, "commit": commit_result, "resumed": True,
                "records": outcome.get("records"), "committed": outcome.get("committed"),
                "missing_records": outcome.get("missing_records"),
                "note": "重入只补做固定提交步骤，不重做结束/终止的业务判定"})
 
 
-def _resume_terminal_release(ctx, run, run_id, key):
-    """终态已持久化但写权未释放：同会话重跑只补最后一步（机制稿 §7.4「最后释放」）。
+def _terminal_resume_result(run, run_id):
+    """终态续做结果（finish/terminate 共用）：终态与持久化成立即返回已完成。
 
-    返回 None 表示写权不在本会话（交回既有「已结束」诊断，不夺权）。
+    写权记录已退役（2026-12-12，R2）：这里不再读旧 holder，也不再补写释放事实——
+    "写权已补释放"是没有写者的假事实。终态重入只核终态与持久化结果。
     """
-    record = ctx.writer() or {}
-    if record.get("state") == "idle":
-        # 写权已空闲即整体后置已成立：保持既有「已结束」诊断，不把重入变成成功。
-        return None
-    holder = record.get("holder") or {}
-    scope = (holder.get("scope") or {}).get("object") or {}
-    if (record.get("state") == "held" and holder.get("id") == key
-            and scope.get("kind") == "run" and scope.get("id") == run_id):
-        # 补释放也是写：与正常收尾同一道代次/绑定核验（2026-11-30 复核 12）。
-        ctx.require_held(run=run_id)
-        from . import tasks as tasks_mod
-
-        return tasks_mod._write_release_fact()
-    return None
-
-
-def _terminal_resume_result(ctx, run, run_id, key):
-    """终态续做结果（finish/terminate 共用）：不需要补释放时返回 None。"""
-    resumed_release = _resume_terminal_release(ctx, run, run_id, key)
-    if resumed_release is None:
-        return None
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -3431,12 +3441,9 @@ def _terminal_resume_result(ctx, run, run_id, key):
             scope="run",
             action_id=(run.get("action") or {}).get("id"),
             action_state=(run.get("action") or {}).get("state")),
-        next_=("实例已完成并持久化；写权已补释放"
-               if resumed_release.get("released")
-               else "实例已完成并持久化；写权释放仍未完成，按 write_release 事实核对"),
+        next_="实例已完成并持久化；写权记录只作诊断（已退役），直接处理下一个对象",
         facts={"run": run_id, "terminal": run.get("terminal"), "resumed": True,
-               "write_release": resumed_release,
-               "note": "重入只补未完成的写权释放，不重做结束判定"})
+               "note": "重入只核终态与持久化结果，不重做结束判定"})
 
 
 def finish(ctx, args):
@@ -3502,16 +3509,11 @@ def finish(ctx, args):
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run finish") as run_lock:
         # 「已结束」是只读诊断（机制稿 §5.2 重入：整体后置成立即返回已完成），先于写权核对——
-        # 终态收尾已释放写权，同会话重入不得被 WF_WRITER_BUSY 挡在诊断之外；
+        # 写权记录已退役，同会话重入不得被旧诊断状态挡在诊断之外；
         # 写权核对只拦真正的写路径（persist_pending 续做）。
         run = load_run(ctx.root, run_id)
         if isinstance(run, dict) and run.get("terminal") and not _run_persist_pending(ctx, run, run_id):
-            resumed = _terminal_resume_result(ctx, run, run_id, key)
-            if resumed is not None:
-                return resumed
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "run already ended",
-                                   "terminal": run.get("terminal")})
+            return _terminal_resume_result(run, run_id)
         # 代次面统一（§47）：真实写路径先核代次（终态诊断不要求，避免掩盖"已结束"事实）。
         ctx.require_held(run=run_id)
         record = ctx.writer() or {}
@@ -3659,12 +3661,10 @@ def finish(ctx, args):
         records.write_json(run_path(ctx.root, run_id), run)
 
     # ④ 固定提交步骤（锁外）：run 已完成终态写，后续只为提交记录组。
-    outcome, write_release, run = _commit_run_records(ctx, run, run_id, decisions, "finish")
+    outcome, run = _commit_run_records(ctx, run, run_id, decisions, "finish")
     persisted = outcome["persisted"]
     commit_result = outcome["commit"]
     next_ = ("实例已正常结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
-             if persisted and (write_release or {}).get("released")
-             else "实例已正常结束并持久化；按 write_release 事实选择下一对象"
              if persisted
              else "实例已正常结束，但**记录组尚未提交**：给出覆盖该路径的 commit 授权后重入 run finish 续做")
     return codes.result(
@@ -3676,7 +3676,6 @@ def finish(ctx, args):
         next_=next_,
         facts={"run": run_id, "terminal": "normal", "ended_at": run["ended_at"],
                "closing": run["closing"], "persisted": persisted,
-               "write_release": write_release,
                "record": record_rel, "commit": commit_result,
                "records": outcome.get("records"), "committed": outcome.get("committed"),
                "missing_records": outcome.get("missing_records"),
@@ -3923,16 +3922,11 @@ def terminate(ctx, args):
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run terminate") as run_lock:
         # 「已结束」是只读诊断（机制稿 §5.2 重入：整体后置成立即返回已完成），先于写权核对——
-        # 终态收尾已释放写权，同会话重入不得被 WF_WRITER_BUSY 挡在诊断之外。
+        # 写权记录已退役，同会话重入不得被旧诊断状态挡在诊断之外。
         _run_probe = load_run(ctx.root, run_id)
         if isinstance(_run_probe, dict) and _run_probe.get("terminal") \
                 and not _run_persist_pending(ctx, _run_probe, run_id):
-            resumed = _terminal_resume_result(ctx, _run_probe, run_id, key)
-            if resumed is not None:
-                return resumed
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "run already ended",
-                                   "terminal": _run_probe.get("terminal")})
+            return _terminal_resume_result(_run_probe, run_id)
         record = ctx.writer() or {}
         holder = record.get("holder") or {}
         if record.get("state") != "held" or holder.get("id") != key:
@@ -4160,7 +4154,7 @@ def terminate(ctx, args):
 
     # ⑥ 固定提交步骤（锁外）：与 finish 共用同一实现——判定与终态写留在锁内，
     # 记录组提交（git 子进程，可能含 hook/签名）在锁外（机制稿 §4.1）。
-    outcome, write_release, run = _commit_run_records(
+    outcome, run = _commit_run_records(
         ctx, run, run_id, _terminate_decisions(entries, extra_decisions), "terminate")
     persisted = outcome["persisted"]
     commit_result = outcome["commit"]
@@ -4178,16 +4172,13 @@ def terminate(ctx, args):
         object={"id": run_id},
         position_=codes.position(scope="run", action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_=("实例已异常终止并持久化，写权已释放：保留任务在新会话按 independent_resume 独立接续；"
+        next_=("实例已异常终止并持久化：保留任务按 independent_resume 独立接续；"
                "**只报告退出完成与保留风险，不报告业务验收通过**"
-               if persisted and (write_release or {}).get("released")
-               else "实例已异常终止并持久化；按 write_release 事实选择下一对象"
                if persisted
                else "实例已异常终止，但**记录组尚未提交**：给出覆盖该路径的 commit 授权后重入续做"),
         facts={"run": run_id, "terminal": "abnormal", "ended_at": run["ended_at"],
                "closing": run["closing"], "applied": applied,
                "step_results": run["step_results"], "persisted": persisted,
-               "write_release": write_release,
                "record": record_rel, "commit": commit_result,
                },
     )
@@ -4217,9 +4208,12 @@ def _terminate_step_done(ctx, run_id, step, entries):
 def resume(ctx, args):
     """`run resume --run <id> [--decision <path>]`：解除**实例**暂停（机制稿 §2.2、§7.3）。
 
-    只做三件机制该做的事：核事实（绑定/写权/确实处于暂停）、**清 `paused`**、**记录依据**
-    （谁、何时、可选的决定引用）。明确不做：**不恢复当前任务**（那是 `task-resume` 的另一个决定，
-    它自核 WIP 指纹/身份/前置）、**不动 `cursor`**、**不推进**、不判断"是否该恢复"。
+    做机制该做的事：核事实（绑定/写权/确实处于暂停）、**清 `paused`**、**记录依据**
+    （谁、何时、可选的决定引用）。
+
+    2026-12-12（R7）：`run pause` 连带暂停的当前任务**默认随实例一并恢复**——同一次暂停不该
+    逼人再下第二个决定。人单独 `task-pause` 的任务不受影响（判据是暂停来源 `pause_reason`）；
+    `--keep-task-paused` 保留原两步语义。**不动 `cursor`**、**不推进**、不判断"是否该恢复"。
 
     `--decision` 是可选的：单纯解除不必写决定文件（恢复不属机制稿 §2 授权边界里的五类不可逆动作）；
     给了就存进 `resumed.decision`，并核 `subject` 含本实例 id 与**当前暂停时点**
@@ -4264,11 +4258,16 @@ def resume(ctx, args):
                                   {"reason": "run already ended", "terminal": run.get("terminal")})
         paused_reason = run.get("paused_reason") or {}
         if not run.get("paused"):
+            # 幂等分支同样执行连带恢复：`--keep-task-paused` 之后的一次普通 resume 仍能收尾。
+            restored = (None if args.flag("--keep-task-paused")
+                        else _resume_current_task(ctx, run, run_id))
             return codes.result("WF_OK", object={"id": run_id},
                                 position_=codes.position(scope="run"),
-                                next_="实例本不在暂停态（幂等，不写记录）",
+                                next_="实例本不在暂停态（幂等，不写实例记录）",
                                 facts={"run": run_id, "paused": False,
-                                       "resumed": run.get("resumed")})
+                                       "resumed": run.get("resumed"),
+                                       "task_resumed": restored,
+                                       "current_task_paused": _current_task_paused(ctx, run)})
         # 可选决定：给了就核「这份决定是不是针对**当前这次**暂停」
         decision = None
         if decisions:
@@ -4308,6 +4307,10 @@ def resume(ctx, args):
                                    "source": decision.get("source"),
                                    "at": decision.get("at")}
         # `paused_reason` 留作历史（历史事实不抹）；`paused=false` 是权威
+        task_resumed = (None if args.flag("--keep-task-paused")
+                        else _resume_current_task(ctx, run, run_id))
+        if task_resumed:
+            resumed["task_resumed"] = task_resumed
         run = dict(run, paused=False, resumed=resumed,
                    action=actions_mod.complete(
                        action, summary="run.resume"))
@@ -4317,19 +4320,54 @@ def resume(ctx, args):
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.resume step postcondition missing", "steps": stale},
                               next_="重入 run resume（幂等）")
+    if run["resumed"].get("task_resumed"):
+        next_text = ("实例与当前任务都已解除暂停（暂停来源是本实例）；"
+                     "继续推进用 run advance，从 cursor 走")
+    else:
+        next_text = ("实例已解除暂停。**当前任务仍是暂停态**：要不要恢复它另跑 task-resume"
+                     "（那是另一个决定；`run pause` 暂停的任务默认会随实例恢复，"
+                     "这里保留暂停说明它是单独暂停的或用了 --keep-task-paused）；"
+                     "继续推进用 run advance，从 cursor 走")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
         position_=codes.position(scope="run", step_id=(run.get("cursor") or {}).get("step_id"),
                                  action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_="实例已解除暂停。**当前任务仍是暂停态**：要不要恢复它另跑 task-resume（那是另一个决定）；"
-              "继续推进用 run advance，从 cursor 走",
+        next_=next_text,
         facts={"run": run_id, "paused": False, "resumed": run["resumed"],
                "cursor": run.get("cursor"),
+               "task_resumed": run["resumed"].get("task_resumed"),
                "current_task_paused": _current_task_paused(ctx, run),
                },
     )
+
+
+def _resume_current_task(ctx, run, run_id):
+    """`run pause` 连带暂停的当前任务随实例一并恢复（R7，唯一实现）。
+
+    判据是**暂停来源**：`pause_reason.by == "run.pause"` 且 `run == 本实例`。人单独
+    `task-pause` 的任务（或其他来源）不动——那不是这次暂停的一部分。
+    返回被恢复的任务 id，或 None（没有当前任务 / 未暂停 / 不是本实例暂停的）。
+    """
+    from . import tasks as tasks_mod
+
+    task_id = (run.get("cursor") or {}).get("task_id")
+    if not task_id:
+        return None
+    task = tasks_mod.load_task(ctx.root, task_id)
+    if not isinstance(task, dict) or not task.get("paused"):
+        return None
+    reason = task.get("pause_reason") or {}
+    if reason.get("by") != "run.pause" or reason.get("run") != run_id:
+        return None
+    directory = tasks_mod.task_dir(ctx.root, task_id)
+    if not directory:
+        return None
+    updated = dict(task, paused=False,
+                   resumed={"at": records.now_str(), "by": "run.resume", "run": run_id})
+    tasks_mod.save_task(ctx.root, directory, updated)
+    return task_id
 
 
 def _resume_step_done(ctx, run_id, step):

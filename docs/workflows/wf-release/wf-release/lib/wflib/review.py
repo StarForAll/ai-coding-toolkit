@@ -70,10 +70,6 @@ def staging_root(ctx, task_id):
     return os.path.join(tempfile.gettempdir(), "wf-review", paths_mod.project_key(ctx.root), task_id)
 
 
-def slot_dir(ctx, task_id, round_no, slot):
-    return os.path.join(staging_root(ctx, task_id), f"round-{int(round_no)}", slot)
-
-
 AGENT_ALIASES = {"claude": "claudecode", "gemini": "geminicli", "ghcopilot": "copilot"}
 AGENT_REPORT = re.compile(r"^review-([a-z0-9._-]+)\.md$")
 AGENT_HEADER = "<!-- wf-review-agent:v1 status={status} -->"
@@ -98,8 +94,7 @@ def normalize_minimal_report(payload):
     return payload
 
 
-def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_identity=None,
-                    minimal=False):
+def report_skeleton(task_id, round_no, check, anchor, launch=None, minimal=False):
     """reviewer 手边的完整骨架：状态行 + 协议块 + 字段占位。
 
     骨架只铺路，不是门禁：未填的轴/verdict 仍会被 `wf lint report` 与导入端报出来。
@@ -110,8 +105,8 @@ def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_ide
     `read-scope`（必须仓库相对、不得与本轮排除面交叠）。旧报告带 `excluded-scope` 仍可导入，
     内容忽略。
 
-    `materials` 预填本轮材料身份（报告绑它读到的版本）：main 会话重物化材料后，
-    旧值就对不上并被拒，而不是让旧报告去替新材料作证。
+    报告不再申报材料身份（2026-12-12，R4）：材料是纯派生数据，新鲜度只由锚点判。
+    旧报告带 `materials.identity`（已退役字段）仍可导入，内容忽略。
     """
     if minimal:
         payload = {"protocol": MINIMAL_PROTOCOL, "task-id": task_id,
@@ -145,8 +140,6 @@ def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_ide
         "findings": [],
         "verdict": "",
     }
-    if materials_identity:
-        payload["materials"] = {"identity": materials_identity}
     return chr(10).join([
         AGENT_HEADER.format(status="in-progress"),
         "<!-- 正文写在这里；保存前把首行 status=in-progress 改成 status=done，"
@@ -154,7 +147,6 @@ def report_skeleton(task_id, round_no, check, anchor, launch=None, materials_ide
         "",
         REPORT_MARKER,
         "<!-- axes/verdict/findings 是占位：按材料逐轴填；verdict 取 pass|fail|unavailable；"
-        "materials.identity 是本轮材料身份，入口重物化材料后须按新骨架更新。"
         "finding 条目字段：id、severity（blocking|suggestion|…）、statement、basis、location、"
         "assertion_ref（blocking 必填：t:<触碰面路径> / s:<spec 子句> / a:<验收项> / v:<验证项>；"
         "跨层回归若在触碰面外且无可绑断言，只能作 suggestion 或走人裁缺口，不能冒充 blocking） -->",
@@ -231,18 +223,6 @@ def read_agent_status(path):
 # --------------------------------------------------------------------------
 
 
-def declared_slots(launch):
-    """本轮声明槽位（声明顺序）：`[(slot, reviewer_cli|None)]`。
-
-    声明顺序即位置分配顺序；`reviewer_cli` 声明了就让槽位与 reviewer 绑定。
-    """
-    found = []
-    for item in (launch or {}).get("slots") or []:
-        if isinstance(item, dict) and item.get("slot"):
-            found.append((str(item["slot"]), review_cli(item.get("reviewer_cli"))))
-    return found
-
-
 def staged_agents(ctx, task_id, round_no):
     """本轮暂存目录里已出现的报告身份（文件名 token），按名字排序。
 
@@ -262,60 +242,25 @@ def staged_agents(ctx, task_id, round_no):
 
 
 def slot_assignment(launch, imported, agents=()):
-    """声明槽位 → 身份 的唯一分配点（`review-import` 与 `status_of_round` 共用）。
+    """本轮槽位 → 身份映射的唯一分配点（`review-import` 与 `status_of_round` 共用）。
 
-    规则固定三档，不随调用点变化：
-    ① 已导入记录的 `slot` 本身就是声明槽位 → 直接绑定（粘性：重导入不换槽位）；
-    ② 声明了 `reviewer_cli` 的槽位按该声明绑定（已导入记录与暂存报告同等对待）；
-    ③ 其余身份按名字排序，依次占满剩余的声明槽位（位置分配顺序）。
+    **槽位就是身份**（R12，2026-12-12）：不再声明份数/槽位，报告文件名 `review-<agent>.md`
+    决定身份，`slot` 记录该身份。因此没有位置分配、没有"声明了但没到"的差集，也没有
+    从旧记录推导绑定这回事——同一身份重复导入是**同一份证据**，由导入侧按摘要判冲突。
 
-    返回 `{slot: {"agent", "entry", "derived"}}`。`derived=True` 表示这条绑定是从
-    「`slot` 记的是 reviewer 名」的旧记录推导出来的——**只用于展示，不回写记录，
-    也不进放行匹配键**（放行键仍取 `imported[].slot` 原值）。没有声明槽位时
-    （旧记录 / 未 launch）退化为「槽位 = 身份原值」。
+    返回 `{slot: {"agent", "entry"}}`；`entry` 为已导入记录（暂存未见记录时为 None）。
     """
-    declared = declared_slots(launch)
-    names = [slot for slot, _cli in declared]
-    identities = []
+    bound = {}
     for entry in imported:
-        if isinstance(entry, dict):
-            identities.append((normalize_agent(entry.get("agent") or entry.get("slot")), entry))
-    seen = {name for name, _entry in identities}
+        if not isinstance(entry, dict):
+            continue
+        name = normalize_agent(entry.get("agent") or entry.get("slot"))
+        if name and name not in bound:
+            bound[name] = {"agent": name, "entry": entry}
     for agent in agents:
         name = normalize_agent(agent)
-        if name and name not in seen:
-            identities.append((name, None))
-            seen.add(name)
-    bound, consumed = {}, set()
-    if not names:
-        for index, (name, entry) in enumerate(identities):
-            if name and name not in bound:
-                bound[name] = {"agent": name, "entry": entry, "derived": False}
-                consumed.add(index)
-        return bound
-    for index, (name, entry) in enumerate(identities):
-        slot = entry.get("slot") if entry else None
-        if slot in names and slot not in bound:
-            bound[slot] = {"agent": normalize_agent(entry.get("agent") or name),
-                           "entry": entry, "derived": False}
-            consumed.add(index)
-    for slot, cli in declared:
-        if slot in bound or not cli:
-            continue
-        match = next((index for index, (name, _entry) in enumerate(identities)
-                      if name == cli and index not in consumed), None)
-        if match is None:
-            continue
-        bound[slot] = {"agent": identities[match][0], "entry": identities[match][1],
-                       "derived": False}
-        consumed.add(match)
-    pending = sorted((index for index in range(len(identities)) if index not in consumed),
-                     key=lambda index: identities[index][0])
-    free = [slot for slot in names if slot not in bound]
-    for index, slot in zip(pending, free):
-        name, entry = identities[index]
-        bound[slot] = {"agent": name, "entry": entry,
-                       "derived": entry is not None and entry.get("slot") != slot}
+        if name and name not in bound:
+            bound[name] = {"agent": name, "entry": None}
     return bound
 
 
@@ -371,26 +316,7 @@ def report_status(text):
     return match.group(1) if match else None
 
 
-def _materials_drift_facts(report_input_drift=None, material_state=None):
-    """材料漂移的唯一事实形状：`{manifest?: {...}, report?: {declared, current}}`。
-
-    两个来源（本轮 manifest 与实际材料不符 / 报告绑定的是另一版材料）汇到同一键，
-    不让后写的一方覆盖先写的（2026-12-11 自查 #1）。
-    """
-    facts = {}
-    state = material_state or {}
-    if state.get("state") == "drift":
-        facts["manifest"] = {"reason": "本轮材料在物化后被改动",
-                             "drift": list(state.get("drift") or []),
-                             "manifest_check_id": (state.get("manifest") or {}).get("check_id")}
-    if isinstance(report_input_drift, dict) and report_input_drift:
-        facts["report"] = report_input_drift
-    return facts
-
-
-def report_input_problems(payload, *, task=None, text=None, launch=None, require_done=True,
-                          materials_identity=None, materials_required=False,
-                          materials_restored=False):
+def report_input_problems(payload, *, task=None, text=None, launch=None, require_done=True):
     """报告**输入面**的唯一校验实现（`lint` / `import` / `decide` 共用）。
 
     此前三处各写一套：`lint` 只核字段存在，导入核字段存在，判定核非空与敏感面——
@@ -398,21 +324,14 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
     共享函数只覆盖输入面；锚点新鲜度、人数/异种、报告摘要一致性仍在导入与判定各自的
     （也是唯一的）位置核。
 
-    `materials_identity` 是本轮材料的**当前**身份（`materials_identity`，可为 None）：报告
-    若携带 `materials` 就必须等于它——报告只对它读到的那批字节成立，别的版本要重审。
-    `materials_required` 只在**导入**置真：入口能预填，漏填是新报告的信息缺口，不能与
-    "旧版本根本没这个字段"混为一谈；判定侧仍按可选处理（在途轮的旧报告要能判完）。
-    `materials_restored`：报告按 `--restore` 还原（身份取记录）。此时它自报的旧身份与当前
-    不同是预期——不在这里报问题，交给调用方的跨条目判据（混合基线）处理。
+    材料身份已退役（2026-12-12，R4）：材料是纯派生数据，报告不再申报/核对 `materials.identity`，
+    新鲜度只由锚点判。旧报告带该字段仍可导入，内容忽略。
 
     返回 `{checks: {check_name: [problems]}, verdict, gaps, blocking}`：
     - `checks` 供 lint 逐项展示；
     - `verdict`/`gaps`/`blocking` 是 `derive_verdict` 的同一次结果，调用方不重复推导。
     """
     checks = {}
-    # 材料身份漂移只作事实（2026-12-11，R8）：材料是派生数据，锚点已保证代码/交付内容
-    # 未变，报告审的就是那个内容。字段级错误（缺块/形状/摘要格式）仍是问题。
-    materials_drift = None
     if not isinstance(payload, dict):
         payload = {}
         add_problem = [{"reason": "report payload must be an object"}]
@@ -484,8 +403,7 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
             elif severity in BLOCKING_SEVERITIES:
                 blocking.append(fid)
         return {"checks": {"minimal": problems}, "notes": [],
-                "verdict": payload.get("verdict"), "gaps": [], "blocking": blocking,
-                "materials_drift": materials_drift}
+                "verdict": payload.get("verdict"), "gaps": [], "blocking": blocking}
 
     notes = []
 
@@ -572,39 +490,6 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
     add("required-fields", [{"reason": "missing field", "field": field} for field in missing])
     add("check-anchor", anchor_identity_problems(payload.get("check-anchor"), task))
 
-    # 材料身份（可选字段：此前版本的报告没有它，按"未绑定"记事实，不因此失败）：
-    # 报告只对它读到的那批字节成立。给了就必须等于当前身份，否则等于"结论对应的材料已换"。
-    if "materials" in payload or materials_required:
-        materials_problems = []
-        declared_materials = payload.get("materials")
-        if declared_materials is None:
-            if materials_required and materials_identity:
-                materials_problems.append({
-                    "reason": "report omits materials.identity while the round has materials",
-                    "exits": ["照 report_path 首部的骨架补回 materials 块后重新导入",
-                              "入口重物化过材料的，先重跑 review-context 取新骨架"]})
-        elif not isinstance(declared_materials, dict):
-            materials_problems.append({"reason": "materials must be an object",
-                                       "field": "materials",
-                                       "actual": type(declared_materials).__name__})
-        else:
-            declared_identity = str(declared_materials.get("identity") or "")
-            if not re.match(r"^sha256:[0-9a-f]{64}$", declared_identity):
-                materials_problems.append({
-                    "reason": "materials.identity must be 'sha256:' + 64 hex chars",
-                    "actual": declared_identity[:80],
-                    "exits": ["按骨架重抄 materials 块（骨架在 report_path 首部）"]})
-            elif not materials_identity:
-                materials_problems.append({
-                    "reason": "report declares a material identity but the round has none",
-                    "declared": declared_identity,
-                    "exits": ["重跑 review-context 物化本轮材料后再导入",
-                              "材料已不可还原时开新一轮审查"]})
-            elif declared_identity != materials_identity and not materials_restored:
-                materials_drift = {"declared": declared_identity, "current": materials_identity,
-                                   "reason": "report is bound to different round materials"}
-        add("materials", materials_problems)
-
     if launch is None and task is not None:
         try:
             round_no = int(payload.get("round") or 0)
@@ -671,7 +556,7 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
         # 任意集合/对象/枚举形状错误都不产生“通过”结论；逐项问题在各自检查里。
         verdict, gaps, blocking = None, [], []
     return {"checks": checks, "notes": notes, "verdict": verdict,
-            "gaps": gaps, "blocking": blocking, "materials_drift": materials_drift}
+            "gaps": gaps, "blocking": blocking}
 
 
 def flatten_checks(checks):
@@ -1047,10 +932,10 @@ def lint_report(ctx, task, text):
                 "checks": [{"check": "protocol", "ok": False, "problems": structure_problems}],
                 "axes": {}, "verdict": None, "gaps": [], "deprecated_refs": []}
 
-    # 与导入同一份必填判据（`materials_required`）：预检说"过"、导入却因缺字段拒，
-    # 是 lint/import 同源纪律要消掉的那类分歧。本轮 launch 也从任务记录里查——
-    # 排除面只在 launch/导入记录里，lint 少了它就核不出"read-scope 与本轮排除面交叠"，
-    # 同一份报告在 lint 与导入处会得到不同结论（2026-12-11，R7）。
+    # 与导入同一份必填判据：预检说"过"、导入却因缺字段拒，是 lint/import 同源纪律要
+    # 消掉的那类分歧。本轮 launch 也从任务记录里查——排除面只在 launch/导入记录里，
+    # lint 少了它就核不出"read-scope 与本轮排除面交叠"，同一份报告在 lint 与导入处
+    # 会得到不同结论（2026-12-11，R7）。
     launch = None
     if isinstance(task, dict):
         for entry in (task.get("reviews") or {}).get("launches") or []:
@@ -1058,10 +943,7 @@ def lint_report(ctx, task, text):
                 launch = entry
                 break
     shared = report_input_problems(payload, task=task, text=text, require_done=False,
-                                   launch=launch,
-                                   materials_identity=round_materials_identity(
-                                       ctx, task, payload.get("round")),
-                                   materials_required=True)
+                                   launch=launch)
     for name, items in shared["checks"].items():
         done(name, items)
     verdict, gaps = shared["verdict"], shared["gaps"]
@@ -1854,39 +1736,6 @@ def frozen_evidence_for(task, round_no):
             "image": None}
 
 
-def missing_declared_slots(launch, imported):
-    """launch 声明了、但本轮还没导入报告的槽位（声明顺序）。
-
-    唯一实现：`decide`、`launch_facts`（review-status 逐轮事实）共用。此前判定在
-    "发现式导入"下按已导入报告反推声明槽位，于是只导入一份时差集恒为空、漏报未到的
-    槽位（2026-12-08 评审点 3）；声明的槽位只应来自 launch 记录。
-    """
-    declared = [str(slot.get("slot")) for slot in (launch or {}).get("slots") or []
-                if isinstance(slot, dict) and slot.get("slot")]
-    present = {str(entry.get("slot")) for entry in imported or [] if entry.get("slot")}
-    # 没有可核对的差集（旧记录把 reviewer 名当槽位写）时返回空：宁可不说，也不把
-    # "已到两份"误报成"两份都没到"。
-    return [] if not declared or not present <= set(declared) else \
-        [slot for slot in declared if slot not in present]
-
-
-def slot_shortfall(launch, imported):
-    """差集在"槽位不同构"时的降级事实：还差几份（`{declared, imported, missing_count}`），否则 None。
-
-    有些历史记录（以及测试夹具）把 reviewer 名当槽位写，这时"差哪几个槽位"没有可核对的身份，
-    但"声明了几份、到了几份"仍是可数事实——如实给出数量，不编造槽位名。
-    """
-    declared = [str(slot.get("slot")) for slot in (launch or {}).get("slots") or []
-                if isinstance(slot, dict) and slot.get("slot")]
-    present = [entry for entry in imported or [] if entry.get("slot")]
-    if not declared or len(present) >= len(declared):
-        return None
-    if missing_declared_slots(launch, imported):
-        return None      # 身份可核对时由 `slots_not_arrived` 报具体槽位
-    return {"declared": len(declared), "imported": len(present),
-            "missing_count": len(declared) - len(present)}
-
-
 def gap_acceptance(decision, uncovered, round_no, task_id=None):
     """人接受覆盖缺口的唯一校验点：`(record, problems)`。
 
@@ -1961,8 +1810,8 @@ def status_of_round(ctx, task, round_no=None):
     每槽位的 `state` 取 `missing`（没有文件）/`staged`（已产出未导入）/
     `imported`（已导入且摘要一致）/`stale`（导入后被改写或锚点已失效）。
 
-    A1：槽位取**声明名**（分配只走 `slot_assignment`），`agent` 只作展示；旧记录
-    （`slot` 记的是 reviewer 名）在读取时按位置推导并标 `slot_derived`，不回写。
+    R12（2026-12-12）：槽位就是身份（`slot == agent == review-<agent>.md` 的 token），
+    分配只走 `slot_assignment`，没有"声明槽位"与"位置推导"这回事。
     """
     reviews = task.get("reviews") or {}
     rounds = [entry for entry in reviews.get("launches") or [] if isinstance(entry, dict)]
@@ -1976,17 +1825,11 @@ def status_of_round(ctx, task, round_no=None):
                 if int(entry.get("round") or 0) == round_no]
     task_id = task.get("id")
     assignment = slot_assignment(launch, imported, staged_agents(ctx, task_id, round_no))
-    declared = [slot for slot, _cli in declared_slots(launch)] or sorted(assignment)
+    declared = sorted(assignment)
     try:
         anchor, _parts = _current_anchor(ctx, task)
     except Exception:
         anchor = None
-    # 混合基线判据与 decide/check_next_hint 同一实现：逐槽位提示不得与轮级出口打架
-    # （restored 槽说"可直接判定"、轮级 next_ 说"撞混合基线"就是同一页两句话）。
-    current_materials_identity = round_materials_identity(ctx, task, round_no)
-    materials_basis = round_materials_basis(imported, current_materials_identity)
-    material_state = materials_identity_state(ctx, task_id, round_no)
-    history_round = round_is_history(imported)
     slots = []
     for slot in declared:
         bound = assignment.get(slot) or {}
@@ -1995,10 +1838,6 @@ def status_of_round(ctx, task, round_no=None):
         record = {"slot": slot}
         if agent:
             record["agent"] = agent
-        if bound.get("derived"):
-            # 旧记录读时推导：`slot` 记的是 reviewer 名，这里只按位置映射到声明槽位
-            record["slot_derived"] = True
-            record["recorded_slot"] = (entry or {}).get("slot")
         if entry:
             path = join(ctx.root, entry.get("report_path") or "")
             current, cause, reason = (records.file_digest_state(path)
@@ -2026,50 +1865,6 @@ def status_of_round(ctx, task, round_no=None):
                 record["anchor_checked"] = True
                 record["stale_cause"] = "anchor"
                 record["reason"] = "锚点已失效（对象/标准/内容变化）"
-            elif ((entry.get("materials") or {}).get("identity")
-                  and (entry.get("materials") or {}).get("identity")
-                  != current_materials_identity):
-                # 材料被重出/采纳后换了身份：报告读的那批字节已不可还原，和锚点失效同档
-                record["state"] = "stale"
-                record["anchor_checked"] = True
-                # restore 故意保留旧身份：它与"材料真被换了"是两件事，提示与出口都不同
-                if (entry.get("materials") or {}).get("restored"):
-                    record["stale_cause"] = "restored-historical"
-                    if material_state["state"] == "drift" and not history_round:
-                        record["reason"] = ("本轮有 live 报告绑定现场材料，材料已被改动（事实）："
-                                            "判定不再被它挡住；要恢复可核身份就重跑 review-context 重建")
-                    elif material_state["state"] in ("legacy", "legacy_adopted"):
-                        record["reason"] = ("当前无材料身份（目录仍在、缺 manifest 或按现场字节采纳）："
-                                            "重跑 review-context 采纳现场字节（现场字节未改过时身份会复现，"
-                                            "原报告继续有效；改过才需重写/新轮）后仍可直接判定")
-                    elif material_state["state"] == "unmaterialized" and material_state.get("present"):
-                        record["reason"] = ("本轮材料包不完整（缺必需文件）：删除 materials/ 下全部内容后"
-                                            "重跑 review-context 重建；不要按旧包采纳")
-                    elif current_materials_identity is None:
-                        record["reason"] = ("本轮材料目录已不在（当前无材料身份，记录里的旧身份属弱证据）："
-                                            "重跑 review-context 重建材料（同 Check 身份会复现）后仍可直接判定；"
-                                            "若还有槽位未到，等齐后再判定")
-                    elif materials_basis["mixed"]:
-                        record["reason"] = ("本轮基线混合（还原条目 + 对不上当前材料的正常条目）："
-                                            "直接判定会撞混合基线，处置见轮级 next_")
-                    else:
-                        record["reason"] = ("现场材料已不是该记录的原证据（身份取记录，属弱身份）："
-                                            "该记录可直接判定；若无其他槽位未到，可直接 review-decide，"
-                                            "否则等齐后再判定；要恢复可核身份就放回原字节")
-                else:
-                    record["stale_cause"] = "materials"
-                    if material_state["state"] in ("legacy", "legacy_adopted"):
-                        record["reason"] = ("当前无材料身份（目录仍在、缺 manifest 或按现场字节采纳）："
-                                            "重跑 review-context 采纳现场字节（现场字节未改过时身份会复现，"
-                                            "原报告继续有效；改过才需重写/新轮）")
-                    elif material_state["state"] == "unmaterialized" and material_state.get("present"):
-                        record["reason"] = ("本轮材料包不完整（缺必需文件）：删除 materials/ 下全部内容后"
-                                            "重跑 review-context 重建；不要按旧包采纳")
-                    elif current_materials_identity is None:
-                        record["reason"] = ("本轮材料目录已不在：重跑 review-context 重建（同 Check 身份会复现，"
-                                            "现场字节未改过时原报告继续有效）后判定；字节改过才需重写报告/开新一轮")
-                    else:
-                        record["reason"] = "本轮材料身份已变：报告对应的不是当前材料"
             else:
                 record["state"] = "imported"
                 record["anchor_checked"] = True
@@ -2094,7 +1889,6 @@ def status_of_round(ctx, task, round_no=None):
     staged_unknown = [item["slot"] for item in slots
                       if item["state"] == "staged"
                       and item.get("agent_status") not in ("done", "in-progress")]
-    missing = [item["slot"] for item in slots if item["state"] == "missing"]
     stale = [item["slot"] for item in slots if item["state"] == "stale"]
     unreadable = [item["slot"] for item in slots if item["state"] == "unreadable"]
     # B1：材料事实与判定资格**分列**。这里只说"材料齐不齐、能不能用"，
@@ -2133,34 +1927,25 @@ def status_of_round(ctx, task, round_no=None):
                            "note": "单 reviewer：建议另开一个独立 reviewer 会话再看一遍"
                                    "（同一 CLI 新会话即可）；"
                                    "判定不要求人签接受（2026-12-08 人裁）"}
-    # 独立性提示与"还差哪几份报告"共用同一实现（与 decide/launch_facts 同源）。
+    # 独立性提示（与 decide/launch_facts 同源）；份数声明退役后不再有"还差哪几份"这类事实。
     advisory_facts = review_independence_advisory(reviewers, implementation,
                                                   imported_count=len(imported))
-    _missing_declared = missing_declared_slots(launch, imported)
-    _shortfall = slot_shortfall(launch, imported)
-    if _missing_declared or _shortfall:
-        advisory_facts.append({"kind": "slots_not_arrived", "missing": _missing_declared,
-                               **(_shortfall or {}),
-                               "guidance": "可直接按已导入报告 review-decide，也可等齐；"
-                                           "判定后再补要纳入结论须开新一轮"})
-    return {"round": round_no, "required": len(declared), "arrived": len(arrived),
-            "arrived_slots": [item["slot"] for item in arrived], "missing": missing,
+    return {"round": round_no, "arrived": len(arrived),
+            "arrived_slots": [item["slot"] for item in arrived],
             "stale": stale, "unreadable": unreadable,
             "writing": writing, "staged_unknown": staged_unknown,
             "ready_to_import": [item["slot"] for item in slots
                                 if item["state"] == "staged"
                                 and item.get("agent_status") == "done"],
-            "material_ready": (bool(declared) and not missing and not stale and not unreadable
+            # R12：没有"声明了但没到"的差集——`required`/`missing` 随之消失，
+            # "齐"只表示本轮已出现的报告都可用（且至少一份）。
+            "material_ready": (bool(slots) and not stale and not unreadable
                                and not writing and not staged_unknown),
             "main_review_ready": bool(main) and not bool((main or {}).get("discovery")),
             "advisory": advisory_facts,
             "coverage": coverage,
             "single_reviewer": single_reviewer,
             "launch_scope": (launch or {}).get("scope"),
-            # 材料身份强度与当前身份：`stale` 只说明某份报告对不上，这里给出根因与恢复方向。
-            "materials": {"state": material_state["state"],
-                          "identity": current_materials_identity,
-                          "present": material_state.get("present") or []},
             "slots": slots, "anchor_current": anchor}
 
 
@@ -2416,8 +2201,7 @@ def proposers_from_history(ctx, task):
         payload, cause, _reason = read_imported_report(ctx, entry)
         if cause:
             continue
-        proposer = normalize_agent(entry.get("agent") or payload.get("source-cli")
-                                   or entry.get("slot"))
+        proposer = normalize_agent(entry.get("agent") or entry.get("slot"))
         round_no = int(entry.get("round") or 0)
         for finding in payload.get("findings") or []:
             if isinstance(finding, dict) and finding.get("id"):
@@ -2734,6 +2518,13 @@ def scope_binding_problems(ctx, task, launch, delivery):
     submitted = (launch or {}).get("submitted_scope") or {}
     problems = []
     diff = submitted.get("diff")
+    if not isinstance(diff, dict):
+        # R12（2026-12-12）：`submitted_scope.diff` 的旧形状（布尔/字符串）不再被接受——
+        # 它表达不了"本轮外发哪些路径"，按"未声明路径"拒绝（fail-closed），让入口重建请求。
+        problems.append({"reason": "submitted_scope.diff must be an object with paths",
+                         "value": diff,
+                         "exits": ["去掉 --launch-request 让入口重建本轮请求（声明 diff.paths）",
+                                   "或按 `wf help review-launch` 的 request 形状补 diff.paths"]})
     if isinstance(diff, dict):
         paths = diff.get("paths")
         if not isinstance(paths, list):
@@ -2765,7 +2556,6 @@ def scope_binding_problems(ctx, task, launch, delivery):
         if base not in (None, "", task.get("baseline_head")):
             problems.append({"reason": "submitted_scope.diff.diff_base is not the task baseline",
                              "declared": base, "baseline": task.get("baseline_head")})
-    # 旧请求把三类材料写成 bool；不把它当新形状，留给 context 回退交付集合。
     requirement = submitted.get("requirement")
     if isinstance(requirement, str) and requirement and requirement != task_prd_path(ctx, task):
         problems.append({"reason": "submitted_scope.requirement is not this task PRD",
@@ -3038,18 +2828,9 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     # 2026-12-11：实施 CLI 可选。它只进独立性 advisory（同 CLI 可能自审），
     # 不再是发起轮次/判定结论的硬资格；没有声明时本轮记录 null，不编造来源。
     implementation = [impl] if impl else []
-    # 2026-12-10 收敛：**不再声明审查份数**。报告的文件名 `review-<agent>.md` 就是身份，
-    # 来几份就按几份判定（独立性只作 advisory）；`reviewers` 旧字段接受但忽略。
-    # 显式 `slots` 只作旧请求的只读兼容（旧记录里的槽位身份继续有效）。
-    slots = request.get("slots")
-    if slots:
-        if not isinstance(slots, list):
-            raise ReviewError("WF_REVIEW_INVALID", {"reason": "slots must be a list"})
-        for slot in slots:
-            if not isinstance(slot, dict) or not slot.get("slot"):
-                raise ReviewError("WF_REVIEW_INVALID", {"reason": "slot requires slot id"})
-    else:
-        slots = []
+    # 2026-12-10 收敛 + R12（2026-12-12）收尾：**不声明份数也不声明槽位**。报告的文件名
+    # `review-<agent>.md` 就是身份，来几份就按几份判定（独立性只作 advisory）。
+    # 旧请求里的 `slots`/`reviewers` 字段按已退役字段忽略——不据此建目录、不据此分配身份。
     from . import authorize as authorize_mod
 
     submitted = request.get("submitted_scope")
@@ -3224,18 +3005,11 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             "readable_scope": readable_scope,
             "exclusions": list(exclusions),
         }
-        temp_paths = []
-        for slot in slots:
-            directory = slot_dir(ctx, task.get("id"), round_no, slot["slot"])
-            os.makedirs(directory, exist_ok=True)
-            records.write_json(os.path.join(directory, "request.json"), request_payload)
-            temp_paths.append(directory)
-        if not slots:
-            # 不声明份数时，授权请求原件放本轮公共目录；reviewer 取材料时读这一份。
-            directory = round_dir(ctx, task.get("id"), round_no)
-            os.makedirs(directory, exist_ok=True)
-            records.write_json(os.path.join(directory, "request.json"), request_payload)
-            temp_paths.append(directory)
+        # 授权请求原件只有本轮公共目录这一份；reviewer 取材料时读它。
+        directory = round_dir(ctx, task.get("id"), round_no)
+        os.makedirs(directory, exist_ok=True)
+        records.write_json(os.path.join(directory, "request.json"), request_payload)
+        temp_paths = [directory]
         entry = {
             "round": round_no,
             "decision": export_decision,
@@ -3245,7 +3019,8 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             "declared_at": records.now_str(),
             "declared_by": holder,
             "implementation_clis": implementation,
-            "slots": slots,
+            # 份数/槽位已退役：字段保留为空，旧记录里非空也只作历史。
+            "slots": [],
             "anchor": {"check_id": check.get("id"), "check_anchor": anchor},
             "scope": scope_fact,
             "submitted_scope": request.get("submitted_scope") or {},
@@ -3267,32 +3042,16 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         task = tasks_mod._finish_task_action(
             ctx, path, task, "review.launch", holder, inputs, action, evidence_refs=temp_paths
         )
-    # 2026-11-07：不再输出长命令串；reviewer 侧只需声明任务与轮次（技能自己取其余事实）
-    # 每个槽位给一句可粘贴的调用文本；**带上各自的 `--as`**，否则两个会话用同一个署名会撞
-    # "this agent already has a report for the round"（2026-12-08 盲审）。
+    # 2026-11-07：不再输出长命令串；reviewer 侧只需声明任务与轮次（技能自己取其余事实）。
+    # **带上 `--as`**：署名就是身份，同一 CLI 的第二个独立会话用区分标识（如 `codex-b`）即可；
+    # 同轮同名只能有一份报告（R12：没有"槽位"这层，身份只来自文件名）。
     _as_hint = ("用 `--as <评审者标识>`：默认填本会话的真实 CLI 名；同一 CLI 的第二个独立会话"
                 "用区分标识（如 `codex-b`）即可，它仍是同一 CLI，不算冒充另一个审查者；同轮同名只能有一份报告")
-    if slots:
-        commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时{_as_hint}，"
-                    f"槽位 {(_slot or {}).get('slot') if isinstance(_slot, dict) else _slot}）"
-                    for _slot in slots]
-    else:
-        # 不声明份数时没有槽位可列；给一句可直接粘贴的调用文本（否则 next 说的
-        # "上述 skill 文本"是空数组，人无从交接）。
-        commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时{_as_hint}）"]
+    commands = [f"/wf-review（任务 {task.get('id')}，第 {round_no} 轮；取材料时{_as_hint}）"]
     from . import codes
 
-    _declared_env = (task.get("plan") or {}).get("review_environment") or []
-    _env_warnings = None
-    # `review_environment` 是**审查 CLI** 的可用名单，不是"实施 CLI 必须也在其中"。
-    # 只核本次声明的 reviewer CLI 是否在名单里；实施 CLI 与审查 CLI 异种是常态
-    # （r3 后续审查 a.5）。
-    _missing_env = sorted({str(slot.get("reviewer_cli")) for slot in slots
-                           if isinstance(slot, dict) and slot.get("reviewer_cli")
-                           and slot.get("reviewer_cli") not in _declared_env})
-    if _declared_env and _missing_env:
-        _env_warnings = [f"本次声明的 reviewer CLI {', '.join(_missing_env)} 不在批准的 "
-                         "review_environment 名单里；核对审查环境后再发起"]
+    # `review_environment` 是**审查 CLI** 的可用名单；R12 起发起时不再声明审查者，
+    # 名单核对只能落在"报告到来时的自报 CLI"上（独立性只作 advisory），这里不再预告。
     return codes.result(
         "WF_OK",
         object={"id": task.get("id"), "name": task.get("title")},
@@ -3322,7 +3081,6 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                 "gate": "archive",
             }} if ((task.get("plan") or {}).get("complexity") != "complex") else {}),
         },
-        warnings=_env_warnings,
     )
 
 
@@ -3556,100 +3314,14 @@ def redact_patch(text):
     return "".join(pieces)
 
 
-MATERIALS_PROTOCOL = "wf-materials-v1"
-MANIFEST_NAME = "materials-manifest.json"
-# 一次物化必然写出的顶层材料文件（`check-logs/` 是可选子目录）。旧版逐文件直写留下的
-# 半包可能缺其中任意一个；缺件包不是"reviewer 读过的材料"，不能被 legacy 采纳。
-MATERIAL_FILES = ("diff.patch", "prd.md", "check.json", "status.json", "tests.json")
-
-
-def load_materials_manifest(materials_dir):
-    """轮次材料身份（manifest）：物化即固定，供续写与判定还原 reviewer 读到的版本。
-
-    manifest 缺失/损坏返回 None（按"身份丢失"处理：调用方按现场字节采纳，不重写
-    reviewer 读过的材料）；文件存在但形状不符同样返回 None——不把损坏的 manifest 当有效身份。
-    """
-    path = os.path.join(materials_dir, MANIFEST_NAME)
-    if not os.path.isfile(path):
-        return None
-    try:
-        data = records.load_json(path)
-    except Exception:
-        return None
-    if not isinstance(data, dict) or data.get("protocol") != MATERIALS_PROTOCOL:
-        return None
-    return data
-
-
-def verify_materials_manifest(manifest, materials_dir):
-    """按 manifest 逐文件核摘要；返回失配列表（空即一致）。含子目录相对路径。
-
-    分隔符两种形态都试：manifest 可能在另一平台写出（键是 `\\`），而文件名本身也可能
-    真的含反斜杠（Linux 上 `v\\1.log` 就是普通字符）。只按归一形式 join 会把这种真名
-    解析成子目录，报出"missing + not in manifest"的假 drift，且采纳出口也修不好。
-    已知静默面：真名键已存在时再加一个**同字节**的嵌套孪生文件不报 `not in manifest`
-    （内容相同，语义无差别）；字节不同则照常报 digest mismatch。
-    """
-    drift = []
-    recorded_forms = set()
-    for rel, digest in (manifest.get("files") or {}).items():
-        rel = str(rel)
-        candidates = [rel]
-        normalized = rel.replace("\\", "/")
-        if normalized != rel:
-            candidates.append(normalized)
-        recorded_forms.update(candidates)
-        actual, cause, reason = None, None, None
-        for candidate in candidates:
-            actual, cause, reason = records.file_digest_state(
-                os.path.join(materials_dir, candidate))
-            if actual:
-                break
-        if not actual:
-            drift.append({"file": rel, "reason": "missing",
-                          "unavailable_cause": cause, "detail": reason})
-        elif actual != digest:
-            drift.append({"file": rel, "reason": "digest mismatch",
-                          "recorded": digest, "actual": actual})
-    # 物化后**新增**的文件同样是"不是 reviewer 读到的那一版"：不列出来就只能在
-    # 判定后靠人去目录里看（reviewer 当时没读过它，却会被后来的判定当成材料）。
-    for base, _dirs, names in os.walk(materials_dir):
-        for name in sorted(names):
-            path = os.path.join(base, name)
-            if os.path.abspath(path) == os.path.abspath(os.path.join(materials_dir, MANIFEST_NAME)):
-                continue
-            rel = os.path.relpath(path, materials_dir)
-            if rel in recorded_forms or rel.replace(os.sep, "/") in recorded_forms:
-                continue
-            drift.append({"file": rel.replace(os.sep, "/"), "reason": "not in manifest"})
-    return drift
-
-
 MATERIALS_STAGING_PREFIX = "materials.staging-"
 
 
-def materials_identity(manifest):
-    """轮次材料的**内容身份**（唯一实现）：被审 check_id + 逐文件摘要。
-
-    不含 `generated_at`/`facts`：时间戳每次物化都变，算进来会让"内容一字不差的重出材料"
-    也判失配，出口就只剩开新一轮。`legacy_materials` 这类强弱信息由 `materials_identity_state`
-    的 `state` 另报，不进身份。
-
-    身份的两个消费者：导入登记（报告绑它读到的版本）与判定比对（结论只对它成立）。
-    manifest 不存在时返回 None（弱身份，调用方如实标注）。
-    """
-    if not isinstance(manifest, dict):
-        return None
-    body = {"check_id": manifest.get("check_id"), "files": manifest.get("files") or {}}
-    return "sha256:" + records.sha256_hex(records.canonical_bytes(body))
-
-
 def _material_staging_dir(directory):
-    """本轮材料先在 staging 组装，写全（含 manifest）后一次 rename 发布。
+    """本轮材料先在 staging 组装，写全后一次 rename 发布（中断不留半包）。
 
-    逐文件直写会在中断时留下半包，而半包没有 manifest ⇒ 下次被当成 `legacy` 采纳
-    （reviewer 读到缺件的"材料"）。`materials_identity_state` 不读 staging，残留由本函数
-    起手清掉。
+    材料是**纯派生数据**（2026-12-12，R4）：不再有材料身份/manifest，所以"半包是否可采纳"
+    这个判据也不存在了——staging 残留直接清掉，下次物化重新生成。
     """
     for name in sorted(os.listdir(directory)):
         if name.startswith(MATERIALS_STAGING_PREFIX):
@@ -3658,144 +3330,15 @@ def _material_staging_dir(directory):
 
 
 def _publish_materials(staging, materials):
-    """原子发布材料目录；并发下按**内容身份**归并，不把竞态报成路径冲突。
+    """原子发布材料目录（staging 组装完成后一次 rename）。
 
-    两个 reviewer 同时取材料时都可能读到"未物化"，后到者在发布时看到非空目录。
-    同轮同锚点重出的材料按定义是同一批字节（manifest 身份相同）⇒ 复用先到的，
-    丢弃自己的 staging（幂等重入，不是错误）；身份不同才是真冲突。
+    身份退役后没有"已发布的不同内容"这种需要归并的竞态：同轮同锚点重出的材料按定义
+    是同一批字节，先前的目录直接替换（材料不是证据，锚点才是新鲜度门禁）。
     """
-    if os.path.isdir(materials) and os.listdir(materials):
-        published = records.load_json(os.path.join(materials, MANIFEST_NAME), None)
-        incoming = records.load_json(os.path.join(staging, MANIFEST_NAME), None)
-        if published is not None and incoming is not None \
-                and materials_identity(published) == materials_identity(incoming):
-            shutil.rmtree(staging, ignore_errors=True)
-            return False
-        raise ReviewError("WF_PATH_INVALID", {
-            "reason": "materials directory already holds a different set for this round",
-            "materials": materials,
-            "published_identity": materials_identity(published),
-            "incoming_identity": materials_identity(incoming),
-            "exits": ["先 review-status 核对该轮材料身份；同轮不同内容说明对象在两次取材料之间变了",
-                      "确实要按当前对象重出材料：删除 materials/ 全部内容后重跑 review-context"]})
     if os.path.isdir(materials):
-        os.rmdir(materials)
+        shutil.rmtree(materials, ignore_errors=True)
     os.replace(staging, materials)
     return True
-
-
-def materials_identity_state(ctx, task_id, round_no):
-    """本轮材料身份状态（取材料与判定共用的唯一判据）：
-
-    `fixed`（有 manifest 且逐文件一致，未采纳过）/ `legacy_adopted`（一致但那批字节是
-    按现场采纳的，弱身份）/ `drift`（物化后被改、损坏或新增文件）/ `legacy`（有材料无
-    manifest）/ `unmaterialized`（没有材料）。返回值总含 `present`（当前文件名）。
-    
-
-    判定入口此前只读 manifest 写摘要、逐文件校验只在取材料时做——材料被改动后
-    `review-decide` 仍能返回 pass，等于 pass 声称的证据从未被核对过。判据收在这里，
-    两个入口问同一个问题，输出各自的出口。
-
-    `legacy`（有材料、无 manifest）不重写 reviewer 读过的字节，按现场采纳并记事实；
-    要按当前内容重出材料，由调用方给出"连内容一起删"的出口。
-    """
-    materials = os.path.join(round_dir(ctx, task_id, round_no), "materials")
-    present = []
-    if os.path.isdir(materials):
-        # `present` 的语义是"当前材料文件名"：子目录（如 `check-logs/`）不是材料文件。
-        # 此前把目录名也算成"有材料"，会让"删内容文件+manifest 后重跑"这条出口
-        # 落进 legacy 采纳，产出一个缺 diff/prd/check/tests 的半包却报成功。
-        present = sorted(name for name in os.listdir(materials)
-                         if name != MANIFEST_NAME and os.path.isfile(os.path.join(materials, name)))
-    manifest = load_materials_manifest(materials)
-    if manifest is not None:
-        drift = verify_materials_manifest(manifest, materials)
-        if drift:
-            return {"state": "drift", "materials": materials, "manifest": manifest,
-                    "drift": drift, "present": present}
-        # 采纳过的这批字节从未被核对过（只是"自采纳以后再没动"）：不能因为写了
-        # manifest 就升格成 fixed，否则"删 manifest 再重取"这条恢复出口会把弱身份洗掉。
-        weak = bool((manifest.get("facts") or {}).get("legacy_materials"))
-        return {"state": "legacy_adopted" if weak else "fixed", "materials": materials,
-                "manifest": manifest, "drift": [], "present": present}
-    if not present:
-        return {"state": "unmaterialized", "materials": materials, "manifest": None,
-                "drift": [], "present": present}
-    incomplete = [name for name in MATERIAL_FILES if name not in present]
-    if incomplete:
-        # 旧版逐文件直写的半包（缺必需文件）不是可采纳的"现场字节"：它的内容不构成
-        # 一套材料，采纳只会让 reviewer 读到缺件包。按未物化处理，由调用方重建或给出出口。
-        return {"state": "unmaterialized", "materials": materials, "manifest": None,
-                "drift": [], "present": present, "incomplete": incomplete}
-    return {"state": "legacy", "materials": materials,
-            "manifest": None, "drift": [], "present": present}
-
-
-def round_is_history(entries):
-    """本轮导入记录是否"没有现场身份可言"（decide 的 drift 豁免判据，唯一实现）。
-
-    restore 记录的身份来自记录、纯旧记录压根没有身份；两者都不该被现场漂移挡住。
-    只要有任一条带现场身份的 live 报告，drift 就必须拒——不能用"存在还原条目"代理。
-    """
-    items = [entry for entry in entries or [] if isinstance(entry, dict)]
-    return bool(items) and all(
-        (entry.get("materials") or {}).get("restored")
-        or not (entry.get("materials") or {}).get("identity")
-        for entry in items)
-
-
-def round_materials_basis(entries, current_identity):
-    """一轮报告的**材料基线**视图（唯一实现）：阻断与提示都读它，不各推一份。
-
-    `restored` 条目的身份来自记录，天然可能≠当前；单条不阻断。
-    同轮出现"还原 + 非还原"两份基线时，verdict 声称覆盖同一交付面却证据不同 —— 记为 mixed。
-    """
-    restored, live = [], []
-    for entry in entries or []:
-        materials = entry.get("materials") or {}
-        identity = materials.get("identity")
-        if not identity:
-            continue
-        # 当前没有材料身份（目录被清/丢失）时，**有绑定身份的报告**同样是对不上的现场：
-        # 它等不来新材料，恢复只能重出材料或开新一轮。此前这里直接跳过，status 会回落成
-        # "材料未齐，等 reviewer 产出"——一个永远等不到的出口。
-        if current_identity is not None and identity == current_identity:
-            continue
-        (restored if materials.get("restored") else live).append(entry)
-    return {"restored": restored, "live_mismatch": live,
-            "mixed": bool(restored) and bool(live),
-            "stale": bool(live)}
-
-
-def round_materials_identity(ctx, task, round_no):
-    """本轮材料的**当前**身份（报告校验与判定共用的唯一取值点）：无 manifest 即 None。"""
-    try:
-        round_no = int(round_no)
-    except (TypeError, ValueError):
-        return None
-    if round_no < 1 or not task or getattr(ctx, "root", None) is None:
-        return None
-    state = materials_identity_state(ctx, task.get("id"), round_no)
-    return materials_identity(state.get("manifest"))
-
-
-def write_materials_manifest(materials_dir, check_id, check_anchor, material_facts):
-    """物化完成后扫描材料目录写 manifest（先扫后写，manifest 自身不入 files）。"""
-    files = {}
-    for base, _dirs, names in os.walk(materials_dir):
-        for name in sorted(names):
-            path = os.path.join(base, name)
-            if os.path.abspath(path) == os.path.abspath(os.path.join(materials_dir, MANIFEST_NAME)):
-                continue
-            rel = os.path.relpath(path, materials_dir).replace(os.sep, "/")
-            digest, _cause, _reason = records.file_digest_state(path)
-            if digest:
-                files[rel] = digest
-    payload = {"protocol": MATERIALS_PROTOCOL, "check_id": check_id,
-               "check_anchor": check_anchor, "generated_at": records.now_str(),
-               "files": files, "facts": material_facts}
-    records.write_json(os.path.join(materials_dir, MANIFEST_NAME), payload)
-    return payload
 
 
 def write_materials(ctx, task, round_no, anchor, materials_dir, paths=None, delivery=None):
@@ -3804,7 +3347,7 @@ def write_materials(ctx, task, round_no, anchor, materials_dir, paths=None, deli
     交付面来自 `scope.delivery_set`；launch 声明缩小范围时由 `paths` 传入其子集，
     让"声明要发什么"与"实际物化什么"是同一份输入。未跟踪新文件必须出现在 diff.patch；
     生成失败写进 status.json 的 problems，正文留 `[wf-material-missing]`，不把失败伪装成
-    "无差异"。返回可并入入口 facts 的材料事实；写完由调用方落 manifest（材料身份）。
+    "无差异"。返回可并入入口 facts 的材料事实（R12：不再写材料身份/manifest——材料是纯派生数据）。
     """
     from . import tasks as tasks_mod
 
@@ -4047,8 +3590,9 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
                  "exits": ["重跑 task-check 生成有效 Check 后重新 review-launch"]}
         # 本轮已写的草稿在这里点名：换了 Check 后旧目录不可续写，但草稿本身还在，
         # 至少给出可读物路径与去向，不让 reviewer 无从下手。
+        # R12（2026-12-12）：槽位即报告身份（不再声明槽位）——按暂存目录里实际存在的报告列。
         drafts = []
-        for slot, _cli in declared_slots(launch):
+        for slot in staged_agents(ctx, task_id, round_no):
             candidate = agent_report_path(ctx, task_id, round_no, slot)
             if os.path.isfile(candidate):
                 drafts.append({"slot": slot, "path": candidate,
@@ -4106,113 +3650,36 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
         os.chmod(materials, 0o700)
     except OSError:
         pass
-    # 轮次材料一经物化即固定（manifest 落盘）：同轮重入校验复用、不重写——reviewer
-    # 当时读到的材料版本可由 manifest 还原。同锚点重跑 Check（新 check_id）后旧轮
-    # 续写仍读首轮材料；当前 Check 与物化 check_id 不同时在 facts 标注，判定按本轮
-    # 固定材料核对（同内容免重审与证据身份不冲突：锚点相同 ⇒ 被审的是同一份内容）。
+    # 材料是**纯派生数据**（2026-12-12，R4）：每次 review-context 按当前 Check 重出，
+    # 没有材料身份/manifest，也没有"已固定的旧版本"需要复用——新鲜度只由锚点判。
+    # staging 原子发布保留：中断不留半包。
     current_check_id = (record.get("check") or {}).get("id")
-    # 五种状态各自的处置（判据在 materials_identity_state，与 review-decide 共用）：
-    # fixed 复用；drift 阻断；legacy / legacy_adopted 按现场字节采纳（不重写 reviewer
-    # 读过的东西，后者沿用原 check_id 与采纳时间）；unmaterialized 才是首次物化。
-    material_state = materials_identity_state(ctx, task_id, round_no)
-    rebuilt_drift = None
-    if material_state["state"] == "drift":
-        # 2026-12-11（R8）：材料是派生数据——确定性重建比"让人删目录/manifest"少一步，
-        # 也不会把恢复路径变成必须知道内部文件名的知识。逐文件差异记进 facts。
-        rebuilt_drift = list(material_state.get("drift") or [])
+    if os.path.isdir(materials):
         shutil.rmtree(materials, ignore_errors=True)
-        material_state = materials_identity_state(ctx, task_id, round_no)
-    if material_state["state"] == "fixed":
-        # 复用即不重写 manifest：其中记录的 check_id 是**被审 Check**的身份，不能被
-        # 后来的同锚点 Check 覆盖（重写会让判定引用的身份随重跑漂移）。
-        manifest = material_state["manifest"]
-        material_facts = dict((manifest or {}).get("facts") or {}, materials_fixed=True)
-    elif material_state["state"] in ("legacy", "legacy_adopted"):
-        # 采纳：不重写 reviewer 读过的字节。已有 manifest（此前已采纳过）时沿用它的
-        # check_id 与首次采纳时间，只用当前字节重算摘要——否则每重入一次就把
-        # "这批材料由哪个 Check 物化"改写一次，且弱身份被洗成 fixed。
-        prior = (material_state["manifest"] or {}).get("facts") or {}
-        material_facts = {"legacy_materials": True,
-                          "adopted_files": (material_state["present"]  # 顶层名，非路径
-                                            or sorted(prior.get("adopted_files") or [])),
-                          "adopted_at": prior.get("adopted_at") or records.now_str(),
-                          "note": "材料无核对身份（按现场字节采纳，未证明未被改动）"}
-        prior_check_id = (material_state["manifest"] or {}).get("check_id")
-        if not prior_check_id:
-            # 采纳旧包时优先沿用导入记录里的被审 check_id：材料字节没变、只是 manifest
-            # 丢了时，同锚点重跑 Check（新 id）不应把旧报告的身份改掉。
-            _imported_round = [entry for entry in (record.get("reviews") or {}).get("imported") or []
-                               if isinstance(entry, dict)
-                               and int(entry.get("round") or 0) == int(round_no)]
-            _check_ids = {(entry.get("anchor") or {}).get("check_id") for entry in _imported_round
-                          if (entry.get("anchor") or {}).get("check_id")}
-            if len(_check_ids) == 1:
-                prior_check_id = next(iter(_check_ids))
-        manifest = write_materials_manifest(
-            materials, prior_check_id or current_check_id, anchor, material_facts)
-    else:
-        # 未物化（含"删内容文件+manifest"后的恢复形态）：目录里可能只剩 `check-logs/`
-        # 这类子目录，或一份缺必需文件的旧半包。子目录是残留、重建；缺件旧包不静默采纳、
-        # 也不静默删除证据——给"删全部内容重建"与"放回完整备份"两个出口。
-        if os.path.isdir(materials):
-            if material_state.get("present"):
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "本轮材料包不完整（缺必需文件），不按旧包采纳",
-                    "missing": material_state.get("incomplete") or [],
-                    "present": material_state["present"],
-                    "exits": ["删除 materials/ 下全部内容后重跑 review-context（按当前 Check 重建）",
-                              "有完整备份时把原字节放回材料目录（原报告继续有效）"]})
-            shutil.rmtree(materials, ignore_errors=True)
-        staging = _material_staging_dir(directory)
-        try:
-            material_facts = write_materials(ctx, record, round_no, anchor, staging,
-                                             paths=paths, delivery=delivery)
-            if rebuilt_drift is not None:
-                material_facts["materials_rebuilt"] = {"reason": "manifest drift",
-                                                       "drift": rebuilt_drift}
-            manifest = write_materials_manifest(staging, current_check_id, anchor, material_facts)
-            _publish_materials(staging, materials)
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
-    # 首次物化后重算状态：`material_state` 是写入前的判定输入（决定走哪个分支），
-    # 直接拿它回显会让本调用自己产出的材料在响应里仍显示 unmaterialized/fixed=false
-    # （2026-11-25 复杂链路 dogfood 实测：reviewer 拿到"材料未物化"的错误事实）。
-    material_state = materials_identity_state(ctx, task_id, round_no)
+    staging = _material_staging_dir(directory)
+    try:
+        material_facts = write_materials(ctx, record, round_no, anchor, staging,
+                                         paths=paths, delivery=delivery)
+        _publish_materials(staging, materials)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     # 授权边界事实与首次分支同源（launch 记录是唯一登记处）：续写（上下文丢失后重入）
     # 恰是最需要重读"本轮授权我读什么、排除什么"的场景。
     launch_facts = {"submitted_scope": (launch or {}).get("submitted_scope") or {},
                     "readable_scope": (launch or {}).get("readable_scope") or {},
                     "exclusions": list((launch or {}).get("exclusions") or []),
                     "anchor": (launch or {}).get("anchor") or {"check_anchor": anchor}}
-    request_paths = {}
-    request_path = None
-    for _slot, _cli in declared_slots(launch):
-        _path = os.path.join(slot_dir(ctx, task_id, round_no, _slot), "request.json")
-        request_paths[_slot] = _path
-        if _cli and _cli == agent:
-            request_path = _path
-    if request_path is None:
-        # 旧请求有声明槽位时任取一份（内容相同）；新请求不声明份数，读本轮公共 request.json。
-        request_path = (sorted(request_paths.values())[0]
-                        if request_paths
-                        else os.path.join(round_dir(ctx, task_id, round_no), "request.json"))
+    # R12（2026-12-12）：不再有逐槽位目录——本轮只有一份公共 request.json。
+    request_path = os.path.join(round_dir(ctx, task_id, round_no), "request.json")
     materials_facts = {"diff": os.path.join(materials, "diff.patch"),
                        "prd": os.path.join(materials, "prd.md"),
                        "check": os.path.join(materials, "check.json"),
                        "tests": os.path.join(materials, "tests.json"),
                        "status": os.path.join(materials, "status.json"),
                        # P2-8（2026-11-21 六轮）：授权请求原件——reviewer 需要时可核对
-                       # "本轮授权我读什么、排除什么"；路径指向发起写入的槽位目录。
-                       "request": request_path,
-                       "request_slots": request_paths}
-    # 材料身份回显：state 与 fixed 都取真实判据（此前恒报 fixed=true，legacy/采纳态也说"已固定"，
-    # reviewer 与主会话都看不出身份强弱）。identity 是报告要抄进 materials 块的值。
-    materials_check = {"state": material_state["state"],
-                       "fixed": material_state["state"] == "fixed",
-                       "identity": materials_identity(manifest),
-                       "check_id": manifest.get("check_id"),
-                       "current_check_id": current_check_id}
+                       # "本轮授权我读什么、排除什么"；R12 起只有本轮公共目录这一份。
+                       "request": request_path}
     target = agent_report_path(ctx, task_id, round_no, agent)
     status = read_agent_status(target)
     if reset:
@@ -4243,22 +3710,16 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
                    "submitted_paths": (sorted(str(item) for item in declared_paths)
                                        if isinstance(declared_paths, list) else None),
                    "skeleton_fields": list(REPORT_FIELDS),
-                   "materials_check": materials_check,
                    **launch_facts})
     if status == "done":
         raise ReviewError("WF_REVIEW_INVALID",
                           {"reason": "this agent already has a report for the round",
                            "agent": agent, "round": round_no, "status": status, "path": target,
-                           # done 报告改不了骨架，但缺身份时要知道往哪补：给出当前身份，别只说"去导入"
-                           "materials_check": materials_check,
                            "exits": ["报告已完成，下一步 review-import",
-                                     "报告缺 materials 块（此前版本写的）时，把 materials_check.identity "
-                                     "按 `{'materials': {'identity': …}}` 补进协议块再导入",
                                      "同一轮要第二份报告就换一个评审者标识（`--as` 不同，如 codex-b；"
                                      "同一 CLI 的新会话即可，不必换 CLI），或先导入这份再按新锚点开新一轮"]})
-    records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor, minimal=minimal,
-                                                 launch=launch,
-                                                 materials_identity=materials_check["identity"]))
+    records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor,
+                                                 minimal=minimal, launch=launch))
     from . import codes
 
     return codes.result(
@@ -4276,7 +3737,6 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
                "submitted_paths": (sorted(str(item) for item in declared_paths)
                                    if isinstance(declared_paths, list) else None),
                "skeleton_fields": list(REPORT_FIELDS),
-               "materials_check": materials_check,
                **launch_facts},
     )
 
@@ -4322,13 +3782,13 @@ def evidence_identity_problem(previous, incoming_digest, file_digest, *, restore
     return None
 
 
-def import_next_text(task, round_no, *, missing_slots=()):
+def import_next_text(task, round_no):
     """导入后的下一步（纯函数，便于单测）：一轮导入半完成态该往哪走。
 
     与判定共用同一条"轮次"规则（2026-12-08）：
     - 旧轮（被最新轮取代，无论是否已判定）：报告只作留档，不参与判定；
     - 最新轮已判定且判定后又多了报告：不并入该轮结论，要纳入须开新一轮；
-    - 最新轮报告没到齐：按已导入报告即可判定（要不要等齐由人判断）；
+    - 最新轮只到了一部分报告：按已导入报告即可判定（R12：没有"声明了还没到"这种事实）；
     - 其余：去生成主会话复核并判定。
     """
     reviews = (task or {}).get("reviews") or {}
@@ -4347,10 +3807,6 @@ def import_next_text(task, round_no, *, missing_slots=()):
         return (f"第 {int(round_no)} 轮已判定：本报告已留档（{', '.join(late)}），"
                 f"**不并入该轮结论**（证据集合已固定）。要纳入了结论请 `review-launch` 发起新一轮；"
                 f"开新一轮之前不要重复 review-decide（会被拒）")
-    if missing_slots:
-        return (f"还差槽位报告（{'、'.join(missing_slots)}）：现在就可以按已导入的报告"
-                f"`review-decide --round {int(round_no)} --main-review-draft` 判定，也可以等齐再判；"
-                f"判定后再补的报告要纳入结论须开新一轮（pass/unavailable 的复核不可替换）")
     return (f"第 {int(round_no)} 轮报告已齐：用 `review-decide --round {int(round_no)} "
             "--main-review-draft` 生成复核骨架，"
             "逐轴填 pass/fail + basis（留空 = 未覆盖，判定会转 WF_SEMANTIC_DECISION 要人签缺口）、"
@@ -4434,6 +3890,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         # 导入是证据入库，能入的先入，失败槽位在 facts.import_errors 单列（含原因与出口）。
         imported, import_errors, results_by_agent = [], [], {}
         last = None
+        first_error = None
         for found, candidate in targets:
             try:
                 result = import_report(ctx, task, round_no, None, candidate,
@@ -4446,12 +3903,15 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                                       "code": getattr(exc, "code", "WF_REVIEW_INVALID"),
                                       "reason": str((exc.facts or {}).get("reason", exc)),
                                       "exits": list((exc.facts or {}).get("exits") or [])})
+                first_error = first_error or (found, exc)
         if not imported and import_errors:
-            # 一份都没能入库：按原语义抛第一份的错误（不伪造部分成功）
-            raise ReviewError(import_errors[0]["code"],
-                              {"reason": import_errors[0]["reason"],
-                               "agent": import_errors[0]["agent"],
-                               "exits": import_errors[0]["exits"]})
+            # 一份都没能入库：按原语义抛第一份的错误（不伪造部分成功）。**原样带出它的 facts**——
+            # 逐项 problems（哪条规则不成立、交叠了哪个模式）是"按问题清单修正"的唯一依据，
+            # 只留 reason/exits 会让出口指向一份不存在的清单。
+            found, exc = first_error
+            raise ReviewError(getattr(exc, "code", "WF_REVIEW_INVALID"),
+                              dict(exc.facts or {},
+                                   agent=(exc.facts or {}).get("agent") or found))
         last = last or {}
         facts = dict(last.get("facts") or {})
         facts["imported_agents"] = imported
@@ -4488,12 +3948,8 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         current_record = records.load_json(os.path.join(_task_dir(ctx, task), "task.json")) or task
     except Exception:  # noqa: BLE001 — 记录读不到时仍按调用方给的 task 做输入面检查
         current_record = task
-    _input_facts = report_input_problems(
-        payload, task=current_record, text=text,
-        materials_identity=round_materials_identity(ctx, current_record, round_no),
-        materials_required=not restore, materials_restored=restore)
+    _input_facts = report_input_problems(payload, task=current_record, text=text)
     input_problems = flatten_checks(_input_facts["checks"])
-    # restore 只放宽"身份相等"（校验器已按 `materials_restored` 处理），格式问题照报。
     if input_problems:
         raise ReviewError("WF_REVIEW_INVALID",
                           {"reason": "report input does not satisfy the protocol",
@@ -4508,12 +3964,8 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         declared_round = None
     if declared_round != int(round_no):
         raise ReviewError("WF_REVIEW_INVALID", {"reason": "round mismatch", "report": payload.get("round")})
-    # 材料在物化后被改动：2026-12-11（R8）起只作事实（`materials.state=drift` + 逐文件差异），
-    # 不再拒绝导入——材料是派生数据，锚点仍保证被审内容未变；`review-context` 会确定性重建。
-    material_state = materials_identity_state(ctx, task.get("id"), round_no)
-    # 身份优先看文件名；正文写了就要一致（2026-11-07：正文不再要求该字段）
-    if payload.get("reviewer-id") and normalize_agent(payload.get("reviewer-id")) != identity:
-        raise ReviewError("WF_REVIEW_INVALID", {"reason": "reviewer-id mismatch", "report": payload.get("reviewer-id")})
+    # 身份只看文件名（2026-11-07 起正文不再要求 `reviewer-id`；R12 2026-12-12 删除正文核对——
+    # 正文自报与文件名不一致不再拒，文件名就是证据身份）。
     from . import lock
 
     with lock.acquire(ctx.root, holder_hint="review-import"):
@@ -4571,23 +4023,13 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                                          staged_agents(ctx, task.get("id"), round_no))
             record_slot = next((name for name, item in assignment.items()
                                 if item.get("agent") == identity), None)
-            if not record_slot and not declared_slots(launch):
-                # 2026-12-10：本轮没有声明槽位——报告文件名就是身份，槽位记 agent 名。
-                record_slot = identity
             if not record_slot:
+                # 槽位就是身份（R12）：名字占不到槽位只可能是同轮同身份已被另一份报告占用。
                 raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "no declared slot left for this reviewer",
+                    "reason": "reviewer identity already used in this round",
                     "agent": identity, "round": int(round_no),
-                    "declared": [name for name, _cli in declared_slots(launch)],
                     "imported": [item.get("slot") for item in round_imported],
-                    "exits": ["按已声明的槽位数减少本轮报告，或用 review-launch 重新发起足够槽位的轮次"]})
-        # 身份由文件名承载（仅发现模式）：正文若仍写 source-cli / reviewer-id 必须与文件名一致
-        for field in (("source-cli", "reviewer-id") if discovered else ()):
-            if payload.get(field) and normalize_agent(payload.get(field)) != identity:
-                raise ReviewError("WF_REVIEW_INVALID",
-                                  {"reason": f"report {field} differs from its file name",
-                                   "field": field, "report": payload.get(field),
-                                   "file_agent": identity, "slot": record_slot})
+                    "exits": ["同一轮同一身份只作同一份证据：换报告文件名（`review-<agent>.md`）或开新一轮"]})
         # 引用必须属于当前批准集合；本任务内改过的规则不得当判据（机制稿 §9.2、K3c）
         index, changed = assertion_index(ctx, task)
         deprecated_refs = deprecated_clause_refs(ctx, task)
@@ -4638,14 +4080,12 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
             else:
                 facts["drift_diffs"] = drift
             raise ReviewError("WF_REVIEW_INVALID", facts)
-        # 2026-11-07：目录与文件名统一为 `review/round-N/review-<agent>.md`
-        # （与暂存目录同名同构，少一层"哪份是哪份"的解释）。旧名仍可读。
+        # 目录与文件名统一为 `review/round-N/review-<agent>.md`（与暂存目录同名同构）。
+        # R12（2026-12-12）：`review/review-round-N/<agent>.md` 的旧路径回退已删除——wf 从未
+        # 正式使用，不存在旧报告；只认这一个形状。
         target_dir = os.path.join(path, "review", f"round-{int(round_no)}")
         os.makedirs(target_dir, exist_ok=True)
         target = os.path.join(target_dir, f"review-{identity}.md")
-        legacy = os.path.join(path, "review", f"review-round-{int(round_no)}", f"{identity}.md")
-        if not os.path.exists(target) and os.path.exists(legacy):
-            target = legacy
         existing_digest, existing_cause, existing_reason = records.file_digest_state(target)
         if existing_cause == "unreadable":
             raise ReviewError("WF_REVIEW_INVALID",
@@ -4705,26 +4145,10 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                 "at": records.now_str(),
                 "reason": "pre-verdict revision",
             }]
-        # 报告绑定它读到的那批材料（A1 裁定）：身份在导入时登记，判定按它核对。
-        # restore 保留原身份——不拿当前材料替旧报告作证。没有声明过 `materials` 的旧报告
-        # 照当前身份记但不宣称绑定（`unbound`），不阻断在途轮。
-        if restore and previous is not None and previous.get("materials"):
-            entry_record["materials"] = dict(previous.get("materials"), restored=True)
-        elif restore:
-            identity_now = materials_identity(material_state["manifest"])
-            entry_record["materials"] = dict(
-                {"identity": identity_now} if identity_now else {"state": material_state["state"]},
-                restored=True, unbound=True)
-        else:
-            identity_now = materials_identity(material_state["manifest"])
-            entry_record["materials"] = ({"identity": identity_now} if identity_now
-                                         else {"state": material_state["state"]})
-            if material_state["state"] == "drift":
-                # 导入记录如实登记漂移事实（判定侧只报事实，不阻断）。
-                entry_record["materials"]["state"] = "drift"
-                entry_record["materials"]["drift"] = list(material_state.get("drift") or [])
-            if not payload.get("materials"):
-                entry_record["materials"]["unbound"] = True
+        # 材料身份已退役（2026-12-12，R4）：导入记录不再登记材料身份/漂移；材料是纯派生数据，
+        # 新鲜度只由锚点判。`restore` 只还原报告摘要与锚点身份，不再带材料语义。
+        if restore:
+            entry_record["restored"] = True
         # 标准漂移在**导入**这一侧也标成事实（判定侧才阻断）：让"这份报告提交时标准已变"可见，
         # 又不因为"判断还没写"把正常顺序（导入 → 判断 → 判定）卡住。
         standard_positions = standard_drift_positions(
@@ -4748,13 +4172,8 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
     from . import codes
 
     # A2（三轮二审）：导入是半完成态——next_ 给全收敛引线，不给"只差另一份报告"的错觉。
-    # 全部在机制内可判：按 launch 声明槽位与已导入槽位求差集。
-    launch_slots_now = [slot.get("slot") for slot in ((launch or {}).get("slots") or [])
-                        if isinstance(slot, dict) and slot.get("slot")]
-    imported_slots_now = sorted({str(entry.get("slot")) for entry in imported
-                               if int(entry.get("round") or 0) == int(round_no)})
-    missing_slots = [slot for slot in launch_slots_now if slot not in imported_slots_now]
-    next_text = import_next_text(task, round_no, missing_slots=missing_slots)
+    # R12（2026-12-12）：不声明份数即没有"还差哪几份"，下一步只按轮次规则给。
+    next_text = import_next_text(task, round_no)
     return codes.result(
         "WF_OK",
         object={"id": task.get("id"), "name": task.get("title")},
@@ -4762,12 +4181,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         next_=next_text,
         facts={"round": int(round_no), "slot": record_slot, "report_digest": digest,
                "verdict": payload.get("verdict"), "findings": payload.get("findings"),
-               "missing_slots": missing_slots,
                **(dict(agent=identity) if discovered else {}),
-               **({"materials_drift": _materials_drift_facts(
-                       _input_facts.get("materials_drift"), material_state)}
-                  if (_input_facts.get("materials_drift")
-                      or material_state["state"] == "drift") else {}),
                },
     )
 
@@ -4907,12 +4321,7 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
     （`report_invalid` / `anchor_stale`），供 `launches[].blocked` 直接呈现。
     """
     problems, failures, gaps_out, source_clis, blockers = [], [], [], [], []
-    drift_facts = []
     report_axes = {}
-    declared_slots = {slot.get("slot"): slot.get("reviewer_cli")
-                      for slot in (launch or {}).get("slots") or []
-                      if isinstance(slot, dict) and slot.get("slot")}
-    current_materials = round_materials_identity(ctx, task, round_no)
     for entry in imported:
         rel = entry.get("report_path")
         if not rel:
@@ -4951,7 +4360,7 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
             problems.append(problem)
             blockers.append("report_invalid")
             continue
-        proposer = normalize_agent(entry.get("agent") or payload.get("source-cli") or entry.get("slot"))
+        proposer = normalize_agent(entry.get("agent") or entry.get("slot"))
         source_clis.append(proposer)
         report_anchor = payload.get("check-anchor")
         if not isinstance(report_anchor, dict) or report_anchor.get("check_anchor") != anchor:
@@ -4959,39 +4368,16 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
             problems.append({"slot": entry.get("slot"), "reason": "report anchor does not match current check",
                              "report_anchor": report_anchor, "current_anchor": anchor})
             blockers.append("anchor_stale")
-        declared_cli = declared_slots.get(entry.get("slot"))
-        if (declared_cli and payload.get("protocol") != MINIMAL_PROTOCOL
-                and payload.get("source-cli") != declared_cli):
-            problems.append({"slot": entry.get("slot"), "reason": "report source-cli not declared for slot",
-                             "source_cli": payload.get("source-cli"), "declared": declared_cli})
-            blockers.append("report_invalid")
+
         # 输入面走**共享实现**（与 lint / import 同源）：同一份报告在三处的输入结论一致。
         # 状态头不在判定处重核——它是"导入时是否已完成"的事实，已在导入那一刻定案，
         # 判定侧重读同一份已导入文件不会产生新信息。
-        shared = report_input_problems(
-            payload, task=task, launch=launch, materials_identity=current_materials,
-            materials_restored=bool((entry.get("materials") or {}).get("restored")))
+        shared = report_input_problems(payload, task=task, launch=launch)
         for problem in flatten_checks(shared["checks"]):
             problems.append(dict(problem, slot=entry.get("slot")))
             blockers.append("report_invalid")
-        # 登记过材料身份、但与本轮当前材料不同：判定读不到 reviewer 当时读的那批字节。
-        bound = (entry.get("materials") or {}).get("identity")
-        # 基线视图只算一次（同一实现供提示与 status 复用）
-        basis = round_materials_basis(imported, current_materials)
-        # restore 记录的身份来自记录本身（历史证据），与现场不同是常态：降为事实不阻断，
-        # 否则"恢复入口允许导入、判定却永远过不去"。`unbound` 同档说明强度。
-        if bound and current_materials and bound != current_materials:
-            restored_entry = bool((entry.get("materials") or {}).get("restored"))
-            mixed = basis["mixed"]
-            if not restored_entry or mixed:
-                # R8（2026-12-11）：材料身份不同只作事实（`materials_drift`），不再阻断判定。
-                # 锚点仍是硬门禁——报告审的内容没变；材料副本被换不改变代码事实。
-                drift_facts.append({"slot": entry.get("slot"),
-                                    "reason": ("round mixes restored and current material identities"
-                                               if mixed else "imported report is bound to different round materials"),
-                                    "bound": bound, "current": current_materials,
-                                    "restored": restored_entry,
-                                    "unbound": bool((entry.get("materials") or {}).get("unbound"))})
+        # 材料身份已退役（2026-12-12，R4）：判定不再比对报告/记录里的材料身份，锚点是
+        # 唯一新鲜度门禁（报告审的内容没变即可判）。
         report_axes[entry.get("slot")] = payload.get("axes") or {}
         # 缺口只由 `axes: uncovered` 承载。`scope-exceptions` / `material-gaps` 这类自由文本
         # 不再一义多用：主会话复核补足或人接受缺口，材料不足写进对应轴。
@@ -5003,7 +4389,7 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
                              "findings": blocking})
     return {"problems": problems, "failures": failures, "gaps_out": gaps_out,
             "source_clis": source_clis, "blockers": sorted(set(blockers)),
-            "report_axes": report_axes, "materials_drift": drift_facts}
+            "report_axes": report_axes}
 
 
 def review_independence_advisory(reviewers, implementation, *, imported_count):
@@ -5115,7 +4501,6 @@ def launch_facts(ctx, task):
         imported = [item for item in reviews.get("imported") or []
                     if isinstance(item, dict) and int(item.get("round") or 0) == round_no]
         form = _launch_form(imported)
-        declared_slots = len(entry.get("slots") or [])
         reviewers = sorted({normalize_agent(item.get("agent") or item.get("slot"))
                             for item in imported if item.get("slot")})
         implementer = review_cli(entry.get("implementation_cli"))
@@ -5128,15 +4513,6 @@ def launch_facts(ctx, task):
             problems = report_facts["problems"]
         advisory = review_independence_advisory(
             reviewers, {implementer} if implementer else set(), imported_count=len(imported))
-        missing = missing_declared_slots(entry, imported)
-        shortfall = slot_shortfall(entry, imported)
-        if missing or shortfall:
-            # 声明了更多槽位而报告没到：不阻断（按已有报告判定），但要如实回显还差几份。
-            advisory.append({"kind": "slots_not_arrived", "missing": missing,
-                             **(shortfall or {}),
-                             "declared": declared_slots, "imported": len(imported),
-                             "guidance": "报告没到齐只作提示：判定前补齐可在同一轮重判，"
-                                         "判定后再补要纳入结论须开新一轮"})
         # B3：`blocked` 是组标签（report_invalid / anchor_stale）。标签命中时**并排**给出它
         # 概括的事实行，否则"哪一份、因为什么"就被 token 遮住了；`advisory` 是不阻断的
         # 使用指引（单审查者/同 CLI/同名报告/槽位未到，见 `review_independence_advisory`）。
@@ -5151,7 +4527,6 @@ def launch_facts(ctx, task):
                 replaced = sorted(key for key in set(current_image) & set(frozen["image"])
                                   if current_image.get(key) != frozen["image"].get(key))
         out.append({"round": round_no, "form": form, "imported": len(imported),
-                    "declared": declared_slots,
                     "decided": latest_decision(task, round_no) is not None,
                     "blocked": sorted(set(blocked)),
                     "problems": problems,
@@ -5290,8 +4665,15 @@ def exits_for(facts):
         exits.append({"condition": "C1", "action": "rerun_check", "round": None})
     if facts["open_blocking"]:
         exits.append({"condition": "C2", "action": "record_disposition", "round": None})
-    # C3 已降为事实（2026-12-11 R4）：判定后报告不可核不再产生"找回原字节/人裁放行"这类
-    # 完成条件出口；不可核条目仍完整列在 `unverifiable`/`evidence_unavailable` 里作事实。
+    # C3 分两档（2026-12-12，R8）：被 pass 判定覆盖的不可核报告只作保管事实；**未判定/非 pass
+    # 轮**的不可核报告仍是阻断归档的条件（`gates.final_gate` 同源），因此必须给可执行出口——
+    # 只删阻断分支会留下"条件 false 但放行"或"阻断却无出口"。
+    undecided = list(facts.get("undecided") or [])
+    for round_no in sorted({int(item.get("round") or 0) for item in undecided}):
+        items = [item for item in undecided if int(item.get("round") or 0) == round_no]
+        exits.append({"condition": "C3", "action": "restore_bytes", "round": round_no})
+        if any(item.get("release_allowed") for item in items):
+            exits.append({"condition": "C3", "action": "human_release", "round": round_no})
     c4_met = (not facts["review_required"]
               or (conclusion.get("verdict") == "pass" and conclusion.get("binding")))
     if not c4_met:
@@ -5377,6 +4759,9 @@ def repair_scope(ctx, task):
         "unverifiable": unverifiable,
         "evidence_unavailable": [item for item in unverifiable
                                  if item.get("round") in passed],
+        # C3 的**未判定档**（`split_unverifiable` 的唯一实现，与归档门禁同源）：
+        # `exits_for` 只对这一档给出口——判定已完成的不可核报告只作保管事实。
+        "undecided": split_unverifiable(ctx, task)[1],
         "conclusion": conclusion,
     }
     return dict(facts, exits=exits_for(facts))
@@ -5679,9 +5064,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         # ⑥ 消费写点②：本命令观察到「放行记录对应的报告当前可核实」→ 该放行失效。
         # A8：只登记关闭也是写点，两条路径共用这一次调用（一个写点只消费一次）。
         consume_recovered(ctx, task)
-        # 本轮材料身份：结果按它记引用；drift 只作事实（2026-12-11，R8）。
-        material_state = materials_identity_state(ctx, task.get("id"), round_no)
-        materials_drift_fact = None
         if not register_only and not unavailable_path:
             # 正式结论必须绑定有效的 Check；只发起/导入已核，判定不能拿已失效 Check 产 verdict。
             from . import gates as gates_mod
@@ -5699,21 +5081,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                        blockers=validity.get("blockers"),
                                        exits=["重新 Check 后再判定",
                                               "无法重查时交人/按暂停处置；Check 失效不属审查不可用声明"]))
-            # 判定消费的是**本轮材料**：取材料时核过不等于此刻还成立。材料在物化后被改，
-            # 报告与 verdict 就都失去被审对象（P1：此前判定只把 manifest 抄进结果）。
-            # 本轮导入记录是否"没有现场身份可言"（此处 `imported` 还没组装，直接从记录取）：
-            # restore 记录的身份来自记录、纯旧记录压根没有身份。两种都不该被现场漂移挡住。
-            _round_entries = [entry for entry in reviews.get("imported") or []
-                              if isinstance(entry, dict) and int(entry.get("round") or 0) == int(round_no)]
-            history_round = round_is_history(_round_entries)
-            if material_state["state"] == "drift" and not history_round:
-                # R8（2026-12-11）：材料是派生数据，被改只作事实（`facts.materials_drift`）。
-                # 锚点仍是硬门禁——报告审的内容没变；要恢复可核身份就重跑 review-context。
-                materials_drift_fact = {
-                    "reason": "本轮材料在物化后被改动",
-                    "drift": material_state["drift"],
-                    "manifest_check_id": (material_state["manifest"] or {}).get("check_id"),
-                }
         if register_only:
             # A8：只登记复核关闭或主会话已核实 finding。与判定共用同一把锁、同一套处置校验，
             # 但**不产生结论**：result / rounds[] 一律不动。
@@ -5884,7 +5251,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                              action_state=task["action"]["state"]),
                 next_="关闭已登记（不产生审查结论）；需要结论时另行 review-decide",
                 facts={"register_only": True,
-                       "materials_state": material_state["state"],
                        "registered": len(dispositions),
                        "registered_main_findings": registered_main,
                        "closing": len(closed),
@@ -5964,8 +5330,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                         "exits": ["要纳入迟到的报告：review-launch 发起新一轮（复核与报告都属于新轮）",
                                   "不纳入：保持原结论；迟到报告在 review-status 的 stale_extra 里可见"],
                     })
-            # 声明但未到的槽位：只来自 launch 记录（发现式导入仍按已导入报告判定）。
-            missing_slots = missing_declared_slots(launch, imported)
             # 报告/锚点问题与人数/异种问题**分列**（矩阵 #28）：两个共享函数不合并。
             report_facts = review_report_problems(ctx, task, round_no=round_no, launch=launch,
                                                  imported=imported, anchor=anchor)
@@ -5985,23 +5349,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             # 因此这里不再有"人数/异种不合格"的拒绝分支。
             advisory = review_independence_advisory(distinct, implementation,
                                                     imported_count=len(imported))
-            _shortfall = slot_shortfall(launch, imported)
-            if missing_slots or _shortfall:
-                advisory.append({"kind": "slots_not_arrived", "missing": missing_slots,
-                                 **(_shortfall or {}),
-                                 "guidance": "本轮按已导入的报告判定；判定前补齐可在同一轮重判，"
-                                             "判定后再补的报告要纳入结论须开新一轮"
-                                             "（pass/unavailable 的复核不可替换）"})
             verdict = "pass"
             facts = {"reviewer_clis": distinct}
-            # 材料漂移只有一个事实键：manifest 漂移（`manifest`）与报告绑定身份不符（`reports`）。
-            _drift = {}
-            if materials_drift_fact:
-                _drift["manifest"] = materials_drift_fact
-            if report_facts.get("materials_drift"):
-                _drift["reports"] = report_facts["materials_drift"]
-            if _drift:
-                facts["materials_drift"] = _drift
             if advisory:
                 facts["advisory"] = advisory
             # 主会话复核（2026-11-13）：报告是辅助证据；产生 verdict 前必须有本轮五轴复核。
@@ -6319,38 +5668,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         rounds.append(_decision)
         reviews["rounds"] = rounds
         facts = dict(facts, scope=scope_facts)
-        if material_state["state"] != "fixed":
-            # 身份强度如实上报：判定通过时材料是否有可核身份，不能靠调用方自己翻目录。
-            weak = material_state["state"] in ("legacy", "legacy_adopted")
-            drift = material_state["state"] == "drift"
-            facts = dict(
-                facts, materials_state=material_state["state"],
-                materials_note=("材料没有可核身份（按现场字节采纳，未证明未被改动；"
-                                "身份只覆盖 manifest 列出的文件）；"
-                                "要可核身份则删材料内容**和** manifest 后重跑 review-context" if weak else
-                                "材料在物化后被改动；本轮的结论按**记录给出的身份**成立"
-                                "（纯旧记录没有身份时见 unbound），现场字节只作参考"
-                                "（要恢复可核身份就放回原字节）" if drift else
-                                "本轮没有可用材料包（目录不在或不完整）：报告读到的材料已不可还原"))
-        # 判定引用的材料身份：本轮 manifest（轮次材料一经物化即固定）的摘要——
-        # "判定通过时 reviewer 读到的是哪份 check.json/日志"由此可还原，不靠时间推断。
-        # `state` 同时如实暴露身份强度：legacy=无身份记录（按现场采纳）、unmaterialized=无材料。
-        _manifest = material_state["manifest"]
-        # 判定引用的材料身份取**报告绑定的那条**（结论对它成立），当前身份另列对账：
-        # 旧实现在这里只记当前 manifest，重物化后结论会冒充"审的是新那份"。
-        _bindings = sorted({(entry.get("materials") or {}).get("identity") for entry in imported
-                            if (entry.get("materials") or {}).get("identity")})
-        _current = materials_identity(_manifest)
-        _materials_identity = {"state": material_state["state"],
-                               # 老报告没绑身份（`unbound`）时只能记当前值，别留空数组
-                               "identity": ((_bindings[0] if len(_bindings) == 1 else _bindings)
-                                            or _current),
-                               "unbound": any(not (entry.get("materials") or {}).get("identity")
-                                              or (entry.get("materials") or {}).get("unbound")
-                                              for entry in imported),
-                               "check_id": (_manifest or {}).get("check_id")}
-        if _current and _bindings and _current not in _bindings:
-            _materials_identity["current"] = _current
         result = {
             "verdict": verdict,
             "round": int(round_no),
@@ -6364,7 +5681,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             # `facts.advisory`（本 result 的 facts 已含）。裸 `degraded` 字段保留恒 None 只为读旧
             # 记录/旧调用方：旧结果里的 `single-provider` 不会让新消费点误判。
             "degraded": None,
-            "materials": _materials_identity,
         }
         reviews["result"] = result
         # 历史 fail 事实由上面的 append-only `rounds[]`（每轮 verdict）承载，不另落

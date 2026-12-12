@@ -1,7 +1,9 @@
-"""session.py — 对象键、旧绑定只读与可丢弃侧车（S1b 后不再承载宿主身份）。
+"""session.py — 对象键与可丢弃侧车（不承载宿主身份，也不读旧绑定文件）。
 
-S1b 删除了 anchors/attachments/host-map/auto identity；`load_binding` 的合成对象指针
-只回答“这个 key 指向哪个对象”，不是持久绑定、不是写入许可。
+S1b 删除了 anchors/attachments/host-map/auto identity；R12（2026-12-12）删除了
+`.wf/session-bindings/*.json` 的读取与 `binding_owners`：`load_binding` 只把显式对象键
+（`task:<id>`/`run:<id>`）合成为指针，只回答“这个 key 指向哪个对象”，不是持久绑定、
+不是写入许可。
 """
 
 from __future__ import annotations
@@ -21,24 +23,13 @@ def session_key(session: dict) -> str:
     return records.sha256_hex(records.canonical_bytes({"provider": provider, "identity": identity}))
 
 
-STATELESS_KEYS = frozenset({"definition", "review-context", "run"})
-
-
-def binding_path(root, key: str):
-    return join(root, f".wf/session-bindings/{key}.json")
-
-
 def load_binding(root, key: str, default=None):
-    """读会话绑定；S1 的显式对象键（`task:<id>`/`run:<id>`）返回合成指针。
+    """会话键 → 对象指针（**只由显式对象键合成**，2026-12-12 R12 起不再读绑定文件）。
 
-    合成指针只回答“这个 key 指向哪个对象”，不是持久绑定、不参与写入许可；
-    真实绑定文件存在时始终优先（旧 enable/bind 会话保持原行为）。
+    `task:<id>`/`run:<id>` 返回合成指针：它只回答"这个 key 指向哪个对象"，不是持久绑定、
+    不是写入许可。`.wf/session-bindings/<key>.json` 的读取已删除（wf 从未正式使用，不存在
+    旧绑定记录）；其他键一律返回 `default`。
     """
-    data = records.load_json(binding_path(root, key), None)
-    if data is not None:
-        return data
-    if key in STATELESS_KEYS:
-        return None
     if isinstance(key, str) and ":" in key:
         kind, _, ident = key.partition(":")
         if kind in ("task", "run") and ident:
@@ -57,31 +48,6 @@ def load_binding(root, key: str, default=None):
                 "stateless": True,
             }
     return default
-
-
-def binding_owners(root, kind: str, object_id: str, exclude_key: str | None = None):
-    """绑定了同一对象的其他会话键（事实投影：同一对象**可以有多个绑定**）。
-
-    绑定只是每会话的默认对象指针，不是写入许可；同一对象的并发记录写由 `.wf-lock` 串行化。
-    """
-    base = join(root, ".wf/session-bindings")
-    if not os.path.isdir(base):
-        return []
-    if exclude_key in STATELESS_KEYS:
-        # stateless 对象的真实绑定文件不引入其他会话（它们不是“另一个聊天”）。
-        return []
-    owners = []
-    for name in sorted(os.listdir(base)):
-        if not name.endswith(".json"):
-            continue
-        key = name[:-5]
-        if exclude_key and key == exclude_key:
-            continue
-        record = records.load_json(join(base, name), None) or {}
-        obj = record.get("object") or {}
-        if obj.get("kind") == kind and obj.get("id") == object_id:
-            owners.append(key)
-    return owners
 
 
 def runtime_path(root, key: str):
