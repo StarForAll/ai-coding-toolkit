@@ -27,7 +27,6 @@ class TaskDefaultTest(unittest.TestCase):
                            {"session_key": self.key,
                             "object": {"kind": "task", "id": "t-bound"}})
         self.ctx = SimpleNamespace(root=str(self.root), key=lambda: self.key,
-                                   require_activation=lambda: None,
                                    command=None, args=None, _envelope=None)
         self._original = cli.COMMANDS["task-pause"]
         self.seen = None

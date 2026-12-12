@@ -226,7 +226,7 @@ check: "grep -n x"
                     "curation": [entry]}
             state = tasks.spec_read_state(ctx, task)
             self.assertFalse(state["complete"])
-            self.assertIn("legacy record", state["missing"][0]["reason"])
+            self.assertIn("content changed since curation", state["missing"][0]["reason"])
 
     def test_substantive_change_blocks(self):
         with tempfile.TemporaryDirectory() as root:

@@ -134,8 +134,8 @@ class MissingDeclaredSlotTest(unittest.TestCase):
 
     def test_discovered_form_reports_missing_declared_slot(self):
         kinds = {item["kind"]: item for item in self.advisory(self.task(["pi"]))}
-        self.assertIn("slots_not_arrived", kinds)
-        self.assertEqual(kinds["slots_not_arrived"]["missing"], ["s2"])
+        # R12（2026-12-12）：份数声明退役——没有"槽位未到"这条 advisory。
+        self.assertNotIn("slots_not_arrived", kinds)
 
     def test_all_slots_arrived_has_no_slot_advisory(self):
         kinds = [item["kind"] for item in self.advisory(self.task(["pi", "zcode"]))]

@@ -38,13 +38,14 @@ class ReviewStatusTest(unittest.TestCase):
                 "reviews": {"launches": [{"round": 1, "slots": [{"slot": "zcode"}, {"slot": "dsh"}]}],
                             "imported": list(imported)}}
 
-    def test_missing_slot_is_reported(self):
+    def test_no_reports_means_nothing_arrived(self):
+        """R12（2026-12-12）：份数声明退役——状态页没有 `required`/`missing` 这类差集事实。"""
         with tempfile.TemporaryDirectory() as tmp:
             facts = review.status_of_round(FakeCtx(tmp), self._task())
         self.assertEqual(facts["round"], 1)
-        self.assertEqual(facts["required"], 2)
         self.assertEqual(facts["arrived"], 0)
-        self.assertEqual(sorted(facts["missing"]), ["dsh", "zcode"])
+        for gone in ("required", "missing"):
+            self.assertNotIn(gone, facts)
         self.assertFalse(facts["material_ready"])
 
     def test_imported_and_missing_are_distinguished(self):
@@ -60,9 +61,10 @@ class ReviewStatusTest(unittest.TestCase):
             self.assertEqual(slots["zcode"]["state"], "imported")
             # 假任务的记录不完整 ⇒ 锚点核不了：如实标 anchor_checked=False，不假装新鲜
             self.assertFalse(slots["zcode"]["anchor_checked"])
-            self.assertEqual(slots["dsh"]["state"], "missing")
+            # R12：槽位即报告身份，只列实际到场的身份（没有"声明的 dsh"）。
+            self.assertEqual(sorted(slots), ["zcode"])
             self.assertEqual(facts["arrived"], 1)
-            self.assertFalse(facts["material_ready"])
+            self.assertTrue(facts["material_ready"])
 
     def test_in_progress_placeholders_are_writing_not_arrived(self):
         with tempfile.TemporaryDirectory() as tmp:

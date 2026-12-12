@@ -86,7 +86,6 @@ class PreparedRetentionTest(unittest.TestCase):
                 mock.patch.object(tasks, "_plan_is_light", return_value=True), \
                 mock.patch.object(tasks, "write_scope"), \
                 mock.patch.object(tasks, "_require_task_dir", return_value=str(root)), \
-                mock.patch.object(tasks, "_apply_debug_inputs"), \
                 mock.patch.object(tasks, "apply_curation_records"), \
                 mock.patch.object(tasks, "_start_task_action",
                                   return_value=(task, {"id": "a1", "state": "applied"})), \

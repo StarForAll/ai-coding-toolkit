@@ -92,7 +92,8 @@ class MaterialVsEligibilityTest(unittest.TestCase):
         Path(self.root, "review/round-1/review-pi.md").write_text("改过", encoding="utf-8")
         facts = self.status(task)
         self.assertFalse(facts["material_ready"])
-        self.assertEqual(facts["stale"], ["s1"])
+        # R12（2026-12-12）：槽位即报告身份。
+        self.assertEqual(facts["stale"], ["pi"])
 
     def test_cli_never_says_can_decide(self):
         source = (REPO / "docs" / "workflows" / "wf" / "payload" / "lib" / "wflib"

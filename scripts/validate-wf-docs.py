@@ -157,7 +157,12 @@ def _check_thresholds_retired(problems: list[dict]) -> None:
                                  "key": name, "token": token})
 
 
-RETIRED_RELEASE_PHRASES = ("definition prepare", "预览令牌", "终端令牌", "旧令牌")
+RETIRED_RELEASE_PHRASES = ("definition prepare", "预览令牌", "终端令牌", "旧令牌",
+                           # 2026-12-12（阶段 B，R3/R4）：人工调试声明链与材料身份整体退役。
+                           "debug_declaration", "dedupe_refs",
+                           "materials-manifest", "materials.identity", "materials_identity_state",
+                           # R10（2026-12-12）：验证范围是权衡，不是"只跑自己的"这条绝对化表述。
+                           "只跑自己的测试文件")
 
 
 def _check_retired_release_terms(problems: list[dict]) -> None:

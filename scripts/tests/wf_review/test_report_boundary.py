@@ -270,14 +270,15 @@ class ContextScopeTest(unittest.TestCase):
 
     def test_stale_launch_lists_the_existing_draft(self):
         staged = Path(review.agent_report_path(SimpleNamespace(root=self.root),
-                                               self.task_id, 1, "s1"))
+                                               self.task_id, 1, "pi"))
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_text("<!-- wf-review-agent:v1 status=in-progress -->\n", encoding="utf-8")
         with mock.patch.object(review, "_current_anchor", return_value=("sha256:" + "e" * 64, {})):
             with self.assertRaises(review.ReviewError) as caught:
                 review.context(SimpleNamespace(root=self.root), self.task, 1, as_value="pi")
         drafts = caught.exception.facts.get("stale_round_drafts") or []
-        self.assertEqual([item["slot"] for item in drafts], ["s1"])
+        # R12（2026-12-12）：槽位即报告身份（不再有声明槽位）。
+        self.assertEqual([item["slot"] for item in drafts], ["pi"])
         self.assertEqual(drafts[0]["status"], "in-progress")
 
     def test_context_resumes_an_in_progress_draft(self):

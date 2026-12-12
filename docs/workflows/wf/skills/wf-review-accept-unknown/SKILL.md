@@ -22,6 +22,8 @@ disable-model-invocation: false
 （`cause` 为 `missing` / `changed` / `unreadable`，`restore_bytes` 走不通）。
 
 - **不要**在还能 `restore_bytes` 时问人：先把原字节找回来放回原路径，该条会离开 `unverifiable`。
+  `status --short` 的 `exits` 会同时给出这两条（`restore_bytes` / `human_release`，后者只在
+  任一条 `release_allowed` 时出现）——先按它们处置，不要自己发明出口。
 - **判定后再丢了文件不要来问**：那不是放行问题，是事实（`evidence_unavailable`），
   既不阻断归档、也不需要人签一条放行来"解锁"。
 - **不要**把放行说成"问题解决了"：放行只解除判定时刻的不可核实；`open_blocking`（C2）不会因此变化。

@@ -73,12 +73,13 @@ class ClaimOnceTest(unittest.TestCase):
         entry = {"round": 1, "slot": "codex", "agent": "codex", "report_path": relative,
                  "report_digest": digest, "anchor": {"check_anchor": ANCHOR}}
         facts = self.status(self.task([entry]))
-        self.assertEqual(facts["required"], 2)
+        # R12（2026-12-12）：声明槽位退役——已导入的 codex 不会被暂存副本再算一份。
+        self.assertEqual(len(facts["slots"]), 1)
         self.assertEqual(facts["arrived"], 1)
-        self.assertEqual(facts["missing"], ["s2"])
-        self.assertFalse(facts["material_ready"])
+        self.assertNotIn("missing", facts)  # R12：没有"声明了但没到"的差集
+        self.assertTrue(facts["material_ready"])
         self.assertEqual([(slot["slot"], slot["state"]) for slot in facts["slots"]],
-                         [("s1", "imported"), ("s2", "missing")])
+                         [("codex", "imported")])
 
     def test_slots_never_outnumber_declared(self):
         relative, digest = write_report(self.root, "review/round-1/review-codex.md")
@@ -89,8 +90,8 @@ class ClaimOnceTest(unittest.TestCase):
         entry = {"round": 1, "slot": "codex", "agent": "codex", "report_path": relative,
                  "report_digest": digest, "anchor": {"check_anchor": ANCHOR}}
         facts = self.status(self.task([entry]))
-        self.assertEqual(len(facts["slots"]), facts["required"])
-        self.assertLessEqual(facts["arrived"], facts["required"])
+        self.assertEqual(len(facts["slots"]), 1)
+        self.assertLessEqual(facts["arrived"], len(facts["slots"]))
 
     def test_two_distinct_reports_both_count(self):
         relative, digest = write_report(self.root, "review/round-1/review-pi.md")
@@ -102,8 +103,9 @@ class ClaimOnceTest(unittest.TestCase):
                  "report_digest": digest, "anchor": {"check_anchor": ANCHOR}}
         facts = self.status(self.task([entry]))
         self.assertEqual(facts["arrived"], 2)
-        self.assertEqual(facts["missing"], [])
-        self.assertEqual(sorted(facts["arrived_slots"]), ["s1", "s2"])
+        self.assertNotIn("missing", facts)  # R12：没有"声明了但没到"的差集
+        # R12（2026-12-12）：槽位即报告身份（声明槽位退役）。
+        self.assertEqual(sorted(facts["arrived_slots"]), ["pi", "zcode"])
 
 
 if __name__ == "__main__":

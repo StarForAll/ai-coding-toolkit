@@ -146,6 +146,8 @@ DECLARED_UNVERIFIED = {
     "r59_tests": "2026-12-05 收敛轮：删除与产品开工判据重复的 `writer.blocking_receipts` 断言"
                  "（审计 F7：产品判据是 tasks._block_overlapping_maintenance）；套件字节变更，"
                  "候选审计待发行批次重跑",
+    "r86_tests": "2026-12-12 阶段 B（R3）：人工调试声明链整体退役，D-11/D-12 的证据核对用例改写为"
+                 "退役断言；套件字节变更，候选审计待发行批次重跑",
 }
 
 
@@ -164,7 +166,7 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(counts["repro_with_metadata"], 7)
         self.assertEqual(counts["repro_candidate_clean"], 3)
         # 候选实跑通过的单元数（其余合格单元按 DECLARED_UNVERIFIED 登记，待发行批次重跑）
-        self.assertEqual(counts["units_candidate_verified"], 8)
+        self.assertEqual(counts["units_candidate_verified"], 7)
         self.assertEqual(counts["units_kept_dev_only"], 1)
         self.assertEqual(counts["units_pending_promotion"], 0)
         self.assertEqual(counts["units_not_tested"], 0)

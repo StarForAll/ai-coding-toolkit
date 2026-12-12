@@ -67,25 +67,13 @@ except Exception as exc:  # noqa: BLE001
 rec("R50-09 已 disabled 但不可推定 → 交人核对", "WF_SEMANTIC_DECISION", raised2,
     raised2 == "WF_SEMANTIC_DECISION")
 
-# ---- R50-10：复盘门禁核调试证据 ----
-missing_task = {"execution": {"debug_declarations": [{"verification_id": "v1", "counted": 2,
-                                                     "evidence_refs": ["missing.txt"]}],
-                              "human_decisions": [{"subject": "debug-ruling-v1-1", "choice": "同一问题"}]},
-                "check_history": []}
-
-
-class Ctx:
-    root = F
-
-
-problems = wf_tasks.retrospective_evidence_problems(Ctx(), missing_task)
-rec("R50-10 证据缺失被识破", "problems 非空", problems, bool(problems))
-symbolic = {"execution": {"debug_declarations": [{"verification_id": "v1", "counted": 2,
-                                                  "evidence_refs": ["handoff"]}],
-                          "human_decisions": [{"subject": "debug-ruling-v1-1", "choice": "同一问题"}]},
-            "check_history": []}
-rec("R50-10b 符号引用不误判", "[]", wf_tasks.retrospective_evidence_problems(Ctx(), symbolic),
-    wf_tasks.retrospective_evidence_problems(Ctx(), symbolic) == [])
+# ---- R50-10：人工调试声明链已退役（2026-12-12，R3）----
+rec("R50-10 人工调试声明入口已删除", "无 retrospective_evidence_problems",
+    hasattr(wf_tasks, "retrospective_evidence_problems"),
+    not hasattr(wf_tasks, "retrospective_evidence_problems"))
+rec("R50-10b 复盘门禁不再核旧裁定证据", "无 unverifiable_debug_evidence 分支",
+    "retrospective_evidence_problems" in open(wf_gates.__file__, encoding="utf-8"),
+    "retrospective_evidence_problems" not in open(wf_gates.__file__, encoding="utf-8"))
 
 # ---- R50-11：安装预览展示 session_profile ----
 install_src = open(wfdrive.install_source_path(), encoding="utf-8").read()

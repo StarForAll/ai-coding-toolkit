@@ -149,7 +149,8 @@ class SingleSourceTest(ImportHarness):
         self.assertTrue(facts["ok"], facts["problems"])
         self.assertEqual(names, set())
         result = self.import_report(self.write(payload()))
-        self.assertEqual(result["facts"]["slot"], "s1")
+        # R12（2026-12-12）：不声明槽位——槽位即报告身份（文件名 `review-<agent>.md`）。
+        self.assertEqual(result["facts"]["slot"], "pi")
 
     def test_non_object_axes_is_reported_without_crashing(self):
         body = payload(axes=["range"])

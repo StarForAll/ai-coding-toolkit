@@ -135,21 +135,18 @@ def _failed_checks_for(task, verification_id):
 
 
 def merged_failures(task, verification_id):
-    """三源合并：check_history failed + 单次运行 failed + 声明 counted − dedupe_refs 条目数。
+    """两源合并：`check_history` failed + 单次运行 `verification_runs` failed。
 
-    2026-12-02 盲审 #7：`--run-verification` 已把失败写进 `execution.verification_runs`，
-    计数不再要求 AI 手工补记同一事实；「是否同一根因」仍由 AI 判断。
+    人工声明链（`debug_declarations` 的 counted/dedupe_refs）已退役（2026-12-12，R3）：
+    `--run-verification` 已把失败写进 `execution.verification_runs`，同一事实不再要求
+    AI 手工补记；「是否同一根因」仍由 AI 判断。
     """
     base = len(_failed_checks_for(task, verification_id))
     runs = [entry for entry in (task.get("execution") or {}).get("verification_runs") or []
             if isinstance(entry, dict)
             and entry.get("verification_id") == verification_id
             and entry.get("status") == "failed"]
-    declarations = [entry for entry in (task.get("execution") or {}).get("debug_declarations") or []
-                    if entry.get("verification_id") == verification_id]
-    counted = sum(int(entry.get("counted") or 0) for entry in declarations)
-    deduped = sum(len(entry.get("dedupe_refs") or []) for entry in declarations)
-    return base + len(runs) + counted - deduped
+    return base + len(runs)
 
 
 def debug_pending(task, threshold=None):
@@ -161,9 +158,6 @@ def debug_pending(task, threshold=None):
     if threshold is None:
         threshold = DEBUG_THRESHOLD_DEFAULT
     verification_ids = set()
-    for entry in (task.get("execution") or {}).get("debug_declarations") or []:
-        if entry.get("verification_id"):
-            verification_ids.add(entry["verification_id"])
     for check in task.get("check_history") or []:
         for command in check.get("commands") or []:
             if command.get("status") == "failed" and command.get("verification_id"):
@@ -532,6 +526,29 @@ def check_validity(ctx, task, *, rule_version=None):
     return _judgment(True, None, {}, None)
 
 
+def _post_pass_adoption(reviews, result, check):
+    """该结论是否被一条 post-pass adoption 覆盖到当前 Check（R9）。
+
+    四条全成立才算绑定：同一轮、`passed_check_id` 是结论引用的那个 Check、
+    `check_id` 是当前 Check、记录时间晚于判定时刻（早于判定的记录不可能是"通过后"）。
+    """
+    round_no = int(result.get("round") or 0)
+    decided_at = str(result.get("decided_at") or "")
+    for entry in reviews.get("post_pass_adoptions") or []:
+        if not isinstance(entry, dict):
+            continue
+        if int(entry.get("round") or 0) != round_no:
+            continue
+        if entry.get("passed_check_id") != result.get("check_id"):
+            continue
+        if entry.get("check_id") != check.get("id"):
+            continue
+        if not decided_at or str(entry.get("at") or "") <= decided_at:
+            continue
+        return entry
+    return None
+
+
 def review_binding(ctx, task, *, result=None):
     """审查结论是否仍绑定当前 Check（自 review-passed 原样提取 + ⑥ 新增 CLI 校验）。
 
@@ -557,6 +574,13 @@ def review_binding(ctx, task, *, result=None):
                           or check.get("check_anchor"))
         same_content = bool(bound_anchor) and bound_anchor == current_anchor
         if not same_content:
+            # R9（2026-12-12）：审查通过后采纳建议的一次修订。同一轮的 pass 结论 + 采纳记录 +
+            # 新 Check 三者对齐时 C4 继续成立（不要求新轮）。记录由 `task-check` 入口写、
+            # 机制只核身份与时间；「改动是否真只覆盖建议」由 basis 与人/Check 承担。
+            adoption = _post_pass_adoption(reviews, result, check)
+            if adoption is not None:
+                return _judgment(True, None, {"basis": "post_pass_adoption",
+                                              "adoption": adoption}, None, binding=True)
             return _judgment(False, "WF_REVIEW_INVALID",
                              {"reason": "review result is not bound to current check",
                               "bound_check_id": result.get("check_id"),
@@ -594,10 +618,18 @@ def review_binding(ctx, task, *, result=None):
     # 实施 CLI 变化不再单独使结论失效（2026-12-11）：它只进 `review_independence_advisory`。
     launches = [item for item in reviews.get("launches") or [] if isinstance(item, dict)]
     conclusion_round = int(result.get("round") or 0)
-    launched_rounds = [int(item.get("round") or 0) for item in launches]
-    latest_round = int(reviews.get("last_round") or 0) or max(launched_rounds, default=0)
-    # 旧记录可能完全没有轮次台账：没有可比的“最新轮”时不据此拒绝（只读兼容）。
-    if latest_round and conclusion_round != latest_round:
+    # R12（2026-12-12）：轮次台账必须存在——`last_round` 缺失时"最新轮"无从解析，
+    # 按记录不可解析处理（fail-closed），不再退回"用 launches 最大值猜"。
+    if not reviews.get("last_round"):
+        return _judgment(False, "WF_RECORD_INVALID", {
+            "reason": "reviews record lacks last_round (cannot resolve the latest round)",
+            "conclusion_round": conclusion_round,
+            "launches": [int(item.get("round") or 0) for item in launches],
+            "exits": ["按当前记录重新 review-launch 建立轮次台账",
+                      "记录损坏时按 `wf repair` 预览处置"]},
+            "missing_round_ledger", binding=False)
+    latest_round = int(reviews.get("last_round"))
+    if conclusion_round != latest_round:
         return _judgment(False, "WF_REVIEW_INVALID", {
             "reason": "review result belongs to a superseded round",
             "round": conclusion_round, "latest_round": latest_round}, "stale_round", binding=False)
@@ -667,7 +699,7 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         if errors:
             return False, "WF_RECORD_INVALID", {
                 "problems": errors,
-                "exits": ["把 plan-q 编号改成从 1 连续（这是 PRD 编辑问题，不需要人裁）"]}
+                "exits": ["删除重复编号（编号唯一即可，允许跳号；这是 PRD 编辑问题，不需要人裁）"]}
         missing = tasks_mod.unanswered_plan_questions(ctx.root, task)
         if missing:
             return False, "WF_SEMANTIC_DECISION", {"unanswered": missing}
@@ -737,10 +769,6 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
             return False, "WF_RECORD_INVALID", {"reason": "curation field missing"}
         return True, None, {}
     if step_id == "task.retrospective-done":
-        # 裁定引用的调试证据必须仍可核对（机制稿 §11.2"核对所引证据仍真实存在"）
-        evidence_problems = tasks_mod.retrospective_evidence_problems(ctx, task)
-        if evidence_problems:
-            return False, "WF_SEMANTIC_DECISION", {"unverifiable_debug_evidence": evidence_problems}
         triggers = retrospective_triggers(ctx.root, task)
         if not triggers:
             return True, None, {}

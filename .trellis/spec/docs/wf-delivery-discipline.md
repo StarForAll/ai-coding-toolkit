@@ -1934,6 +1934,12 @@ for run, path in runs_mod.iter_runs(root):
 
 ## 29. 真值收敛与机制退役的可执行契约（2026-12-11，`12-11-wf-controlflow-truth-convergence`）
 
+> **状态（2026-12-12 复核）**：本节"材料身份五态"的契约已被 §31 取代——材料身份子系统整体退役
+> （`materials-manifest.json`、五态、`materials_drift`、`stale_cause=materials`、报告 `materials.identity`
+> 均已删除），锚点是唯一新鲜度门禁。其余条款（报告排除面来源、未覆盖轴=缺口、验证未就绪三出口、
+> 验证子进程注入面、锚点配置排除、维护预览指纹、规则所有权、自含脚本 parity、系统入口转发、
+> 全量 unittest 真实退出码、退役词覆盖发行面、机检自报新增覆盖）仍然有效。
+
 **Scope / Trigger**：改审查材料身份/报告边界、验证未就绪出口、检查锚点的配置排除、维护预览确认、
 准备记录/定义校验、§1.1 的规则所有权，或索引与 `validate-wf-design.py` 的机检面。
 
@@ -2062,3 +2068,54 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：最小复核不写 `report_review` 就默认全采信（机制替 AI 决定采信）。Correct：采信用 `adopt` 一句话表达；
   不写 = 不采信，报告轴不贡献覆盖，`coverage.report_reliance` 逐槽位回显。
 - Wrong：报告已完成后的出口写"必须换不同 CLI"。Correct：换 agent 名即可（同一 CLI 新会话），或开新一轮。
+
+## 31. 机制减法与审查轮次语义收敛（2026-12-12，`12-12-wf-mechanism-subtraction`）
+
+**Scope / Trigger**：删除没有消费点的机制（人工调试声明链、材料身份子系统）、修死路与反人类步骤
+（`run create` 顺序、`plan-q` 连续性、`task-resume` 的 WIP 阻断、`run resume` 双决定、终态假释放）、
+补 C3 出口、调整审查通过后的采纳语义，或清理"只为读旧记录而存在"的读取面（R12）。
+
+**Contract**：
+
+- **中断续做先于判重**：`run create` 先读创建意图；目标记录已落盘且非终态时只核后置、**不重写记录**
+  （游标可能已推进）；目标已终态则清掉陈旧意图后按新创建处理。判重（`WF_TARGET_COLLISION`）只在没有可续做意图时发生。
+- **终态重入不编造写权事实**：`_terminal_resume_result` 只核终态与持久化，不读 holder、不写"补释放"。
+  写权记录已退役，任何"已释放"回显都必须有真实写者。
+- **同一事实只留一处实现**：`debug_repeat` 只由 `check_history` + `execution.verification_runs` 计数
+  （`gates.merged_failures`）；人工声明（`debug_declaration`/`counted`/`dedupe_refs`）连同其入口、字段、
+  拒绝码与门禁分支一并删除。删机制时同批删它的**读点**与文档话术，旧记录字段原样保留但不读。
+- **材料是纯派生数据**：没有 manifest/身份/五态；`review-context` 每次按当前 Check 重新物化（staging 原子发布保留），
+  锚点是唯一新鲜度门禁；报告不再申报 `materials.identity`（旧报告带该字段仍可导入、内容忽略）。
+- **出口与阻断必须同源**：门禁按某条件阻断时，`status --short` 的 `exits` 必须给出该条件的可执行出口
+  （C3 未判定档 → `restore_bytes` + 可放行时的 `human_release`；被 pass 覆盖的保管事实不给出口）。
+  分档判据只取 `review.split_unverifiable`，不在出口侧重推。
+- **pass 后采纳建议不强制新轮**：`task-check --post-pass-adoption` 记录一次
+  `{round, passed_check_id, check_id, finding_ids, basis, by, at}`；入口核六条（该轮已判 pass、
+  `passed_check_id` 由入口取、`check_id` 是新 Check、finding 必须 suggestion、同轮只一条、该轮仍是最新已判定轮），
+  `gates.review_binding` 按它继续成立。超出建议范围（blocking/自发现/扩面）仍要新 Check + 新轮；
+  这是**已接受的残余风险**（没有第二次外部审查），`basis` 承担说明责任。
+- **反人类步骤按"人的实际动作"收窄**：`plan-q` 编号只要求唯一（允许跳号）；保留 WIP 内容变化只作
+  `wip_changed` 事实（原指纹保留），只有"路径消失且未登记删除"才阻断；`run resume` 默认连带恢复
+  `run pause` 暂停的任务（判据是 `pause_reason.by=run.pause` 且指向本实例），`--keep-task-paused` 保留两步语义。
+- **旧读取面按"删除或收紧"处置，不保留静默兼容**：绑定文件读取、`binding_owners`、`auto_session`/`activation`、
+  `legacy_handover`/`rebound`/`legacy_isolated`、声明槽位（`slots`）、旧报告路径、正文 `reviewer-id`/`source-cli`、
+  `submitted_scope.diff` 旧形状、`execution.step.verifications` 旧落点、`.wf/preparations/` 项目数据声明、
+  缺 `last_round`/缺 `stored_in`/缺 `verification_digest` 的容忍——一律删除；无法删除的守卫改为
+  **明确拒绝**（fail-closed），不改成静默跳过。槽位声明退役后 `slot == agent == review-<agent>.md`。
+- **口径与机检同批**：设计稿 §1.1"一次批准覆盖其授权范围"、验证范围/回归广度入 AI 自决面；
+  `quick-reference` 的验证段改为权衡句；`validate-wf-docs.py` 的退役词清单扩到
+  `debug_declaration`/`dedupe_refs`/`materials-manifest`/`materials.identity`/`materials_identity_state`/
+  `只跑自己的测试文件`；`validate-wf-design.py` 增机制词面检查（命中行含"退役/legacy/历史/已删除"豁免）。
+
+**Wrong vs Correct**：
+
+- Wrong：中断后重试先撞"同一创建输入已有在途实例"。Correct：先读意图；记录已落盘就只核后置并返回同一实例。
+- Wrong：删了声明链却留着 `merged_failures` 的 `counted` 项和 `debug_pending` 的声明来源。Correct：读点同批删，
+  只留两处既有记录；旧字段保留不读。
+- Wrong：把材料 manifest 删了却仍按"身份不同"拒绝判定。Correct：材料是派生数据，锚点是唯一新鲜度门禁。
+- Wrong：C3 阻断着却不给出口（或删了阻断分支导致"条件 false 但放行"）。Correct：分档判据一处，
+  阻断与出口同源。
+- Wrong：采纳一条建议也要开新一轮。Correct：记 adoption + 重跑 Check；范围外改动仍要新轮。
+- Wrong：删兼容时把 fail-closed 守卫改成静默跳过。Correct：保留拒绝语义，只去掉"旧版本"特判与措辞。
+- Wrong：改测试夹具去迎合新行为却不改套件断言（旧机制编码在 full 套件里）。Correct：套件断言与机制同批改写，
+  并在提交说明里列出改写的套件。

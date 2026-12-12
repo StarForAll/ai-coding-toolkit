@@ -42,17 +42,11 @@ class DebugThresholdLazyTest(unittest.TestCase):
         self.assertIn("debug_repeat_threshold", state["unavailable"])
 
     def test_debug_ruling_is_ignored(self):
-        """debug-ruling 已退役：不再消费、不再读阈值。"""
-        from wflib import tasks
-
-        def _raise():
-            raise cli.CliError("WF_CAPABILITY_UNAVAILABLE",
-                               {"key": "debug_repeat_threshold", "reason": "bad value"})
-
-        task = {"execution": {"debug_declarations": [], "human_decisions": []}}
-        tasks._apply_debug_inputs(task, [{"subject": "debug-ruling-v1-1",
-                                          "choice": "同一问题"}])
-        self.assertEqual(task["execution"]["human_decisions"], [])
+        """debug-ruling 与人工声明链已退役：不再消费，也不产生提醒事实。"""
+        task = {"execution": {"human_decisions": [{"subject": "debug-ruling-v1-1",
+                                                   "choice": "同一问题"}]}}
+        self.assertEqual(gates.debug_pending(task)["pending"], [])
+        self.assertEqual(gates.debug_pending(task)["merged"], {})
 
     def test_task_check_does_not_read_debug_threshold(self):
         """提醒键不得阻断 Check：task-check 主路径不调用严格 getter。"""

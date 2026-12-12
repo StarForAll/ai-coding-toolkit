@@ -190,8 +190,10 @@ json.dump(archive_decisions, open(wfdrive.temp("decision_archive_init.json"), "w
 rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("decision_archive_init.json"), "--json"], inputs)
 payload = step("archive", rc, payload)
 print("   archive:", json.dumps(payload["facts"], ensure_ascii=False)[:600])
-write_release = (payload.get("facts") or {}).get("write_release") or {}
-if not write_release.get("released"):
-    raise SystemExit(f"archive 未自动释放写权：{write_release}")
-print("   write-release:", json.dumps(write_release, ensure_ascii=False)[:200])
+# R12（2026-12-12）：写权记录已退役，归档不再产 `write_release` 事实；
+# 终态出口直接指向下一对象的真实入口。
+if "write_release" in (payload.get("facts") or {}):
+    raise SystemExit(f"archive 仍在回显已退役的写权事实：{payload.get('facts')}")
+if "task-new" not in str(payload.get("next") or ""):
+    raise SystemExit(f"archive 终态出口未指向下一对象：{payload.get('next')}")
 print("TASK_ID", task_id)

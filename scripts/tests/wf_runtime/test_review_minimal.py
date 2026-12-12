@@ -77,13 +77,14 @@ class MinimalReportTest(unittest.TestCase):
         self.assertIn("finding requires evidence", reasons)
         self.assertIn("finding id must be unique", reasons)
 
-    def test_minimal_report_is_not_required_to_declare_materials(self):
-        """导入端对最小报告跳过材料身份必填；身份仍由入口在导入时登记（unbound）。"""
-        result = review.report_input_problems(
-            self.payload(), materials_identity="sha256:" + "a" * 64,
-            materials_required=True)
+    def test_minimal_report_never_checks_material_identity(self):
+        """R4（2026-12-12）：材料身份退役——最小报告不申报、入口也不核该字段。"""
+        result = review.report_input_problems(self.payload())
         self.assertEqual(result["checks"]["minimal"], [])
         self.assertNotIn("materials", result["checks"])
+        legacy = self.payload()
+        legacy["materials"] = {"identity": "sha256:" + "a" * 64}
+        self.assertEqual(review.report_input_problems(legacy)["checks"]["minimal"], [])
 
     def test_minimal_axes_are_normalized_for_internal_decide(self):
         normalized = review.normalize_minimal_report(self.payload())

@@ -70,7 +70,9 @@ class ReviewWriteScopeTest(unittest.TestCase):
         return task
 
     def _bind(self, kind, obj_id):
-        records.write_json(session.binding_path(str(self.root), KEY),
+        # R12（2026-12-12）：绑定文件不再被读取——这里仍写出旧形状，
+        # 正是为了证明"有它也不影响判定"。
+        records.write_json(str(self.root) + f"/.wf/session-bindings/{KEY}.json",
                            {"object": {"kind": kind, "id": obj_id}, "instance_id": INSTANCE})
 
     def _code(self, ctx=None):

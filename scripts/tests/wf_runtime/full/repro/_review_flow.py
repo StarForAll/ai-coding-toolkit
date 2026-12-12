@@ -107,10 +107,10 @@ def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=N
     record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
     check = record.get("check") or {}
     anchor = (check.get("anchor") or {}).get("check_anchor")
+    # R12（2026-12-12）：不再声明审查份数/槽位——报告文件名即身份。
     request = {"implementation_clis": ["dsh"],
-               "slots": [{"slot": f"slot-{i}", "reviewer_cli": cli} for i, cli in enumerate(slot_clis)],
                "export_decision": decision("export", "approve"),
-               "submitted_scope": {"diff": "git diff", "requirement": ["prd"], "test_results": ["v1"]},
+               "submitted_scope": {"diff": {"paths": []}},
                "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
     launch_path = os.path.join(root, "launch.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
@@ -131,14 +131,14 @@ def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=N
         raise H.Precondition(f"review-launch failed: {payload}")
     facts = (payload or {}).get("facts") or {}
     temp_paths = facts.get("temp_paths") or []
-    if len(temp_paths) != len(slot_clis):
-        raise H.Precondition(f"review-launch 未给出逐槽位暂存目录：{list(facts)}")
+    if not temp_paths:
+        raise H.Precondition(f"review-launch 未给出暂存目录：{list(facts)}")
     if launch_only:
         record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
         return 0, payload, record
-    for i, cli_name in enumerate(slot_clis):
+    for cli_name in slot_clis:
         body = {"protocol": "wf-review-v1", "task-id": task_id, "round": round_no,
-                "reviewer-id": f"slot-{i}", "source-cli": cli_name, "review-time": AT,
+                "review-time": AT,
                 "review-focus": "x",
                 "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
                 "read-scope": ["pkg/**"],
@@ -147,18 +147,20 @@ def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=N
                 # 报告自述 verdict 必须与 findings 一致：带 blocking 却写 pass 属输入矛盾
                 "verdict": ("fail" if any(str(item.get("severity")) == "blocking"
                                            for item in findings) else "pass")}
-        slot_dir = temp_paths[i]
-        os.makedirs(slot_dir, exist_ok=True)
-        report = os.path.join(slot_dir, "report.md")
-        open(report, "w", encoding="utf-8").write(REPORT.format(slot=f"slot-{i}",
+        # 报告写到本轮暂存目录，文件名 `review-<agent>.md` 就是身份（R12）。
+        staging = temp_paths[0]
+        os.makedirs(staging, exist_ok=True)
+        report = os.path.join(staging, f"review-{cli_name}.md")
+        open(report, "w", encoding="utf-8").write(REPORT.format(slot=cli_name,
                                                                 body=json.dumps(body, ensure_ascii=False, indent=2)))
-        rc, payload = H.cli(project, ["review-import", "--task", task_id, "--round", str(round_no),
-                                      "--slot", f"slot-{i}", "--report", report, "--json"],
-                            sid=sid, inputs={"generation": H.generation(project)})
-        if rc != 0:
-            raise H.Precondition(f"review-import failed: {payload}")
+    # 一次性按文件名发现导入本轮全部报告（不再逐槽位 `--report`）。
+    rc, payload = H.cli(project, ["review-import", "--task", task_id, "--round", str(round_no),
+                                  "--json"],
+                        sid=sid, inputs={"generation": H.generation(project)})
+    if rc != 0:
+        raise H.Precondition(f"review-import failed: {payload}")
     review_path = os.path.join(root, "main-review.json")
-    json.dump(main_review(task_id, [f"slot-{i}" for i in range(len(slot_clis))],
+    json.dump(main_review(task_id, list(slot_clis),
                           findings=findings, axes=main_axes, round_no=round_no),
               open(review_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id, "--round", str(round_no),

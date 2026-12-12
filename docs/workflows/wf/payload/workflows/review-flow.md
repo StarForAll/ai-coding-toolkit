@@ -9,7 +9,7 @@
 多 CLI / 多 agent 是**使用指引，不是机制门禁**：机制只核报告有效性（结构/锚点/摘要、finding 关闭证据、主会话复核、规划与 Check 仍有效）；人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同，全部由使用人把握，只进 `facts.advisory`，不阻断判定。完整口径见设计稿 §6.5；本节只保留操作后果：
 
 - 不设专用接受/撤回入口；判定不依赖任何“接受”签名。
-- 报告没到齐时按**已导入的报告**判定；至少一份有效报告即可产生结论，未到的声明槽位只进 `facts.advisory`。
+- 报告没到齐时按**已导入的报告**判定；至少一份有效报告即可产生结论（R12：没有"未到槽位"这类事实）。
 - 只认最新轮：旧轮报告只作留档，不参与判定；判定即固定本轮证据集合，之后导入/替换的报告要进入结论须开新一轮。
 - `--unavailable` 只用于“一个 reviewer CLI 都起不来”；那时复杂任务暂停或异常退出，不以环境不足降级为轻量、不伪造 pass。
 
@@ -19,9 +19,10 @@
 
 - 时点：审查发起动作结束
 - enforcement: `wflib/review.py::launch`
-- 动作：记录实施 CLI 声明、槽位、锚点与材料范围，为每个槽位写 request.json 并回显可粘贴的 skill 调用文本。
-  **不再声明审查份数**：报告文件名 `review-<agent>.md` 就是身份，来几份就按几份判定（`reviewers` 旧字段接受但忽略）；未到的只作 advisory，不构成准入。
-- 出口：无有效 Check pass → `WF_CHECK_FAILED`；声明形状不合格（缺槽位 id、份数非法）→ `WF_REVIEW_INVALID`。槽位声明与实施 CLI 相同不拒绝（只进 advisory）。
+- 动作：记录实施 CLI 声明、锚点与材料范围，写一份轮次公共 `request.json` 并回显可粘贴的 skill 调用文本。
+  **不声明审查份数也不声明槽位**（R12，2026-12-12）：报告文件名 `review-<agent>.md` 就是身份，来几份就按几份判定；
+  没有"未到槽位"这类事实，准入只看报告有效性。
+- 出口：无有效 Check pass → `WF_CHECK_FAILED`；请求形状不合格（`submitted_scope.diff` 不是带 `paths` 的对象）→ `WF_REVIEW_INVALID`。R12（2026-12-12）：槽位声明已退役，实施 CLI 相同不拒绝（只进 advisory）。
 
 ### control.review.import [record · repeatable]
 
@@ -29,8 +30,8 @@
 - enforcement: `wflib/review.py::import_report`
 - 动作：核协议块、元数据、槽位与当前锚点后原子发布到任务目录并记录哈希。
   报告只自报 `read-scope`（必填、仓库相对、不得与本轮排除面交叠）；排除面由 launch 记录承载，
-  不再要求报告抄写 `excluded-scope`。材料物化后被改动只作事实（`materials.state=drift` + 逐文件差异），
-  不拒绝导入——材料是派生数据，`review-context` 会按当前 Check 重建。
+  不再要求报告抄写 `excluded-scope`。材料是**纯派生数据**（2026-12-12，R4）：没有材料身份/manifest，
+  报告也不申报 `materials.identity`（该字段已退役）；材料物化后被改动只作事实，`review-context` 按当前 Check 重建。
 - 出口：锚点失配/协议不支持 → `WF_REVIEW_INVALID`；报告不在其暂存目录 → `WF_PATH_INVALID`。
 
 ### control.review.decide [record · repeatable]
@@ -45,6 +46,9 @@
   已导入的报告不足声明的槽位数时按已有报告判定（未到的槽位进 `facts.advisory`），要不要等齐由你判断。
 - 出口：**人数不足、署名与实施 CLI 重叠、同一 CLI 占两个槽位只进 `facts.advisory`，照常判定**（2026-12-08：审查独立性由人把握，机制只核报告有效性）；主会话复核缺失/不合规、报告自述与槽位声明冲突 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`/`WF_SEMANTIC_DECISION`）；**关闭证据不可解析或只有报告/计划/判断陈述 → `WF_REVIEW_INVALID`，同样不产生结论**；一个 reviewer 都起不来 → `WF_REVIEW_UNAVAILABLE`；
   主会话复核与报告都未覆盖的轴 → `WF_SEMANTIC_DECISION`，facts 给 `uncovered_axes`、`covered_by` 与两条出口
-（主会话补轴 / 人签 `--gap-acceptance`）；**留空的轴不会自动变成 pass**。材料身份与当前材料不同只作
-`facts.materials_drift`，不阻断判定（锚点仍是硬门禁）。
+（主会话补轴 / 人签 `--gap-acceptance`）；**留空的轴不会自动变成 pass**。材料身份已退役：
+锚点是唯一新鲜度门禁，报告与记录里的 `materials.identity`（已退役字段）按忽略处理。
+判 pass 之后采纳 reviewer 的 `suggestion` 不要求新轮：改完一批 → 重跑 Check →
+`task-check --post-pass-adoption <文件>` 记一次采纳（`review_binding` 按它继续成立）；超出建议范围的
+任何内容变化仍要新 Check + 新轮。一个 reviewer 会话可连续服务多轮（每轮重跑 `review-context`）。
 输入成立且有未关闭 blocking 的**正当不通过** → `WF_REVIEW_FAILED`（与输入不成立分码；修复与重开轮的完整路径见 `wf-review-action`「fail 之后」）。

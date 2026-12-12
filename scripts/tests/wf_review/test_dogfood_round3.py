@@ -374,8 +374,9 @@ class Round2ReviewConsistencyTest(unittest.TestCase):
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/review.py").read_text(encoding="utf-8")
         body = source.split("def import_next_text", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("main-review-draft", body)
-        self.assertIn("missing_slots", body)
-        self.assertIn("import_next_text(task, round_no, missing_slots=missing_slots)", source)
+        # R12（2026-12-12）：份数声明退役后没有"还差槽位"分支，next_ 只按轮次规则给。
+        self.assertNotIn("missing_slots", body)
+        self.assertIn("import_next_text(task, round_no)", source)
 
     def test_check_next_hint_carries_open_blocking(self):
         # A3：task-check next_ 提示未关闭 blocking 与三步收敛（行为断言，非字符串）

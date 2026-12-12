@@ -93,23 +93,22 @@ open(os.path.join(F, "src/b4.txt"), "w").write("ok\n")
 rc, payload, _ = wf(["task-check", "--task", task_b4, "--review-notes", notes("sess-G1"), "--json"],
                     {"generation": gen_b4}, "sess-G1")
 rec("B4 重检通过（历史 1 次失败）", "pass", (payload or {}).get("code"), rc == 0)
-record = json.load(open(os.path.join(dir_b4, "task.json")))
-failed_check = [c["id"] for c in record["check_history"] if c["result"] == "fail"][0]
+# R3（2026-12-12）：人工调试声明链（counted/dedupe_refs）已整体退役——声明不再入账，
+# 重复失败只由 check_history 与 execution.verification_runs 计数（`debug_repeat` 提醒保留）。
 declare1 = dfile(wfdrive.temp("cp5_b4_decl1.json"), [dec(
-    f"debug-declaration:v1:count=2:dedupe={failed_check}/v1:evidence=handoff", "declare", d_b4)])
+    "debug-declaration:v1:count=2:evidence=handoff", "declare", d_b4)])
 rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare1, "--review-notes", notes("sess-G1"), "--json"],
                     {"generation": gen_b4}, "sess-G1")
 facts = (payload or {}).get("facts", {})
 merged = ((facts.get("debug_repeat") or {}).get("merged")) or {}
-rec("B4 双扣后合并累计=2（1+2-1）且只作诊断提醒", "pass 且 merged.v1=2",
+rec("B4 人工声明不再入账（只按记录计数）", "pass 且 merged.v1=1",
     f"{(payload or {}).get('code')} merged={merged.get('v1')}",
-    rc == 0 and merged.get("v1") == 2)
-declare2 = dfile(wfdrive.temp("cp5_b4_decl2.json"), [dec(
-    f"debug-declaration:v1:count=1:dedupe={failed_check}/v1", "declare", d_b4)])
-rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare2, "--review-notes", notes("sess-G1"), "--json"],
-                    {"generation": gen_b4}, "sess-G1")
-rec("B4 同一失败事件重复计入被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_RECORD_INVALID")
+    rc == 0 and merged.get("v1") == 1)
+# 声明链退役后不再有"双扣/去重"这条拒绝码：同一条失败事件重复计入是不可能的输入。
+record_after = json.load(open(os.path.join(dir_b4, "task.json")))
+rec("B4 不再产生 debug_declarations 字段", "execution 无该字段",
+    sorted((record_after.get("execution") or {})),
+    "debug_declarations" not in (record_after.get("execution") or {}))
 wf(["task-knowledge", "--task", task_b4, "--decision", "no-update", "--json"], {"generation": gen_b4}, "sess-G1")
 rc, payload, _ = wf(["archive", "--task", task_b4, "--decision",
                      dfile(wfdrive.temp("cp5_b4_arch.json"), [dec(f"finish {task_b4}", "finish", d_b4),

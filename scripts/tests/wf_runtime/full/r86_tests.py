@@ -40,20 +40,10 @@ except Exception as exc:  # noqa: BLE001
     got, crashed = None, type(exc).__name__
 rec("崩溃：删除归属判定不再抛异常", "返回布尔", f"{got} crash={crashed}", crashed is None and isinstance(got, bool))
 
-# ---- D-11/D-12：证据引用按类别核 ----
-os.makedirs(os.path.join(root, "evidence"), exist_ok=True)
-open(os.path.join(root, "evidence/real.txt"), "w").write("x")
-task_dbg = {"execution": {"debug_declarations": [
-    {"verification_id": "v1", "counted": 2,
-     "evidence_refs": ["handoff", "check:v1", "evidence/real.txt", "evidence", "missing.txt"]}],
-    "human_decisions": [{"subject": "debug-ruling-v1-1", "choice": "同一问题"}]},
-    "check_history": [{"id": "v1", "commands": [{"evidence_ref": "logs/a.log"}]}]}
-problems = wf_tasks.retrospective_evidence_problems(type("C", (), {"root": root})(), task_dbg)
-refs = sorted({item.get("ref") for item in problems})
-rec("D-11 符号引用不误判", "不含 handoff", "handoff" not in refs, "handoff" not in refs)
-rec("D-12 目录证据被拒", "含 evidence", "evidence" in refs, "evidence" in refs)
-rec("D-12b 缺失文件被拒", "含 missing.txt", "missing.txt" in refs, "missing.txt" in refs)
-rec("D-12c check 条目内证据缺失被拒", "含 check:v1", "check:v1" in refs, "check:v1" in refs)
+# ---- D-11/D-12：证据引用核对随人工声明链一并退役（2026-12-12，R3）----
+rec("D-11 声明证据核对入口已删除", "无 _check_entry_evidence_problem",
+    hasattr(wf_tasks, "_check_entry_evidence_problem"),
+    not hasattr(wf_tasks, "_check_entry_evidence_problem"))
 
 # ---- D-04：d 桶进 scope_facts 并可阻断 ----
 check_src = open(wf_check.__file__, encoding="utf-8").read()

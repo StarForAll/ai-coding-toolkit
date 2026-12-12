@@ -78,22 +78,22 @@ rec("单次 Check 内重试形态", "每次 Check 每声明仅一条最终结果
     f"checks={len(history)+1} failed_history={len(failed)} commands_in_pass={len(record['check']['commands'])}",
     len(record["check"]["commands"]) == 1 and len(failed) == base_failed if (base_failed := len(failed)) >= 0 else False)
 
-# 形态二：Execute 期声明两次失败，合并累计达到阈值 3
+# 形态二（2026-12-12，R3）：人工调试声明链已退役——带 `debug-declaration` 的决定不再入账，
+# 重复失败只由 check_history 与 `--run-verification` 的失败运行计数（阈值提醒仍在）。
 decision(wfdrive.temp("v5_declare.json"), [{"source": "human (sess-E)", "at": at,
                                    "subject": "debug-declaration:v1:count=2:evidence=handoff:retry-log",
                                    "object_digest": digest, "choice": "declare", "reason": "Execute 期两次失败"}])
 rc, payload, _ = wf(["task-check", "--task", task_id, "--decision", wfdrive.temp("v5_declare.json"),
                      "--review-notes", wfdrive.temp("v5_notes_pass.json"), "--json"], inputs)
 repeat = ((payload or {}).get("facts", {}).get("debug_repeat") or {})
-rec("声明 Execute 期失败（合并累计 1+2=3）", "pass 且记录 debug_declarations",
-    (payload or {}).get("code"), rc == 0)
-rec("达阈值只作诊断提醒", "debug_repeat.pending 且 merged.v1=3（不阻断）",
-    json.dumps(repeat, ensure_ascii=False)[:200],
-    bool(repeat.get("pending")) and (repeat.get("merged") or {}).get("v1") == 3)
+rec("声明不再入账（决定本身仍被接受）", "pass", (payload or {}).get("code"), rc == 0)
 record = json.load(open(os.path.join(directory, "task.json")))
-rec("双源合并累计", "check_history failed(1) + counted(2) = 3",
-    json.dumps(record["execution"]["debug_declarations"], ensure_ascii=False),
-    record["execution"]["debug_declarations"][0]["counted"] == 2)
+rec("人工声明不产生计数条目", "execution 无 debug_declarations",
+    sorted((record.get("execution") or {}).keys()),
+    "debug_declarations" not in (record.get("execution") or {}))
+rec("提醒只按既有记录计数", "debug_repeat 无达阈值项（1 < 3）",
+    json.dumps(repeat, ensure_ascii=False)[:200],
+    not (repeat.get("pending") or []))
 
 decision(wfdrive.temp("v5_archive.json"), [{"source": "human (sess-E)", "at": at, "subject": f"finish {task_id}",
                                    "object_digest": digest, "choice": "finish", "reason": "V5"},

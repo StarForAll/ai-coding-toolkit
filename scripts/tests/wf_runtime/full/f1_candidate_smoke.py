@@ -10,7 +10,7 @@
 2. 初始化闭环产物（baseline / project-config / spec 骨架）；
 3. 普通任务闭环（复用 `f1_ordinary.py`）；
 4. 复杂审查：两份协议报告 + 主会话复核走真实 `review-launch/import/decide`；
-5. 归档并自动释放写权。
+5. 归档并核出口指向下一对象（写权事实已退役）。
 
 只在 candidate/dev 部署的夹具上跑（run_all 的 `--fixture-deploy` 决定来源）；
 不读源码 `payload/lib`：wflib 一律来自 `$F/.wf/lib` 或 `WF_TEST_LIB`。
@@ -132,8 +132,11 @@ def run_complex_review(root):
     rec("归档", "WF_OK", f"rc={rc} code={(payload or {}).get('code')}", rc == 0)
     if rc != 0:
         print(json.dumps(payload, ensure_ascii=False)[:4000])
-    released = ((payload or {}).get("facts") or {}).get("write_release") or {}
-    rec("归档自动释放写权", "released", str(released.get("released")), bool(released.get("released")))
+    # R12（2026-12-12）：写权已退役，归档不再回显释放事实；只核出口指向下一对象。
+    facts_after = (payload or {}).get("facts") or {}
+    rec("归档出口指向下一对象", "next 含 task-new 且无 write_release",
+        str(payload.get("next"))[:60],
+        "task-new" in str(payload.get("next") or "") and "write_release" not in facts_after)
 
 
 def main():

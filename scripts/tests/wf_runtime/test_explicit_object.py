@@ -54,17 +54,16 @@ class ExplicitObjectTest(unittest.TestCase):
         cli.require_explicit_task("authorize", ["authorize", "record", "--task", "x"])
         cli.require_explicit_task("judgments", ["judgments", "show"])
 
-    def test_default_task_is_never_injected(self):
-        self.assertFalse(cli._can_default_task("task-approve", ["task-approve", "--task", "x"]))
-        self.assertFalse(cli._can_default_task("task-approve", ["task-approve"]))
-
-    def test_real_binding_file_still_wins(self):
+    def test_binding_file_is_no_longer_read(self):
+        """R12（2026-12-12）：`.wf/session-bindings/*.json` 的读取已删除——旧文件不参与定位。"""
         root = self._root()
         key = "task:" + "2026-" + "b" * 32
         path = Path(root) / ".wf" / "session-bindings" / f"{key}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"object": {"kind": "task", "id": "real"}}), encoding="utf-8")
-        self.assertEqual(session.load_binding(str(root), key)["object"]["id"], "real")
+        # 仍按显式对象键合成指针（旧文件的内容被忽略）。
+        self.assertEqual(session.load_binding(str(root), key)["object"]["id"],
+                         key.split(":", 1)[1])
 
     def test_project_key_has_no_object(self):
         root = self._root()

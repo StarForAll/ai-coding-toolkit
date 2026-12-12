@@ -58,17 +58,16 @@ def check():
 
     # 导入由持写权的主会话完成：写权不转移
     round_no = facts.get("round") or 1
-    slot = (facts.get("slots") or [{}])[0]
-    slot_id = slot.get("slot") or "s1"
     if not problems:
+        # R12（2026-12-12）：不声明槽位，报告文件名 `review-<agent>.md` 就是身份。
         report_dir = staging[0] if staging else os.path.join(root, "reports")
         os.makedirs(report_dir, exist_ok=True)
-        report = os.path.join(report_dir, "s1.md")
+        report = os.path.join(report_dir, "review-pi.md")
         anchor = (facts.get("anchor") or {})
         axes = {name: {"conclusion": "pass", "basis": "夹具"}
                 for name in ("range", "acceptance", "contract", "regression", "testability")}
-        body = {"task-id": task_id, "round": round_no, "reviewer-id": slot_id,
-                "source-cli": slot.get("reviewer_cli") or "pi",
+        body = {"task-id": task_id, "round": round_no,
+                "review-time": "2026-11-06T00:00:00.000000Z",
                 "review-time": "2026-11-06T00:00:00.000000Z",
                 "review-focus": "range/acceptance", "protocol": "wf-review-v1",
                 "check-anchor": anchor, "read-scope": ["pkg/**"], "excluded-scope": [".wf/**", ".env", "*.pem", ".codex/**", "../**"],
@@ -76,7 +75,7 @@ def check():
         open(report, "w", encoding="utf-8").write(
             "<!-- wf-review-agent:v1 status=done -->\n<!-- wf-review-report:v1 -->\n```json\n" + json.dumps(body, ensure_ascii=False, indent=2) + "\n```\n")
         rc, payload = H.cli(project, ["review-import", "--task", task_id, "--round", str(round_no),
-                                      "--slot", slot_id, "--report", report, "--json"], sid=SID,
+                                      "--json"], sid=SID,
                             inputs={"generation": H.generation(project)})
         if rc != 0:
             problems.append(f"导入失败：{(payload or {}).get('code')}")

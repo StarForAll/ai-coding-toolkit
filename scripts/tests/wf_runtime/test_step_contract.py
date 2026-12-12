@@ -309,7 +309,7 @@ class StepContractCheckTest(unittest.TestCase):
         task["execution"]["verifications"][0]["stored_in"]["verification_id"] = "v1"
         contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
         self.assertEqual(contract["problems"], [])
-        self.assertEqual(contract["legacy_verifications"], [])
+        self.assertNotIn("legacy_verifications", contract)
 
     def _waived_task(self):
         """可略动作：skip 声明把「本次不做」的判断交给 `polish-ok` 这个人判点。"""
@@ -425,13 +425,15 @@ class StepContractCheckTest(unittest.TestCase):
         self.assertIn("stored_in {kind: project_file, path} not found",
                       contract["problems"][0]["verifications"][0]["reason"])
 
-    def test_legacy_contract_without_stored_in_is_consumed_by_id(self):
+    def test_contract_without_stored_in_is_rejected(self):
+        """R12（2026-12-12）：缺 `stored_in` 的声明不再"按声明 id 消费"——直接拒绝。"""
         task = _task_with_contract()
         task["execution"]["verifications"][0].pop("stored_in")
         task["execution"]["verifications"][0].pop("established_by")
         contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
-        self.assertEqual(contract["problems"], [])
-        self.assertEqual(contract["legacy_verifications"], ["v1"])
+        self.assertTrue(contract["problems"])
+        self.assertIn("missing stored_in",
+                      contract["problems"][0]["verifications"][0]["reason"])
 
     def test_plain_task_has_no_gate(self):
         contract = check.check_step_contract(_Ctx(), {"id": "t"}, {}, [])

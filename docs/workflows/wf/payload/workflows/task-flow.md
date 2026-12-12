@@ -57,7 +57,7 @@
 - enforcement: `wflib/check.py::run_check_scope` / `run_check_execute` / `run_check_finish`（执行三段）＋ `wflib/gates.py::verify_step`（锚点核验）
 - 动作：固定五步：范围核对 → 验证就绪 → 实际执行 → 双轴内部审查（判断指引见 `wf-code-review`）→ 写结果与指纹。
   验收项结论的来源按**是否挂验证 id** 分两档：挂了 `verification_ids` 的按这些验证的实际结果自动判（绿/红/输入缺失），**不需要 `--accept`**；只有空 `verification_ids` 的直接验收项才默认要人给 `--accept <id> --conclusion <passed|failed>`（绑定人看过的交付摘要）；规划显式声明 `observation_allowed: true` 的项可用 `--decision` 的 `source=ai:observation` + `observation:{paths,digests}` 采纳 AI 可核观察，未声明仍只接受人签。可两段式：`--prepare` 只跑 argv 验证并存证（不要求 notes；manual 项延后），写好 notes 后 `--finalize --review-notes` 在**同一锚点/内容**下复用，不重跑；锚点/内容变即 `WF_CHECK_STALE`（人工验证在定稿按当前答复重算，不复用准备时的 not_run）。已有成果用 `--reuse <文件>` 登记。
-- 事实面（不阻断，当步可见）：`verification_inputs.uncommitted` 列出**已声明**验证输入里未提交的部分——它们不一定随交付提交，别把这次绿当成交付提交可复现；确实依赖就把它纳入交付（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证。未声明的输入（导入模块、共享源码、被忽略 fixture）不在覆盖面，空列表不证明可独立复现。`verification_inputs.missing` 列出已声明却不在工作树的输入：验证可能已回退默认样本或跳过用例，这次绿还能支撑哪些验收由你判断。`debug_repeat.pending` 是同一验证项历史失败次数达到诊断阈值的事实（`{verification_id, failures}`），只作提醒；根因是否相同、是否值得复盘由 AI 判断（需要时 `task-retrospect`）。
+- 事实面（不阻断，当步可见）：`verification_inputs.uncommitted` 列出**已声明**验证输入里未提交的部分——它们不一定随交付提交，别把这次绿当成交付提交可复现；确实依赖就把它纳入交付（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证。未声明的输入（导入模块、共享源码、被忽略 fixture）不在覆盖面，空列表不证明可独立复现。`verification_inputs.missing` 列出已声明却不在工作树的输入：验证可能已回退默认样本或跳过用例，这次绿还能支撑哪些验收由你判断。`debug_repeat.pending` 是同一验证项历史失败次数达到诊断阈值的事实（`{verification_id, failures}`；计数只来自 Check 记录与 `--run-verification` 的失败运行），只作提醒；根因是否相同、是否值得复盘由 AI 判断（需要时 `task-retrospect`）。
 - 出口：范围越界 `WF_SCOPE_VIOLATION`；检查失败 `WF_CHECK_FAILED`；对象变化 `WF_CHECK_STALE`。
 
 ### task.tdd-verified [required · repeatable]
@@ -93,6 +93,8 @@
 - enforcement: `wflib/tasks.py::cmd_task_retrospect`（写入）＋ `wflib/gates.py::retrospective_triggers`（触发集合重建）
 - 动作：复盘结论覆盖当前触发集合（**只有返工**；审查轮次的 fail 已由 finding/处置/重检记录，
   不再单独触发复盘；调试复盘按 `wf-diagnosing-bugs` 判断，也不自动触发）。
+  结论是**判断留痕**而非长文：机械修复类返工写一句"不需要复盘 + 理由"就够（`refs` 仍要覆盖触发集合）；
+  只有 AI 判断值得复盘时才记录真实轨迹与规则缺口。
 - 出口：返工触发未被覆盖 → `WF_SEMANTIC_DECISION`；复盘后新增事实形成新期次。
 
 ### task.archived [required · once]

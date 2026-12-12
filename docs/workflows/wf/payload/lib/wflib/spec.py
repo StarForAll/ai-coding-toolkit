@@ -517,7 +517,8 @@ def _release_dependencies(root, dispositions):
         if not isinstance(entry, dict):
             continue
         if not entry.get("released"):
-            # 只有外层 decision/replacement 的旧形态：人已给决定却没落盘，必须可见而不是静默跳过
+            # 只有外层 decision/replacement 的形态（缺 `released` 包裹）：人已给决定却没落盘，
+            # 必须可见而不是静默跳过（R12 保留显式拒绝，只更新措辞）。
             if entry.get("decision") or entry.get("replacement"):
                 raise SpecError("WF_RECORD_INVALID",
                                 {"reason": "release must be declared under released.{decision,replacement}",

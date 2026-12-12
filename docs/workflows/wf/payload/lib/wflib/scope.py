@@ -600,11 +600,11 @@ def _is_control_record(path, task_id, installed=None, root=None):
             except Exception:  # noqa: BLE001 — 损坏/缺失按非控制面处理，交正常分类
                 return False
             return isinstance(sibling, dict) and bool(sibling.get("id"))
-    # `.wf/preparations/` 是 legacy（准备记录已退役，2026-12-11）：仍算项目数据，
-    # 这样旧目录存在时不会被误报成外来路径；不写、不迁移、不参与门禁。
+    # R12（2026-12-12）：`.wf/preparations/` 不再是项目数据——准备记录已整体退役，旧目录
+    # 按外来路径报告（不做声明、不迁移、不进任何门禁）。
     if path.startswith(
         (".wf/session-bindings/", ".wf/writer.json", ".wf/.runtime/", ".wf/workflow-runs/",
-         ".wf/install/", ".wf/preparations/")
+         ".wf/install/")
     ):
         return True
     if path == ".gitignore" and _gitignore_is_framework_only(root):

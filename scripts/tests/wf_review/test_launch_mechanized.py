@@ -159,13 +159,17 @@ class MechanizedLaunchTest(LaunchHarness):
         self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
         self.assertIn("pkg/b.py", json.dumps(caught.exception.facts, ensure_ascii=False))
 
-    def test_legacy_material_shapes_are_still_accepted(self):
+    def test_legacy_material_shapes_are_rejected(self):
+        """R12（2026-12-12）：`submitted_scope.diff` 的布尔/字符串旧形状按"未声明路径"拒绝。"""
         self.authorize_export()
         request = self.write_request({
             "diff": "git diff", "requirement": ["prd"], "test_results": ["v1"],
         })
-        self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
-                     request_path=request)
+        with self.assertRaises(review.ReviewError) as caught:
+            self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
+                         request_path=request)
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+        self.assertIn("submitted_scope.diff", str(caught.exception.facts))
 
     def test_launch_without_declared_slots_returns_paste_text(self):
         """不声明份数时也要给可粘贴的调用文本（2026-12-10：去掉默认槽位后不能回空数组）。"""
@@ -290,14 +294,15 @@ class MechanizedLaunchTest(LaunchHarness):
         task = records.load_json(self.task_dir / "task.json")
         self.assertIn(".env", task["reviews"]["launches"][-1]["exclusions"])
 
-    def test_legacy_shape_scope_excludes_material(self):
+    def test_legacy_bool_shape_is_rejected(self):
+        """R12（2026-12-12）：旧布尔形状不再"回退交付集合"——直接拒绝。"""
         self.authorize_export()
         request = self.write_request({"diff": True, "requirement": True,
                                       "test_results": True}, exclusions=["pkg/**"])
-        result = self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
-                              request_path=request)
-        self.assertEqual(result["facts"]["scope"]["selected"], 0)
-        self.assertTrue(result["facts"]["scope"]["legacy"])
+        with self.assertRaises(review.ReviewError) as caught:
+            self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
+                         request_path=request)
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
 
     def test_launch_requires_diff_paths_for_new_shape(self):
         # 四轮审查后口径：--launch-request 是嵌套覆盖/补充——只改 diff.source 时

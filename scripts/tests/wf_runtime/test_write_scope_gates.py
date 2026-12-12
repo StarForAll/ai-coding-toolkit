@@ -86,7 +86,9 @@ class WriteScopeGatesTest(unittest.TestCase):
         return run
 
     def _bind(self, *, kind, obj_id, instance_id=INSTANCE):
-        records.write_json(session.binding_path(str(self.root), KEY),
+        # R12（2026-12-12）：绑定文件不再被读取——这里仍写出旧形状，
+        # 正是为了证明"有它也不影响判定"。
+        records.write_json(str(self.root) + f"/.wf/session-bindings/{KEY}.json",
                            {"object": {"kind": kind, "id": obj_id},
                             "instance_id": instance_id})
 

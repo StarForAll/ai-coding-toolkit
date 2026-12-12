@@ -74,7 +74,7 @@ class ImportNextTextTest(unittest.TestCase):
 
     def test_superseded_round_report_is_archival_only(self):
         task = self._task(rounds=[(2, ["s1"])], result_round=2, imported_slots=["s1", "s2"])
-        text = review.import_next_text(task, 1, missing_slots=[])
+        text = review.import_next_text(task, 1)
         self.assertIn("已被第 2 轮取代", text)
         self.assertIn("不参与判定", text)
         self.assertNotIn("review-decide", text.split("要纳入结论")[0])
@@ -82,11 +82,13 @@ class ImportNextTextTest(unittest.TestCase):
     def test_late_report_on_decided_latest_round_points_to_new_round(self):
         task = self._task(rounds=[(2, ["s1"])], result_round=2,
                           imported_slots=["s1", "s2"], imported_round=2)
-        text = review.import_next_text(task, 2, missing_slots=[])
+        text = review.import_next_text(task, 2)
         self.assertIn("证据集合已固定", text)
         self.assertIn("review-launch", text)
 
     def test_partial_reports_can_still_be_decided(self):
-        task = self._task(rounds=[(1, ["s1"])], result_round=None, imported_slots=["s1"])
-        text = review.import_next_text(task, 2, missing_slots=["s2"])
-        self.assertIn("现在就可以按已导入的报告", text)
+        """R12（2026-12-12）：份数声明退役——没有"声明了还没到"，下一步直接指向判定。"""
+        task = self._task(rounds=[(2, ["s1"])], result_round=None, imported_slots=["s1"])
+        text = review.import_next_text(task, 2)
+        self.assertIn("review-decide", text)
+        self.assertNotIn("还差槽位", text)

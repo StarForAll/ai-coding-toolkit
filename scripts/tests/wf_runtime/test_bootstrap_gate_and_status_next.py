@@ -159,18 +159,16 @@ class InstanceStartupProbeTest(unittest.TestCase):
     """实例启动探针不得用裸 task id 拼路径，也不得把终态保留绑定报成问题。"""
 
     def _project(self, root, *, terminal=None, cursor_task="t-1", task_dir="t-1-task"):
-        os.makedirs(os.path.join(root, ".wf", "session-bindings"), exist_ok=True)
         os.makedirs(os.path.join(root, ".wf", "workflow-runs"), exist_ok=True)
         os.makedirs(os.path.join(root, ".wf", "tasks", task_dir), exist_ok=True)
-        with open(os.path.join(root, ".wf", "session-bindings", "k.json"), "w", encoding="utf-8") as handle:
-            json.dump({"object": {"kind": "run", "id": "run-1"}, "instance_id": "i"}, handle)
         with open(os.path.join(root, ".wf", "workflow-runs", "run-1.json"), "w", encoding="utf-8") as handle:
             json.dump({"id": "run-1", "terminal": terminal,
                        "definition": {"digest": "sha256:x"},
                        "cursor": {"task_id": cursor_task}}, handle)
         with open(os.path.join(root, ".wf", "tasks", task_dir, "task.json"), "w", encoding="utf-8") as handle:
             json.dump({"id": "t-1", "status": "in_progress"}, handle)
-        return SimpleNamespace(root=root, key=lambda required=True: "k")
+        # R12（2026-12-12）：绑定文件不再读取——实例对象由显式对象键 `run:<id>` 合成。
+        return SimpleNamespace(root=root, key=lambda required=True: "run:run-1")
 
     def test_inflight_cursor_task_is_found_by_slug(self):
         with tempfile.TemporaryDirectory() as root:
@@ -299,81 +297,3 @@ class HandoverNextTextTest(unittest.TestCase):
             },
         }
 
-    def test_receiver_gets_legacy_takeover(self):
-        handover, for_me, text = cli.handover_next_text(self._record(), "receiver-key")
-        self.assertFalse(for_me)
-        # 旧交接只作历史事实：接收方直接带 `--task` 继续（绑定不改变任何判定）。
-        self.assertIn("--task <id>", text)
-        self.assertNotIn("writer-handover", text)
-        self.assertIn("from", handover)
-
-    def test_all_roles_get_legacy_text(self):
-        for key in ("initiator-key", "receiver-key", "someone-else"):
-            _, for_me, text = cli.handover_next_text(self._record(), key)
-            self.assertFalse(for_me)
-            self.assertIn("--task <id>", text)
-
-    def test_non_recovering_has_no_next(self):
-        _, for_me, text = cli.handover_next_text({"state": "held", "holder": {}}, "k")
-        self.assertFalse(for_me)
-        self.assertIsNone(text)
-
-class HandoverDoesNotHijackNextTest(unittest.TestCase):
-    """设计稿 §4.4：handover 只进 facts，不抢 next（2026-12-07 复核）。"""
-
-    def test_handover_hint_is_a_fact_not_next(self):
-        root = tempfile.mkdtemp()
-        os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
-        record = {"state": "recovering", "holder": None, "checkpoint": None,
-                  "handover": {"from": "initiator-key",
-                               "receiver_session_key": "receiver-key",
-                               "object_or_preparation": {"kind": "task", "id": "t-1"},
-                               "invalidated_generation": 3}}
-        ctx = cli.Context(root, ["status"])
-        ctx.command = "status"
-        args = cli.Args(["status"])
-        with mock.patch.object(cli, "_check_layout", return_value=None), \
-             mock.patch.object(ctx, "writer", return_value=record), \
-             mock.patch.object(ctx, "key", return_value="receiver-key"), \
-             mock.patch.object(ctx, "session", return_value=None), \
-             mock.patch.object(tasks, "startup_check", return_value={}), \
-             mock.patch.object(protocol, "states") as states:
-            states.return_value.next_for.return_value = "按位置表的下一步"
-            result = cli.cmd_status(ctx, args)
-        self.assertEqual(result["next"], "按位置表的下一步")
-        self.assertIn("legacy_handover_hint", result["facts"])
-        self.assertNotIn("bind --task", result["next"])
-
-    def _status_with_trellis(self, short):
-        root = tempfile.mkdtemp()
-        research = os.path.join(root, ".trellis", "tasks", "research")
-        os.makedirs(research)
-        with open(os.path.join(research, "note.md"), "w", encoding="utf-8") as handle:
-            handle.write("# note\n")
-        os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
-        ctx = cli.Context(root, ["status"])
-        ctx.command = "status"
-        args = cli.Args(["status", "--short"] if short else ["status"])
-        with mock.patch.object(cli, "_check_layout", return_value=None), \
-             mock.patch.object(ctx, "writer", return_value={"state": "idle"}), \
-             mock.patch.object(ctx, "key", return_value="receiver-key"), \
-             mock.patch.object(ctx, "session", return_value=None), \
-             mock.patch.object(tasks, "startup_check", return_value={}), \
-             mock.patch.object(protocol, "states") as states:
-            states.return_value.next_for.return_value = "按位置表的下一步"
-            return cli.cmd_status(ctx, args)
-
-    def test_short_status_omits_absorption_facts_while_trellis_present(self):
-        result = self._status_with_trellis(short=True)
-        self.assertNotIn("absorption", result["facts"])
-        self.assertIn("checklist", result["facts"]["trellis"])
-
-    def test_full_status_includes_absorption_facts_while_trellis_present(self):
-        result = self._status_with_trellis(short=False)
-        self.assertEqual(result["facts"]["absorption"]["research"]["files"], 1)
-        self.assertIn(".trellis/tasks/research/note.md",
-                      result["facts"]["absorption"]["research"]["sample"])
-
-
-if __name__ == "__main__":
-    unittest.main()

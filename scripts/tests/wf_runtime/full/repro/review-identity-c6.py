@@ -31,7 +31,7 @@ def launch(project, task_id, root, impl):
     json.dump({"export_decision": {"source": "human", "at": "2026-11-08T00:00:00.000000Z",
                                    "subject": ["授权外发"], "choice": "export"},
                "reviewers": 2,
-               "submitted_scope": {"diff": True, "requirement": True, "test_results": True}},
+               "submitted_scope": {"diff": {"paths": []}}},
               open(request, "w", encoding="utf-8"), ensure_ascii=False)
     _auth = os.path.join(root, "export.json")
     json.dump([{"choice": "export", "task": task_id, "materials": ["diff", "requirement", "test_results"], "paths": ["pkg/**"], "quote": "人同意外发审查材料",
@@ -101,7 +101,7 @@ def check():
     round_no = (payload.get("facts") or {}).get("round") or 1
 
     # ③ --as 优先于信封 host_id（信封 host 仍是 dsh）
-    report_dirs, agents, identities = [], [], []
+    report_dirs, agents = [], []
     for agent in ("pi", "zcode"):
         rc, payload = context(project, task_id, round_no, agent)
         if (payload or {}).get("code") != "WF_OK":
@@ -113,11 +113,10 @@ def check():
         facts_now = payload.get("facts") or {}
         agents.append(facts_now.get("agent"))
         report_dirs.append(os.path.dirname(facts_now.get("report_path") or ""))
-        identities.append((facts_now.get("materials_check") or {}).get("identity"))
-        # 首次物化后的回显必须描述"现在"：此前取写入前状态，report 说 unmaterialized/fixed=false
-        state = (facts_now.get("materials_check") or {}).get("state")
-        if state != "fixed":
-            problems.append(f"review-context 首次物化后 materials_check.state={state}")
+        # R12（2026-12-12）：材料身份已退役（`materials_check` 不再回显）；这里只保留
+        # "报告路径与署名"这两项仍在的身份事实。
+        if not facts_now.get("report_path"):
+            problems.append(f"review-context --as {agent} 未给出 report_path")
     if len(agents) == 2 and agents != ["pi", "zcode"]:
         problems.append(f"--as 未优先于 host_id：{agents}")
     if problems:
@@ -134,9 +133,10 @@ def check():
     record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
     check_now = record.get("check") or {}
     anchor = (check_now.get("anchor") or {}).get("check_anchor")
-    for agent, directory, identity in zip(("pi", "zcode"), report_dirs, identities):
+    # R12（2026-12-12）：材料身份已退役——报告不再带 `materials.identity`。
+    for agent, directory in zip(("pi", "zcode"), report_dirs):
         write_report(os.path.join(directory, f"review-{agent}.md"), task_id, round_no,
-                     agent, anchor, check_now.get("id"), materials_identity=identity)
+                     agent, anchor, check_now.get("id"))
     rc, payload = H.cli(project, ["review-import", "--task", task_id, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if (payload or {}).get("code") != "WF_OK":

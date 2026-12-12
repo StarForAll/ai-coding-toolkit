@@ -526,7 +526,15 @@ RETIRED_MECHANISM_PHRASES = ("完整读取侧车", "换会话或哈希变化必�
 # 已删除的入口与已改名的确认物：设计稿/机制稿里出现即退役语义回流。
 RETIRED_COMMAND_PHRASES = ("definition prepare", "预览令牌")
 RETIRED_INDEX_PHRASES = ("（换会话重读）", "（当前会话重读）", "（侧车）", "（bind）", "槽位声明")
-NEW_CHECKS = ("退役句（§11.2 侧车 / 命令与令牌词面）", "§1.1 所有权", "索引退役短语")
+# 2026-12-12（阶段 B）：整条机制退役后的词面。命中行含"退役/legacy/历史/已删除"即视为记录，不报。
+RETIRED_MECHANISM_TERMS = (
+    "debug_declaration",        # R3：人工调试声明链
+    "materials_identity_state",  # R4：材料身份子系统
+    "materials-manifest",       # R4
+    "materials.identity",       # R4
+)
+NEW_CHECKS = ("退役句（§11.2 侧车 / 命令与令牌词面 / 机制词面）", "§1.1 所有权", "索引退役短语")
+EXEMPT_MARKERS = ("退役", "legacy", "历史", "已删除")
 
 
 def check_retired_terms(design_secs):
@@ -563,6 +571,13 @@ def check_retired_terms(design_secs):
         for phrase in RETIRED_INDEX_PHRASES:
             if phrase in text:
                 found.append(f"索引表仍含退役消费短语「{phrase}」——改成当前语义（策展/哈希、对象键、显式对象）")
+    # 整条机制退役后的词面：设计稿/机制稿（§13 历史附录除外）不得把已删的字段/入口当现行指引。
+    for term in RETIRED_MECHANISM_TERMS:
+        for tag, body in (("设计稿", design_text), ("机制稿", mechanism_text)):
+            for line in body.splitlines():
+                if term in line and not any(marker in line for marker in EXEMPT_MARKERS):
+                    found.append(f"{tag}仍含退役机制词「{term}」——该机制已整体退役，"
+                                 f"现行口径写替身或指向机制稿 §13 历史附录")
     return found
 
 

@@ -98,13 +98,13 @@ disable-model-invocation: false
 
 ## 3. `launches[]` 逐轮看，`unverifiable[]` 按三态看
 
-- `launches[]` 每轮一行：`{round, form, imported, declared, decided, blocked}`。
+- `launches[]` 每轮一行：`{round, form, imported, decided, blocked}`（`declared` 份数已随 R12 退役）。
   `blocked` 是**已成立的事实列表**（`report_invalid` / `anchor_stale`；`implementer_overlap` 只进
   `facts.advisory`，不是阻断——2026-12-08 独立性交人），
   不是分数、不做优先级合成。**人数与槽位未到不再进 `blocked`**（2026-12-08 人裁：人数靠人自觉）：
-  它们在 `launches[].advisory` 里如实列出（`single_reviewer` / `duplicate_reporter` / `slots_not_arrived`），
-  不阻断判定，`exits` 也不再有"等材料"一档。不声明份数的轮次没有“未到槽位”；旧声明轮的 `slots_not_arrived` 差集来自 launch 记录，槽位身份
-  不可核对时只报 `missing_count`（还差几份），不编造槽位名。
+  它们在 `launches[].advisory` 里如实列出（`single_reviewer` / `duplicate_reporter`），
+  不阻断判定，`exits` 也不再有"等材料"一档。**不再声明份数**（R12，2026-12-12：`slots` 读取已删除），
+  因此没有"未到槽位"或"还差几份"这类事实：槽位就是报告身份，来几份按几份判定。
 - `unverifiable[]` 每条带 `cause`（`missing` / `changed` / `unreadable`）与 `state`：
   - `unresolved`：未放行；
   - `accepted-risk`：已由人裁放行（不等于"已处置/已关闭"）；
@@ -117,6 +117,9 @@ disable-model-invocation: false
     `wf-review-accept-unknown` 放行。迟到报告可读时它的 blocking 同样进归档门禁——两种状态必须一致，
     不能靠"删掉报告"过关。
   判定时刻（还没判定时）报告必须可读，这一条没变。
+  **出口与阻断同源**（2026-12-12 R8）：未判定档非空时，`status --short` 的 `exits` 会给
+  `restore_bytes`（该轮找回原字节/重导），并在任一条 `release_allowed` 时给 `human_release`
+  （人按 `wf-review-accept-unknown` 放行）；被 pass 覆盖的那一档只列事实、不给出口。
 - `release_allowed` 取**当前** complexity，complex→light 降级会翻转同一份损坏证据的放行资格——
   读条目现值，不要凭记忆；取值公式与含义见 `wf-review-accept-unknown`「`release_allowed` 的取值含义」。
 

@@ -1054,6 +1054,8 @@ class ReviewBindingByAnchorTest(unittest.TestCase):
                                        "imported": [{"slot": "a", "report_digest": digest}]},
                             "imported": [{"round": 1, "slot": "a", "report_digest": digest,
                                           "report_path": "report.md"}],
+                            # R12（2026-12-12）：轮次台账是绑定判据（缺 last_round 即不可解析）。
+                            "last_round": 1,
                             "launches": []}}
 
     def test_same_anchor_survives_new_check_id(self):

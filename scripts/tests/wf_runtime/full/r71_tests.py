@@ -175,9 +175,9 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
     anchor = (check.get("anchor") or {}).get("check_anchor")
     if slot_specs is None:
         slot_specs = [("slot-a", "codex")] if single else [("slot-a", "codex"), ("slot-b", "pi")]
+    # R12（2026-12-12）：不再声明份数/槽位；`submitted_scope.diff` 只接受带 paths 的对象。
     request = {"implementation_clis": ["dsh"],
-               "slots": [{"slot": slot, "reviewer_cli": cli} for slot, cli in slot_specs],
-               "export_decision": dec("export", "approve"), "submitted_scope": {"diff": "git diff", "requirement": ["prd"], "test_results": ["v1"]},
+               "export_decision": dec("export", "approve"), "submitted_scope": {"diff": {"paths": []}},
                "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
     launch_path = wfdrive.temp(f"r71_launch_{name}.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
@@ -208,23 +208,22 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
                   "assertion_ref": "a1", "summary": f"{axis} 未满足"}
                  for i, axis in enumerate(_failing, start=1)]
     _verdict = "fail" if _failing else "pass"
-    for slot, cli in slot_specs:
-        body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1, "reviewer-id": slot,
-                "source-cli": cli, "review-time": AT,
+    for _slot, cli in slot_specs:
+        body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1,
+                "review-time": AT,
                 "review-focus": "x", "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
                 "read-scope": ["pkg/**"], "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"], "scope-exceptions": [],
                 "axes": axes, "findings": list(_findings), "verdict": _verdict}
-        slot_dir = os.path.join(staging, slot)
-        os.makedirs(slot_dir, exist_ok=True)
-        path = os.path.join(slot_dir, "report.md")
+        os.makedirs(staging, exist_ok=True)
+        path = os.path.join(staging, f"review-{cli}.md")
         open(path, "w", encoding="utf-8").write(REPORT.format(body=json.dumps(body, ensure_ascii=False, indent=2)))
-        rc_i, payload_i, _ = wf(["review-import", "--task", task_id, "--round", "1", "--slot", slot,
-                                 "--report", path, "--json"], {"generation": gen()}, sid)
-        if rc_i != 0:
-            print("   import failed:", slot, (payload_i or {}).get("code"),
-                  json.dumps((payload_i or {}).get("facts"), ensure_ascii=False)[:200])
+    rc_i, payload_i, _ = wf(["review-import", "--task", task_id, "--round", "1", "--json"],
+                            {"generation": gen()}, sid)
+    if rc_i != 0:
+        print("   import failed:", (payload_i or {}).get("code"),
+              json.dumps((payload_i or {}).get("facts"), ensure_ascii=False)[:200])
     main_path = wfdrive.write_main_review(wfdrive.temp("r71_main.json"), task_id,
-                                         [slot for slot, _cli in slot_specs],
+                                         [cli for _slot, cli in slot_specs],
                                          findings=_findings)
     decide_argv = ["review-decide", "--task", task_id, "--round", "1",
                    "--main-review", main_path]

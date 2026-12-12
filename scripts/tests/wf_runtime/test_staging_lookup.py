@@ -39,6 +39,7 @@ class StagingLookupTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def task(self):
+        # R12（2026-12-12）：槽位声明已退役；旧记录里的 `slots` 不再被读取。
         return {"id": "t1", "reviews": {
             "launches": [{"round": 1, "slots": [{"slot": "s1"}, {"slot": "s2"}]}],
             "imported": [], "dispositions": []}}
@@ -58,25 +59,26 @@ class StagingLookupTest(unittest.TestCase):
         self.stage("codex", "done")
         facts = self.status()
         by_slot = {item["slot"]: item for item in facts["slots"]}
-        self.assertEqual(by_slot["s1"]["state"], "staged")
-        self.assertEqual(by_slot["s1"]["agent"], "codex")
-        self.assertEqual(by_slot["s1"]["agent_status"], "done")
-        self.assertTrue(by_slot["s1"]["staged_path"].endswith("review-codex.md"))
-        self.assertEqual(by_slot["s2"]["state"], "missing")
+        self.assertEqual(by_slot["codex"]["state"], "staged")
+        self.assertEqual(by_slot["codex"]["agent"], "codex")
+        self.assertEqual(by_slot["codex"]["agent_status"], "done")
+        self.assertTrue(by_slot["codex"]["staged_path"].endswith("review-codex.md"))
         self.assertEqual(facts["arrived"], 1)
-        self.assertEqual(facts["missing"], ["s2"])
+        self.assertNotIn("missing", facts)  # R12：没有"声明了但没到"的差集
+        self.assertEqual(len(facts["slots"]), 1)
 
     def test_in_progress_report_is_staged_with_its_own_status(self):
         self.stage("codex", "in-progress")
         facts = self.status()
         by_slot = {item["slot"]: item for item in facts["slots"]}
-        self.assertEqual(by_slot["s1"]["state"], "staged")
-        self.assertEqual(by_slot["s1"]["agent_status"], "in-progress")
+        self.assertEqual(by_slot["codex"]["state"], "staged")
+        self.assertEqual(by_slot["codex"]["agent_status"], "in-progress")
 
     def test_empty_staging_is_missing(self):
         facts = self.status()
         self.assertEqual(facts["arrived"], 0)
-        self.assertEqual(sorted(facts["missing"]), ["s1", "s2"])
+        self.assertNotIn("missing", facts)  # R12：没有"声明了但没到"的差集
+        self.assertEqual(facts["slots"], [])
 
 
 if __name__ == "__main__":

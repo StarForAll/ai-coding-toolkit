@@ -10,7 +10,7 @@
 - `purpose`/`applicability`/`completion` 是否真的覆盖目标、某个 `skip.condition` 该不该认可，由 AI 判断；机制只核结构。
 - 校验：起草后跑 `definition validate --id <id>`（**只读**，重入即重算）。它不写任何记录（准备记录 2026-12-11 退役），
   失败 → `WF_DEFINITION_INVALID`；通过后直接 `run create`（无"准备"步骤，也无创建前置记录）。
-  旧 `.wf/preparations/` 目录只读忽略：不写、不迁移、不参与任何门禁。定义文件损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
+  旧 `.wf/preparations/` 目录已退役（R12，2026-12-12）：不再算项目数据，存在时按外来路径报告，不写、不迁移、不参与门禁。定义文件损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
   不要手改 `.wf/writer.json`（它只承载维护互斥与回执）。
 
 ## 控制步骤（scope=control，不进 gate）
@@ -62,7 +62,7 @@
 
 - 时点：实例恢复动作结束
 - enforcement: `wflib/runs.py::resume`
-- 动作：只清实例 `paused` 并记录依据；不恢复任务（那是 `task-resume` 的独立决定）、不动游标。
+- 动作：清实例 `paused` 并记录依据；`run pause` 连带暂停的当前任务默认随实例恢复（`task_resumed` 事实），人单独暂停的任务保持暂停（`current_task_paused`）；`--keep-task-paused` 只清实例；不动游标。
 - 出口：未暂停时幂等回显；实例异常收场走 `control.run.terminate`。
 
 ### control.run.finish [record · repeatable]
@@ -100,8 +100,8 @@
 ## 运行子命令（create / pause / resume / finish）
 
 - `run create`：人的创建授权（`--authorization`）→ 固定快照、输入与已表态步骤的适用性（无准备记录；定义校验 `definition validate` 只读）；可略步骤省略即 deferred，首次推进时由 `skip.decision_point` 决定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
-- `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。恢复实例用 `run resume`，恢复当前任务是另一个决定（`task-resume`）。
-- `run resume`：只清实例 `paused` 并记录依据；不恢复任务、不动游标。实例异常收场走 `run terminate`。
+- `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。恢复实例用 `run resume`——**它默认一并恢复本次暂停的当前任务**；只有 `--keep-task-paused`（或任务是被单独 `task-pause` 暂停的）才另跑 `task-resume`。
+- `run resume`：清实例 `paused` 并记录依据；**默认连同一并恢复由 `run pause` 暂停的当前任务**（判据是 `pause_reason.by=run.pause` 且指向本实例），人单独暂停的任务不动；`--keep-task-paused` 保留原两步语义；不动游标。实例异常收场走 `run terminate`。
 - `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；记录组提交授权（`--decision` 的 commit 决定，可一条多路径）覆盖实例记录、定义快照与已落盘的声明产物时提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；无授权停在 `persist_pending`（记录组未提交，可补授权重入）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。
 
 ## `run advance` 的 facts 对照（唯一定义位）

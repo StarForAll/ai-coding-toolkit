@@ -162,15 +162,19 @@ approve(task3, d3, gen3, "sess-P3")
 open(os.path.join(F, "src/p13.txt"), "w").write("bad\n")
 wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-P3")
 wf(["task-check", "--task", task3, "--review-notes", notes("sess-P3", task3), "--json"], {"generation": gen3}, "sess-P3")
+# R3（2026-12-12）：人工调试声明链已退役——重复失败只能由**运行记录**累计。
+# 提醒按"本次 Check 之前的历史失败"计数：要让通过的那次 Check 看到 2 次历史失败，
+# 先连续失败三次（每次把上一次压进 check_history），再通过。
+for _ in range(2):
+    wf(["task-check", "--task", task3, "--review-notes", notes("sess-P3", task3), "--json"],
+       {"generation": gen3}, "sess-P3")
 open(os.path.join(F, "src/p13.txt"), "w").write("ok\n")
 rc, payload, out = wf(["task-check", "--task", task3, "--review-notes", notes("sess-P3", task3), "--json"],
                       {"generation": gen3}, "sess-P3")
-rec("A13 首次重检通过（历史 1 次失败）", "pass", (payload or {}).get("code"), rc == 0)
-declare = decision_file(wfdrive.temp("cp2_declare.json"), [dec("debug-declaration:v1:count=1:evidence=handoff", "declare", d3)])
-rc, payload, out = wf(["task-check", "--task", task3, "--decision", declare, "--review-notes", notes("sess-P3", task3), "--json"],
-                      {"generation": gen3}, "sess-P3")
+rec("A13 首次重检通过（历史 2 次失败）", "pass", (payload or {}).get("code"), rc == 0)
 facts = (payload or {}).get("facts", {})
 pending = ((facts.get("debug_repeat") or {}).get("pending")) or []
+
 print("A13 facts:", json.dumps(facts, ensure_ascii=False)[:500])
 rec("A13 阈值 2 时合并累计 2 只作诊断提醒", "pass 且 debug_repeat.pending threshold=2",
     f"{(payload or {}).get('code')} threshold={pending[0].get('threshold') if pending else None}",

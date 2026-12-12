@@ -284,7 +284,6 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 | `argv` 验证结果 | 入口按批准声明执行并自行取证；无输入参数 | `check.commands` |
 | `manual` 验证与 `verification_ids` 为空的验收 | `--decision <path>`：每条 Decision 的 `subject` 记 `verification_id` 或 `acceptance_id` 与当前 `plan.version`；**不要求文件预含 `check.anchor`**——本次 `check_anchor` 要到 Check 内部才算得出，由入口在写入 `acceptance_results` 时把该 Decision 核绑到本次锚点并在记录里补记 | `check.commands`（manual）/ `check.acceptance_results` |
 | 内部双轴审查 | `--review-notes <path>`：标准轴与需求轴各一段结论与依据；它是材料，不是人的决定。两轴 `conclusion` 必须均为 `pass`，任一 `fail` 或 `undecided` 都不判 pass（机制稿 §3.5） | `check.internal_review` |
-| Execute 期重复调试声明（失败计数；`debug-ruling` 裁定已退役） | `task-check --decision <path>`（机制稿 §1.3；只记 `debug_declarations`，不再接受裁定） | `execution.debug_declarations` |
 | 复盘触发与可选复盘 | `task-retrospect --evidence <path>`（触发事实与证据引用）；复盘裁定走 `task-check --decision`（无触发时人主动复盘记 `required=false`） | `task.retrospective` |
 
 `task.work-satisfied` 的首次 completed 回执由 `task-check` 在写入前核验并在同一 action 内写（**承载动作由本文指定**：机制稿只要求「由执行入口在后置成立时记录」，未钉死是哪个状态动作；与 `task.retrospect` 承担 `task.retrospective-done` 同构）。`gate` 是只读断言，不补写回执。
@@ -370,7 +369,6 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 
 - **调查任务成果**：`touch_paths` 为空的纯调查任务，`task.work-satisfied` 要求可观察成果——复盘、策展所依据的 spec、或已通过 Check；**人判记录不算**（`plan-q` 批复就会写它），全无则 `WF_CHECK_FAILED`（机制稿 §11.2）。
 - **`knowledge` 只由 `task-knowledge` 写**：`spec-update` 只留动作证据，不替人写 `knowledge`，也不新增未登记字段（机制稿 §0.2、§5.3），`task.knowledge-disposed` 保留「人处置」语义。
-- **debug 声明证据**：声明必须带 `evidence_refs` 且逐条可定位（任务内文件、check id、`check:`/`handoff:` 具名引用）；`dedupe_refs` 的 `check_id` 必须存在。缺失分别 `WF_SEMANTIC_DECISION` / `WF_HISTORY_UNRESOLVED`（机制稿 §1.3、§11.2）。
 - **Trellis 迁移（一次性验收 + 活跃集成硬门，2026-12-09 收敛）**：迁移窗口内 `.trellis/`、精确 HTML 注释托管块、copilot 块、平台集成目录的 `trellis-*`/内容引用 Trellis 的已知 hook、host hook 配置条目存在时，业务写命令即 `WF_FLOW_CONFLICT`；共享宿主文档（`.dsh/DSH.md`/`.snow/SNOW.md`）的历史说明/旧命令示例只作 `clues`，精确托管块仍阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与草稿/预览分支放行，带正式输入的同名旗标（`archive --draft --from-draft`/`--commit-delivery`、`task-approve --draft --approve`）不算只读；`install` 允许并打印线索，`repair`/`uninstall` 放行，`enable`/`status` 只读报告，`upgrade` 不设 Trellis 前置。迁移记录只在 `.trellis/spec` 仍存在时校验（缺项逐条报告，`acceptance_evidence=true` 才是验收证据）；源资料删除后不再重验，窗口关闭后的日常命令只跑轻量检查、不再遍历平台目录。平台残留只在迁移期 `deep` 盘点（`install` 预览）中识别/清理；窗口关闭后不再遍历平台目录，不进入日常门禁。迁移收尾的最终确认用 `status --deep`（覆盖平台目录与宿主配置，含 `.claude/settings.local.json`），`clues` 中的 DSH/SNOW、Git 行/config 项是否只是历史/惰性残留由 AI/人判断；`status` 的 `--deep` 是本入口唯一新增旗标，不另设命令。删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。不再有 `trellis_loaded`/`trellis_disabled_confirmed` 豁免。
 - **Trellis 吸收来源（2026-12-09 人裁）**：`wflib/trellis.py::absorption_facts` 在迁移窗口内列出共享/已归档/`task.json status=completed` 的未归档任务的 research `.md`、`workspace/**` 下的 `.md` 文件与行数（journal 为主）、`tasks/**` 下的 `.jsonl`（`absorb=false`）及 `status != completed`（含缺失/不可解析）的未完成任务（`ignored=true`，其 research 不计入可吸收来源）；样本默认 12/20 条，超出 `truncated=true`；`status`（非 `--short`）/`enable` 输出 `facts.absorption`，不写文件、不要求逐文件登记、不新增门禁。未做完的 Trellis 任务直接忽略；迁移流程不得新建或改写 Trellis 任务。runtime `trellis.checklist` 与 `install.py::trellis_checklist` 同批给出吸收顺序与 task 目录 jsonl/journal 边界。
 - **未交付能力的出口**：run 绑定遇 `gate` 抛 `WF_CAPABILITY_UNAVAILABLE`（tier=round 2），不落内部错误码。
@@ -595,7 +593,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
   ①**Decision 取值域统一登记（2026-11-12 已交付）**：原先 `Approval`/finish/external-checked/收工四值/提交授权/`debug-ruling`/验收结论七处各写字面量。现在唯一登记处是 `wflib/decisions.py::DOMAINS`（按操作逐项登记，含 `plan_approval`/`mechanical_revision`/`replan`/`archive_finish`/`stop_choice`/`commit_grant`/`external_checked`/`debug_ruling`/`acceptance_conclusion`/`workspace_exclusion`/`prepare_definition`/`create_instance`/`action_result`/`abandon`；后者只用于人对外来未提交改动的「保持原样」排除声明，路径 + 记录时内容摘要绑定，`task-start`/`task-check` 的 `--workspace-exclusion` 是唯一消费入口），调用点一律 `decisions.accepts/canonical`；**未登记的同义词被拒**（`WF_SEMANTIC_DECISION`），新增写法须回本节同批登记，不得在调用点就地放宽。机制稿 §1.1 仍只定 `Decision` 结构，取值域语义归本节。用例：`scripts/tests/wf_runtime/test_decision_domains.py`。
   ②**执行器确认元组比对 `python_version`（2026-11-06 已关闭）**：`executor_ready` 现在同时比对登记版本与探测版本，版本不符即 `WF_EXECUTOR_UNCONFIRMED`；用例 `repro/executor-version-change.py`（双模可证伪）。原出口「人工重跑 confirm-executor」保留为处置方式。
   ③**`project_key_approved` 覆盖归档区（2026-11-06 关闭；2026-11-12 语义级键值解析已交付）**：扫描范围扩为活动任务 + `.wf/tasks/archive/**`，归档任务的 PRD 只要其摘要仍等于批准摘要即作为证据；用例 `repro/project-key-archived-evidence.py`（双模可证伪）。**语义级解析**由 `bin/wf.py::declared_values(text, key)` 承担：逐行要求「键 + 分隔符 + 值」成对（`key = v` / `key: v` / `"key": "v"`），键前必须是分隔符或行首（避免 `my_python_executable` 误命中），值精确比对；不再用「键与取值各自出现」的文本包含。用例：`scripts/tests/wf_runtime/test_project_key_semantic.py`（含「键值分处两行」的缺陷形态）+ 既有两条 repro 双模仍绿。
-  ④**`_apply_debug_inputs` 幂等键（2026-11-12 已交付）**：原先同一决定文件重入会重复累计 `counted`。现在 `_debug_idempotency_key()` 以结构化字段作键（声明＝`verification_id`+`counted`+排序后的 `evidence_refs`+`dedupe_refs`；裁定＝`subject`+`choice`+`evidence_refs`），同键即跳过，**不新增任何字段**；把同一事实换一句话重写仍会新增一条（那是第二次声明，须由 `dedupe_refs`/裁定处置）。用例：`scripts/tests/wf_runtime/test_debug_declaration_idempotent.py`。
+  ④**人工调试声明链已整体退役（2026-12-12，阶段 B R3）**：`_apply_debug_inputs`/`_debug_idempotency_key`/`_structured_debug_declaration`/`_evidence_exists` 与 `retrospective_evidence_problems` 均已删除，`execution.debug_declarations` 不再写入；重复失败只由 check_history 与 `execution.verification_runs` 计数（`gates.merged_failures`），`debug_repeat` 诊断提醒保留。历史幂等键口径见机制稿 §13.2。用例：`scripts/tests/wf_runtime/test_combined_replan.py::DebugDeclarationRetiredTest`、`test_debug_threshold_lazy.py`。
   ⑤**spec 预算降级链路已交付（2026-11-29）**：`spec --files` 多文件总量超预算时先减本批、余下返回索引/短提醒且不记完整读取；单文件超预算整文件输出并标 `over_budget`。用例 `scripts/tests/wf_runtime/test_spec_budget.py`。
   ⑥**start 期验证证据入 action（2026-11-12 已交付）**：`consume_at=start` 的验证结果并入 `action.inputs["start_verifications"]`，并在**结案前按真实后置重核**——缺证据即 `WF_ACTION_INCOMPLETE`（把步骤标 done 不能代替证据）。这样「开工时那条验证真的跑过」在归档/复盘时可核对，不再只打印一次就消失。用例：`scripts/tests/wf_runtime/test_start_verification_action.py`（5 例，含「标 done 但无证据」）。
 「写入目标类别」由 `paths.write_target_allowed()` 单一实现：`baseline-apply` 与 `spec-update` 都走它，控制记录一律拒绝，不在入口处各写前缀判据。
@@ -791,15 +789,15 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 
 ### 5.2 暂存目录与导入
 
-- 发起时由 `review-launch` 输出确切暂存目录：每槽位一个 `<临时根>/wf-review/<project_key>/<task-id>/round-<N>/<slot>/`，并把全部槽位目录记入 `task.reviews.launches.temp_paths`。父目录不开放。槽位 id（`--slot`）用于导入；reviewer 自报用 `--as`（可选），署名由报告文件名 `review-<agent>.md` 承载。
-- reviewer 写 `report.md`；主会话在**自己持有设计稿 §4.4 的写入权**时，重算当前锚点、核对元数据与槽位字段，再以同目录临时文件 + 原子发布写入 `<task-dir>/review/review-round-<N>/<slot>.md`（`<task-dir>` 是由稳定 id 解析出的**真实任务目录** `<task-id>-<slug>`，不是把 id 直接当目录名拼出来），读回哈希并更新 `reviews.imported`（机制稿 §9.2）。导入期间写权不转移。
+- 发起时由 `review-launch` 输出确切暂存目录：本轮一个 `<临时根>/wf-review/<project_key>/<task-id>/round-<N>/`（记入 `task.reviews.launches.temp_paths`），授权请求原件 `request.json` 也放在这一份目录里。父目录不开放。**不声明份数与槽位**（R12，2026-12-12）：reviewer 直接把报告写成 `<该目录>/review-<agent>.md`，文件名即身份。
+- 主会话按文件名发现报告（也可 `--report` 显式给路径，或 `--as`/`--slot` 指认身份）；导入时重算当前锚点、核对元数据与身份，再以同目录临时文件 + 原子发布写入 `<task-dir>/review/review-round-<N>/review-<agent>.md`（`<task-dir>` 是由稳定 id 解析出的**真实任务目录** `<task-id>-<slug>`，不是把 id 直接当目录名拼出来），读回哈希并更新 `reviews.imported`（机制稿 §9.2）。导入期间写权不转移。
 - 暂存目录在导入成功且摘要/元数据核对后成为可清理项，由人确认后清理；未导入、冲突或恢复中的轮次默认保留。卸载/`purge` 清单只列残留位置，不授予删除权限。
 
 ### 5.3 自报身份与对象锚点
 
 主会话交给 reviewer 的锚点：`check-anchor`（`check.id` + 机制稿 §3.2 定义的 `check_anchor`，含 Check 内容指纹、规划版本、相关 spec 与项目配置哈希、基线与定义快照哈希；逐键定义与计算只在该节，本文不重列）。导入前重算并与报告比对，不一致即该报告失效、按审查未通过处理（`WF_REVIEW_INVALID`），不导入为有效结论。
 
-`source-cli` 是自报字段，只与人工声明核对，不是身份认证（设计稿 §1.5）。人数与署名差异按机制稿 §9.2 **只作 `facts.advisory`**（`single_reviewer` / `implementer_overlap` / `duplicate_reporter` / `slots_not_arrived`），不产生判定门槛：一份报告即可判定，报告没到齐时按已导入报告判定。实施 CLI 只进独立性 advisory；`gates.review_binding` 只核结论属于最新已发起轮，CLI 变化不再使旧结论失效。单 reviewer 只进 `facts.advisory`；审查 CLI 起不来时复杂任务只能暂停或异常归档，不得据此判 pass。
+`source-cli` 是自报字段，只与人工声明核对，不是身份认证（设计稿 §1.5）。人数与署名差异按机制稿 §9.2 **只作 `facts.advisory`**（`single_reviewer` / `implementer_overlap` / `duplicate_reporter`），不产生判定门槛：一份报告即可判定。实施 CLI 只进独立性 advisory；`gates.review_binding` 只核结论属于最新已发起轮，CLI 变化不再使旧结论失效。单 reviewer 只进 `facts.advisory`；审查 CLI 起不来时复杂任务只能暂停或异常归档，不得据此判 pass。
 
 ### 5.4 首轮为何必须就绪
 
@@ -908,7 +906,7 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 | G07 | `wflib/session.py`、`wflib/cli.py::require_explicit_task`/`cmd_enable`（doctor） | `显式对象选择`、`压缩与新会话`、`无会话身份依赖`、`会话实例标识`、`旧绑定按需读取` | F1 |
 | G08 | `wflib/writer.py`、`wflib/lock.py`、`wflib/maintenance.py` | `单工作区串行写入`、`释放与显式交接`、`日常收工`、`所有权中断恢复`、`无 hook 强度`、`暂停插单恢复` | F1/F2 |
 | G09 | `wflib/maintenance.py`、`wflib/writer.py`（字段隔离） | `维护写者`、`未提交记录存在性` | F1 |
-| G10 | `.wf/bin/repair.py`（自含预览/令牌/应用/回执/处置回写）、`.wf/bin/uninstall.py`（自含）、`wflib/writer.py::receipt_state()`（首轮的只读派生，供启动校验⑩与 Check a 类）、`wflib/maintenance.py`（第三轮 upgrade 的维护路径） | `普通任务持久恢复`、`历史锚点不可达`、`数据与恢复`、`受控修复` | F1/F2 |
+| G10 | `.wf/bin/repair.py`（自含预览/令牌/应用/回执/处置回写）、`.wf/bin/uninstall.py`（自含）、`wflib/writer.py::receipt_state()`（首轮的只读派生，供启动校验⑩与 Check a 类）、`wflib/maintenance.py`（第三轮 upgrade 的维护路径）、`wflib/tasks.py::cmd_task_new`（创建意图与逐步后置） | `普通任务持久恢复`、`任务创建中断续做`、`历史锚点不可达`、`数据与恢复`、`受控修复` | F1/F2 |
 | G11 | `wflib/tasks.py::cmd_task_approve/cmd_task_start`、`wflib/scope.py::governance_condition`、`scripts/wf-dev-deploy.py` | `入口与基线子路由`、`规划授权`、`初始化自举`、`Git 就绪`、`执行器首次写入` | F0 |
 | G12 | `wflib/scope.py`、`wflib/fingerprint.py`、`wflib/check.py` | `机读触碰面`、`同路径交替`、`指纹内容源`、`最终知识变更` | F1/F2 |
 | G13 | `wflib/cli.py::cmd_enable`（Trellis 互斥核对）、`wflib/scope.py`、`.wf/bin/uninstall.py` | `共存与重装`、`Trellis 互斥`、`紧急变更边界` | F2 |
@@ -955,7 +953,7 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 | 换独立对象要新开会话、重新 `wf-start` | 写命令显式带 `--task`/`--run` 即可换对象，不需要新会话或启用 |
 | `definition prepare --id` 记录校验结果（可选准备记录） | 子命令只剩 `definition validate`（只读、不写记录）；准备记录 2026-12-11 退役 |
 | 维护确认输入“终端令牌” | 预览指纹：`--preview-digest <8 位>` 或终端输入二选一，非交互合法 |
-| 写权 / 代次 / 绑定的恢复步骤 | 会话写权与代次已退役；恢复只核记录与 `.wf-lock` 的原子性，业务 WIP 归属按 §4.4 处置 |
+| 写权 / 代次 / 绑定的恢复步骤 | 会话写权与代次已退役；恢复只核记录与 `.wf-lock` 的原子性，业务 WIP 归属按设计稿 §4.4 处置 |
 
 D38（机制/实现分工、使用速查与后续验证责任）仍成立：本文件保留实现轮次证据；**使用口径以发行资产为准**，本章不再复制。
 

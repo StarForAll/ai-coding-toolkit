@@ -224,9 +224,9 @@ def check():
     if rc != 0 or (payload or {}).get("code") != "WF_OK":
         problems.append(f"archive 失败：{(payload or {}).get('code')} {facts}")
     else:
-        release = facts.get("write_release") or {}
-        if release.get("kept") != "run":
-            problems.append(f"归档把实例的写权一起释放了：write_release={release}")
+        # R12（2026-12-12）：写权已退役，不再有 `write_release`；实例内归档的出口必须是 run advance。
+        if "write_release" in facts:
+            problems.append(f"归档仍在回显已退役的写权事实：{facts.get('write_release')}")
         next_text = str((payload or {}).get("next") or "")
         if "run advance" not in next_text or "writer release" in next_text:
             problems.append(f"实例内归档的下一步不是 run advance：{next_text}")

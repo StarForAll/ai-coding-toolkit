@@ -51,9 +51,9 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
     check = record.get("check") or {}
     anchor = (check.get("anchor") or {}).get("check_anchor")
     request = {"implementation_clis": ["dsh"],
-               "slots": [{"slot": f"slot-{i}", "reviewer_cli": cli} for i, cli in enumerate(slot_clis)],
+
                "export_decision": F.decision("export", "approve"),
-               "submitted_scope": {"diff": "git diff", "requirement": ["prd"], "test_results": ["v1"]},
+               "submitted_scope": {"diff": {"paths": []}},
                "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
     launch_path = os.path.join(root, "launch.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
@@ -74,10 +74,10 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
         raise H.Precondition(f"review-launch failed: {payload}")
     facts = (payload or {}).get("facts") or {}
     temp_paths = facts.get("temp_paths") or []
-    if len(temp_paths) != len(slot_clis):
-        raise H.Precondition(f"review-launch 未给出逐槽位暂存目录：{list(facts)}")
+    if not temp_paths:
+        raise H.Precondition(f"review-launch 未给出暂存目录：{list(facts)}")
     body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1,
-            "reviewer-id": "slot-0", "source-cli": slot_clis[0], "review-time": F.AT,
+            "review-time": F.AT,
             "review-focus": "x",
             "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
             "read-scope": ["pkg/**"],
@@ -86,11 +86,12 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
             "findings": [], "verdict": "pass"}
     slot_dir = temp_paths[0]
     os.makedirs(slot_dir, exist_ok=True)
-    report = os.path.join(slot_dir, "report.md")
+    # R12（2026-12-12）：报告文件名即身份（`review-<agent>.md`），导入按文件名发现。
+    report = os.path.join(slot_dir, f"review-{slot_clis[0]}.md")
     open(report, "w", encoding="utf-8").write(
-        F.REPORT.format(slot="slot-0", body=json.dumps(body, ensure_ascii=False, indent=2)))
+        F.REPORT.format(slot=slot_clis[0], body=json.dumps(body, ensure_ascii=False, indent=2)))
     rc, payload = H.cli(project, ["review-import", "--task", task_id, "--round", "1",
-                                  "--slot", "slot-0", "--report", report, "--json"],
+                                  "--json"],
                         sid=sid, inputs={"generation": H.generation(project)})
     if rc != 0:
         raise H.Precondition(f"review-import failed: {payload}")
@@ -99,7 +100,7 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
 
 def _import_second(project, task_id, temp_paths, slot_clis, check_record):
     body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1,
-            "reviewer-id": "slot-1", "source-cli": slot_clis[1], "review-time": F.AT,
+            "review-time": F.AT,
             "review-focus": "x",
             "check-anchor": {"check_id": check_record.get("id"),
                              "check_anchor": (check_record.get("anchor") or {}).get("check_anchor")},
@@ -107,13 +108,14 @@ def _import_second(project, task_id, temp_paths, slot_clis, check_record):
             "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
             "axes": {axis: {"conclusion": "pass", "basis": "b"} for axis in F.AXES},
             "findings": [], "verdict": "pass"}
-    slot_dir = temp_paths[1]
+    # R12（2026-12-12）：第二份报告写进同一轮目录，文件名即身份。
+    slot_dir = temp_paths[0]
     os.makedirs(slot_dir, exist_ok=True)
-    report = os.path.join(slot_dir, "report.md")
+    report = os.path.join(slot_dir, f"review-{slot_clis[1]}.md")
     open(report, "w", encoding="utf-8").write(
-        F.REPORT.format(slot="slot-1", body=json.dumps(body, ensure_ascii=False, indent=2)))
+        F.REPORT.format(slot=slot_clis[1], body=json.dumps(body, ensure_ascii=False, indent=2)))
     rc, payload = H.cli(project, ["review-import", "--task", task_id, "--round", "1",
-                                  "--slot", "slot-1", "--report", report, "--json"],
+                                  "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:
         raise H.Precondition(f"第二份导入失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
@@ -142,7 +144,8 @@ def check():
         project, root, task_id, task_dir, ["codex", "gemini"], SID)
 
     review_path = os.path.join(root, "main-review.json")
-    json.dump(F.main_review(task_id, ["slot-0"]), open(review_path, "w"), ensure_ascii=False)
+    # R12（2026-12-12）：槽位即报告身份（文件名 token），不再有声明槽位。
+    json.dump(F.main_review(task_id, ["codex"]), open(review_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id, "--round", "1",
                                   "--main-review", review_path, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
@@ -154,13 +157,9 @@ def check():
     if code != "WF_OK" or result.get("verdict") != "pass":
         problems.append(f"只到一份报告时未按已有报告判定：code={code} verdict={result.get('verdict')} "
                         f"facts={str(facts)[:300]}")
-    if "slots_not_arrived" not in advisory:
-        problems.append(f"未到的槽位没有如实回显：advisory={advisory}")
-    slot_fact = next((item for item in (result.get("facts") or {}).get("advisory") or []
-                      if item.get("kind") == "slots_not_arrived"), None)
-    # 本夹具用显式槽位导入（slot-0/slot-1 与声明同名），差集给出具体槽位名
-    if not slot_fact or slot_fact.get("missing") != ["slot-1"]:
-        problems.append(f"槽位事实不完整：advisory={advisory}")
+    # R12（2026-12-12）：份数声明退役——没有"未到槽位"这条事实；判定按已有报告照常成立。
+    if "slots_not_arrived" in advisory:
+        problems.append(f"仍在报已退役的 slots_not_arrived：advisory={advisory}")
     if result.get("degraded") is not None:
         problems.append(f"仍在写人数降级标记：degraded={result.get('degraded')}")
     if problems:
@@ -173,6 +172,9 @@ def check():
     if "不并入该轮结论" not in str((late or {}).get("next")):
         raise H.TargetFailure(f"迟到报告的导入提示仍在指路同轮判定：{(late or {}).get('next')}")
     # 判定侧同样如实：重跑该轮会被证据集合检查拒绝，并给出"开新一轮"的出口。
+    # 主会话复核必须覆盖**当前已导入的全部报告**（否则会先撞复核缺项，掩盖证据集合结论）。
+    review_path = os.path.join(root, "main-review-late.json")
+    json.dump(F.main_review(task_id, ["codex", "gemini"]), open(review_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id, "--round", "1",
                                   "--main-review", review_path, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
@@ -180,7 +182,8 @@ def check():
     facts_after = (payload or {}).get("facts") or {}
     if code_after != "WF_REVIEW_INVALID" or "证据集合已固定" not in str(facts_after.get("reason")):
         raise H.TargetFailure(f"判定后补导入仍能并入该轮：code={code_after} facts={str(facts_after)[:300]}")
-    if facts_after.get("now") != ["slot-0", "slot-1"] or facts_after.get("decided") != ["slot-0"]:
+    # R12（2026-12-12）：槽位即报告身份（pi / zcode），不再有声明槽位名。
+    if facts_after.get("now") != ["codex", "geminicli"] or facts_after.get("decided") != ["codex"]:
         raise H.TargetFailure(f"证据集合事实不对：{facts_after}")
 
     # ---- 项目 2：单 reviewer 只作 advisory，不再有接受记录 ----
@@ -192,7 +195,8 @@ def check():
     task2, task_dir2 = F.build_task(project2, root2, "单审 advisory", sid=SID, complexity="complex")
     _launch_and_import(project2, root2, task2, task_dir2, ["codex"], SID)
     review2 = os.path.join(root2, "main-review.json")
-    json.dump(F.main_review(task2, ["slot-0"]), open(review2, "w"), ensure_ascii=False)
+    # R12（2026-12-12）：槽位即报告身份。
+    json.dump(F.main_review(task2, ["codex"]), open(review2, "w"), ensure_ascii=False)
     rc, payload = H.cli(project2, ["review-decide", "--task", task2, "--round", "1",
                                    "--main-review", review2, "--json"],
                         sid=SID, inputs={"generation": H.generation(project2)})

@@ -97,11 +97,12 @@ clean()
 open(os.path.join(F, "a40/x.txt"), "w").write("replaced\n")
 rc, payload, _ = wf(["task-resume", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q3")
 facts = (payload or {}).get("facts", {})
-rec("R42 内容变化时恢复被拒", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
-rec("R42 报告变化路径与指纹", "changed 含 a40/x.txt",
-    json.dumps(facts.get("changed"), ensure_ascii=False)[:160],
-    bool(facts.get("changed")) and facts["changed"][0].get("path") == "a40/x.txt")
+# R6（2026-12-12）：保留 WIP 内容变化只作事实（`wip_changed`），不再阻断恢复。
+rec("R42 内容变化时恢复并回显事实", "WF_OK + wip_changed", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_OK")
+rec("R42 报告变化路径与指纹", "wip_changed 含 a40/x.txt",
+    json.dumps(facts.get("wip_changed"), ensure_ascii=False)[:160],
+    bool(facts.get("wip_changed")) and facts["wip_changed"][0].get("path") == "a40/x.txt")
 open(os.path.join(F, "a40/x.txt"), "w").write("x\n")
 rc, payload, _ = wf(["task-resume", "--task", task1, "--json"], {"generation": write_gen()}, "sess-Q3")
 rec("R42 指纹一致时恢复通过", "WF_OK", (payload or {}).get("code"), rc == 0)

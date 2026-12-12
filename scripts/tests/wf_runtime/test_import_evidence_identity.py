@@ -187,7 +187,8 @@ class RestoreSemanticsTest(ImportHarness):
         self.import_report(restore=True)
         restored = self.imported()[0]
         self.assertEqual(restored["anchor"], {"check_id": "c0", "check_anchor": ANCHOR})
-        self.assertEqual((restored["round"], restored["slot"]), (1, "s1"))
+        # R12（2026-12-12）：槽位即报告身份（声明槽位退役）。
+        self.assertEqual((restored["round"], restored["slot"]), (1, "pi"))
         self.assertTrue(restored["report_digest"])
 
     def test_normal_import_still_binds_the_current_check(self):

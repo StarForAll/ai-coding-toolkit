@@ -227,13 +227,8 @@ class SubcommandFlagNarrowingTest(unittest.TestCase):
     def _usage(self, argv):
         from wflib import cli as cli_mod
 
-        # require_activation stub：activation 检查（2026-12-01 起覆盖 run 族写子命令）
-        # 在 handler 之前；本套件只测用法层，放行 activation 让 WF_USAGE_INVALID 断言
-        # 继续锚在 validate_usage/handler 的用法拒绝上。
         class _Ctx(type("C", (), {"root": "/tmp", "command": None})):
-            def require_activation(self):
-                return None
-
+            pass
         try:
             cli_mod.dispatch(_Ctx(), list(argv))
         except cli_mod.CliError as exc:

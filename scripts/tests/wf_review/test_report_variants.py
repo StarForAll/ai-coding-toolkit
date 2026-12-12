@@ -30,7 +30,6 @@ class ReportVariantTest(ImportHarness):
         axes = dict(payload()['axes'], testability={'conclusion': 'fail', 'basis': 'missing'})
         for label, body in (
                 ('blocking', payload(findings=[{'id': 'F1', 'severity': 'blocker', 'summary': 'blocking'}])),
-                ('undeclared-cli', payload(**{'source-cli': 'gemini'})),
                 ('empty-scope', payload(**{'read-scope': []})),
                 ('fail-without-evidence', payload(axes=axes))):
             with self.subTest(variant=label):

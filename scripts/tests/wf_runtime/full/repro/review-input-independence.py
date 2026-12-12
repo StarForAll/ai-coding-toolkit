@@ -33,8 +33,8 @@ SID = "sess-REV"
 
 
 def _write_report(staging, agent, body, round_no):
-    # 发现式导入只扫 `wf-review/<project>/<task>/round-N/` 下的 `review-<agent>.md`。
-    round_root = os.path.join(os.path.dirname(os.path.dirname(staging)), f"round-{int(round_no)}")
+    # R12（2026-12-12）：launch 只给一个本轮暂存目录（round-N），报告按文件名即身份写进去。
+    round_root = staging
     os.makedirs(round_root, exist_ok=True)
     path = os.path.join(round_root, f"review-{agent}.md")
     with open(path, "w", encoding="utf-8") as handle:
@@ -62,10 +62,10 @@ def _launch(project, root, task_id, slot_count, implementation="dsh", sid=SID):
     record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
     check = record.get("check") or {}
     anchor = (check.get("anchor") or {}).get("check_anchor")
+    # R12（2026-12-12）：不再声明份数/槽位——报告文件名即身份。
     request = {"implementation_clis": [implementation],
-               "slots": [{"slot": f"slot-{i}"} for i in range(slot_count)],
                "export_decision": F.decision("export", "approve"),
-               "submitted_scope": {"diff": "git diff", "requirement": ["prd"], "test_results": ["v1"]},
+               "submitted_scope": {"diff": {"paths": []}},
                "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
     launch_path = os.path.join(root, "launch.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
@@ -118,7 +118,7 @@ def check():
     task_id, task_dir = F.build_task(project, root, sid=SID)
     task_dir, check_record, anchor, temp_paths, round_no = _launch(project, root, task_id, 2)
     _write_report(temp_paths[0], "codex", _body(task_id, check_record, anchor, "codex", round_no), round_no)
-    _write_report(temp_paths[1], "zcode",
+    _write_report(temp_paths[0], "zcode",
                   _body(task_id, check_record, anchor, "zcode", round_no), round_no)
     _import_all(project, task_id, SID, round_no)
     record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
@@ -130,8 +130,8 @@ def check():
     with open(target_report, "a", encoding="utf-8") as handle:
         handle.write("\n<!-- 判定前被改写 -->\n")
     main_path = os.path.join(root, "main-review.json")
-    # 导入记录里的槽位是 launch 声明的 slot-0/slot-1（发现式身份只决定报告署名）
-    json.dump(F.main_review(task_id, ["slot-0", "slot-1"]), open(main_path, "w"), ensure_ascii=False)
+    # R12：槽位即报告身份（文件名 token）。
+    json.dump(F.main_review(task_id, ["codex", "zcode"]), open(main_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id, "--round", str(round_no),
                                   "--main-review", main_path, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
@@ -162,10 +162,10 @@ def check():
     task2, task_dir2 = F.build_task(project2, root2, "同 CLI 独立审查", sid=SID)
     task_dir2, check2, anchor2, temp2, round2 = _launch(project2, root2, task2, 2)
     _write_report(temp2[0], "dsh", _body(task2, check2, anchor2, "dsh", round2), round2)
-    _write_report(temp2[1], "zcode", _body(task2, check2, anchor2, "zcode", round2), round2)
+    _write_report(temp2[0], "zcode", _body(task2, check2, anchor2, "zcode", round2), round2)
     _import_all(project2, task2, SID, round2)
     main2 = os.path.join(root2, "main-review.json")
-    json.dump(F.main_review(task2, ["slot-0", "slot-1"]),
+    json.dump(F.main_review(task2, ["dsh", "zcode"]),
               open(main2, "w"), ensure_ascii=False)
     rc, payload = H.cli(project2, ["review-decide", "--task", task2, "--round", str(round2),
                                    "--main-review", main2, "--json"],

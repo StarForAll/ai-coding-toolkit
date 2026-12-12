@@ -19,7 +19,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import tasks  # noqa: E402
+from wflib import gates, tasks  # noqa: E402
 
 
 def _task(task_id="t1", phase="execute", approval=None):
@@ -78,42 +78,30 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class StructuredDebugDeclarationTest(unittest.TestCase):
-    """D1：debug-declaration 结构化承载与字符串形态同判据。"""
+class DebugDeclarationRetiredTest(unittest.TestCase):
+    """R3（2026-12-12）：人工调试声明链整体退役。
 
-    def _task(self):
-        return {"id": "t1", "execution": {}}
+    带 `debug_declaration` 的决定不再产生声明条目；重复失败只由 `check_history` 与
+    `execution.verification_runs` 计数——阈值提醒仍在，只是不再要求人工补记同一事实。
+    """
 
-    def test_structured_object_is_accepted(self):
-        task = self._task()
-        decision = {"subject": "x", "choice": "任意",
-                    "debug_declaration": {"verification_id": "v1", "counted": 3,
-                                          "evidence_refs": ["j:1"], "dedupe_refs": []}}
-        tasks._apply_debug_inputs(task, [decision], root=None)
-        decls = task["execution"]["debug_declarations"]
-        self.assertEqual(len(decls), 1)
-        self.assertEqual(decls[0]["verification_id"], "v1")
-        self.assertEqual(decls[0]["counted"], 3)
+    def test_declaration_helper_is_gone(self):
+        self.assertFalse(hasattr(tasks, "_apply_debug_inputs"),
+                         "人工计数入口应已删除（无消费点）")
 
-    def test_structured_bad_count_rejected(self):
-        task = self._task()
-        decision = {"subject": "x", "choice": "任意",
-                    "debug_declaration": {"verification_id": "v1", "counted": 0}}
-        with self.assertRaises(tasks.TaskError):
-            tasks._apply_debug_inputs(task, [decision], root=None)
+    def test_declaration_in_a_decision_is_not_counted(self):
+        task = {"execution": {
+            "human_decisions": [{"subject": "x", "choice": "任意",
+                                 "debug_declaration": {"verification_id": "v1", "counted": 3}}],
+            "verification_runs": [{"verification_id": "v1", "status": "failed"}]}}
+        self.assertEqual(gates.debug_pending(task, 3)["merged"], {"v1": 1})
+        self.assertEqual(gates.debug_pending(task, 3)["pending"], [])
 
-    def test_structured_dedupe_exceeding_count_rejected(self):
-        task = self._task()
-        decision = {"subject": "x", "choice": "任意",
-                    "debug_declaration": {"verification_id": "v1", "counted": 1,
-                                          "dedupe_refs": [{"check_id": "c1", "verification_id": "v1"},
-                                                           {"check_id": "c2", "verification_id": "v1"}]}}
-        with self.assertRaises(tasks.TaskError):
-            tasks._apply_debug_inputs(task, [decision], root=None)
+    def test_failed_runs_still_reach_the_threshold(self):
+        task = {"execution": {"verification_runs": [
+            {"verification_id": "v1", "status": "failed"} for _ in range(3)]}}
+        pending = gates.debug_pending(task, 3)["pending"]
+        self.assertEqual([item["verification_id"] for item in pending], ["v1"])
+        self.assertEqual(pending[0]["failures"], 3)
 
-    def test_string_form_still_works(self):
-        task = self._task()
-        decision = {"subject": "debug-declaration:v1:count=2:evidence=j:1", "choice": "任意"}
-        tasks._apply_debug_inputs(task, [decision], root=None)
-        self.assertEqual(len(task["execution"]["debug_declarations"]), 1)
-        self.assertEqual(task["execution"]["debug_declarations"][0]["evidence_refs"], ["j"])
+

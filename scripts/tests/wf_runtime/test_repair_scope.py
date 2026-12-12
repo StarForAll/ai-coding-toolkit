@@ -72,6 +72,8 @@ def make_task(root, *, complexity="light", check_result="pass", findings=(), dis
         reviews["result"] = {"verdict": verdict, "round": round_no, "check_id": CHECK_ID,
                              "imported": ([{"slot": "zcode", "report_digest": digest}]
                                           if cited else [])}
+        # R12（2026-12-12）：轮次台账是绑定判据（缺 `last_round` 按记录不可解析拒绝）。
+        reviews.setdefault("last_round", round_no)
     return {"id": "t1", "title": "t", "plan": {"complexity": complexity},
             "check": {"id": CHECK_ID, "result": check_result,
                       "anchor": {"check_anchor": ANCHOR, "rule_version": RULE}},
@@ -452,8 +454,8 @@ class RepairScopeTest(unittest.TestCase):
         with anchor_patch():
             scope = review.repair_scope(self.ctx, task)
         self.assertEqual(set(scope), {"review_required", "rounds", "launches", "open_blocking",
-                                      "unverifiable", "evidence_unavailable", "conclusion",
-                                      "exits"})
+                                      "unverifiable", "evidence_unavailable", "undecided",
+                                      "conclusion", "exits"})
         self.assertEqual(set(scope["conclusion"]), {
             "decided", "verdict", "round", "check_id", "binding", "binding_blockers",
             "check_valid", "check_blockers", "check_attempted", "stale_extra", "applicable"})
@@ -527,11 +529,9 @@ class RepairScopeTest(unittest.TestCase):
         actions = {item["action"] for item in scope["exits"]}
         self.assertNotIn("await_material", actions)
         self.assertIn("relaunch_review", actions)
-        # 差集只来自 launch 声明：本夹具导入记录的槽位是 reviewer 名（身份不可核对），
-        # 因此只报可数的"还差几份"，不编造槽位名。
+        # R12（2026-12-12）：不声明份数即没有"还差几份"——`slots_not_arrived` 已退役。
         kinds = {item.get("kind"): item for item in scope["launches"][0]["advisory"]}
-        self.assertEqual(kinds["slots_not_arrived"]["missing"], [])
-        self.assertEqual(kinds["slots_not_arrived"]["missing_count"], 1)
+        self.assertNotIn("slots_not_arrived", kinds)
 
     # 28：共享函数二分，两通道不合并
     def test_28_channels_separate(self):
@@ -568,18 +568,17 @@ class RepairScopeTest(unittest.TestCase):
         with anchor_patch():
             first = review.launch_facts(self.ctx, task)[0]
             self.assertNotIn("material_missing", first["blocked"])
-            # 声明 3 个槽位、导入 2 份：没有阻断，但"还差几份"要如实可见。本夹具的导入槽位是
-            # reviewer 名（与声明槽位不同构），差集按声明全量算，因此报 s1/s2/s3。
+            # R12（2026-12-12）：份数声明退役——没有"还差几份"这条 advisory。
             kinds = {item.get("kind"): item for item in first["advisory"]}
-            self.assertEqual(kinds["slots_not_arrived"]["missing"], [])
-            self.assertEqual(kinds["slots_not_arrived"]["missing_count"], 1)
+            self.assertNotIn("slots_not_arrived", kinds)
             task["reviews"]["imported"] = task["reviews"]["imported"][:1]
             second = review.launch_facts(self.ctx, task)[0]
             # 槽位未到不是阻断事实，而是 advisory（按已有报告照常判定）
             self.assertNotIn("material_missing", second["blocked"])
             kinds = {item.get("kind") for item in second["advisory"]}
             self.assertIn("single_reviewer", kinds)
-            self.assertIn("slots_not_arrived", kinds)
+            # R12（2026-12-12）：份数声明退役，不再有"槽位未到"这条 advisory。
+            self.assertNotIn("slots_not_arrived", kinds)
 
     # 31：恢复后 findings 重新枚举，此前的 waive 不覆盖新 findings
     def test_31_waiver_does_not_cover_new_findings(self):
@@ -649,6 +648,8 @@ class RepairScopeTest(unittest.TestCase):
         self.assertNotIn('result_now["verdict"] = "invalidated"', source)
         task = make_task(self.root, complexity="complex", verdict="pass",
                          launches=[launch(1, "codex"), launch(2, "pi")])
+        # R12（2026-12-12）：`last_round` 是唯一的最新轮判据（不再从 launches 推）。
+        task["reviews"]["last_round"] = 2
         with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
             binding = gates.review_binding(self.ctx, task)
         self.assertFalse(binding["binding"])
@@ -888,13 +889,14 @@ class SkillDocTest(unittest.TestCase):
         self.assertIn("已判定", action)     # 旧轮/已判定轮的下一步写在那里
         self.assertIn("误报写 `invalid`", action)
         loop = self.text("wf-repair-loop")
-        # C3 降为事实（R4）：`restore_bytes`/`human_release` 不再是产出出口，文档也不再列它们。
         for token in ("rerun_check", "record_disposition",
                       "resume_inflight", "redecide_round", "relaunch_review",
                       "pause_for_human", "abandon_task"):
             self.assertIn(token, loop)
-        for gone in ("restore_bytes", "human_release"):
-            self.assertNotIn(gone, loop)
+        # C3 分档（R4/R8）：未判定档非空时给 `restore_bytes` / `human_release` 出口，
+        # 被 pass 覆盖的那一档只列事实——文档必须写明这个区别。
+        for token in ("restore_bytes", "human_release"):
+            self.assertIn(token, loop)
         # `material_missing` 不再产出（2026-12-08 人裁）：文档不应再列一个永远不会出现的出口。
         self.assertNotIn("await_material", loop)
         self.assertIn("inferred", loop)

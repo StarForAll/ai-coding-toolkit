@@ -164,12 +164,12 @@ scope2, value2, error2 = boot.resolve_candidate(project)
 rec("A5d 非字符串项目值给结构化出口", "WF_EXECUTOR_UNCONFIRMED",
     (error2 or (None, None))[1], (error2 or (None, None))[1] == "WF_EXECUTOR_UNCONFIRMED")
 
-# ---- 其他 agent 7：wf-start 说明与运行时一致（activation/instance 重放） ----
+# ---- 其他 agent 7：wf-start 说明与运行时一致（R12：绑定/activation 事实已退役） ----
 skill = open(wfdrive.asset_source("skills", "wf-start", "SKILL.md"),
              encoding="utf-8").read()
-rec("A7 wf-start 写明 activation 与 instance_id 重放", "含两者",
-    "activation" in skill and "instance_id" in skill,
-    "activation" in skill and "instance_id" in skill)
+rec("A7 wf-start 写明绑定/activation 已退役、对象由显式 --task 给出", "含退役说明",
+    "已退役" in skill and "显式" in skill,
+    "已退役" in skill and "显式" in skill)
 
 json.dump(results, open(wfdrive.temp("r81_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

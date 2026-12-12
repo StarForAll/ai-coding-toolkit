@@ -233,7 +233,7 @@ def new_task_record(kind, title):
         "check": None,
         "check_history": [],
         "execution": {"required_steps": [], "actions": [], "human_decisions": [],
-                      "debug_declarations": [], "workspace_exclusions": []},
+                      "workspace_exclusions": []},
         "reviews": {"last_round": 0, "launches": [], "imported": [], "dispositions": [], "result": None},
         "curation": [],
         "knowledge": None,
@@ -855,17 +855,18 @@ def _draft_repairs(problems, block):
 
 
 def question_errors(questions):
+    """`plan-q` 编号只要求**唯一**（2026-12-12，R5）：允许跳号。
+
+    连续性曾是硬判据，但删掉一个已解决的 `plan-q` 就会让整份 PRD 过不了批准——那是
+    编号排版问题，不是语义问题。答复覆盖本来就按编号集合判定（`unanswered_plan_questions`），
+    跳号不会漏答。
+    """
     errors = []
     seen = set()
     for item in questions:
         if item in seen:
             errors.append(f"duplicate question id: {item}")
         seen.add(item)
-    numbers = sorted(int(item.split("-")[-1]) for item in questions)
-    for index, number in enumerate(numbers, start=1):
-        if number != index:
-            errors.append("plan-q numbering must start at 1 and be contiguous")
-            break
     return errors
 
 
@@ -1508,13 +1509,9 @@ def spec_read_state(ctx, task, extra_curated=()):
         if recorded_substantive is not None:
             if current_substantive != recorded_substantive:
                 missing.append({"path": path, "reason": "substantive rule changed since curation"})
-        elif current_substantive is not None:
-            # 旧记录没有 substantive_digest：不能用当前实质摘要证明“当时已核过”。
-            # 至少回退到整文件 digest；不同即要求重新策展，不静默沿用。
-            if entry.get("digest") and digest != entry["digest"]:
-                missing.append({"path": path,
-                                "reason": "substantive rule changed since curation (legacy record)"})
         elif entry.get("digest") and digest != entry["digest"]:
+            # R12（2026-12-12）：`substantive_digest` 缺失不再单开回退分支——缺键就按整文件
+            # digest 比较（与"实质摘要一致"等价：整文件没变，实质自然没变）。
             missing.append({"path": path, "reason": "content changed since curation"})
     state = {"complete": not missing, "missing": missing,
              "specs": sorted({entry["path"] for entry in required}),
@@ -2623,6 +2620,8 @@ def _prd_text(root, task):
 # 意图与幂等判重因此分开：**显式 --request-id** 按请求摘要幂等（任务记录的
 # `creation.request_digest` 扫描），**未结案意图**按固定会话键 `task-create` 续做。
 CREATE_SESSION_KEY = "task-create"
+# 创建意图的合法落点是会话侧车；记录上出现这两类动作只能是旧形状（R12，2026-12-12）。
+LEGACY_CREATION_KINDS = ("task.create", "run.create")
 
 
 def _task_request_digest(kind, title, template, request_id):
@@ -2658,8 +2657,9 @@ def cmd_task_new(ctx, args):
     两个聊天建不同任务时会互相续做/互相挡住归档。现在：
     - **显式 `--request-id`** 才有"同一请求"身份（按任务记录的 `creation.request_digest` 幂等）；
     - 裸调用不按标题判重（两个会话各修不同模块、恰好同名很常见），只回显 `same_title_in_flight`；
-    - 未结案意图按**请求身份分键**（`task-create` 裸调用／`task-create:<digest>` 显式请求）续做：
-      中断后用同一命令重试不会写出第二份任务，两个会话的未结案意图也不会互相覆盖；
+      创建成功后重跑同一条命令仍**新建第二个任务**（那是人的新请求）；
+    - 未结案意图按**请求内容身份**（kind/title/template/request-id）分键：中断后用同一命令重试
+      会找到原意图并按原任务 id 续做，不会写出第二份任务；不同请求的意图互不覆盖；
     - 创建成功不写任何共享绑定；对象由后续命令的显式 `--task` 给出。
     """
     from . import cli, lock
@@ -2675,28 +2675,26 @@ def cmd_task_new(ctx, args):
         raise TaskError("WF_USAGE_INVALID", {"reason": "--kind must be ordinary|initialize|bootstrap"})
     if not title:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-new requires --title"})
-    request_digest = (_task_request_digest(kind, title, template, request_id)
-                      if request_id else None)
-    # 键按**请求身份**分，裸调用也分（2026-12-08 盲走）：此前裸调用共用固定键 `task-create`，
-    # 两个会话同时 `task-new` 会写同一份侧车（虽然裸调用不读它，但那仍是"共享写者"形态）。
-    # 显式请求按请求摘要；裸调用按本次要建的对象 id——各自私有，互不覆盖。
-    # 裸调用的键用**本次将建的对象 id**（同一个 id 只会在本进程内出现一次），
-    # 因此两个会话各自新建时写的是各自的侧车文件。
-    key = (f"{CREATE_SESSION_KEY}:{request_digest[:16]}" if request_digest
-           else f"{CREATE_SESSION_KEY}:{new_task_id()}")
+    request_digest = _task_request_digest(kind, title, template, request_id)
+    # 意图键按**请求内容身份**分（R13，2026-12-12）：此前的裸调用用"本次将建的对象 id"作键，
+    # 中断后重试会得到新 id ⇒ 找不到原意图 ⇒ 建出第二份任务（`create_dir` 已完成、`write_record`
+    # 未落的情况）。内容身份让同一条命令重试必然命中同一意图并续做同一任务；不同请求（不同
+    # kind/title/template/request-id）天然分键，互不覆盖。
+    # 幂等边界不变：**只有显式 `--request-id`** 才扫任务记录做"同一请求已创建过"的幂等；
+    # 裸调用在创建成功（意图已清）后重跑仍是新请求、新建任务。
+    key = f"{CREATE_SESSION_KEY}:{request_digest[:16]}"
     with lock.acquire(ctx.root, holder_hint="task-new"):
         # 同一显式请求已创建过：幂等返回已有任务，不产生第二个。
-        if request_digest:
+        if request_id:
             for _path, other in iter_tasks(ctx.root):
                 if not isinstance(other, dict) or other.get("status") == "archived":
                     continue
                 if ((other.get("creation") or {}).get("request_digest")) == request_digest:
                     _clear_create_intent(ctx, key, request_digest)
                     return _task_new_result(ctx, other, resumed=True)
-        # 续做只认**显式请求**：裸调用每次都是新请求，按帮助所说直接新建（不读/不清别人的键）。
-        # 键按请求身份分：A 的显式请求写 `task-create:<digest>`，B 的裸调用写 `task-create`，
-        # 两者互不覆盖（2026-12-08 盲审 P7：此前共用固定键，B 会把 A 未结案的意图覆盖掉）。
-        pending = _pending_create_intent(ctx, key) if request_digest else None
+        # 续做对显式请求与裸调用都生效：两者都用内容身份键，重试命中同一意图即续做同一任务。
+        # （2026-12-08 盲审 P7 的"两会话互相覆盖"由内容分键消除：不同请求不在同一个键上。）
+        pending = _pending_create_intent(ctx, key)
         if pending is not None:
             fixed = _intent_targets(pending)
             same_request = (
@@ -4289,17 +4287,6 @@ def cmd_task_approve(ctx, args):
             human = execution.setdefault("human_decisions", [])
             for decision in decisions:
                 if decision is not approval:
-                    # 保留 subject 只经专用通道入账：`task-check --decision` 会核
-                    # debug-declaration 的形状；通用批准路径原样 append 会把任意 subject
-                    # 变成声明。
-                    subject = str(decision.get("subject") or "")
-                    if subject.startswith("debug-declaration:"):
-                        raise TaskError("WF_SEMANTIC_DECISION", {
-                            "reason": "debug declaration decisions must go through task-check --decision",
-                            "subject": subject,
-                            "exits": ["改用 task-check --decision 提交 debug-declaration"
-                                      "（入口核 evidence/count/去重形状）",
-                                      "若是普通答复，把 subject 改回 plan-q-<n> / 任务主题"]})
                     human.append(decision)
             task, action = _start_task_action(
                 ctx, path, task, "task.transition", holder,
@@ -4412,10 +4399,9 @@ def _run_start_verifications(ctx, task):
     # 同一核验（只喂 start 的声明，不引入第二套判据）。
     _execution = task.get("execution") or {}
     _step = _execution.get("step") or {}
-    # 任务契约把验证声明放在 `execution.verifications`（`step_contract` 的落点）；
-    # 旧记录可能仍在 `step.verifications`。两处都读，优先契约位置（r3 后续审查 b.5）。
-    _declared_verifications = (_execution.get("verifications")
-                               or _step.get("verifications") or [])
+    # 任务契约把验证声明放在 `execution.verifications`（`step_contract` 的唯一落点）。
+    # R12（2026-12-12）：`step.verifications` 的旧落点不再读——wf 从未正式使用，不存在旧记录。
+    _declared_verifications = _execution.get("verifications") or []
     _start_items = [item for item in _declared_verifications
                     if isinstance(item, dict) and item.get("consume_at") == "start"]
     if _step and _start_items:
@@ -4923,15 +4909,11 @@ def _touch_overlap_facts(ctx, task_id, task):
                     "patterns": sorted(mine), "other": other.get("id")}
         shared = sorted(mine_paths & other_paths)
         if shared:
-            # 谁在推进这个相交任务：只读绑定事实（多会话并行时"先核对方进度"才有对象）。
-            owners = session_mod.binding_owners(ctx.root, "task", other.get("id"))
-            identities = {}
-            for owner in owners:
-                binding = session_mod.load_binding(ctx.root, owner) or {}
-                identities[owner] = binding.get("identity")
+            # 2026-12-12（R12）：绑定文件与 `binding_owners` 已删除——"谁在推进这个相交任务"
+            # 不再是可读事实（wf 从未正式使用，也没有写者）。相交只报任务与路径，由人/对方
+            # 显式对象核对进度。
             others.append({"task": other.get("id"), "title": other.get("title"),
-                           "paths": shared, "paused": bool(other.get("paused")),
-                           "owners": owners, "owner_identities": identities})
+                           "paths": shared, "paused": bool(other.get("paused"))})
     return {"paths": sorted({item for entry in others for item in entry["paths"]}),
             "tasks": others,
             "note": ("有在途任务与本次触碰面相交：同一文件的改动可能被两边都算作交付，"
@@ -5014,24 +4996,29 @@ def cmd_task_start(ctx, args):
         record, holder = require_held_for(ctx, task_id)
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
+        # R12（2026-12-12）：**遗留动作**一律按"未知遗留动作"拒绝，不按具体 kind 特判——
+        # 创建意图的落点已是会话侧车，记录上出现创建类动作只可能是旧形状，不能当"可按原意图恢复"。
         _legacy_action = task.get("action") or {}
-        if (_legacy_action.get("kind") == "task.create"
+        if (_legacy_action.get("kind") in LEGACY_CREATION_KINDS
                 and _legacy_action.get("state") not in (None, "done")):
             raise TaskError("WF_RECORD_INVALID",
-                            {"reason": "legacy task.create action is not complete",
+                            {"reason": "unknown legacy action on the task record",
                              "action": _legacy_action.get("id"),
+                             "kind": _legacy_action.get("kind"),
                              "state": _legacy_action.get("state"),
-                             "exits": ["task-new 已把创建意图迁到 writer；该遗留动作需人工确认后清除（repair）"]},
-                            next_="核对创建确实完成或用 repair 清理遗留动作；不要在此重放")
+                             "exits": ["核对创建确实完成，或按 `wf repair` 预览清理遗留动作",
+                                       "不要在此重放该动作"]},
+                            next_="核对动作确实完成或用 repair 清理遗留动作；不要在此重放")
         pending = actions.pending(task)
         if pending:
-            # 旧版本把首次创建的意图写在 task.action：迁移到 writer 意图前不能把它当"可按原意图恢复"
-            if pending.get("kind") == "task.create":
+            if pending.get("kind") in LEGACY_CREATION_KINDS:
                 raise TaskError("WF_RECORD_INVALID",
-                                {"reason": "legacy task.create intent lives on the task record",
+                                {"reason": "unknown legacy action on the task record",
                                  "action": pending.get("id"),
-                                 "remedy": "task-new 已把创建意图迁到 writer；该遗留动作需人工确认后清除（repair）"},
-                                next_="核对创建确实完成或用 repair 清理遗留动作；不要在此重放")
+                                 "kind": pending.get("kind"),
+                                 "exits": ["核对创建确实完成，或按 `wf repair` 预览清理遗留动作",
+                                           "不要在此重放该动作"]},
+                                next_="核对动作确实完成或用 repair 清理遗留动作；不要在此重放")
             raise TaskError("WF_ACTION_INCOMPLETE", {"action": pending.get("id"), "state": pending.get("state")},
                             next_="按原意图恢复该动作")
         if task.get("status") == "archived":
@@ -5516,6 +5503,7 @@ def cmd_task_resume(ctx, args):
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-resume requires --task <id>"})
     write_scope(ctx, task_id)
+    wip_changed = []
     with lock.acquire(ctx.root, holder_hint="task-resume"):
         _record, holder = require_held_for(ctx, task_id)
         path = task_dir(ctx.root, task_id)
@@ -5538,11 +5526,9 @@ def cmd_task_resume(ctx, args):
                 saved = {key: entry.get(key) for key in ("path", "exists", "kind", "executable", "digest")}
                 if now != saved:
                     changed.append({"path": entry["path"], "saved": saved, "current": now})
-            if changed:
-                raise TaskError("WF_WORKSPACE_UNRESOLVED",
-                                {"reason": "retained WIP changed since it was recorded",
-                                 "changed": changed},
-                                next_="按变化后的实际内容重新核对归属与范围，必要时重新收工记录 WIP")
+            # 2026-12-12（R6）：保留 WIP 的内容变化只作**事实**，不再阻断恢复——人恢复任务
+            # 就是为了接着干，内容变了正是"接着干"的常态。原指纹保留（不静默改写证据）。
+            wip_changed = changed
             deleted_on_record = {entry.get("path") for entry in
                                  (task.get("handoff") or {}).get("wip", {}).get("paths") or []
                                  if isinstance(entry, dict) and entry.get("exists") is False}
@@ -5568,14 +5554,19 @@ def cmd_task_resume(ctx, args):
         task = _finish_task_action(ctx, path, task, "task.transition", holder,
                                               {"task": task_id, "action": "resume"}, action)
     check = task.get("check") or {}
+    next_text = "继续当前阶段"
+    if wip_changed:
+        next_text += ("；保留 WIP 的内容已变（事实）：按当前内容重核归属与范围；"
+                      "要把记录更新成当前内容，再走一次 `stop`（保留记录不会被自动改写）")
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                        next_="继续当前阶段",
+                        next_=next_text,
                         facts={# 交接/暂停后的恢复：既有 Check 若锚点未失效仍 usable，
                                # 接收方/恢复方可沿用（不强制重跑）；要新证据时再跑一次 task-check。
                                "check_usable_note": ("既有 Check 结果沿用（锚点未失效即有效，跨交接同样适用）；"
                                                       "需要新证据或旧 Check 已失效时重跑 task-check"
-                                                      if check.get("result") else None)})
+                                                      if check.get("result") else None),
+                               **({"wip_changed": wip_changed} if wip_changed else {})})
 
 
 # --------------------------------------------------------------------------
@@ -5585,156 +5576,94 @@ def cmd_task_resume(ctx, args):
 
 
 
-def _evidence_exists(root, task, ref):
-    """证据引用是否可定位：任务目录内文件、check 记录 id、或 `handoff:`/`check:` 具名引用。"""
-    if not isinstance(ref, str) or not ref:
-        return False
-    directory = task_dir(root, task.get("id"))
-    if directory and os.path.exists(os.path.join(directory, ref)):
-        return True
-    known = {entry.get("id") for entry in task.get("check_history") or []} | {(task.get("check") or {}).get("id")}
-    head, _, tail = ref.partition(":")
-    if head == "check":
-        return not tail or tail in known
-    if head == "handoff":
-        return bool(tail or (task.get("handoff") or {}))
-    return ref in known
+def post_pass_adoption_record(ctx, task, payload, check):
+    """审查通过后采纳建议的一次修订（R9，2026-12-12）：入口校验 + 记录形状。
 
+    机制只核**可核的六条**（机制稿 §9.2、设计稿 §6.5）：
 
-def _debug_idempotency_key(entry):
-    """声明/裁定的幂等键（实现稿 §2.3.11 ④）。
+    1. 该轮存在已判定 **pass**；
+    2. `passed_check_id` 由入口从该轮结论取，**不接受文件自报**；
+    3. `check_id` 取本次新写的 Check；
+    4. 每个 `finding_id` 必须在该轮已导入报告里且 `severity == "suggestion"`
+       （blocking 一律拒绝——走正常关闭路径）；
+    5. 同一轮只允许一条 adoption（第二次 → 要再改就开新一轮）；
+    6. 该轮必须仍是**最新已判定轮**（被新轮取代则拒绝）。
 
-    同一决定文件重入不得重复累计：键取**结构化字段**，不比原文措辞，
-    因此"把同一事实写成另一句话"仍是两条（那是第二次声明，须由主会话授权内的 dedupe/裁定处置）。
+    「改动是否真的只覆盖建议范围」不是机制能判的：它由 `basis` 与人/Check 承担——
+    这是已声明的残余风险（设计稿 §6.5），机制只保证建议身份与类别对得上。
     """
-    import json as _json
+    from . import review as review_mod
 
-    def freeze(value):
-        return _json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
-
-    if "verification_id" in entry:
-        return freeze({
-            "kind": "declaration",
-            "verification_id": entry.get("verification_id"),
-            "counted": entry.get("counted"),
-            "evidence_refs": sorted(entry.get("evidence_refs") or []),
-            "dedupe_refs": sorted(freeze(pair) for pair in (entry.get("dedupe_refs") or [])),
-        })
-    return freeze({"kind": "ruling", "subject": entry.get("subject"),
-                   "choice": entry.get("choice"),
-                   "evidence_refs": sorted(entry.get("evidence_refs") or [])})
-
-
-def _structured_debug_declaration(structured):
-    """结构化声明（D1）：字段逐项校验，与 subject 字符串形态同判据；非法返回 None 由调用方回退字符串解析。"""
-    vid = structured.get("verification_id")
-    counted = structured.get("counted")
-    if not vid or not isinstance(counted, int) or isinstance(counted, bool) or counted <= 0:
+    if not isinstance(payload, dict):
+        raise TaskError("WF_RECORD_INVALID", {"reason": "post-pass adoption must be a JSON object"})
+    try:
+        round_no = int(payload.get("round"))
+    except (TypeError, ValueError):
+        raise TaskError("WF_RECORD_INVALID", {"reason": "post-pass adoption requires integer round"})
+    decision = review_mod.latest_decision(task, round_no)
+    if not isinstance(decision, dict) or decision.get("verdict") != "pass":
+        raise TaskError("WF_SEMANTIC_DECISION", {
+            "reason": "post-pass adoption requires a decided pass round",
+            "round": round_no,
+            "verdict": (decision or {}).get("verdict"),
+            "exits": ["先 review-decide 判定该轮为 pass", "改动超出建议范围时开新一轮审查"]})
+    decided_rounds = sorted({int(item.get("round") or 0)
+                             for item in review_mod.decision_rounds(task)})
+    if decided_rounds and max(decided_rounds) != round_no:
+        raise TaskError("WF_SEMANTIC_DECISION", {
+            "reason": "post-pass adoption must bind the latest decided round",
+            "round": round_no, "latest_decided_round": max(decided_rounds),
+            "exits": ["在最新一轮判定后记录 adoption", "要改已定轮的结论请开新一轮"]})
+    finding_ids = payload.get("finding_ids")
+    if not isinstance(finding_ids, list) or not finding_ids:
         raise TaskError("WF_RECORD_INVALID",
-                        {"reason": "debug_declaration requires verification_id and positive integer counted"})
-    evidence = [str(item) for item in (structured.get("evidence_refs") or []) if str(item)]
-    dedupe = []
-    for pair in (structured.get("dedupe_refs") or []):
-        if not isinstance(pair, dict) or not pair.get("check_id") or not pair.get("verification_id"):
-            raise TaskError("WF_RECORD_INVALID",
-                            {"reason": "dedupe entry requires check_id and verification_id"})
-        dedupe.append({"check_id": str(pair.get("check_id")),
-                       "verification_id": str(pair.get("verification_id"))})
-    if len(dedupe) > counted:
-        raise TaskError("WF_RECORD_INVALID", {"reason": "dedupe_refs exceed counted"})
-    return {"verification_id": str(vid), "counted": counted,
-            "evidence_refs": evidence, "dedupe_refs": dedupe}
-
-
-def _apply_debug_inputs(task, decisions, root=None):
-    """把 Execute 期重复调试声明落到 execution（简单失败计数；不再有裁定）。
-
-    debug 只保留失败计数事实；提醒口径由 `gates.debug_pending_tolerant` 读取，
-    本函数不需要阈值，也不因提醒配置不可用阻断 Check。
-    """
-    execution = task.setdefault("execution", {})
-    declarations = list(execution.get("debug_declarations") or [])
-    rulings = list(execution.get("human_decisions") or [])
-    for decision in decisions or []:
-        subject = str(decision.get("subject", ""))
-        structured = decision.get("debug_declaration") if isinstance(decision, dict) else None
-        if structured is not None or subject.startswith("debug-declaration:"):
-            # 结构化优先（D1 2026-11-30）：决定条目可直接带 `debug_declaration` 对象
-            # （{verification_id, counted, evidence_refs[], dedupe_refs[{check_id, verification_id}]}），
-            # 不再依赖 subject 前缀触发；subject 字符串形态仍兼容（既有决定与骨架继续可用）。
-            if isinstance(structured, dict):
-                entry = _structured_debug_declaration(structured)
-                if root is not None:
-                    missing = [ref for ref in entry["evidence_refs"]
-                               if not _evidence_exists(root, task, ref)]
-                    if missing:
-                        raise TaskError("WF_HISTORY_UNRESOLVED",
-                                        {"subject": subject, "reason": "evidence_refs not found", "missing": missing})
-                if _debug_idempotency_key(entry) in {_debug_idempotency_key(item) for item in declarations}:
-                    continue
-                declarations.append(entry)
-                continue
-            parts = subject.split(":")
-            if len(parts) < 3:
-                raise TaskError("WF_RECORD_INVALID", {"subject": subject, "reason": "declaration needs verification id and count"})
-            verification_id = parts[1]
-            counted = None
-            dedupe = []
-            evidence = []
-            for token in parts[2:]:
-                if token.startswith("count="):
-                    try:
-                        counted = int(token.split("=", 1)[1])
-                    except ValueError:
-                        raise TaskError("WF_RECORD_INVALID", {"subject": subject, "reason": "count must be an integer"})
-                elif token.startswith("dedupe=") and token.split("=", 1)[1]:
-                    for pair in token.split("=", 1)[1].split(","):
-                        if not pair:
-                            continue
-                        if "/" not in pair:
-                            raise TaskError("WF_RECORD_INVALID", {"subject": subject, "reason": "dedupe must be <check_id>/<verification_id>"})
-                        check_id, vid = pair.split("/", 1)
-                        dedupe.append({"check_id": check_id, "verification_id": vid})
-                elif token.startswith("evidence=") and token.split("=", 1)[1]:
-                    evidence.extend(token.split("=", 1)[1].split(","))
-            if counted is None or counted <= 0:
-                raise TaskError("WF_RECORD_INVALID", {"subject": subject, "reason": "counted must be a positive integer"})
-            if len(dedupe) > counted:
-                raise TaskError("WF_RECORD_INVALID", {"subject": subject, "reason": "dedupe_refs exceed counted"})
-            if root is not None:
-                missing = [ref for ref in evidence if not _evidence_exists(root, task, ref)]
-                if missing:
-                    raise TaskError("WF_HISTORY_UNRESOLVED",
-                                    {"subject": subject, "reason": "evidence_refs not found", "missing": missing})
-            entry = {"verification_id": verification_id, "counted": counted,
-                     "evidence_refs": evidence, "dedupe_refs": dedupe}
-            # 幂等：同一决定文件重入不得重复累计（实现稿 §2.3.11 ④）
-            if _debug_idempotency_key(entry) in {_debug_idempotency_key(item) for item in declarations}:
-                continue
-            declarations.append(entry)
+                        {"reason": "post-pass adoption requires a non-empty finding_ids array"})
+    severities = {}
+    for entry in (task.get("reviews") or {}).get("imported") or []:
+        if not isinstance(entry, dict) or int(entry.get("round") or 0) != round_no:
             continue
-    # 证据必须真实存在，且 counted 不得少于去重后仍成立的证据条目（机制稿 §1.3、§11.2）
-    known_checks = {entry.get("id") for entry in task.get("check_history") or []} | {(task.get("check") or {}).get("id")}
-    for entry in declarations:
-        refs = entry.get("evidence_refs") or []
-        if not refs:
-            raise TaskError("WF_RECORD_INVALID",
-                            {"reason": "declaration requires evidence_refs", "verification_id": entry.get("verification_id")})
-        for pair in entry.get("dedupe_refs") or []:
-            if pair.get("check_id") not in known_checks:
-                raise TaskError("WF_HISTORY_UNRESOLVED",
-                                {"reason": "dedupe_refs points to an unknown check", "dedupe": pair})
-    # 同一 (check_id, verification_id) 对在全任务各声明中全局唯一
-    seen = set()
-    for entry in declarations:
-        for pair in entry.get("dedupe_refs") or []:
-            key = (pair.get("check_id"), pair.get("verification_id"))
-            if key in seen:
-                raise TaskError("WF_RECORD_INVALID", {"duplicate_dedupe": list(key),
-                                                      "reason": "same failed event counted twice"})
-            seen.add(key)
-    execution["debug_declarations"] = declarations
-    execution["human_decisions"] = rulings
+        report, cause, _reason = review_mod.read_imported_report(ctx, entry)
+        if cause:
+            continue
+        for finding in (report or {}).get("findings") or []:
+            if isinstance(finding, dict) and finding.get("id"):
+                severities[str(finding["id"])] = finding.get("severity")
+    for finding_id in finding_ids:
+        severity = severities.get(str(finding_id))
+        if severity is None:
+            raise TaskError("WF_SEMANTIC_DECISION", {
+                "reason": "adoption names a finding that is not in this round's reports",
+                "finding_id": finding_id, "round": round_no,
+                "known": sorted(severities)})
+        if severity != "suggestion":
+            raise TaskError("WF_SEMANTIC_DECISION", {
+                "reason": "adoption only covers suggestions; blocking goes through the normal closing path",
+                "finding_id": finding_id, "severity": severity,
+                "exits": ["按 blocking 关闭路径处置该 finding（修复 + 复核证据）",
+                          "只采纳建议项，或开新一轮审查"]})
+    existing = [entry for entry in (task.get("reviews") or {}).get("post_pass_adoptions") or []
+                if isinstance(entry, dict) and int(entry.get("round") or 0) == round_no]
+    if existing:
+        raise TaskError("WF_SEMANTIC_DECISION", {
+            "reason": "one post-pass adoption per round",
+            "round": round_no, "recorded": existing[0],
+            "exits": ["把本轮的采纳改完一批后重跑 Check（只记一次）", "要再改就开新一轮审查"]})
+    basis = str(payload.get("basis") or "").strip()
+    if not basis:
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "post-pass adoption requires basis（写清只改了这些建议涉及的什么，无其它改动）"})
+    session = {}
+    try:
+        session = ctx.session() or {}
+    except Exception:      # noqa: BLE001 — 会话事实只作署名，取不到不阻断
+        session = {}
+    return {"round": round_no,
+            "passed_check_id": decision.get("check_id"),
+            "check_id": check.get("id"),
+            "finding_ids": [str(item) for item in finding_ids],
+            "basis": basis,
+            "by": "ai:" + str(session.get("source") or session.get("provider") or "task-check"),
+            "at": records.now_str()}
 
 
 def apply_curation_records(task, records_):
@@ -5994,64 +5923,25 @@ def check_next_hint(task, check, ctx=None):
         # 在途轮是否可继续由「轮次 + 锚点」决定（十四轮 b-1）：launch 不改写 result.verdict
         # （v66），旧轮的 fail/pass 只是历史，不得把在途轮挤成"重新发起"——那会沿 dogfood
         # 的失败路径再造人工提醒与重复轮次。
-        # 在途轮的材料是否已被换掉（导入记录与当前身份不符，或按记录还原的旧身份）：
-        # 这决定了"继续这一轮"能不能等来报告——同轮摘要锁下旧报告导不回来。
-        _materials_stale = False
-        _materials_unknown = False
-        _materials_drift = False
-        _materials_mixed = False
-        _materials_current_missing = False
-        _materials_present = False
         _materials_waiting = False
         _open_launch = (next((item for item in ((task.get("reviews") or {}).get("launches") or [])
                               if isinstance(item, dict)
                               and int(item.get("round") or 0) == _open_round), None)
                         if _open_round is not None else None)
+        _imported = []
         if _open_round is not None:
-            try:
-                from . import review as _review_mod_materials
+            from . import review as _review_mod_materials
 
-                _imported = [item for item in ((task.get("reviews") or {}).get("imported") or [])
-                             if isinstance(item, dict) and int(item.get("round") or 0) == _open_round]
-                _now = _review_mod_materials.round_materials_identity(ctx, task, _open_round)
-                _materials_current_missing = _now is None
-                # 判据取自 `materials_identity_state`（与 review-context/decide 同源）：
-                # drift 态下 `review-context` 会拒，不能指引"先取材料"；还原记录的身份来自
-                # 记录本身，不算"材料被换过"。
-                _state = _review_mod_materials.materials_identity_state(ctx, task.get("id"), _open_round)
-                _materials_drift = _state["state"] == "drift"
-                # 基线口径取 review 侧的唯一实现（不在这里重推一份，避免与阻断侧分叉）
-                _basis = _review_mod_materials.round_materials_basis(_imported, _now)
-                _materials_stale = _materials_drift or _basis["stale"]
-                _materials_mixed = _basis["mixed"]
-                _materials_present = bool(_state.get("present"))
-                _materials_waiting = bool(_open_launch is not None and
-                                          len(_imported) < len(_open_launch.get("slots") or []))
-            except Exception:      # noqa: BLE001 — 只读投影失败：不明说失配，但让下一跳先看状态
-                _materials_stale = False
-                _materials_unknown = True
-        if _open_round is not None and (_materials_drift or _materials_mixed or _materials_stale):
-            # 2026-12-11（R8）：材料身份问题只作事实，不阻断判定，也不再要求人手工删目录
-            # （`review-context` 按当前 Check 确定性重建）。一行事实 + 一个动作，够用；
-            # 混合基线（还原记录 + 现场条目）仍要人二选一，那是证据集合问题，不是材料身份问题。
-            if _materials_mixed:
-                hint = (f"第 {_open_round} 轮审查在途，事实：还原记录与现场材料混在一轮——"
-                        "把正常条目也按 `--restore` 重导（标成历史证据），或按新材料重写并开新一轮")
-            else:
-                _material_fact = ("材料被改动（drift）" if _materials_drift
-                                  else "导入记录与当前材料身份不同")
-                hint = (f"第 {_open_round} 轮审查在途，事实：{_material_fact}——材料身份不阻断判定；"
-                        "要恢复可核身份就重跑 review-context（同 Check 重建，原报告继续有效），"
-                        "否则直接 review-decide")
-                if _materials_present:
-                    hint += "；材料包缺必需文件时先删 materials/ 下内容再重建"
+            _imported = [item for item in ((task.get("reviews") or {}).get("imported") or [])
+                         if isinstance(item, dict) and int(item.get("round") or 0) == _open_round]
+            _materials_waiting = bool(_open_launch is not None and
+                                      len(_imported) < len(_open_launch.get("slots") or []))
+        if _open_round is not None:
+            hint = (f"第 {_open_round} 轮审查仍在进行且锚点未变（同内容重验）："
+                    "继续这一轮——review-context 取材料（材料是纯派生数据，按当前 Check 重出）"
+                    "→ 人跑 reviewer → 导入 → 判定；不要重新 review-launch")
             if _materials_waiting:
                 hint += "；还有槽位未到，等齐后再判定"
-        elif _open_round is not None:
-            hint = (f"第 {_open_round} 轮审查仍在进行且锚点未变（同内容重验）："
-                    "继续这一轮——review-context 取材料（本轮材料按首轮物化固定，"
-                    "不随 Check 重跑改写）→ 人跑 reviewer → 导入 → 判定；"
-                    "不要重新 review-launch")
             _impl = {_review_mod_materials.review_cli((_open_launch or {}).get("implementation_cli"))}
             _impl.discard(None)
             _reviewers = {_review_mod_materials.normalize_agent(item.get("agent") or item.get("slot"))
@@ -6061,8 +5951,6 @@ def check_next_hint(task, check, ctx=None):
                 hint = (f"第 {_open_round} 轮材料已到齐，但审查署名与实施 CLI 相同："
                         "请确认这是另一次独立审查（换人/换会话）；判定本身不因它被拒，"
                         "独立性事实见 review-status 的 advisory")
-            if _materials_unknown:
-                hint += "（材料身份没核成：先看 `review-status` 再决定是否继续）"
             if _binding and open_blocking:
                 hint += ("；已有绑定当前锚点的 pass 结论，但 blocking 仍未关闭——"
                          "该轮判定后还需" + blocking_fix + "，才能" + protocol_mod.FINISH_NEXT)
@@ -6387,6 +6275,11 @@ def cmd_task_check(ctx, args):
     self_review = args.value("--self-review")
     from . import cli as _cli_mod
     exclusion_file = _cli_mod.resolve_input_path(args.value("--workspace-exclusion"))
+    adoption_path = _cli_mod.resolve_input_path(args.value("--post-pass-adoption"))
+    adoption_payload = records.load_json(adoption_path) if adoption_path else None
+    if adoption_path and adoption_payload is None:
+        raise TaskError("WF_PATH_INVALID", {"reason": "post-pass adoption file missing or unreadable",
+                                            "path": adoption_path})
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-check requires --task <id>"})
     if review_notes and self_review:
@@ -6666,7 +6559,6 @@ def cmd_task_check(ctx, args):
                 "reason": "human-signed ids overlap (plan/definition)",
                 "ids": _conflict_ids, "pairs": _conflict_pairs, "exits": _conflict_exits,
             })
-        _apply_debug_inputs(task, decisions, ctx.root)
         # 动作结果由决定派生、且门禁按它判待办：必须在门禁求值**之前**落进内存态
         check_mod.apply_decisions_to_actions(ctx, task, decisions)
         # 人判点答复落进 execution.human_decisions（机制稿 §1.3 的既有承载位）：
@@ -6785,10 +6677,7 @@ def cmd_task_check(ctx, args):
         path = _require_task_dir(ctx, task_id)
         # 回锁后以**盘上记录为准**：锁外执行期间同一会话仍可写这条记录（暂停/挂起、
         # 另一次 Check、重新批准），沿用内存态会把这些新事实覆盖掉（六轮复核 a.3）。
-        # 准备段的调试声明是决定派生值，重读后按同一决定重放；随后比对身份键——
-        # 变了就说明"本次结论不再成立"，按 `WF_CHECK_STALE` 退出而不是写回。
         fresh = records.load_json(os.path.join(path, "task.json"))
-        _apply_debug_inputs(fresh, decisions, ctx.root)
         # 本次 Check 新登记的排除声明同样是**人给出的输入**：重读后按 state 重放，
         # 否则定稿段会按"没有排除记录"重分类（前后不一致 → 假 WF_CHECK_STALE），
         # 且新声明永远落不到盘上（六轮修复 A1）。
@@ -6832,6 +6721,12 @@ def cmd_task_check(ctx, args):
             history.append(task["check"])
         task["check_history"] = history
         task["check"] = check
+        if adoption_payload is not None:
+            # R9（2026-12-12）：审查通过后采纳建议的一次修订。记录与本次新 Check 同批落盘，
+            # 门禁 `review_binding` 据此认为 C4 继续成立（不要求新轮）。
+            entry = post_pass_adoption_record(ctx, task, adoption_payload, check)
+            reviews = task.setdefault("reviews", {})
+            reviews["post_pass_adoptions"] = list(reviews.get("post_pass_adoptions") or []) + [entry]
         inputs = {"task": task_id, "check": check["id"]}
         task, action = _start_task_action(ctx, path, task, "task.check", holder, inputs,
                                           ["scope_check", "resolve_verifications", "run_verifications",
@@ -7252,10 +7147,8 @@ def _abandon_resume(ctx, task_id, lock_handle):
         task = records.load_json(os.path.join(moved, "task.json"))
         record_rel = os.path.relpath(moved, str(ctx.root)).replace(os.sep, "/")
     if _record_committed(ctx.root, record_rel):
-        release_fact = _write_release_fact(task)
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                             facts={"terminal": "abnormal", "record_persisted": True,
-                                   "write_release": release_fact,
                                    "note": "放弃已结案，无需重复"}), lock_handle
     from . import lock as lock_mod
 
@@ -7269,12 +7162,10 @@ def _abandon_resume(ctx, task_id, lock_handle):
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"record": record_rel, "reason": "归档记录尚未进入提交"},
                         next_="按当前会话重入以续做记录提交（不需要写权）")
-    release_fact = _write_release_fact(task)
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                        next_=_archive_next(release_fact),
+                        next_=_archive_next(bool(task.get("run_id"))),
                         facts={"terminal": "abnormal", "record_persisted": True, "resumed_commit": True,
-                               "write_release": release_fact,
                                "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
 
 
@@ -7507,16 +7398,11 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                         {"record": record_rel, "reason": "归档记录尚未进入提交",
                          "resume": "持有写权重入 task-abandon 可续做记录提交"},
                         next_="按当前会话重入以续做记录提交（不需要写权）")
-    # 机制稿 §5.3「归档成功后处理写权释放」（不分正常/异常）：对象已终态且持久化成功即释放，
-    # 终态即释放条件、没有业务语义选择；run terminate 复用本函数但收尾自己调本函数
-    # （run 在途时按 §5.8/§5.9 保留为 kept="run"），这里只对任务绑定路径实际释放。
-    release_fact = _write_release_fact(task)
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                     position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                    next_=_archive_next(release_fact),
+                    next_=_archive_next(bool(task.get("run_id"))),
                     facts={"terminal": "abnormal", "archived_at": task["archived_at"],
                            "record_persisted": True,
-                           "write_release": release_fact,
                            "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
 
 
@@ -8280,44 +8166,19 @@ def review_acceptance_echo(task):
     return review_mod.acceptance_echo(task)
 
 
-def _archive_next(write_release):
+def _archive_next(kept_run):
     """对象终态收尾后的下一步（唯一措辞）：实例内任务与已终态对象不同。
 
-    实例内任务归档时写权**有意**留给实例（`kept="run"`），下一步是 `run advance` 记 satisfied，
-    再按实例继续；此前无论哪种情况都说"重跑 writer release"，AI 照做会撞上
-    "写权不属于该任务"的死路（八轮审查 b-4）。
-    已终态对象（正常/异常归档的任务，或已结束的实例）持久化完成后写权应已随收尾释放；
-    出口直接指下一对象的真实入口（`task-new` 或显式 `--task`/`--run`，实例仍在途时 `run advance`）——
-    不把 AI 送回"另开一个新会话/换身份"的旧路（identity rotation 已退役，
-    dogfood 会话 2/3/4 的实际失败点）。
+    实例内任务归档后实例仍在途（`kept_run=True`），下一步是 `run advance` 记 satisfied，再按实例继续。
+    已终态对象（正常/异常归档的任务，或已结束的实例）直接指下一对象的真实入口
+    （`task-new` 或显式 `--task`/`--run`，实例仍在途时 `run advance`）——
+    不把 AI 送回"另开一个新会话/换身份"的旧路（identity rotation 已退役）。
+    R12（2026-12-12）：本函数不再读 `write_release`——写权记录已退役，没有"释放"这一步可指引。
     """
-    if write_release.get("kept") == "run":
+    if kept_run:
         return ("归档已完成；实例仍在途：下一步 run advance（游标在该步骤上）记 satisfied 并推进，"
                 "不要在这里选择下一对象")
-    if write_release.get("released"):
-        return ("对象已终态；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象")
-    if write_release.get("kept") == "other-session":
-        # 2026-12-04 盲审 P1：他人持有的写权不由本会话释放（`writer release` 会被拒），
-        # 出口必须指向真正可执行的动作，而不是让 AI 反复撞 WF_WRITER_BUSY。
-        return ("对象已终态；诊断记录仍由其他会话持有（不影响本次归档）。"
-                "下一步：直接 `task-new` 建下一对象，或带 `--task <id>` 指向已有对象")
-    return "对象已终态；写权记录未释放但不影响结果：直接选择下一对象即可"
-
-
-def _write_release_fact(task=None):
-    """归档/实例收尾后的"写权处置"事实（2026-12-05，写权降级批 1）。
-
-    写权已退役：`writer.json` 只承载维护回执，没有可释放的持有者，交接留痕也退役。
-    本函数保留的是调用方要打印的那个 **fact**（`facts.write_release`），不是一次释放动作。
-    `kept="run"` 只表示**实例内任务归档后实例仍在途**，下一步是 `run advance`；它不再是写权保留。
-    """
-    fact = {"released": True, "already": True,
-            "note": "写权记录只作诊断/维护回执，无持有者需要释放"}
-    run_id = (task or {}).get("run_id")
-    if run_id:
-        fact["kept"] = "run"
-        fact["run"] = run_id
-    return fact
+    return "对象已终态；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
 
 
 def _archive_draft(ctx, task_id, include_preexisting=False):
@@ -9232,10 +9093,8 @@ def cmd_archive(ctx, args):
                     task = records.load_json(os.path.join(task_dir(ctx.root, task_id), "task.json")) \
                         if task_dir(ctx.root, task_id) else task
             code = "WF_OK" if persisted.get("persisted") else "WF_PERSISTENCE_FAILED"
-            write_release = (_write_release_fact(task) if persisted.get("persisted")
-                             else {"released": False, "reason": "归档尚未持久化"})
             _resumed_ignored = ignored_record_paths(ctx.root, [record_rel]) if record_rel else []
-            _resumed_next = (_archive_next(write_release)
+            _resumed_next = (_archive_next(bool(task.get("run_id")))
                              if persisted.get("persisted")
                              else "按可达提交查证结果交人核对（不重复归档）")
             if _resumed_ignored:
@@ -9249,7 +9108,6 @@ def cmd_archive(ctx, args):
                                          action_state=(task.get("action") or {}).get("state")),
                 next_=_resumed_next,
                 facts={"archive_persisted": persisted, "terminal": task.get("terminal"),
-                       "write_release": write_release,
                        "record_ignored": _resumed_ignored,
                        # vendor_dirty 消费点（2026-11-21 批C）：归档收尾同样可见，人确认归属后不阻断
                        "vendor_dirty": (scope.classify_candidates(ctx.root, task, receipts=task_receipts(ctx.root))
@@ -9431,12 +9289,10 @@ def cmd_archive(ctx, args):
         post_edits = post_commit_edits(ctx.root, committed_paths,
                                        commit=(business_commit or {}).get("head"))
         reassessment = _reassess_empty_set(ctx)
-        # 归档持久化已在锁内完成；写权处置只作事实（会话写权已退役）。
-        write_release = _write_release_fact(task)
     finally:
         archive_lock.release()
     _final_ignored = ignored_record_paths(ctx.root, [record_rel])
-    _final_next = _archive_next(write_release)
+    _final_next = _archive_next(bool(task.get("run_id")))
     if (archive_overlap or {}).get("shared_paths"):
         _final_next += ("；另一个在途任务的批准触碰面与本次交付集相交（"
                         + ", ".join((archive_overlap.get("shared_paths") or [])[:3])
@@ -9458,7 +9314,6 @@ def cmd_archive(ctx, args):
                                                else task["action"]["state"])),
         next_=_final_next,
         facts={"terminal": "normal", "archived_at": task["archived_at"], "moved_to": record_rel,
-               "write_release": write_release,
                "touch_overlap": (archive_overlap or {}).get("touch_overlap") or {},
                "overlap_shared_paths": (archive_overlap or {}).get("shared_paths") or [],
                "record_ignored": _final_ignored,
@@ -10939,7 +10794,7 @@ def cmd_task_rework(ctx, args):
                 run = dict(run, sequence_changes=sequence,
                            cursor={"step_id": step_id, "task_id": rework_id})
                 runs_mod.save_run(ctx.root, run)
-    # R 已归档时返工本身已完成，只剩 T 侧复评：不释放写权，本会话直接 `task-reassess`。
+    # R 已归档时返工本身已完成，只剩 T 侧复评：本会话直接 `task-reassess`（写权已退役，无释放动作）。
     # 仍按「换会话绑定 R」的出口会让 agent 白换一次会话、且切换对象后归档 R 必被拒
     # （2026-12-01 r2 审查 #03）。
     # 2026-12-05（写权降级批 1）：交接字段（paused/handoff.wip）已与 suspended 同批落盘；
@@ -11356,91 +11211,6 @@ def _removal_attributed(ctx, path, task, receipts):
                 if isinstance(after, dict) and after.get("exists") is False:
                     return True
     return False
-
-
-def retrospective_evidence_problems(ctx, task):
-    """旧 debug-ruling 条目所引的调试证据是否仍可核对（只读兼容，机制稿 §13.2）。
-
-    `debug-ruling` 裁定已退役，当前触发集合只含返工与审查失败；本函数只核旧裁定
-    条目 `evidence_refs` 所引证据是否仍存在，不产生触发、不改变归档门禁的适用性。
-    三类引用分开处理：符号引用（handoff / check:<id> / check_history id）、提交、
-    以及形如路径的文件引用（必须是文件，目录不算证据）。
-    """
-    from . import scope as scope_mod
-
-    problems = []
-    declarations = {entry.get("verification_id"): entry
-                    for entry in (task.get("execution") or {}).get("debug_declarations") or []
-                    if isinstance(entry, dict)}
-    history = {entry.get("id"): entry for entry in task.get("check_history") or []
-               if isinstance(entry, dict)}
-    # 只读兼容：新记录不再产生 debug-ruling 条目（机制稿 §13.2）。
-    rulings = [entry for entry in (task.get("execution") or {}).get("human_decisions") or []
-               if str(entry.get("subject", "")).startswith("debug-ruling-")]
-    for ruling in rulings:
-        subject = str(ruling.get("subject"))
-        head, _sep, tail = subject.rpartition("-")
-        if not head or not tail.isdigit():
-            problems.append({"subject": subject, "reason": "malformed ruling subject"})
-            continue
-        verification_id = head[len("debug-ruling-"):] if head.startswith("debug-ruling-") else head
-        declaration = declarations.get(verification_id) or {}
-        for item in declaration.get("evidence_refs") or []:
-            ref = str(item.get("path")) if isinstance(item, dict) else str(item)
-            if not ref:
-                continue
-            problem = _evidence_ref_problem(ctx, ref, history, scope_mod)
-            if problem:
-                problems.append(dict(problem, subject=subject))
-    return problems
-
-
-def _evidence_ref_problem(ctx, ref, history, scope_mod):
-    """单个证据引用的问题（None 表示可核对）。"""
-    if ref in history:
-        return _check_entry_evidence_problem(ctx, history[ref], ref)
-    if ref.startswith("check:"):
-        target = ref.split(":", 1)[1]
-        if target in history:
-            return _check_entry_evidence_problem(ctx, history[target], ref)
-        return {"reason": "symbolic reference cannot be resolved", "ref": ref}
-    if ref in SYMBOLIC_EVIDENCE_REFS:
-        return None
-    if _looks_like_commit(ref):
-        return None if scope_mod.is_ancestor(ctx.root, ref) else \
-            {"reason": "referenced commit unreachable", "ref": ref}
-    absolute = join(ctx.root, ref)
-    if os.path.exists(absolute) and not os.path.isfile(absolute):
-        return {"reason": "referenced evidence is not a file", "ref": ref}
-    if not _ref_is_path_like(ref):
-        return None
-    if not os.path.exists(absolute):
-        return {"reason": "referenced evidence missing", "ref": ref}
-    if not os.path.isfile(absolute):
-        return {"reason": "referenced evidence is not a file", "ref": ref}
-    return None
-
-
-def _check_entry_evidence_problem(ctx, entry, ref):
-    """check 条目内的证据文件仍须存在（机制稿允许引用 check_history，但所引事实要能核对）。"""
-    for command in entry.get("commands") or []:
-        evidence = command.get("evidence_ref") if isinstance(command, dict) else None
-        if isinstance(evidence, str) and evidence and not os.path.isfile(join(ctx.root, evidence)):
-            return {"reason": "check evidence file missing", "ref": ref, "file": evidence}
-    return None
-
-
-SYMBOLIC_EVIDENCE_REFS = frozenset({"handoff", "session", "handoff.progress", "check"})
-
-def _ref_is_path_like(ref):
-    """只有形如路径的引用才核文件存在（`handoff`、`check:<id>` 这类符号引用不判）。"""
-    if ref.startswith("check:") or "/" in ref or "\\" in ref:
-        return True
-    return bool(os.path.splitext(ref)[1])
-
-
-def _looks_like_commit(value):
-    return isinstance(value, str) and len(value) == 40 and all(c in "0123456789abcdef" for c in value)
 
 
 def inspect(ctx, short=False):

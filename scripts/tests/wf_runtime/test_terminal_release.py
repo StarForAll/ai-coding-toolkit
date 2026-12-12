@@ -45,13 +45,15 @@ def _writer_ctx(state="held", scope=None, binding=None):
 class TerminalExitTextTest(unittest.TestCase):
     """终态收尾出口统一指向下一对象的真实入口（`task-new`/`bind`，或实例在途时 `run advance`）。"""
 
-    def test_archive_next_released_points_to_next_object(self):
-        text = tasks._archive_next({"released": True})
+    def test_archive_next_terminal_points_to_next_object(self):
+        """R12（2026-12-12）：`_archive_next` 只按"实例是否仍在途"给下一步，不再读 write_release。"""
+        text = tasks._archive_next(False)
         self.assertIn("task-new", text)
         self.assertNotIn("必须", text)
+        self.assertNotIn("write_release", text)
 
     def test_archive_next_kept_run_still_points_to_advance(self):
-        text = tasks._archive_next({"kept": "run"})
+        text = tasks._archive_next(True)
         self.assertIn("run advance", text)
 
 class TerminateDecisionChannelTest(unittest.TestCase):

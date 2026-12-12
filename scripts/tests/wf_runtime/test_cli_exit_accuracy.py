@@ -59,7 +59,8 @@ if __name__ == "__main__":
 
 
 class LintMaterialsTaskTest(unittest.TestCase):
-    def test_materials_identity_without_task_is_usage_error(self):
+    def test_legacy_identity_no_longer_requires_task(self):
+        """R4（2026-12-12）：材料身份退役——旧报告带该字段也不再要求 --task 解析轮次。"""
         import tempfile
 
         with tempfile.TemporaryDirectory() as root:
@@ -73,7 +74,8 @@ class LintMaterialsTaskTest(unittest.TestCase):
 
             ctx = _Ctx()
             ctx.root = root
-            with self.assertRaises(cli.CliError) as caught:
-                cli.cmd_lint(ctx, cli.Args(["report", "--file", str(report)]))
-            self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
-            self.assertIn("--task", caught.exception.facts.get("exits")[0])
+            result = cli.cmd_lint(ctx, cli.Args(["report", "--file", str(report)]))
+            # 不再抛 "需要 --task"；该报告本身不合协议，按 WF_REVIEW_INVALID 报格式问题。
+            self.assertIn(result["code"], ("WF_OK", "WF_REVIEW_INVALID"))
+
+

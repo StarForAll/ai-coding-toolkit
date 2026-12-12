@@ -55,7 +55,7 @@ def check():
     json.dump({"export_decision": {"source": "human", "at": "2026-11-07T00:00:00.000000Z",
                                    "subject": ["授权外发"], "choice": "export"},
                "reviewers": 2,
-               "submitted_scope": {"diff": True, "requirement": True, "test_results": True}},
+               "submitted_scope": {"diff": {"paths": []}}},
               open(request, "w", encoding="utf-8"), ensure_ascii=False)
     _auth = os.path.join(root, "export.json")
     json.dump([{"choice": "export", "task": task_id, "materials": ["diff", "requirement", "test_results"], "paths": ["pkg/**"], "quote": "人同意外发审查材料",

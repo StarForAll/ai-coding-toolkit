@@ -88,7 +88,7 @@ def launch(project, root, sid, task_id):
         "slots": list(SLOTS),
         "export_decision": {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                             "subject": ["授权外发审查材料"], "choice": "export"},
-        "submitted_scope": {"diff": True, "requirement": True, "test_results": True},
+        "submitted_scope": {"diff": {"paths": []}},
     }, open(request, "w", encoding="utf-8"), ensure_ascii=False)
     # K6 第 3 类：外发要以"确认入库"为准，请求里的 export_decision 只是声明
     auth = os.path.join(root, "export-auth.json")

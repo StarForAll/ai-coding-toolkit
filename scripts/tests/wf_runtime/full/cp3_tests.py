@@ -133,7 +133,8 @@ wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-Q3")
 wf(["task-check", "--task", task3, "--review-notes", notes("sess-Q3", task3), "--json"], {"generation": gen3}, "sess-Q3")
 launch = {"implementation_clis": ["dsh"],
           "slots": [{"slot": "r1", "reviewer_cli": "claude"}, {"slot": "r2", "reviewer_cli": "codex"}],
-          "submitted_scope": {"diff": "git diff", "requirements": ["prd"], "test_results": ["v1"]},
+          # R12（2026-12-12）：`submitted_scope.diff` 只接受带 `paths` 的对象（旧布尔/字符串形状被拒）。
+          "submitted_scope": {"diff": {"paths": []}},
           "readable_scope": {"code": ["src/**"], "spec": [".wf/spec/**"], "prd": os.path.relpath(os.path.join(dir3, "prd.md"), F)},
           "exclusions": [".env"], "export_decision": "human (test)"}
 json.dump(launch, open(wfdrive.temp("cp3_launch.json"), "w"), ensure_ascii=False)
