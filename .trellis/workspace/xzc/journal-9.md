@@ -71,3 +71,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 445: wf 机制减法与审查轮次语义收敛（阶段 B，R1–R12）
+<!-- trellis-session: v=2 fp=9732be0f8c03dc22 -->
+
+**Date**: 2026-12-12
+**Task**: wf 机制减法与审查轮次语义收敛（阶段 B，R1–R12）
+**Branch**: `main`
+
+### Summary
+
+按 12-12-wf-mechanism-subtraction 执行 R1–R12：删除无消费点机制（人工调试声明链、材料身份子系统、份数/槽位声明、write_release 事实）；修死路与反人类步骤（run create 中断续做先于判重、终态重入不编造补释放、plan-q 只要求唯一、task-resume 保留 WIP 变化只作事实、run resume 默认恢复本次暂停任务、裸 task-new 按内容身份续做）；repair_scope 增 C3 出口与 final_gate 同源；pass 后采纳不再强制新轮；旧读取面删除或 fail-closed 收紧。同批改写设计稿/机制稿/实现稿/workflows/skills、full 套件与 repro 夹具，并扩展两个校验器的退役词面。R13 未纳入；宽 glob 归属与返工复盘 required 步骤判为需人裁的决策项。验证：T0 2980 通过、T2 与基线 FAIL 集合一致、四校验器全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `55a44333` | fix(wf): 机制减法与审查轮次语义收敛（阶段 B，R1–R12） |
+
+### Status
+
+[OK] **Completed**
