@@ -28,7 +28,10 @@
 实测环境（2026-12-13）：源码树 dev 部署 `python3 scripts/tests/wf_acceptance/run.py` → **33/33 通过**；
 `/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests` → **2976 例 OK（skipped 43）**
 （含本轮新增的 `test_input_declaration_and_settlement` 11 例：输入声明单一解析、终态四态、`next_for_run`）。
-「0.0.74 反例」列指 `--deploy release`（已发布 0.0.74 发行树）上的同一场景结果。
+0.0.75 发布后在发行树上复验：`--deploy release` 同样 **33/33 通过**（`build-wf-release.py --verify` →
+`OK byte reproduction (0.0.75, 72 assets)`），即同一批场景在"源码候选"与"已发布候选"上都成立。
+「0.0.74 反例」列指 `--deploy release`（当时已发布的 0.0.74 发行树，**不含本轮修复**）上的同一场景结果；
+0.0.75 发布后这些红项在同一批场景上全绿（见上）。
 
 | 不变量 | 适用对象与前置 | 触发 | 预期业务结果 | 预期合法出口 | 场景 | 正例 / 反例 | 实测（源码树） | 0.0.74 反例 | 未覆盖边界 |
 |---|---|---|---|---|---|---|---|---|---|
