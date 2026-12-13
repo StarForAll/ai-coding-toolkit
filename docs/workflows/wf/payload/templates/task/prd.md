@@ -24,7 +24,10 @@
      人工结论只绑这些路径的内容摘要（其他路径的修复不使本项结论失效）；不声明则绑全任务交付摘要。
      需要人判断的验证项写 "invocation": {"kind": "manual", "criterion": "人看什么算通过"}——
      `criterion` 必须在这一层（invocation 内），写到条目顶层或省略都会被批准入口判为
-     "manual 验证项缺少 criterion"。 -->
+     "manual 验证项缺少 criterion"。
+     input_refs 是**对象数组**：项目文件写 {"from": "project", "path": "src/x.py"}；
+     秘密引用写 {"from": "secret_ref", "provider": "env|host_store", "name": "..."}。
+     不要写裸字符串（消费者不会读取，批准入口会拒绝）。 -->
 
 <!-- wf-plan:v1 -->
 ````json

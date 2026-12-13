@@ -595,7 +595,43 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
 **24 场景全绿**；release 安装的 `.wf/protocol` 已无 `repo_rules.json`，`wf help authorize` 显示三类动作。
 发布后 smoke 又抓到 help 文本残留：`--file`/`--draft` 仍写"四类"、26 处 `--task` 仍写"不再从绑定补默认"、
 多处 `--out` 仍写"不核绑定"（绑定概念已退役）。已同批修源树（三类 + "对象只由命令行给出"），
-待下一次 bump（0.0.73）重建发行树。
+并由人发布 **0.0.73** 重建发行树：release 部署 **24 场景全绿**；安装项目 `.wf/protocol` 无
+`repo_rules.json`，`help authorize` 显示三类、`--task`/`--out` 文案已是新口径。
+
+### 5.13 第 11 轮：0.0.73 独立 agent dogfood（接入→bug→复杂审查+采纳→归档）
+
+在 0.0.73（发行树 72 assets、`OK byte reproduction`）上新建真实项目，按 objective §七.9 再做一次
+独立 dogfood：agent 只许用公开命令 + 部署后文档、禁止读源码/改内部记录/import `wflib`；人的决定由
+项目内 `HUMAN-INPUTS.md` 的原话转录。
+
+结果：3 个任务（存量接入 → 轻量 bug → 复杂功能 + 外审 + 采纳 suggestion）全部 `terminal=normal`、
+`archive_persisted.persisted=true`，最终 `Ran 9 tests ... OK`。**退役专项观察全部成立**：
+
+- `wf help authorize` 只有三类动作；`authorize record --draft` 的 `facts.draft[].choice` =
+  `["delete","expand","export"]`；
+- 任务 2/3 的 `task-start` facts 键里**没有** `repo_rules_hits`；
+- `requirements.txt`（仓库级规则文件）没有出现任何 `repo_rules` 提示，随批准触碰面 + 提交授权
+  正常进入 `commit` 条目与业务提交；
+- 用 `choice=repo_rules` 的决定文件调 `authorize record` 被拒，`facts.known` 只有三类。
+
+**本轮新抓到的缺陷/文档缺口**（均先复现、再修，纯文本或输入校验，不改判定机制）：
+
+| # | 事实 | 根因/影响 | 处置 |
+|---|---|---|---|
+| E1 | PRD 的 `input_refs` 写成裸字符串（`["expenses.py", ...]`）时，批准通过、Check 的 `verification_inputs` 全空——声明被**静默忽略** | `validate_plan_block` 只核 `verification` 其他字段；`verification_input_paths` 对非 dict 项直接 `continue` | 批准期校验 `input_refs` 必须是对象数组（`from` ∈ project/secret_ref/input/step/action，按类型核必填字段）；裸字符串/未知 `from` 给字段级错误；PRD 模板补对象形状示例；新增单测 |
+| E2 | `authorize record` 的已退役动作（`repo_rules`）被拒时 `code=WF_PATH_INVALID`，`exit` 是路径类通用文案，真正原因只在 `facts.reason`；照 exit 会去改路径 | 未知动作与路径错误共用码 | 改 `WF_USAGE_INVALID`，facts 带 `known` 三类与"repo_rules 已彻底退役"的 `exits`；S18 增公开入口断言 |
+| E3 | `review-decide --main-review-draft` 只回 `facts.path`，不像其它草稿回 `facts.draft`，调用方要再读文件才知道字段形状 | 输出形状不一致 | `review.main_review_draft` 增回 `draft`；单测断言与文件内容一致 |
+| E4 | `baseline-apply` 没有 `--quote` 通道，help 也没说人的原话写哪里；agent 只能写进 `reason` | 文档缺口（记录字段本就有 `quote`，但骨架/帮助未声明） | help 的 `--decision` 明确"本命令没有独立 `--quote`；人的原话写进 `reason`" |
+| E5 | `task-approve --draft --complexity complex` 的 `facts.complex_artifacts=[]` 与 `facts.draft[0].artifacts` 含三件套并列，名字易被读成"产物清单" | 字段名语义不明 | help 注明它是 design/implement 的**逐项问题清单**（`[]` = 无问题） |
+| E6 | `review-context --as` 要求"本会话真实 CLI 名"，子代理/无宿主标识时无可取值 | 环境边界 | help 补"没有可辨识 CLI 名时用稳定自拟标识（如 reviewer-a）" |
+
+**观察/不改**：E1 也解释了本轮 `verification_inputs` 为空——是输入形状问题，不是提交事实漏报；
+`requirements.txt` 故意不在治理面，故"规则文件进治理面是否触发复杂分级"未验证；reviewer `f2` 建议
+未采纳（`deferred_suggestions`），属正常取舍。
+
+**验证**：T0 **2965 例 OK**（skipped 45；较上轮 +1 为 E1 形状单测）；验收 **24 场景全绿**
+（S18 增 E2 断言）；`validate-wf-docs` / `check-doc-refs` / `validate-skills` / `validate-wf-design` /
+`check-wf-analysis` 全绿。发行树保持 0.0.73；本轮修复只落源树，待下一次人发起 bump（0.0.74）重建。
 
 ## 6. 验证记录
 
@@ -662,16 +698,27 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
   `validate-wf-design`/`check-wf-analysis` 全绿。
 - 0.0.72 由人发布后复验：发行树 **72 assets**、`OK byte reproduction`；`--deploy release`
   **24 场景全绿**；release 项目 `.wf/protocol` 无 `repo_rules.json`。发布后 smoke 发现的 help 文本残留
-  （四类/绑定措辞）已修源树，待 0.0.73 重建。
+  （四类/绑定措辞）已修源树。
+- **0.0.73** 由人发布后复验：`OK byte reproduction (0.0.73, 72 assets)`；`--deploy release`
+  **24 场景全绿**；安装项目 `help authorize` 显示三类、`--task`/`--out` 文案已新口径，
+  `.wf/protocol` 无 `repo_rules.json`。T0 2964 例 OK（skipped 45）。
+
+**第 11 轮（0.0.73 独立 agent dogfood）**：
+
+- 3 个任务（接入→bug→复杂审查+采纳）全部终态持久化，9 例测试全绿；退役专项观察全部成立（§5.13）。
+- 修复 E1–E6：`input_refs` 对象形状批准期校验、`authorize` 未知动作改 `WF_USAGE_INVALID`、
+  `main-review-draft` 回 `facts.draft`、三处 help/模板说明。
+- T0 **2965 例 OK**（skipped 45）；验收 **24 场景全绿**（S18 增未知动作断言）；五套文档校验全绿。
 
 ## 7. 边界与未验证
 
-- **发行树当前落后于源树（本轮含运行期删码）**：0.0.71 已发布并与当时的源树逐字节一致；第 10 轮
-  按人裁删除 `repo_rules` 动作/记录/清单/范围特例/预览投影（资产 73→72）。`build-wf-release.py --verify`
-  现在会报差异，这是"版本 bump 由人发起"的预期状态；下一次 bump 重建发行树后，需在 release 部署上
-  再跑一次 24 场景（源码树已全绿）。
+- **发行树当前落后于源树**：0.0.73 已发布并与当时的源树逐字节一致（第 10 轮删码已随它发布，72 assets）；
+  第 11 轮的 E1–E6 修复只落源树（`input_refs` 校验、未知动作码、`facts.draft`、help/模板文本）。
+  `build-wf-release.py --verify` 现在会报差异，这是"版本 bump 由人发起"的预期状态；下一次 bump（0.0.74）
+  重建发行树后，需在 release 部署上再跑一次 24 场景（源码树已全绿）。
 - **`authorize record choice=repo_rules` 的去留已由人裁落定**（§5.12）：彻底退役；旧的
-  `authorization-repo_rules.json` 不读、不迁移，带该 choice 的新决定被 `WF_PATH_INVALID` 拒绝。
+  `authorization-repo_rules.json` 不读、不迁移，带该 choice 的新决定被 `WF_USAGE_INVALID` 拒绝
+  （`facts.known` 只列三类）。
 - 审查独立性、人数、署名仍只作 advisory（2026-12-08 人裁）：本轮没有改动这条口径。
 - 第 8 轮 dogfood 的 reviewer 报告由同一进程以独立会话标识填写（框架如实记 `facts.advisory:
   single_reviewer`），**不是真正的第二个 CLI**；跨 CLI/多人审查的真实独立性仍未验证。

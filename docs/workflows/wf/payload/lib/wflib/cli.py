@@ -2130,6 +2130,8 @@ COMMAND_HELP = {
                             "touch_paths，不合格拒绝并给问题清单），通过后 object_digest 预填当前 PRD 摘要；"
                             "**机读块的验证项**：argv 用 {kind:argv, argv:[...]}；需要人判断的用 "
                             "{kind:manual, criterion:'人看什么算通过'}——criterion 在 invocation 内（不是条目顶层）；"
+                            "复杂提议时 facts.complex_artifacts 是 design/implement 的逐项问题清单"
+                            "（空数组 = 无问题，不是产物清单）；"
                             "加 --out 直接落盘，供 --from-draft 转录。TODO 占位须人替换。草稿只含批准条目"
                             "（已有批准时附机械修订）；同批 replan 需按 inputs 自行补一条，草稿不默认生成"
                             "（避免普通重批被误当回 Plan）",
@@ -2352,7 +2354,8 @@ COMMAND_HELP = {
                                 "--proposal": "提案 JSON（必须自带完整 Decision approval；推荐用 --files + --decision）",
                                 "--decision": "人的批准决定文件（与 --files 一起用；优先用 "
                                               "`--preview --out <路径>` 落盘的骨架，object_digest 已预填；"
-                                              "不带 --out 时回显 facts.draft 的预填值）",
+                                              "不带 --out 时回显 facts.draft 的预填值）。"
+                                              "**本命令没有独立的 --quote 通道**：人的原话写进决定的 reason 字段",
                                 },
                        "inputs": {"--proposal": {"files": "[{path, before, content}]",
                                                  "approval": "完整 Decision（source/at/subject/choice/reason/object_digest）"},
@@ -2408,7 +2411,8 @@ COMMAND_HELP = {
                        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--round": "轮次（缺省取**最新轮**；旧轮已被新轮取代时不能取材料/建骨架——报告判不了）",
                                 "--reset": "清掉本 agent 本轮的占位/报告",
                                 "--as": "评审者标识（必填；没有宿主身份回退）：决定报告文件名 review-<as>.md；"
-                                        "同一 CLI 的第二个独立会话用不同标识（如 codex-b）即可，不必换 CLI、也不必谎称另一个 CLI"},
+                                        "同一 CLI 的第二个独立会话用不同标识（如 codex-b）即可，不必换 CLI、也不必谎称另一个 CLI；"
+                                        "没有可辨识的宿主 CLI 名时用稳定自拟标识（如 reviewer-a）"},
                        "inputs": {"report": {"header": "最小报告用默认骨架：首行 `<!-- wf-review-agent:v1 status=in-progress|done -->`、"
                                              "次行 `<!-- wf-review-report:v1 -->`，随后一个 JSON 块（protocol=wf-review-min-v1）",
                                              "findings": "最小报告条目写 id/severity/statement/evidence；blocking 还必须带 assertion_ref（验收/验证裸 id 如 a1/v1，spec 路径或 path#clause-id，或 t:<触碰面路径>），suggestion 可省",
@@ -2928,9 +2932,13 @@ def cmd_authorize(ctx, args):
                 raise CliError("WF_PATH_INVALID", {"reason": "each entry must be an object"})
             action = entry.get("choice") or entry.get("action")
             if action not in authorize_mod.ACTIONS:
-                raise CliError("WF_PATH_INVALID",
+                known = sorted(authorize_mod.ACTIONS)
+                raise CliError("WF_USAGE_INVALID",
                                {"reason": "unknown action in decision file", "action": action,
-                                "known": sorted(authorize_mod.ACTIONS)})
+                                "known": known,
+                                "exits": [f"把 choice 改成 {'|'.join(known)} 之一后重跑；"
+                                          "repo_rules 已彻底退役（不再接受该动作）"]},
+                               next_="按 facts.known 改成三类之一后重跑")
             if not str(entry.get("quote") or "").strip():
                 raise CliError("WF_SEMANTIC_DECISION",
                                {"reason": "确认必须带人的 quote（谁在什么范围确认了什么）",

@@ -1409,6 +1409,17 @@ def s18_rule_file_delivery_consistency(env):
     authorize_draft = project.wf("authorize", "record", "--task", task_id, "--draft")
     auth_choices = sorted(entry.get("choice") for entry in authorize_draft.fact("draft") or [])
     H.expect_equal(auth_choices, ["delete", "expand", "export"], "authorize 草稿的动作类型")
+    # 已退役动作被拒时必须是"用法"码并指向真实取值域，而不是路径类通用出口。
+    retired_rel = f".wf/.runtime/drafts/{task_id}/repo-rules-attempt.json"
+    with open(project.path(retired_rel), "w", encoding="utf-8") as handle:
+        json.dump({"choice": "repo_rules", "paths": [".gitignore"], "quote": "旧动作",
+                   "by": "human:tester", "at": "2026-12-13T00:00:00Z",
+                   "source": "user-declared"}, handle, ensure_ascii=False)
+    retired = project.wf("authorize", "record", "--task", task_id, "--file", retired_rel,
+                         expect="WF_USAGE_INVALID")
+    H.expect_equal(retired.fact("known"), ["delete", "expand", "export"], "退役动作后的合法集合")
+    H.check(any("repo_rules" in (item or "") for item in (retired.fact("exits") or [])),
+            f"未知动作的出口应说明 repo_rules 已退役：{retired.fact('exits')}")
 
     archived = project.wf("archive", "--task", task_id, "--from-draft",
                           project.fill_draft(draft.fact("written") or rel, "确认收工"),

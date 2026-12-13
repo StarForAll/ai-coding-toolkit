@@ -122,6 +122,22 @@ class AmbiguousPlanShapeTest(unittest.TestCase):
         self.assertTrue(any("invocation kind must be argv|manual" in item for item in errors), errors)
         self.assertEqual(tasks.ambiguous_human_ids(bad), [])
 
+    def test_input_refs_must_be_object_references(self):
+        """2026-12-13 dogfood 0.0.73：裸字符串 input_refs 会被消费者静默忽略，必须在批准时拒。"""
+        bad = _plan([{"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
+                      "input_refs": ["expenses.py"], "consume_at": "check"}], [])
+        errors = tasks.validate_plan_block(bad)
+        self.assertTrue(any("input_refs entries must be objects" in item for item in errors), errors)
+        acc = [{"id": "a1", "statement": "ok", "verification_ids": ["v1"]}]
+        good = _plan([{"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
+                       "input_refs": [{"from": "project", "path": "expenses.py"}],
+                       "consume_at": "check"}], acc)
+        self.assertEqual(tasks.validate_plan_block(good), [])
+        unknown = _plan([{"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
+                          "input_refs": [{"from": "nope", "path": "x"}], "consume_at": "check"}], acc)
+        self.assertTrue(any("input_refs from must be one of" in item
+                            for item in tasks.validate_plan_block(unknown)))
+
 
 class MultiTokenIdTest(unittest.TestCase):
     def test_subject_matches_phrase_id(self):

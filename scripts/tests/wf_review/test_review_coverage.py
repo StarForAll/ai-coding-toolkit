@@ -1279,6 +1279,8 @@ class DecideMainReviewTest(DecideHarness):
         draft = json.loads(Path(path).read_text(encoding="utf-8"))
         self.assertEqual(draft["protocol"], review.MINIMAL_MAIN)
         self.assertEqual((draft["task"], draft["round"], draft["verdict"]), ("t1", 1, ""))
+        # 与其它草稿同形：facts.draft 回显骨架本身（不再要求调用方读文件才知道字段形状）。
+        self.assertEqual(result["facts"]["draft"], draft)
         self.assertEqual(draft["report_axes"]["s1"][review.REVIEW_AXES[0]], "pass")
         # 2026-12-08：最小骨架带 axes 占位（空 = 未覆盖），让"要主张覆盖"可发现、可填。
         self.assertEqual({axis: item["conclusion"] for axis, item in draft["axes"].items()},
