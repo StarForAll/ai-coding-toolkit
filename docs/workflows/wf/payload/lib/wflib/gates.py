@@ -574,6 +574,19 @@ def _post_pass_adoption(reviews, result, check):
     return None
 
 
+def adopted_finding_ids(reviews, result, check):
+    """当前 Check 上**已采纳**的 (round, finding_ids)（R9 的唯一判定复用）。
+
+    归档草稿的 `deferred_suggestions` 是"主会话没核实的建议"投影；采纳之后它们已被处置，
+    不能再列为未核实。这里不另写匹配条件，直接复用 `_post_pass_adoption` 的有效性判定
+    （round + passed_anchor + 当前 anchor + 晚于判定时刻）。
+    """
+    entry = _post_pass_adoption(reviews, result, check)
+    if not isinstance(entry, dict):
+        return set(), 0
+    return {str(item) for item in entry.get("finding_ids") or []}, int(entry.get("round") or 0)
+
+
 def review_binding(ctx, task, *, result=None):
     """审查结论是否仍绑定当前 Check（自 review-passed 原样提取 + ⑥ 新增 CLI 校验）。
 

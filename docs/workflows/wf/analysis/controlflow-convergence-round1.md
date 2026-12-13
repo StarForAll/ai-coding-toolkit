@@ -258,13 +258,13 @@ G1/G2/G3 都由场景断言锁住（S13 / S16 / S15），且都是"先红后绿"
    - 验收：`S18` 增断言——草稿 facts 不再有 `missing_authorizations`/`repo_rule_files`，摘要不再有
      「K6 缺确认」；规则文件仍在提交授权内即通过、缺授权即拒。
 
-### 登记待办（下一轮起，尚未处置）
+### 登记待办（第 7 轮收口后）
 
-| # | 位置 | 内容 | 为什么本轮不动 |
+| # | 位置 | 内容 | 状态 |
 |---|---|---|---|
-| B1 | `scripts/tests/wf_runtime/full/`（13 个文件） | `wfdrive.envelope()` 仍写出已退役的 `session.identity`/`activation`/`instance_id`；`run(envelope)` 的 `activation`/`instance_id` 形参已无消费者 | 需同批改 13 个文件并重跑受影响套件（需夹具）；本轮已在 `full/README.md` 写明语义边界，不把清理做成半套 |
-| B2 | K6 第 2/5 类（`delete` / `repo_rules`） | 两个安全边界没有公开入口场景（`archive` 的提交面守卫） | 需要构造"开工前已存在的规则文件改动 + `--include-preexisting`"或"不可恢复删除"；放下一轮与 batch D 一并做 |
-| B3 | 冻结候选 dogfood | objective §七.9 | 阻塞于"版本 bump 由人发起"（本轮不自行升级/发布） |
+| B1 | `scripts/tests/wf_runtime/full/`（13 个文件） | `wfdrive.envelope()` 写出已退役的 `session.identity`/`activation`/`instance_id`；`run(envelope)` 的 `activation`/`instance_id` 形参已无消费者 | **已完成**（§5.6） |
+| B2 | K6 第 2/5 类（`delete` / `repo_rules`） | 两个安全边界没有公开入口场景 | **已由人裁 Q1 退役该两档**（§5.2 Q1）；S18 锁住剩下的"提交授权覆盖每个路径" |
+| B3 | 冻结候选 dogfood | objective §七.9 | **已完成**（§5.9：0.0.68 上两个独立 agent；修复后源码上第三次冷启动） |
 
 ### 5.3 冷启动实测（不读源码的独立 agent，第 3 轮）
 
@@ -413,6 +413,60 @@ G1/G2/G3 都由场景断言锁住（S13 / S16 / S15），且都是"先红后绿"
 - `--main-review-draft` 的骨架不含"哪轴可留空=未覆盖"的提示——help 与 `review-flow` 都写了，不再往 JSON 里塞注释键。
 - 它自己承认把 A/B 的提交原话沿用到 C（对象扩大了），属使用方判断，不是机制缺陷。
 
+### 5.9 第 7 轮：冻结候选 dogfood（0.0.68）与它抓出的运行期缺陷
+
+人发起的 0.0.68 bump 让 `docs/workflows/wf-release/` 与源树逐字节一致（`build-wf-release.py --verify`：
+`source→release verified`），objective §七.9 的"冻结候选上做真实项目 dogfood"因此可执行。做法：
+
+- 先跑 `--deploy release`（发行根 `install.py --source` 安装到临时项目）：**23 个既有场景全绿**——发行安装
+  链路与候选运行时本身可用。
+- 再把两个**只许用公开命令 + 部署后文档、禁止读源码**的独立 agent 放到用 0.0.68 部署的真实业务项目上：
+  `alpha` 走「存量接入 → 修 bug → 复杂功能 + 完整审查」，`beta` 走「存量接入 → 修 bug 到一半后中断」。
+  两个项目分别从 `docs/bug-report.md`、`docs/feature-request.md` 出发；人的决定由 agent 以门店经理/主管身份
+  模拟，摘要一律取 CLI 的 `--draft`。
+
+这轮 dogfood 的价值在于它抓到了验收层**没覆盖**的运行期缺陷（不是"再修零散 bug"）：
+
+| # | 事实（真实项目证据） | 根因 | 修复与反证 |
+|---|---|---|---|
+| R1 | 含**直接验收项**（`verification_ids: []`）的 PRD：`task-approve --from-draft` 返回 `internal error: 'str' object has no attribute 'get'`（exit 70，无 `code`/`next`/`facts`），但批准**已经落盘**；重试还会重复写 `task.plan-approved` 回执（一次实测累计 10 条、`revision=27`） | `cmd_task_approve` 把直接验收项先投影成 id **字符串**列表，紧接着对条目调 `.get("observation_allowed")`——两个投影混用 | 保留条目本身（`_direct_items`），预警文案从条目取 id；新增 `S21`（含直接验收项的批准 + Check 提交 `ai:observation`）与单文件复现：0.0.68 崩溃、源码树 `WF_OK` |
+| R2 | 归档后 `status --task` 把 `review/round-2/review-dsh-b.md` 报成 `cause=missing`（文件随目录移到 `.wf/tasks/archive/…` 后真实存在）；`launches[].blocked` 同时出现 `report_invalid` | `reviews.imported[].report_path` 记录的是归档前路径，`read_imported_report` / `status_of_round` / `review_report_problems` / `consume_recovered` 都直接 `join(root, path)` | 新增 `review.imported_report_path`（唯一解析：用归档唯一写入的 `moved_from` 换前缀），所有读报告的地方带 `task` 传入；`S05` 增两条断言（归档后 `evidence_unavailable=[]`、`launches[].blocked=[]`）。0.0.68 上两条都红，源码树绿 |
+| R3 | 内容变化后旧 `ai:observation` 决定失效，`task-check` 报 `WF_CHECK_FAILED`，`next=null`、`exit` 只有通用「修复后重跑未通过的检查项」 | 失败 facts 里有 `acceptance[].stale_decision`，但命令面没有把"重出决定骨架"写成出口 | `check.run_check_finish` 在检出 `stale_decision` 时补 `facts.exits`：重出 `task-check --decision-draft`、按新 `content_digest` 重填后重跑 |
+| R4 | 判定前采纳 reviewer 建议（改了两处内容）→ `review-import` 锚点失配；agent 只能从 `review-flow` 推断"报告作废、要开新一轮" | `review-import` 的 `check-anchor mismatch` 错误 facts 没有 `exits`；文档只写"pass **之后**采纳不要求新轮"，没写"判定前改动会作废本轮" | 该错误补两条出口；`review-flow` 与 `wf-review-action` 各补一句"发起后、判定前不要改交付内容；采纳放在 pass 之后" |
+| R5 | `wf-continue` / `quick-reference` / 设计稿都写"执行期进展写任务记录（`judgments`/progress）或勾 `implement.md`"；实际 `judgments.KINDS` 无"进展"，轻量任务也没有 `implement.md`；`handoff` 的 `progress` 字段 2026-12-07 已删除、无读写 | 退役字段留在三份消费者里（机制稿 schema 行没同步） | 机制稿 §1.3 的 `handoff` 行改为 `{pending, wip}` 并登记退役；同句改为"进度勾选不替代判定记录、进展不落字段"；设计稿 §4.2 同批改写并按新字节更新 §0.1 输入摘要；`wf-continue`/`quick-reference` 改为 `judgments` 的真实 kind + 被打断用 `task-pause --reason` |
+| R6 | 草稿占位不统一：`baseline-apply --preview`、`run finish --draft` 的 `commit_entry`、manual/直接验收骨架的 `source` 是 `human:<来源>`（**不带 TODO**），而 `task-approve`/`archive` 是 `TODO human:<来源>`；前者可原样通过 `--decision` 校验（`source` 只核 `human` 前缀） | 同一"人签来源"占位有两套形态，其中一套不被现有"TODO 占位一律拒"的校验覆盖 | 五处草稿骨架统一成 `TODO human:<来源>（…）` / `TODO ai:<来源>（…）`；校验规则不动（不改变人签边界，只让占位真的被拒） |
+| R7 | pass 后采纳 f1/f3，`archive --draft` 的 `deferred_suggestions` 仍列 f1/f2/f3，摘要仍写"主会话未核实的非阻塞建议: 3 条" | 草稿直接把每轮 main review 的 `deferred_suggestions` 并起来，不读采纳判据 | `gates.adopted_finding_ids` 复用 `_post_pass_adoption` 的同一条件（round + passed_anchor + 当前 anchor + 时间），草稿按它扣除；`A01` 增断言（采纳后草稿 `deferred_suggestions=[]` 且 Check 回显 `post_pass_adoption.finding_ids`）。0.0.68 红、源码树绿 |
+| R8 | `run terminate` 记录组未提交时 next 只写"补授权后重入续做"，不点名命令 | 文案漏入口名 | 改为点名 `run terminate --run <id> --decision <授权文件>`；`S20` 断言收紧为要求出现该入口 |
+
+同批收紧的验收断言（objective §六"没有区分能力的断言"）：`baseline-apply` 的"重新 Check"别名、
+S05 审查 pass 的 `"pass"` 松散匹配、S07 fail 的 `"blocking/处置"`、S09 无对象下一步的 `"任务/对象"`、
+S15 `"finish"`/`"advance"` 宽松匹配、S16 `"归档/archive"`、S20 `"授权"`/`"结束"`——现在都要求
+**可执行入口名**。测试注释里对"已知文案漂移 F1"的引用同步删除（该漂移已不存在）。
+
+**当前源码上的第三次冷启动**（`gamma`，dev 部署）：另一个只许用公开命令的独立 agent 走完
+「存量接入 → 修 bug（先红后绿）→ 复杂功能 + 审查 pass + 采纳建议 → 归档」，三个任务均 `terminal=normal`、
+业务与记录提交成对、24 tests OK，**没有 internal error、没有读实现源码**。它提出的观察按"报告是假设、
+先复现"处置：
+
+| 报告项 | 复核 | 处置 |
+|---|---|---|
+| 归档草稿仍列已采纳建议 | 成立（R7） | 已修 + `A01` 锁住 |
+| 内容失效的决定没有定向出口 | 成立（R3） | 已修 |
+| `task-check --post-pass-adoption` 回显看不到采纳了哪几条 | 成立 | Check 成功 facts 增 `post_pass_adoption`（原样回显采纳记录） |
+| `task-new` 的 `directory` 回显无 slug | **不成立**：实测回显 `.wf/tasks/<id>-<slug>`，与真实目录一致 | 不改 |
+| `review-decide` 的 verdict 在 `facts.result` 而不是顶层 | 成立但属既定记录形状（`facts.result` 就是结论记录） | 登记观察，不改 |
+| 复杂度提议对所有任务都是 `light`（含新增模块 + 对外 CLI 契约） | 预期：提议只算机械条件；"改对外契约判复杂"是 AI/人的语义判断，`confirmed_source=decision` 会记录 | 不改 |
+| `launches[].blocked` 与 `C4=true` 并列（采纳换了锚点） | 两条都是事实：`blocked` 是历史标签、`conditions`/`conclusion` 是当前结论；文档已声明前者不是分数 | 登记观察 |
+| 接入生成的 spec `verified_at: extracted` 让每次 Check 带 `stale_curated` | 治理面变更要复杂分级/扩面，属既定承诺；事实面不阻断 | 登记边界 |
+| 同机子代理审查仍需 export 确认 | K6 外发确认是既有承诺（机制不核接收方是否出边界） | 登记边界，不改 |
+| 草稿 `--quote` 覆盖 `reason`、`baseline-apply` 的 `before` 是提案时工作树摘要 | 既定语义（help 已写 `--quote` 即原话） | 登记观察，不改 |
+| 中文标题的任务目录回落 `-task` | 目录 id 唯一且 `directory` 回显真实路径；slug 只影响可读性 | 登记边界，不改 |
+| 无显式对象时 `next` 不提示已有在途任务 | 在途对象已在 `facts.active_tasks` 列出；`next` 只给"显式选择对象"的入口 | 登记观察，不改 |
+
+**一处产品行为可见的变化**（按 objective §七单独说明）：R6 让五处草稿的 `source` 占位带 `TODO`。
+此前把 `human:<来源>` 原样提交的决定可以过校验（`source` 只核前缀），现在会被"TODO 占位一律拒"
+退回。这不是新增人工确认，也不是改人签规则——只是让既有"占位不得照抄"的规则覆盖到全部草稿。
+
 ## 6. 验证记录
 
 - `python3 -m unittest discover -s scripts/tests -t . -p 'test_*.py'`：**2975 例 OK**（skipped 43）。
@@ -427,12 +481,26 @@ G1/G2/G3 都由场景断言锁住（S13 / S16 / S15），且都是"先红后绿"
   「接入 + 修复 + 复杂审查（含故意 Check 失败）」（§5.8）三条链，均以归档收尾。
 - `validate-wf-docs` / `check-doc-refs` / `validate-skills` / `validate-wf-design` / `check-wf-analysis`：全绿。
 
+**第 7 轮（0.0.68 冻结候选 + 修复后源码）**：
+
+- 冻结候选（0.0.68，发行树与源树逐字节一致）：`--deploy release` 上既有 **23 个场景全绿**。
+- 两个独立冷启动 agent 在 0.0.68 部署的真实项目上走完四件事：alpha「接入 → 修 bug → 复杂功能 +
+  完整审查」、beta「接入 → 修 bug 到一半中断」；报告见 §5.9。
+- 修复后的验收套件（源码树，dev 部署）：**24 个场景全绿**（新增 S21；A01/S05 增断言；多处断言收紧）。
+- 修复后源码上的第三次冷启动（gamma）：接入 → 修 bug → 复杂功能 + 审查 pass + 采纳建议 → 归档，
+  三个任务 `terminal=normal`、无 internal error、未读源码。
+- 反证（把新增/收紧的断言跑回 0.0.68 上）：整套 **20 通过 / 4 未通过**，四处红都对应已修的事实——
+  S05（归档后报告被报成证据丢失）、A01（采纳记录/草稿未核实建议）、S20（`run terminate` 的 next 不点名入口）、
+  S21（含直接验收项的批准 exit 70）；其余 20 场景在 0.0.68 上照常通过，说明收紧没有把正常行为误判为红。
+- T0 `python3 -m unittest discover -s scripts/tests -t . -p 'test_*.py'`：**2973 例 OK**（skipped 45）。
+  （第 1 轮记录的 2975/43 是当轮口径；本案前后两次全量分别为 2973/45 与 2973/45。）
+
 ## 7. 边界与未验证
 
-- **发行树未重建**：`docs/workflows/wf-release/` 仍是 0.0.67 的生成物，不含本轮改动；
-  `build-wf-release.py --verify` 现在会报不一致，属"源码已改、版本 bump 由人发起"的既成状态。
-  因此 `--deploy release` 走的是**旧运行时**，本轮验收全部使用开发态部署（源码树）。
-  冻结候选上的真实 dogfood 需要一次人发起的版本 bump 之后再做。
+- **发行树现在又落后于源码**：0.0.68 由人发起并已与当时的源树逐字节一致（§5.9 的候选级 dogfood 就是
+  在它上面做的）；第 7 轮的运行期修复发生在此之后，因此当前 `docs/workflows/wf-release/` 不含它们，
+  `build-wf-release.py --verify` 会报不一致——这是"版本 bump 由人发起"的预期状态，下一次 bump 后重建即可。
+  修复后的行为已全部在**开发态部署（源码树）**上验收：24 场景 + gamma 冷启动 + T0 全量。
 - 审查独立性、人数、署名仍只作 advisory（2026-12-08 人裁）：本轮没有改动这条口径。
 - 本轮没有新增命令、持久状态机或兼容层；`status --run` 是既有承诺（显式对象）的补齐，
   不是新机制。

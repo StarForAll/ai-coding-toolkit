@@ -389,6 +389,34 @@ def review_notes(project, task_id, standard, requirement, name="notes.json"):
     return path
 
 
+def observation_decision(project, task_id, observed_paths,
+                        reason="实现复核：金额只走同一计价入口，没有第二套算术",
+                        name="decision.json"):
+    """直接验收项（observation_allowed）的决定：骨架由入口生成，只填人的声明面。
+
+    观察证据的摘要由 Check 按路径机械算出（AI 只给 paths）；这里不预算任何摘要。
+    """
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    project.wf("task-check", "--task", task_id, "--decision-draft", "--out", rel, "--force")
+    path = project.path(rel)
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    entries = data if isinstance(data, list) else [data]
+    if not entries:
+        fail("task-check --decision-draft 没有给出任何条目")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            fail(f"决定骨架条目不是对象：{entry!r}")
+        entry["choice"] = "passed"
+        entry["source"] = "ai:observation"
+        entry["reason"] = reason
+        if isinstance(entry.get("observation"), dict):
+            entry["observation"]["paths"] = list(observed_paths)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle, ensure_ascii=False, indent=2, sort_keys=True)
+    return rel
+
+
 def authorize_export(project, task_id, quote="同意把本轮 diff/需求/测试结果交给审查会话",
                      by="human:tester"):
     """人对外发范围的确认（K6）：复杂任务发起审查前的前置。"""

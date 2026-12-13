@@ -87,10 +87,17 @@
 | 实例生命周期 | `S15`、`D01` | 定义 → create → advance → 任务四阶段 → 末步结案 → `run finish`；`status --run` 是实例只读入口 |
 | 提交失败重试 | `S16` 归档提交失败及安全重试 | 记录段失败停在可续做态；重入走续做提交、无重复提交 |
 | 收工处置 | `S17` 收工处置改动与保留 WIP 恢复 | `stop` 分组 commit/keep → 暂停 → `task-resume` → Check → 归档；keep 只限批准触碰面内 |
+| 规则文件与授权 | `S18` 规则文件与提交授权同口径 | 规则文件在授权内即提交；缺授权被 `WF_WIP_UNRESOLVED` 拒并给出口 |
+| 两段式 Check | `S19` 两段式 Check 与成果复用 | `--prepare/--finalize` 不重跑验证（按 `evidence_ref` 同一份运行证据）；缺 `--prepare` 报 `WF_ACTION_INCOMPLETE` |
+| 实例控制步骤 | `S20` 实例暂停/恢复/异常终止 | `run pause` 连带冻结当前任务；`run resume` 默认解除；`run terminate` 无授权停在 `persisted=false` 并给补授权出口 |
+| 直接验收项 | `S21` 直接验收项与 AI 观察证据 | 含 `verification_ids: []` 的规划批准**不崩**且有预警；Check 接受 `ai:observation` + `observation.paths` |
 
-**未覆盖（本层仍缺）**：`--deploy release` 需要在人发起版本 bump 并重建发行树之后才有意义
-（当前发行树落后于源码）；Trellis 迁移/共存、维护写者（repair/upgrade）、真实压缩后接续
-仍只在机制回归层覆盖。
+`--deploy release` 用人发起版本 bump 后重建的发行根（`docs/workflows/wf-release/install.py --source`）
+安装到临时项目：0.0.68 上 23 个既有场景全绿；新增的严格断言与 S21 在 0.0.68 上**按预期红**
+（直接验收项的批准崩溃、归档后报告被误报为证据丢失），是验收层区分力的证据。
+
+**未覆盖（本层仍缺）**：Trellis 迁移/共存、维护写者（repair/upgrade/uninstall）、真实压缩后接续、
+多宿主并行写同一文件仍只在机制回归层覆盖；本层不测宿主 hook 注入。
 
 ## 4. 未覆盖清单（不得当作已通过）
 

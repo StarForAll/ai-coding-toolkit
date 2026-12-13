@@ -67,5 +67,6 @@ def s03_light_bugfix(env):
 
 见 `docs/workflows/wf/analysis/controlflow-convergence-round1.md` §4–§5：
 objective §四 的 16 个场景全部实现（S01–S16 中除 S08 由 `A01` 承担），另加四案例
-`A01/B01/C01/D01` 与 S17（`stop` 处置 + 保留 WIP 恢复），共 **20 个场景**，约 90s 跑完。
-`--list` 只列已实现的，不用近似步骤冒充。
+`A01/B01/C01/D01`、S17（`stop` 处置 + 保留 WIP 恢复）、S18（规则文件与提交授权）、
+S19（两段式 Check 与复用）、S20（实例暂停/恢复/终止）、S21（直接验收项与 AI 观察证据），
+共 **24 个场景**，约 100s 跑完。`--list` 只列已实现的，不用近似步骤冒充。

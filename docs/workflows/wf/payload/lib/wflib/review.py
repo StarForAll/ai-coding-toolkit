@@ -617,15 +617,42 @@ def latest_decision(task, round_no):
     return max(entries, key=lambda item: str(item.get("decided_at") or ""))
 
 
-def read_imported_report(ctx, entry):
+def imported_report_path(ctx, task, entry, rel=None):
+    """已导入报告在当前对象目录里的真实位置（`report_path` 之后可能被移动）。
+
+    归档会把任务目录整体移到 `.wf/tasks/archive/...`，记录里保存的仍是归档前路径。
+    这里用记录里的 `moved_from`（归档时写入的唯一来源）把前缀换成当前目录，而不是
+    另存一份路径：文件没动时原样返回，读不到时仍交给 `read_imported_report` 归因为
+    `missing`/`unreadable`。消费点：`read_imported_report`（status 的 repair_scope、
+    findings 重解析）——否则已归档对象的报告会被误报成"证据丢失"。
+    """
+    rel = entry.get("report_path") if rel is None else rel
+    if not rel:
+        return join(ctx.root, rel or "")
+    path = join(ctx.root, rel)
+    if os.path.exists(path):
+        return path
+    moved_from = str((task or {}).get("moved_from") or "").rstrip("/")
+    if not moved_from or not rel.startswith(moved_from + "/"):
+        return path
+    from . import tasks as tasks_mod
+
+    current = tasks_mod.task_dir(ctx.root, (task or {}).get("id"))
+    if not current:
+        return path
+    return join(current, rel[len(moved_from) + 1:])
+
+
+def read_imported_report(ctx, entry, task=None):
     """重读一条已导入报告：返回 `(payload, cause, reason)`。
 
     唯一的重读/归因点（`open_findings` / `all_findings` / `proposers_from_history` 共用）：
     `cause` 三分——`None`（可读且摘要一致）/ `missing`（文件不在了）/ `changed`（摘要不符）/
     `unreadable`（权限或解析失败）；`payload` 只在 `cause is None` 时是报告对象。
+    传入 `task` 时按当前对象目录解析路径（归档后目录已移动，见 `imported_report_path`）。
     """
     rel = entry.get("report_path")
-    path = join(ctx.root, rel)
+    path = imported_report_path(ctx, task, entry, rel)
     current_digest, cause, reason = records.file_digest_state(path)
     if cause:
         return None, cause, reason
@@ -738,7 +765,7 @@ def open_findings(ctx, task):
         if not rel:
             continue
         round_no = int(entry.get("round") or 0)
-        payload, cause, reason = read_imported_report(ctx, entry)
+        payload, cause, reason = read_imported_report(ctx, entry, task)
         if cause:
             unavailable.append({"slot": entry.get("slot"), "round": round_no,
                                 "report_digest": entry.get("report_digest"), "path": rel,
@@ -1523,7 +1550,7 @@ def main_review_draft(ctx, task, round_no, path):
                 if int(item.get("round") or 0) == int(round_no)]
     slot_axes = {}
     for entry in imported:
-        payload, cause, _reason = read_imported_report(ctx, entry)
+        payload, cause, _reason = read_imported_report(ctx, entry, task)
         if cause is None:
             slot_axes[str(entry.get("slot"))] = (payload or {}).get("axes") or {}
     report_axes = {slot: {axis: _axis_conclusion(axes.get(axis))
@@ -1696,9 +1723,10 @@ def status_of_round(ctx, task, round_no=None):
         if agent:
             record["agent"] = agent
         if entry:
-            path = join(ctx.root, entry.get("report_path") or "")
+            path = (imported_report_path(ctx, task, entry)
+                    if entry.get("report_path") else None)
             current, cause, reason = (records.file_digest_state(path)
-                                      if entry.get("report_path") else (None, None, None))
+                                      if path else (None, None, None))
             record["imported"] = True
             record["report_path"] = entry.get("report_path")
             if cause == "unreadable":
@@ -1757,7 +1785,7 @@ def status_of_round(ctx, task, round_no=None):
     # 覆盖状态与缺口接受（与 review-decide 同一实现）：状态页要能回答"还差哪几轴/谁接受了缺口"
     axes_reports = {}
     for entry in imported:
-        payload, cause, _reason = read_imported_report(ctx, entry)
+        payload, cause, _reason = read_imported_report(ctx, entry, task)
         if cause is None:
             axes_reports[str(entry.get("slot"))] = (payload or {}).get("axes") or {}
     main_entries = [item for item in ((task.get("reviews") or {}).get("main_reviews") or [])
@@ -2057,7 +2085,7 @@ def proposers_from_history(ctx, task):
     for entry in (task.get("reviews") or {}).get("imported") or []:
         if not isinstance(entry, dict) or not entry.get("report_path"):
             continue
-        payload, cause, _reason = read_imported_report(ctx, entry)
+        payload, cause, _reason = read_imported_report(ctx, entry, task)
         if cause:
             continue
         proposer = normalize_agent(entry.get("agent") or entry.get("slot"))
@@ -3945,6 +3973,9 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                 facts["diff_unavailable"] = "旧 check 记录没有 anchor.parts；不按当前内容反推"
             else:
                 facts["drift_diffs"] = drift
+            facts["exits"] = [
+                "内容已变（锚点失配）：本轮报告作废，用 `review-launch` 发起新一轮后重写报告",
+                "不要改绑旧报告到新 Check；采纳 reviewer 建议也放在 pass 判定之后"]
             raise ReviewError("WF_REVIEW_INVALID", facts)
         # 目录与文件名统一为 `review/round-N/review-<agent>.md`（与暂存目录同名同构）。
         # R12（2026-12-12）：`review/review-round-N/<agent>.md` 的旧路径回退已删除——wf 从未
@@ -4187,7 +4218,7 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
             problems.append({"slot": entry.get("slot"), "reason": "imported entry lacks report_path"})
             blockers.append("report_invalid")
             continue
-        report_abs = join(ctx.root, rel)
+        report_abs = imported_report_path(ctx, task, entry, rel)
         # 导入端防住"同路径换内容"，判定端必须同样重核摘要：否则报告文件可被事后改写
         current_digest, cause, reason = records.file_digest_state(report_abs)
         if cause == "unreadable":
@@ -4303,7 +4334,7 @@ def consume_recovered(ctx, task):
     for entry in (task.get("reviews") or {}).get("imported") or []:
         if not isinstance(entry, dict) or not entry.get("report_path"):
             continue
-        digest, cause, _reason = records.file_digest_state(join(ctx.root, entry.get("report_path")))
+        digest, cause, _reason = records.file_digest_state(imported_report_path(ctx, task, entry))
         # 读不到 ⇒ 未观察到恢复（不放行失效）；与"文件被改"同处理，不把 IO 故障当成恢复
         verified[(int(entry.get("round") or 0), entry.get("slot"))] = (
             cause is None and digest == entry.get("report_digest"))
@@ -5024,7 +5055,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                       and int(entry.get("round") or 0) == int(round_no)]
                     axis_reports = {}
                     for entry in imported_round:
-                        payload, cause, _reason = read_imported_report(ctx, entry)
+                        payload, cause, _reason = read_imported_report(ctx, entry, task)
                         if cause is None:
                             axis_reports[str(entry.get("slot"))] = (payload or {}).get("axes") or {}
                     current_findings = [item for item in all_findings(ctx, task)
@@ -5585,7 +5616,7 @@ def all_findings(ctx, task):
         rel = entry.get("report_path")
         if not rel:
             continue
-        payload, cause, _reason = read_imported_report(ctx, entry)
+        payload, cause, _reason = read_imported_report(ctx, entry, task)
         if cause:
             continue
         round_no = int(entry.get("round") or 0)

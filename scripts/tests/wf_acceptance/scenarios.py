@@ -150,9 +150,9 @@ def _run_bootstrap_chain(project, kind, prd_text):
 
     _materialize_bootstrap(project)
     applied = H.baseline_apply(project, task_id, BASELINE_FILES)
-    # 已知文案漂移：这里回显的是「重新 Check」而不是命令名 `task-check`（见 analysis 台账 F1）。
-    H.check(any(token in (applied.next or "") for token in ("task-check", "重新 Check")),
-            f"baseline-apply 之后未指向重检，实际 next={applied.next!r}")
+    # 两个分支（有旧 Check / 首次实施）都必须点名可执行入口，不接受「重新 Check」这类别名。
+    H.check("task-check" in (applied.next or ""),
+            f"baseline-apply 之后未指向可执行的重检入口，实际 next={applied.next!r}")
 
     # `gate` 是可选的时点核对：缺口为空时它的下一步也必须是**入口名**（不能是"继续当前步骤"）。
     gate = project.wf("gate", "--due", "before_check", "--task", task_id)
@@ -582,8 +582,8 @@ def s09_cross_session_resume(env):
     listing = project.wf("status")
     active = [item.get("id") for item in listing.fact("active_tasks") or []]
     H.check(task_id in active, f"新会话的 status 没列出在途对象：{active}")
-    H.check("task-" in (listing.next or "") or "对象" in (listing.next or ""),
-            f"没有对象时的下一步不可执行：{listing.next!r}")
+    H.check("task-new" in (listing.next or "") and "--task" in (listing.next or ""),
+            f"没有对象时的下一步不可执行（须点名新建/显式指向入口）：{listing.next!r}")
 
     resumed = project.wf("status", "--task", task_id)
     H.expect_equal((resumed.facts.get("task") or {}).get("status"), "in_progress",
@@ -711,10 +711,20 @@ def s05_complex_feature_and_review(env):
     task_id, _directory = _complex_task(project)
     H.authorize_export(project, task_id)
     decided = H.review_round(project, task_id, findings=SUGGESTION)
-    H.check("pass" in (decided.next or "") or "wf-finish" in (decided.next or ""),
-            f"审查 pass 之后应指向收工，实际 next={decided.next!r}")
+    H.check("wf-finish" in (decided.next or "") and "archive" in (decided.next or ""),
+            f"审查 pass 之后应指向收工（skill 与等价命令都要点名），实际 next={decided.next!r}")
     archived = H.archive(project, task_id)
     H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
+    # 归档把任务目录整体移到 archive/：记录里仍是归档前路径，status 不能因此报"证据丢失"
+    # （2026-12-13 冷启动实测：报告文件随归档移动后被报成 cause=missing）。
+    after = project.wf("status", "--task", task_id)
+    scope_after = after.facts.get("repair_scope") or {}
+    H.expect_equal(scope_after.get("evidence_unavailable"), [],
+                   "归档后不应把已随目录移动的报告报成证据丢失")
+    H.check((scope_after.get("conclusion") or {}).get("binding") is True,
+            "归档对象仍应保留判定绑定事实")
+    H.expect_equal([item.get("blocked") for item in (scope_after.get("launches") or [])], [[]],
+                   "归档后本轮报告不应被报成无效/锚点失效")
     return "复杂任务审查闭环完成"
 
 
@@ -748,6 +758,8 @@ def a01_post_pass_adoption(env):
             f"采纳被跳过：{checked.fact('post_pass_adoption_skipped')!r}")
     H.check("wf-finish" in (checked.next or ""),
             f"采纳后 Check 应直接指向收工，实际 next={checked.next!r}")
+    H.expect_equal((checked.fact("post_pass_adoption") or {}).get("finding_ids"), ["f1"],
+                   "采纳记录应在 Check 回显里可见")
 
     status = project.wf("status", "--task", task_id)
     scope = status.facts.get("repair_scope") or {}
@@ -755,6 +767,12 @@ def a01_post_pass_adoption(env):
             "采纳后审查结论仍应绑定当前 Check")
     H.check("wf-finish" in (status.next or ""),
             f"采纳后应可直接收工，实际 next={status.next!r}")
+
+    # 采纳的建议已经处置：归档草稿不能再把它们列为"主会话未核实的非阻塞建议"。
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out",
+                       f".wf/.runtime/drafts/{task_id}/adopt-finish.json")
+    H.expect_equal(draft.fact("deferred_suggestions"), [],
+                   "采纳后归档草稿不应再列未核实建议")
 
     archived = H.archive(project, task_id)
     H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
@@ -948,8 +966,8 @@ def s07_blocking_fix_and_rereview(env):
     decided = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
                          "--main-review", main_rel, expect="WF_REVIEW_FAILED",
                          allow=("WF_REVIEW_FAILED", "needs_decision", "blocked"))
-    H.check("blocking" in (decided.next or "") or "处置" in (decided.next or ""),
-            f"fail 之后的下一步应指向 blocking 收敛，实际 {decided.next!r}")
+    H.check("task-check" in (decided.next or "") and "review-launch" in (decided.next or ""),
+            f"fail 之后的下一步应点名「重检→新一轮」两个入口，实际 {decided.next!r}")
 
     status = project.wf("status", "--task", task_id)
     blocking = (status.facts.get("repair_scope") or {}).get("open_blocking") or []
@@ -1176,8 +1194,8 @@ def s16_archive_commit_failure_retry(env):
             f"{json.dumps(reachable.facts.get('task'), ensure_ascii=False)[:300]}")
 
     mid = project.wf("status", "--task", task_id)
-    H.check("归档" in (mid.next or "") or "archive" in (mid.next or ""),
-            f"停在待提交态时下一步应指向归档续做，实际 {mid.next!r}")
+    H.check("archive" in (mid.next or ""),
+            f"停在待提交态时下一步应点名归档入口续做，实际 {mid.next!r}")
 
     os.remove(hook)
     retried = project.wf("archive", "--task", task_id, "--from-draft", decision,
@@ -1650,7 +1668,7 @@ def s15_instance_full_lifecycle(env):
     satisfied = project.wf("run", "advance", "--run", run_id)
     H.check(bool(satisfied.next), "步骤满足后没有给出下一步")
     closing = project.wf("status", "--run", run_id)
-    H.check("run finish" in (closing.next or "") or "finish" in (closing.next or ""),
+    H.check("run finish" in (closing.next or ""),
             f"末步完成后应指向 run finish，实际 {closing.next!r}；"
             f"advance={json.dumps(satisfied.facts, ensure_ascii=False)[:800]}；"
             f"run={json.dumps(closing.facts.get('run'), ensure_ascii=False)[:400]}")
@@ -1698,7 +1716,7 @@ def s20_instance_pause_resume_terminate(env):
             f"实例暂停在 status --run 的下一步应为 run resume，实际 {run_view.next!r}")
 
     resumed = project.wf("run", "resume", "--run", run_id)
-    H.check("advance" in (resumed.next or ""),
+    H.check("run advance" in (resumed.next or ""),
             f"实例恢复后的下一步应指向推进，实际 {resumed.next!r}")
     task_view = project.wf("status", "--task", task_id)
     H.check((task_view.facts.get("task") or {}).get("paused") is not True,
@@ -1727,8 +1745,8 @@ def s20_instance_pause_resume_terminate(env):
     H.expect_equal(terminated.fact("terminal"), "abnormal", "终止后的实例终态")
     H.check(terminated.fact("persisted") is False,
             "无记录组授权时应如实停在未持久化")
-    H.check("授权" in (terminated.next or ""),
-            f"停在待提交态时下一步应指向补授权，实际 {terminated.next!r}")
+    H.check("run terminate" in (terminated.next or ""),
+            f"记录组未提交时应点名可重入的终止入口，实际 {terminated.next!r}")
 
     # 记录组提交授权：路径取公开回读（`run locate` 的 definition/snapshot 与记录本身）。
     located = project.wf("run", "locate", "--run", run_id)
@@ -1749,12 +1767,73 @@ def s20_instance_pause_resume_terminate(env):
     H.check(bool(resumed.next), "补授权后没有给出下一步")
     ended = project.wf("status", "--run", run_id)
     H.expect_equal((ended.facts.get("run") or {}).get("terminal"), "abnormal", "实例终态")
-    H.check("run locate" in (ended.next or "") or "结束" in (ended.next or ""),
+    H.check("run locate" in (ended.next or ""),
             f"实例异常终止后的下一步应可执行，实际 {ended.next!r}")
     abandoned = project.wf("status", "--task", task_id)
     H.expect_equal((abandoned.facts.get("task") or {}).get("status"), "archived",
                    "被处置的任务应落终态")
     return "实例暂停/恢复/终止三条出口都可执行"
+
+
+# --------------------------------------------------------------- 直接验收项与 AI 观察证据
+
+DIRECT_BLOCK = H.plan_block(
+    ["src/calc.py"],
+    [{"id": "a1", "statement": "add 的正负用例在 v1 下全绿",
+      "verification_ids": ["v1"]},
+     {"id": "a2", "statement": "实现里没有第二套算术（金额/加减只走同一入口）",
+      "verification_ids": [], "observation_allowed": True}],
+    [{"id": "v1",
+      "invocation": {"kind": "argv",
+                     "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]},
+      "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}],
+)
+
+DIRECT_PRD = H.prd(
+    "直接验收项与 AI 观察证据",
+    "在已有 add 项目上走一条含**直接验收项**的普通任务：批准要给出预警，Check 要能提交"
+    "AI 观察证据（`ai:observation` + observation.paths），不需要人再复看。",
+    "- `src/calc.py`",
+    "只改 `src/calc.py` 的实现说明与测试可用性；不改契约。",
+    "不改 README、不改基线、不引入依赖。",
+    DIRECT_BLOCK,
+)
+
+
+def s21_direct_acceptance_observation(env):
+    """直接验收项：批准不崩且有预警；Check 可提交 AI 观察证据并走到收工。
+
+    回归来源：2026-12-13 冻结候选冷启动实测——含直接验收项（`verification_ids: []`）的
+    PRD 在 `task-approve` 写库**之后**抛 `'str' object has no attribute 'get'`（exit 70，
+    无 code/next/facts），调用方只能靠 `status` 反推成败、重试还会重复写批准动作。
+    """
+    project = _bootstrap_ready_project(env, "p21")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "直接验收项与 AI 观察证据")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, DIRECT_PRD)
+
+    approved = H.approve(project, task_id, quote="批准这条含直接验收项的规划")
+    H.check(approved.code == "WF_OK", f"批准未成功返回：{approved.code}")
+    H.check(any("a2" in str(item) for item in approved.warnings),
+            f"批准 facts 应预警直接验收项 a2，实际 warnings={approved.warnings!r}")
+    H.check("task-start" in (approved.next or ""),
+            f"批准后的下一步应为 task-start，实际 {approved.next!r}")
+
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_OK + "\n# 只有一种加法入口\n")
+    decision = H.observation_decision(project, task_id, ["src/calc.py"])
+    checked = project.wf("task-check", "--task", task_id, "--decision", decision,
+                         "--self-review", "单文件实现说明，测试全绿")
+    H.expect_equal(checked.position.get("phase"), "finish", "直接验收项 Check 后的 phase")
+    _direct = [item for item in (checked.fact("acceptance_results") or [])
+               if item.get("acceptance_id") == "a2"]
+    H.expect_equal([item.get("conclusion") for item in _direct], ["passed"],
+                   "直接验收项 a2 的结论")
+
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
+    return "直接验收项批准有预警、AI 观察证据可过 Check 并归档"
 
 
 # --------------------------------------------------------------- 注册表
@@ -1784,4 +1863,5 @@ REGISTRY = [
     H.Scenario("S19", "两段式 Check 与成果复用", s19_two_phase_check_and_reuse),
     H.Scenario("S20", "实例暂停/恢复/异常终止", s20_instance_pause_resume_terminate),
     H.Scenario("S15", "用户定义工作流实例", s15_instance_full_lifecycle),
+    H.Scenario("S21", "直接验收项与 AI 观察证据", s21_direct_acceptance_observation),
 ]

@@ -3491,8 +3491,8 @@ def finish(ctx, args):
         record_paths += artifacts
         return codes.result("WF_OK", facts={
             "run": run_id, "records": record_paths, "artifacts": artifacts,
-            # 六字段齐全，照抄即可被 `_load_decision` 接受；人只补 source/reason。
-            "commit_entry": {"source": "human:<来源>", "at": records.now_str(),
+            # 六字段齐全，人只补 source/reason；两处都是 TODO 占位，照抄会被入口逐项拒。
+            "commit_entry": {"source": "TODO human:<来源>（人复核草稿后填）", "at": records.now_str(),
                              "subject": record_paths,
                              "object_digest": "sha256:" + records.sha256_hex(
                                  json.dumps(record_paths, ensure_ascii=False).encode("utf-8")),
@@ -4148,7 +4148,8 @@ def terminate(ctx, args):
         next_=("实例已异常终止并持久化：保留任务按 independent_resume 独立接续；"
                "**只报告退出完成与保留风险，不报告业务验收通过**"
                if persisted
-               else "实例已异常终止，但**记录组尚未提交**：给出覆盖该路径的 commit 授权后重入续做"),
+               else "实例已异常终止，但**记录组尚未提交**：按 `facts.records` 给出覆盖这些路径的 commit 授权后，"
+                    "重入 `run terminate --run <id> --decision <授权文件>` 续做提交"),
         facts={"run": run_id, "terminal": "abnormal", "ended_at": run["ended_at"],
                "closing": run["closing"], "applied": applied,
                "step_results": run["step_results"], "persisted": persisted,
