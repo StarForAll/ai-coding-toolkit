@@ -44,6 +44,8 @@
 - enforcement: `wflib/review.py::decide`
 - 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据（判断口径只在 `wf-repair-loop` 0 节，本处不复述），覆盖由两源合并。
   已导入的报告不足发起时预期的份数时按已有报告判定（未到份数进 `facts.advisory`），要不要等齐由你判断。
+  最小复核里 `axes[].sources` 只认 `main` 与本轮已导入报告的**槽位名**（走别的值即 `WF_REVIEW_INVALID`，
+  `facts.problems` 给 allowed）；轴留空表示未覆盖，判定会转缺口通道而不是替你补 pass。
 - 出口：**人数不足、署名与实施 CLI 重叠、同一 CLI 产两份报告只进 `facts.advisory`，照常判定**（2026-12-08：审查独立性由人把握，机制只核报告有效性）；主会话复核缺失/不合规、报告自述与报告标识冲突 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`/`WF_SEMANTIC_DECISION`）；**关闭证据不可解析或只有报告/计划/判断陈述 → `WF_REVIEW_INVALID`，同样不产生结论**；一个 reviewer 都起不来 → `WF_REVIEW_UNAVAILABLE`；
   主会话复核与报告都未覆盖的轴 → `WF_SEMANTIC_DECISION`，facts 给 `uncovered_axes`、`covered_by` 与两条出口
 （主会话补轴 / 人签 `--gap-acceptance`）；**留空的轴不会自动变成 pass**。材料身份已退役：

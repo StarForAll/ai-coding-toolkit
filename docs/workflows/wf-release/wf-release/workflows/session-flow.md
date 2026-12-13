@@ -26,6 +26,8 @@
    写命令以显式 `--task` 选择对象；这些文件不读、不巡检、不修复，也不影响判定。
 
 1. **对象由命令行给出**：写命令必须带显式 `--task <id>`（实例用 `--run <id>`）；`task-new` 返回新 id。
+   只读面同一口径：`status --task <id>` 看任务，`status --run <id>` 看实例（游标、当前任务事实与下一步）——
+   绑定退役后没有"默认实例"，不传就看不到实例。
    不设默认对象；旧 `.wf/session-bindings/` 只是运行态残留，不读、不巡检、不修复。
    **不需要先启用**：`status` 已给 Trellis 迁移/集成状态与平台事实，不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。**请求信封的身份语义已退役**：
    `--envelope <file>` 与 stdin 只承载 `inputs`（决定内联等），不携带 provider/identity；
@@ -50,6 +52,8 @@
   ① `.wf/project-config.json` 的 `python_executable` 键（未设置再读 `~/.wf/config.json` 同名键，可直接读文件取值，不必先执行）；
   ② 系统 `python3`。
   不新增第三档回退（含"你自身运行时的 Python"——它不是登记的解析档位）；已设置项失效时**停下人确认，不降级续试**。
+  `project-config.skeleton.json` **没有** `python_executable` 键：接入/初始化任务不写它即按 ② 走系统 `python3`，
+  这是合法默认（不是"配置不完整"）；只在人当场要指定解释器时才提案写该键。
   宿主/工具自带的"优先 `.venv`、再解释器链"这类通用规则**不覆盖本节**：项目显式定义（配置键或系统 `python3`）优先，
   取到的解释器整会话复用；如与宿主规则冲突，按本节执行并在报告里写明实际使用的解释器。
   **作用域**：本节只约束项目命令（`wf`/`wf.py` 及其转发的子命令）；AI 自己直接跑的验证/构建命令仍按宿主与
@@ -65,4 +69,7 @@
 - **写**（`--out` 等）：以 `.wf/` 开头的相对路径按**项目根**解析；**裸文件名**按**任务目录**；带目录的相对路径按 **cwd**；绝对路径原样。
 - **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--gap-acceptance`/`--main-review`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`task-abandon` 的 `--disposition`（`stop` 没有这个旗标，它的去向写在决定文件里）、`run terminate --plan`），跨目录时给绝对路径：以 `.wf/` 开头的相对路径按项目根解析；**任务上下文的裸文件名**（如 `notes.json`）先按任务目录、再按 cwd；带目录的相对路径按 **cwd**。实例/定义命令没有任务目录，裸文件名按 cwd。`--review-notes` 与任务上下文读入同规则；`--out` 的裸文件名按任务目录，带目录的相对路径按 cwd。
 - 因此「写进任务目录的草稿」用同一个裸文件名或绝对路径读回；跨目录操作时把同一个**绝对路径**交给写和读两端。快速核对：`--out` 的回显 `facts.path` 就是权威落点。
+- **同路径二次落草稿默认拒绝**：`--draft --out`/`--review-notes-draft --out`/`--changes-draft --out` 的目标已存在时返回
+  `WF_USAGE_INVALID`（"draft target exists"），出口是加 `--force`（会丢掉已填结论）或换一个文件——重检/重批时
+  重新生成骨架属常态，`next`/`exit` 会点名该旗标。
 - **错目录直接拒绝**：读入或写出目标落在 `.wf/tasks/` 下、却不是当前 `--task` 的任务目录时，入口给 `WF_PATH_INVALID`（facts 带 `current_task_dir` 与出口），不再把它当成"其他任务的路径"。拿不准就用 `--out` 回显的 `facts.path`，不要自己拼任务目录名（目录带 slug 后缀）。

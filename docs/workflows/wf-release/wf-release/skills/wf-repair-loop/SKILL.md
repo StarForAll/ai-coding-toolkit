@@ -70,7 +70,9 @@ disable-model-invocation: false
 **命令与对象**：`status --short`——先取短视图（三条件 + exits + 确定阻断），需要细节时取全量 facts；
 旗标与示例见 `wf help status`。
 
-`--short` 里的 `repair_scope` 是**原样过滤**：
+`status` 与 `status --short` 的 `repair_scope` 是**同一个投影**（三条件 + `exits` + 确定阻断），
+完整视图只是多出明细（`conclusion` / `launches` / `undecided` / `review_required`）——详细程度
+不同，结论与下一步必须一致；下面的字段表对两个视图都成立：
 
 | 字段 | 含义 |
 |---|---|

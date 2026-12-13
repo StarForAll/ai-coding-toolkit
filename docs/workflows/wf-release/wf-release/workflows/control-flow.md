@@ -74,6 +74,7 @@
 - enforcement: `wflib/tasks.py::stop_work`
 - 动作：人给收工选择（commit/keep/reverse/transfer）后记录真实 WIP 并暂停；一次可同时给提交子集与保留子集——每个 `choice=commit` 条目的 `subject` 是该条提交子集与提交授权，`choice=keep` 条目的 `subject` 是保留子集（`handoff.wip.paths` 记 keep 组）；顺序无关。单独 `reverse`/`transfer` 是整任务去向（记移交路径 + `resolved.evidence.transferred_to`）。两组不得重叠或遗漏。形状以 `wf help stop` 为准。
 - 出口：去向未落实/分组重叠或遗漏 → `WF_WORKSPACE_UNRESOLVED`；无提交授权 → `WF_COMMIT_NOT_AUTHORIZED`；旧 WIP 未显式覆盖 → `WF_SEMANTIC_DECISION`。
+  成功出口是 `task-resume`（收工把任务置为暂停，恢复同一个对象）。`keep` 只适用于**批准触碰面内且归属明确**的路径：面外草稿不能靠 `keep` 留档，要么补进触碰面重新批准，要么按提交/另行处置。
 
 ### control.task.archive [record · repeatable]
 
