@@ -1401,8 +1401,9 @@ def _irreversible_projection(root, task, draft_grant_paths=None):
 
     K6 第 2/5 类（删除 / 仓库级规则文件）的第二份确认已于 2026-12-13 人裁退役：提交授权
     （commit 条目的 `subject` 就是人看到的路径集合）覆盖每个路径即可，未被覆盖的路径由归档
-    守卫报 `WF_WIP_UNRESOLVED`。因此这里不再产出 `missing_authorizations`/`repo_rule_files`/
-    `deleted_paths`——它们会承诺一个不会发生的门禁（2026-12-13 收敛，码表已给 retire-mark）。
+    守卫报 `WF_WIP_UNRESOLVED`。规则文件的 `repo_rules` 确认也于同日**彻底退役**（动作/记录/清单/
+    预览投影全部删除）。因此这里不再产出 `missing_authorizations`/`deleted_paths` 等承诺门禁的
+    投影（`repo_rule_files` 已成历史，码表已给 retire-mark）。
 
     保留下来的只有"本轮审查独立性"这条**人判提示**：人数/同名靠人自觉（2026-12-08 人裁），
     但收工预览上必须看得见。投影失败不阻断预览。
@@ -2429,7 +2430,7 @@ COMMAND_HELP = {
                         "--compensation": "补偿措施", "--by": "human:<来源>（必填）",
                         "--quote": "人的原话（必填）", "--at": "时间（缺省取记录时间）"},
                "example": "wf.py verify resolve --task \"2026-xxxx\" --id \"a5\" --kind \"narrow\" --evidence \"...\" --by \"human:terminal\" --quote \"确认\" --json"},
-    "authorize": {"purpose": "K6 不可逆动作的确认入口：record 落盘（脱敏入库）/ show 查看已确认（四类：delete/export/expand/repo_rules；提交授权唯一通道是 finish 决定的 commit_grants）",
+    "authorize": {"purpose": "K6 不可逆动作的确认入口：record 落盘（脱敏入库）/ show 查看已确认（三类：delete/export/expand；提交授权唯一通道是 finish 决定的 commit_grants；规则文件的 repo_rules 确认已于 2026-12-13 彻底退役）",
                   "args": {"record|show": "子命令", "--task": "任务 id（必填；不再从绑定补默认）",
                            "--file": "决定文件（record 必填，每条含 choice∈四类 + quote + by: human:<来源>；at/source 也必填）",
                            "--draft": "record：只读生成四类确认骨架（TODO 占位；加 --out 直接落盘）",
@@ -2437,10 +2438,9 @@ COMMAND_HELP = {
                                     "写文件只核路径边界与 --force（不核绑定））",
                            "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
                   "inputs": {"--file": {
-                      "choice": "delete|export|expand|repo_rules",
+                      "choice": "delete|export|expand",
                       "task": "任务 id",
-                      "paths": ["delete/expand/repo_rules 的覆盖路径；export 的 paths 仅审计留痕，不构成逐文件过滤——实际外发范围是 materials 类。"
-                                "repo_rules 是任务级路径授权：同一任务内再次编辑同一规则文件不需重签，新增路径仍需新记录；"
+                      "paths": ["delete/expand 的覆盖路径；export 的 paths 仅审计留痕，不构成逐文件过滤——实际外发范围是 materials 类；"
                                 "delete 仍按确认时内容摘要绑定"],
                       "quote": "人给出的原话（谁在什么范围确认了什么）",
                       "by": "human:<来源>（必填，不由 source 合成）",
@@ -2838,9 +2838,10 @@ def cmd_verify(ctx, args):
 def cmd_authorize(ctx, args):
     """`authorize record --task <id> --file <决定.json>` / `authorize show --task <id>`。
 
-    K6 五类不可逆动作的**人执行确认入口**：决定文件是人写的，入口把每一类落成
+    K6 不可逆动作的**人执行确认入口**：决定文件是人写的，入口把每一类落成
     `authorization-<action>.json`（脱敏后进任务目录=committed，敏感原文留 runtime）。
-    守卫（delete/expand/repo_rules/export）只认这些文件，不认"模型说的已获授权"；
+    守卫（delete/expand/export）只认这些文件，不认"模型说的已获授权"；规则文件的
+    `repo_rules` 确认已彻底退役（2026-12-13）；
     K6 第①类（提交/推送）不经本入口——提交授权唯一通道是 finish 决定的
     `commit_grants`（choice=commit 的授权条目在 finish/stop 归档守卫消费）。
     """

@@ -64,7 +64,6 @@ def skeleton(ctx, task):
     return {
         "changed_paths": sorted(owned),
         "excluded_paths": sorted(excluded),
-        "repo_rule_files": _repo_rule_files(ctx, task),
         "vendor_dirty": list(classified.get("vendor_dirty") or []),
         "findings": findings,
         "closures": closures,
@@ -137,17 +136,6 @@ def _drift_diffs(ctx, task):
         return []
     diffs = review_mod.anchor_drift(saved, current)
     return diffs or []
-
-
-def _repo_rule_files(ctx, task):
-    """命中的仓库级规则文件（集合只来自 protocol，不在代码里另写一份）。"""
-    from . import authorize as authorize_mod
-    from . import check as check_mod
-
-    try:
-        return authorize_mod.repo_rule_paths(ctx, check_mod.object_paths(ctx, task))
-    except Exception:
-        return []
 
 
 def _anchor_part_names(ctx, task):
@@ -466,11 +454,6 @@ def render_preview(task, facts=None, root=None):
         in_scope = facts.get("new_in_scope") or 0
         lines.append("[扩面]    0 个面外新文件"
                      + (f"（面内新增 {in_scope} 个，见 [规模]）" if in_scope else ""))
-    # [规则文件]：仓库级规则文件一旦改动会影响后续所有任务，必须单列（集合来自 protocol）
-    rule_files = [item for item in (facts.get("repo_rule_files") or []) if item]
-    if rule_files:
-        lines.append(f"[规则文件] {len(rule_files)} 项：{'、'.join(rule_files[:6])}"
-                     "——改变后续所有任务的环境；缺哪些确认以 `archive --draft` 的 irreversible 投影为准")
     # P1-1（九轮）：删除有事实但此前无渲染行——人看不到"本次提交含删除、缺确认会拦"
     deleted = [item for item in (facts.get("deleted_paths") or []) if item]
     if deleted:

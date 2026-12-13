@@ -1,9 +1,13 @@
-"""authorize.py — K6 五类不可逆动作的确认与"授权原件脱敏入库"（v42 K6 / S7）。
+"""authorize.py — K6 不可逆动作的确认与"授权原件脱敏入库"（v42 K6 / S7）。
 
-五类动作（一次确认绑定变化摘要）：① 提交/推送——确认通道是 finish 决定的
+四类动作（一次确认绑定变化摘要）：① 提交/推送——确认通道是 finish 决定的
 `commit_grants`（tasks.py 唯一口径），不经本模块；② 删除数据；③ 外发内容；
-④ 越出批准面的修改（先确认后改）；⑤ 仓库级规则文件（集合由 `protocol/repo_rules.json` 声明；该类是环境级规则变更确认——确认的是对后续任务行为环境的影响，不等于动作本身不可逆）。
-本模块只承载②③④⑤的确认文件（`authorization-<action>.json`）。
+④ 越出批准面的修改（先确认后改）。
+本模块只承载②③④的确认文件（`authorization-<action>.json`）。
+
+仓库级规则文件（原 K6 第 5 类）的确认已**彻底退役**（2026-12-13 人裁）：不再有
+`authorize record choice=repo_rules`，也不再有对应的范围/预览投影；规则文件随本次提交授权
+覆盖该路径即可。旧的 `authorization-repo_rules.json` 只是历史运行态，不读、不迁移。
 
 两条性质：
 - **授权是可审计凭证**：脱敏后的确认原件进 **committed**（任务目录），敏感原文留 runtime；
@@ -25,7 +29,6 @@ ACTIONS = {
     "delete": "删除数据",
     "export": "外发内容",
     "expand": "越出批准面的修改（先确认后改）",
-    "repo_rules": "环境级规则变更（仓库级规则文件）",
 }
 
 # 授权文件里"声明路径"的取值键集（唯一权威，2026-12-01 F-#1 修正）：`covers`（消费端）
@@ -86,33 +89,6 @@ def mask_quote(value):
 
 # 外发授权绑定的材料类集合（机制稿 §9.1：diff / 需求 / 测试结果三类）
 EXPORT_MATERIALS = ("diff", "requirement", "test_results")
-
-
-def is_repo_rule(ctx, path):
-    """是否命中仓库级规则文件集合（集合只来自 protocol，不在代码里另写一份）。"""
-    for pattern in protocol_mod.repo_rules()["patterns"]:
-        if str(path) == pattern or paths_mod.match_path(pattern, str(path)):
-            return True
-    return False
-
-
-def repo_rule_paths(ctx, paths, granted=()):
-    """命中仓库级规则文件的路径；**已被本次提交授权覆盖的路径不再单列**。
-
-    K6 第 5 类的对象是"环境级规则变更"本身：人已按精确路径授权提交这份清单
-    （归档/`stop` 决定文件里 commit 条目的 subject），即已确认该变更，
-    不再要求第二份 `authorize record`。`granted` 由调用方传**本次**授权路径，不读盘上旧
-    授权；预览与各执行入口因此同一口径（不再"预览过滤、执行拦截"）。
-    """
-    hits = sorted(path for path in paths or [] if is_repo_rule(ctx, path))
-    if not hits or not granted:
-        return hits
-    from . import paths as paths_mod
-
-    return [path for path in hits
-            if not any(path == pattern
-                       or paths_mod.match_declared(ctx.root, pattern, path)
-                       for pattern in granted)]
 
 
 def _kept_value(key, value):
@@ -252,9 +228,8 @@ def record_authorization(task_dir, action, decision, *, raw_copy_dir=None, root=
         redacted["materials"] = sorted(str(item) for item in decision.get("materials") or [])
         redacted["scope_digest"] = export_scope(decision.get("task"), decision.get("materials") or [])
     if action == "delete" and root is not None:
-        # 内容绑定只保留给 **delete**（2026-12-11 R6 / 人裁 D7）：`repo_rules` 改为任务级
-        # 路径授权——同一任务内再次编辑同一规则文件不因内容变化失效，也不再按"确认后新增的
-        # 匹配文件"逐次重签（旧记录里的这两个字段只读忽略）。
+        # 内容绑定只保留给 **delete**（2026-12-11 R6 / 人裁 D7）；规则文件确认已彻底退役
+        # （2026-12-13），不再有 repo_rules 的内容/路径绑定。
         _bound_patterns = sorted({str(item)
                                   for key in ("paths", "path")
                                   for item in (_as_list_value(decision.get(key)))})
@@ -406,9 +381,9 @@ def _pattern_hits(pattern, root):
 def _concrete_hits(pattern, root):
     """把确认里的路径模式展开成实际存在的具体文件（相对项目根的绝对路径）。
 
-    通用 glob（2026-11-21 七轮审查 b-3）：`requirements-*.txt`、`docs/**` 等与
-    repo_rules.json 同语法的模式都要能展开——只认精确路径或 /** 结尾会让按清单
-    原样授权的模式永远拿不到内容摘要，形成"record 成功、归档永远未覆盖"的死循环。
+    通用 glob（2026-11-21 七轮审查 b-3）：`requirements-*.txt`、`docs/**` 等模式都要能展开——
+    只认精确路径或 /** 结尾会让按清单原样授权的模式永远拿不到内容摘要，形成
+    "record 成功、归档永远未覆盖"的死循环。
     """
     if root is None:
         return []
@@ -446,14 +421,9 @@ def covers(task_dir, action, paths, *, root=None):
     def _pattern_usable(pattern):
         if _pattern_hits(pattern, root):
             return True
-        if action == "repo_rules" and any(
-                paths_mod.match_declared(root, pattern, path) for path in (paths or [])):
-            # repo_rules 的任务级路径授权（R6）：人确认的是**这条路径**；它当前不在工作树
-            # （本任务正要删除它）不等于"确认了一片不存在的区域"，按声明路径覆盖。
-            return True
-        if action in ("delete", "repo_rules") and "content_digests" in payload:
-            # 十六轮 a-2：规则文件"确认后按计划删除"——模式匹配不到是删除本身的效果，
-            # 与删除类同型不算"确认不可用"；旧模式留在累计记录不再产生新前置。
+        if action == "delete" and "content_digests" in payload:
+            # 十六轮 a-2：删除"确认后按计划删除"——模式匹配不到是删除本身的效果，
+            # 旧模式留在累计记录不再产生新前置。
             recorded_keys = payload.get("content_digests") or {}
             return any(key == pattern or key.startswith(pattern + "/")
                        or paths_mod.match_declared(root, pattern, key)
@@ -466,13 +436,9 @@ def covers(task_dir, action, paths, *, root=None):
                  if not any(path == pattern
                             or paths_mod.match_declared(root, pattern, path)
                             for pattern in usable)]
-    # 内容绑定（2026-11-21 六轮）：repo_rules/delete 的确认按确认时内容摘要核对——
-    # 同一路径在确认之后又改动（或确认时留档缺失）即未覆盖，需按当前内容重新确认。
-    # 内容绑定只对**带留档**的确认生效：旧确认（无 content_digests 键）保持原路径级语义，
-    # 不追溯失效——新确认一律经 authorize record 落档后即受内容绑定。
-    # 内容绑定只对 **delete** 生效（R6）：`repo_rules` 只按任务+路径集合覆盖，同一任务内
-    # 再次编辑同一路径不失效；旧 `repo_rules` 记录里的 `content_digests`/
-    # `content_bound_patterns` 只读忽略，不追溯失效。
+    # 内容绑定（2026-11-21 六轮）：delete 的确认按确认时内容摘要核对——同一路径在确认之后
+    # 又改动（或确认时留档缺失）即未覆盖，需按当前内容重新确认。内容绑定只对**带留档**的
+    # 确认生效：旧确认（无 `content_digests` 键）保持原路径级语义，不追溯失效。
     if action == "delete" and not uncovered and "content_digests" in payload:
         recorded = payload.get("content_digests") or {}
         from . import records as _records_mod
@@ -498,7 +464,7 @@ def covers(task_dir, action, paths, *, root=None):
                     uncovered.append(path)
                 continue
             if (current is None and cause == "missing"
-                    and action in ("delete", "repo_rules") and recorded[path] is not None):
+                    and action == "delete" and recorded[path] is not None):
                 # 删除类确认（八轮审查 P0-1）：record 在删除**之前**落档（绑定被删时的内容），
                 # "确认时存在、当前已删除"正是被确认的效果——视为覆盖。
                 # a-4 后仅 cause == "missing" 走这里；unreadable 落到下面按未覆盖处理。

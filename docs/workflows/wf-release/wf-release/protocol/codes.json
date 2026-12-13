@@ -131,8 +131,8 @@
     },
     "WF_REPO_RULES_NOT_AUTHORIZED": {
       "exit": "已退役：规则文件随提交授权一并确认——commit 条目 subject 覆盖该路径即足够；未覆盖路径由 WF_WIP_UNRESOLVED / WF_COMMIT_NOT_AUTHORIZED 拦",
-      "prohibited_repairs": "确认后再改内容即失效，不沿用旧内容确认",
-      "retired": "2026-12-13 人裁（Q1）：同日「已被同一份提交授权精确覆盖的规则文件不再单列」使其在三个提交入口不可达（同 WF_DELETE_NOT_AUTHORIZED 的联立）；码表保留以解释旧记录，`authorize record choice=repo_rules` 仍可留痕，但提交面不再有第二道门禁",
+      "prohibited_repairs": "已退役：不恢复 repo_rules 记录通道、不据旧记录放行；规则文件随本次提交授权覆盖即可",
+      "retired": "2026-12-13 人裁（Q1）先退役提交入口的第二道门禁；同一天由人进一步裁定**彻底退役** `authorize record choice=repo_rules`（不再有该记录类型、草稿条目、范围特例与预览投影）。码表保留以解释旧记录；旧 `authorization-repo_rules.json` 只是历史运行态，不读、不迁移。",
       "tier": "blocked"
     },
     "WF_REVIEW_FAILED": {
