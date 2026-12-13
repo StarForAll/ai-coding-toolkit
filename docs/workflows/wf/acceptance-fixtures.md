@@ -99,6 +99,15 @@
 | 实例子任务 Check 失效 | `M08` | 任务视图与实例视图（含 `--short`）的 `next` 同文指向重跑 `task-check`；恢复后回到位置表收工文案 |
 | 实例 `from: input` | `M03B` | 定义声明 path 输入的实例任务：批准可出草稿、输入进入 Check 身份（改它旧 Check 失效、恢复后成立）；创建输入写成数组 → `WF_RECORD_INVALID` + 出口 |
 | 业务段/记录段先后失败 | `M11` | 两段的 `stage` 与重入出口可执行；恢复后恰好 2 次提交（业务 + 记录），业务提交不重复 |
+| 前序步骤产物作为验证输入 | `F01` | `from: step` → 前序 `delivery` 产物进入检查身份：改它旧 Check 失效、归档被拒、恢复原字节后成立；与 `from=project` 指向同一文件时**失效结果逐项一致** |
+| 不可解析的来源引用 | `F02` | 不存在的步骤/动作、自引用、未声明产物在**批准草稿**即 `WF_USAGE_INVALID`（逐条 `reason`/`fix`）；正对照：合法 `from: action` 产物可消费且内容变化让旧 Check 失效 |
+| 合法略过与实例产物来源 | `F02B` | 判点答复记 `skipped` 后，`from: step` 按 `skip.downstream` 消费：`replacement` 进入输入身份（改它旧 Check 失效、归档被拒、恢复原字节后成立）；`unused` 不要求替代文件、不阻断 Check；动作级 `waived` 的替代与前序 `step_artifact` 产物同样进入输入身份 |
+| `artifact_ref` 输入 | `F03`、`F03B` | `artifact_ref → project` 与 `→ step` 都按其引用对象解析、进入输入身份；字符串值在创建入口被拒；与 `input → path` 等效 |
+| 放弃的记录段失败 | `F04` | 两轴四视图同指 `task-abandon`（不是 `archive`）；`archive` 明确拒绝并给原操作出口；只带任务 id 续做；实例按 `run terminate`/`task-replace` 处置 |
+| 待提交记录组的发现 | `F05` | 丢弃任务 id 后 `status`/`--short`/`--deep`/`ready` 都给出 `pending_records` 与可执行续做；只带任务 id 即可补齐记录组；期间新任务不被阻断 |
+| 实质规划变更 | `M13` | 真跑 `task-replan` 回 Plan → 改 PRD（新触碰路径 + v2 验收）→ 重新批准 → 重新开工 → 归档并提交新路径 |
+| 审查在途 + 同内容复检 | `M18` | 同内容 `task-check` 不产生新轮、不报审查失效；换上下文（新进程、只带 `--task`）判定原轮后归档 |
+| 完整多步骤业务工作流（§七.6） | `M19` | 同一实例两步：s1 非空验证输入（读 spec 索引）→ s2 复杂任务消费 `from: step` 上游产物 → 首次实施让上游用例失败 → 修 → 外审 + 采纳建议重检 → 两次安全归档 → `run finish` 结案 |
 
 `--deploy release` 用人发起版本 bump 后重建的发行根（`docs/workflows/wf-release/install.py --source`）
 安装到临时项目：0.0.68 上 23 个既有场景全绿；新增的严格断言与 S21 在 0.0.68 上**按预期红**
@@ -110,6 +119,13 @@
 按预期红（P01–P04 的真实缺陷），M01/M02 与两条既有场景绿（对照成立）。同一批新场景在**撤回修复的源码树**上
 也按预期红，构成"修复前必红、修复后必绿"的双向证据。矩阵见
 [acceptance-matrix](./analysis/acceptance-matrix.md)。
+
+2026-12-13（F01–F05 轮）复验：源码树 dev 部署 **43/43 全绿**（新增 `F01`/`F02`/`F02B`/`F03`/`F03B`/
+`F04`/`F05`/`M13`/`M18`/`M19`，并扩展 `A01`/`S10`/`S14`/`S17`/`S19` 覆盖 M05/M14/M15/M16/M17；
+`F02B` 把 `from: step` 的"合法略过 + 替代/不使用"从 mock 级证据升到公开入口组合证据）；
+`--deploy release`（0.0.76 对照组）跑 `F01`/`F02`/`F02B`/`F03`/`F03B`/`F04`/`F05` 全部 **红**（exit 1），
+`M13`/`M18` 两边都绿（它们是覆盖缺口场景，不是缺陷复现）。组合矩阵、证据等级（E1–E4）、
+F01–F05 的复现链与修复后结果见 [acceptance-matrix](./analysis/acceptance-matrix.md) §5–§6。
 
 **未覆盖（本层仍缺）**：Trellis 迁移/共存、维护写者（repair/upgrade/uninstall）、真实压缩后接续、
 多宿主并行写同一文件仍只在机制回归层覆盖；本层不测宿主 hook 注入。

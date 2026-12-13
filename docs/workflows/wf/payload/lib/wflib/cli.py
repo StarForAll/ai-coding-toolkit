@@ -55,8 +55,12 @@ def archive_pending_next(ctx, task):
     """归档终态已落、记录组仍未入库时的下一步（唯一实现）。
 
     归档在**记录段**提交失败时，任务已经是 `archived`/`terminal`：位置表只会说"对象已终态，
-    直接 task-new"，而那会把 AI 送离未完成的提交。判据与出口判据同源（`tasks.archive_persisted`），
+    直接 task-new"，而那会把 AI 送离未完成的提交。判据与出口判据同源（`tasks.settlement_facts`），
     不另写"记录是否已提交"的第二套口径。
+
+    **续做入口按原操作类型**（`settlement.resume`）：正常归档续做 `archive`，放弃（异常
+    归档）续做 `task-abandon`。只按 `pending_record=True` 统一给 `archive`，会把人送进一个
+    必然回 "finish decision required" 的入口（0.0.76 复现的 F04）。
     """
     if not isinstance(task, dict) or task.get("status") != "archived":
         return None
@@ -68,8 +72,33 @@ def archive_pending_next(ctx, task):
         return None
     if settlement.get("settled") or not settlement.get("pending_record"):
         return None
+    resume = settlement.get("resume") or {}
+    if resume.get("operation") == "task-abandon":
+        return ("归档记录组尚未入库（异常归档已落、提交未闭合）：先核可达提交，再重入 "
+                f"`{resume.get('command')}` 续做记录组提交（放弃决定与逐项处置都在记录里，"
+                "不需要重新决定）；不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
     return ("归档记录组尚未入库（终态已落、提交未闭合）：先核可达提交，再重入 `archive` "
             "续做记录组提交；不要用 `task-new` 另开对象（记录不闭合会一直留在工作区）")
+
+
+def pending_records_next(records):
+    """未闭合归档记录组的恢复下一步（唯一措辞）。
+
+    记录组提交失败后任务已经是终态，位置表只会说"选择对象/建新对象"；照着做会把未闭合的
+    记录留在工作区。这里点名**原操作**的续做入口（正常归档 → `archive`，放弃 →
+    `task-abandon`），并保留其余待续做对象的计数。
+    """
+    records = [item for item in (records or []) if isinstance(item, dict)]
+    if not records:
+        return None
+    commands = [(item.get("resume") or {}).get("command") for item in records]
+    commands = [item for item in commands if item]
+    if not commands:
+        return ("有归档记录未闭合、提交事实不可核实（见 facts.pending_records）：先按 `inspect` "
+                "的治理问题核对记录目录，再决定补提交或交人裁定；不要用 task-new 另开对象")
+    extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_records）"
+    return (f"有 {len(records)} 个归档记录组未入库：先重入 `{commands[0]}` 续做记录组提交"
+            f"{extra}；补齐后再选择新对象（不要用 task-new 把它们留在工作区）")
 
 
 class CliError(Exception):
@@ -478,6 +507,10 @@ def cmd_status(ctx, args):
                             "paused": bool(_task.get("paused")),
                             "suspended": bool(_task.get("suspended"))})
         facts["active_tasks"] = sorted(_active, key=lambda item: str(item.get("id") or ""))
+        # 归档记录组未入库的任务**不在**活动任务里（它已经终态），但它的记录还没闭合：
+        # 只看 active_tasks 的新会话找不到该恢复对象（0.0.76 复现的 F05）。这里按一个
+        # git 事实（`.wf/tasks/` 下仍有未提交路径）筛候选，不逐条扫描历史提交。
+        facts["pending_records"] = _tasks_mod.pending_record_tasks(ctx.root)
     # `wf-continue` 让 AI 在 status 里核 `vendor_dirty`；事实只从维护 journal 派生。
     try:
         from . import fingerprint as _fp, scope as _scope_mod, tasks as _tasks_mod
@@ -644,7 +677,9 @@ def cmd_status(ctx, args):
         # 没有任何对象（连实例也没有）：下一步只由显式选择给出。
         # 显式选中实例时 run_next 才是位置事实的投影——不能因为"实例还没有子任务"
         # 就把 next 覆盖成"选择对象"（0.0.74 复现的 P04：run create 后 status --run 丢下一步）。
-        next_text = SESSION_UNBOUND_NEXT
+        # 有未闭合的归档记录时先指向它们的续做入口（F05：否则新会话只会看到"选择对象"）。
+        next_text = (pending_records_next(facts.get("pending_records"))
+                     or SESSION_UNBOUND_NEXT)
     _trellis = trellis_mod.status_facts(
         ctx.root, deep=True if args.flag("--deep") else None,
         absorption=not args.flag("--short"))
@@ -1697,7 +1732,10 @@ def cmd_ready(ctx, args):
                                    and item.get("phase") == "plan")), None)
     facts = {"tasks": entries, "suggested": suggested,
              "run_candidates": run_candidates, "suggested_run": suggested_run,
-             "runs": groups}
+             "runs": groups,
+             # 未闭合的归档记录组：它们**不是**活动任务（不得当成就绪对象），但必须能被
+             # 正常恢复路径发现（0.0.76 复现的 F05）。只列事实，不阻断新任务。
+             "pending_records": tasks_mod.pending_record_tasks(ctx.root)}
     warnings = []
     if unreadable_runs:
         warnings.append({"area": "runs", "unreadable": unreadable_runs})
@@ -1710,7 +1748,8 @@ def cmd_ready(ctx, args):
                 f"{suggested_phase[0]}` 推进") if suggested_phase else
                (f"待批准的规划：`task-approve --task {suggested_approval}`（人批后 `task-start`）")
                if suggested_approval else
-               "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）"),
+               (pending_records_next(facts.get("pending_records"))
+                or "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）")),
         warnings=warnings,
     )
 

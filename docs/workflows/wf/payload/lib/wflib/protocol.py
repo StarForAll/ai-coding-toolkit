@@ -177,6 +177,11 @@ def run_view(ctx, run):
     此前该投影只写在 `cli.cmd_status` 里，`gate --run` 另判一次实例位置——归档后的游标任务
     会被重算成 `WF_APPROVAL_MISSING`（"归档后计划版本不再等于批准时的版本"是正常事实）。
     这里只做事实投影，不做业务判断：终态/暂停/结案模式/末步是否全部结案/游标。
+
+    游标任务自身的终态事实（`cursor_task`）也在这里投影：`status --run` 与 `gate --run`
+    必须对"游标任务已终态、记录组待提交"给出同一结论，并且知道**该用哪个入口续做**
+    （正常归档 → `archive`，放弃 → `task-abandon`）。此前只有一个 `pending_record`
+    布尔，于是放弃的实例被统一送去 `archive`（0.0.76 复现的 F04）。
     """
     from . import runs as runs_mod
 
@@ -193,7 +198,35 @@ def run_view(ctx, run):
         # `run finish`。
         "all_steps_settled": runs_mod.steps_all_recorded(ctx, run),
         "cursor": {"step_id": cursor.get("step_id"), "task_id": cursor.get("task_id")},
+        "cursor_task": _cursor_task_view(ctx, cursor.get("task_id")),
+        "cursor_task_record_pending": _cursor_task_pending(ctx, cursor.get("task_id")),
     }
+
+
+def _cursor_task_view(ctx, task_id):
+    """游标任务的最小终态事实（只读；记录读不出来时如实返回 `unreadable`）。"""
+    if not task_id:
+        return None
+    from . import tasks as tasks_mod
+
+    try:
+        task = tasks_mod.load_task(ctx.root, task_id)
+    except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
+        return {"id": task_id, "unreadable": True}
+    if not isinstance(task, dict):
+        return {"id": task_id, "unreadable": True}
+    try:
+        settlement = tasks_mod.settlement_facts(ctx.root, task)
+    except Exception:      # noqa: BLE001
+        settlement = {}
+    return {"id": task_id, "status": task.get("status"), "terminal": task.get("terminal"),
+            "record_pending": bool(settlement.get("pending_record")),
+            "resume": settlement.get("resume")}
+
+
+def _cursor_task_pending(ctx, task_id):
+    view = _cursor_task_view(ctx, task_id)
+    return bool((view or {}).get("record_pending"))
 
 
 # Finish 中交付内容/规范变化使旧 Check 失效时的下一步（唯一措辞）：位置表的 finish 文案
@@ -217,6 +250,12 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
     if not run:
         return None
     if run.get("cursor_task_record_pending"):
+        resume = (run.get("cursor_task") or {}).get("resume") or {}
+        if resume.get("operation") == "task-abandon":
+            return ("游标任务已异常归档（放弃）、记录组未入库：先重入 "
+                    f"`{resume.get('command')}` 续做记录组提交（放弃决定与逐项处置都在记录里，"
+                    "不需要重新决定），再按实例处置继续（`run terminate` / `task-replace`）；"
+                    "不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
         return ("游标任务终态已落、记录组未入库：先重入 `archive --task <id>` 续做记录组提交，"
                 "再按实例推进（不要用 run terminate）")
     if run.get("terminal"):

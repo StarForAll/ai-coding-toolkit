@@ -774,9 +774,16 @@ def a01_post_pass_adoption(env):
     H.expect_equal(draft.fact("deferred_suggestions"), [],
                    "采纳后归档草稿不应再列未核实建议")
 
-    archived = H.archive(project, task_id)
+    # M05：采纳后同内容复检完成，**丢弃会话上下文**（不带 --task）重新发现对象再归档。
+    discovered = project.wf("status")
+    ids = [item.get("id") for item in discovered.facts.get("active_tasks") or []]
+    H.check(task_id in ids,
+            f"采纳后复检完成的任务应能被无绑定 status 重新发现：{ids}")
+    H.expect_equal(discovered.facts.get("pending_records"), [],
+                   "已完成的审查/采纳不应产生待提交记录")
+    archived = H.archive(project, task_id if task_id in ids else ids[0])
     H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
-    return "采纳后绑定成立且下一步指向收工"
+    return "采纳后绑定成立、下一步指向收工，并可无绑定重新发现对象后归档"
 
 
 def b01_late_unreadable_report(env):
@@ -854,6 +861,12 @@ def s10_scope_expansion_and_reauth(env):
     with open(project.path("tests", "test_calc.py"), "w", encoding="utf-8") as handle:
         handle.write(TEST_ADD_EXTRA)
 
+    # M14：同一工作区里还有**与本任务无关**的未提交改动（面外、未跟踪）。
+    stray = "scratch/other-session.txt"
+    os.makedirs(project.path("scratch"), exist_ok=True)
+    with open(project.path(stray), "w", encoding="utf-8") as handle:
+        handle.write("另一个会话的草稿，不属于本任务\n")
+
     first = project.wf("task-check", "--task", task_id,
                        "--self-review", "顺手补了用例")
     delivered = list(first.fact("object_paths") or [])
@@ -889,7 +902,11 @@ def s10_scope_expansion_and_reauth(env):
     H.check("tests/test_calc.py" in committed,
             f"扩面确认的路径应随交付提交，实际 {committed}")
     H.check("src/calc.py" in committed, f"主交付应随交付提交，实际 {committed}")
-    return "面外改动只作事实 → 扩面确认 → 进交付并提交"
+    # M14：无关改动既不被提交，也不阻断本次归档
+    H.check(stray not in committed, f"无关未提交改动不得被本次提交带上：{committed}")
+    H.check(os.path.isfile(project.path(stray)),
+            "无关未提交改动必须仍留在工作树（不得被清理/提交）")
+    return "面外改动只作事实 → 扩面确认 → 进交付并提交；同工作区的无关改动不被带上"
 
 
 # --------------------------------------------------------------- 审查不通过与再审查
@@ -1141,6 +1158,18 @@ counterexample: "把非数值传进 add 会抛 TypeError，因此规则只声明
 
     checked = project.wf("task-check", "--task", task_id,
                          "--self-review", "规则文件与索引已同步")
+    # M15：Check 完成之后相关 spec 再变化（例如另一个来源更新了同一条规则）：
+    # 旧 Check 必须失效，重检之后才能归档。
+    with open(project.path(rule_rel), "a", encoding="utf-8") as handle:
+        handle.write("\n补充：非数值入参由调用方保证（本行在 Check 之后加入）。\n")
+    H.check(_conditions(project, task_id).get("C1_check_valid") is False,
+            "Check 之后 spec 内容变化必须让旧 Check 失效")
+    refused = _archive_attempt(project, task_id, name="stale-probe.json")
+    H.check(refused.code == "WF_CHECK_STALE",
+            f"spec 变化后用旧 Check 归档必须被拒，实际 {refused.code}")
+    checked = project.wf("task-check", "--task", task_id,
+                         "--self-review", "规则文件变化后重检")
+    H.expect_equal(checked.position.get("phase"), "finish", "重检后的 phase")
     activity = [item.get("path") for item in checked.fact("knowledge_activity") or []
                 if isinstance(item, dict)]
     H.check(rule_rel in activity or checked.fact("knowledge_default") is None,
@@ -1334,6 +1363,9 @@ def s17_stop_with_wip_then_resume(env):
 
     view = project.wf("status", "--task", task_id)
     H.check((view.facts.get("task") or {}).get("paused") is True, "收工后任务应处于暂停")
+    # M16：暂停期间被保留的 WIP **内容实际变化**（人继续在草稿上工作）。
+    with open(project.path(stray), "w", encoding="utf-8") as handle:
+        handle.write("留给下一轮的草稿（暂停期间又补了一段）\n")
     committed = project.git("log", "-1", "--name-only", "--pretty=format:")
     H.check("src/calc.py" in committed.stdout,
             f"commit 组应已提交：{committed.stdout!r}")
@@ -1349,7 +1381,13 @@ def s17_stop_with_wip_then_resume(env):
     archived = H.archive(project, task_id)
     H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
     H.check(os.path.isfile(project.path(stray)), "保留的草稿在归档后仍应在工作树")
-    return "stop 分组处置 → 保留 WIP 恢复 → 归档"
+    with open(project.path(stray), "r", encoding="utf-8") as handle:
+        H.check("暂停期间又补了一段" in handle.read(),
+                "暂停期间变化的 WIP 内容必须原样保留（不得被恢复流程覆盖/回滚）")
+    last_commit = project.git("log", "-1", "--name-only", "--pretty=format:")
+    H.check(stray not in last_commit.stdout,
+            f"暂停期间变化的保留 WIP 不得随归档提交：{last_commit.stdout!r}")
+    return "stop 分组处置 → 暂停期间 WIP 内容变化 → 恢复 → 归档"
 
 
 def s18_rule_file_delivery_consistency(env):
@@ -1523,6 +1561,11 @@ def s19_two_phase_check_and_reuse(env):
     H.write_prd(project, created2, BUGFIX_PRD)
     H.approve(project, task2)
     project.wf("task-start", "--task", task2)
+    # M17：复用既有成果的同时，工作区里还有无关改动（面外、未跟踪）。
+    stray = "scratch/unrelated.txt"
+    os.makedirs(project.path("scratch"), exist_ok=True)
+    with open(project.path(stray), "w", encoding="utf-8") as handle:
+        handle.write("与本任务无关的草稿\n")
     reuse_rel = f".wf/.runtime/drafts/{task2}/reuse.json"
     reuse_path = project.path(reuse_rel)
     os.makedirs(os.path.dirname(reuse_path), exist_ok=True)
@@ -1537,7 +1580,10 @@ def s19_two_phase_check_and_reuse(env):
             "复用声明的自评仍按轻量处理")
     archived = H.archive(project, task2)
     H.expect_equal(archived.facts.get("terminal"), "normal", "复用任务的归档终态")
-    return "两段式不重跑 + 复用认既有成果"
+    committed = ((archived.facts.get("commit") or {}).get("business_commit") or {}).get("paths") or []
+    H.check(stray not in committed, f"无关改动不得随复用任务提交：{committed}")
+    H.check(os.path.isfile(project.path(stray)), "无关改动必须仍留在工作树")
+    return "两段式不重跑 + 复用认既有成果（同工作区的无关改动不被带上）"
 
 
 # --------------------------------------------------------------- 实例（用户定义工作流）
@@ -2610,6 +2656,1376 @@ def m03b_instance_input_ref(env):
     return "实例任务的 from=input 进入检查身份，输入变化使旧 Check 失效"
 
 
+# --------------------------------------------------- 2026-12-13 F01–F05 回归
+
+
+TEST_WITH_ZERO = CALC_TEST.replace(
+    "    def test_negative(self):\n        self.assertEqual(add(-1, -2), -3)",
+    "    def test_negative(self):\n        self.assertEqual(add(-1, -2), -3)\n\n"
+    "    def test_zero(self):\n        self.assertEqual(add(0, 0), 0)")
+
+# 让真实测试失败：文件仍在、可读、语法正确，只有断言不成立。
+TEST_ZERO_FAILS = TEST_WITH_ZERO.replace(
+    "    def test_zero(self):\n        self.assertEqual(add(0, 0), 0)",
+    "    def test_zero(self):\n        self.assertEqual(add(0, 0), 1)")
+
+TWO_STEP_DEFINITION = """# 两步工作流：先补测试，再按测试修实现
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "two-step",
+  "content_version": 1,
+  "purpose": "先补测试用例，再由下一步按该测试文件验证实现",
+  "applicability": "仅用于验收",
+  "inputs": {},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "补齐测试用例", "task_kind": "ordinary",
+     "goal": "在 tests/test_calc.py 增加一条 0+0 用例",
+     "outputs": [{"id": "cases", "kind": "delivery", "path": "tests/test_calc.py",
+                  "description": "补齐后的测试文件", "required": true}],
+     "acceptance": [{"id": "a1", "statement": "用例补齐且既有测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]},
+    {"type": "task", "id": "s2", "title": "修复 add", "task_kind": "ordinary",
+     "goal": "把 add 改成求和，按 s1 的测试文件验证",
+     "inputs": [{"from": "step", "step": "s1", "output": "cases"}],
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "add 返回两数之和且测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1、s2 均完成并归档"]
+}
+```
+"""
+
+ARTIFACT_DEFINITION = """# artifact_ref 输入
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "artifact-flow",
+  "content_version": 1,
+  "purpose": "验证 artifact_ref 输入的解析与输入身份",
+  "applicability": "仅用于验收",
+  "inputs": {"spec_path": {"type": "artifact_ref", "required": true,
+                            "description": "规格文件的引用"},
+              "request": {"type": "text", "required": false,
+                           "description": "人的补充要求（文本，不是文件）"}},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "给 calc 补注释", "task_kind": "ordinary",
+     "goal": "在 src/calc.py 顶部补一行注释",
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "注释已添加且测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1 完成并归档"]
+}
+```
+"""
+
+PATH_INPUT_DEFINITION = ARTIFACT_DEFINITION.replace(
+    '"type": "artifact_ref"', '"type": "path"').replace("artifact-flow", "path-flow")
+
+ARTIFACT_STEP_DEFINITION = """# artifact_ref 指向前序步骤产物
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "artifact-step-flow",
+  "content_version": 1,
+  "purpose": "验证 artifact_ref → step 的解析",
+  "applicability": "仅用于验收",
+  "inputs": {"cases_ref": {"type": "artifact_ref", "required": true,
+                            "description": "前序步骤产出的测试文件引用"}},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "补齐测试用例", "task_kind": "ordinary",
+     "goal": "在 tests/test_calc.py 增加一条 0+0 用例",
+     "outputs": [{"id": "cases", "kind": "delivery", "path": "tests/test_calc.py",
+                  "description": "补齐后的测试文件", "required": true}],
+     "acceptance": [{"id": "a1", "statement": "用例补齐且既有测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]},
+    {"type": "task", "id": "s2", "title": "修复 add", "task_kind": "ordinary",
+     "goal": "把 add 改成求和，按实例输入引用的测试文件验证",
+     "inputs": [{"from": "input", "name": "cases_ref"}],
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "add 返回两数之和且测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1、s2 均完成并归档"]
+}
+```
+"""
+
+ACTION_DEFINITION = """# 动作产物作为验证输入
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "action-flow",
+  "content_version": 1,
+  "purpose": "验证 from: action 的产物作为验证输入",
+  "applicability": "仅用于验收",
+  "inputs": {},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "写实现说明并补注释", "task_kind": "ordinary",
+     "goal": "把实现说明写进 notes/impl.md，并在 src/calc.py 顶部补一行注释",
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "说明文件已落地且既有测试通过",
+                     "verification_ids": ["v1"]}],
+     "actions": [{"id": "notes", "text": "把实现说明写进 notes/impl.md",
+                  "inputs": [], "required": true, "skip": null, "human_points": [],
+                  "outputs": [{"id": "note", "kind": "delivery", "path": "notes/impl.md",
+                               "description": "实现说明", "required": true}]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1 完成并归档"]
+}
+```
+"""
+
+
+def _skippable_definition(workflow_id, downstream):
+    """可略步骤 s1 + 消费方 s2 的定义（F02B 用；`downstream` 决定替代或不使用）。"""
+    payload = {
+        "format_version": 1,
+        "workflow_id": workflow_id,
+        "content_version": 1,
+        "purpose": "s1 可略；略过时 s2 按 skip.downstream 的声明消费",
+        "applicability": "仅用于验收",
+        "inputs": {},
+        "steps": [
+            {"type": "task", "id": "s1", "title": "补齐测试用例", "task_kind": "ordinary",
+             "required": False,
+             "skip": {"condition": "本次改动不需要补用例", "decision_point": "p1",
+                      "downstream": [dict(downstream, consumer="s2", output="cases")]},
+             "human_points": [{"id": "p1", "question": "本次是否需要补用例？",
+                               "choices": ["skip", "do"]}],
+             "goal": "在 tests/test_calc.py 增加一条 0+0 用例",
+             "outputs": [{"id": "cases", "kind": "delivery", "path": "tests/test_calc.py",
+                          "description": "补齐后的测试文件", "required": True}],
+             "acceptance": [{"id": "a1", "statement": "用例补齐且既有测试全绿",
+                             "verification_ids": ["v1"]}],
+             "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                                "established_by": {"kind": "current_task"},
+                                "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]},
+            {"type": "task", "id": "s2", "title": "修复 add", "task_kind": "ordinary",
+             "goal": "把 add 改成求和，按 s1 的测试文件（或声明的替代）验证",
+             "inputs": [{"from": "step", "step": "s1", "output": "cases"}],
+             "outputs": [],
+             "acceptance": [{"id": "a1", "statement": "add 返回两数之和且测试全绿",
+                             "verification_ids": ["v1"]}],
+             "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                                "established_by": {"kind": "current_task"},
+                                "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]},
+        ],
+        "completion": ["s1（或略过）、s2 完成并归档"],
+    }
+    return ("# 可略步骤与替代来源\n\n<!-- wf-definition:v1 -->\n```json\n"
+            + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```\n")
+
+
+def _create_run(project, workflow_id, definition_text, inputs=None):
+    """定义校验 → 创建骨架（填 inputs）→ 创建授权 → `run create`，返回 run_id。"""
+    os.makedirs(project.path(".wf", "user-workflows"), exist_ok=True)
+    with open(project.path(".wf", "user-workflows", f"{workflow_id}.md"), "w",
+              encoding="utf-8") as handle:
+        handle.write(definition_text)
+    project.wf("definition", "validate", "--id", workflow_id)
+    creation_rel = f".wf/.runtime/drafts/run/{workflow_id}-creation.json"
+    created = project.wf("run", "create", "--creation-draft", "--id", workflow_id,
+                         "--out", creation_rel)
+    creation_path = project.path(created.fact("written") or creation_rel)
+    with open(creation_path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    H.check(isinstance(data, dict), "创建骨架必须是一个对象（不是决定文件那样的数组）")
+    for key, value in (inputs or {}).items():
+        H.check(key in (data.get("inputs") or {}),
+                f"创建骨架应列出定义的输入 {key}：{json.dumps(data, ensure_ascii=False)[:400]}")
+        data["inputs"][key] = value
+    with open(creation_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    auth_rel = f".wf/.runtime/drafts/run/{workflow_id}-auth.json"
+    project.wf("run", "create", "--authorization-draft", "--creation", creation_rel,
+               "--out", auth_rel)
+    auth_path = project.path(auth_rel)
+    with open(auth_path, "r", encoding="utf-8") as handle:
+        auth = json.load(handle)
+    entries = auth if isinstance(auth, list) else [auth]
+    for entry in entries:
+        for key, value in list(entry.items()):
+            if isinstance(value, str) and value.startswith("TODO"):
+                entry[key] = "确认这组版本与输入" if key == "reason" else "human:tester"
+    with open(auth_path, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle, ensure_ascii=False, indent=2)
+    created_run = project.wf("run", "create", "--creation", creation_rel,
+                             "--authorization", auth_rel)
+    run_id = created_run.fact("run_id") or (created_run.fact("run") or {}).get("id")
+    H.check(run_id, f"run create 未回显实例 id：{created_run.text()[:600]}")
+    return run_id
+
+
+def _advance_to_task(project, run_id):
+    """推进到当前步骤的任务，返回 (task_id, directory)。"""
+    project.wf("run", "advance", "--run", run_id)
+    view = project.wf("status", "--run", run_id)
+    task_id = (view.facts.get("run") or {}).get("cursor", {}).get("task_id")
+    H.check(task_id, "实例推进后游标未指向任务")
+    directory = (project.wf("status", "--task", task_id).facts.get("task") or {}).get("directory")
+    H.check(directory, "实例任务视图缺 directory")
+    return task_id, directory
+
+
+def _step_prd(project, directory, title, goal, touch_paths, refs, extra_verifications=()):
+    verifications = [{"id": "v1",
+                      "invocation": {"kind": "argv",
+                                     "argv": ["python3", "-m", "unittest", "discover",
+                                              "-s", "tests", "-t", "."]},
+                      "cwd": ".", "input_refs": list(refs), "required": True,
+                      "consume_at": "check"}]
+    verifications.extend(extra_verifications)
+    block = H.plan_block(
+        list(touch_paths),
+        [{"id": "a1", "statement": "既有测试全绿且本步目标达成",
+          "verification_ids": [item["id"] for item in verifications]}],
+        verifications)
+    with open(project.path(directory, "prd.md"), "w", encoding="utf-8") as handle:
+        handle.write(H.prd(title, goal, "\n".join(f"- `{path}`" for path in touch_paths),
+                           "按本步目标做最小改动。", "不改基线、不改 README。", block))
+
+
+def _approve_start_check_archive(project, task_id, implement, review="按本步目标实施"):
+    """批准 → 开工 → 实施 → Check（返回 checked）→ 归档。"""
+    H.approve(project, task_id, draft_name=f"approve-{task_id}.json")
+    project.wf("task-start", "--task", task_id)
+    implement()
+    checked = project.wf("task-check", "--task", task_id, "--self-review", review)
+    return checked
+
+
+def _conditions(project, task_id):
+    view = project.wf("status", "--task", task_id)
+    return ((view.facts.get("repair_scope") or {}).get("conditions") or {})
+
+
+def _archive_attempt(project, task_id, name="finish-probe.json"):
+    """按公开流程尝试归档，返回最终结果（不要求成功）。"""
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    decision = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    return project.wf("archive", "--task", task_id, "--from-draft", decision,
+                      "--quote", "确认收工", "--source", "human:tester", expect=None)
+
+
+def _instance_step_to_archived(project, run_id, title, goal, touch_paths, refs,
+                               implement, extra_verifications=()):
+    """实例推进到任务 → 写 PRD → 批准 → 开工 → 实施 → Check，返回 task_id。"""
+    task_id, directory = _advance_to_task(project, run_id)
+    _step_prd(project, directory, title, goal, touch_paths, refs, extra_verifications)
+    checked = _approve_start_check_archive(project, task_id, implement)
+    H.expect_equal(checked.position.get("phase"), "finish", f"{title} 的 Check phase")
+    return task_id
+
+
+def f01_upstream_step_input_identity(env):
+    """F01：前序步骤产物（`from: step` → delivery）必须进入检查身份。
+
+    0.0.76：真实测试 exit=1，但 C1=true、`verification_inputs` 无变化记录、正式归档
+    WF_OK/normal——同一个文件改用 `from: project` 才会失效。本场景同时跑两种合法引用，
+    要求**同一份真实文件的失效结果一致**（等价性），并保留正对照（恢复原字节后归档成功）。
+    """
+    outcomes = {}
+    for label, use_step in (("step", True), ("project", False)):
+        project = _bootstrap_ready_project(env, f"f01-{label}")
+        if use_step:
+            run_id = _create_run(project, "two-step", TWO_STEP_DEFINITION)
+            first = _instance_step_to_archived(
+                project, run_id, "补齐测试用例", "在 tests 增加 0+0 用例",
+                ["tests/test_calc.py"], [],
+                lambda: _write_test(project, TEST_WITH_ZERO))
+            archived_first = H.archive(project, first, draft_name="s1-finish.json")
+            H.expect_equal(archived_first.facts.get("terminal"), "normal", "s1 归档终态")
+            # 引入待修缺陷（下一步的工作）
+            with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+                handle.write(CALC_BUGGY)
+            project.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+            task_id = _instance_step_to_archived(
+                project, run_id, "修复 add", "把 add 改成求和", ["src/calc.py"],
+                [{"from": "step", "step": "s1", "output": "cases"}],
+                lambda: _write_calc(project, CALC_OK))
+        else:
+            task_id = _start_declared_input_task(
+                project, {"from": "project", "path": "tests/test_calc.py"},
+                "普通任务声明同一份测试文件")
+        checked_test_bytes = TEST_WITH_ZERO if use_step else CALC_TEST
+        H.check(_conditions(project, task_id).get("C1_check_valid") is True,
+                f"[{label}] Check 通过后 C1 应为 true")
+        _write_test(project, TEST_ZERO_FAILS)
+        import subprocess
+        done = subprocess.run(["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+                              cwd=project.root, capture_output=True, text=True)
+        H.check(done.returncode != 0,
+                f"[{label}] 上游文件改动后真实测试必须失败，实际 exit={done.returncode}")
+        c1 = _conditions(project, task_id).get("C1_check_valid")
+        refused = _archive_attempt(project, task_id, name=f"probe-{label}.json")
+        outcomes[label] = (c1, refused.code)
+        H.check(c1 is False,
+                f"[{label}] 上游测试文件内容变化后旧 Check 必须失效（0.0.76 的 F01）")
+        H.check(refused.code == "WF_CHECK_STALE",
+                f"[{label}] 输入变化后归档必须被拒（WF_CHECK_STALE），实际 {refused.code}")
+        _write_test(project, checked_test_bytes)
+        H.check(_conditions(project, task_id).get("C1_check_valid") is True,
+                f"[{label}] 恢复被核过的字节后旧 Check 应重新成立")
+        archived = H.archive(project, task_id, draft_name=f"finish-{label}.json")
+        H.expect_equal(archived.facts.get("terminal"), "normal",
+                       f"[{label}] 恢复输入后的归档终态")
+    H.expect_equal(outcomes["step"], outcomes["project"],
+                   "from=step 与 from=project 指向同一文件时的失效结果")
+    return "前序步骤产物进入输入身份：C1 失效/归档拒绝/恢复后归档，且与 from=project 等效"
+
+
+def _write_test(project, text):
+    with open(project.path("tests", "test_calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _write_calc(project, text):
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _start_declared_input_task(project, ref, title):
+    """普通任务：修 `src/calc.py`，把 `tests/test_calc.py` 声明为 v1 的必要输入。"""
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", title)
+    task_id = created.fact("task_id")
+    block = H.plan_block(
+        ["src/calc.py"],
+        [{"id": "a1", "statement": "add 返回两数之和且既有测试通过",
+          "verification_ids": ["v1"]}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]},
+          "cwd": ".", "input_refs": [ref], "required": True, "consume_at": "check"}])
+    H.write_prd(project, created, H.prd(
+        title, "`src/calc.py` 的 `add` 当前为 `a - b`；改为求和。",
+        "- `src/calc.py`", "只改 `add` 的一行；测试文件作为验证输入被读取，不改写它。",
+        "不改测试断言、不改 README、不改基线。", block))
+    H.approve(project, task_id, draft_name="approve.json")
+    project.wf("task-start", "--task", task_id)
+    _write_calc(project, CALC_OK)
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "单行修正")
+    H.expect_equal(checked.position.get("phase"), "finish", "普通任务 Check 的 phase")
+    return task_id
+
+
+def f02_unresolvable_source_refs_rejected(env):
+    """F02：不存在的步骤/动作、自引用、未声明的产物必须在签字前被拒。
+
+    0.0.76：`{"from":"step","step":"s0"}` 与 `{"from":"action","action":"missing"}` 都能
+    批准、开工、Check 通过并正常归档。修复后它们在**批准草稿**就被拒并给正确写法；
+    同时保留正对照（合法的 `from: action` 产物可消费、且内容变化让旧 Check 失效）。
+    """
+    project = _bootstrap_ready_project(env, "f02")
+    negatives = [
+        ("不存在的步骤", [{"from": "step", "step": "s0", "output": "report"}], "step"),
+        ("不存在的动作", [{"from": "action", "action": "missing", "output": "report"}], "action"),
+        ("自引用", [{"from": "step", "step": "s1", "output": "report"}], "self"),
+    ]
+    for label, refs, token in negatives:
+        case_project = _bootstrap_ready_project(env, f"f02-{token}")
+        run_id = _create_run(case_project, "one-step", ONE_STEP_DEFINITION)
+        task_id, directory = _advance_to_task(case_project, run_id)
+        _step_prd(case_project, directory, "修复 add", "把 add 改成求和", ["src/calc.py"], refs)
+        draft = case_project.wf("task-approve", "--task", task_id, "--draft",
+                                "--out", f".wf/.runtime/drafts/{task_id}/probe.json",
+                                expect="WF_USAGE_INVALID")
+        text = json.dumps(draft.facts, ensure_ascii=False)
+        H.check("problems" in draft.facts, f"{label}：拒绝必须给出 problems，实际 {text[:500]}")
+        H.check(bool(draft.next), f"{label}：拒绝必须给出口")
+        H.check(any(token in str(item).lower() or "严格早于" in str(item)
+                    for item in (draft.facts.get("exits") or []))
+                or token in text,
+                f"{label}：出口要说明该引用为什么不成立，实际 exits={draft.facts.get('exits')!r}")
+
+    # 未声明的产物：s2 引用 s1 声明的产物 id 之外的 id
+    run_id = _create_run(project, "two-step", TWO_STEP_DEFINITION)
+    first = _instance_step_to_archived(
+        project, run_id, "补齐测试用例", "在 tests 增加 0+0 用例",
+        ["tests/test_calc.py"], [], lambda: _write_test(project, TEST_WITH_ZERO))
+    H.archive(project, first, draft_name="s1-finish.json")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    task_id, directory = _advance_to_task(project, run_id)
+    _step_prd(project, directory, "修复 add", "把 add 改成求和", ["src/calc.py"],
+              [{"from": "step", "step": "s1", "output": "report"}])
+    undeclared = project.wf("task-approve", "--task", task_id, "--draft",
+                            "--out", f".wf/.runtime/drafts/{task_id}/probe2.json",
+                            expect="WF_USAGE_INVALID")
+    H.check("does not declare output" in json.dumps(undeclared.facts, ensure_ascii=False),
+            f"未声明产物必须被拒：{undeclared.text()[:500]}")
+
+    # 正对照：合法的 from: action 产物可消费，且该文件变化让旧 Check 失效
+    positive = _bootstrap_ready_project(env, "f02-positive")
+    run_id = _create_run(positive, "action-flow", ACTION_DEFINITION)
+    task_id, directory = _advance_to_task(positive, run_id)
+    _step_prd(positive, directory, "写实现说明", "写 notes/impl.md 并补注释",
+              ["src/calc.py", "notes/impl.md"],
+              [{"from": "action", "action": "notes", "output": "note"}],
+              extra_verifications=[{"id": "v2",
+                                    "invocation": {"kind": "argv",
+                                                   "argv": ["python3", "-c",
+                                                            "import sys;"
+                                                            "sys.exit(0 if open('notes/impl.md')"
+                                                            ".read().strip() else 1)"]},
+                                    "cwd": ".", "input_refs": [], "required": True,
+                                    "consume_at": "check"}])
+    H.approve(positive, task_id, draft_name="approve.json")
+    positive.wf("task-start", "--task", task_id)
+    os.makedirs(positive.path("notes"), exist_ok=True)
+    with open(positive.path("notes", "impl.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 实现说明\n\nadd 返回两数之和。\n")
+    _write_calc(positive, CALC_TOUCHED)
+    plan_version = (positive.wf("status", "--task", task_id).facts.get("task") or {}).get(
+        "plan_version")
+    decision_rel = f".wf/.runtime/drafts/{task_id}/action-done.json"
+    decision_path = positive.path(decision_rel)
+    os.makedirs(os.path.dirname(decision_path), exist_ok=True)
+    with open(decision_path, "w", encoding="utf-8") as handle:
+        json.dump([{"subject": "notes", "choice": "done", "source": "ai:main",
+                    "at": "2026-12-13T00:00:00Z", "object_digest": "",
+                    "plan_version": plan_version,
+                    "reason": "说明文件已写入 notes/impl.md"}], handle, ensure_ascii=False)
+    checked = positive.wf("task-check", "--task", task_id, "--decision", decision_rel,
+                          "--self-review", "说明与注释都已落地")
+    H.expect_equal(checked.position.get("phase"), "finish", "from=action 正对照的 Check phase")
+    with open(positive.path("notes", "impl.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 实现说明\n\n（内容被替换）\n")
+    H.check(_conditions(positive, task_id).get("C1_check_valid") is False,
+            "动作产物内容变化后旧 Check 必须失效（from=action 与 from=project 同效）")
+    with open(positive.path("notes", "impl.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 实现说明\n\nadd 返回两数之和。\n")
+    H.check(_conditions(positive, task_id).get("C1_check_valid") is True,
+            "恢复动作产物原字节后旧 Check 应重新成立")
+    archived = H.archive(positive, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "from=action 正对照的归档终态")
+    return "非法 step/action 引用在批准前被拒；合法 from=action 可消费并进入输入身份"
+
+
+def _skip_step(project, run_id):
+    """让可略步骤 s1 按人判答复记 skipped（公开入口：判点 → advance --decision）。"""
+    deferred = project.wf("run", "advance", "--run", run_id,
+                          expect="WF_SEMANTIC_DECISION")
+    H.expect_equal(deferred.fact("decision_point"), "p1", "可略步骤的判点 id")
+    H.check(bool(deferred.next), "deferred 必须给出可执行出口")
+    rel = f".wf/.runtime/drafts/run/{run_id}-skip.json"
+    path = project.path(rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump([{"subject": f"{run_id} p1", "choice": "skip",
+                    "source": "human:tester", "reason": "本次不改测试",
+                    "at": "2026-12-13T00:00:00Z", "object_digest": f"run:{run_id}"}],
+                  handle, ensure_ascii=False)
+    skipped = project.wf("run", "advance", "--run", run_id, "--decision", rel)
+    H.expect_equal(skipped.fact("skipped"), True, "s1 应记为 skipped")
+
+
+def f02b_skipped_upstream_replacement(env):
+    """F02B：合法略过与实例产物来源（`step_artifact`）的输入身份。
+
+    F02 修复只把**不成立**的步骤/动作引用拒掉了；合法略过的分支（步骤级 `replacement`/
+    `unused`、动作级 `waived` + 替代）与前序 `step_artifact` 产物此前只有 mock 级证据（E3）。
+    这里用公开入口走完整链：判点答复 → 记 skipped → 下游批准/开工/Check → 来源变化让旧
+    Check 失效 → 恢复后归档；`unused` 分支不要求任何替代文件（本消费方声明不使用该产物）。
+    """
+    # ---- 分支一：replacement（替代来源是项目里的真实文件）----
+    project = _bootstrap_ready_project(env, "f02b-replacement")
+    with open(project.path("tests", "fallback_cases.py"), "w", encoding="utf-8") as handle:
+        handle.write("# 替代用例文件\n")
+    project.git("add", "-A")
+    project.git("commit", "-qm", "add fallback cases")
+    definition = _skippable_definition(
+        "skip-replacement",
+        {"mode": "replacement", "replacement": {"from": "project",
+                                                "path": "tests/fallback_cases.py"}})
+    run_id = _create_run(project, "skip-replacement", definition)
+    _skip_step(project, run_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    task_id, directory = _advance_to_task(project, run_id)
+    _step_prd(project, directory, "修复 add", "把 add 改成求和", ["src/calc.py"],
+              [{"from": "step", "step": "s1", "output": "cases"}])
+    checked = _approve_start_check_archive(project, task_id,
+                                           lambda: _write_calc(project, CALC_OK))
+    H.expect_equal(checked.position.get("phase"), "finish", "replacement 分支的 Check phase")
+    H.check(_conditions(project, task_id).get("C1_check_valid") is True,
+            "合法替代来源应在 Check 后成立")
+    with open(project.path("tests", "fallback_cases.py"), "w", encoding="utf-8") as handle:
+        handle.write("# 替代用例文件（内容被替换）\n")
+    H.check(_conditions(project, task_id).get("C1_check_valid") is False,
+            "替代来源内容变化后旧 Check 必须失效")
+    refused = _archive_attempt(project, task_id, name="probe.json")
+    H.check(refused.code == "WF_CHECK_STALE",
+            f"替代来源变化后归档必须被拒，实际 {refused.code}")
+    with open(project.path("tests", "fallback_cases.py"), "w", encoding="utf-8") as handle:
+        handle.write("# 替代用例文件\n")
+    H.check(_conditions(project, task_id).get("C1_check_valid") is True,
+            "恢复替代来源原字节后旧 Check 应重新成立")
+    archived = H.archive(project, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "replacement 分支的归档终态")
+
+    # ---- 分支二：unused（本消费方声明不使用该产物）----
+    unused = _bootstrap_ready_project(env, "f02b-unused")
+    unused_definition = _skippable_definition("skip-unused", {"mode": "unused"})
+    run_id = _create_run(unused, "skip-unused", unused_definition)
+    _skip_step(unused, run_id)
+    with open(unused.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    unused.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    task_id, directory = _advance_to_task(unused, run_id)
+    _step_prd(unused, directory, "修复 add", "把 add 改成求和", ["src/calc.py"],
+              [{"from": "step", "step": "s1", "output": "cases"}])
+    checked = _approve_start_check_archive(unused, task_id,
+                                           lambda: _write_calc(unused, CALC_OK))
+    H.expect_equal(checked.position.get("phase"), "finish", "unused 分支的 Check phase")
+    H.check(_conditions(unused, task_id).get("C1_check_valid") is True,
+            "unused 是合法略过映射：不要求替代文件，也不阻断 Check")
+    archived = H.archive(unused, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "unused 分支的归档终态")
+
+    # ---- 分支三：动作级 waived + 替代（动作自己的 skip.downstream）----
+    action_case = _bootstrap_ready_project(env, "f02b-action")
+    os.makedirs(action_case.path("notes"), exist_ok=True)
+    with open(action_case.path("notes", "fallback.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 替代说明\n")
+    action_case.git("add", "-A")
+    action_case.git("commit", "-qm", "add fallback note")
+    with open(action_case.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    action_case.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    action_definition = """# 动作可略 + 动作级替代
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "action-waived",
+  "content_version": 1,
+  "purpose": "动作可略；略过时验证按动作级替代来源消费",
+  "applicability": "仅用于验收",
+  "inputs": {},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "写说明并修 add", "task_kind": "ordinary",
+     "goal": "把 add 改成求和；说明文件按动作判点决定",
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "add 返回两数之和且说明来源成立",
+                     "verification_ids": ["v1"]}],
+     "actions": [{"id": "notes", "text": "写实现说明", "inputs": [], "required": false,
+                  "skip": {"condition": "本次不需要单独说明文件", "decision_point": "p2",
+                           "downstream": [{"consumer": "v1", "output": "note",
+                                           "mode": "replacement",
+                                           "replacement": {"from": "project",
+                                                           "path": "notes/fallback.md"}}]},
+                  "human_points": [{"id": "p2", "question": "是否需要单独说明文件？",
+                                    "choices": ["waive", "write"]}],
+                  "outputs": [{"id": "note", "kind": "delivery", "path": "notes/impl.md",
+                               "required": true}]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1 完成并归档"]
+}
+```
+"""
+    run_id = _create_run(action_case, "action-waived", action_definition)
+    task_id, directory = _advance_to_task(action_case, run_id)
+    _step_prd(action_case, directory, "写说明并修 add", "把 add 改成求和", ["src/calc.py"],
+              [{"from": "action", "action": "notes", "output": "note"}])
+    H.approve(action_case, task_id, draft_name="approve.json")
+    action_case.wf("task-start", "--task", task_id)
+    _write_calc(action_case, CALC_OK)
+    plan_version = (action_case.wf("status", "--task", task_id).facts.get("task") or {}).get(
+        "plan_version")
+    decision_rel = f".wf/.runtime/drafts/{task_id}/waive.json"
+    decision_path = action_case.path(decision_rel)
+    os.makedirs(os.path.dirname(decision_path), exist_ok=True)
+    with open(decision_path, "w", encoding="utf-8") as handle:
+        json.dump([{"subject": "p2", "choice": "waive", "source": "human:tester",
+                    "at": "2026-12-13T00:00:00Z", "object_digest": "",
+                    "plan_version": plan_version, "reason": "本次不单独写说明"},
+                   {"subject": "notes", "choice": "waived", "source": "human:tester",
+                    "at": "2026-12-13T00:00:00Z", "object_digest": "",
+                    "plan_version": plan_version, "reason": "按动作判点略过该动作"}],
+                  handle, ensure_ascii=False)
+    checked = action_case.wf("task-check", "--task", task_id, "--decision", decision_rel,
+                             "--self-review", "动作按判点略过，替代说明已存在")
+    H.expect_equal(checked.position.get("phase"), "finish", "动作级 waived 的 Check phase")
+    H.check(_conditions(action_case, task_id).get("C1_check_valid") is True,
+            "动作级 waived + 替代来源应在 Check 后成立")
+    with open(action_case.path("notes", "fallback.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 替代说明（内容被替换）\n")
+    H.check(_conditions(action_case, task_id).get("C1_check_valid") is False,
+            "动作级替代来源变化后旧 Check 必须失效")
+    with open(action_case.path("notes", "fallback.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 替代说明\n")
+    archived = H.archive(action_case, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "动作级 waived 的归档终态")
+
+    # ---- 分支四：前序步骤 step_artifact 产物（不是 delivery 字面路径）----
+    artifact_case = _bootstrap_ready_project(env, "f02b-step-artifact")
+    artifact_definition = """# 两步工作流：前序步骤的 step_artifact 产物
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "artifact-out-step",
+  "content_version": 1,
+  "purpose": "s1 产出实例内 step_artifact，s2 按它验证",
+  "applicability": "仅用于验收",
+  "inputs": {},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "写用例说明", "task_kind": "ordinary",
+     "goal": "在实例产物区写 cases.md，并补齐 0+0 用例",
+     "outputs": [{"id": "cases", "kind": "step_artifact", "path": "cases.md",
+                  "description": "实例内的用例说明", "required": true}],
+     "acceptance": [{"id": "a1", "statement": "说明已落盘且既有测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]},
+    {"type": "task", "id": "s2", "title": "修复 add", "task_kind": "ordinary",
+     "goal": "把 add 改成求和，按 s1 的实例产物验证",
+     "inputs": [{"from": "step", "step": "s1", "output": "cases"}],
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "add 返回两数之和且既有测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1、s2 均完成并归档"]
+}
+```
+"""
+    run_id = _create_run(artifact_case, "artifact-out-step", artifact_definition)
+    artifact_rel = f".wf/workflow-runs/{run_id}/artifacts/s1/cases.md"
+
+    def _write_artifact():
+        _write_test(artifact_case, TEST_WITH_ZERO)
+        target = artifact_case.path(artifact_rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("# 用例说明\n")
+
+    first = _instance_step_to_archived(artifact_case, run_id, "写用例说明", "写 cases.md",
+                                       ["tests/test_calc.py"], [], _write_artifact)
+    H.archive(artifact_case, first, draft_name="s1-finish.json")
+    with open(artifact_case.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    artifact_case.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    task_id = _instance_step_to_archived(
+        artifact_case, run_id, "修复 add", "把 add 改成求和", ["src/calc.py"],
+        [{"from": "step", "step": "s1", "output": "cases"}],
+        lambda: _write_calc(artifact_case, CALC_OK))
+    H.check(_conditions(artifact_case, task_id).get("C1_check_valid") is True,
+            "前序 step_artifact 产物应在 Check 后成立")
+    with open(artifact_case.path(artifact_rel), "w", encoding="utf-8") as handle:
+        handle.write("# 用例说明（内容被替换）\n")
+    H.check(_conditions(artifact_case, task_id).get("C1_check_valid") is False,
+            "前序 step_artifact 产物变化后旧 Check 必须失效")
+    refused = _archive_attempt(artifact_case, task_id, name="probe.json")
+    H.check(refused.code == "WF_CHECK_STALE",
+            f"前序 step_artifact 产物变化后归档必须被拒，实际 {refused.code}")
+    with open(artifact_case.path(artifact_rel), "w", encoding="utf-8") as handle:
+        handle.write("# 用例说明\n")
+    archived = H.archive(artifact_case, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "step_artifact 分支的归档终态")
+    return ("合法略过与实例产物：replacement/unused/动作级 waived 均不被误阻断；"
+            "前序 step_artifact 产物进入输入身份并可失效/恢复")
+
+
+
+ONE_STEP_DEFINITION = """# 单步工作流（无动作）
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "one-step",
+  "content_version": 1,
+  "purpose": "只有一个任务步骤、没有动作",
+  "applicability": "仅用于验收",
+  "inputs": {},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "修复 add", "task_kind": "ordinary",
+     "goal": "把 add 改成求和",
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "add 返回两数之和且测试全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1 完成并归档"]
+}
+```
+"""
+
+
+def f03_artifact_ref_input_resolution(env):
+    """F03：`artifact_ref` 输入按其真实引用结构解析（不是字符串路径）。
+
+    0.0.76：definition validate / run create / approve / start 全部通过，`task-check` 却报
+    WF_VERIFICATION_UNREADY（"declared as a path but has no value"，值其实是引用对象）；
+    把创建输入改成字符串，run create 又拒绝。本场景锁住：合法 artifact_ref 能完成实际验证、
+    进入输入身份，并与 `type=path` 指向同一文件时给出同一失效结果；字符串值被创建入口拒绝。
+    """
+    project = _bootstrap_ready_project(env, "f03")
+    # 负例：artifact_ref 的创建输入写成字符串（形状不成立）必须在创建链上被拒
+    os.makedirs(project.path(".wf", "user-workflows"), exist_ok=True)
+    with open(project.path(".wf", "user-workflows", "artifact-flow.md"), "w",
+              encoding="utf-8") as handle:
+        handle.write(ARTIFACT_DEFINITION)
+    project.wf("definition", "validate", "--id", "artifact-flow")
+    bad_rel = ".wf/.runtime/drafts/run/bad-artifact.json"
+    skeleton = project.wf("run", "create", "--creation-draft", "--id", "artifact-flow",
+                          "--out", bad_rel)
+    bad_path = project.path(skeleton.fact("written") or bad_rel)
+    with open(bad_path, "r", encoding="utf-8") as handle:
+        bad_creation = json.load(handle)
+    bad_creation["inputs"]["spec_path"] = "tests/test_calc.py"
+    with open(bad_path, "w", encoding="utf-8") as handle:
+        json.dump(bad_creation, handle, ensure_ascii=False, indent=2)
+    bad_auth_rel = ".wf/.runtime/drafts/run/bad-artifact-auth.json"
+    auth_draft = project.wf("run", "create", "--authorization-draft",
+                            "--creation", bad_rel, "--out", bad_auth_rel, expect=None)
+    rejected = None
+    if auth_draft.code not in ("WF_RECORD_INVALID", "WF_USAGE_INVALID"):
+        auth_path = project.path(bad_auth_rel)
+        with open(auth_path, "r", encoding="utf-8") as handle:
+            auth_entries = json.load(handle)
+        entries = auth_entries if isinstance(auth_entries, list) else [auth_entries]
+        for entry in entries:
+            for key, value in list(entry.items()):
+                if isinstance(value, str) and value.startswith("TODO"):
+                    entry[key] = "确认这组版本与输入" if key == "reason" else "human:tester"
+        with open(auth_path, "w", encoding="utf-8") as handle:
+            json.dump(entries, handle, ensure_ascii=False, indent=2)
+        rejected = project.wf("run", "create", "--creation", bad_rel,
+                              "--authorization", bad_auth_rel, expect=None)
+    else:
+        rejected = auth_draft
+    # 形状不成立的拒绝点是创建入口（`WF_SEMANTIC_DECISION`：人签过的创建输入不再成立，
+    # 需要人重新确认；`problems` 直接点名该写什么）。要锁的是"被拒 + 说清怎么写"，
+    # 不是某个码值的字面。
+    H.check(rejected.code in ("WF_RECORD_INVALID", "WF_USAGE_INVALID", "WF_SEMANTIC_DECISION"),
+            f"artifact_ref 写成字符串必须被拒，实际 {rejected.code}")
+    H.check("artifact_ref" in json.dumps(rejected.facts, ensure_ascii=False),
+            f"拒绝必须点名 artifact_ref 的形状：{rejected.text()[:500]}")
+    H.check(bool(rejected.payload.get("exit")), "形状不成立时必须给可执行出口")
+
+    # 负例：`text` 输入写成对象（形状不成立）同样在创建链上被拒。
+    text_rel = ".wf/.runtime/drafts/run/bad-text.json"
+    text_skeleton = project.wf("run", "create", "--creation-draft", "--id", "artifact-flow",
+                               "--out", text_rel, "--force")
+    text_path = project.path(text_skeleton.fact("written") or text_rel)
+    with open(text_path, "r", encoding="utf-8") as handle:
+        text_creation = json.load(handle)
+    text_creation["inputs"] = {"spec_path": {"from": "project",
+                                             "path": "tests/test_calc.py"},
+                               "request": {"not": "a string"}}
+    with open(text_path, "w", encoding="utf-8") as handle:
+        json.dump(text_creation, handle, ensure_ascii=False, indent=2)
+    text_auth_rel = ".wf/.runtime/drafts/run/bad-text-auth.json"
+    text_auth = project.wf("run", "create", "--authorization-draft", "--creation", text_rel,
+                           "--out", text_auth_rel, expect=None)
+    text_rejected = text_auth
+    if text_auth.code not in ("WF_RECORD_INVALID", "WF_USAGE_INVALID", "WF_SEMANTIC_DECISION"):
+        auth_path = project.path(text_auth_rel)
+        with open(auth_path, "r", encoding="utf-8") as handle:
+            auth_entries = json.load(handle)
+        entries = auth_entries if isinstance(auth_entries, list) else [auth_entries]
+        for entry in entries:
+            for key, value in list(entry.items()):
+                if isinstance(value, str) and value.startswith("TODO"):
+                    entry[key] = "确认这组版本与输入" if key == "reason" else "human:tester"
+        with open(auth_path, "w", encoding="utf-8") as handle:
+            json.dump(entries, handle, ensure_ascii=False, indent=2)
+        text_rejected = project.wf("run", "create", "--creation", text_rel,
+                                   "--authorization", text_auth_rel, expect=None)
+    H.check("text input must be a string" in json.dumps(text_rejected.facts,
+                                                        ensure_ascii=False),
+            f"text 输入写成对象必须被拒并点名形状：{text_rejected.text()[:500]}")
+
+    run_id = _create_run(project, "artifact-flow", ARTIFACT_DEFINITION,
+                         inputs={"spec_path": {"from": "project",
+                                               "path": "tests/test_calc.py"},
+                                 "request": "注释补在文件顶部即可"})
+    task_id, directory = _advance_to_task(project, run_id)
+    _step_prd(project, directory, "给 calc 补注释", "在 src/calc.py 顶部补一行注释",
+              ["src/calc.py"], [{"from": "input", "name": "spec_path"}])
+    checked = _approve_start_check_archive(project, task_id,
+                                           lambda: _write_calc(project, CALC_TOUCHED))
+    H.expect_equal(checked.position.get("phase"), "finish", "artifact_ref 实例的 Check phase")
+    _write_test(project, TEST_ZERO_FAILS)
+    H.check(_conditions(project, task_id).get("C1_check_valid") is False,
+            "artifact_ref → project 指向的文件变化后旧 Check 必须失效")
+    _write_test(project, CALC_TEST)
+    H.check(_conditions(project, task_id).get("C1_check_valid") is True,
+            "恢复原字节后旧 Check 应重新成立")
+    archived = H.archive(project, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "artifact_ref 实例归档终态")
+    # `text` 输入在本链上被接受、不阻断（它不是本地文件，按设计不进
+    # `verification_inputs_digest`）；形状不成立时由创建入口拒绝（见下方负例）。
+
+    # 等价性：同一个文件用 type=path 描述，失效结果必须一致
+    path_project = _bootstrap_ready_project(env, "f03-path")
+    run_id = _create_run(path_project, "path-flow", PATH_INPUT_DEFINITION,
+                         inputs={"spec_path": "tests/test_calc.py"})
+    task_id, directory = _advance_to_task(path_project, run_id)
+    _step_prd(path_project, directory, "给 calc 补注释", "在 src/calc.py 顶部补一行注释",
+              ["src/calc.py"], [{"from": "input", "name": "spec_path"}])
+    _approve_start_check_archive(path_project, task_id,
+                                 lambda: _write_calc(path_project, CALC_TOUCHED))
+    _write_test(path_project, TEST_ZERO_FAILS)
+    H.check(_conditions(path_project, task_id).get("C1_check_valid") is False,
+            "input → path 指向同一文件时同样必须让旧 Check 失效")
+    _write_test(path_project, CALC_TEST)
+    H.check(_conditions(path_project, task_id).get("C1_check_valid") is True,
+            "input → path 恢复原字节后旧 Check 应重新成立")
+    return "artifact_ref → project 可解析并进入输入身份；字符串值被拒；与 input → path 等效"
+
+
+def f03b_artifact_ref_to_step(env):
+    """F03B：`artifact_ref` 指向**前序步骤产物**（input → artifact_ref → step）。"""
+    project = _bootstrap_ready_project(env, "f03b")
+    run_id = _create_run(project, "artifact-step-flow", ARTIFACT_STEP_DEFINITION,
+                         inputs={"cases_ref": {"from": "step", "step": "s1",
+                                               "output": "cases"}})
+    first = _instance_step_to_archived(
+        project, run_id, "补齐测试用例", "在 tests 增加 0+0 用例",
+        ["tests/test_calc.py"], [], lambda: _write_test(project, TEST_WITH_ZERO))
+    H.archive(project, first, draft_name="s1-finish.json")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    task_id, directory = _advance_to_task(project, run_id)
+    _step_prd(project, directory, "修复 add", "把 add 改成求和", ["src/calc.py"],
+              [{"from": "input", "name": "cases_ref"}])
+    checked = _approve_start_check_archive(project, task_id,
+                                           lambda: _write_calc(project, CALC_OK))
+    H.expect_equal(checked.position.get("phase"), "finish", "artifact_ref → step 的 Check phase")
+    _write_test(project, TEST_ZERO_FAILS)
+    H.check(_conditions(project, task_id).get("C1_check_valid") is False,
+            "artifact_ref → step 解析到的文件变化后旧 Check 必须失效")
+    _write_test(project, TEST_WITH_ZERO)
+    H.check(_conditions(project, task_id).get("C1_check_valid") is True,
+            "恢复原字节后旧 Check 应重新成立")
+    archived = H.archive(project, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "artifact_ref → step 的归档终态")
+    return "artifact_ref → step 可解析并进入输入身份，失效/恢复语义一致"
+
+
+def _record_commit_hook(project):
+    """只让**记录段**提交失败：业务提交照常落地（S16/M09 同法）。"""
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/'; then\n"
+                     "  echo 'injected record-commit failure' >&2\n"
+                     "  exit 1\n"
+                     "fi\n"
+                     "exit 0\n")
+    os.chmod(hook, 0o755)
+    return hook
+
+
+def f04_abandon_record_failure_recovery(env):
+    """F04：异常归档（放弃）记录段提交失败后的恢复导航必须指向**原操作**。
+
+    0.0.76：`task-abandon` 正确返回 `WF_PERSISTENCE_FAILED stage=abandon.record`，但
+    `status`/`gate`/`ready`（任务与实例两轴）一律指向 `archive`，照做得到
+    "finish decision required"；补齐提交后 `task-abandon` 成功，next 又要求 `run advance`
+    记 satisfied，而 `advance` 立刻以 terminal=abnormal 拒绝。本场景锁住：两轴四视图同指
+    `task-abandon`、`archive` 明确拒绝并给原操作出口、续做不需要重新决定、实例按终止/替换处置。
+    """
+    project = _bootstrap_ready_project(env, "f04")
+    run_id = _create_instance(project)
+    task_id = _instance_task_to_archived(project, run_id)
+
+    rel = f".wf/.runtime/drafts/{task_id}/abandon.json"
+    draft = project.wf("task-abandon", "--task", task_id, "--draft", "--out", rel)
+    project.fill_draft(draft.fact("written") or rel, "放弃这一步", reason="改由别的方案做")
+    # 逐项处置按 `--draft` 回显的骨架原样填写（`object` + `action=retain`）：
+    # 0.0.76 的 retain 只认 `path` 键，照骨架写会被 WF_WORKSPACE_UNRESOLVED 挡住。
+    disposition = draft.facts.get("disposition_draft") or []
+    H.check(disposition, "放弃草稿应回显逐项处置骨架")
+    for entry in disposition:
+        entry["action"] = "retain"
+        entry["reason"] = "保留现状由人接手"
+    disposition_rel = f".wf/.runtime/drafts/{task_id}/disposition.json"
+    with open(project.path(disposition_rel), "w", encoding="utf-8") as handle:
+        json.dump(disposition, handle, ensure_ascii=False, indent=2)
+
+    hook = _record_commit_hook(project)
+    failed = project.wf("task-abandon", "--task", task_id, "--decision",
+                        project.path(rel), "--disposition", disposition_rel,
+                        expect="WF_PERSISTENCE_FAILED",
+                        allow=("WF_PERSISTENCE_FAILED",))
+    H.expect_equal(failed.fact("stage"), "abandon.record", "异常归档记录段的阶段事实")
+
+    views = {
+        "status --task": project.wf("status", "--task", task_id),
+        "status --task --short": project.wf("status", "--task", task_id, "--short"),
+        "gate --task": project.wf("gate", "--due", "before_archive", "--task", task_id),
+        "status --run": project.wf("status", "--run", run_id),
+        "gate --run": project.wf("gate", "--due", "before_archive", "--run", run_id),
+    }
+    for label, view in views.items():
+        H.check("task-abandon" in (view.next or ""),
+                f"{label} 必须指向原操作 task-abandon 续做，实际 {view.next!r}")
+        H.check("重入 `archive" not in (view.next or ""),
+                f"{label} 不得把放弃的记录组送去 archive 续做：{view.next!r}")
+    advance = project.wf("run", "advance", "--run", run_id,
+                         expect=("WF_ACTION_INCOMPLETE", "WF_PERSISTENCE_FAILED"))
+    H.check("task-abandon" in (advance.next or ""),
+            f"记录组未入库时 advance 必须指回原操作，实际 {advance.next!r}")
+    H.check("记录组未入库" in (advance.next or ""),
+            f"advance 必须把'记录组未入库'作为可恢复事实给出：{advance.next!r}")
+    H.check("run terminate" not in (advance.next or ""),
+            f"记录组未入库时不得直接引导终止实例：{advance.next!r}")
+
+    # 按视图指向的 archive 走：必须明确拒绝并给出原操作出口（不是 "finish decision required"）
+    refused = project.wf("archive", "--task", task_id, expect="WF_BINDING_MISMATCH",
+                         allow=("WF_BINDING_MISMATCH",))
+    H.check("task-abandon" in json.dumps(refused.facts, ensure_ascii=False),
+            f"archive 拒绝放弃的记录组时必须点名 task-abandon：{refused.text()[:500]}")
+
+    os.remove(hook)
+    # 新会话形态：只给任务 id，不带原决定文件（授权与逐项处置已在记录里）
+    resumed = project.wf("task-abandon", "--task", task_id)
+    H.expect_equal(resumed.facts.get("terminal"), "abnormal", "续做后的终态")
+    H.check("记 satisfied 并推进" not in (resumed.next or ""),
+            f"放弃后不得要求 run advance 记 satisfied（该步骤不会再满足）：{resumed.next!r}")
+    H.check("run terminate" in (resumed.next or ""),
+            f"放弃后应指向实例处置（run terminate/task-replace）：{resumed.next!r}")
+
+    after = project.wf("run", "advance", "--run", run_id,
+                       expect=("WF_SEMANTIC_DECISION", "WF_ACTION_INCOMPLETE"))
+    exits = json.dumps(after.facts.get("exits") or [], ensure_ascii=False)
+    H.check("run terminate" in exits and "task-replace" in exits,
+            f"实例必须给出终止/替换两条出口，实际 {exits[:400]}")
+
+    preview = project.wf("run", "terminate", "--run", run_id, "--preview")
+    H.expect_equal(preview.fact("mode"), "abnormal", "终止预览的模式")
+    listed = {item.get("task_id"): item for item in preview.fact("tasks") or []
+              if isinstance(item, dict)}
+    H.check(task_id in listed, "终止预览应列出该实例的任务（人要看全貌）")
+    H.expect_equal(listed[task_id].get("status"), "archived",
+                   "终止预览必须如实给出该任务已终态")
+    H.expect_equal(listed[task_id].get("terminal"), "abnormal", "终止预览里的任务终态")
+    return "放弃记录段失败：两轴视图同指 task-abandon，archive 明确拒绝，续做后按实例终止处置"
+
+
+def f05_pending_record_discovery(env):
+    """F05：待提交（记录组未入库）的任务必须能被正常公开恢复路径发现。
+
+    0.0.76：`status`/`status --short`/`status --deep`/`ready` 都不列出该任务，还提示
+    "可以建新任务"；只有预先知道任务 id 才能恢复。本场景丢弃任务 id 与旧会话上下文，
+    只凭项目根走公开发现入口，取得恢复对象并用**只带任务 id**的入口补齐记录组。
+    """
+    project = _bootstrap_ready_project(env, "f05")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "calc: 引入错误实现")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "修复 add")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    _write_calc(project, CALC_OK)
+    project.wf("task-check", "--task", task_id, "--self-review", "单行修正，测试全绿")
+
+    hook = _record_commit_hook(project)
+    rel = f".wf/.runtime/drafts/{task_id}/finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    decision = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                        "--quote", "确认收工", "--source", "human:tester",
+                        expect="WF_PERSISTENCE_FAILED", allow=("WF_PERSISTENCE_FAILED",))
+    H.expect_equal(failed.fact("stage"), "archive.record", "记录段失败的阶段事实")
+    H.check((failed.fact("committed") or {}).get("committed") is True,
+            "业务提交应已落地（记录段才是失败段）")
+
+    # ---- 丢弃任务 id 与旧上下文：只用项目根 + 公开发现入口 ----
+    discovered = None
+    for label, argv in (("status", ("status",)),
+                        ("status --short", ("status", "--short")),
+                        ("status --deep", ("status", "--deep")),
+                        ("ready", ("ready",))):
+        view = project.wf(*argv)
+        text = json.dumps(view.facts, ensure_ascii=False)
+        H.check(task_id in text,
+                f"{label} 必须能发现待提交的记录组（0.0.76 的 F05）：{text[:600]}")
+        records = view.facts.get("pending_records") or []
+        H.check(records, f"{label} 必须给出 pending_records 事实")
+        entry = records[0]
+        H.check(entry.get("state") == "pending",
+                f"{label} 的记录组状态应为 pending：{entry}")
+        H.check((entry.get("resume") or {}).get("command"),
+                f"{label} 必须给出可执行的续做命令：{entry}")
+        H.check("archive" in (view.next or ""),
+                f"{label} 的下一步必须指向续做归档，实际 {view.next!r}")
+        discovered = entry
+    H.check(discovered.get("terminal") == "normal", "待提交任务的终态事实")
+
+    # 不因发现其他待恢复对象而阻断不相关的新任务
+    fresh = project.wf("task-new", "--kind", "ordinary", "--title", "另一个不相关的任务")
+    H.check(bool(fresh.fact("task_id")), "发现待恢复对象不应阻断新任务创建")
+
+    os.remove(hook)
+    # 新会话只拿到任务 id：不带原决定文件也要能续做记录组提交
+    resumed = project.wf("archive", "--task", discovered["task"])
+    H.expect_equal((resumed.facts.get("archive_persisted") or {}).get("persisted"), True,
+                   "续做后记录组必须入库")
+    H.check((resumed.facts.get("archive_persisted") or {}).get("resumed_commit") is True,
+            "续做应走记录组补提交（不重复业务提交）")
+    settled = project.wf("status")
+    H.expect_equal(settled.facts.get("pending_records"), [],
+                   "记录组入库后不应再被报成待提交")
+    H.check("task-new" in (settled.next or "") or "选择对象" in (settled.next or ""),
+            f"恢复完成后下一步回到正常选择对象，实际 {settled.next!r}")
+    return "待提交任务可从 status/--short/--deep/ready 发现并用只带任务 id 的入口续做"
+
+
+def m13_task_replan_flow(env):
+    """M13：真正执行 `task-replan` → 改 PRD → 重新批准 → 重新开工 → 归档。"""
+    project = _bootstrap_ready_project(env, "m13")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "calc: 引入错误实现")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "修复 add")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    _write_calc(project, CALC_OK)
+    first = project.wf("task-check", "--task", task_id, "--self-review", "单行修正，测试全绿")
+    H.expect_equal(first.position.get("phase"), "finish", "首次 Check 后的 phase")
+
+    # 实质规划变化：人的决定 → 回 Plan
+    rel = f".wf/.runtime/drafts/{task_id}/replan.json"
+    draft = project.wf("task-replan", "--task", task_id, "--draft", "--out", rel)
+    project.fill_draft(draft.fact("written") or rel, "验收口径要覆盖浮点",
+                       reason="需要把浮点行为纳入验收")
+    replanned = project.wf("task-replan", "--task", task_id, "--decision", project.path(rel))
+    H.expect_equal(replanned.position.get("phase"), "plan", "replan 后应回到 Plan")
+    view = project.wf("status", "--task", task_id)
+    H.expect_equal((view.facts.get("task") or {}).get("phase"), "plan",
+                   "replan 之后任务应回到 Plan 阶段")
+    H.check("task-approve" in (view.next or ""),
+            f"replan 之后必须重新批准，实际 next={view.next!r}")
+    # 旧 Check 在锚点意义上仍指向同一内容，但 plan 阶段不能拿它归档：归档要求 finish。
+    blocked = project.wf("archive", "--task", task_id, expect=None)
+    H.check(blocked.code != "WF_OK",
+            f"replan 之后不得直接归档，实际 {blocked.code}")
+
+    # 改 PRD：新增触碰路径与验收/验证
+    new_block = H.plan_block(
+        ["src/calc.py", "tests/test_calc.py"],
+        [{"id": "a1", "statement": "add 返回两数之和且既有测试通过",
+          "verification_ids": ["v1"]},
+         {"id": "a2", "statement": "浮点入参同样按 a+b 计算",
+          "verification_ids": ["v2"]}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"},
+         {"id": "v2",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-c",
+                                  "from src.calc import add; assert add(0.5, 0.25) == 0.75"]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}])
+    H.write_prd(project, created, H.prd(
+        "修复 add 并覆盖浮点",
+        "`add` 改为求和，并把浮点行为纳入验收。",
+        "- `src/calc.py`\n- `tests/test_calc.py`",
+        "改一行实现，补一条浮点用例。",
+        "不改基线、不改 README。", new_block))
+    reapproved = H.approve(project, task_id, draft_name="approve-2.json",
+                           quote="批准扩大后的规划")
+    H.check("task-start" in (reapproved.next or ""),
+            f"重新批准后应指向重新开工，实际 {reapproved.next!r}")
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("tests", "test_calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(TEST_WITH_ZERO)
+    checked = project.wf("task-check", "--task", task_id, "--self-review",
+                         "实现与浮点验收都已覆盖")
+    H.expect_equal(checked.position.get("phase"), "finish", "重新开工后 Check 的 phase")
+    delivered = list(checked.fact("object_paths") or [])
+    H.check("tests/test_calc.py" in delivered,
+            f"扩大后的触碰面应进入交付集合，实际 {delivered}")
+    archived = H.archive(project, task_id, draft_name="finish-2.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "重新批准后的归档终态")
+    committed = ((archived.facts.get("commit") or {}).get("business_commit") or {}).get("paths") or []
+    H.check("tests/test_calc.py" in committed,
+            f"扩大后的路径应随交付提交，实际 {committed}")
+    return "task-replan → 改 PRD → 重新批准 → 重新开工 → Check → 归档"
+
+
+def m18_review_in_flight_recheck(env):
+    """M18：审查已发起未判定时同内容复检，换操作上下文后继续原轮并归档。"""
+    project = _bootstrap_ready_project(env, "m18")
+    task_id, _directory = _complex_task(project, title="增加 sub 函数（审查在途）")
+    H.authorize_export(project, task_id)
+    launch = project.wf("review-launch", "--task", task_id, "--implementation-cli", "dsh")
+    round_no = launch.fact("round")
+    _, report_path = H.review_context(project, task_id, agent="reviewer-a",
+                                      round_no=round_no)
+    H.write_review_report(report_path, task_id, round_no, verdict="pass",
+                          findings=SUGGESTION)
+    project.wf("lint", "report", "--file", report_path, "--task", task_id)
+    project.wf("review-import", "--task", task_id, "--round", str(round_no))
+
+    # 同内容复检：内容没变，不得要求新开一轮审查
+    notes = H.review_notes(project, task_id, "同一内容复检", "a1 仍由 v1 全绿覆盖",
+                           name="notes-recheck.json")
+    rechecked = project.wf("task-check", "--task", task_id, "--review-notes", notes)
+    H.expect_equal(rechecked.position.get("phase"), "finish", "同内容复检后的 phase")
+    view = project.wf("status", "--task", task_id)
+    scope = view.facts.get("repair_scope") or {}
+    H.check(not any(str(item).startswith("WF_REVIEW") for item in (scope.get("blocking") or [])),
+            f"同内容复检不应把在途审查报成失效：{scope.get('blocking')!r}")
+    launches = scope.get("launches") or []
+    H.check(launches and launches[-1].get("round") == int(round_no),
+            f"同内容复检后应继续原轮（round={round_no}）：{launches}")
+
+    # 换操作上下文：另一次进程 + 只带 --task（无会话绑定）继续原轮
+    rel = f".wf/.runtime/drafts/{task_id}/main-review-{round_no}.json"
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--main-review-draft", rel, "--force")
+    path = project.path(rel)
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    data["adopt"] = "all"
+    data["verdict"] = "pass"
+    for key in list(data.get("axes") or {}):
+        data["axes"][key] = {"conclusion": "pass", "basis": "按材料与仓库复核",
+                             "sources": ["main", "reviewer-a"]}
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    decided = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+                         "--main-review", rel)
+    H.check("wf-finish" in (decided.next or ""),
+            f"原轮判定后应可收工，实际 {decided.next!r}")
+    archived = H.archive(project, task_id, draft_name="finish.json")
+    H.expect_equal(archived.facts.get("terminal"), "normal", "审查在途 + 复检后的归档终态")
+    return "审查在途 → 同内容复检继续原轮 → 换上下文判定 → 归档"
+
+
+# ------------------------------------------------- 完整多步骤业务工作流（§七.6）
+
+TEST_WITH_SUB_ZERO = TEST_WITH_SUB.replace(
+    "    def test_positive(self):\n        self.assertEqual(add(1, 2), 3)",
+    "    def test_positive(self):\n        self.assertEqual(add(1, 2), 3)\n\n"
+    "    def test_zero(self):\n        self.assertEqual(add(0, 0), 0)")
+
+TEST_WITH_SUB_ZERO_NEGATIVE = TEST_WITH_SUB_ZERO.replace(
+    "        self.assertEqual(sub(3, 2), 1)",
+    "        self.assertEqual(sub(3, 2), 1)\n\n"
+    "    def test_negative(self):\n        self.assertEqual(sub(-1, -2), 1)")
+
+# 第一次实施故意让上游用例失败（sub 写成求和），用来产生真实的 Check 失败。
+# 注意：与修正版**长度不同**——同秒内写入同长度的同名文件会让 Python 认为 .pyc 仍有效
+# （mtime 秒级 + size），于是验证读到旧字节；这是 Python 的行为，不是 wf 的判定。
+CALC_SUB_WRONG = ("def add(a, b):\n    return a + b\n\n\n"
+                  "def sub(a, b):\n    # 先按求和写错\n    return a + b\n")
+
+SPEC_READ_ARGV = ["python3", "-c",
+                  "import sys;sys.exit(0 if open('.wf/spec/index.md').read().strip() else 1)"]
+
+M19_DEFINITION = """# 两步业务工作流：先补用例，再实现 sub 并接受审查
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "m19-flow",
+  "content_version": 1,
+  "purpose": "先补 add 的用例，再实现 sub 并按上游测试文件验收",
+  "applicability": "仅用于验收",
+  "inputs": {},
+  "steps": [
+    {"type": "task", "id": "s1", "title": "补齐 add 用例", "task_kind": "ordinary",
+     "goal": "在 tests/test_calc.py 增加 0+0 用例，并按 spec 索引核验",
+     "outputs": [{"id": "cases", "kind": "delivery", "path": "tests/test_calc.py",
+                  "description": "补齐后的测试文件", "required": true}],
+     "acceptance": [{"id": "a1", "statement": "用例补齐、既有测试全绿且 spec 索引可读",
+                     "verification_ids": ["v1", "v2"]}],
+     "verifications": [
+       {"id": "v1", "source": "current_plan", "consume_at": "check",
+        "established_by": {"kind": "current_task"},
+        "stored_in": {"kind": "task_plan", "verification_id": "v1"}},
+       {"id": "v2", "source": "current_plan", "consume_at": "check",
+        "established_by": {"kind": "current_task"},
+        "stored_in": {"kind": "task_plan", "verification_id": "v2"}}]},
+    {"type": "task", "id": "s2", "title": "实现 sub", "task_kind": "ordinary",
+     "goal": "实现 sub 并让上游测试文件全绿",
+     "inputs": [{"from": "step", "step": "s1", "output": "cases"}],
+     "outputs": [],
+     "acceptance": [{"id": "a1", "statement": "sub 返回差值且上游用例全绿",
+                     "verification_ids": ["v1"]}],
+     "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                        "established_by": {"kind": "current_task"},
+                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
+  ],
+  "completion": ["s1、s2 均完成并归档，实例正常结束"]
+}
+```
+"""
+
+
+def m19_full_multi_step_workflow(env):
+    """§七.6：一条完整的多步骤业务工作流。
+
+    同一实例里同时具备：非空验证输入（s1 的 v2 读 `.wf/spec/index.md`）、真实上游产物
+    （s2 的 `from: step` → s1 的 `delivery cases`）、复杂审查（s2 走 complex + 双轴 notes +
+    外审轮）、验证失败修正（s2 第一次实施让上游用例失败 → Check 红 → 修 → 绿）、建议采纳
+    （外审 suggestion → `--post-pass-adoption` 改测试并重检）、安全归档（两次归档 + 实例
+    `run finish` 记录组提交）。
+    """
+    project = _bootstrap_ready_project(env, "m19")
+    run_id = _create_run(project, "m19-flow", M19_DEFINITION)
+
+    # ---- s1：补齐用例（含非空验证输入）----
+    task1, directory1 = _advance_to_task(project, run_id)
+    _step_prd(project, directory1, "补齐 add 用例",
+              "在 tests 增加 0+0 用例，并按 spec 索引核验规则可读",
+              ["tests/test_calc.py"], [],
+              extra_verifications=[{"id": "v2",
+                                    "invocation": {"kind": "argv", "argv": SPEC_READ_ARGV},
+                                    "cwd": ".", "required": True, "consume_at": "check",
+                                    "input_refs": [{"from": "project",
+                                                    "path": ".wf/spec/index.md"}]}])
+    checked1 = _approve_start_check_archive(project, task1,
+                                            lambda: _write_test(project, TEST_WITH_ZERO))
+    H.expect_equal(checked1.position.get("phase"), "finish", "s1 的 Check phase")
+    archived1 = H.archive(project, task1, draft_name="s1-finish.json")
+    H.expect_equal(archived1.facts.get("terminal"), "normal", "s1 归档终态")
+
+    # ---- s2：复杂任务，输入引用 s1 的产物 ----
+    task2, directory2 = _advance_to_task(project, run_id)
+    _step_prd(project, directory2, "实现 sub",
+              "实现 sub 并让上游测试文件全绿（本次按复杂任务走审查）",
+              ["src/calc.py", "tests/test_calc.py"],
+              [{"from": "step", "step": "s1", "output": "cases"}])
+    # 复杂分级要求任务目录里有完整的 design.md / implement.md（产物先于草稿）
+    for name, text in (("design.md", DESIGN), ("implement.md", IMPLEMENT)):
+        with open(project.path(directory2, name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+    approved2 = H.approve(project, task2, draft_name="s2-approve.json",
+                          quote="批准复杂分级与实施计划",
+                          extra_args=("--complexity", "complex"))
+    H.expect_equal(approved2.fact("complexity"), "complex", "s2 的复杂分级")
+    project.wf("task-start", "--task", task2)
+
+    # 第一次实施：用例已补，但 sub 写成求和 → 上游用例失败（真实红证据）
+    _write_calc(project, CALC_SUB_WRONG)
+    _write_test(project, TEST_WITH_SUB_ZERO)
+    notes_fail = H.review_notes(project, task2, "先按猜的写一版", "v1 还没绿",
+                                name="notes-fail.json")
+    failed = project.wf("task-check", "--task", task2, "--review-notes", notes_fail,
+                        expect="WF_CHECK_FAILED")
+    H.expect_equal(failed.tier, "blocked", "Check 失败的档位")
+    H.check(any(item.get("status") == "failed" for item in failed.fact("failed_commands") or []),
+            "失败事实里没有失败命令")
+
+    # 修正 → 绿
+    _write_calc(project, CALC_WITH_SUB)
+    notes_ok = H.review_notes(project, task2, "sub 用统一 a-b 实现，未改对外契约",
+                              "a1 由 v1 在上游用例上全绿覆盖", name="notes-ok.json")
+    passed = project.wf("task-check", "--task", task2, "--review-notes", notes_ok)
+    H.expect_equal(passed.position.get("phase"), "finish", "修正后的 Check phase")
+
+    # 复杂审查：外审 pass + 一条 suggestion
+    H.authorize_export(project, task2)
+    H.review_round(project, task2, findings=SUGGESTION)
+
+    # 采纳建议：补 sub 的负数用例并重检（同一轮可多次采纳）
+    _write_test(project, TEST_WITH_SUB_ZERO_NEGATIVE)
+    notes_adopt = H.review_notes(project, task2, "采纳建议只补用例，未改契约",
+                                 "a1 仍由 v1 覆盖", name="notes-adopt.json")
+    adopt_rel = f".wf/.runtime/drafts/{task2}/adopt.json"
+    with open(project.path(adopt_rel), "w", encoding="utf-8") as handle:
+        json.dump({"round": 1, "finding_ids": ["f1"],
+                   "basis": "按建议补 sub 的负数用例，重跑 Check 全绿"}, handle,
+                  ensure_ascii=False)
+    adopted = project.wf("task-check", "--task", task2, "--review-notes", notes_adopt,
+                         "--post-pass-adoption", adopt_rel)
+    H.check(adopted.fact("post_pass_adoption_skipped") is None,
+            f"采纳被跳过：{adopted.fact('post_pass_adoption_skipped')!r}")
+    H.expect_equal((adopted.fact("post_pass_adoption") or {}).get("finding_ids"), ["f1"],
+                   "采纳记录应在 Check 回显里可见")
+    H.check("wf-finish" in (adopted.next or ""),
+            f"采纳后应指向收工，实际 {adopted.next!r}")
+
+    # 安全归档：业务段 + 记录段都落地
+    archived2 = H.archive(project, task2, draft_name="s2-finish.json")
+    H.expect_equal(archived2.facts.get("terminal"), "normal", "s2 归档终态")
+    H.check((archived2.facts.get("archive_persisted") or {}).get("persisted") is True,
+            "s2 的记录组必须入库")
+    committed = ((archived2.facts.get("commit") or {}).get("business_commit") or {}).get("paths") or []
+    H.check("src/calc.py" in committed and "tests/test_calc.py" in committed,
+            f"两次归档应提交各自的交付路径，实际 {committed}")
+
+    # 实例收尾：末步结案 → run finish（记录组提交）
+    project.wf("run", "advance", "--run", run_id)
+    closing = project.wf("status", "--run", run_id)
+    H.check("run finish" in (closing.next or ""),
+            f"末步结案后应指向 run finish，实际 {closing.next!r}")
+    finish_draft = project.wf("run", "finish", "--run", run_id, "--draft")
+    entry = dict(finish_draft.fact("commit_entry") or {})
+    H.check(entry.get("subject"), "run finish --draft 未预填 commit 条目")
+    entry["source"] = "human:tester"
+    entry["reason"] = "记录组与定义快照一并提交"
+    finish_rel = f".wf/.runtime/drafts/run/{run_id}-finish.json"
+    finish_path = project.path(finish_rel)
+    os.makedirs(os.path.dirname(finish_path), exist_ok=True)
+    with open(finish_path, "w", encoding="utf-8") as handle:
+        json.dump([entry], handle, ensure_ascii=False)
+    finished = project.wf("run", "finish", "--run", run_id, "--decision", finish_rel)
+    H.check(bool(finished.next), "run finish 没有给出下一步")
+    ended = project.wf("status", "--run", run_id)
+    H.expect_equal((ended.facts.get("run") or {}).get("terminal"), "normal", "实例结案终态")
+    return ("多步骤实例：非空输入 + 上游产物 + 复杂审查 + 失败修正 + 采纳 + 安全归档 + 正常结案")
+
+
 # --------------------------------------------------------------- 注册表
 
 
@@ -2647,4 +4063,24 @@ REGISTRY = [
     H.Scenario("M08", "组合：实例子任务 Check 失效的状态查询", m08_instance_task_check_stale),
     H.Scenario("M11", "组合：业务段/记录段先后失败的分阶段恢复", m11_staged_commit_failures),
     H.Scenario("M03B", "组合：实例 from=input 的解析与输入身份", m03b_instance_input_ref),
+    H.Scenario("F01", "F01：前序步骤产物进入检查身份（与 from=project 等效）",
+               f01_upstream_step_input_identity),
+    H.Scenario("F02", "F02：不可解析的步骤/动作引用在批准前被拒",
+               f02_unresolvable_source_refs_rejected),
+    H.Scenario("F02B", "F02B：合法略过与实例产物来源（step_artifact）的输入身份",
+               f02b_skipped_upstream_replacement),
+    H.Scenario("F03", "F03：artifact_ref 输入按其引用结构解析",
+               f03_artifact_ref_input_resolution),
+    H.Scenario("F03B", "F03B：artifact_ref → step 的解析与输入身份",
+               f03b_artifact_ref_to_step),
+    H.Scenario("F04", "F04：放弃记录段失败后的恢复导航与实例处置",
+               f04_abandon_record_failure_recovery),
+    H.Scenario("F05", "F05：待提交记录组的公开发现与恢复",
+               f05_pending_record_discovery),
+    H.Scenario("M13", "组合：task-replan → 改 PRD → 重新批准 → 重新开工 → 归档",
+               m13_task_replan_flow),
+    H.Scenario("M18", "组合：审查在途 × 同内容复检 × 继续原轮 × 归档",
+               m18_review_in_flight_recheck),
+    H.Scenario("M19", "§七.6 完整多步骤业务工作流（输入/上游产物/审查/失败修正/采纳/归档）",
+               m19_full_multi_step_workflow),
 ]

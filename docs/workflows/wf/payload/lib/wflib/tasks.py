@@ -3395,7 +3395,7 @@ def _prior_step_artifact_path(ctx, task, item):
         ctx, task, item.get("stored_in"), consumer_ids=[str(item.get("id"))])
 
 
-def _reject_unconsumable_input_refs(block, task):
+def _reject_unconsumable_input_refs(block, task, ctx=None):
     """批准前拒掉**无法被消费**的 `input_refs` 声明（唯一判据在 `check.input_ref_problems`）。
 
     此前批准只核条目形状（`from` 在取值域内、必填字段非空），绝对路径与"普通任务用
@@ -3407,7 +3407,8 @@ def _reject_unconsumable_input_refs(block, task):
     from . import check as check_mod
 
     problems = check_mod.input_ref_problems(block.get("verifications") or [],
-                                            instance=bool((task or {}).get("run_id")))
+                                            instance=bool((task or {}).get("run_id")),
+                                            ctx=ctx, task=task)
     if not problems:
         return
     first = problems[0]
@@ -3705,7 +3706,7 @@ def cmd_task_approve(ctx, args):
         problems = list(_block_errors)
         if not _block_errors:
             # 与正式批准同一判据（`check.input_ref_problems`）：不能消费的声明不留在人签字前。
-            _reject_unconsumable_input_refs(_block, task)
+            _reject_unconsumable_input_refs(_block, task, ctx)
         pending_qs = extract_plan_questions(prd_text)
         if not problems:
             from . import templates as templates_mod
@@ -4064,7 +4065,7 @@ def cmd_task_approve(ctx, args):
             block, errors = parse_plan_block(prd_text)
             if errors:
                 raise TaskError("WF_TEMPLATE_INCOMPLETE", {"problems": errors})
-            _reject_unconsumable_input_refs(block, task)
+            _reject_unconsumable_input_refs(block, task, ctx)
             _ambiguous, _pairs, _conflict_exits = human_id_conflict(block, task.get("execution"))
             if _ambiguous:
                 raise TaskError("WF_TEMPLATE_INCOMPLETE", {
@@ -7151,7 +7152,7 @@ def _abandon_resume(ctx, task_id, lock_handle):
                                    "先 `wf status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                        next_=_archive_next(bool(task.get("run_id"))),
+                        next_=_archive_next(bool(task.get("run_id")), task.get("terminal")),
                         facts={"terminal": "abnormal", "record_persisted": True, "resumed_commit": True,
                                "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
 
@@ -7194,9 +7195,21 @@ def cmd_task_abandon(ctx, args):
                          "note": ("有**本任务交付面内**未提交改动时，把 disposition_draft 存成文件后"
                                   "用 --disposition 传入；面外/外来未提交改动不进这份骨架，"
                                   "也不视为本任务的待处置项")})
-    if not task_id or not decision_path:
+    if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-abandon requires --task <id> --decision <path>"})
-    decisions = cli._load_decision(decision_path)
+    # 已异常归档、记录组未入库的重入**不需要决定文件**：放弃决定与逐项处置都在记录里，
+    # 续做只是补记录组提交。新会话可能只拿到任务 id、拿不到原决定路径（0.0.76 复现的 F05）。
+    _resume_candidate = None
+    if not decision_path:
+        try:
+            _resume_candidate = load_task(ctx.root, task_id)
+        except records.RecordInvalid:
+            _resume_candidate = None
+        if not (isinstance(_resume_candidate, dict)
+                and _resume_candidate.get("status") == "archived"
+                and _resume_candidate.get("terminal") == "abnormal"):
+            raise TaskError("WF_USAGE_INVALID", {"reason": "task-abandon requires --task <id> --decision <path>"})
+    decisions = cli._load_decision(decision_path) if decision_path else []
     # 放弃是 §4.6 人签封闭清单：决定的 choice 必须是人给出的"放弃"语义，
     # 不能拿一份"批准"决定把任务异常归档（终审 P2-2；与 rework/replace/stop 同口径）。
     from . import decisions as decisions_mod
@@ -7342,9 +7355,16 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         task = _reload_after_git(ctx, task_id, path, task.get("revision"))
     # 设计稿 §5.6：放弃可「保留现状」并记录风险——retain 是合法去向，不再要求
     # 提交/反向修正/承接才放行（2026-11-30 盲审 16-①-2）。
+    # 处置条目的**路径键**是 `object`（草稿骨架与覆盖核对都用它）；此前这里只读 `path`，
+    # 于是照 `--draft` 骨架写 `action=retain` 的人被 `WF_WORKSPACE_UNRESOLVED` 挡住，
+    # 且出口不提字段名（0.0.76 复现：放弃的逐项处置走不通）。`path` 仍接受（旧决定文件）。
     changes = (disposition or {}).get("changes") or []
+    for item in changes:
+        if isinstance(item, dict) and not item.get("path") and item.get("object"):
+            item["path"] = item.get("object")
     retain_paths = sorted({str(item.get("path")) for item in changes
-                           if isinstance(item, dict) and item.get("action") in ("retain", "保留现状")
+                           if isinstance(item, dict)
+                           and str(item.get("action") or "").strip() in ("retain", "保留现状")
                            and item.get("path")})
     leftover = [path for path in scope.uncommitted_paths(ctx.root)
                 if path in set(preview_uncommitted) and path not in set(retain_paths)]
@@ -7409,7 +7429,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                                    "先 `wf status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                     position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                    next_=_archive_next(bool(task.get("run_id"))),
+                    next_=_archive_next(bool(task.get("run_id")), task.get("terminal")),
                     facts={"terminal": "abnormal", "archived_at": task["archived_at"],
                            "record_persisted": True,
                            "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
@@ -8110,6 +8130,10 @@ def settlement_facts(root, task):
     于是"正常归档、记录段待提交"被报成"任务已异常归档，建议 run terminate"，同一个返回里
     `terminal` 却是 `normal`（0.0.74 复现的 P02）。`status`/`gate`/`ready` 各自另判一次，
     现在都读这一个投影。
+
+    **续做动作按原操作类型给出**（`resume`）：正常归档待提交 → 重入 `archive`；异常归档
+    （放弃）待提交 → 重入 `task-abandon`。只按 `pending_record=True` 统一给 `archive`
+    会让放弃的任务被送去一个必然被拒的入口（0.0.76 复现的 F04）。
     """
     task = task if isinstance(task, dict) else {}
     terminal = task.get("terminal")
@@ -8120,18 +8144,100 @@ def settlement_facts(root, task):
             persisted = archive_persisted(root, task)
         except Exception as exc:      # noqa: BLE001 — 读不出的记录事实照实上报，不折成"已完成"
             persisted = {"persisted": False, "reason": f"unreadable: {exc}"}
+    pending_record = bool(archived and not (persisted or {}).get("persisted"))
     return {
         "status": task.get("status"),
         "terminal": terminal,
         "archived": archived,
         "persisted": (persisted or {}).get("persisted") if archived else None,
-        "pending_record": bool(archived and not (persisted or {}).get("persisted")),
+        "pending_record": pending_record,
         "settled": bool(archived and (persisted or {}).get("persisted")),
         "abnormal": terminal == "abnormal",
         "reason": (persisted or {}).get("reason"),
         "record": (persisted or {}).get("record"),
         "commit": (persisted or {}).get("commit"),
+        "resume": _settlement_resume(task, pending_record) if pending_record else None,
     }
+
+
+def pending_record_tasks(root):
+    """归档记录组未入库的任务（公开恢复入口的发现面，唯一实现）。
+
+    只用一个 git 事实筛候选：`.wf/tasks/` 下仍有未提交路径的目录。记录组已入库的任务
+    不会出现在 `git status` 里，因此这里不逐条扫描历史提交（0.0.76 复现的 F05：`status`/
+    `status --short`/`ready` 只列活动任务，待提交的归档任务完全不可发现，只有预先知道
+    任务 id 才能恢复）。
+
+    返回项的形状：`{record, state, task?, title?, terminal?, resume?, reason?}`；
+    `state` 取 `pending`（可续做）或 `unreadable`（记录读不出来，**不**伪装成可续做）。
+    """
+    from . import scope as scope_mod
+
+    try:
+        dirty = scope_mod.uncommitted_paths(root)
+    except Exception:      # noqa: BLE001 — 没有 git 或读不出工作区：不新增失败面
+        return []
+    seen, candidates = set(), []
+    for path in dirty:
+        parts = str(path).split("/")
+        if len(parts) < 3 or parts[0] != ".wf" or parts[1] != "tasks":
+            continue
+        # 归档落点 `.wf/tasks/archive/<月>/<任务目录>`；活动落点 `.wf/tasks/<任务目录>`。
+        rel_dir = "/".join(parts[:5]) if parts[2] == "archive" else "/".join(parts[:3])
+        if rel_dir in seen:
+            continue
+        seen.add(rel_dir)
+        candidates.append(rel_dir)
+    found = []
+    for rel_dir in candidates:
+        record_path = os.path.join(str(root), rel_dir, "task.json")
+        if not os.path.isfile(record_path):
+            # 目录移动的源路径（旧位置已不存在）：由目标位置那一项代表。
+            continue
+        archived_area = rel_dir.startswith(".wf/tasks/archive/")
+        try:
+            task = records.load_json(record_path)
+        except records.RecordInvalid as exc:
+            # 在途记录的损坏由 inspect 的 broken_task_dirs 报；这里只认归档区的不可核实。
+            if archived_area:
+                found.append({"record": rel_dir, "state": "unreadable", "reason": str(exc)})
+            continue
+        if not isinstance(task, dict):
+            continue
+        if task.get("status") != "archived":
+            # 在途任务的记录目录本来就没提交：不是"记录组待提交"（不得当活动任务之外的
+            # 恢复对象，也不得让新任务一建出来就被报成待提交）。
+            continue
+        try:
+            settlement = settlement_facts(root, task)
+        except Exception as exc:      # noqa: BLE001 — 读不出的事实照实上报
+            found.append({"record": rel_dir, "state": "unreadable", "reason": str(exc)})
+            continue
+        if settlement.get("settled"):
+            continue
+        found.append({"record": rel_dir, "state": "pending",
+                      "task": task.get("id"), "title": task.get("title"),
+                      "terminal": settlement.get("terminal"),
+                      "resume": settlement.get("resume"),
+                      "reason": settlement.get("reason")})
+    return found
+
+
+def _settlement_resume(task, pending_record):
+    """待提交记录的**续做动作**（唯一实现）：按原操作类型，不按一个布尔值。
+
+    `archive` 只续做正常归档（它要求 finish 决定）；放弃走 `task-abandon` 的续做分支
+    （授权与逐项处置都在记录里）。两者都是"补记录组提交"，但不能互换。
+    """
+    if not pending_record:
+        return None
+    kind = ((task or {}).get("action") or {}).get("kind")
+    task_id = (task or {}).get("id")
+    if (task or {}).get("terminal") == "abnormal" or kind == "task.abandon":
+        return {"operation": "task-abandon", "task": task_id,
+                "command": f"task-abandon --task {task_id}"}
+    return {"operation": "archive", "task": task_id,
+            "command": f"archive --task {task_id}"}
 
 
 def _parent_of(root, commit):
@@ -8170,7 +8276,7 @@ def review_acceptance_echo(task):
     return review_mod.acceptance_echo(task)
 
 
-def _archive_next(kept_run):
+def _archive_next(kept_run, terminal=None):
     """对象终态收尾后的下一步（唯一措辞）：实例内任务与已终态对象不同。
 
     实例内任务归档后实例仍在途（`kept_run=True`），下一步是 `run advance` 记 satisfied，再按实例继续。
@@ -8178,7 +8284,18 @@ def _archive_next(kept_run):
     （`task-new` 或显式 `--task`/`--run`，实例仍在途时 `run advance`）——
     不把 AI 送回"另开一个新会话/换身份"的旧路（identity rotation 已退役）。
     R12（2026-12-12）：本函数不再读 `write_release`——写权记录已退役，没有"释放"这一步可指引。
+
+    **异常终态不能记 satisfied**（0.0.76 复现的 F04）：放弃（`terminal=abnormal`）的实例
+    步骤不会再被满足，`run advance` 必然拒绝，下一步只能是实例级处置（`run terminate`
+    逐任务处置或由人裁定 `task-replace`）。只按 `kept_run=True` 统一给 `run advance`
+    会把人送进一个立即被拒的动作。
     """
+    if terminal == "abnormal":
+        if kept_run:
+            return ("对象已异常归档（放弃）：该步骤不会再被记 satisfied，不要用 run advance；"
+                    "按实例处置继续——`run terminate` 逐任务处置，或由人裁定 `task-replace` 重建该步骤")
+        return ("对象已异常归档（放弃）；直接 `task-new` 建下一对象，或直接带 `--task <id>` "
+                "指向已有对象")
     if kept_run:
         return ("归档已完成；实例仍在途：下一步 run advance（游标在该步骤上）记 satisfied 并推进，"
                 "不要在这里选择下一对象")
@@ -8898,14 +9015,37 @@ def cmd_archive(ctx, args):
             position_=codes.position(scope="task", task_id=task_id),
             next_=next_,
             facts=facts_payload)
-    if not decision_path and not from_draft:
+    # 已终态对象的重入不需要决定文件：授权（finish/放弃决定）已经在记录里，续做只是
+    # 补记录组提交。新会话可能只拿到任务 id、拿不到原决定路径（0.0.76 复现的 F05）。
+    _existing = None
+    try:
+        _existing = load_task(ctx.root, task_id)
+    except records.RecordInvalid:
+        _existing = None
+    _archived_resume = isinstance(_existing, dict) and _existing.get("status") == "archived"
+    if not decision_path and not from_draft and not _archived_resume:
         raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path> 或 --from-draft <草稿> --quote <原话>"})
+    if _archived_resume and _existing.get("terminal") == "abnormal":
+        # 放弃（异常归档）的记录组只能由原操作续做：`archive` 按 finish 决定工作，走到
+        # 这里只会给出 "finish decision required" 的死路（0.0.76 复现的 F04）。
+        _settlement = settlement_facts(ctx.root, _existing)
+        _resume = _settlement.get("resume") or {"command": f"task-abandon --task {task_id}"}
+        raise TaskError("WF_BINDING_MISMATCH", {
+            "reason": "task was archived abnormally (abandon); archive cannot resume it",
+            "terminal": "abnormal", "task": task_id,
+            "record_pending": _settlement.get("pending_record"),
+            "record": _settlement.get("record"),
+            "exits": [f"重入原操作 `{_resume['command']}` 续做记录组提交"
+                      "（授权与逐项处置都在记录里，不需要重新决定）",
+                      "`archive` 只续做正常归档（它按 finish 决定工作）；放弃不走这里"]},
+            next_=f"这是异常归档（放弃）：用 `{_resume['command']}` 续做，不要用 archive")
     decisions = (cli._decisions_from_draft(from_draft, quote, task_id, source=source)
-                 if from_draft else cli._load_decision(
-                     decision_path, fields=("source", "at", "subject", "choice", "reason")))
+                 if from_draft else (cli._load_decision(
+                     decision_path, fields=("source", "at", "subject", "choice", "reason"))
+                     if decision_path else []))
     finish = [item for item in decisions if decisions_mod.accepts("archive_finish", item.get("choice"))]
     grants = [item for item in decisions if decisions_mod.accepts("commit_grant", item.get("choice"))]
-    if not finish:
+    if not finish and not _archived_resume:
         raise TaskError("WF_RECORD_INVALID", {"reason": "finish decision required",
                                                  "exits": ["先跑 task-check 得到 pass（phase=finish）",
                                                            "在 --decision 文件里写 choice=finish 的收工决定",
@@ -9021,7 +9161,7 @@ def cmd_archive(ctx, args):
                         if task_dir(ctx.root, task_id) else task
             code = "WF_OK" if persisted.get("persisted") else "WF_PERSISTENCE_FAILED"
             _resumed_ignored = ignored_record_paths(ctx.root, [record_rel]) if record_rel else []
-            _resumed_next = (_archive_next(bool(task.get("run_id")))
+            _resumed_next = (_archive_next(bool(task.get("run_id")), task.get("terminal"))
                              if persisted.get("persisted")
                              else "按可达提交查证结果交人核对（不重复归档）")
             if _resumed_ignored:
@@ -9237,7 +9377,7 @@ def cmd_archive(ctx, args):
     finally:
         archive_lock.release()
     _final_ignored = ignored_record_paths(ctx.root, [record_rel])
-    _final_next = _archive_next(bool(task.get("run_id")))
+    _final_next = _archive_next(bool(task.get("run_id")), task.get("terminal"))
     if (archive_overlap or {}).get("shared_paths"):
         _final_next += ("；另一个在途任务的批准触碰面与本次交付集相交（"
                         + ", ".join((archive_overlap.get("shared_paths") or [])[:3])

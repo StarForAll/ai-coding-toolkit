@@ -217,12 +217,245 @@ def _instance_input_context(ctx, task):
                         if isinstance(spec, dict)}
 
 
-def resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None):
+def _ref_source_context(ctx, task):
+    """`from: step` / `from: action` 的解析上下文（唯一实现）。
+
+    两类引用都要落到**真实产物**上：定义侧核声明（对象存在、顺序、产物 id），实例侧核
+    实际结果（步骤/动作结果 + 真实文件）。此前这两类引用被整体当作"由步骤契约负责"，
+    于是不存在的步骤、自引用、不存在的产物都能通过批准并在 Check 之后照常归档
+    （0.0.76 复现的 F02），真实文件的变化也不会让旧 Check 失效（F01）。
+
+    读不出来（实例记录/快照不可用）时返回 `None`，由调用方按"无法核实"处理，不猜。
+    """
+    run_id = (task or {}).get("run_id") if isinstance(task, dict) else None
+    if not run_id:
+        return None
+    from . import runs as runs_mod
+
+    try:
+        run = runs_mod.load_run(ctx.root, run_id) or {}
+    except Exception:      # noqa: BLE001 — 只读投影失败按"无法核实"处理
+        return None
+    if not isinstance(run, dict):
+        return None
+    try:
+        doc, _bytes = runs_mod.fixed_snapshot(ctx, run)
+    except Exception:      # noqa: BLE001 — 快照不可读同样按"无法核实"
+        doc = None
+    task_id = task.get("id")
+    current_step = next((sid for sid, mapping in (run.get("task_map") or {}).items()
+                         if isinstance(mapping, dict) and mapping.get("task_id") == task_id), None)
+    execution = (task or {}).get("execution") or {}
+    return {"ctx": ctx, "task": task, "run": run, "doc": doc,
+            "current_step": current_step,
+            "step_results": run.get("step_results") or {},
+            "instance_inputs": run.get("inputs") or {},
+            "actions": [item for item in execution.get("actions") or []
+                        if isinstance(item, dict) and isinstance(item.get("id"), str)]}
+
+
+def _source_output_problem(code, reason, fix):
+    return {"code": code, "reason": reason, "fix": fix}
+
+
+def _resolve_step_ref(ref, entry, sources, *, phase):
+    """`from: step`：声明面（对象/顺序/产物 id）与真实结果（产物路径）一起核。"""
+    from . import runs as runs_mod
+
+    step_id = ref.get("step")
+    output_id = ref.get("output")
+    if not isinstance(step_id, str) or not step_id.strip():
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID", "input_refs from=step needs a non-empty `step` id",
+            '写成 {"from": "step", "step": "<前序步骤 id>", "output": "<产物 id>"}')
+        return entry
+    if not isinstance(output_id, str) or not output_id.strip():
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID", "input_refs from=step needs a non-empty `output` id",
+            '写成 {"from": "step", "step": "<前序步骤 id>", "output": "<产物 id>"}')
+        return entry
+    doc = sources.get("doc")
+    if not isinstance(doc, dict):
+        entry["problem"] = _source_output_problem(
+            "WF_RECORD_INVALID",
+            "instance definition snapshot is not readable; the referenced step cannot be checked",
+            "先由 repair/`inspect` 核对实例快照与记录，再重跑")
+        return entry
+    steps = [item for item in doc.get("steps") or [] if isinstance(item, dict)]
+    order = {item.get("id"): index for index, item in enumerate(steps)}
+    source = next((item for item in steps if item.get("id") == step_id), None)
+    if source is None:
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID",
+            f"input_refs references a step the workflow definition does not declare: {step_id!r}",
+            "改成定义里真实存在的前序步骤 id（现有：" +
+            ", ".join(str(item.get("id")) for item in steps) + "）")
+        return entry
+    current = sources.get("current_step")
+    if current and step_id == current:
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID",
+            f"input_refs references its own step's output (self-reference): {step_id!r}",
+            "只引用**严格早于**当前步骤的产物；本步骤自己的产物不能当作本步骤的输入")
+        return entry
+    if current and order.get(step_id, -1) > order.get(current, -1):
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID",
+            f"input_refs references a later step: {step_id!r} (current step is {current!r})",
+            "只引用严格早于当前步骤的产物；后续步骤的产物在消费时点还不存在")
+        return entry
+    outputs = [item for item in source.get("outputs") or [] if isinstance(item, dict)]
+    if not any(item.get("id") == output_id for item in outputs):
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID",
+            f"step {step_id!r} does not declare output {output_id!r}",
+            "改成该步骤声明的产物 id（现有：" +
+            (", ".join(str(item.get("id")) for item in outputs) or "无产物声明") + "）")
+        return entry
+    result = (sources.get("step_results") or {}).get(step_id) or {}
+    kind = result.get("kind")
+    if kind == "satisfied":
+        found = next((item for item in result.get("outputs") or []
+                      if isinstance(item, dict) and item.get("id") == output_id), None)
+        path = (found or {}).get("path")
+        if not (found or {}).get("resolved") or not isinstance(path, str) or not path:
+            entry["problem"] = _source_output_problem(
+                "WF_RECORD_INVALID",
+                f"step {step_id!r} output {output_id!r} has no resolvable path in its recorded result",
+                "按 `status --run` 核对上游产物记录；产物声明写错时改定义并按实例迁移/新建路径处理")
+            return entry
+        return _local_entry(entry, path)
+    if kind == "skipped":
+        # 合法略过的两条分支必须都放行：`unused`（本消费方**不使用**该产物 → 不是本地输入，
+        # 也不是缺陷）与 `replacement`（核替代来源的真实产物）。只查替代路径会把
+        # `unused` 判成"没有确认替代"——那是把合法声明误判成阻断。
+        consumers = [item for item in (sources.get("consumer_ids") or []) if item]
+        if current and current not in consumers:
+            consumers.append(current)
+        alternative = runs_mod._declared_alternative(doc, source, consumers or [step_id],
+                                                     output_id)
+        if alternative and alternative.get("mode") == "unused":
+            return entry
+        stored = {"kind": "step_output", "step_id": step_id, "output_id": output_id,
+                  "verification_id": (sources.get("consumer_ids") or [None])[0]}
+        path = runs_mod.step_output_source_path(sources.get("ctx"), sources.get("task"), stored,
+                                                tuple(item for item in
+                                                      (sources.get("consumer_ids") or [])
+                                                      if item))
+        if not path:
+            entry["problem"] = _source_output_problem(
+                "WF_DEPENDENCY_UNMET",
+                f"upstream step {step_id!r} was skipped and no confirmed replacement resolves "
+                f"for this consumer's output {output_id!r}",
+                "为这个消费方在该步骤的 skip.downstream 里声明 replacement/unused，"
+                "或改用真实存在的产物来源")
+            return entry
+        return _local_entry(entry, path)
+    entry["problem"] = _source_output_problem(
+        "WF_DEPENDENCY_UNMET",
+        f"upstream step {step_id!r} has no satisfied result ({kind or 'no result'})",
+        "先让该步骤正常归档并推进实例；被合法略过时按 skip.downstream 的替代声明消费")
+    return entry
+
+
+def _resolve_action_ref(ref, entry, sources, *, phase):
+    """`from: action`：同一任务内前序动作的已声明产物。"""
+    from . import runs as runs_mod
+
+    action_id = ref.get("action")
+    output_id = ref.get("output")
+    if not isinstance(action_id, str) or not action_id.strip():
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID", "input_refs from=action needs a non-empty `action` id",
+            '写成 {"from": "action", "action": "<动作 id>", "output": "<产物 id>"}')
+        return entry
+    if not isinstance(output_id, str) or not output_id.strip():
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID", "input_refs from=action needs a non-empty `output` id",
+            '写成 {"from": "action", "action": "<动作 id>", "output": "<产物 id>"}')
+        return entry
+    actions = sources.get("actions") or []
+    source = next((item for item in actions if item.get("id") == action_id), None)
+    if source is None:
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID",
+            f"input_refs references an action this task does not declare: {action_id!r}",
+            "改成当前步骤声明的动作 id（现有：" +
+            (", ".join(str(item.get("id")) for item in actions) or "本步骤没有动作") + "）")
+        return entry
+    outputs = [item for item in source.get("outputs") or [] if isinstance(item, dict)]
+    if not any(item.get("id") == output_id for item in outputs):
+        entry["problem"] = _source_output_problem(
+            "WF_USAGE_INVALID",
+            f"action {action_id!r} does not declare output {output_id!r}",
+            "改成该动作声明的产物 id（现有：" +
+            (", ".join(str(item.get("id")) for item in outputs) or "该动作没有产物声明") + "）")
+        return entry
+    result = source.get("result")
+    if result == "done":
+        path = runs_mod._action_output_path(sources.get("doc"), action_id, output_id,
+                                           sources.get("instance_inputs"),
+                                           step_id=sources.get("current_step"))
+        if not path:
+            entry["problem"] = _source_output_problem(
+                "WF_RECORD_INVALID",
+                f"action {action_id!r} output {output_id!r} has no resolvable path",
+                "改定义里的产物 path（或 `{input: name}`），并按实例迁移/新建路径处理")
+            return entry
+        return _local_entry(entry, path)
+    if result == "waived":
+        alternative = runs_mod._declared_alternative(sources.get("doc"), source,
+                                                     [item for item in
+                                                      (sources.get("consumer_ids") or [])
+                                                      if item] or [action_id],
+                                                     output_id)
+        if alternative and alternative.get("mode") == "unused":
+            return entry
+        if alternative:
+            path, _detail = runs_mod._replacement_path(
+                sources.get("ctx"), sources.get("doc"), alternative.get("replacement"),
+                sources.get("step_results") or {}, sources.get("instance_inputs"),
+                step_id=sources.get("current_step"))
+            if path:
+                return _local_entry(entry, path)
+        entry["problem"] = _source_output_problem(
+            "WF_DEPENDENCY_UNMET",
+            f"action {action_id!r} was waived and no confirmed replacement resolves for "
+            f"output {output_id!r}",
+            "为该消费方在该动作的 skip.downstream 里声明 replacement/unused，"
+            "或改成会实际产出该文件的动作")
+        return entry
+    if phase == "plan":
+        # 动作结果在开工后才确定：规划期只核声明面，结果留到实际消费时核。
+        return entry
+    entry["problem"] = _source_output_problem(
+        "WF_DEPENDENCY_UNMET",
+        f"action {action_id!r} has no done result yet ({result or 'pending'}); "
+        f"its output {output_id!r} cannot be consumed",
+        "先完成该动作（或按 skip 声明合法略过并给出替代）再重跑 Check")
+    return entry
+
+
+def _local_entry(entry, path):
+    """把解析出的真实文件登记成"可读取的本地输入"（锚点身份的唯一入口）。"""
+    try:
+        normalized = paths_mod.normalize(path)
+    except Exception as exc:      # noqa: BLE001 — 记录里的路径不成立要报出原因
+        entry["problem"] = _source_output_problem(
+            "WF_PATH_INVALID", f"resolved artifact is not a project-relative path: {exc}",
+            "改定义里的产物 path（不能是绝对路径/项目外路径）后按实例迁移处理")
+        return entry
+    entry.update(local=True, path=normalized)
+    return entry
+
+
+def resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None, sources=None,
+                      phase="consume"):
     """单条 `input_refs` 引用的解析（**唯一实现**）。
 
     三个消费面共用这一个函数，避免"批准期按 A 语义通过、锚点按 B 语义丢掉"：
 
-    - **批准期适用性校验**（`input_ref_problems`）：只看形状与上下文适用性；
+    - **批准期适用性校验**（`input_ref_problems`）：形状、上下文适用性、声明对象/顺序/产物；
     - **Check 锚点身份**（`verification_input_paths`）：取 `local=True` 的 `path`；
     - **执行期就绪核对**（`declared_input_problems`）：`problem` 即阻断原因。
 
@@ -230,9 +463,14 @@ def resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None):
 
     - `local=True` 表示"按项目相对路径读取的本地文件"，`path` 已规范化；
     - `secret_ref` 永不读取、永不记录、永不进入摘要（秘密边界，不是缺陷）；
-    - `step`/`action` 是步骤/动作产物引用（由步骤契约核），不是本地文件输入；
+    - `step`/`action` 解析成前序步骤/本任务前序动作的**真实产物文件**：它既进锚点身份，
+      也在消费时核结果（0.0.76 的 F01/F02：此前被整体当作"由步骤契约负责"，既不核声明
+      也不进输入身份，改上游文件后旧 Check 仍然成立、不存在的步骤也能归档）；
     - 绝对路径、`..` 逃逸、`~`、反斜杠、空值、未知 `from`、缺实例上下文的
       `input`/`step`/`action` 都是 **problem**——不许静默丢弃。
+
+    `sources` 是 `_ref_source_context` 的结果：没有它（或实例记录读不出来）时只核形状，
+    声明对象与真实结果留给带上下文的调用方，不在这里猜。
     """
     ref = ref if isinstance(ref, dict) else {}
     kind = ref.get("from")
@@ -279,11 +517,32 @@ def resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None):
             return _problem("WF_USAGE_INVALID",
                             f"input_refs names an instance input the definition does not declare: {name!r}",
                             "改成定义已声明的输入名，或改用 {\"from\": \"project\", \"path\": \"...\"}")
-        if input_types.get(name) not in ("path", "artifact_ref"):
+        declared_type = input_types.get(name)
+        if declared_type not in ("path", "artifact_ref"):
             # 定义没把该输入声明成路径：它不是本地文件输入，不读取也不冒充锚点。
             return entry
         value = (run_inputs or {}).get(name) if isinstance(name, str) else None
         entry["declared"] = value
+        if declared_type == "artifact_ref":
+            # `artifact_ref` 的值本身就是一条**引用对象**（机制稿 §7.1：可解析的
+            # project/step 引用），不是字符串路径。此前与 `path` 共用"必须是字符串"
+            # 的假设：创建入口按引用对象收下，Check 却按字符串读，于是合法声明进入
+            # "run create 要求对象 / Check 要求字符串"的死循环（0.0.76 复现的 F03）。
+            if not isinstance(value, dict):
+                return _problem("WF_RECORD_INVALID",
+                                f"instance input `{name}` is declared as artifact_ref but its value "
+                                "is not a reference object",
+                                '在 run create 的 inputs 里写成引用对象，例如 '
+                                '{"from": "project", "path": "tests/test_x.py"}')
+            nested = resolve_input_ref(value, instance=instance, run_inputs=run_inputs,
+                                       input_types=input_types, sources=sources, phase=phase)
+            if nested["problem"]:
+                return _problem(nested["problem"]["code"],
+                                f"instance input `{name}` → {nested['problem']['reason']}",
+                                nested["problem"]["fix"], declared=nested["declared"])
+            entry.update(local=nested["local"], path=nested["path"],
+                         declared=nested["declared"], via=value.get("from"))
+            return entry
         if not isinstance(value, str) or not value.strip():
             return _problem("WF_RECORD_INVALID",
                             f"instance input `{name}` is declared as a path but has no value",
@@ -302,35 +561,63 @@ def resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None):
             return _problem("WF_USAGE_INVALID",
                             f"input_refs from={kind} is only meaningful inside an instance step task",
                             "普通任务写项目内文件：{\"from\": \"project\", \"path\": \"...\"}")
-        # 步骤/动作产物由步骤契约核验（不是本地文件读取），不进入输入锚点。
-        return entry
+        if sources is None:
+            # 没有实例上下文（记录/快照读不出来，或调用方只做形状核对）：不猜，
+            # 由带上下文的调用方给出声明面与真实结果的事实。
+            return entry
+        if kind == "step":
+            return _resolve_step_ref(ref, entry, sources, phase=phase)
+        return _resolve_action_ref(ref, entry, sources, phase=phase)
     return _problem("WF_USAGE_INVALID",
                     f"unsupported input_refs from={kind!r}",
                     "取值域：project / secret_ref / input / step / action")
 
 
-def input_ref_entries(ctx, task, verification):
-    """一条验证声明的输入引用解析结果（唯一实现；上层三个视图共用）。"""
+def input_ref_entries(ctx, task, verification, *, phase="consume"):
+    """一条验证声明的输入引用解析结果（唯一实现；上层三个视图共用）。
+
+    `phase="plan"` 是批准期：动作结果要开工后才有，规划期只核声明面（存在/顺序/产物 id），
+    真实结果与文件留到实际消费时核（F02 的"只有运行时才能确定的问题"）。
+    """
     instance = bool((task or {}).get("run_id")) if isinstance(task, dict) else False
     run_inputs, input_types = _instance_input_context(ctx, task) if instance else ({}, None)
+    sources = None
+    if instance:
+        sources = _ref_source_context(ctx, task)
+        if sources is not None:
+            verification = verification if isinstance(verification, dict) else {}
+            sources = dict(sources, consumer_ids=[
+                verification.get("id"),
+                (verification.get("stored_in") or {}).get("verification_id")])
     return [resolve_input_ref(ref, instance=instance, run_inputs=run_inputs,
-                              input_types=input_types)
+                              input_types=input_types, sources=sources, phase=phase)
             for ref in (verification or {}).get("input_refs") or []]
 
 
-def input_ref_problems(verifications, *, instance):
+def input_ref_problems(verifications, *, instance, ctx=None, task=None):
     """批准期适用性校验（唯一实现）：返回不能消费的 `input_refs` 条目。
 
     `instance=False` 时 `from=input/step/action` 一律是缺陷——普通任务没有实例上下文，
     批准这类声明等于让人签一份机制永远读不到的东西（2026-12-13 复现的 P01）。
+    实例任务另核声明面：步骤/动作是否存在、是否严格早于消费方、是否声明了该产物
+    （0.0.76 复现的 F02：不存在的步骤与动作能一路批准并正常归档）。
     """
+    sources = _ref_source_context(ctx, task) if (instance and ctx is not None) else None
+    run_inputs, input_types = (_instance_input_context(ctx, task)
+                               if (instance and ctx is not None) else ({}, None))
     problems = []
     for verification in verifications or []:
         if not isinstance(verification, dict):
             continue
         vid = verification.get("id")
+        per_verification = None
+        if sources is not None:
+            per_verification = dict(sources, consumer_ids=[
+                vid, (verification.get("stored_in") or {}).get("verification_id")])
         for ref in verification.get("input_refs") or []:
-            entry = resolve_input_ref(ref, instance=instance)
+            entry = resolve_input_ref(ref, instance=instance, run_inputs=run_inputs,
+                                      input_types=input_types, sources=per_verification,
+                                      phase="plan")
             if entry["problem"]:
                 problems.append(dict(entry["problem"], verification=vid,
                                      **{"from": entry["from"], "declared": entry["declared"]}))
@@ -340,9 +627,12 @@ def input_ref_problems(verifications, *, instance):
 def verification_input_paths(ctx, task):
     """验证声明里可安全读取的本地输入路径（锚点输入身份，R3）。
 
-    只收解析成立的项目相对路径（`from: project`，以及实例 `from: input` 且定义声明为
-    path/artifact_ref）。解析不成立的条目不是"没有输入"：`declared_input_problems` 会把
-    同一个判据报成就绪问题，Check 因此不能带着"已声明却没核"的输入报绿。
+    只收解析成立的项目相对路径（`from: project`；实例 `from: input` 且定义声明为
+    path/artifact_ref；实例 `from: step`/`from: action` 解析到的真实产物文件）。解析不成立
+    的条目不是"没有输入"：`declared_input_problems` 会把同一个判据报成就绪问题，Check 因此
+    不能带着"已声明却没核"的输入报绿。同一份真实文件不论用哪种合法引用描述，都得到同一条
+    输入身份——`from: project` 与 `from: step` 指向同一文件时，文件变化同样让旧 Check 失效
+    （0.0.76 的 F01：`from: step` 既不进锚点也不核文件）。
     路径本身不进入交付集合，只作为规则输入进入 `verification_inputs_digest`——避免污染
     提交面、审查材料与 `content_paths` 的人工验收语义。
     """
