@@ -6,7 +6,7 @@
   指令文件里的 `TRELLIS:` 托管块、平台集成目录中的 `trellis-*`/已知 hook 文件、
   host hook 配置里的 Trellis 条目、`.dsh/DSH.md`/`.snow/SNOW.md` 的 Trellis 内容。
 - 只读/诊断命令与 `--draft`/`--preview` 调用一律放行；`install` 允许投放 `.wf/`
-  资产并打印迁移线索；`repair`/`uninstall` 放行；`status`/`enable` 只读报告。
+  资产并打印迁移线索；`repair`/`uninstall` 放行；`status` 只读报告。
   `upgrade` 不设 Trellis 专用前置（迁移验收属于项目切换那次操作）。
 - 迁移记录 `.wf/install/trellis-migration.json` 只在 `.trellis/spec/**/*.md`
   仍存在（证据窗口）时校验并逐条报告缺项；源资料删除后记录只留作历史，不再重验。
@@ -100,11 +100,11 @@ STALE_PATTERNS = (
 )
 
 # 只读/诊断/退出命令：Trellis 迁移期间仍可用。`spec` 用于吸收后的正文读取与校验；
-# `status`/`enable` 用于看事实；`repair`/`uninstall` 在引导层直接转交，不经过本门禁。
+# `status` 用于看事实；`repair`/`uninstall` 在引导层直接转交，不经过本门禁。
 # 任何带 `--draft`/`--preview` 的调用同样只读（草稿文件不是业务进度）。
 ALLOWED_COMMANDS = frozenset({
     "status", "ready", "inspect", "gate", "review-status", "spec",
-    "help", "version", "lint", "project", "enable", "confirm-executor",
+    "help", "version", "lint", "project",
     "repair", "uninstall",
 })
 

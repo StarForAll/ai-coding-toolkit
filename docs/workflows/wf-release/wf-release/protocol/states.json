@@ -234,7 +234,7 @@
       ],
       "to": [],
       "keeps_position": true,
-      "notes": "人的休息决定；恢复核真实 WIP、候选和前置（写权只作诊断，不参与判定）；不清挂起"
+      "notes": "人的休息决定；恢复核真实 WIP、候选和前置；不清挂起"
     },
     {
       "id": "resume",
@@ -249,7 +249,7 @@
       ],
       "to": [],
       "keeps_position": true,
-      "notes": "恢复暂停；不改变 phase/status（写权只作诊断，不参与判定）"
+      "notes": "恢复暂停；不改变 phase/status"
     },
     {
       "id": "suspend",

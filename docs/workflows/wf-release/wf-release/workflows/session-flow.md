@@ -1,13 +1,13 @@
 # 会话流程（session-flow）
 
-> 会话身份、持久绑定与交接留痕。身份由**显式对象键**派生（`task:<id>`/`run:<id>`/`project`，不读宿主映射/OS 锚点；`--envelope`/stdin 只承载 inputs，不再承载身份）；对象由命令行给出，没有 `bind` 命令；旧绑定留档。
-> 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 保护**记录文件**的原子写；`.wf/writer.json` 只承载维护互斥与回执，不是任何会话写入的前置；交接留痕只是任务记录里的进度说明。
+> 对象键与交接留痕。对象只由**显式 `--task`/`--run`** 给出（对象键为 `task:<id>`/`run:<id>`/`project`，不读宿主映射/OS 锚点；`--envelope`/stdin 只承载 inputs）；没有 `bind` 命令，不设持久绑定或会话身份。
+> 多会话可并行写同一项目（各做各的对象）；`.wf-lock` 保护**记录文件**的原子写；`.wf/.runtime/maintenance.json` 是维护标记、`.wf/install/maintenance.jsonl` 是维护回执；交接留痕只是任务记录里的进度说明。
 
 ## 一、控制步骤（scope=control；这些步骤**不进 gate**，`gate --due` 接受 before_execute|before_check|before_archive|after_archive（缺省 before_archive））
 
 > 本节的 `control.*` 步骤只作事实留痕，`gate` 不核它们，**不做也能继续写**。
-> 会话写权已退役（2026-12-05）：没有 `writer release` 可做，`.wf/writer.json` 只承载
-> 维护互斥与回执；会话本地意图在会话侧车（`.wf/.runtime/sessions/<key>.json`）。
+> 不设会话写权（2026-12-12）：没有 acquire/release，也没有 `writer.json`；会话本地意图在对象侧车
+> （`.wf/.runtime/objects/<object-key>.json`）。
 
 ## 二、控制步骤清单（`record` 指“该留痕时建议记录”，**不是门禁**：缺了不阻断任何写入）
 
@@ -16,22 +16,20 @@
 - 时点：归档持久化核实后与启动校验通过后
 - enforcement: `wflib/tasks.py::cmd_task_reassess`（单任务；未挂起时幂等返回）
 - 动作：复评指定任务的挂起条件（`--task` 必填）；未挂起时幂等返回、不写记录。返工由 `task-rework` 承载（建 R、挂起 T、继承前置，已交付）。
-- 出口：复评不再要求写权（写权只作诊断）；完整复评路径已交付（`task-reassess`）。
+- 出口：复评不再要求写权（写权已退役）；完整复评路径已交付（`task-reassess`）。
 
 ## 三、运行约定（会话纪律与执行器）
 
 本节是运行约定的定义位；并行/绑定细则的**完整定义位**是 `wf-continue`「工作习惯」，本节第 6 条是同步摘要——改任一处必须同批对齐另一处，避免副本漂移。
 
 0. **旧身份文件是运行态/历史**（`.wf/.runtime/attachments/`、`anchors.json`、`.wf/session-bindings/`）：
-   S1 起写命令以显式 `--task` 选择对象，这些文件只作兼容读取/提示；旧启用留下的孤儿附件不影响判定，
-   由人按需清理即可。不要为了让旧附件/绑定“干净”而阻塞任务。
+   写命令以显式 `--task` 选择对象；这些文件不读、不巡检、不修复，也不影响判定。
 
 1. **对象由命令行给出**：写命令必须带显式 `--task <id>`（实例用 `--run <id>`）；`task-new` 返回新 id。
-   不再从会话绑定补默认对象；`session-bindings` 的读取已删除（R12，2026-12-12），旧目录只是运行态残留。
-   **不需要先启用**：`status` 已给 Trellis 迁移/集成状态与平台事实（`enable` 是同一 doctor 的兼容名），不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft`/`--commit-delivery` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。旧自动身份/绑定只在
-   兼容旧会话时读取；带显式 `--task` 的命令不依赖它。**请求信封的身份语义已退役**：
+   不设默认对象；旧 `.wf/session-bindings/` 只是运行态残留，不读、不巡检、不修复。
+   **不需要先启用**：`status` 已给 Trellis 迁移/集成状态与平台事实，不是任何写命令的前置。`.trellis/` 或仍在加载 Trellis 的集成存在时，带显式 `--task` 的业务写命令同样会被 `WF_FLOW_CONFLICT` 阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，窗口关闭后日常不再遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。**请求信封的身份语义已退役**：
    `--envelope <file>` 与 stdin 只承载 `inputs`（决定内联等），不携带 provider/identity；
-   `WF_IDENTITY_UNRESOLVED`/`WF_NOT_ENABLED` 不再阻断显式对象路径。
+   `WF_IDENTITY_UNRESOLVED` 已不再产生（码表保留 retired 说明）；`WF_NOT_ENABLED` 同样退役。
 2. **不代人作答、不代跑终端确认与维护预览指纹**；人的决定只经命令契约声明的人类输入通道承载
    （`--decision`/`--plan`/`--disposition` 与 judgments、authorize、accept-unknown 等 `--file` 类输入；
    形状以 `wf help <命令>` 的 `inputs` 为准）。

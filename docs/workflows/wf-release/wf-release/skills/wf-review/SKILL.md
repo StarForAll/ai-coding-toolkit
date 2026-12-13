@@ -13,10 +13,10 @@ user-invoked: true
 
 - 头部 `<!-- wf-review-agent:v1 status=done -->` 与 `<!-- wf-review-report:v1 -->` 标记；
 - JSON 块字段（至少）：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`read-scope`、`verdict`、`findings`；`axes` **可选**——核实过哪轴就填 `pass`/`fail` + `basis`，不填按未覆盖（机制不替你补 pass，未覆盖轴走缺口通道）。（`read-scope` 默认 `["materials"]`，必填、仓库相对、不得与本轮 `exclusions` 交叠；排除面由本轮 launch 记录承载，报告不再自报 `excluded-scope`——旧报告带它仍可导入，内容忽略）；
-- `findings` 条目只写 `id`/`severity`/`statement`/`evidence`；blocking 由主会话逐条关闭。
+- `findings` 条目写 `id`/`severity`/`statement`/`evidence`；blocking 还必须带 `assertion_ref`：验收项/验证项写裸 id（如 `a1`/`v1`），spec 写 `.wf/spec/...md` 或 `path#clause-id`，触碰面写 `t:<路径>`（finding 另带 `location`，可含 `:行号`）；suggestion 可省。blocking 由主会话逐条关闭。
 
 主会话复核可用 `protocol: wf-main-min-v1` 的简短文件（`task`/`round`/`adopt`/`verdict`/`findings`），
-入口补成内部覆盖视图；不再要求五轴枚举/reliance 表。`adopt` 写 `all`/`none`/槽位数组表达采信，不写 = 不采信。旧五轴报告仍可读，不需要重写。
+入口补成内部覆盖视图；不再要求五轴枚举/reliance 表。`adopt` 写 `all`/`none`/槽位数组表达采信，不写 = 不采信。主会话复核只接受 `wf-main-min-v1`；reviewer 报告只接受 `wf-review-min-v1`（旧五轴/旧 `wf-review-v1` 明确拒绝）。
 
 
 > **判断指引**：关闭证据必须指回那个问题（见 `wf-repair-loop` 0 节）；"沿用"必须点名 `d:` 位置（见 `wf-review-action`「报告还能不能沿用」）；标准本身该不该改见 `wf-spec-update`「改的是"尺子"还是"判断"」。
@@ -32,7 +32,7 @@ user-invoked: true
 其他形态（写了一半的目录名、混入 slug 前缀的 id）按目录名/id 错配拒绝：`WF_RECORD_INVALID` 的 facts
 会回显 `actual_id` 与 `task_dir`，按 exit 改用记录 id 重试即可；**不要自行组装材料、不要重算锚点**。
 **命令与对象**：`review-context --task <id> --round <n> --as <评审者标识>`（**`--as` 是必填**：
-署名是自报字段，没有宿主身份回退；不传会直接 `WF_IDENTITY_UNRESOLVED`）。同一 CLI 的第二个独立会话
+署名是自报字段，没有宿主身份回退；不传会直接 `WF_USAGE_INVALID`）。同一 CLI 的第二个独立会话
 用**不同的标识**（如 `codex-b`）即可——文件名 `review-<as>.md` 就是这份证据的身份，同轮同名只能有一份；
 不必换 CLI，也不必把标识谎称成另一个 CLI。
 旗标拼写、取值与示例只在 `wf help review-context`（入口用法的权威面）。
@@ -47,7 +47,7 @@ user-invoked: true
 
 ## 步骤
 
-1. 运行上面的 `review-context`（默认就是最小报告；旧五轴骨架才加 `--full`），拿到 `report_path` 与 `materials`。
+1. 运行上面的 `review-context`（最小报告；没有旧协议骨架），拿到 `report_path` 与 `materials`。
    若它报**轮次未发起**（`WF_SEMANTIC_DECISION`，reason 指向未 launch）：**停止并回报**，
    不要自行组装材料、不要自算锚点；由主会话先 `review-launch`，再重新取材料。
 2. 只读 `materials` 里的材料（`diff.patch` 是相对**任务基线**的差异；`prd.md` 是本次批准的需求；`check.json` 是 Check 锚点；`tests.json` 是已执行的验证命令，其 `logs[]` 只含**通过证据身份核对**的脱敏验证日志（每条带 `verified: true` 与 `recorded_digest`）；Check 引用了但字节不符或读不到的日志**不进包**，改在 `status.json.problems` 列出原因——按"证据不可核实"处理，**必须作为 finding 报出**；`tests.json.failing_runs` 是开发期失败运行的**脱敏摘要行**（`verification_id`/`status`/`at`，末行输出在 `last_line`），不是日志全文——用它判断"测试是否真的经历过失败"，不要把它当成当前 Check 的证据；该键缺失表示没有失败运行）。材料包不足时，可只在 `readable_scope` 内只读仓库补充（业务代码、spec、PRD，以及实例任务的 `readable_scope.artifacts` 列出的步骤产物），把实际读取面写进 `read-scope`；不得越过 `exclusions`。只读材料包、未做仓库补读时 `read-scope` 写 `materials`；本轮 `readable_scope` 显式为空时，空数组表示未补读，不要写仓库路径。**`read-scope` 不得与本次 `exclusions` 交叠**：如果某路径已声明排除，就不要把它写进读取面；确实读过就如实写，导入/判定会按越界处理。`.wf/` 运行态与 `.git/` 私有配置不是业务代码，未在 spec/PRD 显式放行时不要申报。
@@ -57,8 +57,8 @@ user-invoked: true
 `id`/`severity`（blocking|suggestion）/`statement`/`evidence`。写完把 `status=in-progress` 改成 `status=done`。
 骨架里的 `axes` 每轴留空 = **未覆盖**（机制不会替你补 pass）：核实过哪轴就填 `pass`/`fail` + `basis`；
 留空的轴走覆盖缺口通道——主会话补证，或人写一份 `{by,at,quote,source,round,axes}` 接受文件后
-`review-decide --gap-acceptance` 提交。**不写 `axes` 不会被拒判，但会让五轴都算未覆盖。**旧协议报告（状态行 + 协议块）仍被接受：若用旧骨架，写完后把文件头部 `status=in-progress` 改成 `status=done`，判定只读报告开头前 4096 字符。两种形态都不要求材料身份。
-   **报告已存在时先看状态行**：`status=in-progress` 是你自己这次的占位（`review-context` 写的骨架），正常续写；**已是 `status=done`** 说明该槽位本轮已完成一份报告、只是还没导入——**停止并回报给人，不要覆盖**。
+`review-decide --gap-acceptance` 提交。**不写 `axes` 不会被拒判，但会让五轴都算未覆盖。**旧协议报告（`wf-review-v1`）明确拒绝；只接受最小协议。报告不申报材料身份。判定只读报告开头前 4096 字符。
+   **报告已存在时先看状态行**：`status=in-progress` 是你自己这次的占位（`review-context` 写的骨架），正常续写；**已是 `status=done`** 说明该报告标识本轮已完成一份报告、只是还没导入——**停止并回报给人，不要覆盖**。
 4. 按固定检查轴逐项检查：范围、验收、契约/spec、跨层回归、可测性。
 5. 区分两种不足：
    - **材料包不足**（例如缺测试记录）：先按 `readable_scope` 在仓库内补读并记 `read-scope`；补不到就把该轴记 `uncovered`，在正文写明缺什么。

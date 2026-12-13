@@ -603,8 +603,7 @@ def _is_control_record(path, task_id, installed=None, root=None):
     # R12（2026-12-12）：`.wf/preparations/` 不再是项目数据——准备记录已整体退役，旧目录
     # 按外来路径报告（不做声明、不迁移、不进任何门禁）。
     if path.startswith(
-        (".wf/session-bindings/", ".wf/writer.json", ".wf/.runtime/", ".wf/workflow-runs/",
-         ".wf/install/")
+        (".wf/.runtime/", ".wf/workflow-runs/", ".wf/install/")
     ):
         return True
     if path == ".gitignore" and _gitignore_is_framework_only(root):

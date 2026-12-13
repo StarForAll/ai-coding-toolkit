@@ -8,30 +8,21 @@ import re
 import shutil
 import tempfile
 
-from . import check as check_mod, config, paths as paths_mod, protocol as protocol_mod, records, scope as scope_mod, writer as writer_mod
+from . import check as check_mod, config, paths as paths_mod, protocol as protocol_mod, records, scope as scope_mod
 from .paths import join
 
 REPORT_MARKER = "<!-- wf-review-report:v1 -->"
-PROTOCOL = "wf-review-v1"
 MINIMAL_PROTOCOL = "wf-review-min-v1"
 MINIMAL_MAIN = "wf-main-min-v1"
 REVIEW_FOCUS = "范围、验收、契约/spec、跨层回归、可测性"
-
-# 2026-11-07：身份由**文件名** `review-<agent>.md` 承载，正文不再要求 reviewer-id / source-cli。
-# 2026-12-08 人裁：文件名只是"这是另一份报告"的可观察事实，**不证明换了另一个 agent/CLI**——
-# 独立性靠人自觉（见 `review_independence_advisory` 与 review-flow「适用范围」）。
-# 若正文仍写了这两项且与文件名不一致，按「两个事实源冲突」拒绝。
-REPORT_FIELDS = (
+MINIMAL_FIELDS = (
     "protocol",
     "task-id",
     "round",
-    "review-time",
-    "review-focus",
     "check-anchor",
     "read-scope",
-    "axes",
-    "findings",
     "verdict",
+    "findings",
 )
 
 
@@ -94,65 +85,30 @@ def normalize_minimal_report(payload):
     return payload
 
 
-def report_skeleton(task_id, round_no, check, anchor, launch=None, minimal=False):
-    """reviewer 手边的完整骨架：状态行 + 协议块 + 字段占位。
+def report_skeleton(task_id, round_no, check, anchor, launch=None):
+    """reviewer 手边的唯一骨架：状态行 + 最小协议块 + 字段占位。
 
     骨架只铺路，不是门禁：未填的轴/verdict 仍会被 `wf lint report` 与导入端报出来。
-    read-scope 预填 materials（只读材料包的合法默认值）；reviewer 仍可自行申报，但受
-    同一套导入校验约束——预填只让骨架默认可过，不放宽任何校验。
-
-    报告不再自报排除面（2026-12-11，R7）：本轮排除面由 launch/导入记录承载，报告只写
-    `read-scope`（必须仓库相对、不得与本轮排除面交叠）。旧报告带 `excluded-scope` 仍可导入，
-    内容忽略。
-
-    报告不再申报材料身份（2026-12-12，R4）：材料是纯派生数据，新鲜度只由锚点判。
-    旧报告带 `materials.identity`（已退役字段）仍可导入，内容忽略。
+    `read-scope` 预填 `materials`（只读材料包的合法默认值）；reviewer 仍可自行申报，但受
+    同一套导入校验约束。旧五轴骨架与 `wf-review-v1` 已删除（2026-12-12）。
     """
-    if minimal:
-        payload = {"protocol": MINIMAL_PROTOCOL, "task-id": task_id,
-                   "round": int(round_no),
-                   "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
-                   # 读取边界是报告的最低自述：默认只读材料包。
-                   "read-scope": ["materials"],
-                   # 空结论 = 未覆盖：要主张某轴已覆盖就把结论填成 pass/fail（并给依据）。
-                   "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
-                            for axis in REVIEW_AXES},
-                   "verdict": "", "findings": []}
-        return chr(10).join([
-            AGENT_HEADER.format(status="in-progress"),
-            REPORT_MARKER,
-            "```json",
-            json.dumps(payload, ensure_ascii=False, indent=1),
-            "```",
-            "<!-- 最小报告：findings 只写 id/severity/statement/evidence；"
-            "blocking 必须由主会话复核关闭 -->",
-            "",
-        ])
-    payload = {
-        "protocol": PROTOCOL,
-        "task-id": task_id,
-        "round": int(round_no),
-        "review-time": records.now_str(),
-        "review-focus": REVIEW_FOCUS,
-        "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
-        "read-scope": ["materials"],
-        "axes": {axis: "" for axis in REVIEW_AXES},
-        "findings": [],
-        "verdict": "",
-    }
+    payload = {"protocol": MINIMAL_PROTOCOL, "task-id": task_id,
+               "round": int(round_no),
+               "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
+               # 读取边界是报告的最低自述：默认只读材料包。
+               "read-scope": ["materials"],
+               # 空结论 = 未覆盖：要主张某轴已覆盖就把结论填成 pass/fail（并给依据）。
+               "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
+                        for axis in REVIEW_AXES},
+               "verdict": "", "findings": []}
     return chr(10).join([
         AGENT_HEADER.format(status="in-progress"),
-        "<!-- 正文写在这里；保存前把首行 status=in-progress 改成 status=done，"
-        "并先跑 `wf lint report --file <本文件>` 一次列全问题 -->",
-        "",
         REPORT_MARKER,
-        "<!-- axes/verdict/findings 是占位：按材料逐轴填；verdict 取 pass|fail|unavailable；"
-        "finding 条目字段：id、severity（blocking|suggestion|…）、statement、basis、location、"
-        "assertion_ref（blocking 必填：t:<触碰面路径> / s:<spec 子句> / a:<验收项> / v:<验证项>；"
-        "跨层回归若在触碰面外且无可绑断言，只能作 suggestion 或走人裁缺口，不能冒充 blocking） -->",
         "```json",
         json.dumps(payload, ensure_ascii=False, indent=1),
         "```",
+        "<!-- 最小报告：findings 只写 id/severity/statement/evidence；"
+        "blocking 必须写 assertion_ref，并由主会话复核关闭 -->",
         "",
     ])
 
@@ -188,7 +144,7 @@ def participant_cli(ctx, as_value=None):
     token = review_cli(as_value)
     if token:
         return token
-    raise ReviewError("WF_IDENTITY_UNRESOLVED", {
+    raise ReviewError("WF_USAGE_INVALID", {
         "reason": "reviewer identity not declared",
         "exits": ["用 --as <评审者标识> 声明本次审查（默认填本会话 CLI 名，如 --as pi）"],
     })
@@ -316,7 +272,7 @@ def report_status(text):
     return match.group(1) if match else None
 
 
-def report_input_problems(payload, *, task=None, text=None, launch=None, require_done=True):
+def report_input_problems(payload, *, task=None, text=None, launch=None, require_done=True, root=None):
     """报告**输入面**的唯一校验实现（`lint` / `import` / `decide` 共用）。
 
     此前三处各写一套：`lint` 只核字段存在，导入核字段存在，判定核非空与敏感面——
@@ -333,229 +289,200 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
     """
     checks = {}
     if not isinstance(payload, dict):
-        payload = {}
-        add_problem = [{"reason": "report payload must be an object"}]
-    else:
-        payload = dict(payload)
-        add_problem = []
+        return {"checks": {"protocol": [{"reason": "report payload must be an object"}]},
+                "notes": [], "verdict": None, "gaps": [], "blocking": []}
+    payload = dict(payload)
+    if payload.get("protocol") != MINIMAL_PROTOCOL:
+        return {"checks": {"protocol": [{
+            "reason": "unsupported protocol: only wf-review-min-v1 is accepted",
+            "protocol": payload.get("protocol"),
+            "exits": ["用当前 `review-context` 重新生成最小骨架后重写报告"]}]},
+            "notes": [], "verdict": None, "gaps": [], "blocking": []}
 
-    if payload.get("protocol") == MINIMAL_PROTOCOL:
-        problems = []
-        for field in ("task-id", "round", "check-anchor", "read-scope",
-                      "verdict", "findings"):
-            if field not in payload:
-                problems.append({"reason": f"minimal report missing {field}", "field": field})
-        # 最小报告必须有读取自述（2026-12-11）：`read-scope` 必填、路径仓库相对、
-        # 读取面不得与本轮 launch 排除面交叠。排除面不再由报告自报（R7）：
-        # 本轮排除面由 launch/导入记录承载，旧报告带 `excluded-scope` 也忽略。
-        value = payload.get("read-scope")
-        if "read-scope" in payload and (not isinstance(value, list) or not value):
-            problems.append({"reason": "minimal report requires a non-empty read-scope array",
-                             "field": "read-scope",
-                             "exits": ["用当前 `review-context` 重新生成骨架后重写报告"]})
-        reads = [str(item) for item in payload.get("read-scope") or [] if str(item).strip()]
-        bad_paths = []
-        for read in reads:
-            if read == "materials" or read.startswith("materials/"):
-                continue
-            normalized = read.replace("\\", "/")
-            if (normalized.startswith(("/", "~"))
-                    or (len(normalized) > 1 and normalized[1] == ":")
-                    or ".." in normalized.split("/")):
-                bad_paths.append(read)
-        if bad_paths:
-            problems.append({"reason": "report read-scope must use project-relative paths",
-                             "paths": bad_paths,
-                             "exits": ["改成仓库相对路径", "项目外/绝对路径不在可读面内；停止并回报"]})
-        overlaps = read_scope_launch_problems(reads, launch)
-        if overlaps:
-            problems.append({"reason": "report read-scope intersects the launch exclusions",
-                             "overlaps": overlaps,
-                             "exits": ["把该路径从 read-scope 移除（若确实未读）",
-                                       "或说明为何需要范围外材料并停止，不自行扩大读取面"]})
-        problems.extend(readable_scope_problems(reads, launch))
-        if payload.get("verdict") not in ("pass", "fail", "unavailable"):
-            problems.append({"reason": "minimal report verdict invalid", "verdict": payload.get("verdict")})
-        findings = payload.get("findings")
-        blocking = []
-        if not isinstance(findings, list):
-            problems.append({"reason": "findings must be an array"})
-            findings = []
-        seen = set()
-        for index, item in enumerate(findings):
-            if not isinstance(item, dict):
-                problems.append({"reason": "finding must be an object", "index": index})
-                continue
-            fid = str(item.get("id") or "").strip()
-            if not fid:
-                problems.append({"reason": "finding requires id", "index": index})
-            elif fid in seen:
-                problems.append({"reason": "finding id must be unique", "id": fid})
-            seen.add(fid)
-            if not str(item.get("statement") or "").strip():
-                problems.append({"reason": "finding requires statement", "id": fid})
-            if not str(item.get("evidence") or "").strip():
-                problems.append({"reason": "finding requires evidence", "id": fid})
-            severity = item.get("severity")
-            if severity not in BLOCKING_SEVERITIES + ("suggestion",):
-                problems.append({"reason": "finding severity is not blocking|suggestion",
-                                 "id": fid, "severity": severity})
-            elif severity in BLOCKING_SEVERITIES:
-                blocking.append(fid)
-        return {"checks": {"minimal": problems}, "notes": [],
-                "verdict": payload.get("verdict"), "gaps": [], "blocking": blocking}
+    def add(name, items):
+        checks[name] = list(items or [])
 
-    notes = []
-
-    def add(name, problems, note=None):
-        # 通过项也登记：lint 要能回答"这次到底核了哪些面"，只列失败项会让"没核"和"核过"同形。
-        checks[name] = list(problems)
-        if note and not problems:
-            notes.append({"check": name, "note": note})
-
-    shape = list(add_problem)
-    for field in ("read-scope", "findings"):
-        if field in payload and not isinstance(payload.get(field), list):
-            shape.append({"reason": f"{field} must be an array", "field": field,
-                          "actual": type(payload.get(field)).__name__})
-            payload[field] = []
-    if "axes" in payload and not isinstance(payload.get("axes"), dict):
-        shape.append({"reason": "axes must be an object", "field": "axes",
-                      "actual": type(payload.get("axes")).__name__})
-        payload["axes"] = {}
+    add("protocol", [])
+    add("required-fields", [{"reason": f"minimal report missing {field}", "field": field}
+                            for field in MINIMAL_FIELDS if field not in payload])
+    add("check-anchor", anchor_identity_problems(payload.get("check-anchor"), task))
+    round_problems = []
+    raw_round = payload.get("round")
     if "round" in payload:
-        raw_round = payload.get("round")
         try:
             round_value = int(raw_round)
         except (TypeError, ValueError):
             round_value = 0
-        if isinstance(raw_round, bool):
-            round_value = 0
-        if round_value < 1:
-            shape.append({"reason": "round must be a positive integer", "field": "round",
-                          "actual": payload.get("round")})
-    add("shape", shape)
-    findings_shape = []
-    seen_finding_ids = set()
-    for index, item in enumerate(payload.get("findings") or []):
+        if isinstance(raw_round, bool) or round_value < 1:
+            round_problems.append({"reason": "round must be a positive integer", "field": "round",
+                                   "actual": raw_round})
+    add("round", round_problems)
+
+    read_problems = []
+    value = payload.get("read-scope")
+    readable_for_empty = (launch.get("readable_scope") if isinstance(launch, dict) else None)
+    materials_only = (isinstance(readable_for_empty, dict)
+                      and not any(readable_for_empty.get(key)
+                                  for key in ("business_code", "spec", "paths", "prd",
+                                              "artifacts")))
+    if "read-scope" in payload and not isinstance(value, list):
+        read_problems.append({"reason": "minimal report requires a read-scope array",
+                              "field": "read-scope",
+                              "exits": ["用当前 `review-context` 重新生成骨架后重写报告"]})
+    elif "read-scope" in payload and not value and not materials_only:
+        read_problems.append({"reason": "minimal report requires a non-empty read-scope array",
+                              "field": "read-scope",
+                              "exits": ["用当前 `review-context` 重新生成骨架后重写报告"]})
+    _read_value = payload.get("read-scope")
+    reads = ([str(item) for item in _read_value if str(item).strip()]
+             if isinstance(_read_value, list) else [])
+    bad_paths = []
+    for read in reads:
+        if read == "materials" or read.startswith("materials/"):
+            continue
+        normalized = read.replace("\\", "/")
+        if (normalized.startswith(("/", "~"))
+                or (len(normalized) > 1 and normalized[1] == ":")
+                or ".." in normalized.split("/")):
+            bad_paths.append(read)
+    add("read-scope-path", [
+        {"reason": "report read-scope must use project-relative paths",
+         "paths": bad_paths,
+         "exits": ["改成仓库相对路径", "项目外/绝对路径不在可读面内；停止并回报"]}
+    ] if bad_paths else [])
+    overlaps = read_scope_launch_problems(reads, launch)
+    add("read-scope-launch", [
+        {"reason": "report read-scope intersects the launch exclusions",
+         "overlaps": overlaps,
+         "exits": ["把该路径从 read-scope 移除（若确实未读）",
+                   "或说明为何需要范围外材料并停止，不自行扩大读取面"]}
+    ] if overlaps else [])
+    add("read-scope-readable", readable_scope_problems(reads, launch))
+    add("read-scope", read_problems)
+
+    verdict = payload.get("verdict")
+
+    findings = payload.get("findings")
+    finding_problems, ref_problems, blocking = [], [], []
+    if not isinstance(findings, list):
+        finding_problems.append({"reason": "findings must be an array"})
+        findings = []
+    seen = set()
+    for index, item in enumerate(findings):
         if not isinstance(item, dict):
-            findings_shape.append({"reason": "finding must be an object", "index": index})
-        elif not item.get("id"):
-            findings_shape.append({"reason": "finding requires id", "index": index,
-                                   "severity": item.get("severity")})
-        elif str(item["id"]) in seen_finding_ids:
-            findings_shape.append({"reason": "finding id must be unique within one report",
-                                   "index": index, "finding_id": item["id"]})
-        else:
-            seen_finding_ids.add(str(item["id"]))
-            severity = item.get("severity")
-            if severity not in BLOCKING_SEVERITIES + ("suggestion",):
-                # 非法 severity 不能静默落成"非阻塞"：那是把拼写错误变成结论变化。
-                findings_shape.append({"reason": "finding severity is not blocking|suggestion",
-                                       "index": index, "finding_id": item["id"],
-                                       "severity": severity,
-                                       "known": list(BLOCKING_SEVERITIES) + ["suggestion"]})
-    add("findings-shape", findings_shape)
+            finding_problems.append({"reason": "finding must be an object", "index": index})
+            continue
+        fid = str(item.get("id") or "").strip()
+        if not fid:
+            finding_problems.append({"reason": "finding requires id", "index": index})
+        elif fid in seen:
+            finding_problems.append({"reason": "finding id must be unique", "id": fid})
+        seen.add(fid)
+        if not str(item.get("statement") or "").strip():
+            finding_problems.append({"reason": "finding requires statement", "id": fid})
+        if not str(item.get("evidence") or "").strip():
+            finding_problems.append({"reason": "finding requires evidence", "id": fid})
+        severity = item.get("severity")
+        if severity not in BLOCKING_SEVERITIES + ("suggestion",):
+            finding_problems.append({"reason": "finding severity is not blocking|suggestion",
+                                     "id": fid, "severity": severity})
+        elif severity in BLOCKING_SEVERITIES:
+            blocking.append(fid)
+            if not str(item.get("assertion_ref") or "").strip():
+                ref_problems.append({"reason": "blocking finding must cite an assertion_ref",
+                                     "id": fid,
+                                     "exits": ["补 `assertion_ref`（验收/验证裸 id、spec 路径，或 `t:<触碰面路径>`）后重写报告"]})
+    add("findings", finding_problems)
+    # `finding-refs`：blocking 的 assertion_ref 必须属于当前批准集合且不是本任务改过的规则。
+    # 与 lint/import/decide 同判据（R6）：只在这里实现一次。
+    referenced = [item for item in findings
+                  if isinstance(item, dict) and item.get("assertion_ref")]
+    if referenced and root is not None and task is not None:
+        import types
+
+        ns = types.SimpleNamespace(root=root)
+        index, changed = assertion_index(ns, task)
+        for item in referenced:
+            problem = assertion_ref_problem(item.get("assertion_ref"), index, changed,
+                                            payload.get("check_fix_kind"), task=task,
+                                            finding_location=item.get("location"))
+            if problem:
+                ref_problems.append(dict(problem, finding=item.get("id")))
+    add("finding-refs", ref_problems)
+
+    verdict_problems = []
+    if verdict not in ("pass", "fail", "unavailable"):
+        verdict_problems.append({"reason": "minimal report verdict invalid", "verdict": verdict})
+    elif verdict == "fail" and not blocking:
+        verdict_problems.append({"reason": "declared verdict=fail requires at least one blocking finding",
+                                 "verdict": verdict})
+    elif verdict == "pass" and blocking:
+        verdict_problems.append({"reason": "declared verdict=pass conflicts with blocking findings",
+                                 "verdict": verdict, "blocking": blocking})
+    add("declared-verdict", verdict_problems)
+
+    gaps, fail_axes, axis_problems = [], [], []
+    axes = payload.get("axes")
+    if axes is not None and not isinstance(axes, dict):
+        axis_problems.append({"reason": "axes must be an object", "field": "axes"})
+        axes = {}
+    for axis, result in sorted((axes or {}).items()):
+        if axis not in REVIEW_AXES:
+            axis_problems.append({"reason": "unknown review axis", "axis": axis})
+            continue
+        conclusion = _axis_conclusion(result)
+        if conclusion in (None, ""):
+            # 骨架预填空结论；留空与省略同义：未覆盖，不当作输入错误。
+            gaps.append({"axis": axis, "reason": "该轴未填写；按未覆盖处置，不当作缺陷"})
+        elif conclusion not in AXIS_CONCLUSIONS:
+            axis_problems.append({"reason": "review axis conclusion invalid", "axis": axis,
+                                  "conclusion": conclusion, "known": list(AXIS_CONCLUSIONS)})
+        elif conclusion == "uncovered":
+            gaps.append({"axis": axis, "reason": "该轴未覆盖；按缺口处置，不当作缺陷"})
+        elif conclusion == "fail":
+            fail_axes.append(axis)
+    declared_axes = set((axes or {}).keys())
+    for axis in REVIEW_AXES:
+        if axis not in declared_axes:
+            gaps.append({"axis": axis,
+                         "reason": "该轴未声明；按未覆盖处置，不当作缺陷"})
+    add("axes", axis_problems)
+    axis_verdict_problems = list(axis_problems)
+    if fail_axes and not blocking:
+        axis_verdict_problems.append({
+            "reason": "轴判 fail 但没有对应 blocking finding（例外字段不得一义三用）",
+            "axes": fail_axes,
+            "exits": ["把该轴的问题写成 severity=blocking 的 finding（附 assertion_ref）",
+                      "或把该轴改成 uncovered 并按缺口处置"]})
+    add("axes-and-verdict", axis_verdict_problems)
 
     status = report_status(text) if text is not None else None
+    status_problems = []
     if text is not None:
         if status is None:
-            add("status-head", [{
+            status_problems.append({
                 "reason": (f"report status header missing from the first "
                            f"{STATUS_HEAD_CHARS} characters"),
                 "status": status,
                 "exits": ["把 `<!-- wf-review-agent:v1 status=in-progress -->` 放在报告开头"
                              "（骨架写在第一行；判定只读开头前 "
-                             f"{STATUS_HEAD_CHARS} 字符）"],
-            }])
-        elif status == "done":
-            add("status-head", [])
-        elif status == "in-progress" and not require_done:
-            # 预检跑在草稿阶段：in-progress 是预期状态，不是格式错误；
-            # 只有导入/判定要求 done。
-            add("status-head", [], note="status=in-progress 属草稿；导入前须改为 status=done")
-        else:
-            add("status-head", [{
-                "reason": "report status is not done",
-                "status": status,
-                "exits": ["把 `<!-- wf-review-agent:v1 status=done -->` 放在报告开头后重新导入"
-                             "（骨架写在第一行；判定只读开头前 "
-                             f"{STATUS_HEAD_CHARS} 字符）"],
-            }])
+                             f"{STATUS_HEAD_CHARS} 字符）"]})
+        elif status not in ("in-progress", "done"):
+            status_problems.append({"reason": "report status is not done", "status": status})
+        elif status == "in-progress" and require_done:
+            status_problems.append({"reason": "report status is not done", "status": status,
+                                    "exits": ["把 `<!-- wf-review-agent:v1 status=done -->` 放在报告开头"]})
+    add("status-head", status_problems)
 
-    add("protocol", [] if payload.get("protocol") == PROTOCOL else [{
-        "reason": "unsupported protocol", "protocol": payload.get("protocol"),
-        "expected": PROTOCOL}])
-    missing = [field for field in REPORT_FIELDS if field not in payload]
-    add("required-fields", [{"reason": "missing field", "field": field} for field in missing])
-    add("check-anchor", anchor_identity_problems(payload.get("check-anchor"), task))
+    notes = []
+    if text is not None and status == "in-progress" and not require_done:
+        notes.append({"check": "status-head", "note": "status=in-progress 属草稿；导入前须改为 status=done"})
 
-    if launch is None and task is not None:
-        try:
-            round_no = int(payload.get("round") or 0)
-        except (TypeError, ValueError):
-            round_no = 0
-        for entry in (task.get("reviews") or {}).get("launches") or []:
-            if isinstance(entry, dict) and int(entry.get("round") or 0) == round_no:
-                launch = entry
-                break
-    if launch is not None and not isinstance(launch, dict):
-        launch = None
-    readable_for_empty = (launch.get("readable_scope")
-                          if isinstance(launch, dict) else None)
-    materials_only = (isinstance(readable_for_empty, dict)
-                      and not any(readable_for_empty.get(key)
-                                  for key in ("business_code", "spec", "paths", "prd",
-                                              "artifacts")))
-    if "read-scope" in payload:
-        reads_declared = [str(item) for item in payload.get("read-scope") or [] if str(item).strip()]
-        bad_paths = []
-        for read in reads_declared:
-            if read == "materials" or read.startswith("materials/"):
-                continue
-            normalized = read.replace("\\", "/")
-            if (normalized.startswith(("/", "~"))
-                    or (len(normalized) > 1 and normalized[1] == ":")
-                    or ".." in normalized.split("/")):
-                bad_paths.append(read)
-        add("read-scope-path", [{
-            "reason": "report read-scope must use project-relative paths",
-            "paths": bad_paths,
-            "exits": ["改成仓库相对路径", "项目外/绝对路径不在可读面内；停止并回报"],
-        }] if bad_paths else [])
-        add("read-scope", [] if (reads_declared or materials_only) else [{
-            "reason": "report read-scope is empty",
-            "exits": ["写清本次实际读取的路径/面；只读材料包时写 materials",
-                      "本轮 readable_scope 显式为空时，空数组表示未做仓库补读"]}])
-    if launch is not None:
-        reads = [normalize_scope_path(item) for item in payload.get("read-scope") or []
-                 if str(item).strip()]
-        overlaps = read_scope_launch_problems(reads, launch)
-        if overlaps:
-            add("read-scope-launch", [{
-                "reason": "report read-scope intersects the launch exclusions",
-                "overlaps": overlaps,
-                "exits": ["把该路径从 read-scope 移除（若确实未读）",
-                          "或说明为何需要范围外材料并停止，不自行扩大读取面"],
-            }])
-        add("read-scope-readable", readable_scope_problems(reads, launch))
-
-    axes_value = payload.get("axes")
-    if isinstance(axes_value, dict):
-        verdict, axis_problems, gaps, blocking = derive_verdict(axes_value, payload.get("findings"))
-        add("axes-and-verdict", axis_problems)
-        if "verdict" in payload:
-            add("declared-verdict", [] if payload.get("verdict") == verdict else [{
-                "reason": "申报 verdict 与推导不一致",
-                "declared": payload.get("verdict"), "derived": verdict}])
-    else:
-        # 形状不成立时不再推导 verdict：对非对象取 items 会抛异常，也会让"申报不一致"变成噪声
-        verdict, gaps, blocking = None, [], []
-        add("axes-and-verdict", [{"reason": "axes must be an object"}])
-    if shape or findings_shape:
-        # 任意集合/对象/枚举形状错误都不产生“通过”结论；逐项问题在各自检查里。
-        verdict, gaps, blocking = None, [], []
-    return {"checks": checks, "notes": notes, "verdict": verdict,
+    structural = ("protocol", "required-fields", "round", "check-anchor",
+                  "read-scope", "read-scope-path", "read-scope-launch",
+                  "read-scope-readable", "declared-verdict", "findings", "axes")
+    effective_verdict = None if any(checks.get(name) for name in structural) else verdict
+    return {"checks": checks, "notes": notes, "verdict": effective_verdict,
             "gaps": gaps, "blocking": blocking}
 
 
@@ -676,7 +603,9 @@ def inferred_rounds(reviews):
 
 
 def decision_rounds(task):
-    return inferred_rounds(task.get("reviews") or {})
+    """只读实际 rounds[]；不再从旧 result 推断/回填轮次记录。"""
+    return [item for item in (task.get("reviews") or {}).get("rounds") or []
+            if isinstance(item, dict)]
 
 
 def latest_decision(task, round_no):
@@ -722,18 +651,16 @@ def finding_key(round_no, slot, finding_id):
     return (int(round_no or 0), str(slot or ""), str(finding_id))
 
 
-# 处置枚举（2026-12-11 R5 / 人裁 D6）：关闭语义只由 `resolved`/`invalid` 承担。
-# 旧值只作**读取兼容**：`accepted` → `resolved`（已修复/已核实）、`amended` → `deferred`
-# （本轮不处理）。旧 `rejected` 语义不变（不关闭）。映射只在这里实现一次，写侧只产生新值。
+# 处置枚举（2026-12-11 R5 / 人裁 D6）：关闭语义只由 `resolved`/`invalid` 承担；
+# `deferred`/`rejected` 不关闭。写侧与读取侧都只接受这四个值。
 CLOSING_DISPOSITIONS = ("resolved", "invalid")
 OPEN_DISPOSITIONS = ("deferred", "rejected")
-LEGACY_DISPOSITION_MAP = {"accepted": "resolved", "amended": "deferred"}
 
 
 def disposition_value(decision):
-    """处置取值的规范形（唯一映射）：旧 `accepted`/`amended` 映射到新值，其余原样。"""
+    """处置取值的规范形：只接受当前四个枚举值，其余原样交给校验拒绝。"""
     text = str(decision or "")
-    return LEGACY_DISPOSITION_MAP.get(text, text)
+    return text
 
 
 def is_closing_disposition(decision):
@@ -742,7 +669,7 @@ def is_closing_disposition(decision):
 
 
 def disposition_choices():
-    """当前写侧接受的取值（帮助与校验同源；旧值只在兼容读取处出现）。"""
+    """当前接受的取值（帮助与校验同源）。"""
     return list(CLOSING_DISPOSITIONS) + list(OPEN_DISPOSITIONS)
 
 
@@ -754,8 +681,8 @@ def disposition_keys(dispositions, known):
     - 命中多个身份 → **歧义**：不关闭；由 AI 在 plan 里补 `round`+`slot` 后重交（机械消歧，不需要人裁）；
     - 命中零个 → 未知（不属任何已导入报告）。
 
-    `known` 是身份集合；`resolved` 是 `{身份: 规范 decision}`（旧 `accepted`/`amended` 在这里
-    归一为新值，关闭与否由调用方按 `is_closing_disposition` 过滤）。`finding_id` 为空的条目
+    `known` 是身份集合；`resolved` 是 `{身份: decision}`（关闭与否由调用方按
+    `is_closing_disposition` 过滤）。`finding_id` 为空的条目
     直接跳过（F2：历史形状，读取端容忍）。
     """
     resolved, ambiguous, unknown = {}, [], []
@@ -850,7 +777,7 @@ def open_findings(ctx, task):
             if slot is None:
                 continue
             checks[(int(round_no), str(slot), str(review_item["finding_id"]))] = review_item.get("check")
-    # 关闭只认 resolved/invalid；旧 accepted 已在 `disposition_keys` 归一为 resolved。
+    # 关闭只认 resolved/invalid。
     accepted = {key for key, decision in resolved.items() if is_closing_disposition(decision)}
     # 关闭记录提交在哪个轮：用于判断"旧轮 unable 是否已被后续轮的核实取代"。
     submitted = {}
@@ -860,13 +787,13 @@ def open_findings(ctx, task):
             if len(keys) == 1:
                 submitted[next(iter(keys))] = int(item.get("submitted_round")
                                                   or item.get("round") or 0)
-    # 旧记录没有主会话复核时维持既有“accepted 即关闭”；有复核时只认 verified/disputed。
-    # unable 只能在**同一轮**阻断：后续轮提交的 accepted 表示核实已完成（证据由判定侧另核）。
+    # 旧记录没有主会话复核时维持“resolved/invalid 即关闭”；有复核时只认 verified/disputed。
+    # unable 只能在**同一轮**阻断：后续轮提交的 resolved/invalid 表示核实已完成（证据由判定侧另核）。
     closed = {key for key in accepted
               if not checks or checks.get(key) in ("verified", "disputed")
               or (checks.get(key) == "unable" and submitted.get(key, 0) > int(key[0]))}
-    # accepted 但主会话复核仍是 unable（或没有复核状态）不算关闭：unable 保持待核实，
-    # 不能靠一条没有证据的 accepted 让 blocking 消失。
+    # resolved/invalid 但主会话复核仍是 unable（或没有复核状态）不算关闭：unable 保持待核实，
+    # 不能靠一条没有证据的 resolved/invalid 让 blocking 消失。
     unverified = accepted - closed
     # 已写 deferred/rejected 但**不关闭**的处置：如实标注，供 status 显示"未关闭"（B5）
     unclosed = {key: decision for key, decision in resolved.items()
@@ -943,42 +870,15 @@ def lint_report(ctx, task, text):
                 launch = entry
                 break
     shared = report_input_problems(payload, task=task, text=text, require_done=False,
-                                   launch=launch)
+                                   launch=launch, root=getattr(ctx, "root", None))
     for name, items in shared["checks"].items():
         done(name, items)
+    if task is None:
+        checks.append({"check": "finding-refs", "ok": True,
+                       "skipped": "未给 --task：无法核对批准集合与规则状态"})
     verdict, gaps = shared["verdict"], shared["gaps"]
 
-    refs = []
     deprecated = []
-    findings_for_refs = payload.get("findings") if isinstance(payload.get("findings"), list) else []
-    if task is not None and getattr(ctx, "root", None) is not None:
-        index, changed = assertion_index(ctx, task)
-        for finding in findings_for_refs:
-            if not isinstance(finding, dict):
-                continue
-            ref = finding.get("assertion_ref")
-            if not ref:
-                if finding.get("severity") in BLOCKING_SEVERITIES:
-                    refs.append({"reason": "blocking finding must cite an assertion_ref",
-                                 "finding": finding.get("id")})
-                continue
-            problem = assertion_ref_problem(ref, index, changed, payload.get("check_fix_kind"), task=task,
-                                            finding_location=finding.get("location"))
-            if problem:
-                refs.append(dict(problem, finding=finding.get("id")))
-            base, _, clause_id = str(ref).partition("#")
-            if clause_id:
-                from . import spec as spec_mod
-                info = spec_mod.load_spec(ctx.root, base)
-                for clause in (info.get("metadata") or {}).get("clauses") or []:
-                    if isinstance(clause, dict) and clause.get("id") == clause_id and clause.get("status") != "active":
-                        deprecated.append({"finding": finding.get("id"), "assertion_ref": ref,
-                                           "reason": "d: 只能引用 active 条目（引用 deprecated 视为位置不存在）"})
-        done("finding-refs", refs)
-        done("deprecated-refs", deprecated)
-    else:
-        checks.append({"check": "finding-refs", "ok": True, "skipped": "未给 --task：无法核对批准集合与规则状态"})
-
     recheck = payload.get("recheck")
     if recheck is not None:
         bad = []
@@ -1022,7 +922,10 @@ def derive_verdict(axes, findings):
             problems.append({"reason": "unknown review axis", "axis": axis})
             continue
         conclusion = _axis_conclusion(result)
-        if conclusion not in AXIS_CONCLUSIONS:
+        if conclusion in (None, ""):
+            # 骨架预填空结论；留空与省略同义：未覆盖，不当作输入错误。
+            gaps.append({"axis": axis, "reason": "该轴未填写；按未覆盖处置，不当作缺陷"})
+        elif conclusion not in AXIS_CONCLUSIONS:
             problems.append({"reason": "review axis conclusion invalid", "axis": axis,
                              "conclusion": conclusion, "known": list(AXIS_CONCLUSIONS)})
             continue
@@ -1162,7 +1065,7 @@ def main_review_revision_problems(previous, current_findings, closed, round_no):
 
     两条：① 不能静默丢掉上一份复核里仍开着的 finding；② 不能只改 severity 把 blocking 降级。
     两者都允许"先由 dispositions（slot=main）记录关闭/重分类"——`closed` 是已**关闭**的
-    `(round, "main", finding_id)` 集合（`resolved`/`invalid`，旧 `accepted` 归一后同样计入）。
+    `(round, "main", finding_id)` 集合（只认 `resolved`/`invalid`）。
     此前 register-only 与正式判定各写一套、结论不一致（六轮复核 b.6）。
     """
     previous_ids = {str(item.get("id")) for item in (previous or {}).get("main_findings") or []
@@ -1281,6 +1184,15 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
     problems, semantic = [], []
     if not isinstance(payload, dict):
         return None, [{"reason": "main review must be a JSON object"}], []
+    if payload.get("protocol") != MINIMAL_MAIN:
+        # 只接受最小协议；register-only 的 discovery 形态由调用方补默认字段，按标志放行。
+        # wf 未正式使用旧五轴文件，不再保留缺协议/旧形状的读取兼容。
+        if discovery:
+            payload = dict(payload, protocol=MINIMAL_MAIN)
+        else:
+            return None, [{"reason": "main review protocol must be wf-main-min-v1",
+                           "protocol": payload.get("protocol"),
+                           "exits": ["用 `review-decide --main-review-draft <file>` 重新生成最小复核骨架"]}], []
     if payload.get("protocol") == MINIMAL_MAIN:
         slots = [str(entry.get("slot")) for entry in imported if entry.get("slot")]
         payload = dict(payload)
@@ -1598,15 +1510,8 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
     return record, [], []
 
 
-def main_review_draft(ctx, task, round_no, path, minimal=True):
-    """生成主会话复核的待填骨架：不产生结论，只铺路。
-
-    默认给**最小形态**（`wf-main-min-v1`）的事实骨架：已导入槽位各报告实际覆盖了哪些轴、
-    以及必须逐条处置的 blocking finding（`report_axes` / `findings`）。最小形态也要**逐轴给结论**
-    （一行 conclusion + basis）：留空的轴按 `uncovered` 计，判定会转 `WF_SEMANTIC_DECISION`
-    并要人签缺口——"只填 verdict、不填轴"不构成覆盖（2026-12-11，R6）。全量形态
-    （五轴 + reliance）只在 `minimal=False` 时生成。
-    """
+def main_review_draft(ctx, task, round_no, path):
+    """生成主会话复核的待填骨架（`wf-main-min-v1`）：不产生结论，只铺路。"""
     task = records.load_json(os.path.join(_task_dir(ctx, task), "task.json")) or task
     reviews = task.get("reviews") or {}
     if round_no is None:
@@ -1624,64 +1529,25 @@ def main_review_draft(ctx, task, round_no, path, minimal=True):
     report_axes = {slot: {axis: _axis_conclusion(axes.get(axis))
                           for axis in REVIEW_AXES}
                    for slot, axes in slot_axes.items()}
-    main_findings = []
-    for entry in reviews.get("main_reviews") or []:
-        if isinstance(entry, dict) and int(entry.get("round") or 0) == int(round_no):
-            main_findings = list(entry.get("main_findings") or [])
-    if minimal:
-        draft = {
-            "protocol": MINIMAL_MAIN,
-            "task": task.get("id"),
-            "round": int(round_no),
-            # 覆盖是语义判断：要主张某轴已覆盖就填 pass/fail + basis（空 = 未覆盖，
-            # 由人签 `--gap-acceptance` 或补证收口）。见 `report_axes` 里各报告的实际声明。
-            # 带 `sources` 占位：判 pass/fail 必须有来源（`main` 或槽位名），
-            # 骨架不给出这一格就等于让人/AI 从报错里反推（2026-12-08 盲审 P1）。
-            "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
-                     for axis in REVIEW_AXES},
-            # 采信是语义判断：填 all / none / [槽位]（一句话）；空 = 不采信，
-            # 报告轴不贡献覆盖（见 report_axes 里各报告的实际声明）。
-            "adopt": "",
-            "verdict": "",
-            # blocking 必须逐条核实；suggestion 留在报告里，机制不据此判。
-            "findings": [{"finding_id": item.get("id"), "slot": item.get("slot"),
-                          "check": "", "basis": ""} for item in findings
-                         if item.get("slot") != "main"
-                         and item.get("severity") in BLOCKING_SEVERITIES],
-            "report_axes": report_axes,
-        }
-        target = str(path)
-        records.atomic_write(target, json.dumps(draft, ensure_ascii=False, indent=2) + "\n")
-        return {"path": target, "round": int(round_no), "protocol": MINIMAL_MAIN,
-                "slots": slots, "findings": len(draft["findings"]),
-                "report_axes": report_axes}
-    axes = {}
-    for axis in REVIEW_AXES:
-        axes[axis] = {"conclusion": "", "basis": "", "sources": [], "finding_refs": []}
     draft = {
+        "protocol": MINIMAL_MAIN,
         "task": task.get("id"),
         "round": int(round_no),
-        "axes": axes,
-        "main_findings": main_findings,
-        "report_review": [{"slot": slot, "reliance": "", "notes": ""} for slot in slots],
-        # 只有 blocking 必须逐条核实：给建议也塞空占位，等于逼 AI 为每条规定动作，
-        # 或者必须知道"删掉占位"才算延后——那不是机制该要求的知识。
-        "finding_review": [{"finding_id": item.get("id"), "slot": item.get("slot"),
-                            "check": "", "basis": ""} for item in findings
-                           if item.get("slot") != "main"
-                           and item.get("severity") in BLOCKING_SEVERITIES],
-        # 每份报告**实际覆盖了哪些轴**是纯事实：入口读报告时已经算出来，但此前没有交给 AI，
-        # 于是 AI 得重读报告才能决定 `sources`。这里只回显槽位 × 轴结论（pass/fail/uncovered），
-        # 不给并集、不给采信建议——并集取决于 AI 的 reliance 选择，那仍是语义位
-        # （r3 后续审查 b.3：把"读报告"这件事交还给入口，AI 只填判断）。
+        "axes": {axis: {"conclusion": "", "basis": "", "sources": []}
+                 for axis in REVIEW_AXES},
+        "adopt": "",
+        "verdict": "",
+        "findings": [{"finding_id": item.get("id"), "slot": item.get("slot"),
+                      "check": "", "basis": ""} for item in findings
+                     if item.get("slot") != "main"
+                     and item.get("severity") in BLOCKING_SEVERITIES],
         "report_axes": report_axes,
     }
     target = str(path)
     records.atomic_write(target, json.dumps(draft, ensure_ascii=False, indent=2) + "\n")
-    return {"path": target, "round": int(round_no), "protocol": PROTOCOL,
-            "slots": slots,
-            "findings": len(findings),
-            "report_axes": draft["report_axes"]}
+    return {"path": target, "round": int(round_no), "protocol": MINIMAL_MAIN,
+            "slots": slots, "findings": len(draft["findings"]),
+            "report_axes": report_axes}
 
 
 GAP_ACCEPTANCE_DOMAIN = "wf-gap-acceptance-v1"
@@ -1703,8 +1569,8 @@ def _evidence_image(imported):
 def frozen_evidence(rounds, round_no):
     """该轮判定时固定的证据集合 `{slots, image}`；没有可核对记录时返回 None。
 
-    判定记录自 2026-12-08 起带 `slots`/`image`；之前的记录没有，无从核对——此时返回 None，
-    检查退回 `reviews.result`（它只存最近一次判定，旧轮重入时可能被新轮顶替，这是旧记录的已知边界）。
+    判定记录必须同时带 `slots` 与逐槽位 `image`；缺任一项都无从核对，返回 None
+    （不按报告名冒充"同一份证据"）。
     """
     for item in rounds or []:
         if not isinstance(item, dict) or int(item.get("round") or 0) != int(round_no):
@@ -1712,28 +1578,19 @@ def frozen_evidence(rounds, round_no):
         if not item.get("verdict"):
             continue
         slots = item.get("slots")
-        if slots is None:
+        image = item.get("image")
+        if slots is None or image is None:
             return None
         # 集合存两个维度：槽位名（发现"多了一份/少了一份"）与逐槽位报告摘要
         # （发现"同一槽位换了报告"）。两者都要，只看名字会让改写后的报告混进旧轮结论。
         return {"slots": sorted({str(slot) for slot in slots}),
-                "image": dict(item.get("image") or {}) if item.get("image") is not None else None}
+                "image": dict(image)}
     return None
 
 
 def frozen_evidence_for(task, round_no):
-    """`frozen_evidence` 的唯一消费入口：优先读该轮判定记录，旧记录退回 `reviews.result`。"""
-    reviews = task.get("reviews") or {}
-    frozen = frozen_evidence(reviews.get("rounds"), round_no)
-    if frozen is not None:
-        return frozen
-    result = reviews.get("result") or {}
-    if int(result.get("round") or 0) != int(round_no) or not result.get("verdict"):
-        return None
-    # 旧记录没有 `image`：只按槽位名核对（无法发现"同槽位换报告"，那正是新记录补上的）
-    return {"slots": sorted({str(item.get("slot")) for item in result.get("imported") or []
-                             if isinstance(item, dict)}),
-            "image": None}
+    """`frozen_evidence` 的唯一消费入口：只读该轮判定记录；缺失即不可核。"""
+    return frozen_evidence((task.get("reviews") or {}).get("rounds"), round_no)
 
 
 def gap_acceptance(decision, uncovered, round_no, task_id=None):
@@ -1806,7 +1663,7 @@ def round_entry_gate(task):
 def status_of_round(ctx, task, round_no=None):
     """审查到位状态（S9，`wf review-status` 的唯一实现；只读，不写任何记录）。
 
-    人不必再当传声筒（dogfood D3）：一眼看到"本轮已到 n/2、缺哪份、那份文件现在是什么状态"。
+    人不必再当传声筒（dogfood D3）：一眼看到本轮有哪些报告、各自文件状态与可否导入/判定。
     每槽位的 `state` 取 `missing`（没有文件）/`staged`（已产出未导入）/
     `imported`（已导入且摘要一致）/`stale`（导入后被改写或锚点已失效）。
 
@@ -2120,8 +1977,10 @@ def assertion_ref_problem(ref, index, changed, fix_kind=None, deprecated=None, t
                     "exits": ["在 finding 里补 location 字段后重试",
                               "改用验收项/验证项/spec 判据引用"]}
         location = str(finding_location).strip()
-        covered = (location == target or location.startswith(target + "/")
-                   or _paths_mod.match_path(target, location))
+        # location 常写成 `path:line`；按路径部分比较，行号不参与判据。
+        location_path = re.sub(r":\d+(?::\d+)?$", "", location)
+        covered = (location_path == target or location_path.startswith(target + "/")
+                   or _paths_mod.match_path(target, location_path))
         if not covered:
             return {"reason": "t: 引用与 finding 实际位置不符（引用必须是缺陷位置或其上级目录）",
                     "assertion_ref": ref_text, "finding_location": location,
@@ -2231,12 +2090,12 @@ def dispositions_problems(dispositions, proposers):
             problems.append({"index": index, "reason": "disposition must be an object"})
             continue
         decision = item.get("decision")
-        # 写侧只接受规范值；旧 `accepted`/`amended` 仍按兼容读取（不迁移、不追溯），
+        # 写侧与读取侧只接受规范值；
         # 但新写入不再产生它们（R5 / D6）。
         if disposition_value(decision) not in disposition_choices():
             problems.append({"index": index,
                              "reason": "decision must be " + "|".join(disposition_choices())
-                                       + "（旧 accepted/amended 只作兼容读取）",
+                                       ,
                              "decision": decision, "accepted": disposition_choices()})
         if not str(item.get("reason") or "").strip():
             problems.append({"index": index, "reason": "disposition requires a non-empty reason"})
@@ -2398,7 +2257,7 @@ def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None,
 def verified_closure_problems(dispositions, main_record, proposers, round_no, main_checks=None,
                               evidence_check=None, historical_evidence_check=None,
                               current_dispositions=None):
-    """`verified` finding 的 accepted 关闭必须有**修复侧自己的** evidence_refs。
+    """`verified` finding 的 `resolved`/`invalid` 关闭必须有**修复侧自己的** evidence_refs。
 
     两段判据（2026-12-09 收紧，仍只核可解析事实）：
     - 至少一条 `v:`/`p:`/`d:`：本次 Check 通过的验证、交付/触碰面内路径，或当前锚点差异位置。
@@ -2436,7 +2295,7 @@ def verified_closure_problems(dispositions, main_record, proposers, round_no, ma
         status = checks.get(key)
         later_round = int(item.get("submitted_round") or 0) > int(key[0])
         if status == "unable" and later_round:
-            # 旧轮 unable 被后续轮的 accepted 取代时，核实责任落在这条处置上：
+            # 旧轮 unable 被后续轮的 resolved/invalid 取代时，核实责任落在这条处置上：
             # 没有可解析证据就不算完成，不能"换一轮就自动关闭"。
             status = "verified"
         if status != "verified":
@@ -2593,21 +2452,9 @@ def review_scope_facts(ctx, task, launch):
     total = scope.get("total")
     unselected = None
     recompute_failed = False
-    if selected is None and legacy:
-        # 旧布尔/缺省 launch 没有 paths：按当前交付集合减必排/本轮排除面重算，
-        # 否则判定会把“实际已裁剪”的材料当成完整材料（narrowed=None）。
-        try:
-            delivery = scope_mod.delivery_set(ctx.root, task)
-            all_paths = list(delivery.get("paths") or [])
-            exclusions = mandatory_exclusions(launch.get("exclusions"))
-            selected = [path for path in all_paths
-                        if not any(pattern_overlap(path, excluded) for excluded in exclusions)]
-            total = len(all_paths) if total is None else total
-            chosen = set(selected)
-            unselected = sorted(path for path in all_paths if path not in chosen)
-        except Exception:
-            selected = None
-            recompute_failed = True
+    if selected is None:
+        # 当前记录必须带 diff.paths；缺路径的旧 launch 不从当前交付集合补算范围。
+        recompute_failed = True
     if selected is not None and unselected is None:
         try:
             delivery = scope_mod.delivery_set(ctx.root, task)
@@ -2683,7 +2530,6 @@ def default_launch_request(ctx, task, implementation_cli=None):
     commands = [{"verification_id": item.get("verification_id"), "status": item.get("status")}
                 for item in check.get("commands") or [] if isinstance(item, dict)]
     return {
-        "implementation_clis": [implementation_cli] if implementation_cli else [],
         # 不预填槽位：2026-12-10 起不再声明审查份数（报告文件名即身份）；旧 `slots` 只作兼容读。
         "submitted_scope": {
             "diff": {"source": "delivery_set", "diff_base": task.get("baseline_head"),
@@ -2813,18 +2659,10 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         supplied_scope = None
     # Check 的读取与核验移入锁内（见下）：锁外读到的 check 可能在排队期间被替换
     # （第十四轮复审 F14-3）。这里只做一次粗检，锁内会以重读记录为准。
-    from_request = request.get("implementation_clis") or []
-    if from_request and not isinstance(from_request, list):
-        raise ReviewError("WF_REVIEW_INVALID", {"reason": "implementation_clis must be an array"})
-    # 设计稿 §6.5（C6）：实施 CLI 是"异种审查是否成立"的**判定输入**，必须在发起轮次时声明，
-    # 不能等判定时从会话猜。单值口径；旧请求里的数组仅供兼容读取，与该单值冲突即阻断。
+    # 设计稿 §6.5（C6）：实施 CLI 是"异种审查是否成立"的判定输入，必须在发起轮次时声明。
+    # 单值口径；`implementation_clis` 字段已删除（2026-12-12），不再从请求读取。
     declared = review_cli(implementation_cli)
-    legacy = sorted({item for item in (review_cli(entry) for entry in from_request) if item})
-    if declared and legacy and legacy != [declared]:
-        raise ReviewError("WF_REVIEW_INVALID",
-                          {"reason": "implementation CLI conflicts with launch request",
-                           "declared": declared, "request": legacy})
-    impl, impl_source = resolve_implementation_cli(task, declared, legacy)
+    impl, impl_source = resolve_implementation_cli(task, declared, [])
     # 2026-12-11：实施 CLI 可选。它只进独立性 advisory（同 CLI 可能自审），
     # 不再是发起轮次/判定结论的硬资格；没有声明时本轮记录 null，不编造来源。
     implementation = [impl] if impl else []
@@ -2838,12 +2676,11 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         submitted = {}
     if not isinstance(submitted, dict):
         raise ReviewError("WF_REVIEW_INVALID", {"reason": "submitted_scope must be an object"})
-    # 旧请求的形状（diff 字符串/布尔、requirement/test_results 字符串或列表）只作兼容读；
-    # 新形状的 dict 字段由 scope_binding_problems 逐项核。这里只拒绝无法当对象用的 submitted_scope。
+    # 当前请求形状：submitted_scope 为对象，exclusions 为数组；旧字符串/布尔形状明确拒绝。
     raw_exclusions = request.get("exclusions")
-    if raw_exclusions is not None and not isinstance(raw_exclusions, (list, str)):
+    if raw_exclusions is not None and not isinstance(raw_exclusions, list):
         raise ReviewError("WF_REVIEW_INVALID",
-                          {"reason": "exclusions must be an array or legacy string"})
+                          {"reason": "exclusions must be an array"})
     readable_scope = request.get("readable_scope")
     if readable_scope is not None and not isinstance(readable_scope, dict):
         raise ReviewError("WF_REVIEW_INVALID", {"reason": "readable_scope must be an object"})
@@ -2975,21 +2812,20 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                 "exits": ["按 problems 修正 launch 请求后重试",
                           "要扩大范围先回 Plan 扩面并重新 Check，不把未声明路径塞进审查材料"],
             })
-        declared_paths = (sorted({str(item) for item in diff_scope.get("paths") or []})
-                          if isinstance(diff_scope, dict) and isinstance(diff_scope.get("paths"), list)
-                          else None)
-        if isinstance(declared_paths, list):
-            selected_paths = declared_paths
-        else:
-            # 旧布尔/缺省形状：有效材料 = 交付集合 - 本轮 exclusions；仍标 legacy 供审计。
-            selected_paths = [path for path in delivery["paths"]
-                              if not any(pattern_overlap(path, excluded)
-                                         for excluded in exclusions)]
+        if not (isinstance(diff_scope, dict) and isinstance(diff_scope.get("paths"), list)):
+            raise ReviewError("WF_REVIEW_INVALID", {
+                "problems": [{"reason": "submitted_scope.diff.paths is required",
+                              "submitted_scope": submitted}],
+                "round": None,
+                "exits": ["用当前 review-launch 默认请求重新发起（会写入 diff.paths）",
+                          "旧布尔/字符串 diff 形状不再读取；不要靠 exclusions 反推材料范围"],
+            })
+        declared_paths = sorted({str(item) for item in diff_scope.get("paths") or []})
+        selected_paths = declared_paths
         scope_fact = {
             "selected": len(selected_paths),
             "total": len(delivery["paths"]),
             "narrowed": len(selected_paths) < len(delivery["paths"]),
-            "legacy": not isinstance(declared_paths, list),
         }
         reviews = task.setdefault("reviews", {})
         round_no = int(reviews.get("last_round") or 0) + 1
@@ -3013,12 +2849,11 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         entry = {
             "round": round_no,
             "decision": export_decision,
-            # 单值口径（C6）；`implementation_clis` 保留为兼容读字段
+            # 单值口径（C6）。
             "implementation_cli": impl,
             "implementation_cli_source": impl_source,
             "declared_at": records.now_str(),
             "declared_by": holder,
-            "implementation_clis": implementation,
             # 份数/槽位已退役：字段保留为空，旧记录里非空也只作历史。
             "slots": [],
             "anchor": {"check_id": check.get("id"), "check_anchor": anchor},
@@ -3085,15 +2920,10 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
 
 
 def _require_held_for_task(ctx, task):
-    """任务写入口的写权核验（唯一实现转发，`tasks.require_held_for`）。
+    """纯诊断转发（`tasks.require_held_for`）：不做写权门禁。
 
-    review 的四个入口（launch/import/accept-unknown/decide）都作用在任务上，实例内任务
-    的写权作用域是实例——转发而不是各自写一套 `require_held(task=…)`。
-
-    **会话绑定门禁不在这一层**（2026-12-05，写权降级批 1）：由命令入口
-    （`cli._review_command` / `cmd_review_accept_unknown`）在取锁前调 `tasks.write_scope`。
-    放在这里会让直接调用域函数的场景也被连带要求完整会话事实，混淆了"入口校验"与
-    "判定计算"——`task-check` 的同类门禁同样在 `cmd_task_check` 而非 `check.run_check`。
+    真正的前置是命令入口在取锁前调 `tasks.write_scope`；这里只返回诊断视图，
+    保留转发是为了不把“入口校验”与“判定计算”混在一起。
     """
     from . import tasks as tasks_mod
 
@@ -3318,27 +3148,54 @@ MATERIALS_STAGING_PREFIX = "materials.staging-"
 
 
 def _material_staging_dir(directory):
-    """本轮材料先在 staging 组装，写全后一次 rename 发布（中断不留半包）。
+    """本轮材料先在**唯一** staging 组装，写全后一次 rename 发布（中断只留本次半包）。
 
-    材料是**纯派生数据**（2026-12-12，R4）：不再有材料身份/manifest，所以"半包是否可采纳"
-    这个判据也不存在了——staging 残留直接清掉，下次物化重新生成。
+    并发 reviewer 可能同时取材：不能清理别人的 staging（那会让对方写文件时报
+    FileNotFound）。每个调用只负责自己的目录，失败时也只清自己。
     """
-    for name in sorted(os.listdir(directory)):
-        if name.startswith(MATERIALS_STAGING_PREFIX):
-            shutil.rmtree(os.path.join(directory, name), ignore_errors=True)
     return tempfile.mkdtemp(dir=directory, prefix=MATERIALS_STAGING_PREFIX)
 
 
 def _publish_materials(staging, materials):
-    """原子发布材料目录（staging 组装完成后一次 rename）。
+    """发布材料：先落到版本目录，再用符号链接原子切换 `materials`。
 
-    身份退役后没有"已发布的不同内容"这种需要归并的竞态：同轮同锚点重出的材料按定义
-    是同一批字节，先前的目录直接替换（材料不是证据，锚点才是新鲜度门禁）。
+    并发 reviewer 读的是稳定路径；发布过程中旧版本目录仍完整，不会出现"目录被移走"
+    或 ENOTEMPTY。版本目录按 staging 名唯一，旧版本不立即删除（读端可能已打开）。
     """
-    if os.path.isdir(materials):
-        shutil.rmtree(materials, ignore_errors=True)
-    os.replace(staging, materials)
+    import fcntl
+
+    lock_path = materials + ".lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        published = materials + ".v-" + os.path.basename(staging)
+        os.replace(staging, published)
+        link = materials + ".link-" + os.path.basename(staging)
+        os.symlink(os.path.basename(published), link)
+        if os.path.islink(materials) or not os.path.exists(materials):
+            os.replace(link, materials)
+        elif os.path.isdir(materials):
+            legacy = materials + ".legacy-" + os.path.basename(staging)
+            os.replace(materials, legacy)
+            os.replace(link, materials)
+            shutil.rmtree(legacy, ignore_errors=True)
+        else:
+            os.replace(link, materials)
     return True
+
+
+def _existing_material_facts(materials, paths, record):
+    """复用已发布材料时重建入口 facts（不重新物化）。"""
+    problems = []
+    try:
+        with open(os.path.join(materials, "status.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            problems = list(data.get("problems") or [])
+    except (OSError, ValueError):
+        pass
+    return {"material_paths": len(paths), "material_problems": problems[:5],
+            "material_problem_count": len(problems),
+            "diff_base": record.get("baseline_head"), "diff_base_problem": None}
 
 
 def write_materials(ctx, task, round_no, anchor, materials_dir, paths=None, delivery=None):
@@ -3517,12 +3374,12 @@ def _failing_run_summaries(ctx, task, limit=10):
     return summaries
 
 
-def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
+def context(ctx, task, round_no=None, reset=False, as_value=None):
     """reviewer 侧入口（2026-11-07）：只给 task id（+ 轮次），其余由本命令提供。
 
-    - 身份：`--as` 自报评审者标识（默认 CLI 名，如 `pi`/`zcode`/`codex`；同一 CLI 的第二个
-      独立会话用区分标识如 `codex-b`），**不做平台校验**；旧信封
-      `host_id` 只作兼容回退。审查 CLI 不必是项目的已安装平台，它只是报告署名人；写权限仍在主会话。
+    - 身份：`--as` 必填并自报评审者标识（如 `pi`/`zcode`/`codex`；同一 CLI 的第二个
+      独立会话用区分标识如 `codex-b`），**不做平台校验**；没有信封 `host_id` 回退，缺 `--as` 即
+      `WF_USAGE_INVALID`。审查 CLI 不必是项目的已安装平台，它只是报告署名人；reviewer 不写项目树。
     - 占位：同一 agent 同一轮只允许一次审查调用；已有占位/已完成即拒绝（人可 `--reset` 清）。
     - 材料：把 diff/PRD/Check 记录物化到 `round-N/materials/`，reviewer 不再自己算。
     """
@@ -3636,52 +3493,25 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
     declared_paths = diff_scope.get("paths") if isinstance(diff_scope, dict) else None
     paths = sorted({str(item) for item in declared_paths}) if isinstance(declared_paths, list) else None
     if paths is None:
-        # 旧 launch 没有 submitted_scope 或仍是布尔形状：按交付集合物化，但先扣掉本轮排除面，
-        # 并在 facts 里如实标注。兼容不等于绕过外发边界。
-        legacy_scope = True
-        exclusions = mandatory_exclusions((launch or {}).get("exclusions"))
-        paths = [path for path in delivery["paths"]
-                 if not any(pattern_overlap(path, excluded) for excluded in exclusions)]
+        # 新 launch 一定带 submitted_scope.diff.paths；缺失/旧形状是记录不成立。
+        # 不按运行时 delivery 反推——那会把"记录里确认过的路径"改成"当前推算的路径"。
+        raise ReviewError("WF_REVIEW_INVALID", {
+            "reason": "launch record lacks submitted_scope.diff.paths",
+            "round": round_no,
+            "exits": ["按当前对象重新 review-launch（默认请求会写入 diff.paths）",
+                      "不要用运行时交付集合替代已记录的授权范围"]})
     narrowed = len(paths) < len(delivery["paths"])
     directory = round_dir(ctx, task_id, round_no)
     materials = os.path.join(directory, "materials")
-    os.makedirs(materials, mode=0o700, exist_ok=True)
-    try:
-        os.chmod(materials, 0o700)
-    except OSError:
-        pass
-    # 材料是**纯派生数据**（2026-12-12，R4）：每次 review-context 按当前 Check 重出，
-    # 没有材料身份/manifest，也没有"已固定的旧版本"需要复用——新鲜度只由锚点判。
-    # staging 原子发布保留：中断不留半包。
-    current_check_id = (record.get("check") or {}).get("id")
-    if os.path.isdir(materials):
-        shutil.rmtree(materials, ignore_errors=True)
-    staging = _material_staging_dir(directory)
-    try:
-        material_facts = write_materials(ctx, record, round_no, anchor, staging,
-                                         paths=paths, delivery=delivery)
-        _publish_materials(staging, materials)
-    except Exception:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    # 授权边界事实与首次分支同源（launch 记录是唯一登记处）：续写（上下文丢失后重入）
-    # 恰是最需要重读"本轮授权我读什么、排除什么"的场景。
-    launch_facts = {"submitted_scope": (launch or {}).get("submitted_scope") or {},
-                    "readable_scope": (launch or {}).get("readable_scope") or {},
-                    "exclusions": list((launch or {}).get("exclusions") or []),
-                    "anchor": (launch or {}).get("anchor") or {"check_anchor": anchor}}
-    # R12（2026-12-12）：不再有逐槽位目录——本轮只有一份公共 request.json。
-    request_path = os.path.join(round_dir(ctx, task_id, round_no), "request.json")
+    target = agent_report_path(ctx, task_id, round_no, agent)
+    status = read_agent_status(target)
+    request_path = os.path.join(directory, "request.json")
     materials_facts = {"diff": os.path.join(materials, "diff.patch"),
                        "prd": os.path.join(materials, "prd.md"),
                        "check": os.path.join(materials, "check.json"),
                        "tests": os.path.join(materials, "tests.json"),
                        "status": os.path.join(materials, "status.json"),
-                       # P2-8（2026-11-21 六轮）：授权请求原件——reviewer 需要时可核对
-                       # "本轮授权我读什么、排除什么"；R12 起只有本轮公共目录这一份。
                        "request": request_path}
-    target = agent_report_path(ctx, task_id, round_no, agent)
-    status = read_agent_status(target)
     if reset:
         if status is None:
             raise ReviewError("WF_PATH_INVALID", {"reason": "no report to reset", "path": target})
@@ -3694,6 +3524,54 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
                                 next_="该 agent 本轮记录已清除，可重新运行 review-context 开始审查",
                                 facts={"round": round_no, "agent": agent, "cleared": True,
                                        "path": target})
+    if status == "done":
+        raise ReviewError("WF_REVIEW_INVALID",
+                          {"reason": "this agent already has a report for the round",
+                           "agent": agent, "round": round_no, "status": status, "path": target,
+                           "exits": ["报告已完成，下一步 review-import",
+                                     "同一轮要第二份报告就换一个评审者标识（`--as` 不同，如 codex-b；"
+                                     "同一 CLI 的新会话即可，不必换 CLI），或先导入这份再按新锚点开新一轮"]})
+    if status == "in-progress" and os.path.isdir(materials):
+        # 续写：材料已由首次 context 发布，不重做、不再发布副本。
+        from . import codes as codes_mod
+        return codes_mod.result(
+            "WF_OK", object={"id": task_id, "name": record.get("title")},
+            position_=codes_mod.position(scope="task", phase=record.get("phase"), task_id=task_id),
+            next_="已有 in-progress 草稿：从 report_path 续写，保留已写内容；写完改 done 再导入",
+            facts={"round": round_no, "agent": agent, "report_path": target,
+                   "resumed": True, "materials": materials_facts,
+                   **_existing_material_facts(materials, paths, record),
+                   "legacy_scope": legacy_scope, "narrowed": narrowed,
+                   "delivery_path_count": len(delivery["paths"]),
+                   "submitted_paths": (sorted(str(item) for item in declared_paths)
+                                       if isinstance(declared_paths, list) else None),
+                   "skeleton_fields": list(MINIMAL_FIELDS),
+                   "submitted_scope": (launch or {}).get("submitted_scope") or {},
+                   "readable_scope": (launch or {}).get("readable_scope") or {},
+                   "exclusions": list((launch or {}).get("exclusions") or []),
+                   "anchor": (launch or {}).get("anchor") or {"check_anchor": anchor}})
+    if os.path.isdir(materials):
+        # 本轮材料已发布：同一锚点的另一个 reviewer 直接复用，不重复物化/积累副本。
+        material_facts = _existing_material_facts(materials, paths, record)
+    else:
+        # 不先建 materials/：发布失败不能留下空目录被下次误判为“已发布”。
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        # 材料是**纯派生数据**（2026-12-12，R4）：首次按当前 Check 物化；
+        # 同一锚点的续写/其他 reviewer 复用已有材料。staging 原子发布保留。
+        staging = _material_staging_dir(directory)
+        try:
+            material_facts = write_materials(ctx, record, round_no, anchor, staging,
+                                             paths=paths, delivery=delivery)
+            _publish_materials(staging, materials)
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    # 授权边界事实与首次分支同源（launch 记录是唯一登记处）：续写（上下文丢失后重入）
+    # 恰是最需要重读"本轮授权我读什么、排除什么"的场景。
+    launch_facts = {"submitted_scope": (launch or {}).get("submitted_scope") or {},
+                    "readable_scope": (launch or {}).get("readable_scope") or {},
+                    "exclusions": list((launch or {}).get("exclusions") or []),
+                    "anchor": (launch or {}).get("anchor") or {"check_anchor": anchor}}
     if status == "in-progress":
         # 上下文丢失后同一任务/轮次/身份重入：已有草稿不清、不覆盖，返回同一材料与路径。
         from . import codes as codes_mod
@@ -3709,17 +3587,10 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
                    "delivery_path_count": len(delivery["paths"]),
                    "submitted_paths": (sorted(str(item) for item in declared_paths)
                                        if isinstance(declared_paths, list) else None),
-                   "skeleton_fields": list(REPORT_FIELDS),
+                   "skeleton_fields": list(MINIMAL_FIELDS),
                    **launch_facts})
-    if status == "done":
-        raise ReviewError("WF_REVIEW_INVALID",
-                          {"reason": "this agent already has a report for the round",
-                           "agent": agent, "round": round_no, "status": status, "path": target,
-                           "exits": ["报告已完成，下一步 review-import",
-                                     "同一轮要第二份报告就换一个评审者标识（`--as` 不同，如 codex-b；"
-                                     "同一 CLI 的新会话即可，不必换 CLI），或先导入这份再按新锚点开新一轮"]})
     records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor,
-                                                 minimal=minimal, launch=launch))
+                                                 launch=launch))
     from . import codes
 
     return codes.result(
@@ -3736,12 +3607,12 @@ def context(ctx, task, round_no=None, reset=False, as_value=None, minimal=True):
                "delivery_path_count": len(delivery["paths"]),
                "submitted_paths": (sorted(str(item) for item in declared_paths)
                                    if isinstance(declared_paths, list) else None),
-               "skeleton_fields": list(REPORT_FIELDS),
+               "skeleton_fields": list(MINIMAL_FIELDS),
                **launch_facts},
     )
 
 
-def evidence_identity_problem(previous, incoming_digest, file_digest, *, restore=False,
+def evidence_identity_problem(previous, incoming_digest, file_digest, *,
                               allow_revision=False):
     """A4：导入端的证据身份判定（纯函数）。返回 None（放行）或问题 facts（拒绝）。
 
@@ -3752,33 +3623,24 @@ def evidence_identity_problem(previous, incoming_digest, file_digest, *, restore
     | 普通首次导入 | 无记录 | 任意 | 写入并登记（传 `--restore` 直接拒） |
     | 幂等重入 | = 来件 | = 来件 | 不重复写；字节被删则按原字节重建 |
     | 顶替（删档换报告） | ≠ 来件 | 任意 | **拒绝**，任何参数都不放行 |
-    | 遗留补摘要 | 缺 | = 来件 | 放行，并把摘要补登记上 |
-    | restore（遗留重导） | 缺 | ≠ 来件 | 显式放行；**保留原身份与原 anchor**（A5） |
+    | 缺登记摘要 | 缺 | 任意 | **拒绝**：旧记录不能补登记，换一轮重审 |
 
-    `--restore` 只对**已存在的记录**有意义：首次导入就传 ⇒ 拒绝。
+    当前格式每份导入记录都带 `report_digest`；缺摘要只可能是旧/损坏记录。
     """
     if previous:
         registered = previous.get("report_digest")
-        if registered:
-            if registered != incoming_digest:
-                if allow_revision:
-                    return None
-                return {"reason": "报告摘要在导入后不可替换",
-                        "recorded": registered, "incoming": incoming_digest,
-                        "exits": ["换一份报告必须换一轮：先 review-launch 重新发起审查",
-                                  "只想恢复被删掉的原文件时，重新导入**同一份**报告即可"]}
-            return None
-        if file_digest == incoming_digest:
-            return None        # 磁盘上就是这份字节：补登记摘要，不算替换
-        if restore:
-            return None
-        return {"reason": "该记录缺登记摘要，且磁盘字节与来件不同：重导需显式 --restore",
-                "file_digest": file_digest, "incoming": incoming_digest,
-                "exits": ["确认来件就是当初导入的那份报告后，加 --restore 重跑",
-                          "无法确认时换一轮：review-launch 重新发起审查"]}
-    if restore:
-        return {"reason": "首次导入不得使用 --restore（没有原身份可恢复）",
-                "exits": ["去掉 --restore 直接导入"]}
+        if not registered:
+            return {"reason": "record lacks report_digest; cannot verify evidence identity",
+                    "recorded": None, "incoming": incoming_digest,
+                    "exits": ["该记录不是当前格式：换一轮 review-launch 重新发起审查",
+                              "不要用 --restore 给缺摘要的旧记录补登记"]}
+        if registered != incoming_digest:
+            if allow_revision:
+                return None
+            return {"reason": "报告摘要在导入后不可替换",
+                    "recorded": registered, "incoming": incoming_digest,
+                    "exits": ["换一份报告必须换一轮：先 review-launch 重新发起审查",
+                              "只想恢复被删掉的原文件时，重新导入**同一份**报告即可"]}
     return None
 
 
@@ -3814,7 +3676,7 @@ def import_next_text(task, round_no):
 
 
 def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_discovery=False,
-                  as_value=None, agent=None, restore=False):
+                  as_value=None, agent=None):
     """导入报告（2026-11-07）：可只给 task id——轮次取当前打开的轮，身份取文件名/本会话。
 
     `report_path` 显式给出时保持旧语义（槽位制），供既有夹具与迁移期使用。
@@ -3830,8 +3692,8 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
             raise ReviewError("WF_REVIEW_INVALID",
                               {"reason": "--as conflicts with --slot", "as": declared, "slot": slot})
         slot = declared
-    # A1：`slot` 是声明槽位（记录身份键），`agent` 是 reviewer 名（只作展示与文件名）。
-    # 这里只确定**身份 token**；槽位在锁内由 `slot_assignment` 的唯一分配点给出。
+    # A1：`slot` 只是历史字段名，取值等于报告身份（文件名）；不再有“声明槽位”。
+    # 这里只确定**身份 token**；`agent` 只作展示与文件名。
     identity = normalize_agent(agent) if agent else normalize_agent(slot)
     if scan:
         # 扫描本轮暂存目录里所有**已完成**的 `review-<agent>.md`（导入由主会话执行，写权已退役，
@@ -3948,7 +3810,11 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         current_record = records.load_json(os.path.join(_task_dir(ctx, task), "task.json")) or task
     except Exception:  # noqa: BLE001 — 记录读不到时仍按调用方给的 task 做输入面检查
         current_record = task
-    _input_facts = report_input_problems(payload, task=current_record, text=text)
+    _launch = next((entry for entry in ((current_record.get("reviews") or {}).get("launches") or [])
+                    if isinstance(entry, dict)
+                    and int(entry.get("round") or 0) == int(round_no or 0)), None)
+    _input_facts = report_input_problems(payload, task=current_record, text=text,
+                                         root=ctx.root, launch=_launch)
     input_problems = flatten_checks(_input_facts["checks"])
     if input_problems:
         raise ReviewError("WF_REVIEW_INVALID",
@@ -4100,7 +3966,6 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         _decided = bool(latest_decision(task, round_no))
         allow_revision = (not _decided) and bool(existing_digest)
         identity_problem = evidence_identity_problem(previous, incoming_digest, existing_digest,
-                                                     restore=restore,
                                                      allow_revision=allow_revision)
         if identity_problem:
             raise ReviewError("WF_REVIEW_INVALID",
@@ -4130,10 +3995,6 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         imported = [entry for entry in reviews.get("imported") or []
                     if not (int(entry.get("round") or 0) == int(round_no) and entry.get("slot") == record_slot)]
         entry_anchor = {"check_id": (task.get("check") or {}).get("id"), "check_anchor": anchor}
-        if restore and previous is not None:
-            # A5：restore 只还原"这条记录原本的身份"，不把 anchor 换成当前 check——
-            # 否则等于替人补一句"当时就是按这个标准审的"，而机制无法为那句话作证。
-            entry_anchor = previous.get("anchor")
         entry_record = {"round": int(round_no), "slot": record_slot,
                         "report_path": os.path.relpath(target, str(ctx.root)).replace(os.sep, "/"),
                         "report_digest": digest, "anchor": entry_anchor}
@@ -4146,9 +4007,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                 "reason": "pre-verdict revision",
             }]
         # 材料身份已退役（2026-12-12，R4）：导入记录不再登记材料身份/漂移；材料是纯派生数据，
-        # 新鲜度只由锚点判。`restore` 只还原报告摘要与锚点身份，不再带材料语义。
-        if restore:
-            entry_record["restored"] = True
+        # 新鲜度只由锚点判。
         # 标准漂移在**导入**这一侧也标成事实（判定侧才阻断）：让"这份报告提交时标准已变"可见，
         # 又不因为"判断还没写"把正常顺序（导入 → 判断 → 判定）卡住。
         standard_positions = standard_drift_positions(
@@ -4372,7 +4231,7 @@ def review_report_problems(ctx, task, *, round_no, launch, imported, anchor):
         # 输入面走**共享实现**（与 lint / import 同源）：同一份报告在三处的输入结论一致。
         # 状态头不在判定处重核——它是"导入时是否已完成"的事实，已在导入那一刻定案，
         # 判定侧重读同一份已导入文件不会产生新信息。
-        shared = report_input_problems(payload, task=task, launch=launch)
+        shared = report_input_problems(payload, task=task, launch=launch, root=ctx.root)
         for problem in flatten_checks(shared["checks"]):
             problems.append(dict(problem, slot=entry.get("slot")))
             blockers.append("report_invalid")
@@ -4546,44 +4405,20 @@ def unverifiable_evidence(ctx, task, *, findings=None):
     consumed = {release_key(item) for item in acceptance_records(task) if item.get("consumed")}
     out = []
     for item in findings["unavailable"]:
-        if item.get("report_digest") is None:
-            # A6 裁定：缺登记摘要的遗留记录既不能核验也不能放行 → 单列 `legacy_unverifiable`，
-            # 不进入 `unverifiable`（否则 exits 会给出做不到的 restore/human_release）
-            continue
         entry = dict(item)
         key = release_key(item)
         entry["cited"] = key[:2] in cited
         entry["release_allowed"] = release_allowed_for(item, task, cited=entry["cited"])
+        if entry.get("report_digest") is None:
+            # 缺摘要的记录不能核验证据身份，也不接受放行；保留在不可核集合里 fail-closed。
+            entry["release_allowed"] = False
+            entry["cause"] = "no_digest"
         entry["released"] = key in active
         entry["consumed"] = key in consumed
         # 三态（§3a）：已豁免（未知）／已失效（一次一事件后再次损坏）／未知（未放行）
         entry["state"] = ("accepted-risk" if entry["released"]
                           else ("consumed" if entry["consumed"] else "unresolved"))
         out.append(entry)
-    return out
-
-
-def legacy_unverifiable(ctx, task):
-    """A6 裁定：缺登记摘要的遗留记录——机制既不能核验也不能放行，`status` 单列。
-
-    它们**不计入 C3 阻断**（否则旧任务永久卡死）。补摘要的唯一路径是用现有
-    `review-import` 对同轮同槽位重导一次；重导合法性依赖"文件内容未被篡改"，
-    机制无法证明——属遗留风险，如实登记在 `note` 里。
-
-    每条都带**明确出口**（A6 需要的产出）：补摘要 / 另开新一轮 / 放弃任务。出口只写
-    人可执行的文本，不复用门禁的 `{condition, action}` 词表——那些是 `exits_for` 的
-    唯一产出，这里不是门禁条件。
-    """
-    out = []
-    for item in open_findings(ctx, task)["unavailable"]:
-        if item.get("report_digest") is not None:
-            continue
-        out.append(dict(item, note="缺登记摘要，机制既不能核验也不能放行", exits=[
-            "补登记摘要：对同轮同槽位重导同一份报告（`wf review-import --task <id>`；"
-            "磁盘字节已变时加 `--restore`）",
-            "换一轮重新审查：`wf review-launch --task <id> ...`，由新轮结论覆盖这条遗留证据",
-            "任务不再继续：`wf task-abandon --task <id>`",
-        ]))
     return out
 
 
@@ -4598,9 +4433,6 @@ def passed_rounds(task):
     for entry in reviews.get("rounds") or []:
         if isinstance(entry, dict) and entry.get("round") is not None:
             verdicts[int(entry.get("round") or 0)] = entry.get("verdict")
-    result = reviews.get("result") or {}
-    if result.get("verdict") and int(result.get("round") or 0):
-        verdicts[int(result["round"])] = result["verdict"]
     return {round_no for round_no, verdict in verdicts.items() if verdict == "pass"}
 
 
@@ -4610,17 +4442,17 @@ def covered_by_pass_decision(task, item):
     判据取该轮**判定当时固定的证据集合**（`frozen_evidence_for`），不是"该轮有 pass"：
     判定之后才导入的报告（`stale_extra`/`evidence_drift`）从没进过任何结论——它可读时以
     未关闭 finding 的形式进归档门禁，那它不可读时也必须同样进（否则"删掉报告"就能让已知缺陷消失）。
-    旧记录没有可核对的证据集合时按"已判定"处理：那时引用了哪份报告已无从还原，fail-closed
-    会把所有旧任务永久卡死，这是声明的兼容边界。
+    缺少可核对的证据集合时按**未覆盖**处理（fail-closed）：当前格式每轮都写冻结集合，
+    缺失只可能是记录损坏/旧形状，不能据此假装报告已被 pass 覆盖。
     """
     frozen = frozen_evidence_for(task, int(item.get("round") or 0))
     if frozen is None:
-        return True
+        return False
     slot = str(item.get("slot") or "")
-    image = frozen.get("image")
-    if image is not None:
-        return image.get(slot) == item.get("report_digest")
-    return slot in (frozen.get("slots") or [])
+    digest = item.get("report_digest")
+    if not digest:
+        return False
+    return frozen.get("image", {}).get(slot) == digest
 
 
 def split_unverifiable(ctx, task):
@@ -4671,7 +4503,10 @@ def exits_for(facts):
     undecided = list(facts.get("undecided") or [])
     for round_no in sorted({int(item.get("round") or 0) for item in undecided}):
         items = [item for item in undecided if int(item.get("round") or 0) == round_no]
-        exits.append({"condition": "C3", "action": "restore_bytes", "round": round_no})
+        if items and all(item.get("cause") == "no_digest" for item in items):
+            exits.append({"condition": "C3", "action": "repair_record", "round": round_no})
+        else:
+            exits.append({"condition": "C3", "action": "restore_bytes", "round": round_no})
         if any(item.get("release_allowed") for item in items):
             exits.append({"condition": "C3", "action": "human_release", "round": round_no})
     c4_met = (not facts["review_required"]
@@ -5229,7 +5064,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     "proposers": [{"round": key[0], "slot": key[1], "finding_id": key[2]}
                                   for key in sorted(proposers)][:12],
                     "exits": ["按问题清单补 disposition 字段与复核人后重跑",
-                              "若只想留下记录而不关闭，去掉 decision=accepted"]})
+                              "若只想留下记录而不关闭，去掉 decision=resolved"]})
             reviews["dispositions"] = list(reviews.get("dispositions") or []) + dispositions
             task["reviews"] = reviews
             inputs = {"task": task.get("id"), "round": int(round_no), "register_only": True}
@@ -5237,7 +5072,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 ctx, path, task, "review.close", holder, inputs,
                 ["verify_dispositions", "record_dispositions"])
             closed = [item for item in dispositions if isinstance(item, dict)
-                      and item.get("decision") == "accepted"]
+                      and is_closing_disposition(item.get("decision"))]
             task = tasks_mod._finish_task_action(
                 ctx, path, task, "review.close", holder, inputs, action)
             from . import codes as codes_mod
@@ -5475,7 +5310,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             lifted += main_broken
             problems = problems + broken_reference_problems(
                 lifted, list(reviews.get("dispositions") or []) + list(dispositions))
-            # 关闭证据：verified finding 的 accepted 必须带 evidence_refs；否则
+            # 关闭证据：verified finding 的 resolved/invalid 必须带 evidence_refs；否则
             # "我核实了"与"误报关闭"会以自相矛盾的方式同时成立。已落盘与本次一并核。
             main_checks = {}
             for entry in reviews.get("main_reviews") or []:
@@ -5618,7 +5453,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     "reason": "pass 结论与已知事实矛盾：仍有他轮未关闭 blocking",
                     "open_blocking": _other_open,
                     "exits": ["在本次处置文件中补齐对这些 finding 的处置（round+slot 明确；"
-                              "accepted 须 verified 证据，误报/重分类走 disputed 复核）后重跑 review-decide",
+                              "resolved/invalid 须 verified 证据，误报/重分类走 disputed 复核）后重跑 review-decide",
                               "仍有真实阻塞时保持 fail：修复 → 重查 → 再判",
                               "处置无法本地核实时登记 judgment（kind=缺口/未核实, outcome=escalated）交人"]})
             main_fail_axes = [axis for axis, value in ((main_record or {}).get("axes") or {}).items()
@@ -5654,9 +5489,11 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         if not_closing:
             facts = dict(facts, not_closing=not_closing)
         # ⑥ 逐轮决策事实（append-only）：`rounds[]` 为空时先把按 `result` 推断的一条**落盘**，再追加本轮
-        rounds = inferred_rounds(reviews)
+        rounds = [item for item in reviews.get("rounds") or [] if isinstance(item, dict)]
         _decision = {"round": int(round_no), "verdict": verdict,
                      "check_id": (task.get("check") or {}).get("id"),
+                     "anchor": {"check_id": (task.get("check") or {}).get("id"),
+                                "check_anchor": anchor},
                      # 判定当时的证据集合：证据集合固定以**该轮**为准，后续轮判定会覆盖
                      # reviews.result，不能让旧轮的集合检查读成新轮的。
                      "slots": sorted({str(item.get("slot")) for item in imported
@@ -5709,7 +5546,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
         next_=("verdict=pass（全部已知 blocking 已关闭）后" + protocol_mod.FINISH_NEXT if verdict == "pass" else
                ("按异常退出处置：暂停，或经人重新分级后按轻量完成" if verdict == "unavailable" else
                 "有未关闭 blocking：在批准范围内修复→重跑 task-check→用 review-launch 发起新一轮"
-                "（内容变了旧轮不可重判）；误报/重分类经复核登记 accepted 后可同轮重判")),
+                "（内容变了旧轮不可重判）；误报/重分类经复核登记 invalid 后可同轮重判")),
         facts={"result": result, "reviewer_clis": result.get("reviewer_clis"),
                },
     )
@@ -5752,8 +5589,8 @@ def all_findings(ctx, task):
                               "round": round_no,
                               "assertion_ref": finding.get("assertion_ref"),
                               "_key": finding_key(round_no, "main", finding["id"])})
-    # 关闭与 `open_findings` 同一判据：只把 accepted **且**已核实（或后续轮核实）的算关闭，
-    # 不能只凭 accepted 就把 unable 项标成 closed。
+    # 关闭与 `open_findings` 同一判据：只把 resolved/invalid **且**已核实（或后续轮核实）的算关闭，
+    # 不能只凭 resolved/invalid 就把 unable 项标成 closed。
     closers = {finding_key(item.get("round"), item.get("slot"), item.get("finding_id"))
                for item in open_findings(ctx, task)["closed"]}
     for item in found:

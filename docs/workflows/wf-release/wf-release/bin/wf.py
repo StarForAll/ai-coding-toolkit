@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """wf.py — 引导层（实现稿 §2.1、§3、机制稿 §8.2）。
 
-固定顺序：定位目标 → 转交 repair/uninstall → confirm-executor → 执行器解析 → 移交语义层。
+固定顺序：定位目标 → 转交 repair/uninstall → 执行器解析 → 移交语义层。
 仅使用标准库；**不导入** wflib。
 """
 
@@ -17,7 +17,6 @@ import sys
 
 MIN_VERSION = (3, 11)
 HOST_CONFIG_REL = (".wf", "config.json")
-SCOPES = ("system", "global", "project")
 
 
 def fail(code, facts, exit_hint, json_mode=False, exit_code=1, tier="blocked"):
@@ -229,94 +228,6 @@ def candidate_path(root, config_value):
     return joined, None
 
 
-def _task_prd_is_approved(task_record_path, prd_path):
-    """任务 PRD 能作为批准证据，须「当前 PRD 内容」正是被批准的那一份（草稿/旧批准都不算）。"""
-    import hashlib as _hashlib
-    import json as _json
-
-    try:
-        with open(task_record_path, "r", encoding="utf-8") as handle:
-            record = _json.load(handle)
-        with open(prd_path, "rb") as handle:
-            current = "sha256:" + _hashlib.sha256(handle.read()).hexdigest()
-    except (OSError, ValueError):
-        return False
-    if not isinstance(record, dict):
-        return False
-    approval = (record.get("plan") or {}).get("approval")
-    if isinstance(approval, dict) and approval:
-        digest = approval.get("object_digest") or (approval.get("decision") or {}).get("object_digest")
-        return bool(digest) and digest == current
-    if record.get("terminal") == "normal":
-        approval = (record.get("plan") or {}).get("approval") or {}
-        digest = approval.get("object_digest") or (approval.get("decision") or {}).get("object_digest")
-        return bool(digest) and digest == current
-    return False
-
-
-KEY_VALUE_SEPARATORS = (":", "=")
-
-
-def declared_values(text, key):
-    """逐行解析「键 值」成对出现：`key = v`、`key: v`、`"key": "v"`（机制稿 §3.4）。"""
-    found = []
-    for line in text.splitlines():
-        position = line.find(key)
-        if position < 0:
-            continue
-        before = line[position - 1:position]
-        if before and (before.isalnum() or before in "_-."):
-            continue
-        rest = line[position + len(key):].lstrip().lstrip('"').lstrip("'")
-        if not rest or rest[0] not in KEY_VALUE_SEPARATORS:
-            continue
-        raw = rest[1:].strip().rstrip(",").rstrip()
-        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
-            raw = raw[1:-1]
-        else:
-            raw = raw.strip('"').strip("'")
-        if raw:
-            found.append(raw)
-    return found
-
-
-def project_key_approved(root, value):
-    """核 Git 侧的键名与配置值：基线，或**已批准**任务的 PRD 中能查到同一键与值。"""
-    candidates = [os.path.join(root, ".wf", "baseline.md")]
-    tasks_dir = os.path.join(root, ".wf", "tasks")
-    if os.path.isdir(tasks_dir):
-        try:
-            for name in sorted(os.listdir(tasks_dir)):
-                directory = os.path.join(tasks_dir, name)
-                prd = os.path.join(directory, "prd.md")
-                record = os.path.join(directory, "task.json")
-                if os.path.isfile(prd) and _task_prd_is_approved(record, prd):
-                    candidates.append(prd)
-        except OSError:
-            pass
-    archive = os.path.join(tasks_dir, "archive")
-    if os.path.isdir(archive):
-        try:
-            for dirpath, _dirnames, filenames in os.walk(archive):
-                if "prd.md" not in filenames or "task.json" not in filenames:
-                    continue
-                prd = os.path.join(dirpath, "prd.md")
-                record = os.path.join(dirpath, "task.json")
-                if _task_prd_is_approved(record, prd):
-                    candidates.append(prd)
-        except OSError:
-            pass
-    for path in candidates:
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        if value in declared_values(text, "python_executable"):
-            return path
-    return None
-
-
 def executor_ready(root, scope, config_value, candidate):
     """只核“配置路径可执行 + Python >= 3.11”；不再维护确认记录/五元组。"""
     version_text = probe_version(candidate)
@@ -325,55 +236,6 @@ def executor_ready(root, scope, config_value, candidate):
 
 
 MIN_PYTHON = (3, 11)
-
-
-def parse_scope(argv, default=None):
-    for index, token in enumerate(argv):
-        if token == "--scope":
-            return argv[index + 1] if index + 1 < len(argv) else None
-        if token.startswith("--scope="):
-            return token.split("=", 1)[1]
-    return default
-
-
-def cmd_confirm_executor(root, argv, json_mode=False):
-    """兼容入口：核配置键 + 版本 + 项目键的 Git 侧批准证据；不写确认记录。"""
-    scope = parse_scope(argv)
-    if scope is not None and scope not in SCOPES:
-        return fail("WF_PATH_INVALID", {"scope": scope}, "scope 取 system/global/project", json_mode)
-    scope, config_value, error = resolve_candidate(root, scope)
-    if error:
-        return fail(error[1], {"detail": error[0], "scope": scope},
-                    "按出口修正 python_executable 后重试", json_mode)
-    candidate, path_error = candidate_path(root, config_value)
-    if path_error:
-        return fail(path_error[1], {"detail": path_error[0], "config_value": config_value},
-                    "修正配置后重试", json_mode)
-    if scope == "project" and config_value:
-        approved = project_key_approved(root, config_value)
-        if not approved:
-            return fail("WF_APPROVAL_MISSING",
-                        {"reason": "项目键未在基线或已批准 PRD 中出现", "config_value": config_value},
-                        "先按基线通道把键名与配置值写入已批准提案，再执行确认", json_mode)
-    if not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
-        return fail("WF_EXECUTOR_UNCONFIRMED",
-                    {"candidate": candidate, "scope": scope, "reason": "not an executable file"},
-                    "把 python_executable 指向可执行的 Python>=3.11", json_mode)
-    version_text = probe_version(candidate)
-    parsed = version_tuple(version_text)
-    if not parsed or parsed[0] != 3 or parsed[1] < MIN_VERSION[1]:
-        return fail("WF_EXECUTOR_UNCONFIRMED",
-                    {"candidate": candidate, "version": version_text, "required": "Python >= 3.11"},
-                    "改选已核实可用的 Python 3.11+ 解释器", json_mode)
-    if json_mode:
-        sys.stdout.write(json.dumps({"code": "WF_OK", "ok": True, "tier": "pass",
-                                     "facts": {"confirmed": True, "mode": "config-and-version",
-                                               "candidate": candidate, "version": version_text,
-                                               "note": "已核对：配置键可用且版本满足；无需确认记录"}},
-                                    ensure_ascii=False) + "\n")
-    else:
-        sys.stdout.write(f"OK  WF_OK\n执行器可用：{candidate}（{version_text}）\n")
-    return 0
 
 
 def main(argv):
@@ -418,15 +280,13 @@ def main(argv):
         env["WF_PROJECT_ROOT"] = root
         os.execve(sys.executable, [sys.executable, script] + rest[1:], env)
     # 帮助/版本不依赖项目配置的执行器：即使执行器未确认也放行，保证诊断与出口
-    # （confirm-executor 的用法）始终可达（2026-11-30 盲走：非 TTY 下全量锁死含 help）。
+    # 始终可达（2026-11-30 盲走：非 TTY 下全量锁死含 help）。
     # 常见 CLI 别名归一，避免 `--version` 被当未知子命令（2026-11-30 主链盲走观察）。
     if rest and rest[0] in ("--help", "-h", "--version", "-V"):
         rest = [{"--help": "help", "-h": "help", "--version": "version", "-V": "version"}[rest[0]]] + rest[1:]
     # `wf <cmd> --help` 归一到 `wf help <cmd>`（2026-11-30 盲审 16-①-4）
     if rest and len(rest) >= 2 and rest[-1] in ("--help", "-h") and rest[0] not in ("help", "version"):
         rest = ["help", rest[0]]
-    if rest and rest[0] == "confirm-executor":
-        return cmd_confirm_executor(root, rest, json_mode)
     if rest and rest[0] in ("help", "version"):
         lib_dir = os.path.join(root, ".wf", "lib")
         entry = os.path.join(lib_dir, "wflib", "module_main.py")

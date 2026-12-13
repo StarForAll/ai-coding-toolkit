@@ -1,8 +1,8 @@
 """session.py — 对象键与可丢弃侧车（不承载宿主身份，也不读旧绑定文件）。
 
 S1b 删除了 anchors/attachments/host-map/auto identity；R12（2026-12-12）删除了
-`.wf/session-bindings/*.json` 的读取与 `binding_owners`：`load_binding` 只把显式对象键
-（`task:<id>`/`run:<id>`）合成为指针，只回答“这个 key 指向哪个对象”，不是持久绑定、
+`.wf/session-bindings/*.json` 的读取、巡检与修复已删除；`object_ref` 只把显式对象键
+（`task:<id>`/`<run>:<id>`）合成为指针，只回答“这个 key 指向哪个对象”，不是持久绑定、
 不是写入许可。
 """
 
@@ -16,42 +16,21 @@ from .paths import join
 
 
 
-def session_key(session: dict) -> str:
-    """对象/显式会话的稳定键（只作记录归属，不是宿主身份）。"""
-    provider = (session or {}).get("provider")
-    identity = (session or {}).get("identity") or {}
-    return records.sha256_hex(records.canonical_bytes({"provider": provider, "identity": identity}))
+def object_ref(key):
+    """对象键 → `{kind, id}`（`task:<id>`/`run:<id>`）；其他键返回 None。
 
-
-def load_binding(root, key: str, default=None):
-    """会话键 → 对象指针（**只由显式对象键合成**，2026-12-12 R12 起不再读绑定文件）。
-
-    `task:<id>`/`run:<id>` 返回合成指针：它只回答"这个 key 指向哪个对象"，不是持久绑定、
-    不是写入许可。`.wf/session-bindings/<key>.json` 的读取已删除（wf 从未正式使用，不存在
-    旧绑定记录）；其他键一律返回 `default`。
+    对象只由显式 `--task`/`--run` 给出；本函数只合成指针，不读任何文件，
+    也不是持久绑定或写入许可。
     """
     if isinstance(key, str) and ":" in key:
         kind, _, ident = key.partition(":")
         if kind in ("task", "run") and ident:
-            return {
-                "schema_version": 1,
-                "id": key,
-                "revision": 0,
-                "created_at": None,
-                "updated_at": None,
-                "write_mark": None,
-                "action": None,
-                "identity": {"provider": "wf", "value": {"issued_id": "stateless"}},
-                "instance_id": "stateless",
-                "object": {"kind": kind, "id": ident},
-                "bound_at": None,
-                "stateless": True,
-            }
-    return default
+            return {"kind": kind, "id": ident}
+    return None
 
 
 def runtime_path(root, key: str):
-    return join(root, f".wf/.runtime/sessions/{key}.json")
+    return join(root, f".wf/.runtime/objects/{key}.json")
 
 
 def _replace_runtime(root, key: str, payload: dict):
@@ -68,7 +47,7 @@ def _replace_runtime(root, key: str, payload: dict):
 
 
 def load_runtime(root, key: str):
-    """读本会话侧车（可丢弃定位缓存）；缺失或不可解析返回 None，不阻断读取。"""
+    """读本对象侧车（可丢弃定位缓存）；缺失或不可解析返回 None，不阻断读取。"""
     try:
         return records.load_json(runtime_path(root, key))
     except OSError:
@@ -76,7 +55,7 @@ def load_runtime(root, key: str):
 
 
 def update_runtime(root, key: str, **fields):
-    """**合并写**本会话侧车：不同意图字段共用同一条记录，写者不得互相覆盖。
+    """**合并写**本对象侧车：不同意图字段共用同一条记录，写者不得互相覆盖。
 
     这是侧车的唯一公开写入 API；调用点只提交自己要更新的字段，不构造整份记录。
     写失败按机制稿只降级可见（返回 None），不阻断读取或写入判定。
@@ -112,12 +91,3 @@ def save_pending_action(root, key: str, action):
 
 def clear_pending_action(root, key: str):
     return update_runtime(root, key, **{PENDING_ACTION: None})
-
-
-def check_platforms(platforms, session: dict):
-    """S1b：平台在册不再是写前置；保留只读事实供 doctor/诊断。"""
-    host = ((session or {}).get("identity") or {}).get("host_id")
-    installed = [item for item in (platforms or []) if isinstance(item, str)]
-    return None, {"host_id": host, "provider": (session or {}).get("provider"),
-                  "installed_platforms": installed,
-                  "identity_source": (session or {}).get("source")}

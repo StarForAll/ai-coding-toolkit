@@ -30,7 +30,7 @@ disable-model-invocation: false
    - 主会话自己核实、reviewer 未提出的 blocking：写进 `main_findings[]`（按 `wf help review-decide` 的 inputs 填字段），失败轴的 finding 引用用"主会话"槽位，关闭时处置也写该槽位；这不是伪造 reviewer finding。逐条核实状态可省（默认已核实），要写有争议/无法核实时才补。
    - `finding_review.check=unable` 的 finding 不能靠 `resolved` 关闭；先补核实，或保持 open 让判定 fail。blocking main finding 的 severity 降级/关闭必须先走 dispositions；`broken-reference` 只有所引规则确实被本任务改过才要求人复核。
    - 缺陷落在已批准验收项/验证/spec 条款之外时，先判断是否仍在原触碰面内、能否直接修：能修就继续修，并把 `assertion_ref` 写成 `t:<触碰面内路径>`、**finding 同时补 location 字段**（入口核验：路径在批准触碰面内且覆盖 location，即按 blocking 处理）；不要为凑 `assertion_ref` 降成 suggestion 或先停下请批。只有要改验收/承诺/授权，或需要人确认残余风险时，才登记 `judgment`（kind=缺口/未核实, outcome=escalated）请人扩判据。
-   - 报告未到齐时，可先用 `review-decide` 的登记入口提交已核实 main_findings（不产生 verdict；文件形状见 `wf help review-decide`），入口补 discovery 并标未就绪。**正式判定按已导入报告进行**：至少一份有效报告即可判 fail/pass；“完整审查”指主会话复核覆盖已导入报告，不是等齐所有声明槽位；未到槽位只作 `facts.advisory`。已判 `pass/unavailable` 后不能用登记入口改写复核；先关闭、后核实为 verified 的 finding，核实那次必须补可解析的 evidence_refs（至少一条 `v:`/`p:`/`d:`）。
+   - 报告未到齐时，可先用 `review-decide` 的登记入口提交已核实 main_findings（不产生 verdict；文件形状见 `wf help review-decide`），入口补 discovery 并标未就绪。**正式判定按已导入报告进行**：至少一份有效报告即可判 fail/pass；“完整审查”指主会话复核覆盖已导入报告，不是等齐所有报告；来几份按几份判定，报告标识即身份。已判 `pass/unavailable` 后不能用登记入口改写复核；先关闭、后核实为 verified 的 finding，核实那次必须补可解析的 evidence_refs（至少一条 `v:`/`p:`/`d:`）。
    - 你认为某条 finding 是误报/重分类时，主会话复核对应轴写 `pass`、`finding_review.check=disputed`，按处置规则写 `invalid`（误报/重分类）或 `resolved`（已修复）；同一轮重判可在 finding 关闭后通过。判定为 `pass`/`unavailable` 后不可替换复核；判定为 `fail` 或尚未判定时，可提交修正复核（旧复核保留并标 `supersedes`）。若复核仍有 `fail` 轴，不能据此产 `pass`。
 4. 对要处置的 finding 逐条给出处置：已修复/已核实写 `resolved`、误报/重分类写 `invalid`（这两类才关闭），其余取值（`deferred`/`rejected`）只留痕不关闭（取值与形状见 `wf help review-decide`，后果见下节）。finding 命中多轮/多槽位时，在处置元素里补上轮次与槽位重交即可，不需要请人裁。`verified` 关闭的证据要指回问题本身，且必须是修复侧自己的执行/产物证据（类别与判据见 `wf-repair-loop` 0 节；报告陈述、验收项与判断记录不能单独关闭）；误报/重分类走 `disputed` + 依据，不要求修复证据。
 5. 把处置写成处置文件的元素数组，再交 `review-decide`（形状见 `wf help review-decide`）。
@@ -56,7 +56,7 @@ disable-model-invocation: false
 - **误报写 `invalid`**（不是 `rejected`、也不是 `resolved`），并在 `reason` 里写明性质（经复核认定误报，
   无需改代码），复核侧 `finding_review.check` 写 `disputed`；`resolved` 需要修复侧证据（`v:`/`p:`/`d:`），
   `invalid` 不需要修复证据、但需要 `disputed` 复核与理由。
-- 旧值 `accepted`/`amended` 只作**读取兼容**（分别按 `resolved`/`deferred` 处理），新写入不要再产生它们。
+- 只写 `resolved`/`invalid`/`deferred`/`rejected`；旧值 `accepted`/`amended` 明确拒绝。
   不要用"驳回"表达“我不同意”——那不会关闭，机制也不追溯翻转历史。
 - 复核人必填；**reviewer 报告的 finding 不得由它自己复核**（同一份报告不能自证）。**例外：主会话自己提的
   `main_findings` 可以由主会话自己复核关闭**（署名是自报字段，逼它换名只是剧场；2026-12-08）（校验细节见 `wf help review-decide`
@@ -89,7 +89,7 @@ disable-model-invocation: false
 - 轮次不设上限；"这轮算过"的唯一依据是 `review-decide` 的 pass 加上既有 disposition 关闭事实，
   不是"报告读完了"或"建议都登记了"。
 - 本轮有**主会话复核与主会话采信的报告都未覆盖的轴**时 `review-decide` 输出需人裁决（`WF_SEMANTIC_DECISION`）：主会话能补就补，补不了才由人写接受文件（字段形状见 `wf help review-decide`）后用 `--gap-acceptance` 重判；缺口既不判 fail，也不等于审查通过。
-- 关闭证据与处置类型见 `wf-repair-loop` 0 节；定位与写权事实见 `wf-continue`。
+- 关闭证据与处置类型见 `wf-repair-loop` 0 节；定位事实见 `wf-continue`。
 
 ## pass 之后：建议取舍与主动收敛
 
@@ -97,7 +97,7 @@ disable-model-invocation: false
   明显值得且不改验收/范围才改；采纳时按根因与关联面修，不打补丁、不引入新问题（口径见 `wf-repair-loop` 0 节）。
 - **采纳建议不要求新轮**（2026-12-12，R9）：把本轮要采纳的 `suggestion` 一次改完 → 重跑一次 Check →
   `task-check --post-pass-adoption <文件>` 记一次采纳（`{round, finding_ids, basis}`；`passed_check_id`
-  由入口从该轮结论取、`check_id` 取本次新 Check）→ C4 继续成立。同一轮只允许一条，要再改就开新一轮。
+  由入口从该轮结论取、`check_id` 取本次新 Check）→ C4 继续成立。同一轮可多次采纳：每次改完重跑 Check 并记一条，不必为此开新一轮。
 - **超出建议范围就必须新轮**：blocking 修复、你自己发现的缺陷、扩面，一律新 Check + 新轮；
   采纳记录只覆盖 reviewer 自己提的建议，机制无法核"改动是否真的只在建议范围内"——`basis` 写清
   "只改了这些建议涉及的什么、无其它改动"，这是已声明的残余风险（完整口径见设计稿 §6.5）。

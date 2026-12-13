@@ -11,7 +11,7 @@
 - 校验：起草后跑 `definition validate --id <id>`（**只读**，重入即重算）。它不写任何记录（准备记录 2026-12-11 退役），
   失败 → `WF_DEFINITION_INVALID`；通过后直接 `run create`（无"准备"步骤，也无创建前置记录）。
   旧 `.wf/preparations/` 目录已退役（R12，2026-12-12）：不再算项目数据，存在时按外来路径报告，不写、不迁移、不参与门禁。定义文件损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
-  不要手改 `.wf/writer.json`（它只承载维护互斥与回执）。
+  不要手改 `.wf/.runtime/maintenance.json` 或 `.wf/install/maintenance.jsonl`（维护标记与回执）。
 
 ## 控制步骤（scope=control，不进 gate）
 

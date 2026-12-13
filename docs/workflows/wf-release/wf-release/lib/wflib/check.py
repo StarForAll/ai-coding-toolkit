@@ -78,7 +78,10 @@ def spec_versions(ctx, task, classified=None):
     candidates = sorted(set(classified["buckets"]["e"]) |
                         {item for item in (".wf/baseline.md", ".wf/project-config.json")
                          if os.path.exists(join(ctx.root, item))})
-    matched, _unparsed = spec_mod.match(ctx.root, candidates)
+    # 批准触碰面本身也进候选：已提交的交付文件不在 uncommitted 里，但"新增命中规则
+    # 必须让旧 Check 失效"是对本次范围的判断，规则与触碰面重叠即算命中。
+    matched, _unparsed = spec_mod.match(
+        ctx.root, sorted(set(candidates) | set(tasks_mod.approved_touch_paths(task) or [])))
     for entry in matched:
         paths.add(entry["path"])
     versions = []
@@ -240,13 +243,8 @@ def verification_input_paths(ctx, task):
             except Exception:
                 continue
             paths.add(normalized)
-    # AI 观察证据同样是被 Check 消费的本地输入：纳入 verification_inputs_digest，
-    # 证据文件在 Check 之后被替换时旧结论不再有效（不污染交付/人工验收域）。
-    for item in (task.get("execution") or {}).get("observation_paths") or []:
-        try:
-            paths.add(paths_mod.normalize(str(item)))
-        except Exception:
-            continue
+    # AI 观察证据不进入锚点：它在定稿阶段才随决定出现，纳入锚点会让 --prepare 后的
+    # 定稿永远 stale。证据由决定自身的 observation.digests 核验，不冒充交付输入。
     return sorted(paths)
 
 
@@ -2432,8 +2430,6 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             scope_facts,
             external_checked=external_checked,
             external_unreviewed=external_unreviewed,
-            # 兼容旧 facts 名：值从“阻断项”变为“待 AI 在 Check 判断的事实”。
-            external_pending_unchecked=external_unreviewed,
             external_unreviewed_note=(
                 "触及批准触碰面的未归属提交：用 facts 里的 paths/subject/diff_digest "
                 "在 standard/regression 轴判断影响；无影响即继续。归属变更用 "
@@ -2475,9 +2471,9 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             if key:
                 from . import session as session_mod3
 
-                bound = session_mod3.load_binding(ctx.root, key)
+                bound = session_mod3.object_ref(key)
                 if isinstance(bound, dict):
-                    bound_kind = (bound.get("object") or {}).get("kind")
+                    bound_kind = bound.get("kind")
         except Exception:
             bound_kind = None
         is_instance = bound_kind == "run"

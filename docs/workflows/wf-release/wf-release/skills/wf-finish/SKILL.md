@@ -55,7 +55,7 @@ user-invoked: true
 （`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO（含 `subject` 里的"已了解结果与未核实项"占位）会被逐项拒绝，不替人作决定——
 那句话必须是人写的。若工作区在展示后又变了，入口会按那份旧草稿提交并在回显里如实报告，不会用新清单冒用人的授权。
    `--source` 是必填；`--quote` 是人的原话，不是 AI 代写。
-   高频路径也可直接 `archive --commit-delivery --quote <原话> --source human:<来源> --seen-paths <人看过的路径>`（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
+   高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件> --quote <原话> --source human:<来源>` 提交（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
    决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。
 3. 归档完成后核对回显：提交 SHA、归档路径与下一步出口（写权事实已退役，不再回显）。
 4. 正常归档持久化成功后，入口自动完成记录处置（对象已到合法终态）；会话写权已退役，没有"释放"这一步，也没有对应事实。
@@ -70,7 +70,7 @@ user-invoked: true
 - `WF_COMMIT_NOT_AUTHORIZED`：等人处理，不自行提交。
 - `WF_SCOPE_UNRESOLVED`：按入口 `facts.exits` 逐路径处置；范围类可回 Plan 补声明重批，归属争抢（d 档）回 Plan 无效——须由该路径的负责会话/人有登记的任务处置其 WIP 后重扫。`WF_WORKSPACE_UNRESOLVED`：按入口 `facts.exits` 分来源处置——其他对象的保留 WIP 只作报告事实，不构成阻断（2026-12-04 人裁）。记录处置只作事实；出口以入口回显为准。
 - `WF_REVIEW_INVALID` / `WF_SEMANTIC_DECISION`：按 `facts` 判断来源——复杂任务缺真实审查/主会话复核缺失或
-  不合规、报告自述与旧轮记录冲突、知识处置缺失、返工复盘未覆盖触发事实等都会用这两个码；先按 facts 补齐对应项。
+  不合规、报告自述与旧轮记录冲突、知识处置缺失等都会用这两个码；先按 facts 补齐对应项。
   **人数不足、审查署名与实施 CLI 相同、同一 CLI 的两份报告只算一份证据，都不是拒绝理由**（2026-12-08：独立性由人把握，
   机制只核报告有效性）——这些只进 `facts.advisory`，不需要为此再拉一轮 reviewer。审查环境确不可用
   （一个 reviewer 都起不来）才按异常退出处置（不降级归档）。

@@ -8,7 +8,7 @@
 ### control.task.create [record · repeatable]
 
 - 时点：task-new 动作结束
-- enforcement: `wflib/tasks.py::cmd_task_new`（会话侧车单一 task.create 父动作）
+- enforcement: `wflib/tasks.py::cmd_task_new`（对象侧车单一 task.create 父动作）
 - 动作：创建任务规划记录：目录防撞、按请求身份幂等、写记录；不写共享绑定（没有 `bind` 命令）。
   普通任务在**创建时**就核自举前置（项目配置与活基线已存在）；缺前置只能在创建 `initialize`/`bootstrap`
   任务前拦，不能等开工——那时对象已存在但不可开工，出口是另建 initialize/bootstrap 任务（可在本会话直接建）。
@@ -72,7 +72,7 @@
 
 - 时点：收工动作结束
 - enforcement: `wflib/tasks.py::stop_work`
-- 动作：人给收工选择（commit/keep/reverse/transfer）后记录真实 WIP 并暂停；一次可同时给提交子集与保留子集——第一条 `choice=commit` 的 `subject` 是提交子集，后续 `choice=keep` 条目是保留子集（`handoff.wip.paths` 记 keep 组；单独 transfer 时记移交路径 + `resolved.evidence.transferred_to`），`choice=commit` 条目仍是提交授权；两组不得重叠或遗漏。形状以 `wf help stop` 为准。
+- 动作：人给收工选择（commit/keep/reverse/transfer）后记录真实 WIP 并暂停；一次可同时给提交子集与保留子集——每个 `choice=commit` 条目的 `subject` 是该条提交子集与提交授权，`choice=keep` 条目的 `subject` 是保留子集（`handoff.wip.paths` 记 keep 组）；顺序无关。单独 `reverse`/`transfer` 是整任务去向（记移交路径 + `resolved.evidence.transferred_to`）。两组不得重叠或遗漏。形状以 `wf help stop` 为准。
 - 出口：去向未落实/分组重叠或遗漏 → `WF_WORKSPACE_UNRESOLVED`；无提交授权 → `WF_COMMIT_NOT_AUTHORIZED`；旧 WIP 未显式覆盖 → `WF_SEMANTIC_DECISION`。
 
 ### control.task.archive [record · repeatable]
