@@ -512,6 +512,52 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
 `--deploy release` 因此对**新增的 S16 断言**按预期红（旧运行时没有 `facts.stage`），其余 23 个场景仍绿。
 这不是候选回归，而是回归锁具有区分力；下一次人发起 bump 后重建发行树即可。
 
+### 5.11 第 9 轮：0.0.70 冻结候选 dogfood 与文档面收口
+
+人把第 8 轮修复提交（`wf 完善-by-dsh`）并发布 **0.0.70**（`build-wf-release.py --verify` →
+`OK byte reproduction (0.0.70, 73 assets)`，HEAD 即 `wf-v0.0.70`）。在这份**已发布的最终候选**上重做
+候选级 dogfood：
+
+- `--deploy release`：**24 个场景全绿**，包括第 8 轮新增的 S16 阶段断言（0.0.69 上该断言曾按预期红）。
+- `alpha`（4 个任务）：存量接入 → 轻量 bug → 普通功能 → 复杂功能 + 外审 + pass 后采纳建议 → 归档；
+  四个任务 `terminal=normal`、`archive_persisted.persisted=true`，业务测试 12 例全绿。
+  第 8 轮三条修复的实测回执：
+  - 首次 `baseline-apply` 的 `written=[]`、`skipped`/`unchanged` 同为 5 条路径（文档解释成立）；
+  - `review-import` 的 next 为「`review-decide --round 1 --main-review-draft <文件>`（**必须给输出路径**，
+    回显 `facts.path` 即落点）」；
+  - `--main-review-draft` 传相对 `.wf/.runtime/...` 路径时，`facts.path` 回显**绝对路径**；
+  - 采纳建议后 `status --short` 的 next 只指向收工，不再要求 `review-launch`。
+- `beta`（7 个对象）：接入、中断恢复、扩面重批、无关未提交改动、暂停/恢复、放弃、归档提交失败重试；
+  全部终态且记录持久化，README 的未提交笔记始终未被带入提交。第 8 轮限定的失败面实测：
+  - 记录段首发失败：`stage=archive.record`、`committed.head=3ce3551`（业务提交已落地）、
+    `facts.exits` 点名 `status --task <id>` 核对 + `archive --task <id>` 续做；
+  - 保持 hook 重入（续做分支）：`stage=archive.record`、`committed.committed=false`
+    （`skipped="record-only resume..."`），出口点名重入同一 `archive`；
+  - 删 hook 重入：`persisted=true`、`resumed_commit=true`，自首次失败前 HEAD 起**恰好 2 次提交**
+    （业务 + 记录，无重复）；
+  - 业务段失败：`stage=archive.business`、无 `committed` 字段（业务未落地）、出口点名重入 `archive`；
+    删 hook 后重试成功，恰好 2 次提交。
+
+**本轮新抓到的文档/help 残留**（均在源树修复，属公开说明面，不改机制）：
+
+| # | 事实 | 处置 |
+|---|---|---|
+| D1 | `wf help archive` 的 `--draft` 写「不要求写权与**绑定**；`--out` 落盘要求**已绑定**」，`--out` 又写「不核**绑定**，未绑定用不带 `--out` 打印」——绑定已于 R12 退役，实际只认显式 `--task` | 两处改为「对象只由显式 `--task` 给出，没有会话绑定可核」；`--decision` 标明"正式执行必填；--draft 期间可免" |
+| D2 | `wf help task-new` 的「后续写命令带 --task（**绑定只是提示**）」同样残留绑定概念 | 改为「对象只由命令行给出，没有绑定/默认对象」 |
+| D3 | `wf help baseline-apply --preview` 写「不落盘」，但同段又说 `--out` 会写骨架——字面冲突 | 改为「不带 `--out` 时不落盘；`--out` 只写决定骨架，不写提案/业务文件」 |
+| D4 | `wf help review-decide --main-review-draft` 只说"必填输出路径"，未给路径解析归属（其它 draft 有） | 补「裸文件名按任务目录、带目录相对路径按 cwd、`.wf/` 前缀按项目根；回显绝对路径」 |
+| D5 | `wf help task-check --decision` 写 `plan_version`/`content_digest` 取 `status --json`，但无对象的 `status` 没有 `facts.task`/`facts.delivery` | 改为 `status --task <id> --json` |
+| D6 | `wf help task-abandon` 的 `object_digest` 只说"规划批准的对象摘要"，未给取值出处（beta 为此多跑一次 `status`） | 补「取 `status --task <id> --json` 的 `facts.task.prd_digest`」 |
+| D7 | `quick-reference`「实施」行仍写「规则文件 K6⑤ 先取得人同意」，与 `wf-continue`「K6⑤ 已于 2026-12-13 退役、不再需要 `authorize record choice=repo_rules`」矛盾 | 改为「规则文件没有第二份归档确认（K6⑤ 已退役）——提交授权覆盖该路径即可；`repo_rules_hits` 只作提前可见」 |
+| D8 | `quick-reference` 草稿落点写 `.wf/.runtime/drafts/<task-id>/`，而任务目录名是 `<id>-<slug>`；同页又说别自己拼目录 | 标注「`<task-id>` 只是占位；目录名是 `<id>-<slug>`，以 `--out` 回显的 `facts.path` 为准」 |
+| D9 | `wf-review` skill 写「判定只读报告开头前 4096 字符」，实际只是头部状态行在其中查找，正文/JSON 块不截断 | 改为「只在开头前 4096 字符内找头部状态行；正文与 JSON 块不受此限，但请放最前」 |
+
+**需人裁（本轮不改机制）**：`authorize record choice=repo_rules` 仍被 `authorize.py`/帮助列为四类之一，
+`scope.py` 对 `.gitignore` 仍用它作为"本任务范围"的证据（`_repo_rules_ok`），而 K6⑤ 的归档门禁已退役、
+`wf-continue` 又说"不再需要"。两条路线都超出纯文档修改：①彻底退役该 choice 与 `.gitignore` 特例；
+②保留并把它写成"规则文件的路径声明（非门禁）"。这会改变人工决策/范围判据，按 objective §七需要单独裁决；
+本轮只把矛盾记在这里，不单方面选边。
+
 ## 6. 验证记录
 
 - `python3 -m unittest discover -s scripts/tests -t . -p 'test_*.py'`：**2975 例 OK**（skipped 43）。
@@ -558,12 +604,25 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
   `r67` 13/13、`r70` 6/6、`r71` 6/6、`f1_ordinary` rc=0）。
 - `validate-wf-docs` / `check-doc-refs` / `validate-skills` / `validate-wf-design` / `check-wf-analysis`：全绿。
 
+**第 9 轮（0.0.70 冻结候选 dogfood + 文档面收口）**：
+
+- 0.0.70 发行树与源树逐字节一致（`OK byte reproduction (0.0.70, 73 assets)`）；`--deploy release`：
+  **24 个场景全绿**（含 S16 的阶段断言）。
+- `alpha` 4 个任务、`beta` 7 个对象全部终态且记录持久化；第 8 轮三条修复的实测回执与失败面
+  a–d 的原始字段见 §5.11。
+- 源树文档/help 收口 D1–D9（纯文本，不改运行期逻辑）：T0 **2975 例 OK**（skipped 45）；
+  `validate-wf-docs` / `check-doc-refs` / `validate-wf-design` / `check-wf-analysis` 全绿。
+- 因 D1–D9 只改 help/workflow 文本，源树的运行期行为与 0.0.70 相同；发行树落后仅限这些文本，
+  下一次人发起 bump 后重建即可。
+
 ## 7. 边界与未验证
 
-- **发行树现在落后于源码**：0.0.69 是已发布候选（HEAD 与 tag 一致、发行树逐字节一致）；第 8 轮修复只落在
-  源树，`build-wf-release.py --verify` 现在会报不一致——这是"版本 bump 由人发起"的预期状态，下一次
-  bump 后重建发行树即可。修复后的行为已在**开发态部署（源码树）**上验收：24 场景 + 两个独立 agent
-  的候选级 dogfood 证据（0.0.69）+ T0 全量。
+- **发行树当前落后于源树（仅文本）**：0.0.70 已发布并与当时的源树逐字节一致；第 9 轮的 D1–D9 是
+  help/workflow 文本修改，未改任何运行期判据。`build-wf-release.py --verify` 现在会报这些文本差异，
+  这是"版本 bump 由人发起"的预期状态；0.0.70 上的 24 场景 release 验收仍代表运行期结果。
+- **`authorize record choice=repo_rules` 的去留需人裁**（§5.11）：K6⑤ 的归档门禁已退役，但该 choice
+  与 `scope.py` 对 `.gitignore` 的 `_repo_rules_ok` 仍在；彻底退役或改写为"非门禁的路径声明"都会改变
+  人工决策/范围判据，本轮不单方面选边。
 - 审查独立性、人数、署名仍只作 advisory（2026-12-08 人裁）：本轮没有改动这条口径。
 - 第 8 轮 dogfood 的 reviewer 报告由同一进程以独立会话标识填写（框架如实记 `facts.advisory:
   single_reviewer`），**不是真正的第二个 CLI**；跨 CLI/多人审查的真实独立性仍未验证。

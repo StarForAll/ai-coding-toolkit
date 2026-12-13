@@ -57,7 +57,7 @@ user-invoked: true
 `id`/`severity`（blocking|suggestion）/`statement`/`evidence`。写完把 `status=in-progress` 改成 `status=done`。
 骨架里的 `axes` 每轴留空 = **未覆盖**（机制不会替你补 pass）：核实过哪轴就填 `pass`/`fail` + `basis`；
 留空的轴走覆盖缺口通道——主会话补证，或人写一份 `{by,at,quote,source,round,axes}` 接受文件后
-`review-decide --gap-acceptance` 提交。**不写 `axes` 不会被拒判，但会让五轴都算未覆盖。**旧协议报告（`wf-review-v1`）明确拒绝；只接受最小协议。报告不申报材料身份。判定只读报告开头前 4096 字符。
+`review-decide --gap-acceptance` 提交。**不写 `axes` 不会被拒判，但会让五轴都算未覆盖。**旧协议报告（`wf-review-v1`）明确拒绝；只接受最小协议。报告不申报材料身份。判定只在**报告开头前 4096 字符内**找头部状态行（正文与 JSON 块不受此限，但请把头部与 JSON 块放在最前面）。
    **报告已存在时先看状态行**：`status=in-progress` 是你自己这次的占位（`review-context` 写的骨架），正常续写；**已是 `status=done`** 说明该报告标识本轮已完成一份报告、只是还没导入——**停止并回报给人，不要覆盖**。
 4. 按固定检查轴逐项检查：范围、验收、契约/spec、跨层回归、可测性。
 5. 区分两种不足：
