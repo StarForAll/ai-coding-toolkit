@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:889172ce870a1ddbda9c3db9148be5c35fced177083273b19d040f6fb43bbad3",
+      "digest": "sha256:18bf2b3edc4eed4b9e2e90626203de8e8a4b7a30383c0b3d1b76e7e849101820",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -611,7 +611,7 @@
       "target_relative": "wf-code-review/SKILL.md"
     },
     {
-      "digest": "sha256:a16123fab8d45e71ae3f8d98af9bf240b4a636865c60d9ce10f9c5cd974d770b",
+      "digest": "sha256:3ba216ef972a3af85d65639b1707fc72fc6455577b7f1013d32479df7aabc09b",
       "executable": false,
       "file_kind": "file",
       "kind": "skill",
@@ -781,7 +781,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:0b4e238d58cb4c587e6798369b5b08292e0f865f1f15ef91ea7e9f5366c6e492",
+    "rules_digest": "sha256:c541b61c51cdaea4ec862039f556ec4808fa652e114c3ee83da5363426e1ee1a",
     "systems": [
       "linux"
     ],
@@ -1437,5 +1437,5 @@
       }
     ]
   },
-  "version": "0.0.72"
+  "version": "0.0.73"
 }
