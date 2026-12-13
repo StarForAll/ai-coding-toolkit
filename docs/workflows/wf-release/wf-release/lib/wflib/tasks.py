@@ -7099,15 +7099,25 @@ def _abandon_resume(ctx, task_id, lock_handle):
     from . import lock as lock_mod
 
     moved_from = _moved_from(ctx.root, old_rel) or task.get("moved_from")
-    lock_mod.outside(
-        lock_handle, ctx.root,
-        lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
-                              moved_from=moved_from),
-        holder_hint="task-abandon")
+    try:
+        lock_mod.outside(
+            lock_handle, ctx.root,
+            lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
+                                  moved_from=moved_from),
+            holder_hint="task-abandon")
+    except TaskError as exc:
+        if exc.code != "WF_PERSISTENCE_FAILED":
+            raise
+        raise _commit_stage_failure(
+            exc, stage="abandon.record", task_id=task_id,
+            retry=(f"对象已异常归档：修正 facts.command/stderr 指出的提交问题后，"
+                   f"重入 `task-abandon --task {task_id}`（沿用同一决定文件）续做记录组提交")) from exc
     if not _record_committed(ctx.root, record_rel):
         raise TaskError("WF_PERSISTENCE_FAILED",
-                        {"record": record_rel, "reason": "归档记录尚未进入提交"},
-                        next_="按当前会话重入以续做记录提交（不需要写权）")
+                        {"record": record_rel, "reason": "归档记录尚未进入提交",
+                         "stage": "abandon.record", "task": task_id,
+                         "exits": [f"重入 `task-abandon --task {task_id}`（沿用同一决定文件）续做记录组提交",
+                                   "先 `wf status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_=_archive_next(bool(task.get("run_id"))),
@@ -7150,7 +7160,9 @@ def cmd_task_abandon(ctx, args):
             ctx, task_id, decision, command="task-abandon",
             out=args.value("--out"), force=args.flag("--force"),
             extra_facts={"disposition_draft": disposition,
-                         "note": "有未提交改动时，把 disposition_draft 存成文件后用 --disposition 传入"})
+                         "note": ("有**本任务交付面内**未提交改动时，把 disposition_draft 存成文件后"
+                                  "用 --disposition 传入；面外/外来未提交改动不进这份骨架，"
+                                  "也不视为本任务的待处置项")})
     if not task_id or not decision_path:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-abandon requires --task <id> --decision <path>"})
     decisions = cli._load_decision(decision_path)
@@ -7273,6 +7285,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
               if decisions_mod.accepts("commit_grant", item.get("choice"))]
     grant_paths = [path for grant in grants for path in _subject_paths(grant.get("subject"))]
     preview_uncommitted = list(preview["uncommitted"])
+    changes_commit = None
     to_commit = [path for path in preview_uncommitted
                  if any(path == grant_path or paths_mod.match_path(grant_path, path)
                         for grant_path in grant_paths)]
@@ -7281,11 +7294,20 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         # 授权覆盖已由上面的 `to_commit` 过滤表达；未覆盖路径根本进不了这里。
         # 业务提交可能含 git hook/签名：释放项目锁交给 git 自己的索引锁，回锁后重读记录
         # （与 archive/stop 同一边界；锁外窗口里别的写者可以取锁）。
-        lock_mod.outside(
-            lock_handle, ctx.root,
-            lambda: _commit_paths(ctx.root, sorted(to_commit),
-                                  f"wf: abandon {task_id}\n\nwf-task: {task_id}"),
-            holder_hint="task-abandon")
+        try:
+            changes_commit = lock_mod.outside(
+                lock_handle, ctx.root,
+                lambda: _commit_paths(ctx.root, sorted(to_commit),
+                                      f"wf: abandon {task_id}\n\nwf-task: {task_id}"),
+                holder_hint="task-abandon")
+        except TaskError as exc:
+            if exc.code != "WF_PERSISTENCE_FAILED":
+                raise
+            raise _commit_stage_failure(
+                exc, stage="abandon.changes", task_id=task_id,
+                retry=(f"改动去向段未落地、终态未写入：修正 facts.command/stderr 指出的提交问题后，"
+                       f"重入 `task-abandon --task {task_id}`（沿用同一决定与处置文件；"
+                       f"提交按精确路径幂等）")) from exc
         task = _reload_after_git(ctx, task_id, path, task.get("revision"))
     # 设计稿 §5.6：放弃可「保留现状」并记录风险——retain 是合法去向，不再要求
     # 提交/反向修正/承接才放行（2026-11-30 盲审 16-①-2）。
@@ -7333,16 +7355,27 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     record_rel = os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")
     moved_from = _moved_from(ctx.root, old_rel)
     # 记录组提交同样是 git 子进程（可能含 hook/签名）：锁外执行，回锁后只做只读核对。
-    lock_mod.outside(
-        lock_handle, ctx.root,
-        lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
-                              moved_from=moved_from),
-        holder_hint="task-abandon")
+    try:
+        lock_mod.outside(
+            lock_handle, ctx.root,
+            lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
+                                  moved_from=moved_from),
+            holder_hint="task-abandon")
+    except TaskError as exc:
+        if exc.code != "WF_PERSISTENCE_FAILED":
+            raise
+        raise _commit_stage_failure(
+            exc, stage="abandon.record", task_id=task_id,
+            committed=changes_commit,
+            retry=(f"对象已异常归档、改动去向段已落地：修正 facts.command/stderr 指出的提交问题后，"
+                   f"重入 `task-abandon --task {task_id}`（沿用同一决定文件）续做记录组提交"
+                   f"（不重复处置/提交）")) from exc
     if not _record_committed(ctx.root, record_rel):
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"record": record_rel, "reason": "归档记录尚未进入提交",
-                         "resume": "持有写权重入 task-abandon 可续做记录提交"},
-                        next_="按当前会话重入以续做记录提交（不需要写权）")
+                         "stage": "abandon.record", "task": task_id,
+                         "exits": [f"重入 `task-abandon --task {task_id}`（沿用同一决定文件）续做记录组提交",
+                                   "先 `wf status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                     position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                     next_=_archive_next(bool(task.get("run_id"))),
@@ -7713,6 +7746,30 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
                         {"reason": "提交包含授权路径之外的内容", "extra": extra, "authorized": authorized,
                          "commit": sha})
     return {"committed": True, "paths": committed, "head": sha}
+
+
+def _commit_stage_failure(exc, *, stage, task_id, retry, committed=None):
+    """给**分段提交**失败补足"失败在哪一段、已落地什么、从哪里续做"（唯一实现）。
+
+    `_commit_paths` 只知道自己跑了一次 `git commit`，不知道调用方处在业务段、记录段
+    还是收工处置段。此前失败直接抛出：`exit` 只有码表通用文案、facts 里没有阶段，
+    调用方必须另跑 `status` 才能知道怎么续做（2026-12-13 dogfood beta 实测：归档记录段
+    失败后 next=null、facts 无摘要，恢复指令只在 `status --task` 里）。
+    `exit` 仍是码表的通用出口；**本命令的具体恢复动作只在 `facts.exits`**（与
+    `changes_persisted_fact` 等既有失败面同形）。
+    """
+    facts = dict(getattr(exc, "facts", None) or {})
+    facts["stage"] = stage
+    facts["task"] = task_id
+    if committed is not None:
+        facts["committed"] = committed
+    exits = list(facts.get("exits") or [])
+    # 内容类失败（预检后交付字节变了 / 提交树与预检不一致）已有自己的出口，不再叠加
+    # "重入同一命令"——那样会让人拿着已变的内容去重试，等于绕过重检。
+    if retry and not facts.get("reason"):
+        exits.append(retry)
+    facts["exits"] = exits
+    return TaskError(getattr(exc, "code", None) or "WF_PERSISTENCE_FAILED", facts, next_=None)
 
 
 def _require_expected_delivery(root, staging, expected):
@@ -8870,12 +8927,21 @@ def cmd_archive(ctx, args):
                     archive_lock.release()
                     business = {"committed": False, "paths": [],
                                 "skipped": "record-only resume; business commit belongs to the first pass"}
-                    commit_result = _commit_paths(ctx.root, [record_rel],
-                                                  f"wf: archive {task_id}\n\nwf-task: {task_id}",
-                                                  moved_from=(_moved_from(ctx.root, old_rel)
-                                                  or task.get("moved_from")),
-                                                  force_paths=(_last_check_log_paths(ctx.root, record_rel)
-                                                               if args.flag("--include-check-logs") else None))
+                    try:
+                        commit_result = _commit_paths(ctx.root, [record_rel],
+                                                      f"wf: archive {task_id}\n\nwf-task: {task_id}",
+                                                      moved_from=(_moved_from(ctx.root, old_rel)
+                                                      or task.get("moved_from")),
+                                                      force_paths=(_last_check_log_paths(ctx.root, record_rel)
+                                                                   if args.flag("--include-check-logs") else None))
+                    except TaskError as exc:
+                        if exc.code != "WF_PERSISTENCE_FAILED":
+                            raise
+                        raise _commit_stage_failure(
+                            exc, stage="archive.record", task_id=task_id, committed=business,
+                            retry=(f"业务段已在首轮落地、对象已归档：修正 facts.command/stderr 指出的提交问题后，"
+                                   f"重入 `archive --task {task_id}`（沿用同一决定文件）续做记录组提交"
+                                   f"（只补记录段，不重复业务提交）")) from exc
                     # 记录组提交本身即下界：不再依赖 action.kind，避免"已提交却报失败"
                     bound = _parent_of(ctx.root, commit_result.get("head"))
                     persisted = archive_persisted(ctx.root, task, lower_override=bound)
@@ -8992,10 +9058,19 @@ def cmd_archive(ctx, args):
         chain_head = _chain_trailer(task)
         # 业务提交可能含 git hook/签名，长于记录写：释放项目锁，交给 git 自己的索引锁。
         archive_lock.release()
-        business_commit = _commit_paths(ctx.root, commit_paths,
-                                        f"wf: complete {task_id}\n\nwf-task: {task_id}{chain_head}",
-                                        expected_ids=expected_ids) if commit_paths else {
-            "committed": False, "reason": "no grant paths"}
+        try:
+            business_commit = _commit_paths(ctx.root, commit_paths,
+                                            f"wf: complete {task_id}\n\nwf-task: {task_id}{chain_head}",
+                                            expected_ids=expected_ids) if commit_paths else {
+                "committed": False, "reason": "no grant paths"}
+        except TaskError as exc:
+            if exc.code != "WF_PERSISTENCE_FAILED":
+                raise
+            raise _commit_stage_failure(
+                exc, stage="archive.business", task_id=task_id,
+                retry=(f"业务段未落地、终态未写入：修正 facts.command/stderr 指出的提交问题后，"
+                       f"重入 `archive --task {task_id}`（沿用同一决定文件；提交按精确路径幂等，"
+                       f"不会重复）")) from exc
         archive_lock = lock.acquire(ctx.root, holder_hint="archive-record")
         task = records.load_json(os.path.join(path, "task.json"))
         task["commit_grants"] = grants
@@ -9063,12 +9138,21 @@ def cmd_archive(ctx, args):
         commit_paths = [record_rel] + _tracked_under(ctx.root, old_rel)
         # 记录组提交同样是 git 子进程；释放项目锁，避免 hook/签名拖住其他会话。
         archive_lock.release()
-        commit_result = _commit_paths(ctx.root, commit_paths,
-                                      f"wf: archive {task_id}\n\nwf-task: {task_id}{chain_head}",
-                                      moved_from=(_moved_from(ctx.root, old_rel)
-                                                  or task.get("moved_from")),
-                                      force_paths=(_last_check_log_paths(ctx.root, record_rel)
-                                                   if args.flag("--include-check-logs") else None))
+        try:
+            commit_result = _commit_paths(ctx.root, commit_paths,
+                                          f"wf: archive {task_id}\n\nwf-task: {task_id}{chain_head}",
+                                          moved_from=(_moved_from(ctx.root, old_rel)
+                                                      or task.get("moved_from")),
+                                          force_paths=(_last_check_log_paths(ctx.root, record_rel)
+                                                       if args.flag("--include-check-logs") else None))
+        except TaskError as exc:
+            if exc.code != "WF_PERSISTENCE_FAILED":
+                raise
+            raise _commit_stage_failure(
+                exc, stage="archive.record", task_id=task_id, committed=business_commit,
+                retry=(f"业务段已落地、对象已归档：先 `wf status --task {task_id}` 核对可达提交，"
+                       f"再重入 `archive --task {task_id}` 续做记录组提交"
+                       f"（只补记录段，不重复业务提交）")) from exc
         commit_result["business_commit"] = business_commit
         # 首归档路径同样要能回答"是否已持久化"：以记录组提交本身为下界做可达提交查证
         persisted = archive_persisted(ctx.root, task,
@@ -10924,25 +11008,40 @@ def stop_work(ctx, decisions, choice, task_id=None):
             # 业务提交可能含 git hook/签名，长于记录写：释放项目锁，交给 git 自身的索引锁
             # （与 archive 同一边界）。写权仍由本会话持有，回锁后重核并重读记录。
             stop_lock.release()
+            commit_result = None
             try:
-                commit_result = _commit_paths(ctx.root, commit_paths,
-                                              f"wf: wip {task_id}\n\nwf-task: {task_id}")
+                try:
+                    commit_result = _commit_paths(ctx.root, commit_paths,
+                                                  f"wf: wip {task_id}\n\nwf-task: {task_id}")
+                except TaskError as exc:
+                    if exc.code != "WF_PERSISTENCE_FAILED":
+                        raise
+                    raise _commit_stage_failure(
+                        exc, stage="stop.wip", task_id=task_id,
+                        retry=(f"改动尚未提交、WIP 记录未写入：修正 facts.command/stderr 指出的"
+                               f"提交问题后，重入 `stop --task {task_id} --decision <同一决定>`"
+                               f"（提交按精确路径幂等）")) from exc
                 leftover = [item for item in scope.uncommitted_paths(ctx.root)
                             if item in set(commit_paths)]
                 if leftover:
                     raise TaskError("WF_PERSISTENCE_FAILED",
-                                    {"reason": "收工提交后仍有未提交差异", "leftover": leftover})
+                                    {"reason": "收工提交后仍有未提交差异", "leftover": leftover,
+                                     "stage": "stop.wip", "task": task_id,
+                                     "exits": [f"核对 facts.leftover 后重入 `stop --task {task_id} --decision <同一决定>`",
+                                               "或由人实际处置这些残留改动后重试"]})
             finally:
                 stop_lock = lock.acquire(ctx.root, holder_hint="stop-record")
                 record, holder = require_held_for(ctx, task_id)
                 fresh = records.load_json(os.path.join(path, "task.json"))
                 if int(fresh.get("revision", 0)) != int(task.get("revision", 0)):
                     raise TaskError("WF_PERSISTENCE_FAILED", {
-                        "reason": "提交已完成，但收工期间任务记录被改写（本次未写入 WIP 记录）",
-                        "commit": commit_result, "task": task_id,
+                        "reason": "收工提交期间任务记录被改写（本次未写入 WIP 记录）",
+                        "committed": commit_result,
+                        "task": task_id,
                         "saved_revision": int(task.get("revision", 0)),
                         "current_revision": int(fresh.get("revision", 0)),
-                        "exits": ["按当前状态重跑 `stop --task <id> --decision <同一决定>`"
+                        "stage": "stop.wip",
+                        "exits": [f"按当前状态重跑 `stop --task {task_id} --decision <同一决定>`"
                                   "（提交按精确路径幂等，不会重复提交）",
                                   "或 `wf repair` 核对记录后重试"]})
                 task = fresh

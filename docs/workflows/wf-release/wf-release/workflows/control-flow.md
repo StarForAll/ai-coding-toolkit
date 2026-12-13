@@ -73,7 +73,8 @@
 - 时点：收工动作结束
 - enforcement: `wflib/tasks.py::stop_work`
 - 动作：人给收工选择（commit/keep/reverse/transfer）后记录真实 WIP 并暂停；一次可同时给提交子集与保留子集——每个 `choice=commit` 条目的 `subject` 是该条提交子集与提交授权，`choice=keep` 条目的 `subject` 是保留子集（`handoff.wip.paths` 记 keep 组）；顺序无关。单独 `reverse`/`transfer` 是整任务去向（记移交路径 + `resolved.evidence.transferred_to`）。两组不得重叠或遗漏。形状以 `wf help stop` 为准。
-- 出口：去向未落实/分组重叠或遗漏 → `WF_WORKSPACE_UNRESOLVED`；无提交授权 → `WF_COMMIT_NOT_AUTHORIZED`；旧 WIP 未显式覆盖 → `WF_SEMANTIC_DECISION`。
+- 出口：去向未落实/分组重叠或遗漏 → `WF_WORKSPACE_UNRESOLVED`；无提交授权 → `WF_COMMIT_NOT_AUTHORIZED`；旧 WIP 未显式覆盖 → `WF_SEMANTIC_DECISION`；
+  提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=stop.wip`，按 `facts.exits` 重入同一 `stop`——提交按精确路径幂等）。
   成功出口是 `task-resume`（收工把任务置为暂停，恢复同一个对象）。`keep` 只适用于**批准触碰面内且归属明确**的路径：面外草稿不能靠 `keep` 留档，要么补进触碰面重新批准，要么按提交/另行处置。
 
 ### control.task.archive [record · repeatable]
@@ -89,11 +90,11 @@
   交付集提交整文件，后归档方在 `task.work-satisfied` 以 `committed_by_other_task` 通过，Check 的
   `other_task_commits` 列出对方提交与路径；不因文件相交阻断任何一方。只有对方显式 `stop --keep`
   登记的路径（d 档）才要求先表态（排除/对方处置/人裁）。
-- 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`；触碰面相交按 `touch_overlap` 事实由人/AI 判断。
+- 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`（`facts.stage=archive.business|archive.record` 指明失败段、`facts.committed` 回显已落地的业务提交，按 `facts.exits` 重入同一 `archive` 续做——业务/记录提交都按精确路径幂等，不会重复；不要另开对象或手改记录）；触碰面相交按 `touch_overlap` 事实由人/AI 判断。
 
 ### control.task.abandon [record · repeatable]
 
 - 时点：单任务放弃动作结束
 - enforcement: `wflib/tasks.py::cmd_task_abandon`
 - 动作：保存停止决定与逐项去向后异常归档；未落实去向不结案。
-- 出口：去向未落实 → `WF_WORKSPACE_UNRESOLVED`；只报告退出完成，不报告验收通过。
+- 出口：去向未落实 → `WF_WORKSPACE_UNRESOLVED`；提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=abandon.changes|abandon.record`，按 `facts.exits` 重入同一 `task-abandon` 续做；提交按精确路径幂等）；只报告退出完成，不报告验收通过。
