@@ -1572,7 +1572,9 @@ def main_review_draft(ctx, task, round_no, path):
     }
     target = str(path)
     records.atomic_write(target, json.dumps(draft, ensure_ascii=False, indent=2) + "\n")
-    return {"path": target, "round": int(round_no), "protocol": MINIMAL_MAIN,
+    # 回显绝对路径：与 `--review-notes-draft --out`、决定草稿的 `facts.path` 同形
+    # （此前原样回显调用方给的相对路径，读入端在别的 cwd 下解析不到；2026-12-13 dogfood alpha）。
+    return {"path": os.path.abspath(target), "round": int(round_no), "protocol": MINIMAL_MAIN,
             "slots": slots, "findings": len(draft["findings"]),
             "report_axes": report_axes}
 
@@ -3698,9 +3700,9 @@ def import_next_text(task, round_no):
                 f"**不并入该轮结论**（证据集合已固定）。要纳入了结论请 `review-launch` 发起新一轮；"
                 f"开新一轮之前不要重复 review-decide（会被拒）")
     return (f"第 {int(round_no)} 轮报告已齐：用 `review-decide --round {int(round_no)} "
-            "--main-review-draft` 生成复核骨架，"
+            "--main-review-draft <文件>` 生成复核骨架（**必须给输出路径**，回显 `facts.path` 即落点），"
             "逐轴填 pass/fail + basis（留空 = 未覆盖，判定会转 WF_SEMANTIC_DECISION 要人签缺口）、"
-            "blocking 逐条给 check/basis 后 `--main-review` 判定（处置与判定步骤见 wf-review-action）")
+            "blocking 逐条给 check/basis 后 `--main-review <同一文件>` 判定（处置与判定步骤见 wf-review-action）")
 
 
 def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_discovery=False,

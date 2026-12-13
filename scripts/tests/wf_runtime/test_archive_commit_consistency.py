@@ -402,3 +402,35 @@ class ArchiveWindowTest(_RepoCase):
         self.assertEqual((self.root / "a.txt").read_text(encoding="utf-8"),
                          "v4 edited after commit\n")
         self.assertTrue(payload["facts"]["archive_persisted"]["persisted"])
+
+
+class CommitStageFailureTest(unittest.TestCase):
+    """分段提交失败的事实面：哪一段、已落地什么、从哪里续做（唯一实现）。
+
+    2026-12-13 dogfood beta 实测：`_commit_paths` 抛出后，归档命令只有码表通用
+    `exit` 与空 facts，恢复指令只在另一条 `status --task` 里。这里锁住两件事：
+    原始 git 提交失败要补阶段与重入出口；内容类失败保留它自己的出口（不叠加
+    "拿同一份已变内容重试"）。
+    """
+
+    def test_raw_commit_failure_gets_stage_and_retry(self):
+        exc = tasks_mod.TaskError("WF_PERSISTENCE_FAILED",
+                                  {"command": "git commit", "stderr": "hook rejected"})
+        wrapped = tasks_mod._commit_stage_failure(
+            exc, stage="archive.record", task_id="t1",
+            committed={"head": "abc"}, retry="重入 `archive --task t1` 续做记录组提交")
+        self.assertEqual(wrapped.facts["stage"], "archive.record")
+        self.assertEqual(wrapped.facts["task"], "t1")
+        self.assertEqual(wrapped.facts["committed"], {"head": "abc"})
+        self.assertIn("重入 `archive --task t1` 续做记录组提交", wrapped.facts["exits"])
+        self.assertIsNone(wrapped.next)
+
+    def test_content_change_keeps_its_own_exit_only(self):
+        exc = tasks_mod.TaskError("WF_PERSISTENCE_FAILED", {
+            "reason": "delivery content changed after precheck",
+            "exits": ["重跑 Check 后再归档"]})
+        wrapped = tasks_mod._commit_stage_failure(
+            exc, stage="archive.business", task_id="t1",
+            retry="重入 `archive --task t1`")
+        self.assertEqual(wrapped.facts["stage"], "archive.business")
+        self.assertEqual(wrapped.facts["exits"], ["重跑 Check 后再归档"])

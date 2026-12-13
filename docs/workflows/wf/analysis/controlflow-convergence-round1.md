@@ -467,6 +467,51 @@ S15 `"finish"`/`"advance"` 宽松匹配、S16 `"归档/archive"`、S20 `"授权"
 此前把 `human:<来源>` 原样提交的决定可以过校验（`source` 只核前缀），现在会被"TODO 占位一律拒"
 退回。这不是新增人工确认，也不是改人签规则——只是让既有"占位不得照抄"的规则覆盖到全部草稿。
 
+### 5.10 第 8 轮：0.0.69 冻结候选 dogfood（两个独立 agent）与失败面收敛
+
+0.0.69 的发行树与源树逐字节一致（`build-wf-release.py --verify` → `OK byte reproduction (0.0.69, 73 assets)`，
+HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**已发布的冻结候选**上做。做法：
+
+- 先在 0.0.69 上跑 `--deploy release`：既有 **24 个场景全绿**（发行安装链路与候选运行时可用）。
+- 再把两个临时业务项目（`alpha`/`beta`，各自 `git init` + 业务代码/测试 + release 安装）交给两个
+  **只许用公开命令 + 部署后文档、禁止读实现源码**的独立 agent；人的决定由项目内 `HUMAN-INPUTS.md`
+  记录的原话/署名转录（批准、复杂分级、外发、收工、扩面、放弃）。agent 全程未改内部记录、未 import
+  `wflib`、未读 `/home/xzc/projects/personal/ai-coding-toolkit`。
+
+结果：`alpha` 的 4 个任务（存量接入 → 轻量 bug → 普通功能 → 复杂功能 + 完整审查 + 采纳建议）
+与 `beta` 的 6 个对象（接入、中断恢复、扩面重批、暂停/恢复、放弃、无关未提交改动、归档提交失败重试）
+全部 `terminal=normal/abnormal` 且记录持久化；业务测试全绿；两项目都只有**一次**真正的 `WF_*`
+（`alpha` 的 `WF_COMMIT_NOT_AUTHORIZED` 是 `status` 的授权缺项、按草稿一次解决；`beta` 的
+`WF_PERSISTENCE_FAILED` 是自造 hook，修好后一次重入成功）。两份报告的原文要点记录在本轮临时项目
+（`/tmp/wf-dogfood-069-*`，未入库），交付报告已按条复核。
+
+这轮抓到的**验收层没覆盖**的失败面缺陷（按"报告是假设、先复现"逐条处置）：
+
+| # | 事实（真实项目证据） | 根因 | 修复与反证 |
+|---|---|---|---|
+| T1 | 归档**记录段**提交失败：`WF_PERSISTENCE_FAILED` 的 `next=null`、`exit` 只有码表通用「报告命令、影响与读回/恢复出口」、`facts` 没有失败阶段/已落地提交；恢复指令只在另一条 `status --task` 里 | `_commit_paths` 只知道自己跑了一次 `git commit`，调用方（archive 业务段/记录段、abandon 改动段/记录段、stop 收工提交）不补阶段语义 | 新增 `tasks._commit_stage_failure`（唯一实现）：补 `facts.stage`、`facts.committed`、具体 `facts.exits`（点名重入同一命令、幂等、不重复提交；内容类失败保留自己的出口不叠加"拿已变内容重试"）。七个提交点同批接入（archive 业务/首轮记录/续做记录、abandon 改动/记录/续做记录、stop 收工）；`stop` 的 `finally` 里补 `commit_result` 初值（提交失败且记录被并发改写时不再 `UnboundLocalError`）。`S16` 增业务段/记录段/续做段断言（stage/exit/committed + 各 2 次提交不重复）；`test_archive_commit_consistency` 增 2 例。反证：0.0.69 上 `S16` 红在 `stage=archive.record 实际 None`，源码树绿 |
+| T2 | `review-import` 成功后的 next 写「用 `review-decide --round 2 --main-review-draft` 生成复核骨架」，而 help 明确该旗标**必填一个输出路径**——照抄缺参 | `import_next_text` 漏了 `<文件>`（其它入口的 next 已写 `<file>`） | 改为 `--main-review-draft <文件>` 并写明回显 `facts.path` 即落点；`--main-review <同一文件>` |
+| T3 | `--main-review-draft` 的 `facts.path` 是**相对路径**，而 `--review-notes-draft`/决定草稿是绝对路径；换 cwd 后读入端解析不到 | `review.main_review_draft` 原样回显调用方给的 `path` | 回显 `os.path.abspath(target)`，与其它草稿同形 |
+| T4 | 首次 `baseline-apply` 的 `written=[]`，同一批路径同时出现在 `skipped` 与 `unchanged`；文档只解释 `unchanged`，成功与漏做在回显上难区分 | 工作流是"先把内容写到目标路径再 apply"，所以幂等 apply 必然零写入；`facts.unchanged = skipped` 是同一列表 | `quick-reference` 写清：一致的文件进 `skipped`（= `unchanged`）不重复写；**首次 `written` 为空是幂等结果，不是漏做** |
+| T5 | 无 `--preview` 的 `review-launch` 会**发起新一轮**并取代未决旧轮；agent 为读上一轮 facts 重跑了一次，第 1 轮作废 | help 的 purpose 只说"发起一轮"，没提示"正式调用即新轮"与只读入口 | `review-launch` 的 purpose 补"正式调用即新一轮；只读现状用 `review-status`，核对请求用 `--preview`" |
+| T6 | `task-check --post-pass-adoption` 的 help 没说能否与 `--review-notes` 同批；复杂任务采纳后重跑 Check 仍必须交 notes | help 只列文件形状，未写组合语义 | 该旗标说明补"可与 `--review-notes` 同批提交（复杂任务采纳后重跑 Check 仍需双轴 notes）" |
+| T7 | `authorize` 的 `materials` 合法取值（`diff`/`requirement`/`test_results`）只在 `--draft` 骨架里可见，help 不列 | help 输入说明缺枚举 | help 补取值与拒码（`WF_SEMANTIC_DECISION`，facts 列合法值） |
+| T8 | 放弃（`task-abandon`）的出口只出现在 `WF_VERIFICATION_UNREADY` 等少数出口的散文里；`status` 的 next 在"已批准未开工"时只指 `task-start` | 放弃是人的决定，不是正常步骤；导航表缺这一行 | `quick-reference` 的时刻表增"放弃 / 无法完成"行（`--draft` 预填停止决定与逐项去向）；`task-abandon --draft` 的 note 写清"**本任务交付面内**的未提交改动"才进骨架（面外/外来改动不算） |
+
+**驳回/维持（报告里的观察项）**：
+
+- `task-resume` 成功后 next 指向 `task-check`：`in_progress/execute` 的位置表就是 `task-check`，机制
+  不存进展字段（2026-12-10 已退役）；next 是**位置**不是"现在该做什么"，文档已写"对象稳定且范围合法
+  后执行检查"。维持。
+- "放弃不在 next 里"：放弃由人决定，不是每个任务必经步骤；S13 已验证 `task-abandon` 的出口可执行，
+  本轮只在导航表补可发现性。维持。
+- `authorize record --draft` 固定四类骨架、`combined_replan` 需手拼、`--quote` 覆盖 `reason`：均为此前
+  登记的人裁/观察项，本轮不改。
+
+**冻结候选状态**：本轮修复只落在源树，发行树仍是 0.0.69（版本 bump 由人发起）；0.0.69 上的
+`--deploy release` 因此对**新增的 S16 断言**按预期红（旧运行时没有 `facts.stage`），其余 23 个场景仍绿。
+这不是候选回归，而是回归锁具有区分力；下一次人发起 bump 后重建发行树即可。
+
 ## 6. 验证记录
 
 - `python3 -m unittest discover -s scripts/tests -t . -p 'test_*.py'`：**2975 例 OK**（skipped 43）。
@@ -495,12 +540,34 @@ S15 `"finish"`/`"advance"` 宽松匹配、S16 `"归档/archive"`、S20 `"授权"
 - T0 `python3 -m unittest discover -s scripts/tests -t . -p 'test_*.py'`：**2973 例 OK**（skipped 45）。
   （第 1 轮记录的 2975/43 是当轮口径；本案前后两次全量分别为 2973/45 与 2973/45。）
 
+**第 8 轮（0.0.69 冻结候选 dogfood + 失败面收敛）**：
+
+- 冻结候选（0.0.69，`build-wf-release.py --verify` → `OK byte reproduction (0.0.69, 73 assets)`）：
+  `--deploy release` 上修复前 **24 个场景全绿**。
+- 两个独立 agent 在 0.0.69 部署的两个真实项目上完成 §5.10 的任务链；四个/六个对象全部终态、记录持久化，
+  全程未读源码、未改内部记录、未 import `wflib`；业务测试分别 12/6 例全绿。
+- 修复后验收（源码树，dev 部署）：**24 个场景全绿**（S16 增业务段/记录段两半）。
+- 反证：把新的 S16 断言跑回 0.0.69（`--deploy release`）：整套 **23 通过 / 1 未通过**，唯一红是
+  `S16` 的 `记录段失败的阶段事实: 期望 'archive.record'，实际 None`；其余 23 个场景在旧运行时上照常通过，
+  说明新增断言没有把正常行为误判为红。
+- T0（修复后）：**2975 例 OK**（skipped 45）——比上一轮多 2 例，即
+  `test_archive_commit_consistency.CommitStageFailureTest` 的两条阶段事实用例。
+- 机制回归子集（改动面）：`WF_SUITES="f1_ordinary r7r15_tests r17r24_tests r31r34_tests
+  r35r37_tests r66_tests r67_tests r70_tests r71_tests" run_all.sh --subset` → **9 个执行单元全 ok、
+  fail=0、GATE-OK**（`r17r24` 30/30、`r7r15` 38/38、`r31r34` 10/10、`r35r37` 9/9、`r66` 11/11、
+  `r67` 13/13、`r70` 6/6、`r71` 6/6、`f1_ordinary` rc=0）。
+- `validate-wf-docs` / `check-doc-refs` / `validate-skills` / `validate-wf-design` / `check-wf-analysis`：全绿。
+
 ## 7. 边界与未验证
 
-- **发行树现在又落后于源码**：0.0.68 由人发起并已与当时的源树逐字节一致（§5.9 的候选级 dogfood 就是
-  在它上面做的）；第 7 轮的运行期修复发生在此之后，因此当前 `docs/workflows/wf-release/` 不含它们，
-  `build-wf-release.py --verify` 会报不一致——这是"版本 bump 由人发起"的预期状态，下一次 bump 后重建即可。
-  修复后的行为已全部在**开发态部署（源码树）**上验收：24 场景 + gamma 冷启动 + T0 全量。
+- **发行树现在落后于源码**：0.0.69 是已发布候选（HEAD 与 tag 一致、发行树逐字节一致）；第 8 轮修复只落在
+  源树，`build-wf-release.py --verify` 现在会报不一致——这是"版本 bump 由人发起"的预期状态，下一次
+  bump 后重建发行树即可。修复后的行为已在**开发态部署（源码树）**上验收：24 场景 + 两个独立 agent
+  的候选级 dogfood 证据（0.0.69）+ T0 全量。
 - 审查独立性、人数、署名仍只作 advisory（2026-12-08 人裁）：本轮没有改动这条口径。
+- 第 8 轮 dogfood 的 reviewer 报告由同一进程以独立会话标识填写（框架如实记 `facts.advisory:
+  single_reviewer`），**不是真正的第二个 CLI**；跨 CLI/多人审查的真实独立性仍未验证。
+- 外发确认只落盘、没有实际外发（与既有 K6 边界一致）；真实压缩后的跨会话接续、多宿主并行写同一文件、
+  维护写者（repair/upgrade/uninstall）仍只在机制回归层覆盖，本层没有新场景。
 - 本轮没有新增命令、持久状态机或兼容层；`status --run` 是既有承诺（显式对象）的补齐，
   不是新机制。

@@ -1153,6 +1153,17 @@ counterexample: "把非数值传进 add 会抛 TypeError，因此规则只声明
     return "spec-update → Check → 知识处置 → 归档 闭环完成"
 
 
+S16_SECOND_BLOCK = H.plan_block(
+    ["src/calc.py"],
+    [{"id": "a1", "statement": "noop 已追加且既有测试通过",
+      "verification_ids": ["v1"]}],
+    [{"id": "v1",
+      "invocation": {"kind": "argv",
+                     "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]},
+      "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}],
+)
+
+
 def s16_archive_commit_failure_retry(env):
     """归档提交失败及安全重试：失败要如实落档、停在可续做状态，修好后重入不重复提交。"""
     project = _bootstrap_ready_project(env, "p16")
@@ -1187,6 +1198,15 @@ def s16_archive_commit_failure_retry(env):
                         "--quote", "确认收工", "--source", "human:tester",
                         expect="WF_PERSISTENCE_FAILED", allow=("WF_PERSISTENCE_FAILED",))
     H.check(bool(failed.payload.get("exit")), "提交失败必须给出口")
+    # 失败面必须能直接驱动恢复：阶段/已落地提交/具体重入入口（2026-12-13 dogfood beta 实测
+    # 此前只有通用 exit 文案与空 facts，恢复指令只在 `status --task` 里）。
+    H.expect_equal(failed.fact("stage"), "archive.record", "记录段失败的阶段事实")
+    H.check((failed.fact("committed") or {}).get("head"),
+            f"记录段失败应回显已落地的业务提交：{json.dumps(failed.fact('committed'), ensure_ascii=False)[:300]}")
+    record_exits = failed.fact("exits") or []
+    H.check(any("status --task" in (item or "") and "archive" in (item or "")
+                for item in record_exits),
+            f"记录段失败的出口应点名 status 核对与 archive 续做，实际 {record_exits}")
     # 目录可能已移动（归档终态先落），关键是**对象仍可经公开入口找到并可续做**。
     reachable = project.wf("status", "--task", task_id)
     H.check((reachable.facts.get("task") or {}).get("status") == "archived",
@@ -1196,6 +1216,14 @@ def s16_archive_commit_failure_retry(env):
     mid = project.wf("status", "--task", task_id)
     H.check("archive" in (mid.next or ""),
             f"停在待提交态时下一步应点名归档入口续做，实际 {mid.next!r}")
+
+    # 续做分支（对象已归档、只补记录组）再失败一次：同样要有阶段事实，而不是退回通用出口。
+    still_failing = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                               "--quote", "确认收工", "--source", "human:tester",
+                               expect="WF_PERSISTENCE_FAILED")
+    H.expect_equal(still_failing.fact("stage"), "archive.record", "续做失败仍报记录段")
+    H.check((still_failing.fact("committed") or {}).get("skipped"),
+            f"续做失败应回显本轮没有业务提交：{still_failing.fact('committed')!r}")
 
     os.remove(hook)
     retried = project.wf("archive", "--task", task_id, "--from-draft", decision,
@@ -1207,7 +1235,47 @@ def s16_archive_commit_failure_retry(env):
             f"记录段失败后的重试应走续做提交：{json.dumps(persisted2, ensure_ascii=False)}")
     log = project.git("log", "--oneline", f"{head_before}..HEAD").stdout.strip().splitlines()
     H.check(len(log) == 2, f"重试不应产生重复提交（期望业务+记录各一次）：{log}")
-    return "提交失败可续做、重试不重复提交"
+
+    # 另一半：**业务段**提交失败（终态未写）同样要有阶段事实与可执行重入出口；
+    # 修好后重入只产生业务+记录各一次提交，不重复。
+    second = project.wf("task-new", "--kind", "ordinary", "--title", "补一个无副作用函数")
+    task2 = second.fact("task_id")
+    H.write_prd(project, second, H.prd(
+        "补一个无副作用函数",
+        "在 `src/calc.py` 补一个返回 None 的 `noop()`，不改既有行为。",
+        "- `src/calc.py`",
+        "只追加函数定义；既有测试保持全绿。",
+        "不改测试、不改 README、不改基线。",
+        S16_SECOND_BLOCK))
+    H.approve(project, task2)
+    project.wf("task-start", "--task", task2)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED + "\n\ndef noop():\n    return None\n")
+    project.wf("task-check", "--task", task2, "--self-review", "追加一个空函数，测试全绿")
+    rel2 = f".wf/.runtime/drafts/{task2}/finish.json"
+    draft2 = project.wf("archive", "--task", task2, "--draft", "--out", rel2)
+    decision2 = project.fill_draft(draft2.fact("written") or rel2, "确认收工")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\necho 'injected business-commit failure' >&2\nexit 1\n")
+    os.chmod(hook, 0o755)
+    head_before = project.git("rev-parse", "HEAD").stdout.strip()
+    failed_business = project.wf("archive", "--task", task2, "--from-draft", decision2,
+                                 "--quote", "确认收工", "--source", "human:tester",
+                                 expect="WF_PERSISTENCE_FAILED")
+    H.expect_equal(failed_business.fact("stage"), "archive.business",
+                   "业务段失败的阶段事实")
+    business_exits = failed_business.fact("exits") or []
+    H.check(any("archive" in (item or "") and "幂等" in (item or "")
+                for item in business_exits),
+            f"业务段失败的出口应点名重入 archive（幂等），实际 {business_exits}")
+    os.remove(hook)
+    retried_business = project.wf("archive", "--task", task2, "--from-draft", decision2,
+                                  "--quote", "确认收工", "--source", "human:tester")
+    H.expect_equal(retried_business.facts.get("terminal"), "normal", "业务段重试后的终态")
+    log2 = project.git("log", "--oneline", f"{head_before}..HEAD").stdout.strip().splitlines()
+    H.check(len(log2) == 2,
+            f"业务段失败后重试不应产生重复提交（期望业务+记录各一次）：{log2}")
+    return "提交失败可续做、重试不重复提交（业务段与记录段）"
 
 
 def s17_stop_with_wip_then_resume(env):

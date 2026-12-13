@@ -2207,7 +2207,8 @@ COMMAND_HELP = {
                  "--post-pass-adoption": "审查通过后采纳建议的一次修订声明文件 {round, finding_ids, basis}："
                                          "只覆盖该轮**已判定 pass** 且 severity=suggestion 的建议（blocking 走正常关闭路径）；"
                                          "`passed_check_id` 由入口从该轮结论取、`check_id` 取本次新 Check；"
-                                         "同一轮可多次采纳：每次改完重跑 Check 并记一条，不必为此开新一轮（超出建议范围仍要新轮）",
+                                         "同一轮可多次采纳：每次改完重跑 Check 并记一条，不必为此开新一轮（超出建议范围仍要新轮）。"
+                                         "可与 `--review-notes` 同批提交（复杂任务采纳后重跑 Check 仍需双轴 notes；文件只写 {round, finding_ids, basis}）",
                  "--out": "与 --review-notes-draft / --decision-draft 同用：把骨架写到该路径"
                           "（裸文件名按任务目录；带目录的相对路径按 cwd；`.wf/` 前缀按项目根；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（不核绑定：绑定不是写权限））；"
                           "默认不覆盖已有文件。不给则只打印。写的是输入骨架，不产生判定字段",
@@ -2387,7 +2388,8 @@ COMMAND_HELP = {
                                                                          " [{task_id, path, released}]；活动任务仍引用目标时"
                                                                          "被拦并给先解除/推迟/替代出口"}},
                     "example": "wf.py spec-update --task \"<id>\" --changes \"changes.json\" --json"},
-    "review-launch": {"purpose": "发起一轮审查（不声明份数：报告按 CLI 名各自到位；实施 CLI 显式声明，缺省复用上一轮）",
+    "review-launch": {"purpose": "发起一轮审查（不声明份数：报告按 CLI 名各自到位；实施 CLI 显式声明，缺省复用上一轮）。"
+                                 "**正式调用即发起新一轮**：旧的未决轮会被新轮取代；只读现状用 `review-status`，核对请求/外发范围用 `--preview`",
                       "args": {"--task": "任务 id（必填；不再从绑定补默认）",
                                "--implementation-cli": "可选：本次实施所用 CLI（只写入 launch 记录并进独立性 advisory；缺省为空/复用上一轮值，facts.implementation_cli_source 标 declared/reused）。不再影响发起或判定资格",
                                "--export-ok": "可选：人已同意本轮材料外发（需 --quote/--source）",
@@ -2443,7 +2445,8 @@ COMMAND_HELP = {
                       "quote": "人给出的原话（谁在什么范围确认了什么）",
                       "by": "human:<来源>（必填，不由 source 合成）",
                       "at": "时间", "source": "user-declared", "reason": "为什么需要该确认",
-                      "materials": "export 必填：外发材料类集合"}},
+                      "materials": "export 必填：外发材料类集合，取值 `diff`|`requirement`|`test_results`"
+                                "（其他值 WF_SEMANTIC_DECISION，facts.known_materials 列出合法值）"}},
                   "example": "wf.py authorize record --task \"2026-xxxx\" --file \"decisions.json\" --json"},
     "judgments": {"purpose": "判断清单：add 追加一条（append-only）/ show 渲染收工预览",
                   "args": {"add|show": "子命令", "--task": "任务 id（必填；不再从绑定补默认）", "--file": "判断 JSON（add 必填）",
