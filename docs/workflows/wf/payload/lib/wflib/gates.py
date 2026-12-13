@@ -995,6 +995,20 @@ def evaluate_cli(ctx, due, target=None):
         if task and task.get("status") == "archived":
             # 归档是终态：门禁已在归档时消费完；再按"到点"求值会把已经批准的旧版本
             # 报成 WF_APPROVAL_MISSING（归档后计划版本不再等于批准时的版本是正常事实）。
+            # 但"终态已落、记录组未入库"仍是可续做状态（`tasks.settlement_facts` 的唯一判据）：
+            # 这时说"直接 task-new"会把人送离未闭合的记录组（0.0.74 复现的 P02）。
+            try:
+                settlement = tasks_mod.settlement_facts(ctx.root, task)
+            except Exception:      # noqa: BLE001 — 只读投影失败不阻断门禁查询
+                settlement = {}
+            if settlement.get("pending_record"):
+                return codes.result(
+                    "WF_OK",
+                    facts={"archived": True, "due": due, "record_pending": True,
+                           "terminal": settlement.get("terminal"),
+                           "record": settlement.get("record")},
+                    next_="归档记录组尚未入库：先重入 `archive --task <id>` 续做记录组提交，"
+                          "再用 `status --task` 核对 `archive_persisted`")
             return codes.result("WF_OK", facts={"archived": True, "due": due},
                                 next_="任务已归档；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象")
     if object_ref.get("kind") == "run":
@@ -1004,6 +1018,32 @@ def evaluate_cli(ctx, due, target=None):
         instance = evaluate_instance_cli(ctx, object_ref.get("id"), due)
         if not isinstance(task, dict):
             return instance
+        if task.get("status") == "archived":
+            # 归档后的游标任务：门禁已在归档时消费完，再按"到点"求值会把正常事实报成
+            # `WF_APPROVAL_MISSING`（归档后计划版本不再等于批准时的版本）。任务面只给
+            # 终态事实，下一步与 `status --run` 共用 `protocol.next_for_run`——这样
+            # "记录组待提交"不会被误报成可 advance/可 terminate（0.0.74 复现的 P02）。
+            from . import protocol as protocol_mod
+
+            settlement = tasks_mod.settlement_facts(ctx.root, task)
+            run_facts = protocol_mod.run_view(ctx, run)
+            run_facts["cursor_task_record_pending"] = bool(settlement.get("pending_record"))
+            task_facts = {"status": task.get("status"), "phase": task.get("phase"),
+                          "paused": task.get("paused"), "suspended": task.get("suspended")}
+            return codes.result(
+                "WF_OK",
+                object=instance.get("object"),
+                position_=instance.get("position"),
+                next_=protocol_mod.next_for_run(run_facts, task_facts,
+                                                approved=tasks_mod._is_approved_plan(task, ctx.root)),
+                facts=dict((instance.get("facts") or {}),
+                           instance_gate={"code": instance.get("code"),
+                                          "facts": instance.get("facts")},
+                           task_settlement={"task": current_task_id,
+                                            "terminal": settlement.get("terminal"),
+                                            "persisted": settlement.get("persisted"),
+                                            "record_pending": settlement.get("pending_record"),
+                                            "reason": settlement.get("reason")}))
         if due != "before_archive":
             # 其余时点看实例面（步骤/等待原因），把当前任务的门禁作为附带事实并列
             return codes.result(

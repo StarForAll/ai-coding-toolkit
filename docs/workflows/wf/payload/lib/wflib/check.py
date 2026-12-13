@@ -184,37 +184,169 @@ def workflow_snapshot_digest(ctx, task):
                                                  "snapshot_digest": snapshot_digest})
 
 
+def _instance_input_context(ctx, task):
+    """实例输入上下文（唯一实现）：`from: input` 消费的 `run.inputs` 与定义声明类型。
+
+    返回 `(run_inputs, input_types)`；`input_types` 为 `None` 表示"定义快照读不出来、
+    无法判断声明面"（由实例记录/快照的诊断入口报出，这里不猜）。非实例任务返回空表。
+    """
+    run_id = (task or {}).get("run_id") if isinstance(task, dict) else None
+    if not run_id:
+        return {}, None
+    from . import runs as runs_mod
+
+    try:
+        run = runs_mod.load_run(ctx.root, run_id) or {}
+    except Exception:      # noqa: BLE001 — 只读投影失败不在这里判缺陷
+        return {}, None
+    run_inputs = run.get("inputs") or {}
+    # `from: input` 的值可能是普通文本；只有定义声明为 path/artifact_ref 的才按
+    # 路径读取，避免把“看起来像路径的文本”误纳入锚点。
+    definition = run.get("definition") or {}
+    snapshot_rel = (definition.get("snapshot_path")
+                    or f".wf/workflow-runs/{run_id}/definition.md")
+    try:
+        with open(join(ctx.root, snapshot_rel), "r", encoding="utf-8") as handle:
+            doc, _problems = runs_mod.parse_definition(handle.read())
+    except (OSError, UnicodeError):
+        doc = None
+    if not isinstance(doc, dict):
+        return run_inputs, None
+    return run_inputs, {name: (spec or {}).get("type")
+                        for name, spec in (doc.get("inputs") or {}).items()
+                        if isinstance(spec, dict)}
+
+
+def resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None):
+    """单条 `input_refs` 引用的解析（**唯一实现**）。
+
+    三个消费面共用这一个函数，避免"批准期按 A 语义通过、锚点按 B 语义丢掉"：
+
+    - **批准期适用性校验**（`input_ref_problems`）：只看形状与上下文适用性；
+    - **Check 锚点身份**（`verification_input_paths`）：取 `local=True` 的 `path`；
+    - **执行期就绪核对**（`declared_input_problems`）：`problem` 即阻断原因。
+
+    返回 `{"from", "declared", "local", "path", "problem"}`：
+
+    - `local=True` 表示"按项目相对路径读取的本地文件"，`path` 已规范化；
+    - `secret_ref` 永不读取、永不记录、永不进入摘要（秘密边界，不是缺陷）；
+    - `step`/`action` 是步骤/动作产物引用（由步骤契约核），不是本地文件输入；
+    - 绝对路径、`..` 逃逸、`~`、反斜杠、空值、未知 `from`、缺实例上下文的
+      `input`/`step`/`action` 都是 **problem**——不许静默丢弃。
+    """
+    ref = ref if isinstance(ref, dict) else {}
+    kind = ref.get("from")
+    entry = {"from": kind, "declared": None, "local": False, "path": None, "problem": None}
+
+    def _problem(code, reason, fix, declared=None):
+        entry["problem"] = {"code": code, "reason": reason, "fix": fix}
+        if declared is not None:
+            entry["declared"] = declared
+        return entry
+
+    if kind == "project":
+        raw = ref.get("path")
+        entry["declared"] = raw
+        if not isinstance(raw, str) or not raw.strip():
+            return _problem("WF_USAGE_INVALID",
+                            "input_refs entry needs a non-empty project-relative `path`",
+                            '写成 {"from": "project", "path": "tests/test_x.py"}')
+        try:
+            normalized = paths_mod.normalize(raw)
+        except Exception as exc:      # noqa: BLE001 — 非法形态一律报出原因，不静默跳过
+            return _problem("WF_PATH_INVALID",
+                            f"declared input is not a project-relative path: {exc}",
+                            "把该条目改成项目内相对路径（如 `tests/test_x.py`）；"
+                            "项目外文件/秘密值不进入声明输入")
+        entry.update(local=True, path=normalized)
+        return entry
+    if kind == "secret_ref":
+        entry["declared"] = ref.get("name")
+        return entry
+    if kind == "input":
+        entry["declared"] = ref.get("name")
+        if not instance:
+            return _problem("WF_USAGE_INVALID",
+                            "input_refs from=input is only meaningful inside an instance step task",
+                            "普通任务写项目内文件：{\"from\": \"project\", \"path\": \"...\"}；"
+                            "从实例输入取值只在 run 生成的步骤任务里有上下文")
+        name = ref.get("name")
+        if input_types is None:
+            # 定义快照读不出来：不猜"有没有声明"，按未知处理（实例记录问题另有诊断入口）。
+            return entry
+        if not isinstance(name, str) or name not in input_types:
+            # 名字不在定义声明面：批准它等于声明一个永远不会被消费的输入（与 P01 同类）。
+            return _problem("WF_USAGE_INVALID",
+                            f"input_refs names an instance input the definition does not declare: {name!r}",
+                            "改成定义已声明的输入名，或改用 {\"from\": \"project\", \"path\": \"...\"}")
+        if input_types.get(name) not in ("path", "artifact_ref"):
+            # 定义没把该输入声明成路径：它不是本地文件输入，不读取也不冒充锚点。
+            return entry
+        value = (run_inputs or {}).get(name) if isinstance(name, str) else None
+        entry["declared"] = value
+        if not isinstance(value, str) or not value.strip():
+            return _problem("WF_RECORD_INVALID",
+                            f"instance input `{name}` is declared as a path but has no value",
+                            f"在 run create 的 inputs 里给出 `{name}` 的项目相对路径")
+        try:
+            normalized = paths_mod.normalize(value)
+        except Exception as exc:      # noqa: BLE001
+            return _problem("WF_PATH_INVALID",
+                            f"instance input `{name}` is not a project-relative path: {exc}",
+                            "把该实例输入改成项目内相对路径后重建实例输入（不猜测路径）")
+        entry.update(local=True, path=normalized)
+        return entry
+    if kind in ("step", "action"):
+        entry["declared"] = ref.get("step") or ref.get("action")
+        if not instance:
+            return _problem("WF_USAGE_INVALID",
+                            f"input_refs from={kind} is only meaningful inside an instance step task",
+                            "普通任务写项目内文件：{\"from\": \"project\", \"path\": \"...\"}")
+        # 步骤/动作产物由步骤契约核验（不是本地文件读取），不进入输入锚点。
+        return entry
+    return _problem("WF_USAGE_INVALID",
+                    f"unsupported input_refs from={kind!r}",
+                    "取值域：project / secret_ref / input / step / action")
+
+
+def input_ref_entries(ctx, task, verification):
+    """一条验证声明的输入引用解析结果（唯一实现；上层三个视图共用）。"""
+    instance = bool((task or {}).get("run_id")) if isinstance(task, dict) else False
+    run_inputs, input_types = _instance_input_context(ctx, task) if instance else ({}, None)
+    return [resolve_input_ref(ref, instance=instance, run_inputs=run_inputs,
+                              input_types=input_types)
+            for ref in (verification or {}).get("input_refs") or []]
+
+
+def input_ref_problems(verifications, *, instance):
+    """批准期适用性校验（唯一实现）：返回不能消费的 `input_refs` 条目。
+
+    `instance=False` 时 `from=input/step/action` 一律是缺陷——普通任务没有实例上下文，
+    批准这类声明等于让人签一份机制永远读不到的东西（2026-12-13 复现的 P01）。
+    """
+    problems = []
+    for verification in verifications or []:
+        if not isinstance(verification, dict):
+            continue
+        vid = verification.get("id")
+        for ref in verification.get("input_refs") or []:
+            entry = resolve_input_ref(ref, instance=instance)
+            if entry["problem"]:
+                problems.append(dict(entry["problem"], verification=vid,
+                                     **{"from": entry["from"], "declared": entry["declared"]}))
+    return problems
+
+
 def verification_input_paths(ctx, task):
     """验证声明里可安全读取的本地输入路径（锚点输入身份，R3）。
 
-    只收 `from: project` 的项目相对路径，以及实例 `from: input` 解析成字符串路径的值；
-    `secret_ref`、绝对路径、越界路径与解不出的值不读取内容。路径本身不进入交付集合，
-    只作为规则输入进入 `verification_inputs_digest`——避免污染提交面、审查材料与
-    `content_paths` 的人工验收语义。
+    只收解析成立的项目相对路径（`from: project`，以及实例 `from: input` 且定义声明为
+    path/artifact_ref）。解析不成立的条目不是"没有输入"：`declared_input_problems` 会把
+    同一个判据报成就绪问题，Check 因此不能带着"已声明却没核"的输入报绿。
+    路径本身不进入交付集合，只作为规则输入进入 `verification_inputs_digest`——避免污染
+    提交面、审查材料与 `content_paths` 的人工验收语义。
     """
     plan = task.get("plan") or {}
-    run_inputs = {}
-    input_types = {}
-    run_id = task.get("run_id")
-    if run_id:
-        from . import runs as runs_mod
-
-        run = runs_mod.load_run(ctx.root, run_id) or {}
-        run_inputs = run.get("inputs") or {}
-        # `from: input` 的值可能是普通文本；只有定义声明为 path/artifact_ref 的才按
-        # 路径读取，避免把“看起来像路径的文本”误纳入锚点。
-        definition = run.get("definition") or {}
-        snapshot_rel = (definition.get("snapshot_path")
-                        or f".wf/workflow-runs/{run_id}/definition.md")
-        try:
-            with open(join(ctx.root, snapshot_rel), "r", encoding="utf-8") as handle:
-                doc, _problems = runs_mod.parse_definition(handle.read())
-        except (OSError, UnicodeError):
-            doc = None
-        if isinstance(doc, dict):
-            input_types = {name: (spec or {}).get("type")
-                           for name, spec in (doc.get("inputs") or {}).items()
-                           if isinstance(spec, dict)}
     paths = set()
     referenced = _referenced_verification_ids(plan)
     for verification in plan.get("verifications") or []:
@@ -223,26 +355,9 @@ def verification_input_paths(ctx, task):
         # 可选且未被验收引用的验证不参与 Check，其输入变化不应让旧 Check 失效。
         if not _must_run_verification(verification, referenced):
             continue
-        for ref in verification.get("input_refs") or []:
-            if not isinstance(ref, dict):
-                continue
-            kind = ref.get("from")
-            if kind == "project":
-                value = ref.get("path")
-            elif kind == "input":
-                name = ref.get("name")
-                if input_types.get(name) not in ("path", "artifact_ref"):
-                    continue
-                value = run_inputs.get(name) if isinstance(name, str) else None
-            else:
-                continue
-            if not isinstance(value, str) or not value.strip():
-                continue
-            try:
-                normalized = paths_mod.normalize(value)
-            except Exception:
-                continue
-            paths.add(normalized)
+        for entry in input_ref_entries(ctx, task, verification):
+            if entry["local"] and entry["path"]:
+                paths.add(entry["path"])
     # AI 观察证据不进入锚点：它在定稿阶段才随决定出现，纳入锚点会让 --prepare 后的
     # 定稿永远 stale。证据由决定自身的 observation.digests 核验，不冒充交付输入。
     return sorted(paths)
@@ -602,7 +717,7 @@ def resolve_verifications(ctx, task, point):
             continue
         # 声明的本地输入在本验证**消费时点**才核：缺失/目录/不可读都只影响依赖它的这一项，
         # 不再笼统"等 Check 才发现"或只出提示（设计稿 §0.1：机制算事实，AI 判断影响）。
-        for item in declared_input_problems(ctx, verification):
+        for item in declared_input_problems(ctx, verification, task):
             problems.append(dict(item, verification_id=verification.get("id")))
     return problems
 
@@ -1114,26 +1229,39 @@ def _safe_log_name(verification_id):
     return safe
 
 
-def declared_input_problems(ctx, verification):
-    """该验证**声明**的本地输入在当前时刻是否可读（缺失/目录/不可读）。
+def declared_input_problems(ctx, verification, task=None):
+    """该验证**声明**的本地输入在当前时刻是否可用（唯一实现）。
 
-    执行前与实际消费时共用这一个判据（设计稿 §0.1：机制算事实，AI 判断影响）。缺失输入
-    只影响依赖它的这一项验证：脚本退回默认样本或跳过用例仍可能 exit 0，不能据此报绿。
+    与批准期适用性校验（`input_ref_problems`）、锚点身份（`verification_input_paths`）
+    共用同一个解析函数 `resolve_input_ref`：**一条声明只有一种解析语义**。此前三处各写一份
+    （锚点用 `paths.normalize` 静默跳过绝对路径、执行期用 `os.path.join` 接受它、开工门禁
+    再写第三份），于是"绝对路径被批准并执行、却不进锚点"——真实测试全红，C1 仍为 true
+    （2026-12-13 在 0.0.74 发行树上复现的 P01）。
+
+    缺失输入只影响依赖它的这一项验证：脚本退回默认样本或跳过用例仍可能 exit 0，不能据此报绿。
     """
     problems = []
-    for ref in verification.get("input_refs") or []:
-        if not isinstance(ref, dict) or ref.get("from") != "project":
+    for entry in input_ref_entries(ctx, task, verification):
+        if entry["problem"]:
+            problems.append({"reason": entry["problem"]["reason"],
+                             "path": entry["declared"],
+                             "code": entry["problem"]["code"],
+                             "fix": entry["problem"]["fix"],
+                             "from": entry["from"]})
             continue
-        rel = ref.get("path")
-        if not isinstance(rel, str) or not rel.strip():
+        if not entry["local"] or not entry["path"]:
             continue
-        absolute = rel if os.path.isabs(rel) else join(ctx.root, rel)
+        rel = entry["path"]
+        absolute = join(ctx.root, rel)
         if os.path.isdir(absolute):
-            problems.append({"reason": f"declared input is a directory: {rel}", "path": rel})
+            problems.append({"reason": f"declared input is a directory: {rel}", "path": rel,
+                             "fix": "把 input_refs 改成实际文件路径；目录请展开为文件清单"})
         elif not os.path.exists(absolute):
-            problems.append({"reason": f"declared input missing: {rel}", "path": rel})
+            problems.append({"reason": f"declared input missing: {rel}", "path": rel,
+                             "fix": "生成/恢复该输入后重试；确实不再依赖它时回 Plan 去掉这条声明"})
         elif not os.access(absolute, os.R_OK):
-            problems.append({"reason": f"declared input not readable: {rel}", "path": rel})
+            problems.append({"reason": f"declared input not readable: {rel}", "path": rel,
+                             "fix": "修正文件权限或换一个可读路径后重试"})
     return problems
 
 
@@ -1152,7 +1280,7 @@ def clean_verification_env(environ=None):
 def _run_argv(ctx, task, verification, log_dir):
     invocation = verification.get("invocation") or {}
     _input_gaps = []
-    _inputs = declared_input_problems(ctx, verification)
+    _inputs = declared_input_problems(ctx, verification, task)
     if _inputs:
         # 降级可见而不是换错数据：验证结果仍落盘（脚本退回默认样本/跳过用例时的 exit 0 是
         # 事实），但输入缺口写进 `inputs`，Check 发布端据此不给 pass 结论。

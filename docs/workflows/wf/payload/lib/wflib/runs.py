@@ -1374,6 +1374,16 @@ def create(ctx, args):
     if args.flag("--authorization-draft"):
         # 创建授权骨架：`object_digest` 按**当前 creation 文件**预填，人只确认/写 quote 与理由。
         creation = _creation_file(args)
+        if not isinstance(creation, dict):
+            # 形状不成立要给码与出口：此前这里直接 `(creation or {}).get(...)`，创建文件写成
+            # 数组时抛 AttributeError，退出 70、无 code/next/facts（2026-12-13 验收实测）。
+            raise DefinitionError("WF_RECORD_INVALID", {
+                "reason": "creation file must be a JSON object",
+                "problems": creation_problems(creation),
+                "exits": ["按 `run create --creation-draft --id <workflow-id> --out <文件>` 重新生成骨架",
+                          "创建输入是一个对象：{definition_id, definition_digest, inputs, steps}，"
+                          "不是数组（数组是决定文件的形状）"],
+            }, next_="按创建骨架重写 creation 文件后再取授权草稿")
         skeleton = {"source": "TODO human:<来源>（例如 human terminal）",
                     "at": records.now_str(),
                     "subject": f"创建实例 {(creation or {}).get('definition_id')}",
@@ -2481,8 +2491,11 @@ def advance(ctx, args):
                     raise DefinitionError("WF_HISTORY_UNRESOLVED",
                                           {"reason": "mapped task missing", "step": current,
                                            "task": task_id})
-                persisted = tasks_mod.archive_persisted(ctx.root, task)
-                if task.get("terminal") == "normal" and persisted.get("persisted"):
+                # 完成判定只有一个权威（`tasks.settlement_facts`，I08 四态）：
+                # 此前这里是 `terminal == "normal" and persisted` 的布尔合取，正常终态但
+                # 记录组待提交会掉进下面的"异常归档"分支（0.0.74 复现的 P02）。
+                settlement = tasks_mod.settlement_facts(ctx.root, task)
+                if settlement["settled"] and not settlement["abnormal"]:
                     outputs = _step_outputs(doc, current, run.get("inputs") or {},
                                             root=ctx.root, run_id=run_id)
                     missing = _missing_required_outputs(_step_by_id(doc, current), outputs)
@@ -2526,6 +2539,23 @@ def advance(ctx, args):
                                              "at": records.now_str(),
                                              "terminal": task.get("terminal"),
                                              "outputs": outputs}
+                elif settlement["pending_record"] and not settlement["abnormal"]:
+                    # 正常终态已落、记录组未入库：**可恢复**，不是异常终止。恢复动作就是重入
+                    # 原 `archive` 补记录组提交（业务提交已在），然后重入 advance 即可推进。
+                    raise DefinitionError(
+                        "WF_ACTION_INCOMPLETE",
+                        {"reason": "task archived but its record group is not committed yet",
+                         "step": current, "task": task_id,
+                         "terminal": settlement["terminal"],
+                         "record_pending": True,
+                         "record": settlement["record"],
+                         "detail": settlement["reason"],
+                         "exits": [f"重入 `archive --task {task_id}` 续做记录组提交"
+                                   "（业务提交已落地，不会重复提交）",
+                                   "用 `status --task` 核对 `archive_persisted` 为 true 后重入 `run advance`",
+                                   "不要用 `run terminate`：这不是异常终止"]},
+                        next_="该步骤任务已正常归档但记录组未入库：先重入 `archive --task "
+                              f"{task_id}` 续做提交，再重入 run advance（不要终止实例）")
                 elif task.get("terminal"):
                     # 任务已异常归档：本步骤不会再被满足，实例层只剩「终止或替换」两条路
                     raise DefinitionError(

@@ -171,6 +171,84 @@ def next_for_task(task, *, approved=None):
         approved=approved)
 
 
+def run_view(ctx, run):
+    """实例状态投影（**唯一实现**）：`status --run` 与 `gate --run` 共用的事实形状。
+
+    此前该投影只写在 `cli.cmd_status` 里，`gate --run` 另判一次实例位置——归档后的游标任务
+    会被重算成 `WF_APPROVAL_MISSING`（"归档后计划版本不再等于批准时的版本"是正常事实）。
+    这里只做事实投影，不做业务判断：终态/暂停/结案模式/末步是否全部结案/游标。
+    """
+    from . import runs as runs_mod
+
+    run = run if isinstance(run, dict) else {}
+    cursor = run.get("cursor") or {}
+    action = run.get("action") or {}
+    return {
+        "id": run.get("id"),
+        "terminal": run.get("terminal"),
+        "paused": bool(run.get("paused")),
+        "action_state": action.get("state"),
+        "closing_mode": (run.get("closing") or {}).get("mode"),
+        # 末步已结案的事实（与 advance 同一判定）：决定了下一步是 `run advance` 还是
+        # `run finish`。
+        "all_steps_settled": runs_mod.steps_all_recorded(ctx, run),
+        "cursor": {"step_id": cursor.get("step_id"), "task_id": cursor.get("task_id")},
+    }
+
+
+# Finish 中交付内容/规范变化使旧 Check 失效时的下一步（唯一措辞）：位置表的 finish 文案
+# 是"收工"（含"有缺项就补齐"），但 C1 已 false 时照它去试归档只会被 WF_CHECK_STALE 拒。
+# `status --task` 与 `status --run` 共用这一句（2026-12-13：实例视图此前只给位置表文案，
+# 与任务视图的"不要试归档探路"不同）。
+STALE_CHECK_NEXT = "检查已失效：先重跑 `wf task-check` 修复并重检，再考虑归档（不要试归档探路）"
+
+
+def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
+    """实例对象的位置下一步（**唯一**的实例级投影）：`status --run`/`gate --run` 共用。
+
+    - 游标任务的记录组待提交 → 续做归档（可恢复态，不是异常终止）；
+    - 实例暂停 → 先恢复；实例已终态但记录组还在 `persist_pending` → 补授权续做提交；
+    - 游标指向任务且该任务还在途 → 推进那个任务（四阶段的下一步仍由任务状态表给，
+      `approved` 与任务绑定同一口径传入，避免已批准的任务被提示再批准）；
+    - 其余情况（尚未生成任务、人判步骤、可略步骤、任务已归档待结案）→ `run advance`。
+    """
+    run = run_facts if isinstance(run_facts, dict) else {}
+    task_facts = task_facts if isinstance(task_facts, dict) else {}
+    if not run:
+        return None
+    if run.get("cursor_task_record_pending"):
+        return ("游标任务终态已落、记录组未入库：先重入 `archive --task <id>` 续做记录组提交，"
+                "再按实例推进（不要用 run terminate）")
+    if run.get("terminal"):
+        if run.get("action_state") == "persist_pending":
+            if run.get("closing_mode") == "abnormal":
+                return ("实例已异常终止但记录组尚未提交：按 `run terminate` 的处置/授权续做提交"
+                        "（不要用 run finish）")
+            return ("实例已结束但记录组尚未提交：按 `run finish --draft` 的记录组补 commit 授权后"
+                    "重入 `run finish` 续做提交")
+        return "实例已结束：只读 `run locate` 查看结果"
+    if run.get("closing_mode"):
+        resume = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
+        return f"实例正在结案：用 `{resume}` 续做结案，不用 advance"
+    if run.get("paused"):
+        return "wf run resume（实例已暂停：继续前先恢复；不要用 advance 绕过）"
+    if run.get("all_steps_settled"):
+        return ("所有步骤已记录结果：用 `run finish`（先 `--draft` 取记录组）正常结束，"
+                "或 `run terminate` 异常终止")
+    if task_facts.get("status") and task_facts.get("status") != "archived":
+        phase = task_facts.get("phase")
+        # 暂停/挂起交给位置表（恢复优先）；finish 且 C1 失效时给同一句"先重检"，
+        # 与 `status --task` 的投影逐字一致（I02：允许粒度不同，不允许结论冲突）。
+        if phase == "finish" and check_valid is False \
+                and not task_facts.get("paused") and not task_facts.get("suspended"):
+            return STALE_CHECK_NEXT
+        if phase in ("plan", "execute", "check", "finish"):
+            return states().next_for(
+                task_facts.get("status"), phase, paused=bool(task_facts.get("paused")),
+                suspended=bool(task_facts.get("suspended")), approved=approved)
+    return "wf run advance（实例游标的下一步：生成/结案当前步骤）"
+
+
 # --------------------------------------------------------------------------
 # 「收工」的下一步文案（唯一实现）
 # --------------------------------------------------------------------------

@@ -91,10 +91,24 @@
 | 两段式 Check | `S19` 两段式 Check 与成果复用 | `--prepare/--finalize` 不重跑验证（按 `evidence_ref` 同一份运行证据）；缺 `--prepare` 报 `WF_ACTION_INCOMPLETE` |
 | 实例控制步骤 | `S20` 实例暂停/恢复/异常终止 | `run pause` 连带冻结当前任务；`run resume` 默认解除；`run terminate` 无授权停在 `persisted=false` 并给补授权出口 |
 | 直接验收项 | `S21` 直接验收项与 AI 观察证据 | 含 `verification_ids: []` 的规划批准**不崩**且有预警；Check 接受 `ai:observation` + `observation.paths` |
+| 验证输入身份 | `M01`、`M02` | 声明的项目相对输入变化 → 旧 Check 失效、归档被拒；恢复原字节 → 重新成立；prepare 后输入变化 → `--finalize` 报 `WF_CHECK_STALE` |
+| 输入声明适用性 | `M03` | 绝对路径 → `WF_PATH_INVALID`；普通任务 `from=input/step/action` → `WF_USAGE_INVALID`（逐条 `from`/`declared`/`fix`）；相对路径正对照可出草稿 |
+| 采纳 × 两段式 Check | `M04` | `--prepare --post-pass-adoption` 被 `WF_USAGE_INVALID` 拒并指到定稿；定稿一批生效、C4 成立、归档成功 |
+| 实例刚创建 | `M07` | `status --run`/`--short` 的 `next` 为 `run advance`；advance 后为 `task-approve`，短视图回显游标任务 |
+| 实例子任务记录组待提交 | `M09` | `status --task`/`--run`/`--short`、`gate --task`/`--run`、`ready`、`run advance` 同一结论（续做归档）；恢复后 `advance` 推进并 `run finish` 结案 |
+| 实例子任务 Check 失效 | `M08` | 任务视图与实例视图（含 `--short`）的 `next` 同文指向重跑 `task-check`；恢复后回到位置表收工文案 |
+| 实例 `from: input` | `M03B` | 定义声明 path 输入的实例任务：批准可出草稿、输入进入 Check 身份（改它旧 Check 失效、恢复后成立）；创建输入写成数组 → `WF_RECORD_INVALID` + 出口 |
+| 业务段/记录段先后失败 | `M11` | 两段的 `stage` 与重入出口可执行；恢复后恰好 2 次提交（业务 + 记录），业务提交不重复 |
 
 `--deploy release` 用人发起版本 bump 后重建的发行根（`docs/workflows/wf-release/install.py --source`）
 安装到临时项目：0.0.68 上 23 个既有场景全绿；新增的严格断言与 S21 在 0.0.68 上**按预期红**
 （直接验收项的批准崩溃、归档后报告被误报为证据丢失），是验收层区分力的证据。
+
+2026-12-13 复验（0.0.74 发行树）：源码树 dev 部署 **33/33 全绿**；`--deploy release` 跑
+`S03,S05,M01,M02,M03,M04,M07,M09` 的结果是 **4 绿 / 4 红**——M03/M04/M07/M09 在已发布 0.0.74 上
+按预期红（P01–P04 的真实缺陷），M01/M02 与两条既有场景绿（对照成立）。同一批新场景在**撤回修复的源码树**上
+也按预期红，构成"修复前必红、修复后必绿"的双向证据。矩阵见
+[acceptance-matrix](./analysis/acceptance-matrix.md)。
 
 **未覆盖（本层仍缺）**：Trellis 迁移/共存、维护写者（repair/upgrade/uninstall）、真实压缩后接续、
 多宿主并行写同一文件仍只在机制回归层覆盖；本层不测宿主 hook 注入。

@@ -31,9 +31,8 @@ _DISPOSITION_DOMAIN = "|".join(_review_mod.disposition_choices())
 
 # 无对象时的会话级下一步（唯一实现）。
 SESSION_UNBOUND_NEXT = "人显式选择对象：task-new 新建，或直接带 --task <id> 指既有对象 / run create 开实例"
-# Finish 中交付内容/规范变化使旧 Check 失效时的下一步：位置表的 finish 文案是"归档"，
-# 但 C1 已 false，直接按它去试归档只会被 WF_CHECK_STALE 拒（不要试归档探路）。
-STALE_CHECK_NEXT = "检查已失效：先重跑 `wf task-check` 修复并重检，再考虑归档（不要试归档探路）"
+# Finish 中交付内容/规范变化使旧 Check 失效时的下一步（措辞在 protocol，实例视图共用）。
+STALE_CHECK_NEXT = protocol_mod.STALE_CHECK_NEXT
 
 
 def finish_check_stale_next(task, scope):
@@ -64,10 +63,10 @@ def archive_pending_next(ctx, task):
     from . import tasks as _tasks_mod
 
     try:
-        persisted = _tasks_mod.archive_persisted(ctx.root, task)
+        settlement = _tasks_mod.settlement_facts(ctx.root, task)
     except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
         return None
-    if persisted.get("persisted"):
+    if settlement.get("settled") or not settlement.get("pending_record"):
         return None
     return ("归档记录组尚未入库（终态已落、提交未闭合）：先核可达提交，再重入 `archive` "
             "续做记录组提交；不要用 `task-new` 另开对象（记录不闭合会一直留在工作区）")
@@ -574,16 +573,9 @@ def cmd_status(ctx, args):
                     action_id=(run.get("action") or {}).get("id"),
                     action_state=(run.get("action") or {}).get("state"),
                 )
-                # 实例自身的位置事实：下一步文案要按它判（游标/暂停/终态），不能只看任务事实
-                facts["run"] = {"id": object_ref.get("id"), "terminal": run.get("terminal"),
-                                "paused": bool(run.get("paused")),
-                                "action_state": (run.get("action") or {}).get("state"),
-                                "closing_mode": (run.get("closing") or {}).get("mode"),
-                                # 末步已结案的事实（与 advance 同一判定）：决定了下一步是
-                                # `run advance` 还是 `run finish`。
-                                "all_steps_settled": runs_mod.steps_all_recorded(ctx, run),
-                                "cursor": {"step_id": cursor.get("step_id"),
-                                           "task_id": cursor.get("task_id")}}
+                # 实例自身的位置事实：下一步文案要按它判（游标/暂停/终态），不能只看任务事实。
+                # 投影只有一份（`protocol.run_view`），`gate --run` 读同一份。
+                facts["run"] = protocol_mod.run_view(ctx, run)
                 # 实例内的当前任务也是**同一个**任务：状态页必须给出与任务绑定同形的
                 # 任务事实（含 `plan_version`/`delivery.content_digest`/`repair_scope`），
                 # 否则人工验收在实例里拿不到 `content_digest`，只能去猜（六轮审查 c-1）。
@@ -633,15 +625,25 @@ def cmd_status(ctx, args):
     # 归档记录组未入库要优先于位置表（终态已落的对象在位置表里只剩"开新对象"）。
     pending_next = (archive_pending_next(ctx, status_task)
                     if isinstance(status_task, dict) else None)
+    if isinstance(facts.get("run"), dict) and facts["run"]:
+        # 游标任务终态已落、记录组未入库：实例视图必须把"可续做"与"可推进"分开
+        # （同一判据 `archive_pending_next` → `tasks.settlement_facts`）。
+        facts["run"]["cursor_task_record_pending"] = bool(pending_next)
     # 绑定实例时 `task_facts` 可能为空（实例本身不是任务，游标也还没指向任何任务）：
     # 实例分支优先：有实例游标时下一步是 `run advance`，不落到任务的下一步文案。
-    run_next = _run_next_text(facts, task_facts, approved=plan_approved)
-    next_text = run_next \
-        or pending_next \
+    _check_valid = ((facts.get("repair_scope") or {}).get("conditions") or {}).get(
+        "C1_check_valid")
+    run_next = _run_next_text(facts, task_facts, approved=plan_approved,
+                              check_valid=_check_valid)
+    # 记录组待提交**优先于**实例推进：照着 `run advance` 做只会被拒（P02）。
+    next_text = pending_next \
+        or run_next \
         or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
         or protocol_mod.next_for_task(task_facts, approved=plan_approved)
-    if not task_facts:
-        # 没有对象：下一步只由显式选择给出（没有绑定/启用状态可读）。
+    if not task_facts and not facts.get("run"):
+        # 没有任何对象（连实例也没有）：下一步只由显式选择给出。
+        # 显式选中实例时 run_next 才是位置事实的投影——不能因为"实例还没有子任务"
+        # 就把 next 覆盖成"选择对象"（0.0.74 复现的 P04：run create 后 status --run 丢下一步）。
         next_text = SESSION_UNBOUND_NEXT
     _trellis = trellis_mod.status_facts(
         ctx.root, deep=True if args.flag("--deep") else None,
@@ -654,44 +656,16 @@ def cmd_status(ctx, args):
     return ok(facts=facts, position=position, next_=next_text)
 
 
-def _run_next_text(facts, task_facts, approved=None):
-    """对象是实例时的下一步（唯一实现）：只描述**位置与可用入口**，不给业务判断。
+def _run_next_text(facts, task_facts, approved=None, check_valid=None):
+    """对象是实例时的下一步：`protocol.next_for_run` 的调用面（唯一实现放在 protocol）。
 
-    - 实例暂停 → 先恢复；实例已终态但记录组还在 `persist_pending` → 补授权续做提交；
-    - 游标指向任务且该任务还在途 → 推进那个任务（四阶段的下一步仍由任务状态表给，
-      `approved` 与任务绑定同一口径传入，避免已批准的任务被提示再批准）；
-    - 其余情况（尚未生成任务、人判步骤、可略步骤、任务已归档待结案）→ `run advance`。
+    实例事实只有一个投影面：`facts.run`（`status --run` 或显式 `--run`）。这里曾先读
+    `facts.binding`——绑定/会话身份已退役，`status` 从不写该键，于是整段实例下一步是
+    **不可达代码**（2026-12-13 案例 D）。判据与文案现在与 `gate --run` 共用同一函数；
+    `check_valid` 让"游标任务的 Check 已失效"与 `status --task` 给同一句"先重检"。
     """
-    # 实例事实只有一个投影面：`facts.run`（`status --run` 或 `--task` 之外的显式实例对象）。
-    # 这里曾先读 `facts.binding`——绑定/会话身份已退役，`status` 从不写该键，于是整段
-    # 实例下一步是**不可达代码**（2026-12-13 案例 D）。
-    run = facts.get("run") or {}
-    if not isinstance(run, dict) or not run:
-        return None
-    if run.get("terminal"):
-        if run.get("action_state") == "persist_pending":
-            if run.get("closing_mode") == "abnormal":
-                return ("实例已异常终止但记录组尚未提交：按 `run terminate` 的处置/授权续做提交"
-                        "（不要用 run finish）")
-            return ("实例已结束但记录组尚未提交：按 `run finish --draft` 的记录组补 commit 授权后"
-                    "重入 `run finish` 续做提交")
-        return "实例已结束：只读 `run locate` 查看结果"
-    if run.get("closing_mode"):
-        resume = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
-        return f"实例正在结案：用 `{resume}` 续做结案，不用 advance"
-    if run.get("paused"):
-        return "wf run resume（实例已暂停：继续前先恢复；不要用 advance 绕过）"
-    if run.get("all_steps_settled"):
-        # 与 `run advance` 在末步给出的下一跳同文：再 advance 一次不会有任何事实变化。
-        return ("所有步骤已记录结果：用 `run finish`（先 `--draft` 取记录组）正常结束，"
-                "或 `run terminate` 异常终止")
-    if task_facts.get("status") and task_facts.get("status") != "archived":
-        phase = task_facts.get("phase")
-        if phase in ("plan", "execute", "check", "finish"):
-            return protocol_mod.states().next_for(
-                task_facts.get("status"), phase, paused=bool(task_facts.get("paused")),
-                suspended=bool(task_facts.get("suspended")), approved=approved)
-    return "wf run advance（实例游标的下一步：生成/结案当前步骤）"
+    return protocol_mod.next_for_run(facts.get("run") or {}, task_facts, approved=approved,
+                                     check_valid=check_valid)
 
 
 def _archive_display_position(ctx, task, position):
@@ -1686,6 +1660,17 @@ def cmd_ready(ctx, args):
             blockers_for_run.append(exc.code)
         if record.get("paused"):
             blockers_for_run.append("paused")
+        # 游标任务终态已落、记录组未入库：`run advance` 会被拒（可续做），
+        # 就绪视图不能把它报成可接续（P02 的 ready 面）。
+        _cursor_task = (record.get("cursor") or {}).get("task_id")
+        if _cursor_task:
+            try:
+                _cursor_settlement = tasks_mod.settlement_facts(
+                    ctx.root, tasks_mod.load_task(ctx.root, _cursor_task) or {})
+            except Exception:      # noqa: BLE001 — 只读投影失败不新增阻断
+                _cursor_settlement = {}
+            if _cursor_settlement.get("pending_record"):
+                blockers_for_run.append("record_pending")
         run_candidates.append({
             "id": run_id,
             "workflow_id": record.get("workflow_id"),
@@ -2208,6 +2193,8 @@ COMMAND_HELP = {
                  "--reuse": "已有成果复用声明文件 {paths, reason, by}：路径须在批准触碰面内且当前存在；"
                             "记录摘要后由 work-satisfied 核，Check 仍按验收/验证逐条核",
                  "--post-pass-adoption": "审查通过后采纳建议的一次修订声明文件 {round, finding_ids, basis}："
+                                         "**只在定稿那一步消费**（一次 Check 或 `--finalize`；采纳要绑定新 Check 的锚点，"
+                                         "`--prepare` 提交会被 WF_USAGE_INVALID 拒并指回定稿）；"
                                          "只覆盖该轮**已判定 pass** 且 severity=suggestion 的建议（blocking 走正常关闭路径）；"
                                          "`passed_check_id` 由入口从该轮结论取、`check_id` 取本次新 Check；"
                                          "同一轮可多次采纳：每次改完重跑 Check 并记一条，不必为此开新一轮（超出建议范围仍要新轮）。"
@@ -3548,8 +3535,16 @@ DRAFT_CONFLICTS = {
     "stop": {"--draft": ("--decision",)},
     "authorize": {"--draft": ("--file",)},
     "judgments": {"--draft": ("--file",)},
-    "task-check": {"--review-notes-draft": ("--review-notes",),
-                   "--run-verification": ("--decision", "--review-notes", "--workspace-exclusion")},
+    # task-check 的只读/局部模式：草稿与单项验证分支会提前返回，随同给出的真实输入
+    # 一律不会被消费（2026-12-13 复核 P03：`--prepare --post-pass-adoption` 被预检通过后
+    # 静默丢弃）。这里把"会丢输入"的组合一次列全，由 `reject_draft_conflicts` 统一拒绝。
+    "task-check": {"--review-notes-draft": ("--review-notes", "--decision", "--post-pass-adoption",
+                                            "--reuse", "--prepare", "--finalize"),
+                   "--decision-draft": ("--decision", "--post-pass-adoption", "--reuse",
+                                        "--prepare", "--finalize"),
+                   "--run-verification": ("--decision", "--review-notes", "--workspace-exclusion",
+                                          "--post-pass-adoption", "--reuse", "--self-review",
+                                          "--prepare", "--finalize")},
     "spec-update": {"--changes-draft": ("--changes",)},
     # `--changes-draft` 是 `--changes` 的骨架（`--decision` 与 `--no-update` 同给同样会被草稿分支忽略）
     "task-knowledge": {"--changes-draft": ("--changes", "--decision", "--no-update")},

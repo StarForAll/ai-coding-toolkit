@@ -1179,6 +1179,27 @@ cmd_writer(ctx, args)                            # 历史：该命令已移除�
 # tasks.py —— 归档收口（唯一实现；task-new/bind 的旧接线已退役）
 archive_persisted(root, task, lower_override=None) -> {persisted: bool, reason?: str}
 # archive_unpersisted 已于 2026-12-11 删除（§30）；要判"未收口"用 archive_persisted 取反
+settlement_facts(root, task) -> {status, terminal, archived, persisted, pending_record,
+                                 settled, abnormal, reason, record, commit}
+# 2026-12-13 起的**四态唯一判定**（I08）：在途 / 终态已落且记录组入库 / 终态已落而记录组待提交
+# / 记录不可核实。`runs.advance`、`cli.archive_pending_next`/`status`、`gates.evaluate_cli`
+# （--task 与 --run）、`cli.cmd_ready` 全部读它；不要在消费者里再拼
+# `terminal == "normal" and persisted`（那会把"正常归档待提交"当异常终止）。
+
+# protocol.py —— 实例位置与下一步（唯一投影）
+protocol.run_view(ctx, run) -> {id, terminal, paused, action_state, closing_mode,
+                                all_steps_settled, cursor}
+protocol.next_for_run(run_facts, task_facts, *, approved=None) -> str | None
+# `status --run`（含 --short）与 `gate --run` 共用；`cli._run_next_text` 只是它的调用面
+
+# check.py —— 验证输入声明的唯一解析（2026-12-13）
+resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None)
+    -> {from, declared, local, path, problem}
+# 绝对路径/.. /~/反斜杠/空值 → problem(WF_PATH_INVALID)；普通任务的 from=input/step/action
+# → problem(WF_USAGE_INVALID)；secret_ref 永不读取。三个视图共用：
+#   input_ref_problems(...)        批准期拒绝（task-approve 草稿与正式）
+#   verification_input_paths(...)  Check 输入身份（锚点）
+#   declared_input_problems(...)   执行/开工就绪（该验证不通过）
 
 # tasks.py —— 直达通道（都是入口包装，不新增状态/字段）
 _direct_approve(ctx, args)       # --approve --quote --seen-digest（仅轻量任务；缺摘要改 draft）
@@ -1198,7 +1219,9 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason --seen-di
 - 解析次序（设计稿 §1.4，不得改写）：①宿主映射命中且 host 有附件 → 续用；②宿主映射命中但 host 无附件、边界上有在途会话 → `inflight_reuse`；③否则 `host_establish`；④无映射 → 锚点派生。
 - 绑定是每会话的默认对象指针，不是写入许可；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。
 - 换对象直接带显式 `--task`/`--run`（**历史**：本句写的是 `bind --task`；该命令已退役，旧绑定只读）。
-- 已归档但**未收口**（`archive_persisted` 为 false）的任务由 `archive` 续做入口按 id 访问；没有 `bind`。
+- 已归档但**未收口**（`settlement_facts().pending_record` 为 true）的任务由 `archive` 续做入口按 id 访问；
+  没有 `bind`；`status --run`/`gate --run`/`ready` 必须报同一结论（续做记录组提交），不得引导
+  `run advance` 或 `run terminate`（2026-12-13 P02）。
 
 **Check 范围比较（触发面 C）**
 - 定稿只比 `a/d/e/f` 四桶 + `external_changes` + `governance`；`b`（控制记录）与 `c`（开工前外来）不参与。
@@ -1524,11 +1547,11 @@ for run, path in runs_mod.iter_runs(root):
 
 ## 22. 交接与状态 next（2026-12-07）
 
-**Trigger**：修改 `status` 的 `next` 路由、`handover_next_text` 或 `_run_next_text`。
+**Trigger**：修改 `status` 的 `next` 路由、`handover_next_text`、`_run_next_text`、`protocol.next_for_run` 或 `protocol.run_view`。
 
 **Contract**：
 
-- 旧 handover 记录只进 facts：`handover`、`handover_for_me`、`legacy_handover_hint`；**不参与 `next` 链**。`_run_next_text(facts, task_facts, approved=None)` 不再接受 handover 参数，实例下一步只按游标/暂停/终态给。
+- 旧 handover 记录只进 facts：`handover`、`handover_for_me`、`legacy_handover_hint`；**不参与 `next` 链**。`_run_next_text(facts, task_facts, approved=None)` 不再接受 handover 参数，实例下一步只按游标/暂停/终态给；实现已收进 `protocol.next_for_run`（`status --run` 与 `gate --run` 共用一份），改文案改那里。
 - `--short` 与完整视图同一口径：都带 `legacy_handover_hint`，都不让 handover 抢 `next`。
 - 回归：`test_bootstrap_gate_and_status_next.py::HandoverDoesNotHijackNextTest`（完整视图）与 `test_states_contract.py::test_handover_does_not_suppress_run_next`（实例视图）。
 
