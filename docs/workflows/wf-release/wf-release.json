@@ -91,7 +91,7 @@
       "target_relative": ".wf/lib/wflib/authorize.py"
     },
     {
-      "digest": "sha256:ba1bb245fdcd8ac2717a1d90c3237608db35785868c6240196e4e5af27cd3c7f",
+      "digest": "sha256:6c5cf062a86670e278b7b9cdbc3311c61a730defff1792f0b6d5910f261fa179",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:cc8463552d4fb0d5f0152ccc9cf454908176d8425ed61976372024eea1d9471c",
+      "digest": "sha256:559bd35ab2fb7c692e383416a022fb30baaccba72465780eadbaf4995006cde7",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -151,7 +151,7 @@
       "target_relative": ".wf/lib/wflib/fingerprint.py"
     },
     {
-      "digest": "sha256:c3c095bc15b68ea4e654b5f56bc096b536321808b38625130939baa48e232333",
+      "digest": "sha256:0ed2b70649927cec74af569b748f76c6c08d4fb1d6d1150d4ec25384855430bd",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -221,7 +221,7 @@
       "target_relative": ".wf/lib/wflib/projection.py"
     },
     {
-      "digest": "sha256:078d7f8583f5a99d65837282e74839fcca5258c18703cab9a51c9484d87c279b",
+      "digest": "sha256:04c759e6bf1175c9bd653959a28c1402a54f1ce92ed958d3998bb1bdff2300ca",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -251,7 +251,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:eba36f7416d6f456ddc753a94082042365ea452e944a8d825abb7380df760c9f",
+      "digest": "sha256:a32d75415336e34edc7d184459a6a2239ba6f2d50332f445411b721f7c588d4b",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:e5790dc93a3e2ae6b9f53b081f76142959f6c1616aabb66d9cebaa5c33b42b86",
+      "digest": "sha256:2d89cdf1afc30f33877490adf8338772a33e207de400ce989dcf374d893f2168",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -781,7 +781,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:9989fab274e5af87b753452c152d148370776c27bb6d1e7d72ba628495cced57",
+    "rules_digest": "sha256:d86453e282c9e4d051a45f70208b7bf3db2d5df4adcbcdb362cc172106e5c318",
     "systems": [
       "linux"
     ],
@@ -1437,5 +1437,5 @@
       }
     ]
   },
-  "version": "0.0.77"
+  "version": "0.0.78"
 }

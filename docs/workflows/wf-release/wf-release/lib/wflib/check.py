@@ -653,6 +653,34 @@ def verification_input_paths(ctx, task):
     return sorted(paths)
 
 
+def verification_input_identity(ctx, task, verification):
+    """该验证**声明**的本地输入的内容身份（人工决定绑定的输入面，唯一实现）。
+
+    与锚点、就绪判定、执行期缺项共用同一个解析函数 `input_ref_entries`：
+    同一份声明只有一种解析语义。只收解析成立的项目相对文件。
+    """
+    identity = {}
+    for entry in input_ref_entries(ctx, task, verification):
+        if entry["problem"] or not entry["local"] or not entry["path"]:
+            continue
+        digest, cause, _reason = records.file_digest_state(join(ctx.root, entry["path"]))
+        identity[entry["path"]] = {"digest": digest, "cause": cause}
+    return identity
+
+
+def verification_input_digest(ctx, task, verification):
+    """人工决定必须绑定的输入摘要。
+
+    没有声明本地输入时返回 None——没有可绑定的输入面，旧决定不因"无关输入"失效。
+    声明了输入时，决定必须带同一个摘要：输入变了，旧决定不能再证明新事实通过
+    （0.0.77 复现的 G03：README 变了/删了，重放原决定仍能 WF_OK/passed）。
+    """
+    identity = verification_input_identity(ctx, task, verification)
+    if not identity:
+        return None
+    return records.H("wf-manual-verification-inputs-v1", identity)
+
+
 def verification_inputs_digest(ctx, task):
     """验证输入的内容身份：逐路径三态归因，不折 None（R3）。
 
@@ -1684,7 +1712,7 @@ def _ai_observation_problem(ctx, decision, content_digest):
 
 
 def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, content_digest=None,
-                    object_ids=None):
+                    object_ids=None, task=None):
     """manual 验证：只接受明确 choice=passed 的人判 Decision，并把本次锚点核绑到记录。
 
     决定还必须绑定**人当时看到的交付内容**（`content_digest` = `status` 的
@@ -1693,11 +1721,18 @@ def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, co
     新 Check 的锚点（2026-11-23 十轮复审 b-1）。
     """
     verification_id = verification.get("id")
+    # 声明的本地输入：缺/不可读时，人工决定不能证明"基于该输入"的结论；
+    # 有输入时，决定必须绑定**当前**输入身份（不是只看交付内容）。
+    input_gaps = declared_input_problems(ctx, verification, task) if task is not None else []
+    expected_inputs = (verification_input_digest(ctx, task, verification)
+                       if task is not None else None)
     matches = [decision for decision in decisions or []
                if _decision_covers(decision, verification_id, plan, plan_version)
                and _decision_binds(decision, str(verification_id), object_ids)
                and (content_digest is None
-                    or decision.get("content_digest") == content_digest)]
+                    or decision.get("content_digest") == content_digest)
+               and (expected_inputs is None
+                    or decision.get("inputs_digest") == expected_inputs)]
     entry = {
         "verification_id": verification_id,
         "verification_digest": fingerprint.verification_digest(verification),
@@ -1711,8 +1746,13 @@ def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, co
         "status": "not_run",
         "summary": "manual verification without a passed human decision",
         "evidence_ref": None,
+        "inputs_digest": expected_inputs,
         "anchor": {"check_anchor": anchor, "plan_version": plan_version},
     }
+    if input_gaps:
+        entry["input_problems"] = input_gaps
+        entry["summary"] = "manual verification declared input is not usable"
+        return entry
     if not matches:
         ambiguous = [decision for decision in decisions or []
                      if _decision_covers(decision, verification_id, plan, plan_version)
@@ -1725,6 +1765,21 @@ def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, co
                 "exit": "把该决定拆成每个对象一条（subject 只命中一个 id）后重跑 task-check",
             }
             entry["summary"] = "manual decision matches multiple objects"
+            return entry
+        stale_inputs = [decision for decision in decisions or []
+                        if _decision_covers(decision, verification_id, plan, plan_version)
+                        and _decision_binds(decision, str(verification_id), object_ids)
+                        and expected_inputs is not None
+                        and decision.get("inputs_digest") != expected_inputs]
+        if stale_inputs:
+            entry["summary"] = ("manual decision was made on different declared inputs "
+                                "(inputs_digest mismatch)")
+            entry["stale_inputs"] = {
+                "decision_inputs_digest": stale_inputs[-1].get("inputs_digest"),
+                "current_inputs_digest": expected_inputs,
+                "current_inputs": (verification_input_identity(ctx, task, verification)
+                                   if task is not None else {}),
+            }
             return entry
         stale = [decision for decision in decisions or []
                  if _decision_covers(decision, verification_id, plan, plan_version)]
@@ -3957,7 +4012,7 @@ def run_check_execute(ctx, task, state, *, skip_manual=False, only_manual=False)
                                             _verification_content_digest(
                                                 ctx, task, verification,
                                                 (state.get("parts") or {}).get("content_digest")),
-                                            object_ids=object_ids))
+                                            object_ids=object_ids, task=task))
         else:
             if only_manual:
                 continue
@@ -4205,6 +4260,13 @@ def run_check_finish(ctx, task, state, commands):
             "已提交的验收决定绑定的是旧交付内容（见 acceptance[].stale_decision）："
             "重出 `task-check --decision-draft --out <文件>`（新 content_digest 已由入口预填），"
             "按本轮结论重填后与 notes 一起重跑 task-check；不要沿用旧决定文件")
+    _stale_inputs = [item for item in list(acceptance_failed) + list(failed_commands)
+                     if isinstance(item, dict) and item.get("stale_inputs")]
+    if _stale_inputs:
+        facts.setdefault("exits", []).append(
+            "人工决定绑定的是旧的声明输入（见 stale_inputs）：重出 "
+            "`task-check --decision-draft --out <文件>`（当前 inputs_digest 已由入口预填），"
+            "按当前输入重新给出结论；不要沿用旧决定文件")
     if passed:
         return check, None, facts
     return check, "WF_CHECK_FAILED", facts

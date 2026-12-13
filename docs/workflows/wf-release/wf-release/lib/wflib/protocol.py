@@ -188,6 +188,7 @@ def run_view(ctx, run):
     run = run if isinstance(run, dict) else {}
     cursor = run.get("cursor") or {}
     action = run.get("action") or {}
+    cursor_task = _cursor_task_view(ctx, cursor.get("task_id"))
     return {
         "id": run.get("id"),
         "terminal": run.get("terminal"),
@@ -198,8 +199,12 @@ def run_view(ctx, run):
         # `run finish`。
         "all_steps_settled": runs_mod.steps_all_recorded(ctx, run),
         "cursor": {"step_id": cursor.get("step_id"), "task_id": cursor.get("task_id")},
-        "cursor_task": _cursor_task_view(ctx, cursor.get("task_id")),
-        "cursor_task_record_pending": _cursor_task_pending(ctx, cursor.get("task_id")),
+        "cursor_task": cursor_task,
+        "cursor_task_record_pending": bool((cursor_task or {}).get("record_pending")),
+        "cursor_task_record_unverifiable": bool((cursor_task or {}).get("record_unverifiable")),
+        # 实例下**所有**已归档任务（含被替换的旧任务）的记录组状态：游标只指一个任务，
+        # 但实例的持久化完成条件覆盖全部子任务（G01/G02）。
+        "pending_task_records": runs_mod.pending_task_records(ctx, run),
     }
 
 
@@ -221,6 +226,9 @@ def _cursor_task_view(ctx, task_id):
         settlement = {}
     return {"id": task_id, "status": task.get("status"), "terminal": task.get("terminal"),
             "record_pending": bool(settlement.get("pending_record")),
+            "record_unverifiable": bool(settlement.get("unverifiable")),
+            "record_state": settlement.get("state"),
+            "record_reason": settlement.get("reason"),
             "resume": settlement.get("resume")}
 
 
@@ -254,10 +262,29 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
         if resume.get("operation") == "task-abandon":
             return ("游标任务已异常归档（放弃）、记录组未入库：先重入 "
                     f"`{resume.get('command')}` 续做记录组提交（放弃决定与逐项处置都在记录里，"
-                    "不需要重新决定），再按实例处置继续（`run terminate` / `task-replace`）；"
+                    "不需要重新决定），再按实例处置继续（`run terminate`）；"
                     "不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
         return ("游标任务终态已落、记录组未入库：先重入 `archive --task <id>` 续做记录组提交，"
                 "再按实例推进（不要用 run terminate）")
+    if run.get("cursor_task_record_unverifiable"):
+        reason = ((run.get("cursor_task") or {}).get("record_reason")
+                  or "记录不在 HEAD、工作树也没有差异")
+        return ("游标任务的归档记录不可核实（" + str(reason) + "）：按 `inspect` 的治理问题"
+                "核对归档目录与历史；不要重复 `archive`，也不要把实例当作已完整持久化")
+    _pending_children = [item for item in (run.get("pending_task_records") or [])
+                         if isinstance(item, dict)]
+    if _pending_children:
+        _first = _pending_children[0]
+        _resume = _first.get("resume") or {}
+        if _resume.get("command"):
+            _extra = ("" if len(_pending_children) == 1
+                      else f"（另有 {len(_pending_children) - 1} 个，见 pending_task_records）")
+            return ("实例下有关联任务的记录组未入库：先重入 `" + str(_resume["command"]) +
+                    "` 续做记录组提交" + _extra + "；补齐后重入 `run terminate --run <id>` 核对"
+                    "（不要重新决定，也不要用 run advance）")
+        _reason = _first.get("reason") or "记录不在 HEAD、工作树也没有差异"
+        return ("实例下有关联任务的归档记录不可核实（" + str(_reason) + "）：按 `inspect` 的治理"
+                "问题核对归档目录与历史；不要重复 archive，也不要把实例当作已完整持久化")
     if run.get("terminal"):
         if run.get("action_state") == "persist_pending":
             if run.get("closing_mode") == "abnormal":
