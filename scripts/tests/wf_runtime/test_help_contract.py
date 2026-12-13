@@ -339,12 +339,12 @@ class RemovedSurfaceTest(unittest.TestCase):
         help_text = json.dumps(cli.COMMAND_HELP["review-decide"], ensure_ascii=False)
         self.assertNotIn("single-reviewer", help_text)
 
-    def test_review_context_defaults_to_minimal_and_full_is_opt_in(self):
-        self.assertIn("--full", cli.COMMAND_FLAGS["review-context"])
+    def test_review_context_only_has_the_minimal_report(self):
+        self.assertNotIn("--full", cli.COMMAND_FLAGS["review-context"])
         self.assertNotIn("--minimal", cli.COMMAND_FLAGS["review-context"])
         help_text = json.dumps(cli.COMMAND_HELP["review-context"], ensure_ascii=False)
-        self.assertIn("默认最小报告", help_text)
-        self.assertIn("--full", help_text)
+        self.assertIn("最小报告", help_text)
+        self.assertNotIn("--full", help_text)
 
     def test_review_context_as_is_documented_required(self):
         help_text = json.dumps(cli.COMMAND_HELP["review-context"], ensure_ascii=False)

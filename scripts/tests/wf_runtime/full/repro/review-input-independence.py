@@ -89,11 +89,9 @@ def _launch(project, root, task_id, slot_count, implementation="dsh", sid=SID):
 
 
 def _body(task_id, check, anchor, source_cli, round_no):
-    return {"protocol": "wf-review-v1", "task-id": task_id, "round": int(round_no),
-            "reviewer-id": source_cli, "source-cli": source_cli, "review-time": F.AT,
-            "review-focus": "x",
+    return {"protocol": "wf-review-min-v1", "task-id": task_id, "round": int(round_no),
             "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
-            "read-scope": ["pkg/**"], "excluded-scope": COVERED,
+            "read-scope": ["pkg/**"],
             "axes": {axis: {"conclusion": "pass", "basis": "b"} for axis in F.AXES},
             "findings": [], "verdict": "pass"}
 

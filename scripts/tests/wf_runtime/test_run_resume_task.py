@@ -55,15 +55,14 @@ class RunResumeTaskTest(unittest.TestCase):
         return task
 
     def _resume(self, *extra):
-        writer = {"state": "held", "generation": 1,
-                  "holder": {"kind": "session", "id": "s1", "generation": 1,
-                             "scope": {"object": {"kind": "run", "id": RUN_ID}}}}
+        holder = {"kind": "session", "id": "s1",
+                  "scope": {"object": {"kind": "run", "id": RUN_ID}}}
         ctx = SimpleNamespace(root=str(self.root), key=lambda: "s1",
-                              writer=lambda: writer,
-                              require_held=lambda **kw: (None, writer["holder"]))
+                              object_ref=lambda: {"kind": "run", "id": RUN_ID},
+                              require_held=lambda **kw: (None, holder))
         with mock.patch("wflib.lock.acquire", return_value=_NullLock()), \
-                mock.patch.object(session_mod, "load_binding",
-                                  return_value={"object": {"kind": "run", "id": RUN_ID}}), \
+                mock.patch.object(session_mod, "object_ref",
+                                  return_value={"kind": "run", "id": RUN_ID}), \
                 mock.patch("wflib.actions.head_of", return_value=None):
             return runs.resume(ctx, cli.Args(["resume", "--run", RUN_ID, *extra]))
 

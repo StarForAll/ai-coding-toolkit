@@ -42,7 +42,6 @@ def check():
     H.load(lib)
     project = H.deploy(root)
     H.ensure_project_config(project)
-    before = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/bin/uninstall.py"), FROM, TO)
 
@@ -54,14 +53,9 @@ def check():
     if applied.returncode != 0:
         raise H.Precondition(f"卸载应用失败：{(applied.stdout or applied.stderr)[-200:]}")
 
-    record = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
     problems = []
-    if record.get("state") not in (None, "idle") or record.get("holder"):
-        problems.append(f"卸载后未释放维护持有：{record.get('state')}/{record.get('holder')}")
     if os.path.exists(os.path.join(project, ".wf/.runtime/maintenance.json")):
         problems.append("卸载后维护标记仍在")
-    if record.get("generation") != before.get("generation"):
-        problems.append(f"代次被改写：{before.get('generation')} → {record.get('generation')}")
 
     # 卸载已删掉项目内的 .wf/lib，导入必须走**暂存 payload**，不能被项目的残路径抢先
     sys.path[:] = [item for item in sys.path if "/proj/.wf/lib" not in item]
@@ -78,8 +72,8 @@ def check():
         problems.append("没有卸载回执")
     else:
         state = states[-1].get("state")
-        if state != "disposed":
-            problems.append(f"卸载回执未派生 disposed：{state}（{states[-1].get('facts')}）")
+        if state not in ("applied_pending_commit", "pending_check"):
+            problems.append(f"卸载回执未登记：{state}（{states[-1].get('facts')}）")
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

@@ -3,18 +3,10 @@
 import hashlib, json, os, subprocess, sys
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
-def sync_journal():
-    """把 writer.json 里最后一条回执同步进**提交层账本**（`.wf/install/maintenance.jsonl`）。
-
-    回执账本在提交层，探针从提交树读它；套件模拟维护动作时只写 writer.json 的话，
-    探针永远判 pending。断言不变，只是让模拟与真实入口同构。
-    """
-    sys.path.insert(0, wfdrive.LIB)
+def sync_journal(receipt):
+    """把一条维护回执写进提交层账本（writer.json 退役后账本是唯一事实源）。"""
     from wflib import maintenance as _m
-    receipts = (json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-                .get("maintenance_results") or [])
-    if receipts:
-        _m.append(F, receipts[-1])
+    _m.append(F, receipt)
 
 
 from wflib import tasks as wf_tasks
@@ -51,17 +43,14 @@ head_before = git("rev-parse", "HEAD")
 open(os.path.join(F, "pkg/a.txt"), "w").write("a1\n")
 open(os.path.join(F, "pkg/b.txt"), "w").write("b1\n")
 after_a, after_b = digest("pkg/a.txt"), digest("pkg/b.txt")
-writer_path = os.path.join(F, ".wf/writer.json")
-writer = json.load(open(writer_path, encoding="utf-8"))
-writer["maintenance_results"] = [{
+receipt = {
     "operation": "op-60", "preview_digest": "sha256:" + "1" * 64, "head_before": head_before,
     "changes": [{"path": "pkg/b.txt", "before": None, "after": after_b},
                 {"path": "pkg/a.txt", "before": None, "after": after_a}],
     "receipt_git_state": {"head": head_before, "tracked_paths": 2},
     "result": "applied_pending_commit", "disposition": None,
-}]
-json.dump(writer, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-sync_journal()
+}
+sync_journal(receipt)
 rec("R60 多文件回执不抛排序异常", "applied_pending_commit", states().get("op-60"),
     states().get("op-60") == "applied_pending_commit")
 
@@ -75,8 +64,8 @@ rec("R60 仅提交文件、回执未提交时为待提交", "applied_pending_com
 # ② 内容与登记不符（改内容后再提交回执）→ 不得 persisted
 open(os.path.join(F, "pkg/a.txt"), "w").write("aX\n")
 git("add", "pkg/a.txt"); git("commit", "-qm", "内容偏离登记")
-# 账本在提交层：回执与账本必须一起进提交，否则探针读不到（方案 D）
-git("add", ".wf/writer.json", ".wf/install/maintenance.jsonl"); git("commit", "-qm", "提交回执（树与登记不符）")
+# 账本在提交层：回执进提交后探针才读得到
+git("add", ".wf/install/maintenance.jsonl"); git("commit", "-qm", "提交回执（树与登记不符）")
 rec("R60 提交树内容与登记不符→仍待提交", "applied_pending_commit", states().get("op-60"),
     states().get("op-60") == "applied_pending_commit")
 
@@ -87,11 +76,8 @@ rec("R60 后续提交树已含完整结果→persisted", "persisted", states().g
     states().get("op-60") == "persisted")
 
 # ④ pending_check 必须进门禁：把回执改成不可解析
-writer = json.load(open(writer_path, encoding="utf-8"))
-writer["maintenance_results"] = [{"operation": "op-60", "result": "unknown-state", "head_before": None,
-                                  "changes": [{"path": "pkg/a.txt", "after": after_a}]}]
-json.dump(writer, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-sync_journal()
+sync_journal({"operation": "op-60", "result": "unknown-state", "head_before": None,
+              "changes": [{"path": "pkg/a.txt", "after": after_a}]})
 rec("R60 不可核回执为 pending_check", "pending_check", states().get("op-60"),
     states().get("op-60") == "pending_check")
 sys.path.insert(0, wfdrive.LIB)

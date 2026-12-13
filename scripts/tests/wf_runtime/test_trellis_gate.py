@@ -466,7 +466,7 @@ class GateTest(unittest.TestCase):
         self.assertTrue(result["facts"]["trellis"]["present"])
 
     def test_read_only_and_recovery_allowed(self):
-        for command in ("status", "spec", "enable", "repair", "uninstall"):
+        for command in ("status", "spec", "repair", "uninstall"):
             self.assertIsNone(trellis.gate(self.ctx, command), command)
 
     def test_draft_and_preview_are_read_only(self):
@@ -480,9 +480,9 @@ class GateTest(unittest.TestCase):
         self.assertFalse(cli._declared_read_only(
             "archive", ["archive", "--task", "t", "--draft", "--from-draft", "f"]))
         self.assertFalse(cli._declared_read_only(
-            "archive", ["archive", "--task", "t", "--draft", "--commit-delivery"]))
+            "archive", ["archive", "--task", "t", "--draft", "--from-draft", "x"]))
         self.assertFalse(cli._declared_read_only(
-            "task-approve", ["task-approve", "--task", "t", "--draft", "--approve"]))
+            "task-approve", ["task-approve", "--task", "t", "--decision", "x"]))
         self.assertIsNone(trellis.gate(self.ctx, "archive", read_only=True))
         self.assertIsNotNone(trellis.gate(self.ctx, "archive"))
 

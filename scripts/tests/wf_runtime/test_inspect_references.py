@@ -215,46 +215,18 @@ class InstanceReferenceTest(ReferenceViewCase):
 
 
 class BindingReferenceTest(ReferenceViewCase):
-    def test_binding_to_existing_task_passes(self):
+    """2026-12-12：旧会话绑定不读、不巡检——悬空/损坏都只作残留，不影响引用结论。"""
+
+    def test_bindings_are_not_scanned(self):
         _write(self.root, f".wf/tasks/{TASK_ID}-t/task.json", _task_record(TASK_ID))
         _write(self.root, ".wf/session-bindings/sess-a.json",
-               {"schema_version": 1, "instance_id": "session-local",
-                "object": {"kind": "task", "id": TASK_ID}})
-        report, _view = self.summary()
-        self.assertEqual(report["status"], "passed",
-                         "instance_id 是会话本地标识，不是被引用对象")
-
-    def test_binding_to_missing_run_is_dangling(self):
-        _write(self.root, ".wf/session-bindings/sess-a.json",
                {"schema_version": 1, "object": {"kind": "run", "id": "run-gone"}})
-        report, _view = self.summary()
-        self.assertEqual(report["status"], "failed")
-        self.assertEqual(report["dangling"][0]["path"], ".wf/session-bindings/sess-a.json")
-
-    def test_unreadable_binding_is_unknown(self):
-        directory = os.path.join(self.root, ".wf/session-bindings")
-        os.makedirs(directory)
-        with open(os.path.join(directory, "sess-broken.json"), "w", encoding="utf-8") as handle:
-            handle.write("[]")
-        report, _view = self.summary()
-        self.assertEqual(report["status"], "unknown")
-        self.assertTrue(any(item.get("area") == "bindings" for item in report["unknown"]))
-
-    def test_history_binding_is_scanned(self):
-        _write(self.root, ".wf/session-bindings/history/sess-a-2026.json",
-               {"schema_version": 1, "object": {"kind": "run", "id": "run-gone"}})
-        report, _view = self.summary()
-        self.assertEqual(report["status"], "failed")
-        self.assertEqual(report["dangling"][0]["path"],
-                         ".wf/session-bindings/history/sess-a-2026.json")
-
-    def test_binding_object_that_is_not_an_object_is_reported(self):
-        _write(self.root, ".wf/session-bindings/sess-a.json",
+        _write(self.root, ".wf/session-bindings/history/sess-b.json",
                {"schema_version": 1, "object": ["run", "x"]})
-        report, _view = self.summary()
-        self.assertEqual(report["status"], "failed")
-        self.assertEqual(report["dangling"][0]["reason"],
-                         "binding object is not an object")
+        report, view = self.summary()
+        self.assertEqual(report["status"], "passed")
+        self.assertNotIn("bindings", view)
+        self.assertFalse(any("binding" in json.dumps(item) for item in report["unknown"]))
 
 
 class BadRecordTest(ReferenceViewCase):

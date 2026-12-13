@@ -47,7 +47,7 @@ rec("B1 部署保留原始项目数据与历史", "NOTES.md 与两次提交原�
     _notes == "external note\n"
     and "legacy import" in _history.splitlines()
     and "other process: add notes" in _history.splitlines())
-rc, payload, _ = wf(["enable", "--json"], None, "sess-F1")
+rc, payload, _ = wf(["status", "--json"], None, "sess-F1")
 _facts = (payload or {}).get("facts") or {}
 _present = bool((_facts.get("trellis") or {}).get("present"))
 rec("B1 无 Trellis 残留 → enable 通过", "WF_OK 且 facts.trellis.present=false",
@@ -57,7 +57,7 @@ rec("B1 无 Trellis 残留 → enable 通过", "WF_OK 且 facts.trellis.present=
 rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", "CP5 外部提交",
                        "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-F2")
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 if not task_id:
     print("task-new failed:", out[:400]); raise SystemExit(1)
 directory = os.path.join(F, facts["directory"])
@@ -70,7 +70,7 @@ block = {"schema_version": 1, "touch_paths": ["src/calc.py", "src/other.py"],
 prd = f"# CP5 外部提交\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
 open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
-inputs = {"generation": gen, "complexity": "light",
+inputs = {"complexity": "light",
           "downgrade": {"reason": "单函数扩展", "evidence": "不碰治理面"}}
 rc, payload, _ = wf(["task-approve", "--task", task_id, "--decision",
                      json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("cp5_a.json"), "w")) or wfdrive.temp("cp5_a.json"),

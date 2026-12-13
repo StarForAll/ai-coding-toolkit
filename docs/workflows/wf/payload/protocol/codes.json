@@ -22,8 +22,8 @@
       "tier": "needs_decision"
     },
     "WF_BINDING_MISMATCH": {
-      "exit": "任何时候都可直接带 `--task <id>`/`task-new` 换对象（不需要先取写权或换身份）；对象越界再按 `--run <id>` 回到实例",
-      "prohibited_repairs": "不以定位缓存重建绑定；不把绑定当写入许可；在途对象也可换指针",
+      "exit": "任何时候都可直接带 `--task <id>`/`task-new` 换对象；对象越界再按 `--run <id>` 回到实例",
+      "prohibited_repairs": "不以定位缓存重建对象记录；不把对象键当写入许可",
       "tier": "blocked"
     },
     "WF_CAPABILITY_UNAVAILABLE": {
@@ -62,7 +62,7 @@
       "tier": "blocked"
     },
     "WF_EXECUTOR_UNCONFIRMED": {
-      "exit": "人执行 confirm-executor 核对当前解释器；配置值本身失效（venv 移动/改名）时由人把 `.wf/project-config.json` 的 `python_executable` 改回可用路径——该文件的变更按基线通道（`baseline-apply`）提交，本任务批准触碰面没覆盖它就先开一个只碰该路径的小任务，或删掉该键回落全局键（`~/.wf/config.json`）",
+      "exit": "人用 `wf help` 核对当前解释器（能启动即通过）；配置值本身失效（venv 移动/改名）时由人把 `.wf/project-config.json` 的 `python_executable` 改回可用路径——该文件的变更按基线通道（`baseline-apply`）提交，本任务批准触碰面没覆盖它就先开一个只碰该路径的小任务，或删掉该键回落全局键（`~/.wf/config.json`）",
       "prohibited_repairs": "不自动回退到低优先级执行器",
       "tier": "blocked"
     },
@@ -82,19 +82,19 @@
       "tier": "needs_decision"
     },
     "WF_IDENTITY_UNRESOLVED": {
-      "exit": "核实受支持宿主身份与会话连续性能力，或显式选择 wf 签发路径",
-      "prohibited_repairs": "不猜环境变量；不退回项目全局指针；不先绑定后补核验",
+      "exit": "已退役：带显式 `--task`/`--run` 重跑；不猜对象",
+      "prohibited_repairs": "不猜环境变量；不回退默认指针；不伪造对象记录",
       "tier": "needs_decision",
-      "retired": "2026-12-08 会话启用/自动身份门退役；仅旧协议路径兼容，显式对象不依赖"
+      "retired": "2026-12-12 入口不再产生该码（R6）；码表保留以解释旧记录"
     },
     "WF_NOT_ENABLED": {
-      "exit": "提示人调用 start；不靠绑定文件伪造启用",
-      "prohibited_repairs": "不把持久绑定、定位缓存或写权记录当作人调用事实",
+      "exit": "已退役：码表保留以解释旧记录；带显式 `--task`/`--run` 重跑",
+      "prohibited_repairs": "不伪造启用/绑定记录",
       "tier": "blocked",
       "retired": "2026-12-08 会话启用/自动身份门退役；仅旧协议路径兼容，显式对象不依赖"
     },
     "WF_OK": {
-      "exit": "继续当前绑定步骤；不推断其他对象已完成",
+      "exit": "继续当前对象步骤；不推断其他对象已完成",
       "prohibited_repairs": null,
       "tier": "pass"
     },
@@ -215,7 +215,7 @@
     },
     "WF_WRITER_BUSY": {
       "exit": "锁忙：等 5 秒窗口结束后重试同一命令；持续占用时查 `.wf-lock` 的持锁者事实（status）或按 repair 预览核对；该码名沿用历史，当前只表示项目锁忙",
-      "prohibited_repairs": "不超时抢占；不删除锁或写权记录",
+      "prohibited_repairs": "不超时抢占；不删除锁或维护标记",
       "tier": "blocked"
     }
   },

@@ -42,7 +42,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 # ---------- 分类单元 ----------
@@ -70,7 +70,7 @@ backup = open(config_path, encoding="utf-8").read()
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R58 阈值", "--template",
                      f"{F}/.wf/templates/task", "--json"], None, "sess-C1")
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**"],
          "acceptance": [{"id": "a1", "statement": "总是失败", "verification_ids": ["v1"]}],
@@ -82,9 +82,9 @@ open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r58_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r58_a.json"), "--json"],
-   {"generation": gen, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-C1")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-C1")
 open(os.path.join(F, "pkg/a.py"), "w").write("bad\n")
-rc_s, start1, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": write_gen()}, "sess-C1")
+rc_s, start1, _ = wf(["task-start", "--task", task_id, "--json"], {}, "sess-C1")
 rec("R58 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
 # 开工后再改一次，确保 Check 有真实交付物（不依赖开工前未提交路径）
 open(os.path.join(F, "pkg/a.py"), "w").write("bad2\n")
@@ -110,7 +110,7 @@ def run_final_gate():
     from wflib import gates as gates_mod
     from wflib import cli as wf_cli
     env_path = wfdrive.temp("r58_env.json")
-    json.dump(wfdrive.envelope({"generation": write_gen()}, "sess-C1"), open(env_path, "w"), ensure_ascii=False)
+    json.dump(wfdrive.envelope({}, "sess-C1"), open(env_path, "w"), ensure_ascii=False)
     # S1：final_gate 直接调用也需要对象 key（spec 读取回执按对象归属）；用显式 --task。
     ctx = wf_cli.Context(F, ["--task", task_id])
     import glob
@@ -126,12 +126,12 @@ json.dump(cfg, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, ind
 clean()
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-C1"),
                     "--decision", EXTERNAL_ACK, "--json"],
-                    {"generation": write_gen()}, "sess-C1")
+                    {}, "sess-C1")
 rec("R58 准备：一次失败留下", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-C1"),
                     "--decision", EXTERNAL_ACK, "--json"],
-                    {"generation": write_gen()}, "sess-C1")
+                    {}, "sess-C1")
 rec("R58 准备：第二次失败（历史留痕）", "WF_CHECK_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_CHECK_FAILED")
 
@@ -140,9 +140,9 @@ subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
 subprocess.run(["git", "commit", "-qm", "fix", "-m", f"wf-task: {task_id}"], cwd=F, capture_output=True)
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-C1"),
                     "--decision", EXTERNAL_ACK, "--json"],
-                    {"generation": write_gen()}, "sess-C1")
+                    {}, "sess-C1")
 rec("R58 准备：第三次通过", "WF_OK", (payload or {}).get("code"), rc == 0)
-wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {"generation": write_gen()}, "sess-C1")
+wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {}, "sess-C1")
 ok, code, facts = run_final_gate()
 rec("R58 阈值=1 时不再阻断归档门禁", "ok 且无 debug 待决",
     f"ok={ok} code={code} facts={json.dumps(facts, ensure_ascii=False)[:200]}",
@@ -154,7 +154,7 @@ clean()
 # 重复失败已降为诊断提醒：阈值不可用时提醒降级为事实（unavailable），不阻断归档预览，
 # 也不让普通门禁先失败——只有真正依赖这个数字的裁定写入仍按严格取值校验。
 rc, payload, _ = wf(["archive", "--task", task_id, "--draft", "--json"],
-                    {"generation": write_gen()}, "sess-C1")
+                    {}, "sess-C1")
 repeat = ((payload or {}).get("facts") or {}).get("debug_repeat") or {}
 rec("R58 阈值非法时只降级为事实", "WF_OK 且 debug_repeat.unavailable",
     f"rc={rc} code={(payload or {}).get('code')} repeat={json.dumps(repeat, ensure_ascii=False)[:120]}",

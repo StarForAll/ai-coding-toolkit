@@ -90,11 +90,6 @@ def check():
         handle.write(text)
     digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     prepare_auth = H.prepare_authorization(project, root, "snap", sid=SID)
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "snap",
-                                  "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    if rc != 0:
-        raise H.Precondition(f"prepare 失败：{_code(payload)}")
     creation = {"definition_id": "snap", "definition_digest": digest,
                 "inputs": {}, "steps": {"build": "applicable"}}
     creation_path = os.path.join(root, "creation.json")

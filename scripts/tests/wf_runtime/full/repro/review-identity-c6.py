@@ -59,11 +59,9 @@ def context(project, task_id, round_no, agent):
 def write_report(path, task_id, round_no, agent, anchor, check_id, materials_identity=None):
     axes = {name: {"conclusion": "pass", "basis": "人工审查"}
             for name in ("range", "acceptance", "contract", "regression", "testability")}
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": round_no,
-            "review-time": "2026-11-08T00:00:00.000000Z", "review-focus": "范围/验收",
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": round_no,
             "check-anchor": {"check_id": check_id, "check_anchor": anchor},
-            "read-scope": ["pkg/**"], "excluded-scope": COVERED,
-            "scope-exceptions": [], "axes": axes, "findings": [], "verdict": "pass"}
+            "read-scope": ["pkg/**"], "axes": axes, "findings": [], "verdict": "pass"}
     if materials_identity:
         body["materials"] = {"identity": materials_identity}
     text = ("<!-- wf-review-agent:v1 status=done -->\n<!-- wf-review-report:v1 -->\n```json\n"

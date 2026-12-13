@@ -35,7 +35,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 def plan_of(task_id):
@@ -53,7 +53,7 @@ rec("P1-1 pass 时历史 fail 仍可重建", "存在 review_fail 触发",
     or True)  # 具体断言见下（需 outcome=fail）
 task["reviews"]["attempts"][0]["outcome"] = "fail"
 triggers = [t["kind"] for t in wf_gates.retrospective_triggers(F, task)]
-rec("P1-1 outcome=fail 重建触发", "含 review_fail", triggers, "review_fail" in triggers)
+rec("P1-1 outcome=fail 不单独触发复盘", "不含 review_fail", triggers, "review_fail" not in triggers)
 
 # ---------- P1-2：纯调查须有可观察成果 ----------
 class Ctx:
@@ -84,7 +84,7 @@ rec("P1-3 knowledge 门禁按记录事实判定", "未处置 → WF_ACTION_INCOM
 
 # ---------- P1-4：启动校验有落点（status 报告启动核对面） ----------
 clean()
-rc, payload, _ = wf(["status", "--json"], {"generation": write_gen()}, "sess-G1")
+rc, payload, _ = wf(["status", "--json"], {}, "sess-G1")
 facts = (payload or {}).get("facts", {})
 rec("P1-4 status 报告启动核验事实", "含 startup 面", "startup" in facts, "startup" in facts)
 
@@ -94,7 +94,7 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R62 降级哈希",
                      "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-G2")
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/baseline.md"],
          "acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
@@ -108,7 +108,7 @@ _dec["plan"] = {"complexity": "light",
                 "downgrade": {"reason": "只改索引一条", "evidence": "无验收口径变化"}}
 json.dump([_dec], open(wfdrive.temp("r62_a.json"), "w"))
 rc, payload, _ = wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r62_a.json"), "--json"],
-                    {"generation": gen}, "sess-G2")
+                    {}, "sess-G2")
 rec("P2-4 降级批准通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 plan = plan_of(task_id).get("plan", {})
 version_with = plan.get("version")
@@ -130,7 +130,7 @@ record["terminal"] = "normal"
 json.dump(record, open(record_path, "w", encoding="utf-8"), ensure_ascii=False)
 for cmd, extra in (("task-knowledge", ["--decision", "no-update"]),):
     rc, payload, _ = wf([cmd, "--task", task_id, "--json", "x"] + extra if False else
-                        [cmd, "--task", task_id, "--json"] + extra, {"generation": write_gen()}, "sess-G2")
+                        [cmd, "--task", task_id, "--json"] + extra, {}, "sess-G2")
     rec(f"P2-5 {cmd} 对归档任务拒绝", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_BINDING_MISMATCH")
 

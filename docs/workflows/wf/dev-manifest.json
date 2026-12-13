@@ -206,12 +206,6 @@
     },
     {
       "executable": false,
-      "kind": "lib",
-      "required": true,
-      "source_path": "payload/lib/wflib/writer.py"
-    },
-    {
-      "executable": false,
       "kind": "protocol",
       "required": true,
       "source_path": "payload/protocol/codes.json"

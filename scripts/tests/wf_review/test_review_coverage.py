@@ -52,13 +52,21 @@ class Ctx:
 
 
 def report_text(axes, findings=()):
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": 1,
-            "review-time": "2026-11-12T00:00:00.000000Z", "review-focus": "x",
+    normalised = []
+    for item in findings:
+        item = dict(item)
+        if (item.get("severity") in review.BLOCKING_SEVERITIES
+                and not item.get("assertion_ref")):
+            item["assertion_ref"] = "a:1"
+        if not item.get("evidence"):
+            item["evidence"] = item.get("basis") or item.get("location") or "test evidence"
+        normalised.append(item)
+    body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
             "check-anchor": {"check_id": "c1", "check_anchor": ANCHOR},
-            "read-scope": ["pkg/**"], "excluded-scope": list(COVERED),
-            "axes": dict(axes), "findings": list(findings),
+            "read-scope": ["pkg/**"],
+            "axes": dict(axes), "findings": normalised,
             "verdict": ("fail" if any(item.get("severity") in review.BLOCKING_SEVERITIES
-                                      for item in findings if isinstance(item, dict))
+                                      for item in normalised if isinstance(item, dict))
                         else ("unavailable" if all(review._axis_conclusion(value) == "uncovered"
                                                    for value in axes.values()) else "pass"))}
     return ("<!-- wf-review-agent:v1 status=done -->\n" + MARKER
@@ -107,8 +115,7 @@ class DecideHarness(unittest.TestCase):
             "plan": {"complexity": "complex", "acceptance": [{"id": "a:1"}],
                      "verifications": [{"id": "v1"}]},
             "reviews": {"launches": [{"round": 1, "implementation_cli": "dsh",
-                                      "slots": [{"slot": "s1"}, {"slot": "s2"}],
-                                      "temp_paths": []}],
+                                      "slots": [], "temp_paths": []}],
                         "imported": imported}})
 
     def main_review(self, axes=None, report_review=None, finding_review=None,
@@ -116,6 +123,7 @@ class DecideHarness(unittest.TestCase):
         conclusions = dict(axes or {axis: "pass" for axis in review.REVIEW_AXES})
         source_map = sources or {}
         payload = {
+            "protocol": review.MINIMAL_MAIN,
             "task": "t1", "round": int(round_no),
             "axes": {axis: {"conclusion": conclusions.get(axis, "pass"),
                             "basis": "主会话复核依据",
@@ -262,7 +270,7 @@ class RepairSideEvidenceTest(DecideHarness):
                "location": "pkg/a.py:1", "assertion_ref": "a:1"}
 
     def _plan(self, *refs):
-        return [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "accepted",
+        return [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "resolved",
                  "reason": "已修", "recheck_by": "human:xzc",
                  "evidence_refs": list(refs)} for slot in ("s1", "s2")]
 
@@ -319,7 +327,7 @@ class CrossRoundClosureTest(unittest.TestCase):
     KEY = (1, "main", "m1")
 
     def _disposition(self, **overrides):
-        item = {"finding_id": "m1", "round": 1, "slot": "main", "decision": "accepted",
+        item = {"finding_id": "m1", "round": 1, "slot": "main", "decision": "resolved",
                 "reason": "已修", "recheck_by": "human:xzc", "submitted_round": 2}
         item.update(overrides)
         return item
@@ -401,7 +409,7 @@ class VerifiedClosureTest(unittest.TestCase):
         main = {"finding_review": [{"finding_id": "f1", "slot": "s1", "check": "verified",
                                    "basis": "已核实"}]}
         dispositions = [{"finding_id": "f1", "slot": "s1", "round": 1,
-                         "decision": "accepted", "reason": "已修复",
+                         "decision": "resolved", "reason": "已修复",
                          "recheck_by": "human:xzc"}]
         problems = review.verified_closure_problems(
             dispositions, main, {(1, "s1", "f1"): "pi"}, 1)
@@ -411,7 +419,7 @@ class VerifiedClosureTest(unittest.TestCase):
 
     def test_cross_round_main_closure_needs_evidence(self):
         dispositions = [{"finding_id": "mf1", "slot": "main", "round": 1,
-                         "decision": "accepted", "reason": "已修复",
+                         "decision": "resolved", "reason": "已修复",
                          "recheck_by": "human:xzc"}]
         problems = review.verified_closure_problems(
             dispositions, {"round": 2, "finding_review": []},
@@ -536,7 +544,7 @@ class DecideMainReviewTest(DecideHarness):
         corrected = self.main_review(finding_review=[
             {"finding_id": "f1", "slot": "s1", "check": "disputed", "basis": "误报"},
             {"finding_id": "f1", "slot": "s2", "check": "disputed", "basis": "误报"}])
-        plan = [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "resolved",
                  "reason": "经复核认定误报", "recheck_by": "human:xzc"} for slot in ("s1", "s2")]
         second, task = self.decide(main_review=corrected, plan=plan)
         self.assertEqual(second["facts"]["result"]["verdict"], "pass")
@@ -554,7 +562,7 @@ class DecideMainReviewTest(DecideHarness):
                                          {"finding_id": "f1", "slot": "s2"}]})
         first, _task = self.decide(main_review=main)
         self.assertEqual(first["facts"]["result"]["verdict"], "fail")
-        plan = [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "resolved",
                  "reason": "经复核认定误报", "recheck_by": "human:xzc",
                  "evidence_refs": ["v:v1"]} for slot in ("s1", "s2")]
         with self.assertRaises(review.ReviewError) as caught:
@@ -598,7 +606,7 @@ class DecideMainReviewTest(DecideHarness):
         self.stage({**AXES}, findings=[finding])
         first, _task = self.decide()
         self.assertEqual(first["facts"]["result"]["verdict"], "fail")
-        plan = [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": slot, "decision": "resolved",
                  "reason": "已修复", "recheck_by": "human:xzc"} for slot in ("s1", "s2")]
         with self.assertRaises(review.ReviewError) as caught:
             self.decide(plan=plan)
@@ -648,9 +656,9 @@ class DecideMainReviewTest(DecideHarness):
         finding = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",
                    "location": "pkg/a.py:1", "assertion_ref": "a:1"}
         self.stage({**AXES}, findings=[finding])
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "先关闭", "recheck_by": "human:xzc"},
-                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "accepted",
+                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "resolved",
                  "reason": "先关闭", "recheck_by": "human:xzc"}]
         self.decide(plan=plan, register_only=True)
         with self.assertRaises(review.ReviewError) as caught:
@@ -705,7 +713,7 @@ class DecideMainReviewTest(DecideHarness):
         main = self.main_review(
             finding_review=[{"finding_id": "f1", "slot": "s1", "check": "unable",
                              "basis": "尚未核实"}])
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "关闭", "recheck_by": "human:xzc"}]
         result, _task = self.decide(main_review=main, plan=plan)
         self.assertEqual(result["facts"]["result"]["verdict"], "fail")
@@ -722,7 +730,7 @@ class DecideMainReviewTest(DecideHarness):
         main = self.main_review(
             finding_review=[{"finding_id": "f1", "slot": "s1", "check": "verified",
                              "basis": "本地复核"}])
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "关闭", "recheck_by": "human:xzc",
                  "check_id": "c-old", "evidence_refs": ["v:v1"]}]
         with self.assertRaises(review.ReviewError) as caught:
@@ -737,7 +745,7 @@ class DecideMainReviewTest(DecideHarness):
         task = records.load_json(self.task_dir / "task.json")
         # 已落盘的关闭绑定了一次不存在的 Check（旧记录）：不能退回当前 Check 解析同名验证项
         task["reviews"]["dispositions"] = [
-            {"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+            {"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
              "reason": "关闭", "recheck_by": "human:xzc", "check_id": "c-gone",
              "submitted_round": 1, "evidence_refs": ["v:v1"]}]
         records.write_json(self.task_dir / "task.json", task)
@@ -758,9 +766,9 @@ class DecideMainReviewTest(DecideHarness):
         task["check_history"] = [{"id": "c0",
                                   "commands": [{"verification_id": "v1", "status": "passed"}]}]
         records.write_json(self.task_dir / "task.json", task)
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "关闭", "recheck_by": "human:xzc", "evidence_refs": ["v:v1"]},
-                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "accepted",
+                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "resolved",
                  "reason": "关闭", "recheck_by": "human:xzc", "evidence_refs": ["v:v1"]}]
         with self.assertRaises(review.ReviewError) as caught:
             self.decide(plan=plan)
@@ -771,14 +779,14 @@ class DecideMainReviewTest(DecideHarness):
         finding = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",
                    "location": "pkg/a.py:1", "assertion_ref": "a:1"}
         self.stage({**AXES}, findings=[finding])
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "先关闭", "recheck_by": "human:xzc"},
-                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "accepted",
+                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "resolved",
                  "reason": "先关闭", "recheck_by": "human:xzc"}]
         self.decide(plan=plan, register_only=True)
-        amended = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "amended",
+        amended = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "deferred",
                     "reason": "撤回关闭，问题仍开放", "recheck_by": "human:xzc"},
-                   {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "amended",
+                   {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "deferred",
                     "reason": "撤回关闭，问题仍开放", "recheck_by": "human:xzc"}]
         result, _task = self.decide(plan=amended)
         self.assertEqual(result["facts"]["result"]["verdict"], "fail")
@@ -787,15 +795,15 @@ class DecideMainReviewTest(DecideHarness):
         finding = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",
                    "location": "pkg/a.py:1", "assertion_ref": "a:1"}
         self.stage({**AXES}, findings=[finding])
-        empty = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        empty = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                   "reason": "先关闭", "recheck_by": "human:xzc"},
-                 {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "accepted",
+                 {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "resolved",
                   "reason": "先关闭", "recheck_by": "human:xzc"}]
         self.decide(plan=empty, register_only=True)
-        valid = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        valid = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                   "reason": "补证据", "recheck_by": "human:xzc",
                   "evidence_refs": ["v:v1"]},
-                 {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "accepted",
+                 {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "resolved",
                   "reason": "补证据", "recheck_by": "human:xzc",
                   "evidence_refs": ["v:v1"]}]
         result, _task = self.decide(plan=valid)
@@ -807,7 +815,7 @@ class DecideMainReviewTest(DecideHarness):
         self.stage({**AXES}, findings=[finding], per_slot={"s2": {"findings": []}})
         main = self.main_review(
             finding_review=[{"finding_id": "f1", "check": "verified", "basis": "本地复核"}])
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "关闭", "recheck_by": "human:xzc"}]
         with self.assertRaises(review.ReviewError) as caught:
             self.decide(main_review=main, plan=plan)
@@ -819,10 +827,10 @@ class DecideMainReviewTest(DecideHarness):
         finding = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",
                    "location": "pkg/a.py:1", "assertion_ref": "a:1"}
         self.stage({**AXES}, findings=[finding])
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "先关闭", "recheck_by": "human:xzc",
                  "evidence_refs": ["v:missing"]},
-                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "accepted",
+                {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "resolved",
                  "reason": "先关闭", "recheck_by": "human:xzc",
                  "evidence_refs": ["v:missing"]}]
         self.decide(plan=plan, register_only=True)
@@ -860,21 +868,18 @@ class DecideMainReviewTest(DecideHarness):
             finding_review=[{"finding_id": "m1", "slot": "main", "check": "unable",
                              "basis": "尚未核实"}]), register_only=True)
         path = self.root / "draft.json"
-        # main_findings / 五轴 / reliance 属**全量形态**（minimal=False）；默认骨架是最小复核。
-        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path, minimal=False)
+        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path)
         draft = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual([item["id"] for item in draft["main_findings"]], ["m1"])
-        # 按草稿原样提交（只补五轴与报告采信，不给 m1 写 finding_review）
+        # 最小复核骨架只列 reviewer blocking；主会话 finding 的旧 unable 状态留在任务记录。
+        self.assertEqual([item["finding_id"] for item in draft["findings"]], [])
         for axis in review.REVIEW_AXES:
             draft["axes"][axis].update({"conclusion": "pass", "basis": "复核", "sources": ["s1"]})
-        for item in draft["report_review"]:
-            item.update({"reliance": "primary", "notes": "可用"})
         draft_path = self.root / "filled-main.json"
         draft_path.write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
-        _result, task = self.decide(main_review=str(draft_path), register_only=True)
-        latest = task["reviews"]["main_reviews"][-1]
-        checks = {item["finding_id"]: item["check"] for item in latest["finding_review"]}
-        self.assertEqual(checks.get("m1"), "unable")
+        # 最小复核不能静默丢掉旧 main finding：修正复核须显式带上它（或先核实关闭）。
+        with self.assertRaises(review.ReviewError) as caught:
+            self.decide(main_review=str(draft_path), register_only=True)
+        self.assertEqual(json.loads(json.dumps(caught.exception.facts))["missing"], ["m1"])
 
     def test_appending_a_finding_keeps_the_old_unable_state(self):
         self.stage({**AXES})
@@ -900,7 +905,7 @@ class DecideMainReviewTest(DecideHarness):
                   "location": "pkg/b.py:1", "assertion_ref": "a:1", "basis": "本地复现"}
         result, _task = self.decide(
             main_review=self.main_review(main_findings=[first]), plan=[
-                {"finding_id": "mf1", "round": 1, "slot": "main", "decision": "amended",
+                {"finding_id": "mf1", "round": 1, "slot": "main", "decision": "deferred",
                  "reason": "先记录", "recheck_by": "human:xzc"}])
         self.assertEqual(result["facts"]["result"]["verdict"], "fail")
         # 修正复核只写新 finding：入口按 id 并集保留旧的，不需要 AI 重抄
@@ -952,7 +957,7 @@ class DecideMainReviewTest(DecideHarness):
 
     def test_register_only_close_rejects_an_invalid_check(self):
         self.stage({**AXES})
-        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+        plan = [{"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
                  "reason": "关闭", "recheck_by": "human:xzc"}]
         with self.assertRaises(review.ReviewError) as caught:
             self.decide(plan=plan, register_only=True, check_valid=False)
@@ -1039,7 +1044,7 @@ class DecideMainReviewTest(DecideHarness):
                 task = records.load_json(self.task_dir / "task.json")
                 task["check"]["commands"] = [{"verification_id": "v1", "status": "failed"}]
                 records.write_json(self.task_dir / "task.json", task)
-            plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "accepted",
+            plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "resolved",
                      "reason": "已修复", "recheck_by": "human:xzc",
                      "evidence_refs": [ref]}]
             with self.assertRaises(review.ReviewError) as caught:
@@ -1056,7 +1061,7 @@ class DecideMainReviewTest(DecideHarness):
             main_findings=[main_finding],
             finding_review=[{"finding_id": "mf1", "slot": "main", "check": "verified",
                              "basis": "已修复"}])
-        plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "accepted",
+        plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "resolved",
                  "reason": "已修复", "recheck_by": "human:xzc",
                  "evidence_refs": ["v:v1"]}]
         first, _task = self.decide(main_review=main, plan=plan)
@@ -1096,7 +1101,7 @@ class DecideMainReviewTest(DecideHarness):
             main_findings=[main_finding],
             finding_review=[{"finding_id": "mf1", "slot": "main", "check": "verified",
                              "basis": "已修复"}])
-        plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "accepted",
+        plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "resolved",
                  "reason": "已修复", "recheck_by": "human:xzc",
                  "evidence_refs": ["v:v1"]}]
         result, _task = self.decide(main_review=main, plan=plan)
@@ -1115,10 +1120,10 @@ class DecideMainReviewTest(DecideHarness):
         found = review.all_findings(self.ctx, task)
         self.assertEqual([item["id"] for item in found if item["slot"] == "main"], ["mf1"])
         path = self.root / "draft.json"
-        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path, minimal=False)
+        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path)
         draft = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual([item["id"] for item in draft["main_findings"]], ["mf1"])
-        self.assertNotIn("mf1", [item["finding_id"] for item in draft["finding_review"]])
+        # 最小复核骨架只列 reviewer blocking；主会话自己的 finding 留在任务记录（all_findings 可见）。
+        self.assertNotIn("mf1", [item["finding_id"] for item in draft["findings"]])
 
     def test_draft_only_asks_review_for_blocking_findings(self):
         blocking = {"id": "b1", "severity": "blocking", "class": "defect",
@@ -1132,9 +1137,6 @@ class DecideMainReviewTest(DecideHarness):
         review.main_review_draft(self.ctx, {"id": "t1"}, 1, path)
         draft = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual([item["finding_id"] for item in draft["findings"]], ["b1"])
-        review.main_review_draft(self.ctx, {"id": "t1"}, 1, path, minimal=False)
-        draft = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual([item["finding_id"] for item in draft["finding_review"]], ["b1"])
 
     def test_main_finding_can_be_closed_with_evidence(self):
         self.stage({**AXES})
@@ -1153,7 +1155,7 @@ class DecideMainReviewTest(DecideHarness):
             main_findings=[main_finding],
             finding_review=[{"finding_id": "mf1", "slot": "main", "check": "verified",
                              "basis": "已修复"}])
-        plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "accepted",
+        plan = [{"finding_id": "mf1", "round": 1, "slot": "main", "decision": "resolved",
                  "reason": "已修复", "recheck_by": "human:xzc",
                  "evidence_refs": ["v:v1"]}]
         second, _task = self.decide(main_review=corrected, plan=plan)
@@ -1198,9 +1200,9 @@ class DecideMainReviewTest(DecideHarness):
             {"finding_id": "f1", "slot": "s1", "check": "disputed", "basis": "误报"},
             {"finding_id": "f1", "slot": "s2", "check": "disputed", "basis": "误报"}])
         plan = [
-            {"finding_id": "f1", "round": 1, "slot": "s1", "decision": "accepted",
+            {"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
              "reason": "经复核认定误报", "recheck_by": "human:xzc"},
-            {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "accepted",
+            {"finding_id": "f1", "round": 1, "slot": "s2", "decision": "resolved",
              "reason": "经复核认定误报", "recheck_by": "human:xzc"}]
         result, _task = self.decide(main_review=main, plan=plan)
         self.assertEqual(result["facts"]["result"]["verdict"], "pass")
@@ -1282,24 +1284,13 @@ class DecideMainReviewTest(DecideHarness):
         self.assertEqual({axis: item["conclusion"] for axis, item in draft["axes"].items()},
                          {axis: "" for axis in review.REVIEW_AXES})
 
-        full_path = str(self.root / "draft-full.json")
-        full_args = cli.Args(["--task", "t1", "--main-review-draft-full", full_path])
-        with mock.patch.object(tasks_mod, "load_task", return_value={"id": "t1", "title": "t"}), \
-                mock.patch.object(tasks_mod, "write_scope", return_value=("task", None)):
-            result = cli._review_command("decide")(SimpleNamespace(root=self.root), full_args)
-        self.assertEqual(result["code"], "WF_OK")
-        full = json.loads(Path(full_path).read_text(encoding="utf-8"))
-        self.assertEqual(set(full["axes"]), set(review.REVIEW_AXES))
-        self.assertEqual([item["slot"] for item in full["report_review"]], ["s1", "s2"])
-        self.assertEqual(full["finding_review"], [])
-
     def test_help_lists_the_main_review_flags(self):
         from wflib import cli
 
         text = json.dumps(cli.COMMAND_HELP["review-decide"], ensure_ascii=False)
         self.assertIn("--main-review", text)
         self.assertIn("--main-review-draft", text)
-        self.assertIn("--main-review-draft-full", text)
+        self.assertNotIn("--main-review-draft-full", text)
         self.assertIn("--gap-acceptance", text)
 
     def test_status_projects_main_review_and_acceptance(self):

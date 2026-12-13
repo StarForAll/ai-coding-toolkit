@@ -9,7 +9,6 @@ __all__ = [
     "scope",
     "actions",
     "lock",
-    "writer",
     "session",
     "tasks",
     "gates",

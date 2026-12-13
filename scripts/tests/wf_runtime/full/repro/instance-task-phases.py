@@ -80,11 +80,6 @@ def check():
     digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     prepare_auth = H.prepare_authorization(project, root, "one-task", sid=SID)
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "one-task",
-                                  "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    if rc != 0:
-        raise H.Precondition(f"prepare 失败：{(payload or {}).get('code')}")
 
     creation = {"definition_id": "one-task", "definition_digest": digest,
                 "inputs": {}, "steps": {"build": "applicable"}}
@@ -119,13 +114,7 @@ def check():
     subprocess.run(["git", "commit", "-qm", "definition one-task"], cwd=project,
                    check=True, capture_output=True)
 
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "one-task", "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    # 绑定只是默认指针，不再阻断准备通道；同范围已有准备授权时直接复用（WF_OK）。
-    if (payload or {}).get("code") == "WF_BINDING_MISMATCH":
-        raise H.TargetFailure("已绑定实例的会话仍被准备通道按绑定拒绝")
-    if rc != 0:
-        raise H.TargetFailure(f"已绑定会话复用准备授权失败：code={(payload or {}).get('code')}")
+    # 准备记录已退役：创建实例只核定义静态事实，不再有 prepare。
 
     rc, payload = H.cli(project, ["run", "advance", "--run", run_id, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
@@ -322,8 +311,8 @@ def check():
     # 已真正结束（不再 persist_pending）时重入仍被拒
     rc, payload = H.cli(project, ["run", "finish", "--run", run_id, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
-    if (payload or {}).get("code") != "WF_BINDING_MISMATCH":
-        problems.append(f"已结束实例再次 finish 未被拒：{(payload or {}).get('code')}")
+    if (payload or {}).get("code") != "WF_OK":
+        problems.append(f"已结束实例再次 finish 不是幂等成功：{(payload or {}).get('code')}")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

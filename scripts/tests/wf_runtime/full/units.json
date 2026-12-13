@@ -84,7 +84,7 @@
     {
       "name": "r1r2_tests",
       "kind": "suite",
-      "expect": 14,
+      "expect": 12,
       "tags": [
         "gate",
         "executor"
@@ -393,7 +393,7 @@
     {
       "name": "r66_tests",
       "kind": "suite",
-      "expect": 10,
+      "expect": 11,
       "tags": [
         "writer",
         "gate"
@@ -479,7 +479,7 @@
     {
       "name": "r75_tests",
       "kind": "suite",
-      "expect": 8,
+      "expect": 7,
       "tags": [
         "review",
         "instance",
@@ -513,7 +513,7 @@
     {
       "name": "r79_tests",
       "kind": "suite",
-      "expect": 18,
+      "expect": 15,
       "tags": [
         "review",
         "security"
@@ -524,7 +524,7 @@
     {
       "name": "r80_tests",
       "kind": "suite",
-      "expect": 21,
+      "expect": 16,
       "tags": [
         "fixed-point",
         "gate"
@@ -535,7 +535,7 @@
     {
       "name": "r81_tests",
       "kind": "suite",
-      "expect": 20,
+      "expect": 18,
       "tags": [
         "fixed-point",
         "gate"
@@ -546,7 +546,7 @@
     {
       "name": "r82_tests",
       "kind": "suite",
-      "expect": 27,
+      "expect": 26,
       "tags": [
         "fixed-point",
         "gate"
@@ -557,7 +557,7 @@
     {
       "name": "r83_tests",
       "kind": "suite",
-      "expect": 29,
+      "expect": 26,
       "tags": [
         "fixed-point",
         "gate"
@@ -590,7 +590,7 @@
     {
       "name": "r86_tests",
       "kind": "suite",
-      "expect": 19,
+      "expect": 16,
       "tags": [
         "fixed-point",
         "gate"
@@ -612,7 +612,7 @@
     {
       "name": "r90_tests",
       "kind": "suite",
-      "expect": 11,
+      "expect": 8,
       "tags": [
         "identity",
         "install"
@@ -766,11 +766,12 @@
         "r86_tests",
         "cp5_b12",
         "cp5_b345",
-        "f1_candidate_smoke"
+        "f1_candidate_smoke",
+        "r66_tests",
+        "r67_tests"
       ],
       "repro": [
-        "archive",
-        "writer"
+        "archive"
       ]
     },
     "payload/lib/wflib/cli.py": {
@@ -801,7 +802,9 @@
         "r81_tests",
         "r82_tests",
         "r85_tests",
-        "r86_tests"
+        "r86_tests",
+        "cp3_tests",
+        "r63_tests"
       ],
       "repro": [
         "review"
@@ -829,19 +832,6 @@
       ],
       "repro": []
     },
-    "payload/lib/wflib/writer.py": {
-      "suites": [
-        "cp3_tests",
-        "r63_tests",
-        "r66_tests",
-        "r67_tests",
-        "r25r30_tests",
-        "r55_tests"
-      ],
-      "repro": [
-        "writer"
-      ]
-    },
     "payload/lib/wflib/config.py": {
       "suites": [
         "r54_tests",
@@ -859,7 +849,8 @@
         "r82_tests"
       ],
       "repro": [
-        "archive"
+        "archive",
+        "writer"
       ]
     },
     "payload/lib/wflib/runs.py": {

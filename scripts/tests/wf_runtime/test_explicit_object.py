@@ -27,18 +27,16 @@ class ExplicitObjectTest(unittest.TestCase):
         ctx = cli.Context(root, ["task-approve", "--task", task_id])
         ctx.command = "task-approve"
         current = ctx.session()
-        self.assertEqual(current["source"], "stateless")
+        self.assertEqual(current["source"], "object")
         self.assertEqual(ctx.key(), f"task:{task_id}")
-        binding = session.load_binding(str(root), ctx.key())
-        self.assertEqual(binding["object"], {"kind": "task", "id": task_id})
-        self.assertTrue(binding.get("stateless"))
-        self.assertIsNone(session.check_platforms([], current)[0])
+        self.assertEqual(ctx.object_ref(), {"kind": "task", "id": task_id})
+        self.assertEqual(session.object_ref(ctx.key()), {"kind": "task", "id": task_id})
 
     def test_task_new_uses_project_stateless_session(self):
         root = self._root()
         ctx = cli.Context(root, ["task-new", "--title", "demo"])
         ctx.command = "task-new"
-        self.assertEqual(ctx.session()["source"], "stateless")
+        self.assertEqual(ctx.session()["source"], "object")
         self.assertEqual(ctx.key(), "project")
 
     def test_write_commands_require_explicit_task(self):
@@ -61,13 +59,12 @@ class ExplicitObjectTest(unittest.TestCase):
         path = Path(root) / ".wf" / "session-bindings" / f"{key}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"object": {"kind": "task", "id": "real"}}), encoding="utf-8")
-        # 仍按显式对象键合成指针（旧文件的内容被忽略）。
-        self.assertEqual(session.load_binding(str(root), key)["object"]["id"],
-                         key.split(":", 1)[1])
+        # 只按显式对象键合成指针；旧文件内容被忽略。
+        self.assertEqual(session.object_ref(key)["id"], key.split(":", 1)[1])
 
     def test_project_key_has_no_object(self):
         root = self._root()
-        self.assertIsNone(session.load_binding(str(root), "project"))
+        self.assertIsNone(session.object_ref("project"))
 
 
 if __name__ == "__main__":

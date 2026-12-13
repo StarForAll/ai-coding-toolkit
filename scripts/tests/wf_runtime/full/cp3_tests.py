@@ -39,7 +39,7 @@ def make_task(title, touch, sid, acceptance=None, verifications=None):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     if not task_id:
         print("task-new failed:", out[:300]); raise SystemExit(1)
     directory = os.path.join(F, facts["directory"])
@@ -50,13 +50,13 @@ def make_task(title, touch, sid, acceptance=None, verifications=None):
                  "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, sid):
     return wf(["task-approve", "--task", task_id, "--decision",
                dfile(wfdrive.temp(f"cp3_{task_id}_a.json"), [dec(f"approve plan {task_id}", "approve", digest)]), "--json"],
-              {"generation": gen, "complexity": "light",
+              {"complexity": "light",
                "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
 
 
@@ -76,19 +76,19 @@ clean()
 task1, gen1, dir1, d1 = make_task("CP3 A6 提交范围", ["src/c6.txt"], "sess-Q1")
 approve(task1, d1, gen1, "sess-Q1")
 open(os.path.join(F, "src/c6.txt"), "w").write("c6\n")
-wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-Q1")
+wf(["task-start", "--task", task1, "--json"], {}, "sess-Q1")
 check_rc, check_payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-Q1"), "--json"],
-                                {"generation": gen1}, "sess-Q1")
+                                {}, "sess-Q1")
 rec("A6 准备：Check 通过", "pass", (check_payload or {}).get("code"), check_rc == 0)
 if check_rc != 0:
     raise RuntimeError(f"A6 Check precondition failed: {check_payload}")
-wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {"generation": gen1}, "sess-Q1")
+wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {}, "sess-Q1")
 open(os.path.join(F, "notes.txt"), "w").write("unrelated\n")
 subprocess.run(["git", "add", "notes.txt"], cwd=F, capture_output=True)
 rc, payload, out = wf(["archive", "--task", task1, "--decision",
                        dfile(wfdrive.temp("cp3_a6.json"), [dec(f"finish {task1}", "finish", d1),
                                                   dec(["src/c6.txt"], "commit", d1)]),
-                       "--json"], {"generation": gen1}, "sess-Q1")
+                       "--json"], {}, "sess-Q1")
 rec("A6 归档成功（subject 为数组）", "pass", (payload or {}).get("code"), rc == 0)
 def show(rev):
     return subprocess.run(["git", "-c", "core.quotePath=false", "show", "--name-only", "--format=", rev],
@@ -111,26 +111,26 @@ os.remove(os.path.join(F, "notes.txt"))
 clean()
 task2, gen2, dir2, d2 = make_task("CP3 A6 glob 拒绝", ["src/c6b.txt"], "sess-Q2")
 approve(task2, d2, gen2, "sess-Q2")
-wf(["task-start", "--task", task2, "--json"], {"generation": gen2}, "sess-Q2")
+wf(["task-start", "--task", task2, "--json"], {}, "sess-Q2")
 open(os.path.join(F, "src/c6b.txt"), "w").write("c6b\n")
-wf(["task-check", "--task", task2, "--review-notes", notes("sess-Q2"), "--json"], {"generation": gen2}, "sess-Q2")
-wf(["task-knowledge", "--task", task2, "--decision", "no-update", "--json"], {"generation": gen2}, "sess-Q2")
+wf(["task-check", "--task", task2, "--review-notes", notes("sess-Q2"), "--json"], {}, "sess-Q2")
+wf(["task-knowledge", "--task", task2, "--decision", "no-update", "--json"], {}, "sess-Q2")
 rc, payload, out = wf(["archive", "--task", task2, "--decision",
                        dfile(wfdrive.temp("cp3_a6b.json"), [dec(f"finish {task2}", "finish", d2),
                                                   dec("src/*.py", "commit", d2)]), "--json"],
-                      {"generation": gen2}, "sess-Q2")
+                      {}, "sess-Q2")
 rec("A6 未覆盖交付的授权被门禁挡住", "WF_WIP_UNRESOLVED 或 WF_COMMIT_NOT_AUTHORIZED",
     (payload or {}).get("code"),
     (payload or {}).get("code") in ("WF_WIP_UNRESOLVED", "WF_COMMIT_NOT_AUTHORIZED"))
-wf(["task-pause", "--task", task2, "--reason", "CP3 收尾", "--json"], {"generation": gen2}, "sess-Q2")
+wf(["task-pause", "--task", task2, "--reason", "CP3 收尾", "--json"], {}, "sess-Q2")
 
 # ---------------- T3 / A7：同一尝试两轮上限 ----------------
 clean()
 task3, gen3, dir3, d3 = make_task("CP3 A7 审查 attempt", ["src/c7.txt"], "sess-Q3")
 approve(task3, d3, gen3, "sess-Q3")
 open(os.path.join(F, "src/c7.txt"), "w").write("c7\n")
-wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-Q3")
-wf(["task-check", "--task", task3, "--review-notes", notes("sess-Q3", task3), "--json"], {"generation": gen3}, "sess-Q3")
+wf(["task-start", "--task", task3, "--json"], {}, "sess-Q3")
+wf(["task-check", "--task", task3, "--review-notes", notes("sess-Q3", task3), "--json"], {}, "sess-Q3")
 launch = {"implementation_clis": ["dsh"],
           "slots": [{"slot": "r1", "reviewer_cli": "claude"}, {"slot": "r2", "reviewer_cli": "codex"}],
           # R12（2026-12-12）：`submitted_scope.diff` 只接受带 `paths` 的对象（旧布尔/字符串形状被拒）。
@@ -144,25 +144,25 @@ json.dump([{"choice": "export", "task": task3, "materials": ["diff", "requiremen
                 "source": "user-declared"}],
           open(wfdrive.temp("cp3_export.json"), "w"), ensure_ascii=False)
 wf(["authorize", "record", "--task", task3, "--file", wfdrive.temp("cp3_export.json"), "--json"],
-   {"generation": gen3}, "sess-Q3")
+   {}, "sess-Q3")
 rc, payload, _ = wf(["review-launch", "--task", task3, "--launch-request", wfdrive.temp("cp3_launch.json"), "--json"],
-                    {"generation": gen3}, "sess-Q3")
+                    {}, "sess-Q3")
 rec("A7 round 1 发起", "pass", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["review-launch", "--task", task3, "--launch-request", wfdrive.temp("cp3_launch.json"), "--json"],
-                    {"generation": gen3}, "sess-Q3")
+                    {}, "sess-Q3")
 rec("A7 round 2 发起", "pass", (payload or {}).get("code"), rc == 0)
 record = json.load(open(os.path.join(dir3, "task.json")))
 launch_rounds = [item.get("round") for item in record["reviews"]["launches"]]
 rec("A7 两轮各有一条 launch 记录", "launches.rounds=[1,2]",
     json.dumps(launch_rounds, ensure_ascii=False), launch_rounds == [1, 2])
 rc, payload, _ = wf(["review-launch", "--task", task3, "--launch-request", wfdrive.temp("cp3_launch.json"), "--json"],
-                    {"generation": gen3}, "sess-Q3")
+                    {}, "sess-Q3")
 # round_ids 现在只作观察与历史重建，不再作为拒绝依据（见 review.py 对应注释）：
 # 轮次上限不是机械门禁，是否再开一轮由人/判定决定。故第三轮应放行并继续记在同一 attempt。
 rec("A7 第三轮放行且 last_round=3", "WF_OK 且 last_round=3", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK"
     and (json.load(open(os.path.join(dir3, "task.json")))["reviews"].get("last_round")) == 3)
-wf(["task-pause", "--task", task3, "--reason", "CP3 收尾", "--json"], {"generation": gen3}, "sess-Q3")
+wf(["task-pause", "--task", task3, "--reason", "CP3 收尾", "--json"], {}, "sess-Q3")
 
 # ---------------- T4 / A9：执行器解析 ----------------
 WF = os.path.join(F, ".wf/bin/wf.py")

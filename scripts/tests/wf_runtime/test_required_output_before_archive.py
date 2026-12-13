@@ -351,8 +351,8 @@ class TaskWritesFrozenDuringClosingTest(unittest.TestCase):
         with mock.patch.object(tasks, "load_task", return_value={"id": TASK_ID, "run_id": RUN_ID}), \
                 mock.patch.object(tasks, "_task_in_run", return_value=True), \
                 mock.patch.object(runs, "load_run", return_value=run), \
-                mock.patch.object(session, "load_binding",
-                                  return_value={"object": {"kind": "run", "id": RUN_ID}}):
+                mock.patch.object(session, "object_ref",
+                                  return_value={"kind": "run", "id": RUN_ID}):
             with self.assertRaises(tasks.TaskError) as caught:
                 tasks.write_scope(self._ctx(), TASK_ID)
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
@@ -364,7 +364,7 @@ class TaskWritesFrozenDuringClosingTest(unittest.TestCase):
         binding = {"object": {"kind": "run", "id": RUN_ID}, "instance_id": "inst-1"}
         with mock.patch.object(tasks, "load_task", return_value={"id": TASK_ID, "run_id": RUN_ID}), \
                 mock.patch.object(tasks, "_task_in_run", return_value=True), \
-                mock.patch.object(tasks.session_mod, "load_binding", return_value=binding), \
+                mock.patch.object(tasks.session_mod, "object_ref", return_value=binding), \
                 mock.patch.object(runs, "load_run", return_value=run):
             with self.assertRaises(tasks.TaskError) as caught:
                 tasks.write_scope(self._ctx(), TASK_ID)
@@ -378,9 +378,8 @@ class AdvanceDuringClosingTest(unittest.TestCase):
         ctx = mock.MagicMock()
         ctx.root = "."
         ctx.key.return_value = "k"
-        ctx.writer.return_value = {"state": "held",
-                                  "holder": {"id": "k",
-                                             "scope": {"object": {"kind": "run", "id": RUN_ID}}}}
+        ctx.require_held.return_value = (None, {"id": "k",
+                                                "scope": {"object": {"kind": "run", "id": RUN_ID}}})
         run = {"id": RUN_ID, "terminal": None, "paused": False,
                "closing": {"mode": "abnormal"}}
         acquire = mock.MagicMock()
@@ -388,8 +387,8 @@ class AdvanceDuringClosingTest(unittest.TestCase):
         acquire.return_value.__exit__.return_value = False
         with mock.patch("wflib.lock.acquire") as acquire_mock, \
                 mock.patch.object(runs, "load_run", return_value=run), \
-                mock.patch("wflib.session.load_binding",
-                           return_value={"object": {"kind": "run", "id": RUN_ID}}):
+                mock.patch("wflib.session.object_ref",
+                           return_value={"kind": "run", "id": RUN_ID}):
             acquire_mock.return_value = acquire.return_value
             with self.assertRaises(runs.DefinitionError) as caught:
                 runs.advance(ctx, cli.Args(["--run", RUN_ID]))

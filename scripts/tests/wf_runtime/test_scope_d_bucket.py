@@ -119,8 +119,8 @@ class ScopeDBucketTest(unittest.TestCase):
                 mock.patch.object(check_mod.scope, "classify_candidates", return_value=classified), \
                 mock.patch.object(check_mod.scope, "external_changes", return_value=({}, [])), \
                 mock.patch("wflib.runs.load_run", return_value={"id": "2026-" + "f" * 32, "terminal": None}), \
-                mock.patch("wflib.session.load_binding",
-                           return_value={"object": {"kind": "run", "id": "2026-" + "f" * 32}}):
+                mock.patch("wflib.session.object_ref",
+                           return_value={"kind": "run", "id": "2026-" + "f" * 32}):
             with self.assertRaises(check_mod.CheckError) as caught:
                 check_mod.run_check_scope(ctx, task, [], None)
         joined = "；".join(caught.exception.facts.get("exits") or [])
@@ -142,8 +142,8 @@ class ScopeDBucketTest(unittest.TestCase):
                 mock.patch.object(check_mod.scope, "classify_candidates", return_value=classified), \
                 mock.patch.object(check_mod.scope, "external_changes", return_value=({}, [])), \
                 mock.patch("wflib.runs.load_run", return_value={"id": "2026-" + "f" * 32, "terminal": None}), \
-                mock.patch("wflib.session.load_binding",
-                           return_value={"object": {"kind": "task", "id": task["id"]}}):
+                mock.patch("wflib.session.object_ref",
+                           return_value={"kind": "task", "id": task["id"]}):
             with self.assertRaises(check_mod.CheckError) as caught:
                 check_mod.run_check_scope(ctx, task, [], None)
         joined = "；".join(caught.exception.facts.get("exits") or [])

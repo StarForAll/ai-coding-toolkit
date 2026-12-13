@@ -111,7 +111,7 @@ def run_complex_review(root):
     rec("归档前冻结抽样", "WF_OK", f"rc={rc} code={(payload or {}).get('code')}", rc == 0)
     generation = H.generation(PROJECT)
     rc, payload = H.cli(PROJECT, ["task-knowledge", "--task", task_id, "--decision", "no-update",
-                                  "--json"], sid="sess-CAND", inputs={"generation": generation})
+                                  "--json"], sid="sess-CAND", inputs={})
     rec("知识处置", "WF_OK", f"rc={rc} code={(payload or {}).get('code')}", rc == 0)
     with open(os.path.join(task_dir, "prd.md"), "rb") as handle:
         digest = "sha256:" + hashlib.sha256(handle.read()).hexdigest()
@@ -128,7 +128,7 @@ def run_complex_review(root):
         json.dump(decisions, handle, ensure_ascii=False)
     generation = H.generation(PROJECT)
     rc, payload = H.cli(PROJECT, ["archive", "--task", task_id, "--decision", path, "--json"],
-                        sid="sess-CAND", inputs={"generation": generation})
+                        sid="sess-CAND", inputs={})
     rec("归档", "WF_OK", f"rc={rc} code={(payload or {}).get('code')}", rc == 0)
     if rc != 0:
         print(json.dumps(payload, ensure_ascii=False)[:4000])

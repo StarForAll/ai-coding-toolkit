@@ -128,13 +128,15 @@ class StartupDiagnosticsTest(unittest.TestCase):
                               "maintenance_results": []}
         return ctx
 
-    def test_new_writer_without_generation_is_not_blocked(self):
+    def test_startup_without_object_or_writer_is_not_blocked(self):
+        """无显式对象时不核 writer/绑定：records 与 object 都是 skipped。"""
         with tempfile.TemporaryDirectory() as root:
             Path(root, ".wf").mkdir()
             findings = tasks.startup_check(self._ctx(root))
         by_step = {item["step"]: item for item in findings}
-        self.assertEqual(by_step["records"]["status"], "ok")
+        self.assertEqual(by_step["records"]["status"], "skipped")
         self.assertNotIn("binding", by_step)
+        self.assertNotIn("writer", by_step)
         self.assertEqual(by_step["object"]["status"], "skipped")
 
     def test_status_source_has_no_retired_projections(self):
@@ -204,8 +206,8 @@ class MixedStopTest(unittest.TestCase):
                     "plan": {"touch_paths": ["pkg/**"]}}
             ctx = mock.Mock(root=root)
             ctx.key = lambda required=True: "s-k"
-            with mock.patch.object(tasks.session_mod, "load_binding",
-                                   return_value={"object": {"kind": "task", "id": self.TASK}}), \
+            with mock.patch.object(tasks.session_mod, "object_ref",
+                                   return_value={"kind": "task", "id": self.TASK}), \
                     mock.patch.object(tasks, "load_task", return_value=task), \
                     mock.patch.object(tasks, "pending_delivery_paths", return_value=["pkg/a.py"]), \
                     mock.patch.object(tasks, "task_receipts", return_value=[]), \
@@ -218,7 +220,7 @@ class MixedStopTest(unittest.TestCase):
         self.assertIn("keep", choices)
         keep = next(item for item in draft if item.get("choice") == "keep")
         self.assertEqual(keep.get("subject"), [])
-        self.assertIn("提交子集", keep.get("reason"))
+        self.assertIn("保留哪些路径", keep.get("reason"))
 
     def _run(self, decisions, *, pending=None, touch=None):
         pending = list(pending or ["pkg/a.py", "pkg/b.py", "pkg/c.py"])
@@ -256,7 +258,7 @@ class MixedStopTest(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
-        with mock.patch.object(tasks.session_mod, "load_binding",
+        with mock.patch.object(tasks.session_mod, "object_ref",
                                return_value={"object": {"kind": "task", "id": self.TASK},
                                              "instance_id": "i1"}), \
                 mock.patch("wflib.lock.acquire", return_value=Lock()), \
@@ -298,6 +300,21 @@ class MixedStopTest(unittest.TestCase):
         self.assertEqual(sorted(item["path"] for item in wip["paths"]), ["pkg/b.py", "pkg/c.py"])
         self.assertIsNone(wip["resolved"])
         self.assertTrue(result["facts"]["commit"]["committed"])
+
+    def test_keep_before_commit_still_commits(self):
+        """条目顺序不影响执行：keep 在前时 commit 条目仍要真正提交。"""
+        decisions = [
+            {"source": "human:t", "at": "t", "choice": "keep", "subject": ["pkg/b.py", "pkg/c.py"],
+             "object_digest": "", "reason": "keep rest"},
+            {"source": "human:t", "at": "t", "choice": "commit", "subject": ["pkg/a.py"],
+             "object_digest": "", "reason": "commit one"},
+            self._grant(["pkg/a.py"]),
+        ]
+        result, recorded = self._run(decisions)
+        self.assertEqual(result.get("code", "WF_OK"), "WF_OK")
+        self.assertTrue(result["facts"]["commit"]["committed"])
+        wip = recorded["handoff"]["wip"]
+        self.assertEqual(sorted(item["path"] for item in wip["paths"]), ["pkg/b.py", "pkg/c.py"])
 
     def test_empty_keep_skeleton_does_not_change_resolution(self):
         """草稿里的空 keep 条目随 commit 一起提交时，不应把解除结论记成 keep。"""

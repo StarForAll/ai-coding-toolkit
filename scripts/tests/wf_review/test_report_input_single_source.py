@@ -29,12 +29,22 @@ AXES = {name: "pass" for name in review.REVIEW_AXES}
 
 
 def payload(**overrides):
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": 1,
-            "review-time": "2026-11-12T00:00:00.000000Z", "review-focus": "x",
+    body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
             "check-anchor": {"check_id": "c1", "check_anchor": ANCHOR},
-            "read-scope": ["pkg/**"], "excluded-scope": list(COVERED),
-            "scope-exceptions": [], "axes": dict(AXES), "findings": [], "verdict": "pass"}
+            "read-scope": ["pkg/**"],
+            "axes": dict(AXES), "findings": [], "verdict": "pass"}
     body.update(overrides)
+    normalised = []
+    for item in body.get("findings") or []:
+        if isinstance(item, dict):
+            item = dict(item)
+            if (item.get("severity") in review.BLOCKING_SEVERITIES
+                    and not item.get("assertion_ref")):
+                item["assertion_ref"] = "a:1"
+            if not item.get("evidence"):
+                item["evidence"] = "test evidence"
+        normalised.append(item)
+    body["findings"] = normalised
     return body
 
 
@@ -151,6 +161,12 @@ class SingleSourceTest(ImportHarness):
         result = self.import_report(self.write(payload()))
         # R12（2026-12-12）：不声明槽位——槽位即报告身份（文件名 `review-<agent>.md`）。
         self.assertEqual(result["facts"]["slot"], "pi")
+
+    def test_blank_axis_conclusion_is_uncovered_not_an_input_error(self):
+        body = payload(axes={"range": {"conclusion": "", "basis": ""}})
+        facts = review.report_input_problems(body, text=text_of(body))
+        self.assertEqual(facts["checks"]["axes"], [])
+        self.assertIn("range", {item["axis"] for item in facts["gaps"]})
 
     def test_non_object_axes_is_reported_without_crashing(self):
         body = payload(axes=["range"])

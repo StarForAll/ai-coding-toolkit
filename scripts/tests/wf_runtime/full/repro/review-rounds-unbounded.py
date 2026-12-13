@@ -36,6 +36,8 @@ def check():
                  "basis": "repro：第 1 轮未关闭 blocking"}]
     rc, payload, record = F.run_review(project, root, task_id, task_dir, SLOTS, findings=findings)
     problems = []
+    if rc != 0:
+        print("decide1:", json.dumps(payload or {}, ensure_ascii=False)[:400])
     verdict = ((record.get("reviews") or {}).get("result") or {}).get("verdict")
     if verdict != "fail":
         problems.append(f"第 1 轮未按未关闭 blocking 判 fail：{verdict}（rc={rc}）")

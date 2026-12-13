@@ -76,9 +76,8 @@ def check():
 
     prepare_auth = H.prepare_authorization(project, root, "three-step", sid=SID)
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
-    for args in (["definition", "prepare", "--id", "three-step", ],
-                 ["run", "create", "--creation", creation_path,
-                  "--authorization", create_auth]):
+    for args in (["run", "create", "--creation", creation_path,
+                  "--authorization", create_auth],):
         rc, payload = run(args)
         if rc != 0:
             raise H.Precondition(f"{args[0]} 失败：{(payload or {}).get('code')}")
@@ -169,10 +168,8 @@ def check():
     head_before = __import__("subprocess").run(
         ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
     rc, payload = run(["run", "terminate", "--run", run_id, "--plan", second])
-    if rc == 0:
-        problems.append("已结束实例的 terminate 重入仍成功")
-    elif (payload or {}).get("code") != "WF_BINDING_MISMATCH":
-        problems.append(f"终止重入未报已结束：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
+    if rc != 0 or (payload or {}).get("code") != "WF_OK":
+        problems.append(f"终态 terminate 重入不是幂等成功：{(payload or {}).get('code')} {(payload or {}).get('facts')}")
     head_after = __import__("subprocess").run(
         ["git", "rev-parse", "HEAD"], cwd=project, capture_output=True, text=True).stdout.strip()
     if head_after != head_before:

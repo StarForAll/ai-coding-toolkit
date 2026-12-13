@@ -49,7 +49,7 @@ class StatusWindowTest(unittest.TestCase):
         拿源码文本比数字会得到假绿/假红）。
         """
         window = str(review.STATUS_HEAD_CHARS)
-        report = review.report_input_problems({"protocol": review.PROTOCOL},
+        report = review.report_input_problems({"protocol": review.MINIMAL_PROTOCOL},
                                               task={"id": "t1"},
                                               text="no status marker here",
                                               require_done=True)

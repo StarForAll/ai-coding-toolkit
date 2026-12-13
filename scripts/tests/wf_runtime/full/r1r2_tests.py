@@ -40,7 +40,7 @@ def make_task(title, touch, sid="sess-R12"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     if not task_id:
         print("task-new failed:", out[:300]); raise SystemExit(1)
     directory = os.path.join(F, facts["directory"])
@@ -50,7 +50,7 @@ def make_task(title, touch, sid="sess-R12"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib_sha(prd)
+    return task_id, None, directory, "sha256:" + hashlib_sha(prd)
 
 
 def hashlib_sha(text):
@@ -62,7 +62,7 @@ def approve(task_id, digest, gen, sid="sess-R12"):
     path = wfdrive.temp(f"r12_{task_id}_a.json")
     json.dump([dec(f"approve {task_id}", "approve", digest)], open(path, "w"))
     return wf(["task-approve", "--task", task_id, "--decision", path, "--json"],
-              {"generation": gen, "complexity": "light",
+              {"complexity": "light",
                "downgrade": {"reason": "单步", "evidence": "治理面"}}, sid)
 
 
@@ -70,7 +70,7 @@ def approve(task_id, digest, gen, sid="sess-R12"):
 clean()
 task1, gen1, dir1, d1 = make_task("R1 基线整批", [".wf/spec/**"], "sess-R12")
 approve(task1, d1, gen1)
-wf(["task-start", "--task", task1, "--json"], {"generation": gen1})
+wf(["task-start", "--task", task1, "--json"], {})
 files = [
     {"path": ".wf/spec/first.md", "content": wfdrive.spec_doc("# first\n"), "before": None},
     {"path": "../escape.md", "content": "# escape\n", "before": None}]
@@ -80,7 +80,7 @@ proposal = {"files": files,
                          "object_digest": _pd(files), "reason": "R1 用例"}}
 json.dump(proposal, open(wfdrive.temp("r12_proposal_bad.json"), "w"), ensure_ascii=False)
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", wfdrive.temp("r12_proposal_bad.json"), "--json"],
-                    {"generation": gen1})
+                    {})
 rec("R1 非法条目整批拒绝", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
 rec("R1 拒绝时零写入", "first.md 不存在", os.path.exists(os.path.join(F, ".wf/spec/first.md")),
@@ -99,7 +99,7 @@ try:
                               "object_digest": _pd(files2), "reason": "R1 用例"}}
     json.dump(proposal2, open(wfdrive.temp("r12_proposal_mid.json"), "w"), ensure_ascii=False)
     rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", wfdrive.temp("r12_proposal_mid.json"), "--json"],
-                        {"generation": gen1})
+                        {})
     rec("R1 中途写入失败映射为结构化退出码", "WF_PERSISTENCE_FAILED", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_PERSISTENCE_FAILED")
     record = json.load(open(os.path.join(dir1, "task.json")))
@@ -116,13 +116,13 @@ try:
                             "object_digest": _pd(files3), "reason": "R1 用例"}},
               open(wfdrive.temp("r12_proposal_other.json"), "w"), ensure_ascii=False)
     rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", wfdrive.temp("r12_proposal_other.json"), "--json"],
-                        {"generation": gen1})
+                        {})
     rec("R1 不同提案不得覆盖未完成动作", "WF_ACTION_INCOMPLETE", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_ACTION_INCOMPLETE")
 finally:
     wfdrive.allow_writes(deny)
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", wfdrive.temp("r12_proposal_mid.json"), "--json"],
-                    {"generation": gen1})
+                    {})
 rec("R1 同提案重入续做成功", "WF_OK 且两份文件都在",
     f"{(payload or {}).get('code')} first={os.path.exists(os.path.join(F, '.wf/spec/first.md'))} second={os.path.exists(os.path.join(F, '.wf/spec/blocked-dir/x.md'))}",
     rc == 0 and os.path.exists(os.path.join(F, ".wf/spec/first.md")) and os.path.exists(os.path.join(F, ".wf/spec/blocked-dir/x.md")))
@@ -131,13 +131,13 @@ finished = record.get("action") or {}
 rec("R1 接续复用同一动作", "action.id 与失败时一致且 state=done",
     f"same={finished.get('id') == first_action} state={finished.get('state')}",
     finished.get("id") == first_action and finished.get("state") == "done")
-wf(["task-pause", "--task", task1, "--reason", "R1 收尾", "--json"], {"generation": gen1})
+wf(["task-pause", "--task", task1, "--reason", "R1 收尾", "--json"], {})
 
 # ---------------- R1-b：spec-update 整批预校验 ----------------
 clean()
 task2, gen2, dir2, d2 = make_task("R1 spec 整批", [".wf/spec/**"], "sess-R13")
 approve(task2, d2, gen2, "sess-R13")
-wf(["task-start", "--task", task2, "--json"], {"generation": gen2}, "sess-R13")
+wf(["task-start", "--task", task2, "--json"], {}, "sess-R13")
 rule = '''---
 schema_version: 1
 paths: ["src/x.py"]
@@ -156,7 +156,7 @@ changes = [{"operation": "add", "new_paths": [".wf/spec/rules/new-one.md"], "con
             "reference_dispositions": []}]
 json.dump(changes, open(wfdrive.temp("r12_spec_bad.json"), "w"), ensure_ascii=False)
 rc, payload, _ = wf(["spec-update", "--task", task2, "--changes", wfdrive.temp("r12_spec_bad.json"), "--json"],
-                    {"generation": gen2}, "sess-R13")
+                    {}, "sess-R13")
 rec("R1 spec 整批校验拦截", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
 rec("R1 spec 拦截时零写入", "new-one.md 不存在",
@@ -164,61 +164,17 @@ rec("R1 spec 拦截时零写入", "new-one.md 不存在",
     not os.path.exists(os.path.join(F, ".wf/spec/rules/new-one.md")))
 index_text = open(os.path.join(F, ".wf/spec/index.md"), encoding="utf-8").read()
 rec("R1 spec 拦截时索引不变", "index 不含 new-one.md", "new-one.md" in index_text, "new-one.md" not in index_text)
-wf(["task-pause", "--task", task2, "--reason", "R1 收尾", "--json"], {"generation": gen2}, "sess-R13")
+wf(["task-pause", "--task", task2, "--reason", "R1 收尾", "--json"], {}, "sess-R13")
 
-# ---------------- R2：confirm-executor 核配置键 + 版本 + 项目键批准证据（确认记录已移除） ----------------
-clean()
-home = os.path.expanduser("~/.wf/interpreters.json")
-config_path = os.path.join(F, ".wf/project-config.json")
-baseline_path = os.path.join(F, ".wf/baseline.md")
-config = json.load(open(config_path))
-backup_config = json.dumps(config)
-backup_baseline = open(baseline_path, encoding="utf-8").read()
-
-
-def approve_key(value):
-    text = open(baseline_path, encoding="utf-8").read()
-    if f"python_executable: {value}" not in text:
-        text += f"\npython_executable: {value}\n"
-        open(baseline_path, "w", encoding="utf-8").write(text)
-
-
-def confirm():
-    proc = subprocess.run([wfdrive.PYTHON, WF, "confirm-executor", "--scope", "project", "--json"],
-                          cwd=F, capture_output=True, text=True)
-    try:
-        payload = json.loads(proc.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        payload = {}
-    return proc.returncode, payload
-
-
-config["python_executable"] = "/usr/bin/python3"
-json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
-approve_key("/usr/bin/python3")
-rc, payload = confirm()
-rec("R2 已批准的项目键核对通过", "exit=0 且 confirmed=true",
-    f"rc={rc} confirmed={(payload.get('facts') or {}).get('confirmed')}",
-    rc == 0 and (payload.get("facts") or {}).get("confirmed") is True)
-rec("R2 不再写确认记录", "interpreters.json 不存在",
-    os.path.exists(home), not os.path.exists(home))
-
-config["python_executable"] = "/opt/unapproved/python3"
-json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
-rc, payload = confirm()
-rec("R2 未在批准证据中出现的项目键被拒", "WF_APPROVAL_MISSING",
-    f"rc={rc} code={payload.get('code')}",
-    rc == 1 and payload.get("code") == "WF_APPROVAL_MISSING")
-
-config["python_executable"] = "/nonexistent/python3"
-json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
-approve_key("/nonexistent/python3")
-rc, payload = confirm()
-rec("R2 已批准但不可执行的配置被拒", "WF_EXECUTOR_UNCONFIRMED",
-    f"rc={rc} code={payload.get('code')}",
-    rc == 1 and payload.get("code") == "WF_EXECUTOR_UNCONFIRMED")
-json.dump(json.loads(backup_config), open(config_path, "w"), ensure_ascii=False, indent=2)
-open(baseline_path, "w", encoding="utf-8").write(backup_baseline)
+# ---------------- R2：确认通道已删除（2026-12-12） ----------------
+proc = subprocess.run([wfdrive.PYTHON, WF, "confirm-executor", "--scope", "project", "--json"],
+                      cwd=F, capture_output=True, text=True)
+rec("R2 confirm-executor 已删除", "非零退出且不再返回 WF_OK",
+    f"rc={proc.returncode}", proc.returncode != 0 and "WF_OK" not in proc.stdout)
+help_text = subprocess.run([wfdrive.PYTHON, WF, "help"], cwd=F,
+                           capture_output=True, text=True).stdout
+rec("R2 help 不再列出 confirm-executor", "无该命令",
+    "confirm-executor" in help_text, "confirm-executor" not in help_text)
 
 json.dump(results, open(wfdrive.temp("r1r2_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

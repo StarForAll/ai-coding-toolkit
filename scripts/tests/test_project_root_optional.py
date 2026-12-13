@@ -89,18 +89,23 @@ class OptionalProjectTest(unittest.TestCase):
         copied = tool / "wf.py"
         shutil.copyfile(BIN / "wf.py", copied)
         shutil.copyfile(BIN / "wf.py", self.project / ".wf" / "bin" / "wf.py")
-        result = _run(copied, ["confirm-executor", "--json"], cwd=self.project, home=self.home)
+        shutil.copyfile(BIN / "repair.py", self.project / ".wf" / "bin" / "repair.py")
+        result = _run(copied, ["repair", "--json"], cwd=self.project, home=self.home)
         self.assertEqual(_code_of(result.stdout), "WF_OK", result.stdout)
         self.assertEqual(result.returncode, 0)
 
     def test_wf_bootstrap_prefers_its_installed_layout_over_cwd(self):
         shutil.copyfile(BIN / "wf.py", self.project / ".wf" / "bin" / "wf.py")
+        shutil.copyfile(BIN / "repair.py", self.project / ".wf" / "bin" / "repair.py")
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()
-        result = _run(self.project / ".wf" / "bin" / "wf.py", ["confirm-executor", "--json"],
+        result = _run(self.project / ".wf" / "bin" / "wf.py", ["repair", "--json"],
                       cwd=elsewhere, home=self.home)
         self.assertEqual(_code_of(result.stdout), "WF_OK", result.stdout)
         self.assertEqual(result.returncode, 0)
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(Path(payload["facts"]["preview"]["target_root"]).resolve(),
+                         self.project.resolve())
 
 
 if __name__ == "__main__":

@@ -98,8 +98,8 @@ ok_release = wf_spec._require_release_decision(
 rec("D-B1-1c 有效决定放行", "None", ok_release, ok_release is None)
 
 # ---- 其他 agent 1：json 模式必须交付正文 ----
-env = wfdrive.envelope({"generation": 1}, "sess-A1")
-rc, payload, _ = wfdrive.run(["spec", "--file", ".wf/spec/index.md", "--json"], {"generation": 1}, "sess-A1")
+env = wfdrive.envelope({}, "sess-A1")
+rc, payload, _ = wfdrive.run(["spec", "--file", ".wf/spec/index.md", "--json"], {}, "sess-A1")
 facts = (payload or {}).get("facts") or {}
 rec("A1 json 模式带正文", "content 非空", (facts.get("content") or "")[:10], bool(facts.get("content")))
 rec("A1b json 模式 complete 与正文一致", "complete=True 且 content 非空",
@@ -123,25 +123,8 @@ spec_file = wfdrive.asset_source("payload", "bin", "wf.py")
 module_spec = importlib.util.spec_from_file_location("wf_boot", spec_file)
 boot = importlib.util.module_from_spec(module_spec)
 module_spec.loader.exec_module(boot)
-rec("A5 草稿 PRD 不作批准证据", "None",
-    boot.project_key_approved(draft, "/usr/bin/python3"),
-    boot.project_key_approved(draft, "/usr/bin/python3") is None)
-# 批准对象摘要必须等于当前 PRD 的摘要（回 Plan 改了 PRD 就失效）
-import hashlib as _hl
-prd_digest = "sha256:" + _hl.sha256(
-    open(os.path.join(draft, ".wf/tasks/2026-x-draft/prd.md"), "rb").read()).hexdigest()
-json.dump({"id": "2026-x", "status": "plan",
-           "plan": {"version": prd_digest,
-                    "approval": {"object_digest": prd_digest, "decision": {"choice": "approve"}}}},
-          open(os.path.join(draft, ".wf/tasks/2026-x-draft/task.json"), "w"))
-rec("A5b 已批准 PRD 作为证据", "非空",
-    bool(boot.project_key_approved(draft, "/usr/bin/python3")),
-    bool(boot.project_key_approved(draft, "/usr/bin/python3")))
-
-open(os.path.join(draft, ".wf/tasks/2026-x-draft/prd.md"), "a").write("\n# 回 Plan 改了口径\n")
-rec("A5b2 批准后改 PRD → 证据失效", "None",
-    boot.project_key_approved(draft, "/usr/bin/python3"),
-    boot.project_key_approved(draft, "/usr/bin/python3") is None)
+rec("A5 项目键批准链已删除", "wf.py 无 project_key_approved",
+    hasattr(boot, "project_key_approved"), not hasattr(boot, "project_key_approved"))
 
 # ---- 其他 agent 4：相对解释器身份按项目根解析 ----
 project = tempfile.mkdtemp()

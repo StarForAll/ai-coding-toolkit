@@ -37,7 +37,7 @@ def _writer_ctx(state="held", scope=None, binding=None):
     ctx.session = lambda required=False: {"instance_id": "inst-test"}
     ctx.platforms = lambda: ["dsh"]
     ctx._binding = binding
-    ctx._binding_patch = mock.patch.object(session_mod, "load_binding",
+    ctx._binding_patch = mock.patch.object(session_mod, "object_ref",
                                            return_value=binding or {})
     return ctx, holder
 

@@ -38,7 +38,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 RULE = '''---
@@ -71,7 +71,7 @@ def make_task(title, touch, sid="sess-S1"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -79,7 +79,7 @@ def make_task(title, touch, sid="sess-S1"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 # ---------------- 对照：只改一个路径项 ----------------
@@ -89,9 +89,9 @@ os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
 task1, gen1, dir1, d1 = make_task("R46 对照", ["pkg/**", ".wf/spec/**"], "sess-S1")
 json.dump([dec(f"approve {task1}", "approve", d1)], open(wfdrive.temp("r46_a.json"), "w"))
 wf(["task-approve", "--task", task1, "--decision", wfdrive.temp("r46_a.json"), "--json"],
-   {"generation": gen1, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}},
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}},
    "sess-S1")
-rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-S1")
+rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {}, "sess-S1")
 rec("R46 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
 
@@ -104,7 +104,7 @@ text = open(index_path, encoding="utf-8").read()
 if "only-valid.md" not in text:
     open(index_path, "w", encoding="utf-8").write(text + "- [only-valid.md](.wf/spec/rules/only-valid.md)\n")
 rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
-                    {"generation": write_gen()}, "sess-S1")
+                    {}, "sess-S1")
 # 2026-12-10：命中未策展由 Check 自动登记策展，不再要求先 task-curate。
 _spec_ok = (((payload or {}).get("facts") or {}).get("spec") or {})
 rec("R46 对照：合法条目命中自动登记策展",
@@ -120,7 +120,7 @@ text = open(index_path, encoding="utf-8").read()
 if "with-bad-entry.md" not in text:
     open(index_path, "w", encoding="utf-8").write(text + "- [with-bad-entry.md](.wf/spec/rules/with-bad-entry.md)\n")
 rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-S1"), "--json"],
-                    {"generation": write_gen()}, "sess-S1")
+                    {}, "sess-S1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
 # 2026-12-10：非法 glob 按条失效（设计稿 §6.1），合法路径仍进 matched；
 # 坏条目录入 path_warnings，不作为 Check 门禁。

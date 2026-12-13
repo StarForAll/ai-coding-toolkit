@@ -59,9 +59,8 @@ def check():
 
     prepare_auth = H.prepare_authorization(project, root, "gate-step", sid=SID)
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
-    for args in (["definition", "prepare", "--id", "gate-step", ],
-                 ["run", "create", "--creation", creation_path,
-                  "--authorization", create_auth]):
+    for args in (["run", "create", "--creation", creation_path,
+                  "--authorization", create_auth],):
         rc, payload = run(args)
         if rc != 0:
             raise H.Precondition(f"{args[0]} 失败：{(payload or {}).get('code')}")

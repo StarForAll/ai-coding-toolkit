@@ -69,20 +69,21 @@ def build_task(project, root, title="repro 任务", sid="sess-R", complexity=Non
 
 
 def main_review(task_id, slots, findings=(), axes=None, round_no=1):
-    """主会话复核：五轴 pass、逐报告 primary、逐 finding verified（夹具用）。"""
+    """主会话最小复核：采信全部报告、五轴 pass。"""
     axes = axes or {axis: "pass" for axis in AXES}
-    return {"task": task_id, "round": round_no,
+    findings = [dict(item, slot=slot) for slot in slots for item in findings]
+    return {"protocol": "wf-main-min-v1", "task": task_id, "round": round_no,
+            "adopt": list(slots) if slots else "all",
             "axes": {axis: {"conclusion": axes.get(axis, "pass"), "basis": "b",
                             "sources": ["main"], "finding_refs": []} for axis in AXES},
-            "report_review": [{"slot": slot, "reliance": "primary",
-                               "notes": "报告覆盖与依据可用"} for slot in slots],
-            "finding_review": [{"finding_id": item.get("id"), "slot": slot,
-                                "check": "verified", "basis": "本地复核"}
-                               for slot in slots for item in findings]}
+            "findings": list(findings), "verdict": "pass"}
 
 
 def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=None,
                findings=(), main_axes=None, round_no=1, launch_only=False):
+    findings = [dict(item, evidence=item.get("evidence") or "pkg/a.py:1",
+                     slot=item.get("slot") or slot_clis[0])
+                for item in findings]
     """check → launch → import 两份报告 → 主会话复核 → decide。返回 (decide_rc, 载荷, 记录)。
 
     `round_no` 让同一任务在修复后发起下一轮（轮次不设上限）；`launch_only=True` 只做
@@ -108,10 +109,10 @@ def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=N
     check = record.get("check") or {}
     anchor = (check.get("anchor") or {}).get("check_anchor")
     # R12（2026-12-12）：不再声明审查份数/槽位——报告文件名即身份。
-    request = {"implementation_clis": ["dsh"],
-               "export_decision": decision("export", "approve"),
-               "submitted_scope": {"diff": {"paths": []}},
-               "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
+    request = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(task_dir, "prd.md"), project),
+                                  "artifacts": []},
+               "exclusions": []}
     launch_path = os.path.join(root, "launch.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
     # K6 第 3 类：材料外发必须有对应确认入库（请求里的 export_decision 只是声明）
@@ -137,12 +138,9 @@ def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=N
         record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
         return 0, payload, record
     for cli_name in slot_clis:
-        body = {"protocol": "wf-review-v1", "task-id": task_id, "round": round_no,
-                "review-time": AT,
-                "review-focus": "x",
+        body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": round_no,
                 "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
                 "read-scope": ["pkg/**"],
-                "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
                 "axes": axes, "findings": list(findings),
                 # 报告自述 verdict 必须与 findings 一致：带 blocking 却写 pass 属输入矛盾
                 "verdict": ("fail" if any(str(item.get("severity")) == "blocking"

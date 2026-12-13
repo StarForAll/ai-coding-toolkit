@@ -43,7 +43,7 @@ def dec(subject, choice, digest="sha256:" + "0" * 64):
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 # ---------- 1. 卸载：既有偏离不被误判，确认期变化才失效 ----------
@@ -143,7 +143,7 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R70 审查失败",
                      "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-W1")
 facts = (payload or {}).get("facts", {})
-task_id, genv = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**"],
          "acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
@@ -157,17 +157,16 @@ _approve = dec(f"approve {task_id}", "approve", "sha256:" + hashlib.sha256(prd.e
 _approve["plan"] = {"complexity": "complex"}
 json.dump([_approve], open(wfdrive.temp("r70_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r70_a.json"), "--json"],
-   {"generation": genv, "complexity": "complex"}, "sess-W1")
+   {"complexity": "complex"}, "sess-W1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
-wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, "sess-W1")
+wf(["task-start", "--task", task_id, "--json"], {}, "sess-W1")
 
 
 def launch(round_no):
-    request = {"implementation_clis": ["dsh"],
-               "slots": [{"slot": "slot-a", "reviewer_cli": "codex"},
-                         {"slot": "slot-b", "reviewer_cli": "pi"}],
-               "export_decision": dec("export", "approve"), "submitted_scope": {"diff": "git diff", "requirement": ["prd"], "test_results": ["v1"]},
-               "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
+    request = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(directory, "prd.md"), F),
+                                  "artifacts": []},
+               "exclusions": []}
     path = wfdrive.temp(f"r70_launch_{round_no}.json")
     json.dump(request, open(path, "w"), ensure_ascii=False)
     # K6 第 3 类：外发以"确认入库"为准（请求里的 export_decision 只是声明）
@@ -177,29 +176,47 @@ def launch(round_no):
                 "source": "user-declared"}],
               open(export_path, "w"), ensure_ascii=False)
     wf(["authorize", "record", "--task", task_id, "--file", export_path, "--json"],
-       {"generation": gen()}, "sess-W1")
-    return wf(["review-launch", "--task", task_id, "--launch-request", path, "--json"],
-              {"generation": gen()}, "sess-W1")
+       {}, "sess-W1")
+    rc, payload, out = wf(["review-launch", "--task", task_id, "--launch-request", path, "--json"],
+                          {}, "sess-W1")
+    if rc != 0:
+        print("   launch failed:", (payload or {}).get("code"),
+              json.dumps((payload or {}).get("facts"), ensure_ascii=False)[:300])
+    return rc, payload, out
 
 
 def import_report(staging, slot, round_no, check, anchor, **over):
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": round_no, "reviewer-id": slot,
-            "source-cli": {"slot-a": "codex", "slot-b": "pi"}[slot], "review-time": AT, "review-focus": "x",
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": round_no,
             "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
-            "read-scope": ["pkg/**"], "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"], "scope-exceptions": [],
+            "read-scope": ["pkg/**"],
             "axes": {axis: {"conclusion": "pass", "basis": "b"} for axis in ("range", "acceptance", "contract", "regression", "testability")},
             "findings": [], "verdict": "pass"}
     body.update(over)
-    directory_slot = os.path.join(staging, slot)
+    directory_slot = staging
     os.makedirs(directory_slot, exist_ok=True)
-    path = os.path.join(directory_slot, "report.md")
+    path = os.path.join(directory_slot, f"review-{slot}.md")
     open(path, "w", encoding="utf-8").write(REPORT.format(body=json.dumps(body, ensure_ascii=False, indent=2)))
-    rc, payload, _ = wf(["review-import", "--task", task_id, "--round", str(round_no), "--slot", slot,
-                         "--report", path, "--json"], {"generation": gen()}, "sess-W1")
-    if rc != 0:
-        print("   import failed:", slot, (payload or {}).get("code"),
-              json.dumps((payload or {}).get("facts"), ensure_ascii=False)[:160])
-    return rc, payload, None
+    from wflib import review as wf_review
+    from wflib import records as _records
+
+    class _Ctx:
+        root = F
+
+        def require_held(self, task=None):
+            return {"id": "main"}, {"id": "main"}
+
+        def rule_version(self):
+            return (((task_now.get("check") or {}).get("anchor") or {})
+                    .get("rule_version") or "")
+
+    task_now = _records.load_json(os.path.join(directory, "task.json"))
+    try:
+        wf_review.import_report(_Ctx(), task_now, round_no, None, path,
+                                _from_discovery=True, agent=slot)
+        return 0, {"code": "WF_OK"}, None
+    except wf_review.ReviewError as exc:
+        print("   import failed:", slot, exc.code, json.dumps(exc.facts, ensure_ascii=False)[:160])
+        return 1, {"code": exc.code, "facts": exc.facts}, None
 
 
 def current_anchor():
@@ -208,7 +225,7 @@ def current_anchor():
 
 
 wf(["task-check", "--task", task_id, "--review-notes", notes("sess-W1"),
-                    "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, "sess-W1")
+                    "--decision", EXTERNAL_ACK, "--json"], {}, "sess-W1")
 check, anchor = current_anchor()
 rc, payload, _ = launch(1)
 import glob as _glob
@@ -219,14 +236,15 @@ staging1 = found[0] if found else os.path.join(review_root, "unknown", task_id, 
 for slot in ("slot-a", "slot-b"):
     import_report(staging1, slot, 1, check, anchor,
                   # v42 B1：blocking finding 必须落在具体轴上，否则"输入不成立"而非"判定 fail"
-                  **({"findings": [{"id": "F1", "severity": "blocker", "axis": "acceptance",
-                                    "assertion_ref": "a1", "summary": "真失败"}], "verdict": "fail"}
+                  **({"findings": [{"id": "F1", "severity": "blocking", "axis": "acceptance",
+                                    "assertion_ref": "a1", "statement": "真失败",
+                                    "evidence": "pkg/a.py:1"}], "verdict": "fail"}
                      if slot == "slot-a" else {}))
 main1 = wfdrive.write_main_review(wfdrive.temp("r70_main_1.json"), task_id, ["slot-a", "slot-b"],
                                   findings=[{"id": "F1", "slot": "slot-a"}])
 rc, payload, _ = wf(["review-decide", "--task", task_id, "--round", "1",
                      "--main-review", main1, "--json"],
-                    {"generation": gen()}, "sess-W1")
+                    {}, "sess-W1")
 record = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
 first = (record.get("reviews") or {}).get("result") or {}
 rounds = (record.get("reviews") or {}).get("rounds") or []
@@ -240,7 +258,7 @@ rec("2 首轮真失败被记录", "result.verdict=fail 且 rounds[1].verdict=fai
 # 修复后次轮通过
 open(os.path.join(F, "pkg/b.py"), "w").write("b\n")
 wf(["task-check", "--task", task_id, "--review-notes", notes("sess-W1"),
-                    "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, "sess-W1")
+                    "--decision", EXTERNAL_ACK, "--json"], {}, "sess-W1")
 check, anchor = current_anchor()
 rc, payload, _ = launch(2)
 found = _glob.glob(os.path.join(review_root, "*", task_id, "round-2"))
@@ -251,12 +269,12 @@ main2 = wfdrive.write_main_review(wfdrive.temp("r70_main_2.json"), task_id, ["sl
                                   round_no=2)
 # 次轮要真的 pass，必须把上一轮的 blocking 关掉（pass 判定的任务级校验；无 plan 时它永远开着）
 close1 = wfdrive.temp("r70_close_1.json")
-json.dump([{"finding_id": "F1", "decision": "accepted", "round": 1, "slot": "slot-a",
+json.dump([{"finding_id": "F1", "decision": "resolved", "round": 1, "slot": "slot-a",
             "recheck_by": "zcode", "at": AT, "evidence_refs": ["v:v1"],
             "reason": "空指针已修"}], open(close1, "w"), ensure_ascii=False)
 rc, payload, _ = wf(["review-decide", "--task", task_id, "--round", "2",
                      "--main-review", main2, "--plan", close1, "--json"],
-                    {"generation": gen()}, "sess-W1")
+                    {}, "sess-W1")
 record = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
 reviews = record.get("reviews") or {}
 round_verdicts = {int(item.get("round") or 0): item.get("verdict")

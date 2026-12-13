@@ -17,9 +17,11 @@ from wflib import tasks  # noqa: E402
 
 
 class KnowledgeChangesShapeTest(unittest.TestCase):
-    def test_legacy_shape_is_accepted(self):
-        self.assertEqual(tasks.knowledge_changes_problems(
-            [{"action": "add", "path": ".wf/spec/rule.md", "reason": "x", "summary": "y"}]), [])
+    def test_legacy_shape_is_rejected(self):
+        problems = tasks.knowledge_changes_problems(
+            [{"action": "add", "path": ".wf/spec/rule.md", "reason": "x", "summary": "y"}])
+        self.assertTrue(problems)
+        self.assertIn("legacy", problems[0]["reason"])
 
     def test_spec_update_shape_is_accepted(self):
         self.assertEqual(tasks.knowledge_changes_problems(
@@ -28,7 +30,7 @@ class KnowledgeChangesShapeTest(unittest.TestCase):
 
     def test_missing_action_and_operation_is_rejected(self):
         problems = tasks.knowledge_changes_problems([{"path": ".wf/spec/a.md"}])
-        self.assertTrue(problems and "action" in problems[0]["reason"])
+        self.assertTrue(problems and "operation" in problems[0]["reason"])
 
     def test_bad_path_array_is_rejected(self):
         problems = tasks.knowledge_changes_problems(

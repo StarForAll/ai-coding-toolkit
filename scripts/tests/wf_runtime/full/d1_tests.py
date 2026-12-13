@@ -40,31 +40,31 @@ print("真实会话标识：", REAL[:20] + "…", f"(len={len(REAL)})")
 rc, payload, _ = run(["task-new", "--kind", "ordinary", "--title", "D1 真实身份",
                       "--template", f"{F}/.wf/templates/task", "--json"], None, REAL)
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 rec("D1-1 真实 session_id 可绑定", "WF_OK", (payload or {}).get("code"), rc == 0 and bool(task_id))
 
 # ---- 2. 同身份重入（无变化）----
-rc, payload, _ = run(["status", "--json"], {"generation": gen}, REAL)
+rc, payload, _ = run(["status", "--json"], {}, REAL)
 binding = ((payload or {}).get("facts") or {}).get("binding") or {}
 rec("D1-2 同身份重入保持绑定", "object.id 等于任务",
     (binding.get("object") or {}).get("id"), (binding.get("object") or {}).get("id") == task_id)
 
 # ---- 3. 压缩边界：activation 丢失 ----
-rc, payload, _ = run(["status", "--json"], {"generation": gen}, REAL, activation=False)
+rc, payload, _ = run(["status", "--json"], {}, REAL, activation=False)
 code = (payload or {}).get("code")
 rec("D1-3 压缩未携带 activation → 只读诊断可继续", "WF_OK（只读）或 WF_NOT_ENABLED",
     f"code={code} rc={rc}",
     code in ("WF_OK", "WF_NOT_ENABLED") and (code != "WF_OK" or rc == 0))
 
-rc, payload, _ = run(["task-start", "--task", task_id, "--json"], {"generation": gen}, REAL, activation=False)
+rc, payload, _ = run(["task-start", "--task", task_id, "--json"], {}, REAL, activation=False)
 rec("D1-3b 显式 --task 不因缺 activation 被拒", "非 WF_NOT_ENABLED", (payload or {}).get("code"),
     (payload or {}).get("code") != "WF_NOT_ENABLED")
 
 # ---- 4. 重新 start 只恢复原对象 ----
-rc, payload, _ = run(["enable", "--json"], {"generation": gen}, REAL)
+rc, payload, _ = run(["status", "--json"], {}, REAL)
 rec("D1-4 重新 enable（= /wf-start）恢复原对象", "WF_OK 或已绑定提示", (payload or {}).get("code"),
     (payload or {}).get("code") in ("WF_OK", "WF_BINDING_MISMATCH") or rc == 0)
-rc, payload, _ = run(["status", "--json"], {"generation": gen}, REAL)
+rc, payload, _ = run(["status", "--json"], {}, REAL)
 obj = (((payload or {}).get("facts") or {}).get("binding") or {}).get("object") or {}
 rec("D1-4b 仍是同一对象、未改绑", "object.id 不变", obj.get("id"), obj.get("id") == task_id)
 
@@ -73,11 +73,11 @@ print("saved", sum(1 for r in results if r["pass"]), "/", len(results))
 
 # ---- 5. 新会话区别：换一个 session_id 不得接管 ----
 NEW_SID = "session-00000000-0000-4000-8000-000000000000"
-rc, payload, _ = run(["status", "--json"], {"generation": gen}, NEW_SID)
+rc, payload, _ = run(["status", "--json"], {}, NEW_SID)
 facts_new = (payload or {}).get("facts") or {}
 rec("D1-5 新会话看不到原绑定", "binding 缺失或对象不同",
     (facts_new.get("binding") or {}).get("object"), not (facts_new.get("binding") or {}).get("object"))
-rc, payload, _ = run(["task-start", "--task", task_id, "--json"], {"generation": gen}, NEW_SID)
+rc, payload, _ = run(["task-start", "--task", task_id, "--json"], {}, NEW_SID)
 rec("D1-5b 新会话直接推进被拒", "非 WF_OK", (payload or {}).get("code"), (payload or {}).get("code") != "WF_OK")
 
 # ---- 6. wf 签发身份：在 host profile 下必须被拒（不得绕过）----

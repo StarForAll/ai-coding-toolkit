@@ -242,7 +242,7 @@ class ReviewNotesDraftTest(unittest.TestCase):
         ctx = type("Ctx", (), {"root": str(self.root)})()
         args = cli.Args(["--task", "t-20261123-1", "--changes-draft"])
         payload = tasks.cmd_task_knowledge(ctx, args)
-        self.assertIn("TODO", payload["facts"]["draft"][0]["action"])
+        self.assertIn("TODO", payload["facts"]["draft"][0]["operation"])
         self.assertTrue(payload["facts"]["path"].endswith("knowledge-changes.json"))
         self.assertFalse(os.path.exists(payload["facts"]["path"]))
 

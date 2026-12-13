@@ -247,7 +247,7 @@ wf upgrade --apply --preview-digest 0123abcd  # apply non-interactively
 wf upgrade --apply  # or apply after typing the preview fingerprint in the terminal
 
 wf uninstall        # forwards to the installed independent uninstall entry
-wf repair           # repairs a leftover write record (writer.json → idle)
+wf repair           # clears a leftover maintenance marker and records the receipt
 ```
 
 `--project` is optional for every command: run inside the project and the current directory is
@@ -282,8 +282,8 @@ The system command is the maintenance entry (`install`, `upgrade`) plus that for
 - Forgejo keeps only the newest three `wf-v*` releases and their tags. A release is a separate
   object from its tag, so `scripts/release-wf.py` deletes the historical releases (with their
   assets) before deleting the old tags; `scripts/prune-wf-releases.py` does the same cleanup alone.
-- `wf repair` repairs leftover write state only: it resets `.wf/writer.json` to idle (generation
-  + 1, maintenance receipts kept) and `--dispose <plan>` writes one receipt's disposition. It
+- `wf repair` clears a leftover maintenance marker only and appends the receipt to
+  `.wf/install/maintenance.jsonl`; `--dispose` and the writer record were removed (2026-12-12). It
   never rewrites business records or skill assets.
 - `--release-ref`, `--source`, `--release` and `--target` are retired for users: the release
   identity comes from the system command and the registered source, never from a local checkout.

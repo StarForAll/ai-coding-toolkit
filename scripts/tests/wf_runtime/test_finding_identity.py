@@ -68,7 +68,7 @@ class FindingIdentityTest(unittest.TestCase):
     def test_old_disposition_does_not_close_a_new_finding_with_same_id(self):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s1", BLOCKING)])
         task["reviews"]["dispositions"] = [
-            {"finding_id": "f1", "decision": "accepted", "reason": "第 1 轮已修",
+            {"finding_id": "f1", "decision": "resolved", "reason": "第 1 轮已修",
              "recheck_by": "human:xzc", "round": 1, "slot": "s1"}]
         result = review.open_findings(self.ctx, task)
         self.assertEqual([(item["round"], item["slot"], item["finding_id"])
@@ -77,7 +77,7 @@ class FindingIdentityTest(unittest.TestCase):
     def test_ambiguous_bare_id_stays_open_and_is_listed(self):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s2", BLOCKING)])
         task["reviews"]["dispositions"] = [
-            {"finding_id": "f1", "decision": "accepted", "reason": "已修", "recheck_by": "human:xzc"}]
+            {"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "human:xzc"}]
         result = review.open_findings(self.ctx, task)
         self.assertEqual(len(result["blocking"]), 2)
         self.assertEqual(len(result["ambiguous"]), 1)
@@ -87,7 +87,7 @@ class FindingIdentityTest(unittest.TestCase):
     def test_explicit_slot_targets_exactly_one_identity(self):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s1", BLOCKING)])
         task["reviews"]["dispositions"] = [
-            {"finding_id": "f1", "decision": "accepted", "reason": "第 2 轮已修",
+            {"finding_id": "f1", "decision": "resolved", "reason": "第 2 轮已修",
              "recheck_by": "human:xzc", "round": 2, "slot": "s1"}]
         result = review.open_findings(self.ctx, task)
         self.assertEqual([item["round"] for item in result["blocking"]], [1])
@@ -96,7 +96,7 @@ class FindingIdentityTest(unittest.TestCase):
     def test_all_findings_closed_is_per_identity(self):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s1", BLOCKING)])
         task["reviews"]["dispositions"] = [
-            {"finding_id": "f1", "decision": "accepted", "reason": "已修",
+            {"finding_id": "f1", "decision": "resolved", "reason": "已修",
              "recheck_by": "human:xzc", "round": 1, "slot": "s1"}]
         closed = {(item["round"], item["slot"]): item["closed"]
                   for item in review.all_findings(self.ctx, task)}
@@ -115,7 +115,7 @@ class ProposerIdentityTest(unittest.TestCase):
     def test_ambiguous_disposition_needs_round_and_slot(self):
         proposers = {(1, "s1", "f1"): "zcode", (2, "s2", "f1"): "dsh"}
         problems = review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "已修", "recheck_by": "human:x"}],
+            [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "human:x"}],
             proposers)
         self.assertEqual(len(problems), 1)
         self.assertIn("round+slot", problems[0]["reason"])
@@ -125,11 +125,11 @@ class ProposerIdentityTest(unittest.TestCase):
         proposers = {(1, "s1", "f1"): "zcode", (2, "s2", "f1"): "dsh"}
         # 复核人是 (2,s2) 的提出者 dsh：对 (1,s1) 不构成自证，对 (2,s2) 构成
         fine = review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "已修",
+            [{"finding_id": "f1", "decision": "resolved", "reason": "已修",
               "recheck_by": "dsh", "round": 1, "slot": "s1"}], proposers)
         self.assertEqual(fine, [])
         self_check = review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "已修",
+            [{"finding_id": "f1", "decision": "resolved", "reason": "已修",
               "recheck_by": "dsh", "round": 2, "slot": "s2"}], proposers)
         self.assertIn("不得自证", self_check[0]["reason"])
 

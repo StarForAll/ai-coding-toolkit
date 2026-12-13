@@ -4,7 +4,7 @@ import hashlib, json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
-from wflib import gates as wf_gates, records, check as wf_check, writer as wf_writer, tasks as wf_tasks
+from wflib import gates as wf_gates, records, check as wf_check, tasks as wf_tasks
 
 F = wfdrive.FIX
 results = []
@@ -70,25 +70,10 @@ rec("D02 声明验证未执行 → 阻断", "commands",
     [item.get("field") for item in wf_gates.check_result_problems(task_missing_command)][:1],
     any(item.get("field") == "commands" for item in wf_gates.check_result_problems(task_missing_command)))
 
-# ---- D03：处置结案需事实可核 ----
-receipt = {"operation": "op-x", "head_before": None,
-           "changes": [{"path": "pkg/a.py", "before": None, "after": None}],
-           "result": "applied_pending_commit",
-           "disposition": {"decision": {"choice": "commit", "subject": "x"},
-                           "kind": "commit", "evidence": {"commit": "0" * 40},
-                           "target_task": None}}
-record = {"maintenance_results": [dict(receipt)]}
-no_probe = wf_writer.receipt_state(record)
-rec("D03 无探测时不得结案", "pending_check", no_probe[0]["state"], no_probe[0]["state"] == "pending_check")
-bad_fact = wf_writer.receipt_state(record, disposition_probe=lambda entry: False)
-rec("D03 事实不成立不得结案", "pending_check", bad_fact[0]["state"], bad_fact[0]["state"] == "pending_check")
-good_fact = wf_writer.receipt_state(record, disposition_probe=lambda entry: True)
-rec("D03 事实成立才结案", "disposed", good_fact[0]["state"], good_fact[0]["state"] == "disposed")
-
-probe = wf_tasks.maintenance_disposition_probe(F)
-fake_transfer = {"changes": [{"path": "pkg/a.py"}],
-                 "disposition": {"kind": "transfer", "target_task": "2026-" + "f" * 32, "evidence": {"x": 1}}}
-rec("D03 承接任务不存在 → 不结案", "False", probe(fake_transfer), probe(fake_transfer) is False)
+# ---- D03：处置结案面已退役（writer/dispose 删除） ----
+rec("D03 writer.receipt_state 已删除", "无该函数",
+    hasattr(wf_tasks, "maintenance_disposition_probe"),
+    not hasattr(wf_tasks, "maintenance_disposition_probe"))
 
 # ---- D04：裁定精确匹配 ----
 def rulings_task(count, multiples):

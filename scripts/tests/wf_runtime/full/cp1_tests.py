@@ -38,7 +38,7 @@ def dec(subject, choice, digest="sha256:" + "0" * 64, source="human (test)", **e
 
 def content_digest(task_id, generation, sid):
     """人判决定必须绑定"人看到的交付内容"（`content_digest`）；这里按公开面取当前值。"""
-    rc, payload, _out = wf(["status", "--task", task_id, "--json"], {"generation": generation}, sid)
+    rc, payload, _out = wf(["status", "--task", task_id, "--json"], {}, sid)
     return ((payload or {}).get("facts") or {}).get("delivery", {}).get("content_digest")
 
 
@@ -46,7 +46,7 @@ def new_task(title, touch, verifications, acceptance, sid, prd_extra=""):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], sid=sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     if not task_id:
         print("task-new failed:", out[:400]); raise SystemExit(1)
     directory = os.path.join(F, facts["directory"])
@@ -62,19 +62,19 @@ def new_task(title, touch, verifications, acceptance, sid, prd_extra=""):
 {prd_extra}
 """
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, sid, complexity="light", downgrade=True):
     path = decision_file(wfdrive.temp(f"cp1_{task_id}_approve.json"), [dec(f"approve plan {task_id}", "approve", digest)])
-    inputs = {"generation": gen, "complexity": complexity}
+    inputs = {"complexity": complexity}
     if downgrade and complexity == "light":
         inputs["downgrade"] = {"reason": "仅新增一个纯函数", "evidence": "触碰面单文件、不碰治理面"}
     return wf(["task-approve", "--task", task_id, "--decision", path, "--json"], inputs, sid)
 
 
 def start(task_id, gen, sid):
-    return wf(["task-start", "--task", task_id, "--json"], {"generation": gen}, sid)
+    return wf(["task-start", "--task", task_id, "--json"], {}, sid)
 
 
 def check(task_id, gen, sid, notes=None, decision=None):
@@ -83,12 +83,12 @@ def check(task_id, gen, sid, notes=None, decision=None):
         args += ["--review-notes", notes]
     if decision:
         args += ["--decision", decision]
-    return wf(args, {"generation": gen}, sid)
+    return wf(args, {}, sid)
 
 
 def release(task_id, gen, sid):
     # 会话写权已退役：收尾只需暂停对象，没有 release 动作。
-    wf(["task-pause", "--task", task_id, "--reason", "CP1 收尾", "--json"], {"generation": gen}, sid)
+    wf(["task-pause", "--task", task_id, "--reason", "CP1 收尾", "--json"], {}, sid)
 
 
 PASS_NOTES = wfdrive.temp("cp1_notes_pass.json")
@@ -130,7 +130,7 @@ task2, gen2, dir2, d2 = new_task("CP1 A15 plan-q", ["src/a15.txt"],
 rc, payload, out = wf(["task-approve", "--task", task2, "--decision",
                        decision_file(wfdrive.temp("cp1_a15_q.json"), [dec(f"approve plan {task2}", "approve", d2),
                                                              dec("plan-q-1：是否按轻量处理", "是", d2)]),
-                       "--json"], {"generation": gen2, "complexity": "light",
+                       "--json"], {"complexity": "light",
                                    "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
 rec("A15 批准（含答复）", "pass", (payload or {}).get("code"), rc == 0)
 # 构造：删掉 plan-q 答复
@@ -226,11 +226,11 @@ json.dump(record, open(os.path.join(dir6, "task.json"), "w"), ensure_ascii=False
 open(os.path.join(F, "src/a18.txt"), "w").write("a18\n")
 start(task6, gen6, sid)
 check(task6, gen6, sid, pass_notes(sid, task6))
-wf(["task-knowledge", "--task", task6, "--decision", "no-update", "--json"], {"generation": gen6}, sid)
+wf(["task-knowledge", "--task", task6, "--decision", "no-update", "--json"], {}, sid)
 rc, payload, out = wf(["archive", "--task", task6, "--decision",
                        decision_file(wfdrive.temp("cp1_a18_archive.json"), [dec(f"finish {task6}", "finish", d6),
                                                                    dec("src/a18.txt", "commit", d6)]),
-                       "--json"], {"generation": gen6}, sid)
+                       "--json"], {}, sid)
 rec("A18 降级缺证据阻断", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
 release(task6, gen6, sid)
@@ -250,7 +250,7 @@ start(task7, gen7, sid)
 # ---------------- T8 / A22：收工判定 ----------------
 rc, payload, out = wf(["stop", "--task", task7, "--decision",
                        decision_file(wfdrive.temp("cp1_a22_keep.json"), [dec("src/a21.txt,docs/other.txt", "keep", d7)]),
-                       "--json"], {"generation": gen7}, sid)
+                       "--json"], {}, sid)
 rec("A22 keep 含范围外路径", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
 release(task7, gen7, sid)
@@ -266,9 +266,9 @@ start(task7b, gen7b, "sess-M7b")
 rc, payload, out = wf(["stop", "--task", task7b, "--decision",
                        decision_file(wfdrive.temp("cp1_a22_commit.json"), [dec("src/a22.txt,src/a22-extra.txt", "commit", d7b),
                                                                   dec("src/a22.txt", "commit", d7b)]),
-                       "--json"], {"generation": gen7b}, "sess-M7b")
-rec("A22 commit 授权未覆盖", "WF_COMMIT_NOT_AUTHORIZED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_COMMIT_NOT_AUTHORIZED")
+                       "--json"], {}, "sess-M7b")
+rec("A22 commit subject 含非本任务路径", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
 release(task7b, gen7b, "sess-M7b")
 
 clean()
@@ -281,7 +281,7 @@ open(os.path.join(F, "src/a22b.txt"), "w").write("a22b\n")
 start(task7c, gen7c, "sess-M7c")
 rc, payload, out = wf(["stop", "--task", task7c, "--decision",
                        decision_file(wfdrive.temp("cp1_a22_transfer.json"), [dec("src/a22b.txt", "transfer", d7c)]),
-                       "--json"], {"generation": gen7c}, "sess-M7c")
+                       "--json"], {}, "sess-M7c")
 rec("A22 transfer 承接对象不存在", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
 release(task7c, gen7c, "sess-M7c")
@@ -299,7 +299,7 @@ open(os.path.join(F, "tests/a23.txt"), "w").write("a23\n")
 start(task9, gen9, sid)
 stop_dec = decision_file(wfdrive.temp("cp1_a23_stop.json"), [dec(f"stop {task9}", "abandon", d9)])
 rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", stop_dec, "--json"],
-                      {"generation": gen9}, sid)
+                      {}, sid)
 facts = (payload or {}).get("facts", {})
 rec("A23 无 disposition 出预览", "WF_SEMANTIC_DECISION 且含 preview.uncommitted",
     f"{(payload or {}).get('code')} uncommitted={len((facts.get('preview') or {}).get('uncommitted', []))}",
@@ -307,7 +307,7 @@ rec("A23 无 disposition 出预览", "WF_SEMANTIC_DECISION 且含 preview.uncomm
 partial = {"changes": [{"object": "src/a23.txt", "decision_ref": AT, "reason": "保留现状"}], "targets": [], "pending": []}
 json.dump(partial, open(wfdrive.temp("cp1_a23_partial.json"), "w"), ensure_ascii=False)
 rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", stop_dec,
-                       "--disposition", wfdrive.temp("cp1_a23_partial.json"), "--json"], {"generation": gen9}, sid)
+                       "--disposition", wfdrive.temp("cp1_a23_partial.json"), "--json"], {}, sid)
 rec("A23 去向未覆盖全部未提交路径", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
 full = {"changes": [{"object": "src/a23.txt", "decision_ref": AT, "reason": "保留现状"},
@@ -318,7 +318,7 @@ with_grant = decision_file(wfdrive.temp("cp1_a23_grant.json"),
                            [dec(f"stop {task9}", "abandon", d9),
                             dec(["src/a23.txt", "tests/a23.txt"], "commit", d9)])
 rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", with_grant,
-                       "--disposition", wfdrive.temp("cp1_a23_full.json"), "--json"], {"generation": gen9}, sid)
+                       "--disposition", wfdrive.temp("cp1_a23_full.json"), "--json"], {}, sid)
 rec("A23 覆盖全部后异常归档", "pass", (payload or {}).get("code"), rc == 0)
 
 json.dump(results, open(wfdrive.temp("cp1_results.json"), "w"), ensure_ascii=False, indent=2)

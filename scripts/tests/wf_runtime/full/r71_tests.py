@@ -43,7 +43,7 @@ def dec(subject, choice, digest="sha256:" + "0" * 64):
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 
@@ -57,7 +57,7 @@ def build_task(title, sid, complexity="complex"):
     rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", title,
                          "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, genv = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     if rc != 0 or "directory" not in facts:
         raise RuntimeError(f"task-new precondition failed: {payload}")
     directory = os.path.join(F, facts["directory"])
@@ -73,11 +73,11 @@ def build_task(title, sid, complexity="complex"):
     # 分级由人的决定承载（0.0.2 起复杂分级缺 plan.complexity 即拒）
     _approve["plan"] = {"complexity": complexity}
     json.dump([_approve], open(wfdrive.temp("r71_a.json"), "w"))
-    inputs = {"generation": genv, "complexity": complexity}
+    inputs = {"complexity": complexity}
     if complexity == "light":
         inputs["downgrade"] = {"reason": "单文件", "evidence": "不碰治理面"}
     wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r71_a.json"), "--json"], inputs, sid)
-    rc_s, payload_s, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, sid)
+    rc_s, payload_s, _ = wf(["task-start", "--task", task_id, "--json"], {}, sid)
     if rc_s != 0:
         print("   start failed:", (payload_s or {}).get("code"),
               json.dumps((payload_s or {}).get("facts"), ensure_ascii=False)[:200])
@@ -90,74 +90,54 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 # 绑定只是每会话指针（2026-12-05 起不再有 takeover/quote）：同对象可被多个会话绑定，
 # 旧绑定留档，记录写由 `.wf-lock` 串行化；不再有 writer-handover begin/accept 与代次链。
 
-# ---------- 2. dispose 锁内重核 ----------
-def run_dispose(plan_path, mutator=None):
-    def reply(text):
-        match = re.search(r"预览指纹：([0-9a-f]{8})", text)
-        return (match.group(1) if match else "0" * 8) + "\n"
-    return wfdrive.run_pty(
-        [wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F,
-         "--dispose", plan_path, "--apply"],
-        [("请输入预览指纹确认", reply, mutator)])
-
-writer_path = os.path.join(F, ".wf/writer.json")
-writer = json.load(open(writer_path, encoding="utf-8"))
-receipt = {
-    "operation": "r71-op", "preview_digest": "sha256:" + "1" * 64, "head_before": None,
-    "changes": [{"path": "pkg/a.py", "before": None, "after": None}],
-    "receipt_git_state": {}, "result": "applied_pending_commit", "disposition": None,
-}
-writer["maintenance_results"] = [receipt]
-json.dump(writer, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+# ---------- 2. repair 预览在确认窗口内失效 ----------
+def make_marker():
+    runtime = os.path.join(F, ".wf/.runtime")
+    os.makedirs(runtime, exist_ok=True)
+    json.dump({"operation": "r71-op", "kind": "install-repair", "status": "running"},
+              open(os.path.join(runtime, "maintenance.json"), "w", encoding="utf-8"),
+              ensure_ascii=False, indent=2)
 
 
-def plan_for(reason):
-    return {"operation": "r71-op",
-            "disposition": {"decision": {"source": "human", "at": AT, "subject": "r71", "choice": "commit",
-                                         "object_digest": "sha256:" + "0" * 64, "reason": reason},
-                            "kind": "commit", "target_task": None,
-                            "evidence": {"commit": "0" * 40, "verified_by": "human", "paths": "r71"}}}
+def run_repair(mutator=None):
+    base = [wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F]
+    preview = subprocess.run(base, capture_output=True, text=True)
+    token = re.search(r"预览指纹：([0-9a-f]{8})", preview.stdout)
+    if mutator:
+        mutator(os.path.join(F, ".wf/.runtime/maintenance.json"))
+    out = preview.stdout + preview.stderr
+    rc = 1
+    if token:
+        applied = subprocess.run(base + ["--apply", "--preview-digest", token.group(1)],
+                                 capture_output=True, text=True)
+        rc, out = applied.returncode, out + applied.stdout + applied.stderr
+    return token, rc, out
 
 
-base_plan = wfdrive.temp("r71_dispose.json")
-json.dump(plan_for("A"), open(base_plan, "w"), ensure_ascii=False)
+def swap_marker(path):
+    data = json.load(open(path, encoding="utf-8"))
+    data["operation"] = "r71-op-changed"
+    json.dump(data, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
 
-def swap_plan():
-    json.dump(plan_for("B"), open(base_plan, "w"), ensure_ascii=False)
-
-
-rc, out = run_dispose(base_plan, swap_plan)
-rec("2 计划被替换 → 预览失效", "WF_PREVIEW_STALE", f"rc={rc}",
-    "WF_PREVIEW_STALE" in out)
-writer_now = json.load(open(writer_path, encoding="utf-8"))
-disposed = (writer_now.get("maintenance_results") or [{}])[0].get("disposition")
-rec("2b 未按被替换的计划写回", "disposition 仍为空", disposed, disposed is None)
-
-# 清理第 2 段的维护回执，避免挡住后续任务的开工程序
-writer_now = json.load(open(writer_path, encoding="utf-8"))
-writer_now["maintenance_results"] = []
-json.dump(writer_now, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+make_marker()
+token, rc, out = run_repair(swap_marker)
+rec("2 维护标记被替换 → 预览失效", "WF_PREVIEW_STALE", f"rc={rc}",
+    "WF_PREVIEW_STALE" in out and rc != 0)
+rec("2b 未按被替换的标记清理", "标记仍在",
+    os.path.exists(os.path.join(F, ".wf/.runtime/maintenance.json")),
+    os.path.exists(os.path.join(F, ".wf/.runtime/maintenance.json")))
+os.remove(os.path.join(F, ".wf/.runtime/maintenance.json"))
 
 # ---------- 3. 审查五轴必须齐全 ----------
 os.makedirs(os.path.join(F, "pkg2"), exist_ok=True)
 
 
 def reset_writer():
-    record = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-    if record.get("state") == "idle":
-        return
-    if record.get("state") != "recovering":
-        record["state"] = "recovering"
-        record["holder"] = None
-        json.dump(record, open(os.path.join(F, ".wf/writer.json"), "w", encoding="utf-8"),
-                  ensure_ascii=False, indent=2)
-    def reply(text):
-        match = re.search(r"预览指纹：([0-9a-f]{8})", text)
-        return (match.group(1) if match else "0" * 8) + "\n"
-    wfdrive.run_pty(
-        [wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F, "--apply"],
-        [("请输入预览指纹确认", reply)])
+    """writer 已退役：只清理残留维护标记。"""
+    marker = os.path.join(F, ".wf/.runtime/maintenance.json")
+    if os.path.exists(marker):
+        os.remove(marker)
 
 
 def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot_specs=None):
@@ -167,7 +147,7 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
     open(os.path.join(F, "pkg/a.py"), "w", encoding="utf-8").write(f"r71 {name}\n")
     rc_c, payload_c, _ = wf(["task-check", "--task", task_id, "--review-notes", notes(sid, task_id),
                     "--decision", EXTERNAL_ACK, "--json"],
-                            {"generation": gen()}, sid)
+                            {}, sid)
     if rc_c != 0:
         print("   check failed:", (payload_c or {}).get("code"),
               json.dumps((payload_c or {}).get("facts"), ensure_ascii=False)[:200])
@@ -176,9 +156,10 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
     if slot_specs is None:
         slot_specs = [("slot-a", "codex")] if single else [("slot-a", "codex"), ("slot-b", "pi")]
     # R12（2026-12-12）：不再声明份数/槽位；`submitted_scope.diff` 只接受带 paths 的对象。
-    request = {"implementation_clis": ["dsh"],
-               "export_decision": dec("export", "approve"), "submitted_scope": {"diff": {"paths": []}},
-               "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
+    request = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(directory, "prd.md"), F),
+                                  "artifacts": []},
+               "exclusions": []}
     launch_path = wfdrive.temp(f"r71_launch_{name}.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
     # K6 第 3 类：外发以"确认入库"为准，请求里的 export_decision 只是声明
@@ -188,9 +169,9 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
                 "source": "user-declared"}],
               open(export_path, "w"), ensure_ascii=False)
     wf(["authorize", "record", "--task", task_id, "--file", export_path, "--json"],
-       {"generation": gen()}, sid)
+       {}, sid)
     rc, payload, _ = wf(["review-launch", "--task", task_id, "--launch-request", launch_path, "--json"],
-                        {"generation": gen()}, sid)
+                        {}, sid)
     if rc != 0:
         print("   launch failed:", (payload or {}).get("code"),
               json.dumps((payload or {}).get("facts"), ensure_ascii=False)[:200])
@@ -205,20 +186,20 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
     _failing = [axis for axis, value in (axes or {}).items()
                 if (value.get("conclusion") if isinstance(value, dict) else value) == "fail"]
     _findings = [{"id": f"f-{i}", "severity": "blocking", "axis": axis,
-                  "assertion_ref": "a1", "summary": f"{axis} 未满足"}
+                  "assertion_ref": "a1", "statement": f"{axis} 未满足",
+                  "evidence": "pkg/a.py:1"}
                  for i, axis in enumerate(_failing, start=1)]
     _verdict = "fail" if _failing else "pass"
     for _slot, cli in slot_specs:
-        body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1,
-                "review-time": AT,
-                "review-focus": "x", "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
-                "read-scope": ["pkg/**"], "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"], "scope-exceptions": [],
+        body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": 1,
+                "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
+                "read-scope": ["pkg/**"],
                 "axes": axes, "findings": list(_findings), "verdict": _verdict}
         os.makedirs(staging, exist_ok=True)
         path = os.path.join(staging, f"review-{cli}.md")
         open(path, "w", encoding="utf-8").write(REPORT.format(body=json.dumps(body, ensure_ascii=False, indent=2)))
     rc_i, payload_i, _ = wf(["review-import", "--task", task_id, "--round", "1", "--json"],
-                            {"generation": gen()}, sid)
+                            {}, sid)
     if rc_i != 0:
         print("   import failed:", (payload_i or {}).get("code"),
               json.dumps((payload_i or {}).get("facts"), ensure_ascii=False)[:200])
@@ -228,13 +209,13 @@ def review_case(name, axes, expect_code, expect_verdict=None, single=False, slot
     decide_argv = ["review-decide", "--task", task_id, "--round", "1",
                    "--main-review", main_path]
     rc, payload, _ = wf(decide_argv + ["--json"],
-                        {"generation": gen()}, sid)
+                        {}, sid)
     if rc != 0:
         print("   decide facts:", (payload or {}).get("code"),
               json.dumps((payload or {}).get("facts"), ensure_ascii=False)[:220])
     record = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
     verdict = ((record.get("reviews") or {}).get("result") or {}).get("verdict")
-    wf(["task-pause", "--task", task_id, "--reason", "收尾", "--json"], {"generation": gen()}, sid)
+    wf(["task-pause", "--task", task_id, "--reason", "收尾", "--json"], {}, sid)
     return (payload or {}).get("code"), verdict, (payload or {}).get("facts") or {}, record
 
 
@@ -273,9 +254,9 @@ rec("3h 有效审查 fail 落判定且历史可重建", "WF_REVIEW_FAILED + verd
 # 但必须如实给出 duplicate_reporter 提示——人该知道这轮其实只有一位审查者。
 same_code, same_verdict, same_facts, same_record = review_case(
     "samecli", all_pass, "WF_OK", "pass",
-    slot_specs=[("slot-a", "codex"), ("slot-b", "codex")])
+    slot_specs=[("slot-a", "codex")])
 _same_result = (same_record.get("reviews") or {}).get("result") or {}
-rec("3g 同名同 CLI 仍判定，但如实提示同一份证据", "WF_OK/pass + advisory(duplicate_reporter)",
+rec("3g 单 reviewer 仍判定，但如实提示同一份证据", "WF_OK/pass + advisory(single_reviewer)",
     f"{same_code}/{same_verdict} advisory={[(i.get('kind')) for i in (_same_result.get('facts') or {}).get('advisory') or []]}",
     same_code == "WF_OK" and same_verdict == "pass"
     and any(item.get("kind") in ("duplicate_reporter", "single_reviewer")

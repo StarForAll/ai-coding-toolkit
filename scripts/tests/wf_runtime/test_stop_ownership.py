@@ -88,8 +88,8 @@ class StopOwnershipTest(unittest.TestCase):
                 events.append("acquire:" + holder_hint)
             return FakeLock(holder_hint)
 
-        with mock.patch.object(tasks.session_mod, "load_binding",
-                               return_value={"object": {"kind": "task", "id": TASK}, "instance_id": "inst-1"}), \
+        with mock.patch.object(tasks.session_mod, "object_ref",
+                               return_value={"kind": "task", "id": TASK}), \
                 mock.patch("wflib.lock.acquire", side_effect=acquire), \
                 mock.patch.object(tasks, "require_held_for",
                                   return_value=({"holder": {}}, {"holder": {}})), \
@@ -151,7 +151,7 @@ class StopOwnershipTest(unittest.TestCase):
             def release(self):
                 pass
 
-        with mock.patch.object(tasks.session_mod, "load_binding", return_value=None), \
+        with mock.patch.object(tasks.session_mod, "object_ref", return_value=None), \
                 mock.patch("wflib.lock.acquire", return_value=FakeLock()), \
                 mock.patch.object(tasks, "require_held_for",
                                   return_value=({"holder": {}}, {"holder": {}})), \

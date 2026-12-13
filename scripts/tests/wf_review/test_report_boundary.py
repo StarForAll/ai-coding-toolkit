@@ -8,6 +8,7 @@
 """
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -27,12 +28,15 @@ AXES = {name: "pass" for name in review.REVIEW_AXES}
 
 
 def payload(**overrides):
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": 1,
-            "review-time": "2026-11-13T00:00:00.000000Z", "review-focus": "x",
+    body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
             "check-anchor": {"check_id": "c1", "check_anchor": ANCHOR},
-            "read-scope": ["pkg/**"], "excluded-scope": list(COVERED),
+            "read-scope": ["pkg/**"],
             "axes": dict(AXES), "findings": [], "verdict": "pass"}
     body.update(overrides)
+    body["findings"] = [dict(item, **{"assertion_ref": item.get("assertion_ref") or "a:1",
+                                     "evidence": item.get("evidence") or item.get("basis") or item.get("location") or "test evidence"})
+                         if isinstance(item, dict) and item.get("severity") in review.BLOCKING_SEVERITIES
+                         else item for item in (body.get("findings") or [])]
     return body
 
 
@@ -176,6 +180,32 @@ class VerdictShapeTest(unittest.TestCase):
         self.assertEqual(conclusion, "pass")
         self.assertEqual(problems, [])
         self.assertEqual([item["axis"] for item in gaps], ["contract"])
+
+
+class AssertionRefSyntaxTest(unittest.TestCase):
+    def test_touch_ref_accepts_a_line_number_in_location(self):
+        problem = review.assertion_ref_problem(
+            "t:pkg/a.py", {"t:pkg/a.py": "touch-path"}, {},
+            finding_location="pkg/a.py:12")
+        self.assertIsNone(problem)
+
+
+class MaterialStagingTest(unittest.TestCase):
+    def test_each_call_keeps_its_own_staging_directory(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            first = review._material_staging_dir(directory)
+            second = review._material_staging_dir(directory)
+            self.assertTrue(os.path.isdir(first))
+            self.assertTrue(os.path.isdir(second))
+            self.assertNotEqual(first, second)
+            materials = os.path.join(directory, "materials")
+            os.makedirs(materials)
+            open(os.path.join(materials, "old.txt"), "w").write("old")
+            open(os.path.join(second, "new.txt"), "w").write("new")
+            review._publish_materials(second, materials)
+            self.assertTrue(os.path.islink(materials))
+            self.assertEqual(open(os.path.join(materials, "new.txt")).read(), "new")
 
 
 class LegacyFieldsTest(unittest.TestCase):
@@ -327,7 +357,7 @@ class ContextScopeTest(unittest.TestCase):
         self.assertTrue(result["facts"]["narrowed"])
         self.assertEqual(result["facts"]["delivery_path_count"], 2)
 
-    def test_legacy_scope_filters_launch_exclusions(self):
+    def test_legacy_scope_without_diff_paths_is_rejected(self):
         self.task["reviews"]["launches"][0]["submitted_scope"] = {"diff": True}
         self.task["reviews"]["launches"][0]["exclusions"] = ["pkg/**"]
         records.write_json(self.task_dir / "task.json", self.task)
@@ -339,10 +369,11 @@ class ContextScopeTest(unittest.TestCase):
                 mock.patch.object(review.scope_mod, "delivery_set", return_value=delivery), \
                 mock.patch.object(review, "write_materials",
                                   side_effect=lambda *a, **kw: captured.update(kw) or {}):
-            result = review.context(SimpleNamespace(root=self.root), self.task, 1, as_value="pi")
-        self.assertTrue(result["facts"]["legacy_scope"])
-        self.assertEqual(captured.get("paths"), ["src/b.py"])
-        self.assertTrue(result["facts"]["narrowed"])
+            with self.assertRaises(review.ReviewError) as caught:
+                review.context(SimpleNamespace(root=self.root), self.task, 1, as_value="pi")
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+        self.assertIn("lacks submitted_scope.diff.paths",
+                      json.dumps(caught.exception.facts, ensure_ascii=False))
 
     def test_context_rejects_null_paths(self):
         self.task["reviews"]["launches"][0]["submitted_scope"]["diff"]["paths"] = None

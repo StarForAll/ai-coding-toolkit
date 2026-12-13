@@ -79,17 +79,17 @@ rec("R92 --skill-root 仍被移除", "WF_USAGE_INVALID",
     r3.returncode != 0 and ("WF_USAGE_INVALID" in _r3_out or "unrecognized" in _r3_out))
 
 # 3) 同一条命令重复执行：幂等成功、不取写权、不产生回执
-before = json.load(open(os.path.join(t1, ".wf/writer.json"), encoding="utf-8"))
+_inst_before = open(os.path.join(t1, ".wf/install/installation.json"), encoding="utf-8").read()
 t3 = t1
 r4 = install(t3, *CONFIRM)
-after = json.load(open(os.path.join(t3, ".wf/writer.json"), encoding="utf-8"))
+_inst_after = open(os.path.join(t3, ".wf/install/installation.json"), encoding="utf-8").read()
 payload4 = json.loads(r4.stdout) if r4.stdout.strip().startswith("{") else {}
 rec("R92 重复安装幂等", "WF_OK+noop+自检 clean",
     f"rc={r4.returncode} {(payload4.get('facts') or {}).get('noop')}/"
     f"{(payload4.get('facts') or {}).get('self_check')} out={r4.stdout[:120]}",
     r4.returncode == 0 and (payload4.get("facts") or {}).get("noop") is True
     and (payload4.get("facts") or {}).get("self_check") == "clean")
-rec("R92 重复安装不取写权", "writer 记录逐字段不变", before == after, before == after)
+rec("R92 重复安装不改安装记录", "installation.json 逐字节不变", _inst_before == _inst_after, _inst_before == _inst_after)
 
 # 4) 落点被改：拒绝覆盖并指向升级
 t5 = fresh("drift")

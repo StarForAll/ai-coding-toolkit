@@ -130,19 +130,13 @@ open(target, "w").write("original\n")
 wf_spec._apply_change(resume_root, change, {"id": "t"}, applied2, resume=True)
 rec("A1d 符合前像 → 应用", "内容变为 mine", open(target).read(), open(target).read() == "mine\n")
 
-# ---- 其他 agent 7：平台成员判定（能力证据已取消，见机制稿 §1.4 修订） ----
-sess = {"provider": "host", "identity": {"host_id": "dsh"}}
-rec("A7 平台在册放行", "None", wf_session.check_platforms(["dsh"], sess)[0],
-    wf_session.check_platforms(["dsh"], sess)[0] is None)
-rec("A7b 平台在册不再是写前置", "None",
-    wf_session.check_platforms(["codex"], sess)[0],
-    wf_session.check_platforms(["codex"], sess)[0] is None)
-check_code, _check_facts = wf_session.check_platforms(["codex"], sess)
+# ---- 其他 agent 7：平台判定已退役（2026-12-12）：写命令不核平台 ----
+rec("A7 check_platforms 已删除", "无该函数",
+    hasattr(wf_session, "check_platforms"), not hasattr(wf_session, "check_platforms"))
 _status_rc, status_payload, _ = wfdrive.run(["status", "--json"], None, "sess-A7c", show=False)
-rec("A7c 只读诊断不依赖平台判定", "平台判定拒绝 codex、status 仍只读成功",
-    f"check={check_code} status_rc={_status_rc} code={(status_payload or {}).get('code')}",
-    check_code is None and _status_rc == 0
-    and (status_payload or {}).get("code") == "WF_OK")
+rec("A7c 只读诊断不依赖平台判定", "status 只读成功",
+    f"status_rc={_status_rc} code={(status_payload or {}).get('code')}",
+    _status_rc == 0 and (status_payload or {}).get("code") == "WF_OK")
 
 # ---- 其他 agent 6：恢复分支按多路径解析授权 ----
 task_with_grants = {"commit_grants": [{"subject": "pkg/a.py, pkg/b.py", "choice": "commit"}]}
@@ -163,10 +157,11 @@ src = open(wf_review.__file__, encoding="utf-8").read()
 rec("D-3b decide 内确有摘要重核", "含 report file changed after import",
     "report file changed after import" in src, "report file changed after import" in src)
 
-# ---- D-7：repair --dispose 预览与写入面一致 ----
+# ---- D-7：repair 只修维护标记；dispose/writer 面已删除 ----
 repair_src = open(os.path.join(F, ".wf/bin/repair.py"), encoding="utf-8").read()
-rec("D-7 repair 拒绝多回执歧义", "含多重回执的拒绝",
-    "同一 operation 存在多条维护回执" in repair_src, "同一 operation 存在多条维护回执" in repair_src)
+rec("D-7 repair 不再有 dispose 面", "--dispose 与 dispose 函数均不出现",
+    f"dispose={'--dispose' in repair_src}",
+    "--dispose" not in repair_src and "def dispose" not in repair_src)
 
 json.dump(results, open(wfdrive.temp("r82_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

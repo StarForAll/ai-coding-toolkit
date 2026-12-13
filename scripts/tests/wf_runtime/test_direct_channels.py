@@ -11,49 +11,24 @@ from wflib import cli, tasks  # noqa: E402
 
 
 class DirectChannelsTest(unittest.TestCase):
-    def test_flags_are_registered(self):
-        self.assertIn("--approve", cli.COMMAND_FLAGS["task-approve"])
-        self.assertIn("--commit-delivery", cli.COMMAND_FLAGS["archive"])
-        for flag in ("--accept", "--conclusion", "--reason"):
-            self.assertIn(flag, cli.COMMAND_FLAGS["task-check"])
-        self.assertIn("--matched", cli.COMMAND_FLAGS["spec"])
-        self.assertNotIn("--accept-overlap", cli.COMMAND_FLAGS["archive"])
+    """2026-12-12：直批通道删除；只保留决定文件/草稿通道。"""
 
-    def test_approve_requires_quote(self):
-        with self.assertRaises(tasks.TaskError) as caught:
-            tasks._direct_approve(None, cli.Args(["--task", "t1"]))
-        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
+    def test_direct_flags_are_gone(self):
+        for command, flag in (("task-approve", "--approve"),
+                              ("task-approve", "--seen-digest"),
+                              ("archive", "--commit-delivery"),
+                              ("archive", "--seen-paths"),
+                              ("task-check", "--accept"),
+                              ("task-check", "--seen-plan-version")):
+            self.assertNotIn(flag, cli.COMMAND_FLAGS[command], (command, flag))
+        self.assertIn("--decision", cli.COMMAND_FLAGS["task-approve"])
+        self.assertIn("--from-draft", cli.COMMAND_FLAGS["task-approve"])
+        self.assertIn("--draft", cli.COMMAND_FLAGS["archive"])
+        self.assertIn("--decision-draft", cli.COMMAND_FLAGS["task-check"])
 
-    def test_commit_delivery_requires_quote(self):
-        with self.assertRaises(tasks.TaskError) as caught:
-            tasks._direct_archive(None, cli.Args(["--task", "t1"]))
-        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
-
-    def test_accept_requires_conclusion(self):
-        with self.assertRaises(tasks.TaskError) as caught:
-            tasks._direct_check_accept(None, cli.Args(
-                ["--task", "t1", "--accept", "a1", "--conclusion", "ok", "--reason", "x"]))
-        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
-
-    def test_approve_requires_seen_digest_before_loading_task(self):
-        with self.assertRaises(tasks.TaskError) as caught:
-            tasks._direct_approve(None, cli.Args(
-                ["--task", "t1", "--quote", "批准"]))
-        self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
-        self.assertIn("--seen-digest", str(caught.exception.facts))
-
-    def test_accept_requires_seen_values_before_loading_task(self):
-        with self.assertRaises(tasks.TaskError) as caught:
-            tasks._direct_check_accept(None, cli.Args(
-                ["--task", "t1", "--accept", "a1", "--conclusion", "passed",
-                 "--reason", "x"]))
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        self.assertEqual(sorted(caught.exception.facts["missing"]),
-                         ["--seen-digest", "--seen-plan-version"])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_direct_helpers_are_removed(self):
+        for name in ("_direct_approve", "_direct_archive", "_direct_check_accept"):
+            self.assertFalse(hasattr(tasks, name), name)
 
 
 class ArchiveOverlapGateTest(unittest.TestCase):

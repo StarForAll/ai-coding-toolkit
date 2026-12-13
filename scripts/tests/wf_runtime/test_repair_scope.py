@@ -40,12 +40,20 @@ class Ctx:
 
 def write_report(root, rel="review/round-1/review-zcode.md", findings=(), *, anchor=ANCHOR,
                  check_id=CHECK_ID, round_no=1, task_id="t1", verdict="pass", axes=None):
-    payload = {"protocol": review.PROTOCOL, "task-id": task_id, "round": round_no,
-               "review-time": "2026-11-11T00:00:00Z", "review-focus": "f",
+    normalised = []
+    for item in findings:
+        item = dict(item)
+        if (item.get("severity") in review.BLOCKING_SEVERITIES
+                and not item.get("assertion_ref")):
+            item["assertion_ref"] = "a:1"
+        if not item.get("evidence"):
+            item["evidence"] = item.get("basis") or item.get("location") or "test evidence"
+        normalised.append(item)
+    payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": task_id, "round": round_no,
                "check-anchor": {"check_id": check_id, "check_anchor": anchor},
-               "read-scope": ["pkg/**"], "excluded-scope": COVERED,
+               "read-scope": ["pkg/**"],
                "axes": axes or {name: "pass" for name in review.REVIEW_AXES},
-               "findings": list(findings), "verdict": verdict}
+               "findings": normalised, "verdict": verdict}
     path = Path(root) / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"{review.REPORT_MARKER}\n\n```json\n{json.dumps(payload)}\n```\n", encoding="utf-8")
@@ -74,6 +82,13 @@ def make_task(root, *, complexity="light", check_result="pass", findings=(), dis
                                           if cited else [])}
         # R12（2026-12-12）：轮次台账是绑定判据（缺 `last_round` 按记录不可解析拒绝）。
         reviews.setdefault("last_round", round_no)
+        # 当前格式每轮都固定证据集合（slot + report_digest）；旧记录缺它按不可核处理。
+        reviews.setdefault("rounds", [{
+            "round": round_no, "verdict": verdict, "check_id": CHECK_ID,
+            "decided_at": "2026-01-01T00:00:00.000000Z",
+            "slots": ["zcode"] if cited else [],
+            "image": ({"zcode": digest} if cited else {}),
+        }])
     return {"id": "t1", "title": "t", "plan": {"complexity": complexity},
             "check": {"id": CHECK_ID, "result": check_result,
                       "anchor": {"check_anchor": ANCHOR, "rule_version": RULE}},
@@ -192,7 +207,7 @@ class RepairScopeTest(unittest.TestCase):
     def test_07_only_resolved_and_invalid_close(self):
         """关闭只由 resolved/invalid 承担；旧 accepted 归一为 resolved（R5 / 人裁 D6）。"""
         findings = [{"id": "f1", "severity": "blocking"}]
-        for decision in ("resolved", "accepted"):
+        for decision in ("resolved",):
             closed = make_task(self.root,
                                findings=findings,
                                dispositions=[{"finding_id": "f1", "decision": decision,
@@ -205,14 +220,16 @@ class RepairScopeTest(unittest.TestCase):
         invalid["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
             {"finding_id": "f1", "slot": "zcode", "check": "disputed"}]}]
         self.assertEqual(review.open_findings(self.ctx, invalid)["blocking"], [])
-        for decision, expected in (("deferred", "deferred"), ("amended", "deferred"),
-                                   ("rejected", "rejected")):
+        for decision, expected in (("deferred", "deferred"),
+                                   ("rejected", "rejected"),
+                                   ("accepted", None), ("amended", None)):
             task = make_task(self.root, findings=findings,
                              dispositions=[{"finding_id": "f1", "decision": decision,
                                             "reason": "不关闭", "recheck_by": "pi"}])
             blocking = review.open_findings(self.ctx, task)["blocking"]
             self.assertEqual([item["finding_id"] for item in blocking], ["f1"], decision)
-            self.assertEqual(blocking[0]["disposition"], expected)
+            if expected is not None:
+                self.assertEqual(blocking[0]["disposition"], expected)
 
     # 8：fail + binding + 无 open blocking ⇒ C4 未满足；exits 含 relaunch_review / resume_inflight
     def test_08_fail_round_needs_pass(self):
@@ -434,7 +451,7 @@ class RepairScopeTest(unittest.TestCase):
         task = make_task(self.root, findings=[{"id": "f1", "severity": "blocking"}], verdict=None)
         ok, code, _facts = gates.final_gate_nonstep(self.ctx, task)
         self.assertEqual((ok, code), (False, "WF_UNRESOLVED_BLOCKING"))
-        task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "accepted",
+        task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "resolved",
                                             "reason": "ok", "recheck_by": "pi"}]
         with anchor_patch():
             # 正例：报告可核 + finding 已关闭 → 通过
@@ -714,46 +731,22 @@ class RepairScopeTest(unittest.TestCase):
         self.assertEqual(review_src.count("def consume_recovered("), 1)
 
     # 40：存量回填：rounds 空时按 result 推断一条（inferred、decided_at=null）
-    def test_40_legacy_rounds_inferred(self):
+    def test_40_legacy_result_without_rounds_is_not_inferred(self):
         task = make_task(self.root, verdict="pass")
-        rounds = review.decision_rounds(task)
-        self.assertEqual(len(rounds), 1)
-        self.assertTrue(rounds[0]["inferred"])
-        self.assertIsNone(rounds[0]["decided_at"])
+        task["reviews"].pop("rounds", None)
+        self.assertEqual(review.decision_rounds(task), [])
         task["reviews"]["rounds"] = [{"round": 1, "verdict": "pass", "check_id": CHECK_ID,
                                       "decided_at": "2026-11-11T00:00:00Z"}]
-        self.assertNotIn("inferred", review.decision_rounds(task)[0])
-
-    # 41：A6 裁定：缺登记摘要不计入 C3 阻断，单列 legacy_unverifiable
-    def test_41_legacy_missing_digest(self):
-        task = make_task(self.root)
-        task["reviews"]["imported"][0]["report_digest"] = None
-        (Path(self.root) / "review/round-1/review-zcode.md").unlink()
-        with anchor_patch():
-            self.assertEqual(review.exiting_evidence(self.ctx, task), [])
-            scope = review.repair_scope(self.ctx, task)
-            legacy = review.legacy_unverifiable(self.ctx, task)
-        self.assertEqual(len(legacy), 1)
-        self.assertIn("缺登记摘要", legacy[0]["note"])
-        # A6 需要的产出：明确出口（补摘要 / 另开新一轮 / abandon）
-        self.assertEqual(len(legacy[0]["exits"]), 3)
-        self.assertIn("review-import", legacy[0]["exits"][0])
-        self.assertIn("review-launch", legacy[0]["exits"][1])
-        self.assertIn("task-abandon", legacy[0]["exits"][2])
-        # 既不进 unverifiable，也不产生做不到的出口
-        self.assertEqual(scope["unverifiable"], [])
-        actions = {item["action"] for item in scope["exits"]}
-        self.assertFalse({"restore_bytes", "human_release"} & actions)
+        self.assertEqual(review.decision_rounds(task)[0]["round"], 1)
 
     # 43：inferred 属 rounds[]，不属于 launches[]
-    def test_43_inferred_boundary(self):
+    def test_43_legacy_result_does_not_create_rounds(self):
         task = make_task(self.root, complexity="complex", verdict="pass", launches=[launch(1)])
+        task["reviews"].pop("rounds", None)
         with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
             scope = review.repair_scope(self.ctx, task)
-        self.assertTrue(scope["rounds"][0]["inferred"])
+        self.assertEqual(scope["rounds"], [])
         self.assertNotIn("inferred", scope["launches"][0])
-        short = cli._short_repair(scope, {"blocking": []})
-        self.assertTrue(short["rounds"][0]["inferred"])
 
     # 44：release_allowed 随 complexity 漂移
     def test_44_release_allowed_drift(self):

@@ -54,9 +54,9 @@ rec("D-04b 跨任务冲突检测存在", "含 cross_task_conflicts",
     "cross_task_conflicts" in open(wf_scope.__file__, encoding="utf-8").read())
 
 # ---- D-01：死 helper 已删（登记口径与代码一致） ----
-rec("D-01 外部变更 helper 已接线（未决即阻断）", "含 _external_touches_task 且被消费",
-    "pending_external" in check_src and "_external_touches_task" in check_src,
-    "pending_external" in check_src and "_external_touches_task" in check_src)
+rec("D-01 未决外部变更事实已退役", "无 pending_external",
+    f"pending={'pending_external' in check_src}",
+    "pending_external" not in check_src)
 
 # ---- D-02：两入口阶段口径对齐 ----
 tasks_src = open(wf_tasks.__file__, encoding="utf-8").read()
@@ -103,9 +103,9 @@ cli_src = open(wf_check.__file__.replace("check.py", "cli.py"), encoding="utf-8"
 # 2026-11-08 契约变更（identity-redesign §4.1/§4.2）：无显式信封不再一律 WF_PATH_INVALID，
 # 改为进入**自动身份模式**；解析不到执行边界时明确报 WF_IDENTITY_UNRESOLVED 并给出口。
 # 断言随之改为"不静默挂起"这一意图本身：要么解析出边界，要么给出结构化错误与出口。
-rec("stdin 无显式信道时不静默挂起", "解析失败报 WF_IDENTITY_UNRESOLVED（不再是 WF_PATH_INVALID）",
-    "no execution boundary resolved" in cli_src and "must be piped on stdin" not in cli_src,
-    "no execution boundary resolved" in cli_src and "must be piped on stdin" not in cli_src)
+rec("stdin 无显式信道时不静默挂起", "身份解析已退役；不再要求 stdin 管道",
+    f"identity={'WF_IDENTITY_UNRESOLVED' in cli_src} piped={'must be piped on stdin' in cli_src}",
+    "WF_IDENTITY_UNRESOLVED" not in cli_src and "must be piped on stdin" not in cli_src)
 
 
 

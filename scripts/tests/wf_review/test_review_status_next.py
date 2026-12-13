@@ -143,15 +143,15 @@ class ReviewStatusNextTest(unittest.TestCase):
         self.assertIn("review-launch", result["next"])
         self.assertNotIn("等 reviewer 产出", result["next"])
 
-    def test_legacy_launch_without_slots_is_not_reported_as_unlaunched(self):
-        """旧 launch 没有 slots 时 required=0 不等于"没发起"：不能让 AI 重复 launch。"""
+    def test_launched_round_without_reports_is_not_reported_as_unlaunched(self):
+        """已发起但没有报告：不能让 AI 重复 launch，也不说"尚未发起"。"""
         task = records.load_json(self.task_dir / "task.json")
         task["reviews"]["launches"][0].pop("slots")
         task["reviews"]["imported"] = []
         records.write_json(self.task_dir / "task.json", task)
         (self.stage / "round-1" / "review-dsh.md").unlink()
         result = self._status()
-        self.assertIn("已发起但未声明槽位", result["next"])
+        self.assertIn("本轮已发起，还没有报告", result["next"])
         self.assertNotIn("尚未发起审查", result["next"])
 
     def test_materials_presence_no_longer_changes_the_next_step(self):
@@ -168,6 +168,9 @@ class ReviewStatusNextTest(unittest.TestCase):
         task = records.load_json(self.task_dir / "task.json")
         task["reviews"]["result"] = {"round": 1, "verdict": "pass",
                                      "anchor": {"check_anchor": ANCHOR}}
+        task["reviews"]["rounds"] = [{"round": 1, "verdict": "pass",
+                                      "anchor": {"check_anchor": ANCHOR},
+                                      "slots": [], "image": {}}]
         records.write_json(self.task_dir / "task.json", task)
         result = self._status()
         self.assertIn("已产生判定", result["next"])

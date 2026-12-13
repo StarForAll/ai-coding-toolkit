@@ -21,7 +21,6 @@ TASK_STEP_SPECS = (
     ("task.tdd-verified", "repeatable", "tdd", "before_archive"),
     ("task.review-passed", "repeatable", "complex", "before_archive"),
     ("task.knowledge-disposed", "once", "all", "before_archive"),
-    ("task.retrospective-done", "once", "retrospective", "before_archive"),
     # 2026-12-05：抽样机制已删除（sampling 命令与提示不再产生），本步骤表只保留归档义务。
     ("task.archived", "once", "all", "after_archive"),
 )
@@ -267,7 +266,7 @@ def retrospective_triggers(root, task):
     triggers = []
     task_id = task.get("id")
     for path, other in tasks_mod.iter_tasks(root):
-        if other.get("rework_of") == task_id:
+        if other.get("rework_of") == task_id and other.get("terminal") != "abnormal":
             triggers.append({"kind": "rework", "ref": other.get("id")})
     unique = {}
     for trigger in triggers:
@@ -337,15 +336,12 @@ def applicable(ctx, task, rule_version=None):
     plan = task.get("plan") or {}
     complexity = plan.get("complexity")
     tdd = plan.get("tdd")
-    triggers = retrospective_triggers(ctx.root, task)
     selected = []
     for step in declared_step_specs(ctx):
         condition = step["condition"]
         if condition == "complex" and complexity != "complex":
             continue
         if condition == "tdd" and not tdd:
-            continue
-        if condition == "retrospective" and not triggers:
             continue
         selected.append(step)
     return selected
@@ -518,6 +514,23 @@ def check_validity(ctx, task, *, rule_version=None):
         return _judgment(False, "WF_CHECK_STALE",
                          {"saved": anchor, "current": now_anchor.get("anchor"),
                           "changed_specs": changed_specs}, "anchor_drift")
+    # AI 观察证据不在锚点里（两段式定稿才出现），但收工沿用旧结论前必须重核摘要：
+    # 证据文件被改后旧 pass 不能继续当作已核事实。
+    observation_paths = []
+    for key in ("acceptance_results", "commands"):
+        for item in current_check.get(key) or []:
+            decision = item.get("decision") if isinstance(item, dict) else None
+            observation = decision.get("observation") if isinstance(decision, dict) else None
+            digests = observation.get("digests") if isinstance(observation, dict) else None
+            for path, digest in (digests or {}).items():
+                current_digest = (fingerprint.item(ctx.root, path) or {}).get("digest")
+                if current_digest != digest:
+                    observation_paths.append({"path": path, "recorded": digest,
+                                              "current": current_digest})
+    if observation_paths:
+        return _judgment(False, "WF_CHECK_STALE", {
+            "reason": "AI observation evidence changed after the Check",
+            "paths": observation_paths}, "observation_changed")
     # 结构复核：pass + 锚点一致不等于"检查真的做过"（机制稿 §3.5、§11.2 证据列）
     problems = check_result_problems(task)
     if problems:
@@ -529,19 +542,23 @@ def check_validity(ctx, task, *, rule_version=None):
 def _post_pass_adoption(reviews, result, check):
     """该结论是否被一条 post-pass adoption 覆盖到当前 Check（R9）。
 
-    四条全成立才算绑定：同一轮、`passed_check_id` 是结论引用的那个 Check、
-    `check_id` 是当前 Check、记录时间晚于判定时刻（早于判定的记录不可能是"通过后"）。
+    匹配按 `round` 相同、`passed_anchor` 等于该轮结论锚点、`anchor` 等于当前 Check 锚点、
+    `at` 晚于判定时刻；**不要求 `check_id` 相同**（同内容重跑 Check 换 id 不使采纳失效）。
     """
     round_no = int(result.get("round") or 0)
     decided_at = str(result.get("decided_at") or "")
+    passed_anchor = ((result.get("anchor") or {}).get("check_anchor")
+                     or result.get("check_anchor"))
+    current_anchor = ((check.get("anchor") or {}).get("check_anchor")
+                      or check.get("check_anchor"))
     for entry in reviews.get("post_pass_adoptions") or []:
         if not isinstance(entry, dict):
             continue
         if int(entry.get("round") or 0) != round_no:
             continue
-        if entry.get("passed_check_id") != result.get("check_id"):
+        if entry.get("passed_anchor") != passed_anchor:
             continue
-        if entry.get("check_id") != check.get("id"):
+        if entry.get("anchor") != current_anchor:
             continue
         if not decided_at or str(entry.get("at") or "") <= decided_at:
             continue
@@ -563,6 +580,15 @@ def review_binding(ctx, task, *, result=None):
     reviews = task.get("reviews") or {}
     result = result if result is not None else (reviews.get("result") or {})
     check = task.get("check") or {}
+    _round = int(result.get("round") or 0)
+    if _round and not any(isinstance(item, dict)
+                          and int(item.get("round") or 0) == _round
+                          and item.get("verdict")
+                          for item in reviews.get("rounds") or []):
+        return _judgment(False, "WF_RECORD_INVALID",
+                         {"reason": "review result has no matching round record", "round": _round},
+                         "missing_round_record", binding=False)
+    adoption = None
     if result.get("check_id") != check.get("id"):
         # 重跑 Check 只是**同内容重验**时不强制重审（2026-11-23 十轮复审 b-5）：每次 Check 都会
         # 生成新 id，但锚点（内容/规划/断言/控制面）一致就说明被审的还是同一份东西。
@@ -574,13 +600,10 @@ def review_binding(ctx, task, *, result=None):
                           or check.get("check_anchor"))
         same_content = bool(bound_anchor) and bound_anchor == current_anchor
         if not same_content:
-            # R9（2026-12-12）：审查通过后采纳建议的一次修订。同一轮的 pass 结论 + 采纳记录 +
-            # 新 Check 三者对齐时 C4 继续成立（不要求新轮）。记录由 `task-check` 入口写、
-            # 机制只核身份与时间；「改动是否真只覆盖建议」由 basis 与人/Check 承担。
+            # R9（2026-12-12）：采纳只是"继续成立"的一个条件——命中后仍继续核报告摘要与
+            # 最新已发起轮，不 early return。
             adoption = _post_pass_adoption(reviews, result, check)
-            if adoption is not None:
-                return _judgment(True, None, {"basis": "post_pass_adoption",
-                                              "adoption": adoption}, None, binding=True)
+        if not same_content and adoption is None:
             return _judgment(False, "WF_REVIEW_INVALID",
                              {"reason": "review result is not bound to current check",
                               "bound_check_id": result.get("check_id"),
@@ -633,7 +656,9 @@ def review_binding(ctx, task, *, result=None):
         return _judgment(False, "WF_REVIEW_INVALID", {
             "reason": "review result belongs to a superseded round",
             "round": conclusion_round, "latest_round": latest_round}, "stale_round", binding=False)
-    return _judgment(True, None, {}, None, binding=True)
+    return _judgment(True, None,
+                     ({"basis": "post_pass_adoption", "adoption": adoption}
+                      if adoption is not None else {}), None, binding=True)
 
 
 # --------------------------------------------------------------------------
@@ -769,20 +794,7 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
             return False, "WF_RECORD_INVALID", {"reason": "curation field missing"}
         return True, None, {}
     if step_id == "task.retrospective-done":
-        triggers = retrospective_triggers(ctx.root, task)
-        if not triggers:
-            return True, None, {}
-        retrospective = task.get("retrospective") or {}
-        evidence = retrospective.get("evidence") or {}
-        covered = set()
-        for item in evidence.get("refs") or []:
-            if isinstance(item, dict):
-                covered.add((item.get("kind"), str(item.get("ref"))))
-        missing = [item for item in triggers if (item["kind"], str(item["ref"])) not in covered]
-        if missing:
-            return False, "WF_SEMANTIC_DECISION", {"uncovered_triggers": missing}
-        if not retrospective.get("conclusion"):
-            return False, "WF_SEMANTIC_DECISION", {"reason": "retrospective conclusion missing"}
+        # 复盘是 AI 的可选判断：返工轨迹已有记录，是否另写复盘不设机制门禁。
         return True, None, {}
     if step_id == "task.archived":
         if task.get("status") != "archived":
@@ -954,10 +966,9 @@ def evaluate_cli(ctx, due, target=None):
                 facts={"bound": False, "due": due},
                 next_="带 `--task <id>`/`--run <id>` 查询，或人显式调用 `wf-start` 选择对象",
             )
-        binding = session_mod.load_binding(ctx.root, key)
-        if not binding:
+        object_ref = session_mod.object_ref(key) or {}
+        if not object_ref:
             return codes.result("WF_OK", facts={"bound": False, "due": due}, next_="带 `--task <id>`/`--run <id>` 查询")
-        object_ref = binding.get("object") or {}
     if object_ref.get("kind") == "task":
         task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
         if task and task.get("status") == "archived":

@@ -22,7 +22,7 @@ installed = json.load(open(inst_path, encoding="utf-8"))
 saved = list(installed.get("platforms") or [])
 installed["platforms"] = []
 json.dump(installed, open(inst_path, "w", encoding="utf-8"), ensure_ascii=False)
-rc, payload, _ = wf(["enable", "--json"])
+rc, payload, _ = wf(["status", "--json"])
 rec("未安装平台时 enable doctor", "WF_OK（平台在册不再是写前置）",
     f"{(payload or {}).get('code')} platforms={((payload or {}).get('facts') or {}).get('platforms')}",
     (payload or {}).get("code") == "WF_OK")
@@ -46,7 +46,7 @@ _expected_ok = ("WF_ASSET_DECISION" in _out) if _cross_source else ("WF_OK" in _
 rec("已装项目重跑按来源判定", "跨来源 → WF_ASSET_DECISION / 同来源 → 幂等 WF_OK",
     f"rc={proc.returncode} ref={_recorded_ref}", _expected_ok)
 
-rc, payload, _ = wf(["enable", "--json"])
+rc, payload, _ = wf(["status", "--json"])
 rec("平台在册后 enable", "pass WF_OK", (payload or {}).get("code"), rc == 0)
 
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "V1 绑定用例",
@@ -57,7 +57,7 @@ inst = (payload or {}).get("facts", {}).get("instance_id")
 rec("task-new 创建任务", "pass 且返回任务 id",
     f"task={task_id}", rc == 0 and bool(task_id))
 
-rc, payload, _ = wf(["enable", "--json"])
+rc, payload, _ = wf(["status", "--json"])
 rec("重复调用 enable", "pass（不重复绑定、不新建绑定）", (payload or {}).get("code"), rc == 0)
 
 rc, payload, _ = wf(["status", "--json"])

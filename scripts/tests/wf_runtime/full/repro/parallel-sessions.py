@@ -71,9 +71,12 @@ def _build(project, root, sid, title, touch):
 
 
 def _bound(project, sid, task_id):
-    rc, payload = H.cli(project, ["status", "--task", task_id, "--json"], sid=sid,
-                        inputs={"generation": H.generation(project)})
-    return ((payload or {}).get("facts", {}).get("binding") or {}).get("object") or {}
+    """绑定已退役：按显式任务记录核对对象身份。"""
+    import glob
+    found = glob.glob(os.path.join(project, ".wf/tasks", f"{task_id}-*", "task.json"))
+    if not found:
+        return {}
+    return {"id": json.load(open(found[0], encoding="utf-8")).get("id")}
 
 
 def check():

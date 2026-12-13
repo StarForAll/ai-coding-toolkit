@@ -17,14 +17,24 @@ class ReportVariantTest(ImportHarness):
         self.assertIsNone(reviews.get('result'))
         self.assertFalse(any(a.get('outcome') == 'fail' for a in reviews.get('attempts') or []))
 
-    def test_r71_invalid_axis_variants_never_write_a_verdict(self):
+    def test_r71_axis_variants_are_gaps_or_rejected(self):
+        """未声明/空轴按缺口处理（不拒判）；未知轴/非法结论才是输入不成立。"""
         valid = dict(payload()['axes'])
         missing = dict(valid)
         missing.pop('testability')
         for label, axes in (('empty', {}), ('only', {'range': 'pass'}),
-                            ('missing', missing), ('unknown', dict(valid, extra='pass'))):
+                            ('missing', missing)):
             with self.subTest(variant=label):
-                self.assert_rejected_without_verdict(payload(axes=axes))
+                shared = review.report_input_problems(payload(axes=axes))
+                self.assertEqual(shared["checks"]["axes"], [])
+                self.assertTrue(shared["gaps"])
+                self.assertEqual(shared["verdict"], "pass")
+        for label, axes in (('unknown', dict(valid, extra='pass')),
+                            ('bad-conclusion', dict(valid, range='maybe'))):
+            with self.subTest(variant=label):
+                shared = review.report_input_problems(payload(axes=axes))
+                self.assertTrue(shared["checks"]["axes"])
+                self.assertIsNone(shared["verdict"])
 
     def test_r68_invalid_report_inputs_are_rejected_before_verdict(self):
         axes = dict(payload()['axes'], testability={'conclusion': 'fail', 'basis': 'missing'})
@@ -75,6 +85,8 @@ class ReportRevisionTest(ImportHarness):
         self.import_report(self.write(payload()))
         task = self._record()
         task.setdefault("reviews", {})["result"] = {"verdict": "pass", "round": 1}
+        task["reviews"]["rounds"] = [{"round": 1, "verdict": "pass",
+                                      "slots": ["pi"], "image": {}}]
         records.write_json(self.task_dir / "task.json", task)
         changed = payload()
         changed["axes"]["range"] = "uncovered"

@@ -65,12 +65,13 @@ class AiObservationTest(unittest.TestCase):
         self.assertEqual(entry["status"], "not_run")
         self.assertIn("observation_allowed", entry["summary"])
 
-    def test_observation_path_changes_anchor_inputs(self):
+    def test_observation_paths_do_not_change_anchor_inputs(self):
+        """观察证据不进入锚点：否则 --prepare 后补证据必 stale。"""
         task = {"plan": {}, "execution": {"observation_paths": ["artifact.txt"]}}
         first = check.verification_inputs_digest(self.ctx, task)
         self.artifact.write_text("changed\n", encoding="utf-8")
         second = check.verification_inputs_digest(self.ctx, task)
-        self.assertNotEqual(first, second)
+        self.assertEqual(first, second)
 
     def test_digests_are_filled_from_paths(self):
         decision = self._decision(observation={"paths": ["artifact.txt"], "digests": {}})

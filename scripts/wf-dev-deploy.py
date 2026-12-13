@@ -23,7 +23,6 @@ from wflib import lock as wf_lock  # noqa: E402
 from wflib import records as wf_records  # noqa: E402
 from wflib import fingerprint as wf_fingerprint
 from wflib import maintenance as wf_maintenance  # noqa: E402
-from wflib import writer as wf_writer  # noqa: E402
 from wflib.paths import join, safe_write_target  # noqa: E402
 
 DEV_VERSION = "0.0.0-dev"
@@ -291,9 +290,6 @@ def self_check(target, manifest, skill_roots, installation):
     ignore = check_ignore(target)
     if ignore.get("applicable") and not ignore.get("ok"):
         problems.append({"gitignore": ignore})
-    writer = wf_writer.load(target)
-    if not writer or writer.get("state") not in ("held", "idle"):
-        problems.append({"writer": "record missing or unreadable after deploy"})
     return problems
 
 
@@ -341,7 +337,7 @@ def deploy(args):
         for entry in writes:
             base = target if entry["root"] == "project" else entry["root"]
             lines.append(f"  - {os.path.join(base, *entry['target_relative'].split('/'))}")
-        lines.append("另将创建：.wf-lock、.wf/、.wf/writer.json（初始维护持有）、.wf/install/*")
+        lines.append("另将创建：.wf-lock、.wf/、.wf/.runtime/maintenance.json（维护标记）、.wf/install/*")
         lines.append("托管段（.gitignore）：")
         for line in managed_segment().splitlines():
             lines.append(f"  {line}")
@@ -362,7 +358,6 @@ def deploy(args):
     # F5-2：不在这里建目录——拒绝路径（来源不符、代次非法等）也必须保持目录树不变。
     # 需要时在通过核验后的写入阶段按 root 创建。
 
-    writer_path = join(target, ".wf/writer.json")
     if os.path.exists(join(target, ".wf/install/installation.json")):
         # 已安装：开发态部署没有"追加平台"这一步（安装面向全部平台），只做补齐/核对：
         # 落点与本次源一致 ⇒ 幂等成功；有差异 ⇒ 提示走升级（不覆盖本地改动）。
@@ -384,7 +379,7 @@ def deploy(args):
                     "hooks.json 条目需人裁决：不覆盖用户改过的命令串（未写入任何文件）",
                     args.json, {"problems": hook_problems})
     try:
-        # 锁内重算完整计划：mkdir .wf / writer 初始记录 / 技能根 mkdir / 资产写入之前复核。
+        # 锁内重算完整计划：mkdir .wf / 维护标记 / 技能根 mkdir / 资产写入之前复核。
         writes, plan_problems = plan_deployment(target, skill_roots, manifest)
         if plan_problems:
             return fail("WF_ASSET_DECISION",
@@ -392,12 +387,14 @@ def deploy(args):
                         args.json, {"problems": plan_problems[:20]})
         os.makedirs(join(target, ".wf"), exist_ok=True)
         operation_id = f"dev-deploy-{uuid.uuid4().hex}"
-        writer_record = wf_writer.initial_record()
-        writer_record = wf_writer.maintenance_acquire(
-            writer_record, operation_id=operation_id, scope={"paths": sorted(
-                {entry["target_relative"] for entry in writes}
-            )}, preview_digest=wf_records.plain_digest(manifest))
-        wf_writer.save(target, writer_record)
+        marker, marker_problem = _INSTALL.maintenance_acquire(
+            target, kind="dev-deploy", operation=operation_id,
+            preview_digest=wf_records.plain_digest(manifest), head_before=head_before,
+            scope={"paths": sorted({entry["target_relative"] for entry in writes})},
+            allow_interrupted=False)
+        if marker_problem:
+            return fail(marker_problem["code"], marker_problem["message"],
+                        args.json, marker_problem.get("facts"))
 
         deployed = []
         for root in skill_roots:
@@ -466,31 +463,25 @@ def deploy(args):
             })
         receipt_changes.append({"path": ".gitignore", "before": None,
                                 "after": wf_records.file_digest(os.path.join(target, ".gitignore"))})
-        writer_record = wf_writer.load(target)
-        receipts = list(writer_record.get("maintenance_results") or [])
-        receipts.append({
+        receipt = {
             "operation": operation_id,
+            "kind": "dev-deploy",
             "preview_digest": wf_records.plain_digest(installation),
             "head_before": head_before,
             "changes": receipt_changes,
             "receipt_git_state": {"head": head_before, "tracked_paths": len(receipt_changes)},
             "result": "applied_pending_commit",
             "disposition": None,
-        })
-        writer_record = wf_writer.bump(writer_record, maintenance_results=receipts)
+        }
         _INSTALL.record_host_hooks(installation, manifest, hook_plans, target)
         wf_records.write_json(join(target, ".wf/install/installation.json"), installation)
-        wf_writer.save(target, writer_record)
-        # 回执账本写进**提交层**（`.wf/install/maintenance.jsonl`）：writer.json 是运行态，
-        # 拿它当持久化证据会让探针永远 pending（实测 r59–r61）
-        wf_maintenance.append(target, receipts[-1])
+        # 回执账本写进**提交层**（`.wf/install/maintenance.jsonl`）：维护标记是运行态。
+        wf_maintenance.append(target, receipt)
         if problems:
-            wf_writer.save(target, wf_writer.bump(writer_record, checkpoint={"phase": "self-check-failed",
-                                                                            "problems": problems}))
-            return fail("WF_CAPABILITY_UNAVAILABLE", "投放后自检失败，已保留维护检查点",
-                        args.json, {"problems": problems})
-        released = wf_writer.release(wf_writer.load(target))
-        wf_writer.save(target, released)
+            # 自检失败：保留维护标记（未完成事实），不写 checkpoint、不假装成功。
+            return fail("WF_CAPABILITY_UNAVAILABLE", "投放后自检失败，已保留维护标记",
+                        args.json, {"problems": problems, "maintenance": marker})
+        _INSTALL.maintenance_release(target, marker)
     finally:
         handle.release()
 
@@ -529,11 +520,6 @@ def verify_installed(target, args, manifest, skill_roots):
         return fail("WF_RECORD_INVALID",
                     "已部署（存在写权记录）但没有可读安装记录：请用 repair 核对，或删除现场重新部署",
                     args.json, {"installation": installation_path})
-    writer_record = wf_records.load_json(join(target, ".wf/writer.json"))
-    writer_problem = _INSTALL._writer_problem(writer_record)
-    if writer_problem:
-        return fail("WF_RECORD_INVALID", "写权记录不合法：先修复记录再部署",
-                    args.json, {"problems": [writer_problem]})
     current_ref = f"dev:{common.git_describe()}"
     recorded_ref = str(installation.get("release_ref") or "")
     current_commit = common.git_head()

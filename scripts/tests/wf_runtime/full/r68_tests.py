@@ -47,7 +47,7 @@ def clean():
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 def proposal_digest(files):
@@ -56,40 +56,36 @@ def proposal_digest(files):
     return _r.plain_digest({"files": files})
 
 
-def run_repair(writer_mutator=None):
-    """同进程起 repair --apply：读到指纹提示后改动写者，再输入指纹。"""
-    writer_path = os.path.join(F, ".wf/writer.json")
-    proc = subprocess.Popen([wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F, "--apply"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    buffer = ""
-    while "请输入预览指纹确认" not in buffer:
-        char = proc.stdout.read(1)
-        if not char:
-            break
-        buffer += char
-    token = re.search(r"预览指纹：([0-9a-f]{8})", buffer)
-    if writer_mutator:
-        writer_mutator(writer_path)
-    proc.stdin.write((token.group(1) if token else "0" * 8) + "\n")
-    proc.stdin.flush()
-    rest = proc.stdout.read()
-    proc.wait(timeout=60)
-    return token, proc.returncode, buffer + rest
+def run_repair(mutator=None):
+    """两段式：先预览取指纹，再带 --preview-digest 应用；可模拟确认窗口内的变化。"""
+    base = [wfdrive.PYTHON, os.path.join(F, ".wf/bin/repair.py"), "--project", F]
+    preview = subprocess.run(base, capture_output=True, text=True)
+    token = re.search(r"预览指纹：([0-9a-f]{8})", preview.stdout)
+    if mutator:
+        mutator(os.path.join(F, ".wf/.runtime/maintenance.json"))
+    rc = 1
+    out = preview.stdout + preview.stderr
+    if token:
+        applied = subprocess.run(base + ["--apply", "--preview-digest", token.group(1)],
+                                 capture_output=True, text=True)
+        rc, out = applied.returncode, preview.stdout + applied.stdout + applied.stderr
+    return token, rc, out
 
 
 def reset_writer():
-    record = json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-    if record.get("state") == "idle":
-        return
+    """writer 退役后：只清理残留维护标记，让后续任务操作可开工。"""
+    marker = os.path.join(F, ".wf/.runtime/maintenance.json")
+    if os.path.exists(marker):
+        os.remove(marker)
 
-    def to_recovering(path):
-        data = json.load(open(path, encoding="utf-8"))
-        data["state"] = "recovering"
-        data["holder"] = None
-        json.dump(data, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
-    to_recovering(os.path.join(F, ".wf/writer.json"))
-    run_repair()
+def make_marker():
+    """模拟中断的维护动作，供 repair 清理。"""
+    runtime = os.path.join(F, ".wf/.runtime")
+    os.makedirs(runtime, exist_ok=True)
+    json.dump({"operation": "op-r68", "kind": "install-repair", "status": "running"},
+              open(os.path.join(runtime, "maintenance.json"), "w", encoding="utf-8"),
+              ensure_ascii=False, indent=2)
 
 
 _BUILD_SEQ = [0]
@@ -109,7 +105,7 @@ def build_task(title, sid):
     facts = (payload or {}).get("facts", {})
     if "directory" not in facts:
         raise SystemExit(f"build_task failed: {(payload or {}).get('code')} {facts}")
-    task_id, genv = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": [f"pkg/{slug}/**", ".wf/spec/**"],
              "acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
@@ -124,42 +120,50 @@ def build_task(title, sid):
     _approve["plan"] = {"complexity": "complex"}
     json.dump([_approve], open(wfdrive.temp("r68_a.json"), "w"))
     wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r68_a.json"), "--json"],
-       {"generation": genv, "complexity": "complex"}, sid)
+       {"complexity": "complex"}, sid)
     os.makedirs(os.path.join(F, "pkg", slug), exist_ok=True)
     open(os.path.join(F, "pkg", slug, "a.py"), "w").write(f"a\n{title}\n")
-    wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, sid)
+    wf(["task-start", "--task", task_id, "--json"], {}, sid)
     wf(["task-check", "--task", task_id, "--review-notes", notes(sid),
-                    "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, sid)
+                    "--decision", EXTERNAL_ACK, "--json"], {}, sid)
     return task_id, directory, sid
 
 
 def finish(task_id, sid):
-    wf(["task-pause", "--task", task_id, "--reason", "R68 收尾", "--json"], {"generation": gen()}, sid)
+    wf(["task-pause", "--task", task_id, "--reason", "R68 收尾", "--json"], {}, sid)
 
 
 def write_report(staging, slot, task_id, check, anchor, **over):
-    directory = os.path.join(staging, slot)
+    directory = staging
     os.makedirs(directory, exist_ok=True)
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1, "reviewer-id": slot,
-            "source-cli": {"slot-a": "codex", "slot-b": "pi"}[slot],
-            "review-time": AT, "review-focus": "x",
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": 1,
             "check-anchor": {"check_id": (check or {}).get("id"), "check_anchor": anchor},
-            "read-scope": ["pkg/**"], "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"], "scope-exceptions": [],
+            "read-scope": ["pkg/**"],
             "axes": {axis: {"conclusion": "pass", "basis": "b"} for axis in ("range", "acceptance", "contract", "regression", "testability")},
             "findings": [], "verdict": "pass"}
     body.update(over)
-    path = os.path.join(directory, "report.md")
+    findings = []
+    for item in body.get("findings") or []:
+        item = dict(item)
+        if item.get("severity") in ("blocker", "blocking", "critical", "high"):
+            item["severity"] = "blocking"
+            item.setdefault("assertion_ref", "a1")
+            item.setdefault("evidence", "pkg/a.py:1")
+        item.setdefault("statement", item.get("summary", "finding"))
+        item.pop("summary", None)
+        findings.append(item)
+    body["findings"] = findings
+    path = os.path.join(directory, f"review-{slot}.md")
     open(path, "w", encoding="utf-8").write(REPORT.format(body=json.dumps(body, ensure_ascii=False, indent=2)))
     return path
 
 
 def scenario(title, sid, mutate=None):
     task_id, directory, sid = build_task(title, sid)
-    request = {"implementation_clis": ["dsh"],
-               "slots": [{"slot": "slot-a", "reviewer_cli": "codex"},
-                         {"slot": "slot-b", "reviewer_cli": "pi"}],
-               "export_decision": dec("export", "approve"), "submitted_scope": {"diff": "git diff", "requirement": ["prd"], "test_results": ["v1"]},
-               "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
+    request = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(directory, "prd.md"), F),
+                                  "artifacts": []},
+               "exclusions": []}
     json.dump(request, open(wfdrive.temp("r68_launch.json"), "w"), ensure_ascii=False)
     # K6 第 3 类：外发以"确认入库"为准，请求里的 export_decision 只是声明
     json.dump([{"choice": "export", "task": task_id, "materials": ["diff", "requirement", "test_results"], "paths": ["pkg/**"], "quote": "人同意把材料外发给审查 CLI",
@@ -167,9 +171,9 @@ def scenario(title, sid, mutate=None):
                 "source": "user-declared"}],
               open(wfdrive.temp("r68_export.json"), "w"), ensure_ascii=False)
     wf(["authorize", "record", "--task", task_id, "--file", wfdrive.temp("r68_export.json"), "--json"],
-       {"generation": gen()}, sid)
+       {}, sid)
     rc, payload, _ = wf(["review-launch", "--task", task_id, "--launch-request", wfdrive.temp("r68_launch.json"),
-                         "--json"], {"generation": gen()}, sid)
+                         "--json"], {}, sid)
     if rc != 0:
         return f"launch failed {(payload or {}).get('code')}"
     import glob as _glob
@@ -187,11 +191,26 @@ def scenario(title, sid, mutate=None):
     anchor = (check.get("anchor") or {}).get("check_anchor")
     for slot in ("slot-a", "slot-b"):
         path = write_report(staging, slot, task_id, check, anchor, **((mutate or {}).get(slot, {})))
-        rc_i, payload_i, _ = wf(["review-import", "--task", task_id, "--round", "1", "--slot", slot,
-                                 "--report", path, "--json"], {"generation": gen()}, sid)
-        if rc_i != 0:
-            print("   import failed:", slot, (payload_i or {}).get("code"),
-                  json.dumps((payload_i or {}).get("facts"), ensure_ascii=False)[:160])
+        from wflib import review as _review
+        from wflib import records as _records
+
+        class _Ctx:
+            root = F
+
+            def require_held(self, task=None):
+                return {"id": "main"}, {"id": "main"}
+
+            def rule_version(self):
+                return (((_records.load_json(os.path.join(directory, "task.json")).get("check")
+                          or {}).get("anchor") or {}).get("rule_version") or "")
+
+        task_now = _records.load_json(os.path.join(directory, "task.json"))
+        try:
+            _review.import_report(_Ctx(), task_now, 1, None, path,
+                                  _from_discovery=True, agent=slot)
+        except _review.ReviewError as exc:
+            print("   import failed:", slot, exc.code,
+                  json.dumps(exc.facts, ensure_ascii=False)[:160])
     if mutate and mutate.get("__after__"):
         mutate["__after__"](task_id, sid)
     findings = []
@@ -202,7 +221,7 @@ def scenario(title, sid, mutate=None):
                                           ["slot-a", "slot-b"], findings=findings)
     rc, payload, _ = wf(["review-decide", "--task", task_id, "--round", "1",
                          "--main-review", main_path, "--json"],
-                        {"generation": gen()}, sid)
+                        {}, sid)
     if os.environ.get("R68_DEBUG"):
         print("   decide:", (payload or {}).get("code"),
               json.dumps((payload or {}).get("facts"), ensure_ascii=False)[:300])
@@ -222,7 +241,7 @@ def rerun_check(task_id, sid):
     # 越界拒绝、锚点不变，"导入后锚点失效"这条就测不到。
     open(os.path.join(F, "pkg", globals().get("LAST_SLUG", "r68-1"), "b.py"), "w").write("b\n")
     wf(["task-check", "--task", task_id, "--review-notes", notes(sid),
-                    "--decision", EXTERNAL_ACK, "--json"], {"generation": gen()}, sid)
+                    "--decision", EXTERNAL_ACK, "--json"], {}, sid)
 
 
 code = scenario("R68 旧锚点", "sess-T2", {"__after__": rerun_check})
@@ -232,18 +251,17 @@ rec("2 导入后锚点失效 → 判定拒绝", "WF_REVIEW_INVALID", code, code 
 # ---- 8. repair：确认等待窗口内写者变化 ----
 def bump(path):
     data = json.load(open(path, encoding="utf-8"))
-    data["state"] = "recovering"
-    data["holder"] = None
-    data["generation"] = int(data.get("generation") or 0) + 4
+    data["operation"] = "op-r68-changed"
     json.dump(data, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
 
-reset_writer()
+make_marker()
 token, rc_ok, out_ok = run_repair()
 rec("8 预览后无变化时可应用", "WF_OK", f"rc={rc_ok} token={'yes' if token else 'no'}",
     rc_ok == 0 and "WF_OK" in out_ok)
+make_marker()
 token2, rc_stale, out_stale = run_repair(bump)
-rec("8b 等待窗口内写者变化 → 预览失效", "WF_PREVIEW_STALE",
+rec("8b 等待窗口内维护标记变化 → 预览失效", "WF_PREVIEW_STALE",
     f"rc={rc_stale} tail={out_stale.strip().splitlines()[-1][:50] if out_stale.strip() else ''}",
     "WF_PREVIEW_STALE" in out_stale)
 
@@ -252,7 +270,7 @@ lock_path = os.path.join(F, ".wf-lock")
 if os.path.exists(lock_path):
     os.remove(lock_path)
 open(lock_path, "w").close()
-reset_writer()
+make_marker()
 token3, rc_lock, out_lock = run_repair()
 rec("9 空锁文件不被 repair 认领", "报锁问题",
     f"rc={rc_lock} tail={out_lock.strip().splitlines()[-1][:60] if out_lock.strip() else ''}",
@@ -272,6 +290,7 @@ def baseline(name, choice="approve", bind=True, before="__omit__", content=None)
         files[0]["before"] = before
     body = {"files": files,
             "approval": {"source": "human", "at": AT, "subject": f"r68 {name}", "choice": choice,
+                         "reason": "用例批准",
                          "object_digest": proposal_digest(files) if bind else "sha256:" + "0" * 64}}
     path = wfdrive.temp(f"r68_{name}.json")
     json.dump(body, open(path, "w"), ensure_ascii=False)
@@ -284,7 +303,7 @@ for label, kwargs, expect in (
     ("nobefore", {}, "WF_RECORD_INVALID"),
 ):
     rc, payload, _ = wf(["baseline-apply", "--task", task_id, "--proposal", baseline(label, **kwargs),
-                         "--json"], {"generation": gen()}, sid)
+                         "--json"], {}, sid)
     code = (payload or {}).get("code")
     if label == "reject":
         rec("10 拒绝决定不得执行基线写入", expect, code, code == expect)
@@ -293,7 +312,7 @@ for label, kwargs, expect in (
     else:
         rec("10c 缺前像指纹 → 拒绝", expect, code, code == expect)
 rc, payload, _ = wf(["baseline-apply", "--task", task_id, "--proposal", baseline("ok", before=None),
-                     "--json"], {"generation": gen()}, sid)
+                     "--json"], {}, sid)
 rec("10d 绑定批准 + 前像齐全 → 通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 # ---- 11. 部分成功后同提案重入续做 ----
@@ -308,17 +327,17 @@ try:
               "before": "sha256:" + hashlib.sha256(open(blocked, "rb").read()).hexdigest()}]
     body = {"files": files,
             "approval": {"source": "human", "at": AT, "subject": "r68 resume", "choice": "approve",
-                         "object_digest": proposal_digest(files)}}
+                         "reason": "用例批准", "object_digest": proposal_digest(files)}}
     path = wfdrive.temp("r68_resume.json")
     json.dump(body, open(path, "w"), ensure_ascii=False)
     rc, payload, _ = wf(["baseline-apply", "--task", task_id, "--proposal", path, "--json"],
-                        {"generation": gen()}, sid)
+                        {}, sid)
     rec("11 部分写入失败给结构化退出", "WF_PERSISTENCE_FAILED", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_PERSISTENCE_FAILED")
 finally:
     wfdrive.allow_writes(deny)
 rc, payload, _ = wf(["baseline-apply", "--task", task_id, "--proposal", path, "--json"],
-                    {"generation": gen()}, sid)
+                    {}, sid)
 facts = (payload or {}).get("facts") or {}
 rec("11b 同提案重入续做（已写文件不挡）", "WF_OK 且 skipped 含已写文件",
     f"{(payload or {}).get('code')} skipped={facts.get('skipped')}",

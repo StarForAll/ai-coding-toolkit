@@ -79,7 +79,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 NOTES = wfdrive.temp("r56_notes.json")
@@ -123,7 +123,7 @@ backup = open(config_path, encoding="utf-8").read()
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R56 周期", "--template",
                      f"{F}/.wf/templates/task", "--json"], None, "sess-A1")
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 BASE = subprocess.run(["git", "rev-parse", "HEAD"], cwd=F, capture_output=True, text=True).stdout.strip()
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/spec/**"],
@@ -135,13 +135,13 @@ open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r56_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r56_a.json"), "--json"],
-   {"generation": gen, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-A1")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-A1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
-rc_s, start1, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": write_gen()}, "sess-A1")
+rc_s, start1, _ = wf(["task-start", "--task", task_id, "--json"], {}, "sess-A1")
 rec("R56 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
 wf(["task-curate", "--task", task_id, "--spec", ".wf/spec/rules/r56.md", "--purpose", "周期用例", "--json"],
-   {"generation": write_gen()}, "sess-A1")
-wf(["spec", "--file", ".wf/spec/rules/r56.md", "--json"], {"generation": write_gen()}, "sess-A1")
+   {}, "sess-A1")
+wf(["spec", "--file", ".wf/spec/rules/r56.md", "--json"], {}, "sess-A1")
 
 
 def set_period(value_json):
@@ -159,7 +159,7 @@ clean()
 external_ack()
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),
                     "--decision", EXTERNAL_ACK, "--json"],
-                    {"generation": write_gen()}, "sess-A1")
+                    {}, "sess-A1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
 _needs56 = [item.get("reason") for item in spec_facts.get("needs") or []]
 # 2026-12-01 盲审 #4：到期条目是事实面（设计稿 §6.4 交 finish 人判），Check 不阻断。
@@ -174,7 +174,7 @@ clean()
 external_ack()
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),
                     "--decision", EXTERNAL_ACK, "--json"],
-                    {"generation": write_gen()}, "sess-A1")
+                    {}, "sess-A1")
 spec_facts = (((payload or {}).get("facts") or {}).get("spec") or {})
 rec("R56 非法值降级为 period_problems 事实", "WF_OK 且 period_problems 非空",
     f"{(payload or {}).get('code')} problems={spec_facts.get('period_problems')}",
@@ -186,7 +186,7 @@ clean()
 external_ack()
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-A1"),
                     "--decision", EXTERNAL_ACK, "--json"],
-                    {"generation": write_gen()}, "sess-A1")
+                    {}, "sess-A1")
 saved_check = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8")).get("check") or {}
 saved_spec = saved_check.get("spec_review") or {}
 rec("R56 键缺失按缺省且不阻断周期", "WF_OK 且记录 period_days=90、无 period_problems",

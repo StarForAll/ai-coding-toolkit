@@ -62,13 +62,9 @@ class RoundDecisionFactsTest(unittest.TestCase):
         self.assertEqual(review.latest_decision(task, 1)["verdict"], "pass")
         self.assertEqual(review.latest_decision(task, 2)["verdict"], "pass")
 
-    def test_legacy_record_without_rounds_is_inferred_and_marked(self):
+    def test_result_only_record_is_not_inferred_as_a_round(self):
         task = record(result={"verdict": "pass", "round": 3, "check_id": "c1"})
-        rounds = review.decision_rounds(task)
-        self.assertEqual(len(rounds), 1)
-        self.assertEqual((rounds[0]["round"], rounds[0]["verdict"]), (3, "pass"))
-        self.assertTrue(rounds[0]["inferred"])            # 推断出来的，不冒充历史
-        self.assertIsNone(rounds[0]["decided_at"])
+        self.assertEqual(review.decision_rounds(task), [])
 
     def test_no_decision_at_all_has_no_rounds(self):
         self.assertEqual(review.decision_rounds(record()), [])

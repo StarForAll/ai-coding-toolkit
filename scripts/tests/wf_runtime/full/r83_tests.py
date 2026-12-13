@@ -38,15 +38,9 @@ except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
 rec("A1b 无理由仍被拒", "WF_RECORD_INVALID", raised, raised == "WF_RECORD_INVALID")
 
-# ---- A2：身份判定只看平台在册（transport/能力证据已随 §1.4 修订取消） ----
-sess = {"provider": "host", "identity": {"host_id": "dsh"}}
-rec("A2 平台在册放行", "None", wf_session.check_platforms(["dsh"], sess)[0],
-    wf_session.check_platforms(["dsh"], sess)[0] is None)
-code, facts = wf_session.check_platforms(["codex"], sess)
-rec("A2b 平台未在册不再是写前置", "None",
-    f"{code}", code is None)
-code, facts = wf_session.check_platforms([], sess)
-rec("A2c 空平台清单也不再拒绝", "None", code, code is None)
+# ---- A2：平台判定已退役（2026-12-12） ----
+rec("A2 check_platforms 已删除", "无该函数",
+    hasattr(wf_session, "check_platforms"), not hasattr(wf_session, "check_platforms"))
 rec("A2d 能力证据常量已删除", "无 SUPPORTED_TRANSPORTS/OBSERVATION_KINDS",
     hasattr(wf_session, "SUPPORTED_TRANSPORTS"),
     not hasattr(wf_session, "SUPPORTED_TRANSPORTS") and not hasattr(wf_session, "OBSERVATION_KINDS"))
@@ -224,11 +218,6 @@ def _mk_platform_env(name):
                     "decisions": [], "installed_at": "2026-11-05T00:00:00.000000Z", "tool": "install.py"}
     json.dump(installation, open(os.path.join(target, ".wf/install/installation.json"), "w"),
               ensure_ascii=False, indent=2)
-    writer = {"schema_version": 1, "id": "writer", "revision": 0, "created_at": "2026-11-05T00:00:00.000000Z",
-              "updated_at": "2026-11-05T00:00:00.000000Z", "write_mark": None, "action": None,
-              "state": "idle", "generation": 2, "holder": None, "handover": None,
-              "checkpoint": None, "maintenance_results": []}
-    json.dump(writer, open(os.path.join(target, ".wf/writer.json"), "w"), ensure_ascii=False, indent=2)
     args = _argparse.Namespace(target=target, source=source, confirm=True, json=True)
     return base, target, root, args
 
@@ -274,7 +263,6 @@ import install as wf_install
 base, target, root, args = _mk_platform_env("repair")
 _rc = [_run_verify(args)][0][0]
 inst = json.load(open(os.path.join(target, ".wf/install/installation.json"), encoding="utf-8"))
-wr = json.load(open(os.path.join(target, ".wf/writer.json"), encoding="utf-8"))
 _journal = [line for line in open(os.path.join(target, ".wf/install/maintenance.jsonl"),
                                   encoding="utf-8").read().splitlines() if line.strip()]
 receipt = json.loads(_journal[-1])
@@ -288,18 +276,17 @@ rec("A1 回执路径为项目相对", "changes 含 .agents/skills/... 与 .claud
     [item.get("path") for item in changes],
     {item.get("path") for item in changes} >= {".agents/skills/wf-start/SKILL.md",
                                                ".claude/skills/wf-start/SKILL.md"})
-rec("A1 不再改写代次", "generation 保持 2（代次已退役）", wr.get("generation"),
-    wr.get("generation") == 2)
-rec("A1 释放后空闲且无 holder", "state=idle holder=None",
-    f"{wr.get('state')}/{wr.get('holder')}", wr.get("state") == "idle" and wr.get("holder") is None)
+rec("A1 不创建 writer 记录", "writer.json 不存在",
+    os.path.exists(os.path.join(target, ".wf/writer.json")),
+    not os.path.exists(os.path.join(target, ".wf/writer.json")))
 rec("A1 安装记录提升为全部平台", "platforms = 全部支持平台",
     f"{len(inst.get('platforms') or [])}", len(inst.get("platforms") or []) == 8)
-before = json.load(open(os.path.join(target, ".wf/writer.json"), encoding="utf-8"))
+inst_before_idem = open(os.path.join(target, ".wf/install/installation.json"), encoding="utf-8").read()
 idem_rc, idem_payload = _run_verify(args)
-after_idem = json.load(open(os.path.join(target, ".wf/writer.json"), encoding="utf-8"))
-rec("A1 重复同内容幂等（不取写权、不产生空回执）", "writer 记录逐字段不变且回显 noop",
-    f"rc={idem_rc} same={before == after_idem} noop={(idem_payload or {}).get('facts', {}).get('noop')}",
-    idem_rc == 0 and before == after_idem
+inst_after_idem = open(os.path.join(target, ".wf/install/installation.json"), encoding="utf-8").read()
+rec("A1 重复同内容幂等（不取写权、不产生空回执）", "安装记录逐字段不变且回显 noop",
+    f"rc={idem_rc} same={inst_before_idem == inst_after_idem} noop={(idem_payload or {}).get('facts', {}).get('noop')}",
+    idem_rc == 0 and inst_before_idem == inst_after_idem
     and (idem_payload or {}).get("facts", {}).get("noop") is True)
 shutil.rmtree(base, ignore_errors=True)
 
@@ -307,35 +294,26 @@ base, target, root, args = _mk_platform_env("conflict")
 # 一个落点被本地改过，另一个缺失：冲突时必须**整批**不写，连缺失的那份也不能落地
 os.makedirs(os.path.join(target, ".agents/skills/wf-start"), exist_ok=True)
 open(os.path.join(target, ".agents/skills/wf-start/SKILL.md"), "w").write("local-edit\n")
-before_writer = json.load(open(os.path.join(target, ".wf/writer.json"), encoding="utf-8"))
 inst_path = os.path.join(target, ".wf/install/installation.json")
 before_inst = open(inst_path, encoding="utf-8").read()
 code, payload_c = _run_verify(args)
-after_writer = json.load(open(os.path.join(target, ".wf/writer.json"), encoding="utf-8"))
-rec("A1 内容冲突整批不写", "WF_ASSET_DECISION 且 writer/安装记录/两份目标都未变",
+rec("A1 内容冲突整批不写", "WF_ASSET_DECISION 且安装记录/两份目标都未变",
     f"rc={code} code={(payload_c or {}).get('code')} batch_written="
     f"{os.path.exists(os.path.join(target, '.claude/skills/wf-start/SKILL.md'))}",
     code == 1 and (payload_c or {}).get("code") == "WF_ASSET_DECISION"
-    and before_writer == after_writer and open(inst_path, encoding="utf-8").read() == before_inst
+    and open(inst_path, encoding="utf-8").read() == before_inst
     and open(os.path.join(target, ".agents/skills/wf-start/SKILL.md")).read().strip() == "local-edit"
     and not os.path.exists(os.path.join(target, ".claude/skills/wf-start/SKILL.md")))
 shutil.rmtree(base, ignore_errors=True)
 
 base, target, root, args = _mk_platform_env("badwriter")
 wp = os.path.join(target, ".wf/writer.json")
-bad = json.load(open(wp, encoding="utf-8"))
-bad["schema_version"] = 99
-json.dump(bad, open(wp, "w"), ensure_ascii=False, indent=2)
-wr_before = open(wp, encoding="utf-8").read()
-inst_before = open(os.path.join(target, ".wf/install/installation.json"), encoding="utf-8").read()
+open(wp, "w", encoding="utf-8").write("{not json")
 code, payload_s = _run_verify(args)
-rec("A2 writer schema 非法即拒且零写入", "WF_RECORD_INVALID，记录与目标均未变",
-    f"rc={code} code={(payload_s or {}).get('code')} "
-    f"file_exists={os.path.exists(os.path.join(target, '.agents/skills/wf-start/SKILL.md'))}",
-    code == 1 and (payload_s or {}).get("code") == "WF_RECORD_INVALID"
-    and open(wp, encoding="utf-8").read() == wr_before
-    and open(os.path.join(target, ".wf/install/installation.json"), encoding="utf-8").read() == inst_before
-    and not os.path.exists(os.path.join(target, ".agents/skills/wf-start/SKILL.md")))
+rec("A2 残留 writer 不参与判定", "verify 成功且旧文件原样保留",
+    f"rc={code} code={(payload_s or {}).get('code')} kept={open(wp, encoding='utf-8').read()}",
+    code == 0 and (payload_s or {}).get("code") == "WF_OK"
+    and open(wp, encoding="utf-8").read() == "{not json")
 shutil.rmtree(base, ignore_errors=True)
 
 json.dump(results, open(wfdrive.temp("r83_results.json"), "w"), ensure_ascii=False, indent=2)

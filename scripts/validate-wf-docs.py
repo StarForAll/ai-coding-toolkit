@@ -221,6 +221,70 @@ def _check_states(problems: list[dict], cli=None) -> None:
                     "subaction": match.group(1), "known": sorted(known)})
 
 
+
+RETIRED_WORKFLOW_TERMS = (
+    ("writer.maintenance_results", "writer record is retired; receipts live in maintenance.jsonl"),
+    ("writer.json", "writer record is retired"),
+    ("session-bindings", "session bindings are retired"),
+    ("维护写者", "maintenance writer concept is retired"),
+    ("代次", "generation is retired"),
+    ("confirm-executor", "confirm-executor is retired"),
+    ("wf enable", "enable command is retired"),
+    ("`enable`", "enable command is retired"),
+    ("enable 是", "enable command is retired"),
+    ("写权", "write ownership is retired"),
+)
+RETIRED_WORKFLOW_EXEMPT = ("退役", "删除", "不读", "不改", "不存在", "历史", "旧", "没有", "拒绝",
+                           "不设", "不取", "不再", "不需要", "不要", "不是", "已删除")
+
+
+def _check_workflow_retired_terms(problems: list[dict]) -> None:
+    """Shipped workflow docs must not describe retired concepts as current behavior."""
+    paths = list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md"))
+    for path in sorted(paths):
+        for lineno, line in enumerate(_text(path).splitlines(), start=1):
+            if any(marker in line for marker in RETIRED_WORKFLOW_EXEMPT):
+                continue
+            for token, reason in RETIRED_WORKFLOW_TERMS:
+                if token in line:
+                    problems.append({"file": _rel(path), "line": lineno,
+                                     "reason": reason, "text": line.strip()[:160]})
+
+
+IMPLEMENTATION = ROOT / "docs/workflows/wf-framework-implementation.md"
+RETIRED_IMPLEMENTATION_EXACT = (
+    ("protocol` 取 `wf-review-v1", "old review protocol is retired"),
+    ("`read-scope`/`excluded-scope`/`axes`", "report excluded-scope is retired"),
+    ("信封有 `host_id`", "envelope host_id is retired"),
+    ("为每个槽位在暂存目录写", "per-slot request is retired"),
+    ("正文的 `reviewer-id`", "reviewer-id body field is retired"),
+)
+RETIRED_IMPLEMENTATION_TERMS = (
+    ("wflib/writer.py", "writer module is deleted"),
+    ("writer 主记录", "writer main record is retired"),
+    ("handover_for_me", "handover field is retired"),
+    ("writer,handover_for_me", "status --short no longer returns writer fields"),
+    ("writer 记录未被", "writer record no longer exists"),
+    ("writer 整文件", "writer file no longer exists"),
+)
+
+
+def _check_implementation_retired_terms(problems: list[dict]) -> None:
+    """The implementation record must not present deleted surfaces as implemented."""
+    body = _text(IMPLEMENTATION)
+    for token, reason in RETIRED_IMPLEMENTATION_EXACT:
+        if token in body:
+            problems.append({"file": _rel(IMPLEMENTATION), "line": None,
+                             "reason": reason, "text": token})
+    for lineno, line in enumerate(body.splitlines(), start=1):
+        if any(marker in line for marker in RETIRED_WORKFLOW_EXEMPT):
+            continue
+        for token, reason in RETIRED_IMPLEMENTATION_TERMS:
+            if token in line:
+                problems.append({"file": _rel(IMPLEMENTATION), "line": lineno,
+                                 "reason": reason, "text": line.strip()[:160]})
+
+
 def run() -> dict:
     problems: list[dict] = []
     cli = _cli()
@@ -232,6 +296,8 @@ def run() -> dict:
     _check_retired_release_terms(problems)
     _check_skill_authoring_paths(problems)
     _check_thresholds_retired(problems)
+    _check_workflow_retired_terms(problems)
+    _check_implementation_retired_terms(problems)
     return {"ok": not problems, "problems": problems,
             "checked": {
                 "workflows": len(list(WORKFLOWS.glob("*.md"))),

@@ -28,10 +28,8 @@ COVERED = ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/
 def report_body(task_id, round_no, anchor, agent, materials_identity=None):
     axes = {name: {"conclusion": "pass", "basis": "夹具"}
             for name in ("range", "acceptance", "contract", "regression", "testability")}
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": round_no,
-            "review-time": "2026-11-07T00:00:00.000000Z", "review-focus": "范围/验收",
-            "check-anchor": anchor, "read-scope": ["pkg/**"], "excluded-scope": COVERED,
-            "scope-exceptions": [], "axes": axes, "findings": [], "verdict": "pass"}
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": round_no,
+            "check-anchor": anchor, "read-scope": ["pkg/**"], "axes": axes, "findings": [], "verdict": "pass"}
     if materials_identity:
         body["materials"] = {"identity": materials_identity}
     return ("<!-- wf-review-agent:v1 status=done -->\n<!-- wf-review-report:v1 -->\n```json\n"
@@ -79,11 +77,11 @@ def check():
     anchor = facts.get("anchor") or {}
     problems = []
 
-    # ⓪ 署名只认 `--as`：缺它必须报 WF_IDENTITY_UNRESOLVED（不再回退信封 host_id）
+    # ⓪ 署名只认 `--as`：缺它按用法错误拒绝（身份回退已退役）
     rc_missing, payload_missing = H.cli(
         project, ["review-context", "--task", task_id, "--round", str(round_no), "--json"],
         sid="sess-nosign", use_envelope=False)
-    if rc_missing == 0 or (payload_missing or {}).get("code") != "WF_IDENTITY_UNRESOLVED":
+    if rc_missing == 0 or (payload_missing or {}).get("code") != "WF_USAGE_INVALID":
         problems.append(f"缺 --as 未按身份错误拒绝：{rc_missing}/{(payload_missing or {}).get('code')}")
 
     # ① reviewer 给 task id + 轮次 + 署名：路径/材料/锚点都由 context 给

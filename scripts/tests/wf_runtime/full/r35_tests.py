@@ -68,7 +68,7 @@ proc = subprocess.run([wfdrive.PYTHON, os.path.join(F3, ".wf/bin/wf.py"), "task-
                                                     "instance_id": None,
                                                     "activation": {"enabled": True, "start_source": "test",
                                                                    "enabled_at": "2026-11-03T20:00:00.000000Z"}},
-                                        "inputs": {"generation": 1}}))
+                                        "inputs": {}}))
 rec("R3 部分标记返回能力不可用", "WF_CAPABILITY_UNAVAILABLE",
     f"code={'WF_CAPABILITY_UNAVAILABLE' in proc.stdout} rc={proc.returncode}",
     "WF_CAPABILITY_UNAVAILABLE" in proc.stdout)
@@ -76,7 +76,7 @@ preview = subprocess.run([wfdrive.PYTHON, os.path.join(F3, ".wf/bin/repair.py"),
                          capture_output=True, text=True)
 token = re.search(r"预览指纹：([0-9a-f]{8})", preview.stdout)
 apply_run = subprocess.run([wfdrive.PYTHON, os.path.join(F3, ".wf/bin/repair.py"), "--project", F3,
-                            "--apply", "--nonce", token.group(1) if token else "0" * 8],
+                            "--apply", "--preview-digest", token.group(1) if token else "0" * 8],
                            capture_output=True, text=True,
                            input=(token.group(1) + "\n") if token else "")
 rec("R3 修复入口在锁不可识别时拒绝应用", "WF_CAPABILITY_UNAVAILABLE",

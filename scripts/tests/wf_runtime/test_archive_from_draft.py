@@ -68,7 +68,7 @@ class ArchiveShownDraftTest(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "finish.json"
         path.write_text(json.dumps([
             {"source": "TODO human:<来源>", "at": "2026-12-08T00:00:00.000000Z",
-             "subject": "TODO: 待办清单", "choice": "finish", "reason": "TODO"},
+             "subject": "finish t-1", "choice": "finish", "reason": "TODO"},
             {"source": "TODO human:<来源>", "at": "2026-12-08T00:00:00.000000Z",
              "subject": ["src/a.py"], "choice": "commit", "reason": "TODO"},
         ], ensure_ascii=False), encoding="utf-8")

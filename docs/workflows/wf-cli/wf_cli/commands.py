@@ -45,7 +45,7 @@ def installer_command(release_root, target, *, upgrade=False, confirm=False, pyt
 
 
 def independent_command(project, kind, *, local_script=None, release_root=None, purge=False,
-                        apply=False, dispose=None, preview_digest=None, json_mode=False):
+                        apply=False, preview_digest=None, json_mode=False):
     if kind not in ("uninstall", "repair"):
         raise ValueError(kind)
     if local_script and os.path.isfile(local_script):
@@ -61,8 +61,6 @@ def independent_command(project, kind, *, local_script=None, release_root=None, 
         command.append("--purge")
     if apply:
         command.append("--apply")
-    if dispose:
-        command.extend(["--dispose", dispose])
     if preview_digest:
         command.extend(["--preview-digest", preview_digest])
     if json_mode:

@@ -187,7 +187,7 @@ class SubjectAndWriterTest(unittest.TestCase):
         记录文件本身的并发写由 `.wf-lock` 串行化。原先的“空闲需先取写权”出口文案随之删除。
         """
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
-        self.assertIn("写权是诊断事实，**不是任何业务写入的前置**", source)
+        self.assertIn("不设写权/绑定", source)
         self.assertNotIn("先取得写权", source)
 
 

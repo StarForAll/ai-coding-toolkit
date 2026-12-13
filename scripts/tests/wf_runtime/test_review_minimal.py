@@ -21,7 +21,7 @@ class MinimalReportTest(unittest.TestCase):
         return data
 
     def test_skeleton_uses_minimal_protocol(self):
-        text = review.report_skeleton("t1", 1, {"id": "c1"}, "sha256:x", minimal=True)
+        text = review.report_skeleton("t1", 1, {"id": "c1"}, "sha256:x")
         self.assertIn(review.MINIMAL_PROTOCOL, text)
         # 2026-12-08：骨架给 axes 占位（空 = 未覆盖）；不写也不拒判，但写了才算覆盖声明。
         self.assertIn('"axes"', text)
@@ -34,23 +34,23 @@ class MinimalReportTest(unittest.TestCase):
         payload = self.payload()
         payload.pop("read-scope")
         result = review.report_input_problems(payload)
-        reasons = [item["reason"] for item in result["checks"]["minimal"]]
+        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
         self.assertIn("minimal report missing read-scope", reasons)
         # R7：排除面由 launch/导入记录承载，报告不再自报。
         self.assertNotIn("minimal report missing excluded-scope", reasons)
         with_exclusion = self.payload(**{"excluded-scope": ["node_modules/**"]})
-        self.assertEqual(review.report_input_problems(with_exclusion)["checks"]["minimal"], [])
+        self.assertEqual(review.flatten_checks(review.report_input_problems(with_exclusion)["checks"]), [])
 
     def test_minimal_read_scope_must_be_repo_relative(self):
         result = review.report_input_problems(self.payload(**{"read-scope": ["/etc/passwd"]}))
-        reasons = [item["reason"] for item in result["checks"]["minimal"]]
+        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
         self.assertIn("report read-scope must use project-relative paths", reasons)
 
     def test_minimal_read_scope_must_not_intersect_launch_exclusions(self):
         launch = {"exclusions": review.mandatory_exclusions()}
         result = review.report_input_problems(
             self.payload(**{"read-scope": [".env"]}), launch=launch)
-        reasons = [item["reason"] for item in result["checks"]["minimal"]]
+        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
         self.assertIn("report read-scope intersects the launch exclusions", json.dumps(reasons))
 
     def test_minimal_read_scope_must_stay_in_launch_readable_scope(self):
@@ -60,12 +60,12 @@ class MinimalReportTest(unittest.TestCase):
                   "exclusions": review.mandatory_exclusions()}
         result = review.report_input_problems(
             self.payload(**{"read-scope": ["pkg/readme.md"]}), launch=launch)
-        reasons = [item["reason"] for item in result["checks"]["minimal"]]
+        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
         self.assertIn("report read-scope is outside the launch readable_scope", reasons)
 
     def test_valid_minimal_report_has_no_problems(self):
         result = review.report_input_problems(self.payload())
-        self.assertEqual(result["checks"]["minimal"], [])
+        self.assertEqual(review.flatten_checks(result["checks"]), [])
         self.assertEqual(result["verdict"], "pass")
 
     def test_minimal_requires_evidence_and_unique_ids(self):
@@ -73,18 +73,18 @@ class MinimalReportTest(unittest.TestCase):
             {"id": "f1", "severity": "blocking", "statement": "x"},
             {"id": "f1", "severity": "suggestion", "statement": "y", "evidence": "z"},
         ]))
-        reasons = [item["reason"] for item in result["checks"]["minimal"]]
+        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
         self.assertIn("finding requires evidence", reasons)
         self.assertIn("finding id must be unique", reasons)
 
     def test_minimal_report_never_checks_material_identity(self):
         """R4（2026-12-12）：材料身份退役——最小报告不申报、入口也不核该字段。"""
         result = review.report_input_problems(self.payload())
-        self.assertEqual(result["checks"]["minimal"], [])
+        self.assertEqual(review.flatten_checks(result["checks"]), [])
         self.assertNotIn("materials", result["checks"])
         legacy = self.payload()
         legacy["materials"] = {"identity": "sha256:" + "a" * 64}
-        self.assertEqual(review.report_input_problems(legacy)["checks"]["minimal"], [])
+        self.assertEqual(review.flatten_checks(review.report_input_problems(legacy)["checks"]), [])
 
     def test_minimal_axes_are_normalized_for_internal_decide(self):
         normalized = review.normalize_minimal_report(self.payload())

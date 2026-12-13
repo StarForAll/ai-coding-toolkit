@@ -289,17 +289,19 @@ AXES = ("range", "acceptance", "contract", "regression", "testability")
 
 
 def main_review(task_id, slots, findings=(), axes=None, round_no=1):
-    """主会话复核夹具：五轴 pass、逐报告 primary、逐 finding verified。"""
+    """主会话最小复核夹具：采信全部报告、五轴 pass、finding 处置沿用旧字段。"""
     axes = axes or {axis: "pass" for axis in AXES}
-    return {"task": task_id, "round": int(round_no),
-            "axes": {axis: {"conclusion": axes.get(axis, "pass"), "basis": "b",
-                            "sources": ["main"], "finding_refs": []} for axis in AXES},
-            "report_review": [{"slot": slot, "reliance": "primary",
-                               "notes": "报告覆盖与依据可用"} for slot in slots],
-            "finding_review": [{"finding_id": item.get("id"), "slot": slot,
-                                "check": "verified", "basis": "本地复核"}
-                               for slot in slots for item in findings
-                               if not item.get("slot") or item.get("slot") == slot]}
+    payload = {"protocol": "wf-main-min-v1", "task": task_id, "round": int(round_no),
+               "adopt": list(slots) if slots else "all",
+               "axes": {axis: {"conclusion": axes.get(axis, "pass"), "basis": "b",
+                               "sources": ["main"], "finding_refs": []} for axis in AXES},
+               "findings": list(findings), "verdict": "pass"}
+    if findings:
+        payload["finding_review"] = [{"finding_id": item.get("id"), "slot": slot,
+                                      "check": "verified", "basis": "本地复核"}
+                                     for slot in slots for item in findings
+                                     if not item.get("slot") or item.get("slot") == slot]
+    return payload
 
 
 def plan_artifacts_in(root, subject, complexity=None):

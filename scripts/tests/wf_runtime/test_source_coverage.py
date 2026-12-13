@@ -148,6 +148,15 @@ DECLARED_UNVERIFIED = {
                  "候选审计待发行批次重跑",
     "r86_tests": "2026-12-12 阶段 B（R3）：人工调试声明链整体退役，D-11/D-12 的证据核对用例改写为"
                  "退役断言；套件字节变更，候选审计待发行批次重跑",
+    "d1_tests": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "d1_wf_tests": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "p5_f0": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "r49_tests": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "r50_tests": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "r57_tests": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "r60_tests": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "r61_tests": "2026-12-12 wf 旧兼容层退役：套件删除 writer/generation/旧命令夹具依赖，断言同批改写；候选审计待发行批次重跑",
+    "r89_tests": "2026-12-12 wf 旧兼容层退役：重复安装断言从 writer 记录改为安装记录字节；候选审计待发行批次重跑",
 }
 
 
@@ -160,13 +169,13 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(counts["units_total"], 65)
         self.assertEqual(counts["units_by_kind"],
                          {"candidate": 1, "extra": 1, "flow": 4, "manual": 2, "suite": 57})
-        self.assertEqual(counts["repro_discovered"], 84)
-        self.assertEqual(counts["repro_grouped"], 58)
+        self.assertEqual(counts["repro_discovered"], 82)
+        self.assertEqual(counts["repro_grouped"], 56)
         self.assertEqual(counts["repro_ungrouped"], 26)
         self.assertEqual(counts["repro_with_metadata"], 7)
         self.assertEqual(counts["repro_candidate_clean"], 3)
         # 候选实跑通过的单元数（其余合格单元按 DECLARED_UNVERIFIED 登记，待发行批次重跑）
-        self.assertEqual(counts["units_candidate_verified"], 7)
+        self.assertEqual(counts["units_candidate_verified"], 1)
         self.assertEqual(counts["units_kept_dev_only"], 1)
         self.assertEqual(counts["units_pending_promotion"], 0)
         self.assertEqual(counts["units_not_tested"], 0)

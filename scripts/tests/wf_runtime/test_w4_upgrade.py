@@ -526,8 +526,6 @@ class UpgradeApplyTest(unittest.TestCase):
         self.assertEqual(repair_entry["decision"], "human (upgrade --keep)")
         journal = (self.target / ".wf/install/maintenance.jsonl").read_text(encoding="utf-8")
         self.assertIn("upgrade-", journal)
-        writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
-        self.assertEqual(writer["state"], "idle")
 
     def test_apply_restore_missing_path_works(self):
         import contextlib
@@ -648,7 +646,7 @@ class UpgradeApplyTest(unittest.TestCase):
 
 class PrerequisitesTest(Harness):
     def _run(self):
-        problems, wip, writer = install.upgrade_prerequisites(str(self.target))
+        problems, wip = install.upgrade_prerequisites(str(self.target))
         return problems, wip
 
     def test_idle_project_passes(self):
@@ -695,8 +693,7 @@ class PrerequisitesTest(Harness):
 
     def test_missing_writer_is_diagnostic_not_a_problem(self):
         (self.target / ".wf/writer.json").unlink()
-        problems, _wip, writer = install.upgrade_prerequisites(str(self.target))
-        self.assertIsNone(writer)
+        problems, _wip = install.upgrade_prerequisites(str(self.target))
         self.assertFalse(any("writer" in p.get("reason", "") for p in problems), problems)
 
     def test_unresolved_handoff_wip_blocks(self):

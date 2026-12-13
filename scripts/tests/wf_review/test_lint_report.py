@@ -28,12 +28,10 @@ AXES = {"range": "pass", "acceptance": "pass", "contract": "pass",
 
 
 def report(**overrides):
-    payload = {"protocol": review.PROTOCOL, "task-id": "t1", "round": 1,
-               "review-time": "2026-11-09T00:00:00Z",
-               "review-focus": "范围、验收、契约、回归、可测性",
+    payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
                "check-anchor": {"check_id": "c1", "check_anchor": "sha256:x"},
-               "read-scope": ["pkg/**"], "excluded-scope": list(COVERED),
-               "scope-exceptions": [], "axes": dict(AXES),
+               "read-scope": ["pkg/**"],
+               "axes": dict(AXES),
                "findings": [], "verdict": "pass"}
     payload.update(overrides)
     return payload
@@ -50,11 +48,11 @@ class LintReportTest(unittest.TestCase):
         payload = report(verdict="fail", findings=[
             {"id": "f1", "severity": "suggestion"}])
         payload["axes"]["contract"] = "fail"          # 轴 fail 却没有 blocking 依据
-        payload.pop("review-focus")                  # 必填字段缺失
+        payload.pop("read-scope")                    # 必填字段缺失
         facts = review.lint_report(None, None, render(payload))
         self.assertFalse(facts["ok"])
         reasons = json.dumps(facts["problems"], ensure_ascii=False)
-        self.assertIn("review-focus", reasons)        # 字段缺失
+        self.assertIn("read-scope", reasons)          # 字段缺失
         self.assertIn("一义三用", reasons)             # 轴 fail 无 blocking
         checks = {item["check"] for item in facts["checks"]}
         self.assertTrue({"protocol", "required-fields", "axes-and-verdict"} <= checks)

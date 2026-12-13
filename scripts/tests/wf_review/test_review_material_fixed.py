@@ -7,8 +7,8 @@
 - 旧轮的调用文本（人可能还在用）在旧轮被取代后仍能取材料/建草稿。
 
 2026-12-12（R4）：材料身份子系统整体退役——不再有 `materials-manifest.json`、五态身份、
-`--restore` 的材料身份语义。材料是**纯派生数据**：每次 `review-context` 按当前 Check 重出
-（staging 原子发布），锚点是唯一新鲜度门禁。因此本文件只保留"授权事实 + 物化行为 + 旧轮拦截"，
+`--restore` 的材料身份语义。材料是**纯派生数据**：首次按当前 Check 物化（staging 原子发布），
+同一锚点的续写复用已有材料；锚点是唯一新鲜度门禁。因此本文件只保留"授权事实 + 物化行为 + 旧轮拦截"，
 身份/漂移/采纳类用例随机制一并删除。
 """
 
@@ -82,8 +82,8 @@ class MaterialFixedTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         records.write_json(path, {"task-id": self.task_id, "round": 1})
 
-    def test_each_call_rematerializes_from_the_current_check(self):
-        """材料是纯派生数据：每次取材料都按当前 Check 重出，没有 manifest、没有复用分支。"""
+    def test_resume_reuses_materials_for_the_same_check(self):
+        """材料是纯派生数据：同一锚点的续写复用已有材料，锚点变化才重出。"""
         with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
                 mock.patch.object(review.scope_mod, "delivery_set",
                                   return_value=self._delivery()), \
@@ -101,10 +101,56 @@ class MaterialFixedTest(unittest.TestCase):
                 mock.patch.object(review, "write_materials",
                                   side_effect=_complete_materials("second\n")) as wm:
             second = review.context(self._ctx(), self.task, 1, as_value="pi")
-        self.assertEqual(wm.call_count, 1, "续写也按当前 Check 重出材料")
+        self.assertEqual(wm.call_count, 0, "同一锚点续写不重出材料")
         self.assertEqual((self._materials_dir() / "diff.patch").read_text(encoding="utf-8"),
-                         "second\n")
+                         "first\n")
         self.assertNotIn("materials_check", second["facts"])
+
+    def test_failed_material_build_is_retried(self):
+        calls = {"n": 0}
+
+        def _flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("write failed")
+            return _complete_materials("ok\n")(*args, **kwargs)
+
+        with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
+                mock.patch.object(review.scope_mod, "delivery_set",
+                                  return_value=self._delivery()), \
+                mock.patch.object(review, "write_materials", side_effect=_flaky):
+            with self.assertRaises(OSError):
+                review.context(self._ctx(), self.task, 1, as_value="pi")
+            self.assertFalse(self._materials_dir().exists())
+            review.context(self._ctx(), self.task, 1, as_value="pi")
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual((self._materials_dir() / "diff.patch").read_text(encoding="utf-8"), "ok\n")
+
+    def test_second_reviewer_reuses_round_materials(self):
+        with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
+                mock.patch.object(review.scope_mod, "delivery_set",
+                                  return_value=self._delivery()), \
+                mock.patch.object(review, "write_materials",
+                                  side_effect=_complete_materials("first\n")) as wm:
+            first = review.context(self._ctx(), self.task, 1, as_value="pi")
+            second = review.context(self._ctx(), self.task, 1, as_value="zcode")
+        self.assertEqual(wm.call_count, 1)
+        self.assertNotEqual(first["facts"]["report_path"], second["facts"]["report_path"])
+        self.assertEqual((self._materials_dir() / "diff.patch").read_text(encoding="utf-8"),
+                         "first\n")
+
+    def test_reset_clears_an_in_progress_report_before_resume(self):
+        with mock.patch.object(review, "_current_anchor", return_value=(ANCHOR, {})), \
+                mock.patch.object(review.scope_mod, "delivery_set",
+                                  return_value=self._delivery()), \
+                mock.patch.object(review, "write_materials",
+                                  side_effect=_complete_materials("first\n")):
+            first = review.context(self._ctx(), self.task, 1, as_value="pi")
+            target = first["facts"]["report_path"]
+            self.assertTrue(os.path.isfile(target))
+            cleared = review.context(self._ctx(), self.task, 1, as_value="pi", reset=True)
+        self.assertTrue(cleared["facts"]["cleared"])
+        self.assertFalse(os.path.exists(target))
 
     def test_resume_facts_carry_launch_scope_and_real_request_path(self):
         self._stage_request_files()

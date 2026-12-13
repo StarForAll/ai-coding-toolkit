@@ -26,8 +26,7 @@ DECIDED_AT = "2026-12-12T00:00:00.000000Z"
 
 
 def _report(findings):
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": 2,
-            "review-time": DECIDED_AT, "review-focus": "x",
+    body = {"protocol": "wf-review-min-v1", "task-id": "t1", "round": 2,
             "check-anchor": {"check_id": "c1", "check_anchor": ANCHOR},
             "read-scope": ["materials"], "axes": {}, "findings": findings,
             "verdict": "pass"}
@@ -63,10 +62,12 @@ class PostPassAdoptionTest(unittest.TestCase):
                               "report_digest": records.file_digest(self.root / self.report_rel),
                               "anchor": {"check_id": "c1", "check_anchor": ANCHOR}}],
                 "rounds": [{"round": 2, "verdict": "pass", "check_id": "c1",
+                            "anchor": {"check_id": "c1", "check_anchor": ANCHOR},
                             "slots": ["s1"], "image": {"s1": records.file_digest(
                                 self.root / self.report_rel)},
                             "decided_at": DECIDED_AT}],
                 "result": {"round": 2, "verdict": "pass", "check_id": "c1",
+                           "anchor": {"check_id": "c1", "check_anchor": ANCHOR},
                            "decided_at": DECIDED_AT,
                            "imported": [{"slot": "s1",
                                          "report_digest": records.file_digest(
@@ -88,9 +89,18 @@ class PostPassAdoptionTest(unittest.TestCase):
         self.assertEqual(entry["round"], 2)
         self.assertEqual(entry["passed_check_id"], "c1")     # 入口取，不信自报
         self.assertEqual(entry["check_id"], "c4")
+        self.assertEqual(entry["passed_anchor"], ANCHOR)
+        self.assertEqual(entry["anchor"], None)
         self.assertEqual(entry["finding_ids"], ["f2"])
         self.assertTrue(entry["by"].startswith("ai:"))
         self.assertEqual(entry["at"], entry["at"])
+
+    def test_round_without_anchor_is_rejected(self):
+        """轮次缺 anchor 时拒绝采纳，不能写出 passed_anchor=null。"""
+        self.task["reviews"]["rounds"][0].pop("anchor", None)
+        with self.assertRaises(tasks.TaskError) as caught:
+            self._record({"round": 2, "finding_ids": ["f2"], "basis": "x"})
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
     def test_blocking_finding_is_rejected(self):
         with self.assertRaises(tasks.TaskError) as caught:
@@ -111,14 +121,34 @@ class PostPassAdoptionTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
         self.assertIn("pass", caught.exception.facts["reason"])
 
-    def test_second_adoption_in_the_same_round_is_rejected(self):
-        self.task["reviews"]["post_pass_adoptions"] = [
-            {"round": 2, "passed_check_id": "c1", "check_id": "c4",
-             "finding_ids": ["f2"], "basis": "x", "at": "2026-12-12T01:00:00.000000Z"}]
+    def test_conflicting_severity_across_reports_is_rejected_without_order_dependence(self):
+        second_rel = ".wf/tasks/t1/review/round-2/review-pi2.md"
+        second = self.root / second_rel
+        second.write_text(_report([
+            {"id": "f2", "severity": "blocking", "statement": "另一份报告判 blocking",
+             "evidence": "pkg/a.py:3", "assertion_ref": "a:1"},
+        ]), encoding="utf-8")
+        self.task["reviews"]["imported"].append({
+            "round": 2, "slot": "s2", "agent": "pi2", "report_path": second_rel,
+            "report_digest": records.file_digest(second),
+            "anchor": {"check_id": "c1", "check_anchor": ANCHOR}})
+        self.task["reviews"]["rounds"][0]["image"]["s2"] = records.file_digest(second)
+        self.task["reviews"]["rounds"][0]["slots"].append("s2")
         with self.assertRaises(tasks.TaskError) as caught:
-            self._record({"round": 2, "finding_ids": ["f2"], "basis": "y"})
+            self._record({"round": 2, "finding_ids": ["f2"], "basis": "x"})
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        self.assertIn("one post-pass adoption", caught.exception.facts["reason"])
+        self.assertIn("conflicting severities", caught.exception.facts["reason"])
+        self.assertEqual({row["slot"] for row in caught.exception.facts["occurrences"]},
+                         {"s1", "s2"})
+
+    def test_second_adoption_in_the_same_round_may_be_recorded(self):
+        """R5：同轮可重记录/合并；不再"每轮只一条"硬拒。"""
+        self.task["reviews"]["post_pass_adoptions"] = [
+            {"round": 2, "passed_check_id": "c1", "passed_anchor": ANCHOR,
+             "check_id": "c4", "anchor": None,
+             "finding_ids": ["f2"], "basis": "x", "at": "2026-12-12T01:00:00.000000Z"}]
+        entry = self._record({"round": 2, "finding_ids": ["f2"], "basis": "y"})
+        self.assertEqual(entry["finding_ids"], ["f2"])
 
     def test_superseded_round_is_rejected(self):
         self.task["reviews"]["rounds"].append({"round": 3, "verdict": "pass",
@@ -141,6 +171,9 @@ class ReviewBindingAdoptionTest(unittest.TestCase):
                 "last_round": 2,
                 "launches": [{"round": 2}],
                 "imported": [{"round": 2, "slot": "s1", "report_digest": "sha256:" + "b" * 64}],
+                "rounds": [{"round": 2, "verdict": "pass", "check_id": "c1",
+                            "anchor": {"check_anchor": "OLD"},
+                            "slots": ["s1"], "image": {"s1": "sha256:" + "b" * 64}}],
                 "result": {"round": 2, "verdict": "pass", "check_id": "c1",
                            "anchor": {"check_anchor": "OLD"},
                            "decided_at": "2026-12-12T00:00:00.000000Z",
@@ -150,7 +183,8 @@ class ReviewBindingAdoptionTest(unittest.TestCase):
         }
 
     def test_adoption_keeps_c4_binding(self):
-        adoption = {"round": 2, "passed_check_id": "c1", "check_id": "c4",
+        adoption = {"round": 2, "passed_check_id": "c1", "passed_anchor": "OLD",
+                    "check_id": "c4", "anchor": "NEW",
                     "finding_ids": ["f2"], "basis": "只改了建议涉及的命名",
                     "at": "2026-12-12T01:00:00.000000Z"}
         facts = gates.review_binding(SimpleNamespace(root="."), self._task(adoption))
@@ -163,7 +197,8 @@ class ReviewBindingAdoptionTest(unittest.TestCase):
         self.assertEqual(facts["blockers"], ["check_id_changed"])
 
     def test_adoption_recorded_before_the_decision_does_not_bind(self):
-        adoption = {"round": 2, "passed_check_id": "c1", "check_id": "c4",
+        adoption = {"round": 2, "passed_check_id": "c1", "passed_anchor": "OLD",
+                    "check_id": "c4", "anchor": "NEW",
                     "finding_ids": ["f2"], "basis": "x",
                     "at": "2026-12-11T00:00:00.000000Z"}
         facts = gates.review_binding(SimpleNamespace(root="."), self._task(adoption))

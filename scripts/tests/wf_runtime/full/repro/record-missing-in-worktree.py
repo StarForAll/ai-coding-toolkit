@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """F-68／设计稿 §5.4：任务记录提交进历史后从工作树删除，
-`task-check` 必须 `WF_RECORD_INVALID`（结构化 JSON、带恢复出口），
+`task-check` 必须 `WF_TARGET_MISSING`（结构化 JSON、带恢复出口），
 `inspect` 必须把该目录列入 `broken_task_dirs`；恢复文件后同一检查通过。
 
 注入形态（2026-11-12 调整）：把「记录缺失」分支的原因码换掉（`WF_RECORD_INVALID` →
@@ -52,10 +52,8 @@ def check():
     problems = []
     if rc == 0:
         problems.append("工作树缺任务记录仍放行（rc=0）")
-    if (payload or {}).get("code") != "WF_RECORD_INVALID":
-        problems.append(f"原因码不是 WF_RECORD_INVALID：{(payload or {}).get('code')}")
-    if not facts.get("exits"):
-        problems.append("未给恢复出口")
+    if (payload or {}).get("code") != "WF_TARGET_MISSING":
+        problems.append(f"原因码不是 WF_TARGET_MISSING：{(payload or {}).get('code')}")
     if not (payload or {}).get("exit"):
         problems.append("缺 exit 提示")
     if problems:

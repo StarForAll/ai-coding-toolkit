@@ -24,7 +24,7 @@ def decision(path, items):
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "V5 调试计数用例",
                      "--template", f"{F}/.wf/templates/task", "--json"])
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 if not task_id:
     print("task-new failed:", json.dumps(payload, ensure_ascii=False)[:600])
     raise SystemExit(1)
@@ -49,7 +49,7 @@ decision(wfdrive.temp("v5_approve.json"), [{"source": "human (sess-E)", "at": at
                                    "object_digest": digest,
                                    "artifacts": wfdrive.plan_artifacts(f"approve {task_id}"),
                                    "choice": "approve", "reason": "V5"}])
-inputs = {"generation": gen}
+inputs = {}
 rc, payload, _ = wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("v5_approve.json"), "--json"], inputs)
 rec("准备：批准", "pass", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["task-start", "--task", task_id, "--json"], inputs)

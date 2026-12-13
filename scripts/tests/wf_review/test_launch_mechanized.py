@@ -195,19 +195,17 @@ class MechanizedLaunchTest(LaunchHarness):
         launch = records.load_json(self.task_dir / "task.json")["reviews"]["launches"][-1]
         self.assertEqual(launch["slots"], [])
 
-    def test_legacy_string_exclusions_are_normalized(self):
+    def test_legacy_string_exclusions_are_rejected(self):
         self.authorize_export()
         request = self.write_request({
             "diff": {"source": "delivery_set", "paths": ["pkg/a.py"]},
             "requirement": ".wf/tasks/t1/prd.md",
             "test_results": {"check": "c1"},
         }, exclusions="pkg/private/**")
-        self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
-                     request_path=request)
-        task = records.load_json(self.task_dir / "task.json")
-        entry = task["reviews"]["launches"][-1]
-        self.assertIn("pkg/private/**", entry["exclusions"])
-        self.assertIn(".env", entry["exclusions"])
+        with self.assertRaises(review.ReviewError) as caught:
+            self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
+                         request_path=request)
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
 
     def test_request_cannot_override_verified_export_decision(self):
         self.authorize_export()

@@ -20,7 +20,7 @@ def step(label, rc, payload):
     return payload
 
 
-rc, payload, _ = wf(["enable", "--json"])
+rc, payload, _ = wf(["status", "--json"])
 step("enable", rc, payload)
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "新增 multiply 函数",
                      "--template", f"{F}/.wf/templates/task", "--json"])

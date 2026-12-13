@@ -36,14 +36,14 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 def make_task(title, touch, sid="sess-X1"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -51,7 +51,7 @@ def make_task(title, touch, sid="sess-X1"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, sid="sess-X1"):
@@ -59,7 +59,7 @@ def approve(task_id, digest, gen, sid="sess-X1"):
     item["plan"] = {"complexity": "complex"}
     return wf(["task-approve", "--task", task_id, "--decision",
                dfile(wfdrive.temp(f"r53_{task_id}_a.json"), [item]), "--json"],
-              {"generation": gen, "complexity": "complex"}, sid)
+              {"complexity": "complex"}, sid)
 
 
 DESIGN_OK = "# 设计\n\n## 契约\n\n不改变对外签名。\n\n## 数据流\n\n入参直传。\n\n## 取舍\n\n不做缓存。\n"
@@ -108,9 +108,9 @@ open(os.path.join(dir1, "design.md"), "w").write(DESIGN_OK)
 rc, payload, _ = approve(task1, d1, gen1, "sess-X1")
 rec("R53 补齐后批准通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
-rc, payload, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-X1")
+rc, payload, _ = wf(["task-start", "--task", task1, "--json"], {}, "sess-X1")
 rec("R53 补齐后开工通过", "WF_OK", (payload or {}).get("code"), rc == 0)
-wf(["task-pause", "--task", task1, "--reason", "R53 收尾", "--json"], {"generation": write_gen()}, "sess-X1")
+wf(["task-pause", "--task", task1, "--reason", "R53 收尾", "--json"], {}, "sess-X1")
 
 json.dump(results, open(wfdrive.temp("r53_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

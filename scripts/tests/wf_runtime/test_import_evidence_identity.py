@@ -55,12 +55,9 @@ class ImportHarness(unittest.TestCase):
         self._tmp.cleanup()
 
     def write_report(self, text="正文第一版"):
-        body = {"protocol": "wf-review-v1", "task-id": "t1", "round": 1,
-                "review-time": "2026-11-11T00:00:00.000000Z", "review-focus": "x",
+        body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
                 "check-anchor": {"check_id": "c1", "check_anchor": ANCHOR},
                 "read-scope": ["pkg/**"],
-                "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
-                "scope-exceptions": [],
                 "axes": {name: "pass" for name in review.REVIEW_AXES},
                 "findings": [], "verdict": "pass"}
         self.report.write_text("<!-- wf-review-agent:v1 status=done -->\n" + review.REPORT_MARKER
@@ -143,53 +140,15 @@ class ImportIdentityTest(ImportHarness):
         self.assertEqual(self.imported()[0]["report_digest"], digest)
         self.assertFalse(self.imported_copy.exists())
 
-    def test_legacy_record_gets_its_digest_when_bytes_are_unchanged(self):
+    def test_legacy_record_without_digest_is_rejected(self):
+        """当前格式必须带 report_digest；缺摘要的旧记录不再补登记。"""
         self.write_report()
         self.import_report()
         self.strip_digest()
-        self.import_report()          # 磁盘上就是这份字节：补摘要，不算替换
-        self.assertTrue(self.imported()[0]["report_digest"])
-
-    def test_legacy_record_with_changed_bytes_needs_restore(self):
-        self.write_report()
-        self.import_report()
-        self.strip_digest()
-        self.imported_copy.unlink()
-        self.write_report("正文第二版")
         with self.assertRaises(review.ReviewError) as caught:
             self.import_report()
-        self.assertIn("--restore", caught.exception.facts["reason"])
-        self.import_report(restore=True)
-        self.assertTrue(self.imported()[0]["report_digest"])
-
-    def test_restore_is_rejected_on_first_import(self):
-        self.write_report()
-        with self.assertRaises(review.ReviewError) as caught:
-            self.import_report(restore=True)
-        self.assertIn("首次导入", caught.exception.facts["reason"])
-        self.assertEqual(self.imported(), [])
-
-
-class RestoreSemanticsTest(ImportHarness):
-    """A5：`--restore` 只还原原身份（round/slot/report_path），**不改写 anchor**。"""
-
-    def test_restore_keeps_the_recorded_anchor(self):
-        self.write_report()
-        self.import_report()
-        task = records.load_json(self.task_dir / "task.json")
-        entry = task["reviews"]["imported"][0]
-        entry.pop("report_digest", None)
-        # 原记录绑定的是旧 check（同一 anchor，不同 check_id）：restore 不得把它改成当前 check
-        entry["anchor"] = {"check_id": "c0", "check_anchor": ANCHOR}
-        records.write_json(self.task_dir / "task.json", task)
-        self.imported_copy.unlink()
-        self.write_report("正文第二版")
-        self.import_report(restore=True)
-        restored = self.imported()[0]
-        self.assertEqual(restored["anchor"], {"check_id": "c0", "check_anchor": ANCHOR})
-        # R12（2026-12-12）：槽位即报告身份（声明槽位退役）。
-        self.assertEqual((restored["round"], restored["slot"]), (1, "pi"))
-        self.assertTrue(restored["report_digest"])
+        self.assertIn("record lacks report_digest", caught.exception.facts["reason"])
+        self.assertIsNone(self.imported()[0].get("report_digest"))
 
     def test_normal_import_still_binds_the_current_check(self):
         self.write_report()

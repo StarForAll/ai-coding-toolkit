@@ -2,8 +2,8 @@
 """repair.py — 独立受控修复入口（实现稿 §3.3、§4.5.1；机制稿 §5.4）。
 
 单文件、仅标准库、**不导入 wflib**：坏运行时下仍可达。
-预览 → 终端短指纹 → 同锁重核 → 受控应用 → 回执。支持写权复位、维护组处置（--dispose）
-与按人指定来源恢复记录（--restore/--from）。
+预览 → 终端短指纹 → 同锁重核 → 受控应用 → 回执。支持清理中断的维护标记
+与按人指定来源恢复记录（--restore/--from）；不读、不改 writer 或旧会话绑定文件。
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import hashlib
 import json
 import os
 import secrets
+import subprocess
+import shutil
 import sys
 import uuid
 
@@ -370,147 +372,17 @@ def ok(message, facts=None, json_mode=False):
 
 
 def build_preview(root, action):
-    writer_path = os.path.join(root, ".wf/writer.json")
-    writer = read_json(writer_path)
-    bindings = []
-    directory = os.path.join(root, ".wf/session-bindings")
-    if os.path.isdir(directory):
-        for name in sorted(os.listdir(directory)):
-            if name.endswith(".json"):
-                bindings.append({"path": f".wf/session-bindings/{name}",
-                                 "digest": file_digest(os.path.join(directory, name))})
     marker = maintenance_read(root)
     return {
         "operation": action,
         "target_root": os.path.abspath(root),
-        "writer": {"state": (writer or {}).get("state"),
-                   "generation": (writer or {}).get("generation"),
-                   "holder": (writer or {}).get("holder")},
         "maintenance": marker,
-        "bindings": bindings,
-        "selected_paths": [".wf/writer.json"],
-        "intended_after": "清理中断的维护标记；旧 writer 置 idle（不改代次，保留维护回执）",
+        "selected_paths": [".wf/.runtime/maintenance.json"],
+        "intended_after": "清理中断的维护标记；不读、不改 writer 或旧会话绑定文件",
     }
 
 
-def dispose_plan(root, plan_path):
-    plan = read_json(plan_path)
-    if not isinstance(plan, dict):
-        return blocker("WF_PATH_INVALID", "处置计划不可解析", {"path": plan_path})
-    operation = plan.get("operation")
-    disposition = plan.get("disposition")
-    if not operation or not isinstance(disposition, dict):
-        return blocker("WF_SEMANTIC_DECISION", "处置计划需含 operation 与 disposition")
-    writer_path = os.path.join(root, ".wf/writer.json")
-    writer = read_json(writer_path)
-    if not isinstance(writer, dict) or "__invalid__" in writer:
-        return blocker("WF_RECORD_INVALID", "writer 记录不可解析，不能写回处置")
-    receipts = writer.get("maintenance_results") or []
-    targets = [entry for entry in receipts if entry.get("operation") == operation]
-    if not targets:
-        return blocker("WF_HISTORY_UNRESOLVED", "未找到对应维护回执", {"operation": operation})
-    if len(targets) > 1:
-        # 同一 operation 有多条回执时，预览只展示一条而写入全改会造成"改了没看见"：
-        # 交人先明确处置哪一条（预览与写入面必须同一集合）
-        return blocker("WF_SEMANTIC_DECISION", "同一 operation 存在多条维护回执，无法确定处置对象",
-                       {"operation": operation, "count": len(targets),
-                        "exits": ["按 operation 唯一化后重新预览", "人工核对重复回执"]})
-    targets[0]["disposition"] = disposition
-    writer["revision"] = int(writer.get("revision", 0)) + 1
-    writer["updated_at"] = now_str()
-    write_json(writer_path, writer)
-    return ok("OK  WF_OK\n已写回维护组处置（不改业务内容）", {"operation": operation})
-
-
-
-
-def dispose_preview(root, plan_path):
-    """处置回写的只读预览：核计划形状、writer 状态与目标回执。"""
-    plan = read_json(plan_path)
-    if not isinstance(plan, dict) or "__invalid__" in plan:
-        return None, blocker("WF_PATH_INVALID", "处置计划不可解析", {"path": plan_path})
-    operation = plan.get("operation")
-    disposition = plan.get("disposition")
-    if not operation or not isinstance(disposition, dict):
-        return None, blocker("WF_SEMANTIC_DECISION", "处置计划需含 operation 与 disposition")
-    writer = read_json(os.path.join(root, ".wf/writer.json"))
-    if not isinstance(writer, dict) or "__invalid__" in writer:
-        return None, blocker("WF_RECORD_INVALID", "writer 记录不可解析，不能写回处置")
-    # 处置回写只改该回执的 disposition 字段：互斥由同一最小锁保证，不要求写权空闲
-    target = [entry for entry in writer.get("maintenance_results") or []
-              if entry.get("operation") == operation]
-    if not target:
-        return None, blocker("WF_HISTORY_UNRESOLVED", "未找到对应维护回执", {"operation": operation})
-    entry = target[0]
-    return {
-        "operation": "dispose",
-        "target_root": os.path.abspath(root),
-        "receipt_operation": operation,
-        "receipt_result": entry.get("result"),
-        "writer_state": writer.get("state"),
-        "writer_holder": writer.get("holder"),
-        "receipt_paths": [change.get("path") for change in entry.get("changes") or []],
-        "disposition": disposition,
-        "intended_after": "只写该维护回执的 disposition 字段；不改资产、不改业务记录",
-    }, None
-
-
-def dispose_flow(root, plan_path, apply_now, nonce, json_mode, preview_digest=None):
-    preview, error = dispose_preview(root, plan_path)
-    if error is not None:
-        return error
-    token = PreviewToken()
-    issued = token.issue(preview, nonce=nonce)
-    lines = [
-        "wf 维护组处置预览（未写入任何文件）",
-        f"目标：{preview['target_root']}",
-        f"回执：{preview['receipt_operation']}（result={preview['receipt_result']}）",
-        f"当前维护持有：state={preview['writer_state']}（回写只改 disposition，不动 holder/代次）",
-        f"回执路径：{len(preview['receipt_paths'])} 项",
-        f"处置：{json.dumps(preview['disposition'], ensure_ascii=False, sort_keys=True)}",
-        "写入范围：仅该回执的 disposition 字段",
-        f"预览摘要：{token.digest()}",
-        f"预览指纹：{issued}",
-    ]
-    sys.stdout.write("\n".join(lines) + "\n")
-    sys.stdout.flush()
-    if not apply_now:
-        sys.stdout.write("确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
-        sys.stdout.flush()
-        return ok("", {"preview": base, "token_digest": token.digest()}, json_mode)
-    supplied = preview_confirmation(preview_digest)
-    if supplied is None:
-        return blocker("WF_SEMANTIC_DECISION",
-                       "确认动作须由人给出：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",
-                       {"reason": "no confirmation supplied", "preview_digest": token.digest()}, json_mode)
-    if not token.confirm(supplied):
-        return blocker("WF_PREVIEW_STALE", "预览指纹不匹配或预览已失效（需在同一进程重新预览）", {}, json_mode)
-    try:
-        with Lock(root):
-            # 确认后在同一把锁内重算处置预览：计划文件被改动即失效（机制稿 §10.3）
-            fresh, fresh_error = dispose_preview(root, plan_path)
-            if fresh_error is not None:
-                return fresh_error
-            if digest_of(fresh) != token.digest():
-                return blocker("WF_PREVIEW_STALE",
-                               "预览已失效：确认后处置计划与预览不一致，请重新预览",
-                               {"preview_digest": token.digest(), "current_digest": digest_of(fresh)},
-                               json_mode)
-            return dispose_plan(root, plan_path)
-    except RuntimeError as exc:
-        # dispose 不要求写权空闲，只需要互斥：出口要写清"稍后重试即可"，别让人按写权抢占去处置
-        return blocker("WF_WRITER_BUSY",
-                       f"{exc}；该动作不要求写权空闲、只需互斥，稍后重试即可（无需交接/抢占写权）",
-                       {"target": root, "lock": os.path.join(os.path.abspath(root), ".wf-lock"),
-                        "guidance": "dispose 只回写维护回执的 disposition；等当前持有者释放后重试即可"},
-                       json_mode)
-    except ValueError as exc:
-        return blocker("WF_CAPABILITY_UNAVAILABLE", f"锁对象异常：{exc}（按 facts 核对；不自动覆盖或删除锁文件）",
-                       {"target": root, "lock": os.path.join(os.path.abspath(root), ".wf-lock")}, json_mode)
-
-
 RECORD_SUFFIXES = (
-    ".wf/session-bindings/",
     ".wf/workflow-runs/",
 )
 
@@ -529,7 +401,7 @@ def _inside_root(root, relative):
            for prefix in RECORD_SUFFIXES):
         allowed = True
     if not allowed:
-        return None, "只接受任务/实例/绑定记录（task.json、session-bindings/*.json、workflow-runs/*.json）"
+        return None, "只接受任务/实例记录（task.json、workflow-runs/*.json）"
     absolute = os.path.realpath(os.path.join(root, *norm.split("/")))
     root_real = os.path.realpath(root)
     if absolute != root_real and not absolute.startswith(root_real + os.sep):
@@ -548,21 +420,18 @@ def _record_id_problem(relative, payload):
             return "任务记录缺少 id"
         if directory != source_id and not directory.startswith(source_id + "-"):
             return f"来源 id {source_id!r} 与任务目录 {directory!r} 不一致"
-    elif relative.startswith(".wf/session-bindings/"):
-        if payload.get("id") != parts[-1][:-5]:
-            return "绑定记录的 id 与文件名不一致"
     elif relative.startswith(".wf/workflow-runs/"):
         if payload.get("id") != parts[-1][:-5]:
             return "实例记录的 id 与文件名不一致"
     return None
 
 
-def _append_ledger(root, operation, changes):
+def _append_ledger(root, operation, changes, head_before=None):
     path = os.path.join(root, ".wf/install")
     try:
         os.makedirs(path, exist_ok=True)
-        entry = {"operation": operation, "at": now_str(), "changes": changes,
-                 "result": "applied_pending_commit", "disposition": None}
+        entry = {"operation": operation, "at": now_str(), "head_before": head_before,
+                 "changes": changes, "result": "applied_pending_commit", "disposition": None}
         with open(os.path.join(path, "maintenance.jsonl"), "a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
         return None
@@ -592,8 +461,7 @@ def restore_preview(root, relative, source):
         "path": relative, "target": target,
         "current": file_digest(target), "new": file_digest(source),
         "source": os.path.abspath(source), "intended_after": "以来源文件原子替换目标记录",
-        "writer_state": (read_json(os.path.join(root, ".wf/writer.json")) or {}).get("state")
-        if isinstance(read_json(os.path.join(root, ".wf/writer.json")), dict) else None,
+        "maintenance": maintenance_read(root),
     }, None
 
 
@@ -613,11 +481,27 @@ def restore_apply(root, preview):
     with open(tmp, "wb") as handle:
         handle.write(data)
     os.replace(tmp, target)
+    _head = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
+                           cwd=root, capture_output=True, text=True, check=False)
     problem = _append_ledger(root, f"repair-restore-{secrets.token_hex(6)}",
                              [{"path": relative, "before": preview["current"],
-                               "after": file_digest(target)}])
+                               "after": file_digest(target)}],
+                             head_before=(_head.stdout.strip() or None
+                                          if _head.returncode == 0 else None))
+    if problem:
+        # 回执写不进去就不能报成功：把目标恢复到操作前状态，交人重试。
+        if os.path.exists(backup):
+            shutil.copyfile(backup, target)
+        elif preview.get("current") is None:
+            try:
+                os.remove(target)
+            except FileNotFoundError:
+                pass
+        return blocker("WF_RECORD_INVALID",
+                       f"记录已替换，但维护回执登记失败：{problem}",
+                       {"path": relative, "backup": backup}, False)
     return ok("OK  WF_OK\n已按来源文件恢复记录（原文件备份在 .wf/.runtime/repair-backups）",
-              {"path": relative, "backup": backup, "ledger": problem}, False)
+              {"path": relative, "backup": backup}, False)
 
 
 def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_fn,
@@ -667,7 +551,6 @@ def main(argv=None):
                         help="预览回显的指纹（8 位十六进制）：与终端输入二选一，绑定本次预览")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--nonce", default=None, help="仅测试形态：注入固定预览指纹")
-    parser.add_argument("--dispose", default=None, help="维护组处置计划（预览 → 短指纹 → 回写）")
     parser.add_argument("--restore", default=None, help="按人指定来源恢复一条项目记录（相对路径）")
     parser.add_argument("--from", dest="source", default=None, help="--restore 的来源文件")
     parser.add_argument("--token-parity-check", action="store_true")
@@ -683,10 +566,6 @@ def main(argv=None):
                        {"project": root, "cwd": os.getcwd()}, args.json)
     if not os.path.isdir(os.path.join(root, ".wf")):
         return blocker("WF_CAPABILITY_UNAVAILABLE", "目标不是 wf 项目（缺 .wf/）", {"target": root}, args.json)
-
-    if args.dispose:
-        return dispose_flow(root, args.dispose, args.apply, args.nonce, args.json,
-                            preview_digest=getattr(args, "preview_digest", None))
 
     if args.restore:
         if not args.source:
@@ -705,19 +584,15 @@ def main(argv=None):
     lines = [
         "wf 受控修复预览（未写入任何文件）",
         f"目标：{os.path.abspath(root)}",
-        f"writer: state={preview['writer']['state']} generation={preview['writer']['generation']}",
         f"维护标记：{json.dumps(preview.get('maintenance'), ensure_ascii=False)}",
-        f"持有者：{json.dumps(preview['writer']['holder'], ensure_ascii=False)}",
-        f"绑定记录：{len(preview['bindings'])} 条",
-        "候选修复：清理中断的维护标记；旧 writer 置 idle（不改代次，保留 maintenance_results），"
-        "不删绑定、不改业务记录。",
+        "候选修复：清理中断的维护标记；不读、不改 writer 或旧会话绑定文件，不改业务记录。",
         f"预览摘要：{token.digest()}",
         f"预览指纹：{issued}",
     ]
     sys.stdout.write("\n".join(lines) + "\n")
     sys.stdout.flush()
     if not args.apply:
-        sys.stdout.write("确认旧写者已停止后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
+        sys.stdout.write("确认无其他维护进程后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
         sys.stdout.flush()
         return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
     supplied = preview_confirmation(getattr(args, "preview_digest", None))
@@ -729,64 +604,56 @@ def main(argv=None):
         return blocker("WF_PREVIEW_STALE", "预览指纹不匹配或预览已失效（需在同一进程重新预览）", {}, args.json)
     try:
         with Lock(root):
-            # 消费存活探测：登记的持锁者仍活着就不能清空写权（人工确认不能替代存活事实）
+            # 消费存活探测：登记的持锁者仍活着就不能清理（人工确认不能替代存活事实）
             live = _live_holder(os.path.join(root, ".wf-lock"))
             if live and live.get("alive"):
                 return blocker("WF_WRITER_BUSY",
-                               "旧写者进程仍存活：停止该会话后重新预览",
+                               "持锁者进程仍存活：停止该进程后重新预览",
                                {"holder": live}, args.json)
             # 确认后在同一把锁内重算预览：任何差异都使预览失效（机制稿 §10.3）
             fresh = build_preview(root, "repair")
             if digest_of(fresh) != token.digest():
                 return blocker("WF_PREVIEW_STALE",
-                               "预览已失效：确认后写者/文件与预览不一致，请重新预览",
+                               "预览已失效：确认后维护标记与预览不一致，请重新预览",
                                {"preview_digest": token.digest(), "current_digest": digest_of(fresh)},
                                args.json)
-            writer_path = os.path.join(root, ".wf/writer.json")
-            writer = read_json(writer_path)
-            if not isinstance(writer, dict) or "__invalid__" in writer:
-                return blocker("WF_RECORD_INVALID", "writer 记录不可解析：保留原文，按人指定事实重建",
-                               {"path": writer_path}, args.json)
             marker = maintenance_read(root)
-            if marker is not None:
-                if marker.get("__invalid__"):
-                    return blocker("WF_RECORD_INVALID",
-                                   "维护标记不可解析：保留原文，交人核对后移走",
-                                   {"path": maintenance_path(root)}, args.json)
-                if maintenance_alive(marker):
-                    return blocker("WF_WRITER_BUSY",
-                                   "维护标记仍被活动进程持有：停止该进程后重新预览",
-                                   {"maintenance": marker}, args.json)
-                maintenance_clear(root)
-                operation = f"repair-{secrets.token_hex(8)}"
-                _append_ledger(root, operation, [{
-                    "path": ".wf/.runtime/maintenance.json",
-                    "before": digest_of(marker), "after": None}])
-                return ok("OK  WF_OK\n已清理中断的维护标记（回执已登记）",
-                          {"maintenance": marker, "operation": operation}, args.json)
-            if writer.get("state") in (None, "idle"):
-                return ok("OK  WF_OK\nwriter 无维护状态，无需修复", {"writer": writer}, args.json)
-            before = dict(writer)
-            # 代次已退役：复位只清状态，不改 generation（与 install/uninstall 同一口径）。
-            writer["state"] = "idle"
-            writer["holder"] = None
-            writer["handover"] = None
-            writer["checkpoint"] = {"phase": "repaired", "at": now_str()}
-            writer["revision"] = int(writer.get("revision", 0)) + 1
-            writer["updated_at"] = now_str()
-            write_json(writer_path, writer)
+            if marker is None:
+                return ok("OK  WF_OK\n没有中断的维护标记，无需修复", {"maintenance": None}, args.json)
+            if marker.get("__invalid__"):
+                return blocker("WF_RECORD_INVALID",
+                               "维护标记不可解析：保留原文，交人核对后移走",
+                               {"path": maintenance_path(root)}, args.json)
+            if maintenance_alive(marker):
+                return blocker("WF_WRITER_BUSY",
+                               "维护标记仍被活动进程持有：停止该进程后重新预览",
+                               {"maintenance": marker}, args.json)
             operation = f"repair-{secrets.token_hex(8)}"
-            _append_ledger(root, operation, [{"path": ".wf/writer.json",
-                                              "before": digest_of(before),
-                                              "after": digest_of(writer)}])
+            _head = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
+                                   cwd=root, capture_output=True, text=True, check=False)
+            _head_before = (_head.stdout.strip() or None
+                            if _head.returncode == 0 else None)
+            try:
+                maintenance_clear(root)
+            except OSError as exc:
+                return blocker("WF_RECORD_INVALID",
+                               f"维护标记无法清理：{exc}", {"path": maintenance_path(root)}, args.json)
+            problem = _append_ledger(root, operation, [{
+                "path": ".wf/.runtime/maintenance.json",
+                "before": digest_of(marker), "after": None}], head_before=_head_before)
+            if problem:
+                # 回执写不进去就不能说“已登记”：把标记放回，交人重试。
+                maintenance_write(root, marker)
+                return blocker("WF_RECORD_INVALID",
+                               f"维护标记已清理，但回执登记失败：{problem}",
+                               {"maintenance": marker, "operation": operation}, args.json)
+            return ok("OK  WF_OK\n已清理中断的维护标记（回执已登记）",
+                      {"maintenance": marker, "operation": operation}, args.json)
     except RuntimeError as exc:
         return blocker("WF_WRITER_BUSY", str(exc), {"target": root}, args.json)
     except ValueError as exc:
         return blocker("WF_CAPABILITY_UNAVAILABLE", f"锁对象异常：{exc}（按 facts 核对；不自动覆盖或删除锁文件）",
                        {"target": root, "lock": os.path.join(os.path.abspath(root), ".wf-lock")}, args.json)
-    return ok("OK  WF_OK\n已恢复 writer 为空闲（代次不变，回执写 journal）",
-              {"generation": writer.get("generation"), "operation": operation},
-              args.json)
 
 
 if __name__ == "__main__":

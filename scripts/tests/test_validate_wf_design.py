@@ -44,6 +44,16 @@ class CheckerTest(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         self.assertIn(old, text)
         path.write_text(text.replace(old, new, 1), encoding="utf-8")
+        if name == "wf-framework-design.md":
+            # 设计稿改动后同步机制稿的输入摘要，避免所有内容测试都被基线漂移遮住。
+            import hashlib
+            mechanism = self.tmp / "docs" / "workflows" / "wf-framework-mechanism.md"
+            body = mechanism.read_text(encoding="utf-8")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            import re
+            body = re.sub(r"(\| wf-framework-design\.md \| )[0-9a-f]{64}",
+                          lambda m: m.group(1) + digest, body)
+            mechanism.write_text(body, encoding="utf-8")
 
     def test_clean_copy_passes(self):
         result = self.run_checker()
@@ -273,8 +283,8 @@ class CheckerTest(unittest.TestCase):
 
     def test_retired_command_and_token_words_fail(self):
         """R14/R10：`definition prepare` 与 `预览令牌` 不得回流到设计稿/机制稿。"""
-        self.edit("wf-framework-design.md", "**判据的落点**：",
-                  "definition prepare 仍可用；预览令牌由入口生成。\n\n**判据的落点**：")
+        self.edit("wf-framework-design.md", "**默认规则（先读这一句）**：",
+                  "definition prepare 仍可用；预览令牌由入口生成。\n\n**默认规则（先读这一句）**：")
         result = self.run_checker()
         self.assertEqual(result.returncode, 1)
         self.assertIn("退役词", result.stdout)

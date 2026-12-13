@@ -17,7 +17,7 @@ from wflib import review  # noqa: E402
 def _payload(reliance="bad"):
     axes = {axis: {"conclusion": "uncovered", "basis": "", "sources": [],
                    "finding_refs": []} for axis in review.REVIEW_AXES}
-    return {"task": "t1", "round": 1, "axes": axes,
+    return {"protocol": review.MINIMAL_MAIN, "task": "t1", "round": 1, "axes": axes,
             "report_review": [{"slot": "s1", "reliance": reliance, "notes": "x"}],
             "finding_review": []}
 
@@ -42,12 +42,19 @@ class MainReviewFormTolerantTest(unittest.TestCase):
         self.assertIsNone(record)
         self.assertTrue(any("reliance" in item["reason"] for item in problems))
 
-    def test_cli_default_is_tolerant_and_strict_is_opt_in(self):
+    def test_unknown_protocol_is_rejected_even_with_full_shape(self):
+        payload = _payload()
+        payload["protocol"] = "wf-main-v999"
+        record, problems, _semantic = self._validate(payload, True)
+        self.assertIsNone(record)
+        self.assertTrue(any("protocol" in item["reason"] for item in problems))
+
+    def test_cli_default_is_tolerant_and_has_no_strict_flag(self):
         from wflib import cli
 
-        self.assertIn("--strict-form", cli.COMMAND_BOOL_FLAGS["review-decide"])
+        self.assertNotIn("--strict-form", cli.COMMAND_BOOL_FLAGS["review-decide"])
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
-        self.assertIn('form_tolerant=not args.flag("--strict-form")', source)
+        self.assertIn("form_tolerant=True", source)
 
     def test_coverage_gap_still_blocks_even_when_tolerant(self):
         payload = _payload(reliance="primary")

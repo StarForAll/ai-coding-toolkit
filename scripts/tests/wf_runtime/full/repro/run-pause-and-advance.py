@@ -62,14 +62,13 @@ def check():
 
     prepare_auth = H.prepare_authorization(project, root, "one-step", sid=SID)
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
-    for args in (["definition", "prepare", "--id", "one-step", ],
-                 ["run", "create", "--creation", creation_path,
-                  "--authorization", create_auth]):
+    for args in (["run", "create", "--creation", creation_path,
+                  "--authorization", create_auth],):
         rc, payload = H.cli(project, args + ["--json"], sid=SID,
                             inputs={"generation": H.generation(project)})
         if rc != 0:
             raise H.Precondition(f"{args[0]} 失败：{(payload or {}).get('code')}")
-        run_id = ((payload or {}).get("facts") or {}).get("run", {}).get("id", run_id) \
+        run_id = ((payload or {}).get("facts") or {}).get("run", {}).get("id") \
             if args[0] == "run" else None
     rc, payload = H.cli(project, ["run", "advance", "--run", run_id, "--json"], sid=SID,
                         inputs={"generation": H.generation(project)})

@@ -41,7 +41,6 @@ def clean():
 
 
 def gen():
-    # 会话写权已退役：代次不再是输入；保留占位避免调用点全部改写。
     return None
 
 
@@ -59,7 +58,7 @@ def make_task(title, sid):
     digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
     json.dump([dec(f"approve {facts['task_id']}", "approve", digest)], open(wfdrive.temp(f"r67_{facts['task_id']}.json"), "w"))
     wf(["task-approve", "--task", facts["task_id"], "--decision", wfdrive.temp(f"r67_{facts['task_id']}.json"), "--json"],
-       {"generation": facts.get("generation"), "complexity": "light",
+       {"complexity": "light",
         "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
     return facts["task_id"], facts.get("generation"), directory
 
@@ -69,10 +68,10 @@ clean()
 
 # ---- 1. bind 已移除；显式对象不再依赖绑定 ----
 task1, gen1, dir1 = make_task("R67 写权实例", "sess-M1")
-rc, payload, _ = wf(["status", "--task", task1, "--json"], {"generation": gen1}, "sess-M1")
+rc, payload, _ = wf(["status", "--task", task1, "--json"], {}, "sess-M1")
 rec("1 显式对象可读（无 bind）", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
-rc, payload, _ = wf(["status", "--task", task1, "--json"], {"generation": gen1}, "sess-M1",
+rc, payload, _ = wf(["status", "--task", task1, "--json"], {}, "sess-M1",
                     instance_id=wfdrive._binding_instance("sess-M1"))
 rec("1b 本会话按正确实例标识可读当前绑定", "WF_OK 且 position.task_id 指向该任务",
     f"{(payload or {}).get('code')} task={(payload or {}).get('position', {}).get('task_id')}",
@@ -87,13 +86,13 @@ json.dump(install, open(install_path, "w", encoding="utf-8"), ensure_ascii=False
 os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
 open(os.path.join(F, ".wf/spec/rules/r67.md"), "w").write(wfdrive.spec_doc("# 规则\n"))
 rc, payload, _ = wf(["task-curate", "--task", task1, "--spec", ".wf/spec/rules/r67.md",
-                     "--purpose", "x", "--json"], {"generation": gen()}, "sess-M1")
+                     "--purpose", "x", "--json"], {}, "sess-M1")
 rec("1c 宿主未在册仍可用显式任务", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 open(install_path, "w", encoding="utf-8").write(backup)
 
 # ---- 2. baseline-apply 状态与提案 ----
-rc, payload, _ = wf(["task-start", "--task", task1, "--json"], {"generation": gen()}, "sess-M1")
+rc, payload, _ = wf(["task-start", "--task", task1, "--json"], {}, "sess-M1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
 clean()
 os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
@@ -113,11 +112,11 @@ def proposal(name, extra=None):
 
 
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", proposal("ok"), "--json"],
-                    {"generation": gen()}, "sess-M1")
+                    {}, "sess-M1")
 rec("2 正常执行态可写", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 for state, key in (("paused", "paused"), ("suspended", "suspended")):
-    wf(["task-pause", "--task", task1, "--reason", "x", "--json"], {"generation": gen()}, "sess-M1")
+    wf(["task-pause", "--task", task1, "--reason", "x", "--json"], {}, "sess-M1")
     record_path = os.path.join(dir1, "task.json")
     record = json.load(open(record_path, encoding="utf-8"))
     if state == "suspended":
@@ -125,7 +124,7 @@ for state, key in (("paused", "paused"), ("suspended", "suspended")):
         record["suspended"] = True
         json.dump(record, open(record_path, "w"), ensure_ascii=False)
     rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", proposal(f"{state}"), "--json"],
-                        {"generation": gen()}, "sess-M1")
+                        {}, "sess-M1")
     rec(f"2 {state} 时拒绝基线写入", "WF_ACTION_INCOMPLETE", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_ACTION_INCOMPLETE")
     record = json.load(open(record_path, encoding="utf-8"))
@@ -137,7 +136,7 @@ rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal",
                      wfdrive.temp("r67_noapproval.json") if os.path.exists(wfdrive.temp("r67_noapproval.json")) else
                      json.dump({"files": [{"path": ".wf/spec/rules/r67c.md", "content": wfdrive.spec_doc("# 三\n"), "before": None}]},
                                open(wfdrive.temp("r67_noapproval.json"), "w")) or wfdrive.temp("r67_noapproval.json"), "--json"],
-                    {"generation": gen()}, "sess-M1")
+                    {}, "sess-M1")
 rec("2b 无批准引用的提案被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_RECORD_INVALID")
 
@@ -147,7 +146,7 @@ body["files"][0]["before"] = "sha256:" + "1" * 64
 body["approval"]["object_digest"] = _proposal_digest(body["files"])  # 前像变了，批准也随之更新
 json.dump(body, open(stale, "w"), ensure_ascii=False)
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", stale, "--json"],
-                    {"generation": gen()}, "sess-M1")
+                    {}, "sess-M1")
 rec("2c 前像不符被拒", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
 
@@ -157,7 +156,7 @@ record["status"] = "archived"
 record["terminal"] = "normal"
 json.dump(record, open(record_path, "w"), ensure_ascii=False)
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", proposal("archived"), "--json"],
-                    {"generation": gen()}, "sess-M1")
+                    {}, "sess-M1")
 rec("2d 已归档对象拒绝基线写入", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_BINDING_MISMATCH")
 record["status"] = "in_progress"
@@ -169,7 +168,7 @@ clean()
 manifest_path = os.path.join(F, ".wf/install/release-manifest.json")
 manifest_backup = open(manifest_path, encoding="utf-8").read()
 env_path = wfdrive.temp("r67_env.json")
-json.dump(wfdrive.envelope({"generation": gen()}, "sess-M1"), open(env_path, "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}, "sess-M1"), open(env_path, "w"), ensure_ascii=False)
 
 
 def declared_with(mutate):

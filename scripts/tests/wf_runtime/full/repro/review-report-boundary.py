@@ -29,11 +29,6 @@ def git(project, *args):
                           check=False).stdout.strip()
 
 
-def writer_state(project):
-    record = json.load(open(os.path.join(project, ".wf/writer.json"), encoding="utf-8"))
-    return record.get("state"), record.get("generation"), record.get("holder")
-
-
 def check():
     root, _lib, _payload = H.stage()
     project = H.deploy(root)
@@ -41,7 +36,6 @@ def check():
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/review.py"), FROM, TO)
     task_id, task_dir = L.prepare(project, root, SID)
-    before = writer_state(project)
     rc, payload = L.launch(project, root, SID, task_id)
     if rc != 0:
         raise H.Precondition(f"review-launch 失败：{payload}")
@@ -67,11 +61,9 @@ def check():
         axes = {name: {"conclusion": "pass", "basis": "夹具"}
                 for name in ("range", "acceptance", "contract", "regression", "testability")}
         body = {"task-id": task_id, "round": round_no,
-                "review-time": "2026-11-06T00:00:00.000000Z",
-                "review-time": "2026-11-06T00:00:00.000000Z",
-                "review-focus": "range/acceptance", "protocol": "wf-review-v1",
-                "check-anchor": anchor, "read-scope": ["pkg/**"], "excluded-scope": [".wf/**", ".env", "*.pem", ".codex/**", "../**"],
-                "scope-exceptions": [], "axes": axes, "findings": [], "verdict": "pass"}
+                "protocol": "wf-review-min-v1",
+                "check-anchor": anchor, "read-scope": ["pkg/**"],
+                "axes": axes, "findings": [], "verdict": "pass"}
         open(report, "w", encoding="utf-8").write(
             "<!-- wf-review-agent:v1 status=done -->\n<!-- wf-review-report:v1 -->\n```json\n" + json.dumps(body, ensure_ascii=False, indent=2) + "\n```\n")
         rc, payload = H.cli(project, ["review-import", "--task", task_id, "--round", str(round_no),
@@ -79,9 +71,6 @@ def check():
                             inputs={"generation": H.generation(project)})
         if rc != 0:
             problems.append(f"导入失败：{(payload or {}).get('code')}")
-        after = writer_state(project)
-        if after[0] != before[0] or after[2] != before[2]:
-            problems.append(f"导入期间写权被转移：{before} → {after}")
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

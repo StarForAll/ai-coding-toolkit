@@ -35,7 +35,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 RULE = '''---
@@ -57,7 +57,7 @@ def make_task(title, touch, sid="sess-T1"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -65,7 +65,7 @@ def make_task(title, touch, sid="sess-T1"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 # ---------------- R47：读取侧不跟随越界链接 ----------------
@@ -76,9 +76,9 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 task1, gen1, dir1, d1 = make_task("R47 读取边界", ["pkg/a.py", ".wf/spec/**"], "sess-T1")
 json.dump([dec(f"approve {task1}", "approve", d1)], open(wfdrive.temp("r47_a.json"), "w"))
 wf(["task-approve", "--task", task1, "--decision", wfdrive.temp("r47_a.json"), "--json"],
-   {"generation": gen1, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-T1")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-T1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
-rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-T1")
+rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {}, "sess-T1")
 rec("R47 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
 outside = wfdrive.temp("wf-outside-spec.md")
 open(outside, "w").write("# 项目外内容\n")
@@ -87,7 +87,7 @@ link = os.path.join(F, ".wf/spec/link.md")
 if os.path.islink(link) or os.path.exists(link):
     os.remove(link)
 os.symlink(outside, link)
-rc, payload, _ = wf(["spec", "--file", ".wf/spec/link.md", "--json"], {"generation": write_gen()}, "sess-T1")
+rc, payload, _ = wf(["spec", "--file", ".wf/spec/link.md", "--json"], {}, "sess-T1")
 rec("R47 越界链接被拒绝", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
 sidecar_dir = os.path.join(F, ".wf/.runtime/spec-reads")
@@ -104,7 +104,7 @@ rec("R47 未写入完整读取侧车", "侧车无该路径记录", sidecar_hit, 
 rec("R47 外部正文未进入结果", "正文缺失", (payload or {}).get("facts", {}).get("content") is None,
     (payload or {}).get("facts", {}).get("content") is None)
 os.remove(link)
-wf(["task-pause", "--task", task1, "--reason", "R47 收尾", "--json"], {"generation": write_gen()}, "sess-T1")
+wf(["task-pause", "--task", task1, "--reason", "R47 收尾", "--json"], {}, "sess-T1")
 
 # ---------------- R48：写入侧拒绝嵌套仓库 ----------------
 clean()
@@ -112,16 +112,16 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 task2, gen2, dir2, d2 = make_task("R48 嵌套仓库", ["pkg/**", ".wf/spec/**"], "sess-T2")
 json.dump([dec(f"approve {task2}", "approve", d2)], open(wfdrive.temp("r48_a.json"), "w"))
 wf(["task-approve", "--task", task2, "--decision", wfdrive.temp("r48_a.json"), "--json"],
-   {"generation": gen2, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-T2")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-T2")
 open(os.path.join(F, "pkg/b.py"), "w").write("b = 1\n")
-rc_s2, start2, _ = wf(["task-start", "--task", task2, "--json"], {"generation": write_gen()}, "sess-T2")
+rc_s2, start2, _ = wf(["task-start", "--task", task2, "--json"], {}, "sess-T2")
 rec("R48 准备：开工", "WF_OK", (start2 or {}).get("code"), rc_s2 == 0)
 nested = os.path.join(F, ".wf/spec/child")
 os.makedirs(os.path.join(nested, ".git"), exist_ok=True)
 change = dfile(wfdrive.temp("r48_change.json"),
                [{"operation": "add", "new_paths": [".wf/spec/child/new.md"], "content": RULE}])
 rc, payload, _ = wf(["spec-update", "--task", task2, "--changes", change, "--json"],
-                    {"generation": write_gen()}, "sess-T2")
+                    {}, "sess-T2")
 rec("R48 嵌套仓库目标被拒", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
 rec("R48 拒绝时零写入", "new.md 未生成",

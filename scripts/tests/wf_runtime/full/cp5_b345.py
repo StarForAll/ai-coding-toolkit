@@ -38,7 +38,7 @@ def make_task(title, touch, sid, verifications=None, acceptance=None):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     if not task_id:
         print("task-new failed:", out[:300]); raise SystemExit(1)
     directory = os.path.join(F, facts["directory"])
@@ -49,13 +49,13 @@ def make_task(title, touch, sid, verifications=None, acceptance=None):
                  "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, sid):
     return wf(["task-approve", "--task", task_id, "--decision",
                dfile(wfdrive.temp(f"cp5_{task_id}_a.json"), [dec(f"approve {task_id}", "approve", digest)]), "--json"],
-              {"generation": gen, "complexity": "light",
+              {"complexity": "light",
                "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
 
 
@@ -87,18 +87,18 @@ task_b4, gen_b4, dir_b4, d_b4 = make_task(
     acceptance=[{"id": "a1", "statement": "内容为 ok", "verification_ids": ["v1"]}])
 approve(task_b4, d_b4, gen_b4, "sess-G1")
 open(os.path.join(F, "src/b4.txt"), "w").write("bad\n")
-wf(["task-start", "--task", task_b4, "--json"], {"generation": gen_b4}, "sess-G1")
-wf(["task-check", "--task", task_b4, "--review-notes", notes("sess-G1"), "--json"], {"generation": gen_b4}, "sess-G1")
+wf(["task-start", "--task", task_b4, "--json"], {}, "sess-G1")
+wf(["task-check", "--task", task_b4, "--review-notes", notes("sess-G1"), "--json"], {}, "sess-G1")
 open(os.path.join(F, "src/b4.txt"), "w").write("ok\n")
 rc, payload, _ = wf(["task-check", "--task", task_b4, "--review-notes", notes("sess-G1"), "--json"],
-                    {"generation": gen_b4}, "sess-G1")
+                    {}, "sess-G1")
 rec("B4 重检通过（历史 1 次失败）", "pass", (payload or {}).get("code"), rc == 0)
 # R3（2026-12-12）：人工调试声明链（counted/dedupe_refs）已整体退役——声明不再入账，
 # 重复失败只由 check_history 与 execution.verification_runs 计数（`debug_repeat` 提醒保留）。
 declare1 = dfile(wfdrive.temp("cp5_b4_decl1.json"), [dec(
     "debug-declaration:v1:count=2:evidence=handoff", "declare", d_b4)])
 rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare1, "--review-notes", notes("sess-G1"), "--json"],
-                    {"generation": gen_b4}, "sess-G1")
+                    {}, "sess-G1")
 facts = (payload or {}).get("facts", {})
 merged = ((facts.get("debug_repeat") or {}).get("merged")) or {}
 rec("B4 人工声明不再入账（只按记录计数）", "pass 且 merged.v1=1",
@@ -109,22 +109,22 @@ record_after = json.load(open(os.path.join(dir_b4, "task.json")))
 rec("B4 不再产生 debug_declarations 字段", "execution 无该字段",
     sorted((record_after.get("execution") or {})),
     "debug_declarations" not in (record_after.get("execution") or {}))
-wf(["task-knowledge", "--task", task_b4, "--decision", "no-update", "--json"], {"generation": gen_b4}, "sess-G1")
+wf(["task-knowledge", "--task", task_b4, "--decision", "no-update", "--json"], {}, "sess-G1")
 rc, payload, _ = wf(["archive", "--task", task_b4, "--decision",
                      dfile(wfdrive.temp("cp5_b4_arch.json"), [dec(f"finish {task_b4}", "finish", d_b4),
                                                      dec("src/b4.txt", "commit", d_b4)]), "--json"],
-                    {"generation": gen_b4}, "sess-G1")
+                    {}, "sess-G1")
 rec("B4 未裁定倍数不阻断归档", "WF_OK", (payload or {}).get("code"),
     rc == 0 and (payload or {}).get("code") == "WF_OK")
 config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
-wf(["task-pause", "--task", task_b4, "--reason", "CP5 收尾", "--json"], {"generation": gen_b4}, "sess-G1")
+wf(["task-pause", "--task", task_b4, "--reason", "CP5 收尾", "--json"], {}, "sess-G1")
 
 # ---------------- B5 / spec 拆分（add + delete 组合） ----------------
 clean()
 task_b5, gen_b5, dir_b5, d_b5 = make_task("CP5 spec 拆分", [".wf/spec/**"], "sess-G2")
 approve(task_b5, d_b5, gen_b5, "sess-G2")
-wf(["task-start", "--task", task_b5, "--json"], {"generation": gen_b5}, "sess-G2")
+wf(["task-start", "--task", task_b5, "--json"], {}, "sess-G2")
 rule = '''---
 schema_version: 1
 paths: ["src/calc.py"]
@@ -143,10 +143,10 @@ add 必须保持纯函数。
 change1 = [{"operation": "add", "new_paths": [".wf/spec/rules/combined.md"], "content": rule}]
 json.dump(change1, open(wfdrive.temp("cp5_b5_add.json"), "w"), ensure_ascii=False, indent=2)
 rc, payload, _ = wf(["spec-update", "--task", task_b5, "--changes", wfdrive.temp("cp5_b5_add.json"), "--json"],
-                    {"generation": gen_b5}, "sess-G2")
+                    {}, "sess-G2")
 rec("B5 建被拆分条目", "pass", (payload or {}).get("code"), rc == 0)
 wf(["task-curate", "--task", task_b5, "--spec", ".wf/spec/rules/combined.md",
-    "--purpose", "拆分前引用", "--json"], {"generation": gen_b5}, "sess-G2")
+    "--purpose", "拆分前引用", "--json"], {}, "sess-G2")
 split = [{"operation": "add", "new_paths": [".wf/spec/rules/pure.md"], "content": rule.replace("# calc 约定", "# 纯函数约定")},
          {"operation": "add", "new_paths": [".wf/spec/rules/effects.md"], "content": rule.replace("# calc 约定", "# 副作用约定")},
          {"operation": "delete", "old_paths": [".wf/spec/rules/combined.md"],
@@ -158,7 +158,7 @@ split = [{"operation": "add", "new_paths": [".wf/spec/rules/pure.md"], "content"
                                       "replacement": ".wf/spec/rules/pure.md"}]}]
 json.dump(split, open(wfdrive.temp("cp5_b5_split.json"), "w"), ensure_ascii=False, indent=2)
 rc, payload, _ = wf(["spec-update", "--task", task_b5, "--changes", wfdrive.temp("cp5_b5_split.json"), "--json"],
-                    {"generation": gen_b5}, "sess-G2")
+                    {}, "sess-G2")
 applied = (payload or {}).get("facts", {}).get("applied") or []
 index_text = open(os.path.join(F, ".wf/spec/index.md"), encoding="utf-8").read()
 rec("B5 拆分应用", "3 条变更且原文件移除",
@@ -167,23 +167,23 @@ rec("B5 拆分应用", "3 条变更且原文件移除",
 rec("B5 索引同步新条目、移除旧条目", "index 含 pure/effects、不含 combined",
     f"pure={'pure.md' in index_text} effects={'effects.md' in index_text} combined={'combined.md' in index_text}",
     "pure.md" in index_text and "effects.md" in index_text and "combined.md" not in index_text)
-wf(["task-pause", "--task", task_b5, "--reason", "CP5 收尾", "--json"], {"generation": gen_b5}, "sess-G2")
+wf(["task-pause", "--task", task_b5, "--reason", "CP5 收尾", "--json"], {}, "sess-G2")
 
 # ---------------- B3 / 崩溃点：归档提交后进程被杀 ----------------
 clean()
 task_b3, gen_b3, dir_b3, d_b3 = make_task("CP5 崩溃点", ["src/b3.txt"], "sess-G3")
 approve(task_b3, d_b3, gen_b3, "sess-G3")
 open(os.path.join(F, "src/b3.txt"), "w").write("b3\n")
-wf(["task-start", "--task", task_b3, "--json"], {"generation": gen_b3}, "sess-G3")
-wf(["task-check", "--task", task_b3, "--review-notes", notes("sess-G3"), "--json"], {"generation": gen_b3}, "sess-G3")
-wf(["task-knowledge", "--task", task_b3, "--decision", "no-update", "--json"], {"generation": gen_b3}, "sess-G3")
+wf(["task-start", "--task", task_b3, "--json"], {}, "sess-G3")
+wf(["task-check", "--task", task_b3, "--review-notes", notes("sess-G3"), "--json"], {}, "sess-G3")
+wf(["task-knowledge", "--task", task_b3, "--decision", "no-update", "--json"], {}, "sess-G3")
 archive_decision = dfile(wfdrive.temp("cp5_b3_arch.json"), [dec(f"finish {task_b3}", "finish", d_b3),
                                                    dec("src/b3.txt", "commit", d_b3)])
 envelope = json.dumps({"session": {"provider": "host",
                                    "identity": {"host_id": "dsh", "session_id": "sess-G3"},
                                    "instance_id": wfdrive._binding_instance("sess-G3"),
                                    "activation": {"enabled": True, "start_source": "test", "enabled_at": AT}},
-                       "inputs": {"generation": gen_b3}})
+                       "inputs": {}})
 proc = subprocess.Popen([wfdrive.PYTHON, WF, "archive", "--task", task_b3,
                          "--decision", archive_decision, "--json"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -211,7 +211,7 @@ rec("B3 归档提交后被强杀", "进程被 SIGKILL（提交已落地、结果
     f"killed={killed} rc={proc.returncode}",
     killed and proc.returncode == -signal.SIGKILL)
 rc, payload, _ = wf(["archive", "--task", task_b3, "--decision", archive_decision, "--json"],
-                    {"generation": gen_b3}, "sess-G3")
+                    {}, "sess-G3")
 facts = (payload or {}).get("facts", {})
 persisted = (facts.get("archive_persisted") or {}).get("persisted")
 commits = subprocess.run(["git", "log", "--format=%s"], cwd=F,

@@ -38,7 +38,7 @@ def make_task(title, touch, sid="sess-Y1"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -46,11 +46,11 @@ def make_task(title, touch, sid="sess-Y1"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, inputs_extra, sid="sess-Y1", plan=None):
-    inputs = {"generation": gen}
+    inputs = {}
     inputs.update(inputs_extra)
     item = dec(f"approve {task_id}", "approve", digest)
     # 分级由人的决定承载（0.0.2 起复杂分级缺 plan.complexity 即拒）
@@ -90,7 +90,7 @@ plan = plan_of(task1)
 rec("R54 分级落为 complex", "plan.complexity=complex", plan.get("plan", {}).get("complexity"),
     plan.get("plan", {}).get("complexity") == "complex")
 conds = [r.get("condition") for r in plan.get("plan", {}).get("complexity_reasons") or []]
-rec("R54 条件事实入库", "reasons 含 contract", conds, "contract" in conds)
+rec("R54 文件形态只作 hint，不入强制分级事实", "reasons 为空", conds, conds == [])
 
 # ③ 范围扩张（④）用单元级事实断言：旧面已批准的路径之外新增即成立
 clean()
@@ -105,12 +105,12 @@ rec("R54 ④首次批准不算扩张", "false", _no_prev, _no_prev == "false")
 _acc, _ = scope_mod.acceptance_surface_condition(F, [".wf/baseline.md"])
 rec("R54 ③验收口径来源命中", "true", _acc, _acc == "true")
 _cmp, _ = scope_mod.contract_surface_condition(F, ["api/openapi.yaml"])
-rec("R54 ②契约面提示", "unknown", _cmp, _cmp == "unknown")
+rec("R54 ②契约面仅作 hint", "hint", _cmp, _cmp == "hint")
 _none, _ = scope_mod.contract_surface_condition(F, ["pkg/a.py"])
 rec("R54 ②普通业务路径不命中", "false", _none, _none == "false")
 
 wf(["task-pause", "--task", task1, "--reason", "R54 收尾", "--json"],
-   {"generation": None}, "sess-Y1")
+   {}, "sess-Y1")
 task2, gen2, dir2, d2 = make_task("R54 降级", ["pkg/**", ".wf/baseline.md"], "sess-Y2")
 
 # ④ 条件为 true 但人工显式 light 且给理由证据 → 允许降级
@@ -125,7 +125,7 @@ rec("R54 降级留痕", "reasons 含 downgrade", bool(downgraded), bool(downgrad
 # ⑤ 条件 true 但显式 light 且无降级信息 → 拒绝
 clean()
 wf(["task-pause", "--task", task2, "--reason", "R54 收尾", "--json"],
-   {"generation": None}, "sess-Y2")
+   {}, "sess-Y2")
 task3, gen3, dir3, d3 = make_task("R54 无理由降级", ["pkg/**", ".wf/baseline.md"], "sess-Y3")
 rc, payload, _ = approve(task3, d3, gen3, {"complexity": "light"}, "sess-Y3",
                           plan={"complexity": "light"})
@@ -135,7 +135,7 @@ rec("R54 无理由降级被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("co
 # ⑥ 无任何条件 → light，不要求产物
 clean()
 wf(["task-pause", "--task", task3, "--reason", "R54 收尾", "--json"],
-   {"generation": None}, "sess-Y3")
+   {}, "sess-Y3")
 task4, gen4, dir4, d4 = make_task("R54 无条件", ["pkg/**"], "sess-Y4")
 rc, payload, _ = approve(task4, d4, gen4, {}, "sess-Y4")
 rec("R54 无条件为 light 且通过", "WF_OK 且 complex=light",

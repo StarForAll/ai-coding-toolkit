@@ -672,7 +672,6 @@ def main(argv=None):
         "deviations": deviations,
         "unknown_files": sorted(unknown),
         "intended_after": "移除与发行一致的登记资产与托管段；本地偏离与未知文件默认保留并逐项报告",
-        "writer_observation": (read_json(os.path.join(root, ".wf/writer.json")) or {}).get("state"),
         "gitignore_segment": "present" if bounds else "absent",
         "lock_retained": os.path.exists(os.path.join(os.path.abspath(root), ".wf-lock")),
     }
@@ -728,15 +727,11 @@ def main(argv=None):
                                 "current": sorted(relisted_project + relisted_skills)}, args.json)
             now_project = [rel for rel in relisted_project if os.path.exists(resolve(root, rel))]
             now_skills = [path for path in relisted_skills if os.path.exists(path)]
-            now_writer = (read_json(os.path.join(root, ".wf/writer.json")) or {}).get("state")
-            if sorted(now_project + now_skills) != sorted(preview["selected_paths"]) \
-                    or now_writer != preview["writer_observation"]:
+            if sorted(now_project + now_skills) != sorted(preview["selected_paths"]):
                 return blocker("WF_PREVIEW_STALE",
-                               "预览已失效：确认后资产集合或写者状态与预览不一致，请重新预览",
+                               "预览已失效：确认后资产集合与预览不一致，请重新预览",
                                {"preview_selected": len(preview["selected_paths"]),
-                                "current_selected": len(now_project + now_skills),
-                                "preview_writer": preview["writer_observation"],
-                                "current_writer": now_writer},
+                                "current_selected": len(now_project + now_skills)},
                                args.json)
             # 内容也要重核：删除/保留的判断基于预览时的指纹，确认期间被改动就不能按旧计划删
             now_expected = {}
@@ -767,10 +762,6 @@ def main(argv=None):
                                {"changed_content": changed,
                                 "gitignore_changed": gitignore_now != gitignore_text},
                                args.json)
-            writer = read_json(os.path.join(root, ".wf/writer.json"))
-            if isinstance(writer, dict) and writer.get("state") in ("held", "recovering"):
-                return blocker("WF_WRITER_BUSY", "写权仍被持有：先确认旧写者停止并走 repair，或等其释放",
-                               {"holder": writer.get("holder")}, args.json)
             # 机制稿 §10.5：维护标记是唯一持有事实；卸载结束后释放并留下可核回执
             marker, marker_problem = maintenance_acquire(
                 root, kind="uninstall", preview_digest=token.digest(),
@@ -860,11 +851,6 @@ def main(argv=None):
                 "lock_removed": lock_removed,
             }
             append_maintenance_journal(root, receipt)
-            if isinstance(writer, dict) and writer.get("state") in ("idle", "held", "recovering"):
-                writer.update({"state": "idle", "holder": None, "handover": None,
-                               "checkpoint": None, "updated_at": now_str(),
-                               "revision": int(writer.get("revision") or 0) + 1})
-                write_json(os.path.join(root, ".wf/writer.json"), writer)
             maintenance_release(root, marker)
     except RuntimeError as exc:
         return blocker("WF_WRITER_BUSY", str(exc), {"target": root}, args.json)

@@ -132,7 +132,7 @@ class SkipDecisionTest(unittest.TestCase):
                 return "r1" if name == "--run" else ("d.json" if name == "--decision" else None)
 
         with mock.patch.object(lock_mod, "acquire", return_value=contextlib.nullcontext()), \
-                mock.patch.object(session_mod, "load_binding", return_value={"object": {"kind": "run", "id": "r1"}}), \
+                mock.patch.object(session_mod, "object_ref", return_value={"kind": "run", "id": "r1"}), \
                 mock.patch.object(runs, "load_run", return_value=run), \
                 mock.patch.object(runs, "fixed_snapshot", return_value=(doc, b"")), \
                 mock.patch.object(runs, "_return_from_rework", return_value=None), \
@@ -209,7 +209,7 @@ class HumanStepInputTest(unittest.TestCase):
                 return "r1" if name == "--run" else None
 
         with mock.patch.object(lock_mod, "acquire", return_value=__import__("contextlib").nullcontext()), \
-                mock.patch.object(session_mod, "load_binding", return_value={"object": {"kind": "run", "id": "r1"}}), \
+                mock.patch.object(session_mod, "object_ref", return_value={"kind": "run", "id": "r1"}), \
                 mock.patch.object(runs, "load_run", return_value=run), \
                 mock.patch.object(runs, "fixed_snapshot", return_value=(doc, b"")), \
                 mock.patch.object(runs, "_return_from_rework", return_value=None), \

@@ -33,7 +33,6 @@ def check():
     decision = os.path.join(root, "stop-616.json")
     json.dump([F.decision(["pkg/a.py"], "keep")], open(decision, "w", encoding="utf-8"), ensure_ascii=False)
     before = open(os.path.join(task_dir, "task.json"), "rb").read()
-    writer_before = open(os.path.join(project, ".wf/writer.json"), "rb").read()
     problems = []
 
     rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", decision, "--preview", "--json"], sid=SID,
@@ -49,8 +48,6 @@ def check():
             problems.append("预览未声明只读")
     if open(os.path.join(task_dir, "task.json"), "rb").read() != before:
         problems.append("预览改写了任务记录")
-    if open(os.path.join(project, ".wf/writer.json"), "rb").read() != writer_before:
-        problems.append("预览改写了写权记录")
     if problems:
         raise H.TargetFailure("；".join(problems))
 

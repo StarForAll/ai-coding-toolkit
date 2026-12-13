@@ -30,17 +30,17 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 # P3-2：json 模式 facts 不再重复正文
 clean()
-rc, payload, _ = wf(["spec", "--file", ".wf/spec/index.md", "--json"], {"generation": write_gen()}, "sess-J1")
+rc, payload, _ = wf(["spec", "--file", ".wf/spec/index.md", "--json"], {}, "sess-J1")
 content = ((payload or {}).get("facts") or {}).get("content")
 # 读取留痕记「完整读取」就必须把正文交出去：json 模式同样带正文
 rec("P3-2 json 模式也交付正文", "content 非空",
     (content or "")[:12], bool(content))
-payload_json = json.dumps(wfdrive.envelope({"generation": write_gen()}, "sess-J1"))
+payload_json = json.dumps(wfdrive.envelope({}, "sess-J1"))
 proc = subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/wf.py"), "spec", "--file", ".wf/spec/index.md"],
                       cwd=F, input=payload_json, capture_output=True, text=True)
 out = proc.stdout
@@ -61,7 +61,7 @@ def fake_compute(ctx_, task_, step_id, **kwargs):
     return original_compute(ctx_, task_, step_id, **kwargs)
 wf_gates.compute_P = fake_compute
 env = wfdrive.temp("r64_env.json")
-json.dump(wfdrive.envelope({"generation": write_gen()}, "sess-J1"), open(env, "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}, "sess-J1"), open(env, "w"), ensure_ascii=False)
 from wflib import cli as wf_cli
 ctx = wf_cli.Context(F, ["--envelope", env])
 findings = wf_gates.evaluate(ctx, task, "before_execute")

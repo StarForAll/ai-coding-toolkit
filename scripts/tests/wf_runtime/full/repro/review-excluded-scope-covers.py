@@ -37,8 +37,7 @@ def import_report(project, root, task_id, round_no, agent, staging, read_scope, 
     # R12（2026-12-12）：报告文件名 `review-<agent>.md` 就是身份；同一轮同身份只有一份，
     # 标签进文件名前缀由调用方保证（`tag` 只用于本夹具内的先后顺序）。
     report = os.path.join(staging, f"review-{agent}.md")
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": round_no,
-            "review-time": "2026-12-11T00:00:00.000000Z", "review-focus": "范围/验收",
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": round_no,
             "check-anchor": None, "read-scope": list(read_scope),
             "axes": {name: {"conclusion": "pass", "basis": "夹具"}
                      for name in ("range", "acceptance", "contract", "regression", "testability")},

@@ -26,10 +26,9 @@ class UpgradePreviewReadonlyTest(unittest.TestCase):
             tasks.mkdir(parents=True)
             (tasks / "task.json").write_text(json.dumps(
                 {"id": "t1", "status": "in_progress", "paused": False}), encoding="utf-8")
-            problems, wip, writer = install.upgrade_prerequisites(root)
+            problems, wip = install.upgrade_prerequisites(root)
         self.assertTrue(any("active task not paused" in json.dumps(p) for p in problems))
         self.assertFalse(any("writer" in json.dumps(p) for p in problems), problems)
-        self.assertIsNone(writer)
 
     def test_preview_does_not_block_on_apply_preconditions(self):
         source = INSTALL.read_text(encoding="utf-8")

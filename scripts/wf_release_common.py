@@ -20,11 +20,11 @@ LIB_DIR = os.path.join(PAYLOAD, "lib")
 GITIGNORE_MANAGED = {
     "begin_marker": "# wf-managed-v1",
     "end_marker": "# wf-managed-end",
-    # v42 S10 的五项：运行态与锁不进库（writer/绑定/缓存都是可丢弃重建的运行态）
+    # 运行态与锁不进库（缓存/侧车都是可丢弃重建的运行态）
     # 三轮补：.wf 内 Python 字节码是框架资产的派生文件（reviewer/dogfood 实测会把
     # .wf/lib 的 __pycache__ 当 vendor_dirty 噪声、扰动 control_plane_digest）——
     # 忽略集合唯一枚举仍是 gitignore_managed，派生文件按同一机制收口，只限 .wf/ 内。
-    "lines": ["/.wf/.runtime/", "/.wf/session-bindings/", "/.wf/writer.json",
+    "lines": ["/.wf/.runtime/",
               "/.wf/.cache/", "/.wf-lock",
               "/.wf/**/__pycache__/", "/.wf/**/*.pyc"],
 }

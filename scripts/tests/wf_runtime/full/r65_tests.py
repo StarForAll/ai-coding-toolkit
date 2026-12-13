@@ -35,7 +35,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 clean()
@@ -54,7 +54,7 @@ open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r65_a.json"), "w"))
 wfdrive.run(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r65_a.json"), "--json"],
-            inputs={"generation": gen, "complexity": "light",
+            inputs={"complexity": "light",
                     "complexity_conditions": {"scope": {"value": "unknown"}},
                     "downgrade": {"reason": "只改内部", "evidence": "无对外签名"}}, sid="sess-K2", show=False)
 # 走完整流程后再抹掉降级证据，归档必须被挡
@@ -63,12 +63,12 @@ def wfk(args, inputs=None, sid="sess-K2"):
 
 
 open(os.path.join(F, "pkg/a.py"), "w").write("x\n")
-wfk(["task-start", "--task", task_id, "--json"], {"generation": write_gen()})
+wfk(["task-start", "--task", task_id, "--json"], {})
 notes = wfdrive.write_notes(wfdrive.temp("r65_notes.json"),
                             {"standard": {"conclusion": "pass", "basis": "b"},
                              "requirement": {"conclusion": "pass", "basis": "b"}}, sid="sess-K2")
-wfk(["task-check", "--task", task_id, "--review-notes", notes, "--json"], {"generation": write_gen()})
-wfk(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {"generation": write_gen()})
+wfk(["task-check", "--task", task_id, "--review-notes", notes, "--json"], {})
+wfk(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {})
 record_path = os.path.join(directory, "task.json")
 record = json.load(open(record_path, encoding="utf-8"))
 reasons_now = record["plan"]["complexity_reasons"]
@@ -78,7 +78,7 @@ json.dump(record, open(record_path, "w", encoding="utf-8"), ensure_ascii=False)
 json.dump([dec(f"finish {task_id}", "finish", digest), dec("pkg/a.py", "commit", digest)],
           open(wfdrive.temp("r65_arch.json"), "w"))
 rc, payload, _ = wfk(["archive", "--task", task_id, "--decision", wfdrive.temp("r65_arch.json"), "--json"],
-                     {"generation": write_gen()})
+                     {})
 rec("R3 轻量任务缺证据的降级仍被归档门禁挡住", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
 clean()
@@ -88,7 +88,7 @@ task = {"id": "2026-" + "d" * 32,
         "reviews": {"attempts": [{"number": 1, "round_ids": [1, 2], "outcome": "fail"}],
                     "result": {"verdict": "pass", "round": 2}}}
 kinds = [t["kind"] for t in wf_gates.retrospective_triggers(F, task)]
-rec("R4 前轮 fail 不被后轮 pass 覆盖", "含 review_fail", kinds, "review_fail" in kinds)
+rec("R4 前轮 fail 不单独触发复盘", "不含 review_fail", kinds, "review_fail" not in kinds)
 
 # R5：execution 无 spec_changes（核真实任务记录生成器的字段，而不是自证一个字面量样本）
 schema_keys = {"required_steps", "actions", "human_decisions", "debug_declarations",

@@ -82,7 +82,7 @@ class UnavailableExclusiveTest(unittest.TestCase):
 
     def test_unavailable_with_plan_is_rejected_before_any_write(self):
         before = (self.task_dir / "task.json").read_text(encoding="utf-8")
-        plan = self.files("plan.json", [{"finding_id": "f1", "decision": "accepted",
+        plan = self.files("plan.json", [{"finding_id": "f1", "decision": "resolved",
                                          "reason": "已修", "recheck_by": "human:xzc",
                                          "round": 1, "slot": "s1"}])
         declaration = self.files("unavailable.json", {"evidence": "机器不可用，无法取材料"})
@@ -94,7 +94,7 @@ class UnavailableExclusiveTest(unittest.TestCase):
         self.assertEqual((self.task_dir / "task.json").read_text(encoding="utf-8"), before)
 
     def test_register_only_remains_the_closing_path(self):
-        plan = self.files("plan.json", [{"finding_id": "f1", "decision": "accepted",
+        plan = self.files("plan.json", [{"finding_id": "f1", "decision": "resolved",
                                          "reason": "已修", "recheck_by": "human:xzc",
                                          "round": 1, "slot": "s1"}])
 

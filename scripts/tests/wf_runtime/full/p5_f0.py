@@ -17,13 +17,13 @@ def wf(args, inputs=None):
     return wfdrive.run(args, inputs=inputs, sid=SID, show=False)
 
 
-rc, payload, _ = wf(["enable", "--json"])
+rc, payload, _ = wf(["status", "--json"])
 rec("安装后启用（无 Git/无基线）", "pass", (payload or {}).get("code"), rc == 0)
 
 rc, payload, _ = wf(["task-new", "--kind", "initialize", "--title", "初始化项目基线",
                      "--template", f"{F}/.wf/templates/task", "--json"])
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 if not task_id:
     print("task-new failed", payload); raise SystemExit(1)
 directory = os.path.join(F, facts.get("directory", ""))
@@ -58,7 +58,7 @@ json.dump([{"source": "human (sess-F)", "at": at, "subject": f"approve {task_id}
             "artifacts": wfdrive.plan_artifacts(f"approve {task_id}"),
             "choice": "approve", "reason": "F0 自举"}],
           open(wfdrive.temp("f0_approve.json"), "w"), ensure_ascii=False)
-inputs = {"generation": gen, "complexity": "light",
+inputs = {"complexity": "light",
           "downgrade": {"reason": "初始化任务只生成骨架，项目无既有治理面与外部契约",
                         "evidence": "全新项目；治理面块随本任务首次生成且 paths 为空"}}
 rc, payload, _ = wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("f0_approve.json"), "--json"], inputs)

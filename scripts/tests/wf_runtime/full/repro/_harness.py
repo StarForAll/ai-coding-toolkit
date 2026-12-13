@@ -287,9 +287,9 @@ RULES_DIGEST = "sha256:" + "a" * 64
 def install_fixture(root, *, source_commit="c0", generation=2, platform="claudecode",
                     installed_platforms=("dsh",), roots=(".agents/skills",),
                     rules_digest=RULES_DIGEST, release_ref=None, version=None):
-    """最小可用的"已安装项目"：安装记录 + 写权记录 + 一份技能源。
+    """最小可用的"已安装项目"：安装记录 + 一份技能源。
 
-    返回 dict：target / source / skill_root / args / writes / installation / writer。
+    返回 dict：target / source / skill_root / args / writes / installation / manifest。
     """
     import argparse
     import json
@@ -312,20 +312,13 @@ def install_fixture(root, *, source_commit="c0", generation=2, platform="claudec
                     "tool": "install.py"}
     with open(os.path.join(target, ".wf/install/installation.json"), "w") as handle:
         json.dump(installation, handle, ensure_ascii=False, indent=2)
-    writer = {"schema_version": 1, "id": "writer", "revision": 0,
-              "created_at": "2026-11-05T00:00:00.000000Z",
-              "updated_at": "2026-11-05T00:00:00.000000Z",
-              "write_mark": None, "action": None, "state": "idle", "generation": generation,
-              "holder": None, "handover": None, "checkpoint": None, "maintenance_results": []}
-    with open(os.path.join(target, ".wf/writer.json"), "w") as handle:
-        json.dump(writer, handle, ensure_ascii=False, indent=2)
     args = argparse.Namespace(target=target, source=source, platform=[platform], confirm=True,
                               json=True, release_ref=release_ref)
     writes = [(skill_root, {"target_class": "skill_root", "source_path": "skills/wf-start/SKILL.md",
                             "digest": "sha256:y", "executable": False}, "wf-start/SKILL.md")]
     manifest = {"compatibility": {"rules_digest": rules_digest}, "assets": []}
     return {"target": target, "source": source, "skill_root": skill_root, "args": args,
-            "writes": writes, "installation": installation, "writer": writer,
+            "writes": writes, "installation": installation,
             "manifest": manifest}
 
 
@@ -455,10 +448,8 @@ def cli(project, args, sid="sess-R", inputs=None, instance_id=None, host_id="dsh
 
 
 def generation(project):
-    import json
-
-    with open(os.path.join(project, ".wf/writer.json"), encoding="utf-8") as handle:
-        return json.load(handle).get("generation")
+    """writer/代次已退役：保留调用点，返回 None。"""
+    return None
 
 
 def content_digest(project, sid="sess-R", inputs=None):

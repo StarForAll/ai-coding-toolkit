@@ -2119,3 +2119,43 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：删兼容时把 fail-closed 守卫改成静默跳过。Correct：保留拒绝语义，只去掉"旧版本"特判与措辞。
 - Wrong：改测试夹具去迎合新行为却不改套件断言（旧机制编码在 full 套件里）。Correct：套件断言与机制同批改写，
   并在提交说明里列出改写的套件。
+
+## 32. 旧兼容层退役与审查最小面收敛（2026-12-12，`12-12-wf-legacy-retirement`）
+
+**Scope / Trigger**：删除会话绑定/项目写权记录/`writer.json`、旧命令（`enable`/`confirm-executor`/`dep --op`）、
+旧审查协议（`wf-review-v1`、声明槽位、`--full`）与直批通道（`--approve`/`--commit-delivery`/`--accept`），
+或调整 R9 采纳、`assertion_ref`、用法码、知识草稿形状。
+
+**Contract**：
+
+- **对象只由显式参数给出**：写命令必须带 `--task`/`--run`；没有持久会话绑定、会话身份、项目写入权记录，
+  `writer.json` 与 `.wf/session-bindings/**` 不读、不写、不巡检、不修复。跨会话接续由任务记录承载。
+- **维护回执只有 append-only 账本**：`.wf/install/maintenance.jsonl` 是唯一事实源；运行态只有
+  `.wf/.runtime/maintenance.json` 标记。派生状态 `persisted`/`applied_pending_commit`/`pending_check`
+  从账本与可达提交计算；`expected` 取 `changes[].after`。持久化按**工作树表示**比较（`git cat-file --filters`，
+  覆盖 `.gitattributes` 的 eol 转换），删除项按提交树中不存在核验；不再有 dispose/回写/代次。
+- **旧面明确拒绝，不静默兼容**：旧命令/旧旗标/旧协议/旧知识形状（`{action,path}`）一律报用法或输入错误；
+  旧报告（含 `excluded-scope`/`materials.identity`）不按旧协议读取，必须按最小协议重写。
+- **R9 采纳只在 Check pass 后成立**：记录 `{round, passed_check_id, passed_anchor, check_id, anchor,
+  finding_ids, basis, by, at}`；匹配要求 round + 已通过锚点 + 当前锚点 + `at` 晚于判定时间；同一轮可重记录/合并。
+  失败 Check 不写、不消费；采纳不跳过报告摘要与最新轮核对。
+- **审查只有最小协议**：报告 `wf-review-min-v1`（task-id/round/check-anchor/read-scope/verdict/findings，
+  `axes` 可选，未声明=未覆盖）；主会话复核只接受 `wf-main-min-v1`（`adopt` + verdict + blocking 处置）。
+  报告文件名 `review-<agent>.md` 即身份，不声明份数/槽位。同轮材料先落唯一版本目录，再用符号链接
+  原子切换 `materials`；并发 reviewer 读稳定路径，发布失败只清本次 staging。
+- **`assertion_ref` 三入口同判据**：`lint`/导入/判定共用 `report_input_problems`；blocking 必填且必须属于
+  当前批准集合（验收项/触碰面/断言），不再接受任意字符串。
+- **`stop` 每条决定按自身 `choice`+`subject` 解释**：`commit` 是该条 subject 的提交授权，`keep` 是保留子集，
+  可任意顺序混用；`reverse`/`transfer` 是整任务去向且不与 commit/keep 混用；重叠仍拒。
+- **Check 锚点覆盖"新增命中规则"**：`spec_versions` 除未提交/归属路径外也匹配批准触碰面，
+  否则已提交交付文件之后新增的命中规则不会让旧 Check 失效。
+- **套件与机检同批改写**：full 套件/复现脚本只改夹具与断言接口，不把旧行为留在套件里；候选审计无法在本机重跑的
+  单元按 `declared-candidate-unverified` 登记，不伪造摘要。
+
+**Wrong vs Correct**：
+
+- Wrong：保留 `writer.json` 只为"读旧记录"。Correct：删除模块与所有读点，旧文件原样保留但不读。
+- Wrong：`stop` 仍按第一条决定选模式、后续条目当授权。Correct：逐条按 choice+subject 解释。
+- Wrong：采纳记录命中就 early return，跳过报告摘要/最新轮。Correct：采纳只是一个条件，继续核其余条件。
+- Wrong：审查报告仍写 `excluded-scope`/槽位数组。Correct：排除面由 launch 承载，报告只写 read-scope，
+  身份取文件名。

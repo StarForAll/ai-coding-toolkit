@@ -74,11 +74,6 @@ def check():
     json.dump(creation, open(creation_path, "w"), ensure_ascii=False)
 
     prepare_auth = H.prepare_authorization(project, root, "two-step", sid=SID)
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "two-step",
-                                  "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    if rc != 0:
-        raise H.Precondition(f"prepare 失败：{(payload or {}).get('code')}")
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
     rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
                                   "--authorization", create_auth, "--json"],

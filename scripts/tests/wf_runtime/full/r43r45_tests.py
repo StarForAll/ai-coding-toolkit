@@ -36,7 +36,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 RULE = '''---
@@ -58,7 +58,7 @@ def make_task(title, touch, sid):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -66,13 +66,13 @@ def make_task(title, touch, sid):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, sid):
     return wf(["task-approve", "--task", task_id, "--decision",
                dfile(wfdrive.temp(f"r43_{task_id}_a.json"), [dec(f"approve {task_id}", "approve", digest)]), "--json"],
-              {"generation": gen, "complexity": "light",
+              {"complexity": "light",
                "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
 
 
@@ -93,9 +93,9 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 task1, gen1, dir1, d1 = make_task("R43 新增规则", ["pkg/**"], "sess-R1")
 approve(task1, d1, gen1, "sess-R1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
-rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-R1")
+rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {}, "sess-R1")
 rec("R43 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
-rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-R1"), "--json"], {"generation": write_gen()}, "sess-R1")
+rc, payload, _ = wf(["task-check", "--task", task1, "--review-notes", notes("sess-R1"), "--json"], {}, "sess-R1")
 rec("R43 准备：Check 通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 anchor_before = ((payload or {}).get("facts") or {}).get("anchor") or {}
 # 另一提交新增命中 pkg/** 的规则（不触碰交付文件）
@@ -116,22 +116,22 @@ rec("R43 报告新旧锚点差异", "facts 含 saved/current",
     json.dumps(facts, ensure_ascii=False)[:120], "saved" in facts and "current" in facts)
 
 # ---------------- R44：归属优先于 glob 重叠 ----------------
-wf(["task-pause", "--task", task1, "--reason", "R43 收尾", "--json"], {"generation": write_gen()}, "sess-R1")
+wf(["task-pause", "--task", task1, "--reason", "R43 收尾", "--json"], {}, "sess-R1")
 clean()
 os.makedirs(os.path.join(F, "src"), exist_ok=True)
 # 先建重叠任务 B（无自身 WIP），再让 A 产生并保存 WIP
 task_b, gen_b, dir_b, d_b = make_task("R44 B 重叠", ["src/**"], "sess-RB")
 rec("R44 准备：B 创建", "创建成功", (task_b or "")[:14], bool(task_b))
-wf(["task-pause", "--task", task_b, "--reason", "让位", "--json"], {"generation": write_gen()}, "sess-RB")
+wf(["task-pause", "--task", task_b, "--reason", "让位", "--json"], {}, "sess-RB")
 clean()
 task_a, gen_a, dir_a, d_a = make_task("R44 A 保留", ["src/**"], "sess-RA")
 approve(task_a, d_a, gen_a, "sess-RA")
 open(os.path.join(F, "src/a.py"), "w").write("a\n")
-rc_sa, start_a, _ = wf(["task-start", "--task", task_a, "--json"], {"generation": write_gen()}, "sess-RA")
+rc_sa, start_a, _ = wf(["task-start", "--task", task_a, "--json"], {}, "sess-RA")
 rec("R44 准备：A 开工", "WF_OK",
     f"{(start_a or {}).get('code')} facts={json.dumps((start_a or {}).get('facts'), ensure_ascii=False)[:220]}", rc_sa == 0)
 keep_a = dfile(wfdrive.temp("r44_keep.json"), [dec("src/a.py", "keep", d_a)])
-rc, payload, _ = wf(["stop", "--task", task_a, "--decision", keep_a, "--json"], {"generation": write_gen()}, "sess-RA")
+rc, payload, _ = wf(["stop", "--task", task_a, "--decision", keep_a, "--json"], {}, "sess-RA")
 rec("R44 准备：A 保存 WIP 归属", "WF_OK", (payload or {}).get("code"), rc == 0)
 blockers = wf_cli.wip_blockers(F, exclude_id=task_a)
 rec("R44 A 的接续条件不把文件算给 B", "B 不在列或 B 无该路径",
@@ -151,19 +151,19 @@ approve(task_d, d_d, gen_d, "sess-RD")
 os.makedirs(os.path.join(F, "del"), exist_ok=True)
 open(os.path.join(F, "del/gone.txt"), "w").write("gone\n")
 clean()
-rc_sd, start_d, _ = wf(["task-start", "--task", task_d, "--json"], {"generation": write_gen()}, "sess-RD")
+rc_sd, start_d, _ = wf(["task-start", "--task", task_d, "--json"], {}, "sess-RD")
 rec("R45 准备：开工", "WF_OK", (start_d or {}).get("code"), rc_sd == 0)
 os.remove(os.path.join(F, "del/gone.txt"))
 keep_d = dfile(wfdrive.temp("r45_keep.json"), [dec("del/gone.txt", "keep", d_d)])
-rc, payload, _ = wf(["stop", "--task", task_d, "--decision", keep_d, "--json"], {"generation": write_gen()}, "sess-RD")
+rc, payload, _ = wf(["stop", "--task", task_d, "--decision", keep_d, "--json"], {}, "sess-RD")
 rec("R45 准备：删除态保留 WIP", "WF_OK", (payload or {}).get("code"), rc == 0)
 # bind 已移除：直接以 --task 继续，没有写权前置。
-rc, payload, _ = wf(["task-resume", "--task", task_d, "--json"], {"generation": write_gen()}, "sess-RD2")
+rc, payload, _ = wf(["task-resume", "--task", task_d, "--json"], {}, "sess-RD2")
 rec("R45 未提交删除可恢复", "WF_OK", (payload or {}).get("code"), rc == 0)
-wf(["task-pause", "--task", task_d, "--reason", "R45", "--json"], {"generation": write_gen()}, "sess-RD2")
+wf(["task-pause", "--task", task_d, "--reason", "R45", "--json"], {}, "sess-RD2")
 clean()
 # 会话写权已退役：接续不再以 writer 持有态为前提；绑定本身由 bind/task-resume 核。
-rc, payload, _ = wf(["task-resume", "--task", task_d, "--json"], {"generation": write_gen()}, "sess-RD2")
+rc, payload, _ = wf(["task-resume", "--task", task_d, "--json"], {}, "sess-RD2")
 rec("R45 删除已提交后仍可恢复", "WF_OK", (payload or {}).get("code"), rc == 0)
 record = json.load(open(os.path.join(dir_d, "task.json")))
 resolved = (record.get("handoff") or {}).get("wip", {}).get("resolved")

@@ -70,10 +70,6 @@ def check():
     json.dump(creation, open(creation_path, "w"), ensure_ascii=False)
 
     prepare_auth = H.prepare_authorization(project, root, "one-step", sid=SID)
-    rc, payload = _run(project, ["definition", "prepare", "--id", "one-step",
-                                 ])
-    if rc != 0:
-        raise H.Precondition(f"prepare 失败：{(payload or {}).get('code')}")
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
     rc, payload = _run(project, ["run", "create", "--creation", creation_path,
                                  "--authorization", create_auth])
@@ -109,11 +105,11 @@ def check():
     if run_record.get("paused_reason", {}).get("reason") != "先处理别的事":
         problems.append("历史暂停原因被抹掉了")
 
-    # ② 任务仍是暂停态（解除实例暂停 ≠ 恢复任务）
+    # ② 默认 resume 连同一并恢复被 run pause 暂停的任务
     task_dir = [n for n in os.listdir(os.path.join(project, ".wf/tasks")) if n.startswith(task_id)][0]
     task = json.load(open(os.path.join(project, ".wf/tasks", task_dir, "task.json"), encoding="utf-8"))
-    if task.get("paused") is not True:
-        problems.append("resume 顺手恢复了任务（越权：那是 task-resume 的决定）")
+    if task.get("paused") is not False:
+        problems.append("resume 未恢复由 run pause 暂停的任务")
 
     # ③ 游标不变，且 advance 能重新推进
     if run_record.get("cursor") != cursor_before:

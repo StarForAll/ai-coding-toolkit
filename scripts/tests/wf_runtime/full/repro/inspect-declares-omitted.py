@@ -33,13 +33,8 @@ def check():
     from wflib import tasks as wf_tasks
 
     project = H.git_repo(os.path.join(root, "proj"))
-    for sub in (".wf/tasks", ".wf/spec", ".wf/session-bindings"):
+    for sub in (".wf/tasks", ".wf/spec"):
         os.makedirs(os.path.join(project, sub), exist_ok=True)
-    json.dump({"schema_version": 1, "state": "idle", "generation": 1,
-               "created_at": "2026-11-05T00:00:00.000000Z",
-               "updated_at": "2026-11-05T00:00:00.000000Z",
-               "maintenance_results": []},
-              open(os.path.join(project, ".wf/writer.json"), "w"), indent=2)
     H.commit_all(project)
 
     try:

@@ -35,7 +35,7 @@ def governance():
     return wf_tasks._governance_summary(F, tasks, wf_tasks._task_dirs(F)[1])
 
 
-json.dump(wfdrive.envelope({"generation": 1}, "sess-A1"), open(wfdrive.temp("r76_env.json"), "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}, "sess-A1"), open(wfdrive.temp("r76_env.json"), "w"), ensure_ascii=False)
 os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
 open(os.path.join(F, ".wf/spec/rules/used.md"), "w").write("# used\n")
 open(os.path.join(F, ".wf/spec/rules/idle.md"), "w").write("# idle\n")
@@ -119,12 +119,6 @@ rec("2c 达到整数倍即触发", "normal=10 due=True",
     inspection["normal_archived"] == 10 and inspection["due"] is True)
 
 # 3. 独立入口消费存活探测：锁被活进程持有时 repair 拒绝
-writer_path = os.path.join(F, ".wf/writer.json")
-record = json.load(open(writer_path, encoding="utf-8"))
-record["state"] = "recovering"
-record["holder"] = None
-json.dump(record, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-
 holder_ready = []
 
 

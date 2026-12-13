@@ -32,13 +32,19 @@ class FakeCtx:
 def write_report(root, relative, findings=()):
     path = Path(root) / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": 1,
-            "review-time": "2026-11-11T00:00:00.000000Z", "review-focus": "x",
+    normalised = []
+    for item in findings:
+        item = dict(item)
+        if (item.get("severity") in review.BLOCKING_SEVERITIES
+                and not item.get("assertion_ref")):
+            item["assertion_ref"] = "a:1"
+        item.setdefault("evidence", "test evidence")
+        normalised.append(item)
+    body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
             "check-anchor": {"check_id": "c1", "check_anchor": ANCHOR},
             "read-scope": ["pkg/**"],
-            "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
-            "scope-exceptions": [], "axes": {name: "pass" for name in review.REVIEW_AXES},
-            "findings": list(findings), "verdict": "pass"}
+            "axes": {name: "pass" for name in review.REVIEW_AXES},
+            "findings": normalised, "verdict": "pass"}
     path.write_text("<!-- wf-review-agent:v1 status=done -->\n" + review.REPORT_MARKER
                     + "\n\n```json\n"
                     + json.dumps(body, ensure_ascii=False) + "\n```\n", encoding="utf-8")

@@ -8,7 +8,7 @@ dogfood 的原题：`_material_diff` 只跑 `git diff [HEAD] -- path`，未跟�
 3. 删除给出删除 hunk，二进制给出可见标记；
 4. 取片段失败时进 `problems` 并留下 missing 标记，**不再**伪装成"无差异"。
 
-另含报告骨架断言：骨架必须能被 `read_report` 解析出全部 `REPORT_FIELDS`。
+另含报告骨架断言：骨架必须能被 `read_report` 解析出全部最小报告字段。
 """
 
 import os
@@ -109,7 +109,7 @@ class MaterialDiffTest(unittest.TestCase):
         self.assertIn("status=in-progress", skeleton)
         payload, problems = review.read_report(skeleton)
         self.assertEqual(problems, [])
-        for field in review.REPORT_FIELDS:
+        for field in review.MINIMAL_FIELDS:
             self.assertIn(field, payload)
         self.assertEqual(payload["round"], 2)
         self.assertEqual(payload["check-anchor"], {"check_id": "c1", "check_anchor": "check-anchor:1"})

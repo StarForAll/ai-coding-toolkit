@@ -33,15 +33,11 @@ PAYLOAD = Path(__file__).resolve().parents[3] / "docs" / "workflows" / "wf" / "p
 
 # 本层为转交桩、参数由引导层读取的命令（显式登记，不做通用猜测）。
 EXTRA_SOURCES = {
-    "confirm-executor": ["bin/wf.py"],
 }
 
 # 参数不在 `args.value("--x")` 形态里被读取的命令——必须写明为什么提取不到，
 # 不允许把"正则没命中"当成"没消费"（否则断言会被 allowlist 悄悄掏空）。
-NON_STANDARD_READERS = {
-    "confirm-executor": "参数由引导层 bin/wf.py 的 parse_scope(argv) 手解，不经 Args；"
-                        "本层是 WF_CAPABILITY_UNAVAILABLE 转交桩",
-}
+NON_STANDARD_READERS = {}
 
 
 def _resolve_target(handler, argv):

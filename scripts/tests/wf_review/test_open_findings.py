@@ -23,12 +23,15 @@ class FakeCtx:
 
 
 def write_report(root, relative, findings):
-    payload = {"protocol": review.PROTOCOL, "task-id": "t1", "round": 1,
-               "review-time": "2026-11-09T00:00:00Z", "review-focus": "f",
+    payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": 1,
                "check-anchor": {"check_id": "c1", "check_anchor": "sha256:x"},
-               "read-scope": [], "excluded-scope": [], "scope-exceptions": [],
+               "read-scope": ["materials"],
                "axes": {axis: "pass" for axis in review.REVIEW_AXES},
                "findings": findings, "verdict": "pass"}
+    payload["findings"] = [dict(item, **{"assertion_ref": item.get("assertion_ref") or "a:1",
+                                         "evidence": item.get("evidence") or item.get("basis") or item.get("location") or "test evidence"})
+                           if isinstance(item, dict) and item.get("severity") in review.BLOCKING_SEVERITIES
+                           else item for item in (payload.get("findings") or [])]
     body = (f"{review.REPORT_MARKER}\n\n```json\n"
             f"{json.dumps(payload, ensure_ascii=False)}\n```\n")
     path = Path(root) / relative
@@ -57,7 +60,7 @@ class OpenFindingsTest(unittest.TestCase):
     def test_accepted_disposition_closes_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             task = task_with(tmp, [{"id": "f1", "severity": "blocking"}],
-                             dispositions=[{"finding_id": "f1", "decision": "accepted",
+                             dispositions=[{"finding_id": "f1", "decision": "resolved",
                                             "reason": "已修", "recheck_by": "dsh"}])
             result = review.open_findings(FakeCtx(tmp), task)
         self.assertEqual(result["blocking"], [])
@@ -99,7 +102,7 @@ class AllFindingsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             task = task_with(tmp, [{"id": "f1", "severity": "blocking"},
                                    {"id": "f2", "severity": "suggestion"}],
-                             dispositions=[{"finding_id": "f1", "decision": "accepted",
+                             dispositions=[{"finding_id": "f1", "decision": "resolved",
                                             "reason": "已修", "recheck_by": "dsh"}])
             full = review.all_findings(FakeCtx(tmp), task)
             open_items = review.open_findings(FakeCtx(tmp), task)

@@ -113,8 +113,8 @@ class ReviewStatusTest(unittest.TestCase):
 class ReportShapeTest(unittest.TestCase):
     def test_lint_reports_malformed_findings_and_round_without_crashing(self):
         import json
-        payload = {"protocol": review.PROTOCOL, "task-id": "t", "round": "x",
-                   "read-scope": ["pkg/**"], "excluded-scope": [],
+        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": "x",
+                   "read-scope": ["pkg/**"],
                    "findings": 3, "axes": {axis: "pass" for axis in review.REVIEW_AXES}}
         text = ("<!-- wf-review-agent:v1 status=done -->\n"
                 + review.REPORT_MARKER + "\n\n```json\n"
@@ -126,40 +126,40 @@ class ReportShapeTest(unittest.TestCase):
         self.assertIn("positive integer", reasons)
 
     def test_invalid_severity_is_rejected_not_treated_as_suggestion(self):
-        payload = {"protocol": review.PROTOCOL, "task-id": "t", "round": 1,
-                   "read-scope": ["pkg/**"], "excluded-scope": [],
+        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
+                   "read-scope": ["pkg/**"],
                    "findings": [{"id": "f1", "severity": "blockng"}],
                    "axes": {axis: "pass" for axis in review.REVIEW_AXES}}
         shared = review.report_input_problems(payload)
-        self.assertTrue(shared["checks"]["findings-shape"])
+        self.assertTrue(shared["checks"]["findings"])
         self.assertIsNone(shared["verdict"])
 
     def test_duplicate_finding_ids_are_rejected(self):
-        payload = {"protocol": review.PROTOCOL, "task-id": "t", "round": 1,
-                   "read-scope": ["pkg/**"], "excluded-scope": [],
+        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
+                   "read-scope": ["pkg/**"],
                    "findings": [{"id": "f1", "severity": "blocking"},
                                 {"id": "f1", "severity": "blocking"}],
                    "axes": {axis: "fail" for axis in review.REVIEW_AXES}}
         shared = review.report_input_problems(payload)
-        self.assertTrue(shared["checks"]["findings-shape"])
+        self.assertTrue(shared["checks"]["findings"])
 
     def test_subdirectory_sensitive_file_is_mandatory_excluded(self):
         self.assertTrue(any(review.pattern_overlap("pkg/.env", pattern)
                             for pattern in review.DEFAULT_EXCLUSIONS))
 
     def test_finding_without_id_is_rejected(self):
-        payload = {"protocol": review.PROTOCOL, "task-id": "t", "round": 1,
+        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
                    "read-scope": ["pkg/**"],
                    "excluded-scope": [],
                    "findings": [{"severity": "blocking", "statement": "缺 id"}],
                    "axes": {axis: "fail" for axis in review.REVIEW_AXES}}
         shared = review.report_input_problems(payload)
-        self.assertIn("findings-shape", shared["checks"])
-        self.assertTrue(shared["checks"]["findings-shape"])
+        self.assertIn("findings", shared["checks"])
+        self.assertTrue(shared["checks"]["findings"])
 
     def test_dot_prefixed_outside_read_is_rejected(self):
-        payload = {"protocol": review.PROTOCOL, "task-id": "t", "round": 1,
-                   "read-scope": ["./.wf/tasks/other/prd.md"], "excluded-scope": [],
+        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
+                   "read-scope": ["./.wf/tasks/other/prd.md"],
                    "findings": [], "axes": {axis: "pass" for axis in review.REVIEW_AXES}}
         launch = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
                                      "prd": ".wf/tasks/t1/prd.md"},
@@ -168,15 +168,15 @@ class ReportShapeTest(unittest.TestCase):
         self.assertTrue(shared["checks"]["read-scope-readable"])
 
     def test_absolute_read_scope_is_rejected(self):
-        payload = {"protocol": review.PROTOCOL, "task-id": "t", "round": 1,
-                   "read-scope": ["/etc/passwd"], "excluded-scope": [],
+        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
+                   "read-scope": ["/etc/passwd"],
                    "findings": [], "axes": {axis: "pass" for axis in review.REVIEW_AXES}}
         shared = review.report_input_problems(payload)
         self.assertIn("read-scope-path", shared["checks"])
         self.assertTrue(shared["checks"]["read-scope-path"])
 
     def test_malformed_collections_return_problems_not_typeerror(self):
-        payload = {"protocol": review.PROTOCOL, "task-id": "t", "round": 1,
+        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
                    "read-scope": 3, "excluded-scope": {}, "findings": {},
                    "axes": []}
         shared = review.report_input_problems(payload)

@@ -17,6 +17,11 @@ def inputs_digest(inputs: dict) -> str:
     return records.H("wf-action-inputs-v1", normalize_inputs(inputs))
 
 
+def owner_ref(kind, ident, scope_ref):
+    """动作 owner 的规范形状（会话/维护共用；`scope_ref` 是授权范围引用）。"""
+    return {"kind": kind, "id": ident, "scope_ref": scope_ref}
+
+
 def action_id(owner_ref, base_revision: int, kind: str, inputs: dict, approval_ref) -> str:
     payload = {
         "owner_ref": owner_ref,

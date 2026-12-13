@@ -78,7 +78,7 @@ class ProposerSourceTest(unittest.TestCase):
                                             (2, "dsh", [{"id": "f2"}])])
         proposers = review.proposers_from_history(self.ctx, task)
         problems = review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "第 2 轮复核通过",
+            [{"finding_id": "f1", "decision": "resolved", "reason": "第 2 轮复核通过",
               "recheck_by": "human:xzc", "round": 1, "slot": "zcode"}], proposers)
         self.assertEqual(problems, [])
 
@@ -86,7 +86,7 @@ class ProposerSourceTest(unittest.TestCase):
         task = task_with_rounds(self.root, [(1, "zcode", [{"id": "f1"}])])
         proposers = review.proposers_from_history(self.ctx, task)
         problems = review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "自己复核",
+            [{"finding_id": "f1", "decision": "resolved", "reason": "自己复核",
               "recheck_by": "zcode", "round": 1, "slot": "zcode"}], proposers)
         self.assertIn("不得自证", problems[0]["reason"])
 

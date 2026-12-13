@@ -39,7 +39,7 @@ def make_task(title, touch, sid="sess-Y1"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -47,13 +47,13 @@ def make_task(title, touch, sid="sess-Y1"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, sid="sess-Y1"):
     return wf(["task-approve", "--task", task_id, "--decision",
                dfile(wfdrive.temp(f"r35_{task_id}_a.json"), [dec(f"approve {task_id}", "approve", digest)]), "--json"],
-              {"generation": gen, "complexity": "light",
+              {"complexity": "light",
                "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
 
 
@@ -67,13 +67,13 @@ os.makedirs(os.path.join(F, "a35"), exist_ok=True)
 task1, gen1, dir1, d1 = make_task("R35 放弃续做", ["a35/**"], "sess-Y1")
 approve(task1, d1, gen1, "sess-Y1")
 open(os.path.join(F, "a35/w.txt"), "w").write("w\n")
-wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-Y1")
+wf(["task-start", "--task", task1, "--json"], {}, "sess-Y1")
 disp = {"changes": [{"object": "a35/w.txt", "decision_ref": AT, "reason": "提交保留"}], "targets": [], "pending": []}
 json.dump(disp, open(wfdrive.temp("r35_disp.json"), "w"), ensure_ascii=False)
 rc, payload, _ = wf(["task-abandon", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r35_stop.json"), [dec(f"stop {task1}", "abandon", d1),
                                                   dec("a35/**", "commit", d1)]),
-                     "--disposition", wfdrive.temp("r35_disp.json"), "--json"], {"generation": gen1}, "sess-Y1")
+                     "--disposition", wfdrive.temp("r35_disp.json"), "--json"], {}, "sess-Y1")
 rec("R35 准备：放弃结案", "WF_OK", (payload or {}).get("code"), rc == 0)
 archived_dir = wf_tasks.task_dir(F, task1)
 active_dir = os.path.join(F, ".wf/tasks", os.path.basename(archived_dir))
@@ -86,7 +86,7 @@ rec("R35 准备：目录回到活动位置", "活动在、归档不在",
 rc, payload, _ = wf(["task-abandon", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r35_stop2.json"), [dec(f"stop {task1}", "abandon", d1),
                                                    dec("a35/**", "commit", d1)]),
-                     "--disposition", wfdrive.temp("r35_disp.json"), "--json"], {"generation": gen1}, "sess-Y1")
+                     "--disposition", wfdrive.temp("r35_disp.json"), "--json"], {}, "sess-Y1")
 moved = wf_tasks.task_dir(F, task1)
 facts = (payload or {}).get("facts", {})
 rec("R35 重入先完成移动", "记录回到归档根",
@@ -105,10 +105,10 @@ os.makedirs(os.path.join(F, "a37"), exist_ok=True)
 task3, gen3b, dir3, d3 = make_task("R37 保留 WIP", ["a37/**"], "sess-Y3")
 approve(task3, d3, gen3b, "sess-Y3")
 open(os.path.join(F, "a37/k.txt"), "w").write("k\n")
-rc_s, start3, _ = wf(["task-start", "--task", task3, "--json"], {"generation": gen3b}, "sess-Y3")
+rc_s, start3, _ = wf(["task-start", "--task", task3, "--json"], {}, "sess-Y3")
 rec("R37 准备：开工", "WF_OK", (start3 or {}).get("code"), rc_s == 0)
 keep = dfile(wfdrive.temp("r37_keep.json"), [dec("a37/k.txt", "keep", d3)])
-rc, payload, _ = wf(["stop", "--decision", keep, "--json"], {"generation": gen3b}, "sess-Y3")
+rc, payload, _ = wf(["stop", "--decision", keep, "--json"], {}, "sess-Y3")
 rec("R37 准备：收工保留 WIP", "WF_OK 且记录 handoff.wip",
     f"{(payload or {}).get('code')} paths={((payload or {}).get('facts') or {}).get('wip', {}).get('paths')}",
     rc == 0 and ((payload or {}).get("facts") or {}).get("wip", {}).get("paths"))
@@ -126,7 +126,7 @@ rec("R37 保留 WIP 记入任务事实", "handoff.wip.paths 含 a37/k.txt",
 # 保留路径消失后再恢复 → 阻断
 # 会话写权已退役：恢复前不需要取写权。
 os.remove(os.path.join(F, "a37/k.txt"))
-rc, payload, _ = wf(["task-resume", "--task", task3, "--json"], {"generation": gen3b}, "sess-Y3")
+rc, payload, _ = wf(["task-resume", "--task", task3, "--json"], {}, "sess-Y3")
 rec("R37 保留路径变化时恢复被拒", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
 

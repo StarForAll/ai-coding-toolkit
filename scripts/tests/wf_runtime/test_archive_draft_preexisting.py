@@ -67,6 +67,12 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         self.assertEqual(self._commit_subjects(draft), [])
         self.assertEqual(draft["preexisting_suggested_entry"]["subject"], ["b.txt"])
 
+    def test_finish_subject_is_mechanism_filled_without_todo(self):
+        draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
+        finish = next(item for item in draft["entries"] if item.get("choice") == "finish")
+        self.assertEqual(finish["subject"], "finish t-draft")
+        self.assertNotIn("TODO", finish["subject"])
+
     def test_include_preexisting_appends_entry(self):
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft", include_preexisting=True)
         self.assertTrue(draft["preexisting_commit_entry"])

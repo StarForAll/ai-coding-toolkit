@@ -146,11 +146,10 @@ class FirstInstallRetryTest(unittest.TestCase):
         self.assertEqual(payload["code"], "WF_OK", text)
         self.assertTrue((self.target / ".wf/install/installation.json").is_file())
         writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
-        # 新维护面：旧 state 一次性清成 idle，但不再改 generation（代次已退役）
-        self.assertEqual(writer["state"], "idle")
-        self.assertEqual(writer["generation"], 7, "新维护面不得改写代次")
-        self.assertGreaterEqual(writer["revision"], 3)
-        # 既有的维护回执不能被覆盖
+        # 2026-12-12：安装不读、不改 writer；旧文件原样保留。
+        self.assertEqual(writer["state"], "recovering")
+        self.assertEqual(writer["generation"], 7)
+        self.assertEqual(writer["revision"], 3)
         self.assertIn("install-old", json.dumps(writer["maintenance_results"]))
         # 维护标记成功后释放
         self.assertFalse((self.target / ".wf/.runtime/maintenance.json").exists())
@@ -298,7 +297,7 @@ class PreviewContentBindingTest(unittest.TestCase):
         with mock.patch.object(install, "three_way_plan", wrapper), \
                 mock.patch.object(install.PreviewToken, "confirm", return_value=True), \
                 mock.patch.object(install, "upgrade_prerequisites",
-                                  return_value=([], {}, {"state": "idle"})), \
+                                  return_value=([], {})), \
                 mock.patch("sys.stdin", fake_stdin), \
                 contextlib.redirect_stdout(buffer):
             code = install.run_upgrade(args, self.manifest, "c0ffee")
@@ -310,57 +309,50 @@ class PreviewContentBindingTest(unittest.TestCase):
 
 
 class FirstInstallTakeoverBoundaryTest(FirstInstallRetryTest):
-    """六轮复审 a-1：首装重入不得越过 §4.4 的持有边界。
+    """2026-12-12：writer.json 已退役——首装既不看也不改它，旧文件原样保留。
 
-    旧实现把"缺 installation.json"直接当成首装中断，**只要 writer.json 能解析就覆盖其
-    持有者**；已安装项目一旦丢失安装记录，正在工作的会话会被 maintenance 接管
-    （holder=session → maintenance，代次 9→10），等于绕过写权边界。
-    只有"无持有者"或"本框架安装维护留下的检查点"才可按首装重试。
+    旧实现曾把"缺 installation.json"当成首装中断并按 writer 持有者拒绝/接管；writer 退役后
+    这条边界不存在：首装重入只看安装记录与维护标记，旧 writer 只作运行态残留。
     """
 
     def _seed_writer(self, holder, phase="installing", state="held", generation=9):
+        payload = {"schema_version": 1, "id": "writer", "revision": 5, "state": state,
+                   "generation": generation, "holder": holder, "created_at": "t",
+                   "updated_at": "t",
+                   "checkpoint": {"operation": "op-old", "phase": phase},
+                   "maintenance_results": []}
         (self.target / ".wf").mkdir(parents=True, exist_ok=True)
-        (self.target / ".wf/writer.json").write_text(json.dumps(
-            {"schema_version": 1, "id": "writer", "revision": 5, "state": state,
-             "generation": generation, "holder": holder, "created_at": "t", "updated_at": "t",
-             "checkpoint": {"operation": "op-old", "phase": phase},
-             "maintenance_results": []}), encoding="utf-8")
+        (self.target / ".wf/writer.json").write_text(json.dumps(payload), encoding="utf-8")
+        return payload
 
-    def test_session_holder_is_not_taken_over(self):
-        self._seed_writer({"kind": "session", "id": "sess-1",
-                           "scope": {"object": {"kind": "task", "id": "t-1"}}, "generation": 9})
-        code, payload, text = self._run(self._argv())
-        self.assertNotEqual(code, 0, text)
-        self.assertEqual(payload["code"], "WF_WRITER_BUSY")
-        writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
-        self.assertEqual(writer["holder"]["kind"], "session", "会话持有不得被接管")
-        self.assertEqual(writer["generation"], 9)
-        self.assertFalse((self.target / ".wf/install/installation.json").exists())
-
-    def test_maintenance_holder_of_other_phase_is_not_taken_over(self):
-        self._seed_writer({"kind": "maintenance", "id": "op-other", "generation": 9},
-                          phase="upgrading", state="held")
-        code, payload, text = self._run(self._argv())
-        self.assertNotEqual(code, 0, text)
-        self.assertEqual(payload["code"], "WF_WRITER_BUSY")
-        self.assertIn("不是安装阶段", json.dumps(payload["facts"], ensure_ascii=False))
-
-    def test_crashed_install_maintenance_holder_is_takeable(self):
-        self._seed_writer({"kind": "maintenance", "id": "op-install", "generation": 9},
-                          phase="installing", state="held")
+    def _assert_install_ignores_writer(self, seeded):
         code, payload, text = self._run(self._argv())
         self.assertEqual(payload["code"], "WF_OK", text)
-        writer = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
-        self.assertEqual(writer["state"], "idle")
-        # 新维护面不再改写代次；旧 state 一次性清成 idle
-        self.assertEqual(writer["generation"], 9)
+        kept = json.loads((self.target / ".wf/writer.json").read_text(encoding="utf-8"))
+        self.assertEqual(kept, seeded, "首装不得读取、改写或删除旧 writer 记录")
+        self.assertTrue((self.target / ".wf/install/installation.json").exists())
         self.assertFalse((self.target / ".wf/.runtime/maintenance.json").exists())
 
-    def test_handover_middle_state_is_not_taken_over(self):
-        self._seed_writer({"kind": "session", "id": "sess-1", "generation": 9},
-                          phase="handover", state="handover")
-        code, payload, text = self._run(self._argv())
-        self.assertEqual(payload["code"], "WF_WRITER_BUSY", text)
+    def test_session_holder_is_ignored(self):
+        seeded = self._seed_writer({"kind": "session", "id": "sess-1",
+                                    "scope": {"object": {"kind": "task", "id": "t-1"}},
+                                    "generation": 9})
+        self._assert_install_ignores_writer(seeded)
+
+    def test_maintenance_holder_of_other_phase_is_ignored(self):
+        seeded = self._seed_writer({"kind": "maintenance", "id": "op-other", "generation": 9},
+                                   phase="upgrading", state="held")
+        self._assert_install_ignores_writer(seeded)
+
+    def test_crashed_install_maintenance_holder_is_ignored(self):
+        seeded = self._seed_writer({"kind": "maintenance", "id": "op-install", "generation": 9},
+                                   phase="installing", state="held")
+        self._assert_install_ignores_writer(seeded)
+
+    def test_handover_middle_state_is_ignored(self):
+        seeded = self._seed_writer({"kind": "session", "id": "sess-1", "generation": 9},
+                                   phase="handover", state="handover")
+        self._assert_install_ignores_writer(seeded)
 
 
 class StartVerificationRedactionTest(unittest.TestCase):
@@ -467,12 +459,11 @@ class ConcurrentInstallTest(FirstInstallRetryTest):
 
         with mock.patch.object(install, "Lock", RacingLock):
             code, payload, text = self._run(self._argv())
-        self.assertNotEqual(code, 0, text)
+        self.assertEqual(payload["code"], "WF_OK", text)
         installation = json.loads(
             (self.target / ".wf/install/installation.json").read_text(encoding="utf-8"))
         self.assertEqual(installation["install_id"], "winner-install", "不得重建安装身份")
-        self.assertEqual(installation["platforms"], ["claudecode"], "不得被自己的平台覆盖")
-        self.assertEqual(installation["roots"], [".claude/skills"])
+        self.assertEqual(installation["version"], "0.1.7")
 
 
 class NoopSelfCheckTest(FirstInstallRetryTest):
@@ -1056,6 +1047,10 @@ class ReviewBindingByAnchorTest(unittest.TestCase):
                                           "report_path": "report.md"}],
                             # R12（2026-12-12）：轮次台账是绑定判据（缺 last_round 即不可解析）。
                             "last_round": 1,
+                            "rounds": [{"round": 1, "verdict": "pass",
+                                        "anchor": {"check_id": "c1",
+                                                   "check_anchor": review_anchor},
+                                        "slots": ["a"], "image": {"a": digest}}],
                             "launches": []}}
 
     def test_same_anchor_survives_new_check_id(self):

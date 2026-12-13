@@ -37,13 +37,19 @@ def write_report(root, round_no, slot, findings):
     relative = f"review/round-{round_no}/review-{slot}.md"
     path = Path(root) / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": round_no,
-            "review-time": "2026-11-11T00:00:00.000000Z", "review-focus": "x",
+    normalised = []
+    for item in findings:
+        item = dict(item)
+        if (item.get("severity") in review.BLOCKING_SEVERITIES
+                and not item.get("assertion_ref")):
+            item["assertion_ref"] = "a:1"
+        item.setdefault("evidence", "test evidence")
+        normalised.append(item)
+    body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": round_no,
             "check-anchor": {"check_id": "c1", "check_anchor": ANCHOR},
             "read-scope": ["pkg/**"],
-            "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
-            "scope-exceptions": [], "axes": {name: "pass" for name in review.REVIEW_AXES},
-            "findings": findings, "verdict": "pass"}
+            "axes": {name: "pass" for name in review.REVIEW_AXES},
+            "findings": normalised, "verdict": "pass"}
     path.write_text(review.REPORT_MARKER + "\n\n```json\n"
                     + json.dumps(body, ensure_ascii=False) + "\n```\n", encoding="utf-8")
     return relative, records.file_digest(path)
@@ -101,7 +107,7 @@ class RegisterCloseTest(unittest.TestCase):
 
     def test_register_only_closes_without_producing_a_verdict(self):
         result = self.decide(self.plan([
-            {"finding_id": "f1", "decision": "accepted", "reason": "已修复并复核",
+            {"finding_id": "f1", "decision": "resolved", "reason": "已修复并复核",
              "recheck_by": "human:xzc", "round": 1, "slot": "s1"}]), register_only=True)
         self.assertEqual(result["code"], "WF_OK")
         self.assertEqual(result["facts"]["closing"], 1)
@@ -115,7 +121,7 @@ class RegisterCloseTest(unittest.TestCase):
     def test_register_only_skips_independence_gate(self):
         # 单 reviewer 且与实施 CLI 相同：登记通道不做独立性判断（提示只在整轮判定的 advisory 里）
         result = self.decide(self.plan([
-            {"finding_id": "f1", "decision": "accepted", "reason": "已修",
+            {"finding_id": "f1", "decision": "resolved", "reason": "已修",
              "recheck_by": "human:xzc", "round": 1, "slot": "s1"}]), register_only=True)
         self.assertEqual(result["code"], "WF_OK")
 
@@ -134,7 +140,7 @@ class RegisterCloseTest(unittest.TestCase):
     def test_register_only_still_rejects_self_closure(self):
         with self.assertRaises(review.ReviewError) as caught:
             self.decide(self.plan([
-                {"finding_id": "f1", "decision": "accepted", "reason": "自己复核",
+                {"finding_id": "f1", "decision": "resolved", "reason": "自己复核",
                  "recheck_by": "codex", "round": 1, "slot": "s1"}]), register_only=True)
         self.assertIn("不得自证", caught.exception.facts["problems"][0]["reason"])
 
@@ -183,7 +189,8 @@ class RevokedAcceptanceEchoTest(unittest.TestCase):
         path = Path(self.root) / f"main-review-{int(round_no)}.json"
         axes = {axis: {"conclusion": "pass", "basis": "b", "sources": ["main"], "finding_refs": []}
                 for axis in review.REVIEW_AXES}
-        path.write_text(json.dumps({"task": "t1", "round": int(round_no), "axes": axes,
+        path.write_text(json.dumps({"protocol": review.MINIMAL_MAIN,
+                                    "task": "t1", "round": int(round_no), "axes": axes,
                                     "report_review": [{"slot": "s1", "reliance": "primary",
                                                        "notes": "n"}],
                                     "finding_review": []}, ensure_ascii=False), encoding="utf-8")

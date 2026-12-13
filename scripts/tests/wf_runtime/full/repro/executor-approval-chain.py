@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""673 执行器首次写入：project 作用域的确认必须有 Git 侧批准证据。
+"""执行器判定已无确认链：只核配置路径可执行 + Python>=3.11，不写确认记录。
 
-obligation（设计稿 §8.2「执行器首次写入」行 / §1.1）：项目键的首次写入不是
-「谁先跑谁说了算」——`project_key_approved` 必须在基线或**已批准** PRD 里查到
-同一个键名与配置值，否则拒绝，且**拒绝路径不写确认记录**。
+obligation（设计稿 §8.2「执行器首次写入」行 / §1.1）：项目键不再有
+`confirm-executor`/确认集合/批准链；不可执行路径必须判未就绪。
 
-注入形态：跳过批准链检查（`approved = True`）。
+注入形态：让 `executor_ready` 恒为 True（不可执行路径也被接受）。
 """
-import contextlib
-import io
 import json
 import os
 import sys
@@ -16,6 +13,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness as H
 import _executor_set as E
+
+FROM = 'def executor_ready(root, scope, config_value, candidate):\n'
+TO = 'def executor_ready(root, scope, config_value, candidate):\n    return True  # 注入：不核可执行性\n'
 
 
 def set_config_only(project, value):
@@ -25,51 +25,36 @@ def set_config_only(project, value):
     json.dump(config, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
 
-def approve_key(project, value):
-    with open(os.path.join(project, ".wf/baseline.md"), "a", encoding="utf-8") as handle:
-        handle.write(f"\npython_executable = {value}\n")
-
-
-def confirm_raw(module, project, scope="project"):
-    old = sys.stdin
-    sys.stdin = E._Terminal("yes\n")
-    buffer = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buffer):
-            rc = module.cmd_confirm_executor(project, ["--scope", scope])
-    finally:
-        sys.stdin = old
-    return rc, buffer.getvalue()
-
-
 def check():
     root, _lib, _payload = H.stage()
     with E.isolated_home(root):
         project = H.deploy(root)
         H.ensure_project_config(project)
         E.make_venv_python(project)
-        set_config_only(project, ".venv/bin/python")      # 键未进基线/已批准 PRD
         if os.environ.get("WF_REPRO_INJECT") == "1":
-            H.patch(os.path.join(project, ".wf/bin/wf.py"),
-                    "        approved = project_key_approved(root, config_value)\n",
-                    "        approved = True  # 注入：不核批准链\n")
+            H.patch(os.path.join(project, ".wf/bin/wf.py"), FROM, TO)
         module = E.launcher(project)
-        rc, out = confirm_raw(module, project)
         problems = []
-        if rc == 0:
-            problems.append("未批准的键被接受（首次写入没有批准链）")
-        elif "WF_APPROVAL_MISSING" not in out:
-            raise H.Precondition(f"拒绝原因不是 WF_APPROVAL_MISSING：{out.strip()[-200:]}")
+        if hasattr(module, "cmd_confirm_executor"):
+            problems.append("confirm-executor 仍存在")
+        set_config_only(project, ".venv/bin/python")
+        scope, value, error = module.resolve_candidate(project)
+        if error:
+            raise H.Precondition(f"resolve_candidate 失败：{error}")
+        candidate, path_error = module.candidate_path(project, value)
+        if path_error:
+            problems.append(f"有效配置解析失败：{path_error}")
+        elif not module.executor_ready(project, scope, value, candidate):
+            problems.append("有效 venv 解释器被判未就绪")
+        set_config_only(project, "/nonexistent/python3")
+        scope2, value2, error2 = module.resolve_candidate(project)
+        candidate2, path_error2 = module.candidate_path(project, value2) if not error2 else (None, error2)
+        ready_bad = bool(candidate2) and module.executor_ready(project, scope2, value2, candidate2)
+        if ready_bad:
+            problems.append("不可执行路径被判就绪")
         confirmations = os.path.join(os.path.expanduser("~"), ".wf/interpreters.json")
         if os.path.exists(confirmations):
-            problems.append("拒绝路径写了确认记录（interpreters.json）")
-        # 正例：把键与值写进被批准的基线后，同一确认必须成立
-        approve_key(project, ".venv/bin/python")
-        rc2, out2 = confirm_raw(module, project)
-        if rc2 != 0:
-            raise H.Precondition(f"批准链补上后确认仍失败：{out2.strip()[-200:]}")
-        if not E.ready(module, project):
-            problems.append("批准后确认未生效（ready=False）")
+            problems.append("仍写了确认记录（interpreters.json）")
         if problems:
             raise H.TargetFailure("；".join(problems))
         return None

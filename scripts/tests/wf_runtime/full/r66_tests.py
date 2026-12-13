@@ -3,7 +3,7 @@
 import hashlib, json, os, shutil, subprocess, sys
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
-from wflib import gates as wf_gates, tasks as wf_tasks, writer as wf_writer, cli as wf_cli
+from wflib import gates as wf_gates, tasks as wf_tasks, cli as wf_cli
 
 F = wfdrive.FIX
 results = []
@@ -30,7 +30,7 @@ def clean():
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 def make_task(title, sid):
@@ -47,7 +47,7 @@ def make_task(title, sid):
     digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
     json.dump([dec(f"approve {facts['task_id']}", "approve", digest)], open(wfdrive.temp(f"r66_{facts['task_id']}.json"), "w"))
     wf(["task-approve", "--task", facts["task_id"], "--decision", wfdrive.temp(f"r66_{facts['task_id']}.json"), "--json"],
-       {"generation": facts.get("generation"), "complexity": "light",
+       {"complexity": "light",
         "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
     return facts["task_id"], facts.get("generation")
 
@@ -58,31 +58,28 @@ clean()
 # ---- 1. 日常入口核验实例标识 ----
 task1, gen1 = make_task("R66 实例标识", "sess-L1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
-wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-L1")
+wf(["task-start", "--task", task1, "--json"], {}, "sess-L1")
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task1, "--reason", "x", "--json"],
-                             {"generation": gen()}, "sess-L1",
+                             {}, "sess-L1",
                              instance_id="ffffffffffffffffffffffffffffffff", show=False)
 rec("1 实例标识被篡改 → 只作事实", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wf(["task-pause", "--task", task1, "--reason", "x", "--json"],
-                    {"generation": gen()}, "sess-L1")
+                    {}, "sess-L1")
 rec("1b 正常携带实例标识 → 通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task1, "--reason", "x", "--json"],
-                             {"generation": gen()}, "sess-L1", instance_id="", show=False)
+                             {}, "sess-L1", instance_id="", show=False)
 rec("1c 实例标识缺失 → 只作事实", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 clean()
 
-# ---- 2. 写者结构与代次一致性 ----
-record_path = os.path.join(F, ".wf/writer.json")
-backup = open(record_path, encoding="utf-8").read()
-# 2（未知 writer schema）随会话写权退役：writer.json 只作诊断投影，不再参与判定。
-# 2b（顶层与 holder 代次矛盾）随会话写权退役：holder/代次不再是判定字段。
-open(record_path, "w", encoding="utf-8").write(backup)
+# ---- 2. 写者结构与代次一致性：writer 已退役，不再参与判定 ----
+rec("2 writer 模块已删除", "无 wf_writer",
+    hasattr(wf_tasks, "writer"), not hasattr(wf_tasks, "writer"))
 
 # ---- 3. 终态对象不再接受暂停 ----
 clean()
-rc, payload, _ = wf(["task-pause", "--task", task1, "--reason", "x", "--json"], {"generation": gen()}, "sess-L1")
+rc, payload, _ = wf(["task-pause", "--task", task1, "--reason", "x", "--json"], {}, "sess-L1")
 rec("3 正常任务暂停通过（准备）", "WF_OK 或已暂停", (payload or {}).get("code"),
     (payload or {}).get("code") in ("WF_OK", "WF_SEMANTIC_DECISION"))
 import glob
@@ -91,10 +88,10 @@ task_rec = json.load(open(tpath, encoding="utf-8"))
 task_rec["status"] = "archived"
 task_rec["terminal"] = "normal"
 json.dump(task_rec, open(tpath, "w", encoding="utf-8"), ensure_ascii=False)
-rc, payload, _ = wf(["task-pause", "--task", task1, "--reason", "x", "--json"], {"generation": gen()}, "sess-L1")
+rc, payload, _ = wf(["task-pause", "--task", task1, "--reason", "x", "--json"], {}, "sess-L1")
 rec("3b 已归档任务拒绝暂停", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_BINDING_MISMATCH")
-rc, payload, _ = wf(["task-resume", "--task", task1, "--json"], {"generation": gen()}, "sess-L1")
+rc, payload, _ = wf(["task-resume", "--task", task1, "--json"], {}, "sess-L1")
 rec("3c 已归档任务拒绝恢复", "WF_BINDING_MISMATCH", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_BINDING_MISMATCH")
 clean()
@@ -107,7 +104,7 @@ manifest = json.loads(manifest_backup)
 manifest["required_steps"] = [s for s in manifest.get("required_steps") or [] if s.get("id") != "task.spec-loaded"]
 json.dump(manifest, open(manifest_path, "w", encoding="utf-8"), ensure_ascii=False)
 env_path = wfdrive.temp("r66_env.json")
-json.dump(wfdrive.envelope({"generation": gen()}, "sess-L1"), open(env_path, "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}, "sess-L1"), open(env_path, "w"), ensure_ascii=False)
 ctx = wf_cli.Context(F, ["--envelope", env_path])
 blocked = None
 try:

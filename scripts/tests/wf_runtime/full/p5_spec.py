@@ -20,7 +20,7 @@ def wf(args, inputs=None):
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "本地 spec 生命周期",
                      "--template", f"{F}/.wf/templates/task", "--json"])
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 if not task_id:
     print("task-new failed", payload); raise SystemExit(1)
 directory = os.path.join(F, facts.get("directory", ""))
@@ -46,7 +46,7 @@ json.dump([{"source": "human (sess-G)", "at": at, "subject": f"approve spec life
             "artifacts": wfdrive.plan_artifacts(f"approve {task_id}"),
             "choice": "approve", "reason": "本地 spec 用例"}],
           open(wfdrive.temp("spec_approve.json"), "w"), ensure_ascii=False)
-inputs = {"generation": gen}
+inputs = {}
 rc, payload, _ = wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("spec_approve.json"), "--json"], inputs)
 rec("批准", "pass", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wf(["task-start", "--task", task_id, "--json"], inputs)

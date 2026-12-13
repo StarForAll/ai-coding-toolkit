@@ -108,10 +108,9 @@ def _run_id_or_binding(ctx, args, *, write=True):
     # `except Exception` 吞掉 → 回退永远返回 None，文档写的裸 `run advance` 必然被拒。
     from . import session as session_mod
     try:
-        binding = session_mod.load_binding(ctx.root, ctx.key())
-    except Exception:      # noqa: BLE001 — 绑定读不到就按未提供处理
-        binding = None
-    obj = ((binding or {}).get("object") or {})
+        obj = session_mod.object_ref(ctx.key()) or {}
+    except Exception:      # noqa: BLE001 — 无对象就按未提供处理
+        obj = {}
     if obj.get("kind") == "run" and obj.get("id"):
         return obj.get("id")
     return None
@@ -1253,7 +1252,7 @@ def _creation_file(args):
     from . import cli as _cli_mod
     path = _cli_mod.resolve_input_path(args.value("--creation"))
     if not path:
-        raise DefinitionError("WF_PATH_INVALID", {"reason": "run create requires --creation <path>"})
+        raise DefinitionError("WF_USAGE_INVALID", {"reason": "run create requires --creation <path>"})
     loaded = records_mod.load_json(path)
     if loaded is None:
         raise DefinitionError("WF_PATH_INVALID", {"reason": "creation file missing", "path": path})
@@ -1325,7 +1324,7 @@ def create(ctx, args):
     writer 上的**单一 `run.create` 父动作**承载：意图与写权授予同一次写入，中断按原意图续做
     （目标一次固定，不从当前请求重建）。实例创建只取得「规划权限」——不代批准业务、不建任务。
     """
-    from . import actions as actions_mod, cli, codes as codes_mod, lock, session as session_mod, writer as writer_mod
+    from . import actions as actions_mod, cli, codes as codes_mod, lock, session as session_mod
 
     if args.flag("--creation-draft"):
         # 创建输入的只读骨架（与 `definition validate` 同一事实源）：摘要与步骤清单由机制预填，
@@ -1499,7 +1498,7 @@ def create(ctx, args):
                   "inputs_digest": records.plain_digest(creation.get("inputs") or {}),
                   # 意图里固定完整创建输入与**人给出的创建授权**：续做时不必再读文件
                   "creation": creation, "authorization": authorization}
-        action = actions_mod.new_action("run.create", writer_mod.owner_ref(
+        action = actions_mod.new_action("run.create", actions_mod.owner_ref(
             "session", key, {"object": {"kind": "run", "id": run_id},
                              "preparation": {"id": workflow_id,
                                              "scope_paths": [definition_rel]}}), 0, inputs,
@@ -1557,7 +1556,7 @@ def _advance_run_create(ctx, key, action, text, creation,
                               {"reason": "run.create step postcondition missing", "steps": stale},
                               next_="重入 run create 续做缺失后置（不按当前参数重建）")
     action = actions_mod.complete(action, summary="run.create")
-    # 2026-12-05（写权降级批 1）：父动作写回**本会话侧车**。此前写共享 writer.json 且
+    # 2026-12-05（写权降级批 1）：父动作写回**本对象侧车**。此前写共享 writer.json 且
     # 收尾无守卫——他人持有写权记录时会被本会话覆盖（task-new 早用 `_skip_writer_write`
     # 规避，run create 漏了）。意图按定义属本会话，放侧车后该缺陷从结构上消失。
     session_mod.save_pending_action(ctx.root, key, None)
@@ -2259,7 +2258,7 @@ def _return_from_rework(ctx, run, sequence, cursor, task_map):
     R 已归档且 T 已复评（挂起已清）→ 把游标按 `resume_task` 返回 T 并报告，之后正常推进。
     返回 None 表示游标不在 R 上，调用方继续常规推进。
     """
-    from . import actions as actions_mod, cli, lock, tasks as tasks_mod, writer as writer_mod
+    from . import actions as actions_mod, cli, lock, tasks as tasks_mod
 
     task_id = (cursor or {}).get("task_id")
     if not task_id:
@@ -2298,7 +2297,7 @@ def _return_from_rework(ctx, run, sequence, cursor, task_map):
     key = ctx.key()
     holder = ctx.require_held(run=run_id)[1]
     action = actions_mod.new_action(
-        "run.advance", writer_mod.owner_ref("session", key, holder.get("scope")),
+        "run.advance", actions_mod.owner_ref("session", key, holder.get("scope")),
         int(run.get("revision", 0)),
         {"run": run_id, "restore_cursor": {"from": task_id, "to": resume_task}},
         steps=["restore_cursor"], head_before=actions_mod.head_of(ctx.root),
@@ -2394,7 +2393,7 @@ def advance(ctx, args):
     human 步骤记答复、可略步骤按 skip 记结果、前一任务归档持久化可核后记 satisfied 并推进。
     实例记录上的 `run.advance` 动作固定目标（新任务/顺序边/游标），中断按原意图续做。
     """
-    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
+    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod
 
     run_id = _run_id_or_binding(ctx, args)
     decision_path = args.value("--decision")
@@ -2406,26 +2405,13 @@ def advance(ctx, args):
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run advance"):
-        # 代次面统一（2026-11-28 人裁 §47）：实例写入与任务写入同一口径，旧代次不得写。
-        ctx.require_held(run=run_id)
-        record = ctx.writer() or {}
-        holder = record.get("holder") or {}
-        if record.get("state") != "held" or holder.get("id") != key:
-            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
-            holder = {"kind": "session", "id": key,
-                      "generation": record.get("generation"),
-                      "scope": {"object": {"kind": "run", "id": run_id}}}
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if scope.get("kind") != "run" or scope.get("id") != run_id:
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "writer scope is not this run", "scope": scope,
-                                   "run": run_id})
-        binding = session_mod.load_binding(ctx.root, key) or {}
-        if ((binding.get("object") or {}).get("kind") != "run"
-                or (binding.get("object") or {}).get("id") != run_id):
+        # 写路径只核对象键：会话当前对象必须就是该 run；没有代次/写权门禁。
+        object_ref = session_mod.object_ref(key) or {}
+        if (object_ref.get("kind") != "run"
+                or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "session is not bound to this run",
-                                   "binding": binding.get("object")})
+                                   "binding": object_ref})
         run = load_run(ctx.root, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
@@ -2796,7 +2782,9 @@ def advance(ctx, args):
                   "predecessors": sorted(predecessors)}
         action = (pending if resume_task else
                   actions_mod.new_action("run.advance",
-                                         writer_mod.owner_ref("session", key, scope),
+                                         actions_mod.owner_ref(
+                                             "session", key,
+                                             {"object": {"kind": "run", "id": run_id}}),
                                          int(run.get("revision", 0)), inputs,
                                          steps=list(ADVANCE_STEPS),
                                          head_before=actions_mod.head_of(ctx.root),
@@ -2949,7 +2937,7 @@ def pause(ctx, args):
     由本次 `run pause` 暂停的任务（R7，2026-12-12；判据是 `pause_reason.by=run.pause` 且指向本实例），
     不动游标；`--keep-task-paused` 要求保留任务暂停时才另跑 `task-resume`。异常收场走 `run terminate`。
     """
-    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
+    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod
 
     run_id = _run_id_or_binding(ctx, args)
     reason = args.value("--reason")
@@ -2973,24 +2961,12 @@ def pause(ctx, args):
         keep_decision = _loaded[0]
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run pause"):
-        ctx.require_held(run=run_id)
-        record = ctx.writer() or {}
-        holder = record.get("holder") or {}
-        if record.get("state") != "held" or holder.get("id") != key:
-            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
-            holder = {"kind": "session", "id": key,
-                      "generation": record.get("generation"),
-                      "scope": {"object": {"kind": "run", "id": run_id}}}
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if scope.get("kind") != "run" or scope.get("id") != run_id:
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "writer scope is not this run", "scope": scope})
-        binding = session_mod.load_binding(ctx.root, key) or {}
-        if ((binding.get("object") or {}).get("kind") != "run"
-                or (binding.get("object") or {}).get("id") != run_id):
+        object_ref = session_mod.object_ref(key) or {}
+        if (object_ref.get("kind") != "run"
+                or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "session is not bound to this run",
-                                   "binding": binding.get("object")})
+                                   "binding": object_ref})
         run = load_run(ctx.root, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
@@ -3016,7 +2992,9 @@ def pause(ctx, args):
         cursor = run.get("cursor") or {}
         task_id = cursor.get("task_id")
         action = actions_mod.new_action("run.pause",
-                                        writer_mod.owner_ref("session", key, scope),
+                                        actions_mod.owner_ref(
+                                            "session", key,
+                                            {"object": {"kind": "run", "id": run_id}}),
                                         int(run.get("revision", 0)),
                                         {"run": run_id, "reason": reason,
                                          "step": cursor.get("step_id"), "task": task_id},
@@ -3457,7 +3435,7 @@ def finish(ctx, args):
     持久化：给了 `--decision` 且其中的 `commit` 授权覆盖实例记录路径时，按精确路径提交并只读复核；
     没给授权就停在 `persist_pending`，如实说明「记录组尚未提交」。
     """
-    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
+    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod
 
     if args.flag("--preview"):
         raise cli.CliError("WF_USAGE_INVALID",
@@ -3514,25 +3492,13 @@ def finish(ctx, args):
         run = load_run(ctx.root, run_id)
         if isinstance(run, dict) and run.get("terminal") and not _run_persist_pending(ctx, run, run_id):
             return _terminal_resume_result(run, run_id)
-        # 代次面统一（§47）：真实写路径先核代次（终态诊断不要求，避免掩盖"已结束"事实）。
-        ctx.require_held(run=run_id)
-        record = ctx.writer() or {}
-        holder = record.get("holder") or {}
-        if record.get("state") != "held" or holder.get("id") != key:
-            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
-            holder = {"kind": "session", "id": key,
-                      "generation": record.get("generation"),
-                      "scope": {"object": {"kind": "run", "id": run_id}}}
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if scope.get("kind") != "run" or scope.get("id") != run_id:
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "writer scope is not this run", "scope": scope})
-        binding = session_mod.load_binding(ctx.root, key) or {}
-        if ((binding.get("object") or {}).get("kind") != "run"
-                or (binding.get("object") or {}).get("id") != run_id):
+        # 真实写路径只核对象键（终态诊断不要求，避免掩盖"已结束"事实）。
+        object_ref = session_mod.object_ref(key) or {}
+        if (object_ref.get("kind") != "run"
+                or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "session is not bound to this run",
-                                   "binding": binding.get("object")})
+                                   "binding": object_ref})
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
@@ -3646,7 +3612,9 @@ def finish(ctx, args):
 
         record_rel = f"{RUNS_REL}/{run_id}.json"
         action = actions_mod.new_action("run.finish",
-                                        writer_mod.owner_ref("session", key, scope),
+                                        actions_mod.owner_ref(
+                                            "session", key,
+                                            {"object": {"kind": "run", "id": run_id}}),
                                         int(run.get("revision", 0)),
                                         {"run": run_id, "mode": "normal"},
                                         steps=list(FINISH_STEPS),
@@ -3774,7 +3742,7 @@ def _reload_terminate_run(ctx, run_id, closing_at, action_id):
 
 
 def _record_stop_request(ctx, run_id, plan_path, holder):
-    """把停止请求记进**本会话侧车**（机制稿 §7.4 的只读接收 + §4.4 的侧车窄例外）。
+    """把停止请求记进**本对象侧车**（机制稿 §7.4 的只读接收 + §4.4 的侧车窄例外）。
 
     侧车按会话隔离、可丢弃、不参与任何门禁；因此这里记的是"某人请求过停止"，
     **不是**终止事实。写失败只降级为可见提示（侧车不是判定字段）。
@@ -3872,7 +3840,7 @@ def _terminate_preview(ctx, run_id):
                "cursor": run.get("cursor"), "task_map": task_map,
                "external_dependencies": [{"step": step, "task": (mapping or {}).get("task_id")}
                                          for step, mapping in sorted(task_map.items())],
-               # 上次写权不可核时记在本会话侧车的停止请求（机制稿 §7.4）；不是终止事实。
+               # 上次写权不可核时记在本对象侧车的停止请求（机制稿 §7.4）；不是终止事实。
                # 只带本实例的请求：侧车不按实例分区，旧实例/已完成实例的请求会误导预览（R28 F4）。
                "pending_stop_request": ((runtime.get("stop_request") or {})
                                         if (runtime.get("stop_request") or {}).get("run_id") == run_id
@@ -3888,7 +3856,7 @@ def terminate(ctx, args):
     放弃复用 `tasks._apply_abandon()`（与 `task-abandon` 同一实现）；保留写 `independent_resume`，
     执行中的先 `paused`；未生成的步骤记 `not_executed`，不建空壳任务。
     """
-    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod, writer as writer_mod
+    from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod
 
     # 只读预览不写对象：身份歧义下仍可看（与 `run locate` 同口径）。
     run_id = _run_id_or_binding(ctx, args, write=not args.flag("--preview"))
@@ -3927,39 +3895,26 @@ def terminate(ctx, args):
         if isinstance(_run_probe, dict) and _run_probe.get("terminal") \
                 and not _run_persist_pending(ctx, _run_probe, run_id):
             return _terminal_resume_result(_run_probe, run_id)
-        record = ctx.writer() or {}
-        holder = record.get("holder") or {}
-        if record.get("state") != "held" or holder.get("id") != key:
-            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入；但**未绑定本实例**的会话
-            # 仍不能代它结案——只读接收“停止请求”（机制稿 §7.4），由绑定会话执行。
-            from . import session as _session_mod
-
-            _binding = _session_mod.load_binding(ctx.root, key) or {}
-            if ((_binding.get("object") or {}).get("kind") != "run"
-                    or (_binding.get("object") or {}).get("id") != run_id):
-                receipt = _record_stop_request(ctx, run_id, plan_path, holder)
-                raise cli.CliError(
-                    "WF_STOP_REQUESTED",
-                    {"holder": holder, "stop_request": receipt,
-                     "reason": "stop request received; no project write was performed"},
-                    next_=("停止请求已记在本会话侧车（**未执行任何项目写入**）："
-                           "由绑定该实例的会话执行 run terminate；预览会把该请求带出来"))
-            holder = {"kind": "session", "id": key,
-                      "generation": record.get("generation"),
-                      "scope": {"object": {"kind": "run", "id": run_id}}}
-        # 代次面统一（§47）：写权路径先核代次（预览与"只读收请求"不要求）。
+        # 对象由显式 `--run` 给出；不是本实例时只读接收“停止请求”（机制稿 §7.4）。
+        holder = {"kind": "session", "id": key,
+                  "scope": {"object": {"kind": "run", "id": run_id}}}
+        _object_ref = session_mod.object_ref(key) or {}
+        if (_object_ref.get("kind") != "run"
+                or _object_ref.get("id") != run_id):
+            receipt = _record_stop_request(ctx, run_id, plan_path, holder)
+            raise cli.CliError(
+                "WF_STOP_REQUESTED",
+                {"holder": holder, "stop_request": receipt,
+                 "reason": "stop request received; no project write was performed"},
+                next_=("停止请求已记在对象侧车（**未执行任何项目写入**）："
+                       "由处理该实例的会话执行 run terminate；预览会把该请求带出来"))
         if not preview_only:
-            ctx.require_held(run=run_id)
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if scope.get("kind") != "run" or scope.get("id") != run_id:
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "writer scope is not this run", "scope": scope})
-        binding = session_mod.load_binding(ctx.root, key) or {}
-        if ((binding.get("object") or {}).get("kind") != "run"
-                or (binding.get("object") or {}).get("id") != run_id):
+            object_ref = session_mod.object_ref(key) or {}
+        if (object_ref.get("kind") != "run"
+                or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "session is not bound to this run",
-                                   "binding": binding.get("object")})
+                                   "binding": object_ref})
         run = load_run(ctx.root, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
@@ -4075,7 +4030,9 @@ def terminate(ctx, args):
                                           next_="给该任务补 disposition（逐路径去向）后重入；本次未写入任何记录")
         # ③ 固定关闭意图（closing.mode=abnormal）与动作
         action = actions_mod.new_action("run.terminate",
-                                        writer_mod.owner_ref("session", key, scope),
+                                        actions_mod.owner_ref(
+                                            "session", key,
+                                            {"object": {"kind": "run", "id": run_id}}),
                                         int(run.get("revision", 0)),
                                         {"run": run_id, "mode": "abnormal",
                                          "tasks": sorted(entries)},
@@ -4219,7 +4176,7 @@ def resume(ctx, args):
     给了就存进 `resumed.decision`，并核 `subject` 含本实例 id 与**当前暂停时点**
     （拿上一次的决定来清这一次的暂停会被拒）。
     """
-    from . import actions as actions_mod, cli, lock, session as session_mod, writer as writer_mod
+    from . import actions as actions_mod, cli, lock, session as session_mod
 
     run_id = _run_id_or_binding(ctx, args)
     decision_path = args.value("--decision")
@@ -4231,24 +4188,12 @@ def resume(ctx, args):
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run resume"):
-        ctx.require_held(run=run_id)
-        record = ctx.writer() or {}
-        holder = record.get("holder") or {}
-        if record.get("state") != "held" or holder.get("id") != key:
-            # 2026-12-04 人裁：写权是诊断事实，不阻断实例写入（他人持有/空闲照常推进）
-            holder = {"kind": "session", "id": key,
-                      "generation": record.get("generation"),
-                      "scope": {"object": {"kind": "run", "id": run_id}}}
-        scope = (holder.get("scope") or {}).get("object") or {}
-        if scope.get("kind") != "run" or scope.get("id") != run_id:
-            raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "writer scope is not this run", "scope": scope})
-        binding = session_mod.load_binding(ctx.root, key) or {}
-        if ((binding.get("object") or {}).get("kind") != "run"
-                or (binding.get("object") or {}).get("id") != run_id):
+        object_ref = session_mod.object_ref(key) or {}
+        if (object_ref.get("kind") != "run"
+                or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "session is not bound to this run",
-                                   "binding": binding.get("object")})
+                                   "binding": object_ref})
         run = load_run(ctx.root, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
@@ -4287,8 +4232,9 @@ def resume(ctx, args):
                                       {"reason": "resume decision does not match the current pause",
                                        "problems": problems},
                                       next_="用针对本次暂停（含 paused_reason.at）的新决定重试，或不传 --decision")
+        scope = {"object": {"kind": "run", "id": run_id}}
         action = actions_mod.new_action("run.resume",
-                                        writer_mod.owner_ref("session", key, scope),
+                                        actions_mod.owner_ref("session", key, scope),
                                         int(run.get("revision", 0)),
                                         {"run": run_id, "paused_at": paused_reason.get("at"),
                                          "decision": bool(decision)},

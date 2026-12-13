@@ -26,7 +26,6 @@ def dec(subject, choice, digest="sha256:" + "0" * 64):
 
 
 def gen():
-    # 会话写权已退役：代次不再是输入；保留占位避免调用点全部改写。
     return None
 
 
@@ -51,7 +50,7 @@ rec("1c 控制记录被拒", "拒绝", not wf_paths.write_target_allowed(".wf/wr
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R74 白名单",
                      "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-Z1")
 facts = (payload or {}).get("facts", {})
-task_id, genv = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/spec/**"],
          "acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
@@ -62,10 +61,10 @@ open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 json.dump([dec(f"approve {task_id}", "approve", "sha256:" + hashlib.sha256(prd.encode()).hexdigest())],
           open(wfdrive.temp("r74_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r74_a.json"), "--json"],
-   {"generation": genv, "complexity": "light",
+   {"complexity": "light",
     "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-Z1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
-rc_s, payload_s, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, "sess-Z1")
+rc_s, payload_s, _ = wf(["task-start", "--task", task_id, "--json"], {}, "sess-Z1")
 if rc_s != 0:
     print("   start failed:", (payload_s or {}).get("code"),
           json.dumps((payload_s or {}).get("facts"), ensure_ascii=False)[:200])
@@ -73,18 +72,18 @@ changes = wfdrive.temp("r74_changes.json")
 json.dump([{"operation": "add", "new_paths": [".wf/writer.json"], "content": "{}"}],
           open(changes, "w"), ensure_ascii=False)
 rc, payload, _ = wf(["spec-update", "--task", task_id, "--changes", changes, "--json"],
-                    {"generation": gen()}, "sess-Z1")
+                    {}, "sess-Z1")
 rec("1d spec-update 拒绝控制记录目标", "WF_SCOPE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
 
 # ---- 2. S1：显式对象不依赖 activation ----
 for command, args in (("task-new", ["task-new", "--kind", "ordinary", "--title", "R74 未启用",
                                     "--template", f"{F}/.wf/templates/task", "--json"]),):
-    rc, payload, _ = wf(args, {"generation": gen()}, "sess-Z2", activation=False)
+    rc, payload, _ = wf(args, {}, "sess-Z2", activation=False)
     rec(f"2 {command} 无 activation 仍可用", "WF_OK", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task_id, "--reason", "R74 未启用", "--json"],
-                             {"generation": gen()}, "sess-Z3", activation=False, show=False)
+                             {}, "sess-Z3", activation=False, show=False)
 rec("2c 写命令 task-pause 无 activation 仍可用", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 

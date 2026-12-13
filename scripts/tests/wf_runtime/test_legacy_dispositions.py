@@ -86,7 +86,7 @@ class LegacyDispositionsTest(unittest.TestCase):
 
     def test_legacy_entries_do_not_participate_in_closing_decisions(self):
         task = self.task()
-        task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "accepted",
+        task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "resolved",
                                             "reason": "已修", "recheck_by": "human:xzc"}]
         task["reviews"]["dispositions"] += legacy_dispositions(3)
         facts = review.open_findings(self.ctx, task)

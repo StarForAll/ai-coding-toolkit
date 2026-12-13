@@ -35,7 +35,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 RULE = '''---
@@ -57,7 +57,7 @@ def make_task(title, touch, sid="sess-U1"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -65,7 +65,7 @@ def make_task(title, touch, sid="sess-U1"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 # 夹具：项目内的嵌套仓库 vendor/subrepo（用 gitfile 形式，便于提交）
@@ -77,9 +77,9 @@ clean()
 task1, gen1, dir1, d1 = make_task("R49 链接进嵌套仓库", ["pkg/**", ".wf/spec/**"], "sess-U1")
 json.dump([dec(f"approve {task1}", "approve", d1)], open(wfdrive.temp("r49_a.json"), "w"))
 wf(["task-approve", "--task", task1, "--decision", wfdrive.temp("r49_a.json"), "--json"],
-   {"generation": gen1, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-U1")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-U1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
-rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {"generation": write_gen()}, "sess-U1")
+rc_s, start1, _ = wf(["task-start", "--task", task1, "--json"], {}, "sess-U1")
 rec("R49 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
 
 # 读取：文件链接指向嵌套仓库
@@ -87,7 +87,7 @@ link_file = os.path.join(F, ".wf/spec/nested-file.md")
 if os.path.lexists(link_file):
     os.remove(link_file)
 os.symlink(os.path.join(F, "vendor/subrepo/data/rule.md"), link_file)
-rc, payload, _ = wf(["spec", "--file", ".wf/spec/nested-file.md", "--json"], {"generation": write_gen()}, "sess-U1")
+rc, payload, _ = wf(["spec", "--file", ".wf/spec/nested-file.md", "--json"], {}, "sess-U1")
 rec("R49 文件链接进嵌套仓库被拒", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
 rec("R49 未返回正文字段", "facts.content 缺失", (payload or {}).get("facts", {}).get("content") is None,
@@ -112,7 +112,7 @@ os.symlink(os.path.join(F, "vendor/subrepo/data"), link_dir)
 change = dfile(wfdrive.temp("r49_change.json"),
                [{"operation": "add", "new_paths": [".wf/spec/nested-dir/new.md"], "content": RULE}])
 rc, payload, _ = wf(["spec-update", "--task", task1, "--changes", change, "--json"],
-                    {"generation": write_gen()}, "sess-U1")
+                    {}, "sess-U1")
 rec("R49 目录链接进嵌套仓库被拒", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
 rec("R49 拒绝时零写入", "嵌套仓库内 new.md 未生成",
@@ -123,7 +123,7 @@ rec("R49 拒绝时零写入", "嵌套仓库内 new.md 未生成",
 ok_change = dfile(wfdrive.temp("r49_ok.json"),
                   [{"operation": "add", "new_paths": [".wf/spec/normal.md"], "content": RULE}])
 rc, payload, _ = wf(["spec-update", "--task", task1, "--changes", ok_change, "--json"],
-                    {"generation": write_gen()}, "sess-U1")
+                    {}, "sess-U1")
 rec("R49 正例：普通 spec 可写", "WF_OK", (payload or {}).get("code"), rc == 0)
 os.remove(link_file)
 os.remove(link_dir)

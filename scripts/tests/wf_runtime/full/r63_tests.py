@@ -41,10 +41,6 @@ def clean():
     subprocess.run(["git", "commit", "-qm", "cap", "--allow-empty"], cwd=F, capture_output=True)
 
 
-def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
-
-
 rec("脱敏 key=value", "api_key=***", wf_check.redact_secrets("api_key=abc123"),
     "***" in wf_check.redact_secrets("api_key=abc123"))
 rec("脱敏 sk- 形态", "Bearer ***", wf_check.redact_secrets("Bearer sk-abcdefghijklmnop"),
@@ -57,7 +53,7 @@ os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R63 脱敏",
                      "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-H1")
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**"],
          "acceptance": [{"id": "a1", "statement": "x", "verification_ids": ["v1"]}],
@@ -70,14 +66,14 @@ open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r63_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r63_a.json"), "--json"],
-   {"generation": gen, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-H1")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-H1")
 open(os.path.join(F, "pkg/a.py"), "w").write("x\n")
-wf(["task-start", "--task", task_id, "--json"], {"generation": write_gen()}, "sess-H1")
+wf(["task-start", "--task", task_id, "--json"], {}, "sess-H1")
 NOTES = wfdrive.write_notes(wfdrive.temp("r63_notes.json"),
                            {"standard": {"conclusion": "pass", "basis": "b"},
                             "requirement": {"conclusion": "pass", "basis": "b"}}, sid="sess-H1")
 wf(["task-check", "--task", task_id, "--review-notes", NOTES,
-                    "--decision", EXTERNAL_ACK, "--json"], {"generation": write_gen()}, "sess-H1")
+                    "--decision", EXTERNAL_ACK, "--json"], {}, "sess-H1")
 saved = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
 command = ((saved.get("check") or {}).get("commands") or [{}])[0]
 log_path = os.path.join(F, command.get("evidence_ref") or "")

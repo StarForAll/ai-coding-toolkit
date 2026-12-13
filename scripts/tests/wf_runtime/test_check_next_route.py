@@ -159,15 +159,10 @@ class CheckNextHintTest(unittest.TestCase):
         with mock.patch("wflib.gates.review_binding", return_value={"binding": True}):
             hint = tasks.check_next_hint(task, {"result": "pass"}, ctx=stub)
         self.assertNotIn("第 1 轮审查仍在进行", hint)
-        self.assertIn("wf-finish", hint)
         self.assertIn("已被第 2 轮取代", hint)
 
-    def test_legacy_result_only_record_not_reported_as_in_flight(self):
-        """N5（2026-11-24）：存量 rounds=[] + result=pass——判据走 latest_decision 回退。
-
-        此前本函数直读 rounds[]，同一轮会被说成"仍在进行"，而 review-status 按
-        inferred_rounds 判"已判定"——两处对同一记录给出相反答案。
-        """
+    def test_result_only_record_is_not_a_decision(self):
+        """当前格式只认 rounds[]；result-only 旧记录不再被解释成已判定。"""
         import types
         from unittest import mock
 
@@ -184,8 +179,8 @@ class CheckNextHintTest(unittest.TestCase):
         }
         with mock.patch("wflib.gates.review_binding", return_value={"binding": True}):
             hint = tasks.check_next_hint(task, {"result": "pass"}, ctx=stub)
-        self.assertNotIn("仍在进行", hint)
-        self.assertIn("finish", hint)
+        self.assertIn("仍在进行", hint)
+        self.assertNotIn("直接 finish", hint)
 
     def test_bound_pass_with_open_blocking_does_not_suggest_finish(self):
         """N6（2026-11-24）：pass 绑定当前锚点 + 仍有未关闭 blocking——提示不自相矛盾。

@@ -15,56 +15,35 @@ from wflib import cli, records, tasks  # noqa: E402
 
 
 class WriterRecordToleranceTest(unittest.TestCase):
-    def test_corrupt_writer_json_is_not_fatal(self):
+    """2026-12-12：writer 退役——残留文件不影响只读面与对象身份。"""
+
+    def test_corrupt_writer_json_is_ignored(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / ".wf").mkdir()
             (Path(root) / ".wf" / "writer.json").write_text("{not json", encoding="utf-8")
             ctx = cli.Context(Path(root), [])
-            self.assertEqual(ctx.writer(), {})
-            self.assertEqual(ctx.writer_record_facts()["status"], "unreadable")
+            marker, broken = cli.maintenance_snapshot(root)
+            self.assertEqual(marker, {})
+            self.assertFalse(broken)
 
-    def test_other_holder_is_a_fact_not_a_block(self):
+    def test_require_held_is_a_pure_owner_view(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / ".wf").mkdir()
-            (Path(root) / ".wf" / "writer.json").write_text(
-                json.dumps({"schema_version": 1, "state": "held", "generation": 2,
-                            "holder": {"kind": "session", "id": "other", "generation": 2}}),
-                encoding="utf-8")
             ctx = cli.Context(Path(root), [])
             with mock.patch.object(cli.Context, "key", return_value="me"):
                 _record, view = ctx.require_held()
-            self.assertEqual(view.get("writer_record_status"), "other_holder")
-            self.assertTrue(view.get("synthetic"))
+            self.assertEqual(view, {"kind": "session", "id": "me",
+                                    "scope": {"object": None, "preparation": None}})
 
 
 class DirectChannelBindingTest(unittest.TestCase):
-    def _task_root(self):
-        root = tempfile.TemporaryDirectory()
-        task_dir = Path(root.name) / ".wf" / "tasks" / "t1-t"
-        task_dir.mkdir(parents=True)
-        records.write_json(task_dir / "task.json", {"id": "t1", "title": "t",
-                                                    "status": "not_started", "phase": "plan"})
-        (task_dir / "prd.md").write_text("x", encoding="utf-8")
-        self.addCleanup(root.cleanup)
-        return Path(root.name)
-
-    def test_approve_rejects_a_stale_seen_digest(self):
-        root = self._task_root()
-        ctx = cli.Context(root, [])
-        with mock.patch.object(tasks, "write_scope"), \
-                mock.patch.object(tasks, "require_held_for", return_value=({}, {})):
-            with self.assertRaises(tasks.TaskError) as caught:
-                tasks._direct_approve(ctx, cli.Args(
-                    ["--task", "t1", "--approve", "--quote", "批准",
-                     "--seen-digest", "sha256:" + "d" * 64]))
-        self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
-
-    def test_approve_and_commit_require_quote(self):
-        for handler, argv in ((tasks._direct_approve, ["--task", "t1"]),
-                              (tasks._direct_archive, ["--task", "t1"])):
-            with self.assertRaises(tasks.TaskError) as caught:
-                handler(None, cli.Args(argv))
-            self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
+    def test_direct_channels_are_removed(self):
+        for name in ("_direct_approve", "_direct_archive", "_direct_check_accept"):
+            self.assertFalse(hasattr(tasks, name), name)
+        for flag in ("--approve", "--seen-digest", "--seen-paths",
+                     "--seen-plan-version", "--commit-delivery", "--accept"):
+            self.assertNotIn(flag, {item for values in cli.COMMAND_FLAGS.values()
+                                    for item in values}, flag)
 
 
 class ConvergenceSourceContractTest(unittest.TestCase):
@@ -86,8 +65,10 @@ class ConvergenceSourceContractTest(unittest.TestCase):
         self.assertIn("CREATE_SESSION_KEY", source)
         self.assertIn("task.archive", self._source("cli.py"))
 
-    def test_direct_approve_drops_the_mechanical_entry(self):
-        self.assertIn('== "机械修订"', self._source("tasks.py"))
+    def test_direct_approval_channel_is_gone(self):
+        source = self._source("tasks.py")
+        self.assertNotIn("def _direct_approve", source)
+        self.assertNotIn("--seen-digest", source)
 
 
 if __name__ == "__main__":

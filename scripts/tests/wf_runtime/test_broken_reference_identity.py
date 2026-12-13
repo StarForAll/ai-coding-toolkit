@@ -24,7 +24,7 @@ def lifted(round_no, slot, finding="f1"):
 
 
 def human(round_no=None, slot=None, finding="f1"):
-    item = {"finding_id": finding, "decision": "accepted", "reason": "人看过旧规则",
+    item = {"finding_id": finding, "decision": "resolved", "reason": "人看过旧规则",
             "recheck_by": "human:xzc"}
     if round_no is not None:
         item["round"] = round_no

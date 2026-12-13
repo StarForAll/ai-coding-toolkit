@@ -1,6 +1,6 @@
 """`/proc/<pid>/stat` 解析与独立入口对拍（2026-12-01 r1/R1-01；2026-12-10 收敛）。
 
-写权判死复位已在 2026-12-05 退役；锁仍把持锁者事实（pid/start）写进锁文件供
+写权记录已于 2026-12-12 退役；锁仍把持锁者事实（pid/start）写进锁文件供
 `WF_WRITER_BUSY` 诊断，所以 starttime 解析必须与 repair/uninstall 的自含实现同口径：
 comm 可含空格与括号，整行按空白切分会错位并把活持有者判成 PID 复用。
 本文件只锁这两件事：运行时解析只有一处、两个独立入口的读数与真进程一致。
@@ -17,7 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import lock, writer  # noqa: E402
+from wflib import lock  # noqa: E402
 
 
 class StatParsingSingleSourceTest(unittest.TestCase):

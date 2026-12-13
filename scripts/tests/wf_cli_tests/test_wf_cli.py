@@ -915,9 +915,9 @@ class HelpTextTest(unittest.TestCase):
     def test_repair_help_states_what_is_repaired(self):
         text = wf_main.command_text("repair")
         self.assertIn(self.commands["repair"], text)
-        self.assertIn("writer.json", text)
+        self.assertIn("维护标记", text)
         self.assertIn("维护回执", text)
-        self.assertIn("--dispose", text)
+        self.assertNotIn("--dispose", text)
         self.assertNotIn("nonexistent-marker", text)
 
     def test_overview_states_the_optional_project_flag(self):

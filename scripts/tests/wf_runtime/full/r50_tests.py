@@ -42,7 +42,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 RULE = '''---
@@ -68,7 +68,7 @@ clean()
 rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", "R50 基线边界",
                        "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-V1")
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/spec/**"],
          "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -79,9 +79,9 @@ open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r50_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r50_a.json"), "--json"],
-   {"generation": gen, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-V1")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-V1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a = 1\n")
-rc_s, start1, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": write_gen()}, "sess-V1")
+rc_s, start1, _ = wf(["task-start", "--task", task_id, "--json"], {}, "sess-V1")
 rec("R50 准备：开工", "WF_OK", (start1 or {}).get("code"), rc_s == 0)
 
 # 目录链接指向嵌套仓库
@@ -97,7 +97,7 @@ proposal = dfile(wfdrive.temp("r50_baseline.json"),
                  "subject": "r50 proposal", "choice": "approve",
                  "object_digest": _pd([{"path": ".wf/spec/alias/baseline-created.md", "content": RULE, "before": None}]), "reason": "R50"}})
 rc, payload, _ = wf(["baseline-apply", "--task", task_id, "--proposal", proposal, "--json"],
-                    {"generation": write_gen()}, "sess-V1")
+                    {}, "sess-V1")
 rec("R50 baseline-apply 拒绝嵌套仓库目标", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
 rec("R50 baseline-apply 零写入", "嵌套仓库内未生成",
@@ -111,7 +111,7 @@ rec("R50 报告嵌套根原因", "facts 含 nested repository root",
 change = dfile(wfdrive.temp("r50_spec.json"),
                [{"operation": "add", "new_paths": [".wf/spec/alias/spec-created.md"], "content": RULE}])
 rc, payload2, _ = wf(["spec-update", "--task", task_id, "--changes", change, "--json"],
-                     {"generation": write_gen()}, "sess-V1")
+                     {}, "sess-V1")
 rec("R50 spec 写入对同一目标一致拒绝", "WF_PATH_INVALID", (payload2 or {}).get("code"),
     (payload2 or {}).get("code") == "WF_PATH_INVALID")
 rec("R50 两入口原因一致", "同为 nested repository root",
@@ -126,7 +126,7 @@ ok_proposal = dfile(wfdrive.temp("r50_ok.json"),
                                   "subject": "r50 proposal", "choice": "approve",
                                   "object_digest": _pd([{"path": ".wf/spec/plain.md", "content": RULE, "before": None}]), "reason": "R50"}})
 rc, payload3, _ = wf(["baseline-apply", "--task", task_id, "--proposal", ok_proposal, "--json"],
-                     {"generation": write_gen()}, "sess-V1")
+                     {}, "sess-V1")
 rec("R50 正例：普通骨架可写", "WF_OK", (payload3 or {}).get("code"), rc == 0)
 os.remove(alias)
 shutil.rmtree(os.path.join(F, "vendor"))

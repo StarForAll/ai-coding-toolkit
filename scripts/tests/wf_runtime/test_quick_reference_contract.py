@@ -18,7 +18,8 @@ class QuickReferenceContractTest(unittest.TestCase):
     def test_commands_still_exist(self):
         text = QUICK.read_text(encoding="utf-8")
         # 表里作为“入口”列出的 CLI 命令；wf install / wf-start / wf-finish 是系统命令或 skill，不在此列。
-        for name in ("enable", "task-new", "run", "task-approve", "task-start", "task-check",
+        self.assertNotIn("`enable", text)
+        for name in ("task-new", "run", "task-approve", "task-start", "task-check",
                      "archive", "stop", "status", "task-pause", "task-resume",
                      "review-launch", "review-import", "review-decide",
                      "authorize"):

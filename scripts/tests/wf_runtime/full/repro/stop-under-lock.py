@@ -38,8 +38,6 @@ def check():
     keep = os.path.join(root, "keep.json")
     json.dump([F.decision(["pkg/a.py"], "keep")], open(keep, "w"), ensure_ascii=False)
 
-    writer_path = os.path.join(project, ".wf/writer.json")
-    before_writer = open(writer_path, encoding="utf-8").read()
     before_task = open(os.path.join(task_dir, "task.json"), encoding="utf-8").read()
 
     holder = subprocess.Popen([H.WF_PYTHON, "-c", HOLDER, os.path.join(project, ".wf-lock"), "6"],
@@ -60,8 +58,6 @@ def check():
         problems.append("锁被他人持有时 stop 仍然成功")
     if (payload or {}).get("code") not in ("WF_WRITER_BUSY",):
         problems.append(f"原因码不是 WF_WRITER_BUSY：{(payload or {}).get('code')}")
-    if open(writer_path, encoding="utf-8").read() != before_writer:
-        problems.append("拒绝路径改写了 writer")
     if open(os.path.join(task_dir, "task.json"), encoding="utf-8").read() != before_task:
         problems.append("拒绝路径改写了 task 记录")
     if problems:

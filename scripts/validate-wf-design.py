@@ -524,17 +524,38 @@ def check_hash_domains(doc_lines):
 
 RETIRED_MECHANISM_PHRASES = ("完整读取侧车", "换会话或哈希变化必须重读", "侧车缺失则重读")
 # 已删除的入口与已改名的确认物：设计稿/机制稿里出现即退役语义回流。
-RETIRED_COMMAND_PHRASES = ("definition prepare", "预览令牌")
+RETIRED_COMMAND_PHRASES = (
+    "definition prepare", "预览令牌",
+    # 2026-12-12（wf-legacy-retirement）：旧命令面与直批通道
+    "confirm-executor", "--seen-digest", "--seen-paths", "--seen-plan-version",
+    "--commit-delivery", "review-context --full", "review-import --slot",
+    "external_pending_unchecked", "legacy_unverifiable", "implementation_clis",
+    "wf-review-v1", "accepted/amended", "strict-form", "--approve",
+    "写权只作诊断", "写权交接",
+)
 RETIRED_INDEX_PHRASES = ("（换会话重读）", "（当前会话重读）", "（侧车）", "（bind）", "槽位声明")
+# 处置枚举旧值（2026-12-12）：机制稿散句曾把 accepted/amended 当现行行为；整行豁免
+# 挡不住机制稿的超长段落，因此按精确短语核。
+RETIRED_DISPOSITION_PHRASES = (
+    "verified finding 的 `accepted`",
+    "同一 finding 按最新处置算（含 amended）",
+    "带证据的 accepted",
+    "以 `accepted` 关闭",
+)
 # 2026-12-12（阶段 B）：整条机制退役后的词面。命中行含"退役/legacy/历史/已删除"即视为记录，不报。
 RETIRED_MECHANISM_TERMS = (
     "debug_declaration",        # R3：人工调试声明链
     "materials_identity_state",  # R4：材料身份子系统
     "materials-manifest",       # R4
     "materials.identity",       # R4
+    # 2026-12-12（wf-legacy-retirement）：绑定/写入权运行态与旧报告字段
+    "writer.json", "session-bindings", "bindings_present",
+    "writer_record", "maintenance_acquire", "require_supported",
+    "receipt_expected_digests", "DISPOSED_KINDS", "load_binding", "check_platforms",
 )
 NEW_CHECKS = ("退役句（§11.2 侧车 / 命令与令牌词面 / 机制词面）", "§1.1 所有权", "索引退役短语")
-EXEMPT_MARKERS = ("退役", "legacy", "历史", "已删除")
+EXEMPT_MARKERS = ("退役", "legacy", "历史", "已删除", "不存在", "不读", "不写", "不再", "拒绝", "清零",
+                  "旧", "不设", "不取")
 
 
 def check_retired_terms(design_secs):
@@ -557,8 +578,17 @@ def check_retired_terms(design_secs):
                                 if not sec.startswith("13"))
     for phrase in RETIRED_COMMAND_PHRASES:
         for tag, body in (("设计稿", design_text), ("机制稿", mechanism_text)):
+            for line in body.splitlines():
+                if phrase in line and not any(marker in line for marker in EXEMPT_MARKERS):
+                    found.append(f"{tag}仍含退役词「{phrase}」——当前口径见 §5.7/§10.3（准备记录退役、预览指纹）")
+    # 这两个旧词在任何当前段落都无合法用法；§13 历史附录已在 mechanism_text 外。
+    for phrase in ("definition prepare", "预览令牌"):
+        for tag, body in (("设计稿", design_text), ("机制稿", mechanism_text)):
             if phrase in body:
-                found.append(f"{tag}仍含退役词「{phrase}」——当前口径见 §5.7/§10.3（准备记录退役、预览指纹）")
+                found.append(f"{tag}仍含退役词「{phrase}」——当前口径见 §5.7/§10.3")
+    for phrase in RETIRED_DISPOSITION_PHRASES:
+        if phrase in mechanism_text:
+            found.append(f"机制稿仍把旧处置值当现行「{phrase}」——只认 resolved/invalid/deferred/rejected")
     section_11 = design_secs.get("1.1", "")
     if "需要人签的封闭清单" in section_11:
         found.append("设计稿 §1.1 仍拥有人签封闭清单——归一定义位在 §4.6")

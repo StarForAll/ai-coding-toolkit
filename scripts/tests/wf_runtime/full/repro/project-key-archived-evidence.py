@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""673 残余缺口：项目键的批准证据必须覆盖归档区。
+"""项目键不再需要批准证据：执行器只核配置路径，归档 PRD 不参与判定。
 
-obligation（§2.3.11 ③）：初始化任务归档后，其 PRD 仍是「键名+取值」的批准证据；
-`project_key_approved` 只扫活动区会让执行器项目键的批准链在归档后断档。
+obligation（§2.3.11 ③ 的历史缺口已随确认链退役）：`project_key_approved` 与
+confirm-executor 已删除；配置键只作路径可执行性事实。
 
-夹具：造一个已归档任务（task.json 带批准 + prd.md 含键值），基线里**不**写该键，
-确认动作必须仍能找到证据并通过；注入形态 = 只扫活动区。
+注入形态：让有效 venv 解释器被判未就绪。
 """
 import json
 import os
@@ -16,12 +15,11 @@ import _harness as H
 import _executor_set as E
 
 VALUE = ".venv/bin/python"
-FROM = '    archive = os.path.join(tasks_dir, "archive")\n'
-TO = '    archive = os.path.join(tasks_dir, "__no_such__")  # 注入：只扫活动区\n'
+FROM = 'def executor_ready(root, scope, config_value, candidate):\n'
+TO = 'def executor_ready(root, scope, config_value, candidate):\n    return False  # 注入\n'
 
 
 def seed_archived_task(project, root):
-    """造一条已归档、带批准、PRD 含键值的任务记录。"""
     task_id = "2026-" + "a" * 32
     directory = os.path.join(project, ".wf/tasks/archive/2026-11", f"{task_id}-初始化基线")
     os.makedirs(directory, exist_ok=True)
@@ -29,20 +27,9 @@ def seed_archived_task(project, root):
            f"{json.dumps({'schema_version': 1, 'touch_paths': ['pkg/**']}, ensure_ascii=False)}\n```\n\n"
            f"python_executable = {VALUE}\n")
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    import hashlib
-
-    prd_digest = "sha256:" + hashlib.sha256(open(os.path.join(directory, "prd.md"), "rb").read()).hexdigest()
-    record = {
-        "schema_version": 1, "id": task_id, "kind": "initialize", "status": "archived",
-        "phase": "finish", "title": "初始化基线", "terminal": "normal",
-        "plan": {"version": prd_digest,
-                 "approval": {"choice": "approve", "source": "human",
-                              "at": "2026-11-06T00:00:00.000000Z",
-                              "subject": ["approve"], "object_digest": prd_digest},
-                 "approved_version": prd_digest,
-                 "touch_paths": ["pkg/**"]},
-        "entry_snapshot": None, "archived_at": "2026-11-06T00:00:00.000000Z",
-    }
+    record = {"schema_version": 1, "id": task_id, "kind": "initialize", "status": "archived",
+              "phase": "finish", "title": "初始化基线", "terminal": "normal",
+              "archived_at": "2026-11-06T00:00:00.000000Z"}
     json.dump(record, open(os.path.join(directory, "task.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=2)
     return directory
@@ -62,25 +49,19 @@ def check():
         config = json.load(open(config_path, encoding="utf-8"))
         config["python_executable"] = VALUE
         json.dump(config, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-        # 基线里没有该键：证据只在归档 PRD 中
-        baseline = open(os.path.join(project, ".wf/baseline.md"), encoding="utf-8").read()
-        if "python_executable" in baseline:
-            raise H.Precondition("基线里已含该键，夹具不成立")
-        import contextlib
-        import io
-
-        old_stdin = sys.stdin
-        sys.stdin = E._Terminal("yes\n")
-        buffer = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(buffer):
-                rc = module.cmd_confirm_executor(project, ["--scope", "project"])
-        finally:
-            sys.stdin = old_stdin
-        if rc != 0:
-            raise H.TargetFailure(f"归档 PRD 未被当作批准证据：{buffer.getvalue().strip()[-120:]}")
-        if not E.ready(module, project):
-            raise H.TargetFailure("确认后并不 ready")
+        problems = []
+        if hasattr(module, "cmd_confirm_executor") or hasattr(module, "project_key_approved"):
+            problems.append("确认链/批准链仍存在")
+        scope, value, error = module.resolve_candidate(project)
+        if error:
+            raise H.Precondition(f"resolve_candidate 失败：{error}")
+        candidate, path_error = module.candidate_path(project, value)
+        if path_error:
+            raise H.Precondition(f"candidate_path 失败：{path_error}")
+        if not module.executor_ready(project, scope, value, candidate):
+            problems.append("有效 venv 解释器被判未就绪")
+        if problems:
+            raise H.TargetFailure("；".join(problems))
         return None
 
 

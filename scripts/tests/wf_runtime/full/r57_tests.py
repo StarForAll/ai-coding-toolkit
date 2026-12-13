@@ -33,7 +33,7 @@ def clean():
 
 
 def write_gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 # ---------- 单元：统一取值器 ----------
@@ -70,7 +70,7 @@ clean()
 cfg = json.loads(backup); cfg["spec_output_codepoints"] = 0
 json.dump(cfg, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 clean()
-rc, payload, _ = wf(["spec", "--file", ".wf/spec/index.md", "--json"], {"generation": write_gen()}, "sess-B2")
+rc, payload, _ = wf(["spec", "--file", ".wf/spec/index.md", "--json"], {}, "sess-B2")
 rec("R57 预算 0 → spec 读取被拒（配置错误用记录类原因码）", "WF_RECORD_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_RECORD_INVALID")
 open(config_path, "w", encoding="utf-8").write(backup)

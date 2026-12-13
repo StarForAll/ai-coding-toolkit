@@ -64,7 +64,7 @@ def clean():
 
 
 def gen():
-    return json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8")).get("generation")
+    return None
 
 
 def proposal_digest(files):
@@ -78,7 +78,7 @@ clean()
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "R69 前像",
                      "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-V1")
 facts = (payload or {}).get("facts", {})
-task_id, genv = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 BASE = subprocess.run(["git", "rev-parse", "HEAD"], cwd=F, capture_output=True, text=True).stdout.strip()
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**", ".wf/spec/**"],
@@ -94,9 +94,9 @@ _approve = dec(f"approve {task_id}", "approve", "sha256:" + hashlib.sha256(prd.e
 _approve["plan"] = {"complexity": "complex"}
 json.dump([_approve], open(wfdrive.temp("r69_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r69_a.json"), "--json"],
-   {"generation": genv, "complexity": "complex"}, "sess-V1")
+   {"complexity": "complex"}, "sess-V1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
-wf(["task-start", "--task", task_id, "--json"], {"generation": gen()}, "sess-V1")
+wf(["task-start", "--task", task_id, "--json"], {}, "sess-V1")
 clean()
 os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
 
@@ -104,10 +104,11 @@ os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
 def apply(name, files):
     body = {"files": files,
             "approval": {"source": "human", "at": AT, "subject": f"r69 {name}", "choice": "approve",
+                         "reason": "用例批准",
                          "object_digest": proposal_digest(files)}}
     path = wfdrive.temp(f"r69_{name}.json")
     json.dump(body, open(path, "w"), ensure_ascii=False)
-    return wf(["baseline-apply", "--task", task_id, "--proposal", path, "--json"], {"generation": gen()}, "sess-V1")
+    return wf(["baseline-apply", "--task", task_id, "--proposal", path, "--json"], {}, "sess-V1")
 
 
 # ---- 1. before: {} 不构成约束 ----
@@ -134,17 +135,16 @@ rec("2b 前一件未产生写入", "d.md 不存在", os.path.exists(os.path.join
 external_ack()
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-V1"),
                     "--decision", EXTERNAL_ACK, "--json"],
-                    {"generation": gen()}, "sess-V1")
+                    {}, "sess-V1")
 check = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8")).get("check") or {}
 anchor = (check.get("anchor") or {}).get("check_anchor")
 
 
 def launch():
-    request = {"implementation_clis": ["dsh"],
-               "slots": [{"slot": "slot-a", "reviewer_cli": "codex"},
-                         {"slot": "slot-b", "reviewer_cli": "pi"}],
-               "export_decision": dec("export", "approve"), "submitted_scope": {"diff": "git diff", "requirement": ["prd"], "test_results": ["v1"]},
-               "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
+    request = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(directory, "prd.md"), F),
+                                  "artifacts": []},
+               "exclusions": []}
     json.dump(request, open(wfdrive.temp("r69_launch.json"), "w"), ensure_ascii=False)
     # K6 第 3 类：外发以"确认入库"为准，请求里的 export_decision 只是声明
     json.dump([{"choice": "export", "task": task_id, "materials": ["diff", "requirement", "test_results"], "paths": ["pkg/**"], "quote": "人同意把材料外发给审查 CLI",
@@ -152,16 +152,15 @@ def launch():
                 "source": "user-declared"}],
               open(wfdrive.temp("r69_export.json"), "w"), ensure_ascii=False)
     wf(["authorize", "record", "--task", task_id, "--file", wfdrive.temp("r69_export.json"), "--json"],
-       {"generation": gen()}, "sess-V1")
+       {}, "sess-V1")
     return wf(["review-launch", "--task", task_id, "--launch-request", wfdrive.temp("r69_launch.json"), "--json"],
-              {"generation": gen()}, "sess-V1")
+              {}, "sess-V1")
 
 
 def report_body(slot, **over):
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1, "reviewer-id": slot,
-            "source-cli": {"slot-a": "codex", "slot-b": "pi"}[slot], "review-time": AT, "review-focus": "x",
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": 1,
             "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
-            "read-scope": ["pkg/**"], "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"], "scope-exceptions": [],
+            "read-scope": ["pkg/**"],
             "axes": {axis: {"conclusion": "pass", "basis": "b"} for axis in ("range", "acceptance", "contract", "regression", "testability")},
             "findings": [], "verdict": "pass"}
     body.update(over)
@@ -169,38 +168,59 @@ def report_body(slot, **over):
 
 
 rc, payload, _ = launch()
-import glob
+if rc != 0:
+    print("r69 launch 原文:", json.dumps(payload or {}, ensure_ascii=False)[:500])
+    raise SystemExit("r69: review-launch 失败")
+from wflib import review as wf_review
+from wflib import records as _records
 
-review_root = os.path.join(tempfile.gettempdir(), "wf-review")
-found = re.search(r'"(' + re.escape(review_root) + r'/[^"]*/' + re.escape(task_id) + r'/round-1)"', json.dumps(payload or {}))
-if not found:
-    _cand = glob.glob(os.path.join(review_root, "*", task_id, "round-1"))
-    if not _cand:
-        print("r69 launch 原文:", json.dumps(payload or {}, ensure_ascii=False)[:400])
-        raise SystemExit("r69: review-launch 未产出暂存目录（先看上一行原文）")
-    staging = _cand[0]
-else:
-    staging = found.group(1)
+class _Ctx:
+    root = F
+
+    def require_held(self, task=None):
+        return {"id": "main"}, {"id": "main"}
+
+    def rule_version(self):
+        return (((_records.load_json(os.path.join(directory, "task.json")).get("check") or {})
+                 .get("anchor") or {}).get("rule_version") or "")
+
+
+round_dir = os.path.join(wf_review.staging_root(_Ctx(), task_id), "round-1")
+os.makedirs(round_dir, exist_ok=True)
+
+
+def import_direct(slot, text):
+    path = os.path.join(round_dir, f"review-{slot}.md")
+    open(path, "w", encoding="utf-8").write(text)
+    task_now = _records.load_json(os.path.join(directory, "task.json"))
+    try:
+        wf_review.import_report(_Ctx(), task_now, 1, None, path,
+                                _from_discovery=True, agent=slot)
+        return 0, {"code": "WF_OK"}
+    except wf_review.ReviewError as exc:
+        return 1, {"code": exc.code, "facts": exc.facts}
+
+
 for slot in ("slot-a", "slot-b"):
-    os.makedirs(os.path.join(staging, slot), exist_ok=True)
-    open(os.path.join(staging, slot, "report.md"), "w", encoding="utf-8").write(report_body(slot))
-    wf(["review-import", "--task", task_id, "--round", "1", "--slot", slot,
-        "--report", os.path.join(staging, slot, "report.md"), "--json"], {"generation": gen()}, "sess-V1")
+    rc_i, payload_i = import_direct(slot, report_body(slot))
+    print("r69 import:", slot, rc_i, payload_i.get("code"))
+    if rc_i != 0:
+        print("r69 import failed:", slot, payload_i.get("code"),
+              json.dumps(payload_i.get("facts"), ensure_ascii=False)[:200])
 main_path = wfdrive.write_main_review(wfdrive.temp("r69_main.json"), task_id, ["slot-a", "slot-b"])
 rc, payload, _ = wf(["review-decide", "--task", task_id, "--round", "1",
                      "--main-review", main_path, "--json"],
-                    {"generation": gen()}, "sess-V1")
-rec("3 准备：审查 pass", "WF_OK", (payload or {}).get("code"), rc == 0)
+                    {}, "sess-V1")
+rec("3 准备：审查 pass", "WF_OK", f"{(payload or {}).get('code')} facts={json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:240]}", rc == 0)
 
-open(os.path.join(staging, "slot-a", "report.md"), "w", encoding="utf-8").write(
-    report_body("slot-a", findings=[{"id": "F9", "severity": "blocker", "summary": "新问题"}]))
-rc, payload, _ = wf(["review-import", "--task", task_id, "--round", "1", "--slot", "slot-a",
-                     "--report", os.path.join(staging, "slot-a", "report.md"), "--json"],
-                    {"generation": gen()}, "sess-V1")
+rc, payload = import_direct("slot-a",
+    report_body("slot-a", findings=[{"id": "F9", "severity": "blocking",
+                                     "statement": "新问题", "evidence": "pkg/a.py:1",
+                                     "assertion_ref": "a1"}], verdict="fail"))
 rec("3b 同槽位不同摘要 → 导入冲突", "WF_REVIEW_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_REVIEW_INVALID")
 from wflib import gates as wf_gates, cli as wf_cli
-json.dump(wfdrive.envelope({"generation": gen()}, "sess-V1"), open(wfdrive.temp("r69_env.json"), "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}, "sess-V1"), open(wfdrive.temp("r69_env.json"), "w"), ensure_ascii=False)
 ctx = wf_cli.Context(F, ["--envelope", wfdrive.temp("r69_env.json")])
 record_now = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
 satisfied, code, facts = wf_gates.verify_step(ctx, record_now, "task.review-passed")

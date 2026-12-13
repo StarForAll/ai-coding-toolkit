@@ -102,11 +102,6 @@ def check():
         handle.write(text)
     digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     prepare_auth = H.prepare_authorization(project, root, "human-first", sid=SID)
-    rc, payload = H.cli(project, ["definition", "prepare", "--id", "human-first",
-                                  "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    if rc != 0:
-        raise H.Precondition(f"prepare 失败：{(payload or {}).get('code')}")
     run_id = _create_sid(project, root, "human-first", digest,
                          {"confirm": "applicable", "build": "applicable"}, SID)
     subprocess.run(["git", "add", "-A"], cwd=project, check=True,
@@ -163,11 +158,6 @@ def check():
     text = open(os.path.join(skip_project, ".wf/user-workflows/skip-flow.md"), encoding="utf-8").read()
     skip_digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     skip_auth = H.prepare_authorization(skip_project, skip_root, "skip-flow", sid="sess-ADV7")
-    rc, payload = H.cli(skip_project, ["definition", "prepare", "--id", "skip-flow",
-                                       "--json"],
-                        sid="sess-ADV7", inputs={"generation": H.generation(skip_project)})
-    if rc != 0:
-        raise H.Precondition(f"prepare(skip-flow) 失败：{(payload or {}).get('code')}")
     skip_run = _create_sid(skip_project, skip_root, "skip-flow", skip_digest,
                            {"opt": "skipped", "final": "applicable"}, "sess-ADV7")
     skip_decision = os.path.join(skip_root, "skip.json")

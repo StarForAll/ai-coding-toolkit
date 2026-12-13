@@ -39,7 +39,7 @@ def make_task(title, touch, sid="sess-X1"):
     rc, payload, out = wf(["task-new", "--kind", "ordinary", "--title", title,
                            "--template", f"{F}/.wf/templates/task", "--json"], None, sid)
     facts = (payload or {}).get("facts", {})
-    task_id, gen = facts.get("task_id"), facts.get("generation")
+    task_id = facts.get("task_id")
     directory = os.path.join(F, facts["directory"])
     block = {"schema_version": 1, "touch_paths": touch,
              "acceptance": [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}],
@@ -47,13 +47,13 @@ def make_task(title, touch, sid="sess-X1"):
                                 "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]}
     prd = f"# {title}\n\n<!-- wf-plan:v1 -->\n```json\n{json.dumps(block, ensure_ascii=False, indent=2)}\n```\n"
     open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
-    return task_id, gen, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
+    return task_id, None, directory, "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 
 
 def approve(task_id, digest, gen, sid="sess-X1"):
     return wf(["task-approve", "--task", task_id, "--decision",
                dfile(wfdrive.temp(f"r31_{task_id}_a.json"), [dec(f"approve {task_id}", "approve", digest)]), "--json"],
-              {"generation": gen, "complexity": "light",
+              {"complexity": "light",
                "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
 
 
@@ -74,13 +74,13 @@ os.makedirs(os.path.join(F, "a31"), exist_ok=True)
 task1, gen1, dir1, d1 = make_task("R31 归档恢复", ["a31/**"], "sess-X1")
 approve(task1, d1, gen1, "sess-X1")
 open(os.path.join(F, "a31/x.txt"), "w").write("x\n")
-wf(["task-start", "--task", task1, "--json"], {"generation": gen1}, "sess-X1")
-wf(["task-check", "--task", task1, "--review-notes", notes("sess-X1"), "--json"], {"generation": gen1}, "sess-X1")
-wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {"generation": gen1}, "sess-X1")
+wf(["task-start", "--task", task1, "--json"], {}, "sess-X1")
+wf(["task-check", "--task", task1, "--review-notes", notes("sess-X1"), "--json"], {}, "sess-X1")
+wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {}, "sess-X1")
 rc, payload, _ = wf(["archive", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r31_arch.json"), [dec(f"finish {task1}", "finish", d1),
                                                   dec("a31/**", "commit", d1)]), "--json"],
-                    {"generation": gen1}, "sess-X1")
+                    {}, "sess-X1")
 rec("R31 准备：正常归档", "WF_OK", (payload or {}).get("code"), rc == 0)
 # 还原成「终态已写、目录在活动位置、记录未提交」
 archived_dir = wf_tasks.task_dir(F, task1)
@@ -94,7 +94,7 @@ rec("R31 准备：目录回到活动位置", "活动目录存在、归档目录�
 rc, payload, _ = wf(["archive", "--task", task1, "--decision",
                      dfile(wfdrive.temp("r31_arch2.json"), [dec(f"finish {task1}", "finish", d1),
                                                    dec("a31/**", "commit", d1)]), "--json"],
-                    {"generation": gen1}, "sess-X1")
+                    {}, "sess-X1")
 facts = (payload or {}).get("facts", {})
 moved_back = wf_tasks.task_dir(F, task1)
 rec("R31 重入先完成移动", "记录回到归档根下",
@@ -110,13 +110,13 @@ os.makedirs(os.path.join(F, "a31b"), exist_ok=True)
 task2, gen2, dir2, d2 = make_task("R31 放弃续做", ["a31b/**"], "sess-X2")
 approve(task2, d2, gen2, "sess-X2")
 open(os.path.join(F, "a31b/y.txt"), "w").write("y\n")
-wf(["task-start", "--task", task2, "--json"], {"generation": gen2}, "sess-X2")
+wf(["task-start", "--task", task2, "--json"], {}, "sess-X2")
 disp = {"changes": [{"object": "a31b/y.txt", "decision_ref": AT, "reason": "提交保留"}], "targets": [], "pending": []}
 json.dump(disp, open(wfdrive.temp("r31_disp.json"), "w"), ensure_ascii=False)
 rc, payload, _ = wf(["task-abandon", "--task", task2, "--decision",
                      dfile(wfdrive.temp("r31_stop.json"), [dec(f"stop {task2}", "abandon", d2),
                                                   dec("a31b/**", "commit", d2)]),
-                     "--disposition", wfdrive.temp("r31_disp.json"), "--json"], {"generation": gen2}, "sess-X2")
+                     "--disposition", wfdrive.temp("r31_disp.json"), "--json"], {}, "sess-X2")
 rec("R31 准备：放弃结案", "WF_OK", (payload or {}).get("code"), rc == 0)
 subprocess.run(["git", "reset", "-q", "--mixed", "HEAD~1"], cwd=F, capture_output=True)
 closed_dir = wf_tasks.task_dir(F, task2)
@@ -129,7 +129,7 @@ rec("R31 准备：记录未提交", "任务仍归档、记录未入库",
 rc, payload, _ = wf(["task-abandon", "--task", task2, "--decision",
                      dfile(wfdrive.temp("r31_stop2.json"), [dec(f"stop {task2}", "abandon", d2),
                                                    dec("a31b/**", "commit", d2)]),
-                     "--disposition", wfdrive.temp("r31_disp.json"), "--json"], {"generation": gen2}, "sess-X2")
+                     "--disposition", wfdrive.temp("r31_disp.json"), "--json"], {}, "sess-X2")
 tracked_now = subprocess.run(["git", "ls-files", "--error-unmatch", f"{record_rel}/task.json"],
                              cwd=F, capture_output=True).returncode == 0
 rec("R31 放弃重入续做记录提交", "WF_OK 且记录已入库",
@@ -152,8 +152,8 @@ os.makedirs(os.path.join(F, "a33"), exist_ok=True)
 task3, gen3, dir3, d3 = make_task("R33 WIP", ["a33/**"], "sess-X3")
 approve(task3, d3, gen3, "sess-X3")
 open(os.path.join(F, "a33/z.txt"), "w").write("z\n")
-wf(["task-start", "--task", task3, "--json"], {"generation": gen3}, "sess-X3")
-wf(["task-pause", "--task", task3, "--reason", "WIP", "--json"], {"generation": gen3}, "sess-X3")
+wf(["task-start", "--task", task3, "--json"], {}, "sess-X3")
+wf(["task-pause", "--task", task3, "--reason", "WIP", "--json"], {}, "sess-X3")
 record_path = os.path.join(dir3, "task.json")
 record = json.load(open(record_path))
 record["disposition"] = {"kind": "stop", "changes": [], "targets": [],

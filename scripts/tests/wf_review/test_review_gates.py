@@ -47,14 +47,14 @@ class DispositionTest(unittest.TestCase):
 
     def test_close_by_proposer_is_rejected(self):
         problems = review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "已修", "recheck_by": "zcode"}],
+            [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "zcode"}],
             self.PROPOSERS)
         self.assertEqual(len(problems), 1)
         self.assertIn("不得自证", problems[0]["reason"])
 
     def test_close_by_another_reviewer_passes(self):
         self.assertEqual(review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "已修", "recheck_by": "dsh"}],
+            [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "dsh"}],
             self.PROPOSERS), [])
 
     def test_missing_rechecker_and_bad_decision_are_reported(self):
@@ -68,7 +68,7 @@ class DispositionTest(unittest.TestCase):
 
     def test_human_recheck_is_allowed(self):
         self.assertEqual(review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "accepted", "reason": "人确认", "recheck_by": "human:xzc"}],
+            [{"finding_id": "f1", "decision": "resolved", "reason": "人确认", "recheck_by": "human:xzc"}],
             self.PROPOSERS), [])
 
 
@@ -95,13 +95,13 @@ class BrokenReferenceExemptionTest(unittest.TestCase):
 
     def test_without_human_recheck_is_rejected(self):
         problems = review.broken_reference_problems(
-            self.LIFTED, [{"finding_id": "f1", "decision": "accepted", "reason": "已修", "recheck_by": "zcode"}])
+            self.LIFTED, [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "zcode"}])
         self.assertEqual(len(problems), 1)
         self.assertIn("需人复核", problems[0]["reason"])
 
     def test_human_recheck_lifts_it(self):
         self.assertEqual(review.broken_reference_problems(
-            self.LIFTED, [{"finding_id": "f1", "decision": "accepted", "reason": "人确认纠错",
+            self.LIFTED, [{"finding_id": "f1", "decision": "resolved", "reason": "人确认纠错",
                            "recheck_by": "human:xzc"}]), [])
 
     def test_no_declaration_needs_no_human(self):

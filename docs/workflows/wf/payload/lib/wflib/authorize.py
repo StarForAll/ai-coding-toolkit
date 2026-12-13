@@ -100,7 +100,7 @@ def repo_rule_paths(ctx, paths, granted=()):
     """命中仓库级规则文件的路径；**已被本次提交授权覆盖的路径不再单列**。
 
     K6 第 5 类的对象是"环境级规则变更"本身：人已按精确路径授权提交这份清单
-    （归档决定 / `--commit-delivery --seen-paths` / `stop` 的提交授权），即已确认该变更，
+    （归档/`stop` 决定文件里 commit 条目的 subject），即已确认该变更，
     不再要求第二份 `authorize record`。`granted` 由调用方传**本次**授权路径，不读盘上旧
     授权；预览与各执行入口因此同一口径（不再"预览过滤、执行拦截"）。
     """

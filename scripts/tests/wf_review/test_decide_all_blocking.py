@@ -43,12 +43,15 @@ class Ctx:
 
 
 def report_text(round_no, agent, axes, findings=(), materials_identity=None):
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": round_no,
-            "review-time": "2026-11-24T00:00:00.000000Z", "review-focus": "x",
+    body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": round_no,
             "check-anchor": {"check_id": f"c{round_no}", "check_anchor": ANCHOR},
-            "read-scope": ["pkg/**"], "excluded-scope": list(COVERED),
+            "read-scope": ["pkg/**"],
             "axes": dict(axes), "findings": list(findings),
             "verdict": "fail" if findings else "pass"}
+    body["findings"] = [dict(item, **{"assertion_ref": item.get("assertion_ref") or "a:1",
+                                     "evidence": item.get("evidence") or item.get("basis") or item.get("location") or "test evidence"})
+                         if isinstance(item, dict) and item.get("severity") in review.BLOCKING_SEVERITIES
+                         else item for item in (body.get("findings") or [])]
     if materials_identity:
         body["materials"] = {"identity": materials_identity}
     return ("<!-- wf-review-agent:v1 status=done -->\n" + MARKER
@@ -129,6 +132,7 @@ class DecideAllBlockingTest(unittest.TestCase):
 
     def _main_review_round2(self):
         payload = {
+            "protocol": review.MINIMAL_MAIN,
             "task": "t1", "round": 2,
             "axes": {axis: {"conclusion": "pass", "basis": "本轮复核依据",
                             "sources": ["main"], "finding_refs": []}
@@ -144,6 +148,7 @@ class DecideAllBlockingTest(unittest.TestCase):
     def _main_review_uncovered(self):
         """主会话与报告都不覆盖任何轴：缺口须点名轴名、覆盖来源与两条出口（R6）。"""
         payload = {
+            "protocol": review.MINIMAL_MAIN,
             "task": "t1", "round": 2,
             "axes": {axis: {"conclusion": "uncovered", "basis": "本轮未覆盖",
                             "sources": [], "finding_refs": []}
@@ -212,7 +217,7 @@ class DecideAllBlockingTest(unittest.TestCase):
     def test_uncovered_axes_name_the_gap_and_two_exits(self):
         """R6：缺口 exit 必须点名未覆盖轴、覆盖来源与两条处置路径（补轴 / 人签接受）。"""
         self._stage()
-        plan = {"finding_id": "f1", "decision": "accepted", "round": 1, "slot": "s1",
+        plan = {"finding_id": "f1", "decision": "resolved", "round": 1, "slot": "s1",
                 "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
                 "evidence_refs": ["v:v1"], "reason": "已修复"}
         with self.assertRaises(review.ReviewError) as caught:
@@ -232,7 +237,7 @@ class DecideAllBlockingTest(unittest.TestCase):
         """
         self._stage()
         self._stage_materials(tamper=True)
-        plan = {"finding_id": "f1", "decision": "accepted", "round": 1, "slot": "s1",
+        plan = {"finding_id": "f1", "decision": "resolved", "round": 1, "slot": "s1",
                 "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
                 "evidence_refs": ["v:v1"], "reason": "已修复"}
         result = self._decide(plan=self._plan_file([plan]))
@@ -254,7 +259,7 @@ class DecideAllBlockingTest(unittest.TestCase):
             if int(entry.get("round") or 0) == 2 and entry.get("agent") == "pi":
                 entry["report_digest"] = records.file_digest(path)
         records.write_json(self.task_dir / "task.json", task)
-        plan = {"finding_id": "f1", "decision": "accepted", "round": 1, "slot": "s1",
+        plan = {"finding_id": "f1", "decision": "resolved", "round": 1, "slot": "s1",
                 "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
                 "evidence_refs": ["v:v1"], "reason": "已修复"}
         result = self._decide(plan=self._plan_file([plan]))
@@ -264,7 +269,7 @@ class DecideAllBlockingTest(unittest.TestCase):
         """本次 --plan 一并给出旧轮处置（accepted+verified 证据、非提出者复核）→ 可 pass。"""
         self._stage()
         self._stage_materials()
-        plan = [{"finding_id": "f1", "decision": "accepted", "round": 1, "slot": "s1",
+        plan = [{"finding_id": "f1", "decision": "resolved", "round": 1, "slot": "s1",
                  "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
                  "evidence_refs": ["v:v1"], "reason": "修复已在本轮交付并通过验证"}]
         result = self._decide(plan=self._plan_file(plan))

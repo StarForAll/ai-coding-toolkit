@@ -3,18 +3,13 @@
 import hashlib, json, os, subprocess, sys
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
-def sync_journal():
-    """把 writer.json 里最后一条回执同步进**提交层账本**（`.wf/install/maintenance.jsonl`）。
+def sync_journal(receipt):
+    """把一条维护回执写进**提交层账本**（`.wf/install/maintenance.jsonl`）。
 
-    回执账本在提交层，探针从提交树读它；套件模拟维护动作时只写 writer.json 的话，
-    探针永远判 pending。断言不变，只是让模拟与真实入口同构。
+    2026-12-12：writer.json 退役，账本本身就是唯一事实源；套件模拟与真实入口同构。
     """
-    sys.path.insert(0, wfdrive.LIB)
     from wflib import maintenance as _m
-    receipts = (json.load(open(os.path.join(F, ".wf/writer.json"), encoding="utf-8"))
-                .get("maintenance_results") or [])
-    if receipts:
-        _m.append(F, receipts[-1])
+    _m.append(F, receipt)
 
 
 from wflib import tasks as wf_tasks, scope as wf_scope
@@ -55,16 +50,13 @@ head_before = git("rev-parse", "HEAD")
 open(os.path.join(F, "pkg/m.txt"), "w").write("m changed\n")
 after = "sha256:" + hashlib.sha256(open(os.path.join(F, "pkg/m.txt"), "rb").read()).hexdigest()
 
-writer_path = os.path.join(F, ".wf/writer.json")
-writer = json.load(open(writer_path, encoding="utf-8"))
-writer["maintenance_results"] = [{
+receipt = {
     "operation": "probe-op-1", "preview_digest": "sha256:" + "1" * 64, "head_before": head_before,
     "changes": [{"path": "pkg/m.txt", "before": None, "after": after}],
     "receipt_git_state": {"head": head_before, "tracked_paths": 1},
     "result": "applied_pending_commit", "disposition": None,
-}]
-json.dump(writer, open(writer_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-sync_journal()
+}
+sync_journal(receipt)
 
 states = {item["operation"]: item["state"] for item in wf_tasks.task_receipts(F)}
 rec("R59 未提交时为待提交", "applied_pending_commit", states.get("probe-op-1"),
@@ -76,20 +68,21 @@ states = {item["operation"]: item["state"] for item in wf_tasks.task_receipts(F)
 rec("R59 完整提交后派生 persisted", "persisted", states.get("probe-op-1"),
     states.get("probe-op-1") == "persisted")
 rec("R59 工作区干净", "", git("status", "--porcelain"), git("status", "--porcelain") == "")
-writer_now = json.load(open(writer_path, encoding="utf-8"))
-rec("R59 回执本身未被改写（不写 writer）", "result 仍是 applied_pending_commit",
-    (writer_now.get("maintenance_results") or [{}])[0].get("result"),
-    (writer_now.get("maintenance_results") or [{}])[0].get("result") == "applied_pending_commit")
+journal_now = [json.loads(line) for line in
+                open(os.path.join(F, ".wf/install/maintenance.jsonl"), encoding="utf-8")
+                if line.strip()]
+rec("R59 回执本身未被改写（journal 只追加）", "result 仍是 applied_pending_commit",
+    journal_now[0].get("result"),
+    journal_now[0].get("result") == "applied_pending_commit")
 
 # 重叠任务可开工
-clean_gen = json.load(open(writer_path, encoding="utf-8")).get("generation")
 rc, payload, out59 = wf(["task-new", "--kind", "ordinary", "--title", "R59 重叠任务",
                          "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-D2")
 if rc != 0:
     # 失败时把原文打出来：排查第一步永远是拿事实，不是猜（本文件曾经的教训）
     print("task-new 原文:", (out59 or "")[:600])
 facts = (payload or {}).get("facts", {})
-task_id, gen = facts.get("task_id"), facts.get("generation")
+task_id = facts.get("task_id")
 rec("R59 重叠任务创建", "创建成功", (task_id or "")[:12], bool(task_id))
 directory = os.path.join(F, facts["directory"])
 block = {"schema_version": 1, "touch_paths": ["pkg/**"],
@@ -101,9 +94,9 @@ open(os.path.join(directory, "prd.md"), "w", encoding="utf-8").write(prd)
 digest = "sha256:" + hashlib.sha256(prd.encode()).hexdigest()
 json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r59_a.json"), "w"))
 wf(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r59_a.json"), "--json"],
-   {"generation": gen, "complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-D2")
+   {"complexity": "light", "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, "sess-D2")
 open(os.path.join(F, "pkg/n.txt"), "w").write("n\n")
-rc, payload, _ = wf(["task-start", "--task", task_id, "--json"], {"generation": gen}, "sess-D2")
+rc, payload, _ = wf(["task-start", "--task", task_id, "--json"], {}, "sess-D2")
 rec("R59 重叠任务可开工（不再 WF_WIP_UNRESOLVED）", "WF_OK", (payload or {}).get("code"), rc == 0)
 
 json.dump(results, open(wfdrive.temp("r59_results.json"), "w"), ensure_ascii=False, indent=2)

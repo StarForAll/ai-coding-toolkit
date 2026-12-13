@@ -51,11 +51,11 @@ rec("A8 未修改的资产被移除", ".wf/bin/wf.py 已移除",
 rec("A8 保留项写入报告", "preserved 含 2 项",
     re.search(r"保留本地偏离：(\d+) 项", apply_out).group(1),
     "保留本地偏离：2 项" in apply_out)
-rec("A8 数据与安装记录保留", ".wf/install/installation.json 与 writer.json 仍在",
+rec("A8 数据与安装记录保留", ".wf/install/installation.json 与维护账本仍在",
     os.path.exists(os.path.join(F, ".wf/install/installation.json"))
-    and os.path.exists(os.path.join(F, ".wf/writer.json")),
+    and os.path.exists(os.path.join(F, ".wf/install/maintenance.jsonl")),
     os.path.exists(os.path.join(F, ".wf/install/installation.json"))
-    and os.path.exists(os.path.join(F, ".wf/writer.json")))
+    and os.path.exists(os.path.join(F, ".wf/install/maintenance.jsonl")))
 rec("A8 托管段移除且保留 /.wf-lock 裸行", ".gitignore 无标记串但含 /wf-lock 行",
     open(os.path.join(F, ".gitignore"), encoding="utf-8").read().splitlines(),
     "# wf-managed-v1" not in open(os.path.join(F, ".gitignore"), encoding="utf-8").read()

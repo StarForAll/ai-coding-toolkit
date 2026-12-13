@@ -211,16 +211,17 @@ class DevDeployBoundaryTest(unittest.TestCase):
         rc, output = self.run_deploy()
         self.assertEqual(rc, 0, output)
         self.assertIn("WF_OK", output)
-        self.assertTrue((self.project / ".wf" / "writer.json").is_file())
+        self.assertFalse((self.project / ".wf" / "writer.json").exists())
         installation = json.loads((self.project / ".wf" / "install" / "installation.json").read_text())
         self.assertEqual(sorted(installation["roots"]), [".agents/skills", ".claude/skills"])
         self.assertTrue(all(not os.path.isabs(root) for root in installation["roots"]))
         self.assertEqual(len(installation["platforms"]), 8)
-        writer_before = (self.project / ".wf" / "writer.json").read_text()
+        installation_before = (self.project / ".wf" / "install" / "installation.json").read_text()
         rc, output = self.run_deploy()
         self.assertEqual(rc, 0, output)
         self.assertIn("无任何变化", output)
-        self.assertEqual((self.project / ".wf" / "writer.json").read_text(), writer_before)
+        self.assertEqual((self.project / ".wf" / "install" / "installation.json").read_text(),
+                         installation_before)
 
     def test_redeploy_rejects_symlinked_root_instead_of_writing_through(self):
         """自有根被换成指向项目外的符号链接时，重部署必须整批拒绝、不写穿。"""
@@ -244,8 +245,7 @@ class DevDeployBoundaryTest(unittest.TestCase):
         self.assertNotEqual(rc, 0, output)
         self.assertIn("WF_ASSET_DECISION", output)
         self.assertEqual(os.listdir(self.outside), [], "域外目标不得被写入")
-        self.assertFalse((self.project / ".wf" / "installation.json").exists()
-                         or (self.project / ".wf" / "writer.json").exists())
+        self.assertFalse((self.project / ".wf" / "installation.json").exists())
 
 
 if __name__ == "__main__":

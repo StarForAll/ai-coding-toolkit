@@ -76,12 +76,9 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
     temp_paths = facts.get("temp_paths") or []
     if not temp_paths:
         raise H.Precondition(f"review-launch 未给出暂存目录：{list(facts)}")
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1,
-            "review-time": F.AT,
-            "review-focus": "x",
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": 1,
             "check-anchor": {"check_id": check.get("id"), "check_anchor": anchor},
             "read-scope": ["pkg/**"],
-            "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
             "axes": {axis: {"conclusion": "pass", "basis": "b"} for axis in F.AXES},
             "findings": [], "verdict": "pass"}
     slot_dir = temp_paths[0]
@@ -99,13 +96,10 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
 
 
 def _import_second(project, task_id, temp_paths, slot_clis, check_record):
-    body = {"protocol": "wf-review-v1", "task-id": task_id, "round": 1,
-            "review-time": F.AT,
-            "review-focus": "x",
+    body = {"protocol": "wf-review-min-v1", "task-id": task_id, "round": 1,
             "check-anchor": {"check_id": check_record.get("id"),
                              "check_anchor": (check_record.get("anchor") or {}).get("check_anchor")},
             "read-scope": ["pkg/**"],
-            "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
             "axes": {axis: {"conclusion": "pass", "basis": "b"} for axis in F.AXES},
             "findings": [], "verdict": "pass"}
     # R12（2026-12-12）：第二份报告写进同一轮目录，文件名即身份。
