@@ -2539,7 +2539,31 @@ def advance(ctx, args):
                                              "at": records.now_str(),
                                              "terminal": task.get("terminal"),
                                              "outputs": outputs}
-                elif settlement["pending_record"] and not settlement["abnormal"]:
+                elif settlement["pending_record"] and settlement["abnormal"]:
+                    # 异常归档（放弃）已落、记录组未入库：同样是**可恢复**态，但续做入口是
+                    # 原操作 `task-abandon`——`archive` 按 finish 决定工作，对放弃必然被拒
+                    # （0.0.76 复现的 F04）。此时也不能按"任务已异常归档"引导 terminate：
+                    # 记录未闭合，实例处置必须等续做提交完成。
+                    resume = settlement.get("resume") or {
+                        "operation": "task-abandon", "command": f"task-abandon --task {task_id}"}
+                    raise DefinitionError(
+                        "WF_ACTION_INCOMPLETE",
+                        {"reason": "task abandoned but its record group is not committed yet",
+                         "step": current, "task": task_id,
+                         "terminal": settlement["terminal"],
+                         "record_pending": True,
+                         "record": settlement["record"],
+                         "resume": resume,
+                         "detail": settlement["reason"],
+                         "exits": [f"重入原操作 `{resume.get('command')}` 续做记录组提交"
+                                   "（放弃决定与逐项处置都在记录里，不需要重新决定）",
+                                   "用 `status --task` 核对记录已入库后，再按实例处置继续"
+                                   "（`run terminate` / `task-replace`）",
+                                   "不要用 `archive`（它只续做正常归档），也不要用 `run advance`"]},
+                        next_="该步骤任务已异常归档但记录组未入库：先重入 "
+                              f"`{resume.get('command')}` 续做提交，再按实例处置继续"
+                              "（不要用 archive 或 run advance）")
+                elif settlement["pending_record"]:
                     # 正常终态已落、记录组未入库：**可恢复**，不是异常终止。恢复动作就是重入
                     # 原 `archive` 补记录组提交（业务提交已在），然后重入 advance 即可推进。
                     raise DefinitionError(

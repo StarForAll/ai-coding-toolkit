@@ -1002,11 +1002,23 @@ def evaluate_cli(ctx, due, target=None):
             except Exception:      # noqa: BLE001 — 只读投影失败不阻断门禁查询
                 settlement = {}
             if settlement.get("pending_record"):
+                # 续做入口按原操作类型（`tasks.settlement_facts` 的 `resume`）：放弃
+                # （异常归档）不能走 `archive`——它按 finish 决定工作，必然被拒（F04）。
+                resume = settlement.get("resume") or {}
+                if resume.get("operation") == "task-abandon":
+                    return codes.result(
+                        "WF_OK",
+                        facts={"archived": True, "due": due, "record_pending": True,
+                               "terminal": settlement.get("terminal"),
+                               "record": settlement.get("record"), "resume": resume},
+                        next_=f"归档记录组尚未入库（异常归档）：先重入 "
+                              f"`{resume.get('command')}` 续做记录组提交，"
+                              "再用 `status --task` 核对记录是否入库；不要用 `archive`")
                 return codes.result(
                     "WF_OK",
                     facts={"archived": True, "due": due, "record_pending": True,
                            "terminal": settlement.get("terminal"),
-                           "record": settlement.get("record")},
+                           "record": settlement.get("record"), "resume": resume},
                     next_="归档记录组尚未入库：先重入 `archive --task <id>` 续做记录组提交，"
                           "再用 `status --task` 核对 `archive_persisted`")
             return codes.result("WF_OK", facts={"archived": True, "due": due},
