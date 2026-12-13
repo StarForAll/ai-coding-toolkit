@@ -77,5 +77,37 @@ class ReceiptModifiedPathTest(unittest.TestCase):
         self.assertNotIn(".gitignore", classified["buckets"]["a"])
 
 
+class RetiredRepoRulesRecordTest(unittest.TestCase):
+    """退役证明：旧的 authorization-repo_rules.json 不再让 `.gitignore` 成为本任务范围。
+
+    K6⑤ 的 repo_rules 通道已彻底退役（2026-12-13）；残留在项目里的旧记录不读、不参与归属。
+    """
+
+    def test_legacy_record_does_not_own_gitignore(self):
+        import tempfile
+
+        from wflib import records, scope
+
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=False)
+            (root / "src").mkdir()
+            (root / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
+            (root / ".gitignore").write_text("/.wf/.runtime/\n", encoding="utf-8")
+            task_dir = root / ".wf" / "tasks" / "t1"
+            task_dir.mkdir(parents=True)
+            records.write_json(task_dir / "authorization-repo_rules.json", {
+                "action": "repo_rules", "choice": "repo_rules", "paths": [".gitignore"],
+                "quote": "旧式确认", "by": "human:old",
+                "at": "2026-11-01T00:00:00Z", "source": "user-declared"})
+            task = {"id": "t1", "phase": "execute", "baseline_head": None,
+                    "entry_snapshot": {"preexisting_uncommitted": [], "touch_paths": ["src/**"],
+                                       "plan_version": None},
+                    "plan": {"touch_paths": ["src/**"], "approval": {"object_digest": "sha256:x"}}}
+            classified = scope.classify_candidates(root, task, receipts=[])
+            self.assertNotIn(".gitignore", classified["buckets"]["e"])
+            self.assertIn(".gitignore", classified["buckets"]["c"])
+
+
 if __name__ == "__main__":
     unittest.main()

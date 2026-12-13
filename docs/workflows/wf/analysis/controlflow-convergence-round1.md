@@ -574,7 +574,7 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
 | `cli.py` | `authorize` 的 purpose/choice/paths 与草稿骨架自动收敛为三类（草稿由 `ACTIONS` 生成）；`--draft` 不再产出 repo_rules 条目 |
 | `codes.json` | `WF_REPO_RULES_NOT_AUTHORIZED` 保留 **retire-mark**，说明 choice/记录/清单/预览已删除；不删码（只增不改义） |
 | 公开说明 | 设计稿 §4.6/§6.5、机制稿 K6 登记段与 §11.1 码表行、实现稿 §8、定义索引、`quick-reference`、`wf-continue` 同批改为"规则文件没有单独确认；提交授权覆盖即可" |
-| 测试 | 删除 12 个保护已退役机制的用例（`RepoRuleSetTest`、`RepoRulesPathAuthorizationTest`、`repo_rules` 合并/内容绑定/预览段/导出范围等）；新增退役断言：`authorize.ACTIONS` 无 repo_rules、`record_authorization("repo_rules")` 被拒、`is_repo_rule`/`repo_rule_paths` 不存在、预览无 `[规则文件]`、S18 的 `authorize record --draft` 只出三类 |
+| 测试 | 删除 12 个保护已退役机制的用例（`RepoRuleSetTest`、`RepoRulesPathAuthorizationTest`、`repo_rules` 合并/内容绑定/预览段/导出范围等）；新增退役断言：`authorize.ACTIONS` 无 repo_rules、`record_authorization("repo_rules")` 被拒、`is_repo_rule`/`repo_rule_paths` 不存在、预览无 `[规则文件]`、S18 的 `authorize record --draft` 只出三类、旧 `authorization-repo_rules.json` 不再让 `.gitignore` 归本任务 |
 
 **兼容与安全边界**：
 
@@ -587,10 +587,15 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
 - 退役后 `.gitignore` 等规则文件若在触碰面外修改，分类回到外来桶（`c`/`d`），出口是
   纳入触碰面/expand 或还原，不再有"补一条 repo_rules 记录"的第三条路。
 
-**验证**：T0 **2963 例 OK**（skipped 45；比上轮少 12 例，即删除的退役机制测试）；
+**验证**：T0 **2964 例 OK**（skipped 45；比上轮少 12 例、另加 1 例"旧 repo_rules 记录不再让 `.gitignore` 归本任务"的退役证明）；
 验收 **24 个场景全绿**（S18 增 `authorize` 草稿三类断言）；`validate-wf-docs` / `check-doc-refs` /
-`validate-skills` / `validate-wf-design` / `check-wf-analysis` 全绿。发行树仍是 0.0.71，
-本轮改动待下一次人发起 bump 后重建（届时资产数 72）。
+`validate-skills` / `validate-wf-design` / `check-wf-analysis` 全绿。
+
+**0.0.72 发布后复验**：人发布 0.0.72（发行树 72 assets、`OK byte reproduction`）后，`--deploy release`
+**24 场景全绿**；release 安装的 `.wf/protocol` 已无 `repo_rules.json`，`wf help authorize` 显示三类动作。
+发布后 smoke 又抓到 help 文本残留：`--file`/`--draft` 仍写"四类"、26 处 `--task` 仍写"不再从绑定补默认"、
+多处 `--out` 仍写"不核绑定"（绑定概念已退役）。已同批修源树（三类 + "对象只由命令行给出"），
+待下一次 bump（0.0.73）重建发行树。
 
 ## 6. 验证记录
 
@@ -651,10 +656,13 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
 
 **第 10 轮（`authorize record choice=repo_rules` 彻底退役）**：
 
-- 人裁 2026-12-13：路线①彻底退役（§5.12）；0.0.71 已由人发布，本轮改动只落源树。
-- T0 **2963 例 OK**（skipped 45；较第 9 轮少 12 例 = 删除的退役机制测试）；验收 **24 场景全绿**
+- 人裁 2026-12-13：路线①彻底退役（§5.12）。
+- T0 **2964 例 OK**（skipped 45；较第 9 轮少 12 例 = 删除的退役机制测试，另加 1 例旧记录不参与归属的退役证明）；验收 **24 场景全绿**
   （S18 增 `authorize --draft` 三类断言）；`validate-wf-docs`/`check-doc-refs`/`validate-skills`/
   `validate-wf-design`/`check-wf-analysis` 全绿。
+- 0.0.72 由人发布后复验：发行树 **72 assets**、`OK byte reproduction`；`--deploy release`
+  **24 场景全绿**；release 项目 `.wf/protocol` 无 `repo_rules.json`。发布后 smoke 发现的 help 文本残留
+  （四类/绑定措辞）已修源树，待 0.0.73 重建。
 
 ## 7. 边界与未验证
 
