@@ -2115,7 +2115,7 @@ MECHANICAL_REVISION_CHOICES = "|".join(decisions_mod.DOMAINS["mechanical_revisio
 
 COMMAND_HELP = {
     "task-new": {
-        "purpose": "建任务（ordinary/initialize/bootstrap）；返回新 id，后续写命令带 --task（绑定只是提示）",
+        "purpose": "建任务（ordinary/initialize/bootstrap）；返回新 id，后续写命令带 --task（对象只由命令行给出，没有绑定/默认对象）",
         "args": {"--kind": "ordinary|initialize|bootstrap（必填）", "--title": "标题（必填）",
                  "--template": "任务模板目录（缺省 `.wf/templates/task`；自定义目录时显式传）",
                  "--request-id": "可选：显式请求 id。**创建中断后重跑同一条命令**（带或不带该参数）都按内容身份命中未结案意图、续做同一任务（facts.resumed）；"
@@ -2255,12 +2255,12 @@ COMMAND_HELP = {
   "reason": "决定依据（必填）",
                        "manual": {"choice": "passed|failed", "subject": "以整词含该验证项 id",
                                   "object_digest": "规划批准的对象摘要",
-                                  "plan_version": "status --json 的 facts.task.plan_version（等价链归一后的值）",
-                                  "content_digest": "status --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"},
+                                  "plan_version": "status --task <id> --json 的 facts.task.plan_version（等价链归一后的值）",
+                                  "content_digest": "status --task <id> --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"},
                        "acceptance-direct": {"choice": "passed|failed", "subject": "以整词含验收项 id",
                                              "object_digest": "规划批准的对象摘要",
-                                             "plan_version": "status --json 的 facts.task.plan_version（归一后的值）",
-                                             "content_digest": "status --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"}}},
+                                             "plan_version": "status --task <id> --json 的 facts.task.plan_version（归一后的值）",
+                                             "content_digest": "status --task <id> --json 的 facts.delivery.content_digest；该项声明 content_paths 时取 item_content_digests[该项id]（分项摘要）"}}},
         # 示例路径按进程 CWD（项目根）解析，结论文件按本命令的指引放在任务目录内——
         # 裸 `notes.json` 照抄必然读不到（2026-11-27 独立审查）：示例写成任务目录内的路径形状，
         # 确切路径以 `--review-notes-draft` 回显为准。
@@ -2312,8 +2312,8 @@ COMMAND_HELP = {
     "archive": {"note": "commit 的 subject 可写数组，或用逗号/分号/换行/空格分隔的多路径字符串；"
                           "`--from-draft <草稿> --quote <人的原话>` 可直接转录 --draft 的摘要/路径（免手抄）",
 "purpose": "正常归档（最终门禁 + 提交授权）",
-                "args": {"--task": "任务 id（必填；不再从绑定补默认）", "--decision": "决定文件（必填）",
-                         "--draft": "生成决定文件草稿（免 --decision，不要求写权与绑定；--out 落盘要求已绑定；"
+                "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（正式执行必填；--draft 期间可免）",
+                         "--draft": "生成决定文件草稿（免 --decision；不要求写权，对象由显式 --task 给出；--out 只按路径边界与 --force 落盘；"
                                     "可同时给 --from-draft <刚展示的草稿>：人确认的就是那份，入口原样复用为决定，不再重出；"
                                     "并预演 before_archive 缺项 facts.missing_gates；"
                                     "内容已变的开工前路径默认写入 commits（含本任务修复；人的原改动一并提交，授权里说明），"
@@ -2326,7 +2326,7 @@ COMMAND_HELP = {
                          "--quote": "与 --from-draft/--decision 同用：人对 finish/commit 的原话",
                          "--source": "与 --from-draft/--decision 同用：批准/授权人身份 human:<来源>（必填；直连通道不再默认）",
                          "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；"
-                                  "写文件只核路径边界与 --force（不核绑定），未绑定用不带 --out 的 --draft 打印）",
+                                  "写文件只核路径边界与 --force——对象由显式 --task 给出，没有会话绑定可核）",
                          "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝，避免把已填结论改回 TODO）"},
                 "inputs": {"decision[]": "至少一条 choice=finish；提交需 choice=commit 的授权条目；"
                                          "object_digest 可省略（该字段不被消费）"},
@@ -2341,7 +2341,7 @@ COMMAND_HELP = {
                 "draft_example": "wf.py archive --task <id> --draft --out finish.json --json"},
     "baseline-apply": {"purpose": "把已批准提案成组应用到基线/配置/spec",
                        "args": {"--task": "任务 id（必填；不再从绑定补默认）",
-                                "--preview": "只读：按 --files 生成提案摘要供人批准，不落盘；"
+                                "--preview": "只读：按 --files 生成提案摘要供人批准；不带 --out 时不落盘（--out 只写决定骨架，不写提案/业务文件）；"
                                               "facts.draft 是预填好 object_digest 的决定骨架（人只填语义字段）；"
                                               "加 --out <路径> 直接把骨架落盘",
                                 "--out": "preview 专用：把决定骨架写到该路径（相对任务目录；以 `.wf/` 开头按项目根）",
@@ -2496,7 +2496,8 @@ COMMAND_HELP = {
                                                               "查看用 review-status --round，补复核/登记须显式给 --round",
                                "--main-review": "主会话复核（产生 verdict 时必填；最小形态一句话：`adopt`（all/none/槽位）表示采信哪些报告、每条 blocking 处置、verdict、未覆盖轴；旧五轴文件仍可读）",
                                "--main-review-draft": "按本轮已导入报告生成本轮**最小复核**待填骨架（`wf-main-min-v1`：task/round/adopt/verdict/findings[blocking]，"
-                                                      "填完即用；必填一个输出路径）",
+                                                      "填完即用；必填一个输出路径）。路径解析：裸文件名按任务目录、带目录的相对路径按 cwd、"
+                                                      "`.wf/` 前缀按项目根；回显 `facts.path` 是绝对路径",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
                                "--register-only": "只登记复核关闭或主会话 finding，不产生结论"
                                                   "（需 --plan 或 --main-review；关闭的硬条件照旧）",
@@ -2697,7 +2698,7 @@ COMMAND_HELP = {
                      "inputs": {"--decision": {
                                     "source": "human:<来源>", "at": "时间",
                                     "subject": "人读的线索（含任务 id 与放弃范围）",
-                                    "object_digest": "规划批准的对象摘要（当前版本）",
+                                    "object_digest": "规划批准的对象摘要（当前版本；取 status --task <id> --json 的 facts.task.prd_digest）",
                                     "choice": "放弃", "reason": "停止决定与逐项去向的依据"},
                                 "--disposition": {"changes": [
                          {"object": "覆盖 preview.uncommitted 的路径或 glob（逐项都要覆盖）",
