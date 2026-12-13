@@ -7,7 +7,7 @@
    "task.json",
    "任务文档（PRD/design/implement）",
    "每轮审查报告",
-   "K6 五类动作的确认原件（脱敏后）"
+   "K6 不可逆动作的确认原件（脱敏后）"
   ],
   "runtime": [
    "materials/*",
@@ -23,7 +23,7 @@
   {
    "id": "authorization-keep-fields",
    "effect": "keep",
-   "scope": "K6 五类动作（提交/推送、删除数据、外发内容、越界修改、仓库级规则文件）的确认原件",
+   "scope": "K6 不可逆动作（提交/推送、删除数据、外发内容、越界修改）的确认原件；仓库级规则文件确认已于 2026-12-13 彻底退役（原第⑤类）",
    "items": [
     "动作类型",
     "路径清单或变化摘要",
@@ -37,7 +37,7 @@
   {
    "id": "authorization-runtime-only",
    "effect": "runtime_only",
-   "scope": "K6 五类动作的确认原件",
+   "scope": "K6 不可逆动作的确认原件",
    "items": [
     "外发内容全文",
     "删除清单明细",

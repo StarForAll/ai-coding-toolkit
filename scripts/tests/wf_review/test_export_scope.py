@@ -1,14 +1,12 @@
-"""D4：外发授权绑定本次范围；仓库规则提交按实际路径核对覆盖。
+"""D4：外发授权绑定本次范围。
 
-防的失败（dogfood）：
-- `review-launch` 只核 `authorization-export.json` **存在**，旧授权可被复用到另一个任务或新增材料类；
-- 归档提交守卫对仓库级规则文件只核"有过 repo_rules 类确认"，不核本次提交的实际路径。
+防的失败（dogfood）：`review-launch` 只核 `authorization-export.json` **存在**，旧授权可被
+复用到另一个任务或新增材料类。
 
 断言：
 1. 外发确认必须写明任务与材料类集合，否则记录被拒；
 2. 入库副本带 `scope_digest`（任务 + 材料类），不同任务/不同材料类都不匹配；
-3. 同任务同材料类可复用（设计稿 §4.1：同范围授权持续有效）；
-4. `repo_rules` 的 `covers` 只认覆盖本次路径的确认。
+3. 同任务同材料类可复用（设计稿 §4.1：同范围授权持续有效）。
 """
 
 import sys
@@ -79,44 +77,6 @@ class ExportScopeTest(unittest.TestCase):
                            {"action": "export", "original_digest": "sha256:x"})
         problems = authorize.export_scope_problems(self.task_dir, "t1", MATERIALS)
         self.assertTrue(any("scope_digest" in item["reason"] for item in problems))
-
-
-class RepoRuleCoverageTest(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        (self.root / "pkg").mkdir()
-        (self.root / "pkg" / "a.py").write_text("x\n", encoding="utf-8")
-        (self.root / "AGENTS.md").write_text("rules\n", encoding="utf-8")
-        self.task_dir = self.root / ".wf" / "tasks" / "t1"
-        self.task_dir.mkdir(parents=True)
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def record(self, paths):
-        authorize.record_authorization(self.task_dir, "repo_rules",
-                                       {"choice": "repo_rules", "paths": paths,
-                                        "by": "human:xzc", "at": "2026-11-12T00:00:00Z",
-                                        "quote": "同意改 AGENTS.md 的这一段",
-                                        "source": "user-declared"})
-
-    def test_covers_uses_the_actual_paths(self):
-        self.record(["AGENTS.md"])
-        covered, uncovered = authorize.covers(self.task_dir, "repo_rules",
-                                              ["AGENTS.md"], root=self.root)
-        self.assertTrue(covered)
-        self.assertEqual(uncovered, [])
-        covered, uncovered = authorize.covers(self.task_dir, "repo_rules",
-                                              ["AGENTS.md", ".codex/config.toml"], root=self.root)
-        self.assertFalse(covered)
-        self.assertEqual(uncovered, [".codex/config.toml"])
-
-    def test_missing_authorization_covers_nothing(self):
-        covered, uncovered = authorize.covers(self.task_dir, "repo_rules",
-                                              ["AGENTS.md"], root=self.root)
-        self.assertFalse(covered)
-        self.assertEqual(uncovered, ["AGENTS.md"])
 
 
 if __name__ == "__main__":

@@ -86,19 +86,18 @@ class ArchiveSummaryTest(unittest.TestCase):
             v["input_refs"] = [{"from": "project", "path": "fixtures/ok.json"}]
             self.assertEqual(check.declared_input_problems(ctx, v), [])
 
-    def test_commit_grant_covers_repo_rule(self):
+    def test_repo_rules_authorization_is_retired(self):
+        """K6⑤ 的 `repo_rules` 确认已彻底退役：没有动作类、没有路径投影函数。"""
         import tempfile
         from wflib import authorize
+
+        self.assertNotIn("repo_rules", authorize.ACTIONS)
+        self.assertFalse(hasattr(authorize, "repo_rule_paths"))
+        self.assertFalse(hasattr(authorize, "is_repo_rule"))
         with tempfile.TemporaryDirectory() as root:
-            ctx = SimpleNamespace(root=root)
-            task = {"commit_grants": [{"choice": "commit_grant",
-                                       "subject": ["pyproject.toml"]}]}
-            self.assertEqual(authorize.repo_rule_paths(ctx, ["pyproject.toml"],
-                                                       granted=["pyproject.toml"]), [])
-            self.assertEqual(authorize.repo_rule_paths(ctx, ["pyproject.toml"]),
-                             ["pyproject.toml"])
-            self.assertEqual(authorize.repo_rule_paths(ctx, ["uv.lock"],
-                                                       granted=["pyproject.toml"]), ["uv.lock"])
+            with self.assertRaises(ValueError):
+                authorize.record_authorization(root, "repo_rules",
+                                               {"choice": "repo_rules", "paths": [".gitignore"]})
 
     def test_corrupt_archived_record_does_not_break_iteration(self):
         import tempfile

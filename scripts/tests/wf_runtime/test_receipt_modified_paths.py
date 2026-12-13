@@ -3,7 +3,7 @@
 回执处于 `applied_pending_commit` 时，登记路径本来就是"已装未提交"的脏文件，进 a 桶
 （未结维护组）是正常的。但任务在装完后又改了同一路径时，此前没有任何信号：
 `.wf/lib/**` 不进 `vendor_dirty`、`control_plane_digest` 不变（旧 Check 继续有效），
-`.gitignore` 也不进 `repo_rule_paths`（K6⑤ 不要求确认）。
+`.gitignore` 也没有单独的确认通道（K6⑤ 的 `repo_rules` 已于 2026-12-13 彻底退役）。
 
 现在按"当前内容 vs 回执登记摘要"分流：
 - 一致 → a（安装留下的待提交资产）；

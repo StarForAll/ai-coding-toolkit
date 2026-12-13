@@ -1405,6 +1405,10 @@ def s18_rule_file_delivery_consistency(env):
             f"已退役的规则文件投影不应再出现在草稿 facts：{irreversible}")
     H.check("K6 缺确认" not in (draft.fact("summary") or ""),
             "归档摘要不应再出现「K6 缺确认」")
+    # 2026-12-13 人裁：`repo_rules` 确认已彻底退役——草稿只剩 delete/export/expand 三类。
+    authorize_draft = project.wf("authorize", "record", "--task", task_id, "--draft")
+    auth_choices = sorted(entry.get("choice") for entry in authorize_draft.fact("draft") or [])
+    H.expect_equal(auth_choices, ["delete", "expand", "export"], "authorize 草稿的动作类型")
 
     archived = project.wf("archive", "--task", task_id, "--from-draft",
                           project.fill_draft(draft.fact("written") or rel, "确认收工"),
@@ -1453,11 +1457,10 @@ def s18_rule_file_delivery_consistency(env):
                 entry[key] = "确认收工" if key == "reason" else "human:tester"
     with open(path2, "w", encoding="utf-8") as handle:
         json.dump(entries, handle, ensure_ascii=False, indent=2)
+    # 规则文件不再有单独确认（已彻底退役）：唯一判据是"提交授权必须覆盖每个路径"。
     refused = project.wf("archive", "--task", task2, "--from-draft", path2,
                          "--quote", "确认收工", "--source", "human:tester",
-                         expect="WF_WIP_UNRESOLVED",
-                         allow=("WF_WIP_UNRESOLVED", "WF_REPO_RULES_NOT_AUTHORIZED",
-                                "WF_COMMIT_NOT_AUTHORIZED"))
+                         expect="WF_WIP_UNRESOLVED")
     H.check(bool(refused.payload.get("exit")),
             "把规则文件排除在提交授权外时必须被拒并给出口")
     return "规则文件与提交授权同口径（正例通过、负例被拒）"

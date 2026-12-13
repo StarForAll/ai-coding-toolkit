@@ -2517,8 +2517,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               reason=("paths claimed by another active task as un-disposed WIP"
                                       if (classified.get("conflicts") or [])
                                       else "框架资产或规则文件与安装登记不一致：去向需人裁一次"),
-                              exits=[("先按人裁决定去向：要保留本地修改就在决定里写 "
-                                      "`authorize record choice=repo_rules`（规则文件）或把该资产提交入库；"
+                              exits=[("先按人裁决定去向：要保留本地修改就把该路径纳入批准触碰面/expand 授权，"
+                                      "并在本次提交授权的 commit 条目里逐条列出（规则文件不再有单独确认）；"
                                       "要回到发行版本就还原文件（`git checkout -- <路径>` 或重跑 install）")
                                      if not (classified.get("conflicts") or []) else report_side,
                                      "持有该登记的任务会话处置该路径：`stop` 的 choice 从 `commit`（需人提交授权）/"

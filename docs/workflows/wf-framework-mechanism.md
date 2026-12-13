@@ -24,9 +24,9 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | bc2405f4e56f620c88146bffee7ac142f0c6d4315c9931a0a1e8aae83b9ac59b |
+| wf-framework-design.md | 25d250f17c6b066a40ade12e199cc1dbf64626562603e26102c36ebcec58b6b7 |
 | wf-framework-charter.md | b18ed46a070f170a01142f42f2d4dc31d0a5b69931237b1d76107356552a84dd |
-| wf-framework-design.index.md | 89a0ef53ce95f90b9c71315d18630c1ae76e8f90bfef5b5081815022b79f2432 |
+| wf-framework-design.index.md | a29b9d87bec8c31dacaf85a3a69ac0aacb83ce5678c7542402c7017e61ffa70f |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
 
 这些摘要只绑定审查输入，不是目标项目字段，也不要求把文档自身哈希写回自身。上位文件变化后按改变的句子及其中每个义务子句，分别核对输入、写入时点、记录载体、消费者与失败出口，并在任务修订记录列出对应关系，再评估本稿有效性；不以同一主题的一处说明代替整句义务落实。
@@ -783,36 +783,34 @@ task.reviews.imported 保存 `{round, slot, report_path, report_digest, anchor}`
 **展开为空的确认不可用**：K6 确认里声明的模式若在仓库中匹配不到任何实际文件（glob 展开为空），该条确认不算覆盖，
 按"确认不可用"处理并在 facts 里列出空展开的模式——人确认了一片不存在的区域，不能当作已确认。
 
-**K6 五类不可逆确认的唯一通道（登记，2026-11-21 七轮审查 P1-1；三轮修订 W2-1 改通道声明）**：确认由
+**K6 不可逆确认的唯一通道（登记，2026-11-21 七轮审查 P1-1；三轮修订 W2-1 改通道声明；2026-12-13 规则文件确认彻底退役）**：确认由
 `wf authorize record --task <id> --file <决定.json>` 落档，写者是当前会话（内容由人给；导入不核谁持有）；
 入库形态为任务目录 `authorization-<action>.json`（脱敏副本，committed；原件留 runtime）。
-`authorize record` 覆盖四类动作：`delete`（删除**无历史数据**的数据——`.wf/` 记录、用户数据、项目外路径；已跟踪源码文件的删除在 Git 中可恢复，由批准触碰面、Check 与归档草稿可见，不在此列）、`export`（外发内容）、
-`expand`（越出批准面的单点修改——`delivery_set` 据此把确认路径纳入本次交付）、
-`repo_rules`（环境级规则变更，清单由 `protocol/repo_rules.json` 声明）。
-**四类确认里只有 `delete` 绑内容摘要（2026-12-11 R6 / 人裁 D7 起）**：`delete` 的确认在
-**预期终态已知**时作出（删的就是那份内容），所以能把"确认的是什么"钉在摘要上；`expand` 与
-`repo_rules` 的强度都是路径级——`expand` 的理由是时序（确认在改动之前作出，绑定内容会让确认
-在正常编辑后立即失效），`repo_rules` 的理由是**任务级路径授权**（人确认的是"本次任务可改这些
-环境级规则路径"，同一路径反复编辑属同一授权范围，逐次内容重签只会制造无效重签；事后核对面是
-`record_log`、提交授权与 `repo_rule_paths` 合并判据）。两者都只证明"人同意动这条路径"，不证明
-"改成什么样"：改动内容是否合规由 Check、审查与归档提交分别核对。这一强度如实声明在
-`wf authorize` 的 help 与 `wf-continue` 的扩面/规则文件段，不靠 AI 记住一条"机制拦不住"的免责句。
+`authorize record` 覆盖三类动作：`delete`（删除**无历史数据**的数据——`.wf/` 记录、用户数据、项目外路径；已跟踪源码文件的删除在 Git 中可恢复，由批准触碰面、Check 与归档草稿可见，不在此列）、`export`（外发内容）、
+`expand`（越出批准面的单点修改——`delivery_set` 据此把确认路径纳入本次交付）。
+**三类确认里只有 `delete` 绑内容摘要（2026-12-11 R6 / 人裁 D7 起）**：`delete` 的确认在
+**预期终态已知**时作出（删的就是那份内容），所以能把"确认的是什么"钉在摘要上；`expand` 的强度是路径级——
+理由是时序（确认在改动之前作出，绑定内容会让确认在正常编辑后立即失效）。它只证明"人同意动这条路径"，
+不证明"改成什么样"：改动内容是否合规由 Check、审查与归档提交分别核对。这一强度如实声明在
+`wf authorize` 的 help 与 `wf-continue` 的扩面段，不靠 AI 记住一条"机制拦不住"的免责句。
 K6 第①类（提交/推送）不经 authorize record——**提交授权唯一通道是 finish 决定的
 `commit_grants`**（choice=commit 的授权条目在 stop/archive 归档守卫消费，见本文 §2.3）。
 决定文件必填 `choice=action`、`quote`（谁在什么范围确认了什么）与 `by=human:<来源>`+`source=user-declared`。
-**已被同一份提交授权精确覆盖的 `repo_rules` 路径与删除都不再单列**（`authorize.repo_rule_paths`/`delete_paths` 接收调用方实参 `granted`：预览用草稿条目、归档用决定里的 commit 条目、stop/abandon 用本次提交授权；四个入口共用，避免"预览过滤、执行拦截"的分叉）。
-覆盖判定 `covers()`：路径按确认里登记的模式可证包含；**`repo_rules` 只按任务+路径集合覆盖**
-（R6 / D7：同一任务内再次编辑同一规则文件不因内容变化失效；不再写/核 `content_digests` 与
-`content_bound_patterns`，旧记录里的这两个字段只读忽略、不追溯失效；字面声明的规则路径即使
-已被本任务删除仍算覆盖——人确认的是这条路径，不是"一片存在的区域"）。`delete` 仍按
+**`delete` 的提交面第二份确认已退役（2026-12-13 人裁 Q1）**：三个公开提交入口（`archive`、`stop` 的 commit 去向、
+`task-abandon` 的提交授权）都先核"提交授权必须覆盖每个路径"，特化判据再过滤已被覆盖的路径 → 交集恒空。
+因此 `WF_DELETE_NOT_AUTHORIZED` 在码表中只保留 **retire-mark**（解释旧记录），提交面不再要求第二份
+`authorize record`：`commit` 条目的 `subject` 就是人看到的路径集合。
+**环境级规则文件的单独确认（原 K6 第⑤类）已彻底退役（2026-12-13 人裁）**：不再有 `repo_rules` 动作、
+`authorization-repo_rules.json`、`protocol/repo_rules.json` 清单、`repo_rule_paths` 判据、`repo_rules_hits`
+事实、`[规则文件]` 预览段与 `.gitignore` 归属特例；规则文件随本次提交授权覆盖该路径即可，
+未被覆盖由 `WF_WIP_UNRESOLVED`/`WF_COMMIT_NOT_AUTHORIZED` 拦。`WF_REPO_RULES_NOT_AUTHORIZED` 只保留
+retire-mark 解释旧记录。旧的 `authorization-repo_rules.json` 是历史运行态，不读、不迁移。
+覆盖判定 `covers()`：路径按确认里登记的模式可证包含；`delete` 按
 **内容摘要绑定**（`content_digests` 记录确认时各具体文件的内容摘要，守卫比对当前内容——确认后
-再改即失效，需按新内容重新 record；任一端读不到即按未覆盖处理，不静默放行——删除类的例外见下句）。消费点：`delivery_set` 的 expand 与 `scope.classify_candidates` 的 `.gitignore` 归属、`review-launch`（export 经 `scope_digest`）。
-**`repo_rules`/`delete` 的提交面守卫已退役（2026-12-13 人裁 Q1）**：三个公开提交入口（`archive`、`stop` 的 commit 去向、
-`task-abandon` 的提交授权）都先核"提交授权必须覆盖每个路径"，两个特化判据再把已被覆盖的路径过滤掉 → 交集恒空。
-因此 `WF_REPO_RULES_NOT_AUTHORIZED`/`WF_DELETE_NOT_AUTHORIZED` 在码表中只保留 **retire-mark**（解释旧记录），
-提交面不再要求第二份 `authorize record`：`commit` 条目的 `subject` 就是人看到的路径集合。
-`delivery_set`（expand）。失败出口统一为"把人的确认写成文件经 authorize record 登记后重入"——
-写进其他决定文件（如 archive 的 finish.json）不生效：门禁只读 `authorization-*.json`。
+再改即失效，需按新内容重新 record；任一端读不到即按未覆盖处理，不静默放行——删除类的例外见下句）。
+消费点：`delivery_set` 的 expand、`review-launch`（export 经 `scope_digest`）。失败出口统一为"把人的确认
+写成文件经 authorize record 登记后重入"——写进其他决定文件（如 archive 的 finish.json）不生效：
+门禁只读 `authorization-*.json`。
 确认与修改的认可顺序：人先同意、改动完成、record 落档（绑定实际生效内容）。**同动作重复授权按累计合并（2026-11-22 十一轮）**：同任务同动作再 record 时，路径/摘要按并集并入既有 authorization-<action>.json（quote/by/at 取最新）——重复授权扩展范围，不覆盖丢失先前已确认的路径与内容摘要。每次确认按序记 `record_log`（脱敏原话，上限 20 条真实条目；更早的折叠数记顶层`record_log_truncated` 累计——超限后逐条原话不再保留、计数可见，这是声明边界）；消费点为 `authorize show` 审计视图。
 **删除类确认的例外顺序（2026-11-21 八轮审查 P0-1）**：删除必须在 **record 之后**执行——摘要绑定的是被删除时的内容（确认的就是"要删什么"）；守卫口径为"确认时存在（有留档摘要）、当前已删除 ⇒ 覆盖"，"确认时已不存在（无摘要可绑）⇒ 未覆盖，需在删除前重新 record"。模式在守卫时匹配不到文件不再算"确认不可用"（那是删除本身的效果）。
 
@@ -996,7 +994,7 @@ purge 另由人直调并确认数据丢失、备份位置和全部目标。应�
 | `WF_COMMIT_NOT_AUTHORIZED` | blocked | 本次提交范围无授权 | 等人处理；不借维护确认执行提交 |
 | `WF_EXPORT_NOT_AUTHORIZED` | blocked | 审查外发缺确认（2026-11-22 三轮增：外发与提交是两件不可逆动作，各自有码） | 先 `authorize record` choice=export（task + materials）后重发；不以声明替代确认文件 |
 | `WF_DELETE_NOT_AUTHORIZED` | blocked | **已退役（2026-12-13 人裁 Q1，retire-mark）**：历史上表示"无历史数据的删除缺确认"；2026-12-07 收窄后提交面只核"提交授权覆盖每个路径" | 码表保留以解释旧记录；当前出口是 `WF_WIP_UNRESOLVED`（移出交付面或补提交授权） |
-| `WF_REPO_RULES_NOT_AUTHORIZED` | blocked | **已退役（2026-12-13 人裁 Q1，retire-mark）**：历史上表示"环境级规则变更缺确认" | 同上；`commit` 条目覆盖该路径即足够 |
+| `WF_REPO_RULES_NOT_AUTHORIZED` | blocked | **已彻底退役（2026-12-13 人裁，retire-mark）**：历史上表示"环境级规则变更缺确认"；`repo_rules` 动作/记录/清单/预览投影已删除 | 同上；规则文件随 `commit` 条目覆盖该路径即足够 |
 | `WF_PERSISTENCE_FAILED` | blocked | 写入/移动/提交失败或结果不明 | 报命令、影响及读回/恢复出口；不盲重试 |
 | `WF_VERIFICATION_UNREADY` | blocked | 验证的来源/输入/命令不就绪 | 三出口并列：①补真实来源/设施后重跑（开工/Check/归档）②回 Plan 收窄验收口径并重新批准（人签：`task-replan` + `task-approve`）③暂停等待环境，或按异常归档收口；不以“定义可解析”替代就绪 |
 | `WF_DEFINITION_INVALID` | blocked | 工作流定义静态校验非法 | 按本文 §7.1、§7.2 修正定义；不猜测承载步骤或自由文本占位 |

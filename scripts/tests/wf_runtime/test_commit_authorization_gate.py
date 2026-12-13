@@ -1,7 +1,7 @@
 """提交面的唯一守卫：提交授权必须覆盖本次提交的每个路径（K5 之外）。
 
 历史（2026-12-13 人裁，Q1）：K6 第 2/5 类（删除 / 仓库级规则文件）曾要求**第二份**确认
-（`authorize record choice=delete|repo_rules`），但 2026-12-07 收窄之后，三个公开提交入口
+（`authorize record choice=delete|repo_rules`；`repo_rules` 已于同日彻底退役），但 2026-12-07 收窄之后，三个公开提交入口
 （`archive`、`stop` 的 commit 去向、`task-abandon` 的提交授权）都先跑"授权必须覆盖每个路径"，
 两个特化判据再把"已被授权覆盖"的路径过滤掉 → 交集恒空、不可达。码表已给 retire-mark
 （`protocol/codes.json` 的 `retired`），本文件随之只锁**仍然成立的**那条边界：

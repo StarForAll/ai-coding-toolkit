@@ -1143,22 +1143,13 @@ def classify_candidates(root, task, receipts=None):
             continue
         _expand_ok = bool(expand_covered) and expand_covered["hit"](path)
         _sync_owned = path in _spec_owned_paths
-        _repo_rules_ok = False
-        if path == ".gitignore":
-            try:
-                from . import authorize as _auth_mod
-                _covered, _ = _auth_mod.covers(tasks_mod.task_dir(root, task_id),
-                                               "repo_rules", [path], root=root)
-                _repo_rules_ok = bool(_covered)
-            except Exception:
-                _repo_rules_ok = False
         owned = (path in attributed
                  or any(paths_mod.match_repo(root, entry_pattern, path, known=candidates)
                         for entry_pattern in touch_paths)
-                 or _expand_ok or _sync_owned or _repo_rules_ok)
+                 or _expand_ok or _sync_owned)
         in_scope = (any(paths_mod.match_repo(root, entry_pattern, path, known=candidates)
                     for entry_pattern in touch_paths)
-                    or _expand_ok or _sync_owned or _repo_rules_ok)
+                    or _expand_ok or _sync_owned)
         # 九轮审查 b-1（收敛为事实+指引，不阻断）：开工前已存在的未提交路径命中触碰面，
         # 只证明"允许改"、不证明"是本任务改的"——仍进交付（"把在途工作补进任务"是合法主流程），
         # 但在 preexisting_in_scope 里如实上抛，收工/检查面提示人/AI 确认归属，

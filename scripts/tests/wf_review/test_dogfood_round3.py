@@ -25,42 +25,6 @@ sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 from wflib import authorize, cli, fingerprint  # noqa: E402
 
 
-class RepoRulesMergeTest(unittest.TestCase):
-    """a-1 修订（R6）：`repo_rules` 改为任务级路径授权——追加确认按路径并集合并，
-    不再写内容绑定字段；已声明 glob 覆盖的新匹配文件同样按路径集合覆盖。"""
-
-    def _repo(self, tmp, files):
-        for name, text in files.items():
-            path = Path(tmp) / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-
-    def test_second_record_merges_paths_without_content_binding(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self._repo(tmp, {".gitignore": "a\n", "requirements-dev.txt": "x\n"})
-            authorize.record_authorization(
-                tmp, "repo_rules", {"choice": "repo_rules", "paths": [".gitignore"], "quote": "人确认"},
-                root=tmp)
-            authorize.record_authorization(
-                tmp, "repo_rules",
-                {"choice": "repo_rules", "paths": ["requirements-*.txt"], "quote": "人确认"},
-                root=tmp)
-            stored = authorize.require(tmp, "repo_rules")
-            self.assertEqual(sorted(stored.get("paths") or []),
-                             [".gitignore", "requirements-*.txt"])
-            self.assertNotIn("content_bound_patterns", stored)
-            self.assertNotIn("content_digests", stored)
-            # 声明过的 glob 覆盖新出现的匹配文件（不再要求重签）
-            self._repo(tmp, {"requirements-prod.txt": "y\n"})
-            covered, uncovered = authorize.covers(
-                tmp, "repo_rules", ["requirements-prod.txt"], root=tmp)
-            self.assertTrue(covered, uncovered)
-            # 既有文件同样覆盖
-            covered, uncovered = authorize.covers(
-                tmp, "repo_rules", ["requirements-dev.txt"], root=tmp)
-            self.assertTrue(covered, uncovered)
-
-
 class CoversThreeStateTest(unittest.TestCase):
     """a-4：covers 三态归因（missing=删除例外、unreadable=未覆盖）。"""
 
@@ -433,7 +397,7 @@ class Round3ReviewFixesTest(unittest.TestCase):
         self.assertNotIn("max(2, count)", source)
 
     def test_delete_and_repo_rules_codes_carry_retire_marks(self):
-        """码表条目保留（只增不改义），但提交面的第二份确认已退役（2026-12-13 人裁 Q1）。
+        """码表条目保留（只增不改义）；repo_rules 确认已彻底退役（2026-12-13 人裁）。
 
         此前本用例断言 tasks.py 里仍 raise 这两枚码——那在 2026-12-07 收窄之后就已是
         **不可达**的（通用判据先命中），断言保护的是一个不存在的门禁。
@@ -446,6 +410,8 @@ class Round3ReviewFixesTest(unittest.TestCase):
         tasks_src = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
         self.assertNotIn('"WF_REPO_RULES_NOT_AUTHORIZED"', tasks_src)
         self.assertNotIn('"WF_DELETE_NOT_AUTHORIZED"', tasks_src)
+        from wflib import authorize
+        self.assertNotIn("repo_rules", authorize.ACTIONS)
 
     def test_draft_and_preview_surfaces_registered(self):
         self.assertIn("--draft", cli.COMMAND_FLAGS["authorize"])

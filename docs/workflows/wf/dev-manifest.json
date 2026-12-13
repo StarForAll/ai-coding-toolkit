@@ -232,12 +232,6 @@
       "executable": false,
       "kind": "protocol",
       "required": true,
-      "source_path": "payload/protocol/repo_rules.json"
-    },
-    {
-      "executable": false,
-      "kind": "protocol",
-      "required": true,
       "source_path": "payload/protocol/states.json"
     },
     {

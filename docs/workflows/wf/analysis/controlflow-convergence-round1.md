@@ -558,6 +558,40 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
 ②保留并把它写成"规则文件的路径声明（非门禁）"。这会改变人工决策/范围判据，按 objective §七需要单独裁决；
 本轮只把矛盾记在这里，不单方面选边。
 
+### 5.12 第 10 轮：`authorize record choice=repo_rules` 彻底退役（人裁执行）
+
+2026-12-13 人裁选定 §5.11/§7 的路线①：**彻底退役**，而不是保留为"非门禁的路径声明"。
+执行形态（同批，28 个文件，147+/536-）：
+
+| 面 | 处置 |
+|---|---|
+| `authorize.py` | `ACTIONS` 只留 `delete/export/expand`；删除 `is_repo_rule`、`repo_rule_paths`；`covers()` 去掉全部 `repo_rules` 分支（含"任务级路径集合覆盖"与"声明路径已删仍算覆盖"两条特例）；模块 docstring 说明退役 |
+| `scope.py` | 删除 `.gitignore` 的 `_repo_rules_ok` 特例：规则文件不再有"不经触碰面/expand 也算本任务范围"的通道，归属只由触碰面/expand/spec-owned 决定 |
+| `check.py` | `WF_SCOPE_UNRESOLVED` 的出口不再建议 `authorize record choice=repo_rules`；改为"纳入触碰面/expand + 本次提交授权逐条列出"或还原 |
+| `tasks.py` | 删除 `_repo_rules_hits` 与 `task-start` facts 的 `repo_rules_hits`（K6⑤ 的提前可见面随机制一起退役）；提交守卫注释同批更新 |
+| `judgments.py` | 删除 `repo_rule_files` 事实与 `[规则文件]` 预览段（不再承诺"缺确认看 irreversible"） |
+| `protocol.py` / `protocol/repo_rules.json` / `dev-manifest.json` | 删除 `repo_rules()` 加载器、清单资产与清单条目（73→72 assets） |
+| `cli.py` | `authorize` 的 purpose/choice/paths 与草稿骨架自动收敛为三类（草稿由 `ACTIONS` 生成）；`--draft` 不再产出 repo_rules 条目 |
+| `codes.json` | `WF_REPO_RULES_NOT_AUTHORIZED` 保留 **retire-mark**，说明 choice/记录/清单/预览已删除；不删码（只增不改义） |
+| 公开说明 | 设计稿 §4.6/§6.5、机制稿 K6 登记段与 §11.1 码表行、实现稿 §8、定义索引、`quick-reference`、`wf-continue` 同批改为"规则文件没有单独确认；提交授权覆盖即可" |
+| 测试 | 删除 12 个保护已退役机制的用例（`RepoRuleSetTest`、`RepoRulesPathAuthorizationTest`、`repo_rules` 合并/内容绑定/预览段/导出范围等）；新增退役断言：`authorize.ACTIONS` 无 repo_rules、`record_authorization("repo_rules")` 被拒、`is_repo_rule`/`repo_rule_paths` 不存在、预览无 `[规则文件]`、S18 的 `authorize record --draft` 只出三类 |
+
+**兼容与安全边界**：
+
+- 旧项目里的 `authorization-repo_rules.json` 只是历史运行态：不读、不迁移、不再出现在
+  `authorize show`；带 `choice=repo_rules` 的新决定文件被 `WF_PATH_INVALID` 拒绝（facts 的
+  `known` 列出三类）。
+- 这是人裁的**确认通道退役**，不是提交门禁放松：`commit` 条目的 `subject` 仍必须覆盖本次提交的
+  每个路径（未覆盖 `WF_WIP_UNRESOLVED`），K5（框架资产）不变；规则文件不再有第二份确认，
+  但其改动仍受触碰面、Check、审查与提交授权约束。
+- 退役后 `.gitignore` 等规则文件若在触碰面外修改，分类回到外来桶（`c`/`d`），出口是
+  纳入触碰面/expand 或还原，不再有"补一条 repo_rules 记录"的第三条路。
+
+**验证**：T0 **2963 例 OK**（skipped 45；比上轮少 12 例，即删除的退役机制测试）；
+验收 **24 个场景全绿**（S18 增 `authorize` 草稿三类断言）；`validate-wf-docs` / `check-doc-refs` /
+`validate-skills` / `validate-wf-design` / `check-wf-analysis` 全绿。发行树仍是 0.0.71，
+本轮改动待下一次人发起 bump 后重建（届时资产数 72）。
+
 ## 6. 验证记录
 
 - `python3 -m unittest discover -s scripts/tests -t . -p 'test_*.py'`：**2975 例 OK**（skipped 43）。
@@ -615,14 +649,21 @@ HEAD 即 `wf-v0.0.69`），objective §七.9 的候选级 dogfood 因此可在**
 - 因 D1–D9 只改 help/workflow 文本，源树的运行期行为与 0.0.70 相同；发行树落后仅限这些文本，
   下一次人发起 bump 后重建即可。
 
+**第 10 轮（`authorize record choice=repo_rules` 彻底退役）**：
+
+- 人裁 2026-12-13：路线①彻底退役（§5.12）；0.0.71 已由人发布，本轮改动只落源树。
+- T0 **2963 例 OK**（skipped 45；较第 9 轮少 12 例 = 删除的退役机制测试）；验收 **24 场景全绿**
+  （S18 增 `authorize --draft` 三类断言）；`validate-wf-docs`/`check-doc-refs`/`validate-skills`/
+  `validate-wf-design`/`check-wf-analysis` 全绿。
+
 ## 7. 边界与未验证
 
-- **发行树当前落后于源树（仅文本）**：0.0.70 已发布并与当时的源树逐字节一致；第 9 轮的 D1–D9 是
-  help/workflow 文本修改，未改任何运行期判据。`build-wf-release.py --verify` 现在会报这些文本差异，
-  这是"版本 bump 由人发起"的预期状态；0.0.70 上的 24 场景 release 验收仍代表运行期结果。
-- **`authorize record choice=repo_rules` 的去留需人裁**（§5.11）：K6⑤ 的归档门禁已退役，但该 choice
-  与 `scope.py` 对 `.gitignore` 的 `_repo_rules_ok` 仍在；彻底退役或改写为"非门禁的路径声明"都会改变
-  人工决策/范围判据，本轮不单方面选边。
+- **发行树当前落后于源树（本轮含运行期删码）**：0.0.71 已发布并与当时的源树逐字节一致；第 10 轮
+  按人裁删除 `repo_rules` 动作/记录/清单/范围特例/预览投影（资产 73→72）。`build-wf-release.py --verify`
+  现在会报差异，这是"版本 bump 由人发起"的预期状态；下一次 bump 重建发行树后，需在 release 部署上
+  再跑一次 24 场景（源码树已全绿）。
+- **`authorize record choice=repo_rules` 的去留已由人裁落定**（§5.12）：彻底退役；旧的
+  `authorization-repo_rules.json` 不读、不迁移，带该 choice 的新决定被 `WF_PATH_INVALID` 拒绝。
 - 审查独立性、人数、署名仍只作 advisory（2026-12-08 人裁）：本轮没有改动这条口径。
 - 第 8 轮 dogfood 的 reviewer 报告由同一进程以独立会话标识填写（框架如实记 `facts.advisory:
   single_reviewer`），**不是真正的第二个 CLI**；跨 CLI/多人审查的真实独立性仍未验证。

@@ -3,7 +3,7 @@
  "source": "v42 §3.5 S7/S10 + K6 与 v36/v37（脱敏为单向不变量：只可加严、不可放松；放松须按「改不变量」走人审）",
  "direction": "strictly-tighten",
  "layers": {
-  "committed": ["task.json", "任务文档（PRD/design/implement）", "每轮审查报告", "K6 五类动作的确认原件（脱敏后）"],
+  "committed": ["task.json", "任务文档（PRD/design/implement）", "每轮审查报告", "K6 不可逆动作的确认原件（脱敏后）"],
   "runtime": ["materials/*", "日志", "决定文件原件", "投影（open-items/attribution/skeleton 缓存）"],
   "record_digest": ["记录内保留 digest 与要点，不保留敏感原文"]
  },
@@ -11,14 +11,14 @@
   {
    "id": "authorization-keep-fields",
    "effect": "keep",
-   "scope": "K6 五类动作（提交/推送、删除数据、外发内容、越界修改、仓库级规则文件）的确认原件",
+   "scope": "K6 不可逆动作（提交/推送、删除数据、外发内容、越界修改）的确认原件；仓库级规则文件确认已于 2026-12-13 彻底退役（原第⑤类）",
    "items": ["动作类型", "路径清单或变化摘要", "决策取值", "时间", "人", "quote 摘要"],
    "why": "授权是可审计凭证，必须能复算；用 digest 对照而非原文比对"
   },
   {
    "id": "authorization-runtime-only",
    "effect": "runtime_only",
-   "scope": "K6 五类动作的确认原件",
+   "scope": "K6 不可逆动作的确认原件",
    "items": ["外发内容全文", "删除清单明细", "凭据类上下文"],
    "why": "敏感原文留在 runtime，不进 committed；脱敏后仍须可复算"
   },

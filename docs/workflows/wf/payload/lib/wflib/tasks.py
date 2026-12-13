@@ -4878,20 +4878,6 @@ def _touch_overlap_facts(ctx, task_id, task):
                      "改之前先核对方进度（写权只作诊断，不会替你互斥）" if others else None)}
 
 
-def _repo_rules_hits(ctx, task):
-    """批准触碰面里命中 `protocol/repo_rules.json` 的路径（K6⑤ 的提前可见面）。"""
-    from . import authorize as authorize_mod
-
-    hits = []
-    for path in approved_touch_paths(task) or []:
-        try:
-            if authorize_mod.is_repo_rule(ctx, path):
-                hits.append(path)
-        except Exception:      # noqa: BLE001 — 只作提示，读不到规则清单不影响开工
-            continue
-    return sorted(hits)
-
-
 def cmd_task_start(ctx, args):
     from . import gates, lock
 
@@ -5243,10 +5229,7 @@ def cmd_task_start(ctx, args):
                                     if isinstance(task.get("curation_declared_none"), dict)
                                     and task["curation_declared_none"].get("auto") else None),
                # 机制按具体命中自动登记的策展条目（可推导事实，不是 AI 的判断）。
-               "curation_matched": [entry.get("path") for entry in matched_curation],
-               # K6⑤：批准触碰面里命中"仓库级规则文件"的路径——归档前要人签 `authorize record`。
-               # 只在归档才暴露等于让 AI 干完活才撞墙（2026-12-08 盲走：做到 archive 才发现）。
-               "repo_rules_hits": _repo_rules_hits(ctx, task)}
+               "curation_matched": [entry.get("path") for entry in matched_curation]}
     )
 
 
@@ -7539,7 +7522,7 @@ def _last_check_log_paths(root, record_rel):
 
     用户 `.gitignore` 常含 `*.log`，证据日志默认不入库，`evidence_ref` 归档后悬空。
     裁决：只把**最后一轮**（最新 `check-logs/<ts>/`）随记录组强制提交（`git add -f`，
-    不动 `.gitignore`、不碰 K6⑤）；更早轮次按 `log_digest` 可核、原文不入库。
+    不动 `.gitignore`、不碰规则文件确认（该确认已退役））；更早轮次按 `log_digest` 可核、原文不入库。
     """
     base = join(root, f"{record_rel}/check-logs")
     if not os.path.isdir(base):
@@ -7671,7 +7654,7 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
         _require_expected_delivery(root, staging, expected_ids)
     # 2026-12-05 人裁（E-2）：**可选**。默认尊重用户 `.gitignore`，只有显式
     # `--include-check-logs` 才把最后一轮 Check 日志 `git add -f` 越过 ignore；
-    # 无论哪种都不改 `.gitignore`、不触发 K6⑤。历史轮次始终按 log_digest 可核、原文不入库。
+    # 无论哪种都不改 `.gitignore`、不触发规则文件确认（该确认已退役）。历史轮次始终按 log_digest 可核、原文不入库。
     # 已声明的代价：默认路径下 `evidence_ref` 指向的日志可能不入库，归档后该引用悬空——
     # 人已知情选择可选语义（2026-12-04 的"强制入库"人裁由此被显式取代）。
     for item in (force_paths or []):
@@ -8275,10 +8258,11 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
 def _commit_scope_violation(ctx, task, path, grant_paths, commit_paths):
     """归档提交面的统一守卫：提交授权必须覆盖本次提交的每个路径 + K5（框架资产）。
 
-    K6 第 2/5 类（删除 / 仓库级规则文件）的**第二份确认**已于 2026-12-07 收窄、2026-12-13 人裁
-    正式退役：那份提交授权（`subject` 就是人看到的路径集合）覆盖到的规则文件/删除不再单列，
-    而未被覆盖的路径由本函数的第一个判据拦。因此 `WF_REPO_RULES_NOT_AUTHORIZED` /
-    `WF_DELETE_NOT_AUTHORIZED` 在公开提交入口不可达，码表已给 retire-mark（见 protocol/codes.json）。
+    K6 第 2/5 类的**第二份确认**已于 2026-12-07 收窄、2026-12-13 人裁正式退役；其中规则文件
+    （`repo_rules`）的确认通道也于同日**彻底退役**：那份提交授权（`subject` 就是人看到的路径集合）
+    覆盖到的删除不再单列，而未被覆盖的路径由本函数的第一个判据拦。因此
+    `WF_REPO_RULES_NOT_AUTHORIZED` / `WF_DELETE_NOT_AUTHORIZED` 在公开提交入口不可达，
+    码表已给 retire-mark（见 protocol/codes.json）。
     """
     uncovered = uncovered_commit_paths(commit_paths, grant_paths, root=ctx.root)
     if uncovered:
@@ -8792,7 +8776,7 @@ def cmd_archive(ctx, args):
             next_ += ("；before_archive 仍有缺项：" +
                       "、".join(item["id"] for item in _missing_gates[:5]) + "（先补齐再签）")
         # K6 第 2/5 类的"缺确认"已退役（2026-12-13 人裁）：草稿的 next 不再提示补
-        # `authorize record choice=delete|repo_rules`——那个门禁不会发生。
+        # `authorize record choice=delete`；规则文件的 repo_rules 确认也已彻底退役。
         if facts_payload["preexisting_in_scope"]:
             if facts_payload["preexisting_commit_entry"]:
                 next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope，"

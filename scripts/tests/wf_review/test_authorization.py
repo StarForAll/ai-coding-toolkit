@@ -1,9 +1,9 @@
 
-"""P4/K6：五类不可逆动作的确认、脱敏入库与仓库级规则文件守卫。
+"""P4/K6：不可逆动作的确认与脱敏入库。
 
 防的失败（dogfood F1/F2 与 v42 §2）：授权被当成"模型转录的 human:chat"塞进自由文本；
-改 `.gitignore`/依赖清单这种"改变所有后续任务环境"的动作没有任何一次确认；
-外发内容与删除清单的原文直接进了 commit。
+外发内容与删除清单的原文直接进了 commit。仓库级规则文件（原 K6 第 5 类）的确认已彻底
+退役（2026-12-13 人裁）：`repo_rules` 不再是 authorize 动作，规则文件随提交授权覆盖即可。
 """
 
 import json
@@ -16,7 +16,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import authorize, protocol  # noqa: E402
+from wflib import authorize  # noqa: E402
 
 
 class RedactionTest(unittest.TestCase):
@@ -48,16 +48,16 @@ class AuthorizationFileTest(unittest.TestCase):
             task_dir = Path(tmp) / ".wf/tasks/2026-x"
             task_dir.mkdir(parents=True)
             runtime = Path(tmp) / ".wf/.runtime/decisions"
-            info = authorize.record_authorization(task_dir, "repo_rules",
-                                                  {"choice": "commit", "content": "秘密全文",
-                                                   "paths": [".gitignore"]},
+            info = authorize.record_authorization(task_dir, "expand",
+                                                  {"choice": "expand", "content": "秘密全文",
+                                                   "paths": ["src/a.py"]},
                                                   raw_copy_dir=runtime)
             committed = Path(info["path"]).read_text(encoding="utf-8")
-            self.assertIn(".gitignore", committed)
+            self.assertIn("src/a.py", committed)
             self.assertNotIn("秘密全文", committed)
-            raw = (runtime / "authorization-repo_rules.raw.json").read_text(encoding="utf-8")
+            raw = (runtime / "authorization-expand.raw.json").read_text(encoding="utf-8")
             self.assertIn("秘密全文", raw)          # 敏感原文只在 runtime
-            self.assertIsNotNone(authorize.require(task_dir, "repo_rules"))
+            self.assertIsNotNone(authorize.require(task_dir, "expand"))
             self.assertIsNone(authorize.require(task_dir, "delete"))
 
     def test_unknown_action_is_refused(self):
@@ -83,21 +83,6 @@ class MinimalTaskRecordEntryTest(unittest.TestCase):
     def test_unknown_action_is_refused(self):
         with self.assertRaises(ValueError):
             authorize.minimal_entry("随便", {}, "sha256:" + "a" * 64)
-
-
-class RepoRuleSetTest(unittest.TestCase):
-    def test_set_comes_from_protocol(self):
-        rules = protocol.repo_rules()
-        self.assertIn(".gitignore", rules["patterns"])
-        self.assertIn("pyproject.toml", rules["patterns"])
-        self.assertTrue(rules["why"].strip())
-
-    def test_matching_uses_the_registry(self):
-        self.assertTrue(authorize.is_repo_rule(None, ".gitignore"))
-        self.assertTrue(authorize.is_repo_rule(None, "requirements-dev.txt"))
-        self.assertTrue(authorize.is_repo_rule(None, ".github/workflows/ci.yml"))
-        self.assertFalse(authorize.is_repo_rule(None, "src/app.py"))
-        self.assertEqual(authorize.repo_rule_paths(None, [".gitignore", "src/app.py"]), [".gitignore"])
 
 
 if __name__ == "__main__":
@@ -151,8 +136,8 @@ class ArchiveContractTest(unittest.TestCase):
         self.assertIn('"stage": "record"', source)
         self.assertIn('"stage": "runtime"', source)
         self.assertIn("vendor_paths", source)          # K5 守卫
-        # K6 第 5 类的提交面第二份确认已退役（2026-12-13 人裁 Q1）：归档守卫不再调
-        # `repo_rule_paths`；未覆盖路径由 WF_WIP_UNRESOLVED 拦。
+        # K6 第 5 类已彻底退役（2026-12-13 人裁）：归档守卫只核提交授权覆盖；
+        # 未覆盖路径由 WF_WIP_UNRESOLVED 拦。
         self.assertIn("uncovered_commit_paths", source)
         self.assertNotIn('"WF_REPO_RULES_NOT_AUTHORIZED"', source)
 
@@ -261,16 +246,16 @@ class EntryPointContractTest(unittest.TestCase):
         help_entry = cli.COMMAND_HELP["authorize"]
         self.assertIn("record", help_entry["purpose"])
 
-    def test_authorize_records_all_four_actions_from_one_file(self):
+    def test_authorize_records_all_actions_from_one_file(self):
         """一条命令能落多类确认（人的一次决定覆盖多类动作），且每类单独成文件。
 
-        W2-1（三轮裁决②）：`commit` 类已从 authorize ACTIONS 删除——提交授权唯一
-        通道是 finish 决定的 commit_grants；此处按真实四类断言。
+        `commit` 类已删除（提交授权唯一通道是 finish 决定的 commit_grants）；`repo_rules`
+        已彻底退役（2026-12-13）。此处按真实三类断言。
         """
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            for action in ("delete", "export", "expand", "repo_rules"):
+            for action in ("delete", "export", "expand"):
                 decision = {"choice": action, "paths": ["src/x.py"], "quote": "人确认"}
                 if action == "export":
                     # 外发确认必须绑定"本次范围"：任务 + 材料类集合
@@ -280,18 +265,21 @@ class EntryPointContractTest(unittest.TestCase):
                 self.assertTrue(Path(info["path"]).is_file())
                 self.assertIsNotNone(authorize.require(tmp, action))
             self.assertEqual(sorted(authorize.ACTIONS),
-                             ["delete", "expand", "export", "repo_rules"])
+                             ["delete", "expand", "export"])
 
-    def test_commit_choice_is_rejected_with_real_actions(self):
-        """W2-1：choice=commit 不再是 authorize 动作类——record_authorization 直接拒绝，
-        CLI record 分支按 ACTIONS 白名单给出真实四类出口。"""
+    def test_retired_choices_are_rejected(self):
+        """`commit` 与 `repo_rules` 都不再是 authorize 动作类——record 直接拒绝，
+        CLI 的 draft/show 也只按 ACTIONS 白名单产出。"""
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ValueError):
-                authorize.record_authorization(tmp, "commit", {"choice": "commit", "paths": ["src/**"]})
+            for action in ("commit", "repo_rules"):
+                with self.assertRaises(ValueError):
+                    authorize.record_authorization(tmp, action,
+                                                   {"choice": action, "paths": ["src/**"]})
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/authorize.py").read_text(encoding="utf-8")
         self.assertNotIn('"commit": "提交 / 推送"', source)
+        self.assertNotIn('"repo_rules"', source)
         self.assertIn("commit_grants", source)   # 唯一通道句在模块 docstring 声明
 
     def test_export_guard_is_wired_into_launch(self):

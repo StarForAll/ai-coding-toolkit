@@ -242,26 +242,6 @@ def _redaction(payload):
     return dict(payload)
 
 
-_REPO_RULES = None
-
-
-def repo_rules(root=None):
-    """仓库级规则文件的初始集合（K6 第 5 类）：唯一存放处是 `protocol/repo_rules.json`。"""
-    global _REPO_RULES
-    if _REPO_RULES is None or root is not None:
-        payload = _load("repo_rules", root)
-        patterns = payload.get("patterns")
-        if not isinstance(patterns, list) or not patterns:
-            raise ProtocolError("protocol/repo_rules.json has no patterns", {"asset": "repo_rules"})
-        value = {"patterns": tuple(str(item) for item in patterns),
-                 "source": payload.get("source") or "",
-                 "why": payload.get("why") or ""}
-        if root is not None:
-            return value
-        _REPO_RULES = value
-    return _REPO_RULES
-
-
 _STATES = None
 _CODES = None
 _THRESHOLDS = None

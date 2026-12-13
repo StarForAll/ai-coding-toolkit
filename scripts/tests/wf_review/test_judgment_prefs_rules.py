@@ -175,12 +175,12 @@ class PathListTest(unittest.TestCase):
 
 
 class PreviewBlocksTest(unittest.TestCase):
-    """§5.3 预览的 13 段：缺的段落要么给事实，要么明说不可得，不能长得像"没有问题"。"""
+    """§5.3 预览各段：缺的段落要么给事实，要么明说不可得，不能长得像"没有问题"。"""
 
     def _facts(self, **over):
         base = {"changed_paths": ["pkg/a.py"], "closures": [], "verifications": [], "waived_count": 0,
                 "drift_diffs": [], "anchor_parts": ["anchor"], "prefs": {}, "vendor_dirty": [],
-                "rejected_unresolved": [], "new_paths": [], "repo_rule_files": [], "unverified": []}
+                "rejected_unresolved": [], "new_paths": [], "unverified": []}
         base.update(over)
         return base
 
@@ -190,13 +190,13 @@ class PreviewBlocksTest(unittest.TestCase):
         task = {"id": "t", "judgments": [{"kind": "扩面", "decision": "d1", "basis": "b1", "refs": []}]}
         text = judgments.render_preview(task, self._facts(
             new_paths=[{"path": "pkg/b.py", "from": "扩面"}],
-            repo_rule_files=[".gitignore"],
             unverified=[{"id": "v2", "reason": "无 Windows", "compensation": "CI 矩阵"}],
         ))
-        for marker in ("[扩面]", "[规则文件]", "[缺口]", "[未核实]", "[归属]", "[关闭]", "[不变]"):
+        for marker in ("[扩面]", "[缺口]", "[未核实]", "[归属]", "[关闭]", "[不变]"):
             self.assertIn(marker, text, marker)
+        self.assertNotIn("[规则文件]", text)   # repo_rules 确认已彻底退役，不再有该段
         self.assertIn("pkg/b.py←扩面", text)
-        self.assertIn("需你复核", text)      # 规则文件/未核实都要人看
+        self.assertIn("需你复核", text)      # 未核实项要人看
         self.assertIn("[缺口]    无", text)  # 没有缺口要显式写"无"，不是省略
 
     def test_rounds_validity_reported(self):
