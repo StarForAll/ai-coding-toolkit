@@ -1001,6 +1001,15 @@ def evaluate_cli(ctx, due, target=None):
                 settlement = tasks_mod.settlement_facts(ctx.root, task)
             except Exception:      # noqa: BLE001 — 只读投影失败不阻断门禁查询
                 settlement = {}
+            if settlement.get("unverifiable"):
+                return codes.result(
+                    "WF_OK",
+                    facts={"archived": True, "due": due, "record_unverifiable": True,
+                           "terminal": settlement.get("terminal"),
+                           "record": settlement.get("record"),
+                           "reason": settlement.get("reason")},
+                    next_="归档记录无法核实（见 facts.reason）：按 `inspect` 的治理问题核对归档"
+                          "目录与历史下界；不要重复 archive，也不要把对象当作已持久化")
             if settlement.get("pending_record"):
                 # 续做入口按原操作类型（`tasks.settlement_facts` 的 `resume`）：放弃
                 # （异常归档）不能走 `archive`——它按 finish 决定工作，必然被拒（F04）。
@@ -1040,6 +1049,7 @@ def evaluate_cli(ctx, due, target=None):
             settlement = tasks_mod.settlement_facts(ctx.root, task)
             run_facts = protocol_mod.run_view(ctx, run)
             run_facts["cursor_task_record_pending"] = bool(settlement.get("pending_record"))
+            run_facts["cursor_task_record_unverifiable"] = bool(settlement.get("unverifiable"))
             task_facts = {"status": task.get("status"), "phase": task.get("phase"),
                           "paused": task.get("paused"), "suspended": task.get("suspended")}
             return codes.result(
@@ -1053,8 +1063,10 @@ def evaluate_cli(ctx, due, target=None):
                                           "facts": instance.get("facts")},
                            task_settlement={"task": current_task_id,
                                             "terminal": settlement.get("terminal"),
+                                            "state": settlement.get("state"),
                                             "persisted": settlement.get("persisted"),
                                             "record_pending": settlement.get("pending_record"),
+                                            "record_unverifiable": settlement.get("unverifiable"),
                                             "reason": settlement.get("reason")}))
         if due != "before_archive":
             # 其余时点看实例面（步骤/等待原因），把当前任务的门禁作为附带事实并列

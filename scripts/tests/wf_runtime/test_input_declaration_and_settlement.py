@@ -321,7 +321,13 @@ class SettlementFactsTest(unittest.TestCase):
             {"id": "t3", "terminal": "abnormal"}, True)["operation"], "task-abandon")
         self.assertIsNone(tasks_mod._settlement_resume({"id": "t4"}, False))
 
-    def test_unreadable_record_is_not_reported_as_settled(self):
+    def test_unreadable_record_is_not_reported_as_settled_or_pending(self):
+        """读不出记录 = 不可核实：不是已完成，也不等于已证明需要重新提交（G06）。
+
+        0.0.76 把"读不出"折成 `pending_record=True`，于是浅克隆/记录损坏都会被送去
+        重复归档并报 WF_PERSISTENCE_FAILED。三态必须分开：`unverifiable=True`，
+        且不给 `resume`。
+        """
         def _boom(*_args, **_kwargs):
             raise RuntimeError("git exploded")
 
@@ -330,7 +336,10 @@ class SettlementFactsTest(unittest.TestCase):
                                                            "status": "archived",
                                                            "terminal": "normal"})
         self.assertFalse(facts["settled"])
-        self.assertTrue(facts["pending_record"])
+        self.assertFalse(facts["pending_record"])
+        self.assertTrue(facts["unverifiable"])
+        self.assertEqual(facts["state"], "unverifiable")
+        self.assertIsNone(facts["resume"])
         self.assertIn("unreadable", str(facts["reason"]))
 
 

@@ -1308,7 +1308,13 @@ def s16_archive_commit_failure_retry(env):
 
 
 def s17_stop_with_wip_then_resume(env):
-    """收工处置改动（stop）与带保留 WIP 的恢复：分组提交/保留、恢复后可继续并归档。"""
+    """收工处置改动（stop）与保留 WIP：keep 的承诺按**完整提交区间**核对（T01）。
+
+    原场景只用 `git log -1` 判断保留文件"未被提交"——归档有业务提交与记录组提交，
+    业务提交实际包含该文件，最后一条只是记录组，于是断言假绿。这里把两次人工意图分开表达：
+    stop 时 keep（本次不提交），归档草稿时**明确接手**（提交）；另用一份把该路径移出提交面的
+    草稿做反例，证明未授权时产品不会静默把它带进提交。
+    """
     project = _bootstrap_ready_project(env, "p17")
     created = project.wf("task-new", "--kind", "ordinary", "--title", "改 add 并把草稿留着")
     task_id = created.fact("task_id")
@@ -1355,22 +1361,28 @@ def s17_stop_with_wip_then_resume(env):
              "reason": "这处修复提交", "object_digest": ""},
             {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
              "subject": [stray], "choice": "keep",
-             "reason": "草稿留到下一轮", "object_digest": ""},
+             "reason": "草稿留到下一轮，本次不提交", "object_digest": ""},
         ], handle, ensure_ascii=False)
+    base = project.git("rev-parse", "HEAD").stdout.strip()
     stopped = project.wf("stop", "--task", task_id, "--decision", rel)
     H.check("task-resume" in (stopped.next or ""),
             f"收工后的下一步应为 task-resume，实际 {stopped.next!r}")
 
     view = project.wf("status", "--task", task_id)
     H.check((view.facts.get("task") or {}).get("paused") is True, "收工后任务应处于暂停")
+    # keep 的真实承诺：stop 的提交区间只含交付路径，草稿仍在工作树且未入库。
+    stop_commits = _commits_since(project, base)
+    H.check(len(stop_commits) == 1, f"stop 应恰好产生一次提交：{stop_commits}")
+    H.check("src/calc.py" in stop_commits[0]["paths"],
+            f"commit 组应已提交：{stop_commits[0]['paths']}")
+    H.check(stray not in stop_commits[0]["paths"],
+            f"keep 组不得随 stop 提交：{stop_commits[0]['paths']}")
+    H.check(_porcelain(project, stray) == ["?? scratch/notes.txt"],
+            f"keep 组必须仍在工作树且未跟踪：{_porcelain(project, stray)}")
+
     # M16：暂停期间被保留的 WIP **内容实际变化**（人继续在草稿上工作）。
     with open(project.path(stray), "w", encoding="utf-8") as handle:
         handle.write("留给下一轮的草稿（暂停期间又补了一段）\n")
-    committed = project.git("log", "-1", "--name-only", "--pretty=format:")
-    H.check("src/calc.py" in committed.stdout,
-            f"commit 组应已提交：{committed.stdout!r}")
-    H.check(stray not in committed.stdout, f"keep 组不应被提交：{committed.stdout!r}")
-    H.check(os.path.isfile(project.path(stray)), "keep 组文件必须仍在工作树")
 
     resumed = project.wf("task-resume", "--task", task_id)
     H.check(bool(resumed.next), "恢复后没有给出下一步")
@@ -1378,16 +1390,82 @@ def s17_stop_with_wip_then_resume(env):
                          "--self-review", "保留的草稿不属于本次交付")
     H.expect_equal(checked.position.get("phase"), "finish",
                    "带保留 WIP 的恢复后应能 Check 通过")
-    archived = H.archive(project, task_id)
+
+    # 归档草稿必须如实列出待交付路径（含草稿），人的最终决定就在这份清单上。
+    draft_rel = f".wf/.runtime/drafts/{task_id}/finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", draft_rel)
+    entries = draft.fact("draft") or []
+    commit_entries = [entry for entry in entries
+                      if isinstance(entry, dict) and entry.get("choice") == "commit"]
+    H.check(commit_entries, f"归档草稿应包含 commit 条目：{entries}")
+    subject = commit_entries[0].get("subject") or []
+    # src/calc.py 已由 stop 的 commit 组提交；归档前真正待交付的是保留草稿。
+    H.check(subject == [stray],
+            f"归档草稿必须如实列出待交付路径（含保留草稿）：{subject}")
+
+    # 反例：人把保留草稿移出提交面 → 产品不得静默提交，也不得静默丢弃。
+    before = project.git("rev-parse", "HEAD").stdout.strip()
+    kept_entries = json.loads(json.dumps(entries))
+    for entry in kept_entries:
+        if isinstance(entry, dict) and entry.get("choice") == "commit":
+            entry["subject"] = [path for path in entry.get("subject") or []
+                                if path != stray]
+        if isinstance(entry, dict) and isinstance(entry.get("reason"), str) \
+                and entry["reason"].startswith("TODO"):
+            entry["reason"] = "草稿不随本次归档提交"
+        if isinstance(entry, dict) and isinstance(entry.get("source"), str) \
+                and entry["source"].startswith("TODO"):
+            entry["source"] = "human:tester"
+    kept_rel = f".wf/.runtime/drafts/{task_id}/finish-keep.json"
+    _write_json(project, kept_rel, kept_entries)
+    refused = project.wf("archive", "--task", task_id, "--from-draft", kept_rel,
+                         "--quote", "保留草稿不提交", "--source", "human:tester",
+                         expect="WF_WIP_UNRESOLVED", allow=("WF_WIP_UNRESOLVED",))
+    H.expect_equal(refused.code, "WF_WIP_UNRESOLVED",
+                   "未授权接手时归档必须停在未处置 WIP，而不是静默提交或静默丢弃")
+    H.check(stray in json.dumps(refused.facts, ensure_ascii=False),
+            f"拒绝事实必须点名该路径：{json.dumps(refused.facts, ensure_ascii=False)[:600]}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before,
+                   "被拒绝的归档不得产生提交")
+    H.check(_porcelain(project, stray) == ["?? scratch/notes.txt"],
+            "被拒绝后草稿必须仍在工作树且未跟踪")
+
+    # 正例：人明确接手保留草稿（reason 写明），归档成功；核对完整提交区间。
+    accepted_entries = json.loads(json.dumps(entries))
+    for entry in accepted_entries:
+        if isinstance(entry, dict) and isinstance(entry.get("reason"), str) \
+                and entry["reason"].startswith("TODO"):
+            entry["reason"] = ("明确接手：保留草稿（含暂停期间补充的内容）随本次交付一并提交"
+                               if entry.get("choice") == "commit" else "确认收工")
+        if isinstance(entry, dict) and isinstance(entry.get("source"), str) \
+                and entry["source"].startswith("TODO"):
+            entry["source"] = "human:tester"
+    accepted_rel = f".wf/.runtime/drafts/{task_id}/finish-accepted.json"
+    _write_json(project, accepted_rel, accepted_entries)
+    archived = project.wf("archive", "--task", task_id, "--from-draft", accepted_rel,
+                          "--quote", "明确接手保留草稿，一并提交", "--source", "human:tester")
     H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
-    H.check(os.path.isfile(project.path(stray)), "保留的草稿在归档后仍应在工作树")
-    with open(project.path(stray), "r", encoding="utf-8") as handle:
-        H.check("暂停期间又补了一段" in handle.read(),
-                "暂停期间变化的 WIP 内容必须原样保留（不得被恢复流程覆盖/回滚）")
-    last_commit = project.git("log", "-1", "--name-only", "--pretty=format:")
-    H.check(stray not in last_commit.stdout,
-            f"暂停期间变化的保留 WIP 不得随归档提交：{last_commit.stdout!r}")
-    return "stop 分组处置 → 暂停期间 WIP 内容变化 → 恢复 → 归档"
+    H.check((archived.facts.get("archive_persisted") or {}).get("persisted") is True,
+            "归档记录必须持久化")
+
+    commits = _commits_since(project, base)
+    H.check(len(commits) == 3,
+            f"完整区间应恰好是 stop + 归档业务 + 归档记录三次提交：{commits}")
+    business = commits[-2]
+    records = commits[-1]
+    H.check(business["paths"] == [stray],
+            f"明确接手后归档业务提交应恰好包含保留草稿：{business['paths']}")
+    H.check(all(path.startswith(".wf/tasks/archive/") for path in records["paths"]),
+            f"最后一条提交只能是归档记录组：{records['paths']}")
+    H.check(stray not in records["paths"], "保留草稿不得混进记录组提交")
+    H.check(len([item for item in commits if stray in item["paths"]]) == 1,
+            f"保留草稿在整个区间内只能被提交一次：{commits}")
+    H.check(_head_text(project, stray) == "留给下一轮的草稿（暂停期间又补了一段）\n",
+            "HEAD 里的保留草稿必须是暂停期间变化后的真实内容")
+    H.check(_porcelain(project, stray) == [], "明确接手后工作树不应再有该文件差异")
+    H.expect_equal(project.wf("status").facts.get("pending_records"), [],
+                   "归档完成后不应有 pending_records")
+    return "stop 的 keep 承诺按完整提交区间核对；不接手被拒、明确接手后按真实内容提交"
 
 
 def s18_rule_file_delivery_consistency(env):
@@ -3634,13 +3712,19 @@ def f04_abandon_record_failure_recovery(env):
     H.check("记 satisfied 并推进" not in (resumed.next or ""),
             f"放弃后不得要求 run advance 记 satisfied（该步骤不会再满足）：{resumed.next!r}")
     H.check("run terminate" in (resumed.next or ""),
-            f"放弃后应指向实例处置（run terminate/task-replace）：{resumed.next!r}")
+            f"放弃后应指向实例处置 run terminate：{resumed.next!r}")
+    # 设计稿 §5.6、机制稿 §6.3：task-replace 的对象必须是**未归档**任务。放弃已把对象
+    # 异常归档，因此它不是合法恢复方式（0.0.77 复现的 G05：next/预览推荐、正式执行被拒）。
+    H.check("task-replace" not in (resumed.next or ""),
+            f"已归档对象不得被推荐为 task-replace：{resumed.next!r}")
 
     after = project.wf("run", "advance", "--run", run_id,
                        expect=("WF_SEMANTIC_DECISION", "WF_ACTION_INCOMPLETE"))
     exits = json.dumps(after.facts.get("exits") or [], ensure_ascii=False)
-    H.check("run terminate" in exits and "task-replace" in exits,
-            f"实例必须给出终止/替换两条出口，实际 {exits[:400]}")
+    H.check("run terminate" in exits,
+            f"实例必须给出终止出口，实际 {exits[:400]}")
+    H.check("task-replace" not in exits,
+            f"已归档对象不接受替换，出口不得推荐它：{exits[:400]}")
 
     preview = project.wf("run", "terminate", "--run", run_id, "--preview")
     H.expect_equal(preview.fact("mode"), "abnormal", "终止预览的模式")
@@ -4026,6 +4110,856 @@ def m19_full_multi_step_workflow(env):
     return ("多步骤实例：非空输入 + 上游产物 + 复杂审查 + 失败修正 + 采纳 + 安全归档 + 正常结案")
 
 
+# --------------------------------------------------- 2026-12-13 G01–G06 / T01
+#
+# 这一批的共同纪律：框架回显（WF_OK / persisted / terminal / C1 / next 里的命令名）
+# **不能单独**作为验收依据。每个场景在同一操作之后独立核对 Git HEAD、完整提交区间、
+# 索引条目与工作树字节；恢复动作一律真实执行到终态。
+
+
+def _git_lines(project, *args):
+    done = project.git(*args)
+    return [line for line in (done.stdout or "").splitlines() if line.strip()]
+
+
+def _head_text(project, rel):
+    done = project.git("show", f"HEAD:{rel}", check_ok=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def _index_paths(project):
+    return _git_lines(project, "diff", "--cached", "--name-only")
+
+
+def _porcelain(project, *paths):
+    args = ["status", "--porcelain"]
+    if paths:
+        args += ["--", *paths]
+    return _git_lines(project, *args)
+
+
+def _record_porcelain(project):
+    """记录面（任务记录 + 实例记录）的未提交差异。
+
+    不含宿主部署的运行时文件，也不含定义源：异常终止按机制只闭合实例记录组
+    （定义源是用户持久资产，随正常结束的记录组提交；终止不声称完整）。
+    """
+    return _porcelain(project, ".wf/tasks", ".wf/workflow-runs")
+
+
+def _commits_since(project, base):
+    """完整提交区间：每个提交的 sha、subject 与真实改动路径。"""
+    out = []
+    for sha in _git_lines(project, "rev-list", "--reverse", f"{base}..HEAD"):
+        out.append({
+            "sha": sha,
+            "subject": project.git("show", "-s", "--format=%s", sha).stdout.strip(),
+            "paths": _git_lines(project, "show", "--name-only", "--pretty=format:", sha),
+        })
+    return out
+
+
+def _archived_record_rel(project, task_id):
+    view = project.wf("status", "--task", task_id)
+    directory = (view.facts.get("task") or {}).get("directory")
+    H.check(directory, f"任务 {task_id} 的公开视图缺 directory")
+    return directory
+
+
+def _read_json(project, rel):
+    with open(project.path(rel), "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _write_json(project, rel, payload):
+    path = project.path(rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    return rel
+
+
+def _manual_decision(project, task_id, choice="passed",
+                     reason="对照 README.md 核对当前实现说明一致",
+                     name="manual-decision.json"):
+    """`task-check --decision-draft` 取骨架，人只填 choice/source/reason。
+
+    摘要（content_digest / inputs_digest / plan_version / object_digest）一律来自入口回显。
+    """
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    project.wf("task-check", "--task", task_id, "--decision-draft", "--out", rel, "--force")
+    data = _read_json(project, rel)
+    entries = data if isinstance(data, list) else [data]
+    H.check(entries, "task-check --decision-draft 没有给出条目")
+    for entry in entries:
+        H.check(isinstance(entry, dict), f"决定骨架条目不是对象：{entry!r}")
+        entry["choice"] = choice
+        entry["source"] = "human:tester"
+        entry["reason"] = reason
+    return _write_json(project, rel, entries)
+
+
+def _terminate_plan(project, run_id, task_ids, choice="放弃", name="terminate.json"):
+    rel = f".wf/.runtime/drafts/run/{run_id}-{name}"
+    plan = [{"object": task_id,
+             "decision_ref": {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
+                              "subject": f"{choice} {task_id}", "choice": choice,
+                              "reason": "终止该实例并放弃这一步"},
+             "reason": "终止该实例并放弃这一步"} for task_id in task_ids]
+    return _write_json(project, rel, plan)
+
+
+def _run_commit_decision(project, run_id, reason, name="terminate-commit.json"):
+    records = project.wf("run", "finish", "--run", run_id, "--draft").fact("records") or []
+    H.check(records, "run finish --draft 未列出实例记录组")
+    rel = f".wf/.runtime/drafts/run/{run_id}-{name}"
+    return _write_json(project, rel, [{
+        "source": "human:tester", "at": "2026-12-13T00:00:00Z",
+        "subject": list(records), "choice": "commit", "reason": reason,
+        "object_digest": f"run:{run_id}"}])
+
+
+TERMINATE_TWO_STEP_DEFINITION = """# 两步顺序工作流
+
+<!-- wf-definition:v1 -->
+```json
+{
+  "format_version": 1,
+  "workflow_id": "terminate-two-step",
+  "content_version": 1,
+  "purpose": "两个普通任务步骤，用于终止/中断组合验收",
+  "applicability": "仅用于验收",
+  "inputs": {},
+  "steps": [
+    {
+      "type": "task", "id": "s1", "title": "第一步：补说明注释", "task_kind": "ordinary",
+      "goal": "在 src/calc.py 顶部补一行说明注释，不改行为",
+      "acceptance": [{"id": "a1", "statement": "注释已添加且既有测试通过", "verification_ids": ["v1"]}],
+      "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                         "established_by": {"kind": "current_task"},
+                         "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]
+    },
+    {
+      "type": "task", "id": "s2", "title": "第二步：再补一行说明", "task_kind": "ordinary",
+      "goal": "在 src/calc.py 再补一行说明注释，不改行为",
+      "acceptance": [{"id": "a1", "statement": "第二行注释已添加且既有测试通过", "verification_ids": ["v1"]}],
+      "verifications": [{"id": "v1", "source": "current_plan", "consume_at": "check",
+                         "established_by": {"kind": "current_task"},
+                         "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]
+    }
+  ],
+  "completion": ["s1、s2 完成并归档"]
+}
+```
+"""
+
+
+def _create_two_step_run(project):
+    return _create_run(project, "terminate-two-step", TERMINATE_TWO_STEP_DEFINITION)
+
+
+def _cursor_task_id(project, run_id):
+    view = project.wf("status", "--run", run_id)
+    task_id = (view.facts.get("run") or {}).get("cursor", {}).get("task_id")
+    H.check(task_id, "实例游标没有指向任务")
+    return task_id
+
+
+def _instance_task_prd(project, task_id, title, goal, touch_paths=("src/calc.py",)):
+    view = project.wf("status", "--task", task_id)
+    directory = (view.facts.get("task") or {}).get("directory")
+    H.check(directory, "任务视图缺 directory")
+    _step_prd(project, directory, title, goal, list(touch_paths), [])
+    return directory
+
+
+def _approve_start_check(project, task_id, title, implement):
+    H.approve(project, task_id, draft_name=f"approve-{task_id}.json")
+    project.wf("task-start", "--task", task_id)
+    implement()
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "按本步目标实施")
+    H.expect_equal(checked.position.get("phase"), "finish", f"{title} 的 Check phase")
+    return checked
+
+
+def _archive_decision(project, task_id, quote="确认收工"):
+    rel = f".wf/.runtime/drafts/{task_id}/finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    return project.fill_draft(draft.fact("written") or rel, quote)
+
+
+def g01_terminate_child_record_failure(env):
+    """G01：run terminate 内部放弃子任务失败后，父实例不得声称完成。
+
+    0.0.77：首次 terminate 在 `abandon.record` 失败；重新 terminate 并授权后返回
+    `WF_OK/persisted=true`，但 T 的 task.json/prd.md 仍只在索引里、不在 HEAD，
+    `status.pending_records` 仍包含 T，task-abandon 被 "instance is being closed" 冻结。
+    本场景要求：父操作完成条件包含子任务记录的真实后置条件；记录不可核实时不猜完成；
+    连续两次失败后仍有合法恢复路径；0.0.77 产生的"终态已落、子记录未闭合"存量状态可收口。
+    """
+    project = _bootstrap_ready_project(env, "g01")
+    run_id = _create_instance(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    preview = project.wf("run", "terminate", "--run", run_id, "--preview")
+    listed = [item.get("task_id") for item in preview.fact("tasks") or []
+              if isinstance(item, dict)]
+    H.check(task_id in listed, f"终止预览应列出在途任务：{listed}")
+
+    plan_rel = _terminate_plan(project, run_id, [task_id])
+    commit_rel = _run_commit_decision(project, run_id, "终止记录组与定义快照一并提交")
+    hook = _record_commit_hook(project)
+    try:
+        first = project.wf("run", "terminate", "--run", run_id, "--plan", plan_rel,
+                           expect="WF_PERSISTENCE_FAILED",
+                           allow=("WF_PERSISTENCE_FAILED",))
+        H.expect_equal(first.fact("stage"), "abandon.record", "子任务放弃记录段的阶段事实")
+        record_rel = _archived_record_rel(project, task_id)
+        H.check(_head_text(project, f"{record_rel}/task.json") is None,
+                "记录段失败时子任务记录不应已在 HEAD")
+        # 连续第二次：提交条件仍未恢复。父实例可以落终态，但**只要它声称持久化，
+        # 子任务记录就必须真实在 HEAD**；否则就是"父完成、子未闭合"的错误完成。
+        second = project.wf("run", "terminate", "--run", run_id, "--plan", plan_rel,
+                            "--decision", commit_rel, expect=None)
+        if second.code == "WF_OK":
+            H.expect_equal(second.fact("persisted"), True,
+                           "第二次 terminate 若返回成功，persisted 必须为 true")
+            H.check(_head_text(project, f"{record_rel}/task.json") is not None,
+                    "父实例声称已完成时子任务记录必须在 HEAD（0.0.77 的错误完成）")
+        else:
+            H.check(second.code == "WF_PERSISTENCE_FAILED",
+                    f"连续失败只能停在持久化失败：{second.code} {second.text()[:600]}")
+            H.check(second.fact("stage") in ("abandon.record", "terminate.child_record"),
+                    f"连续失败应如实停在子记录段：{second.text()[:600]}")
+            H.check(_head_text(project, f"{record_rel}/task.json") is None,
+                    "连续失败后子任务记录仍不应在 HEAD")
+    finally:
+        os.remove(hook)
+
+    # 公开发现入口必须能发现未闭合的记录组，并给出可执行的原操作续做入口。
+    task_view = project.wf("status", "--task", task_id)
+    H.check("task-abandon" in (task_view.next or ""),
+            f"status --task 应指向原操作 task-abandon，实际 {task_view.next!r}")
+    run_view = project.wf("status", "--run", run_id)
+    H.check("task-abandon" in (run_view.next or ""),
+            f"status --run 应指向原操作 task-abandon，实际 {run_view.next!r}")
+    ready = project.wf("ready")
+    H.check(task_id in json.dumps(ready.facts, ensure_ascii=False),
+            f"ready 必须能发现未闭合的记录组：{json.dumps(ready.facts, ensure_ascii=False)[:800]}")
+
+    # 真实执行框架推荐的恢复动作（只带任务 id，不带原决定文件）
+    resumed = project.wf("task-abandon", "--task", task_id)
+    H.expect_equal(resumed.facts.get("terminal"), "abnormal", "续做后的任务终态")
+    H.check(_head_text(project, f"{record_rel}/task.json") is not None,
+            "续做后子任务记录必须进入 HEAD")
+    H.check(_porcelain(project, record_rel) == [],
+            f"续做后子任务记录目录不应再有未提交差异：{_porcelain(project, record_rel)}")
+
+    # 按既有原计划重新进入 terminate：父实例记录组入库，完成条件覆盖子记录。
+    terminated = project.wf("run", "terminate", "--run", run_id, "--plan", plan_rel,
+                            "--decision", commit_rel)
+    H.expect_equal(terminated.fact("terminal"), "abnormal", "实例终态")
+    H.expect_equal(terminated.fact("persisted"), True,
+                   "父操作 persisted 必须包含子任务记录的真实后置条件")
+    run_record = f".wf/workflow-runs/{run_id}.json"
+    H.check(_head_text(project, run_record) is not None, "实例记录必须进入 HEAD")
+    H.check(_head_text(project, f"{record_rel}/task.json") is not None,
+            "任务记录必须仍在 HEAD")
+    H.check(_record_porcelain(project) == [],
+            f"实例与任务记录闭合后记录面应干净：{_record_porcelain(project)}")
+    settled = project.wf("status")
+    H.expect_equal(settled.facts.get("pending_records"), [], "不应再有 pending_records")
+
+    # 再次 terminate：已完成，不重复提交。
+    before = project.git("rev-parse", "HEAD").stdout.strip()
+    again = project.wf("run", "terminate", "--run", run_id)
+    H.expect_equal(again.code, "WF_OK", "已完成的终止重入")
+    H.check("已完成" in (again.next or ""),
+            f"已完成的终止重入应明确说明已完成，实际 {again.next!r}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before,
+                   "重入不得产生新提交")
+
+    # 正对照：无故障终止一次完成，子记录与父记录同时入库。
+    control = _bootstrap_ready_project(env, "g01-control")
+    control_run = _create_instance(control)
+    control.wf("run", "advance", "--run", control_run)
+    control_task = _cursor_task_id(control, control_run)
+    control_plan = _terminate_plan(control, control_run, [control_task], name="control.json")
+    control_commit = _run_commit_decision(control, control_run, "终止记录组",
+                                          name="control-commit.json")
+    control_done = control.wf("run", "terminate", "--run", control_run,
+                              "--plan", control_plan, "--decision", control_commit)
+    H.expect_equal(control_done.fact("persisted"), True, "无故障终止应一次持久化")
+    control_record = _archived_record_rel(control, control_task)
+    H.check(_head_text(control, f"{control_record}/task.json") is not None,
+            "无故障终止后子任务记录必须在 HEAD")
+    H.expect_equal(control.wf("status").facts.get("pending_records"), [],
+                   "无故障终止后不应有 pending_records")
+
+    # 空实例（一步未展开）：合法计划是空数组，终止同样必须真实持久化。
+    empty = _bootstrap_ready_project(env, "g01-empty")
+    empty_run = _create_instance(empty)
+    empty_plan = _terminate_plan(empty, empty_run, [], name="empty.json")
+    empty_commit = _run_commit_decision(empty, empty_run, "空实例终止记录组",
+                                        name="empty-commit.json")
+    empty_done = empty.wf("run", "terminate", "--run", empty_run,
+                          "--plan", empty_plan, "--decision", empty_commit)
+    H.expect_equal(empty_done.fact("terminal"), "abnormal", "空实例终止终态")
+    H.expect_equal(empty_done.fact("persisted"), True, "空实例终止必须持久化")
+    H.check(_head_text(empty, f".wf/workflow-runs/{empty_run}.json") is not None,
+            "空实例记录必须在 HEAD")
+
+    # 多任务实例中途失败：已正常归档的 s1 不被重复处置，s2 的记录段失败后可恢复。
+    multi = _bootstrap_ready_project(env, "g01-multi")
+    multi_run = _create_two_step_run(multi)
+    first_task = _advance_to_task(multi, multi_run)[0]
+    _instance_task_prd(multi, first_task, "第一步：补说明注释",
+                       "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
+    _approve_start_check(multi, first_task, "第一步",
+                         lambda: open(multi.path("src", "calc.py"), "w",
+                                      encoding="utf-8").write(CALC_TOUCHED))
+    first_archived = H.archive(multi, first_task)
+    H.expect_equal(first_archived.facts.get("terminal"), "normal", "第一步归档")
+    multi.wf("run", "advance", "--run", multi_run)
+    second_task = _cursor_task_id(multi, multi_run)
+    H.check(second_task != first_task, "第二步应生成新的任务")
+    multi_plan = _terminate_plan(multi, multi_run, [first_task, second_task],
+                                 name="multi.json")
+    multi_commit = _run_commit_decision(multi, multi_run, "多任务终止记录组",
+                                        name="multi-commit.json")
+    hook = _record_commit_hook(multi)
+    try:
+        multi_failed = multi.wf("run", "terminate", "--run", multi_run,
+                                "--plan", multi_plan, "--decision", multi_commit,
+                                expect="WF_PERSISTENCE_FAILED",
+                                allow=("WF_PERSISTENCE_FAILED",))
+        H.check(multi_failed.fact("stage") in ("abandon.record", "terminate.child_record"),
+                f"多任务失败应停在子记录段：{multi_failed.text()[:600]}")
+    finally:
+        os.remove(hook)
+    second_record = _archived_record_rel(multi, second_task)
+    H.check(_head_text(multi, f"{second_record}/task.json") is None,
+            "多任务失败后 s2 记录不应已在 HEAD")
+    multi_done = multi.wf("run", "terminate", "--run", multi_run,
+                          "--plan", multi_plan, "--decision", multi_commit)
+    H.expect_equal(multi_done.fact("persisted"), True, "多任务终止恢复后必须持久化")
+    H.check(_head_text(multi, f"{second_record}/task.json") is not None,
+            "恢复后 s2 记录必须在 HEAD")
+    H.check(_record_porcelain(multi) == [],
+            f"多任务恢复后记录面应干净：{_record_porcelain(multi)}")
+    H.expect_equal(multi.wf("status").facts.get("pending_records"), [],
+                   "多任务恢复后不应有 pending_records")
+    return "父实例完成条件覆盖子任务记录；连续失败后可恢复；空实例与多任务终止真实闭合"
+
+
+def g02_task_replace_cursor_moved_record_failure(env):
+    """G02：task-replace 先切换实例游标，再完成旧任务放弃；记录段失败后必须可恢复。
+
+    0.0.77：task-replace 返回 WF_PERSISTENCE_FAILED abandon.record 后，游标已指向 S；
+    `task-abandon --task T` 被 WF_BINDING_MISMATCH "instance cursor is not on this task" 拒，
+    `task-replace --task T` 同样被拒，T 的归档记录永远留在索引里。
+    """
+    project = _bootstrap_ready_project(env, "g02")
+    run_id = _create_instance(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    _instance_task_prd(project, task_id, "第一步：补说明注释",
+                       "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    approved_digest = _read_json(
+        project, f".wf/.runtime/drafts/{task_id}/approve.json")[0].get("object_digest")
+    H.check(approved_digest, "批准草稿未回显 object_digest")
+
+    replace_rel = f".wf/.runtime/drafts/{task_id}/replace.json"
+    _write_json(project, replace_rel, [{
+        "source": "human:tester", "at": "2026-12-13T00:00:00Z",
+        "subject": f"替换 {task_id}", "choice": "replace",
+        "object_digest": approved_digest,
+        "touch_paths": ["src/calc.py"],
+        "reason": "原方案不可行，改由继任任务承接"}])
+    preview = project.wf("task-replace", "--task", task_id,
+                         "--decision", replace_rel, "--preview")
+    H.expect_equal(preview.fact("preview"), True, "替换预览")
+
+    hook = _record_commit_hook(project)
+    try:
+        failed = project.wf("task-replace", "--task", task_id, "--decision", replace_rel,
+                            expect="WF_PERSISTENCE_FAILED",
+                            allow=("WF_PERSISTENCE_FAILED",))
+        H.expect_equal(failed.fact("stage"), "abandon.record", "替换放弃记录段的阶段事实")
+    finally:
+        os.remove(hook)
+
+    run_view = project.wf("status", "--run", run_id)
+    successor_id = (run_view.facts.get("run") or {}).get("cursor", {}).get("task_id")
+    H.check(successor_id and successor_id != task_id,
+            f"失败后实例游标应已指向继任者：{successor_id}")
+    task_map = (project.wf("run", "locate", "--run", run_id).facts.get("task_map") or {})
+    mapped = [entry.get("task_id") for entry in task_map.values() if isinstance(entry, dict)]
+    H.check(successor_id in mapped, f"实例映射应指向继任者：{task_map}")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(_head_text(project, f"{record_rel}/task.json") is None,
+            "失败后旧任务记录不应已在 HEAD")
+
+    # 公开发现入口：不依赖旧上下文也能发现旧任务的未闭合记录，并给出原操作续做。
+    discovered = project.wf("status")
+    records = discovered.facts.get("pending_records") or []
+    entry = next((item for item in records if item.get("task") == task_id), None)
+    H.check(entry, f"status 必须发现旧任务的待提交记录：{records}")
+    H.expect_equal(entry.get("state"), "pending", "待提交记录的状态")
+    H.check("task-abandon" in ((entry.get("resume") or {}).get("command") or ""),
+            f"续做入口必须是原操作 task-abandon：{entry}")
+    H.check("task-abandon" in (project.wf("status", "--task", task_id).next or ""),
+            "status --task 应指向 task-abandon")
+
+    resumed = project.wf("task-abandon", "--task", task_id)
+    H.expect_equal(resumed.facts.get("terminal"), "abnormal", "旧任务续做后的终态")
+    H.check(_head_text(project, f"{record_rel}/task.json") is not None,
+            "续做后旧任务记录必须进入 HEAD")
+    H.check(_porcelain(project, record_rel) == [],
+            f"续做后旧任务记录目录不应再有未提交差异：{_porcelain(project, record_rel)}")
+    settled = project.wf("status")
+    H.expect_equal(settled.facts.get("pending_records"), [], "续做后不应再有 pending_records")
+
+    # 继任者只建立一次；实例映射、继任关系与 Git 历史一致。
+    locate = project.wf("run", "locate", "--run", run_id)
+    successor_entry = next((mapping for mapping in (locate.facts.get("task_map") or {}).values()
+                            if isinstance(mapping, dict)
+                            and mapping.get("task_id") == successor_id), None)
+    H.check(successor_entry and task_id in (successor_entry.get("superseded_ids") or []),
+            f"实例映射必须登记被替换的旧任务：{successor_entry}")
+    active = project.wf("status").facts.get("active_tasks") or []
+    H.check(len([item for item in active if item.get("id") == successor_id]) == 1,
+            f"继任者只应存在一次：{active}")
+    H.check(not any(item.get("id") == task_id for item in active),
+            "被替换的旧任务不应重新获得普通业务写入资格")
+    # 旧任务不接受新的业务写入（不是"恢复写入资格"）
+    rejected = project.wf("task-start", "--task", task_id, expect="WF_BINDING_MISMATCH",
+                          allow=("WF_BINDING_MISMATCH",))
+    H.expect_equal(rejected.code, "WF_BINDING_MISMATCH", "已归档任务不接受业务写入")
+    return "替换切换游标后旧任务记录段失败仍可经原操作恢复；继任者只建立一次"
+
+
+def g03_manual_decision_input_binding(env):
+    """G03：manual 验证的决定必须绑定它声明的输入；输入变化后旧决定不能重新证明通过。
+
+    0.0.77：README.md 变化/删除后旧 Check 失效（C1=false），但原封不动重放最初的人工决定
+    仍能 WF_OK/acceptance=passed，C 中甚至同时给出 verification_inputs.missing=["README.md"]。
+    """
+    block = H.plan_block(
+        ["src/calc.py"],
+        [{"id": "a1", "statement": "实现说明与 README 一致", "verification_ids": ["v1"]}],
+        [{"id": "v1",
+          "invocation": {"kind": "manual", "criterion": "对照 README.md 核对当前实现说明"},
+          "cwd": ".", "input_refs": [{"from": "project", "path": "README.md"}],
+          "required": True, "consume_at": "check"}])
+    prd_text = H.prd("实现说明与 README 一致",
+                     "修正 `src/calc.py` 的求和实现，并让 README 的实现说明与之一致。",
+                     "- `src/calc.py`",
+                     "只改一行实现；README 是人工核对的输入，不随本次交付提交。",
+                     "不改测试、不改基线。", block)
+
+    def _start_case(name):
+        project = _bootstrap_ready_project(env, name)
+        created = project.wf("task-new", "--kind", "ordinary", "--title", "实现说明与 README 一致")
+        task_id = created.fact("task_id")
+        H.write_prd(project, created, prd_text)
+        H.approve(project, task_id)
+        project.wf("task-start", "--task", task_id)
+        with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+            handle.write(CALC_TOUCHED)
+        decision_rel = _manual_decision(project, task_id)
+        first = project.wf("task-check", "--task", task_id, "--decision", decision_rel,
+                           "--self-review", "对照 README 核对实现说明")
+        H.expect_equal(first.facts.get("acceptance_results", [{}])[0].get("conclusion"),
+                       "passed", "首次人工验收结论")
+        return project, task_id, decision_rel
+
+    def _replay(project, task_id, decision_rel, expect):
+        return project.wf("task-check", "--task", task_id, "--decision", decision_rel,
+                          "--self-review", "对照 README 核对实现说明",
+                          expect=expect, allow=(expect,))
+
+    def _assert_failed(failed, label):
+        H.expect_equal(failed.code, "WF_CHECK_FAILED", f"{label}：旧决定必须不能重新证明通过")
+        commands = failed.fact("failed_commands") or []
+        H.check(any(item.get("stale_inputs") or item.get("input_problems")
+                    for item in commands),
+                f"{label}：失败事实必须点名输入身份/可用性问题：{commands}")
+        exits = json.dumps(failed.facts, ensure_ascii=False)
+        has_fix = any(problem.get("fix")
+                      for item in commands
+                      for problem in (item.get("input_problems") or [])
+                      if isinstance(problem, dict))
+        H.check("decision-draft" in exits or has_fix,
+                f"{label}：必须给重出决定骨架或恢复输入的出口：{exits[:800]}")
+
+    # A：输入完全不变 → 合法复用
+    project, task_id, decision_rel = _start_case("g03-a")
+    same = _replay(project, task_id, decision_rel, "WF_OK")
+    H.expect_equal(same.facts.get("acceptance_results", [{}])[0].get("conclusion"),
+                   "passed", "输入不变时旧决定可合法复用")
+
+    # B：只改 README 实质内容 → 旧决定失效；新决定可完成
+    project, task_id, decision_rel = _start_case("g03-b")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# demo project\n\nadd(a, b) 返回两数之积。\n")
+    stale = project.wf("status", "--task", task_id)
+    H.check(((stale.facts.get("repair_scope") or {}).get("conditions") or {})
+            .get("C1_check_valid") is False,
+            "README 变化后旧 Check 必须失效")
+    _assert_failed(_replay(project, task_id, decision_rel, "WF_CHECK_FAILED"), "B")
+    fresh = _manual_decision(project, task_id, name="manual-new.json")
+    passed = project.wf("task-check", "--task", task_id, "--decision", fresh,
+                        "--self-review", "按新 README 复核实现说明")
+    H.expect_equal(passed.facts.get("acceptance_results", [{}])[0].get("conclusion"),
+                   "passed", "基于新输入的人工新决定应能通过")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "新决定后的归档")
+
+    # C：删除必要输入 → 旧决定与新决定都不能证明通过；恢复输入后可完成
+    project, task_id, decision_rel = _start_case("g03-c")
+    os.remove(project.path("README.md"))
+    failed = _replay(project, task_id, decision_rel, "WF_CHECK_FAILED")
+    _assert_failed(failed, "C")
+    H.check(any("README.md" in json.dumps(item, ensure_ascii=False)
+                for item in (failed.fact("failed_commands") or [])),
+            f"C：必须点名缺失的声明输入：{failed.fact('failed_commands')}")
+    H.check("README.md" in json.dumps(failed.facts.get("verification_inputs") or {},
+                                      ensure_ascii=False),
+            "C：verification_inputs.missing 必须包含 README.md")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# demo project\n\nadd(a, b) 返回两数之和。\n")
+    restored = _manual_decision(project, task_id, name="manual-restored.json")
+    passed = project.wf("task-check", "--task", task_id, "--decision", restored,
+                        "--self-review", "输入恢复后复核实现说明")
+    H.expect_equal(passed.facts.get("acceptance_results", [{}])[0].get("conclusion"),
+                   "passed", "输入恢复后新决定应能通过")
+
+    # D：无关文件变化 → 不要求所有人工验证重复确认
+    project, task_id, decision_rel = _start_case("g03-d")
+    os.makedirs(project.path("docs"), exist_ok=True)
+    with open(project.path("docs", "unrelated.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 无关文档\n")
+    project.git("add", "docs/unrelated.md")
+    project.git("commit", "-qm", "docs: 无关文档")
+    with open(project.path("docs", "unrelated.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 无关文档（又改了一版）\n")
+    same = _replay(project, task_id, decision_rel, "WF_OK")
+    H.expect_equal(same.facts.get("acceptance_results", [{}])[0].get("conclusion"),
+                   "passed", "无关文件变化不得让该人工验证重复确认")
+
+    # E：人基于新输入重新给出决定 → 正常完成
+    project, task_id, decision_rel = _start_case("g03-e")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# demo project\n\nadd(a, b) 返回两数之和（含负数）。\n")
+    fresh = _manual_decision(project, task_id, name="manual-e.json",
+                            reason="按更新后的 README 复核：说明与实现一致")
+    passed = project.wf("task-check", "--task", task_id, "--decision", fresh,
+                        "--self-review", "按更新后的 README 复核")
+    H.expect_equal(passed.facts.get("acceptance_results", [{}])[0].get("conclusion"),
+                   "passed", "基于新输入的新决定应能通过")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "E 的归档终态")
+    H.check((archived.facts.get("archive_persisted") or {}).get("persisted") is True,
+            "E 的归档记录必须持久化")
+    return "manual 决定绑定声明输入：不变可复用、变化/缺失不可重放、无关变化不误伤、新决定可完成"
+
+
+def _fail_commit_hook(project, pattern):
+    """只让暂存区命中 `pattern` 的提交失败（其余提交照常）。"""
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     f"if git diff --cached --name-only | grep -Eq '{pattern}'; then\n"
+                     "  echo 'injected commit failure' >&2\n"
+                     "  exit 1\n"
+                     "fi\n"
+                     "exit 0\n")
+    os.chmod(hook, 0o755)
+    return hook
+
+
+def _staged_other(project):
+    with open(project.path("other.txt"), "w", encoding="utf-8") as handle:
+        handle.write("unrelated staged work\n")
+    project.git("add", "other.txt")
+
+
+def _archive_with_decision(project, task_id, expect, name="finish.json"):
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    decision = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    return project.wf("archive", "--task", task_id, "--from-draft", decision,
+                      "--quote", "确认收工", "--source", "human:tester",
+                      expect=expect, allow=(expect,))
+
+
+def g04_index_restore_truth(env):
+    """G04：提交失败后的索引恢复必须以操作前后的真实索引为依据。
+
+    0.0.77：`index_restored=true`，但新增业务文件仍留在索引；记录目录提交失败后
+    task.json/prd.md 等归档记录文件也仍在索引（`update-index --force-remove` 收到
+    `:(literal)` pathspec 与目录路径时静默不匹配，退出码却是 0）。
+    """
+    # A：新增业务文件（提交前未暂存）+ 无关已暂存文件
+    project = _bootstrap_ready_project(env, "g04-a")
+    _staged_other(project)
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "新增说明文档")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, H.prd(
+        "新增说明文档",
+        "新增 `docs/notes.md`，记录 calc 的用法；不改代码。",
+        "- `docs/notes.md`",
+        "只新增一个 Markdown 文件。",
+        "不改代码、不改测试、不改基线。",
+        H.plan_block(["docs/notes.md"],
+                     [{"id": "a1", "statement": "说明文档存在且既有测试通过",
+                       "verification_ids": ["v1"]}],
+                     [{"id": "v1",
+                       "invocation": {"kind": "argv",
+                                      "argv": ["python3", "-m", "unittest", "discover",
+                                               "-s", "tests", "-t", "."]},
+                       "cwd": ".", "input_refs": [], "required": True,
+                       "consume_at": "check"}])))
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    os.makedirs(project.path("docs"), exist_ok=True)
+    with open(project.path("docs", "notes.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 本次新增的说明\n")
+    project.wf("task-check", "--task", task_id, "--self-review", "只新增文档")
+    H.expect_equal(_index_paths(project), ["other.txt"], "提交前索引基线")
+    hook = _fail_commit_hook(project, "^docs/notes\\.md$")
+    try:
+        failed = _archive_with_decision(project, task_id, "WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook)
+    H.expect_equal(failed.code, "WF_PERSISTENCE_FAILED", "A：业务提交失败")
+    H.expect_equal(failed.fact("index_restored"), True, "A：框架声称索引已恢复")
+    H.expect_equal(_index_paths(project), ["other.txt"],
+                   "A：索引必须回到操作前（只保留无关已暂存文件）")
+    H.check(_porcelain(project, "docs/notes.md") == ["?? docs/notes.md"],
+            f"A：新增文件必须回到未跟踪状态：{_porcelain(project, 'docs/notes.md')}")
+    with open(project.path("docs", "notes.md"), "r", encoding="utf-8") as handle:
+        H.expect_equal(handle.read(), "# 本次新增的说明\n", "A：工作树内容不得被改写")
+
+    # B：业务提交成功，归档记录目录第一次提交失败（目录内多个文件）
+    project = _bootstrap_ready_project(env, "g04-b")
+    _staged_other(project)
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "改一行注释")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    project.wf("task-check", "--task", task_id, "--self-review", "单行修正")
+    H.expect_equal(_index_paths(project), ["other.txt"], "B：提交前索引基线")
+    hook = _record_commit_hook(project)
+    try:
+        failed = _archive_with_decision(project, task_id, "WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook)
+    H.expect_equal(failed.fact("stage"), "archive.record", "B：记录段失败")
+    H.expect_equal(failed.fact("index_restored"), True, "B：框架声称索引已恢复")
+    H.expect_equal(_index_paths(project), ["other.txt"],
+                   "B：索引必须回到操作前（归档记录不得留在索引）")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(_head_text(project, f"{record_rel}/task.json") is None,
+            "B：记录段失败时记录不应已在 HEAD")
+    status = _porcelain(project, record_rel)
+    H.check(status and all(line.startswith("??") for line in status),
+            f"B：记录文件应回到未跟踪状态：{status}")
+
+    # C：已跟踪文件修改 + 删除 + 特殊字面文件名；提交失败后索引与工作树都要回到原样
+    project = _bootstrap_ready_project(env, "g04-c")
+    os.makedirs(project.path("docs"), exist_ok=True)
+    with open(project.path("docs", "old.md"), "w", encoding="utf-8") as handle:
+        handle.write("# 旧文档\n")
+    project.git("add", "docs/old.md")
+    project.git("commit", "-qm", "docs: 旧文档")
+    _staged_other(project)
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "改注释并整理文档")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, H.prd(
+        "改注释并整理文档",
+        "改 `src/calc.py` 注释，删除旧文档，新增字面文件名文档。",
+        "- `src/calc.py`\n- `docs/old.md`\n- `docs/[notes].md`",
+        "只改注释与文档，不改行为。",
+        "不改测试、不改基线。",
+        H.plan_block(["src/calc.py", "docs/old.md", "docs/[notes].md"],
+                     [{"id": "a1", "statement": "注释已改且既有测试通过",
+                       "verification_ids": ["v1"]}],
+                     [{"id": "v1",
+                       "invocation": {"kind": "argv",
+                                      "argv": ["python3", "-m", "unittest", "discover",
+                                               "-s", "tests", "-t", "."]},
+                       "cwd": ".", "input_refs": [], "required": True,
+                       "consume_at": "check"}])))
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    os.remove(project.path("docs", "old.md"))
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    with open(project.path("docs", "[notes].md"), "w", encoding="utf-8") as handle:
+        handle.write("# 字面文件名\n")
+    project.wf("task-check", "--task", task_id, "--self-review", "注释与文档整理")
+    H.expect_equal(_index_paths(project), ["other.txt"], "C：提交前索引基线")
+    hook = _fail_commit_hook(project, "^(src/calc\\.py|docs/old\\.md)$")
+    try:
+        failed = _archive_with_decision(project, task_id, "WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook)
+    H.expect_equal(failed.fact("index_restored"), True, "C：框架声称索引已恢复")
+    H.expect_equal(_index_paths(project), ["other.txt"],
+                   "C：索引必须回到操作前（修改、删除、字面文件名都不得留在索引）")
+    H.check(_porcelain(project, "docs/old.md") == [" D docs/old.md"],
+            f"C：删除应仍在工作树：{_porcelain(project, 'docs/old.md')}")
+    H.check(_porcelain(project, "docs/[notes].md") == ["?? docs/[notes].md"],
+            f"C：字面文件名应回到未跟踪：{_porcelain(project, 'docs/[notes].md')}")
+    H.check(_porcelain(project, "src/calc.py") == [" M src/calc.py"],
+            f"C：已跟踪修改应保留在工作树：{_porcelain(project, 'src/calc.py')}")
+    return "提交失败后的索引恢复以真实索引为准（新增/已跟踪/删除/字面名/目录）"
+
+
+def g05_archived_task_not_replace_candidate(env):
+    """G05：已异常归档的任务不得被 next/预览推荐为 task-replace。
+
+    设计稿 §5.6、机制稿 §6.3：task-replace 的对象必须是未归档任务。0.0.77 的
+    `task-abandon` 出口、`status --run`/`gate --run` 与 `run advance` 都推荐 task-replace，
+    而 `task-replace --preview` 返回 WF_OK、正式执行却报 WF_BINDING_MISMATCH。
+    """
+    project = _bootstrap_ready_project(env, "g05")
+    run_id = _create_instance(project)
+    task_id = _instance_task_to_archived(project, run_id)
+    rel = f".wf/.runtime/drafts/{task_id}/abandon.json"
+    draft = project.wf("task-abandon", "--task", task_id, "--draft", "--out", rel)
+    project.fill_draft(draft.fact("written") or rel, "放弃这一步", reason="改由别的方案做")
+    disposition = draft.facts.get("disposition_draft") or []
+    for entry in disposition:
+        entry["action"] = "retain"
+        entry["reason"] = "保留现状由人接手"
+    disposition_rel = f".wf/.runtime/drafts/{task_id}/disposition.json"
+    _write_json(project, disposition_rel, disposition)
+    abandoned = project.wf("task-abandon", "--task", task_id,
+                           "--decision", project.path(rel),
+                           "--disposition", disposition_rel)
+    H.expect_equal(abandoned.facts.get("terminal"), "abnormal", "放弃后的终态")
+    H.check("task-replace" not in (abandoned.next or ""),
+            f"已归档对象不能把 task-replace 当恢复方式：{abandoned.next!r}")
+
+    approved_digest = _read_json(
+        project, f".wf/.runtime/drafts/{task_id}/approve.json")[0].get("object_digest")
+    H.check(approved_digest, "批准草稿未回显 object_digest")
+    replace_rel = f".wf/.runtime/drafts/{task_id}/replace.json"
+    _write_json(project, replace_rel, [{
+        "source": "human:tester", "at": "2026-12-13T00:00:00Z",
+        "subject": f"替换 {task_id}", "choice": "replace",
+        "object_digest": approved_digest,
+        "touch_paths": ["src/calc.py"],
+        "reason": "人以为可以替换已归档任务"}])
+    preview = project.wf("task-replace", "--task", task_id,
+                         "--decision", replace_rel, "--preview",
+                         expect="WF_BINDING_MISMATCH", allow=("WF_BINDING_MISMATCH",))
+    H.expect_equal(preview.code, "WF_BINDING_MISMATCH",
+                   "预览必须与正式执行共用适用性判定（已归档对象不接受替换）")
+
+    for label, argv in (("status --task", ("status", "--task", task_id)),
+                        ("status --run", ("status", "--run", run_id)),
+                        ("gate --run", ("gate", "--due", "before_archive", "--run", run_id)),
+                        ("gate --task", ("gate", "--due", "before_archive", "--task", task_id))):
+        view = project.wf(*argv)
+        H.check("task-replace" not in (view.next or ""),
+                f"{label} 不得把 task-replace 推荐为合法恢复方式：{view.next!r}")
+    advance = project.wf("run", "advance", "--run", run_id,
+                         expect=("WF_SEMANTIC_DECISION", "WF_ACTION_INCOMPLETE"),
+                         allow=("WF_SEMANTIC_DECISION", "WF_ACTION_INCOMPLETE"))
+    exits = json.dumps(advance.facts.get("exits") or [], ensure_ascii=False)
+    H.check("task-replace" not in exits,
+            f"run advance 的出口不得推荐已归档对象不接受的 task-replace：{exits}")
+    H.check("run terminate" in exits,
+            f"run advance 必须保留真实的 run terminate 出口：{exits}")
+
+    # 合法的 run terminate 必须真实执行到实例与关联任务均完整持久化
+    plan_rel = _terminate_plan(project, run_id, [task_id], name="g05-terminate.json")
+    commit_rel = _run_commit_decision(project, run_id, "终止记录组", name="g05-commit.json")
+    terminated = project.wf("run", "terminate", "--run", run_id,
+                            "--plan", plan_rel, "--decision", commit_rel)
+    H.expect_equal(terminated.fact("terminal"), "abnormal", "实例终态")
+    H.expect_equal(terminated.fact("persisted"), True, "终止必须真实持久化")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(_head_text(project, f"{record_rel}/task.json") is not None,
+            "任务记录必须在 HEAD")
+    H.check(_head_text(project, f".wf/workflow-runs/{run_id}.json") is not None,
+            "实例记录必须在 HEAD")
+    H.check(_record_porcelain(project) == [],
+            f"终止完成后记录面应干净：{_record_porcelain(project)}")
+    H.expect_equal(project.wf("status").facts.get("pending_records"), [],
+                   "终止完成后不应有 pending_records")
+    return "已归档对象不再被推荐/预览为 task-replace；run terminate 真实执行到完整持久化"
+
+
+def g06_shallow_history_not_false_pending(env):
+    """G06：历史不可核实不得被误判成"明确未提交、需要重新归档"。
+
+    0.0.77：浅克隆里任务记录已在 HEAD，但 `action.head_before` 下界不可达 → status/gate
+    认为 record_pending 并指向 archive；执行 archive 返回 WF_PERSISTENCE_FAILED，
+    再次 status 仍指向同一无效操作。机制稿 §5.3/§5.4：能证明已持久化 / 能证明未提交 /
+    不可核实必须分开表达。
+    """
+    project = _bootstrap_ready_project(env, "g06")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "改一行注释")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    project.wf("task-check", "--task", task_id, "--self-review", "单行修正")
+    archived = H.archive(project, task_id)
+    H.check((archived.facts.get("archive_persisted") or {}).get("persisted") is True,
+            "源项目归档记录必须已持久化")
+
+    clone = project.path("..", "g06-clone")
+    done = project.run_tool(["git", "clone", "--depth", "1", "file://" + project.root, clone])
+    H.check(done.returncode == 0, f"浅克隆失败：{done.stderr}")
+    # 克隆里的运行时必须与被测部署模式一致：否则对照组会拿源码树跑浅克隆，
+    # 把"发行树是否仍有该缺陷"测成假绿。
+    shallow = H.Project(clone, deploy=env.deploy)
+    H._deploy(shallow)
+    H.expect_equal(shallow.git("rev-list", "--count", "HEAD").stdout.strip(), "1",
+                   "浅克隆必须只有一条历史")
+    H.check(shallow.git("cat-file", "-e", "HEAD~1", check_ok=False).returncode != 0,
+            "浅克隆里下界提交必须不可达")
+    H.check(_head_text(shallow, f"{_archived_record_rel(shallow, task_id)}/task.json") is not None,
+            "浅克隆 HEAD 必须含任务记录")
+
+    view = shallow.wf("status", "--task", task_id)
+    H.check("archive" not in (view.next or ""),
+            f"记录已在 HEAD 时不得要求重新归档：{view.next!r}")
+    gate = shallow.wf("gate", "--due", "before_archive", "--task", task_id)
+    H.check("记录组尚未入库" not in (gate.next or ""),
+            f"记录已在 HEAD 时 gate 不得报待提交：{gate.next!r}")
+    resumed = shallow.wf("archive", "--task", task_id)
+    H.expect_equal(resumed.code, "WF_OK", "记录已在 HEAD 时 archive 不得报持久化失败")
+    H.check((resumed.facts.get("archive_persisted") or {}).get("persisted") is True,
+            "浅克隆里也必须能证明记录已持久化")
+    H.expect_equal(shallow.wf("status").facts.get("pending_records"), [],
+                   "浅克隆不应把已入库记录报成待提交")
+
+    # 对照：完整历史的副本结论一致（不得因浅克隆而改变语义）
+    full = project.path("..", "g06-full")
+    done = project.run_tool(["git", "clone", "file://" + project.root, full])
+    H.check(done.returncode == 0, f"完整克隆失败：{done.stderr}")
+    complete = H.Project(full, deploy=env.deploy)
+    H._deploy(complete)
+    full_view = complete.wf("status", "--task", task_id)
+    H.check("archive" not in (full_view.next or ""),
+            f"完整历史副本同样不得要求重新归档：{full_view.next!r}")
+    return "浅克隆中已入库记录被证明为已持久化，不再误报待提交"
+
+
 # --------------------------------------------------------------- 注册表
 
 
@@ -4083,4 +5017,16 @@ REGISTRY = [
                m18_review_in_flight_recheck),
     H.Scenario("M19", "§七.6 完整多步骤业务工作流（输入/上游产物/审查/失败修正/采纳/归档）",
                m19_full_multi_step_workflow),
+    H.Scenario("G01", "G01：run terminate 内部子任务记录失败后的父/子完成条件",
+               g01_terminate_child_record_failure),
+    H.Scenario("G02", "G02：task-replace 切换游标后旧任务记录失败的可恢复性",
+               g02_task_replace_cursor_moved_record_failure),
+    H.Scenario("G03", "G03：manual 验证决定必须绑定声明输入",
+               g03_manual_decision_input_binding),
+    H.Scenario("G04", "G04：提交失败后的索引恢复以真实索引为准",
+               g04_index_restore_truth),
+    H.Scenario("G05", "G05：已归档任务不被推荐/预览为 task-replace",
+               g05_archived_task_not_replace_candidate),
+    H.Scenario("G06", "G06：历史不可核实与明确未提交必须区分",
+               g06_shallow_history_not_false_pending),
 ]

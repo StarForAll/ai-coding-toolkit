@@ -2558,7 +2558,7 @@ def advance(ctx, args):
                          "exits": [f"重入原操作 `{resume.get('command')}` 续做记录组提交"
                                    "（放弃决定与逐项处置都在记录里，不需要重新决定）",
                                    "用 `status --task` 核对记录已入库后，再按实例处置继续"
-                                   "（`run terminate` / `task-replace`）",
+                                   "（`run terminate`；已归档对象不接受 task-replace）",
                                    "不要用 `archive`（它只续做正常归档），也不要用 `run advance`"]},
                         next_="该步骤任务已异常归档但记录组未入库：先重入 "
                               f"`{resume.get('command')}` 续做提交，再按实例处置继续"
@@ -2581,17 +2581,18 @@ def advance(ctx, args):
                         next_="该步骤任务已正常归档但记录组未入库：先重入 `archive --task "
                               f"{task_id}` 续做提交，再重入 run advance（不要终止实例）")
                 elif task.get("terminal"):
-                    # 任务已异常归档：本步骤不会再被满足，实例层只剩「终止或替换」两条路
+                    # 任务已异常归档：本步骤不会再被满足，实例层只剩「终止」这一条真实出口。
+                    # 已归档对象不接受 task-replace（设计稿 §5.6、机制稿 §6.3）：不能把预览会
+                    # 放行、正式执行必被拒的入口推荐成恢复方式（0.0.77 复现的 G05）。
                     raise DefinitionError(
                         "WF_SEMANTIC_DECISION",
                         {"reason": "task ended abnormally; step is not satisfied",
                          "step": current, "task": task_id,
                          "terminal": task.get("terminal"),
                          "exits": ["run terminate：按逐任务处置计划（放弃/保留）异常终止实例",
-                                   "由人裁定替换该步骤的任务（task-replace）后重建推进",
                                    "若目标是继续做这件事：**新建任务承载**（新任务有自己的 Plan/批准），"
-                                   "不在已归档的旧步骤上推进"]},
-                        next_="该步骤任务已异常归档：实例不再推进本步骤；用 run terminate 逐任务处置，或由人裁定替换")
+                                   "不在已归档的旧步骤上推进（已归档对象不再接受替换）"]},
+                        next_="该步骤任务已异常归档：实例不再推进本步骤；用 run terminate 逐任务处置")
             elif recorded.get("kind") in ("satisfied", "skipped"):
                 # 人判答复、或按 creation 声明略过的步骤：结果已在盘上，重入即结案
                 settled = current
@@ -3847,6 +3848,16 @@ def _run_disposable_tasks(ctx, run):
         found.append({"task": task_id, "step_id": step_id, "source": "step",
                       "archived": record.get("status") == "archived"})
     known = {item["task"] for item in found}
+    # 被替换的旧任务：`task_map` 已改指继任者，旧 id 只留在 `superseded_ids`。
+    # 不枚举它，游标移走后的旧任务记录组对实例视图完全不可见（G02 的发现面）。
+    for step_id, mapping in sorted((run.get("task_map") or {}).items()):
+        for old_id in (mapping or {}).get("superseded_ids") or []:
+            if not isinstance(old_id, str) or not old_id or old_id in known:
+                continue
+            record = tasks_mod.load_task(ctx.root, old_id) or {}
+            found.append({"task": old_id, "step_id": step_id, "source": "superseded",
+                          "archived": record.get("status") == "archived"})
+            known.add(old_id)
     for entry in (run.get("sequence_changes") or []):
         if not isinstance(entry, dict):
             continue
@@ -3859,6 +3870,91 @@ def _run_disposable_tasks(ctx, run):
                       "resume_task": entry.get("resume_task")})
         known.add(task_id)
     return found
+
+
+def _archived_task_settlements(ctx, run):
+    """实例下已归档任务的记录组状态（终止完成的**子后置条件**，唯一投影）。"""
+    from . import tasks as tasks_mod
+
+    found = []
+    for item in _run_disposable_tasks(ctx, run):
+        task_id = item["task"]
+        task = tasks_mod.load_task(ctx.root, task_id)
+        if not isinstance(task, dict) or task.get("status") != "archived":
+            continue
+        try:
+            settlement = tasks_mod.settlement_facts(ctx.root, task)
+        except Exception as exc:      # noqa: BLE001 — 读不出的事实照实上报
+            settlement = {"settled": False, "pending_record": False,
+                          "unverifiable": True, "state": "unverifiable",
+                          "reason": f"unreadable: {exc}"}
+        found.append({"task": task_id, "step_id": item.get("step_id"),
+                      "source": item.get("source"), "settlement": settlement})
+    return found
+
+
+def pending_task_records(ctx, run):
+    """实例下记录组未闭合的已归档任务（只读投影；`status --run`/`ready` 共用）。"""
+    found = []
+    for item in _archived_task_settlements(ctx, run):
+        settlement = item["settlement"]
+        if settlement.get("settled"):
+            continue
+        found.append({"task": item["task"], "step_id": item.get("step_id"),
+                      "state": settlement.get("state"),
+                      "terminal": settlement.get("terminal"),
+                      "record": settlement.get("record"),
+                      "resume": settlement.get("resume"),
+                      "reason": settlement.get("reason")})
+    return found
+
+
+def _resume_child_records(ctx, run, run_lock):
+    """续做实例下已归档任务的记录组（原操作的固定步骤，不重新决定）。
+
+    返回 `(children, run_lock)`；每项 `{task, state, record, resume, error?, stage?}`。
+    单项失败不阻断其余任务：父操作随后按"是否还有未闭合子记录"决定 persisted。
+    """
+    from . import tasks as tasks_mod
+
+    outcome = []
+    for item in _run_disposable_tasks(ctx, run):
+        task_id = item["task"]
+        task = tasks_mod.load_task(ctx.root, task_id)
+        if not isinstance(task, dict) or task.get("status") != "archived":
+            continue
+        try:
+            settlement = tasks_mod.settlement_facts(ctx.root, task)
+        except Exception as exc:      # noqa: BLE001
+            outcome.append({"task": task_id, "state": "unverifiable",
+                            "reason": f"unreadable: {exc}"})
+            continue
+        if settlement.get("settled") or settlement.get("unverifiable"):
+            outcome.append({"task": task_id, "state": settlement.get("state"),
+                            "record": settlement.get("record"),
+                            "reason": settlement.get("reason")})
+            continue
+        try:
+            resumed, run_lock = tasks_mod.resume_archived_record_group(
+                ctx, task_id, run_lock)
+        except Exception as exc:      # noqa: BLE001 — 记录真实失败事实，继续处理其余任务
+            outcome.append({"task": task_id, "state": "pending",
+                            "record": settlement.get("record"),
+                            "resume": settlement.get("resume"),
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "stage": (getattr(exc, "facts", {}) or {}).get("stage")})
+            continue
+        outcome.append({"task": task_id,
+                        "state": "settled" if resumed.get("persisted") else
+                                 ("unverifiable" if resumed.get("unverifiable") else "pending"),
+                        "record": resumed.get("record"),
+                        "resume": settlement.get("resume"),
+                        "reason": resumed.get("reason")})
+    return outcome, run_lock
+
+
+def _pending_child_records(children):
+    return [item for item in children if item.get("state") != "settled"]
 
 
 def _terminate_preview(ctx, run_id):
@@ -3964,7 +4060,36 @@ def terminate(ctx, args):
         _run_probe = load_run(ctx.root, run_id)
         if isinstance(_run_probe, dict) and _run_probe.get("terminal") \
                 and not _run_persist_pending(ctx, _run_probe, run_id):
-            return _terminal_resume_result(_run_probe, run_id)
+            # 父记录已闭合，但终止的完成条件还包括每个已归档子任务的记录后置条件。
+            # 0.0.77 会在这里直接报"已完成"，把子任务的未闭合记录留在工作区（G01）。
+            _children = _archived_task_settlements(ctx, _run_probe)
+            _left = _pending_child_records(_children)
+            if not _left:
+                return _terminal_resume_result(_run_probe, run_id)
+            _children, run_lock = _resume_child_records(ctx, _run_probe, run_lock)
+            _left = _pending_child_records(_children)
+            if _left:
+                raise DefinitionError(
+                    "WF_PERSISTENCE_FAILED",
+                    {"reason": "run ended but child task record groups are not committed",
+                     "stage": "terminate.child_record", "run": run_id,
+                     "children": _left,
+                     "exits": ["按每个任务的 `resume.command` 续做记录组提交"
+                               "（授权与逐项处置都在记录里，不需要重新决定）",
+                               "补齐后重入 `run terminate --run <id>` 核对；不需要重新决定"]},
+                    next_="实例已结束，但关联任务的记录组尚未闭合：先按 children 的 resume 续做，"
+                          "再重入 run terminate 核对")
+            return codes.result(
+                "WF_OK",
+                object={"id": run_id},
+                position_=codes.position(
+                    scope="run",
+                    action_id=(_run_probe.get("action") or {}).get("id"),
+                    action_state=(_run_probe.get("action") or {}).get("state")),
+                next_="实例已完成并持久化；关联任务的记录组已一并补齐",
+                facts={"run": run_id, "terminal": _run_probe.get("terminal"),
+                       "resumed": True, "persisted": True, "children": _children,
+                       "note": "重入补齐了关联任务的记录组，未重做终止判定"})
         # 对象由显式 `--run` 给出；不是本实例时只读接收“停止请求”（机制稿 §7.4）。
         holder = {"kind": "session", "id": key,
                   "scope": {"object": {"kind": "run", "id": run_id}}}
@@ -4010,9 +4135,21 @@ def terminate(ctx, args):
                                                          if isinstance(entry, dict)] if isinstance(raw, list)
                                             else ([raw] if isinstance(raw, dict) else [])}
             # 重入只补固定提交步骤：判定留在锁内，提交由 `_pending_persist` 释放锁后执行。
-            return _pending_persist(ctx, run, run_id,
-                                    _terminate_decisions(entries, extra_decisions),
-                                    "terminate", run_lock)
+            _children, run_lock = _resume_child_records(ctx, run, run_lock)
+            _payload = _pending_persist(ctx, run, run_id,
+                                        _terminate_decisions(entries, extra_decisions),
+                                        "terminate", run_lock)
+            _left = _pending_child_records(_children)
+            if _left:
+                raise DefinitionError(
+                    "WF_PERSISTENCE_FAILED",
+                    {"reason": "run ended but child task record groups are not committed",
+                     "stage": "terminate.child_record", "run": run_id,
+                     "children": _left,
+                     "exits": ["按每个任务的 `resume.command` 续做记录组提交",
+                               "补齐后重入 `run terminate --run <id>` 核对"]},
+                    next_="实例已结束，但关联任务的记录组尚未闭合：先按 children 的 resume 续做")
+            return _payload
         # 快照在任何业务写入之前读一次：缺失/失配即零写入退出（不再留半写状态）
         doc, _snapshot_bytes = fixed_snapshot(ctx, run)
 
@@ -4165,6 +4302,11 @@ def terminate(ctx, args):
                 tasks_mod.save_task(ctx.root, directory, task)
                 applied[task_id] = {"disposition": "keep", "paused": bool(task.get("paused"))}
 
+        # ④b 子任务记录组：终止的完成条件包含每个已归档任务的记录真实后置条件。
+        # 已归档任务在这里只续做原操作（放弃 → task-abandon；正常归档 → archive），
+        # 不重复处置业务状态；失败项进入 children，由持久化声明如实反映。
+        children, run_lock = _resume_child_records(ctx, run, run_lock)
+
         # ⑤ 未生成的步骤记 not_executed（不建空壳任务）；`doc` 来自 ③ 之前的单次读取
         step_results = dict(run.get("step_results") or {})
         for step in _ordered_steps(doc or {}):
@@ -4183,9 +4325,22 @@ def terminate(ctx, args):
     # 记录组提交（git 子进程，可能含 hook/签名）在锁外（机制稿 §4.1）。
     outcome, run = _commit_run_records(
         ctx, run, run_id, _terminate_decisions(entries, extra_decisions), "terminate")
-    persisted = outcome["persisted"]
+    _left = _pending_child_records(children)
+    persisted = bool(outcome["persisted"]) and not _left
     commit_result = outcome["commit"]
     record_rel = outcome["record"]
+    if _left:
+        raise DefinitionError(
+            "WF_PERSISTENCE_FAILED",
+            {"reason": "run terminated but child task record groups are not committed",
+             "stage": "terminate.child_record", "run": run_id,
+             "record_persisted": bool(outcome["persisted"]),
+             "children": _left,
+             "exits": ["按每个任务的 `resume.command` 续做记录组提交"
+                       "（授权与逐项处置都在记录里，不需要重新决定）",
+                       "补齐后重入 `run terminate --run <id>` 核对；不需要重新决定"]},
+            next_="实例已终止，但关联任务的记录组尚未闭合：先按 children 的 resume 续做，"
+                  "再重入 run terminate 核对（不要重新决定）")
     stale = [step for step in ("save_closing", "apply_tasks", "write_terminal")
              if not _terminate_step_done(ctx, run_id, step, entries)]
     if not persisted:
@@ -4208,6 +4363,7 @@ def terminate(ctx, args):
                "closing": run["closing"], "applied": applied,
                "step_results": run["step_results"], "persisted": persisted,
                "record": record_rel, "commit": commit_result,
+               "children": children,
                },
     )
 

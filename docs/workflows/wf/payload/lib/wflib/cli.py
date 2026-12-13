@@ -70,7 +70,14 @@ def archive_pending_next(ctx, task):
         settlement = _tasks_mod.settlement_facts(ctx.root, task)
     except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
         return None
-    if settlement.get("settled") or not settlement.get("pending_record"):
+    if settlement.get("settled"):
+        return None
+    if settlement.get("unverifiable"):
+        # 记录不在 HEAD、工作树也没有差异：不能证明已完成，也不等于已经证明需要重新提交。
+        return ("归档记录无法核实（" + str(settlement.get("reason") or "unknown")
+                + "）：按 `inspect` 的治理问题核对归档目录与历史下界；"
+                "不要重复 archive（提交不能证明的事实），也不要把对象当作已持久化")
+    if not settlement.get("pending_record"):
         return None
     resume = settlement.get("resume") or {}
     if resume.get("operation") == "task-abandon":
@@ -93,12 +100,15 @@ def pending_records_next(records):
         return None
     commands = [(item.get("resume") or {}).get("command") for item in records]
     commands = [item for item in commands if item]
+    unverifiable = [item for item in records if item.get("state") == "unverifiable"]
     if not commands:
         return ("有归档记录未闭合、提交事实不可核实（见 facts.pending_records）：先按 `inspect` "
                 "的治理问题核对记录目录，再决定补提交或交人裁定；不要用 task-new 另开对象")
     extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_records）"
+    tail = ("；另有 " + str(len(unverifiable)) + " 个记录不可核实（state=unverifiable）："
+            "按 `inspect` 核对，不要重复提交") if unverifiable else ""
     return (f"有 {len(records)} 个归档记录组未入库：先重入 `{commands[0]}` 续做记录组提交"
-            f"{extra}；补齐后再选择新对象（不要用 task-new 把它们留在工作区）")
+            f"{extra}；补齐后再选择新对象（不要用 task-new 把它们留在工作区）{tail}")
 
 
 class CliError(Exception):
@@ -1706,6 +1716,20 @@ def cmd_ready(ctx, args):
                 _cursor_settlement = {}
             if _cursor_settlement.get("pending_record"):
                 blockers_for_run.append("record_pending")
+            elif _cursor_settlement.get("unverifiable"):
+                blockers_for_run.append("record_unverifiable")
+            # 游标只指一个任务；实例的持久化完成条件覆盖全部已归档子任务（含被替换的旧任务）。
+            try:
+                from . import runs as _runs_mod
+                _child_records = _runs_mod.pending_task_records(ctx, record)
+            except Exception:      # noqa: BLE001 — 只读投影失败不新增阻断
+                _child_records = []
+            if any(item.get("state") == "pending" for item in _child_records) \
+                    and "record_pending" not in blockers_for_run:
+                blockers_for_run.append("record_pending")
+            if any(item.get("state") == "unverifiable" for item in _child_records) \
+                    and "record_unverifiable" not in blockers_for_run:
+                blockers_for_run.append("record_unverifiable")
         run_candidates.append({
             "id": run_id,
             "workflow_id": record.get("workflow_id"),
@@ -2242,7 +2266,9 @@ COMMAND_HELP = {
                           "（裸文件名按任务目录；带目录的相对路径按 cwd；`.wf/` 前缀按项目根；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））；"
                           "默认不覆盖已有文件。不给则只打印。写的是输入骨架，不产生判定字段",
                  "--force": "与 --out 同用：覆盖已存在的草稿目标（默认拒绝，避免把已填结论改回 TODO）",
-                 "--decision-draft": "只读生成决定骨架：人工验证/直接验收项预填 plan_version/object_digest 与 content_digest（分项按 content_paths 取；与 --workspace-exclusion 同用，摘要按排除后的分类）；"
+                 "--decision-draft": "只读生成决定骨架：人工验证/直接验收项预填 plan_version/object_digest 与 content_digest"
+                                     "（分项按 content_paths 取；与 --workspace-exclusion 同用，摘要按排除后的分类）；"
+                                     "人工验证项声明了本地 input_refs 时同时预填 `inputs_digest`（按当前声明输入计算）；"
                                      "触及批准面的外部提交也给出 `commit`/`diff_digest` 与提交后通过的验证候选（`v:<id>`）。"
                                      "不落盘、不要求写权；与 --review-notes-draft 互斥",
                  "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。"
@@ -2257,6 +2283,8 @@ COMMAND_HELP = {
                                "`object_digest` 取规划批准的对象摘要（或给 `plan_version` = `status --json` 的 `facts.task.plan_version`）、"
                                "`content_digest` = `status --json` 的 `facts.delivery.content_digest`——该项声明了 `content_paths` 时改取 `facts.delivery.item_content_digests[该项id]`（分项摘要：其他路径的修复不影响本项结论，未声明项仍取全任务摘要）"
                                "（人看到的交付内容变了，旧结论不沿用；缺 `content_digest`：manual 项 `not_run`、直接验收 `pending`）。"
+                               "人工验证项声明了本地 `input_refs` 时，决定还须绑定 `inputs_digest`（`--decision-draft` 按当前声明输入预填）："
+                               "声明输入变化或缺失后，旧决定不能重新证明通过；未声明本地输入时该字段为 null（不额外要求重复确认）。"
                                "重复调试声明（`debug_declaration`）与 debug-ruling 裁定均已退役："
                                "失败次数由 Check 记录与 `--run-verification` 的运行自动计数，不再接受人工声明。",
                  "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）",

@@ -242,15 +242,11 @@ class AbandonResumeLockWindowTest(unittest.TestCase):
                 thread.join(timeout=5)
                 return {"committed": True, "paths": list(paths)}
 
-            calls = {"count": 0}
-
-            def committed(_root, _rel):
-                calls["count"] += 1
-                return calls["count"] > 1
-
             ctx = type("C", (), {"root": root})()
+            # 续做的"是否已结案"判据现在是 `settlement_facts`（记录组事实），不再用
+            # `_record_committed` 探路；提交后的回读仍是 `_record_committed`。
             with mock.patch.object(tasks, "_commit_paths", side_effect=probe), \
-                    mock.patch.object(tasks, "_record_committed", side_effect=committed), \
+                    mock.patch.object(tasks, "_record_committed", return_value=True), \
                     mock.patch.object(tasks, "_moved_from", return_value=None):
                 payload, returned = tasks._abandon_resume(ctx, task_id, handle)
             self.assertEqual((payload or {}).get("code"), "WF_OK")

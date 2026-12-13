@@ -86,7 +86,7 @@
 | 知识回流 | `S14` spec 更新及知识回流 | `spec-update` 写入并同步索引；Check 留痕 |
 | 实例生命周期 | `S15`、`D01` | 定义 → create → advance → 任务四阶段 → 末步结案 → `run finish`；`status --run` 是实例只读入口 |
 | 提交失败重试 | `S16` 归档提交失败及安全重试 | 记录段失败停在可续做态；重入走续做提交、无重复提交 |
-| 收工处置 | `S17` 收工处置改动与保留 WIP 恢复 | `stop` 分组 commit/keep → 暂停 → `task-resume` → Check → 归档；keep 只限批准触碰面内 |
+| 收工处置 | `S17` 收工处置改动与保留 WIP 恢复 | `stop` 分组 commit/keep → 暂停 → `task-resume` → Check → 归档；keep 只限批准触碰面内；归档草稿如实列出保留草稿，不接手被 `WF_WIP_UNRESOLVED` 拒，明确接手后按**完整提交区间**核对（恰一次提交、HEAD 为暂停期间真实字节、记录组不带它） |
 | 规则文件与授权 | `S18` 规则文件与提交授权同口径 | 规则文件在授权内即提交；缺授权被 `WF_WIP_UNRESOLVED` 拒并给出口 |
 | 两段式 Check | `S19` 两段式 Check 与成果复用 | `--prepare/--finalize` 不重跑验证（按 `evidence_ref` 同一份运行证据）；缺 `--prepare` 报 `WF_ACTION_INCOMPLETE` |
 | 实例控制步骤 | `S20` 实例暂停/恢复/异常终止 | `run pause` 连带冻结当前任务；`run resume` 默认解除；`run terminate` 无授权停在 `persisted=false` 并给补授权出口 |
@@ -103,11 +103,17 @@
 | 不可解析的来源引用 | `F02` | 不存在的步骤/动作、自引用、未声明产物在**批准草稿**即 `WF_USAGE_INVALID`（逐条 `reason`/`fix`）；正对照：合法 `from: action` 产物可消费且内容变化让旧 Check 失效 |
 | 合法略过与实例产物来源 | `F02B` | 判点答复记 `skipped` 后，`from: step` 按 `skip.downstream` 消费：`replacement` 进入输入身份（改它旧 Check 失效、归档被拒、恢复原字节后成立）；`unused` 不要求替代文件、不阻断 Check；动作级 `waived` 的替代与前序 `step_artifact` 产物同样进入输入身份 |
 | `artifact_ref` 输入 | `F03`、`F03B` | `artifact_ref → project` 与 `→ step` 都按其引用对象解析、进入输入身份；字符串值在创建入口被拒；与 `input → path` 等效 |
-| 放弃的记录段失败 | `F04` | 两轴四视图同指 `task-abandon`（不是 `archive`）；`archive` 明确拒绝并给原操作出口；只带任务 id 续做；实例按 `run terminate`/`task-replace` 处置 |
+| 放弃的记录段失败 | `F04` | 两轴四视图同指 `task-abandon`（不是 `archive`）；`archive` 明确拒绝并给原操作出口；只带任务 id 续做；实例按 `run terminate` 处置（已归档对象不接受 `task-replace`，next/出口也不得推荐它） |
 | 待提交记录组的发现 | `F05` | 丢弃任务 id 后 `status`/`--short`/`--deep`/`ready` 都给出 `pending_records` 与可执行续做；只带任务 id 即可补齐记录组；期间新任务不被阻断 |
 | 实质规划变更 | `M13` | 真跑 `task-replan` 回 Plan → 改 PRD（新触碰路径 + v2 验收）→ 重新批准 → 重新开工 → 归档并提交新路径 |
 | 审查在途 + 同内容复检 | `M18` | 同内容 `task-check` 不产生新轮、不报审查失效；换上下文（新进程、只带 `--task`）判定原轮后归档 |
 | 完整多步骤业务工作流（§七.6） | `M19` | 同一实例两步：s1 非空验证输入（读 spec 索引）→ s2 复杂任务消费 `from: step` 上游产物 → 首次实施让上游用例失败 → 修 → 外审 + 采纳建议重检 → 两次安全归档 → `run finish` 结案 |
+| 终止内部子记录失败 | `G01` | 首次 terminate 在 `abandon.record` 失败；连续第二次失败后父实例若声称持久化，子记录必须在 HEAD；只带任务 id 续做子记录；重入原计划后父/子记录同时入库、`pending_records=[]`、重入不产生新提交；正对照（无故障一次完成）、空实例、多任务实例 |
+| 替换切换游标后旧记录失败 | `G02` | `task-replace` 失败后游标已指向继任者：`status` 发现旧任务的 `pending_records` 并给 `task-abandon`；续做后旧记录在 HEAD；继任者只建立一次、旧任务不恢复业务写入 |
+| 人工验证决定绑定输入 | `G03` | 声明 `input_refs` 的 manual 验证：输入不变可复用；仅改该输入 → 旧决定重放 `WF_CHECK_FAILED` 并给重出骨架出口；删除输入 → 点名缺失、新旧决定都不能通过、恢复后可完成；无关文件变化不要求重复确认；新决定可完成归档 |
+| 提交失败后的索引恢复 | `G04` | 新增未跟踪文件、已跟踪修改、删除、特殊字面文件名、记录目录多文件：提交失败后索引必须回到操作前（只保留无关已暂存文件），工作树内容不变；以真实 `git diff --cached` 回读为准 |
+| 已归档对象不被推荐替换 | `G05` | 已异常归档任务的 `task-abandon` 出口、`status --task/--run`、`gate --task/--run`、`run advance` 出口都不得推荐 `task-replace`；`task-replace --preview` 与正式执行同判据拒绝；合法 `run terminate` 真实执行到实例与任务记录都持久化 |
+| 历史不可核实与明确未提交 | `G06` | 浅克隆（下界不可达）里记录已在 HEAD：`status`/`gate` 不要求重新归档、`archive` 不报持久化失败、`pending_records=[]`；完整历史副本结论一致 |
 
 `--deploy release` 用人发起版本 bump 后重建的发行根（`docs/workflows/wf-release/install.py --source`）
 安装到临时项目：0.0.68 上 23 个既有场景全绿；新增的严格断言与 S21 在 0.0.68 上**按预期红**
@@ -126,6 +132,12 @@
 `--deploy release`（0.0.76 对照组）跑 `F01`/`F02`/`F02B`/`F03`/`F03B`/`F04`/`F05` 全部 **红**（exit 1），
 `M13`/`M18` 两边都绿（它们是覆盖缺口场景，不是缺陷复现）。组合矩阵、证据等级（E1–E4）、
 F01–F05 的复现链与修复后结果见 [acceptance-matrix](./analysis/acceptance-matrix.md) §5–§6。
+
+2026-12-13（G01–G06 / T01 轮，基线 0.0.77）：源码树 dev 部署 **49/49 全绿**（新增 `G01`–`G06`；
+`S17` 按 T01 改写为"keep 与最终接手分别表达 + 完整提交区间核对"）。`--deploy release`（0.0.77
+对照组）跑 `G01`/`G03`/`G04`/`G05`/`G06` 全部 **红**（exit 1），证明验收层对已发布版本仍有区分力；
+`G02` 在 0.0.77 上的失败形态是 `task-abandon` 被 `WF_BINDING_MISMATCH` 拒（复现时已单独记录）。
+复现链、修复点、独立 Git 证据与未覆盖边界见 [acceptance-matrix](./analysis/acceptance-matrix.md) §6.1。
 
 **未覆盖（本层仍缺）**：Trellis 迁移/共存、维护写者（repair/upgrade/uninstall）、真实压缩后接续、
 多宿主并行写同一文件仍只在机制回归层覆盖；本层不测宿主 hook 注入。
