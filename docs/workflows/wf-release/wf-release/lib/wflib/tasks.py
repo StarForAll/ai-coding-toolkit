@@ -3395,6 +3395,29 @@ def _prior_step_artifact_path(ctx, task, item):
         ctx, task, item.get("stored_in"), consumer_ids=[str(item.get("id"))])
 
 
+def _reject_unconsumable_input_refs(block, task):
+    """批准前拒掉**无法被消费**的 `input_refs` 声明（唯一判据在 `check.input_ref_problems`）。
+
+    此前批准只核条目形状（`from` 在取值域内、必填字段非空），绝对路径与"普通任务用
+    `from=input/step/action`"都能过签：绝对路径在锚点侧按 `paths.normalize` 被静默跳过，
+    执行侧按 `os.path.join` 却真的读它——已批准的输入既被消费又不参与输入身份，真实测试
+    全红而 C1 仍为 true（0.0.74 发行树复现）。这里在**生产端**同一判据上拒绝，出口写清
+    该写什么；消费者用同一个 `resolve_input_ref` 解析，不再有第二套语义。
+    """
+    from . import check as check_mod
+
+    problems = check_mod.input_ref_problems(block.get("verifications") or [],
+                                            instance=bool((task or {}).get("run_id")))
+    if not problems:
+        return
+    first = problems[0]
+    raise TaskError(first.get("code") or "WF_USAGE_INVALID", {
+        "reason": "verification input_refs declaration cannot be consumed",
+        "problems": problems,
+        "exits": [item["fix"] for item in problems if item.get("fix")],
+    }, next_=(first.get("fix") or "按 problems 修正 input_refs 后重新批准"))
+
+
 def step_verification_problems(execution, plan, root=None, *, ctx=None, task=None):
     """实例步骤声明的验证经**落点 id** 镜像进已批准 plan（批准时核）。
 
@@ -3680,6 +3703,9 @@ def cmd_task_approve(ctx, args):
             }, next_="先写 PRD（含 wf-plan 块）再生成批准草稿；正式批准会按同一判据拒绝")
         _block, _block_errors = parse_plan_block(prd_text)
         problems = list(_block_errors)
+        if not _block_errors:
+            # 与正式批准同一判据（`check.input_ref_problems`）：不能消费的声明不留在人签字前。
+            _reject_unconsumable_input_refs(_block, task)
         pending_qs = extract_plan_questions(prd_text)
         if not problems:
             from . import templates as templates_mod
@@ -4038,6 +4064,7 @@ def cmd_task_approve(ctx, args):
             block, errors = parse_plan_block(prd_text)
             if errors:
                 raise TaskError("WF_TEMPLATE_INCOMPLETE", {"problems": errors})
+            _reject_unconsumable_input_refs(block, task)
             _ambiguous, _pairs, _conflict_exits = human_id_conflict(block, task.get("execution"))
             if _ambiguous:
                 raise TaskError("WF_TEMPLATE_INCOMPLETE", {
@@ -4367,36 +4394,21 @@ def _run_start_verifications(ctx, task):
     # 验证输入的存在性只在**消费时点**核（check 消费的输入由本任务 Check 产出时，
     # 开工时文件还不存在是正常状态；开工这里只核目录/不可读这类无法在消费前修复的问题）。
     # 可选且未被验收引用的验证不属于开工门禁（与执行/证据复核共用 `_must_run_verification`）。
+    # 解析语义不在本入口重写：与批准期、Check 锚点、执行期共用 `check.declared_input_problems`
+    # （此前这里另写一份"绝对路径用 os.path.isabs 接受"的判据，是 P01 的第三个消费面）。
     for verification in plan.get("verifications") or []:
         if not check_mod._must_run_verification(verification, referenced):
             continue
         if verification.get("consume_at") != "start":
             continue
-        for ref in verification.get("input_refs") or []:
-            if not isinstance(ref, dict) or ref.get("from") != "project":
-                continue
-            rel = ref.get("path")
-            if not isinstance(rel, str) or not rel.strip():
-                continue
-            absolute = rel if os.path.isabs(rel) else os.path.join(ctx.root, rel)
-            if os.path.isdir(absolute):
-                raise TaskError("WF_VERIFICATION_UNREADY", {
-                    "reason": "verification input_refs must name files, not directories",
-                    "verification": verification.get("id"), "path": rel,
-                    "exits": ["把 input_refs 改成实际文件路径；目录请展开为文件清单后重试"]})
-            if os.path.exists(absolute) and not os.access(absolute, os.R_OK):
-                raise TaskError("WF_VERIFICATION_UNREADY", {
-                    "reason": "verification input is not readable",
-                    "verification": verification.get("id"), "path": rel,
-                    "exits": ["修正文件权限或换一个可读路径后重试"]})
-            # 缺失的声明输入不能带着"往脚本里塞默认样本"的歧义开工：脚本退回样本/跳过用例
-            # 仍可能 exit 0，而这项验证的结论就建立在不完整输入上。消费时点就是现在。
-            if not os.path.exists(absolute):
-                raise TaskError("WF_VERIFICATION_UNREADY", {
-                    "reason": "declared verification input missing at its consume point",
-                    "verification": verification.get("id"), "path": rel,
-                    "exits": ["生成/恢复该输入后重跑 task-start",
-                              "确实不再依赖它：回 Plan 把 input_refs 去掉并重新批准"]})
+        _input_problems = check_mod.declared_input_problems(ctx, verification, task)
+        if _input_problems:
+            raise TaskError("WF_VERIFICATION_UNREADY", {
+                "reason": "declared verification input is not usable at its consume point",
+                "verification": verification.get("id"),
+                "problems": _input_problems,
+                "exits": [item["fix"] for item in _input_problems if item.get("fix")],
+            }, next_="先让声明的验证输入可用（或回 Plan 去掉该声明）再开工")
     results = []
     for verification in plan.get("verifications") or []:
         if verification.get("consume_at") != "start":
@@ -6236,6 +6248,17 @@ def cmd_task_check(ctx, args):
         raise TaskError("WF_USAGE_INVALID",
                         {"reason": "--prepare does not consume --self-review",
                          "exits": ["准备段只跑验证；定稿时带 --self-review 重跑 --finalize"]})
+    if args.flag("--prepare") and adoption_payload is not None:
+        # 采纳记录只在**定稿**那一步随 Check 落盘（它要绑定新 Check 的锚点与轮次判定时刻）。
+        # 准备段此前只做预检就返回：声明被接受、校验通过、然后静默消失，定稿后 C4 仍 false
+        # 又要求重开审查（0.0.74 复现的 P03）。不支持的组合在这里明确拒绝并给正确出口。
+        raise TaskError("WF_USAGE_INVALID",
+                        {"reason": "--prepare does not consume --post-pass-adoption",
+                         "exits": ["准备段只跑验证；采纳在定稿时同一批提交："
+                                   "`task-check --finalize --review-notes <文件> --post-pass-adoption <文件>`",
+                                   "已定稿（Check pass）后补采纳：重跑 `--finalize` 并带上两份文件"
+                                   "（同内容重跑不改锚点，采纳绑定当前锚点）"]},
+                        next_="把采纳声明留到 --finalize 那一批，不要在 --prepare 里提交")
     if args.flag("--decision-draft"):
         # 人工验证/直接验收的决定里，object_digest 与 content_digest 是机制可算的客观字段
         # （2026-11-30 盲审 2）：只读骨架预填，省掉手抄 SHA-256 的错配。
@@ -8071,6 +8094,44 @@ def archive_persisted(root, task, lower_override=None):
     return {"persisted": False,
             "reason": "no reachable commit contains the archived task record with its terminal",
             "record": record_file}
+
+
+def settlement_facts(root, task):
+    """任务终态的可恢复判定（**唯一实现**，I08）。
+
+    四态必须分开表达，不能用一句 `terminal` 布尔判断合并：
+
+    1. **在途**：没有终态；
+    2. **终态已落且记录组入库**（`settled=True`）：正常完成；异常终态同时给 `abnormal`；
+    3. **终态已落但记录组未入库**（`pending_record=True`）：可续做——重入 `archive` 只补记录组；
+    4. **记录不可核实**（`reason`）：归档目录/下界读不出来。
+
+    此前 `runs.advance` 只写 `terminal == "normal" and persisted` → 否则一律当异常终止，
+    于是"正常归档、记录段待提交"被报成"任务已异常归档，建议 run terminate"，同一个返回里
+    `terminal` 却是 `normal`（0.0.74 复现的 P02）。`status`/`gate`/`ready` 各自另判一次，
+    现在都读这一个投影。
+    """
+    task = task if isinstance(task, dict) else {}
+    terminal = task.get("terminal")
+    archived = task.get("status") == "archived"
+    persisted = None
+    if archived:
+        try:
+            persisted = archive_persisted(root, task)
+        except Exception as exc:      # noqa: BLE001 — 读不出的记录事实照实上报，不折成"已完成"
+            persisted = {"persisted": False, "reason": f"unreadable: {exc}"}
+    return {
+        "status": task.get("status"),
+        "terminal": terminal,
+        "archived": archived,
+        "persisted": (persisted or {}).get("persisted") if archived else None,
+        "pending_record": bool(archived and not (persisted or {}).get("persisted")),
+        "settled": bool(archived and (persisted or {}).get("persisted")),
+        "abnormal": terminal == "abnormal",
+        "reason": (persisted or {}).get("reason"),
+        "record": (persisted or {}).get("record"),
+        "commit": (persisted or {}).get("commit"),
+    }
 
 
 def _parent_of(root, commit):

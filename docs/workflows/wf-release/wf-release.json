@@ -91,7 +91,7 @@
       "target_relative": ".wf/lib/wflib/authorize.py"
     },
     {
-      "digest": "sha256:b9c2f48fb26906cd2b147c3c2798e64b8a3a306a8d7d452c3dcc633796eabf49",
+      "digest": "sha256:815ce65f6fa670460c1b3bd9133d17dd03682f1862bd2ffec7a371fea3307a36",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:7edeab9783055d974685dbc87e49322dcd2930799d482041bbf4cd5c6fc7d876",
+      "digest": "sha256:426bb62508682e5951e716ded9687d431b0dae93c351b6c13be6768737dd5d8b",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -151,7 +151,7 @@
       "target_relative": ".wf/lib/wflib/fingerprint.py"
     },
     {
-      "digest": "sha256:7fc29d97910b599daa2dace8072227f64486a6533f67cdd80457d01dd396dfe5",
+      "digest": "sha256:940210a9672bbf626ab9abe384101d91ae9ec5bd8b9f2d7d68a2962ed2d87298",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -221,7 +221,7 @@
       "target_relative": ".wf/lib/wflib/projection.py"
     },
     {
-      "digest": "sha256:6450a7d55e927db0a651f4b07e1cfae4c73a77613168a0cede8abc59fbbc73d6",
+      "digest": "sha256:0e44de588cecf7795b4ee4c8f12201cdfd843e930124d68ec386ba67da53ae4d",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -251,7 +251,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:d9877c344bec54793e963007c336f0ae550e3d263834fb12ec9e6d978b7f1afc",
+      "digest": "sha256:968648583329abc24b922dbd169589bd8d7ed120045946b4a2238cac00a5492d",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:e67ea18bd2f4c43428d024e3dd5b1fcb72e036e4c33e543dd2d1714f1b75b618",
+      "digest": "sha256:48c0db9ef12400415b81b1ff83b8a7a05d81ddda3cef60c69433eaef1639c658",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -521,7 +521,7 @@
       "target_relative": ".wf/workflows/control-flow.md"
     },
     {
-      "digest": "sha256:2275443cfcadba3828237bad63390321ae8333cbea0de1ed34a7dd0185344ff2",
+      "digest": "sha256:ff4979e203f205a62a16facb696c01d4b32463643ef33986ccd3299887e93890",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -781,7 +781,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:7b7cd747029242213265eac19fd553dc8d4df1f222d3ac5036a46d8706a21cd8",
+    "rules_digest": "sha256:f57085021d99f10b24f26ff6df3935c804492e9fd02cd07d39b7b3ff34e799e2",
     "systems": [
       "linux"
     ],
@@ -1437,5 +1437,5 @@
       }
     ]
   },
-  "version": "0.0.74"
+  "version": "0.0.75"
 }

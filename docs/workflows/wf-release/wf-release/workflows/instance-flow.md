@@ -32,7 +32,10 @@
   （id/verification_ids 是语义映射，机制不能替猜），`touch_paths`、执行命令与人工判据也由 AI 补。
   **起草/批准前**把步骤声明的 verification id 与 `consume_at` 镜像进 `plan.verifications`；Check 按
   已批准 plan 核对，缺了只能回 Plan 改 PRD 重批（不要等到 Check 才发现）。
-- 出口：快照/游标不明 → `WF_HISTORY_UNRESOLVED`；待决人判 → `WF_SEMANTIC_DECISION`（任务已异常归档时给实例层出口）。
+- 出口：快照/游标不明 → `WF_HISTORY_UNRESOLVED`；待决人判 → `WF_SEMANTIC_DECISION`（任务已异常归档时给实例层出口）；
+  游标任务**正常终态已落、记录组未入库** → `WF_ACTION_INCOMPLETE`（可恢复，不是异常终止：出口点名重入
+  `archive --task <id>` 续做记录组提交，不要用 `run terminate`）。完成判定只认 `tasks.settlement_facts`
+  的四态，`status --run`/`gate --run`/`ready` 读同一投影。
 
 ### control.run.terminate [record · repeatable]
 
