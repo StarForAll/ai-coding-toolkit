@@ -90,9 +90,12 @@ disable-model-invocation: false
 
 ## 实施期要自己判的几件事（这些不是机制结论）
 
-- **进展写哪里**：执行期的进展与偏差写任务记录（`judgments add` / progress），或只勾选 `implement.md`
-  的复选框；**改计划正文**等于改批准快照（`plan_version`），要按规划变化处理（`task-replan` / 机械修订），
-  不能拿"更新计划"代替记录进展。
+- **进展写哪里**：机制**不存进展字段**——执行期事实以工作树为准（Check 判交付面）。需要留痕的
+  判断写 `judgments add`（kind 取 `wf help judgments` 的取值域：归属/扩面/缺口/未核实/标准变更等；
+  "进展"不是合法 kind）；复杂任务可勾 `implement.md` 的复选框（勾选不进批准摘要），轻量任务没有
+  `implement.md`。**改计划正文**等于改批准快照（`plan_version`），要按规划变化处理（`task-replan` /
+  机械修订），不能拿"更新计划"代替记录判断。会话被打断时用 `task-pause --reason`（原因即交接点），
+  下一个会话按 `status` 的 `next` 走 `task-resume`。
 - **交付面**：逐路径判"这是我改的 / 不确定 / 别人的"。框架给信号（开工快照、提交 trailer、他人 WIP 声明、
   `archive --draft` 的 `delivery_evidence`：逐路径 `diff_digest`/`preexisting`/`shared_path`/`other_task_pending`），
   **信号是输入不是判决**（`delivery_evidence` 同样是输入，不是判决）；"不确定"必须给理由。多算＝把别人的活提交了；

@@ -3777,6 +3777,16 @@ def run_check_finish(ctx, task, state, commands):
     if axes_failed:
         facts["exits"] = ["把 undecided 轴补成 pass/fail 并重跑 Check；不能判时回 Plan 或交人裁",
                           "不要为了让 Check 通过把未判轴改写成 pass"]
+    # 决定绑定的是旧交付内容（stale_decision）：真正的动作是**重出决定骨架并按新内容重填**，
+    # 不是改代码或再跑一遍同一条 Check（2026-12-13 冷启动实测：命令面只给通用出口，
+    # AI 只能从 acceptance[].stale_decision 反推这一步）。
+    _stale_decisions = [item for item in list(acceptance_failed) + list(failed_commands)
+                        if isinstance(item, dict) and item.get("stale_decision")]
+    if _stale_decisions:
+        facts.setdefault("exits", []).append(
+            "已提交的验收决定绑定的是旧交付内容（见 acceptance[].stale_decision）："
+            "重出 `task-check --decision-draft --out <文件>`（新 content_digest 已由入口预填），"
+            "按本轮结论重填后与 notes 一起重跑 task-check；不要沿用旧决定文件")
     if passed:
         return check, None, facts
     return check, "WF_CHECK_FAILED", facts

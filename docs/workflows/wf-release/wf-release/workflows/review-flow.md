@@ -50,6 +50,7 @@
   主会话复核与报告都未覆盖的轴 → `WF_SEMANTIC_DECISION`，facts 给 `uncovered_axes`、`covered_by` 与两条出口
 （主会话补轴 / 人签 `--gap-acceptance`）；**留空的轴不会自动变成 pass**。材料身份已退役：
 锚点是唯一新鲜度门禁，报告与记录里的 `materials.identity`（已退役字段）按忽略处理。
+**发起后、判定前不要改交付内容**：锚点是唯一新鲜度门禁，内容变了本轮报告就在 import/decide 被判 `WF_REVIEW_INVALID`（`check-anchor mismatch`）而作废——要改就改完再发起，已发起则改后开新一轮；采纳建议放在 pass 判定之后（见下）。
 判 pass 之后采纳 reviewer 的 `suggestion` 不要求新轮：改完一批 → 重跑 Check →
 `task-check --post-pass-adoption <文件>` 记一次采纳（`review_binding` 按它继续成立）；超出建议范围的
 任何内容变化仍要新 Check + 新轮。一个 reviewer 会话可连续服务多轮（每轮重跑 `review-context`）。

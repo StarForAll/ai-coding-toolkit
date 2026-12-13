@@ -93,6 +93,9 @@ disable-model-invocation: false
 
 ## pass 之后：建议取舍与主动收敛
 
+> **判定前不要改交付内容**：锚点是唯一新鲜度门禁，改了就使本轮报告失效（import/decide 报
+> `check-anchor mismatch`），只能开新一轮。本节的采纳路径只适用于**已判 pass** 的轮次。
+
 - `review-decide` 判 pass 后，纯建议**不阻塞收工**。按价值判断本轮是否采纳（不必为每条都写处置）：
   明显值得且不改验收/范围才改；采纳时按根因与关联面修，不打补丁、不引入新问题（口径见 `wf-repair-loop` 0 节）。
 - **采纳建议不要求新轮**（2026-12-12，R9）：把本轮要采纳的 `suggestion` 一次改完 → 重跑一次 Check →

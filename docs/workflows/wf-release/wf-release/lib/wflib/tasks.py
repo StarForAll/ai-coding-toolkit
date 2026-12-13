@@ -4216,8 +4216,6 @@ def cmd_task_approve(ctx, args):
                 _removed_placeholders.extend(remove_untouched_template_artifacts(ctx, path))
         _warnings = _approval_warnings(complexity, confirmed_source, tdd, tdd_source,
                                        plan.get("review_environment"))
-        _direct = [str(item.get("id")) for item in block["acceptance"]
-                   if isinstance(item, dict) and not item.get("verification_ids")]
         if near:
             _warnings = (_warnings or []) + [
                 "检测到未按规范起始行书写的 plan-q 行，未计入待决问题全集：" + "；".join(near[:3])
@@ -4227,10 +4225,16 @@ def cmd_task_approve(ctx, args):
                 "检测到 HTML 注释/引用块里的 plan-q 行（不参与提取，批准界面看不到）：第 "
                 + ",".join(str(item) for item in _hidden_q[:5])
                 + " 行；若它们是待决问题，请移到可见起始行后重批"]
-        if _direct:
-            _human_direct = [item for item in _direct
+        # 直接验收项（无 verification_ids）要给出预警。这里保留条目本身：
+        # 2026-12-13 冷启动实测——此前先投影成 id 字符串再对条目调 `.get()`，
+        # 任何含直接验收项的 PRD 都会在**批准已落盘之后**抛 AttributeError（exit 70、
+        # 无 code/next/facts），调用方只能靠状态页反推成败，重试还会重复写批准动作。
+        _direct_items = [item for item in (block.get("acceptance") or [])
+                         if isinstance(item, dict) and not item.get("verification_ids")]
+        if _direct_items:
+            _human_direct = [item for item in _direct_items
                              if not (item.get("observation_allowed") is True)]
-            _ai_direct = [item.get("id") for item in _direct
+            _ai_direct = [str(item.get("id")) for item in _direct_items
                           if item.get("observation_allowed") is True]
             if _human_direct:
                 _warnings = (_warnings or []) + [
@@ -5607,7 +5611,7 @@ def post_pass_adoption_precheck(ctx, task, payload):
         if not review_mod.covered_by_pass_decision(task, entry):
             # 迟到/未纳入该轮 pass 判定的报告不能贡献采纳建议。
             continue
-        report, cause, _reason = review_mod.read_imported_report(ctx, entry)
+        report, cause, _reason = review_mod.read_imported_report(ctx, entry, task)
         if cause:
             continue
         for finding in (report or {}).get("findings") or []:
@@ -6253,8 +6257,8 @@ def cmd_task_check(ctx, args):
                 ctx, task_record, item, content_digest)
             _ai_observed = item.get("observation_allowed") is True
             _entry = {
-                "source": ("ai:<agent>（声明 observation_allowed；填 observation.paths/digests）"
-                           if _ai_observed else "human:<来源>（人复核草稿后填）"),
+                "source": ("TODO ai:<agent>（声明 observation_allowed；填 observation.paths/digests）"
+                           if _ai_observed else "TODO human:<来源>（人复核草稿后填）"),
                 "at": records.now_str(),
                 "subject": item.get("id"),
                 "choice": "TODO（passed|failed）",
@@ -6273,8 +6277,8 @@ def cmd_task_check(ctx, args):
                 ctx, task_record, item, content_digest)
             _ai_observed = item.get("observation_allowed") is True
             _entry = {
-                "source": ("ai:<agent>（声明 observation_allowed；填 observation.paths/digests）"
-                           if _ai_observed else "human:<来源>（人复核草稿后填）"),
+                "source": ("TODO ai:<agent>（声明 observation_allowed；填 observation.paths/digests）"
+                           if _ai_observed else "TODO human:<来源>（人复核草稿后填）"),
                 "at": records.now_str(),
                 "subject": item.get("id"),
                 "choice": "TODO（passed|failed）",
@@ -6298,7 +6302,7 @@ def cmd_task_check(ctx, args):
             commit = str(item.get("commit") or "")
             candidates = _check_mod.post_commit_runs(ctx, task_record, commit)
             entries.append({
-                "source": "ai:<来源>（AI 附证据；也可改 human:<来源> 由人签）",
+                "source": "TODO ai:<来源>（AI 附证据；也可改 human:<来源> 由人签）",
                 "at": records.now_str(),
                 "subject": f"external {commit}",
                 "choice": "已核对无影响",
@@ -6646,6 +6650,7 @@ def cmd_task_check(ctx, args):
         task["check_history"] = history
         task["check"] = check
         adoption_skipped = None
+        adoption_record = None
         if adoption_payload is not None:
             # R9：采纳只在 Check pass 时写；失败不写、不消耗，但本次 Check 结果照常保存。
             if check.get("result") != "pass":
@@ -6654,6 +6659,7 @@ def cmd_task_check(ctx, args):
                 entry = post_pass_adoption_record(ctx, task, adoption_payload, check)
                 reviews = task.setdefault("reviews", {})
                 reviews["post_pass_adoptions"] = list(reviews.get("post_pass_adoptions") or []) + [entry]
+                adoption_record = entry
         inputs = {"task": task_id, "check": check["id"]}
         task, action = _start_task_action(ctx, path, task, "task.check", holder, inputs,
                                           ["scope_check", "resolve_verifications", "run_verifications",
@@ -6684,6 +6690,9 @@ def cmd_task_check(ctx, args):
         next_=next_hint,
         facts={"check": check["id"], "anchor": check["anchor"], "object_paths": facts.get("object_paths"),
                "post_pass_adoption_skipped": adoption_skipped,
+               # 采纳记录原样回显（哪一轮、哪些 finding、绑到哪次 Check）：否则调用方只能去读
+               # 任务记录才能确认自己填的 finding_ids 是否被接受（2026-12-13 冷启动实测）。
+               "post_pass_adoption": adoption_record,
                "acceptance_results": check["acceptance_results"], "commands": check["commands"],
                # 已读但过期/extracted 的 spec 是事实面（2026-12-01 盲审 #4）：Check 不阻断，
                # 但 AI 与 finish 人判都要看得见——成功 facts 也回显同一份覆盖核对。
@@ -8074,13 +8083,23 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
     preexisting_in_scope = sorted(
         path for path in (classified.get("preexisting_in_scope") or [])
         if path in pending)
+    # 已采纳的建议不再属于"主会话未核实"：判定复用 `gates._post_pass_adoption` 的同一条件，
+    # 不按 finding_id 另写一套"是否采纳"。（2026-12-13 冷启动实测：采纳后草稿仍列 3 条未核实）
+    from . import gates as gates_mod
+
+    _reviews = task.get("reviews") or {}
+    adopted_ids, adopted_round = gates_mod.adopted_finding_ids(
+        _reviews, _reviews.get("result") or {}, task.get("check") or {})
     deferred_suggestions = []
     seen_deferred = set()
-    for record in ((task.get("reviews") or {}).get("main_reviews") or []):
+    for record in (_reviews.get("main_reviews") or []):
         if not isinstance(record, dict):
             continue
         for item in record.get("deferred_suggestions") or []:
             if not isinstance(item, dict):
+                continue
+            if (int(item.get("round") or 0) == adopted_round
+                    and str(item.get("finding_id")) in adopted_ids):
                 continue
             key = (item.get("round"), item.get("slot"), item.get("finding_id"))
             if key in seen_deferred:
@@ -9353,7 +9372,7 @@ def cmd_baseline_apply(ctx, args):
                       "subject": f"baseline-apply {task_id}",
                       "object_digest": proposal_digest,
                       "at": records.now_str(),
-                      "source": "human:<来源>",
+                      "source": "TODO human:<来源>（人复核草稿后填）",
                       "reason": "TODO（人填写：为什么批准这组基线/配置变更）"}]
             _paths_arg = ",".join(item["path"] for item in entries)
             return _decision_draft_result(
