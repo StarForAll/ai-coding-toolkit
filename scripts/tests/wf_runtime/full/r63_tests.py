@@ -27,7 +27,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-H1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -71,7 +71,7 @@ open(os.path.join(F, "pkg/a.py"), "w").write("x\n")
 wf(["task-start", "--task", task_id, "--json"], {}, "sess-H1")
 NOTES = wfdrive.write_notes(wfdrive.temp("r63_notes.json"),
                            {"standard": {"conclusion": "pass", "basis": "b"},
-                            "requirement": {"conclusion": "pass", "basis": "b"}}, sid="sess-H1")
+                            "requirement": {"conclusion": "pass", "basis": "b"}})
 wf(["task-check", "--task", task_id, "--review-notes", NOTES,
                     "--decision", EXTERNAL_ACK, "--json"], {}, "sess-H1")
 saved = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))

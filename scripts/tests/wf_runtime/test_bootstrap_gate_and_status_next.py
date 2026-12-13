@@ -224,12 +224,12 @@ class ArchivedShortStatusTest(unittest.TestCase):
         task = {"phase": "finish", "status": "archived"}
         with mock.patch.object(tasks, "archive_precheck",
                                side_effect=AssertionError("归档任务不应再跑 before_archive 预检")):
-            self.assertEqual(cli._short_status_precheck(None, task, tasks), {"blocking": []})
+            self.assertEqual(cli._status_precheck(None, task, tasks), {"blocking": []})
 
     def test_active_finish_task_still_runs_precheck(self):
         task = {"phase": "finish", "status": "in_progress"}
         with mock.patch.object(tasks, "archive_precheck", return_value={"blocking": ["x"]}) as precheck:
-            self.assertEqual(cli._short_status_precheck(None, task, tasks), {"blocking": ["x"]})
+            self.assertEqual(cli._status_precheck(None, task, tasks), {"blocking": ["x"]})
         precheck.assert_called_once()
 
 

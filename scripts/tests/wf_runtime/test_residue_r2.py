@@ -271,7 +271,6 @@ class MixedStopTest(unittest.TestCase):
                 mock.patch.object(tasks.scope, "uncommitted_paths",
                                   side_effect=[list(pending), []]), \
                 mock.patch.object(tasks.scope, "git", return_value=(0, "", "")), \
-                mock.patch.object(tasks, "_commit_gate_problems", return_value=None), \
                 mock.patch.object(tasks, "_commit_paths", return_value={"committed": True}), \
                 mock.patch.object(tasks, "_start_task_action", side_effect=start), \
                 mock.patch.object(tasks, "_finish_task_action", side_effect=finish), \

@@ -16,7 +16,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-R1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -84,8 +84,7 @@ def notes(sid="sess-R1"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}})
 
 # ---------------- R43：Check 后新增命中规则使旧 Check 失效 ----------------
 clean()

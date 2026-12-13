@@ -432,13 +432,20 @@ class Round3ReviewFixesTest(unittest.TestCase):
         source = inspect.getsource(review_mod.launch)
         self.assertNotIn("max(2, count)", source)
 
-    def test_delete_and_repo_rules_have_own_codes(self):
-        codes_src = (REPO / "docs/workflows/wf/payload/protocol/codes.json").read_text(encoding="utf-8")
-        self.assertIn("WF_DELETE_NOT_AUTHORIZED", codes_src)
-        self.assertIn("WF_REPO_RULES_NOT_AUTHORIZED", codes_src)
+    def test_delete_and_repo_rules_codes_carry_retire_marks(self):
+        """码表条目保留（只增不改义），但提交面的第二份确认已退役（2026-12-13 人裁 Q1）。
+
+        此前本用例断言 tasks.py 里仍 raise 这两枚码——那在 2026-12-07 收窄之后就已是
+        **不可达**的（通用判据先命中），断言保护的是一个不存在的门禁。
+        """
+        payload = json.loads((REPO / "docs/workflows/wf/payload/protocol/codes.json")
+                             .read_text(encoding="utf-8"))["codes"]
+        for code in ("WF_DELETE_NOT_AUTHORIZED", "WF_REPO_RULES_NOT_AUTHORIZED"):
+            self.assertIn(code, payload)
+            self.assertTrue(payload[code].get("retired"))
         tasks_src = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
-        self.assertIn('"WF_REPO_RULES_NOT_AUTHORIZED"', tasks_src)
-        self.assertIn('"WF_DELETE_NOT_AUTHORIZED"', tasks_src)
+        self.assertNotIn('"WF_REPO_RULES_NOT_AUTHORIZED"', tasks_src)
+        self.assertNotIn('"WF_DELETE_NOT_AUTHORIZED"', tasks_src)
 
     def test_draft_and_preview_surfaces_registered(self):
         self.assertIn("--draft", cli.COMMAND_FLAGS["authorize"])
@@ -523,8 +530,12 @@ class Round4ReviewFixesTest(unittest.TestCase):
         self.assertIn("--draft", finish)
         self.assertIn("审查独立性提示", finish)
 
-    def test_preview_carries_materials_identity(self):
-        # a-P1：preview 含日志清单与摘要（与 write_materials 同源）
+    def test_launch_preview_lists_test_results_with_digests(self):
+        """preview 含日志清单与摘要（与 write_materials 同源）。
+
+        材料身份（`materials.identity`）已于 2026-12-12 退役；本用例断言的是**仍在用**的
+        预览内容，不覆盖已退役字段。
+        """
         import inspect
         from wflib import review as review_mod
 

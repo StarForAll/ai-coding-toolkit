@@ -1902,6 +1902,22 @@ def _step_by_id(doc, step_id):
     return None
 
 
+def steps_all_recorded(ctx, run):
+    """每个步骤都已有落盘结果（`run finish` 的前提之一，供状态页判"该收工还是该推进"）。
+
+    问的是"步骤面还有没有没记结果的"，不是"下一步是哪个"——后者由 `_next_step` 回答。
+    状态页此前只按游标给 `run advance`，末步已结案后照它执行一次没有任何事实变化
+    （2026-12-13 案例：`status --run` 与 `run advance` 的下一跳互相矛盾）。
+    """
+    try:
+        doc, _bytes = fixed_snapshot(ctx, run)
+    except DefinitionError:
+        return False
+    results = run.get("step_results") or {}
+    ids = [step.get("id") for step in _ordered_steps(doc) if step.get("id")]
+    return bool(ids) and all(step_id in results for step_id in ids)
+
+
 def _next_step(doc, step_id, step_results=None):
     """下一个**尚无结果**的步骤；到头返回 None。
 
@@ -4363,7 +4379,7 @@ def locate(ctx, args):
                       "unknown": record is None})
     return codes.result("WF_OK", object={"id": run_id},
                         position_=codes.position(scope="run"),
-                        next_="按 cursor 与 step_results 判断下一步",
+                        next_="用 `status --run <id>` 看位置与下一步（本命令只作只读回读）",
                         facts={"run": {key: run.get(key) for key in
                                        ("id", "workflow_id", "terminal", "paused", "ended_at")},
                                "definition": run.get("definition"),

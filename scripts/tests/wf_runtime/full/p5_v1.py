@@ -13,7 +13,7 @@ def rec(case, expected, actual, passed, note=""):
 
 
 def wf(args, inputs=None, sid="sess-V1", instance=None):
-    return wfdrive.run(args, inputs=inputs, sid=sid, instance_id=instance, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 # 平台未安装 → 写操作被拒（新模型：身份只看 hosts 是否在安装的 platforms 里）

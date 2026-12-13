@@ -43,8 +43,6 @@ def _load(name, path):
 
 
 install = _load("w5_review5_install", PAYLOAD / "install.py")
-RELEASED = json.loads(
-    (REPO / "docs/workflows/wf-release/wf-release.json").read_text(encoding="utf-8"))
 HOOK_REL = ".codex/hooks/wf-session-identity.py"
 
 
@@ -87,7 +85,7 @@ class FirstInstallRetryTest(unittest.TestCase):
         self.manifest = {
             "version": "0.1.7",
             "compatibility": {"rules_digest": "sha256:rules"},
-            "required_steps": [], "delivery_round": RELEASED.get("delivery_round"),
+            "required_steps": [],
             "template_markers": [],
             "gitignore_managed": {"begin_marker": "# wf-managed-v1",
                                   "end_marker": "# wf-managed-end",

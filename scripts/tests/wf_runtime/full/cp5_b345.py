@@ -15,7 +15,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-G1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 
@@ -67,8 +67,7 @@ def notes(sid="sess-G1"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}})
 
 # ---------------- B4 / dedupe 双扣 ----------------
 config_path = os.path.join(F, ".wf/project-config.json")
@@ -179,11 +178,9 @@ wf(["task-check", "--task", task_b3, "--review-notes", notes("sess-G3"), "--json
 wf(["task-knowledge", "--task", task_b3, "--decision", "no-update", "--json"], {}, "sess-G3")
 archive_decision = dfile(wfdrive.temp("cp5_b3_arch.json"), [dec(f"finish {task_b3}", "finish", d_b3),
                                                    dec("src/b3.txt", "commit", d_b3)])
-envelope = json.dumps({"session": {"provider": "host",
-                                   "identity": {"host_id": "dsh", "session_id": "sess-G3"},
-                                   "instance_id": wfdrive._binding_instance("sess-G3"),
-                                   "activation": {"enabled": True, "start_source": "test", "enabled_at": AT}},
-                       "inputs": {}})
+# 信封只承载 inputs（会话身份/activation 已退役）：本场景测的是"归档提交期间被杀"，
+# 与身份无关。
+envelope = json.dumps({"inputs": {}})
 proc = subprocess.Popen([wfdrive.PYTHON, WF, "archive", "--task", task_b3,
                          "--decision", archive_decision, "--json"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

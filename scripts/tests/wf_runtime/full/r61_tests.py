@@ -88,7 +88,7 @@ rec("R61 探测异常→pending_check 且带路径", "pending_check 且 paths �
     f"{entry['state']} paths={entry['facts'].get('paths')}",
     entry["state"] == "pending_check" and entry["facts"].get("paths"))
 env = wfdrive.temp("r61_env.json")
-json.dump(wfdrive.envelope({}, "sess-F9"), open(env, "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}), open(env, "w"), ensure_ascii=False)
 ctx = wf_cli.Context(F, ["--envelope", env])
 wf_tasks.maintenance_persisted_probe = lambda root: (lambda entry: (_ for _ in ()).throw(AttributeError("boom")))
 caught = None

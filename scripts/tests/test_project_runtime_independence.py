@@ -33,27 +33,6 @@ def _clean_env(home, path):
     return env
 
 
-def _confirm_system_executor(home, python):
-    """按 `wf.py confirm-executor` 写入的记录字段，预置一条 system 确认（非 TTY 下无法交互确认）。"""
-    probe = subprocess.run([python, "--version"], capture_output=True, text=True)
-    version_text = ((probe.stdout or "") + (probe.stderr or "")).strip()
-    stat = os.stat(os.path.realpath(python))
-    record = {"interpreters": [{
-        "scope": "system",
-        "project_id": None,
-        "key": "python_executable",
-        "config_value": python,
-        "path_identity": os.path.realpath(python),
-        "size": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
-        "python_version": version_text,
-        "confirmed_at": "2026-11-26T00:00:00.000000Z",
-    }]}
-    (home / ".wf").mkdir(exist_ok=True)
-    (home / ".wf" / "interpreters.json").write_text(
-        json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-
-
 class RuntimeWithoutSystemCommandTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -73,7 +52,6 @@ class RuntimeWithoutSystemCommandTest(unittest.TestCase):
         cls.deploy = subprocess.run(
             [sys.executable, str(DEV_DEPLOY), "--target", str(cls.project), "--confirm", "--json"],
             env=cls.env, capture_output=True, text=True, check=False)
-        _confirm_system_executor(cls.home, cls.python)
 
     @classmethod
     def tearDownClass(cls):

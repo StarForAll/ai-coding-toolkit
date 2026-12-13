@@ -22,7 +22,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-R12"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):

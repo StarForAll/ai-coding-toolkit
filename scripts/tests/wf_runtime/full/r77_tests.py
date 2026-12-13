@@ -125,7 +125,7 @@ rec("5b 非法配置不给触发结论", "due=None", invalid["inspection"]["due"
 
 # ⑥ 真实入口：inspect 仍返回结构且带 unknown 事实
 open(CONFIG, "w", encoding="utf-8").write(backup)
-rc, payload, _ = wfdrive.run(["inspect", "--json"], {}, "sess-A1", show=False)
+rc, payload, _ = wfdrive.run(["inspect", "--json"], {},  show=False)
 facts = ((payload or {}).get("facts") or {}).get("governance") or {}
 rec("6 inspect 输出治理面事实", "含 spec_usage.unknown",
     sorted(facts.get("spec_usage") or {}),

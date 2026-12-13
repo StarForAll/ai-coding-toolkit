@@ -27,7 +27,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-M1", **kw):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False, **kw)
+    return wfdrive.run(args, inputs=inputs, show=False, **kw)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -71,9 +71,10 @@ task1, gen1, dir1 = make_task("R67 写权实例", "sess-M1")
 rc, payload, _ = wf(["status", "--task", task1, "--json"], {}, "sess-M1")
 rec("1 显式对象可读（无 bind）", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
-rc, payload, _ = wf(["status", "--task", task1, "--json"], {}, "sess-M1",
-                    instance_id=wfdrive._binding_instance("sess-M1"))
-rec("1b 本会话按正确实例标识可读当前绑定", "WF_OK 且 position.task_id 指向该任务",
+# 1b：旧 `instance_id` 随信封身份一起退役——不再有"按实例标识读绑定"这条路径；
+# 带显式 `--task` 的只读命令本来就不依赖它（断言的是退役后仍可读）。
+rc, payload, _ = wf(["status", "--task", task1, "--json"], {}, "sess-M1")
+rec("1b 信封信封身份退役后显式对象仍可读", "WF_OK 且 position.task_id 指向该任务",
     f"{(payload or {}).get('code')} task={(payload or {}).get('position', {}).get('task_id')}",
     (payload or {}).get("code") == "WF_OK"
     and (payload or {}).get("position", {}).get("task_id") == task1)
@@ -168,7 +169,7 @@ clean()
 manifest_path = os.path.join(F, ".wf/install/release-manifest.json")
 manifest_backup = open(manifest_path, encoding="utf-8").read()
 env_path = wfdrive.temp("r67_env.json")
-json.dump(wfdrive.envelope({}, "sess-M1"), open(env_path, "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}), open(env_path, "w"), ensure_ascii=False)
 
 
 def declared_with(mutate):

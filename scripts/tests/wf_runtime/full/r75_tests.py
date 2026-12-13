@@ -27,8 +27,7 @@ def notes(sid="sess-A1"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "b"},
-         "requirement": {"conclusion": "pass", "basis": "b"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "b"}})
 
 
 def rec(name, expected, actual, ok):
@@ -37,7 +36,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-A1", **kw):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False, **kw)
+    return wfdrive.run(args, inputs=inputs, show=False, **kw)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -142,7 +141,7 @@ print("r75 imported keys:", sorted(target))
 report_path = target.get("report_path") or target.get("path")
 with open(os.path.join(F, report_path), "a", encoding="utf-8") as handle:
     handle.write("\n被改写\n")
-json.dump(wfdrive.envelope({}, "sess-A1"), open(wfdrive.temp("r75_env.json"), "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}), open(wfdrive.temp("r75_env.json"), "w"), ensure_ascii=False)
 ctx = wf_cli.Context(F, ["--envelope", wfdrive.temp("r75_env.json")])
 ok_flag, code, facts = wf_gates.verify_step(ctx, record, "task.review-passed")
 from wflib import review as _review

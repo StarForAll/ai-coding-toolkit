@@ -55,8 +55,9 @@ class ArchiveSummaryTest(unittest.TestCase):
                 "knowledge": {"decision": "no-update"}}
         facts = {"draft": [{}, {}], "preexisting_in_scope": ["a.py"],
                  "verification_inputs": {"missing": ["fixture.json"]},
-                 "irreversible": {"missing_authorizations": [{"action": "delete"}],
-                                  "review_advisory": {"items": [{"kind": "single_reviewer"}],
+                 # K6 第 2/5 类第二份确认已退役（2026-12-13 人裁）：摘要不再有「K6 缺确认」，
+                 # `irreversible` 只剩审查独立性提示。
+                 "irreversible": {"review_advisory": {"items": [{"kind": "single_reviewer"}],
                                                       "note": "n"}},
                  "missing_gates": [{"id": "task.knowledge-disposed"}]}
         facts["draft"] = [
@@ -68,7 +69,6 @@ class ArchiveSummaryTest(unittest.TestCase):
         self.assertIn("Check: c1 pass", text)
         self.assertIn("待签决定: 2 条（提交 2 条路径）", text)
         self.assertIn("提交: src/a.py", text)
-        self.assertIn("K6 缺确认: delete", text)
         self.assertIn("归档前缺项: task.knowledge-disposed", text)
         self.assertIn("审查独立性提示: single_reviewer", text)
 
@@ -99,21 +99,6 @@ class ArchiveSummaryTest(unittest.TestCase):
                              ["pyproject.toml"])
             self.assertEqual(authorize.repo_rule_paths(ctx, ["uv.lock"],
                                                        granted=["pyproject.toml"]), ["uv.lock"])
-
-    def test_k6_delete_covers_only_record_paths(self):
-        import tempfile, subprocess
-        with tempfile.TemporaryDirectory() as root:
-            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-            Path(root, "src.py").write_text("x", encoding="utf-8")
-            Path(root, ".wf").mkdir()
-            Path(root, ".wf", "record.md").write_text("x", encoding="utf-8")
-            subprocess.run(["git", "add", "."], cwd=root, check=True)
-            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
-                            "commit", "-qm", "init"], cwd=root, check=True)
-            Path(root, "src.py").unlink()
-            Path(root, ".wf", "record.md").unlink()
-            self.assertEqual(tasks._deleted_paths_in_scope(root, ["src.py", ".wf/record.md"]),
-                             [".wf/record.md"])
 
     def test_corrupt_archived_record_does_not_break_iteration(self):
         import tempfile

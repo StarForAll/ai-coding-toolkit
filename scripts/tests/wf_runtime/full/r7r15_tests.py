@@ -30,7 +30,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-T1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64, **extra):
@@ -92,8 +92,7 @@ def notes(sid="sess-T2", task_id=None):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid, task_id=task_id)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, task_id=task_id)
 
 # ---------------- R7：baseline-apply 边界 ----------------
 clean()
@@ -175,8 +174,7 @@ rc_s10, start10, _ = wf(["task-start", "--task", task10, "--json"], {}, "sess-T2
 rec("R10 准备：开工", "WF_OK", (start10 or {}).get("code"), rc_s10 == 0)
 fail_notes = wfdrive.write_notes(wfdrive.temp("r7_notes_fail.json"),
                                  {"standard": {"conclusion": "fail", "basis": "契约不一致"},
-                                  "requirement": {"conclusion": "fail", "basis": "验收未覆盖"}},
-                                 sid="sess-T2", task_id=task10)
+                                  "requirement": {"conclusion": "fail", "basis": "验收未覆盖"}}, task_id=task10)
 rc, payload, _ = wf(["task-check", "--task", task10, "--review-notes", fail_notes, "--json"],
                     {}, "sess-T2")
 rec("R10 双轴 fail 不得 pass", "WF_CHECK_FAILED", (payload or {}).get("code"),

@@ -115,34 +115,6 @@ def repo_rule_paths(ctx, paths, granted=()):
                        for pattern in granted)]
 
 
-def delete_paths(ctx, paths, granted=()):
-    """K6 第 2 类删除：只覆盖**无历史数据**的删除，且已被本次提交授权覆盖的不再单列。
-
-    已跟踪文件的删除在 Git 中可完全恢复，且已由批准触碰面、Check、归档草稿三处可见；
-    `delete` 确认的对象是不可从 Git 恢复的删除（`.wf/` 记录、用户数据、项目外路径）。
-    """
-    from . import paths as paths_mod
-
-    hits = [path for path in (paths or []) if _needs_delete_authorization(path)]
-    if not hits or not granted:
-        return hits
-    return [path for path in hits
-            if not any(path == pattern
-                       or paths_mod.match_declared(ctx.root, pattern, path)
-                       for pattern in granted)]
-
-
-def _needs_delete_authorization(path):
-    text = str(path or "")
-    if not text:
-        return False
-    # 项目外/绝对路径：不在本仓库历史里，删除不可从 Git 恢复。
-    if text.startswith("/") or ".." in text.split("/"):
-        return True
-    # `.wf/` 记录/控制面：记录本体的历史可能随任务归档移动，按无第二来源处理。
-    return text.startswith(".wf/")
-
-
 def _kept_value(key, value):
     """单字段的保留形态：标量/路径清单原样（过遮罩），quote 只留摘要，其余 None（丢弃）。"""
     from . import check as check_mod

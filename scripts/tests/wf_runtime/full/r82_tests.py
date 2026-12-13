@@ -133,7 +133,7 @@ rec("A1d 符合前像 → 应用", "内容变为 mine", open(target).read(), ope
 # ---- 其他 agent 7：平台判定已退役（2026-12-12）：写命令不核平台 ----
 rec("A7 check_platforms 已删除", "无该函数",
     hasattr(wf_session, "check_platforms"), not hasattr(wf_session, "check_platforms"))
-_status_rc, status_payload, _ = wfdrive.run(["status", "--json"], None, "sess-A7c", show=False)
+_status_rc, status_payload, _ = wfdrive.run(["status", "--json"], None,  show=False)
 rec("A7c 只读诊断不依赖平台判定", "status 只读成功",
     f"status_rc={_status_rc} code={(status_payload or {}).get('code')}",
     _status_rc == 0 and (status_payload or {}).get("code") == "WF_OK")

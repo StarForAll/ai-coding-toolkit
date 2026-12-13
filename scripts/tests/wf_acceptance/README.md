@@ -1,0 +1,71 @@
+# 公开入口验收（wf_acceptance）
+
+这一层回答的是唯一一个产品问题：**一个普通 agent 在真实项目里，只靠部署后的公开命令、
+Skills 与工作流文档，能不能把活干完。**
+
+它不是机制回归，也不是端到端单测。与 `scripts/tests/wf_runtime/full/` 的分工：
+
+| | `wf_runtime/full/`（机制回归） | 本目录（可用性验收） |
+|---|---|---|
+| 目的 | 机制行为不退化 | 公开操作路径真的可达、下一步真的能执行 |
+| 允许知道内部形状 | 是（构造记录、导入 wflib、补齐步骤） | **否** |
+| 起点 | 可由套件准备到任意阶段 | 只能从真实入口（`task-new`/`run create`）开始 |
+| 人的输入 | 由夹具直接合成摘要 | 由 CLI `--draft` 生成，测试只填语义字段 |
+
+## 硬规则（验收脚本自己违反即为验收缺陷）
+
+1. 不 `import wflib`：业务判定只从公开 CLI 的 JSON 输出取。
+2. 不直接读写 `.wf/tasks/**` 等内部记录推进状态（排障时只读诊断可以）。
+3. 不预先计算批准/归档摘要：摘要一律取 `--draft` 回显的文件字段。
+4. 不用 `wfdrive` 的自动补步骤；本层不提供"跳到某阶段"。
+5. 场景之间不共享项目：每个场景从新建业务项目开始。
+
+允许准备的内容（等价于现实中的人与宿主）：业务代码与 Git 提交、部署后的运行时、
+明确的模拟人判输入（`quote`/`source`/`reason`、plan-q 答案、外发确认）。
+
+## 用法
+
+```bash
+python3 scripts/tests/wf_acceptance/run.py --list          # 已实现场景
+python3 scripts/tests/wf_acceptance/run.py                 # 全部
+python3 scripts/tests/wf_acceptance/run.py --only C01      # 单个场景
+python3 scripts/tests/wf_acceptance/run.py --keep          # 保留临时项目根（排障）
+python3 scripts/tests/wf_acceptance/run.py --deploy release
+```
+
+- `--deploy dev`（默认）：`scripts/wf-dev-deploy.py` 把**当前源码树**部署到临时项目。
+- `--deploy release`：用 `docs/workflows/wf-release/install.py` 安装**发行根**；
+  发行根落后于源码时必须先由人发起版本 bump 并重建，否则测的是旧运行时。
+
+退出码：`0` 全绿 / `1` 有失败 / `2` 驱动或环境错误。**本套件不进入
+`unittest discover` 默认范围**——它跑得慢且依赖部署，属于人工/候选冻结点验收。
+
+## 场景写法
+
+一个场景就是一条完整操作链，且**每一步的下一个入口必须是上一步 `next` 指向的入口**：
+
+```python
+def s03_light_bugfix(env):
+    project = _bootstrap_ready_project(env, "p3")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "修复 add")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    approved = H.approve(project, task_id)
+    _assert_next_mentions(approved, "task-start", "task-approve")
+    project.wf("task-start", "--task", task_id)
+    ...
+```
+
+`H` 里可用的唯一基础设施：`create_project`、`Project.wf`（公开 CLI + JSON）、
+`fill_draft`（把 CLI 生成的 TODO 换成人的明确答复）、`review_notes`、
+`authorize_export`、`review_round`（launch → reviewer 报告 → import → 主会话复核 → decide）、
+`archive` / `baseline_apply`。
+
+断言要能**区分**：写完之后回退产品修复，场景必须变红（本轮四个案例都做过这一步）。
+
+## 当前覆盖
+
+见 `docs/workflows/wf/analysis/controlflow-convergence-round1.md` §4–§5：
+objective §四 的 16 个场景全部实现（S01–S16 中除 S08 由 `A01` 承担），另加四案例
+`A01/B01/C01/D01` 与 S17（`stop` 处置 + 保留 WIP 恢复），共 **20 个场景**，约 90s 跑完。
+`--list` 只列已实现的，不用近似步骤冒充。

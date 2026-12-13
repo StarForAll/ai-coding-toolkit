@@ -18,7 +18,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-S1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -63,8 +63,7 @@ def notes(sid="sess-S1"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}})
 
 
 def make_task(title, touch, sid="sess-S1"):

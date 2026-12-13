@@ -16,7 +16,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-Q1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 
@@ -68,8 +68,7 @@ def notes(sid="sess-Q1", task_id=None):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid, task_id=task_id)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, task_id=task_id)
 
 # ---------------- T1 / A6：提交不捎带预暂存内容 ----------------
 clean()

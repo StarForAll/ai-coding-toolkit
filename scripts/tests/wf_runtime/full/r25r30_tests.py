@@ -25,7 +25,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-W1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -74,8 +74,7 @@ def notes(sid="sess-W28"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}})
 
 RULE = '''---
 schema_version: 1

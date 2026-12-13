@@ -1216,7 +1216,7 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason --seen-di
 - 摘要核对与落盘必须用同一份字节：直批在草稿生成后重核 PRD 摘要，且草稿的 `object_digest` 必须等于核对过的那份。
 - **复杂任务不走直批**（design/implement 无法在答复时刻绑定人看过的那一份），出口是决定文件形态。
 - 直批不生成 `机械修订` 条目（避免普通重批误走等价链）。
-- K6 不可绕过：`archive --commit-delivery` 仍走 `_commit_scope_violation`，删除/规则确认缺失即拒。
+- K6 不可绕过：`archive --commit-delivery` 仍走 `_commit_scope_violation`——**提交授权必须覆盖本次提交的每个路径**（未覆盖 `WF_WIP_UNRESOLVED`）、框架资产不许夹带（`WF_SCOPE_VIOLATION`）。K6 第 2/5 类（删除/规则文件）的第二份确认已于 2026-12-13 人裁退役（码表 retire-mark）。
 - 逐条 `--accept` 累积到 `<task-dir>/acceptance-decisions.json`；普通 `--finalize` 自动续用
   （显式 `--decision` 优先，同 `subject` 不重复）。
 
@@ -1239,7 +1239,7 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason --seen-di
 | `--seen-digest` 与当前 PRD 不符 | `WF_APPROVAL_MISSING`（回显 `seen`/`current`） |
 | 复杂任务用 `--approve` | `WF_SEMANTIC_DECISION`（出口指向 `--draft` → `--from-draft`） |
 | `--seen-paths` 与交付集合不等 | `WF_COMMIT_NOT_AUTHORIZED` |
-| 直收工命中删除/规则文件且无确认 | `WF_DELETE_NOT_AUTHORIZED` / `WF_REPO_RULES_NOT_AUTHORIZED` |
+| 直收工命中未授权路径 | `WF_WIP_UNRESOLVED` / `WF_COMMIT_NOT_AUTHORIZED`（删除/规则文件的第二份确认已于 2026-12-13 人裁退役） |
 | 开工验证定义已变 | 锁内重跑，不复用旧退出码 |
 
 ### 4. Good / Base / Bad Cases

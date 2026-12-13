@@ -155,6 +155,22 @@ class States:
         return self.next_by_position["session"]
 
 
+def next_for_task(task, *, approved=None):
+    """任务对象的位置下一步（**唯一**的任务级投影）：`status`/恢复/回执共用一行实现。
+
+    `task` 是记录本身（`status`/`phase`/`paused`/`suspended`）；`approved` 由调用方按
+    `tasks._is_approved_plan` 给出（protocol 不读项目记录）。此前同一个调用分散在
+    `cli.cmd_status`、`tasks.cmd_task_resume`、`gates.evaluate_cli` 等处，每处都要抄
+    `status/phase/paused/suspended/approved` 五个实参——漏一个就得到与状态页不同的下一步
+    （2026-12-13 收敛：多处「继续当前步骤」类空转文案都出自这种手抄）。
+    """
+    task = task if isinstance(task, dict) else {}
+    return states().next_for(
+        task.get("status"), task.get("phase"),
+        paused=bool(task.get("paused")), suspended=bool(task.get("suspended")),
+        approved=approved)
+
+
 # --------------------------------------------------------------------------
 # 「收工」的下一步文案（唯一实现）
 # --------------------------------------------------------------------------

@@ -18,11 +18,12 @@ sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
 from wflib import review  # noqa: E402
 
+# 记录里只放**当前**会写入的字段：`attempts[]`（2026-12-10 退役）与 `launches[].slots`
+# 份数声明（2026-12-12 退役）已无消费者，留在这里只会让读者以为它们还参与判定。
 BASE = {"id": "t1", "reviews": {
     "last_round": 2,
-    "launches": [{"round": 1, "implementation_cli": "dsh", "slots": [{"slot": "s1"}]},
-                 {"round": 2, "implementation_cli": "dsh", "slots": [{"slot": "s1"}]}],
-    "attempts": [{"number": 1, "rework_ref": None, "round_ids": [1, 2], "outcome": "fail"}],
+    "launches": [{"round": 1, "implementation_cli": "dsh"},
+                 {"round": 2, "implementation_cli": "dsh"}],
     "imported": [],
 }}
 

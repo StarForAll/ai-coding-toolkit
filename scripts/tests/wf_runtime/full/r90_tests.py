@@ -14,7 +14,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-R93", instance=None):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False, instance_id=instance)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def gen():

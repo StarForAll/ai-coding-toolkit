@@ -18,10 +18,10 @@
 被测 SUT 把用户级环境当作执行事实的一部分，因此下列宿主条件必须就绪，**否则套件会在
 `task-new`/`task-check` 阶段被 SUT 拒绝**（不是运行器缺陷，也不得用假 HOME 绕过）：
 
-1. **执行器确认**：`~/.wf/interpreters.json` 里有与当前解释器匹配的确认元组。
-   缺失时 `task-new` 返回 `WF_EXECUTOR_UNCONFIRMED`（`facts.reason="no matching confirmation tuple"`）。
-   恢复方式是在终端里对夹具实际使用的解释器执行一次
-   `python3 <项目>/.wf/bin/wf.py confirm-executor --scope system`（非 TTY 会被拒绝，这是产品规则）。
+1. **执行器可用**：解释器 >= 3.11，且项目/全局 `python_executable` 配置键（若设置）指向可用解释器。
+   不满足时入口返回 `WF_EXECUTOR_UNCONFIRMED`。**TTY 确认元组（`~/.wf/interpreters.json`）与
+   `confirm-executor` 命令已于 2026-12-05 退役**（见 `payload/lib/wflib/config.py` 顶注）——
+   这里不再有需要人工敲一次的确认步骤，也不需要预置该文件。
 2. **git 身份**：夹具内的 `git commit`（首个 HEAD、归档提交）需要 `user.name`/`user.email`
    （全局 `~/.gitconfig` 或仓库级配置皆可）。
 
@@ -30,6 +30,28 @@
 只用"存在性 + inode/mtime 快照"证明未被触碰。A/B 实测（同一 HEAD 代码、同一 scope、只改 HOME）：
 scope 内 HOME 会让候选流程 f0 的 `task-check` 变成 `WF_CHECK_STALE`（9 项里 3 项 FAIL），
 宿主 HOME 则全绿——换 HOME 等于改被测语义。
+
+### 这个 harness 的语义边界（2026-12-13 登记 / 同日清理）
+
+- 它是**机制回归**：`wfdrive.run()` 会替套件补业务步骤（`_auto_task` 把唯一活动任务补成显式
+  `--task`；`_auto_declare_no_specs` 在项目有 spec 时自动声明 `--none`），并在 `task-new` 前铺夹具治理块。
+  这些 shim 只保证历史套件可重跑，**不构成当前公开协议或可用性的证据**。
+- **信封已不再模拟退役身份**（2026-12-13 清理）：`wfdrive.envelope()` 只产出 `{"inputs": …}`；
+  `run()` / `write_notes()` / `review_notes_skeleton()` / `content_digest()` / `freeze_sampling()`
+  的 `sid`/`activation`/`instance_id` 形参与 `_binding_instance()` 已删除；46 个套件里转发这些参数的
+  调用点同步清理。产品侧 2026-12-05 起就把 `--envelope`/stdin 当"只承载 inputs"，此前夹具仍在写这些
+  字段，等于让旧套件继续模拟一套不存在的协议。
+- 仍保留两处**历史自建信封**（不属 wfdrive）：`repro/_harness.py` 的 `cli()`（repro 套件的独立驱动）
+  与 `d1_tests.py`/`d1_wf_tests.py`（README §用例 已标注为历史清单）。它们只在 `run_all.sh --repro`
+  下跑，产品忽略其中的退役字段；要清理需单批重跑 repro 全集。
+- "普通 agent 只靠公开命令能不能把活干完"由 `scripts/tests/wf_acceptance/` 验收
+  （不 import wflib、不补步骤、只走公开 CLI），见 `wf/acceptance-fixtures.md` §3.1。
+- 复跑方式：每个套件都要"新夹具 + 先跑 `f1_init.py`（建立基线/配置）"再跑自己；
+  共享夹具会被某些套件写入 `.trellis/` 等场景桩，之后 `task-new` 一律 `WF_FLOW_CONFLICT`。
+  `r69_tests.py` 需要候选运行器下发的 `WF_RELEASE_REPO`（单跑会显式报错），属托管环境专用。
+- **不要与 `unittest` 全量并发跑本目录**：两边都用默认的 `~/.cache/wf-test-run` 与
+  `/tmp/wf-fixtures`，并发时 `test_fixture_scope` / `test_template_cache` 会把对方刚写的条目
+  当成"无主结果"而红（2026-12-13 实测，串行后全绿）。
 
 ## 用例
 
@@ -40,7 +62,7 @@ scope 内 HOME 会让候选流程 f0 的 `task-check` 变成 `WF_CHECK_STALE`（
 | `f1_init.py` | 初始化任务闭环（baseline-apply → Check → 知识处置 → 归档） |
 | `f1_ordinary.py` | 普通任务闭环（含 `enable`） |
 | `cp1_tests.py` … `cp5_b345.py` | 第一轮复核的 A 类修复回归 |
-| `r1r2_tests.py` | R1 成组写入与接续、R2 `confirm-executor` 交互闸门（pty） |
+| `r1r2_tests.py` | R1 成组写入与接续、R2 `confirm-executor` **已退役**断言（命令被拒 + help 不再列出） |
 | `r35_tests.py` | R5 `install.py` 记录下的卸载、R3 锁的人工出口 |
 | `r7r15_tests.py` | 第三轮 R7–R15（写入边界、续做、双轴、finish 验证、人判绑定、spec 兜底、归档持久化、锁） |
 | `r17r24_tests.py` | 第四轮 R17–R24（spec 授权、核实并集与到期、整批冲突、归档引用、结束前重算、TDD 结构、归档续做、放弃处置） |

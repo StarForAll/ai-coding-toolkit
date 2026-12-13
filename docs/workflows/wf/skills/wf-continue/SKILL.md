@@ -60,12 +60,12 @@ disable-model-invocation: false
 - **开工后新出现、且面外的未提交路径**（`facts.unattributed_new` / `unattributed_new_during_check`）：**只作事实，不阻断 Check**（2026-12-05 收敛；开工入口也会先行回显）。开工快照里没有它（或内容与开工时不同），不能证明
   「与任务无关」——它可能是本任务写出的面外文件。要把它纳入交付：先 `authorize record` 一条
   `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
-  或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先纳入批准 `touch_paths` 并 `authorize record
-  choice=repo_rules`）。
+  或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先把它纳入批准 `touch_paths`；
+  规则文件**没有**第二份确认——K6⑤ 已于 2026-12-13 人裁退役，提交授权覆盖该路径即够）。
 - **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 不生效；排除声明只有在写明 `owner_task: <登记方>` 且等于登记方时才接受（2026-12-07/12-08），否则仍要等对方处置或人裁。
-- **同一路径反复出现**：写 `.gitignore`——先纳入批准 `touch_paths` 并 `authorize record
-  choice=repo_rules`（K6⑤）；不建项目级忽略清单。`repo_rules` 是**任务级路径授权**：同一任务内
-  反复改同一规则文件不用重签；新增一条规则文件路径才需要新的 record。
+- **同一路径反复出现**：写 `.gitignore`——先把它纳入批准 `touch_paths`（面外就是扩面）；不建项目级忽略清单。
+  **不再需要 `authorize record choice=repo_rules`**：K6⑤ 的"第二份确认"已于 2026-12-13 人裁退役，
+  提交授权（`commit` 条目的 `subject`）覆盖该路径即足够；未被覆盖的路径由归档守卫报 `WF_WIP_UNRESOLVED`。
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
   分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
   确实必须写项目内且要保留的产物，先改 `.gitignore` 并取 `authorize record`（在批准面内）。

@@ -35,7 +35,7 @@ def governance():
     return wf_tasks._governance_summary(F, tasks, wf_tasks._task_dirs(F)[1])
 
 
-json.dump(wfdrive.envelope({}, "sess-A1"), open(wfdrive.temp("r76_env.json"), "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}), open(wfdrive.temp("r76_env.json"), "w"), ensure_ascii=False)
 os.makedirs(os.path.join(F, ".wf/spec/rules"), exist_ok=True)
 open(os.path.join(F, ".wf/spec/rules/used.md"), "w").write("# used\n")
 open(os.path.join(F, ".wf/spec/rules/idle.md"), "w").write("# idle\n")

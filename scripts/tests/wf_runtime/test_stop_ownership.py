@@ -100,7 +100,6 @@ class StopOwnershipTest(unittest.TestCase):
                 mock.patch.object(tasks.scope, "classify_candidates", return_value=classified), \
                 mock.patch.object(tasks.scope, "uncommitted_paths", side_effect=dirty), \
                 mock.patch.object(tasks.scope, "git", return_value=(0, "", "")), \
-                mock.patch.object(tasks, "_commit_gate_problems", return_value=None), \
                 mock.patch.object(tasks, "_commit_paths",
                                   side_effect=lambda *a, **k: (events.append("commit")
                                                                if events is not None else None)

@@ -23,7 +23,7 @@ def notes(sid):
     """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
     return wfdrive.write_notes(NOTES,
                                {"standard": {"conclusion": "pass", "basis": "b"},
-                                "requirement": {"conclusion": "pass", "basis": "b"}}, sid=sid)
+                                "requirement": {"conclusion": "pass", "basis": "b"}})
 
 
 def rec(name, expected, actual, ok):
@@ -32,7 +32,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-N1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):

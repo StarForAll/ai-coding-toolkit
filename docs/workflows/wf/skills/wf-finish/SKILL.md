@@ -47,7 +47,7 @@ user-invoked: true
    本 skill 只呈现事实，不宣告结论。
 0. **这次调用本身不是额外的一次人签**：`/wf-finish` 是人把收工决定交给你这一步；随后 `archive` 要的
    `--quote` 就是人刚才这句话，`--source human:<来源>` 是同一个来源——不要为了"再签一次"让人重复确认。
-1. **先跑 `archive --draft --out .wf/.runtime/drafts/<task-id>/finish.json`（草稿落点纪律见 `wf-continue`「证据文件纪律」：决定草稿按对象隔离、不入库），把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**实际提交路径**/开工前已存在路径/验证输入缺口/K6 缺确认/审查独立性提示/归档前缺项/spec 过期/未核实建议/记录 ignore。你只补两类东西：
+1. **先跑 `archive --draft --out .wf/.runtime/drafts/<task-id>/finish.json`（草稿落点纪律见 `wf-continue`「证据文件纪律」：决定草稿按对象隔离、不入库），把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**实际提交路径**/开工前已存在路径/验证输入缺口/审查独立性提示/归档前缺项/spec 过期/未核实建议/记录 ignore。你只补两类东西：
    - 需要人判断的一句话：影响面、规模、缺口、未核实项（见上节四件事）；
    - `facts.summary` 没覆盖、但人必须知道的残余风险（例如 `deferred_suggestions` 的 round/slot/finding_id 清单与你的整体取舍建议；不必逐条写理由）。
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。

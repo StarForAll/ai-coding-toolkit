@@ -24,7 +24,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 1799812a1d2637f25d270fb745273ec2c76971fd222ed20a73ff164095825399 |
+| wf-framework-design.md | 20ad5aa07e28e1e6ad9d1b1cfc56bd6b229d242438e1c4f9c8f0410a572f3da2 |
 | wf-framework-charter.md | b18ed46a070f170a01142f42f2d4dc31d0a5b69931237b1d76107356552a84dd |
 | wf-framework-design.index.md | 89a0ef53ce95f90b9c71315d18630c1ae76e8f90bfef5b5081815022b79f2432 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -806,8 +806,11 @@ K6 第①类（提交/推送）不经 authorize record——**提交授权唯一
 `content_bound_patterns`，旧记录里的这两个字段只读忽略、不追溯失效；字面声明的规则路径即使
 已被本任务删除仍算覆盖——人确认的是这条路径，不是"一片存在的区域"）。`delete` 仍按
 **内容摘要绑定**（`content_digests` 记录确认时各具体文件的内容摘要，守卫比对当前内容——确认后
-再改即失效，需按新内容重新 record；任一端读不到即按未覆盖处理，不静默放行——删除类的例外见下句）。消费点：归档守卫
-（repo_rules/delete，缺确认分码 `WF_REPO_RULES_NOT_AUTHORIZED`/`WF_DELETE_NOT_AUTHORIZED`）、`review-launch`（export 经 `scope_digest`）、
+再改即失效，需按新内容重新 record；任一端读不到即按未覆盖处理，不静默放行——删除类的例外见下句）。消费点：`delivery_set` 的 expand 与 `scope.classify_candidates` 的 `.gitignore` 归属、`review-launch`（export 经 `scope_digest`）。
+**`repo_rules`/`delete` 的提交面守卫已退役（2026-12-13 人裁 Q1）**：三个公开提交入口（`archive`、`stop` 的 commit 去向、
+`task-abandon` 的提交授权）都先核"提交授权必须覆盖每个路径"，两个特化判据再把已被覆盖的路径过滤掉 → 交集恒空。
+因此 `WF_REPO_RULES_NOT_AUTHORIZED`/`WF_DELETE_NOT_AUTHORIZED` 在码表中只保留 **retire-mark**（解释旧记录），
+提交面不再要求第二份 `authorize record`：`commit` 条目的 `subject` 就是人看到的路径集合。
 `delivery_set`（expand）。失败出口统一为"把人的确认写成文件经 authorize record 登记后重入"——
 写进其他决定文件（如 archive 的 finish.json）不生效：门禁只读 `authorization-*.json`。
 确认与修改的认可顺序：人先同意、改动完成、record 落档（绑定实际生效内容）。**同动作重复授权按累计合并（2026-11-22 十一轮）**：同任务同动作再 record 时，路径/摘要按并集并入既有 authorization-<action>.json（quote/by/at 取最新）——重复授权扩展范围，不覆盖丢失先前已确认的路径与内容摘要。每次确认按序记 `record_log`（脱敏原话，上限 20 条真实条目；更早的折叠数记顶层`record_log_truncated` 累计——超限后逐条原话不再保留、计数可见，这是声明边界）；消费点为 `authorize show` 审计视图。
@@ -847,7 +850,8 @@ blob 与工作树字节天然不同，逐字节比对会把正确提交判成"�
 固定的证据集合（`frozen_evidence_for` 的 `slots`/`image`）里）。"判定之后才导入"的报告从没进过任何结论：它可读时
 其 blocking 进归档门禁，不可读时同样按未判定交回（否则删掉报告就能让已知缺陷消失）。旧记录没有可核对的证据集合时
 按"已判定"处理（那时引用了哪份报告无从还原，fail-closed 会卡死旧任务——声明边界）。判定入口"报告必须可读"一行未动。
-消费点：`archive --draft` 的 `facts.summary` 与 `wf-finish` 的五项判断；`status --short` 的 `repair_scope.evidence_unavailable`。
+消费点：`archive --draft` 的 `facts.summary` 与 `wf-finish` 的五项判断；`status` 与 `status --short` 的
+`repair_scope.evidence_unavailable`（两个视图共用 `review.repair_scope` 的同一份分档结果）。
 
 ### 9.3 最终门禁算法
 
@@ -991,8 +995,8 @@ purge 另由人直调并确认数据丢失、备份位置和全部目标。应�
 | `WF_ASSET_DECISION` | needs_decision | 本地偏离/未知文件/分支来源待定 | 预览保留/恢复/合并等具体选择；不认领未知文件 |
 | `WF_COMMIT_NOT_AUTHORIZED` | blocked | 本次提交范围无授权 | 等人处理；不借维护确认执行提交 |
 | `WF_EXPORT_NOT_AUTHORIZED` | blocked | 审查外发缺确认（2026-11-22 三轮增：外发与提交是两件不可逆动作，各自有码） | 先 `authorize record` choice=export（task + materials）后重发；不以声明替代确认文件 |
-| `WF_DELETE_NOT_AUTHORIZED` | blocked | 无历史数据的删除（`.wf/` 记录/用户数据/项目外路径）缺确认；已跟踪源码删除不由本码拦截 | 删除前 choice=delete 确认（绑定被删内容）后重入 |
-| `WF_REPO_RULES_NOT_AUTHORIZED` | blocked | 环境级规则变更缺确认（同上分码） | choice=repo_rules 确认（内容绑定）后重入；确认后再改即失效 |
+| `WF_DELETE_NOT_AUTHORIZED` | blocked | **已退役（2026-12-13 人裁 Q1，retire-mark）**：历史上表示"无历史数据的删除缺确认"；2026-12-07 收窄后提交面只核"提交授权覆盖每个路径" | 码表保留以解释旧记录；当前出口是 `WF_WIP_UNRESOLVED`（移出交付面或补提交授权） |
+| `WF_REPO_RULES_NOT_AUTHORIZED` | blocked | **已退役（2026-12-13 人裁 Q1，retire-mark）**：历史上表示"环境级规则变更缺确认" | 同上；`commit` 条目覆盖该路径即足够 |
 | `WF_PERSISTENCE_FAILED` | blocked | 写入/移动/提交失败或结果不明 | 报命令、影响及读回/恢复出口；不盲重试 |
 | `WF_VERIFICATION_UNREADY` | blocked | 验证的来源/输入/命令不就绪 | 三出口并列：①补真实来源/设施后重跑（开工/Check/归档）②回 Plan 收窄验收口径并重新批准（人签：`task-replan` + `task-approve`）③暂停等待环境，或按异常归档收口；不以“定义可解析”替代就绪 |
 | `WF_DEFINITION_INVALID` | blocked | 工作流定义静态校验非法 | 按本文 §7.1、§7.2 修正定义；不猜测承载步骤或自由文本占位 |
@@ -1149,7 +1153,7 @@ once 步骤的完成判据仍是当前期次的 completed 回执与本次 gate �
 | 设计稿 §8.2 判定物（预览指纹） | 指纹的生成/校验/绑定 | 本文 §10.3（预览摘要前 8 位、`--preview-digest` 或终端输入、绑定预览摘要、重新预览失效） |
 | 设计稿 §8.2 判定物（占位标记集） | 模板占位标记与使用位点 | 本文 §2.3、本文 §10.2（template_markers 的 formats/uses） |
 | 设计稿 §8.2 判定物（归属判定） | 提交归属的判定编码 | 本文 §3.3（trailer/裁决/继承）、本文 §5.1（action 的归属核验） |
-| 设计稿 §8.2 判定物（原因码） | 固定码表，只增不改义 | 本文 §11.1（首版 34 枚 + 后续 `WF_TARGET_MISSING`/`WF_EXPORT_NOT_AUTHORIZED`/`WF_DELETE_NOT_AUTHORIZED`/`WF_REPO_RULES_NOT_AUTHORIZED`/`WF_REVIEW_FAILED`/`WF_CHECK_STALE`/`WF_PERSISTENCE_FAILED` 七枚，共 41 枚——2026-12-01 第五轮盲审订正：此前计数写 38 枚，漏计 REVIEW_FAILED/CHECK_STALE/PERSISTENCE_FAILED 三枚）与处理器映射表 |
+| 设计稿 §8.2 判定物（原因码） | 固定码表，只增不改义 | 本文 §11.1（首版 34 枚 + 后续 `WF_TARGET_MISSING`/`WF_EXPORT_NOT_AUTHORIZED`/`WF_REVIEW_FAILED`/`WF_CHECK_STALE`/`WF_PERSISTENCE_FAILED` 五枚 + 已退役保留的两枚（`WF_DELETE_NOT_AUTHORIZED`/`WF_REPO_RULES_NOT_AUTHORIZED`，2026-12-13 人裁 Q1），共 41 枚（**条目只增不改义**：退役只加 `retired` 标记，不删码）——2026-12-01 第五轮盲审订正：此前计数写 38 枚，漏计 REVIEW_FAILED/CHECK_STALE/PERSISTENCE_FAILED 三枚）与处理器映射表 |
 | 设计稿 §3 项目配置（旧键保留） | 已退役的 `project_id` 按未知键保留、不报错、不消费 | 本文 §8.1（配置解释与未知键） |
 | 设计稿 §3 项目配置（预算键/计数范围/数值缺省） | 具体键与缺省值 | 本文 §8.1（全键表）与发行骨架 |
 | 设计稿 §4.4 项目写入权（维护标识派生） | 由维护操作标识与预览派生的具体编码 | 本文 §1.4（wf-maintenance-op-v1 公式） |

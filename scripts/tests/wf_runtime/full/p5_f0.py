@@ -14,7 +14,7 @@ def rec(case, expected, actual, passed, note=""):
 
 
 def wf(args, inputs=None):
-    return wfdrive.run(args, inputs=inputs, sid=SID, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 rc, payload, _ = wf(["status", "--json"])
@@ -122,7 +122,7 @@ rec("初始化落盘骨架", "pass", (payload or {}).get("code"), rc == 0)
 
 wfdrive.write_notes(wfdrive.temp("f0_notes.json"),
                     {"standard": {"conclusion": "pass", "basis": "骨架文件核对"},
-                     "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}}, sid=SID)
+                     "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}})
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("f0_notes.json"), "--json"], inputs)
 rec("Check pass", "pass", (payload or {}).get("code"), rc == 0)
 wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], inputs)

@@ -470,22 +470,25 @@ class RepairScopeTest(unittest.TestCase):
         task = make_task(self.root, complexity="complex", verdict="fail")
         with anchor_patch():
             scope = review.repair_scope(self.ctx, task)
+        # `conditions` 是三条件（C1/C2/C4）的**唯一计算**（`review.conditions_for`）：
+        # 两个 status 视图与 `exits_for` 都复用它，所以它属于事实集本身。
         self.assertEqual(set(scope), {"review_required", "rounds", "launches", "open_blocking",
                                       "unverifiable", "evidence_unavailable", "undecided",
-                                      "conclusion", "exits"})
+                                      "conclusion", "conditions", "exits"})
         self.assertEqual(set(scope["conclusion"]), {
             "decided", "verdict", "round", "check_id", "binding", "binding_blockers",
             "check_valid", "check_blockers", "check_attempted", "stale_extra", "applicable"})
         self.assertFalse([key for key in scope if "status" in key or "state" in key])
 
-    # 21：--short 输出四条件 + exits，不输出完整事实集
+    # 21：两个 status 视图共用同一个修复态投影：短视图只给四条件 + exits + 阻断，
+    # 完整视图 = 同一份 + 明细（`cli._repair_scope_facts`）。详细程度不同，判据同源。
     def test_21_short_projection(self):
         task = make_task(self.root, complexity="complex", verdict="pass",
                          launches=[launch(1)])
         with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
             scope = review.repair_scope(self.ctx, task)
         precheck = {"ok": False, "blocking": [{"stage": "steps", "id": "task.sampled"}]}
-        short = cli._short_repair(scope, precheck, ["acceptance"])
+        short = cli._repair_view(scope, precheck, ["acceptance"])
         self.assertEqual(set(short["conditions"]),
                          {"C1_check_valid", "C2_no_open_blocking", "C4_review_bound_pass"})
         self.assertIn("evidence_unavailable", short)

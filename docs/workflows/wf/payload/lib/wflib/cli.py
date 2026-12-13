@@ -52,6 +52,27 @@ def finish_check_stale_next(task, scope):
     return None
 
 
+def archive_pending_next(ctx, task):
+    """归档终态已落、记录组仍未入库时的下一步（唯一实现）。
+
+    归档在**记录段**提交失败时，任务已经是 `archived`/`terminal`：位置表只会说"对象已终态，
+    直接 task-new"，而那会把 AI 送离未完成的提交。判据与出口判据同源（`tasks.archive_persisted`），
+    不另写"记录是否已提交"的第二套口径。
+    """
+    if not isinstance(task, dict) or task.get("status") != "archived":
+        return None
+    from . import tasks as _tasks_mod
+
+    try:
+        persisted = _tasks_mod.archive_persisted(ctx.root, task)
+    except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
+        return None
+    if persisted.get("persisted"):
+        return None
+    return ("归档记录组尚未入库（终态已落、提交未闭合）：先核可达提交，再重入 `archive` "
+            "续做记录组提交；不要用 `task-new` 另开对象（记录不闭合会一直留在工作区）")
+
+
 class CliError(Exception):
     def __init__(self, code, facts=None, next_=None, position=None):
         super().__init__(code)
@@ -424,8 +445,13 @@ def cmd_status(ctx, args):
     plan_approved = None
     # writer state/generation/holder 已退役；status 只报维护回执事实（writer_record）。
     facts = {}
+    # 本次选中的对象记录（完整 dict，供"记录组未入库"这类需要整份记录的子判定用；
+    # 与 `facts.task` 的投影分开——投影是视图，判据必须读原记录）。
+    status_task = None
     # S1：支持显式 --task 只读指定任务（不再要求绑定）；显式对象即本页的 binding 投影。
+    # 实例同理用显式 --run：绑定/会话身份退役后，这是实例状态页**唯一**的公开入口。
     explicit_task = (args.value("--task") or "").strip() or None
+    explicit_run = (args.value("--run") or "").strip() or None
     if explicit_task:
         from . import tasks as _tasks_mod
         _explicit_record = _tasks_mod.load_task(ctx.root, explicit_task)
@@ -433,6 +459,8 @@ def cmd_status(ctx, args):
             raise CliError("WF_TARGET_COLLISION",
                            {"reason": "task not found", "task": explicit_task})
         _binding_now = {"object": {"kind": "task", "id": explicit_task}}
+    elif explicit_run:
+        _binding_now = {"object": {"kind": "run", "id": explicit_run}}
     else:
         # 2026-12-04 盲审 F6：同一对象的**推进者**是可计算事实，必须在只读面可见
         # （写权诊断化后，绑定是唯一依据；此前只在 bind 内核对，status 看不到）。
@@ -494,6 +522,7 @@ def cmd_status(ctx, args):
                 task = tasks_mod.load_task(ctx.root, task_id)
                 if task is None:
                     raise CliError("WF_RECORD_INVALID", {"missing_task": task_id, "binding": object_ref})
+                status_task = task
                 position = _archive_display_position(ctx, task, _position_for(task, "task"))
                 from . import tasks as tasks_mod  # noqa: F811  (上面已局部导入)
                 facts["startup"] = tasks_mod.startup_check(ctx, task)
@@ -505,10 +534,10 @@ def cmd_status(ctx, args):
                     plan = task.get("plan") or {}
                     # D4 预检只在 finish 阶段求值：其他阶段它会把"还没做"报成"确定阻断"，
                     # 等于用 status 试归档探路（wf-repair-loop 明令禁止）。
-                    precheck = _short_status_precheck(ctx, task, tasks_mod)
+                    precheck = _status_precheck(ctx, task, tasks_mod)
                     # --short 保持轻量（envelope-cache-and-short 契约：避免整份 task.json 进上下文）；
                     # directory/plan_version 是标量字段（2026-11-29 人裁逐项处理），不引入整块记录。
-                    short_scope = _short_repair(
+                    short_scope = _repair_view(
                         review_mod.repair_scope(ctx, task), precheck,
                         review_mod.acceptance_echo(task),
                         terminal=task.get("status") == "archived", task=task)
@@ -520,17 +549,16 @@ def cmd_status(ctx, args):
                                               **_short_check(ctx, task)},
                                      "repair_scope": short_scope},
                               position=position,
-                              next_=(finish_check_stale_next(task, short_scope)
-                              or protocol_mod.states().next_for(
-                                  task.get("status"), task.get("phase"),
-                                  paused=bool(task.get("paused")), suspended=bool(task.get("suspended")),
-                                  approved=tasks_mod._is_approved_plan(task, ctx.root))))
+                              next_=(archive_pending_next(ctx, task)
+                              or finish_check_stale_next(task, short_scope)
+                              or protocol_mod.next_for_task(
+                                  task, approved=tasks_mod._is_approved_plan(task, ctx.root))))
                 facts["task"] = _task_facts(ctx, task)
                 plan_approved = tasks_mod._is_approved_plan(task, ctx.root)
                 from . import check as check_mod, fingerprint as fingerprint_mod, review as review_mod
 
                 facts["delivery"] = _delivery_facts(ctx, task, check_mod, fingerprint_mod)
-                facts["repair_scope"] = review_mod.repair_scope(ctx, task)
+                facts["repair_scope"] = _repair_scope_facts(ctx, task, tasks_mod)
                 facts["unknown_acceptances"] = review_mod.acceptance_echo(task)
             else:
                 from . import runs as runs_mod
@@ -551,6 +579,9 @@ def cmd_status(ctx, args):
                                 "paused": bool(run.get("paused")),
                                 "action_state": (run.get("action") or {}).get("state"),
                                 "closing_mode": (run.get("closing") or {}).get("mode"),
+                                # 末步已结案的事实（与 advance 同一判定）：决定了下一步是
+                                # `run advance` 还是 `run finish`。
+                                "all_steps_settled": runs_mod.steps_all_recorded(ctx, run),
                                 "cursor": {"step_id": cursor.get("step_id"),
                                            "task_id": cursor.get("task_id")}}
                 # 实例内的当前任务也是**同一个**任务：状态页必须给出与任务绑定同形的
@@ -561,6 +592,7 @@ def cmd_status(ctx, args):
                 current_task_id = cursor.get("task_id")
                 current_task = (tasks_mod.load_task(ctx.root, current_task_id)
                                 if current_task_id else None)
+                status_task = current_task
                 if isinstance(current_task, dict) and ctx.args.flag("--short"):
                     # 实例绑定的 `--short` 同样要给当前任务的修复态：wf-finish 的收尾预检
                     # 读的就是它（八轮审查 b-4：此前实例下缺 repair_scope）。
@@ -572,9 +604,9 @@ def cmd_status(ctx, args):
                                      "directory": _task_directory_fact(ctx, current_task_id),
                                      "plan_version": tasks_mod.normalized_plan_version(current_task),
                                      **_short_check(ctx, current_task)}
-                    facts["repair_scope"] = _short_repair(
+                    facts["repair_scope"] = _repair_view(
                         review_mod.repair_scope(ctx, current_task),
-                        _short_status_precheck(ctx, current_task, tasks_mod),
+                        _status_precheck(ctx, current_task, tasks_mod),
                         review_mod.acceptance_echo(current_task),
                         terminal=current_task.get("status") == "archived", task=current_task)
                     # 短视图与完整视图同一批准口径：否则已批准的实例任务在 --short 下
@@ -587,7 +619,7 @@ def cmd_status(ctx, args):
                     plan_approved = tasks_mod._is_approved_plan(current_task, ctx.root)
                     facts["delivery"] = _delivery_facts(ctx, current_task, check_mod,
                                                         fingerprint_mod)
-                    facts["repair_scope"] = review_mod.repair_scope(ctx, current_task)
+                    facts["repair_scope"] = _repair_scope_facts(ctx, current_task, tasks_mod)
                     facts["unknown_acceptances"] = review_mod.acceptance_echo(current_task)
     if "startup" not in facts:
         from . import tasks as tasks_mod
@@ -598,15 +630,16 @@ def cmd_status(ctx, args):
     # 无论有没有提示都投影这个键：`null` 也是事实（"没有最近对象"），
     # 免得读 §1.3 的人以为 `status` 漏了字段（2026-12-08 盲审 P5）。
     task_facts = facts.get("task") or {}
+    # 归档记录组未入库要优先于位置表（终态已落的对象在位置表里只剩"开新对象"）。
+    pending_next = (archive_pending_next(ctx, status_task)
+                    if isinstance(status_task, dict) else None)
     # 绑定实例时 `task_facts` 可能为空（实例本身不是任务，游标也还没指向任何任务）：
     # 实例分支优先：有实例游标时下一步是 `run advance`，不落到任务的下一步文案。
     run_next = _run_next_text(facts, task_facts, approved=plan_approved)
     next_text = run_next \
+        or pending_next \
         or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
-        or protocol_mod.states().next_for(
-            task_facts.get("status"), task_facts.get("phase"),
-            paused=bool(task_facts.get("paused")), suspended=bool(task_facts.get("suspended")),
-            approved=plan_approved)
+        or protocol_mod.next_for_task(task_facts, approved=plan_approved)
     if not task_facts:
         # 没有对象：下一步只由显式选择给出（没有绑定/启用状态可读）。
         next_text = SESSION_UNBOUND_NEXT
@@ -622,17 +655,16 @@ def cmd_status(ctx, args):
 
 
 def _run_next_text(facts, task_facts, approved=None):
-    """绑定实例时的下一步（唯一实现）：只描述**位置与可用入口**，不给业务判断。
+    """对象是实例时的下一步（唯一实现）：只描述**位置与可用入口**，不给业务判断。
 
     - 实例暂停 → 先恢复；实例已终态但记录组还在 `persist_pending` → 补授权续做提交；
     - 游标指向任务且该任务还在途 → 推进那个任务（四阶段的下一步仍由任务状态表给，
       `approved` 与任务绑定同一口径传入，避免已批准的任务被提示再批准）；
     - 其余情况（尚未生成任务、人判步骤、可略步骤、任务已归档待结案）→ `run advance`。
     """
-    binding = facts.get("binding") or {}
-    object_ref = binding.get("object") or {}
-    if object_ref.get("kind") != "run":
-        return None
+    # 实例事实只有一个投影面：`facts.run`（`status --run` 或 `--task` 之外的显式实例对象）。
+    # 这里曾先读 `facts.binding`——绑定/会话身份已退役，`status` 从不写该键，于是整段
+    # 实例下一步是**不可达代码**（2026-12-13 案例 D）。
     run = facts.get("run") or {}
     if not isinstance(run, dict) or not run:
         return None
@@ -649,6 +681,10 @@ def _run_next_text(facts, task_facts, approved=None):
         return f"实例正在结案：用 `{resume}` 续做结案，不用 advance"
     if run.get("paused"):
         return "wf run resume（实例已暂停：继续前先恢复；不要用 advance 绕过）"
+    if run.get("all_steps_settled"):
+        # 与 `run advance` 在末步给出的下一跳同文：再 advance 一次不会有任何事实变化。
+        return ("所有步骤已记录结果：用 `run finish`（先 `--draft` 取记录组）正常结束，"
+                "或 `run terminate` 异常终止")
     if task_facts.get("status") and task_facts.get("status") != "archived":
         phase = task_facts.get("phase")
         if phase in ("plan", "execute", "check", "finish"):
@@ -790,8 +826,8 @@ def _delivery_facts(ctx, task, check_mod, fingerprint_mod):
         return {"error": str(exc)}
 
 
-def _short_status_precheck(ctx, task, tasks_mod):
-    """`status --short` 的 D4 预检面：只对**未归档**的 finish 任务求值。
+def _status_precheck(ctx, task, tasks_mod):
+    """`status`（两个视图共用）的 D4 预检面：只对**未归档**的 finish 任务求值。
 
     归档会把任务目录移到 `.wf/tasks/archive/...`，而批准的规划版本绑定的是产物路径；
     重算版本因此必然失配。归档成功后 `status --short` 再跑预检，会把框架自己的目录移动
@@ -803,21 +839,21 @@ def _short_status_precheck(ctx, task, tasks_mod):
     return tasks_mod.archive_precheck(ctx, task)
 
 
-def _short_repair(scope, precheck, acceptances=(), *, terminal=False, task=None):
-    """`--short` 的修复态投影：三条件 + `exits` 原样 + D4 预检的确定阻断。
+def _repair_view(scope, precheck, acceptances=(), *, terminal=False, task=None):
+    """修复态投影（**唯一实现**，`status` 与 `status --short` 共用）：三条件 + `exits` +
+    D4 预检的确定阻断。
 
     不重新推导任何判据：条件取自 `repair_scope`（本身来自共享子判定），`exits` 原样过滤。
+    `next` 文案里引用的 `repair_scope.<字段>` 必须在两个视图里都存在——完整视图曾直接回
+    `review.repair_scope()` 原样（没有 `conditions`/`blocking`），于是同一个 next 文案在
+    完整视图里指向不存在的字段、`finish_check_stale_next` 也永远读不到 C1（2026-12-13 案例 C）。
     """
-    conclusion = scope.get("conclusion") or {}
     # C3 分两档（2026-12-11 R4）：已通过判定的报告不可核只作事实（`evidence_unavailable`），
     # 未判定轮次的不可核证据仍是阻断（由归档预检报出，`blocking` 里可见）。
     evidence_unavailable = list(scope.get("evidence_unavailable") or [])
-    conditions = {
-        "C1_check_valid": bool(conclusion.get("check_valid")),
-        "C2_no_open_blocking": not scope.get("open_blocking"),
-        "C4_review_bound_pass": (not scope.get("review_required")) or (
-            conclusion.get("verdict") == "pass" and bool(conclusion.get("binding"))),
-    }
+    # 三条件取自 `review.repair_scope` 的**唯一计算**（`review.conditions_for`）；
+    # 这里不再重写一遍 C1/C2/C4 的表达式（2026-12-13 收敛：同一条条件曾有两份实现）。
+    conditions = dict(scope.get("conditions") or {})
     # 2026-12-05 盲审（r56 P6）：提交授权类的确定阻断必须自带可执行出口，
     # 否则这一屏“点名了但没法动”，AI 只能去 archive 探路（而 skill 明令禁止探路）。
     # 出口按**路径来源**分档（2026-12-08 盲审 P7）：例外路径（开工前就存在）才有
@@ -858,6 +894,25 @@ def _short_repair(scope, precheck, acceptances=(), *, terminal=False, task=None)
                              if isinstance(item, dict) and item.get("scope")],
             # 放行清单是"强制回显"（§6 cli ④/#46），--short 也列（by/at/quote 都很短）
             "unknown_acceptances": list(acceptances)}
+
+
+def _repair_scope_facts(ctx, task, tasks_mod):
+    """`status` 完整视图的修复态：与 `--short` 同一个投影 + 明细（单一实现）。
+
+    两个视图共用 `_repair_view`，因此 `conditions`/`blocking`/`exits` 在两处同形同值；
+    完整视图只追加 `conclusion`（判定证据）、`review_required`、`launches`、`undecided`。
+    """
+    from . import review as review_mod
+
+    scope = review_mod.repair_scope(ctx, task)
+    view = _repair_view(scope, _status_precheck(ctx, task, tasks_mod),
+                        review_mod.acceptance_echo(task),
+                        terminal=task.get("status") == "archived", task=task)
+    view["conclusion"] = scope.get("conclusion") or {}
+    view["review_required"] = bool(scope.get("review_required"))
+    view["launches"] = list(scope.get("launches") or [])
+    view["undecided"] = list(scope.get("undecided") or [])
+    return view
 
 
 # `gate --due` 的可查询时点（帮助与本元组必须一致；`operation_end` 是内部 control 步骤的终态，
@@ -1342,60 +1397,17 @@ def _decisions_from_draft(path, quote, task_id=None, source=None):
     return _validate_decisions(out, require_human=True)
 
 def _irreversible_projection(root, task, draft_grant_paths=None):
-    """本次拟提交会触发的 K6 不可逆确认与缺口（与归档门禁同源，预览/草稿共用）。
+    """收工预览/草稿上的**审查独立性提示**（K6 不可逆确认已退役）。
 
-    十轮审查 P1-1：输入集合与归档守卫一致——守卫核的是 `grant_paths`（提交授权路径）
-    的规则文件命中与未提交删除；预览尚无决定文件时按"待提交路径 ∪ 已登记提交授权"
-    投影同一集合（repo_rule_paths / _deleted_paths 同一实现，不另写口径）。
-    计算失败显式标 unavailable（不与"确实没有"混同，§1.5 降级可见）。
+    K6 第 2/5 类（删除 / 仓库级规则文件）的第二份确认已于 2026-12-13 人裁退役：提交授权
+    （commit 条目的 `subject` 就是人看到的路径集合）覆盖每个路径即可，未被覆盖的路径由归档
+    守卫报 `WF_WIP_UNRESOLVED`。因此这里不再产出 `missing_authorizations`/`repo_rule_files`/
+    `deleted_paths`——它们会承诺一个不会发生的门禁（2026-12-13 收敛，码表已给 retire-mark）。
+
+    保留下来的只有"本轮审查独立性"这条**人判提示**：人数/同名靠人自觉（2026-12-08 人裁），
+    但收工预览上必须看得见。投影失败不阻断预览。
     """
-    from . import authorize as authorize_mod
-    from . import tasks as tasks_mod
-
-    unavailable = []
-    try:
-        _pending = tasks_mod.pending_delivery_paths(
-            type("C", (), {"root": str(root)})(), task) or []
-        grant_paths = sorted(set(_pending) | set(tasks_mod.commit_grant_paths(task) or [])
-                             | {path for path in (draft_grant_paths or []) if isinstance(path, str)})
-    except Exception as exc:  # noqa: BLE001 — 只读投影失败不阻断预览，但必须可见
-        return {"repo_rule_files": [], "deleted_paths": [], "missing_authorizations": [],
-                "unavailable": f"拟提交路径不可得：{exc}",
-                "exits": ["先跑 `status`/`stop --preview` 的 buckets 确认交付面后重试"]}
-    rule_hits, deleted = [], []
-    try:
-        # 真上下文（十一轮 a P1-1 附带）：不传 None——helper 现在恰好不读 ctx，
-        # 一旦读取会被外层 except 折成"不可得"预览静默降级。
-        # 已被本次提交授权精确覆盖的规则文件不再单列（与归档/stop 的守卫同一实现）。
-        rule_hits = authorize_mod.repo_rule_paths(
-            type("C", (), {"root": str(root)})(), grant_paths, granted=grant_paths)
-    except Exception as exc:  # noqa: BLE001
-        unavailable.append(f"规则文件命中不可得：{exc}")
-    try:
-        deleted = authorize_mod.delete_paths(
-            None, tasks_mod._deleted_paths_in_scope(str(root), grant_paths), granted=grant_paths)
-    except Exception as exc:  # noqa: BLE001
-        unavailable.append(f"删除路径不可得：{exc}")
-    missing = []
-    task_dir = tasks_mod.task_dir(str(root), task.get("id"))
-    if rule_hits:
-        covered, uncovered = authorize_mod.covers(task_dir, "repo_rules", rule_hits, root=str(root))
-        if not covered:
-            missing.append({"action": "repo_rules", "paths": uncovered,
-                            "exits": ["把人的确认写成文件（choice=repo_rules + paths + quote/by/source），"
-                                      "经 `wf authorize record --task <id> --file <文件>` 登记后重入"]})
-    if deleted:
-        covered, uncovered = authorize_mod.covers(task_dir, "delete", deleted, root=str(root))
-        if not covered:
-            missing.append({"action": "delete", "paths": uncovered,
-                            "exits": ["删除须在删除前确认：`authorize record` 一条 choice=delete"
-                                      "（paths 覆盖被删路径，绑定被删内容）"]})
-    payload = {"repo_rule_files": rule_hits, "deleted_paths": deleted,
-               "missing_authorizations": missing}
-    if unavailable:
-        payload["unavailable"] = "; ".join(unavailable)
-    # 单审查者/同名审查者的独立性提示随收工预览上抛：人判点该看到"本轮只有一位审查者"，
-    # 但它是**提醒不是阻断**（2026-12-08 人裁：人数靠人自觉，不设准入）。
+    payload = {}
     try:
         from . import review as _review_mod
 
@@ -2500,7 +2512,9 @@ COMMAND_HELP = {
                                      "task": "任务 id（与 --task 一致）",
                                      "round": "轮次（与 --round 或唯一未决轮一致）",
                                      "axes": "五轴 {range,acceptance,contract,regression,testability}；每轴 "
-                                             "{conclusion: pass|fail|uncovered, basis, sources[], finding_refs[]}",
+                                             "{conclusion: pass|fail|uncovered, basis, sources[], finding_refs[]}；"
+                                             "`sources[]` 只接受 `main` 与本轮**已导入报告的槽位名**"
+                                             "（如 reviewer-a），其他值一律 WF_REVIEW_INVALID；轴留空 = 未覆盖",
                                      "report_review": "[{slot, reliance: primary|partial|none, notes}]；"
                                                       "reliance=none 不贡献覆盖，partial 只贡献 sources 列出的轴",
                                      "finding_review": "[{finding_id, slot, check: verified|disputed|unable, basis}]；"
@@ -2530,8 +2544,9 @@ COMMAND_HELP = {
     # ---- 2026-11-21（五轮审查 P0-1）：help 覆盖补全至全命令面（47/47；upgrade 已移到系统命令）----
     # 参数面以各 handler 实际消费为准；子命令以 dispatch 分支为准。
     "status": {"purpose": "只读总览：活动任务/阶段/门禁/步骤状态/下一步",
-               "args": {"--short": "可选：只输出单行摘要",
+               "args": {"--short": "可选：只输出单行摘要（同一修复态投影 + 明细；业务结论与完整视图一致）",
                         "--task": "可选：只看指定任务（缺省列活动任务；S1 写命令不再从绑定补对象）",
+                        "--run": "可选：只看指定实例（含游标与当前任务事实；实例对象只由显式 --run 给出）",
                         "--deep": "可选：迁移收尾的深度确认（遍历平台目录与宿主配置）；日常 status 用轻量结果"},
                "example": "wf.py status --json"},
     "gate": {"purpose": "按 due 时点只读核对 required 步骤（不写任何记录）",
@@ -3429,7 +3444,7 @@ COMMAND_FLAGS = {
             "--keep-task-paused"},
     "spec": {"--file", "--files", "--files-from", "--matched", "--task"},
     "spec-update": {"--task", "--changes", "--changes-draft", "--out", "--force"},
-    "status": {"--short", "--task", "--deep"},
+    "status": {"--short", "--task", "--run", "--deep"},
     "stop": {"--decision", "--preview", "--draft", "--out", "--force", "--task"},
     "task-abandon": {"--task", "--decision", "--disposition", "--draft", "--out", "--force"},
     "task-approve": {"--task", "--decision", "--draft", "--complexity", "--from-draft", "--quote", "--source",

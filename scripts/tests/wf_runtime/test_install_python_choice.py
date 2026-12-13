@@ -1,8 +1,8 @@
 """安装命令自带解释器选择与确认（2026-11-25）。
 
 用户要在一条安装命令里确定 Python 解释器：`--python <abs>`，缺省用系统 python3；
-系统没有 python3 且没给参数时必须拒绝安装。确认动作仍由 bootstrap 的 confirm-executor 写，
-安装器只负责预检、写全局配置（仅 --python）和转交。
+系统没有 python3 且没给参数时必须拒绝安装。执行器确认（TTY 元组 / confirm-executor）已退役（2026-12-05），
+安装器只负责预检解释器并（给了 `--python` 时）写全局配置键；不再有第二步的交互确认。
 """
 
 import importlib.util

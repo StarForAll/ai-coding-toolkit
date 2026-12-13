@@ -16,7 +16,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-U1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64, **extra):
@@ -101,8 +101,7 @@ def notes(sid="sess-U18"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}})
 
 RULE = '''---
 schema_version: 1
@@ -317,7 +316,7 @@ rec("R22 准备：开工", "WF_OK", (start22 or {}).get("code"), rc_s22 == 0)
 bad_notes = wfdrive.write_notes(wfdrive.temp("r22_notes_bad.json"),
                                  {"standard": {"conclusion": "pass", "basis": "b"},
                                   "requirement": {"conclusion": "pass", "basis": "b"},
-                                  "tdd_evidence": {"note": "no red/green references"}}, sid="sess-U22")
+                                  "tdd_evidence": {"note": "no red/green references"}})
 rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", bad_notes, "--json"],
                     {}, "sess-U22")
 rec("R22 非结构化证据不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),
@@ -334,7 +333,7 @@ def good_notes():   # 每次 Check 前重写：红/绿两段交付内容不同�
     return wfdrive.write_notes(good_notes_path,
                                {"standard": {"conclusion": "pass", "basis": "b"},
                                 "requirement": {"conclusion": "pass", "basis": "b"},
-                                "tdd_evidence": good}, sid="sess-U22")
+                                "tdd_evidence": good})
 block = json.loads(open(os.path.join(dir22, "prd.md"), encoding="utf-8").read().split("```json")[1].split("```")[0])
 block["tdd"] = True
 block["verifications"] = [
@@ -366,7 +365,7 @@ same = {"assertion": "a", "red_reason": "r", "red_command_ref": "v2", "green_com
 wfdrive.write_notes(wfdrive.temp("r22_notes_same.json"),
                     {"standard": {"conclusion": "pass", "basis": "b"},
                      "requirement": {"conclusion": "pass", "basis": "b"},
-                     "tdd_evidence": same}, sid="sess-U22")
+                     "tdd_evidence": same})
 rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", wfdrive.temp("r22_notes_same.json"), "--json"],
                     {}, "sess-U22")
 rec("R22 红引用无历史失败运行不得通过", "WF_CHECK_FAILED", (payload or {}).get("code"),

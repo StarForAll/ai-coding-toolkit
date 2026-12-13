@@ -13,7 +13,7 @@ def rec(vid, case, expected, actual, passed, note=""):
 
 
 def wf(args, inputs=None, sid="sess-C"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def git(*args):
@@ -74,7 +74,7 @@ os.makedirs(os.path.join(F, "docs"), exist_ok=True)
 open(os.path.join(F, "docs/v2.txt"), "w").write("v2\n")
 wfdrive.write_notes(wfdrive.temp("notes_v2.json"),
                     {"standard": {"conclusion": "pass", "basis": "单文件"},
-                     "requirement": {"conclusion": "pass", "basis": "a1"}}, sid="sess-C")
+                     "requirement": {"conclusion": "pass", "basis": "a1"}})
 rc, payload, _ = wf(["task-check", "--task", task_v2, "--review-notes", wfdrive.temp("notes_v2.json"), "--json"],
                     {})
 rec("V2", "Check pass（V2 准备）", "pass", (payload or {}).get("code"), rc == 0)

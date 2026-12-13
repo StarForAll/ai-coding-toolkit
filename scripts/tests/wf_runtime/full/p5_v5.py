@@ -13,7 +13,7 @@ def rec(case, expected, actual, passed, note=""):
 
 
 def wf(args, inputs=None, sid="sess-E"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def decision(path, items):
@@ -58,7 +58,7 @@ rec("准备：开工", "pass", (payload or {}).get("code"), rc == 0)
 open(os.path.join(F, "flag.txt"), "w").write("bad\n")
 wfdrive.write_notes(wfdrive.temp("v5_notes_fail.json"),
                     {"standard": {"conclusion": "pass", "basis": "单文件"},
-                     "requirement": {"conclusion": "fail", "basis": "flag.txt 内容不对"}}, sid="sess-E")
+                     "requirement": {"conclusion": "fail", "basis": "flag.txt 内容不对"}})
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("v5_notes_fail.json"), "--json"], inputs)
 rec("首次 Check（验证失败）", "blocked WF_CHECK_FAILED", f"{(payload or {}).get('code')} exit={rc}",
     (payload or {}).get("code") == "WF_CHECK_FAILED" and rc == 1)
@@ -67,7 +67,7 @@ open(os.path.join(F, "flag.txt"), "w").write("ok\n")
 # 修复后内容变了：pass notes 必须按**新**摘要重写（同一份文件不能跨内容复用）
 wfdrive.write_notes(wfdrive.temp("v5_notes_pass.json"),
                     {"standard": {"conclusion": "pass", "basis": "单文件"},
-                     "requirement": {"conclusion": "pass", "basis": "a1 通过"}}, sid="sess-E")
+                     "requirement": {"conclusion": "pass", "basis": "a1 通过"}})
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("v5_notes_pass.json"), "--json"], inputs)
 rec("修复后重检", "pass", f"{(payload or {}).get('code')}", rc == 0)
 

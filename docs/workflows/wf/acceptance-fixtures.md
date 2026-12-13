@@ -8,7 +8,7 @@
 
 | 夹具 | 语义（机制稿 §12.3） | 构造脚本 | 备注 |
 |---|---|---|---|
-| F0 | 全新项目：无 Git / 无基线 | `payload/install.py` 从打包发行树安装（`refs/tags/wf-vX.Y.Z`），随后人执行 `confirm-executor --scope system` | 安装器即夹具构造器；实跑见 `validation.md` §1 |
+| F0 | 全新项目：无 Git / 无基线 | `payload/install.py` 从打包发行树安装（`refs/tags/wf-vX.Y.Z`）；**执行器确认（TTY 元组）与 `confirm-executor` 已于 2026-12-05 退役**，现在只核配置键 + Python>=3.11 | 安装器即夹具构造器；实跑见 `validation.md` §1 |
 | F1 | 存量无流程 | 同一安装 + 空仓库初始提交；具体用例脚本 `scripts/tests/wf_runtime/full/f1_init.py`、`f1_ordinary.py` | 初始化任务 → 普通任务闭环 |
 | F2 | 存量有其他流程 | `scripts/tests/wf_runtime/full/f2_setup.sh`（无 Trellis 阻断面 + 一条与本任务无交集的外部提交） | 共存、Trellis 迁移门禁、卸载期提交 |
 | F1v | F1 的身份能力变体 | 同 F1，`installation.platforms` 置空/恢复（R93 起没有 `capability` 状态） | 会话身份轴，实跑见 §3 |
@@ -24,7 +24,7 @@
 | 无 MCP 全流程 | F1 | 无任何 MCP 服务、无索引 | 初始化任务全链 + spec 新增/更新/改名/合并/删除 | 全链 `pass`，删除未解除依赖时 `needs_decision/WF_SEMANTIC_DECISION` 并给三个出口；解除后 `pass` | `validation.md` §2、§2.1（13/13） |
 | 机械修订不重复批准 | F1 | 任务已批准开工，PRD 只改排版 | 登记 `equivalences` 后 Check/Finish | 等价链归一，旧 pass 与回执不失效、不重批 | `validation.md` §13（A2） |
 | 机读触碰面 | F1 | 批准 glob 与实际改动混合 | 改同目录另一文件 | 不可证包含即 `WF_SCOPE_UNRESOLVED`；补具体条目后通过 | `validation.md` §23–§25（R7b 等） |
-| 执行器三级解析与确认 | F0 | 项目键/全局键/系统 python3 | `confirm-executor --scope system`；构造配置键不可用/版本不足 | 配置键可用且 Python>=3.11 → `pass`；不可用或版本不足 → `WF_EXECUTOR_UNCONFIRMED`；非法值拒绝（确认记录已移除，不再写 `~/.wf/interpreters.json`） | `repro/executor-project-key-unusable.py`、`repro/executor-approval-chain.py` |
+| 执行器三级解析与确认 | F0 | 项目键/全局键/系统 python3 | 构造配置键不可用/版本不足（无确认动作可执行——该机制已退役） | 配置键可用且 Python>=3.11 → `pass`；不可用或版本不足 → `WF_EXECUTOR_UNCONFIRMED`；非法值拒绝（不写 `~/.wf/interpreters.json`） | `repro/executor-project-key-unusable.py`、`repro/executor-approval-chain.py` |
 | 日常收工（暂停 + WIP 留痕） | F1 | 有未提交改动的进行中任务（显式 `--task`） | `stop --decision <keep>` | `pass`，任务暂停；WIP 留痕于 handoff；会话写权已退役，没有 release 动作 | `repro/stop-preview-readonly.py`、`repro/snapshot-empty-stop.py` |
 | 暂停后换聊天恢复 | F1v | 已暂停的任务 | 另一聊天带 `--task` 继续 | `pass`；不需要绑定/交接，不要求代次 | `p5_v1.py` |
 | 拆分的停用分支 | F1 | 一条 active 规则待拆成两条 | `spec-update` 一批：新增两条 + `disable` 旧文件 | `pass` 且 applied=3；旧文件保留、`status=disabled`、索引换新；**先以 `src/calc.py` 正对照命中 combined.md，停用后同一候选不再命中**（候选必须是规则 `paths` 的真实取值） | `validation.md` §16.6 |
@@ -44,7 +44,7 @@
 | 调试失败计数 / 复盘后再触发 | F1 | 失败事实分处 `check_history`、单次运行与 Execute 期声明 | 合并累计跨阈值；复盘后出现新触发 | 跨阈值只产生 `debug_repeat` 诊断提醒（不阻断归档、不要求裁定）；复盘后新事实须补做 | `test_debug_threshold_lazy`、`test_archive_draft_debug_projection`、`r85_tests`/`r86_tests`（旧 `validation.md` §7 V5 12/12 对应 2026-12-07 前口径） |
 | 仓位/共存：共存与重装 | F2 | 其他流程资产 + 无交集外部提交 | wf 恢复推进；再制造相关路径变化 | 无交集可继续；相关变化使旧检查失效并重检 | `validation.md` §16 |
 | Trellis 互斥 | F2/独立迁移夹具 | 迁移窗口内 `.trellis/`、精确托管块、平台 `trellis-*`/hook 条目、DSH/SNOW 指令文档等阻断面；历史提及、一次性线索、源资料删除后的窗口关闭态 | `enable`/`status` 只读报告（给 `absorption` 来源/数量与未完成任务忽略清单）；`task-new`/`task-start` 等业务写；`archive --draft`/`stop --preview`/`definition validate`/`run locate`/`review-decide --main-review-draft` 等只读调用；`archive --draft --from-draft` 正式分支 | `enable`/`status` 放行并给 checklist；业务写 `blocked/WF_FLOW_CONFLICT`；install 放行+线索、repair/uninstall 放行、upgrade 不因 Trellis 中断；精确托管块阻断、历史提及不阻断；吸收范围含 spec/已归档或 `status=completed` 的未归档任务与共享 research/workspace journal（task 目录 jsonl 不吸收、journal 不整册搬运），未做完的 Trellis 任务忽略且不新建 Trellis 任务；迁移记录在 `.trellis/spec` 仍在时逐条报告缺项，`acceptance_evidence=true` 才是验收证据，源资料删除后不再重验；窗口关闭后日常不再遍历平台目录，收尾 `status --deep` 覆盖平台/宿主配置（含 `.claude/settings.local.json`）并核对 `clues`；未加载残留与 DSH/SNOW 历史说明只作迁移期线索；删除前 `cleanup` 分类（strip/review/delete） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14、`cp5_b12.py` B1 |
-| 执行器配置可信 | F0/F1 | 首次使用系统 `python3` | `confirm-executor --scope system` | 配置键可用且版本满足 → `pass`；不可用/版本不足 → `blocked/WF_EXECUTOR_UNCONFIRMED`；不写确认记录 | `repro/executor-project-key-unusable.py` |
+| 执行器配置可信 | F0/F1 | 首次使用系统 `python3` | 按配置键解析解释器（无确认动作） | 配置键可用且版本满足 → `pass`；不可用/版本不足 → `blocked/WF_EXECUTOR_UNCONFIRMED`；不写确认记录 | `repro/executor-project-key-unusable.py` |
 
 ## 3. 夹具特有覆盖对照（机制稿 §12.3 的绑定表）
 
@@ -55,6 +55,42 @@
 | F1 | `extracted 生命周期`、`无 MCP 全流程`、spec 新增/更新/拆分/合并/改名/删除各至少一次正反断言 | 全部覆盖：`extracted`、新增/更新/合并/改名/删除见 `validation.md` §2.1；拆分的「原文件移除」分支见 §16.1（B5），「旧文件停用并保留」分支见 §16.6（2026-11-05 补跑，`p5_spec` 6 条用例，含拆分前 active 正对照） |
 | F2 | `共存与重装`、卸载期提交、相关路径外部变更 | 已覆盖（`validation.md` §16） |
 | 独立 Trellis 迁移夹具 | `Trellis 互斥`（阻断面/线索面/精确托管块与历史提及/迁移记录与 `acceptance_evidence` 证据窗口/吸收来源（spec/已归档或 `status=completed` 的未归档 research/journal，task 目录 jsonl 不吸收）与未完成任务忽略/只读子命令与草稿分支/正式归档不被草稿旗标放行/窗口关闭后零平台扫描/收尾 `status --deep` 覆盖宿主配置/共享文档历史说明只作线索） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14 |
+
+## 3.1 公开入口验收层（usability acceptance）
+
+`scripts/tests/wf_runtime/full/` 是**机制回归**（知道内部形状、允许补齐步骤），因此它不能证明
+"普通 agent 只靠部署后的公开命令能把活干完"。这一层由 `scripts/tests/wf_acceptance/` 承担：
+真实临时项目 + 部署后的 `.wf/bin/wf.py`，**不 import `wflib`、不写内部记录、不预算摘要、不用
+`wfdrive` 的自动补步骤**；人的输入只填 CLI `--draft` 回显的语义字段。
+
+运行：`python3 scripts/tests/wf_acceptance/run.py [--only S07] [--deploy release] [--keep]`。
+它不进入 `unittest discover` 默认范围（慢、依赖部署），属人工/候选冻结点验收。
+
+| 设计稿 §8.2 场景行 | 场景 | 断言要点 |
+|---|---|---|
+| 初始化自举 | `S01` 新项目初始化 | initialize 闭环；每步 `next` 指向下一个真实入口 |
+| 存量接入 | `S02` 存量项目接入 | bootstrap 闭环；基线/配置/spec 骨架落盘 |
+| 轻量修复 | `S03` 轻量 Bug 修复 | 单行修正全闭环（含 archive 提交） |
+| 普通功能 | `S04` 普通功能开发 | 多文件、多验证项；验收项共用验证 |
+| 审查与正常完成 | `S05` 复杂功能开发及审查 | complex + 双轴 notes + 外发确认 + 审查轮 pass + 归档 |
+| 检查失败后修复 | `S06` Check 失败后修复 | 失败如实判红、不迁移阶段、exit 指向重检 |
+| 审查判否与再审查 | `S07` blocking 修复和重新审查 | fail → 修 → 重查 → 新一轮 → `v:` 证据关闭 → pass |
+| pass 后采纳建议 | `A01` 案例 A | 采纳后 `review_binding` 成立、下一步指向收工（不再要求 review-launch） |
+| 迟到且不可核的证据 | `B01` 案例 B | 同一报告只进 `undecided` 一档，不同时算已覆盖 |
+| 状态视图一致 | `C01` 案例 C | 完整视图与 `--short` 同一投影；next 引用的 `repair_scope.<字段>` 存在且两视图同文 |
+| 中断与续做 | `S09` 中断及跨会话恢复 | 不靠绑定，靠 `status` 找对象并接着做 |
+| 范围扩大 | `S10` 执行期间扩大范围并重新批准 | 面外改动先只作事实；`authorize record choice=expand` 后进交付并提交 |
+| 外来改动 | `S11` 无关未提交改动 | 不阻断、不入交付、不被提交、不被删除 |
+| 并行对象 | `S12` 多会话并行独立任务 | 互不阻断；各自只提交自己的交付面 |
+| 暂停/放弃 | `S13` 暂停、放弃与恢复 | 暂停不丢工作；恢复与放弃的出口都可执行 |
+| 知识回流 | `S14` spec 更新及知识回流 | `spec-update` 写入并同步索引；Check 留痕 |
+| 实例生命周期 | `S15`、`D01` | 定义 → create → advance → 任务四阶段 → 末步结案 → `run finish`；`status --run` 是实例只读入口 |
+| 提交失败重试 | `S16` 归档提交失败及安全重试 | 记录段失败停在可续做态；重入走续做提交、无重复提交 |
+| 收工处置 | `S17` 收工处置改动与保留 WIP 恢复 | `stop` 分组 commit/keep → 暂停 → `task-resume` → Check → 归档；keep 只限批准触碰面内 |
+
+**未覆盖（本层仍缺）**：`--deploy release` 需要在人发起版本 bump 并重建发行树之后才有意义
+（当前发行树落后于源码）；Trellis 迁移/共存、维护写者（repair/upgrade）、真实压缩后接续
+仍只在机制回归层覆盖。
 
 ## 4. 未覆盖清单（不得当作已通过）
 

@@ -546,7 +546,15 @@ def _post_pass_adoption(reviews, result, check):
     `at` 晚于判定时刻；**不要求 `check_id` 相同**（同内容重跑 Check 换 id 不使采纳失效）。
     """
     round_no = int(result.get("round") or 0)
-    decided_at = str(result.get("decided_at") or "")
+    # 判定时刻来自**轮次台账**（`rounds[].decided_at` 是唯一写入点）；`result` 上从来没有该键。
+    # 此前读 `result.decided_at` 恒为 None，于是本函数对任何采纳都跳过——`--post-pass-adoption`
+    # 记了记录也不生效，归档门禁永远看不到"已采纳"（2026-12-13 案例 A 的根因）。
+    decided_at = ""
+    for item in reviews.get("rounds") or []:
+        if isinstance(item, dict) and int(item.get("round") or 0) == round_no:
+            decided_at = str(item.get("decided_at") or "")
+    if not decided_at:
+        decided_at = str(result.get("decided_at") or "")
     passed_anchor = ((result.get("anchor") or {}).get("check_anchor")
                      or result.get("check_anchor"))
     current_anchor = ((check.get("anchor") or {}).get("check_anchor")
@@ -1046,11 +1054,17 @@ def evaluate_cli(ctx, due, target=None):
                        **({"exits": _first_exits}
                           if isinstance(_first_exits, (list, tuple)) and _first_exits else {})),
         )
+    # 门禁缺口为空时的下一步必须是**可执行入口**（位置表，与 `status` 同一张表）：
+    # 此前回「继续当前步骤」——那不是命令名（2026-12-13 冷启动实测）。
+    from . import protocol as protocol_mod
+
+    next_text = protocol_mod.next_for_task(
+        task, approved=tasks_mod._is_approved_plan(task, ctx.root))
     return codes.result(
         "WF_OK",
         object={"id": task.get("id"), "name": task.get("title")},
         position_=position,
-        next_="继续当前步骤",
+        next_=next_text,
         facts={"due": due, "steps": findings},
     )
 

@@ -83,7 +83,7 @@ rec("R60 不可核回执为 pending_check", "pending_check", states().get("op-60
 sys.path.insert(0, wfdrive.LIB)
 from wflib import cli as wf_cli
 env = wfdrive.temp("r60_env.json")
-json.dump(wfdrive.envelope({}, "sess-E9"), open(env, "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}), open(env, "w"), ensure_ascii=False)
 ctx = wf_cli.Context(F, ["--envelope", env])
 task = {"id": "2026-" + "e" * 32, "plan": {"touch_paths": ["pkg/**"]}}
 caught = None

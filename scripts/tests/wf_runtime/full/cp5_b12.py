@@ -23,7 +23,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-F1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -95,7 +95,7 @@ external = git("rev-parse", "HEAD")
 # notes 绑定本次交付摘要：写在与 Check 紧邻的位置（2026-12-02 盲审 #4）
 wfdrive.write_notes(wfdrive.temp("cp5_notes.json"),
                     {"standard": {"conclusion": "pass", "basis": "单函数"},
-                     "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}}, sid="sess-F2")
+                     "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}})
 _rc, _status, _ = wf(["status", "--json"], inputs, "sess-F2")
 _plan_version = (((_status or {}).get("facts") or {}).get("task") or {}).get("plan_version")
 json.dump([{"source": "human (test)", "at": AT, "subject": f"已核对无影响 {external}",

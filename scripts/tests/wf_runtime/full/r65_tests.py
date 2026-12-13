@@ -41,7 +41,7 @@ def write_gen():
 clean()
 os.makedirs(os.path.join(F, "pkg"), exist_ok=True)
 rc, payload, _ = wfdrive.run(["task-new", "--kind", "ordinary", "--title", "R65 降级",
-                              "--template", f"{F}/.wf/templates/task", "--json"], sid="sess-K2", show=False)
+                              "--template", f"{F}/.wf/templates/task", "--json"], show=False)
 facts_new = (payload or {}).get("facts", {})
 task_id, gen = facts_new.get("task_id"), facts_new.get("generation")
 directory = os.path.join(F, facts_new["directory"])
@@ -56,17 +56,17 @@ json.dump([dec(f"approve {task_id}", "approve", digest)], open(wfdrive.temp("r65
 wfdrive.run(["task-approve", "--task", task_id, "--decision", wfdrive.temp("r65_a.json"), "--json"],
             inputs={"complexity": "light",
                     "complexity_conditions": {"scope": {"value": "unknown"}},
-                    "downgrade": {"reason": "只改内部", "evidence": "无对外签名"}}, sid="sess-K2", show=False)
+                    "downgrade": {"reason": "只改内部", "evidence": "无对外签名"}}, show=False)
 # 走完整流程后再抹掉降级证据，归档必须被挡
 def wfk(args, inputs=None, sid="sess-K2"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 open(os.path.join(F, "pkg/a.py"), "w").write("x\n")
 wfk(["task-start", "--task", task_id, "--json"], {})
 notes = wfdrive.write_notes(wfdrive.temp("r65_notes.json"),
                             {"standard": {"conclusion": "pass", "basis": "b"},
-                             "requirement": {"conclusion": "pass", "basis": "b"}}, sid="sess-K2")
+                             "requirement": {"conclusion": "pass", "basis": "b"}})
 wfk(["task-check", "--task", task_id, "--review-notes", notes, "--json"], {})
 wfk(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], {})
 record_path = os.path.join(directory, "task.json")

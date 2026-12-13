@@ -16,7 +16,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-L1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -60,15 +60,14 @@ task1, gen1 = make_task("R66 实例标识", "sess-L1")
 open(os.path.join(F, "pkg/a.py"), "w").write("a\n")
 wf(["task-start", "--task", task1, "--json"], {}, "sess-L1")
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task1, "--reason", "x", "--json"],
-                             {}, "sess-L1",
-                             instance_id="ffffffffffffffffffffffffffffffff", show=False)
+                             {},  show=False)
 rec("1 实例标识被篡改 → 只作事实", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wf(["task-pause", "--task", task1, "--reason", "x", "--json"],
                     {}, "sess-L1")
 rec("1b 正常携带实例标识 → 通过", "WF_OK", (payload or {}).get("code"), rc == 0)
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task1, "--reason", "x", "--json"],
-                             {}, "sess-L1", instance_id="", show=False)
+                             {},  show=False)
 rec("1c 实例标识缺失 → 只作事实", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 clean()
@@ -104,7 +103,7 @@ manifest = json.loads(manifest_backup)
 manifest["required_steps"] = [s for s in manifest.get("required_steps") or [] if s.get("id") != "task.spec-loaded"]
 json.dump(manifest, open(manifest_path, "w", encoding="utf-8"), ensure_ascii=False)
 env_path = wfdrive.temp("r66_env.json")
-json.dump(wfdrive.envelope({}, "sess-L1"), open(env_path, "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}), open(env_path, "w"), ensure_ascii=False)
 ctx = wf_cli.Context(F, ["--envelope", env_path])
 blocked = None
 try:

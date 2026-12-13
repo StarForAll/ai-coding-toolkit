@@ -23,7 +23,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-C1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -99,8 +99,7 @@ def notes(sid="sess-C1"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "b"},
-         "requirement": {"conclusion": "pass", "basis": "b"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "b"}})
 
 
 def run_final_gate():
@@ -110,7 +109,7 @@ def run_final_gate():
     from wflib import gates as gates_mod
     from wflib import cli as wf_cli
     env_path = wfdrive.temp("r58_env.json")
-    json.dump(wfdrive.envelope({}, "sess-C1"), open(env_path, "w"), ensure_ascii=False)
+    json.dump(wfdrive.envelope({}), open(env_path, "w"), ensure_ascii=False)
     # S1：final_gate 直接调用也需要对象 key（spec 读取回执按对象归属）；用显式 --task。
     ctx = wf_cli.Context(F, ["--task", task_id])
     import glob

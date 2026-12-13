@@ -15,7 +15,9 @@ class ReportVariantTest(ImportHarness):
         task = json.loads((self.task_dir / 'task.json').read_text())
         reviews = task.get('reviews') or {}
         self.assertIsNone(reviews.get('result'))
-        self.assertFalse(any(a.get('outcome') == 'fail' for a in reviews.get('attempts') or []))
+        # `attempts[]` 已退役（2026-12-10）：不再写、也不再读。断言它**没有被写出来**，
+        # 比"里面没有 fail 条目"更有区分力（后者对空集合恒真，等于没有断言）。
+        self.assertFalse(reviews.get('attempts'))
 
     def test_r71_axis_variants_are_gaps_or_rejected(self):
         """未声明/空轴按缺口处理（不拒判）；未知轴/非法结论才是输入不成立。"""

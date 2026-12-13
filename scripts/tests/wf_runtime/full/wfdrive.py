@@ -240,42 +240,17 @@ def _probe_denied(path):
     return problems
 
 
-def envelope(inputs=None, sid="sess-A", activation=True, instance_id=None):
-    return {
-        "session": {
-            "provider": "host",
-            "identity": {"host_id": "dsh", "session_id": sid},
-            "instance_id": instance_id,
-            "activation": ({"enabled": True, "start_source": "human:test", "enabled_at": TS}
-                           if activation else None),
-        },
-        "inputs": inputs or {},
-    }
+def envelope(inputs=None):
+    """请求信封：**只承载 `inputs`**。
+
+    会话身份 / `activation` / `instance_id` 的产品语义已于 2026-12-05 退役（`--envelope`/stdin
+    只承载 inputs，不参与对象判定）。夹具此前仍在写这些字段，等于让历史套件继续模拟一套不存在
+    的协议——读代码的人会以为它们还被消费（2026-12-13 收敛）。
+    """
+    return {"inputs": inputs or {}}
 
 
-def _binding_instance(sid, provider="host", issued=None):
-    """扮演宿主适配层：把持久绑定里的 instance_id 随会话携带（机制稿 §1.4）。"""
-    import glob
-
-    for path in glob.glob(os.path.join(FIX, ".wf/session-bindings", "*.json")):
-        try:
-            data = json.load(open(path, encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        identity = data.get("identity") or {}
-        value = identity.get("value") or {}
-        if identity.get("provider") != provider:
-            continue
-        if provider == "host" and value.get("session_id") != sid:
-            continue
-        if provider == "wf" and value.get("issued_id") != issued:
-            continue
-        if data.get("instance_id"):
-            return data["instance_id"]
-    return None
-
-
-def freeze_sampling(task_id, generation, sid="sess-A", instance_id=None):
+def freeze_sampling(task_id, generation):
     """归档前置：冻结事件集并落盘选样（`task.sampled` 门禁要求）。
 
     **只在套件没有自己的 wrapper 时用**：套件通常有自己的 `wf(...)`/`wfk(...)` 封装（带该套件的
@@ -390,7 +365,7 @@ def _active_task_ids():
     return [item for item in ids if item]
 
 
-def _auto_task(args, sid):
+def _auto_task(args):
     """S1 夹具兼容：老套件省略 `--task`；驱动只把**唯一活动任务**补成显式对象。
 
     产品不再从绑定补默认（S1 显式对象契约）；这里只为旧套件保留“选对象”这一步，
@@ -410,7 +385,7 @@ def _auto_task(args, sid):
         _LAST_AUTO_TASK = ids[0]
 
 
-def _auto_declare_no_specs(args, inputs, sid, instance_id):
+def _auto_declare_no_specs(args, inputs):
     """测试夹具：未策展且项目有规则时，按产品要求显式声明 --none，避免空交付假绿。
 
     该 shim 只服务于测试夹具的稳定；产品门禁本身由 test_spec_budget 的单测覆盖。
@@ -438,8 +413,7 @@ def _auto_declare_no_specs(args, inputs, sid, instance_id):
         for entry in record.get("curation") or []:
             path = entry.get("path")
             if path and not entry.get("released") and path.startswith(".wf/spec/"):
-                _rc, _p, _o = run(["spec", "--file", path, "--task", task_id, "--json"], inputs=inputs, sid=sid,
-                                  activation=True, instance_id=instance_id, show=False)
+                _rc, _p, _o = run(["spec", "--file", path, "--task", task_id, "--json"], inputs=inputs, show=False)
         return
     if record.get("curation_declared_none"):
         return
@@ -463,13 +437,12 @@ def _auto_declare_no_specs(args, inputs, sid, instance_id):
         for relative in sorted(set(rules)):
             run(["task-curate", "--task", task_id, "--spec", relative, "--purpose",
                  "测试夹具：命中本任务规则", "--json"],
-                inputs=inputs, sid=sid, activation=True, instance_id=instance_id, show=False)
-            run(["spec", "--file", relative, "--task", task_id, "--json"], inputs=inputs, sid=sid,
-                activation=True, instance_id=instance_id, show=False)
+                inputs=inputs, show=False)
+            run(["spec", "--file", relative, "--task", task_id, "--json"], inputs=inputs, show=False)
     else:
         run(["task-curate", "--task", task_id, "--none", "--purpose",
              "测试夹具：无命中本任务的规则", "--json"],
-            inputs=inputs, sid=sid, activation=True, instance_id=instance_id, show=False)
+            inputs=inputs, show=False)
 
 
 def run_pty(argv, protocol=(), timeout=180, env=None):
@@ -521,10 +494,9 @@ def run_pty(argv, protocol=(), timeout=180, env=None):
     return proc.returncode, output.decode("utf-8", "replace")
 
 
-def content_digest(sid="sess-A", inputs=None, instance_id=None):
+def content_digest(inputs=None):
     """当前任务交付内容摘要（双轴 notes 的 `content_digest` 绑定用；2026-12-02 盲审 #4）。"""
-    _rc, parsed, _combined = run(["status", "--json"], inputs=inputs, sid=sid,
-                                 instance_id=instance_id, show=False)
+    _rc, parsed, _combined = run(["status", "--json"], inputs=inputs, show=False)
     facts = (parsed or {}).get("facts") or {}
     return ((facts.get("delivery") or {}).get("content_digest"))
 
@@ -533,10 +505,9 @@ AXES_PASS = {"standard": {"conclusion": "pass", "basis": "b"},
              "requirement": {"conclusion": "pass", "basis": "b"}}
 
 
-def review_notes_skeleton(sid="sess-A", inputs=None, instance_id=None, task_id=None):
+def review_notes_skeleton(inputs=None, task_id=None):
     """取 `task-check --review-notes-draft` 的骨架（含 check_anchor/content_digest 预填）。"""
-    _rc, status, _ = run(["status", "--json", "--short"], sid=sid, inputs=inputs,
-                         instance_id=instance_id, show=False)
+    _rc, status, _ = run(["status", "--json", "--short"], inputs=inputs, show=False)
     facts = (status or {}).get("facts") or {}
     semantic = (facts.get("binding") or {}).get("object") or {}
     # 实例绑定的会话：当前任务在 facts.task（binding 指向 run）；普通任务用 binding.object。
@@ -549,46 +520,45 @@ def review_notes_skeleton(sid="sess-A", inputs=None, instance_id=None, task_id=N
         if len(active) == 1:
             task_id = active[0].get("id")
     if not task_id:
-        raise SystemExit(f"review_notes_skeleton: {sid} 未绑定任务且无法唯一推断；请传 task_id")
-    _rc2, draft, _ = run(["task-check", "--task", task_id, "--review-notes-draft", "--json"],
-                         sid=sid, inputs=inputs, instance_id=instance_id, show=False)
+        raise SystemExit("review_notes_skeleton: 未显式给 task_id 且无法唯一推断；请传 task_id")
+    _rc2, draft, _ = run(["task-check", "--task", task_id, "--review-notes-draft", "--json"], inputs=inputs, show=False)
     skeleton = ((draft or {}).get("facts") or {}).get("draft") or {}
     if not skeleton.get("check_anchor"):
-        raise SystemExit(f"review_notes_skeleton: {sid} 的 draft 缺少 check_anchor")
+        raise SystemExit("review_notes_skeleton: draft 缺少 check_anchor")
     return skeleton
 
 
-def write_notes(path, body=None, sid="sess-A", inputs=None, instance_id=None, task_id=None):
+def write_notes(path, body=None, inputs=None, task_id=None):
     """按**当前检查锚点**写双轴结论文件并返回路径。
 
     双轴结论绑定整份检查锚点（内容 + 规划版本 + 验收 + spec 版本 + 基线/配置）：
     骨架由 `--review-notes-draft` 现算，夹具每次 Check 前重写；沿用旧文件会被
     摘要/锚点不符拒掉（2026-12-02 盲审 #4/#5）。
     """
-    data = dict(review_notes_skeleton(sid=sid, inputs=inputs, instance_id=instance_id, task_id=task_id))
+    data = dict(review_notes_skeleton(inputs=inputs, task_id=task_id))
     data.update(body if body is not None else AXES_PASS)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
     return path
 
 
-def run(args, inputs=None, sid="sess-A", activation=True, instance_id=None, show=True):
+def run(args, inputs=None, show=True):
+    """跑一次公开 CLI：`inputs` 走信封；会话身份参数已随机制退役。"""
     args = [str(item) for item in args]
     if args and args[0] == "task-new":
         _ensure_fixture_governance()
-    _auto_task(args, sid)
+    _auto_task(args)
     global _LAST_AUTO_TASK
     if "--task" in args:
         _idx = args.index("--task")
         if _idx + 1 < len(args):
             _LAST_AUTO_TASK = args[_idx + 1]
-    _auto_declare_no_specs(args, inputs, sid, instance_id)
+    _auto_declare_no_specs(args, inputs)
     merged = {}
     if os.environ.get("WF_INPUTS"):
         merged.update(json.loads(os.environ["WF_INPUTS"]))
     merged.update(inputs or {})
-    carried = instance_id if instance_id is not None else _binding_instance(sid)
-    payload = json.dumps(envelope(merged, sid, activation, carried), ensure_ascii=False)
+    payload = json.dumps(envelope(merged), ensure_ascii=False)
     proc = subprocess.run([PYTHON, WF] + args, input=payload, capture_output=True, text=True)
     out = proc.stdout.strip()
     parsed = None

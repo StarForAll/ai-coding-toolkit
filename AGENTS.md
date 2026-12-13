@@ -41,6 +41,9 @@ python3 scripts/validate-wf-docs.py
 # Run CLI unit tests
 /softwares/python/bin/python3 -m unittest trellis-library/tests/test_cli.py
 
+# Run the wf public-entry acceptance suite (real project + deployed CLI, not a unit test)
+python3 scripts/tests/wf_acceptance/run.py
+
 # Install the tracked git hooks (pre-push verifies pushed plugin bundles)
 ./scripts/install-git-hooks.sh
 

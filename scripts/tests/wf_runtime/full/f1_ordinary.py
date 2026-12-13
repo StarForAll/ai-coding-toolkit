@@ -9,7 +9,7 @@ SID = "sess-B"
 
 
 def wf(args, inputs=None):
-    return wfdrive.run(args, inputs=inputs, sid=SID, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def step(label, rc, payload):
@@ -127,7 +127,7 @@ open(os.path.join(F, "tests/test_calc.py"), "w", encoding="utf-8").write(tests)
 notes = {"standard": {"conclusion": "pass", "basis": "新增纯函数，未改既有 add；命名与风格一致"},
          "requirement": {"conclusion": "pass", "basis": "验收 a1 由 v1 覆盖正负用例"}}
 # 结论绑定本次交付摘要（2026-12-02 盲审 #4）：与 Check 紧邻处按当前摘要写盘
-wfdrive.write_notes(wfdrive.temp("review_notes_multiply.json"), notes, sid=SID)
+wfdrive.write_notes(wfdrive.temp("review_notes_multiply.json"), notes)
 
 rc, payload, _ = wf(["task-check", "--task", task_id,
                      "--review-notes", wfdrive.temp("review_notes_multiply.json"), "--json"], inputs)

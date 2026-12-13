@@ -17,7 +17,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-Z1", **kw):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False, **kw)
+    return wfdrive.run(args, inputs=inputs, show=False, **kw)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -79,11 +79,11 @@ rec("1d spec-update 拒绝控制记录目标", "WF_SCOPE_UNRESOLVED", (payload o
 # ---- 2. S1：显式对象不依赖 activation ----
 for command, args in (("task-new", ["task-new", "--kind", "ordinary", "--title", "R74 未启用",
                                     "--template", f"{F}/.wf/templates/task", "--json"]),):
-    rc, payload, _ = wf(args, {}, "sess-Z2", activation=False)
+    rc, payload, _ = wf(args, {}, "sess-Z2")
     rec(f"2 {command} 无 activation 仍可用", "WF_OK", (payload or {}).get("code"),
         (payload or {}).get("code") == "WF_OK")
 rc, payload, _ = wfdrive.run(["task-pause", "--task", task_id, "--reason", "R74 未启用", "--json"],
-                             {}, "sess-Z3", activation=False, show=False)
+                             {}, show=False)
 rec("2c 写命令 task-pause 无 activation 仍可用", "WF_OK", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_OK")
 

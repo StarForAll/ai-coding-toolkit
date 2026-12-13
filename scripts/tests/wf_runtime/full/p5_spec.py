@@ -14,7 +14,7 @@ def rec(case, expected, actual, passed):
 
 
 def wf(args, inputs=None):
-    return wfdrive.run(args, inputs=inputs, sid=SID, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 rc, payload, _ = wf(["task-new", "--kind", "ordinary", "--title", "本地 spec 生命周期",
@@ -185,7 +185,7 @@ rec("停用条目不再作为规则被加载", "src/calc.py 命中 calc-pure/cal
 
 wfdrive.write_notes(wfdrive.temp("spec_notes.json"),
                     {"standard": {"conclusion": "pass", "basis": "spec 变更逐项核对"},
-                     "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}}, sid=SID)
+                     "requirement": {"conclusion": "pass", "basis": "a1 覆盖"}})
 wf(["task-curate", "--task", task_id, "--none", "--purpose", "spec 生命周期阶段已无活动规则", "--json"], inputs)
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", wfdrive.temp("spec_notes.json"), "--json"], inputs)
 rec("Check pass（spec 变更已入检查对象）", "pass", (payload or {}).get("code"), rc == 0)

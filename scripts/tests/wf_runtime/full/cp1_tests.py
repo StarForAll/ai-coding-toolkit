@@ -21,7 +21,7 @@ def clean():
 
 
 def wf(args, inputs=None, sid="sess-M1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def decision_file(path, items):
@@ -98,8 +98,7 @@ def pass_notes(sid, task_id=None):
     """Check 前按当前交付摘要重写双轴结论（结论绑定本次内容，2026-12-02 盲审 #4）。"""
     return wfdrive.write_notes(PASS_NOTES,
                                {"standard": {"conclusion": "pass", "basis": "单文件"},
-                                "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-                               sid=sid, task_id=task_id)
+                                "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, task_id=task_id)
 
 clean()
 # ---------------- T1 / A5：开工回执类型 ----------------

@@ -139,7 +139,7 @@ def _ctx(root):
     session_dir.mkdir(parents=True, exist_ok=True)
     records.write_json(session_dir / f"{key}.json", {"session_key": key, "object": {}})
     ctx = SimpleNamespace(root=str(root), require_held=require_held, debug_threshold=lambda: 3,
-                          platforms=lambda: [], key=lambda: key, activation=lambda: None,
+                          platforms=lambda: [], key=lambda: key,
                           inputs=lambda: {}, rule_version=lambda: "r1")
     return ctx
 

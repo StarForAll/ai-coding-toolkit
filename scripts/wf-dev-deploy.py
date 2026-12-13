@@ -495,7 +495,9 @@ def deploy(args):
         f"规则摘要：{manifest['compatibility']['rules_digest']}",
         f"托管段：{gitignore.get('action')}",
         f"平台：{json.dumps(all_platforms(), ensure_ascii=False)}（全部支持平台已装）",
-        "下一步：人执行 wf.py confirm-executor --scope system，然后 /wf-start"
+        # 执行器确认（TTY 元组）已退役：当前只按配置键 + Python>=3.11 检查，
+        # 这里不再给一个 `WF_USAGE_INVALID` 的下一步。
+        "下一步：人调用 /wf-start（新项目用 task-new --kind initialize，存量项目用 bootstrap）"
         + ("" if _head_ready(args.target)
            else "；项目还没有 HEAD：先按安装清单提交框架骨架（.wf/、.gitignore 与技能根）"),
     ])

@@ -198,6 +198,9 @@ class TemplateMarkerCodeExclusionTest(unittest.TestCase):
     def test_real_template_still_reports_its_own_markers(self):
         from wflib import templates as _t
         import pathlib
-        prd = pathlib.Path("docs/workflows/wf/payload/templates/task/prd.md").read_text(encoding="utf-8")
+        # 路径按仓库根解析，不按 CWD：此前用相对路径，从 `scripts/tests` 跑时必然
+        # FileNotFoundError（同一测试在不同 CWD 下结论不同，等于没有断言）。
+        prd = pathlib.Path(REPO / "docs/workflows/wf/payload/templates/task/prd.md").read_text(
+            encoding="utf-8")
         markers = _t.find_markers(prd)
         self.assertTrue(markers, "模板自身的占位必须仍被检出")

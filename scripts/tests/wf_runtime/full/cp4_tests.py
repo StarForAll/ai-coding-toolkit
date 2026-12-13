@@ -20,7 +20,7 @@ def wf(args, inputs=None, sid="sess-R1", fixture=None):
         os.environ["WF_FIX"] = fixture
         import importlib
         importlib.reload(wfdrive)
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 
@@ -71,8 +71,7 @@ def notes(sid="sess-R2"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}})
 
 # ---------------- T1 / A1：前置依赖核验 ----------------
 clean()

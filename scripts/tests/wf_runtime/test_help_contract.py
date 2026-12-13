@@ -161,9 +161,10 @@ class ClaimTest(unittest.TestCase):
         return [argv[0]] + out
 
     def _run(self, command, argv):
-        """直接调用 handler：绕开 activation/写权前置，让"缺参"这一层的判定可达。
+        """直接调用 handler：绕开入口分发的前置，让"缺参"这一层的判定可达。
 
-        与 `dispatch` 的差别只在跳过 `_needs_activation` 与信封缓存；用法校验、Args
+        activation 判定随写权一起退役（2026-12-10）；与 `dispatch` 的差别只剩信封缓存；
+        用法校验、Args
         解析、handler 本体与错误码全部走同一实现，所以断言的仍是真实行为。
         """
         ctx = cli.Context(self.root, list(argv))

@@ -1,3 +1,4 @@
+
 """P4/K6：五类不可逆动作的确认、脱敏入库与仓库级规则文件守卫。
 
 防的失败（dogfood F1/F2 与 v42 §2）：授权被当成"模型转录的 human:chat"塞进自由文本；
@@ -150,8 +151,10 @@ class ArchiveContractTest(unittest.TestCase):
         self.assertIn('"stage": "record"', source)
         self.assertIn('"stage": "runtime"', source)
         self.assertIn("vendor_paths", source)          # K5 守卫
-        self.assertIn("repo_rule_paths", source)       # K6 第 5 类守卫
-        self.assertIn("_deleted_paths", source)        # K6 第 2 类守卫
+        # K6 第 5 类的提交面第二份确认已退役（2026-12-13 人裁 Q1）：归档守卫不再调
+        # `repo_rule_paths`；未覆盖路径由 WF_WIP_UNRESOLVED 拦。
+        self.assertIn("uncovered_commit_paths", source)
+        self.assertNotIn('"WF_REPO_RULES_NOT_AUTHORIZED"', source)
 
 
 class MovedDirectoryCommitTest(unittest.TestCase):
@@ -298,40 +301,3 @@ class EntryPointContractTest(unittest.TestCase):
         self.assertIn("missing_action", source)
 
 
-class DeletedPathTest(unittest.TestCase):
-    """K6 第 2 类只认**真删除**（HEAD 有、工作树没有），否则每次归档都被要求补确认。
-
-    用临时 Git 仓库做夹具：不依赖本仓库的工作区状态（否则干净 clone 里会红）。
-
-    2026-12-07 收窄（设计稿 §1.1）：已跟踪的普通文件删除可从 Git 历史恢复，不再要求人签，
-    因此 `_deleted_paths_in_scope` 只返回 `.wf/` 记录路径；断言随之只核这一类。
-    """
-
-    def _repo(self, tmp):
-        import subprocess
-
-        subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
-        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp, check=True)
-        subprocess.run(["git", "config", "user.name", "t"], cwd=tmp, check=True)
-        (Path(tmp) / "keep.md").write_text("keep\n", encoding="utf-8")
-        (Path(tmp) / "gone.md").write_text("gone\n", encoding="utf-8")
-        subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
-        subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp, check=True)
-        (Path(tmp) / "gone.md").unlink()
-        return tmp
-
-    def test_only_real_deletions_count(self):
-        from wflib import tasks
-
-        with tempfile.TemporaryDirectory() as tmp:
-            self._repo(tmp)
-            found = tasks._deleted_paths_in_scope(tmp, ["keep.md", "no/such/file.md", "gone.md"])
-        # 已跟踪普通文件的删除可从 Git 恢复：不算 K6 删除；从未存在的路径更不算。
-        self.assertEqual(found, [])
-
-    def test_empty_input_returns_empty(self):
-        from wflib import tasks
-
-        with tempfile.TemporaryDirectory() as tmp:
-            self._repo(tmp)
-            self.assertEqual(tasks._deleted_paths_in_scope(tmp, []), [])

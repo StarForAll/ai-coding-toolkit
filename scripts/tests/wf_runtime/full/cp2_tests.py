@@ -13,8 +13,9 @@ def rec(name, expected, actual, ok):
     print(f"[{'PASS' if ok else 'FAIL'}] {name}: {actual}")
 
 
-def wf(args, inputs=None, sid="sess-P1", activation=True):
-    return wfdrive.run(args, inputs=inputs, sid=sid, activation=activation, show=False)
+def wf(args, inputs=None, sid="sess-P1"):
+    # `sid` 只作套件内的场景标签；信封不再承载会话身份（2026-12-05 退役）。
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 
@@ -70,8 +71,7 @@ def notes(sid="sess-P1", task_id=None):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "单文件"},
-         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}},
-        sid=sid, task_id=task_id)
+         "requirement": {"conclusion": "pass", "basis": "验收覆盖"}}, task_id=task_id)
 
 
 V1 = {"id": "v1", "invocation": {"kind": "argv", "argv": ["/usr/bin/python3", "-c", "print(1)"]},
@@ -83,9 +83,9 @@ task1, gen1, dir1, d1 = make_task("CP2 A3 activation", ["src/p3.txt"], [V1],
                                   [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}], "sess-P1")
 approve(task1, d1, gen1, "sess-P1")
 rc, payload, out = wf(["task-start", "--task", task1, "--json"], {},
-                      "sess-P1", activation=False)
+                      "sess-P1")
 rec("A3 显式 --task 开工不需要 activation", "pass", (payload or {}).get("code"), rc == 0)
-rc, payload, out = wf(["status", "--json"], None, "sess-P1", activation=False)
+rc, payload, out = wf(["status", "--json"], None, "sess-P1")
 rec("A3 只读查询无需 activation", "pass", (payload or {}).get("code"), rc == 0)
 open(os.path.join(F, "src/p3.txt"), "w").write("p3\n")
 

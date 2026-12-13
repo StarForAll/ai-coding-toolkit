@@ -24,8 +24,7 @@ def notes(sid="sess-V1"):
     return wfdrive.write_notes(
         NOTES,
         {"standard": {"conclusion": "pass", "basis": "b"},
-         "requirement": {"conclusion": "pass", "basis": "b"}},
-        sid=sid)
+         "requirement": {"conclusion": "pass", "basis": "b"}})
 
 
 def rec(name, expected, actual, ok):
@@ -34,7 +33,7 @@ def rec(name, expected, actual, ok):
 
 
 def wf(args, inputs=None, sid="sess-V1"):
-    return wfdrive.run(args, inputs=inputs, sid=sid, show=False)
+    return wfdrive.run(args, inputs=inputs, show=False)
 
 
 def dec(subject, choice, digest="sha256:" + "0" * 64):
@@ -220,7 +219,7 @@ rc, payload = import_direct("slot-a",
 rec("3b 同槽位不同摘要 → 导入冲突", "WF_REVIEW_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_REVIEW_INVALID")
 from wflib import gates as wf_gates, cli as wf_cli
-json.dump(wfdrive.envelope({}, "sess-V1"), open(wfdrive.temp("r69_env.json"), "w"), ensure_ascii=False)
+json.dump(wfdrive.envelope({}), open(wfdrive.temp("r69_env.json"), "w"), ensure_ascii=False)
 ctx = wf_cli.Context(F, ["--envelope", wfdrive.temp("r69_env.json")])
 record_now = json.load(open(os.path.join(directory, "task.json"), encoding="utf-8"))
 satisfied, code, facts = wf_gates.verify_step(ctx, record_now, "task.review-passed")

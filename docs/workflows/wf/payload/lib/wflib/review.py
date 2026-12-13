@@ -4489,11 +4489,28 @@ def exiting_evidence(ctx, task):
     return split_unverifiable(ctx, task)[1]
 
 
+def conditions_for(facts):
+    """完成条件 C1/C2/C4 的**唯一计算**（C3 已降为事实，不再作完成条件）。
+
+    消费点：`repair_scope`（写进 `facts.conditions`，两个 status 视图都复用它）与
+    `exits_for`（给出口）。此前 `cli._repair_view` 另写了一份同样的表达式，
+    同一个条件有两处实现，改一处就会让"视图说满足、出口说没满足"（2026-12-13 收敛）。
+    """
+    conclusion = facts.get("conclusion") or {}
+    return {
+        "C1_check_valid": bool(conclusion.get("check_valid")),
+        "C2_no_open_blocking": not facts.get("open_blocking"),
+        "C4_review_bound_pass": (not facts.get("review_required"))
+        or (conclusion.get("verdict") == "pass" and bool(conclusion.get("binding"))),
+    }
+
+
 def exits_for(facts):
     """⑥ 唯一出口实现：返回 `[{condition, action, round}]`（无 `preferred`、无 `when`）。"""
     conclusion = facts["conclusion"]
+    conditions = facts.get("conditions") or conditions_for(facts)
     exits = []
-    if not conclusion.get("check_valid") and conclusion.get("check_attempted", True):
+    if not conditions["C1_check_valid"] and conclusion.get("check_attempted", True):
         exits.append({"condition": "C1", "action": "rerun_check", "round": None})
     if facts["open_blocking"]:
         exits.append({"condition": "C2", "action": "record_disposition", "round": None})
@@ -4509,9 +4526,7 @@ def exits_for(facts):
             exits.append({"condition": "C3", "action": "restore_bytes", "round": round_no})
         if any(item.get("release_allowed") for item in items):
             exits.append({"condition": "C3", "action": "human_release", "round": round_no})
-    c4_met = (not facts["review_required"]
-              or (conclusion.get("verdict") == "pass" and conclusion.get("binding")))
-    if not c4_met:
+    if not conditions["C4_review_bound_pass"]:
         binding_round = conclusion.get("round") if conclusion.get("binding") else None
         _rounds = [int(item.get("round") or 0) for item in facts["launches"]]
         _latest_round = max(_rounds) if _rounds else None
@@ -4531,7 +4546,7 @@ def exits_for(facts):
             # advisory，不阻断判定，所以这里不再给"等材料"一档——旧轮同样走重判/重发。
         # 常列（不设「check 换代」门槛）：重判的真正前提是报告锚点仍匹配
         exits.append({"condition": "C4", "action": "relaunch_review", "round": None})
-    if not c4_met:
+    if not conditions["C4_review_bound_pass"]:
         # 终态出口只挂在真完成条件上（C4）：C3 降为事实后不再单列"因为报告不可核而暂停/放弃"。
         terminal = "C4"
         exits.append({"condition": terminal, "action": "pause_for_human", "round": None})
@@ -4583,7 +4598,10 @@ def repair_scope(ctx, task):
     # 便利派生（§2.1）：**仅作展示**，不是任何完成条件（条件用 C1/C4 各自的原始事实）
     conclusion["applicable"] = bool(conclusion["binding"] and conclusion["check_valid"])
     unverifiable = unverifiable_evidence(ctx, task, findings=findings)
-    passed = passed_rounds(task)
+    # 两档必须来自同一个分档实现（`split_unverifiable`）：此前 `evidence_unavailable` 另用
+    # "该轮判过 pass" 作判据，于是**pass 之后才导入**的迟到报告同时进了两档——既算"判定覆盖
+    # 的保管事实"又算"未处置的阻断"（2026-12-13 案例 B）。
+    decided_unverifiable, undecided_unverifiable = split_unverifiable(ctx, task)
     facts = {
         "review_required": review_required(task),
         "rounds": [dict(item) for item in decision_rounds(task)],
@@ -4592,13 +4610,14 @@ def repair_scope(ctx, task):
         # `unverifiable` 是全集（人要看得到全部不可核事实）；
         # `evidence_unavailable` 只取"已判定通过"的那一档——它不是完成条件，只作保管事实。
         "unverifiable": unverifiable,
-        "evidence_unavailable": [item for item in unverifiable
-                                 if item.get("round") in passed],
-        # C3 的**未判定档**（`split_unverifiable` 的唯一实现，与归档门禁同源）：
-        # `exits_for` 只对这一档给出口——判定已完成的不可核报告只作保管事实。
-        "undecided": split_unverifiable(ctx, task)[1],
+        # 已判定通过、后来变得不可核的报告 → 只作保管事实（R4/人裁 D5）。
+        "evidence_unavailable": list(decided_unverifiable),
+        # C3 的**未判定档**（同一分档实现的另一半，与归档门禁同源）：
+        # `exits_for` 只对这一档给出口。
+        "undecided": list(undecided_unverifiable),
         "conclusion": conclusion,
     }
+    facts["conditions"] = conditions_for(facts)
     return dict(facts, exits=exits_for(facts))
 
 

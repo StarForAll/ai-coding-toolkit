@@ -43,15 +43,20 @@ class StatesContractTest(unittest.TestCase):
 
 
 class RunNextTextTest(unittest.TestCase):
-    """绑定实例时的下一步：位置事实，不是"会话未绑定"的文案（r3 后续审查 a.6）。"""
+    """对象是实例时的下一步：位置事实，不是"会话未绑定"的文案（r3 后续审查 a.6）。
+
+    事实面只有 `facts.run`（`status --run` 的投影）。此前用例构造的是已退役的
+    `facts.binding`——真实 `status` 从不写该键，于是这组断言保护的是一个**没有公开
+    入口**的形状（2026-12-13 案例 D：实例下一步整段不可达）。
+    """
 
     def setUp(self):
         self.states = protocol.states(REPO / "docs" / "workflows" / "wf" / "payload" / "protocol")
 
-    def _facts(self, *, kind="run", run=None, terminal=None):
-        return {"binding": {"object": {"kind": kind, "id": "run-1"}},
-                "run": ({"id": "run-1", "terminal": terminal, "paused": False,
-                         "cursor": {}} if run is None else run)}
+    def _facts(self, *, run=None, terminal=None, with_run=True):
+        facts = {"run": ({"id": "run-1", "terminal": terminal, "paused": False,
+                          "cursor": {}} if run is None else run)} if with_run else {}
+        return facts
 
     def test_bound_run_without_task_points_at_advance(self):
         text = cli._run_next_text(self._facts(), {})
@@ -85,8 +90,8 @@ class RunNextTextTest(unittest.TestCase):
         text = cli._run_next_text(self._facts(), task, approved=True)
         self.assertEqual(text, self.states.next_by_position["in_progress/plan"])
 
-    def test_task_binding_is_not_affected(self):
-        self.assertIsNone(cli._run_next_text(self._facts(kind="task"), {}))
+    def test_without_run_object_there_is_no_run_next(self):
+        self.assertIsNone(cli._run_next_text(self._facts(with_run=False), {}))
 
     def test_handover_does_not_suppress_run_next(self):
         """handover 只进 facts；实例下一步仍按位置给（设计稿 §4.4）。"""
