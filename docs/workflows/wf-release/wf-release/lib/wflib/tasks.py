@@ -366,6 +366,31 @@ def validate_plan_block(block):
             errors.append(f"verification {vid}: consume_at must be start/check/finish")
         if not isinstance(item.get("required", True), bool):
             errors.append(f"verification {vid}: required must be boolean")
+        # input_refs 的唯一取值域是对象引用（机制稿 §7.1）：裸字符串不会被任何消费者读取，
+        # 静默忽略会让"已声明输入"实际没有进入锚点/提交事实（2026-12-13 dogfood 0.0.73 实测）。
+        refs = item.get("input_refs", [])
+        if not isinstance(refs, list):
+            errors.append(f"verification {vid}: input_refs must be an array")
+        else:
+            ref_fields = {"project": ("path",), "secret_ref": ("provider", "name"),
+                          "input": ("name",), "step": ("step", "output"),
+                          "action": ("action", "output")}
+            for ref in refs:
+                if not isinstance(ref, dict):
+                    errors.append(f"verification {vid}: input_refs entries must be objects with `from`"
+                                  '（裸字符串不会被读取；项目文件写 {"from": "project", "path": "..."}）')
+                    continue
+                kind = ref.get("from")
+                if kind not in ref_fields:
+                    errors.append(f"verification {vid}: input_refs from must be one of "
+                                  f"{sorted(ref_fields)}")
+                    continue
+                if kind == "secret_ref" and ref.get("provider") not in ("env", "host_store"):
+                    errors.append(f"verification {vid}: secret_ref provider must be env|host_store")
+                missing = [key for key in ref_fields[kind]
+                           if not isinstance(ref.get(key), str) or not ref.get(key).strip()]
+                if missing:
+                    errors.append(f"verification {vid}: {kind} input_ref missing {missing}")
         _cp = item.get("content_paths")
         if _cp is not None:
             if not isinstance(_cp, list) or not _cp:

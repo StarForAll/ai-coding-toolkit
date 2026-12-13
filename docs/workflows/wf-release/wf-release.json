@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:18bf2b3edc4eed4b9e2e90626203de8e8a4b7a30383c0b3d1b76e7e849101820",
+      "digest": "sha256:7edeab9783055d974685dbc87e49322dcd2930799d482041bbf4cd5c6fc7d876",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -241,7 +241,7 @@
       "target_relative": ".wf/lib/wflib/records.py"
     },
     {
-      "digest": "sha256:6069194abedece5a46be70d6308e803f8d13ad656ee3f9c18b9c8a7b7a1a4fa8",
+      "digest": "sha256:c37c288158a0531b773bf11898e5d01c9f3205505c86a6f779c80be2834515e4",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:953f42e379d765020d1c9d38fba0338f0671cd9d0d1015a787f7d954497ff192",
+      "digest": "sha256:e67ea18bd2f4c43428d024e3dd5b1fcb72e036e4c33e543dd2d1714f1b75b618",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -481,7 +481,7 @@
       "target_relative": ".wf/templates/task/implement.md"
     },
     {
-      "digest": "sha256:0f7265680997e640df9c447a1d5af6fc53e3ba5648df801fb6abe8bb0bcd1b16",
+      "digest": "sha256:785f71e34ac65da229eb7f53927b7fe09d3def9906f211f3c041496ffa1690dd",
       "executable": false,
       "file_kind": "file",
       "kind": "template",
@@ -781,7 +781,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:c541b61c51cdaea4ec862039f556ec4808fa652e114c3ee83da5363426e1ee1a",
+    "rules_digest": "sha256:7b7cd747029242213265eac19fd553dc8d4df1f222d3ac5036a46d8706a21cd8",
     "systems": [
       "linux"
     ],
@@ -1437,5 +1437,5 @@
       }
     ]
   },
-  "version": "0.0.73"
+  "version": "0.0.74"
 }

@@ -1576,6 +1576,8 @@ def main_review_draft(ctx, task, round_no, path):
     # （此前原样回显调用方给的相对路径，读入端在别的 cwd 下解析不到；2026-12-13 dogfood alpha）。
     return {"path": os.path.abspath(target), "round": int(round_no), "protocol": MINIMAL_MAIN,
             "slots": slots, "findings": len(draft["findings"]),
+            # 与其它草稿同形：回显骨架本身，避免调用方为了看字段形状再读一次文件。
+            "draft": draft,
             "report_axes": report_axes}
 
 
