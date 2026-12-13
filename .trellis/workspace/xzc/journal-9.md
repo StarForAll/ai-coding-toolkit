@@ -93,3 +93,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 446: 退役 wf 旧兼容层并收敛审查采纳
+<!-- trellis-session: v=2 fp=ac00081280c080c3 -->
+
+**Date**: 2026-12-13
+**Task**: 退役 wf 旧兼容层并收敛审查采纳
+**Branch**: `main`
+
+### Summary
+
+退役 writer/session/旧协议兼容面，收敛审查采纳与维护回执；T0 2975 通过，全量 --full --repro 82/82 GATE-OK，设计/文档/技能校验全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0027809e` | fix(wf): 退役旧兼容层并收敛审查采纳与维护回执 |
+
+### Status
+
+[OK] **Completed**
