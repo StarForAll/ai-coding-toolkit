@@ -87,9 +87,13 @@ def check():
     # 人只需填语义字段，不再手工誊写 71 字符摘要（设计稿 §1.2「客观字段即为转录」）。
     draft_entries = facts.get("draft") or []
     if (not isinstance(draft_entries, list) or not draft_entries
-            or draft_entries[0].get("object_digest") != digest
-            or not str(draft_entries[0].get("source") or "").startswith("human:")):
+            or draft_entries[0].get("object_digest") != digest):
         raise H.TargetFailure(f"预览未给预填骨架或摘要不一致：{draft_entries[:1]}")
+    # 2026-12-13 人签占位统一带 TODO 前缀（五处骨架同批）：客观字段（摘要/主体/路径）由入口
+    # 预填，语义字段（source/reason）必须是**待填占位**——照抄草稿会被入口逐项拒。
+    # 旧断言要求 source 已是 `human:<来源>`，与那次统一冲突（照抄即可消费），故按新契约核对。
+    if not str(draft_entries[0].get("source") or "").startswith("TODO human:"):
+        raise H.TargetFailure(f"骨架的 source 必须是待填占位：{draft_entries[:1]}")
     decision = os.path.join(root, "approve-baseline.json")
     json.dump([{"source": "human:tester", "at": "2026-11-07T00:00:00.000000Z",
                 "subject": f"批准基线 {task_id}", "object_digest": digest,

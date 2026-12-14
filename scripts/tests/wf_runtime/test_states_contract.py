@@ -69,8 +69,22 @@ class RunNextTextTest(unittest.TestCase):
         self.assertEqual(text, self.states.next_by_position["in_progress/check"])
 
     def test_ended_run_reports_read_only(self):
-        text = cli._run_next_text(self._facts(terminal="normal"), {})
+        # 完成事实来自 `runs.instance_settlement` 的投影（`complete`）：终态 + 自身记录组 +
+        # 全部子对象记录组都闭合才是"已结束，只读回读"。
+        run = {"id": "run-1", "terminal": "normal", "paused": False, "cursor": {},
+               "complete": True}
+        text = cli._run_next_text(self._facts(run=run), {})
         self.assertIn("run locate", text)
+
+    def test_ended_run_with_open_child_records_is_not_read_only(self):
+        # 0.0.78 的 H03：父记录已入库、子记录未闭合时不得说"已结束"。
+        run = {"id": "run-1", "terminal": "abnormal", "paused": False, "cursor": {},
+               "closing_mode": "abnormal", "complete": False,
+               "pending_task_records": [{"task": "t1", "state": "pending",
+                                         "resume": {"command": "task-abandon --task t1"}}]}
+        text = cli._run_next_text(self._facts(run=run), {})
+        self.assertNotIn("run locate", text)
+        self.assertIn("task-abandon", text)
 
     def test_paused_run_points_at_resume(self):
         run = {"id": "run-1", "terminal": None, "paused": True, "cursor": {}}

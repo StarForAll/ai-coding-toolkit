@@ -47,14 +47,46 @@ class TerminalExitTextTest(unittest.TestCase):
 
     def test_archive_next_terminal_points_to_next_object(self):
         """R12（2026-12-12）：`_archive_next` 只按"实例是否仍在途"给下一步，不再读 write_release。"""
-        text = tasks._archive_next(False)
+        ctx = SimpleNamespace(root="/tmp/not-used")
+        text = tasks._archive_next(ctx, {"terminal": "normal", "run_id": None})
         self.assertIn("task-new", text)
         self.assertNotIn("必须", text)
         self.assertNotIn("write_release", text)
 
     def test_archive_next_kept_run_still_points_to_advance(self):
-        text = tasks._archive_next(True)
+        ctx = SimpleNamespace(root="/tmp/not-used")
+        task = {"terminal": "normal", "run_id": "run-1"}
+        with mock.patch.object(runs, "load_run", return_value={"id": "run-1", "terminal": None}):
+            text = tasks._archive_next(ctx, task)
         self.assertIn("run advance", text)
+
+    def test_archive_next_replaced_task_points_at_successor(self):
+        """H06：被替换旧任务的下一步是继任者，不是"终止实例"。"""
+        ctx = SimpleNamespace(root="/tmp/not-used")
+        task = {"terminal": "abnormal", "run_id": "run-1", "successor_id": "s1"}
+        with mock.patch.object(runs, "load_run", return_value={"id": "run-1", "terminal": None}):
+            text = tasks._archive_next(ctx, task)
+        self.assertIn("s1", text)
+        self.assertIn("不要用 `run terminate`", text)
+
+    def test_archive_next_direct_abandon_points_at_terminate(self):
+        """没有继任者的异常归档：实例层只剩终止这一条真实出口。"""
+        ctx = SimpleNamespace(root="/tmp/not-used")
+        task = {"terminal": "abnormal", "run_id": "run-1"}
+        with mock.patch.object(runs, "load_run", return_value={"id": "run-1", "terminal": None}):
+            text = tasks._archive_next(ctx, task)
+        self.assertIn("run terminate", text)
+
+    def test_archive_next_terminal_instance_with_open_records_points_at_closing(self):
+        """H04：所属实例已结束但记录组未入库时，先续做结案提交再选下一对象。"""
+        ctx = SimpleNamespace(root="/tmp/not-used")
+        task = {"terminal": "normal", "run_id": "run-1"}
+        with mock.patch.object(runs, "load_run",
+                               return_value={"id": "run-1", "terminal": "normal",
+                                             "closing": {"mode": "normal"}}), \
+                mock.patch.object(runs, "_run_record_pending", return_value=(True, "x")):
+            text = tasks._archive_next(ctx, task)
+        self.assertIn("run finish --run run-1", text)
 
 class TerminateDecisionChannelTest(unittest.TestCase):
     """run terminate 的记录组提交授权通道（2026-11-27 审查 F2）。"""

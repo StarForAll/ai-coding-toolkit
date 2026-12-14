@@ -184,11 +184,16 @@ class TerminalReentryTest(unittest.TestCase):
         self.assertTrue(result["facts"]["resumed"])
 
     def test_terminal_resume_does_not_touch_the_writer_record(self):
-        """签名上就没有 ctx：终态重入无法再读 holder（结构保证，不靠自觉）。"""
+        """签名上就没有 ctx：终态重入无法再读 holder（结构保证，不靠自觉）。
+
+        第三个形参是**完成事实**（`runs.instance_settlement` 的投影，只读），不是上下文：
+        它让"已完成"与"子记录未闭合"分开表达（0.0.78 的 H03），不引入任何 holder 读取。
+        """
         import inspect
 
         params = list(inspect.signature(runs._terminal_resume_result).parameters)
-        self.assertEqual(params, ["run", "run_id"])
+        self.assertEqual(params, ["run", "run_id", "settlement"])
+        self.assertNotIn("ctx", params)
 
 
 if __name__ == "__main__":

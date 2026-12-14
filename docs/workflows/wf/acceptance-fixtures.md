@@ -139,6 +139,15 @@ F01–F05 的复现链与修复后结果见 [acceptance-matrix](./analysis/accep
 `G02` 在 0.0.77 上的失败形态是 `task-abandon` 被 `WF_BINDING_MISMATCH` 拒（复现时已单独记录）。
 复现链、修复点、独立 Git 证据与未覆盖边界见 [acceptance-matrix](./analysis/acceptance-matrix.md) §6.1。
 
+2026-12-14（H01–H06 轮，基线 0.0.78）：源码树 dev 部署 **55/55 全绿**（新增 `H01`–`H06`：移动前中断的
+合法续做、被替换旧任务的实例完成条件、终止失败的六入口一致、终态实例记录组的跨会话发现、用户定义源
+的记录组、替换关系的下一步）。`--deploy release`（0.0.78 对照组）跑 `H01`–`H06` **6/6 红**（exit 1），
+失败断言就是各自的业务缺陷（原文见矩阵 §6.2）。同批修掉 `--representative` 的两个测试层缺陷：
+`repro/groups.json` 的 `identity` 组引用了信封身份退役时删除的 `envelope-cache-and-short`（选择阶段
+`SELECT-ERROR`，repro bundle 从未产出）；`repro/baseline-apply-generated.py` 的 `source` 断言仍要求
+骨架已是 `human:<来源>`（与 2026-12-13 人签占位统一冲突）。复现链与独立 Git 证据见
+[acceptance-matrix](./analysis/acceptance-matrix.md) §6.2。
+
 **未覆盖（本层仍缺）**：Trellis 迁移/共存、维护写者（repair/upgrade/uninstall）、真实压缩后接续、
 多宿主并行写同一文件仍只在机制回归层覆盖；本层不测宿主 hook 注入。
 
