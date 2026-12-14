@@ -31,7 +31,7 @@ user-invoked: true
 ## 3. 新建项目还是存量接入
 
 - **新项目首次接入**（没有既有业务代码/测试/文档，只有空 README 或 init 提交）：`task-new --kind initialize`。
-- **存量接入**（已有业务代码/测试/文档/本地命令）：先请人调用 `/wf-bootstrap`（`user-invoked`，AI 不代建），由它清点本地事实并引导 `task-new --kind bootstrap`。
+- **存量接入**（已有业务代码/测试/文档/本地命令）：先请人调用 `/wf-bootstrap`（`user-invoked`，AI 不代建），由它清点本地事实并引导 `task-new --kind bootstrap`；宿主没有技能通道时，请人直接用等价 CLI 入口 `task-new --kind bootstrap` 发起。
 - 普通任务的前置只有两条事实：`.wf/project-config.json` 可解析、`.wf/baseline.md` 存在。initialize 任务用 `baseline-apply` 把这两项写进工作树后，普通任务即可创建，**不必等它 Check/归档**；多会话下另一个会话可以先建自己的对象。
 - initialize 任务产物：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（文件名固定 `index.md`/`pre-dev-checklist.md`/`quality-checklist.md`）。
 - **初始化/接入的完整顺序只在 `wf-bootstrap` 定义**（含 `python_executable` 的提案→批准→写入→版本检查）。本入口只提醒：写不可用的执行器键会让后续命令被 `WF_EXECUTOR_UNCONFIRMED` 阻断；执行器只做配置键 + Python>=3.11 检查，不再要求 TTY 确认。

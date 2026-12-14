@@ -36,12 +36,19 @@
   游标任务**正常终态已落、记录组未入库** → `WF_ACTION_INCOMPLETE`（可恢复，不是异常终止：出口点名重入
   `archive --task <id>` 续做记录组提交，不要用 `run terminate`）。完成判定只认 `tasks.settlement_facts`
   的四态，`status --run`/`gate --run`/`ready` 读同一投影。
+  `status --run` 的 `run.complete` 是**实例层**完整性（实例记录组 + 结案快照里已归档子对象的记录组）；
+  `cursor_task_record_pending`/`pending_task_records` 是**任务轴**尚未入库的记录。两者可以同时为真：
+  保留任务在实例终止后被独立接续、其记录尚未提交时，实例仍完整，任务轴另有待提交记录（按
+  `resume.command` 续做任务自己的记录组，不要重入终止入口）。
 
 ### control.run.terminate [record · repeatable]
 
 - 时点：实例终止动作结束
 - enforcement: `wflib/runs.py::terminate`（已交付）
 - 动作：按人确认的批量计划逐任务放弃或保留，写实例终态并授权提交。
+- 记录组提交授权：`--decision <文件>` 里一条 `choice=commit` 的决定，`subject` 覆盖实例记录与定义快照
+  （或用 `object_digest=run:<本实例 id>` 绑定实例）；空计划时这是唯一通道。缺授权时入口如实
+  `persisted=false` 并列出 `missing_records`/`uncovered`，补授权后重入同一入口（不需要重做处置）。
 - 出口：改动去向未落实 → `WF_WORKSPACE_UNRESOLVED`；只报终止与保留风险，不报验收通过。
 
 ### control.run.create [record · repeatable]

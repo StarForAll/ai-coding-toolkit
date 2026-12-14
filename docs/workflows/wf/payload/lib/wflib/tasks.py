@@ -1868,18 +1868,37 @@ def startup_check(ctx, task=None, *, exclude_ids=()):
         _cursor_task = None
         _bound = session_mod.object_ref(key) or {}
         _run_id = _bound.get("id") if _bound.get("kind") == "run" else None
+        _run_missing = False
         if _run_id:
             from . import runs as _runs_mod
-            _run = _runs_mod.load_run(ctx.root, _run_id) or {}
-            _cursor_task = (_run.get("cursor") or {}).get("task_id")
-        if _cursor_task:
-            _t = load_task(ctx.root, _cursor_task) or {}
-            _blockers = dependency_blockers(ctx.root, _t) if _t else []
-            findings.append({"step": "graph", "status": "blocked" if _blockers else "ok",
-                             "unmet": _blockers, "task": _cursor_task})
-            findings.append({"step": "workspace", "status": "ok",
-                             "blocking": [], "task": _cursor_task,
-                             "note": "实例绑定的工作区检查按游标任务投影"})
+            _run = _runs_mod.load_run(ctx.root, _run_id)
+            if not isinstance(_run, dict):
+                _run_missing = True
+            else:
+                _cursor_task = (_run.get("cursor") or {}).get("task_id")
+        if _run_missing:
+            findings.append({"step": "graph", "status": "blocked",
+                             "code": "WF_HISTORY_UNRESOLVED",
+                             "reason": "bound run record missing or unreadable",
+                             "run": _run_id})
+            findings.append({"step": "workspace", "status": "blocked",
+                             "code": "WF_HISTORY_UNRESOLVED", "run": _run_id})
+        elif _cursor_task:
+            _t = load_task(ctx.root, _cursor_task)
+            if not isinstance(_t, dict):
+                findings.append({"step": "graph", "status": "blocked",
+                                 "code": "WF_HISTORY_UNRESOLVED",
+                                 "reason": "cursor task record missing or unreadable",
+                                 "task": _cursor_task})
+                findings.append({"step": "workspace", "status": "blocked",
+                                 "code": "WF_HISTORY_UNRESOLVED", "task": _cursor_task})
+            else:
+                _blockers = dependency_blockers(ctx.root, _t)
+                findings.append({"step": "graph", "status": "blocked" if _blockers else "ok",
+                                 "unmet": _blockers, "task": _cursor_task})
+                findings.append({"step": "workspace", "status": "ok",
+                                 "blocking": [], "task": _cursor_task,
+                                 "note": "实例绑定的工作区检查按游标任务投影"})
         else:
             # 没有对象可核（新建项目/只读总览）：这两项本步不适用，记 skipped 而不是 unknown——
             # 否则 AI 会把"还没建对象"读成"启动面有缺项"，去找不存在的参数。
@@ -3041,7 +3060,14 @@ def _resume_task_create(ctx, key, action):
                         next_="按受控恢复重建意图；不猜测任务标识")
     action = _run_creation_steps(ctx, key, action)
     directory = task_dir(ctx.root, task_id)
-    task = load_task(ctx.root, task_id) or {}
+    task = load_task(ctx.root, task_id)
+    if not isinstance(task, dict):
+        # 意图说"已创建"、记录却读不出来：不得用空对象伪造一个创建成功的结果。
+        raise TaskError("WF_HISTORY_UNRESOLVED",
+                        {"reason": "task.create intent completed but the task record is missing",
+                         "task": task_id, "directory": directory,
+                         "exits": ["按 `inspect` 核对任务目录与历史",
+                                   "记录确实丢失时由人确认后重新创建；不要伪造记录"]})
     _finish_intent(ctx, key, action, "task.create",
                    [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/")])
     return _task_new_result(ctx, task, resumed=True)
@@ -7156,17 +7182,7 @@ def _abandon_resume(ctx, task_id, lock_handle):
     if not directory:
         return None, lock_handle
     record_rel = os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/")
-    old_rel = None
-    if not record_rel.startswith(".wf/tasks/archive/"):
-        # 终态已写但目录未移动：先完成移动
-        destination = _archive_destination(ctx.root, task)
-        if os.path.exists(destination):
-            raise TaskError("WF_TARGET_COLLISION",
-                            {"destination": os.path.relpath(destination, str(ctx.root))})
-        old_rel = os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/")
-        moved = _move_task(ctx.root, directory, destination, task)
-        task = records.load_json(os.path.join(moved, "task.json"))
-        record_rel = os.path.relpath(moved, str(ctx.root)).replace(os.sep, "/")
+    # 先核已结案/不可核实：已入库的记录不得因为续做而补写身份（那会让记录重新变脏）。
     _settlement = settlement_facts(ctx.root, task)
     if _settlement.get("settled"):
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
@@ -7178,6 +7194,21 @@ def _abandon_resume(ctx, task_id, lock_handle):
             "record": _settlement.get("record"), "detail": _settlement.get("reason"),
             "exits": ["按 `inspect` 的治理问题核对归档目录与历史下界",
                       "不要重复提交：记录不在 HEAD、工作树也没有差异，提交不能证明它曾经存在"]})
+    _identity_ok, _identity_facts = verify_record_identity(ctx.root, task, directory)
+    if not _identity_ok:
+        raise TaskError("WF_RECORD_INVALID",
+                        dict(_identity_facts, task=task_id, record=record_rel))
+    old_rel = None
+    if not record_rel.startswith(".wf/tasks/archive/"):
+        # 终态已写但目录未移动：先完成移动
+        destination = _archive_destination(ctx.root, task)
+        if os.path.exists(destination):
+            raise TaskError("WF_TARGET_COLLISION",
+                            {"destination": os.path.relpath(destination, str(ctx.root))})
+        old_rel = os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/")
+        moved = _move_task(ctx.root, directory, destination, task)
+        task = records.load_json(os.path.join(moved, "task.json"))
+        record_rel = os.path.relpath(moved, str(ctx.root)).replace(os.sep, "/")
     from . import lock as lock_mod
 
     moved_from = _moved_from(ctx.root, old_rel) or task.get("moved_from")
@@ -7454,6 +7485,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     old_rel = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
     _move_task(ctx.root, path, destination, task)
     record_rel = os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")
+    bind_record_identity(ctx.root, destination)
     moved_from = _moved_from(ctx.root, old_rel)
     # 记录组提交同样是 git 子进程（可能含 hook/签名）：锁外执行，回锁后只做只读核对。
     try:
@@ -7635,6 +7667,111 @@ def ignored_record_paths(root, paths):
     return sorted(set(found))
 
 
+def _record_group_identity(root, directory):
+    """归档记录组的内容身份（唯一实现）：目录内文件摘要 + `task.json` 规范化投影。
+
+    文件键取**目录内相对路径**，所以目录从活动根移到归档根不改变身份；
+    `archive_record_identity` 字段本身不进入投影（它就是要写入的摘要）；
+    被 gitignore 排除的文件不进入身份（记录组提交也不带它们）。
+    读不出 `task.json` 时返回 None（调用方按"无法证明"处理，不折成空身份）。
+    """
+    directory = os.path.abspath(str(directory))
+    task_path = os.path.join(directory, "task.json")
+    try:
+        record = records.load_json(task_path)
+    except Exception:      # noqa: BLE001 — 读不出即无法证明，不猜
+        return None
+    if not isinstance(record, dict):
+        return None
+    projected = dict(record)
+    # 身份字段本身与框架的簿记字段（每次 save 都会变的 updated_at/revision）不进投影：
+    # 续做时的移动会 save_task，簿记变化不代表内容被改。
+    for volatile in ("archive_record_identity", "updated_at", "revision"):
+        projected.pop(volatile, None)
+    project_rel = os.path.relpath(directory, str(root)).replace(os.sep, "/")
+    ignored = set(ignored_record_paths(root, [project_rel]))
+    files = {}
+    for base, _dirs, names in os.walk(directory):
+        for name in names:
+            full = os.path.join(base, name)
+            relative = os.path.relpath(full, directory).replace(os.sep, "/")
+            if relative == "task.json":
+                continue
+            absolute_rel = os.path.relpath(full, str(root)).replace(os.sep, "/")
+            if absolute_rel in ignored:
+                continue
+            files[relative] = records.file_digest(full)
+    payload = {"task": projected, "files": files}
+    return "sha256:" + records.sha256_hex(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                   separators=(",", ":")).encode("utf-8"))
+
+
+def bind_record_identity(root, directory):
+    """把当前记录组的内容身份写进 `task.json`（**记录组提交之前**调用）。
+
+    这是"路径授权只覆盖被授权的那份内容"的落点：首次归档/放弃时把当时的内容身份固定
+    下来，提交失败后的重入按它逐字节核对；之后任何人改了记录组内容，旧授权都不能
+    再自动覆盖（0.0.79 复现的 J01 在实例记录组上的同类问题）。
+    """
+    task_path = os.path.join(str(directory), "task.json")
+    try:
+        record = records.load_json(task_path)
+    except Exception:      # noqa: BLE001
+        return None
+    if not isinstance(record, dict):
+        return None
+    record.pop("archive_record_identity", None)
+    identity = _record_group_identity(root, directory)
+    if not identity:
+        return None
+    record["archive_record_identity"] = identity
+    records.write_json(task_path, record)
+    return identity
+
+
+def verify_record_identity(root, task, directory):
+    """续做记录组前的**内容身份**核对（唯一实现）。返回 `(ok, facts)`。
+
+    - 有 `archive_record_identity`：逐字节核对；不一致即拒绝（原路径授权不得覆盖
+      失败之后才发生的变化），给 `inspect` 诊断出口。
+    - 旧记录没有该字段：用**批准时的规划产物摘要**（`plan.artifacts`）核可证明的部分；
+      核过后补写身份（`adopted_legacy`），之后的续做按绑定严格核。
+    """
+    identity = (task or {}).get("archive_record_identity")
+    current = _record_group_identity(root, directory)
+    if identity:
+        if current != identity:
+            return False, {
+                "reason": "record group content changed after the archive attempt",
+                "expected": identity, "current": current,
+                "exits": ["按 `inspect` 核对归档目录里被改动的文件与 Git 锚点",
+                          "不要用原授权提交变化后的内容；由人核对后按当前事实重新处置"]}
+        return True, {"identity": "verified"}
+    plan = (task or {}).get("plan") or {}
+    approved = plan.get("artifacts") or []
+    if approved:
+        current_artifacts = artifact_digests(root, task, plan.get("artifact_names") or None)
+        # 批准记录里的路径是**批准时**的位置；归档移动后同一文件的路径会变。
+        # 旧记录核对按文件基名比内容摘要（规划产物都在任务目录内，基名唯一）。
+        def _by_name(entries):
+            return {os.path.basename(str(item.get("path"))): item.get("digest")
+                    for item in entries
+                    if isinstance(item, dict) and item.get("path") and item.get("digest")}
+
+        if _by_name(current_artifacts) != _by_name(approved):
+            return False, {
+                "reason": "planning artifacts changed since approval",
+                "approved": approved, "current": current_artifacts,
+                "exits": ["按 `inspect` 核对规划产物与批准版本",
+                          "重跑 Check 后按当前内容重新归档"]}
+    bound = bind_record_identity(root, directory)
+    if not bound:
+        return False, {"reason": "record group identity cannot be computed",
+                       "exits": ["按 `inspect` 核对归档目录是否可读"]}
+    return True, {"identity": "adopted_legacy", "bound": bound}
+
+
 def _last_check_log_paths(root, record_rel):
     """归档时**强制纳入**最后一轮 Check 日志（人裁 2026-12-04）。
 
@@ -7770,6 +7907,15 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     # R1：提交前核对"要提交的内容 == 预检看过的那一份"（在**任何** `git add` 之前，索引原样保留）。
     if expected_ids is not None:
         _require_expected_delivery(root, staging, expected_ids)
+    # 已在 HEAD 满足的路径：不暂存、不提交（J02）。这不是"拒绝预暂存"：它只跳过
+    # **没有差异**的路径，用户对这些路径的索引原样保留；真正需要提交的路径照常处理。
+    satisfied = [path for path in staging if _head_satisfied(root, path, git, _spec)]
+    staging = [path for path in staging if path not in satisfied]
+    if not staging:
+        # `paths` 保持旧契约（本操作"满足"的路径集合，含已在 HEAD 的那份）；
+        # `committed_now` 才是本次真正产生的提交内容（没有提交时为空）。
+        return {"committed": True, "already_clean": True, "paths": sorted(satisfied),
+                "committed_now": [], "satisfied": satisfied, "head": scope.head(root)}
     # 提交会失败（hook/签名/身份），而 `git add` 已经把"工作树整份内容"写进了索引——
     # 不恢复就把用户的分块暂存换成了整份内容（实测）。所以**在任何索引写入之前**
     # （含下面的 `git add -f`）留一份快照，只在提交失败时按它逐路径恢复。
@@ -7809,8 +7955,9 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
                           ["暂存失败且索引恢复未通过回读核对：按 facts 里的快照人工核对暂存区后再重入"])})
     staged = git("status", "--porcelain", "--", *[_spec(item) for item in staging])
     if staged.returncode == 0 and not staged.stdout.strip():
-        return {"committed": True, "already_clean": True, "paths": staging,
-                "head": scope.head(root)}
+        return {"committed": True, "already_clean": True,
+                "paths": sorted(set(satisfied) | set(staging)),
+                "committed_now": [], "satisfied": satisfied, "head": scope.head(root)}
     before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     commit = git("commit", "-m", message, "--", *[_spec(item) for item in staging])
     if commit.returncode != 0:
@@ -7852,7 +7999,8 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
         raise TaskError("WF_COMMIT_NOT_AUTHORIZED",
                         {"reason": "提交包含授权路径之外的内容", "extra": extra, "authorized": authorized,
                          "commit": sha})
-    return {"committed": True, "paths": committed, "head": sha}
+    return {"committed": True, "paths": sorted(set(committed) | set(satisfied)),
+            "committed_now": committed, "satisfied": satisfied, "head": sha}
 
 
 def _commit_stage_failure(exc, *, stage, task_id, retry, committed=None):
@@ -7905,6 +8053,23 @@ def _require_expected_delivery(root, staging, expected):
                   "另一会话正在改同一路径时，先让对方提交或把这些路径移出本次提交面",
                   "索引未被 reset：已暂存的其他改动原样保留"],
     })
+
+
+def _head_satisfied(root, path, git, spec):
+    """该路径在 HEAD 里已经就是当前工作树的那份字节（唯一判据）。
+
+    "已在 HEAD 满足"不等于"索引里没有差异"：用户可能独立暂存了另一份内容
+    （HEAD=v1 / Index=v2 / WorkingTree=v1）。此时重新 `git add` 会把索引覆盖成 v1，
+    即使本次提交根本没有该文件的差异（0.0.79 复现的 J02）。所以提交前先按
+    **工作树字节与 HEAD** 判定：满足的路径既不暂存、也不进提交路径。
+    """
+    tracked = git("cat-file", "-e", f"HEAD:{path}")
+    if tracked.returncode != 0:
+        return False
+    if not os.path.lexists(os.path.join(str(root), path)):
+        return False
+    diff = git("diff", "--quiet", "HEAD", "--", spec(path))
+    return diff.returncode == 0
 
 
 def _index_entries(root, scopes, git, spec):
@@ -8399,6 +8564,13 @@ def resume_archived_record_group(ctx, task_id, lock_handle, *, include_check_log
         raise TaskError("WF_HISTORY_UNRESOLVED",
                         {"reason": "task directory not found", "task": task_id})
     rel_now = os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/")
+    # 先核内容身份、再做任何写入/移动：内容在失败之后被改过时零写入拒绝。
+    _identity_ok, _identity_facts = verify_record_identity(ctx.root, task, directory)
+    if not _identity_ok:
+        return ({"persisted": False, "resumed": False, "record": rel_now,
+                 "blocked": "WF_RECORD_INVALID",
+                 "blocked_facts": dict(_identity_facts, task=task_id, record=rel_now)},
+                lock_handle)
     old_rel = None
     if not rel_now.startswith(".wf/tasks/archive/"):
         destination = _archive_destination(ctx.root, task)
@@ -9361,9 +9533,13 @@ def cmd_archive(ctx, args):
                 task = _fresh
             record_rel = outcome.get("record")
             if outcome.get("blocked"):
+                _blocked = outcome.get("blocked_facts") or {}
+                _needs_inspect = "inspect" in json.dumps(_blocked, ensure_ascii=False)
                 return codes.result(
-                    outcome["blocked"], facts=outcome.get("blocked_facts") or {},
-                    next_="按出口修正授权/确认后重入；不提交未授权或未确认的路径")
+                    outcome["blocked"], facts=_blocked,
+                    next_=("按 `inspect` 只读核对记录组内容与 Git 锚点后重入；"
+                           "不提交变化后或未授权的内容" if _needs_inspect else
+                           "按出口修正授权/确认后重入；不提交未授权或未确认的路径"))
             if outcome.get("unverifiable"):
                 raise TaskError("WF_HISTORY_UNRESOLVED", {
                     "reason": "archive record cannot be verified", "task": task_id,
@@ -9556,6 +9732,7 @@ def cmd_archive(ctx, args):
         old_rel = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
         moved = _move_task(ctx.root, path, destination, task)
         save_task(ctx.root, moved, task)
+        bind_record_identity(ctx.root, moved)
         record_rel = os.path.relpath(moved, str(ctx.root)).replace(os.sep, "/")
         # 记录段要连**旧位置的删除**一起提交（否则 `D .wf/tasks/<旧任务目录>/*` 留在工作树里），
         # 但只能提交 HEAD 里**确实存在**的旧路径：首次归档的任务目录从未入库，
@@ -10549,12 +10726,16 @@ def _replace_preview(ctx, task, decision, successor_paths, decision_path):
     if task.get("run_id"):
         from . import runs as runs_mod
 
-        run = runs_mod.load_run(ctx.root, task["run_id"]) or {}
-        step_id = next((sid for sid, mapping in (run.get("task_map") or {}).items()
-                        if (mapping or {}).get("task_id") == task_id), None)
-        run_map = {"run": task.get("run_id"), "step_id": step_id,
-                   "would_point_to_successor": bool(step_id),
-                   "cursor": run.get("cursor"), "run_terminal": run.get("terminal")}
+        run = runs_mod.load_run(ctx.root, task["run_id"])
+        if not isinstance(run, dict):
+            run_map = {"run": task.get("run_id"), "unreadable": True,
+                       "reason": "run record missing or unreadable"}
+        else:
+            step_id = next((sid for sid, mapping in (run.get("task_map") or {}).items()
+                            if (mapping or {}).get("task_id") == task_id), None)
+            run_map = {"run": task.get("run_id"), "step_id": step_id,
+                       "would_point_to_successor": bool(step_id),
+                       "cursor": run.get("cursor"), "run_terminal": run.get("terminal")}
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},

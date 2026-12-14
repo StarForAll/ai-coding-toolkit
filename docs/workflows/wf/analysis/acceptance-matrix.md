@@ -8,20 +8,20 @@
 > 维护规则：新增/改动场景时同批更新本表「对应场景」；实测列只写**实际跑过**的结果；
 > 未覆盖的行必须留在 §8，不得写成「预期应该如此」。
 
-## 1. 冻结候选身份（2026-12-14 H01–H06 轮）
+## 1. 冻结候选身份（2026-12-14 J01–J09 / 三条原则落地轮）
 
 | 项 | 值 |
 |---|---|
-| 基线 | Git HEAD `75592a8e`（`chore(wf): release 0.0.78`）；本轮开始时工作区无未提交改动 |
+| 基线 | Git HEAD `372cc063`（`chore(wf): release 0.0.79`）；开始时工作区无未提交改动 |
 | 候选形态 | **源码树 dev 部署**（`scripts/wf-dev-deploy.py` 投放 `docs/workflows/wf/payload`），未提交、未升版本 |
-| 已发布发行树 | `docs/workflows/wf-release/` 仍是 **0.0.78**（未获授权升版，本轮**不改写**） |
-| 本轮改动的运行时文件（sha256） | `cli.py 02a05976…3bf3`、`gates.py 18c7ca19…bc39`、`protocol.py e8b6318c…c778`、`runs.py 49c83566…d701`、`tasks.py 034d94f7…45eb`（完整值见 §11.2） |
-| 本轮改动的上位文档 | `wf-framework-mechanism.md`（§5.3 持久化三态补"目录仍在活动根"、父子完成条件扩到正常结束与对象集合、提交授权随结案入库；§6.3 被替换旧任务后的下一步；§7.4 实例完整性/记录组与用户定义源/跨会话发现）；`wf-framework-implementation.md`（短视图用例指针改指 `C01`，去掉已删 repro 用例的悬空引用） |
-| 本轮改动的验收材料 | `scripts/tests/wf_acceptance/scenarios.py`（+6 场景 `H01`–`H06`）、`scripts/tests/wf_runtime/test_terminal_release.py`、`test_states_contract.py`、`test_run_create_resume.py`、`scripts/tests/wf_runtime/full/repro/baseline-apply-generated.py`、`repro/groups.json` |
-| 本轮改动的验收记录 | `analysis/acceptance-matrix.md`（本文件）、`analysis/round-history.md`、`acceptance-fixtures.md` §3.1、`scripts/tests/wf_acceptance/README.md` |
-| 改动文件总数 | **17**（5 运行时 + 2 上位文档 + 6 验收材料 + 4 验收记录；`acceptance-matrix.md` 自身不写摘要） |
-| 与发行树的关系 | `scripts/build-wf-release.py --verify` **按预期红**（源码树领先 0.0.78）。`--deploy release` 因此是 **0.0.78 对照组**（H01–H06 六条全红，见 §6.2）。 |
-| 复验轮（2026-12-14，本表最终值） | 同一候选：dev 验收 **55/55**、单测 **2993**（skipped 43）、`--representative` **52 单元（6 套件 + 2 流程 + 44 repro）fail=0 GATE-OK**、`--subset r31r34/r35r37` 10/10 与 9/9、五项一致性校验全绿、`build-wf-release --verify` 按预期红。 |
+| 已发布发行树 | `docs/workflows/wf-release/` 仍是 **0.0.79**（未获授权升版，本轮**不改写**） |
+| 本轮改动的运行时文件（sha256） | `gates.py fe8d2c20…b650`、`runs.py f45d7570…91fd`、`tasks.py fa044f98…a774`、`cli.py 89d76bbd…0a3d`、`protocol.py c305e795…81f5` |
+| 本轮改动的上位文档 | `wf-framework-mechanism.md`（§5.3 任务记录组内容身份、读不出的事实不折空结果；§6.1 已归档对象不被实例暂停/恢复修改；§7.4 结案责任快照、旧记录边界推断、跨会话发现含 HEAD 记录）；`payload/workflows/instance-flow.md`（terminate 记录组授权、`complete` 与任务轴待提交两个字段）、`payload/workflows/quick-reference.md`（bootstrap CLI 等价入口、terminate 授权）、`skills/wf-start/SKILL.md`（bootstrap 降级入口） |
+| 本轮改动的验收材料 | `scripts/tests/wf_acceptance/scenarios.py`（+9 场景 `J01`–`J09`，sha256 `99ea5f87…47d4`）、`scripts/tests/wf_runtime/full/repro/instance-task-phases.py`（按当前契约修正）、`scripts/tests/wf_runtime/test_record_identity_and_legacy_boundary.py`（+12 例：内容身份、旧记录采用、旧边界推断、gate 读不出结算、0.0.78 替换遗留缺失、实例门禁缺失任务） |
+| 本轮改动的验收记录 | `analysis/acceptance-matrix.md`（本文件）、`analysis/round-history.md`、`scripts/tests/wf_acceptance/README.md` |
+| 改动文件总数 | **15**（5 运行时 + 4 上位文档 + 3 验收材料 + 3 验收记录；本文件自身不写摘要） |
+| 与发行树的关系 | `scripts/build-wf-release.py --verify` **按预期红**（源码树领先 0.0.79）。`--deploy release` 因此是 **0.0.79 对照组**（J01–J09 九条全红，见 §6.3/§6.4）。 |
+| 复验轮（2026-12-14，本表最终值） | 同一候选：dev 验收 **64/64**、单测 **3005**（skipped 43）、`--representative` **52 单元 fail=0 GATE-OK**、`--subset r31r34/r35r37` **GATE-OK**、repro `--group instance --group task` **12/12**、`instance-task-phases --mode both` **1/1**、六项一致性校验全绿、`build-wf-release --verify` 按预期红。 |
 
 **证据等级**（§5 与 §6.1 逐项使用）：
 
@@ -54,6 +54,14 @@
 | 待提交记录组的**发现面** | `tasks.pending_record_tasks`（一个 git 事实筛候选；`state=pending|unverifiable|unreadable`） | `cli.cmd_status`（无显式对象时 `facts.pending_records`）、`cli.cmd_ready`、`cli.pending_records_next` | E1：`F05`、`G02`、`G06`；E3：`PendingRecordDiscoveryTest` |
 | 实例位置投影与下一步 | `protocol.run_view` / `protocol.next_for_run` | `cli.cmd_status`（`status --run`、`_run_next_text`）、`gates.evaluate_cli`（`--run`） | E1：`M08`、`M09`、`F04`、`D01`、`G01`、`G02`、`G06`；E3：`NextForRunTest` |
 | 任务级下一步 | `protocol.next_for_task` | `status`/`task-resume`/`gate`/归档收尾（既有） | E1：全部场景（每步 `next` 即下一调用） |
+| **记录组的有效成员与内容身份**（漂移排除、`completeness`） | `runs.record_group`（`dropped`：固定后被改写的定义源不进有效组；`completeness`：正常结束=整组，异常终止=记录+快照） | `runs._persist_run_records`、`run finish --draft`、`_pending_persist` | E1：`J01`（漂移/旧决定/首次前漂移/无漂移恢复）、`J05`（保留授权不覆盖后续内容）、`J07`（缺件与缺授权分开）；E3：`RunFinishDraftTest`、`RecordGroupCompletenessTest` |
+| **提交的暂存路径（已在 HEAD 满足不重暂存）** | `tasks._head_satisfied` + `_commit_paths`（满足的路径不进 `staging`/提交；`committed_now` 才是本次提交内容） | `_commit_paths` 的全部调用方（archive/abandon/run finish/terminate） | E1：`J02`（HEAD/Index/工作树三份不同、无关暂存、未跟踪源、失败分支）、`J01`（无差异定义源不进提交）；E3：`test_archive_commit_consistency` |
+| **结案责任快照与缺失记录** | `runs._closing_object_snapshot`/`_instance_objects` + `instance_settlement`（`archived` 快照、`record_digest`、`left_open`、`missing`、`unverifiable`） | `run finish`/`terminate`/`advance`、`_pending_persist`、`_resume_child_records`、`protocol.run_view`、`gates.evaluate_instance_cli`、`cli.cmd_status`/`cmd_ready` | E1：`J03`（干净克隆缺失记录）、`J06`（保留任务独立接续）、`G01`/`H02`/`H03`；E3：`SettlementFactsTest`、`NextForRunTest` |
+| **已归档对象的实例暂停保护** | `runs._task_closed`（`status=archived` 或 `terminal`） | `_reassert_current_task_pause`、`pause`、`_resume_current_task`、`record_run_keep` | E1：`J04`（归档后暂停/恢复/advance；活动任务与单独暂停对照） |
+| **实例记录组的发现面（含 HEAD 记录）** | `runs.pending_record_runs`（未提交路径 ∪ HEAD 里的实例记录，再算完整性投影；干净的在途实例跳过） | `cli.cmd_status`（`pending_instances`）、`cli.cmd_ready`、`cli.pending_records_next` | E1：`J03`（克隆里发现缺失记录实例）、`J07`（存量半份记录）、`H04`；E3：`pending_record_runs` 不可核实分支 |
+| **任务记录组的内容身份**（路径授权只覆盖被授权的那份内容） | `tasks._record_group_identity` / `bind_record_identity` / `verify_record_identity`（目录内相对路径摘要 + `task.json` 投影，排除身份/`updated_at`/`revision`；旧记录按 `plan.artifacts` 基名核后采用） | `cmd_archive`、`_apply_abandon`（提交前绑定）；`resume_archived_record_group`、`_abandon_resume`（**移动/写入之前**核对） | E1：`J08`（内容变化被拒、恢复后可续做、无变化续做）、`H01`/`F04`/`G01`/`G02`（旧记录采用后仍可续做）；E3：`RecordIdentityTest` |
+| **旧实例的责任边界推断** | `runs._legacy_task_left_open`（`closing.task_dispositions` 的 `keep`；否则 `archived_at > closing.at`；时间不可解析按责任保留） | `instance_settlement`（`left_open`）、`protocol.run_view`（`closing_objects_missing`） | E1：`J09`（0.0.79 旧实例 + 保留任务独立接续）、`J06`；E3：`LegacyBoundaryTest` |
+| **读不出的事实不折成空结果** | `missing`/`unverifiable` 状态；`gates.evaluate_cli` 的归档结算读取失败 → `record_unverifiable`；`ready` 的缺失游标任务 → `cursor_task_missing` | `instance_settlement`、`gates`、`cli.cmd_ready`、`status`/`next_for_run` | E1：`J03`；E3：`GateArchivedSettlementUnreadableTest`、`SettlementFactsTest` |
 
 ### 2.1 写操作的副作用与恢复责任表（§四；2026-12-13 按真实实现）
 
@@ -72,25 +80,25 @@
 
 ## 3. 十二条业务不变量 → 场景 → 证据等级
 
-实测环境（2026-12-13，冻结候选 = 源码树 dev 部署）：
+实测环境（2026-12-14，冻结候选 = 源码树 dev 部署）：
 
-- `python3 scripts/tests/wf_acceptance/run.py` → **49/49 通过，exit 0**
-- `/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests` → **2989 例 OK（skipped 43），exit 0**
-- `--deploy release`（0.0.77 对照组）：`G01`/`G03`/`G04`/`G05`/`G06` 全部**红**（见 §6.1、§7）
+- `python3 scripts/tests/wf_acceptance/run.py` → **62/62 通过，exit 0**
+- `/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests` → **2993 例 OK（skipped 43），exit 0**
+- `--deploy release`（0.0.79 对照组）：`J01`–`J07` 全部**红**（见 §6.3、§7）
 
 | 不变量 | 真实消费点 | 触发 | 预期业务结果 | 合法出口 | 场景 | 证据等级 | 实测 |
 |---|---|---|---|---|---|---|---|
 | I01 明确选择的对象不被判成未选择 | `protocol.next_for_task`/`next_for_run` | `status`、`status --short`、`gate` 带显式对象 | `facts` 与对象一致，`next` 指向该对象位置入口 | 位置表入口 | C01、D01、M07 | E1 | 通过 |
-| I02 同一事实下各视图结论一致 | `protocol.run_view`/`next_for_run` + `settlement_facts` | 进行中/归档待提交/不可核实/实例内任务 | 同一结论（允许粒度不同），同一对象 `next` 不互相矛盾 | 同一恢复/推进动作 | C01、M08、M09、**F04**、**G01**、**G02**、**G06** | E1 | 通过 |
+| I02 同一事实下各视图结论一致 | `protocol.run_view`/`next_for_run` + `settlement_facts` | 进行中/归档待提交/不可核实/实例内任务 | 同一结论（允许粒度不同），同一对象 `next` 不互相矛盾 | 同一恢复/推进动作 | C01、M08、M09、**F04**、**G01**、**G02**、**G06**、**J03**、**J06** | E1 | 通过 |
 | I03 入口接受的业务输入必须被实际消费 | `resolve_input_ref` 的 `problem` 分支 + `DRAFT_CONFLICTS` | `task-check`/`task-approve`/`run create` 各种输入组合 | 要么消费并保留，要么在生产阶段拒绝并给正确写法 | `WF_USAGE_INVALID`/`WF_PATH_INVALID`/`WF_RECORD_INVALID` + `exit`/`next` | M03、M03B、M04、S18、S19、**F02**、**F02B**、**F03** | E1 | 通过 |
 | I04 已声明输入一致解析并进入检查有效性 | `verification_input_paths`/`verification_inputs_digest` | Check 通过后改输入；prepare 后改输入 | 旧 Check 失效、归档被拒；恢复原字节后重新成立 | `WF_CHECK_STALE`/恢复后 `archive` | M01、M02、M03B、**F01**、**F02B**、**F03**、**F03B** | E1 | 通过 |
 | I05 一次性 Check 与两段式等效 | `check.cmd_task_check` 的 prepare/finalize 分支 | 一次 Check vs `--prepare`+`--finalize` | 相同业务事实下最终结论一致 | 同一收工/重检出口 | S19、A01、M04 | E1 | 通过 |
 | I06 满足复用条件不重复审查 | `gates.review_binding` | 重跑 Check / 采纳后重跑 | 不要求重新 `review-launch` | `wf-finish`/`archive` | A01、M04、**M18** | E1 | 通过 |
 | I07 采纳不因组合/重跑/换会话丢失 | `gates.adopted_finding_ids` + Check 采纳落盘 | 采纳 + 一次性/两段式、重跑 Check | 采纳记录落盘、C4 成立 | 收工 | A01、M04、**A01 的 M05 扩展** | E1 | 通过 |
-| I08 终态/待提交/不可核实必须区分 | `settlement_facts`（三态 + `resume`） | `status`/`gate`/`ready`/`advance` | 分别表达，不合并成 terminal 布尔；续做入口按原操作类型；不可核实只给诊断入口 | 续做 `archive` / 续做 `task-abandon` / `run terminate` / `inspect` | M09、S16、S13、**F04**、**F05**、**G06** | E1 | 通过 |
-| I09 中断/失败重试不丢成果、不重复提交 | `tasks._commit_paths` 精确路径幂等 + `archive_persisted` + `_restore_index` 回读 | 归档提交失败（业务段/记录段）、`git add` 失败、索引恢复 | 恰好追加记录组提交，业务提交不重复；索引回到操作前 | `WF_PERSISTENCE_FAILED` + 阶段事实 | S16、M09、M11、S09、S17、**F04**、**F05**、**G04** | E1 | 通过 |
-| I10 实例推进复用子任务实际完成语义 | `runs.advance` 的 `settlement_facts` 分支 + `_archive_next(kept_run, terminal)` | 子任务已归档/Check 失效/记录待提交/异常归档 | 正常→satisfied 并推进；待提交→可恢复；异常→终止（不要求 advance） | `run advance`/`archive`/`task-check`/`run terminate` | M08、M09、S15、S20、**F04**、**G05** | E1 | 通过 |
-| I11 推荐下一步存在入口且可执行 | 各入口 `next_`（`protocol.*`/`cli.*`） | 每步照 `next` 执行 | 入口可调用、产生预期推进；预览与正式同判据 | — | 全部 49 场景（每步 next 即下一调用） | E1 | 通过 |
+| I08 终态/待提交/不可核实必须区分 | `settlement_facts`（三态 + `resume`） | `status`/`gate`/`ready`/`advance` | 分别表达，不合并成 terminal 布尔；续做入口按原操作类型；不可核实只给诊断入口 | 续做 `archive` / 续做 `task-abandon` / `run terminate` / `inspect` | M09、S16、S13、**F04**、**F05**、**G06**、**J03**、**J06**、**J07** | E1 | 通过 |
+| I09 中断/失败重试不丢成果、不重复提交 | `tasks._commit_paths` 精确路径幂等 + `archive_persisted` + `_restore_index` 回读 | 归档提交失败（业务段/记录段）、`git add` 失败、索引恢复 | 恰好追加记录组提交，业务提交不重复；索引回到操作前 | `WF_PERSISTENCE_FAILED` + 阶段事实 | S16、M09、M11、S09、S17、**F04**、**F05**、**G04**、**J02**、**J05** | E1 | 通过 |
+| I10 实例推进复用子任务实际完成语义 | `runs.advance` 的 `settlement_facts` 分支 + `_archive_next(kept_run, terminal)` | 子任务已归档/Check 失效/记录待提交/异常归档 | 正常→satisfied 并推进；待提交→可恢复；异常→终止（不要求 advance） | `run advance`/`archive`/`task-check`/`run terminate` | M08、M09、S15、S20、**F04**、**G05**、**J04** | E1 | 通过 |
+| I11 推荐下一步存在入口且可执行 | 各入口 `next_`（`protocol.*`/`cli.*`） | 每步照 `next` 执行 | 入口可调用、产生预期推进；预览与正式同判据 | — | 全部 62 场景（每步 next 即下一调用） | E1 | 通过 |
 | I12 charter T4 / 人裁 / 验证 / 审查 / 提交与外发授权 / 工作保护 | `gates.evaluate_cli`、`scope`/`authorize`、`review_*` | 发起审查、归档提交、`stop`/`--keep`、并行改动 | 人裁与授权边界不被机器替代 | `WF_COMMIT_NOT_AUTHORIZED`/`WF_WIP_UNRESOLVED`/`WF_EXPORT_UNRESOLVED` 等 | S05、S18、S11、S13、S17、**S10 的 M14 扩展** | E1 | 通过 |
 
 ## 4. 输入引用责任表（§四.A；2026-12-13 实测口径）
@@ -151,6 +159,20 @@
 | H05 用户定义源 × 记录组 | `H05` | E1 | 通过 | 草稿与实际提交同一组；定义源入库后干净克隆可 `definition validate` 并开新实例；创建后的独立修改与未授权修改都不被静默提交 |
 | H06 替换关系 × 下一步 | `H06` | E1 | 通过 | 替换后四视图 + `run advance` 不推荐终止；直接放弃才指向终止；返工中指向 R；实例结束后指向继任者/下一对象 |
 
+### 5.2 J01–J07 组合覆盖（2026-12-14）
+
+| 组合 | 场景 | 证据等级 | 本轮实测 | 说明 |
+|---|---|---|---|---|
+| J01 记录组失败 × 用户改定义源 × 仅凭 id 重入 | `J01` | E1 | 通过 | 漂移源排除在有效组外、旧决定不能扩大覆盖、未跟踪/已跟踪两种起点、首次结案前漂移的合法排除、无漂移恢复 |
+| J02 正常结案 × 定义源 HEAD/Index/工作树三份不同 × 无关暂存 | `J02` | E1 | 通过 | 索引条目与无关暂存原样保留；提交不含无差异定义源；未跟踪源仍入库；失败分支索引不变 |
+| J03 终止 × 子任务记录未入库 × 干净克隆 × 六个入口 | `J03` | E1 | 通过 | 缺失=`missing`（不是 `in_flight`）、`complete=false`、四个发现入口、`inspect` 诊断；原目录补齐后再次克隆完整；真实在途对照 |
+| J04 已归档任务 × 实例暂停/恢复 × 正常 advance | `J04` | E1 | 通过 | 归档文件摘要/HEAD 不变、advance 不要求重新归档、不产生提交；活动任务与单独暂停对照 |
+| J05 首次/后补/连续失败授权 × 仅凭 id 重入 | `J05` | E1 | 通过 | 后补授权在第二次失败后保留；连续失败同阶段；保留授权不覆盖失败后的内容变化 |
+| J06 keep 终止 × 任务独立接续 × 记录段失败 | `J06` | E1 | 通过 | 实例 `complete` 保持 true、重入不补交；任务轴发现并续做；实例记录字节不变 |
+| J07 异常终止 × 只授权实例 JSON × 补授权 × 克隆 × 存量半份记录 | `J07` | E1 | 通过 | 回执有 `facts.records`、不提交半份组、缺件/缺授权分开；补全后同批入库；升级后可发现并收口 0.0.79 存量状态 |
+| J08 归档记录段失败 × 记录组内容被改 × 续做 | `J08` | E1 | 通过 | 内容身份绑定后变化被 `WF_RECORD_INVALID` 拒并给 `inspect`；恢复原字节后可续做；无变化续做正常 |
+| J09 0.0.79 旧实例（无结案快照）× 保留任务独立接续 | `J09` | E1 | 通过 | 旧记录按 `task_dispositions`/`archived_at` 推断边界并标记 `closing_objects_missing`；独立接续不回写旧实例；任务轴自己续做 |
+
 ## 6. F01–F05 专项（0.0.76 轮，历史证据，结论随 0.0.77 发布继承）
 
 > 本节记录 0.0.76 轮（HEAD `3df2aaeb`）的复现、根因与修复。0.0.77 已包含这些修复；
@@ -209,47 +231,129 @@
 占位"（与 2026-12-13 人签占位统一同契约；旧断言等于要求骨架可被照抄消费）。`instance-task-phases` 在
 **未修改的 0.0.78 工作树**上同样红（`REPRO_ELIGIBLE` 不含它），属既有登记债，不随本轮修复。
 
+## 6.3 J01–J07 专项：复现、根因、修复后结果（2026-12-14，基线 0.0.79）
+
+**修复前证据**：`--deploy release`（0.0.79 发行树，与基线 HEAD 逐字节一致）上跑同一批新场景，
+七条**全部红**，失败断言就是各自的业务缺陷：
+
+| 场景 | 0.0.79 上的失败断言（原文摘录） |
+|---|---|
+| J01 | `不得把用户后续独立修改提交进历史（0.0.79 的错误提交）` |
+| J02 | `用户的暂存内容必须原样保留（0.0.79 会清除）: 期望 '49d9ed30…'，实际 '6f445fda…'` |
+| J03 | `必需子任务记录缺失时不得宣称完整完成（0.0.79 的 complete=true）: 期望 False，实际 True` |
+| J04 | `实例暂停不得修改已归档任务记录（0.0.79 会写 paused）: 期望 '03e871b5…'，实际 'bf453876…'` |
+| J05 | 第二次带完整授权后提交失败、解除故障后仅凭 id 重入：`实际 code=WF_OK … 待授权路径：<记录+快照+定义源全部>`（`closing.commit_grants` 为空） |
+| J06 | `独立接续不得把已完整结束的实例改判为未完成: 期望 True，实际 False` |
+| J07 | `授权不足的回执必须列出记录组（0.0.79 缺 facts.records）` |
+
+| 问题 | 根因（业务责任缺口） | 修复（权威实现 → 消费者） | 修复后实测 |
+|---|---|---|---|
+| **J01** 记录组失败后定义源漂移被旧授权提交 | `record_group` 重入时按**路径**取已固定的组：`include_source=false` 只影响回显，`required` 仍含定义源路径，`_covered` 是路径级授权 → 实际提交工作树里的新字节 v2 | `record_group` 计算 `dropped`：固定后被改写的定义源从有效组排除；`_persist_run_records` 只提交有效组里的路径 | 定义源 v2 不进 HEAD、原样留在工作区；实例按排除后的组闭合；漂移前旧决定同样不能提交 v2；无漂移恢复仍把 v1 入库 |
+| **J02** 正常结案清除用户原有暂存 | `_commit_paths` 对提交清单**无条件** `git add`：定义源工作树=v1、HEAD=v1、索引=v2 时，`git add` 把索引覆盖成 v1，尽管提交里没有该文件差异 | 新增 `tasks._head_satisfied`（HEAD 与工作树同字节）；`_commit_paths` 把满足的路径移出 `staging`/提交，`committed_now` 只报本次真正提交的内容 | 索引条目与无关暂存不变、HEAD 定义源仍 v1、提交不含该路径；未跟踪源与失败分支各有正对照 |
+| **J03** 必需任务记录缺失被当成在途并宣称完成 | `_run_disposable_tasks` 用 `load_task(...) or {}` 把"记录不存在"折成空字典；`instance_settlement` 见 `status != archived` 即归 `in_flight`，而 `complete` 不把 in_flight 当阻断 → 干净克隆里幽灵在途、`complete=true` | 记录缺失保持 `None`；`instance_settlement` 新增 `missing` 状态（阻断完成、不给伪造续做命令）；`pending_record_runs` 同时扫描 HEAD 里的实例记录（干净克隆没有未提交差异也能发现）；`_settlement_resume_command` 对纯缺失给 `wf inspect` | 克隆里 `complete=false`、`in_flight` 不含幽灵、`cursor_task.unreadable=true`、`status`/`ready` 列出对象、`run advance`/`finish`/`terminate` 不宣称完成且给诊断；原目录 `task-abandon` 补齐后再次克隆完整 |
+| **J04** 已归档任务被实例暂停/恢复重复修改 | `_reassert_current_task_pause`/`pause`/`_resume_current_task` 只判 `paused`，不判对象是否已归档 → 已入库的 `task.json` 被写脏，`advance` 因此要求重新归档，照做产生额外提交 | 新增 `runs._task_closed`（`status=archived` 或 `terminal`）：暂停/恢复/连带 keep 都跳过已归档任务；`_current_task_paused` 不再把归档对象说成暂停 | 归档文件摘要与 HEAD 不变、记录目录无差异、`advance` 正常推进且不产生提交；活动任务随实例暂停/恢复、单独暂停保持 |
+| **J05** 后补授权在第二次提交失败后丢失 | 首次 finish 无授权时没写 `closing.commit_grants`；第二次带授权提交失败后回滚到**调用前的 run**（grants 仍为空），授权随内存丢失 | `_persist_run_records` 在提交之前把 `commit_grants`（旧 ∪ 新）写进 `closing`；失败回滚保留记录组与授权 | 第二次失败后仅凭 id 重入即可提交；连续两次失败停在同一阶段；保留的授权不覆盖失败后才发生的内容变化（与 J01 联合） |
+| **J06** 独立接续反向影响已终止实例 | `instance_settlement` 用**当前**任务记录枚举责任对象：keep 任务后来被独立归档，就变成"未闭合子记录"，原实例 `complete` 由 true 变 false；重入 terminate 的 `_resume_child_records` 会补交它 | 结案时写 `closing.objects` 快照（对象/归档状态/记录摘要）；`instance_settlement` 只对快照里**已归档**的对象核记录组，结案时在途的对象进 `left_open`；`_resume_child_records` 用同一快照 | 实例保持完整、重入返回"已完成"且 HEAD 不变；任务轴自己发现并续做未提交记录；实例记录字节不变 |
+| **J07** 异常终止的部分授权与干净克隆 | `_persist_run_records` 先写 done 再提交，缺件检查只对 finish 生效；只授权实例 JSON 时 HEAD 得到 done、快照缺失、`persisted=false`，回执又没有 `facts.records`；干净克隆没有未提交差异，发现面看不到 | 写 done **之前**核完整（缺件与未授权分开，`records`/`uncovered`/`missing_files` 都进回执）；`terminate` 回执补齐 `records`/`committed`/`missing_*`；发现面扫描 HEAD 记录；`run terminate` 的记录组在首次结案固定 | 授权不足时不提交半份组、回执列出记录组并点名未授权路径；补全后记录与快照同批入库、克隆完整；0.0.79 产生的存量半份记录在升级后可发现并收口 |
+
+**测试层处置（§七）**：`instance-task-phases` 在 0.0.78 上只有旧 `task_gate` 预期失败，0.0.79 又新增"补交授权后未完成提交"与"action 未 done"两项。按当前契约修正（不改产品断言）：① 归档后的游标任务用 `gate --run` 的 `task_settlement` 核对任务 ID、`terminal=normal` 与真实 `persisted`（归档后不再重算归档前门禁缺口）；② 最终完整授权加入 `.wf/user-workflows/one-task.md`（记录组含用户定义源）；③ 夹具只提交定义源本身，让"只授权实例 JSON"仍是真正的授权不足反例。修正后 `--mode both` 1/1（green + 红模注入），并进入 `REPRO_ELIGIBLE`；`--group instance --group task` 由 11/12 变为 **12/12**。
+
+## 6.4 三条原则落地轮：路径授权、缺失事实与历史责任（2026-12-14，基线 0.0.79）
+
+**三条原则 → 实际判据 → 消费点**：
+
+| 原则 | 实际判据 | 消费点 | 证据 |
+|---|---|---|---|
+| ① 原来的路径授权不能自动覆盖后来发生变化的内容 | 实例记录组：定义源漂移从有效组排除（`record_group.dropped`）、实例产物按记录摘要核（`_artifact_digest_changes`）、快照按定义摘要核；任务记录组：`archive_record_identity` 在提交前绑定，续做在**移动/写入之前**逐字节核对；旧记录用 `plan.artifacts` 基名核后采用 | `_persist_run_records`、`run finish --draft`、`resume_archived_record_group`、`_abandon_resume`、`runs._resume_child_records` | E1：`J01`、`J05`、`J08`、`H01`、`F04`、`G01`、`G02`；E3：`RecordIdentityTest` |
+| ② 无法读取或缺失的必要事实不能折成无问题的空结果 | 记录缺失=`missing`、读取失败=`unverifiable`，都阻断完成并给 `inspect`；`gate` 的归档结算读不出报不可核实；`ready` 的缺失游标任务给 `cursor_task_missing`；`_run_disposable_tasks` 不再 `or {}` | `instance_settlement`、`pending_record_runs`、`gates.evaluate_cli`、`cli.cmd_ready`、`protocol.run_view`/`next_for_run` | E1：`J03`；E3：`GateArchivedSettlementUnreadableTest`、`SettlementFactsTest` |
+| ③ 历史上存在关联的对象，不一定仍属于当前操作可以处理的对象 | 新记录：`closing.objects` 快照只覆盖结案时**已归档**的对象，在途对象 `left_open`；旧记录：`task_dispositions` 的 `keep` 与 `archived_at > closing.at` 推断；已归档对象不被实例暂停/恢复修改 | `instance_settlement`、`_legacy_task_left_open`、`_resume_child_records`、`pause`/`resume`/`_reassert_current_task_pause` | E1：`J04`、`J06`、`J09`；E3：`LegacyBoundaryTest` |
+
+**修复前证据**（`--deploy release`，0.0.79）：
+
+| 场景 | 0.0.79 上的失败断言（原文摘录） |
+|---|---|
+| J08 | 内容被改后 `archive --task` 仍返回 `WF_OK`、`archive_persisted.persisted=true`（路径授权自动覆盖了新内容） |
+| J09 | `closing_objects_missing` 为 `None`；保留任务独立归档后原实例 `complete` 由 true 变 false，重入 `run terminate` 补交新记录 |
+
+**修复后实测**：`J08`/`J09` 在 dev 候选上全绿；`H01`/`F04`/`G01`/`G02` 等旧记录续做路径在采用内容身份后仍全绿（旧记录按 `plan.artifacts` 核后可继续）；`r31r34_tests`/`r35r37_tests` 的"目录移回活动根再续做"用例在身份核对移到移动之前后全绿。
+
+## 6.5 独立 dogfood 与公开面收口（2026-12-14，同一候选）
+
+一个只许公开命令 + 部署后文档、禁止读作者仓库/`payload`/`analysis`/`scripts/tests` 的独立代理，在 dev 部署的真实临时项目上完成：bootstrap → 普通任务闭环；记录段失败 → 改 `prd.md` → 续做被拒 → 恢复原字节 → 续做成功；单步实例 → 终止保留 → 任务独立接续 → 记录段失败 → 实例仍完整、重入不补交 → 任务轴续做。三条原则均成立（`/tmp/wf-dogfood-wgz52o/report.md`）。
+
+按"先复现、再改"处置 4 条公开面缺口（第 5 条为预期骨架，不改）：
+
+| 观察 | 处置 | 证据 |
+|---|---|---|
+| `run terminate` 记录组授权的 `object_digest` 取值无文档（代理只能从 `instance-flow` 推断 `run:<id>`） | `wf help` 的 `field_notes.object_digest` 补 `run:<id>`；`instance-flow` 的 terminate 节补"`--decision` 的 commit 决定 / 空计划唯一通道 / 缺授权列出 `missing_records`/`uncovered`"；`quick-reference` 同批 | 帮助/文档校验全绿 |
+| `WF_RECORD_INVALID`（内容身份变化）的 `next` 不点名 `inspect`，只有 `facts.exits` 提到 | `cmd_archive` 的 blocked 分支按 blocked facts 生成 next（含 `inspect` 时点名只读核对）；`J08` 断言收紧为 `next` 必须含 `inspect` | `J08` 通过；0.0.79 上仍红 |
+| bootstrap 只有"人调用 `/wf-bootstrap`"，无宿主技能通道时没有 CLI 等价入口 | `quick-reference` 与 `wf-start` 补"等价 CLI 入口 `task-new --kind bootstrap`（仍由人发起）" | `validate-skills`/`validate-wf-docs` 全绿 |
+| `status --run` 的 `run.complete=true` 与 `cursor_task_record_pending=true` 同时出现，输出未说明两者是不同轴 | `instance-flow` 明确：`complete` 是实例层完整性，`cursor_task_record_pending`/`pending_task_records` 是任务轴待提交记录；`J09` 增断言（两字段同真、next 指向任务自己的 `archive`） | `J09` 通过 |
+| `run advance` 预填 PRD 的 `touch_paths=[]`/`__WF_REQUIRED__` | 预期骨架（文档已说明），不改 | — |
+
+## 6.6 外部审查复核轮：质疑、核对与同根因收敛（2026-12-14）
+
+输入是一份针对 **0.0.79** 的外部审查（P0-01/P0-02/P0-03、P1-01/P1-02/P1-03/P1-04）。按"先质疑、再对照当前源码与公开入口"复核：七条在 0.0.79 上均成立，在**当前候选**上已由 J01–J09 的同一判据覆盖（不是按审查条目加分支）。复核同时把同一根因在其它路径上的残留一并收口：
+
+| 审查条目 | 当前候选的判据 | 证据 |
+|---|---|---|
+| P0-01 定义源漂移被旧授权提交 | `record_group.dropped` + 有效组只提交被授权且仍属本实例的内容 | `J01`（A–E 五组）；0.0.79 红 |
+| P0-02 正常结案清除用户暂存 | `_head_satisfied`：已在 HEAD 满足的路径不暂存、不提交 | `J02`（HEAD/Index/WorkingTree 三份不同、无关暂存、失败分支）；0.0.79 红 |
+| P0-03 克隆后缺失任务记录被判完整 | `_run_disposable_tasks` 保留 `None` → `instance_settlement` 的 `missing`（阻断完成、不进 `in_flight`）；发现面扫 HEAD | `J03`（终止变体 + 克隆）；`MissingSupersededTaskTest`（0.0.78 替换遗留形状，E3）；0.0.79 红 |
+| P1-01 暂停/恢复改归档任务 | `_task_closed` 跳过已归档/终态对象 | `J04`；0.0.79 红 |
+| P1-02 后补授权失败后丢失 | 提交前把旧∪新授权写入 `closing.commit_grants`，失败回滚保留 | `J05`（首次/后补/连续失败）；0.0.79 红 |
+| P1-03 独立接续反向影响旧实例 | `closing.objects` 快照 + 旧记录 `task_dispositions`/`archived_at` 边界推断 | `J06`、`J09`；0.0.79 红 |
+| P1-04 异常终止部分授权与发现 | 写 done 前核完整、缺件/缺授权分开、回执带 `records`、发现面扫 HEAD | `J07`；0.0.79 红 |
+
+**同根因收敛（不是补丁）**：审查指出的"读不出被折成空结果"在完成/状态/恢复路径上还有 5 处，按同一原则改为显式缺失并给 `inspect`：`gate` 的当前步骤任务、启动探针的绑定实例/游标任务、`task-create` 意图续做（不得用空对象伪造创建成功）、替换预览的实例映射、`run advance` 的前序任务。纯投影/草稿读取保留容错（缺失等价于空事实，不产生完成/提交结论），避免把容错代码机械删光。
+
+**矩阵 §8 修正**：外部审查证明 0.0.78 替换遗留缺失可由真实提交失败 + 正常克隆自然构造（本仓库发行树已是 0.0.79，无法用可用发行版经公开入口重放）；该形状现由 `MissingSupersededTaskTest`（E3）覆盖，同一 `missing` 分支由 `J03`（E1）覆盖，不再写成"必须手工改内部记录"。
+
 ## 7. 实际运行命令与真实退出码（冻结候选）
 
 ```bash
 # 1) 公开入口验收（真实临时项目 + dev 部署的公开 CLI）
 python3 scripts/tests/wf_acceptance/run.py
-# → 合计 55 个场景：55 通过 / 0 未通过    exit=0
+# → 合计 64 个场景：64 通过 / 0 未通过    exit=0
 
-# 2) 对照组：0.0.78 发行树（不得重建成新版本）
-python3 scripts/tests/wf_acceptance/run.py --deploy release --only H01,H02,H03,H04,H05,H06
-# → 合计 6 个场景：0 通过 / 6 未通过（exit=1，失败断言见 §6.2）
+# 2) 对照组：0.0.79 发行树（不得重建成新版本）
+python3 scripts/tests/wf_acceptance/run.py --deploy release --only J01,J02,J03,J04,J05,J06,J07,J08,J09
+# → 合计 9 个场景：0 通过 / 9 未通过（exit=1，失败断言见 §6.3/§6.4）
 
 # 3) 机制/单元回归（不要与 1) 并发——共用模板缓存根）
 /softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests
-# → Ran 2993 tests … OK (skipped=43)      exit=0
+# → Ran 3005 tests … OK (skipped=43)      exit=0
 
 # 4) 已确认受影响的历史回归
 WF_SUITES="r31r34_tests r35r37_tests" bash scripts/tests/wf_runtime/full/run_all.sh --subset --serial
-# → r31r34_tests 10/10、r35r37_tests 9/9，GATE-OK（fail=0）      exit=0
+# → 2 单元（r31r34 10/10、r35r37 9/9），ASSESS_FAIL=0，GATE-OK      exit=0
 
 # 5) 代表性历史控制流程回归（代表套件 + f0/p5_spec + 代表 repro 组）
 bash scripts/tests/wf_runtime/full/run_all.sh --representative
 # → 52 单元（6 套件 + 2 流程 + 44 repro）fail=0，GATE-OK      exit=0
 
-# 6) 其他相关 repro 组（实例/任务轴）
+# 6) 实例/任务 repro 组
 bash scripts/tests/wf_runtime/full/repro/run.sh --group instance --group task --mode green
-# → 12 例：11 通过 / 1 未通过（`instance-task-phases` 为既有登记债，0.0.78 上同样红）      exit=1
+# → 12/12，fail=0，GATE-OK      exit=0
 
-# 7) 文档/协议/资产一致性
+# 7) 修正过的历史 repro 区分力
+bash scripts/tests/wf_runtime/full/repro/run.sh --only instance-task-phases --mode both
+# → 1/1（green + 红模注入），REPRO_ELIGIBLE=instance-task-phases，GATE-OK      exit=0
+
+# 8) 文档/协议/资产一致性
 python3 scripts/validate-wf-docs.py            # OK: wf docs consistent with CLI/help surface   exit=0
 python3 scripts/wf-protocol-docs.py --check    # OK: 43 码 / 14 配置键 / 11 条转移                exit=0
 python3 scripts/validate-wf-design.py          # OK：输入摘要 4/4；三率 100%                      exit=0
 python3 scripts/check-wf-analysis.py           # OK：0 问题                                      exit=0
-./scripts/validate-skills.sh                   # OK: validated 25 skill(s)                        exit=0
-python3 scripts/check-doc-refs.py              # 0 problem(s)（实现稿的悬空 repro 用例指针已修）  exit=0
+./scripts/validate-skills.sh                   # OK: validated 25 skill(s) + spec cross-check    exit=0
+python3 scripts/check-doc-refs.py              # 0 problem(s)                                    exit=0
 
-# 8) 发行树字节复现（**按预期红**：源码领先 0.0.78，未升版本）
+# 9) 发行树字节复现（**按预期红**：源码领先 0.0.79，未升版本）
 /softwares/python/bin/python3 scripts/build-wf-release.py --verify
-# → FAIL byte reproduction differs（源码领先 0.0.78、发行树未改写）                        exit=1
+# → FAIL byte reproduction differs（runs/gates/tasks + wf-release.json）                        exit=1
 
-# 9) 候选身份
-sha256sum docs/workflows/wf/payload/lib/wflib/{cli,gates,protocol,runs,tasks}.py
+# 10) 候选身份
+sha256sum docs/workflows/wf/payload/lib/wflib/{gates,runs,tasks,cli,protocol}.py
 ```
 
 ## 8. 明确未覆盖 / 已声明边界（不得当作已通过）
@@ -257,6 +361,12 @@ sha256sum docs/workflows/wf/payload/lib/wflib/{cli,gates,protocol,runs,tasks}.py
 | 项 | 现状 | 出口 |
 |---|---|---|
 | 记录"不可核实"的**公开构造**（记录目录缺失、历史被改写） | **E1** 覆盖"浅克隆下界不可达但记录在 HEAD"（`G06`）与"记录内容损坏不可读"（`H01` 反例：`WF_RECORD_INVALID` + 恢复原文后可续做）；"记录既不在 HEAD、工作树也无差异"的形态只有 E3（`SettlementFactsTest`/`PendingRecordDiscoveryTest`）与只读探针 | 构造该形态需要改写历史或手工删内部记录（本层禁止）；由 `inspect` 诊断 + repair 面处置 |
+| 0.0.78 遗留的"替换后父记录已提交、旧任务记录缺失"公开构造 | 该形态由 0.0.78 发行版可自然构造（外部审查已用 0.0.78 实测）；本仓库发行树已是 0.0.79，`run finish` 会拒绝在子记录未闭合时提交父记录，因此**无法用可用发行版经公开入口重放**。证据分两层：同一 `missing` 分支由 `J03` 的终止变体（父记录已提交、子记录未入库 + 干净克隆）在 **E1** 覆盖；0.0.78 的替换记录形状由 `MissingSupersededTaskTest` 在 **E3** 构造（`task_map.superseded_ids` 点名的记录缺失 → `missing`、`complete=false`、不进 `in_flight`） | 若真实历史出现该形态：`status --run`/`status`/`ready` 按 `missing` 列出并只给 `inspect`；不得新建空对象或重执行业务补齐 |
+| 旧任务记录没有 `archive_record_identity`（0.0.79 及更早） | 续做时用批准时的 `plan.artifacts` 按基名核可证明的规划产物；核过后补写身份（`adopted_legacy`）。若批准记录没有任何规划产物（极轻量任务），只能以 `task.json` 投影为基线采用——采用之前对其它文件的改动无法证明（E3：`RecordIdentityTest` 的采用/拒绝两例） | 由 `inspect` 只读核对归档目录；身份一旦采用，之后的续做按它严格核 |
+| `closing_objects_missing` 的时间推断 | `closing.task_dispositions` 优先；没有条目时用 `archived_at > closing.at`。时间缺失/不可解析时**保守地按仍属责任**处理（可能报待提交/不可核实，不会误报完整） | 由 `inspect` 核对记录时间戳；新结案写 `closing.objects`，不再依赖推断 |
+| `pending_record_runs` 的发现成本 | 干净的在途实例已跳过；**已终态**实例仍逐条做完整性投影（每实例约 2–3 个 git 子进程 + 每个已归档子对象一次结算）。实例很多的项目上 `status`/`ready` 有可感知开销（本轮未做大项目基准） | 后续可把 HEAD 记录与子记录改为 `git cat-file --batch` 一次读取；当前以正确性优先 |
+| `load_task(...) or {}` 类折叠（审查复核轮） | 已完成/状态/恢复路径上的 5 处改为显式缺失：`gate` 的当前步骤任务、启动探针的绑定实例/游标任务、`task-create` 意图续做、替换预览的实例映射、`run advance` 的前序任务；纯投影/草稿读取保留容错（缺失等价于空事实，且不产生完成/提交结论）。E3：`GateInstanceMissingTaskTest`、`MissingSupersededTaskTest` | 缺失记录给 `WF_HISTORY_UNRESOLVED` + `inspect`；不伪造创建成功、不把缺失说成"等待任务/没有对象" |
+| 用户定义源在记录组固定后被独立修改 | **行为约定**（不是缺口）：漂移源从有效组排除、保持未提交；用户要提交新字节，应在后续任务/普通 Git 中自行处置（或恢复原字节后重入结案）。`J01` 的 A–E 五种组合均为 E1 | 无额外出口；不提供"用旧授权提交新内容"的通道 |
 | 实例记录组"不可核实"的公开构造 | `H04` 覆盖三种**可证明未提交**的未闭合情形；实例记录既不在 HEAD、工作树也无差异时 `pending_record_runs` 给 `state=unverifiable` 且不给 `resume`——只有 E3（代码路径）与只读探针 | 同上一行：由 `inspect`/repair 面处置 |
 | 多个实例同时待提交 | `pending_record_runs` 返回列表且 `pending_records_next` 只点名第一条；公开场景只构造单个实例（`H04`） | 列表形状由单测与只读探针覆盖；多实例并发恢复未构造 |
 | 定义源漂移后的后续处置 | `H05` 覆盖"不静默提交 + 如实报 `definition_source_drifted`"；人随后如何提交/丢弃该修改属普通 Git | 目标项目自行决定 |

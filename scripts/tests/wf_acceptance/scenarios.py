@@ -5950,6 +5950,924 @@ def h06_replacement_navigation(env):
     return "替换/直接放弃/返工/实例结束四种关系的下一步各自可执行且互不矛盾"
 
 
+# --------------------------------------------------- 2026-12-14 J01–J07 轮
+#
+# 共同纪律：产品回显（`persisted`/`complete`/`committed`/`included`/`records`）
+# **不能单独**作为证据。每个操作之后独立核对 Git HEAD、索引条目、工作树字节与
+# 完整提交区间；恢复动作一律真实执行到终态。
+
+def _sha256_file(path):
+    import hashlib
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def _source_rel(workflow_id=DEFINITION_ID):
+    return f".wf/user-workflows/{workflow_id}.md"
+
+
+def _write_source(project, text, workflow_id=DEFINITION_ID):
+    target = project.path(_source_rel(workflow_id))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _run_record_rel(run_id):
+    return f".wf/workflow-runs/{run_id}.json"
+
+
+def _run_record_hook(project):
+    """只让**实例记录组**提交失败（业务与任务记录照常落地）。"""
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if git diff --cached --name-only | grep -q '^\\.wf/workflow-runs/'; then\n"
+                     "  echo 'injected run-record failure' >&2\n"
+                     "  exit 1\n"
+                     "fi\n"
+                     "exit 0\n")
+    os.chmod(hook, 0o755)
+    return hook
+
+
+def _index_entry(project, rel):
+    done = project.git("rev-parse", f":{rel}", check_ok=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _head_blob(project, rel):
+    done = project.git("rev-parse", f"HEAD:{rel}", check_ok=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _replace_runtime(project, deploy="dev"):
+    """宿主动作：卸下旧运行时资产，再按目标来源重新部署（不触碰业务记录）。"""
+    installation_path = project.path(".wf", "install", "installation.json")
+    with open(installation_path, "r", encoding="utf-8") as handle:
+        installation = json.load(handle)
+    for entry in installation.get("assets") or []:
+        target = entry.get("target")
+        if not isinstance(target, str) or not target:
+            continue
+        root_ref = entry.get("root_ref")
+        if root_ref in (None, "", "project"):
+            base = project.root
+        else:
+            base = root_ref if os.path.isabs(root_ref) else project.path(root_ref)
+        full = os.path.join(base, *target.split("/"))
+        if os.path.isfile(full):
+            os.remove(full)
+    for name in ("installation.json", "release-manifest.json"):
+        candidate = project.path(".wf", "install", name)
+        if os.path.isfile(candidate):
+            os.remove(candidate)
+    project.deploy = deploy
+    H._deploy(project)
+    return project
+
+
+def _edit_definition(text):
+    edited = text.replace('"content_version": 1', '"content_version": 2')
+    H.check(edited != text, "准备：定义源必须真的被改过")
+    return edited
+
+
+def _run_finish_failed(project, run_id, decision=None):
+    """首次/重入 finish 的提交失败（hook 由调用方安装/移除）。"""
+    args = ["run", "finish", "--run", run_id]
+    if decision:
+        args += ["--decision", decision]
+    return project.wf(*args, expect="WF_PERSISTENCE_FAILED",
+                      allow=("WF_PERSISTENCE_FAILED",))
+
+
+def j01_drifted_definition_after_failed_finish(env):
+    """J01：记录组提交失败后用户改了定义源，重入不得静默提交新内容。
+
+    0.0.79：首次 finish 在 `run.record` 失败后，记录组已固定（含定义源路径）；用户把
+    `content_version` 改成 2，仅凭实例 id 重入时 `definition_source.included=false`、
+    `definition_source_drifted` 非空，但实际 Git 提交却包含 v2，工作区修改消失。
+    本场景锁住：原始授权不得扩大覆盖后续内容；提交路径/回显/最终 Git 内容一致；
+    合法恢复可执行（漂移源排除在本次提交外，原字节或新授权都不能被静默代签）。
+    """
+    source_rel = _source_rel()
+    edited = _edit_definition(DEFINITION)
+
+    # A. 定义源首次未跟踪 + 首次授权 + 提交失败 + 漂移 + 仅凭 id 重入。
+    project = _bootstrap_ready_project(env, "j01-untracked")
+    _write_source(project, DEFINITION)
+    run_id = _create_instance_only(project)
+    _task, decision, records = _complete_single_step_run(project, run_id)
+    H.check(source_rel in records, f"记录组应包含定义源：{records}")
+    hook = _run_record_hook(project)
+    try:
+        first = _run_finish_failed(project, run_id, decision)
+        H.expect_equal(first.fact("stage"), "run.record", "记录组提交失败的阶段事实")
+    finally:
+        os.remove(hook)
+    H.check(_head_text(project, _run_record_rel(run_id)) is None,
+            "记录组提交失败时实例记录不应已在 HEAD")
+    H.check(_head_text(project, source_rel) is None,
+            "记录组提交失败时定义源不应已在 HEAD")
+    _write_source(project, edited)
+    # 丢弃原调用上下文：只带实例 id 重入（不重新交决定文件）。
+    resumed = project.wf("run", "finish", "--run", run_id, expect=None)
+    H.check(_head_text(project, source_rel) != edited,
+            "不得把用户后续独立修改提交进历史（0.0.79 的错误提交）")
+    with open(project.path(source_rel), "r", encoding="utf-8") as handle:
+        H.expect_equal(handle.read(), edited, "用户修改必须原样留在工作区")
+    if resumed.code == "WF_OK":
+        H.expect_equal(resumed.fact("persisted"), True, "合法重入应闭合记录组")
+        H.expect_equal((resumed.fact("definition_source") or {}).get("included"), False,
+                       "漂移的定义源不得进入本次提交")
+        H.check(resumed.fact("definition_source_drifted"),
+                "必须如实报告定义源已漂移")
+        view = project.wf("status", "--run", run_id)
+        H.expect_equal((view.facts.get("run") or {}).get("complete"), True,
+                       "实例完整性必须成立")
+        H.expect_equal(_record_porcelain(project), [],
+                       "记录面应在合法完成后干净")
+    else:
+        H.check("run finish" in (resumed.next or ""),
+                f"拒绝时必须给可执行的重入入口：{resumed.next!r}")
+        H.check(_head_text(project, _run_record_rel(run_id)) is None,
+                "拒绝时不得提交半份记录组")
+
+    # B. 定义源已跟踪（HEAD=v1）+ 同样的漂移 + 仅凭 id 重入。
+    tracked = _bootstrap_ready_project(env, "j01-tracked")
+    _write_source(tracked, DEFINITION)
+    tracked.git("add", source_rel)
+    tracked.git("commit", "-qm", "user workflow definition v1")
+    tracked_run = _create_instance_only(tracked)
+    _task, tracked_decision, _records = _complete_single_step_run(tracked, tracked_run)
+    hook = _run_record_hook(tracked)
+    try:
+        _run_finish_failed(tracked, tracked_run, tracked_decision)
+    finally:
+        os.remove(hook)
+    _write_source(tracked, edited)
+    tracked_resumed = tracked.wf("run", "finish", "--run", tracked_run, expect=None)
+    H.expect_equal(_head_text(tracked, source_rel), DEFINITION,
+                   "HEAD 的定义源必须保持 v1（不得提交 v2）")
+    with open(tracked.path(source_rel), "r", encoding="utf-8") as handle:
+        H.expect_equal(handle.read(), edited, "用户修改必须原样留在工作区")
+    H.check(any(line.endswith(source_rel) for line in _porcelain(tracked, source_rel)),
+            "定义源的未提交修改必须仍在工作树/索引事实里")
+    H.expect_equal(tracked_resumed.fact("persisted"), True,
+                   "排除漂移源后记录组仍应闭合")
+
+    # C. 首次没有授权，之后发生漂移，再使用**漂移前**生成的旧决定。
+    late = _bootstrap_ready_project(env, "j01-late")
+    _write_source(late, DEFINITION)
+    late_run = _create_instance_only(late)
+    _task, late_decision, _records = _complete_single_step_run(late, late_run)
+    first_no_auth = late.wf("run", "finish", "--run", late_run, expect=None)
+    H.check(first_no_auth.code != "WF_OK" or first_no_auth.fact("persisted") is not True,
+            f"无授权时不得报完整持久化：{first_no_auth.text()[:600]}")
+    H.check(_head_text(late, _run_record_rel(late_run)) is None,
+            "无授权时不得提交记录组")
+    _write_source(late, edited)
+    late_again = late.wf("run", "finish", "--run", late_run,
+                         "--decision", late_decision, expect=None)
+    H.check(_head_text(late, source_rel) != edited,
+            "漂移前的旧决定不得扩大覆盖后续内容")
+    H.expect_equal(late_again.fact("persisted"), True, "合法排除后记录组应闭合")
+    with open(late.path(source_rel), "r", encoding="utf-8") as handle:
+        H.expect_equal(handle.read(), edited, "用户修改必须原样留在工作区")
+
+    # D. 正对照：不发生任何漂移的合法恢复（首次授权 + 失败 + 仅凭 id 重入）。
+    control = _bootstrap_ready_project(env, "j01-control")
+    _write_source(control, DEFINITION)
+    control_run = _create_instance_only(control)
+    _task, control_decision, _records = _complete_single_step_run(control, control_run)
+    hook = _run_record_hook(control)
+    try:
+        _run_finish_failed(control, control_run, control_decision)
+    finally:
+        os.remove(hook)
+    control_done = control.wf("run", "finish", "--run", control_run)
+    H.expect_equal(control_done.fact("persisted"), True, "无漂移的合法恢复必须完成")
+    H.expect_equal(_head_text(control, source_rel), DEFINITION,
+                   "无漂移时定义源应随记录组入库")
+    H.expect_equal(_record_porcelain(control), [], "无漂移恢复后记录面应干净")
+
+    # E. 正对照：首次结案前已经漂移的合法排除（草稿就不列、提交也不带）。
+    early = _bootstrap_ready_project(env, "j01-early")
+    _write_source(early, DEFINITION)
+    early_run = _create_instance_only(early)
+    _write_source(early, edited)
+    _task, early_decision, early_records = _complete_single_step_run(
+        early, early_run, name="early.json")
+    H.check(source_rel not in early_records,
+            f"已漂移的定义源不得进入记录组草稿：{early_records}")
+    early_done = early.wf("run", "finish", "--run", early_run,
+                          "--decision", early_decision)
+    H.expect_equal(early_done.fact("persisted"), True, "排除漂移源后仍应完整持久化")
+    H.check(_head_text(early, source_rel) is None,
+            "首次结案前已漂移的定义源不得被提交")
+    with open(early.path(source_rel), "r", encoding="utf-8") as handle:
+        H.expect_equal(handle.read(), edited, "用户修改必须原样留在工作区")
+    return "漂移后的定义源不被旧授权提交；合法恢复可执行；未漂移路径正常入库"
+
+
+def j02_staged_definition_survives_finish(env):
+    """J02：正常结案不得清除用户原有的暂存内容（尤其提交里没有该文件差异时）。
+
+    0.0.79：定义源 HEAD=v1、索引=v2（用户独立暂存）、工作树=v1；结案记录组包含定义源，
+    `_commit_paths` 无条件 `git add` 把索引覆盖成工作树内容，用户的 v2 暂存被清掉，
+    即使最终提交根本没有定义文件差异。本场景按**真实索引条目与工作树字节**核对。
+    """
+    source_rel = _source_rel()
+    edited = _edit_definition(DEFINITION)
+    project = _bootstrap_ready_project(env, "j02")
+    _write_source(project, DEFINITION)
+    project.git("add", source_rel)
+    project.git("commit", "-qm", "user workflow definition v1")
+    run_id = _create_instance_only(project)
+    _task, decision, _records = _complete_single_step_run(project, run_id)
+
+    # 用户独立暂存 v2，再把工作树改回 v1：HEAD=v1 / Index=v2 / WorkingTree=v1。
+    _write_source(project, edited)
+    project.git("add", source_rel)
+    staged_source = _index_entry(project, source_rel)
+    H.check(staged_source, "准备：定义源必须已暂存")
+    H.check(staged_source != _head_blob(project, source_rel),
+            "准备：暂存内容必须与 HEAD 不同")
+    _write_source(project, DEFINITION)
+    H.expect_equal(_head_text(project, source_rel), DEFINITION, "准备：HEAD 为 v1")
+    H.expect_equal(_index_entry(project, source_rel), staged_source, "准备：索引为 v2")
+    with open(project.path("other.txt"), "w", encoding="utf-8") as handle:
+        handle.write("无关的暂存修改\n")
+    project.git("add", "other.txt")
+    staged_other = _index_entry(project, "other.txt")
+    before_status = _porcelain(project)
+    H.check(any(line.startswith("MM") and line.endswith(source_rel) for line in before_status),
+            f"准备：定义源应同时有索引与工作树差异：{before_status}")
+    before_head = project.git("rev-parse", "HEAD").stdout.strip()
+
+    finished = project.wf("run", "finish", "--run", run_id, "--decision", decision)
+    H.expect_equal(finished.fact("persisted"), True, "实例必须正常结案")
+    H.expect_equal(_index_entry(project, source_rel), staged_source,
+                   "用户的暂存内容必须原样保留（0.0.79 会清除）")
+    H.expect_equal(_index_entry(project, "other.txt"), staged_other,
+                   "无关的暂存内容必须原样保留")
+    H.expect_equal(_head_text(project, source_rel), DEFINITION,
+                   "最终提交不得包含定义文件差异")
+    after_status = _porcelain(project)
+    H.check(any(line.startswith("MM") and line.endswith(source_rel) for line in after_status),
+            f"定义源的索引/工作树差异必须仍在：{after_status}")
+    H.check(any(line.endswith("other.txt") for line in after_status),
+            f"无关暂存必须仍在：{after_status}")
+    commits = _commits_since(project, before_head)
+    H.check(all(source_rel not in item["paths"] for item in commits),
+            f"记录组提交不得包含无差异的定义源：{commits}")
+
+    # 正对照 1：未跟踪定义源真正需要纳入提交时仍必须入库。
+    untracked = _bootstrap_ready_project(env, "j02-untracked")
+    _write_source(untracked, DEFINITION)
+    untracked_run = _create_instance_only(untracked)
+    _task, untracked_decision, _records = _complete_single_step_run(untracked, untracked_run)
+    untracked_done = untracked.wf("run", "finish", "--run", untracked_run,
+                                  "--decision", untracked_decision)
+    H.expect_equal(untracked_done.fact("persisted"), True, "未跟踪源应随记录组入库")
+    H.expect_equal(_head_text(untracked, source_rel), DEFINITION,
+                   "未跟踪的定义源必须真正提交")
+
+    # 正对照 2：提交失败分支同样不得改动用户暂存。
+    failing = _bootstrap_ready_project(env, "j02-failure")
+    _write_source(failing, DEFINITION)
+    failing.git("add", source_rel)
+    failing.git("commit", "-qm", "user workflow definition v1")
+    failing_run = _create_instance_only(failing)
+    _task, failing_decision, _records = _complete_single_step_run(failing, failing_run)
+    _write_source(failing, edited)
+    failing.git("add", source_rel)
+    failing_staged = _index_entry(failing, source_rel)
+    _write_source(failing, DEFINITION)
+    failing_head = failing.git("rev-parse", "HEAD").stdout.strip()
+    hook = _run_record_hook(failing)
+    try:
+        _run_finish_failed(failing, failing_run, failing_decision)
+    finally:
+        os.remove(hook)
+    H.expect_equal(_index_entry(failing, source_rel), failing_staged,
+                   "提交失败后索引必须回到操作前")
+    H.expect_equal(failing.git("rev-parse", "HEAD").stdout.strip(), failing_head,
+                   "提交失败不得产生新提交")
+    H.expect_equal(_head_text(failing, source_rel), DEFINITION,
+                   "提交失败不得改动定义源历史")
+    return "正常结案与失败分支都保留用户原有索引；无差异记录不被重新暂存"
+
+
+def j03_missing_task_records_in_clone(env):
+    """J03：必需任务记录缺失时不得宣称完整完成（原工作目录与干净克隆一致）。
+
+    0.0.79：连续阻止实例终止过程中的子任务归档记录提交后，父实例记录已入库、子任务记录
+    只在原工作树；干净克隆里子任务记录完全不存在，却被 `load_task(...) or {}` 当成
+    "在途"，`complete=true`、`in_flight_tasks` 含幽灵任务、多个入口返回 persisted=true。
+    """
+    project = _bootstrap_ready_project(env, "j03")
+    run_id = _create_instance(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    plan = _terminate_plan(project, run_id, [task_id])
+    commit = _run_commit_decision(project, run_id, "终止记录组")
+    hook = _record_commit_hook(project)
+    try:
+        first = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                           expect="WF_PERSISTENCE_FAILED",
+                           allow=("WF_PERSISTENCE_FAILED",))
+        H.expect_equal(first.fact("stage"), "abandon.record", "首次终止的阶段事实")
+        second = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                            "--decision", commit, expect=None)
+        H.check(second.code == "WF_PERSISTENCE_FAILED",
+                f"子记录未闭合时不得报成功：{second.code} {second.text()[:600]}")
+        H.expect_equal(second.fact("stage"), "terminate.child_record",
+                       "第二次终止的阶段事实")
+    finally:
+        os.remove(hook)
+    run_record = _run_record_rel(run_id)
+    H.check(_head_text(project, run_record) is not None,
+            "准备：父实例记录应已入库")
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(_head_text(project, f"{record_rel}/task.json") is None,
+            "准备：子任务记录应仍未入库")
+
+    clone = _clean_clone(project, "j03-clone")
+    H._deploy(clone)
+    H.check(_clone_text(clone, f"{record_rel}/task.json") is None,
+            "准备：克隆里不应有未提交的子任务记录")
+    view = clone.wf("status", "--run", run_id)
+    run_facts = view.facts.get("run") or {}
+    H.expect_equal(run_facts.get("complete"), False,
+                   "必需子任务记录缺失时不得宣称完整完成（0.0.79 的 complete=true）")
+    H.check(task_id not in (run_facts.get("in_flight_tasks") or []),
+            f"缺失记录不得算作在途任务：{run_facts.get('in_flight_tasks')}")
+    H.check((run_facts.get("cursor_task") or {}).get("unreadable") is True,
+            f"游标任务记录缺失必须如实标记不可读：{run_facts.get('cursor_task')}")
+    missing = [item for item in (run_facts.get("pending_task_records") or [])
+               if isinstance(item, dict) and item.get("task") == task_id]
+    H.check(missing, f"缺失的必需对象必须列入待闭合清单：{run_facts.get('pending_task_records')}")
+    H.expect_equal(missing[0].get("state"), "missing", "缺失对象的真实状态")
+    H.check(not (missing[0].get("resume") or {}).get("command"),
+            f"缺失记录不得给出伪造的续做命令：{missing[0]}")
+
+    discovered = clone.wf("status")
+    H.check(run_id in json.dumps(discovered.facts.get("pending_instances") or [],
+                                 ensure_ascii=False),
+            f"status 必须发现未闭合的实例记录：{discovered.facts.get('pending_instances')}")
+    ready = clone.wf("ready")
+    H.check(run_id in json.dumps(ready.facts, ensure_ascii=False),
+            f"ready 必须发现未闭合的实例记录：{json.dumps(ready.facts, ensure_ascii=False)[:800]}")
+
+    for label, result in (
+            ("run advance", clone.wf("run", "advance", "--run", run_id, expect=None)),
+            ("run finish", clone.wf("run", "finish", "--run", run_id, expect=None)),
+            ("run terminate", clone.wf("run", "terminate", "--run", run_id, expect=None))):
+        H.check(result.code != "WF_OK" or result.fact("persisted") is not True,
+                f"{label} 不得在记录缺失时宣称完整完成：{result.text()[:600]}")
+        H.check("已完成" not in (result.next or ""),
+                f"{label} 不得把缺失记录说成已完成：{result.next!r}")
+        text = json.dumps(result.facts, ensure_ascii=False) + (result.next or "")
+        if label == "run finish":
+            # 结案方式由首次结案固定：finish 对异常终止只能拒绝并指回 terminate。
+            H.check("run terminate" in text or "inspect" in text,
+                    f"{label} 必须指回原结案命令或诊断出口：{result.text()[:600]}")
+        else:
+            H.check("inspect" in text,
+                    f"{label} 必须给出可诊断的出口：{result.text()[:600]}")
+
+    # 原工作目录：合法恢复按原操作补齐子记录，父实例随后真实闭合。
+    resumed = project.wf("task-abandon", "--task", task_id)
+    H.expect_equal(resumed.facts.get("terminal"), "abnormal", "子任务续做终态")
+    H.check(_head_text(project, f"{record_rel}/task.json") is not None,
+            "续做后子任务记录必须进入 HEAD")
+    terminated = project.wf("run", "terminate", "--run", run_id,
+                            "--plan", plan, "--decision", commit)
+    H.expect_equal(terminated.fact("persisted"), True, "补齐后父实例必须完整持久化")
+    H.expect_equal(_record_porcelain(project), [], "补齐后记录面应干净")
+
+    # 恢复完成后再次克隆：记录齐全、实例完整。
+    clone2 = _clean_clone(project, "j03-clone2")
+    H._deploy(clone2)
+    view2 = clone2.wf("status", "--run", run_id)
+    H.expect_equal((view2.facts.get("run") or {}).get("complete"), True,
+                   "记录齐全后克隆中的实例应完整")
+    H.expect_equal(clone2.wf("status").facts.get("pending_instances"), [],
+                   "记录齐全后不应再有 pending_instances")
+
+    # 正对照：确实在途的任务不算缺失，也不阻断实例在途事实。
+    live = _bootstrap_ready_project(env, "j03-live")
+    live_run = _create_instance(live)
+    live.wf("run", "advance", "--run", live_run)
+    live_task = _cursor_task_id(live, live_run)
+    live_view = live.wf("status", "--run", live_run)
+    live_facts = live_view.facts.get("run") or {}
+    H.check(live_task in (live_facts.get("in_flight_tasks") or []),
+            f"真实在途任务必须如实列入：{live_facts.get('in_flight_tasks')}")
+    H.expect_equal(live_facts.get("complete"), False, "在途实例不得宣称完成")
+    return "缺失记录不冒充在途/完成；克隆与原目录同结论；原操作可补齐并再次克隆验证"
+
+
+def j04_archived_task_not_modified_by_run_pause(env):
+    """J04：实例暂停/恢复不得修改已经入库的归档任务。
+
+    0.0.79：任务 Check 通过并归档、尚未 `run advance` 时执行 `run pause`，会再次写
+    `task.json` 的 `paused`；`run resume` 再写一次；随后 `advance` 因记录变脏要求重新
+    archive，照做会产生两笔额外的同任务归档提交。本场景按归档文件摘要与 HEAD 核对。
+    """
+    project = _bootstrap_ready_project(env, "j04")
+    run_id = _create_instance(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    archived = _instance_task_flow(
+        project, task_id, "第一步：补说明注释",
+        "在 `src/calc.py` 顶部补一行说明注释，不改行为。",
+        write=lambda: open(project.path("src", "calc.py"), "w",
+                           encoding="utf-8").write(CALC_TOUCHED))
+    H.expect_equal(archived.facts.get("terminal"), "normal", "任务归档终态")
+    record_rel = _archived_record_rel(project, task_id)
+    task_file = project.path(record_rel, "task.json")
+    before_digest = _sha256_file(task_file)
+    before_head = project.git("rev-parse", "HEAD").stdout.strip()
+    before_status = _porcelain(project, record_rel)
+    H.expect_equal(before_status, [], "准备：归档记录应干净")
+
+    paused = project.wf("run", "pause", "--run", run_id, "--reason", "等外部确认")
+    H.check("run resume" in (paused.next or ""),
+            f"实例暂停后的下一步应为 run resume：{paused.next!r}")
+    H.expect_equal(_sha256_file(task_file), before_digest,
+                   "实例暂停不得修改已归档任务记录（0.0.79 会写 paused）")
+    H.expect_equal(_porcelain(project, record_rel), [],
+                   "实例暂停不得让归档记录变脏")
+
+    for args in (("status",), ("status", "--run", run_id)):
+        view = project.wf(*args)
+        H.check("archive" not in (view.next or "") or "task-abandon" in (view.next or ""),
+                f"暂停期间不得要求重新归档：{view.next!r}")
+
+    resumed = project.wf("run", "resume", "--run", run_id)
+    H.expect_equal(_sha256_file(task_file), before_digest,
+                   "实例恢复不得再次修改已归档任务记录")
+    H.expect_equal(_porcelain(project, record_rel), [],
+                   "实例恢复不得让归档记录变脏")
+    H.expect_equal(resumed.fact("current_task_paused"), False,
+                   "已归档任务不处于暂停态")
+
+    advanced = project.wf("run", "advance", "--run", run_id)
+    H.expect_equal(_sha256_file(task_file), before_digest,
+                   "归档后正常推进不得修改任务记录")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "暂停/恢复/推进不得产生提交")
+    H.check("archive" not in (advanced.next or ""),
+            f"归档后正常 advance 不得要求重新归档：{advanced.next!r}")
+    view = project.wf("status", "--run", run_id)
+    H.check("archive" not in (view.next or ""),
+            f"归档后实例下一步不得要求重新归档：{view.next!r}")
+
+    # 正对照 1：活动任务仍随实例暂停/恢复（既有约定不变）。
+    active = _bootstrap_ready_project(env, "j04-active")
+    active_run = _create_instance(active)
+    active.wf("run", "advance", "--run", active_run)
+    active_task = _cursor_task_id(active, active_run)
+    active.wf("run", "pause", "--run", active_run, "--reason", "等外部确认")
+    active_view = active.wf("status", "--task", active_task)
+    H.check((active_view.facts.get("task") or {}).get("paused") is True,
+            "实例暂停必须一并暂停活动任务")
+    active.wf("run", "resume", "--run", active_run)
+    active_view = active.wf("status", "--task", active_task)
+    H.check((active_view.facts.get("task") or {}).get("paused") is False,
+            "实例恢复必须一并恢复由它暂停的活动任务")
+
+    # 正对照 2：单独暂停的任务保持用户原始暂停意图。
+    solo = _bootstrap_ready_project(env, "j04-solo")
+    solo_run = _create_instance(solo)
+    solo.wf("run", "advance", "--run", solo_run)
+    solo_task = _cursor_task_id(solo, solo_run)
+    solo.wf("task-pause", "--task", solo_task, "--reason", "人单独暂停")
+    solo.wf("run", "pause", "--run", solo_run, "--reason", "等外部确认")
+    solo.wf("run", "resume", "--run", solo_run)
+    solo_view = solo.wf("status", "--task", solo_task)
+    H.check((solo_view.facts.get("task") or {}).get("paused") is True,
+            "单独暂停的任务不得被 run resume 解除")
+    return "归档任务不被实例暂停/恢复修改；活动任务与单独暂停的语义保持"
+
+
+def j05_grants_survive_second_failure(env):
+    """J05：后补授权在提交失败后必须保留（首次授权、后补授权、连续失败统一处理）。
+
+    0.0.79 对照 B：首次无授权 → 第二次带完整授权 → 第二次 Git 提交失败 → 解除故障后
+    仅凭 id 重入，`closing.commit_grants=[]`，已获得的授权丢失，记录组永远停在待授权。
+    """
+    # A. 首次授权 + 失败 + 修复 + 仅凭 id 重入。
+    a = _bootstrap_ready_project(env, "j05-a")
+    run_a = _create_instance(a)
+    _task, decision_a, _records = _complete_single_step_run(a, run_a)
+    hook = _run_record_hook(a)
+    try:
+        _run_finish_failed(a, run_a, decision_a)
+    finally:
+        os.remove(hook)
+    done_a = a.wf("run", "finish", "--run", run_a)
+    H.expect_equal(done_a.fact("persisted"), True, "首次授权后的恢复不得再要授权")
+    H.check(_head_text(a, _run_record_rel(run_a)) is not None,
+            "恢复后实例记录必须在 HEAD")
+
+    # B. 首次无授权 → 第二次授权 + 连续两次提交失败 → 修复 → 仅凭 id 重入。
+    b = _bootstrap_ready_project(env, "j05-b")
+    run_b = _create_instance(b)
+    _task, decision_b, _records = _complete_single_step_run(b, run_b)
+    first_b = b.wf("run", "finish", "--run", run_b, expect=None)
+    H.check(first_b.code != "WF_OK" or first_b.fact("persisted") is not True,
+            f"无授权时不得报完整持久化：{first_b.text()[:600]}")
+    H.check(_head_text(b, _run_record_rel(run_b)) is None, "无授权时不得提交记录组")
+    hook = _run_record_hook(b)
+    try:
+        second_b = _run_finish_failed(b, run_b, decision_b)
+        H.expect_equal(second_b.fact("stage"), "run.record", "后补授权提交的阶段事实")
+        third_b = _run_finish_failed(b, run_b)
+        H.expect_equal(third_b.fact("stage"), "run.record", "连续失败仍停在同一阶段")
+    finally:
+        os.remove(hook)
+    done_b = b.wf("run", "finish", "--run", run_b)
+    H.expect_equal(done_b.fact("persisted"), True,
+                   "后补授权必须在失败后保留（0.0.79 会丢失）")
+    H.check(_head_text(b, _run_record_rel(run_b)) is not None,
+            "恢复后实例记录必须进入 HEAD")
+    H.expect_equal(_record_porcelain(b), [], "恢复后记录面应干净")
+
+    # C. 保留的授权不得覆盖失败之后才发生的内容变化（与 J01 联合）。
+    c = _bootstrap_ready_project(env, "j05-c")
+    source_rel = _source_rel()
+    _write_source(c, DEFINITION)
+    run_c = _create_instance_only(c)
+    _task, decision_c, _records = _complete_single_step_run(c, run_c)
+    first_c = c.wf("run", "finish", "--run", run_c, expect=None)
+    H.check(first_c.code != "WF_OK" or first_c.fact("persisted") is not True,
+            "无授权时不得报完整持久化")
+    hook = _run_record_hook(c)
+    try:
+        _run_finish_failed(c, run_c, decision_c)
+    finally:
+        os.remove(hook)
+    edited = _edit_definition(DEFINITION)
+    _write_source(c, edited)
+    done_c = c.wf("run", "finish", "--run", run_c)
+    H.check(_head_text(c, source_rel) != edited,
+            "保留的历史授权不得提交失败之后才发生的内容变化")
+    H.expect_equal(done_c.fact("persisted"), True, "排除漂移源后记录组仍应闭合")
+    with open(c.path(source_rel), "r", encoding="utf-8") as handle:
+        H.expect_equal(handle.read(), edited, "用户修改必须原样留在工作区")
+    return "首次/后补/连续失败的授权统一保留；保留的授权不覆盖后续内容变化"
+
+
+def j06_independent_continuation_keeps_instance_closed(env):
+    """J06：终止后独立接续的任务不得反向影响已完整结束的实例。
+
+    0.0.79：实例对任务 T 选择 keep 并完整结束；随后独立 `task-resume T` → 实施 →
+    `task-check` → `archive`（记录段失败）后，原实例 `complete` 由 true 变 false，
+    重入原 `run terminate` 会补交 T 的新归档记录。历史引用不等于当前责任。
+    """
+    project = _bootstrap_ready_project(env, "j06")
+    run_id = _create_instance(project)
+    project.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(project, run_id)
+    _instance_task_prd(project, task_id, "第一步：补说明注释",
+                       "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
+    H.approve(project, task_id, draft_name="approve.json")
+    project.wf("task-start", "--task", task_id)
+    plan = _terminate_plan(project, run_id, [task_id], choice="保留", name="keep.json")
+    commit = _run_commit_decision(project, run_id, "保留任务后的终止记录组")
+    terminated = project.wf("run", "terminate", "--run", run_id,
+                            "--plan", plan, "--decision", commit)
+    H.expect_equal(terminated.fact("persisted"), True, "保留任务的实例应完整结束")
+    run_record = _run_record_rel(run_id)
+    instance_head = _head_blob(project, run_record)
+    H.check(instance_head, "实例记录必须已入库")
+    H.expect_equal((project.wf("status", "--run", run_id).facts.get("run") or {}).get("complete"),
+                   True, "准备：实例应完整")
+
+    # 独立接续：任务轴自己的业务，不属于首次终止操作。
+    resumed = project.wf("task-resume", "--task", task_id)
+    H.check(bool(resumed.next), "独立接续应给出下一步")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    checked = project.wf("task-check", "--task", task_id,
+                         "--self-review", "只加注释，测试全绿")
+    H.expect_equal(checked.position.get("phase"), "finish", "独立接续的 Check phase")
+    rel = f".wf/.runtime/drafts/{task_id}/finish-independent.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    decision = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    hook = _record_commit_hook(project)
+    try:
+        failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                            "--quote", "确认收工", "--source", "human:tester",
+                            expect="WF_PERSISTENCE_FAILED",
+                            allow=("WF_PERSISTENCE_FAILED",))
+        H.check(failed.fact("stage") in ("archive.record", "abandon.record"),
+                f"独立归档应停在记录段：{failed.text()[:600]}")
+    finally:
+        os.remove(hook)
+
+    # 原实例的完整性不受独立业务影响。
+    view = project.wf("status", "--run", run_id)
+    H.expect_equal((view.facts.get("run") or {}).get("complete"), True,
+                   "独立接续不得把已完整结束的实例改判为未完成")
+    H.expect_equal(_head_blob(project, run_record), instance_head,
+                   "独立接续不得改写已入库的实例记录")
+    before_head = project.git("rev-parse", "HEAD").stdout.strip()
+    again = project.wf("run", "terminate", "--run", run_id, expect=None)
+    H.expect_equal(again.code, "WF_OK", "已结束实例的重入应返回只读结论")
+    H.check("已完成" in (again.next or ""),
+            f"已结束实例应明确说明已完成：{again.next!r}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "重入原终止入口不得补交独立接续产生的记录")
+
+    # 任务轴自己发现并续做未提交记录。
+    discovered = project.wf("status")
+    entry = next((item for item in (discovered.facts.get("pending_records") or [])
+                  if item.get("task") == task_id), None)
+    H.check(entry, f"任务轴必须发现独立归档的待提交记录：{discovered.facts.get('pending_records')}")
+    H.check("archive" in ((entry.get("resume") or {}).get("command") or ""),
+            f"续做入口应是任务自己的 archive：{entry}")
+    fixed = project.wf("archive", "--task", task_id)
+    H.expect_equal(fixed.code, "WF_OK", "独立任务记录必须可续做")
+    H.check((fixed.fact("archive_persisted") or {}).get("persisted") is True,
+            f"续做后任务记录必须真实入库：{fixed.text()[:600]}")
+    H.check(_record_porcelain(project) == [],
+            f"独立任务记录续做后记录面应干净：{_record_porcelain(project)}")
+    H.expect_equal(_head_blob(project, run_record), instance_head,
+                   "任务轴续做不得改写实例记录")
+    H.expect_equal((project.wf("status", "--run", run_id).facts.get("run") or {}).get("complete"),
+                   True, "任务轴续做后实例仍应完整")
+    H.expect_equal(project.wf("status").facts.get("pending_records"), [],
+                   "任务轴续做后不应再有 pending_records")
+    return "保留任务的独立接续不回写旧实例；实例历史引用与当前责任分离"
+
+
+def j07_abnormal_terminate_partial_authorization(env):
+    """J07：异常终止的授权不足、部分提交、重入与干净克隆必须同一口径。
+
+    0.0.79：只授权实例 JSON、不授权定义快照时，HEAD 里实例 `action.state=done`、
+    快照不存在、`persisted=false`，next 要求按 `facts.records` 补授权，而回执没有
+    `facts.records`；干净克隆后发现入口看不到该实例，显式 `status --run` 又说未持久化。
+    """
+    project = _bootstrap_ready_project(env, "j07")
+    run_id = _create_instance(project)
+    run_record = _run_record_rel(run_id)
+    snapshot = f".wf/workflow-runs/{run_id}/definition.md"
+    plan = _terminate_plan(project, run_id, [], name="empty.json")
+    partial = _write_json(project, f".wf/.runtime/drafts/run/{run_id}-partial.json", [{
+        "source": "human:tester", "at": "2026-12-14T00:00:00Z",
+        "subject": [run_record], "choice": "commit",
+        "reason": "只授权实例记录本身", "object_digest": f"run:{run_id}"}])
+    first = project.wf("run", "terminate", "--run", run_id,
+                       "--plan", plan, "--decision", partial, expect=None)
+    records = list(first.fact("records") or [])
+    H.check(records, f"授权不足的回执必须列出记录组（0.0.79 缺 facts.records）："
+                     f"{first.text()[:800]}")
+    H.check(snapshot in records, f"记录组必须包含定义快照：{records}")
+    H.check(not _head_blob(project, run_record)
+            or _head_text(project, snapshot) is not None,
+            "不得提交声称 done 却不含定义快照的半份记录组")
+    H.check(first.code != "WF_OK" or first.fact("persisted") is not True,
+            f"授权不足时不得报完整持久化：{first.text()[:600]}")
+    uncovered = json.dumps(first.facts, ensure_ascii=False)
+    H.check(snapshot in uncovered, f"必须点名未被授权的路径：{uncovered[:800]}")
+    H.check("run terminate" in (first.next or ""),
+            f"必须给可执行的重入入口：{first.next!r}")
+
+    # 补全授权后重入：记录与快照同一提交入库。
+    full = _write_json(project, f".wf/.runtime/drafts/run/{run_id}-full.json", [{
+        "source": "human:tester", "at": "2026-12-14T00:00:00Z",
+        "subject": [run_record, snapshot], "choice": "commit",
+        "reason": "授权完整记录组", "object_digest": f"run:{run_id}"}])
+    done = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                      "--decision", full)
+    H.expect_equal(done.fact("persisted"), True, "补全授权后必须完整持久化")
+    H.check(_head_blob(project, run_record), "实例记录必须入库")
+    H.check(_head_text(project, snapshot) is not None, "定义快照必须入库")
+    H.expect_equal(_record_porcelain(project), [], "记录面应干净")
+
+    clone = _clean_clone(project, "j07-clone")
+    H._deploy(clone)
+    view = clone.wf("status", "--run", run_id)
+    H.expect_equal((view.facts.get("run") or {}).get("complete"), True,
+                   "干净克隆中的实例应完整")
+    H.expect_equal(clone.wf("status").facts.get("pending_instances"), [],
+                   "完整实例不应被列为待提交")
+
+    # 存量状态：0.0.79 产生的"HEAD 已 done、快照缺失"在升级后的运行时里可发现可收口。
+    from . import harness as _H
+    legacy = _H.create_project(env.root, "j07-legacy", files=_bootstrap_files(),
+                               deploy="release")
+    _run_bootstrap_chain(legacy, "bootstrap", BOOTSTRAP_PRD)
+    legacy_run = _create_instance(legacy)
+    legacy_record = _run_record_rel(legacy_run)
+    legacy_snapshot = f".wf/workflow-runs/{legacy_run}/definition.md"
+    legacy_plan = _terminate_plan(legacy, legacy_run, [], name="legacy.json")
+    legacy_partial = _write_json(legacy, f".wf/.runtime/drafts/run/{legacy_run}-partial.json", [{
+        "source": "human:tester", "at": "2026-12-14T00:00:00Z",
+        "subject": [legacy_record], "choice": "commit",
+        "reason": "只授权实例记录本身", "object_digest": f"run:{legacy_run}"}])
+    legacy.wf("run", "terminate", "--run", legacy_run, "--plan", legacy_plan,
+              "--decision", legacy_partial, expect=None)
+    if _head_text(legacy, legacy_snapshot) is None and _head_blob(legacy, legacy_record):
+        # 确认构造出了 0.0.79 的存量形态：升级当前候选后必须能发现并补齐。
+        # 换源重装是宿主动作：先卸下旧运行时资产，再按当前候选重新部署（不触碰业务记录）。
+        _replace_runtime(legacy, "dev")
+        legacy_view = legacy.wf("status", "--run", legacy_run)
+        H.expect_equal((legacy_view.facts.get("run") or {}).get("complete"), False,
+                       "存量半份记录组不得被当成完整")
+        discovered = legacy.wf("status")
+        H.check(legacy_run in json.dumps(discovered.facts.get("pending_instances") or [],
+                                         ensure_ascii=False),
+                f"升级后的发现入口必须列出存量未闭合实例："
+                f"{discovered.facts.get('pending_instances')}")
+        legacy_full = _write_json(
+            legacy, f".wf/.runtime/drafts/run/{legacy_run}-full.json", [{
+                "source": "human:tester", "at": "2026-12-14T00:00:00Z",
+                "subject": [legacy_record, legacy_snapshot], "choice": "commit",
+                "reason": "授权完整记录组", "object_digest": f"run:{legacy_run}"}])
+        healed = legacy.wf("run", "terminate", "--run", legacy_run,
+                           "--plan", legacy_plan, "--decision", legacy_full)
+        H.expect_equal(healed.fact("persisted"), True, "存量半份记录组必须可收口")
+        H.check(_head_text(legacy, legacy_snapshot) is not None,
+                "补齐后定义快照必须入库")
+        H.expect_equal(legacy.wf("status").facts.get("pending_instances"), [],
+                       "补齐后不应再有 pending_instances")
+    return "异常终止的授权不足/部分提交/重入/克隆发现同口径；存量半份记录组可收口"
+
+
+def j08_record_content_identity(env):
+    """J08：记录组提交失败后内容被改，旧路径授权不得自动覆盖新内容。
+
+    原则：路径级授权只覆盖被授权的那份内容。归档/放弃在记录组提交之前把内容身份写进
+    `task.json`；续做前逐字节核对，不一致即拒绝并给 `inspect` 出口；恢复原字节后可续做。
+    """
+    project = _bootstrap_ready_project(env, "j08")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "修正 add")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    project.wf("task-check", "--task", task_id, "--self-review", "只改一行")
+    decision = _archive_decision(project, task_id)
+    hook = _record_commit_hook(project)
+    try:
+        failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                            "--quote", "确认收工", "--source", "human:tester",
+                            expect="WF_PERSISTENCE_FAILED",
+                            allow=("WF_PERSISTENCE_FAILED",))
+        H.expect_equal(failed.fact("stage"), "archive.record", "记录段失败的阶段事实")
+    finally:
+        os.remove(hook)
+    record_rel = _archived_record_rel(project, task_id)
+    H.check(_head_text(project, f"{record_rel}/task.json") is None,
+            "准备：记录组应仍未入库")
+    prd_path = project.path(record_rel, "prd.md")
+    with open(prd_path, "r", encoding="utf-8") as handle:
+        original = handle.read()
+    with open(prd_path, "w", encoding="utf-8") as handle:
+        handle.write(original + "\n## 失败之后追加\n\n这段内容没有经过原归档授权。\n")
+    before_head = project.git("rev-parse", "HEAD").stdout.strip()
+
+    resumed = project.wf("archive", "--task", task_id, expect=None)
+    H.check(resumed.code != "WF_OK"
+            or (resumed.fact("archive_persisted") or {}).get("persisted") is not True,
+            f"记录组内容变化后不得用原授权续做：{resumed.text()[:800]}")
+    H.check("inspect" in (resumed.next or ""),
+            f"拒绝时的下一步必须点名 inspect（不只是 facts.exits）：{resumed.next!r}")
+    H.check("inspect" in json.dumps(resumed.facts, ensure_ascii=False),
+            f"拒绝时必须给可诊断的出口：{resumed.text()[:800]}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "拒绝时不得产生提交")
+    H.check(_head_text(project, f"{record_rel}/task.json") is None,
+            "拒绝时不得提交记录组")
+
+    with open(prd_path, "w", encoding="utf-8") as handle:
+        handle.write(original)
+    fixed = project.wf("archive", "--task", task_id)
+    H.expect_equal(fixed.code, "WF_OK", "恢复原字节后应可续做")
+    H.check((fixed.fact("archive_persisted") or {}).get("persisted") is True,
+            f"恢复原字节后记录组必须真实入库：{fixed.text()[:800]}")
+    H.check(_head_text(project, f"{record_rel}/task.json") is not None,
+            "续做后记录组必须进入 HEAD")
+    H.expect_equal(_record_porcelain(project), [], "续做后记录面应干净")
+
+    # 正对照：没有内容变化时，失败后只凭任务 id 即可续做。
+    control = _bootstrap_ready_project(env, "j08-control")
+    control_created = control.wf("task-new", "--kind", "ordinary", "--title", "修正 add")
+    control_task = control_created.fact("task_id")
+    H.write_prd(control, control_created, BUGFIX_PRD)
+    H.approve(control, control_task)
+    control.wf("task-start", "--task", control_task)
+    with open(control.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    control.wf("task-check", "--task", control_task, "--self-review", "只改一行")
+    control_decision = _archive_decision(control, control_task)
+    hook = _record_commit_hook(control)
+    try:
+        control.wf("archive", "--task", control_task, "--from-draft", control_decision,
+                   "--quote", "确认收工", "--source", "human:tester",
+                   expect="WF_PERSISTENCE_FAILED",
+                   allow=("WF_PERSISTENCE_FAILED",))
+    finally:
+        os.remove(hook)
+    control_done = control.wf("archive", "--task", control_task)
+    H.expect_equal(control_done.code, "WF_OK", "无内容变化的续做必须成功")
+    H.check((control_done.fact("archive_persisted") or {}).get("persisted") is True,
+            "无内容变化的续做必须真实入库")
+    return "记录组内容身份绑定生效：变化被拒、恢复后可续做；无变化续做正常"
+
+
+def j09_legacy_instance_boundary(env):
+    """J09：旧实例记录没有结案快照时，独立接续的任务不反向影响原实例。
+
+    原则：历史上存在关联的对象，不一定仍属于当前操作可以处理的对象。旧记录用
+    `closing.task_dispositions`（keep）与 `archived_at > closing.at` 推断边界；无法解析
+    时间时保守地按"仍属责任"处理，并如实标记 `closing_objects_missing`。
+    """
+    legacy = H.create_project(env.root, "j09", files=_bootstrap_files(), deploy="release")
+    _run_bootstrap_chain(legacy, "bootstrap", BOOTSTRAP_PRD)
+    run_id = _create_instance(legacy)
+    legacy.wf("run", "advance", "--run", run_id)
+    task_id = _cursor_task_id(legacy, run_id)
+    _instance_task_prd(legacy, task_id, "第一步：补说明注释",
+                       "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
+    H.approve(legacy, task_id, draft_name="approve.json")
+    legacy.wf("task-start", "--task", task_id)
+    plan = _terminate_plan(legacy, run_id, [task_id], choice="保留", name="keep.json")
+    commit = _run_commit_decision(legacy, run_id, "保留任务后的终止记录组")
+    terminated = legacy.wf("run", "terminate", "--run", run_id,
+                           "--plan", plan, "--decision", commit)
+    H.expect_equal(terminated.fact("persisted"), True, "准备：实例应完整结束")
+    # 0.0.79 写下的旧记录没有 `closing.objects`；换成被测运行时后按边界推断。
+    _replace_runtime(legacy, env.deploy)
+    view = legacy.wf("status", "--run", run_id)
+    run_facts = view.facts.get("run") or {}
+    H.expect_equal(run_facts.get("closing_objects_missing"), True,
+                   "旧记录必须如实标记缺少结案快照")
+    H.expect_equal(run_facts.get("complete"), True,
+                   "结案时在途的保留任务不属当前责任（0.0.79 会改判未完成）")
+    instance_head = _head_blob(legacy, _run_record_rel(run_id))
+    H.check(instance_head, "准备：实例记录必须已入库")
+
+    legacy.wf("task-resume", "--task", task_id)
+    with open(legacy.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_TOUCHED)
+    checked = legacy.wf("task-check", "--task", task_id,
+                        "--self-review", "只加注释，测试全绿")
+    H.expect_equal(checked.position.get("phase"), "finish", "独立接续的 Check phase")
+    rel = f".wf/.runtime/drafts/{task_id}/finish-independent.json"
+    draft = legacy.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    decision = legacy.fill_draft(draft.fact("written") or rel, "确认收工")
+    hook = _record_commit_hook(legacy)
+    try:
+        failed = legacy.wf("archive", "--task", task_id, "--from-draft", decision,
+                           "--quote", "确认收工", "--source", "human:tester",
+                           expect="WF_PERSISTENCE_FAILED",
+                           allow=("WF_PERSISTENCE_FAILED",))
+        H.check(failed.fact("stage") in ("archive.record", "abandon.record"),
+                f"独立归档应停在记录段：{failed.text()[:600]}")
+    finally:
+        os.remove(hook)
+
+    view2 = legacy.wf("status", "--run", run_id)
+    run_facts2 = view2.facts.get("run") or {}
+    H.expect_equal(run_facts2.get("complete"), True,
+                   "独立接续不得把旧实例改判为未完成")
+    # 实例层完整与任务轴待提交可以同时为真：两个字段分别表达，next 指向任务自己的续做。
+    H.expect_equal(run_facts2.get("cursor_task_record_pending"), True,
+                   "任务轴待提交记录必须如实暴露")
+    H.check("archive" in (view2.next or ""),
+            f"实例完整但任务轴有未入库记录时，下一步应指向任务自己的续做：{view2.next!r}")
+    H.expect_equal(_head_blob(legacy, _run_record_rel(run_id)), instance_head,
+                   "独立接续不得改写旧实例记录")
+    before_head = legacy.git("rev-parse", "HEAD").stdout.strip()
+    again = legacy.wf("run", "terminate", "--run", run_id, expect=None)
+    H.expect_equal(again.code, "WF_OK", "已结束实例的重入应返回只读结论")
+    H.check("已完成" in (again.next or ""),
+            f"旧实例应明确说明已完成：{again.next!r}")
+    H.expect_equal(legacy.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "重入旧终止入口不得补交独立接续产生的记录")
+
+    discovered = legacy.wf("status")
+    entry = next((item for item in (discovered.facts.get("pending_records") or [])
+                  if item.get("task") == task_id), None)
+    H.check(entry, f"任务轴必须发现独立归档的待提交记录：{discovered.facts.get('pending_records')}")
+    fixed = legacy.wf("archive", "--task", task_id)
+    H.expect_equal(fixed.code, "WF_OK", "独立任务记录必须可续做")
+    H.expect_equal(_head_blob(legacy, _run_record_rel(run_id)), instance_head,
+                   "任务轴续做不得改写旧实例记录")
+    H.expect_equal((legacy.wf("status", "--run", run_id).facts.get("run") or {}).get("complete"),
+                   True, "任务轴续做后旧实例仍应完整")
+    return "旧实例的责任边界可推断：保留任务独立接续不回写原实例；缺快照如实标记"
+
+
 # --------------------------------------------------------------- 注册表
 
 
@@ -6031,4 +6949,22 @@ REGISTRY = [
                h05_definition_source_persistence),
     H.Scenario("H06", "H06：替换关系下的下一步与执行资格",
                h06_replacement_navigation),
+    H.Scenario("J01", "J01：记录组失败后定义源漂移不得被旧授权提交",
+               j01_drifted_definition_after_failed_finish),
+    H.Scenario("J02", "J02：正常结案不得清除用户原有暂存内容",
+               j02_staged_definition_survives_finish),
+    H.Scenario("J03", "J03：必需任务记录缺失时不得宣称完整完成",
+               j03_missing_task_records_in_clone),
+    H.Scenario("J04", "J04：归档任务不被实例暂停/恢复修改",
+               j04_archived_task_not_modified_by_run_pause),
+    H.Scenario("J05", "J05：后补授权在提交失败后保留",
+               j05_grants_survive_second_failure),
+    H.Scenario("J06", "J06：独立接续不反向影响已终止实例",
+               j06_independent_continuation_keeps_instance_closed),
+    H.Scenario("J07", "J07：异常终止的部分授权、部分提交与克隆发现",
+               j07_abnormal_terminate_partial_authorization),
+    H.Scenario("J08", "J08：记录组内容变化后旧授权不得续做",
+               j08_record_content_identity),
+    H.Scenario("J09", "J09：旧实例的责任边界与独立接续",
+               j09_legacy_instance_boundary),
 ]

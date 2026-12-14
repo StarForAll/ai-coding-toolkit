@@ -109,8 +109,11 @@ def check():
     if (payload or {}).get("code") != "WF_RECORD_INVALID":
         raise H.TargetFailure(f"创建授权摘要不符仍建实例：code={(payload or {}).get('code')}")
 
-    # 定义是项目数据：按 §5.7 处置后再推进实例（未提交的项目数据会挡住 task-start 的外来改动核验）
-    subprocess.run(["git", "add", "-A"], cwd=project, check=True, capture_output=True)
+    # 定义是项目数据：按 §5.7 处置后再推进实例（未提交的项目数据会挡住 task-start 的外来改动核验）。
+    # 只提交定义源本身：实例记录与定义快照仍属未提交的运行态，这样"只授权实例 JSON"
+    # 才是真正的授权不足反例（快照仍需单独授权才能入库）。
+    subprocess.run(["git", "add", ".wf/user-workflows/one-task.md"], cwd=project,
+                   check=True, capture_output=True)
     subprocess.run(["git", "commit", "-qm", "definition one-task"], cwd=project,
                    check=True, capture_output=True)
 
@@ -219,6 +222,19 @@ def check():
         next_text = str((payload or {}).get("next") or "")
         if "run advance" not in next_text or "writer release" in next_text:
             problems.append(f"实例内归档的下一步不是 run advance：{next_text}")
+        # 归档后的游标任务：门禁已在归档时消费完，实例面应给**任务结算事实**
+        # （task id / normal 终态 / 真实 persisted），而不是重算归档前的门禁缺口。
+        rc, payload = H.cli(project, ["gate", "--run", run_id, "--due", "before_archive",
+                                      "--json"], sid=SID,
+                            inputs={"generation": H.generation(project)})
+        gate_facts = (payload or {}).get("facts") or {}
+        settlement = gate_facts.get("task_settlement") or {}
+        if settlement.get("task") != task_id:
+            problems.append(f"实例内 gate 未给出当前任务的结算事实：{gate_facts}")
+        elif settlement.get("terminal") != "normal":
+            problems.append(f"已归档任务的终态应为 normal：{settlement}")
+        elif settlement.get("persisted") is not True:
+            problems.append(f"已归档任务的记录必须真实入库：{settlement}")
 
     # R1：任务正常归档但必需产物不在盘上 → 不得记 satisfied；补回后才推进。
     os.remove(os.path.join(project, "area/a.txt"))
@@ -238,12 +254,6 @@ def check():
         problems.append(f"归档后实例未记 satisfied：code={code} facts={facts}")
     if (facts.get("step_results") or {}).get("build", {}).get("kind") != "satisfied":
         problems.append(f"step_results 未记 satisfied：{facts.get('step_results')}")
-
-    rc, payload = H.cli(project, ["gate", "--run", run_id, "--due", "before_archive", "--json"], sid=SID,
-                        inputs={"generation": H.generation(project)})
-    gate_facts = (payload or {}).get("facts") or {}
-    if "task_gate" not in gate_facts:
-        problems.append(f"实例内 gate 没有给出当前任务的缺口：{gate_facts}")
 
     # 落盘核对：末步结案必须写进实例记录——只回显 facts 会让 `run finish` 重读后仍判未完
     # （六轮审查 b-1：末步 advance 返回 WF_OK、写盘 0 次）
@@ -294,9 +304,10 @@ def check():
         problems.append(f"未列出缺提交的快照：{facts.get('missing_records')}")
 
     grant = os.path.join(root, "finish-grant.json")
+    source_rel = ".wf/user-workflows/one-task.md"
     json.dump([{"source": "human terminal (repro)", "at": "2026-11-26T03:00:00.000000Z",
-                "subject": [record_rel, snapshot_rel], "object_digest": prd_digest,
-                "choice": "commit", "reason": "提交实例结束记录与定义快照"}],
+                "subject": [record_rel, snapshot_rel, source_rel], "object_digest": prd_digest,
+                "choice": "commit", "reason": "提交实例结束记录、定义快照与用户定义源"}],
               open(grant, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["run", "finish", "--run", run_id, "--decision", grant, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
