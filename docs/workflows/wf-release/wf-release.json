@@ -101,7 +101,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:559bd35ab2fb7c692e383416a022fb30baaccba72465780eadbaf4995006cde7",
+      "digest": "sha256:02a05976011b9cba21888a81eb1029b20173fd05945a3016883055101b933bf3",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -151,7 +151,7 @@
       "target_relative": ".wf/lib/wflib/fingerprint.py"
     },
     {
-      "digest": "sha256:0ed2b70649927cec74af569b748f76c6c08d4fb1d6d1150d4ec25384855430bd",
+      "digest": "sha256:18c7ca19e8ded70700e98811a9828566760f28a7ce5188afdd3736e261a3bc39",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -221,7 +221,7 @@
       "target_relative": ".wf/lib/wflib/projection.py"
     },
     {
-      "digest": "sha256:04c759e6bf1175c9bd653959a28c1402a54f1ce92ed958d3998bb1bdff2300ca",
+      "digest": "sha256:e8b6318c14a001842d8d21da4bc3a6de28d3ed90faf24a44ad4555dc6055c778",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -251,7 +251,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:a32d75415336e34edc7d184459a6a2239ba6f2d50332f445411b721f7c588d4b",
+      "digest": "sha256:49c835668cad2051b623f9219b62c9c66e2d645f8ab724ba823633a280bbd701",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:2d89cdf1afc30f33877490adf8338772a33e207de400ce989dcf374d893f2168",
+      "digest": "sha256:034d94f7701d3d160e538fa0c0590e89d13a20a8b135dc4ae0e1fadb5d2145eb",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -781,7 +781,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:d86453e282c9e4d051a45f70208b7bf3db2d5df4adcbcdb362cc172106e5c318",
+    "rules_digest": "sha256:4739e83062a8d5618c315117db2f2da3e6972bff145971ac2da65305148193f7",
     "systems": [
       "linux"
     ],
@@ -1437,5 +1437,5 @@
       }
     ]
   },
-  "version": "0.0.78"
+  "version": "0.0.79"
 }

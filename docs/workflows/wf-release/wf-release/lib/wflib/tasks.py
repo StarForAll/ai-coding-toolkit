@@ -7202,7 +7202,7 @@ def _abandon_resume(ctx, task_id, lock_handle):
                                    "先 `wf status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                        next_=_archive_next(bool(task.get("run_id")), task.get("terminal")),
+                        next_=_archive_next(ctx, task),
                         facts={"terminal": "abnormal", "record_persisted": True, "resumed_commit": True,
                                "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
 
@@ -7479,7 +7479,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                                    "先 `wf status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                     position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
-                    next_=_archive_next(bool(task.get("run_id")), task.get("terminal")),
+                    next_=_archive_next(ctx, task),
                     facts={"terminal": "abnormal", "archived_at": task["archived_at"],
                            "record_persisted": True,
                            "note": "只报告退出完成与保留风险，不报告业务验收通过"}), lock_handle
@@ -8133,6 +8133,8 @@ def archive_persisted(root, task, lower_override=None):
        不依赖 `action.head_before` 是否可达（浅克隆里下界不可达，但记录就在 HEAD：
        0.0.77 复现的 G06 把这种情况误报成 record_pending 并要求重新归档）。
     ② 记录有未提交差异（未跟踪/已修改）→ 可证明未提交，可续做（`verifiable=True`）。
+       目录仍在活动根（固定步骤 `move` 未完成）同属这一层：活动根目录从不入库，
+       所以"未提交"同样是可证明的，续做先补移动再提交记录组（0.0.78 复现的 H01）。
     ③ 记录既不在 HEAD、工作树又没有差异（目录缺失/提交内容损坏/历史被改写）→
        **不可核实**（`verifiable=False`）：调用方报原因与诊断入口，不引导重复提交。
 
@@ -8153,8 +8155,13 @@ def archive_persisted(root, task, lower_override=None):
                 "reason": "task directory not found"}
     record_rel = os.path.relpath(directory, str(root)).replace(os.sep, "/")
     if not record_rel.startswith(".wf/tasks/archive/"):
-        return {"persisted": False, "verifiable": False, "state": "unverifiable",
-                "reason": "record is not under the archive root", "record": record_rel}
+        # 终态已落、目录仍在活动根：这是归档动作**合法中断点**（机制稿 §5.3 的固定步骤
+        # `move` 未完成），不是历史损坏。活动根下的任务目录从不入库，所以"记录未提交"
+        # 可以直接证明；续做入口按原操作补做移动与记录组提交（0.0.78 复现的 H01：
+        # 这里原先把该状态归入"不可核实"，于是合法中断被报成 WF_HISTORY_UNRESOLVED）。
+        return {"persisted": False, "verifiable": True, "state": "pending",
+                "reason": "record directory has not been moved to the archive root",
+                "record": record_rel, "pending_move": True}
     record_file = f"{record_rel}/task.json"
     expected_terminal = task.get("terminal") or "normal"
 
@@ -8488,20 +8495,37 @@ def review_acceptance_echo(task):
     return review_mod.acceptance_echo(task)
 
 
-def _archive_next(kept_run, terminal=None):
-    """对象终态收尾后的下一步（唯一措辞）：实例内任务与已终态对象不同。
+def _archive_next(ctx, task):
+    """对象终态收尾后的下一步（唯一措辞）：按**真实业务关系**分档。
 
-    实例内任务归档后实例仍在途（`kept_run=True`），下一步是 `run advance` 记 satisfied，再按实例继续。
-    已终态对象（正常/异常归档的任务，或已结束的实例）直接指下一对象的真实入口
-    （`task-new` 或显式 `--task`/`--run`，实例仍在途时 `run advance`）——
-    不把 AI 送回"另开一个新会话/换身份"的旧路（identity rotation 已退役）。
+    不能用 `terminal == "abnormal"` 一个布尔推断"整个实例必须终止"——被替换的旧任务
+    异常归档后，实例仍在继任者上继续（0.0.78 复现的 H06）。分档：
+
+    - **已替换旧任务**（有 `successor_id`）：按继任者的当前阶段推进；实例已结束时继任者
+      是独立任务；
+    - **直接放弃**且实例在途：该步骤不会再被记 satisfied，实例层只剩 `run terminate`
+      （已归档对象不接受 `task-replace`，0.0.77 复现的 G05）；
+    - **正常归档**且实例在途：`run advance` 记 satisfied 并推进；
+    - **实例已结束**：先核它的记录组是否已入库（未入库时续做结案提交），否则直接选下一对象。
+
     R12（2026-12-12）：本函数不再读 `write_release`——写权记录已退役，没有"释放"这一步可指引。
-
-    **异常终态不能记 satisfied**（0.0.76 复现的 F04）：放弃（`terminal=abnormal`）的实例
-    步骤不会再被满足，`run advance` 必然拒绝，下一步只能是实例级处置（`run terminate`
-    逐任务处置）。**已归档对象不接受 `task-replace`**（设计稿 §5.6、机制稿 §6.3），
-    因此这里不再把它列为恢复方式（0.0.77 复现的 G05：next 推荐、预览放行、正式执行被拒）。
     """
+    from . import runs as runs_mod
+
+    task = task if isinstance(task, dict) else {}
+    terminal = task.get("terminal")
+    run_id = task.get("run_id")
+    run = runs_mod.load_run(ctx.root, run_id) if run_id else None
+    run_terminal = (run or {}).get("terminal") if isinstance(run, dict) else None
+    kept_run = bool(run_id) and not run_terminal
+    successor = task.get("successor_id")
+    if successor:
+        if kept_run:
+            return (f"对象已由继任任务 `{successor}` 替换并异常归档：实例仍在继续——"
+                    f"按继任者的当前阶段推进（`wf status --task {successor}`），"
+                    "不要用 `run terminate`（仍有合法继任者的实例不因这一步而终止）")
+        return (f"对象已由继任任务 `{successor}` 替换并异常归档；原实例已结束，"
+                f"继任者是独立任务：按 `wf status --task {successor}` 继续")
     if terminal == "abnormal":
         if kept_run:
             return ("对象已异常归档（放弃）：该步骤不会再被记 satisfied，不要用 run advance；"
@@ -8511,7 +8535,24 @@ def _archive_next(kept_run, terminal=None):
     if kept_run:
         return ("归档已完成；实例仍在途：下一步 run advance（游标在该步骤上）记 satisfied 并推进，"
                 "不要在这里选择下一对象")
+    if isinstance(run, dict) and run_terminal:
+        pending, _reason = runs_mod._run_record_pending(ctx, run, run_id)
+        if pending:
+            _cmd = ("run terminate" if (run.get("closing") or {}).get("mode") == "abnormal"
+                    else "run finish")
+            return (f"对象已终态；所属实例已结束但记录组未入库：先重入 `{_cmd} --run {run_id}` "
+                    "续做记录组提交，再选择下一对象")
     return "对象已终态；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
+
+
+def terminal_next(ctx, task):
+    """已归档对象的下一步（唯一实现）：`status`/`gate`/各续做回执共用。"""
+    if not isinstance(task, dict) or task.get("status") != "archived":
+        return None
+    try:
+        return _archive_next(ctx, task)
+    except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
+        return None
 
 
 def _archive_draft(ctx, task_id, include_preexisting=False):
@@ -9230,10 +9271,19 @@ def cmd_archive(ctx, args):
     # 已终态对象的重入不需要决定文件：授权（finish/放弃决定）已经在记录里，续做只是
     # 补记录组提交。新会话可能只拿到任务 id、拿不到原决定路径（0.0.76 复现的 F05）。
     _existing = None
+    _unreadable = None
     try:
         _existing = load_task(ctx.root, task_id)
-    except records.RecordInvalid:
-        _existing = None
+    except records.RecordInvalid as exc:
+        # 记录读不出来不是"少给了决定文件"：按启动校验⑤的同一码报告，给诊断入口，
+        # 不把损坏记录当作可续做对象（0.0.78 复现的 H01 反例面）。
+        _unreadable = str(exc)
+    if _unreadable:
+        raise TaskError("WF_RECORD_INVALID",
+                        {"reason": "task record is unreadable", "task": task_id,
+                         "detail": _unreadable,
+                         "exits": ["按 `wf inspect` 的治理问题核对记录原文与 Git 锚点",
+                                   "用 `wf repair` 预览修复方案；不要把它当作可续做对象"]})
     _archived_resume = isinstance(_existing, dict) and _existing.get("status") == "archived"
     if not decision_path and not from_draft and not _archived_resume:
         raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path> 或 --from-draft <草稿> --quote <原话>"})
@@ -9326,7 +9376,7 @@ def cmd_archive(ctx, args):
                 "resumed_commit": bool(outcome.get("resumed"))}
             code = "WF_OK" if outcome.get("persisted") else "WF_PERSISTENCE_FAILED"
             _resumed_ignored = list(outcome.get("ignored") or [])
-            _resumed_next = (_archive_next(bool(task.get("run_id")), task.get("terminal"))
+            _resumed_next = (_archive_next(ctx, task)
                              if outcome.get("persisted")
                              else "按可达提交查证结果交人核对（不重复归档）")
             if _resumed_ignored:
@@ -9542,7 +9592,7 @@ def cmd_archive(ctx, args):
     finally:
         archive_lock.release()
     _final_ignored = ignored_record_paths(ctx.root, [record_rel])
-    _final_next = _archive_next(bool(task.get("run_id")), task.get("terminal"))
+    _final_next = _archive_next(ctx, task)
     if (archive_overlap or {}).get("shared_paths"):
         _final_next += ("；另一个在途任务的批准触碰面与本次交付集相交（"
                         + ", ".join((archive_overlap.get("shared_paths") or [])[:3])

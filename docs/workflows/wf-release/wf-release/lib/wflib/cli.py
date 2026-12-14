@@ -88,16 +88,30 @@ def archive_pending_next(ctx, task):
             "续做记录组提交；不要用 `task-new` 另开对象（记录不闭合会一直留在工作区）")
 
 
-def pending_records_next(records):
+def pending_records_next(records, instances=None):
     """未闭合归档记录组的恢复下一步（唯一措辞）。
 
     记录组提交失败后任务已经是终态，位置表只会说"选择对象/建新对象"；照着做会把未闭合的
     记录留在工作区。这里点名**原操作**的续做入口（正常归档 → `archive`，放弃 →
-    `task-abandon`），并保留其余待续做对象的计数。
+    `task-abandon`；实例 → `run finish`/`run terminate`），并保留其余待续做对象的计数。
     """
     records = [item for item in (records or []) if isinstance(item, dict)]
-    if not records:
+    instances = [item for item in (instances or []) if isinstance(item, dict)]
+    if not records and not instances:
         return None
+    if not records:
+        # 只有实例记录组未闭合：不得推荐 task-new（记录不闭合会一直留在工作区）。
+        commands = [(item.get("resume") or {}).get("command") for item in instances]
+        commands = [item for item in commands if item]
+        unverifiable = [item for item in instances if item.get("state") == "unverifiable"]
+        if not commands:
+            return ("有实例记录组未闭合、提交事实不可核实（见 facts.pending_instances）：先按 "
+                    "`inspect` 的治理问题核对实例记录，再决定补提交或交人裁定；不要用 task-new 另开对象")
+        extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_instances）"
+        tail = ("；另有 " + str(len(unverifiable)) + " 个实例记录不可核实（state=unverifiable）："
+                "按 `inspect` 核对，不要重复提交") if unverifiable else ""
+        return (f"有 {len(instances)} 个实例的记录组未入库：先重入 `{commands[0]}` 续做记录组提交"
+                f"{extra}；补齐后再选择新对象（不要用 task-new 把它们留在工作区）{tail}")
     commands = [(item.get("resume") or {}).get("command") for item in records]
     commands = [item for item in commands if item]
     unverifiable = [item for item in records if item.get("state") == "unverifiable"]
@@ -107,6 +121,13 @@ def pending_records_next(records):
     extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_records）"
     tail = ("；另有 " + str(len(unverifiable)) + " 个记录不可核实（state=unverifiable）："
             "按 `inspect` 核对，不要重复提交") if unverifiable else ""
+    _instances = [item for item in (instances or []) if isinstance(item, dict)]
+    if _instances:
+        _icmd = [((item.get("resume") or {}).get("command")) for item in _instances]
+        _icmd = [item for item in _icmd if item]
+        tail += (f"；另有 {len(_instances)} 个实例记录组未入库（见 pending_instances）：先重入 "
+                 f"`{_icmd[0]}`" if _icmd else
+                 f"；另有 {len(_instances)} 个实例记录不可核实（见 pending_instances）：按 `inspect` 核对")
     return (f"有 {len(records)} 个归档记录组未入库：先重入 `{commands[0]}` 续做记录组提交"
             f"{extra}；补齐后再选择新对象（不要用 task-new 把它们留在工作区）{tail}")
 
@@ -521,6 +542,11 @@ def cmd_status(ctx, args):
         # 只看 active_tasks 的新会话找不到该恢复对象（0.0.76 复现的 F05）。这里按一个
         # git 事实（`.wf/tasks/` 下仍有未提交路径）筛候选，不逐条扫描历史提交。
         facts["pending_records"] = _tasks_mod.pending_record_tasks(ctx.root)
+        # 实例记录组同样可能未闭合（`run finish` 未获提交授权 / 提交失败 / 终止的父记录
+        # 提交失败）。此前只有任务面发现入口，终态实例对新会话完全不可见（H04）。
+        from . import runs as _runs_mod
+
+        facts["pending_instances"] = _runs_mod.pending_record_runs(ctx)
     # `wf-continue` 让 AI 在 status 里核 `vendor_dirty`；事实只从维护 journal 派生。
     try:
         from . import fingerprint as _fp, scope as _scope_mod, tasks as _tasks_mod
@@ -592,6 +618,7 @@ def cmd_status(ctx, args):
                                      "repair_scope": short_scope},
                               position=position,
                               next_=(archive_pending_next(ctx, task)
+                              or tasks_mod.terminal_next(ctx, task)
                               or finish_check_stale_next(task, short_scope)
                               or protocol_mod.next_for_task(
                                   task, approved=tasks_mod._is_approved_plan(task, ctx.root))))
@@ -679,7 +706,12 @@ def cmd_status(ctx, args):
     run_next = _run_next_text(facts, task_facts, approved=plan_approved,
                               check_valid=_check_valid)
     # 记录组待提交**优先于**实例推进：照着 `run advance` 做只会被拒（P02）。
+    # 已归档对象的下一步按**真实业务关系**分档（被替换 → 继任者；实例在途 → advance；
+    # 实例已结束且记录组未入库 → 续做结案提交）。有实例事实时由实例视图回答（同一投影）。
+    _terminal_next = (None if facts.get("run")
+                      else _tasks_terminal_next(ctx, status_task))
     next_text = pending_next \
+        or _terminal_next \
         or run_next \
         or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
         or protocol_mod.next_for_task(task_facts, approved=plan_approved)
@@ -688,7 +720,8 @@ def cmd_status(ctx, args):
         # 显式选中实例时 run_next 才是位置事实的投影——不能因为"实例还没有子任务"
         # 就把 next 覆盖成"选择对象"（0.0.74 复现的 P04：run create 后 status --run 丢下一步）。
         # 有未闭合的归档记录时先指向它们的续做入口（F05：否则新会话只会看到"选择对象"）。
-        next_text = (pending_records_next(facts.get("pending_records"))
+        next_text = (pending_records_next(facts.get("pending_records"),
+                                          facts.get("pending_instances"))
                      or SESSION_UNBOUND_NEXT)
     _trellis = trellis_mod.status_facts(
         ctx.root, deep=True if args.flag("--deep") else None,
@@ -699,6 +732,18 @@ def cmd_status(ctx, args):
     if _trellis["trellis"]["present"]:
         next_text = "先按 facts.trellis.checklist 完成 Trellis 迁移与卸载；业务命令会被阻断"
     return ok(facts=facts, position=position, next_=next_text)
+
+
+def _tasks_terminal_next(ctx, task):
+    """已归档对象的下一步（`tasks.terminal_next` 的容错调用面：只读失败不阻断状态页）。"""
+    if not isinstance(task, dict) or task.get("status") != "archived":
+        return None
+    from . import tasks as _tasks_mod
+
+    try:
+        return _tasks_mod.terminal_next(ctx, task)
+    except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
+        return None
 
 
 def _run_next_text(facts, task_facts, approved=None, check_valid=None):
@@ -1754,12 +1799,16 @@ def cmd_ready(ctx, args):
                                if item.get("status") == "not_started"
                                or (item.get("status") == "in_progress"
                                    and item.get("phase") == "plan")), None)
+    from . import runs as runs_mod
+
     facts = {"tasks": entries, "suggested": suggested,
              "run_candidates": run_candidates, "suggested_run": suggested_run,
              "runs": groups,
              # 未闭合的归档记录组：它们**不是**活动任务（不得当成就绪对象），但必须能被
              # 正常恢复路径发现（0.0.76 复现的 F05）。只列事实，不阻断新任务。
-             "pending_records": tasks_mod.pending_record_tasks(ctx.root)}
+             "pending_records": tasks_mod.pending_record_tasks(ctx.root),
+             # 实例记录组同理（H04）：终态实例的未提交记录必须能被新会话发现。
+             "pending_instances": runs_mod.pending_record_runs(ctx)}
     warnings = []
     if unreadable_runs:
         warnings.append({"area": "runs", "unreadable": unreadable_runs})
@@ -1772,7 +1821,8 @@ def cmd_ready(ctx, args):
                 f"{suggested_phase[0]}` 推进") if suggested_phase else
                (f"待批准的规划：`task-approve --task {suggested_approval}`（人批后 `task-start`）")
                if suggested_approval else
-               (pending_records_next(facts.get("pending_records"))
+               (pending_records_next(facts.get("pending_records"),
+                                     facts.get("pending_instances"))
                 or "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）")),
         warnings=warnings,
     )

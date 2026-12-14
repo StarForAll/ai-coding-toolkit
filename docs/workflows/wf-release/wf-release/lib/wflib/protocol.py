@@ -189,6 +189,9 @@ def run_view(ctx, run):
     cursor = run.get("cursor") or {}
     action = run.get("action") or {}
     cursor_task = _cursor_task_view(ctx, cursor.get("task_id"))
+    # 完成事实只有一个投影（`runs.instance_settlement`）：读取入口与执行入口不得对
+    # "实例是否已完整持久化"给出相反结论（0.0.78 复现的 H02/H03/H04）。
+    settlement = runs_mod.instance_settlement(ctx, run)
     return {
         "id": run.get("id"),
         "terminal": run.get("terminal"),
@@ -202,9 +205,14 @@ def run_view(ctx, run):
         "cursor_task": cursor_task,
         "cursor_task_record_pending": bool((cursor_task or {}).get("record_pending")),
         "cursor_task_record_unverifiable": bool((cursor_task or {}).get("record_unverifiable")),
-        # 实例下**所有**已归档任务（含被替换的旧任务）的记录组状态：游标只指一个任务，
-        # 但实例的持久化完成条件覆盖全部子任务（G01/G02）。
-        "pending_task_records": runs_mod.pending_task_records(ctx, run),
+        # 实例自身记录组与整体完成事实（终态 + 自身记录组 + 全部子对象记录组）。
+        "record_pending": bool(settlement.get("record_pending")),
+        "record_reason": settlement.get("record_reason"),
+        "complete": bool(settlement.get("complete")),
+        "in_flight_tasks": [item.get("task") for item in settlement.get("in_flight") or []],
+        # 实例下**所有**已归档对象（含被替换的旧任务、受控返工）的记录组状态：游标只指
+        # 一个任务，但实例的持久化完成条件覆盖全部子对象（G01/G02/H02）。
+        "pending_task_records": settlement.get("pending_task_records") or [],
     }
 
 
@@ -276,22 +284,38 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
     if _pending_children:
         _first = _pending_children[0]
         _resume = _first.get("resume") or {}
+        _extra = ("" if len(_pending_children) == 1
+                  else f"（另有 {len(_pending_children) - 1} 个，见 pending_task_records）")
         if _resume.get("command"):
-            _extra = ("" if len(_pending_children) == 1
-                      else f"（另有 {len(_pending_children) - 1} 个，见 pending_task_records）")
+            if run.get("terminal"):
+                _mode = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
+                return ("实例已落终态，但有关联任务的记录组未入库：先重入 `" +
+                        str(_resume["command"]) + "` 续做记录组提交" + _extra +
+                        "；补齐后重入 `" + _mode + "` 核对（不要把它当作已完整持久化）")
+            # 在途实例：子对象记录组未闭合是**可恢复态**，不是"整个实例该终止"。
+            # 统一按 terminal=abnormal 推断"必须终止"会把仍有合法继任者的实例送进
+            # run terminate（0.0.78 复现的 H06）。
             return ("实例下有关联任务的记录组未入库：先重入 `" + str(_resume["command"]) +
-                    "` 续做记录组提交" + _extra + "；补齐后重入 `run terminate --run <id>` 核对"
-                    "（不要重新决定，也不要用 run advance）")
+                    "` 续做记录组提交" + _extra +
+                    "；补齐后继续当前步骤（不要终止仍可继续的实例）")
         _reason = _first.get("reason") or "记录不在 HEAD、工作树也没有差异"
         return ("实例下有关联任务的归档记录不可核实（" + str(_reason) + "）：按 `inspect` 的治理"
                 "问题核对归档目录与历史；不要重复 archive，也不要把实例当作已完整持久化")
     if run.get("terminal"):
-        if run.get("action_state") == "persist_pending":
+        if run.get("record_pending") or run.get("action_state") == "persist_pending":
             if run.get("closing_mode") == "abnormal":
                 return ("实例已异常终止但记录组尚未提交：按 `run terminate` 的处置/授权续做提交"
                         "（不要用 run finish）")
             return ("实例已结束但记录组尚未提交：按 `run finish --draft` 的记录组补 commit 授权后"
                     "重入 `run finish` 续做提交")
+        if run.get("complete") is False:
+            # 终态已落、实例记录组已入库，但子对象记录组还没闭合：不得说"已结束"。
+            # 只在投影**明确**给出 False 时这样说：缺该事实（旧调用面/夹具）不构成未完成。
+            _first = (run.get("pending_task_records") or [{}])[0]
+            _resume = (_first.get("resume") or {}).get("command") or "run terminate --run <id>"
+            _mode = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
+            return ("实例已落终态，但子任务记录组未闭合：先按 `" + str(_resume) +
+                    "` 续做记录组提交，再重入 `" + _mode + "` 核对（不要把它当作已完整持久化）")
         return "实例已结束：只读 `run locate` 查看结果"
     if run.get("closing_mode"):
         resume = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"

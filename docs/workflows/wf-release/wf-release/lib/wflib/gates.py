@@ -946,6 +946,9 @@ def evaluate_instance_cli(ctx, run_id, due):
     if not isinstance(run, dict):
         raise _cli_error("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
     report = evaluate_instance(ctx, run)
+    # 实例完成事实与执行入口共用同一投影（`runs.instance_settlement`）：终态已落但记录组
+    # （自身或子对象）未闭合时，`gate --run` 不得说"无可推进项"（H03/H04）。
+    settlement = runs_mod.instance_settlement(ctx, run)
     position = codes.position(scope="run", step_id=(run.get("cursor") or {}).get("step_id"),
                               action_id=(run.get("action") or {}).get("id"),
                               action_state=(run.get("action") or {}).get("state"))
@@ -960,6 +963,22 @@ def evaluate_instance_cli(ctx, run_id, due):
             facts={"due": due, "blocking": report["blocking"], "steps": report["steps"],
                    "cursor": report["cursor"], "note": "只读断言，不写游标与 step_results"},
         )
+    if report["terminal"] and not settlement["complete"]:
+        return codes.result(
+            "WF_OK",
+            object={"id": run_id},
+            position_=position,
+            next_=("实例已落终态，但记录组未闭合：先重入 `"
+                   + runs_mod._settlement_resume_command(settlement)
+                   + "` 续做固定提交步骤，再重入同一条结案命令核对"
+                   "（不要把它当作已完整持久化）"),
+            facts={"due": due, "blocking": report["blocking"], "steps": report["steps"],
+                   "cursor": report["cursor"], "terminal": report["terminal"],
+                   "persisted": False, "record_pending": settlement["record_pending"],
+                   "pending_task_records": settlement["pending_task_records"],
+                   "closing_mode": settlement.get("closing_mode"),
+                   "note": "只读断言，不写游标与 step_results"},
+        )
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -967,6 +986,8 @@ def evaluate_instance_cli(ctx, run_id, due):
         next_=("实例已结束，无可推进项" if report["terminal"] else "按 advance 推进当前步骤"),
         facts={"due": due, "blocking": report["blocking"], "steps": report["steps"],
                "cursor": report["cursor"], "terminal": report["terminal"],
+               "persisted": settlement["complete"] if report["terminal"] else None,
+               "pending_task_records": settlement["pending_task_records"],
                "note": "只读断言，不写游标与 step_results"},
     )
 
