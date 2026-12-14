@@ -922,11 +922,18 @@ def evaluate_instance(ctx, run):
         elif mapping.get("task_id"):
             from . import tasks as tasks_mod
 
-            task = tasks_mod.load_task(ctx.root, mapping["task_id"]) or {}
-            blocking.append({"code": None, "reason": "等待任务完成（advance 只认正常归档+持久化）",
-                             "step": current_id, "task": mapping["task_id"],
-                             "task_status": task.get("status"), "task_phase": task.get("phase"),
-                             "task_terminal": task.get("terminal")})
+            task = tasks_mod.load_task(ctx.root, mapping["task_id"])
+            if not isinstance(task, dict):
+                blocking.append({"code": "WF_HISTORY_UNRESOLVED",
+                                 "reason": "当前步骤映射的任务记录缺失或不可读",
+                                 "step": current_id, "task": mapping["task_id"]})
+            else:
+                blocking.append({"code": None,
+                                 "reason": "等待任务完成（advance 只认正常归档+持久化）",
+                                 "step": current_id, "task": mapping["task_id"],
+                                 "task_status": task.get("status"),
+                                 "task_phase": task.get("phase"),
+                                 "task_terminal": task.get("terminal")})
         else:
             step = next((item for item in steps if item["id"] == current_id), None)
             blocking.append({"code": "WF_SEMANTIC_DECISION" if (step or {}).get("type") == "human" else None,
@@ -964,18 +971,24 @@ def evaluate_instance_cli(ctx, run_id, due):
                    "cursor": report["cursor"], "note": "只读断言，不写游标与 step_results"},
         )
     if report["terminal"] and not settlement["complete"]:
+        _resume = runs_mod._settlement_resume_command(settlement)
+        _diagnose = _resume == "wf inspect"
         return codes.result(
             "WF_OK",
             object={"id": run_id},
             position_=position,
-            next_=("实例已落终态，但记录组未闭合：先重入 `"
-                   + runs_mod._settlement_resume_command(settlement)
+            next_=(f"实例已落终态，但子记录缺失/不可核实：先 `{_resume}` 只读诊断"
+                   "（不要把它当作已完整持久化）"
+                   if _diagnose else
+                   "实例已落终态，但记录组未闭合：先重入 `" + _resume
                    + "` 续做固定提交步骤，再重入同一条结案命令核对"
                    "（不要把它当作已完整持久化）"),
             facts={"due": due, "blocking": report["blocking"], "steps": report["steps"],
                    "cursor": report["cursor"], "terminal": report["terminal"],
                    "persisted": False, "record_pending": settlement["record_pending"],
                    "pending_task_records": settlement["pending_task_records"],
+                   "missing": settlement.get("missing") or [],
+                   "unverifiable": settlement.get("unverifiable") or [],
                    "closing_mode": settlement.get("closing_mode"),
                    "note": "只读断言，不写游标与 step_results"},
         )
@@ -1020,8 +1033,13 @@ def evaluate_cli(ctx, due, target=None):
             # 这时说"直接 task-new"会把人送离未闭合的记录组（0.0.74 复现的 P02）。
             try:
                 settlement = tasks_mod.settlement_facts(ctx.root, task)
-            except Exception:      # noqa: BLE001 — 只读投影失败不阻断门禁查询
-                settlement = {}
+            except Exception as exc:      # noqa: BLE001 — 读不出事实时如实报不可核实
+                return codes.result(
+                    "WF_OK",
+                    facts={"archived": True, "due": due, "record_unverifiable": True,
+                           "reason": f"unreadable: {exc}"},
+                    next_="归档记录无法核实（见 facts.reason）：按 `inspect` 的治理问题核对归档"
+                          "目录与历史；不要重复 archive，也不要把对象当作已持久化")
             if settlement.get("unverifiable"):
                 return codes.result(
                     "WF_OK",

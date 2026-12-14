@@ -35,6 +35,8 @@
 
 > **新项目第一次**：仓库只有空提交/空 README（无业务代码、无测试、无既有文档）→ `task-new --kind initialize`；
 > 已有业务代码/测试/本地命令 → 人调 `/wf-bootstrap` 走存量接入。判据只这一条，别去逐个猜产物。
+> 宿主没有技能通道时，bootstrap 的等价 CLI 入口是 `task-new --kind bootstrap`（仍由人发起）。
+> `run terminate` 的记录组提交授权走 `--decision`（`choice=commit`，`subject` 覆盖实例记录与定义快照，或 `object_digest=run:<id>`）；空计划时这是唯一通道；缺授权时 `persisted=false` 并列出 `missing_records`/`uncovered`。
 
 | 时刻 | 入口 | 人工动作 / 确认物 | 常见阻断与出口 |
 |---|---|---|---|

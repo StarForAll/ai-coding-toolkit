@@ -1355,7 +1355,8 @@ def _validate_decisions(data, require_human=True, fields=None):
                 "field_notes": {"at": f"人答复时刻（ISO8601）；无法确知时写当前时刻 {records.now_str()}",
                                 "artifacts": "批准类必填：{路径: 摘要}，取 task-approve --draft 的预填值；"
                                              "缺或与当前产物不符都会被拒（expected_artifacts 为准）",
-                                "object_digest": "按决定语义填写（task-approve 必填：用 `--draft --out` 预填；"
+                                "object_digest": "按决定语义填写（run advance/terminate 的实例绑定用 `run:<本实例 id>`；"
+                                                 "task-approve 必填：用 `--draft --out` 预填；"
                                                  "缺/不等即 WF_APPROVAL_MISSING。"
                                                  "archive 可省略（该字段不被消费）；stop 仍要求字段存在）"},
                 "required_fields": list(required_fields),
@@ -1755,10 +1756,16 @@ def cmd_ready(ctx, args):
         _cursor_task = (record.get("cursor") or {}).get("task_id")
         if _cursor_task:
             try:
-                _cursor_settlement = tasks_mod.settlement_facts(
-                    ctx.root, tasks_mod.load_task(ctx.root, _cursor_task) or {})
-            except Exception:      # noqa: BLE001 — 只读投影失败不新增阻断
+                _cursor_record = tasks_mod.load_task(ctx.root, _cursor_task)
+                if not isinstance(_cursor_record, dict):
+                    # 缺失的游标任务不是"没有待提交记录"，而是无法证明就绪：
+                    # 不能把读不出的事实折成空结果（0.0.79 复现的 J03 同类）。
+                    blockers_for_run.append("cursor_task_missing")
+                _cursor_settlement = tasks_mod.settlement_facts(ctx.root, _cursor_record or {})
+            except Exception:      # noqa: BLE001 — 读不出即不可核实，不当作无问题
                 _cursor_settlement = {}
+                if "record_unverifiable" not in blockers_for_run:
+                    blockers_for_run.append("record_unverifiable")
             if _cursor_settlement.get("pending_record"):
                 blockers_for_run.append("record_pending")
             elif _cursor_settlement.get("unverifiable"):

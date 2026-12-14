@@ -209,6 +209,7 @@ def run_view(ctx, run):
         "record_pending": bool(settlement.get("record_pending")),
         "record_reason": settlement.get("record_reason"),
         "complete": bool(settlement.get("complete")),
+        "closing_objects_missing": bool(settlement.get("closing_objects_missing")),
         "in_flight_tasks": [item.get("task") for item in settlement.get("in_flight") or []],
         # 实例下**所有**已归档对象（含被替换的旧任务、受控返工）的记录组状态：游标只指
         # 一个任务，但实例的持久化完成条件覆盖全部子对象（G01/G02/H02）。
