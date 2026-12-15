@@ -16,7 +16,9 @@ the `validation-0.3.*` records.
 - Normal fixes/features/docs bump the patch: `0.1.0` -> `0.1.1` -> `0.1.2`.
 - Minor/major bumps are reserved for significant changes (breaking runtime or
   configuration contracts, manifest/settings-surface breaks, or a rewrite that
-  requires re-verifying integration). Do not use `0.2.0+` for ordinary work.
+  requires re-verifying integration). `0.2.0` is the DSH 0.3-only runtime
+  baseline: it raises the declared Host floor and retires the 0.1.x/0.2.x host
+  matrix, so it is not an ordinary patch.
 - `package.json`, `README.md`, this file, and the release record must agree;
   `pnpm run build:client` re-stamps `PLUGIN_VERSION` in `lib/client.js`.
 
@@ -564,3 +566,41 @@ on that channel, otherwise `latest`.
   criterion: dropping the change detection would hide `next`/`beta` releases
   while the local version equals `latest`.
 - The Host still never accepts a request-selected command or URL.
+
+## 0.2.0 — DSH 0.3.0-rc.2 runtime baseline (2026-12-15)
+
+Runtime-compatibility round. The profile moved from DSH 0.2.x to
+`0.3.0-rc.2`, which retired or renamed several surfaces this carrier used. The
+declared Host floor moves with the verified runtime instead of merely widening a
+range: `engines.dsh` and every Host peer now accept only `^0.3.0-rc.2`, and the
+isolated `test:compat` matrix was reduced to that exact toolchain.
+
+### Added
+
+| File | Purpose |
+| --- | --- |
+| `docs/validation-0.2.0-local.md` | Local release verification record. |
+| `docs/validation-dsh-0.3.0-rc.2.md` | Host-upgrade record: guide items applied, surfaces checked, API changes. |
+
+### Changed
+
+| File | Change | Reason |
+| --- | --- | --- |
+| `package.json`, `pnpm-lock.yaml` | Version `0.2.0`; `engines.dsh`/Host peers `^0.3.0-rc.2`; Cordis 4.2.0, Schemastery 3.20.0; DSH devDependencies on `0.3.0-rc.2`; new test-only packages (`dsh-session-data-persisted`, `dsh-session-store`, `dsh-session-query-sqlite`, `dsh-tool-registry-native`, `dsh-working-directory`, `dsh-fs-local`); retired `dsh-client-ui-settings-plugins` removed. | The runtime's service names and stated toolchain changed; the plugin must be verified against the host it declares. |
+| `lib/message-projection.js` | `projectionStateOf()` reads `session.readonlyView().getState(key)` and treats `meta.registered === false` as unregistered; `isVisible` prefers it and keeps the registry read only as a fallback. | DSH 0.3 moved registered state to `ctx.sessionData`; the registry-level `stateOf` is deprecated and a released unit stays readable but frozen. |
+| `lib/subagent-identity.js` | Label lookup uses the same data-view read. | Same state-map move; avoids the deprecated registry read. |
+| `lib/wait-tool.js` | `listDirectChildren()` reads the durable `subagentCatalog` projection (live parent data view, then `ctx.sessionQuery`), keeping the 0.2 service method only as a fallback. | `ctx.subagents.listChildren()` was removed in 0.3. |
+| `test/helpers/session-runtime.js`, `test/helpers/agent-runtime.js` | Mount `PersistedSessionDataService`, `SessionStore`, `SessionProjectionRegistry`, the native tool registry, and the SQLite query engine; provide `createSession`, `forkSession`, and `createAgent` helpers. | 0.3 removed the store's `create`/`fork`, made `dsh-session` a non-plugin, and requires an explicit tool root. |
+| `test/*.test.js` | Session/agent construction, projection reads, checkpoint assertions, tool-update expectations, subagent activation/provider declarations, and the old DSH-0.2 recovery test updated to the 0.3 contracts. | Tests must exercise the APIs the declared host actually ships. |
+| `scripts/compat-hosts.mjs`, `test/compat-hosts.test.js` | Matrix reduced to `0.3.0-rc.2` with exact pins (Cordis 4.2.0, Schemastery 3.20.0, Loader/Include 1.2.0). | Retired hosts are no longer claimed; one fixture matches the single supported toolchain. |
+| `src/client/TrellisSettingsCard.jsx` | Dropped the legacy `view === "summary"` branch. | DSH 0.3 renders `settings.section` through `settings.section.view`, which supplies `id`/`close` and no summary mode. |
+| `README.md` | 0.2.0 changelog, compatibility paragraph, settings entry, and `trellis_wait` catalog note. | Docs must state the new floor and the removed APIs. |
+| `lib/client.js`, `lib/client.js.map` | Rebuilt; `PLUGIN_VERSION = "0.2.0"`. | Version stamp. |
+
+### Not changed
+
+- Trellis-facing behavior: breadcrumb bodies, bootstrap delivery, spec
+  injection, dispatch guard, commands, settings fields, and the version monitor
+  keep their existing semantics.
+- The Host never fabricates a compatibility claim: no `allow-version`
+  exemption is used or recommended; the requirement names the verified host.

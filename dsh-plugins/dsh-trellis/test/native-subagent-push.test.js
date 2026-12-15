@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { LlmAdapter } from "@deepseek-ai/dsh-llm";
-import { agentRuntime } from "./helpers/agent-runtime.js";
+import { agentRuntime, createAgent } from "./helpers/agent-runtime.js";
 import { registerSubagentContext } from "../lib/subagent-context.js";
 
 /** Record every model request and answer with one short report. */
@@ -68,19 +68,20 @@ test("a real child whose role only the dispatch label names still receives the p
   const dispose = registerSubagentContext(ctx, { projectRootMarkers: [".trellis"] });
   t.after(dispose);
 
-  const parent = await ctx.agentLoop.create(
-    "push-parent", { provider: "scripted", model: "local" }, { cwd: root },
+  const parent = await createAgent(
+    ctx, "push-parent", { provider: "scripted", model: "local" }, { cwd: root },
   );
   // The child header carries parentSession and the role label lands in the
   // durable descriptor event, exactly as subagent runtime records it for
   // `description: "trellis-agent-implement"`.
-  const child = await ctx.agentLoop.create(
+  const child = await createAgent(
+    ctx,
     "push-child",
     { provider: "scripted", model: "local" },
     { cwd: root, parentSession: parent.session.header.id, origin: "subagent", delegationDepth: 1 },
   );
   child.session.append("subagent/descriptor", {
-    version: 1, mode: "continuable", provider: "local-test", label: "trellis-agent-implement",
+    version: 3, mode: "continuable", provider: "local-test", label: "trellis-agent-implement",
   });
 
   // No role name in the prompt: only the descriptor label can select the role.
@@ -106,17 +107,18 @@ test("a topical dispatch label stays generic in a real child", {
   const dispose = registerSubagentContext(ctx, { projectRootMarkers: [".trellis"] });
   t.after(dispose);
 
-  const parent = await ctx.agentLoop.create(
-    "topic-parent", { provider: "scripted", model: "local" }, { cwd: root },
+  const parent = await createAgent(
+    ctx, "topic-parent", { provider: "scripted", model: "local" }, { cwd: root },
   );
-  const child = await ctx.agentLoop.create(
+  const child = await createAgent(
+    ctx,
     "topic-child",
     { provider: "scripted", model: "local" },
     { cwd: root, parentSession: parent.session.header.id, origin: "subagent", delegationDepth: 1 },
   );
   // The label talks about the role; it does not select it.
   child.session.append("subagent/descriptor", {
-    version: 1, mode: "continuable", provider: "local-test",
+    version: 3, mode: "continuable", provider: "local-test",
     label: "研究 trellis-agent-implement 插件的 README",
   });
 

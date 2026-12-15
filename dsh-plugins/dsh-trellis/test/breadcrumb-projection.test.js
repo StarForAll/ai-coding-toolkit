@@ -9,7 +9,7 @@ import {
   breadcrumbProjection,
   registerBreadcrumbProjection,
 } from "../lib/breadcrumb-projection.js";
-import { sessionRuntime } from "./helpers/session-runtime.js";
+import { createSession, sessionRuntime } from "./helpers/session-runtime.js";
 
 const crumb = (digest = "A", maxBytes = 4096) => breadcrumbMessage(
   { status: "no_task", taskPath: null, body: `Workflow ${digest}`, digest },
@@ -40,18 +40,18 @@ test("projection ignores unrelated events and retains only stable payload finger
 
 test("late registration replays existing Session history without exposing host state on the wire", async (t) => {
   const ctx = await sessionRuntime(t);
-  const session = ctx.sessions.create("late-registration");
+  const session = await createSession(ctx, "late-registration");
   append(session, crumb());
   const projection = registerBreadcrumbProjection(ctx);
   assert.equal(projection.isVisible(session, crumb()), true);
-  assert.deepEqual(ctx.sessionProjections.snapshot(session).values, {});
-  assert.equal(ctx.sessionProjections.checkpoint(session)[KEY].ver, 1);
+  assert.deepEqual(ctx.sessionProjections.getProjections(session).values, {});
+  assert.equal(session.readonlyView().getState(KEY).meta.stateVersion, 1);
 });
 
 test("live projection advances from committed events without synchronous history reads", async (t) => {
   const ctx = await sessionRuntime(t);
   const projection = registerBreadcrumbProjection(ctx);
-  const session = ctx.sessions.create("incremental");
+  const session = await createSession(ctx, "incremental");
   for (const method of ["snapshotEvents", "eventAt", "ownEvents"]) {
     t.mock.method(session, method, () => { throw new Error(`Unexpected ${method}`); });
   }
@@ -69,7 +69,7 @@ test("live projection advances from committed events without synchronous history
 test("compaction removes visibility and an identical payload can be reinjected", async (t) => {
   const ctx = await sessionRuntime(t);
   const projection = registerBreadcrumbProjection(ctx);
-  const session = ctx.sessions.create("compaction");
+  const session = await createSession(ctx, "compaction");
   append(session, crumb());
   replace(session, [...session.surface.nodes]);
   assert.equal(projection.isVisible(session, crumb()), false);
@@ -80,7 +80,7 @@ test("compaction removes visibility and an identical payload can be reinjected",
 test("surface order wins over event sequence after an early-node replacement", async (t) => {
   const ctx = await sessionRuntime(t);
   const projection = registerBreadcrumbProjection(ctx);
-  const session = ctx.sessions.create("surface-order");
+  const session = await createSession(ctx, "surface-order");
   append(session, crumb("A"));
   append(session, crumb("B"));
   replace(session, [0], crumb("C"));
@@ -92,7 +92,7 @@ test("surface order wins over event sequence after an early-node replacement", a
 test("provenance does not erase a still-visible breadcrumb", async (t) => {
   const ctx = await sessionRuntime(t);
   const projection = registerBreadcrumbProjection(ctx);
-  const session = ctx.sessions.create("provenance");
+  const session = await createSession(ctx, "provenance");
   append(session, crumb());
   append(session, user("Other text"));
   session.append("user/message", user("Rewrite"), {
@@ -104,10 +104,10 @@ test("provenance does not erase a still-visible breadcrumb", async (t) => {
 test("resumed and forked sessions dedupe on their first read and stay isolated", async (t) => {
   const ctx = await sessionRuntime(t);
   const projection = registerBreadcrumbProjection(ctx);
-  const parent = ctx.sessions.create("parent");
+  const parent = await createSession(ctx, "parent");
   const seed = [append(parent, crumb())];
-  const resumed = ctx.sessions.create("resumed", { seed });
-  const fork = ctx.sessions.create("fork", {
+  const resumed = await createSession(ctx, "resumed", { seed });
+  const fork = await createSession(ctx, "fork", {
     seed, inheritedEventCount: seed.length,
     meta: { isSeeded: true, parentSession: parent.id },
   });
@@ -116,39 +116,49 @@ test("resumed and forked sessions dedupe on their first read and stay isolated",
   append(fork, crumb("B"));
   assert.equal(projection.isVisible(fork, crumb()), false);
   assert.equal(projection.isVisible(parent, crumb()), true);
-  assert.equal(projection.isVisible(ctx.sessions.create("unrelated"), crumb()), false);
+  assert.equal(projection.isVisible(await createSession(ctx, "unrelated"), crumb()), false);
 });
 
-test("checkpoint JSON roundtrip and tail replay produce the same domain state", async (t) => {
+test("state JSON roundtrip and tail replay produce the same domain state", async (t) => {
   const ctx = await sessionRuntime(t);
   registerBreadcrumbProjection(ctx);
-  const session = ctx.sessions.create("checkpoint");
-  const events = [append(session, crumb())];
-  const checkpoint = JSON.parse(JSON.stringify(ctx.sessionProjections.checkpoint(session)));
-  events.push(append(session, crumb("B")));
-  const floor = ctx.sessionProjections.restoreFloor(checkpoint);
-  const restored = ctx.sessionProjections.restore(
-    checkpoint, events.filter((event) => event.seq >= floor), floor, session.header, session.inheritedEventCount,
+  const session = await createSession(ctx, "checkpoint");
+  append(session, crumb());
+  // DSH 0.3 keeps a projection's state on the Session's data; a JSON roundtrip
+  // and an independent replay over the tail must both reproduce the live fold.
+  const snapshot = JSON.parse(JSON.stringify(session.readonlyView().getState(KEY).value));
+  assert.deepEqual(
+    snapshot,
+    breadcrumbProjection.apply(breadcrumbProjection.init(), {
+      seq: 0, type: "user/message", data: crumb(),
+    }),
   );
-  assert.deepEqual(restored.checkpoint, ctx.sessionProjections.checkpoint(session));
-  assert.deepEqual(restored.snapshot.values, {});
-  checkpoint[KEY].val[0] = "0".repeat(64);
-  assert.notDeepEqual(checkpoint[KEY].val, ctx.sessionProjections.stateOf(session, KEY));
+  append(session, crumb("B"));
+  const replayed = [crumb(), crumb("B")].reduce(
+    (state, message, seq) =>
+      breadcrumbProjection.apply(state, { seq, type: "user/message", data: message }),
+    breadcrumbProjection.init(),
+  );
+  assert.deepEqual(replayed, session.readonlyView().getState(KEY).value);
+  snapshot[0] = "0".repeat(64);
+  assert.notDeepEqual(snapshot, session.readonlyView().getState(KEY).value);
 });
 
 test("registration reference counts and runtime remount preserve replay correctness", async (t) => {
   const ctx = await sessionRuntime(t);
-  const session = ctx.sessions.create("reload");
+  const session = await createSession(ctx, "reload");
   const first = registerBreadcrumbProjection(ctx);
   const second = registerBreadcrumbProjection(ctx);
   append(session, crumb());
   first.dispose();
   assert.equal(second.isVisible(session, crumb()), true);
   second.dispose();
-  assert.equal(ctx.sessionProjections.stateOf(session, KEY), undefined);
+  // A released unit keeps its last cell readable but frozen on the data view.
+  assert.equal(session.readonlyView().getState(KEY)?.meta.registered, false);
   assert.throws(() => second.isVisible(session, crumb()), /not registered/);
   const reloaded = registerBreadcrumbProjection(ctx);
   assert.equal(reloaded.isVisible(session, crumb()), true);
+  assert.equal(session.readonlyView().getState(KEY)?.meta.registered, true);
 });
 
 test("Cordis unload removes only the owning plugin's projection", async (t) => {
@@ -160,11 +170,11 @@ test("Cordis unload removes only the owning plugin's projection", async (t) => {
     },
   });
   await fiber.await();
-  const session = ctx.sessions.create("owning-scope");
+  const session = await createSession(ctx, "owning-scope");
   append(session, crumb());
-  assert.ok(ctx.sessionProjections.stateOf(session, KEY)[0]);
+  assert.ok(session.readonlyView().getState(KEY).value[0]);
   await fiber.dispose();
-  assert.equal(ctx.sessionProjections.stateOf(session, KEY), undefined);
+  assert.equal(session.readonlyView().getState(KEY)?.meta.registered, false);
   assert.ok(ctx.sessions.get(session.id));
 });
 

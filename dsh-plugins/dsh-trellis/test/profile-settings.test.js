@@ -29,14 +29,14 @@ test("real Loader updates volatile Config without remounting the plugin or losin
   const entry = ctx.loader.resolve(id);
   await entry.fiber.await();
   const fiber = entry.fiber;
-  const config = fiber.config;
+  const config = fiber.effectiveConfig;
   assert.equal(typeof config.enabled.get, "function");
   assert.equal(active.size, 0);
   const replace = async (value) => {
     await entry.update({ config: value });
     await entry.fiber.await();
     assert.equal(entry.fiber, fiber);
-    assert.equal(fiber.config.enabled, config.enabled);
+    assert.equal(fiber.effectiveConfig.enabled, config.enabled);
   };
   await replace({ enabled: true, maxBytes: 512, commandsEnabled: false });
   assert.equal(active.has("tool:trellis_wait"), true);
@@ -45,7 +45,9 @@ test("real Loader updates volatile Config without remounting the plugin or losin
   const policies = new Set();
   const provider = ctx.plugin({ provide: "settings", apply(child) {
     child.provide("settings", { configure(policy, owner) {
-      assert.equal(owner, fiber);
+      // Settings normalizes the owner to `owner.ctx.fiber`; Cordis 4.2 may
+      // hand out a fresh proxy object, so identity is the instance uid.
+      assert.equal(owner.ctx?.fiber?.uid, fiber.uid);
       assert.deepEqual(policy, { auto: false });
       policies.add(owner);
       return () => policies.delete(owner);

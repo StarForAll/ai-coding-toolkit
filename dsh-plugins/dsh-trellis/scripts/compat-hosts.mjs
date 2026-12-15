@@ -1,12 +1,25 @@
-// Exact published host/toolchain combinations; never infer legacy from != latest.
-export const SUPPORTED_HOSTS = [
-  "0.1.5-rc.2", "0.1.6-alpha.2", "0.1.7-rc.1", "0.1.7-rc.2", "0.2.0-rc.1", "0.2.0-rc.2",
-  "0.2.1-alpha.2", "0.2.1-rc.2",
-];
-const legacyHosts = new Set(["0.1.5-rc.2", "0.1.6-alpha.2"]);
+// Exact published host/toolchain combinations; never infer a host from a range.
+//
+// The carrier's supported floor moved to DSH 0.3.0-rc.2: Session data lives on
+// `ctx.sessionData`, the store owns Session entry/announcement, tool registries
+// are explicit roots, and the subagent service no longer lists children. The
+// plugin's engines.dsh and peer ranges name only this host line, so the matrix
+// verifies exactly one toolchain instead of replaying retired ones.
+export const SUPPORTED_HOSTS = ["0.3.0-rc.2"];
+
+/** The published dependency pins each supported host was verified against. */
+export const HOST_TOOLCHAIN = {
+  "0.3.0-rc.2": {
+    cordis: "4.2.0",
+    schemastery: "3.20.0",
+    include: "~1.2.0",
+    loader: "~1.2.0",
+  },
+};
 
 export function createCompatManifest(original, version) {
-  if (!SUPPORTED_HOSTS.includes(version)) {
+  const toolchain = HOST_TOOLCHAIN[version];
+  if (toolchain === undefined) {
     throw new Error(`Supported test hosts: ${SUPPORTED_HOSTS.join(", ")}`);
   }
   const manifest = structuredClone(original);
@@ -16,23 +29,11 @@ export function createCompatManifest(original, version) {
   for (const name of Object.keys(manifest.devDependencies)) {
     if (name.startsWith("@deepseek-ai/dsh-")) manifest.devDependencies[name] = version;
   }
-  if (version === "0.1.5-rc.2") {
-    delete manifest.devDependencies["@deepseek-ai/dsh-ptc-runtime"];
-    manifest.devDependencies["@deepseek-ai/dsh-code-runtime"] = version;
-  }
-  const legacy = legacyHosts.has(version);
-  const alpha = version === "0.2.1-alpha.2";
-  const current = version === "0.2.1-rc.2";
   Object.assign(manifest.devDependencies, {
-    "@deepseek-ai/cordis": current ? "4.0.5" : alpha ? "4.0.5-alpha.1" : legacy ? "4.0.2" : "4.0.4",
-    "@deepseek-ai/schemastery": current ? "3.18.5" : alpha ? "3.18.5-alpha.1" : legacy ? "3.18.2" : "3.18.4",
-    "@deepseek-ai/cordis-plugin-include": current ? "1.0.10" : alpha ? "1.0.10-alpha.1" : legacy ? "1.0.7" : "1.0.9",
-    "@deepseek-ai/cordis-plugin-loader": current ? "1.0.6" : alpha ? "1.0.6-alpha.1" : legacy ? "1.0.3" : "1.0.5",
+    "@deepseek-ai/cordis": toolchain.cordis,
+    "@deepseek-ai/schemastery": toolchain.schemastery,
+    "@deepseek-ai/cordis-plugin-include": toolchain.include,
+    "@deepseek-ai/cordis-plugin-loader": toolchain.loader,
   });
-  if (alpha || current) {
-    for (const name of ["fs", "fs-local", "working-directory"]) {
-      manifest.devDependencies[`@deepseek-ai/dsh-${name}`] = version;
-    }
-  }
   return manifest;
 }

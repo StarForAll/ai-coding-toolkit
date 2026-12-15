@@ -21,9 +21,10 @@ DeepSeek Harness (dsh) host 插件：把 [Trellis](https://github.com/mindfold-a
 
 ## 对齐 Codex 的三项 Trellis 接线
 
-当前版本 **0.1.9**。普通修改按 `0.1.0 → 0.1.1 → … → 0.1.9` 递增；只有运行时/配置契约
-破坏或大改才提升次版本/主版本。三项主链路已经对齐，但 DSH 的事件形状仍带来下面的
-差异，因此本插件不宣称与 Codex 完全一致。
+当前版本 **0.2.0**。普通修改按 `0.2.0 → 0.2.1 → …` 递增；只有运行时/配置契约破坏
+或大改才提升次版本/主版本。`0.2.0` 就是一次运行时契约变更：支持基线从 DSH 0.2.x
+移到 `0.3.0-rc.2`，不再声称兼容 0.3 之前的主机。三项主链路已经对齐，但 DSH 的
+事件形状仍带来下面的差异，因此本插件不宣称与 Codex 完全一致。
 
 配置入口是 **设置 → Trellis**，插件详情页不显示表单。
 
@@ -191,9 +192,42 @@ git 依赖不会执行 `prepack`（`pnpm pack`/`publish` 才会），因此 `lib
 钩子被安装到 `.git/hooks/pre-push`（Sonar 等 `core.hooksPath` 管理器会链式调用它），
 不会替换现有的 hook 管理器；`git push --no-verify` 可显式绕过。
 
-配套要求：项目的 Trellis 平台需包含 dsh（`trellis init --dsh`，见 Trellis-DeepSeekHarness 适配分支），且 `.trellis/scripts` 需包含读取原生 `DSH_SESSION_ID` 的适配（已含在同一分支）。当前源码的 Host peer 范围显式包含 `^0.2.0-rc.1` 和 `^0.2.1-alpha.2`，保留既有版本范围；开发基线固定为 `0.2.0-rc.1`；其它宿主版本用 `test:compat` 在临时副本中单独验证，不代表逐个重新验证所有历史版本。新版 DSH 的 peer 准入使用 `includePrerelease: true`，与 npm 默认匹配不同；通过准入不等于实际兼容，不应使用 `allow-version` 绕过缺失的 API。Web 配置只在具备对应 client surface 的 profile 中加载。
+配套要求：项目的 Trellis 平台需包含 dsh（`trellis init --dsh`，见 Trellis-DeepSeekHarness 适配分支），且 `.trellis/scripts` 需包含读取原生 `DSH_SESSION_ID` 的适配（已含在同一分支）。`0.2.0` 起 `engines.dsh` 与全部 Host peer 范围都只声明 `^0.3.0-rc.2`：开发基线、`test:compat` 矩阵和验证记录都固定在这个宿主上；`0.2.x` 及更早主机的兼容代码不再随本版本声明或验证，需要旧主机时请安装 `0.1.9`。新版 DSH 的 peer 准入使用 `includePrerelease: true`，与 npm 默认匹配不同；通过准入不等于实际兼容，不应使用 `allow-version` 绕过缺失的 API。Web 配置只在具备对应 client surface 的 profile 中加载。
 
-运行时需要 profile 提供 `sessionProjections` 服务；该依赖由插件的 `inject` 声明。自定义或精简 profile 若未组装此服务，需先加载 `@deepseek-ai/dsh-session-projection`，否则插件会等待依赖，不会退回直接扫描历史。
+运行时需要 profile 提供 `sessionProjections` 服务（该注册表自身注入 `sessionData`；
+0.3 起注册状态挂在 `ctx.sessionData` 上）。插件在 `inject` 中声明前者；自定义或精简
+profile 若未组装这一对服务，需先加载 `@deepseek-ai/dsh-session-data-persisted` 与
+`@deepseek-ai/dsh-session-projection`，否则插件会等待依赖，不会退回直接扫描历史。
+
+`trellis_wait` 读取 DSH 0.3 的 durable `subagentCatalog` 投影来枚举直接子代理：父会话仍是
+活跃 Session 时直接读它的 data view，否则经 `ctx.sessionQuery` 观察一次；0.3 移除了
+`ctx.subagents.listChildren()`，插件不再依赖该服务方法。
+
+### 0.2.0：升级到 DSH 0.3.0-rc.2 运行时
+
+- **支持基线**：`engines.dsh` 与 Host peer 范围收窄为 `^0.3.0-rc.2`；验证矩阵、开发
+  依赖和验证记录同步固定到该宿主。旧主机（0.1.x / 0.2.x）不再声明兼容，需要时继续
+  使用 `0.1.9`。
+- **投影状态读取**：注册仍走 `ctx.sessionProjections.register()`，但读取改用 Session
+  data view 的 `getState()`（0.3 把注册状态移到 `ctx.sessionData`）；已释放的单元带
+  `meta.registered=false`，按“未注册”处理，避免用冻结的旧状态误去重。
+- **子代理目录**：`ctx.subagents.listChildren()` 已在 0.3 移除；`trellis_wait` 改为读取
+  durable `subagentCatalog` 投影（活跃父会话直接读，冷会话经 `ctx.sessionQuery`
+  观察），仍以 `ctx.sessions` 判定子会话是否仍驻留。
+- **工具根注册表**：0.3 要求组合提供 native/PTC 根注册表；验证环境挂载
+  `@deepseek-ai/dsh-tool-registry-native`，工具、`tools/pre-execute` /
+  `tools/post-execute` 契约本身未变。
+- **Session 构造**：测试与验证改用 0.3 的 `ctx.sessionData.create()` +
+  `ctx.sessions.prepare/enter/announce`；Agent 元数据（`parentSession`、`origin`、
+  `delegationDepth`）改走 `ctx.agents.create()`，`agentLoop` 不再接受声明式
+  `agents` 配置。
+- **工具更新投影**：0.3 的 addition-only 路由在“向空工具集添加”时重建声明；动态工具
+  测试同步这一行为（首个声明立即生效，线上不再附带 developer 更新消息）。
+- **客户端**：`dsh.client.inject` 移除已删除的
+  `@deepseek-ai/dsh-client-ui-settings-plugins`；React/React DOM 升到 19.3.1 并重新
+  构建 `lib/client.js`（`PLUGIN_VERSION = "0.2.0"`）。
+- 版本：`0.1.9` → `0.2.0`（运行时契约变更，提升次版本）；验证记录见
+  `docs/validation-0.2.0-local.md` 与 `docs/validation-dsh-0.3.0-rc.2.md`。
 
 ### 0.1.9：npm 行改为“本机 CLI 版本 vs 上游通道”
 
@@ -349,7 +383,11 @@ git 依赖不会执行 `prepack`（`pnpm pack`/`publish` 才会），因此 `lib
 
 ## 配置
 
-支持 Settings 的 DSH Web profile，在新版打开“插件 → dsh-trellis”，旧版 RC 打开“设置 → 插件 → 插件配置 → Trellis 工作流”。`0.1.7-rc.1` 起（含 `0.2.0-rc.1`）保存到当前 profile 的 `cordis.patch.yml`，全局 patch 和命令行覆盖仍优先，无法生效的表单写入会被拒绝；旧宿主仍保存到 `settings.yaml`。
+支持 Settings 的 DSH Web profile：`0.3.0-rc.2` 下入口是 **设置 → Trellis**（同一个
+`settings.section` 页面也会出现在插件页对应行；原有的“设置 → 内置插件”页面已随
+`settings.plugins.tab` 移除）。`0.1.7-rc.1` 起的宿主把表单保存到当前 profile 的
+`cordis.patch.yml`，全局 patch 和命令行覆盖仍优先，无法生效的表单写入会被拒绝；
+旧宿主仍保存到 `settings.yaml`。
 
 升级前备份 `settings.yaml` 和各 profile 配置。新版宿主会把旧文件改名为 `settings.yaml.imported`，并向**首次启动的 profile** 按 entry id 一次性导入；拒绝的 section 只保留在备份文件，不会自动重试。插件不会自行重命名、删除或跨 profile 复制配置；应先安装兼容插件，再启动迁移，并核对其他 profile 的需要。
 

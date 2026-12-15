@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import { SubagentRuntime } from "@deepseek-ai/dsh-subagent";
 import { registerWaitTool, settlementOutcome } from "../lib/wait-tool.js";
 
-test("installed DSH runtime retains direct-child lookup", () => {
-  assert.equal(typeof SubagentRuntime.prototype.listChildren, "function");
+test("installed DSH runtime no longer exposes the removed service-side child lookup", () => {
+  // DSH 0.3 removed ctx.subagents.listChildren(); trellis_wait reads the same
+  // durable subagentCatalog projection instead, so the legacy method must be
+  // absent rather than silently supported.
+  assert.equal(SubagentRuntime.prototype.listChildren, undefined);
+  assert.equal(typeof SubagentRuntime.prototype.listDescendants, "function");
 });
 
 function harness(entries) {

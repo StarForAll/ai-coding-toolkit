@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { LlmAdapter, createUserMessage } from "@deepseek-ai/dsh-llm";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import { agentRuntime } from "./helpers/agent-runtime.js";
+import { agentRuntime, createAgent } from "./helpers/agent-runtime.js";
 import * as plugin from "../lib/index.js";
 import { isBreadcrumbMessage } from "../lib/breadcrumb.js";
 import { isBootstrapMessage } from "../lib/bootstrap.js";
@@ -76,7 +76,8 @@ async function skippingRuntime(t, root = cwd) {
   );
   const adapter = new ToolThenTextAdapter();
   ctx.llm.registerAdapter(["scripted"], adapter);
-  const agent = await ctx.agentLoop.create(
+  const agent = await createAgent(
+    ctx,
     "skip-turn",
     { provider: "scripted", model: "local" },
     { cwd: root },

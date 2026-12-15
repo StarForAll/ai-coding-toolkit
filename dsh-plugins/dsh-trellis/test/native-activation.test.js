@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { LlmAdapter } from "@deepseek-ai/dsh-llm";
 import { SubagentRuntime } from "@deepseek-ai/dsh-subagent";
-import { SessionQueryEngine } from "@deepseek-ai/dsh-session-query";
-import { agentRuntime } from "./helpers/agent-runtime.js";
+import { SqliteSessionQueryEngine } from "@deepseek-ai/dsh-session-query-sqlite";
+import { agentRuntime, createAgent } from "./helpers/agent-runtime.js";
 import { hasWorkingDirectory } from "./helpers/working-directory-runtime.js";
 import { registerWaitTool } from "../lib/wait-tool.js";
 
@@ -34,29 +34,38 @@ for (const outcome of ["completed", "aborted", "failed"]) {
   }, async (t) => {
     const ctx = await agentRuntime(t);
     await ctx.plugin(SubagentRuntime).await();
-    await ctx.plugin(SessionQueryEngine).await();
+    await ctx.plugin(SqliteSessionQueryEngine, { path: ":memory:", openAt: "never" }).await();
     const adapter = new GatedAdapter();
     adapter.failure = outcome === "failed";
     ctx.llm.registerAdapter(["gated"], adapter);
-    const parent = await ctx.agentLoop.create(`activation-${outcome}`, { provider: "gated", model: "local" }, { cwd: tmpdir() });
-    ctx.subagents.registerProvider({ name: "local-test", capabilities: { depthLimit: true },
-      inheritsParentContext: false, async prepareContinuable(request) {
-      assert.equal(request.cwd, tmpdir());
-      return {};
-    } });
+    const parent = await createAgent(
+      ctx,
+      `activation-${outcome}`,
+      { provider: "gated", model: "local" },
+      { cwd: tmpdir() },
+    );
+    ctx.subagents.registerProvider({
+      name: "local-test",
+      capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true },
+      inheritsParentContext: false,
+      continuable: true,
+    });
     const activation = await ctx.subagents.startActivation({
       provider: "local-test", label: "Trellis role", delivery: "caller",
       signal: new AbortController().signal,
-      request: { parent, prompt: [{ type: "text", text: "report" }], maxDepth: 1 },
+      parent, prompt: [{ type: "text", text: "report" }], maxDepth: 1,
     });
     t.after(() => activation.dispose());
+    assert.equal(ctx.agents.get(activation.childId).session.header.cwd, tmpdir());
     await adapter.entered.promise;
     let tool;
     const dispose = ctx.tools.register.bind(ctx.tools);
     // Capture the exact registered definition, while keeping the real registry.
     t.after(registerWaitTool({
       tools: { register(value) { tool = value; return dispose(value); } },
-      subagents: ctx.subagents, get: ctx.get.bind(ctx),
+      subagents: ctx.subagents,
+      sessionProjections: ctx.sessionProjections,
+      get: ctx.get.bind(ctx),
     }));
     const pending = tool.execute({ subagent_id: activation.childId }, { agent: parent });
     if (outcome === "aborted") await activation.dispose();

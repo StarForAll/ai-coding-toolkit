@@ -112,6 +112,68 @@ function timeoutResult(subagentId, timeoutMs) {
   };
 }
 
+/**
+ * Read the direct-child catalog of one parent Session.
+ *
+ * DSH 0.3 removed `ctx.subagents.listChildren()`. The public replacement is
+ * the same durable `subagentCatalog` projection that the old service method
+ * read: a live Session's data view serves it directly, and a Session that is
+ * not live is observed through `ctx.sessionQuery`. Older releases keep the
+ * service method, so both shapes are supported.
+ *
+ * @param {object} ctx
+ * @param {object} parent - the calling Agent.
+ * @param {AbortSignal | undefined} signal
+ * @returns {Promise<Array<object>>} direct catalog entries.
+ */
+async function listDirectChildren(ctx, parent, signal) {
+  const legacy = ctx.subagents?.listChildren;
+  if (typeof legacy === "function") {
+    return legacy.call(ctx.subagents, parent.id, signal);
+  }
+
+  const projections = ctx.sessionProjections;
+  const readCatalog = (subject) => {
+    if (typeof projections?.getProjections !== "function") return undefined;
+    const snapshot = projections.getProjections(subject, ["subagentCatalog"]);
+    if (snapshot === undefined) return undefined;
+    if (snapshot.error !== undefined) throw snapshot.error;
+    return snapshot.values?.subagentCatalog;
+  };
+
+  signal?.throwIfAborted();
+  const live = parent?.session;
+  if (live !== undefined) {
+    const entries = readCatalog(live);
+    if (entries !== undefined) {
+      signal?.throwIfAborted();
+      return entries;
+    }
+  }
+
+  const query = typeof ctx.get === "function" ? ctx.get("sessionQuery") : undefined;
+  if (query === undefined || typeof query.observeSession !== "function") {
+    throw new Error(
+      "trellis_wait requires the sessionQuery service (or a live parent Session) to read the subagent catalog.",
+    );
+  }
+  const observation = await query.observeSession(
+    parent.id,
+    signal === undefined ? undefined : { signal },
+  );
+  try {
+    const entries = observation.projections?.values?.subagentCatalog;
+    if (entries === undefined) {
+      throw new Error("trellis_wait requires the registered subagentCatalog projection.");
+    }
+    signal?.throwIfAborted();
+    return entries;
+  } finally {
+    const dispose = observation[Symbol.dispose] ?? observation[Symbol.asyncDispose];
+    if (typeof dispose === "function") await dispose.call(observation);
+  }
+}
+
 /** Catalogs prove ownership, not residency or successful completion. */
 function childActivity(ctx, parent, child) {
   if (child.kind === "child") {
@@ -235,10 +297,7 @@ export function registerWaitTool(ctx) {
         );
         try {
           signal.throwIfAborted();
-          const entries = await ctx.subagents.listChildren(
-            parent.id,
-            signal,
-          );
+          const entries = await listDirectChildren(ctx, parent, signal);
           signal.throwIfAborted();
           const child = entries.find(
             (entry) =>

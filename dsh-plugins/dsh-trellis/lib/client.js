@@ -825,7 +825,7 @@ window.__ModuleLoader__.load({
 		* `__DSH_TRELLIS_VERSION__` is replaced by tsdown with the package version.
 		* Source-level tests and any unbundled load keep the literal fallback.
 		*/
-		const PLUGIN_VERSION = "0.1.9";
+		const PLUGIN_VERSION = "0.2.0";
 		//#endregion
 		//#region src/client/VersionMonitor.jsx
 		/**
@@ -1183,8 +1183,8 @@ window.__ModuleLoader__.load({
 				})
 			});
 		}
-		function TrellisSettingsPage({ view, ...props }) {
-			return view === "summary" ? props.t("description") : /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+		function TrellisSettingsPage(props) {
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: "dsh-trellis-section",
 				children: [
 					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h2", {

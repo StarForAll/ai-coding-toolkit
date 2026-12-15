@@ -5,7 +5,7 @@ import {
   registerSubagentIdentity,
   subagentIdentityProjection,
 } from "../lib/subagent-identity.js";
-import { sessionRuntime } from "./helpers/session-runtime.js";
+import { createSession, sessionRuntime } from "./helpers/session-runtime.js";
 
 const descriptor = (label) => ({
   version: 1,
@@ -69,15 +69,15 @@ test("the identity projection folds only the child's own descriptor label", () =
 
 test("the projection reads the label from a real session and replays late registration", async (t) => {
   const ctx = await sessionRuntime(t);
-  const session = ctx.sessions.create("child-identity");
+  const session = await createSession(ctx, "child-identity");
   session.append("subagent/descriptor", descriptor("trellis-agent-research"));
 
   const identity = registerSubagentIdentity(ctx);
   t.after(identity.dispose);
   assert.equal(identity.labelOf(session), "trellis-agent-research");
-  assert.equal(ctx.sessionProjections.snapshot(session).values[KEY], undefined);
+  assert.equal(ctx.sessionProjections.getProjections(session).values[KEY], undefined);
 
-  const other = ctx.sessions.create("child-generic");
+  const other = await createSession(ctx, "child-generic");
   assert.equal(identity.labelOf(other), null);
   other.append("subagent/descriptor", descriptor("summarise the log"));
   assert.equal(identity.labelOf(other), "summarise the log");

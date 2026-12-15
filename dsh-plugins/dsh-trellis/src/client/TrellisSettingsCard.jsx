@@ -66,8 +66,8 @@ function BooleanField({ id, label, hint, value, disabled, onChange, onReset, ove
   );
 }
 
-export function TrellisSettingsPage({ view, ...props }) {
-  return view === "summary" ? props.t("description") : (
+export function TrellisSettingsPage(props) {
+  return (
     <div className="dsh-trellis-section">
       <h2 className="dsh-trellis-section-title">{props.t("sectionTitle")}</h2>
       <p className="dsh-trellis-section-desc">{props.t("description")}</p>

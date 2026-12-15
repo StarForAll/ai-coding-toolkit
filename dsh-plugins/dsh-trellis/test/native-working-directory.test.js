@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { agentRuntime } from "./helpers/agent-runtime.js";
+import { agentRuntime, createAgent } from "./helpers/agent-runtime.js";
+import { createSession, forkSession } from "./helpers/session-runtime.js";
 import { hasWorkingDirectory } from "./helpers/working-directory-runtime.js";
 import { createSessionComposer } from "../lib/session-composer.js";
 import { registerCommands } from "../lib/commands.js";
@@ -23,7 +24,7 @@ test("real alpha directory changes survive replay/fork and retain original-proje
     await writeFile(join(root, ".trellis", "scripts", "task.py"), "# fixture\n");
   }
   const ctx = await agentRuntime(t);
-  const agent = await ctx.agentLoop.create("directory-parent", { provider: "unused", model: "unused" }, { cwd: roots[0] });
+  const agent = await createAgent(ctx, "directory-parent", { provider: "unused", model: "unused" }, { cwd: roots[0] });
   const config = resolveConfig({ projectRootMarkers: [".trellis"], pythonCmd: "fixture" });
   const { compose } = createSessionComposer(config, ctx);
   const commands = new Map();
@@ -47,10 +48,10 @@ test("real alpha directory changes survive replay/fork and retain original-proje
     }
     assert.equal(agent.session.header.cwd, roots[0]);
   }
-  const restored = ctx.sessions.create("directory-restored", {
+  const restored = await createSession(ctx, "directory-restored", {
     seed: agent.session.snapshotEvents(), meta: { cwd: roots[0] },
   });
-  const forked = ctx.sessions.fork(agent.session);
+  const forked = await forkSession(ctx, agent.session, "directory-forked");
   assert.equal(ctx.workingDirectory.get(restored), roots[1]);
   assert.equal(ctx.workingDirectory.get(forked), roots[1]);
   assert.equal(restored.header.cwd, roots[0]);

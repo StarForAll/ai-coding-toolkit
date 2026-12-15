@@ -14,7 +14,7 @@ import {
 import { createSessionComposer } from "../lib/session-composer.js";
 import { SUBAGENT_IDENTITY_PROJECTION_KEY as IDENTITY_KEY } from "../lib/subagent-identity.js";
 import { dshContextKey } from "../lib/session-env.js";
-import { sessionRuntime } from "./helpers/session-runtime.js";
+import { createSession, sessionRuntime } from "./helpers/session-runtime.js";
 import { apply, inject, insertBreadcrumbDecision } from "../lib/index.js";
 
 function harness({ settings = false, projectionRegistry } = {}) {
@@ -312,7 +312,7 @@ async function preStepRuntime(t, config = {}, cwd = fixtureCwd, sessionMeta = { 
   apply(state.ctx, { ...fixtureConfig, ...config });
   t.after(() => state.disposePlugin());
   const agent = {
-    session: ctx.sessions.create("pre-step", { meta: sessionMeta }),
+    session: await createSession(ctx, "pre-step", { meta: sessionMeta }),
     inbox: inbox(),
   };
   const run = async ({ messages = [prompt("Continue")], decision, step = 2, turn, signal } = {}) => {
@@ -354,7 +354,7 @@ test("pre-step reinjects after compaction and dedupes a newly resumed session", 
   const { ctx, agent, run } = await preStepRuntime(t);
   const first = (await run()).messages.find(isBreadcrumbMessage);
   const committed = agent.session.append("user/message", first, { surfaceOp: "append" });
-  agent.session = ctx.sessions.create("resumed-pre-step", {
+  agent.session = await createSession(ctx, "resumed-pre-step", {
     seed: [committed], meta: { cwd: fixtureCwd },
   });
   assert.equal((await run()).messages.some(isBreadcrumbMessage), false);

@@ -71,13 +71,15 @@ async function clientHarness(initialSlots = {}, modern = false, value = DEFAULTS
       record.dispose = undefined;
     },
     dispose() { for (const dispose of effects.splice(0).reverse()) dispose?.(); },
-    render(name, view) {
+    render(name) {
       const entry = [...registrations.values()].find(({ options }) => options.name === name);
       assert.ok(entry);
+      // DSH 0.3 renders a settings section through `settings.section.view`,
+      // which supplies the entry id and the surface's leave action.
       return renderToStaticMarkup(React.createElement(entry.Component, {
         ...(typeof entry.options.inject === "function" ? entry.options.inject() : {}),
         t: (key) => key,
-        view,
+        id: "trellis",
         close: () => {},
       }));
     },
@@ -102,7 +104,6 @@ for (const modern of [false, true]) {
     assert.match(page, /dsh-trellis-monitor/);
     assert.match(page, />save<\/button>/);
     assert.doesNotMatch(page, /aria-expanded/);
-    assert.equal(h.render("settings.section", "summary"), "description");
 
     h.dispose();
     assert.equal(h.registrations.size, 0);

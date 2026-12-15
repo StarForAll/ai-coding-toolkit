@@ -106,3 +106,47 @@ test("a settlement during a failed catalog lookup cannot turn the failure into s
   await rejected;
   assert.equal(h.listeners.size, 0);
 });
+
+test("a non-live parent catalog is observed through sessionQuery and released", async (t) => {
+  let tool;
+  let disposed = 0;
+  let observedId;
+  const listeners = new Set();
+  const parent = {
+    id: "cold-parent",
+    ctx: { on(_event, fn) { listeners.add(fn); return () => listeners.delete(fn); } },
+  };
+  const ctx = {
+    tools: { register(value) { tool = value; return () => {}; } },
+    // No service-side listChildren: exercise the 0.3 projection/query path.
+    subagents: {},
+    sessionProjections: { getProjections() { return { values: {} }; } },
+    get(name) {
+      if (name === "sessions") return { get: () => undefined };
+      if (name === "sessionQuery") {
+        return {
+          async observeSession(id, options) {
+            observedId = id;
+            assert.ok(options?.signal instanceof AbortSignal);
+            return {
+              projections: {
+                values: {
+                  subagentCatalog: [row],
+                },
+              },
+              [Symbol.dispose]() { disposed += 1; },
+            };
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  t.after(registerWaitTool(ctx));
+  const result = await tool.execute({ subagent_id: "child" }, { agent: parent });
+  assert.equal(observedId, "cold-parent");
+  assert.equal(result.state, "already-inactive");
+  assert.equal(result.outcome, "unknown");
+  assert.equal(disposed, 1, "the observation lease is released exactly once");
+  assert.equal(listeners.size, 0);
+});

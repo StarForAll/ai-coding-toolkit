@@ -10,7 +10,7 @@ import {
   SOURCE_KIND,
 } from "../lib/bootstrap.js";
 import { breadcrumbMessage } from "../lib/breadcrumb.js";
-import { sessionRuntime } from "./helpers/session-runtime.js";
+import { createSession, sessionRuntime } from "./helpers/session-runtime.js";
 
 const prompt = (text) => ({ content: [{ type: "text", text }] });
 
@@ -43,7 +43,7 @@ test("bootstrap honours its own byte ceiling", () => {
 test("bootstrap visibility is independent of breadcrumb visibility", async (t) => {
   const ctx = await sessionRuntime(t);
   const projection = registerBootstrapProjection(ctx);
-  const session = ctx.sessions.create("bootstrap");
+  const session = await createSession(ctx, "bootstrap");
   const bootstrap = bootstrapMessage();
   const breadcrumb = breadcrumbMessage(
     { status: "no_task", taskPath: null, body: "Idle.", digest: "d" },

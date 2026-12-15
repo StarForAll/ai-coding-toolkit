@@ -15,6 +15,7 @@
  * @module dsh-trellis/subagent-identity
  */
 import { z } from "zod";
+import { projectionStateOf } from "./message-projection.js";
 
 export const SUBAGENT_IDENTITY_PROJECTION_KEY = "dsh-trellis.subagent-identity";
 
@@ -83,9 +84,12 @@ export function registerSubagentIdentity(ctx) {
       if (session === undefined || session === null) return null;
       let state;
       try {
-        state = hostOnly
-          ? registry.stateOf(session, SUBAGENT_IDENTITY_PROJECTION_KEY)
-          : registry.snapshot(session)?.values?.[SUBAGENT_IDENTITY_PROJECTION_KEY];
+        const read = projectionStateOf(session, SUBAGENT_IDENTITY_PROJECTION_KEY);
+        state = read.supported
+          ? read.state
+          : hostOnly
+            ? registry.stateOf(session, SUBAGENT_IDENTITY_PROJECTION_KEY)
+            : registry.snapshot(session)?.values?.[SUBAGENT_IDENTITY_PROJECTION_KEY];
       } catch {
         return null;
       }

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import Loader from "@deepseek-ai/cordis-plugin-loader";
 import { LlmAdapter, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { Session } from "@deepseek-ai/dsh-session";
-import { agentRuntime } from "./helpers/agent-runtime.js";
+import { Session } from "@deepseek-ai/dsh-session-store";
+import { agentRuntime, createAgent } from "./helpers/agent-runtime.js";
+import { createSession, forkSession } from "./helpers/session-runtime.js";
 import * as plugin from "../lib/index.js";
 import { isBreadcrumbMessage } from "../lib/breadcrumb.js";
 import { BREADCRUMB_PROJECTION_KEY, breadcrumbFingerprint } from "../lib/breadcrumb-projection.js";
@@ -65,7 +66,7 @@ for (const toolUpdate of [undefined, "addition-only", "in-history"]) {
     };
     const adapter = new ScriptedAdapter(toolUpdate);
     ctx.llm.registerAdapter(["scripted"], adapter);
-    const agent = await ctx.agentLoop.create("dynamic-tools", { provider: "scripted", model: "local" }, { cwd });
+    const agent = await createAgent(ctx, "dynamic-tools", { provider: "scripted", model: "local" }, { cwd });
     const send = async (text) => {
       const count = adapter.requests.length;
       agent.followup(user(text));
@@ -84,9 +85,17 @@ for (const toolUpdate of [undefined, "addition-only", "in-history"]) {
     assert.deepEqual(toolNames(enabled), ["trellis_wait"]);
     assert.equal(crumbs(agent.session).length, 1);
     if (toolUpdate !== undefined) {
-      assert.equal(enabled.tools[0].deferLoading, true);
-      assert.deepEqual(enabled.messages.filter((message) => message.role === "developer")
-        .flatMap((message) => message.content), [addition]);
+      if (toolUpdate === "in-history") {
+        assert.equal(enabled.tools[0].deferLoading, true);
+        assert.deepEqual(enabled.messages.filter((message) => message.role === "developer")
+          .flatMap((message) => message.content), [addition]);
+      } else {
+        // DSH 0.3 rebuilds addition-only declarations when tools are added to
+        // an empty set: the first declaration is immediate and the wire
+        // carries no developer update.
+        assert.equal(enabled.tools[0].deferLoading, undefined);
+        assert.equal(enabled.messages.some((message) => message.role === "developer"), false);
+      }
     }
 
     // Remount the runtime without changing the tool set or breadcrumb payload.
@@ -119,16 +128,16 @@ for (const toolUpdate of [undefined, "addition-only", "in-history"]) {
     const developerContent = reenabled.messages.filter((message) => message.role === "developer")
       .flatMap((message) => message.content);
     assert.deepEqual(developerContent, toolUpdate === "in-history"
-      ? [addition, removal, addition] : toolUpdate === "addition-only" ? [addition] : []);
+      ? [addition, removal, addition] : []);
 
     // Replay and fork the mixed user/developer history through host projections.
-    const restored = ctx.sessions.create("restored-tools", {
+    const restored = await createSession(ctx, "restored-tools", {
       seed: agent.session.snapshotEvents(), meta: { cwd },
     });
-    const forked = ctx.sessions.fork(agent.session);
+    const forked = await forkSession(ctx, agent.session, "forked-tools");
     const fingerprint = breadcrumbFingerprint(crumbs(agent.session)[0]);
     for (const session of [restored, forked]) {
-      const state = ctx.sessionProjections.stateOf(session, BREADCRUMB_PROJECTION_KEY);
+      const state = session.readonlyView().getState(BREADCRUMB_PROJECTION_KEY).value;
       assert.equal(crumbs(session).length, 1);
       assert.equal(session.surface.nodes.filter((seq) => state[seq] === fingerprint).length, 1);
       assert.deepEqual(updates(session), [addition, removal, addition]);

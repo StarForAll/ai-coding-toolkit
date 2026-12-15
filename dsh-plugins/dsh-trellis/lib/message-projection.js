@@ -51,6 +51,36 @@ export function createMessageProjection({ key, isOwn }) {
 }
 
 /**
+ * Read one registered projection's state from the Session's own data view.
+ *
+ * DSH 0.3 moved registered state onto `ctx.sessionData`, so a Session's data
+ * view serves it through `getState(key)` without a registry-level read (which
+ * is deprecated there). Older releases have no data view; the caller falls
+ * back to the registry read that those releases support.
+ *
+ * @param {any} session
+ * @param {string} key
+ * @returns {{supported: boolean, state: unknown}}
+ */
+export function projectionStateOf(session, key) {
+  const view =
+    typeof session?.readonlyView === "function" ? session.readonlyView() : undefined;
+  if (typeof view?.getState !== "function") {
+    return { supported: false, state: undefined };
+  }
+  const entry = view.getState(key);
+  if (entry === undefined) return { supported: true, state: undefined };
+  // DSH 0.3 keeps a released unit's last cell readable with
+  // `meta.registered: false`. The old registry read reported that state as
+  // absent, so dedupe must not trust a released unit.
+  if (entry.meta?.registered === false) return { supported: true, state: undefined };
+  // A stopped unit reports its accepted prefix and the thrown value; surface
+  // the failure instead of deduping against an incomplete state.
+  if (entry.meta?.error) throw entry.error;
+  return { supported: true, state: entry.value };
+}
+
+/**
  * Register/read one message projection on the owning runtime scope.
  *
  * @param {import("@deepseek-ai/cordis").Context} ctx
@@ -76,9 +106,12 @@ export function registerMessageProjection(ctx, definition) {
   return {
     dispose,
     isVisible(session, message) {
-      const state = hostOnly
-        ? registry.stateOf(session, definition.key)
-        : registry.snapshot(session).values[definition.key];
+      const read = projectionStateOf(session, definition.key);
+      const state = read.supported
+        ? read.state
+        : hostOnly
+          ? registry.stateOf(session, definition.key)
+          : registry.snapshot(session).values[definition.key];
       if (state === undefined) {
         throw new Error(`dsh-trellis projection "${definition.key}" is not registered`);
       }
