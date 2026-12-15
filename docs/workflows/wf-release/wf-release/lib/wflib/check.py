@@ -171,6 +171,12 @@ def workflow_snapshot_digest(ctx, task):
                     or f".wf/workflow-runs/{run_id}/definition.md")
     snapshot_path = join(ctx.root, snapshot_rel)
     snapshot_digest, cause, reason = records.file_digest_state(snapshot_path)
+    if not cause:
+        # 锚点用**仓库形态**的内容身份（与 `definition.digest` 同一语义）：换行转换会让
+        # 同一份快照在不同检出里读到不同字节，锚点若按工作树字节算就会随检出变化
+        # （复核：eol 克隆里同一份快照的 Check 锚点与原目录不同）。
+        snapshot_digest = runs_mod._content_identity_digest(ctx.root, snapshot_rel,
+                                                           definition_digest) or snapshot_digest
     if not isinstance(run, dict) or not definition_digest or cause:
         raise CheckError("WF_RECORD_INVALID",
                          {"reason": "run-bound task requires a readable definition snapshot",

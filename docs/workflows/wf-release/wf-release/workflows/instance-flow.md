@@ -36,7 +36,10 @@
   游标任务**正常终态已落、记录组未入库** → `WF_ACTION_INCOMPLETE`（可恢复，不是异常终止：出口点名重入
   `archive --task <id>` 续做记录组提交，不要用 `run terminate`）。完成判定只认 `tasks.settlement_facts`
   的四态，`status --run`/`gate --run`/`ready` 读同一投影。
-  `status --run` 的 `run.complete` 是**实例层**完整性（实例记录组 + 结案快照里已归档子对象的记录组）；
+  `status --run` 的 `run.complete` 是**实例层**完整性（实例记录组 + 结案快照里已归档子对象的记录组）。
+  判据按 **Git 内容身份**重证：记录、固定快照与固定记录组里的必需产物在 HEAD 里必须就是记录摘要那一份，
+  “工作区干净”“路径存在”都不构成完成证明；记录不在这份检出（未提交 / 克隆 / id 打错）时投影仍给
+  `complete=false`，不给“已完成”；
   `cursor_task_record_pending`/`pending_task_records` 是**任务轴**尚未入库的记录。两者可以同时为真：
   保留任务在实例终止后被独立接续、其记录尚未提交时，实例仍完整，任务轴另有待提交记录（按
   `resume.command` 续做任务自己的记录组，不要重入终止入口）。
@@ -49,6 +52,15 @@
 - 记录组提交授权：`--decision <文件>` 里一条 `choice=commit` 的决定，`subject` 覆盖实例记录与定义快照
   （或用 `object_digest=run:<本实例 id>` 绑定实例）；空计划时这是唯一通道。缺授权时入口如实
   `persisted=false` 并列出 `missing_records`/`uncovered`，补授权后重入同一入口（不需要重做处置）。
+- 记录组内容身份/索引冲突的处置与 `run finish` 同口径（见上）：定义快照与记录必须仍是记录摘要那一份，
+  这些路径上的独立暂存不被覆盖；两者都在写 done 之前拒绝。
+- 接管（正常结案已不可能补齐时）：`run finish` 报"内容身份不可能成立/缺件"时，`run terminate --run <id>`
+  是**可执行**的出口——接管前提与提交前提同源（缺件，或记录身份无法用 Git 内容表示），成立就按异常终止
+  落记录组并写 `closing.takeover`。`status --run`/`ready`/`gate --run` 对同一事实给同一条出口，
+  不会一边让去接管、一边让回去补授权。
+- 接管的判据与**检出无关**：同一份 HEAD 在原 CRLF 检出、LF 克隆、其他机器上给同一结论；接管提交
+  失败后动作停在 `persist_pending`（磁盘上不会留下"done"），重入只会补一次接管提交，命中后
+  才报 `persisted=true`。
 - 出口：改动去向未落实 → `WF_WORKSPACE_UNRESOLVED`；只报终止与保留风险，不报验收通过。
 
 ### control.run.create [record · repeatable]
@@ -84,6 +96,11 @@
   （先用 `run finish --draft` 只读取 `facts.records`，一次给全）；无授权停在
   `persist_pending`（记录组未提交，可补授权重入续做）；提交失败返回 `WF_PERSISTENCE_FAILED`
   并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（空计划合法）。
+- 记录组内容身份：`persisted=false` 时先看 `facts` 的哪一类缺口——`missing_files`（缺件）、
+  `content_problems`（固定快照/定义源/必需产物**与记录摘要不符**，或成员没有记录过身份）、
+  `index_conflicts`（这些路径上你自己有独立暂存）、`uncovered`（内容对但没被授权）。前三类
+  **补授权补不回来**：恢复被记录的那份字节、自己处置暂存后重入；只有 `uncovered` 才补 `--decision`。
+  记录摘要已在 HEAD 成立（内容相同、索引另有差异）时不会重新暂存，用户的索引原样保留。
 - 出口：步骤未满足/跳过非法/任务未正常归档 → `WF_ACTION_INCOMPLETE`；必需产物缺失 → `WF_OUTPUT_MISSING`（补齐后重试；任务 finish 本身仍由人调用）；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
 
 ### control.dependency.change [record · repeatable]

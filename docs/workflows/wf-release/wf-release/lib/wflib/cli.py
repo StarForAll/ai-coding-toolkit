@@ -634,7 +634,16 @@ def cmd_status(ctx, args):
 
                 run = runs_mod.load_run(ctx.root, object_ref.get("id"))
                 if run is None:
-                    raise CliError("WF_RECORD_INVALID", {"missing_run": object_ref.get("id")})
+                    # 记录不在这份检出里（未提交的记录、克隆、或 id 打错）。**完成语义**仍须
+                    # 有结论：读不到记录只可能"不完整"，不可能是"已完成"——干净克隆必须与
+                    # 原目录对同一实例给出同一结论（原则 C；0.0.80 的 done 半份提交在克隆里
+                    # 被当成完成，正是这里没有投影）。
+                    raise CliError(
+                        "WF_RECORD_INVALID",
+                        {"missing_run": object_ref.get("id"),
+                         "run": protocol_mod.run_view(
+                             ctx, {"id": object_ref.get("id")})},
+                        next_=protocol_mod.MISSING_RUN_NEXT)
                 cursor = run.get("cursor") or {}
                 position = codes.position(
                     scope="run",

@@ -208,6 +208,12 @@ def run_view(ctx, run):
         # 实例自身记录组与整体完成事实（终态 + 自身记录组 + 全部子对象记录组）。
         "record_pending": bool(settlement.get("record_pending")),
         "record_reason": settlement.get("record_reason"),
+        # 自身记录组没闭合的**可执行**原因（缺件 / 身份不可能成立）：读取入口与执行入口
+        # 必须给同一条出口，不能一边让去接管、一边让回去补授权（复核缺陷 2）。
+        "record_missing": settlement.get("record_missing") or [],
+        "record_unprovable": settlement.get("record_unprovable") or [],
+        # 记录组已闭合但结案提交改了授权之外的路径（历史已污染、不隐式改写）：只给诊断。
+        "record_scope_problem": settlement.get("record_scope_problem"),
         "complete": bool(settlement.get("complete")),
         "closing_objects_missing": bool(settlement.get("closing_objects_missing")),
         "in_flight_tasks": [item.get("task") for item in settlement.get("in_flight") or []],
@@ -251,6 +257,13 @@ def _cursor_task_pending(ctx, task_id):
 # `status --task` 与 `status --run` 共用这一句（2026-12-13：实例视图此前只给位置表文案，
 # 与任务视图的"不要试归档探路"不同）。
 STALE_CHECK_NEXT = "检查已失效：先重跑 `wf task-check` 修复并重检，再考虑归档（不要试归档探路）"
+
+# 显式请求的实例记录**不在这份检出里**（未提交的记录、克隆、id 打错）时的下一步。
+# 与 `STALE_CHECK_NEXT` 同性质：`status` 的 next 只能来自位置表或这里的单一措辞，
+# 不在命令里手写（2026-12-14 K01：干净克隆必须与原目录对同一实例给出同一完成结论，
+# 读不到记录只可能"不完整"，因此这条出口指向只读核对，不指向任何"补记录"的写入）。
+MISSING_RUN_NEXT = ("核对实例 id 与部署来源；记录确实不在这份检出时由人走 `wf inspect` "
+                    "核对历史，不要靠新建对象补")
 
 
 def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
@@ -303,7 +316,19 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
         return ("实例下有关联任务的归档记录不可核实（" + str(_reason) + "）：按 `inspect` 的治理"
                 "问题核对归档目录与历史；不要重复 archive，也不要把实例当作已完整持久化")
     if run.get("terminal"):
+        if run.get("record_scope_problem"):
+            return ("结案提交里包含授权范围之外的路径（`closing.commit_grants` 之外），"
+                    "历史不做隐式改写：按 `wf inspect` 只读核对这笔提交，由人决定 "
+                    "`git revert`/重置或另行处置后再判断实例状态")
         if run.get("record_pending") or run.get("action_state") == "persist_pending":
+            if run.get("record_unprovable"):
+                return ("记录组的成员身份无法用 Git 内容证明（换行/过滤器转换，或记录的摘要不是"
+                        "仓库形态）：补授权补不回来。先 `wf inspect` 只读核对，再由人 "
+                        "`run terminate` 接管（异常终止，如实记录为异常收尾）")
+            if run.get("record_missing"):
+                return ("记录组缺件：按 `wf inspect` 核对缺失文件；缺件不能靠补授权补齐，"
+                        "也不能靠新建对象补；确实补不回来时由人 `run terminate` 接管"
+                        "（异常终止，如实记录）")
             if run.get("closing_mode") == "abnormal":
                 return ("实例已异常终止但记录组尚未提交：按 `run terminate` 的处置/授权续做提交"
                         "（不要用 run finish）")
