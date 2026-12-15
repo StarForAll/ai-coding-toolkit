@@ -97,10 +97,38 @@ class StagedDigestTest(_RepoCase):
         self.assertEqual(staged, "v2-staged\n")        # 暂存区原样保留
         self.assertEqual(self.commits(), 1)
 
-    def test_failed_commit_restores_the_developers_staging(self):
-        """b2：`git commit` 失败（hook/签名）时索引按提交前状态恢复，不把分块暂存换成整份内容。"""
+    def test_same_path_staging_is_refused_before_any_index_write(self):
+        """b2（2026-12-14 复核缺陷 1）：同路径独立暂存时**提交前**阻断，索引不被覆盖。
+
+        旧实现在这里 `git add` 把索引换成整份工作树内容，只在提交失败时按快照恢复——
+        提交成功那条路径上开发者的分块暂存就永久消失（真实归档重试复现）。现在这条输入
+        在任何索引写入之前就被拒绝：`WF_WORKSPACE_UNRESOLVED` + `facts.conflicts`，
+        索引与 HEAD 原样，出口是"提交它或 `git restore --staged` 后重入"。
+        """
         (self.root / "a.txt").write_text("v2-partial\n", encoding="utf-8")
         git(self.root, "add", "a.txt")                 # 开发者只暂存了一部分
+        (self.root / "a.txt").write_text("v3-full\n", encoding="utf-8")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        before = self.head()
+        with self.assertRaises(tasks_mod.TaskError) as caught:
+            tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                    expected_ids=expected)
+        facts = caught.exception.facts
+        self.assertEqual(caught.exception.code, "WF_WORKSPACE_UNRESOLVED")
+        self.assertEqual(facts["paths"], ["a.txt"])
+        self.assertTrue(facts["index_untouched"])
+        self.assertEqual(facts["conflicts"][0]["path"], "a.txt")
+        self.assertTrue(facts["conflicts"][0]["index"])
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v2-partial\n")
+        self.assertEqual(self.head(), before)          # 没有产生任何提交
+        self.assertEqual(self.commits(), 1)
+
+    def test_failed_commit_restores_the_developers_staging(self):
+        """b2：`git commit` 失败（hook/签名）时索引按提交前状态恢复，不把整份内容留在暂存区。
+
+        没有同路径独立暂存（索引 == HEAD）时才走提交：`git add` 会把索引写成整份工作树
+        内容，提交失败必须还原，否则工作区凭空多出开发者没暂存过的 staged 变更。
+        """
         (self.root / "a.txt").write_text("v3-full\n", encoding="utf-8")
         hook = self.root / ".git" / "hooks" / "pre-commit"
         hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
@@ -111,7 +139,7 @@ class StagedDigestTest(_RepoCase):
                                     expected_ids=expected)
         self.assertEqual(caught.exception.facts["command"], "git commit")
         self.assertTrue(caught.exception.facts["index_restored"])
-        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v2-partial\n")
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v1\n")
         self.assertEqual(self.commits(), 1)             # HEAD 未推进
 
     def test_permission_change_is_part_of_the_identity(self):
@@ -359,28 +387,59 @@ class ArchiveWindowTest(_RepoCase):
         self.assertEqual(self.head(), state["head"])
         self.assertEqual(self.commits(), 1)
 
-    def test_change_inside_the_add_to_commit_window_is_caught_after_commit(self):
-        """声明的边界：提交前核对与 `git commit` 之间仍可被人改写；提交后按提交树 blob 身份报出。
+    def test_change_inside_the_add_to_commit_window_is_caught_before_commit(self):
+        """提交前核对与 `git commit` 之间被人改写 → 仍在**提交之前**拒绝（2026-12-15 收紧）。
 
-        这一档不可能在提交前原子拦住（那要持有 git 索引锁），但不能静默通过：提交树的内容身份
-        与预检那一份不同即报失败，且给出提交号让人核对（记录不进终态）。
+        此前这一档只能提交后按树核对发现（HEAD 已带着未核对内容前移）。现在 `_commit_paths`
+        在 `git commit` 紧前面再核一次工作树的内容身份——`git commit -- <路径>` 记录的正是
+        工作树内容——所以这段窗口里的改写也被挡在提交之前（没有新提交）。
         """
         real = tasks_mod._require_expected_delivery
-        state = {}
+        state = {"head": self.head(), "before": self.commits()}
 
         def check_then_mutate(root, staging, expected):
             real(root, staging, expected)
-            state["before"] = self.commits()
             (self.root / "a.txt").write_text("v10 inside window\n", encoding="utf-8")
 
         with self.assertRaises(tasks_mod.TaskError) as caught:
             self.archive([mock.patch.object(tasks_mod, "_require_expected_delivery",
                                             side_effect=check_then_mutate)])
         facts = caught.exception.facts
+        self.assertEqual(facts["reason"], "delivery content changed after precheck")
+        self.assertTrue(facts["index_untouched"])
+        self.assertEqual(self.commits(), state["before"])       # 没有产生提交
+        self.assertEqual(self.head(), state["head"])
+
+    def test_rewriting_precommit_hook_cannot_land_unverified_content(self):
+        """pre-commit 改写并重新暂存文件时，那条提交不得留在分支上（2026-12-15 复核缺陷 11）。
+
+        `git commit` 内部的 hook 无法在提交前拦住；提交后按提交树的 blob 身份核对一旦发现
+        与预检身份不符，就把这条引用退回 before_head（CAS），并恢复提交前的索引——HEAD 不前移、
+        记录不会被当成 done、工作树里 hook 的改写留给人工决定。
+        """
+        hook = self.root / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\n"
+                        "sed -i 's/[[:blank:]]*$//' a.txt\n"
+                        "git add -- a.txt\n"
+                        "exit 0\n", encoding="utf-8")
+        hook.chmod(0o755)
+        (self.root / "a.txt").write_text("v2 with trailing spaces   \n", encoding="utf-8")
+        before = self.head()
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        with self.assertRaises(tasks_mod.TaskError) as caught:
+            tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                    expected_ids=expected)
+        facts = caught.exception.facts
         self.assertEqual(facts["reason"], "commit content does not match the precheck content")
         self.assertTrue(facts.get("commit"))
-        self.assertNotEqual(facts["expected"]["a.txt"], "blob:" + "0" * 40)
-        self.assertEqual(self.commits(), state["before"] + 1)   # 提交确实产生了，要交人核对
+        self.assertTrue(facts.get("rolled_back"))
+        self.assertFalse(facts["head_moved"])
+        self.assertEqual(self.head(), before)                  # 分支引用退回提交之前
+        self.assertEqual(self.commits(), 1)
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v1\n")   # 索引已恢复
+        # hook 的改写留在工作树（供人决定保留或撤回），没有被提交
+        self.assertEqual((self.root / "a.txt").read_text(encoding="utf-8"),
+                         "v2 with trailing spaces\n")
 
     def test_edit_after_commit_is_reported_as_a_fact(self):
         """AC2：提交成功后修改同一路径 → `post_commit_edits` 事实，不报 WF_PERSISTENCE_FAILED。"""

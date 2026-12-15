@@ -1,0 +1,59 @@
+# 候选身份（2026-12-15，生成时的工作区）
+HEAD: 9f88236c8ff7ac182b996c8b9c67393c95cfd8a6
+tags@HEAD: 
+--- git status --porcelain ---
+ M .trellis/spec/platforms/dsh-workflow-behavior.md
+ M docs/workflows/wf-framework-mechanism.md
+ M docs/workflows/wf/analysis/acceptance-matrix.md
+ M docs/workflows/wf/payload/lib/wflib/check.py
+ M docs/workflows/wf/payload/lib/wflib/cli.py
+ M docs/workflows/wf/payload/lib/wflib/protocol.py
+ M docs/workflows/wf/payload/lib/wflib/runs.py
+ M docs/workflows/wf/payload/lib/wflib/tasks.py
+ M docs/workflows/wf/payload/workflows/instance-flow.md
+ M docs/workflows/wf/payload/workflows/quick-reference.md
+ M scripts/tests/wf_acceptance/README.md
+ M scripts/tests/wf_acceptance/harness.py
+ M scripts/tests/wf_acceptance/run.py
+ M scripts/tests/wf_acceptance/scenarios.py
+ M scripts/tests/wf_runtime/test_archive_commit_consistency.py
+?? docs/workflows/wf/analysis/evidence/final-candidate-2026-12-15/
+--- git diff --check ---
+exit=0
+--- sha256 runtime ---
+30d241274b08a18dc2d96a97fa1d1d8038fbfea20a2d066b58c04c86599524c5  docs/workflows/wf/payload/lib/wflib/actions.py
+2849dc999012116f2c7dd844b035e22eac2e187c88005280b763e65a7c59755a  docs/workflows/wf/payload/lib/wflib/assets.py
+26d0d1a7b4f78e58979549c65ec7e50a4742ffbeb581e0d077a67ec7fb9fb242  docs/workflows/wf/payload/lib/wflib/attestation.py
+8c9dc312a57fa4e41f2aa34e763201524903be200cd3cfae00eecdf51a1b5f0b  docs/workflows/wf/payload/lib/wflib/authorize.py
+b15daa38d215678ca086d93cbe2e37649b206202994b0a30a2595a8a4d67e60a  docs/workflows/wf/payload/lib/wflib/check.py
+e0cb5f2d2ed24d1878c44dec72924aad65174c82560e1e5afcaaeccc130be5cd  docs/workflows/wf/payload/lib/wflib/cli.py
+4c0c3f0c52480835d353f50f75b11b6dbd22473b2e207a8c2c703888e6a922be  docs/workflows/wf/payload/lib/wflib/codes.py
+60b97a87fe144bcec96e1368f15a34c197c612d4ff8c6d376e53800a2614ddd9  docs/workflows/wf/payload/lib/wflib/config.py
+dd15aba21d3a7d27b21345d0879d33654c74d7d004b1eef716909898f49ea3ac  docs/workflows/wf/payload/lib/wflib/decisions.py
+169c3a1c4938f718137c508ab362e32185451970504dc3b35cec867d8afe726d  docs/workflows/wf/payload/lib/wflib/fingerprint.py
+fe8d2c206864efd3e4a015224f80a2257600f7ee91e766e31ca3dd23d743b650  docs/workflows/wf/payload/lib/wflib/gates.py
+4fb63608d2cd96fd7578fc03466fbeb22497efbc271d8e9d1626a7701c1c9ed8  docs/workflows/wf/payload/lib/wflib/__init__.py
+3d2dcd74900fa9d8c726862bef29c898d8032e84c752291707a6699f5280661d  docs/workflows/wf/payload/lib/wflib/judgments.py
+e3103b2b5f0696f572397c9a683c42564e65f8fab31ba8c686858b027463de41  docs/workflows/wf/payload/lib/wflib/lock.py
+d700d24fcb3f4f7fd4584a933ce660e923766326e85e6a6053829d504792cae0  docs/workflows/wf/payload/lib/wflib/maintenance.py
+308afecf8133a57899072be477f3b6b28c68aa5e4fc81efc78d635163d32c722  docs/workflows/wf/payload/lib/wflib/module_main.py
+8a6dcf8d5b755535a4983dfaa7125cd9ca09d779cf672651e580fda3dc06a15a  docs/workflows/wf/payload/lib/wflib/paths.py
+ca0c06da913aee69fbe5b4158d25b294b909eeadbbffa45680d63525c42b094e  docs/workflows/wf/payload/lib/wflib/projection.py
+b6d401b8835766a0e158ac9fab7dee71c821ad18b7bffe25e2efdc1003bdcf15  docs/workflows/wf/payload/lib/wflib/protocol.py
+0f44f92662c09c19941784949b5f1e61589ef669a76a1dd88f4ea1fd57f34be8  docs/workflows/wf/payload/lib/wflib/records.py
+c37c288158a0531b773bf11898e5d01c9f3205505c86a6f779c80be2834515e4  docs/workflows/wf/payload/lib/wflib/review.py
+faf408f834dd4b2b48e484718313378094a08968111b241b7f715a33f4c14fe9  docs/workflows/wf/payload/lib/wflib/runs.py
+4c0426a684139105aa33d1983f8b439191ce7fa7b6c26e136f2a7eba32756cfe  docs/workflows/wf/payload/lib/wflib/scale.py
+87b5cfff32664153f0a5499aa0547fb8cd1c028a2f84b79e34701731ce3dac7f  docs/workflows/wf/payload/lib/wflib/scope.py
+b179a56e889c1ec471cf1069f2f0972305fb80e22f4d45db5f2f643d722201a6  docs/workflows/wf/payload/lib/wflib/session.py
+dfb833a5d80ca9d19da5d6cdc6adbf5be1ed9dcf5d4e78029c445efb78cb064b  docs/workflows/wf/payload/lib/wflib/spec.py
+038e27e910637bb7fbdd03ab31c86cb429f850065cee6307db377cd44013d0e6  docs/workflows/wf/payload/lib/wflib/taskfiles.py
+de177433dec533b52e2b5f30790a14fd81afa1beae118ab8d0fd036a84e0c9a5  docs/workflows/wf/payload/lib/wflib/tasks.py
+9423b8208cf5f675a458afd31189c6072612f53e695bc86295afe60e42be8cf2  docs/workflows/wf/payload/lib/wflib/templates.py
+e5b1225673759ccddbff9359c77ff80ac0a6cb1d3259a742b4a62eaa56182d12  docs/workflows/wf/payload/lib/wflib/trellis.py
+--- sha256 acceptance/matrix ---
+f54ce64cd186ad3dbf9705569e4a3bc10d2e15df56d665660a57bf6627904741  scripts/tests/wf_acceptance/harness.py
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  scripts/tests/wf_acceptance/__init__.py
+27dc7d68db599f9159052a1a7eef67d333ffa092c317094189e31c5f872f3c0a  scripts/tests/wf_acceptance/run.py
+db03d8e60aa9d57c511fcf9e614d19b0b2334e9a4760715a206f3648db05b9d3  scripts/tests/wf_acceptance/scenarios.py
+c1462d8102dabb51a3d43aebb4cdb65028ebd978b081db2a4913febe7d99d77a  docs/workflows/wf/analysis/acceptance-matrix.md

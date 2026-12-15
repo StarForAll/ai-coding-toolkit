@@ -31,11 +31,17 @@ python3 scripts/tests/wf_acceptance/run.py                 # 全部
 python3 scripts/tests/wf_acceptance/run.py --only C01      # 单个场景
 python3 scripts/tests/wf_acceptance/run.py --keep          # 保留临时项目根（排障）
 python3 scripts/tests/wf_acceptance/run.py --deploy release
+python3 scripts/tests/wf_acceptance/run.py --deploy wf-v0.0.79 --only J09
 ```
 
 - `--deploy dev`（默认）：`scripts/wf-dev-deploy.py` 把**当前源码树**部署到临时项目。
-- `--deploy release`：用 `docs/workflows/wf-release/install.py` 安装**发行根**；
-  发行根落后于源码时必须先由人发起版本 bump 并重建，否则测的是旧运行时。
+- `--deploy release`：用 `docs/workflows/wf-release/install.py` 安装**当前发行树**；
+  该树会随版本 bump 前进，**不能**用它代表某个历史版本。
+- `--deploy wf-vX.Y.Z`：按本地 tag 从**隔离 Git 副本**安装**指定历史基线**
+  （当前仓库的本地 tag 为 `wf-v0.0.78/79/80`）。副本用 `git clone --no-hardlinks`
+  建在系统临时目录，不读写作者仓库工作树或历史；tag 可解析、clone 的 HEAD 等于该
+  tag、发行清单版本与 tag 一致、发行根有 `install.py`——任一不成立即驱动错误。
+  `J07`/`J09`/`K05` 的"旧记录"前置必须用这种方式构造，否则会静默测成新运行时。
 
 退出码：`0` 全绿 / `1` 有失败 / `2` 驱动或环境错误。**本套件不进入
 `unittest discover` 默认范围**——它跑得慢且依赖部署，属于人工/候选冻结点验收。
@@ -69,7 +75,9 @@ def s03_light_bugfix(env):
 objective §四 的 16 个场景全部实现（S01–S16 中除 S08 由 `A01` 承担），另加四案例
 `A01/B01/C01/D01`、S17（`stop` 处置 + 保留 WIP 恢复）、S18（规则文件与提交授权）、
 S19（两段式 Check 与复用）、S20（实例暂停/恢复/终止）、S21（直接验收项与 AI 观察证据），
-后续各轮继续追加（见下表），当前共 **64 个场景**，约 160s 跑完。`--list` 只列已实现的，不用近似步骤冒充。
+后续各轮继续追加（见下表），当前共 **79 个场景**。`--list` 只列已实现的，不用近似步骤冒充。
+0.0.80 基线轮新增的 15 个 K 场景含 10 条按预期失败（等待运行时修复）、5 条对照/存量检查通过；
+全量串行约 12–14 分钟（K03 每例都要真实执行首次提交、提交失败与恢复；J07/J09/K05 还要按历史 tag 各部署一次旧运行时）。
 
 2026-12-13 追加 **9 个组合场景**（M 系列，跨阶段/跨视图）：
 
@@ -143,3 +151,28 @@ S19（两段式 Check 与复用）、S20（实例暂停/恢复/终止）、S21�
 | `J09` | 0.0.79 旧实例（无结案快照）× 保留任务独立接续 | 旧记录按 `task_dispositions`/`archived_at` 推断责任边界并标记 `closing_objects_missing`；独立接续不回写旧实例；任务轴自己续做 |
 
 组合矩阵、判据单一来源与未覆盖边界见 `docs/workflows/wf/analysis/acceptance-matrix.md`。
+
+2026-12-14（K01–K05 轮，基线 **0.0.80** / HEAD `c9b0ab74`）追加 **15 个场景**，
+并将 `J07`/`J09` 的旧记录来源固定为本地 tag `wf-v0.0.79`。这一轮的目标是**可证伪的
+作者侧基线**：多数 K 场景在 0.0.80 上按预期红，正对照必须绿。
+
+| 场景 | 组合 | 锁住的业务承诺 | 0.0.80 实测 |
+|---|---|---|---|
+| `K01A` | 单步实例 × 必需 `step_artifact` × 记录组提交失败 × 改产物 v2 × 仅凭 id 重入 | 摘要不符时不得提交 done；不产生半份完成提交；克隆与原目录同结论；恢复 v1 后可收尾且重复执行无新提交 | **红**（HEAD done、产物缺失；克隆 complete=true） |
+| `K01B` | 同上 × 首次无授权进入待提交 × 改 v2 × 提供原记录组授权 | 原记录组授权不覆盖后来变化的必需产物；不产生半份提交；恢复后收尾 | **红**（同 A 的半份提交） |
+| `K01C` | 同上 × v2 由用户独立提交进 HEAD × 原授权 | 已提交但内容与记录摘要不同不算已满足；恢复原字节后可收尾 | **红**（persisted=true/complete=true 直接接受 v2） |
+| `K02` | 固定快照 × 正常/缺失/被替换 × 定义源漂移 × `*.md eol=crlf` 克隆 | 摘要不符不得用旧授权完成；缺件阻断；定义源漂移只排除；eol 克隆按 Git 内容认可快照且完成语义一致 | **红**（替换快照被提交并宣称完成） |
+| `K03A` | HEAD=v1 / Index=v2 / WorkingTree=v1 | 已在 HEAD 满足、提交无该文件差异时不得改变索引 | 绿 |
+| `K03B` | HEAD=v0 / Index=v2 / WorkingTree=v1（三份不同） | 用户独立暂存不得被静默清除；无法安全处理时允许明确阻断并保留现场 | **红**（索引被覆盖成工作树 v1） |
+| `K03C` | HEAD 不存在 / Index=v2 / WorkingTree=v1 | 同上 | **红**（索引被覆盖） |
+| `K03D` | HEAD=v1 / 索引已暂存删除 / 工作树仍有同名 v1 | 不得用 `git add` 撤销用户的暂存删除 | **红**（暂存删除被覆盖成新增） |
+| `K03E` | 无独立暂存 | 正常授权且无独立修改时必须可完成 | 绿 |
+| `K03F` | 另有无关已暂存文件 | 无关暂存保留，且不得被记录组提交带上 | 绿 |
+| `K04` | 正常结束实例 × 步骤任务 / 被替换旧任务 / 保留任务 | `closing.objects[].record` 为项目相对路径；`record_digest` 非空且可从目标记录独立计算；记录在 Git，克隆后可核对 | **红**（绝对路径 + 摘要 null） |
+| `K05A` | 0.0.79 真实操作：父记录已提交、快照缺失 × 升级候选 | 明确诊断、不误报完成；补全授权后可收口 | 绿 |
+| `K05B` | 0.0.79 无 `closing.objects` 的保留任务 × 升级 × 独立接续 | 旧边界可推断；独立接续不回写旧实例 | 绿 |
+| `K05C` | 0.0.80 真实操作：必需产物缺失却存在 done 提交 × 升级候选 | 不得在克隆里宣称完成；缺件不是"待授权" | **红**（克隆 complete=true；回执给空授权续做文案） |
+| `K05D` | 0.0.80 真实操作：绝对 record + 空 `record_digest` × 升级候选 | 不可移植/无摘要的存量快照不得算已核实完成 | **红**（complete=true） |
+
+每个场景都先自证前置：三份内容身份（HEAD/Index/WorkingTree）独立取值并断言关系、
+故障注入确实停在 `stage=run.record`、旧记录确实缺件/无 `closing.objects`。

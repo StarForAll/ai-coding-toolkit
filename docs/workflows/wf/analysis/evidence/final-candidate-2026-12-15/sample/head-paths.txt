@@ -1,0 +1,4 @@
+A	.wf/user-workflows/single-artifact.md
+A	.wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38.json
+A	.wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/artifacts/s1/cases.md
+A	.wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/definition.md

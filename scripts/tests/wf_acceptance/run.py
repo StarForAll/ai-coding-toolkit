@@ -41,11 +41,15 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--list", action="store_true", help="列出已实现的验收场景")
     parser.add_argument("--only", default=None, help="逗号分隔的场景名（S01,C01）")
-    parser.add_argument("--deploy", default="dev", choices=("dev", "release"),
-                        help="运行时来源：dev=开发态部署；release=发行根 install.py")
+    parser.add_argument("--deploy", default="dev",
+                        help="运行时来源：dev=当前源码候选；release=当前发行树；"
+                             "wf-vX.Y.Z=本地 tag 指定的历史基线")
     parser.add_argument("--keep", action="store_true", help="保留临时项目根（排障用）")
     parser.add_argument("--json", action="store_true", help="只输出 JSON 报告")
     args = parser.parse_args(argv)
+
+    if args.deploy not in ("dev", "release") and not harness.is_historical_tag(args.deploy):
+        parser.error(f"--deploy 只接受 dev、release 或 wf-vX.Y.Z，收到 {args.deploy!r}")
 
     if args.list:
         for scenario in scenarios.REGISTRY:

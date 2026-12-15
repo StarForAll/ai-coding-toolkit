@@ -198,8 +198,12 @@ def definition_drift(root, run):
     pinned = definition.get("digest")
     if not workflow_id or not pinned:
         return None
-    current = records.file_digest(definition_path(root, workflow_id))
-    if current is None or current == pinned:
+    absolute = definition_path(root, workflow_id)
+    if not os.path.isfile(absolute):
+        return None
+    relative = os.path.relpath(absolute, str(root)).replace(os.sep, "/")
+    current = _content_identity_digest(root, relative, pinned)
+    if current == pinned:
         return None
     return {"workflow_id": workflow_id, "pinned": pinned, "current": current}
 
@@ -1268,10 +1272,8 @@ def _run_step_done(ctx, targets, step):
     if not run_id:
         return False
     if step == "write_snapshot":
-        snapshot = join(ctx.root, f"{RUNS_REL}/{run_id}/definition.md")
         digest = targets.get("definition-digest")
-        return os.path.isfile(snapshot) and (
-            "sha256:" + records.sha256_hex(open(snapshot, "rb").read()) == digest)
+        return _content_matches_record(ctx.root, f"{RUNS_REL}/{run_id}/definition.md", digest)
     if step == "write_run":
         record = load_run(ctx.root, run_id)
         return isinstance(record, dict) and record.get("terminal", "missing") is None
@@ -1305,7 +1307,7 @@ def fixed_snapshot(ctx, run):
     with open(snapshot_abs, "rb") as handle:
         snapshot_bytes = handle.read()
     digest = "sha256:" + records.sha256_hex(snapshot_bytes)
-    if digest != definition.get("digest"):
+    if not _content_matches_record(ctx.root, snapshot_rel, definition.get("digest")):
         raise DefinitionError("WF_HISTORY_UNRESOLVED",
                               {"reason": "snapshot digest mismatch",
                                "recorded": definition.get("digest"), "current": digest,
@@ -2548,6 +2550,19 @@ def advance(ctx, args):
                                             "checked_digest": expected,
                                             "current_digest": item.get("digest")})
                         item["digest"] = expected
+                    # 记录**仓库形态**的 git 内容身份（`mode:blob`）：`.gitattributes`/
+                    # `core.autocrlf` 会让工作树字节与 blob 不同，结案要能用 Git 内容自证，
+                    # 所以把 Check 核过的那份内容的仓库形态一并落盘（复核缺陷 2）。
+                    for item in outputs:
+                        path = item.get("path")
+                        if (item.get("kind") != "step_artifact"
+                                or not isinstance(path, str) or not path
+                                or item.get("git_blob")
+                                or not (item.get("digest"))):
+                            continue
+                        blob = tasks_mod.delivery_blob_ids(ctx.root, [path]).get(path)
+                        if isinstance(blob, str) and blob != "unreadable":
+                            item["git_blob"] = blob
                     if changed:
                         raise DefinitionError(
                             "WF_OUTPUT_MISSING",
@@ -3175,14 +3190,55 @@ TERMINATE_DISPOSITIONS = {"放弃": "abandon", "abandon": "abandon",
 FINISH_STEPS = ("check_steps", "write_normal", "persist_record")
 
 
+def _record_scope_problem(ctx, run, run_id, git):
+    """**最后一次改动实例记录的提交**是否只改了被授权的路径（唯一判据；无问题返回 None）。
+
+    结案提交由机制生成，内容必须落在 `closing.commit_grants`（人授权的路径）与
+    `closing.record_group`（首次结案固定下来的组）之内。正常情况下提交前/提交后两道核对
+    已经保证这一点；但当**分支策略拒绝回退**时（只允许快进的 reference-transaction
+    hook），不合规的提交只能留在历史里（不做隐式改写）。此时读取入口必须如实说明：
+    这笔提交改了授权之外的路径，实例的"完整完成"不能被认下来（2026-12-15 复核缺陷 14
+    的组合形态：越权内容留在分支上、随后 `status`/`run finish` 仍报完成）。
+
+    旧记录没有 `commit_grants`/`record_group` 时不追溯发明要求（返回 None）。
+    提交路径一律**禁用重命名检测**：`show --name-only` 会把同 blob 的删除+新增折叠成
+    `R100`，只列目标路径，越权删除会因此看不见。
+    """
+    closing = run.get("closing") or {}
+    allowed = {str(item) for item in (closing.get("record_group") or []) if item}
+    allowed |= {str(item) for item in (closing.get("commit_grants") or []) if item}
+    if not allowed:
+        return None
+    record_rel = f"{RUNS_REL}/{run_id}.json"
+    last = git("log", "-1", "--format=%H", "--", record_rel)
+    sha = (last.stdout or "").strip()
+    if last.returncode != 0 or not sha:
+        return None
+    shown = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
+    paths = [item for item in (shown.stdout or "").split("\0") if item.strip()]
+    extra = sorted(path for path in paths if path not in allowed)
+    if not extra:
+        return None
+    return (f"the commit that last wrote this instance record ({sha[:12]}) changed paths "
+            f"outside the recorded authorization: {', '.join(extra[:5])}")
+
+
 def _run_record_pending(ctx, run, run_id):
     """实例**自身记录组**是否还没闭合（唯一判据）：返回 `(pending, reason)`。
 
     三种状态都算未闭合：动作停在 persist_pending/prepared/applying、实例记录不在 HEAD
     （或不是 done）、引用的定义快照不在同一提交里。判据只看事实，不看上一次入口的回显
     （八轮审查 b-3）。
+
+    **内容身份**（原则 C）：终态 + 记录 + 快照在 HEAD 还不够——干净克隆里没有工作树差异，
+    "曾经提交过"是唯一可核的事实，所以记录组里每一项必须**在 HEAD 里就是记录摘要那一份**。
+    0.0.80 的半份记录组（done 已提交、必需产物不在）在克隆里因此被当成完成（复现的 K05C）。
     """
     import subprocess
+
+    def _git(*args):
+        return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                              cwd=str(ctx.root), capture_output=True, text=True, check=False)
 
     action_state = (run.get("action") or {}).get("state")
     if action_state in ("persist_pending", "prepared", "applying"):
@@ -3198,12 +3254,42 @@ def _run_record_pending(ctx, run, run_id):
         return True, "committed run record is unreadable"
     if (from_git.get("action") or {}).get("state") != "done":
         return True, "committed run record is not closed"
+    # 工作树里的实例记录与 HEAD 不同 = 记录组还没提交（可能是结案改写、也可能是接管）。
+    # 只看 HEAD 里"有一条 done"会把两份不同的结案事实混在一起：HEAD 可能是上一次的
+    # normal/done（0.0.79 的），工作树却是待提交的 abnormal 接管记录（复核缺陷 6）。
+    from . import paths as paths_mod
+
+    dirty = _git("status", "--porcelain", "--",
+                 paths_mod.git_literal(record_rel)).stdout.strip()
+    if dirty:
+        return True, "run record has uncommitted changes"
     snapshot_rel = ((run.get("definition") or {}).get("snapshot_path"))
     if snapshot_rel and subprocess.run(["git", "cat-file", "-e", f"HEAD:{snapshot_rel}"],
                                        cwd=str(ctx.root), capture_output=True, text=True,
                                        check=False).returncode != 0:
         # 与实例记录同一提交核对：暂存区有、HEAD 里没有不算持久化（2026-12-01 复核 16）。
         return True, "definition snapshot is not committed"
+    # 记录组的内容身份。只在首次结案**固定过**记录组时核：旧记录（0.0.78 及更早）没有
+    # 这份组，按当时的判据（记录 + 快照在 HEAD）核对，不追溯发明要求。
+    recorded = [str(item) for item in
+                ((run.get("closing") or {}).get("record_group") or []) if item]
+    if recorded:
+        op = "terminate" if (run.get("closing") or {}).get("mode") == "abnormal" else "finish"
+        members = [item for item in (record_group(ctx, run, run_id, op).get("completeness")
+                                     or recorded) if item and item != record_rel
+                   # 用户定义源不进入**完成**判据（2026-12-15 复核缺陷 8）：它在结案时随组
+                   # 入库只是为了让别的检出能继续用这份定义；之后用户提交新版或 `git rm`
+                   # 退役，只影响"下一次选择"，不得让已由结案提交与固定快照证明过的实例
+                   # 重新变成未完成（0.0.80 的完成判据也从不要求它仍在 HEAD）。
+                   and item != definition_source_rel(ctx, run)]
+        identities = _recorded_content_identities(ctx, run, run_id, members)
+        for relative in sorted(set(members)):
+            identity = identities.get(relative)
+            if not identity or not (identity.get("digest") or identity.get("blob")):
+                continue
+            if _content_in_head(ctx, relative, identity, _git, paths_mod.git_literal):
+                continue
+            return True, f"record group content identity mismatch: {relative}"
     return False, None
 
 
@@ -3232,11 +3318,21 @@ def _missing_record_group(root, required, paths):
 
 
 def _artifact_digest_changes(root, run):
-    """`step_results` 记录的实例产物摘要与当前字节不一致的条目。
+    """`step_results` 记录的实例产物与**当前内容身份**不一致的条目。
 
-    收尾提交只认 Check/推进时核过的字节；persist_pending 续做也不能把中途替换的版本
+    收尾提交只认 Check/推进时核过的那份内容；persist_pending 续做也不能把中途替换的版本
     提交进正常终态（r3 后续审查 b.3）。
+
+    内容身份按**仓库形态**比较（记录过 `git_blob` 时比 `mode:blob`，否则比仓库形态摘要）：
+    `.gitattributes`/`core.autocrlf` 的换行转换会让工作树字节与 blob 天然不同，
+    逐字节比较会把"同一份内容的不同检出"报成变化（复核缺陷 2）。
     """
+    import subprocess
+
+    def _git(*args):
+        return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(root),
+                              capture_output=True, text=True, check=False)
+
     changes = []
     for step_id, result in (run.get("step_results") or {}).items():
         if not isinstance(result, dict):
@@ -3245,14 +3341,23 @@ def _artifact_digest_changes(root, run):
             if not isinstance(item, dict) or item.get("kind") != "step_artifact":
                 continue
             expected = item.get("digest")
+            recorded_blob = item.get("git_blob")
             path = item.get("path")
-            if not expected or not path:
+            if not path or not (expected or recorded_blob):
+                continue
+            if recorded_blob:
+                current_id = _worktree_content_id(root, path)
+                if current_id == recorded_blob:
+                    continue
+                changes.append({"step": step_id, "output": item.get("id"), "path": path,
+                                "recorded_blob": recorded_blob, "current_id": current_id})
                 continue
             absolute = join(str(root), path)
             current = records.file_digest(absolute) if os.path.isfile(absolute) else None
-            if current != expected:
-                changes.append({"step": step_id, "output": item.get("id"), "path": path,
-                                "recorded_digest": expected, "current_digest": current})
+            if current == expected or _repo_form_digest(root, path, _git) == expected:
+                continue
+            changes.append({"step": step_id, "output": item.get("id"), "path": path,
+                            "recorded_digest": expected, "current_digest": current})
     return changes
 
 
@@ -3289,10 +3394,15 @@ def definition_source_rel(ctx, run):
 
 
 def _definition_source_drift(ctx, run, relative):
-    """定义源当前字节是否仍等于本实例**固定的**快照摘要（唯一判据）。
+    """定义源当前内容是否仍等于本实例**固定的**快照摘要（唯一判据，与检出无关）。
 
     实例创建后用户可能继续编辑定义源：那只改变"下一次选择"（机制稿 §7.4），不属于本实例
-    的记录组。这种字节不静默提交，只作为事实报告（`definition_source_drifted`）。
+    的记录组。这种内容不静默提交，只作为事实报告（`definition_source_drifted`）。
+
+    **比较的是仓库形态**（见 `_content_matches_record`），不是工作树原始字节：创建时
+    `_definition_text` 以文本模式读定义源（换行归一到 LF），快照摘要因此是**规范化后**的
+    摘要。若用原始字节比较，`text eol=crlf`/`core.autocrlf` 下同一份内容会被判成漂移，
+    定义源被排除出记录组，结案后别的检出也就拿不到这份定义（复核缺陷 7）。
     """
     absolute = join(str(ctx.root), relative)
     if not relative or not os.path.isfile(absolute):
@@ -3300,8 +3410,10 @@ def _definition_source_drift(ctx, run, relative):
     expected = (run.get("definition") or {}).get("digest")
     if not expected:
         return "definition digest missing"
+    if _content_matches_record(ctx.root, relative, expected):
+        return None
     current = "sha256:" + records.sha256_hex(open(absolute, "rb").read())
-    return None if current == expected else f"definition source changed since creation ({current})"
+    return f"definition source changed since creation ({current})"
 
 
 def record_group(ctx, run, run_id, op="finish"):
@@ -3325,10 +3437,14 @@ def record_group(ctx, run, run_id, op="finish"):
     """
     record_rel = f"{RUNS_REL}/{run_id}.json"
     snapshot_rel = (run.get("definition") or {}).get("snapshot_path")
+    snapshot_error = None
     try:
         doc, _bytes = fixed_snapshot(ctx, run)
-    except DefinitionError:
+    except DefinitionError as exc:
+        # 快照读不出/摘要不符：**不能**当成"没有声明产物"就静默缩小记录组。这里保留错误
+        # 事实（`snapshot_error`），组里少了哪些产物由调用方按完整性子集挡住（原则 F）。
         doc = {}
+        snapshot_error = {"code": getattr(exc, "code", None), "facts": getattr(exc, "facts", None)}
     artifacts = _run_artifact_files(ctx.root, run_id, doc, run.get("inputs") or {})
     source_rel = definition_source_rel(ctx, run)
     source_present = bool(source_rel) and os.path.isfile(join(ctx.root, source_rel))
@@ -3345,6 +3461,14 @@ def record_group(ctx, run, run_id, op="finish"):
                         "reason": "definition source changed after the record group was fixed",
                         "drift": drift})
         recorded = [item for item in recorded if item != source_rel]
+    elif recorded and source_rel and not source_present and source_rel in recorded:
+        # 定义源在固定之后被删除/改名（退役）：它不是完成判据的一部分（§18），也不能留在
+        # **本次提交**的必需集合里——否则恢复必需产物时会被要求补回已退役的定义源，而草稿
+        # 只列磁盘上存在的路径，授权范围与实际阻断条件因此不一致（2026-12-15 复核缺陷 9）。
+        dropped.append({"path": source_rel,
+                        "reason": "definition source is no longer present (retired)",
+                        "drift": None})
+        recorded = [item for item in recorded if item != source_rel]
     fresh = base + ([source_rel] if include_source else [])
     required = recorded if recorded else fresh
     completeness = (required if op == "finish"
@@ -3357,6 +3481,7 @@ def record_group(ctx, run, run_id, op="finish"):
                         "excluded": bool(dropped)} if source_present else None),
             "source_drifted": drift,
             "dropped": dropped,
+            "snapshot_error": snapshot_error,
             "recorded": bool(recorded), "record": record_rel,
             "snapshot": snapshot_rel}
 
@@ -3407,21 +3532,56 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     completeness = group.get("completeness") or wanted
     missing_files = [item for item in wanted
                      if not os.path.exists(join(ctx.root, item))]
+    # 内容身份（原则 C）：记录组里每一项都必须仍是**记录下来的那份内容**。这一步先于
+    # 任何 Git 副作用——0.0.80 把产物/快照的摘要核对放在写 done 与提交之后，于是
+    # "已经声明完成的半份记录组"进了 HEAD，干净克隆再把它当成完成（K01/K02）。
+    identities = _recorded_content_identities(ctx, run, run_id, wanted)
+    content_problems = _content_identity_problems(ctx, run, run_id, wanted, _git)
+    failed_content = {item["path"] for item in content_problems}
+    # 只有**完整性子集**里的内容问题才阻断写 done：异常终止不声称实例产物完整，
+    # 可选产物变化只作事实（不因此拒绝终止的记录组，与 `missing_completeness` 同口径）。
+    content_blocking = [item for item in content_problems
+                        if item["path"] in completeness]
+    # 实例记录本身由本模块生成：它的**最终字节在写 done 之后才确定**，所以不能在这之前
+    # 判"已在 HEAD 满足"——接管/结案改写会让 HEAD 与工作树不同，而此前的判定会把它当作
+    # 已满足而跳过提交，提交后核对又发现它没进 HEAD（复核缺陷 2 的接管死出口）。
+    # 真正的幂等由 `_commit_paths` 自己按**提交时刻**的 HEAD 与工作树比较（同字节则不提交）。
     satisfied = [item for item in wanted
-                 if item not in missing_files
-                 and tasks_mod._head_satisfied(ctx.root, item, _git,
-                                               paths_mod.git_literal)]
+                 if item != record_rel
+                 and item not in missing_files and item not in failed_content
+                 and _content_in_head(ctx, item, identities.get(item),
+                                      _git, paths_mod.git_literal)]
     uncovered = [item for item in completeness
-                 if item not in satisfied and not _covered(item)]
+                 if item not in satisfied and item not in missing_files
+                 and item not in failed_content and not _covered(item)]
     # 只有**完整性子集**里的缺件才阻断写 done：异常终止不声称实例产物完整，
     # 可选产物缺失只作事实（不因此拒绝终止的记录组）。
     missing_completeness = [item for item in missing_files if item in completeness]
-    blocking = sorted(set(missing_completeness) | set(uncovered))
+    artifact_changes = _artifact_digest_changes(ctx.root, run) if op == "finish" else []
+    changed_paths = {item["path"] for item in artifact_changes}
+    # 本次真正要提交的路径（纯计算，不动 Git）：缺件/内容不符/已满足/未授权/变更产物都不在内。
+    to_commit = [item for item in wanted
+                 if item not in missing_files and item not in satisfied
+                 and item not in failed_content and item not in changed_paths
+                 and _covered(item) and os.path.exists(join(ctx.root, item))]
+    # 原则 D：这些路径的索引里可能有用户独立暂存的内容。`git add` 会把它换成工作树内容，
+    # 所以先按操作前的 HEAD/Index/工作树三份身份核对；冲突时不动索引，也不提交。
+    conflicts = tasks_mod.index_conflicts(ctx.root, to_commit, _git, paths_mod.git_literal)
+    index_blocking = [item for item in conflicts if item["path"] in completeness]
+    index_other = [item for item in conflicts if item not in index_blocking]
+    conflicted_paths = {entry["path"] for entry in conflicts}
+    to_commit = [item for item in to_commit if item not in conflicted_paths]
+    blocking = sorted(set(missing_completeness) | set(uncovered)
+                      | {item["path"] for item in content_blocking}
+                      | {item["path"] for item in index_blocking})
     result = {"persisted": False, "commit": None, "record": record_rel,
               "records": wanted, "committed": [], "uncovered": uncovered,
               "missing_files": missing_files, "satisfied_in_head": satisfied,
               "artifact_changes": [], "definition_source": group.get("source"),
               "definition_source_drifted": group.get("source_drifted"),
+              "content_problems": content_problems,
+              "index_conflicts": list(index_blocking) + list(index_other),
+              "snapshot_error": group.get("snapshot_error"),
               "dropped": group.get("dropped") or []}
     # 首次结案就把记录组固定下来，并把本次授权写进 `closing.commit_grants`——
     # 两者都在**提交之前**落盘：提交失败后的重入是原授权的固定步骤（H04/J05）。
@@ -3437,15 +3597,16 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         run = dict(run, closing=closing)
         records.write_json(run_path(ctx.root, run_id), run)
     if blocking:
-        result["reason"] = ("record group is incomplete: missing files and/or paths not "
-                            "covered by the commit authorization")
-        # `missing_records` 是"记录组里尚未闭合的路径"（缺件或未授权都算）：
+        result["reason"] = ("record group is not complete: missing files, content that no "
+                            "longer matches its recorded identity, paths outside the commit "
+                            "authorization, or index content the commit must not overwrite")
+        # `missing_records` 是"记录组里尚未闭合的路径"（缺件/内容不符/未授权/索引冲突都算）：
         # 调用方与历史用例按它判断"写 done 之前就被挡住"。
-        result["missing_records"] = sorted(set(missing_completeness) | set(uncovered))
+        result["missing_records"] = sorted(set(missing_completeness) | set(uncovered)
+                                           | {item["path"] for item in content_blocking}
+                                           | {item["path"] for item in index_blocking})
         return result
-    artifact_changes = _artifact_digest_changes(ctx.root, run) if op == "finish" else []
     result["artifact_changes"] = artifact_changes
-    changed_paths = {item["path"] for item in artifact_changes}
     pending_run = run
     action = dict(run["action"])
     done_run = dict(run, action=actions_mod.complete(action, summary=f"run.{op}"))
@@ -3453,14 +3614,21 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         done_run["closing"] = dict(done_run.get("closing") or {},
                                    record_group=sorted(set(completeness)))
     records.write_json(run_path(ctx.root, run_id), done_run)
-    to_commit = [item for item in wanted
-                 if item not in missing_files and item not in satisfied
-                 and item not in changed_paths and _covered(item)
-                 and os.path.exists(join(ctx.root, item))]
+    # 提交前的**git 内容身份**（`mode:blob`，过滤器已应用）：提交后的树必须仍是这一份。
+    # 逐字节摘要会被 `.gitattributes` 的换行转换误伤，git 内容身份不会（与归档预检同口径）。
+    expected_ids = tasks_mod.delivery_blob_ids(ctx.root, to_commit)
+    for relative in to_commit:
+        # 记录过 git 内容身份的成员：提交树必须等于**记录身份**，不是"当前工作树形态的
+        # 副本"。这样已提交成员也留在提交前/提交后的核对范围里（复核缺陷 2 的
+        # "已提交成员被排除在 post_satisfied 核对之外"）。
+        recorded_blob = (identities.get(relative) or {}).get("blob")
+        if recorded_blob:
+            expected_ids[relative] = recorded_blob
     try:
         if to_commit:
             result["commit"] = tasks_mod._commit_paths(
-                ctx.root, to_commit, f"wf: run {op} {run_id}\n\nwf-task: {run_id}")
+                ctx.root, to_commit, f"wf: run {op} {run_id}\n\nwf-task: {run_id}",
+                expected_ids=expected_ids, precommit_check=True)
             result["committed"] = list(result["commit"].get("committed_now") or [])
             satisfied = sorted(set(satisfied) | set(result["commit"].get("satisfied") or []))
         else:
@@ -3468,12 +3636,25 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     except Exception as exc:      # noqa: BLE001 — 提交失败不改变"记录组尚未提交"的事实
         # 回滚必须保留已固定的记录组与已获得的授权：否则重试时按现存文件重算，
         # 重试前丢掉的产物会从组里消失，done 仍可能被写进 Git（r3 后续审查 a.1）。
+        # 回写**必须**把动作放回"目标已成立、提交未完成"：接管路径的 `pending_run` 里
+        # action 还停在上一次的 `done`（0.0.79 的结案记录），原样回退会在磁盘上留下
+        # "done + 异常结案模式"的假完成态，重入时完成判定只读 HEAD 的 done 就宣称已持久化
+        # （复核缺陷 6）。
         records.write_json(run_path(ctx.root, run_id),
                            dict(pending_run,
                                 closing=dict(pending_run.get("closing") or {},
                                              record_group=sorted(set(completeness)),
-                                             commit_grants=grants)))
+                                             commit_grants=grants),
+                                action=dict(pending_run.get("action") or {},
+                                            state="persist_pending",
+                                            next_step="persist_record")))
         result["error"] = f"{type(exc).__name__}: {exc}"
+        # 底层失败携带的事实（提交树不符时的提交号、索引冲突的路径、pre-commit 漂移的
+        # 路径…）必须透出：只写 `TaskError: WF_PERSISTENCE_FAILED` 会把"提交已经产生、
+        # 内容不符"与"根本没提交"混成同一句话（复核缺陷 11 的回执证据缺口）。
+        failure = dict(getattr(exc, "facts", None) or {})
+        if failure:
+            result["commit_failure"] = failure
         return result
     tracked = _git("ls-files", "--error-unmatch", record_rel)
     dirty = _git("status", "--porcelain", "--",
@@ -3490,12 +3671,18 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         probe = _git("ls-files", "--error-unmatch", relative)
         if probe.returncode != 0:
             untracked.append(relative)
-    # 记录组完整性：实例记录引用的定义快照也必须在 Git 里；缺件（文件不存在）与
-    # 未授权（存在但没被覆盖）都不得声称 persisted。
+    # 记录组完整性：实例记录引用的定义快照也必须在 Git 里；缺件（文件不存在）、
+    # 内容身份不符（提交树/HEAD 不是记录摘要那一份）与未授权（存在但没被覆盖）都不得
+    # 声称 persisted。已满足按**记录摘要**核，不按"路径存在"或"工作区干净"核。
     post_satisfied = [item for item in completeness
                       if item not in result["committed"]
-                      and tasks_mod._head_satisfied(ctx.root, item, _git,
-                                                    paths_mod.git_literal)]
+                      and _content_in_head(ctx, item, identities.get(item),
+                                           _git, paths_mod.git_literal)]
+    post_content = _content_identity_problems(ctx, run, run_id, completeness, _git)
+    blocked_paths = {item["path"] for item in content_blocking}
+    result["content_problems"] = sorted(
+        content_problems + [item for item in post_content if item["path"] not in blocked_paths],
+        key=lambda item: str(item.get("path")))
     missing_records = [item for item in completeness
                        if item not in result["committed"] and item not in post_satisfied]
     result["satisfied_in_head"] = sorted(set(satisfied) | set(post_satisfied))
@@ -3504,6 +3691,15 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                            and isinstance(from_git, dict)
                            and (from_git.get("action") or {}).get("state") == "done"
                            and not result["missing_records"])
+    if result["persisted"]:
+        # 记录组已入库，但**承载它的提交**改了授权之外的路径（分支策略拒绝回退时那笔
+        # 不合规提交只能留在历史里）：历史不可隐式改写，只能如实报为不可核实，绝不借此
+        # 宣称完整完成（2026-12-15 复核缺陷 14 的组合形态）。
+        scope = _record_scope_problem(ctx, run, run_id, _git)
+        if scope:
+            result["persisted"] = False
+            result["scope_problem"] = scope
+            result["reason"] = "the closing commit contains paths outside the recorded authorization"
     if not result["persisted"]:
         # 提交没落地或记录组不齐：把动作退回"目标已成立、提交未完成"，别让磁盘上留下假的完成态。
         # 终态（terminal/ended_at）保留——那是业务事实；只回退动作状态。
@@ -3518,22 +3714,115 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     return result
 
 
+def _record_group_blocked_next(run_id, op, outcome):
+    """记录组**没能提交或没能闭合**时的下一步（唯一措辞）。
+
+    顺序按"人实际能做什么"排：缺件/内容不符不是授权问题（补授权也补不回来），
+    索引冲突是人自己的暂存（工具不得覆盖），只有"存在、内容对、但没被授权"才是
+    补 `--decision` 能解决的。0.0.80 把后三种混成一句"待授权：无"（复现的 K05C）。
+    """
+    scope = outcome.get("scope_problem")
+    if scope:
+        return ("实例记录已入库，但承载它的提交改了授权范围之外的路径（历史不做隐式改写）："
+                "按 `wf inspect` 只读核对这笔提交，由人决定 `git revert`/重置后再判断实例状态")
+    missing = [str(item) for item in (outcome.get("missing_files") or [])]
+    content = [str(item.get("path")) for item in (outcome.get("content_problems") or [])
+               if isinstance(item, dict) and item.get("path")]
+    unidentified = [str(item.get("path")) for item in (outcome.get("content_problems") or [])
+                    if isinstance(item, dict) and item.get("path")
+                    and not item.get("recorded_digest") and not item.get("recorded_blob")]
+    normalized = [str(item.get("path")) for item in (outcome.get("content_problems") or [])
+                  if isinstance(item, dict) and item.get("path")
+                  and str(item.get("reason") or "").startswith("recorded digest is not the Git")]
+    content = [path for path in content
+               if path not in unidentified and path not in normalized]
+    conflicts = [str(item.get("path")) for item in (outcome.get("index_conflicts") or [])
+                 if isinstance(item, dict) and item.get("path")]
+    uncovered = [str(item) for item in (outcome.get("uncovered") or [])]
+    if missing:
+        return (f"实例已结束，但记录组缺件（{', '.join(missing)}）：按 `wf inspect` 核对缺失文件；"
+                "缺件不能靠补授权或新建对象补齐")
+    if unidentified:
+        return (f"记录组里有成员没有记录过内容身份（{', '.join(unidentified)}）：无法证明它就是"
+                "被验收过的那一份，不得随本次记录组提交；按 `wf inspect` 只读核对后由人裁定"
+                "（补齐记录或 `run terminate` 接管）")
+    if normalized:
+        return (f"记录里的产物身份是工作树字节、不是 Git 内容身份（{', '.join(normalized)}）："
+                "换行/过滤器转换让仓库形态不同，恢复工作树字节也补不回来。按 `wf inspect` 只读核对后"
+                "由人 `run terminate` 接管（异常终止），或按新身份重新验收后重建实例")
+    if content:
+        return (f"实例已结束，但记录组的内容与记录下来的身份不符（{', '.join(content)}）："
+                f"恢复被记录的那份字节后重入 `run {op}` 续做；不属于本次记录组的内容不得用旧授权提交，"
+                "内容不符也不能靠补授权补齐（只读核对用 `wf inspect`）")
+    if conflicts:
+        return (f"这些记录组路径上有你自己的独立暂存（{', '.join(conflicts)}）：索引内容既不是 HEAD "
+                "也不是工作树，本次提交不会覆盖它。先自行处置（提交它，或 `git restore --staged <path>` "
+                f"后再重入 `run {op}` 续做）")
+    return (f"实例已结束，但**记录组尚未提交**（待授权：{', '.join(uncovered) or '无'}）："
+            f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 run {op} 续做")
+
+
 def _persist_failure(run_id, op, outcome):
     """记录组提交失败：不得以 pass 收口，也不得把错误吞成"待授权路径：无"。
 
     终态已落盘、动作回到 persist_pending（可重入）；写权仍由本会话持有以便续做。
     """
+    failure = dict(outcome.get("commit_failure") or {})
+    # 提交已经产生但内容/范围不合规：**回执只说事实**——退回了才说"HEAD 未前移"，没退回就
+    # 说清提交仍在分支上（2026-12-15 复核缺陷 12/13：此前仅凭"底层错误带提交号"就宣称已退回，
+    # 与 HEAD 实际状态矛盾；分支策略拒绝回退时更是把索引留成相对新 HEAD 的暂存删除）。
+    wrong_commit = failure.get("commit") if failure.get("reason") and (
+        failure.get("changed") or failure.get("extra") or failure.get("commit")) else None
+    rolled_back = bool(failure.get("rolled_back"))
+    head_moved = bool(failure.get("head_moved"))
+    extra = list(failure.get("extra") or [])
+    exits = [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
+             "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
+             "不要在这时新建/切换对象（`task-new` 或显式 `--run` 指向别的实例）：persist_pending 期间记录组还没入库，"
+             "换身份会看不到未提交记录"]
+    if wrong_commit and rolled_back:
+        exits.insert(0, f"提交 `{wrong_commit}` 的内容/范围与授权或预检不一致，已从当前分支退回"
+                        "（HEAD 未前移，索引按提交前状态恢复）：恢复被核过的那份字节后重入同一命令")
+        if extra:
+            exits.insert(0, f"该提交还包含了授权范围外的路径（{', '.join(extra[:5])}）："
+                            "已随提交一起退回，原暂存与工作树没有被改写")
+    elif wrong_commit:
+        exits.insert(0, f"提交 `{wrong_commit}` 的内容/范围与授权或预检不一致，且**分支策略拒绝了回退**："
+                        "提交仍在分支上、HEAD 已前移，索引保持提交后的样子（不做隐式改写）")
+        exits.insert(1, "由人核对这笔提交的改动：`git revert`/重置它，或恢复被核过的字节后另行处置；"
+                        "处理完之前不要重入同一结案命令")
+        if extra:
+            exits.insert(0, f"该提交包含授权范围外的路径（{', '.join(extra[:5])}）")
+    if failure.get("stage") == "precommit":
+        exits.insert(0, "提交前 hook 改写了待提交内容：**没有产生提交**，索引已按提交前状态恢复；"
+                        "恢复被核过的那份字节后重入同一命令")
+    if wrong_commit and rolled_back:
+        exit_text = "提交内容/范围与预检不一致：已退回，HEAD 未前移，恢复被核过的那份字节后重入"
+        next_text = (f"记录组提交的内容/范围与授权或预检不一致（提交 {str(wrong_commit)[:12]} "
+                     f"已从分支退回，HEAD 未前移）：恢复被核过的那份字节后重入 run {op}")
+    elif wrong_commit:
+        exit_text = "提交内容/范围与预检不一致且回退被分支策略拒绝：提交仍在分支上，由人核对处置"
+        next_text = (f"提交 {str(wrong_commit)[:12]} 与授权/预检不一致且未能退回（分支策略拒绝）："
+                     "按 facts.commit 核对并由人处置该提交，处理完再重入")
+    elif failure.get("stage") == "precommit":
+        exit_text = "提交前 hook 改写了待提交内容：没有产生提交，索引已恢复"
+        next_text = f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交"
+    else:
+        exit_text = "修复提交失败后重入同一结案命令续做提交"
+        next_text = f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交"
     return DefinitionError(
         "WF_PERSISTENCE_FAILED",
         {"reason": "record group commit failed", "stage": "run.record", "run": run_id,
          "record": outcome.get("record"), "records": outcome.get("records"),
          "error": outcome.get("error"),
          "uncovered": list(outcome.get("uncovered") or []),
-         "exits": [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
-                   "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
-                   "不要在这时新建/切换对象（`task-new` 或显式 `--run` 指向别的实例）：persist_pending 期间记录组还没入库，"
-                   "换身份会看不到未提交记录"]},
-        next_=f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交",
+         "commit_failure": failure or None,
+         "conflicting_paths": failure.get("paths"),
+         "rolled_back": rolled_back if wrong_commit else None,
+         "head_moved": head_moved if wrong_commit else None,
+         "exit": exit_text,
+         "exits": exits},
+        next_=next_text,
     )
 
 
@@ -3555,12 +3844,56 @@ def _commit_run_records(ctx, run, run_id, decisions, op):
     return outcome, run
 
 
-def _normal_closing_incomplete(root, run):
-    """正常结束的记录组是否已不可能补齐（缺件或字节被替换）。"""
-    group = [str(item) for item in
-             ((run.get("closing") or {}).get("record_group") or []) if item]
-    missing = [item for item in group if not os.path.exists(join(str(root), item))]
-    return bool(missing) or bool(_artifact_digest_changes(root, run))
+def _unprovable_content_problem(item):
+    """这条内容身份问题是否**不可能**再补齐（区别于"内容被改、可恢复原字节"）。"""
+    reason = str((item or {}).get("reason") or "")
+    return bool(reason) and reason != "content does not match the recorded digest"
+
+
+def _record_group_gap(ctx, run, run_id, op="finish"):
+    """记录组在 Git 里是否还能补齐：`(missing, unprovable)`。
+
+    `missing`：完整性子集里有文件不在磁盘；`unprovable`：内容身份问题**不可能**再补齐
+    （记录身份无法用 Git 内容表示，或成员根本没有记录过身份）。"内容被改、可恢复原字节"
+    不在此列——那种缺口仍由 `run finish` 续做。
+    """
+    import subprocess
+
+    def _git(*args):
+        return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                              cwd=str(ctx.root), capture_output=True, text=True, check=False)
+
+    recorded = [str(item) for item in
+                ((run.get("closing") or {}).get("record_group") or []) if item]
+    if not recorded:
+        # 记录组还没固定过：没有"不可能补齐"可证明，正常路径是重入原命令把它固定下来。
+        # 接管只对**已固定**的记录组开放（否则任何没走到固定步骤的中断都能被换成异常终止）。
+        return [], []
+    group = record_group(ctx, run, run_id, op)
+    completeness = group.get("completeness") or group.get("wanted") or []
+    # 定义源的退役/更新不是"记录组不可能补齐"（2026-12-15 复核缺陷 8）：它不参与完成判据，
+    # 也不能据此放行异常终止接管——否则一次正常的退役会把已验证的正常结案改写成异常终止。
+    source_rel = definition_source_rel(ctx, run)
+    completeness = [item for item in completeness if item != source_rel]
+    missing = [item for item in completeness if not os.path.exists(join(ctx.root, item))]
+    problems = _content_identity_problems(ctx, run, run_id, completeness, _git)
+    unprovable = [item for item in problems if _unprovable_content_problem(item)]
+    return missing, unprovable
+
+
+def _normal_closing_incomplete(ctx, run, run_id):
+    """正常结束的记录组是否已**不可能**补齐（缺件，或记录身份在 Git 里无法成立）。
+
+    判据与结案提交**同一来源**（`record_group` + `_content_identity_problems`）：提交器拒绝
+    的事实必须也是接管放行的事实。此前这里按 `_artifact_digest_changes`（工作树字节）判，
+    旧记录把工作树字节当身份时它报"未变化"，于是提交器拒绝、接管也拒绝，回执推荐的
+    "`inspect` 后用 `run terminate` 接管"成为死出口（复核缺陷 2）。
+
+    只放行**不可能再补齐**的形态：内容只是被改动（恢复原字节即可）仍由 `run finish` 续做，
+    不给"用终止绕过内容核对"留通道。
+    """
+    missing, unprovable = _record_group_gap(ctx, run, run_id, "finish")
+    return bool(missing) or bool(unprovable)
 
 
 def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
@@ -3585,7 +3918,8 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
         # 唯一例外：正常结束的记录组已经**不可能补齐**（产物丢失/字节不符且 Git 没有原字节），
         # 由人显式调用 `run terminate` 接管，把终态如实改为异常终止——否则实例永远占着
         # 写权，续做提示还一直说"补提交授权"（r3 后续审查 a.3）。
-        if op == "terminate" and expected_op == "finish" and _normal_closing_incomplete(ctx.root, run):
+        if (op == "terminate" and expected_op == "finish"
+                and _normal_closing_incomplete(ctx, run, run_id)):
             run = dict(run, terminal="abnormal",
                        closing=dict(run.get("closing") or {}, mode="abnormal",
                                     takeover={"from": "normal",
@@ -3606,9 +3940,6 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
     outcome, run = _commit_run_records(ctx, run, run_id, decisions, op)
     persisted, commit_result = outcome["persisted"], outcome["commit"]
     record_rel = outcome["record"]
-    # 缺项清单取 `uncovered`（未获授权覆盖的路径）而非 `missing_records`（完整性缺口）：
-    # 无授权早退时后者为空，输出会变成"缺提交："后跟空列表（2026-11-27 独立审查 F2）。
-    record_uncovered = list(outcome.get("uncovered") or [])
     settlement = instance_settlement(ctx, run)
     # 父记录组是否闭合由 `outcome["persisted"]` 回答（它已核过 Git）；这里只补**子对象**。
     _left = settlement["pending_task_records"]
@@ -3640,12 +3971,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
         position_=codes.position(scope="run", action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
         next_=("实例已结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
-               if complete
-               else (f"实例已结束，但记录组缺件（{', '.join(outcome.get('missing_files') or [])}）："
-                     "按 `wf inspect` 核对缺失文件；缺件不能靠补授权或新建对象补齐"
-                     if outcome.get("missing_files") else
-                     f"实例已结束，但**记录组尚未提交**（待授权：{', '.join(record_uncovered) or '无'}）："
-                     f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 run {op} 续做")),
+               if complete else _record_group_blocked_next(run_id, op, outcome)),
         facts={"run": run_id, "terminal": run.get("terminal"), "ended_at": run.get("ended_at"),
                "closing": run.get("closing"), "persisted": complete,
                "record": record_rel, "commit": commit_result, "resumed": True,
@@ -3653,6 +3979,8 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
                "missing_records": outcome.get("missing_records"),
                "missing_files": outcome.get("missing_files"),
                "uncovered": outcome.get("uncovered"),
+               "content_problems": outcome.get("content_problems"),
+               "index_conflicts": outcome.get("index_conflicts"),
                "satisfied_in_head": outcome.get("satisfied_in_head"),
                "dropped": outcome.get("dropped"),
                "children": children,
@@ -3818,12 +4146,22 @@ def finish(ctx, args):
                     current_item = next((item for item in outputs
                                          if item.get("id") == recorded_item.get("id")), None)
                     current_digest = (current_item or {}).get("digest")
-                    if current_digest != recorded_item.get("digest"):
-                        changed.append({"output": recorded_item.get("id"),
-                                        "path": recorded_item.get("path"),
-                                        "recorded_digest": recorded_item.get("digest"),
-                                        "current_digest": current_digest,
-                                        "reason": "content changed after the step was satisfied"})
+                    recorded_blob = recorded_item.get("git_blob")
+                    if recorded_blob:
+                        # 记录过仓库形态：按 git 内容身份比较（CRLF 检出不等于内容变化）
+                        path = recorded_item.get("path")
+                        current_id = _worktree_content_id(ctx.root, path) if path else None
+                        changed_now = current_id != recorded_blob
+                        detail = {"recorded_blob": recorded_blob, "current_id": current_id}
+                    else:
+                        changed_now = current_digest != recorded_item.get("digest")
+                        detail = {"recorded_digest": recorded_item.get("digest"),
+                                  "current_digest": current_digest}
+                    if changed_now:
+                        changed.append(dict({"output": recorded_item.get("id"),
+                                             "path": recorded_item.get("path")},
+                                            reason="content changed after the step was satisfied",
+                                            **detail))
                 if changed:
                     missing_outputs.append({"step": step_id, "changed": changed})
         # ② 任务面：实例负责的**每个**对象（步骤任务、被替换旧任务、受控返工）都要有终态。
@@ -3932,18 +4270,12 @@ def finish(ctx, args):
     settlement = instance_settlement(ctx, run)
     _pending_children = settlement["pending_task_records"]
     persisted = bool(outcome["persisted"]) and not _pending_children
-    _missing_files = list(outcome.get("missing_files") or [])
-    _uncovered = list(outcome.get("uncovered") or [])
     next_ = ("实例已正常结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
              if persisted
              else ("实例已正常结束，但子任务记录组仍未闭合：按 children 的 `resume.command` 续做后"
                    f"重入 `run finish --run {run_id}`"
-                   if _pending_children else
-                   (f"实例已正常结束，但记录组缺件（{', '.join(_missing_files)}）："
-                    "按 `wf inspect` 核对缺失文件；缺件不能靠补授权补齐"
-                    if _missing_files else
-                    f"实例已正常结束，但**记录组尚未提交**（待授权：{', '.join(_uncovered) or '无'}）："
-                    "给出覆盖这些路径的 commit 授权后重入 run finish 续做")))
+                   if _pending_children
+                   else _record_group_blocked_next(run_id, "finish", outcome)))
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -3958,6 +4290,8 @@ def finish(ctx, args):
                "missing_records": outcome.get("missing_records"),
                "missing_files": outcome.get("missing_files"),
                "uncovered": outcome.get("uncovered"),
+               "content_problems": outcome.get("content_problems"),
+               "index_conflicts": outcome.get("index_conflicts"),
                "satisfied_in_head": outcome.get("satisfied_in_head"),
                "dropped": outcome.get("dropped"),
                "pending_task_records": _pending_children,
@@ -4172,12 +4506,245 @@ def _head_file_digest(root, relative):
     return "sha256:" + records.sha256_hex(done.stdout)
 
 
+def _head_content_id(root, relative, git):
+    """HEAD 条目的 **git 内容身份**（`mode:blob`；不存在返回 None）。
+
+    与 `tasks.delivery_blob_ids` 同一形态：mode 一起进身份，`chmod +x` 这类只改模式的变化
+    也算不同内容。只读 HEAD 树，不看工作树与索引——结案要能在任何检出处复算。
+    """
+    from . import tasks as tasks_mod
+
+    if not relative:
+        return None
+    head = git("rev-parse", "--verify", "HEAD^{commit}")
+    if head.returncode != 0:
+        return None
+    entry = tasks_mod._tree_entries(str(root), (head.stdout or "").strip()).get(relative)
+    if not entry:
+        return None
+    return f"{entry[0]}:{entry[1]}"
+
+
+def _worktree_content_id(root, relative):
+    """工作树当前内容的 **git 内容身份**（`mode:blob`；不存在 None；读不出 `unreadable`）。
+
+    过滤器已应用，所以 `.gitattributes` 的 `text eol`/clean 规则不会造成假阳性：
+    CRLF 检出与 LF blob 在"仓库内容"这一层是同一份内容。
+    """
+    from . import tasks as tasks_mod
+
+    if not isinstance(relative, str) or not relative:
+        return None
+    if not os.path.lexists(join(str(root), relative)):
+        return None
+    return tasks_mod.delivery_blob_ids(root, [relative]).get(relative)
+
+
+def _repo_form_digest(root, relative, git):
+    """工作树内容在 Git 里的**仓库形态**字节摘要（过滤器已应用）。
+
+    只给"记录里只有原始字节摘要"的旧记录用：`.gitattributes`/`core.autocrlf` 会让
+    工作树字节与 blob 字节不同，此时能不能满足记录摘要必须按仓库形态判断，不能靠
+    "工作树字节看起来对"（复核缺陷 2：CRLF 产物的记录摘要永远对不上 HEAD blob，
+    原目录却因为工作树字节而判完成，克隆里又是另一个结论）。
+    """
+    import subprocess
+
+    content_id = _worktree_content_id(root, relative)
+    if not isinstance(content_id, str) or content_id == "unreadable" or ":" not in content_id:
+        return None
+    blob = content_id.split(":", 1)[1]
+    # `hash-object` 只算 id 不落对象；要把"仓库形态的字节"读出来必须先写进对象库。
+    # `-w` 只写内容寻址的松散对象（不改索引、不改工作树、不改引用），与随后 `git add`
+    # 会写入的是同一个对象；这是只读核对路径上唯一可接受的写，且只对"旧记录只有原始
+    # 摘要"的成员发生。
+    if subprocess.run(["git", "cat-file", "-e", blob], cwd=str(root),
+                      capture_output=True, check=False).returncode != 0:
+        if subprocess.run(["git", "hash-object", "-w", "--", relative], cwd=str(root),
+                          capture_output=True, check=False).returncode != 0:
+            return None
+    done = subprocess.run(["git", "cat-file", "blob", blob], cwd=str(root),
+                          capture_output=True, check=False)
+    if done.returncode != 0:
+        return None
+    return "sha256:" + records.sha256_hex(done.stdout)
+
+
+def _content_identity_digest(root, relative, expected=None, git=None):
+    """该路径当前内容的**身份摘要**（读取侧唯一入口，与检出无关；读不出返回 None）。
+
+    快路径：工作树原始字节就是 `expected`（LF 项目与未转换的检出，绝大多数情况），
+    直接返回它，不为此起 git 子进程；否则返回**仓库形态**摘要（`hash-object` 后 blob 的
+    字节摘要，过滤器已应用）。`expected` 为 None 时（Check 锚点等只需要一个稳定摘要的
+    读者）也按仓库形态取，保证同一份内容在不同检出处摘要相同。
+
+    **快照/定义内容的身份是仓库内容**（`definition.digest` 记的就是规范化后的字节），
+    工作树字节只是它在某个检出处的表示——`.gitattributes` 的 `text eol=crlf` 与
+    `core.autocrlf` 会让同一份内容在不同检出里读到不同字节；读取侧若拿工作树字节直接
+    比较，同一个 HEAD 就会在不同检出处给出相反结论（复核：eol 克隆里 `complete=true`
+    而 `all_steps_settled=false`，`run locate` 误报 `definition_drift`）。仓库形态算不出时
+    退回原始字节（不是"折成满足"：调用方仍拿它与期望值比较）。
+    """
+    import subprocess
+
+    if not relative:
+        return None
+    absolute = join(str(root), relative)
+    if not os.path.isfile(absolute):
+        return None
+    raw = "sha256:" + records.sha256_hex(open(absolute, "rb").read())
+    if expected is not None and raw == expected:
+        return raw
+    runner = git or (lambda *args: subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args], cwd=str(root),
+        capture_output=True, text=True, check=False))
+    repo = _repo_form_digest(root, relative, runner)
+    return repo if repo is not None else raw
+
+
+def _content_matches_record(root, relative, expected, git=None):
+    """该路径当前内容是否就是记录摘要那一份（读取侧唯一判据，与检出无关）。"""
+    return _content_identity_digest(root, relative, expected, git) == expected
+
+
+def _recorded_content_identities(ctx, run, run_id, paths):
+    """记录组里每项内容的**记录身份**：`{path: {kind, digest, blob, step, output}}`。
+
+    两种身份：
+    - `digest`：原始字节摘要。固定定义快照与用户定义源按 `definition.digest`；实例产物按
+      步骤记录里落下的 `digest`（Check/推进核过的那份字节）。
+    - `blob`：实例产物的 **git 内容身份**（`mode:blob`，推进时落盘）。换行/clean 过滤器
+      让它与工作树字节不同，而结案必须能用 Git 内容自证，所以新记录同时记下仓库形态；
+      只有 `digest` 的旧记录按仓库形态摘要回退核对。
+
+    实例记录本身由本模块生成，不在此列。摘要缺失时保留 `None`：那是"读不出的事实"，
+    由调用方决定阻断还是不受理，不在这里折成"没有要求"（原则 F）。
+    """
+    record_rel = f"{RUNS_REL}/{run_id}.json"
+    definition = run.get("definition") or {}
+    definition_digest = definition.get("digest")
+    snapshot_rel = definition.get("snapshot_path")
+    source_rel = definition_source_rel(ctx, run)
+    wanted = {str(item) for item in paths or [] if item}
+    found = {}
+    if snapshot_rel and snapshot_rel in wanted:
+        found[snapshot_rel] = {"kind": "definition_snapshot", "digest": definition_digest,
+                               "blob": None}
+    if source_rel and source_rel in wanted:
+        found[source_rel] = {"kind": "definition_source", "digest": definition_digest,
+                             "blob": None}
+    for step_id, result in (run.get("step_results") or {}).items():
+        if not isinstance(result, dict):
+            continue
+        for item in result.get("outputs") or []:
+            if not isinstance(item, dict) or item.get("kind") != "step_artifact":
+                continue
+            path = item.get("path")
+            if not isinstance(path, str) or path not in wanted or path in found:
+                continue
+            found[path] = {"kind": "step_artifact", "digest": item.get("digest"),
+                           "blob": item.get("git_blob"),
+                           "step": step_id, "output": item.get("id")}
+    found.pop(record_rel, None)
+    return found
+
+
+def _content_identity_problems(ctx, run, run_id, paths, git):
+    """记录组里**内容身份不成立**的条目（先于任何 Git 副作用计算，唯一判据）。
+
+    记录身份只有两种成立方式：
+    1. Git 仓库内容（HEAD 条目）就是记录身份那一份——已满足，不必再提交；
+    2. 工作树当前内容的**仓库形态**就是记录身份那一份——本次可以按它提交。
+    两者都不成立即阻断：既不把改过的字节当成记录组成员提交，也不因为"HEAD 里已经有这个
+    路径"就当成已满足。C 判定只看 HEAD（Git 内容），**不看工作树字节**——否则同一 HEAD
+    会随检出的换行转换给出不同结论（复核缺陷 2）。
+
+    `reason` 分三类，出口不同：缺内容；内容与记录摘要不符；**记录摘要无法用 Git 内容表示**
+    （旧记录把工作树原始字节当成身份，而仓库形态经换行/过滤器转换后不同——这类记录只能
+    `inspect` 核对后由人 `run terminate` 接管，恢复工作树字节也补不回来）。
+    """
+    identities = _recorded_content_identities(ctx, run, run_id, paths)
+    problems = []
+    for relative in sorted(identities):
+        identity = identities[relative]
+        recorded_digest = identity.get("digest")
+        recorded_blob = identity.get("blob")
+        head_id = _head_content_id(ctx.root, relative, git)
+        worktree_id = _worktree_content_id(ctx.root, relative)
+        head_digest = _head_file_digest(ctx.root, relative)
+        current = _record_file_digest(ctx.root, relative)
+        if recorded_blob:
+            if head_id == recorded_blob or worktree_id == recorded_blob:
+                continue
+        else:
+            if recorded_digest and head_digest == recorded_digest:
+                continue
+            if recorded_digest and _repo_form_digest(ctx.root, relative, git) == recorded_digest:
+                continue
+        entry = {"path": relative, "kind": identity.get("kind"),
+                 "recorded_digest": recorded_digest, "recorded_blob": recorded_blob,
+                 "head_digest": head_digest, "head_id": head_id,
+                 "current_digest": current, "worktree_id": worktree_id,
+                 "step": identity.get("step"), "output": identity.get("output")}
+        if not recorded_digest and not recorded_blob:
+            entry["reason"] = "no recorded content identity for this record group member"
+        elif current is None and head_id is None:
+            entry["reason"] = "content is neither in HEAD nor on disk"
+        elif (not recorded_blob and head_id is not None and worktree_id == head_id):
+            # 本检出对该路径**没有独立改动**（工作树的仓库形态 == HEAD 条目），而记录摘要仍
+            # 不等于 HEAD 内容：这份摘要一定不是仓库形态，任何检出都无法由 Git 内容产出它。
+            # 判据只看 HEAD 与工作树内容身份，所以在 LF 克隆与原 CRLF 检出里结论相同
+            # （复核缺陷 5：此前只有"工作树字节 == 记录摘要"才归为不可证明，LF 克隆被误判成
+            # 普通内容变化，接管因此被拒）。
+            entry["reason"] = ("recorded digest is not the Git content identity: this checkout "
+                               "has no independent change for the path, so the recorded digest "
+                               "cannot be produced from Git content")
+        elif recorded_digest and current == recorded_digest:
+            entry["reason"] = ("recorded digest is not the Git content identity: the worktree "
+                               "bytes match but the repository form differs (line-ending or "
+                               "clean filter conversion)")
+        else:
+            entry["reason"] = "content does not match the recorded digest"
+        problems.append(entry)
+    return problems
+
+
+def _content_in_head(ctx, relative, identity, git, spec):
+    """该路径在 HEAD 里是否已经是**记录身份**那一份内容（唯一判据；只看 Git 内容）。
+
+    没有记录身份时（实例记录本身、以及历史记录里没有摘要的成员）退回 `_head_satisfied`
+    的"HEAD 与工作树同字节"。
+
+    有记录身份时按 Git 内容身份判定，**不看工作树字节**：同一 HEAD 在任何检出处（LF/CRLF、
+    干净克隆、另一台机器）都必须给出同一结论。`.gitattributes`/`core.autocrlf` 造成的
+    工作树差异由"仓库形态"这一层吸收，不靠"工作树字节看起来对"来放行。
+    """
+    from . import tasks as tasks_mod
+
+    if not relative:
+        return False
+    if not identity:
+        return tasks_mod._head_satisfied(ctx.root, relative, git, spec)
+    recorded_blob = identity.get("blob")
+    if recorded_blob:
+        return _head_content_id(ctx.root, relative, git) == recorded_blob
+    recorded_digest = identity.get("digest")
+    if not recorded_digest:
+        return False
+    return _head_file_digest(ctx.root, relative) == recorded_digest
+
+
 def _closing_object_snapshot(ctx, run):
     """实例结案时负责的对象集合（唯一快照，机制稿 §5.3「父子完成条件」）。
 
-    记录的是**结案当时**的事实：对象、来源、是否已归档、归档记录的字节摘要。
-    实例的完成条件只覆盖这份快照里**已归档**的对象——结案之后任务轴上的独立业务
+    记录的是**结案当时**的事实：对象、来源、是否已归档、归档记录的**项目相对路径**与
+    字节摘要。实例的完成条件只覆盖这份快照里**已归档**的对象——结案之后任务轴上的独立业务
     （例如保留任务被 `task-resume` 后重新归档）不属于首次结案的责任（0.0.79 复现的 J06）。
+
+    **路径语义**（原则 E）：`tasks.task_dir` 返回本机绝对目录，快照里必须换成项目相对路径。
+    0.0.80 直接把绝对目录拼进 `record`，同一份记录在干净克隆里再也定位不到（复现的 K04）。
+    摘要优先取 **HEAD blob 字节**（仓库内容身份）：已归档记录的 HEAD 就是它的持久化形态，
+    用工作树字节会随之后的检出转换漂移；HEAD 里还没有时退回工作树字节，并在核对时区分。
     """
     from . import tasks as tasks_mod
 
@@ -4193,8 +4760,10 @@ def _closing_object_snapshot(ctx, run):
         if archived:
             directory = tasks_mod.task_dir(ctx.root, task_id)
             if directory:
-                entry["record"] = f"{directory}/task.json"
-                entry["record_digest"] = _record_file_digest(ctx.root, entry["record"])
+                absolute = os.path.join(str(directory), "task.json")
+                entry["record"] = _rel(ctx.root, absolute)
+                entry["record_digest"] = (_head_file_digest(ctx.root, entry["record"])
+                                          or _record_file_digest(ctx.root, entry["record"]))
         items.append(entry)
     return items
 
@@ -4235,6 +4804,32 @@ def _legacy_task_left_open(run, item, record):
     closing_at = tasks_mod._parse_stamp(closing.get("at"))
     archived_at = tasks_mod._parse_stamp(record.get("archived_at"))
     return bool(closing_at and archived_at and archived_at > closing_at)
+
+
+def _closing_ref_problem(ctx, item):
+    """结案快照里该对象的记录引用能否**独立核对**（唯一判据；无问题返回 None）。
+
+    引用必须是项目相对路径、在 Git HEAD 里、且记录摘要等于 **HEAD 字节**摘要——只有这样
+    换一个检出（干净克隆、另一台机器）也能按同一份快照核对。0.0.80 的 `closing.objects`
+    写的是 `tasks.task_dir` 返回的本机绝对路径、摘要为 `null`，那份"完成"在别处不可证
+    （复现的 K04/K05D）。旧记录（0.0.78 及更早）没有 `closing.objects`，不追溯发明要求。
+    """
+    relative = item.get("record")
+    digest = item.get("record_digest")
+    hint = "run `wf inspect` to check the record by task identity"
+    if not isinstance(relative, str) or not relative:
+        return f"closing record reference missing ({hint})"
+    if os.path.isabs(relative) or relative.startswith(".."):
+        return (f"closing record reference is not project-relative: {relative} ({hint})")
+    head_digest = _head_file_digest(ctx.root, relative)
+    if head_digest is None:
+        return f"closing record {relative} is not in Git HEAD ({hint})"
+    if not isinstance(digest, str) or not digest.startswith("sha256:"):
+        return f"closing record digest missing for {relative} ({hint})"
+    if head_digest != digest:
+        return (f"closing record {relative} does not match its recorded digest "
+                f"({hint})")
+    return None
 
 
 def instance_settlement(ctx, run):
@@ -4351,15 +4946,47 @@ def instance_settlement(ctx, run):
                       "resume": settlement.get("resume")})
         objects.append(entry)
         if entry["settled"]:
+            # 结案快照里的**引用**也要能独立核对：任务记录本身入库不等于"这份快照可证"。
+            # 0.0.80 的绝对 record / 空摘要让"已完成"在别的检出里无法复算（复现的 K05D）。
+            ref_problem = _closing_ref_problem(ctx, item) if snapshot_mode else None
+            if ref_problem:
+                entry.update({"state": "unverifiable", "settled": False,
+                              "pending_record": False, "unverifiable": True,
+                              "reason": ref_problem, "resume": None})
+                unverifiable.append(entry)
             continue
         if entry["unverifiable"]:
             unverifiable.append(entry)
         else:
             pending.append(entry)
+    # 自身记录组为什么没闭合：缺件与"身份不可能成立"分开。读取入口（`status --run`/`ready`/
+    # `gate --run`）与执行入口必须给**同一条**出口，否则回执让去 `run terminate` 接管、
+    # 读取入口又让回去补授权（复核缺陷 2 的循环）。
+    record_missing, record_unprovable = ([], [])
+    record_scope_problem = None
+    if record_pending and run.get("terminal"):
+        _op = "terminate" if (run.get("closing") or {}).get("mode") == "abnormal" else "finish"
+        record_missing, record_unprovable = _record_group_gap(ctx, run, run_id, _op)
+    if run.get("terminal"):
+        # 记录组已闭合，但"最后一次改动实例记录的提交"改了授权之外的路径：历史已被污染，
+        # 不能自动修复（不隐式改写历史），实例因此是**不可核实**而不是待提交。
+        import subprocess as _subprocess
+
+        def _git_scope(*args):
+            return _subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                                   cwd=str(ctx.root), capture_output=True, text=True,
+                                   check=False)
+
+        record_scope_problem = _record_scope_problem(ctx, run, run_id, _git_scope)
     complete = bool(run.get("terminal")) and not record_pending \
+        and not record_scope_problem \
         and not pending and not unverifiable and not missing
     return {
         "run": run_id,
+        "record_missing": [item for item in record_missing if isinstance(item, str)],
+        "record_unprovable": [str(item.get("path")) for item in record_unprovable
+                              if isinstance(item, dict) and item.get("path")],
+        "record_scope_problem": record_scope_problem,
         "terminal": run.get("terminal"),
         "closing_mode": (run.get("closing") or {}).get("mode"),
         "action_state": (run.get("action") or {}).get("state"),
@@ -4394,6 +5021,15 @@ def _settlement_resume_command(settlement):
         if child_resume:
             return child_resume
     if children:
+        return "wf inspect"
+    if (settlement.get("record_unprovable") or settlement.get("record_missing")) \
+            and mode == "normal":
+        # 记录身份不可能在 Git 里成立 / 记录组缺件：没有任何授权能补齐。正常结案的唯一
+        # 真实出口是异常终止接管（接管由人发起，如实记为异常收尾）。
+        return f"run terminate --run {settlement.get('run')}"
+    if settlement.get("record_scope_problem"):
+        return "wf inspect"
+    if settlement.get("record_unprovable") or settlement.get("record_missing"):
         return "wf inspect"
     if op:
         return f"run {op} --run {settlement.get('run')}"
@@ -4478,6 +5114,12 @@ def pending_record_runs(ctx):
                  "record_pending": bool(terminal and settlement.get("record_pending")),
                  "pending_children": [item.get("task") for item in children],
                  "reason": settlement.get("record_reason") if terminal else None}
+        if settlement.get("record_scope_problem"):
+            entry["state"] = "unverifiable"
+            entry["reason"] = settlement.get("record_scope_problem")
+            entry["resume"] = None
+            found.append(entry)
+            continue
         if settlement["unverifiable"] or settlement["missing"]:
             entry["state"] = "unverifiable"
             entry["reason"] = (settlement.get("record_reason")
@@ -4915,8 +5557,6 @@ def terminate(ctx, args):
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.terminate step postcondition missing", "steps": stale},
                               next_="带 `--run <id>` 重入 run terminate（已归档任务不重复放弃；不需要写权）")
-    _missing_files = list(outcome.get("missing_files") or [])
-    _uncovered = list(outcome.get("uncovered") or [])
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -4925,12 +5565,7 @@ def terminate(ctx, args):
         next_=("实例已异常终止并持久化：保留任务按 independent_resume 独立接续；"
                "**只报告退出完成与保留风险，不报告业务验收通过**"
                if persisted
-               else (f"实例已异常终止，但记录组缺件（{', '.join(_missing_files)}）："
-                     "按 `wf inspect` 核对缺失文件；缺件不能靠补授权补齐"
-                     if _missing_files else
-                     "实例已异常终止，但**记录组尚未提交**（待授权："
-                     f"{', '.join(_uncovered) or '无'}）：按 `facts.records` 给出覆盖这些路径的"
-                     " commit 授权后，重入 `run terminate --run <id> --decision <授权文件>` 续做提交")),
+               else _record_group_blocked_next(run_id, "terminate", outcome)),
         facts={"run": run_id, "terminal": "abnormal", "ended_at": run["ended_at"],
                "closing": run["closing"], "applied": applied,
                "step_results": run["step_results"], "persisted": persisted,
@@ -4940,6 +5575,8 @@ def terminate(ctx, args):
                "uncovered": outcome.get("uncovered"),
                "missing_files": outcome.get("missing_files"),
                "missing_records": outcome.get("missing_records"),
+               "content_problems": outcome.get("content_problems"),
+               "index_conflicts": outcome.get("index_conflicts"),
                "satisfied_in_head": outcome.get("satisfied_in_head"),
                "dropped": outcome.get("dropped"),
                "children": children,

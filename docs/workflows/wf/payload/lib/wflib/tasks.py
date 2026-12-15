@@ -7823,7 +7823,7 @@ def _commit_sha(root, stdout, before_head, git):
     return sha
 
 
-def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None):
+def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None, precommit_check=False):
     """按精确路径暂存并提交：不捎带索引中的其他内容，提交后回读核对（机制稿 §5.3）。
 
     **提交内容一致性（R1）**：`expected_ids` 给定时在任何 `git add` 之前核对（见
@@ -7904,9 +7904,26 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
                                   "如属历史遗留，走 repair 处置"],
                     })
         staging = sorted(set(staging))
-    # R1：提交前核对"要提交的内容 == 预检看过的那一份"（在**任何** `git add` 之前，索引原样保留）。
+    # R1 预检（在任何索引写入之前，索引原样保留）：工作树的**内容身份**必须仍是预检看过的那一份。
+    # 它先于索引冲突门也有语义原因：三个身份里若只有索引是另一份、工作树已被改，
+    # 报告的是"内容在预检之后变了"（该恢复原字节），不是"你的暂存挡路"。
     if expected_ids is not None:
         _require_expected_delivery(root, staging, expected_ids)
+    # 原则 D（2026-12-14 K03/复核缺陷 1）：暂存前按操作前的三份身份核对索引。用户对
+    # **同路径**有独立暂存时，`git add` / `git commit -- <path>` 都会把它换成工作树内容；
+    # 索引快照只在失败分支恢复，成功提交后那份暂存就永久消失（归档重试实测）。
+    # 这里在**任何**索引写入之前明确阻断并保留现场：不 reset、不覆盖工作树、不丢暂存。
+    conflicts = index_conflicts(root, staging, git, _spec)
+    if conflicts:
+        raise TaskError("WF_WORKSPACE_UNRESOLVED", {
+            "reason": "the index holds your own staged content for paths this commit must write",
+            "paths": [item["path"] for item in conflicts],
+            "conflicts": conflicts,
+            "index_untouched": True,
+            "exits": ["先处置这些路径的暂存（提交它，或 `git restore --staged <path>` 后重入同一命令）",
+                      "或把这些路径移出本次提交面（决定/授权的 subject 不含它），再重入",
+                      "工具不会 reset 索引、不会用工作树覆盖你已暂存的内容，也不会丢弃工作树改动"],
+        }, next_="这些路径上有你自己的独立暂存：先提交它或取消暂存，然后重入同一命令")
     # 已在 HEAD 满足的路径：不暂存、不提交（J02）。这不是"拒绝预暂存"：它只跳过
     # **没有差异**的路径，用户对这些路径的索引原样保留；真正需要提交的路径照常处理。
     satisfied = [path for path in staging if _head_satisfied(root, path, git, _spec)]
@@ -7958,8 +7975,17 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
         return {"committed": True, "already_clean": True,
                 "paths": sorted(set(satisfied) | set(staging)),
                 "committed_now": [], "satisfied": satisfied, "head": scope.head(root)}
+    # 提交前的门（2026-12-15 复核缺陷 11）：`git commit -- <路径>` 按**工作树**内容记录这些
+    # 路径，所以紧挨提交前再核一次工作树的内容身份——预检与提交之间被改过的内容因此不会
+    # 进历史（此前这段窗口只能靠提交后的树核对事后发现，HEAD 已经前移）。
+    # pre-commit 一类的 hook 在 `git commit` **内部**改写并重新暂存文件，任何提交前检查都
+    # 看不到；那种偏离由提交后的树核对发现，并把这条引用退回 before_head（不让错误内容
+    # 留在分支历史里）。
+    if expected_ids is not None:
+        _require_expected_delivery(root, staging, expected_ids)
     before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     commit = git("commit", "-m", message, "--", *[_spec(item) for item in staging])
+    commit = commit
     if commit.returncode != 0:
         restored, restore_detail = _restore_index(root, index_before, staging, git, _spec)
         raise TaskError("WF_PERSISTENCE_FAILED", {"command": "git commit",
@@ -7971,36 +7997,80 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
                                                             if restored else
                                                             ["提交未成功，索引恢复失败：按 facts 里的快照人工核对暂存区后再重入"])})
     sha = _commit_sha(root, commit.stdout, before_head, git)
+    tree = _tree_entries(root, sha)
+
+    def _tree_id(path):
+        entry = tree.get(path)
+        # 提交树里的 mode 与工作树侧同形（100644/100755/120000）；删除的路径没有条目
+        return f"{entry[0]}:{entry[1]}" if entry else None
+
+    # 提交内容的**唯一核对**：授权范围内每条路径的树身份 == 预检身份，且树里没有授权
+    # 范围之外的路径（`git commit -- <路径>` 里 pre-commit 可以先 `git add` 别的文件，
+    # 于是越权内容随这次提交进历史——2026-12-15 复核缺陷 12）。
+    changed = []
     if expected_ids is not None:
-        # 提交后的兜底：真正进历史的内容必须就是预检看过的那一份。两侧都用 git 内容身份
-        # （过滤器已应用），所以 `.gitattributes` 的换行/clean 规则不会造成假阳性。
-        tree = _tree_entries(root, sha)
-
-        def _tree_id(path):
-            entry = tree.get(path)
-            # 提交树里的 mode 与工作树侧同形（100644/100755/120000）；删除的路径没有条目
-            return f"{entry[0]}:{entry[1]}" if entry else None
-
         changed = sorted(path for path in staging
                          if _tree_id(path) != (expected_ids or {}).get(path))
-        if changed:
-            raise TaskError("WF_PERSISTENCE_FAILED", {
-                "reason": "commit content does not match the precheck content",
-                "commit": sha, "paths": changed,
-                "expected": {path: (expected_ids or {}).get(path) for path in changed},
-                "exits": ["核对这次提交与 Check 的差异后重跑 Check 再归档（记录尚未写入终态）",
-                          "另一会话正在改同一路径：先让对方处置，或把这些路径移出本次提交面"],
-            })
-    shown = git("show", "--name-only", "-z", "--format=", sha)
+    # `--no-renames` 是**范围核对的前提**：`show --name-only` 在 `diff.renames=true` 时会把
+    # 同 blob 的删除+新增折叠成 `R100 old -> new`，只列目标路径——越权删除因此逃过授权范围
+    # 核对（2026-12-15 复核缺陷 14：结案提交里带上了 `D prior-release-cases.md` 却报 persisted）。
+    shown = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
     committed = [item for item in (shown.stdout or "").split("\0") if item.strip()]
     extra = [path for path in committed
              if not any(path == item or path.startswith(item + "/") for item in staging)]
-    if extra:
-        raise TaskError("WF_COMMIT_NOT_AUTHORIZED",
-                        {"reason": "提交包含授权路径之外的内容", "extra": extra, "authorized": authorized,
-                         "commit": sha})
+    if changed or extra:
+        # 两条都在这里收口：不一致的提交不能留在分支上。`update-ref` 带 old-value 做 CAS
+        # （HEAD 仍是这次提交、父仍是提交前的 HEAD 才退回）；退回成功才把索引恢复成提交前
+        # 的样子——**退回失败时绝不能恢复旧索引**，否则索引相对新 HEAD 会显示成暂存删除
+        # （2026-12-15 复核缺陷 13：分支策略拒绝回退时索引与新 HEAD 错位、重入被挡）。
+        rolled_back = _rollback_commit(root, sha, before_head, git)
+        restored, restore_detail = (False, {"reason": "commit stays on the branch"})
+        if rolled_back:
+            restored, restore_detail = _restore_index(root, index_before, staging, git, _spec)
+        reason = ("commit content does not match the precheck content" if changed
+                  else "commit contains paths outside the authorized set")
+        code = "WF_PERSISTENCE_FAILED" if changed else "WF_COMMIT_NOT_AUTHORIZED"
+        facts = {"reason": reason, "commit": sha, "changed": changed, "extra": extra,
+                 "paths": changed or extra, "rolled_back": rolled_back,
+                 "head_moved": not rolled_back,
+                 "index_restored": restored, "index_restore_detail": restore_detail,
+                 "authorized": authorized}
+        if expected_ids is not None and changed:
+            facts["expected"] = {path: (expected_ids or {}).get(path) for path in changed}
+        if rolled_back:
+            facts["exits"] = [
+                "这次提交的内容与授权/预检不一致（典型来源：pre-commit 改写了待提交文件或 "
+                "`git add` 了别的路径）：提交已从当前分支退回，HEAD 未前移，索引按提交前状态恢复",
+                "恢复被核过的那份字节后重入同一命令；若希望保留 hook 的改写，重跑 Check 后再归档",
+                "被退回的提交只留在对象库/引用日志里（不可达），分支历史里没有它"]
+        else:
+            facts["exits"] = [
+                "这次提交的内容与授权/预检不一致，且**分支策略拒绝了回退**（例如只允许快进的 "
+                "reference-transaction hook）：提交仍在分支上，HEAD 已前移，索引保持提交后的样子",
+                "提交对象的可达性受分支策略保护，不做隐式改写：由人核对 `facts.commit` 的改动，"
+                "决定 `git revert`/重置，或恢复被核过的字节后由人处置该提交",
+                "处理完之前不要重入同一结案命令：它会继续按记录组待提交状态处理"]
+        raise TaskError(code, facts)
     return {"committed": True, "paths": sorted(set(committed) | set(satisfied)),
             "committed_now": committed, "satisfied": satisfied, "head": sha}
+
+
+def _rollback_commit(root, sha, before_head, git):
+    """把刚产生、内容/范围不合规的提交从当前分支退回（CAS，唯一实现）。
+
+    只在 HEAD 仍是这次提交、且它的父仍是提交前的 HEAD 时才退回——分支策略（如只允许快进
+    的 `reference-transaction` hook）拒绝时返回 False，由调用方如实报告"提交仍在分支上"，
+    不伪装成已退回、也不隐式改写分支。
+    """
+    head_now = git("rev-parse", "HEAD").stdout.strip()
+    if head_now != sha:
+        return False
+    parents = git("rev-list", "--parents", "-n", "1", sha).stdout.split()[1:]
+    if parents != ([before_head] if before_head else []):
+        return False
+    back = git("update-ref", "-m", "wf: rollback non-conforming commit",
+               "HEAD", before_head or "0" * 40, sha)
+    return back.returncode == 0
 
 
 def _commit_stage_failure(exc, *, stage, task_id, retry, committed=None):
@@ -8070,6 +8140,65 @@ def _head_satisfied(root, path, git, spec):
         return False
     diff = git("diff", "--quiet", "HEAD", "--", spec(path))
     return diff.returncode == 0
+
+
+def index_conflicts(root, paths, git, spec):
+    """这些路径里，**索引保存着用户独立内容**的那些（唯一判据；全部取操作前事实）。
+
+    原则 D（Git Index 是独立用户工作）：暂存路径前必须知道操作前的 HEAD / Index /
+    WorkingTree 关系，不能只看"HEAD 与工作树是否一致"。
+
+    **请求路径必须按 git 的展开语义落到具体文件**：调用方常把目录（归档记录目录）交给
+    提交器，而 `git add -A -- <dir>` 会重写它下面每个文件的索引，`_index_entries` 的键也是
+    文件路径。此前用目录名去索引/HEAD 里查，两侧都取不到 → "索引 == HEAD"成立 → 冲突被
+    漏过，用户的 `prd.md` 暂存被 `git add` 覆盖（复核缺陷 1）。这里先把请求范围展开成
+    索引条目 ∪ HEAD 条目里落在该范围内的**文件**，再逐文件比较三份身份：
+
+    - 索引条目 == HEAD 条目：没有用户暂存，`git add` 只是把工作树写进索引；
+    - 索引条目 == 工作树的 git 内容身份：暂存的就是工作树这份内容，`git add` 幂等
+      （含"两侧都没有该条目"＝本来就该删除/新增一致）；
+    - 其余（索引同时不同于 HEAD 与工作树，含"HEAD 尚无该路径但索引里是另一份"、
+      "索引已暂存删除而 HEAD 仍有"）：这是用户独立工作。`git add` 与
+      `git commit -- <path>` 都会把它换成工作树内容，所以调用方必须据此阻断并给出
+      人处理出口——不得用 reset、清理索引或覆盖工作树来"修复"。
+
+    读不出的身份（`delivery_blob_ids` 的 `unreadable`）按冲突处理：无法证明安全就不动索引。
+    身份一律用 **git 内容身份**（mode:blob，过滤器已应用），所以 `.gitattributes` 的
+    换行/clean 规则不会造成假阳性。
+    """
+    scopes = sorted({str(item) for item in paths or [] if str(item)})
+    if not scopes:
+        return []
+    head = git("rev-parse", "--verify", "HEAD^{commit}")
+    head_tree = _tree_entries(str(root), head.stdout.strip()) if head.returncode == 0 else {}
+    index = _index_entries(root, scopes, git, spec)      # 目录已按实际条目展开
+
+    def _under(relative):
+        return any(relative == scope or relative.startswith(scope.rstrip("/") + "/")
+                   for scope in scopes)
+
+    candidates = sorted(path for path in (set(index) | set(head_tree)) if _under(path))
+    if not candidates:
+        return []
+    worktree = delivery_blob_ids(root, candidates)
+    conflicts = []
+    for relative in candidates:
+        index_entry = index.get(relative)
+        head_entry = head_tree.get(relative)
+        worktree_id = worktree.get(relative)
+        index_id = f"{index_entry[0]}:{index_entry[1]}" if index_entry else None
+        same_as_head = index_entry == head_entry
+        same_as_worktree = worktree_id != "unreadable" and index_id == worktree_id
+        if same_as_head or same_as_worktree:
+            continue
+        conflicts.append({
+            "path": relative,
+            "index": index_id,
+            "head": (f"{head_entry[0]}:{head_entry[1]}" if head_entry else None),
+            "worktree": worktree_id,
+            "reason": "the index holds content that is neither in HEAD nor in the working tree",
+        })
+    return conflicts
 
 
 def _index_entries(root, scopes, git, spec):

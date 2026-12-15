@@ -1,0 +1,8 @@
+752a8072ec0d0c2c8b59df5dfddd6dc1956a8bf2
+wf: run finish 70bf39a23be749e1a45abf06545b2e38
+
+ .wf/user-workflows/single-artifact.md              |  25 ++++
+ .../70bf39a23be749e1a45abf06545b2e38.json          | 143 +++++++++++++++++++++
+ .../artifacts/s1/cases.md                          |   1 +
+ .../70bf39a23be749e1a45abf06545b2e38/definition.md |  25 ++++
+ 4 files changed, 194 insertions(+)

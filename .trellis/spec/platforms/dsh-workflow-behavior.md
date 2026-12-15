@@ -259,12 +259,45 @@ in `LOCAL_CHANGES.md` and the `validation-0.3.*` records.
 - A **minor** or **major** bump is reserved for significant changes: a breaking
   runtime or configuration contract, a manifest/settings-surface break, or a
   rewrite large enough that projects must re-verify integration.
-- Do not jump to `0.2.0` or higher for ordinary work; "it is a feature" is not a
-  reason to change the major/minor component.
+- `0.2.0` is the DSH 0.3-only runtime baseline: it raises the declared Host
+  floor from the 0.1.x/0.2.x matrix to `^0.3.0-rc.2` and fixes the `test:compat`
+  fixture to that host. Do not change the major/minor component for ordinary
+  work after it; "it is a feature" is not a reason.
 - Keep `package.json`, `README.md`, `LOCAL_CHANGES.md`, and the release record
   (`docs/validation-<version>-local.md`) in agreement. The client bundle's
   `PLUGIN_VERSION` is stamped from `package.json` at build time (`pnpm run
   build:client`), so rebuild it as part of a version change.
+
+---
+
+## 0.2.0 Behavior Notes (DSH 0.3.0-rc.2)
+
+- **Supported host** — `engines.dsh` and every Host peer are
+  `^0.3.0-rc.2` only. The `test:compat` matrix and development baseline are
+  pinned to DSH `0.3.0-rc.2`, Cordis `4.2.0`, Schemastery `3.20.0`, Loader and
+  Include `1.2.0`, React `19.3.1`. Hosts before 0.3 are not claimed; install
+  `0.1.9` when one is required.
+- **Registered state read** — message families and the subagent-identity label
+  register through `ctx.sessionProjections`, but reads go through the Session
+  data view (`session.readonlyView().getState(key)`), because 0.3 moved the
+  state map to `ctx.sessionData`. A released generation reports
+  `meta.registered === false` and is treated as unregistered; a stopped unit
+  reports `meta.error` and the error is rethrown.
+- **`trellis_wait` catalog** — `ctx.subagents.listChildren()` was removed in
+  0.3. Direct children come from the durable `subagentCatalog` projection: the
+  live parent Session's data view first, one `ctx.sessionQuery.observeSession()`
+  for a non-live parent. `ctx.sessions` still proves residency.
+- **Tool execution** — a composition must mount a native or PTC tool root
+  (`@deepseek-ai/dsh-tool-registry-native` in the verification harness);
+  `ctx.tools` without a selected root is unavailable. The plugin's own tool
+  registration and `tools/pre-execute` / `tools/post-execute` usage is
+  otherwise unchanged.
+- **Sessions and agents** — tests create data with `ctx.sessionData.create()`
+  and publish through `ctx.sessions.prepare/enter/announce`; Agent metadata
+  (`parentSession`, `origin`, `delegationDepth`) is supplied to
+  `ctx.agents.create()`, never a declarative `agents` config.
+- **Verification records** — `docs/validation-0.2.0-local.md` (release round)
+  and `docs/validation-dsh-0.3.0-rc.2.md` (guide items applied/reviewed).
 
 ---
 
@@ -340,10 +373,11 @@ current contract.
 - guard — `parseDispatchRequest(prompt, description)`; `exec.arguments` carries
   both for `subagent` and `subagent_fork`.
 - push — `parseDispatchPrompt(messages, label)`; the label is read through
-  `sessionProjections` (`dsh-trellis.subagent-identity`, host-only state
-  `{ inherited, label? }`), never via `eventAt` / `snapshotEvents` /
-  `ownEvents`. An inherited descriptor (forked child) is ignored via
-  `event.seq < inherited`.
+  the owner-agnostic state read (`dsh-trellis.subagent-identity`, host-only
+  state `{ inherited, label? }`): DSH 0.3 serves it from
+  `session.readonlyView().getState()`, and older hosts fall back to the
+  registry read. Never use `eventAt` / `snapshotEvents` / `ownEvents`. An
+  inherited descriptor (forked child) is ignored via `event.seq < inherited`.
 - degradation — a profile without the projection service yields `labelOf() =>
   null`; detection falls back to the prompt with no error.
 

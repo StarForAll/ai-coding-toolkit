@@ -1,0 +1,143 @@
+{
+  "action": {
+    "base_revision": 0,
+    "decision_refs": [],
+    "head_before": "4c0f22718472546e44bcf762eb1992173832a3fb",
+    "id": "sha256:9a6bbbfa33a15ce6f7d0a4f15aabf037d5d32c3dd23a1049b1ac036922786e23",
+    "inputs": {
+      "mode": "normal",
+      "run": "70bf39a23be749e1a45abf06545b2e38"
+    },
+    "inputs_digest": "sha256:8e385f28771372aa30a14316ec175ef03d4871052afc97ade0877a62e1fb4fa1",
+    "kind": "run.finish",
+    "next_step": null,
+    "result": {
+      "failure": null,
+      "summary": "run.finish"
+    },
+    "scope": null,
+    "state": "done",
+    "steps": [
+      {
+        "id": "check_steps",
+        "state": "done"
+      },
+      {
+        "id": "write_normal",
+        "state": "done"
+      },
+      {
+        "id": "persist_record",
+        "state": "done"
+      }
+    ],
+    "targets": [
+      {
+        "id": "70bf39a23be749e1a45abf06545b2e38",
+        "kind": "run"
+      }
+    ]
+  },
+  "closing": {
+    "at": "2026-12-15T11:54:33.378332Z",
+    "commit_grants": [
+      ".wf/user-workflows/single-artifact.md",
+      ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38.json",
+      ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/artifacts/s1/cases.md",
+      ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/definition.md"
+    ],
+    "decision": [
+      {
+        "at": "2026-12-15T11:54:33.278126Z",
+        "choice": "commit",
+        "object_digest": "sha256:e9b8919da79f4ea30cb4ce8ee99c82eaceaba11c0de138d18f10776eb967fc94",
+        "reason": "实例记录组与定义源一并提交",
+        "source": "human:tester",
+        "subject": [
+          ".wf/user-workflows/single-artifact.md",
+          ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38.json",
+          ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/artifacts/s1/cases.md",
+          ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/definition.md"
+        ]
+      }
+    ],
+    "mode": "normal",
+    "next_step": null,
+    "objects": [
+      {
+        "archived": true,
+        "record": ".wf/tasks/archive/2026-12/2026-31735b771a5e4e6cae53ff7b35a0137f-task/task.json",
+        "record_digest": "sha256:b8ae021ef1a4b853a93902b437406a9c81ea270ce78344b65a59bcb0c1707779",
+        "required_normal": true,
+        "source": "step",
+        "step_id": "s1",
+        "task": "2026-31735b771a5e4e6cae53ff7b35a0137f"
+      }
+    ],
+    "record_group": [
+      ".wf/user-workflows/single-artifact.md",
+      ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38.json",
+      ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/artifacts/s1/cases.md",
+      ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/definition.md"
+    ],
+    "task_dispositions": {}
+  },
+  "creation_decision": {
+    "at": "2026-12-15T11:54:30.352046Z",
+    "by": "human:tester",
+    "creation_digest": "sha256:92abcc3b797335ab694b26cd29bc98ca3707d712710456a800222451fcd189c6",
+    "expansion": null,
+    "source": "decision",
+    "steps": {
+      "s1": "applicable"
+    },
+    "subject": "创建实例 single-artifact"
+  },
+  "cursor": {
+    "step_id": "s1",
+    "task_id": "2026-31735b771a5e4e6cae53ff7b35a0137f"
+  },
+  "definition": {
+    "content_version": 1,
+    "digest": "sha256:305f761d5ea3b2e4b278fcf2c18ed3917226ab9a628f4fb83f393eb44d006042",
+    "format_version": 1,
+    "snapshot_path": ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/definition.md",
+    "workflow_id": "single-artifact"
+  },
+  "ended_at": "2026-12-15T11:54:33.386409Z",
+  "id": "70bf39a23be749e1a45abf06545b2e38",
+  "inputs": {},
+  "paused": false,
+  "pending": null,
+  "schema_version": 1,
+  "sequence_changes": [],
+  "step_results": {
+    "s1": {
+      "at": "2026-12-15T11:54:33.197500Z",
+      "kind": "satisfied",
+      "outputs": [
+        {
+          "digest": "sha256:774e2ef5d2030559a5d5c26906caa8e64db8521a2bcf5e310ea31bc1992d02a0",
+          "exists": true,
+          "git_blob": "100644:984d3787e8fcfb7f1557e68e9fa2211f4480cf1f",
+          "id": "cases",
+          "kind": "step_artifact",
+          "path": ".wf/workflow-runs/70bf39a23be749e1a45abf06545b2e38/artifacts/s1/cases.md",
+          "required": true,
+          "resolved": true
+        }
+      ],
+      "task_id": "2026-31735b771a5e4e6cae53ff7b35a0137f",
+      "terminal": "normal"
+    }
+  },
+  "task_map": {
+    "s1": {
+      "predecessors": [],
+      "superseded_ids": [],
+      "task_id": "2026-31735b771a5e4e6cae53ff7b35a0137f"
+    }
+  },
+  "terminal": "normal",
+  "workflow_id": "single-artifact"
+}

@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -33,6 +34,62 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 PAYLOAD = os.path.join(REPO, "docs", "workflows", "wf", "payload")
 RELEASE_ROOT = os.path.join(REPO, "docs", "workflows", "wf-release")
 DEV_DEPLOY = os.path.join(REPO, "scripts", "wf-dev-deploy.py")
+
+# 运行时来源只有三种，验收必须能**明确指定**是哪一种（0.0.80 轮的 T01）：
+# - dev：当前源码候选（`docs/workflows/wf/payload`）；
+# - release：当前发行树（`docs/workflows/wf-release`，可能已随版本 bump 前进）；
+# - wf-vX.Y.Z：**指定历史基线**，按本地 tag 从隔离 Git 副本安装。
+# 历史来源不读写当前作者仓库的工作树或历史：只 `git clone` 已提交对象到系统临时目录。
+HISTORICAL_TAG_PREFIX = "wf-v"
+_TAG_SOURCES = {}
+
+
+def is_historical_tag(value):
+    """`wf-vX.Y.Z` 形式的本地 tag（不做存在性判断，存在性由解析时核）。"""
+    if not isinstance(value, str) or not value.startswith(HISTORICAL_TAG_PREFIX):
+        return False
+    version = value[len(HISTORICAL_TAG_PREFIX):]
+    parts = version.split(".")
+    return len(parts) == 3 and all(part.isdigit() for part in parts)
+
+
+def _git_capture(args, cwd):
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} 失败（{cwd}）：{done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def historical_source(tag):
+    """指定历史基线的**发行根**（隔离 clone + tag 校验），带进程内缓存。
+
+    前置必须自证：本地 tag 可解析、clone 的 HEAD 恰等于该 tag 的提交、发行清单的
+    version 与 tag 一致、发行根带 `install.py`。任一不成立即驱动错误，不静默降级。
+    """
+    cached = _TAG_SOURCES.get(tag)
+    if cached:
+        return cached
+    if not is_historical_tag(tag):
+        raise RuntimeError(f"不是历史基线 tag：{tag!r}")
+    expected = _git_capture(["rev-parse", f"refs/tags/{tag}^{{commit}}"], REPO)
+    base = tempfile.mkdtemp(prefix=f"wf-accept-src-{tag}-")
+    atexit.register(shutil.rmtree, base, True)
+    _git_capture(["clone", "--quiet", "--no-hardlinks", REPO, base], REPO)
+    _git_capture(["checkout", "--quiet", tag], base)
+    actual = _git_capture(["rev-parse", "HEAD"], base)
+    if actual != expected:
+        raise RuntimeError(f"历史来源 clone 的 HEAD 不是 {tag}：{actual} != {expected}")
+    source = os.path.join(base, "docs", "workflows", "wf-release")
+    manifest = os.path.join(source, "wf-release.json")
+    if not os.path.isfile(os.path.join(source, "install.py")) or not os.path.isfile(manifest):
+        raise RuntimeError(f"历史 tag {tag} 没有完整发行根：{source}")
+    with open(manifest, "r", encoding="utf-8") as handle:
+        version = json.load(handle).get("version")
+    if f"{HISTORICAL_TAG_PREFIX}{version}" != tag:
+        raise RuntimeError(
+            f"历史 tag {tag} 的发行清单版本不一致：{version!r}（发行根 {source}）")
+    _TAG_SOURCES[tag] = source
+    return source
 
 # SUT（被测 wf.py）与工具（部署/构建）分解释器：与 wfdrive 同一既定决策。
 # 同解释器会把 session l2 anchor 推出 harness 之外，改变被测语义。
@@ -258,14 +315,19 @@ def _deploy(project):
             raise RuntimeError("开发态部署失败：\n%s\n%s" %
                                (done.stdout[-2000:], done.stderr[-2000:]))
         return
-    if project.deploy == "release":
-        install = os.path.join(RELEASE_ROOT, "install.py")
+    if project.deploy == "release" or is_historical_tag(project.deploy):
+        source = RELEASE_ROOT if project.deploy == "release" else historical_source(project.deploy)
+        install = os.path.join(source, "install.py")
         if not os.path.isfile(install):
-            raise RuntimeError(f"发行根缺少 install.py：{RELEASE_ROOT}")
-        version = _release_version()
+            raise RuntimeError(f"发行根缺少 install.py：{source}")
+        version = _release_version(source)
+        tag = f"refs/tags/wf-v{version}"
+        if is_historical_tag(project.deploy) and tag != f"refs/tags/{project.deploy}":
+            raise RuntimeError(
+                f"部署来源 {project.deploy} 的清单版本推导出不一致的 tag：{tag}")
         done = project.run_tool([TOOL_PYTHON, install, "--target", project.root,
-                                 "--release-ref", f"refs/tags/wf-v{version}",
-                                 "--source", RELEASE_ROOT, "--confirm"])
+                                 "--release-ref", tag,
+                                 "--source", source, "--confirm"])
         if done.returncode != 0:
             raise RuntimeError("发行安装失败：\n%s\n%s" %
                                (done.stdout[-2000:], done.stderr[-2000:]))
@@ -273,8 +335,9 @@ def _deploy(project):
     raise RuntimeError(f"未知部署方式：{project.deploy}")
 
 
-def _release_version():
-    with open(os.path.join(RELEASE_ROOT, "wf-release.json"), "r", encoding="utf-8") as handle:
+def _release_version(source=None):
+    manifest = os.path.join(source or RELEASE_ROOT, "wf-release.json")
+    with open(manifest, "r", encoding="utf-8") as handle:
         return json.load(handle)["version"]
 
 
