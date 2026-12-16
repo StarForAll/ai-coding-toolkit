@@ -221,7 +221,7 @@
       "target_relative": ".wf/lib/wflib/projection.py"
     },
     {
-      "digest": "sha256:b6d401b8835766a0e158ac9fab7dee71c821ad18b7bffe25e2efdc1003bdcf15",
+      "digest": "sha256:b25e4ccdaaf98af184f73388cf222af3f801f4f322edd97bfe448cf8798a8791",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -251,7 +251,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:faf408f834dd4b2b48e484718313378094a08968111b241b7f715a33f4c14fe9",
+      "digest": "sha256:0628bb6e1abf99e88dbf43b3c78a630f177761dfb57cbf532272d9b0ee640737",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:de177433dec533b52e2b5f30790a14fd81afa1beae118ab8d0fd036a84e0c9a5",
+      "digest": "sha256:4750b9a108ec9d00f050644e66d3ce24f6d2b1329fbf715e697948cc8c18a02f",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -511,7 +511,7 @@
       "target_relative": ".wf/templates/user-workflow.md"
     },
     {
-      "digest": "sha256:25a7d5b5eff87a6332292b7a18e80b91a490d77a9ac2ac1dd734da512b239787",
+      "digest": "sha256:a7e8f579c386de2c761bc6546c9ca9fd68440dd981b1634a5b3383f2c3c7e679",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -521,7 +521,7 @@
       "target_relative": ".wf/workflows/control-flow.md"
     },
     {
-      "digest": "sha256:3ae82938b2cfae3fe351cbeb4f8099d7263b4ea809111b9d5504ecd321d68501",
+      "digest": "sha256:15a8dd497512f8639ab7920717a56c240b0fb2d97865ee0eb20599bc1839256d",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -781,7 +781,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:3c0e292080121fa312c3112f16f0ad897821dd619a7b1ff4b47d758a6f9238e4",
+    "rules_digest": "sha256:63b14071ea8334c37568cd9578c5a6c5dc2e18e631eaf3d1aecccc810b2bde44",
     "systems": [
       "linux"
     ],
@@ -1437,5 +1437,5 @@
       }
     ]
   },
-  "version": "0.0.81"
+  "version": "0.0.82"
 }

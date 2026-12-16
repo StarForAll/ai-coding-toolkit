@@ -7212,11 +7212,13 @@ def _abandon_resume(ctx, task_id, lock_handle):
     from . import lock as lock_mod
 
     moved_from = _moved_from(ctx.root, old_rel) or task.get("moved_from")
+    # 记录组提交的固定清单与内容身份（提交前固定、提交后按真实提交树核对）
+    record_expected = record_group_commit_ids(ctx.root, record_rel, old_rel=moved_from)
     try:
         lock_mod.outside(
             lock_handle, ctx.root,
             lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
-                                  moved_from=moved_from),
+                                  moved_from=moved_from, expected_ids=record_expected),
             holder_hint="task-abandon")
     except TaskError as exc:
         if exc.code != "WF_PERSISTENCE_FAILED":
@@ -7487,12 +7489,13 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     record_rel = os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")
     bind_record_identity(ctx.root, destination)
     moved_from = _moved_from(ctx.root, old_rel)
+    record_expected = record_group_commit_ids(ctx.root, record_rel, old_rel=moved_from)
     # 记录组提交同样是 git 子进程（可能含 hook/签名）：锁外执行，回锁后只做只读核对。
     try:
         lock_mod.outside(
             lock_handle, ctx.root,
             lambda: _commit_paths(ctx.root, [record_rel], f"wf: abandon {task_id}\n\nwf-task: {task_id}",
-                                  moved_from=moved_from),
+                                  moved_from=moved_from, expected_ids=record_expected),
             holder_hint="task-abandon")
     except TaskError as exc:
         if exc.code != "WF_PERSISTENCE_FAILED":
@@ -7639,6 +7642,96 @@ def _tracked_under(root, relative):
     return [line for line in (out or "").splitlines() if line.strip()]
 
 
+def record_group_commit_ids(root, record_rel, *, old_rel=None, force_paths=None):
+    """记录组提交的**固定文件清单与内容身份**（唯一实现，提交前固定、提交后核对）。
+
+    返回 `{路径: "<mode>:<blob>" | None}`：
+
+    - 已绑定 `archive_record_files` 的记录：直接取登记过的**固定文件集合**（含
+      `--include-check-logs` 强制纳入的日志）；没有绑定时才按目录当前实际文件枚举
+      （被 gitignore 排除的不进，除非在 `force_paths` 里被显式越过）；
+    - `old_rel` 下 HEAD 里已跟踪的旧路径：仍在磁盘上的按当前 git 内容身份，已经删除的记
+      `None`（提交树里必须没有它）。
+
+    调用方把这份映射作为 `_commit_paths(expected_ids=...)` 传入：它既是提交前的工作树
+    比对基准，也是提交后真实提交树的比对基准。目录授权因此不会"自然扩展"到提交期间
+    新增的未确认文件——新增文件不在清单里，提交前被拒或提交后被退回。
+    """
+    from . import paths as paths_mod
+
+    try:
+        record_rel = paths_mod.normalize(str(record_rel))
+    except paths_mod.InvalidPath as exc:
+        raise TaskError("WF_PATH_INVALID", {"reason": str(exc), "path": str(record_rel)})
+    try:
+        record = records.load_json(os.path.join(str(root), record_rel, "task.json"))
+    except Exception:      # noqa: BLE001 — 读取失败时回退到目录枚举，由身份核对兜底
+        record = None
+    fixed = (record.get("archive_record_files")
+             if isinstance(record, dict) else None)
+    if isinstance(fixed, dict):
+        ids = {}
+        for relative, identity in fixed.items():
+            normalized = os.path.normpath(str(relative)).replace(os.sep, "/")
+            if (not normalized or normalized in (".", "..")
+                    or normalized.startswith("../") or os.path.isabs(normalized)
+                    or not isinstance(identity, str)):
+                raise TaskError("WF_RECORD_INVALID", {
+                    "reason": "archive_record_files contains an invalid entry",
+                    "path": relative, "identity": identity,
+                    "exits": ["按 `inspect` 核对 task.json 的固定文件映射"]})
+            ids[f"{record_rel}/{normalized}"] = identity
+        # `task.json` 本身不进内容身份（身份字段在它里面），但它是记录组提交的成员；
+        # 提交前/提交树核对必须包含它，否则目录里的记录文件会被当成未确认文件。
+        task_rel = f"{record_rel}/task.json"
+        if os.path.lexists(os.path.join(str(root), task_rel)):
+            value = delivery_blob_ids(root, [task_rel]).get(task_rel)
+            if not isinstance(value, str) or not value or value == "unreadable":
+                raise TaskError("WF_PERSISTENCE_FAILED", {
+                    "reason": "task record cannot be hashed for the record-group commit",
+                    "path": task_rel})
+            ids[task_rel] = value
+        for path in _tracked_under(root, old_rel) if old_rel else []:
+            if path in ids:
+                continue
+            if os.path.lexists(os.path.join(str(root), path)):
+                ids.update(delivery_blob_ids(root, [path]))
+            else:
+                ids[path] = None
+        return ids
+    absolute = os.path.join(str(root), record_rel)
+    files = []
+    if os.path.isdir(absolute) and not os.path.islink(absolute):
+        for base, dirs, names in os.walk(absolute):
+            for name in names:
+                files.append(os.path.relpath(os.path.join(base, name), str(root))
+                             .replace(os.sep, "/"))
+            # 指向目录的符号链接不会被 os.walk 当文件列出，但 git 会把它记成一个条目
+            for name in list(dirs):
+                full = os.path.join(base, name)
+                if os.path.islink(full):
+                    files.append(os.path.relpath(full, str(root)).replace(os.sep, "/"))
+    elif os.path.lexists(absolute):
+        files.append(record_rel)
+    ignored = set(ignored_record_paths(root, [record_rel])) if files else set()
+    forced = set()
+    for item in force_paths or []:
+        try:
+            forced.add(paths_mod.normalize(str(item)))
+        except paths_mod.InvalidPath:
+            continue
+    files = sorted({path for path in files if path not in ignored or path in forced})
+    ids = delivery_blob_ids(root, files) if files else {}
+    for path in _tracked_under(root, old_rel) if old_rel else []:
+        if path in ids:
+            continue
+        if os.path.lexists(os.path.join(str(root), path)):
+            ids.update(delivery_blob_ids(root, [path]))
+        else:
+            ids[path] = None
+    return ids
+
+
 def ignored_record_paths(root, paths):
     """记录目录内被 gitignore 排除的文件（相对路径）；不强制暂存，只报告。
 
@@ -7667,30 +7760,61 @@ def ignored_record_paths(root, paths):
     return sorted(set(found))
 
 
-def _record_group_identity(root, directory):
-    """归档记录组的内容身份（唯一实现）：目录内文件摘要 + `task.json` 规范化投影。
+def _record_task_projection(record):
+    """任务记录里进入内容身份投影的字段（去掉身份字段与每次保存都会变的簿记字段）。"""
+    projected = dict(record)
+    for volatile in ("archive_record_identity", "archive_record_files",
+                     "updated_at", "revision"):
+        projected.pop(volatile, None)
+    return projected
 
-    文件键取**目录内相对路径**，所以目录从活动根移到归档根不改变身份；
-    `archive_record_identity` 字段本身不进入投影（它就是要写入的摘要）；
-    被 gitignore 排除的文件不进入身份（记录组提交也不带它们）。
-    读不出 `task.json` 时返回 None（调用方按"无法证明"处理，不折成空身份）。
+
+def _record_identity_digest(projected, files):
+    """记录组身份摘要的唯一算法：规范化投影 + 目录内相对文件摘要。"""
+    payload = {"task": projected, "files": files}
+    return "sha256:" + records.sha256_hex(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                   separators=(",", ":")).encode("utf-8"))
+
+
+def _record_git_identity_digest(projected, files):
+    """记录组 git 内容身份：投影 + 文件 `mode:blob`（仓库内容，与检出无关）。"""
+    payload = {"schema": "wf-record-git-v1", "task": projected, "files": files}
+    return "sha256:" + records.sha256_hex(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                   separators=(",", ":")).encode("utf-8"))
+
+
+def _record_group_files(root, directory, force_paths=None):
+    """记录组投影与目录内实际文件：`(projected_task, [(相对键, 仓库路径, 绝对路径)])`。
+
+    读不出 `task.json` 时返回 `(None, None)`（调用方按"无法证明"处理，不折成空身份）。
+    文件键取**目录内相对路径**，所以目录从活动根移到归档根不改变身份；被 gitignore
+    排除的文件不进入身份（记录组提交也不带它们），但显式强制纳入的路径（`force_paths`，
+    即 `--include-check-logs` 的最后一轮日志）是固定清单的一部分。
     """
+    from . import paths as paths_mod
+
     directory = os.path.abspath(str(directory))
     task_path = os.path.join(directory, "task.json")
     try:
         record = records.load_json(task_path)
     except Exception:      # noqa: BLE001 — 读不出即无法证明，不猜
-        return None
+        return None, None
     if not isinstance(record, dict):
-        return None
-    projected = dict(record)
+        return None, None
     # 身份字段本身与框架的簿记字段（每次 save 都会变的 updated_at/revision）不进投影：
     # 续做时的移动会 save_task，簿记变化不代表内容被改。
-    for volatile in ("archive_record_identity", "updated_at", "revision"):
-        projected.pop(volatile, None)
+    projected = _record_task_projection(record)
     project_rel = os.path.relpath(directory, str(root)).replace(os.sep, "/")
     ignored = set(ignored_record_paths(root, [project_rel]))
-    files = {}
+    forced = set()
+    for item in force_paths or []:
+        try:
+            forced.add(paths_mod.normalize(str(item)))
+        except paths_mod.InvalidPath:
+            continue
+    files = []
     for base, _dirs, names in os.walk(directory):
         for name in names:
             full = os.path.join(base, name)
@@ -7698,21 +7822,259 @@ def _record_group_identity(root, directory):
             if relative == "task.json":
                 continue
             absolute_rel = os.path.relpath(full, str(root)).replace(os.sep, "/")
-            if absolute_rel in ignored:
+            if absolute_rel in ignored and absolute_rel not in forced:
                 continue
-            files[relative] = records.file_digest(full)
-    payload = {"task": projected, "files": files}
-    return "sha256:" + records.sha256_hex(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True,
-                   separators=(",", ":")).encode("utf-8"))
+            files.append((relative, absolute_rel, full))
+    return projected, files
 
 
-def bind_record_identity(root, directory):
+def _record_group_identity(root, directory):
+    """旧版记录组内容身份（工作树原始字节摘要 + 投影）：只用于兼容已登记记录。"""
+    projected, files = _record_group_files(root, directory)
+    if projected is None:
+        return None
+    mapping = {relative: records.file_digest(full)
+               for relative, _absolute_rel, full in files}
+    return _record_identity_digest(projected, mapping)
+
+
+def _record_group_git_files(root, directory, force_paths=None):
+    """记录组的固定文件身份映射：`(projected_task, {目录内相对路径: "mode:blob"})`。
+
+    与工作树字节无关：LF/CRLF 检出、clean/smudge 过滤器、符号链接与可执行位都收敛到
+    Git 仓库内容的同一份身份，绑定、续做与 HEAD 复核因此可以逐项直接比较。
+    """
+    projected, files = _record_group_files(root, directory, force_paths)
+    if projected is None:
+        return None, None
+    ids = (delivery_blob_ids(root, [absolute_rel for _rel, absolute_rel, _full in files])
+           if files else {})
+    mapping = {}
+    for relative, absolute_rel, _full in files:
+        value = ids.get(absolute_rel)
+        if not isinstance(value, str) or not value or value == "unreadable":
+            return None, None
+        mapping[relative] = value
+    return projected, mapping
+
+
+def _record_group_git_identity(root, directory, force_paths=None):
+    """记录组内容身份（当前格式）：投影 + 每个文件的 git 内容身份 `mode:blob`。"""
+    projected, mapping = _record_group_git_files(root, directory, force_paths)
+    if projected is None:
+        return None
+    return _record_git_identity_digest(projected, mapping)
+
+
+def _git_check_ignored(root, relative):
+    result = subprocess.run(["git", "check-ignore", "-q", "--", relative],
+                            cwd=str(root), capture_output=True, text=True, check=False)
+    return result.returncode == 0
+
+
+def _head_record_blobs(root, record_rel):
+    """HEAD 记录目录下的 blob 条目 `{仓库相对路径: (mode, blob_sha)}`；读不出返回 None。"""
+    from . import paths as paths_mod
+
+    proc = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--full-tree",
+         "HEAD", "--", paths_mod.git_literal(record_rel)],
+        cwd=str(root), capture_output=True, check=False)
+    if proc.returncode != 0:
+        return None
+    entries = {}
+    for raw in proc.stdout.split(b"\0"):
+        if not raw:
+            continue
+        meta, _, raw_path = raw.partition(b"\t")
+        parts = meta.split(b" ")
+        if len(parts) < 3 or parts[1] != b"blob":
+            continue
+        entries[raw_path.decode("utf-8", "surrogateescape")] = (parts[0].decode(),
+                                                                parts[2].decode())
+    return entries
+
+
+def _head_blob_filtered_bytes(root, head_sha, repo_rel):
+    """按 HEAD 的 `.gitattributes` 做检出形态转换后的字节（eol/clean/smudge 对照）。"""
+    env = dict(os.environ, GIT_ATTR_SOURCE=head_sha)
+    proc = subprocess.run(
+        ["git", "-c", "safe.directory=*", "cat-file", "--filters",
+         f"--path={repo_rel}", f"{head_sha}:{repo_rel}"],
+        cwd=str(root), capture_output=True, env=env, check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _legacy_forced_check_logs(root, record_rel, committed_task, head_files, head_sha):
+    """旧格式记录里可自证的 `--include-check-logs` 成员（仓库相对路径集合）。
+
+    旧格式的 `archive_record_identity` 只按原始字节摘要排除 ignore 文件，没有文件映射；
+    升级后读取侧不能简单地拒绝所有额外忽略文件（那会把合法的强制日志判成注入），也
+    不能无条件接受（那会放过 hook 注入）。这里只认**任务记录自己引用过、且日志摘要
+    （`log_digest`）与 HEAD 字节仍相符**的 `check-logs/` 成员——旧归档对强制日志的唯一
+    可证事实就是任务记录里的运行证据。
+    """
+    moved = str((committed_task or {}).get("moved_from") or "").strip().strip("/")
+    record_rel = str(record_rel).strip().strip("/")
+    commands = []
+
+    def _commands(entry):
+        if not isinstance(entry, dict):
+            return
+        for command in entry.get("commands") or []:
+            if isinstance(command, dict):
+                commands.append(command)
+
+    _commands((committed_task or {}).get("check"))
+    for entry in (committed_task or {}).get("check_history") or []:
+        _commands(entry)
+    for command in (((committed_task or {}).get("execution") or {})
+                    .get("verification_runs") or []):
+        if isinstance(command, dict):
+            commands.append(command)
+    proven = set()
+    for command in commands:
+        reference = str(command.get("evidence_ref") or "").strip().replace("\\", "/")
+        digest = command.get("log_digest")
+        if not reference or not isinstance(digest, str) or not digest:
+            continue
+        if moved and reference.startswith(moved + "/"):
+            reference = record_rel + reference[len(moved):]
+        elif "check-logs/" in reference:
+            reference = record_rel + "/" + reference[reference.index("check-logs/"):]
+        if not reference.startswith(record_rel + "/check-logs/"):
+            continue
+        entry = head_files.get(reference)
+        if not entry:
+            continue
+        _mode, blob = entry
+        raw = _blob_digest(root, head_sha, blob)
+        if raw == digest:
+            proven.add(reference)
+            continue
+        filtered = _head_blob_filtered_bytes(root, head_sha, reference)
+        if filtered is not None and ("sha256:" + records.sha256_hex(filtered)) == digest:
+            proven.add(reference)
+    return proven
+
+
+def committed_record_identity_problems(root, record_rel, committed_task):
+    """核对 HEAD 已提交的记录组内容是否仍等于 `task.json` 里登记的身份（唯一实现）。
+
+    当前格式（`archive_record_files`）按 HEAD 树**逐文件精确比对**：记录下来的固定文件
+    集合必须与提交树完全一致——缺失、新增、删除、模式或内容变化都判不可核实。读取侧
+    不再猜哪些忽略文件“可能合法”，因此 `pre-commit` 强制暂存到 `check-logs/` 的未确认
+    文件不会被排除在核对之外；`--include-check-logs` 的合法日志在写入时已进入固定文件
+    映射。旧记录没有文件映射时按原始字节/HEAD 属性过滤形态兼容核对，但只要提交树里存在
+    身份映射无法覆盖的额外忽略文件，同样判不可核实（不再声称完成）。
+    """
+    recorded = (committed_task or {}).get("archive_record_identity")
+    if not recorded:
+        return True, {"reason": "no recorded identity (legacy record)"}
+    blobs = _head_record_blobs(root, record_rel)
+    if blobs is None:
+        return False, {"reason": "HEAD record directory is unreadable",
+                       "expected": recorded, "record": record_rel}
+    prefix = str(record_rel).rstrip("/") + "/"
+    task_path = prefix + "task.json"
+    files = {path: entry for path, entry in blobs.items() if path != task_path}
+    projected = _record_task_projection(committed_task)
+    actual = {path[len(prefix):]: f"{mode}:{blob}"
+              for path, (mode, blob) in files.items()}
+    recorded_files = committed_task.get("archive_record_files")
+    if isinstance(recorded_files, dict):
+        if _record_git_identity_digest(projected, recorded_files) != recorded:
+            return False, {
+                "reason": "record group identity fields disagree",
+                "expected": recorded, "record": record_rel,
+                "files": sorted(actual)}
+        missing = sorted(set(recorded_files) - set(actual))
+        extra = sorted(set(actual) - set(recorded_files))
+        changed = sorted(path for path in set(actual) & set(recorded_files)
+                         if actual[path] != recorded_files[path])
+        if missing or extra or changed:
+            return False, {
+                "reason": "committed record group content does not match its recorded identity",
+                "expected": recorded, "record": record_rel,
+                "missing": missing, "extra": extra, "changed": changed,
+                "files": sorted(actual)}
+        return True, {"identity": "verified", "mode": "files"}
+
+    # 旧记录：只有合并摘要，没有固定文件映射。先按“全部已提交文件”核；再按任务记录
+    # 自证的强制日志排除；最后才按“排除当前 ignore 的文件”核。任何无法自证的额外忽略
+    # 文件（hook 注入、来源不明的日志）都判不可核实，不能被“排除整个目录”的候选放过。
+    ignored = {path for path in files if _git_check_ignored(root, path)}
+    all_files = {path[len(prefix):]: entry for path, entry in files.items()}
+    non_ignored = {relative: entry for relative, entry in all_files.items()
+                   if prefix + relative not in ignored}
+    head_sha = scope.head(root)
+    if not head_sha:
+        return False, {"reason": "HEAD is unavailable", "expected": recorded,
+                       "record": record_rel}
+
+    def _legacy_map(candidates, filtered):
+        mapping = {}
+        for relative, (_mode, blob) in candidates.items():
+            if filtered:
+                data = _head_blob_filtered_bytes(root, head_sha, prefix + relative)
+                if data is None:
+                    return None
+                mapping[relative] = "sha256:" + records.sha256_hex(data)
+            else:
+                digest = _blob_digest(root, head_sha, blob)
+                if digest is None:
+                    return None
+                mapping[relative] = digest
+        return mapping
+
+    extra_ignored = sorted(set(all_files) - set(non_ignored))
+    # 全部已提交文件本身能复现摘要 → 内容证明成立（不因忽略规则变化误伤）。
+    for filtered in (False, True):
+        mapping = _legacy_map(all_files, filtered)
+        if mapping is not None and _record_identity_digest(projected, mapping) == recorded:
+            return True, {"identity": "verified",
+                          "mode": "filtered" if filtered else "blob"}
+    proven = _legacy_forced_check_logs(root, record_rel, committed_task, files, head_sha)
+    unproven = sorted(path for path in extra_ignored if prefix + path not in proven)
+    if unproven:
+        return False, {
+            "reason": "legacy record identity cannot prove ignored record-group members",
+            "expected": recorded, "record": record_rel,
+            "unconfirmed": unproven}
+    candidates = [non_ignored]
+    without_proven = {relative: entry for relative, entry in all_files.items()
+                      if prefix + relative not in proven}
+    if without_proven != all_files and without_proven != non_ignored:
+        candidates.append(without_proven)
+    without_proven_non_ignored = {relative: entry for relative, entry in non_ignored.items()
+                                  if prefix + relative not in proven}
+    if without_proven_non_ignored != non_ignored:
+        candidates.append(without_proven_non_ignored)
+    for candidates_map in candidates:
+        for filtered in (False, True):
+            mapping = _legacy_map(candidates_map, filtered)
+            if mapping is None:
+                continue
+            if _record_identity_digest(projected, mapping) == recorded:
+                return True, {"identity": "verified",
+                              "mode": "filtered" if filtered else "blob"}
+    return False, {
+        "reason": "committed record group content does not match its recorded identity",
+        "expected": recorded, "record": record_rel,
+        "files": sorted(actual),
+    }
+
+
+def bind_record_identity(root, directory, force_paths=None):
     """把当前记录组的内容身份写进 `task.json`（**记录组提交之前**调用）。
 
     这是"路径授权只覆盖被授权的那份内容"的落点：首次归档/放弃时把当时的内容身份固定
     下来，提交失败后的重入按它逐字节核对；之后任何人改了记录组内容，旧授权都不能
     再自动覆盖（0.0.79 复现的 J01 在实例记录组上的同类问题）。
+
+    `force_paths` 是本次显式强制纳入的忽略日志（`--include-check-logs`）；它们进入
+    **固定文件身份映射**，因此读取侧可以按 HEAD 逐文件精确比对，不需要猜哪些忽略文件
+    是合法的。
     """
     task_path = os.path.join(str(directory), "task.json")
     try:
@@ -7721,11 +8083,14 @@ def bind_record_identity(root, directory):
         return None
     if not isinstance(record, dict):
         return None
-    record.pop("archive_record_identity", None)
-    identity = _record_group_identity(root, directory)
-    if not identity:
+    projected, mapping = _record_group_git_files(root, directory, force_paths)
+    if projected is None:
         return None
+    identity = _record_git_identity_digest(projected, mapping)
+    record.pop("archive_record_identity", None)
+    record.pop("archive_record_files", None)
     record["archive_record_identity"] = identity
+    record["archive_record_files"] = mapping
     records.write_json(task_path, record)
     return identity
 
@@ -7739,15 +8104,57 @@ def verify_record_identity(root, task, directory):
       核过后补写身份（`adopted_legacy`），之后的续做按绑定严格核。
     """
     identity = (task or {}).get("archive_record_identity")
-    current = _record_group_identity(root, directory)
-    if identity:
-        if current != identity:
+    recorded_files = (task or {}).get("archive_record_files")
+    if identity and isinstance(recorded_files, dict):
+        # 当前格式：逐文件固定身份。除内容变化外还要求目录里没有新增的**未忽略**文件
+        # （忽略文件不随记录组提交；强制纳入的日志由调用方 rebind 进固定映射）。
+        projected = _record_task_projection(task)
+        if _record_git_identity_digest(projected, recorded_files) != identity:
+            return False, {
+                "reason": "record group identity fields disagree",
+                "expected": identity,
+                "record": os.path.relpath(directory, str(root)).replace(os.sep, "/"),
+                "exits": ["按 `inspect` 核对 `archive_record_identity` 与 "
+                          "`archive_record_files` 是否一致；不要按其中一份继续提交"]}
+        problems = []
+        for relative, expected in recorded_files.items():
+            if (not isinstance(relative, str) or not relative
+                    or os.path.isabs(relative) or relative.startswith("..")):
+                problems.append({"path": relative, "reason": "invalid recorded path"})
+                continue
+            absolute = os.path.join(str(directory), *relative.split("/"))
+            absolute_rel = os.path.relpath(absolute, str(root)).replace(os.sep, "/")
+            current = delivery_blob_ids(root, [absolute_rel]).get(absolute_rel)
+            if current != expected:
+                problems.append({"path": relative, "expected": expected,
+                                 "current": current,
+                                 "reason": "content changed, missing, or mode changed"})
+        _, current_files = _record_group_files(root, directory)
+        recorded_keys = set(recorded_files)
+        # `_record_group_files` 已排除忽略文件；目录里其余非忽略文件都必须属于固定映射。
+        for relative, _absolute_rel, _full in current_files:
+            if relative not in recorded_keys:
+                problems.append({"path": relative, "reason": "file is not in the fixed record set"})
+        if problems:
             return False, {
                 "reason": "record group content changed after the archive attempt",
-                "expected": identity, "current": current,
+                "expected": identity, "current": None, "problems": problems,
                 "exits": ["按 `inspect` 核对归档目录里被改动的文件与 Git 锚点",
                           "不要用原授权提交变化后的内容；由人核对后按当前事实重新处置"]}
-        return True, {"identity": "verified"}
+        return True, {"identity": "verified", "mode": "files"}
+    if identity:
+        current = _record_group_git_identity(root, directory)
+        if current == identity:
+            return True, {"identity": "verified", "mode": "git"}
+        # 兼容 0.0.80/0.0.81 绑定的旧格式（工作树原始字节摘要）
+        legacy = _record_group_identity(root, directory)
+        if legacy == identity:
+            return True, {"identity": "verified", "mode": "legacy"}
+        return False, {
+            "reason": "record group content changed after the archive attempt",
+            "expected": identity, "current": current or legacy,
+            "exits": ["按 `inspect` 核对归档目录里被改动的文件与 Git 锚点",
+                      "不要用原授权提交变化后的内容；由人核对后按当前事实重新处置"]}
     plan = (task or {}).get("plan") or {}
     approved = plan.get("artifacts") or []
     if approved:
@@ -7823,7 +8230,8 @@ def _commit_sha(root, stdout, before_head, git):
     return sha
 
 
-def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None, precommit_check=False):
+def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None,
+                  precommit_check=False, committer_name=None):
     """按精确路径暂存并提交：不捎带索引中的其他内容，提交后回读核对（机制稿 §5.3）。
 
     **提交内容一致性（R1）**：`expected_ids` 给定时在任何 `git add` 之前核对（见
@@ -7843,8 +8251,15 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     由调用方在归档/完成回显 `record_ignored` 与出口（2026-11-30 盲审 F1：机制稿要求
     “报告需处理，而非强制暂存”）。`--include-check-logs` 是越过 ignore 的**可选**通道：
     只有调用方显式把它转成 `force_paths` 才对那些日志 `git add -f`。
+
+    `committer_name`：只给实例结案记录组用——把唯一结案令牌写进提交的 committer 名字。
+    `rebase --autosquash` 会用当前用户重写提交的 committer（但保留提交消息），因此读取侧
+    可以把“消息 trailer 相同但 committer 已被改写”的整合历史判为来源不可证明。
     """
     from . import paths as paths_mod
+
+    # 调用方给的固定身份不就地改写：`moved_from` 自动发现的删除只补进本函数的副本。
+    expected_ids = dict(expected_ids) if expected_ids is not None else None
 
     authorized = []
     pending = None
@@ -7877,9 +8292,9 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     authorized = sorted(set(authorized))
     if not authorized:
         return {"committed": False, "reason": "no paths"}
-    def git(*args):
+    def git(*args, env=None):
         return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(root),
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, check=False, env=env)
 
     def _spec(path):
         # git 的 pathspec 默认按 glob 解析：`[id]` 会被当字符类、`*` 会被当通配。
@@ -7894,7 +8309,11 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
         for token in ([moved_from] if isinstance(moved_from, str) else list(moved_from)):
             for path in _deleted_paths(root, str(token or "").strip()):
                 try:
-                    staging.append(paths_mod.normalize(path))
+                    normalized = paths_mod.normalize(path)
+                    staging.append(normalized)
+                    if expected_ids is not None:
+                        # 自动并入的删除同样是"必须没有"的固定条目（不是新增内容）
+                        expected_ids.setdefault(normalized, None)
                 except paths_mod.InvalidPath as exc:
                     # 无法表示就整批拒绝：静默跳过会让"旧文件仍在 HEAD"却报成功（第二十三轮复审 N23-2）
                     raise TaskError("WF_PATH_INVALID", {
@@ -7926,7 +8345,15 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
         }, next_="这些路径上有你自己的独立暂存：先提交它或取消暂存，然后重入同一命令")
     # 已在 HEAD 满足的路径：不暂存、不提交（J02）。这不是"拒绝预暂存"：它只跳过
     # **没有差异**的路径，用户对这些路径的索引原样保留；真正需要提交的路径照常处理。
-    satisfied = [path for path in staging if _head_satisfied(root, path, git, _spec)]
+    if expected_ids is not None:
+        # 固定清单给定时，"已在 HEAD 满足"必须按**清单里的每个文件**核：目录路径在 HEAD
+        # 里存在、已跟踪文件也未改，不足以证明清单里的新成员（例如 `--include-check-logs`
+        # 强制入库的忽略日志）已经入库——否则会在重入/续做时跳过提交，回执说完成而文件
+        # 从未进入历史。
+        satisfied = [path for path in staging
+                     if _expected_head_satisfied(root, path, expected_ids, git, _spec)]
+    else:
+        satisfied = [path for path in staging if _head_satisfied(root, path, git, _spec)]
     staging = [path for path in staging if path not in satisfied]
     if not staging:
         # `paths` 保持旧契约（本操作"满足"的路径集合，含已在 HEAD 的那份）；
@@ -7984,7 +8411,10 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     if expected_ids is not None:
         _require_expected_delivery(root, staging, expected_ids)
     before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
-    commit = git("commit", "-m", message, "--", *[_spec(item) for item in staging])
+    commit_env = (dict(os.environ, GIT_COMMITTER_NAME=committer_name)
+                  if committer_name else None)
+    commit = git("commit", "-m", message, "--", *[_spec(item) for item in staging],
+                 env=commit_env)
     commit = commit
     if commit.returncode != 0:
         restored, restore_detail = _restore_index(root, index_before, staging, git, _spec)
@@ -8009,15 +8439,20 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     # 于是越权内容随这次提交进历史——2026-12-15 复核缺陷 12）。
     changed = []
     if expected_ids is not None:
-        changed = sorted(path for path in staging
-                         if _tree_id(path) != (expected_ids or {}).get(path))
+        changed = sorted(path for path in expected_ids
+                         if _tree_id(path) != expected_ids.get(path))
     # `--no-renames` 是**范围核对的前提**：`show --name-only` 在 `diff.renames=true` 时会把
     # 同 blob 的删除+新增折叠成 `R100 old -> new`，只列目标路径——越权删除因此逃过授权范围
     # 核对（2026-12-15 复核缺陷 14：结案提交里带上了 `D prior-release-cases.md` 却报 persisted）。
     shown = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
     committed = [item for item in (shown.stdout or "").split("\0") if item.strip()]
-    extra = [path for path in committed
-             if not any(path == item or path.startswith(item + "/") for item in staging)]
+    if expected_ids is not None:
+        # 固定清单是**封闭集合**：提交里出现清单之外的路径就是未确认内容（目录授权不得
+        # 自然扩展到提交期间新增的文件）。
+        extra = sorted(path for path in committed if path not in expected_ids)
+    else:
+        extra = [path for path in committed
+                 if not any(path == item or path.startswith(item + "/") for item in staging)]
     if changed or extra:
         # 两条都在这里收口：不一致的提交不能留在分支上。`update-ref` 带 old-value 做 CAS
         # （HEAD 仍是这次提交、父仍是提交前的 HEAD 才退回）；退回成功才把索引恢复成提交前
@@ -8027,9 +8462,17 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
         restored, restore_detail = (False, {"reason": "commit stays on the branch"})
         if rolled_back:
             restored, restore_detail = _restore_index(root, index_before, staging, git, _spec)
-        reason = ("commit content does not match the precheck content" if changed
+        # 固定清单只由**目录**（记录组）构成时，目录里多出的未确认文件属于"提交内容与
+        # 预检不一致"，不是"路径越出授权"：用同一个持久化失败码，调用方能补阶段事实。
+        under_directory = [path for path in extra
+                           if any(path.startswith(str(item).rstrip("/") + "/")
+                                  and os.path.isdir(os.path.join(str(root), str(item)))
+                                  for item in staging)]
+        reason = ("commit content does not match the precheck content"
+                  if changed or under_directory
                   else "commit contains paths outside the authorized set")
-        code = "WF_PERSISTENCE_FAILED" if changed else "WF_COMMIT_NOT_AUTHORIZED"
+        code = ("WF_PERSISTENCE_FAILED" if changed or under_directory
+                else "WF_COMMIT_NOT_AUTHORIZED")
         facts = {"reason": reason, "commit": sha, "changed": changed, "extra": extra,
                  "paths": changed or extra, "rolled_back": rolled_back,
                  "head_moved": not rolled_back,
@@ -8097,6 +8540,33 @@ def _commit_stage_failure(exc, *, stage, task_id, retry, committed=None):
     return TaskError(getattr(exc, "code", None) or "WF_PERSISTENCE_FAILED", facts, next_=None)
 
 
+def _unexpected_group_paths(root, staging, expected):
+    """固定清单之外、当前确实存在的目录内文件（唯一判据）。
+
+    被 gitignore 排除且没有被 `force_paths` 纳入清单的文件不算"未确认"：`git add -A`
+    本来就不会带上它们，记录组提交也明确尊重用户 ignore。
+    """
+    unexpected = []
+    for path in staging or []:
+        absolute = os.path.join(str(root), path)
+        if not os.path.isdir(absolute) or os.path.islink(absolute):
+            continue
+        ignored = set(ignored_record_paths(root, [path]))
+        for base, dirs, names in os.walk(absolute):
+            for name in names:
+                relative = os.path.relpath(os.path.join(base, name), str(root)) \
+                    .replace(os.sep, "/")
+                if relative not in expected and relative not in ignored:
+                    unexpected.append(relative)
+            for name in list(dirs):
+                full = os.path.join(base, name)
+                if os.path.islink(full):
+                    relative = os.path.relpath(full, str(root)).replace(os.sep, "/")
+                    if relative not in expected and relative not in ignored:
+                        unexpected.append(relative)
+    return sorted(set(unexpected))
+
+
 def _require_expected_delivery(root, staging, expected):
     """R1 的提交前核对：工作树的 **git 内容身份**必须仍等于预检看过的那一份（唯一实现）。
 
@@ -8104,25 +8574,35 @@ def _require_expected_delivery(root, staging, expected):
     它把该路径的索引恢复成 HEAD，会连用户已暂存的部分改动一起清掉（实测丢暂存）。
     在 add 之前拒绝就没有需要撤销的副作用，索引原样留给开发者。
 
+    **目录要按固定清单核对**（L01）：记录组提交传的是归档目录，`git add -A -- <目录>`
+    会把提交期间新出现的文件一起暂存。这里在提交前把目录展开成实际文件，和调用方固定的
+    清单比较：清单之外的新文件同样算"内容在预检之后变了"，不进入索引。
+
     **声明边界**：`git commit -m <msg> -- <精确路径>` 会再读一次工作树；这次读取与提交之间
     仍有极小窗口。窗口内的并发改写无法在提交前原子拦住（那要持有 git 的索引锁），由提交后的
     **提交树 blob 身份**兜底报出（`commit content does not match the precheck content`，
     记录不进终态），不伪造"已拦住"。
     """
-    actual = delivery_blob_ids(root, staging)
-    changed = sorted(path for path in staging if actual.get(path) != (expected or {}).get(path))
-    if not changed:
+    expected = expected or {}
+    keys = sorted(expected)
+    actual = delivery_blob_ids(root, keys) if keys else {}
+    changed = sorted(path for path in keys if actual.get(path) != expected.get(path))
+    unexpected = _unexpected_group_paths(root, staging, expected)
+    if not changed and not unexpected:
         return
-    raise TaskError("WF_PERSISTENCE_FAILED", {
-        "reason": "delivery content changed after precheck",
-        "paths": changed,
-        "expected": {path: (expected or {}).get(path) for path in changed},
+    facts = {
+        "reason": ("delivery content changed after precheck" if changed else
+                   "authorized directory gained files that were not fixed before the commit"),
+        "paths": changed or unexpected,
+        "expected": {path: expected.get(path) for path in changed},
         "actual": {path: actual.get(path) for path in changed},
+        "unexpected_files": unexpected,
         "index_untouched": True,
         "exits": ["重跑 Check 后再归档：让 Check 看到的字节就是将要提交的字节",
                   "另一会话正在改同一路径时，先让对方提交或把这些路径移出本次提交面",
                   "索引未被 reset：已暂存的其他改动原样保留"],
-    })
+    }
+    raise TaskError("WF_PERSISTENCE_FAILED", facts)
 
 
 def _head_satisfied(root, path, git, spec):
@@ -8140,6 +8620,32 @@ def _head_satisfied(root, path, git, spec):
         return False
     diff = git("diff", "--quiet", "HEAD", "--", spec(path))
     return diff.returncode == 0
+
+
+def _expected_head_satisfied(root, path, expected, git, spec):
+    """固定清单给定时，"已在 HEAD 满足"的判据（唯一实现）。
+
+    目录路径在 HEAD 里存在、已跟踪文件也未改，不足以证明**清单里的每个文件**都已入库：
+    清单可能包含 HEAD 里还没有的新成员（强制入库的忽略日志、补写的新记录）。这里按清单
+    逐项比较 HEAD 树里的 `mode:blob`，并要求工作树没有清单之外的新文件；全部一致才算
+    满足、才允许跳过提交。
+    """
+    absolute = os.path.join(str(root), path)
+    if not (os.path.isdir(absolute) and not os.path.islink(absolute)):
+        return _head_satisfied(root, path, git, spec)
+    prefix = str(path).rstrip("/") + "/"
+    under = {item: identity for item, identity in expected.items()
+             if item == path or item.startswith(prefix)}
+    if not under:
+        return _head_satisfied(root, path, git, spec)
+    head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+    tree = _tree_entries(str(root), head) if head else {}
+    for relative, identity in under.items():
+        entry = tree.get(relative)
+        head_id = f"{entry[0]}:{entry[1]}" if entry else None
+        if head_id != identity:
+            return False
+    return not _unexpected_group_paths(root, [path], under)
 
 
 def index_conflicts(root, paths, git, spec):
@@ -8485,6 +8991,16 @@ def archive_persisted(root, task, lower_override=None):
                            cwd=str(root), capture_output=True, text=True,
                            check=False).stdout.strip()
     if _matches(head_blob):
+        # 先核**已提交**记录组身份，再看工作树差异：HEAD 里的记录组若不等于登记身份，
+        # 即使工作树另有差异也只是"坏提交 + 现场"，不能退回可续做的 pending（分支策略
+        # 拒绝回退后重入会得到同一坏 HEAD，永远补不齐）。0.0.81 的缺陷形态正是如此。
+        committed_task = json.loads(head_blob) if isinstance(head_blob, str) else None
+        identity_ok, identity_facts = committed_record_identity_problems(
+            root, record_rel, committed_task)
+        if not identity_ok:
+            return {"persisted": False, "verifiable": False, "state": "unverifiable",
+                    "reason": identity_facts.get("reason"),
+                    "record": record_file, "record_identity": identity_facts}
         if not dirty:
             old_rel = task.get("moved_from")
             if old_rel and scope.git(root, "cat-file", "-e",
@@ -8729,15 +9245,24 @@ def resume_archived_record_group(ctx, task_id, lock_handle, *, include_check_log
                  "blocked": code_, "blocked_facts": facts_}, lock_handle)
     business = {"committed": False, "paths": [],
                 "skipped": "record-only resume; business commit belongs to the first pass"}
+    move_source = (_moved_from(ctx.root, old_rel) or task.get("moved_from"))
+    force_record_paths = (_last_check_log_paths(ctx.root, record_rel)
+                          if include_check_logs else None)
+    if force_record_paths:
+        # 本次显式强制纳入的日志并入固定文件映射（首次绑定时可能没有给旗标）；映射变化
+        # 只增加证据日志成员，不改动记录内容，随本次记录组提交一起入库。
+        bind_record_identity(ctx.root, directory, force_paths=force_record_paths)
+        task = records.load_json(os.path.join(directory, "task.json")) or task
+    record_expected = record_group_commit_ids(
+        ctx.root, record_rel, old_rel=move_source, force_paths=force_record_paths)
     try:
         commit_result = lock_mod.outside(
             lock_handle, ctx.root,
             lambda: _commit_paths(ctx.root, [record_rel],
                                   f"wf: archive {task_id}\n\nwf-task: {task_id}",
-                                  moved_from=(_moved_from(ctx.root, old_rel)
-                                              or task.get("moved_from")),
-                                  force_paths=(_last_check_log_paths(ctx.root, record_rel)
-                                               if include_check_logs else None)),
+                                  moved_from=move_source,
+                                  force_paths=force_record_paths,
+                                  expected_ids=record_expected),
             holder_hint="archive")
     except TaskError as exc:
         if exc.code != "WF_PERSISTENCE_FAILED":
@@ -8772,14 +9297,23 @@ def _parent_of(root, commit):
 
 
 def _record_committed(root, record_rel):
-    """记录目录已进入提交且无未提交差异。"""
+    """记录目录已进入提交、无未提交差异，且内容仍是登记的记录组身份。"""
     tracked = subprocess.run(["git", "ls-files", "--error-unmatch", f"{record_rel}/task.json"],
                              cwd=str(root), capture_output=True, text=True, check=False)
     if tracked.returncode != 0:
         return False
     status = subprocess.run(["git", "status", "--porcelain", "--", record_rel],
                             cwd=str(root), capture_output=True, text=True, check=False).stdout.strip()
-    return status == ""
+    if status:
+        return False
+    try:
+        record = records.load_json(os.path.join(str(root), record_rel, "task.json"))
+    except Exception:      # noqa: BLE001 — 记录读不出即不能证明身份一致
+        return False
+    if not isinstance(record, dict):
+        return False
+    ok, _facts = committed_record_identity_problems(root, record_rel, record)
+    return ok
 
 
 def _committed_text(root, sha, path):
@@ -9861,21 +10395,29 @@ def cmd_archive(ctx, args):
         old_rel = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
         moved = _move_task(ctx.root, path, destination, task)
         save_task(ctx.root, moved, task)
-        bind_record_identity(ctx.root, moved)
         record_rel = os.path.relpath(moved, str(ctx.root)).replace(os.sep, "/")
+        force_record_paths = (_last_check_log_paths(ctx.root, record_rel)
+                              if args.flag("--include-check-logs") else None)
+        # 绑定发生在强制日志清单确定之后：`--include-check-logs` 纳入的日志属于固定文件
+        # 映射，读取侧因此可以逐文件精确比对，不必猜哪些忽略文件是合法的。
+        bind_record_identity(ctx.root, moved, force_paths=force_record_paths)
         # 记录段要连**旧位置的删除**一起提交（否则 `D .wf/tasks/<旧任务目录>/*` 留在工作树里），
         # 但只能提交 HEAD 里**确实存在**的旧路径：首次归档的任务目录从未入库，
         # 把它当 pathspec 会让 `git add` 直接失败（"did not match any file(s) known to git"）。
         commit_paths = [record_rel] + _tracked_under(ctx.root, old_rel)
+        move_source = (_moved_from(ctx.root, old_rel) or task.get("moved_from"))
+        # 记录组提交的固定文件清单与内容身份：目录授权只覆盖此刻的这一份内容，
+        # 提交期间新增/改写/删除的文件都会在提交前或提交树核对时被拦下。
+        record_expected = record_group_commit_ids(
+            ctx.root, record_rel, old_rel=move_source, force_paths=force_record_paths)
         # 记录组提交同样是 git 子进程；释放项目锁，避免 hook/签名拖住其他会话。
         archive_lock.release()
         try:
             commit_result = _commit_paths(ctx.root, commit_paths,
                                           f"wf: archive {task_id}\n\nwf-task: {task_id}{chain_head}",
-                                          moved_from=(_moved_from(ctx.root, old_rel)
-                                                      or task.get("moved_from")),
-                                          force_paths=(_last_check_log_paths(ctx.root, record_rel)
-                                                       if args.flag("--include-check-logs") else None))
+                                          moved_from=move_source,
+                                          force_paths=force_record_paths,
+                                          expected_ids=record_expected)
         except TaskError as exc:
             if exc.code != "WF_PERSISTENCE_FAILED":
                 raise

@@ -214,6 +214,9 @@ def run_view(ctx, run):
         "record_unprovable": settlement.get("record_unprovable") or [],
         # 记录组已闭合但结案提交改了授权之外的路径（历史已污染、不隐式改写）：只给诊断。
         "record_scope_problem": settlement.get("record_scope_problem"),
+        # 结案提交来源的分级证据：verified / violation / insufficient / not_applicable。
+        # 证据不足（浅历史边界、合并压缩整合）不否定当前内容完整性，也不得据此宣称越权。
+        "record_scope_evidence": settlement.get("record_scope_evidence"),
         "complete": bool(settlement.get("complete")),
         "closing_objects_missing": bool(settlement.get("closing_objects_missing")),
         "in_flight_tasks": [item.get("task") for item in settlement.get("in_flight") or []],
@@ -342,6 +345,13 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
             _mode = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
             return ("实例已落终态，但子任务记录组未闭合：先按 `" + str(_resume) +
                     "` 续做记录组提交，再重入 `" + _mode + "` 核对（不要把它当作已完整持久化）")
+        if (run.get("record_scope_evidence") or {}).get("state") == "insufficient":
+            # 当前内容完整性成立，但结案提交的来源不可证明（浅历史边界/合并压缩整合）：
+            # 不再建议 revert，也不要求补提交；要来源证明只能换完整历史核对。
+            return ("实例已结束，记录组内容身份与完成判据一致；本检出无法证明结案提交的来源"
+                    "（浅历史边界或合并/压缩整合，父提交不可达或混入别的历史）：只读 "
+                    "`run locate` 查看结果；需要来源证明时在完整历史上核对，"
+                    "不要据此 revert、重置或改写已完成记录")
         return "实例已结束：只读 `run locate` 查看结果"
     if run.get("closing_mode"):
         resume = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"

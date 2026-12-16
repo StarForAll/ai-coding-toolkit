@@ -91,6 +91,7 @@
   `other_task_commits` 列出对方提交与路径；不因文件相交阻断任何一方。只有对方显式 `stop --keep`
   登记的路径（d 档）才要求先表态（排除/对方处置/人裁）。
 - 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`（`facts.stage=archive.business|archive.record` 指明失败段、`facts.committed` 回显已落地的业务提交，按 `facts.exits` 重入同一 `archive` 续做——业务/记录提交都按精确路径幂等，不会重复；不要另开对象或手改记录）；触碰面相交按 `touch_overlap` 事实由人/AI 判断。
+  记录组提交前固定归档目录的**文件清单与内容身份**：`pre-commit` 等提交期间改写、追加或删除记录会让本次提交退回（HEAD 不前移、索引按提交前恢复，`facts.changed`/`facts.extra`/`facts.expected` 给出偏离路径与原身份）；恢复被核过的那份字节（可用 `expected` 的 blob 身份核对原内容）或重跑 Check 后再重入，不要拿变化后的内容重试。归档后 `archive_persisted` 也按 HEAD 重算 `task.json` 登记的记录组身份（新记录按 `archive_record_files` 逐文件精确比对）：缺失、新增或内容不符判不可核实（走 `inspect` 只读核对），`check-logs/` 下的未确认文件同样算新增；旧格式的合法 `--include-check-logs` 日志按任务记录 `evidence_ref`+`log_digest` 自证，不能被升级误伤；干净克隆与工作树同一结论。
 
 ### control.task.abandon [record · repeatable]
 
