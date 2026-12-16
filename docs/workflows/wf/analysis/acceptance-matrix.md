@@ -1965,3 +1965,86 @@ python3 scripts/check-doc-refs.py
 ```
 
 **结论**：同一候选上，普通开发可完成、失败可恢复、用户工作不丢失；归档记录组不再被错误提交，合法浅历史/压缩整合不再被判成越权、不再改写已完成记录；只读查询不再持久化用户草稿；K01–K05 与 H/J/G/F/M/S 回归全绿。候选具备独立只读复验条件，最终可用性由能实际执行的新会话复跑后定档。
+
+## 27. Git 提交完整性与恢复语义修复轮（2026-12-16，基线 0.0.82 / HEAD `cf75eec8` / 产品提交 `6e6cf8d0`）
+
+> 输入：0.0.82 最终修复。范围冻结在 Git 提交执行链（N01–N05）与作者侧历史/身份夹具
+> （T02/T03）；不整体重写工作流、不新增业务审批、不重构无关 Check/Review/规划/知识体系、
+> 不升版本、不发布、不提交/推送、不改发行树。
+
+### 27.1 改动与候选
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 运行时 | `payload/lib/wflib/tasks.py` | `_commit_paths` 强制要求固定预期内容身份（`expected_ids` 不可省略）；`stop_work` 与 `_apply_abandon` 的业务提交补固定 `delivery_blob_ids`；新增 `_check_evidence_logs` / `_last_check_log_paths` / `_fixed_group_force_paths`：合法 Check 日志只由最后一次有效 Check 的 `evidence_ref`+`log_digest` 证明，日志校验在任何终态写入/移动/业务提交之前；首次归档固定 `archive_record_files`，恢复不重新扫描/绑定，按固定映射强制暂存已授权日志，缺失/被改写拒绝；`_commit_paths` 提交树范围核对保持封闭集合与 CAS 回退 |
+| 运行时 | `payload/lib/wflib/runs.py` | 移除 committer 名字令牌；`_commit_close_token` 扫描无缩进 token 行（兼容 commit-msg 追加段落）；新增 `_persisted_commit_failure` 并在 `closing.commit_failure` 持久化首次直接证明的越权/偏离，分支策略拒绝回退时尝试只改记录的快进提交；`_record_scope_evidence` 优先已保存失败事实、兼容旧 0.0.82 committer 令牌、新格式无失败事实的额外路径判 `insufficient`；`terminate`/`finish` 终态遇到已证明违规给同一诊断出口、不改写历史；`_persist_run_records` 对已保存失败事实重入零提交拒绝完成 |
+| 上位/指引 | `wf-framework-design.md`、`wf-framework-mechanism.md`、`payload/workflows/control-flow.md`、`payload/workflows/instance-flow.md` | 同步统一提交身份保护、Check 日志自证与固定映射恢复、结案来源分级与持久化失败事实、用户 Git 身份保留与 0.0.82 读取兼容 |
+| 验收材料 | `scripts/tests/wf_acceptance/scenarios.py`、`README.md`；新增 `N01`–`N05` | 注册表 82 → **87**：N01 被拒日志重入不进入 Git（含未声明辅助文件/排序靠后目录/日志改写缺失/默认 vs include）、N02 固定日志恢复不依赖原参数（普通+实例任务）、N03 全提交入口内容保护（archive/stop/task-abandon/run terminate 复用放弃 × 格式化/改写代码）、N04 已证明越权不因消息追加/重开/克隆降级、N05 用户自定义 Git 身份与消息附加说明 |
+| 历史来源 | `scripts/tests/wf_acceptance/historical_sources.json`、`harness.py` | 不可变历史来源清单（明确提交 + Git 发行树对象 + 内容摘要）；隔离克隆、核对提交/树/摘要/版本、在副本内按登记提交准备 tag；不依赖作者 repo tag，缺来源显式失败 |
+| 单测 | 新增 `test_n01_n02_check_log_authorization.py`（7 例）、`test_t02_historical_sources.py`（6 例）；更新 `test_l02_shallow_history_provenance.py`（15 例，环境身份隔离与 N05 契约）、`test_archive_commit_consistency.py`、`test_archive_idempotency.py`、`test_record_commit_ignored.py`、`test_authorization.py`（直接调用提交器补固定身份，不弱化业务断言） | 覆盖 N01/N02 日志自证/固定映射、提交器强制身份、T02 不可变来源与 tag 轮转模拟、T03 正反例与 `GIT_COMMITTER_NAME=tester` 隔离 |
+| 证据 | `analysis/evidence/git-commit-recovery-2026-12-16/` | 修复前复现、修复后全量/子集/代表集/repro/文档检查/T02/T03 原始日志、跨版本 0.0.81/0.0.82 对照与 probe 脚本（authoring 侧，不进发行资产） |
+
+**候选身份**（工作区未提交）：基线 HEAD `cf75eec8`，未升版本（README 仍 0.0.82），发行树
+未重建；`tasks.py` sha256 `ab0e424a…`、`runs.py` sha256 `a9682671…`、`harness.py`
+sha256 `2bc8bb12…`、`scenarios.py` sha256 `da5ae5d8…`、`historical_sources.json`
+sha256 `5620ab5e…`（完整值见 `after/` 与工作区）。
+
+### 27.2 缺陷与修复结果
+
+| 编号 | 基线实测（0.0.82） | 本候选 |
+|---|---|---|
+| N01 | 记录组失败退回后重入重新扫描 check-logs/重新绑定，被拒 `notes.md` 进入历史，`persisted=true`；旧 `_last_check_log_paths` 按目录排序取全部文件 | 合法日志仅由最后有效 Check 的 `evidence_ref`+`log_digest` 证明；固定清单不重新绑定，被拒日志/未声明辅助文件/排序靠后目录不入库；日志被改/缺失拒绝且恢复原字节后可收尾；默认忽略与显式 include 分叉正确 |
+| N02 | 首次 `--include-check-logs` 后失败，丢弃上下文重入报日志与预检身份不同，要求重新提供原参数 | 首次固定映射已包含合法日志；恢复从固定映射推导强制暂存集合，不需要原参数，不遗漏已确认日志也不新增文件（普通与实例任务均验证） |
+| N03 | stop 返回 `WF_PERSISTENCE_FAILED`、task-abandon 返回 `WF_WORKSPACE_UNRESOLVED`，但错误内容已进入历史；stop 重入被索引冲突挡住 | 所有真实提交入口强制固定内容身份；pre-commit 改写/夹带被 CAS 退回，HEAD 不前移、索引恢复、不写完成状态；task-replace/run terminate 复用同一 `_apply_abandon` 路径同样受保护 |
+| N04 | 分支策略拒绝回退后，`_commit_close_token` 只读最后段落，消息追加导致 `insufficient`；仅凭 id 重入 `WF_OK persisted=true`，干净克隆 `complete=true`，原违规提交未处置 | 首次直接证明的违规写入 `closing.commit_failure` 并随快进记录提交进入历史；原目录与干净克隆重查/重入均保持 `violation`、`persisted=false`、`complete=false`，不降级、不清除、不自动改写历史；0.0.82 旧记录兼容读取 |
+| N05 | 设置 `GIT_COMMITTER_NAME=wf-close <token>`，项目校验 committer 身份时提交失败 | 保留用户真实作者/提交者身份与配置，不再用 committer 承载令牌；正常提交与 commit-msg 追加合法说明仍 `verified` 并完成；committer 令牌仅作 0.0.82 读取兼容 |
+| T02 | `wf-v0.0.79` tag 缺失，J07/J09/K05A/K05B 直接 error | 不可变来源清单按提交身份+发行树摘要解析并在隔离副本准备 tag/tree；四项公开场景全通过；缺失/摘要不符/提交不在对象库显式失败，后续 tag 轮转不破坏回归 |
+| T03 | `GIT_COMMITTER_NAME=tester` 下 `test_l02` 4 项失败，默认 10/10 | 夹具显式覆盖旧记录 committer 身份，正常记录不再依赖 committer；默认与 `GIT_COMMITTER_NAME=tester` 下 15/15 全通过，真实违规/浅历史/历史整合正反例保留 |
+
+### 27.3 关键取舍与边界
+
+- 提交后核查 + 受限 CAS 回退保留，不引入新分支管理/全局事务/额外人工审批；所有入口同等受
+  固定内容身份保护，回退被拒绝时按事实报告并持久化失败事实。
+- 新格式提交保留用户身份后，消息 token + 父子关系无法区分原始越权与合法 squash/autosquash：
+  没有已保存失败事实时按 `insufficient` 表达证据边界，不伪造来源证明；直接证明的违规由记录
+  中的 `closing.commit_failure` 持久保持。旧 0.0.82 记录仅以 committer 令牌作读取兼容证据。
+- 首次失败的快进失败记录提交若本身被项目策略拒绝，失败事实仍留在原目录记录；克隆侧只能
+  表达证据边界，不声称已证明违规（未伪造）。
+- 既有 `K01–K05`、`H/J/G/F/M/S`、`L01–L03` 与九轮复核行为保持全绿；未新增原因码（协议仍 43 码）。
+
+### 27.4 实际验证（同一候选，串行独占）
+
+```bash
+python3 scripts/tests/wf_acceptance/run.py
+# → 合计 87 个场景：87 通过 / 0 未通过                 exit=0
+
+/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests
+# → Ran 3060 tests … OK (skipped=43)                  exit=0
+
+WF_SUITES="r31r34_tests r35r37_tests" bash scripts/tests/wf_runtime/full/run_all.sh --subset --serial
+# → r31r34 10/10、r35r37 9/9、ASSESS_FAIL=0、GATE-OK   exit=0
+
+bash scripts/tests/wf_runtime/full/run_all.sh --representative
+# → 52 单元（6 套件 + 2 流程 + 44 repro）fail=0        exit=0
+
+bash scripts/tests/wf_runtime/full/repro/run.sh --group instance --group task --mode green
+# → 12/12、GATE-OK                                    exit=0
+
+bash scripts/tests/wf_runtime/full/repro/run.sh --only instance-task-phases --mode both
+# → 1/1、REPRO_ELIGIBLE=instance-task-phases、GATE-OK  exit=0
+
+# 六项检查全绿：validate-wf-docs / wf-protocol-docs --check / validate-wf-design /
+#               check-wf-analysis / validate-skills.sh / check-doc-refs
+# test_l02 默认 15/15、GIT_COMMITTER_NAME=tester 15/15
+# build-wf-release.py --verify 按预期红（源码领先未升版本）
+# git diff --check exit 0
+```
+
+跨版本对照原始日志见 `analysis/evidence/git-commit-recovery-2026-12-16/after/`：
+新 N01–N05 场景在 `wf-v0.0.82` 不可变部署上 0/5；0.0.81 的 N05 成功保持自定义 committer
+身份而 0.0.82 失败；0.0.81 的 N04 重入 `persisted=false` 而 0.0.82 为 `persisted=true`、
+干净克隆 `complete=true`（`insufficient`）。T02 历史清单四个版本均可解析出登记版本与摘要；
+T03 两种环境均通过。
+
+**结论**：候选在确认的 N01–N05 路径上满足目标与停止条件，T02 历史验收独立于 tag 轮转，
+T03 身份隔离成立，既有有效回归保持成立。未新增发布/版本变更；等待独立验收。

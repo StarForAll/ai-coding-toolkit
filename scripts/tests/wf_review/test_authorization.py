@@ -166,7 +166,9 @@ class MovedDirectoryCommitTest(unittest.TestCase):
             subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp, check=True)
             new = Path(tmp) / "new"
             os.rename(old, new)
-            result = tasks._commit_paths(tmp, ["new/a.md"], "wf: move", moved_from="old")
+            expected = tasks.delivery_blob_ids(tmp, ["new/a.md"])
+            result = tasks._commit_paths(tmp, ["new/a.md"], "wf: move", moved_from="old",
+                                         expected_ids=expected)
             self.assertTrue(result.get("committed"), result)
             tree = subprocess.run(["git", "ls-tree", "-r", "--name-only", "HEAD"],
                                   cwd=tmp, capture_output=True, text=True, check=True).stdout

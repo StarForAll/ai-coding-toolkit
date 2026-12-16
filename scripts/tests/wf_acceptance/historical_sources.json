@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "note": "author-side immutable historical acceptance sources: explicit commit identity + release tree digest; never resolved from mutable tags or the current release tree.",
+  "sources": {
+    "wf-v0.0.79": {
+      "version": "0.0.79",
+      "commit": "372cc063d996effdeedbdfcded4d07780db70b29",
+      "release_tree": "a08c909cf1f9bbc69e3823f48778befa480615f4",
+      "release_tree_digest": "sha256:5a0294c930d63deee98fd7748cfb9e7fdbeb937a8b1ac1ae067990bcb14b95cc"
+    },
+    "wf-v0.0.80": {
+      "version": "0.0.80",
+      "commit": "c9b0ab74971762999e225fd7c809dc6a0030611b",
+      "release_tree": "9117b5223b30111ba1bde3c96c58e9dd1871b293",
+      "release_tree_digest": "sha256:2aa6359ad6e9e564e93919a02cf00502a47c8db1c76e29ba3b09f0361b41dba8"
+    },
+    "wf-v0.0.81": {
+      "version": "0.0.81",
+      "commit": "4a17ebd5346ef9d767d24360686fd498b809fee5",
+      "release_tree": "9274f3ee02436d0b4e2e7691b85740c2bd6cff51",
+      "release_tree_digest": "sha256:efc1c6a8d6cf75bf80185febf4788160b606bf8c8f0b3334667102f66a192cb5"
+    },
+    "wf-v0.0.82": {
+      "version": "0.0.82",
+      "commit": "cf75eec8bef8266dd5b9d7ad14bd5dec616dc36f",
+      "release_tree": "aa7b2ed17fcb3be1d28a860d171ab2cf0cb397ad",
+      "release_tree_digest": "sha256:1e4576b6e7b3db81e35ca40008d3ad8844351404a2568ed855bf32273ecaec05"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+HEAD cf75eec8bef8266dd5b9d7ad14bd5dec616dc36f
+tags:
+  wf-v0.0.80
+  wf-v0.0.81
+  wf-v0.0.82
+diff --check:
+  exit 0
+sha256:
+ab0e424a70fe6652294087d8a58b3cd5bfa3f0e195051f35d4ec8d9f7abc0d0f  docs/workflows/wf/payload/lib/wflib/tasks.py
+a968267146c344ba6fd99f6d0a4383562f2a8ea29d7aae4d2f5853380dca983a  docs/workflows/wf/payload/lib/wflib/runs.py
+b25e4ccdaaf98af184f73388cf222af3f801f4f322edd97bfe448cf8798a8791  docs/workflows/wf/payload/lib/wflib/protocol.py
+2f3cead6f4d0f1c6db7246786ccb0111c0e5dacbd33ff49796413a20f2f63fe8  docs/workflows/wf-framework-design.md
+a1a6b2ea8643ae1086873a67635ed1a144ce6205aadc971f316b92a2fc99002d  docs/workflows/wf-framework-mechanism.md
+2bc8bb1265a5d6bf5280d0ab3d0dc458c2b830771e3bdc688c5fb21ad4ab374e  scripts/tests/wf_acceptance/harness.py
+da5ae5d83bdc1a1bb39b2f0396aa3c5c61193f675bff5e951a59909b69af8caa  scripts/tests/wf_acceptance/scenarios.py
+5620ab5e97a1294817d7404e5f10b9d6f806ef2d1be7ea464b724ceda24f55f8  scripts/tests/wf_acceptance/historical_sources.json
+ada4e0abdf5b644157a402a42ba7c3b4285d9921ede224e6f3389e14463c3509  scripts/tests/wf_runtime/test_l02_shallow_history_provenance.py
+7a6013da8362346bff46f25e91ad42954f485418134a85947cb4a26149b1b393  scripts/tests/wf_runtime/test_n01_n02_check_log_authorization.py
+d8ec6c3418ab72948dae48e9f0942c5ef27bd744f1e5af2eacddd988271b731b  scripts/tests/wf_runtime/test_t02_historical_sources.py
+status:
+ M docs/workflows/wf-framework-design.md
+ M docs/workflows/wf-framework-mechanism.md
+ M docs/workflows/wf/analysis/acceptance-matrix.md
+ M docs/workflows/wf/payload/lib/wflib/runs.py
+ M docs/workflows/wf/payload/lib/wflib/tasks.py
+ M docs/workflows/wf/payload/workflows/control-flow.md
+ M docs/workflows/wf/payload/workflows/instance-flow.md
+ M scripts/tests/wf_acceptance/README.md
+ M scripts/tests/wf_acceptance/harness.py
+ M scripts/tests/wf_acceptance/scenarios.py
+ M scripts/tests/wf_review/test_authorization.py
+ M scripts/tests/wf_runtime/test_archive_commit_consistency.py
+ M scripts/tests/wf_runtime/test_archive_idempotency.py
+ M scripts/tests/wf_runtime/test_l02_shallow_history_provenance.py
+ M scripts/tests/wf_runtime/test_record_commit_ignored.py
+?? docs/workflows/wf/analysis/evidence/git-commit-recovery-2026-12-16/
+?? scripts/tests/wf_acceptance/historical_sources.json
+?? scripts/tests/wf_runtime/test_n01_n02_check_log_authorization.py
+?? scripts/tests/wf_runtime/test_t02_historical_sources.py

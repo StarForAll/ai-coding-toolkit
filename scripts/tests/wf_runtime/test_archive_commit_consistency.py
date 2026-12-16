@@ -196,7 +196,9 @@ class StagedDigestTest(_RepoCase):
 class PostCommitEditsTest(_RepoCase):
     def _commit(self, name="a.txt", text="v2\n"):
         (self.root / name).write_text(text, encoding="utf-8")
-        return tasks_mod._commit_paths(self.root, [name], "wf: complete t1")
+        expected = tasks_mod.delivery_blob_ids(self.root, [name])
+        return tasks_mod._commit_paths(self.root, [name], "wf: complete t1",
+                                       expected_ids=expected)
 
     def test_post_commit_edit_is_a_fact_not_a_persistence_failure(self):
         """AC2：提交成功后修改同一路径 → 事实，不报 WF_PERSISTENCE_FAILED。"""

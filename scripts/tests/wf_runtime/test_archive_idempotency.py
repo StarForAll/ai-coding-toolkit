@@ -46,9 +46,12 @@ class CommitIdempotencyTest(unittest.TestCase):
 
     def test_second_commit_of_the_same_path_is_a_noop(self):
         (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
-        first = tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        first = tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                        expected_ids=expected)
         head_after_first = scope.head(self.root)
-        second = tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1")
+        second = tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                         expected_ids=expected)
         self.assertTrue(first["committed"])
         self.assertFalse(first.get("already_clean"))
         # 重入：同一批路径已在 HEAD 上 → 空操作，HEAD 不动、不产生第二个提交
@@ -60,7 +63,9 @@ class CommitIdempotencyTest(unittest.TestCase):
     def test_commit_takes_only_the_authorized_paths(self):
         (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
         (self.root / "b.txt").write_text("someone else\n", encoding="utf-8")
-        tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                expected_ids=expected)
         # 这次提交只含 a.txt；b.txt 的改动仍留在工作树（不被捎带）
         changed = git(self.root, "show", "--name-only", "--format=", "HEAD").stdout.split()
         self.assertEqual(changed, ["a.txt"])
@@ -72,7 +77,9 @@ class CommitIdempotencyTest(unittest.TestCase):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "pkg")
         (self.root / "pkg" / "x.py").write_text("x2\n", encoding="utf-8")
-        result = tasks_mod._commit_paths(self.root, ["pkg/**"], "wf: complete t1")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["pkg/x.py"])
+        result = tasks_mod._commit_paths(self.root, ["pkg/**"], "wf: complete t1",
+                                         expected_ids=expected)
         self.assertTrue(result["committed"])
         self.assertIn("pkg/x.py", result["paths"])
 
@@ -104,7 +111,9 @@ class LiteralCommitPathTest(unittest.TestCase):
 
     def test_bracketed_literal_path_is_committed_and_nothing_else(self):
         self.target.write_text("v2\n", encoding="utf-8")
-        result = tasks_mod._commit_paths(self.root, ["app/items/[id]/page.tsx"], "wf: complete t")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["app/items/[id]/page.tsx"])
+        result = tasks_mod._commit_paths(self.root, ["app/items/[id]/page.tsx"], "wf: complete t",
+                                         expected_ids=expected)
         self.assertTrue(result["committed"], result)
         self.assertIn("app/items/[id]/page.tsx", result["paths"])
         shown = git(self.root, "show", "HEAD:app/items/[id]/page.tsx").stdout
@@ -121,7 +130,9 @@ class LiteralCommitPathTest(unittest.TestCase):
         git(self.root, "commit", "-qm", "src")
         (self.root / "src" / "a.py").write_text("a2\n", encoding="utf-8")
         (self.root / "src" / "b.py").write_text("b2\n", encoding="utf-8")
-        result = tasks_mod._commit_paths(self.root, ["src/*.py"], "wf: complete t")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["src/a.py", "src/b.py"])
+        result = tasks_mod._commit_paths(self.root, ["src/*.py"], "wf: complete t",
+                                         expected_ids=expected)
         self.assertTrue(result["committed"], result)
         self.assertEqual(sorted(result["paths"]), ["src/a.py", "src/b.py"])
 

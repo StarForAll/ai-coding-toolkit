@@ -46,7 +46,9 @@ class RecordCommitIgnoredTest(unittest.TestCase):
 
     def test_ignored_evidence_is_not_force_committed(self):
         rel = self._record("t1")
-        result = tasks._commit_paths(self.root, [rel], "wf: archive t1")
+        expected = tasks.record_group_commit_ids(self.root, rel)
+        result = tasks._commit_paths(self.root, [rel], "wf: archive t1",
+                                     expected_ids=expected)
         self.assertTrue(result.get("committed"))
         tracked = _git(self.root, "ls-files", rel).stdout.splitlines()
         self.assertNotIn(f"{rel}/check-logs/run/v1.log", tracked)

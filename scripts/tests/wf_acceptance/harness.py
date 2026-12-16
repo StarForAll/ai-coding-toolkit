@@ -38,14 +38,18 @@ DEV_DEPLOY = os.path.join(REPO, "scripts", "wf-dev-deploy.py")
 # 运行时来源只有三种，验收必须能**明确指定**是哪一种（0.0.80 轮的 T01）：
 # - dev：当前源码候选（`docs/workflows/wf/payload`）；
 # - release：当前发行树（`docs/workflows/wf-release`，可能已随版本 bump 前进）；
-# - wf-vX.Y.Z：**指定历史基线**，按本地 tag 从隔离 Git 副本安装。
+# - wf-vX.Y.Z：**指定历史基线**，按作者侧不可变来源清单（明确提交身份 + 发行树摘要）
+#   在隔离 Git 副本里准备；不依赖本地 tag（tag 会随发行轮转/删除而失效），也不把当前
+#   release 动态回退成旧版本。
 # 历史来源不读写当前作者仓库的工作树或历史：只 `git clone` 已提交对象到系统临时目录。
 HISTORICAL_TAG_PREFIX = "wf-v"
+HISTORICAL_SOURCES_FILE = os.path.join(
+    REPO, "scripts", "tests", "wf_acceptance", "historical_sources.json")
 _TAG_SOURCES = {}
 
 
 def is_historical_tag(value):
-    """`wf-vX.Y.Z` 形式的本地 tag（不做存在性判断，存在性由解析时核）。"""
+    """`wf-vX.Y.Z` 形式的历史基线标签（必须登记在不可变来源清单里，解析时核）。"""
     if not isinstance(value, str) or not value.startswith(HISTORICAL_TAG_PREFIX):
         return False
     version = value[len(HISTORICAL_TAG_PREFIX):]
@@ -60,34 +64,103 @@ def _git_capture(args, cwd):
     return done.stdout.strip()
 
 
-def historical_source(tag):
-    """指定历史基线的**发行根**（隔离 clone + tag 校验），带进程内缓存。
+def release_tree_digest(source):
+    """发行树的确定性内容摘要：`mode:相对路径:文件sha256` 逐行排序后求 sha256。"""
+    import hashlib
 
-    前置必须自证：本地 tag 可解析、clone 的 HEAD 恰等于该 tag 的提交、发行清单的
-    version 与 tag 一致、发行根带 `install.py`。任一不成立即驱动错误，不静默降级。
+    entries = []
+    for base, dirs, names in os.walk(source):
+        dirs.sort()
+        names.sort()
+        for name in names:
+            full = os.path.join(base, name)
+            relative = os.path.relpath(full, source).replace(os.sep, "/")
+            if os.path.islink(full):
+                mode = "120000"
+                data = os.readlink(full).encode("utf-8")
+            else:
+                mode = "100755" if os.stat(full).st_mode & 0o111 else "100644"
+                with open(full, "rb") as handle:
+                    data = handle.read()
+            entries.append(f"{mode}:{relative}:{hashlib.sha256(data).hexdigest()}")
+    entries.sort()
+    return "sha256:" + hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
+
+
+def _historical_sources():
+    path = HISTORICAL_SOURCES_FILE
+    if not os.path.isfile(path):
+        raise RuntimeError(
+            f"历史来源清单缺失：{path}（不会静默跳过或拿当前 release 顶替旧版本）")
+    with open(path, "r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    sources = payload.get("sources") if isinstance(payload, dict) else None
+    if not isinstance(sources, dict):
+        raise RuntimeError(f"历史来源清单格式无效：{path}")
+    return sources
+
+
+def historical_source(tag):
+    """指定历史基线的**发行根**（隔离 clone + 提交/发行树摘要校验），带进程内缓存。
+
+    只按不可变清单解析：必须登记明确的提交身份与发行树摘要；clone 的 HEAD 恰等于
+    登记的提交；检出树等于登记的 Git 发行树对象；文件内容摘要等于登记摘要；发行清单
+    的 version 与 tag 一致；发行根带 `install.py`。任一不成立即驱动错误，不静默降级，
+    也不以缺失 tag 为由跳过或用当前发行树替身。
     """
     cached = _TAG_SOURCES.get(tag)
     if cached:
         return cached
     if not is_historical_tag(tag):
         raise RuntimeError(f"不是历史基线 tag：{tag!r}")
-    expected = _git_capture(["rev-parse", f"refs/tags/{tag}^{{commit}}"], REPO)
+    sources = _historical_sources()
+    entry = sources.get(tag)
+    if not isinstance(entry, dict):
+        raise RuntimeError(
+            f"历史来源 {tag} 未登记在不可变清单中：不会用当前 release 或 tag 猜测替代")
+    expected = str(entry.get("commit") or "").strip()
+    expected_tree = str(entry.get("release_tree") or "").strip()
+    expected_digest = str(entry.get("release_tree_digest") or "").strip()
+    if not expected or not expected_digest:
+        raise RuntimeError(f"历史来源 {tag} 的清单条目缺少提交身份或发行树摘要：{entry}")
+    try:
+        _git_capture(["cat-file", "-e", f"{expected}^{{commit}}"], REPO)
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"历史来源 {tag} 的提交 {expected} 在当前仓库对象库中不可用："
+            f"不会回退到本地 tag 或动态 release（{exc}）") from exc
     base = tempfile.mkdtemp(prefix=f"wf-accept-src-{tag}-")
     atexit.register(shutil.rmtree, base, True)
     _git_capture(["clone", "--quiet", "--no-hardlinks", REPO, base], REPO)
-    _git_capture(["checkout", "--quiet", tag], base)
+    _git_capture(["checkout", "--quiet", expected], base)
     actual = _git_capture(["rev-parse", "HEAD"], base)
     if actual != expected:
-        raise RuntimeError(f"历史来源 clone 的 HEAD 不是 {tag}：{actual} != {expected}")
+        raise RuntimeError(f"历史来源 clone 的 HEAD 不是 {tag} 的登记提交：{actual} != {expected}")
+    # 只在隔离副本里按登记提交准备发行引用：作者仓库的 tag 可能已被删除/轮转，安装器
+    # 仍需要本地 refs/tags/wf-vX.Y.Z；该 ref 从不可变清单的提交生成，不依赖作者 repo 的 tag。
+    version_tag = f"{HISTORICAL_TAG_PREFIX}{entry.get('version') or tag[len(HISTORICAL_TAG_PREFIX):]}"
+    if version_tag != tag:
+        raise RuntimeError(f"历史来源清单 {tag} 的 version 字段不一致：{entry.get('version')!r}")
+    _git_capture(["tag", "-f", tag, expected], base)
+    if _git_capture(["rev-parse", f"refs/tags/{tag}^{{commit}}"], base) != expected:
+        raise RuntimeError(f"历史来源 {tag} 的隔离副本 tag 未指向登记提交")
+    actual_tree = _git_capture(["rev-parse", "HEAD:docs/workflows/wf-release"], base)
+    if expected_tree and actual_tree != expected_tree:
+        raise RuntimeError(
+            f"历史来源 {tag} 的发行树对象不一致：{actual_tree} != {expected_tree}")
     source = os.path.join(base, "docs", "workflows", "wf-release")
     manifest = os.path.join(source, "wf-release.json")
     if not os.path.isfile(os.path.join(source, "install.py")) or not os.path.isfile(manifest):
-        raise RuntimeError(f"历史 tag {tag} 没有完整发行根：{source}")
+        raise RuntimeError(f"历史来源 {tag} 没有完整发行根：{source}")
+    actual_digest = release_tree_digest(source)
+    if actual_digest != expected_digest:
+        raise RuntimeError(
+            f"历史来源 {tag} 的发行树摘要不一致：{actual_digest} != {expected_digest}")
     with open(manifest, "r", encoding="utf-8") as handle:
         version = json.load(handle).get("version")
     if f"{HISTORICAL_TAG_PREFIX}{version}" != tag:
         raise RuntimeError(
-            f"历史 tag {tag} 的发行清单版本不一致：{version!r}（发行根 {source}）")
+            f"历史来源 {tag} 的发行清单版本不一致：{version!r}（发行根 {source}）")
     _TAG_SOURCES[tag] = source
     return source
 
