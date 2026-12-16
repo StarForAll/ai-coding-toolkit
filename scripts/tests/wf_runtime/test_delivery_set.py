@@ -199,9 +199,19 @@ class SpecRuleFrontmatterPreviewTest(unittest.TestCase):
         subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a",
                         "commit", "-qm", "init"], cwd=root, check=True)
         task_id = "2026-" + "d" * 32
-        task_dir = os.path.join(root, ".wf", "tasks", f"{task_id}-s", "check-logs", "t")
-        os.makedirs(task_dir)
-        with open(os.path.join(task_dir, "v1.log"), "w", encoding="utf-8") as handle:
+        task_root = os.path.join(root, ".wf", "tasks", f"{task_id}-s")
+        os.makedirs(task_root)
+        # 真实可定位的任务记录：`tasks.task_dir()` 只认带 task.json 的目录。
+        # 只有 check-logs 目录时定位失败，日志过滤分支就不会执行——默认环境里恰好因为
+        # 全局 `*.log` ignore 才“通过”，隔离 Git 配置（GIT_CONFIG_GLOBAL=/dev/null、
+        # GIT_CONFIG_NOSYSTEM=1）下就暴露成误报。夹具补上记录，业务断言保持不变。
+        with open(os.path.join(task_root, "task.json"), "w", encoding="utf-8") as handle:
+            json.dump({"schema_version": 1, "id": task_id, "status": "in_progress",
+                       "phase": "execute", "title": "check log filter"}, handle,
+                      ensure_ascii=False)
+        log_dir = os.path.join(task_root, "check-logs", "t")
+        os.makedirs(log_dir)
+        with open(os.path.join(log_dir, "v1.log"), "w", encoding="utf-8") as handle:
             handle.write("log")
         os.makedirs(os.path.join(root, "src"))
         with open(os.path.join(root, "src", "a.py"), "w", encoding="utf-8") as handle:

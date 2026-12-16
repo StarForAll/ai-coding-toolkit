@@ -1,0 +1,39 @@
+# 候选身份（2026-12-16，生成时）
+HEAD: 4a17ebd5346ef9d767d24360686fd498b809fee5
+tags@HEAD: wf-v0.0.81 
+product-commit: 0857cdee
+--- git status --porcelain ---
+ M docs/workflows/wf-framework-mechanism.md
+ M docs/workflows/wf/analysis/acceptance-matrix.md
+ M docs/workflows/wf/payload/lib/wflib/protocol.py
+ M docs/workflows/wf/payload/lib/wflib/runs.py
+ M docs/workflows/wf/payload/lib/wflib/tasks.py
+ M docs/workflows/wf/payload/workflows/control-flow.md
+ M docs/workflows/wf/payload/workflows/instance-flow.md
+ M scripts/tests/wf_acceptance/README.md
+ M scripts/tests/wf_acceptance/scenarios.py
+ M scripts/tests/wf_runtime/test_abandon_lock_window.py
+ M scripts/tests/wf_runtime/test_delivery_set.py
+?? docs/workflows/wf/analysis/evidence/l-series-2026-12-15/
+?? scripts/tests/wf_runtime/test_l01_record_group_integrity.py
+?? scripts/tests/wf_runtime/test_l02_shallow_history_provenance.py
+?? scripts/tests/wf_runtime/test_l03_readonly_no_object_write.py
+--- git diff --check ---
+exit=0
+--- sha256 runtime (candidate) ---
+4750b9a108ec9d00f050644e66d3ce24f6d2b1329fbf715e697948cc8c18a02f  docs/workflows/wf/payload/lib/wflib/tasks.py
+0628bb6e1abf99e88dbf43b3c78a630f177761dfb57cbf532272d9b0ee640737  docs/workflows/wf/payload/lib/wflib/runs.py
+b25e4ccdaaf98af184f73388cf222af3f801f4f322edd97bfe448cf8798a8791  docs/workflows/wf/payload/lib/wflib/protocol.py
+--- sha256 payload guidance ---
+a7e8f579c386de2c761bc6546c9ca9fd68440dd981b1634a5b3383f2c3c7e679  docs/workflows/wf/payload/workflows/control-flow.md
+15a8dd497512f8639ab7920717a56c240b0fb2d97865ee0eb20599bc1839256d  docs/workflows/wf/payload/workflows/instance-flow.md
+--- sha256 tests/docs ---
+554fe8515c8d84211db9ddf2ce61b0eb07a62814016908bf188907125a29b410  scripts/tests/wf_acceptance/scenarios.py
+37bf171126fd3d1ca328df2646d70b795a126565599983049acff1d4d323144a  scripts/tests/wf_runtime/test_l01_record_group_integrity.py
+a9bc0e00c69389f8b1dd99158511c7853a541ce74b67e2e97cd6ff4c96e89ac2  scripts/tests/wf_runtime/test_l02_shallow_history_provenance.py
+213fed4e6fa5ebdf86c5152598d757b1866099a083814746a9acc1d60f15cd54  scripts/tests/wf_runtime/test_l03_readonly_no_object_write.py
+f08d454a5568e3d999367fa7336752ba032dc86fdaa2efe3e3223c0c464a4921  scripts/tests/wf_runtime/test_delivery_set.py
+0fa59187b543b98ac7090c766dc1f29f8caa1abbbd93c5b2111933584df94cc7  scripts/tests/wf_runtime/test_abandon_lock_window.py
+a14e99cc8e9954083b950e8e802e5204c58c9ac1a35e239cf3144bb12637d578  docs/workflows/wf/analysis/acceptance-matrix.md
+b15da7485da039532946de59e6903db4c346f2936831e9cc7456431e8984776b  scripts/tests/wf_acceptance/README.md
+83d971a6e94d884c298eaca375adf7843479b6592f4ee49c5ad8b2eaf3c38e0c  docs/workflows/wf-framework-mechanism.md

@@ -7931,6 +7931,359 @@ def k05d_zero80_absolute_record_digest(env):
     return "0.0.80 绝对 record / 空摘要的存量快照不得被当成已核实的完成"
 
 
+def _l01_hook(project, task_id, body):
+    """只在归档记录段提交的 pre-commit hook（业务段照常落地）。"""
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if ! git diff --cached --name-only | grep -q '^\\.wf/tasks/archive/';"
+                     " then exit 0; fi\n"
+                     "dir=$(ls -d .wf/tasks/archive/*/*" + task_id + "* | head -1)\n" + body)
+    os.chmod(hook, 0o755)
+    return hook
+
+
+def _l01_task(project, title, content):
+    created = project.wf("task-new", "--kind", "ordinary", "--title", title)
+    task_id = created.fact("task_id")
+    prd_path = H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(content)
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "单行修正")
+    H.expect_equal(checked.position.get("phase"), "finish", f"{title}：Check 后进入 finish")
+    rel = f".wf/.runtime/drafts/{task_id}/finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    return task_id, prd_path, project.fill_draft(draft.fact("written") or rel, "确认收工")
+
+
+def l01_record_group_commit_integrity(env):
+    """L01：归档记录组提交必须固定实际文件清单与内容身份。
+
+    0.0.81 把归档目录当 pathspec 提交：pre-commit 改写并重新暂存 `prd.md`、在目录里追加
+    文件或删除必需记录时，错误内容进入 HEAD；原目录因工作树/索引不干净报 persisted=false，
+    干净克隆只看 task.json 就宣称完成。修复后三种形态都在提交前被拒或在提交树核对后退回，
+    HEAD 不前移、索引恢复，恢复固定字节后可正常续做。
+    """
+    project = _bootstrap_ready_project(env, "l01")
+    variants = {
+        "rewrite": ("printf '\\n<!-- hook rewrite -->\\n' >> \"$dir/prd.md\"\n"
+                    "git add -A -- \"$dir\"\n"),
+        "extra": ("printf 'smuggled\\n' > \"$dir/extra.md\"\n"
+                  "git add -A -- \"$dir\"\n"),
+        "delete": ("rm \"$dir/prd.md\"\n"
+                   "git add -A -- \"$dir\"\n"),
+    }
+    notes = []
+    for name, body in variants.items():
+        content = CALC_OK + f"\n# l01 {name}\n"
+        task_id, prd_path, decision = _l01_task(
+            project, f"L01 {name} 记录组提交", content)
+        original = open(project.path(prd_path), "rb").read()
+        hook = _l01_hook(project, task_id, body)
+        try:
+            failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                                "--quote", "确认收工", "--source", "human:tester",
+                                expect="WF_PERSISTENCE_FAILED",
+                                allow=("WF_PERSISTENCE_FAILED",))
+            H.expect_equal(failed.fact("stage"), "archive.record",
+                           f"L01 {name}：故障必须停在记录组提交段")
+            H.check(failed.fact("rolled_back") is True,
+                    f"L01 {name}：不合规提交必须从分支退回：{failed.text()[:600]}")
+        finally:
+            os.remove(hook)
+        record = _archived_record_rel(project, task_id)
+        H.check(_head_text(project, f"{record}/task.json") is None,
+                f"L01 {name}：HEAD 不得出现声明完成的归档记录")
+        H.check(_head_text(project, f"{record}/extra.md") is None,
+                f"L01 {name}：目录授权不得把 hook 追加的文件带进历史")
+        H.expect_equal(project.git("diff", "--cached", "--name-only").stdout.strip(), "",
+                       f"L01 {name}：索引必须恢复为提交前状态")
+        # 干净克隆：记录不存在，无法宣称完成（独立按 Git 事实核对，不只看产品回显）
+        clone = _clean_clone(project, f"l01-{name}-clone")
+        H.check(clone.git("cat-file", "-e", f"HEAD:{record}/task.json",
+                          check_ok=False).returncode != 0,
+                f"L01 {name}：干净克隆里不得存在声明完成的归档记录")
+        # 恢复被 hook 改过的固定字节，记录段重入可正常收尾
+        moved = project.path(record, "prd.md")
+        if name == "delete":
+            with open(moved, "wb") as handle:
+                handle.write(original)
+        elif name == "rewrite":
+            with open(moved, "wb") as handle:
+                handle.write(original)
+        else:
+            extra = project.path(record, "extra.md")
+            if os.path.exists(extra):
+                os.remove(extra)
+        resumed = project.wf("archive", "--task", task_id)
+        H.expect_equal((resumed.facts.get("archive_persisted") or {}).get("persisted"),
+                       True, f"L01 {name}：恢复固定字节后记录段续做必须完整")
+        H.expect_equal(_head_text(project, f"{record}/prd.md"),
+                       original.decode("utf-8"),
+                       f"L01 {name}：提交的 prd.md 必须是固定的那一份字节")
+        H.check(_head_text(project, f"{record}/task.json") is not None,
+                f"L01 {name}：续做后归档记录必须入库")
+        notes.append(name)
+
+    # 分支策略拒绝回退 + 注入 check-logs：坏提交留在分支上，读取与重入必须不可核实。
+    task_id, _prd, decision = _l01_task(
+        project, "L01 拒绝回退与注入日志", CALC_OK + "\n# l01 refused\n")
+    hook = _l01_hook(project, task_id,
+                     "mkdir -p \"$dir/check-logs/manual\"\n"
+                     "printf 'injected\\n' > \"$dir/check-logs/manual/injected.log\"\n"
+                     "git add -f \"$dir/check-logs/manual/injected.log\"\n")
+    ref_hook = project.path(".git", "hooks", "reference-transaction")
+    with open(ref_hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "while read old new ref; do\n"
+                     "  case \"$old\" in 0000000000000000000000000000000000000000) continue;; esac\n"
+                     "  case \"$new\" in 0000000000000000000000000000000000000000) continue;; esac\n"
+                     "  if ! git merge-base --is-ancestor \"$old\" \"$new\" 2>/dev/null;"
+                     " then exit 1; fi\n"
+                     "done\n"
+                     "exit 0\n")
+    os.chmod(ref_hook, 0o755)
+    try:
+        failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                            "--quote", "确认收工", "--source", "human:tester",
+                            expect="WF_PERSISTENCE_FAILED",
+                            allow=("WF_PERSISTENCE_FAILED",))
+        H.expect_equal(failed.fact("stage"), "archive.record",
+                       "L01 拒绝回退：故障必须停在记录组提交段")
+        H.check(failed.fact("rolled_back") is False,
+                f"L01 拒绝回退：分支策略必须拒绝回退：{failed.text()[:600]}")
+        H.check(failed.fact("head_moved") is True,
+                "L01 拒绝回退：坏提交必须留在分支上")
+        H.check(any(str(item).endswith("check-logs/manual/injected.log")
+                    for item in failed.fact("extra") or []),
+                f"L01 拒绝回退：必须点名未确认日志：{failed.text()[:600]}")
+    finally:
+        os.remove(hook)
+        os.remove(ref_hook)
+    record = _archived_record_rel(project, task_id)
+    H.check(project.git("cat-file", "-e",
+                        f"HEAD:{record}/check-logs/manual/injected.log",
+                        check_ok=False).returncode == 0,
+            "L01 拒绝回退：夹具必须把注入日志留在 HEAD")
+    reentry = project.wf("archive", "--task", task_id, expect=None)
+    H.check(reentry.code in ("WF_HISTORY_UNRESOLVED", "WF_PERSISTENCE_FAILED"),
+            f"L01 拒绝回退：原目录重入不得宣称完成：{reentry.text()[:600]}")
+    clone = _clean_clone(project, "l01-refused-clone")
+    H._deploy(clone)
+    cloned = clone.wf("archive", "--task", task_id, expect=None)
+    H.check(cloned.code in ("WF_HISTORY_UNRESOLVED", "WF_PERSISTENCE_FAILED"),
+            f"L01 拒绝回退：干净克隆不得宣称完成：{cloned.text()[:600]}")
+    return (f"归档记录组三类 hook 偏离都被拦下并可续做：{', '.join(notes)}；"
+            "拒绝回退 + 注入 check-logs 在原目录与克隆均为不可核实")
+
+
+def _l02_commit_probe(project, marker):
+    with open(project.path("notes.txt"), "a", encoding="utf-8") as handle:
+        handle.write(marker + "\n")
+    project.git("add", "notes.txt")
+    project.git("commit", "-qm", marker)
+
+
+def l02_shallow_history_provenance(env):
+    """L02：浅历史/合并整合不得把边界提交误判成越权，也不得改写 done 记录。
+
+    0.0.81 的 `_record_scope_problem` 在浅克隆里把边界提交当原始结案提交，
+    `git show` 列出整棵树 → 宣称越权并建议 revert，重入还把已提交的 done 改成
+    persist_pending。修复后：当前内容完整性照常成立；来源分级为 insufficient；
+    真实越权（可归因到 head_before 的直接子提交）仍被检测。
+    """
+    project = _bootstrap_ready_project(env, "l02")
+    run_id = _create_instance(project)
+    task_id, decision, _records = _complete_single_step_run(project, run_id)
+    finished = project.wf("run", "finish", "--run", run_id, "--decision", decision)
+    H.expect_equal(finished.fact("persisted"), True, "L02 准备：实例必须完整收尾")
+    record_rel = _run_record_rel(run_id)
+    full = project.wf("status", "--run", run_id)
+    full_evidence = (full.facts.get("run") or {}).get("record_scope_evidence") or {}
+    H.expect_equal(full_evidence.get("state"), "verified",
+                   f"完整历史里来源必须可证明：{full_evidence}")
+    for index in range(3):
+        _l02_commit_probe(project, f"post {index}")
+    closing = project.git("log", "-1", "--format=%H", "--", record_rel).stdout.strip()
+    H.check("wf-close-token:" in project.git("log", "-1", "--format=%B",
+                                             closing).stdout,
+            "L02 准备：结案提交必须带 wf-close-token trailer")
+    H.check((json.loads(_head_text(project, record_rel)).get("closing") or {})
+            .get("close_token"),
+            "L02 准备：实例记录必须登记 closing.close_token")
+    post_count = int(project.git("rev-list", "--count", f"{closing}..HEAD").stdout.strip() or "0")
+
+    # 浅历史深度足够包含结案提交及其父提交：来源仍可证明（不能把所有浅克隆一律放宽）
+    verified_depth = str(post_count + 2)
+    clone = project.path("..", f"l02-depth-{verified_depth}")
+    done = project.run_tool(["git", "clone", "-q", "--depth", verified_depth,
+                             "file://" + project.root, clone])
+    H.check(done.returncode == 0, f"L02 浅克隆 depth={verified_depth} 失败：{done.stderr}")
+    verified_clone = H.Project(clone, deploy=env.deploy)
+    H._deploy(verified_clone)
+    view = verified_clone.wf("status", "--run", run_id)
+    run_facts = view.facts.get("run") or {}
+    H.expect_equal(run_facts.get("complete"), True,
+                   f"L02 depth={verified_depth}：含结案父提交的浅克隆完成必须成立")
+    evidence = run_facts.get("record_scope_evidence") or {}
+    H.expect_equal(evidence.get("state"), "verified",
+                   f"L02 depth={verified_depth}：含结案父提交的浅历史仍可证明来源：{evidence}")
+
+    for depth in ("1", "2", "3"):
+        clone = project.path("..", f"l02-depth-{depth}")
+        done = project.run_tool(["git", "clone", "-q", "--depth", depth,
+                                 "file://" + project.root, clone])
+        H.check(done.returncode == 0, f"L02 浅克隆 depth={depth} 失败：{done.stderr}")
+        shallow = H.Project(clone, deploy=env.deploy)
+        H._deploy(shallow)
+        view = shallow.wf("status", "--run", run_id)
+        run_facts = view.facts.get("run") or {}
+        H.expect_equal(run_facts.get("complete"), True,
+                       f"L02 depth={depth}：当前内容完整时完成必须成立")
+        evidence = run_facts.get("record_scope_evidence") or {}
+        H.expect_equal(evidence.get("state"), "insufficient",
+                       f"L02 depth={depth}：浅历史边界只能是证据不足：{evidence}")
+        H.check("git revert" not in (view.next or ""),
+                f"L02 depth={depth}：证据不足不得建议 revert：{view.next!r}")
+        reentry = shallow.wf("run", "finish", "--run", run_id)
+        H.expect_equal(reentry.fact("persisted"), True,
+                       f"L02 depth={depth}：重入必须仍然完整")
+        H.expect_equal(
+            shallow.git("status", "--porcelain", "--", record_rel).stdout.strip(), "",
+            f"L02 depth={depth}：重入不得修改已提交的 done 记录")
+
+    # 合法 squash：从结案父提交建分支，把结案提交与后续业务提交一起压缩成一个新提交。
+    # squash 提交的父仍是 action.head_before；只靠父子关系会把它误判成结案越权。
+    squashed_dir = project.path("..", "l02-squash")
+    done = project.run_tool(["git", "clone", "-q", "file://" + project.root, squashed_dir])
+    H.check(done.returncode == 0, f"L02 压缩整合克隆失败：{done.stderr}")
+    squashed = H.Project(squashed_dir, deploy=env.deploy)
+    main_branch = squashed.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    closing_parent = project.git("rev-parse", closing + "^").stdout.strip()
+    squashed.git("checkout", "-q", "-B", "squash", closing_parent)
+    merged = squashed.git("merge", "--squash", main_branch)
+    H.check(merged.returncode == 0, f"L02 压缩整合失败：{merged.stderr}")
+    # 模拟 rebase --autosquash：新提交保留原结案提交的消息/trailer，但 committer 被改写
+    squashed.git("commit", "-C", closing)
+    H.check("wf-close-token:" in squashed.git("log", "-1", "--format=%B",
+                                              "HEAD").stdout,
+            "L02 autosquash：squash 提交必须保留原结案消息/trailer")
+    H.expect_equal(squashed.git("rev-parse", "HEAD^").stdout.strip(), closing_parent,
+                   "L02 压缩整合：squash 提交必须保留同一个父提交（head_before）")
+    H._deploy(squashed)
+    view = squashed.wf("status", "--run", run_id)
+    run_facts = view.facts.get("run") or {}
+    H.expect_equal(run_facts.get("complete"), True, "L02 压缩整合：内容完整，完成必须成立")
+    evidence = run_facts.get("record_scope_evidence") or {}
+    H.expect_equal(evidence.get("state"), "insufficient",
+                   f"L02 压缩整合：来源不可归因时只能是证据不足：{evidence}")
+    H.check("git revert" not in (view.next or ""),
+            f"L02 压缩整合：不得建议 revert：{view.next!r}")
+    reentry = squashed.wf("run", "finish", "--run", run_id)
+    H.expect_equal(reentry.fact("persisted"), True,
+                   "L02 压缩整合：重入必须仍按内容完整性返回完成")
+    H.expect_equal(squashed.git("status", "--porcelain", "--", record_rel).stdout.strip(), "",
+                   "L02 压缩整合：重入不得改写已提交的 done 记录")
+
+    # 真实默认 autosquash：`git commit --fixup <结案提交>` + `rebase -i --autosquash`。
+    # 新结案提交保留原消息/trailer，但 committer 被 rebase 改写；不能把后续业务改动
+    # 误判成结案越权，也不能在重入时把 done 改回 persist_pending。
+    auto_dir = project.path("..", "l02-autosquash")
+    done = project.run_tool(["git", "clone", "-q", "file://" + project.root, auto_dir])
+    H.check(done.returncode == 0, f"L02 autosquash 克隆失败：{done.stderr}")
+    auto = H.Project(auto_dir, deploy=env.deploy)
+    with open(auto.path("after.txt"), "w", encoding="utf-8") as handle:
+        handle.write("autosquash business change\n")
+    auto.git("add", "after.txt")
+    fixup = auto.git("commit", "--fixup", closing)
+    H.check(fixup.returncode == 0, f"L02 autosquash fixup 失败：{fixup.stderr}")
+    rebased = auto.run_tool(
+        ["git", "-c", "sequence.editor=true", "rebase", "-i", "--autosquash",
+         closing_parent],
+        env={"GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"})
+    H.check(rebased.returncode == 0,
+            f"L02 autosquash rebase 失败：{rebased.stderr[-800:]}")
+    rewritten = auto.git("rev-list", "--reverse", "HEAD", "--", record_rel
+                         ).stdout.strip().splitlines()[0]
+    H.check("wf-close-token:" in auto.git("log", "-1", "--format=%B",
+                                          rewritten).stdout,
+            "L02 autosquash：重写后的结案提交必须保留原消息/trailer")
+    H.check("wf-close " not in auto.git("log", "-1", "--format=%cn",
+                                       rewritten).stdout,
+            "L02 autosquash：rebase 必须改写 committer（来源标记因此失效）")
+    H.expect_equal(auto.git("rev-parse", rewritten + "^").stdout.strip(), closing_parent,
+                   "L02 autosquash：重写后的结案提交仍可保留同一父提交")
+    H._deploy(auto)
+    view = auto.wf("status", "--run", run_id)
+    run_facts = view.facts.get("run") or {}
+    H.expect_equal(run_facts.get("complete"), True,
+                   "L02 autosquash：内容完整时完成必须成立")
+    evidence = run_facts.get("record_scope_evidence") or {}
+    H.expect_equal(evidence.get("state"), "insufficient",
+                   f"L02 autosquash：整合历史只能是证据不足：{evidence}")
+    H.check("git revert" not in (view.next or ""),
+            f"L02 autosquash：不得建议 revert：{view.next!r}")
+    reentry = auto.wf("run", "finish", "--run", run_id)
+    H.expect_equal(reentry.fact("persisted"), True,
+                   "L02 autosquash：重入必须仍按内容完整性返回完成")
+    H.expect_equal(auto.git("status", "--porcelain", "--", record_rel).stdout.strip(), "",
+                   "L02 autosquash：重入不得改写已提交的 done 记录")
+    return "浅历史 1/2/3 与压缩整合都按内容完整性判定完成，来源分级为证据不足"
+
+
+def _loose_object_count(project):
+    count = 0
+    base = project.path(".git", "objects")
+    for current, _dirs, files in os.walk(base):
+        count += len(files)
+    return count
+
+
+def l03_readonly_does_not_persist_drafts(env):
+    """L03：只读查询不得把用户未暂存的定义源草稿写进项目 Git 对象库。
+
+    0.0.81 的 `runs._repo_form_digest` 用 `git hash-object -w` 读仓库形态字节：
+    `status` / `status --run` / `gate` / `run locate` / `finish --draft` 任意一次
+    都会让 `git cat-file -e <blob>` 从失败变成成功。修复后对象只写进进程私有临时目录，
+    读完即删；CRLF/过滤器语义不变。
+    """
+    project = _bootstrap_ready_project(env, "l03")
+    with open(project.path(".gitattributes"), "w", encoding="utf-8") as handle:
+        handle.write("*.md text eol=crlf\n")
+    project.git("add", ".gitattributes")
+    project.git("commit", "-qm", "attributes")
+    run_id = _create_instance(project)
+    _task, decision, _records = _complete_single_step_run(project, run_id)
+    finished = project.wf("run", "finish", "--run", run_id, "--decision", decision)
+    H.expect_equal(finished.fact("persisted"), True, "L03 准备：实例必须完整收尾")
+    source = ".wf/user-workflows/demo-flow.md"
+    draft = "# demo\r\n\r\nuser draft after closing\r\n"
+    with open(project.path(source), "wb") as handle:
+        handle.write(draft.encode("utf-8"))
+    blob = project.run_tool(["git", "hash-object", f"--path={source}", "--", source]) \
+        .stdout.strip()
+    H.check(blob, "L03 夹具：必须能算出草稿的 git 对象 id")
+    H.check(project.git("cat-file", "-e", blob, check_ok=False).returncode != 0,
+            "L03 夹具前提：草稿对象必须还不在项目对象库")
+    before = _loose_object_count(project)
+    for argv in (("status",),
+                 ("status", "--run", run_id),
+                 ("gate",),
+                 ("gate", "--run", run_id),
+                 ("run", "locate", "--run", run_id),
+                 ("run", "finish", "--run", run_id, "--draft")):
+        project.wf(*argv)
+    H.check(project.git("cat-file", "-e", blob, check_ok=False).returncode != 0,
+            "L03：只读查询把用户草稿写进了项目 Git 对象库")
+    H.expect_equal(_loose_object_count(project), before,
+                   "L03：只读查询不得改变项目松散对象数量")
+    H.check(project.git("status", "--porcelain", "--", source).stdout.strip(),
+            "L03：用户草稿必须仍在工作树（查询不得清理或提交它）")
+    return "status/status --run/gate/run locate/finish --draft 均未持久化用户草稿"
+
+
 # --------------------------------------------------------------- 注册表
 
 
@@ -8060,4 +8413,10 @@ REGISTRY = [
                k05c_zero80_missing_artifact_done_commit),
     H.Scenario("K05D", "K05D：0.0.80 绝对记录引用与空摘要的存量快照",
                k05d_zero80_absolute_record_digest),
+    H.Scenario("L01", "L01：归档记录组提交固定文件清单与内容身份",
+               l01_record_group_commit_integrity),
+    H.Scenario("L02", "L02：浅历史/压缩整合的来源证据分级与 done 不可改写",
+               l02_shallow_history_provenance),
+    H.Scenario("L03", "L03：只读查询不得持久化用户草稿",
+               l03_readonly_does_not_persist_drafts),
 ]

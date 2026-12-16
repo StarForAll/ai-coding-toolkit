@@ -8,8 +8,8 @@
 > 维护规则：新增/改动场景时同批更新本表「对应场景」；实测列只写**实际跑过**的结果；
 > 未覆盖的行必须留在 §8，不得写成「预期应该如此」。
 >
-> **当前候选的结论以 §25 为准**（同一候选：HEAD `c9b0ab74` + 未暂存工作区改动；§12 是 0.0.80 冻结基线，
-> §13–§20 是此后七轮运行时修复与复核）。**已发布版本是 0.0.80 发行树**（`docs/workflows/wf-release/`）。
+> **当前候选的结论以 §26 为准**（基线 HEAD `4a17ebd5` / 产品提交 `0857cdee` / 0.0.81；§12–§25 是历史轮次，
+> 保留追溯）。**已发布版本是 0.0.81 发行树**（`docs/workflows/wf-release/`，本轮**未改写**）。
 > §1–§11 是 0.0.79 轮的历史结论，保留追溯，**不能**当作当前候选或已发布版本的验收结果；其中出现的
 > 发行树描述（§1）、发版前预期失败（§7）、独立复验交接（§11）与场景/单测计数都只属于那一轮。
 
@@ -1863,3 +1863,105 @@ python3 -c "import json;d=json.load(open('sample/installation.json'));print(d['v
 产品代码与验收断言本轮**未改动**；新增的只是可读的原始证据（含目标项目 `installation.json`、实例运行
 记录、结案提交的逐路径改动与完整验证日志）。候选**仍具备独立复验条件**；最终可用性结论仍由能实际执行
 的新会话判断。
+
+## 26. L01–L03 定向修复轮（2026-12-15，基线 0.0.81 / HEAD `4a17ebd5` / 产品提交 `0857cdee`）
+
+> 输入：0.0.81 最终定向修复。范围冻结在普通归档记录组完整性（L01）、浅克隆/历史整合的来源证据
+> （L02）、只读操作不持久化用户草稿（L03）与 T01 夹具；不整体重写 wf、不扩大人工审批或工作流功能、
+> 不升版本、不发布、不手改生成发行树。K01–K05 与九轮复核已经完成的行为保持。
+
+### 26.1 本轮改动
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 运行时 | `payload/lib/wflib/tasks.py` | 新增 `record_group_commit_ids`（有 `archive_record_files` 时取**登记的文件清单**，没有时才枚举目录；`task.json` 单独按当前 git 身份纳入提交核对）；`bind_record_identity` 把实际固定文件集合写进 `task.json` 的 `archive_record_files`（`--include-check-logs` 的强制日志一并纳入），`archive_record_identity` 是同一映射的摘要；`_commit_paths` 在 `expected_ids` 给定时按**封闭集合**核对提交树，`extra` 不再因“在授权目录里”而放行；`_require_expected_delivery` 提交前展开目录并与固定清单比较（缺失/改写/新增都拒绝，且在任何索引写入之前）；`archive_persisted` / `_record_committed` 按 HEAD 树**逐文件精确比对**已登记的映射（缺失/新增/内容变化都判 `unverifiable`；HEAD 记录不符时优先于工作树脏状态，不再退回可续做 pending；旧格式无映射时按原始字节/HEAD 过滤形态兼容；额外忽略文件只有能被任务记录里的 `evidence_ref` + `log_digest` 自证（0.0.81 `--include-check-logs` 的真实日志）才纳入，无法自证的仍判不可核实）；正常归档、记录段续做、`task-abandon`（含替换复用的放弃路径）全部使用固定清单 |
+| 运行时 | `payload/lib/wflib/runs.py` | 结案提交写入唯一 `closing.close_token` 到提交 trailer `wf-close-token`，并把同一令牌写进该提交的 committer 名字（`wf-close <token>`）；`_record_scope_evidence` 只把 trailer 与 committer 名字都匹配的提交认作原始结案提交（`rebase --autosquash` 保留消息但改写 committer → `insufficient`）；旧记录无令牌时仍要求提交标题与 `head_before`，否则 `insufficient`）；`--full-history` 枚举记录提交；squash 复制不出该 trailer，即使父提交仍是 `head_before`、混有后续业务提交，也只是 `insufficient`；`_record_scope_problem` 保留为“已证明违规”兼容入口；`instance_settlement.complete` 只在**已证明违规**时为假；`_repo_form_digest` 不再对项目对象库执行 `hash-object -w`，未入库内容只写进程私有临时对象目录并在读完后删除 |
+| 运行时 | `payload/lib/wflib/protocol.py` | `run_view` 输出 `record_scope_evidence`；`next_for_run` 对 `insufficient` 明确区分“当前内容完整性成立”与“提交来源不可证明”，不再建议 revert |
+| 验收材料 | `scripts/tests/wf_acceptance/scenarios.py` | 新增 `L01`（三类 pre-commit 偏离 + 干净克隆 + 恢复固定字节续做）、`L02`（完整历史 / 含结案父提交的浅克隆 `verified` / depth=1/2/3 `insufficient` / 压缩整合 / 重入不改写 done）、`L03`（六个只读入口含普通 `gate` 不写对象库）；注册表 79 → **82** |
+| 机制单测 | `scripts/tests/wf_runtime/test_l01_record_group_integrity.py`、`test_l02_shallow_history_provenance.py`、`test_l03_readonly_no_object_write.py` | 新增 35 例（L01 21 / L02 10 / L03 4）；`test_delivery_set.py` 的 T01 夹具补真实可定位的 `task.json`（业务断言不变）；`test_abandon_lock_window.py` 的探针接受新关键字参数（锁窗口断言不变） |
+| 上位文档/指引 | `docs/workflows/wf-framework-mechanism.md`；`payload/workflows/control-flow.md`、`payload/workflows/instance-flow.md` | 机制稿同步 L01 固定清单与读取侧身份复核、L02 来源分级、L03 只读对象库边界；AI 指引只补充任务失败/恢复与 `insufficient` 的处置说明（不新增层级或 skill，不改变门禁） |
+| 证据 | `analysis/evidence/l-series-2026-12-15/` | 修复前/后复现日志、复跑脚本、候选身份与逐项验证日志（authoring 侧，不进发行资产） |
+
+**未新增原因码**：协议仍是 43 码（`wf-protocol-docs.py --check`）。**未改上位契约**、未降低既有断言。
+
+### 26.2 实际提交入口（`tasks._commit_paths` 的全部调用者）
+
+| 入口 | 授权 | 内容 | 索引/可逆性 | 失败恢复 | 完成判据 |
+|---|---|---|---|---|---|
+| `archive` 业务段 | finish 决定的 commit 授权（`grant_paths`） | 预检后的待交付路径，提交前固定 `delivery_blob_ids` | 索引冲突先阻断；失败按快照恢复；提交树/范围不合规按 CAS 退回 | 重入 `archive`（同一决定文件，精确路径幂等） | `changes_persisted_fact` + 提交树身份 |
+| `archive` 记录段（首次/续做） | 记录里的 `finish_decision`（不再向人要一次） | 归档目录的实际文件清单 + 旧路径删除（**本轮新增** `record_group_commit_ids`） | 提交前目录清单核对（缺失/改写/新增拒绝）；提交后按真实提交树核对，偏离则退回并恢复索引 | 恢复被核过字节后重入 `archive`；不重复业务提交 | `archive_persisted`（HEAD 记录 + 目录干净 + 终态匹配 + 已登记记录组身份与 HEAD 内容一致） |
+| `task-abandon` 改动去向段 | 放弃决定的 commit 授权 + 逐项处置 | 预览的未提交路径（授权覆盖者） | 复用同一 `_commit_paths` 索引保护/回退 | 重入 `task-abandon`（同一决定与处置文件） | 去向落实 + 记录提交 |
+| `task-abandon` 记录段 / 续做 | 记录里的放弃决定（含逐项处置） | 归档目录实际文件清单 + 旧路径删除（**本轮新增**固定身份） | 同上 | 重入 `task-abandon` 或 `archive` 的对应续做 | `_record_committed` + 记录身份 |
+| `task-replace` 的放弃部分 | 替换决定（复用 `_apply_abandon`） | 同 `task-abandon` 记录段 | 同上 | 按 `abandon.record` 阶段出口续做 | 同 `task-abandon` |
+| `stop` 收工提交 | stop 决定的 commit 授权 | 已批准/处置的 WIP 路径 | 同一索引保护/回退 | 重入 `stop`（同一决定） | 提交后无残留 |
+| `run finish` / `run terminate` 记录组 | `closing.commit_grants`（首次或已记录） | `record_group`（记录 + 快照 + 实例产物 + 定义源），提交前固定 `expected_ids` | 索引冲突先阻断；提交树不符/越权按 CAS 退回并恢复索引 | 重入同一条结案命令（`persist_pending`） | `persisted` + 子对象记录组 + `_record_scope_evidence` |
+
+调用者逐一核对结论：本轮只给**记录组**入口补固定身份；业务段/WIP 段沿用既有的预检身份与索引保护，
+没有为 L01 新增特判。
+
+### 26.3 判据与失败复现
+
+| 项 | 0.0.81（基线） | 本候选 |
+|---|---|---|
+| L01 归档记录段被 pre-commit 改写/追加/删除；分支策略拒绝回退后在 `check-logs/` 注入文件；真实 0.0.81 `--include-check-logs` 升级 | 错误内容进入 HEAD；原目录 `persisted=false`，干净克隆 `complete=true`（含旧版排除整个 `check-logs/` 的误判） | 提交前固定文件清单或提交树核对拒绝；允许回退时 HEAD 不前移、索引恢复；分支策略保留坏提交时 `rolled_back=false/head_moved=true`，读取侧按 `archive_record_files` **逐文件精确比对** HEAD：额外注入日志、缺失/新增/内容变化均 `unverifiable`（原目录与干净克隆一致），重入 `archive` 返回 `WF_HISTORY_UNRESOLVED`；`--include-check-logs` 的合法日志写入固定映射，不因忽略规则变化误判；0.0.81 旧格式的强制日志按任务记录 `evidence_ref`+`log_digest` 自证，原目录/干净克隆都恢复 `persisted=true`，重入不产生仅加 token 的提交；无法自证的注入日志仍 `unverifiable` |
+| L02 浅克隆 depth=1/2/3；合法 squash 保留同一父提交并混入后续业务提交 | `_record_scope_problem` 把边界/父提交关系当结案提交，`complete=false`、建议 `git revert`；重入把 done 改为 `persist_pending` | 新记录要求 `wf-close-token` trailer 与 committer 名字 `wf-close <token>` 同时匹配；浅克隆边界、squash/merge/rebase 整合（即使父提交仍是 `action.head_before`）均 `insufficient`——真实 `git commit --fixup` + 默认 `rebase -i --autosquash` 保留消息但改写 committer，也只会是证据不足；真实 hook 附带新增/删除仍由带令牌的原始提交识别为 `violation`，当前内容完整性照常 `complete=true`；`next` 明确“来源不可证明、不要据此 revert/重置/改写”；重入不产生写。带令牌的原始结案提交含授权外路径仍为 `violation`；旧记录无令牌且带授权外路径时按 `insufficient`（无法与 autosquash 区分） |
+| L02 完整历史 | 能证明（无额外路径时） | `verified`；真实越权（结案提交直接长在 `head_before` 上且含授权外路径）仍为 `violation` |
+| L02 压缩整合 | 把整合提交的整棵树当越权 | 父提交不是 `head_before` → `insufficient`，不宣称越权 |
+| L03 `status`/`status --run`/`gate`/`run locate`/`finish --draft` | 对未暂存定义源执行 `hash-object -w`，草稿写进项目对象库 | 对象未入库时只写进程私有临时目录并删除；`git cat-file -e` 前后都失败、松散对象数不变；CRLF/过滤器语义与 K02 内容身份保护不变 |
+| T01 夹具 | 默认环境因全局 `*.log` ignore 侥幸通过；隔离 Git 配置下误报 | 夹具建立真实可定位的 `task.json`；默认与 `GIT_CONFIG_GLOBAL=/dev/null` + `GIT_CONFIG_NOSYSTEM=1` 两种环境都通过，业务断言不变 |
+
+### 26.4 逐项验证（同一候选，串行独占）
+
+| 命令 | 实际输出 | exit |
+|---|---|---|
+| `python3 scripts/tests/wf_acceptance/run.py` | `合计 82 个场景：82 通过 / 0 未通过`（含 L01/L02/L03；K01–K05、J01–J09、G01–G06、H/F/M/S 全绿） | 0 |
+| `/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests` | `Ran 3042 tests in 186.572s`、`OK (skipped=43)` | 0 |
+| `WF_SUITES="r31r34_tests r35r37_tests" … --subset --serial` | 2 套件、`ASSESS_FAIL=0`、`GATE-OK` | 0 |
+| `bash scripts/tests/wf_runtime/full/run_all.sh --representative` | 52 单元（6 套件 + 2 流程 + 44 repro）`fail=0`、`GATE-OK` | 0 |
+| `bash scripts/tests/wf_runtime/full/repro/run.sh --group instance --group task --mode green` | `REPRO_PASSED=12`、`GATE-OK` | 0 |
+| `bash scripts/tests/wf_runtime/full/repro/run.sh --only instance-task-phases --mode both` | `REPRO_PASSED=1`、`GATE-OK` | 0 |
+| `validate-wf-docs.py` / `wf-protocol-docs.py --check` / `validate-wf-design.py` / `check-wf-analysis.py` / `validate-skills.sh` / `check-doc-refs.py` | 六项全绿（43 码 / 14 配置键 / 11 条转移） | 0 |
+| T01 两种环境 | 默认 `OK`；`GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1` `OK` | 0 |
+| 新增 L01–L03 单测（候选） | `21+10+4` 例全通过 | 0 |
+| 新增 L01–L03 单测（基线 `4a17ebd5` worktree，35 例） | 基线全量日志见 `analysis/evidence/l-series-2026-12-15/before/`（L01/L02/L03 均失败，候选全过） | 1 |
+| `/softwares/python/bin/python3 scripts/build-wf-release.py --verify` | **按预期红**：发行树仍是 0.0.81，源码领先（`protocol.py`/`runs.py`/`tasks.py`/`wf-release.json` differs） | 1 |
+| `git diff --check` | exit 0 | 0 |
+
+### 26.5 边界与未覆盖
+
+| 项 | 现状 | 出口 |
+|---|---|---|
+| `post-commit` 之后的工作树改写 | 不在 L01 范围：不进提交树，仍按 `post_commit_edits` / `archive_persisted` 事实面报告 | 需要在提交后改写记录的 hook 时，由人核对工作树差异后重入 |
+| 浅克隆/压缩整合/autosquash 的“提交来源” | `insufficient`：只证明当前内容完整性，不证明原始结案提交只含授权路径；`rebase --autosquash` 保留消息但改写 committer，因此不按 `violation` 归因 | 需要来源证明时在父提交可达、committer 令牌仍匹配的完整历史上核对；不得据此 revert 或改写已完成记录 |
+| 旧记录兼容 | 无 `record_group`/`commit_grants` → `not_applicable`；有集合但无 `head_before` 时按既有规则；旧格式强制日志按任务记录 `evidence_ref`+`log_digest` 自证，无法自证的额外忽略文件判不可核实；旧记录带授权外路径时无法与 autosquash 区分，按 `insufficient` | 不追溯发明要求，不把兼容形态判成越权/失败；需要归因时在完整历史人工核对 |
+| 单分支单提交的压缩整合/autosquash | 父提交可以仍等于 `head_before`；新记录要求 trailer + committer 令牌同时匹配，squash/autosquash 都会丢失至少一项 → `insufficient`。真正的原始结案提交（带两个令牌）含授权外路径才是 `violation` | 不按父子关系归因；多提交/浅历史同样 `insufficient` |
+| 并发会话同工作树 | 仍按既有 `index_conflicts` + 快照恢复 + CAS 回退处理；提交前目录清单核对不改变工作树 | 双方提交顺序由人/会话协调；工具不 reset 索引 |
+
+### 26.6 复验命令
+
+```bash
+# 公开入口 + 全量单测
+python3 scripts/tests/wf_acceptance/run.py
+/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests
+
+# L01–L03 单测与 T01 双环境
+/softwares/python/bin/python3 -m unittest scripts.tests.wf_runtime.test_l01_record_group_integrity \
+  scripts.tests.wf_runtime.test_l02_shallow_history_provenance \
+  scripts.tests.wf_runtime.test_l03_readonly_no_object_write
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /softwares/python/bin/python3 -m unittest \
+  scripts.tests.wf_runtime.test_delivery_set.SpecRuleFrontmatterPreviewTest.test_check_own_logs_do_not_enter_candidates
+
+# 子集 / 代表集 / repro / 六项一致性校验
+WF_SUITES="r31r34_tests r35r37_tests" bash scripts/tests/wf_runtime/full/run_all.sh --subset --serial
+bash scripts/tests/wf_runtime/full/run_all.sh --representative
+bash scripts/tests/wf_runtime/full/repro/run.sh --group instance --group task --mode green
+bash scripts/tests/wf_runtime/full/repro/run.sh --only instance-task-phases --mode both
+python3 scripts/validate-wf-docs.py
+python3 scripts/wf-protocol-docs.py --check
+python3 scripts/validate-wf-design.py
+python3 scripts/check-wf-analysis.py
+./scripts/validate-skills.sh
+python3 scripts/check-doc-refs.py
+```
+
+**结论**：同一候选上，普通开发可完成、失败可恢复、用户工作不丢失；归档记录组不再被错误提交，合法浅历史/压缩整合不再被判成越权、不再改写已完成记录；只读查询不再持久化用户草稿；K01–K05 与 H/J/G/F/M/S 回归全绿。候选具备独立只读复验条件，最终可用性由能实际执行的新会话复跑后定档。

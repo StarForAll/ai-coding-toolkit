@@ -75,7 +75,7 @@ def s03_light_bugfix(env):
 objective §四 的 16 个场景全部实现（S01–S16 中除 S08 由 `A01` 承担），另加四案例
 `A01/B01/C01/D01`、S17（`stop` 处置 + 保留 WIP 恢复）、S18（规则文件与提交授权）、
 S19（两段式 Check 与复用）、S20（实例暂停/恢复/终止）、S21（直接验收项与 AI 观察证据），
-后续各轮继续追加（见下表），当前共 **79 个场景**。`--list` 只列已实现的，不用近似步骤冒充。
+后续各轮继续追加（见下表），当前共 **82 个场景**。`--list` 只列已实现的，不用近似步骤冒充。
 0.0.80 基线轮新增的 15 个 K 场景含 10 条按预期失败（等待运行时修复）、5 条对照/存量检查通过；
 全量串行约 12–14 分钟（K03 每例都要真实执行首次提交、提交失败与恢复；J07/J09/K05 还要按历史 tag 各部署一次旧运行时）。
 
@@ -176,3 +176,11 @@ S19（两段式 Check 与复用）、S20（实例暂停/恢复/终止）、S21�
 
 每个场景都先自证前置：三份内容身份（HEAD/Index/WorkingTree）独立取值并断言关系、
 故障注入确实停在 `stage=run.record`、旧记录确实缺件/无 `closing.objects`。
+
+2026-12-15（L01–L03 轮，基线 **0.0.81** / HEAD `4a17ebd5`）追加 **3 个场景**（共 **82** 个）：
+
+| 场景 | 组合 | 锁住的业务承诺 |
+|---|---|---|
+| `L01` | 普通归档 × 记录组 pre-commit 改写/追加/删除 × 分支策略拒绝回退 × `check-logs/` 注入 × 干净克隆 × 恢复原字节续做；旧版强制日志兼容由 L01 单测覆盖 | 记录组提交固定实际文件清单与内容身份（`archive_record_files`）：hook 在 `git commit` 内改写、追加或删除必需记录时，提交从分支退回、HEAD 不前移、索引恢复；分支策略保留坏提交时，读取侧按 HEAD 逐文件精确比对，额外注入日志/缺失/内容变化均 `unverifiable`（原目录与干净克隆一致），重入 `archive` 为 `WF_HISTORY_UNRESOLVED`；`--include-check-logs` 的合法日志进入固定映射；恢复固定字节后记录段可续做。旧格式没有文件映射时，合法的强制日志按任务记录 `evidence_ref`+`log_digest` 自证，不被升级误伤 |
+| `L02` | 正常结案 × depth=1/2/3 浅克隆（结案后还有提交）× 从结案父提交压缩整合（同父提交 + 后续业务提交）× 真实 `git commit --fixup` + 默认 `rebase -i --autosquash` × 重入 | 当前内容完整性照常判完成；结案提交来源分级为 `verified` / `violation` / `insufficient`；要求 `wf-close-token` trailer 与 committer 名字 `wf-close <token>` 同时匹配——浅历史边界、squash/merge/rebase 整合、默认 autosquash（保留消息但改写 committer；即使父提交仍是 `head_before`）均为 `insufficient`（不宣称越权、不建议 revert）；重入 `run finish` 不改写已提交的 done 记录；完整历史仍报 `verified` |
+| `L03` | 已结案实例 × 未暂存定义源草稿 × status / status --run / gate / run locate / finish --draft | 只读查询不得把草稿写入项目 Git 对象库：`git cat-file -e <blob>` 前后都不存在、松散对象数不变、工作树草稿保留；CRLF/过滤器语义与既有内容身份保护不变 |
