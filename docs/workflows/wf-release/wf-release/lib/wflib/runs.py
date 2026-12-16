@@ -3216,16 +3216,14 @@ def _shallow_boundaries(root):
 
 
 def _commit_close_token(git, sha):
-    """结案提交最终段落里的 `wf-close-token`（没有返回 None）。
+    """提交消息里的 `wf-close-token`（无缩进 trailer 行；没有返回 None）。
 
-    只认**最后一个空行分段**里的无缩进 trailer：squash 默认消息会把原提交消息整体缩进
-    放进正文，不会因此被误认成原始结案提交。
+    不只看最后一个空行分段：合法的 commit-msg 钩子会在原消息后追加独立说明段落，原
+    trailer 仍在（无缩进），不能因为后面多了一段就丢失。只认行首无空白的 trailer 行；
+    squash 默认消息会把原提交消息整体缩进放进正文，那些缩进行的 token 不算。
     """
     message = (git("log", "-1", "--format=%B", sha).stdout or "").replace("\r\n", "\n")
-    paragraphs = [item for item in message.strip().split("\n\n") if item.strip()]
-    if not paragraphs:
-        return None
-    for line in paragraphs[-1].splitlines():
+    for line in message.splitlines():
         if line.startswith("wf-close-token:"):
             value = line.split(":", 1)[1].strip()
             if value:
@@ -3237,31 +3235,61 @@ def _commit_committer_name(git, sha):
     return (git("log", "-1", "--format=%cn", sha).stdout or "").strip()
 
 
+def _persisted_commit_failure(run):
+    """实例记录里已经保存的"已证明且尚未处置"的提交失败事实（没有返回 None）。
+
+    分支策略拒绝回退时，不合规提交留在历史里；首次执行看到的事实（提交号、越权路径/
+    内容偏离）必须在后续会话、干净克隆与重新解析历史时继续生效，不能被降级成"证据不足"。
+    它记录在实例记录的 `closing.commit_failure`，并随一次只改记录的快进提交进入历史。
+    """
+    closing = (run or {}).get("closing") if isinstance(run, dict) else None
+    failure = closing.get("commit_failure") if isinstance(closing, dict) else None
+    if not isinstance(failure, dict):
+        return None
+    if not failure.get("commit"):
+        return None
+    if not (failure.get("changed") or failure.get("extra") or failure.get("paths")):
+        return None
+    if failure.get("rolled_back") is True:
+        return None
+    return failure
+
+
 def _record_scope_evidence(ctx, run, run_id, git):
     """结案提交来源的**分级证据**（唯一判据）：`verified` / `violation` / `insufficient`。
 
     结案提交由机制生成，内容必须落在 `closing.commit_grants`（人授权的路径）与
     `closing.record_group`（首次结案固定下来的组）之内。正常情况下提交前/提交后两道核对
     已经保证这一点；但当**分支策略拒绝回退**时（只允许快进的 reference-transaction
-    hook），不合规的提交只能留在历史里（不做隐式改写）。此时读取入口必须如实说明。
+    hook），不合规的提交只能留在历史里（不做隐式改写）。
 
-    判定分三层，**不把"不能证明"折成"已证明越权"**：
+    **已经直接证明的违规优先**：首次结案提交核对时已经看到越权/偏离路径并写入
+    `closing.commit_failure`（随快进提交持久化），之后重新解析历史、消息被 commit-msg
+    钩子追加段落、重开会话或干净克隆，都继续按 `violation` 报告；不把它降级成证据不足，
+    也不伪造来源证明。
 
-    - `verified`：找到**原始结案提交**，父提交可达，且该提交改动全部落在授权集合内；
-    - `violation`：同上，但该提交改了授权之外的路径；
+    没有已保存失败事实时，按历史证据分级（**不把"不能证明"折成"已证明越权"**）：
+
+    - `verified`：找到带匹配 `wf-close-token` 的原始结案候选提交，父提交可达，且该提交
+      改动全部落在授权集合内；
+    - `violation`：同上，但该提交改了授权之外的路径，且（a）依赖旧 0.0.82 记录兼容性
+      证据：消息 trailer 与 committer 名字 `wf-close <token>` 同时匹配，或（b）已有上面
+      保存的直接失败事实；
     - `insufficient`：原始结案提交不在本检出（浅历史边界、squash/merge/rebase 历史整合）、
-      没有父提交，或无法证明某笔提交就是原始结案提交。此时**当前内容完整性**仍可核
-      （记录组身份与 HEAD 一致），但**提交来源**不可证明：不得宣称存在越权提交，也不得
-      据此修改已完成记录。
+      没有父提交，或当前证据无法区分"原始结案提交越权"与"合法历史整合引入后续业务改动"
+      （新格式提交不再改写用户 committer 身份，单靠消息 token + 父提交无法证明来源）。
+      此时**当前内容完整性**仍可核（记录组身份与 HEAD 一致），但**提交来源**不可证明：
+      不得宣称存在越权提交，也不得据此修改已完成记录。
 
-    **原始结案提交的识别**：新记录在结案提交的 trailer 里写入 `wf-close-token`（值来自
-    `closing.close_token`），并把同一令牌写进该提交的 committer 名字（`wf-close <token>`）；
-    读取侧要求**消息 trailer 与 committer 名字同时匹配**。合法 squash 不复制这枚 trailer，
-    合法 `rebase --autosquash` 会保留消息却用当前用户重写 committer——两者即使父提交
-    仍等于 `action.head_before`、改动里混有后续业务提交，也只能是 `insufficient`：父子
-    关系本身不足以把后续业务改动归因给结案操作。旧记录没有令牌时，只有提交标题就是
-    `wf: run finish|terminate <id>`、`wf-task` trailer 匹配且父提交正是 `head_before`
-    才按旧规则归因；旧记录带授权外路径时无法与 autosquash 区分，按 `insufficient`。
+    原始结案提交识别：新记录在结案提交的 trailer 里写入 `wf-close-token`（值来自
+    `closing.close_token`），提交消息可附加合法说明段落；读取侧扫描无缩进的 token 行。
+    旧 0.0.82 记录另有 committer 名字 `wf-close <token>`；该兼容证据只用于读取旧记录与
+    识别旧记录的真实越权，新提交保留用户正常的作者/提交者身份，不再写入该名字。合法
+    squash 不复制这枚 unindented trailer；`rebase --autosquash` 保留消息但重写提交，
+    新格式下带额外路径的这类提交按证据不足处理，不能误判成越权。
+    旧记录没有令牌时，只有提交标题就是 `wf: run finish|terminate <id>`、`wf-task` trailer
+    匹配且父提交正是 `head_before` 才按旧规则归因；旧记录带授权外路径时无法与 autosquash
+    区分，按 `insufficient`。
 
     旧记录没有 `commit_grants`/`record_group` 时不追溯发明要求（`not_applicable`）。
     提交路径一律**禁用重命名检测**：`show --name-only` 会把同 blob 的删除+新增折叠成
@@ -3273,6 +3301,22 @@ def _record_scope_evidence(ctx, run, run_id, git):
     if not allowed:
         return {"state": "not_applicable"}
     record_rel = f"{RUNS_REL}/{run_id}.json"
+    persisted_failure = _persisted_commit_failure(run)
+    if persisted_failure is not None:
+        extra = [str(item) for item in (persisted_failure.get("extra") or []) if item]
+        changed = [str(item) for item in (persisted_failure.get("changed") or []) if item]
+        commit_sha = str(persisted_failure.get("commit") or "")
+        details = extra or changed or [str(item) for item in persisted_failure.get("paths") or []]
+        shown = ", ".join(details[:5]) if details else "non-conforming content"
+        problem = (f"the closing commit ({commit_sha[:12]}) changed paths outside "
+                   f"the recorded authorization: {', '.join(extra[:5])}"
+                   if extra else
+                   f"the closing commit ({commit_sha[:12]}) content does not match the "
+                   f"verified commit content: {shown}")
+        return {"state": "violation", "commit": commit_sha, "record": record_rel,
+                "extra": extra, "changed": changed,
+                "problem": problem,
+                "evidence": "persisted_commit_failure"}
     # `--full-history`：合并/整合历史里不能因默认历史简化漏掉真正写入记录的那笔提交
     listed = git("rev-list", "--reverse", "--full-history", "HEAD", "--", record_rel)
     if listed.returncode != 0:
@@ -3289,6 +3333,7 @@ def _record_scope_evidence(ctx, run, run_id, git):
     op = "terminate" if closing.get("mode") == "abnormal" else "finish"
     expected_subject = f"wf: run {op} {run_id}"
     candidate = None
+    candidate_legacy_committer = False
     for sha in shas:
         blob = git("show", f"{sha}:{record_rel}")
         if blob.returncode != 0:
@@ -3301,10 +3346,14 @@ def _record_scope_evidence(ctx, run, run_id, git):
                 and (committed.get("action") or {}).get("state") == "done"):
             continue
         if token:
-            if (_commit_close_token(git, sha) != token
-                    or _commit_committer_name(git, sha) != f"wf-close {token}"):
+            if _commit_close_token(git, sha) != token:
                 continue
-        elif not token:
+            # 旧 0.0.82 记录把同一令牌写进 committer 名字；这是读取旧记录的兼容证据，
+            # 新提交不改写用户 Git 身份。只有消息 token 匹配就仍是候选；committer 标志
+            # 只在"带授权外路径"时作为旧记录的归因证据，不用于否定新格式提交。
+            candidate_legacy_committer = (
+                _commit_committer_name(git, sha) == f"wf-close {token}")
+        else:
             message = git("log", "-1", "--format=%B", sha).stdout or ""
             subject = message.splitlines()[0].strip() if message.splitlines() else ""
             from . import scope as scope_mod
@@ -3340,21 +3389,27 @@ def _record_scope_evidence(ctx, run, run_id, git):
     if not extra:
         return {"state": "verified", "commit": candidate, "record": record_rel}
     head_before = (run.get("action") or {}).get("head_before")
-    if token:
-        # 令牌已证明这是原始结案提交；额外路径只能是提交期间被附带进来的内容。
+    if token and candidate_legacy_committer:
         return {"state": "violation", "commit": candidate, "record": record_rel,
                 "extra": extra,
                 "problem": (f"the closing commit ({candidate[:12]}) changed paths outside "
                             f"the recorded authorization: {', '.join(extra[:5])}")}
+    if token:
+        # 新格式提交保留用户正常身份，单靠消息 token 与父子关系无法区分"原始结案提交
+        # 越权"与"结案后合法 squash/autosquash 混入后续业务改动"；没有已保存的直接失败
+        # 事实时明确按证据不足处理，不伪造来源证明。
+        return {"state": "insufficient", "commit": candidate, "record": record_rel,
+                "extra": extra,
+                "reason": ("extra paths cannot be attributed to the original closing commit: "
+                           "message token is preserved by history integration (squash/"
+                           "autosquash) and the original commit identity cannot be proven")}
     if not head_before or parents[0] != str(head_before):
         return {"state": "insufficient", "commit": candidate, "record": record_rel,
                 "extra": extra,
                 "reason": ("the closing commit was not created directly on the recorded "
                            "pre-closing HEAD (merge/squash/rebase integration): its diff "
                            "mixes history that is not attributable to this closing")}
-    # 旧记录没有 committer 令牌：一笔“标题与父提交都像结案提交”的提交仍可能是
-    # `rebase --autosquash` 保留消息后重写出来的整合提交。多出来的路径因此只能证明
-    # “当前内容完整”，不能证明“原始结案提交只改了授权路径”——按证据不足处理。
+    # 旧记录没有令牌/失败事实：一笔“标题与父提交都像结案提交”的提交仍可能是整合提交。
     return {"state": "insufficient", "commit": candidate, "record": record_rel,
             "extra": extra,
             "reason": ("legacy record has no closing provenance marker: extra paths cannot "
@@ -3669,6 +3724,22 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                               cwd=str(ctx.root), capture_output=True, text=True,
                               check=False)
 
+    # 已经直接证明且尚未处置的不合规提交：失败事实保存在记录里，重入/新会话/干净克隆
+    # 都不得把它降级成证据不足，也不得通过重写 done 记录把它"No-op"掉。
+    persisted_failure = _persisted_commit_failure(run)
+    if persisted_failure is not None:
+        evidence = _record_scope_evidence(ctx, run, run_id, _git)
+        return {"persisted": False, "commit": None, "record": record_rel,
+                "records": [], "committed": [], "uncovered": [],
+                "missing_files": [], "satisfied_in_head": [],
+                "artifact_changes": [], "content_problems": [],
+                "index_conflicts": [], "missing_records": [],
+                "record_scope_evidence": evidence,
+                "scope_problem": evidence.get("problem"),
+                "commit_failure": persisted_failure,
+                "reason": ("a previously proven non-conforming closing commit "
+                           "remains unresolved")}
+
     # 记录组只有**一份**定义（`record_group`）：组里含用户定义源——但只有当前字节仍是
     # 本实例固定快照的那一版时才纳入；首次固定之后才发生的独立修改从有效组里排除。
     group = record_group(ctx, run, run_id, op)
@@ -3779,12 +3850,12 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         if to_commit:
             token = (done_run.get("closing") or {}).get("close_token")
             token_trailer = f"\nwf-close-token: {token}" if token else ""
-            committer = f"wf-close {token}" if token else None
+            # 作者与提交者保持用户 Git 配置的真实身份；工作流令牌只作为提交消息 trailer
+            # 与记录里的 provenance 事实，不写进 committer 名字。
             result["commit"] = tasks_mod._commit_paths(
                 ctx.root, to_commit,
                 f"wf: run {op} {run_id}\n\nwf-task: {run_id}{token_trailer}",
-                expected_ids=expected_ids, precommit_check=True,
-                committer_name=committer)
+                expected_ids=expected_ids)
             result["committed"] = list(result["commit"].get("committed_now") or [])
             satisfied = sorted(set(satisfied) | set(result["commit"].get("satisfied") or []))
         else:
@@ -3796,14 +3867,13 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         # action 还停在上一次的 `done`（0.0.79 的结案记录），原样回退会在磁盘上留下
         # "done + 异常结案模式"的假完成态，重入时完成判定只读 HEAD 的 done 就宣称已持久化
         # （复核缺陷 6）。
-        records.write_json(run_path(ctx.root, run_id),
-                           dict(pending_run,
-                                closing=dict(pending_run.get("closing") or {},
-                                             record_group=sorted(set(completeness)),
-                                             commit_grants=grants),
-                                action=dict(pending_run.get("action") or {},
-                                            state="persist_pending",
-                                            next_step="persist_record")))
+        reverted = dict(pending_run,
+                        closing=dict(pending_run.get("closing") or {},
+                                     record_group=sorted(set(completeness)),
+                                     commit_grants=grants),
+                        action=dict(pending_run.get("action") or {},
+                                    state="persist_pending",
+                                    next_step="persist_record"))
         result["error"] = f"{type(exc).__name__}: {exc}"
         # 底层失败携带的事实（提交树不符时的提交号、索引冲突的路径、pre-commit 漂移的
         # 路径…）必须透出：只写 `TaskError: WF_PERSISTENCE_FAILED` 会把"提交已经产生、
@@ -3811,6 +3881,38 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         failure = dict(getattr(exc, "facts", None) or {})
         if failure:
             result["commit_failure"] = failure
+        recorded_failure = None
+        if (failure.get("commit") and failure.get("rolled_back") is False
+                and failure.get("head_moved") is True
+                and (failure.get("changed") or failure.get("extra") or failure.get("paths"))):
+            # 分支策略拒绝了回退：不合规提交留在历史里。把"首次直接证明"的失败事实写进
+            # 实例记录，并尝试一次快进提交让干净克隆也能看到（只用精确路径与固定内容身份，
+            # 正常经过项目 hook；这次提交本身失败不会递归制造更多提交）。
+            recorded_failure = {
+                "kind": "scope_violation" if failure.get("extra") else "content_mismatch",
+                "commit": failure.get("commit"),
+                "changed": list(failure.get("changed") or []),
+                "extra": list(failure.get("extra") or []),
+                "paths": list(failure.get("paths") or []),
+                "reason": failure.get("reason"),
+                "rolled_back": False,
+                "head_moved": True,
+                "authorized": list(failure.get("authorized") or []),
+                "detected_at": records.now_str(),
+            }
+            closing = dict(reverted.get("closing") or {})
+            closing["commit_failure"] = recorded_failure
+            reverted["closing"] = closing
+        records.write_json(run_path(ctx.root, run_id), reverted)
+        if recorded_failure is not None:
+            try:
+                failure_expected = tasks_mod.delivery_blob_ids(ctx.root, [record_rel])
+                result["failure_record_commit"] = tasks_mod._commit_paths(
+                    ctx.root, [record_rel],
+                    f"wf: record {op} failure {run_id}\n\nwf-task: {run_id}",
+                    expected_ids=failure_expected)
+            except Exception as second:  # noqa: BLE001 — 记录失败事实的提交失败不递归
+                result["failure_record_error"] = f"{type(second).__name__}: {second}"
         return result
     tracked = _git("ls-files", "--error-unmatch", record_rel)
     dirty = _git("status", "--porcelain", "--",
@@ -3979,6 +4081,8 @@ def _persist_failure(run_id, op, outcome):
          "conflicting_paths": failure.get("paths"),
          "rolled_back": rolled_back if wrong_commit else None,
          "head_moved": head_moved if wrong_commit else None,
+         "failure_record_commit": outcome.get("failure_record_commit"),
+         "failure_record_error": outcome.get("failure_record_error"),
          "exit": exit_text,
          "exits": exits},
         next_=next_text,
@@ -4150,6 +4254,34 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
                "note": "重入只补做固定提交步骤，不重做结束/终止的业务判定"})
 
 
+def _terminal_scope_block_result(run, run_id, settlement):
+    """终态但已证明存在未处置的不合规结案提交：诊断出口（不自动改写历史）。
+
+    失败事实已随记录持久化，原目录/干净克隆/新会话得到同一结论：`persisted=false`，
+    不宣称完成，不给"补授权重入续做"的死路，而是交人按 `inspect` 核对后处置。
+    """
+    evidence = (settlement or {}).get("record_scope_evidence") or {}
+    problem = (settlement or {}).get("record_scope_problem")
+    return codes.result(
+        "WF_OK",
+        object={"id": run_id},
+        position_=codes.position(
+            scope="run",
+            action_id=(run.get("action") or {}).get("id"),
+            action_state=(run.get("action") or {}).get("state")),
+        next_=("结案提交里包含授权范围之外的路径或与核过的内容不符（已直接证明且尚未处置），"
+               "历史不做隐式改写：按 `wf inspect` 只读核对这笔提交，由人决定 "
+               "`git revert`/重置或另行处置后再判断实例状态"),
+        facts={"run": run_id, "terminal": run.get("terminal"), "persisted": False,
+               "resumed": True, "complete": False,
+               "record_scope_problem": problem,
+               "record_scope_evidence": evidence,
+               "record_pending": bool((settlement or {}).get("record_pending")),
+               "pending_task_records": (settlement or {}).get("pending_task_records") or [],
+               "closing_mode": (settlement or {}).get("closing_mode"),
+               "note": "已保存的提交失败事实优先于重新解析历史；不因重开会话或消息追加而消失"})
+
+
 def _terminal_resume_result(run, run_id, settlement=None):
     """终态续做结果（finish/terminate 共用）：**实例完整性**成立才返回已完成。
 
@@ -4242,6 +4374,8 @@ def finish(ctx, args):
             _settlement = instance_settlement(ctx, run)
             if _settlement["complete"]:
                 return _terminal_resume_result(run, run_id, _settlement)
+            if _settlement.get("record_scope_problem"):
+                return _terminal_scope_block_result(run, run_id, _settlement)
         # 真实写路径只核对象键（终态诊断不要求，避免掩盖"已结束"事实）。
         object_ref = session_mod.object_ref(key) or {}
         if (object_ref.get("kind") != "run"
@@ -5489,6 +5623,8 @@ def terminate(ctx, args):
             _settlement = instance_settlement(ctx, _run_probe)
             if _settlement["complete"]:
                 return _terminal_resume_result(_run_probe, run_id, _settlement)
+            if _settlement.get("record_scope_problem"):
+                return _terminal_scope_block_result(_run_probe, run_id, _settlement)
             # 未闭合：继续走写路径（核对象后只续做原操作的固定步骤，不重做终止判定）。
         # 对象由显式 `--run` 给出；不是本实例时只读接收“停止请求”（机制稿 §7.4）。
         holder = {"kind": "session", "id": key,

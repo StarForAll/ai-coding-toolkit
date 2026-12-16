@@ -251,7 +251,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:0628bb6e1abf99e88dbf43b3c78a630f177761dfb57cbf532272d9b0ee640737",
+      "digest": "sha256:a968267146c344ba6fd99f6d0a4383562f2a8ea29d7aae4d2f5853380dca983a",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -311,7 +311,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:4750b9a108ec9d00f050644e66d3ce24f6d2b1329fbf715e697948cc8c18a02f",
+      "digest": "sha256:ab0e424a70fe6652294087d8a58b3cd5bfa3f0e195051f35d4ec8d9f7abc0d0f",
       "executable": false,
       "file_kind": "file",
       "kind": "lib",
@@ -511,7 +511,7 @@
       "target_relative": ".wf/templates/user-workflow.md"
     },
     {
-      "digest": "sha256:a7e8f579c386de2c761bc6546c9ca9fd68440dd981b1634a5b3383f2c3c7e679",
+      "digest": "sha256:428520d79ffc9603686b3852127ca7c0b5ae09858919dcd5bb323f8369c94c91",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -521,7 +521,7 @@
       "target_relative": ".wf/workflows/control-flow.md"
     },
     {
-      "digest": "sha256:15a8dd497512f8639ab7920717a56c240b0fb2d97865ee0eb20599bc1839256d",
+      "digest": "sha256:cacfd487099fa3669b70fea711ec881472c5f6fe9ad035b6ad86dec998834e0b",
       "executable": false,
       "file_kind": "file",
       "kind": "workflow",
@@ -781,7 +781,7 @@
         "write": 1
       }
     },
-    "rules_digest": "sha256:63b14071ea8334c37568cd9578c5a6c5dc2e18e631eaf3d1aecccc810b2bde44",
+    "rules_digest": "sha256:405073efff6d6e410624d5bba3abd5a6fb3aba8094d2a0e87fdbf275add24c5e",
     "systems": [
       "linux"
     ],
@@ -1437,5 +1437,5 @@
       }
     ]
   },
-  "version": "0.0.82"
+  "version": "0.0.83"
 }
