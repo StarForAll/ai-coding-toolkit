@@ -223,6 +223,7 @@ def run_view(ctx, run):
         # 实例下**所有**已归档对象（含被替换的旧任务、受控返工）的记录组状态：游标只指
         # 一个任务，但实例的持久化完成条件覆盖全部子对象（G01/G02/H02）。
         "pending_task_records": settlement.get("pending_task_records") or [],
+        "violations": settlement.get("violations") or [],
     }
 
 
@@ -282,6 +283,10 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
     task_facts = task_facts if isinstance(task_facts, dict) else {}
     if not run:
         return None
+    if run.get("violations"):
+        return ("实例下有关联任务存在已证明的不合规归档提交（见 facts.run.violations）："
+                "按 `wf inspect` 只读核对任务记录与完整提交区间，由人合法处置后重新核实；"
+                "不得把该步骤当作已完成，也不要重复 archive")
     if run.get("cursor_task_record_pending"):
         resume = (run.get("cursor_task") or {}).get("resume") or {}
         if resume.get("operation") == "task-abandon":

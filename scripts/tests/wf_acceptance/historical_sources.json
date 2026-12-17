@@ -25,6 +25,12 @@
       "commit": "cf75eec8bef8266dd5b9d7ad14bd5dec616dc36f",
       "release_tree": "aa7b2ed17fcb3be1d28a860d171ab2cf0cb397ad",
       "release_tree_digest": "sha256:1e4576b6e7b3db81e35ca40008d3ad8844351404a2568ed855bf32273ecaec05"
+    },
+    "wf-v0.0.83": {
+      "version": "0.0.83",
+      "commit": "b8892fd3e3dea960bd81e5c29d516fa61a11bbe9",
+      "release_tree": "b8d72c96c85d5fa14851581aad808d5b20393d73",
+      "release_tree_digest": "sha256:32f2ad83345128be7ee58a488000834b0a5b4dcb2053e12826a87fb519256e9a"
     }
   }
 }

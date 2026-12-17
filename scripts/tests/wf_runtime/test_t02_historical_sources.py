@@ -34,7 +34,7 @@ class HistoricalSourceTest(unittest.TestCase):
         with open(H.HISTORICAL_SOURCES_FILE, "r", encoding="utf-8") as handle:
             data = json.load(handle)
         sources = data.get("sources") or {}
-        for tag in ("wf-v0.0.79", "wf-v0.0.80", "wf-v0.0.81", "wf-v0.0.82"):
+        for tag in ("wf-v0.0.79", "wf-v0.0.80", "wf-v0.0.81", "wf-v0.0.82", "wf-v0.0.83"):
             self.assertIn(tag, sources, tag)
             entry = sources[tag]
             self.assertRegex(entry.get("commit", ""), r"^[0-9a-f]{40}$")

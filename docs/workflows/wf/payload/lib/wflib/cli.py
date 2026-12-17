@@ -62,16 +62,28 @@ def archive_pending_next(ctx, task):
     归档）续做 `task-abandon`。只按 `pending_record=True` 统一给 `archive`，会把人送进一个
     必然回 "finish decision required" 的入口（0.0.76 复现的 F04）。
     """
-    if not isinstance(task, dict) or task.get("status") != "archived":
+    if not isinstance(task, dict):
         return None
     from . import tasks as _tasks_mod
 
+    if task.get("commit_failure"):
+        failure = task.get("commit_failure") or {}
+        return ("该任务存在已证明的不合规提交（" + str(failure.get("commit") or "unknown")
+                + "）：按 `inspect` 只读核对实际 HEAD/Index 与偏离路径，"
+                "由人合法处置（git revert/重置或恢复原字节）后重新核实；"
+                "不因重入或干净克隆把它重新认定为成功")
+    if task.get("status") != "archived":
+        return None
     try:
         settlement = _tasks_mod.settlement_facts(ctx.root, task)
     except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
         return None
     if settlement.get("settled"):
         return None
+    if settlement.get("violation"):
+        return ("归档记录存在已证明的不合规提交：按 `inspect` 只读核对任务记录、"
+                "完整提交区间与固定文件映射，由人合法处置后重新核实；"
+                "不重复 archive，也不把它当作已持久化")
     if settlement.get("unverifiable"):
         # 记录不在 HEAD、工作树也没有差异：不能证明已完成，也不等于已经证明需要重新提交。
         return ("归档记录无法核实（" + str(settlement.get("reason") or "unknown")
@@ -115,12 +127,20 @@ def pending_records_next(records, instances=None):
     commands = [(item.get("resume") or {}).get("command") for item in records]
     commands = [item for item in commands if item]
     unverifiable = [item for item in records if item.get("state") == "unverifiable"]
+    violations = [item for item in records if item.get("state") == "violation"]
     if not commands:
+        if violations:
+            return ("有归档记录存在已证明的不合规提交（state=violation，见 facts.pending_records）："
+                    "先按 `inspect` 只读核对实际 HEAD/Index 与偏离路径，由人合法处置后重新核实；"
+                    "不重复 archive，也不要把对象当作已持久化")
         return ("有归档记录未闭合、提交事实不可核实（见 facts.pending_records）：先按 `inspect` "
                 "的治理问题核对记录目录，再决定补提交或交人裁定；不要用 task-new 另开对象")
     extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_records）"
     tail = ("；另有 " + str(len(unverifiable)) + " 个记录不可核实（state=unverifiable）："
             "按 `inspect` 核对，不要重复提交") if unverifiable else ""
+    if violations:
+        tail += (f"；另有 {len(violations)} 个记录存在已证明的不合规提交（state=violation）："
+                 "按 `inspect` 核对并由人合法处置后重新核实")
     _instances = [item for item in (instances or []) if isinstance(item, dict)]
     if _instances:
         _icmd = [((item.get("resume") or {}).get("command")) for item in _instances]
@@ -821,6 +841,8 @@ def _task_facts(ctx, task):
         # 旧版隔离字段只作 legacy 事实；它不再阻断归档，也不产生独立状态。
         "terminal": task.get("terminal"),
         "title": task.get("title"),
+        **({"commit_failure": task.get("commit_failure"),
+            "violation": True} if task.get("commit_failure") else {}),
         # 人工验收决定可用它绑定规划版本（等价链归一后的值，不是 plan.version 原文）。
         "plan_version": tasks_mod.normalized_plan_version(task),
         # 直批要用的摘要（= `--draft` 回显的 object_digest，PRD 原始字节的 sha256）：

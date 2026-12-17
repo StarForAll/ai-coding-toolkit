@@ -2048,3 +2048,83 @@ T03 两种环境均通过。
 
 **结论**：候选在确认的 N01–N05 路径上满足目标与停止条件，T02 历史验收独立于 tag 轮转，
 T03 身份隔离成立，既有有效回归保持成立。未新增发布/版本变更；等待独立验收。
+
+## 28. 跨阶段提交恢复修复轮（2026-12-16，基线 0.0.83 / HEAD `b8892fd3` / 产品提交 `48bf4439`）
+
+> 输入：0.0.83 最终修复。范围冻结在跨阶段提交恢复（R01–R04）与作者侧验收/证据；不整体
+> 重写工作流、不新增业务审批、不重构无关 Check/Review/规划/知识体系、不升版本、不发布、
+> 不提交/推送、不重建发行树。现有业务能力与既有有效回归保持。
+
+### 28.1 改动与候选
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 运行时 | `payload/lib/wflib/tasks.py` | 业务操作计划（action `commit_plan`）在首次不可逆副作用前固定授权/操作身份/文件集合/预期内容/日志证据/允许删除项/剩余步骤；stop、task-abandon、task-replace 复用的放弃路径与 archive 业务/记录段重入消费同一份固定计划，不按当前内容重算；日志证据在业务提交前固定，恢复不重扫/不重新绑定；记录组身份在移动前按固定文件集合绑定；记录段失败后保存失败事实的提交同样走固定内容保护，第二笔失败如实报告且不递归；已证明失败写入任务记录并在重入/克隆/实例推进中保持 `violation`，不自动消除；活动任务的已证明失败也进入 `settlement_facts`，不被实例 `in_flight`/`left_open` 隐藏；任务记录来源区分直接失败事实、合法历史整合（`insufficient`）、可续做与已完成 |
+| 运行时 | `payload/lib/wflib/runs.py` | 保存实例提交失败事实的第二笔提交失败时，结构化报告两笔提交、全部偏离路径、实际 HEAD 与 Index 状态；不递归制造第三笔补偿提交；实例下活动/已归档/结案快照内子任务的已证明违规都纳入 `violations`，`advance`/`finish`/`terminate`/状态投影不得把它重新认定为 satisfied/完成 |
+| 运行时 | `payload/lib/wflib/cli.py`、`protocol.py` | 状态页与实例视图保留已证明违规/可续做/证据不足/完成的分档；违规只给 `inspect`/人合法处置后重新核实的出口，不推荐重复 archive 或当作完成 |
+| 验收材料 | `scripts/tests/wf_acceptance/scenarios.py`、`README.md` | 注册表 87 → **91**：新增 R01–R04（固定内容拒绝重放/恢复/新决定；已证明越权跨重入/克隆/推进；第二笔失败事实提交；归档日志证据跨阶段恢复）；修正 N03 的 `or True` 无效断言并补齐失败后的第二次真实执行；N05 显式隔离外部 `GIT_AUTHOR_*`/`GIT_COMMITTER_*` 夹具依赖 |
+| 历史来源 | `scripts/tests/wf_acceptance/historical_sources.json`、`test_t02_historical_sources.py` | 登记 `wf-v0.0.83` 的明确提交 `b8892fd3…`、发行树对象与内容摘要；作者侧隔离复验可固定 0.0.83 基线，不依赖 tag 轮转 |
+| 上位/指引 | `payload/workflows/control-flow.md`、`payload/workflows/instance-flow.md` | 只补充提交失败后的恢复/违规处置指导（不新增层级或 skill）：固定计划重放不自动提交被拒内容；分支策略拒绝回退后由 `inspect`/人合法处置后重新核实；第二笔失败事实提交的两笔回执与任务违规在实例推进中的保持 |
+| 单测 | 新增 `test_r01_r04_cross_stage_commit_recovery.py`（9 例） | 固定预期在失败/再次修改/连续失败/恢复原字节的判据；记录来源不误判合法历史整合；固定日志身份不按当前字节重新绑定；第二笔失败事实提交的两笔提交/HEAD/Index 回执；活动任务已证明失败进入任务/实例 settlement |
+| 证据 | `analysis/evidence/git-commit-recovery-r-2026-12-16/` | 0.0.83 不可变基线修复前 R01–R04 0/4 复现、修复后全量/单测/R31–R37/代表集/repro/六项检查/独立 Git 核对日志与候选身份（authoring 侧，不进发行资产） |
+
+**候选身份**（工作区未提交）：基线 HEAD `b8892fd3`（tag `wf-v0.0.83`），产品提交 `48bf4439`，
+未升版本、发行树未重建；完整文件 sha256 见
+`analysis/evidence/git-commit-recovery-r-2026-12-16/after/candidate-identity.txt`。
+
+### 28.2 缺陷与修复结果
+
+| 编号 | 基线实测（0.0.83） | 本候选 |
+|---|---|---|
+| R01 | stop / task-abandon / run terminate 内部放弃的提交被 pre-commit 改写为 `return 999` 并重新暂存；首次拒绝回退后只移除 hook、保留错误代码重放原决定，0.0.83 直接提交错误代码 | 操作计划在首次提交前固定内容身份；同决定重放只消费原预期，保留错误代码/再次修改/连续失败均拒绝，恢复原字节或取得适用的新决定后才推进；普通归档业务段对照同样成立 |
+| R02 | 普通归档业务段/记录段夹带未授权 README.md 且分支策略拒绝回退；首次报告后原目录重入、干净克隆、实例 advance/finish 自动消除或重新认定成功 | 已证明违规写入任务记录（记录段失败事实提交也受保护），原目录重入/克隆/放弃/替换/实例推进均保持违规与 `complete=false`；合法历史整合只作来源证据不足，不误判越权 |
+| R03 | 保存实例失败事实的第二笔提交再次越权且回退失败时，回执只保留第一笔与字符串错误，二次失败/实际 HEAD/Index 被吞 | 回执结构化列出两笔提交、所有偏离路径、实际 HEAD 与 Index；不递归制造第三笔补偿提交；给由人合法处置并重新核实的出口；重入仍列两笔且不新增提交 |
+| R04 | `archive --include-check-logs` 在业务提交后、移动前冲突，连续记录失败后仅凭任务 ID 重入丢失授权日志；改日志/加辅助文件被重新绑定/纳入；业务 hook 改写日志后用新摘要绑定并宣称成功 | 日志证据与固定文件集合在业务提交前固定；冲突/连续失败后仅凭任务 ID 恢复仍包含原授权日志且不扩增；改日志/加辅助文件拒绝且不重新绑定；hook 改写日志不得重新绑定并宣称证据成立 |
+
+### 28.3 关键取舍与边界
+
+- 复用现有 action 与记录结构（action `commit_plan`、`archive_record_files`/`archive_record_identity`、
+  `commit_failure`、`closing.commit_failure`），不引入新事务系统/新原因码；协议仍 43 码。
+- 相同操作以决定内容/草稿身份区分重试；显式不同的新决定在首个不可逆副作用前可重新固定计划，
+  已落地后不得用新决定改写历史。
+- 已证明违规持久化后不自动消除、不自动改写历史；来源无法归因（合法 squash/autosquash）只标
+  `insufficient`，不伪造直接违规；人合法处置后重新核实的出口显式给出。
+- 验收矩阵、故障注入、历史来源与测试逻辑全部留在作者仓库；`payload/` 不携带测试夹具；
+  发行树未重建（`build-wf-release.py --verify` 按预期红：源码领先未升版本）。
+
+### 28.4 实际验证（同一候选，串行独占）
+
+```bash
+python3 scripts/tests/wf_acceptance/run.py
+# → 合计 91 个场景：91 通过 / 0 未通过                 exit=0
+
+/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests
+# → Ran 3069 tests … OK (skipped=43)                  exit=0
+
+WF_SUITES="r31r34_tests r35r37_tests" bash scripts/tests/wf_runtime/full/run_all.sh --subset --serial
+# → r31r34 10/10、r35r37 9/9、ASSESS_FAIL=0、GATE-OK   exit=0
+
+bash scripts/tests/wf_runtime/full/run_all.sh --representative
+# → 52 单元（6 套件 + 2 流程 + 44 repro）fail=0        exit=0
+
+bash scripts/tests/wf_runtime/full/repro/run.sh --group instance --group task --mode green
+# → 12/12、GATE-OK                                    exit=0
+
+bash scripts/tests/wf_runtime/full/repro/run.sh --only instance-task-phases --mode both
+# → 1/1、REPRO_ELIGIBLE=instance-task-phases、GATE-OK  exit=0
+
+# 六项检查全绿：validate-wf-docs / wf-protocol-docs --check / validate-wf-design /
+#               check-wf-analysis / validate-skills.sh / check-doc-refs
+# R01–R04 在不可变 wf-v0.0.83 部署上 0/4（修复前复现）；dev 候选 4/4
+# N03 失败后第二次真实执行、N05 外部 Git 身份环境隔离
+# 独立 Git 核对：完整提交区间/每笔 tree/Index/工作树/干净克隆全部通过
+# git diff --check exit 0
+```
+
+原始日志与复验脚本见 `analysis/evidence/git-commit-recovery-r-2026-12-16/`；独立复验脚本
+`after/independent_git_check.py` 直接使用原始 Git 命令核对 R01/R03/R04 的提交区间、每笔 tree、
+Index、工作树与干净克隆。
+
+**结论**：候选在确认的 R01–R04 路径上满足目标与停止条件；已证明违规不被重入/克隆/推进消除，
+恢复不扩大授权、不丢失既定证据、不重复业务提交；正常开发与既有有效回归保持通过。未新增
+发布/版本变更；等待独立验收。

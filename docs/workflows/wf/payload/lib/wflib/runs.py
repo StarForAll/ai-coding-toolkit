@@ -2521,6 +2521,19 @@ def advance(ctx, args):
                 # 此前这里是 `terminal == "normal" and persisted` 的布尔合取，正常终态但
                 # 记录组待提交会掉进下面的"异常归档"分支（0.0.74 复现的 P02）。
                 settlement = tasks_mod.settlement_facts(ctx.root, task)
+                if settlement.get("violation"):
+                    raise DefinitionError(
+                        "WF_PERSISTENCE_FAILED",
+                        {"reason": "task has a proven non-conforming archive commit",
+                         "step": current, "task": task_id,
+                         "violation": True, "proven_violation": True,
+                         "commit_failure": settlement.get("commit_failure"),
+                         "record_scope_evidence": settlement.get("record_scope_evidence"),
+                         "extra": settlement.get("extra") or [],
+                         "exits": ["按 `wf inspect` 只读核对任务记录与已证明的不合规提交",
+                                   "由人合法处置（git revert/重置或恢复原字节）后重新核实",
+                                   "不得把已证明的违规步骤记成 satisfied 或当作实例已完成"]},
+                        next_="当前步骤的任务存在已证明不合规提交：不得推进，按 `wf inspect` 核对并由人处置")
                 if settlement["settled"] and not settlement["abnormal"]:
                     outputs = _step_outputs(doc, current, run.get("inputs") or {},
                                             root=ctx.root, run_id=run_id)
@@ -3729,6 +3742,12 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     persisted_failure = _persisted_commit_failure(run)
     if persisted_failure is not None:
         evidence = _record_scope_evidence(ctx, run, run_id, _git)
+        closing_now = run.get("closing") or {}
+        second_failure = closing_now.get("failure_record_failure")
+        failures = [dict(persisted_failure, stage="closing_record", operation=op)]
+        if isinstance(second_failure, dict) and second_failure:
+            failures.append(second_failure)
+        actual_head = _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None
         return {"persisted": False, "commit": None, "record": record_rel,
                 "records": [], "committed": [], "uncovered": [],
                 "missing_files": [], "satisfied_in_head": [],
@@ -3737,6 +3756,10 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                 "record_scope_evidence": evidence,
                 "scope_problem": evidence.get("problem"),
                 "commit_failure": persisted_failure,
+                "failure_record_failure": second_failure,
+                "commit_failures": failures,
+                "head": actual_head,
+                "index_state": tasks_mod._index_state(ctx.root, _git),
                 "reason": ("a previously proven non-conforming closing commit "
                            "remains unresolved")}
 
@@ -3881,6 +3904,9 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         failure = dict(getattr(exc, "facts", None) or {})
         if failure:
             result["commit_failure"] = failure
+        first_failure_entry = None
+        if failure:
+            first_failure_entry = dict(failure, stage="closing_record", operation=op)
         recorded_failure = None
         if (failure.get("commit") and failure.get("rolled_back") is False
                 and failure.get("head_moved") is True
@@ -3897,6 +3923,10 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                 "reason": failure.get("reason"),
                 "rolled_back": False,
                 "head_moved": True,
+                "index_restored": bool(failure.get("index_restored")),
+                "index_restore_detail": failure.get("index_restore_detail"),
+                "head": failure.get("head"),
+                "index_state": failure.get("index_state"),
                 "authorized": list(failure.get("authorized") or []),
                 "detected_at": records.now_str(),
             }
@@ -3904,6 +3934,7 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
             closing["commit_failure"] = recorded_failure
             reverted["closing"] = closing
         records.write_json(run_path(ctx.root, run_id), reverted)
+        commit_failures = [first_failure_entry] if first_failure_entry else []
         if recorded_failure is not None:
             try:
                 failure_expected = tasks_mod.delivery_blob_ids(ctx.root, [record_rel])
@@ -3911,8 +3942,30 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                     ctx.root, [record_rel],
                     f"wf: record {op} failure {run_id}\n\nwf-task: {run_id}",
                     expected_ids=failure_expected)
-            except Exception as second:  # noqa: BLE001 — 记录失败事实的提交失败不递归
+            except Exception as second:  # noqa: BLE001 — 失败事实提交失败：只报告，不递归
+                second_facts = dict(getattr(second, "facts", None) or {})
+                second_entry = dict(second_facts, stage="failure_record",
+                                    operation=op, error=f"{type(second).__name__}: {second}")
                 result["failure_record_error"] = f"{type(second).__name__}: {second}"
+                result["failure_record_failure"] = second_entry
+                commit_failures.append(second_entry)
+                # 原始工作目录里保存第二笔失败的实际事实（不提交、不制造第三笔补偿）。
+                try:
+                    working = records.load_json(run_path(ctx.root, run_id)) or reverted
+                    closing_work = dict(working.get("closing") or {})
+                    closing_work["failure_record_failure"] = second_entry
+                    working["closing"] = closing_work
+                    records.write_json(run_path(ctx.root, run_id), working)
+                except Exception:      # noqa: BLE001 — 记录第二事实不得掩盖第一失败
+                    pass
+        result["commit_failures"] = [item for item in commit_failures if item]
+        actual_head = _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+        index_git = lambda *args: _git(*args)  # noqa: E731
+        result["head"] = actual_head or None
+        result["index_state"] = tasks_mod._index_state(ctx.root, index_git)
+        if result.get("failure_record_commit"):
+            result["failure_record_commit"]["head"] = (
+                result["failure_record_commit"].get("head") or actual_head or None)
         return result
     tracked = _git("ls-files", "--error-unmatch", record_rel)
     dirty = _git("status", "--porcelain", "--",
@@ -4029,6 +4082,10 @@ def _persist_failure(run_id, op, outcome):
     终态已落盘、动作回到 persist_pending（可重入）；写权仍由本会话持有以便续做。
     """
     failure = dict(outcome.get("commit_failure") or {})
+    second_failure = dict(outcome.get("failure_record_failure") or {})
+    commit_failures = list(outcome.get("commit_failures") or [])
+    actual_head = outcome.get("head")
+    index_state = outcome.get("index_state") or {}
     # 提交已经产生但内容/范围不合规：**回执只说事实**——退回了才说"HEAD 未前移"，没退回就
     # 说清提交仍在分支上（2026-12-15 复核缺陷 12/13：此前仅凭"底层错误带提交号"就宣称已退回，
     # 与 HEAD 实际状态矛盾；分支策略拒绝回退时更是把索引留成相对新 HEAD 的暂存删除）。
@@ -4041,6 +4098,20 @@ def _persist_failure(run_id, op, outcome):
              "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
              "不要在这时新建/切换对象（`task-new` 或显式 `--run` 指向别的实例）：persist_pending 期间记录组还没入库，"
              "换身份会看不到未提交记录"]
+    if second_failure:
+        second_commit = second_failure.get("commit")
+        second_extra = list(second_failure.get("extra") or [])
+        second_paths = list(second_failure.get("paths") or second_failure.get("changed") or [])
+        second_desc = (", ".join(second_extra or second_paths) or "non-conforming content")
+        exits = [
+            (f"两笔已证明不合规的提交都留在分支上：第一笔 {str(wrong_commit)[:12]} "
+             f"（{', '.join(extra or list(failure.get('paths') or [])) or '范围外内容'}），"
+             f"第二笔保存失败事实的提交 {str(second_commit)[:12]}（{second_desc}）；"
+             f"实际 HEAD={actual_head}，Index 状态={index_state}"),
+            ("不递归制造第三笔补偿提交；由人合法处置这两笔提交（`git revert`/重置或恢复原内容）"
+             "并重新核实后再判断实例状态，禁止重放原命令期待自动成功"),
+            "按 `wf inspect` 只读核对完整提交区间、每笔 tree 与 Index；处置后重入原结案命令只做核实",
+        ] + exits
     if wrong_commit and rolled_back:
         exits.insert(0, f"提交 `{wrong_commit}` 的内容/范围与授权或预检不一致，已从当前分支退回"
                         "（HEAD 未前移，索引按提交前状态恢复）：恢复被核过的那份字节后重入同一命令")
@@ -4071,6 +4142,12 @@ def _persist_failure(run_id, op, outcome):
     else:
         exit_text = "修复提交失败后重入同一结案命令续做提交"
         next_text = f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交"
+    if second_failure:
+        exit_text = ("两笔已证明不合规提交均留在分支上（保存失败事实的提交也发生新的越权且"
+                     "回退失败）：如实报告两笔提交、偏离路径、实际 HEAD 与 Index；由人合法处置后重新核实")
+        next_text = (f"两笔不合规提交未处置（第一笔 {str(wrong_commit)[:12]}、第二笔 "
+                     f"{str(second_failure.get('commit') or '')[:12]}；实际 HEAD={actual_head}）："
+                     "按 `wf inspect` 核对两笔提交与 Index，由人合法处置后重新核实")
     return DefinitionError(
         "WF_PERSISTENCE_FAILED",
         {"reason": "record group commit failed", "stage": "run.record", "run": run_id,
@@ -4078,6 +4155,12 @@ def _persist_failure(run_id, op, outcome):
          "error": outcome.get("error"),
          "uncovered": list(outcome.get("uncovered") or []),
          "commit_failure": failure or None,
+         "failure_record_failure": second_failure or None,
+         "commit_failures": commit_failures,
+         "head": actual_head,
+         "index_state": index_state,
+         "proven_violation": bool(rolled_back is False and wrong_commit),
+         "evidence": "proven_commit_failure" if wrong_commit and not rolled_back else None,
          "conflicting_paths": failure.get("paths"),
          "rolled_back": rolled_back if wrong_commit else None,
          "head_moved": head_moved if wrong_commit else None,
@@ -4227,7 +4310,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
                    if _diagnose else
                    "实例记录已入库，但子任务记录组未闭合：先按 children 的 resume 续做，"
                    "再重入同一条结案命令核对"))
-    complete = bool(persisted) and not _left
+    complete = bool(persisted) and not _left and not settlement.get("violations")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -4251,10 +4334,15 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
                "definition_source": outcome.get("definition_source"),
                "definition_source_drifted": outcome.get("definition_source_drifted"),
                "record_scope_evidence": outcome.get("record_scope_evidence"),
+               "commit_failure": outcome.get("commit_failure"),
+               "failure_record_failure": outcome.get("failure_record_failure"),
+               "commit_failures": outcome.get("commit_failures") or [],
+               "head": outcome.get("head"),
+               "index_state": outcome.get("index_state"),
                "note": "重入只补做固定提交步骤，不重做结束/终止的业务判定"})
 
 
-def _terminal_scope_block_result(run, run_id, settlement):
+def _terminal_scope_block_result(run, run_id, settlement, ctx=None):
     """终态但已证明存在未处置的不合规结案提交：诊断出口（不自动改写历史）。
 
     失败事实已随记录持久化，原目录/干净克隆/新会话得到同一结论：`persisted=false`，
@@ -4262,6 +4350,28 @@ def _terminal_scope_block_result(run, run_id, settlement):
     """
     evidence = (settlement or {}).get("record_scope_evidence") or {}
     problem = (settlement or {}).get("record_scope_problem")
+    closing = run.get("closing") or {}
+    first = closing.get("commit_failure") or {}
+    second = closing.get("failure_record_failure") or {}
+    failures = []
+    if isinstance(first, dict) and first:
+        failures.append(dict(first, stage=first.get("stage") or "closing_record"))
+    if isinstance(second, dict) and second:
+        failures.append(second)
+    actual_head = None
+    index_state = None
+    if ctx is not None:
+        import subprocess
+
+        def _git(*args):
+            return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                                  cwd=str(ctx.root), capture_output=True, text=True,
+                                  check=False)
+        actual_head = _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None
+        from . import tasks as _tasks_mod
+        index_state = _tasks_mod._index_state(ctx.root, _git)
+    if actual_head is None:
+        actual_head = second.get("head") or first.get("head")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -4276,6 +4386,11 @@ def _terminal_scope_block_result(run, run_id, settlement):
                "resumed": True, "complete": False,
                "record_scope_problem": problem,
                "record_scope_evidence": evidence,
+               "commit_failure": closing.get("commit_failure"),
+               "failure_record_failure": closing.get("failure_record_failure"),
+               "commit_failures": failures,
+               "head": actual_head,
+               "index_state": index_state,
                "record_pending": bool((settlement or {}).get("record_pending")),
                "pending_task_records": (settlement or {}).get("pending_task_records") or [],
                "closing_mode": (settlement or {}).get("closing_mode"),
@@ -4374,8 +4489,17 @@ def finish(ctx, args):
             _settlement = instance_settlement(ctx, run)
             if _settlement["complete"]:
                 return _terminal_resume_result(run, run_id, _settlement)
+            if _settlement.get("violations"):
+                raise DefinitionError(
+                    "WF_PERSISTENCE_FAILED",
+                    {"reason": "instance has a child task with a proven non-conforming record commit",
+                     "run": run_id, "violations": _settlement.get("violations"),
+                     "record_scope_problem": "child task record commit proven non-conforming",
+                     "exits": ["按 `wf inspect` 只读核对关联任务记录与已证明的不合规提交",
+                               "由人合法处置后重新核实；不得宣称实例完整完成，也不自动改写历史"]},
+                    next_="关联任务有已证明不合规提交：按 `wf inspect` 核对并交人处置，实例未完整完成")
             if _settlement.get("record_scope_problem"):
-                return _terminal_scope_block_result(run, run_id, _settlement)
+                return _terminal_scope_block_result(run, run_id, _settlement, ctx)
         # 真实写路径只核对象键（终态诊断不要求，避免掩盖"已结束"事实）。
         object_ref = session_mod.object_ref(key) or {}
         if (object_ref.get("kind") != "run"
@@ -4464,6 +4588,14 @@ def finish(ctx, args):
         #    缺失或不可读的必需对象不得静默跳过（此前只枚举 task_map，被替换的旧任务
         #    因此完全不在完成条件里——0.0.78 复现的 H02）。
         settlement = instance_settlement(ctx, run)
+        if settlement.get("violations"):
+            raise DefinitionError(
+                "WF_PERSISTENCE_FAILED",
+                {"reason": "instance has a child task with a proven non-conforming record commit",
+                 "run": run_id, "violations": settlement.get("violations"),
+                 "exits": ["按 `wf inspect` 只读核对关联任务记录与已证明的不合规提交",
+                           "由人合法处置后重新核实；不得把该任务当成正常完成"]},
+                next_="关联任务有已证明不合规提交：按 `wf inspect` 核对并交人处置")
         bad_tasks = []
         for entry in settlement["objects"]:
             if entry.get("state") == "left_open":
@@ -4565,7 +4697,8 @@ def finish(ctx, args):
     # `persisted` 只由**实例完整性**回答：自身记录组（`outcome` 已核 Git）+ 每个子对象记录组。
     settlement = instance_settlement(ctx, run)
     _pending_children = settlement["pending_task_records"]
-    persisted = bool(outcome["persisted"]) and not _pending_children
+    persisted = (bool(outcome["persisted"]) and not _pending_children
+                 and not settlement.get("violations"))
     next_ = ("实例已正常结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
              if persisted
              else ("实例已正常结束，但子任务记录组仍未闭合：按 children 的 `resume.command` 续做后"
@@ -5172,13 +5305,33 @@ def instance_settlement(ctx, run):
         _run_record_pending(ctx, run, run_id)
     snapshot_mode = isinstance((run.get("closing") or {}).get("objects"), list) \
         and bool((run.get("closing") or {}).get("objects"))
-    objects, pending, unverifiable, missing, in_flight, left_open = [], [], [], [], [], []
+    objects, pending, unverifiable, missing, in_flight, left_open, violations = [], [], [], [], [], [], []
     for item in _instance_objects(ctx, run):
         task_id = item["task"]
         entry = {"task": task_id, "step_id": item.get("step_id"),
                  "source": item.get("source"),
                  "required_normal": bool(item.get("required_normal"))}
         if snapshot_mode and not item.get("archived"):
+            record = tasks_mod.load_task(ctx.root, task_id)
+            active_failure = (tasks_mod._task_has_proven_commit_failure(record)
+                              if isinstance(record, dict) else None)
+            if active_failure is not None:
+                entry.update({
+                    "status": record.get("status"), "terminal": record.get("terminal"),
+                    "title": record.get("title"), "state": "violation",
+                    "settled": False, "pending_record": False,
+                    "unverifiable": False, "violation": True,
+                    "commit_failure": active_failure,
+                    "problem": ("a proven non-conforming commit remains unresolved: "
+                                + ", ".join(active_failure.get("extra")
+                                            or active_failure.get("changed")
+                                            or active_failure.get("paths") or [])),
+                    "extra": list(active_failure.get("extra") or []),
+                    "record": item.get("record"), "resume": None,
+                    "reason": active_failure.get("reason")})
+                violations.append(entry)
+                objects.append(entry)
+                continue
             entry.update({"status": None, "terminal": None, "state": "left_open",
                           "settled": True, "pending_record": False,
                           "unverifiable": False, "resume": None,
@@ -5198,6 +5351,23 @@ def instance_settlement(ctx, run):
             continue
         entry.update({"status": record.get("status"), "terminal": record.get("terminal"),
                       "title": record.get("title")})
+        if record.get("status") != "archived":
+            active_failure = tasks_mod._task_has_proven_commit_failure(record)
+            if active_failure is not None:
+                entry.update({
+                    "state": "violation", "settled": False, "pending_record": False,
+                    "unverifiable": False, "violation": True,
+                    "commit_failure": active_failure,
+                    "problem": ("a proven non-conforming commit remains unresolved: "
+                                + ", ".join(active_failure.get("extra")
+                                            or active_failure.get("changed")
+                                            or active_failure.get("paths") or [])),
+                    "extra": list(active_failure.get("extra") or []),
+                    "record": item.get("record"), "resume": None,
+                    "reason": active_failure.get("reason")})
+                violations.append(entry)
+                objects.append(entry)
+                continue
         if (run.get("terminal") and not snapshot_mode
                 and record.get("status") == "archived"
                 and _legacy_task_left_open(run, item, record)):
@@ -5254,10 +5424,18 @@ def instance_settlement(ctx, run):
                       "settled": bool(settlement.get("settled")),
                       "pending_record": bool(settlement.get("pending_record")),
                       "unverifiable": bool(settlement.get("unverifiable")),
+                      "violation": bool(settlement.get("violation")),
+                      "commit_failure": settlement.get("commit_failure"),
+                      "problem": settlement.get("problem"),
+                      "extra": list(settlement.get("extra") or []),
+                      "record_scope_evidence": settlement.get("record_scope_evidence"),
                       "record": settlement.get("record"),
-                      "reason": settlement.get("reason"),
+                      "reason": settlement.get("problem") or settlement.get("reason"),
                       "resume": settlement.get("resume")})
         objects.append(entry)
+        if entry.get("violation"):
+            violations.append(entry)
+            continue
         if entry["settled"]:
             # 结案快照里的**引用**也要能独立核对：任务记录本身入库不等于"这份快照可证"。
             # 0.0.80 的绝对 record / 空摘要让"已完成"在别的检出里无法复算（复现的 K05D）。
@@ -5298,7 +5476,7 @@ def instance_settlement(ctx, run):
     # 一致时完成仍成立，但把来源分级作为独立事实给出去；只有已证明的越权才让 complete 为假。
     complete = bool(run.get("terminal")) and not record_pending \
         and not record_scope_problem \
-        and not pending and not unverifiable and not missing
+        and not pending and not unverifiable and not missing and not violations
     return {
         "run": run_id,
         "record_missing": [item for item in record_missing if isinstance(item, str)],
@@ -5317,8 +5495,9 @@ def instance_settlement(ctx, run):
         "missing": missing,
         "in_flight": in_flight,
         "left_open": left_open,
+        "violations": violations,
         "closing_objects_missing": bool(run.get("terminal") and not snapshot_mode),
-        "pending_task_records": pending + unverifiable + missing,
+        "pending_task_records": pending + unverifiable + missing + violations,
         "complete": complete,
     }
 
@@ -5333,6 +5512,8 @@ def _settlement_resume_command(settlement):
     settlement = settlement or {}
     mode = settlement.get("closing_mode")
     op = {"normal": "finish", "abnormal": "terminate"}.get(mode)
+    if settlement.get("violations"):
+        return "wf inspect"
     children = [item for item in (settlement.get("pending_task_records") or [])
                 if isinstance(item, dict)]
     for child in children:
@@ -5433,6 +5614,17 @@ def pending_record_runs(ctx):
                  "record_pending": bool(terminal and settlement.get("record_pending")),
                  "pending_children": [item.get("task") for item in children],
                  "reason": settlement.get("record_reason") if terminal else None}
+        if settlement.get("violations"):
+            entry["state"] = "violation"
+            entry["reason"] = ("a child task has a proven non-conforming record commit")
+            entry["violations"] = [
+                {"task": item.get("task"), "state": item.get("state"),
+                 "commit_failure": item.get("commit_failure"),
+                 "extra": item.get("extra") or []}
+                for item in settlement.get("violations") or []]
+            entry["resume"] = None
+            found.append(entry)
+            continue
         if settlement.get("record_scope_problem"):
             entry["state"] = "unverifiable"
             entry["reason"] = settlement.get("record_scope_problem")
@@ -5623,8 +5815,17 @@ def terminate(ctx, args):
             _settlement = instance_settlement(ctx, _run_probe)
             if _settlement["complete"]:
                 return _terminal_resume_result(_run_probe, run_id, _settlement)
+            if _settlement.get("violations"):
+                raise DefinitionError(
+                    "WF_PERSISTENCE_FAILED",
+                    {"reason": "instance has a child task with a proven non-conforming record commit",
+                     "run": run_id, "violations": _settlement.get("violations"),
+                     "record_scope_problem": "child task record commit proven non-conforming",
+                     "exits": ["按 `wf inspect` 只读核对关联任务记录与已证明的不合规提交",
+                               "由人合法处置后重新核实；不得宣称实例完整完成，也不自动改写历史"]},
+                    next_="关联任务有已证明不合规提交：按 `wf inspect` 核对并交人处置，实例未完整完成")
             if _settlement.get("record_scope_problem"):
-                return _terminal_scope_block_result(_run_probe, run_id, _settlement)
+                return _terminal_scope_block_result(_run_probe, run_id, _settlement, ctx)
             # 未闭合：继续走写路径（核对象后只续做原操作的固定步骤，不重做终止判定）。
         # 对象由显式 `--run` 给出；不是本实例时只读接收“停止请求”（机制稿 §7.4）。
         holder = {"kind": "session", "id": key,
@@ -5856,6 +6057,15 @@ def terminate(ctx, args):
     outcome, run = _commit_run_records(
         ctx, run, run_id, _terminate_decisions(entries, extra_decisions), "terminate")
     _left = _pending_child_records(children)
+    settlement = instance_settlement(ctx, run)
+    if settlement.get("violations"):
+        raise DefinitionError(
+            "WF_PERSISTENCE_FAILED",
+            {"reason": "instance termination has a child task with a proven non-conforming commit",
+             "run": run_id, "violations": settlement.get("violations"),
+             "exits": ["按 `wf inspect` 只读核对关联任务记录与已证明的不合规提交",
+                       "由人合法处置后重新核实；不得把实例报告为完整结束"]},
+            next_="关联任务有已证明不合规提交：按 `wf inspect` 核对并交人处置")
     persisted = bool(outcome["persisted"]) and not _left
     commit_result = outcome["commit"]
     record_rel = outcome["record"]

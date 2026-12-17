@@ -1,0 +1,35 @@
+HEAD: b8892fd3e3dea960bd81e5c29d516fa61a11bbe9
+product_commit: 48bf443980b19d7836ad69c552aef26e874cf62b
+baseline_tag: b8892fd3e3dea960bd81e5c29d516fa61a11bbe9
+release_tree_at_HEAD: b8d72c96c85d5fa14851581aad808d5b20393d73
+release_tree_digest: sha256:32f2ad83345128be7ee58a488000834b0a5b4dcb2053e12826a87fb519256e9a
+status:
+ M docs/workflows/wf/analysis/acceptance-matrix.md
+ M docs/workflows/wf/payload/lib/wflib/cli.py
+ M docs/workflows/wf/payload/lib/wflib/protocol.py
+ M docs/workflows/wf/payload/lib/wflib/runs.py
+ M docs/workflows/wf/payload/lib/wflib/tasks.py
+ M docs/workflows/wf/payload/workflows/control-flow.md
+ M docs/workflows/wf/payload/workflows/instance-flow.md
+ M scripts/tests/wf_acceptance/README.md
+ M scripts/tests/wf_acceptance/historical_sources.json
+ M scripts/tests/wf_acceptance/scenarios.py
+ M scripts/tests/wf_runtime/test_t02_historical_sources.py
+?? docs/workflows/wf/analysis/evidence/git-commit-recovery-r-2026-12-16/
+?? scripts/tests/wf_runtime/test_r01_r04_cross_stage_commit_recovery.py
+diff_check:
+  exit=0
+sha256:
+eeecb414150d4c91fde0debb64dfa4b4b76e88401cf1aa3e73c1fe696c42dd99  docs/workflows/wf/payload/lib/wflib/tasks.py
+f35186a61d7ed471546b9497ee36c1530fd44a6f1425867307907ca545664bf0  docs/workflows/wf/payload/lib/wflib/runs.py
+2d890535ed0319f3749ab8695ab2af1666af71dba2cac53da0cc504563e6ed76  docs/workflows/wf/payload/lib/wflib/protocol.py
+5a9188fda03640387f3df8669559b61691b4947cdb805b1a838dc2e62bbd5b7e  docs/workflows/wf/payload/lib/wflib/cli.py
+ccba2c95bd998e360e9a2602bc8da53e81ab5e64ed11e0758a5e3159282402f6  docs/workflows/wf/payload/workflows/control-flow.md
+1f3394ec0c2b7ae8d00973cd06c7869c4dc4bbe6ca7bd27179b78656b682e677  docs/workflows/wf/payload/workflows/instance-flow.md
+ea9c0d7750cb3100dc8682407f7e0e79aec3d750b367728fa349d8aa630d94d4  scripts/tests/wf_acceptance/scenarios.py
+da92c7915b42a48a2ee3c8121c52b67096d9ab7556fa263b775f8e1668a43a87  scripts/tests/wf_acceptance/historical_sources.json
+51cc8003ba42fba95aaf51f5069ab8f9398b0ee336871bdf1386baeda8684f49  scripts/tests/wf_acceptance/README.md
+43fb82a829cb3d04f792d8e8ee510a8f209baea112589472c145b540bf447ab1  scripts/tests/wf_runtime/test_r01_r04_cross_stage_commit_recovery.py
+3b034513a01cb2d0d4b9be51c1b73e93c99ab77a64d818a3aed4d8840f90dd86  docs/workflows/wf/analysis/acceptance-matrix.md
+c707a6214721fcbcb90697ad14bee7b2c93b3e440a7d46fea2eac84988df644a  docs/workflows/wf/analysis/evidence/git-commit-recovery-r-2026-12-16/README.md
+01f01dfba7866c6efdde5064a7cac81dd077be825875ea918662b79f79008e70  docs/workflows/wf/analysis/evidence/git-commit-recovery-r-2026-12-16/after/independent_git_check.py
