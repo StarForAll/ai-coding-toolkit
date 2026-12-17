@@ -1,0 +1,38 @@
+candidate: controlflow-convergence-2026-12-17-v2 (working tree, uncommitted)
+baseline HEAD: 8542b630b1879d842c911a3f000d952fb292e503
+recent product commit: 3ea2bca6
+target version (README): 0.0.84 (unchanged)
+git diff --check: exit 0
+git status:
+ M docs/workflows/wf/analysis/acceptance-matrix.md
+ M docs/workflows/wf/payload/lib/wflib/cli.py
+ M docs/workflows/wf/payload/lib/wflib/gates.py
+ M docs/workflows/wf/payload/lib/wflib/protocol.py
+ M docs/workflows/wf/payload/lib/wflib/runs.py
+ M docs/workflows/wf/payload/lib/wflib/tasks.py
+ M docs/workflows/wf/payload/workflows/control-flow.md
+ M docs/workflows/wf/payload/workflows/instance-flow.md
+ M docs/workflows/wf/skills/wf-continue/SKILL.md
+ M docs/workflows/wf/skills/wf-finish/SKILL.md
+ M scripts/tests/wf_acceptance/README.md
+ M scripts/tests/wf_acceptance/scenarios.py
+ M scripts/tests/wf_cli_tests/test_wf_cli.py
+?? docs/workflows/wf/analysis/controlflow-convergence-round2.md
+?? docs/workflows/wf/analysis/evidence/controlflow-convergence-2026-12-17/
+?? scripts/tests/wf_runtime/test_controlflow_convergence_v.py
+sha256:
+  bdb792e3cbfe807a77309221aa01d2ac00db4c5563b5bbbea4b2c3aeac12e2cc  docs/workflows/wf/payload/lib/wflib/tasks.py
+  0dbf8ed0e8a80dd72c94628c3fd1e5092044771920731b5aaf088923167943bf  docs/workflows/wf/payload/lib/wflib/runs.py
+  e4c006e8f007203b258f69efa71e82dc0f0a46239889c53998a95cdcdb666b36  docs/workflows/wf/payload/lib/wflib/cli.py
+  10f3d02ec23f7b25676355d7d13855146f9cbeef33cf12e4beb3101b83c0e14b  docs/workflows/wf/payload/lib/wflib/gates.py
+  8e4f8a1ec26bac296eba228a28fe65278fdce1ae4968409bee587f28eac3feaf  docs/workflows/wf/payload/lib/wflib/protocol.py
+  d614242764b0e862d2386fee569f73f4b3a4cec361fd8440d9d281f7561d0f2e  docs/workflows/wf/payload/workflows/control-flow.md
+  4e94479169e13fbd4f210a1f136228162464df0959f3622909bae7662db43c6f  docs/workflows/wf/payload/workflows/instance-flow.md
+  7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb  docs/workflows/wf/skills/wf-continue/SKILL.md
+  60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc  docs/workflows/wf/skills/wf-finish/SKILL.md
+  75306fd05e73a08848a147f8d6adaeb32f5df986fcaba653bd6f480dd4df980b  scripts/tests/wf_acceptance/scenarios.py
+  d3320010c554149392f9d2a2d1abc06cef763c466bb58518029c2ce161cf714a  scripts/tests/wf_acceptance/README.md
+  bafd0f99b81a96df28aaca05260ca5d30235c26d793112756347645f4adce89c  scripts/tests/wf_runtime/test_controlflow_convergence_v.py
+  f4f821eeae687068c9b79dfc9069794502416cd8aab3451b04112c3f6943d9c7  scripts/tests/wf_cli_tests/test_wf_cli.py
+  00b5510829e422029e7ba240934e837995f6911022e9f6d54fa544672ce521cf  docs/workflows/wf/analysis/controlflow-convergence-round2.md
+  6acad465e39df9986b8b1fa5d7bd2e5503041b508d1d9645ba6e14c113561145  docs/workflows/wf/analysis/acceptance-matrix.md

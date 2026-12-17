@@ -1,0 +1,1386 @@
+{
+  "candidate": "controlflow-convergence-2026-12-17-v2",
+  "deploy": "scripts/wf-dev-deploy.py --target <isolated> --confirm",
+  "asset_count": 84,
+  "all_file_count": 90,
+  "assets": [
+    {
+      "target": ".wf/bin/repair.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/bin/repair.py",
+      "installed_digest": "sha256:6b725b5712b007d87be5f2bdbf920d0d7c8717170b1b72784ae6a9eed3d51586",
+      "expected_digest": "sha256:6b725b5712b007d87be5f2bdbf920d0d7c8717170b1b72784ae6a9eed3d51586",
+      "source_path": "payload/bin/repair.py",
+      "source_digest": "sha256:6b725b5712b007d87be5f2bdbf920d0d7c8717170b1b72784ae6a9eed3d51586",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/bin/uninstall.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/bin/uninstall.py",
+      "installed_digest": "sha256:7eb0e30549fabc7aebdf2507a5dd52c67fac4d0971e838a95ab7e5785bf81bc9",
+      "expected_digest": "sha256:7eb0e30549fabc7aebdf2507a5dd52c67fac4d0971e838a95ab7e5785bf81bc9",
+      "source_path": "payload/bin/uninstall.py",
+      "source_digest": "sha256:7eb0e30549fabc7aebdf2507a5dd52c67fac4d0971e838a95ab7e5785bf81bc9",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/bin/wf.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/bin/wf.py",
+      "installed_digest": "sha256:6aa7fe0a4dcc14e8305af61f8744d21a1eadde51e0f725b68e9de2b0bcac0d6c",
+      "expected_digest": "sha256:6aa7fe0a4dcc14e8305af61f8744d21a1eadde51e0f725b68e9de2b0bcac0d6c",
+      "source_path": "payload/bin/wf.py",
+      "source_digest": "sha256:6aa7fe0a4dcc14e8305af61f8744d21a1eadde51e0f725b68e9de2b0bcac0d6c",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/__init__.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/__init__.py",
+      "installed_digest": "sha256:4fb63608d2cd96fd7578fc03466fbeb22497efbc271d8e9d1626a7701c1c9ed8",
+      "expected_digest": "sha256:4fb63608d2cd96fd7578fc03466fbeb22497efbc271d8e9d1626a7701c1c9ed8",
+      "source_path": "payload/lib/wflib/__init__.py",
+      "source_digest": "sha256:4fb63608d2cd96fd7578fc03466fbeb22497efbc271d8e9d1626a7701c1c9ed8",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/actions.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/actions.py",
+      "installed_digest": "sha256:30d241274b08a18dc2d96a97fa1d1d8038fbfea20a2d066b58c04c86599524c5",
+      "expected_digest": "sha256:30d241274b08a18dc2d96a97fa1d1d8038fbfea20a2d066b58c04c86599524c5",
+      "source_path": "payload/lib/wflib/actions.py",
+      "source_digest": "sha256:30d241274b08a18dc2d96a97fa1d1d8038fbfea20a2d066b58c04c86599524c5",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/assets.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/assets.py",
+      "installed_digest": "sha256:2849dc999012116f2c7dd844b035e22eac2e187c88005280b763e65a7c59755a",
+      "expected_digest": "sha256:2849dc999012116f2c7dd844b035e22eac2e187c88005280b763e65a7c59755a",
+      "source_path": "payload/lib/wflib/assets.py",
+      "source_digest": "sha256:2849dc999012116f2c7dd844b035e22eac2e187c88005280b763e65a7c59755a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/attestation.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/attestation.py",
+      "installed_digest": "sha256:26d0d1a7b4f78e58979549c65ec7e50a4742ffbeb581e0d077a67ec7fb9fb242",
+      "expected_digest": "sha256:26d0d1a7b4f78e58979549c65ec7e50a4742ffbeb581e0d077a67ec7fb9fb242",
+      "source_path": "payload/lib/wflib/attestation.py",
+      "source_digest": "sha256:26d0d1a7b4f78e58979549c65ec7e50a4742ffbeb581e0d077a67ec7fb9fb242",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/authorize.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/authorize.py",
+      "installed_digest": "sha256:8c9dc312a57fa4e41f2aa34e763201524903be200cd3cfae00eecdf51a1b5f0b",
+      "expected_digest": "sha256:8c9dc312a57fa4e41f2aa34e763201524903be200cd3cfae00eecdf51a1b5f0b",
+      "source_path": "payload/lib/wflib/authorize.py",
+      "source_digest": "sha256:8c9dc312a57fa4e41f2aa34e763201524903be200cd3cfae00eecdf51a1b5f0b",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/check.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/check.py",
+      "installed_digest": "sha256:b15daa38d215678ca086d93cbe2e37649b206202994b0a30a2595a8a4d67e60a",
+      "expected_digest": "sha256:b15daa38d215678ca086d93cbe2e37649b206202994b0a30a2595a8a4d67e60a",
+      "source_path": "payload/lib/wflib/check.py",
+      "source_digest": "sha256:b15daa38d215678ca086d93cbe2e37649b206202994b0a30a2595a8a4d67e60a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/cli.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/cli.py",
+      "installed_digest": "sha256:e4c006e8f007203b258f69efa71e82dc0f0a46239889c53998a95cdcdb666b36",
+      "expected_digest": "sha256:e4c006e8f007203b258f69efa71e82dc0f0a46239889c53998a95cdcdb666b36",
+      "source_path": "payload/lib/wflib/cli.py",
+      "source_digest": "sha256:e4c006e8f007203b258f69efa71e82dc0f0a46239889c53998a95cdcdb666b36",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/codes.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/codes.py",
+      "installed_digest": "sha256:4c0c3f0c52480835d353f50f75b11b6dbd22473b2e207a8c2c703888e6a922be",
+      "expected_digest": "sha256:4c0c3f0c52480835d353f50f75b11b6dbd22473b2e207a8c2c703888e6a922be",
+      "source_path": "payload/lib/wflib/codes.py",
+      "source_digest": "sha256:4c0c3f0c52480835d353f50f75b11b6dbd22473b2e207a8c2c703888e6a922be",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/config.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/config.py",
+      "installed_digest": "sha256:60b97a87fe144bcec96e1368f15a34c197c612d4ff8c6d376e53800a2614ddd9",
+      "expected_digest": "sha256:60b97a87fe144bcec96e1368f15a34c197c612d4ff8c6d376e53800a2614ddd9",
+      "source_path": "payload/lib/wflib/config.py",
+      "source_digest": "sha256:60b97a87fe144bcec96e1368f15a34c197c612d4ff8c6d376e53800a2614ddd9",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/decisions.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/decisions.py",
+      "installed_digest": "sha256:dd15aba21d3a7d27b21345d0879d33654c74d7d004b1eef716909898f49ea3ac",
+      "expected_digest": "sha256:dd15aba21d3a7d27b21345d0879d33654c74d7d004b1eef716909898f49ea3ac",
+      "source_path": "payload/lib/wflib/decisions.py",
+      "source_digest": "sha256:dd15aba21d3a7d27b21345d0879d33654c74d7d004b1eef716909898f49ea3ac",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/fingerprint.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/fingerprint.py",
+      "installed_digest": "sha256:169c3a1c4938f718137c508ab362e32185451970504dc3b35cec867d8afe726d",
+      "expected_digest": "sha256:169c3a1c4938f718137c508ab362e32185451970504dc3b35cec867d8afe726d",
+      "source_path": "payload/lib/wflib/fingerprint.py",
+      "source_digest": "sha256:169c3a1c4938f718137c508ab362e32185451970504dc3b35cec867d8afe726d",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/gates.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/gates.py",
+      "installed_digest": "sha256:10f3d02ec23f7b25676355d7d13855146f9cbeef33cf12e4beb3101b83c0e14b",
+      "expected_digest": "sha256:10f3d02ec23f7b25676355d7d13855146f9cbeef33cf12e4beb3101b83c0e14b",
+      "source_path": "payload/lib/wflib/gates.py",
+      "source_digest": "sha256:10f3d02ec23f7b25676355d7d13855146f9cbeef33cf12e4beb3101b83c0e14b",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/judgments.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/judgments.py",
+      "installed_digest": "sha256:3d2dcd74900fa9d8c726862bef29c898d8032e84c752291707a6699f5280661d",
+      "expected_digest": "sha256:3d2dcd74900fa9d8c726862bef29c898d8032e84c752291707a6699f5280661d",
+      "source_path": "payload/lib/wflib/judgments.py",
+      "source_digest": "sha256:3d2dcd74900fa9d8c726862bef29c898d8032e84c752291707a6699f5280661d",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/lock.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/lock.py",
+      "installed_digest": "sha256:e3103b2b5f0696f572397c9a683c42564e65f8fab31ba8c686858b027463de41",
+      "expected_digest": "sha256:e3103b2b5f0696f572397c9a683c42564e65f8fab31ba8c686858b027463de41",
+      "source_path": "payload/lib/wflib/lock.py",
+      "source_digest": "sha256:e3103b2b5f0696f572397c9a683c42564e65f8fab31ba8c686858b027463de41",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/maintenance.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/maintenance.py",
+      "installed_digest": "sha256:d700d24fcb3f4f7fd4584a933ce660e923766326e85e6a6053829d504792cae0",
+      "expected_digest": "sha256:d700d24fcb3f4f7fd4584a933ce660e923766326e85e6a6053829d504792cae0",
+      "source_path": "payload/lib/wflib/maintenance.py",
+      "source_digest": "sha256:d700d24fcb3f4f7fd4584a933ce660e923766326e85e6a6053829d504792cae0",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/module_main.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/module_main.py",
+      "installed_digest": "sha256:308afecf8133a57899072be477f3b6b28c68aa5e4fc81efc78d635163d32c722",
+      "expected_digest": "sha256:308afecf8133a57899072be477f3b6b28c68aa5e4fc81efc78d635163d32c722",
+      "source_path": "payload/lib/wflib/module_main.py",
+      "source_digest": "sha256:308afecf8133a57899072be477f3b6b28c68aa5e4fc81efc78d635163d32c722",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/paths.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/paths.py",
+      "installed_digest": "sha256:8a6dcf8d5b755535a4983dfaa7125cd9ca09d779cf672651e580fda3dc06a15a",
+      "expected_digest": "sha256:8a6dcf8d5b755535a4983dfaa7125cd9ca09d779cf672651e580fda3dc06a15a",
+      "source_path": "payload/lib/wflib/paths.py",
+      "source_digest": "sha256:8a6dcf8d5b755535a4983dfaa7125cd9ca09d779cf672651e580fda3dc06a15a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/projection.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/projection.py",
+      "installed_digest": "sha256:ca0c06da913aee69fbe5b4158d25b294b909eeadbbffa45680d63525c42b094e",
+      "expected_digest": "sha256:ca0c06da913aee69fbe5b4158d25b294b909eeadbbffa45680d63525c42b094e",
+      "source_path": "payload/lib/wflib/projection.py",
+      "source_digest": "sha256:ca0c06da913aee69fbe5b4158d25b294b909eeadbbffa45680d63525c42b094e",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/protocol.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/protocol.py",
+      "installed_digest": "sha256:8e4f8a1ec26bac296eba228a28fe65278fdce1ae4968409bee587f28eac3feaf",
+      "expected_digest": "sha256:8e4f8a1ec26bac296eba228a28fe65278fdce1ae4968409bee587f28eac3feaf",
+      "source_path": "payload/lib/wflib/protocol.py",
+      "source_digest": "sha256:8e4f8a1ec26bac296eba228a28fe65278fdce1ae4968409bee587f28eac3feaf",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/records.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/records.py",
+      "installed_digest": "sha256:0f44f92662c09c19941784949b5f1e61589ef669a76a1dd88f4ea1fd57f34be8",
+      "expected_digest": "sha256:0f44f92662c09c19941784949b5f1e61589ef669a76a1dd88f4ea1fd57f34be8",
+      "source_path": "payload/lib/wflib/records.py",
+      "source_digest": "sha256:0f44f92662c09c19941784949b5f1e61589ef669a76a1dd88f4ea1fd57f34be8",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/review.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/review.py",
+      "installed_digest": "sha256:c37c288158a0531b773bf11898e5d01c9f3205505c86a6f779c80be2834515e4",
+      "expected_digest": "sha256:c37c288158a0531b773bf11898e5d01c9f3205505c86a6f779c80be2834515e4",
+      "source_path": "payload/lib/wflib/review.py",
+      "source_digest": "sha256:c37c288158a0531b773bf11898e5d01c9f3205505c86a6f779c80be2834515e4",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/runs.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/runs.py",
+      "installed_digest": "sha256:0dbf8ed0e8a80dd72c94628c3fd1e5092044771920731b5aaf088923167943bf",
+      "expected_digest": "sha256:0dbf8ed0e8a80dd72c94628c3fd1e5092044771920731b5aaf088923167943bf",
+      "source_path": "payload/lib/wflib/runs.py",
+      "source_digest": "sha256:0dbf8ed0e8a80dd72c94628c3fd1e5092044771920731b5aaf088923167943bf",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/scale.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/scale.py",
+      "installed_digest": "sha256:4c0426a684139105aa33d1983f8b439191ce7fa7b6c26e136f2a7eba32756cfe",
+      "expected_digest": "sha256:4c0426a684139105aa33d1983f8b439191ce7fa7b6c26e136f2a7eba32756cfe",
+      "source_path": "payload/lib/wflib/scale.py",
+      "source_digest": "sha256:4c0426a684139105aa33d1983f8b439191ce7fa7b6c26e136f2a7eba32756cfe",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/scope.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/scope.py",
+      "installed_digest": "sha256:87b5cfff32664153f0a5499aa0547fb8cd1c028a2f84b79e34701731ce3dac7f",
+      "expected_digest": "sha256:87b5cfff32664153f0a5499aa0547fb8cd1c028a2f84b79e34701731ce3dac7f",
+      "source_path": "payload/lib/wflib/scope.py",
+      "source_digest": "sha256:87b5cfff32664153f0a5499aa0547fb8cd1c028a2f84b79e34701731ce3dac7f",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/session.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/session.py",
+      "installed_digest": "sha256:b179a56e889c1ec471cf1069f2f0972305fb80e22f4d45db5f2f643d722201a6",
+      "expected_digest": "sha256:b179a56e889c1ec471cf1069f2f0972305fb80e22f4d45db5f2f643d722201a6",
+      "source_path": "payload/lib/wflib/session.py",
+      "source_digest": "sha256:b179a56e889c1ec471cf1069f2f0972305fb80e22f4d45db5f2f643d722201a6",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/spec.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/spec.py",
+      "installed_digest": "sha256:dfb833a5d80ca9d19da5d6cdc6adbf5be1ed9dcf5d4e78029c445efb78cb064b",
+      "expected_digest": "sha256:dfb833a5d80ca9d19da5d6cdc6adbf5be1ed9dcf5d4e78029c445efb78cb064b",
+      "source_path": "payload/lib/wflib/spec.py",
+      "source_digest": "sha256:dfb833a5d80ca9d19da5d6cdc6adbf5be1ed9dcf5d4e78029c445efb78cb064b",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/taskfiles.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/taskfiles.py",
+      "installed_digest": "sha256:038e27e910637bb7fbdd03ab31c86cb429f850065cee6307db377cd44013d0e6",
+      "expected_digest": "sha256:038e27e910637bb7fbdd03ab31c86cb429f850065cee6307db377cd44013d0e6",
+      "source_path": "payload/lib/wflib/taskfiles.py",
+      "source_digest": "sha256:038e27e910637bb7fbdd03ab31c86cb429f850065cee6307db377cd44013d0e6",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/tasks.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/tasks.py",
+      "installed_digest": "sha256:bdb792e3cbfe807a77309221aa01d2ac00db4c5563b5bbbea4b2c3aeac12e2cc",
+      "expected_digest": "sha256:bdb792e3cbfe807a77309221aa01d2ac00db4c5563b5bbbea4b2c3aeac12e2cc",
+      "source_path": "payload/lib/wflib/tasks.py",
+      "source_digest": "sha256:bdb792e3cbfe807a77309221aa01d2ac00db4c5563b5bbbea4b2c3aeac12e2cc",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/templates.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/templates.py",
+      "installed_digest": "sha256:9423b8208cf5f675a458afd31189c6072612f53e695bc86295afe60e42be8cf2",
+      "expected_digest": "sha256:9423b8208cf5f675a458afd31189c6072612f53e695bc86295afe60e42be8cf2",
+      "source_path": "payload/lib/wflib/templates.py",
+      "source_digest": "sha256:9423b8208cf5f675a458afd31189c6072612f53e695bc86295afe60e42be8cf2",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/lib/wflib/trellis.py",
+      "root_ref": "project",
+      "installed_relative": ".wf/lib/wflib/trellis.py",
+      "installed_digest": "sha256:e5b1225673759ccddbff9359c77ff80ac0a6cb1d3259a742b4a62eaa56182d12",
+      "expected_digest": "sha256:e5b1225673759ccddbff9359c77ff80ac0a6cb1d3259a742b4a62eaa56182d12",
+      "source_path": "payload/lib/wflib/trellis.py",
+      "source_digest": "sha256:e5b1225673759ccddbff9359c77ff80ac0a6cb1d3259a742b4a62eaa56182d12",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/protocol/codes.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/protocol/codes.json",
+      "installed_digest": "sha256:ca4a983a2dab275730e2e6d4b6407b35624583b96a391bc85ffaffa610443192",
+      "expected_digest": "sha256:ca4a983a2dab275730e2e6d4b6407b35624583b96a391bc85ffaffa610443192",
+      "source_path": "payload/protocol/codes.json",
+      "source_digest": "sha256:ca4a983a2dab275730e2e6d4b6407b35624583b96a391bc85ffaffa610443192",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/protocol/project_data.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/protocol/project_data.json",
+      "installed_digest": "sha256:e216a506f047ed4c26d727d00d7c71481adf0ea50372a3c5196e3fc5f49fe733",
+      "expected_digest": "sha256:e216a506f047ed4c26d727d00d7c71481adf0ea50372a3c5196e3fc5f49fe733",
+      "source_path": "payload/protocol/project_data.json",
+      "source_digest": "sha256:e216a506f047ed4c26d727d00d7c71481adf0ea50372a3c5196e3fc5f49fe733",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/protocol/redaction.baseline.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/protocol/redaction.baseline.json",
+      "installed_digest": "sha256:9723b7c0c03d66900867efda1dc4fb349d19cec9b54c4bcac46b1f1239f97f53",
+      "expected_digest": "sha256:9723b7c0c03d66900867efda1dc4fb349d19cec9b54c4bcac46b1f1239f97f53",
+      "source_path": "payload/protocol/redaction.baseline.json",
+      "source_digest": "sha256:9723b7c0c03d66900867efda1dc4fb349d19cec9b54c4bcac46b1f1239f97f53",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/protocol/redaction.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/protocol/redaction.json",
+      "installed_digest": "sha256:f8df85cef309cc52ce2a35cec74f62d45a40153b4607e1b50bb37f7b9f515311",
+      "expected_digest": "sha256:f8df85cef309cc52ce2a35cec74f62d45a40153b4607e1b50bb37f7b9f515311",
+      "source_path": "payload/protocol/redaction.json",
+      "source_digest": "sha256:f8df85cef309cc52ce2a35cec74f62d45a40153b4607e1b50bb37f7b9f515311",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/protocol/states.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/protocol/states.json",
+      "installed_digest": "sha256:1a76b88303cc70df78fd1847f91e0dd80fa3128bd1e7f3ef64afef97df500aad",
+      "expected_digest": "sha256:1a76b88303cc70df78fd1847f91e0dd80fa3128bd1e7f3ef64afef97df500aad",
+      "source_path": "payload/protocol/states.json",
+      "source_digest": "sha256:1a76b88303cc70df78fd1847f91e0dd80fa3128bd1e7f3ef64afef97df500aad",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/protocol/thresholds.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/protocol/thresholds.json",
+      "installed_digest": "sha256:1be09f2fd6a2372cbb7bff6215750327097921efc89257b7ec6019c6bfa79463",
+      "expected_digest": "sha256:1be09f2fd6a2372cbb7bff6215750327097921efc89257b7ec6019c6bfa79463",
+      "source_path": "payload/protocol/thresholds.json",
+      "source_digest": "sha256:1be09f2fd6a2372cbb7bff6215750327097921efc89257b7ec6019c6bfa79463",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/baseline.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/baseline.md",
+      "installed_digest": "sha256:43900fe016c4624dc4c69f0f52e591b44fc654a45c6879fde4dc9beb071881b7",
+      "expected_digest": "sha256:43900fe016c4624dc4c69f0f52e591b44fc654a45c6879fde4dc9beb071881b7",
+      "source_path": "payload/templates/baseline.md",
+      "source_digest": "sha256:43900fe016c4624dc4c69f0f52e591b44fc654a45c6879fde4dc9beb071881b7",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/project-config.skeleton.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/project-config.skeleton.json",
+      "installed_digest": "sha256:b0fe05e4417c12518805506d7795565f69bb865f2778e1ec3f87bf4272dc095a",
+      "expected_digest": "sha256:b0fe05e4417c12518805506d7795565f69bb865f2778e1ec3f87bf4272dc095a",
+      "source_path": "payload/templates/project-config.skeleton.json",
+      "source_digest": "sha256:b0fe05e4417c12518805506d7795565f69bb865f2778e1ec3f87bf4272dc095a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/spec/index.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/spec/index.md",
+      "installed_digest": "sha256:abea01d1b1f1948e2596b4b8f56fcff0886088363151e1c63210e88df2bef518",
+      "expected_digest": "sha256:abea01d1b1f1948e2596b4b8f56fcff0886088363151e1c63210e88df2bef518",
+      "source_path": "payload/templates/spec/index.md",
+      "source_digest": "sha256:abea01d1b1f1948e2596b4b8f56fcff0886088363151e1c63210e88df2bef518",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/spec/pre-dev-checklist.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/spec/pre-dev-checklist.md",
+      "installed_digest": "sha256:70932dda0ae639826912c59c7ae2c5e347ce0e685e9d1b55ac22c593f3ab137a",
+      "expected_digest": "sha256:70932dda0ae639826912c59c7ae2c5e347ce0e685e9d1b55ac22c593f3ab137a",
+      "source_path": "payload/templates/spec/pre-dev-checklist.md",
+      "source_digest": "sha256:70932dda0ae639826912c59c7ae2c5e347ce0e685e9d1b55ac22c593f3ab137a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/spec/quality-checklist.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/spec/quality-checklist.md",
+      "installed_digest": "sha256:e7a37de37f9a9999566267cd0202ee57ce146012ef0e01d42740e380e3326bbc",
+      "expected_digest": "sha256:e7a37de37f9a9999566267cd0202ee57ce146012ef0e01d42740e380e3326bbc",
+      "source_path": "payload/templates/spec/quality-checklist.md",
+      "source_digest": "sha256:e7a37de37f9a9999566267cd0202ee57ce146012ef0e01d42740e380e3326bbc",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/spec/rule.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/spec/rule.md",
+      "installed_digest": "sha256:0a622742e5089ce5bf75d611b977a243e33104c899452c11311fffd3c683f10c",
+      "expected_digest": "sha256:0a622742e5089ce5bf75d611b977a243e33104c899452c11311fffd3c683f10c",
+      "source_path": "payload/templates/spec/rule.md",
+      "source_digest": "sha256:0a622742e5089ce5bf75d611b977a243e33104c899452c11311fffd3c683f10c",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/task/design.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/task/design.md",
+      "installed_digest": "sha256:678fd551f35f07538612def4b9aae928c44e607012be1a55165857f01567a1a5",
+      "expected_digest": "sha256:678fd551f35f07538612def4b9aae928c44e607012be1a55165857f01567a1a5",
+      "source_path": "payload/templates/task/design.md",
+      "source_digest": "sha256:678fd551f35f07538612def4b9aae928c44e607012be1a55165857f01567a1a5",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/task/implement.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/task/implement.md",
+      "installed_digest": "sha256:b54806821f16f0a25ee8f9e264c26eaab79450ce7498978a2c3e3e6f4ab64c53",
+      "expected_digest": "sha256:b54806821f16f0a25ee8f9e264c26eaab79450ce7498978a2c3e3e6f4ab64c53",
+      "source_path": "payload/templates/task/implement.md",
+      "source_digest": "sha256:b54806821f16f0a25ee8f9e264c26eaab79450ce7498978a2c3e3e6f4ab64c53",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/task/prd.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/task/prd.md",
+      "installed_digest": "sha256:785f71e34ac65da229eb7f53927b7fe09d3def9906f211f3c041496ffa1690dd",
+      "expected_digest": "sha256:785f71e34ac65da229eb7f53927b7fe09d3def9906f211f3c041496ffa1690dd",
+      "source_path": "payload/templates/task/prd.md",
+      "source_digest": "sha256:785f71e34ac65da229eb7f53927b7fe09d3def9906f211f3c041496ffa1690dd",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/task/task-record.json",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/task/task-record.json",
+      "installed_digest": "sha256:63151801bcd8655c8d0337cc787698ea0c70ddaf17741ff63fdc8765d1bc1596",
+      "expected_digest": "sha256:63151801bcd8655c8d0337cc787698ea0c70ddaf17741ff63fdc8765d1bc1596",
+      "source_path": "payload/templates/task/task-record.json",
+      "source_digest": "sha256:63151801bcd8655c8d0337cc787698ea0c70ddaf17741ff63fdc8765d1bc1596",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/templates/user-workflow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/templates/user-workflow.md",
+      "installed_digest": "sha256:bd928ef0bf5e88cf1082874b7904af6cbebf7686f51663d5b60048250c4e142a",
+      "expected_digest": "sha256:bd928ef0bf5e88cf1082874b7904af6cbebf7686f51663d5b60048250c4e142a",
+      "source_path": "payload/templates/user-workflow.md",
+      "source_digest": "sha256:bd928ef0bf5e88cf1082874b7904af6cbebf7686f51663d5b60048250c4e142a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/control-flow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/control-flow.md",
+      "installed_digest": "sha256:d614242764b0e862d2386fee569f73f4b3a4cec361fd8440d9d281f7561d0f2e",
+      "expected_digest": "sha256:d614242764b0e862d2386fee569f73f4b3a4cec361fd8440d9d281f7561d0f2e",
+      "source_path": "payload/workflows/control-flow.md",
+      "source_digest": "sha256:d614242764b0e862d2386fee569f73f4b3a4cec361fd8440d9d281f7561d0f2e",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/instance-flow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/instance-flow.md",
+      "installed_digest": "sha256:4e94479169e13fbd4f210a1f136228162464df0959f3622909bae7662db43c6f",
+      "expected_digest": "sha256:4e94479169e13fbd4f210a1f136228162464df0959f3622909bae7662db43c6f",
+      "source_path": "payload/workflows/instance-flow.md",
+      "source_digest": "sha256:4e94479169e13fbd4f210a1f136228162464df0959f3622909bae7662db43c6f",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/knowledge-flow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/knowledge-flow.md",
+      "installed_digest": "sha256:eee28e938b7a20a0f34fa18f77180782a2607a5f4bc84a6a892543daf1bfe525",
+      "expected_digest": "sha256:eee28e938b7a20a0f34fa18f77180782a2607a5f4bc84a6a892543daf1bfe525",
+      "source_path": "payload/workflows/knowledge-flow.md",
+      "source_digest": "sha256:eee28e938b7a20a0f34fa18f77180782a2607a5f4bc84a6a892543daf1bfe525",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/maintenance-flow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/maintenance-flow.md",
+      "installed_digest": "sha256:c9ec469e9138c29bb08d62ccef279c262f1a4783549660b684f75a072bd00b9f",
+      "expected_digest": "sha256:c9ec469e9138c29bb08d62ccef279c262f1a4783549660b684f75a072bd00b9f",
+      "source_path": "payload/workflows/maintenance-flow.md",
+      "source_digest": "sha256:c9ec469e9138c29bb08d62ccef279c262f1a4783549660b684f75a072bd00b9f",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/quick-reference.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/quick-reference.md",
+      "installed_digest": "sha256:bb7b9014ce5ba62fb4201a20be85b586a9467fba3b4db122472c6b748c6dec49",
+      "expected_digest": "sha256:bb7b9014ce5ba62fb4201a20be85b586a9467fba3b4db122472c6b748c6dec49",
+      "source_path": "payload/workflows/quick-reference.md",
+      "source_digest": "sha256:bb7b9014ce5ba62fb4201a20be85b586a9467fba3b4db122472c6b748c6dec49",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/review-flow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/review-flow.md",
+      "installed_digest": "sha256:6755f7e4a9c7a574b8e1576a14bb49880e7b2deaf37419e6da23b6e0278c1312",
+      "expected_digest": "sha256:6755f7e4a9c7a574b8e1576a14bb49880e7b2deaf37419e6da23b6e0278c1312",
+      "source_path": "payload/workflows/review-flow.md",
+      "source_digest": "sha256:6755f7e4a9c7a574b8e1576a14bb49880e7b2deaf37419e6da23b6e0278c1312",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/session-flow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/session-flow.md",
+      "installed_digest": "sha256:42d047a89caae55eb5b9085c6734bf4e368de7541c90f93d6317377cb784d14f",
+      "expected_digest": "sha256:42d047a89caae55eb5b9085c6734bf4e368de7541c90f93d6317377cb784d14f",
+      "source_path": "payload/workflows/session-flow.md",
+      "source_digest": "sha256:42d047a89caae55eb5b9085c6734bf4e368de7541c90f93d6317377cb784d14f",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": ".wf/workflows/task-flow.md",
+      "root_ref": "project",
+      "installed_relative": ".wf/workflows/task-flow.md",
+      "installed_digest": "sha256:4d0538cc7625415ea720e7d8236f0c492cba74e33571ef1fa07d51264e41eaa7",
+      "expected_digest": "sha256:4d0538cc7625415ea720e7d8236f0c492cba74e33571ef1fa07d51264e41eaa7",
+      "source_path": "payload/workflows/task-flow.md",
+      "source_digest": "sha256:4d0538cc7625415ea720e7d8236f0c492cba74e33571ef1fa07d51264e41eaa7",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-bootstrap/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-bootstrap/SKILL.md",
+      "installed_digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "expected_digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "source_path": "skills/wf-bootstrap/SKILL.md",
+      "source_digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-bootstrap/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-bootstrap/SKILL.md",
+      "installed_digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "expected_digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "source_path": "skills/wf-bootstrap/SKILL.md",
+      "source_digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-code-review/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-code-review/SKILL.md",
+      "installed_digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "expected_digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "source_path": "skills/wf-code-review/SKILL.md",
+      "source_digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-code-review/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-code-review/SKILL.md",
+      "installed_digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "expected_digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "source_path": "skills/wf-code-review/SKILL.md",
+      "source_digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-continue/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-continue/SKILL.md",
+      "installed_digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "expected_digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "source_path": "skills/wf-continue/SKILL.md",
+      "source_digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-continue/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-continue/SKILL.md",
+      "installed_digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "expected_digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "source_path": "skills/wf-continue/SKILL.md",
+      "source_digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-diagnosing-bugs/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-diagnosing-bugs/SKILL.md",
+      "installed_digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "expected_digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "source_path": "skills/wf-diagnosing-bugs/SKILL.md",
+      "source_digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-diagnosing-bugs/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-diagnosing-bugs/SKILL.md",
+      "installed_digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "expected_digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "source_path": "skills/wf-diagnosing-bugs/SKILL.md",
+      "source_digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-finish/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-finish/SKILL.md",
+      "installed_digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "expected_digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "source_path": "skills/wf-finish/SKILL.md",
+      "source_digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-finish/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-finish/SKILL.md",
+      "installed_digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "expected_digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "source_path": "skills/wf-finish/SKILL.md",
+      "source_digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-grilling/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-grilling/SKILL.md",
+      "installed_digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "expected_digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "source_path": "skills/wf-grilling/SKILL.md",
+      "source_digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-grilling/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-grilling/SKILL.md",
+      "installed_digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "expected_digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "source_path": "skills/wf-grilling/SKILL.md",
+      "source_digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-repair-loop/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-repair-loop/SKILL.md",
+      "installed_digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "expected_digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "source_path": "skills/wf-repair-loop/SKILL.md",
+      "source_digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-repair-loop/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-repair-loop/SKILL.md",
+      "installed_digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "expected_digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "source_path": "skills/wf-repair-loop/SKILL.md",
+      "source_digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-review-accept-unknown/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-review-accept-unknown/SKILL.md",
+      "installed_digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "expected_digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "source_path": "skills/wf-review-accept-unknown/SKILL.md",
+      "source_digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-review-accept-unknown/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-review-accept-unknown/SKILL.md",
+      "installed_digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "expected_digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "source_path": "skills/wf-review-accept-unknown/SKILL.md",
+      "source_digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-review-action/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-review-action/SKILL.md",
+      "installed_digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "expected_digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "source_path": "skills/wf-review-action/SKILL.md",
+      "source_digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-review-action/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-review-action/SKILL.md",
+      "installed_digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "expected_digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "source_path": "skills/wf-review-action/SKILL.md",
+      "source_digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-review/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-review/SKILL.md",
+      "installed_digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "expected_digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "source_path": "skills/wf-review/SKILL.md",
+      "source_digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-review/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-review/SKILL.md",
+      "installed_digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "expected_digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "source_path": "skills/wf-review/SKILL.md",
+      "source_digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-spec-update/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-spec-update/SKILL.md",
+      "installed_digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "expected_digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "source_path": "skills/wf-spec-update/SKILL.md",
+      "source_digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-spec-update/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-spec-update/SKILL.md",
+      "installed_digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "expected_digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "source_path": "skills/wf-spec-update/SKILL.md",
+      "source_digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-start/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-start/SKILL.md",
+      "installed_digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "expected_digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "source_path": "skills/wf-start/SKILL.md",
+      "source_digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-start/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-start/SKILL.md",
+      "installed_digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "expected_digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "source_path": "skills/wf-start/SKILL.md",
+      "source_digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-tdd/SKILL.md",
+      "root_ref": ".claude/skills",
+      "installed_relative": ".claude/skills/wf-tdd/SKILL.md",
+      "installed_digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "expected_digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "source_path": "skills/wf-tdd/SKILL.md",
+      "source_digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "matches_manifest": true,
+      "matches_source": true
+    },
+    {
+      "target": "wf-tdd/SKILL.md",
+      "root_ref": ".agents/skills",
+      "installed_relative": ".agents/skills/wf-tdd/SKILL.md",
+      "installed_digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "expected_digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "source_path": "skills/wf-tdd/SKILL.md",
+      "source_digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "matches_manifest": true,
+      "matches_source": true
+    }
+  ],
+  "all_files": [
+    {
+      "path": ".agents/skills/wf-bootstrap/SKILL.md",
+      "digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-code-review/SKILL.md",
+      "digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-continue/SKILL.md",
+      "digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-diagnosing-bugs/SKILL.md",
+      "digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-finish/SKILL.md",
+      "digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-grilling/SKILL.md",
+      "digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-repair-loop/SKILL.md",
+      "digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-review-accept-unknown/SKILL.md",
+      "digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-review-action/SKILL.md",
+      "digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-review/SKILL.md",
+      "digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-spec-update/SKILL.md",
+      "digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-start/SKILL.md",
+      "digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "installed_asset": true
+    },
+    {
+      "path": ".agents/skills/wf-tdd/SKILL.md",
+      "digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-bootstrap/SKILL.md",
+      "digest": "sha256:1250d39d2e6b88e25a4e88aa1199debf2803c8722d0ba337e9cf5d89fff78069",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-code-review/SKILL.md",
+      "digest": "sha256:d804f8801062470d1b292a5015074625b6ad1e03ca9a32b68b23d79c5dcda1a5",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-continue/SKILL.md",
+      "digest": "sha256:7d78b02bb5da99eabb4f275a0ebf4b5fa3f2d4d1efcfc4192c7f3ccb0dae36eb",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-diagnosing-bugs/SKILL.md",
+      "digest": "sha256:3dc69af09ee90f0882ccbdef3d3d88660ce463f7c37a4451640a2390bb723cde",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-finish/SKILL.md",
+      "digest": "sha256:60ffbf3b07634dacc344066b575e43b147b79fe5de200e381e648f7f76bfeacc",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-grilling/SKILL.md",
+      "digest": "sha256:d029402a852506a9fb515ad062beaee35bc5f29cc70d4f5d7ca62ee8e8cefc4a",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-repair-loop/SKILL.md",
+      "digest": "sha256:3402d29392dc2158f11447587d60412572f5f50870875fbd21edd0a7243303a3",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-review-accept-unknown/SKILL.md",
+      "digest": "sha256:b894401d54b76ff76b0abd3017d707b0f7109117af0a4642eebac8e6e1c3a384",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-review-action/SKILL.md",
+      "digest": "sha256:0f7aef1d53457ad8abf805759167dd8bd5939a24058bb7a1ebb8c1c30fb6d02c",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-review/SKILL.md",
+      "digest": "sha256:f42180d4e00290782c39c6e2aa9aebed0dc6ab28cab606894a8e6ca9cb340fda",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-spec-update/SKILL.md",
+      "digest": "sha256:e9c3bfbadfba7d2beee97f6bc3193d906ea7a1544d0977375090dcd9c95af04d",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-start/SKILL.md",
+      "digest": "sha256:f1c0ea162ed75f8e64063255758e2ce72aa5faaf64230c5e1fa3b62de83ad909",
+      "installed_asset": true
+    },
+    {
+      "path": ".claude/skills/wf-tdd/SKILL.md",
+      "digest": "sha256:89187b8af5817d00f939fa9235ac1590bf53091d7bd2a3d0fd43dcb61cb33141",
+      "installed_asset": true
+    },
+    {
+      "path": ".gitignore",
+      "digest": "sha256:d4a6c092deb820ac278b01b59e30af49e124396beed7db2aec3f34d0635e989a",
+      "installed_asset": false
+    },
+    {
+      "path": ".wf-lock",
+      "digest": "sha256:bbfeb3f816d4697ecee1e9511b50d8cf361da5128f80da258dd9871e15a43a32",
+      "installed_asset": false
+    },
+    {
+      "path": ".wf/bin/repair.py",
+      "digest": "sha256:6b725b5712b007d87be5f2bdbf920d0d7c8717170b1b72784ae6a9eed3d51586",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/bin/uninstall.py",
+      "digest": "sha256:7eb0e30549fabc7aebdf2507a5dd52c67fac4d0971e838a95ab7e5785bf81bc9",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/bin/wf.py",
+      "digest": "sha256:6aa7fe0a4dcc14e8305af61f8744d21a1eadde51e0f725b68e9de2b0bcac0d6c",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/install/installation.json",
+      "digest": "sha256:d3b9d89d2b9108e1c8541de65f298c8bb78ac6beb3fde5ca136852cebc532bd5",
+      "installed_asset": false
+    },
+    {
+      "path": ".wf/install/maintenance.jsonl",
+      "digest": "sha256:8fea7b43b41d44fb0d2cedc8dbb7a7a4e3d4a33773e8c7e0a7eb11e3bd08651c",
+      "installed_asset": false
+    },
+    {
+      "path": ".wf/install/recovery.md",
+      "digest": "sha256:e9c12e2b6802cb099fcddd108179eadc9effe776f1c26478dd19209356dcf970",
+      "installed_asset": false
+    },
+    {
+      "path": ".wf/install/release-manifest.json",
+      "digest": "sha256:ae1f132e6517d0f46864462930efd53067dc71a6ac624e46dbfba1c313b43486",
+      "installed_asset": false
+    },
+    {
+      "path": ".wf/lib/wflib/__init__.py",
+      "digest": "sha256:4fb63608d2cd96fd7578fc03466fbeb22497efbc271d8e9d1626a7701c1c9ed8",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/actions.py",
+      "digest": "sha256:30d241274b08a18dc2d96a97fa1d1d8038fbfea20a2d066b58c04c86599524c5",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/assets.py",
+      "digest": "sha256:2849dc999012116f2c7dd844b035e22eac2e187c88005280b763e65a7c59755a",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/attestation.py",
+      "digest": "sha256:26d0d1a7b4f78e58979549c65ec7e50a4742ffbeb581e0d077a67ec7fb9fb242",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/authorize.py",
+      "digest": "sha256:8c9dc312a57fa4e41f2aa34e763201524903be200cd3cfae00eecdf51a1b5f0b",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/check.py",
+      "digest": "sha256:b15daa38d215678ca086d93cbe2e37649b206202994b0a30a2595a8a4d67e60a",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/cli.py",
+      "digest": "sha256:e4c006e8f007203b258f69efa71e82dc0f0a46239889c53998a95cdcdb666b36",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/codes.py",
+      "digest": "sha256:4c0c3f0c52480835d353f50f75b11b6dbd22473b2e207a8c2c703888e6a922be",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/config.py",
+      "digest": "sha256:60b97a87fe144bcec96e1368f15a34c197c612d4ff8c6d376e53800a2614ddd9",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/decisions.py",
+      "digest": "sha256:dd15aba21d3a7d27b21345d0879d33654c74d7d004b1eef716909898f49ea3ac",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/fingerprint.py",
+      "digest": "sha256:169c3a1c4938f718137c508ab362e32185451970504dc3b35cec867d8afe726d",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/gates.py",
+      "digest": "sha256:10f3d02ec23f7b25676355d7d13855146f9cbeef33cf12e4beb3101b83c0e14b",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/judgments.py",
+      "digest": "sha256:3d2dcd74900fa9d8c726862bef29c898d8032e84c752291707a6699f5280661d",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/lock.py",
+      "digest": "sha256:e3103b2b5f0696f572397c9a683c42564e65f8fab31ba8c686858b027463de41",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/maintenance.py",
+      "digest": "sha256:d700d24fcb3f4f7fd4584a933ce660e923766326e85e6a6053829d504792cae0",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/module_main.py",
+      "digest": "sha256:308afecf8133a57899072be477f3b6b28c68aa5e4fc81efc78d635163d32c722",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/paths.py",
+      "digest": "sha256:8a6dcf8d5b755535a4983dfaa7125cd9ca09d779cf672651e580fda3dc06a15a",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/projection.py",
+      "digest": "sha256:ca0c06da913aee69fbe5b4158d25b294b909eeadbbffa45680d63525c42b094e",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/protocol.py",
+      "digest": "sha256:8e4f8a1ec26bac296eba228a28fe65278fdce1ae4968409bee587f28eac3feaf",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/records.py",
+      "digest": "sha256:0f44f92662c09c19941784949b5f1e61589ef669a76a1dd88f4ea1fd57f34be8",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/review.py",
+      "digest": "sha256:c37c288158a0531b773bf11898e5d01c9f3205505c86a6f779c80be2834515e4",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/runs.py",
+      "digest": "sha256:0dbf8ed0e8a80dd72c94628c3fd1e5092044771920731b5aaf088923167943bf",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/scale.py",
+      "digest": "sha256:4c0426a684139105aa33d1983f8b439191ce7fa7b6c26e136f2a7eba32756cfe",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/scope.py",
+      "digest": "sha256:87b5cfff32664153f0a5499aa0547fb8cd1c028a2f84b79e34701731ce3dac7f",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/session.py",
+      "digest": "sha256:b179a56e889c1ec471cf1069f2f0972305fb80e22f4d45db5f2f643d722201a6",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/spec.py",
+      "digest": "sha256:dfb833a5d80ca9d19da5d6cdc6adbf5be1ed9dcf5d4e78029c445efb78cb064b",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/taskfiles.py",
+      "digest": "sha256:038e27e910637bb7fbdd03ab31c86cb429f850065cee6307db377cd44013d0e6",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/tasks.py",
+      "digest": "sha256:bdb792e3cbfe807a77309221aa01d2ac00db4c5563b5bbbea4b2c3aeac12e2cc",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/templates.py",
+      "digest": "sha256:9423b8208cf5f675a458afd31189c6072612f53e695bc86295afe60e42be8cf2",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/lib/wflib/trellis.py",
+      "digest": "sha256:e5b1225673759ccddbff9359c77ff80ac0a6cb1d3259a742b4a62eaa56182d12",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/protocol/codes.json",
+      "digest": "sha256:ca4a983a2dab275730e2e6d4b6407b35624583b96a391bc85ffaffa610443192",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/protocol/project_data.json",
+      "digest": "sha256:e216a506f047ed4c26d727d00d7c71481adf0ea50372a3c5196e3fc5f49fe733",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/protocol/redaction.baseline.json",
+      "digest": "sha256:9723b7c0c03d66900867efda1dc4fb349d19cec9b54c4bcac46b1f1239f97f53",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/protocol/redaction.json",
+      "digest": "sha256:f8df85cef309cc52ce2a35cec74f62d45a40153b4607e1b50bb37f7b9f515311",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/protocol/states.json",
+      "digest": "sha256:1a76b88303cc70df78fd1847f91e0dd80fa3128bd1e7f3ef64afef97df500aad",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/protocol/thresholds.json",
+      "digest": "sha256:1be09f2fd6a2372cbb7bff6215750327097921efc89257b7ec6019c6bfa79463",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/baseline.md",
+      "digest": "sha256:43900fe016c4624dc4c69f0f52e591b44fc654a45c6879fde4dc9beb071881b7",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/project-config.skeleton.json",
+      "digest": "sha256:b0fe05e4417c12518805506d7795565f69bb865f2778e1ec3f87bf4272dc095a",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/spec/index.md",
+      "digest": "sha256:abea01d1b1f1948e2596b4b8f56fcff0886088363151e1c63210e88df2bef518",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/spec/pre-dev-checklist.md",
+      "digest": "sha256:70932dda0ae639826912c59c7ae2c5e347ce0e685e9d1b55ac22c593f3ab137a",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/spec/quality-checklist.md",
+      "digest": "sha256:e7a37de37f9a9999566267cd0202ee57ce146012ef0e01d42740e380e3326bbc",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/spec/rule.md",
+      "digest": "sha256:0a622742e5089ce5bf75d611b977a243e33104c899452c11311fffd3c683f10c",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/task/design.md",
+      "digest": "sha256:678fd551f35f07538612def4b9aae928c44e607012be1a55165857f01567a1a5",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/task/implement.md",
+      "digest": "sha256:b54806821f16f0a25ee8f9e264c26eaab79450ce7498978a2c3e3e6f4ab64c53",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/task/prd.md",
+      "digest": "sha256:785f71e34ac65da229eb7f53927b7fe09d3def9906f211f3c041496ffa1690dd",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/task/task-record.json",
+      "digest": "sha256:63151801bcd8655c8d0337cc787698ea0c70ddaf17741ff63fdc8765d1bc1596",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/templates/user-workflow.md",
+      "digest": "sha256:bd928ef0bf5e88cf1082874b7904af6cbebf7686f51663d5b60048250c4e142a",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/control-flow.md",
+      "digest": "sha256:d614242764b0e862d2386fee569f73f4b3a4cec361fd8440d9d281f7561d0f2e",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/instance-flow.md",
+      "digest": "sha256:4e94479169e13fbd4f210a1f136228162464df0959f3622909bae7662db43c6f",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/knowledge-flow.md",
+      "digest": "sha256:eee28e938b7a20a0f34fa18f77180782a2607a5f4bc84a6a892543daf1bfe525",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/maintenance-flow.md",
+      "digest": "sha256:c9ec469e9138c29bb08d62ccef279c262f1a4783549660b684f75a072bd00b9f",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/quick-reference.md",
+      "digest": "sha256:bb7b9014ce5ba62fb4201a20be85b586a9467fba3b4db122472c6b748c6dec49",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/review-flow.md",
+      "digest": "sha256:6755f7e4a9c7a574b8e1576a14bb49880e7b2deaf37419e6da23b6e0278c1312",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/session-flow.md",
+      "digest": "sha256:42d047a89caae55eb5b9085c6734bf4e368de7541c90f93d6317377cb784d14f",
+      "installed_asset": true
+    },
+    {
+      "path": ".wf/workflows/task-flow.md",
+      "digest": "sha256:4d0538cc7625415ea720e7d8236f0c492cba74e33571ef1fa07d51264e41eaa7",
+      "installed_asset": true
+    }
+  ],
+  "problems": [],
+  "result": "OK"
+}

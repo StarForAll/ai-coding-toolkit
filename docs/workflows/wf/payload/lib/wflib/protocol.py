@@ -350,7 +350,12 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
             _mode = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
             return ("实例已落终态，但子任务记录组未闭合：先按 `" + str(_resume) +
                     "` 续做记录组提交，再重入 `" + _mode + "` 核对（不要把它当作已完整持久化）")
-        if (run.get("record_scope_evidence") or {}).get("state") == "insufficient":
+        _scope_evidence = run.get("record_scope_evidence") or {}
+        if _scope_evidence.get("resolved_violation"):
+            return ("实例已结束，记录组内容身份与完成判据一致；历史上已证明的提交偏离已由人"
+                    "合法处置并经当前 HEAD/Index/工作树内容核实（见 facts.run.record_scope_evidence）："
+                    "只读 `run locate` 查看结果；历史事实保留，不自动删除，也不要据此重复提交")
+        if _scope_evidence.get("state") == "insufficient":
             # 当前内容完整性成立，但结案提交的来源不可证明（浅历史边界/合并压缩整合）：
             # 不再建议 revert，也不要求补提交；要来源证明只能换完整历史核对。
             return ("实例已结束，记录组内容身份与完成判据一致；本检出无法证明结案提交的来源"

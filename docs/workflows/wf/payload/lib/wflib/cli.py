@@ -67,11 +67,13 @@ def archive_pending_next(ctx, task):
     from . import tasks as _tasks_mod
 
     if task.get("commit_failure"):
-        failure = task.get("commit_failure") or {}
-        return ("该任务存在已证明的不合规提交（" + str(failure.get("commit") or "unknown")
-                + "）：按 `inspect` 只读核对实际 HEAD/Index 与偏离路径，"
-                "由人合法处置（git revert/重置或恢复原字节）后重新核实；"
-                "不因重入或干净克隆把它重新认定为成功")
+        failure_state = _tasks_mod.task_commit_failure_state(ctx.root, task)
+        if failure_state.get("state") == "unresolved":
+            failure = failure_state.get("failure") or task.get("commit_failure") or {}
+            return ("该任务存在已证明的不合规提交（" + str(failure.get("commit") or "unknown")
+                    + "）：按 `inspect` 只读核对实际 HEAD/Index 与偏离路径，"
+                    "由人合法处置（git revert/重置或恢复原字节）后重新核实；"
+                    "不因重入或干净克隆把它重新认定为成功")
     if task.get("status") != "archived":
         return None
     try:
@@ -98,6 +100,26 @@ def archive_pending_next(ctx, task):
                 "不需要重新决定）；不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
     return ("归档记录组尚未入库（终态已落、提交未闭合）：先核可达提交，再重入 `archive` "
             "续做记录组提交；不要用 `task-new` 另开对象（记录不闭合会一直留在工作区）")
+
+
+def archive_provenance_note(ctx, task):
+    """已归档对象在完成之外还需要表达的来源边界/人工处置事实。"""
+    if not isinstance(task, dict) or task.get("status") != "archived":
+        return None
+    from . import tasks as _tasks_mod
+
+    try:
+        settlement = _tasks_mod.settlement_facts(ctx.root, task)
+    except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
+        return None
+    if not settlement.get("settled"):
+        return None
+    if settlement.get("provenance") == "insufficient":
+        return ("；记录来源证据不足（见 facts.task.record_provenance）：只读 `inspect` 核对"
+                "当前内容与历史边界；不要据此 revert、重置或改写已完成记录")
+    if settlement.get("resolved_violation"):
+        return "；历史上已证明的提交偏离已由人合法处置并经当前内容核实"
+    return None
 
 
 def pending_records_next(records, instances=None):
@@ -629,6 +651,17 @@ def cmd_status(ctx, args):
                         review_mod.repair_scope(ctx, task), precheck,
                         review_mod.acceptance_echo(task),
                         terminal=task.get("status") == "archived", task=task)
+                    _short_next = (archive_pending_next(ctx, task)
+                                   or finish_check_stale_next(task, short_scope)
+                                   or (tasks_mod.pending_operation_next(
+                                       task, tasks_mod.pending_operation_projection(ctx.root, task))
+                                       if task.get("status") != "archived" else None)
+                                   or tasks_mod.terminal_next(ctx, task)
+                                   or protocol_mod.next_for_task(
+                                       task, approved=tasks_mod._is_approved_plan(task, ctx.root)))
+                    _prov_note = archive_provenance_note(ctx, task)
+                    if _prov_note:
+                        _short_next += _prov_note
                     return ok(facts={"task": {"id": task_id, "title": task.get("title"),
                                               "status": task.get("status"), "phase": task.get("phase"),
                                               "complexity": plan.get("complexity"), "tdd": plan.get("tdd"),
@@ -637,11 +670,7 @@ def cmd_status(ctx, args):
                                               **_short_check(ctx, task)},
                                      "repair_scope": short_scope},
                               position=position,
-                              next_=(archive_pending_next(ctx, task)
-                              or tasks_mod.terminal_next(ctx, task)
-                              or finish_check_stale_next(task, short_scope)
-                              or protocol_mod.next_for_task(
-                                  task, approved=tasks_mod._is_approved_plan(task, ctx.root))))
+                              next_=_short_next)
                 facts["task"] = _task_facts(ctx, task)
                 plan_approved = tasks_mod._is_approved_plan(task, ctx.root)
                 from . import check as check_mod, fingerprint as fingerprint_mod, review as review_mod
@@ -739,10 +768,18 @@ def cmd_status(ctx, args):
     # 实例已结束且记录组未入库 → 续做结案提交）。有实例事实时由实例视图回答（同一投影）。
     _terminal_next = (None if facts.get("run")
                       else _tasks_terminal_next(ctx, status_task))
+    from . import tasks as _tasks_pending_mod
+
+    _pending_op_next = (None if not isinstance(status_task, dict)
+                        or status_task.get("status") == "archived"
+                        else _tasks_pending_mod.pending_operation_next(
+                            status_task,
+                            _tasks_pending_mod.pending_operation_projection(ctx.root, status_task)))
     next_text = pending_next \
         or _terminal_next \
         or run_next \
         or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
+        or _pending_op_next \
         or protocol_mod.next_for_task(task_facts, approved=plan_approved)
     if not task_facts and not facts.get("run"):
         # 没有任何对象（连实例也没有）：下一步只由显式选择给出。
@@ -752,6 +789,10 @@ def cmd_status(ctx, args):
         next_text = (pending_records_next(facts.get("pending_records"),
                                           facts.get("pending_instances"))
                      or SESSION_UNBOUND_NEXT)
+    if isinstance(status_task, dict):
+        _prov_note = archive_provenance_note(ctx, status_task)
+        if _prov_note:
+            next_text += _prov_note
     _trellis = trellis_mod.status_facts(
         ctx.root, deep=True if args.flag("--deep") else None,
         absorption=not args.flag("--short"))
@@ -829,8 +870,19 @@ def _task_facts(ctx, task):
     from . import taskfiles as task_files_mod, tasks as tasks_mod
 
     task_id = task.get("id") or ""
+    failure_state = (tasks_mod.task_commit_failure_state(ctx.root, task)
+                     if task.get("commit_failure") else {"state": "none"})
+    persisted = None
+    if task.get("status") == "archived":
+        try:
+            persisted = tasks_mod.archive_persisted(ctx.root, task)
+        except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
+            persisted = None
+    pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
     return {
         "files": task_files_mod.summary(ctx.root, task_id),
+        **({"record_provenance": persisted.get("provenance")} if persisted else {}),
+        **({"pending_operation": pending_op} if pending_op else {}),
         # 任务目录的真实相对路径（`<id>-<slug>`）：help 的 --review-notes/--decision
         # 指引与 task-new 回显都指"status 回显的 directory"，这是该承诺的落点。
         "directory": _task_directory_fact(ctx, task.get("id")),
@@ -841,8 +893,11 @@ def _task_facts(ctx, task):
         # 旧版隔离字段只作 legacy 事实；它不再阻断归档，也不产生独立状态。
         "terminal": task.get("terminal"),
         "title": task.get("title"),
-        **({"commit_failure": task.get("commit_failure"),
-            "violation": True} if task.get("commit_failure") else {}),
+        **({"commit_failure": failure_state.get("failure"),
+            "violation": True} if failure_state.get("state") == "unresolved" else {}),
+        **({"resolved_violation": True,
+            "commit_failure_resolution": failure_state.get("resolution")}
+           if failure_state.get("state") == "resolved" else {}),
         # 人工验收决定可用它绑定规划版本（等价链归一后的值，不是 plan.version 原文）。
         "plan_version": tasks_mod.normalized_plan_version(task),
         # 直批要用的摘要（= `--draft` 回显的 object_digest，PRD 原始字节的 sha256）：

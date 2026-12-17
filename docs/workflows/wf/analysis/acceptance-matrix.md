@@ -2128,3 +2128,33 @@ Index、工作树与干净克隆。
 **结论**：候选在确认的 R01–R04 路径上满足目标与停止条件；已证明违规不被重入/克隆/推进消除，
 恢复不扩大授权、不丢失既定证据、不重复业务提交；正常开发与既有有效回归保持通过。未新增
 发布/版本变更；等待独立验收。
+
+## 29. 控制流收敛修复轮（2026-12-17，基线 0.0.84 / HEAD `8542b630` / 最近产品提交 `3ea2bca6`）
+
+> 范围：操作生命周期、动态门禁、授权持续性、真实副作用与完成判定；不整体重写、不新增审批/原因码、不升版本、不提交/推送、不手改发行树。作者侧组合验收与证据留在 `analysis/controlflow-convergence-round2.md` 与 `analysis/evidence/controlflow-convergence-2026-12-17/`。
+
+### 29.1 修复前复现（当前 dev 候选部署，真实 Git hook）
+
+`repro/repro_v01_v04.py` 在修复前记录：
+- V01：归档业务提交失败后修改声明验证输入，同决定重试 `WF_OK` 并归档失效 Check；
+- V02：stop 提交失败后 `task-pause`/`task-resume`，同决定重试提交 hook 改写的 `return 999`；
+- V03：分支策略拒绝回退后仅 `git revert` 仍无法通过公开入口重新核实推进；
+- V04：任务/实例失败事实二次提交失败时，回执缺少本地/克隆边界，干净克隆无法区分已证明违规与来源证据不足。
+
+### 29.2 修复后行为
+
+| 项 | 本候选 |
+|---|---|
+| 操作计划 | 顶层 `pending_operation` 持久保存动作快照与固定计划；普通动作覆盖 `task.action` 不影响未完成操作；新决定仅在未落地阶段替代；删除无消费者的 `remaining_steps` |
+| 动态有效性 | 同一决定重试先核固定内容身份，再重新观察 Check/审查/批准/必需产物/验证输入；业务段已落地只补记录段，不重复业务提交 |
+| 完成与投影 | `settlement_facts`/`archive_persisted` 区分完成/待记录/可恢复/已证明违规/来源不足/人工处置后已核实；`status`/`status --short`/`gate`/`archive`/`stop`/`task-abandon`/`run *` 与 `next` 同向 |
+| 人工处置 | `commit_failure` 保留历史；只有当前 HEAD/Index/工作树内容核实恢复授权/基线且活动任务工作树回到授权内容才算解决；仅 revert 不算 |
+| 失败事实边界 | 二次提交失败回执带 `failure_fact_persisted=false` 与本地边界；干净克隆按来源证据不足表达，不伪造违规事实 |
+| 作者侧验收 | 新增 `V01`–`V09` 组合场景（注册表 91 → 100）；新增 `test_controlflow_convergence_v.py` 单测 |
+
+### 29.3 验证结果
+
+- 公开入口验收：`python3 scripts/tests/wf_acceptance/run.py`（全量 100 场景，见证据日志）
+- 单元测试：`/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests`
+- 代表集、R31–R37、实例/任务 repro、六项一致性检查：见 `analysis/evidence/controlflow-convergence-2026-12-17/after/`
+- 发行树未重建（源码领先未升版本，`build-wf-release.py --verify` 按预期红）；`payload/` 不携带验收资产。

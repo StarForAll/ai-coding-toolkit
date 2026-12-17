@@ -1040,6 +1040,23 @@ def evaluate_cli(ctx, due, target=None):
                            "reason": f"unreadable: {exc}"},
                     next_="归档记录无法核实（见 facts.reason）：按 `inspect` 的治理问题核对归档"
                           "目录与历史；不要重复 archive，也不要把对象当作已持久化")
+            if settlement.get("violation"):
+                _failure = (settlement.get("commit_failure")
+                            or task.get("commit_failure") or {})
+                _code = ("WF_COMMIT_NOT_AUTHORIZED" if _failure.get("extra")
+                         else "WF_PERSISTENCE_FAILED")
+                return codes.result(
+                    _code,
+                    facts={"archived": True, "due": due, "violation": True,
+                           "proven_violation": True,
+                           "terminal": settlement.get("terminal"),
+                           "record": settlement.get("record"),
+                           "commit_failure": _failure,
+                           "extra": list(settlement.get("extra") or []),
+                           "reason": settlement.get("problem") or settlement.get("reason")},
+                    next_="该任务存在已证明的不合规提交：按 `inspect` 只读核对实际 HEAD/Index "
+                          "与偏离路径，由人合法处置（git revert/重置或恢复原字节）后重新核实；"
+                          "不因重入或干净克隆把它重新认定为成功")
             if settlement.get("unverifiable"):
                 return codes.result(
                     "WF_OK",
@@ -1069,8 +1086,17 @@ def evaluate_cli(ctx, due, target=None):
                            "record": settlement.get("record"), "resume": resume},
                     next_="归档记录组尚未入库：先重入 `archive --task <id>` 续做记录组提交，"
                           "再用 `status --task` 核对 `archive_persisted`")
-            return codes.result("WF_OK", facts={"archived": True, "due": due},
-                                next_="任务已归档；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象")
+            _archived_facts = {"archived": True, "due": due}
+            _archived_next = "任务已归档；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
+            if settlement.get("provenance") == "insufficient":
+                _archived_facts["record_provenance"] = "insufficient"
+                _archived_next += ("；记录来源证据不足（浅历史边界或历史整合）：只读 `inspect` "
+                                   "核对当前内容与历史边界，不要据此 revert、重置或改写已完成记录")
+            if settlement.get("resolved_violation"):
+                _archived_facts["resolved_violation"] = True
+                _archived_facts["commit_failure_resolution"] = settlement.get("commit_failure_resolution")
+                _archived_next += "；历史上已证明的提交偏离已由人合法处置并经当前内容核实"
+            return codes.result("WF_OK", facts=_archived_facts, next_=_archived_next)
     if object_ref.get("kind") == "run":
         run = runs_mod.load_run(ctx.root, object_ref.get("id")) or {}
         current_task_id = (run.get("cursor") or {}).get("task_id")
@@ -1151,6 +1177,35 @@ def evaluate_cli(ctx, due, target=None):
     task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
     if task is None:
         raise _cli_error("WF_RECORD_INVALID", {"missing_task": object_ref.get("id")})
+    _failure_state = (tasks_mod.task_commit_failure_state(ctx.root, task)
+                      if task.get("commit_failure") else {"state": "none"})
+    if _failure_state.get("state") == "unresolved":
+        _failure = _failure_state.get("failure") or {}
+        _code = ("WF_COMMIT_NOT_AUTHORIZED" if _failure.get("extra")
+                 else "WF_PERSISTENCE_FAILED")
+        return codes.result(
+            _code,
+            object={"id": task.get("id"), "name": task.get("title")},
+            position_=codes.position(scope="task", phase=task.get("phase"),
+                                     task_id=task.get("id")),
+            next_="该任务存在已证明的不合规提交：按 `inspect` 只读核对实际 HEAD/Index "
+                  "与偏离路径，由人合法处置（git revert/重置或恢复原字节）后重新核实；"
+                  "不因重入或干净克隆把它重新认定为成功",
+            facts={"due": due, "violation": True, "proven_violation": True,
+                   "commit_failure": _failure,
+                   "extra": list(_failure.get("extra") or []),
+                   "reason": _failure.get("reason")})
+    _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
+    if (_pending_op and _pending_op.get("business_landed")
+            and _pending_op.get("operation") == "task.archive"):
+        return codes.result(
+            "WF_OK",
+            object={"id": task.get("id"), "name": task.get("title")},
+            position_=codes.position(scope="task", phase=task.get("phase"),
+                                     task_id=task.get("id")),
+            next_=tasks_mod.pending_operation_next(task, _pending_op),
+            facts={"due": due, "pending_operation": _pending_op,
+                   "business_landed": True})
     findings = evaluate(ctx, task, due)
     blocking = [item for item in findings if item["status"] == "missing"]
     position = codes.position(

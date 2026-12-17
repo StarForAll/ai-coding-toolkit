@@ -119,7 +119,21 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(match.group("version"), source_version())
 
 
-class SelfUpgradeTest(unittest.TestCase):
+class SelfUpdateEnvIsolation:
+    """Self-upgrade tests must not inherit the developer's Forgejo credentials/base."""
+
+    ISOLATED_ENV = ("FORGEJO_TOKEN", "WF_FORGEJO_BASE")
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in self.ISOLATED_ENV:
+            os.environ.pop(name, None)
+
+
+class SelfUpgradeTest(SelfUpdateEnvIsolation, unittest.TestCase):
     def release(self, version="0.0.9"):
         return Release(version=version, tag="wf-v" + version, commit="c" * 40, repo="/repo")
 
@@ -754,20 +768,20 @@ class AssetBaseTest(unittest.TestCase):
         self.assertEqual(wf_release.http_base(), "https://forgejo.example:13785")
 
 
-class SelfUpgradeReportTest(unittest.TestCase):
+class SelfUpgradeReportTest(SelfUpdateEnvIsolation, unittest.TestCase):
     """自升级的成功口径：用 wheel 就是 wheel，降级成 git 必须写明降级与原因。"""
 
     def release(self, version="0.0.15"):
         return Release(version=version, tag="wf-v" + version, commit="c" * 40, repo="/repo")
 
     def setUp(self):
+        super().setUp()
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.home = Path(self._tmp.name)
         env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("WF_FORGEJO_BASE", None)
         old = wf_selfupdate.validate_cli_tag
         wf_selfupdate.validate_cli_tag = lambda *args: True
         self.addCleanup(lambda: setattr(wf_selfupdate, "validate_cli_tag", old))

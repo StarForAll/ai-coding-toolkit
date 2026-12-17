@@ -53,6 +53,8 @@ disable-model-invocation: false
 
 不新增独立状态，也不把"暂停"当完成。字段与旗标以 `wf help task-pause` 为准。
 
+未完成的业务操作（archive/stop/task-abandon）在任务记录里有独立计划，暂停、恢复、状态查询与重新 Check 不会覆盖它；按 `status`/`gate` 的 `next` 重入同一入口即可。若失败事实显示已证明违规，先按 `inspect` 核对并按人给出的合法处置恢复授权/基线内容；公开入口重新核实当前 HEAD/Index/工作树后继续，历史事实保留。若回执说明 `failure_fact_persisted=false`，不要把它当成干净克隆可见的违规证据；原工作区保留本地事实，克隆只能按来源证据不足处理。
+
 ## WF_WORKSPACE_UNRESOLVED 怎么读
 
 开工前已存在的无关外来路径默认忽略（只报 `ignored_foreign`，不产生本码）；先看 `facts` 给的是哪一面：
