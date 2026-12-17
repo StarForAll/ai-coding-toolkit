@@ -57,7 +57,7 @@ user-invoked: true
    `--source` 是必填；`--quote` 是人的原话，不是 AI 代写。
    高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件> --quote <原话> --source human:<来源>` 提交（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
    决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。
-3. 归档完成后核对回显：提交 SHA、归档路径与下一步出口（写权事实已退役，不再回显）。
+3. 归档完成后核对回显：提交 SHA、归档路径与下一步出口（写权事实已退役，不再回显）。若回执不是 `WF_OK` 或 `archive_persisted.persisted=false`，按 `facts`/`next` 恢复固定记录内容后重入 `archive --task <id>` 续做记录组提交；不要把未持久化当成完成。
 4. 正常归档持久化成功后，入口自动完成记录处置（对象已到合法终态）；会话写权已退役，没有"释放"这一步，也没有对应事实。
 
 ## 框架缺陷不是完成
