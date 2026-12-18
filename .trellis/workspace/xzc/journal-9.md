@@ -115,3 +115,27 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 447: wf bounded fix: schema, check, run, scope and release metadata
+<!-- trellis-session: v=2 fp=f59bbf31910f469e -->
+
+**Date**: 2026-12-18
+**Task**: wf bounded fix: schema, check, run, scope and release metadata
+**Branch**: `main`
+
+### Summary
+
+完成 wf 有边界修正：D1/D4、纯文档规则策展/Check 锚点、Check 锁边界、run create 请求身份、归档/终态冻结、spec 依赖、触碰面展开与旧 schema 边界、record_versions 对齐；单测 3107 OK、验收 100/100、full-runner 9/9 GATE-OK、文档/技能/设计/令牌一致性校验通过。未升版本、未改发行树、未推送。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `dda95e97` | wf: bound schema, check, run and scope fixes |
+| `e12381f2` | docs: align wf design, mechanism and guidance |
+| `63890295` | chore(trellis): record wf bounded fix task |
+
+### Status
+
+[OK] **Completed**

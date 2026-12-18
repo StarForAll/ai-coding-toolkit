@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-9.md`
-- **Total Sessions**: 446
-- **Last Active**: 2026-12-13
+- **Total Sessions**: 447
+- **Last Active**: 2026-12-18
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-9.md` | ~117 | Active |
+| `journal-9.md` | ~141 | Active |
 | `journal-8.md` | ~1987 | Archived |
 | `journal-7.md` | ~1964 | Archived |
 | `journal-6.md` | ~1986 | Archived |
@@ -37,6 +37,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 447 | 2026-12-18 | wf bounded fix: schema, check, run, scope and release metadata | `dda95e97`, `e12381f2`, `63890295` | `main` |
 | 446 | 2026-12-13 | 退役 wf 旧兼容层并收敛审查采纳 | `0027809e` | `main` |
 | 445 | 2026-12-12 | wf 机制减法与审查轮次语义收敛（阶段 B，R1–R12） | `55a44333` | `main` |
 | 444 | 2026-12-12 | wf 控制流可用性收敛（阶段 B） | `e4f0cf06` | `main` |
