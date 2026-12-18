@@ -18,11 +18,10 @@ import secrets
 import subprocess
 import shutil
 import sys
-import uuid
 
 LOCK_MARK = b"wf-lock-v1\n"
 
-# --- 维护标记（.wf/.runtime/maintenance.json；三入口逐字一致，parity 测试比对） ---
+# --- 维护标记（.wf/.runtime/maintenance.json；repair 只读/清理，install/uninstall 另含获取/释放） ---
 MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
 MAINTENANCE_SCHEMA = 1
 
@@ -92,56 +91,6 @@ def maintenance_clear(root):
         return False
 
 
-def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, operation=None,
-                        allow_interrupted=False):
-    """取得维护标记；返回 (marker, problem)。problem 为 None 表示取得。
-
-    `allow_interrupted=True`：同一条命令重跑即续做——沿用原 operation，只刷新持有进程事实；
-    这是显式的重入，不把"PID 消失"当空闲。repair 走另一条路（清理中断标记）。
-    """
-    marker = maintenance_read(root)
-    if marker is not None and marker.get("__invalid__"):
-        return None, {"code": "WF_RECORD_INVALID",
-                      "message": "维护标记不可解析：保留原文，交人核对后移走",
-                      "facts": {"path": maintenance_path(root)}}
-    if marker is not None:
-        if maintenance_alive(marker):
-            return None, {"code": "WF_WRITER_BUSY",
-                          "message": "维护标记仍被活动进程持有：等待其结束或按 facts 核对",
-                          "facts": {"maintenance": marker}}
-        if allow_interrupted:
-            resumed = dict(marker)
-            resumed.update({"pid": os.getpid(), "boot_id": maintenance_boot_id(),
-                            "started_at": now_str(), "status": "running",
-                            "resumed_from": marker.get("started_at")})
-            maintenance_write(root, resumed)
-            return resumed, None
-        return None, {"code": "WF_WRITER_BUSY",
-                      "message": "上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场",
-                      "facts": {"maintenance": marker, "maintenance_pending": True}}
-    operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
-    new = {"schema_version": MAINTENANCE_SCHEMA, "operation": operation_id,
-           "kind": kind, "preview_digest": preview_digest, "head_before": head_before,
-           "scope": scope or {}, "started_at": now_str(), "pid": os.getpid(),
-           "boot_id": maintenance_boot_id(), "status": "running"}
-    maintenance_write(root, new)
-    return new, None
-
-
-def maintenance_release(root, marker):
-    """释放：删除标记；删除失败返回 False（调用方报事实，不假装成功）。"""
-    return maintenance_clear(root)
-
-
-def maintenance_abort_marker(root, marker, *, code, message, facts=None):
-    updated = dict(marker or {})
-    updated.update({"status": "aborting",
-                    "abort": {"code": code, "message": message,
-                              "facts": facts or {}, "at": now_str()}})
-    maintenance_write(root, updated)
-    return updated
-
-
 # --- 维护标记结束 ---
 SELF_FIELDS = ("schema_version", "id", "revision", "created_at", "updated_at", "write_mark", "action",
                "state", "generation", "holder", "handover", "checkpoint", "maintenance_results")
@@ -167,7 +116,7 @@ def now_str():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-# --- 预览短指纹（与 uninstall.py 逐字一致；由 build-wf-release.py --verify-token-parity 比对） ---
+# --- 预览短指纹（与 uninstall.py 行为一致；由 build-wf-release.py --verify-token-parity 比对） ---
 
 
 class PreviewToken:
@@ -183,10 +132,10 @@ class PreviewToken:
         self._fingerprint = None
         self._digest = None
 
-    def issue(self, preview, nonce=None):
+    def issue(self, preview):
         self._digest = digest_of(preview)
         derived = self._digest.split(":", 1)[-1][:8]
-        self._fingerprint = str(nonce) if nonce else derived
+        self._fingerprint = derived
         return self._fingerprint
 
     def confirm(self, supplied):
@@ -205,15 +154,12 @@ class PreviewToken:
         return self.confirm(supplied)
 
 
-PARITY_PREVIEW = {"operation": "token-parity-check", "target_root": "<parity>",
-                  "selected_paths": ["a", "b"], "intended_after": "unchanged"}
-
-
-def preview_confirmation(preview_digest=None):
+def preview_confirmation(preview_digest=None, fingerprint=None):
     """`--preview-digest <8位>` 或终端输入二选一（2026-12-11，R10）。
 
     两者都必须等于**本次预览指纹**：绑定"所批即所应用"。非交互且未给旗标时返回 None，
-    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。
+    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。TTY 下可输入 `y`/`yes`
+    确认当前这一版预览（归一为当前指纹），或直接输入 8 位指纹；非交互不接受 `y`。
     与另外两份自含脚本的同名助手逐字一致（副本是单文件自含契约，不合并）。
     """
     supplied = str(preview_digest or "").strip()
@@ -221,22 +167,12 @@ def preview_confirmation(preview_digest=None):
         return supplied
     if not sys.stdin or not sys.stdin.isatty():
         return None
-    sys.stdout.write("请输入预览指纹确认：")
+    sys.stdout.write("请输入预览指纹确认（输入 y 确认当前预览，或输入 8 位指纹）：")
     sys.stdout.flush()
-    return sys.stdin.readline().strip()
-
-
-def token_parity_check(nonce=None):
-    token = PreviewToken()
-    issued = token.issue(PARITY_PREVIEW, nonce=nonce)
-    first = token.confirm(issued)
-    token.invalidate()
-    after = token.revalidate(issued)
-    sys.stdout.write(f"fingerprint={issued}\n")
-    sys.stdout.write(f"digest={digest_of(PARITY_PREVIEW)}\n")
-    sys.stdout.write(f"first={'ok' if first else 'reject'}\n")
-    sys.stdout.write(f"after={'expired' if not after else 'accepted'}\n")
-    return 0
+    answer = sys.stdin.readline().strip()
+    if fingerprint and answer.lower() in ("y", "yes"):
+        return str(fingerprint)
+    return answer
 
 
 # --- 最小互斥（与 wf.py 同一锁对象语义） ---
@@ -439,22 +375,27 @@ def _append_ledger(root, operation, changes, head_before=None):
         return str(exc)
 
 
-def restore_preview(root, relative, source):
+def _preview_facts(preview):
+    """预览输出 facts：剥掉仅供应用路径重算的内部钩子。"""
+    return {key: value for key, value in (preview or {}).items() if not key.startswith("__")}
+
+
+def restore_preview(root, relative, source, json_mode=False):
     relative, problem = _inside_root(root, relative)
     if problem:
-        return None, blocker("WF_PATH_INVALID", problem, {"path": relative}, False)
+        return None, blocker("WF_PATH_INVALID", problem, {"path": relative}, json_mode)
     try:
         with open(source, "r", encoding="utf-8") as handle:
             text = handle.read()
     except OSError as exc:
-        return None, blocker("WF_PATH_INVALID", f"来源文件不可读：{exc}", {"source": source}, False)
+        return None, blocker("WF_PATH_INVALID", f"来源文件不可读：{exc}", {"source": source}, json_mode)
     try:
         payload = json.loads(text)
     except ValueError as exc:
-        return None, blocker("WF_RECORD_INVALID", f"来源不是合法 JSON：{exc}", {"source": source}, False)
+        return None, blocker("WF_RECORD_INVALID", f"来源不是合法 JSON：{exc}", {"source": source}, json_mode)
     problem = _record_id_problem(relative, payload)
     if problem:
-        return None, blocker("WF_RECORD_INVALID", problem, {"source": source, "path": relative}, False)
+        return None, blocker("WF_RECORD_INVALID", problem, {"source": source, "path": relative}, json_mode)
     target = os.path.join(root, *relative.split("/"))
     return {
         "operation": "repair-restore-record", "target_root": os.path.abspath(root),
@@ -465,7 +406,7 @@ def restore_preview(root, relative, source):
     }, None
 
 
-def restore_apply(root, preview):
+def restore_apply(root, preview, json_mode=False):
     relative = preview["path"]
     target = preview["target"]
     backup_dir = os.path.join(root, ".wf/.runtime/repair-backups", now_str().replace(":", "-"))
@@ -499,16 +440,16 @@ def restore_apply(root, preview):
                 pass
         return blocker("WF_RECORD_INVALID",
                        f"记录已替换，但维护回执登记失败：{problem}",
-                       {"path": relative, "backup": backup}, False)
+                       {"path": relative, "backup": backup}, json_mode)
     return ok("OK  WF_OK\n已按来源文件恢复记录（原文件备份在 .wf/.runtime/repair-backups）",
-              {"path": relative, "backup": backup}, False)
+              {"path": relative, "backup": backup}, json_mode)
 
 
-def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_fn,
+def _repair_token_flow(root, preview, apply_now, json_mode, title, apply_fn,
                        preview_digest=None):
     base = {key: value for key, value in preview.items() if not key.startswith("__")}
     token = PreviewToken()
-    issued = token.issue(base, nonce=nonce)
+    issued = token.issue(base)
     lines = [f"wf {title}预览（未写入任何文件）",
              f"目标：{base['target_root']}"]
     for key, value in sorted(base.items()):
@@ -516,12 +457,17 @@ def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_
             continue
         lines.append(f"{key}：{json.dumps(value, ensure_ascii=False)}")
     lines.extend([f"预览摘要：{token.digest()}", f"预览指纹：{issued}"])
-    sys.stdout.write("\n".join(lines) + "\n")
-    sys.stdout.flush()
+    if not json_mode:
+        sys.stdout.write("\n".join(lines) + "\n")
+        sys.stdout.flush()
     if not apply_now:
-        sys.stdout.write("确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
-        return ok("", {"preview": preview, "token_digest": token.digest()}, json_mode)
-    supplied = preview_confirmation(preview_digest)
+        if not json_mode:
+            sys.stdout.write("确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
+        return ok("", {"preview": _preview_facts(preview), "token_digest": token.digest()}, json_mode)
+    if json_mode:
+        supplied = str(preview_digest or "").strip() or None
+    else:
+        supplied = preview_confirmation(preview_digest, issued)
     if supplied is None:
         return blocker("WF_PREVIEW_STALE",
                        "未给预览确认：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",
@@ -536,7 +482,7 @@ def _repair_token_flow(root, preview, apply_now, nonce, json_mode, title, apply_
                 return blocker("WF_PREVIEW_STALE",
                                "预览已失效：确认后记录与预览不一致，请重新预览",
                                {"preview_digest": token.digest()}, json_mode)
-            return apply_fn(root, fresh)
+            return apply_fn(root, fresh, json_mode)
     except RuntimeError as exc:
         return blocker("WF_WRITER_BUSY", str(exc), {"target": root}, json_mode)
     except ValueError as exc:
@@ -550,15 +496,11 @@ def main(argv=None):
     parser.add_argument("--preview-digest", default=None,
                         help="预览回显的指纹（8 位十六进制）：与终端输入二选一，绑定本次预览")
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--nonce", default=None, help="仅测试形态：注入固定预览指纹")
     parser.add_argument("--restore", default=None, help="按人指定来源恢复一条项目记录（相对路径）")
     parser.add_argument("--from", dest="source", default=None, help="--restore 的来源文件")
-    parser.add_argument("--token-parity-check", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    if args.token_parity_check:
-        return token_parity_check(args.nonce)
     root = args.project or os.environ.get("WF_PROJECT_ROOT") or os.getcwd()
     if not os.path.isabs(root) or not os.path.isdir(root):
         return blocker("WF_PATH_INVALID",
@@ -570,17 +512,18 @@ def main(argv=None):
     if args.restore:
         if not args.source:
             return blocker("WF_USAGE_INVALID", "--restore 需要 --from <来源文件>", {}, args.json)
-        preview, error = restore_preview(root, args.restore, args.source)
+        preview, error = restore_preview(root, args.restore, args.source, json_mode=args.json)
         if error is not None:
             return error
-        preview["__fresh__"] = lambda: restore_preview(root, args.restore, args.source)[0]
-        return _repair_token_flow(root, preview, args.apply, args.nonce, args.json,
+        preview["__fresh__"] = lambda: restore_preview(
+            root, args.restore, args.source, json_mode=args.json)[0]
+        return _repair_token_flow(root, preview, args.apply, args.json,
                                   "记录恢复", restore_apply,
                                   preview_digest=getattr(args, "preview_digest", None))
 
     preview = build_preview(root, "repair")
     token = PreviewToken()
-    issued = token.issue(preview, nonce=args.nonce)
+    issued = token.issue(preview)
     lines = [
         "wf 受控修复预览（未写入任何文件）",
         f"目标：{os.path.abspath(root)}",
@@ -589,13 +532,18 @@ def main(argv=None):
         f"预览摘要：{token.digest()}",
         f"预览指纹：{issued}",
     ]
-    sys.stdout.write("\n".join(lines) + "\n")
-    sys.stdout.flush()
-    if not args.apply:
-        sys.stdout.write("确认无其他维护进程后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
+    if not args.json:
+        sys.stdout.write("\n".join(lines) + "\n")
         sys.stdout.flush()
-        return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
-    supplied = preview_confirmation(getattr(args, "preview_digest", None))
+    if not args.apply:
+        if not args.json:
+            sys.stdout.write("确认无其他维护进程后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
+            sys.stdout.flush()
+        return ok("", {"preview": _preview_facts(preview), "token_digest": token.digest()}, args.json)
+    if args.json:
+        supplied = str(getattr(args, "preview_digest", None) or "").strip() or None
+    else:
+        supplied = preview_confirmation(getattr(args, "preview_digest", None), issued)
     if supplied is None:
         return blocker("WF_PREVIEW_STALE",
                        "未给预览确认：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",

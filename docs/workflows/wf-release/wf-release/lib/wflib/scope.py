@@ -124,7 +124,8 @@ def commits_since(root, start):
         return None
     code, out = git(root, "rev-list", "--reverse", f"{start}..HEAD")
     if code != 0:
-        return []
+        # 读取失败不是“没有提交”：调用方必须能区分历史不可读与空历史。
+        return None
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
@@ -1365,7 +1366,8 @@ def cross_task_conflicts(root, task, touch_paths=None):
 def _iter_task_records(root):
     from . import tasks as tasks_mod
 
-    return tasks_mod.iter_tasks(root)
+    # 日常冲突检查只看活动区；被引用的归档祖先由 rework_of 链按需 load_task。
+    return tasks_mod.iter_tasks(root, include_archived=False)
 
 
 def external_changes(root, task, *, include_diff=True):

@@ -23,7 +23,7 @@ import uuid
 
 LOCK_MARK = b"wf-lock-v1\n"
 
-# --- 维护标记（.wf/.runtime/maintenance.json；三入口逐字一致，parity 测试比对） ---
+# --- 维护标记（.wf/.runtime/maintenance.json；install/uninstall 获取/释放块一致，repair 只读/清理） ---
 MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
 MAINTENANCE_SCHEMA = 1
 
@@ -1853,17 +1853,17 @@ class PreviewToken:
     它只绑「本次预览摘要 + 本次过程」，重新预览即销毁；跨会话不恢复许可。
     真正的漂移防护仍在应用路径：确认后**在同一把锁内**重算预览并比对摘要
     （指纹只回答"确认的是哪一版预览"，不冒充防伪）。
-    与 repair.py 的 PreviewToken 逐字一致；由 build-wf-release.py --verify-token-parity 比对。
+    与 repair.py 的 PreviewToken 行为一致；由 build-wf-release.py --verify-token-parity 比对。
     """
 
     def __init__(self):
         self._fingerprint = None
         self._digest = None
 
-    def issue(self, preview, nonce=None):
+    def issue(self, preview):
         self._digest = _preview_digest(preview)
         derived = self._digest.split(":", 1)[-1][:8]
-        self._fingerprint = str(nonce) if nonce else derived
+        self._fingerprint = derived
         return self._fingerprint
 
     def confirm(self, supplied):
@@ -1883,29 +1883,12 @@ class PreviewToken:
         return self.confirm(supplied)
 
 
-PARITY_PREVIEW = {"operation": "token-parity-check", "target_root": "<parity>",
-                  "selected_paths": ["a", "b"], "intended_after": "unchanged"}
-
-
-
-def token_parity_check(nonce=None):
-    token = PreviewToken()
-    issued = token.issue(PARITY_PREVIEW, nonce=nonce)
-    first = token.confirm(issued)
-    token.invalidate()
-    after = token.revalidate(issued)
-    sys.stdout.write(f"fingerprint={issued}\n")
-    sys.stdout.write(f"digest={_preview_digest(PARITY_PREVIEW)}\n")
-    sys.stdout.write(f"first={'ok' if first else 'reject'}\n")
-    sys.stdout.write(f"after={'expired' if not after else 'accepted'}\n")
-    return 0
-
-
-def preview_confirmation(preview_digest=None):
+def preview_confirmation(preview_digest=None, fingerprint=None):
     """`--preview-digest <8位>` 或终端输入二选一（2026-12-11，R10）。
 
     两者都必须等于**本次预览指纹**：绑定"所批即所应用"。非交互且未给旗标时返回 None，
-    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。
+    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。TTY 下可输入 `y`/`yes`
+    确认当前这一版预览（归一为当前指纹），或直接输入 8 位指纹；非交互不接受 `y`。
     与另外两份自含脚本的同名助手逐字一致（副本是单文件自含契约，不合并）。
     """
     supplied = str(preview_digest or "").strip()
@@ -1913,9 +1896,12 @@ def preview_confirmation(preview_digest=None):
         return supplied
     if not sys.stdin or not sys.stdin.isatty():
         return None
-    sys.stdout.write("请输入预览指纹确认：")
+    sys.stdout.write("请输入预览指纹确认（输入 y 确认当前预览，或输入 8 位指纹）：")
     sys.stdout.flush()
-    return sys.stdin.readline().strip()
+    answer = sys.stdin.readline().strip()
+    if fingerprint and answer.lower() in ("y", "yes"):
+        return str(fingerprint)
+    return answer
 
 
 def _preview_digest(obj):
@@ -2536,7 +2522,7 @@ def run_upgrade(args, manifest, commit):
         sys.stdout.write("\n".join(lines) + "\n")
         sys.stdout.flush()
         return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
-    supplied = preview_confirmation(getattr(args, "preview_digest", None))
+    supplied = preview_confirmation(getattr(args, "preview_digest", None), issued)
     if supplied is None:
         return blocked("WF_PREVIEW_STALE",
                        "未给预览确认：把预览回显的指纹用 `--preview-digest <指纹>` 带上重跑，"
@@ -2803,16 +2789,6 @@ class _InstalledMeanwhile(Exception):
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
-    # parity 自检必须在 argparse 必填之前（parity 调用不带 --target，也不带内部发行参数，
-    # 先过 required 校验会被拒掉）——与 repair/uninstall 的前置分支同型。
-    if "--token-parity-check" in argv:
-        # parity 调用可带 --nonce <value>（与 repair/uninstall 的比对输入一致）
-        nonce = None
-        if "--nonce" in argv:
-            index = argv.index("--nonce")
-            if index + 1 < len(argv):
-                nonce = argv[index + 1]
-        return token_parity_check(nonce=nonce)
     parser = argparse.ArgumentParser(description="wf 发行根安装入口（发行内部；用户入口是系统 wf 命令）")
     parser.add_argument("--target", required=True)
     parser.add_argument("--release-ref", default=None,
@@ -3297,13 +3273,6 @@ def boundary_problem(project_root, base, destination):
     return None
 
 
-def inside(base, path):
-    """兼容旧调用：真实落点必须仍在基址内（防符号链接逃逸）。"""
-    base_real = os.path.realpath(str(base))
-    path_real = os.path.realpath(str(path))
-    return path_real == base_real or path_real.startswith(base_real + os.sep)
-
-
 def registered_root_problems(target, installation):
     """历史 root_ref：项目内相对/绝对根可用；域外绝对根明确拒绝（不改历史记录、不删外部）。"""
     problems = []
@@ -3362,13 +3331,6 @@ def plan_writes(target, skill_roots, manifest):
     if problems:
         return [], problems  # 整批拒绝：只要有一条不合规就不给出任何写入计划
     return writes, problems
-
-
-
-
-
-OBSERVATION_KINDS = ("compaction", "reentry", "new-session", "transport")
-
 
 def target_of(target):
     return os.path.abspath(target)

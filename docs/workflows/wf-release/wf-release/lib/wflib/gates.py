@@ -188,61 +188,8 @@ def debug_pending_tolerant(task, threshold_getter):
     return dict(debug_pending(task, value), threshold=value, unavailable=None)
 
 
-def required_step_specs():
-    specs = {}
-    for step_id, mode, condition, due in TASK_STEP_SPECS:
-        specs[step_id] = {
-            "scope": "task",
-            "applies": {"task_kinds": list(TASK_KINDS), "condition": condition},
-            "due": due,
-            "mode": mode,
-        }
-    for operation in CONTROL_OPERATIONS:
-        specs[f"control.{operation}"] = {
-            "scope": "control",
-            "applies": {"operation": operation},
-            "due": "operation_end",
-            "mode": "repeatable",
-        }
-    return specs
-
-
 def supported_keys():
     return set(HANDLERS)
-
-
-def support_report(manifest, commands, bootstrap_entries=()):
-    """核对发行声明的 required_steps 与固定分派表、命令面是否一一对应。
-
-    声明与处理器互相核对：缺处理器、处理器未声明、control 步骤的承接入口不在命令面/
-    引导层/系统命令里，都报成问题。判据是"声明与入口一致"，不推断能力是否已交付。
-    """
-    available = set(commands) | set(bootstrap_entries) | set(EXTERNAL_HANDLERS)
-    problems = []
-    declared = [step.get("id") for step in manifest.get("required_steps") or [] if step.get("id")]
-    for step in manifest.get("required_steps") or []:
-        step_id = step.get("id")
-        if not step_id:
-            continue
-        handler = HANDLERS.get(step_id)
-        if handler is None:
-            problems.append({"required_step": step_id, "reason": "no fixed handler"})
-            continue
-        if step_id.startswith("control."):
-            if handler not in available:
-                if handler in BOOTSTRAP_ENTRIES:
-                    # 引导层独立入口（repair/uninstall）：不在语义层命令表里，属预期形状，
-                    # 报告时显式标注，避免被复审读成真缺口（2026-11-05 第七轮复审）。
-                    problems.append({"required_step": step_id, "reason": "bootstrap-layer entry (expected)",
-                                     "handler": handler})
-                else:
-                    problems.append({"required_step": step_id,
-                                     "reason": f"handler entry missing: {handler}"})
-        elif not callable(globals().get(handler)):
-            problems.append({"required_step": step_id, "reason": f"handler callable missing: {handler}"})
-    for step_id in sorted(set(HANDLERS) - set(declared)):
-        problems.append({"required_step": step_id, "reason": "handler not declared by release"})
-    return problems
 
 
 # --------------------------------------------------------------------------

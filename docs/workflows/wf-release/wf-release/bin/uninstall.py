@@ -19,7 +19,7 @@ import uuid
 
 LOCK_MARK = b"wf-lock-v1\n"
 
-# --- 维护标记（.wf/.runtime/maintenance.json；三入口逐字一致，parity 测试比对） ---
+# --- 维护标记（.wf/.runtime/maintenance.json；install/uninstall 获取/释放块一致，repair 只读/清理） ---
 MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
 MAINTENANCE_SCHEMA = 1
 
@@ -162,7 +162,7 @@ def now_str():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-# --- 预览短指纹（与 repair.py 逐字一致；由 build-wf-release.py --verify-token-parity 比对） ---
+# --- 预览短指纹（与 repair.py 行为一致；由 build-wf-release.py --verify-token-parity 比对） ---
 
 
 class PreviewToken:
@@ -178,10 +178,10 @@ class PreviewToken:
         self._fingerprint = None
         self._digest = None
 
-    def issue(self, preview, nonce=None):
+    def issue(self, preview):
         self._digest = digest_of(preview)
         derived = self._digest.split(":", 1)[-1][:8]
-        self._fingerprint = str(nonce) if nonce else derived
+        self._fingerprint = derived
         return self._fingerprint
 
     def confirm(self, supplied):
@@ -200,15 +200,12 @@ class PreviewToken:
         return self.confirm(supplied)
 
 
-PARITY_PREVIEW = {"operation": "token-parity-check", "target_root": "<parity>",
-                  "selected_paths": ["a", "b"], "intended_after": "unchanged"}
-
-
-def preview_confirmation(preview_digest=None):
+def preview_confirmation(preview_digest=None, fingerprint=None):
     """`--preview-digest <8位>` 或终端输入二选一（2026-12-11，R10）。
 
     两者都必须等于**本次预览指纹**：绑定"所批即所应用"。非交互且未给旗标时返回 None，
-    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。
+    由调用方给带回旗标提示的出口——不再要求"必须在 TTY 里重跑"。TTY 下可输入 `y`/`yes`
+    确认当前这一版预览（归一为当前指纹），或直接输入 8 位指纹；非交互不接受 `y`。
     与另外两份自含脚本的同名助手逐字一致（副本是单文件自含契约，不合并）。
     """
     supplied = str(preview_digest or "").strip()
@@ -216,22 +213,12 @@ def preview_confirmation(preview_digest=None):
         return supplied
     if not sys.stdin or not sys.stdin.isatty():
         return None
-    sys.stdout.write("请输入预览指纹确认：")
+    sys.stdout.write("请输入预览指纹确认（输入 y 确认当前预览，或输入 8 位指纹）：")
     sys.stdout.flush()
-    return sys.stdin.readline().strip()
-
-
-def token_parity_check(nonce=None):
-    token = PreviewToken()
-    issued = token.issue(PARITY_PREVIEW, nonce=nonce)
-    first = token.confirm(issued)
-    token.invalidate()
-    after = token.revalidate(issued)
-    sys.stdout.write(f"fingerprint={issued}\n")
-    sys.stdout.write(f"digest={digest_of(PARITY_PREVIEW)}\n")
-    sys.stdout.write(f"first={'ok' if first else 'reject'}\n")
-    sys.stdout.write(f"after={'expired' if not after else 'accepted'}\n")
-    return 0
+    answer = sys.stdin.readline().strip()
+    if fingerprint and answer.lower() in ("y", "yes"):
+        return str(fingerprint)
+    return answer
 
 
 def _proc_start(pid):
@@ -580,13 +567,9 @@ def main(argv=None):
     parser.add_argument("--preview-digest", default=None,
                         help="预览回显的指纹（8 位十六进制）：与终端输入二选一，绑定本次预览")
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--nonce", default=None, help="仅测试形态：注入固定预览指纹")
-    parser.add_argument("--token-parity-check", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    if args.token_parity_check:
-        return token_parity_check(args.nonce)
     root = args.project or os.environ.get("WF_PROJECT_ROOT") or os.getcwd()
     if not os.path.isabs(root) or not os.path.isdir(root):
         return blocker("WF_PATH_INVALID",
@@ -676,7 +659,7 @@ def main(argv=None):
         "lock_retained": os.path.exists(os.path.join(os.path.abspath(root), ".wf-lock")),
     }
     token = PreviewToken()
-    issued = token.issue(preview, nonce=args.nonce)
+    issued = token.issue(preview)
     lines = [
         "wf 卸载预览（未写入任何文件）",
         f"目标：{os.path.abspath(root)}",
@@ -697,7 +680,7 @@ def main(argv=None):
         sys.stdout.write("确认无 wf 进程后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
         sys.stdout.flush()
         return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
-    supplied = preview_confirmation(getattr(args, "preview_digest", None))
+    supplied = preview_confirmation(getattr(args, "preview_digest", None), issued)
     if supplied is None:
         return blocker("WF_SEMANTIC_DECISION",
                        "确认动作须由人给出：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",

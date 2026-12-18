@@ -24,7 +24,7 @@
 > **写命令一律带显式 `--task <id>`**（实例用 `--run`）；`task-new` 返回新 id。**多会话并行 = 各自带不同的 `--task`**：机制不读宿主会话 id，也没有会话锁；对象只由显式参数给出。
 > 同一文件、双方都在途不阻断：先归档方提交整文件，后归档方以 `committed_by_other_task` 过 `task.work-satisfied`；只有对方显式 `stop --keep` 登记未处置 WIP 才要求先表态。
 > 并行时验证范围是个**权衡**：先跑受影响范围（自己的测试文件、`-k`/显式路径）成本最低，也能避免把对方**当前**的失败算到本任务头上；需要全量回归时，先确认对方改动状态（或等其归档），并把自己测试会导入的共享源码声明为验证输入（`input_refs`）——**若共享源码正被另一会话改**，这次绿可能不可复现，先在该源码未改动的条件下重跑或如实声明。对象只由显式 `--task <id>`/`--run <id>` 给出（绑定文件读取已删除，旧 `session-bindings`
-> 目录只是运行态残留），不补默认对象；**不需要先启用**（`status` 已含 Trellis 迁移/集成与平台事实）；`.trellis/` 或仍在加载 Trellis 的集成存在时业务写命令仍会被前置门禁阻断。连续独立短任务直接在同一会话依次选择，不要求编成实例。
+> 目录只是运行态残留），不补默认对象；**不需要先启用**（`status` 已含 Trellis 迁移/集成与平台事实）；`.trellis/` 存在时日常业务写仍会被最小冲突判断阻断；完整迁移/集成状态用 `status --deep` 或安装/升级核对。连续独立短任务直接在同一会话依次选择，不要求编成实例。
 
 | 时刻 | 入口（由 `status` 或上一命令回显的 `next` 字段给位置） | 人工动作 / 确认物 | 常见阻断与出口 |
 |---|---|---|---|
@@ -65,9 +65,9 @@
 本页只导航**日常闭环**。以下命令与流程不在这张表里，按 `wf help <命令>` 与对应流程文档发现（命令本身没有删除，只是不在「时刻 → 入口」表里占位）：
 
 - **安装 / 升级 / 受控修复 / 卸载**：系统级 `wf install`、`wf upgrade`、`wf repair`、`wf uninstall`（`repair`/`uninstall` 另有项目内自含入口）；步骤与预览指纹见 `maintenance-flow.md` 与 `wf help install`/`wf help upgrade`。安装前置：HEAD 只需**存在**（空提交即可推进，不是门禁）；框架骨架**建议**由人按安装清单提交为首个 HEAD（AI 不代提交框架资产），不提交也能开工。
-- **Trellis 迁移**：`.trellis/` 或仍在加载 Trellis 的集成存在时业务写命令报 `WF_FLOW_CONFLICT`；吸收范围、`status --deep` 收尾与 `cleanup` 分类见 `session-flow.md`「运行约定」与 `wf help status`。
+- **Trellis 迁移**：日常运行期只看 `.trellis/` 是否存在，命中即短 `WF_FLOW_CONFLICT`；完整集成面、吸收范围、`status --deep` 收尾与 `cleanup` 分类见 `session-flow.md`「运行约定」与 `wf help status`。
 - **实例（definition / run）**：`run create` / `run advance` / `run finish` / `run terminate` 与定义校验见 `instance-flow.md` 与 `wf help run`。
-- **退役命令**：旧启用/绑定/写权命令已不存在，写命令只认显式 `--task`/`--run`。
+- **历史指针**：旧启用/绑定/写权命令已退役；当前写命令只认显式 `--task`/`--run`（见 `session-flow.md`「运行约定」）。
 
-> 草稿落点：决定草稿（approve/finish/stop/authorize/judgments/plan-answers/reuse）放 `.wf/.runtime/drafts/<task-id>/`（`<task-id>` 只是占位；任务目录名是 `<id>-<slug>`，按对象隔离、不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；`--review-notes` 用 `--review-notes-draft --out` 回显的绝对路径读取（任务目录不是隐式解析根；放错目录会作为外来路径出现在报告面）。`--out` 两种落点都合法，但按此分工。
-> **路径解析**：`--out` 写到哪由回显 `facts.path` 给出；**裸文件名按任务目录**，带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。读入同样：任务上下文的裸文件名先任务目录、再 cwd；带目录按 cwd；实例/定义命令无任务目录，裸文件名按 cwd。**落在 `.wf/tasks/<非当前任务目录>` 的目标直接 `WF_PATH_INVALID`**——别自己拼目录名，用 `--out` 回显。完整规则只在 `session-flow` 的「草稿/输入的路径解析」一节。
+> 草稿落点：框架自产草稿统一放 `.wf/.runtime/drafts/<task-id>/`（按对象隔离、不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；`--review-notes` 可直接用裸文件名或 `--review-notes-draft --out` 回显的 `facts.path` 读取。
+> **路径解析**：`--out` 写到哪由回显 `facts.path` 给出；**裸文件名统一落草稿区**，带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。读入同样：任务上下文的裸文件名先草稿区、再任务目录、再 cwd；带目录按 cwd；实例/定义命令无任务目录，裸文件名按 cwd。**落在 `.wf/tasks/<非当前任务目录>` 的目标直接 `WF_PATH_INVALID`**——别自己拼目录名，用 `--out` 回显。完整规则只在 `session-flow` 的「草稿/输入的路径解析」一节。

@@ -52,7 +52,7 @@ user-invoked: true
    - `facts.summary` 没覆盖、但人必须知道的残余风险（例如 `deferred_suggestions` 的 round/slot/finding_id 清单与你的整体取舍建议；不必逐条写理由）。
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。
 2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件> --quote <人的原话> --source human:<来源>`
-（`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO（含 `subject` 里的"已了解结果与未核实项"占位）会被逐项拒绝，不替人作决定——
+（`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 会被逐项拒绝（`finish`/`commit` 条目的 `subject` 由机制预填，不再留 TODO 占位），不替人作决定——
 那句话必须是人写的。若工作区在展示后又变了，入口会按那份旧草稿提交并在回显里如实报告，不会用新清单冒用人的授权。
    `--source` 是必填；`--quote` 是人的原话，不是 AI 代写。
    高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件> --quote <原话> --source human:<来源>` 提交（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
@@ -62,8 +62,7 @@ user-invoked: true
 
 ## 框架缺陷不是完成
 
-旧记录带 `legacy_isolated` 时只作历史事实：先按 `wf-continue`「框架把任务卡死时」暂停、
-登记证据与去向；不要把它当"已完成待收工"，也不要据此正常归档。
+旧记录带 `legacy_isolated` 属于旧 schema：只读 `status`/`inspect` 可看，写路径按 D1 拒绝；当前处置按 `status` 与 `wf-repair-loop` 的出口。
 
 ## 出口
 

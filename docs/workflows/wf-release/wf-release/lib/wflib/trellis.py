@@ -1,8 +1,10 @@
 """trellis.py — 目标项目 Trellis 迁移的一次性验收与活跃集成门禁（设计稿 §3、机制稿 §2.1）。
 
 2026-12-09 收敛：Trellis 迁移是**切换项目时的一次性操作**，不是每次写入的长期前置。
+2026-12-17（D4 B）：日常运行期只做最小冲突判断（`.trellis/` 是否存在）；
+完整阻断面检测只在安装、升级与 `status --deep` 的一次性维护面执行。
 
-- 运行期只阻断会实际加载/执行 Trellis 的结构面：`.trellis/`（未迁移的资料）、
+- 完整检测阻断会实际加载/执行 Trellis 的结构面：`.trellis/`（未迁移的资料）、
   指令文件里的 `TRELLIS:` 托管块、平台集成目录中的 `trellis-*`/已知 hook 文件、
   host hook 配置里的 Trellis 条目、`.dsh/DSH.md`/`.snow/SNOW.md` 的 Trellis 内容。
 - 只读/诊断命令与 `--draft`/`--preview` 调用一律放行；`install` 允许投放 `.wf/`
@@ -776,8 +778,28 @@ def status_facts(root, deep=None, absorption=None):
     return facts
 
 
+def minimal_gate(root, command, read_only=False):
+    """日常运行期最小冲突判断：只看 `.trellis/` 是否存在，不做迁移扫描。
+
+    完整迁移检测（平台集成、托管块、迁移记录、absorption）只在安装/升级与
+    `status --deep` 的一次性维护面执行（D4 B 人裁 2026-12-17）。
+    """
+    if read_only or not command or command in ALLOWED_COMMANDS:
+        return None
+    if not os.path.exists(join(root, ".trellis")):
+        return None
+    return codes.result(
+        "WF_FLOW_CONFLICT",
+        next_="Trellis 残留存在：在一次性维护中完成迁移/卸载（status --deep / install / upgrade）后重跑；日常运行期不做完整迁移扫描",
+        facts={"trellis": {"present": True}, "minimal": True, "record": RECORD_REL},
+    )
+
+
 def gate(ctx, command, read_only=False):
-    """业务写命令前置门禁；只读/诊断/入口声明的草稿/预览分支放行。
+    """完整业务写门禁（安装/升级/`status --deep` 与一次性维护核对用）。
+
+    日常运行期由 `minimal_gate` 只判断 `.trellis/` 是否存在，不调用本函数。
+    只读/诊断/入口声明的草稿/预览分支放行。
 
     `read_only` 由 `cli` 按命令的布尔旗标注册表判定（`--draft`/`--preview`/
     `--*-draft` 被取值旗标吃掉时不算），本模块不复制第二份旗标清单。

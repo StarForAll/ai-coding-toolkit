@@ -87,9 +87,9 @@ def spec_versions(ctx, task, classified=None):
     versions = []
     for path in sorted(paths):
         info = spec_mod.load_spec(ctx.root, path)
-        # 实质摘要优先（机制稿 §8.3：check + active clauses）；没有实质字段的规则退回整文件摘要，
-        # 这条 fallback 是显式的：无 check/clauses 的规则无法区分"改排版"与"改条件"。
-        digest = spec_mod.rule_digest(info.get("metadata") or {}) or records.file_digest(join(ctx.root, path))
+        # 规则实质摘要（机制稿 §8.3：check + active clauses）；纯文档规则没有结构化判据，
+        # 其合法值就是 None，Check 锚点与策展/审查共用同一口径，不再回退整文件摘要。
+        digest = spec_mod.rule_digest(info.get("metadata") or {})
         versions.append({"path": path, "digest": digest})
     return sorted(versions, key=lambda item: str(item["path"]).encode("utf-8"))
 
@@ -2044,8 +2044,7 @@ def _external_checked(item, decisions, task, ctx=None, content_digest=None):
     2026-12-01 修正（#2/#3，机制代码审查）：
     - 归属决定按**完整提交号**精确匹配——与 projection._adjudicated 同口径（六轮复核 b.7
       已把短前缀匹配认定为缺陷：7 位前缀可能命中另一个提交，外部提交核对被误判"已核对"）。
-      记录侧 task-attribute 归一为全长；旧短号记录只在"当前候选 commit 是它的完整前缀"时
-      视为同一提交（方向固定：记录短、查询长，不会命中另一提交）。
+      当前 schema 的 task-attribute 归一为全长；旧短号不再参与 Check 判定（D1）。
     - "已核对无影响"可由人签（`source=human:*` 直接生效）或 AI 附证据
       （2026-12-02 人裁：全长提交号 + `diff_digest` + 提交之后、当前内容上通过的
       针对性验证 `v:<id>`；任一不满足即本条不生效，facts 记 `ai_evidence_problems`）。
@@ -2065,9 +2064,6 @@ def _external_checked(item, decisions, task, ctx=None, content_digest=None):
         if not recorded:
             continue
         if recorded == commit:
-            return True, []
-        if len(recorded) < len(commit) and commit.startswith(recorded):
-            # 记录短、查询长：当前 commit 是该短号的完整展开（同一提交），无前缀歧义。
             return True, []
     from . import tasks as _tasks_mod
 
@@ -2424,7 +2420,7 @@ def _step_decision_current(decision, task):
     """本次传入的步骤决定也要绑当前规划面：旧版本的动作结果/人判答复不得在新规划上生效。
 
     任务已有规划版本/批准摘要时，决定必须带匹配的 `plan_version` 或 `object_digest`；
-    两者都缺的只能按 legacy 接受于**尚未有规划面**的任务（单测/旧记录），不能靠缺字段绕过。
+    两者都缺只按当前任务尚无规划面处理（不是旧 schema 兼容：没有可比的规划面）。
     """
     from . import tasks as _tasks_mod
 
@@ -2698,11 +2694,8 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
             if not value or value.upper().startswith("TODO"):
                 return {"reason": "tdd_evidence.properties incomplete or placeholder",
                         "missing": key, "expected": list(TDD_PROPERTY_KEYS)}
-    elif isinstance(properties, str) and properties.strip() and not properties.strip().upper().startswith("TODO"):
-        # 旧形态（一句话列出四性质）仍接受；骨架形态是四键对象。空串/TODO 一律拒绝。
-        pass
     else:
-        return {"reason": "tdd_evidence.properties must be a non-placeholder object or string",
+        return {"reason": "tdd_evidence.properties must be a non-placeholder object",
                 "expected": list(TDD_PROPERTY_KEYS)}
     for field in ("assertion", "red_reason"):
         if str(evidence.get(field) or "").strip().upper().startswith("TODO"):
@@ -2923,7 +2916,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         # 出口按对象形态条件化（2026-11-27 人裁：§7 条件式全序列）：
         # d 只报命中批准触碰面的路径（"回 Plan 纳触碰面"是空操作）；`handoff.wip` 只由普通任务的
         # stop 与 rework 普通分支写入，所以持有方必然是普通任务、按 stop 的 choice 处置；
-        # 报告方若为实例步骤任务，`stop` 不可用，只能 `run pause`（写权记录不需要手工释放）。
+        # 报告方若为实例步骤任务，`stop` 不可用，只能 `run pause`（动作来源记录不需要手工释放）。
         # 形态按"在途实例"判：异常终止实例的保留任务按 task 绑定，出口用普通任务支
         # （run pause/resume 对已终态实例必拒；第十四轮复审 F5）。
         run_record = None
@@ -2942,7 +2935,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               "exits": ["先恢复/补齐实例记录（`wf repair`）后重试",
                                         "或由人确认旧写者已停止后按 §5.5 核对工作区与记录"]})
         # 出口的可执行性由**会话绑定形态**决定（第二十四轮 F24-3）：run 绑定的会话用
-        # `run pause`（写权记录不需要手工释放）；task 绑定的会话用 `stop`/`task-pause`。任务形态
+        # `run pause`（动作来源记录不需要手工释放）；task 绑定的会话用 `stop`/`task-pause`。任务形态
         # （run_id / sequence_changes）只作关联事实，不能替代绑定事实。
         bound_kind = None
         try:
@@ -3123,9 +3116,10 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               exits=["重新 baseline-apply 预览+人批当前内容，再重跑 task-check",
                                      "或把内容恢复到已批准摘要"]))
 
-    # ①' 知识兜底：**命中未策展**一律阻断（必须先读并记录）；已读但过期/extracted 的条目
-    # 是事实面——设计稿 §6.4 要求"核实或记录依赖但未核实，交 finish 人判"，因此不在这里
-    # 阻断，也不再用 `verify resolve`（它只接受验收项 id，不接受 spec 路径）把人逼成
+    # ①' 知识兜底：命中未策展由 Check 自动登记（见下）；只有显式 `--none` 与命中冲突、
+    # 或命中本任务/已策展条目的元数据损坏才阻断。已读但过期/extracted 的条目是事实面——
+    # 设计稿 §6.4 要求"核实或记录依赖但未核实，交 finish 人判"，因此不在这里阻断，
+    # 也不再用 `verify resolve`（它只接受验收项 id，不接受 spec 路径）把人逼成
     # 一条假的 passed 决定（2026-12-01 盲审 #4）。
     coverage = _spec_coverage(ctx, task, decisions)
     curation_records = []
@@ -3400,12 +3394,11 @@ def check_step_contract(ctx, task, plan, decisions):
             historical_problem = "waived_requires_skip_declaration"
         elif historical in ("done", "waived"):
             # 已落盘结果必须属于当前规划面；replan 后旧结果不能静默沿用（r3 R3）。
-            # 旧记录没有 result_plan_version：若无 replan 历史，它只可能属于当前首个批准，
-            # 按当前版本接受（避免升级后无差别重做）；有 replan 历史则不能证明，按 pending 处理。
-            legacy_unversioned = entry.get("result_plan_version") is None
-            replanned = bool((task.get("plan") or {}).get("approval_history"))
-            if (not legacy_unversioned and entry.get("result_plan_version") != current_version) \
-                    or (legacy_unversioned and replanned):
+            # 当前 schema 必须带 result_plan_version；缺失按 D1 明确列为待处理，
+            # 不用"无 replan 历史"推断它属于当前批准。
+            if entry.get("result_plan_version") is None:
+                historical_problem = "result_plan_version_missing"
+            elif entry.get("result_plan_version") != current_version:
                 historical_problem = "result_plan_version_mismatch"
         if decision is not None:
             normalized = decisions_mod.canonical("action_result", decision.get("choice"))

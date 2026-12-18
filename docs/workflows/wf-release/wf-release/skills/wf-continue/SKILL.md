@@ -74,6 +74,7 @@ disable-model-invocation: false
 
 ## Check facts 里的两类提醒（不阻断）
 
+- **`verification_inputs.missing`**：已声明却不在工作树的输入——对应必要验证按 `input_problems` 判未通过（不能拿回退默认样本的 exit 0 当绿）；其他独立验证继续，缺哪项就补回输入或改验证。
 - **`verification_inputs.uncommitted`**：**已声明**验证输入里未提交的部分（`input_refs` 与观察证据，已排除记录目录与框架资产）；未声明的输入（导入模块、被忽略 fixture）不在覆盖面，空列表不证明交付提交可独立复现。验证在共享工作树执行，所以"Check 绿"不等于"交付提交能复现这个绿"。确实依赖它：把该路径纳入批准触碰面与提交授权（接手）；不依赖或不愿接手：在无它条件下重跑相关验证。归档草稿的 `verification_inputs.not_committed` 是同一集合扣除本次提交路径后的缺口，人在签字前能看到——不要用"这次绿过"替交付提交背书。
 - **`debug_repeat`**：同一验证项历史失败次数达到诊断阈值（只报 `{verification_id, failures}`）。这是诊断提醒，不是归档前置（阈值配置不可用时降级为 `debug_repeat.unavailable` 事实，不阻断你推进）：根因是否相同、是否值得复盘由你按证据判断——需要时 `task-retrospect`；判断为不同问题可不记，不要只为消掉提醒补记录。
 
@@ -108,7 +109,7 @@ disable-model-invocation: false
   不证明改成什么样——理由见机制稿 K6 登记段）：所以"改成什么样"由你按这一步的验收口径自己保证，
   再由 Check 的执行结果、复杂任务的审查与归档提交分别核对；不要把这条记录当成内容没变的证明。
   人的挑战：「这些新文件是哪条问题逼出来的？总量是不是该回计划？」
-- **补测试 vs 改验证定义**：为已批准的验证项补测试文件是**实现选择**，属你的事（写几个、写哪些用例不用问）；但**路径**要在批准触碰面里：Plan 时把测试目录（如 `tests/**`）写进 `touch_paths`，否则新文件只作 `unattributed_new` 事实（Check 不拦、归档不提交它），要在本次交付就先人签 `expand`；若要在 PRD 里
+- **补测试 vs 改验证定义**：为已批准的验证项补测试文件是**实现选择**，属你的事（写几个、写哪些用例不用问）；但**路径**要在批准触碰面里：Plan 时把测试目录/预期 fixture 目录（如 `tests/**`、`fixtures/**`）写进 `touch_paths`，之后发现的新文件只要已被该触碰面覆盖，就直接纳入实现与交付、不再逐文件请示；未覆盖的新文件只作 `unattributed_new` 事实（Check 不拦、归档不提交它），确属原承诺必要交付时先人签 `expand`；若要在 PRD 里
   **新增/改一条验证项**（新的必需证据），那是改验收证据、不是等价实现，属规划变化，走回 Plan 重批。
 - **开工前读规则**：`spec --matched` 可按批准触碰面一次读全命中规则并留痕（入口回显 matched/unparsed），
   比逐条 `spec --file` 更不易漏读；截断条目仍须逐个 `--file` 读全。
@@ -195,14 +196,14 @@ disable-model-invocation: false
   以 `wf help <命令>` 的 `inputs` 为准**；多数命令另有骨架，先用骨架再填。骨架有两种形态：只打印（不带 `--out` 时）与直接写到给定路径
   （`--out <路径>` / `--main-review-draft <文件>`）；需要落盘时优先 `--out`，避免手抄摘要/路径。
   `--out` 默认不覆盖已有文件（防把已填结论改回 TODO），覆盖用 `--force`；`--force` 也只放开草稿目标，
-  不能指向 `task.json`/PRD/三件套/`check-logs`。**决定草稿放 `.wf/.runtime/drafts/<task-id>/`**（按对象隔离，不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；
-  `--review-notes` 不再有任务目录隐式例外；用 `--review-notes-draft --out` 回显的绝对路径。
-  **路径解析**：以 `--out` 回显的 `facts.path` 为准；裸文件名先任务目录、带目录按 cwd（`.wf/` 前缀按项目根）——
-  完整规则只在 `session-flow`「草稿/输入的路径解析」，跨目录时两端给同一个绝对路径。
+  不能指向 `task.json`/PRD/三件套/`check-logs`。**框架自产草稿统一放 `.wf/.runtime/drafts/<task-id>/`**（按对象隔离，不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；
+  `--review-notes` 可直接用裸文件名或 `--review-notes-draft --out` 回显的 `facts.path` 读取。
+  **路径解析**：以 `--out` 回显的 `facts.path` 为准；裸文件名先草稿区、再任务目录，带目录按 cwd（`.wf/` 前缀按项目根）——
+  完整规则只在 `session-flow`「草稿/输入的路径解析」。
 
 - **步骤动作结果/人判答复的条目要带当前 `plan_version`（或批准对象摘要 `object_digest`）**：任务已有规划时，两者都缺的决定不当作当前答复（Check 按未完成/未答复处理）——机制无法区分“旧文件没写版本”与“当前文件没写版本”，所以别省这个绑定。
 - 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定可直接记；外部提交的影响由你在 Check 的 standard/regression 轴判断（facts 已给 `commit`/`paths`/`subject`/`diff_digest`），要留痕时可按证据格式记「已核对无影响」（`diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`），不是逐提交前置。
-- **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 用 `--review-notes-draft --out` 回显的绝对路径。
+- **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 以 `--review-notes-draft --out` 回显的 `facts.path` 为准。
 - 需要知道输入结构：`<python> <项目根>/.wf/bin/wf.py help <命令>`（有最小示例，不必读源码）。
 - "决定文件只能转录人的答复"**不覆盖诊断裁定与外部核对**：重复调试的「同一问题/不同问题」由你在授权内判（见
   `wf-diagnosing-bugs`）；外部提交的影响由你在 Check 内判，事实不足或证据冲突才交人。`task-check` 的决定输入记录的是你的裁定/证据与依据，不是等人的签字。

@@ -188,6 +188,20 @@ def run_view(ctx, run):
     run = run if isinstance(run, dict) else {}
     cursor = run.get("cursor") or {}
     action = run.get("action") or {}
+    legacy = runs_mod.run_legacy_problem(run)
+    if legacy:
+        return {
+            "legacy": True, "record_schema": legacy.get("record_schema"),
+            "current_schema": legacy.get("current_schema"),
+            "id": run.get("id"), "terminal": run.get("terminal"),
+            "paused": bool(run.get("paused")),
+            "action_state": action.get("state"),
+            "closing_mode": (run.get("closing") or {}).get("mode"),
+            "cursor": {"step_id": cursor.get("step_id"),
+                       "task_id": cursor.get("task_id")},
+            "cursor_task": None,
+            "complete": False,
+        }
     cursor_task = _cursor_task_view(ctx, cursor.get("task_id"))
     # 完成事实只有一个投影（`runs.instance_settlement`）：读取入口与执行入口不得对
     # "实例是否已完整持久化"给出相反结论（0.0.78 复现的 H02/H03/H04）。

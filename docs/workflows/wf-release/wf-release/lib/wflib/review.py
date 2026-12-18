@@ -85,7 +85,7 @@ def normalize_minimal_report(payload):
     return payload
 
 
-def report_skeleton(task_id, round_no, check, anchor, launch=None):
+def report_skeleton(task_id, round_no, check, anchor):
     """reviewer 手边的唯一骨架：状态行 + 最小协议块 + 字段占位。
 
     骨架只铺路，不是门禁：未填的轴/verdict 仍会被 `wf lint report` 与导入端报出来。
@@ -197,7 +197,7 @@ def staged_agents(ctx, task_id, round_no):
     return found
 
 
-def slot_assignment(launch, imported, agents=()):
+def slot_assignment(imported, agents=()):
     """本轮槽位 → 身份映射的唯一分配点（`review-import` 与 `status_of_round` 共用）。
 
     **槽位就是身份**（R12，2026-12-12）：不再声明份数/槽位，报告文件名 `review-<agent>.md`
@@ -1712,7 +1712,7 @@ def status_of_round(ctx, task, round_no=None):
     imported = [entry for entry in reviews.get("imported") or []
                 if int(entry.get("round") or 0) == round_no]
     task_id = task.get("id")
-    assignment = slot_assignment(launch, imported, staged_agents(ctx, task_id, round_no))
+    assignment = slot_assignment(imported, staged_agents(ctx, task_id, round_no))
     declared = sorted(assignment)
     try:
         anchor, _parts = _current_anchor(ctx, task)
@@ -1838,16 +1838,11 @@ def status_of_round(ctx, task, round_no=None):
             "slots": slots, "anchor_current": anchor}
 
 
-def curation_changed(before, current_rule_digest, current_file_digest):
-    """策划摘要（选用时）与当前是否不同。
+def curation_changed(entry, current_rule_digest):
+    """策展记录与当前规则是否不同（唯一判定在 `spec.curation_digest_changed`）。"""
+    from . import spec as spec_mod
 
-    策展记录里的摘要可能是**整文件摘要**（旧记录）或**规则实质摘要**（现行 `spec_versions`）——
-    与当前任一形态相等即"没改过"。只看单一形态会把所有策划规则误判为"本任务改过"，
-    让 K4c 变成一律阻断。
-    """
-    if not before:
-        return False
-    return before not in (current_rule_digest, current_file_digest)
+    return spec_mod.curation_digest_changed(entry, current_rule_digest)
 
 
 def assertion_index(ctx, task):
@@ -1868,23 +1863,28 @@ def assertion_index(ctx, task):
     for entry in plan.get("verifications") or []:
         if isinstance(entry, dict) and entry.get("id"):
             index[str(entry["id"])] = "verification"
-    curated = {entry.get("path"): entry.get("digest")
+    curated = {entry.get("path"): entry
                for entry in task.get("curation") or [] if isinstance(entry, dict) and entry.get("path")}
     changed = {}
     for entry in check_mod.spec_versions(ctx, task):
         spec_path = entry["path"]
         index[spec_path] = "spec-rule"
         info = spec_mod.load_spec(ctx.root, spec_path)
+        current_rule_digest = spec_mod.rule_digest((info or {}).get("metadata") or {})
         for clause in (info.get("metadata") or {}).get("clauses") or []:
             if isinstance(clause, dict) and clause.get("status") == "active" and clause.get("id"):
                 index[f"{spec_path}#{clause['id']}"] = "spec-clause"
-        before = curated.get(spec_path)
-        if before:
+        before_entry = curated.get(spec_path)
+        if before_entry:
             file_digest, _file_cause, _file_reason = records.file_digest_state(
                 join(ctx.root, spec_path))
-            if curation_changed(before, entry["digest"], file_digest):
-                changed[spec_path] = {"curation_digest": before, "current_digest": entry["digest"],
-                                      "current_file_digest": file_digest}
+            if curation_changed(before_entry, current_rule_digest):
+                recorded = (before_entry.get("substantive_digest")
+                            if before_entry.get("substantive_digest") is not None
+                            else before_entry.get("digest"))
+                changed[spec_path] = {"curation_digest": recorded, "current_digest": entry["digest"],
+                                      "current_file_digest": file_digest,
+                                      "legacy_curation": "substantive_digest" not in before_entry}
     # 触碰面路径类引用（2026-11-21 批I，五轮审查 b#2）：`t:<批准触碰面内路径>`。
     # 指引（wf-review-action）要求"批准判据之外、仍在批准触碰面内的缺陷继续修、不降建议"，
     # 此前这类缺陷无法作为 blocking finding 进记录（K4c 只认验收/验证/spec）。登记形状：
@@ -2597,8 +2597,6 @@ def launch_preview(ctx, task, request_path=None, implementation_cli=None):
         supplied = records.load_json(request_path)
         if not isinstance(supplied, dict):
             raise ReviewError("WF_PATH_INVALID", {"reason": "launch request missing or not an object"})
-        supplied_scope = (supplied.get("readable_scope")
-                          if isinstance(supplied.get("readable_scope"), dict) else None)
         request = _deep_merge_launch_request(request, supplied)
     diff_paths = (((request.get("submitted_scope") or {}).get("diff") or {}).get("paths") or [])
     directory = _task_dir(ctx, task)
@@ -2794,7 +2792,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                                       "--file <确认文件>`（choice=export）再重跑这条 review-launch"
                                       "（放行方式二选一：`authorize record choice=export` 的长期确认，或本次 `--export-ok --quote/--source` 的一次性确认；没有免确认的路径）"]})
     with lock.acquire(ctx.root, holder_hint="review-launch"):
-        _record, holder = _require_held_for_task(ctx, task)
+        _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         from . import tasks as tasks_mod
 
@@ -2951,15 +2949,15 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     )
 
 
-def _require_held_for_task(ctx, task):
-    """纯诊断转发（`tasks.require_held_for`）：不做写权门禁。
+def _action_holder(ctx):
+    """纯诊断转发（`tasks.action_holder`）：不做写入门禁。
 
     真正的前置是命令入口在取锁前调 `tasks.write_scope`；这里只返回诊断视图，
     保留转发是为了不把“入口校验”与“判定计算”混在一起。
     """
     from . import tasks as tasks_mod
 
-    return tasks_mod.require_held_for(ctx, task.get("id"))
+    return tasks_mod.action_holder(ctx)
 
 
 def _task_dir(ctx, task):
@@ -3621,16 +3619,15 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
                                        if isinstance(declared_paths, list) else None),
                    "skeleton_fields": list(MINIMAL_FIELDS),
                    **launch_facts})
-    records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor,
-                                                 launch=launch))
+    records.atomic_write(target, report_skeleton(task_id, round_no, record.get("check") or {}, anchor))
     from . import codes
 
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": record.get("title")},
         position_=codes.position(scope="task", phase=record.get("phase"), task_id=task_id),
-        next_="按 materials 写报告到 report_path；导入前先跑 `wf lint report --file <report_path>`，"
-              "保存时把头部 status 改为 done",
+        next_=f"按 materials 写报告到 {target}；保存时把头部 status 改为 done；"
+              f"完成后直接 `wf review-import --task {task_id}`（自动发现；lint 可选预检）",
         facts={"round": round_no, "agent": agent, "report_path": target,
                "materials": materials_facts,
                **material_facts,
@@ -3644,8 +3641,7 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
     )
 
 
-def evidence_identity_problem(previous, incoming_digest, file_digest, *,
-                              allow_revision=False):
+def evidence_identity_problem(previous, incoming_digest, *, allow_revision=False):
     """A4：导入端的证据身份判定（纯函数）。返回 None（放行）或问题 facts（拒绝）。
 
     判据只有一条主线：**已登记摘要就是这份证据的身份**。
@@ -3728,7 +3724,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
     # 这里只确定**身份 token**；`agent` 只作展示与文件名。
     identity = normalize_agent(agent) if agent else normalize_agent(slot)
     if scan:
-        # 扫描本轮暂存目录里所有**已完成**的 `review-<agent>.md`（导入由主会话执行，写权已退役，
+        # 扫描本轮暂存目录里所有**已完成**的 `review-<agent>.md`（导入由主会话执行，写入门禁已退役，
         # 因此不能用调用方身份定位报告——那是 reviewer 侧的事）。
         path = _task_dir(ctx, task)
         record = records.load_json(os.path.join(path, "task.json"))
@@ -3867,7 +3863,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
     from . import lock
 
     with lock.acquire(ctx.root, holder_hint="review-import"):
-        _record, holder = _require_held_for_task(ctx, task)
+        _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         from . import tasks as tasks_mod
 
@@ -3917,7 +3913,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
             # 不再把 reviewer 名当槽位写进记录。
             round_imported = [item for item in reviews.get("imported") or []
                               if int(item.get("round") or 0) == int(round_no)]
-            assignment = slot_assignment(launch, round_imported,
+            assignment = slot_assignment(round_imported,
                                          staged_agents(ctx, task.get("id"), round_no))
             record_slot = next((name for name, item in assignment.items()
                                 if item.get("agent") == identity), None)
@@ -4000,7 +3996,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                          and entry.get("slot") == record_slot), None)
         _decided = bool(latest_decision(task, round_no))
         allow_revision = (not _decided) and bool(existing_digest)
-        identity_problem = evidence_identity_problem(previous, incoming_digest, existing_digest,
+        identity_problem = evidence_identity_problem(previous, incoming_digest,
                                                      allow_revision=allow_revision)
         if identity_problem:
             raise ReviewError("WF_REVIEW_INVALID",
@@ -4778,7 +4774,7 @@ def accept_unknown(ctx, task, decision_path=None, *, revoke=False, batch=None, r
         if not isinstance(payload, dict):
             raise ReviewError("WF_PATH_INVALID", {"reason": "决定文件缺失或不是对象", "path": decision_path})
     with lock.acquire(ctx.root, holder_hint="review-accept-unknown"):
-        _record, holder = _require_held_for_task(ctx, task)
+        _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         task = records.load_json(os.path.join(path, "task.json"))
         reviews = task.setdefault("reviews", {})
@@ -4936,7 +4932,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                               {"reason": "gap acceptance file missing or not an object",
                                "path": gap_acceptance_path})
     with lock.acquire(ctx.root, holder_hint="review-decide"):
-        _record, holder = _require_held_for_task(ctx, task)
+        _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         from . import tasks as tasks_mod
 
