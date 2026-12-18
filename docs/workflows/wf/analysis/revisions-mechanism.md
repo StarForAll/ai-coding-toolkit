@@ -595,3 +595,17 @@
   全量 `python3 -m unittest discover -s scripts/tests` **2825 例 OK（skipped 43）**；`test_dogfood_round3` 43 例 OK；
   `check-doc-refs` 0；`check-wf-analysis` 0；`validate-skills` 25 OK；`validate-wf-design` 100%/100%、输入摘要 4/4。
   发行树不手改、版本不随本轮 bump。
+
+2026-12-17 D1/D4 人裁（同批更新机制稿 §5.3/§5.4/§7.2/§7.4、设计稿 §3/§5.3/§7.2、索引与实现稿）：① D1 旧版任务/实例兼容退役——任务与实例记录以 `schema_version=2` 为唯一可读写版本；旧记录保持原样、不迁移，`status`/`inspect` 只读标 legacy，写/审查/实例推进显式拒绝并给导出/人工归档出口；删除 0.0.84 `action.commit_plan` 回退、旧记录组身份/强制日志兼容、0.0.82 committer 令牌兼容与 P2 `substantive_digest` 缺失回退。② D4 B Trellis 迁移退出日常运行时——日常运行期只判断 `.trellis/` 是否存在并返回短 `WF_FLOW_CONFLICT`；完整集成面/迁移记录/吸收范围只在安装、升级与 `status --deep` 核对。D2/D3、D5–D8 按同次人裁保持不变。不改 charter、不升版本、不重建发行树。
+
+2026-12-17 第三轮审查修正（同批更新机制稿 §1.5/§2.1/§5.3/§7.2/§7.4、设计稿 §1.3/§5.3/§7.2、索引与实现稿）：① 纯文档规则无 check/active clauses 时 `substantive_digest=None` 是当前 schema 合法值，`None==None` 判未变化；只有缺键旧记录拒绝；审查侧比较当前 `rule_digest`。② D1 闭合：verify resolve/authorize record/judgments add 接入统一对象写入条件；write_scope 核关联 run schema；旧前置/旧归档身份/旧步骤结果/旧 TDD 字符串/短号归属/旧结案边界退出当前判定；旧记录组身份函数移出投放资产。③ Check 改为短锁读记录、锁外范围/历史/指纹/定稿计算、短锁核对身份并写回。④ `run create` 增加显式 `--request-id`；同一请求幂等，裸创建同内容新建独立实例，删除按创建输入判重的 `WF_TARGET_COLLISION`。⑤ 退出文案改为具体复制/移走动作；补纯规则、缺失验证输入、测试/fixture 路径授权指引。未采纳的产品提议（stop --keep 收窄、普通任务 work-satisfied 门禁删除、观察证据默认分流、复杂审查双轴/五轴合并、spec-loaded/no-update 自动推导、Trellis 判定重裁）留待单独裁决。
+
+2026-12-17 第四轮审查修正（同批更新设计稿 §1.1/§5.3/§6.3、机制稿 §1.5/§8.4、实现稿与运行时指引）：① 归档/终态任务记录冻结：write_scope 拒绝普通追加写；verify resolve/authorize record/judgments add 不再写已结束任务，补记录只走 archive/task-abandon 原操作恢复。② spec._active_dependencies 跳过所有已归档/终态任务（含异常归档）与旧 schema 记录；历史引用仍保留。③ §1.1 移除“必须先 /wf-start”和“单人长期使用”，改为单项目、多会话、任务记录持续化。④ run create 删除合成 binding 输出，帮助改为创建并返回实例 id。⑤ closing.objects 空列表视为合法无对象快照；当前终态缺该字段不判完整。未采纳：AI 自动把未预见配套文件纳入交付、复杂审查双轴/五轴合并（留待产品裁决）。
+
+2026-12-18 第五轮审查修正（同批更新设计稿 §1.1/§4.2/§6.4、机制稿 §1.5/§3.3、session-flow/task-flow）：① 触碰面相交的字面路径直接比较，不再受全仓 8000 扫描上限影响；通配超限保留字面相交并标 unexpanded；旁系任务记录损坏只列 unreadable，不阻断当前任务。② 实例暂停/恢复/保留/终止/推进在写当前任务前校验当前 schema，旧 schema 任务只读拒绝。③ `scope.commits_since` 的 Git 读取失败返回 None，`external_changes` 报 unreachable，不再伪装空历史。④ `check.spec_versions` 与策展/审查共用 `rule_digest`，纯文档规则为 None，不再回退整文件摘要。⑤ 明确入口输出只决定工作流状态/门禁，不替代 AI 技术方案/诊断/工具选择；task.spec-loaded 的正文读取是 AI 指引。未采纳：观察证据默认分流、归档授权字段去重/跨次复用、临时探索与交付越界拆分、复杂审查最低成本合并、.trellis/ 强阻断放宽。
+
+2026-12-18 第六轮审查修正：`_touch_overlap_facts` 对称处理展开失败——任一侧通配展开失败都保留字面相交，并把无法展开的旁系任务列入 `unexpanded`（`note=unexpanded`），不再以空相交伪装“无相交”。旧 schema 只读 legacy 分支仍按 D1 人裁保留，审查提出的“彻底删除旧 schema 识别/只读展示”未自动采纳，需单独产品决定。
+
+2026-12-18 第七轮审查修正：发行清单 `compatibility.record_versions` 与运行时代码对齐——`task`/`run` 为 `{read:[2], write:2}`，`installation`/`config`/`spec` 为 `{read:[1], write:1}`，删除已退役的 `binding`/`preparation`/`writer`；机制稿与实现稿同步。运行时旧 schema 只读 legacy 分支仍按 D1 人裁保留，审查提出的“彻底删除旧 schema 识别/只读展示”未自动采纳。
+
+2026-12-18 第八轮审查修正：明确 `compatibility.record_versions.read` 只声明正常读写/审查/推进支持的版本，`status`/`inspect` 对旧 schema 的只读 legacy 诊断不是兼容支持、不计入 `read`；机制稿与实现稿同步。旧 review 回退审计：`finding_id or id` 为当前最小主会话复核可选键，`not checks` 对应当前无复核记录状态，旧五轴/旧协议兼容已删除。旧 schema 只读展示仍按 D1 人裁保留。

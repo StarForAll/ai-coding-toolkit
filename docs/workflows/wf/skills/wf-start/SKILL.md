@@ -42,7 +42,7 @@ user-invoked: true
 
 1. 直接起草 `.wf/user-workflows/<workflow-id>.md`；定义校验不需要人签范围，也不写准备记录（准备记录已退役）。
 2. 定义文件格式以 `.wf/templates/user-workflow.md` 为骨架；字段闭集与引用规则由 `definition validate` 的 `problems[].stage` 逐项给出。`purpose`/`applicability`/`completion` 是否真的覆盖目标由你判断，机制不替你判。
-3. 起草后重跑 `definition validate --id <id>` 看 `problems`；定稿后直接 `run create`（无准备记录，也不需要 `--end`）。旧 `.wf/preparations/` 目录已不算项目数据（R12，2026-12-12）：存在时按外来路径报告，不写、不迁移。
+3. 起草后重跑 `definition validate --id <id>` 看 `problems`；定稿后直接 `run create`（无准备记录，也不需要 `--end`）。同内容再次裸创建是独立新实例；同一请求重试/幂等返回原在途实例时带 `--request-id <请求id>`。旧 `.wf/preparations/` 目录已不算项目数据（R12，2026-12-12）：存在时按外来路径报告，不写、不迁移。
 4. 创建实例要人确认确切输入；创建授权绑定这份输入，版本/输入/已表态适用性任一变动都要重出决定。实例创建只取得规划权限，不批准业务、不建任务、不推进游标。
 
 完整步骤、出口与 `run advance` 的 facts 对照只在 `instance-flow.md`；旗标与字段形状只在 `wf help definition`/`wf help run`。
@@ -65,5 +65,5 @@ user-invoked: true
 
 ## 8. 出口
 
-- `WF_FLOW_CONFLICT`：`.trellis/` 或仍在加载 Trellis 的集成还在。按 `facts.trellis.checklist`（`status`）先看 `facts.absorption`（`status` 需非 `--short`），吸收 spec/已完成或共享 research/workspace 经验，写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；未做完的 Trellis 任务忽略，不新建 Trellis 任务。清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`。显式 `--task` 路径**同样**被阻断；只读/诊断、只读子命令与草稿/预览分支放行。
+- `WF_FLOW_CONFLICT`：日常运行期只表示 `.trellis/` 仍存在；完整集成面与迁移清单用 `status --deep`/安装/升级核对。先按一次性维护流程吸收 spec/已完成或共享 research/workspace 经验，写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；未做完的 Trellis 任务忽略，不新建 Trellis 任务。清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`。显式 `--task` 路径**同样**被阻断；只读/诊断、只读子命令与草稿/预览分支放行。
 - `WF_EXECUTOR_UNCONFIRMED`：按 `session-flow` 的执行器段修正配置键或安装 Python>=3.11 后重跑；不换解释器重试同一条命令。

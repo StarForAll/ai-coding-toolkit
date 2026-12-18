@@ -24,8 +24,10 @@
 ## 2. 工具与运行环境
 
 - `scripts/build-wf-release.py --version 0.x.y`：校验源树完整性 → 生成发行根与清单 → 打印哈希清单。
-  `--verify` 重建到临时目录并与现有发行树逐字节比较；`--verify-token-parity` 用固定 `--nonce`
-  比对 `repair.py` / `uninstall.py` / `install.py` 三份自含实现的令牌四步输出。
+  `--verify` 重建到临时目录并与现有发行树逐字节比较，同时检查发行资产内部内容（字节摘要与
+  测试专用符号）；`--verify-token-parity` 由作者侧加载 `repair.py` / `uninstall.py` /
+  `install.py` 三份自含实现，比对预览令牌与确认助手行为及共享维护块（不调用发行脚本的
+  测试专用旗标）。
 - `scripts/release-wf.py`：一次性完成版本递增、发行校验、本地 tag、wheel 构建、tag push、release 附件上传，
   并在成功发布后把 Forgejo 上超出最新 3 个的**历史 release 与其 tag 一并删除**（先删 release，再删 tag）。
 - `scripts/prune-wf-releases.py [--keep 3] [--protect wf-vX.Y.Z] [--dry-run]`：清理超出保留数的
@@ -98,7 +100,8 @@ python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y  
 ## 4. 产物校验
 
 - 同一源树应**字节复现**发行根：`python3 scripts/build-wf-release.py --verify`。
-- 令牌实现不得漂移：`--verify-token-parity`。
+- 令牌实现不得漂移：`--verify-token-parity`（作者侧行为比对 + 共享块比对）。
+- 发行资产内部内容：`--verify` 的临时重建会核对资产摘要并拒绝测试专用符号，不再只查资产路径。
 - 清单 `compatibility.rules_digest` 由 `H("wf-rules-v1", …)` 计算，安装器会重算并与声明值比对；
   不一致按 `WF_RELEASE_CONFLICT` 拒绝投放。
 

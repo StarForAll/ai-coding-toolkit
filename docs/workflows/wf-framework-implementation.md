@@ -311,7 +311,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 
 - 依据：设计稿 §4.2 要求「业务变更……与任务记录归属明确后提交，**随后**核对最终门禁，归档记录最后单独成组」；机制稿 §5.3 的固定步骤表约束的是归档动作自身（终态/移动/记录组），两者分工不同、不构成冲突。
 - 门禁失败时的中间态是可恢复的：业务组已提交、任务仍在 `finish`、动作停在未完成态；重入 `archive` 会续做（提交按路径幂等、`persist_pending` 由可达提交派生），不重复归档、不重复提交。失败事实与恢复出口见任务记录 `validation.md` 的 V2 与 CP3 的提交语义条目（见任务记录对应小节）。
-- 记录组提交失败后的重入：任务已写终态并移入归档、但记录组未进提交时，若记录里已有 `finish_decision`（归档已由人授权），同入口续做记录组提交并重算持久化结果；**续做不需要写权/代次（2026-12-05 会话写权退役；`require_held` 只返回诊断视图、不做门禁），历史授权仍不能替代当前记录**；无授权或写权不满足时停在待持久化并给出出口。
+- 记录组提交失败后的重入：任务已写终态并移入归档、但记录组未进提交时，若记录里已有 `finish_decision`（归档已由人授权），同入口续做记录组提交并重算持久化结果；**续做不需要写入范围/代次（2026-12-05 会话写权退役；`action_holder` 只返回动作来源视图、不做门禁），历史授权仍不能替代当前记录**；无授权或写入范围不满足时停在待持久化并给出出口。
 - 放弃（`task-abandon`）：未提交改动必须「已授权提交」或「由人实际处置」——有 `commit` 授权的路径先实际提交，其余须已不在工作树差异中；仍有残留则 `WF_WORKSPACE_UNRESOLVED`，不写异常终态、不移动目录（机制稿 §6.4）。移入归档后**还要提交记录组并核对持久化**（`git ls-files` + 该目录无未提交差异）；未提交成功则报 `WF_PERSISTENCE_FAILED` 并停在待持久化，不报告退出全部完成。
 - **按已落盘步骤恢复**：不使用 `status` 单值代表全部完成。归档与放弃共用同一套判定：①记录是否位于 `.wf/tasks/archive/<YYYY-MM>/<id>-*`（未移动则先完成移动，幂等）；②记录是否已进入提交（未提交则补提交）；③终态与 `persisted` 事实一致。三步都在**同一个 `.wf-lock` 互斥内**完成，续做写入（移动/暂存/提交）与正常路径同权限；`archive_persisted` 同样核对记录位置。
 - 不按机制稿 §5.3 字面把提交整体后移：那会让门禁失败也先提交业务，与设计稿 §4.2 相反；若日后要求改序，按 charter T1 出需人裁决并同批改机制稿。
@@ -364,7 +364,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 
 - **调查任务成果**：`touch_paths` 为空的纯调查任务，`task.work-satisfied` 要求可观察成果——复盘、策展所依据的 spec、或已通过 Check；**人判记录不算**（`plan-q` 批复就会写它），全无则 `WF_CHECK_FAILED`（机制稿 §11.2）。
 - **`knowledge` 只由 `task-knowledge` 写**：`spec-update` 只留动作证据，不替人写 `knowledge`，也不新增未登记字段（机制稿 §0.2、§5.3），`task.knowledge-disposed` 保留「人处置」语义。
-- **Trellis 迁移（一次性验收 + 活跃集成硬门，2026-12-09 收敛）**：迁移窗口内 `.trellis/`、精确 HTML 注释托管块、copilot 块、平台集成目录的 `trellis-*`/内容引用 Trellis 的已知 hook、host hook 配置条目存在时，业务写命令即 `WF_FLOW_CONFLICT`；共享宿主文档（`.dsh/DSH.md`/`.snow/SNOW.md`）的历史说明/旧命令示例只作 `clues`，精确托管块仍阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与草稿/预览分支放行，带正式输入的同名旗标（`archive --draft --from-draft`/`--commit-delivery`、`task-approve --draft --approve`）不算只读；`install` 允许并打印线索，`repair`/`uninstall` 放行，`enable`/`status` 只读报告，`upgrade` 不设 Trellis 前置。迁移记录只在 `.trellis/spec` 仍存在时校验（缺项逐条报告，`acceptance_evidence=true` 才是验收证据）；源资料删除后不再重验，窗口关闭后的日常命令只跑轻量检查、不再遍历平台目录。平台残留只在迁移期 `deep` 盘点（`install` 预览）中识别/清理；窗口关闭后不再遍历平台目录，不进入日常门禁。迁移收尾的最终确认用 `status --deep`（覆盖平台目录与宿主配置，含 `.claude/settings.local.json`），`clues` 中的 DSH/SNOW、Git 行/config 项是否只是历史/惰性残留由 AI/人判断；`status` 的 `--deep` 是本入口唯一新增旗标，不另设命令。删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。不再有 `trellis_loaded`/`trellis_disabled_confirmed` 豁免。
+- **Trellis 迁移（一次性验收 + 活跃集成硬门，2026-12-09 收敛；D4 B 2026-12-17）**：日常运行期只判断 `.trellis/` 是否存在，命中即返回短 `WF_FLOW_CONFLICT`，不遍历平台目录、不计算完整迁移清单；完整结构面（精确 HTML 注释托管块、copilot 块、平台集成目录的 `trellis-*`/内容引用 Trellis 的已知 hook、host hook 配置条目）只在安装、升级与 `status --deep` 核对；共享宿主文档（`.dsh/DSH.md`/`.snow/SNOW.md`）的历史说明/旧命令示例只作 `clues`，精确托管块仍阻断；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与草稿/预览分支放行，带正式输入的同名旗标（`archive --draft --from-draft`/`--commit-delivery`、`task-approve --draft --approve`）不算只读；`install` 允许并打印线索，`repair`/`uninstall` 放行，`enable`/`status` 只读报告，`upgrade` 不设 Trellis 前置。迁移记录只在 `.trellis/spec` 仍存在时校验（缺项逐条报告，`acceptance_evidence=true` 才是验收证据）；源资料删除后不再重验，日常命令不再遍历平台目录、不计算完整迁移清单。平台残留只在迁移期 `deep` 盘点（`install` 预览）中识别/清理；窗口关闭后不再遍历平台目录，不进入日常门禁。迁移收尾的最终确认用 `status --deep`（覆盖平台目录与宿主配置，含 `.claude/settings.local.json`），`clues` 中的 DSH/SNOW、Git 行/config 项是否只是历史/惰性残留由 AI/人判断；`status` 的 `--deep` 是本入口唯一新增旗标，不另设命令。删除前按 `cleanup` 分类：`strip` 只剥内容、`review` 先备份/核引用、`delete` 只对 Trellis 专属文件且确认无其他 agent 使用。不再有 `trellis_loaded`/`trellis_disabled_confirmed` 豁免。
 - **Trellis 吸收来源（2026-12-09 人裁）**：`wflib/trellis.py::absorption_facts` 在迁移窗口内列出共享/已归档/`task.json status=completed` 的未归档任务的 research `.md`、`workspace/**` 下的 `.md` 文件与行数（journal 为主）、`tasks/**` 下的 `.jsonl`（`absorb=false`）及 `status != completed`（含缺失/不可解析）的未完成任务（`ignored=true`，其 research 不计入可吸收来源）；样本默认 12/20 条，超出 `truncated=true`；`status`（非 `--short`）/`enable` 输出 `facts.absorption`，不写文件、不要求逐文件登记、不新增门禁。未做完的 Trellis 任务直接忽略；迁移流程不得新建或改写 Trellis 任务。runtime `trellis.checklist` 与 `install.py::trellis_checklist` 同批给出吸收顺序与 task 目录 jsonl/journal 边界。
 - **未交付能力的出口**：run 绑定遇 `gate` 抛 `WF_CAPABILITY_UNAVAILABLE`（tier=round 2），不落内部错误码。
 - **降级条目与哈希域**：`{"downgrade": true, …}` 在 `compute_plan_version` 之后追加，重算（含机械修订）一律剔除，与机制稿 §1.1 的哈希域一致。降级齐全性（`reason`+`evidence`）在 `final_gate` 核，轻量任务归档同样受检；`task.review-passed` 仍按机制稿 §11.2 只对复杂任务适用。
@@ -388,7 +388,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 
 ### 2.3.9 基线提案、续做与状态约束
 
-- **可写状态**（机制稿 §3.4）：`baseline-apply` 要求任务执行中且**未暂停/未挂起/未归档**——`archived`/`terminal` → `WF_BINDING_MISMATCH`，`paused`/`suspended` → `WF_SEMANTIC_DECISION`。可写状态与谁在工作无关（写权已退役，2026-12-05）。
+- **可写状态**（机制稿 §3.4）：`baseline-apply` 要求任务执行中且**未暂停/未挂起/未归档**——`archived`/`terminal` → `WF_BINDING_MISMATCH`，`paused`/`suspended` → `WF_SEMANTIC_DECISION`。可写状态与谁在工作无关（写入门禁已退役，2026-12-05）。
 - **批准必须绑定本次提案**：`choice ∈ {approve, 批准}`（`reject` 或无关决定一律 `WF_SEMANTIC_DECISION`）；`object_digest` 必须等于 `plain_digest({"files": files})`，拿旧提案的批准用不了（`WF_APPROVAL_MISSING`）。
 - **前像必填且有约束**：每条 `files` 项必须带 `before`；`null` 表示此前不存在，dict 必须含 `digest` 或显式 `{"exists": false}`——`{}` 等于没有约束，直接 `WF_SEMANTIC_DECISION`。
 - **续做三分类（整批前置）**：先识别未完成的 `baseline.apply` 动作与提案同一性，再把**全部**条目分类为 已到目标内容（`skipped`）／仍等于登记前像（待写）／都不是（冲突）；**存在任何冲突即整体拒绝**（`WF_WORKSPACE_UNRESOLVED`，facts 列 `conflicts`），一件都不写——前像判定绝不放进写入循环，否则会留下半应用状态。
@@ -401,7 +401,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **发起与材料范围**（机制稿 §9.1）：`review-launch` 先核 `submitted_scope` 与交付集合/PRD/当前 Check 一致；`diff.paths` 必须显式给出（旧布尔形状兼容），越界/缺失/为 `null`/重复/与本轮 `exclusions` 交叠即 `WF_REVIEW_INVALID`；必排敏感面只能追加，`readable_scope.prd` 只能等于本任务 PRD。收窄比例记入 launch `scope.selected/total/narrowed` 与 `review-context` facts；`review-decide` 的 `result.scope` 记 `selected/unselected/total/narrowed/scope_recompute_failed`；轮次 `decision`/`export_decision` 写实际核验的确认摘要。reviewer 按声明范围审，不把未选路径当作已覆盖。
 - **外部审查固定五轴**（机制稿 §9.2、skill `wf-review`）：报告与主会话复核的 `axes` 必须齐 `range / acceptance / contract / regression / testability`，缺一或出现五轴之外的键即 `WF_REVIEW_INVALID`；每轴结论只取 `pass|fail|uncovered`，`uncovered` 按缺口处置，不记 fail。Check 期内部自审用 `standard/requirement` 两轴，两者不得混用。
 - **导入与门禁引用**（机制稿 §9.2）：同轮同槽位**同摘要**幂等重入、**不同摘要**报冲突（`WF_REVIEW_INVALID`，不覆盖也不留旧结论）；`task.review-passed` 除核 `verdict=pass` 与 `check_anchor` 绑定（同锚点换 `check_id` 有效），还核 `result.imported[]` 每份报告的 `report_digest` 仍等于当前 `reviews.imported` 的同轮同槽位摘要——报告被换掉，旧 pass 立即失效。
-- **预览令牌与锁内重核**（机制稿 §10.3）：令牌是**随机 128 位 nonce**，只在本次进程/本次预览有效；`--nonce` 仅为测试注入点。确认之后**在同一把锁内重算预览并比摘要**才是漂移防护：普通 `repair` 重算 `build_preview`、`repair --dispose` 重算 `dispose_preview`（计划文件被换即失效）、`uninstall` 重核选中集合 + 写者状态 + 逐路径预览指纹 + `.gitignore` 全文。任一不符即 `WF_PREVIEW_STALE`，不动任何文件。
+- **预览令牌与锁内重核**（机制稿 §10.3）：确认物是**本次预览摘要前 8 位十六进制**的预览指纹，只在本次进程/本次预览有效；不生成随机 nonce，也不提供测试注入旗标。确认之后**在同一把锁内重算预览并比摘要**才是漂移防护：普通 `repair` 重算 `build_preview`、`uninstall` 重核选中集合 + 写者状态 + 逐路径预览指纹 + `.gitignore` 全文。任一不符即 `WF_PREVIEW_STALE`，不动任何文件。
 - **卸载锁内重核**（机制稿 §10.3）：两种比较必须分开——**删/留**用发行摘要（本地偏离按设计保留），**确认期间是否变化**用**预览时指纹**（逐路径在预览阶段记录）；`.gitignore` 另比当前全文与预览读入是否一致。任一「变过」即 `WF_PREVIEW_STALE`，一个文件都不删；既有偏离不会因此被误判。
 - **巡检治理面**（设计稿 §6.2、机制稿 §8.4）：回收候选只看「**最近连续 N 个正常归档任务**的完整策展清单是否引用」+「无活动任务引用」——不是「引用次数达 N」；异常归档与未开工任务不作观察样本，样本不足或旧记录缺清单报 unknown 而不当零。周期触发按正常归档的 `(archived_at, id)` 累计，达 `inspection_every_tasks` 整数倍即触发，异常归档不计也不重置。
 - **卸载入口的资产边界**（设计稿 §7.2、§7.3）：`uninstall.py` 先核 `installation.manifest_digest` 存在且等于清单实际摘要（缺失、空值、不符都阻断）；再对每个登记资产核「安全相对路径（拒绝对路径、`..`/`.`/空段、反斜杠、盘符）→ `realpath` 仍在项目根 / skill 根内 → 类别属白名单」。`release_only` 是发行侧资产、目标项目无落点，显式跳过；其余未知类别拒绝。任一条目不合规即汇总全部问题、**整批拒绝**——前置在任何读取与删除之前，令牌只授权预览范围、不能扩大资产边界。
@@ -524,7 +524,7 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
   用例：`repro/task-replace.py`（双模：注入不登记继承 → 目标断言红；另测「不覆盖继承路径 → 拒且零写入」与「S 未批准、未加入实例」）。
 - **`task-rework`（2026-11-12 交付）**：机制稿 §6.2。`--decision` 的 `choice` 必须为 `返工`/`rework`（**该取值由本文定义**），否则 `WF_SEMANTIC_DECISION`。在 T 的动作里一次固定候选：R 继承 T 的原前置并记 `rework_of=T`，T 的 `prerequisites` 增 R 且 `suspended=true`；**先预检目标碰撞与候选图**（`_prerequisite_graph` + `_find_cycle`，环即 `WF_DEPENDENCY_UNMET`）再落盘。
   **同实例分支**：在 `sequence_changes` 追加 `{kind:"rework", step_id, source_task:T, task_id:R, resume_task:T, decision}`，`cursor.task_id` 临时定位 R，**T 不自动 paused**（R 完成后由 `task-reassess` 按登记返回 T）。**普通任务分支**：T 显式 `paused` 并记 `pause_reason`，出口是「释放写权后在新会话绑定 R」——R **不自动加入实例**，仍须独立批准与开工、**不消费 T 的批准**。
-  **绑定口径（同批新增 `tasks.bind_task_for_write`）**：决策类入口（返工/复评）接受两种绑定——普通任务绑任务本身；**实例内的任务**绑实例且 `cursor.task_id` 指向它（机制稿 §6.1「在途实例的任务只可由绑定该实例且游标正确的会话推进」），写权 scope 相应按 `run` 核。用例：`repro/task-rework.py`（双模：注入不建 T→R 依赖 → 目标断言红）。
+  **绑定口径（同批新增 `tasks.task_write_entry`）**：决策类入口（返工/复评）接受两种绑定——普通任务绑任务本身；**实例内的任务**绑实例且 `cursor.task_id` 指向它（机制稿 §6.1「在途实例的任务只可由绑定该实例且游标正确的会话推进」），写入范围相应按 `run` 核。用例：`repro/task-rework.py`（双模：注入不建 T→R 依赖 → 目标断言红）。
 - **`task-reassess`（2026-11-12 交付，替换首轮「空挂起集直接通过」）**：`tasks.reassess_problems()` 逐条给五种事实——`task_suspended` / `rework_set_non_empty` / `rework_set_all_archived` / `prerequisites_satisfied`（复用 `dependency_blockers`）/ `no_pending_action`（`actions.pending`）。条件不满足**不是失败**：返回 `waiting` + `unmet` + 逐条事实（那正是"还在等返工"的正常状态，不造原因码）；未挂起则幂等返回。满足时清 `suspended`（**保留 `paused`**，不因其他执行候选改暂停状态；仍暂停时出口是 `task-resume`）。返工集合由 `rework_set()` 从**活动与归档**记录重建。用例：`test_rework_reassess.py`（5 例）+ 上面的 repro 第 ④ 步。
 - **`run terminate` 的预览与固定提交步骤（2026-11-12 按机制稿 §7.4、机制稿 §5.1 补齐）**：① `--preview` 只读列出待处置清单——每个已生成任务的 `status/terminal/paused/suspended`、`uncommitted`/`existing_commits`/`downstream`/`unfinished_rework`，未生成步骤、`sequence_changes`、`cursor`、`task_map` 与外部依赖；不写任何记录。② 动作 steps 增 `persist_record`：**终态先落盘并把动作置 `persist_pending`**，有覆盖实例记录路径的 `commit` 授权才按精确路径提交并只读复核（`git ls-files` + `git status` 双核），提交后动作结案 `done`；无授权则停在 `persist_pending` 并如实说明。
   **计划元素形状**：`{object, decision_ref, reason}`，`decision_ref` 可为**单个 Decision 或 Decision 数组**——与 `task-abandon` 的 `--decision` 同形（首项是处置决定，其余可带提交授权），因此不必为同一任务写第二条计划项（先前用两条会被判重复）。
@@ -571,12 +571,11 @@ Check 的固定五步里有四类事实脚本无法自造，各自的入口如�
 - **`cmd_enable` 的「人确认已停用」分支已删除（2026-12-08 人裁）**：不再有 `trellis_disabled_confirmed`/`trellis_loaded` 输入，也不再有 `WF_SEMANTIC_DECISION` 待核档；Trellis 存在即业务写 `WF_FLOW_CONFLICT`，`enable` 只读报告。原 `repro/enable-disabled-branch.py` 用例随口径删除。
 - **巡检整数倍只算不触发（外部 10，**2026-11-12 已交付**）**：`inspect` 会算 `inspection.due`，但归档成功后不提示；设计稿 §5.4 的周期触发退化为「人恰好去看 inspect」。现在 `cmd_archive` 尾部的 `inspection_hint` **复用同一判定**（`_governance_summary` 的 `inspection`），删掉了原先硬编码的 `every = 10` 与「数全部归档（含异常与坏记录）」的第二份算法——两份算法必然漂移成「提示说到点、巡检说没到」。
   **同时修正一处过度压制（本轮发现）**：原先 `inspection.due` 在**任意** `unknown` 非空时都被压成 `null`，而 `unknown` 里混着知识回收窗口的「样本不足 / 路径失联」——于是年轻项目的巡检永远不到点，与机制稿 §8.5「正常归档累计达整数倍即触发」相反。现在只由**让计数不可信**的因素压制：归档记录不完整（`status`/`terminal`/`archived_at` 不合）与 `inspection_every_tasks` 非法。用例：`scripts/tests/wf_runtime/test_inspection_hint.py`（`every=2` + 2 正常 + 3 异常 → 到点；仅异常 → 不到点；键非法 → `unknown`）与既有 `r76`/`r77`。
-- **`task-check` 的验证执行已移出 OS 锁（2026-11-06 登记，**2026-11-12 交付**）**：`cmd_task_check` 的锁内临界区原本覆盖 `run_check` 全程，其中步骤③用 `subprocess.run` 执行人的验证命令——验证命令有多长，互斥窗口就有多长（与机制稿 §4.1「长操作不长期持 OS 锁」冲突）。现在拆三段：
-  ① **锁内准备**（`check.run_check_scope`）：范围核对、知识兜底、`resolve_verifications`、锚点与扫描快照固定——只读文件与记录，不执行任何外部命令；
-  ② **锁外执行**（`check.run_check_execute`）：逐条跑已批准的验证命令并取证，不判 pass、不写记录；
-  ③ **锁内定稿**（`check.run_check_finish`）：重取锁后**重核对象与锚点**，**重算锚点**（与准备段不等即 `WF_CHECK_STALE`，facts 并列 before/after），再走既有的「结束前重算范围核对」与「扫描前后比对」，最后组装记录、写 `check_history` 与回执、结案动作。
-  **不新增判定字段**（口径 A）：锁外窗口的对象稳定性由**既有**两处事实保证——回锁后重算的 `check_anchor`，与 `run_check_finish` 里本来就有的 `scan_after != scan_before → WF_CHECK_STALE`。因此没有把 `writer.checkpoint` 升格为「对象稳定性判据」，也不给已退役的 writer 记录加摘要字段（那需要先回机制稿 §1.4 登记）；代价是「锁外期间对象被改」会让本次 Check 白跑一次（语义正确，只是浪费）。
-  保留的缓解仍在：`verification_timeout_seconds` 给单条命令加上界。用例：`scripts/tests/wf_runtime/test_check_lock_window.py`（3 例：执行段期间别的会话能取到项目锁、锁外期间内容变化被既有比对挡住、`cmd_task_check` 的两段锁与调用顺序）；既有 28 个套件的 `task-check` 覆盖全绿。
+- **`task-check` 的范围/历史/指纹计算与验证执行已移出 OS 锁（2026-11-06 登记，2026-12-17 再收紧）**：`cmd_task_check` 的锁内临界区不再覆盖 `run_check_scope`/`run_check_finish` 的范围核对、历史查询、接续与文件指纹，只保留记录读写：
+  ① **短锁读记录**：状态/计划/批准核验与决定派生，读取任务记录后释放；
+  ② **锁外计算与执行**：`check.run_check_scope`（范围核对、知识兜底、锚点与扫描快照）、`check.run_check_execute`（逐条跑已批准验证并取证）与 `check.run_check_finish`（结束前重算范围、扫描前后比对、组装检查记录）都不占项目锁；
+  ③ **短锁写回**：重取锁后核对任务记录身份与全量记录摘要（变了即 `WF_CHECK_STALE`），再写 `check_prepared`/`check_history`/回执与结案动作；`--prepare` 与 `--finalize` 使用同一读写边界。
+  锁外窗口的对象稳定性由回锁后重算的 `check_anchor`、`run_check_finish` 的 `scan_after != scan_before` 与任务记录摘要核对共同保证。`verification_timeout_seconds` 仍给单条命令加上界。用例：`scripts/tests/wf_runtime/test_check_lock_window.py`（线程/结构断言）与 Check 相关单测。
 - **spec 三段索引已交付（2026-11-06 关闭 第二十五轮复审外部 5）**：两份 checklist 模板新增固定段 `## spec 指针`（含维护说明），`spec.py` 增加 `_sync_checklists`/`_sync_all`：`spec-update` 的 add/rename/delete **同批**更新 `index.md` 与两份 checklist 的指针行（改名同时重写标签与路径，删除移除该行）。用例：`repro/spec-three-part-index.py`（三段逐一断言；注入=只同步索引表则两份 checklist 缺条目，判红）。仍未做：`checklist` 里的**条目语义**（指针只是定位，具体检查项仍由人/纪律维护）；指针区不做「有效性核验」（指向不存在文件时不主动报错）。
 - **`spec` 在身份不可核时整体阻断（外部 6）**：机制稿写的是「只读、不给完整读取回执」，实现走 `WF_IDENTITY_UNRESOLVED` 整体拒绝，方向更保守、无安全风险但严于字面；登记在此，避免被读成已按契约实现。
 - **引导层 Python 版本自检**：解析入口启动即核候选 `--version` ≥ 3.11；`confirm-executor` 已删除，不再有确认步骤。
@@ -682,7 +681,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 | `compatibility.python_min` | `{major: 3, minor: 11}` | 执行器确认与自检 |
 | `compatibility.systems` | `["linux"]` | 锁能力与安装声明 |
 | `compatibility.filesystems` | `{local_only: true, advisory_flock_required: true, network_or_sync_supported: false}` | 装前能力核实 |
-| `compatibility.record_versions` | `{task, run, installation, config, spec}` 各 `{read: [1], write: 1}` | 记录兼容 |
+| `compatibility.record_versions` | `task`/`run` 为 `{read: [2], write: 2}`；`installation`/`config`/`spec` 为 `{read: [1], write: 1}`；不列已退役的 binding/preparation/writer；`read` 只指正常读写/审查/推进，legacy 只读诊断不计入 | 记录兼容 |
 | `compatibility.workflow_versions` | `{read: [1], write: 1}` | 用户定义格式 |
 | `compatibility.rules_digest` | 由 `compute_rules_digest()` 计算（本文 §4.3） | `effective_rule_version` |
 | `assets` | 打包脚本生成：`source_path`、`target_class`、`target_relative`、`kind`、`required`、`file_kind`、`executable`、`digest` | 安装/升级/自检/卸载 |
@@ -741,9 +740,9 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 
 机制稿 §10.3 已定令牌语义；本文只定独立入口各自实现一份时的形状，避免多份实现漂移：
 
-- nonce 取 128 位随机（`secrets.token_hex(16)`），显示为十六进制；校验对象是该次预览对象的规范 JSON 摘要（`sha256:` + 64 hex）。
-- 令牌只在同一交互进程内有效：重新预览即销毁旧 nonce，进程退出后必须重新预览；不写任何持久记录、不作跨会话凭据。
-- `repair.py`、`uninstall.py` 与 `install.py` 各实现一份（设计稿 §1.1 要求 repair/uninstall 单文件且不导入框架运行时；install.py 是发行根入口，同样不导入 `.wf/lib`）；三份的生成、比对、失效行为必须一致，由 **authoring 发布前检查** `scripts/build-wf-release.py --verify-token-parity` 比对（不属于安装期自检，也不是运行期能力）：脚本用显式注入的 `--nonce`（仅测试形态，运行路径不使用）对同一预览对象分别跑三份实现，比对「nonce → 预览摘要 → 校验结果 → 失效后再次校验」四步输出，不一致即拒绝打包。
+- 预览指纹取本次预览对象规范 JSON 摘要的前 8 位十六进制（`sha256:` 摘要派生）；校验对象仍是该次预览对象的完整摘要（`sha256:` + 64 hex）。
+- 令牌只在同一交互进程内有效：重新预览即销毁旧指纹，进程退出后必须重新预览；不写任何持久记录、不作跨会话凭据。确认通道是 `--preview-digest <8位>`（非交互）或终端交互输入（8 位指纹，或 `y`/`yes` 确认当前预览）。
+- `repair.py`、`uninstall.py` 与 `install.py` 各实现一份（设计稿 §1.1 要求 repair/uninstall 单文件且不导入框架运行时；install.py 是发行根入口，同样不导入 `.wf/lib`）；三份的生成、比对、失效行为必须一致，由 **authoring 发布前检查** `scripts/build-wf-release.py --verify-token-parity` 比对（不属于安装期自检，也不是运行期能力）：作者侧加载三份脚本模块，对同一预览对象比对「指纹 → 预览摘要 → 校验结果 → 失效后再次校验」行为，并比对共享维护块；发行脚本不暴露 `--nonce`/`--token-parity-check` 等测试专用旗标。打包/重建时另由 `verify_release_asset_contents` 核对发行资产摘要并拒绝测试专用符号。
 - `repair.py` 只处理维护标记、锁与损坏记录；`--dispose` 与 4 类处置状态机已删除（2026-12-12）。
 - 第三轮已交付的 `upgrade --apply` 由发行根 `install.py` 实现同一规则（不导入 `.wf/lib`；系统级 `wf upgrade` 只解析并转交），算法仍是这一份说明，不另立格式；`--export-deviations` 是只读子操作，不取令牌。
 
@@ -836,7 +835,7 @@ wf self-upgrade [--manager uv|pipx|pip] [--json]
 | D25 | 审查身份声明、报告核对及新鲜度 | `wflib/review.py::launch/import_report/decide`（锚点核对为 `decide` 内联 + `_current_anchor`）、`<skill 根>/wf-review` | 跨轮（首轮就绪） | `审查 CLI 身份确认`、`审查与正常完成（charter T4）` |
 | D26 | 审查读取/外发范围、报告写权与导入 | `wflib/review.py::import_report`、`<skill 根>/wf-review-action` | 跨轮（首轮就绪） | `审查材料外发`、`审查读取范围`、`审查报告写权`、`审查回执锚定` |
 | D27 | 维护回执派生与整文件提交 | 回执只从 `.wf/install/maintenance.jsonl` 读取，派生 `persisted`/`applied_pending_commit`/`pending_check`；持久化核验按可达提交树与工作树表示比较（含删除/eol 转换）；没有 writer 公共字段或处置状态机 | 已完成 | `维护写者` |
-| D28 | 预览令牌签发/校验 | 首轮：`repair.py` 与 `uninstall.py` 各自自含（nonce 生成、绑定预览摘要、同进程失效；规则见本文 §4.5.1，两处必须逐字一致，由发行自检用固定向量比对）。第三轮：`wflib/maintenance.py::preview/token_confirm` 服务 `upgrade --apply` | 跨轮+第三轮 | `判定物与原因码` |
+| D28 | 预览令牌签发/校验 | `repair.py`、`uninstall.py` 与发行根 `install.py` 各自自含（8 位预览指纹、绑定预览摘要、同进程失效；规则见本文 §4.5.1，三处行为与共享块由作者侧校验比对，不暴露测试专用旗标） | 跨轮+第三轮 | `判定物与原因码` |
 | D29 | 固定原因码及输出三档 | `wflib/codes.py`（38 枚，只增不改义：首版 34 + `WF_TARGET_MISSING`/`WF_EXPORT_NOT_AUTHORIZED`/`WF_DELETE_NOT_AUTHORIZED`/`WF_REPO_RULES_NOT_AUTHORIZED`；**后两枚 2026-12-13 人裁 Q1 起只保留 retire-mark**——提交面第二份确认已退役）、`wflib/cli.py::emit/render` | 跨轮 | `判定物与原因码`、`固定流转程序化` |
 | D30 | 模板占位标记集 | `.wf/templates/**` 内占位符、`wflib/templates.py::find_markers/find_value_markers`（批准/开工的唯一消费点）、`payload/install.py::template_marker_problems`（清单 `template_markers.uses` ↔ 发行模板实际位点的双向核对；安装/升级的发行校验与 `scripts/build-wf-release.py::verify_template_markers` 的打包期自检复用同一实现，两处扫描语义由 `test_template_marker_manifest.py` 的 parity 断言钉住）。（2026-11-05 人裁 A：删除无消费点的 `check_markers`，避免复审把死函数当成第二个判定入口；2026-12-09：清单双向核对接进发行校验与打包自检，删除未被消费的运行时弱实现 `marker_uses/double_check` 等） | 跨轮 | `判定物与原因码`、`规划授权` |
 | D31 | 审查适配副本投放、三方升级和卸载覆盖 | 清单 `assets` 的 `wf-review`/`wf-review-action` 行、`wflib/assets.py::compare` | 跨轮（首轮投放）+第三轮 | `审查适配副本`、`资产落点` |
@@ -946,7 +945,7 @@ G 编号沿用机制稿 §12.2（该表已给门禁与场景行的对应），�
 | 连续独立短任务**优先**声明为用户工作流实例 | 同一会话可依次处理短任务；只有确实要复用多步编排时才建实例，实例不是默认形态 |
 | 换独立对象要新开会话、重新 `wf-start` | 写命令显式带 `--task`/`--run` 即可换对象，不需要新会话或启用 |
 | `definition prepare --id` 记录校验结果（可选准备记录） | 子命令只剩 `definition validate`（只读、不写记录）；准备记录 2026-12-11 退役 |
-| 维护确认输入“终端令牌” | 预览指纹：`--preview-digest <8 位>` 或终端输入二选一，非交互合法 |
+| 维护确认输入“终端令牌” | 预览指纹：`--preview-digest <8 位>`、终端输入 8 位指纹或交互输入 `y` 确认当前预览；非交互仍须给旗标 |
 | 写权 / 代次 / 绑定的恢复步骤 | 会话写权与代次已退役；恢复只核记录与 `.wf-lock` 的原子性，业务 WIP 归属按设计稿 §4.4 处置 |
 
 D38（机制/实现分工、使用速查与后续验证责任）仍成立：本文件保留实现轮次证据；**使用口径以发行资产为准**，本章不再复制。

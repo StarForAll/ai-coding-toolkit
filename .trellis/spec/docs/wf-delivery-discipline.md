@@ -77,12 +77,12 @@
 
 ## 4b. 「机制之间是否接上」也是收口面（2026-11-26 六轮复核）
 
-**事实**：`tasks.bind_task_for_write()` 早就正确支持「实例内任务按实例归属 + 游标核验」，但 17 个日常写入口用的是另一套 `_require_binding()`（只认 `binding.object.id == 任务 id`）。结果是 `run advance` 建出的任务**在机制上存在、在流程上不可达**（批准即 `WF_BINDING_MISMATCH`），而两边各自的用例都绿——`run-advance-creates-task` 只验了建任务与幂等，没走到批准。
+**事实**：`tasks.task_write_entry()` 早就正确支持「实例内任务按实例归属 + 游标核验」，但 17 个日常写入口用的是另一套 `_require_binding()`（只认 `binding.object.id == 任务 id`）。结果是 `run advance` 建出的任务**在机制上存在、在流程上不可达**（批准即 `WF_BINDING_MISMATCH`），而两边各自的用例都绿——`run-advance-creates-task` 只验了建任务与幂等，没走到批准。
 
 **Rule（收口时逐条问）**：
 1. 新增/既有机制「被谁消费」而不是「是否存在」：一个能力实现了但入口没接，等于没有；
 2. 端到端断言必须**跨过机制接缝**（本例：建任务 → 批准 → 开工 → Check → 归档 → 实例记 satisfied），只验各段内部成立会把接缝缺陷留在中间；
-3. 接缝两侧若要各自判同一件事（归属解析），收敛成一实现（`write_scope`/`require_held_for`），并把第二个调用面改成转发，不留两套判据。
+3. 接缝两侧若要各自判同一件事（归属解析），收敛成一实现（`write_scope`/`action_holder`），并把第二个调用面改成转发，不留两套判据。
 
 ---
 
@@ -1125,7 +1125,7 @@ verdict = "fail" if open_blocking else "pass"
 
 - 消费者：`grep -rn '<symbol>' docs/workflows/wf/payload scripts | grep -v '/tests/'`——
   零命中即 fail；只命中测试按第 4 条处理。委托型命令（`_task_command("cmd_...")`）要按字符串名一起搜。
-- 事实源：分支读的字段/属性有没有写者？反例（本轮实测）：`gates.support_report` 读
+- 事实源：分支读的字段/属性有没有写者？反例（本轮实测）：`scripts/wf_release_common.support_report` 读
   `handler.wf_delivery_round`，唯一写者 `cli._unavailable` 已零调用，于是"声明已交付却是桩"
   的自检分支永远不执行，而套件仍全绿。
 - 双份判据：改动一处判定时 `grep` 同名语义实现，另一份要么删除、要么转发到同一函数（本文 §4）。
@@ -1328,7 +1328,7 @@ digest = plain_digest(verification)
 
 > **状态（2026-12-11 复核）**：本节描述"会话写权刚退役"的中间态；`cmd_writer`/`writer release`、
 > `bind`、`archive_unpersisted` 现均已不存在。现行只读对象与归属见 §19/§30、设计稿 §4.2/§5.3；
-> 下文第 1、2、3 节的判定（`tasks.write_scope` 单一门禁、`require_held_for` 诊断访问器、侧车意图）
+> 下文第 1、2、3 节的判定（`tasks.write_scope` 单一门禁、`action_holder` 动作来源访问器、侧车意图）
 > 仍有效，"唯一的写权动作是 writer release"与 `bind` 相关条目按历史读取。
 
 **Scope / Trigger**：改动 `docs/workflows/wf/payload/lib/wflib/{writer,cli,tasks,runs,session}.py`
@@ -1352,7 +1352,7 @@ digest = plain_digest(verification)
 - 实例归属/冻结的唯一门禁是 **`tasks.write_scope`**（平台可用、任务存在、实例归属、结案冻结、
   暂停冻结、终态、游标聚焦；实例标识只作事实，不再是门禁）。有正反例断言
   （`scripts/tests/wf_runtime/test_write_scope_gates.py`，逐项注入验证）。
-- `tasks.require_held_for` 是**纯诊断访问器**（返回 holder 视图供 action owner 记录），不做门禁。
+- `tasks.action_holder` 是**纯诊断动作来源访问器**（返回 holder 视图供 action owner 记录），不做门禁。
 - 门禁放在**命令入口**（`cmd_*` / `cli._review_command`），不放域函数：域函数（`review.decide`
   之类）只算判定，直接调用它的场景不该被要求完整会话事实。`task-check` 早就是这个层次。
 
@@ -1624,8 +1624,8 @@ for run, path in runs_mod.iter_runs(root):
 - **`enable` 纯 doctor**：不写/不返回 `activation`；`_needs_activation` 与 `ACTIVATION_EXEMPT` 已删。写命令只要求显式对象。
 - **spec 读取侧车已移除**：不写 `.wf/.runtime/spec-reads/`；`spec --file` 纯读；`task.spec-loaded` 只核策展命中、已策展内容与锚点一致、已策展元数据可解析。结构化规则（`check`/active `clauses`）按实质摘要比较，排版/正文标题变化不阻断；未策展的具体命中是事实，Check 按实际交付路径自动登记策展；显式 `--none` 与命中冲突仍阻断。**非法 glob 按条失效**：`spec.match` 的 `kind=path` 只进 `path_warnings`，合法路径继续参与匹配；`spec --matched` 不因路径坏条目阻断，Check 不把它当门禁。**元数据坏**才区分：`matches=true` 或已策展 → 阻断；无关 → 只进 `unparsed` warning。显式 `--none` 与后来命中冲突也阻断（不是 warning）。`WF_SPEC_INCOMPLETE` 的默认出口必须给可执行修复：修 frontmatter、`task-curate` 刷新或 Finish 人判，不再写“分批读取全文”。
 - **debug 倍数/裁定已退役**：`debug_pending` 只回显 `{verification_id, failures}`；不解析 `debug-ruling`、不计算倍数/覆盖、不自动触发复盘。复盘触发只保留返工/审查 fail；调试判断归 `wf-diagnosing-bugs`。
-- **机械化可用性**：PRD 机读块支持 3+ 反引号（模板用 4）；报告状态行窗口 4096；`--task` 接受精确任务目录 basename；`gate` 缺省 `before_archive`；路径规则为“任务上下文的裸文件名先任务目录、带目录按 cwd、`.wf/` 前缀按项目根”，`--out`、`--review-notes` 与全部走 `resolve_input_path` 的任务读入旗标同规则；实例/定义命令没有任务目录，裸文件名按 cwd。
-- **保留项**：实例子系统是实际需要的能力，不是删除候选；Trellis 硬门禁是有意强阻断，迁移前阻断一切业务；`writer.save/maintenance_acquire/release/holder_ref`、`gates.support_report/required_step_specs`、`paths.safe_write_target`、`lock.holder_mark` 有 dev/release/测试消费者，不是死代码。
+- **机械化可用性**：PRD 机读块支持 3+ 反引号（模板用 4）；报告状态行窗口 4096；`--task` 接受精确任务目录 basename；`gate` 缺省 `before_archive`；路径规则为“任务上下文的裸文件名先草稿区、再任务目录、带目录按 cwd、`.wf/` 前缀按项目根”，`--out`、`--review-notes` 与全部走 `resolve_input_path` 的任务读入旗标同规则；实例/定义命令没有任务目录，裸文件名按 cwd。
+- **保留项**：实例子系统是实际需要的能力，不是删除候选；Trellis 硬门禁是有意强阻断，迁移前阻断一切业务；`writer.save/maintenance_acquire/release/holder_ref`、`scripts/wf_release_common.support_report/required_step_specs`、`paths.safe_write_target`、`lock.holder_mark` 有 dev/release/测试消费者，不是死代码。
 
 **Validation & Error Matrix**：
 
@@ -2054,8 +2054,8 @@ for run, path in runs_mod.iter_runs(root):
   `reliance` 三档与英文枚举只在"可选严格形态"出现，取值拼写只按 `wf help review-decide` 的 inputs。
   两条硬规则不变：blocking 关闭须有修复侧 `v:`/`p:`/`d:` 证据；报告锚点须与当前 Check 一致。
 - **删死码前先做全域证据**：按 `\b名称\b` 同时 grep `docs/workflows/wf` 与 `scripts`（含 `scripts/tests`、
-  authoring 工具），只删仅剩定义行的函数；`gates.support_report`、`paths.safe_write_target`、
-  `gates.required_step_specs`、`review.exiting_evidence`、`writer.maintenance_acquire/release`
+  authoring 工具），只删仅剩定义行的函数；`scripts/wf_release_common.support_report`、`paths.safe_write_target`、
+  `scripts/wf_release_common.required_step_specs`、`review.exiting_evidence`、`writer.maintenance_acquire/release`
   被 `wf-dev-deploy.py`/`wf-release-common.py`/测试消费，不是死代码。删后重跑同一 grep 并修掉
   文档里的函数名引用（如实现稿的 `_runtime_current_task`）。
 - **改设计稿/索引后同批刷新机制稿 §0.1 输入摘要**：`validate-wf-design.py` 按 sha256 比对设计稿与索引；
