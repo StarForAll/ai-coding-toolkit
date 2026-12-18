@@ -27,7 +27,7 @@
     「完整读取」，也不作为通过凭据；
   - 已策展文件的当前内容与锚点记录不符（spec 哈希变）→ Check 阻断/重查；
   - 元数据不可解析：**命中本任务或已策展条目 → Check 阻断**（`path_problems` 列出；`task-check`
-    入口还有策展清单预检）；**开工只作 warning**（`facts.spec_unparsed`，开工是提示面、Check 是执法面）；
+    入口还有策展清单预检）；**开工与 Check 共用同一规则有效性判据**：命中本任务或已策展条目的元数据不可解析阻断（无关条目只 warning，见 `facts.spec_unparsed`）；
     `spec --matched` 只对 `matches=true` 的元数据坏条目拒绝；无关条目列 `facts.unparsed` 警告；
   - **非法 glob 按条失效**：只作 `path_warnings` 提示，合法路径继续参与匹配；不因同一条规则里
     另一个坏条目前置阻断本任务；整段解析不可靠才整文件不可路由；
@@ -41,7 +41,7 @@
   **已读但到期/`extracted` 的条目是事实面**：依赖它就先核实（`spec-update` 更新 `verified_at` 并给证据），
   否则在 purpose 写「依赖但未核实」及原因；Check 不因这类条目阻断，Finish 人判时在归档预览的 `spec_stale`
   里可见（设计稿 §6.4）。`--none` 只覆盖“无相关规则”，不覆盖机制算出的命中。
-- 出口：截断提示未处理、已策展内容与锚点不符、Check 核到命中本任务或已策展条目的元数据不可解析、**显式 `--none` 与已算出的命中冲突** → `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按判定表处置后重跑；**只是"没读"不阻断**（`spec.uncurated` 是事实）；开工对元数据不可解析只提示、不阻断（Check 执法）；计划触碰面无具体命中时由 Check 按实际交付路径复核，不要求先声明 `--none`。
+- 出口：截断提示未处理、已策展内容与锚点不符、Check 核到命中本任务或已策展条目的元数据不可解析、**显式 `--none` 与已算出的命中冲突** → `WF_SPEC_INCOMPLETE`（Check 的覆盖核对逐条列出规则名），按判定表处置后重跑；**只是"没读"不阻断**（`spec.uncurated` 是事实）；无关条目的元数据不可解析只提示（命中本任务或已策展条目在开工与 Check 都阻断）；计划触碰面无具体命中时由 Check 按实际交付路径复核，不要求先声明 `--none`。
 
 ### task.work-satisfied [required · once]
 

@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 
-from . import paths as paths_mod
+from . import eligibility, paths as paths_mod
 from . import records
 from .paths import join
 
@@ -153,6 +153,97 @@ def rule_digest(metadata):
     return records.H("wf-spec-rule-v1", payload)
 
 
+def rule_status(root, path, *, matched=None, depends=None):
+    """规则有效性的唯一判定（按问题分开回答，不合并成一个布尔）。
+
+    回答：文件是否存在 / 是否可读 / 是否可解析 / 元数据是否合法 / 是否适用 /
+    规则实质摘要 / 当前任务是否依赖该规则 / 是否仍可作为旧 Check 的依据。
+    `matched` 由调用方按同一 `match` 计算（规则是否命中当前任务候选路径）；
+    `depends` 表示当前任务是否依赖该规则（命中或已策展未解除）。
+    """
+    absolute = join(root, path)
+    _raw_digest, cause, reason = records.file_digest_state(absolute)
+    exists = cause != "missing"
+    readable = cause is None
+    if not exists or not readable:
+        state = "missing" if not exists else "unreadable"
+        problems = ["file missing"] if not exists else [f"unreadable: {reason}"]
+        return {
+            "path": path,
+            "exists": exists,
+            "readable": readable,
+            "parseable": False,
+            "metadata_valid": False,
+            "routable": False,
+            "state": state,
+            "active": False,
+            "applicable": matched,
+            "depends": depends,
+            "current_task_depends": depends,
+            "digest": None,
+            "usable_as_check_basis": False,
+            "problems": problems,
+            "parse_problems": problems,
+            "metadata_problems": [],
+            "path_problems": [],
+            "status": None,
+            "violation": None,
+        }
+    info = load_spec(root, path)
+    violation = info.get("violation")
+    parse_problems = list(info.get("parse_problems") or [])
+    metadata_problems = list(info.get("metadata_problems") or [])
+    path_problems = list(info.get("path_problems") or [])
+    parseable = not violation and not parse_problems
+    metadata_valid = parseable and not metadata_problems
+    metadata = info.get("metadata") or {}
+    status_value = metadata.get("status") if parseable else None
+    if violation:
+        state = "unroutable"
+    elif parse_problems:
+        state = "frontmatter_invalid"
+    elif metadata_problems:
+        state = "metadata_invalid"
+    elif status_value != "active":
+        state = "inactive"
+    else:
+        state = "ok"
+    active = state == "ok"
+    digest = rule_digest(metadata) if metadata_valid else None
+    return {
+        "path": path,
+        "exists": True,
+        "readable": True,
+        "parseable": parseable,
+        "metadata_valid": metadata_valid,
+        "routable": bool(info.get("routable")),
+        "state": state,
+        "active": active,
+        "applicable": matched,
+        "depends": depends,
+        "current_task_depends": depends,
+        "digest": digest,
+        "usable_as_check_basis": bool(active and depends is not False),
+        "problems": parse_problems + metadata_problems,
+        "parse_problems": parse_problems,
+        "metadata_problems": metadata_problems,
+        "path_problems": path_problems,
+        "status": status_value,
+        "violation": violation,
+    }
+
+
+def rule_content_problems(relative, content):
+    """写入前对规则正文的同一判据（baseline-apply / spec-update 共用）。"""
+    if not str(relative).startswith(".wf/spec/") or is_structure_file(relative):
+        return []
+    metadata, parse_problems = parse_frontmatter_text(content)
+    if parse_problems:
+        return list(parse_problems)
+    metadata_problems, _valid_paths, _path_problems = validate_metadata(metadata)
+    return list(metadata_problems)
+
+
 def curation_digest_changed(entry, current_rule_digest):
     """策展记录与当前规则是否不同（唯一判定）。
 
@@ -189,14 +280,17 @@ def load_spec(root, relative):
     violation = path_violation(root, relative)
     if violation:
         return {"path": relative, "metadata": {}, "paths": [], "problems": [f"unroutable: {violation}"],
+                "parse_problems": [f"unroutable: {violation}"], "metadata_problems": [],
                 "path_problems": [], "routable": False, "violation": violation, "digest": None}
-    metadata, problems = parse_frontmatter(absolute)
+    metadata, parse_problems = parse_frontmatter(absolute)
     errors, valid_paths, path_problems = validate_metadata(metadata)
+    problems = list(parse_problems) + list(errors)
     # 整段解析/元数据不可靠 → 整文件不可路由；单条路径非法只失效该条
-    routable = not problems and not errors
+    routable = not parse_problems and not errors
     return {"path": relative, "metadata": metadata, "paths": valid_paths,
-            "problems": problems + errors, "path_problems": path_problems,
-            "routable": routable, "digest": records.file_digest(absolute)}
+            "problems": problems, "parse_problems": list(parse_problems),
+            "metadata_problems": list(errors), "path_problems": path_problems,
+            "routable": routable, "digest": records.file_digest_state(absolute)[0]}
 
 
 # `.wf/spec/` 顶层由框架模板定义的结构文件（索引与两份 checklist），不是规则：
@@ -256,7 +350,9 @@ def match(root, candidate_paths):
     for entry in all_specs(root):
         routable = bool(entry.get("routable", not entry.get("problems")))
         matched_entry = False
-        if entry["metadata"].get("status") == "active":
+        # 可路由规则只在 status=active 时参与命中；不可路由规则仍按合法 paths 计算
+        # 是否命中当前候选面（用于区分“命中本任务的坏规则”与“无关坏规则”）。
+        if entry["metadata"].get("status") == "active" or not routable:
             for candidate in candidate_paths:
                 key = sort_key(entry, candidate)
                 if key is None:
@@ -387,19 +483,21 @@ def _iter_all_tasks(root):
 
 
 def _sync_curation_paths(root, old_path, new_path, current_task_id=None):
-    """改名同步活动任务的策展引用（只改路径与哈希，机制稿 §8.4）。"""
+    """改名同步活动任务的策展引用（只改路径与哈希，机制稿 §8.4）。
+
+    只写允许被间接修改的记录（当前 schema、未归档/未终态）；归档、终态与旧 schema
+    的旧路径是历史证据，不改。先收集整批更新再写，避免部分对象先写。
+    """
     from . import tasks as tasks_mod
     import os
 
-    from . import actions as actions_mod
-
     digest = records.file_digest(join(root, new_path))
+    updates = []
     for directory, task in tasks_mod.iter_tasks(root):
-        # 已归档任务的旧路径是历史证据，不强改（设计稿 §6.3）
-        if task.get("status") == "archived" or task.get("terminal"):
+        record_eligibility = eligibility.task_record(task)
+        if not record_eligibility["indirect_write"]:
             continue
         # 冲突已在 validate_changes 前置判定；此处只同步，不再中断
-
         changed = False
         for entry in task.get("curation") or []:
             if entry.get("path") == old_path:
@@ -410,7 +508,9 @@ def _sync_curation_paths(root, old_path, new_path, current_task_id=None):
             # 包络字段与常规写入一致（机制稿 §1.2）：窄写入也 bump 版本与时间
             task["revision"] = int(task.get("revision") or 0) + 1
             task["updated_at"] = records.now_str()
-            records.write_json(os.path.join(directory, "task.json"), task)
+            updates.append((directory, task))
+    for directory, task in updates:
+        records.write_json(os.path.join(directory, "task.json"), task)
 
 
 CHECKLISTS = (".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md")
@@ -516,8 +616,8 @@ def _active_dependencies(root, path):
 
     dependents = []
     for task_path, task in _iter_all_tasks(root):
-        if (task.get("status") == "archived" or task.get("terminal")
-                or tasks_mod.task_legacy_problem(task)):
+        record_eligibility = eligibility.task_record(task)
+        if not record_eligibility["indirect_write"]:
             continue
         for entry in task.get("curation") or []:
             if entry.get("path") == path and not entry.get("released"):
@@ -528,8 +628,14 @@ def _active_dependencies(root, path):
 
 
 def _release_dependencies(root, dispositions):
-    """人已解除活动依赖的写入（只改策展条目的 released 字段，机制稿 §8.4）。"""
+    """人已解除活动依赖的写入（只改策展条目的 released 字段，机制稿 §8.4）。
+
+    整批核对所有受影响对象后再写：归档/终态/旧 schema 记录一律拒绝（不得被间接改写）。
+    """
     from . import tasks as tasks_mod
+
+    updates = {}
+    import os
 
     for entry in dispositions:
         if not isinstance(entry, dict):
@@ -551,11 +657,22 @@ def _release_dependencies(root, dispositions):
         directory = tasks_mod.task_dir(root, task_id)
         if not directory:
             raise SpecError("WF_HISTORY_UNRESOLVED", {"reason": "task not found", "task": task_id})
-        import os
-
-        task = records.load_json(os.path.join(directory, "task.json"))
+        task = updates.get(directory)
+        if task is None:
+            task = records.load_json(os.path.join(directory, "task.json"))
         if not isinstance(task, dict):
             raise SpecError("WF_RECORD_INVALID", {"task": task_id})
+        record_eligibility = eligibility.task_record(task)
+        if not record_eligibility["schema_current"]:
+            raise SpecError("WF_RECORD_INVALID", dict(
+                eligibility.task_legacy_problem(task) or {},
+                task=task_id,
+                reason="legacy task schema is read-only; release cannot modify it"))
+        if not record_eligibility["indirect_write"]:
+            raise SpecError("WF_BINDING_MISMATCH", {
+                "reason": "task is archived or terminal; record writes are frozen",
+                "task": task_id, "status": task.get("status"),
+                "terminal": task.get("terminal")})
         found = False
         released = entry.get("released") if isinstance(entry.get("released"), dict) else {}
         for item in task.get("curation") or []:
@@ -575,6 +692,8 @@ def _release_dependencies(root, dispositions):
         # 与常规写入一致地 bump 包络（机制稿 §1.2）
         task["revision"] = int(task.get("revision") or 0) + 1
         task["updated_at"] = records.now_str()
+        updates[directory] = task
+    for directory, task in updates.items():
         records.write_json(os.path.join(directory, "task.json"), task)
 
 
@@ -610,7 +729,7 @@ def _check_reference_conflicts(root, old_paths, current_task_id=None):
 
     pending = []
     for directory, task in tasks_mod.iter_tasks(root):
-        if task.get("status") == "archived" or task.get("terminal"):
+        if not eligibility.task_record(task)["indirect_write"]:
             continue
         if current_task_id and task.get("id") == current_task_id:
             continue  # 本次变更自身的在途动作不算冲突
@@ -750,17 +869,281 @@ def normalize_changes(changes):
 
 
 
-def validate_changes(root, changes, resume=False, current_task_id=None):
-    """整批预校验：结构、路径、重命名源目标、删除前的依赖解除目标；不写任何文件。
+def _state_of(root, relative):
+    absolute = join(root, paths_mod.normalize(relative))
+    digest, cause, _reason = records.file_digest_state(absolute)
+    return {"path": relative, "exists": cause != "missing", "digest": digest}
 
-    resume=True 时按「已落盘事实」识别已完成步骤：改名源已不存在但目标存在、删除目标已不存在，
-    均视为该步已完成而跳过前置校验（其余检查不放松）。
+
+def _same_state(left, right):
+    return bool(left.get("exists") == right.get("exists")
+                and left.get("digest") == right.get("digest"))
+
+
+def _capture_one_before_image(root, change):
+    operation = change.get("operation")
+    old_paths = _path_list(change, "old_paths")
+    new_paths = _path_list(change, "new_paths")
+    sources = list(old_paths) if operation in ("delete", "disable", "rename", "merge") else []
+    targets = [] if operation in ("delete", "disable") else list(new_paths)
+    return {
+        "operation": operation,
+        "sources": [_state_of(root, relative) for relative in sources],
+        "targets": [_state_of(root, relative) for relative in targets],
+    }
+
+
+def capture_before_images(root, changes):
+    """机制取得前像（整批）：不依赖调用方填写的 `before_digests`。"""
+    normalized = normalize_changes(changes)
+    if not isinstance(normalized, list):
+        return []
+    return [_capture_one_before_image(root, change)
+            if isinstance(change, dict) else {} for change in normalized]
+
+
+def _declared_before_image(root, change):
+    """直接调用内部应用函数时按 change.before_digests 构造前像。
+
+    生产入口始终传入机制取得并登记在动作里的前像；这里不把 `before_digests`
+    当作生产判据。
     """
+    image = _capture_one_before_image(root, change)
+    before = change.get("before_digests") or []
+    if not before:
+        return image
+    operation = change.get("operation")
+    declared = (_path_list(change, "old_paths")
+                if operation in ("delete", "disable", "rename")
+                else _path_list(change, "new_paths"))
+    for index, relative in enumerate(declared):
+        if index >= len(before) or before[index] is None:
+            continue
+        for group in ("sources", "targets"):
+            for item in image[group]:
+                if item.get("path") == relative:
+                    item["exists"] = True
+                    item["digest"] = before[index]
+    return image
+
+
+def _check_declared_before_digests(root, change, before_image):
+    declared = change.get("before_digests") or []
+    if not declared:
+        return
+    operation = change.get("operation")
+    targets = (_path_list(change, "old_paths")
+               if operation in ("delete", "disable", "rename")
+               else _path_list(change, "new_paths"))
+    lookup = {}
+    for group in ("sources", "targets"):
+        for item in (before_image or {}).get(group) or []:
+            lookup[item.get("path")] = item
+    for index, relative in enumerate(targets):
+        if index >= len(declared) or declared[index] is None:
+            continue
+        expected = declared[index]
+        item = lookup.get(relative)
+        current = _state_of(root, relative)
+        if item is None or not item.get("exists") or item.get("digest") != expected:
+            raise SpecError(
+                "WF_RECORD_INVALID",
+                {"reason": "target changed after approval (before-image mismatch)",
+                 "path": relative, "expected_before": expected,
+                 "current": current.get("digest"),
+                 "exits": ["按当前内容重新取前像并重新批准",
+                           "先处置批准之后的改动，再用原前像重试"]},
+            )
+
+
+def _expected_after_digest(content):
+    return "sha256:" + hashlib.sha256(str(content).encode("utf-8")).hexdigest()
+
+
+def _content_decision(root, relative, before_item, expected_after, resume):
+    current = _state_of(root, relative)
+    if resume and current["exists"] and current["digest"] == expected_after:
+        return "skip"
+    if _same_state(current, before_item):
+        return "apply"
+    if not resume:
+        raise SpecError(
+            "WF_RECORD_INVALID",
+            {"reason": "target changed after approval (before-image mismatch)",
+             "path": relative, "expected_before": before_item.get("digest"),
+             "current": current.get("digest"), "expected_after": expected_after,
+             "exits": ["按当前内容重新取前像并重新批准",
+                       "先处置批准之后的改动，再用原前像重试"]},
+        )
+    raise SpecError(
+        "WF_SEMANTIC_DECISION",
+        {"reason": "resume target changed after the interruption",
+         "path": relative, "expected_before": before_item.get("digest"),
+         "current": current.get("digest"), "expected_after": expected_after,
+         "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]},
+    )
+
+
+def _change_plan(root, change, before_image, resume):
+    """单条变更的整批判定（零写入）：返回每个源/目标的 apply/skip 决定。"""
+    operation = change.get("operation")
+    before_image = before_image or _capture_one_before_image(root, change)
+    before_sources = {item.get("path"): item for item in before_image.get("sources") or []}
+    before_targets = {item.get("path"): item for item in before_image.get("targets") or []}
+    old_paths = _path_list(change, "old_paths")
+    new_paths = _path_list(change, "new_paths")
+    plan = {"operation": operation, "sources": {}, "targets": {}}
+
+    if operation == "rename":
+        source, target = old_paths[0], new_paths[0]
+        before_source = before_sources.get(source) or {"path": source, "exists": False, "digest": None}
+        before_target = before_targets.get(target) or {"path": target, "exists": False, "digest": None}
+        current_source = _state_of(root, source)
+        current_target = _state_of(root, target)
+        if not resume:
+            if not before_source.get("exists"):
+                raise SpecError("WF_PATH_INVALID", {"path": source, "reason": "source missing"})
+            if not _same_state(current_source, before_source):
+                raise SpecError("WF_RECORD_INVALID",
+                                {"reason": "target changed after approval (before-image mismatch)",
+                                 "path": source, "expected_before": before_source.get("digest"),
+                                 "current": current_source.get("digest")})
+            if before_target.get("exists") or current_target.get("exists"):
+                raise SpecError("WF_TARGET_COLLISION", {"path": target})
+            plan["sources"][source] = "apply"
+            plan["targets"][target] = "apply"
+            return plan
+        if current_source.get("exists") and _same_state(current_source, before_source):
+            if current_target.get("exists"):
+                raise SpecError("WF_SEMANTIC_DECISION",
+                                {"reason": "resume target changed after the interruption",
+                                 "source": source, "target": target,
+                                 "expected_before": before_source.get("digest"),
+                                 "source_now": current_source.get("digest"),
+                                 "target_now": current_target.get("digest"),
+                                 "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
+            plan["sources"][source] = "apply"
+            plan["targets"][target] = "apply"
+            return plan
+        if not current_source.get("exists") and current_target.get("exists"):
+            expected = before_source.get("digest")
+            if expected is None or current_target.get("digest") == expected:
+                plan["sources"][source] = "skip"
+                plan["targets"][target] = "skip"
+                return plan
+        raise SpecError("WF_SEMANTIC_DECISION",
+                        {"reason": "resume target changed after the interruption",
+                         "source": source, "target": target,
+                         "expected_before": before_source.get("digest"),
+                         "source_now": current_source.get("digest"),
+                         "target_now": current_target.get("digest"),
+                         "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
+
+    if operation in ("delete", "disable"):
+        for relative in old_paths:
+            before_item = before_sources.get(relative) or {"path": relative,
+                                                           "exists": False, "digest": None}
+            current = _state_of(root, relative)
+            if not resume:
+                if not before_item.get("exists") or not current.get("exists"):
+                    raise SpecError("WF_PATH_INVALID", {"path": relative, "reason": "target missing"})
+                if not _same_state(current, before_item):
+                    raise SpecError(
+                        "WF_RECORD_INVALID",
+                        {"reason": "target changed after approval (before-image mismatch)",
+                         "path": relative, "expected_before": before_item.get("digest"),
+                         "current": current.get("digest")})
+                plan["sources"][relative] = "apply"
+                continue
+            if operation == "delete":
+                if not current.get("exists"):
+                    plan["sources"][relative] = "skip"
+                elif _same_state(current, before_item):
+                    plan["sources"][relative] = "apply"
+                else:
+                    raise SpecError(
+                        "WF_SEMANTIC_DECISION",
+                        {"reason": "resume target changed after the interruption",
+                         "path": relative, "operation": operation,
+                         "expected_before": before_item.get("digest"),
+                         "current": current.get("digest"),
+                         "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
+            else:
+                if current.get("exists") and _same_state(current, before_item):
+                    plan["sources"][relative] = "apply"
+                elif current.get("exists"):
+                    metadata, problems = parse_frontmatter(join(root, relative))
+                    if not problems and metadata.get("status") == "disabled":
+                        raise SpecError(
+                            "WF_SEMANTIC_DECISION",
+                            {"reason": "target already disabled but cannot be proven to be this action's result",
+                             "path": relative, "looks_already_disabled": True,
+                             "exits": ["确认该停用确由本动作完成，再补齐索引",
+                                       "按外部改动处置后重跑"]})
+                    raise SpecError(
+                        "WF_SEMANTIC_DECISION",
+                        {"reason": "resume target changed after the interruption",
+                         "path": relative, "operation": operation,
+                         "expected_before": before_item.get("digest"),
+                         "current": current.get("digest"),
+                         "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
+                else:
+                    raise SpecError(
+                        "WF_SEMANTIC_DECISION",
+                        {"reason": "resume target changed after the interruption",
+                         "path": relative, "operation": operation,
+                         "expected_before": before_item.get("digest"),
+                         "current": current.get("digest"),
+                         "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
+        return plan
+
+    content = change.get("content")
+    expected_after = _expected_after_digest(content)
+    if operation == "merge":
+        for relative in old_paths:
+            before_item = before_sources.get(relative) or {"path": relative,
+                                                           "exists": False, "digest": None}
+            current = _state_of(root, relative)
+            if not before_item.get("exists") or not _same_state(current, before_item):
+                raise SpecError(
+                    "WF_SEMANTIC_DECISION" if resume else "WF_RECORD_INVALID",
+                    {"reason": "merge source identity changed or missing",
+                     "path": relative,
+                     "expected_before": before_item.get("digest"),
+                     "current": current.get("digest"),
+                     "exits": ["重新取前像并核对参与合并的文件", "先处置外部改动再续做"]})
+            plan["sources"][relative] = "apply"
+    for relative in new_paths:
+        before_item = before_targets.get(relative) or {"path": relative,
+                                                       "exists": False, "digest": None}
+        current = _state_of(root, relative)
+        if operation == "add" and not resume and before_item.get("exists"):
+            raise SpecError("WF_TARGET_COLLISION",
+                            {"path": relative, "reason": "add target already exists"})
+        if operation == "update" and not resume and not before_item.get("exists"):
+            raise SpecError("WF_PATH_INVALID",
+                            {"path": relative, "reason": "update target missing"})
+        decision = _content_decision(root, relative, before_item, expected_after, resume)
+        if decision == "apply" and operation == "add" and not resume:
+            if current.get("exists"):
+                raise SpecError("WF_TARGET_COLLISION",
+                                {"path": relative, "reason": "add target already exists"})
+        plan["targets"][relative] = decision
+    return plan
+
+
+def validate_changes(root, changes, resume=False, current_task_id=None, before_images=None):
+    """整批预校验：结构、路径、重命名源目标、删除前的依赖解除目标、前像；不写任何文件。"""
     from . import tasks as tasks_mod
 
     if not isinstance(changes, list):
         raise SpecError("WF_RECORD_INVALID", {"reason": "changes must be an array"})
     changes = normalize_changes(changes)      # 唯一事实：下游不再碰原始字段
+    if before_images is None:
+        before_images = capture_before_images(root, changes)
+    if not isinstance(before_images, list) or len(before_images) != len(changes):
+        raise SpecError("WF_RECORD_INVALID",
+                        {"reason": "before images must align with the change set"})
     for change in changes:
         if not isinstance(change, dict):
             raise SpecError("WF_RECORD_INVALID", {"reason": "change entry must be an object"})
@@ -769,14 +1152,12 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
             raise SpecError("WF_DEFINITION_INVALID", {"reason": f"unknown spec operation: {operation}"})
         old_paths = _path_list(change, "old_paths")
         new_paths = _path_list(change, "new_paths")
-        root_real = os.path.realpath(str(root))
         for relative in old_paths + new_paths:
             try:
                 normalized = paths_mod.normalize(relative)
             except paths_mod.InvalidPath as exc:
                 raise SpecError("WF_PATH_INVALID", {"path": relative, "reason": str(exc)})
             if not paths_mod.write_target_allowed(normalized):
-                # 与 baseline-apply 共用同一白名单：控制记录一律拒绝（设计稿 §7.3）
                 raise SpecError("WF_SCOPE_UNRESOLVED",
                                 {"reason": "spec change target not in the writable class",
                                  "path": normalized, "allowed": paths_mod.write_target_allowed_list()})
@@ -801,6 +1182,16 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
                 task = records.load_json(os.path.join(directory, "task.json"))
                 if not isinstance(task, dict):
                     raise SpecError("WF_RECORD_INVALID", {"task": task_id})
+                record_eligibility = eligibility.task_record(task)
+                if not record_eligibility["schema_current"]:
+                    raise SpecError("WF_RECORD_INVALID", dict(
+                        eligibility.task_legacy_problem(task) or {}, task=task_id,
+                        reason="legacy task schema is read-only; release cannot modify it"))
+                if not record_eligibility["indirect_write"]:
+                    raise SpecError("WF_BINDING_MISMATCH", {
+                        "reason": "task is archived or terminal; record writes are frozen",
+                        "task": task_id, "status": task.get("status"),
+                        "terminal": task.get("terminal")})
                 if not any(item.get("path") == path for item in task.get("curation") or []):
                     raise SpecError("WF_RECORD_INVALID",
                                     {"reason": "curation entry not found", "task": task_id, "path": path})
@@ -823,20 +1214,10 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
                          "dependents": dependents,
                          "exits": ["先在该任务解除依赖", "推迟删除", "指定替代文件"]},
                     )
-            continue
-        if operation == "rename":
+        elif operation == "rename":
             if len(old_paths) != 1 or len(new_paths) != 1:
                 raise SpecError("WF_RECORD_INVALID", {"reason": "rename requires one old and one new path"})
-            source_exists = os.path.exists(join(root, old_paths[0]))
-            target_exists = os.path.exists(join(root, new_paths[0]))
-            if resume and not source_exists and target_exists:
-                continue
-            if not source_exists:
-                raise SpecError("WF_PATH_INVALID", {"path": old_paths[0], "reason": "source missing"})
-            if target_exists:
-                raise SpecError("WF_TARGET_COLLISION", {"path": new_paths[0]})
-            continue
-        if not new_paths or not isinstance(change.get("content"), str):
+        elif not new_paths or not isinstance(change.get("content"), str):
             raise SpecError("WF_SEMANTIC_DECISION", {"reason": f"{operation} requires new_paths and content"})
 
     # 知识拒绝项（机制稿 §8.4）：结构与「只增不改」在写入前一次核完
@@ -851,39 +1232,31 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
             raise SpecError("WF_SEMANTIC_DECISION",
                             {"reason": "rejection item rejected by schema", "problems": problems})
 
-    # 首跑也要核前像（实现稿 §2.3.11「spec-update 的 update 首跑不核前像」）：
-    # 批准与写入之间文件被改过，`_apply_change` 会静默覆盖；续做分支的三态判定只在 resume=True 生效，
-    # 因此这里对**登记过前像**的条目做同一比对。零写入（整批校验段）。
-    if not resume:
-        for change in changes:
-            before = change.get("before_digests") or []
-            if not before:
-                continue
-            operation = change.get("operation")
-            # rename 的前像语义与续做分支（_resume_decision_rename：核 source）一致——
-            # 批准与改名之间被改的是源文件；核 target（改名前还不存在）必然误拒。
-            targets = (_path_list(change, "old_paths")
-                       if operation in ("delete", "disable", "rename")
-                       else _path_list(change, "new_paths"))
-            for index, relative in enumerate(targets):
-                expected = before[index] if index < len(before) else None
-                if expected is None:
-                    continue
-                absolute = join(root, paths_mod.normalize(relative))
-                current = records.file_digest(absolute) if os.path.exists(absolute) else None
-                if current == expected:
-                    continue
-                raise SpecError(
-                    "WF_RECORD_INVALID",
-                    {"reason": "target changed after approval (before-image mismatch)",
-                     "path": relative, "expected_before": expected, "current": current,
-                     "exits": ["按当前内容重新取前像并重新批准",
-                               "先处置批准之后的改动，再用原前像重试"]},
-                )
+    # 规则正文的元数据在写入前按同一判据校验（add/update/merge 写 spec 规则时）
+    for change in changes:
+        operation = change.get("operation")
+        if operation in ("delete", "disable", "rename"):
+            continue
+        content = change.get("content")
+        if not isinstance(content, str):
+            continue
+        for relative in _path_list(change, "new_paths"):
+            problems = rule_content_problems(paths_mod.normalize(relative), content)
+            if problems:
+                raise SpecError("WF_RECORD_INVALID",
+                                {"reason": "spec rule content has invalid metadata",
+                                 "path": relative, "problems": problems,
+                                 "exits": ["按 .wf/templates/spec/rule.md 修正 frontmatter 后重试"]})
+
+    # 前像核对（机制取得，零写入）：整批逐条判定，全部通过才允许应用
+    for index, change in enumerate(changes):
+        before_image = before_images[index]
+        _check_declared_before_digests(root, change, before_image)
+        _change_plan(root, change, before_image, resume)
 
     # R19：整批候选冲突（源唯一、目标唯一、目标不得是另一变更的源）
     sources, targets = [], []
-    for index, change in enumerate(changes):     # change 已在入口归一为数组
+    for index, change in enumerate(changes):
         for path in change.get("old_paths") or []:
             sources.append((index, paths_mod.normalize(path)))
         for path in change.get("new_paths") or []:
@@ -910,13 +1283,18 @@ def validate_changes(root, changes, resume=False, current_task_id=None):
     return True
 
 
-def apply_changes(root, changes, task, resume=False, current_task_id=None):
+def apply_changes(root, changes, task, resume=False, current_task_id=None, before_images=None):
     """按变更集应用；先整批校验（零写入），再逐条应用，写失败映射为结构化退出码。"""
-    validate_changes(root, changes, resume=resume, current_task_id=current_task_id)
+    changes = normalize_changes(changes)
+    if before_images is None:
+        before_images = capture_before_images(root, changes)
+    validate_changes(root, changes, resume=resume, current_task_id=current_task_id,
+                     before_images=before_images)
     applied = []
-    for change in changes:
+    for index, change in enumerate(changes):
         try:
-            _apply_change(root, change, task, applied, resume=resume)
+            _apply_change(root, change, task, applied, resume=resume,
+                          before_image=before_images[index])
         except OSError as exc:
             raise SpecError("WF_PERSISTENCE_FAILED",
                             {"reason": f"写入失败：{exc}", "operation": change.get("operation"),
@@ -924,11 +1302,17 @@ def apply_changes(root, changes, task, resume=False, current_task_id=None):
     return applied
 
 
-def _apply_change(root, change, task, applied, resume=False):
+def _apply_change(root, change, task, applied, resume=False, before_image=None):
     change = dict(change or {})
     for key in ("old_paths", "new_paths"):
         if key in change:
-            change[key] = _path_list(change, key)   # 应用前再归一一次（本函数也可能被单独调用）
+            change[key] = _path_list(change, key)
+    if before_image is None:
+        if resume and change.get("before_digests"):
+            before_image = _declared_before_image(root, change)
+        else:
+            before_image = _capture_one_before_image(root, change)
+    plan = _change_plan(root, change, before_image, resume)
     operation = change.get("operation")
     old_paths = change.get("old_paths") or []
     new_paths = change.get("new_paths") or []
@@ -943,13 +1327,11 @@ def _apply_change(root, change, task, applied, resume=False):
                      "dependents": dependents,
                      "exits": ["先在该任务解除依赖", "推迟删除", "指定替代文件"]},
                 )
-        for index, relative in enumerate(old_paths):
+        for relative in old_paths:
             absolute = join(root, relative)
-            if resume:
-                action = _resume_decision_removal(root, change, relative, index, operation)
-                if action == "skip":
-                    _sync_all(root, remove=relative)
-                    continue
+            if plan["sources"].get(relative) == "skip":
+                _sync_all(root, remove=relative)
+                continue
             if operation == "delete" and os.path.exists(absolute):
                 os.unlink(absolute)
             elif operation == "disable" and os.path.exists(absolute):
@@ -968,16 +1350,14 @@ def _apply_change(root, change, task, applied, resume=False):
         return
     if operation == "rename":
         source, target = old_paths[0], new_paths[0]
-        if resume:
-            action = _resume_decision_rename(root, change, source, target)
-            if action == "skip":
-                _sync_all(root, rename=(source, target))
-                _sync_curation_paths(root, source, target, (task or {}).get("id"))
-                applied.append({"operation": operation, "old_paths": old_paths, "new_paths": new_paths,
-                                "before_digests": [records.file_digest(join(root, target))],
-                                "after_digests": [records.file_digest(join(root, target))],
-                                "reference_dispositions": []})
-                return
+        if plan["sources"].get(source) == "skip":
+            _sync_all(root, rename=(source, target))
+            _sync_curation_paths(root, source, target, (task or {}).get("id"))
+            applied.append({"operation": operation, "old_paths": old_paths, "new_paths": new_paths,
+                            "before_digests": [records.file_digest(join(root, target))],
+                            "after_digests": [records.file_digest(join(root, target))],
+                            "reference_dispositions": []})
+            return
         if os.path.exists(join(root, source)):
             os.makedirs(os.path.dirname(join(root, target)), exist_ok=True)
             os.rename(join(root, source), join(root, target))
@@ -989,92 +1369,17 @@ def _apply_change(root, change, task, applied, resume=False):
                         "reference_dispositions": []})
         return
     content = change.get("content")
-    for index, relative in enumerate(new_paths):
-        if resume:
-            action = _resume_decision(root, change, relative, content, index)
-            if action == "skip":
-                # 正文已是本动作后像，但索引可能还没补：后置条件要分别核实，不能一起跳过
-                _sync_all(root, add=relative)
-                continue
+    for relative in new_paths:
+        if plan["targets"].get(relative) == "skip":
+            # 正文已是本动作后像，但索引可能还没补：后置条件要分别核实，不能一起跳过
+            _sync_all(root, add=relative)
+            continue
         records.atomic_write(join(root, relative), content)
         _sync_all(root, add=relative)
     applied.append({"operation": operation, "old_paths": old_paths, "new_paths": new_paths,
                     "before_digests": change.get("before_digests") or [],
                     "after_digests": [records.file_digest(join(root, relative)) for relative in new_paths],
                     "reference_dispositions": change.get("reference_dispositions") or []})
-
-
-def _resume_decision(root, change, relative, content, index):
-    """续做时的三态判定（机制稿 §5.2）：符合前像→应用；已是本动作后像→跳过；都不符合→冲突。
-
-    中断后文件可能被别的动作改过；此时按原变更集续做会覆盖新内容，必须停下来报冲突。
-    """
-    absolute = join(root, relative)
-    expected_after = "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
-    before = change.get("before_digests") or []
-    expected_before = before[index] if index < len(before) else None
-    current = records.file_digest(absolute) if os.path.exists(absolute) else None
-    if current == expected_after:
-        return "skip"  # 本动作已经写下预期后像
-    if expected_before is None:
-        if current is None:
-            return "apply"
-    elif current == expected_before:
-        return "apply"
-    raise SpecError("WF_SEMANTIC_DECISION",
-                    {"reason": "resume target changed after the interruption",
-                     "path": relative, "expected_before": expected_before,
-                     "current": current, "expected_after": expected_after,
-                     "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
-
-
-def _resume_decision_removal(root, change, relative, index, operation):
-    """删除/停用的续做三态：仍符合前像→执行；本动作后像（已删除）→跳过；都不符→冲突。"""
-    absolute = join(root, relative)
-    before = change.get("before_digests") or []
-    expected_before = before[index] if index < len(before) else None
-    current = records.file_digest(absolute) if os.path.exists(absolute) else None
-    if operation == "delete":
-        if current is None:
-            return "skip"           # 已经删掉了：本动作后像
-        if current == expected_before:
-            return "apply"
-    else:  # disable：前像未变→执行；已是本动作后像（status=disabled）→跳过
-        if current is not None and current == expected_before:
-            return "apply"
-        if current is not None:
-            metadata, problems = parse_frontmatter(absolute)
-            if not problems and metadata.get("status") == "disabled":
-                # 后像是"改写后的新内容"，无法从前后像推定；只能给人核对出口，不能静默认作本动作成果
-                raise SpecError("WF_SEMANTIC_DECISION",
-                                {"reason": "target already disabled but cannot be proven to be this action's result",
-                                 "path": relative, "looks_already_disabled": True,
-                                 "exits": ["确认该停用确由本动作完成，再补齐索引", "按外部改动处置后重跑"]})
-    raise SpecError("WF_SEMANTIC_DECISION",
-                    {"reason": "resume target changed after the interruption",
-                     "path": relative, "operation": operation,
-                     "expected_before": expected_before, "current": current,
-                     "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
-
-
-def _resume_decision_rename(root, change, source, target):
-    """改名的续做三态：源仍是前像→执行；源已不在且目标在→已完成后像；其余→冲突。"""
-    before = (change.get("before_digests") or [None])[0]
-    source_abs, target_abs = join(root, source), join(root, target)
-    source_now = records.file_digest(source_abs) if os.path.exists(source_abs) else None
-    target_now = records.file_digest(target_abs) if os.path.exists(target_abs) else None
-    if source_now is not None and source_now == before:
-        return "apply"
-    if source_now is None and target_now is not None:
-        # 有前像就必须核内容仍是同一份；没有前像（旧登记/未给摘要）只能按"已完成"处理
-        if before is None or target_now == before:
-            return "skip"
-
-    raise SpecError("WF_SEMANTIC_DECISION",
-                    {"reason": "resume target changed after the interruption",
-                     "source": source, "target": target,
-                     "expected_before": before, "source_now": source_now, "target_now": target_now,
-                     "exits": ["放弃续做并重新取前像", "先处置中断后的新内容再续做"]})
 
 
 def _rewrite_frontmatter(path, metadata):

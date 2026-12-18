@@ -253,6 +253,15 @@ def _cursor_task_view(ctx, task_id):
         return {"id": task_id, "unreadable": True}
     if not isinstance(task, dict):
         return {"id": task_id, "unreadable": True}
+    legacy = tasks_mod.task_legacy_problem(task)
+    if legacy:
+        return {"id": task_id, "legacy": True,
+                "record_schema": legacy.get("record_schema"),
+                "current_schema": legacy.get("current_schema"),
+                "status": task.get("status"), "terminal": task.get("terminal"),
+                "record_pending": False, "record_unverifiable": False,
+                "record_state": "legacy", "resume": None,
+                "record_reason": "legacy task schema is read-only"}
     try:
         settlement = tasks_mod.settlement_facts(ctx.root, task)
     except Exception:      # noqa: BLE001

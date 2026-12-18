@@ -89,6 +89,45 @@ def maintenance_clear(root):
         return False
 
 
+def maintenance_projection(marker, alive):
+    """维护标记状态分类的唯一纯函数（四个入口保持同一文本块）。
+
+    独立脚本（install/uninstall/repair）必须能在运行时损坏时单文件运行、不能导入 wflib；
+    分类逻辑因此以同一文本块存在，由测试逐字一致与跨入口等价断言；读写/存活探测是
+    各入口环境的薄包装，不再各自维护状态分类。
+    """
+    path = MAINTENANCE_REL
+    if marker is None:
+        return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "operation": None, "marker": None, "path": path, "alive": False,
+                "exits": []}
+    if not isinstance(marker, dict) or marker.get("__invalid__"):
+        return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
+                "operation": None, "marker": None, "path": path, "alive": False,
+                "exits": ["维护标记不可解析：保留原文，由人核对后走 repair 清理"]}
+    status = str(marker.get("status") or "").lower()
+    if status in ("done", "finished", "completed"):
+        return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "operation": marker.get("operation"), "marker": marker,
+                "path": path, "alive": False, "exits": []}
+    if not status:
+        state = "unknown"
+        exits = ["维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"]
+    elif alive:
+        state = "active"
+        exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
+    else:
+        state = "interrupted"
+        exits = ["上一次维护中断：重跑原维护命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"]
+    return {"state": state, "status": state, "blocks_writes": True,
+            "operation": marker.get("operation"), "marker": marker, "path": path,
+            "alive": bool(alive), "exits": exits}
+
+
+def maintenance_state(root):
+    """维护标记事实投影（I/O 薄包装）：状态分类统一走 maintenance_projection。"""
+    marker = maintenance_read(root)
+    return maintenance_projection(marker, maintenance_alive(marker))
 def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, operation=None,
                         allow_interrupted=False):
     """取得维护标记；返回 (marker, problem)。problem 为 None 表示取得。
@@ -96,17 +135,20 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
     `allow_interrupted=True`：同一条命令重跑即续做——沿用原 operation，只刷新持有进程事实；
     这是显式的重入，不把"PID 消失"当空闲。repair 走另一条路（清理中断标记）。
     """
-    marker = maintenance_read(root)
-    if marker is not None and marker.get("__invalid__"):
+    state = maintenance_state(root)
+    if state["state"] == "corrupt":
         return None, {"code": "WF_RECORD_INVALID",
                       "message": "维护标记不可解析：保留原文，交人核对后移走",
-                      "facts": {"path": maintenance_path(root)}}
-    if marker is not None:
-        if maintenance_alive(marker):
+                      "facts": {"path": maintenance_path(root), "state": "corrupt",
+                                "exits": state["exits"]}}
+    if state["state"] != "normal":
+        marker = state["marker"]
+        if state["state"] == "active":
             return None, {"code": "WF_WRITER_BUSY",
                           "message": "维护标记仍被活动进程持有：等待其结束或按 facts 核对",
-                          "facts": {"maintenance": marker}}
-        if allow_interrupted:
+                          "facts": {"maintenance": marker, "state": "active",
+                                    "exits": state["exits"]}}
+        if state["state"] == "interrupted" and allow_interrupted:
             resumed = dict(marker)
             resumed.update({"pid": os.getpid(), "boot_id": maintenance_boot_id(),
                             "started_at": now_str(), "status": "running",
@@ -114,8 +156,11 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
             maintenance_write(root, resumed)
             return resumed, None
         return None, {"code": "WF_WRITER_BUSY",
-                      "message": "上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场",
-                      "facts": {"maintenance": marker, "maintenance_pending": True}}
+                      "message": ("上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"
+                                  if state["state"] == "interrupted" else
+                                  "维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"),
+                      "facts": {"maintenance": marker, "state": state["state"],
+                                "maintenance_pending": True, "exits": state["exits"]}}
     operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
     new = {"schema_version": MAINTENANCE_SCHEMA, "operation": operation_id,
            "kind": kind, "preview_digest": preview_digest, "head_before": head_before,
@@ -674,13 +719,19 @@ def main(argv=None):
         "保留：.wf/ 项目数据、.wf/install/、.wf-lock、/.wf-lock 忽略行",
     f"预览摘要：{token.digest()}",
     f"预览指纹：{issued}",    ]
-    sys.stdout.write("\n".join(lines) + "\n")
-    sys.stdout.flush()
-    if not args.apply:
-        sys.stdout.write("确认无 wf 进程后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
+    if not args.json:
+        sys.stdout.write("\n".join(lines) + "\n")
         sys.stdout.flush()
-        return ok("", {"preview": preview, "token_digest": token.digest()}, args.json)
-    supplied = preview_confirmation(getattr(args, "preview_digest", None), issued)
+    if not args.apply:
+        if not args.json:
+            sys.stdout.write("确认无 wf 进程后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
+            sys.stdout.flush()
+        return ok("", {"preview": preview, "token_digest": token.digest(),
+                       "preview_fingerprint": issued}, args.json)
+    if args.json:
+        supplied = str(getattr(args, "preview_digest", None) or "").strip() or None
+    else:
+        supplied = preview_confirmation(getattr(args, "preview_digest", None), issued)
     if supplied is None:
         return blocker("WF_SEMANTIC_DECISION",
                        "确认动作须由人给出：带 `--preview-digest <预览指纹>` 重跑，或在 TTY 交互输入",

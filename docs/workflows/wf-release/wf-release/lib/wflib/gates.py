@@ -450,10 +450,12 @@ def check_validity(ctx, task, *, rule_version=None):
         # 或改规则。这里按记录的真实层级取（同函数 review 面已是对的）。
         _saved_parts = ((current_check.get("anchor") or {}).get("parts")
                         or current_check.get("parts") or {})
-        saved_specs = {item.get("path"): item.get("digest")
+        saved_specs = {item.get("path"): (item.get("digest"), item.get("state"),
+                                          item.get("applicable"))
                        for item in (_saved_parts.get("spec_versions") or [])
                        if isinstance(item, dict)}
-        now_specs = {item.get("path"): item.get("digest")
+        now_specs = {item.get("path"): (item.get("digest"), item.get("state"),
+                                        item.get("applicable"))
                      for item in ((now_anchor.get("parts") or {}).get("spec_versions") or [])
                      if isinstance(item, dict)}
         changed_specs = sorted(path for path in set(saved_specs) | set(now_specs)
@@ -899,6 +901,16 @@ def evaluate_instance_cli(ctx, run_id, due):
     run = runs_mod.load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise _cli_error("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
+    legacy = runs_mod.run_legacy_problem(run)
+    if legacy:
+        return codes.result(
+            "WF_OK",
+            object={"id": run_id},
+            position_=codes.position(scope="run"),
+            next_="旧 schema 实例只读（status/run locate）；写路径拒绝，不迁移",
+            facts={"due": due, "legacy": True,
+                   **{key: value for key, value in legacy.items() if key != "legacy"}},
+        )
     report = evaluate_instance(ctx, run)
     # 实例完成事实与执行入口共用同一投影（`runs.instance_settlement`）：终态已落但记录组
     # （自身或子对象）未闭合时，`gate --run` 不得说"无可推进项"（H03/H04）。
@@ -973,6 +985,16 @@ def evaluate_cli(ctx, due, target=None):
             return codes.result("WF_OK", facts={"bound": False, "due": due}, next_="带 `--task <id>`/`--run <id>` 查询")
     if object_ref.get("kind") == "task":
         task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
+        if isinstance(task, dict) and tasks_mod.task_legacy_problem(task):
+            return codes.result(
+                "WF_OK",
+                object={"id": task.get("id"), "name": task.get("title")},
+                position_=codes.position(scope="task", task_id=task.get("id")),
+                next_="旧 schema 任务只读（status/inspect）；写路径拒绝，不迁移",
+                facts={"due": due, "legacy": True,
+                       **{key: value for key, value in
+                          tasks_mod.task_legacy_problem(task).items() if key != "legacy"}},
+            )
         if task and task.get("status") == "archived":
             # 归档是终态：门禁已在归档时消费完；再按"到点"求值会把已经批准的旧版本
             # 报成 WF_APPROVAL_MISSING（归档后计划版本不再等于批准时的版本是正常事实）。

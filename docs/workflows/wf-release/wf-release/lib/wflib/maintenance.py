@@ -17,6 +17,85 @@ import os
 from . import records
 
 JOURNAL_REL = ".wf/install/maintenance.jsonl"
+MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
+MARKER_REL = MAINTENANCE_REL
+
+
+def _marker_path(root):
+    return os.path.join(str(root), ".wf", ".runtime", "maintenance.json")
+
+
+def _boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def _alive(marker):
+    if not isinstance(marker, dict) or marker.get("__invalid__"):
+        return False
+    pid = marker.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    boot = marker.get("boot_id")
+    current = _boot_id()
+    if boot and current and boot != current:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def maintenance_projection(marker, alive):
+    """维护标记状态分类的唯一纯函数（四个入口保持同一文本块）。
+
+    独立脚本（install/uninstall/repair）必须能在运行时损坏时单文件运行、不能导入 wflib；
+    分类逻辑因此以同一文本块存在，由测试逐字一致与跨入口等价断言；读写/存活探测是
+    各入口环境的薄包装，不再各自维护状态分类。
+    """
+    path = MAINTENANCE_REL
+    if marker is None:
+        return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "operation": None, "marker": None, "path": path, "alive": False,
+                "exits": []}
+    if not isinstance(marker, dict) or marker.get("__invalid__"):
+        return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
+                "operation": None, "marker": None, "path": path, "alive": False,
+                "exits": ["维护标记不可解析：保留原文，由人核对后走 repair 清理"]}
+    status = str(marker.get("status") or "").lower()
+    if status in ("done", "finished", "completed"):
+        return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "operation": marker.get("operation"), "marker": marker,
+                "path": path, "alive": False, "exits": []}
+    if not status:
+        state = "unknown"
+        exits = ["维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"]
+    elif alive:
+        state = "active"
+        exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
+    else:
+        state = "interrupted"
+        exits = ["上一次维护中断：重跑原维护命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"]
+    return {"state": state, "status": state, "blocks_writes": True,
+            "operation": marker.get("operation"), "marker": marker, "path": path,
+            "alive": bool(alive), "exits": exits}
+
+
+def project(root):
+    """维护标记事实投影（I/O 薄包装）：状态分类统一走 maintenance_projection。"""
+    try:
+        marker = records.load_json(_marker_path(root), None)
+    except Exception:      # noqa: BLE001 — 运行态损坏按 corrupt 上报，不静默当正常
+        marker = {"__invalid__": True}
+    return maintenance_projection(marker, _alive(marker))
 
 
 def append(root, entry):

@@ -19,10 +19,10 @@ import re
 import subprocess
 import uuid
 
-from . import actions as actions_mod, assets, codes, decisions as decisions_mod, records
+from . import actions as actions_mod, assets, codes, decisions as decisions_mod, eligibility, records
 from .paths import join
 
-RUN_SCHEMA_VERSION = 2
+RUN_SCHEMA_VERSION = eligibility.RUN_SCHEMA_VERSION
 
 DEFINITION_MARKER = "<!-- wf-definition:v1 -->"
 USER_WORKFLOWS_REL = ".wf/user-workflows"
@@ -128,11 +128,7 @@ def load_run(root, run_id):
 
 def run_legacy_problem(run):
     """旧实例记录：只读诊断，写路径拒绝；不是兼容支持（D1 人裁 2026-12-17）。"""
-    schema = run.get("schema_version") if isinstance(run, dict) else None
-    if schema == RUN_SCHEMA_VERSION:
-        return None
-    return {"legacy": True, "record_schema": schema,
-            "current_schema": RUN_SCHEMA_VERSION}
+    return eligibility.run_legacy_problem(run)
 
 
 def _require_current_run(run, run_id):
@@ -3047,8 +3043,7 @@ PAUSE_STEPS = ("record_reason", "pause_task", "write_run")
 
 def _task_closed(task):
     """任务记录是否已经终态归档：已归档对象不接受实例暂停/恢复的附带修改。"""
-    return bool(isinstance(task, dict)
-                and (task.get("status") == "archived" or task.get("terminal")))
+    return bool(isinstance(task, dict) and eligibility.task_record(task)["frozen"])
 
 
 def _reassert_current_task_pause(ctx, run, reason):
@@ -3102,6 +3097,11 @@ def record_run_keep(ctx, run, task_id, decision):
             reason="legacy task schema is read-only; run keep cannot write it",
             exits=["只读查看：wf status --task <id> / wf inspect",
                    "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
+    if eligibility.task_record(task)["frozen"]:
+        raise DefinitionError("WF_BINDING_MISMATCH", {
+            "reason": "task is archived or terminal; run keep cannot write it",
+            "task": task_id, "run": run.get("id"),
+            "status": task.get("status"), "terminal": task.get("terminal")})
     receipts = tasks_mod.task_receipts(ctx.root)
     classified = scope_mod.classify_candidates(ctx.root, task, receipts=receipts)
     dirty = set(scope_mod.uncommitted_paths(ctx.root))
@@ -3210,27 +3210,36 @@ def pause(ctx, args):
                                         targets=[{"kind": "run", "id": run_id},
                                                  {"kind": "step", "id": cursor.get("step_id")},
                                                  {"kind": "task", "id": task_id}])
-        run = dict(run, action=action)
-        records.write_json(run_path(ctx.root, run_id), run)
-        # 当前任务一并暂停（只清执行候选，不改 phase/status、不动游标）
+        # 整批预检：当前任务在写实例记录之前先核（旧 schema/缺失不得留下半写状态）
         paused_task = None
+        task = None
+        directory = None
         if task_id:
             directory = tasks_mod.task_dir(ctx.root, task_id)
             task = tasks_mod.load_task(ctx.root, task_id) if directory else None
             if task is None:
                 raise DefinitionError("WF_HISTORY_UNRESOLVED",
                                       {"reason": "current task missing", "task": task_id})
-            # 已归档任务不再被实例暂停附带修改：它是已入库的业务终态，实例暂停/恢复
-            # 只对仍在途的当前任务生效（0.0.79 会把归档记录改脏并逼人重新归档）。
             if not _task_closed(task):
-                if not task.get("paused"):
-                    task = dict(task, paused=True,
-                                pause_reason={"reason": reason, "at": records.now_str(),
-                                              "by": "run.pause", "run": run_id})
-                    tasks_mod.save_task(ctx.root, directory, task)
-                if keep_decision is not None:
-                    record_run_keep(ctx, run, task_id, keep_decision)
-                paused_task = task_id
+                legacy = tasks_mod.task_legacy_problem(task)
+                if legacy:
+                    raise DefinitionError("WF_RECORD_INVALID", dict(
+                        legacy, task=task_id, run=run_id,
+                        reason="legacy task schema is read-only; instance pause cannot write it",
+                        exits=["只读查看：wf status --task <id> / wf inspect",
+                               "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
+        run = dict(run, action=action)
+        records.write_json(run_path(ctx.root, run_id), run)
+        # 当前任务一并暂停（只清执行候选，不改 phase/status、不动游标）
+        if task_id and task is not None and not _task_closed(task):
+            if not task.get("paused"):
+                task = dict(task, paused=True,
+                            pause_reason={"reason": reason, "at": records.now_str(),
+                                          "by": "run.pause", "run": run_id})
+                tasks_mod.save_task(ctx.root, directory, task)
+            if keep_decision is not None:
+                record_run_keep(ctx, run, task_id, keep_decision)
+            paused_task = task_id
         run = dict(run, paused=True,
                    paused_reason={"reason": reason, "at": records.now_str(),
                                   "session_key": key, "step": cursor.get("step_id")},
@@ -5457,6 +5466,18 @@ def instance_settlement(ctx, run):
             missing.append(entry)
             objects.append(entry)
             continue
+        legacy_child = tasks_mod.task_legacy_problem(record)
+        if legacy_child:
+            entry.update({"status": record.get("status"), "terminal": record.get("terminal"),
+                          "title": record.get("title"), "state": "unverifiable",
+                          "settled": False, "pending_record": False,
+                          "unverifiable": True, "legacy": True,
+                          "record_schema": legacy_child.get("record_schema"),
+                          "reason": "legacy task schema is read-only; instance cannot treat it as complete",
+                          "resume": None})
+            unverifiable.append(entry)
+            objects.append(entry)
+            continue
         entry.update({"status": record.get("status"), "terminal": record.get("terminal"),
                       "title": record.get("title")})
         if record.get("status") != "archived":
@@ -5683,6 +5704,16 @@ def pending_record_runs(ctx):
             found.append({"run": run_id, "state": "unreadable",
                           "record": f"{RUNS_REL}/{run_id}.json",
                           "reason": "run record missing or unreadable"})
+            continue
+        legacy_run = run_legacy_problem(run)
+        if legacy_run:
+            if str(run_id) in dirty_ids:
+                found.append({"run": run_id,
+                              "record": f"{RUNS_REL}/{run_id}.json",
+                              "state": "legacy", "terminal": run.get("terminal"),
+                              "record_schema": legacy_run.get("record_schema"),
+                              "reason": "legacy run schema is read-only; no automatic recovery",
+                              "resume": None})
             continue
         if not run.get("terminal") and str(run_id) not in dirty_ids:
             # 在途且记录面干净：没有"记录待处理"可发现（待提交的子记录必然让工作区变脏；
@@ -6051,6 +6082,18 @@ def terminate(ctx, args):
                 preflight.append({"task": task_id, "status": "already_archived",
                                   "terminal": task.get("terminal")})
                 continue
+            legacy = tasks_mod.task_legacy_problem(task)
+            if legacy:
+                raise DefinitionError("WF_RECORD_INVALID", dict(
+                    legacy, task=task_id, run=run_id,
+                    reason="legacy task schema is read-only; run terminate cannot write it",
+                    exits=["只读查看：wf status --task <id> / wf inspect",
+                           "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
+            if eligibility.task_record(task)["frozen"]:
+                raise DefinitionError("WF_BINDING_MISMATCH", {
+                    "reason": "task is archived or terminal; run terminate cannot write it",
+                    "task": task_id, "run": run_id, "status": task.get("status"),
+                    "terminal": task.get("terminal")})
             if entry["disposition"] == "abandon":
                 preview = tasks_mod._abandon_preview(ctx, task)
                 uncovered = tasks_mod._uncovered_paths(preview["uncommitted"], entry["wip"])

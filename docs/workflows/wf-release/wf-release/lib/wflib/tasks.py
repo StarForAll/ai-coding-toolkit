@@ -12,10 +12,10 @@ import subprocess
 import tempfile
 import uuid
 
-from . import actions, codes, config, decisions as decisions_mod, fingerprint, protocol as protocol_mod, records, scope, session as session_mod
+from . import actions, codes, config, decisions as decisions_mod, eligibility, fingerprint, protocol as protocol_mod, records, scope, session as session_mod
 from .paths import join
 
-TASK_SCHEMA_VERSION = 2
+TASK_SCHEMA_VERSION = eligibility.TASK_SCHEMA_VERSION
 
 TASKS_REL = ".wf/tasks"
 ARCHIVE_REL = ".wf/tasks/archive"
@@ -196,11 +196,7 @@ def save_task(root, path, task):
 
 def task_legacy_problem(task):
     """旧任务记录：只读诊断，写路径拒绝；不是兼容支持（D1 人裁 2026-12-17）。"""
-    schema = task.get("schema_version") if isinstance(task, dict) else None
-    if schema == TASK_SCHEMA_VERSION:
-        return None
-    return {"legacy": True, "record_schema": schema,
-            "current_schema": TASK_SCHEMA_VERSION}
+    return eligibility.task_legacy_problem(task)
 
 
 def new_task_record(kind, title):
@@ -1475,16 +1471,17 @@ def task_receipts(root):
 def spec_read_state(ctx, task, extra_curated=()):
     """当前任务的 spec 策展/可读性状态（不再有读取回执）。
 
-    机制只核可稳定核实的事实：命中是否已策展、策展文件是否可解析、文件内容是否仍与
-    策展记录一致。读取正文是 AI 的判断指引；`unread` 不再作为事实或门禁。
+    机制只核可稳定核实的事实：命中是否已策展、规则是否存在/可读/可解析/元数据合法、
+    文件内容是否仍与策展记录一致。读取正文是 AI 的判断指引；`unread` 不再作为事实或门禁。
+    规则有效性统一走 `spec.rule_status`（与 Check/审查/门禁同一判据）。
     """
+    from . import paths as paths_mod
     from . import spec as spec_mod
 
     planned = list((task.get("plan") or {}).get("touch_paths") or [])
     matched_entries, _unparsed = spec_mod.match(ctx.root, planned) if planned else ([], [])
     unparsed = list(_unparsed or [])
     matched_paths = [entry["path"] for entry in matched_entries]
-    from . import paths as paths_mod
     _wildcard = any(any(paths_mod.has_wild(segment) for segment in str(item).split("/"))
                     for item in planned)
     concrete = [item for item in planned
@@ -1512,6 +1509,15 @@ def spec_read_state(ctx, task, extra_curated=()):
             required.append({"path": entry["path"], "released": False,
                              "uncurated": True})
             curated_paths.add(entry["path"])
+    # 元数据损坏但命中本任务或已策展的条目：进入同一有效性判定（不静默当作无规则）。
+    invalid_unparsed = [item for item in unparsed
+                        if item.get("kind") == "metadata"
+                        and (item.get("matches") or item.get("path") in curated_paths)]
+    for item in invalid_unparsed:
+        path = item.get("path")
+        if path and path not in curated_paths and not spec_mod.is_structure_file(path):
+            required.append({"path": path, "released": False, "unparsed_rule": True})
+            curated_paths.add(path)
     if not required and spec_mod.all_specs(ctx.root) and not task.get("curation_declared_none"):
         if _wildcard and not concrete_matches:
             return {"complete": True, "missing": [], "specs": [],
@@ -1530,26 +1536,29 @@ def spec_read_state(ctx, task, extra_curated=()):
                 "matched": matched_paths, "deferred": "no_plan_match"}
     missing = []
     uncurated_facts = []
+    rule_states = []
     for entry in required:
+        path = entry["path"]
+        rule = spec_mod.rule_status(ctx.root, path,
+                                    matched=(path in matched_paths), depends=True)
+        rule_states.append(rule)
         if entry.get("uncurated") and not any(
                 item.get("path") == entry["path"] and not item.get("released")
                 for item in (task.get("curation") or [])):
             if declared_none and not auto_none:
-                # 显式 --none 与机制算出的命中冲突：仍阻断。
                 missing.append({"path": entry["path"],
                                 "reason": "matched rule is not curated"})
             else:
-                # 命中未策展只作事实：Check 会按实际交付路径自动登记；开工不因它阻断。
                 uncurated_facts.append(entry["path"])
             continue
-        path = entry["path"]
-        digest = records.file_digest(join(ctx.root, path))
-        if digest is None:
+        if not rule["exists"] or not rule["readable"]:
             missing.append({"path": path, "reason": "spec file missing or unreadable"})
             continue
-        info = spec_mod.load_spec(ctx.root, path) or {}
-        current_substantive = spec_mod.rule_digest(info.get("metadata") or {})
-        if spec_mod.curation_digest_changed(entry, current_substantive):
+        if not rule["parseable"] or not rule["metadata_valid"]:
+            missing.append({"path": path, "reason": "rule metadata invalid",
+                            "state": rule["state"], "problems": rule["problems"]})
+            continue
+        if spec_mod.curation_digest_changed(entry, rule["digest"]):
             reason = ("substantive rule changed since curation"
                       if "substantive_digest" in entry
                       else "legacy curation entry lacks substantive_digest; re-curate")
@@ -1557,11 +1566,18 @@ def spec_read_state(ctx, task, extra_curated=()):
     state = {"complete": not missing, "missing": missing,
              "specs": sorted({entry["path"] for entry in required}),
              "matched": matched_paths, "unparsed": unparsed,
-             "uncurated": sorted(uncurated_facts)}
+             "uncurated": sorted(uncurated_facts),
+             "rules": rule_states}
     if uncurated_facts:
         state["note"] = ("以下命中规则尚未策展；Check 会按实际交付路径自动登记："
                          + "、".join(sorted(uncurated_facts)))
     return state
+
+
+def task_rule_states(ctx, task, extra_curated=()):
+    """任务相关规则的统一有效性投影（status / 检查入口共用，不另写判据）。"""
+    state = spec_read_state(ctx, task, extra_curated=extra_curated)
+    return list(state.get("rules") or [])
 
 
 def matched_curation_entries(ctx, task):
@@ -1689,6 +1705,7 @@ def spec_loaded_fact(ctx, task):
         return True, None, {"specs": state["specs"], "matched": state.get("matched") or [],
                             "uncurated": state.get("uncurated") or [],
                             "unparsed": state.get("unparsed") or [],
+                            "rules": state.get("rules") or [],
                             "deferred": state.get("deferred"),
                             "declared_none": bool(task.get("curation_declared_none")),
                             "curation_default": bool(
@@ -1696,7 +1713,8 @@ def spec_loaded_fact(ctx, task):
                                 and task["curation_declared_none"].get("auto"))}
     facts = {"missing": state.get("missing") or [], "reason": state.get("reason"),
              "matched": state.get("matched") or [],
-             "unparsed": state.get("unparsed") or []}
+             "unparsed": state.get("unparsed") or [],
+             "rules": state.get("rules") or []}
     if state.get("exits"):
         # 出口比码更具体：码保持 spec 覆盖类（既有门禁语义不变），出口写清该做什么。
         facts["exits"] = state["exits"]
@@ -2580,14 +2598,16 @@ def write_scope(ctx, task_id, resume=None):
     task = load_task(ctx.root, task_id)
     if not isinstance(task, dict):
         raise TaskError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
+    task_eligibility = eligibility.task_record(task)
     legacy = task_legacy_problem(task)
-    if legacy:
+    if not task_eligibility["schema_current"]:
         raise TaskError("WF_RECORD_INVALID", dict(
-            legacy,
+            legacy or {"legacy": True, "record_schema": task.get("schema_version"),
+                       "current_schema": TASK_SCHEMA_VERSION},
             reason="legacy task schema is read-only; export/archive it and create a current task",
             exits=["只读查看：wf status --task <id> / wf inspect --task <id>",
                    "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
-    if task.get("status") == "archived" or task.get("terminal"):
+    if task_eligibility["frozen"]:
         if not _resume_allowed(ctx.root, task, resume):
             raise TaskError("WF_BINDING_MISMATCH",
                             {"reason": "task is archived or terminal; record writes are frozen",
@@ -2602,10 +2622,13 @@ def write_scope(ctx, task_id, resume=None):
     run = runs_mod.load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise TaskError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
+    run_eligibility = eligibility.run_record(run)
     legacy_run = runs_mod.run_legacy_problem(run)
-    if legacy_run:
+    if not run_eligibility["schema_current"]:
         raise TaskError("WF_RECORD_INVALID", dict(
-            legacy_run, run=run_id,
+            legacy_run or {"legacy": True, "record_schema": run.get("schema_version"),
+                           "current_schema": eligibility.RUN_SCHEMA_VERSION},
+            run=run_id,
             reason="legacy run schema is read-only; export/archive it and create a current run",
             exits=["只读查看：wf status --run <id> / wf run locate --run <id>",
                    "人工复制或移走旧实例记录后新建当前 schema 实例；旧记录不自动迁移"]))
@@ -2777,7 +2800,7 @@ def _lookalike_titles(ctx, kind, title):
     """同名同 kind 的在途任务（只读活动区；归档区的坏记录不参与，也不因它失败）。"""
     found = []
     for _path, other in iter_tasks(ctx.root, include_archived=False):
-        if not isinstance(other, dict) or other.get("status") == "archived":
+        if not isinstance(other, dict) or not eligibility.task_record(other)["recommendable"]:
             continue
         if other.get("kind") == kind and other.get("title") == title:
             found.append(other.get("id"))
@@ -2821,7 +2844,7 @@ def cmd_task_new(ctx, args):
         # 同一显式请求已创建过：幂等返回已有任务，不产生第二个。
         if request_id:
             for _path, other in iter_tasks(ctx.root):
-                if not isinstance(other, dict) or other.get("status") == "archived":
+                if not isinstance(other, dict) or not eligibility.task_record(other)["recommendable"]:
                     continue
                 if ((other.get("creation") or {}).get("request_digest")) == request_digest:
                     _clear_create_intent(ctx, key, request_digest)
@@ -2859,7 +2882,7 @@ def cmd_task_new(ctx, args):
                     continue
                 if _other.get("kind") not in ("initialize", "bootstrap"):
                     continue
-                if _other.get("status") == "archived" or _other.get("terminal"):
+                if not eligibility.task_record(_other)["recommendable"]:
                     continue
                 _inflight_bootstrap.append({"id": _other.get("id"), "kind": _other.get("kind"),
                                             "status": _other.get("status"),
@@ -3108,6 +3131,17 @@ def _resume_task_create(ctx, key, action):
                          "task": task_id, "directory": directory,
                          "exits": ["按 `inspect` 核对任务目录与历史",
                                    "记录确实丢失时由人确认后重新创建；不要伪造记录"]})
+    task_eligibility = eligibility.task_record(task)
+    if not task_eligibility["schema_current"]:
+        raise TaskError("WF_RECORD_INVALID", dict(
+            task_legacy_problem(task) or {},
+            task=task_id,
+            reason="legacy task schema is read-only; creation resume cannot modify it"))
+    if task_eligibility["frozen"]:
+        raise TaskError("WF_BINDING_MISMATCH", {
+            "reason": "created task is already archived or terminal; creation resume is frozen",
+            "task": task_id, "status": task.get("status"),
+            "terminal": task.get("terminal")})
     _finish_intent(ctx, key, action, "task.create",
                    [os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/")])
     return _task_new_result(ctx, task, resumed=True)
@@ -4859,7 +4893,7 @@ def bootstrap_prerequisite(root):
             continue
         if (isinstance(record, dict)
                 and record.get("kind") in ("initialize", "bootstrap")
-                and record.get("status") != "archived"):
+                and eligibility.task_record(record)["recommendable"]):
             _applied = record.get("baseline_apply") or {}
             _covered = set(_applied.get("files") or [])
             _missing = sorted({".wf/baseline.md", ".wf/project-config.json"} - _covered)
@@ -10120,6 +10154,14 @@ def pending_record_tasks(root):
             # 在途任务的记录目录本来就没提交：不是"记录组待提交"（不得当活动任务之外的
             # 恢复对象，也不得让新任务一建出来就被报成待提交）。
             continue
+        record_eligibility = eligibility.task_record(task)
+        if not record_eligibility["schema_current"]:
+            # 旧 schema 只读诊断：不伪装成可续做，也不自动迁移/删除。
+            found.append({"record": rel_dir, "state": "legacy",
+                          "task": task.get("id"), "title": task.get("title"),
+                          "terminal": task.get("terminal"),
+                          "reason": "legacy task schema is read-only; no automatic recovery"})
+            continue
         try:
             settlement = settlement_facts(root, task)
         except Exception as exc:      # noqa: BLE001 — 读不出的事实照实上报
@@ -10186,6 +10228,16 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
         raise TaskError("WF_BINDING_MISMATCH",
                         {"reason": "task is not archived", "task": task_id,
                          "status": (task or {}).get("status")})
+    legacy = task_legacy_problem(task)
+    if legacy:
+        return ({"persisted": False, "resumed": False,
+                 "record": None,
+                 "blocked": "WF_RECORD_INVALID",
+                 "blocked_facts": dict(legacy, task=task_id,
+                                       reason="legacy task schema is read-only; no automatic recovery",
+                                       exits=["只读查看：wf status --task <id> / wf inspect",
+                                              "人工处置旧记录；不自动迁移或补写"])},
+                lock_handle)
     settlement = settlement_facts(ctx.root, task)
     if settlement.get("settled"):
         persisted_facts = {"persisted": True, "already": True,
@@ -11922,12 +11974,7 @@ def _spec_rule_frontmatter_problems(relative, content):
     """
     from . import spec as spec_mod
 
-    if not relative.startswith(".wf/spec/") or spec_mod.is_structure_file(relative):
-        return []
-    _metadata, _problems = spec_mod.parse_frontmatter_text(content)
-    if not _problems:
-        _problems, _valid_paths, _path_problems = spec_mod.validate_metadata(_metadata)
-    return list(_problems or [])
+    return spec_mod.rule_content_problems(relative, content)
 
 
 def cmd_baseline_apply(ctx, args):
@@ -12330,7 +12377,8 @@ def cmd_spec_update(ctx, args):
             "WF_OK",
             object={"id": task_id, "name": task_record.get("title")},
             position_=codes.position(scope="task", phase=task_record.get("phase"), task_id=task_id),
-            next_=f"填好 changes 数组写到 {target}；after_digests/reference_dispositions 由入口补算，before_digests 可选（提供则按前像核），去掉 --changes-draft 后重跑 spec-update",
+            next_=(f"填好 changes 数组写到 {target}；前像由入口从真实文件机制取得并随动作登记，"
+                   "无需填写 before_digests；去掉 --changes-draft 后重跑 spec-update"),
             facts={"draft": skeleton, "path": target, "written": written},
         )
     changes_path = args.value("--changes")
@@ -12346,6 +12394,7 @@ def cmd_spec_update(ctx, args):
     changes = records.load_json(changes_path)
     if not isinstance(changes, list):
         raise TaskError("WF_PATH_INVALID", {"reason": "changes file must be a JSON array"})
+    changes = spec_mod.normalize_changes(changes)
     write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="spec-update"):
         _record, holder = action_holder(ctx)
@@ -12385,22 +12434,41 @@ def cmd_spec_update(ctx, args):
                 problem = _spec_update_scope_problem(ctx, task_id, touch_paths, normalized)
                 if problem:
                     raise TaskError("WF_SCOPE_UNRESOLVED", problem)
-        inputs = {"task": task_id, "changes": len(changes),
-                  "digests": [records.plain_digest(item) for item in changes]}
+        base_inputs = {"task": task_id, "changes": len(changes),
+                       "digests": [records.plain_digest(item) for item in changes]}
         pending = actions.pending(task)
         resume = False
+        before_images = None
         if pending is not None and pending.get("kind") != "spec.update":
             raise TaskError("WF_ACTION_INCOMPLETE", {"action": pending.get("id"), "state": pending.get("state"),
                                                      "kind": pending.get("kind")},
                             next_="先按原动作意图恢复，再发起 spec 变更")
         if pending is not None:
-            if pending.get("inputs_digest") != actions.inputs_digest(inputs):
+            stored_inputs = pending.get("inputs") or {}
+            if (stored_inputs.get("task") != base_inputs["task"]
+                    or stored_inputs.get("changes") != base_inputs["changes"]
+                    or stored_inputs.get("digests") != base_inputs["digests"]):
                 raise TaskError("WF_ACTION_INCOMPLETE", {"action": pending.get("id"),
                                                          "reason": "changes differ from the pending action"},
                                 next_="用同一变更集重入以续做")
+            before_images = stored_inputs.get("before_images")
+            if (not isinstance(before_images, list)
+                    or len(before_images) != len(changes)):
+                raise TaskError(
+                    "WF_SEMANTIC_DECISION",
+                    {"reason": "pending spec.update lacks its mechanism-captured before images",
+                     "action": pending.get("id"),
+                     "exits": ["按当前真实文件重新发起 spec-update（先核对原动作现场）",
+                               "不依赖调用方填写的 before_digests 猜测前像"]},
+                    next_="待续做的 spec.update 没有机制前像：核对现场后重新发起变更")
+            inputs = stored_inputs
             resume = True
+        else:
+            before_images = spec_mod.capture_before_images(ctx.root, changes)
+            inputs = dict(base_inputs, before_images=before_images)
         # 语义先行：校验不过不留动作、零写入；续做时按已落盘事实识别已完成步骤
-        spec_mod.validate_changes(ctx.root, changes, resume=resume, current_task_id=task_id)
+        spec_mod.validate_changes(ctx.root, changes, resume=resume, current_task_id=task_id,
+                                  before_images=before_images)
         if resume:
             action = pending
             task["action"] = action
@@ -12408,7 +12476,8 @@ def cmd_spec_update(ctx, args):
         else:
             task, action = _start_task_action(ctx, path, task, "spec.update", holder, inputs,
                                               ["apply_changes", "sync_index"])
-        applied = spec_mod.apply_changes(ctx.root, changes, task, resume=resume, current_task_id=task_id)
+        applied = spec_mod.apply_changes(ctx.root, changes, task, resume=resume,
+                                         current_task_id=task_id, before_images=before_images)
         # 变更动作可能同步了其他任务的策展引用；重读本任务记录，避免用旧副本覆盖关联写入
         task = records.load_json(os.path.join(path, "task.json"))
         # 知识变更的持久活动事实：action/write_mark 会被后续入口覆盖，无法支撑
@@ -12858,14 +12927,18 @@ def cmd_task_replace(ctx, args):
                                join(ctx.root, ".wf/templates/task"), successor)
         # ④ 下游重连：原本以 T 为前置的活动任务改挂 S（死引用不留）
         repointed = []
+        downstream_updates = []
         for other_path, other in list(iter_tasks(ctx.root)):
             prerequisites = list(other.get("prerequisites") or [])
             if task_id not in prerequisites or other.get("id") == successor_id:
                 continue
-            if other.get("status") == "archived":
+            # 已归档、终态、旧 schema 记录不得被本操作间接改写；只连可写记录。
+            if not eligibility.task_record(other)["indirect_write"]:
                 continue
             other = dict(other, prerequisites=[successor_id if item == task_id else item
                                                for item in prerequisites])
+            downstream_updates.append((other_path, other))
+        for other_path, other in downstream_updates:
             save_task(ctx.root, other_path, other)
             repointed.append(other.get("id"))
         # ⑤ 在途实例映射：该步骤的正式任务改为 S，游标跟着走
@@ -13969,16 +14042,16 @@ def inspect(ctx, short=False):
 
 
 def _maintenance_marker(root):
-    """运行态维护标记（只读事实）：`{active, status, operation}`；缺失即不活动。"""
-    try:
-        marker = records.load_json(join(root, ".wf/.runtime/maintenance.json"), None)
-    except Exception:  # noqa: BLE001 — 标记坏只作事实
-        return {"active": False, "status": "unreadable"}
-    if not isinstance(marker, dict):
-        return {"active": False, "status": "missing"}
-    status = str(marker.get("status") or "").lower()
-    return {"active": status not in ("", "done", "finished", "completed"),
-            "status": status or "unknown", "operation": marker.get("operation")}
+    """运行态维护标记（只读事实，与状态页/写入口/repair 同一投影）。"""
+    from . import maintenance as maintenance_mod
+
+    state = maintenance_mod.project(root)
+    return {"active": bool(state.get("blocks_writes")),
+            "state": state.get("state"),
+            "status": state.get("status"),
+            "operation": state.get("operation"),
+            "blocks_writes": bool(state.get("blocks_writes")),
+            "exits": state.get("exits") or []}
 
 
 def _scan_repo_paths(root):
