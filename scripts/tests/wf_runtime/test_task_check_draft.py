@@ -205,7 +205,7 @@ class ReviewNotesDraftTest(unittest.TestCase):
                          "--out", "notes.json"])
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR), \
                 mock.patch.object(tasks, "write_scope"), \
-                mock.patch.object(tasks, "require_held_for", return_value=(None, {})):
+                mock.patch.object(tasks, "action_holder", return_value=(None, {})):
             payload = tasks.cmd_task_check(ctx, args)
         written = payload["facts"]["written"]
         self.assertTrue(written.endswith("notes.json"))
@@ -224,7 +224,7 @@ class ReviewNotesDraftTest(unittest.TestCase):
                          "--out", "decision.json"])
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR), \
                 mock.patch.object(tasks, "write_scope"), \
-                mock.patch.object(tasks, "require_held_for", return_value=(None, {})):
+                mock.patch.object(tasks, "action_holder", return_value=(None, {})):
             payload = tasks.cmd_task_check(ctx, args)
         written = payload["facts"]["written"]
         self.assertTrue((self.root / written).exists())

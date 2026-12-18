@@ -41,12 +41,12 @@ RELEASED = json.loads((REPO / "docs/workflows/wf-release/wf-release.json").read_
 
 
 def _current_required_steps():
-    """从当前源码 gates 派生 required_steps（与本套件 target 的 .wf/lib 同源）。"""
+    """从作者侧声明表派生 required_steps（与源码 gates 常量同源）。"""
     import sys as _sys
-    _sys.path.insert(0, str(PAYLOAD / "lib"))
-    from wflib import gates as _gates
+    _sys.path.insert(0, str(REPO / "scripts"))
+    import wf_release_common as _common
     steps = []
-    for step_id, spec in _gates.required_step_specs().items():
+    for step_id, spec in _common.required_step_specs().items():
         steps.append({"id": step_id, "scope": spec["scope"], "mode": spec["mode"],
                       "applies": spec["applies"], "due": spec["due"]})
     return steps
@@ -644,4 +644,3 @@ class HookEventTest(HookFixture):
                    if item.get("reason") == "host hook entry missing or drifted"]
         self.assertEqual(len(drifted), 1, problems)
         self.assertEqual(drifted[0]["action"], "conflict")
-

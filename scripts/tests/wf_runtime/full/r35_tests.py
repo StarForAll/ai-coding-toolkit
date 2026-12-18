@@ -36,7 +36,7 @@ rec("R5 正式记录下预览可运行", "输出预览且列出 2 项偏离",
 token = re.search(r"预览指纹：([0-9a-f]{8})", preview.stdout)
 apply_rc, apply_out = wfdrive.run_pty(
     [wfdrive.PYTHON, os.path.join(F5, ".wf/bin/uninstall.py"), "--project", F5,
-     "--apply", "--nonce", token.group(1) if token else "0" * 8],
+     "--apply", "--preview-digest", token.group(1) if token else "0" * 8],
     [("请输入预览指纹确认", (token.group(1) if token else "") + "\n")])
 rec("R5 正式记录下卸载应用", "WF_OK",
     apply_out.strip().splitlines()[-3:] if apply_out else "",

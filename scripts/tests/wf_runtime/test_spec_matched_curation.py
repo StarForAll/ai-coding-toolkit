@@ -19,7 +19,8 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import cli, records, spec as spec_mod, tasks  # noqa: E402
+from wflib import (check as check_mod, cli, records, review as review_mod,
+                   scope as scope_mod, spec as spec_mod, tasks)  # noqa: E402
 
 RULE = """---
 schema_version: 1
@@ -28,6 +29,7 @@ status: "active"
 verified_at: "2026-12-07"
 author: "human"
 counterexample: "不算违反：只读核对。"
+check: "grep -n x"
 ---
 
 # 规则正文
@@ -90,13 +92,55 @@ class DigestChangedStillBlocksTest(unittest.TestCase):
             rule.write_text(RULE, encoding="utf-8")
             ctx = _Ctx(root)
             old_digest = records.file_digest(str(rule))
+            old_info = spec_mod.load_spec(root, ".wf/spec/rules/a.md")
             task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]},
                     "curation": [{"path": ".wf/spec/rules/a.md", "digest": old_digest,
+                                  "substantive_digest": spec_mod.rule_digest(old_info["metadata"]),
                                   "purpose": "auto"}]}
-            rule.write_text(RULE.replace("规则正文", "规则正文（已改）"), encoding="utf-8")
+            rule.write_text(RULE.replace('check: "grep -n x"', 'check: "grep -n y"'), encoding="utf-8")
             state = tasks.spec_read_state(ctx, task)
             self.assertFalse(state["complete"])
-            self.assertEqual(state["missing"][0]["reason"], "content changed since curation")
+            self.assertEqual(state["missing"][0]["reason"], "substantive rule changed since curation")
+
+
+class PureDocumentRuleCurationTest(unittest.TestCase):
+    """纯文档规则（无 check/clauses）的当前 schema 实质摘要就是 None，不能被当成旧记录。"""
+
+    PURE = """---
+schema_version: 1
+paths: ["src/a.py"]
+status: "active"
+verified_at: "2026-12-07"
+author: "human"
+counterexample: "不算违反：只读核对。"
+---
+
+# 纯文档规则
+"""
+
+    def test_curated_pure_rule_is_complete_after_curation(self):
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            rule = rules / "a.md"
+            rule.write_text(self.PURE, encoding="utf-8")
+            ctx = _Ctx(root)
+            task = {"id": "t-pure", "plan": {"touch_paths": ["src/a.py"]}}
+            entries = tasks.matched_curation_entries(ctx, task)
+            state = tasks.spec_read_state(ctx, task, extra_curated=[
+                entry["path"] for entry in entries])
+            self.assertTrue(state["complete"], state)
+
+    def test_pure_rule_check_anchor_uses_none_not_file_digest(self):
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            (rules / "a.md").write_text(self.PURE, encoding="utf-8")
+            ctx = _Ctx(root)
+            task = {"id": "t-pure", "plan": {"touch_paths": ["src/a.py"]}}
+            versions = check_mod.spec_versions(
+                ctx, task, classified={"buckets": {"e": ["src/a.py"]}})
+            self.assertEqual(versions[0]["digest"], None)
 
 
 if __name__ == "__main__":
@@ -212,7 +256,7 @@ check: "grep -n x"
             self.assertTrue(state["complete"], state)
 
     def test_legacy_record_without_substantive_digest_falls_back_to_file_digest(self):
-        """旧记录没有 substantive_digest：不能静默沿用；整文件变化即要求重新策展。"""
+        """旧记录没有 substantive_digest：D1 起不再回退，必须重新策展。"""
         with tempfile.TemporaryDirectory() as root:
             rules = Path(root) / ".wf/spec/rules"
             rules.mkdir(parents=True)
@@ -226,7 +270,7 @@ check: "grep -n x"
                     "curation": [entry]}
             state = tasks.spec_read_state(ctx, task)
             self.assertFalse(state["complete"])
-            self.assertIn("content changed since curation", state["missing"][0]["reason"])
+            self.assertIn("legacy curation entry lacks substantive_digest", state["missing"][0]["reason"])
 
     def test_substantive_change_blocks(self):
         with tempfile.TemporaryDirectory() as root:
@@ -245,6 +289,48 @@ check: "grep -n x"
             state = tasks.spec_read_state(ctx, task)
             self.assertFalse(state["complete"])
             self.assertEqual(state["missing"][0]["reason"], "substantive rule changed since curation")
+
+    def test_formatting_only_change_has_same_conclusion_across_stages(self):
+        """同一规则只改排版：开工、Check、审查三处都判未变；实质变化三处都判变。"""
+        with tempfile.TemporaryDirectory() as root:
+            rules = Path(root) / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            rule = rules / "a.md"
+            rule.write_text(self.RULE, encoding="utf-8")
+            ctx = _Ctx(root)
+            info = spec_mod.load_spec(root, ".wf/spec/rules/a.md")
+            entry = {"path": ".wf/spec/rules/a.md",
+                     "digest": records.file_digest(str(rule)),
+                     "substantive_digest": spec_mod.rule_digest(info["metadata"])}
+            task = {"id": "t", "plan": {"touch_paths": ["src/a.py"]},
+                    "curation": [entry]}
+
+            rule.write_text(self.RULE.replace("# 规则", "#   规则   "), encoding="utf-8")
+            start = tasks.spec_read_state(ctx, task)
+            self.assertTrue(start["complete"], start)
+            with mock.patch.object(scope_mod, "classify_candidates",
+                                   return_value={"buckets": {"e": []}}):
+                versions = check_mod.spec_versions(ctx, task)
+            self.assertEqual(versions[0]["digest"], entry["substantive_digest"])
+            with mock.patch.object(review_mod, "curation_changed",
+                                   wraps=review_mod.curation_changed), \
+                    mock.patch.object(check_mod, "spec_versions", return_value=versions), \
+                    mock.patch.object(scope_mod, "_expand_authorization_patterns", return_value=[]):
+                _index, changed = review_mod.assertion_index(ctx, task)
+            self.assertNotIn(".wf/spec/rules/a.md", changed)
+
+            rule.write_text(self.RULE.replace('check: "grep -n x"', 'check: "grep -n y"'),
+                            encoding="utf-8")
+            start = tasks.spec_read_state(ctx, task)
+            self.assertFalse(start["complete"])
+            with mock.patch.object(scope_mod, "classify_candidates",
+                                   return_value={"buckets": {"e": []}}):
+                versions = check_mod.spec_versions(ctx, task)
+            self.assertNotEqual(versions[0]["digest"], entry["substantive_digest"])
+            with mock.patch.object(check_mod, "spec_versions", return_value=versions), \
+                    mock.patch.object(scope_mod, "_expand_authorization_patterns", return_value=[]):
+                _index, changed = review_mod.assertion_index(ctx, task)
+            self.assertIn(".wf/spec/rules/a.md", changed)
 
 
 class UnrelatedPathProblemTest(unittest.TestCase):

@@ -46,9 +46,9 @@ class ReassessConsumptionTest(unittest.TestCase):
         rows = [("p", item) for item in (others or [])]
         with mock.patch.object(tasks.session_mod, "object_ref",
                                return_value={"object": {"kind": "task", "id": TASK}}), \
-                mock.patch.object(tasks, "bind_task_for_write", return_value=None), \
+                mock.patch.object(tasks, "task_write_entry", return_value=None), \
                 mock.patch("wflib.lock.acquire", return_value=contextlib.nullcontext()), \
-                mock.patch.object(tasks, "require_held_for", return_value=({"holder": {}}, {"holder": {}})), \
+                mock.patch.object(tasks, "action_holder", return_value=({"holder": {}}, {"holder": {}})), \
                 mock.patch.object(tasks, "_require_task_dir", return_value=root), \
                 mock.patch.object(tasks.records, "load_json", return_value=task), \
                 mock.patch.object(tasks, "reassess_problems", return_value=[]), \

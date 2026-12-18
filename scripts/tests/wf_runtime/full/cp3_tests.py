@@ -4,6 +4,8 @@ import hashlib, json, os, subprocess, sys
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
 from wflib import assets as wf_assets, cli as wf_cli, gates as wf_gates
+sys.path.insert(0, os.path.join(wfdrive.REPO, "scripts"))
+import wf_release_common as wf_common
 
 F = wfdrive.FIX
 results = []
@@ -203,19 +205,19 @@ open(project_config, "w").write(backup)
 
 # ---------------- T5 / A16：固定分派表 ----------------
 manifest = {"required_steps": [{"id": step} for step in sorted(wf_gates.supported_keys())]}
-problems = wf_gates.support_report(manifest, wf_cli.COMMANDS,
-                                   [name for name in wf_gates.BOOTSTRAP_ENTRIES
-                                    if os.path.isfile(os.path.join(F, ".wf/bin", f"{name}.py"))])
+problems = wf_common.support_report(manifest, wf_cli.COMMANDS,
+                                    [name for name in wf_gates.BOOTSTRAP_ENTRIES
+                                     if os.path.isfile(os.path.join(F, ".wf/bin", f"{name}.py"))])
 rec("A16 分派表与命令面一致", "无问题", f"{len(problems)} problems", not problems)
 bad = {"required_steps": manifest["required_steps"] + [{"id": "task.unknown-step"}]}
 rec("A16 未登记步骤被拒", "报 no fixed handler",
-    wf_gates.support_report(bad, wf_cli.COMMANDS),
-    any(p.get("required_step") == "task.unknown-step" for p in wf_gates.support_report(bad, wf_cli.COMMANDS)))
+    wf_common.support_report(bad, wf_cli.COMMANDS),
+    any(p.get("required_step") == "task.unknown-step" for p in wf_common.support_report(bad, wf_cli.COMMANDS)))
 fewer = {"required_steps": [item for item in manifest["required_steps"] if item["id"] != "control.task.archive"]}
 rec("A16 未声明处理器被拒", "报 handler not declared",
-    len(wf_gates.support_report(fewer, wf_cli.COMMANDS)),
+    len(wf_common.support_report(fewer, wf_cli.COMMANDS)),
     any(p.get("required_step") == "control.task.archive"
-        for p in wf_gates.support_report(fewer, wf_cli.COMMANDS)))
+        for p in wf_common.support_report(fewer, wf_cli.COMMANDS)))
 
 # ---------------- T6 / A17：rules_digest 两实现一致（含非 ASCII） ----------------
 sample = {"schema_version": 1,

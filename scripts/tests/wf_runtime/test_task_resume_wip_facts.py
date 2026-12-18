@@ -50,7 +50,7 @@ class TaskResumeWipFactsTest(unittest.TestCase):
         records.write_json(self.task_dir / "task.json", task)
         ctx = SimpleNamespace(root=str(self.root), key=lambda: "s1", writer=lambda: {})
         with mock.patch.object(tasks, "write_scope"), \
-                mock.patch.object(tasks, "require_held_for", return_value=({}, {})), \
+                mock.patch.object(tasks, "action_holder", return_value=({}, {})), \
                 mock.patch("wflib.lock.acquire", return_value=_NullLock()), \
                 mock.patch.object(tasks.scope, "uncommitted_paths", return_value=list(dirty)), \
                 mock.patch.object(tasks, "_start_task_action",

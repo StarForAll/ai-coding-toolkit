@@ -82,12 +82,10 @@ class CheckLockWindowTest(unittest.TestCase):
         self.assertIn("扫描前后不一致", caught.exception.facts["reason"])
 
     def test_command_check_has_three_phases(self):
-        """结构断言：`cmd_task_check` 的每条路径都必须是「锁内准备 → 锁外执行 → 锁内定稿」。
+        """结构断言：`cmd_task_check` 的每条路径都必须是「短锁读记录 → 锁外计算/执行 → 短锁写回」。
 
-        两段式（`--prepare` / `--finalize`）把定稿段分成两个条件分支，因此源码里出现了
-        第三处 `lock.acquire`——不是多了一段锁内执行。断言按「执行段必须落在相邻两段锁之间」
-        逐处核对，`--prepare` 与 `--finalize` 各走一次也一样成立；执行段的实际不持锁仍由
-        上一条线程用例证明。
+        准备/定稿范围与历史扫描不占项目锁；`--prepare` 与 `--finalize` 各走一次也一样。
+        锁内只保留记录重读、状态重放、身份核对与写入。
         """
         source = (REPO / "docs" / "workflows" / "wf" / "payload" / "lib" / "wflib"
                   / "tasks.py").read_text(encoding="utf-8")
@@ -108,13 +106,16 @@ class CheckLockWindowTest(unittest.TestCase):
         self.assertTrue(executes, "必须存在锁外执行段")
         scope = body.index("check_mod.run_check_scope(")
         finish = body.index("check_mod.run_check_finish(")
-        self.assertLess(locks[0], scope, "准备段在第一段锁内")
-        self.assertLess(scope, locks[1])
+        self.assertLess(locks[0], scope, "准备计算在短锁读记录之后")
+        self.assertLess(scope, locks[1], "准备计算不得落在两段锁之间之外")
         for execute in executes:
             windows = [(left, right) for left, right in zip(locks, locks[1:])
                        if left < execute < right]
             self.assertTrue(windows, "执行段必须落在相邻两段锁之间（即锁外）")
-        self.assertLess(locks[-1], finish, "定稿段在最后一段锁内")
+        finish_windows = [(left, right) for left, right in zip(locks, locks[1:])
+                          if left < finish < right]
+        self.assertTrue(finish_windows, "定稿计算必须落在相邻两段锁之间（即锁外）")
+        self.assertLess(finish, locks[-1], "定稿结果在最后一段短锁内写回")
         # 缩进不能区分「锁内」与「try 内」，因此不靠它判：锁外这一事实由上一条线程用例证明。
         self.assertIn('"WF_CHECK_STALE"', body[locks[-1]:locks[-1] + 4000],
                       "回锁后必须重算锚点并以 WF_CHECK_STALE 拒绝")

@@ -4,7 +4,7 @@
 此前 `run` 是 `_unavailable(2, ...)` 桩。现在（2026-12-11 收敛）：
 - 准备记录**不是**创建前置；只要求人的创建授权（`--authorization`）；
 - 创建时固定定义**原字节**到 `.wf/workflow-runs/<id>/definition.md`，摘要进实例记录；
-- 同会话重入 `run create` 按**原意图**续做/幂等返回，不产生第二个实例；
+- 同一 `--request-id` 重入 `run create` 返回原在途实例；裸创建即使输入相同也新建独立实例；
 - `run locate` 只读回读。
 
 注入形态 = 把快照写成「非原字节」（模拟"重新序列化后落盘"）→ 目标断言（快照字节与确认的
@@ -77,7 +77,8 @@ def check():
     json.dump(creation, open(creation_path, "w"), ensure_ascii=False)
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
     rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
-                                  "--authorization", create_auth, "--json"],
+                                  "--authorization", create_auth,
+                                  "--request-id", "req-run-create-once", "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     facts = (payload or {}).get("facts") or {}
     run_id = ((facts.get("run") or {}).get("id"))
@@ -110,7 +111,8 @@ def check():
                     if name.endswith(".json"))
     create_auth = H.creation_authorization(project, root, creation_path, sid=SID)
     rc, payload = H.cli(project, ["run", "create", "--creation", creation_path,
-                                  "--authorization", create_auth, "--json"],
+                                  "--authorization", create_auth,
+                                  "--request-id", "req-run-create-once", "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     after = sorted(name for name in os.listdir(os.path.join(project, ".wf/workflow-runs"))
                    if name.endswith(".json"))

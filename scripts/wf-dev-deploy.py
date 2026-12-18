@@ -251,7 +251,7 @@ python3 {os.path.join(os.path.abspath(target), '.wf/bin/wf.py')} status
 ## 独立恢复入口（自含单文件，不导入运行时）
 
 ```
-python3 .wf/bin/repair.py              # 预览 + 终端令牌后受控修复
+python3 .wf/bin/repair.py              # 预览 + 预览指纹确认后受控修复
 python3 .wf/bin/uninstall.py           # 默认卸载（保留数据与安装记录）
 ```
 
@@ -282,7 +282,7 @@ def self_check(target, manifest, skill_roots, installation):
 
     bootstrap = [name for name in wf_gates.BOOTSTRAP_ENTRIES
                  if os.path.isfile(join(target, f".wf/bin/{name}.py"))]
-    problems.extend(wf_gates.support_report(manifest, wf_cli.COMMANDS, bootstrap))
+    problems.extend(common.support_report(manifest, wf_cli.COMMANDS, bootstrap))
     if not os.path.isfile(join(target, ".wf/bin/wf.py")):
         problems.append({"missing": ".wf/bin/wf.py"})
     if not os.path.isfile(join(target, ".wf/lib/wflib/module_main.py")):

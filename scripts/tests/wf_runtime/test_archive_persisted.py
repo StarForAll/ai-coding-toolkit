@@ -32,7 +32,7 @@ class ArchivePersistedTest(unittest.TestCase):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "init")
         self.lower = git(self.root, "rev-parse", "HEAD")
-        self.task = {"id": TASK_ID, "action": {"kind": "task.archive", "head_before": self.lower}}
+        self.task = {"schema_version": 2, "id": TASK_ID, "action": {"kind": "task.archive", "head_before": self.lower}}
 
     def test_other_files_in_record_dir_do_not_count(self):
         with open(os.path.join(self.root, RECORD_REL, "review/notes.md"), "w", encoding="utf-8") as stream:
@@ -43,14 +43,16 @@ class ArchivePersistedTest(unittest.TestCase):
 
     def test_record_commit_counts(self):
         with open(os.path.join(self.root, RECORD_REL, "task.json"), "w", encoding="utf-8") as stream:
-            json.dump({"id": TASK_ID, "terminal": "normal"}, stream)
+            json.dump({"schema_version": 2, "id": TASK_ID, "terminal": "normal"}, stream)
+        tasks.bind_record_identity(self.root, os.path.join(self.root, RECORD_REL))
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "record")
         self.assertTrue(tasks.archive_persisted(self.root, self.task)["persisted"])
 
     def test_non_normal_terminal_does_not_count(self):
         with open(os.path.join(self.root, RECORD_REL, "task.json"), "w", encoding="utf-8") as stream:
-            json.dump({"id": TASK_ID, "terminal": "abnormal"}, stream)
+            json.dump({"schema_version": 2, "id": TASK_ID, "terminal": "abnormal"}, stream)
+        tasks.bind_record_identity(self.root, os.path.join(self.root, RECORD_REL))
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "record")
         self.assertFalse(tasks.archive_persisted(self.root, self.task)["persisted"])

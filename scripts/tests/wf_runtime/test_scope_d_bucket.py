@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
 from wflib import check as check_mod  # noqa: E402
 from wflib import scope as scope_mod  # noqa: E402
+from wflib import tasks as tasks_mod  # noqa: E402
 
 
 def _git(root, *args):
@@ -55,6 +56,22 @@ def _task(task_id="2026-" + "a" * 32, touch=("pkg/**",)):
 
 
 class ScopeDBucketTest(unittest.TestCase):
+    def test_git_history_read_failure_is_not_an_empty_history(self):
+        with mock.patch.object(scope_mod, "is_ancestor", return_value=True), \
+                mock.patch.object(scope_mod, "git", return_value=(128, "")):
+            self.assertIsNone(scope_mod.commits_since(tempfile.mkdtemp(), "base"))
+
+    def test_external_changes_reports_unreachable_on_history_failure(self):
+        with mock.patch.object(scope_mod, "commits_since", return_value=None):
+            facts, findings = scope_mod.external_changes(
+                tempfile.mkdtemp(), {"baseline_head": "base"})
+        self.assertTrue(facts["unreachable"])
+        self.assertEqual(findings, [])
+
+    def test_literal_touch_paths_expand_without_git_scan(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(tasks_mod._expand_touch_patterns(root, ["a.py"]), {"a.py"})
+
     def test_plain_dirty_path_in_scope_is_e(self):
         """没有他任务争抢时，未提交且命中批准面仍是 e（设计稿 §4.2 的既有语义）。"""
         root = _repo_with_dirty_file()
@@ -72,6 +89,16 @@ class ScopeDBucketTest(unittest.TestCase):
         self.assertEqual(classified["buckets"]["d"], ["pkg/a.py"])
         self.assertEqual(classified["buckets"]["e"], [])
         self.assertEqual(classified["conflicts"], [{"path": "pkg/a.py", "claimed_by": other["id"]}])
+
+    def test_cross_task_conflicts_scans_active_region_only(self):
+        """日常冲突检查不读归档区；活动区 WIP 仍照常报冲突。"""
+        root = _repo_with_dirty_file()
+        other = _task("2026-" + "b" * 32, touch=("other/**",))
+        other["handoff"] = {"wip": {"paths": [{"path": "pkg/a.py"}], "resolved": None}}
+        with mock.patch.object(tasks_mod, "iter_tasks", return_value=[(None, other)]) as spy:
+            conflicts = scope_mod.cross_task_conflicts(root, _task(), touch_paths=["pkg/**"])
+        self.assertEqual(conflicts, [{"path": "pkg/a.py", "claimed_by": other["id"]}])
+        self.assertFalse(spy.call_args.kwargs.get("include_archived", True))
 
     def test_check_reports_scope_unresolved_for_d(self):
         """消费端：d 非空即 `WF_SCOPE_UNRESOLVED`，并同时给出争抢双方。"""

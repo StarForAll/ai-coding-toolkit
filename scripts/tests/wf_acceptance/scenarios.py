@@ -6749,26 +6749,34 @@ def j07_abnormal_terminate_partial_authorization(env):
     # 换源重装是宿主动作：先卸下旧运行时资产，再按被测候选重新部署（不触碰业务记录）。
     _replace_runtime(legacy, env.deploy)
     legacy_view = legacy.wf("status", "--run", legacy_run)
-    H.expect_equal((legacy_view.facts.get("run") or {}).get("complete"), False,
-                   "存量半份记录组不得被当成完整")
-    discovered = legacy.wf("status")
-    H.check(legacy_run in json.dumps(discovered.facts.get("pending_instances") or [],
-                                     ensure_ascii=False),
-            f"升级后的发现入口必须列出存量未闭合实例："
-            f"{discovered.facts.get('pending_instances')}")
+    legacy_run_facts = legacy_view.facts.get("run") or {}
+    H.expect_equal(legacy_run_facts.get("legacy"), True,
+                   "旧实例必须只读标记 legacy")
+    H.expect_equal(legacy_run_facts.get("record_schema"), 1,
+                   "旧实例 schema 记录")
+    H.expect_equal(legacy_run_facts.get("complete"), False,
+                   "旧实例不得被当成完整")
+    inspected = legacy.wf("inspect")
+    legacy_runs = ((inspected.facts or {}).get("legacy") or {}).get("runs") or []
+    H.check(any(item.get("id") == legacy_run for item in legacy_runs),
+            f"inspect 必须列出 legacy 实例：{inspected.facts.get('legacy')}")
+    before_head = legacy.git("rev-parse", "HEAD").stdout.strip()
     legacy_full = _write_json(
         legacy, f".wf/.runtime/drafts/run/{legacy_run}-full.json", [{
             "source": "human:tester", "at": "2026-12-14T00:00:00Z",
             "subject": [legacy_record, legacy_snapshot], "choice": "commit",
             "reason": "授权完整记录组", "object_digest": f"run:{legacy_run}"}])
-    healed = legacy.wf("run", "terminate", "--run", legacy_run,
-                       "--plan", legacy_plan, "--decision", legacy_full)
-    H.expect_equal(healed.fact("persisted"), True, "存量半份记录组必须可收口")
-    H.check(_head_text(legacy, legacy_snapshot) is not None,
-            "补齐后定义快照必须入库")
-    H.expect_equal(legacy.wf("status").facts.get("pending_instances"), [],
-                   "补齐后不应再有 pending_instances")
-    return "异常终止的授权不足/部分提交/重入/克隆发现同口径；0.0.79 存量半份记录组可收口"
+    rejected = legacy.wf("run", "terminate", "--run", legacy_run,
+                         "--plan", legacy_plan, "--decision", legacy_full, expect=None)
+    H.expect_equal(rejected.code, "WF_RECORD_INVALID",
+                   "旧 schema 实例写路径必须拒绝")
+    H.expect_equal((rejected.facts or {}).get("legacy"), True,
+                   "拒绝必须标 legacy")
+    H.check(_head_text(legacy, legacy_snapshot) is None,
+            "旧记录不得被迁移补齐")
+    H.expect_equal(legacy.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "旧记录拒绝不得产生提交")
+    return "异常终止的授权不足/部分提交/重入/克隆发现同口径；0.0.79 存量记录只读 legacy、写路径拒绝、不迁移"
 
 
 def j08_record_content_identity(env):
@@ -6891,63 +6899,29 @@ def j09_legacy_instance_boundary(env):
     _replace_runtime(legacy, env.deploy)
     view = legacy.wf("status", "--run", run_id)
     run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("closing_objects_missing"), True,
-                   "旧记录必须如实标记缺少结案快照")
-    H.expect_equal(run_facts.get("complete"), True,
-                   "结案时在途的保留任务不属当前责任（0.0.79 会改判未完成）")
+    H.expect_equal(run_facts.get("legacy"), True,
+                   "旧实例必须只读标记 legacy")
+    H.expect_equal(run_facts.get("record_schema"), 1,
+                   "旧实例 schema 记录")
+    H.expect_equal(run_facts.get("complete"), False,
+                   "旧实例不得被当成完整")
+    task_view = legacy.wf("status", "--task", task_id)
+    H.expect_equal((task_view.facts.get("task") or {}).get("legacy"), True,
+                   "旧任务必须只读标记 legacy")
     instance_head = _head_blob(legacy, _run_record_rel(run_id))
-    H.check(instance_head, "准备：实例记录必须已入库")
-
-    legacy.wf("task-resume", "--task", task_id)
-    with open(legacy.path("src", "calc.py"), "w", encoding="utf-8") as handle:
-        handle.write(CALC_TOUCHED)
-    checked = legacy.wf("task-check", "--task", task_id,
-                        "--self-review", "只加注释，测试全绿")
-    H.expect_equal(checked.position.get("phase"), "finish", "独立接续的 Check phase")
-    rel = f".wf/.runtime/drafts/{task_id}/finish-independent.json"
-    draft = legacy.wf("archive", "--task", task_id, "--draft", "--out", rel)
-    decision = legacy.fill_draft(draft.fact("written") or rel, "确认收工")
-    hook = _record_commit_hook(legacy)
-    try:
-        failed = legacy.wf("archive", "--task", task_id, "--from-draft", decision,
-                           "--quote", "确认收工", "--source", "human:tester",
-                           expect="WF_PERSISTENCE_FAILED",
-                           allow=("WF_PERSISTENCE_FAILED",))
-        H.check(failed.fact("stage") in ("archive.record", "abandon.record"),
-                f"独立归档应停在记录段：{failed.text()[:600]}")
-    finally:
-        os.remove(hook)
-
-    view2 = legacy.wf("status", "--run", run_id)
-    run_facts2 = view2.facts.get("run") or {}
-    H.expect_equal(run_facts2.get("complete"), True,
-                   "独立接续不得把旧实例改判为未完成")
-    # 实例层完整与任务轴待提交可以同时为真：两个字段分别表达，next 指向任务自己的续做。
-    H.expect_equal(run_facts2.get("cursor_task_record_pending"), True,
-                   "任务轴待提交记录必须如实暴露")
-    H.check("archive" in (view2.next or ""),
-            f"实例完整但任务轴有未入库记录时，下一步应指向任务自己的续做：{view2.next!r}")
-    H.expect_equal(_head_blob(legacy, _run_record_rel(run_id)), instance_head,
-                   "独立接续不得改写旧实例记录")
     before_head = legacy.git("rev-parse", "HEAD").stdout.strip()
-    again = legacy.wf("run", "terminate", "--run", run_id, expect=None)
-    H.expect_equal(again.code, "WF_OK", "已结束实例的重入应返回只读结论")
-    H.check("已完成" in (again.next or ""),
-            f"旧实例应明确说明已完成：{again.next!r}")
-    H.expect_equal(legacy.git("rev-parse", "HEAD").stdout.strip(), before_head,
-                   "重入旧终止入口不得补交独立接续产生的记录")
-
-    discovered = legacy.wf("status")
-    entry = next((item for item in (discovered.facts.get("pending_records") or [])
-                  if item.get("task") == task_id), None)
-    H.check(entry, f"任务轴必须发现独立归档的待提交记录：{discovered.facts.get('pending_records')}")
-    fixed = legacy.wf("archive", "--task", task_id)
-    H.expect_equal(fixed.code, "WF_OK", "独立任务记录必须可续做")
+    for label, result in (
+            ("task-resume", legacy.wf("task-resume", "--task", task_id, expect=None)),
+            ("run terminate", legacy.wf("run", "terminate", "--run", run_id, expect=None))):
+        H.expect_equal(result.code, "WF_RECORD_INVALID",
+                       f"{label} 对旧 schema 记录必须拒绝")
+        H.expect_equal((result.facts or {}).get("legacy"), True,
+                       f"{label} 拒绝必须标 legacy")
     H.expect_equal(_head_blob(legacy, _run_record_rel(run_id)), instance_head,
-                   "任务轴续做不得改写旧实例记录")
-    H.expect_equal((legacy.wf("status", "--run", run_id).facts.get("run") or {}).get("complete"),
-                   True, "任务轴续做后旧实例仍应完整")
-    return "旧实例的责任边界可推断：保留任务独立接续不回写原实例；缺快照如实标记"
+                   "拒绝不得改写旧实例记录")
+    H.expect_equal(legacy.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "拒绝不得产生提交")
+    return "旧实例/任务按 D1 只读 legacy；写路径拒绝、不迁移、不改写旧记录"
 
 
 # =============================================================== 2026-12-14 K 系列
@@ -7774,32 +7748,25 @@ def k05a_legacy_missing_snapshot(env):
     _replace_runtime(project, env.deploy)
     view = project.wf("status", "--run", run_id, expect=None)
     run_facts = view.facts.get("run") or {}
-    H.check(run_facts.get("complete") is not True,
-            f"快照缺失的存量记录不得被当成完整完成：{json.dumps(run_facts, ensure_ascii=False)[:600]}")
-    H.check("已完成" not in (view.next or ""),
-            f"快照缺失的存量记录不得被说成已完成：{view.next!r}")
-    discovered = project.wf("status")
-    H.check(run_id in json.dumps(discovered.facts.get("pending_instances") or [],
-                                 ensure_ascii=False),
-            f"发现入口必须列出未闭合的存量实例：{discovered.facts.get('pending_instances')}")
+    H.expect_equal(run_facts.get("legacy"), True, "旧实例必须只读标记 legacy")
+    H.expect_equal(run_facts.get("record_schema"), 1, "旧实例 schema 记录")
+    H.expect_equal(run_facts.get("complete"), False, "旧实例不得被当成完整")
+    inspected = project.wf("inspect")
+    legacy_runs = ((inspected.facts or {}).get("legacy") or {}).get("runs") or []
+    H.check(any(item.get("id") == run_id for item in legacy_runs),
+            f"inspect 必须列出 legacy 实例：{inspected.facts.get('legacy')}")
+    before_head = project.git("rev-parse", "HEAD").stdout.strip()
     for label, result in (
             ("run finish", project.wf("run", "finish", "--run", run_id, expect=None)),
             ("run terminate", project.wf("run", "terminate", "--run", run_id, expect=None))):
-        H.check(result.code != "WF_OK" or result.fact("persisted") is not True,
-                f"{label} 不得对缺快照的存量记录宣称完整完成：{result.text()[:600]}")
-        H.check("已完成" not in (result.next or ""),
-                f"{label} 不得把缺快照的存量记录说成已完成：{result.next!r}")
-
-    # 可恢复：补全记录组授权后快照与记录同批入库。
-    full = _write_json(project, f".wf/.runtime/drafts/run/{run_id}-full.json", [{
-        "source": "human:tester", "at": "2026-12-14T00:00:00Z",
-        "subject": [record_rel, snapshot], "choice": "commit",
-        "reason": "授权完整记录组", "object_digest": f"run:{run_id}"}])
-    healed = project.wf("run", "terminate", "--run", run_id,
-                        "--plan", plan, "--decision", full)
-    H.expect_equal(healed.fact("persisted"), True, "补齐授权后存量记录必须可收口")
-    H.check(_head_text(project, snapshot) is not None, "补齐后定义快照必须入库")
-    return "0.0.79 缺快照的存量记录：明确诊断、不误报完成、补齐授权后可收口"
+        H.expect_equal(result.code, "WF_RECORD_INVALID",
+                       f"{label} 对旧 schema 实例必须拒绝")
+        H.expect_equal((result.facts or {}).get("legacy"), True,
+                       f"{label} 拒绝必须标 legacy")
+    H.check(_head_text(project, snapshot) is None, "旧记录不得被迁移补齐")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "拒绝不得产生提交")
+    return "0.0.79 存量记录只读 legacy；不得误报完成；写路径拒绝、不迁移"
 
 
 def k05b_legacy_retained_task_boundary(env):
@@ -7829,26 +7796,21 @@ def k05b_legacy_retained_task_boundary(env):
     _replace_runtime(project, env.deploy)
     view = project.wf("status", "--run", run_id)
     run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("closing_objects_missing"), True,
-                   "旧记录必须如实标记缺少结案快照")
-    H.expect_equal(run_facts.get("complete"), True,
-                   "结案时在途的保留任务不属当前责任")
+    H.expect_equal(run_facts.get("legacy"), True, "旧实例必须只读标记 legacy")
+    H.expect_equal(run_facts.get("record_schema"), 1, "旧实例 schema 记录")
+    H.expect_equal(run_facts.get("complete"), False, "旧实例不得被当成完整")
     instance_blob = _head_blob(project, _run_record_rel(run_id))
-    H.check(instance_blob, "准备：实例记录必须已入库")
-
-    # 独立接续：任务轴自己的业务，不得反向改写旧实例。
-    project.wf("task-resume", "--task", task_id)
-    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
-        handle.write(CALC_TOUCHED)
-    checked = project.wf("task-check", "--task", task_id,
-                         "--self-review", "只加注释，测试全绿")
-    H.expect_equal(checked.position.get("phase"), "finish", "独立接续的 Check phase")
-    H.archive(project, task_id, draft_name="independent.json")
+    before_head = project.git("rev-parse", "HEAD").stdout.strip()
+    rejected = project.wf("task-resume", "--task", task_id, expect=None)
+    H.expect_equal(rejected.code, "WF_RECORD_INVALID",
+                   "旧 schema 任务写路径必须拒绝")
+    H.expect_equal((rejected.facts or {}).get("legacy"), True,
+                   "拒绝必须标 legacy")
     H.expect_equal(_head_blob(project, _run_record_rel(run_id)), instance_blob,
-                   "独立接续不得改写旧实例记录")
-    H.expect_equal((project.wf("status", "--run", run_id).facts.get("run") or {}).get("complete"),
-                   True, "独立接续后旧实例仍应完整")
-    return "0.0.79 保留任务的边界可推断；独立接续不回写旧实例"
+                   "拒绝不得改写旧实例记录")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before_head,
+                   "拒绝不得产生提交")
+    return "0.0.79 保留任务/旧实例按 D1 只读 legacy；写路径拒绝、不迁移"
 
 
 def k05c_zero80_missing_artifact_done_commit(env):
@@ -7919,16 +7881,15 @@ def k05d_zero80_absolute_record_digest(env):
     _replace_runtime(project, env.deploy)
     view = project.wf("status", "--run", run_id, expect=None)
     run_facts = view.facts.get("run") or {}
-    verifiable = _closing_refs_verifiable(project, run_id)
-    if run_facts.get("complete") is True and not verifiable:
-        H.fail("存量结案快照的引用不可移植/摘要缺失，不得宣称已核实完整完成")
-    if not verifiable:
-        H.check("已完成" not in (view.next or ""),
-                f"引用不可核实的存量实例不得被说成已完成：{view.next!r}")
-        H.check("inspect" in json.dumps(view.facts, ensure_ascii=False)
-                or "inspect" in (view.next or ""),
-                f"引用不可核实必须给只读诊断出口：{view.text()[:600]}")
-    return "0.0.80 绝对 record / 空摘要的存量快照不得被当成已核实的完成"
+    H.expect_equal(run_facts.get("legacy"), True, "旧实例必须只读标记 legacy")
+    H.expect_equal(run_facts.get("record_schema"), 1, "旧实例 schema 记录")
+    H.expect_equal(run_facts.get("complete"), False,
+                   "旧实例不得被宣称已核实完整完成")
+    H.check("已完成" not in (view.next or ""),
+            f"旧实例不得被说成已完成：{view.next!r}")
+    H.check("legacy" in json.dumps(view.facts, ensure_ascii=False),
+            f"旧实例必须暴露 legacy 事实：{view.text()[:600]}")
+    return "0.0.80 存量快照按 D1 只读 legacy；不宣称完成、不迁移"
 
 
 def _l01_hook(project, task_id, body):

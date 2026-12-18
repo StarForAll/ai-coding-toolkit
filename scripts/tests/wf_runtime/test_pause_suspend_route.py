@@ -29,7 +29,7 @@ def _args(**values):
 def _call(handler, task, **values):
     with patch.object(lock, "acquire", lambda *a, **k: nullcontext()), \
             patch.object(tasks, "write_scope"), \
-            patch.object(tasks, "require_held_for", return_value=({}, {})), \
+            patch.object(tasks, "action_holder", return_value=({}, {})), \
             patch.object(tasks, "_require_task_dir", return_value="."), \
             patch.object(tasks, "task_dir", return_value="."), \
             patch.object(records, "load_json", return_value=task):

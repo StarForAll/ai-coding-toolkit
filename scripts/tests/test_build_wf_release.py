@@ -64,6 +64,43 @@ class BuildOrderingTest(unittest.TestCase):
         lines = MODULE.verify_shared_blocks()
         self.assertTrue(any("preview_confirmation" in line for line in lines), lines)
 
+    def test_record_versions_match_current_runtime_schemas(self):
+        versions = MODULE.common.compatibility_block({})["record_versions"]
+        self.assertEqual(versions["task"], {"read": [2], "write": 2})
+        self.assertEqual(versions["run"], {"read": [2], "write": 2})
+        for key in ("installation", "config", "spec"):
+            self.assertEqual(versions[key], {"read": [1], "write": 1})
+        for retired in ("binding", "preparation", "writer"):
+            self.assertNotIn(retired, versions)
+
+    def test_release_asset_content_check_rejects_test_only_symbols(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            asset = Path(root) / "wf-release" / "bin" / "repair.py"
+            asset.parent.mkdir(parents=True)
+            asset.write_text("def main():\n    return '--nonce'\n", encoding="utf-8")
+            manifest = {"assets": [{
+                "source_path": "wf-release/bin/repair.py",
+                "digest": MODULE.wf_records.file_digest(str(asset)),
+            }]}
+            with self.assertRaises(MODULE.BuildError):
+                MODULE.verify_release_asset_contents(root, manifest)
+
+    def test_release_asset_content_check_rejects_digest_mismatch(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            asset = Path(root) / "wf-release" / "bin" / "repair.py"
+            asset.parent.mkdir(parents=True)
+            asset.write_text("print('ok')\n", encoding="utf-8")
+            manifest = {"assets": [{
+                "source_path": "wf-release/bin/repair.py",
+                "digest": "sha256:deadbeef",
+            }]}
+            with self.assertRaises(MODULE.BuildError):
+                MODULE.verify_release_asset_contents(root, manifest)
+
     def test_readme_version_must_match_the_release(self):
         # 版本唯一源 = README「目标版本」+ builder --version；断言不写死版本号，
         # 只要求"当前 README 版本通过、相邻版本被拒"（否则每次 bump 都要改测试）。

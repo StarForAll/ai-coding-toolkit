@@ -86,12 +86,14 @@ class _CreateFixture(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _create(self):
+    def _create(self, request_id=None):
         # 定义静态校验不属于本用例：全新项目要求首步是 initialize/bootstrap，
         # 那是定义侧规则，这里只核创建入口的顺序与续做分支。
+        argv = ["--creation", self.creation_path, "--authorization", self.auth_path]
+        if request_id is not None:
+            argv += ["--request-id", request_id]
         with mock.patch.object(runs, "validate_definition", return_value=[]):
-            return runs.create(self.ctx, cli.Args(["--creation", self.creation_path,
-                                                  "--authorization", self.auth_path]))
+            return runs.create(self.ctx, cli.Args(argv))
 
     def _crash_after_record_write(self):
         """模拟"记录已落盘、意图未清"的中断：`complete` 在清意图之前抛。"""
@@ -155,6 +157,17 @@ class InterruptedCreateResumeTest(_CreateFixture):
         self.assertNotEqual(result["facts"]["run"]["id"], old_id,
                             "目标实例已终态后，同一创建输入应能新建实例")
         self.assertIsNone(self._pending(), "陈旧意图必须在新建时被清掉")
+
+    def test_explicit_request_id_is_idempotent_and_bare_create_is_independent(self):
+        first = self._create("req-1")
+        second = self._create("req-1")
+        bare = self._create()
+        self.assertEqual(first["code"], "WF_OK")
+        self.assertEqual(second["code"], "WF_OK")
+        self.assertEqual(first["facts"]["run"]["id"], second["facts"]["run"]["id"],
+                         "同一 --request-id 重试必须返回原在途实例")
+        self.assertNotEqual(first["facts"]["run"]["id"], bare["facts"]["run"]["id"],
+                            "裸创建即使创建输入相同也必须新建独立实例")
 
     def test_mismatched_intent_is_still_rejected(self):
         session_mod.save_pending_action(str(self.root), self.intent_key, {

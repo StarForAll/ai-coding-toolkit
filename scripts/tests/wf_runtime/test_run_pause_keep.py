@@ -31,7 +31,8 @@ DECISION = {"source": "human:lead", "at": "2026-12-01T00:00:00Z",
 class RecordKeepTest(unittest.TestCase):
     def test_in_scope_dirty_paths_are_recorded(self):
         run = {"id": "R1", "cursor": {"task_id": "T1", "step_id": "s2"}}
-        task = {"id": "T1", "plan": {"touch_paths": ["src/**"]}, "handoff": {}}
+        task = {"schema_version": 2, "id": "T1", "plan": {"touch_paths": ["src/**"]},
+                "handoff": {}}
         saved = {}
 
         def _save(ctx, directory, record):
@@ -65,5 +66,4 @@ class RecordKeepTest(unittest.TestCase):
               patch.object(tasks, "load_task", return_value=task)):
             result = runs.record_run_keep(_Ctx(), run, "T1", DECISION)
         self.assertEqual(result["handoff"]["wip"], {"paths": ["x"]})
-
 

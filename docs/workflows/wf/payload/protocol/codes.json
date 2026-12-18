@@ -120,7 +120,7 @@
       "tier": "blocked"
     },
     "WF_RECORD_INVALID": {
-      "exit": "输入文件不合法：按 facts 修原文后重跑；项目记录损坏才用 `wf repair`",
+      "exit": "输入文件不合法：按 facts 修原文后重跑；任务/实例为旧 schema 时人工复制或移走旧记录，再新建当前 schema 记录（不自动迁移）；项目记录损坏才用 `wf repair`",
       "prohibited_repairs": "不静默补齐缺字段、不伪造人签；建对象撞名时才涉及覆盖",
       "tier": "blocked"
     },

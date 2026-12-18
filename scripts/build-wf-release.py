@@ -183,6 +183,7 @@ def build(version, destination_root, dev_manifest=None):
         entry["digest"] = wf_records.file_digest(copied)
         rewritten.append(entry)
     manifest["assets"] = rewritten
+    verify_release_asset_contents(destination_root, manifest)
     from wflib import assets as wf_assets
 
     manifest["compatibility"]["rules_digest"] = wf_assets.compute_rules_digest(manifest)
@@ -190,6 +191,42 @@ def build(version, destination_root, dev_manifest=None):
     manifest_path = os.path.join(destination_root, "wf-release.json")
     wf_records.write_json(manifest_path, manifest)
     return manifest, manifest_path
+
+
+FORBIDDEN_RELEASE_TOKENS = ("--nonce", "--token-parity-check",
+                            "PARITY_PREVIEW", "token_parity_check")
+
+
+def verify_release_asset_contents(destination_root, manifest):
+    """发行资产内部内容检查：不只查路径，还核字节摘要与测试专用符号。"""
+    problems = []
+    for asset in manifest.get("assets") or []:
+        source_path = asset.get("source_path")
+        if not isinstance(source_path, str) or not source_path:
+            problems.append({"asset": asset, "reason": "missing source_path"})
+            continue
+        path = os.path.join(destination_root, *source_path.split("/"))
+        if not os.path.isfile(path):
+            problems.append({"asset": source_path, "reason": "asset file missing"})
+            continue
+        actual = wf_records.file_digest(path)
+        if asset.get("digest") != actual:
+            problems.append({"asset": source_path, "reason": "asset digest mismatch",
+                             "recorded": asset.get("digest"), "actual": actual})
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for token in FORBIDDEN_RELEASE_TOKENS:
+            if token in text:
+                problems.append({"asset": source_path, "reason": "test-only symbol in release asset",
+                                 "token": token})
+    if problems:
+        raise BuildError("release asset content check failed:\n- "
+                         + "\n- ".join(json.dumps(item, ensure_ascii=False, sort_keys=True)
+                                       for item in problems[:20]))
+    return None
 
 
 
@@ -287,7 +324,7 @@ SHARED_BLOCKS = ("preview_confirmation", "maintenance_acquire", "maintenance_rel
 
 
 def _shared_block(text, name):
-    match = re.search(rf"^(?:def|class) {re.escape(name)}\b.*?(?=^(?:def|class) |\Z)",
+    match = re.search(rf"^(?:def|class) {re.escape(name)}\b.*?(?=^[^\s]|\Z)",
                       text, re.S | re.M)
     return match.group(0).strip() if match else None
 
@@ -324,41 +361,46 @@ def verify_shared_blocks():
     return lines
 
 
-def verify_token_parity(nonce="0123456789abcdef0123456789abcdef"):
-    # W4-1（三轮）：比对路径集扩为含 payload/install.py——升级的令牌实现同源。
-    # install.py 的 --token-parity-check 在其 argparse 三必填之前分支（parity 调用不带
-    # --target/--release-ref/--source，先过 required 校验会被拒掉）。
+def _load_payload_module(name, path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def verify_token_parity():
+    """作者侧行为 parity：不依赖发行脚本的测试专用旗标。"""
+    files = {"repair.py": os.path.join(common.PAYLOAD, "bin", "repair.py"),
+             "uninstall.py": os.path.join(common.PAYLOAD, "bin", "uninstall.py"),
+             "install.py": os.path.join(common.PAYLOAD, "install.py")}
+    preview = {"operation": "author-token-parity", "target_root": "<parity>",
+               "selected_paths": ["a", "b"], "intended_after": "unchanged"}
     outputs = {}
-    for name in ("repair.py", "uninstall.py"):
-        script = os.path.join(common.PAYLOAD, "bin", name)
-        result = subprocess.run([sys.executable, script, "--token-parity-check", "--nonce", nonce],
-                                capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise BuildError(f"{name} token parity check failed: {result.stderr.strip()}")
-        outputs[name] = result.stdout.strip().splitlines()
-    installer = os.path.join(common.PAYLOAD, "install.py")
-    result = subprocess.run([sys.executable, installer, "--token-parity-check", "--nonce", nonce],
-                            capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        raise BuildError(f"install.py token parity check failed: {result.stderr.strip()}")
-    outputs["install.py"] = result.stdout.strip().splitlines()
-    first = outputs["repair.py"]
+    for name, path in files.items():
+        module = _load_payload_module(f"wf_parity_{name.replace('.', '_')}", path)
+        token = module.PreviewToken()
+        issued = token.issue(preview)
+        digest = token.digest()
+        first = token.confirm(issued)
+        wrong = token.confirm("00000000")
+        token.invalidate()
+        after = token.revalidate(issued)
+        outputs[name] = (issued, digest, first, wrong, after)
+        if not re.fullmatch(r"[0-9a-f]{8}", issued):
+            raise BuildError(f"{name} token fingerprint is not 8 hex: {issued!r}")
+        if not first or wrong or after:
+            raise BuildError(f"{name} token lifecycle failed: "
+                             f"first={first} wrong={wrong} after={after}")
+    reference = outputs["repair.py"]
     for other_name in ("uninstall.py", "install.py"):
-        if first != outputs[other_name]:
-            raise BuildError(f"token parity mismatch (repair vs {other_name}):\n" + "\n".join(
-                f"- repair: {a} | {other_name}: {b}"
-                for a, b in zip(first, outputs[other_name])) + (
-                f"\n  length {len(first)} vs {len(outputs[other_name])}"
-                if len(first) != len(outputs[other_name]) else ""))
-    second = outputs["uninstall.py"]
-    if first != second:
-        raise BuildError("token parity mismatch:\n" + "\n".join(
-            f"- repair: {a} | uninstall: {b}" for a, b in zip(first, second)) + (
-            f"\n  length {len(first)} vs {len(second)}" if len(first) != len(second) else ""))
-    if "first=ok" not in first or "after=expired" not in first:
-        raise BuildError("token lifecycle assertion failed: " + " / ".join(first))
-    # 行为 parity 之外再做源文本 parity：共享块漂移是"四份副本各自演化"的唯一机械拦点。
-    return first + verify_shared_blocks()
+        if outputs[other_name] != reference:
+            raise BuildError(f"token parity mismatch (repair vs {other_name}): "
+                             f"{reference} != {outputs[other_name]}")
+    lines = [f"fingerprint={reference[0]}", f"digest={reference[1]}",
+             "first=ok", "wrong=reject", "after=expired"]
+    return lines + verify_shared_blocks()
 
 
 def print_summary(manifest, manifest_path):
@@ -374,7 +416,7 @@ def main(argv=None):
     parser.add_argument("--version", default=None, help="0.x.y；与 tag wf-vX.Y.Z 一致")
     parser.add_argument("--verify", action="store_true", help="重建并与现有发行树字节比对")
     parser.add_argument("--verify-token-parity", action="store_true",
-                        help="比对 repair/uninstall/install 的令牌实现与共享维护块")
+                        help="作者侧比对 repair/uninstall/install 的预览令牌/确认助手行为与共享维护块")
     args = parser.parse_args(argv)
 
     try:

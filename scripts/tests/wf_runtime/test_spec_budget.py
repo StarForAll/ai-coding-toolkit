@@ -114,10 +114,13 @@ class BatchBudgetTest(unittest.TestCase):
                 with open(os.path.join(root, ".wf", "spec", name), "w", encoding="utf-8") as handle:
                     handle.write('---\nschema_version: 1\nstatus: "active"\nauthor: "human"\n'
                                  f'verified_at: "2026-01-01"\npaths: ["{pattern}"]\n'
-                                 'counterexample: "反例"\n---\n# rule\n')
+                                 'counterexample: "反例"\ncheck: "grep -n x"\n---\n# rule\n')
             ctx = SimpleNamespace(root=root, key=lambda required=False: "k")
+            api_info = spec.load_spec(root, ".wf/spec/api.md")
             task = {"id": "t", "kind": "ordinary",
-                    "curation": [{"path": ".wf/spec/api.md", "released": False}],
+                    "curation": [{"path": ".wf/spec/api.md", "released": False,
+                                  "digest": api_info["digest"],
+                                  "substantive_digest": spec.rule_digest(api_info["metadata"])}],
                     "plan": {"touch_paths": ["server/api.py", "docs/x.md"]}}
             state = tasks.spec_read_state(ctx, task)
             self.assertTrue(state["complete"])

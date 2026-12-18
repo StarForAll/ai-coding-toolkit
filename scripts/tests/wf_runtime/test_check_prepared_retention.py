@@ -82,7 +82,7 @@ class PreparedRetentionTest(unittest.TestCase):
                                                  "anchor": {"check_anchor": ANCHOR}},
                                                 "WF_CHECK_FAILED", {})), \
                 mock.patch("wflib.lock.acquire", return_value=_NullLock()), \
-                mock.patch.object(tasks, "require_held_for", return_value=({}, {})), \
+                mock.patch.object(tasks, "action_holder", return_value=({}, {})), \
                 mock.patch.object(tasks, "_plan_is_light", return_value=True), \
                 mock.patch.object(tasks, "write_scope"), \
                 mock.patch.object(tasks, "_require_task_dir", return_value=str(root)), \

@@ -58,7 +58,7 @@ class ReviewStatusNextTest(unittest.TestCase):
              "materials": {"identity": LIVE}},
         ]
         records.write_json(self.task_dir / "task.json", {
-            "id": "t1", "title": "t", "status": "in_progress", "phase": "check",
+            "schema_version": 2, "id": "t1", "title": "t", "status": "in_progress", "phase": "check",
             "check": {"id": "c1", "result": "pass", "anchor": {"check_anchor": ANCHOR}},
             "plan": {"complexity": "complex"},
             "reviews": {

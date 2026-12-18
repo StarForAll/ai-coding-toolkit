@@ -74,7 +74,7 @@ class AttributionUniquenessTest(unittest.TestCase):
         ctx.root = str(self.root)
         with mock.patch.object(tasks, "write_scope"), \
                 mock.patch.object(lock_mod, "acquire", return_value=contextlib.nullcontext(None)), \
-                mock.patch.object(tasks, "require_held_for", return_value=(None, None)):
+                mock.patch.object(tasks, "action_holder", return_value=(None, None)):
             return tasks.cmd_task_attribute(ctx, _args(task_id, self.commit))
 
     def _claim(self, task_id, slug):

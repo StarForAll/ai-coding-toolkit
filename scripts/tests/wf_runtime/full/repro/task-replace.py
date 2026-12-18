@@ -56,7 +56,7 @@ def check():
     downstream = "2026-" + "d" * 32
     downstream_dir = os.path.join(project, ".wf/tasks", f"{downstream}-downstream")
     os.makedirs(downstream_dir, exist_ok=True)
-    json.dump({"schema_version": 1, "id": downstream, "title": "下游任务",
+    json.dump({"schema_version": 2, "id": downstream, "title": "下游任务",
                "status": "not_started", "phase": "plan", "prerequisites": [task_id],
                "action": None}, open(os.path.join(downstream_dir, "task.json"), "w"),
               ensure_ascii=False)

@@ -36,7 +36,7 @@ rec("A8 预览给出短指纹", "8 位十六进制", token.group(1) if token els
 
 apply_rc, apply_out = wfdrive.run_pty(
     [wfdrive.PYTHON, os.path.join(F, ".wf/bin/uninstall.py"),
-     "--project", F, "--apply", "--nonce", token.group(1)],
+     "--project", F, "--apply", "--preview-digest", token.group(1)],
     [("请输入预览指纹确认", token.group(1) + "\n")])
 rec("A8 卸载应用成功", "WF_OK", apply_out.splitlines()[0] if apply_out else apply_out[-200:],
     "WF_OK" in apply_out and apply_rc == 0)

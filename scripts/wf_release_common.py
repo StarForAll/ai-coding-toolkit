@@ -62,6 +62,7 @@ def ensure_wflib():
 ensure_wflib()
 
 from wflib import assets as wf_assets  # noqa: E402
+from wflib import gates as wf_gates  # noqa: E402
 from wflib import records as wf_records  # noqa: E402
 from wflib import templates as wf_templates  # noqa: E402
 
@@ -236,11 +237,57 @@ def enforcement_symbol_problems(parsed, source_root=SOURCE_ROOT):
     return problems
 
 
+def required_step_specs():
+    """作者侧从运行时常量派生 required 步骤声明表（不进目标项目运行时）。"""
+    specs = {}
+    for step_id, mode, condition, due in wf_gates.TASK_STEP_SPECS:
+        specs[step_id] = {
+            "scope": "task",
+            "applies": {"task_kinds": list(wf_gates.TASK_KINDS), "condition": condition},
+            "due": due,
+            "mode": mode,
+        }
+    for operation in wf_gates.CONTROL_OPERATIONS:
+        specs[f"control.{operation}"] = {
+            "scope": "control",
+            "applies": {"operation": operation},
+            "due": "operation_end",
+            "mode": "repeatable",
+        }
+    return specs
+
+
+def support_report(manifest, commands, bootstrap_entries=()):
+    """作者侧核对发行声明的 required_steps 与固定分派表、命令面是否一一对应。"""
+    available = set(commands) | set(bootstrap_entries) | set(wf_gates.EXTERNAL_HANDLERS)
+    problems = []
+    declared = [step.get("id") for step in manifest.get("required_steps") or [] if step.get("id")]
+    for step in manifest.get("required_steps") or []:
+        step_id = step.get("id")
+        if not step_id:
+            continue
+        handler = wf_gates.HANDLERS.get(step_id)
+        if handler is None:
+            problems.append({"required_step": step_id, "reason": "no fixed handler"})
+            continue
+        if step_id.startswith("control."):
+            if handler not in available:
+                if handler in wf_gates.BOOTSTRAP_ENTRIES:
+                    problems.append({"required_step": step_id, "reason": "bootstrap-layer entry (expected)",
+                                     "handler": handler})
+                else:
+                    problems.append({"required_step": step_id,
+                                     "reason": f"handler entry missing: {handler}"})
+        elif not callable(getattr(wf_gates, handler, None)):
+            problems.append({"required_step": step_id, "reason": f"handler callable missing: {handler}"})
+    for step_id in sorted(set(wf_gates.HANDLERS) - set(declared)):
+        problems.append({"required_step": step_id, "reason": "handler not declared by release"})
+    return problems
+
+
 def build_required_steps(source_root=SOURCE_ROOT):
     """按固定声明表补 scope/applies/due；与流程文档双向核对。"""
-    from wflib import gates
-
-    specs = gates.required_step_specs()
+    specs = required_step_specs()
     parsed = parse_workflow_steps(source_root)
     problems = list(enforcement_symbol_problems(parsed, source_root))
     seen = {}
@@ -328,17 +375,11 @@ def compatibility_block(dev_manifest):
             "network_or_sync_supported": False,
         },
         "record_versions": {
-            key: {"read": [1], "write": 1}
-            for key in (
-                "task",
-                "binding",
-                "preparation",
-                "run",
-                "writer",
-                "installation",
-                "config",
-                "spec",
-            )
+            "task": {"read": [2], "write": 2},
+            "run": {"read": [2], "write": 2},
+            "installation": {"read": [1], "write": 1},
+            "config": {"read": [1], "write": 1},
+            "spec": {"read": [1], "write": 1},
         },
         "workflow_versions": {"read": [1], "write": 1},
     }
@@ -561,8 +602,6 @@ def manifest_digest(manifest):
 
 
 def build_manifest(version, dev_manifest, source_root=SOURCE_ROOT):
-    from wflib import gates
-
     assets = expand_assets(dev_manifest, source_root)
     required_steps, problems = build_required_steps(source_root)
     if problems:

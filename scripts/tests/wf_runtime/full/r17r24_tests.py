@@ -325,7 +325,7 @@ rec("R22 非结构化证据不得通过", "WF_CHECK_FAILED", (payload or {}).get
 # 但两条命令互不相关）。同一验证项 v1 的两段运行：历史失败 + 本次通过。
 good = {"assertion": "add 支持变长加数", "red_reason": "旧实现不接受第三个加数",
         "red_command_ref": "v1", "green_command_ref": "v1",
-        "properties": "可红、确定性、快速、可无人执行"}
+        "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
 good_notes_path = wfdrive.temp("r22_notes_good.json")
 
 
@@ -361,7 +361,7 @@ rc, payload, _ = wf(["task-check", "--task", task22, "--review-notes", good_note
 rec("R22 真实红→绿结构通过", "WF_OK", f"{(payload or {}).get('code')}", rc == 0)
 # 红引用指向"没有历史失败运行"的验证项（v2 从未失败过）：证据不成立必须拒
 same = {"assertion": "a", "red_reason": "r", "red_command_ref": "v2", "green_command_ref": "v2",
-        "properties": "可红"}
+        "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
 wfdrive.write_notes(wfdrive.temp("r22_notes_same.json"),
                     {"standard": {"conclusion": "pass", "basis": "b"},
                      "requirement": {"conclusion": "pass", "basis": "b"},

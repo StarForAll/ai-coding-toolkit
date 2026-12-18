@@ -36,7 +36,7 @@ class RunResumeTaskTest(unittest.TestCase):
         self.task_dir = self.root / ".wf" / "tasks" / "t1"
         self.task_dir.mkdir(parents=True)
         records.write_json(self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json", {
-            "schema_version": 1, "id": RUN_ID, "workflow_id": "w",
+            "schema_version": 2, "id": RUN_ID, "workflow_id": "w",
             "cursor": {"step_id": "change", "task_id": "t1"},
             "step_results": {}, "task_map": {}, "paused": True,
             "paused_reason": {"reason": "人暂停", "at": "2026-12-12T00:00:00.000000Z"},
@@ -47,7 +47,7 @@ class RunResumeTaskTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _task(self, reason):
-        task = {"id": "t1", "title": "t", "status": "in_progress", "phase": "execute",
+        task = {"schema_version": 2, "id": "t1", "title": "t", "status": "in_progress", "phase": "execute",
                 "paused": True, "execution": {"human_decisions": []}}
         if reason is not None:
             task["pause_reason"] = reason

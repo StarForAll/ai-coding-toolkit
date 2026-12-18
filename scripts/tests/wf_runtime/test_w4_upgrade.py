@@ -5,7 +5,7 @@
 - 三必填缺参、--source 子路径 WF_PATH_INVALID；
 - 升级前置机器判据（status/paused/suspended/handoff.wip/terminal/paused、挂起未暂停负例、
   wip 未处置负例、不可读即阻断）；
-- --token-parity-check 先于 argparse；parity 三方一致；重跑预览即销毁（非 TTY 拒）；
+- 作者侧 parity 三方一致；发行脚本不暴露测试专用旗标；重跑预览即销毁（非 TTY 拒）；
 - applied_pending_commit；installation.json assets 写入侧字段；
 - --export-deviations（O 可取回/不可取回/无偏离/非空拒/部分失败如实报告）；
 - wf.py 升级改为系统命令出口、运行期 help 不再注册 upgrade。
@@ -726,28 +726,21 @@ class PrerequisitesTest(Harness):
 
 
 class TokenAndDispatchTest(unittest.TestCase):
-    def test_token_parity_check_before_argparse(self):
-        # parity 调用不带三必填，若先过 argparse required 校验会先被拒
+    def test_author_side_token_parity_runs(self):
         result = subprocess.run(
-            [sys.executable, str(PAYLOAD / "install.py"), "--token-parity-check"],
+            [sys.executable, str(REPO / "scripts/build-wf-release.py"), "--verify-token-parity"],
             capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("first=ok", result.stdout)
         self.assertIn("after=expired", result.stdout)
 
-    def test_three_way_token_parity(self):
-        outputs = {}
-        for name, path in (("repair", PAYLOAD / "bin/repair.py"),
-                           ("uninstall", PAYLOAD / "bin/uninstall.py"),
-                           ("install", PAYLOAD / "install.py")):
-            result = subprocess.run(
-                [sys.executable, str(path), "--token-parity-check",
-                 "--nonce", "0123456789abcdef0123456789abcdef"],
-                capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            outputs[name] = result.stdout.strip().splitlines()
-        self.assertEqual(outputs["repair"], outputs["uninstall"])
-        self.assertEqual(outputs["repair"], outputs["install"])
+    def test_payload_scripts_do_not_expose_test_only_flags(self):
+        for path in (PAYLOAD / "install.py", PAYLOAD / "bin/repair.py",
+                     PAYLOAD / "bin/uninstall.py"):
+            source = path.read_text(encoding="utf-8")
+            for token in ("--nonce", "--token-parity-check",
+                          "PARITY_PREVIEW", "token_parity_check"):
+                self.assertNotIn(token, source, f"{path.name} 仍暴露 {token}")
 
     def test_preview_without_apply_issues_token_and_exits(self):
         # 预览即销毁：不带 --apply 只出预览（不写任何文件、退出码 0）

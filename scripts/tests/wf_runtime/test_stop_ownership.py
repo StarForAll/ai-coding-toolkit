@@ -24,7 +24,7 @@ CONTROL = f".wf/tasks/{TASK}/task.json"
 
 class StopOwnershipTest(unittest.TestCase):
     def _task(self):
-        return {"id": TASK, "status": "in_progress", "phase": "execute",
+        return {"schema_version": 2, "id": TASK, "status": "in_progress", "phase": "execute",
                 "handoff": {}, "execution": {"actions": []}, "plan": {}}
 
     def _go(self, choice, subject, e_paths=None, *, a_paths=None, b_paths=None,
@@ -91,7 +91,7 @@ class StopOwnershipTest(unittest.TestCase):
         with mock.patch.object(tasks.session_mod, "object_ref",
                                return_value={"kind": "task", "id": TASK}), \
                 mock.patch("wflib.lock.acquire", side_effect=acquire), \
-                mock.patch.object(tasks, "require_held_for",
+                mock.patch.object(tasks, "action_holder",
                                   return_value=({"holder": {}}, {"holder": {}})), \
                 mock.patch.object(tasks, "task_dir", return_value=root), \
                 mock.patch.object(tasks.records, "load_json", return_value=task), \
@@ -152,7 +152,7 @@ class StopOwnershipTest(unittest.TestCase):
 
         with mock.patch.object(tasks.session_mod, "object_ref", return_value=None), \
                 mock.patch("wflib.lock.acquire", return_value=FakeLock()), \
-                mock.patch.object(tasks, "require_held_for",
+                mock.patch.object(tasks, "action_holder",
                                   return_value=({"holder": {}}, {"holder": {}})), \
                 mock.patch.object(tasks, "task_dir", return_value=tempfile.mkdtemp()), \
                 mock.patch.object(tasks.records, "load_json", return_value=self._task()), \

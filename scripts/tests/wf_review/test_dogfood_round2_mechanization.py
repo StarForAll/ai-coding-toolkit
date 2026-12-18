@@ -216,8 +216,7 @@ class RunDecisionDigestTest(unittest.TestCase):
 class SkeletonPrefillTest(unittest.TestCase):
     def test_skeleton_prefills_read_scope_only(self):
         """R7（2026-12-11）：骨架只预填读取面；排除面由 launch 记录承载，报告不再自报。"""
-        launch = {"exclusions": [".env", "id_rsa"]}
-        skeleton = review.report_skeleton("t-1", 3, {"id": "c1"}, "sha256:abc", launch=launch)
+        skeleton = review.report_skeleton("t-1", 3, {"id": "c1"}, "sha256:abc")
         block = skeleton.split("```json")[1]
         payload = json.loads(block.split("```")[0])
         self.assertEqual(payload["read-scope"], ["materials"])

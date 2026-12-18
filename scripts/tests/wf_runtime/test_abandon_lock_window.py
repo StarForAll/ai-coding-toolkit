@@ -180,7 +180,7 @@ class ReloadAfterCommitTest(unittest.TestCase):
         self.path = os.path.join(self.root, ".wf", "tasks", f"{self.task_id}-t")
         os.makedirs(self.path)
         self.ctx = type("C", (), {"root": self.root})()
-        self.record = {"schema_version": 1, "id": self.task_id, "revision": 4,
+        self.record = {"schema_version": 2, "id": self.task_id, "revision": 4,
                        "status": "in_progress", "phase": "execute", "title": "t"}
         records.write_json(os.path.join(self.path, "task.json"), self.record)
 
@@ -222,10 +222,11 @@ class AbandonResumeLockWindowTest(unittest.TestCase):
             directory = os.path.join(root, ".wf", "tasks", "archive", "2026-12",
                                      f"{task_id}-keep")
             os.makedirs(directory)
-            record = {"schema_version": 1, "id": task_id, "revision": 3,
+            record = {"schema_version": 2, "id": task_id, "revision": 3,
                       "status": "archived", "terminal": "abnormal", "phase": "finish",
                       "title": "keep", "archived_at": "2026-12-01T00:00:00.000000Z"}
             records.write_json(os.path.join(directory, "task.json"), record)
+            tasks.bind_record_identity(root, directory)
             handle = lock.acquire(root, holder_hint="task-abandon")
             acquired = {}
 

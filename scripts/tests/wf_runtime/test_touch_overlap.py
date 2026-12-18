@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
@@ -66,6 +67,35 @@ class TouchOverlapTest(unittest.TestCase):
         path.write_text(json.dumps(other), encoding="utf-8")
         facts = tasks._touch_overlap_facts(SimpleNamespace(root=self.root), task["id"], task)
         self.assertEqual(facts["paths"], [])
+
+    def test_corrupt_other_task_does_not_block_overlap(self):
+        task = self._task("2026-11111111111111111111111111111111", ["src/**"])
+        other = self._task("2026-22222222222222222222222222222222", ["src/auth.py"])
+        other["phase"] = "execute"
+        other.pop("entry_snapshot", None)
+        path = self.root / ".wf" / "tasks" / f"{other['id']}-t" / "task.json"
+        path.write_text(json.dumps(other), encoding="utf-8")
+        facts = tasks._touch_overlap_facts(SimpleNamespace(root=self.root), task["id"], task)
+        self.assertEqual(facts["paths"], [])
+        self.assertIn("unreadable", facts["tasks"][0])
+
+    def test_unexpanded_other_still_reports_literal_overlap_and_unknown(self):
+        task = self._task("2026-33333333333333333333333333333333", ["src/**"])
+        self._task("2026-44444444444444444444444444444444", ["src/auth.py"])
+        real = tasks._expand_touch_patterns
+
+        def fake(root, patterns):
+            if list(patterns) == ["src/auth.py"]:
+                return None
+            return real(root, patterns)
+
+        with mock.patch.object(tasks, "_expand_touch_patterns", side_effect=fake):
+            facts = tasks._touch_overlap_facts(
+                SimpleNamespace(root=self.root), task["id"], task)
+        self.assertEqual(facts["paths"], ["src/auth.py"])
+        self.assertEqual(facts["tasks"][0]["task"], "2026-44444444444444444444444444444444")
+        self.assertEqual(facts["note"], "unexpanded")
+        self.assertEqual(facts["unexpanded"][0]["task"], "2026-44444444444444444444444444444444")
 
 
 if __name__ == "__main__":

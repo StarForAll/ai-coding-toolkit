@@ -1,8 +1,7 @@
 """审查四入口的会话绑定门禁（2026-12-05，写权降级批 1 / §2.8）。
 
-背景：`review` 的 launch / import / decide / accept-unknown 经 `_require_held_for_task` 转发。
-此前该转发只调 `require_held_for`，而后者在写权空闲/他人持有时回退到"缺 scope 不作作用域
-核对"——等于**不核会话绑定**。结果：会话 A 可以给会话 B 绑定的任务写 verdict。
+背景：`review` 的 launch / import / decide / accept-unknown 经 `_action_holder` 转发。
+此前该转发只调动作来源视图，不做写入门禁；真正的前置由命令入口的 `write_scope` 承担。
 本文件把"四入口共用同一门禁"固定成断言。
 """
 
@@ -108,8 +107,8 @@ class ReviewWriteScopeTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('if kind in ("launch", "import", "decide"):', source,
                       "`_review_command` 必须对写轮次/判定的三个子命令核绑定")
-        self.assertEqual(source.count("tasks_mod.write_scope(ctx, task_id)"), 2,
-                         "review 门禁接线点数量变化：新增写记录入口必须同样核绑定")
+        self.assertEqual(source.count("tasks_mod.write_scope(ctx, task_id)"), 5,
+                         "写记录入口（review + verify/authorize/judgments）都必须核统一对象写入条件")
 
 
 if __name__ == "__main__":

@@ -53,7 +53,7 @@ class DraftConflictTest(unittest.TestCase):
         legacy = {"verification_id": "v1", "status": "failed", "evidence_ref": "run-0",
                   "exit_code": 1}
         evidence = {"assertion": "a", "red_reason": "r", "red_command_ref": "v1",
-                    "green_command_ref": "v1", "properties": "p"}
+                    "green_command_ref": "v1", "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
         problem = check_mod.tdd_evidence_problem(evidence, [_command(verification)], [legacy])
         self.assertIsNotNone(problem)
         self.assertIn("predates verification identity", problem.get("reason", ""))
@@ -162,7 +162,7 @@ class TddVerificationDefinitionTest(unittest.TestCase):
     def test_same_definition_red_then_green_is_accepted(self):
         verification = _verification()
         evidence = {"assertion": "a", "red_reason": "r", "red_command_ref": "v1",
-                    "green_command_ref": "v1", "properties": "p"}
+                    "green_command_ref": "v1", "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
         problem = check_mod.tdd_evidence_problem(
             evidence, [_command(verification)], [_command(verification, "failed", "run-0")])
         self.assertIsNone(problem)
@@ -172,7 +172,7 @@ class TddVerificationDefinitionTest(unittest.TestCase):
         old = _verification(("/usr/bin/python3", "-c", "print(0)"))
         new = _verification()
         evidence = {"assertion": "a", "red_reason": "r", "red_command_ref": "v1",
-                    "green_command_ref": "v1", "properties": "p"}
+                    "green_command_ref": "v1", "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
         problem = check_mod.tdd_evidence_problem(
             evidence, [_command(new)], [_command(old, "failed", "run-0")])
         self.assertIsNotNone(problem, "不同验证定义的红绿被放行")
@@ -182,7 +182,7 @@ class TddVerificationDefinitionTest(unittest.TestCase):
         v1 = _verification()
         v2 = dict(_verification(), id="v2")
         evidence = {"assertion": "a", "red_reason": "r", "red_command_ref": "v1",
-                    "green_command_ref": "v2", "properties": "p"}
+                    "green_command_ref": "v2", "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
         problem = check_mod.tdd_evidence_problem(
             evidence, [_command(v2)], [_command(v1, "failed", "run-0")])
         self.assertIsNotNone(problem)

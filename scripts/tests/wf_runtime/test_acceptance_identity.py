@@ -225,7 +225,7 @@ class LegacyPlanRecoveryTest(unittest.TestCase):
             with patch.object(cli, "_load_decision", return_value=[decision]), \
                     patch.object(lock, "acquire", lambda *a, **k: nullcontext()), \
                     patch.object(tasks, "write_scope"), \
-                    patch.object(tasks, "require_held_for", return_value=({}, {})), \
+                    patch.object(tasks, "action_holder", return_value=({}, {})), \
                     patch.object(tasks, "task_dir", return_value=str(task_dir)), \
                     patch.object(records, "load_json", return_value=task), \
                     patch.object(tasks, "_start_task_action", lambda *a, **k: (task, {})), \
@@ -427,7 +427,7 @@ class DefinitionOverlapTest(unittest.TestCase):
         ctx = SimpleNamespace(root=".", rule_version=lambda: "v", debug_threshold=lambda: 4)
         decision = dict(_decision("confirm"), choice="confirmed")
         with patch.object(tasks, "write_scope"), \
-                patch.object(tasks, "require_held_for", return_value=({}, {})), \
+                patch.object(tasks, "action_holder", return_value=({}, {})), \
                 patch.object(lock, "acquire", lambda *a, **k: nullcontext()), \
                 patch.object(tasks, "_require_task_dir", return_value="."), \
                 patch.object(records, "load_json", return_value=task), \

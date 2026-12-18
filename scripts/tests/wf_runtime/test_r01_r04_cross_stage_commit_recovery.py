@@ -123,15 +123,16 @@ class TaskRecordCommitProvenanceTest(unittest.TestCase):
         directory = self.root / self.record_rel
         directory.mkdir(parents=True, exist_ok=True)
         task = {
-            "id": "t1", "terminal": "normal",
+            "schema_version": 2, "id": "t1", "terminal": "normal",
             "record_commit_token": token,
             "record_commit_parent": self.base,
             "record_commit_paths": [f"{self.record_rel}/task.json",
                                     f"{self.record_rel}/prd.md"],
-            "archive_record_files": {"prd.md": "100644:" + "a" * 40},
         }
         (directory / "task.json").write_text(json.dumps(task), encoding="utf-8")
         (directory / "prd.md").write_text("ok\n", encoding="utf-8")
+        tasks.bind_record_identity(self.root, directory)
+        task = json.loads((directory / "task.json").read_text(encoding="utf-8"))
         if extra:
             (self.root / "README.md").write_text("smuggled\n", encoding="utf-8")
         git(self.root, "add", "-A")
@@ -206,7 +207,7 @@ class ActiveTaskFailureSettlementTest(unittest.TestCase):
     def test_instance_settlement_reports_active_child_violation(self):
         objects = [{"task": self.task_id, "step_id": "s1", "source": "superseded",
                     "required_normal": False, "archived": False, "snapshot": False}]
-        run = {"id": "r1", "terminal": None, "closing": {}, "action": {}}
+        run = {"schema_version": 2, "id": "r1", "terminal": None, "closing": {}, "action": {}}
         with mock.patch.object(runs, "_run_record_pending", return_value=(False, None)), \
                 mock.patch.object(runs, "_instance_objects", return_value=objects):
             settlement = runs.instance_settlement(mock.Mock(root=str(self.root)), run)

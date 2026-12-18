@@ -100,7 +100,7 @@ def check():
     open(os.path.join(project, "area/x.txt"), "w").write("bad\n")
     evidence = {"assertion": "x 的内容是 ok", "red_reason": "旧实现写坏内容",
                 "red_command_ref": "v1", "green_command_ref": "v2",
-                "properties": "可红、确定性、快速、可无人执行"}
+                "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
     rc, payload = H.cli(project, ["task-check", "--task", task_id, "--review-notes",
                                   _notes(project, root, "n1.json", evidence, SID), "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})

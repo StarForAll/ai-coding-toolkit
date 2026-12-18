@@ -202,7 +202,7 @@ class MixedStopTest(unittest.TestCase):
     def test_stop_draft_prefills_commit_and_keep_shapes(self):
         with tempfile.TemporaryDirectory() as root:
             Path(root, ".wf").mkdir()
-            task = {"id": self.TASK, "status": "in_progress", "phase": "execute",
+            task = {"schema_version": 2, "id": self.TASK, "status": "in_progress", "phase": "execute",
                     "plan": {"touch_paths": ["pkg/**"]}}
             ctx = mock.Mock(root=root)
             ctx.key = lambda required=True: "s-k"
@@ -227,7 +227,7 @@ class MixedStopTest(unittest.TestCase):
         touch = list(touch or ["pkg/**"])
         root = tempfile.mkdtemp()
         Path(root, ".wf").mkdir()
-        task = {"id": self.TASK, "status": "in_progress", "phase": "execute",
+        task = {"schema_version": 2, "id": self.TASK, "status": "in_progress", "phase": "execute",
                 "handoff": {}, "execution": {"actions": []}, "plan": {}}
         ctx = mock.Mock(root=root)
         ctx.key = lambda required=True: "s-k"
@@ -262,7 +262,7 @@ class MixedStopTest(unittest.TestCase):
                                return_value={"object": {"kind": "task", "id": self.TASK},
                                              "instance_id": "i1"}), \
                 mock.patch("wflib.lock.acquire", return_value=Lock()), \
-                mock.patch.object(tasks, "require_held_for", return_value=({}, {})), \
+                mock.patch.object(tasks, "action_holder", return_value=({}, {})), \
                 mock.patch.object(tasks, "task_dir", return_value=root), \
                 mock.patch.object(tasks.records, "load_json", return_value=task), \
                 mock.patch.object(tasks, "approved_touch_paths", return_value=touch), \

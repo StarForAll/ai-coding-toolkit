@@ -27,7 +27,7 @@ os.makedirs(os.path.join(root, ".wf/spec/rules"), exist_ok=True)
 os.makedirs(os.path.join(root, ".wf/tasks/2026-r-d"), exist_ok=True)
 os.makedirs(os.path.join(root, ".wf/tasks/archive"), exist_ok=True)
 open(os.path.join(root, ".wf/spec/rules/g.md"), "w").write("# g\n")
-json.dump({"schema_version": 1, "id": "2026-r", "status": "in_progress", "title": "持有者",
+json.dump({"schema_version": 2, "id": "2026-r", "status": "in_progress", "title": "持有者",
            "curation": [{"path": ".wf/spec/rules/g.md", "digest": "sha256:" + "1" * 64,
                          "purpose": "x", "released": None}]},
           open(os.path.join(root, ".wf/tasks/2026-r-d/task.json"), "w"), ensure_ascii=False)
@@ -67,7 +67,7 @@ rec("B1 外层 decision 被拒（不静默跳过）", "WF_RECORD_INVALID", raise
 # ---- D-2：归档终态巡检不再全量误报 ----
 archive_dir = os.path.join(root, f".wf/tasks/archive/{ARCHIVE_MONTH}", "2026-abc-样本")
 os.makedirs(archive_dir, exist_ok=True)
-json.dump({"schema_version": 1, "id": "2026-abc", "status": "archived", "terminal": "normal",
+json.dump({"schema_version": 2, "id": "2026-abc", "status": "archived", "terminal": "normal",
            "archived_at": "2026-11-01T00:00:00.000000Z", "curation": []},
           open(os.path.join(archive_dir, "task.json"), "w"), ensure_ascii=False)
 summary = wf_tasks._governance_summary(root, list(wf_tasks.iter_tasks(root)), [])
@@ -77,7 +77,7 @@ rec("D-2 正常归档不误报目录名", "无目录名不符项",
         for item in summary["archive_terminals"]["problems"]))
 bad_dir = os.path.join(root, f".wf/tasks/archive/{ARCHIVE_MONTH}", "2026-wrong-样本")
 os.makedirs(bad_dir, exist_ok=True)
-json.dump({"schema_version": 1, "id": "2026-abc", "status": "archived", "terminal": "normal",
+json.dump({"schema_version": 2, "id": "2026-abc", "status": "archived", "terminal": "normal",
            "archived_at": "2026-11-02T00:00:00.000000Z", "curation": []},
           open(os.path.join(bad_dir, "task.json"), "w"), ensure_ascii=False)
 summary = wf_tasks._governance_summary(root, list(wf_tasks.iter_tasks(root)), [])

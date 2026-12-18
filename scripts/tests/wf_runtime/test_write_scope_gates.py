@@ -71,6 +71,7 @@ class WriteScopeGatesTest(unittest.TestCase):
 
     def _run(self, *, cursor_task=TASK_ID, **overrides):
         run = {
+            "schema_version": 2,
             "id": RUN_ID,
             "status": "in_progress",
             "paused": False,

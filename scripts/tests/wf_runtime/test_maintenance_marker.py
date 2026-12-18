@@ -1,12 +1,13 @@
 """S5：维护标记（.wf/.runtime/maintenance.json）的源块一致性与获取/中断语义。
 
 三入口（install/repair/uninstall）都是自包含单文件，允许复制维护标记算法；
-本文件钉住两件事：① 三处源块逐字一致；② 获取/活动/中断/释放的行为契约。
+本文件钉住两件事：① 各入口实际存在的共享维护函数逐字一致；② 获取/活动/中断/释放的行为契约。
 """
 
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -30,6 +31,13 @@ def _block(path):
     return text[start:end].rstrip()
 
 
+def _function_block(path, name):
+    text = path.read_text(encoding="utf-8")
+    match = re.search(rf"^def {re.escape(name)}\b.*?(?=^[^\s]|\Z)",
+                      text, re.S | re.M)
+    return match.group(0).strip() if match else None
+
+
 def _load(name, path):
     spec = importlib.util.spec_from_file_location(f"wf_entry_{name}", path)
     module = importlib.util.module_from_spec(spec)
@@ -39,12 +47,19 @@ def _load(name, path):
 
 
 class MarkerParityTest(unittest.TestCase):
-    def test_three_entry_blocks_are_identical(self):
-        blocks = {name: _block(path) for name, path in FILES.items()}
-        first_name = next(iter(blocks))
-        for name, value in blocks.items():
-            self.assertEqual(value, blocks[first_name],
-                             f"{name} 的维护标记源块与 {first_name} 不一致")
+    def test_shared_maintenance_functions_are_identical(self):
+        names = ("maintenance_path", "maintenance_read", "maintenance_boot_id",
+                 "maintenance_alive", "maintenance_write", "maintenance_clear",
+                 "maintenance_acquire", "maintenance_release", "maintenance_abort_marker")
+        for name in names:
+            blocks = {entry: _function_block(path, name) for entry, path in FILES.items()}
+            present = {entry: block for entry, block in blocks.items() if block}
+            if len(present) < 2:
+                continue
+            first_entry = next(iter(present))
+            for entry, block in present.items():
+                self.assertEqual(block, present[first_entry],
+                                 f"{entry} 的 {name} 与 {first_entry} 不一致")
 
 
 class MarkerBehaviorTest(unittest.TestCase):

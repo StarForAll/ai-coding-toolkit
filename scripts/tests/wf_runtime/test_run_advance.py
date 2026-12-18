@@ -111,7 +111,7 @@ class SkipDecisionTest(unittest.TestCase):
                                               "established_by": {"kind": "current_task"},
                                               "stored_in": {"kind": "task_plan", "verification_id": "v"},
                                               "consume_at": "check"}]}]}
-        run = {"id": "r1", "definition": {"digest": "sha256:" + "a" * 64},
+        run = {"schema_version": 2, "id": "r1", "definition": {"digest": "sha256:" + "a" * 64},
                "inputs": {}, "cursor": {"step_id": None, "task_id": None},
                "step_results": {}, "task_map": {}, "sequence_changes": [],
                "paused": False, "terminal": None, "closing": None,
@@ -186,7 +186,7 @@ class HumanStepInputTest(unittest.TestCase):
              "question": "预览合格？", "choices": ["yes", "no"],
              "required": True, "skip": None},
         ]}
-        run = {"id": "r1", "definition": {"digest": "sha256:" + "a" * 64},
+        run = {"schema_version": 2, "id": "r1", "definition": {"digest": "sha256:" + "a" * 64},
                "inputs": {}, "cursor": {"step_id": "produce", "task_id": None},
                "step_results": {"produce": {"kind": "satisfied",
                                             "outputs": [{"id": "preview", "resolved": True,

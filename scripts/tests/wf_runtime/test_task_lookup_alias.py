@@ -36,7 +36,7 @@ ARCHIVED_DIR = f"{ARCHIVED_ID}-archived-task"
 def _write_task(directory, task_id, title="demo"):
     directory.mkdir(parents=True)
     (directory / "task.json").write_text(
-        json.dumps({"id": task_id, "title": title, "status": "in_progress", "phase": "plan"}),
+        json.dumps({"schema_version": 2, "id": task_id, "title": title, "status": "in_progress", "phase": "plan"}),
         encoding="utf-8",
     )
 

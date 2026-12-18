@@ -107,7 +107,7 @@ class DecideHarness(unittest.TestCase):
                              "anchor": {"check_anchor": ANCHOR}})
             seen.append(relative)
         records.write_json(self.task_dir / "task.json", {
-            "id": "t1", "title": "t", "status": "in_progress", "phase": "check", "revision": 1,
+            "schema_version": 2, "id": "t1", "title": "t", "status": "in_progress", "phase": "check", "revision": 1,
             "check": {"id": "c1", "result": "pass",
                       "anchor": {"check_anchor": ANCHOR, "parts": {}},
                       "commands": [{"verification_id": "v1", "status": "passed"}]},
@@ -1258,7 +1258,7 @@ class DecideMainReviewTest(DecideHarness):
                          "--main-review", "main-review.json"])
         # 2026-12-05：命令入口现在核会话绑定（`write_scope`）。本用例只验旗标接线，
         # 绑定门禁由 `test_review_write_scope.py` 覆盖，这里把它桩掉。
-        with mock.patch.object(tasks_mod, "load_task", return_value={"id": "t1", "title": "t"}), \
+        with mock.patch.object(tasks_mod, "load_task", return_value={"schema_version": 2, "id": "t1", "title": "t"}), \
                 mock.patch.object(tasks_mod, "write_scope", return_value=("task", None)), \
                 mock.patch.object(review, "decide", return_value={"ok": True}) as decided:
             cli._review_command("decide")(SimpleNamespace(root=self.root), args)
@@ -1272,7 +1272,7 @@ class DecideMainReviewTest(DecideHarness):
         self.stage({**AXES})
         path = str(self.root / "draft.json")
         args = cli.Args(["--task", "t1", "--main-review-draft", path])
-        with mock.patch.object(tasks_mod, "load_task", return_value={"id": "t1", "title": "t"}), \
+        with mock.patch.object(tasks_mod, "load_task", return_value={"schema_version": 2, "id": "t1", "title": "t"}), \
                 mock.patch.object(tasks_mod, "write_scope", return_value=("task", None)):
             result = cli._review_command("decide")(SimpleNamespace(root=self.root), args)
         self.assertEqual(result["code"], "WF_OK")

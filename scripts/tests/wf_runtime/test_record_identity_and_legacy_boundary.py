@@ -72,18 +72,18 @@ class RecordIdentityTest(unittest.TestCase):
         ok, facts = tasks.verify_record_identity(self.root, task, active)
         self.assertTrue(ok, facts)
 
-    def test_legacy_record_is_adopted_after_artifact_check(self):
-        # 旧记录：没有身份字段，但批准时的规划产物摘要仍与当前一致。
+    def test_legacy_record_is_refused_without_adoption(self):
+        # D1：旧记录缺当前身份字段时按 legacy 拒绝，不再补写身份。
         task = records.load_json(self.directory / "task.json")
         task["plan"] = {"artifact_names": ["prd.md"],
                         "artifacts": tasks.artifact_digests(
                             self.root, task, ["prd.md"])}
         records.write_json(self.directory / "task.json", task)
         ok, facts = tasks.verify_record_identity(self.root, task, self.directory)
-        self.assertTrue(ok, facts)
-        self.assertEqual(facts.get("identity"), "adopted_legacy")
-        self.assertTrue(records.load_json(self.directory / "task.json")
-                        .get("archive_record_identity"))
+        self.assertFalse(ok, facts)
+        self.assertTrue(facts.get("legacy"), facts)
+        self.assertFalse(records.load_json(self.directory / "task.json")
+                         .get("archive_record_identity"))
 
     def test_legacy_record_with_changed_artifact_is_refused(self):
         task = records.load_json(self.directory / "task.json")
@@ -94,41 +94,7 @@ class RecordIdentityTest(unittest.TestCase):
         _write(self.directory / "prd.md", "# 规划（与批准时不同）\n")
         ok, facts = tasks.verify_record_identity(self.root, task, self.directory)
         self.assertFalse(ok)
-        self.assertIn("changed since approval", facts["reason"])
-
-
-class LegacyBoundaryTest(unittest.TestCase):
-    def _run(self, dispositions=None, closing_at="2026-12-14T00:00:00.000000Z",
-             terminal="abnormal"):
-        return {"id": "run-1", "terminal": terminal,
-                "closing": {"mode": "normal" if terminal == "normal" else "abnormal",
-                            "at": closing_at,
-                            "task_dispositions": dispositions or {}}}
-
-    def test_keep_disposition_is_left_open(self):
-        run = self._run({"T": "keep"})
-        record = {"id": "T", "status": "archived", "archived_at": "2026-12-14T01:00:00Z"}
-        self.assertTrue(runs._legacy_task_left_open(run, {"task": "T"}, record))
-
-    def test_abandon_disposition_remains_an_obligation(self):
-        run = self._run({"T": "abandon"})
-        record = {"id": "T", "status": "archived", "archived_at": "2026-12-14T01:00:00Z"}
-        self.assertFalse(runs._legacy_task_left_open(run, {"task": "T"}, record))
-
-    def test_archived_after_closing_is_left_open(self):
-        run = self._run({}, closing_at="2026-12-14T00:00:00.000000Z")
-        record = {"id": "T", "status": "archived", "archived_at": "2026-12-14T01:00:00Z"}
-        self.assertTrue(runs._legacy_task_left_open(run, {"task": "T"}, record))
-
-    def test_archived_before_closing_remains_an_obligation(self):
-        run = self._run({}, closing_at="2026-12-14T02:00:00.000000Z")
-        record = {"id": "T", "status": "archived", "archived_at": "2026-12-14T01:00:00Z"}
-        self.assertFalse(runs._legacy_task_left_open(run, {"task": "T"}, record))
-
-    def test_unparsable_time_is_conservative(self):
-        run = self._run({}, closing_at="not-a-time")
-        record = {"id": "T", "status": "archived", "archived_at": "also-not-a-time"}
-        self.assertFalse(runs._legacy_task_left_open(run, {"task": "T"}, record))
+        self.assertTrue(facts.get("legacy"), facts)
 
 
 class MissingSupersededTaskTest(unittest.TestCase):
@@ -149,7 +115,7 @@ class MissingSupersededTaskTest(unittest.TestCase):
         self.successor = "2026-12-14T00-00-00-successor"
         self.old = "2026-12-14T00-00-00-oldtask"
         snapshot_rel = f".wf/workflow-runs/{self.run_id}/definition.md"
-        run = {"id": self.run_id, "terminal": "normal",
+        run = {"schema_version": 2, "id": self.run_id, "terminal": "normal",
                "definition": {"snapshot_path": snapshot_rel},
                "action": {"id": "act-run", "kind": "run.finish", "state": "done"},
                "closing": {"mode": "normal", "at": "2026-12-14T00:00:00.000000Z"},

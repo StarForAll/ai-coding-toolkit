@@ -72,9 +72,8 @@ class SlotStatusTest(unittest.TestCase):
 class SlotAssignmentTest(unittest.TestCase):
     def test_assignment_is_identity(self):
         """R12（2026-12-12）：槽位即身份；launch 里残留的 `slots` 不再影响分配。"""
-        launch = {"slots": [{"slot": "s1"}, {"slot": "s2"}]}
         imported = [{"slot": "pi", "agent": "pi"}, {"slot": "zcode", "agent": "zcode"}]
-        bound = review.slot_assignment(launch, imported, ["codex"])
+        bound = review.slot_assignment(imported, ["codex"])
         self.assertEqual(sorted(bound), ["codex", "pi", "zcode"])
         for slot, entry in bound.items():
             self.assertEqual(entry["agent"], slot)

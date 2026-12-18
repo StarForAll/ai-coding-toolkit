@@ -64,7 +64,7 @@ def run_record(head_before="", done=True, token=TOKEN, commit_failure=None):
     if commit_failure is not None:
         closing["commit_failure"] = commit_failure
     return {
-        "schema_version": 1, "id": RUN_ID, "workflow_id": "demo-flow",
+        "schema_version": 2, "id": RUN_ID, "workflow_id": "demo-flow",
         "terminal": "normal", "action": {
             "id": "sha256:action", "kind": "run.finish", "state": "done" if done else "applying",
             "head_before": head_before,
@@ -186,20 +186,20 @@ class ScopeEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["state"], "violation")
         self.assertIn("junk.txt", evidence["extra"])
 
-    def test_legacy_0_0_82_committer_token_with_extra_path_is_still_violation(self):
-        """0.0.82 存量记录：committer 名字里的令牌作为兼容证据，带授权外路径仍判违规。"""
+    def test_legacy_0_0_82_committer_token_is_no_longer_compatibility_evidence(self):
+        """D1：0.0.82 committer 令牌兼容退役；带授权外路径只按消息 token 证据边界报不足。"""
         repo, closing = self.make(extra="extra.txt", legacy_committer=True)
         evidence = repo.evidence(repo.base)
-        self.assertEqual(evidence["state"], "violation")
+        self.assertEqual(evidence["state"], "insufficient")
         self.assertEqual(evidence["commit"], closing)
-        self.assertIn("extra.txt", evidence["problem"])
+        self.assertIn("extra.txt", evidence["extra"])
 
-    def test_legacy_0_0_82_committer_token_survives_appended_message_paragraph(self):
+    def test_legacy_committer_token_does_not_override_message_evidence_boundary(self):
         repo, closing = self.make(
             extra="extra.txt", legacy_committer=True,
             message=close_message(TOKEN, extra_paragraph="Reviewed-by: reviewer@example.com"))
         evidence = repo.evidence(repo.base)
-        self.assertEqual(evidence["state"], "violation")
+        self.assertEqual(evidence["state"], "insufficient")
         self.assertEqual(evidence["commit"], closing)
         self.assertIn("extra.txt", evidence["extra"])
 

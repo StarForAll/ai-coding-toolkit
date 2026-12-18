@@ -371,7 +371,7 @@ class StepContractCheckTest(unittest.TestCase):
         actions = contract["problems"][0]["actions"]
         self.assertEqual(actions[0]["reason"], "result_plan_version_mismatch")
 
-    def test_legacy_action_result_without_version_is_accepted_without_replan(self):
+    def test_action_result_without_version_is_pending(self):
         task = _task_with_contract()
         task["plan"]["version"] = "sha256:" + "b" * 64
         task["execution"]["actions"][0]["result"] = "done"
@@ -382,9 +382,10 @@ class StepContractCheckTest(unittest.TestCase):
                 {"subject": "confirm", "choice": "yes", "source": "human:reviewer",
                  "plan_version": "sha256:" + "b" * 64},
             ])
-        self.assertEqual(contract["problems"], [])
+        actions = contract["problems"][0]["actions"]
+        self.assertEqual(actions[0]["reason"], "result_plan_version_missing")
 
-    def test_legacy_action_result_without_version_blocks_after_replan(self):
+    def test_action_result_without_version_blocks_even_without_replan(self):
         task = _task_with_contract()
         task["plan"]["version"] = "sha256:" + "b" * 64
         task["plan"]["approval_history"] = [{"approved_version": "sha256:" + "a" * 64}]
@@ -397,7 +398,7 @@ class StepContractCheckTest(unittest.TestCase):
                  "plan_version": "sha256:" + "b" * 64},
             ])
         actions = contract["problems"][0]["actions"]
-        self.assertEqual(actions[0]["reason"], "result_plan_version_mismatch")
+        self.assertEqual(actions[0]["reason"], "result_plan_version_missing")
 
     def test_action_result_records_current_plan_version(self):
         task = _task_with_contract()

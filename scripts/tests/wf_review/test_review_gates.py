@@ -113,19 +113,28 @@ if __name__ == "__main__":
 
 
 class CurationDigestTest(unittest.TestCase):
-    """K4c 的"改过没有"必须容忍两种摘要形态，否则会把所有策划规则判成自证。"""
+    """K4c 的"改过没有"必须区分缺键旧记录与当前 schema 的合法 None 实质摘要。"""
 
-    def test_file_digest_form_is_recognised(self):
-        self.assertFalse(review.curation_changed("sha256:f", "sha256:rule", "sha256:f"))
+    def test_file_digest_only_is_legacy_and_changed(self):
+        self.assertTrue(review.curation_changed({"digest": "sha256:f"}, "sha256:rule"))
 
     def test_rule_digest_form_is_recognised(self):
-        self.assertFalse(review.curation_changed("sha256:rule", "sha256:rule", "sha256:f"))
+        self.assertFalse(review.curation_changed(
+            {"substantive_digest": "sha256:rule", "digest": "sha256:f"}, "sha256:rule"))
+
+    def test_substantive_digest_takes_priority_over_file_digest(self):
+        self.assertFalse(review.curation_changed(
+            {"substantive_digest": "sha256:rule", "digest": "sha256:old"}, "sha256:rule"))
+
+    def test_pure_rule_none_is_a_current_value_not_a_legacy_record(self):
+        self.assertFalse(review.curation_changed(
+            {"substantive_digest": None, "digest": "sha256:f"}, None))
 
     def test_neither_form_means_changed(self):
-        self.assertTrue(review.curation_changed("sha256:old", "sha256:rule", "sha256:f"))
+        self.assertTrue(review.curation_changed({"digest": "sha256:old"}, "sha256:rule"))
 
     def test_empty_before_is_not_changed(self):
-        self.assertFalse(review.curation_changed(None, "sha256:rule", "sha256:f"))
+        self.assertFalse(review.curation_changed(None, "sha256:rule"))
 
 
 class UnknownDecisionChoiceTest(unittest.TestCase):
@@ -184,4 +193,3 @@ class BrokenReferenceNeedsHumanTest(unittest.TestCase):
         ok = review.broken_reference_problems(
             lifted, [{"finding_id": "f1", "recheck_by": "human:xzc"}])
         self.assertEqual(ok, [])
-

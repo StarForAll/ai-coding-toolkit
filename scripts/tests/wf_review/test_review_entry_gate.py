@@ -35,7 +35,7 @@ class RoundEntryGateTest(unittest.TestCase):
 
     def write_task(self, status, complexity):
         records.write_json(self.task_dir / "task.json", {
-            "id": "t1", "title": "t", "status": status, "phase": "check",
+            "schema_version": 2, "id": "t1", "title": "t", "status": status, "phase": "check",
             "check": {"id": "c1", "result": "pass", "anchor": {"check_anchor": ANCHOR}},
             "plan": {"complexity": complexity},
             "reviews": {"launches": [], "imported": [], "dispositions": []}})

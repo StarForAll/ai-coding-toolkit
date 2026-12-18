@@ -45,6 +45,18 @@ def git(root, *args):
                           cwd=str(root), capture_output=True, text=True, check=False)
 
 
+
+def _legacy_group_identity(root, directory):
+    """作者侧旧格式夹具：工作树原始字节摘要（不投放进运行时）。"""
+    projected, files = tasks._record_group_files(root, directory)
+    mapping = {relative: records.file_digest(full)
+               for relative, _absolute_rel, full in files}
+    payload = {"task": projected, "files": mapping}
+    return "sha256:" + records.sha256_hex(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                   separators=(",", ":")).encode("utf-8"))
+
+
 class _Args:
     def __init__(self, argv):
         self.argv = list(argv)
@@ -98,7 +110,7 @@ class RecordGroupCase(unittest.TestCase):
         ctx = mock.Mock(root=str(self.root))
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(tasks, "write_scope"))
-            stack.enter_context(mock.patch.object(tasks, "require_held_for",
+            stack.enter_context(mock.patch.object(tasks, "action_holder",
                                                  return_value=(None, {})))
             stack.enter_context(mock.patch.object(gates, "final_gate_nonstep",
                                                  return_value=(True, None, {})))
@@ -422,22 +434,24 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         self.assertFalse(result["persisted"])
         self.assertFalse(result["verifiable"])
 
-    def test_legacy_raw_identity_still_verifies(self):
-        """0.0.80/0.0.81 的旧格式（工作树原始字节摘要）仍能核对，不被新格式误判。"""
+    def test_legacy_raw_identity_is_unverifiable_under_d1(self):
+        """D1：旧格式（无 archive_record_files）不再兼容核对，只标 legacy。"""
         root, directory = self._make()
         task = records.load_json(directory / "task.json")
-        legacy = tasks._record_group_identity(root, directory)
+        legacy = _legacy_group_identity(root, directory)
         task.pop("archive_record_files", None)
         task["archive_record_identity"] = legacy
         records.write_json(directory / "task.json", task)
         git(root, "add", "-A")
         git(root, "commit", "-qm", "legacy identity")
         result = tasks.archive_persisted(root, self._task(root))
-        self.assertTrue(result["persisted"], result)
+        self.assertFalse(result["persisted"], result)
+        self.assertFalse(result["verifiable"], result)
+        self.assertTrue(result["record_identity"].get("legacy"), result)
         ok, facts = tasks.verify_record_identity(root, records.load_json(
             directory / "task.json"), directory)
-        self.assertTrue(ok, facts)
-        self.assertEqual(facts.get("mode"), "legacy")
+        self.assertFalse(ok, facts)
+        self.assertTrue(facts.get("legacy"), facts)
 
     def test_eol_checkout_clone_still_matches_the_recorded_identity(self):
         root, _directory = self._make(crlf=True)
@@ -505,8 +519,8 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         self.assertFalse(cloned["persisted"])
         self.assertFalse(cloned["verifiable"])
 
-    def test_legacy_forced_check_log_is_recognized_from_the_task_record(self):
-        """0.0.81 的 --include-check-logs：旧摘要排除日志，但任务记录能自证该日志。"""
+    def test_legacy_forced_check_log_is_not_read_under_d1(self):
+        """D1：旧格式记录不再按任务记录自证强制日志，标 legacy 不可核实。"""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -530,7 +544,7 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         }
         records.write_json(directory / "task.json", task)
         (directory / "prd.md").write_text("# prd\n", encoding="utf-8")
-        legacy = tasks._record_group_identity(root, directory)
+        legacy = _legacy_group_identity(root, directory)
         task["archive_record_identity"] = legacy
         records.write_json(directory / "task.json", task)
         log_rel = f"{self.RECORD_REL}/check-logs/t/v1.log"
@@ -538,13 +552,9 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         git(root, "add", "-f", log_rel)
         git(root, "commit", "-qm", "legacy archive with forced log")
         result = tasks.archive_persisted(root, self._task(root))
-        self.assertTrue(result["persisted"], result)
-        clone = Path(tempfile.mkdtemp(prefix="wf-l01-legacy-forced-"))
-        self.addCleanup(lambda: __import__("shutil").rmtree(clone, ignore_errors=True))
-        done = git(root, "clone", "-q", f"file://{root}", str(clone))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        result = tasks.archive_persisted(clone, self._task(clone))
-        self.assertTrue(result["persisted"], result)
+        self.assertFalse(result["persisted"], result)
+        self.assertFalse(result["verifiable"], result)
+        self.assertTrue(result["record_identity"].get("legacy"), result)
 
     def test_legacy_unreferenced_check_log_is_not_accepted(self):
         tmp = tempfile.TemporaryDirectory()
@@ -570,7 +580,7 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         }
         records.write_json(directory / "task.json", task)
         (directory / "prd.md").write_text("# prd\n", encoding="utf-8")
-        legacy = tasks._record_group_identity(root, directory)
+        legacy = _legacy_group_identity(root, directory)
         task["archive_record_identity"] = legacy
         records.write_json(directory / "task.json", task)
         injected = directory / "check-logs" / "manual" / "injected.log"

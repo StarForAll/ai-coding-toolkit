@@ -114,7 +114,7 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
                 return name == "--draft"
 
         with mock.patch.object(tasks_mod, "write_scope"), \
-                mock.patch.object(tasks_mod, "require_held_for", return_value=(None, {})):
+                mock.patch.object(tasks_mod, "action_holder", return_value=(None, {})):
             payload = tasks_mod.cmd_archive(self._ctx(), Args())
         facts = payload["facts"]
         self.assertIn("tests/test_regression.py", facts["unattributed_new"])
@@ -132,7 +132,7 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
                 return name in ("--draft",)
 
         with mock.patch.object(tasks_mod, "write_scope"), \
-                mock.patch.object(tasks_mod, "require_held_for", return_value=(None, {})):
+                mock.patch.object(tasks_mod, "action_holder", return_value=(None, {})):
             payload = tasks_mod.cmd_archive(self._ctx(), Args())
         written = payload["facts"]["written"]
         self.assertTrue((self.root / written).exists())
@@ -140,7 +140,7 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         self.assertIn("默认**未**纳入提交", payload["next"])
         with self.assertRaises(tasks_mod.TaskError) as caught:
             with mock.patch.object(tasks_mod, "write_scope"), \
-                    mock.patch.object(tasks_mod, "require_held_for", return_value=(None, {})):
+                    mock.patch.object(tasks_mod, "action_holder", return_value=(None, {})):
                 tasks_mod.cmd_archive(self._ctx(), Args())
         self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")  # 草稿已存在属用法问题，不是记录损坏
 
@@ -228,7 +228,7 @@ class VerificationInputCommitGapTest(unittest.TestCase):
                 return name in ("--draft",)
 
         with mock.patch.object(tasks_mod, "write_scope"), \
-                mock.patch.object(tasks_mod, "require_held_for", return_value=(None, {})):
+                mock.patch.object(tasks_mod, "action_holder", return_value=(None, {})):
             payload = tasks_mod.cmd_archive(self._ctx(), Args())
         self.assertIn("verification_inputs.not_committed", payload["next"])
         self.assertIn("parser.py", json.dumps(payload["facts"], ensure_ascii=False))

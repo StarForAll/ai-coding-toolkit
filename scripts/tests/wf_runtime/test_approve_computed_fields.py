@@ -63,7 +63,7 @@ class ApproveComputedFieldsTest(unittest.TestCase):
         self.task_id = "t1-" + uuid.uuid4().hex[:8]
         self.task_dir = self.root / ".wf" / "tasks" / self.task_id
         self.task_dir.mkdir(parents=True)
-        self.task = {"id": self.task_id, "title": "t", "status": "not_started",
+        self.task = {"schema_version": 2, "id": self.task_id, "title": "t", "status": "not_started",
                      "phase": "plan", "revision": 1, "plan": {"complexity": "light"}}
         records.write_json(self.task_dir / "task.json", self.task)
         for name in ("design.md", "implement.md"):

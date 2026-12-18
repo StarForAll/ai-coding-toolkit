@@ -88,7 +88,7 @@ def check():
         match = re.search(r"预览指纹：([0-9a-f]{8})", text)
         return (match.group(1) if match else "0" * 8) + "\n"
     rc, out = H.run_pty([H.WF_PYTHON, os.path.join(project, ".wf/bin/uninstall.py"), "--project", project,
-                         "--apply", "--nonce", token.group(1)],
+                         "--apply", "--preview-digest", token.group(1)],
                         [("请输入预览指纹确认", reply)])
     if rc != 0:
         raise H.Precondition(f"卸载应用失败：{out[-200:]}")

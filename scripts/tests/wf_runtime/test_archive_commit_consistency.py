@@ -331,7 +331,7 @@ class ArchiveWindowTest(_RepoCase):
         stack = contextlib.ExitStack()
         with stack:
             stack.enter_context(mock.patch.object(tasks_mod, "write_scope"))
-            stack.enter_context(mock.patch.object(tasks_mod, "require_held_for",
+            stack.enter_context(mock.patch.object(tasks_mod, "action_holder",
                                                  return_value=(None, {})))
             stack.enter_context(mock.patch.object(gates_mod, "final_gate_nonstep",
                                                  return_value=(True, None, {})))

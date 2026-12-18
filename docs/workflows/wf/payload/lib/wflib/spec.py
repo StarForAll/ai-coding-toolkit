@@ -153,6 +153,21 @@ def rule_digest(metadata):
     return records.H("wf-spec-rule-v1", payload)
 
 
+def curation_digest_changed(entry, current_rule_digest):
+    """策展记录与当前规则是否不同（唯一判定）。
+
+    只认当前 schema 的规则实质摘要；缺 `substantive_digest` 的旧策展记录按旧记录处理，
+    不再回退整文件摘要（D1 人裁 2026-12-17）。`None` 是纯文档规则（无 check 且无
+    active clauses）的合法实质摘要，`None == None` 必须判未变化，不能把当前 schema
+    的纯规则永久判成旧记录。同一规则只改排版时，实质摘要不变，因此不算“本任务改过”。
+    """
+    if not isinstance(entry, dict):
+        return False
+    if "substantive_digest" not in entry:
+        return True
+    return entry.get("substantive_digest") != current_rule_digest
+
+
 def _path_list(change, key):
     """`old_paths` / `new_paths` 归一：接受数组，或按 `,;/空白` 分隔的字符串。
 
@@ -497,9 +512,12 @@ def _index_path_rel(root):
 
 
 def _active_dependencies(root, path):
+    from . import tasks as tasks_mod
+
     dependents = []
     for task_path, task in _iter_all_tasks(root):
-        if task.get("status") == "archived" and task.get("terminal") == "normal":
+        if (task.get("status") == "archived" or task.get("terminal")
+                or tasks_mod.task_legacy_problem(task)):
             continue
         for entry in task.get("curation") or []:
             if entry.get("path") == path and not entry.get("released"):

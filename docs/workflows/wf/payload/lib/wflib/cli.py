@@ -31,6 +31,10 @@ _DISPOSITION_DOMAIN = "|".join(_review_mod.disposition_choices())
 
 # 无对象时的会话级下一步（唯一实现）。
 SESSION_UNBOUND_NEXT = "人显式选择对象：task-new 新建，或直接带 --task <id> 指既有对象 / run create 开实例"
+LEGACY_TASK_READONLY_NEXT = ("旧 schema 任务只读（status/inspect）；人工复制或移走旧任务目录后新建当前 schema "
+                             "任务，写路径已拒绝")
+LEGACY_RUN_READONLY_NEXT = ("旧 schema 实例只读（status/run locate）；人工复制或移走旧实例记录后新建当前 schema "
+                            "实例，写路径已拒绝")
 # Finish 中交付内容/规范变化使旧 Check 失效时的下一步（措辞在 protocol，实例视图共用）。
 STALE_CHECK_NEXT = protocol_mod.STALE_CHECK_NEXT
 
@@ -635,6 +639,10 @@ def cmd_status(ctx, args):
                 status_task = task
                 position = _archive_display_position(ctx, task, _position_for(task, "task"))
                 from . import tasks as tasks_mod  # noqa: F811  (上面已局部导入)
+                if tasks_mod.task_legacy_problem(task):
+                    facts["task"] = _task_facts(ctx, task)
+                    return ok(facts=facts, position=position,
+                              next_=LEGACY_TASK_READONLY_NEXT)
                 facts["startup"] = tasks_mod.startup_check(ctx, task)
                 if ctx.args.flag("--short"):
                     # 只回"我该知道什么"，避免整份 task.json 进上下文（dogfood：13 次全量 cat）。
@@ -704,6 +712,9 @@ def cmd_status(ctx, args):
                 # 实例自身的位置事实：下一步文案要按它判（游标/暂停/终态），不能只看任务事实。
                 # 投影只有一份（`protocol.run_view`），`gate --run` 读同一份。
                 facts["run"] = protocol_mod.run_view(ctx, run)
+                if facts["run"].get("legacy"):
+                    return ok(facts=facts, position=position,
+                              next_=LEGACY_RUN_READONLY_NEXT)
                 # 实例内的当前任务也是**同一个**任务：状态页必须给出与任务绑定同形的
                 # 任务事实（含 `plan_version`/`delivery.content_digest`/`repair_scope`），
                 # 否则人工验收在实例里拿不到 `content_digest`，只能去猜（六轮审查 c-1）。
@@ -794,7 +805,7 @@ def cmd_status(ctx, args):
         if _prov_note:
             next_text += _prov_note
     _trellis = trellis_mod.status_facts(
-        ctx.root, deep=True if args.flag("--deep") else None,
+        ctx.root, deep=bool(args.flag("--deep")),
         absorption=not args.flag("--short"))
     facts["trellis"] = _trellis
     if "absorption" in _trellis:
@@ -870,6 +881,16 @@ def _task_facts(ctx, task):
     from . import taskfiles as task_files_mod, tasks as tasks_mod
 
     task_id = task.get("id") or ""
+    legacy = tasks_mod.task_legacy_problem(task)
+    if legacy:
+        return {
+            "legacy": True, "record_schema": legacy.get("record_schema"),
+            "current_schema": legacy.get("current_schema"),
+            "directory": _task_directory_fact(ctx, task.get("id")),
+            "status": task.get("status"), "phase": task.get("phase"),
+            "paused": task.get("paused"), "suspended": task.get("suspended"),
+            "terminal": task.get("terminal"), "title": task.get("title"),
+        }
     failure_state = (tasks_mod.task_commit_failure_state(ctx.root, task)
                      if task.get("commit_failure") else {"state": "none"})
     persisted = None
@@ -1356,7 +1377,7 @@ def _task_scoped_input_problem(root, resolved):
         return None
     rel = lambda value: os.path.relpath(value, root_real).replace(os.sep, "/")
     return {"path": rel(target), "current_task_dir": rel(current_real),
-            "exits": ["用该命令 `--out` 回显的 `facts.path`（裸文件名按任务目录解析）",
+            "exits": ["用该命令 `--out` 回显的 `facts.path`（裸文件名先草稿区、再任务目录）",
                       "或改用绝对路径指向当前任务目录内的文件"]}
 
 
@@ -1385,18 +1406,19 @@ def _resolve_input_path(path):
     if not path or os.path.isabs(path):
         return path
     root = _ACTIVE_ROOT or os.environ.get("WF_PROJECT_ROOT")
-    # 裸文件名先任务目录、再 cwd：与 `--out` 的落点同一规则，避免“写进任务目录、
-    # 读却按 cwd”这类一跑就空的摩擦。带目录的相对路径仍按 cwd/`.wf/` 规则。
+    # 裸文件名先草稿区、再任务目录、再 cwd：与 `--out` 的落点同一规则。
+    # 带目录的相对路径仍按 cwd/`.wf/` 规则。
     if (os.path.normpath(path).split(os.sep)[0] != ".wf"
             and os.sep not in path and "/" not in path):
         task_id = _ACTIVE_TASK_ID
         if task_id and root:
             try:
                 from . import tasks as tasks_mod
-                directory = tasks_mod.task_dir(root, task_id)
-                candidate = os.path.join(directory, path) if directory else None
-                if candidate and os.path.exists(candidate):
-                    return candidate
+                for directory in (tasks_mod.drafts_dir(root, task_id),
+                                  tasks_mod.task_dir(root, task_id)):
+                    candidate = os.path.join(directory, path) if directory else None
+                    if candidate and os.path.exists(candidate):
+                        return candidate
             except Exception:
                 pass
         return path
@@ -1404,6 +1426,17 @@ def _resolve_input_path(path):
         return path
     if not root:
         return path
+    rel = os.path.normpath(path).replace("\\", "/").split("/")
+    if rel[:2] == [".wf", ".runtime"] and len(rel) == 3:
+        task_id = _ACTIVE_TASK_ID
+        if task_id:
+            try:
+                from . import tasks as tasks_mod
+                alias = os.path.join(tasks_mod.drafts_dir(root, task_id), rel[2])
+                if os.path.exists(alias):
+                    return alias
+            except Exception:
+                pass
     candidate = os.path.join(root, path)
     if os.path.exists(candidate) or not os.path.exists(path):
         return candidate
@@ -1511,7 +1544,7 @@ def _decisions_from_draft(path, quote, task_id=None, source=None):
             "path": path,
             "hint": "按 `--draft --out` 回显的 facts.path 取草稿确切落点；`--out` 的裸文件名落任务目录、"
                     "带目录的相对路径按 cwd（`.wf/` 前缀按项目根）；`--from-draft` 在任务上下文同样"
-                    "裸文件名先任务目录、再 cwd，带目录按 cwd——对不上时把同一个绝对路径交给两端"})
+                    "裸文件名先草稿区、再任务目录、再 cwd，带目录按 cwd——以 facts.path 为准"})
     try:
         data = records.load_json(path)
     except records.RecordInvalid as exc:
@@ -2197,6 +2230,13 @@ def _review_command(kind):
         task = tasks_mod.load_task(ctx.root, task_id)
         if task is None:
             raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
+        legacy = tasks_mod.task_legacy_problem(task)
+        if legacy and kind in ("context", "launch", "import", "decide"):
+            raise CliError("WF_RECORD_INVALID", dict(
+                legacy,
+                reason="legacy task schema is not reviewable; export/archive it and create a current task",
+                exits=["只读查看：wf status --task <id> / wf review-status --task <id>",
+                       "人工复制或移走旧记录后新建当前 schema 任务；旧记录不自动迁移"]))
         # 2026-12-05（写权降级批 1）：写轮次/判定记录的入口必须核会话绑定。
         # 门禁放在**命令入口**（与 `cmd_task_check` 同层），不放域函数：`review.decide`
         # 之类的域函数只算判定，直接调用它的场景不该被要求完整会话事实。
@@ -2381,13 +2421,13 @@ COMMAND_HELP = {
                           "choice": "approve", "reason": "范围清楚",
                           "plan": {"complexity": "complex"}}],
     },
-    "task-start": {"purpose": "开工（需要已批准规划；写权不是前置）",
+    "task-start": {"purpose": "开工（需要已批准规划；写入范围不是前置）",
                    "args": {"--task": "任务 id（必填；对象只由命令行给出）",
                             "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）"},
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
         "purpose": "按批准验证实际执行并写 check 结果（复杂任务要双轴内部审查文件；轻量任务可内联一句或省略）",
-        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（**复杂任务必填**：复杂/行为变更的双轴仍是固定步骤；结论在调用前写好——Check 会按批准定义重跑验证，先拿到本轮证据再写结论）。路径：绝对路径；裸文件名先任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。跨目录时用 `--review-notes-draft --out` 回显的绝对路径。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
+        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（**复杂任务必填**：复杂/行为变更的双轴仍是固定步骤；结论在调用前写好——Check 会按批准定义重跑验证，先拿到本轮证据再写结论）。路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--self-review": "轻量任务的内部双轴自评（可选；与 `--review-notes` 互斥，复杂任务不接受）：一句结论同时作为两轴 pass 的依据并绑定本次 Check 锚点；不写则记 `not_required` 事实，不再阻断 Check",
                  "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
                                         "打印目标路径与 TODO；加 --out 可直接落盘；与 --workspace-exclusion 同用，"
@@ -2406,14 +2446,14 @@ COMMAND_HELP = {
                                          "同一轮可多次采纳：每次改完重跑 Check 并记一条，不必为此开新一轮（超出建议范围仍要新轮）。"
                                          "可与 `--review-notes` 同批提交（复杂任务采纳后重跑 Check 仍需双轴 notes；文件只写 {round, finding_ids, basis}）",
                  "--out": "与 --review-notes-draft / --decision-draft 同用：把骨架写到该路径"
-                          "（裸文件名按任务目录；带目录的相对路径按 cwd；`.wf/` 前缀按项目根；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））；"
+                          "（裸文件名按 `.wf/.runtime/drafts/<task-id>/`；带目录的相对路径按 cwd；`.wf/` 前缀按项目根；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））；"
                           "默认不覆盖已有文件。不给则只打印。写的是输入骨架，不产生判定字段",
                  "--force": "与 --out 同用：覆盖已存在的草稿目标（默认拒绝，避免把已填结论改回 TODO）",
                  "--decision-draft": "只读生成决定骨架：人工验证/直接验收项预填 plan_version/object_digest 与 content_digest"
                                      "（分项按 content_paths 取；与 --workspace-exclusion 同用，摘要按排除后的分类）；"
                                      "人工验证项声明了本地 input_refs 时同时预填 `inputs_digest`（按当前声明输入计算）；"
                                      "触及批准面的外部提交也给出 `commit`/`diff_digest` 与提交后通过的验证候选（`v:<id>`）。"
-                                     "不落盘、不要求写权；与 --review-notes-draft 互斥",
+                                     "不落盘、不要求写入范围；与 --review-notes-draft 互斥",
                  "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。"
                                "**外部提交影响核对**：条目带 `choice=已核对无影响`、"
                                "`commit`（全长）、`diff_digest`（`sha256(git show --format= --no-color --patch --no-ext-diff --no-textconv --root <commit>)`）、"
@@ -2485,7 +2525,7 @@ COMMAND_HELP = {
                                             "reason": "补充本轮新契约"}]},
     "stop": {"purpose": "收工：先 --preview 看逐路径归属，再按处置执行",
              "args": {"--decision": "决定文件（正式执行必填；--preview/--draft 可不带）",
-                      "--preview": "只读预览（不写任何记录、不要求写权）",
+                      "--preview": "只读预览（不写任何记录、不要求写入范围）",
                       "--draft": "只读生成收工决定草稿（commit 条目预填待提交路径；"
                                  "加 --out 直接落盘）。**finish/commit 条目的 object_digest 留空是口径**："
                                  "收工决定与提交授权只按对象/路径与范围绑定，内容是否变化由当次 Check 锚点兜底"
@@ -2513,7 +2553,7 @@ COMMAND_HELP = {
                           "`--from-draft <草稿> --quote <人的原话>` 可直接转录 --draft 的摘要/路径（免手抄）",
 "purpose": "正常归档（最终门禁 + 提交授权）",
                 "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（正式执行必填；--draft 期间可免）",
-                         "--draft": "生成决定文件草稿（免 --decision；不要求写权，对象由显式 --task 给出；--out 只按路径边界与 --force 落盘；"
+                         "--draft": "生成决定文件草稿（免 --decision；不要求写入范围，对象由显式 --task 给出；--out 只按路径边界与 --force 落盘；"
                                     "可同时给 --from-draft <刚展示的草稿>：人确认的就是那份，入口原样复用为决定，不再重出；"
                                     "并预演 before_archive 缺项 facts.missing_gates；"
                                     "内容已变的开工前路径默认写入 commits（含本任务修复；人的原改动一并提交，授权里说明），"
@@ -2697,7 +2737,7 @@ COMMAND_HELP = {
                                                               "查看用 review-status --round，补复核/登记须显式给 --round",
                                "--main-review": "主会话复核（产生 verdict 时必填；最小形态一句话：`adopt`（all/none/槽位）表示采信哪些报告、每条 blocking 处置、verdict、未覆盖轴；旧五轴文件仍可读）",
                                "--main-review-draft": "按本轮已导入报告生成本轮**最小复核**待填骨架（`wf-main-min-v1`：task/round/adopt/verdict/findings[blocking]，"
-                                                      "填完即用；必填一个输出路径）。路径解析：裸文件名按任务目录、带目录的相对路径按 cwd、"
+                                                      "填完即用；必填一个输出路径）。路径解析：裸文件名按草稿区、带目录的相对路径按 cwd、"
                                                       "`.wf/` 前缀按项目根；回显 `facts.path` 是绝对路径",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
                                "--register-only": "只登记复核关闭或主会话 finding，不产生结论"
@@ -2752,7 +2792,7 @@ COMMAND_HELP = {
                "args": {"--short": "可选：只输出单行摘要（同一修复态投影 + 明细；业务结论与完整视图一致）",
                         "--task": "可选：只看指定任务（缺省列活动任务；S1 写命令不再从绑定补对象）",
                         "--run": "可选：只看指定实例（含游标与当前任务事实；实例对象只由显式 --run 给出）",
-                        "--deep": "可选：迁移收尾的深度确认（遍历平台目录与宿主配置）；日常 status 用轻量结果"},
+                        "--deep": "可选：迁移收尾的深度确认（完整 Trellis 结构面/平台目录/宿主配置）；日常业务写只判 `.trellis/`，日常 status 用轻量结果"},
                "example": "wf.py status --json"},
     "gate": {"purpose": "按 due 时点只读核对 required 步骤（不写任何记录）",
              "args": {"--due": "可选：before_execute | before_check | before_archive | after_archive（缺省 before_archive）",
@@ -2794,12 +2834,13 @@ COMMAND_HELP = {
                              "`definition validate` 的 problems[].stage 逐项给出",
                    "example": "wf.py definition validate --id \"<wf-id>\" --json"},
     "run": {"purpose": "实例生命周期：create / advance / pause / resume / locate / finish / terminate",
-            "args": {"create": "子命令：建实例并首次绑定",
+            "args": {"create": "子命令：创建实例并返回实例 id",
                      "advance|pause|resume|finish": "子命令（pause 必填理由）",
                      "--keep-task-paused": "resume：只解除实例暂停，保留当前任务的暂停态（默认连同一并恢复由 `run pause` 暂停的任务）",
                      "locate": "子命令：只读回读",
                      "terminate": "子命令：批量处置",
                      "--run": "实例 id（子命令用）", "--creation": "create：创建输入 JSON",
+                     "--request-id": "create：可选。显式请求 id：同一请求重试返回原在途实例；裸创建（不带）即使内容相同也新建独立实例（与 task-new 同一边界）",
                      "--creation-draft": "create：只读生成创建输入骨架（需 --id；摘要/步骤预填）。加 `--out <项目内路径>` 直接落盘（默认不覆盖，覆盖用 `--force`）；不给只打印 facts.draft，抄成文件后用 --creation 重跑",
                      "--authorization": "create：人确认本次创建的决定文件（choice=创建实例 + 创建输入摘要）",
                      "--authorization-draft": "create：只读生成创建授权骨架（需 --creation；摘要预填）。加 `--out <项目内路径>` 直接落盘（默认不覆盖，覆盖用 `--force`）；不给只打印 facts.draft，抄成文件后用 --authorization 重跑",
@@ -2987,12 +3028,13 @@ def cmd_verify(ctx, args):
     task = tasks_mod.load_task(ctx.root, task_id)
     if task is None:
         raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
+    tasks_mod.write_scope(ctx, task_id)
     entry = {"id": acceptance_id, "kind": args.value("--kind"), "evidence": args.value("--evidence"),
              "reason": args.value("--reason"), "impact": args.value("--impact"),
              "compensation": args.value("--compensation"), "by": args.value("--by"),
              "quote": args.value("--quote"), "source": "user-declared", "at": args.value("--at")}
     with _lock(ctx.root, hint="verify resolve"):
-        _record, holder = tasks_mod.require_held_for(ctx, task_id)
+        _record, holder = tasks_mod.action_holder(ctx)
         directory = tasks_mod.task_dir(ctx.root, task_id)
         fresh = records.load_json(os.path.join(directory, "task.json"))
         applied, problems = projection_mod.apply_resolutions(fresh, [entry])
@@ -3118,11 +3160,12 @@ def cmd_authorize(ctx, args):
     file_value = args.value("--file")
     if not file_value:
         raise CliError("WF_USAGE_INVALID", {"reason": "authorize record requires --file <决定.json>"})
+    tasks_mod.write_scope(ctx, task_id)
     loaded = records.load_json(file_value if os.path.isabs(file_value) else join(ctx.root, file_value))
     entries = loaded if isinstance(loaded, list) else [loaded]
     recorded = []
     with _lock(ctx.root, hint="authorize record"):
-        _record, holder = tasks_mod.require_held_for(ctx, task_id)
+        _record, holder = tasks_mod.action_holder(ctx)
         fresh = records.load_json(os.path.join(directory, "task.json"))
         for entry in entries:
             if not isinstance(entry, dict):
@@ -3244,6 +3287,7 @@ def cmd_judgments(ctx, args):
     path_value = args.value("--file")
     if not path_value:
         raise CliError("WF_USAGE_INVALID", {"reason": "judgments add requires --file <json>"})
+    tasks_mod.write_scope(ctx, task_id)
     entry = records.load_json(path_value if os.path.isabs(path_value) else join(ctx.root, path_value))
     if not isinstance(entry, dict):
         # 路径本身有效，是内容形状不成立：用记录类原因码（此前报 WF_PATH_INVALID，出口词不达意）。
@@ -3252,7 +3296,7 @@ def cmd_judgments(ctx, args):
                         "actual": type(entry).__name__},
                        next_="按 `wf help judgments` 的 --draft 骨架写单个对象后重试")
     with _lock(ctx.root, hint="judgments add"):
-        _record, holder = tasks_mod.require_held_for(ctx, task_id)
+        _record, holder = tasks_mod.action_holder(ctx)
         directory = tasks_mod.task_dir(ctx.root, task_id)
         fresh = records.load_json(os.path.join(directory, "task.json"))
         facts = judgments_mod.skeleton(ctx, fresh)
@@ -3393,6 +3437,14 @@ def cmd_review_status(ctx, args):
     task = tasks_mod.load_task(ctx.root, task_id)
     if task is None:
         raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
+    legacy = tasks_mod.task_legacy_problem(task)
+    if legacy:
+        return codes.result(
+            "WF_OK",
+            next_=LEGACY_TASK_READONLY_NEXT,
+            facts={"legacy": True, "record_schema": legacy.get("record_schema"),
+                   "current_schema": legacy.get("current_schema"), "task": task_id},
+        )
     round_no = args.value("--round")
     try:
         facts = review_mod.status_of_round(ctx, task, int(round_no) if round_no else None)
@@ -3650,7 +3702,7 @@ COMMAND_FLAGS = {
                       "--export-ok", "--quote", "--source"},
     "review-status": {"--task", "--round"},
     "run": {"--run", "--creation", "--creation-draft", "--authorization", "--authorization-draft",
-            "--id", "--decision", "--reason", "--plan", "--preview", "--draft", "--out", "--force",
+            "--id", "--request-id", "--decision", "--reason", "--plan", "--preview", "--draft", "--out", "--force",
             "--keep-task-paused"},
     "spec": {"--file", "--files", "--files-from", "--matched", "--task"},
     "spec-update": {"--task", "--changes", "--changes-draft", "--out", "--force"},
@@ -3687,7 +3739,7 @@ COMMAND_FLAGS = {
 COMMAND_SUB_FLAGS = {
     "run": {
         "create": {"--creation", "--creation-draft", "--authorization",
-                   "--authorization-draft", "--id", "--out", "--force"},
+                   "--authorization-draft", "--id", "--request-id", "--out", "--force"},
         "advance": {"--run", "--decision"},
         "pause": {"--run", "--reason"},
         "resume": {"--run", "--decision", "--keep-task-paused"},
@@ -4240,8 +4292,8 @@ def main(argv=None):
     if _maintenance is not None:
         return emit(_maintenance, json_output="--json" in argv)
     _command = _first_command(argv)
-    _trellis = trellis_mod.gate(ctx, _command,
-                                read_only=_declared_read_only(_command, argv))
+    _trellis = trellis_mod.minimal_gate(ctx.root, _command,
+                                        read_only=_declared_read_only(_command, argv))
     if _trellis is not None:
         return emit(_trellis, json_output="--json" in argv)
     try:

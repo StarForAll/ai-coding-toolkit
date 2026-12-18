@@ -77,7 +77,7 @@ class SingleRunTest(unittest.TestCase):
                  "verification_digest": fingerprint.verification_digest(plan_verification),
                  "status": "passed", "evidence_ref": "v1", "exit_code": 0}
         evidence = {"assertion": "a", "red_reason": "r", "red_command_ref": "v1",
-                    "green_command_ref": "v1", "properties": "p"}
+                    "green_command_ref": "v1", "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
         runs = check.verification_run_commands({"execution": {"verification_runs": [red_entry]}})
         problem = check.tdd_evidence_problem(evidence, [green], runs)
         # 定义摘要不同（一个失败版本一个通过版本）→ 必须拒绝，证明"身份"真的被核

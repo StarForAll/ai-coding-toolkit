@@ -65,8 +65,8 @@ class ReworkRetryArchivedTest(unittest.TestCase):
             return dict(task, action=dict(action, state="done"))
 
         with patch.object(cli, "_load_decision", return_value=[dict(_decision())]), \
-                patch.object(tasks, "bind_task_for_write", return_value=("task", None, holder)), \
-                patch.object(tasks, "require_held_for", return_value=({}, holder)), \
+                patch.object(tasks, "task_write_entry", return_value=("task", None, holder)), \
+                patch.object(tasks, "action_holder", return_value=({}, holder)), \
                 patch.object(tasks, "_require_task_dir", return_value=str(target)), \
                 patch.object(lock, "acquire", lambda *a, **k: nullcontext()), \
                 patch.object(tasks, "_rework_handover", lambda ctx, task, decision, rework_id: task), \

@@ -27,7 +27,7 @@ class BindingPointerTest(unittest.TestCase):
         directory = Path(root) / ".wf" / "tasks" / (task_id + "-demo")
         directory.mkdir(parents=True)
         (directory / "task.json").write_text(json.dumps({
-            "id": task_id, "title": "demo", "status": "in_progress",
+            "schema_version": 2, "id": task_id, "title": "demo", "status": "in_progress",
             "phase": "execute", "plan": {}, "run_id": None,
         }), encoding="utf-8")
         return task_id

@@ -69,14 +69,14 @@ class RequiredOutputBeforeArchiveTest(unittest.TestCase):
         snapshot.write_text(text, encoding="utf-8")
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
-            {"id": RUN_ID, "terminal": None, "inputs": {},
+            {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
              "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}},
              "step_results": {}})
 
     def _task(self):
-        return {"id": TASK_ID, "title": "t", "run_id": RUN_ID,
+        return {"schema_version": 2, "id": TASK_ID, "title": "t", "run_id": RUN_ID,
                 "plan": {"version": "v1", "approval": {"object_digest": "sha256:x"}},
                 "execution": {"actions": [], "human_points": [], "verifications": [],
                               "verification_runs": []}}
@@ -137,7 +137,7 @@ class StepArtifactBindingTest(unittest.TestCase):
         (run_dir / "definition.md").write_text(text, encoding="utf-8")
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
-            {"id": RUN_ID, "terminal": None, "inputs": {},
+            {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
              "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})
@@ -186,7 +186,7 @@ class LaunchArtifactReadScopeTest(unittest.TestCase):
         (run_dir / "definition.md").write_text(text, encoding="utf-8")
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
-            {"id": RUN_ID, "terminal": None, "inputs": {},
+            {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
              "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})
@@ -248,7 +248,7 @@ class NoFalseDoneCommitTest(unittest.TestCase):
             (run_dir / "definition.md").write_text(text, encoding="utf-8")
             record_path = root_path / ".wf" / "workflow-runs" / f"{RUN_ID}.json"
             record_path.write_text("{}", encoding="utf-8")
-            run = {"id": RUN_ID, "terminal": "normal",
+            run = {"schema_version": 2, "id": RUN_ID, "terminal": "normal",
                    "action": {"id": "run.finish", "state": "persist_pending"},
                    "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                                   "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
@@ -283,22 +283,22 @@ class RunBoundDecisionTest(unittest.TestCase):
     def test_subject_with_run_id_binds(self):
         self.assertTrue(runs._decision_bound_to_run(
             {"subject": f"{RUN_ID} 的验收", "object_digest": "sha256:x"},
-            RUN_ID, "sha256:" + "a" * 64))
+            RUN_ID))
 
     def test_run_marker_object_digest_binds(self):
         self.assertTrue(runs._decision_bound_to_run(
             {"subject": "验收", "object_digest": f"run:{RUN_ID}"},
-            RUN_ID, "sha256:" + "a" * 64))
+            RUN_ID))
 
     def test_definition_digest_alone_does_not_bind(self):
         digest = "sha256:" + "a" * 64
         self.assertFalse(runs._decision_bound_to_run(
-            {"subject": "验收", "object_digest": digest}, RUN_ID, digest))
+            {"subject": "验收", "object_digest": digest}, RUN_ID))
 
     def test_previous_instance_answer_is_not_bound(self):
         self.assertFalse(runs._decision_bound_to_run(
             {"subject": "验收", "object_digest": "sha256:" + "b" * 64},
-            RUN_ID, "sha256:" + "a" * 64))
+            RUN_ID))
 
 
 class CommitFailureKeepsRecordGroupTest(unittest.TestCase):
@@ -316,7 +316,7 @@ class CommitFailureKeepsRecordGroupTest(unittest.TestCase):
             (run_dir / "definition.md").write_text(text, encoding="utf-8")
             record_path = root_path / ".wf" / "workflow-runs" / f"{RUN_ID}.json"
             records.write_json(record_path, {})
-            run = {"id": RUN_ID, "terminal": "normal",
+            run = {"schema_version": 2, "id": RUN_ID, "terminal": "normal",
                    "action": {"id": "run.finish", "state": "persist_pending"},
                    "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                                   "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
@@ -347,8 +347,8 @@ class TaskWritesFrozenDuringClosingTest(unittest.TestCase):
         return ctx
 
     def test_write_scope_refuses_during_closing(self):
-        run = {"id": RUN_ID, "closing": {"mode": "abnormal"}}
-        with mock.patch.object(tasks, "load_task", return_value={"id": TASK_ID, "run_id": RUN_ID}), \
+        run = {"schema_version": 2, "id": RUN_ID, "closing": {"mode": "abnormal"}}
+        with mock.patch.object(tasks, "load_task", return_value={"schema_version": 2, "id": TASK_ID, "run_id": RUN_ID}), \
                 mock.patch.object(tasks, "_task_in_run", return_value=True), \
                 mock.patch.object(runs, "load_run", return_value=run), \
                 mock.patch.object(session, "object_ref",
@@ -359,10 +359,10 @@ class TaskWritesFrozenDuringClosingTest(unittest.TestCase):
         self.assertEqual(caught.exception.facts["resume"], "run terminate")
 
     def test_write_scope_refuses_during_closing(self):
-        """结案冻结的门禁在 `write_scope`（2026-12-05：`require_held_for` 的 run 分支已退役）。"""
-        run = {"id": RUN_ID, "closing": {"mode": "normal"}}
+        """结案冻结的门禁在 `write_scope`（2026-12-05：`action_holder` 的 run 分支已退役）。"""
+        run = {"schema_version": 2, "id": RUN_ID, "closing": {"mode": "normal"}}
         binding = {"object": {"kind": "run", "id": RUN_ID}, "instance_id": "inst-1"}
-        with mock.patch.object(tasks, "load_task", return_value={"id": TASK_ID, "run_id": RUN_ID}), \
+        with mock.patch.object(tasks, "load_task", return_value={"schema_version": 2, "id": TASK_ID, "run_id": RUN_ID}), \
                 mock.patch.object(tasks, "_task_in_run", return_value=True), \
                 mock.patch.object(tasks.session_mod, "object_ref", return_value=binding), \
                 mock.patch.object(runs, "load_run", return_value=run):
@@ -380,7 +380,7 @@ class AdvanceDuringClosingTest(unittest.TestCase):
         ctx.key.return_value = "k"
         ctx.require_held.return_value = (None, {"id": "k",
                                                 "scope": {"object": {"kind": "run", "id": RUN_ID}}})
-        run = {"id": RUN_ID, "terminal": None, "paused": False,
+        run = {"schema_version": 2, "id": RUN_ID, "terminal": None, "paused": False,
                "closing": {"mode": "abnormal"}}
         acquire = mock.MagicMock()
         acquire.return_value.__enter__.return_value = None
@@ -432,7 +432,7 @@ class SourceAlternativeTest(unittest.TestCase):
         (run_dir / "definition.md").write_text(text, encoding="utf-8")
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
-            {"id": RUN_ID, "terminal": None, "inputs": {},
+            {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
              "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {"b": {"task_id": TASK_ID}},
@@ -459,7 +459,7 @@ class RunFinishDraftTest(unittest.TestCase):
         (run_dir / "definition.md").write_text(text, encoding="utf-8")
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
-            {"id": RUN_ID, "terminal": None, "inputs": {},
+            {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
              "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})
@@ -550,7 +550,7 @@ class ArchivePrecheckBlocksOnMissingOutputTest(unittest.TestCase):
         snapshot.write_text(text, encoding="utf-8")
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
-            {"id": RUN_ID, "terminal": None, "inputs": {},
+            {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
              "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})

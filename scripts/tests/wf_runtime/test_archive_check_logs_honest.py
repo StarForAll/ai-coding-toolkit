@@ -39,8 +39,8 @@ class ArchiveCheckLogHonestyTest(unittest.TestCase):
     def test_flag_actually_reaches_force_paths(self):
         """`--include-check-logs` 必须真的接到 `force_paths`，否则文案说"已入库"也是假的。"""
         self.assertIn('if args.flag("--include-check-logs") else None', self.source)
-        self.assertEqual(self.source.count("_last_check_log_paths("), 3,
-                         "`_last_check_log_paths` 的调用点数量变化：每条提交路径都要按旗标分叉")
+        self.assertEqual(self.source.count("_last_check_log_paths("), 2,
+                         "`_last_check_log_paths` 只服务首次归档的 --include-check-logs；续做按固定清单")
 
 
 if __name__ == "__main__":

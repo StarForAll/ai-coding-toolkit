@@ -42,13 +42,13 @@ class PendingOperationTest(unittest.TestCase):
         self.assertNotIn("remaining_steps", stored)
         self.assertEqual(tasks._pending_operation_action(task, "session.stop")["id"], "a1")
 
-    def test_legacy_action_commit_plan_still_readable(self):
+    def test_legacy_action_commit_plan_is_no_longer_read(self):
         task = {"id": "t1", "action": {
             "id": "a1", "kind": "task.archive",
             "commit_plan": {"schema": 1, "operation": "task.archive",
                             "segments": {"business": {"expected_ids": {}}}}}}
-        self.assertIsNotNone(tasks._task_commit_plan(task))
-        self.assertTrue(tasks._pending_operation_matches(task, "task.archive"))
+        self.assertIsNone(tasks._task_commit_plan(task))
+        self.assertFalse(tasks._pending_operation_matches(task, "task.archive"))
 
 
 class FailureResolutionTest(unittest.TestCase):

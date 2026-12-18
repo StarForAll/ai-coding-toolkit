@@ -11,9 +11,11 @@
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -65,7 +67,7 @@ class PreviewFingerprintTest(unittest.TestCase):
                              f"{name} 仍在生成 32 位随机令牌")
         # 也不允许在 issue() 里留随机源：指纹必须是预览摘要的派生值
         source = (BIN / "repair.py").read_text(encoding="utf-8")
-        issue_body = source[source.index("    def issue(self, preview, nonce=None):"):]
+        issue_body = source[source.index("    def issue(self, preview):"):]
         issue_body = issue_body[:issue_body.index("    def confirm(self")]
         self.assertNotIn("token_hex", issue_body)
 
@@ -86,25 +88,51 @@ class PreviewFingerprintTest(unittest.TestCase):
         with mock.patch.object(self.repair.sys, "stdin", _NoTty("")):
             self.assertIsNone(self.repair.preview_confirmation(None))
 
+    def test_tty_accepts_y_as_confirmation_of_the_current_fingerprint(self):
+        import io
+        from unittest import mock
+
+        class _Tty(io.StringIO):
+            def isatty(self):
+                return True
+
+        with mock.patch.object(self.repair.sys, "stdin", _Tty("y\n")):
+            self.assertEqual(self.repair.preview_confirmation(None, "abcd1234"), "abcd1234")
+
+    def test_non_tty_y_is_not_treated_as_confirmation(self):
+        token = self.repair.PreviewToken()
+        issued = token.issue({"paths": ["a"]})
+        supplied = self.repair.preview_confirmation("y", issued)
+        self.assertEqual(supplied, "y")
+        self.assertFalse(token.confirm(supplied))
+
     def test_three_scripts_expose_the_flag_and_the_shared_helper(self):
         payload = REPO / "docs" / "workflows" / "wf" / "payload"
         for path in (payload / "install.py", BIN / "repair.py", BIN / "uninstall.py"):
             source = path.read_text(encoding="utf-8")
             self.assertIn('"--preview-digest"', source, f"{path.name} 未暴露 --preview-digest")
-            self.assertIn("def preview_confirmation(preview_digest=None):", source,
+            self.assertIn("def preview_confirmation(preview_digest=None, fingerprint=None):", source,
                           f"{path.name} 缺唯一确认助手")
             self.assertNotIn('sys.stdin.readline().strip() if sys.stdin else ""', source,
                              f"{path.name} 仍在直接读 stdin 确认")
 
-    def test_parity_check_prints_an_8_hex_fingerprint(self):
-        for name in ("repair.py", "uninstall.py"):
-            result = subprocess.run([sys.executable, str(BIN / name), "--token-parity-check"],
-                                    capture_output=True, text=True, check=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            match = re.search(r"^fingerprint=([0-9a-f]{8})$", result.stdout, re.M)
+    def test_payload_scripts_do_not_expose_test_only_flags(self):
+        payload = REPO / "docs" / "workflows" / "wf" / "payload"
+        for path in (payload / "install.py", BIN / "repair.py", BIN / "uninstall.py"):
+            source = path.read_text(encoding="utf-8")
+            for token in ("--nonce", "--token-parity-check",
+                          "PARITY_PREVIEW", "token_parity_check"):
+                self.assertNotIn(token, source, f"{path.name} 仍暴露测试专用符号 {token}")
+
+    def test_real_preview_prints_an_8_hex_fingerprint(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            result = subprocess.run(
+                [sys.executable, str(BIN / "repair.py"), "--project", root],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            match = re.search(r"^预览指纹：([0-9a-f]{8})$", result.stdout, re.M)
             self.assertIsNotNone(match, result.stdout)
-            self.assertIn("first=ok", result.stdout)
-            self.assertIn("after=expired", result.stdout)
 
 
 if __name__ == "__main__":

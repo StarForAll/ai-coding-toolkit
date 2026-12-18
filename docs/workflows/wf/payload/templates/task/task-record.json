@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "note": "任务记录由入口创建与维护；本文件只登记字段骨架，不作为可手改的值源。",
   "fields": [
     "id",
