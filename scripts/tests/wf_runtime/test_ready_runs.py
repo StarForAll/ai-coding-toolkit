@@ -50,7 +50,7 @@ def _task(root, task_id, run_id=None, paused=False):
         handle.write("# t\n\n<!-- wf-plan:v1 -->\n```json\n"
                      + json.dumps(block, ensure_ascii=False) + "\n```\n")
     record = {
-        "schema_version": 1, "id": task_id, "status": "in_progress", "phase": "execute",
+        "schema_version": 2, "id": task_id, "status": "in_progress", "phase": "execute",
         "title": task_id, "created_at": "2026-11-01T00:00:00.000000Z",
         "paused": paused, "suspended": False,
         "plan": {"approval": {"choice": "approve", "source": "human"}},
@@ -69,7 +69,7 @@ def _task(root, task_id, run_id=None, paused=False):
 
 def _run(root, run_id, terminal=None, workflow_id="bounded-change"):
     _write(os.path.join(root, ".wf", "workflow-runs", f"{run_id}.json"),
-           {"schema_version": 1, "id": run_id, "workflow_id": workflow_id,
+           {"schema_version": 2, "id": run_id, "workflow_id": workflow_id,
             "terminal": terminal, "paused": False})
 
 
@@ -162,7 +162,7 @@ class ReadyRunCandidatesTest(unittest.TestCase):
     def test_in_flight_run_is_ready_candidate(self):
         from wflib import cli
 
-        run = {"id": "2026-" + "a" * 32, "workflow_id": "demo", "terminal": None,
+        run = {"schema_version": 2, "id": "2026-" + "a" * 32, "workflow_id": "demo", "terminal": None,
                "paused": False, "creation_decision": {"at": "2026-11-12T00:00:00Z"},
                "step_results": {"one": {"kind": "satisfied"}}, "task_map": {},
                "cursor": {"step_id": "two", "task_id": None}}
@@ -178,10 +178,10 @@ class ReadyRunCandidatesTest(unittest.TestCase):
     def test_paused_and_terminal_runs_are_blocked(self):
         from wflib import cli
 
-        paused = {"id": "2026-" + "b" * 32, "workflow_id": "demo", "terminal": None,
+        paused = {"schema_version": 2, "id": "2026-" + "b" * 32, "workflow_id": "demo", "terminal": None,
                   "paused": True, "creation_decision": {"at": "2026-11-12T00:00:00Z"},
                   "step_results": {}, "task_map": {}, "cursor": None}
-        ended = {"id": "2026-" + "c" * 32, "workflow_id": "demo", "terminal": "abnormal",
+        ended = {"schema_version": 2, "id": "2026-" + "c" * 32, "workflow_id": "demo", "terminal": "abnormal",
                  "paused": False, "creation_decision": {"at": "2026-11-12T00:00:01Z"},
                  "step_results": {}, "task_map": {}, "cursor": None}
         ctx = self._project([paused, ended])

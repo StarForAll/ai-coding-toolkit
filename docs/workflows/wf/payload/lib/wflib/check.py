@@ -82,15 +82,19 @@ def spec_versions(ctx, task, classified=None):
     # 必须让旧 Check 失效"是对本次范围的判断，规则与触碰面重叠即算命中。
     matched, _unparsed = spec_mod.match(
         ctx.root, sorted(set(candidates) | set(tasks_mod.approved_touch_paths(task) or [])))
+    matched_paths = {entry["path"] for entry in matched}
     for entry in matched:
         paths.add(entry["path"])
     versions = []
     for path in sorted(paths):
-        info = spec_mod.load_spec(ctx.root, path)
+        rule = spec_mod.rule_status(ctx.root, path, matched=(path in matched_paths),
+                                    depends=True)
         # 规则实质摘要（机制稿 §8.3：check + active clauses）；纯文档规则没有结构化判据，
-        # 其合法值就是 None，Check 锚点与策展/审查共用同一口径，不再回退整文件摘要。
-        digest = spec_mod.rule_digest(info.get("metadata") or {})
-        versions.append({"path": path, "digest": digest})
+        # 其合法值就是 None。有效性状态与适用性一并进入锚点：元数据损坏、停用或不再适用
+        # 都会改变锚点，旧 Check 不能被复用；只改标题/排版不改变这些字段。
+        versions.append({"path": path, "digest": rule["digest"],
+                         "state": rule["state"],
+                         "applicable": bool(rule["applicable"])})
     return sorted(versions, key=lambda item: str(item["path"]).encode("utf-8"))
 
 
@@ -126,9 +130,9 @@ def assertions_digest(ctx, task):
                               "input_refs": verification.get("input_refs")})
     rules = []
     for entry in spec_versions(ctx, task):
-        info = spec_mod.load_spec(ctx.root, entry["path"])
-        rules.append({"path": entry["path"],
-                      "rule_digest": spec_mod.rule_digest(info.get("metadata") or {})})
+        rules.append({"path": entry["path"], "rule_digest": entry["digest"],
+                      "state": entry.get("state"),
+                      "applicable": entry.get("applicable")})
     return records.H("wf-assertions-v1",
                      {"acceptance": acceptance, "verifications": verifications, "rules": rules})
 
@@ -2575,6 +2579,20 @@ def _spec_coverage(ctx, task, decisions):
     path_problems = [item for item in unparsed
                      if item.get("kind") == "metadata"
                      and (item.get("matches") or item.get("path") in curated_set)]
+    rule_states = []
+    seen_problem_paths = {item.get("path") for item in path_problems}
+    for path in sorted(set(matched_paths) | curated_set):
+        rule = spec_mod.rule_status(ctx.root, path,
+                                    matched=(path in set(matched_paths)), depends=True)
+        rule_states.append(rule)
+        if rule["state"] in ("missing", "unreadable", "frontmatter_invalid",
+                             "metadata_invalid", "unroutable"):
+            if path not in seen_problem_paths:
+                path_problems.append({"path": path, "kind": "metadata",
+                                      "matches": path in set(matched_paths),
+                                      "state": rule["state"],
+                                      "problems": rule["problems"]})
+                seen_problem_paths.add(path)
     return {"matched": matched_paths, "curated": sorted(set(curated)),
             "period_days": days, "period_problems": period_problems,
             # 命中且尚未策展 → 由 Check 调用方登记策展（不再要求单独 task-curate）
@@ -2584,6 +2602,7 @@ def _spec_coverage(ctx, task, decisions):
             "unparsed": [item for item in unparsed if item.get("kind") != "path"],
             "path_warnings": path_warnings,
             "path_problems": path_problems, "config_problems": config_problems,
+            "rules": rule_states,
             "evidence": [{"subject": decision.get("subject"), "at": decision.get("at"),
                           "choice": decision.get("choice")} for decision in decisions_used]}
 

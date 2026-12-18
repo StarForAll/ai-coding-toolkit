@@ -22,7 +22,20 @@ sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 from wflib import records, spec as spec_mod  # noqa: E402
 
 
-def _root_with_spec(content="old body\n"):
+def _rule(body):
+    return ('---\n'
+            'schema_version: 1\n'
+            'paths: ["src/**"]\n'
+            'status: "active"\n'
+            'verified_at: "2026-12-01"\n'
+            'author: "human"\n'
+            'counterexample: "反例"\n'
+            '---\n\n'
+            f'# {body}\n')
+
+
+def _root_with_spec(content=None):
+    content = content if content is not None else _rule("old body")
     root = tempfile.mkdtemp(prefix="wf-spec-before-")
     os.makedirs(os.path.join(root, ".wf", "spec"), exist_ok=True)
     path = os.path.join(root, ".wf", "spec", "x.md")
@@ -34,26 +47,26 @@ def _root_with_spec(content="old body\n"):
 class SpecFirstRunBeforeImageTest(unittest.TestCase):
     def test_before_image_mismatch_is_rejected_without_writing(self):
         root, path = _root_with_spec()
-        change = {"operation": "update", "new_paths": [".wf/spec/x.md"], "content": "new body\n",
+        change = {"operation": "update", "new_paths": [".wf/spec/x.md"], "content": _rule("new body"),
                   "before_digests": ["sha256:" + "0" * 64]}
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.validate_changes(root, [change], resume=False)
         self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("before-image", caught.exception.facts["reason"])
         with open(path, encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), "old body\n")
+            self.assertEqual(handle.read(), _rule("old body"))
 
     def test_before_image_match_passes(self):
         root, path = _root_with_spec()
         before = records.file_digest(path)
-        change = {"operation": "update", "new_paths": [".wf/spec/x.md"], "content": "new body\n",
+        change = {"operation": "update", "new_paths": [".wf/spec/x.md"], "content": _rule("new body"),
                   "before_digests": [before]}
         self.assertTrue(spec_mod.validate_changes(root, [change], resume=False))
 
     def test_reverting_guard_reproduces_silent_overwrite(self):
         """注入：停用首跑前像核 → 同一批变更被判合法（旧缺陷形态）。"""
         root, path = _root_with_spec()
-        change = {"operation": "update", "new_paths": [".wf/spec/x.md"], "content": "new body\n",
+        change = {"operation": "update", "new_paths": [".wf/spec/x.md"], "content": _rule("new body"),
                   "before_digests": ["sha256:" + "0" * 64]}
         with mock.patch.object(spec_mod, "records") as fake_records:
             fake_records.file_digest = records.file_digest

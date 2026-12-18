@@ -366,7 +366,9 @@ synthetic = {"id": demo_id, "action": {"kind": "task.archive", "head_before": lo
 result = wf_tasks.archive_persisted(F, synthetic)
 rec("R14 只提交 review/notes.md 不算已持久化", "persisted=False", result.get("persisted"),
     result.get("persisted") is False)
-open(os.path.join(F, demo_rel, "task.json"), "w").write(json.dumps({"id": demo_id, "terminal": "normal"}))
+open(os.path.join(F, demo_rel, "task.json"), "w").write(
+    json.dumps({"schema_version": 2, "id": demo_id, "terminal": "normal"}))
+wf_tasks.bind_record_identity(F, os.path.join(F, demo_rel))
 subprocess.run(["git", "add", "-A"], cwd=F, capture_output=True)
 subprocess.run(["git", "commit", "-qm", "record"], cwd=F, capture_output=True)
 result = wf_tasks.archive_persisted(F, synthetic)

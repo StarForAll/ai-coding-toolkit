@@ -203,7 +203,7 @@ class GateArchivedSettlementUnreadableTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.task_id = "2026-12-14T00-00-00-gatefail"
-        record = {"id": self.task_id, "status": "archived", "terminal": "normal",
+        record = {"schema_version": 2, "id": self.task_id, "status": "archived", "terminal": "normal",
                   "phase": "finish", "archived_at": "2026-12-14T00:00:00Z",
                   "action": {"kind": "task.archive", "state": "done",
                              "id": "act-1", "head_before": None}}

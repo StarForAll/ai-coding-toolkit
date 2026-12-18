@@ -36,14 +36,15 @@ def _run(script, args, *, cwd, home):
 
 
 def _code_of(output):
-    for line in output.splitlines():
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                payload = json.loads(line)
-            except ValueError:
-                continue
-            return payload.get("code")
+    text = (output or "").strip()
+    if not text:
+        return None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        return payload.get("code")
     for line in output.splitlines():
         if line.startswith("BLOCKED"):
             return line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
@@ -63,7 +64,7 @@ class OptionalProjectTest(unittest.TestCase):
     def test_repair_reads_current_directory_as_project_root(self):
         result = _run(BIN / "repair.py", ["--json"], cwd=self.project, home=self.home)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        payload = json.loads(result.stdout)
         self.assertTrue(payload["ok"])
         self.assertEqual(Path(payload["facts"]["preview"]["target_root"]).resolve(),
                          self.project.resolve())
@@ -103,7 +104,7 @@ class OptionalProjectTest(unittest.TestCase):
                       cwd=elsewhere, home=self.home)
         self.assertEqual(_code_of(result.stdout), "WF_OK", result.stdout)
         self.assertEqual(result.returncode, 0)
-        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        payload = json.loads(result.stdout)
         self.assertEqual(Path(payload["facts"]["preview"]["target_root"]).resolve(),
                          self.project.resolve())
 

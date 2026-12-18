@@ -55,7 +55,7 @@ rec("开工", "pass", (payload or {}).get("code"), rc == 0)
 rule = '''---
 schema_version: 1
 paths: ["src/calc.py"]
-status: "extracted"
+status: "active"
 verified_at: "extracted"
 author: "ai"
 counterexample: "未经人核实即当作已核实规则"
@@ -81,8 +81,7 @@ rec("读取正文（无侧车）", "complete=true 且无 sidecar 字段",
     f"complete={facts.get('complete')} codepoints={facts.get('codepoints')}",
     facts.get("complete") is True and "sidecar" not in facts)
 
-rule2 = rule.replace('status: "extracted"', 'status: "active"').replace('verified_at: "extracted"',
-                                                                   'verified_at: "2026-11-03"')
+rule2 = rule.replace('verified_at: "extracted"', 'verified_at: "2026-11-03"')
 changes = [{"operation": "update", "new_paths": [".wf/spec/rules/calc.md"], "content": rule2,
             "before_digests": [facts.get("digest")]}]
 json.dump(changes, open(wfdrive.temp("spec_update.json"), "w"), ensure_ascii=False, indent=2)

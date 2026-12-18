@@ -13,7 +13,7 @@ import re
 import sys
 import traceback
 
-from . import actions, assets, attestation as attestation_mod, codes, config, decisions as decisions_mod, lock, protocol as protocol_mod, records, session as session_mod
+from . import actions, assets, attestation as attestation_mod, codes, config, decisions as decisions_mod, eligibility, lock, protocol as protocol_mod, records, session as session_mod
 from . import judgments as judgments_mod
 from . import trellis as trellis_mod
 from .paths import join
@@ -132,33 +132,44 @@ def pending_records_next(records, instances=None):
     记录组提交失败后任务已经是终态，位置表只会说"选择对象/建新对象"；照着做会把未闭合的
     记录留在工作区。这里点名**原操作**的续做入口（正常归档 → `archive`，放弃 →
     `task-abandon`；实例 → `run finish`/`run terminate`），并保留其余待续做对象的计数。
+    旧 schema 只读诊断（state=legacy）不给续做入口，也不当作可推进对象。
     """
     records = [item for item in (records or []) if isinstance(item, dict)]
     instances = [item for item in (instances or []) if isinstance(item, dict)]
     if not records and not instances:
         return None
     if not records:
-        # 只有实例记录组未闭合：不得推荐 task-new（记录不闭合会一直留在工作区）。
         commands = [(item.get("resume") or {}).get("command") for item in instances]
         commands = [item for item in commands if item]
         unverifiable = [item for item in instances if item.get("state") == "unverifiable"]
+        legacy = [item for item in instances if item.get("state") == "legacy"]
         if not commands:
+            if legacy:
+                return ("有旧 schema 实例记录只读（见 facts.pending_instances）：不自动迁移或补写；"
+                        "由人核对后手工处置，不要用 task-new 另开对象")
             return ("有实例记录组未闭合、提交事实不可核实（见 facts.pending_instances）：先按 "
                     "`inspect` 的治理问题核对实例记录，再决定补提交或交人裁定；不要用 task-new 另开对象")
         extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_instances）"
         tail = ("；另有 " + str(len(unverifiable)) + " 个实例记录不可核实（state=unverifiable）："
                 "按 `inspect` 核对，不要重复提交") if unverifiable else ""
+        if legacy:
+            tail += ("；另有 " + str(len(legacy)) + " 个旧 schema 实例记录只读："
+                     "不自动迁移或补写，由人核对后处置")
         return (f"有 {len(instances)} 个实例的记录组未入库：先重入 `{commands[0]}` 续做记录组提交"
                 f"{extra}；补齐后再选择新对象（不要用 task-new 把它们留在工作区）{tail}")
     commands = [(item.get("resume") or {}).get("command") for item in records]
     commands = [item for item in commands if item]
     unverifiable = [item for item in records if item.get("state") == "unverifiable"]
     violations = [item for item in records if item.get("state") == "violation"]
+    legacy = [item for item in records if item.get("state") == "legacy"]
     if not commands:
         if violations:
             return ("有归档记录存在已证明的不合规提交（state=violation，见 facts.pending_records）："
                     "先按 `inspect` 只读核对实际 HEAD/Index 与偏离路径，由人合法处置后重新核实；"
                     "不重复 archive，也不要把对象当作已持久化")
+        if legacy:
+            return ("有旧 schema 归档记录只读（见 facts.pending_records）：不自动迁移或补写；"
+                    "由人核对后手工处置，不要用 task-new 另开对象")
         return ("有归档记录未闭合、提交事实不可核实（见 facts.pending_records）：先按 `inspect` "
                 "的治理问题核对记录目录，再决定补提交或交人裁定；不要用 task-new 另开对象")
     extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_records）"
@@ -167,6 +178,9 @@ def pending_records_next(records, instances=None):
     if violations:
         tail += (f"；另有 {len(violations)} 个记录存在已证明的不合规提交（state=violation）："
                  "按 `inspect` 核对并由人合法处置后重新核实")
+    if legacy:
+        tail += (f"；另有 {len(legacy)} 个旧 schema 记录只读（state=legacy）："
+                 "不自动迁移或补写，由人核对后处置")
     _instances = [item for item in (instances or []) if isinstance(item, dict)]
     if _instances:
         _icmd = [((item.get("resume") or {}).get("command")) for item in _instances]
@@ -197,14 +211,12 @@ class CliError(Exception):
 
 
 def maintenance_snapshot(root):
-    """容错读运行态维护标记：缺失返回 `({}, False)`，损坏返回 `({}, True)`。"""
-    try:
-        record = records.load_json(os.path.join(str(root), ".wf/.runtime/maintenance.json"), {}) or {}
-    except Exception:  # noqa: BLE001 — 运行态损坏按事实上报，不阻断只读核对
-        return {}, True
-    if not isinstance(record, dict):
-        return {}, True
-    return record, False
+    """维护标记快照：与状态/写入口/repair 共用同一投影；损坏返回 `({}, True)`。"""
+    from . import maintenance as maintenance_mod
+
+    state = maintenance_mod.project(root)
+    marker = state.get("marker") if isinstance(state.get("marker"), dict) else {}
+    return marker, state.get("state") == "corrupt"
 
 
 class Args:
@@ -576,7 +588,7 @@ def cmd_status(ctx, args):
         from . import tasks as _tasks_mod
         _active = []
         for _path, _task in _tasks_mod.iter_tasks(ctx.root):
-            if not isinstance(_task, dict) or _task.get("status") == "archived" or _task.get("terminal"):
+            if not isinstance(_task, dict) or not eligibility.task_record(_task)["recommendable"]:
                 continue
             _active.append({"id": _task.get("id"), "title": _task.get("title"),
                             "kind": _task.get("kind"), "status": _task.get("status"),
@@ -613,13 +625,18 @@ def cmd_status(ctx, args):
         facts["vendor_dirty"] = sorted(_dirty)
     except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
         facts["vendor_dirty"] = None
-    # 不设 writer/绑定/交接投影；只报对象与维护标记事实。
-    _marker, _ = maintenance_snapshot(ctx.root)
-    _status_text = str((_marker or {}).get("status") or "").lower()
-    _maintenance_active = bool(_status_text and _status_text not in ("done", "finished", "completed"))
+    # 不设 writer/绑定/交接投影；只报对象与维护标记事实（与写入口/repair 同一投影）。
+    from . import maintenance as _maintenance_mod
+
+    _maint = _maintenance_mod.project(ctx.root)
+    _maintenance_active = bool(_maint.get("blocks_writes"))
     facts["maintenance"] = {
-        "status": _status_text if _maintenance_active else "ok",
-        "operation": (_marker or {}).get("operation") if _maintenance_active else None,
+        "state": _maint.get("state"),
+        "status": _maint.get("status"),
+        "operation": _maint.get("operation"),
+        "blocks_writes": _maintenance_active,
+        "path": _maint.get("path"),
+        "exits": _maint.get("exits") or [],
     }
     position = codes.position(scope="maintenance" if _maintenance_active else None)
     key = ctx.key(required=False)
@@ -812,6 +829,14 @@ def cmd_status(ctx, args):
         facts["absorption"] = _trellis["absorption"]
     if _trellis["trellis"]["present"]:
         next_text = "先按 facts.trellis.checklist 完成 Trellis 迁移与卸载；业务命令会被阻断"
+    if _maintenance_active:
+        _maint_state = (facts.get("maintenance") or {}).get("state")
+        _maint_exits = (facts.get("maintenance") or {}).get("exits") or []
+        next_text = (
+            f"维护标记状态={_maint_state}：写命令按维护窄互斥被拒（WF_WRITER_BUSY），"
+            "读命令照常；先按 facts.maintenance.exits 处置"
+            + (f"（{_maint_exits[0]}）" if _maint_exits else "")
+        )
     return ok(facts=facts, position=position, next_=next_text)
 
 
@@ -926,6 +951,9 @@ def _task_facts(ctx, task):
         "prd_digest": _safe_prd_digest(ctx.root, task),
         # 有项目规则但本任务未策展：可计算事实，提示 AI 明确"不相关"而不是静默跳过。
         "spec_uncurated": _spec_uncurated(ctx.root, task),
+        # 规则有效性统一投影（与 Check/审查/门禁/归档同一判据）：是否可读/可解析/
+        # 元数据合法/适用/依赖/可作为旧 Check 依据。
+        "rules": tasks_mod.task_rule_states(ctx, task),
         # 消费点：有规则却一条都没策展时，明确提示"判一下适不适用"（不是门禁）。
         **({"spec_uncurated_hint": "项目有规则但本任务没策展任何一条："
                                    "判一下这些规则是否适用于本任务，相关的读全（`spec --file`）、"
@@ -1143,6 +1171,14 @@ def _eligible_task_bind(ctx, task):
     """只读资格投影（ready 使用）：在途实例成员不得按独立任务接续。"""
     from . import runs as runs_mod
 
+    record_eligibility = eligibility.task_record(task)
+    if not record_eligibility["schema_current"]:
+        raise CliError("WF_RECORD_INVALID", dict(
+            eligibility.task_legacy_problem(task) or {},
+            reason="legacy task schema is read-only"))
+    if record_eligibility["frozen"]:
+        raise CliError("WF_BINDING_MISMATCH",
+                       {"reason": "task is archived or terminal", "task": task.get("id")})
     state = runs_mod.binding_state(ctx.root, task)
     kind = state["state"]
     if kind in (runs_mod.BINDING_NORMAL, runs_mod.BINDING_ABNORMAL_UNLICENSED,
@@ -1161,6 +1197,11 @@ def _eligible_run_bind(ctx, run_id):
     run = runs_mod.load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise CliError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
+    record_eligibility = eligibility.run_record(run)
+    if not record_eligibility["schema_current"]:
+        raise CliError("WF_RECORD_INVALID", dict(
+            eligibility.run_legacy_problem(run) or {},
+            reason="legacy run schema is read-only", run=run_id))
     if run.get("terminal") is not None:
         raise CliError("WF_BINDING_MISMATCH", {"reason": "run already terminal", "run": run_id})
     return {"kind": "run", "id": run_id}
@@ -1792,9 +1833,11 @@ def cmd_ready(ctx, args):
         if not isinstance(record, dict):
             unreadable_runs.append(os.path.relpath(path, str(ctx.root)).replace(os.sep, "/"))
             continue
+        if not eligibility.run_record(record)["schema_current"]:
+            continue
         run_records.append(record)
     for _path, task in tasks_mod.iter_tasks(ctx.root):
-        if task.get("status") == "archived":
+        if not isinstance(task, dict) or not eligibility.task_record(task)["recommendable"]:
             continue
         if task.get("run_id"):
             run_of[task.get("id")] = task.get("run_id")
@@ -2619,10 +2662,10 @@ COMMAND_HELP = {
                                                "new_paths": "新路径（数组或逗号/分号/空白分隔的字符串，单条可直写字符串）",
                                                "old_paths": "旧路径（同上：数组或分隔字符串）",
                                                "content": "add/update 时的完整正文（含 frontmatter）",
-                                               "before_digests": "可选：批准时各目标文件的内容摘要"
-                                                                 "（delete/disable/rename 对 old_paths、"
-                                                                 "其余对 new_paths 逐位核对，rename 与续做分支同核 source；"
-                                                                 "缺省跳过前像比对——批准与写入之间文件被改过会被覆盖）",
+                                               "before_digests": "可选（不依赖）：入口在动作开始时从真实文件机制取得前像并"
+                                                                 "随动作登记；提供时仅作额外一致性核对，"
+                                                                 "不代替机制前像（add 目标不存在或为同动作后像，"
+                                                                 "update/delete/disable/rename 均按机制前像核对）",
                                                "after_digests": "可选：应用后的文件摘要"
                                                                 "（输入值不参与校验；一般留空由入口按实况回填记录）",
                                                "reference_dispositions": "delete/disable 可选：已解除依赖的处置条目"
@@ -4261,23 +4304,25 @@ def _maintenance_block(ctx, argv):
     command = _first_command(argv)
     if not command or command in _READ_ONLY_COMMANDS:
         return None
-    path = os.path.join(str(ctx.root), MAINTENANCE_REL)
-    if not os.path.isfile(path):
+    from . import maintenance as _maintenance_mod
+
+    state = _maintenance_mod.project(ctx.root)
+    if not state.get("blocks_writes"):
         return None
-    try:
-        marker = records.load_json(path) or {}
-    except Exception:      # noqa: BLE001 — 标记坏了不该静默放行
-        marker = {"status": "unknown"}
-    status = str(marker.get("status") or "").lower()
-    if status in ("", "done", "finished", "completed"):
-        return None
+    exits = list(state.get("exits") or [])
+    if state.get("state") == "interrupted":
+        exits.append("维护确实卡死：由人按 `wf repair` 的出口处理，不要删标记绕过")
+    elif state.get("state") in ("corrupt", "unknown"):
+        exits.append("不要删标记绕过；由人核对现场后走 `wf repair` 预览")
+    else:
+        exits.append("维护确实卡死：由人按 `wf repair` 的出口处理，不要删标记绕过")
     return codes.result(
         "WF_WRITER_BUSY",
-        next_="等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管",
-        facts={"reason": "maintenance in progress", "operation": marker.get("operation"),
-               "status": marker.get("status"), "marker": MAINTENANCE_REL,
-               "exits": ["等 `wf upgrade`/`wf repair`/`wf uninstall` 结束（标记 status=done 或文件消失）后重跑",
-                         "维护确实卡死：由人按 `wf repair` 的出口处理，不要删标记绕过"]})
+        next_=(exits[0] if exits else
+               "等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"),
+        facts={"reason": "maintenance in progress", "state": state.get("state"),
+               "operation": state.get("operation"), "status": state.get("status"),
+               "marker": MAINTENANCE_REL, "exits": exits})
 
 
 def main(argv=None):

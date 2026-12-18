@@ -101,9 +101,10 @@ class SemanticTriggerTest(unittest.TestCase):
         check_src = (REPO / "docs/workflows/wf/payload/lib/wflib/check.py").read_text(encoding="utf-8")
         review_src = (REPO / "docs/workflows/wf/payload/lib/wflib/review.py").read_text(encoding="utf-8")
         spec_src = (REPO / "docs/workflows/wf/payload/lib/wflib/spec.py").read_text(encoding="utf-8")
-        self.assertIn('spec_mod.rule_digest(info.get("metadata") or {})', check_src)
+        self.assertIn('spec_mod.rule_status(ctx.root, path', check_src)
         self.assertIn("curation_digest_changed", spec_src)
         self.assertIn("curation_changed(before_entry", review_src)
+        self.assertIn("spec_mod.rule_status(ctx.root, spec_path", review_src)
 
     def test_formatting_only_change_does_not_change_rule_digest(self):
         from wflib import spec

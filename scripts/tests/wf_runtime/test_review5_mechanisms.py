@@ -117,15 +117,8 @@ class FirstInstallRetryTest(unittest.TestCase):
             code = install.main(argv)
         text = buffer.getvalue()
         payload = None
-        decoder = json.JSONDecoder()
-        for index, char in enumerate(text):
-            if char != "{":
-                continue
-            try:
-                payload, _end = decoder.raw_decode(text[index:])
-            except ValueError:
-                continue
-            break
+        if ("--json" in argv if isinstance(argv, (list, tuple)) else True):
+            payload = json.loads(text) if text.strip() else None
         return code, payload, text
 
     def _argv(self):
@@ -289,7 +282,8 @@ class PreviewContentBindingTest(unittest.TestCase):
             "target": str(self.target), "source": str(self.source),
             "release_ref": "refs/tags/wf-v0.1.7", "apply": True, "keep": [],
             "restore": [self.ASSET], "json": True, "upgrade": True,
-            "platform": [], "confirm": False, "export_deviations": False, "out": None})()
+            "platform": [], "confirm": False, "export_deviations": False, "out": None,
+            "preview_digest": "token"})()
         fake_stdin = mock.Mock(isatty=lambda: True, readline=lambda: "token\n")
         buffer = io.StringIO()
         with mock.patch.object(install, "three_way_plan", wrapper), \

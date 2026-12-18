@@ -391,7 +391,8 @@ class PendingRecordDiscoveryTest(unittest.TestCase):
         (self.archive_dir / "task.json").write_text(payload, encoding="utf-8")
 
     def test_pending_archived_record_is_listed_with_its_resume_command(self):
-        self._write_record(json.dumps({"id": "t1", "status": "archived", "terminal": "normal",
+        self._write_record(json.dumps({"schema_version": 2, "id": "t1", "status": "archived",
+                                       "terminal": "normal",
                                        "action": {"kind": "task.archive"}}))
         with mock.patch.object(tasks_mod, "archive_persisted",
                                return_value={"persisted": False, "reason": "no commit"}):

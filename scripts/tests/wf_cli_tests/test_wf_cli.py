@@ -308,7 +308,7 @@ class SelfUninstallTest(unittest.TestCase):
                 with contextlib.redirect_stdout(buffer):
                     code = wf_main.main(argv)
                 self.assertEqual(code, 0)
-                payload = json.loads(buffer.getvalue().strip().splitlines()[-1])
+                payload = json.loads(buffer.getvalue())
                 self.assertIn(".wf/bin/wf.py", payload["facts"]["project_runtime"])
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):

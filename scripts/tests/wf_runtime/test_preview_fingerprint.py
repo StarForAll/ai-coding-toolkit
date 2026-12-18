@@ -124,6 +124,30 @@ class PreviewFingerprintTest(unittest.TestCase):
                           "PARITY_PREVIEW", "token_parity_check"):
                 self.assertNotIn(token, source, f"{path.name} 仍暴露测试专用符号 {token}")
 
+    def test_uninstall_json_preview_is_single_json(self):
+        with tempfile.TemporaryDirectory() as root:
+            install_dir = Path(root) / ".wf/install"
+            install_dir.mkdir(parents=True)
+            manifest = {"version": "0.1.0", "assets": [], "gitignore_managed": {
+                "begin_marker": "# wf-managed-v1", "end_marker": "# wf-managed-end",
+                "lines": []}}
+            manifest_path = install_dir / "release-manifest.json"
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8")
+            digest = "sha256:" + hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+            (install_dir / "installation.json").write_text(json.dumps({
+                "version": "0.1.0", "release_ref": "refs/tags/wf-v0.1.0",
+                "manifest_digest": digest, "roots": [], "assets": [],
+            }), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(BIN / "uninstall.py"), "--project", root, "--json"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["facts"].get("preview_fingerprint"))
+            self.assertIn("preview", payload["facts"])
+
     def test_real_preview_prints_an_8_hex_fingerprint(self):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, ".wf"), exist_ok=True)

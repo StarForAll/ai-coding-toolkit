@@ -24,7 +24,7 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 610b25556047d65f51f8e538c89b2ca08fe787d11e3aa308d428dfd79c1ddd3a |
+| wf-framework-design.md | 7976ab840eaeef7b9d60bf5d891d91d0cb2e4408e7c0999bf2a3e3e53cbc53e7 |
 | wf-framework-charter.md | b18ed46a070f170a01142f42f2d4dc31d0a5b69931237b1d76107356552a84dd |
 | wf-framework-design.index.md | 6be7ae8d0cc5966b0f581f9cfda27b8bf09724e4e02403a863a7f02fff8d9e1d |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
@@ -731,7 +731,7 @@ spec 变更前取现有文件、索引、活动策展与本地证据，批准范
 | 改名 | 先检查目标碰撞，再更新文件、索引与活动策展路径/哈希 | 旧归档按历史路径解释；不因改名强改历史任务 |
 | 删除/停用 | 人决定去留；仍需当前规则的活动任务（不含任何已归档任务，正常与异常归档都不算）须明确解除或指定替代；替代策展由所属任务按其权限维护 | 未解除的活动依赖阻断删除；停用不能绕过必要规则的读取/依赖判断 |
 
-index 与 metadata 同步是这些操作的后置，不单靠文件写成功判完成。知识变更记录的 changes 每项为 `{operation, old_paths, new_paths, before_digests, after_digests, reference_dispositions}`，其中改名/合并映射供本文统计回扫；不另造可变引用计数。
+index 与 metadata 同步是这些操作的后置，不单靠文件写成功判完成。知识变更记录的 changes 每项为 `{operation, old_paths, new_paths, after_digests, reference_dispositions}`；前像由入口在动作开始时从真实文件机制取得并随动作登记（不依赖调用方填写的 `before_digests`），add 目标不存在或能证明是同一未完成动作的后像，update/merge/delete/disable/rename 按登记前像核对，无法核实时拒绝。其中改名/合并映射供本文统计回扫；不另造可变引用计数。
 
 核实到期计算为 UTC 当日距 verified_at 的天数达到 spec_verify_days（该键不可用时到期提醒降级为 `period_problems` 事实，不阻断 Check；规则本身读不出来才按 `WF_SPEC_INCOMPLETE` 阻断）；未来日期或非法日期报需核对，不能用未来日期绕过。extracted 单列依赖未核实，经 finish 人接受才完成诚实处置，必要业务验证仍不可豁免。人的长期约定可作为准入证据，不要求先发生失败。准入/合并/删除决定及最近正反例由 task.knowledge-dispose 写入 task.knowledge 的处置记录并引用实际证据，人判语义不由 metadata 合法性代替。
 

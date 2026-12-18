@@ -155,19 +155,13 @@ class MultiRootHarness(unittest.TestCase):
             code = install.run_upgrade(args, self.manifest, commit)
         text = buffer.getvalue()
         payload = None
-        decoder = json.JSONDecoder()
-        for index, char in enumerate(text):
-            if char != "{":
-                continue
-            try:
-                payload, _end = decoder.raw_decode(text[index:])
-            except ValueError:
-                continue
-            break
+        if getattr(args, "json", False):
+            payload = json.loads(text) if text.strip() else None
         return code, payload, text
 
     def _apply(self, args, commit="deadbeef"):
         """走真实应用段：令牌确认用桩（令牌本身另有 `--verify-token-parity` 覆盖）。"""
+        args.preview_digest = "token"
         fake_stdin = mock.Mock()
         fake_stdin.isatty.return_value = True
         fake_stdin.readline.return_value = "token\n"

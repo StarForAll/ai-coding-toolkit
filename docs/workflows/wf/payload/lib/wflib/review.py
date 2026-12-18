@@ -1850,7 +1850,8 @@ def assertion_index(ctx, task):
 
     返回 `(index, changed)`：index 为 `{id: kind}`（验收项 id、验证 id、参与 spec 的路径与
     `path#clause-id`）；changed 为 `{path: {curation_digest, current_digest}}`——策展记录里的
-    摘要是"选用时"的快照，与当前实质摘要不同即"本任务内改过这条规则"。
+    摘要是"选用时"的快照，与当前规则有效性/摘要不同即"本任务内改过/规则无效"。
+    规则有效性统一走 `spec.rule_status`。
     """
     from . import check as check_mod
     from . import spec as spec_mod
@@ -1868,12 +1869,30 @@ def assertion_index(ctx, task):
     changed = {}
     for entry in check_mod.spec_versions(ctx, task):
         spec_path = entry["path"]
-        index[spec_path] = "spec-rule"
+        rule = spec_mod.rule_status(ctx.root, spec_path,
+                                    matched=entry.get("applicable"), depends=True)
         info = spec_mod.load_spec(ctx.root, spec_path)
-        current_rule_digest = spec_mod.rule_digest((info or {}).get("metadata") or {})
-        for clause in (info.get("metadata") or {}).get("clauses") or []:
-            if isinstance(clause, dict) and clause.get("status") == "active" and clause.get("id"):
-                index[f"{spec_path}#{clause['id']}"] = "spec-clause"
+        if rule["usable_as_check_basis"]:
+            index[spec_path] = "spec-rule"
+            for clause in (info.get("metadata") or {}).get("clauses") or []:
+                if isinstance(clause, dict) and clause.get("status") == "active" and clause.get("id"):
+                    index[f"{spec_path}#{clause['id']}"] = "spec-clause"
+        else:
+            changed[spec_path] = {
+                "curation_digest": ((curated.get(spec_path) or {}).get("substantive_digest")
+                                    if curated.get(spec_path) else None),
+                "current_digest": entry.get("digest"),
+                "current_file_digest": records.file_digest_state(
+                    join(ctx.root, spec_path))[0],
+                "invalid": True,
+                "state": rule["state"],
+                "reason": "rule is not usable as an assertion basis",
+                "legacy_curation": bool(
+                    curated.get(spec_path)
+                    and "substantive_digest" not in curated.get(spec_path)),
+            }
+            continue
+        current_rule_digest = rule["digest"]
         before_entry = curated.get(spec_path)
         if before_entry:
             file_digest, _file_cause, _file_reason = records.file_digest_state(
@@ -2025,6 +2044,11 @@ def assertion_ref_problem(ref, index, changed, fix_kind=None, deprecated=None, t
                 "assertion_ref": ref,
                 "exits": ["换用当前 active 的子句或验收项", "若确需恢复该条件，重新加一条新子句"]}
     if base in changed and fix_kind != "broken-reference":
+        if isinstance(changed.get(base), dict) and changed[base].get("invalid"):
+            return {"reason": "assertion_ref 指向当前无效的规则（不可作为判据）",
+                    "assertion_ref": ref, "changed_rule": changed[base],
+                    "exits": ["先修复规则 frontmatter/状态并重跑 Check/审查",
+                              "换一条当前有效的判据（活动 spec 规则或验收项）"]}
         return {"reason": "assertion_ref 指向本任务内修改过的规则（规则不得自证）",
                 "assertion_ref": ref, "changed_rule": changed[base],
                 "exits": ["换一条未被本任务修改的判据（活动 spec 规则或验收项）",

@@ -1,7 +1,8 @@
 """S5：维护标记（.wf/.runtime/maintenance.json）的源块一致性与获取/中断语义。
 
 三入口（install/repair/uninstall）都是自包含单文件，允许复制维护标记算法；
-本文件钉住两件事：① 各入口实际存在的共享维护函数逐字一致；② 获取/活动/中断/释放的行为契约。
+本文件钉住三件事：① 各入口实际存在的共享维护函数逐字一致；② 获取/活动/中断/释放的行为契约；
+③ 三入口与 wflib 维护事实投影对同一标记给出完全一致的分类结果。
 """
 
 import importlib.util
@@ -20,6 +21,7 @@ FILES = {
     "repair": PAYLOAD / "bin" / "repair.py",
     "uninstall": PAYLOAD / "bin" / "uninstall.py",
 }
+WFLIB = PAYLOAD / "lib" / "wflib" / "maintenance.py"
 START = "# --- 维护标记"
 END = "# --- 维护标记结束 ---"
 
@@ -50,7 +52,8 @@ class MarkerParityTest(unittest.TestCase):
     def test_shared_maintenance_functions_are_identical(self):
         names = ("maintenance_path", "maintenance_read", "maintenance_boot_id",
                  "maintenance_alive", "maintenance_write", "maintenance_clear",
-                 "maintenance_acquire", "maintenance_release", "maintenance_abort_marker")
+                 "maintenance_projection", "maintenance_state", "maintenance_acquire",
+                 "maintenance_release", "maintenance_abort_marker")
         for name in names:
             blocks = {entry: _function_block(path, name) for entry, path in FILES.items()}
             present = {entry: block for entry, block in blocks.items() if block}
@@ -60,6 +63,45 @@ class MarkerParityTest(unittest.TestCase):
             for entry, block in present.items():
                 self.assertEqual(block, present[first_entry],
                                  f"{entry} 的 {name} 与 {first_entry} 不一致")
+        projection_blocks = {"wflib": _function_block(WFLIB, "maintenance_projection")}
+        projection_blocks.update({entry: _function_block(path, "maintenance_projection")
+                                  for entry, path in FILES.items()})
+        self.assertTrue(all(projection_blocks.values()), projection_blocks)
+        first = projection_blocks["wflib"]
+        for entry, block in projection_blocks.items():
+            self.assertEqual(block, first,
+                             f"{entry} 的 maintenance_projection 与 wflib 不一致")
+
+    def test_four_entries_project_the_same_state(self):
+        if str(PAYLOAD / "lib") not in sys.path:
+            sys.path.insert(0, str(PAYLOAD / "lib"))
+        from wflib import maintenance as wflib_maintenance
+
+        modules = {entry: _load(f"wf_projection_{entry}", path)
+                   for entry, path in FILES.items()}
+        with tempfile.TemporaryDirectory() as root:
+            marker_path = Path(root) / ".wf/.runtime/maintenance.json"
+            marker_path.parent.mkdir(parents=True)
+            boot = modules["install"].maintenance_boot_id()
+            cases = [
+                ("missing", None),
+                ("done", json.dumps({"operation": "op", "status": "done"})),
+                ("active", json.dumps({"operation": "op", "status": "running",
+                                       "pid": os.getpid(), "boot_id": boot})),
+                ("interrupted", json.dumps({"operation": "op", "status": "running",
+                                            "pid": 999999, "boot_id": boot})),
+                ("unknown", json.dumps({"operation": "op", "status": ""})),
+                ("corrupt", "{broken"),
+            ]
+            for label, payload in cases:
+                if payload is None:
+                    marker_path.unlink(missing_ok=True)
+                else:
+                    marker_path.write_text(payload, encoding="utf-8")
+                expected = wflib_maintenance.project(root)
+                for entry, module in modules.items():
+                    self.assertEqual(module.maintenance_state(root), expected,
+                                     f"{entry} 与 wflib 对 {label} 的投影不一致")
 
 
 class MarkerBehaviorTest(unittest.TestCase):
@@ -116,6 +158,25 @@ class MarkerBehaviorTest(unittest.TestCase):
         self.assertEqual(resumed["operation"], marker["operation"])
         self.assertEqual(resumed["pid"], os.getpid())
         self.assertIn("resumed_from", resumed)
+
+    def test_maintenance_state_distinguishes_normal_active_interrupted_corrupt_unknown(self):
+        self.assertEqual(self.mod.maintenance_state(self.root)["state"], "normal")
+        marker, problem = self._acquire()
+        self.assertIsNone(problem)
+        state = self.mod.maintenance_state(self.root)
+        self.assertEqual(state["state"], "active")
+        self.assertTrue(state["blocks_writes"])
+        dead = dict(marker, pid=999999, boot_id=self.mod.maintenance_boot_id())
+        self.mod.maintenance_write(self.root, dead)
+        self.assertEqual(self.mod.maintenance_state(self.root)["state"], "interrupted")
+        self.mod.maintenance_write(self.root, {"operation": "x", "status": ""})
+        self.assertEqual(self.mod.maintenance_state(self.root)["state"], "unknown")
+        path = os.path.join(self.root, ".wf/.runtime/maintenance.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        corrupt = self.mod.maintenance_state(self.root)
+        self.assertEqual(corrupt["state"], "corrupt")
+        self.assertTrue(corrupt["blocks_writes"])
 
     def test_invalid_marker_is_record_invalid(self):
         path = os.path.join(self.root, ".wf/.runtime/maintenance.json")

@@ -1092,47 +1092,62 @@ def s13_pause_resume_abandon(env):
 
 
 def s14_spec_update_and_knowledge(env):
-    """spec 更新及知识回流：规则文件变更走 spec-update，Check 消费并留痕。"""
+    """spec 更新及知识回流：规则可解析 → 第二个普通任务匹配/策展/消费 → 有效性变化影响 Check 与归档。"""
     project = _bootstrap_ready_project(env, "p14")
     rule_rel = ".wf/spec/rules/calc.md"
-    created = project.wf("task-new", "--kind", "ordinary", "--title", "补一条计算规则")
-    task_id = created.fact("task_id")
-    touch = [".wf/spec/rules/calc.md", ".wf/spec/index.md",
-             ".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md"]
-    prd_text = H.prd(
-        "补一条计算规则",
-        "把「`add`/`sub` 只做数值运算」写成项目规则，供后续任务加载。",
-        "\n".join(f"- `{path}`" for path in touch),
-        "按 `.wf/templates/spec/rule.md` 的 frontmatter 结构新增规则文件，并同步索引与两份 checklist。",
-        "不改业务代码、不改基线。",
-        H.plan_block(touch,
-                     [{"id": "a1", "statement": "规则文件可按 frontmatter 解析且被索引",
-                       "verification_ids": ["v1"]}],
-                     [{"id": "v1",
-                       "invocation": {"kind": "argv",
-                                      "argv": ["python3", "-c",
-                                               "import re,sys;t=open('.wf/spec/rules/calc.md').read();"
-                                               "sys.exit(0 if 'schema_version' in t else 1)"]},
-                       "cwd": ".", "input_refs": [], "required": True,
-                       "consume_at": "check"}]))
-    H.write_prd(project, created, prd_text)
-    H.approve(project, task_id)
-    project.wf("task-start", "--task", task_id)
-
     rule_text = """---
 schema_version: 1
-paths:
-  - "src/calc.py"
-status: active
-verified_at: 2026-12-13
-author: human:tester
+paths: ["src/calc.py"]
+status: "active"
+verified_at: "2026-12-13"
+author: "human"
 counterexample: "把非数值传进 add 会抛 TypeError，因此规则只声明数值语义"
+check: "python3 -m unittest discover -s tests -t ."
 ---
 
 # 计算规则
 
 `add`/`sub` 只对数值参数做运算；非数值输入按调用方错误处理。
 """
+    parse_rule = (
+        "import json\n"
+        "lines = open('.wf/spec/rules/calc.md', encoding='utf-8').read().splitlines()\n"
+        "assert lines[0].strip() == '---'\n"
+        "end = lines.index('---', 1)\n"
+        "meta = {}\n"
+        "for line in lines[1:end]:\n"
+        "    if not line.strip():\n"
+        "        continue\n"
+        "    key, raw = line.split(':', 1)\n"
+        "    meta[key.strip()] = json.loads(raw)\n"
+        "assert meta.get('schema_version') == 1\n"
+        "assert meta.get('status') == 'active'\n"
+        "assert meta.get('author') == 'human'\n"
+        "assert meta.get('paths') == ['src/calc.py']\n"
+        "assert meta.get('check')\n"
+    )
+
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "补一条计算规则")
+    task_id = created.fact("task_id")
+    touch = [rule_rel, ".wf/spec/index.md",
+             ".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md"]
+    prd_text = H.prd(
+        "补一条计算规则",
+        "把「`add`/`sub` 只做数值运算」写成项目规则，供后续任务匹配并加载。",
+        "\n".join(f"- `{path}`" for path in touch),
+        "按 `.wf/templates/spec/rule.md` 的受限 frontmatter 协议新增规则文件，并同步索引与两份 checklist。",
+        "不改业务代码、不改基线。",
+        H.plan_block(
+            touch,
+            [{"id": "a1", "statement": "规则文件可由受限 frontmatter 协议解析且元数据合法",
+              "verification_ids": ["v1"]}],
+            [{"id": "v1",
+              "invocation": {"kind": "argv", "argv": ["python3", "-c", parse_rule]},
+              "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}]))
+    H.write_prd(project, created, prd_text)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+
     changes_rel = f".wf/.runtime/drafts/{task_id}/spec-changes.json"
     draft = project.wf("spec-update", "--task", task_id, "--changes-draft",
                        "--out", changes_rel)
@@ -1148,39 +1163,87 @@ counterexample: "把非数值传进 add 会抛 TypeError，因此规则只声明
     with open(changes_path, "w", encoding="utf-8") as handle:
         json.dump(entries, handle, ensure_ascii=False, indent=2)
     project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
-    H.check(os.path.isfile(project.path(rule_rel)), "spec-update 未写入规则文件")
-    with open(project.path(".wf", "spec", "index.md"), "r", encoding="utf-8") as handle:
-        H.check("rules/calc.md" in handle.read(), "spec-update 未同步索引")
-
-    loaded = project.wf("spec", "--file", rule_rel, "--task", task_id)
-    H.check("计算规则" in (loaded.next or "") or loaded.facts.get("content")
-            or "计算规则" in (loaded.payload.get("content") or ""),
-            f"`spec --file` 应能读到规则正文：{loaded.text()[:400]}")
 
     checked = project.wf("task-check", "--task", task_id,
-                         "--self-review", "规则文件与索引已同步")
-    # M15：Check 完成之后相关 spec 再变化（例如另一个来源更新了同一条规则）：
-    # 旧 Check 必须失效，重检之后才能归档。
-    with open(project.path(rule_rel), "a", encoding="utf-8") as handle:
-        handle.write("\n补充：非数值入参由调用方保证（本行在 Check 之后加入）。\n")
-    H.check(_conditions(project, task_id).get("C1_check_valid") is False,
-            "Check 之后 spec 内容变化必须让旧 Check 失效")
-    refused = _archive_attempt(project, task_id, name="stale-probe.json")
-    H.check(refused.code == "WF_CHECK_STALE",
-            f"spec 变化后用旧 Check 归档必须被拒，实际 {refused.code}")
-    checked = project.wf("task-check", "--task", task_id,
-                         "--self-review", "规则文件变化后重检")
-    H.expect_equal(checked.position.get("phase"), "finish", "重检后的 phase")
-    activity = [item.get("path") for item in checked.fact("knowledge_activity") or []
-                if isinstance(item, dict)]
-    H.check(rule_rel in activity or checked.fact("knowledge_default") is None,
-            f"spec 改动应作为知识活动留痕：activity={activity} "
-            f"default={checked.fact('knowledge_default')}")
-    knowledge = project.wf("task-knowledge", "--task", task_id, "--decision", "updated")
-    H.check(bool(knowledge.next) or knowledge.code == "WF_OK", "知识处置入口未返回出口")
+                         "--self-review", "规则文件按受限协议写入，元数据校验通过")
+    H.expect_equal(checked.fact("acceptance_results")[0].get("conclusion"), "passed",
+                   "知识任务验收结论")
+    project.wf("task-knowledge", "--task", task_id, "--decision", "updated")
     archived = H.archive(project, task_id)
-    H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
-    return "spec-update → Check → 知识处置 → 归档 闭环完成"
+    H.expect_equal(archived.facts.get("terminal"), "normal", "知识任务归档终态")
+
+    # 第二个普通任务：规则命中 src/calc.py，必须被匹配、策展并被 Check 消费。
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "calc: 引入错误实现（待修复）")
+    second = project.wf("task-new", "--kind", "ordinary", "--title", "按计算规则修复 add")
+    task2 = second.fact("task_id")
+    H.write_prd(project, second, BUGFIX_PRD)
+    H.approve(project, task2, quote="批准按规则修复")
+    started = project.wf("task-start", "--task", task2)
+    H.check(rule_rel in (started.fact("curation_matched") or []),
+            f"命中规则必须由机制登记为策展：curation_matched={started.fact('curation_matched')}")
+    matched = project.wf("spec", "--matched", "--task", task2)
+    matched_files = matched.fact("files") or []
+    rule_file = next((item for item in matched_files if item.get("path") == rule_rel), None)
+    H.check(rule_file is not None and "计算规则" in (rule_file.get("content") or ""),
+            f"`spec --matched` 必须返回命中规则正文：{matched.text()[:500]}")
+    view = project.wf("status", "--task", task2)
+    rules = ((view.facts.get("task") or {}).get("rules") or [])
+    rule_fact = next((item for item in rules if item.get("path") == rule_rel), None)
+    H.check(rule_fact is not None and rule_fact.get("state") == "ok"
+            and rule_fact.get("applicable") is True
+            and bool(rule_fact.get("digest"))
+            and rule_fact.get("current_task_depends") is True,
+            f"任务规则有效性投影应显示命中/已策展/可作 Check 依据：{rule_fact}")
+
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_OK)
+    checked2 = project.wf("task-check", "--task", task2,
+                          "--self-review", "按规则修复 add，测试全绿")
+    H.expect_equal(checked2.fact("acceptance_results")[0].get("conclusion"), "passed",
+                   "业务验收结论")
+    H.check(_conditions(project, task2).get("C1_check_valid") is True,
+            "Check 通过后 C1 应为 true")
+
+    # 仅标题/排版变化不改变规则实质摘要与有效性：旧 Check 不应失效（不是整文件哈希）。
+    with open(project.path(rule_rel), "w", encoding="utf-8") as handle:
+        handle.write(rule_text.replace("# 计算规则", "#   计算规则   "))
+    H.check(_conditions(project, task2).get("C1_check_valid") is True,
+            "规则仅标题/排版变化不得误判旧 Check 失效")
+
+    # 规则元数据损坏：旧 Check 必须失效，归档必须被拒。
+    with open(project.path(rule_rel), "w", encoding="utf-8") as handle:
+        handle.write(rule_text.replace('status: "active"', 'status: "not-a-status"'))
+    H.check(_conditions(project, task2).get("C1_check_valid") is False,
+            "规则元数据损坏后旧 Check 必须失效")
+    refused = _archive_attempt(project, task2, name="stale-rule-probe.json")
+    H.check(refused.code in ("WF_SPEC_INCOMPLETE", "WF_CHECK_STALE"),
+            f"规则元数据损坏后用旧 Check 归档必须被拒，实际 {refused.code}")
+
+    # 恢复为合法规则并改变实质 check：旧 Check 仍应失效，重检后归档成功。
+    updated_rule = rule_text.replace(
+        'check: "python3 -m unittest discover -s tests -t ."',
+        'check: "python3 -m unittest discover -s tests -t . -v"')
+    with open(project.path(rule_rel), "w", encoding="utf-8") as handle:
+        handle.write(updated_rule)
+    H.check(_conditions(project, task2).get("C1_check_valid") is False,
+            "规则实质摘要变化后旧 Check 必须失效")
+    project.wf("task-curate", "--task", task2, "--spec", rule_rel,
+               "--purpose", "规则更新后重新策展")
+    refused2 = _archive_attempt(project, task2, name="stale-rule-v2.json")
+    H.check(refused2.code == "WF_CHECK_STALE",
+            f"规则实质摘要变化后用旧 Check 归档必须被拒，实际 {refused2.code}")
+    rechecked = project.wf("task-check", "--task", task2,
+                           "--self-review", "规则有效性恢复并变化后重检")
+    H.expect_equal(rechecked.position.get("phase"), "finish", "重检后的 phase")
+    H.check(_conditions(project, task2).get("C1_check_valid") is True,
+            "重检通过后 C1 应为 true")
+    archived2 = H.archive(project, task2, draft_name="task2-finish.json")
+    H.expect_equal(archived2.facts.get("terminal"), "normal", "业务任务归档终态")
+    with open(project.path("src", "calc.py"), "r", encoding="utf-8") as handle:
+        H.expect_equal(handle.read(), CALC_OK, "业务修复结果")
+    return "规则可解析 → 第二任务匹配/策展/消费 → 有效性变化影响 Check 与归档"
 
 
 S16_SECOND_BLOCK = H.plan_block(
@@ -6058,28 +6121,9 @@ def _assert_prepared(project, rel, expected_state, label):
 
 
 def _replace_runtime(project, deploy="dev"):
-    """宿主动作：卸下旧运行时资产，再按目标来源重新部署（不触碰业务记录）。"""
-    installation_path = project.path(".wf", "install", "installation.json")
-    with open(installation_path, "r", encoding="utf-8") as handle:
-        installation = json.load(handle)
-    for entry in installation.get("assets") or []:
-        target = entry.get("target")
-        if not isinstance(target, str) or not target:
-            continue
-        root_ref = entry.get("root_ref")
-        if root_ref in (None, "", "project"):
-            base = project.root
-        else:
-            base = root_ref if os.path.isabs(root_ref) else project.path(root_ref)
-        full = os.path.join(base, *target.split("/"))
-        if os.path.isfile(full):
-            os.remove(full)
-    for name in ("installation.json", "release-manifest.json"):
-        candidate = project.path(".wf", "install", name)
-        if os.path.isfile(candidate):
-            os.remove(candidate)
+    """宿主动作：走真实安装器升级流程（不是只替换运行时文件）。"""
+    H.upgrade_project(project, deploy)
     project.deploy = deploy
-    H._deploy(project)
     return project
 
 

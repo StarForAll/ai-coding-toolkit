@@ -164,6 +164,84 @@ def historical_source(tag):
     _TAG_SOURCES[tag] = source
     return source
 
+_CANDIDATE_RELEASE = {}
+
+
+def candidate_release_source():
+    """把当前源码候选按真实发行构建脚本打成临时发行根，并建本地提交与 tag。
+
+    历史升级验收必须走真实安装器升级流程（`install.py --upgrade`），不能只替换运行时
+    文件；候选源码没有登记发行树时，用作者侧 build-wf-release.py 构建临时发行根。
+    """
+    cached = _CANDIDATE_RELEASE.get("source")
+    if cached:
+        return cached
+    import importlib.util
+
+    script = os.path.join(REPO, "scripts", "build-wf-release.py")
+    spec = importlib.util.spec_from_file_location("wf_accept_build_release", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    version = module.readme_target_version()
+    root = tempfile.mkdtemp(prefix="wf-accept-candidate-release-")
+    atexit.register(shutil.rmtree, root, True)
+    module.build(version, root)
+    for argv in (["init", "-q"], ["config", "user.email", "test@example.com"],
+                 ["config", "user.name", "tester"], ["add", "-A"],
+                 ["commit", "-qm", "candidate release"], ["tag", f"wf-v{version}"]):
+        done = subprocess.run(["git", *argv], cwd=root, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"candidate release git {argv[0]} 失败：{done.stderr.strip()}")
+    result = (root, f"refs/tags/wf-v{version}")
+    _CANDIDATE_RELEASE["source"] = result
+    return result
+
+
+def upgrade_project(project, deploy):
+    """按指定来源走真实安装器升级流程（预览 → 指纹 → --apply）。"""
+    if deploy == "dev":
+        source, ref = candidate_release_source()
+    elif deploy == "release":
+        source = RELEASE_ROOT
+        version = _release_version(source)
+        ref = f"refs/tags/wf-v{version}"
+    elif is_historical_tag(deploy):
+        source = historical_source(deploy)
+        version = _release_version(source)
+        ref = f"refs/tags/wf-v{version}"
+    else:
+        raise RuntimeError(f"未知升级来源：{deploy}")
+    install = os.path.join(source, "install.py")
+    if not os.path.isfile(install):
+        raise RuntimeError(f"升级来源缺少 install.py：{source}")
+    base = [TOOL_PYTHON, install, "--target", project.root, "--source", source,
+            "--release-ref", ref, "--upgrade"]
+    preview = project.run_tool(base + ["--json"])
+    preview_text = (preview.stdout or "").strip()
+    try:
+        preview_payload = json.loads(preview_text)
+    except ValueError as exc:
+        raise RuntimeError(f"升级预览 --json 不是单一 JSON：{exc}; stdout={preview_text[:600]!r}") from exc
+    if preview.returncode != 0 or preview_payload.get("code") != "WF_OK":
+        raise RuntimeError(
+            f"升级预览失败：rc={preview.returncode} code={preview_payload.get('code')} "
+            f"stdout={preview_text[:1200]} stderr={(preview.stderr or '')[:400]}")
+    fingerprint = (preview_payload.get("facts") or {}).get("preview_fingerprint")
+    if not fingerprint:
+        raise RuntimeError(f"升级预览未回显预览指纹：{preview_text[:800]}")
+    applied = project.run_tool(base + ["--apply", "--preview-digest", fingerprint, "--json"])
+    applied_text = (applied.stdout or "").strip()
+    try:
+        applied_payload = json.loads(applied_text)
+    except ValueError as exc:
+        raise RuntimeError(f"升级应用 --json 不是单一 JSON：{exc}; stdout={applied_text[:600]!r}") from exc
+    if applied.returncode != 0 or applied_payload.get("code") != "WF_OK":
+        raise RuntimeError(
+            f"升级应用失败：rc={applied.returncode} code={applied_payload.get('code')} "
+            f"stdout={applied_text[:1200]} stderr={(applied.stderr or '')[:400]}")
+    return project
+
+
 # SUT（被测 wf.py）与工具（部署/构建）分解释器：与 wfdrive 同一既定决策。
 # 同解释器会把 session l2 anchor 推出 harness 之外，改变被测语义。
 SUT_PYTHON = os.environ.get("WF_SUT_PYTHON") or "/usr/bin/python3"
@@ -341,18 +419,17 @@ class Project:
 
 
 def _parse_payload(stdout):
-    """取最后一行可解析的 JSON 对象（CLI 的 `--json` 输出）。"""
-    for line in reversed((stdout or "").splitlines()):
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            parsed = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(parsed, dict) and "code" in parsed:
-            return parsed
-    return {}
+    """严格解析整个 stdout（CLI 的 `--json` 输出必须是单一 JSON，不接受末行 JSON）。"""
+    text = (stdout or "").strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise AcceptanceFailure(f"CLI --json 输出不是单一可解析 JSON：{exc}; stdout={text[:400]!r}")
+    if not isinstance(parsed, dict) or "code" not in parsed:
+        raise AcceptanceFailure(f"CLI --json 输出不是含 code 的 JSON 对象：{text[:400]!r}")
+    return parsed
 
 
 # ---------------------------------------------------------------- 部署

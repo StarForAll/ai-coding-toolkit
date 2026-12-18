@@ -172,7 +172,7 @@ WF = os.path.join(F, ".wf/bin/wf.py")
 def status():
     proc = subprocess.run([wfdrive.PYTHON, WF, "status", "--json"], capture_output=True, text=True)
     try:
-        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        payload = json.loads(proc.stdout)
     except (ValueError, IndexError):
         payload = {}
     return proc.returncode, payload

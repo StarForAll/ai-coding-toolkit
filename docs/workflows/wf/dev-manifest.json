@@ -88,6 +88,12 @@
       "executable": false,
       "kind": "lib",
       "required": true,
+      "source_path": "payload/lib/wflib/eligibility.py"
+    },
+    {
+      "executable": false,
+      "kind": "lib",
+      "required": true,
       "source_path": "payload/lib/wflib/fingerprint.py"
     },
     {

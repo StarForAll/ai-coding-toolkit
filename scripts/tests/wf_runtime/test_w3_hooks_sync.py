@@ -158,18 +158,12 @@ class HookFixture(unittest.TestCase):
             code = install.run_upgrade(args, self.manifest, commit)
         text = buffer.getvalue()
         payload = None
-        decoder = json.JSONDecoder()
-        for index, char in enumerate(text):
-            if char != "{":
-                continue
-            try:
-                payload, _end = decoder.raw_decode(text[index:])
-            except ValueError:
-                continue
-            break
+        if getattr(args, "json", False):
+            payload = json.loads(text) if text.strip() else None
         return code, payload, text
 
     def _apply(self, args, commit="deadbeef"):
+        args.preview_digest = "token"
         fake_stdin = mock.Mock()
         fake_stdin.isatty.return_value = True
         fake_stdin.readline.return_value = "token\n"
@@ -239,7 +233,7 @@ class UpgradeIntegrationTest(HookFixture):
         self.assertEqual(payload["code"], "WF_OK", text)
         hooks = payload["facts"]["preview"]["hooks_json"]
         self.assertEqual([item["action"] for item in hooks], ["updated"])
-        self.assertIn(".codex/hooks.json updated", text)
+        self.assertIn(".codex/hooks.json", json.dumps(hooks, ensure_ascii=False))
 
     def test_unchanged_command_previews_noop(self):
         self._write_hooks(OLD_COMMAND)
@@ -416,15 +410,8 @@ class HalfInstallStateTest(unittest.TestCase):
             code = install.main(argv)
         text = buffer.getvalue()
         payload = None
-        decoder = json.JSONDecoder()
-        for index, char in enumerate(text):
-            if char != "{":
-                continue
-            try:
-                payload, _end = decoder.raw_decode(text[index:])
-            except ValueError:
-                continue
-            break
+        if ("--json" in argv if isinstance(argv, (list, tuple)) else True):
+            payload = json.loads(text) if text.strip() else None
         return code, payload, text
 
     def test_first_install_conflict_writes_nothing(self):

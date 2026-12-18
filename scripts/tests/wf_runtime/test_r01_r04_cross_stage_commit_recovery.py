@@ -185,7 +185,7 @@ class ActiveTaskFailureSettlementTest(unittest.TestCase):
         directory = self.root / ".wf" / "tasks" / f"{self.task_id}-active"
         directory.mkdir(parents=True)
         self.task = {
-            "id": self.task_id, "status": "in_progress", "phase": "finish",
+            "schema_version": 2, "id": self.task_id, "status": "in_progress", "phase": "finish",
             "action": {"kind": "task.archive", "state": "applying"},
             "commit_failure": {
                 "operation": "task.archive", "stage": "archive.business",

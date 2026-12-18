@@ -30,7 +30,7 @@ def status_code(project):
     proc = subprocess.run([H.WF_PYTHON, os.path.join(project, ".wf/bin/wf.py"), "status", "--json"],
                           cwd=project, capture_output=True, text=True, input="{}")
     try:
-        return json.loads(proc.stdout.strip().splitlines()[-1] or "{}") or {}
+        return json.loads(proc.stdout.strip() or "{}") or {}
     except Exception:  # noqa: BLE001
         return {}
 

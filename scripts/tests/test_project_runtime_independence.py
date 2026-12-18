@@ -76,7 +76,7 @@ class RuntimeWithoutSystemCommandTest(unittest.TestCase):
 
     def test_status_reports_a_normal_project_state(self):
         result = self._run(str(self.project / ".wf/bin/wf.py"), "status", "--json")
-        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        payload = json.loads(result.stdout)
         self.assertEqual(payload["code"], "WF_OK")
         self.assertEqual(payload["facts"]["maintenance"]["status"], "ok")
 
@@ -84,7 +84,7 @@ class RuntimeWithoutSystemCommandTest(unittest.TestCase):
         result = self._run(str(self.project / ".wf/bin/repair.py"), "--json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("WF_OK", result.stdout)
-        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        payload = json.loads(result.stdout)
         self.assertTrue(payload["ok"])
         self.assertEqual(Path(payload["facts"]["preview"]["target_root"]).resolve(),
                          self.project.resolve())

@@ -85,7 +85,7 @@ class RecordGroupCase(unittest.TestCase):
         (self.directory / "prd.md").write_text(PRD, encoding="utf-8")
         (self.directory / "notes.md").write_text("notes v1\n", encoding="utf-8")
         records.write_json(self.directory / "task.json", {
-            "id": TASK_ID, "title": "L01", "status": "in_progress", "phase": "finish",
+            "schema_version": 2, "id": TASK_ID, "title": "L01", "status": "in_progress", "phase": "finish",
             "baseline_head": self.head(),
             "plan": {"version": "v1", "complexity": "light", "tdd": False},
             "entry_snapshot": {"touch_paths": ["a.txt"]},

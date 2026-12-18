@@ -91,6 +91,45 @@ def maintenance_clear(root):
         return False
 
 
+def maintenance_projection(marker, alive):
+    """维护标记状态分类的唯一纯函数（四个入口保持同一文本块）。
+
+    独立脚本（install/uninstall/repair）必须能在运行时损坏时单文件运行、不能导入 wflib；
+    分类逻辑因此以同一文本块存在，由测试逐字一致与跨入口等价断言；读写/存活探测是
+    各入口环境的薄包装，不再各自维护状态分类。
+    """
+    path = MAINTENANCE_REL
+    if marker is None:
+        return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "operation": None, "marker": None, "path": path, "alive": False,
+                "exits": []}
+    if not isinstance(marker, dict) or marker.get("__invalid__"):
+        return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
+                "operation": None, "marker": None, "path": path, "alive": False,
+                "exits": ["维护标记不可解析：保留原文，由人核对后走 repair 清理"]}
+    status = str(marker.get("status") or "").lower()
+    if status in ("done", "finished", "completed"):
+        return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "operation": marker.get("operation"), "marker": marker,
+                "path": path, "alive": False, "exits": []}
+    if not status:
+        state = "unknown"
+        exits = ["维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"]
+    elif alive:
+        state = "active"
+        exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
+    else:
+        state = "interrupted"
+        exits = ["上一次维护中断：重跑原维护命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"]
+    return {"state": state, "status": state, "blocks_writes": True,
+            "operation": marker.get("operation"), "marker": marker, "path": path,
+            "alive": bool(alive), "exits": exits}
+
+
+def maintenance_state(root):
+    """维护标记事实投影（I/O 薄包装）：状态分类统一走 maintenance_projection。"""
+    marker = maintenance_read(root)
+    return maintenance_projection(marker, maintenance_alive(marker))
 # --- 维护标记结束 ---
 SELF_FIELDS = ("schema_version", "id", "revision", "created_at", "updated_at", "write_mark", "action",
                "state", "generation", "holder", "handover", "checkpoint", "maintenance_results")
@@ -313,6 +352,7 @@ def build_preview(root, action):
         "operation": action,
         "target_root": os.path.abspath(root),
         "maintenance": marker,
+        "maintenance_state": maintenance_state(root),
         "selected_paths": [".wf/.runtime/maintenance.json"],
         "intended_after": "清理中断的维护标记；不读、不改 writer 或旧会话绑定文件",
     }
@@ -463,7 +503,8 @@ def _repair_token_flow(root, preview, apply_now, json_mode, title, apply_fn,
     if not apply_now:
         if not json_mode:
             sys.stdout.write("确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
-        return ok("", {"preview": _preview_facts(preview), "token_digest": token.digest()}, json_mode)
+        return ok("", {"preview": _preview_facts(preview), "token_digest": token.digest(),
+                       "preview_fingerprint": issued}, json_mode)
     if json_mode:
         supplied = str(preview_digest or "").strip() or None
     else:
@@ -539,7 +580,8 @@ def main(argv=None):
         if not args.json:
             sys.stdout.write("确认无其他维护进程后，加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。\n")
             sys.stdout.flush()
-        return ok("", {"preview": _preview_facts(preview), "token_digest": token.digest()}, args.json)
+        return ok("", {"preview": _preview_facts(preview), "token_digest": token.digest(),
+                       "preview_fingerprint": issued}, args.json)
     if args.json:
         supplied = str(getattr(args, "preview_digest", None) or "").strip() or None
     else:
@@ -565,17 +607,21 @@ def main(argv=None):
                                "预览已失效：确认后维护标记与预览不一致，请重新预览",
                                {"preview_digest": token.digest(), "current_digest": digest_of(fresh)},
                                args.json)
-            marker = maintenance_read(root)
-            if marker is None:
-                return ok("OK  WF_OK\n没有中断的维护标记，无需修复", {"maintenance": None}, args.json)
-            if marker.get("__invalid__"):
+            state = maintenance_state(root)
+            marker = state.get("marker")
+            if state["state"] == "normal":
+                return ok("OK  WF_OK\n没有中断的维护标记，无需修复", {"maintenance": None,
+                                                                 "state": "normal"}, args.json)
+            if state["state"] == "corrupt":
                 return blocker("WF_RECORD_INVALID",
                                "维护标记不可解析：保留原文，交人核对后移走",
-                               {"path": maintenance_path(root)}, args.json)
-            if maintenance_alive(marker):
+                               {"path": maintenance_path(root), "state": "corrupt",
+                                "exits": state["exits"]}, args.json)
+            if state["state"] == "active":
                 return blocker("WF_WRITER_BUSY",
                                "维护标记仍被活动进程持有：停止该进程后重新预览",
-                               {"maintenance": marker}, args.json)
+                               {"maintenance": marker, "state": "active",
+                                "exits": state["exits"]}, args.json)
             operation = f"repair-{secrets.token_hex(8)}"
             _head = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
                                    cwd=root, capture_output=True, text=True, check=False)
@@ -596,7 +642,8 @@ def main(argv=None):
                                f"维护标记已清理，但回执登记失败：{problem}",
                                {"maintenance": marker, "operation": operation}, args.json)
             return ok("OK  WF_OK\n已清理中断的维护标记（回执已登记）",
-                      {"maintenance": marker, "operation": operation}, args.json)
+                      {"maintenance": marker, "operation": operation,
+                       "state": state["state"]}, args.json)
     except RuntimeError as exc:
         return blocker("WF_WRITER_BUSY", str(exc), {"target": root}, args.json)
     except ValueError as exc:

@@ -51,6 +51,7 @@ class _Args:
         self.out = kwargs.get("out")
         self.keep = kwargs.get("keep", [])
         self.restore = kwargs.get("restore", [])
+        self.preview_digest = kwargs.get("preview_digest", "deadbeef")
 
 
 class Harness(unittest.TestCase):
@@ -756,6 +757,7 @@ class TokenAndDispatchTest(unittest.TestCase):
                 {"schema_version": 1, "id": "writer", "revision": 0, "state": "idle",
                  "generation": 0, "holder": None}), encoding="utf-8")
             args = _Args(target=str(target), source=str(tmp))
+            args.json = False
             buffer = io.StringIO()
             with contextlib.redirect_stdout(buffer):
                 code = install.run_upgrade(args, {"version": "0.1.5",
@@ -768,6 +770,16 @@ class TokenAndDispatchTest(unittest.TestCase):
             # `--preview-digest` 非交互，或终端交互输入；不再只写“输入”一种。
             self.assertIn("--preview-digest", output)
             self.assertIn("终端", output)
+            # JSON 模式：单一可解析 JSON，不混入普通文本，并回显可确认的预览指纹。
+            args.json = True
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = install.run_upgrade(args, {"version": "0.1.5",
+                                                  "compatibility": {"rules_digest": "r"},
+                                                  "assets": []}, "c1")
+            self.assertEqual(code, 0)
+            payload = json.loads(buffer.getvalue())
+            self.assertTrue(payload["facts"].get("preview_fingerprint"))
 
     def test_same_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
