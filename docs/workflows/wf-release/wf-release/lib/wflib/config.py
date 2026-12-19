@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import difflib
+
 from . import protocol as protocol_mod
 from . import records
 from .paths import join
@@ -27,6 +29,8 @@ POSITIVE_INT_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.g
 ZERO_ALLOWED_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.get("type") == "int_zero_unbounded")
 ENUM_KEYS = {name: tuple(entry.get("values") or ()) for name, entry in _THRESHOLDS.items() if entry.get("type") == "enum"}
 KNOWN_KEYS = set(_THRESHOLDS)
+# 已明确退役、按现有契约原样保留且不报警的旧键（设计稿 §3：project_id 按未知键保留、不报错）。
+LEGACY_IGNORED_KEYS = frozenset({"project_id"})
 
 
 class ConfigError(Exception):
@@ -83,7 +87,28 @@ def load_project_config(root, *, allow_missing=False):
         if not isinstance(executable, str) or executable == "":
             problems.append({"level": "field", "key": "python_executable",
                              "message": "python_executable must be a non-empty string when set"})
+    for key in raw:
+        if key in KNOWN_KEYS or key in LEGACY_IGNORED_KEYS:
+            continue
+        matches = difflib.get_close_matches(str(key), sorted(KNOWN_KEYS), n=1, cutoff=0.6)
+        suggestion = matches[0] if matches else None
+        if suggestion:
+            effective = raw.get(suggestion, DEFAULTS.get(suggestion))
+            message = (f"unknown config key {key!r} is ignored; did you mean {suggestion!r}? "
+                       f"effective {suggestion} = {effective!r}")
+        else:
+            effective = None
+            message = (f"unknown config key {key!r} is ignored (no matching config key); "
+                       "release defaults remain in effect")
+        problems.append({"level": "warning", "key": key, "message": message,
+                         "suggestion": suggestion, "effective_default": effective})
     return config, problems
+
+
+def warnings_of(problems):
+    """problems 中的警告项（不阻断，只作可见提示）。"""
+    return [item for item in problems or []
+            if isinstance(item, dict) and item.get("level") == "warning"]
 
 
 def value_of(config, problems, key):

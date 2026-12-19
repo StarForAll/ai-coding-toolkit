@@ -2798,7 +2798,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     if exclusion_entries:
         new_records, problems = scope.exclusion_records(ctx.root, classified, exclusion_entries)
         if problems:
-            raise CheckError("WF_SEMANTIC_DECISION",
+            raise CheckError("WF_RECORD_INVALID",
                              {"problems": problems,
                               "exits": ["只排除未归属未提交的路径；属本任务的路径在批准触碰面内直接计入交付，"
                                         "已提交的历史改动才用 task-attribute --commit <sha> 裁决归属"]})
@@ -3068,11 +3068,11 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     # 自己的校验与 Check 的规则版本锚点约束。
     governance_violations, governance_state = scope.declaration_violations(
         buckets["e"], classified["touch_paths"], ctx.root,
-        fixed_duty=scope._spec_update_paths(task),
+        fixed_duty=scope._spec_update_paths(task, ctx.root),
     )
     if governance_state.get("unavailable"):
         raise CheckError(
-            "WF_SEMANTIC_DECISION",
+            "WF_RECORD_INVALID",
             dict(scope_facts,
                  reason="baseline governance block missing or invalid",
                      file=".wf/baseline.md",
@@ -3204,7 +3204,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     # ①''  实例步骤契约：定义里声明的必做动作/步骤内人判点/验证来源必须有兑现（十轮收敛项）
     contract = check_step_contract(ctx, task, plan, decisions)
     if contract["problems"]:
-        raise CheckError("WF_SEMANTIC_DECISION", dict(contract))
+        raise CheckError("WF_RECORD_INVALID", dict(contract))
 
     # ② verification.resolve(check)
     unresolved = resolve_verifications(ctx, task, "check")
@@ -3952,7 +3952,7 @@ def run_single_verification(ctx, task, verification_id):
     run_at = records.now_str()
     log_dir = os.path.join(task_dir, "run-logs", run_at.replace(":", "").replace(".", ""))
     if invocation.get("kind") == "manual":
-        raise CheckError("WF_SEMANTIC_DECISION",
+        raise CheckError("WF_USAGE_INVALID",
                          {"reason": "manual verification has no command to run",
                           "verification": verification_id,
                           "exits": ["人工验收结论走 task-check --decision（choice=passed/failed）",
@@ -4003,7 +4003,7 @@ def run_check_execute(ctx, task, state, *, skip_manual=False, only_manual=False)
         # 遗留计划/固定定义（批准早于该判据）：重叠的人签项无法用一条决定区分，消费任何
         # 一侧都是错误结论。fail-closed 停在执行段之前；出口按冲突对的来源分档
         # （r1 R1-02 / r5 #26 / r6 #26）。
-        raise CheckError("WF_SEMANTIC_DECISION", {
+        raise CheckError("WF_RECORD_INVALID", {
             "reason": "plan has human-signed items one decision would cover together",
             "ids": conflict_ids,
             "pairs": conflict_pairs,

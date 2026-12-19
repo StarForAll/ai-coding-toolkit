@@ -20,8 +20,8 @@
 
 - 时点：知识变更动作结束
 - enforcement: `wflib/spec.py::apply_changes`（`wflib/tasks.py::cmd_spec_update` 调用）
-- 动作：按任务内已记录的变更成组写 spec 文件、元数据与索引；update/merge/rename/delete/disable 的 `before_digests` 是起草时读到的旧文件身份（来自 `spec --file` 的 digest），与动作开始时机制取得的执行前像分开核对；`reference_dispositions` 只解除本次 `old_paths` 所列规则的依赖。首个业务写入前完成结构/目标/依赖/处置范围预检，并把固定步骤、目标、前像与预期后像保存在本任务的规范局部恢复状态（不占用任务级 `pending_operation`）。部分失败后同一变更文件可续做：已完成步骤按预期后像跳过，未知内容交人处置；局部恢复状态不阻断 Check/归档/停止/暂停/恢复，任务生命周期按正常入口推进；规范操作成功后登记 `knowledge_activity`。
-- 出口：活动依赖未解除/无关规则处置 → `WF_SEMANTIC_DECISION`（先解除/推迟/指定替代或移出无关 disposition）；起草依据缺失/不匹配或写入中断 → 拒绝静默覆盖并保留现场；路径非法 → `WF_PATH_INVALID`。
+- 动作：按任务内已记录的变更成组写 spec 文件、元数据与索引；update/merge/rename/delete/disable 的 `before_digests` 是起草时读到的旧文件身份（来自 `spec --file` 的 digest），与动作开始时机制取得的执行前像分开核对；`reference_dispositions` 只解除本次 `old_paths` 所列规则的依赖。首个业务写入前完成结构/目标/依赖/处置范围预检，并把固定步骤、目标、前像与预期后像保存在本任务的规范局部恢复状态（不占用任务级 `pending_operation`）。部分失败后同一变更文件可续做：已完成步骤/目标按预期后像跳过，剩余目标继续，未知或冲突内容保留现场交人处置；同批共享结构文件合并同步，其他任务合法推进的独立变化可受控合并。局部恢复状态允许诊断、暂停、恢复、停止与独立 Check，但存在时 `status`/`ready`/`gate`/`task-check` 必须显示未完成责任且不得宣称可直接收工；归档预览显示该计划，正式归档前必须先完成或经人明确确认放弃任务。显式与自动 `no-update` 都不得掩盖未完成或已发生的规范变更；规范操作成功后登记 `knowledge_activity`（含本次实际写入路径 `written_paths`，只有确实同步过的结构文件才归本任务）。
+- 出口：活动依赖未解除 → `WF_SEMANTIC_DECISION`（先解除/推迟/指定替代）；无关规则处置 → `WF_RECORD_INVALID`；起草依据缺失/不匹配或写入中断 → 拒绝静默覆盖并保留现场；路径非法 → `WF_PATH_INVALID`。
 
 ### control.task.curate [record · repeatable]
 

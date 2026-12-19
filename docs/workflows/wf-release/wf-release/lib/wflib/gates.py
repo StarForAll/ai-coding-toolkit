@@ -834,9 +834,15 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
             }
         if knowledge.get("decision") == "no-update":
             from . import tasks as _tasks_mod
+            if _tasks_mod._spec_pending_operation(task) is not None:
+                return False, "WF_ACTION_INCOMPLETE", {
+                    "reason": "unfinished spec-update local recovery plan; no-update contradicts it",
+                    "pending_spec_update": _tasks_mod.spec_update_projection(task),
+                    "exits": ["按原变更文件重入 `spec-update` 完成局部恢复计划",
+                              "完成后再按实际结果登记知识处置"]}
             activity = _tasks_mod.knowledge_changes_from_activity(task)
             if activity:
-                return False, "WF_SEMANTIC_DECISION", {
+                return False, "WF_RECORD_INVALID", {
                     "reason": "knowledge=no-update contradicts recorded spec-update knowledge changes",
                     "knowledge_activity_changes": activity,
                     "exits": ["用 `wf task-knowledge --task <id> --decision updated` 重新处置"
@@ -1290,12 +1296,25 @@ def evaluate_cli(ctx, due, target=None):
 
     next_text = protocol_mod.next_for_task(
         task, approved=tasks_mod._is_approved_plan(task, ctx.root))
+    extra_facts = {"due": due, "steps": findings}
+    if due == "before_archive":
+        # gate 只承诺“该时点 required 步骤满足”；若步骤之外仍有归档阻断（未关闭 blocking、
+        # 暂停/挂起、未完成动作等），必须明说不能据此直接收工。
+        ok_nonstep, nonstep_code, nonstep_facts = final_gate_nonstep(ctx, task)
+        if not ok_nonstep:
+            extra_facts["archive_blockers"] = [{"code": nonstep_code,
+                                                "facts": nonstep_facts}]
+            next_text = ("required 步骤在该时点已满足，但归档前仍有阻断（"
+                         + str(nonstep_code or "WF_ACTION_INCOMPLETE")
+                         + "）：按 facts.archive_blockers 处置；这不等于现在可以直接收工归档")
+        else:
+            extra_facts["archive_ready"] = True
     return codes.result(
         "WF_OK",
         object={"id": task.get("id"), "name": task.get("title")},
         position_=position,
         next_=next_text,
-        facts={"due": due, "steps": findings},
+        facts=extra_facts,
     )
 
 
@@ -1419,8 +1438,11 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
     if task.get("suspended") or task.get("paused"):
         if pending:
             return False, "WF_ACTION_INCOMPLETE", {"action": pending.get("id"), "state": pending.get("state")}
-        return False, "WF_SEMANTIC_DECISION", {"reason": "task still paused or suspended",
-                                               "paused": task.get("paused"), "suspended": task.get("suspended")}
+        return False, "WF_ACTION_INCOMPLETE", {
+            "reason": "task still paused or suspended",
+            "paused": task.get("paused"), "suspended": task.get("suspended"),
+            "exits": ["`task-resume --task <id>` 恢复暂停任务",
+                      "`task-reassess --task <id>` 处置挂起后继续"]}
     if pending:
         return False, "WF_ACTION_INCOMPLETE", {"action": pending.get("id"), "state": pending.get("state")}
     # C3（⑥）分两档（2026-12-11 R4 / 人裁 D5，唯一分档实现 `review.split_unverifiable`）：

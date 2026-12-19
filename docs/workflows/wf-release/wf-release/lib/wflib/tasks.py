@@ -2151,7 +2151,11 @@ def work_satisfied_fact(ctx, task):
     actions_declared = (task.get("execution") or {}).get("actions") or []
     pending = [item for item in actions_declared if item.get("result") in ("pending", None) and item.get("required", True)]
     if pending:
-        return False, "WF_SEMANTIC_DECISION", {"pending_actions": pending}
+        return False, "WF_ACTION_INCOMPLETE", {
+            "pending_actions": pending,
+            "reason": "required action results are still pending",
+            "exits": ["完成必做动作后用 `task-check --decision` 记录动作结果",
+                      "动作不适用时按定义的 skip 声明记录 waived"]}
     if not touch_paths:
         # 零触碰面（纯调查）：可观察成果由**已批准的规划验收项**承载，Check 逐条给出结论。
         # 旧实现要求「复盘 / curation / 历史 Check pass」，而 Check 又卡在这条前置上 ⇒
@@ -2664,13 +2668,13 @@ def write_scope(ctx, task_id, resume=None):
     _closing_mode = (run.get("closing") or {}).get("mode")
     if _closing_mode:
         _resume = "run terminate" if _closing_mode == "abnormal" else "run finish"
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_ACTION_INCOMPLETE",
                         {"reason": "instance is being closed; its task writes are frozen",
                          "run": run_id, "task": task_id, "closing_mode": _closing_mode,
                          "resume": _resume},
                         next_=f"实例正在结案：用 `{_resume}` 续做结案，不再写它的任务")
     if run.get("paused"):
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_ACTION_INCOMPLETE",
                         {"reason": "instance is paused; its task writes are frozen",
                          "run": run_id, "task": task_id,
                          "paused_reason": run.get("paused_reason")},
@@ -2749,7 +2753,7 @@ def _rework_resume_target(run, cursor):
 
 
 def action_holder(ctx):
-    """取本会话的动作来源视图（**纯诊断**，不做任何门禁）。
+    """取动作来源视图（**纯诊断**，不做任何门禁）。
 
     `writer.json` 的写权状态机已退役；实际写入门禁只在 `write_scope`（并有正反例断言）。
     本函数只回答"本次动作以谁的身份记录"，供 action 的 owner 使用；返回合成视图，
@@ -2971,10 +2975,10 @@ def _task_new_result(ctx, task, *, resumed, lookalikes=None):
 
 
 def _pending_create_intent(ctx, key):
-    """侧车上未结案的 task.create 意图（本会话）→ 返回动作，否则 None。
+    """侧车上未结案的 task.create 意图（按对象/请求键）→ 返回动作，否则 None。
 
-    2026-12-05（写权降级批 1）：意图从共享 `writer.json` 迁到对象侧车。这些意图按定义
-    就是本会话的（目标固定、只由本会话续做），放在共享记录里只会逼出避让逻辑
+    2026-12-05（写权降级批 1）：意图从共享 `writer.json` 迁到对象/请求键侧车。这些意图按定义
+    就是该对象/请求键的（目标固定、按同 key 续做），放在共享记录里只会逼出避让逻辑
     （`_skip_writer_write`）与漏守卫（run create 覆盖他人 action）。
     """
     action = session_mod.load_pending_action(ctx.root, key)
@@ -3313,7 +3317,7 @@ def _resolve_tdd(ctx, plan_decision):
         project_config, config_problems = config.load_project_config(ctx.root, allow_missing=True)
         value, tdd_problem = config.value_of(project_config, config_problems, "tdd_default")
         if tdd_problem:
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_CAPABILITY_UNAVAILABLE",
                             {"reason": tdd_problem, "key": "tdd_default"},
                             next_="修正 project-config.json 的该键，或在决定的 plan.tdd 写明取值")
         if value is None:
@@ -3723,7 +3727,7 @@ def _normalize_equivalent(ctx, path, task, holder):
         absolute = os.path.join(path, name)
         relative = os.path.relpath(absolute, str(ctx.root)).replace(os.sep, "/")
         if not os.path.isfile(absolute) or relative not in approved_contents:
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "artifact missing from approved snapshot; cannot prove normalization",
                              "artifact": relative},
                             next_="缺产物/无法证明等价：回 Plan 重新批准，不要按机械修订放行")
@@ -3766,7 +3770,7 @@ def _human_source_required(args):
     """直连人签通道必须显式给来源；入口不再默认生成 human:chat（避免 AI 自签人来源）。"""
     value = str(args.value("--source") or "").strip()
     if not value:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_USAGE_INVALID",
                         {"reason": "直连人签通道需要 --source human:<来源>"},
                         next_="给出来源（如 `--source 'human:terminal (walk)'`）；AI 不代填人来源")
     return _human_source(value)
@@ -3947,7 +3951,8 @@ def cmd_task_approve(ctx, args):
             tdd_value, tdd_source = _resolve_tdd(ctx, None)
             tdd_problem = None
         except TaskError as exc:
-            if exc.code not in ("WF_SEMANTIC_DECISION", "WF_PATH_INVALID"):
+            if exc.code not in ("WF_SEMANTIC_DECISION", "WF_PATH_INVALID",
+                                "WF_CAPABILITY_UNAVAILABLE"):
                 raise
             tdd_value, tdd_source, tdd_problem = None, "unavailable", dict(exc.facts, code=exc.code)
         entry = {"source": "TODO human:<来源>",
@@ -4055,7 +4060,7 @@ def cmd_task_approve(ctx, args):
             resolution_records, resolution_problems = projection_mod.apply_resolutions(
                 task, resolution_entries)
             if resolution_problems:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"problems": resolution_problems,
                                  "exits": ["按 problems 修正 resolutions 后重跑（by/quote 必须由人给出）",
                                            "不改收窄时删掉 resolutions，只提交批准决定"]})
@@ -4245,7 +4250,7 @@ def cmd_task_approve(ctx, args):
             block["touch_paths"] = [paths_mod.validate_glob(item) for item in block.get("touch_paths") or []]
             _step_problems = step_acceptance_problems(task.get("execution"), block)
             if _step_problems:
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "instance step acceptance not mirrored in plan.acceptance",
                     "problems": _step_problems,
                     "exits": ["把定义步骤的 acceptance（同 id 与 verification_ids）写进 PRD 机读块的 acceptance，"
@@ -4259,7 +4264,7 @@ def cmd_task_approve(ctx, args):
                        if isinstance(item, dict) and (item.get("stored_in") or {}).get("verification_id") is not None):
                     _exits.insert(0, "定义声明的落点 id 不是字符串（旧快照坏值）：改定义后重新 prepare/run create；"
                                      "已固定实例先 `run terminate` 再重建")
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "instance step verifications not mirrored in plan.verifications",
                     "problems": _verification_problems,
                     "exits": _exits})
@@ -4285,7 +4290,7 @@ def cmd_task_approve(ctx, args):
                                     {"reason": "invalid human-confirmed value", "key": key, "value": value})
             complexity = plan_decision.get("complexity") or inputs.get("complexity") or proposed
             if plan_decision.get("contract_changes") and complexity != "complex":
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "plan.contract_changes declares a contract change; complexity must be complex",
                     "contract_changes": plan_decision.get("contract_changes"),
                     "exits": ["把决定 plan.complexity 写成 complex（或删掉 contract_changes 声明）后重批",
@@ -4739,16 +4744,16 @@ def _mechanical_revision(ctx, path, task, holder, decision, decisions):
     declared_digest = decision.get("object_digest")
     prd_text, current_digest = read_prd_bytes(ctx.root, task)
     if not declared_digest:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "机械修订的决定缺少 object_digest（需绑定人看过的 PRD 摘要）",
                          "current_object_digest": current_digest,
                          "exits": ["重新生成草稿（task-approve --draft）后请人确认并重跑"]})
     if current_digest is None:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "无法核对 PRD 摘要（任务目录或 prd.md 不可读）",
                          "exits": ["核对任务目录与 prd.md 后重跑；必要时回 Plan 重新批准"]})
     if declared_digest != current_digest:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "决定的 object_digest 与当前 PRD 摘要不一致：人确认的不是这份内容",
                          "declared_object_digest": declared_digest,
                          "current_object_digest": current_digest,
@@ -4756,14 +4761,14 @@ def _mechanical_revision(ctx, path, task, holder, decision, decisions):
                                    "若内容实质变化，回 Plan 重新批准"]})
     declared_artifacts = decision.get("artifacts")
     if not isinstance(declared_artifacts, dict) or not declared_artifacts:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "机械修订的决定缺少 artifacts（签认要覆盖整套产物）",
                          "expected_artifacts": {item["path"]: item["digest"]
                                                 for item in artifact_digests(ctx.root, task)},
                          "exits": ["重新生成草稿（task-approve --draft）后请人确认并重跑"]})
     changed_artifacts = artifact_drift(ctx.root, task, declared_artifacts)
     if changed_artifacts:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "规划产物在签认之后变过：等价链会把新方案并进旧签认",
                          "changed": changed_artifacts,
                          "exits": ["重新生成草稿、请人确认后再跑",
@@ -4797,7 +4802,7 @@ def _mechanical_revision(ctx, path, task, holder, decision, decisions):
             or fingerprint.verifications_digest(current_verifications)
             != fingerprint.verifications_digest(approved_verifications)
             or current_applicability != approved_applicability):
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "触碰面、验收、验证声明或 TDD 适用性发生变化，不属机械修订；回 Plan 重新批准",
                          "approved_touch_paths": plan.get("touch_paths"),
                          "current_touch_paths": touch_paths,
@@ -4867,7 +4872,7 @@ def _apply_exclusion_entries(ctx, task, classified, entries, *, receipts=None):
         return classified
     new_records, problems = scope_mod.exclusion_records(ctx.root, classified, entries)
     if problems:
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"problems": problems,
                          "exits": ["只排除未提交、且本任务未提交过的路径；撤回旧排除用 action=release",
                                    "面内并行会话的改动：先确认归属，再由人签 --workspace-exclusion"
@@ -4893,8 +4898,10 @@ def bootstrap_prerequisite(root):
             "exits": ["新项目：`task-new --kind initialize` 建立基线/配置/spec 骨架后再建普通任务",
                       "存量项目：按项目既有配置补齐这两个文件，或先 `task-new --kind bootstrap` 接入"],
         }
-    if config_problems:
-        return {"reason": "project config is not usable", "problems": config_problems,
+    _blocking_config = [item for item in config_problems or []
+                        if not (isinstance(item, dict) and item.get("level") == "warning")]
+    if _blocking_config:
+        return {"reason": "project config is not usable", "problems": _blocking_config,
                 "exits": ["按 .wf/templates/project-config.skeleton.json 修正配置",
                           "或走 baseline-apply 预览+人批重建配置后重试"]}
     active, _archived = _task_dirs(root)
@@ -5291,7 +5298,7 @@ def cmd_task_start(ctx, args):
                 raise TaskError("WF_SCOPE_VIOLATION", {"out_of_scope": classified["buckets"]["f"]})
         elif exclusion_entries:
             # 初始化/接入任务不走 c 档门禁，排除声明在这里没有消费点：显式拒绝，不静默丢弃
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_USAGE_INVALID",
                             {"reason": "工作区排除只适用于普通任务；该任务类型不使用 c 档门禁",
                              "kind": task.get("kind"),
                              "exits": ["去掉 --workspace-exclusion 后重跑",
@@ -5515,7 +5522,7 @@ def cmd_task_replan(ctx, args):
     # （机制稿 §2.2 的出口是"人澄清并重批"，第十五轮复审外部 P1）。
     decision_path = args.value("--decision")
     if not decision_path:
-        raise TaskError("WF_SEMANTIC_DECISION", {
+        raise TaskError("WF_USAGE_INVALID", {
             "reason": "task-replan 需要人判证据：--decision <文件>（choice=replan）",
             "exits": ["由人出具 choice=replan 的 Decision 后重试",
                       "继续沿用现有规划，不改回 Plan",
@@ -5537,7 +5544,7 @@ def cmd_task_replan(ctx, args):
                         next_="用 task-approve --task <id> --decision <文件> 提交 choice=机械修订 的决定"
                               "（等价链核验后不重复人批）")
     if not any(decisions_mod.accepts("replan", item.get("choice")) for item in decisions):
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "决定文件里没有 choice=replan", "choices": [d.get("choice") for d in decisions]})
     write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="task-replan"):
@@ -5557,7 +5564,7 @@ def cmd_task_replan(ctx, args):
             resolution_records, resolution_problems = projection_mod.apply_resolutions(
                 task, resolution_entries)
             if resolution_problems:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"problems": resolution_problems,
                                  "exits": ["按 problems 修正 resolutions 后重跑（by/quote 必须由人给出）",
                                            "不改收窄时删掉 resolutions，只提交 replan 决定"]})
@@ -5571,7 +5578,7 @@ def cmd_task_replan(ctx, args):
                                        task=task_id))
         current_version = (current or {}).get("version")
         if task_id not in subject_text:
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_RECORD_INVALID", {
                 "reason": "replan 决定的 subject 未指向本任务", "task": task_id, "subject": subject,
                 "exits": ["重出决定，subject 写明任务 id",
                           "继续沿用现有规划，不改回 Plan"],
@@ -5585,7 +5592,7 @@ def cmd_task_replan(ctx, args):
                 "exits": ["先修正 PRD 的机读块（wf-plan:v1）后重试", "继续沿用现有规划，不改回 Plan"],
             })
         if decision.get("object_digest") not in candidates:
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_RECORD_INVALID", {
                 "reason": "replan 决定的 object_digest 不等于当前规划版本或 PRD 摘要",
                 "task": task_id, "object_digest": decision.get("object_digest"),
                 "current_plan_version": current_version, "current_prd_digest": prd_digest_value,
@@ -5782,7 +5789,7 @@ def post_pass_adoption_precheck(ctx, task, payload):
             "round": round_no,
             "exits": ["按当前格式重新 review-decide 生成带 anchor 的轮次记录"]})
     if not isinstance(decision, dict) or decision.get("verdict") != "pass":
-        raise TaskError("WF_SEMANTIC_DECISION", {
+        raise TaskError("WF_RECORD_INVALID", {
             "reason": "post-pass adoption requires a decided pass round",
             "round": round_no,
             "verdict": (decision or {}).get("verdict"),
@@ -5791,14 +5798,14 @@ def post_pass_adoption_precheck(ctx, task, payload):
                 for item in (task.get("reviews") or {}).get("launches") or []
                 if isinstance(item, dict)]
     if launches and max(launches) > round_no:
-        raise TaskError("WF_SEMANTIC_DECISION", {
+        raise TaskError("WF_RECORD_INVALID", {
             "reason": "post-pass adoption cannot bind a round superseded by a newer launch",
             "round": round_no, "latest_launch": max(launches),
             "exits": ["在新一轮判定后再采纳", "要改已定轮的结论请先完成最新轮"]})
     decided_rounds = sorted({int(item.get("round") or 0)
                              for item in review_mod.decision_rounds(task)})
     if decided_rounds and max(decided_rounds) != round_no:
-        raise TaskError("WF_SEMANTIC_DECISION", {
+        raise TaskError("WF_RECORD_INVALID", {
             "reason": "post-pass adoption must bind the latest decided round",
             "round": round_no, "latest_decided_round": max(decided_rounds),
             "exits": ["在最新一轮判定后记录 adoption", "要改已定轮的结论请开新一轮"]})
@@ -5825,20 +5832,20 @@ def post_pass_adoption_precheck(ctx, task, payload):
     for finding_id in finding_ids:
         rows = severities.get(str(finding_id)) or []
         if not rows:
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_RECORD_INVALID", {
                 "reason": "adoption names a finding that is not in this round's reports",
                 "finding_id": finding_id, "round": round_no,
                 "known": sorted(severities)})
         kinds = {row.get("severity") for row in rows}
         if len(kinds) > 1:
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_RECORD_INVALID", {
                 "reason": "same finding id has conflicting severities across reports; cannot adopt unambiguously",
                 "finding_id": finding_id, "round": round_no, "occurrences": rows,
                 "exits": ["按 (round, slot, finding_id) 分别处置后再采纳",
                           "只采纳严重性一致的建议项"]})
         severity = next(iter(kinds))
         if severity != "suggestion":
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_RECORD_INVALID", {
                 "reason": "adoption only covers suggestions; blocking goes through the normal closing path",
                 "finding_id": finding_id, "severity": severity, "occurrences": rows,
                 "exits": ["按 blocking 关闭路径处置该 finding（修复 + 复核证据）",
@@ -6042,6 +6049,10 @@ def check_next_hint(task, check, ctx=None):
     """
     if (check or {}).get("result") != "pass":
         return "Check 未通过：按 facts 与 wf-repair-loop 处置后重查"
+    if _spec_pending_operation(task) is not None:
+        return ("Check 已完成（结果保留），但存在未完成的 `spec-update` 局部恢复计划："
+                f"先按原变更文件重入 `spec-update --task {task.get('id')} --changes <原变更文件>` "
+                "完成或处置，再继续审查/收工；局部恢复不阻断 Check/暂停/恢复")
     hint = None
     # A3（三轮二审）：审查轮里仍有未关闭 blocking 时，下一跳不静默换到收工——
     # 可稳定计算（open_findings 唯一实现），让"修复→重查→再判"三步出现在 AI 必读的 next_。
@@ -6143,6 +6154,15 @@ def check_next_hint(task, check, ctx=None):
             except Exception:      # noqa: BLE001 — 只读判定失败就退回保守提示
                 _binding = False
                 _binding_blockers = []
+        _waived = False
+        if _result.get("verdict") == "unavailable":
+            try:
+                from . import gates as _gates_mod
+
+                _waiver_facts = _gates_mod.review_waiver_binding(ctx, task)
+                _waived = bool(_waiver_facts.get("binding"))
+            except Exception:      # noqa: BLE001
+                _waived = False
         # 在途轮是否可继续由「轮次 + 锚点」决定（十四轮 b-1）：launch 不改写 result.verdict
         # （v66），旧轮的 fail/pass 只是历史，不得把在途轮挤成"重新发起"——那会沿 dogfood
         # 的失败路径再造人工提醒与重复轮次。
@@ -6195,6 +6215,15 @@ def check_next_hint(task, check, ctx=None):
                              "要保留可显式 review-import / review-status --round 查看）"
                              % ("、".join(str(r) for r in sorted(_superseded_rounds)),
                                 _latest_round))
+        elif _waived:
+            if open_blocking:
+                hint = ("人已豁免本轮不可用审查，但 blocking 仍未关闭：先" + blocking_fix
+                        + "，再" + protocol_mod.FINISH_NEXT
+                        + "——豁免不放行未关闭的 blocking")
+                mentions_blocking = True
+            else:
+                hint = ("人已豁免本轮不可用审查（verdict 仍为 unavailable，豁免绑定当前 Check）：可"
+                        + protocol_mod.FINISH_NEXT + "；内容或规划再变才需要重新审查/豁免")
         elif _result.get("verdict") == "pass" and set(_binding_blockers) & _REFERENCE_BLOCKERS:
             hint = ("已有审查结论，但引用报告已失效或不再绑定（摘要失配/文件被改）："
                     "重新导入同一份报告，或 review-launch 换一轮后再" + protocol_mod.FINISH_NEXT)
@@ -6234,7 +6263,7 @@ def _single_verification(ctx, task_id, verification_id):
         task = records.load_json(os.path.join(path, "task.json"))
         if (task.get("kind") in ("initialize", "bootstrap")
                 and not task.get("baseline_apply")):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "initialize/bootstrap task needs an approved baseline-apply first",
                              "task": task_id,
                              "exits": ["先写 .wf/baseline.md、.wf/project-config.json、.wf/spec/ 骨架",
@@ -6250,7 +6279,7 @@ def _single_verification(ctx, task_id, verification_id):
                                        "任务已归档/放弃：不能重跑 Check"]})
         if task.get("paused") or task.get("suspended"):
             _facts, _next = pause_suspend_refusal(task, "再重跑 task-check --run-verification")
-            raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
+            raise TaskError("WF_ACTION_INCOMPLETE", dict(_facts, reason="task is paused or suspended"),
                             next_=_next)
         # 单项验证只执行**当前仍有效批准**里的命令：task-replan 已清批准后，旧规划的命令
         # 不能继续被执行并留痕（2026-12-02 盲审 #5）。
@@ -6655,7 +6684,7 @@ def cmd_task_check(ctx, args):
             post_pass_adoption_precheck(ctx, task, adoption_payload)
         if (task.get("kind") in ("initialize", "bootstrap")
                 and not task.get("baseline_apply")):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_ACTION_INCOMPLETE",
                             {"reason": "initialize/bootstrap task needs an approved baseline-apply first",
                              "task": task_id,
                              "exits": ["先写 .wf/baseline.md、.wf/project-config.json、.wf/spec/ 骨架",
@@ -6668,7 +6697,7 @@ def cmd_task_check(ctx, args):
             _required = {".wf/baseline.md", ".wf/project-config.json"}
             _missing = sorted(_required - set(_applied.get("files") or []))
             if _missing:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_ACTION_INCOMPLETE",
                                 {"reason": "baseline-apply must cover baseline and project config",
                                  "missing": _missing,
                                  "exits": ["把 `.wf/baseline.md` 与 `.wf/project-config.json` 一起纳入 baseline-apply 提案并请人批准"]},
@@ -6696,7 +6725,7 @@ def cmd_task_check(ctx, args):
                                                                "任务已归档/放弃：不能重跑 Check"]})
         if task.get("paused") or task.get("suspended"):
             _facts, _next = pause_suspend_refusal(task, "再重跑 task-check")
-            raise TaskError("WF_SEMANTIC_DECISION", dict(_facts, reason="task is paused or suspended"),
+            raise TaskError("WF_ACTION_INCOMPLETE", dict(_facts, reason="task is paused or suspended"),
                             next_=_next)
         # 人签对象冲突先于动作/交付门禁报出：否则遗留固定实例会先撞一个 pending action，
         # 拿不到「终止实例/改定义」的可执行处置（r6 审查 #26 证据 C）。
@@ -7124,9 +7153,17 @@ def cmd_task_knowledge(ctx, args):
             raise TaskError("WF_BINDING_MISMATCH", {"reason": "task archived", "task": task_id},
                             next_="归档后只经人确认的 repair 修记录")
         if decision == "no-update":
+            _pending_spec = _spec_pending_operation(task)
+            if _pending_spec is not None:
+                raise TaskError("WF_ACTION_INCOMPLETE", {
+                    "reason": "unfinished spec-update local recovery plan; no-update contradicts it",
+                    "pending_spec_update": spec_update_projection(task),
+                    "exits": ["按原变更文件重入 `spec-update` 完成局部恢复计划",
+                              "完成后再按实际结果登记 `task-knowledge`"]},
+                    next_="先完成未完成的 `spec-update` 局部恢复计划，再登记知识处置")
             _activity_changes = knowledge_changes_from_activity(task)
             if _activity_changes:
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "task has recorded spec-update knowledge changes; no-update contradicts them",
                     "knowledge_activity_changes": _activity_changes,
                     "exits": ["用 --decision updated（可省略 --changes，入口从 activity 派生）",
@@ -7494,7 +7531,9 @@ def cmd_task_abandon(ctx, args):
             ctx, task_id, decision, command="task-abandon",
             out=args.value("--out"), force=args.flag("--force"),
             extra_facts={"disposition_draft": disposition,
-                         **({"pending_operation": _pending_op}
+                         **({("pending_spec_update"
+                              if _pending_op.get("operation") == "spec.update"
+                              else "pending_operation"): _pending_op}
                             if isinstance(_pending_op, dict) else {}),
                          "note": ("有**本任务交付面内**未提交改动时，把 disposition_draft 存成文件后"
                                   "用 --disposition 传入；面外/外来未提交改动不进这份骨架，"
@@ -7677,7 +7716,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                 and existing_plan.get("head_before") == actions.head_of(ctx.root)):
             same_operation = False
         else:
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_RECORD_INVALID", {
                 "reason": "a different decision arrived after this abandon operation started",
                 "task": task_id, "operation": "task.abandon",
                 "head": actions.head_of(ctx.root),
@@ -8460,6 +8499,23 @@ def _clear_pending_operation(task):
 
 def pending_operation_projection(root, task):
     """未完成业务操作的只读投影（阶段由真实 HEAD 副作用决定，不依赖 remaining_steps）。"""
+    spec_pending = _spec_pending_operation(task)
+    if spec_pending is not None:
+        plan = spec_pending.get("plan") or {}
+        action = spec_pending.get("action") or {}
+        return {
+            "operation": "spec.update",
+            "action_id": action.get("id"),
+            "action_state": action.get("state"),
+            "steps": [step.get("id") for step in plan.get("steps") or []
+                      if isinstance(step, dict)],
+            "targets": sorted({target.get("path")
+                               for step in plan.get("steps") or []
+                               if isinstance(step, dict)
+                               for target in (step.get("targets") or [])
+                               if isinstance(target, dict) and target.get("path")}),
+            "stage": "recovery",
+        }
     plan = _task_commit_plan(task)
     if not isinstance(plan, dict):
         return None
@@ -8483,6 +8539,10 @@ def pending_operation_next(task, projection=None):
     projection = projection or {}
     operation = projection.get("operation")
     task_id = (task or {}).get("id")
+    if operation == "spec.update":
+        return (f"存在未完成的 `spec-update` 局部恢复计划：按原变更文件重入 "
+                f"`spec-update --task {task_id} --changes <原变更文件>` 完成剩余步骤；"
+                "该计划不阻断 Check/暂停/恢复，但正式归档前必须先完成或经人明确确认放弃任务")
     if operation == "task.archive":
         return (f"归档操作尚未完成（业务段{'已提交、记录待落地' if projection.get('business_landed') else '未落地'}）："
                 f"重入 `archive --task {task_id}`（沿用同一决定；不重复已完成的业务提交）")
@@ -11139,6 +11199,22 @@ def cmd_archive(ctx, args):
         except Exception as exc:  # noqa: BLE001 — 预览失败不阻断草稿，但必须可见
             _missing_gates = None
             _gate_problem = f"{type(exc).__name__}: {exc}"
+        # 步骤之外的归档阻断（未关闭 blocking、暂停/挂起、未完成动作等）也必须在人签前
+        # 可见：gate 只承诺"该时点 required 步骤满足"，不等于现在一定可以归档。
+        try:
+            _nonstep_ok, _nonstep_code, _nonstep_facts = gates.final_gate_nonstep(
+                ctx, _draft_task)
+        except Exception as exc:  # noqa: BLE001 — 只读预览失败仍作事实可见
+            _nonstep_ok = False
+            _nonstep_code = "WF_HISTORY_UNRESOLVED"
+            _nonstep_facts = {"reason": f"{type(exc).__name__}: {exc}"}
+        if not _nonstep_ok and _nonstep_code:
+            _nonstep_entry = {"id": f"final_gate_nonstep:{_nonstep_code}",
+                              "code": _nonstep_code, "facts": _nonstep_facts}
+            if _missing_gates is None:
+                _missing_gates = [_nonstep_entry]
+            elif not any(item.get("code") == _nonstep_code for item in _missing_gates):
+                _missing_gates.append(_nonstep_entry)
         # 提交授权是本次要签的输入，不是“先补齐”的门禁缺项（`changes-persisted` 已从
         # required 步骤移出，作为归档提交后的后置核验）。
         _commit_pending = []
@@ -11324,14 +11400,14 @@ def cmd_archive(ctx, args):
     for item in finish:
         declared_task = item.get("task")
         if declared_task is not None and str(declared_task) != str(task_id):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_RECORD_INVALID",
                             {"reason": "finish decision is explicitly bound to another task",
                              "task": task_id, "decision_task": declared_task,
                              "subject": item.get("subject"),
                              "exits": ["为当前任务重出 `archive --draft` 决定文件"]},
                             next_="核对决定文件属于当前任务；不要用另一个任务的草稿")
         if not _mentions_task(item.get("subject")):
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_RECORD_INVALID",
                             {"reason": "finish decision does not belong to this task",
                              "task": task_id, "subject": item.get("subject"),
                              "exits": ["为当前任务重出 `archive --draft` 决定文件",
@@ -11509,7 +11585,7 @@ def cmd_archive(ctx, args):
                 same_operation = False
                 replace_action = True
             else:
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "a different decision arrived after this archive operation started",
                     "task": task_id, "operation": "task.archive",
                     "head": actions.head_of(ctx.root),
@@ -12066,7 +12142,7 @@ def cmd_baseline_apply(ctx, args):
         except cli_mod.CliError as exc:
             raise TaskError(exc.code, exc.facts)
         if _approval.get("choice") not in APPROVE_CHOICES:
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_RECORD_INVALID",
                             {"reason": "proposal approval is not an approval",
                              "choice": _approval.get("choice"), "accepted": list(APPROVE_CHOICES)})
         decisions = [_approval]
@@ -12092,7 +12168,7 @@ def cmd_baseline_apply(ctx, args):
             decisions = cli_mod._load_decision(decision_path)
             approvals = [item for item in decisions if item.get("choice") in APPROVE_CHOICES]
             if not approvals:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "decision file has no approval entry",
                                  "choices": [item.get("choice") for item in decisions]})
             approval = approvals[0]
@@ -12173,7 +12249,7 @@ def cmd_baseline_apply(ctx, args):
         raise TaskError("WF_PATH_INVALID", {"reason": "proposal file missing or not an object"})
     files = proposal.get("files")
     if not isinstance(files, list) or not files:
-        raise TaskError("WF_SEMANTIC_DECISION", {"reason": "proposal has no files"})
+        raise TaskError("WF_RECORD_INVALID", {"reason": "proposal has no files"})
     write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="baseline-apply"):
         _record, holder = action_holder(ctx)
@@ -12208,7 +12284,7 @@ def cmd_baseline_apply(ctx, args):
                              "approval": approval},
                             next_="把人对本次基线提案的批准写入 proposal.approval 后重新提交")
         if approval.get("choice") not in APPROVE_CHOICES:
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_RECORD_INVALID",
                             {"reason": "approval reference is not an approval", "choice": approval.get("choice"),
                              "accepted": list(APPROVE_CHOICES)},
                             next_="拒绝或无关决定不能作为基线变更的批准引用")
@@ -12271,7 +12347,7 @@ def cmd_baseline_apply(ctx, args):
                 raise TaskError("WF_PATH_INVALID", {"reason": violation, "path": normalized})
             _spec_problems = _spec_rule_frontmatter_problems(normalized, content)
             if _spec_problems:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "spec rule frontmatter invalid", "path": normalized,
                                  "problems": _spec_problems,
                                  "exits": ["按 .wf/templates/spec/rule.md 修 frontmatter 后重新预览/批准",
@@ -12517,7 +12593,7 @@ def cmd_spec_update(ctx, args):
             stored_inputs = stored_action.get("inputs") or {}
             if not isinstance(spec_pending.get("plan"), dict):
                 raise TaskError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_RECORD_INVALID",
                     {"reason": "pending spec.update lacks its fixed operation plan",
                      "action": stored_action.get("id"),
                      "exits": ["先按 status --task 核对现场",
@@ -12533,7 +12609,7 @@ def cmd_spec_update(ctx, args):
             if (not isinstance(before_images, list)
                     or len(before_images) != len(changes)):
                 raise TaskError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_RECORD_INVALID",
                     {"reason": "pending spec.update lacks its mechanism-captured before images",
                      "action": stored_action.get("id"),
                      "exits": ["按当前真实文件重新发起 spec-update（先核对原动作现场）",
@@ -12589,7 +12665,8 @@ def cmd_spec_update(ctx, args):
         activity = list(task.get("knowledge_activity") or [])
         activity.append({"at": records.now_str(), "operation": "spec.update",
                          "changes": [{key: item.get(key) for key in ("operation", "old_paths", "new_paths")}
-                                     for item in applied if isinstance(item, dict)]})
+                                     for item in applied if isinstance(item, dict)],
+                         "written_paths": spec_mod.applied_written_paths(plan, applied)})
         task["knowledge_activity"] = activity
         # 已自动记过轻量 no-update 的，实际发生 spec-update 后必须失效：否则记录同时
         # 声称“无知识更新”和“知识已变更”，门禁还会放行（2026-11-30 盲审 4）。
@@ -12859,7 +12936,7 @@ def _replace_applicability(ctx, task, successor_paths, intent=None):
                  "exits": ["先 task-resume 把暂停处置掉（§6.3 的输入条件），再替换"]},
                 "先 task-resume 再替换")
     if not successor_paths:
-        return ("WF_SEMANTIC_DECISION",
+        return ("WF_RECORD_INVALID",
                 {"reason": "replace decision must declare the successor's touch_paths",
                  "hint": "人确认 S 的拟触碰面；它必须覆盖继承路径"},
                 "在决定文件里给 touch_paths（S 的拟触碰面）后重入")
@@ -12973,7 +13050,7 @@ def cmd_task_replace(ctx, args):
         if intent is not None:
             # 中断续做：S 的 id/继承/决定都从已登记意图取，不新建第二个继任者（复核 15）。
             if records.plain_digest(intent["inputs"].get("decision")) != records.plain_digest(decision):
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "replace intent already registered with a different decision",
                                  "task": task_id, "action": intent.get("id")},
                                 next_="续做必须提交原决定；要改用新决定，先完成/放弃已登记的替换")
@@ -13381,7 +13458,7 @@ def cmd_task_rework(ctx, args):
     # 把 T 错误挂起并把那份决定写进 T 的交接（2026-11-30 复核 A2）。subject 的
     # 整词覆盖判定与批准决定同源（decisions.subject_mentions）。
     if not decisions_mod.subject_mentions(decision.get("subject"), task_id):
-        raise TaskError("WF_SEMANTIC_DECISION",
+        raise TaskError("WF_RECORD_INVALID",
                         {"reason": "rework decision subject does not name this task",
                          "subject": decision.get("subject"), "task": task_id},
                         next_=f"决定 subject 须含任务 id（如 `rework {task_id}`）；"
@@ -13409,7 +13486,7 @@ def cmd_task_rework(ctx, args):
                                 {"reason": "rework intent lacks the registered decision",
                                  "action": intent.get("id"), "task": task_id})
             if records.plain_digest(intent_decision) != records.plain_digest(decision):
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "rework intent already registered with a different decision",
                                  "task": task_id, "action": intent.get("id"),
                                  "registered_decision": records.plain_digest(intent_decision),
@@ -13452,7 +13529,7 @@ def cmd_task_rework(ctx, args):
             published = pending is not None or archived_rework is not None
         else:
             if task.get("suspended"):
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_ACTION_INCOMPLETE",
                                 {"reason": "task already suspended by another rework",
                                  "task": task_id,
                                  "exits": ["先 `task-reassess --task <id>` 处置既有返工集合，再发起新的返工"]})
@@ -13638,12 +13715,12 @@ def stop_work(ctx, decisions, choice, task_id=None):
         whole_entries = [item for item in decisions
                          if item.get("choice") in ("reverse", "transfer")]
         if whole_entries and (commit_entries or keep_entries):
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_USAGE_INVALID", {
                 "reason": "reverse/transfer 不与 commit/keep 条目混用",
                 "whole": [item.get("choice") for item in whole_entries],
                 "mixed": [item.get("choice") for item in decisions]})
         if len(whole_entries) > 1:
-            raise TaskError("WF_SEMANTIC_DECISION", {
+            raise TaskError("WF_USAGE_INVALID", {
                 "reason": "reverse/transfer 只能给一条整任务去向",
                 "choices": [item.get("choice") for item in whole_entries]})
         if whole_entries:
@@ -13664,7 +13741,7 @@ def stop_work(ctx, decisions, choice, task_id=None):
             paths = commit_paths + keep_paths
         overlap = sorted(set(commit_paths) & set(keep_paths))
         if overlap:
-            raise TaskError("WF_SEMANTIC_DECISION",
+            raise TaskError("WF_RECORD_INVALID",
                             {"reason": "同一路径不能既提交又保留", "overlap": overlap})
         # subject 只接受字面路径（2026-11-28 人裁 §39）：归属门禁按字面成员比较。
         # 真实文件名可能含 `[`/`*`/`?`（动态路由）：存在或在未提交集合里的条目按字面接受，
@@ -13701,7 +13778,7 @@ def stop_work(ctx, decisions, choice, task_id=None):
         pending = sorted(set(classified["buckets"]["e"]) & dirty)
         if not paths and choice_now != "transfer":
             if pending:
-                raise TaskError("WF_SEMANTIC_DECISION",
+                raise TaskError("WF_RECORD_INVALID",
                                 {"reason": "本任务仍有未提交改动，收工决定须在 subject 列出覆盖路径",
                                  "unlisted": pending,
                                  "exits": ["用 `stop --draft` 取预填路径后重试",
@@ -13800,7 +13877,7 @@ def stop_work(ctx, decisions, choice, task_id=None):
             # 回退会把它从核验面里静默移走（2026-11-05 第八轮复审 F8-1）。
             wip_paths = paths
             if not target or not TASK_ID_RE.match(target):
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "transfer 须在 Decision.target_task 给出承接任务 id",
                     "target_task": declared.get("target_task"), "subject": declared.get("subject"),
                     "exits": ["补 Decision.target_task 后重试",
@@ -13809,7 +13886,7 @@ def stop_work(ctx, decisions, choice, task_id=None):
                 })
             target_task = load_task(ctx.root, target)
             if target_task is None or target == task_id:
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "transfer 须给出存在且不同于本任务的具名承接任务 id",
                     "target": target, "is_self": target == task_id,
                     "exits": ["补一个存在且属于其他任务的 Decision.target_task 后重试",
@@ -13819,7 +13896,7 @@ def stop_work(ctx, decisions, choice, task_id=None):
             # 「选择不等于已落实」（设计稿 §4.4）：承接必须可核——任务未归档、已批准，
             # 且批准触碰面覆盖待承接的全部路径；否则保留待决，不写 resolved。
             if target_task.get("status") == "archived" or target_task.get("terminal"):
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_RECORD_INVALID", {
                     "reason": "承接任务已归档/终止，不能承接 WIP",
                     "target": target, "status": target_task.get("status"),
                     "terminal": target_task.get("terminal"),
@@ -13835,7 +13912,7 @@ def stop_work(ctx, decisions, choice, task_id=None):
             uncovered_transfer = [item for item in wip_paths
                                   if not covered(item, target_approved)]
             if not target_approval_valid or uncovered_transfer:
-                raise TaskError("WF_SEMANTIC_DECISION", {
+                raise TaskError("WF_APPROVAL_MISSING", {
                     "reason": "承接任务尚未有效批准，或批准触碰面未覆盖待承接路径",
                     "target": target, "approved": target_approved,
                     "approval_valid": target_approval_valid,
@@ -13927,7 +14004,7 @@ def stop_work(ctx, decisions, choice, task_id=None):
                 action = dict(action, state="applying")
             task["action"] = action
             # 业务提交可能含 git hook/签名，长于记录写：释放项目锁，交给 git 自身的索引锁
-            # （与 archive 同一边界）。写权仍由本会话持有，回锁后重核并重读记录。
+            # （与 archive 同一边界）。续做按显式对象键进行；回锁后重核并重读记录。
             stop_lock.release()
             commit_result = None
             try:
@@ -14126,6 +14203,11 @@ def inspect(ctx, short=False):
         warnings.append({"area": "archive_references", "problem": problem})
     for item in (governance_facts.get("archive_references") or {}).get("unknown") or []:
         warnings.append({"area": "archive_references", "unknown": item})
+    from . import config as _config_mod
+
+    _config_record, _config_problems = _config_mod.load_project_config(ctx.root, allow_missing=True)
+    for warning in _config_mod.warnings_of(_config_problems):
+        warnings.append({"area": "project_config", **warning})
     # D-10：目录数与可解析记录数不一致说明有孤儿目录
     if len(active) != len([1 for _p, t in tasks if t.get("status") != "archived"]):
         warnings.append({"area": "tasks", "problem": "active directory count differs from parsed records",

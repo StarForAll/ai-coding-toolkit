@@ -88,7 +88,7 @@ disable-model-invocation: false
 
 - 轮次不设上限；"这轮算过"的唯一依据是 `review-decide` 的 pass 加上既有 disposition 关闭事实，
   不是"报告读完了"或"建议都登记了"。
-- 本轮有**主会话复核与主会话采信的报告都未覆盖的轴**时 `review-decide` 输出需人裁决（`WF_SEMANTIC_DECISION`）：主会话能补就补，补不了才由人写接受文件（字段形状见 `wf help review-decide`）后用 `--gap-acceptance` 重判；缺口既不判 fail，也不等于审查通过。
+- 本轮有**主会话复核与主会话采信的报告都未覆盖的轴**时 `review-decide` 输出需人裁决（`WF_SEMANTIC_DECISION`）：主会话能补就补，补不了才按错误 facts 里的 `gap_acceptance_draft` 写接受文件（机制已预填 `task/round/check_id/check_anchor/axes`，人补 `by/at/quote/source`；字段形状见 `wf help review-decide`）后用 `--gap-acceptance` 重判；缺口既不判 fail，也不等于审查通过。
 - 关闭证据与处置类型见 `wf-repair-loop` 0 节；定位事实见 `wf-continue`。
 
 ## pass 之后：建议取舍与主动收敛

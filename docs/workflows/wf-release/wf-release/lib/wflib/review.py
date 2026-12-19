@@ -1581,6 +1581,46 @@ def main_review_draft(ctx, task, round_no, path):
             "report_axes": report_axes}
 
 
+def waiver_draft(ctx, task, round_no, path, *, force=False):
+    """生成人签不可用审查豁免的待填骨架：任务/轮次/当前 Check 身份由机制预填。
+
+    人只填写 by/at/quote/source；正式执行核对骨架里的 Check 身份，不会把当前对象
+    重新绑定成旧决定的适用对象。
+    """
+    from . import gates as gates_mod, tasks as tasks_mod
+
+    task = records.load_json(os.path.join(_task_dir(ctx, task), "task.json")) or task
+    if not tasks_mod._is_approved_plan(task, ctx.root):
+        raise ReviewError("WF_APPROVAL_MISSING", {
+            "reason": "审查豁免必须绑定仍有效的规划批准",
+            "exits": ["重新批准规划并重跑 Check 后再声明审查不可用",
+                      "豁免不能替代规划或 Check"]})
+    validity = gates_mod.check_validity(ctx, task)
+    if not validity.get("valid"):
+        raise ReviewError(validity.get("code") or "WF_CHECK_STALE", {
+            "reason": "审查豁免必须绑定仍有效的 Check",
+            **(validity.get("facts") or {}),
+            "exits": ["重新 Check 后再声明审查不可用并提交人签豁免",
+                      "Check 失效不属审查不可用"]})
+    if round_no is None:
+        round_no = default_review_round(task)
+    anchor, _parts = _current_anchor(ctx, task)
+    check = task.get("check") or {}
+    draft = {
+        "task": task.get("id"),
+        "round": int(round_no),
+        "check_id": check.get("id"),
+        "check_anchor": anchor,
+        "by": "TODO human:<来源>",
+        "at": records.now_str(),
+        "quote": "TODO（人的原话：明确接受本轮无可用 reviewer 及其适用对象）",
+        "source": "user-declared",
+    }
+    written = tasks_mod.write_draft_checked(ctx, task.get("id"), str(path), draft, force=force)
+    return {"draft": draft, "path": written, "written": written,
+            "round": int(round_no), "check_id": check.get("id"), "check_anchor": anchor}
+
+
 GAP_ACCEPTANCE_DOMAIN = "wf-gap-acceptance-v1"
 UNAVAILABLE_WAIVER_DOMAIN = "wf-review-unavailable-waiver-v1"
 
@@ -1625,7 +1665,8 @@ def frozen_evidence_for(task, round_no):
     return frozen_evidence((task.get("reviews") or {}).get("rounds"), round_no)
 
 
-def gap_acceptance(decision, uncovered, round_no, task_id=None):
+def gap_acceptance(decision, uncovered, round_no, task_id=None, *,
+                   check_id=None, check_anchor=None):
     """人接受覆盖缺口的唯一校验点：`(record, problems)`。
 
     形状与 `attestation` 同源（`by/at/quote/source`，AI 自述不被接受），另要求
@@ -1637,6 +1678,10 @@ def gap_acceptance(decision, uncovered, round_no, task_id=None):
     if decision is None:
         return None, []
     problems = list(attestation_mod.problems_of(decision, action="review.gap-acceptance"))
+    for field in ("by", "at", "quote", "source"):
+        if "TODO" in str(decision.get(field) or ""):
+            problems.append({"reason": f"{field} still carries a draft placeholder (TODO)",
+                             "field": field, "action": "review.gap-acceptance"})
     axes = decision.get("axes")
     if not isinstance(axes, list) or not all(isinstance(item, str) for item in axes):
         problems.append({"reason": "gap acceptance requires an axes list",
@@ -1658,6 +1703,14 @@ def gap_acceptance(decision, uncovered, round_no, task_id=None):
         if accepted_task != str(task_id):
             problems.append({"reason": "gap acceptance task does not match this task",
                              "accepted_task": accepted_task, "task": str(task_id)})
+    if check_id is not None and decision.get("check_id") != check_id:
+        problems.append({"reason": "gap acceptance check_id does not match the current Check",
+                         "expected": check_id, "declared": decision.get("check_id"),
+                         "check_binding": True})
+    if check_anchor is not None and decision.get("check_anchor") != check_anchor:
+        problems.append({"reason": "gap acceptance check_anchor does not match the current Check",
+                         "expected": check_anchor, "declared": decision.get("check_anchor"),
+                         "check_binding": True})
     if problems:
         return None, problems
     digest = records.H(GAP_ACCEPTANCE_DOMAIN, {"by": decision.get("by"), "at": decision.get("at"),
@@ -1665,14 +1718,18 @@ def gap_acceptance(decision, uncovered, round_no, task_id=None):
                                                "source": decision.get("source"),
                                                "task": str(task_id) if task_id is not None else None,
                                                "round": int(round_no),
+                                               "check_id": decision.get("check_id"),
+                                               "check_anchor": decision.get("check_anchor"),
                                                "axes": sorted(uncovered)})
     return {"round": int(round_no), "axes": sorted(uncovered),
             "by": decision.get("by"), "at": decision.get("at"),
             "quote": _masked_quote(decision.get("quote")), "source": decision.get("source"),
+            "check_id": decision.get("check_id"),
+            "check_anchor": decision.get("check_anchor"),
             "attestation_digest": digest}, []
 
 
-def unavailable_waiver(decision, round_no, task_id):
+def unavailable_waiver(decision, round_no, task_id, *, check_id=None, check_anchor=None):
     """人明确豁免本轮不可用审查的唯一校验点：`(record, problems)`。
 
     豁免不是 pass，也不把 unavailable 改写成审查通过；它只记录人对
@@ -1684,6 +1741,10 @@ def unavailable_waiver(decision, round_no, task_id):
         return None, []
     problems = list(attestation_mod.problems_of(
         decision, action="review.unavailable-waiver"))
+    for field in ("by", "at", "quote", "source"):
+        if "TODO" in str(decision.get(field) or ""):
+            problems.append({"reason": f"{field} still carries a draft placeholder (TODO)",
+                             "field": field, "action": "review.unavailable-waiver"})
     try:
         accepted_round = int(decision.get("round"))
     except (TypeError, ValueError):
@@ -1696,6 +1757,14 @@ def unavailable_waiver(decision, round_no, task_id):
         if accepted_task != str(task_id):
             problems.append({"reason": "unavailable waiver task does not match this task",
                              "accepted_task": accepted_task, "task": str(task_id)})
+    if check_id is not None and decision.get("check_id") != check_id:
+        problems.append({"reason": "unavailable waiver check_id does not match the current Check",
+                         "expected": check_id, "declared": decision.get("check_id"),
+                         "check_binding": True})
+    if check_anchor is not None and decision.get("check_anchor") != check_anchor:
+        problems.append({"reason": "unavailable waiver check_anchor does not match the current Check",
+                         "expected": check_anchor, "declared": decision.get("check_anchor"),
+                         "check_binding": True})
     if problems:
         return None, problems
     digest = records.H(UNAVAILABLE_WAIVER_DOMAIN, {
@@ -1703,12 +1772,16 @@ def unavailable_waiver(decision, round_no, task_id):
         "quote": decision.get("quote"), "source": decision.get("source"),
         "task": str(task_id) if task_id is not None else None,
         "round": int(round_no),
+        "check_id": decision.get("check_id"),
+        "check_anchor": decision.get("check_anchor"),
     })
     return {"round": int(round_no),
             "task": str(task_id) if task_id is not None else None,
             "by": decision.get("by"), "at": decision.get("at"),
             "quote": _masked_quote(decision.get("quote")),
             "source": decision.get("source"),
+            "check_id": decision.get("check_id"),
+            "check_anchor": decision.get("check_anchor"),
             "attestation_digest": digest}, []
 
 
@@ -2005,14 +2078,14 @@ def standard_drift_gate(ctx, task):
     saved = ((task.get("check") or {}).get("anchor") or {}).get("parts")
     if not isinstance(saved, dict):
         # 旧记录没有 parts：差异不可得。不可得**不是**"没有漂移"，按待决事实交人
-        raise ReviewError("WF_SEMANTIC_DECISION",
+        raise ReviewError("WF_RECORD_INVALID",
                           {"reason": "Check 锚点没有 parts，标准面是否变化无法计算",
                            "exits": ["重跑 Check 生成带 parts 的锚点后重新发起审查",
                                      "由人确认按当前标准继续并记录该事实（kind=标准变更）"]})
     try:
         current = check_mod.anchor_parts(ctx, task)
     except Exception as exc:
-        raise ReviewError("WF_SEMANTIC_DECISION",
+        raise ReviewError("WF_RECORD_INVALID",
                           {"reason": "锚点重算失败：标准面是否变化无法计算",
                            "error": str(exc)[:200],
                            "exits": ["修好 Check 可重算的前置（记录/spec 可读）后重试",
@@ -2023,7 +2096,7 @@ def standard_drift_gate(ctx, task):
     kinds = {str(item.get("kind")) for item in (task.get("judgments") or []) if isinstance(item, dict)}
     if kinds & {"标准变更", "沿用"}:
         return positions
-    raise ReviewError("WF_SEMANTIC_DECISION",
+    raise ReviewError("WF_ACTION_INCOMPLETE",
                       {"standard_drift": positions,
                        "reason": "标准面已变，但还没有「标准变更/沿用」判断",
                        "exits": ["补一条 kind=标准变更 的 judgment（写清改了哪条、为什么）",
@@ -4561,8 +4634,8 @@ def split_unverifiable(ctx, task):
       `review-accept-unknown` 放行。已由人放行（`released`）的条目移出这一档。
       这一档与可读迟到报告的处置一致：它可读时它的 blocking 会进归档门禁，不可读时同样进。
 
-    **A6**：登记摘要缺失（`report_digest` 为 null）的遗留记录不进入任一档——机制既不能核验
-    也不能证明身份，阻断只会让旧任务永久卡死；它们在 `status` 的 `legacy_unverifiable` 单列。
+    **A6**：登记摘要缺失（`report_digest` 为 null）的记录不能核验身份，不得作为可通过证据
+    或接受放行；按不可核实证据 fail-closed 处理（不作为任何可推进结论的证明）。
     """
     passed = passed_rounds(task)
     decided, undecided = [], []
@@ -4956,29 +5029,29 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
     前必须提交本轮五轴复核。覆盖由主会话复核与**主会话采信的报告**合并，两者都未覆盖的轴才是缺口。
     """
     if main_review_path and unavailable_path:
-        raise ReviewError("WF_SEMANTIC_DECISION", {
+        raise ReviewError("WF_USAGE_INVALID", {
             "reason": "审查不可用声明不能同时提交主会话复核",
             "exits": ["先 review-decide --unavailable <声明> 留痕",
                       "或去掉 --unavailable，用 --main-review 做判定"]})
     if waiver_path and not unavailable_path:
-        raise ReviewError("WF_SEMANTIC_DECISION", {
+        raise ReviewError("WF_USAGE_INVALID", {
             "reason": "审查豁免只能附加在本轮审查不可用声明上",
             "exits": ["先 review-decide --unavailable <声明> --waiver <人签文件>",
                       "没有不可用声明时不要提交豁免"]})
     if gap_acceptance_path and (register_only or unavailable_path):
-        raise ReviewError("WF_SEMANTIC_DECISION", {
+        raise ReviewError("WF_USAGE_INVALID", {
             "reason": "缺口接受文件只对产生判定的那次 review-decide 有效",
             "exits": ["去掉 --gap-acceptance 只做登记/不可用声明",
                       "需要判定时单独跑一次 review-decide（带 --gap-acceptance）"]})
     if register_only and unavailable_path:
-        raise ReviewError("WF_SEMANTIC_DECISION",
+        raise ReviewError("WF_USAGE_INVALID",
                           {"reason": "--register-only 只登记关闭，不能同时声明审查不可用"})
     if register_only and not (plan_path or main_review_path):
-        raise ReviewError("WF_SEMANTIC_DECISION",
+        raise ReviewError("WF_USAGE_INVALID",
                           {"reason": "--register-only 需要 --plan 或 --main-review（没有可登记的内容）"})
     if unavailable_path and plan_path:
         # A14：审查做不成 ≠ 问题已关闭。同批登记等于用"不可用"顺手关掉 finding。
-        raise ReviewError("WF_SEMANTIC_DECISION", {
+        raise ReviewError("WF_USAGE_INVALID", {
             "reason": "审查不可用与登记关闭不能同批：这是两件不同的事实",
             "exits": ["先 `wf review-decide --register-only --plan <处置>` 登记复核关闭",
                       "再 `wf review-decide --unavailable <声明>` 声明本轮审查不可用"]})
@@ -5282,15 +5355,22 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     "exits": ["重新 Check 后再声明审查不可用并提交人签豁免",
                               "Check 失效不属审查不可用"]})
             waiver, waiver_problems = unavailable_waiver(
-                waiver_decision, round_no, task.get("id"))
+                waiver_decision, round_no, task.get("id"),
+                check_id=(task.get("check") or {}).get("id"), check_anchor=anchor)
             if waiver_problems:
+                if any(item.get("check_binding") for item in waiver_problems):
+                    raise ReviewError("WF_REVIEW_INVALID", {
+                        "reason": "旧豁免绑定的是当时的任务/轮次/Check，不能用于当前对象",
+                        "problems": waiver_problems,
+                        "exits": ["运行 `review-decide --waiver-draft <文件>` 取得当前对象骨架",
+                                  "由人重新确认并填写 by/at/quote/source 后提交新豁免",
+                                  "AI 不得把旧豁免重新解释为适用于新 Check；无人可问时保持 unavailable"]})
                 raise ReviewError("WF_SEMANTIC_DECISION", {
                     "reason": "审查豁免必须由人明确给出（乙口径）",
                     "problems": waiver_problems,
-                    "exits": ["让人写 JSON：{by: human:<来源>, at, quote, source: user-declared, round}",
+                    "exits": ["先运行 `review-decide --waiver-draft <文件>` 取得骨架，再由人填写 "
+                              "by/at/quote/source",
                               "AI 不得代写或猜测人的豁免；无人可问时保持 unavailable"]})
-            waiver["check_id"] = (task.get("check") or {}).get("id")
-            waiver["check_anchor"] = anchor
         if unavailable:
             verdict = "unavailable"
             facts = {"unavailable": unavailable}
@@ -5554,14 +5634,27 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 coverage_facts = dict(coverage_facts)
                 coverage_facts["undeclared_axes"] = True
             if coverage["uncovered"] and not open_blocking_now:
-                acceptance, gap_problems = gap_acceptance(gap_decision, coverage["uncovered"], round_no,
-                                                          task_id=task.get("id"))
+                acceptance, gap_problems = gap_acceptance(
+                    gap_decision, coverage["uncovered"], round_no,
+                    task_id=task.get("id"),
+                    check_id=(task.get("check") or {}).get("id"), check_anchor=anchor)
                 if gap_problems:
+                    _binding = any(item.get("check_binding") for item in gap_problems)
                     raise ReviewError("WF_REVIEW_INVALID", {
                         "problems": gap_problems,
                         "uncovered": coverage["uncovered"],
-                        "exits": ["把接受文件写成 {by, at, quote, source, round, axes}，"
-                                  "axes 必须等于本轮未覆盖集合后重跑 review-decide"],
+                        "gap_acceptance_draft": {
+                            "task": task.get("id"), "round": int(round_no),
+                            "check_id": (task.get("check") or {}).get("id"),
+                            "check_anchor": anchor,
+                            "axes": list(coverage["uncovered"]),
+                        } if _binding else None,
+                        "exits": (["旧缺口接受绑定的是当时的 Check，不能用于当前对象："
+                                   "按 facts.gap_acceptance_draft 的 task/round/check_id/check_anchor/axes "
+                                   "重新请人确认并填写 by/at/quote/source 后重跑"]
+                                  if _binding else
+                                  ["把接受文件写成 {by, at, quote, source, round, axes}，"
+                                   "axes 必须等于本轮未覆盖集合后重跑 review-decide"]),
                     })
                 if acceptance is None:
                     # R6（2026-12-11）：缺口后果在 facts 里点名——轴名、谁覆盖了哪些轴、
@@ -5576,19 +5669,26 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                         "covered": coverage["covered"], "uncovered": coverage["uncovered"],
                         "sources": coverage["sources"],
                         "report_reliance": coverage["report_reliance"],
+                        "gap_acceptance_draft": {
+                            "task": task.get("id"), "round": int(round_no),
+                            "check_id": (task.get("check") or {}).get("id"),
+                            "check_anchor": anchor,
+                            "axes": uncovered_axes,
+                        },
                         "next": ("两条出口：① 主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据；"
                                  "报告确实可用时在最小复核写 `adopt: all` 或列出采信槽位后重跑）"
                                  "② 人确认接受该覆盖缺口后带 --gap-acceptance 重跑 review-decide"),
                         "exits": ["主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据；"
                                   "报告确实可用时写 `adopt: all` 或列出采信槽位）",
-                                  "人确认接受该覆盖缺口：写接受文件 {by, at, quote, source, round, axes}"
-                                  "（axes 等于本轮未覆盖集合）后用 --gap-acceptance 重跑 review-decide；"
+                                  "人确认接受该覆盖缺口：按 facts.gap_acceptance_draft 的 "
+                                  "task/round/check_id/check_anchor/axes 写接受文件（补 by/at/quote/source）"
+                                  "后用 --gap-acceptance 重跑 review-decide；"
                                   "这次接受同时就是收工残留痕，不另开文件"],
                     })
                 reviews["coverage_acceptances"] = list(reviews.get("coverage_acceptances") or []) + [acceptance]
                 coverage_facts["acceptance"] = acceptance
             elif gap_decision is not None and not open_blocking_now:
-                raise ReviewError("WF_SEMANTIC_DECISION", {
+                raise ReviewError("WF_REVIEW_INVALID", {
                     "reason": "本轮没有未覆盖轴，但提供了缺口接受文件：不接受与本轮无关的确认",
                     "accepted_round": gap_decision.get("round"),
                     "accepted_axes": gap_decision.get("axes"),
