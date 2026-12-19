@@ -1001,12 +1001,12 @@ def working_state(root, relative):
     return cause or "unknown"
 
 
-def _spec_update_paths(task):
+def _spec_update_paths(task, root=None):
     """本任务**实际写过**的知识面路径（固定职责窄写入的归属面，唯一实现）。
 
-    来源是 `knowledge_activity`（`spec-update` 每次应用后追加的 old/new paths）。三段结构文件
-    （索引与两份 checklist）由同一步的同步写入产生、不逐条登记在 changes 里，因此只要该任务
-    有过知识变更就一并归它——它们是框架固定写入面，不是他人待处置的在途交付。
+    成功活动来自 `knowledge_activity` 的 `written_paths`（本次实际写入的变更目标与确实
+    同步过的三段结构文件）；缺少该字段的旧活动记录只按 `changes` 的 old/new paths 归属，
+    不凭空认领共享结构文件。进行中的计划按目标当前是否等于预期后像判断实际写入。
 
     没有该记录（从未 spec-update 的旧任务）时返回空集：知识面路径仍按普通未提交路径归类，
     不凭空认领（并行会话各自改不同规则时不会互相抢）。
@@ -1014,6 +1014,10 @@ def _spec_update_paths(task):
     written = set()
     for entry in task.get("knowledge_activity") or []:
         if not isinstance(entry, dict) or entry.get("operation") != "spec.update":
+            continue
+        recorded = entry.get("written_paths")
+        if isinstance(recorded, list):
+            written.update(str(item) for item in recorded if item)
             continue
         for change in entry.get("changes") or []:
             if not isinstance(change, dict):
@@ -1023,38 +1027,35 @@ def _spec_update_paths(task):
                 if isinstance(values, str):
                     values = [values]
                 written.update(str(item) for item in values if item)
-    if written:
-        from . import spec as spec_mod
-
-        # 三段结构文件由同一步的同步写入产生：只要该任务有过知识变更就一并归它。
-        # 清单只有一个来源（`spec.SPEC_STRUCTURE_FILES`），不在这里另抄一份。
-        written |= {f".wf/spec/{name}" for name in spec_mod.SPEC_STRUCTURE_FILES}
     pending = task.get("spec_update_pending")
     if (isinstance(pending, dict) and pending.get("operation") == "spec.update"
             and isinstance(pending.get("plan"), dict)):
+        from . import spec as spec_mod
+
         plan = pending["plan"]
+        own_record_prefix = f".wf/tasks/{task.get('id')}"
+
+        def _actually_written(target):
+            path = target.get("path")
+            if not isinstance(path, str) or not path:
+                return False
+            if path.startswith(".wf/tasks/") and not path.startswith(own_record_prefix):
+                return False
+            before = target.get("before") or {}
+            after = target.get("after") or {}
+            if spec_mod._same_state(before, after):
+                return False
+            if root is None:
+                return False
+            current = spec_mod._state_of(root, path)
+            return spec_mod._same_state(current, after)
+
         for step in plan.get("steps") or []:
             if not isinstance(step, dict):
                 continue
             for target in step.get("targets") or []:
-                if isinstance(target, dict) and target.get("path"):
+                if isinstance(target, dict) and _actually_written(target):
                     written.add(str(target["path"]))
-            for key in ("old_path", "new_path", "source", "target"):
-                if step.get(key):
-                    written.add(str(step[key]))
-            if step.get("file"):
-                written.add(str(step["file"]))
-        for item in plan.get("current_curation") or []:
-            if isinstance(item, dict):
-                for key in ("old_path", "new_path"):
-                    if item.get(key):
-                        written.add(str(item[key]))
-        for item in plan.get("current_releases") or []:
-            if isinstance(item, dict) and item.get("path"):
-                written.add(str(item["path"]))
-        from . import spec as spec_mod
-
-        written |= {f".wf/spec/{name}" for name in spec_mod.SPEC_STRUCTURE_FILES}
     return written
 
 
@@ -1099,7 +1100,7 @@ def classify_candidates(root, task, receipts=None):
     # （索引/两份 checklist）不在批准触碰面里也会被 spec.update 改写。归属按**本任务实际
     # 写过的路径**判（`knowledge_activity`），不能落 c 外来桶、也不能把别的任务的知识改动
     # 算成自己的交付（2026-11-30 盲审 1/5；2026-12-11 固定职责授权）。
-    _spec_owned_paths = _spec_update_paths(task)
+    _spec_owned_paths = _spec_update_paths(task, root)
     expand_covered = {}
     if expand_patterns:
         from . import paths as _p

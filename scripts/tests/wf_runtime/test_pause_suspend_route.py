@@ -48,7 +48,7 @@ class PauseSuspendRouteTest(unittest.TestCase):
 
     def test_check_suspended_points_to_reassess(self):
         error = self._refusal(tasks.cmd_task_check, self._task(suspended=True))
-        self.assertEqual(error.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(error.code, "WF_ACTION_INCOMPLETE")
         self.assertIn("task-reassess", " ".join(error.facts["exits"]))
         self.assertIn("task-reassess", error.next)
 

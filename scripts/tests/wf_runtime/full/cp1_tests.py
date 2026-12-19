@@ -281,8 +281,8 @@ start(task7c, gen7c, "sess-M7c")
 rc, payload, out = wf(["stop", "--task", task7c, "--decision",
                        decision_file(wfdrive.temp("cp1_a22_transfer.json"), [dec("src/a22b.txt", "transfer", d7c)]),
                        "--json"], {}, "sess-M7c")
-rec("A22 transfer 承接对象不存在", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("A22 transfer 承接对象不存在", "WF_RECORD_INVALID", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_RECORD_INVALID")
 release(task7c, gen7c, "sess-M7c")
 
 # ---------------- T9 / A23：放弃预览与去向覆盖 ----------------

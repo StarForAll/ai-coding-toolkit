@@ -7,7 +7,7 @@
 - 逐路径范围判定：知识面放行，其余目标仍要求批准触碰面 / `expand`；
 - 归类：本任务**实际写过**的知识面路径按交付归类（`knowledge_activity` 是唯一来源），
   别人的知识改动不被认领；
-- 三段结构文件（索引/两份 checklist）随知识变更一并归本任务。
+- 只归本次实际改写过的结构文件（索引/两份 checklist），不因有知识活动就认领全部。
 """
 
 import json
@@ -126,22 +126,44 @@ class KnowledgeOwnershipTest(unittest.TestCase):
     def test_own_knowledge_paths_are_delivery(self):
         task = self._task(activity=[{"at": "2026-12-11T00:00:00Z", "operation": "spec.update",
                                      "changes": [{"operation": "add", "old_paths": [],
-                                                  "new_paths": [".wf/spec/rules/mine.md"]}]}])
+                                                  "new_paths": [".wf/spec/rules/mine.md"]}],
+                                     "written_paths": [".wf/spec/rules/mine.md",
+                                                       ".wf/spec/index.md"]}])
         buckets = self._buckets(task)
         self.assertIn(".wf/spec/rules/mine.md", buckets["e"])
-        # 三段结构文件随同一次知识变更归本任务
+        # 本次实际同步过的结构文件归本任务
         self.assertIn(".wf/spec/index.md", buckets["e"])
         # 没写过的知识路径不认领（另一个会话的在改文件仍在 c，不抢）
         self.assertIn(".wf/spec/rules/other.md", buckets["c"])
         self.assertNotIn(".wf/spec/rules/other.md", buckets["e"])
+
+    def test_activity_that_did_not_sync_structure_does_not_claim_it(self):
+        task = self._task(activity=[{"at": "2026-12-11T00:00:00Z", "operation": "spec.update",
+                                     "changes": [{"operation": "update", "old_paths": [],
+                                                  "new_paths": [".wf/spec/rules/mine.md"]}],
+                                     "written_paths": [".wf/spec/rules/mine.md"]}])
+        buckets = self._buckets(task)
+        self.assertIn(".wf/spec/rules/mine.md", buckets["e"])
+        # 只更新已登记规则正文：共享结构文件未改写，不能随历史活动被认领
+        self.assertIn(".wf/spec/index.md", buckets["c"])
+        self.assertNotIn(".wf/spec/index.md", buckets["e"])
 
     def test_without_activity_knowledge_paths_are_foreign(self):
         buckets = self._buckets(self._task(activity=None))
         self.assertIn(".wf/spec/rules/mine.md", buckets["c"])
         self.assertNotIn(".wf/spec/rules/mine.md", buckets["e"])
 
-    def test_activity_without_paths_uses_structure_files_only(self):
-        """旧记录（只有计数/摘要、没有 paths）不认领规则文件，但结构文件仍按固定职责归类。"""
+    def test_legacy_activity_without_written_paths_claims_only_change_paths(self):
+        """旧记录缺 written_paths 时只按 changes 归属，不凭空认领共享结构文件。"""
+        task = self._task(activity=[{"at": "2026-12-11T00:00:00Z", "operation": "spec.update",
+                                     "changes": [{"operation": "add", "old_paths": [],
+                                                  "new_paths": [".wf/spec/rules/mine.md"]}]}])
+        buckets = self._buckets(task)
+        self.assertIn(".wf/spec/rules/mine.md", buckets["e"])
+        self.assertIn(".wf/spec/index.md", buckets["c"])
+
+    def test_activity_without_paths_claims_nothing(self):
+        """旧记录（只有计数/摘要、没有 paths）不认领规则文件或结构文件。"""
         task = self._task(activity=[{"at": "2026-12-11T00:00:00Z", "operation": "spec.update",
                                      "changes": []}])
         buckets = self._buckets(task)

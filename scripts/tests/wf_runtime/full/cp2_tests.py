@@ -111,8 +111,8 @@ stale = decision_file(wfdrive.temp("cp2_mech_stale.json"), [dec(f"{old_version} 
                                                                 "只改正文错字，机读块未变", task=task1)])
 rc, payload, out = wf(["task-approve", "--task", task1, "--decision", stale, "--json"],
                       {}, "sess-P1")
-rec("A2 旧摘要的机械修订被拒", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("A2 旧摘要的机械修订被拒", "WF_RECORD_INVALID", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_RECORD_INVALID")
 mech = decision_file(wfdrive.temp("cp2_mech.json"), [dec(f"{old_version} -> 新版本（仅修错字）", "机械修订",
                                                 current_prd_digest,
                                                 "只改正文错字，机读块未变", task=task1)])
@@ -142,8 +142,8 @@ open(os.path.join(dir2, "prd.md"), "w", encoding="utf-8").write(
 mech2 = decision_file(wfdrive.temp("cp2_mech2.json"), [dec("旧 -> 新", "机械修订", d2, "改验收措辞", task=task2)])
 rc, payload, out = wf(["task-approve", "--task", task2, "--decision", mech2, "--json"],
                       {}, "sess-P2")
-rec("A2 语义变化拒绝机械修订", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+rec("A2 语义变化拒绝机械修订", "WF_RECORD_INVALID", (payload or {}).get("code"),
+    (payload or {}).get("code") == "WF_RECORD_INVALID")
 finish_task(task2, gen2, "sess-P2")
 
 # ---------------- T3 / A13：项目阈值接线 ----------------

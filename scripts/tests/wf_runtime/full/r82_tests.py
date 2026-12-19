@@ -33,9 +33,18 @@ json.dump({"schema_version": 2, "id": "2026-r", "status": "in_progress", "title"
           open(os.path.join(root, ".wf/tasks/2026-r-d/task.json"), "w"), ensure_ascii=False)
 decision = {"source": "human", "at": AT, "subject": "release .wf/spec/rules/g.md",
             "choice": "解除依赖", "reason": "合并为通用约定"}
-wf_spec._release_dependencies(root, [{"task_id": "2026-r", "path": ".wf/spec/rules/g.md",
-                                      "released": {"decision": decision,
-                                                   "replacement": ".wf/spec/rules/h.md"}}])
+rule_g = ".wf/spec/rules/g.md"
+before_g = "sha256:" + hashlib.sha256(open(os.path.join(root, rule_g), "rb").read()).hexdigest()
+change_release = {"operation": "delete", "old_paths": [rule_g], "new_paths": [],
+                  "before_digests": [before_g],
+                  "reference_dispositions": [{
+                      "task_id": "2026-r", "path": rule_g,
+                      "released": {"decision": decision,
+                                   "replacement": ".wf/spec/rules/h.md"}}]}
+wf_spec.validate_changes(root, [change_release])
+before_images = wf_spec.capture_before_images(root, [change_release])
+release_plan = wf_spec.build_change_plan(root, [change_release], before_images)
+wf_spec.apply_change_plan(root, [change_release], release_plan)
 written = json.load(open(os.path.join(root, ".wf/tasks/2026-r-d/task.json"), encoding="utf-8"))
 released = (written["curation"][0].get("released") or {})
 rec("D-1 写入端保存人判决定", "decision 非空", released.get("decision"), bool(released.get("decision")))
@@ -56,8 +65,11 @@ rec("D-1e 缺理由仍被拒", "WF_RECORD_INVALID", raised, raised == "WF_RECORD
 
 # B1：只给外层 decision 的形态必须可见地拒绝
 try:
-    wf_spec._release_dependencies(root, [{"task_id": "2026-r", "path": ".wf/spec/rules/g.md",
-                                          "decision": decision}])
+    wf_spec.validate_changes(root, [{
+        "operation": "delete", "old_paths": [rule_g], "new_paths": [],
+        "before_digests": [before_g],
+        "reference_dispositions": [{"task_id": "2026-r", "path": rule_g,
+                                    "decision": decision}]}])
     raised2 = None
 except Exception as exc:  # noqa: BLE001
     raised2 = getattr(exc, "code", None)
@@ -111,29 +123,38 @@ os.makedirs(os.path.join(resume_root, ".wf/spec"), exist_ok=True)
 target = os.path.join(resume_root, ".wf/spec/x.md")
 open(target, "w").write("original\n")
 before = "sha256:" + hashlib.sha256(b"original\n").hexdigest()
-change = {"operation": "modify", "old_paths": [".wf/spec/x.md"], "new_paths": [".wf/spec/x.md"],
-          "content": "mine\n", "before_digests": [before]}
-before_image = {"operation": "modify", "sources": [],
-                "targets": [{"path": ".wf/spec/x.md", "exists": True, "digest": before}]}
+rule_content = ('---\nschema_version: 1\npaths: ["src/calc.py"]\nstatus: "active"\n'
+                'verified_at: "2026-12-13"\nauthor: "human"\ncounterexample: "x"\n'
+                'check: "true"\n---\n\n# mine\n')
+change = {"operation": "update", "old_paths": [], "new_paths": [".wf/spec/x.md"],
+          "content": rule_content, "before_digests": [before]}
+before_images = wf_spec.capture_before_images(resume_root, [change])
+wf_spec.validate_changes(resume_root, [change], resume=False, before_images=before_images)
+resume_plan = wf_spec.build_change_plan(resume_root, [change], before_images)
 open(target, "w").write("someone else\n")
 try:
-    wf_spec._apply_change(resume_root, change, {"id": "t"}, [], resume=True,
-                          before_image=before_image)
+    wf_spec.validate_changes(
+        resume_root, [change], resume=True, before_images=before_images,
+        expected_after_by_change=resume_plan["expected_after_by_change"])
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
 rec("A1 续做时发现被改动 → 冲突", "WF_SEMANTIC_DECISION", raised, raised == "WF_SEMANTIC_DECISION")
 rec("A1b 冲突时保留现场", "内容未被覆盖", open(target).read(), open(target).read() == "someone else\n")
-open(target, "w").write("mine\n")
-applied = []
-wf_spec._apply_change(resume_root, change, {"id": "t"}, applied, resume=True,
-                      before_image=before_image)
-rec("A1c 已是本动作后像 → 跳过", "内容仍为 mine", open(target).read(), open(target).read() == "mine\n")
-applied2 = []
+open(target, "w").write(rule_content)
+wf_spec.validate_changes(
+    resume_root, [change], resume=True, before_images=before_images,
+    expected_after_by_change=resume_plan["expected_after_by_change"])
+wf_spec.apply_change_plan(resume_root, [change], resume_plan)
+rec("A1c 已是本动作后像 → 跳过", "内容仍为 mine", "# mine" in open(target).read(),
+    "# mine" in open(target).read())
 open(target, "w").write("original\n")
-wf_spec._apply_change(resume_root, change, {"id": "t"}, applied2, resume=True,
-                      before_image=before_image)
-rec("A1d 符合前像 → 应用", "内容变为 mine", open(target).read(), open(target).read() == "mine\n")
+wf_spec.validate_changes(
+    resume_root, [change], resume=True, before_images=before_images,
+    expected_after_by_change=resume_plan["expected_after_by_change"])
+wf_spec.apply_change_plan(resume_root, [change], resume_plan)
+rec("A1d 符合前像 → 应用", "内容变为 mine", "# mine" in open(target).read(),
+    "# mine" in open(target).read())
 
 # ---- 其他 agent 7：平台判定已退役（2026-12-12）：写命令不核平台 ----
 rec("A7 check_platforms 已删除", "无该函数",

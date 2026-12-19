@@ -969,7 +969,7 @@ class MechanicalRevisionDigestTest(unittest.TestCase):
                 tasks._mechanical_revision(ctx, str(task_dir), task, {"kind": "session"},
                                            {"object_digest": "sha256:stale", "reason": "排版"},
                                            [])
-            self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+            self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
             facts = caught.exception.facts
             self.assertEqual(facts["declared_object_digest"], "sha256:stale")
             self.assertIn("current_object_digest", facts)

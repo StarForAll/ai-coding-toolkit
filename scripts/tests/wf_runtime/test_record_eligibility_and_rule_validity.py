@@ -119,7 +119,7 @@ class SpecIndirectWriteTest(unittest.TestCase):
             base = Path(root)
             rules = base / ".wf/spec/rules"
             rules.mkdir(parents=True)
-            (rules / "new.md").write_text("new\n", encoding="utf-8")
+            (rules / "old.md").write_text("new\n", encoding="utf-8")
             active = base / ".wf/tasks/t-active"
             archived = base / ".wf/tasks/archive/2026-12/t-archived"
             legacy = base / ".wf/tasks/t-legacy"
@@ -130,7 +130,14 @@ class SpecIndirectWriteTest(unittest.TestCase):
                                   "curation": [{"path": ".wf/spec/rules/old.md"}]})
             self._task(legacy, {"schema_version": 1, "id": "t-legacy", "status": "in_progress",
                                 "curation": [{"path": ".wf/spec/rules/old.md"}]})
-            spec._sync_curation_paths(root, ".wf/spec/rules/old.md", ".wf/spec/rules/new.md")
+            change = {"operation": "rename", "old_paths": [".wf/spec/rules/old.md"],
+                      "new_paths": [".wf/spec/rules/new.md"],
+                      "before_digests": [records.file_digest(
+                          os.path.join(root, ".wf/spec/rules/old.md"))]}
+            before_images = spec.capture_before_images(root, [change])
+            spec.validate_changes(root, [change], before_images=before_images)
+            plan = spec.build_change_plan(root, [change], before_images)
+            spec.apply_change_plan(root, [change], plan)
             active_record = json.loads((active / "task.json").read_text(encoding="utf-8"))
             self.assertEqual(active_record["curation"][0]["path"], ".wf/spec/rules/new.md")
             for unchanged in (archived, legacy):
@@ -140,6 +147,9 @@ class SpecIndirectWriteTest(unittest.TestCase):
     def test_release_dependencies_rejects_frozen_without_partial_write(self):
         with tempfile.TemporaryDirectory() as root:
             base = Path(root)
+            rules = base / ".wf/spec/rules"
+            rules.mkdir(parents=True)
+            (rules / "old.md").write_text("x\n", encoding="utf-8")
             active = base / ".wf/tasks/t-active"
             archived = base / ".wf/tasks/archive/2026-12/t-archived"
             legacy = base / ".wf/tasks/t-legacy"
@@ -159,11 +169,16 @@ class SpecIndirectWriteTest(unittest.TestCase):
             for task_id, expected in (("t-archived", "WF_BINDING_MISMATCH"),
                                       ("t-legacy", "WF_RECORD_INVALID")):
                 with self.assertRaises(spec.SpecError) as caught:
-                    spec._release_dependencies(root, [{
-                        "task_id": "t-active", "path": ".wf/spec/rules/old.md",
-                        "released": release},
-                        {"task_id": task_id, "path": ".wf/spec/rules/old.md",
-                         "released": release}])
+                    spec.validate_changes(root, [{
+                        "operation": "delete", "old_paths": [".wf/spec/rules/old.md"],
+                        "new_paths": [],
+                        "before_digests": [records.file_digest(
+                            os.path.join(root, ".wf/spec/rules/old.md"))],
+                        "reference_dispositions": [
+                            {"task_id": "t-active", "path": ".wf/spec/rules/old.md",
+                             "released": release},
+                            {"task_id": task_id, "path": ".wf/spec/rules/old.md",
+                             "released": release}]}])
                 self.assertEqual(caught.exception.code, expected)
                 self.assertEqual((active / "task.json").read_text(encoding="utf-8"), before)
 

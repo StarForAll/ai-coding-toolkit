@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
+import time
 
 from . import harness as H
 
@@ -9913,7 +9915,7 @@ def p02_spec_update_partial_recovery(env):
     with open(index_path, "w", encoding="utf-8") as handle:
         handle.write(original_index + "\n```\nunclosed\n")
     bad = project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
-                     expect="WF_SEMANTIC_DECISION")
+                     expect="WF_RECORD_INVALID")
     H.check("unclosed code fence" in json.dumps(bad.facts, ensure_ascii=False),
             "P0-02：索引坏围栏应在写入前拒绝")
     with open(project.path(rule_rel), "r", encoding="utf-8") as handle:
@@ -10160,7 +10162,7 @@ def p06_reference_disposition_scope(env):
                 "source": "human:tester", "at": "2026-12-18T00:00:00Z",
                 "subject": x_rel, "choice": "release", "reason": "unrelated"}}}]}])
     rejected = project.wf("spec-update", "--task", task_b, "--changes", changes,
-                          expect="WF_SEMANTIC_DECISION")
+                          expect="WF_RECORD_INVALID")
     H.check(y_rel in (rejected.facts.get("allowed_paths") or []),
             f"P1-04：应回显当前允许路径集合：{rejected.facts}")
     with open(project.path(y_rel), "r", encoding="utf-8") as handle:
@@ -10276,17 +10278,24 @@ def p08_review_unavailable_human_waiver(env):
     H.check(unavailable.code == "WF_REVIEW_UNAVAILABLE",
             "P0-审查豁免：无豁免时必须保留 WF_REVIEW_UNAVAILABLE")
     bad_rel = f".wf/.runtime/drafts/{task_id}/waiver-ai.json"
-    _write_json(project, bad_rel, {
-        "by": "ai:executor", "at": "2026-12-18T00:00:00Z",
-        "quote": "机器自行豁免", "source": "user-declared", "round": round_no})
+    draft_rel = f".wf/.runtime/drafts/{task_id}/waiver-draft.json"
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--waiver-draft", draft_rel)
+    with open(project.path(draft_rel), "r", encoding="utf-8") as handle:
+        draft = json.load(handle)
+    H.check(bool(draft.get("check_id")) and bool(draft.get("check_anchor"))
+            and draft.get("round") == round_no and draft.get("task") == task_id,
+            f"审查豁免骨架必须预填任务/轮次/Check 身份：{draft}")
+    ai_draft = dict(draft, by="ai:executor", at="2026-12-18T00:00:00Z",
+                    quote="机器自行豁免")
+    _write_json(project, bad_rel, ai_draft)
     project.wf("review-decide", "--task", task_id, "--round", str(round_no),
                "--unavailable", decl_rel, "--waiver", bad_rel,
                expect="WF_SEMANTIC_DECISION")
     waiver_rel = f".wf/.runtime/drafts/{task_id}/waiver-human.json"
-    _write_json(project, waiver_rel, {
-        "by": "human:tester", "at": "2026-12-18T00:00:00Z",
-        "quote": "reviewer 不可用，我明确豁免本轮审查", "source": "user-declared",
-        "round": round_no})
+    _write_json(project, waiver_rel, dict(
+        draft, by="human:tester", at="2026-12-18T00:00:00Z",
+        quote="reviewer 不可用，我明确豁免本轮审查", source="user-declared"))
     waived = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
                         "--unavailable", decl_rel, "--waiver", waiver_rel)
     H.expect_equal(waived.code, "WF_OK", "P0-审查豁免：人签豁免后允许继续")
@@ -10299,6 +10308,836 @@ def p08_review_unavailable_human_waiver(env):
     archived = H.archive(project, task_id)
     H.expect_equal(archived.facts.get("terminal"), "normal", "P0-审查豁免：可正常归档")
     return "P0-审查豁免：不可用保持硬门槛，只有人签豁免可继续且绑定当前 Check"
+
+
+# --------------------------------------------------------------- R3xx 真实业务组合
+
+
+def _waiver_file(project, task_id, round_no, name, quote, *, by="human:tester"):
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--waiver-draft", rel, "--force")
+    with open(project.path(rel), "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    data.update({"by": by, "at": "2026-12-19T00:00:00Z", "quote": quote,
+                 "source": "user-declared"})
+    with open(project.path(rel), "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    return rel, data
+
+
+def _unavailable_decl(project, task_id, name="unavailable.json"):
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    _write_json(project, rel, {
+        "reason": "reviewer CLI 不可用",
+        "evidence": {"attempts": [{"cli": "dsh", "result": "start failed"}]}})
+    return rel
+
+
+def _waiver_setup(project, task_id, title):
+    H.authorize_export(project, task_id)
+    launch = project.wf("review-launch", "--task", task_id, "--implementation-cli", "dsh")
+    round_no = launch.fact("round")
+    decl = _unavailable_decl(project, task_id)
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--unavailable", decl, expect="WF_REVIEW_UNAVAILABLE")
+    return round_no, decl
+
+
+def _archive_attempt(project, task_id, *, name="attempt.json", expect=None):
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel, expect=None)
+    H.expect_equal(draft.code, "WF_OK", "归档草稿")
+    path = project.fill_draft(draft.fact("written") or rel, "确认收工", reason="按草稿处置")
+    return project.wf("archive", "--task", task_id, "--from-draft", path,
+                      "--quote", "确认收工", "--source", "human:tester", expect=expect)
+
+
+def _spec_failure_state(project, task_id, paths, changes_rel, *, fail_dir=None):
+    for path in paths:
+        os.makedirs(os.path.dirname(project.path(path)), exist_ok=True)
+    os.makedirs(project.path(fail_dir), exist_ok=True)
+    head_before = project.git("rev-parse", "HEAD").stdout.strip()
+    os.chmod(project.path(fail_dir), 0o555)
+    try:
+        failed = project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                            expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(fail_dir), 0o755)
+    return failed, head_before
+
+
+def _tracked_clean(project):
+    return (project.git("status", "--porcelain", "--untracked-files=no").stdout.strip() == "")
+
+
+def r301_waiver_first_use(env):
+    """R301：人签豁免首次使用合法完成，verdict 保持 unavailable。"""
+    project = _bootstrap_ready_project(env, "r301")
+    task_id, _ = _complex_task(project, title="R301 豁免首次使用")
+    round_no, decl = _waiver_setup(project, task_id, "R301")
+    waiver, data = _waiver_file(project, task_id, round_no, "waiver.json",
+                                "reviewer 不可用，我明确豁免本轮审查")
+    result = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+                        "--unavailable", decl, "--waiver", waiver)
+    concluded = result.fact("result") or {}
+    H.expect_equal(concluded.get("verdict"), "unavailable", "R301 verdict 保持 unavailable")
+    H.expect_equal((concluded.get("waiver") or {}).get("check_id"), data.get("check_id"),
+                   "豁免绑定当前 Check")
+    status = project.wf("status", "--task", task_id)
+    scope = status.facts.get("repair_scope") or {}
+    H.check((scope.get("conclusion") or {}).get("verdict") == "unavailable"
+            and (scope.get("conclusion") or {}).get("waived") is True
+            and (scope.get("conditions") or {}).get("C4_review_bound_pass") is True,
+            f"R301 状态应显示已豁免且 C4 满足：{scope.get('conclusion')}")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "R301 正常归档")
+    H.check(_tracked_clean(project), "R301 完成后已跟踪工作区与记录一致")
+    H.check("def sub" in project.git("show", "HEAD:src/calc.py").stdout,
+            "R301 归档提交包含实现的业务内容")
+    return "R301：人签豁免首次使用可完成且 verdict 仍为 unavailable"
+
+
+def r302_waiver_same_object_idempotent(env):
+    """R302：原豁免对应相同对象的重复执行按幂等处理。"""
+    project = _bootstrap_ready_project(env, "r302")
+    task_id, _ = _complex_task(project, title="R302 原对象幂等")
+    round_no, decl = _waiver_setup(project, task_id, "R302")
+    waiver, _data = _waiver_file(project, task_id, round_no, "waiver.json",
+                                 "reviewer 不可用，明确豁免本轮")
+    first = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+                       "--unavailable", decl, "--waiver", waiver)
+    with open(project.path(waiver), "rb") as handle:
+        waiver_bytes = handle.read()
+    retry = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+                       "--unavailable", decl, "--waiver", waiver)
+    H.expect_equal(retry.code, "WF_OK", "R302 同对象原决定重试应 WF_OK")
+    with open(project.path(waiver), "rb") as handle:
+        H.expect_equal(handle.read(), waiver_bytes, "R302 原豁免文件字节保持不变")
+    status = project.wf("status", "--task", task_id)
+    scope = status.facts.get("repair_scope") or {}
+    H.check((scope.get("conditions") or {}).get("C4_review_bound_pass") is True,
+            f"R302 重复执行后豁免仍绑定当前 Check：{scope}")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "R302 归档")
+    return "R302：同对象原豁免幂等重试保持可用与原始字节"
+
+
+def r303_old_waiver_invalid_after_recheck(env):
+    """R303：修改代码并重新 Check 后旧豁免失效，直接归档被拒。"""
+    project = _bootstrap_ready_project(env, "r303")
+    task_id, _ = _complex_task(project, title="R303 旧豁免失效")
+    round_no, decl = _waiver_setup(project, task_id, "R303")
+    waiver, old_data = _waiver_file(project, task_id, round_no, "waiver.json",
+                                    "reviewer 不可用，豁免原对象")
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--unavailable", decl, "--waiver", waiver)
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_WITH_SUB + "\n# R303 changed\n")
+    notes = H.review_notes(project, task_id, "R303 后续修改", "a1 由 v1 覆盖",
+                           name="notes-r303.json")
+    checked = project.wf("task-check", "--task", task_id, "--review-notes", notes)
+    new_check = checked.fact("check")
+    H.check(new_check and new_check != old_data.get("check_id"),
+            f"R303 重检应产生新 Check：{new_check} vs {old_data.get('check_id')}")
+    gate = project.wf("gate", "--due", "before_archive", "--task", task_id,
+                      expect="WF_REVIEW_UNAVAILABLE")
+    H.expect_equal(gate.code, "WF_REVIEW_UNAVAILABLE", "R303 gate 拒绝旧豁免")
+    denied = _archive_attempt(project, task_id, name="r303-attempt.json",
+                              expect="WF_REVIEW_UNAVAILABLE")
+    H.expect_equal(denied.code, "WF_REVIEW_UNAVAILABLE", "R303 归档拒绝旧豁免")
+    status = project.wf("status", "--task", task_id)
+    H.check((status.facts.get("repair_scope") or {}).get("conditions", {}).get(
+        "C4_review_bound_pass") is False, "R303 C4 不应沿用旧豁免")
+    return "R303：代码变化并重检后旧豁免失效，归档被拒"
+
+
+def r304_resubmit_old_waiver_rejected(env):
+    """R304：对新 Check 重交字节未变的旧豁免文件被拒，且不归档。"""
+    project = _bootstrap_ready_project(env, "r304")
+    task_id, _ = _complex_task(project, title="R304 重交旧豁免")
+    round_no, decl = _waiver_setup(project, task_id, "R304")
+    waiver, old_data = _waiver_file(project, task_id, round_no, "waiver.json",
+                                    "reviewer 不可用，豁免旧 Check")
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--unavailable", decl, "--waiver", waiver)
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_WITH_SUB + "\n# R304 changed\n")
+    notes = H.review_notes(project, task_id, "R304 修改", "a1 由 v1 覆盖",
+                           name="notes-r304.json")
+    project.wf("task-check", "--task", task_id, "--review-notes", notes)
+    head = project.git("rev-parse", "HEAD").stdout.strip()
+    replay = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+                        "--unavailable", decl, "--waiver", waiver, expect=None)
+    H.check(replay.code != "WF_OK" and replay.code == "WF_REVIEW_INVALID",
+            f"R304 重交旧豁免必须被拒：{replay.code}")
+    problems = replay.fact("problems") or []
+    H.check(any(item.get("check_binding") for item in problems),
+            f"R304 应指出 Check 身份绑定失配：{problems}")
+    gate = project.wf("gate", "--due", "before_archive", "--task", task_id,
+                      expect="WF_REVIEW_UNAVAILABLE")
+    H.expect_equal(gate.code, "WF_REVIEW_UNAVAILABLE", "R304 gate 拒绝")
+    denied = _archive_attempt(project, task_id, name="r304-attempt.json",
+                              expect="WF_REVIEW_UNAVAILABLE")
+    H.expect_equal(denied.code, "WF_REVIEW_UNAVAILABLE", "R304 真实归档被拒")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head,
+                   "R304 拒绝后不得产生提交")
+    H.check("# R304 changed" in open(project.path("src/calc.py"), encoding="utf-8").read(),
+            "R304 保留修改后的代码")
+    return "R304：字节未变的旧豁免不能用于新 Check，归档被拒"
+
+
+def r305_new_object_new_waiver(env):
+    """R305：新 Check 获得新的明确豁免后可正常推进并归档。"""
+    project = _bootstrap_ready_project(env, "r305")
+    task_id, _ = _complex_task(project, title="R305 新对象新豁免")
+    round_no, decl = _waiver_setup(project, task_id, "R305")
+    old_waiver, old_data = _waiver_file(project, task_id, round_no, "waiver-old.json",
+                                        "reviewer 不可用，豁免旧 Check")
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--unavailable", decl, "--waiver", old_waiver)
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_WITH_SUB + "\n# R305 changed\n")
+    notes = H.review_notes(project, task_id, "R305 修改", "a1 由 v1 覆盖",
+                           name="notes-r305.json")
+    project.wf("task-check", "--task", task_id, "--review-notes", notes)
+    new_waiver, new_data = _waiver_file(project, task_id, round_no, "waiver-new.json",
+                                        "确认新 Check 的豁免")
+    H.check(new_data.get("check_id") and new_data.get("check_id") != old_data.get("check_id"),
+            "R305 新骨架应绑定新的 Check 身份")
+    accepted = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+                          "--unavailable", decl, "--waiver", new_waiver)
+    H.expect_equal(accepted.fact("result", {}).get("verdict"), "unavailable",
+                   "R305 新豁免仍保留 unavailable")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "R305 正常归档")
+    H.check("# R305 changed" in project.git("show", "HEAD:src/calc.py").stdout,
+            "R305 归档提交包含新代码")
+    return "R305：新 Check 获得新豁免后正常归档"
+
+
+def r306_waiver_does_not_drop_blocking(env):
+    """R306：豁免与未关闭 blocking 同时存在时不得错误完成。"""
+    project = _bootstrap_ready_project(env, "r306")
+    task_id, _ = _complex_task(project, title="R306 豁免与 blocking")
+    H.authorize_export(project, task_id)
+    launch = project.wf("review-launch", "--task", task_id, "--implementation-cli", "dsh")
+    round_no = launch.fact("round")
+    _, report_path = H.review_context(project, task_id, agent="reviewer-a",
+                                      round_no=round_no)
+    H.write_review_report(report_path, task_id, round_no, verdict="fail",
+                          findings=BLOCKING)
+    project.wf("review-import", "--task", task_id, "--round", str(round_no))
+    decl = _unavailable_decl(project, task_id)
+    waiver, _data = _waiver_file(project, task_id, round_no, "waiver.json",
+                                 "reviewer 不可用，豁免本轮")
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--unavailable", decl, "--waiver", waiver)
+    status = project.wf("status", "--task", task_id)
+    scope = status.facts.get("repair_scope") or {}
+    H.check(any(item.get("finding_id") == "b1" for item in scope.get("open_blocking") or []),
+            f"R306 豁免后未关闭 blocking 仍应可见：{scope.get('open_blocking')}")
+    H.check((scope.get("conditions") or {}).get("C2_no_open_blocking") is False,
+            f"R306 C2 不得因豁免变成成立：{scope.get('conditions')}")
+    gate = project.wf("gate", "--due", "before_archive", "--task", task_id, expect=None)
+    blockers = gate.fact("archive_blockers") or []
+    H.check(any(item.get("code") == "WF_UNRESOLVED_BLOCKING" for item in blockers),
+            f"R306 gate 应明示归档前 blocking 阻断：{gate.facts}")
+    H.check("wf-finish" not in (gate.next or "") and "可收工" not in (gate.next or ""),
+            f"R306 gate 不得建议直接收工：{gate.next}")
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out",
+                       f".wf/.runtime/drafts/{task_id}/r306-draft.json")
+    missing = draft.fact("missing_gates") or []
+    H.check(any(item.get("code") == "WF_UNRESOLVED_BLOCKING" for item in missing),
+            f"R306 归档预览必须列出未关闭 blocking 的阻断：{missing}")
+    H.check("缺项" in (draft.next or ""),
+            f"R306 归档预览不得宣称可直接正常完成：{draft.next}")
+    denied = _archive_attempt(project, task_id, name="r306-attempt.json",
+                              expect="WF_UNRESOLVED_BLOCKING")
+    H.expect_equal(denied.code, "WF_UNRESOLVED_BLOCKING", "R306 归档拒绝未关闭 blocking")
+    return "R306：豁免不放行未关闭 blocking，归档被拒且指引准确"
+
+
+def r307_batch_three_adds_recover(env):
+    """R307：三条规则同批新增，第三条失败；原请求重试后全部完成。"""
+    project = _bootstrap_ready_project(env, "r307")
+    paths = [".wf/spec/rules/a.md", ".wf/spec/rules/b.md", ".wf/spec/rules/extra/c.md"]
+    task_id = _new_spec_task(project, "R307 批量三条新增", paths)
+    changes = [{"operation": "add", "new_paths": [path],
+                "content": _spec_rule_text(["src/calc.py"], f"R307-BODY-{idx}")}
+               for idx, path in enumerate(paths)]
+    changes_rel = _write_changes(project, task_id, changes)
+    os.makedirs(project.path(".wf/spec/rules/extra"), exist_ok=True)
+    head = project.git("rev-parse", "HEAD").stdout.strip()
+    os.chmod(project.path(".wf/spec/rules/extra"), 0o555)
+    try:
+        project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                   expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec/rules/extra"), 0o755)
+    H.check(os.path.exists(project.path(paths[0]))
+            and os.path.exists(project.path(paths[1]))
+            and not os.path.exists(project.path(paths[2])),
+            "R307 首次失败应保留前两项并缺第三项")
+    retried = project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
+    H.check(all(os.path.exists(project.path(path)) for path in paths),
+            "R307 原请求重试后三条规则都应存在")
+    index = open(project.path(".wf/spec/index.md"), encoding="utf-8").read()
+    for rel in paths:
+        H.check(f"]({rel})" in index, f"R307 索引缺少 {rel}")
+        for checklist in (".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md"):
+            text = open(project.path(checklist), encoding="utf-8").read()
+            H.check(f"]({rel})" in text, f"R307 {checklist} 缺少 {rel}")
+    H.check("R307-BODY-2" in open(project.path(paths[2]), encoding="utf-8").read(),
+            "R307 第三项正文应为计划内容")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head,
+                   "R307 恢复不应自行提交")
+    return "R307：同批三条新增在第三项失败后可由原请求完整恢复"
+
+
+def r308_single_change_two_targets_recover(env):
+    """R308：单个变更包含两个目标，第二项失败后保留第一项并恢复第二项。"""
+    project = _bootstrap_ready_project(env, "r308")
+    first, second = ".wf/spec/rules/a.md", ".wf/spec/rules/extra/c.md"
+    task_id = _new_spec_task(project, "R308 单变更双目标", [first, second])
+    changes = [{"operation": "add", "new_paths": [first, second],
+                "content": _spec_rule_text(["src/calc.py"], "R308-BODY")}]
+    changes_rel = _write_changes(project, task_id, changes)
+    os.makedirs(project.path(".wf/spec/rules/extra"), exist_ok=True)
+    head = project.git("rev-parse", "HEAD").stdout.strip()
+    os.chmod(project.path(".wf/spec/rules/extra"), 0o555)
+    try:
+        project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                   expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec/rules/extra"), 0o755)
+    H.check(os.path.exists(project.path(first)) and not os.path.exists(project.path(second)),
+            "R308 首次失败应只写入第一个目标")
+    project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
+    H.check(os.path.exists(project.path(first)) and os.path.exists(project.path(second)),
+            "R308 重试后两个目标都应写入")
+    index = open(project.path(".wf/spec/index.md"), encoding="utf-8").read()
+    H.check(f"]({first})" in index and f"]({second})" in index,
+            f"R308 索引应包含两个目标：{index[:400]}")
+    for checklist in (".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md"):
+        text = open(project.path(checklist), encoding="utf-8").read()
+        H.check(f"]({first})" in text and f"]({second})" in text,
+                f"R308 {checklist} 应包含两个目标")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head,
+                   "R308 恢复不应自行提交")
+    return "R308：单变更双目标部分成功后逐目标跳过/补齐"
+
+
+def r309_multi_changes_same_index(env):
+    """R309：多个变更连续操作同一索引，部分完成后原请求恢复。"""
+    project = _bootstrap_ready_project(env, "r309")
+    rule_rel = ".wf/spec/rules/r.md"
+    _seed_spec_rule(project, rule_rel, ["src/calc.py"], "R309-V1", index=True)
+    new_a, new_b = ".wf/spec/rules/a.md", ".wf/spec/rules/sub/b.md"
+    task_id = _new_spec_task(project, "R309 多变更同索引", [rule_rel, new_a, new_b])
+    before = project.wf("spec", "--file", rule_rel).fact("digest")
+    changes = [
+        {"operation": "add", "new_paths": [new_a],
+         "content": _spec_rule_text(["src/calc.py"], "R309-A")},
+        {"operation": "add", "new_paths": [new_b],
+         "content": _spec_rule_text(["src/calc.py"], "R309-B")},
+        {"operation": "update", "new_paths": [rule_rel],
+         "content": _spec_rule_text(["src/calc.py"], "R309-R2"),
+         "before_digests": [before]},
+    ]
+    changes_rel = _write_changes(project, task_id, changes)
+    os.makedirs(project.path(".wf/spec/rules/sub"), exist_ok=True)
+    head = project.git("rev-parse", "HEAD").stdout.strip()
+    os.chmod(project.path(".wf/spec/rules/sub"), 0o555)
+    try:
+        project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                   expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec/rules/sub"), 0o755)
+    H.check(os.path.exists(project.path(new_a)) and not os.path.exists(project.path(new_b)),
+            "R309 首次失败应只完成第一项")
+    project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
+    H.check(all(os.path.exists(project.path(rel)) for rel in (new_a, new_b, rule_rel)),
+            "R309 重试后全部目标存在")
+    H.check("R309-R2" in open(project.path(rule_rel), encoding="utf-8").read(),
+            "R309 更新的正文应生效")
+    index = open(project.path(".wf/spec/index.md"), encoding="utf-8").read()
+    for rel in (new_a, new_b, rule_rel):
+        H.check(f"]({rel})" in index, f"R309 索引缺少 {rel}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head,
+                   "R309 恢复不应自行提交")
+    return "R309：多个变更连续操作同一索引可识别合法进度并恢复"
+
+
+def r310_other_task_updates_shared_index(env):
+    """R310：恢复期间另一任务更新共享索引，保留双方内容并合法恢复。"""
+    project = _bootstrap_ready_project(env, "r310")
+    prior_rel = ".wf/spec/rules/a-prior.md"
+    a_rel = ".wf/spec/rules/a.md"
+    b_rel = ".wf/spec/rules/b.md"
+    _seed_spec_rule(project, prior_rel, ["src/calc.py"], "R310-PRIOR-1", index=True)
+    shared_paths = (".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
+                    ".wf/spec/quality-checklist.md")
+    before_shared = {rel: open(project.path(rel), "rb").read() for rel in shared_paths}
+    task_a = _new_spec_task(project, "R310 任务 A", [prior_rel, a_rel])
+    task_b = _new_spec_task(project, "R310 任务 B", [b_rel])
+    prior_digest = project.wf("spec", "--file", prior_rel).fact("digest")
+    ch_a_prior = _write_changes(project, task_a, [{
+        "operation": "update", "new_paths": [prior_rel],
+        "before_digests": [prior_digest],
+        "content": _spec_rule_text(["src/calc.py"], "R310-PRIOR-2")}])
+    project.wf("spec-update", "--task", task_a, "--changes", ch_a_prior)
+    H.check(all(open(project.path(rel), "rb").read() == before_shared[rel]
+                for rel in shared_paths),
+            "R310 A 仅更新已登记规则正文时不应改写三个共享结构文件")
+    ch_a = _write_changes(project, task_a, [{
+        "operation": "add", "new_paths": [a_rel],
+        "content": _spec_rule_text(["src/calc.py"], "R310-A")}])
+    ch_b = _write_changes(project, task_b, [{
+        "operation": "add", "new_paths": [b_rel],
+        "content": _spec_rule_text(["src/calc.py"], "R310-B")}])
+    os.makedirs(project.path(".wf/spec/rules"), exist_ok=True)
+    os.chmod(project.path(".wf/spec"), 0o555)
+    try:
+        project.wf("spec-update", "--task", task_a, "--changes", ch_a,
+                   expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec"), 0o755)
+    H.check(os.path.exists(project.path(a_rel)), "R310 A 的规则正文已写入")
+    H.check(all(open(project.path(rel), "rb").read() == before_shared[rel]
+                for rel in shared_paths),
+            "R310 A 失败后三个共享结构文件仍未被改写")
+    project.wf("spec-update", "--task", task_b, "--changes", ch_b)
+    index_b = open(project.path(".wf/spec/index.md"), encoding="utf-8").read()
+    H.check(f"]({b_rel})" in index_b and f"]({a_rel})" not in index_b,
+            "R310 B 独立完成索引同步，只含 B 的条目")
+    # A 的交付归属只包含自己实际写入的路径，不把他任务刚写的共享结构文件算成自己的。
+    status_a = project.wf("status", "--task", task_a)
+    delivery = (status_a.facts.get("delivery") or {}).get("path_list") or []
+    H.check(a_rel in delivery, f"R310 A 的交付应包含已写入的 {a_rel}：{delivery}")
+    H.check(prior_rel in delivery,
+            f"R310 A 的交付应包含自己更新过的 {prior_rel}：{delivery}")
+    for shared in (".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
+                   ".wf/spec/quality-checklist.md"):
+        H.check(shared not in delivery,
+                f"R310 A 的交付不得把其他任务写入的 {shared} 归给自己：{delivery}")
+    draft_a = project.wf("archive", "--task", task_a, "--draft")
+    commit_subjects = []
+    for entry in draft_a.fact("draft") or []:
+        if entry.get("choice") != "commit":
+            continue
+        subject = entry.get("subject")
+        commit_subjects.extend(subject if isinstance(subject, list) else [subject])
+    H.check(prior_rel in commit_subjects and a_rel in commit_subjects,
+            f"R310 归档草稿的提交面应包含 A 实际写过的路径：{commit_subjects}")
+    for shared in shared_paths:
+        H.check(shared not in commit_subjects,
+                f"R310 归档草稿不得把其他任务写入的 {shared} 列入 A 的提交：{commit_subjects}")
+    project.wf("spec-update", "--task", task_a, "--changes", ch_a)
+    index = open(project.path(".wf/spec/index.md"), encoding="utf-8").read()
+    H.check(f"]({a_rel})" in index and f"]({b_rel})" in index,
+            "R310 恢复合并后索引同时保留 A 与 B 的条目")
+    H.check("R310-PRIOR-2" in open(project.path(prior_rel), encoding="utf-8").read(),
+            "R310 A 先前更新的规则正文保持生效")
+    for checklist in (".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md"):
+        text = open(project.path(checklist), encoding="utf-8").read()
+        H.check(f"]({a_rel})" in text and f"]({b_rel})" in text,
+                f"R310 {checklist} 应保留 A 与 B 两项")
+    H.check("R310-B" in open(project.path(b_rel), encoding="utf-8").read(),
+            "R310 B 的规则正文保持不变")
+    return "R310：其他任务更新共享索引后，原任务受控合并恢复且不丢双方内容"
+
+
+def r311_unknown_content_not_overwritten(env):
+    """R311：恢复时目标出现未知内容，保留现场并拒绝覆盖。"""
+    project = _bootstrap_ready_project(env, "r311")
+    rel = ".wf/spec/rules/a.md"
+    task_id = _new_spec_task(project, "R311 未知内容", [rel])
+    changes_rel = _write_changes(project, task_id, [{
+        "operation": "add", "new_paths": [rel],
+        "content": _spec_rule_text(["src/calc.py"], "R311-EXPECTED")}])
+    os.makedirs(project.path(".wf/spec/rules"), exist_ok=True)
+    os.chmod(project.path(".wf/spec"), 0o555)
+    try:
+        project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                   expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec"), 0o755)
+    with open(project.path(rel), "w", encoding="utf-8") as handle:
+        handle.write("unknown by someone else\n")
+    replay = project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                        expect="WF_SEMANTIC_DECISION")
+    H.expect_equal(replay.code, "WF_SEMANTIC_DECISION", "R311 未知内容必须拒绝")
+    H.expect_equal(open(project.path(rel), encoding="utf-8").read(),
+                   "unknown by someone else\n", "R311 未知内容保留现场")
+    index = open(project.path(".wf/spec/index.md"), encoding="utf-8").read()
+    H.check(f"]({rel})" not in index, "R311 不得把未知内容同步进索引")
+    return "R311：未知内容保留现场，旧计划拒绝覆盖"
+
+
+def r312_no_update_during_pending(env):
+    """R312：未完成规范操作后显式 no-update 被拒，恢复后才可正确处置。"""
+    project = _bootstrap_ready_project(env, "r312")
+    rel = ".wf/spec/rules/a.md"
+    task_id = _new_spec_task(project, "R312 no-update", [rel])
+    changes_rel = _write_changes(project, task_id, [{
+        "operation": "add", "new_paths": [rel],
+        "content": _spec_rule_text(["src/calc.py"], "R312-BODY")}])
+    os.makedirs(project.path(".wf/spec/rules"), exist_ok=True)
+    os.chmod(project.path(".wf/spec"), 0o555)
+    try:
+        project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                   expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec"), 0o755)
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "独立验证")
+    H.check("spec-update" in (checked.next or "") and "wf-finish" not in (checked.next or ""),
+            f"R312 未完成规范时 Check 不得建议收工：{checked.next}")
+    status = project.wf("status", "--task", task_id)
+    knowledge = (status.facts.get("task") or {}).get("knowledge")
+    H.check(not (isinstance(knowledge, dict) and knowledge.get("decision") == "no-update"),
+            f"R312 自动 no-update 不得在未完成规范操作时登记：{knowledge}")
+    rejected = project.wf("task-knowledge", "--task", task_id, "--decision", "no-update",
+                          expect="WF_ACTION_INCOMPLETE")
+    H.expect_equal(rejected.code, "WF_ACTION_INCOMPLETE", "R312 显式 no-update 应被拒")
+    H.check(rejected.fact("pending_spec_update") is not None,
+            f"R312 拒绝应指出未完成规范计划：{rejected.facts}")
+    project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
+    contradiction = project.wf("task-knowledge", "--task", task_id, "--decision", "no-update",
+                              expect="WF_RECORD_INVALID")
+    H.expect_equal(contradiction.code, "WF_RECORD_INVALID",
+                   "R312 已发生规范变化后 no-update 仍应被拒")
+    updated = project.wf("task-knowledge", "--task", task_id, "--decision", "updated")
+    H.expect_equal(updated.code, "WF_OK", "R312 恢复后可登记 updated")
+    return "R312：未完成与已变更规范都不接受错误 no-update 声明"
+
+
+def r313_pending_allows_check_pause_resume(env):
+    """R313：未完成规范操作后 Check、暂停、恢复可用，原责任不丢失且不误报可收工。"""
+    project = _bootstrap_ready_project(env, "r313")
+    rel = ".wf/spec/rules/a.md"
+    task_id = _new_spec_task(project, "R313 生命周期", [rel])
+    changes_rel = _write_changes(project, task_id, [{
+        "operation": "add", "new_paths": [rel],
+        "content": _spec_rule_text(["src/calc.py"], "R313-BODY")}])
+    _, head = _spec_failure_state(project, task_id, [rel], changes_rel,
+                                  fail_dir=".wf/spec")
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "独立检查")
+    H.check("spec-update" in (checked.next or "") and "wf-finish" not in (checked.next or ""),
+            f"R313 Check 后下一步应保留规范恢复责任：{checked.next}")
+    paused = project.wf("task-pause", "--task", task_id, "--reason", "人工暂停检查")
+    H.check("task-resume" in (paused.next or ""), f"R313 暂停出口应可恢复：{paused.next}")
+    resumed = project.wf("task-resume", "--task", task_id)
+    H.check("spec-update" in (resumed.next or ""),
+            f"R313 恢复后应指回原规范恢复入口：{resumed.next}")
+    status = project.wf("status", "--task", task_id)
+    H.check((status.facts.get("task") or {}).get("pending_spec_update") is not None,
+            "R313 暂停/恢复不得丢失规范局部恢复计划")
+    short = project.wf("status", "--task", task_id, "--short")
+    H.check("spec-update" in (short.next or "") and "wf-finish" not in (short.next or ""),
+            f"R313 短视图不得建议收工：{short.next}")
+    gate = project.wf("gate", "--due", "before_archive", "--task", task_id,
+                      expect="WF_ACTION_INCOMPLETE")
+    H.expect_equal(gate.code, "WF_ACTION_INCOMPLETE", "R313 gate 不误报可完成")
+    denied = _archive_attempt(project, task_id, name="r313-attempt.json",
+                              expect="WF_ACTION_INCOMPLETE")
+    H.expect_equal(denied.code, "WF_ACTION_INCOMPLETE", "R313 正式归档被拦截")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head,
+                   "R313 期间不得产生提交")
+    return "R313：未完成规范期间独立 Check/暂停/恢复可用，责任保留且不误报完成"
+
+
+def r314_archive_draft_pending_not_complete(env):
+    """R314：归档前仍有局部恢复计划时，各视图不误报正式可完成。"""
+    project = _bootstrap_ready_project(env, "r314")
+    rel = ".wf/spec/rules/a.md"
+    task_id = _new_spec_task(project, "R314 归档预览", [rel])
+    changes_rel = _write_changes(project, task_id, [{
+        "operation": "add", "new_paths": [rel],
+        "content": _spec_rule_text(["src/calc.py"], "R314-BODY")}])
+    _, head = _spec_failure_state(project, task_id, [rel], changes_rel,
+                                  fail_dir=".wf/spec")
+    project.wf("task-check", "--task", task_id, "--self-review", "独立检查")
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out",
+                       f".wf/.runtime/drafts/{task_id}/r314-draft.json")
+    H.check(draft.fact("pending_spec_update") is not None,
+            f"R314 归档预览必须显示局部恢复计划：{draft.facts}")
+    H.check("spec-update" in (draft.next or ""),
+            f"R314 归档预览下一步必须指向恢复：{draft.next}")
+    gate = project.wf("gate", "--due", "before_archive", "--task", task_id,
+                      expect="WF_ACTION_INCOMPLETE")
+    H.expect_equal(gate.code, "WF_ACTION_INCOMPLETE", "R314 gate 不误报可完成")
+    ready = project.wf("ready")
+    entry = next((item for item in (ready.facts.get("tasks") or [])
+                  if item.get("id") == task_id), {})
+    H.check(entry.get("ready") is False and "WF_ACTION_INCOMPLETE" in (entry.get("blockers") or []),
+            f"R314 ready 不得把该任务报成可直接接续：{entry}")
+    denied = _archive_attempt(project, task_id, name="r314-attempt.json",
+                              expect="WF_ACTION_INCOMPLETE")
+    H.expect_equal(denied.code, "WF_ACTION_INCOMPLETE", "R314 正式归档拦截")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head,
+                   "R314 不得提交")
+    return "R314：归档前局部恢复计划在 status/gate/ready/archive 预览一致可见"
+
+
+def r315_human_disposition_then_archive(env):
+    """R315：人工处置未知内容后，原变更恢复并正常归档且任务与 Git 一致。"""
+    project = _bootstrap_ready_project(env, "r315")
+    rel = ".wf/spec/rules/a.md"
+    task_id = _new_spec_task(project, "R315 人工处置归档", [rel])
+    content = _spec_rule_text(["src/calc.py"], "R315-BODY")
+    changes_rel = _write_changes(project, task_id, [{
+        "operation": "add", "new_paths": [rel], "content": content}])
+    _spec_failure_state(project, task_id, [rel], changes_rel, fail_dir=".wf/spec")
+    with open(project.path(rel), "w", encoding="utf-8") as handle:
+        handle.write("unknown content to dispose\n")
+    rejected = project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                          expect="WF_SEMANTIC_DECISION")
+    H.expect_equal(rejected.code, "WF_SEMANTIC_DECISION", "R315 未处置前被拒")
+    # 人工处置：确认保留本任务目标内容，按计划恢复（把未知占位去掉）。
+    os.remove(project.path(rel))
+    project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
+    H.check("R315-BODY" in open(project.path(rel), encoding="utf-8").read(),
+            "R315 人工处置后目标恢复为计划内容")
+    project.wf("task-check", "--task", task_id, "--self-review", "独立检查通过")
+    project.wf("task-knowledge", "--task", task_id, "--decision", "updated")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "R315 正常归档")
+    H.check("R315-BODY" in project.git("show", "HEAD:" + rel).stdout,
+            "R315 HEAD 包含恢复后的规范文件")
+    H.check(".wf/spec/rules/a.md" in project.git("show", "HEAD:.wf/spec/index.md").stdout,
+            "R315 HEAD 索引包含该规则")
+    H.check(_tracked_clean(project), "R315 归档后已跟踪工作树与记录一致")
+    H.check("R315-BODY" not in project.git("diff", "HEAD", "--",
+                                           ".wf/spec/rules/a.md").stdout,
+            "R315 工作树规范文件无未提交差异")
+    return "R315：人工处置完成后原变更恢复、正常归档且 Git 结果一致"
+
+
+def r316_paused_task_check_classification(env):
+    """R316：暂停任务误操作 Check 使用动作未完成分类，不伪造新的人裁需要。"""
+    project = _bootstrap_ready_project(env, "r316")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "R316 暂停分类")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    project.wf("task-pause", "--task", task_id, "--reason", "人主动暂停")
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "x",
+                         expect="WF_ACTION_INCOMPLETE")
+    H.expect_equal(checked.code, "WF_ACTION_INCOMPLETE", "R316 暂停 Check 分类")
+    H.check(checked.code != "WF_SEMANTIC_DECISION", "R316 不得报为需要新的人裁决定")
+    H.check("task-resume" in (checked.next or ""),
+            f"R316 出口应指向 task-resume：{checked.next}")
+    verify = project.wf("task-check", "--task", task_id, "--run-verification", "v1",
+                        expect="WF_ACTION_INCOMPLETE")
+    H.expect_equal(verify.code, "WF_ACTION_INCOMPLETE", "R316 暂停单项验证分类")
+    resumed = project.wf("task-resume", "--task", task_id)
+    H.check("task-check" in (resumed.next or ""),
+            f"R316 恢复后应回到 Check：{resumed.next}")
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write("def add(a, b):\n    return a + b  # R316\n")
+    done = project.wf("task-check", "--task", task_id, "--self-review", "恢复后检查")
+    H.check(done.code == "WF_OK", "R316 恢复后 Check 正常完成")
+    return "R316：暂停任务操作 Check 使用可执行的动作未完成分类"
+
+
+def r317_unknown_config_key_warning(env):
+    """R317：未知配置键拼写错误给出可见警告、建议与实际生效默认值。"""
+    project = _bootstrap_ready_project(env, "r317")
+    cfg_rel = ".wf/project-config.json"
+    cfg_path = project.path(cfg_rel)
+    data = json.load(open(cfg_path, encoding="utf-8"))
+    data.pop("verification_timeout_seconds", None)
+    data["verification_timout_seconds"] = 0
+    with open(cfg_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    raw_before = open(cfg_path, "rb").read()
+    status = project.wf("status")
+    warnings = status.warnings
+    matched = [item for item in warnings
+               if isinstance(item, dict) and item.get("key") == "verification_timout_seconds"]
+    H.check(matched, f"R317 status 应给出未知键警告：{warnings}")
+    warning = matched[0]
+    H.expect_equal(warning.get("suggestion"), "verification_timeout_seconds",
+                   "R317 拼写建议")
+    H.expect_equal(warning.get("effective_default"), 1800, "R317 实际生效默认值")
+    H.check("verification_timeout_seconds" in (warning.get("message") or "")
+            and "1800" in (warning.get("message") or ""),
+            f"R317 警告文案应展示生效键与默认值：{warning}")
+    inspect_view = project.wf("inspect")
+    H.check(any(isinstance(item, dict) and item.get("area") == "project_config"
+                and item.get("key") == "verification_timout_seconds"
+                for item in inspect_view.warnings),
+            f"R317 inspect 也应显示未知键警告：{inspect_view.warnings}")
+    H.expect_equal(open(cfg_path, "rb").read(), raw_before,
+                   "R317 不自动修改用户配置")
+    # 已知字段非法值维持既有局部阻断：spec 输出预算为 0 时 spec 读取被拒。
+    data2 = json.load(open(cfg_path, encoding="utf-8"))
+    data2["spec_output_codepoints"] = 0
+    with open(cfg_path, "w", encoding="utf-8") as handle:
+        json.dump(data2, handle, ensure_ascii=False, indent=2)
+    blocked = project.wf("spec", "--file", ".wf/spec/index.md", expect="WF_RECORD_INVALID")
+    H.expect_equal(blocked.code, "WF_RECORD_INVALID", "R317 已知键非法保持局部阻断")
+    return "R317：未知配置键可见警告与拼写建议，保留用户配置且已知非法值仍阻断"
+
+
+def _concurrency_task(project, title, path):
+    created = project.wf("task-new", "--kind", "ordinary", "--title", title)
+    task_id = created.fact("task_id")
+    block = H.plan_block(
+        [path],
+        [{"id": "a1", "statement": "独立验证命令正常完成", "verification_ids": ["v1"]}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-c", "import time; time.sleep(2.5)"]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}])
+    H.write_prd(project, created, H.prd(
+        title, "独立任务并行", f"- `{path}`", "修改独立文件并验证",
+        "不改其他任务文件", block))
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path(path), "a", encoding="utf-8") as handle:
+        handle.write(f"# {title}\n")
+    return task_id
+
+
+def r318_independent_tasks_parallel(env):
+    """R318：两个独立任务正常并行，不产生不必要等待。"""
+    files = dict(_bootstrap_files())
+    files["a.txt"] = "a0\n"
+    files["b.txt"] = "b0\n"
+    project = H.create_project(env.root, "r318", files=files, deploy=env.deploy)
+    _run_bootstrap_chain(project, "bootstrap", BOOTSTRAP_PRD)
+    task_a = _concurrency_task(project, "R318 任务 A", "a.txt")
+    task_b = _concurrency_task(project, "R318 任务 B", "b.txt")
+    outcome = {}
+
+    def run_a():
+        started = time.monotonic()
+        try:
+            outcome["result"] = project.wf("task-check", "--task", task_a,
+                                           "--self-review", "独立检查")
+        except Exception as exc:  # noqa: BLE001
+            outcome["error"] = exc
+        outcome["elapsed"] = time.monotonic() - started
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+    time.sleep(0.5)
+    pause_started = time.monotonic()
+    paused = project.wf("task-pause", "--task", task_b, "--reason", "并行暂停")
+    pause_elapsed = time.monotonic() - pause_started
+    worker.join(timeout=60)
+    H.check(not worker.is_alive(), "R318 任务 A 应正常结束")
+    H.check("error" not in outcome, f"R318 任务 A 出错：{outcome.get('error')}")
+    H.expect_equal(outcome.get("result").code, "WF_OK", "R318 A Check 成功")
+    H.check(outcome.get("elapsed", 0) >= 2.0,
+            f"R318 A 的验证应真实执行：{outcome.get('elapsed')}")
+    H.expect_equal(paused.code, "WF_OK", "R318 B 暂停成功")
+    H.check(pause_elapsed < 1.5,
+            f"R318 B 暂停不应等待 A 的验证完成：{pause_elapsed:.2f}s")
+    status_b = project.wf("status", "--task", task_b)
+    H.check((status_b.facts.get("task") or {}).get("paused") is True,
+            "R318 B 暂停标记应成立")
+    return f"R318：独立任务并行，B 暂停耗时 {pause_elapsed:.2f}s 未等待 A 验证"
+
+
+def r319_upgrade_from_087_continues(env):
+    """R319：0.0.87 当前 schema 项目升级到候选后任务正常接续。"""
+    sub_root = os.path.join(env.root, "r319")
+    legacy = H.Environment(root=sub_root, deploy="wf-v0.0.87")
+    try:
+        project = _bootstrap_ready_project(legacy, "r319")
+        with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+            handle.write(CALC_BUGGY)
+        project.git("commit", "-qam", "introduce bug under 0.0.87")
+        created = project.wf("task-new", "--kind", "ordinary", "--title", "升级接续")
+        task_id = created.fact("task_id")
+        H.write_prd(project, created, BUGFIX_PRD)
+        H.approve(project, task_id, quote="批准修复方案")
+        project.wf("task-start", "--task", task_id)
+        with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+            handle.write(CALC_OK)
+        project.wf("task-check", "--task", task_id, "--self-review", "0.87 下检查通过")
+        H.upgrade_project(project, "dev")
+        status = project.wf("status", "--task", task_id)
+        H.check((status.facts.get("task") or {}).get("phase") == "finish",
+                f"R319 升级后任务应停留在可接续的 finish：{status.facts.get('task')}")
+        H.check("task-check" in (status.next or ""),
+                f"R319 升级后规则版本变化应指向重检：{status.next}")
+        rechecked = project.wf("task-check", "--task", task_id,
+                               "--self-review", "升级后重新检查通过")
+        H.expect_equal(rechecked.code, "WF_OK", "R319 升级后重检成功")
+        archived = H.archive(project, task_id)
+        H.expect_equal(archived.facts.get("terminal"), "normal", "R319 升级后正常归档")
+        H.check("return a + b" in project.git("show", "HEAD:src/calc.py").stdout,
+                "R319 升级后归档提交包含修复结果")
+        H.check(_tracked_clean(project), "R319 升级接续完成后已跟踪工作区干净")
+    finally:
+        legacy.cleanup()
+    return "R319：0.0.87 项目升级后任务继续检查并正常归档"
+
+
+def r320_cross_file_dev_and_user_staging(env):
+    """R320：跨文件真实开发并保留用户独立暂存的其他工作。"""
+    project = _bootstrap_ready_project(env, "r320")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# user staged readme\n")
+    project.git("add", "README.md")
+    block = H.plan_block(
+        ["src/calc.py", "src/ops.py"],
+        [{"id": "a1", "statement": "add 与依赖 src/ops.py 的 mul 均返回正确结果",
+          "verification_ids": ["v1"]}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-c",
+                                  "from src.calc import add, mul; "
+                                  "assert add(1, 2) == 3; assert mul(2, 3) == 6"]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}])
+    prd = H.prd(
+        "跨文件实现加法与乘法",
+        "在 `src/ops.py` 实现乘法，并在 `src/calc.py` 导入后提供 `mul`，同一验收覆盖两个相互依赖的文件。",
+        "- `src/calc.py`\n- `src/ops.py`",
+        "实现 `src/ops.py` 的 `multiply`，在 `src/calc.py` 导入并封装为 `mul`；保留 `add` 求和。",
+        "不改测试、README，不新增依赖。",
+        block)
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "R320 真实开发")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, prd)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "ops.py"), "w", encoding="utf-8") as handle:
+        handle.write("def multiply(a, b):\n    return a * b\n\n# R320 helper change\n")
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write("from src.ops import multiply\n\n"
+                     "def add(a, b):\n    return a + b\n\n"
+                     "def mul(a, b):\n    return multiply(a, b)\n\n"
+                     "# R320 real change\n")
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "原有测试通过")
+    H.expect_equal(checked.code, "WF_OK", "R320 Check 通过")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "R320 归档正常")
+    head_calc = project.git("show", "HEAD:src/calc.py").stdout
+    head_ops = project.git("show", "HEAD:src/ops.py").stdout
+    H.check("R320 real change" in head_calc and "from src.ops import multiply" in head_calc,
+            "R320 跨文件业务修改进入提交：src/calc.py 依赖 src/ops.py")
+    H.check("R320 helper change" in head_ops,
+            "R320 同一任务修改的第二个业务文件进入提交")
+    H.check(project.git("show", "HEAD:README.md").stdout == "# demo project\n",
+            "R320 用户暂存的 README 不得被提交")
+    staged = project.git("diff", "--cached", "--name-only").stdout.splitlines()
+    H.check("README.md" in staged, f"R320 用户暂存必须保留：{staged}")
+    H.check("# user staged readme" in project.git("show", ":README.md").stdout,
+            "R320 暂存区 README 内容保持用户版本")
+    H.check(open(project.path("README.md"), encoding="utf-8").read() == "# user staged readme\n",
+            "R320 工作树 README 内容未被破坏")
+    unstaged = project.git("diff", "--name-only").stdout.splitlines()
+    H.check(not unstaged, f"R320 除用户暂存外不应有未暂存差异：{unstaged}")
+    staged_all = project.git("diff", "--cached", "--name-only").stdout.splitlines()
+    H.check(staged_all == ["README.md"],
+            f"R320 暂存区应只保留用户独立暂存的 README：{staged_all}")
+    return "R320：跨文件开发正常交付，用户独立暂存的文件与内容保持不变"
 
 
 REGISTRY = [
@@ -10473,4 +11312,44 @@ REGISTRY = [
                p07_spec_partial_failure_operation_matrix),
     H.Scenario("P08", "复杂审查不可用：人签豁免绑定 Check 后可收工",
                p08_review_unavailable_human_waiver),
+    H.Scenario("R301", "R301：人签豁免首次使用合法完成且 verdict 保持 unavailable",
+               r301_waiver_first_use),
+    H.Scenario("R302", "R302：同对象原豁免幂等重试保持可用",
+               r302_waiver_same_object_idempotent),
+    H.Scenario("R303", "R303：代码变化重检后旧豁免失效，归档被拒",
+               r303_old_waiver_invalid_after_recheck),
+    H.Scenario("R304", "R304：对新 Check 重交旧豁免文件被拒",
+               r304_resubmit_old_waiver_rejected),
+    H.Scenario("R305", "R305：新 Check 获得新豁免后正常归档",
+               r305_new_object_new_waiver),
+    H.Scenario("R306", "R306：豁免不放行未关闭 blocking",
+               r306_waiver_does_not_drop_blocking),
+    H.Scenario("R307", "R307：同批三条新增第三项失败后原请求恢复",
+               r307_batch_three_adds_recover),
+    H.Scenario("R308", "R308：单变更双目标失败后逐目标恢复",
+               r308_single_change_two_targets_recover),
+    H.Scenario("R309", "R309：多个变更连续操作同一索引可恢复",
+               r309_multi_changes_same_index),
+    H.Scenario("R310", "R310：其他任务更新共享索引后受控合并恢复",
+               r310_other_task_updates_shared_index),
+    H.Scenario("R311", "R311：恢复时未知内容保留现场并拒绝覆盖",
+               r311_unknown_content_not_overwritten),
+    H.Scenario("R312", "R312：未完成/已变更规范拒绝错误 no-update",
+               r312_no_update_during_pending),
+    H.Scenario("R313", "R313：未完成规范时 Check/暂停/恢复可用且责任不丢失",
+               r313_pending_allows_check_pause_resume),
+    H.Scenario("R314", "R314：归档前仍有局部恢复计划不误报可完成",
+               r314_archive_draft_pending_not_complete),
+    H.Scenario("R315", "R315：人工处置后正常归档且任务与 Git 一致",
+               r315_human_disposition_then_archive),
+    H.Scenario("R316", "R316：暂停任务操作 Check 正确分类",
+               r316_paused_task_check_classification),
+    H.Scenario("R317", "R317：未知配置键拼写错误可见警告与生效默认值",
+               r317_unknown_config_key_warning),
+    H.Scenario("R318", "R318：两个独立任务正常并行不产生不必要等待",
+               r318_independent_tasks_parallel),
+    H.Scenario("R319", "R319：0.0.87 项目升级后任务正常接续",
+               r319_upgrade_from_087_continues),
+    H.Scenario("R320", "R320：跨文件开发与用户独立暂存均保持",
+               r320_cross_file_dev_and_user_staging),
 ]

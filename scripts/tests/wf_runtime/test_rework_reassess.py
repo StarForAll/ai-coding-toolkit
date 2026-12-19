@@ -133,7 +133,7 @@ class ReworkDecisionBindingTest(unittest.TestCase):
         args = _Args(values={"--task": "2026-" + "a" * 32, "--decision": path})
         with self.assertRaises(tasks_mod.TaskError) as caught:
             tasks_mod.cmd_task_rework(object(), args)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("subject", caught.exception.facts["reason"])
 
 

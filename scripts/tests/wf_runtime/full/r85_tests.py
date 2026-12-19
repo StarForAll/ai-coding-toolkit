@@ -38,19 +38,28 @@ rec("R50-01 创建走暂存目录后原子发布", "含 .staging-",
 root = make_root()
 index = os.path.join(root, ".wf/spec/index.md")
 open(index, "w").write("# spec 索引\n\n## 规则\n\n- [a.md](.wf/spec/renamed.md)\n- [a.md](.wf/spec/renamed.md)\n")
-open(os.path.join(root, ".wf/spec/r.md"), "w").write("x\n")
-wf_spec._sync_index(root, add=".wf/spec/renamed.md")
+add_change = {"operation": "add", "new_paths": [".wf/spec/renamed.md"],
+              "content": "---\nschema_version: 1\npaths: [\"src/calc.py\"]\n"
+                         "status: \"active\"\nverified_at: \"2026-12-13\"\n"
+                         "author: \"human\"\ncounterexample: \"x\"\ncheck: \"true\"\n"
+                         "---\n\n# r\n"}
+before_images = wf_spec.capture_before_images(root, [add_change])
+wf_spec.validate_changes(root, [add_change], before_images=before_images)
+plan = wf_spec.build_change_plan(root, [add_change], before_images)
+wf_spec.apply_change_plan(root, [add_change], plan)
 text = open(index).read()
 rec("R50-08 同一目标不重复", "只有一条", text.count("](.wf/spec/renamed.md)"),
     text.count("](.wf/spec/renamed.md)") == 1)
 
 open(index, "w").write("# spec 索引\n\n## 规则\n\n```md\n- 未闭合\n")
+new_change = {"operation": "add", "new_paths": [".wf/spec/new.md"],
+              "content": add_change["content"]}
 try:
-    wf_spec._sync_index(root, add=".wf/spec/new.md")
+    wf_spec.validate_changes(root, [new_change])
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
-rec("R50-08b 未闭合围栏拒绝同步", "WF_SEMANTIC_DECISION", raised, raised == "WF_SEMANTIC_DECISION")
+rec("R50-08b 未闭合围栏拒绝同步", "WF_RECORD_INVALID", raised, raised == "WF_RECORD_INVALID")
 
 # ---- R50-09：disable 后像不可推定 → 明确出口 ----
 root2 = make_root()

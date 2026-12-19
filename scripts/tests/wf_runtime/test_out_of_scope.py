@@ -114,7 +114,7 @@ class OutOfScopeTest(unittest.TestCase):
         change = _add(".wf/out-of-scope/a.md", "b")
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.validate_changes(root, [change])
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("文件名必须与 concept 一致",
                       json.dumps(caught.exception.facts, ensure_ascii=False))
 

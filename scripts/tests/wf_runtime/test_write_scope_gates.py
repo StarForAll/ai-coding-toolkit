@@ -134,14 +134,14 @@ class WriteScopeGatesTest(unittest.TestCase):
         self._task(run_id=RUN_ID)
         self._run(closing={"mode": "abnormal"})
         self._bind(kind="run", obj_id=RUN_ID)
-        self._rejected("WF_SEMANTIC_DECISION")
+        self._rejected("WF_ACTION_INCOMPLETE")
 
     # -- 门禁 4：暂停冻结 ---------------------------------------------------
     def test_gate4_paused_freezes(self):
         self._task(run_id=RUN_ID)
         self._run(paused=True, paused_reason="休息")
         self._bind(kind="run", obj_id=RUN_ID)
-        self._rejected("WF_SEMANTIC_DECISION")
+        self._rejected("WF_ACTION_INCOMPLETE")
 
     # -- 门禁 5：终态 -------------------------------------------------------
     def test_gate5_terminal_rejected(self):

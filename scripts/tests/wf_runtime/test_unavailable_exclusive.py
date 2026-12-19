@@ -88,7 +88,7 @@ class UnavailableExclusiveTest(unittest.TestCase):
         declaration = self.files("unavailable.json", {"evidence": "机器不可用，无法取材料"})
         with self.assertRaises(review.ReviewError) as caught:
             review.decide(self.ctx, {"id": "t1"}, 1, plan, declaration)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
         self.assertIn("不能同批", caught.exception.facts["reason"])
         self.assertTrue(caught.exception.facts["exits"])        # 给了两步出口
         self.assertEqual((self.task_dir / "task.json").read_text(encoding="utf-8"), before)

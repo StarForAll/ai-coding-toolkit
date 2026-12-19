@@ -33,15 +33,24 @@ open(os.path.join(root, source), "w").write("content\n")
 before = digest("content\n")
 change = {"operation": "rename", "old_paths": [source], "new_paths": [target],
           "before_digests": [before], "reference_dispositions": []}
-wf_spec._apply_change(root, change, {"id": "t"}, [])
+before_images = wf_spec.capture_before_images(root, [change])
+wf_spec.validate_changes(root, [change], before_images=before_images)
+plan = wf_spec.build_change_plan(root, [change], before_images)
+wf_spec.apply_change_plan(root, [change], plan)
 index_text = open(os.path.join(root, ".wf/spec/index.md")).read()
 rec("A3-9 apply 支索引含新路径", "含 renamed.md", "renamed.md" in index_text, "renamed.md" in index_text)
 
 # skip 支：索引初始为空骨架（模拟上次同步失败）
 root2 = make_spec_root()
-os.rename(os.path.join(root, source), os.path.join(root, target)) if os.path.exists(os.path.join(root, source)) else None
-open(os.path.join(root2, target), "w").write("content\n")  # 源不在、目标在 = 已完成后像
-wf_spec._apply_change(root2, change, {"id": "t"}, [], resume=True)
+open(os.path.join(root2, source), "w").write("content\n")
+before_images2 = wf_spec.capture_before_images(root2, [change])
+wf_spec.validate_changes(root2, [change], before_images=before_images2)
+plan2 = wf_spec.build_change_plan(root2, [change], before_images2)
+os.rename(os.path.join(root2, source), os.path.join(root2, target))  # 源不在、目标在 = 已完成后像
+wf_spec.validate_changes(
+    root2, [change], resume=True, before_images=before_images2,
+    expected_after_by_change=plan2["expected_after_by_change"])
+wf_spec.apply_change_plan(root2, [change], plan2)
 index_text2 = open(os.path.join(root2, ".wf/spec/index.md")).read()
 rec("A3-9b skip 支索引也含新路径", "含 renamed.md", "renamed.md" in index_text2,
     "renamed.md" in index_text2)
@@ -53,8 +62,8 @@ before_rename_image = {"operation": "rename",
                        "sources": [{"path": source, "exists": True, "digest": before}],
                        "targets": [{"path": target, "exists": False, "digest": None}]}
 try:
-    wf_spec._apply_change(root3, change, {"id": "t"}, [], resume=True,
-                          before_image=before_rename_image)
+    wf_spec.validate_changes(root3, [change], resume=True,
+                             before_images=[before_rename_image])
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)

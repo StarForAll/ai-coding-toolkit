@@ -36,8 +36,8 @@ def runtime_path(root, key: str):
 def _replace_runtime(root, key: str, payload: dict):
     """整份写侧车（**只由 `update_runtime` 调用**，不对外）。
 
-    侧车承载本会话的本地意图（`pending_action`/`stop_request`）；合并写保证一个调用点
-    不会抹掉另一个调用点刚写的意图。
+    侧车承载该对象/请求键的本地意图（`pending_action`/`stop_request`）；按 key 共享而非
+    单会话私有，同键写入走合并写以免一个调用点抹掉另一个调用点刚写的意图。
     """
     try:
         records.write_json(runtime_path(root, key), payload)
@@ -72,20 +72,20 @@ def update_runtime(root, key: str, **fields):
 # 2026-12-05（写权降级批 1）：`task-new` / `run create` / `bind` 的父动作原本记在
 # `.wf/writer.json` 上。那是**共享**记录，写入必须避让他人（task-new 为此长出
 # `_skip_writer_write`，run create 漏了守卫直接覆盖别人的 action）。这些意图按定义
-# 就是**本会话的**（目标固定、只由本会话续做），所以归侧车：写入不再需要避让，
-# 中断续做语义不变（同一 key 同一文件）。
+# 就是**该对象/请求键的**（目标固定、按同一 key 续做），所以归侧车：写入不再需要避让，
+# 中断续做语义不变（同一 key 同一文件；同键并发依赖合并写，不承诺跨会话隔离）。
 PENDING_ACTION = "pending_action"
 
 
 def load_pending_action(root, key: str):
-    """读本会话未结案的父动作；缺失/损坏返回 None（不阻断，按无意图处理）。"""
+    """读该对象/请求键未结案的父动作；缺失/损坏返回 None（不阻断，按无意图处理）。"""
     runtime = load_runtime(root, key)
     action = (runtime or {}).get(PENDING_ACTION) if isinstance(runtime, dict) else None
     return action if isinstance(action, dict) else None
 
 
 def save_pending_action(root, key: str, action):
-    """写回本会话的父动作（每步落盘，中断可续）。写失败只降级可见。"""
+    """写回该对象/请求键的父动作（每步落盘，中断可续）。写失败只降级可见。"""
     return update_runtime(root, key, **{PENDING_ACTION: action})
 
 

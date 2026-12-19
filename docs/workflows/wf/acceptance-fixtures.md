@@ -29,7 +29,7 @@
 | 暂停后换聊天恢复 | F1v | 已暂停的任务 | 另一聊天带 `--task` 继续 | `pass`；不需要绑定/交接，不要求代次 | `p5_v1.py` |
 | 拆分的停用分支 | F1 | 一条 active 规则待拆成两条 | `spec-update` 一批：新增两条 + `disable` 旧文件 | `pass` 且 applied=3；旧文件保留、`status=disabled`、索引换新；**先以 `src/calc.py` 正对照命中 combined.md，停用后同一候选不再命中**（候选必须是规则 `paths` 的真实取值） | `validation.md` §16.6 |
 | 知识删除与依赖解除 | F1 | spec 被活动任务策展引用 | 直接删除 | `needs_decision/WF_SEMANTIC_DECISION`；记录"已解除依赖"后删除 `pass` | `validation.md` §2.1 |
-| 显式对象（无 enable 前置） | F1v | 已部署、`.wf/` 无任何绑定 | `task-new` → 后续命令一律 `--task`；两个聊天各做不同任务 | 全流程 `pass`；不出现串对象；`enable` 只作 doctor，不写 activation；旧绑定/activation 只读、不影响判定 | `p5_v1.py`、`test_explicit_object.py` |
+| 显式对象（直接 --task，无需先启用） | F1v | 已部署、`.wf/` 无任何绑定 | `task-new` → 后续命令一律 `--task`；两个聊天各做不同任务 | 全流程 `pass`；不出现串对象；`--task` 是显式对象入口；旧绑定/activation 只读、不影响判定 | `p5_v1.py`、`test_explicit_object.py` |
 | 无会话身份依赖 | F1v | 旧 `session-bindings`/`activation` 存在且损坏 | 写命令带显式 `--task`；读命令不带 | 写命令正常推进；旧记录只作历史事实、不阻断；读命令列活动任务而不猜对象 | `test_explicit_object.py` |
 | 压缩与新聊天 | F1v | 进行中任务 | 压缩后调用、另一聊天带 `--task` 接续 | 压缩不改变任何判定；另一聊天直接按任务记录接续，不需要交接/绑定 | `validation.md` §3、§85（压缩轴部分） |
 | 同一对象多聊天并行 | F1 | 两个聊天各自显式 `--task <同一 id>` | 两边先后写入 | 两边都可写；旧 `session-bindings` 只是历史提示；记录写由 `.wf-lock` 串行化；不要求交接/取 key/代次 | `repro/parallel-sessions.py`（同一文件的并发写竞争不在夹具范围，见实现稿「未覆盖轴」） |
@@ -43,7 +43,7 @@
 | TDD 开关 | F1 | 项目默认关闭、任务未覆盖 | 批准规划 | 取值写入批准记录；未设置按项目默认 | `validation.md` §2 |
 | 调试失败计数 / 复盘后再触发 | F1 | 失败事实分处 `check_history`、单次运行与 Execute 期声明 | 合并累计跨阈值；复盘后出现新触发 | 跨阈值只产生 `debug_repeat` 诊断提醒（不阻断归档、不要求裁定）；复盘后新事实须补做 | `test_debug_threshold_lazy`、`test_archive_draft_debug_projection`、`r85_tests`/`r86_tests`（旧 `validation.md` §7 V5 12/12 对应 2026-12-07 前口径） |
 | 仓位/共存：共存与重装 | F2 | 其他流程资产 + 无交集外部提交 | wf 恢复推进；再制造相关路径变化 | 无交集可继续；相关变化使旧检查失效并重检 | `validation.md` §16 |
-| Trellis 互斥 | F2/独立迁移夹具 | 迁移窗口内 `.trellis/`、精确托管块、平台 `trellis-*`/hook 条目、DSH/SNOW 指令文档等阻断面；历史提及、一次性线索、源资料删除后的窗口关闭态 | `enable`/`status` 只读报告（给 `absorption` 来源/数量与未完成任务忽略清单）；`task-new`/`task-start` 等业务写；`archive --draft`/`stop --preview`/`definition validate`/`run locate`/`review-decide --main-review-draft` 等只读调用；`archive --draft --from-draft` 正式分支 | `enable`/`status` 放行并给 checklist；业务写 `blocked/WF_FLOW_CONFLICT`；install 放行+线索、repair/uninstall 放行、upgrade 不因 Trellis 中断；精确托管块阻断、历史提及不阻断；吸收范围含 spec/已归档或 `status=completed` 的未归档任务与共享 research/workspace journal（task 目录 jsonl 不吸收、journal 不整册搬运），未做完的 Trellis 任务忽略且不新建 Trellis 任务；迁移记录在 `.trellis/spec` 仍在时逐条报告缺项，`acceptance_evidence=true` 才是验收证据，源资料删除后不再重验；窗口关闭后日常不再遍历平台目录，收尾 `status --deep` 覆盖平台/宿主配置（含 `.claude/settings.local.json`）并核对 `clues`；未加载残留与 DSH/SNOW 历史说明只作迁移期线索；删除前 `cleanup` 分类（strip/review/delete） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14、`cp5_b12.py` B1 |
+| Trellis 互斥 | F2/独立迁移夹具 | 迁移窗口内 `.trellis/`、精确托管块、平台 `trellis-*`/hook 条目、DSH/SNOW 指令文档等阻断面；历史提及、一次性线索、源资料删除后的窗口关闭态 | 首次接入（initialize/bootstrap）任务在 `task-check`/`archive` 核对迁移；`status` 只读；`task-new`/`task-start` 等业务写；`archive --draft`/`stop --preview`/`definition validate`/`run locate`/`review-decide --main-review-draft` 等只读调用；`archive --draft --from-draft` 正式分支 | 首次接入任务按迁移 checklist 阻断/放行且普通任务不再检测；install 放行+线索、repair/uninstall 放行、upgrade 不因 Trellis 中断；精确托管块阻断、历史提及不阻断；吸收范围含 spec/已归档或 `status=completed` 的未归档任务与共享 research/workspace journal（task 目录 jsonl 不吸收、journal 不整册搬运），未做完的 Trellis 任务忽略且不新建 Trellis 任务；迁移记录在 `.trellis/spec` 仍在时逐条报告缺项，`acceptance_evidence=true` 才是验收证据，源资料删除后不再重验；窗口关闭后日常与 `status` 不再遍历平台目录（`--deep` 仅为已废弃兼容别名，等同 `status`，不执行深扫）；未加载残留与 DSH/SNOW 历史说明只作迁移期线索；删除前 `cleanup` 分类（strip/review/delete） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14、`cp5_b12.py` B1 |
 | 执行器配置可信 | F0/F1 | 首次使用系统 `python3` | 按配置键解析解释器（无确认动作） | 配置键可用且版本满足 → `pass`；不可用/版本不足 → `blocked/WF_EXECUTOR_UNCONFIRMED`；不写确认记录 | `repro/executor-project-key-unusable.py` |
 
 ## 3. 夹具特有覆盖对照（机制稿 §12.3 的绑定表）
@@ -54,7 +54,7 @@
 | F0 | `准备定义与自举`、`验证分时解析` | **已覆盖（第三轮）**：`definition prepare`/`run *` 由 `scripts/tests/wf_runtime/full/repro/prepare-authorization.py`、`run-create-once.py`、`run-advance-creates-task.py`、`run-advance-after-human-step.py`、`instance-task-phases.py` 断言，并随 `run_all.sh --full --repro both` 实跑；`CURRENT_DELIVERY_ROUND=3` |
 | F1 | `extracted 生命周期`、`无 MCP 全流程`、spec 新增/更新/拆分/合并/改名/删除各至少一次正反断言 | 全部覆盖：`extracted`、新增/更新/合并/改名/删除见 `validation.md` §2.1；拆分的「原文件移除」分支见 §16.1（B5），「旧文件停用并保留」分支见 §16.6（2026-11-05 补跑，`p5_spec` 6 条用例，含拆分前 active 正对照） |
 | F2 | `共存与重装`、卸载期提交、相关路径外部变更 | 已覆盖（`validation.md` §16） |
-| 独立 Trellis 迁移夹具 | `Trellis 互斥`（阻断面/线索面/精确托管块与历史提及/迁移记录与 `acceptance_evidence` 证据窗口/吸收来源（spec/已归档或 `status=completed` 的未归档 research/journal，task 目录 jsonl 不吸收）与未完成任务忽略/只读子命令与草稿分支/正式归档不被草稿旗标放行/窗口关闭后零平台扫描/收尾 `status --deep` 覆盖宿主配置/共享文档历史说明只作线索） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14 |
+| 独立 Trellis 迁移夹具 | `Trellis 互斥`（阻断面/线索面/精确托管块与历史提及/迁移记录与 `acceptance_evidence` 证据窗口/吸收来源（spec/已归档或 `status=completed` 的未归档 research/journal，task 目录 jsonl 不吸收）与未完成任务忽略/只读子命令与草稿分支/正式归档不被草稿旗标放行/窗口关闭后零平台扫描（`--deep` 已废弃为 no-op）/共享文档历史说明只作线索） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14 |
 
 ## 3.1 公开入口验收层（usability acceptance）
 
@@ -104,7 +104,7 @@
 | 合法略过与实例产物来源 | `F02B` | 判点答复记 `skipped` 后，`from: step` 按 `skip.downstream` 消费：`replacement` 进入输入身份（改它旧 Check 失效、归档被拒、恢复原字节后成立）；`unused` 不要求替代文件、不阻断 Check；动作级 `waived` 的替代与前序 `step_artifact` 产物同样进入输入身份 |
 | `artifact_ref` 输入 | `F03`、`F03B` | `artifact_ref → project` 与 `→ step` 都按其引用对象解析、进入输入身份；字符串值在创建入口被拒；与 `input → path` 等效 |
 | 放弃的记录段失败 | `F04` | 两轴四视图同指 `task-abandon`（不是 `archive`）；`archive` 明确拒绝并给原操作出口；只带任务 id 续做；实例按 `run terminate` 处置（已归档对象不接受 `task-replace`，next/出口也不得推荐它） |
-| 待提交记录组的发现 | `F05` | 丢弃任务 id 后 `status`/`--short`/`--deep`/`ready` 都给出 `pending_records` 与可执行续做；只带任务 id 即可补齐记录组；期间新任务不被阻断 |
+| 待提交记录组的发现 | `F05` | 丢弃任务 id 后 `status`/`--short`/`ready` 都给出 `pending_records` 与可执行续做（`--deep` 是已废弃的 no-op 别名）；只带任务 id 即可补齐记录组；期间新任务不被阻断 |
 | 实质规划变更 | `M13` | 真跑 `task-replan` 回 Plan → 改 PRD（新触碰路径 + v2 验收）→ 重新批准 → 重新开工 → 归档并提交新路径 |
 | 审查在途 + 同内容复检 | `M18` | 同内容 `task-check` 不产生新轮、不报审查失效；换上下文（新进程、只带 `--task`）判定原轮后归档 |
 | 完整多步骤业务工作流（§七.6） | `M19` | 同一实例两步：s1 非空验证输入（读 spec 索引）→ s2 复杂任务消费 `from: step` 上游产物 → 首次实施让上游用例失败 → 修 → 外审 + 采纳建议重检 → 两次安全归档 → `run finish` 结案 |

@@ -76,11 +76,12 @@ class SpecUpdateLifecycleTest(unittest.TestCase):
                          "apply")
         index_path = os.path.join(root, ".wf/spec/index.md")
         original_index = Path(index_path).read_text(encoding="utf-8")
-        Path(index_path).write_text(original_index + "\nUNKNOWN\n", encoding="utf-8")
+        Path(index_path).write_text(
+            original_index + f"- [unknown]({rule_rel})\n", encoding="utf-8")
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.apply_change_plan(root, [change], plan)
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        self.assertIn("neither its before nor its expected after",
+        self.assertIn("cannot merge remove",
                       caught.exception.facts["reason"])
         # 恢复为计划前状态后重入：已完成的第一步按预期后像跳过，后置同步补齐。
         Path(index_path).write_text(original_index, encoding="utf-8")
@@ -93,17 +94,28 @@ class SpecUpdateLifecycleTest(unittest.TestCase):
 
     def test_pending_spec_blocks_knowledge_default_and_owns_scope_paths(self):
         root, rule_rel = _project()
+        rule_state = spec_mod._state_of(root, rule_rel)
+        index_rel = ".wf/spec/index.md"
+        index_state = spec_mod._state_of(root, index_rel)
         plan = {"operation": "spec.update", "steps": [
             {"id": "change:0:disable", "kind": "change",
-             "targets": [{"path": rule_rel}]}], "current_curation": [], "current_releases": []}
+             "targets": [{"path": rule_rel,
+                          "before": {"path": rule_rel, "exists": False, "digest": None},
+                          "after": rule_state}]},
+            {"id": f"sync:{index_rel}", "kind": "sync", "file": index_rel,
+             "targets": [{"path": index_rel, "before": index_state,
+                          "after": {"path": index_rel, "exists": True,
+                                    "digest": "sha256:" + "0" * 64}}]}],
+            "current_curation": [], "current_releases": []}
         task = {"id": "2026-test", "spec_update_pending": {
             "schema": 1, "operation": "spec.update", "action": {"id": "a"},
             "plan": plan}}
         self.assertIsNone(tasks._pending_operation(task))
         self.assertIsNone(tasks.knowledge_default(task))
-        owned = scope._spec_update_paths(task)
+        owned = scope._spec_update_paths(task, root)
         self.assertIn(rule_rel, owned)
-        self.assertIn(".wf/spec/index.md", owned)
+        # 计划目标但尚未实际写入（当前内容不是预期后像）不得归本任务。
+        self.assertNotIn(index_rel, owned)
 
     def test_unrelated_reference_disposition_rejected_with_allowed_paths(self):
         root, _rule_rel = _project()
@@ -119,7 +131,7 @@ class SpecUpdateLifecycleTest(unittest.TestCase):
                                                 "reason": "x"}}}]}
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.validate_changes(root, [change], resume=False)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertEqual(caught.exception.facts["allowed_paths"],
                          [".wf/spec/rules/other.md"])
 

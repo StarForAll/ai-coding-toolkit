@@ -298,7 +298,7 @@ def baseline(name, choice="approve", bind=True, before="__omit__", content=None)
 
 
 for label, kwargs, expect in (
-    ("reject", {"choice": "reject"}, "WF_SEMANTIC_DECISION"),
+    ("reject", {"choice": "reject"}, "WF_RECORD_INVALID"),
     ("unbound", {"bind": False}, "WF_APPROVAL_MISSING"),
     ("nobefore", {}, "WF_RECORD_INVALID"),
 ):

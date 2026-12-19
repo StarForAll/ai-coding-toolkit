@@ -363,7 +363,7 @@ class MixedStopTest(unittest.TestCase):
         ]
         with self.assertRaises(tasks.TaskError) as caught:
             self._run(decisions)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
     def test_missing_path_in_both_groups_is_refused(self):
         decisions = [

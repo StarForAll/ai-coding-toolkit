@@ -69,7 +69,7 @@ class KnowledgeGateCrossCheckTest(unittest.TestCase):
                     {"operation": "add", "old_paths": [], "new_paths": [".wf/spec/x.md"]}]}]}
         satisfied, code, facts = gates.verify_step(None, task, "task.knowledge-disposed")
         self.assertFalse(satisfied)
-        self.assertEqual(code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(code, "WF_RECORD_INVALID")
         self.assertTrue(facts.get("knowledge_activity_changes"))
 
     def test_no_update_without_activity_passes(self):

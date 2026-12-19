@@ -197,7 +197,7 @@ class LegacyPlanRecoveryTest(unittest.TestCase):
             state = {"anchor": "anchor", "decisions": [_decision()], "started": "2026-12-01T00:00:00Z"}
             with self.assertRaises(check.CheckError) as caught:
                 check.run_check_execute(ctx, task, state)
-            self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+            self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
     def test_replan_accepts_legacy_ambiguous_plan(self):
         # r2 #02 的首选恢复步骤：task-replan 只核当前 PRD 可解析与决定绑定，不被准入判据拦回。
@@ -241,7 +241,7 @@ class LegacyPlanCheckGuardTest(unittest.TestCase):
         state = {"anchor": "anchor", "decisions": [_decision()], "started": "2026-12-01T00:00:00Z"}
         with self.assertRaises(check.CheckError) as caught:
             check.run_check_execute(None, task, state)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertEqual(caught.exception.facts["ids"], ["export"])
         self.assertTrue(any("task-replan" in item for item in caught.exception.facts["exits"]))
 

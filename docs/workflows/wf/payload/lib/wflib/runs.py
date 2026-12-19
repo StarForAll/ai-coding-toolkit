@@ -1432,7 +1432,7 @@ def create(ctx, args):
 
     creation = _creation_file(args)
     if not isinstance(creation, dict):
-        raise DefinitionError("WF_SEMANTIC_DECISION",
+        raise DefinitionError("WF_RECORD_INVALID",
                               {"problems": creation_problems(creation)})
     # 创建意图按**创建输入身份**隔离：同一 creation_digest 的请求共享续做状态，
     # 不同请求互不可见（不再用固定的 project 键）。
@@ -1458,13 +1458,13 @@ def create(ctx, args):
                               {"problems": problems, "reason": "creation or definition invalid"})
     digest = "sha256:" + records.sha256_hex(text.encode("utf-8"))
     if creation.get("definition_digest") != digest:
-        raise DefinitionError("WF_SEMANTIC_DECISION",
+        raise DefinitionError("WF_RECORD_INVALID",
                               {"reason": "definition content changed since it was confirmed",
                                "confirmed": creation.get("definition_digest"), "current": digest,
                                "exits": ["按当前内容重新确认后重试", "把定义改回已确认的版本"]})
     value_problems = input_value_problems(doc, creation.get("inputs") or {})
     if value_problems:
-        raise DefinitionError("WF_SEMANTIC_DECISION",
+        raise DefinitionError("WF_RECORD_INVALID",
                               {"reason": "bound inputs do not satisfy the definition",
                                "problems": value_problems})
     definition_rel = f"{USER_WORKFLOWS_REL}/{workflow_id}.md"
@@ -1565,7 +1565,7 @@ def _advance_run_create(ctx, key, action, text, creation,
     # ① 快照与记录：内容来自**本次确认的定义字节**（digest 已在锁外核过，这里再核一次防漂移）
     current = "sha256:" + records.sha256_hex(text.encode("utf-8"))
     if current != digest:
-        raise DefinitionError("WF_SEMANTIC_DECISION",
+        raise DefinitionError("WF_RECORD_INVALID",
                               {"reason": "definition changed between confirmation and creation",
                                "confirmed": digest, "current": current})
     _write_run_snapshot(ctx, run_id, text)
@@ -1602,9 +1602,9 @@ def _advance_run_create(ctx, key, action, text, creation,
                               {"reason": "run.create step postcondition missing", "steps": stale},
                               next_="重入 run create 续做缺失后置（不按当前参数重建）")
     action = actions_mod.complete(action, summary="run.create")
-    # 2026-12-05（写权降级批 1）：父动作写回**本对象侧车**。此前写共享 writer.json 且
-    # 收尾无守卫——他人持有写权记录时会被本会话覆盖（task-new 早用 `_skip_writer_write`
-    # 规避，run create 漏了）。意图按定义属本会话，放侧车后该缺陷从结构上消失。
+    # 2026-12-05（写权降级批 1）：父动作写回**本对象/请求键侧车**。此前写共享 writer.json 且
+    # 收尾无守卫——会被其他调用覆盖（task-new 早用 `_skip_writer_write` 规避，run create 漏了）。
+    # 意图按定义属该对象/请求键；放侧车后写入按 key 合并，不再依赖会话身份。
     session_mod.save_pending_action(ctx.root, key, None)
     return _run_create_result(ctx, run_id, workflow_id, digest, action)
 
@@ -1659,7 +1659,7 @@ def _resume_run_create(ctx, key, action, text):
     digest = targets.get("definition-digest")
     current = "sha256:" + records.sha256_hex(text.encode("utf-8"))
     if current != digest:
-        raise DefinitionError("WF_SEMANTIC_DECISION",
+        raise DefinitionError("WF_RECORD_INVALID",
                               {"reason": "definition changed after the interrupted creation",
                                "intent": digest, "current": current,
                                "exits": ["把定义改回原版本后重入", "放弃该意图后重新 create"]})
@@ -2507,7 +2507,7 @@ def advance(ctx, args):
                        if _diagnose else
                        f"实例已结束但记录组未闭合：先重入 `{_resume}` 续做提交"))
         if run.get("paused"):
-            raise DefinitionError("WF_SEMANTIC_DECISION",
+            raise DefinitionError("WF_ACTION_INCOMPLETE",
                                   {"reason": "run is paused", "exit": "先 run resume 或终止实例"})
         # 结案意图一旦写入，实例只能续做结案：终止处置中断时推进仍会移动游标，
         # 等于绕过人的停止决定（r3 后续审查 b.1）。
@@ -2737,7 +2737,7 @@ def advance(ctx, args):
             # 已按同一判点选项判定，这里复用同一语义，避免两套口径。
             if not step_skippable(step):
                 raise DefinitionError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_DEFINITION_INVALID",
                     {"reason": "step is required (skip=null); it cannot be skipped",
                      "step": step_id, "creation_steps": applicability,
                      "exits": ["按定义执行该步骤（建任务或回答人判点）",
@@ -2746,7 +2746,7 @@ def advance(ctx, args):
             point, skip_decision = _step_skip_decision(_bound_decisions, step, run_id)
             if point is None:
                 raise DefinitionError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_DEFINITION_INVALID",
                     {"reason": "skip.decision_point does not resolve to a declared human point",
                      "step": step_id,
                      "decision_point": ((step.get("skip") or {}).get("decision_point"))},
@@ -2754,7 +2754,7 @@ def advance(ctx, args):
             choices = point.get("choices") if isinstance(point.get("choices"), list) else []
             if len(choices) < 2:
                 raise DefinitionError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_DEFINITION_INVALID",
                     {"reason": "skip decision point must declare at least two choices",
                      "step": step_id, "decision_point": point.get("id"),
                      "choices": point.get("choices")},
@@ -2797,14 +2797,14 @@ def advance(ctx, args):
                         0, f"答复须绑定本实例：subject 含 run id（{run_id}）"
                            f"或 object_digest=run:{run_id}")
                 raise DefinitionError(
-                    "WF_SEMANTIC_DECISION", facts,
+                    "WF_RECORD_INVALID" if unbound_skip else "WF_SEMANTIC_DECISION", facts,
                     next_=("答复存在但未绑定本实例：按上面第 1 条改好后重入"
                            if unbound_skip else
                            "该步骤是 deferred：先回答 skip.decision_point，再推进"))
             choice = str(skip_decision.get("choice") or "")
             if choice not in choices:
                 raise DefinitionError(
-                    "WF_SEMANTIC_DECISION",
+                    "WF_RECORD_INVALID",
                     {"reason": "skip decision answer is not one of the declared choices",
                      "step": step_id, "decision_point": point.get("id"),
                      "got": choice, "choices": choices},
@@ -2868,7 +2868,7 @@ def advance(ctx, args):
                                        "choices": step.get("choices")},
                                       next_="用 --decision 记录答复（subject 含该步骤 id 与 run id）")
             if decided.get("choice") not in (step.get("choices") or []):
-                raise DefinitionError("WF_SEMANTIC_DECISION",
+                raise DefinitionError("WF_RECORD_INVALID",
                                       {"reason": "answer is not one of the declared choices",
                                        "step": step_id, "got": decided.get("choice"),
                                        "choices": step.get("choices")})
@@ -3131,7 +3131,7 @@ def pause(ctx, args):
             raise DefinitionError("WF_USAGE_INVALID",
                                   {"reason": "run pause --decision takes exactly one decision"})
         if _decisions.canonical("stop_choice", _loaded[0].get("choice")) != "keep":
-            raise DefinitionError("WF_SEMANTIC_DECISION",
+            raise DefinitionError("WF_USAGE_INVALID",
                                   {"reason": "run pause --decision only accepts choice=keep",
                                    "choice": _loaded[0].get("choice")})
         keep_decision = _loaded[0]
@@ -4136,7 +4136,7 @@ def _record_group_blocked_next(run_id, op, outcome):
 def _persist_failure(run_id, op, outcome):
     """记录组提交失败：不得以 pass 收口，也不得把错误吞成"待授权路径：无"。
 
-    终态已落盘、动作回到 persist_pending（可重入）；写权仍由本会话持有以便续做。
+    终态已落盘、动作回到 persist_pending（可重入）；续做按显式对象键进行，不依赖会话写权。
     """
     failure = dict(outcome.get("commit_failure") or {})
     second_failure = dict(outcome.get("failure_record_failure") or {})
@@ -4600,7 +4600,7 @@ def finish(ctx, args):
             raise DefinitionError("WF_ACTION_INCOMPLETE", dict(abnormal, run=run_id),
                                   next_="实例正在异常终止：用 `run terminate` 续做，不用 finish 覆盖")
         if run.get("paused"):
-            raise DefinitionError("WF_SEMANTIC_DECISION",
+            raise DefinitionError("WF_ACTION_INCOMPLETE",
                                   {"reason": "run is paused", "exit": "先 run resume 再结束"})
         doc, _snapshot_bytes = fixed_snapshot(ctx, run)
         step_results = run.get("step_results") or {}
@@ -6272,7 +6272,7 @@ def resume(ctx, args):
             if not str(decision.get("choice") or "").strip():
                 problems.append({"reason": "decision requires a non-empty choice"})
             if problems:
-                raise DefinitionError("WF_SEMANTIC_DECISION",
+                raise DefinitionError("WF_RECORD_INVALID",
                                       {"reason": "resume decision does not match the current pause",
                                        "problems": problems},
                                       next_="用针对本次暂停（含 paused_reason.at）的新决定重试，或不传 --decision")

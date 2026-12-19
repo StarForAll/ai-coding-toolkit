@@ -769,9 +769,10 @@ class RepairScopeTest(unittest.TestCase):
         self.assertEqual((ok, code, facts), (False, "WF_ACTION_INCOMPLETE",
                                              {"action": "a1", "state": "applying"}))
         ok, code, facts = gates.final_gate_nonstep(self.ctx, task, ignore_action_id="a1")
-        self.assertEqual((ok, code, facts), (False, "WF_SEMANTIC_DECISION",
-                                             {"reason": "task still paused or suspended",
-                                              "paused": True, "suspended": None}))
+        self.assertEqual((ok, code), (False, "WF_ACTION_INCOMPLETE"))
+        self.assertEqual(facts.get("reason"), "task still paused or suspended")
+        self.assertTrue(facts.get("paused"))
+        self.assertTrue(facts.get("exits"))
 
     # 50：C3 分支位于 final_gate_nonstep 内（预检在提交前即可看到）
     def test_50_c3_two_tiers_inside_nonstep(self):

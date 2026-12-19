@@ -127,7 +127,8 @@ def pending_records_next(records, instances=None):
     记录组提交失败后任务已经是终态，位置表只会说"选择对象/建新对象"；照着做会把未闭合的
     记录留在工作区。这里点名**原操作**的续做入口（正常归档 → `archive`，放弃 →
     `task-abandon`；实例 → `run finish`/`run terminate`），并保留其余待续做对象的计数。
-    旧 schema 只读诊断（state=legacy）不给续做入口，也不当作可推进对象。
+    非当前 schema 的记录不作为可推进对象，也不提供续做入口；这里只处理当前记录/实例的
+    未闭合与不可核实状态。
     """
     records = [item for item in (records or []) if isinstance(item, dict)]
     instances = [item for item in (instances or []) if isinstance(item, dict)]
@@ -838,7 +839,12 @@ def cmd_status(ctx, args):
             next_text += _prov_note
     if _maintenance_active:
         next_text = _maintenance_next
-    return ok(facts=facts, position=position, next_=next_text)
+    _config_record, _config_problems = config.load_project_config(ctx.root, allow_missing=True)
+    _config_warnings = config.warnings_of(_config_problems)
+    if _config_warnings:
+        facts["project_config"] = {"warnings": _config_warnings}
+    return ok(facts=facts, position=position, next_=next_text,
+              warnings=_config_warnings or None)
 
 
 def _tasks_terminal_next(ctx, task):
@@ -916,10 +922,9 @@ def _task_facts(ctx, task):
         except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
             persisted = None
     pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
-    return {
+    facts = {
         "files": task_files_mod.summary(ctx.root, task_id),
         **({"record_provenance": persisted.get("provenance")} if persisted else {}),
-        **({"pending_operation": pending_op} if pending_op else {}),
         # 任务目录的真实相对路径（`<id>-<slug>`）：help 的 --review-notes/--decision
         # 指引与 task-new 回显都指"status 回显的 directory"，这是该承诺的落点。
         "directory": _task_directory_fact(ctx, task.get("id")),
@@ -958,6 +963,12 @@ def _task_facts(ctx, task):
         # 不必回读定义或等归档预检才发现漏了（r3 后续审查 b.2）。
         "step_outputs": list(((task.get("execution") or {}).get("step") or {}).get("outputs") or []),
     }
+    if pending_op:
+        if pending_op.get("operation") == "spec.update":
+            facts["pending_spec_update"] = pending_op
+        else:
+            facts["pending_operation"] = pending_op
+    return facts
 
 
 def _safe_prd_digest(root, task):
@@ -1723,8 +1734,7 @@ def cmd_stop(ctx, args):
             next_ = "草稿只打印不落盘；人确认后把内容写成决定文件，去掉 --draft 重跑；要直接落盘用 --out <路径>"
         _pending_op = _tasks_mod.pending_operation_projection(ctx.root, task)
         if _pending_op and _pending_op.get("operation") == "spec.update":
-            facts["pending_operation"] = _pending_op
-            next_ = _tasks_mod.pending_operation_next(task, _pending_op)
+            facts["pending_spec_update"] = _pending_op
         return ok(facts=facts,
                   position=codes.position(scope="task", phase=task.get("phase"),
                                          task_id=task.get("id")),
@@ -1785,11 +1795,11 @@ def cmd_stop(ctx, args):
             facts["preexisting_in_scope"] = classified["preexisting_in_scope"]
         _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
         if _pending_op and _pending_op.get("operation") == "spec.update":
-            facts["pending_operation"] = _pending_op
+            facts["pending_spec_update"] = _pending_op
             return ok(facts=facts,
                       position=codes.position(scope="task", phase=task.get("phase"),
                                               task_id=task.get("id")),
-                      next_=tasks_mod.pending_operation_next(task, _pending_op))
+                      next_="按预览结果选定处置后写决定文件，去掉 --preview 重跑")
         return ok(facts=facts, position=codes.position(scope="task", phase=task.get("phase"),
                                                        task_id=task.get("id")),
                   next_="按预览结果选定处置后写决定文件，去掉 --preview 重跑")
@@ -1877,7 +1887,10 @@ def cmd_ready(ctx, args):
             "blockers": blockers,
         }
         if _pending_op:
-            entry["pending_operation"] = _pending_op
+            if _pending_op.get("operation") == "spec.update":
+                entry["pending_spec_update"] = _pending_op
+            else:
+                entry["pending_operation"] = _pending_op
         entries.append(entry)
     entries.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("id") or "")))
 
@@ -2372,6 +2385,24 @@ def _review_command(kind):
                 facts={"draft": skeleton, "path": written, "written": written,
                        "open_blocking": len(_open)},
             )
+        waiver_draft = args.value("--waiver-draft")
+        if waiver_draft:
+            try:
+                facts = review_mod.waiver_draft(
+                    ctx, task, int(round_no) if round_no else None, waiver_draft,
+                    force=args.flag("--force"))
+                return codes.result(
+                    "WF_OK",
+                    object={"id": task.get("id"), "name": task.get("title")},
+                    position_=codes.position(scope="task", phase=task.get("phase"),
+                                             task_id=task.get("id")),
+                    next_=("豁免骨架已写到 facts.path：由人确认并填写 by/at/quote/source 后，"
+                           f"用 `review-decide --task {task.get('id')} --round {facts.get('round')} "
+                           "--unavailable <声明> --waiver <该文件>` 提交"),
+                    facts=facts,
+                )
+            except review_mod.ReviewError as exc:
+                raise CliError(exc.code, exc.facts)
         try:
             return review_mod.decide(ctx, task, int(round_no) if round_no else None,
                                      resolve_input_path(args.value("--plan")), args.value("--unavailable"),
@@ -2790,11 +2821,15 @@ COMMAND_HELP = {
                                                       "填完即用；必填一个输出路径）。路径解析：裸文件名按草稿区、带目录的相对路径按 cwd、"
                                                       "`.wf/` 前缀按项目根；回显 `facts.path` 是绝对路径",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
-                               "--waiver": "人明确豁免不可用审查的确认文件（by/at/quote/source + round；仅随 --unavailable 使用）",
+                               "--waiver": "人明确豁免不可用审查的确认文件（by/at/quote/source + round + task/check_id/check_anchor；"
+                                           "仅随 --unavailable 使用；用 --waiver-draft 生成预填当前 Check 身份的骨架）",
+                               "--waiver-draft": "按当前任务/轮次/有效 Check 生成人签豁免骨架（预填 task/round/check_id/check_anchor，"
+                                                 "人只填 by/at/quote/source；必填一个输出路径）",
                                "--register-only": "只登记复核关闭或主会话 finding，不产生结论"
                                                   "（需 --plan 或 --main-review；关闭的硬条件照旧）",
                                "--gap-acceptance": "人接受覆盖缺口的确认文件"
-                                                   "（by/at/quote/source + round + axes；`task` 可省略，入口按 `--task` 填）",
+                                                   "（by/at/quote/source + round + task/check_id/check_anchor + axes；"
+                                                   "入口在未覆盖轴错误 facts.gap_acceptance_draft 回显客观字段）",
 
                                "--plan-draft": "生成处置数组骨架并写到该路径（当前未关闭 blocking 逐条占位；"
                                                "相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））",
@@ -2843,7 +2878,7 @@ COMMAND_HELP = {
                "args": {"--short": "可选：只输出单行摘要（同一修复态投影 + 明细；业务结论与完整视图一致）",
                         "--task": "可选：只看指定任务（缺省列活动任务；S1 写命令不再从绑定补对象）",
                         "--run": "可选：只看指定实例（含游标与当前任务事实；实例对象只由显式 --run 给出）",
-                        "--deep": "兼容保留；不再触发 Trellis 扫描（Trellis 只在首次接入迁移）"},
+                        "--deep": "已废弃：兼容保留的 no-op，与 status 相同；不再触发 Trellis 扫描（Trellis 只在首次接入迁移）"},
                "example": "wf.py status --json"},
     "gate": {"purpose": "按 due 时点只读核对 required 步骤（不写任何记录）",
              "args": {"--due": "可选：before_execute | before_check | before_archive | after_archive（缺省 before_archive）",
@@ -3106,7 +3141,15 @@ def cmd_verify(ctx, args):
                            if isinstance(item, dict) and (item.get("acceptance_id") or item.get("id"))}),
                     "exits": ["按 `status --task <id>` 的验收项 id 重跑（目录名带 slug，不是 id）"],
                 })
-            raise CliError("WF_SEMANTIC_DECISION",
+            _reasons = [str(item.get("reason") or "") for item in problems
+                        if isinstance(item, dict)]
+            if any("没有该验收项结果" in reason for reason in _reasons):
+                _code = "WF_ACTION_INCOMPLETE"
+            elif any("failed 是已核实缺陷" in reason for reason in _reasons):
+                _code = "WF_CHECK_FAILED"
+            else:
+                _code = "WF_RECORD_INVALID"
+            raise CliError(_code,
                            {"problems": problems,
                             "exits": ["补齐四项依据后重跑（required 不接受『接受风险』结案）",
                                       "failed 是已核实缺陷：修复后重检，不能收窄",
@@ -3231,7 +3274,7 @@ def cmd_authorize(ctx, args):
                                           "repo_rules 已彻底退役（不再接受该动作）"]},
                                next_="按 facts.known 改成三类之一后重跑")
             if not str(entry.get("quote") or "").strip():
-                raise CliError("WF_SEMANTIC_DECISION",
+                raise CliError("WF_RECORD_INVALID",
                                {"reason": "确认必须带人的 quote（谁在什么范围确认了什么）",
                                 "action": action})
             # 乙口径：K6 的信任根不能只靠"决定文件里有 quote"。要求显式的来源声明
@@ -3255,7 +3298,7 @@ def cmd_authorize(ctx, args):
                 entry.setdefault("task", task_id)
                 _scope_problems = authorize_mod.export_decision_problems(entry)
                 if _scope_problems:
-                    raise CliError("WF_SEMANTIC_DECISION",
+                    raise CliError("WF_RECORD_INVALID",
                                    {"reason": "外发确认必须写明任务与材料类集合",
                                     "action": action, "problems": _scope_problems,
                                     "known_materials": list(authorize_mod.EXPORT_MATERIALS),
@@ -3366,7 +3409,7 @@ def cmd_judgments(ctx, args):
             entry["waiver"] = attestation_mod.stamp(_payload, _digest)
         record, problems = judgments_mod.append(fresh, entry, facts)
         if problems:
-            raise CliError("WF_SEMANTIC_DECISION",
+            raise CliError("WF_RECORD_INVALID",
                            {"problems": problems,
                             "exits": ["按 problems 改字段或改引用（引用只能取骨架里的 id）",
                                       "判断不了就把 outcome 改成 escalated 并写清问题"]},
@@ -3739,7 +3782,7 @@ COMMAND_FLAGS = {
     "review-context": {"--task", "--round", "--reset", "--as"},
     "review-decide": {"--task", "--round", "--plan", "--unavailable", "--waiver", "--gap-acceptance",
                       "--main-review", "--main-review-draft", "--register-only",
-                      "--plan-draft", "--force"},
+                      "--plan-draft", "--waiver-draft", "--force"},
     "review-import": {"--task", "--round", "--as"},
     "review-launch": {"--task", "--launch-request", "--implementation-cli", "--preview",
                       "--export-ok", "--quote", "--source"},
@@ -3854,8 +3897,11 @@ DRAFT_CONFLICTS = {
     # `--changes-draft` 是 `--changes` 的骨架（`--decision` 与 `--no-update` 同给同样会被草稿分支忽略）
     "task-knowledge": {"--changes-draft": ("--changes", "--decision", "--no-update")},
     "review-accept-unknown": {"--draft": ("--file", "--revoke")},
-    "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable", "--waiver"),
-                      "--plan-draft": ("--plan",)},
+    "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable", "--waiver",
+                                              "--waiver-draft"),
+                      "--plan-draft": ("--plan",),
+                      "--waiver-draft": ("--main-review", "--plan", "--unavailable", "--waiver",
+                                         "--gap-acceptance")},
     "run": {"--draft": ("--decision", "--plan"),
             "--creation-draft": ("--creation",), "--authorization-draft": ("--authorization",)},
 }
@@ -4223,7 +4269,7 @@ READ_ONLY_BRANCH_FLAGS = {
     "authorize": {"--draft"},
     "judgments": {"--draft"},
     "review-accept-unknown": {"--draft"},
-    "review-decide": {"--main-review-draft", "--plan-draft"},
+    "review-decide": {"--main-review-draft", "--plan-draft", "--waiver-draft"},
     "review-launch": {"--preview"},
     "baseline-apply": {"--preview"},
     "task-replace": {"--preview"},
@@ -4242,7 +4288,7 @@ READ_ONLY_BRANCH_VETO = {
     "authorize": {"--file"},
     "judgments": {"--file"},
     "review-accept-unknown": {"--file", "--revoke"},
-    "review-decide": {"--plan", "--main-review", "--unavailable", "--waiver"},
+    "review-decide": {"--plan", "--main-review", "--unavailable", "--waiver", "--gap-acceptance"},
     "task-knowledge": {"--changes", "--decision", "--no-update"},
     "spec-update": {"--changes", "--decision"},
     "task-check": {"--decision", "--review-notes",

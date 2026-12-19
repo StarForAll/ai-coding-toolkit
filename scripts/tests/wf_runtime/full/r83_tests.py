@@ -26,6 +26,26 @@ def digest(text):
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def rule_text(body):
+    return ('---\nschema_version: 1\npaths: ["src/calc.py"]\nstatus: "active"\n'
+            'verified_at: "2026-12-13"\nauthor: "ai"\ncounterexample: "x"\n'
+            'check: "true"\n---\n\n# ' + body + '\n')
+
+
+def plan_for(root, change):
+    before_images = wf_spec.capture_before_images(root, [change])
+    wf_spec.validate_changes(root, [change], resume=False, before_images=before_images)
+    plan = wf_spec.build_change_plan(root, [change], before_images)
+    return before_images, plan
+
+
+def resume_apply(root, change, before_images, plan):
+    wf_spec.validate_changes(
+        root, [change], resume=True, before_images=before_images,
+        expected_after_by_change=plan["expected_after_by_change"])
+    return wf_spec.apply_change_plan(root, [change], plan)
+
+
 # ---- A1：不自造 choice 词表 ----
 decision = {"source": "human", "at": AT, "subject": "x", "choice": "已解除", "reason": "合并规范"}
 rec("A1 任意非空 choice 只做结构核验", "放行",
@@ -67,45 +87,36 @@ write("original\n")
 before = digest("original\n")
 change_delete = {"operation": "delete", "old_paths": [target_rel], "new_paths": [],
                  "before_digests": [before], "reference_dispositions": []}
-before_delete_image = {"operation": "delete",
-                       "sources": [{"path": target_rel, "exists": True, "digest": before}],
-                       "targets": []}
+before_delete_image, delete_plan = plan_for(root, change_delete)
 write("restored by someone\n")
 try:
-    wf_spec._apply_change(root, change_delete, {"id": "t"}, [], resume=True,
-                          before_image=before_delete_image)
+    resume_apply(root, change_delete, before_delete_image, delete_plan)
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
 rec("A5 delete 续做遇外部改动被拒", "WF_SEMANTIC_DECISION", raised, raised == "WF_SEMANTIC_DECISION")
 rec("A5b 冲突时保留现场", "内容仍在", read(), read() == "restored by someone\n")
 write("original\n")
-wf_spec._apply_change(root, change_delete, {"id": "t"}, [], resume=True,
-                      before_image=before_delete_image)
+resume_apply(root, change_delete, before_delete_image, delete_plan)
 rec("A5c 符合前像才删除", "文件不存在", os.path.exists(os.path.join(root, target_rel)),
     not os.path.exists(os.path.join(root, target_rel)))
 _absent_before = os.path.exists(os.path.join(root, target_rel))
-wf_spec._apply_change(root, change_delete, {"id": "t"}, [], resume=True,
-                      before_image=before_delete_image)
+resume_apply(root, change_delete, before_delete_image, delete_plan)
 # 幂等必须核后置状态：文件仍不存在（不是"没抛异常"就算过，第二十三轮复审 N23-3）
 rec("A5d 已删除再次续做保持删除态", "文件仍不存在",
     f"before={_absent_before} after={os.path.exists(os.path.join(root, target_rel))}",
     not _absent_before and not os.path.exists(os.path.join(root, target_rel)))
 
 # disable：外部改动 frontmatter → 冲突
-write("---\nschema_version: 1\nstatus: active\nauthor: ai\n---\n\n# x\n")
+write(rule_text("x"))
 before_disable = digest(read())
 change_disable = {"operation": "disable", "old_paths": [target_rel], "new_paths": [],
                   "before_digests": [before_disable], "reference_dispositions": []}
 disable_body_original = read()
-before_disable_image = {"operation": "disable",
-                        "sources": [{"path": target_rel, "exists": True,
-                                     "digest": before_disable}],
-                        "targets": []}
-write("---\nschema_version: 1\nstatus: active\nauthor: someone-else\n---\n\n# x\n")
+before_disable_image, disable_plan = plan_for(root, change_disable)
+write(rule_text("x").replace('author: "ai"', 'author: "someone-else"'))
 try:
-    wf_spec._apply_change(root, change_disable, {"id": "t"}, [], resume=True,
-                          before_image=before_disable_image)
+    resume_apply(root, change_disable, before_disable_image, disable_plan)
     raised2 = None
 except Exception as exc:  # noqa: BLE001
     raised2 = getattr(exc, "code", None)
@@ -116,39 +127,39 @@ write("source content\n")
 before_rename = digest("source content\n")
 change_rename = {"operation": "rename", "old_paths": [target_rel], "new_paths": [".wf/spec/y.md"],
                  "before_digests": [before_rename], "reference_dispositions": []}
-rename_original_image = {"operation": "rename",
-                         "sources": [{"path": target_rel, "exists": True,
-                                      "digest": before_rename}],
-                         "targets": [{"path": ".wf/spec/y.md", "exists": False,
-                                      "digest": None}]}
+before_rename_image, rename_plan = plan_for(root, change_rename)
 write("changed by someone\n")
 try:
-    wf_spec._apply_change(root, change_rename, {"id": "t"}, [], resume=True,
-                          before_image=rename_original_image)
+    resume_apply(root, change_rename, before_rename_image, rename_plan)
     raised3 = None
 except Exception as exc:  # noqa: BLE001
     raised3 = getattr(exc, "code", None)
 rec("A5f rename 续做遇外部改动被拒", "WF_SEMANTIC_DECISION", raised3, raised3 == "WF_SEMANTIC_DECISION")
 
 # ---- 其他 agent 3：正文已是后像时仍要补索引 ----
-write("original\n")
-change_modify = {"operation": "modify", "old_paths": [target_rel], "new_paths": [target_rel],
-                 "content": "mine\n", "before_digests": [before]}
-before_modify_image = {"operation": "modify", "sources": [],
-                       "targets": [{"path": target_rel, "exists": True,
-                                    "digest": before}]}
-write("mine\n")  # 模拟"正文写入成功、索引同步失败"后的中断态
+write(rule_text("original"))
+before_update = digest(read())
+modify_content = rule_text("mine")
+change_modify = {"operation": "update", "old_paths": [], "new_paths": [target_rel],
+                 "content": modify_content, "before_digests": [before_update]}
+before_modify_image, modify_plan = plan_for(root, change_modify)
+write(modify_content)  # 模拟"正文写入成功、索引同步失败"后的中断态
 index_path = os.path.join(root, ".wf/spec/index.md")
 open(index_path, "w").write("# spec 索引\n\n## 规则\n")
-applied = []
-wf_spec._apply_change(root, change_modify, {"id": "t"}, applied, resume=True,
-                      before_image=before_modify_image)
+resume_apply(root, change_modify, before_modify_image, modify_plan)
 index_text = open(index_path).read()
 rec("A3-agent 跳过正文时补索引", "索引含该文件", "x.md" in index_text, "x.md" in index_text)
 
 # ---- B1：外层 decision 不静默跳过 ----
+_b1_root = tempfile.mkdtemp()
+os.makedirs(os.path.join(_b1_root, ".wf/spec"), exist_ok=True)
+open(os.path.join(_b1_root, ".wf/spec/z.md"), "w").write("z\n")
 try:
-    wf_spec._release_dependencies(root, [{"task_id": "t", "path": target_rel, "decision": decision}])
+    wf_spec.validate_changes(_b1_root, [{
+        "operation": "delete", "old_paths": [".wf/spec/z.md"], "new_paths": [],
+        "before_digests": [digest("z\n")],
+        "reference_dispositions": [{"task_id": "t", "path": ".wf/spec/z.md",
+                                    "decision": decision}]}])
     raised4 = None
 except Exception as exc:  # noqa: BLE001
     raised4 = getattr(exc, "code", None)

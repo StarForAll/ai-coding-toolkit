@@ -25,8 +25,9 @@ CONTENT = ("---\nschema_version: 1\ntitle: \"规则 %s\"\nstatus: \"active\"\n"
            "paths: [\"pkg/**\"]\nverified_at: \"2026-11-03\"\n"
            "author: \"ai\"\ncounterexample: \"未覆盖\"\n---\n\n"
            "# 规则 %s\n\n正文。\n")
-FROM = 'def _sync_checklists(root, *, add=None, remove=None, rename=None):\n'
-TO = 'def _sync_checklists(root, *, add=None, remove=None, rename=None):\n    return  # 注入：只同步索引表\n'
+FROM = 'def _render_checklist_text(text, *, add=None, remove=None, rename=None):\n'
+TO = ('def _render_checklist_text(text, *, add=None, remove=None, rename=None):\n'
+      '    return text  # 注入：只同步索引表\n')
 THREE = (".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md")
 
 

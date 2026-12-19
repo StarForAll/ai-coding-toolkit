@@ -23,7 +23,7 @@ user-invoked: true
 
 由人打开的顺序独立 review CLI 会话调用。**只写暂存目录**，不写项目树、不改源码、不提交。
 
-**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用。**另开一个独立 reviewer 会话即可：同一 CLI 的新会话也算；换不同 agent/CLI 更好，但不是前置**；机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核），独立性只进 `facts.advisory`、不阻断判定。完整口径见设计稿 §6.5。轻量任务的外部审查可选，但发起后未关闭 blocking 仍进归档门禁；`--unavailable` 只用于“一个 reviewer CLI 都起不来”：无豁免时复杂任务仍为硬门槛，只有人明确签发的 `--waiver`（`by: human:<来源>`/`at`/`quote`/`source`/`round`，绑定当前 Check）才允许继续收尾。不要为找“不同 CLI”反复探测；当前环境只有一个 CLI 时，用同一 CLI 的新会话继续。**一个 reviewer 会话可以连续服务多轮**（每轮重跑 `review-context` 取本轮材料与骨架），不必每轮开新会话。
+**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用。**另开一个独立 reviewer 会话即可：同一 CLI 的新会话也算；换不同 agent/CLI 更好，但不是前置**；机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核），独立性只进 `facts.advisory`、不阻断判定。完整口径见设计稿 §6.5。轻量任务的外部审查可选，但发起后未关闭 blocking 仍进归档门禁；`--unavailable` 只用于“一个 reviewer CLI 都起不来”：无豁免时复杂任务仍为硬门槛，只有人明确签发的 `--waiver` 才允许继续收尾——先用 `review-decide --waiver-draft <文件>` 预填当前 `task/round/check_id/check_anchor`，由人补 `by: human:<来源>`/`at`/`quote`/`source`；入口核对原决定绑定的对象，对象变化后旧文件不能复用。不要为找“不同 CLI”反复探测；当前环境只有一个 CLI 时，用同一 CLI 的新会话继续。**一个 reviewer 会话可以连续服务多轮**（每轮重跑 `review-context` 取本轮材料与骨架），不必每轮开新会话。
 
 ## 输入（任务 id 与轮次）
 
@@ -56,7 +56,7 @@ user-invoked: true
 块里字段至少 `protocol`（`wf-review-min-v1`）/`task-id`/`round`/`check-anchor`/`read-scope`/`verdict`/`findings`（`axes` 可选，见上）；findings 每条给
 `id`/`severity`（blocking|suggestion）/`statement`/`evidence`。写完把 `status=in-progress` 改成 `status=done`。
 骨架里的 `axes` 每轴留空 = **未覆盖**（机制不会替你补 pass）：核实过哪轴就填 `pass`/`fail` + `basis`；
-留空的轴走覆盖缺口通道——主会话补证，或人写一份 `{by,at,quote,source,round,axes}` 接受文件后
+留空的轴走覆盖缺口通道——主会话补证，或按 `review-decide` 未覆盖轴错误里的 `facts.gap_acceptance_draft` 写接受文件（由机制预填 `task/round/check_id/check_anchor/axes`，人补 `by/at/quote/source`）后
 `review-decide --gap-acceptance` 提交。**不写 `axes` 不会被拒判，但会让五轴都算未覆盖。**旧协议报告（`wf-review-v1`）明确拒绝；只接受最小协议。报告不申报材料身份。判定只在**报告开头前 4096 字符内**找头部状态行（正文与 JSON 块不受此限，但请把头部与 JSON 块放在最前面）。
    **报告已存在时先看状态行**：`status=in-progress` 是你自己这次的占位（`review-context` 写的骨架），正常续写；**已是 `status=done`** 说明该报告标识本轮已完成一份报告、只是还没导入——**停止并回报给人，不要覆盖**。
 4. 按固定检查轴逐项检查：范围、验收、契约/spec、跨层回归、可测性。

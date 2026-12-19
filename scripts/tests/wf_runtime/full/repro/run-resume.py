@@ -6,7 +6,7 @@
 2. **当前任务仍是暂停态**（解除实例暂停不等于恢复任务——那是 `task-resume` 的另一个决定）；
 3. 游标不变，且之后 `advance` 能重新推进（返回 `waiting`，因为任务还没归档）。
 
-另核可选决定的状态绑定：`subject` 不含本次 `paused_reason.at` → `WF_SEMANTIC_DECISION`（拿上次的决定清这次的暂停被拒）。
+另核可选决定的状态绑定：`subject` 不含本次 `paused_reason.at` → `WF_RECORD_INVALID`（拿上次的决定清这次的暂停被拒）。
 
 注入形态 = `resume` 不清 `paused`（只回报成功）→ 目标断言 1 变红。
 """
@@ -133,7 +133,7 @@ def check():
     stale = os.path.join(root, "stale.json")
     json.dump([_decision([run_id], reason="上次的决定")], open(stale, "w"), ensure_ascii=False)
     rc, payload = _run(project, ["run", "resume", "--run", run_id, "--decision", stale])
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
+    if rc == 0 or (payload or {}).get("code") != "WF_RECORD_INVALID":
         problems.append(f"旧决定清了新暂停：rc={rc} code={(payload or {}).get('code')}")
 
     # ⑤ 针对本次暂停的决定（subject 含 paused_at）应被接受，并留下决定引用

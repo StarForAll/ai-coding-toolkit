@@ -105,20 +105,20 @@ class PostPassAdoptionTest(unittest.TestCase):
     def test_blocking_finding_is_rejected(self):
         with self.assertRaises(tasks.TaskError) as caught:
             self._record({"round": 2, "finding_ids": ["f4"], "basis": "x"})
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("blocking", caught.exception.facts["reason"])
 
     def test_unknown_finding_is_rejected(self):
         with self.assertRaises(tasks.TaskError) as caught:
             self._record({"round": 2, "finding_ids": ["f9"], "basis": "x"})
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
     def test_round_without_pass_is_rejected(self):
         self.task["reviews"]["rounds"][0]["verdict"] = "fail"
         self.task["reviews"]["result"]["verdict"] = "fail"
         with self.assertRaises(tasks.TaskError) as caught:
             self._record({"round": 2, "finding_ids": ["f2"], "basis": "x"})
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("pass", caught.exception.facts["reason"])
 
     def test_conflicting_severity_across_reports_is_rejected_without_order_dependence(self):
@@ -136,7 +136,7 @@ class PostPassAdoptionTest(unittest.TestCase):
         self.task["reviews"]["rounds"][0]["slots"].append("s2")
         with self.assertRaises(tasks.TaskError) as caught:
             self._record({"round": 2, "finding_ids": ["f2"], "basis": "x"})
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertIn("conflicting severities", caught.exception.facts["reason"])
         self.assertEqual({row["slot"] for row in caught.exception.facts["occurrences"]},
                          {"s1", "s2"})
@@ -155,7 +155,7 @@ class PostPassAdoptionTest(unittest.TestCase):
                                                "check_id": "c9", "decided_at": DECIDED_AT})
         with self.assertRaises(tasks.TaskError) as caught:
             self._record({"round": 2, "finding_ids": ["f2"], "basis": "x"})
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         self.assertEqual(caught.exception.facts["latest_decided_round"], 3)
 
 

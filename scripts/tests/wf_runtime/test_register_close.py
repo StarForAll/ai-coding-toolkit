@@ -128,7 +128,7 @@ class RegisterCloseTest(unittest.TestCase):
     def test_register_only_requires_a_plan(self):
         with self.assertRaises(review.ReviewError) as caught:
             review.decide(self.ctx, {"id": "t1"}, 1, register_only=True)
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
         self.assertIn("--plan", caught.exception.facts["reason"])
 
     def test_register_only_rejects_unavailable(self):

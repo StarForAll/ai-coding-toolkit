@@ -105,7 +105,7 @@ def check():
                         inputs={"generation": H.generation(project)})
     if rc == 0:
         problems.append("暂停后 advance 仍然推进了")
-    elif (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
+    elif (payload or {}).get("code") != "WF_ACTION_INCOMPLETE":
         problems.append(f"暂停后 advance 的原因码：{(payload or {}).get('code')}")
 
     if problems:

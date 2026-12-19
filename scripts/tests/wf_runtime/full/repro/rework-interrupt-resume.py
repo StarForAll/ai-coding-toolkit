@@ -137,7 +137,7 @@ def check():
     _decision(changed, task_id, "换了个理由")
     rc, payload = H.cli(project, ["task-rework", "--task", task_id, "--decision", changed, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
-    if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
+    if rc == 0 or (payload or {}).get("code") != "WF_RECORD_INVALID":
         problems.append(f"换决定仍续做：rc={rc} code={(payload or {}).get('code')}")
     if len(_reworks(project, task_id)) != 1:
         problems.append("换决定路径新建了第二个 R")

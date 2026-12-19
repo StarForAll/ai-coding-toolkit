@@ -415,10 +415,10 @@ rc_busy, busy_payload, _ = wf(["archive", "--task", task23, "--decision",
 # 期望码由 WF_WRITER_BUSY 改为 WF_ACTION_INCOMPLETE：写权空闲且本会话未持有是机械前置
 # （`writer acquire` 即可），不是语义待决；与"写权被别人持着"的 WF_WRITER_BUSY 分开。
 # 2026-12-04 人裁：写权不是业务写入前置——归档不再因“无写权”被拦；此时拦它的是暂停态
-# （WF_SEMANTIC_DECISION，需先 task-resume），而不是写权类错误码。
-rec("R23 无写权不再产生写权类阻断", "WF_OK 或 WF_SEMANTIC_DECISION（不得是写权类码）",
+# （WF_ACTION_INCOMPLETE，需先 task-resume），而不是写权类错误码。
+rec("R23 无写权不再产生写权类阻断", "WF_OK 或 WF_ACTION_INCOMPLETE（不得是写权类码）",
     (busy_payload or {}).get("code"),
-    (busy_payload or {}).get("code") in ("WF_OK", "WF_SEMANTIC_DECISION"))
+    (busy_payload or {}).get("code") in ("WF_OK", "WF_ACTION_INCOMPLETE"))
 if (payload or {}).get("code") != "WF_OK":
     print("R23 重入 archive reason:", json.dumps((payload or {}).get("facts") or {}, ensure_ascii=False)[:400])
 # 对象仍处于 paused：恢复后即可重入续做归档（写权不再是前置）。

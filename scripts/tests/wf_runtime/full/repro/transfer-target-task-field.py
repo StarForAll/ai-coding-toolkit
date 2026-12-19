@@ -39,12 +39,12 @@ def check():
         rc, payload = H.cli(project, ["stop", "--task", task_id, "--decision", path, "--json"], sid=sid,
                             inputs={"generation": H.generation(project)})
         H.require_business_code(payload, rc)
-        H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK", "WF_SEMANTIC_DECISION", "transfer-target-task-field")
+        H.only_two_outcomes((payload or {}).get("code") if rc != 0 else "WF_OK", "WF_RECORD_INVALID", "transfer-target-task-field")
         facts = (payload or {}).get("facts") or {}
         if rc == 0:
             problems.append(f"{label}：未被拒绝")
             continue
-        if (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
+        if (payload or {}).get("code") != "WF_RECORD_INVALID":
             problems.append(f"{label}：原因码 {(payload or {}).get('code')}")
         if facts.get("target") != target:
             problems.append(f"{label}：未回显 target_task（{facts.get('target')}）")

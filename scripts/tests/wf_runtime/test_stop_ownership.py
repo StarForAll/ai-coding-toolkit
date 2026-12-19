@@ -200,7 +200,7 @@ class StopOwnershipTest(unittest.TestCase):
 
     def test_empty_subject_with_business_wip_is_rejected(self):
         code, facts = self._go("keep", "", ["pkg/a.py"], uncommitted=["pkg/a.py"])
-        self.assertEqual(code, "WF_SEMANTIC_DECISION")
+        self.assertEqual(code, "WF_RECORD_INVALID")
         self.assertIn("pkg/a.py", facts["unlisted"])
 
     def test_keep_accepts_receipt_bucket_path(self):
