@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 
-from . import actions, codes, decisions, fingerprint, records, scope
+from . import actions, codes, decisions, eligibility, fingerprint, records, scope
 from .paths import join
 
 TASK_KINDS = ("ordinary", "initialize", "bootstrap")
@@ -480,6 +480,24 @@ def check_validity(ctx, task, *, rule_version=None):
         return _judgment(False, "WF_CHECK_STALE", {
             "reason": "AI observation evidence changed after the Check",
             "paths": observation_paths}, "observation_changed")
+    # C1 表示“历史 Check 在当前条件下仍可完整复用”，不只表示内容摘要碰巧相同：
+    # 例如 Check 之后新增一条命中本任务、元数据损坏的规则，旧 Check 不能再被用于归档。
+    spec_ok, spec_code, spec_facts = tasks_mod.spec_loaded_fact(ctx, task)
+    if not spec_ok:
+        return _judgment(False, spec_code or "WF_SPEC_INCOMPLETE", spec_facts,
+                         "spec_incomplete")
+    # 通配触碰面把规则命中推迟到实际交付路径；Check 有效性也必须按同一路径面重核
+    # 当前规则覆盖，否则 Check 后新增的损坏命中规则仍可能被旧 pass 忽略。
+    from . import check as check_mod
+
+    coverage = check_mod._spec_coverage(ctx, task, [])
+    coverage_problems = list(coverage.get("path_problems") or [])
+    if coverage_problems:
+        return _judgment(
+            False, "WF_SPEC_INCOMPLETE",
+            {"reason": "current rule coverage is not reusable",
+             "path_problems": coverage_problems},
+            "spec_incomplete")
     # 结构复核：pass + 锚点一致不等于"检查真的做过"（机制稿 §3.5、§11.2 证据列）
     problems = check_result_problems(task)
     if problems:
@@ -631,6 +649,61 @@ def review_binding(ctx, task, *, result=None):
                       if adoption is not None else {}), None, binding=True)
 
 
+def review_waiver_binding(ctx, task, *, result=None):
+    """不可用审查的人签豁免是否仍绑定当前任务、轮次与 Check。
+
+    豁免不伪造 pass：`verdict` 保持 `unavailable`，只证明人明确接受本轮无可用
+    reviewer，并让复杂任务的正常收尾门禁按“已豁免”放行。
+    """
+    reviews = task.get("reviews") or {}
+    result = result if result is not None else (reviews.get("result") or {})
+    check = task.get("check") or {}
+    if result.get("verdict") != "unavailable":
+        return _judgment(False, "WF_REVIEW_INVALID",
+                         {"reason": "review waiver only applies to unavailable review",
+                          "verdict": result.get("verdict")}, "not_unavailable", binding=False)
+    waiver = result.get("waiver")
+    if not isinstance(waiver, dict):
+        return _judgment(False, "WF_REVIEW_UNAVAILABLE",
+                         {"reason": "review is unavailable and has no human waiver",
+                          "result": result}, "unavailable", binding=False)
+    problems = []
+    for field in ("by", "at", "quote", "source", "attestation_digest"):
+        if not str(waiver.get(field) or "").strip():
+            problems.append({"field": field, "reason": "human waiver field missing"})
+    if str(waiver.get("by") or "") and not str(waiver.get("by")).startswith("human:"):
+        problems.append({"field": "by", "reason": "waiver must be signed by human:<source>"})
+    if int(waiver.get("round") or 0) != int(result.get("round") or 0):
+        problems.append({"field": "round", "reason": "waiver round does not match review result"})
+    if str(waiver.get("task") or "") and str(waiver.get("task")) != str(task.get("id")):
+        problems.append({"field": "task", "reason": "waiver task does not match this task"})
+    if waiver.get("check_id") != result.get("check_id"):
+        problems.append({"field": "check_id", "reason": "waiver check id does not match result"})
+    bound_anchor = (result.get("anchor") or {}).get("check_anchor")
+    if waiver.get("check_anchor") != bound_anchor:
+        problems.append({"field": "check_anchor", "reason": "waiver anchor does not match result"})
+    current_anchor = ((check.get("anchor") or {}).get("check_anchor")
+                      or check.get("check_anchor"))
+    same_check = (result.get("check_id") == check.get("id")
+                  or (bool(bound_anchor) and bound_anchor == current_anchor))
+    if not same_check:
+        problems.append({"reason": "waived review result is not bound to current check",
+                         "bound_check_id": result.get("check_id"),
+                         "current_check_id": check.get("id"),
+                         "bound_check_anchor": bound_anchor,
+                         "current_check_anchor": current_anchor})
+    if reviews.get("last_round") and int(result.get("round") or 0) != int(reviews.get("last_round")):
+        problems.append({"reason": "waived review result belongs to a superseded round",
+                         "round": result.get("round"),
+                         "latest_round": reviews.get("last_round")})
+    if problems:
+        return _judgment(False, "WF_REVIEW_INVALID",
+                         {"reason": "human review waiver is not bound to the current review/check",
+                          "problems": problems, "waiver": waiver},
+                         "waiver_unbound", binding=False)
+    return _judgment(True, None, {"waived": True, "waiver": waiver}, None, binding=True)
+
+
 # --------------------------------------------------------------------------
 # 逐步骤核验
 # --------------------------------------------------------------------------
@@ -731,6 +804,14 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
     if step_id == "task.review-passed":
         reviews = task.get("reviews") or {}
         result = reviews.get("result") or {}
+        if result.get("verdict") == "unavailable":
+            waiver = review_waiver_binding(ctx, task, result=result)
+            if waiver.get("binding"):
+                return True, None, {"waived": True,
+                                    "result": result,
+                                    "waiver": result.get("waiver")}
+            return False, "WF_REVIEW_UNAVAILABLE", {"result": result,
+                                                     "waiver_binding": waiver}
         if result.get("verdict") != "pass":
             # P2-4：环境不足（无可用审查者）与审查不合格是两个出口（机制稿 §11.1）
             if result.get("unavailable") or result.get("verdict") == "unavailable":
@@ -901,16 +982,13 @@ def evaluate_instance_cli(ctx, run_id, due):
     run = runs_mod.load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise _cli_error("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
-    legacy = runs_mod.run_legacy_problem(run)
-    if legacy:
-        return codes.result(
-            "WF_OK",
-            object={"id": run_id},
-            position_=codes.position(scope="run"),
-            next_="旧 schema 实例只读（status/run locate）；写路径拒绝，不迁移",
-            facts={"due": due, "legacy": True,
-                   **{key: value for key, value in legacy.items() if key != "legacy"}},
-        )
+    from . import eligibility as eligibility_mod
+
+    if not eligibility_mod.run_record(run)["schema_current"]:
+        raise _cli_error("WF_RECORD_INVALID", {
+            "reason": "unsupported run schema_version",
+            "run": run_id, "record_schema": run.get("schema_version"),
+            "current_schema": eligibility_mod.RUN_SCHEMA_VERSION})
     report = evaluate_instance(ctx, run)
     # 实例完成事实与执行入口共用同一投影（`runs.instance_settlement`）：终态已落但记录组
     # （自身或子对象）未闭合时，`gate --run` 不得说"无可推进项"（H03/H04）。
@@ -985,16 +1063,12 @@ def evaluate_cli(ctx, due, target=None):
             return codes.result("WF_OK", facts={"bound": False, "due": due}, next_="带 `--task <id>`/`--run <id>` 查询")
     if object_ref.get("kind") == "task":
         task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
-        if isinstance(task, dict) and tasks_mod.task_legacy_problem(task):
-            return codes.result(
-                "WF_OK",
-                object={"id": task.get("id"), "name": task.get("title")},
-                position_=codes.position(scope="task", task_id=task.get("id")),
-                next_="旧 schema 任务只读（status/inspect）；写路径拒绝，不迁移",
-                facts={"due": due, "legacy": True,
-                       **{key: value for key, value in
-                          tasks_mod.task_legacy_problem(task).items() if key != "legacy"}},
-            )
+        if task and not eligibility.task_record(task)["schema_current"]:
+            raise _cli_error("WF_RECORD_INVALID", {
+                "reason": "unsupported task schema_version",
+                "task": object_ref.get("id"),
+                "record_schema": task.get("schema_version"),
+                "current_schema": eligibility.TASK_SCHEMA_VERSION})
         if task and task.get("status") == "archived":
             # 归档是终态：门禁已在归档时消费完；再按"到点"求值会把已经批准的旧版本
             # 报成 WF_APPROVAL_MISSING（归档后计划版本不再等于批准时的版本是正常事实）。
@@ -1146,6 +1220,12 @@ def evaluate_cli(ctx, due, target=None):
     task = tasks_mod.load_task(ctx.root, object_ref.get("id"))
     if task is None:
         raise _cli_error("WF_RECORD_INVALID", {"missing_task": object_ref.get("id")})
+    if not eligibility.task_record(task)["schema_current"]:
+        raise _cli_error("WF_RECORD_INVALID", {
+            "reason": "unsupported task schema_version",
+            "task": object_ref.get("id"),
+            "record_schema": task.get("schema_version"),
+            "current_schema": eligibility.TASK_SCHEMA_VERSION})
     _failure_state = (tasks_mod.task_commit_failure_state(ctx.root, task)
                       if task.get("commit_failure") else {"state": "none"})
     if _failure_state.get("state") == "unresolved":
@@ -1165,6 +1245,16 @@ def evaluate_cli(ctx, due, target=None):
                    "extra": list(_failure.get("extra") or []),
                    "reason": _failure.get("reason")})
     _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
+    if _pending_op and _pending_op.get("operation") == "spec.update":
+        return codes.result(
+            "WF_ACTION_INCOMPLETE",
+            object={"id": task.get("id"), "name": task.get("title")},
+            position_=codes.position(scope="task", phase=task.get("phase"),
+                                     task_id=task.get("id"),
+                                     action_id=(task.get("action") or {}).get("id"),
+                                     action_state=(task.get("action") or {}).get("state")),
+            next_=tasks_mod.pending_operation_next(task, _pending_op),
+            facts={"due": due, "pending_operation": _pending_op})
     if (_pending_op and _pending_op.get("business_landed")
             and _pending_op.get("operation") == "task.archive"):
         return codes.result(

@@ -36,7 +36,7 @@ user-invoked: true
 
 ## 不做
 
-- 迁移期只读吸收 Trellis 的 spec、已完成/共享 research 结论与 workspace 经验（jsonl 不吸收，journal 不整册搬运；未做完的 Trellis 任务忽略，不新建 Trellis 任务）；除此之外不读取、不改写其他框架（含 Trellis）的资产。`.trellis/` 存在时日常业务写被最小冲突判断阻断；完整集成面与一次性迁移在安装/升级/`status --deep` 核对，先完成吸收并卸载 Trellis（迁移记录在 `.trellis/spec` 仍在时补齐；源资料删除后不再重验）。
+- 首次接入时一次性迁移/清理 Trellis：只读盘点并吸收 `.trellis/spec/**/*.md` 中有效规则、已完成/共享 research 结论与 workspace 经验（jsonl 不吸收，journal 不整册搬运；未做完的 Trellis 任务忽略，不新建 Trellis 任务），写入 `.wf/spec`/`.wf/baseline.md` 后，按共享文件剥离、归属不明文件先备份/核对、Trellis 专属文件删除的分类清理 `.trellis/` 与仍在加载 Trellis 的集成；迁移记录在 `.trellis/spec` 仍在时补齐覆盖与去向。该迁移只在首次接入任务完成一次；完成后的普通任务不再检测 Trellis。
   这不算违反：只读核对本项目自身的代码、提交与工作区状态是建立基线的份内事。
 - 不把既有业务提交追认成本任务改动。
   这不算违反：在基线提案里如实登记既有提交的存在与归属（那是证据，不是追认）。

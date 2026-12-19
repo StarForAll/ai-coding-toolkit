@@ -6761,66 +6761,7 @@ def j07_abnormal_terminate_partial_authorization(env):
     H.expect_equal(clone.wf("status").facts.get("pending_instances"), [],
                    "完整实例不应被列为待提交")
 
-    # 存量状态：0.0.79 产生的"HEAD 已 done、快照缺失"在升级后的运行时里可发现可收口。
-    # 来源固定为本地 tag `wf-v0.0.79` 的隔离副本——不能用 `deploy=release`（发行树会随
-    # 版本 bump 前进，0.0.80 之后实际装的是新运行时，前置根本构造不出来；见 T01）。
-    from . import harness as _H
-    legacy = _H.create_project(env.root, "j07-legacy", files=_bootstrap_files(),
-                               deploy="wf-v0.0.79")
-    _run_bootstrap_chain(legacy, "bootstrap", BOOTSTRAP_PRD)
-    legacy_run = _create_instance(legacy)
-    legacy_record = _run_record_rel(legacy_run)
-    legacy_snapshot = f".wf/workflow-runs/{legacy_run}/definition.md"
-    legacy_plan = _terminate_plan(legacy, legacy_run, [], name="legacy.json")
-    legacy_partial = _write_json(legacy, f".wf/.runtime/drafts/run/{legacy_run}-partial.json", [{
-        "source": "human:tester", "at": "2026-12-14T00:00:00Z",
-        "subject": [legacy_record], "choice": "commit",
-        "reason": "只授权实例记录本身", "object_digest": f"run:{legacy_run}"}])
-    legacy.wf("run", "terminate", "--run", legacy_run, "--plan", legacy_plan,
-              "--decision", legacy_partial, expect=None)
-    # T02：前置必须自证，不允许"构造不出来就静默跳过"。0.0.79 的部分授权确实会留下
-    # 实例记录已入库、动作已 done、定义快照缺失的存量形态。
-    H.check(_head_blob(legacy, legacy_record) is not None,
-            "0.0.79 存量形态：实例记录必须已提交进 HEAD")
-    H.check(_head_text(legacy, legacy_snapshot) is None,
-            "0.0.79 存量形态：定义快照必须确实不在 HEAD")
-    legacy_head_record = json.loads(_head_text(legacy, legacy_record))
-    H.expect_equal((legacy_head_record.get("action") or {}).get("state"), "done",
-                   "0.0.79 存量形态：动作状态")
-    H.check(not (legacy_head_record.get("closing") or {}).get("objects"),
-            f"0.0.79 存量形态：旧记录不应有结案对象快照：{legacy_head_record.get('closing')}")
-    # 确认构造出了 0.0.79 的存量形态：升级被测候选后必须能发现并补齐。
-    # 换源重装是宿主动作：先卸下旧运行时资产，再按被测候选重新部署（不触碰业务记录）。
-    _replace_runtime(legacy, env.deploy)
-    legacy_view = legacy.wf("status", "--run", legacy_run)
-    legacy_run_facts = legacy_view.facts.get("run") or {}
-    H.expect_equal(legacy_run_facts.get("legacy"), True,
-                   "旧实例必须只读标记 legacy")
-    H.expect_equal(legacy_run_facts.get("record_schema"), 1,
-                   "旧实例 schema 记录")
-    H.expect_equal(legacy_run_facts.get("complete"), False,
-                   "旧实例不得被当成完整")
-    inspected = legacy.wf("inspect")
-    legacy_runs = ((inspected.facts or {}).get("legacy") or {}).get("runs") or []
-    H.check(any(item.get("id") == legacy_run for item in legacy_runs),
-            f"inspect 必须列出 legacy 实例：{inspected.facts.get('legacy')}")
-    before_head = legacy.git("rev-parse", "HEAD").stdout.strip()
-    legacy_full = _write_json(
-        legacy, f".wf/.runtime/drafts/run/{legacy_run}-full.json", [{
-            "source": "human:tester", "at": "2026-12-14T00:00:00Z",
-            "subject": [legacy_record, legacy_snapshot], "choice": "commit",
-            "reason": "授权完整记录组", "object_digest": f"run:{legacy_run}"}])
-    rejected = legacy.wf("run", "terminate", "--run", legacy_run,
-                         "--plan", legacy_plan, "--decision", legacy_full, expect=None)
-    H.expect_equal(rejected.code, "WF_RECORD_INVALID",
-                   "旧 schema 实例写路径必须拒绝")
-    H.expect_equal((rejected.facts or {}).get("legacy"), True,
-                   "拒绝必须标 legacy")
-    H.check(_head_text(legacy, legacy_snapshot) is None,
-            "旧记录不得被迁移补齐")
-    H.expect_equal(legacy.git("rev-parse", "HEAD").stdout.strip(), before_head,
-                   "旧记录拒绝不得产生提交")
-    return "异常终止的授权不足/部分提交/重入/克隆发现同口径；0.0.79 存量记录只读 legacy、写路径拒绝、不迁移"
+    return "异常终止的授权不足/部分提交/重入/克隆发现同口径"
 
 
 def j08_record_content_identity(env):
@@ -6905,67 +6846,6 @@ def j08_record_content_identity(env):
     H.check((control_done.fact("archive_persisted") or {}).get("persisted") is True,
             "无内容变化的续做必须真实入库")
     return "记录组内容身份绑定生效：变化被拒、恢复后可续做；无变化续做正常"
-
-
-def j09_legacy_instance_boundary(env):
-    """J09：旧实例记录没有结案快照时，独立接续的任务不反向影响原实例。
-
-    原则：历史上存在关联的对象，不一定仍属于当前操作可以处理的对象。旧记录用
-    `closing.task_dispositions`（keep）与 `archived_at > closing.at` 推断边界；无法解析
-    时间时保守地按"仍属责任"处理，并如实标记 `closing_objects_missing`。
-
-    历史来源固定为本地 tag `wf-v0.0.79`（T01）：`deploy=release` 会随版本 bump 前进，
-    0.0.80 发布后它装的是新运行时，"旧记录"前置根本不存在。
-    """
-    legacy = H.create_project(env.root, "j09", files=_bootstrap_files(), deploy="wf-v0.0.79")
-    _run_bootstrap_chain(legacy, "bootstrap", BOOTSTRAP_PRD)
-    run_id = _create_instance(legacy)
-    legacy.wf("run", "advance", "--run", run_id)
-    task_id = _cursor_task_id(legacy, run_id)
-    _instance_task_prd(legacy, task_id, "第一步：补说明注释",
-                       "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
-    H.approve(legacy, task_id, draft_name="approve.json")
-    legacy.wf("task-start", "--task", task_id)
-    plan = _terminate_plan(legacy, run_id, [task_id], choice="保留", name="keep.json")
-    commit = _run_commit_decision(legacy, run_id, "保留任务后的终止记录组")
-    terminated = legacy.wf("run", "terminate", "--run", run_id,
-                           "--plan", plan, "--decision", commit)
-    H.expect_equal(terminated.fact("persisted"), True, "准备：实例应完整结束")
-    # T02：0.0.79 的旧记录形态必须自证——实例记录在 HEAD、没有结案对象快照，
-    # 且被保留的任务确实仍在途（不是已归档）。构造不出来即失败，不静默跳过。
-    legacy_head = json.loads(_head_text(legacy, _run_record_rel(run_id)))
-    H.check(not (legacy_head.get("closing") or {}).get("objects"),
-            f"准备：0.0.79 旧记录不应有结案对象快照：{legacy_head.get('closing')}")
-    legacy_task_view = legacy.wf("status", "--task", task_id)
-    H.check((legacy_task_view.facts.get("task") or {}).get("status") != "archived",
-            f"准备：保留任务在 0.0.79 结案时必须仍在途：{legacy_task_view.facts.get('task')}")
-    # 0.0.79 写下的旧记录没有 `closing.objects`；换成被测运行时后按边界推断。
-    _replace_runtime(legacy, env.deploy)
-    view = legacy.wf("status", "--run", run_id)
-    run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("legacy"), True,
-                   "旧实例必须只读标记 legacy")
-    H.expect_equal(run_facts.get("record_schema"), 1,
-                   "旧实例 schema 记录")
-    H.expect_equal(run_facts.get("complete"), False,
-                   "旧实例不得被当成完整")
-    task_view = legacy.wf("status", "--task", task_id)
-    H.expect_equal((task_view.facts.get("task") or {}).get("legacy"), True,
-                   "旧任务必须只读标记 legacy")
-    instance_head = _head_blob(legacy, _run_record_rel(run_id))
-    before_head = legacy.git("rev-parse", "HEAD").stdout.strip()
-    for label, result in (
-            ("task-resume", legacy.wf("task-resume", "--task", task_id, expect=None)),
-            ("run terminate", legacy.wf("run", "terminate", "--run", run_id, expect=None))):
-        H.expect_equal(result.code, "WF_RECORD_INVALID",
-                       f"{label} 对旧 schema 记录必须拒绝")
-        H.expect_equal((result.facts or {}).get("legacy"), True,
-                       f"{label} 拒绝必须标 legacy")
-    H.expect_equal(_head_blob(legacy, _run_record_rel(run_id)), instance_head,
-                   "拒绝不得改写旧实例记录")
-    H.expect_equal(legacy.git("rev-parse", "HEAD").stdout.strip(), before_head,
-                   "拒绝不得产生提交")
-    return "旧实例/任务按 D1 只读 legacy；写路径拒绝、不迁移、不改写旧记录"
 
 
 # =============================================================== 2026-12-14 K 系列
@@ -7761,179 +7641,6 @@ def _closing_refs_verifiable(project, run_id):
         if not isinstance(digest, str) or digest != "sha256:" + _sha256_file_bytes(payload):
             return False
     return True
-
-
-def k05a_legacy_missing_snapshot(env):
-    """K05-A：0.0.79 真实操作产生"父实例记录已提交、定义快照缺失"。
-
-    记录缺失时升级后的候选必须明确诊断，不得宣称完成，也不得伪造续做动作。
-    """
-    project = H.create_project(env.root, "k05a", files=_bootstrap_files(),
-                               deploy="wf-v0.0.79")
-    _run_bootstrap_chain(project, "bootstrap", BOOTSTRAP_PRD)
-    run_id = _create_instance(project)
-    record_rel = _run_record_rel(run_id)
-    snapshot = f".wf/workflow-runs/{run_id}/definition.md"
-    plan = _terminate_plan(project, run_id, [], name="empty.json")
-    partial = _write_json(project, f".wf/.runtime/drafts/run/{run_id}-partial.json", [{
-        "source": "human:tester", "at": "2026-12-14T00:00:00Z",
-        "subject": [record_rel], "choice": "commit",
-        "reason": "只授权实例记录本身", "object_digest": f"run:{run_id}"}])
-    project.wf("run", "terminate", "--run", run_id, "--plan", plan,
-               "--decision", partial, expect=None)
-    H.check(_head_blob(project, record_rel) is not None,
-            "0.0.79 形态：实例记录必须已提交进 HEAD")
-    H.check(_head_text(project, snapshot) is None,
-            "0.0.79 形态：定义快照必须确实不在 HEAD")
-    head = json.loads(_head_text(project, record_rel))
-    H.expect_equal((head.get("action") or {}).get("state"), "done",
-                   "0.0.79 形态：实例动作状态")
-
-    _replace_runtime(project, env.deploy)
-    view = project.wf("status", "--run", run_id, expect=None)
-    run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("legacy"), True, "旧实例必须只读标记 legacy")
-    H.expect_equal(run_facts.get("record_schema"), 1, "旧实例 schema 记录")
-    H.expect_equal(run_facts.get("complete"), False, "旧实例不得被当成完整")
-    inspected = project.wf("inspect")
-    legacy_runs = ((inspected.facts or {}).get("legacy") or {}).get("runs") or []
-    H.check(any(item.get("id") == run_id for item in legacy_runs),
-            f"inspect 必须列出 legacy 实例：{inspected.facts.get('legacy')}")
-    before_head = project.git("rev-parse", "HEAD").stdout.strip()
-    for label, result in (
-            ("run finish", project.wf("run", "finish", "--run", run_id, expect=None)),
-            ("run terminate", project.wf("run", "terminate", "--run", run_id, expect=None))):
-        H.expect_equal(result.code, "WF_RECORD_INVALID",
-                       f"{label} 对旧 schema 实例必须拒绝")
-        H.expect_equal((result.facts or {}).get("legacy"), True,
-                       f"{label} 拒绝必须标 legacy")
-    H.check(_head_text(project, snapshot) is None, "旧记录不得被迁移补齐")
-    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before_head,
-                   "拒绝不得产生提交")
-    return "0.0.79 存量记录只读 legacy；不得误报完成；写路径拒绝、不迁移"
-
-
-def k05b_legacy_retained_task_boundary(env):
-    """K05-B：0.0.79 无 closing.objects 的独立保留任务。
-
-    旧记录必须按边界推断：结案时在途的保留任务不属当前责任；独立接续不得回写旧实例。
-    """
-    project = H.create_project(env.root, "k05b", files=_bootstrap_files(),
-                               deploy="wf-v0.0.79")
-    _run_bootstrap_chain(project, "bootstrap", BOOTSTRAP_PRD)
-    run_id = _create_instance(project)
-    project.wf("run", "advance", "--run", run_id)
-    task_id = _cursor_task_id(project, run_id)
-    _instance_task_prd(project, task_id, "第一步：补说明注释",
-                       "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
-    H.approve(project, task_id, draft_name="approve.json")
-    project.wf("task-start", "--task", task_id)
-    plan = _terminate_plan(project, run_id, [task_id], choice="保留", name="keep.json")
-    commit = _run_commit_decision(project, run_id, "保留任务后的终止记录组")
-    terminated = project.wf("run", "terminate", "--run", run_id,
-                            "--plan", plan, "--decision", commit)
-    H.expect_equal(terminated.fact("persisted"), True, "0.0.79 准备：实例应完整结束")
-    head = json.loads(_head_text(project, _run_record_rel(run_id)))
-    H.check(not (head.get("closing") or {}).get("objects"),
-            "0.0.79 形态：旧记录不应有结案对象快照")
-
-    _replace_runtime(project, env.deploy)
-    view = project.wf("status", "--run", run_id)
-    run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("legacy"), True, "旧实例必须只读标记 legacy")
-    H.expect_equal(run_facts.get("record_schema"), 1, "旧实例 schema 记录")
-    H.expect_equal(run_facts.get("complete"), False, "旧实例不得被当成完整")
-    instance_blob = _head_blob(project, _run_record_rel(run_id))
-    before_head = project.git("rev-parse", "HEAD").stdout.strip()
-    rejected = project.wf("task-resume", "--task", task_id, expect=None)
-    H.expect_equal(rejected.code, "WF_RECORD_INVALID",
-                   "旧 schema 任务写路径必须拒绝")
-    H.expect_equal((rejected.facts or {}).get("legacy"), True,
-                   "拒绝必须标 legacy")
-    H.expect_equal(_head_blob(project, _run_record_rel(run_id)), instance_blob,
-                   "拒绝不得改写旧实例记录")
-    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before_head,
-                   "拒绝不得产生提交")
-    return "0.0.79 保留任务/旧实例按 D1 只读 legacy；写路径拒绝、不迁移"
-
-
-def k05c_zero80_missing_artifact_done_commit(env):
-    """K05-C：0.0.80 真实操作留下"必需产物缺失、实例记录已 done"的提交。
-
-    升级后的候选必须发现这个不完整，不得在干净克隆里宣称完成，也不得让旧授权续做。
-    """
-    old = _env_at(env, "wf-v0.0.80")
-    project, run_id, _task = _create_artifact_run(old, "k05c")
-    artifact_rel = _artifact_rel(run_id)
-    decision, _records = _finish_decision(project, run_id)
-    hook = _run_record_hook(project)
-    try:
-        _run_finish_failed(project, run_id, decision)
-    finally:
-        os.remove(hook)
-    _write_cases(project, run_id, "# 用例说明 v2\n")
-    project.wf("run", "finish", "--run", run_id, expect=None)
-    # 自证 0.0.80 的存量形态：HEAD 记录已 done、必需产物缺失。
-    head = json.loads(_head_text(project, _run_record_rel(run_id)))
-    H.expect_equal((head.get("action") or {}).get("state"), "done",
-                   "0.0.80 形态：实例记录必须是 done")
-    H.check(_head_text(project, artifact_rel) is None,
-            "0.0.80 形态：必需产物必须确实不在 HEAD")
-
-    _replace_runtime(project, env.deploy)
-    view = project.wf("status", "--run", run_id, expect=None)
-    run_facts = view.facts.get("run") or {}
-    H.check(run_facts.get("complete") is not True,
-            f"缺必需产物的存量记录不得被当成完整完成：{json.dumps(run_facts, ensure_ascii=False)[:600]}")
-    H.check("已完成" not in (view.next or ""),
-            f"缺必需产物的实例不得被说成已完成：{view.next!r}")
-    discovered = project.wf("status")
-    H.check(run_id in json.dumps(discovered.facts.get("pending_instances") or [],
-                                 ensure_ascii=False),
-            f"发现入口必须列出缺必需产物的实例：{discovered.facts.get('pending_instances')}")
-    reentered = project.wf("run", "finish", "--run", run_id, expect=None)
-    H.check(reentered.fact("persisted") is not True,
-            f"旧授权不得对缺必需产物的记录宣称完整持久化：{reentered.text()[:600]}")
-    H.check("待授权：无" not in (reentered.next or ""),
-            f"缺件不是待授权，不得给空授权的续做文案：{reentered.next!r}")
-    clone = _clean_clone(project, "k05c-clone")
-    H._deploy(clone)
-    clone_view = clone.wf("status", "--run", run_id, expect=None)
-    H.expect_equal((clone_view.facts.get("run") or {}).get("complete"), False,
-                   "干净克隆必须发现缺必需产物的存量记录（0.0.80 会报 complete=true）")
-    return "0.0.80 缺必需产物的 done 提交：候选必须诊断，不得在克隆里报完成"
-
-
-def k05d_zero80_absolute_record_digest(env):
-    """K05-D：0.0.80 产生的"绝对 record + 空 record_digest"结案快照。
-
-    存量快照的引用不可移植、摘要缺失：候选不得把它当成已核实的责任完成。
-    """
-    old = _env_at(env, "wf-v0.0.80")
-    project, run_id, _snapshot_rel, _digest, decision = _create_snapshot_run(old, "k05d")
-    done = project.wf("run", "finish", "--run", run_id, "--decision", decision)
-    H.expect_equal(done.fact("persisted"), True, "0.0.80 准备：实例应完整收尾")
-    head = json.loads(_head_text(project, _run_record_rel(run_id)))
-    objects = (head.get("closing") or {}).get("objects") or []
-    H.check(objects, "0.0.80 形态：结案快照必须存在")
-    archived = [item for item in objects if isinstance(item, dict) and item.get("archived")]
-    H.check(archived, "0.0.80 形态：快照里必须有已归档对象")
-    H.check(any(os.path.isabs(item.get("record") or "") for item in archived)
-            or any(not item.get("record_digest") for item in archived),
-            f"0.0.80 形态：必须存在绝对记录引用或空摘要：{archived}")
-
-    _replace_runtime(project, env.deploy)
-    view = project.wf("status", "--run", run_id, expect=None)
-    run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("legacy"), True, "旧实例必须只读标记 legacy")
-    H.expect_equal(run_facts.get("record_schema"), 1, "旧实例 schema 记录")
-    H.expect_equal(run_facts.get("complete"), False,
-                   "旧实例不得被宣称已核实完整完成")
-    H.check("已完成" not in (view.next or ""),
-            f"旧实例不得被说成已完成：{view.next!r}")
-    H.check("legacy" in json.dumps(view.facts, ensure_ascii=False),
-            f"旧实例必须暴露 legacy 事实：{view.text()[:600]}")
-    return "0.0.80 存量快照按 D1 只读 legacy；不宣称完成、不迁移"
 
 
 def _l01_hook(project, task_id, body):
@@ -10081,6 +9788,519 @@ def v09_instance_violation_human_resolution(env):
 
 
 
+def _spec_rule_text(paths, body, status="active"):
+    path_json = json.dumps(paths, ensure_ascii=False)
+    return (f'---\nschema_version: 1\npaths: {path_json}\nstatus: "{status}"\n'
+            'verified_at: "2026-12-13"\nauthor: "human"\ncounterexample: "x"\n'
+            'check: "true"\n---\n\n# rule\n' + body + "\n")
+
+
+def _seed_spec_rule(project, relative, paths, body, index=False):
+    os.makedirs(os.path.dirname(project.path(relative)), exist_ok=True)
+    with open(project.path(relative), "w", encoding="utf-8") as handle:
+        handle.write(_spec_rule_text(paths, body))
+    if index:
+        for name in ("index.md", "pre-dev-checklist.md", "quality-checklist.md"):
+            target = project.path(".wf/spec", name)
+            with open(target, "r", encoding="utf-8") as handle:
+                text = handle.read()
+            line = f"- [x]({relative})\n"
+            if "## spec 指针" in text:
+                text = text.replace("## spec 指针\n", "## spec 指针\n\n" + line, 1)
+            else:
+                text = text.rstrip("\n") + "\n\n" + line
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write(text)
+    project.git("add", "-A")
+    project.git("commit", "-qm", f"seed {relative}")
+
+
+def _new_spec_task(project, title, touch):
+    created = project.wf("task-new", "--kind", "ordinary", "--title", title)
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, H.prd(
+        title, "规范变更", "\n".join(f"- `{item}`" for item in touch),
+        "按当前规范与起草依据成组修改", "不改业务代码",
+        H.plan_block(touch,
+                     [{"id": "a1", "statement": "规范变更完成",
+                       "verification_ids": ["v1"]}],
+                     [{"id": "v1",
+                       "invocation": {"kind": "argv",
+                                      "argv": ["python3", "-c", "print(1)"]},
+                       "cwd": ".", "input_refs": [], "required": True,
+                       "consume_at": "check"}])))
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    return task_id
+
+
+def _write_changes(project, task_id, changes):
+    relative = f".wf/.runtime/drafts/{task_id}/spec-changes.json"
+    target = project.path(relative)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump(changes, handle, ensure_ascii=False, indent=2)
+    return relative
+
+
+def p01_spec_update_draft_basis(env):
+    """P0-01：双任务编辑同一规则时，旧起草依据不得覆盖先写者。"""
+    project = _bootstrap_ready_project(env, "p01")
+    rule_rel = ".wf/spec/rules/calc.md"
+    _seed_spec_rule(project, rule_rel, ["src/calc.py"], "V1")
+    task_a = _new_spec_task(project, "A 更新 calc", [rule_rel])
+    task_b = _new_spec_task(project, "B 更新 calc", [rule_rel])
+    old_digest = project.wf("spec", "--file", rule_rel).fact("digest")
+    changes_a = _write_changes(project, task_a, [{
+        "operation": "update", "old_paths": [], "new_paths": [rule_rel],
+        "content": _spec_rule_text(["src/calc.py"], "A-basis"),
+        "before_digests": [old_digest]}])
+    changes_b = _write_changes(project, task_b, [{
+        "operation": "update", "old_paths": [], "new_paths": [rule_rel],
+        "content": _spec_rule_text(["src/calc.py"], "B-basis"),
+        "before_digests": [old_digest]}])
+    project.wf("spec-update", "--task", task_b, "--changes", changes_b)
+    with open(project.path(rule_rel), "r", encoding="utf-8") as handle:
+        H.check("B-basis" in handle.read(), "P0-01：先执行者 B 的内容应已写入")
+    failed = project.wf("spec-update", "--task", task_a, "--changes", changes_a,
+                        expect="WF_RECORD_INVALID")
+    H.check("draft basis mismatch" in json.dumps(failed.facts, ensure_ascii=False),
+            f"P0-01：旧起草依据应被拒绝：{failed.facts}")
+    with open(project.path(rule_rel), "r", encoding="utf-8") as handle:
+        text = handle.read()
+    H.check("B-basis" in text and "A-basis" not in text,
+            "P0-01：拒绝后必须保留先写者 B 的内容")
+    missing = project.wf("spec-update", "--task", task_a, "--changes",
+                         _write_changes(project, task_a, [{
+                             "operation": "update", "new_paths": [rule_rel],
+                             "content": _spec_rule_text(["src/calc.py"], "A-missing")}]),
+                         expect="WF_RECORD_INVALID")
+    H.check("draft basis is required" in json.dumps(missing.facts, ensure_ascii=False),
+            "P0-01：缺少起草依据也应拒绝")
+    # 另一个无关规则可按正确依据正常更新。
+    other_rel = ".wf/spec/rules/other.md"
+    _seed_spec_rule(project, other_rel, ["src/other.py"], "OTHER-V1")
+    other_digest = project.wf("spec", "--file", other_rel).fact("digest")
+    project.wf("spec-update", "--task", task_a, "--changes", _write_changes(
+        project, task_a, [{"operation": "update", "new_paths": [other_rel],
+                           "content": _spec_rule_text(["src/other.py"], "OTHER-V2"),
+                           "before_digests": [other_digest]}]))
+    # 显式给出当前正确依据（基于 B 的内容合并）时正常成功。
+    current_digest = project.wf("spec", "--file", rule_rel).fact("digest")
+    project.wf("spec-update", "--task", task_a, "--changes", _write_changes(
+        project, task_a, [{"operation": "update", "new_paths": [rule_rel],
+                           "content": _spec_rule_text(["src/calc.py"], "B-plus-A"),
+                           "before_digests": [current_digest]}]))
+    with open(project.path(rule_rel), "r", encoding="utf-8") as handle:
+        H.check("B-plus-A" in handle.read(), "P0-01：正确当前依据的重新起草应可应用")
+    return "P0-01：旧依据拒绝且保留先写内容，正确依据可推进"
+
+
+def p02_spec_update_partial_recovery(env):
+    """P0-02：索引同步部分失败后的恢复责任与跨入口一致阻断。"""
+    project = _bootstrap_ready_project(env, "p02")
+    rule_rel = ".wf/spec/rules/calc.md"
+    _seed_spec_rule(project, rule_rel, ["src/calc.py"], "V1", index=True)
+    task_id = _new_spec_task(project, "停用 calc 规则", [rule_rel])
+    before = project.wf("spec", "--file", rule_rel).fact("digest")
+    changes_rel = _write_changes(project, task_id, [{
+        "operation": "disable", "old_paths": [rule_rel], "new_paths": [],
+        "before_digests": [before], "reference_dispositions": []}])
+    index_path = project.path(".wf/spec/index.md")
+    with open(index_path, "r", encoding="utf-8") as handle:
+        original_index = handle.read()
+    # 首次：结构错误在首个业务写入前被识别，规则必须保持 active、无半份副作用。
+    with open(index_path, "w", encoding="utf-8") as handle:
+        handle.write(original_index + "\n```\nunclosed\n")
+    bad = project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                     expect="WF_SEMANTIC_DECISION")
+    H.check("unclosed code fence" in json.dumps(bad.facts, ensure_ascii=False),
+            "P0-02：索引坏围栏应在写入前拒绝")
+    with open(project.path(rule_rel), "r", encoding="utf-8") as handle:
+        H.check('status: "active"' in handle.read(),
+                "P0-02：预检失败不得先改规则正文")
+    with open(index_path, "w", encoding="utf-8") as handle:
+        handle.write(original_index)
+    os.chmod(project.path(".wf/spec"), 0o555)
+    try:
+        failed = project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                            expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec"), 0o755)
+    H.check("sync:" in json.dumps(failed.facts, ensure_ascii=False),
+            "P0-02：应停在同步步骤并保留未完成计划")
+    with open(project.path(rule_rel), "r", encoding="utf-8") as handle:
+        H.check('status: "disabled"' in handle.read(),
+                "P0-02：失败前已完成的业务步骤应真实保留")
+    full = project.wf("status", "--task", task_id)
+    delivery_paths = (full.facts.get("delivery") or {}).get("path_list") or []
+    H.check(rule_rel in delivery_paths,
+            f"P0-02：未完成规范操作的目标不得被 scope 误判为外来内容：{delivery_paths}")
+    short = project.wf("status", "--short", "--task", task_id)
+    H.check("规范更新尚未完成" not in (short.next or ""),
+            f"P0-02：局部规范失败不得变成任务级未完成状态：{short.next}")
+    H.check(not ((full.facts.get("task") or {}).get("pending_operation")),
+            "P0-02：spec-update 不应占用任务级 pending_operation")
+    stop_draft = project.wf("stop", "--task", task_id, "--draft", "--out",
+                            f".wf/.runtime/drafts/{task_id}/stop.json")
+    H.check(not (stop_draft.facts.get("pending_operation") or {}).get("operation") == "spec.update"
+            and "规范更新尚未完成" not in (stop_draft.next or ""),
+            f"P0-02：stop 草稿不应把局部规范失败当任务级阻断：{stop_draft.next}")
+    check_unblocked = project.wf("task-check", "--task", task_id, "--self-review", "x",
+                                 expect=None)
+    H.check("unfinished spec.update" not in json.dumps(check_unblocked.facts, ensure_ascii=False)
+            and "规范更新尚未完成" not in (check_unblocked.next or ""),
+            f"P0-02：未完成规范更新不得阻断 task-check：{check_unblocked.code}")
+    stop_decision_rel = f".wf/.runtime/drafts/{task_id}/stop-decision.json"
+    os.makedirs(os.path.dirname(project.path(stop_decision_rel)), exist_ok=True)
+    with open(project.path(stop_decision_rel), "w", encoding="utf-8") as handle:
+        json.dump([{"source": "human:tester", "at": "2026-12-18T00:00:00Z",
+                    "subject": [], "object_digest": "", "choice": "keep",
+                    "reason": "确认未完成操作不被普通停止覆盖"}], handle,
+                  ensure_ascii=False, indent=2)
+    stop_result = project.wf("stop", "--task", task_id, "--decision", stop_decision_rel,
+                             expect=None)
+    H.check("unfinished spec.update" not in json.dumps(stop_result.facts, ensure_ascii=False)
+            and "规范更新尚未完成" not in (stop_result.next or ""),
+            f"P0-02：未完成规范更新不得阻断 stop：{stop_result.code}")
+    paused = project.wf("task-pause", "--task", task_id, "--reason", "check")
+    H.check("规范更新尚未完成" not in (paused.next or ""),
+            f"P0-02：暂停不应被局部规范失败劫持：{paused.next}")
+    paused_short = project.wf("status", "--short", "--task", task_id)
+    H.check("规范更新尚未完成" not in (paused_short.next or ""),
+            f"P0-02：暂停后的短视图不应被局部规范失败劫持：{paused_short.next}")
+    resumed = project.wf("task-resume", "--task", task_id)
+    H.check("规范更新尚未完成" not in (resumed.next or ""),
+            f"P0-02：恢复不应被局部规范失败劫持：{resumed.next}")
+    gate = project.wf("gate", "--due", "before_archive", "--task", task_id,
+                      expect=None)
+    H.check("unfinished spec.update" not in json.dumps(gate.facts, ensure_ascii=False)
+            and "规范更新尚未完成" not in (gate.next or ""),
+            f"P0-02：未完成规范更新不得阻断 gate：{gate.code}")
+    archive_draft = project.wf("archive", "--task", task_id, "--draft", "--out",
+                               f".wf/.runtime/drafts/{task_id}/finish-precheck.json",
+                               expect=None)
+    H.check("unfinished spec.update" not in json.dumps(archive_draft.facts, ensure_ascii=False)
+            and "规范更新尚未完成" not in (archive_draft.next or ""),
+            f"P0-02：未完成规范更新不得阻断 archive 预览：{archive_draft.code}")
+    H.check((archive_draft.facts.get("pending_spec_update") or {}).get("operation") == "spec.update"
+            and "spec-update" in (archive_draft.next or ""),
+            f"P0-02：归档预览必须显示局部规范恢复计划并要求处置：{archive_draft.next}")
+    project.wf("archive", "--task", task_id, "--decision",
+               archive_draft.fact("written") or f".wf/.runtime/drafts/{task_id}/finish-precheck.json",
+               "--quote", "确认收工", "--source", "human:tester",
+               expect="WF_ACTION_INCOMPLETE")
+    # 修复外部原因后同一变更重入：已完成步骤按预期后像跳过，只补同步。
+    project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
+    for rel in (".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
+                ".wf/spec/quality-checklist.md"):
+        with open(project.path(rel), "r", encoding="utf-8") as handle:
+            H.check(rule_rel not in handle.read(), f"P0-02：{rel} 应已移除规则引用")
+    project.wf("task-check", "--task", task_id, "--self-review", "x")
+    # finish 期再次部分失败：局部规范失败不阻断任务，旧 Check 失效仍按正常 Check 路径收敛。
+    after_check_digest = project.wf("spec", "--file", rule_rel).fact("digest")
+    finish_changes = _write_changes(project, task_id, [{
+        "operation": "update", "new_paths": [rule_rel],
+        "content": _spec_rule_text(["src/calc.py"], "V2-after-check"),
+        "before_digests": [after_check_digest]}])
+    os.chmod(project.path(".wf/spec"), 0o555)
+    try:
+        project.wf("spec-update", "--task", task_id, "--changes", finish_changes,
+                   expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.chmod(project.path(".wf/spec"), 0o755)
+    finish_short = project.wf("status", "--short", "--task", task_id)
+    H.expect_equal(((finish_short.facts.get("repair_scope") or {}).get("conditions") or {}).get(
+        "C1_check_valid"), False, "P0-02：finish 期待续做时旧 Check 应失效")
+    H.check("task-check" in (finish_short.next or "")
+            and "规范更新尚未完成" not in (finish_short.next or ""),
+            f"P0-02：finish 期短视图应正常收敛到重检，而不是任务级规范锁：{finish_short.next}")
+    project.wf("spec-update", "--task", task_id, "--changes", finish_changes)
+    project.wf("task-check", "--task", task_id, "--self-review", "x")
+    no_update = project.wf("task-knowledge", "--task", task_id, "--decision",
+                           "no-update", expect=None)
+    H.check(no_update.code != "WF_OK",
+            "P0-02：已有实际知识变更时不得登记 no-update")
+    project.wf("task-knowledge", "--task", task_id, "--decision", "updated")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "P0-02 最终归档终态")
+    H.expect_equal((archived.facts.get("archive_persisted") or {}).get("persisted"),
+                   True, "P0-02 归档记录持久化")
+    dirty = [line for line in project.git("status", "--porcelain").stdout.splitlines()
+             if line.strip()]
+    H.check(not dirty, f"P0-02：完成后工作区与记录应一致且无遗留：{dirty}")
+    return "P0-02：局部规范失败可续做但不阻断任务生命周期，最终归档干净"
+
+
+def p03_maintenance_short_view(env):
+    """P1-01：维护状态在短视图/完整视图/ready/gate/写入口一致。"""
+    project = _bootstrap_ready_project(env, "p03")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "维护态查看")
+    task_id = created.fact("task_id")
+    marker = project.path(".wf/.runtime/maintenance.json")
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    cases = {
+        "active": json.dumps({"operation": "upgrade", "status": "running",
+                              "pid": os.getpid()}),
+        "interrupted": json.dumps({"operation": "upgrade", "status": "running",
+                                   "pid": 99999999}),
+        "corrupt": "{broken",
+        "unknown": json.dumps({"operation": "upgrade", "status": ""}),
+    }
+    try:
+        for label, payload in cases.items():
+            with open(marker, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            views = [
+                project.wf("status", "--task", task_id),
+                project.wf("status", "--short", "--task", task_id),
+                project.wf("ready"),
+                project.wf("gate", "--due", "before_archive", "--task", task_id,
+                           expect=None),
+            ]
+            for view in views:
+                H.check("维护标记状态=" in (view.next or "")
+                        and "WF_WRITER_BUSY" in (view.next or ""),
+                        f"P1-01 {label}：只读视图未给维护说明：{view.next}")
+                if label == "corrupt":
+                    H.check("不能自动清理" in (view.next or ""),
+                            f"P1-01 corrupt：应说明不能自动清理：{view.next}")
+            write = project.wf("task-pause", "--task", task_id, "--reason", "x",
+                               expect="WF_WRITER_BUSY")
+            H.check("维护" in json.dumps(write.facts, ensure_ascii=False)
+                    or "maintenance" in json.dumps(write.facts, ensure_ascii=False),
+                    "P1-01：实际写入口应给同一维护事实")
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write("{broken")
+        repair = project.wf("repair", expect=None)
+        preview = (repair.facts.get("preview") or {})
+        H.check("不能自动清理" in (preview.get("intended_after") or ""),
+                f"P1-01：repair 对损坏标记只能诊断：{preview}")
+        corrupt_apply = project.wf(
+            "repair", "--apply", "--preview-digest", repair.facts.get("preview_fingerprint"),
+            expect="WF_RECORD_INVALID")
+        H.check("不能自动清理" in json.dumps(corrupt_apply.facts, ensure_ascii=False)
+                and os.path.exists(marker),
+                "P1-01：repair apply 对损坏标记必须保留原文并拒绝自动清理")
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"operation": "upgrade", "status": ""}))
+        unknown_repair = project.wf("repair", expect=None)
+        H.check("不能自动清理" in
+                ((unknown_repair.facts.get("preview") or {}).get("intended_after") or ""),
+                "P1-01：repair 对未知状态标记只能诊断")
+        unknown_apply = project.wf(
+            "repair", "--apply",
+            "--preview-digest", unknown_repair.facts.get("preview_fingerprint"),
+            expect="WF_RECORD_INVALID")
+        H.check("不能自动清理" in json.dumps(unknown_apply.facts, ensure_ascii=False)
+                and os.path.exists(marker),
+                "P1-01：repair apply 对未知状态标记必须保留原文并拒绝自动清理")
+    finally:
+        if os.path.exists(marker):
+            os.remove(marker)
+    return "P1-01：维护状态在短视图/完整视图/ready/gate/写入一致"
+
+
+def p05_check_validity_corrupt_rule(env):
+    """P1-03：Check 之后新增损坏命中规则时 C1 不得仍为 true。"""
+    project = _bootstrap_ready_project(env, "p05")
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_BUGGY)
+    project.git("commit", "-qam", "bug")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "修 add")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, BUGFIX_PRD)
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_OK)
+    project.wf("task-check", "--task", task_id, "--self-review", "ok")
+    unrelated = ".wf/spec/rules/unrelated-bad.md"
+    os.makedirs(project.path(".wf/spec/rules"), exist_ok=True)
+    with open(project.path(unrelated), "w", encoding="utf-8") as handle:
+        handle.write('---\nschema_version: 1\npaths: ["src/other.py"]\n'
+                     'broken\n---\n\n# bad\n')
+    status_ok = project.wf("status", "--task", task_id)
+    H.expect_equal(((status_ok.facts.get("repair_scope") or {}).get("conditions") or {}).get(
+        "C1_check_valid"), True, "P1-03 无关坏规则不阻断 C1")
+    matching = ".wf/spec/rules/matching-bad.md"
+    with open(project.path(matching), "w", encoding="utf-8") as handle:
+        handle.write('---\nschema_version: 1\npaths: ["src/calc.py"]\n'
+                     'broken\n---\n\n# bad\n')
+    matched = project.wf("spec", "--matched", "--task", task_id,
+                         expect="WF_SPEC_INCOMPLETE")
+    H.check("matching-bad.md" in json.dumps(matched.facts, ensure_ascii=False),
+            "P1-03：spec --matched 应点名损坏且命中的规则")
+    short = project.wf("status", "--short", "--task", task_id)
+    c1 = ((short.facts.get("repair_scope") or {}).get("conditions") or {}).get(
+        "C1_check_valid")
+    H.expect_equal(c1, False, "P1-03 新增损坏命中规则后 C1")
+    H.check("task-check" in (short.next or ""), "P1-03：状态应指向重检/修复")
+    project.wf("gate", "--due", "before_archive", "--task", task_id,
+               expect="WF_SPEC_INCOMPLETE")
+    return "P1-03：C1 与 gate 均阻断损坏命中规则，无关坏规则不误伤"
+
+
+def p06_reference_disposition_scope(env):
+    """P1-04：disable/delete disposition 不能解除无关规则的依赖。"""
+    project = _bootstrap_ready_project(env, "p06")
+    x_rel = ".wf/spec/rules/x.md"
+    y_rel = ".wf/spec/rules/y.md"
+    _seed_spec_rule(project, x_rel, ["src/calc.py"], "X", index=True)
+    _seed_spec_rule(project, y_rel, ["src/other.py"], "Y", index=True)
+    task_a = _new_spec_task(project, "A 用 X", ["src/calc.py"])
+    task_b = _new_spec_task(project, "B 停用 Y", ["src/calc.py"])
+    y_digest = project.wf("spec", "--file", y_rel).fact("digest")
+    changes = _write_changes(project, task_b, [{
+        "operation": "disable", "old_paths": [y_rel], "new_paths": [],
+        "before_digests": [y_digest],
+        "reference_dispositions": [{
+            "task_id": task_a, "path": x_rel,
+            "released": {"decision": {
+                "source": "human:tester", "at": "2026-12-18T00:00:00Z",
+                "subject": x_rel, "choice": "release", "reason": "unrelated"}}}]}])
+    rejected = project.wf("spec-update", "--task", task_b, "--changes", changes,
+                          expect="WF_SEMANTIC_DECISION")
+    H.check(y_rel in (rejected.facts.get("allowed_paths") or []),
+            f"P1-04：应回显当前允许路径集合：{rejected.facts}")
+    with open(project.path(y_rel), "r", encoding="utf-8") as handle:
+        H.check('status: "active"' in handle.read(), "P1-04：无关 disposition 不得停用 Y")
+    x_digest = project.wf("spec", "--file", x_rel).fact("digest")
+    blocked = project.wf("spec-update", "--task", task_b, "--changes", _write_changes(
+        project, task_b, [{"operation": "disable", "old_paths": [x_rel],
+                           "new_paths": [], "before_digests": [x_digest]}]),
+        expect="WF_SEMANTIC_DECISION")
+    dependents = [item.get("task") for item in blocked.facts.get("dependents") or []]
+    H.check(task_a in dependents, "P1-04：A 对 X 的依赖必须仍保持未解除")
+    return "P1-04：无关 disposition 被拒且未解除其他任务依赖"
+
+
+def p07_spec_partial_failure_operation_matrix(env):
+    """P0-02：add/update/rename/delete/disable 在同步失败后都保留可续做现场。"""
+    for operation in ("add", "update", "rename", "delete", "disable"):
+        project = _bootstrap_ready_project(env, f"p07{operation}")
+        old_rel = f".wf/spec/rules/{operation}-old.md"
+        new_rel = f".wf/spec/rules/{operation}-new.md"
+        _seed_spec_rule(project, old_rel, ["src/calc.py"], "V1", index=True)
+        if operation == "update":
+            # update 本身不改路径：让清单缺一条旧指针，确保确有后置同步步骤可被外部失败打断。
+            for checklist in (".wf/spec/pre-dev-checklist.md",
+                              ".wf/spec/quality-checklist.md"):
+                with open(project.path(checklist), "r", encoding="utf-8") as handle:
+                    text = handle.read()
+                with open(project.path(checklist), "w", encoding="utf-8") as handle:
+                    handle.write(text.replace(f"- [x]({old_rel})\n", ""))
+            project.git("add", "-A")
+            project.git("commit", "-qm", "update checklist drift")
+        task_id = _new_spec_task(project, f"{operation} 规范操作", [old_rel])
+        before = project.wf("spec", "--file", old_rel).fact("digest")
+        content = _spec_rule_text(["src/calc.py"], f"V2-{operation}")
+        if operation == "add":
+            change = {"operation": "add", "new_paths": [new_rel], "content": content}
+        elif operation == "update":
+            change = {"operation": "update", "new_paths": [old_rel], "content": content,
+                      "before_digests": [before]}
+        elif operation == "rename":
+            change = {"operation": "rename", "old_paths": [old_rel],
+                      "new_paths": [new_rel], "before_digests": [before]}
+        else:
+            change = {"operation": operation, "old_paths": [old_rel], "new_paths": [],
+                      "before_digests": [before], "reference_dispositions": []}
+        changes_rel = _write_changes(project, task_id, [change])
+        os.chmod(project.path(".wf/spec"), 0o555)
+        try:
+            project.wf("spec-update", "--task", task_id, "--changes", changes_rel,
+                       expect="WF_PERSISTENCE_FAILED")
+        finally:
+            os.chmod(project.path(".wf/spec"), 0o755)
+        # 部分落地必须是真实业务步骤，而不是先在索引/清单里落动作记录。
+        if operation in ("add",):
+            H.check(os.path.exists(project.path(new_rel)), "P0-02 matrix：add 正文已写入")
+        elif operation == "update":
+            with open(project.path(old_rel), "r", encoding="utf-8") as handle:
+                H.check(f"V2-{operation}" in handle.read(), "P0-02 matrix：update 正文已更新")
+        elif operation == "rename":
+            H.check(os.path.exists(project.path(new_rel))
+                    and not os.path.exists(project.path(old_rel)),
+                    "P0-02 matrix：rename 已移动")
+        elif operation == "delete":
+            H.check(not os.path.exists(project.path(old_rel)), "P0-02 matrix：delete 已删除")
+        else:
+            with open(project.path(old_rel), "r", encoding="utf-8") as handle:
+                H.check('status: "disabled"' in handle.read(),
+                        "P0-02 matrix：disable 已停用")
+        project.wf("spec-update", "--task", task_id, "--changes", changes_rel)
+        index_text = project.path(".wf/spec/index.md")
+        with open(index_text, "r", encoding="utf-8") as handle:
+            index_after = handle.read()
+        for checklist in (".wf/spec/pre-dev-checklist.md",
+                          ".wf/spec/quality-checklist.md"):
+            with open(project.path(checklist), "r", encoding="utf-8") as handle:
+                text = handle.read()
+            if operation in ("add", "update"):
+                target = new_rel if operation == "add" else old_rel
+                H.check(target in text, f"P0-02 matrix：{operation} checklist 同步")
+            elif operation == "rename":
+                H.check(new_rel in text and old_rel not in text,
+                        "P0-02 matrix：rename checklist 同步")
+            else:
+                H.check(old_rel not in text,
+                        f"P0-02 matrix：{operation} checklist 移除引用")
+        if operation in ("add", "update"):
+            target = new_rel if operation == "add" else old_rel
+            H.check(target in index_after, f"P0-02 matrix：{operation} 索引同步")
+        elif operation == "rename":
+            H.check(new_rel in index_after and old_rel not in index_after,
+                    "P0-02 matrix：rename 索引同步")
+        else:
+            H.check(old_rel not in index_after,
+                    f"P0-02 matrix：{operation} 索引移除引用")
+    return "P0-02：五类规范操作部分失败后均保留现场并可用同一变更续做"
+
+
+def p08_review_unavailable_human_waiver(env):
+    """复杂审查不可用：无豁免仍阻断；人签豁免绑定 Check 后可正常收工。"""
+    project = _bootstrap_ready_project(env, "p08")
+    task_id, _directory = _complex_task(project, title="审查不可用的人签豁免")
+    H.authorize_export(project, task_id)
+    launch = project.wf("review-launch", "--task", task_id,
+                        "--implementation-cli", "dsh")
+    round_no = launch.fact("round")
+    decl_rel = f".wf/.runtime/drafts/{task_id}/unavailable.json"
+    _write_json(project, decl_rel, {
+        "reason": "reviewer CLI 不可用",
+        "evidence": {"attempts": [{"cli": "dsh", "result": "start failed"}]}})
+    unavailable = project.wf(
+        "review-decide", "--task", task_id, "--round", str(round_no),
+        "--unavailable", decl_rel, expect="WF_REVIEW_UNAVAILABLE")
+    H.check(unavailable.code == "WF_REVIEW_UNAVAILABLE",
+            "P0-审查豁免：无豁免时必须保留 WF_REVIEW_UNAVAILABLE")
+    bad_rel = f".wf/.runtime/drafts/{task_id}/waiver-ai.json"
+    _write_json(project, bad_rel, {
+        "by": "ai:executor", "at": "2026-12-18T00:00:00Z",
+        "quote": "机器自行豁免", "source": "user-declared", "round": round_no})
+    project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+               "--unavailable", decl_rel, "--waiver", bad_rel,
+               expect="WF_SEMANTIC_DECISION")
+    waiver_rel = f".wf/.runtime/drafts/{task_id}/waiver-human.json"
+    _write_json(project, waiver_rel, {
+        "by": "human:tester", "at": "2026-12-18T00:00:00Z",
+        "quote": "reviewer 不可用，我明确豁免本轮审查", "source": "user-declared",
+        "round": round_no})
+    waived = project.wf("review-decide", "--task", task_id, "--round", str(round_no),
+                        "--unavailable", decl_rel, "--waiver", waiver_rel)
+    H.expect_equal(waived.code, "WF_OK", "P0-审查豁免：人签豁免后允许继续")
+    status = project.wf("status", "--task", task_id)
+    conclusion = ((status.facts.get("repair_scope") or {}).get("conclusion") or {})
+    H.check(conclusion.get("waived") is True
+            and ((status.facts.get("repair_scope") or {}).get("conditions") or {}).get(
+                "C4_review_bound_pass") is True,
+            f"P0-审查豁免：状态必须显示已豁免且 C4 满足：{conclusion}")
+    archived = H.archive(project, task_id)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "P0-审查豁免：可正常归档")
+    return "P0-审查豁免：不可用保持硬门槛，只有人签豁免可继续且绑定当前 Check"
+
+
 REGISTRY = [
     H.Scenario("S01", "新项目初始化", s01_new_project_init),
     H.Scenario("S02", "存量项目接入", s02_existing_project_adoption),
@@ -10175,8 +10395,6 @@ REGISTRY = [
                j07_abnormal_terminate_partial_authorization),
     H.Scenario("J08", "J08：记录组内容变化后旧授权不得续做",
                j08_record_content_identity),
-    H.Scenario("J09", "J09：旧实例的责任边界与独立接续",
-               j09_legacy_instance_boundary),
     H.Scenario("K01A", "K01A：产物变化后仅凭 id 重入不得残缺结案",
                k01a_required_artifact_changed_after_failed_finish),
     H.Scenario("K01B", "K01B：原记录组授权不覆盖后来变化的必需产物",
@@ -10199,14 +10417,6 @@ REGISTRY = [
                k03f_unrelated_staged),
     H.Scenario("K04", "K04：结案责任快照的实际内容与可移植性",
                k04_closing_responsibility_snapshot),
-    H.Scenario("K05A", "K05A：0.0.79 父记录已提交、定义快照缺失",
-               k05a_legacy_missing_snapshot),
-    H.Scenario("K05B", "K05B：0.0.79 无结案快照的保留任务边界",
-               k05b_legacy_retained_task_boundary),
-    H.Scenario("K05C", "K05C：0.0.80 必需产物缺失却存在 done 提交",
-               k05c_zero80_missing_artifact_done_commit),
-    H.Scenario("K05D", "K05D：0.0.80 绝对记录引用与空摘要的存量快照",
-               k05d_zero80_absolute_record_digest),
     H.Scenario("L01", "L01：归档记录组提交固定文件清单与内容身份",
                l01_record_group_commit_integrity),
     H.Scenario("L02", "L02：浅历史/压缩整合的来源证据分级与 done 不可改写",
@@ -10249,4 +10459,18 @@ REGISTRY = [
                v08_archive_record_post_commit_edit_not_success),
     H.Scenario("V09", "V09：实例违规人工处置后重新核实",
                v09_instance_violation_human_resolution),
+    H.Scenario("P01", "P01：双任务规范更新的起草依据与静默覆盖保护",
+               p01_spec_update_draft_basis),
+    H.Scenario("P02", "P02：局部规范失败可续做且不阻断任务生命周期",
+               p02_spec_update_partial_recovery),
+    H.Scenario("P03", "P03：维护状态短视图/完整视图/ready/gate 一致",
+               p03_maintenance_short_view),
+    H.Scenario("P05", "P05：Check 有效性与损坏命中规则一致",
+               p05_check_validity_corrupt_rule),
+    H.Scenario("P06", "P06：引用处置范围仅限当前变更规则",
+               p06_reference_disposition_scope),
+    H.Scenario("P07", "P07：五类规范操作部分失败后的续做矩阵",
+               p07_spec_partial_failure_operation_matrix),
+    H.Scenario("P08", "复杂审查不可用：人签豁免绑定 Check 后可收工",
+               p08_review_unavailable_human_waiver),
 ]

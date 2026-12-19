@@ -91,6 +91,46 @@ class WfDocsConsistencyTest(unittest.TestCase):
         self.assertTrue(any(item["reason"] == "review default two"
                             for item in result["problems"]), result["problems"])
 
+    def test_current_usage_invariants_catch_condition_flag_version_and_binding_drift(self):
+        module = _load()
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            readme = base / "docs/workflows/wf/README.md"
+            readme.parent.mkdir(parents=True)
+            readme.write_text("| 目标版本 | `9.9.9` |\n当前 0.0.59 仍属预正式发行\n",
+                              encoding="utf-8")
+            manifest = base / "docs/workflows/wf-release/wf-release.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"version": "0.0.87"}', encoding="utf-8")
+            workflows = base / "docs/workflows/wf/payload/workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "a.md").write_text("短视图：四条件\n使用 `--full`\n",
+                                            encoding="utf-8")
+            skills = base / "docs/workflows/wf/skills"
+            (skills / "x").mkdir(parents=True)
+            (skills / "x/SKILL.md").write_text("session is not bound\n", encoding="utf-8")
+            payload = base / "docs/workflows/wf/payload"
+            (payload / "lib" / "wflib").mkdir(parents=True)
+            (payload / "lib/wflib/x.py").write_text('"session is not bound"\n',
+                                                    encoding="utf-8")
+            (payload / "bin").mkdir(parents=True)
+            old = (module.ROOT, module.PAYLOAD, module.WORKFLOWS, module.SKILLS)
+            try:
+                module.ROOT = base
+                module.PAYLOAD = payload
+                module.WORKFLOWS = workflows
+                module.SKILLS = skills
+                problems: list[dict] = []
+                module._check_current_usage_invariants(problems)
+            finally:
+                module.ROOT, module.PAYLOAD, module.WORKFLOWS, module.SKILLS = old
+            reasons = {item["reason"] for item in problems}
+            self.assertIn("condition count drifted: repair_scope is three conditions", reasons)
+            self.assertIn("retired flag still presented as current usage", reasons)
+            self.assertIn("README target version differs from release manifest", reasons)
+            self.assertIn("README keeps the retired current version 0.0.59", reasons)
+            self.assertIn("retired session-binding wording still presented as current", reasons)
+
 
 if __name__ == "__main__":
     unittest.main()

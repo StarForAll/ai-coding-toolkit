@@ -434,8 +434,8 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         self.assertFalse(result["persisted"])
         self.assertFalse(result["verifiable"])
 
-    def test_legacy_raw_identity_is_unverifiable_under_d1(self):
-        """D1：旧格式（无 archive_record_files）不再兼容核对，只标 legacy。"""
+    def test_missing_record_files_is_unverifiable(self):
+        """缺当前文件映射的记录不能按当前记录恢复。"""
         root, directory = self._make()
         task = records.load_json(directory / "task.json")
         legacy = _legacy_group_identity(root, directory)
@@ -447,11 +447,11 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         result = tasks.archive_persisted(root, self._task(root))
         self.assertFalse(result["persisted"], result)
         self.assertFalse(result["verifiable"], result)
-        self.assertTrue(result["record_identity"].get("legacy"), result)
+        self.assertFalse(result["record_identity"].get("identity") == "verified", result)
         ok, facts = tasks.verify_record_identity(root, records.load_json(
             directory / "task.json"), directory)
         self.assertFalse(ok, facts)
-        self.assertTrue(facts.get("legacy"), facts)
+        self.assertIn("archive_record_files", facts.get("reason", ""), facts)
 
     def test_eol_checkout_clone_still_matches_the_recorded_identity(self):
         root, _directory = self._make(crlf=True)
@@ -519,8 +519,8 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         self.assertFalse(cloned["persisted"])
         self.assertFalse(cloned["verifiable"])
 
-    def test_legacy_forced_check_log_is_not_read_under_d1(self):
-        """D1：旧格式记录不再按任务记录自证强制日志，标 legacy 不可核实。"""
+    def test_missing_record_files_forced_check_log_is_not_read(self):
+        """缺当前文件映射的记录不按任务记录自证强制日志。"""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -554,9 +554,8 @@ class CommittedRecordIdentityTest(unittest.TestCase):
         result = tasks.archive_persisted(root, self._task(root))
         self.assertFalse(result["persisted"], result)
         self.assertFalse(result["verifiable"], result)
-        self.assertTrue(result["record_identity"].get("legacy"), result)
 
-    def test_legacy_unreferenced_check_log_is_not_accepted(self):
+    def test_missing_record_files_unreferenced_check_log_is_not_accepted(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)

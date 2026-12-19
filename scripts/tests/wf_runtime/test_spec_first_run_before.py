@@ -52,7 +52,7 @@ class SpecFirstRunBeforeImageTest(unittest.TestCase):
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.validate_changes(root, [change], resume=False)
         self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
-        self.assertIn("before-image", caught.exception.facts["reason"])
+        self.assertIn("draft basis mismatch", caught.exception.facts["reason"])
         with open(path, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), _rule("old body"))
 
@@ -90,7 +90,51 @@ class SpecFirstRunBeforeImageTest(unittest.TestCase):
         change_bad = dict(change, before_digests=["sha256:" + "0" * 64])
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.validate_changes(root, [change_bad], resume=False)
-        self.assertIn("before-image", caught.exception.facts["reason"])
+        self.assertIn("draft basis mismatch", caught.exception.facts["reason"])
+
+    def test_missing_draft_basis_rejected_for_existing_target_operations(self):
+        root, _path = _root_with_spec()
+        operations = [
+            {"operation": "update", "new_paths": [".wf/spec/x.md"],
+             "content": _rule("new body")},
+            {"operation": "merge", "old_paths": [".wf/spec/x.md"],
+             "new_paths": [".wf/spec/y.md"], "content": _rule("new body")},
+            {"operation": "delete", "old_paths": [".wf/spec/x.md"]},
+            {"operation": "disable", "old_paths": [".wf/spec/x.md"]},
+            {"operation": "rename", "old_paths": [".wf/spec/x.md"],
+             "new_paths": [".wf/spec/y.md"]},
+        ]
+        for change in operations:
+            with self.subTest(operation=change["operation"]):
+                with self.assertRaises(spec_mod.SpecError) as caught:
+                    spec_mod.validate_changes(root, [change], resume=False)
+                self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+                self.assertEqual(caught.exception.facts["reason"],
+                                 "draft basis is required for this operation")
+
+    def test_stale_draft_basis_rejected_for_delete_disable_and_rename(self):
+        root, _path = _root_with_spec()
+        stale = "sha256:" + "0" * 64
+        operations = [
+            {"operation": "delete", "old_paths": [".wf/spec/x.md"],
+             "before_digests": [stale]},
+            {"operation": "disable", "old_paths": [".wf/spec/x.md"],
+             "before_digests": [stale]},
+            {"operation": "rename", "old_paths": [".wf/spec/x.md"],
+             "new_paths": [".wf/spec/y.md"], "before_digests": [stale]},
+        ]
+        for change in operations:
+            with self.subTest(operation=change["operation"]):
+                with self.assertRaises(spec_mod.SpecError) as caught:
+                    spec_mod.validate_changes(root, [change], resume=False)
+                self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+                self.assertIn("draft basis mismatch", caught.exception.facts["reason"])
+
+    def test_add_still_uses_target_absence_not_before_digests(self):
+        root, _path = _root_with_spec()
+        change = {"operation": "add", "new_paths": [".wf/spec/new.md"],
+                  "content": _rule("new")}
+        self.assertTrue(spec_mod.validate_changes(root, [change], resume=False))
 
 
 if __name__ == "__main__":

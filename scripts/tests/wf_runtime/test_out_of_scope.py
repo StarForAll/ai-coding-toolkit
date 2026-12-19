@@ -11,6 +11,7 @@
 机制只核这些可机械判定的部分；「什么算已拒绝、何时可重议」是人写的正文，不在这层。
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -53,6 +54,14 @@ def _add(relative, concept, **kwargs):
     return {"operation": "add", "new_paths": [relative], "content": _item(concept, **kwargs)}
 
 
+def _update(root, relative, content):
+    path = os.path.join(root, relative)
+    with open(path, "rb") as handle:
+        digest = "sha256:" + hashlib.sha256(handle.read()).hexdigest()
+    return {"operation": "update", "new_paths": [relative],
+            "content": content, "before_digests": [digest]}
+
+
 class OutOfScopeTest(unittest.TestCase):
     def test_path_and_project_data_allow_the_directory(self):
         self.assertTrue(paths_mod.write_target_allowed(".wf/out-of-scope/thing.md"))
@@ -85,12 +94,9 @@ class OutOfScopeTest(unittest.TestCase):
         with open(path, encoding="utf-8") as handle:
             previous = handle.read()
         appended = previous + "## 补记\n\n这次又提到要并行调度，先记下。\n"
-        self.assertTrue(spec_mod.validate_changes(root, [{
-            "operation": "update", "new_paths": [".wf/out-of-scope/scheduler.md"],
-            "content": appended}]))
-        warnings = spec_mod.out_of_scope_warnings(root, [{
-            "operation": "update", "new_paths": [".wf/out-of-scope/scheduler.md"],
-            "content": appended}])
+        change = _update(root, ".wf/out-of-scope/scheduler.md", appended)
+        self.assertTrue(spec_mod.validate_changes(root, [change]))
+        warnings = spec_mod.out_of_scope_warnings(root, [change])
         self.assertTrue(warnings, "自由文本不阻断，但要能看到格式提示")
 
     def test_missing_history_heading_is_a_warning_for_update(self):
@@ -100,9 +106,8 @@ class OutOfScopeTest(unittest.TestCase):
         with open(path, encoding="utf-8") as handle:
             previous = handle.read()
         appended = previous + "重提说明（无固定段）\n"
-        self.assertTrue(spec_mod.validate_changes(root, [{
-            "operation": "update", "new_paths": [".wf/out-of-scope/scheduler.md"],
-            "content": appended}]))
+        self.assertTrue(spec_mod.validate_changes(
+            root, [_update(root, ".wf/out-of-scope/scheduler.md", appended)]))
 
     def test_concept_must_match_filename(self):
         root = _root()
@@ -120,12 +125,9 @@ class OutOfScopeTest(unittest.TestCase):
         with open(path, encoding="utf-8") as handle:
             previous = handle.read()
         appended = previous + "- 2026-12-01 ｜ 重提：要并行调度 ｜ 人裁：仍不做\n"
-        spec_mod.validate_changes(root, [{"operation": "update",
-                                          "new_paths": [".wf/out-of-scope/scheduler.md"],
-                                          "content": appended}])
-        spec_mod.apply_changes(root, [{"operation": "update",
-                                       "new_paths": [".wf/out-of-scope/scheduler.md"],
-                                       "content": appended}], {"id": "t2"})
+        change = _update(root, ".wf/out-of-scope/scheduler.md", appended)
+        spec_mod.validate_changes(root, [change])
+        spec_mod.apply_changes(root, [change], {"id": "t2"})
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         self.assertEqual(text.count("## 既往请求"), 1)
@@ -136,9 +138,8 @@ class OutOfScopeTest(unittest.TestCase):
         spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
         rewritten = _item("scheduler", reason='"理由：改口了"') + "- 2026-12-01 ｜ x ｜ y\n"
         with self.assertRaises(spec_mod.SpecError) as caught:
-            spec_mod.validate_changes(root, [{"operation": "update",
-                                              "new_paths": [".wf/out-of-scope/scheduler.md"],
-                                              "content": rewritten}])
+            spec_mod.validate_changes(
+                root, [_update(root, ".wf/out-of-scope/scheduler.md", rewritten)])
         self.assertIn("只增不改", json.dumps(caught.exception.facts, ensure_ascii=False))
 
     def test_second_file_for_same_concept_is_rejected_on_add(self):

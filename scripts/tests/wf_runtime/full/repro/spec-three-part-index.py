@@ -21,7 +21,10 @@ import _review_flow as F
 SID = "sess-639"
 ADD_PATH = ".wf/spec/rules/rule-a.md"
 RENAMED_PATH = ".wf/spec/rules/rule-b.md"
-CONTENT = "---\ntitle: \"规则 %s\"\nstatus: \"active\"\npaths: [\"pkg/**\"]\n---\n\n# 规则 %s\n\n正文。\n"
+CONTENT = ("---\nschema_version: 1\ntitle: \"规则 %s\"\nstatus: \"active\"\n"
+           "paths: [\"pkg/**\"]\nverified_at: \"2026-11-03\"\n"
+           "author: \"ai\"\ncounterexample: \"未覆盖\"\n---\n\n"
+           "# 规则 %s\n\n正文。\n")
 FROM = 'def _sync_checklists(root, *, add=None, remove=None, rename=None):\n'
 TO = 'def _sync_checklists(root, *, add=None, remove=None, rename=None):\n    return  # 注入：只同步索引表\n'
 THREE = (".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md")
@@ -107,8 +110,11 @@ def check():
     if absent:
         problems.append(f"新增后未同步：{absent}")
 
+    old_digest = "sha256:" + hashlib.sha256(
+        open(os.path.join(project, ADD_PATH), "rb").read()).hexdigest()
     rc, result = spec_update([{"operation": "rename", "old_paths": [ADD_PATH],
-                               "new_paths": [RENAMED_PATH]}])
+                               "new_paths": [RENAMED_PATH],
+                               "before_digests": [old_digest]}])
     if rc != 0:
         raise H.Precondition(f"rename 失败：{(result or {}).get('code')}")
     if missing(project, RENAMED_PATH):
@@ -116,7 +122,10 @@ def check():
     if missing(project, ADD_PATH) != THREE:
         problems.append("改名后旧条目仍在")
 
-    rc, result = spec_update([{"operation": "delete", "old_paths": [RENAMED_PATH]}])
+    renamed_digest = "sha256:" + hashlib.sha256(
+        open(os.path.join(project, RENAMED_PATH), "rb").read()).hexdigest()
+    rc, result = spec_update([{"operation": "delete", "old_paths": [RENAMED_PATH],
+                               "before_digests": [renamed_digest]}])
     if rc != 0:
         raise H.Precondition(f"delete 失败：{(result or {}).get('code')}")
     if missing(project, RENAMED_PATH) != THREE:

@@ -1,8 +1,8 @@
 """知识变更条目的形状与派生（2026-11-30 盲审 5）。
 
 task-knowledge 原先原样落库、两套 schema 不可互转只靠文字约束；现在：
-- 提供 changes 时接受 legacy（action/path）或 spec-update（operation/old_paths/new_paths），
-  缺 action/operation 或路径类型非法即拒绝；
+- 提供 changes 时只接受当前 spec-update 形状（operation/old_paths/new_paths），
+  缺 operation 或路径类型非法即拒绝；
 - 未提供 changes 且任务有 spec-update 的 knowledge_activity 时，从活动事实派生。
 """
 
@@ -17,11 +17,11 @@ from wflib import tasks  # noqa: E402
 
 
 class KnowledgeChangesShapeTest(unittest.TestCase):
-    def test_legacy_shape_is_rejected(self):
+    def test_old_action_path_shape_is_rejected_as_missing_operation(self):
         problems = tasks.knowledge_changes_problems(
             [{"action": "add", "path": ".wf/spec/rule.md", "reason": "x", "summary": "y"}])
         self.assertTrue(problems)
-        self.assertIn("legacy", problems[0]["reason"])
+        self.assertIn("operation", problems[0]["reason"])
 
     def test_spec_update_shape_is_accepted(self):
         self.assertEqual(tasks.knowledge_changes_problems(

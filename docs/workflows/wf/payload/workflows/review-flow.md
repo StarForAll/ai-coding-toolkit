@@ -11,7 +11,7 @@
 - 不设专用接受/撤回入口；判定不依赖任何“接受”签名。
 - 报告没到齐时按**已导入的报告**判定；至少一份有效报告即可产生结论（没有"未到份数"这类事实）。
 - 只认最新轮：旧轮报告只作留档，不参与判定；判定即固定本轮证据集合，之后导入/替换的报告要进入结论须开新一轮。
-- `--unavailable` 只用于“一个 reviewer CLI 都起不来”；那时复杂任务暂停或异常退出，不以环境不足降级为轻量、不伪造 pass。
+- `--unavailable` 只用于“一个 reviewer CLI 都起不来”；无豁免时复杂任务暂停或异常退出，不以环境不足降级为轻量、不伪造 pass。人明确豁免时用 `review-decide --unavailable <声明> --waiver <人签文件>` 留痕：豁免必须由人给出 `by/at/quote/source/round`，绑定当前任务、轮次与 Check；机器不能自行豁免，豁免记录不把 verdict 改成 pass。
 
 ## 控制步骤（scope=control，不进 gate）
 
@@ -42,11 +42,11 @@
   （`review-status --round <n>` 可看），重判旧轮会被拒并指向"用最新轮判定 / 开新一轮"；
   `--register-only` 不受此限，它不产生结论。
 - enforcement: `wflib/review.py::decide`
-- 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据（判断口径只在 `wf-repair-loop` 0 节，本处不复述），覆盖由两源合并。
+- 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据（判断口径只在 `wf-repair-loop` 0 节，本处不复述），覆盖由两源合并。`--unavailable` 可附 `--waiver <人签文件>`：人明确接受本轮无可用 reviewer；文件必须带 `by: human:<来源>`、`at`、`quote`、`source: user-declared`、`round`，入口绑定当前 Check；无豁免仍为 `WF_REVIEW_UNAVAILABLE`，豁免后记录仍为 unavailable 但任务可按已豁免收尾。
   已导入的报告不足发起时预期的份数时按已有报告判定（未到份数进 `facts.advisory`），要不要等齐由你判断。
   最小复核里 `axes[].sources` 只认 `main` 与本轮已导入报告的**槽位名**（走别的值即 `WF_REVIEW_INVALID`，
   `facts.problems` 给 allowed）；轴留空表示未覆盖，判定会转缺口通道而不是替你补 pass。
-- 出口：**人数不足、署名与实施 CLI 重叠、同一 CLI 产两份报告只进 `facts.advisory`，照常判定**（2026-12-08：审查独立性由人把握，机制只核报告有效性）；主会话复核缺失/不合规、报告自述与报告标识冲突 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`/`WF_SEMANTIC_DECISION`）；**关闭证据不可解析或只有报告/计划/判断陈述 → `WF_REVIEW_INVALID`，同样不产生结论**；一个 reviewer 都起不来 → `WF_REVIEW_UNAVAILABLE`；
+- 出口：**人数不足、署名与实施 CLI 重叠、同一 CLI 产两份报告只进 `facts.advisory`，照常判定**（2026-12-08：审查独立性由人把握，机制只核报告有效性）；主会话复核缺失/不合规、报告自述与报告标识冲突 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`/`WF_SEMANTIC_DECISION`）；**关闭证据不可解析或只有报告/计划/判断陈述 → `WF_REVIEW_INVALID`，同样不产生结论**；一个 reviewer 都起不来 → 无豁免为 `WF_REVIEW_UNAVAILABLE`，人明确签发 `--waiver` 后按已豁免收尾；
   主会话复核与报告都未覆盖的轴 → `WF_SEMANTIC_DECISION`，facts 给 `uncovered_axes`、`covered_by` 与两条出口
 （主会话补轴 / 人签 `--gap-acceptance`）；**留空的轴不会自动变成 pass**。材料身份已退役：
 锚点是唯一新鲜度门禁，报告与记录里的 `materials.identity`（已退役字段）按忽略处理。

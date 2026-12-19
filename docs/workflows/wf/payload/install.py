@@ -108,7 +108,7 @@ def maintenance_projection(marker, alive):
     if not isinstance(marker, dict) or marker.get("__invalid__"):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：保留原文，由人核对后走 repair 清理"]}
+                "exits": ["维护标记不可解析：不能自动清理；保留原文，由人核对后移走，不要删标记绕过"]}
     status = str(marker.get("status") or "").lower()
     if status in ("done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
@@ -116,7 +116,7 @@ def maintenance_projection(marker, alive):
                 "path": path, "alive": False, "exits": []}
     if not status:
         state = "unknown"
-        exits = ["维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"]
+        exits = ["维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走，不要删标记绕过"]
     elif alive:
         state = "active"
         exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
@@ -142,7 +142,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
     state = maintenance_state(root)
     if state["state"] == "corrupt":
         return None, {"code": "WF_RECORD_INVALID",
-                      "message": "维护标记不可解析：保留原文，交人核对后移走",
+                      "message": "维护标记不可解析：不能自动清理；保留原文，交人核对后移走",
                       "facts": {"path": maintenance_path(root), "state": "corrupt",
                                 "exits": state["exits"]}}
     if state["state"] != "normal":
@@ -162,7 +162,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
         return None, {"code": "WF_WRITER_BUSY",
                       "message": ("上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"
                                   if state["state"] == "interrupted" else
-                                  "维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"),
+                                  "维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走"),
                       "facts": {"maintenance": marker, "state": state["state"],
                                 "maintenance_pending": True, "exits": state["exits"]}}
     operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
@@ -877,16 +877,12 @@ def trellis_clues(target):
 
 def trellis_checklist():
     return [
-        "先盘点再删除：安装后运行 `wf status`（非 --short）看 `facts.absorption`"
-        "（research/workspace/jsonl/未完成任务）与 `facts.trellis.migration`（spec 清单；"
-        "`enable` 下为 `facts.migration`）——`.trellis/spec/**/*.md`（规则）、已完成任务"
-        "（`tasks/archive/**` 或 `task.json` 的 `status=completed`）与共享 research 目录"
-        "（`tasks/research/**`、`tasks/_research/**`）中的研究记录（路径形如 "
-        "`tasks/**/research/**`）、`.trellis/workspace/**`（开发者 journal）。"
-        "**未做完的 Trellis 任务直接忽略**（`status` 缺失/不可解析按未完成处理）："
-        "不补做、不迁移、不重建、不新建 Trellis 任务，也不写成迁移缺项；其 research 不计入"
-        "可吸收来源。任务目录下的 jsonl（如 `implement/check/debug.jsonl`）是 Trellis 的 "
-        "sub-agent 上下文清单，wf 无对应物，不吸收。",
+        "首次接入（initialize/bootstrap）时一次性执行：盘点 `.trellis/spec/**/*.md`（规则）、"
+        "已完成任务（`tasks/archive/**` 或 `task.json` 的 `status=completed`）与共享 research 目录"
+        "（`tasks/research/**`、`tasks/_research/**`）中的研究记录、`.trellis/workspace/**`（开发者 journal）。"
+        "**未做完的 Trellis 任务直接忽略**（`status` 缺失/不可解析按未完成处理）：不补做、不迁移、"
+        "不重建、不新建 Trellis 任务，也不写成迁移缺项；其 research 不计入可吸收来源。"
+        "任务目录下的 jsonl 是 Trellis 的 sub-agent 上下文清单，wf 无对应物，不吸收。",
         "吸收 spec：在 `.trellis/spec/**/*.md` 仍在时逐条盘点，写 `.wf/spec/*.md`"
         "（模板 `.wf/templates/spec/rule.md`）；正文写「约定/为什么/正例/反例」，"
         "并删掉 Trellis 与过时内容（`.trellis/`、`TRELLIS:`、`trellis-*` 命令、旧流程/旧路径），"
@@ -895,23 +891,16 @@ def trellis_checklist():
         "蒸馏进 `.wf/spec/` 规则；暂无落点或属于后续任务的，留给新任务 Plan 期调查。"
         "journal 是自由文本线索，翻阅仍有效的项目约定/踩坑教训，写成 `.wf/spec/` 规则或并入"
         "`.wf/baseline.md`，不整册搬运。拿不准的先对照当前代码/基线核验，不把过期经验当事实。",
-        "写 `.wf/install/trellis-migration.json`：`sources` 覆盖全部 `.trellis/spec/**/*.md`；每条 "
-        "migrated/dropped + reason；migrated 另带 target、reviewed_at、by、stale_removed、evidence；"
-        "dropped 带 reviewed_at、by。写完后用 `wf status` 核 "
-        "`facts.trellis.migration.acceptance_evidence=true`（源资料删除后该值必为 false）。"
-        "研究记录/journal 不要求逐文件登记（蒸馏是判断，落点可能是后续 Plan），但吸收结果应已在 "
-        "spec/baseline 可见。",
-        "删除前逐项核 `cleanup`：`strip` 只删托管块/hook 条目/keys/行，保留用户内容；`review` 先备份/迁移/"
+        "若 `.trellis/spec` 仍在，写 `.wf/install/trellis-migration.json`：`sources` 覆盖全部源文件，"
+        "每条 migrated/dropped + reason；migrated 另带 target、reviewed_at、by、stale_removed、evidence；"
+        "dropped 带 reviewed_at、by。源资料删除后记录只留作历史，不再重验。"
+        "研究记录/journal 不要求逐文件登记（蒸馏是判断，落点可能是后续 Plan），但吸收结果应已在 spec/baseline 可见。",
+        "清理前逐项核 `cleanup`：`strip` 只删托管块/hook 条目/keys/行，保留用户内容；`review` 先备份/迁移/"
         "确认无其他 agent 引用；`delete` 只对 `trellis-*`/hook 等 Trellis 专属文件，且确认无其他 agent 使用。"
-        "`.gitattributes`/`.gitignore` 的 `.trellis` 行与 `.codex/config.toml` 的注释/键属一次性盘点线索，不阻断业务写。",
-        "卸载 Trellis：优先 `trellis uninstall --dry-run` 核对后执行（内容感知，保留用户字段）；"
-        "`.dsh/DSH.md`/`.snow/SNOW.md` 若被其他 agent 使用，保留文件并只剥 Trellis 内容；不要整目录删除平台目录。",
-        "验收：源资料仍在时先用 `wf status` 核 `migration.acceptance_evidence=true`；清理后用 "
-        "`wf status --deep` 核 `trellis.present=false`，并检查 `clues` 中 DSH/SNOW、平台残留与 "
-        "`.gitattributes`/`.gitignore`/config 项是否只是历史/惰性残留；日常 `status` 只跑轻量结果。"
-        "迁移记录留作历史，不参与后续命令。",
+        "不要整目录删除平台目录。",
+        "完成后首次接入任务的 Check/归档才通过；迁移完成后普通任务、`status`、`ready`、`gate` 与日常写入"
+        "不再检测 Trellis，也不因残留目录、历史提及或平台残留阻断业务。",
     ]
-
 
 # --------------------------------------------------------------------------
 # 目标侧写入
@@ -3017,7 +3006,7 @@ def main(argv=None):
                   f"平台：{json.dumps(install_platforms, ensure_ascii=False)}（全部支持平台，一次装齐）",
                   f"技能目录（目标项目内）：{json.dumps([os.path.relpath(root, args.target) for root in skill_roots], ensure_ascii=False)}"]
         if clues:
-            lines.append("Trellis 线索（不阻断安装；`.trellis/` 或仍在加载 Trellis 的集成存在时业务写会被阻断）：")
+            lines.append("Trellis 线索（不阻断安装；首次接入任务完成前须一次性迁移/清理，完成后普通任务不再检测）：")
             lines += [f"  - {clue['path']} ({clue['kind']}, {clue.get('cleanup')})" for clue in clues]
             lines.append("  迁移清单：")
             lines += [f"  {index}. {step}" for index, step in enumerate(trellis_checklist(), 1)]

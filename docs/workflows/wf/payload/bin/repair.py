@@ -106,7 +106,7 @@ def maintenance_projection(marker, alive):
     if not isinstance(marker, dict) or marker.get("__invalid__"):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：保留原文，由人核对后走 repair 清理"]}
+                "exits": ["维护标记不可解析：不能自动清理；保留原文，由人核对后移走，不要删标记绕过"]}
     status = str(marker.get("status") or "").lower()
     if status in ("done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
@@ -114,7 +114,7 @@ def maintenance_projection(marker, alive):
                 "path": path, "alive": False, "exits": []}
     if not status:
         state = "unknown"
-        exits = ["维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"]
+        exits = ["维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走，不要删标记绕过"]
     elif alive:
         state = "active"
         exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
@@ -348,13 +348,18 @@ def ok(message, facts=None, json_mode=False):
 
 def build_preview(root, action):
     marker = maintenance_read(root)
+    state = maintenance_state(root)
+    unsupported = state.get("state") in ("corrupt", "unknown")
     return {
         "operation": action,
         "target_root": os.path.abspath(root),
         "maintenance": marker,
-        "maintenance_state": maintenance_state(root),
+        "maintenance_state": state,
         "selected_paths": [".wf/.runtime/maintenance.json"],
-        "intended_after": "清理中断的维护标记；不读、不改 writer 或旧会话绑定文件",
+        "intended_after": (
+            "维护标记损坏或状态未知：不能自动清理；保留原文，由人核对后移走；本入口只诊断"
+            if unsupported else
+            "清理中断的维护标记；不读、不改 writer 或旧会话绑定文件"),
     }
 
 
@@ -569,7 +574,9 @@ def main(argv=None):
         "wf 受控修复预览（未写入任何文件）",
         f"目标：{os.path.abspath(root)}",
         f"维护标记：{json.dumps(preview.get('maintenance'), ensure_ascii=False)}",
-        "候选修复：清理中断的维护标记；不读、不改 writer 或旧会话绑定文件，不改业务记录。",
+        ("候选修复：维护标记损坏或状态未知，不能自动清理；保留原文，仅由人核对后移走。"
+         if (preview.get("maintenance_state") or {}).get("state") in ("corrupt", "unknown") else
+         "候选修复：清理中断的维护标记；不读、不改 writer 或旧会话绑定文件，不改业务记录。"),
         f"预览摘要：{token.digest()}",
         f"预览指纹：{issued}",
     ]
@@ -612,11 +619,14 @@ def main(argv=None):
             if state["state"] == "normal":
                 return ok("OK  WF_OK\n没有中断的维护标记，无需修复", {"maintenance": None,
                                                                  "state": "normal"}, args.json)
-            if state["state"] == "corrupt":
-                return blocker("WF_RECORD_INVALID",
-                               "维护标记不可解析：保留原文，交人核对后移走",
-                               {"path": maintenance_path(root), "state": "corrupt",
-                                "exits": state["exits"]}, args.json)
+            if state["state"] in ("corrupt", "unknown"):
+                return blocker(
+                    "WF_RECORD_INVALID",
+                    ("维护标记不可解析：不能自动清理；保留原文，交人核对后移走"
+                     if state["state"] == "corrupt" else
+                     "维护标记状态未知：不能自动清理；保留原文，交人核对后决定重跑原维护或移走"),
+                    {"path": maintenance_path(root), "state": state["state"],
+                     "exits": state["exits"]}, args.json)
             if state["state"] == "active":
                 return blocker("WF_WRITER_BUSY",
                                "维护标记仍被活动进程持有：停止该进程后重新预览",

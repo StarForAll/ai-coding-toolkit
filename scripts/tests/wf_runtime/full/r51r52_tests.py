@@ -142,6 +142,8 @@ counterexample: "未覆盖"
 add = dfile(wfdrive.temp("r52_add.json"), [{"operation": "add", "new_paths": [".wf/spec/rules/r52.md"], "content": rule}])
 wf(["spec-update", "--task", task2, "--changes", add, "--json"], {}, "sess-W2")
 disable = dfile(wfdrive.temp("r52_dis.json"), [{"operation": "disable", "old_paths": [".wf/spec/rules/r52.md"],
+                                       "before_digests": ["sha256:" + hashlib.sha256(open(
+                                           os.path.join(F, ".wf/spec/rules/r52.md"), "rb").read()).hexdigest()],
                                        "reference_dispositions": []}])
 rc, payload, _ = wf(["spec-update", "--task", task2, "--changes", disable, "--json"],
                     {}, "sess-W2")

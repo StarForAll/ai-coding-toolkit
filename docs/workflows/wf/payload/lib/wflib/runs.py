@@ -94,12 +94,12 @@ def _problem(stage, reason, location="definition", **extra):
 
 
 def _run_id_or_binding(ctx, args):
-    """`--run` 缺省时回落到本会话绑定（绑定对象是实例就取它）。
+    """`--run` 缺省时只回落到显式对象键（不读持久绑定/默认指针）。
 
-    2026-12-04 盲审（r45 P1）：文档明说“已绑定会话可省略 --run”，实现此前强制显式 id，
+    2026-12-04 盲审（r45 P1）：文档曾误写“可省略 --run”，实现此前强制显式 id，
     而入口自己的 next 又写成省略形态——等于让唯一判定源给出必然被拒的命令。
 
-    S1b：身份复用歧义已退役；绑定只作提示，命令对象由显式 `--run` 给出。
+    S1b：身份复用歧义已退役；对象由显式 `--run` 给出，绑定文件已不再读取。
     """
     run_id = args.value("--run")
     if run_id:
@@ -126,43 +126,26 @@ def load_run(root, run_id):
     return records.load_json(run_path(root, run_id))
 
 
-def run_legacy_problem(run):
-    """旧实例记录：只读诊断，写路径拒绝；不是兼容支持（D1 人裁 2026-12-17）。"""
-    return eligibility.run_legacy_problem(run)
+def _require_current_run_schema(run, run_id):
+    if isinstance(run, dict) and run.get("schema_version") != RUN_SCHEMA_VERSION:
+        raise DefinitionError("WF_RECORD_INVALID", {
+            "reason": "unsupported run schema_version",
+            "run": run_id, "record_schema": run.get("schema_version"),
+            "current_schema": RUN_SCHEMA_VERSION,
+            "exits": ["旧 schema 实例不提供兼容或迁移；由人核对后重建当前 schema 实例"]})
 
 
-def _require_current_run(run, run_id):
-    legacy = run_legacy_problem(run)
-    if legacy:
-        raise DefinitionError("WF_RECORD_INVALID", dict(
-            legacy, run=run_id,
-            reason="legacy run schema is read-only; export/archive it and create a current run",
-            exits=["只读查看：wf status --run <id> / wf run locate --run <id>",
-                   "人工复制或移走旧实例记录后新建当前 schema 实例；旧记录不自动迁移"]))
-
-
-def _require_current_task_for_run(ctx, run, run_id):
-    """实例写操作不得顺带改写旧 schema 的当前任务（D1 只读边界）。"""
-    from . import tasks as tasks_mod
-
-    task_id = (run.get("cursor") or {}).get("task_id")
-    if not task_id:
-        return None
-    task = tasks_mod.load_task(ctx.root, task_id)
-    if not isinstance(task, dict):
-        return None
-    legacy = tasks_mod.task_legacy_problem(task)
-    if legacy:
-        raise DefinitionError("WF_RECORD_INVALID", dict(
-            legacy, task=task_id, run=run_id,
-            reason="legacy task schema is read-only; instance writes are frozen",
-            exits=["只读查看：wf status --task <id> / wf inspect",
-                   "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
-    return task
+def _require_current_task_schema(task, task_id):
+    if isinstance(task, dict) and task.get("schema_version") != eligibility.TASK_SCHEMA_VERSION:
+        raise DefinitionError("WF_RECORD_INVALID", {
+            "reason": "unsupported task schema_version",
+            "task": task_id, "record_schema": task.get("schema_version"),
+            "current_schema": eligibility.TASK_SCHEMA_VERSION,
+            "exits": ["旧 schema 任务不提供兼容或迁移；由人核对后重建当前 schema 任务"]})
 
 
 def save_run(root, run):
-    """写回实例记录（调用方负责锁与绑定核验）。"""
+    """写回实例记录（调用方负责锁与对象键核对）。"""
     records.write_json(run_path(root, run.get("id")), run)
     return run
 
@@ -193,7 +176,7 @@ def iter_runs(root):
     return found
 
 
-# 独立接续资格（机制稿 §6.1）的绑定面判定结果。**唯一实现**：
+# 独立接续资格（机制稿 §6.1）的对象面判定结果。**唯一实现**：
 # `cli._eligible_task_bind` 用它决定放行/拒绝，`cli.cmd_ready` 用它归组与给阻断项。
 BINDING_NONE = "no_run"
 BINDING_IN_FLIGHT = "in_flight"
@@ -1054,7 +1037,7 @@ def _bootstrap_first_step_problems(doc, root):
 
     只核可机械判定的部分：首个 task 步骤的 `task_kind`；`human` 步骤可先存在。
     已有基线的项目不受此限。此前不核，实例会建出普通任务，随后 `task-start` 的
-    自举前置拒绝且出口在已绑定实例的会话不可执行。
+    自举前置拒绝且出口在显式指定该实例的调用里不可执行。
     """
     if root is None:
         return []
@@ -1178,7 +1161,7 @@ def creation_problems(creation, doc=None):
 
 
 def input_value_problems(doc, values):
-    """按定义的 `inputs` 声明核实际取值（机制稿 §7.2 的「绑定后的实际输入」）。"""
+    """按定义的 `inputs` 声明核实际取值（机制稿 §7.2 的「引用解析后的实际输入」）。"""
     problems = []
     declared = doc.get("inputs") or {}
     for name, spec in declared.items():
@@ -1513,6 +1496,7 @@ def create(ctx, args):
             if _intent_record is None:
                 # 记录未落盘：按原意图从快照与记录开始续做。
                 return _resume_run_create(ctx, key, _pending_run, text)
+            _require_current_run_schema(_intent_record, _intent_run_id)
             if _intent_record.get("terminal") is None:
                 # 记录已落盘、意图未清：上次停在"落盘后、清意图前"。只核后置，
                 # **不重写记录**（游标可能已被推进，重写会覆盖已发生的推进）。
@@ -2478,8 +2462,8 @@ def advance(ctx, args):
     if not run_id:
         raise DefinitionError("WF_USAGE_INVALID",
                               {"reason": "run advance requires --run <id>",
-                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
-                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
+                               "exits": ["补 `--run <id>`（对象由显式 --run 给出，不读持久绑定）",
+                                         "或先 `wf status --short --run <id>` 核对实例游标"]})
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run advance"):
@@ -2488,14 +2472,13 @@ def advance(ctx, args):
         if (object_ref.get("kind") != "run"
                 or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "session is not bound to this run",
+                                  {"reason": "explicit object does not match this run",
                                    "binding": object_ref})
         run = load_run(ctx.root, run_id)
+        _require_current_run_schema(run, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
-        _require_current_run(run, run_id)
-        _require_current_task_for_run(ctx, run, run_id)
         if run.get("terminal"):
             # 终态实例对 advance 一律不可推进；但"是否已完整持久化"要和结案入口同一结论：
             # 记录组（自身或子对象）未闭合时给出续做入口，不让人把它当作已完成（H03/H04）。
@@ -3054,16 +3037,10 @@ def _reassert_current_task_pause(ctx, run, reason):
     if not task_id:
         return False
     task = tasks_mod.load_task(ctx.root, task_id)
+    _require_current_task_schema(task, task_id)
     if (not isinstance(task, dict) or task.get("paused")
             or _task_closed(task)):
         return False
-    legacy = tasks_mod.task_legacy_problem(task)
-    if legacy:
-        raise DefinitionError("WF_RECORD_INVALID", dict(
-            legacy, task=task_id, run=run.get("id"),
-            reason="legacy task schema is read-only; instance pause cannot write it",
-            exits=["只读查看：wf status --task <id> / wf inspect",
-                   "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
     directory = tasks_mod.task_dir(ctx.root, task_id)
     task = dict(task, paused=True,
                 pause_reason={"reason": reason or "instance paused",
@@ -3088,15 +3065,10 @@ def record_run_keep(ctx, run, task_id, decision):
     if not directory or task is None:
         raise DefinitionError("WF_HISTORY_UNRESOLVED",
                               {"reason": "current task missing", "task": task_id})
+    _require_current_task_schema(task, task_id)
+    _require_current_run_schema(run, run.get("id"))
     if (task.get("handoff") or {}).get("wip"):
         return task
-    legacy = tasks_mod.task_legacy_problem(task)
-    if legacy:
-        raise DefinitionError("WF_RECORD_INVALID", dict(
-            legacy, task=task_id, run=run.get("id"),
-            reason="legacy task schema is read-only; run keep cannot write it",
-            exits=["只读查看：wf status --task <id> / wf inspect",
-                   "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
     if eligibility.task_record(task)["frozen"]:
         raise DefinitionError("WF_BINDING_MISMATCH", {
             "reason": "task is archived or terminal; run keep cannot write it",
@@ -3169,14 +3141,13 @@ def pause(ctx, args):
         if (object_ref.get("kind") != "run"
                 or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "session is not bound to this run",
+                                  {"reason": "explicit object does not match this run",
                                    "binding": object_ref})
         run = load_run(ctx.root, run_id)
+        _require_current_run_schema(run, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
-        _require_current_run(run, run_id)
-        _require_current_task_for_run(ctx, run, run_id)
         if run.get("terminal"):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "run already ended", "terminal": run.get("terminal")})
@@ -3220,14 +3191,7 @@ def pause(ctx, args):
             if task is None:
                 raise DefinitionError("WF_HISTORY_UNRESOLVED",
                                       {"reason": "current task missing", "task": task_id})
-            if not _task_closed(task):
-                legacy = tasks_mod.task_legacy_problem(task)
-                if legacy:
-                    raise DefinitionError("WF_RECORD_INVALID", dict(
-                        legacy, task=task_id, run=run_id,
-                        reason="legacy task schema is read-only; instance pause cannot write it",
-                        exits=["只读查看：wf status --task <id> / wf inspect",
-                               "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
+            _require_current_task_schema(task, task_id)
         run = dict(run, action=action)
         records.write_json(run_path(ctx.root, run_id), run)
         # 当前任务一并暂停（只清执行候选，不改 phase/status、不动游标）
@@ -3495,10 +3459,10 @@ def _record_scope_evidence(ctx, run, run_id, git):
                 "reason": ("the closing commit was not created directly on the recorded "
                            "pre-closing HEAD (merge/squash/rebase integration): its diff "
                            "mixes history that is not attributable to this closing")}
-    # 旧记录没有令牌/失败事实：一笔“标题与父提交都像结案提交”的提交仍可能是整合提交。
+    # 没有令牌/失败事实：一笔“标题与父提交都像结案提交”的提交仍可能是整合提交。
     return {"state": "insufficient", "commit": candidate, "record": record_rel,
             "extra": extra,
-            "reason": ("legacy record has no closing provenance marker: extra paths cannot "
+            "reason": ("record has no closing provenance marker: extra paths cannot "
                        "be attributed to the original closing commit (history may be "
                        "integrated or rewritten)")}
 
@@ -4558,13 +4522,14 @@ def finish(ctx, args):
     if not run_id:
         raise DefinitionError("WF_USAGE_INVALID",
                               {"reason": "run finish requires --run <id>",
-                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
-                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
+                               "exits": ["补 `--run <id>`（对象由显式 --run 给出，不读持久绑定）",
+                                         "或先 `wf status --short --run <id>` 核对实例游标"]})
     if args.flag("--draft"):
         # 只读草稿：把本次要授权的**记录组**逐路径列出（记录 + 定义快照 + 已落盘的声明产物），
         # 人据此一次性给出覆盖全部路径的 commit 授权；不落盘、不取锁、不写记录
         # （r3 后续审查 b.3）。
         run = load_run(ctx.root, run_id)
+        _require_current_run_schema(run, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED",
                                   {"reason": "run record missing", "run": run_id})
@@ -4594,11 +4559,10 @@ def finish(ctx, args):
         # 写权记录已退役，同会话重入不得被旧诊断状态挡在诊断之外；
         # 写权核对只拦真正的写路径（persist_pending 续做）。
         run = load_run(ctx.root, run_id)
+        _require_current_run_schema(run, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED",
                                   {"reason": "run record missing", "run": run_id})
-        _require_current_run(run, run_id)
-        _require_current_task_for_run(ctx, run, run_id)
         if run.get("terminal"):
             # 「已完成」由**一个**投影回答（实例终态 + 自身记录组 + 子对象记录组）。
             # 0.0.78 只核实例自身 JSON：父记录已入库、子记录还在索引里时，`run finish`
@@ -4623,7 +4587,7 @@ def finish(ctx, args):
         if (object_ref.get("kind") != "run"
                 or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "session is not bound to this run",
+                                  {"reason": "explicit object does not match this run",
                                    "binding": object_ref})
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
@@ -5407,17 +5371,6 @@ def instance_settlement(ctx, run):
 
     run = run if isinstance(run, dict) else {}
     run_id = run.get("id")
-    legacy = run_legacy_problem(run)
-    if legacy:
-        return {"run": run_id, "legacy": True,
-                "record_schema": legacy.get("record_schema"),
-                "current_schema": legacy.get("current_schema"),
-                "complete": False, "terminal": run.get("terminal"),
-                "closing_objects_missing": True, "objects": [], "pending": [],
-                "unverifiable": [], "missing": [], "in_flight": [], "left_open": [],
-                "violations": [], "pending_task_records": [],
-                "record_pending": False,
-                "record_reason": "legacy run schema is read-only"}
     record_pending, record_reason = (True, "run record missing") if not run_id else \
         _run_record_pending(ctx, run, run_id)
     # 空列表是合法的“无对象”快照；只有缺 `closing.objects` 才是没有结案快照。
@@ -5464,18 +5417,6 @@ def instance_settlement(ctx, run):
                           "unverifiable": False, "reason": "task record missing or unreadable",
                           "resume": None})
             missing.append(entry)
-            objects.append(entry)
-            continue
-        legacy_child = tasks_mod.task_legacy_problem(record)
-        if legacy_child:
-            entry.update({"status": record.get("status"), "terminal": record.get("terminal"),
-                          "title": record.get("title"), "state": "unverifiable",
-                          "settled": False, "pending_record": False,
-                          "unverifiable": True, "legacy": True,
-                          "record_schema": legacy_child.get("record_schema"),
-                          "reason": "legacy task schema is read-only; instance cannot treat it as complete",
-                          "resume": None})
-            unverifiable.append(entry)
             objects.append(entry)
             continue
         entry.update({"status": record.get("status"), "terminal": record.get("terminal"),
@@ -5705,16 +5646,6 @@ def pending_record_runs(ctx):
                           "record": f"{RUNS_REL}/{run_id}.json",
                           "reason": "run record missing or unreadable"})
             continue
-        legacy_run = run_legacy_problem(run)
-        if legacy_run:
-            if str(run_id) in dirty_ids:
-                found.append({"run": run_id,
-                              "record": f"{RUNS_REL}/{run_id}.json",
-                              "state": "legacy", "terminal": run.get("terminal"),
-                              "record_schema": legacy_run.get("record_schema"),
-                              "reason": "legacy run schema is read-only; no automatic recovery",
-                              "resume": None})
-            continue
         if not run.get("terminal") and str(run_id) not in dirty_ids:
             # 在途且记录面干净：没有"记录待处理"可发现（待提交的子记录必然让工作区变脏；
             # 记录缺失的完整性诊断由显式 `status --run`/`inspect` 承担）。这避免了每个
@@ -5913,8 +5844,8 @@ def terminate(ctx, args):
     if not run_id:
         raise DefinitionError("WF_USAGE_INVALID",
                               {"reason": "run terminate requires --run <id>",
-                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
-                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
+                               "exits": ["补 `--run <id>`（对象由显式 --run 给出，不读持久绑定）",
+                                         "或先 `wf status --short --run <id>` 核对实例游标"]})
     if preview_only:
         return _terminate_preview(ctx, run_id)
     # 计划只覆盖**已生成的任务**：实例刚建好、一步还没展开时，合法计划就是空数组
@@ -5938,9 +5869,6 @@ def terminate(ctx, args):
         # 「已结束」是只读诊断（机制稿 §5.2 重入：整体后置成立即返回已完成），先于写权核对——
         # 写权记录已退役，同会话重入不得被旧诊断状态挡在诊断之外。
         _run_probe = load_run(ctx.root, run_id)
-        if isinstance(_run_probe, dict):
-            _require_current_run(_run_probe, run_id)
-            _require_current_task_for_run(ctx, _run_probe, run_id)
         if isinstance(_run_probe, dict) and _run_probe.get("terminal"):
             # 「已完成」只由**一个**投影回答：实例终态 + 自身记录组 + 每个子对象记录组。
             # 0.0.77 只看父记录，把子任务的未闭合记录留在工作区却报"已完成"（G01）。
@@ -5977,14 +5905,13 @@ def terminate(ctx, args):
         if (object_ref.get("kind") != "run"
                 or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "session is not bound to this run",
+                                  {"reason": "explicit object does not match this run",
                                    "binding": object_ref})
         run = load_run(ctx.root, run_id)
+        _require_current_run_schema(run, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
-        _require_current_run(run, run_id)
-        _require_current_task_for_run(ctx, run, run_id)
         generated_now = [item["task"] for item in _run_disposable_tasks(ctx, run)]
         if not plan_path and generated_now and not run.get("terminal"):
             raise DefinitionError("WF_PATH_INVALID",
@@ -6077,18 +6004,12 @@ def terminate(ctx, args):
             if not isinstance(task, dict):
                 raise DefinitionError("WF_HISTORY_UNRESOLVED",
                                       {"reason": "task record missing", "task": task_id})
+            _require_current_task_schema(task, task_id)
             if task.get("status") == "archived":
                 # 中断后已归档的任务不再次放弃（机制稿 §7.4）
                 preflight.append({"task": task_id, "status": "already_archived",
                                   "terminal": task.get("terminal")})
                 continue
-            legacy = tasks_mod.task_legacy_problem(task)
-            if legacy:
-                raise DefinitionError("WF_RECORD_INVALID", dict(
-                    legacy, task=task_id, run=run_id,
-                    reason="legacy task schema is read-only; run terminate cannot write it",
-                    exits=["只读查看：wf status --task <id> / wf inspect",
-                           "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
             if eligibility.task_record(task)["frozen"]:
                 raise DefinitionError("WF_BINDING_MISMATCH", {
                     "reason": "task is archived or terminal; run terminate cannot write it",
@@ -6133,14 +6054,7 @@ def terminate(ctx, args):
         for task_id in sorted(entries):
             entry = entries[task_id]
             task = tasks_mod.load_task(ctx.root, task_id)
-            if task.get("status") != "archived":
-                legacy = tasks_mod.task_legacy_problem(task)
-                if legacy:
-                    raise DefinitionError("WF_RECORD_INVALID", dict(
-                        legacy, task=task_id, run=run_id,
-                        reason="legacy task schema is read-only; run terminate cannot write it",
-                        exits=["只读查看：wf status --task <id> / wf inspect",
-                               "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
+            _require_current_task_schema(task, task_id)
             if task.get("status") == "archived":
                 applied[task_id] = {"disposition": entry["disposition"],
                                     "status": "already_archived", "terminal": task.get("terminal")}
@@ -6294,7 +6208,7 @@ def _terminate_step_done(ctx, run_id, step, entries):
 def resume(ctx, args):
     """`run resume --run <id> [--decision <path>]`：解除**实例**暂停（机制稿 §2.2、§7.3）。
 
-    做机制该做的事：核事实（绑定/写权/确实处于暂停）、**清 `paused`**、**记录依据**
+    做机制该做的事：核事实（显式对象键/确实处于暂停）、**清 `paused`**、**记录依据**
     （谁、何时、可选的决定引用）。
 
     2026-12-12（R7）：`run pause` 连带暂停的当前任务**默认随实例一并恢复**——同一次暂停不该
@@ -6312,8 +6226,8 @@ def resume(ctx, args):
     if not run_id:
         raise DefinitionError("WF_USAGE_INVALID",
                               {"reason": "run resume requires --run <id>",
-                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
-                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
+                               "exits": ["补 `--run <id>`（对象由显式 --run 给出，不读持久绑定）",
+                                         "或先 `wf status --short --run <id>` 核对实例游标"]})
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run resume"):
@@ -6321,14 +6235,13 @@ def resume(ctx, args):
         if (object_ref.get("kind") != "run"
                 or object_ref.get("id") != run_id):
             raise DefinitionError("WF_BINDING_MISMATCH",
-                                  {"reason": "session is not bound to this run",
+                                  {"reason": "explicit object does not match this run",
                                    "binding": object_ref})
         run = load_run(ctx.root, run_id)
+        _require_current_run_schema(run, run_id)
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
-        _require_current_run(run, run_id)
-        _require_current_task_for_run(ctx, run, run_id)
         if run.get("terminal"):
             raise DefinitionError("WF_BINDING_MISMATCH",
                                   {"reason": "run already ended", "terminal": run.get("terminal")})
@@ -6433,15 +6346,9 @@ def _resume_current_task(ctx, run, run_id):
     if not task_id:
         return None
     task = tasks_mod.load_task(ctx.root, task_id)
+    _require_current_task_schema(task, task_id)
     if not isinstance(task, dict) or not task.get("paused") or _task_closed(task):
         return None
-    legacy = tasks_mod.task_legacy_problem(task)
-    if legacy:
-        raise DefinitionError("WF_RECORD_INVALID", dict(
-            legacy, task=task_id, run=run_id,
-            reason="legacy task schema is read-only; run resume cannot write it",
-            exits=["只读查看：wf status --task <id> / wf inspect",
-                   "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
     reason = task.get("pause_reason") or {}
     if reason.get("by") != "run.pause" or reason.get("run") != run_id:
         return None
@@ -6475,20 +6382,20 @@ def _current_task_paused(ctx, run):
 
 
 def locate(ctx, args):
-    """`run locate --run <id>`：只读定位（机制稿 §2.1 的绑定内定位）。"""
+    """`run locate --run <id>`：只读定位（机制稿 §2.1 的显式对象定位）。"""
     from . import codes, tasks as tasks_mod
 
     run_id = _run_id_or_binding(ctx, args)
     if not run_id:
         raise DefinitionError("WF_USAGE_INVALID",
                               {"reason": "run locate requires --run <id>",
-                               "exits": ["补 `--run <id>`（当前绑定对象不是实例时入口不会自动补）",
-                                         "或用 `wf status --short` 看当前绑定与实例游标"]})
+                               "exits": ["补 `--run <id>`（对象由显式 --run 给出，不读持久绑定）",
+                                         "或先 `wf status --short --run <id>` 核对实例游标"]})
     run = load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise DefinitionError("WF_HISTORY_UNRESOLVED",
                               {"reason": "run record missing or unreadable", "run": run_id,
-                               "exits": ["先核对 id：`wf ready` 列可推进对象、`status` 看当前绑定；"
+                               "exits": ["先核对 id：`wf ready` 列可推进对象、`status --run <id>` 核对实例游标；"
                                          "id 拼错按输入错误重跑",
                                          "记录确实存在过但不可读：保留原文，交人核对或走 repair"]})
     tasks = []

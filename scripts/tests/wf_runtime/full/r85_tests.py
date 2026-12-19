@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """第五十轮 R85：第七轮复审（R50-01..11）+ 其他 agent（P1-1/P1-3/P2-2..P2-5）的定点用例。"""
-import json, os, subprocess, sys, tempfile
+import hashlib, json, os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wfdrive
 sys.path.insert(0, wfdrive.LIB)
@@ -55,16 +55,24 @@ rec("R50-08b 未闭合围栏拒绝同步", "WF_SEMANTIC_DECISION", raised, raise
 # ---- R50-09：disable 后像不可推定 → 明确出口 ----
 root2 = make_root()
 rel = ".wf/spec/d.md"
-body = '---\nschema_version: 1\nstatus: "disabled"\nauthor: "ai"\n---\n\n# d\n'
-open(os.path.join(root2, rel), "w").write(body)
+before_body = '---\nschema_version: 1\nstatus: "active"\nauthor: "ai"\n---\n\n# d\n'
+open(os.path.join(root2, rel), "w").write(before_body)
+before_d = "sha256:" + hashlib.sha256(before_body.encode()).hexdigest()
 change = {"operation": "disable", "old_paths": [rel], "new_paths": [],
-          "before_digests": ["sha256:" + "0" * 64], "reference_dispositions": []}
+          "before_digests": [before_d], "reference_dispositions": []}
+before_images = wf_spec.capture_before_images(root2, [change])
+plan = wf_spec.build_change_plan(root2, [change], before_images)
+body = '---\nschema_version: 1\nstatus: "disabled"\nauthor: "someone-else"\n---\n\n# d\n'
+open(os.path.join(root2, rel), "w").write(body)  # 当前既不等于前像，也不等于预期后像
 try:
-    wf_spec._apply_change(root2, change, {"id": "t"}, [], resume=True)
+    wf_spec.validate_changes(
+        root2, [change], resume=True, before_images=before_images,
+        expected_after_by_change=plan["expected_after_by_change"])
+    wf_spec.apply_change_plan(root2, [change], plan)
     raised2 = None
 except Exception as exc:  # noqa: BLE001
     raised2 = getattr(exc, "code", None)
-rec("R50-09 已 disabled 但不可推定 → 交人核对", "WF_SEMANTIC_DECISION", raised2,
+rec("R50-09 当前既非前像也非预期后像 → 交人核对", "WF_SEMANTIC_DECISION", raised2,
     raised2 == "WF_SEMANTIC_DECISION")
 
 # ---- R50-10：人工调试声明链已退役（2026-12-12，R3）----

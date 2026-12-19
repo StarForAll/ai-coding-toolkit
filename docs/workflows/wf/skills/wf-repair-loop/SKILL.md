@@ -90,7 +90,7 @@ disable-model-invocation: false
 
 | action | 对应命令 | 说明 |
 |---|---|---|
-| `rerun_check` | `task-check` | C1：当前检查不能用于完成任务（内容变了 / 规则版本变了 / 失效登记） |
+| `rerun_check` | `task-check` | C1：当前检查不能用于完成任务（内容变了 / 规则版本变了 / 规范覆盖或规则有效性不足 / 失效登记） |
 | `record_disposition` | `review-decide`（登记关闭，或带复核产生判定；旗标见帮助） | C2：关闭 blocking；只有"接受"一类清零（见 `wf-review-action`） |
 | `resume_inflight` | 继续该轮证据收集后 `review-import` / `review-decide` | C4：该轮 `blocked` 为空、未判定、且是**最新轮**（被新轮取代的未决轮判不了，只可显式留档） |
 | `redecide_round` | `review-decide`（对象：任务 + 轮次） | C4：该轮已判定、是**最新轮**、且不是"当前绑定的 pass 轮"（旧轮重判不改写当前结论，会被拒） |

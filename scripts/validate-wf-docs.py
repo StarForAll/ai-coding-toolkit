@@ -285,6 +285,59 @@ def _check_implementation_retired_terms(problems: list[dict]) -> None:
                                  "reason": reason, "text": line.strip()[:160]})
 
 
+def _check_current_usage_invariants(problems: list[dict]) -> None:
+    """Current docs must not retain known stale conditions/flags/version/binding wording."""
+    readme = ROOT / "docs" / "workflows" / "wf" / "README.md"
+    readme_text = _text(readme)
+    version = None
+    match = re.search(r"\|\s*目标版本\s*\|\s*`(\d+\.\d+\.\d+)`", readme_text)
+    if not match:
+        problems.append({"file": _rel(readme), "line": 0,
+                         "reason": "README target version row is missing"})
+    else:
+        version = match.group(1)
+        try:
+            manifest_version = json.loads(_text(
+                ROOT / "docs" / "workflows" / "wf-release" / "wf-release.json")).get("version")
+        except (OSError, ValueError, AttributeError):
+            manifest_version = None
+        if manifest_version and version != str(manifest_version):
+            problems.append({"file": _rel(readme), "line": 0,
+                             "reason": "README target version differs from release manifest",
+                             "readme_version": version, "manifest_version": manifest_version})
+    if "当前 0.0.59" in readme_text:
+        problems.append({"file": _rel(readme), "line": 0,
+                         "reason": "README keeps the retired current version 0.0.59"})
+
+    shipped = list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md")) + [readme]
+    retired_flags = ("`--full`", "`--host-id`", "`--verify-capability`", "`--platform`")
+    exempt = ("退役", "已退役", "不再", "已删除", "不要按旧", "不接受", "没有")
+    for path in shipped:
+        for lineno, line in enumerate(_text(path).splitlines(), 1):
+            if "四条件" in line:
+                problems.append({"file": _rel(path), "line": lineno,
+                                 "reason": "condition count drifted: repair_scope is three conditions",
+                                 "text": line.strip()[:200]})
+            if any(flag in line for flag in retired_flags) and not any(
+                    marker in line for marker in exempt):
+                problems.append({"file": _rel(path), "line": lineno,
+                                 "reason": "retired flag still presented as current usage",
+                                 "text": line.strip()[:200]})
+
+    runtime_surface = list((PAYLOAD / "lib" / "wflib").glob("*.py"))
+    runtime_surface += list((PAYLOAD / "bin").glob("*.py"))
+    runtime_surface += list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md"))
+    binding_phrases = ("session is not bound", "当前绑定对象", "看当前绑定",
+                       "绑定内定位", "保存当前绑定")
+    for path in sorted(set(runtime_surface)):
+        for lineno, line in enumerate(_text(path).splitlines(), 1):
+            if any(token in line for token in binding_phrases) and not any(
+                    marker in line for marker in ("退役", "不再", "不读", "旧")):
+                problems.append({"file": _rel(path), "line": lineno,
+                                 "reason": "retired session-binding wording still presented as current",
+                                 "text": line.strip()[:200]})
+
+
 def run() -> dict:
     problems: list[dict] = []
     cli = _cli()
@@ -298,6 +351,7 @@ def run() -> dict:
     _check_thresholds_retired(problems)
     _check_workflow_retired_terms(problems)
     _check_implementation_retired_terms(problems)
+    _check_current_usage_invariants(problems)
     return {"ok": not problems, "problems": problems,
             "checked": {
                 "workflows": len(list(WORKFLOWS.glob("*.md"))),

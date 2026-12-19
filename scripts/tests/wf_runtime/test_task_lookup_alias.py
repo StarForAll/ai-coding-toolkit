@@ -56,7 +56,6 @@ class TaskLookupAliasTest(unittest.TestCase):
         env = {"WF_PROJECT_ROOT": str(self.root)}
         with mock.patch.dict(os.environ, env, clear=False), \
                 mock.patch.object(cli, "_maintenance_block", return_value=None), \
-                mock.patch.object(cli.trellis_mod, "gate", return_value=None), \
                 contextlib.redirect_stdout(out):
             cli.main(argv)
         return json.loads(out.getvalue())

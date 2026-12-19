@@ -190,70 +190,57 @@ config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 finish_task(task3, gen3, "sess-P3")
 
-# ---------------- T4 / A14：Trellis 硬门 ----------------
+# ---------------- T4 / A14：Trellis 首次接入一次性迁移 ----------------
 clean()
-def enable():
-    return wf(["status", "--json"], None, "sess-P9")
+sys.path.insert(0, wfdrive.LIB)
+from wflib import trellis as trellis_mod  # noqa: E402
 
 
-def present_in(payload):
-    facts = (payload or {}).get("facts") or {}
-    state = facts.get("trellis") or {}
-    if isinstance(state.get("trellis"), dict):
-        state = state["trellis"]
-    return bool(state.get("present"))
+def initial_gate_blocked():
+    return trellis_mod.initial_migration_gate(F) is not None
 
 
-def blocked_task_new():
-    return wf(["task-new", "--kind", "ordinary", "--title", "trellis blocked",
-               "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-P9")
+def ordinary_task_allowed():
+    rc, payload, _out = wf(["task-new", "--kind", "ordinary", "--title", "trellis ordinary allowed",
+                            "--template", f"{F}/.wf/templates/task", "--json"], None, "sess-P9")
+    return rc == 0 and (payload or {}).get("code") == "WF_OK"
 
 
 os.makedirs(os.path.join(F, ".trellis"), exist_ok=True)
 open(os.path.join(F, ".trellis", "README.md"), "w").write("residual\n")
-rc, payload, out = enable()
-rec("A14 仅数据残留 → enable 只读报告", "WF_OK + facts.trellis.present",
-    f"{(payload or {}).get('code')} present={present_in(payload)}",
-    rc == 0 and present_in(payload))
-rc, payload, out = blocked_task_new()
-rec("A14 数据残留 → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
 rc, payload, out = wf(["status", "--json"], None, "sess-P9")
-rec("A14 status 只读放行", "WF_OK + facts.trellis.present",
-    f"{(payload or {}).get('code')} present={present_in(payload)}",
-    rc == 0 and present_in(payload))
+_facts = (payload or {}).get("facts") or {}
+rec("A14 数据残留不进入 status 日常检测", "WF_OK 且无 trellis 事实",
+    f"{(payload or {}).get('code')} trellis_fact={'trellis' in _facts}",
+    rc == 0 and "trellis" not in _facts)
+rec("A14 数据残留 → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
+    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
+_allowed = ordinary_task_allowed()
+rec("A14 数据残留 → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 
 open(os.path.join(F, "AGENTS.md"), "w").write("# AGENTS\n\n<!-- TRELLIS:START -->\nmanaged\n<!-- TRELLIS:END -->\n")
-rc, payload, out = enable()
-rec("A14 托管块 → enable 只读报告", "WF_OK + facts.trellis.present",
-    f"{(payload or {}).get('code')} present={present_in(payload)}",
-    rc == 0 and present_in(payload))
-rc, payload, out = blocked_task_new()
-rec("A14 托管块 → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
+rec("A14 托管块 → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
+    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
+_allowed = ordinary_task_allowed()
+rec("A14 托管块 → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 os.remove(os.path.join(F, "AGENTS.md"))
 
 os.makedirs(os.path.join(F, ".dsh"), exist_ok=True)
 open(os.path.join(F, ".dsh", "hooks.json"), "w").write('{"hooks": [{"name": "trellis-sync"}]}')
-rc, payload, out = enable()
-rec("A14 host hook 条目 → enable 只读报告", "WF_OK + facts.trellis.present",
-    f"{(payload or {}).get('code')} present={present_in(payload)}",
-    rc == 0 and present_in(payload))
-rc, payload, out = blocked_task_new()
-rec("A14 host hook 条目 → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
+rec("A14 host hook 条目 → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
+    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
+_allowed = ordinary_task_allowed()
+rec("A14 host hook 条目 → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 os.remove(os.path.join(F, ".dsh", "hooks.json"))
 
 os.makedirs(os.path.join(F, ".claude"), exist_ok=True)
 open(os.path.join(F, ".claude", "settings.json"), "w").write('{"hooks": [{"name": "trellis"}]}')
-rc, payload, out = enable()
-rec("A14 宿主配置 trellis → enable 只读报告", "WF_OK + facts.trellis.present",
-    f"{(payload or {}).get('code')} present={present_in(payload)}",
-    rc == 0 and present_in(payload))
-rc, payload, out = blocked_task_new()
-rec("A14 宿主配置 trellis → 业务写阻断", "blocked WF_FLOW_CONFLICT", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_FLOW_CONFLICT" and rc == 1)
+rec("A14 宿主配置 trellis → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
+    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
+_allowed = ordinary_task_allowed()
+rec("A14 宿主配置 trellis → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 os.remove(os.path.join(F, ".claude", "settings.json"))
+clean()
 
 json.dump(results, open(wfdrive.temp("cp2_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

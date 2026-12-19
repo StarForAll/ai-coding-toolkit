@@ -49,30 +49,39 @@ rec("A3-9b skip 支索引也含新路径", "含 renamed.md", "renamed.md" in ind
 # ---- 其他 agent 1：rename 的目标内容被改 → 冲突 ----
 root3 = make_spec_root()
 open(os.path.join(root3, target), "w").write("tampered\n")
+before_rename_image = {"operation": "rename",
+                       "sources": [{"path": source, "exists": True, "digest": before}],
+                       "targets": [{"path": target, "exists": False, "digest": None}]}
 try:
-    wf_spec._apply_change(root3, change, {"id": "t"}, [], resume=True)
+    wf_spec._apply_change(root3, change, {"id": "t"}, [], resume=True,
+                          before_image=before_rename_image)
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
 rec("A1 rename 目标被改 → 冲突", "WF_SEMANTIC_DECISION", raised, raised == "WF_SEMANTIC_DECISION")
 
-# ---- A3-11 / 其他 agent 2：disable 已写下的合法后像应识别为 skip ----
+# ---- A3-11 / 其他 agent 2：disable 已写下的合法后像应识别为 skip 并补索引 ----
 root4 = make_spec_root()
 rel = ".wf/spec/d.md"
 original = '---\nschema_version: 1\nstatus: "active"\nauthor: "ai"\n---\n\n# d\n'
 open(os.path.join(root4, rel), "w").write(original)
 before_d = digest(original)
-disabled = '---\nschema_version: 1\nstatus: "disabled"\nauthor: "ai"\n---\n\n# d\n'
-open(os.path.join(root4, rel), "w").write(disabled)  # 停用已写入、索引同步失败
 change_d = {"operation": "disable", "old_paths": [rel], "new_paths": [],
             "before_digests": [before_d], "reference_dispositions": []}
+disable_before_images = wf_spec.capture_before_images(root4, [change_d])
+disable_plan = wf_spec.build_change_plan(root4, [change_d], disable_before_images)
+disabled = '---\nschema_version: 1\nstatus: "disabled"\nauthor: "ai"\n---\n\n# d\n'
+open(os.path.join(root4, rel), "w").write(disabled)  # 停用已写入、索引同步失败
 try:
-    wf_spec._apply_change(root4, change_d, {"id": "t"}, [], resume=True)
+    wf_spec.validate_changes(
+        root4, [change_d], resume=True, before_images=disable_before_images,
+        expected_after_by_change=disable_plan["expected_after_by_change"])
+    wf_spec.apply_change_plan(root4, [change_d], disable_plan)
     raised2 = None
 except Exception as exc:  # noqa: BLE001
     raised2 = getattr(exc, "code", None)
-rec("A3-11 disable 后像不可推定 → 明确出口", "WF_SEMANTIC_DECISION（不是静默 skip）",
-    raised2, raised2 == "WF_SEMANTIC_DECISION")
+rec("A3-11 disable 已完成的合法后像按预期后像跳过", "不抛错",
+    raised2, raised2 is None)
 index_text4 = open(os.path.join(root4, ".wf/spec/index.md")).read()
 rec("A3-11b disable skip 后索引已同步", "索引无 d.md（已移除）", "d.md" in index_text4,
     "d.md" not in index_text4)

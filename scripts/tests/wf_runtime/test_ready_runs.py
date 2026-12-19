@@ -191,6 +191,44 @@ class ReadyRunCandidatesTest(unittest.TestCase):
         self.assertIn("WF_BINDING_MISMATCH", by_id[ended["id"]]["blockers"])
         self.assertIsNone(facts["suggested_run"])
 
+    def test_unsupported_schema_run_is_not_ready_candidate(self):
+        from wflib import cli
+
+        old = {"schema_version": 1, "id": "2026-" + "d" * 32, "workflow_id": "demo",
+               "terminal": None, "paused": False,
+               "creation_decision": {"at": "2026-11-12T00:00:00Z"},
+               "step_results": {}, "task_map": {}, "cursor": None}
+        ctx = self._project([old])
+        facts = cli.cmd_ready(ctx, _Args())["facts"]
+        by_id = {item["id"]: item for item in facts["run_candidates"]}
+        self.assertIn("WF_RECORD_INVALID", by_id[old["id"]]["blockers"])
+        self.assertFalse(by_id[old["id"]]["ready"])
+        self.assertIsNone(facts["suggested_run"])
+
+    def test_unsupported_schema_run_status_and_gate_report_invalid(self):
+        from wflib import cli, gates, protocol
+
+        old = {"schema_version": 1, "id": "2026-" + "e" * 32, "workflow_id": "demo",
+               "terminal": None, "paused": False,
+               "creation_decision": {"at": "2026-11-12T00:00:00Z"},
+               "step_results": {}, "task_map": {}, "cursor": None}
+        ctx = self._project([old])
+        ctx.key = lambda **_kwargs: "run:" + old["id"]
+        view = protocol.run_view(ctx, old)
+        self.assertFalse(view["schema_current"])
+        self.assertTrue(view["invalid"])
+        self.assertFalse(view["complete"])
+        # status 是公开只读入口，先补齐入口布局检查所需的最小文件。
+        os.makedirs(ctx.root / ".wf" / "bin", exist_ok=True)
+        (ctx.root / ".wf" / "bin" / "wf.py").write_text("# placeholder\n", encoding="utf-8")
+        os.makedirs(ctx.root / ".wf" / "lib" / "wflib", exist_ok=True)
+        with self.assertRaises(cli.CliError) as caught:
+            cli.cmd_status(ctx, cli.Args(["--run", old["id"]]))
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+        with self.assertRaises(cli.CliError) as caught:
+            gates.evaluate_instance_cli(ctx, old["id"], "before_archive")
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+
 
 class _Args:
     def value(self, _name):

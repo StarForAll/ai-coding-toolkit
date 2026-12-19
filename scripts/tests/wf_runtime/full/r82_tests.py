@@ -113,9 +113,12 @@ open(target, "w").write("original\n")
 before = "sha256:" + hashlib.sha256(b"original\n").hexdigest()
 change = {"operation": "modify", "old_paths": [".wf/spec/x.md"], "new_paths": [".wf/spec/x.md"],
           "content": "mine\n", "before_digests": [before]}
+before_image = {"operation": "modify", "sources": [],
+                "targets": [{"path": ".wf/spec/x.md", "exists": True, "digest": before}]}
 open(target, "w").write("someone else\n")
 try:
-    wf_spec._apply_change(resume_root, change, {"id": "t"}, [], resume=True)
+    wf_spec._apply_change(resume_root, change, {"id": "t"}, [], resume=True,
+                          before_image=before_image)
     raised = None
 except Exception as exc:  # noqa: BLE001
     raised = getattr(exc, "code", None)
@@ -123,11 +126,13 @@ rec("A1 续做时发现被改动 → 冲突", "WF_SEMANTIC_DECISION", raised, ra
 rec("A1b 冲突时保留现场", "内容未被覆盖", open(target).read(), open(target).read() == "someone else\n")
 open(target, "w").write("mine\n")
 applied = []
-wf_spec._apply_change(resume_root, change, {"id": "t"}, applied, resume=True)
+wf_spec._apply_change(resume_root, change, {"id": "t"}, applied, resume=True,
+                      before_image=before_image)
 rec("A1c 已是本动作后像 → 跳过", "内容仍为 mine", open(target).read(), open(target).read() == "mine\n")
 applied2 = []
 open(target, "w").write("original\n")
-wf_spec._apply_change(resume_root, change, {"id": "t"}, applied2, resume=True)
+wf_spec._apply_change(resume_root, change, {"id": "t"}, applied2, resume=True,
+                      before_image=before_image)
 rec("A1d 符合前像 → 应用", "内容变为 mine", open(target).read(), open(target).read() == "mine\n")
 
 # ---- 其他 agent 7：平台判定已退役（2026-12-12）：写命令不核平台 ----

@@ -1582,6 +1582,7 @@ def main_review_draft(ctx, task, round_no, path):
 
 
 GAP_ACCEPTANCE_DOMAIN = "wf-gap-acceptance-v1"
+UNAVAILABLE_WAIVER_DOMAIN = "wf-review-unavailable-waiver-v1"
 
 
 def _masked_quote(value):
@@ -1668,6 +1669,46 @@ def gap_acceptance(decision, uncovered, round_no, task_id=None):
     return {"round": int(round_no), "axes": sorted(uncovered),
             "by": decision.get("by"), "at": decision.get("at"),
             "quote": _masked_quote(decision.get("quote")), "source": decision.get("source"),
+            "attestation_digest": digest}, []
+
+
+def unavailable_waiver(decision, round_no, task_id):
+    """人明确豁免本轮不可用审查的唯一校验点：`(record, problems)`。
+
+    豁免不是 pass，也不把 unavailable 改写成审查通过；它只记录人对
+    "当前轮、当前任务无可用 reviewer" 的明确接受，后续门禁仍绑定同一 Check。
+    """
+    from . import attestation as attestation_mod
+
+    if decision is None:
+        return None, []
+    problems = list(attestation_mod.problems_of(
+        decision, action="review.unavailable-waiver"))
+    try:
+        accepted_round = int(decision.get("round"))
+    except (TypeError, ValueError):
+        accepted_round = None
+    if accepted_round != int(round_no):
+        problems.append({"reason": "unavailable waiver round does not match this round",
+                         "accepted_round": decision.get("round"), "round": int(round_no)})
+    if task_id is not None:
+        accepted_task = str(decision.get("task") or decision.get("task-id") or "") or str(task_id)
+        if accepted_task != str(task_id):
+            problems.append({"reason": "unavailable waiver task does not match this task",
+                             "accepted_task": accepted_task, "task": str(task_id)})
+    if problems:
+        return None, problems
+    digest = records.H(UNAVAILABLE_WAIVER_DOMAIN, {
+        "by": decision.get("by"), "at": decision.get("at"),
+        "quote": decision.get("quote"), "source": decision.get("source"),
+        "task": str(task_id) if task_id is not None else None,
+        "round": int(round_no),
+    })
+    return {"round": int(round_no),
+            "task": str(task_id) if task_id is not None else None,
+            "by": decision.get("by"), "at": decision.get("at"),
+            "quote": _masked_quote(decision.get("quote")),
+            "source": decision.get("source"),
             "attestation_digest": digest}, []
 
 
@@ -4556,7 +4597,8 @@ def conditions_for(facts):
         "C1_check_valid": bool(conclusion.get("check_valid")),
         "C2_no_open_blocking": not facts.get("open_blocking"),
         "C4_review_bound_pass": (not facts.get("review_required"))
-        or (conclusion.get("verdict") == "pass" and bool(conclusion.get("binding"))),
+        or (conclusion.get("verdict") == "pass" and bool(conclusion.get("binding")))
+        or bool(conclusion.get("waived")),
     }
 
 
@@ -4638,6 +4680,10 @@ def repair_scope(ctx, task):
         binding_facts = gates_mod.review_binding(ctx, task, result=result)
     else:
         binding_facts = {"binding": False, "blockers": []}
+    if result.get("verdict") == "unavailable":
+        waiver_facts = gates_mod.review_waiver_binding(ctx, task, result=result)
+    else:
+        waiver_facts = {"binding": False, "blockers": []}
     conclusion = {
         "decided": bool(result.get("verdict")),
         "verdict": result.get("verdict"),
@@ -4650,8 +4696,12 @@ def repair_scope(ctx, task):
         "check_attempted": bool(task.get("check")),
         "stale_extra": _stale_extra(reviews, result),
     }
+    if result.get("verdict") == "unavailable":
+        conclusion["waived"] = bool(waiver_facts.get("binding"))
+        conclusion["waiver_blockers"] = waiver_facts.get("blockers") or []
     # 便利派生（§2.1）：**仅作展示**，不是任何完成条件（条件用 C1/C4 各自的原始事实）
-    conclusion["applicable"] = bool(conclusion["binding"] and conclusion["check_valid"])
+    conclusion["applicable"] = bool(
+        (conclusion["binding"] or conclusion.get("waived")) and conclusion["check_valid"])
     unverifiable = unverifiable_evidence(ctx, task, findings=findings)
     # 两档必须来自同一个分档实现（`split_unverifiable`）：此前 `evidence_unavailable` 另用
     # "该轮判过 pass" 作判据，于是**pass 之后才导入**的迟到报告同时进了两档——既算"判定覆盖
@@ -4887,7 +4937,8 @@ def review_input_exits(blockers):
 
 
 def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, register_only=False,
-           gap_acceptance_path=None, main_review_path=None, form_tolerant=False):
+           gap_acceptance_path=None, main_review_path=None, form_tolerant=False,
+           waiver_path=None):
     """判定（2026-11-07）：round 缺省取最新已发起轮；审核者身份取导入记录里的文件名 token。
 
     2026-12-08 修订：**审查者独立性不参与判定**——人数、是否换了另一个 agent/CLI、审查署名是否
@@ -4909,6 +4960,11 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             "reason": "审查不可用声明不能同时提交主会话复核",
             "exits": ["先 review-decide --unavailable <声明> 留痕",
                       "或去掉 --unavailable，用 --main-review 做判定"]})
+    if waiver_path and not unavailable_path:
+        raise ReviewError("WF_SEMANTIC_DECISION", {
+            "reason": "审查豁免只能附加在本轮审查不可用声明上",
+            "exits": ["先 review-decide --unavailable <声明> --waiver <人签文件>",
+                      "没有不可用声明时不要提交豁免"]})
     if gap_acceptance_path and (register_only or unavailable_path):
         raise ReviewError("WF_SEMANTIC_DECISION", {
             "reason": "缺口接受文件只对产生判定的那次 review-decide 有效",
@@ -4955,6 +5011,13 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             raise ReviewError("WF_PATH_INVALID",
                               {"reason": "gap acceptance file missing or not an object",
                                "path": gap_acceptance_path})
+    waiver_decision = None
+    if waiver_path:
+        waiver_decision = records.load_json(waiver_path)
+        if not isinstance(waiver_decision, dict):
+            raise ReviewError("WF_PATH_INVALID",
+                              {"reason": "unavailable waiver file missing or not an object",
+                               "path": waiver_path})
     with lock.acquire(ctx.root, holder_hint="review-decide"):
         _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
@@ -5203,9 +5266,36 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                           "要改结论：用最新一轮的记录判定，或 `review-launch` 发起新一轮",
                           "只有登记关闭（--register-only）不受此限，它不产生结论"],
             })
+        waiver = None
+        if waiver_decision is not None:
+            from . import gates as gates_mod
+            if not tasks_mod._is_approved_plan(task, ctx.root):
+                raise ReviewError("WF_APPROVAL_MISSING", {
+                    "reason": "审查豁免必须绑定仍有效的规划批准",
+                    "exits": ["重新批准规划并重跑 Check 后再声明审查不可用",
+                              "豁免不能替代规划或 Check"]})
+            validity = gates_mod.check_validity(ctx, task)
+            if not validity.get("valid"):
+                raise ReviewError(validity.get("code") or "WF_CHECK_STALE", {
+                    "reason": "审查豁免必须绑定仍有效的 Check",
+                    **(validity.get("facts") or {}),
+                    "exits": ["重新 Check 后再声明审查不可用并提交人签豁免",
+                              "Check 失效不属审查不可用"]})
+            waiver, waiver_problems = unavailable_waiver(
+                waiver_decision, round_no, task.get("id"))
+            if waiver_problems:
+                raise ReviewError("WF_SEMANTIC_DECISION", {
+                    "reason": "审查豁免必须由人明确给出（乙口径）",
+                    "problems": waiver_problems,
+                    "exits": ["让人写 JSON：{by: human:<来源>, at, quote, source: user-declared, round}",
+                              "AI 不得代写或猜测人的豁免；无人可问时保持 unavailable"]})
+            waiver["check_id"] = (task.get("check") or {}).get("id")
+            waiver["check_anchor"] = anchor
         if unavailable:
             verdict = "unavailable"
             facts = {"unavailable": unavailable}
+            if waiver is not None:
+                facts["waiver"] = waiver
         else:
             if not imported:
                 raise ReviewError("WF_REVIEW_INVALID", {"reason": "no imported report for this round"})
@@ -5574,6 +5664,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                       if isinstance(item, dict)}),
                      "image": _evidence_image(imported),
                      "decided_at": records.now_str()}
+        if waiver is not None:
+            _decision["waiver"] = waiver
         # 同轮再次判定（如 fail 轮重判）只更新该轮记录，不追加第二条：集合以最新判定为准。
         rounds = [item for item in rounds if int(item.get("round") or 0) != int(round_no)]
         rounds.append(_decision)
@@ -5593,6 +5685,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             # 记录/旧调用方：旧结果里的 `single-provider` 不会让新消费点误判。
             "degraded": None,
         }
+        if waiver is not None:
+            result["waiver"] = waiver
         reviews["result"] = result
         # 历史 fail 事实由上面的 append-only `rounds[]`（每轮 verdict）承载，不另落
         # "尝试/失败轮次"容器——无消费点的字段不写（判据句：只被打印不算消费点）。
@@ -5611,16 +5705,20 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
 
     # 三种结论各有码（六轮复核 B2）：pass / 输入成立但不通过（fail）/ 环境不足。
     # 此前 fail 与"输入不成立"共用 `WF_REVIEW_INVALID`，下游按码分流会把正当结论当坏输入。
-    code = {"pass": "WF_OK", "fail": "WF_REVIEW_FAILED",
-            "unavailable": "WF_REVIEW_UNAVAILABLE"}.get(verdict, "WF_REVIEW_INVALID")
+    waived_unavailable = verdict == "unavailable" and result.get("waiver")
+    code = ("WF_OK" if waived_unavailable else
+            {"pass": "WF_OK", "fail": "WF_REVIEW_FAILED",
+             "unavailable": "WF_REVIEW_UNAVAILABLE"}.get(verdict, "WF_REVIEW_INVALID"))
     return codes.result(
         code,
         object={"id": task.get("id"), "name": task.get("title")},
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task.get("id")),
-        next_=("verdict=pass（全部已知 blocking 已关闭）后" + protocol_mod.FINISH_NEXT if verdict == "pass" else
+        next_=("人已明确豁免本轮审查（记录仍为 unavailable，豁免绑定当前 Check）；" + protocol_mod.FINISH_NEXT
+               if waived_unavailable else
+               ("verdict=pass（全部已知 blocking 已关闭）后" + protocol_mod.FINISH_NEXT if verdict == "pass" else
                ("按异常退出处置：暂停，或经人重新分级后按轻量完成" if verdict == "unavailable" else
                 "有未关闭 blocking：在批准范围内修复→重跑 task-check→用 review-launch 发起新一轮"
-                "（内容变了旧轮不可重判）；误报/重分类经复核登记 invalid 后可同轮重判")),
+                "（内容变了旧轮不可重判）；误报/重分类经复核登记 invalid 后可同轮重判"))),
         facts={"result": result, "reviewer_clis": result.get("reviewer_clis"),
                },
     )

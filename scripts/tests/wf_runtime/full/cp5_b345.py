@@ -149,6 +149,8 @@ wf(["task-curate", "--task", task_b5, "--spec", ".wf/spec/rules/combined.md",
 split = [{"operation": "add", "new_paths": [".wf/spec/rules/pure.md"], "content": rule.replace("# calc 约定", "# 纯函数约定")},
          {"operation": "add", "new_paths": [".wf/spec/rules/effects.md"], "content": rule.replace("# calc 约定", "# 副作用约定")},
          {"operation": "delete", "old_paths": [".wf/spec/rules/combined.md"],
+          "before_digests": ["sha256:" + hashlib.sha256(open(
+              os.path.join(F, ".wf/spec/rules/combined.md"), "rb").read()).hexdigest()],
           "reference_dispositions": [{"task_id": task_b5, "path": ".wf/spec/rules/combined.md",
                                       "released": {"decision": {"source": "human (test)", "at": AT,
                                                                 "subject": "release .wf/spec/rules/combined.md",

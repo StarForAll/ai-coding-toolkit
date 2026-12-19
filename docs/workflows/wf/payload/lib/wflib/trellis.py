@@ -1,8 +1,7 @@
-"""trellis.py — 目标项目 Trellis 迁移的一次性验收与活跃集成门禁（设计稿 §3、机制稿 §2.1）。
+"""trellis.py — 目标项目首次接入时的一次性 Trellis 迁移验收。
 
-2026-12-09 收敛：Trellis 迁移是**切换项目时的一次性操作**，不是每次写入的长期前置。
-2026-12-17（D4 B）：日常运行期只做最小冲突判断（`.trellis/` 是否存在）；
-完整阻断面检测只在安装、升级与 `status --deep` 的一次性维护面执行。
+2026-12-18 收敛：Trellis 迁移只在首次接入（initialize/bootstrap）完成一次；
+迁移完成后的普通任务不再执行任何 Trellis 检测或门禁。
 
 - 完整检测阻断会实际加载/执行 Trellis 的结构面：`.trellis/`（未迁移的资料）、
   指令文件里的 `TRELLIS:` 托管块、平台集成目录中的 `trellis-*`/已知 hook 文件、
@@ -100,16 +99,6 @@ STALE_PATTERNS = (
                r"brainstorm|break-loop|channel|meta|session-insight|spec-bootstrap|update-spec|"
                r"agent-[a-z-]+|workflow-state)\b"),
 )
-
-# 只读/诊断/退出命令：Trellis 迁移期间仍可用。`spec` 用于吸收后的正文读取与校验；
-# `status` 用于看事实；`repair`/`uninstall` 在引导层直接转交，不经过本门禁。
-# 任何带 `--draft`/`--preview` 的调用同样只读（草稿文件不是业务进度）。
-ALLOWED_COMMANDS = frozenset({
-    "status", "ready", "inspect", "gate", "review-status", "spec",
-    "help", "version", "lint", "project",
-    "repair", "uninstall",
-})
-
 
 def _text(path):
     try:
@@ -728,17 +717,14 @@ def absorption_facts(root):
 
 
 def checklist():
-    """迁移期的一次性清单；源资料删除后不再要求复核。"""
+    """首次接入的一次性迁移清单；源资料删除后不再要求复核。"""
     return [
-        "先盘点再删除：运行 `status`（非 `--short`）看 `facts.absorption`"
-        "（research/workspace/jsonl/未完成任务）与 `facts.trellis.migration`（spec 清单）——"
-        "`.trellis/spec/**/*.md`（规则）、已完成任务（`tasks/archive/**` 或 `task.json` 的 "
-        "`status=completed`）与共享 research 目录（`tasks/research/**`、`tasks/_research/**`）"
-        "中的研究记录（路径形如 `tasks/**/research/**`）、`.trellis/workspace/**`（开发者 journal）。"
-        "**未做完的 Trellis 任务直接忽略**（`status` 缺失/不可解析按未完成处理）："
-        "不补做、不迁移、不重建、不新建 Trellis 任务，也不写成迁移缺项；其 research 不计入"
-        "可吸收来源。任务目录下的 jsonl（如 `implement/check/debug.jsonl`）是 Trellis 的 "
-        "sub-agent 上下文清单，wf 无对应物，不吸收。",
+        "首次接入（initialize/bootstrap）时一次性执行：盘点 `.trellis/spec/**/*.md`（规则）、"
+        "已完成任务（`tasks/archive/**` 或 `task.json` 的 `status=completed`）与共享 research 目录"
+        "（`tasks/research/**`、`tasks/_research/**`）中的研究记录、`.trellis/workspace/**`（开发者 journal）。"
+        "**未做完的 Trellis 任务直接忽略**（`status` 缺失/不可解析按未完成处理）：不补做、不迁移、"
+        "不重建、不新建 Trellis 任务，也不写成迁移缺项；其 research 不计入可吸收来源。"
+        "任务目录下的 jsonl 是 Trellis 的 sub-agent 上下文清单，wf 无对应物，不吸收。",
         "吸收 spec：在 `.trellis/spec/**/*.md` 仍在时逐条盘点，写 `.wf/spec/*.md`"
         "（模板 `.wf/templates/spec/rule.md`）；正文写「约定/为什么/正例/反例」，"
         "并删掉 Trellis 与过时内容（`.trellis/`、`TRELLIS:`、`trellis-*` 命令、旧流程/旧路径），"
@@ -747,24 +733,16 @@ def checklist():
         "蒸馏进 `.wf/spec/` 规则；暂无落点或属于后续任务的，留给新任务 Plan 期调查。"
         "journal 是自由文本线索，翻阅仍有效的项目约定/踩坑教训，写成 `.wf/spec/` 规则或并入"
         "`.wf/baseline.md`，不整册搬运。拿不准的先对照当前代码/基线核验，不把过期经验当事实。",
-        f"写 `{RECORD_REL}`：`sources` 覆盖全部 `.trellis/spec/**/*.md`；每条 migrated/dropped + "
-        "reason；migrated 另带 target、reviewed_at、by、stale_removed、evidence；dropped 带 "
-        "reviewed_at、by。写完后用 `status` 核 `facts.trellis.migration.acceptance_evidence=true`；"
-        "源资料删除后该值必为 false（窗口关闭不等于验收通过）。研究记录/journal 不要求逐文件登记"
+        f"若 `.trellis/spec` 仍在，写 `{RECORD_REL}`：`sources` 覆盖全部源文件，每条 migrated/dropped + reason；"
+        "migrated 另带 target、reviewed_at、by、stale_removed、evidence；dropped 带 reviewed_at、by。"
+        "源资料删除后记录只留作历史，不再重验。研究记录/journal 不要求逐文件登记"
         "（蒸馏是判断，落点可能是后续 Plan），但吸收结果应已在 spec/baseline 可见。",
-        "删除前逐项核 `cleanup`：`strip` 只删托管块/hook 条目/keys/行，保留用户内容；"
+        "清理前逐项核 `cleanup`：`strip` 只删托管块/hook 条目/keys/行，保留用户内容；"
         "`review` 先备份/迁移/确认无其他 agent 引用；`delete` 只对 `trellis-*`/hook 等 Trellis 专属文件，"
-        "且确认无其他 agent 使用。`.gitattributes`/`.gitignore` 的 `.trellis` 行与 `.codex/config.toml`"
-        " 的注释/键属一次性盘点线索，不阻断业务写。",
-        "卸载 Trellis：优先 `trellis uninstall --dry-run` 核对后执行（内容感知，保留用户字段）；"
-        "`.dsh/DSH.md`/`.snow/SNOW.md` 若被其他 agent 使用，保留文件并只剥 Trellis 内容；"
-        "不要整目录删除平台目录，只删 Trellis 条目。",
-        "验收：源资料仍在时先用 `status` 核 `migration.acceptance_evidence=true`；清理后用 "
-        "`status --deep` 核 `trellis.present=false`，并检查 `clues` 中 DSH/SNOW、平台残留与 "
-        "`.gitattributes`/`.gitignore`/config 项是否只是历史/惰性残留。日常 `status` 只跑轻量结果，"
-        "这次深度确认覆盖平台与宿主配置；迁移记录留作历史，不参与后续命令。",
+        "且确认无其他 agent 使用。不要整目录删除平台目录。",
+        "完成后首次接入任务的 Check/归档才通过；迁移完成后普通任务、`status`、`ready`、`gate` 与日常写入"
+        "不再检测 Trellis，也不因残留目录、历史提及或平台残留阻断业务。",
     ]
-
 
 def status_facts(root, deep=None, absorption=None):
     """Trellis 迁移的只读事实；`absorption=False` 时省略来源清单（`status --short`）。"""
@@ -778,52 +756,20 @@ def status_facts(root, deep=None, absorption=None):
     return facts
 
 
-def minimal_gate(root, command, read_only=False):
-    """日常运行期最小冲突判断：只看 `.trellis/` 是否存在，不做迁移扫描。
+def initial_migration_gate(root):
+    """首次接入（initialize/bootstrap）的一次性迁移验收。
 
-    完整迁移检测（平台集成、托管块、迁移记录、absorption）只在安装/升级与
-    `status --deep` 的一次性维护面执行（D4 B 人裁 2026-12-17）。
+    只在首次接入任务完成时调用；完成后普通任务不再检查 Trellis。
     """
-    if read_only or not command or command in ALLOWED_COMMANDS:
-        return None
-    if not os.path.exists(join(root, ".trellis")):
-        return None
-    return codes.result(
-        "WF_FLOW_CONFLICT",
-        next_="Trellis 残留存在：在一次性维护中完成迁移/卸载（status --deep / install / upgrade）后重跑；日常运行期不做完整迁移扫描",
-        facts={"trellis": {"present": True}, "minimal": True, "record": RECORD_REL},
-    )
-
-
-def gate(ctx, command, read_only=False):
-    """完整业务写门禁（安装/升级/`status --deep` 与一次性维护核对用）。
-
-    日常运行期由 `minimal_gate` 只判断 `.trellis/` 是否存在，不调用本函数。
-    只读/诊断/入口声明的草稿/预览分支放行。
-
-    `read_only` 由 `cli` 按命令的布尔旗标注册表判定（`--draft`/`--preview`/
-    `--*-draft` 被取值旗标吃掉时不算），本模块不复制第二份旗标清单。
-    """
-    if read_only:
-        return None
-    if not command or command in ALLOWED_COMMANDS:
-        return None
-    state = detect(ctx.root)
+    state = detect(root, deep=True)
     if not state["present"]:
         return None
-    migration = migration_state(ctx.root)
-    if migration["phase"] == "open" and not migration["ok"]:
-        next_ = ("先按 facts.checklist 吸收 spec/研究记录/经验（jsonl 不吸收；未做完的 "
-                 "Trellis 任务忽略，不新建 Trellis 任务），补齐迁移记录（sources/去向/"
-                 "目标可读），再卸载 Trellis；业务写阻断到 `.trellis/` 与仍在加载 "
-                 "Trellis 的集成清除")
-    else:
-        next_ = ("按 facts.checklist 完成 Trellis 迁移与卸载（吸收 spec/研究记录/经验；"
-                 "未做完的 Trellis 任务忽略，不新建 Trellis 任务）；业务写阻断到 "
-                 "`.trellis/` 与仍在加载 Trellis 的集成清除")
+    migration = migration_state(root)
     return codes.result(
         "WF_FLOW_CONFLICT",
-        next_=next_,
+        next_=("Trellis 尚未完成首次迁移：按 facts.checklist 吸收有效 spec/研究记录/经验，"
+               "写迁移记录（如仍有源资料），并一次性清理 `.trellis/` 与仍在加载的 "
+               "Trellis 集成；完成后普通任务不再执行 Trellis 检测"),
         facts={
             "trellis": state,
             "migration": migration,

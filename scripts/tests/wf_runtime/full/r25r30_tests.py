@@ -146,16 +146,20 @@ add30 = dfile(wfdrive.temp("r30_add.json"), [{"operation": "add", "new_paths": [
 wf(["spec-update", "--task", task30, "--changes", add30, "--json"], {}, "sess-W30")
 wf(["task-curate", "--task", task30, "--spec", ".wf/spec/ref.md", "--purpose", "引用", "--json"],
    {}, "sess-W30")
-index_path = os.path.join(F, ".wf/spec/index.md")
-backup = open(index_path, encoding="utf-8").read()
-os.remove(index_path)
-os.makedirs(index_path)
 noise = dfile(wfdrive.temp("r30_noise.json"), [{"operation": "add", "new_paths": [".wf/spec/noise.md"],
                                        "content": RULE.replace("{date}", today.isoformat())}])
-rc, payload, _ = wf(["spec-update", "--task", task30, "--changes", noise, "--json"],
-                    {}, "sess-W30")
-os.rmdir(index_path)
-open(index_path, "w", encoding="utf-8").write(backup)
+spec_path = os.path.join(F, ".wf/lib/wflib/spec.py")
+spec_text = open(spec_path, encoding="utf-8").read()
+needle = "def _apply_planned_step(root, step, change=None):\n"
+injected = needle + (
+    "    if step.get('kind') == 'sync':\n"
+    "        raise OSError('injected index sync failure')\n")
+open(spec_path, "w", encoding="utf-8").write(spec_text.replace(needle, injected, 1))
+try:
+    rc, payload, _ = wf(["spec-update", "--task", task30, "--changes", noise, "--json"],
+                        {}, "sess-W30")
+finally:
+    open(spec_path, "w", encoding="utf-8").write(spec_text)
 rec("R30 准备：留下未完成动作", "WF_PERSISTENCE_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PERSISTENCE_FAILED")
 raised = None

@@ -89,14 +89,18 @@ rc, payload, _ = wf(["spec-update", "--task", task_id, "--changes", wfdrive.temp
 rec("更新为 active（人核实日期）", "pass", (payload or {}).get("code"), rc == 0)
 
 changes = [{"operation": "rename", "old_paths": [".wf/spec/rules/calc.md"],
-            "new_paths": [".wf/spec/rules/pure.md"]}]
+            "new_paths": [".wf/spec/rules/pure.md"],
+            "before_digests": ["sha256:" + hashlib.sha256(open(
+                os.path.join(F, ".wf/spec/rules/calc.md"), "rb").read()).hexdigest()]}]
 json.dump(changes, open(wfdrive.temp("spec_rename.json"), "w"), ensure_ascii=False, indent=2)
 rc, payload, _ = wf(["spec-update", "--task", task_id, "--changes", wfdrive.temp("spec_rename.json"), "--json"], inputs)
 rec("改名（索引同步）", "pass 且 index 指向新路径",
     f"{(payload or {}).get('code')}",
     rc == 0 and "pure.md" in open(os.path.join(F, ".wf/spec/index.md"), encoding="utf-8").read())
 
-changes = [{"operation": "delete", "old_paths": [".wf/spec/rules/pure.md"]}]
+changes = [{"operation": "delete", "old_paths": [".wf/spec/rules/pure.md"],
+            "before_digests": ["sha256:" + hashlib.sha256(open(
+                os.path.join(F, ".wf/spec/rules/pure.md"), "rb").read()).hexdigest()]}]
 json.dump(changes, open(wfdrive.temp("spec_delete_bad.json"), "w"), ensure_ascii=False, indent=2)
 rc, payload, _ = wf(["spec-update", "--task", task_id, "--changes", wfdrive.temp("spec_delete_bad.json"), "--json"], inputs)
 _exits = ((payload or {}).get("facts") or {}).get("exits") or []
@@ -105,6 +109,8 @@ rec("删除未解除依赖", "needs_decision WF_SEMANTIC_DECISION 且给出三�
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and rc == 2 and len(_exits) == 3)
 
 release = [{"operation": "delete", "old_paths": [".wf/spec/rules/pure.md"],
+           "before_digests": ["sha256:" + hashlib.sha256(open(
+               os.path.join(F, ".wf/spec/rules/pure.md"), "rb").read()).hexdigest()],
            "reference_dispositions": [{"task_id": task_id, "path": ".wf/spec/rules/pure.md",
                                        "released": {"decision": {"source": "human (sess-G)",
                                                                  "at": "2026-11-04T00:00:00.000000Z",
@@ -153,7 +159,9 @@ split_side = _split_part("calc 副作用", "所有 I/O 必须显式注入，禁�
 changes = [
     {"operation": "add", "new_paths": [".wf/spec/rules/calc-pure.md"], "content": split_pure},
     {"operation": "add", "new_paths": [".wf/spec/rules/calc-side.md"], "content": split_side},
-    {"operation": "disable", "old_paths": [".wf/spec/rules/combined.md"]},
+    {"operation": "disable", "old_paths": [".wf/spec/rules/combined.md"],
+     "before_digests": ["sha256:" + hashlib.sha256(open(
+         os.path.join(F, ".wf/spec/rules/combined.md"), "rb").read()).hexdigest()]},
 ]
 json.dump(changes, open(wfdrive.temp("spec_split_disable.json"), "w"), ensure_ascii=False, indent=2)
 rc, payload, _ = wf(["spec-update", "--task", task_id, "--changes", wfdrive.temp("spec_split_disable.json"), "--json"], inputs)

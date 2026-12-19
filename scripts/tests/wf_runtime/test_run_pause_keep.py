@@ -30,7 +30,7 @@ DECISION = {"source": "human:lead", "at": "2026-12-01T00:00:00Z",
 
 class RecordKeepTest(unittest.TestCase):
     def test_in_scope_dirty_paths_are_recorded(self):
-        run = {"id": "R1", "cursor": {"task_id": "T1", "step_id": "s2"}}
+        run = {"schema_version": 2, "id": "R1", "cursor": {"task_id": "T1", "step_id": "s2"}}
         task = {"schema_version": 2, "id": "T1", "plan": {"touch_paths": ["src/**"]},
                 "handoff": {}}
         saved = {}
@@ -60,8 +60,8 @@ class RecordKeepTest(unittest.TestCase):
         self.assertEqual(wip["step_id"], "s2")
 
     def test_existing_wip_is_not_overwritten(self):
-        run = {"id": "R1", "cursor": {"task_id": "T1"}}
-        task = {"id": "T1", "handoff": {"wip": {"paths": ["x"]}}}
+        run = {"schema_version": 2, "id": "R1", "cursor": {"task_id": "T1"}}
+        task = {"schema_version": 2, "id": "T1", "handoff": {"wip": {"paths": ["x"]}}}
         with (patch.object(tasks, "task_dir", return_value="/tmp/keep-fixture/.wf/tasks/T1"),
               patch.object(tasks, "load_task", return_value=task)):
             result = runs.record_run_keep(_Ctx(), run, "T1", DECISION)

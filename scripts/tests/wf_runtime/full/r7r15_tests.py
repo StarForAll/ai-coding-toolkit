@@ -227,30 +227,37 @@ counterexample: "r9 未校验"
 
 正文。
 '''
-add = dfile(wfdrive.temp("r9_add.json"), [{"operation": "add", "new_paths": [".wf/spec/r9.md"], "content": rule}])
+add = dfile(wfdrive.temp("r9_add.json"), [{"operation": "add", "new_paths": [".wf/spec/rules/r9.md"], "content": rule}])
 rc, payload, _ = wf(["spec-update", "--task", task9, "--changes", add, "--json"], {}, "sess-T9")
 rec("R9 准备：建条目", "WF_OK", (payload or {}).get("code"), rc == 0)
 index_path = os.path.join(F, ".wf/spec/index.md")
-backup = open(index_path, encoding="utf-8").read()
-os.remove(index_path)
-os.makedirs(index_path)
-rename = dfile(wfdrive.temp("r9_rename.json"), [{"operation": "rename", "old_paths": [".wf/spec/r9.md"],
-                                        "new_paths": [".wf/spec/r9b.md"]}])
-rc, payload, _ = wf(["spec-update", "--task", task9, "--changes", rename, "--json"], {}, "sess-T9")
+rename = dfile(wfdrive.temp("r9_rename.json"), [{"operation": "rename", "old_paths": [".wf/spec/rules/r9.md"],
+                                        "new_paths": [".wf/spec/rules/r9b.md"],
+                                        "before_digests": ["sha256:" + hashlib.sha256(open(
+                                            os.path.join(F, ".wf/spec/rules/r9.md"), "rb").read()).hexdigest()]}])
+spec_path = os.path.join(F, ".wf/lib/wflib/spec.py")
+spec_text = open(spec_path, encoding="utf-8").read()
+needle = "def _apply_planned_step(root, step, change=None):\n"
+injected = needle + (
+    "    if step.get('kind') == 'sync':\n"
+    "        raise OSError('injected index sync failure')\n")
+open(spec_path, "w", encoding="utf-8").write(spec_text.replace(needle, injected, 1))
+try:
+    rc, payload, _ = wf(["spec-update", "--task", task9, "--changes", rename, "--json"], {}, "sess-T9")
+finally:
+    open(spec_path, "w", encoding="utf-8").write(spec_text)
 rec("R9 改名后索引写失败", "WF_PERSISTENCE_FAILED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PERSISTENCE_FAILED")
 rec("R9 改名本身已落盘", "r9b.md 存在且 r9.md 不存在",
-    f"new={os.path.exists(os.path.join(F, '.wf/spec/r9b.md'))} old={os.path.exists(os.path.join(F, '.wf/spec/r9.md'))}",
-    os.path.exists(os.path.join(F, ".wf/spec/r9b.md")) and not os.path.exists(os.path.join(F, ".wf/spec/r9.md")))
-os.rmdir(index_path)
-open(index_path, "w", encoding="utf-8").write(backup)
+    f"new={os.path.exists(os.path.join(F, '.wf/spec/rules/r9b.md'))} old={os.path.exists(os.path.join(F, '.wf/spec/rules/r9.md'))}",
+    os.path.exists(os.path.join(F, ".wf/spec/rules/r9b.md")) and not os.path.exists(os.path.join(F, ".wf/spec/rules/r9.md")))
 rc, payload, _ = wf(["spec-update", "--task", task9, "--changes", rename, "--json"], {}, "sess-T9")
 index_text = open(index_path, encoding="utf-8").read()
 rec("R9 同变更集重入完成剩余步骤", "WF_OK 且索引含 r9b.md",
     f"{(payload or {}).get('code')} index={'r9b.md' in index_text}",
     # 2026-11-06：索引条目改成 `- [新文件名](新路径)`，文本里 "r9b.md" 会出现两次（标签+路径）；
     # 这里要断言的是「只有一条条目」，改为按路径计数。
-    rc == 0 and index_text.count("](.wf/spec/r9b.md)") == 1)
+    rc == 0 and index_text.count("](.wf/spec/rules/r9b.md)") == 1)
 wf(["task-pause", "--task", task9, "--reason", "R9 收尾", "--json"], {}, "sess-T9")
 
 # ---------------- R12：人判绑定对象与版本 ----------------

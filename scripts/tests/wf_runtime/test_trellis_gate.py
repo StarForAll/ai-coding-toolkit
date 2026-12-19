@@ -451,7 +451,7 @@ class AbsorptionFactsTest(unittest.TestCase):
         self.assertIn("checklist", state)
 
 
-class GateTest(unittest.TestCase):
+class InitialMigrationGateTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -459,92 +459,47 @@ class GateTest(unittest.TestCase):
         (self.root / ".trellis").mkdir()
         self.ctx = SimpleNamespace(root=str(self.root))
 
-    def test_business_write_blocks(self):
-        result = trellis.gate(self.ctx, "task-new")
+    def test_initial_onboarding_blocks_until_cleaned(self):
+        result = trellis.initial_migration_gate(self.root)
         self.assertIsNotNone(result)
         self.assertEqual(result["code"], "WF_FLOW_CONFLICT")
         self.assertTrue(result["facts"]["trellis"]["present"])
+        self.assertTrue(result["facts"]["checklist"])
 
-    def test_read_only_and_recovery_allowed(self):
-        for command in ("status", "spec", "repair", "uninstall"):
-            self.assertIsNone(trellis.gate(self.ctx, command), command)
-
-    def test_draft_and_preview_are_read_only(self):
-        self.assertTrue(cli._declared_read_only("archive", ["archive", "--task", "t", "--draft"]))
-        self.assertTrue(cli._declared_read_only("stop", ["stop", "--task", "t", "--preview"]))
-        self.assertFalse(cli._declared_read_only("archive", ["archive", "--task", "t"]))
-        # 取值旗标吃掉同名 token 时不算只读，避免用参数值绕过门禁
-        self.assertFalse(cli._declared_read_only(
-            "archive", ["archive", "--task", "t", "--quote", "--draft"]))
-        # 草稿旗标与正式分支同给时按正式动作处理
-        self.assertFalse(cli._declared_read_only(
-            "archive", ["archive", "--task", "t", "--draft", "--from-draft", "f"]))
-        self.assertFalse(cli._declared_read_only(
-            "archive", ["archive", "--task", "t", "--draft", "--from-draft", "x"]))
-        self.assertFalse(cli._declared_read_only(
-            "task-approve", ["task-approve", "--task", "t", "--decision", "x"]))
-        self.assertIsNone(trellis.gate(self.ctx, "archive", read_only=True))
-        self.assertIsNotNone(trellis.gate(self.ctx, "archive"))
-
-    def test_status_deep_is_a_declared_read_only_flag(self):
-        self.assertIn("--deep", cli.COMMAND_FLAGS["status"])
-        self.assertIn("--deep", cli.COMMAND_BOOL_FLAGS["status"])
-        cli.validate_usage("status", ["--deep"])
-
-    def test_dsh_history_command_example_does_not_block_gate(self):
+    def test_no_trellis_allows(self):
         shutil.rmtree(self.root / ".trellis")
-        (self.root / ".dsh").mkdir()
-        (self.root / ".dsh" / "DSH.md").write_text(
-            "# 历史说明\n\n以前用 trellis init --dsh，现已移除。\n", encoding="utf-8")
-        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
-
-    def test_definition_validate_and_draft_entries_are_read_only(self):
-        self.assertTrue(cli._declared_read_only("definition", ["definition", "validate", "--id", "x"]))
-        self.assertFalse(cli._declared_read_only("definition", ["definition", "prepare", "--id", "x"]))
-        self.assertTrue(cli._declared_read_only(
-            "review-decide", ["review-decide", "--task", "t", "--main-review-draft", "out"]))
-        self.assertTrue(cli._declared_read_only("run", ["run", "locate", "--run", "r"]))
-        self.assertTrue(cli._declared_read_only(
-            "run", ["run", "terminate", "--run", "r", "--preview", "--plan", "f"]))
-        self.assertFalse(cli._declared_read_only(
-            "run", ["run", "finish", "--run", "r", "--draft", "--decision", "f"]))
-        self.assertFalse(cli._declared_read_only(
-            "review-decide", ["review-decide", "--task", "t", "--main-review-draft", "out",
-                              "--main-review", "f"]))
+        self.assertIsNone(trellis.initial_migration_gate(self.root))
 
     def test_history_mention_does_not_block_but_exact_block_does(self):
         shutil.rmtree(self.root / ".trellis")
         (self.root / "AGENTS.md").write_text(
             "# AGENTS\n\nWe removed the old `TRELLIS:START` block.\n", encoding="utf-8")
-        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+        self.assertIsNone(trellis.initial_migration_gate(self.root))
         (self.root / "AGENTS.md").write_text(
             "# AGENTS\n<!-- TRELLIS:START -->\nx\n<!-- TRELLIS:END -->\n", encoding="utf-8")
-        self.assertIsNotNone(trellis.gate(self.ctx, "task-new"))
+        self.assertIsNotNone(trellis.initial_migration_gate(self.root))
 
-    def test_closed_migration_does_not_block(self):
+    def test_removed_trellis_with_broken_history_record_does_not_revalidate(self):
         (self.root / ".wf" / "install").mkdir(parents=True)
         (self.root / ".wf" / "install" / "trellis-migration.json").write_text(
             json.dumps({"schema_version": 1, "sources": "broken", "entries": []}),
             encoding="utf-8")
         shutil.rmtree(self.root / ".trellis")
-        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+        self.assertIsNone(trellis.initial_migration_gate(self.root))
 
-    def test_closed_window_leftover_platform_skill_is_not_a_daily_gate(self):
-        # 平台残留属于迁移期盘点（deep=True / install 预览）；窗口关闭后的日常
-        # 检查不再遍历平台目录，避免把一次性清理拖成永久扫描。
+    def test_leftover_platform_skill_still_blocks_initial_onboarding(self):
         shutil.rmtree(self.root / ".trellis")
         (self.root / ".claude" / "skills" / "trellis-x").mkdir(parents=True)
-        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
-        self.assertTrue(trellis.detect(self.root, deep=True)["present"])
+        self.assertIsNotNone(trellis.initial_migration_gate(self.root))
 
-    def test_inert_clues_do_not_block(self):
+    def test_inert_clues_do_not_block_initial_onboarding(self):
         shutil.rmtree(self.root / ".trellis")
         (self.root / ".gitignore").write_text("/.trellis\n", encoding="utf-8")
         (self.root / ".codex").mkdir()
         (self.root / ".codex" / "config.toml").write_text(
             "# Trellis notes\nproject_doc_fallback_filenames = [\"AGENTS.md\"]\n",
             encoding="utf-8")
-        self.assertIsNone(trellis.gate(self.ctx, "task-new"))
+        self.assertIsNone(trellis.initial_migration_gate(self.root))
 
     def test_first_command_parser(self):
         self.assertEqual(cli._first_command(["--json", "status"]), "status")
@@ -580,7 +535,7 @@ class InstallCluesTest(unittest.TestCase):
         for token in (".wf/install/trellis-migration.json", "cleanup", ".trellis/spec",
                       "research", "workspace", "journal", "jsonl", "未做完",
                       "不新建 Trellis 任务", "不要求逐文件登记",
-                      "facts.trellis.migration", "不吸收", "不整册搬运",
+                      "不吸收", "不整册搬运",
                       "未做完的 Trellis 任务直接忽略"):
             self.assertIn(token, runtime_steps)
             self.assertIn(token, install_steps)

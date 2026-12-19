@@ -17,7 +17,7 @@ class EligibilityTest(unittest.TestCase):
     def test_task_eligibility_states(self):
         active = {"schema_version": 2, "id": "t1", "status": "in_progress"}
         facts = eligibility.task_record(active)
-        self.assertTrue(facts["schema_current"] and facts["readable"])
+        self.assertTrue(facts["readable"])
         self.assertTrue(facts["direct_write"] and facts["indirect_write"])
         self.assertTrue(facts["recommendable"])
         self.assertFalse(facts["frozen"])
@@ -27,8 +27,8 @@ class EligibilityTest(unittest.TestCase):
         self.assertFalse(facts["direct_write"] or facts["indirect_write"])
         self.assertTrue(facts["frozen"] and facts["recovery_target"])
         self.assertFalse(facts["recommendable"])
-        legacy = {"schema_version": 1, "id": "t3", "status": "in_progress"}
-        facts = eligibility.task_record(legacy)
+        old_schema = {"schema_version": 1, "id": "t3", "status": "in_progress"}
+        facts = eligibility.task_record(old_schema)
         self.assertFalse(facts["schema_current"])
         self.assertFalse(facts["direct_write"] or facts["indirect_write"]
                          or facts["recovery_target"] or facts["recommendable"])
@@ -42,7 +42,8 @@ class EligibilityTest(unittest.TestCase):
         facts = eligibility.run_record(ended)
         self.assertFalse(facts["direct_write"])
         self.assertTrue(facts["recovery_target"])
-        self.assertFalse(eligibility.run_record({"schema_version": 1, "id": "r3"})["direct_write"])
+        old_run = eligibility.run_record({"schema_version": 1, "id": "r3"})
+        self.assertFalse(old_run["schema_current"] or old_run["direct_write"])
 
 
 class RuleStatusTest(unittest.TestCase):
@@ -113,7 +114,7 @@ class SpecIndirectWriteTest(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         records.write_json(directory / "task.json", record)
 
-    def test_rename_sync_skips_archived_terminal_and_legacy(self):
+    def test_rename_sync_skips_archived_terminal_and_invalid_schema(self):
         with tempfile.TemporaryDirectory() as root:
             base = Path(root)
             rules = base / ".wf/spec/rules"
@@ -136,7 +137,7 @@ class SpecIndirectWriteTest(unittest.TestCase):
                 record = json.loads((unchanged / "task.json").read_text(encoding="utf-8"))
                 self.assertEqual(record["curation"][0]["path"], ".wf/spec/rules/old.md")
 
-    def test_release_dependencies_rejects_frozen_and_legacy_without_partial_write(self):
+    def test_release_dependencies_rejects_frozen_without_partial_write(self):
         with tempfile.TemporaryDirectory() as root:
             base = Path(root)
             active = base / ".wf/tasks/t-active"

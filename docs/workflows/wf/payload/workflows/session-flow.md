@@ -28,7 +28,7 @@
    只读面同一口径：`status --task <id>` 看任务，`status --run <id>` 看实例（游标、当前任务事实与下一步）——
    绑定退役后没有"默认实例"，不传就看不到实例。
    不设默认对象。
-   **不需要先启用**：`status` 已给 Trellis 迁移/集成状态与平台事实，不是任何写命令的前置。日常运行期只判断 `.trellis/` 是否存在：存在时带显式 `--task` 的业务写命令返回短 `WF_FLOW_CONFLICT`；完整集成面（托管块/平台集成/host hook）只在安装、升级与 `status --deep` 的一次性维护核对；只读/诊断、只读子命令（`definition validate`/`run locate`/`judgments show`/`authorize show`）与入口声明的草稿/预览分支放行；`archive --draft --from-draft` 等正式分支仍阻断。迁移吸收范围含 spec/已完成或共享 research/workspace journal（jsonl 不吸收，journal 不整册搬运），未做完的 Trellis 任务直接忽略，不新建 Trellis 任务；迁移记录只在 `.trellis/spec` 仍在时校验，`acceptance_evidence=true` 才是验收证据；源资料删除后不再重验，日常运行期不遍历平台目录，收尾用 `status --deep` 覆盖平台/宿主配置并核对 `clues`。**请求信封的身份语义已退役**：
+   **不需要先启用**：`status` 给平台/安装/Git 等只读事实，不是任何写命令的前置。Trellis 迁移只在 `initialize`/`bootstrap` 首次接入任务完成一次：首次接入任务的 Check/归档要求 `.trellis/` 与仍在加载 Trellis 的集成已清理并吸收有效 spec/研究记录/经验；完成后普通任务、日常写入、`status`/`ready`/`gate` 不再检测 Trellis，也不因残留目录、历史提及或平台残留阻断业务。迁移记录只在 `.trellis/spec` 仍在时校验覆盖与去向，源资料删除后只留历史。**请求信封的身份语义已退役**：
    `--envelope <file>` 与 stdin 只承载 `inputs`（决定内联等），不携带 provider/identity；
    `WF_IDENTITY_UNRESOLVED` 已不再产生（码表保留 retired 说明）；`WF_NOT_ENABLED` 同样退役。
 2. **不代人作答、不代跑终端确认与维护预览指纹**；人的决定只经命令契约声明的人类输入通道承载

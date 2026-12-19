@@ -129,8 +129,12 @@ for name in ("a", "c"):
                    [{"operation": "add", "new_paths": [f".wf/spec/{name}.md"], "content": RULE}])
     wf(["spec-update", "--task", task19, "--changes", change, "--json"], {}, "sess-U19")
 batch = dfile(wfdrive.temp("r19_conflict.json"),
-              [{"operation": "rename", "old_paths": [".wf/spec/a.md"], "new_paths": [".wf/spec/b.md"]},
-               {"operation": "rename", "old_paths": [".wf/spec/c.md"], "new_paths": [".wf/spec/b.md"]}])
+              [{"operation": "rename", "old_paths": [".wf/spec/a.md"], "new_paths": [".wf/spec/b.md"],
+                "before_digests": ["sha256:" + hashlib.sha256(open(
+                    os.path.join(F, ".wf/spec/a.md"), "rb").read()).hexdigest()]},
+               {"operation": "rename", "old_paths": [".wf/spec/c.md"], "new_paths": [".wf/spec/b.md"],
+                "before_digests": ["sha256:" + hashlib.sha256(open(
+                    os.path.join(F, ".wf/spec/c.md"), "rb").read()).hexdigest()]}])
 rc, payload, _ = wf(["spec-update", "--task", task19, "--changes", batch, "--json"], {}, "sess-U19")
 rec("R19 同批同目标被拒", "WF_TARGET_COLLISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_TARGET_COLLISION")
@@ -214,7 +218,9 @@ task20b, gen20b, dir20b, d20b = make_task("R20 改名", [".wf/spec/old.md", ".wf
 approve(task20b, d20b, gen20b, "sess-U20b")
 wfok("task-start", ["task-start", "--task", task20b, "--json"], {}, "sess-U20b")
 rename20 = dfile(wfdrive.temp("r20_rename.json"), [{"operation": "rename", "old_paths": [".wf/spec/old.md"],
-                                           "new_paths": [".wf/spec/new.md"]}])
+                                           "new_paths": [".wf/spec/new.md"],
+                                           "before_digests": ["sha256:" + hashlib.sha256(open(
+                                               os.path.join(F, ".wf/spec/old.md"), "rb").read()).hexdigest()]}])
 rc, payload, _ = wf(["spec-update", "--task", task20b, "--changes", rename20, "--json"],
                     {}, "sess-U20b")
 after = open(os.path.join(archived_dir, "task.json"), encoding="utf-8").read()

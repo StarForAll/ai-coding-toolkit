@@ -5,7 +5,7 @@
 `status`/`terminal`/`schema_version` 重写。
 
 回答六件事：
-- `schema_current`：是否当前 schema（旧 schema 只读，不迁移）；
+- `schema_current`：是否当前 schema；非当前 schema 是无效输入，不开放写入；
 - `readable`：记录是否可读（不可读不冒充不存在，也不当可写）；
 - `direct_write`：是否允许直接修改该记录；
 - `indirect_write`：是否允许被其他对象间接修改（如依赖解除、改名同步、替换重连）；
@@ -43,7 +43,8 @@ def _task_or_run(kind, record, *, schema_version, frozen, readable):
     schema_current = record.get("schema_version") == schema_version
     writable = bool(schema_current and not frozen)
     if not schema_current:
-        reason = "legacy record schema is read-only"
+        reason = (f"unsupported record schema_version {record.get('schema_version')!r}; "
+                  f"current schema is {schema_version}")
     elif frozen:
         reason = "record is archived or terminal"
     else:
@@ -56,7 +57,7 @@ def _task_or_run(kind, record, *, schema_version, frozen, readable):
         "frozen": bool(frozen),
         "direct_write": writable,
         "indirect_write": writable,
-        "recovery_target": bool(schema_current and frozen),
+        "recovery_target": bool(frozen),
         "recommendable": writable,
         "reason": reason,
         "status": record.get("status"),
@@ -82,21 +83,3 @@ def run_record(run, *, readable=True):
         frozen = True
     return _task_or_run("run", run, schema_version=RUN_SCHEMA_VERSION,
                         frozen=frozen, readable=readable)
-
-
-def task_legacy_problem(task):
-    """旧任务记录的只读诊断事实；当前 schema 返回 None。"""
-    schema = task.get("schema_version") if isinstance(task, dict) else None
-    if schema == TASK_SCHEMA_VERSION:
-        return None
-    return {"legacy": True, "record_schema": schema,
-            "current_schema": TASK_SCHEMA_VERSION}
-
-
-def run_legacy_problem(run):
-    """旧实例记录的只读诊断事实；当前 schema 返回 None。"""
-    schema = run.get("schema_version") if isinstance(run, dict) else None
-    if schema == RUN_SCHEMA_VERSION:
-        return None
-    return {"legacy": True, "record_schema": schema,
-            "current_schema": RUN_SCHEMA_VERSION}

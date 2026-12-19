@@ -3,8 +3,7 @@
 覆盖两条原则：
 
 1. **路径级授权不覆盖之后变化的内容**：归档/放弃在记录组提交之前把内容身份固定进
-   `task.json`；续做前逐字节核对。旧记录没有身份字段时用批准时的规划产物摘要核可证明
-   的部分，核过后补写身份（`adopted_legacy`）。
+   `task.json`；续做前逐字节核对。缺当前身份字段的记录不能恢复，也不补写身份。
 2. **历史关联对象不等于当前责任**：旧实例记录没有 `closing.objects` 快照时，用
    `closing.task_dispositions`（keep）与 `archived_at > closing.at` 推断边界；无法解析
    时间时保守地按"仍属责任"处理。
@@ -72,8 +71,8 @@ class RecordIdentityTest(unittest.TestCase):
         ok, facts = tasks.verify_record_identity(self.root, task, active)
         self.assertTrue(ok, facts)
 
-    def test_legacy_record_is_refused_without_adoption(self):
-        # D1：旧记录缺当前身份字段时按 legacy 拒绝，不再补写身份。
+    def test_missing_identity_record_is_refused_without_adoption(self):
+        # 缺当前身份字段的当前记录不能恢复，也不补写身份。
         task = records.load_json(self.directory / "task.json")
         task["plan"] = {"artifact_names": ["prd.md"],
                         "artifacts": tasks.artifact_digests(
@@ -81,11 +80,12 @@ class RecordIdentityTest(unittest.TestCase):
         records.write_json(self.directory / "task.json", task)
         ok, facts = tasks.verify_record_identity(self.root, task, self.directory)
         self.assertFalse(ok, facts)
-        self.assertTrue(facts.get("legacy"), facts)
+        self.assertNotIn("legacy", facts)
+        self.assertIn("archive_record_identity", facts.get("reason", ""), facts)
         self.assertFalse(records.load_json(self.directory / "task.json")
                          .get("archive_record_identity"))
 
-    def test_legacy_record_with_changed_artifact_is_refused(self):
+    def test_missing_identity_record_with_changed_artifact_is_refused(self):
         task = records.load_json(self.directory / "task.json")
         task["plan"] = {"artifact_names": ["prd.md"],
                         "artifacts": tasks.artifact_digests(
@@ -94,7 +94,7 @@ class RecordIdentityTest(unittest.TestCase):
         _write(self.directory / "prd.md", "# 规划（与批准时不同）\n")
         ok, facts = tasks.verify_record_identity(self.root, task, self.directory)
         self.assertFalse(ok)
-        self.assertTrue(facts.get("legacy"), facts)
+        self.assertNotIn("legacy", facts)
 
 
 class MissingSupersededTaskTest(unittest.TestCase):
