@@ -290,15 +290,12 @@ def record_authorization(task_dir, action, decision, *, raw_copy_dir=None, root=
                 seen.add(marker)
                 unique.append(item)
             merged[key] = unique
-        # 内容摘要：并入（新值覆盖同路径）；legacy 记录无该键时从新记录起档——
-        # 否则 covers 回退路径级授权，新确认的路径可在确认后被替换内容（十四轮 P1）
+        # 内容摘要：并入（新值覆盖同路径）；当前记录必须带内容绑定。
         digests = dict(existing.get("content_digests") or {})
         digests.update(redacted.get("content_digests") or {})
         if digests:
             merged["content_digests"] = digests
-        # 内容绑定模式（a 组 a-1）：与 digests 同型并集——先确认 `.gitignore` 再确认
-        # `requirements-*.txt` 时，旧实现只合并 digests 不合并 patterns，追加确认的
-        # 绑定模式丢失，covers 对新增的 `requirements-prod.txt` 按 legacy 路径级放行。
+        # 内容绑定模式（a 组 a-1）：与 digests 同型并集。
         bound_patterns = sorted(set(_as_list_value(existing.get("content_bound_patterns")))
                                 | set(_as_list_value(redacted.get("content_bound_patterns"))))
         if bound_patterns:
@@ -306,19 +303,13 @@ def record_authorization(task_dir, action, decision, *, raw_copy_dir=None, root=
         # export 的材料类并集后**重算范围身份**（十二轮 P1-1：合并不重算
         # scope_digest 会让"追加材料类后再确认"永远无效，出口指向已不成立的动作）
         if action == "export":
-            # 十二轮 P1-1：材料类并集后**重算范围身份**；legacy 记录没有 materials
-            # 键（无法还原旧集合）→ 新范围整体替换（与 content_digests 的兼容口径一致）
+            # 材料类并集后**重算范围身份**。
             old_materials = _as_list_value(existing.get("materials"))
             new_materials = _as_list_value(redacted.get("materials"))
-            if old_materials:
-                materials = sorted(set(old_materials) | set(new_materials))
+            materials = sorted(set(old_materials) | set(new_materials))
+            if materials:
                 merged["materials"] = materials
                 merged["scope_digest"] = export_scope(decision.get("task"), materials)
-            elif new_materials:
-                # legacy 记录没有 materials 键（无法还原旧集合）→ 新范围整体替换
-                # （十三轮 P1-3：跳过会让"重新记录一条"永远无效，出口指向不成立的动作）
-                merged["materials"] = sorted(new_materials)
-                merged["scope_digest"] = export_scope(decision.get("task"), new_materials)
         # 每次确认的范围—原话留痕（十二轮 P2-2：路径累积但原话只留最新，
         # 事后无法回答"谁为什么确认了那条路径"）；顶层 quote/by/at 取最新
         # 顶层凭证字段取最新（十二轮 P2-2：原话留痕进 record_log，顶层 quote/by/at
@@ -436,10 +427,10 @@ def covers(task_dir, action, paths, *, root=None):
                  if not any(path == pattern
                             or paths_mod.match_declared(root, pattern, path)
                             for pattern in usable)]
-    # 内容绑定（2026-11-21 六轮）：delete 的确认按确认时内容摘要核对——同一路径在确认之后
-    # 又改动（或确认时留档缺失）即未覆盖，需按当前内容重新确认。内容绑定只对**带留档**的
-    # 确认生效：旧确认（无 `content_digests` 键）保持原路径级语义，不追溯失效。
-    if action == "delete" and not uncovered and "content_digests" in payload:
+    # 内容绑定：delete 的确认按确认时内容摘要核对——同一路径在确认之后又改动即未覆盖。
+    if action == "delete" and not uncovered:
+        if "content_digests" not in payload:
+            return False, sorted(paths or [])
         recorded = payload.get("content_digests") or {}
         from . import records as _records_mod
 
@@ -450,18 +441,7 @@ def covers(task_dir, action, paths, *, root=None):
             current, cause, _reason = _records_mod.file_digest_state(
                 os.path.join(str(root), path))
             if path not in recorded:
-                # 缺摘要三档（十五轮 b-2 + 十六轮 a-1）：
-                # ① 命中本次确认声明的模式（content_bound_patterns）→ 确认后才出现/才命中的
-                #    文件——新确认承诺了内容绑定，须对它重新 record 才覆盖，不得冒充 legacy；
-                # ② delete 且当前已删 → 未覆盖（legacy 无摘要的删除必须重新确认）；
-                # ③ 其余 → legacy 路径级确认（合并前已授权、当时未绑摘要；不追溯失效）。
-                bound_patterns = payload.get("content_bound_patterns") or []
-                if any(path == pat or path.startswith(pat + "/")
-                       or paths_mod.match_declared(root, pat, path)
-                       for pat in bound_patterns):
-                    uncovered.append(path)
-                elif action == "delete" and current is None:
-                    uncovered.append(path)
+                uncovered.append(path)
                 continue
             if (current is None and cause == "missing"
                     and action == "delete" and recorded[path] is not None):

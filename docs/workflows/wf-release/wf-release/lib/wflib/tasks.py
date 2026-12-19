@@ -186,17 +186,37 @@ def load_task(root, task_id):
     return task
 
 
+def _require_current_task_schema(task, task_id=None):
+    """非当前 schema 的任务记录是无效输入，不能作为可写当前记录。"""
+    if isinstance(task, dict) and task.get("schema_version") != TASK_SCHEMA_VERSION:
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "unsupported task schema_version",
+            "task": task_id or task.get("id"),
+            "record_schema": task.get("schema_version"),
+            "current_schema": TASK_SCHEMA_VERSION,
+            "exits": ["旧 schema 任务不提供兼容或迁移；由人核对后重建当前 schema 任务",
+                      "不要按当前字段假设改写旧记录"]})
+
+
+def _initial_migration_block(ctx, task):
+    """首次接入任务（initialize/bootstrap）的一次性 Trellis 迁移验收。"""
+    if not isinstance(task, dict) or task.get("kind") not in ("initialize", "bootstrap"):
+        return
+    from . import trellis as trellis_mod
+
+    conflict = trellis_mod.initial_migration_gate(ctx.root)
+    if conflict is not None:
+        raise TaskError(conflict.get("code") or "WF_FLOW_CONFLICT",
+                        conflict.get("facts") or {},
+                        next_=conflict.get("next"))
+
+
 def save_task(root, path, task):
     task = dict(task)
     task["updated_at"] = records.now_str()
     task["revision"] = int(task.get("revision", 0)) + 1
     records.write_json(os.path.join(path, "task.json"), task)
     return task
-
-
-def task_legacy_problem(task):
-    """旧任务记录：只读诊断，写路径拒绝；不是兼容支持（D1 人裁 2026-12-17）。"""
-    return eligibility.task_legacy_problem(task)
 
 
 def new_task_record(kind, title):
@@ -1561,7 +1581,7 @@ def spec_read_state(ctx, task, extra_curated=()):
         if spec_mod.curation_digest_changed(entry, rule["digest"]):
             reason = ("substantive rule changed since curation"
                       if "substantive_digest" in entry
-                      else "legacy curation entry lacks substantive_digest; re-curate")
+                      else "curation entry lacks substantive_digest; re-curate")
             missing.append({"path": path, "reason": reason})
     state = {"complete": not missing, "missing": missing,
              "specs": sorted({entry["path"] for entry in required}),
@@ -1687,6 +1707,10 @@ def knowledge_default(task):
     """
     # 有实际知识变更（spec-update 等）时不能用默认掩盖；默认只替代“确实没有提议”的仪式。
     if task.get("knowledge_activity"):
+        return None
+    pending = _spec_pending_operation(task)
+    if pending is not None:
+        # 规范操作已开始但未完成：不能把“尚未登记 activity”解释成“没有知识变化”。
         return None
     knowledge = task.get("knowledge")
     if isinstance(knowledge, dict):
@@ -2500,7 +2524,10 @@ def _start_task_action(ctx, path, task, operation, holder, inputs, steps, target
         commit_plan = dict(commit_plan)
         commit_plan["action_id"] = action.get("id")
         action["state"] = "applying"
-        _set_pending_operation(task, operation, action, commit_plan)
+        if operation == "spec.update":
+            _set_spec_pending_operation(task, action, commit_plan)
+        else:
+            _set_pending_operation(task, operation, action, commit_plan)
     task["action"] = action
     task = save_task(ctx.root, path, task)
     return task, action
@@ -2599,14 +2626,8 @@ def write_scope(ctx, task_id, resume=None):
     if not isinstance(task, dict):
         raise TaskError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
     task_eligibility = eligibility.task_record(task)
-    legacy = task_legacy_problem(task)
     if not task_eligibility["schema_current"]:
-        raise TaskError("WF_RECORD_INVALID", dict(
-            legacy or {"legacy": True, "record_schema": task.get("schema_version"),
-                       "current_schema": TASK_SCHEMA_VERSION},
-            reason="legacy task schema is read-only; export/archive it and create a current task",
-            exits=["只读查看：wf status --task <id> / wf inspect --task <id>",
-                   "人工复制或移走旧任务目录后新建当前 schema 任务；旧记录不自动迁移"]))
+        _require_current_task_schema(task, task_id)
     if task_eligibility["frozen"]:
         if not _resume_allowed(ctx.root, task, resume):
             raise TaskError("WF_BINDING_MISMATCH",
@@ -2622,16 +2643,12 @@ def write_scope(ctx, task_id, resume=None):
     run = runs_mod.load_run(ctx.root, run_id)
     if not isinstance(run, dict):
         raise TaskError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
-    run_eligibility = eligibility.run_record(run)
-    legacy_run = runs_mod.run_legacy_problem(run)
-    if not run_eligibility["schema_current"]:
-        raise TaskError("WF_RECORD_INVALID", dict(
-            legacy_run or {"legacy": True, "record_schema": run.get("schema_version"),
-                           "current_schema": eligibility.RUN_SCHEMA_VERSION},
-            run=run_id,
-            reason="legacy run schema is read-only; export/archive it and create a current run",
-            exits=["只读查看：wf status --run <id> / wf run locate --run <id>",
-                   "人工复制或移走旧实例记录后新建当前 schema 实例；旧记录不自动迁移"]))
+    if not eligibility.run_record(run)["schema_current"]:
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "unsupported run schema_version",
+            "run": run_id, "record_schema": run.get("schema_version"),
+            "current_schema": eligibility.RUN_SCHEMA_VERSION,
+            "exits": ["旧 schema 实例不提供兼容或迁移；由人核对后重建当前 schema 实例"]})
     if not _task_in_run(task, task_id, run_id, run, ctx.root):
         raise TaskError("WF_BINDING_MISMATCH",
                         {"reason": "task does not belong to the run",
@@ -2777,8 +2794,6 @@ def _prd_text(root, task):
 # 意图与幂等判重因此分开：**显式 --request-id** 按请求摘要幂等（任务记录的
 # `creation.request_digest` 扫描），**未结案意图**按固定会话键 `task-create` 续做。
 CREATE_SESSION_KEY = "task-create"
-# 创建意图的合法落点是对象侧车；记录上出现这两类动作只能是旧形状（R12，2026-12-12）。
-LEGACY_CREATION_KINDS = ("task.create", "run.create")
 
 
 def _task_request_digest(kind, title, template, request_id):
@@ -3133,10 +3148,7 @@ def _resume_task_create(ctx, key, action):
                                    "记录确实丢失时由人确认后重新创建；不要伪造记录"]})
     task_eligibility = eligibility.task_record(task)
     if not task_eligibility["schema_current"]:
-        raise TaskError("WF_RECORD_INVALID", dict(
-            task_legacy_problem(task) or {},
-            task=task_id,
-            reason="legacy task schema is read-only; creation resume cannot modify it"))
+        _require_current_task_schema(task, task_id)
     if task_eligibility["frozen"]:
         raise TaskError("WF_BINDING_MISMATCH", {
             "reason": "created task is already archived or terminal; creation resume is frozen",
@@ -5175,29 +5187,8 @@ def cmd_task_start(ctx, args):
         record, holder = action_holder(ctx)
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
-        # R12（2026-12-12）：**遗留动作**一律按"未知遗留动作"拒绝，不按具体 kind 特判——
-        # 创建意图的落点已是对象侧车，记录上出现创建类动作只可能是旧形状，不能当"可按原意图恢复"。
-        _legacy_action = task.get("action") or {}
-        if (_legacy_action.get("kind") in LEGACY_CREATION_KINDS
-                and _legacy_action.get("state") not in (None, "done")):
-            raise TaskError("WF_RECORD_INVALID",
-                            {"reason": "unknown legacy action on the task record",
-                             "action": _legacy_action.get("id"),
-                             "kind": _legacy_action.get("kind"),
-                             "state": _legacy_action.get("state"),
-                             "exits": ["核对创建确实完成，或按 `wf repair` 预览清理遗留动作",
-                                       "不要在此重放该动作"]},
-                            next_="核对动作确实完成或用 repair 清理遗留动作；不要在此重放")
         pending = actions.pending(task)
         if pending:
-            if pending.get("kind") in LEGACY_CREATION_KINDS:
-                raise TaskError("WF_RECORD_INVALID",
-                                {"reason": "unknown legacy action on the task record",
-                                 "action": pending.get("id"),
-                                 "kind": pending.get("kind"),
-                                 "exits": ["核对创建确实完成，或按 `wf repair` 预览清理遗留动作",
-                                           "不要在此重放该动作"]},
-                                next_="核对动作确实完成或用 repair 清理遗留动作；不要在此重放")
             raise TaskError("WF_ACTION_INCOMPLETE", {"action": pending.get("id"), "state": pending.get("state")},
                             next_="按原意图恢复该动作")
         if task.get("status") == "archived":
@@ -5660,6 +5651,17 @@ def cmd_task_pause(ctx, args):
         task["paused"] = True
         handoff = task.setdefault("handoff", {})
         handoff["pending"] = list(handoff.get("pending") or []) + ([{"reason": reason}] if reason else [])
+        _pending_op = _pending_operation(task)
+        if _pending_op is not None:
+            # 暂停只改变任务的暂停状态；未完成动作的计划与动作快照原样保留。
+            task = save_task(ctx.root, path, task)
+            _projection = pending_operation_projection(ctx.root, task)
+            return codes.result(
+                "WF_OK", object={"id": task_id, "name": task.get("title")},
+                position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
+                next_=pending_operation_next(task, _projection),
+                facts={"paused": True, "pending_operation": _projection,
+                       "action_preserved": (task.get("action") or {}).get("id")})
         task, action = _start_task_action(ctx, path, task, "task.pause", holder,
                                           {"task": task_id, "reason": reason}, ["pause"])
         task = _finish_task_action(ctx, path, task, "task.pause", holder,
@@ -5725,10 +5727,15 @@ def cmd_task_resume(ctx, args):
                                                 "deleted": sorted(deleted_on_record)},
                                    "at": records.now_str()}
         task["paused"] = False
-        task, action = _start_task_action(ctx, path, task, "task.transition", holder,
-                                          {"task": task_id, "action": "resume"}, ["resume"])
-        task = _finish_task_action(ctx, path, task, "task.transition", holder,
-                                              {"task": task_id, "action": "resume"}, action)
+        _pending_op = _pending_operation(task)
+        if _pending_op is not None:
+            # 恢复只清除暂停标记；未完成动作仍保留，下一步直接回到原规范更新入口。
+            task = save_task(ctx.root, path, task)
+        else:
+            task, action = _start_task_action(ctx, path, task, "task.transition", holder,
+                                              {"task": task_id, "action": "resume"}, ["resume"])
+            task = _finish_task_action(ctx, path, task, "task.transition", holder,
+                                                  {"task": task_id, "action": "resume"}, action)
     check = task.get("check") or {}
     # 恢复后的下一步必须点名**可执行入口**（"继续当前阶段"不是入口，普通 agent 只能去猜）。
     # 与 `status` 同一张位置表；批准口径也同一实现，避免已批准的任务被提示再批准。
@@ -6404,6 +6411,7 @@ def cmd_task_check(ctx, args):
                                             "path": adoption_path})
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-check requires --task <id>"})
+    _initial_migration_block(ctx, load_task(ctx.root, task_id))
     if review_notes and self_review:
         raise TaskError("WF_USAGE_INVALID",
                         {"reason": "--review-notes 与 --self-review 互斥",
@@ -7022,18 +7030,12 @@ def _resolve_review_notes(ctx, task_id, value):
 def knowledge_changes_problems(changes):
     """知识变更条目的唯一形状：`{operation, old_paths, new_paths, reason}`。
 
-    legacy `{action, path}` 明确拒绝（2026-12-12）：两套 schema 不可互转，静默接受会让
-    `knowledge_activity` 与 `knowledge.changes` 各自长出一份事实。
+    只接受当前形状；旧 `{action, path}` 不提供兼容转换。
     """
     problems = []
     for index, item in enumerate(changes or []):
         if not isinstance(item, dict):
             problems.append({"index": index, "reason": "change must be an object"})
-            continue
-        if "action" in item or "path" in item:
-            problems.append({"index": index,
-                             "reason": "legacy {action,path} is not accepted; use {operation,old_paths,new_paths}",
-                             "exits": ["用 --changes-draft 生成 {operation,old_paths,new_paths,reason} 形状"]})
             continue
         operation = item.get("operation")
         if not (isinstance(operation, str) and operation.strip()):
@@ -7487,10 +7489,13 @@ def cmd_task_abandon(ctx, args):
         uncommitted = list(preview.get("uncommitted") or [])
         disposition = [{"object": item, "action": "TODO（commit|reverse|transfer|retain）",
                         "reason": "TODO（人填写：这条改动去哪里）"} for item in uncommitted]
+        _pending_op = pending_operation_projection(ctx.root, task)
         return _decision_draft_result(
             ctx, task_id, decision, command="task-abandon",
             out=args.value("--out"), force=args.flag("--force"),
             extra_facts={"disposition_draft": disposition,
+                         **({"pending_operation": _pending_op}
+                            if isinstance(_pending_op, dict) else {}),
                          "note": ("有**本任务交付面内**未提交改动时，把 disposition_draft 存成文件后"
                                   "用 --disposition 传入；面外/外来未提交改动不进这份骨架，"
                                   "也不视为本任务的待处置项")})
@@ -7823,6 +7828,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     task["record_commit_parent"] = actions.head_of(ctx.root)
     task["record_commit_paths"] = allowed_paths
     _clear_pending_operation(task)
+    _clear_spec_pending_operation(task)
     if action.get("state") != "done":
         task = _finish_task_action(ctx, path, task, "task.abandon", holder, inputs, action)
     else:
@@ -8257,14 +8263,14 @@ def committed_record_identity_problems(root, record_rel, committed_task):
     集合必须与提交树完全一致——缺失、新增、删除、模式或内容变化都判不可核实。读取侧
     不再猜哪些忽略文件“可能合法”，因此 `pre-commit` 强制暂存到 `check-logs/` 的未确认
     文件不会被排除在核对之外；`--include-check-logs` 的合法日志在写入时已进入固定文件
-    映射。旧记录没有文件映射时按 D1 人裁判为 legacy，不再做旧形态兼容核对。
+    记录必须带当前文件映射；缺失即按当前记录完整性错误处理。
     """
     recorded = (committed_task or {}).get("archive_record_identity")
     if not recorded:
         return False, {
-            "reason": "legacy record lacks archive_record_identity (current schema only)",
-            "legacy": True,
-            "exits": ["只读核对：wf inspect；旧记录不迁移，人工复制或移走旧记录后新建当前 schema 记录"]}
+            "reason": "record lacks archive_record_identity (current schema requires it)",
+            "exits": ["核对归档记录是否完整；缺失身份字段的记录不能作为当前记录恢复",
+                      "由人核对后重新建立记录"]}
     blobs = _head_record_blobs(root, record_rel)
     if blobs is None:
         return False, {"reason": "HEAD record directory is unreadable",
@@ -8295,9 +8301,10 @@ def committed_record_identity_problems(root, record_rel, committed_task):
         return True, {"identity": "verified", "mode": "files"}
 
     return False, {
-        "reason": "legacy record lacks archive_record_files (current schema only)",
-        "legacy": True, "expected": recorded, "record": record_rel,
-        "exits": ["只读核对：wf status / wf inspect；旧记录不迁移，人工复制或移走旧记录后新建当前 schema 记录"],
+        "reason": "record lacks archive_record_files (current schema requires it)",
+        "expected": recorded, "record": record_rel,
+        "exits": ["核对归档记录是否完整；缺失文件映射的记录不能作为当前记录恢复",
+                  "由人核对后重新建立记录"],
     }
 
 
@@ -8314,12 +8321,74 @@ def _pending_operation(task):
     if not isinstance(task, dict):
         return None
     pending = task.get("pending_operation")
+    plan = pending.get("plan") if isinstance(pending, dict) else None
     if (isinstance(pending, dict)
             and isinstance(pending.get("operation"), str)
-            and isinstance(pending.get("plan"), dict)
-            and isinstance(pending["plan"].get("segments"), dict)):
+            and isinstance(plan, dict)
+            and isinstance(plan.get("segments"), dict)):
         return pending
     return None
+
+
+def _spec_pending_operation(task):
+    """规范更新的局部恢复状态（独立于任务生命周期动作）。"""
+    if not isinstance(task, dict):
+        return None
+    pending = task.get("spec_update_pending")
+    plan = pending.get("plan") if isinstance(pending, dict) else None
+    if (isinstance(pending, dict)
+            and pending.get("operation") == "spec.update"
+            and isinstance(plan, dict)
+            and isinstance(plan.get("steps"), list)):
+        return pending
+    return None
+
+
+def spec_update_projection(task):
+    """局部规范恢复状态的只读投影（只供 spec-update/归档预览使用）。"""
+    pending = _spec_pending_operation(task)
+    if pending is None:
+        return None
+    plan = pending.get("plan") or {}
+    action = pending.get("action") or {}
+    return {
+        "operation": "spec.update",
+        "action_id": action.get("id"),
+        "action_state": action.get("state"),
+        "steps": [step.get("id") for step in (plan.get("steps") or [])
+                  if isinstance(step, dict)],
+        "targets": sorted({target.get("path")
+                           for step in (plan.get("steps") or [])
+                           if isinstance(step, dict)
+                           for target in (step.get("targets") or [])
+                           if isinstance(target, dict) and target.get("path")}),
+    }
+
+
+def _set_spec_pending_operation(task, action, plan):
+    if not isinstance(task, dict):
+        return task
+    plan = dict(plan or {})
+    plan.pop("remaining_steps", None)
+    if isinstance(action, dict):
+        plan["action_id"] = action.get("id")
+        action_snapshot = dict(action)
+        action_snapshot.pop("commit_plan", None)
+    else:
+        action_snapshot = {}
+    task["spec_update_pending"] = {
+        "schema": 1,
+        "operation": "spec.update",
+        "action": action_snapshot,
+        "plan": plan,
+    }
+    return task
+
+
+def _clear_spec_pending_operation(task):
+    if isinstance(task, dict):
+        task.pop("spec_update_pending", None)
+    return task
 
 
 def _task_commit_plan(task):
@@ -8967,7 +9036,7 @@ def verify_record_identity(root, task, directory):
     """续做记录组前的**内容身份**核对（唯一实现）。返回 `(ok, facts)`。
 
     - 有 `archive_record_identity` 与 `archive_record_files`：逐字节核对；不一致即拒绝。
-    - 旧记录缺当前身份字段：按 D1 人裁判 legacy，不兼容读取、不补写身份。
+    - 缺当前身份字段：按当前记录完整性错误处理，不补写身份。
     """
     identity = (task or {}).get("archive_record_identity")
     recorded_files = (task or {}).get("archive_record_files")
@@ -9010,13 +9079,14 @@ def verify_record_identity(root, task, directory):
         return True, {"identity": "verified", "mode": "files"}
     if identity:
         return False, {
-            "reason": "legacy record lacks archive_record_files (current schema only)",
-            "legacy": True, "expected": identity,
-            "exits": ["只读核对：wf inspect；旧记录不迁移，人工复制或移走旧记录后新建当前 schema 记录"]}
+            "reason": "record lacks archive_record_files (current schema requires it)",
+            "expected": identity,
+            "exits": ["核对归档记录是否完整；缺失文件映射的记录不能作为当前记录恢复",
+                      "由人核对后重新建立记录"]}
     return False, {
-        "reason": "legacy record lacks archive_record_identity (current schema only)",
-        "legacy": True,
-        "exits": ["只读核对：wf inspect；旧记录不迁移，人工复制或移走旧记录后新建当前 schema 记录"]}
+        "reason": "record lacks archive_record_identity (current schema requires it)",
+        "exits": ["核对归档记录是否完整；缺失身份字段的记录不能作为当前记录恢复",
+                  "由人核对后重新建立记录"]}
 
 
 def _check_evidence_logs(root, record_rel, task):
@@ -9858,13 +9928,6 @@ def dependency_blockers(root, task):
         if other is None:
             blockers.append({"task": prereq, "reason": "missing"})
             continue
-        legacy = task_legacy_problem(other)
-        if legacy:
-            blockers.append({"task": prereq, "reason": "legacy task schema is read-only",
-                             "legacy": True,
-                             "record_schema": legacy.get("record_schema"),
-                             "current_schema": legacy.get("current_schema")})
-            continue
         if other.get("terminal") != "normal":
             blockers.append({"task": prereq, "reason": f"terminal={other.get('terminal')}"})
             continue
@@ -9967,18 +10030,6 @@ def archive_persisted(root, task, lower_override=None):
         # 拒绝回退后重入会得到同一坏 HEAD，永远补不齐）。0.0.81 的缺陷形态正是如此。
         committed_task = json.loads(head_blob) if isinstance(head_blob, str) else None
         history_violation = _archive_record_commit_violation(root, record_rel, committed_task)
-        if isinstance(history_violation, dict) and history_violation.get("state") == "violation":
-            return {"persisted": False, "verifiable": False, "state": "violation",
-                    "violation": True,
-                    "reason": "the committed record changed paths outside the fixed record set",
-                    "record": record_file, "commit": history_violation.get("commit"),
-                    "extra": list(history_violation.get("extra") or []),
-                    "paths": list(history_violation.get("paths") or []),
-                    "problem": history_violation.get("problem"),
-                    "record_scope_evidence": history_violation,
-                    "exits": ["按 `inspect` 只读核对归档记录与不合规提交",
-                              "由人决定 `git revert`/重置或另行处置后重新核实；"
-                              "不因重入/克隆把它重新认定为完成"]}
         identity_ok, identity_facts = committed_record_identity_problems(
             root, record_rel, committed_task)
         if not identity_ok:
@@ -10154,14 +10205,6 @@ def pending_record_tasks(root):
             # 在途任务的记录目录本来就没提交：不是"记录组待提交"（不得当活动任务之外的
             # 恢复对象，也不得让新任务一建出来就被报成待提交）。
             continue
-        record_eligibility = eligibility.task_record(task)
-        if not record_eligibility["schema_current"]:
-            # 旧 schema 只读诊断：不伪装成可续做，也不自动迁移/删除。
-            found.append({"record": rel_dir, "state": "legacy",
-                          "task": task.get("id"), "title": task.get("title"),
-                          "terminal": task.get("terminal"),
-                          "reason": "legacy task schema is read-only; no automatic recovery"})
-            continue
         try:
             settlement = settlement_facts(root, task)
         except Exception as exc:      # noqa: BLE001 — 读不出的事实照实上报
@@ -10228,16 +10271,6 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
         raise TaskError("WF_BINDING_MISMATCH",
                         {"reason": "task is not archived", "task": task_id,
                          "status": (task or {}).get("status")})
-    legacy = task_legacy_problem(task)
-    if legacy:
-        return ({"persisted": False, "resumed": False,
-                 "record": None,
-                 "blocked": "WF_RECORD_INVALID",
-                 "blocked_facts": dict(legacy, task=task_id,
-                                       reason="legacy task schema is read-only; no automatic recovery",
-                                       exits=["只读查看：wf status --task <id> / wf inspect",
-                                              "人工处置旧记录；不自动迁移或补写"])},
-                lock_handle)
     settlement = settlement_facts(ctx.root, task)
     if settlement.get("settled"):
         persisted_facts = {"persisted": True, "already": True,
@@ -10344,8 +10377,8 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
     else:
         return ({"persisted": False, "unverifiable": True, "resumed": False,
                  "record": record_rel,
-                 "reason": "legacy record lacks archive_record_files (current schema only)",
-                 "legacy": True}, lock_handle)
+                 "reason": "record lacks archive_record_files (current schema requires it)"},
+                lock_handle)
     record_expected = record_group_commit_ids(
         ctx.root, record_rel, old_rel=move_source, force_paths=force_record_paths)
     commit_force_paths = _fixed_group_force_paths(record_rel, record_expected)
@@ -10610,6 +10643,7 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
         # 重复失败提醒（不阻断）：人签前可见计数与阈值，是否复盘由 AI 判断并留痕。
         "debug_repeat": _debug_repeat_projection(_debug),
         "spec_stale": spec_stale,
+        "pending_spec_update": spec_update_projection(task),
         # r3 R5：让人的最终决策看见两类此前只存在于中间事实里的对象。
         "preexisting_in_scope": preexisting_in_scope,
         "preexisting_commit_entry": bool(include_preexisting),
@@ -11052,6 +11086,20 @@ def cmd_archive(ctx, args):
     source = _human_source(args.value("--source"))
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "archive requires --task <id> --decision <path>"})
+    if not args.flag("--draft"):
+        _pending_spec_task = load_task(ctx.root, task_id)
+        _pending_spec = spec_update_projection(_pending_spec_task)
+        if _pending_spec is not None:
+            raise TaskError(
+                "WF_ACTION_INCOMPLETE",
+                {"reason": "unfinished spec.update local recovery plan must be disposed before archive",
+                 "pending_spec_update": _pending_spec,
+                 "exits": [
+                     "用原变更文件重入 `spec-update` 完成该局部计划，再重新 Check/归档",
+                     "经人明确确认放弃任务时走 `task-abandon`（放弃会按人的处置处理未提交规范文件并清除局部计划）",
+                 ]},
+                next_="归档前先处置未完成的 spec-update 局部恢复计划")
+    _initial_migration_block(ctx, load_task(ctx.root, task_id))
     if decision_path and from_draft:
         raise TaskError("WF_USAGE_INVALID", {"reason": "--decision 与 --from-draft 互斥"})
     if from_draft:
@@ -11125,6 +11173,8 @@ def cmd_archive(ctx, args):
                          "evidence_unavailable": _draft_decided,
                          "unverifiable_evidence_pending": _draft_pending,
                          "spec_stale": draft.get("spec_stale") or [],
+                         **({"pending_spec_update": draft["pending_spec_update"]}
+                            if draft.get("pending_spec_update") else {}),
                          "deferred_suggestions": draft.get("deferred_suggestions") or [],
                          # 未提交的验证输入：本次绿的证据可能不随交付提交，签字前必须可见。
                          "verification_inputs": draft.get("verification_inputs") or {},
@@ -11171,6 +11221,10 @@ def cmd_archive(ctx, args):
         if _commit_pending:
             next_ += ("；提交授权待签：按草稿的提交路径写 `choice=commit` 决定后以 --decision 正式归档，"
                       "归档会完成业务提交，不要先手工提交")
+        if draft.get("pending_spec_update"):
+            next_ += ("；存在未完成的 `spec-update` 局部恢复计划：先按原变更文件重入 "
+                      "`spec-update` 完成，或经人明确确认后走 `task-abandon` 放弃任务；"
+                      "正式归档前必须先处置该计划")
         if _gate_problem:
             next_ += "；门禁求值失败（草稿不能据此认为无缺项）：" + _gate_problem[:300]
         elif _missing_gates:
@@ -12377,8 +12431,10 @@ def cmd_spec_update(ctx, args):
             "WF_OK",
             object={"id": task_id, "name": task_record.get("title")},
             position_=codes.position(scope="task", phase=task_record.get("phase"), task_id=task_id),
-            next_=(f"填好 changes 数组写到 {target}；前像由入口从真实文件机制取得并随动作登记，"
-                   "无需填写 before_digests；去掉 --changes-draft 后重跑 spec-update"),
+            next_=(f"填好 changes 数组写到 {target}；update/merge/rename/delete/disable 必须在 "
+                   "before_digests 中按路径顺序填入 `wf spec --file <path>` 返回的 facts.digest "
+                   "作为起草依据（不需要手算 SHA-256）；执行前像由入口另取自真实文件；"
+                   "去掉 --changes-draft 后重跑 spec-update"),
             facts={"draft": skeleton, "path": target, "written": written},
         )
     changes_path = args.value("--changes")
@@ -12437,18 +12493,40 @@ def cmd_spec_update(ctx, args):
         base_inputs = {"task": task_id, "changes": len(changes),
                        "digests": [records.plain_digest(item) for item in changes]}
         pending = actions.pending(task)
+        pending_op = _pending_operation(task)
+        spec_pending = _spec_pending_operation(task)
         resume = False
         before_images = None
+        plan = None
+        if pending_op is not None:
+            raise TaskError(
+                "WF_ACTION_INCOMPLETE",
+                {"reason": "another unfinished operation owns this task",
+                 "operation": pending_op.get("operation"),
+                 "action": (pending_op.get("action") or {}).get("id"),
+                 "exits": [pending_operation_next(task, pending_operation_projection(ctx.root, task))
+                           or "先按原操作恢复，不要覆盖未完成动作"]},
+                next_=pending_operation_next(task, pending_operation_projection(ctx.root, task))
+                or "先按原操作恢复，再发起 spec 变更")
         if pending is not None and pending.get("kind") != "spec.update":
             raise TaskError("WF_ACTION_INCOMPLETE", {"action": pending.get("id"), "state": pending.get("state"),
                                                      "kind": pending.get("kind")},
                             next_="先按原动作意图恢复，再发起 spec 变更")
-        if pending is not None:
-            stored_inputs = pending.get("inputs") or {}
+        if spec_pending is not None:
+            stored_action = spec_pending.get("action") or {}
+            stored_inputs = stored_action.get("inputs") or {}
+            if not isinstance(spec_pending.get("plan"), dict):
+                raise TaskError(
+                    "WF_SEMANTIC_DECISION",
+                    {"reason": "pending spec.update lacks its fixed operation plan",
+                     "action": stored_action.get("id"),
+                     "exits": ["先按 status --task 核对现场",
+                               "由人确认当前文件内容后，重新发起 spec-update（不猜前像）"]},
+                    next_="待续做的 spec.update 缺少固定计划：核对现场后重新发起变更")
             if (stored_inputs.get("task") != base_inputs["task"]
                     or stored_inputs.get("changes") != base_inputs["changes"]
                     or stored_inputs.get("digests") != base_inputs["digests"]):
-                raise TaskError("WF_ACTION_INCOMPLETE", {"action": pending.get("id"),
+                raise TaskError("WF_ACTION_INCOMPLETE", {"action": stored_action.get("id"),
                                                          "reason": "changes differ from the pending action"},
                                 next_="用同一变更集重入以续做")
             before_images = stored_inputs.get("before_images")
@@ -12457,29 +12535,55 @@ def cmd_spec_update(ctx, args):
                 raise TaskError(
                     "WF_SEMANTIC_DECISION",
                     {"reason": "pending spec.update lacks its mechanism-captured before images",
-                     "action": pending.get("id"),
+                     "action": stored_action.get("id"),
                      "exits": ["按当前真实文件重新发起 spec-update（先核对原动作现场）",
                                "不依赖调用方填写的 before_digests 猜测前像"]},
                     next_="待续做的 spec.update 没有机制前像：核对现场后重新发起变更")
             inputs = stored_inputs
+            plan = spec_pending.get("plan")
             resume = True
         else:
             before_images = spec_mod.capture_before_images(ctx.root, changes)
             inputs = dict(base_inputs, before_images=before_images)
         # 语义先行：校验不过不留动作、零写入；续做时按已落盘事实识别已完成步骤
         spec_mod.validate_changes(ctx.root, changes, resume=resume, current_task_id=task_id,
-                                  before_images=before_images)
+                                  before_images=before_images,
+                                  expected_after_by_change=(
+                                      plan.get("expected_after_by_change")
+                                      if isinstance(plan, dict) else None))
         if resume:
-            action = pending
+            action = spec_pending.get("action") or {}
             task["action"] = action
-            save_task(ctx.root, path, task)
+            if action.get("state") != "applying":
+                action = dict(action, state="applying")
+                task["action"] = action
+            spec_pending["action"] = action
+            task["spec_update_pending"] = spec_pending
+            task = save_task(ctx.root, path, task)
         else:
-            task, action = _start_task_action(ctx, path, task, "spec.update", holder, inputs,
-                                              ["apply_changes", "sync_index"])
-        applied = spec_mod.apply_changes(ctx.root, changes, task, resume=resume,
-                                         current_task_id=task_id, before_images=before_images)
+            plan = spec_mod.build_change_plan(ctx.root, changes, before_images, task=task,
+                                              current_task_id=task_id)
+            step_ids = [step.get("id") for step in plan.get("steps") or []] or ["apply_changes"]
+            task, action = _start_task_action(
+                ctx, path, task, "spec.update", holder,
+                dict(inputs, __commit_plan=plan), step_ids)
+            plan = (_spec_pending_operation(task) or {}).get("plan") or plan
+        try:
+            applied = spec_mod.apply_change_plan(ctx.root, changes, plan, task=task)
+        except Exception as exc:
+            try:
+                fresh = records.load_json(os.path.join(path, "task.json"))
+                if (isinstance(fresh, dict)
+                        and (fresh.get("action") or {}).get("id") == action.get("id")):
+                    fresh["action"] = actions.fail(dict(fresh.get("action") or {}),
+                                                   f"spec.update: {exc}")
+                    save_task(ctx.root, path, fresh)
+            except Exception:      # noqa: BLE001 — 保留原始失败；恢复现场由 pending_operation 承载
+                pass
+            raise
         # 变更动作可能同步了其他任务的策展引用；重读本任务记录，避免用旧副本覆盖关联写入
         task = records.load_json(os.path.join(path, "task.json"))
+        spec_mod.apply_current_task_plan_updates(task, plan)
         # 知识变更的持久活动事实：action/write_mark 会被后续入口覆盖，无法支撑
         # “轻量默认不得把 spec-update 记成 no-update”的判断（2026-11-30 盲审 1-3）。
         activity = list(task.get("knowledge_activity") or [])
@@ -12494,6 +12598,7 @@ def cmd_spec_update(ctx, args):
             task.pop("knowledge", None)
         # knowledge 是人判字段，写者只应是 task-knowledge；变更事实由动作证据承载
         # （沿用 execution.actions 的既有载体，不新增未登记字段）
+        _clear_spec_pending_operation(task)
         task, _moved = _reenter_check_from_finish(ctx, path, task, action, "spec.update")
         task = _finish_task_action(ctx, path, task, "spec.update", holder, inputs, action,
                                               evidence_refs=[item.get("new_paths") for item in applied][:8])
@@ -13996,19 +14101,8 @@ def inspect(ctx, short=False):
     broken_dirs = broken_task_dirs(ctx.root)
     receipts = task_receipts(ctx.root)  # 巡检同样消费可达提交查证（机制稿 §4.5）
     _maint = _maintenance_marker(ctx.root)
-    legacy_tasks = []
-    for _path, task in tasks:
-        problem = task_legacy_problem(task)
-        if problem:
-            legacy_tasks.append({"id": task.get("id"), **problem})
-    legacy_runs = []
-    for _run_id, run in (view.get("runs") or {}).items():
-        problem = runs_mod.run_legacy_problem(run)
-        if problem:
-            legacy_runs.append({"id": run.get("id"), **problem})
     facts = {
         "tasks": {"active": len(active), "archived": len(archived), "total": len(tasks)},
-        "legacy": {"tasks": legacy_tasks, "runs": legacy_runs},
         "duplicate_ids": duplicates,
         "broken_task_dirs": broken_dirs,
         # 维护事实只读 journal 与运行态标记；不设 writer 记录。

@@ -82,7 +82,7 @@ disable-model-invocation: false
 
 进入 finish、或收到 `fail` / `unavailable` / 报告损坏 / 换实施宿主的信号时，先读事实再动作：
 
-命令与对象：`status --short`（短视图：四条件 + exits + 确定阻断，旗标见 `wf help status`）；`gate --due <时点>` 是可选的时点核对（缺省 `before_archive`；`status --short` 已给四条件）
+命令与对象：`status --short`（短视图：三条件 + exits + 确定阻断，旗标见 `wf help status`）；`gate --due <时点>` 是可选的时点核对（缺省 `before_archive`；`status --short` 已给三条件）
 （到期时点为归档前，取值与旗标见 `wf help gate`）。
 
 - `repair_scope` 的四组事实与 `exits` 怎么读：见 `wf-repair-loop`。

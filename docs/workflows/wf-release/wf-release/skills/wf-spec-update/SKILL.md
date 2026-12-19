@@ -17,8 +17,8 @@ disable-model-invocation: false
 
 1. 读现有索引、相关 spec 与本地证据（真实失败、已验证契约、人的长期约定、明确边界）。
 2. 判断准入：有可追溯依据、有消费者、与既有条目不冲突；给正反例，不写空泛建议。
-3. 起草变更数组（每项字段与必填项见 `wf help spec-update`；`add/update` 要带内容）。
-4. `spec-update --task <id> --changes <path>` 成组应用（结构拿不准先跑 `--changes-draft`，只打印骨架与目标路径）；删除/停用前逐个解除活动任务依赖，未解除时按出口先解除/推迟/指定替代。**共享索引**（`.wf/spec/index.md`）会被整文件提交：并行会话各自改了不同条目时，归档草稿的 `shared_knowledge_index` 会点名对方，先核对对方的规则文件是否也会提交（或等对方先归档）。
+3. 起草变更数组（每项字段与必填项见 `wf help spec-update`；`add/update` 要带内容）。`update/merge/rename/delete/disable` 必须把起草时读到的旧文件身份写进 `before_digests`：对每个既有目标先跑 `wf spec --file <path>`，按提示的路径顺序复制 `facts.digest`（不要手算 SHA-256，也不要省略）；起草依据与机制在动作开始时另取的执行前像分开保存和核对。`add` 不需要 `before_digests`，目标后来出现仍会按碰撞拒绝。
+4. `spec-update --task <id> --changes <path>` 成组应用（结构拿不准先跑 `--changes-draft`，只打印骨架与目标路径）；删除/停用前逐个解除活动任务依赖，未解除时按出口先解除/推迟/指定替代；`reference_dispositions` 只能解除本次 `old_paths` 所列规则的依赖，无关规则处置会被拒绝并回显当前允许路径。若目标在起草后已被别人修改，入口拒绝覆盖并保留双方内容：重新 `--file` 读取当前内容、合并后重新起草。若写入中断（例如索引同步失败），局部恢复计划会保存在本任务的规范恢复状态中：用**原变更文件**重入 `spec-update` 即可续做，已完成步骤按预期后像跳过；它是文件级恢复状态，不占用任务级 `pending_operation`，不阻断 `task-check`/`archive`/`stop`/暂停/恢复等任务生命周期动作。**共享索引**（`.wf/spec/index.md`）会被整文件提交：并行会话各自改了不同条目时，归档草稿的 `shared_knowledge_index` 会点名对方，先核对对方的规则文件是否也会提交（或等对方先归档）。
 5. 变更后重新 `task-check`（spec 属检查输入，旧 pass 失效）。
 
 ## 改的是"尺子"还是"判断"（标准变更）

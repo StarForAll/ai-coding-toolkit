@@ -1029,6 +1029,32 @@ def _spec_update_paths(task):
         # 三段结构文件由同一步的同步写入产生：只要该任务有过知识变更就一并归它。
         # 清单只有一个来源（`spec.SPEC_STRUCTURE_FILES`），不在这里另抄一份。
         written |= {f".wf/spec/{name}" for name in spec_mod.SPEC_STRUCTURE_FILES}
+    pending = task.get("spec_update_pending")
+    if (isinstance(pending, dict) and pending.get("operation") == "spec.update"
+            and isinstance(pending.get("plan"), dict)):
+        plan = pending["plan"]
+        for step in plan.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            for target in step.get("targets") or []:
+                if isinstance(target, dict) and target.get("path"):
+                    written.add(str(target["path"]))
+            for key in ("old_path", "new_path", "source", "target"):
+                if step.get(key):
+                    written.add(str(step[key]))
+            if step.get("file"):
+                written.add(str(step["file"]))
+        for item in plan.get("current_curation") or []:
+            if isinstance(item, dict):
+                for key in ("old_path", "new_path"):
+                    if item.get(key):
+                        written.add(str(item[key]))
+        for item in plan.get("current_releases") or []:
+            if isinstance(item, dict) and item.get("path"):
+                written.add(str(item["path"]))
+        from . import spec as spec_mod
+
+        written |= {f".wf/spec/{name}" for name in spec_mod.SPEC_STRUCTURE_FILES}
     return written
 
 

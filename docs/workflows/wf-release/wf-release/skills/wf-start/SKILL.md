@@ -1,6 +1,6 @@
 ---
 name: wf-start
-description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；Trellis 迁移/集成状态用 `status`。
+description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；平台/安装/Git 状态用 `status`，Trellis 迁移只在首次接入任务处理。
 disable-model-invocation: true
 user-invoked: true
 ---
@@ -11,7 +11,7 @@ user-invoked: true
 > 定义/实例的完整步骤见 `.wf/workflows/instance-flow.md` 与 `wf help definition`/`wf help run`。
 > 本 skill 只负责“选对象 + 走对象的第一步”，不批准规划、不 Check、不归档。
 
-仅由人显式调用生效。Trellis 迁移/集成、安装/Git/平台事实由 `status` 只读报告；写命令只认显式 `--task`/`--run`，没有写权/绑定/代次前置。
+仅由人显式调用生效。安装/Git/平台事实由 `status` 只读报告；Trellis 迁移只在首次接入（initialize/bootstrap）任务一次性处理，完成后普通任务不再检测。写命令只认显式 `--task`/`--run`，没有写权/绑定/代次前置。
 
 ## 1. 启用不是前置
 
@@ -65,5 +65,5 @@ user-invoked: true
 
 ## 8. 出口
 
-- `WF_FLOW_CONFLICT`：日常运行期只表示 `.trellis/` 仍存在；完整集成面与迁移清单用 `status --deep`/安装/升级核对。先按一次性维护流程吸收 spec/已完成或共享 research/workspace 经验，写迁移记录并核 `acceptance_evidence=true`，再卸载 Trellis；未做完的 Trellis 任务忽略，不新建 Trellis 任务。清理后用 `status --deep` 核 `trellis.present=false` 并核对 `clues`。显式 `--task` 路径**同样**被阻断；只读/诊断、只读子命令与草稿/预览分支放行。
+- `WF_FLOW_CONFLICT`：只在首次接入（initialize/bootstrap）任务尚未完成 Trellis 一次性迁移/清理时出现；按首次接入清单吸收有效 spec/研究记录/经验并清理 `.trellis/` 与仍在加载 Trellis 的集成。完成后普通任务不再检测 Trellis。
 - `WF_EXECUTOR_UNCONFIRMED`：按 `session-flow` 的执行器段修正配置键或安装 Python>=3.11 后重跑；不换解释器重试同一条命令。

@@ -104,7 +104,7 @@ def maintenance_projection(marker, alive):
     if not isinstance(marker, dict) or marker.get("__invalid__"):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：保留原文，由人核对后走 repair 清理"]}
+                "exits": ["维护标记不可解析：不能自动清理；保留原文，由人核对后移走，不要删标记绕过"]}
     status = str(marker.get("status") or "").lower()
     if status in ("done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
@@ -112,7 +112,7 @@ def maintenance_projection(marker, alive):
                 "path": path, "alive": False, "exits": []}
     if not status:
         state = "unknown"
-        exits = ["维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"]
+        exits = ["维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走，不要删标记绕过"]
     elif alive:
         state = "active"
         exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
@@ -138,7 +138,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
     state = maintenance_state(root)
     if state["state"] == "corrupt":
         return None, {"code": "WF_RECORD_INVALID",
-                      "message": "维护标记不可解析：保留原文，交人核对后移走",
+                      "message": "维护标记不可解析：不能自动清理；保留原文，交人核对后移走",
                       "facts": {"path": maintenance_path(root), "state": "corrupt",
                                 "exits": state["exits"]}}
     if state["state"] != "normal":
@@ -158,7 +158,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
         return None, {"code": "WF_WRITER_BUSY",
                       "message": ("上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"
                                   if state["state"] == "interrupted" else
-                                  "维护标记状态未知：保留现场，由人核对后重跑原维护或走 repair 清理"),
+                                  "维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走"),
                       "facts": {"maintenance": marker, "state": state["state"],
                                 "maintenance_pending": True, "exits": state["exits"]}}
     operation_id = operation or f"{kind}-{uuid.uuid4().hex}"

@@ -62,7 +62,7 @@ user-invoked: true
 
 ## 框架缺陷不是完成
 
-旧记录带 `legacy_isolated` 属于旧 schema：只读 `status`/`inspect` 可看，写路径按 D1 拒绝；当前处置按 `status` 与 `wf-repair-loop` 的出口。
+旧 schema 不再提供只读兼容层；当前处置按 `status` 与 `wf-repair-loop` 的出口。
 
 ## 出口
 
@@ -72,7 +72,11 @@ user-invoked: true
   不合规、报告自述与旧轮记录冲突、知识处置缺失等都会用这两个码；先按 facts 补齐对应项。
   **人数不足、审查署名与实施 CLI 相同、同一 CLI 的两份报告只算一份证据，都不是拒绝理由**（2026-12-08：独立性由人把握，
   机制只核报告有效性）——这些只进 `facts.advisory`，不需要为此再拉一轮 reviewer。审查环境确不可用
-  （一个 reviewer 都起不来）才按异常退出处置（不降级归档）。
+  （一个 reviewer 都起不来）时按 `WF_REVIEW_UNAVAILABLE` 处置：无豁免则暂停等待可用环境，或经人重新规划
+  确实符合轻量判据后降级并重新 Check，或按异常退出处置（不降级归档）；**人明确签发豁免时，用
+  `review-decide --unavailable <声明> --waiver <人签文件>` 绑定当前任务/轮次/Check 后按已豁免正常收尾**
+  （verdict 仍为 unavailable，不伪造成 pass，不替代必要检查）。豁免文件字段与参数形状以
+  `wf help review-decide` 为准；机器不能自行豁免，未经人签的不可用留痕不能替代审查。
 
 ## 工作习惯
 

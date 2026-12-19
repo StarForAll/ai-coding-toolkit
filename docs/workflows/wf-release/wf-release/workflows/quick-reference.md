@@ -17,18 +17,18 @@
 > **报告是辅助输入，不是任务清单**：修复侧先质疑报告的覆盖/证据/因果，再自行复现/定位、按根因收敛到关联面；
 > 不打补丁、不引入新问题、不遗留；blocking 的 `verified` 关闭须带自己的执行/产物证据（`v:`/`p:`/`d:`），
 > 误报/重分类走 `disputed`；报告陈述、验收项与判断记录不能单独关闭（判断口径见 `wf-repair-loop` 0 节）。
-> 只能自审时**照常审**（独立性只作 advisory）；`--unavailable` 只用于一个 reviewer CLI 都起不来，那时暂停/异常归档，不以环境不足降级为轻量。可用审查 CLI 仍建议在批准前写入 `plan.review_environment`（只作提示）。
+> 只能自审时**照常审**（独立性只作 advisory）；`--unavailable` 只用于一个 reviewer CLI 都起不来，无豁免时暂停/异常归档，不以环境不足降级为轻量。人明确豁免时用 `review-decide --unavailable <声明> --waiver <人签文件>`（`by: human:<来源>`/`at`/`quote`/`source`/`round`，绑定当前 Check）；机器不得自行豁免。可用审查 CLI 仍建议在批准前写入 `plan.review_environment`（只作提示）。
 >
 > 本页只做**定位与顺序**；判断、旗标拼写、字段形状与示例见 `.wf/workflows/*.md` 与 `wf help <命令>`（**唯一权威**，本页不复述）。
 > 调用权与对象见设计稿 §1.3：user-invoked 入口（start/finish/bootstrap/review）只由人调用；
 > **写命令一律带显式 `--task <id>`**（实例用 `--run`）；`task-new` 返回新 id。**多会话并行 = 各自带不同的 `--task`**：机制不读宿主会话 id，也没有会话锁；对象只由显式参数给出。
 > 同一文件、双方都在途不阻断：先归档方提交整文件，后归档方以 `committed_by_other_task` 过 `task.work-satisfied`；只有对方显式 `stop --keep` 登记未处置 WIP 才要求先表态。
 > 并行时验证范围是个**权衡**：先跑受影响范围（自己的测试文件、`-k`/显式路径）成本最低，也能避免把对方**当前**的失败算到本任务头上；需要全量回归时，先确认对方改动状态（或等其归档），并把自己测试会导入的共享源码声明为验证输入（`input_refs`）——**若共享源码正被另一会话改**，这次绿可能不可复现，先在该源码未改动的条件下重跑或如实声明。对象只由显式 `--task <id>`/`--run <id>` 给出（绑定文件读取已删除，旧 `session-bindings`
-> 目录只是运行态残留），不补默认对象；**不需要先启用**（`status` 已含 Trellis 迁移/集成与平台事实）；`.trellis/` 存在时日常业务写仍会被最小冲突判断阻断；完整迁移/集成状态用 `status --deep` 或安装/升级核对。连续独立短任务直接在同一会话依次选择，不要求编成实例。
+> 目录只是运行态残留），不补默认对象；**不需要先启用**（`status` 已含平台/安装/Git 等事实）；Trellis 只在首次接入（initialize/bootstrap）任务一次性迁移与清理，完成后普通任务不再检测。连续独立短任务直接在同一会话依次选择，不要求编成实例。
 
 | 时刻 | 入口（由 `status` 或上一命令回显的 `next` 字段给位置） | 人工动作 / 确认物 | 常见阻断与出口 |
 |---|---|---|---|
-| 起点（诊断/选对象） | `wf status` | 不是写命令前置：只读报告 Trellis 迁移/集成状态、平台与活动任务。写命令带显式 `--task` 即可 | 平台事实；Trellis 迁移/安装等维护动作见文末「不在此页导航的命令」 |
+| 起点（诊断/选对象） | `wf status` | 不是写命令前置：只读报告平台、安装/Git 与活动任务；Trellis 只在首次接入（initialize/bootstrap）任务一次性迁移/清理，完成后不再检测。写命令带显式 `--task` 即可 | 平台事实；Trellis 迁移/安装等维护动作见文末「不在此页导航的命令」 |
 | 建对象 | `task-new` / `run create` | 人给创建授权或创建输入；返回 id，后续写命令带 `--task <id>` | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_USAGE_INVALID`（缺 --task） |
 
 > 计划漏项：先 `task-replan --draft`（决定绑定当前 PRD 摘要）→ 再改 PRD → 重新 `task-approve`。先改 PRD 再 `task-replan --draft` 也成立（草稿会绑定改后的摘要）；但改完 PRD 后旧草稿的摘要会失配，需按回显重出。
@@ -65,7 +65,7 @@
 本页只导航**日常闭环**。以下命令与流程不在这张表里，按 `wf help <命令>` 与对应流程文档发现（命令本身没有删除，只是不在「时刻 → 入口」表里占位）：
 
 - **安装 / 升级 / 受控修复 / 卸载**：系统级 `wf install`、`wf upgrade`、`wf repair`、`wf uninstall`（`repair`/`uninstall` 另有项目内自含入口）；步骤与预览指纹见 `maintenance-flow.md` 与 `wf help install`/`wf help upgrade`。安装前置：HEAD 只需**存在**（空提交即可推进，不是门禁）；框架骨架**建议**由人按安装清单提交为首个 HEAD（AI 不代提交框架资产），不提交也能开工。
-- **Trellis 迁移**：日常运行期只看 `.trellis/` 是否存在，命中即短 `WF_FLOW_CONFLICT`；完整集成面、吸收范围、`status --deep` 收尾与 `cleanup` 分类见 `session-flow.md`「运行约定」与 `wf help status`。
+- **Trellis 迁移**：只在 `initialize`/`bootstrap` 首次接入任务完成一次（吸收有效 spec/研究记录/经验并清理 `.trellis/` 与仍在加载 Trellis 的集成）；迁移完成后普通任务不再检测，也不阻断业务写。
 - **实例（definition / run）**：`run create` / `run advance` / `run finish` / `run terminate` 与定义校验见 `instance-flow.md` 与 `wf help run`。
 - **历史指针**：旧启用/绑定/写权命令已退役；当前写命令只认显式 `--task`/`--run`（见 `session-flow.md`「运行约定」）。
 

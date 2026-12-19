@@ -15,7 +15,6 @@ import traceback
 
 from . import actions, assets, attestation as attestation_mod, codes, config, decisions as decisions_mod, eligibility, lock, protocol as protocol_mod, records, session as session_mod
 from . import judgments as judgments_mod
-from . import trellis as trellis_mod
 from .paths import join
 
 DECISION_FIELDS = ("source", "at", "subject", "object_digest", "choice", "reason")
@@ -31,10 +30,6 @@ _DISPOSITION_DOMAIN = "|".join(_review_mod.disposition_choices())
 
 # 无对象时的会话级下一步（唯一实现）。
 SESSION_UNBOUND_NEXT = "人显式选择对象：task-new 新建，或直接带 --task <id> 指既有对象 / run create 开实例"
-LEGACY_TASK_READONLY_NEXT = ("旧 schema 任务只读（status/inspect）；人工复制或移走旧任务目录后新建当前 schema "
-                             "任务，写路径已拒绝")
-LEGACY_RUN_READONLY_NEXT = ("旧 schema 实例只读（status/run locate）；人工复制或移走旧实例记录后新建当前 schema "
-                            "实例，写路径已拒绝")
 # Finish 中交付内容/规范变化使旧 Check 失效时的下一步（措辞在 protocol，实例视图共用）。
 STALE_CHECK_NEXT = protocol_mod.STALE_CHECK_NEXT
 
@@ -142,34 +137,23 @@ def pending_records_next(records, instances=None):
         commands = [(item.get("resume") or {}).get("command") for item in instances]
         commands = [item for item in commands if item]
         unverifiable = [item for item in instances if item.get("state") == "unverifiable"]
-        legacy = [item for item in instances if item.get("state") == "legacy"]
         if not commands:
-            if legacy:
-                return ("有旧 schema 实例记录只读（见 facts.pending_instances）：不自动迁移或补写；"
-                        "由人核对后手工处置，不要用 task-new 另开对象")
             return ("有实例记录组未闭合、提交事实不可核实（见 facts.pending_instances）：先按 "
                     "`inspect` 的治理问题核对实例记录，再决定补提交或交人裁定；不要用 task-new 另开对象")
         extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_instances）"
         tail = ("；另有 " + str(len(unverifiable)) + " 个实例记录不可核实（state=unverifiable）："
                 "按 `inspect` 核对，不要重复提交") if unverifiable else ""
-        if legacy:
-            tail += ("；另有 " + str(len(legacy)) + " 个旧 schema 实例记录只读："
-                     "不自动迁移或补写，由人核对后处置")
         return (f"有 {len(instances)} 个实例的记录组未入库：先重入 `{commands[0]}` 续做记录组提交"
                 f"{extra}；补齐后再选择新对象（不要用 task-new 把它们留在工作区）{tail}")
     commands = [(item.get("resume") or {}).get("command") for item in records]
     commands = [item for item in commands if item]
     unverifiable = [item for item in records if item.get("state") == "unverifiable"]
     violations = [item for item in records if item.get("state") == "violation"]
-    legacy = [item for item in records if item.get("state") == "legacy"]
     if not commands:
         if violations:
             return ("有归档记录存在已证明的不合规提交（state=violation，见 facts.pending_records）："
                     "先按 `inspect` 只读核对实际 HEAD/Index 与偏离路径，由人合法处置后重新核实；"
                     "不重复 archive，也不要把对象当作已持久化")
-        if legacy:
-            return ("有旧 schema 归档记录只读（见 facts.pending_records）：不自动迁移或补写；"
-                    "由人核对后手工处置，不要用 task-new 另开对象")
         return ("有归档记录未闭合、提交事实不可核实（见 facts.pending_records）：先按 `inspect` "
                 "的治理问题核对记录目录，再决定补提交或交人裁定；不要用 task-new 另开对象")
     extra = "" if len(commands) == 1 else f"（另有 {len(commands) - 1} 个，见 pending_records）"
@@ -178,9 +162,6 @@ def pending_records_next(records, instances=None):
     if violations:
         tail += (f"；另有 {len(violations)} 个记录存在已证明的不合规提交（state=violation）："
                  "按 `inspect` 核对并由人合法处置后重新核实")
-    if legacy:
-        tail += (f"；另有 {len(legacy)} 个旧 schema 记录只读（state=legacy）："
-                 "不自动迁移或补写，由人核对后处置")
     _instances = [item for item in (instances or []) if isinstance(item, dict)]
     if _instances:
         _icmd = [((item.get("resume") or {}).get("command")) for item in _instances]
@@ -217,6 +198,32 @@ def maintenance_snapshot(root):
     state = maintenance_mod.project(root)
     marker = state.get("marker") if isinstance(state.get("marker"), dict) else {}
     return marker, state.get("state") == "corrupt"
+
+
+def _maintenance_view_next(maintenance):
+    """只读视图（status/ready/gate）的维护阻断说明：与实际写入口同一状态与出口。"""
+    maintenance = maintenance or {}
+    state = maintenance.get("state")
+    exits = maintenance.get("exits") or []
+    return (
+        f"维护标记状态={state}：写命令按维护窄互斥被拒（WF_WRITER_BUSY），"
+        "读命令照常；先按 facts.maintenance.exits 处置"
+        + (f"（{exits[0]}）" if exits else "")
+    )
+
+
+def _maintenance_view_facts(root):
+    from . import maintenance as _maintenance_mod
+
+    state = _maintenance_mod.project(root)
+    return {
+        "state": state.get("state"),
+        "status": state.get("status"),
+        "operation": state.get("operation"),
+        "blocks_writes": bool(state.get("blocks_writes")),
+        "path": state.get("path"),
+        "exits": state.get("exits") or [],
+    }
 
 
 class Args:
@@ -557,6 +564,7 @@ def cmd_version(ctx, args):
 
 def cmd_status(ctx, args):
     _check_layout(ctx.root)
+    _ = args.flag("--deep")  # 兼容旧调用；不再触发 Trellis 扫描
     # 规划期的下一步取决于"批准是否覆盖当前 PRD"，不是纯位置事实：批准后仍报
     # `task-approve`（未批准）会把 AI 送进一次必然被拒的重复批准（回归：批准后 status 指回批准）。
     plan_approved = None
@@ -575,6 +583,7 @@ def cmd_status(ctx, args):
         if _explicit_record is None:
             raise CliError("WF_TARGET_COLLISION",
                            {"reason": "task not found", "task": explicit_task})
+        _require_current_task_schema_read(_explicit_record, explicit_task)
         _binding_now = {"object": {"kind": "task", "id": explicit_task}}
     elif explicit_run:
         _binding_now = {"object": {"kind": "run", "id": explicit_run}}
@@ -638,6 +647,8 @@ def cmd_status(ctx, args):
         "path": _maint.get("path"),
         "exits": _maint.get("exits") or [],
     }
+    _maintenance_next = (_maintenance_view_next(facts["maintenance"])
+                         if _maintenance_active else None)
     position = codes.position(scope="maintenance" if _maintenance_active else None)
     key = ctx.key(required=False)
     if key:
@@ -653,13 +664,9 @@ def cmd_status(ctx, args):
                 task = tasks_mod.load_task(ctx.root, task_id)
                 if task is None:
                     raise CliError("WF_RECORD_INVALID", {"missing_task": task_id, "binding": object_ref})
+                _require_current_task_schema_read(task, task_id)
                 status_task = task
                 position = _archive_display_position(ctx, task, _position_for(task, "task"))
-                from . import tasks as tasks_mod  # noqa: F811  (上面已局部导入)
-                if tasks_mod.task_legacy_problem(task):
-                    facts["task"] = _task_facts(ctx, task)
-                    return ok(facts=facts, position=position,
-                              next_=LEGACY_TASK_READONLY_NEXT)
                 facts["startup"] = tasks_mod.startup_check(ctx, task)
                 if ctx.args.flag("--short"):
                     # 只回"我该知道什么"，避免整份 task.json 进上下文（dogfood：13 次全量 cat）。
@@ -676,11 +683,15 @@ def cmd_status(ctx, args):
                         review_mod.repair_scope(ctx, task), precheck,
                         review_mod.acceptance_echo(task),
                         terminal=task.get("status") == "archived", task=task)
+                    _short_pending_proj = (
+                        tasks_mod.pending_operation_projection(ctx.root, task)
+                        if task.get("status") != "archived" else None)
+                    _short_pending_next = (
+                        tasks_mod.pending_operation_next(task, _short_pending_proj)
+                        if _short_pending_proj else None)
                     _short_next = (archive_pending_next(ctx, task)
                                    or finish_check_stale_next(task, short_scope)
-                                   or (tasks_mod.pending_operation_next(
-                                       task, tasks_mod.pending_operation_projection(ctx.root, task))
-                                       if task.get("status") != "archived" else None)
+                                   or _short_pending_next
                                    or tasks_mod.terminal_next(ctx, task)
                                    or protocol_mod.next_for_task(
                                        task, approved=tasks_mod._is_approved_plan(task, ctx.root)))
@@ -695,7 +706,7 @@ def cmd_status(ctx, args):
                                               **_short_check(ctx, task)},
                                      "repair_scope": short_scope},
                               position=position,
-                              next_=_short_next)
+                              next_=_maintenance_next or _short_next)
                 facts["task"] = _task_facts(ctx, task)
                 plan_approved = tasks_mod._is_approved_plan(task, ctx.root)
                 from . import check as check_mod, fingerprint as fingerprint_mod, review as review_mod
@@ -717,7 +728,13 @@ def cmd_status(ctx, args):
                         {"missing_run": object_ref.get("id"),
                          "run": protocol_mod.run_view(
                              ctx, {"id": object_ref.get("id")})},
-                        next_=protocol_mod.MISSING_RUN_NEXT)
+                         next_=protocol_mod.MISSING_RUN_NEXT)
+                if not eligibility.run_record(run)["schema_current"]:
+                    raise CliError("WF_RECORD_INVALID", {
+                        "reason": "unsupported run schema_version",
+                        "run": object_ref.get("id"),
+                        "record_schema": run.get("schema_version"),
+                        "current_schema": eligibility.RUN_SCHEMA_VERSION})
                 cursor = run.get("cursor") or {}
                 position = codes.position(
                     scope="run",
@@ -729,9 +746,6 @@ def cmd_status(ctx, args):
                 # 实例自身的位置事实：下一步文案要按它判（游标/暂停/终态），不能只看任务事实。
                 # 投影只有一份（`protocol.run_view`），`gate --run` 读同一份。
                 facts["run"] = protocol_mod.run_view(ctx, run)
-                if facts["run"].get("legacy"):
-                    return ok(facts=facts, position=position,
-                              next_=LEGACY_RUN_READONLY_NEXT)
                 # 实例内的当前任务也是**同一个**任务：状态页必须给出与任务绑定同形的
                 # 任务事实（含 `plan_version`/`delivery.content_digest`/`repair_scope`），
                 # 否则人工验收在实例里拿不到 `content_digest`，只能去猜（六轮审查 c-1）。
@@ -798,11 +812,12 @@ def cmd_status(ctx, args):
                       else _tasks_terminal_next(ctx, status_task))
     from . import tasks as _tasks_pending_mod
 
-    _pending_op_next = (None if not isinstance(status_task, dict)
-                        or status_task.get("status") == "archived"
-                        else _tasks_pending_mod.pending_operation_next(
-                            status_task,
-                            _tasks_pending_mod.pending_operation_projection(ctx.root, status_task)))
+    _pending_op_projection = (
+        None if not isinstance(status_task, dict) or status_task.get("status") == "archived"
+        else _tasks_pending_mod.pending_operation_projection(ctx.root, status_task))
+    _pending_op_next = (
+        _tasks_pending_mod.pending_operation_next(status_task, _pending_op_projection)
+        if _pending_op_projection else None)
     next_text = pending_next \
         or _terminal_next \
         or run_next \
@@ -821,22 +836,8 @@ def cmd_status(ctx, args):
         _prov_note = archive_provenance_note(ctx, status_task)
         if _prov_note:
             next_text += _prov_note
-    _trellis = trellis_mod.status_facts(
-        ctx.root, deep=bool(args.flag("--deep")),
-        absorption=not args.flag("--short"))
-    facts["trellis"] = _trellis
-    if "absorption" in _trellis:
-        facts["absorption"] = _trellis["absorption"]
-    if _trellis["trellis"]["present"]:
-        next_text = "先按 facts.trellis.checklist 完成 Trellis 迁移与卸载；业务命令会被阻断"
     if _maintenance_active:
-        _maint_state = (facts.get("maintenance") or {}).get("state")
-        _maint_exits = (facts.get("maintenance") or {}).get("exits") or []
-        next_text = (
-            f"维护标记状态={_maint_state}：写命令按维护窄互斥被拒（WF_WRITER_BUSY），"
-            "读命令照常；先按 facts.maintenance.exits 处置"
-            + (f"（{_maint_exits[0]}）" if _maint_exits else "")
-        )
+        next_text = _maintenance_next
     return ok(facts=facts, position=position, next_=next_text)
 
 
@@ -906,16 +907,6 @@ def _task_facts(ctx, task):
     from . import taskfiles as task_files_mod, tasks as tasks_mod
 
     task_id = task.get("id") or ""
-    legacy = tasks_mod.task_legacy_problem(task)
-    if legacy:
-        return {
-            "legacy": True, "record_schema": legacy.get("record_schema"),
-            "current_schema": legacy.get("current_schema"),
-            "directory": _task_directory_fact(ctx, task.get("id")),
-            "status": task.get("status"), "phase": task.get("phase"),
-            "paused": task.get("paused"), "suspended": task.get("suspended"),
-            "terminal": task.get("terminal"), "title": task.get("title"),
-        }
     failure_state = (tasks_mod.task_commit_failure_state(ctx.root, task)
                      if task.get("commit_failure") else {"state": "none"})
     persisted = None
@@ -1133,7 +1124,13 @@ def cmd_gate(ctx, args):
         raise CliError("WF_USAGE_INVALID", {"reason": "gate takes --task or --run, not both"})
     target = ({"kind": "task", "id": task_id} if task_id else
               {"kind": "run", "id": run_id} if run_id else None)
-    return gates_mod.evaluate_cli(ctx, due, target=target)
+    payload = gates_mod.evaluate_cli(ctx, due, target=target)
+    _maint = _maintenance_view_facts(ctx.root)
+    if isinstance(payload, dict):
+        payload.setdefault("facts", {})["maintenance"] = _maint
+        if _maint.get("blocks_writes"):
+            payload["next"] = _maintenance_view_next(_maint)
+    return payload
 
 
 def cmd_inspect(ctx, args):
@@ -1147,35 +1144,12 @@ def cmd_inspect(ctx, args):
 # --------------------------------------------------------------------------
 
 
-def _doctor_facts(ctx, *, deep=None, absorption=True):
-    """doctor 事实（唯一实现）：Trellis 集成面 + 平台清单 + 迁移 checklist。
-
-    `status` 直接消费 `trellis_mod.status_facts`；没有"启用"命令或语义，这里只是只读诊断。
-    """
-    trellis_facts = trellis_mod.status_facts(ctx.root, deep=deep, absorption=absorption)
-    profile_facts = {"installed_platforms": ctx.platforms()}
-    warnings = []
-    if trellis_facts["trellis"]["present"]:
-        warnings.append({
-            "reason": "trellis_present",
-            "note": ("Trellis 集成/未迁移资料仍在：业务命令会被阻断；按 "
-                     "facts.doctor.checklist 先盘点并吸收 spec/研究记录/经验（未做完的 "
-                     "Trellis 任务忽略，不新建 Trellis 任务），再写迁移记录并卸载 Trellis"),
-            "trellis": trellis_facts["trellis"],
-            "migration": trellis_facts["migration"],
-        })
-    return {"trellis": trellis_facts, "platforms": profile_facts, "warnings": warnings}
-
-
 def _eligible_task_bind(ctx, task):
     """只读资格投影（ready 使用）：在途实例成员不得按独立任务接续。"""
     from . import runs as runs_mod
 
+    _require_current_task_schema_read(task, task.get("id"))
     record_eligibility = eligibility.task_record(task)
-    if not record_eligibility["schema_current"]:
-        raise CliError("WF_RECORD_INVALID", dict(
-            eligibility.task_legacy_problem(task) or {},
-            reason="legacy task schema is read-only"))
     if record_eligibility["frozen"]:
         raise CliError("WF_BINDING_MISMATCH",
                        {"reason": "task is archived or terminal", "task": task.get("id")})
@@ -1190,6 +1164,14 @@ def _eligible_task_bind(ctx, task):
     return None
 
 
+def _require_current_task_schema_read(task, task_id):
+    if isinstance(task, dict) and not eligibility.task_record(task)["schema_current"]:
+        raise CliError("WF_RECORD_INVALID", {
+            "reason": "unsupported task schema_version",
+            "task": task_id, "record_schema": task.get("schema_version"),
+            "current_schema": eligibility.TASK_SCHEMA_VERSION})
+
+
 def _eligible_run_bind(ctx, run_id):
     """只读资格投影：实例存在即可提示（不写判定）。"""
     from . import runs as runs_mod
@@ -1199,9 +1181,10 @@ def _eligible_run_bind(ctx, run_id):
         raise CliError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing", "run": run_id})
     record_eligibility = eligibility.run_record(run)
     if not record_eligibility["schema_current"]:
-        raise CliError("WF_RECORD_INVALID", dict(
-            eligibility.run_legacy_problem(run) or {},
-            reason="legacy run schema is read-only", run=run_id))
+        raise CliError("WF_RECORD_INVALID", {
+            "reason": "unsupported run schema_version",
+            "run": run_id, "record_schema": run.get("schema_version"),
+            "current_schema": eligibility.RUN_SCHEMA_VERSION})
     if run.get("terminal") is not None:
         raise CliError("WF_BINDING_MISMATCH", {"reason": "run already terminal", "run": run_id})
     return {"kind": "run", "id": run_id}
@@ -1738,6 +1721,10 @@ def cmd_stop(ctx, args):
             next_ = f"草稿已写到 {written}；按人的明确答复填写后，去掉 --draft 重跑"
         else:
             next_ = "草稿只打印不落盘；人确认后把内容写成决定文件，去掉 --draft 重跑；要直接落盘用 --out <路径>"
+        _pending_op = _tasks_mod.pending_operation_projection(ctx.root, task)
+        if _pending_op and _pending_op.get("operation") == "spec.update":
+            facts["pending_operation"] = _pending_op
+            next_ = _tasks_mod.pending_operation_next(task, _pending_op)
         return ok(facts=facts,
                   position=codes.position(scope="task", phase=task.get("phase"),
                                          task_id=task.get("id")),
@@ -1796,6 +1783,13 @@ def cmd_stop(ctx, args):
         # b-1（九轮，事实不阻断）：开工前已存在的交付路径——归属要人确认
         if classified.get("preexisting_in_scope"):
             facts["preexisting_in_scope"] = classified["preexisting_in_scope"]
+        _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
+        if _pending_op and _pending_op.get("operation") == "spec.update":
+            facts["pending_operation"] = _pending_op
+            return ok(facts=facts,
+                      position=codes.position(scope="task", phase=task.get("phase"),
+                                              task_id=task.get("id")),
+                      next_=tasks_mod.pending_operation_next(task, _pending_op))
         return ok(facts=facts, position=codes.position(scope="task", phase=task.get("phase"),
                                                        task_id=task.get("id")),
                   next_="按预览结果选定处置后写决定文件，去掉 --preview 重跑")
@@ -1826,14 +1820,13 @@ def cmd_ready(ctx, args):
     from . import runs as runs_mod
 
     entries = []
+    _pending_spec = []
     run_of = {}
     unreadable_runs = []
     run_records = []
     for record, path in runs_mod.iter_runs(ctx.root):
         if not isinstance(record, dict):
             unreadable_runs.append(os.path.relpath(path, str(ctx.root)).replace(os.sep, "/"))
-            continue
-        if not eligibility.run_record(record)["schema_current"]:
             continue
         run_records.append(record)
     for _path, task in tasks_mod.iter_tasks(ctx.root):
@@ -1866,8 +1859,14 @@ def cmd_ready(ctx, args):
         # 就绪选择”——不能让新会话按 ready 把被人搁置的活捡起来。
         if task.get("paused") or task.get("suspended"):
             blockers.append("paused")
+        _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
+        _pending_next = None
+        if _pending_op and _pending_op.get("operation") == "spec.update":
+            blockers.append("WF_ACTION_INCOMPLETE")
+            _pending_next = tasks_mod.pending_operation_next(task, _pending_op)
+            _pending_spec.append((task, _pending_op, _pending_next))
 
-        entries.append({
+        entry = {
             "id": task.get("id"),
             "title": task.get("title"),
             "status": task.get("status"),
@@ -1876,7 +1875,10 @@ def cmd_ready(ctx, args):
             "eligible": not any(str(item).startswith("WF_") for item in blockers),
             "ready": not blockers,
             "blockers": blockers,
-        })
+        }
+        if _pending_op:
+            entry["pending_operation"] = _pending_op
+        entries.append(entry)
     entries.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("id") or "")))
 
     # 实例归组（机制稿 §6.1）：人要先看清「这些任务属于哪个实例、那个实例到哪一步」，
@@ -1970,6 +1972,7 @@ def cmd_ready(ctx, args):
                                    and item.get("phase") == "plan")), None)
     from . import runs as runs_mod
 
+    _maint = _maintenance_view_facts(ctx.root)
     facts = {"tasks": entries, "suggested": suggested,
              "run_candidates": run_candidates, "suggested_run": suggested_run,
              "runs": groups,
@@ -1977,14 +1980,20 @@ def cmd_ready(ctx, args):
              # 正常恢复路径发现（0.0.76 复现的 F05）。只列事实，不阻断新任务。
              "pending_records": tasks_mod.pending_record_tasks(ctx.root),
              # 实例记录组同理（H04）：终态实例的未提交记录必须能被新会话发现。
-             "pending_instances": runs_mod.pending_record_runs(ctx)}
+             "pending_instances": runs_mod.pending_record_runs(ctx),
+             "maintenance": _maint}
     warnings = []
     if unreadable_runs:
         warnings.append({"area": "runs", "unreadable": unreadable_runs})
     return ok(
         facts=facts,
         position=codes.position(scope="session"),
-        next_=((f"直接带 `--task {suggested}` 接着推进该对象（不需要先 bind）") if suggested else
+        next_=(_maintenance_view_next(_maint) if _maint.get("blocks_writes") else
+               ((_pending_spec[0][2] + (
+                    f"（另有 {len(_pending_spec) - 1} 个未完成规范更新任务）"
+                    if len(_pending_spec) > 1 else ""))
+               if _pending_spec else
+               (f"直接带 `--task {suggested}` 接着推进该对象（不需要先 bind）") if suggested else
                (f"直接带 `--run {suggested_run}` 接续在途实例（不需要先 bind）") if suggested_run else
                (f"在途对象只有 {suggested_phase[0]}（{suggested_phase[1]}）：按它的 `status --task "
                 f"{suggested_phase[0]}` 推进") if suggested_phase else
@@ -1992,7 +2001,7 @@ def cmd_ready(ctx, args):
                if suggested_approval else
                (pending_records_next(facts.get("pending_records"),
                                      facts.get("pending_instances"))
-                or "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）")),
+                or "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）"))),
         warnings=warnings,
     )
 
@@ -2273,13 +2282,6 @@ def _review_command(kind):
         task = tasks_mod.load_task(ctx.root, task_id)
         if task is None:
             raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
-        legacy = tasks_mod.task_legacy_problem(task)
-        if legacy and kind in ("context", "launch", "import", "decide"):
-            raise CliError("WF_RECORD_INVALID", dict(
-                legacy,
-                reason="legacy task schema is not reviewable; export/archive it and create a current task",
-                exits=["只读查看：wf status --task <id> / wf review-status --task <id>",
-                       "人工复制或移走旧记录后新建当前 schema 任务；旧记录不自动迁移"]))
         # 2026-12-05（写权降级批 1）：写轮次/判定记录的入口必须核会话绑定。
         # 门禁放在**命令入口**（与 `cmd_task_check` 同层），不放域函数：`review.decide`
         # 之类的域函数只算判定，直接调用它的场景不该被要求完整会话事实。
@@ -2376,7 +2378,8 @@ def _review_command(kind):
                                      register_only=args.flag("--register-only"),
                                      gap_acceptance_path=resolve_input_path(args.value("--gap-acceptance")),
                                      main_review_path=resolve_input_path(args.value("--main-review")),
-                                     form_tolerant=True)
+                                     form_tolerant=True,
+                                     waiver_path=resolve_input_path(args.value("--waiver")))
         except review_mod.ReviewError as exc:
             raise CliError(exc.code, exc.facts)
 
@@ -2662,15 +2665,19 @@ COMMAND_HELP = {
                                                "new_paths": "新路径（数组或逗号/分号/空白分隔的字符串，单条可直写字符串）",
                                                "old_paths": "旧路径（同上：数组或分隔字符串）",
                                                "content": "add/update 时的完整正文（含 frontmatter）",
-                                               "before_digests": "可选（不依赖）：入口在动作开始时从真实文件机制取得前像并"
-                                                                 "随动作登记；提供时仅作额外一致性核对，"
-                                                                 "不代替机制前像（add 目标不存在或为同动作后像，"
-                                                                 "update/delete/disable/rename 均按机制前像核对）",
+                                               "before_digests": "起草依据（update/merge/rename/delete/disable 必填）："
+                                                                 "按适用路径顺序填 `wf spec --file <path>` 返回的 "
+                                                                 "facts.digest（不需要手算 SHA-256）。入口会把起草依据与"
+                                                                 "正式动作开始时从真实文件取得的执行前像分开核对；"
+                                                                 "目标已变化或依据缺失时拒绝静默覆盖并给出重新读取/合并/重起草出口；"
+                                                                 "add 不需要它（目标不存在保护仍在）",
                                                "after_digests": "可选：应用后的文件摘要"
                                                                 "（输入值不参与校验；一般留空由入口按实况回填记录）",
                                                "reference_dispositions": "delete/disable 可选：已解除依赖的处置条目"
-                                                                         " [{task_id, path, released}]；活动任务仍引用目标时"
-                                                                         "被拦并给先解除/推迟/替代出口"}},
+                                                                         " [{task_id, path, released}]，只能处理本次 "
+                                                                         "old_paths 所列规则；无关规则处置会被拒绝并回显 "
+                                                                         "allowed_paths；活动任务仍引用目标时被拦并给"
+                                                                         "先解除/推迟/替代出口"}},
                     "example": "wf.py spec-update --task \"<id>\" --changes \"changes.json\" --json"},
     "review-launch": {"purpose": "发起一轮审查（不声明份数：报告按 CLI 名各自到位；实施 CLI 显式声明，缺省复用上一轮）。"
                                  "**正式调用即发起新一轮**：旧的未决轮会被新轮取代；只读现状用 `review-status`，核对请求/外发范围用 `--preview`",
@@ -2783,6 +2790,7 @@ COMMAND_HELP = {
                                                       "填完即用；必填一个输出路径）。路径解析：裸文件名按草稿区、带目录的相对路径按 cwd、"
                                                       "`.wf/` 前缀按项目根；回显 `facts.path` 是绝对路径",
                                "--plan": "逐条 finding 处置（元素形状见 inputs；--plan-draft 生成骨架）", "--unavailable": "不可用声明（与 --plan 互斥）",
+                               "--waiver": "人明确豁免不可用审查的确认文件（by/at/quote/source + round；仅随 --unavailable 使用）",
                                "--register-only": "只登记复核关闭或主会话 finding，不产生结论"
                                                   "（需 --plan 或 --main-review；关闭的硬条件照旧）",
                                "--gap-acceptance": "人接受覆盖缺口的确认文件"
@@ -2835,7 +2843,7 @@ COMMAND_HELP = {
                "args": {"--short": "可选：只输出单行摘要（同一修复态投影 + 明细；业务结论与完整视图一致）",
                         "--task": "可选：只看指定任务（缺省列活动任务；S1 写命令不再从绑定补对象）",
                         "--run": "可选：只看指定实例（含游标与当前任务事实；实例对象只由显式 --run 给出）",
-                        "--deep": "可选：迁移收尾的深度确认（完整 Trellis 结构面/平台目录/宿主配置）；日常业务写只判 `.trellis/`，日常 status 用轻量结果"},
+                        "--deep": "兼容保留；不再触发 Trellis 扫描（Trellis 只在首次接入迁移）"},
                "example": "wf.py status --json"},
     "gate": {"purpose": "按 due 时点只读核对 required 步骤（不写任何记录）",
              "args": {"--due": "可选：before_execute | before_check | before_archive | after_archive（缺省 before_archive）",
@@ -3480,14 +3488,6 @@ def cmd_review_status(ctx, args):
     task = tasks_mod.load_task(ctx.root, task_id)
     if task is None:
         raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
-    legacy = tasks_mod.task_legacy_problem(task)
-    if legacy:
-        return codes.result(
-            "WF_OK",
-            next_=LEGACY_TASK_READONLY_NEXT,
-            facts={"legacy": True, "record_schema": legacy.get("record_schema"),
-                   "current_schema": legacy.get("current_schema"), "task": task_id},
-        )
     round_no = args.value("--round")
     try:
         facts = review_mod.status_of_round(ctx, task, int(round_no) if round_no else None)
@@ -3737,7 +3737,7 @@ COMMAND_FLAGS = {
     "ready": set(),
     "review-accept-unknown": {"--task", "--file", "--batch", "--revoke", "--round", "--slot", "--digest", "--draft", "--out", "--force"},
     "review-context": {"--task", "--round", "--reset", "--as"},
-    "review-decide": {"--task", "--round", "--plan", "--unavailable", "--gap-acceptance",
+    "review-decide": {"--task", "--round", "--plan", "--unavailable", "--waiver", "--gap-acceptance",
                       "--main-review", "--main-review-draft", "--register-only",
                       "--plan-draft", "--force"},
     "review-import": {"--task", "--round", "--as"},
@@ -3854,7 +3854,7 @@ DRAFT_CONFLICTS = {
     # `--changes-draft` 是 `--changes` 的骨架（`--decision` 与 `--no-update` 同给同样会被草稿分支忽略）
     "task-knowledge": {"--changes-draft": ("--changes", "--decision", "--no-update")},
     "review-accept-unknown": {"--draft": ("--file", "--revoke")},
-    "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable"),
+    "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable", "--waiver"),
                       "--plan-draft": ("--plan",)},
     "run": {"--draft": ("--decision", "--plan"),
             "--creation-draft": ("--creation",), "--authorization-draft": ("--authorization",)},
@@ -4242,7 +4242,7 @@ READ_ONLY_BRANCH_VETO = {
     "authorize": {"--file"},
     "judgments": {"--file"},
     "review-accept-unknown": {"--file", "--revoke"},
-    "review-decide": {"--plan", "--main-review", "--unavailable"},
+    "review-decide": {"--plan", "--main-review", "--unavailable", "--waiver"},
     "task-knowledge": {"--changes", "--decision", "--no-update"},
     "spec-update": {"--changes", "--decision"},
     "task-check": {"--decision", "--review-notes",
@@ -4313,7 +4313,7 @@ def _maintenance_block(ctx, argv):
     if state.get("state") == "interrupted":
         exits.append("维护确实卡死：由人按 `wf repair` 的出口处理，不要删标记绕过")
     elif state.get("state") in ("corrupt", "unknown"):
-        exits.append("不要删标记绕过；由人核对现场后走 `wf repair` 预览")
+        exits.append("维护标记损坏或状态未知：不能自动清理；保留原文，由人核对后移走，不要删标记绕过")
     else:
         exits.append("维护确实卡死：由人按 `wf repair` 的出口处理，不要删标记绕过")
     return codes.result(
@@ -4336,11 +4336,6 @@ def main(argv=None):
     _maintenance = _maintenance_block(ctx, argv)
     if _maintenance is not None:
         return emit(_maintenance, json_output="--json" in argv)
-    _command = _first_command(argv)
-    _trellis = trellis_mod.minimal_gate(ctx.root, _command,
-                                        read_only=_declared_read_only(_command, argv))
-    if _trellis is not None:
-        return emit(_trellis, json_output="--json" in argv)
     try:
         payload = dispatch(ctx, argv)
     except CliError as exc:

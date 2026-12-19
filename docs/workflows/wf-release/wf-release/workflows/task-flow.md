@@ -73,7 +73,7 @@
 - 时点：归档前（before_archive，仅复杂任务适用）
 - enforcement: `wflib/review.py::decide`（判定）＋ `wflib/gates.py::verify_step`（核验结果与当前 check 绑定）
 - 动作：当前对象有一份或多份审查报告，审查者**建议**另开独立 reviewer 会话（同一 CLI 的新会话即可；人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都靠人自觉，只作 `facts.advisory`，不是完成条件）；机制只核报告有效性：结构/锚点/摘要/关闭证据/主会话复核，且锚点与当前 Check 一致。**报告是辅助证据**（判断口径只在 `wf-repair-loop` 0 节）。
-- 出口：报告缺失或输入不成立/锚点失配 → `WF_REVIEW_INVALID`；环境不足 → `WF_REVIEW_UNAVAILABLE`；审查给出的正当不通过 → `WF_REVIEW_FAILED`。
+- 出口：报告缺失或输入不成立/锚点失配 → `WF_REVIEW_INVALID`；环境不足 → `WF_REVIEW_UNAVAILABLE`（无豁免；人明确签发 `--waiver` 后按已豁免收尾）；审查给出的正当不通过 → `WF_REVIEW_FAILED`。
 
 ### task.knowledge-disposed [required · once]
 
@@ -83,6 +83,7 @@
   Check 收尾无知识提议（未写 knowledge、changes 为空、且无实际知识变更记录
   `knowledge_activity`）时自动记 `no-update`（`default=no-proposals`，`task-check` 的
   `facts.knowledge_default` 可见，不按复杂度分流）；有提议或执行过 `spec-update` 仍走 `task-knowledge`。
+  存在未完成的 `spec.update` 局部恢复计划时不得自动记 `no-update`；该计划不占用任务级 `pending_operation`、不阻断 Check/停止/暂停/恢复；归档预览会显示它，正式归档前必须先完成或经人明确放弃任务。
   `spec-update` 会清除自动 `no-update`（含 Finish 期变更回 Check）；`task-knowledge --decision updated`
   可省略 `--changes`，从已记录的 `knowledge_activity` 派生变更集合。
 - 出口：缺处置记录 → `WF_ACTION_INCOMPLETE`（AI 在授权内补 `task-knowledge`）；字段缺失 → `WF_RECORD_INVALID`。

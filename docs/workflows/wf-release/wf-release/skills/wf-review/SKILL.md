@@ -23,7 +23,7 @@ user-invoked: true
 
 由人打开的顺序独立 review CLI 会话调用。**只写暂存目录**，不写项目树、不改源码、不提交。
 
-**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用。**另开一个独立 reviewer 会话即可：同一 CLI 的新会话也算；换不同 agent/CLI 更好，但不是前置**；机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核），独立性只进 `facts.advisory`、不阻断判定。完整口径见设计稿 §6.5。轻量任务的外部审查可选，但发起后未关闭 blocking 仍进归档门禁；`--unavailable` 只用于“一个 reviewer CLI 都起不来”。不要为找“不同 CLI”反复探测；当前环境只有一个 CLI 时，用同一 CLI 的新会话继续。**一个 reviewer 会话可以连续服务多轮**（每轮重跑 `review-context` 取本轮材料与骨架），不必每轮开新会话。
+**适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用。**另开一个独立 reviewer 会话即可：同一 CLI 的新会话也算；换不同 agent/CLI 更好，但不是前置**；机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核），独立性只进 `facts.advisory`、不阻断判定。完整口径见设计稿 §6.5。轻量任务的外部审查可选，但发起后未关闭 blocking 仍进归档门禁；`--unavailable` 只用于“一个 reviewer CLI 都起不来”：无豁免时复杂任务仍为硬门槛，只有人明确签发的 `--waiver`（`by: human:<来源>`/`at`/`quote`/`source`/`round`，绑定当前 Check）才允许继续收尾。不要为找“不同 CLI”反复探测；当前环境只有一个 CLI 时，用同一 CLI 的新会话继续。**一个 reviewer 会话可以连续服务多轮**（每轮重跑 `review-context` 取本轮材料与骨架），不必每轮开新会话。
 
 ## 输入（任务 id 与轮次）
 
@@ -67,7 +67,7 @@ user-invoked: true
 6. 材料目录**只读不改**：材料是纯派生数据（`review-context` 按当前 Check 重出，每次覆盖同一批字节），
    没有材料身份/manifest（材料身份已退役），报告也不写 `materials.identity`。要按当前对象重取材料就重跑 `review-context`；
    缺材料就补读到仓库、写 `read-scope`。新鲜度只由锚点判——锚点没变，报告继续有效。
-7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = `<!-- wf-review-agent:v1 status=done -->` + `<!-- wf-review-report:v1 -->` + JSON 块（骨架由默认生成）；旧协议报告 = 头部状态行 + Markdown 正文 + 唯一协议块（只有 `--full` 才生成旧骨架并写到 `report_path`）：
+7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = `<!-- wf-review-agent:v1 status=done -->` + `<!-- wf-review-report:v1 -->` + JSON 块（骨架由默认生成；旧协议报告没有可用入口，不要寻找不存在的旧骨架生成旗标）：
 
 ```
 <!-- wf-review-agent:v1 status=done -->
