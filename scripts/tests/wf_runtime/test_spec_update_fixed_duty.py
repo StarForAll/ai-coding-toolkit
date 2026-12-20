@@ -11,6 +11,7 @@
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -251,3 +252,140 @@ class SharedKnowledgeIndexTest(unittest.TestCase):
             json.dumps({"id": "t-b", "title": "t-b", "status": "in_progress"}), encoding="utf-8")
         self.assertEqual(tasks_mod.shared_knowledge_index(
             self.ctx, "t-a", [".wf/spec/index.md"]), {})
+
+    def test_corrupt_peer_record_is_reported_without_blocking_other_writers(self):
+        """旁系损坏记录写进 unreadable 事实，其他可解析写者继续计算。"""
+        directory = self.root / ".wf" / "tasks" / "t-c"
+        directory.mkdir(parents=True)
+        (directory / "task.json").write_text(json.dumps({
+            "id": "t-c", "title": "t-c", "status": "in_progress",
+            "knowledge_activity": [{"operation": "spec.update"}],
+        }), encoding="utf-8")
+        (self.root / ".wf" / "tasks" / "t-b" / "task.json").write_text(
+            "{broken", encoding="utf-8")
+        facts = tasks_mod.shared_knowledge_index(
+            self.ctx, "t-a", [".wf/spec/index.md"])
+        self.assertEqual(facts.get("paths"), [".wf/spec/index.md"])
+        self.assertEqual([item["task"] for item in facts.get("tasks") or []], ["t-c"])
+        unreadable = facts.get("unreadable") or []
+        self.assertEqual(len(unreadable), 1)
+        self.assertEqual(unreadable[0]["task"], "t-b")
+        self.assertEqual(unreadable[0]["path"], ".wf/tasks/t-b/task.json")
+        self.assertIn("invalid json", unreadable[0]["reason"])
+        self.assertTrue(facts.get("uncertain"))
+
+    def test_corrupt_only_is_not_collapsed_into_no_shared_tasks(self):
+        """有损坏记录但没有可解析写者时，不得返回 {}（不能折成“没有共享任务”）。"""
+        (self.root / ".wf" / "tasks" / "t-b" / "task.json").write_text(
+            "{broken", encoding="utf-8")
+        facts = tasks_mod.shared_knowledge_index(
+            self.ctx, "t-a", [".wf/spec/index.md"])
+        self.assertNotEqual(facts, {})
+        self.assertEqual(facts.get("paths"), [".wf/spec/index.md"])
+        self.assertEqual(facts.get("tasks"), [])
+        self.assertTrue(facts.get("unreadable"))
+        self.assertTrue(facts.get("uncertain"))
+
+    def test_corrupt_peer_does_not_affect_task_without_shared_index(self):
+        """当前任务不提交共享结构文件时不读取旁系记录，也不产生共享索引事实。"""
+        (self.root / ".wf" / "tasks" / "t-b" / "task.json").write_text(
+            "{broken", encoding="utf-8")
+        self.assertEqual(tasks_mod.shared_knowledge_index(
+            self.ctx, "t-a", [".wf/spec/rules/t-a.md"]), {})
+
+
+class SharedStructureMissingReferencesTest(unittest.TestCase):
+    """共享索引/checklist 新增指针引用的规则文件必须随本次提交或已在 HEAD 入库。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "tests@example.com")
+        _git(self.root, "config", "user.name", "tests")
+        os.makedirs(self.root / ".wf" / "spec" / "rules", exist_ok=True)
+        (self.root / ".wf" / "spec" / "index.md").write_text(
+            "# spec 索引\n\n## 规则\n", encoding="utf-8")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "init")
+        self.ctx = SimpleNamespace(root=str(self.root))
+
+    def _add_pointer(self, rule=".wf/spec/rules/a.md"):
+        (self.root / rule).write_text("# rule\n", encoding="utf-8")
+        with open(self.root / ".wf" / "spec" / "index.md", "a", encoding="utf-8") as handle:
+            handle.write(f"- [a.md]({rule})\n")
+
+    def test_new_pointer_without_rule_in_commit_or_head_is_missing(self):
+        self._add_pointer()
+        problems = tasks_mod.shared_structure_missing_references(
+            self.ctx, [".wf/spec/index.md"])
+        self.assertEqual(problems, [{
+            "structure": ".wf/spec/index.md",
+            "referenced": ".wf/spec/rules/a.md",
+            "reason": "referenced file is not in this commit or HEAD",
+            "owner_task": None,
+        }])
+
+    def test_new_pointer_with_rule_in_commit_is_clean(self):
+        self._add_pointer()
+        self.assertEqual(tasks_mod.shared_structure_missing_references(
+            self.ctx, [".wf/spec/index.md", ".wf/spec/rules/a.md"]), [])
+
+    def test_pointer_to_file_already_in_head_is_clean(self):
+        (self.root / ".wf" / "spec" / "rules" / "a.md").write_text("# rule\n", encoding="utf-8")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "add rule")
+        with open(self.root / ".wf" / "spec" / "index.md", "a", encoding="utf-8") as handle:
+            handle.write("- [a.md](.wf/spec/rules/a.md)\n")
+        self.assertEqual(tasks_mod.shared_structure_missing_references(
+            self.ctx, [".wf/spec/index.md"]), [])
+
+    def test_missing_reference_reports_owner_task(self):
+        self._add_pointer()
+        directory = self.root / ".wf" / "tasks" / "t-b"
+        directory.mkdir(parents=True)
+        (directory / "task.json").write_text(json.dumps({
+            "id": "t-b", "status": "in_progress",
+            "knowledge_activity": [{"operation": "spec.update",
+                                    "written_paths": [".wf/spec/rules/a.md"]}],
+        }), encoding="utf-8")
+        problems = tasks_mod.shared_structure_missing_references(
+            self.ctx, [".wf/spec/index.md"], "t-a")
+        self.assertEqual(problems[0]["owner_task"], "t-b")
+
+    def _commit_linked_rule(self):
+        (self.root / ".wf" / "spec" / "rules" / "a.md").write_text("# rule\n", encoding="utf-8")
+        with open(self.root / ".wf" / "spec" / "index.md", "a", encoding="utf-8") as handle:
+            handle.write("- [a.md](.wf/spec/rules/a.md)\n")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "link rule")
+
+    def test_deleted_rule_without_index_update_is_dangling(self):
+        self._commit_linked_rule()
+        (self.root / ".wf" / "spec" / "rules" / "a.md").unlink()
+        problems = tasks_mod.shared_structure_missing_references(
+            self.ctx, [".wf/spec/rules/a.md"])
+        self.assertTrue(any(
+            item["structure"] == ".wf/spec/index.md"
+            and item["referenced"] == ".wf/spec/rules/a.md"
+            and "deleted" in item["reason"]
+            for item in problems), problems)
+
+    def test_deleted_rule_with_index_update_is_clean(self):
+        self._commit_linked_rule()
+        (self.root / ".wf" / "spec" / "rules" / "a.md").unlink()
+        index = self.root / ".wf" / "spec" / "index.md"
+        index.write_text("\n".join(line for line in index.read_text(encoding="utf-8").splitlines()
+                                   if "rules/a.md" not in line) + "\n", encoding="utf-8")
+        self.assertEqual(tasks_mod.shared_structure_missing_references(
+            self.ctx, [".wf/spec/rules/a.md", ".wf/spec/index.md"]), [])
+
+    def test_unrelated_old_dangling_link_is_not_blocked(self):
+        index = self.root / ".wf" / "spec" / "index.md"
+        with open(index, "a", encoding="utf-8") as handle:
+            handle.write("- [old.md](.wf/spec/rules/old.md)\n")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "old dangling")
+        self.assertEqual(tasks_mod.shared_structure_missing_references(
+            self.ctx, [".wf/spec/index.md"]), [])

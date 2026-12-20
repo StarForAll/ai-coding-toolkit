@@ -88,6 +88,7 @@ class FixedCommitExpectationTest(unittest.TestCase):
         self.assertTrue(done["committed"])
         self.assertEqual(git(self.root, "show", "HEAD:a.txt").stdout, "v2-original\n")
 
+
     def test_failed_commit_hook_keeps_expected_for_modified_content(self):
         (self.root / "a.txt").write_text("v2-original\n", encoding="utf-8")
         expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
@@ -105,6 +106,183 @@ class FixedCommitExpectationTest(unittest.TestCase):
         done = tasks._commit_paths(self.root, ["a.txt"], "wf: complete t1",
                                    expected_ids=expected)
         self.assertTrue(done["committed"])
+
+
+class HistoricalLandingTest(unittest.TestCase):
+    """业务提交已落地但后续提交改了同一文件时，仍须按历史提交核实落地事实。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        git(self.root, "init", "-q")
+        (self.root / "a.txt").write_text("v1\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "init")
+        self.base = git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+    def test_later_same_file_commit_does_not_hide_landed_business_commit(self):
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm",
+            "wf: complete t1\n\nwf-task: t1\nwf-chain-head: act1")
+        (self.root / "a.txt").write_text("v3 later\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "later same-file commit")
+        plan = {
+            "operation": "task.archive",
+            "action_id": "act1",
+            "head_before": self.base,
+            "segments": {"business": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        self.assertTrue(tasks._plan_segment_landed(
+            self.root, plan, "business", "t1"))
+        self.assertTrue(tasks._plan_irreversible_landed(self.root, plan, "t1"))
+        self.assertTrue(tasks._plan_landed_since_head(
+            self.root, plan, "business", "t1"))
+        self.assertFalse(tasks._plan_irreversible_landed(self.root, plan, "other-task"))
+
+    def test_untagged_commit_with_same_content_is_not_proof(self):
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "unrelated commit")
+        plan = {
+            "operation": "task.archive",
+            "action_id": "act1",
+            "head_before": self.base,
+            "segments": {"business": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        self.assertFalse(tasks._plan_segment_landed(
+            self.root, plan, "business", "t1"))
+
+    def test_prefixed_subject_with_task_trailer_is_recognized(self):
+        """commit-msg hook 加工标题后，稳定 trailer + 固定内容仍能识别落地提交。"""
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm",
+            "TICKET-1 wf: complete t1\n\nwf-task: t1\nwf-chain-head: act1")
+        plan = {
+            "operation": "task.archive",
+            "action_id": "act1",
+            "head_before": self.base,
+            "segments": {"business": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        self.assertTrue(tasks._plan_segment_landed(
+            self.root, plan, "business", "t1"))
+
+    def test_unreadable_history_is_unknown_not_replaceable(self):
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        plan = {
+            "operation": "task.archive",
+            "action_id": "act1",
+            "head_before": "0" * 40,
+            "segments": {"business": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        self.assertEqual(tasks._plan_segment_landing_state(
+            self.root, plan, "business", "t1"), "unknown")
+        self.assertEqual(tasks._plan_irreversible_landing_state(
+            self.root, plan, "t1"), "unknown")
+        self.assertFalse(tasks._plan_segment_landed(
+            self.root, plan, "business", "t1"))
+
+    def test_historical_commit_with_extra_path_is_violating(self):
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        (self.root / "extra.txt").write_text("smuggled\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm",
+            "wf: complete t1\n\nwf-task: t1\nwf-chain-head: act1")
+        plan = {
+            "operation": "task.archive",
+            "action_id": "act1",
+            "head_before": self.base,
+            "segments": {"business": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        detail = tasks._plan_segment_landing_detail(self.root, plan, "business", "t1")
+        self.assertEqual(detail["state"], "violating")
+        self.assertEqual(detail["extra"], ["extra.txt"])
+        self.assertFalse(tasks._plan_segment_landed(
+            self.root, plan, "business", "t1"))
+
+    def test_other_action_commit_is_not_this_operation(self):
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm",
+            "wf: complete t1\n\nwf-task: t1\nwf-chain-head: other-action")
+        plan = {
+            "operation": "task.archive",
+            "action_id": "act1",
+            "head_before": self.base,
+            "segments": {"business": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        self.assertEqual(tasks._plan_segment_landing_state(
+            self.root, plan, "business", "t1"), "not_landed")
+
+
+class HistoricalViolationRegistrationTest(unittest.TestCase):
+    """恢复发现的异常提交进入 commit_failure，人工处置后可解除，不必重写历史。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        git(self.root, "init", "-q")
+        (self.root / "a.txt").write_text("v1\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "init")
+        self.base = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        (self.root / "extra.txt").write_text("smuggled\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm",
+            "wf: complete t1\n\nwf-task: t1\nwf-chain-head: act1")
+        self.bad = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        self.plan = {
+            "operation": "task.archive", "action_id": "act1",
+            "head_before": self.base,
+            "segments": {"business": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        self.task_path = self.root / ".wf" / "tasks" / "t1"
+        self.task_path.mkdir(parents=True)
+        self.task = {
+            "schema_version": 2, "id": "t1", "status": "in_progress",
+            "phase": "finish", "revision": 0,
+            "pending_operation": {
+                "schema": 1, "operation": "task.archive",
+                "action": {"id": "act1"}, "plan": self.plan,
+            },
+        }
+        records.write_json(str(self.task_path / "task.json"), self.task)
+        self.ctx = type("Ctx", (), {"root": str(self.root)})()
+
+    def test_recovery_violation_is_recorded_and_resolvable(self):
+        detail = tasks._plan_segment_landing_detail(
+            self.root, self.plan, "business", "t1", task=self.task)
+        self.assertEqual(detail["state"], "violating")
+        with self.assertRaises(tasks.TaskError) as caught:
+            tasks._raise_plan_landing_violation(
+                self.ctx, detail, "t1", "task.archive")
+        self.assertTrue(caught.exception.facts.get("failure_fact_saved_locally"))
+        self.assertFalse(caught.exception.facts.get("failure_fact_git_persisted"))
+        self.assertEqual(caught.exception.facts.get("failure_fact_persistence"),
+                         "local_worktree_only")
+        self.assertNotIn("failure_fact_persisted", caught.exception.facts)
+        saved = records.load_json(str(self.task_path / "task.json"))
+        self.assertEqual(saved["commit_failure"]["commit"], self.bad)
+        # 人工 revert 并恢复固定内容后，同一解除判据应让历史提交不再阻断
+        reverted = git(self.root, "revert", "--no-edit", self.bad)
+        self.assertEqual(reverted.returncode, 0, reverted.stderr)
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        fresh = records.load_json(str(self.task_path / "task.json"))
+        after = tasks._plan_segment_landing_detail(
+            self.root, self.plan, "business", "t1", task=fresh)
+        self.assertNotEqual(after["state"], "violating")
 
 
 class TaskRecordCommitProvenanceTest(unittest.TestCase):

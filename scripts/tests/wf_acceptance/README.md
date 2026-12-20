@@ -32,9 +32,13 @@ python3 scripts/tests/wf_acceptance/run.py --only C01      # 单个场景
 python3 scripts/tests/wf_acceptance/run.py --keep          # 保留临时项目根（排障）
 python3 scripts/tests/wf_acceptance/run.py --deploy release
 python3 scripts/tests/wf_acceptance/run.py --deploy dev --only P08
+python3 scripts/tests/wf_acceptance/run.py --jobs 4        # 并行场景（默认 min(4, CPU)）
 ```
 
 - `--deploy dev`（默认）：`scripts/wf-dev-deploy.py` 把**当前源码树**部署到临时项目。
+- `--jobs N`：并行执行 N 个场景（默认 `min(4, CPU)`；`--jobs 1` 串行）。每个场景由独立
+  工作进程执行并独占 `env.root/<场景名>` 临时根，隔离 `os.environ`、进程缓存与项目目录；
+  报告仍按场景选择顺序汇总。完整 `wf_runtime` 的 fixture lease 并发限制不适用于本套件。
 - `--deploy release`：用 `docs/workflows/wf-release/install.py` 安装**当前发行树**；
   该树会随版本 bump 前进，**不能**用它代表某个历史版本。
 - `--deploy wf-vX.Y.Z`：按作者侧不可变来源清单 `historical_sources.json` 登记的

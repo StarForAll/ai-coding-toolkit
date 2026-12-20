@@ -127,6 +127,125 @@ class StartupProbeTest(unittest.TestCase):
         cand = next(item for item in findings if item.get("step") == "candidates")
         self.assertEqual(cand["status"], "ok")
 
+    def test_unrelated_retained_wip_is_peer_fact_not_workspace_blocked(self):
+        """旁系保留 WIP 与当前任务触碰面不相交 → peer_wip，不得报 workspace=blocked。"""
+        ctx = self._ctx()
+        task = {"id": "2026-" + "a" * 32, "status": "in_progress", "phase": "execute",
+                "plan": {"touch_paths": ["docs/**"]},
+                "entry_snapshot": {"touch_paths": ["docs/**"]}}
+        foreign = [{"task": "2026-" + "b" * 32, "paths": ["src/calc.py"],
+                    "pending": [], "registered": True}]
+        with mock.patch.object(tasks, "dependency_blockers", return_value=[]), \
+                mock.patch.object(tasks, "_reassess_empty_set", return_value={}), \
+                mock.patch.object(tasks, "iter_tasks", return_value=[]), \
+                mock.patch("wflib.cli.wip_blockers", return_value=foreign):
+            findings = tasks.startup_check(ctx, task)
+        workspace = next(item for item in findings if item.get("step") == "workspace")
+        self.assertEqual(workspace["status"], "ok")
+        self.assertEqual(workspace["blocking"], [])
+        self.assertEqual([item["paths"] for item in workspace.get("peer_wip") or []],
+                         [["src/calc.py"]])
+        self.assertTrue(workspace["peer_wip"][0].get("peer_wip"))
+
+    def test_intersecting_retained_wip_stays_blocked(self):
+        """与当前任务触碰面相交的保留 WIP 保持明确 blocked 语义。"""
+        ctx = self._ctx()
+        task = {"id": "2026-" + "a" * 32, "status": "in_progress", "phase": "execute",
+                "plan": {"touch_paths": ["src/**"]},
+                "entry_snapshot": {"touch_paths": ["src/**"]}}
+        foreign = [{"task": "2026-" + "b" * 32, "paths": ["src/calc.py"],
+                    "pending": [], "registered": True}]
+        with mock.patch.object(tasks, "dependency_blockers", return_value=[]), \
+                mock.patch.object(tasks, "_reassess_empty_set", return_value={}), \
+                mock.patch.object(tasks, "iter_tasks", return_value=[]), \
+                mock.patch("wflib.cli.wip_blockers", return_value=foreign):
+            findings = tasks.startup_check(ctx, task)
+        workspace = next(item for item in findings if item.get("step") == "workspace")
+        self.assertEqual(workspace["status"], "blocked")
+        self.assertEqual([item["paths"] for item in workspace["blocking"]],
+                         [["src/calc.py"]])
+        self.assertIn("next", workspace)
+
+    def test_unregistered_peer_wip_intersecting_is_still_peer_fact(self):
+        """未登记的同伴在途交付保持既有语义：即使相交也只作 peer_wip，不阻断本任务。"""
+        ctx = self._ctx()
+        task = {"id": "2026-" + "a" * 32, "status": "in_progress", "phase": "execute",
+                "plan": {"touch_paths": ["src/**"]},
+                "entry_snapshot": {"touch_paths": ["src/**"]}}
+        foreign = [{"task": "2026-" + "b" * 32, "paths": ["src/calc.py"],
+                    "pending": [], "registered": False}]
+        with mock.patch.object(tasks, "dependency_blockers", return_value=[]), \
+                mock.patch.object(tasks, "_reassess_empty_set", return_value={}), \
+                mock.patch.object(tasks, "iter_tasks", return_value=[]), \
+                mock.patch("wflib.cli.wip_blockers", return_value=foreign):
+            findings = tasks.startup_check(ctx, task)
+        workspace = next(item for item in findings if item.get("step") == "workspace")
+        self.assertEqual(workspace["status"], "ok")
+        self.assertEqual(workspace["blocking"], [])
+        self.assertEqual([item["paths"] for item in workspace.get("peer_wip") or []],
+                         [["src/calc.py"]])
+
+    def test_literal_touch_path_with_brackets_does_not_match_peer_wip(self):
+        """触碰面是真实字面路径（含 `[id]`）时按 match_repo 判定，不把同形路径算相交。"""
+        ctx = self._ctx()
+        literal = "app/items/[id]/page.tsx"
+        target = Path(ctx.root, literal)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x\n", encoding="utf-8")
+        task = {"id": "2026-" + "a" * 32, "status": "in_progress", "phase": "execute",
+                "plan": {"touch_paths": [literal]},
+                "entry_snapshot": {"touch_paths": [literal]}}
+        foreign = [{"task": "2026-" + "b" * 32, "paths": ["app/items/i/page.tsx"],
+                    "pending": [], "registered": True}]
+        with mock.patch.object(tasks, "dependency_blockers", return_value=[]), \
+                mock.patch.object(tasks, "_reassess_empty_set", return_value={}), \
+                mock.patch.object(tasks, "iter_tasks", return_value=[]), \
+                mock.patch("wflib.cli.wip_blockers", return_value=foreign):
+            findings = tasks.startup_check(ctx, task)
+        workspace = next(item for item in findings if item.get("step") == "workspace")
+        self.assertEqual(workspace["status"], "ok")
+        self.assertEqual(workspace["blocking"], [])
+        self.assertEqual([item["paths"] for item in workspace.get("peer_wip") or []],
+                         [["app/items/i/page.tsx"]])
+
+    def test_scope_error_fails_closed_for_registered_wip(self):
+        """当前触碰面读不出时，登记保留 WIP 保守按相交处理并给出 scope_error 事实。"""
+        ctx = self._ctx()
+        task = {"id": "2026-" + "a" * 32, "status": "in_progress", "phase": "execute"}
+        foreign = [{"task": "2026-" + "b" * 32, "paths": ["src/calc.py"],
+                    "pending": [], "registered": True}]
+        with mock.patch.object(tasks, "dependency_blockers", return_value=[]), \
+                mock.patch.object(tasks, "_reassess_empty_set", return_value={}), \
+                mock.patch.object(tasks, "iter_tasks", return_value=[]), \
+                mock.patch.object(tasks, "approved_touch_paths",
+                                  side_effect=tasks.TaskError("WF_RECORD_INVALID",
+                                                              {"reason": "bad snapshot"})), \
+                mock.patch("wflib.cli.wip_blockers", return_value=foreign):
+            findings = tasks.startup_check(ctx, task)
+        workspace = next(item for item in findings if item.get("step") == "workspace")
+        self.assertEqual(workspace["status"], "blocked")
+        self.assertIn("scope_error", workspace)
+        self.assertEqual([item["paths"] for item in workspace["blocking"]],
+                         [["src/calc.py"]])
+
+    def test_registered_pending_without_paths_remains_blocking(self):
+        """登记项只有 disposition.pending、没有可过滤路径时仍保守进入 blocking。"""
+        ctx = self._ctx()
+        task = {"id": "2026-" + "a" * 32, "status": "in_progress", "phase": "execute",
+                "plan": {"touch_paths": ["docs/**"]},
+                "entry_snapshot": {"touch_paths": ["docs/**"]}}
+        foreign = [{"task": "2026-" + "b" * 32, "paths": [],
+                    "pending": [{"reason": "去向未落实"}], "registered": True}]
+        with mock.patch.object(tasks, "dependency_blockers", return_value=[]), \
+                mock.patch.object(tasks, "_reassess_empty_set", return_value={}), \
+                mock.patch.object(tasks, "iter_tasks", return_value=[]), \
+                mock.patch("wflib.cli.wip_blockers", return_value=foreign):
+            findings = tasks.startup_check(ctx, task)
+        workspace = next(item for item in findings if item.get("step") == "workspace")
+        self.assertEqual(workspace["status"], "blocked")
+        self.assertEqual(workspace["blocking"][0].get("pending"),
+                         [{"reason": "去向未落实"}])
+
 
 if __name__ == "__main__":
     unittest.main()

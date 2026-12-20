@@ -758,3 +758,24 @@ def run_scenario(scenario, env):
     except Exception as exc:  # noqa: BLE001 — 驱动缺陷与被测缺陷分开报告
         return {"name": scenario.name, "title": scenario.title, "status": "error",
                 "detail": f"{exc}\n{traceback.format_exc()}"}
+
+
+def run_scenario_process(payload):
+    """并行运行器的工作进程入口：每个场景独占自己的临时根。
+
+    场景之间不共享项目目录；单独进程同时隔离 `os.environ`（例如 N05 需要临时移除
+    Git 身份变量）和进程级缓存，避免串行/并发语义漂移。
+    """
+    import importlib
+
+    name, base_root, deploy, keep = payload
+    scenarios_mod = importlib.import_module("wf_acceptance.scenarios")
+    scenario = next((item for item in scenarios_mod.REGISTRY if item.name == name), None)
+    if scenario is None:
+        return {"name": name, "title": name, "status": "error",
+                "detail": f"unknown scenario: {name}"}
+    env = Environment(root=os.path.join(base_root, name), deploy=deploy, keep=keep)
+    try:
+        return run_scenario(scenario, env)
+    finally:
+        env.cleanup()

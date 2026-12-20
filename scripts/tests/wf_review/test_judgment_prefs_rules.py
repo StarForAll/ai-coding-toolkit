@@ -96,7 +96,7 @@ class StandardDriftTest(unittest.TestCase):
                                                   "paths_digest": "p"}}}}
             with self.assertRaises(Exception) as caught:
                 review.standard_drift_gate(Ctx(), task)
-            self.assertIn("WF_SEMANTIC_DECISION", str(caught.exception))
+            self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
 
             task_with_judgment = dict(task, judgments=[{"kind": "标准变更", "decision": "接受"}])
             positions = review.standard_drift_gate(Ctx(), task_with_judgment)

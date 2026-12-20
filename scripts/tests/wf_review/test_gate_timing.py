@@ -147,7 +147,7 @@ class CliEntryPointsTest(unittest.TestCase):
 class DriftUnavailableTest(unittest.TestCase):
     """锚点算不出来时，门禁必须交人，不能折叠成"没有漂移"（审查 a-P1）。"""
 
-    def test_missing_parts_is_a_decision_not_a_pass(self):
+    def test_missing_parts_is_record_error_not_a_pass(self):
         from wflib import review
 
         class Ctx:
@@ -155,9 +155,9 @@ class DriftUnavailableTest(unittest.TestCase):
 
         with self.assertRaises(Exception) as caught:
             review.standard_drift_gate(Ctx(), {"id": "t1", "check": {"anchor": {}}})
-        self.assertIn("WF_SEMANTIC_DECISION", str(caught.exception))
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
-    def test_anchor_error_is_a_decision(self):
+    def test_anchor_error_is_record_error_not_a_pass(self):
         from wflib import check as check_mod, review
 
         class Ctx:
@@ -169,7 +169,7 @@ class DriftUnavailableTest(unittest.TestCase):
             with self.assertRaises(Exception) as caught:
                 review.standard_drift_gate(Ctx(), {"id": "t1",
                                                    "check": {"anchor": {"parts": {"spec_versions": []}}}})
-            self.assertIn("WF_SEMANTIC_DECISION", str(caught.exception))
+            self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
         finally:
             check_mod.anchor_parts = original
 

@@ -8,7 +8,7 @@
 断言：
 1. 产生 verdict 必须带主会话复核；缺复核 → `WF_REVIEW_INVALID`；
 2. 覆盖 = 主会话复核 ∪ 主会话采信的报告；两者都未覆盖才是缺口；
-3. 全部轴未覆盖 → 输入不成立（`WF_REVIEW_INVALID`）；
+3. 全部轴未覆盖 → 不产生结论（`WF_SEMANTIC_DECISION`，不折叠成通过）；
 4. 部分未覆盖且无人接受 → 需人裁决档（`WF_SEMANTIC_DECISION`）；
 5. 人接受缺口（`by/at/quote/source + round + axes`）→ 可产生判定，接受记录入库；
 6. 主会话 `fail` 必须指回未关闭 blocking；`pass` 不能覆盖未关闭 blocking；
@@ -352,7 +352,8 @@ class GapAcceptanceTest(unittest.TestCase):
     def _decision(self, **overrides):
         decision = {"by": "human:xzc", "at": "2026-11-12T00:00:00Z",
                     "quote": "我接受这些轴这次没看，理由：材料不足", "source": "user-declared",
-                    "task": "t1", "round": 1, "axes": ["contract"]}
+                    "task": "t1", "round": 1, "axes": ["contract"],
+                    "check_id": "c1", "check_anchor": ANCHOR}
         decision.update(overrides)
         return decision
 
@@ -1248,7 +1249,7 @@ class DecideMainReviewTest(DecideHarness):
             with self.subTest(**kwargs), self.assertRaises(review.ReviewError) as caught:
                 review.decide(SimpleNamespace(root=self.root), {"id": "t1"}, 1,
                               gap_acceptance_path="gap.json", **kwargs)
-            self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
+            self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
 
     def test_cli_flags_reach_the_decide_entry(self):
         """`--main-review` / `--gap-acceptance` 必须真的接线到 decide。"""

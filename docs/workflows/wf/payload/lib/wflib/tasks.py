@@ -1908,16 +1908,77 @@ def startup_check(ctx, task=None, *, exclude_ids=()):
 
         foreign = cli_mod.wip_blockers(ctx.root,
                                        exclude_scope={"kind": "task", "id": task.get("id")})
-        # 只有**登记过**的保留 WIP（`registered=True`，即对方 stop --keep 留下的）才配
-        # `blocked`；同伴任务正常的未提交交付只是并行事实（2026-12-08 盲审 P4：
-        # 此前任何在途任务的未提交交付都会让本会话的 status 报 workspace blocked）。
-        _registered = [item for item in (foreign or []) if item.get("registered")]
-        _peer = [item for item in (foreign or []) if not item.get("registered")]
-        findings.append({"step": "workspace", "status": "blocked" if _registered else "ok",
-                         "blocking": _registered,
-                         **({"peer_wip": _peer,
-                             "note": "同伴任务的正常在途交付：只作事实，不是本任务的阻断"}
-                            if _peer else {})})
+        # 先按当前任务的批准触碰面过滤：只有**登记过**的保留 WIP（`registered=True`，即
+        # 对方 stop --keep 留下的）且与当前任务实际范围相交时才是阻断；不相交的保留 WIP
+        # 与同伴任务正常的在途交付（未登记）都只作 peer_wip 事实，不得用
+        # workspace=blocked 这种会被 AI 当作写入门禁的强语义（2026-12-08 盲审 P4 人裁）。
+        # 范围无法确定时 fail-closed（登记保留 WIP 全部按相交处理）。写命令的实际门禁
+        # 不在这里改变。
+        from . import paths as _paths_mod
+
+        try:
+            _mine = [str(pattern) for pattern in (approved_touch_paths(task) or [])]
+            _scope_error = None
+        except Exception as exc:      # noqa: BLE001 — 范围读不出时保守地按相交处理
+            _mine = []
+            _scope_error = f"{type(exc).__name__}: {exc}"
+
+        def _in_scope(path):
+            if _scope_error is not None:
+                return True
+            return any(_paths_mod.match_repo(ctx.root, pattern, str(path))
+                       for pattern in _mine)
+
+        _blocking = []
+        _peer = []
+        for item in foreign or []:
+            if not isinstance(item, dict):
+                continue
+            _paths = [str(path) for path in (item.get("paths") or [])]
+            _pending = list(item.get("pending") or [])
+            if not item.get("registered"):
+                # 未登记的同伴在途交付：保持既有语义，只作并行事实，不阻断本任务。
+                _peer_entry = dict(item)
+                _peer_entry["paths"] = _paths
+                if _pending:
+                    _peer_entry["pending"] = _pending
+                _peer_entry["peer_wip"] = True
+                _peer.append(_peer_entry)
+                continue
+            _hit = [path for path in _paths if _in_scope(path)]
+            _miss = [path for path in _paths if path not in _hit]
+            if _hit or _pending:
+                _entry = dict(item)
+                _entry["paths"] = _hit
+                if _pending:
+                    _entry["pending"] = _pending
+                _blocking.append(_entry)
+            if _miss:
+                _peer_entry = dict(item)
+                _peer_entry["paths"] = _miss
+                _peer_entry["peer_wip"] = True
+                _peer.append(_peer_entry)
+        _finding = {"step": "workspace",
+                    "status": "blocked" if _blocking else "ok",
+                    "blocking": _blocking}
+        if _peer:
+            _finding["peer_wip"] = _peer
+            _finding["other_task_wip"] = _peer
+            _finding["note"] = (
+                "与当前任务批准触碰面相交的登记保留 WIP 见 blocking；不相交的保留 WIP 与"
+                "同伴任务正常在途交付见 peer_wip/other_task_wip：只作事实，不阻断本任务")
+        if _scope_error is not None:
+            _finding["scope_error"] = _scope_error
+            _finding["note"] = ("当前任务批准触碰面无法解析，保留 WIP 保守地按相交处理；"
+                                "先修复任务记录/触碰面")
+        if _blocking:
+            _finding["next"] = (
+                "这些保留 WIP 与当前触碰面相交：可先做不相交工作，但在提交/Check 这些路径前"
+                "须按归属处置或确认接手；不要用 reset/clean 丢弃对方或自己的改动")
+            _finding["note"] = (
+                "workspace=blocked 表示这些路径与当前任务触碰面相交（不是 task-start 门禁）："
+                "开工可继续，提交/Check 这些路径前须处置或确认归属")
+        findings.append(_finding)
     else:
         # 2026-12-04 盲审（r45 P5）：绑定对象是实例时，诊断面不该报“没有绑定对象”——
         # 用实例游标所指的任务做依赖/工作区检查；确实没有当前任务才报事实。
@@ -2343,7 +2404,7 @@ def uncovered_commit_paths(pending, granted, root=None):
             if not _covered_by_grants(item, granted, root, candidates=pending)]
 
 
-def changes_persisted_fact(ctx, task, commit_result=None):
+def changes_persisted_fact(ctx, task, commit_result=None, expected_paths=None):
     """归档提交后的后置核验：**按实际提交的 blob** 判持久化（唯一实现）。
 
     `commit_result` 给定时以这次提交的**实际路径**为判据：仍然待交付、却不在这次提交里的
@@ -2352,7 +2413,8 @@ def changes_persisted_fact(ctx, task, commit_result=None):
     Git hook/并行会话说过的同一句"提交后工作树变脏"曾被判成持久化失败）。
     不给 `commit_result` 时保持提交前的旧口径（授权覆盖判据）。
     """
-    pending = pending_delivery_paths(ctx, task)
+    pending = (list(expected_paths) if expected_paths is not None
+               else pending_delivery_paths(ctx, task))
     committed = None
     if isinstance(commit_result, dict) and commit_result.get("committed"):
         committed = sorted({str(item) for item in (commit_result.get("paths") or [])})
@@ -4578,6 +4640,9 @@ def _run_start_verifications(ctx, task):
         if not check_mod._must_run_verification(verification, referenced):
             continue
         invocation = verification.get("invocation") or {}
+        # 开工验证的输入内容身份必须在执行前固定：锁外跑完后若输入被别的动作改写，
+        # 锁内重核会看到差异，不能沿用旧绿结果推进。
+        _input_state = check_mod.start_verification_input_state(ctx, task, verification)
         if invocation.get("kind") == "manual":
             # 2026-12-05（批 3 C1）：manual 项也带声明摘要。此前它不带，而锁内复核对**全部**
             # 返回项比对 `definition_digest`（见下方"锁内不再重跑"段），于是 manual 项恒判过期
@@ -4587,6 +4652,9 @@ def _run_start_verifications(ctx, task):
             results.append({"verification_id": verification.get("id"), "kind": "manual",
                             "status": "human_required",
                             "criterion": invocation.get("criterion"),
+                            "input_refs": _input_state["refs"],
+                            "inputs": _input_state["inputs"],
+                            "inputs_digest": _input_state["digest"],
                             "definition_digest": records.plain_digest(verification)})
             continue
         cwd = verification.get("cwd") or "."
@@ -4625,6 +4693,9 @@ def _run_start_verifications(ctx, task):
                              "output": ""})
         results.append({"verification_id": verification.get("id"), "kind": "argv",
                         "exit_code": result.returncode,
+                        "input_refs": _input_state["refs"],
+                        "inputs": _input_state["inputs"],
+                        "inputs_digest": _input_state["digest"],
                         # 执行时那条**声明**的摘要（原样取 plan 项，不重新拼装）：锁内据此
                         # 核对"跑过的就是当前声明的"（2026-12-05 复核：同 id 改命令不能沿用
                         # 旧结果；用重拼形式会让 cwd 归一差异把同一条命令误判成变过）。
@@ -5062,7 +5133,16 @@ def _touch_overlap_facts(ctx, task_id, task):
     unexpanded = []
     unreadable = []
     for path in sorted(_glob.glob(join(base, "*/task.json"))):
-        other = records.load_json(path, None)
+        try:
+            other = records.load_json(path, None)
+        except (records.RecordInvalid, OSError, UnicodeError) as exc:
+            # 旁系记录损坏只作事实（不阻断当前任务的归档草稿）；记录路径与原因便于处置。
+            unreadable.append({
+                "task": os.path.basename(os.path.dirname(path)),
+                "path": os.path.relpath(path, str(ctx.root)).replace(os.sep, "/"),
+                "reason": str(exc),
+            })
+            continue
         if not isinstance(other, dict) or other.get("id") == task_id:
             continue
         if other.get("status") != "in_progress":
@@ -5350,6 +5430,36 @@ def cmd_task_start(ctx, args):
                                 {"reason": "verification definitions changed during task-start",
                                  "stale": _stale},
                                 next_="规划在开工期间变化：重跑 task-start（锁外重新验证，不在锁内跑慢命令）")
+            # 定义没变也要重核输入内容身份：锁外运行期间别的动作可能改写了验证读过的文件。
+            # 输入变化时不得沿用旧绿结果推进；与规划变化一样退回重跑（不在锁内重跑慢命令）。
+            from . import check as _start_check_mod
+
+            _current_vers = {item.get("id"): item
+                             for item in (task.get("plan") or {}).get("verifications") or []
+                             if isinstance(item, dict)}
+            _changed_inputs = []
+            for _result_entry in start_results_outside:
+                _vid = _result_entry.get("verification_id")
+                _ver = _current_vers.get(_vid)
+                if _ver is None:
+                    continue
+                _now_input = _start_check_mod.start_verification_input_state(ctx, task, _ver)
+                if _result_entry.get("inputs_digest") != _now_input["digest"]:
+                    _changed_inputs.append({
+                        "verification_id": _vid,
+                        "recorded": _result_entry.get("inputs_digest"),
+                        "current": _now_input["digest"],
+                        "inputs": _now_input["inputs"],
+                    })
+            if _changed_inputs:
+                raise TaskError("WF_VERIFICATION_UNREADY", {
+                    "reason": "verification inputs changed during task-start",
+                    "changed": _changed_inputs,
+                    "exits": [
+                        "重跑 `task-start`：锁外按当前输入重新验证，不沿用旧绿结果",
+                        "若输入本应稳定：恢复被改动的输入文件后再重跑 task-start",
+                    ],
+                }, next_="输入在开工验证期间发生变化：重跑 task-start（锁外按当前输入重新验证）")
             start_results = start_results_outside
         else:
             start_results = _run_start_verifications(ctx, task)
@@ -7531,6 +7641,8 @@ def cmd_task_abandon(ctx, args):
             ctx, task_id, decision, command="task-abandon",
             out=args.value("--out"), force=args.flag("--force"),
             extra_facts={"disposition_draft": disposition,
+                         "shared_missing_references":
+                             preview.get("shared_missing_references") or [],
                          **({("pending_spec_update"
                               if _pending_op.get("operation") == "spec.update"
                               else "pending_operation"): _pending_op}
@@ -7702,7 +7814,15 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     existing_plan = _task_commit_plan(task)
     same_operation = _pending_operation_matches(task, "task.abandon")
     if existing_plan is not None and not same_operation:
-        if _plan_irreversible_landed(ctx.root, existing_plan):
+        _landing_detail = _plan_irreversible_landing_detail(
+            ctx.root, existing_plan, task_id, task=task)
+        _landing = _landing_detail["state"]
+        if _landing == "violating":
+            _raise_plan_landing_violation(ctx, _landing_detail, task_id, "task.abandon")
+        if _landing == "unknown":
+            _raise_plan_landing_unknown(ctx.root, existing_plan, task_id,
+                                        existing_plan.get("operation") or "task.abandon")
+        if _landing == "landed":
             raise TaskError("WF_ACTION_INCOMPLETE", {
                 "reason": "another unfinished operation already landed its commit",
                 "task": task_id, "operation": existing_plan.get("operation"),
@@ -7712,8 +7832,16 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             }, next_="先完成已落地的原操作剩余步骤")
     if same_operation and (existing_plan.get("authorization") or {}).get(
             "decision_digest") != decision_digest:
-        if (not _plan_irreversible_landed(ctx.root, existing_plan)
-                and existing_plan.get("head_before") == actions.head_of(ctx.root)):
+        # 是否允许换成新决定只看原操作有没有产生不可逆业务副作用；分支上由无关提交
+        # 推进的 HEAD 不构成原操作的副作用（未落地内容的旧计划可安全被新决定替换）。
+        _landing_detail = _plan_irreversible_landing_detail(
+            ctx.root, existing_plan, task_id, task=task)
+        _landing = _landing_detail["state"]
+        if _landing == "violating":
+            _raise_plan_landing_violation(ctx, _landing_detail, task_id, "task.abandon")
+        if _landing == "unknown":
+            _raise_plan_landing_unknown(ctx.root, existing_plan, task_id, "task.abandon")
+        if _landing == "not_landed":
             same_operation = False
         else:
             raise TaskError("WF_RECORD_INVALID", {
@@ -7729,7 +7857,17 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         fixed_changes = list(changes_seg.get("paths") or sorted(to_commit))
         changes_expected = dict(changes_seg.get("expected_ids") or {})
         fixed_record_files = dict((plan.get("segments") or {}).get("record", {}).get("files") or {})
-        changes_landed = _plan_landed_since_head(ctx.root, plan, "changes")
+        _changes_detail = _plan_landed_since_head_detail(
+            ctx.root, plan, "changes", task_id, task=task)
+        _changes_state = _changes_detail["state"]
+        if _changes_state == "violating":
+            _raise_plan_landing_violation(ctx, _changes_detail, task_id, "task.abandon")
+        if _changes_state == "unknown":
+            _raise_plan_landing_unknown(ctx.root, plan, task_id, "task.abandon")
+        changes_landed = _changes_state == "landed"
+        if not changes_landed:
+            _ensure_abandon_shared_structure_refs(
+                ctx, task_id, fixed_changes, resume_plan=True)
         if not changes_landed:
             _ok_early, _early_facts = _verify_fixed_record_files(
                 ctx.root, path, fixed_record_files, task_id=task_id)
@@ -7740,6 +7878,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         changes_landed = False
         fixed_changes = sorted(to_commit)
         changes_expected = delivery_blob_ids(ctx.root, fixed_changes) if fixed_changes else {}
+        _ensure_abandon_shared_structure_refs(ctx, task_id, fixed_changes)
         old_rel_now = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
         projected, fixed_record_files = _record_group_git_files(ctx.root, path)
         if projected is None or fixed_record_files is None:
@@ -7801,7 +7940,8 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             changes_commit = lock_mod.outside(
                 lock_handle, ctx.root,
                 lambda: _commit_paths(ctx.root, fixed_changes,
-                                      f"wf: abandon {task_id}\n\nwf-task: {task_id}",
+                                      f"wf: abandon {task_id}\n\nwf-task: {task_id}"
+                                      f"{_chain_trailer(task)}",
                                       expected_ids=changes_expected),
                 holder_hint="task-abandon")
         except TaskError as exc:
@@ -7949,6 +8089,8 @@ def _abandon_preview(ctx, task):
         "task": {"id": task.get("id"), "status": task.get("status"), "phase": task.get("phase"),
                  "terminal": task.get("terminal")},
         "uncommitted": uncommitted,
+        "shared_missing_references": shared_structure_missing_references(
+            ctx, uncommitted, task.get("id")),
         "attributed_paths": attributed,
         "downstream": sorted(downstream),
         "unfinished_rework": sorted(unfinished_rework),
@@ -8035,7 +8177,10 @@ def _moved_from(root, rel):
 
 def _chain_trailer(task):
     """K9：把记录写链的链头写进提交 trailer（只承诺可检出，不承诺防伪造）。"""
-    head = ((task.get("write_mark") or {}).get("action_id")) or (task.get("action") or {}).get("id")
+    # 当前动作优先：归档业务/记录提交发生在动作仍 applying 时，write_mark 可能还是上一个
+    # 动作（Check/Plan），用它会写错本次操作的稳定标识，恢复时无法按 action_id 定位提交。
+    head = ((task.get("action") or {}).get("id")
+            or (task.get("write_mark") or {}).get("action_id"))
     return f"\nwf-chain-head: {head}" if head else ""
 
 
@@ -8522,15 +8667,21 @@ def pending_operation_projection(root, task):
     operation = plan.get("operation") or (_pending_operation(task) or {}).get("operation")
     segment = {"task.archive": "business", "session.stop": "commit",
                "task.abandon": "changes"}.get(operation)
-    landed = bool(segment and _plan_segment_landed(root, plan, segment))
+    landing_detail = (_plan_segment_landing_detail(root, plan, segment, task.get("id"),
+                                                   task=task)
+                      if segment else {"state": "not_landed"})
+    landing_state = landing_detail["state"]
+    landed = landing_state == "landed"
     action = _pending_operation_action(task, operation) or (
         task.get("action") if isinstance(task.get("action"), dict) else {})
     return {
         "operation": operation,
         "action_state": (action or {}).get("state"),
-        "business_landed": landed,
+        "business_landed": (None if landing_state in ("unknown", "violating") else landed),
+        "landing_state": landing_state,
         "head_before": plan.get("head_before"),
-        "stage": ("record" if landed else "business"),
+        "stage": ("record" if landed
+                  else ("business" if landing_state == "not_landed" else landing_state)),
     }
 
 
@@ -8544,12 +8695,31 @@ def pending_operation_next(task, projection=None):
                 f"`spec-update --task {task_id} --changes <原变更文件>` 完成剩余步骤；"
                 "该计划不阻断 Check/暂停/恢复，但正式归档前必须先完成或经人明确确认放弃任务")
     if operation == "task.archive":
+        if projection.get("landing_state") == "violating":
+            return ("归档操作尚未完成，且原业务提交的内容/范围与固定计划不符："
+                    "先按 `wf inspect` 核对提交的 changed/extra 并合法处置，不要只补记录或重复提交")
+        if projection.get("landing_state") == "unknown":
+            return (f"归档操作尚未完成，但原业务段是否已落地无法从历史核实："
+                    f"先按 `wf inspect` / `wf repair` 核对 Git 历史与任务记录，"
+                    f"不要把未知当作未落地或替换原计划")
         return (f"归档操作尚未完成（业务段{'已提交、记录待落地' if projection.get('business_landed') else '未落地'}）："
                 f"重入 `archive --task {task_id}`（沿用同一决定；不重复已完成的业务提交）")
     if operation == "session.stop":
+        if projection.get("landing_state") == "violating":
+            return ("收工操作尚未完成，且原提交的内容/范围与固定计划不符："
+                    "先按 `wf inspect` 核对提交的 changed/extra 并合法处置，不要替换原计划")
+        if projection.get("landing_state") == "unknown":
+            return ("收工操作尚未完成，但原提交是否已落地无法从历史核实："
+                    "先按 `wf inspect` / `wf repair` 核对 Git 历史与任务记录，不要替换原计划")
         return (f"收工操作尚未完成：重入 `stop --task {task_id} --decision <同一决定>`"
                 "（恢复首次固定内容或新决定才可推进）")
     if operation == "task.abandon":
+        if projection.get("landing_state") == "violating":
+            return ("放弃操作尚未完成，且原提交的内容/范围与固定计划不符："
+                    "先按 `wf inspect` 核对提交的 changed/extra 并合法处置，不要替换原计划")
+        if projection.get("landing_state") == "unknown":
+            return ("放弃操作尚未完成，但原提交是否已落地无法从历史核实："
+                    "先按 `wf inspect` / `wf repair` 核对 Git 历史与任务记录，不要替换原计划")
         return (f"放弃操作尚未完成：重入 `task-abandon --task {task_id}`"
                 "（沿用原决定与逐项处置；不重复已完成的业务提交）")
     return None
@@ -8577,31 +8747,201 @@ def _expected_head_matches(root, expected_ids):
     return all(actual.get(path) == identity for path, identity in expected_ids.items())
 
 
-def _plan_segment_landed(root, plan, segment):
+def _commit_chain_head(message):
+    for line in (message or "").splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("wf-chain-head:"):
+            return stripped.split(":", 1)[1].strip()
+    return None
+
+
+def _plan_segment_landing_detail(root, plan, segment, task_id=None, task=None):
+    """核实该段固定内容是否曾作为本次操作的提交落地，返回状态与提交核对事实。
+
+    状态：landed / not_landed / unknown / violating。
+    - 用计划里的 `action_id` + 提交的 `wf-chain-head` 定位同一次操作的提交；`wf-task`
+      仍表达任务归属；标题只作辅助信息（commit-msg hook 可加工）。
+    - 命中后复用正常提交的范围/内容核对：提交树里的固定路径身份必须匹配，且提交相对
+      父提交不能带出固定清单之外的路径；不符返回 violating，不能当作已核实业务段。
+    - 历史读不到返回 unknown，不能当作未落地或可替换旧计划的依据。
+    """
     seg = ((plan or {}).get("segments") or {}).get(segment) or {}
-    return _expected_head_matches(root, seg.get("expected_ids"))
+    expected_ids = seg.get("expected_ids")
+    if not isinstance(expected_ids, dict) or not expected_ids:
+        return {"state": "not_landed"}
+    head_before = (plan or {}).get("head_before")
+    if not task_id:
+        return {"state": "unknown", "reason": "missing task id"}
+    action_id = (plan or {}).get("action_id")
+    if not action_id:
+        return {"state": "unknown", "reason": "plan has no action_id"}
+    # 原操作的提交可能已被后续提交覆盖内容：按稳定提交标记 + 固定路径内容在计划起点
+    # 之后的历史里核实它确实落地过；今天的 HEAD 内容不冒充历史。
+    if head_before:
+        commits = scope.commits_since(root, head_before)
+        if commits is None:
+            return {"state": "unknown", "reason": "history before plan is unreadable"}
+    else:
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "rev-list",
+                               "--reverse", "HEAD"], cwd=str(root),
+                              capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            return {"state": "unknown", "reason": "history is unreadable"}
+        commits = [line.strip() for line in (proc.stdout or "").splitlines()
+                   if line.strip()]
+    for sha in commits:
+        message = scope.commit_message(root, sha)
+        if scope.commit_trailer_task(message) != str(task_id):
+            continue
+        chain = _commit_chain_head(message)
+        if chain != str(action_id):
+            continue
+        actual = _commit_tree_ids(root, sha, sorted(expected_ids))
+        changed = sorted(path for path in expected_ids
+                         if actual.get(path) != expected_ids.get(path))
+        committed_paths = scope.commit_paths(root, sha)
+        if committed_paths is None:
+            return {"state": "unknown", "reason": f"commit paths unreadable: {sha}"}
+        extra = sorted(path for path in committed_paths if path not in expected_ids)
+        if changed or extra:
+            # 已证明的违规若已由人合法处置（记录里的 commit_failure 同一提交且内容已恢复），
+            # 不把历史坏提交继续当作当前违规；按当前 HEAD 是否已满足固定内容继续判定。
+            failure = (task or {}).get("commit_failure") if isinstance(task, dict) else None
+            if isinstance(failure, dict) and failure.get("commit") == sha:
+                resolution = _commit_failure_resolution(root, task, failure)
+                if resolution.get("state") == "resolved":
+                    if _expected_head_matches(root, expected_ids):
+                        return {"state": "landed", "commit": sha,
+                                "resolved_violation": True}
+                    return {"state": "not_landed", "resolved_violation": True}
+            return {
+                "state": "violating",
+                "commit": sha,
+                "changed": changed,
+                "extra": extra,
+                "expected": {path: expected_ids.get(path) for path in changed},
+                "authorized": sorted(expected_ids),
+            }
+        return {"state": "landed", "commit": sha}
+    return {"state": "not_landed"}
 
 
-def _plan_landed_since_head(root, plan, segment):
-    """该段的固定内容已经在 HEAD 满足，且 HEAD 确实从计划起点前移过。"""
+def _plan_segment_landing_state(root, plan, segment, task_id=None, task=None):
+    return _plan_segment_landing_detail(root, plan, segment, task_id, task)["state"]
+
+
+def _plan_segment_landed(root, plan, segment, task_id=None):
+    """该段的固定内容是否曾作为本次操作的提交落地（不是只看今天的 HEAD）。"""
+    return _plan_segment_landing_state(root, plan, segment, task_id) == "landed"
+
+
+def _plan_landed_since_head_detail(root, plan, segment, task_id=None, task=None):
+    """HEAD 已前移时，该段固定内容是否落地（含 violating 事实）。"""
     if not isinstance(plan, dict):
-        return False
+        return {"state": "not_landed"}
     head_now = actions.head_of(root)
     if not head_now or head_now == plan.get("head_before"):
-        return False
-    return _plan_segment_landed(root, plan, segment)
+        return {"state": "not_landed"}
+    return _plan_segment_landing_detail(root, plan, segment, task_id, task)
 
 
-def _plan_irreversible_landed(root, plan):
-    """该操作是否已经产生不可逆的 Git 业务副作用。"""
+def _plan_landed_since_head_state(root, plan, segment, task_id=None, task=None):
+    return _plan_landed_since_head_detail(root, plan, segment, task_id, task)["state"]
+
+
+def _plan_landed_since_head(root, plan, segment, task_id=None):
+    """该段的固定内容已经落地（当前 HEAD 或计划起点后的历史提交），且 HEAD 已前移。"""
+    return _plan_landed_since_head_state(root, plan, segment, task_id) == "landed"
+
+
+def _plan_irreversible_landing_detail(root, plan, task_id=None, task=None):
+    """该操作是否已经产生不可逆的 Git 业务副作用（含 violating 事实）。"""
     if not isinstance(plan, dict):
-        return False
+        return {"state": "not_landed"}
     operation = plan.get("operation")
     segment = {"task.archive": "business", "session.stop": "commit",
                "task.abandon": "changes"}.get(operation)
-    if segment and _plan_segment_landed(root, plan, segment):
-        return True
-    return False
+    if not segment:
+        return {"state": "not_landed"}
+    return _plan_segment_landing_detail(root, plan, segment, task_id, task)
+
+
+def _plan_irreversible_landing_state(root, plan, task_id=None, task=None):
+    return _plan_irreversible_landing_detail(root, plan, task_id, task)["state"]
+
+
+def _plan_irreversible_landed(root, plan, task_id=None):
+    """该操作是否已经产生不可逆的 Git 业务副作用。"""
+    return _plan_irreversible_landing_state(root, plan, task_id) == "landed"
+
+
+def _raise_plan_landing_unknown(root, plan, task_id, operation):
+    """历史读不到时明确报未知，不把未知当作未落地或可替换旧计划的依据。"""
+    raise TaskError("WF_HISTORY_UNRESOLVED", {
+        "reason": "original operation landing state cannot be verified from history",
+        "task": task_id, "operation": operation,
+        "head_before": (plan or {}).get("head_before"),
+        "head": actions.head_of(root),
+        "exits": [
+            "核对 head_before 是否仍在当前历史中（历史改写/浅克隆会读不到）；修复历史或记录锚点后重试",
+            "按 `wf inspect` / `wf repair` 核对；不要把未知当作未落地或可替换原计划",
+        ],
+    }, next_="原操作是否已落地无法从历史核实：先核对 Git 历史与任务记录，不要替换原计划或重复提交")
+
+
+def _raise_plan_landing_violation(ctx, detail, task_id, operation):
+    """历史提交命中本次动作但内容/范围不符：复用正常提交核对的违规报告。"""
+    root = ctx.root
+    changed = list(detail.get("changed") or [])
+    extra = list(detail.get("extra") or [])
+    code = "WF_PERSISTENCE_FAILED" if changed else "WF_COMMIT_NOT_AUTHORIZED"
+    facts = {
+        "reason": "historical operation commit does not match the fixed plan",
+        "task": task_id, "operation": operation, "commit": detail.get("commit"),
+        "changed": changed, "extra": extra,
+        "expected": detail.get("expected") or {},
+        "authorized": list(detail.get("authorized") or []),
+        "paths": changed or extra,
+        "rolled_back": False, "head_moved": True,
+        "head": actions.head_of(root),
+        "exits": [
+            "按 `wf inspect` 核对该提交的 changed/extra 与固定计划；不要当作已核实业务段只补记录",
+            "由人合法处置该提交（revert/重置或恢复被核过字节）后重新核实；不自动改写历史",
+        ],
+    }
+    exc = TaskError(
+        code, facts,
+        next_="原操作提交内容/范围与固定计划不符：先按 inspect 核对并合法处置，不要只补记录或重复提交")
+    # 恢复时发现的偏离必须进入与正常提交失败相同的 commit_failure 事实，后续人工
+    # revert/恢复预期内容才能由同一解除判据核实，而不是反复扫描同一历史提交。
+    path = task_dir(root, task_id)
+    if path is not None:
+        try:
+            fresh = records.load_json(os.path.join(str(path), "task.json"))
+        except Exception:      # noqa: BLE001 — 记录读不出时仍报告原始违规
+            fresh = None
+        existing = fresh.get("commit_failure") if isinstance(fresh, dict) else None
+        if not (isinstance(existing, dict) and existing.get("commit") == detail.get("commit")):
+            stage = {"task.archive": "archive.business",
+                     "session.stop": "stop.wip",
+                     "task.abandon": "abandon.changes"}.get(operation, operation)
+            try:
+                failure = _save_task_commit_failure(
+                    ctx, task_id, path, stage, operation, exc)
+            except Exception as save_exc:      # noqa: BLE001 — 不掩盖原始违规
+                facts["failure_fact_saved_locally"] = False
+                facts["failure_fact_git_persisted"] = False
+                facts["failure_fact_persistence"] = "none"
+                facts["failure_fact_error"] = str(save_exc)
+            else:
+                facts["failure_fact_saved_locally"] = True
+                facts["failure_fact_git_persisted"] = False
+                facts["failure_fact_persistence"] = "local_worktree_only"
+                facts["failure_fact_boundary"] = (
+                    "commit_failure 已写入当前工作树的 task.json，尚未进入 Git 历史；"
+                    "同一工作树的新会话可读，换检出或干净克隆读不到")
+                facts["commit_failure"] = failure
+    raise exc
 
 
 def _index_tree_ids(root, paths):
@@ -9444,6 +9784,31 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     # 不恢复就把用户的分块暂存换成了整份内容（实测）。所以**在任何索引写入之前**
     # （含下面的 `git add -f`）留一份快照，只在提交失败时按它逐路径恢复。
     index_before = _index_snapshot(root, staging, git, _spec)
+    # `git add` 之前这些路径的工作树身份：它既决定本次 add 会写进索引的内容，也用来区分
+    # "本次操作写出的索引"与"之后外部进程（如用户 git add -p）重新暂存的索引"。
+    def _under_staging(path):
+        return any(path == item or path.startswith(str(item).rstrip("/") + "/")
+                   for item in staging)
+
+    _scope_paths = sorted({
+        path for path in expected_ids if _under_staging(path)
+    } | {
+        path for path in staging
+        if not os.path.isdir(join(root, path)) and _under_staging(path)
+    })
+
+    def _identity_tuple(identity):
+        if identity is None:
+            return None
+        if not isinstance(identity, str) or ":" not in identity:
+            return ("unreadable", str(identity))
+        mode, _, blob = identity.partition(":")
+        return (mode, blob)
+
+    expected_after = {
+        path: _identity_tuple(identity)
+        for path, identity in delivery_blob_ids(root, _scope_paths).items()
+    }
     # 2026-12-05 人裁（E-2）：**可选**。默认尊重用户 `.gitignore`，只有显式
     # `--include-check-logs` 才把最后一轮 Check 日志 `git add -f` 越过 ignore；
     # 无论哪种都不改 `.gitignore`、不触发规则文件确认（该确认已退役）。历史轮次始终按 log_digest 可核、原文不入库。
@@ -9470,13 +9835,19 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
             add = git("add", "-A", "--", *[_spec(item) for item in keep])
             to_add = keep
         if add.returncode != 0:
-            restored, restore_detail = _restore_index(root, index_before, staging, git, _spec)
-            raise TaskError("WF_PERSISTENCE_FAILED", {
+            restored, restore_detail = _restore_index(
+                root, index_before, staging, git, _spec, expected_after=expected_after)
+            facts = {
                 "command": "git add", "stderr": add.stderr[-500:],
                 "index_restored": restored, "index_restore_detail": restore_detail,
                 "exits": (["暂存失败；索引已按操作前的状态恢复，修正路径/权限后重入"]
                           if restored else
-                          ["暂存失败且索引恢复未通过回读核对：按 facts 里的快照人工核对暂存区后再重入"])})
+                          ["暂存失败且索引恢复未通过回读核对：按 facts 里的快照人工核对暂存区后再重入"])}
+            if (restore_detail or {}).get("preserved"):
+                facts["index_preserved_external"] = restore_detail["preserved"]
+                facts["exits"].append(
+                    "本次操作之后被外部改过的索引条目已保留并见 index_preserved_external")
+            raise TaskError("WF_PERSISTENCE_FAILED", facts)
     staged = git("status", "--porcelain", "--", *[_spec(item) for item in staging])
     if staged.returncode == 0 and not staged.stdout.strip():
         return {"committed": True, "already_clean": True,
@@ -9488,19 +9859,51 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     # pre-commit 一类的 hook 在 `git commit` **内部**改写并重新暂存文件，任何提交前检查都
     # 看不到；那种偏离由提交后的树核对发现，并把这条引用退回 before_head（不让错误内容
     # 留在分支历史里）。
-    _require_expected_delivery(root, staging, expected_ids)
+    try:
+        _require_expected_delivery(root, staging, expected_ids)
+    except TaskError as exc:
+        # 第二次核对发生在 `git add` 之后：索引已经被本次操作写过（外部进程还可能重新暂存过
+        # 该路径），所以这里必须与 `git add`/`git commit` 失败走同一恢复协议，只按操作前的
+        # 快照恢复本次操作影响的路径。工作树与用户其他暂存都不动；恢复结论只认实际索引回读。
+        restored, restore_detail = _restore_index(
+            root, index_before, staging, git, _spec, expected_after=expected_after)
+        facts = dict(getattr(exc, "facts", None) or {})
+        facts["index_untouched"] = False
+        facts["index_restored"] = restored
+        facts["index_restore_detail"] = restore_detail
+        if (restore_detail or {}).get("preserved"):
+            facts["index_preserved_external"] = restore_detail["preserved"]
+        facts["index_state"] = _index_state(root, git)
+        if restored:
+            facts["exits"] = list(facts.get("exits") or []) + [
+                "索引已按本次操作前的状态恢复本次操作仍拥有的条目；之后被外部改过的条目已保留"
+                "并见 index_restore_detail.preserved（工作树与用户其他暂存未改动）",
+            ]
+        else:
+            facts["exits"] = [
+                "索引恢复未通过回读核对：按 facts.index_restore_detail 与 index_state 人工核对暂存区后再重入",
+                "工作树里的外部修改仍保留；不要用 reset/clean 丢弃它",
+            ]
+        raise TaskError(getattr(exc, "code", None) or "WF_PERSISTENCE_FAILED",
+                        facts, next_=getattr(exc, "next", None)) from exc
     before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     commit = git("commit", "-m", message, "--", *[_spec(item) for item in staging])
     if commit.returncode != 0:
-        restored, restore_detail = _restore_index(root, index_before, staging, git, _spec)
-        raise TaskError("WF_PERSISTENCE_FAILED", {"command": "git commit",
-                                                  "stderr": commit.stderr[-500:],
-                                                  "stdout": commit.stdout[-500:],
-                                                  "index_restored": restored,
-                                                  "index_restore_detail": restore_detail,
-                                                  "exits": (["提交未成功；索引已按提交前的状态恢复，修正提交问题后重入"]
-                                                            if restored else
-                                                            ["提交未成功，索引恢复失败：按 facts 里的快照人工核对暂存区后再重入"])})
+        restored, restore_detail = _restore_index(
+            root, index_before, staging, git, _spec, expected_after=expected_after)
+        facts = {"command": "git commit",
+                 "stderr": commit.stderr[-500:],
+                 "stdout": commit.stdout[-500:],
+                 "index_restored": restored,
+                 "index_restore_detail": restore_detail,
+                 "exits": (["提交未成功；索引已按提交前的状态恢复，修正提交问题后重入"]
+                           if restored else
+                           ["提交未成功，索引恢复失败：按 facts 里的快照人工核对暂存区后再重入"])}
+        if (restore_detail or {}).get("preserved"):
+            facts["index_preserved_external"] = restore_detail["preserved"]
+            facts["exits"].append(
+                "本次操作之后被外部改过的索引条目已保留并见 index_preserved_external")
+        raise TaskError("WF_PERSISTENCE_FAILED", facts)
     sha = _commit_sha(root, commit.stdout, before_head, git)
     tree = _tree_entries(root, sha)
 
@@ -9530,7 +9933,8 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
         rolled_back = _rollback_commit(root, sha, before_head, git)
         restored, restore_detail = (False, {"reason": "commit stays on the branch"})
         if rolled_back:
-            restored, restore_detail = _restore_index(root, index_before, staging, git, _spec)
+            restored, restore_detail = _restore_index(
+                root, index_before, staging, git, _spec, expected_after=expected_after)
         # 固定清单只由**目录**（记录组）构成时，目录里多出的未确认文件属于"提交内容与
         # 预检不一致"，不是"路径越出授权"：用同一个持久化失败码，调用方能补阶段事实。
         under_directory = [path for path in extra
@@ -9549,6 +9953,8 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
                  "authorized": authorized,
                  "head": git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None,
                  "index_state": _index_state(root, git)}
+        if (restore_detail or {}).get("preserved"):
+            facts["index_preserved_external"] = restore_detail["preserved"]
         if changed:
             facts["expected"] = {path: expected_ids.get(path) for path in changed}
         if rolled_back:
@@ -9564,6 +9970,9 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
                 "提交对象的可达性受分支策略保护，不做隐式改写：由人核对 `facts.commit` 的改动，"
                 "决定 `git revert`/重置，或恢复被核过的字节后由人处置该提交",
                 "处理完之前不要重入同一结案命令：它会继续按记录组待提交状态处理"]
+        if (restore_detail or {}).get("preserved"):
+            facts["exits"].append(
+                "本次操作之后被外部改过的索引条目已保留并见 index_preserved_external")
         raise TaskError(code, facts)
     return {"committed": True, "paths": sorted(set(committed) | set(satisfied)),
             "committed_now": committed, "satisfied": satisfied, "head": sha}
@@ -9811,27 +10220,55 @@ def _index_snapshot(root, paths, git, spec):
     return _index_entries(root, paths, git, spec)
 
 
-def _restore_index(root, snapshot, paths, git, spec):
+def _restore_index(root, snapshot, paths, git, spec, *, expected_after=None):
     """按快照恢复这些路径的索引（只在提交失败后调用）。返回 `(ok, detail)`。
 
     唯一判据是**实际索引回读**，不是恢复命令的退出码：
     - 快照里有的条目：写回原 (mode, blob)（不碰工作树）；
     - 快照里没有的条目（本次 add 新增的）：从索引删除（工作树文件保留）；
     - 请求里的目录按展开后的实际条目处理（`update-index` 不展开目录）。
-    恢复后按同一范围回读，逐条与快照比对；不一致即 `ok=False` 并列出差异。
+    `expected_after` 给出本次操作刚写出的索引状态时，只有当前条目仍等于它的路径才归本次
+    操作所有、按快照恢复；当前条目已被外部改过的路径保留现场并列入 `preserved`，不覆盖
+    用户后来做的暂存选择。恢复后按同一范围回读，逐条与期望状态比对；不一致即 `ok=False`
+    并列出差异。
     """
     snapshot = snapshot or {}
     current = _index_entries(root, paths, git, spec)
+    preserved = []
+    if expected_after is not None:
+        expected_after = expected_after or {}
+        preserved = sorted(
+            path for path in set(current) | set(expected_after)
+            if current.get(path) != expected_after.get(path)
+            and current.get(path) != snapshot.get(path))
+    preserved_set = set(preserved)
     lines = []
     for path, entry in sorted(snapshot.items()):
+        if path in preserved_set:
+            continue
         mode, blob = entry
         lines.append(f"{mode} {blob} 0\t{path}")
-    removed = sorted(set(current) - set(snapshot))
+    removed = sorted(path for path in set(current) - set(snapshot)
+                     if path not in preserved_set)
     for path in removed:
         # `--index-info` 的删除行：mode 0 + 空对象 id。按**字面路径**写，
         # 不经 pathspec magic（`update-index` 的路径参数不展开 `:(literal)`）。
         lines.append(f"0 {'0' * 40} 0\t{path}")
-    detail = {"restored": sorted(snapshot), "removed": removed, "problems": []}
+    detail = {"restored": sorted(path for path in snapshot if path not in preserved_set),
+              "removed": removed, "problems": []}
+    if expected_after is not None:
+        detail["preserved"] = [
+            {
+                "path": path,
+                "current": (f"{current[path][0]}:{current[path][1]}"
+                            if path in current else None),
+                "expected_after_operation": (
+                    f"{expected_after[path][0]}:{expected_after[path][1]}"
+                    if path in expected_after else None),
+                "reason": "index entry changed externally after this operation staged it; preserved",
+            }
+            for path in preserved
+        ]
     if lines:
         proc = subprocess.run(["git", "-c", "core.quotePath=false", "update-index", "--index-info"],
                               cwd=str(root), input="\n".join(lines) + "\n",
@@ -9839,14 +10276,20 @@ def _restore_index(root, snapshot, paths, git, spec):
         if proc.returncode != 0:
             detail["problems"].append({"command": "update-index --index-info",
                                        "stderr": (proc.stderr or "")[-300:]})
+    expected_final = dict(snapshot)
+    for path in preserved:
+        if path in current:
+            expected_final[path] = current[path]
+        else:
+            expected_final.pop(path, None)
     after = _index_entries(root, paths, git, spec)
-    if after != snapshot:
-        missing = sorted(set(snapshot) - set(after))
-        unexpected = sorted(set(after) - set(snapshot))
-        changed = sorted(path for path in set(snapshot) & set(after)
-                         if snapshot[path] != after[path])
+    if after != expected_final:
+        missing = sorted(set(expected_final) - set(after))
+        unexpected = sorted(set(after) - set(expected_final))
+        changed = sorted(path for path in set(expected_final) & set(after)
+                         if expected_final[path] != after[path])
         detail["problems"].append({
-            "reason": "index readback does not match the pre-commit snapshot",
+            "reason": "index readback does not match the expected post-restore state",
             "missing": missing, "unexpected": unexpected, "changed": changed})
     return (not detail["problems"]), detail
 
@@ -10669,6 +11112,8 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
     _overlap, _shared = archive_overlap_shared(ctx, task_id, task, _commit_paths)
     # 共享结构文件（索引/两份 checklist）是整文件提交：并行写者的知识条目会被一起带走。
     _shared_knowledge_index = shared_knowledge_index(ctx, task_id, _commit_paths)
+    _shared_missing_references = shared_structure_missing_references(
+        ctx, _commit_paths, task_id)
     # 本次绿依赖、却不随本次提交的验证输入：人在签提交授权前必须看得见——
     # 否则"Check 绿"与"交付提交可复现"在授权时看不出差别（验证读的是共享工作树）。
     from . import check as _check_mod
@@ -10697,6 +11142,23 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
     _preexisting_suggested = [path for path in preexisting_in_scope
                               if path not in _commit_paths]
     preexisting_entry = _entry("commit", _preexisting_suggested) if _preexisting_suggested else None
+    _delivery_evidence = delivery_evidence(
+        ctx, task, sorted(set(_commit_paths) | set(preexisting_in_scope)),
+        overlap=_overlap, classified=classified)
+    _shared_evidence = {item.get("path"): item for item in _delivery_evidence
+                        if isinstance(item, dict)}
+    _shared_detail = []
+    for path in _shared:
+        evidence = _shared_evidence.get(path) or {}
+        _shared_detail.append({
+            "path": path,
+            "other_task_pending": evidence.get("other_task_pending") or [],
+            "other_task_approved": bool(evidence.get("other_task_approved")),
+            "diff_digest": evidence.get("diff_digest"),
+            "included_in_commit": path in set(_commit_paths),
+            "note": ("本次提交按整文件提交该路径，可能带走另一在途任务尚未提交的改动；"
+                     "确认接手整文件后再签，否则先把该路径从 commit 条目移出并按 stop/排除处置"),
+        })
     return {
         "title": task.get("title"),
         "entries": entries,
@@ -10720,13 +11182,13 @@ def _archive_draft(ctx, task_id, include_preexisting=False):
                               "要接手可加入 commits 或 `--include-preexisting`。")),
         "touch_overlap": _overlap,
         "shared_paths": _shared,
+        "shared_paths_detail": _shared_detail,
         # 共享知识结构文件的并行写者（只作事实：索引整文件提交会带上对方未提交的条目）
         "shared_knowledge_index": _shared_knowledge_index,
+        "shared_missing_references": _shared_missing_references,
         # R2：逐路径归属证据——人签"提交这些路径"时看得见每条路径是谁的（本任务触碰面/
         # 开工前就脏/另一在途任务也在交付/面外新增）。只给事实与摘要，不新增门禁。
-        "delivery_evidence": delivery_evidence(
-            ctx, task, sorted(set(_commit_paths) | set(preexisting_in_scope)),
-            overlap=_overlap, classified=classified),
+        "delivery_evidence": _delivery_evidence,
         # 开工后新出现、面外的未提交路径：Check 已作事实回显，收工摘要必须让它跟到人签
         # （2026-12-10 复核：否则"工作树跑绿"会被当成"回归测试已交付"）。
         "unattributed_new": sorted(classified.get("new_since_start") or []),
@@ -10862,11 +11324,17 @@ def _other_pending_by_task(ctx, overlap):
 
 
 def shared_knowledge_index(ctx, task_id, commit_paths):
-    """共享知识结构文件的并行写者事实（`{paths, tasks}`；没有命中时返回 `{}`）。
+    """共享知识结构文件的并行写者事实（`{paths, tasks[, unreadable]}`；没有命中时返回 `{}`）。
 
     索引是**一个整文件**：本任务提交它会连对方已写、尚未提交的条目一起带走（Git 对共享文件
     的既有模型：先归档方提交整文件）。但知识面不在触碰面里、`touch_overlap` 看不到它，
     所以单独给一条事实——只说"这个文件也被别的在途任务改过"，判不判由人/AI 看。
+
+    旁系任务记录逐条读取：单条记录损坏只把该记录作为 `unreadable` 事实列出（任务目录名、
+    相对路径、原因），继续算其余可解析的写者；不能把"有损坏记录"折叠成"没有共享任务"。
+    旁系记录损坏只作 `unreadable`/`uncertain` 事实，不单独阻断当前任务（设计稿 §4.2 /
+    机制稿 §3.5）；实际提交是否缺项由 `shared_structure_missing_references` 按本次索引 diff
+    与提交内容核对。
     """
     from . import spec as spec_mod
 
@@ -10877,8 +11345,18 @@ def shared_knowledge_index(ctx, task_id, commit_paths):
     import glob as _glob
 
     others = []
+    unreadable = []
     for path in sorted(_glob.glob(join(join(ctx.root, TASKS_REL), "*/task.json"))):
-        other = records.load_json(path, None)
+        try:
+            other = records.load_json(path, None)
+        except (records.RecordInvalid, OSError, UnicodeError) as exc:
+            rel = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
+            unreadable.append({
+                "task": os.path.basename(os.path.dirname(path)),
+                "path": rel,
+                "reason": str(exc),
+            })
+            continue
         if not isinstance(other, dict) or other.get("id") == task_id:
             continue
         if other.get("status") != "in_progress":
@@ -10887,9 +11365,183 @@ def shared_knowledge_index(ctx, task_id, commit_paths):
                    for entry in other.get("knowledge_activity") or []):
             continue
         others.append({"task": other.get("id"), "title": other.get("title")})
-    if not others:
+    if not others and not unreadable:
         return {}
-    return {"paths": shared, "tasks": others}
+    result = {"paths": shared, "tasks": others}
+    if unreadable:
+        result.update({
+            "unreadable": unreadable,
+            "uncertain": True,
+            "reason": ("shared knowledge files are being committed while some task records "
+                       "are unreadable; cannot rule out parallel writers"),
+            "exits": [
+                "旁系记录损坏只作事实、不阻断本次归档；可按 `wf inspect` / `wf repair` 另行核对",
+                "提交前核对实际索引 diff 与规则文件：引用文件未入库时由缺项检查阻断",
+            ],
+        })
+    return result
+
+
+def shared_structure_missing_references(ctx, commit_paths, task_id=None):
+    """共享结构文件在本次提交后是否会留下悬空引用。
+
+    两类真实缺项：结构文件新增指针引用的文件既不在本次提交也不在 HEAD；本次提交删除/改名
+    了规则文件，但提交后的结构文件（含未随本次提交的 HEAD 版本）仍保留指向它的旧链接。
+    与本次提交无关的历史悬空链接不作阻断；旁系任务记录损坏本身也不在这里变成阻断。
+    """
+    from . import paths as paths_mod
+    from . import spec as spec_mod
+    import difflib
+
+    commit_set = set(str(item) for item in commit_paths or [])
+    head = actions.head_of(ctx.root)
+    head_tree = _tree_entries(str(ctx.root), head) if head else {}
+    structure_paths = sorted(
+        {f".wf/spec/{name}" for name in spec_mod.SPEC_STRUCTURE_FILES}
+        | {path for path in commit_set if spec_mod.is_structure_file(path)})
+    if not structure_paths:
+        return []
+    deleted = {path for path in commit_set
+               if path in head_tree and not os.path.lexists(join(ctx.root, path))}
+    owners = {}
+    for _path, other in iter_tasks(ctx.root):
+        if not isinstance(other, dict) or other.get("status") != "in_progress":
+            continue
+        if task_id is not None and other.get("id") == task_id:
+            continue
+        written = set()
+        for activity in other.get("knowledge_activity") or []:
+            if not isinstance(activity, dict):
+                continue
+            written.update(str(path) for path in activity.get("written_paths") or [])
+            for change in activity.get("changes") or []:
+                if not isinstance(change, dict):
+                    continue
+                written.update(str(path) for path in change.get("new_paths") or [])
+                written.update(str(path) for path in change.get("old_paths") or [])
+        for path in written:
+            owners.setdefault(path, other.get("id"))
+    def _targets(rel, text):
+        found = []
+        for target in re.findall(r"\]\(([^)\s]+)\)", text or ""):
+            target = target.strip()
+            if (not target.endswith(".md") or "://" in target
+                    or target.startswith("#") or target.startswith("/")
+                    or ".." in target.split("/")):
+                continue
+            if target.startswith(".wf/"):
+                try:
+                    found.append(paths_mod.normalize(target))
+                except Exception:      # noqa: BLE001 — 非项目相对路径不是本检查对象
+                    continue
+            else:
+                base = os.path.dirname(rel)
+                normalized = os.path.normpath(os.path.join(base, target)).replace(os.sep, "/")
+                if not normalized.startswith("../"):
+                    found.append(normalized)
+        return found
+
+    problems = {}
+    for rel in structure_paths:
+        in_commit = rel in commit_set
+        current = None
+        if in_commit:
+            try:
+                with open(join(ctx.root, rel), "r", encoding="utf-8") as handle:
+                    current = handle.read()
+            except OSError:
+                continue
+        head_text = ""
+        if head:
+            proc = subprocess.run(
+                ["git", "-c", "core.quotePath=false", "show", f"{head}:{rel}"],
+                cwd=str(ctx.root), capture_output=True, text=True, check=False)
+            if proc.returncode == 0:
+                head_text = proc.stdout
+        if not in_commit and not head_text:
+            continue
+        post_text = current if in_commit else head_text
+        # 本次提交删除/改名的规则，提交后的结构文件若仍指向它就是新产生的悬空引用。
+        for normalized in _targets(rel, post_text):
+            if normalized in deleted:
+                problems[(rel, normalized, "referenced file is deleted by this commit")] = {
+                    "structure": rel,
+                    "referenced": normalized,
+                    "reason": "referenced file is deleted by this commit",
+                    "owner_task": owners.get(normalized),
+                }
+        if not in_commit:
+            continue
+        added_lines = [
+            line[2:] for line in difflib.ndiff(head_text.splitlines(), current.splitlines())
+            if line.startswith("+ ")
+        ]
+        for line in added_lines:
+            for normalized in _targets(rel, line):
+                if normalized in commit_set:
+                    if normalized in deleted:
+                        problems[(rel, normalized,
+                                  "referenced file is deleted by this commit")] = {
+                            "structure": rel,
+                            "referenced": normalized,
+                            "reason": "referenced file is deleted by this commit",
+                            "owner_task": owners.get(normalized),
+                        }
+                    continue
+                if normalized in head_tree and normalized not in deleted:
+                    continue
+                problems[(rel, normalized,
+                          "referenced file is not in this commit or HEAD")] = {
+                    "structure": rel,
+                    "referenced": normalized,
+                    "reason": "referenced file is not in this commit or HEAD",
+                    "owner_task": owners.get(normalized),
+                }
+    return sorted(problems.values(),
+                  key=lambda item: (item["structure"], item["referenced"], item["reason"]))
+
+
+def _ensure_stop_shared_structure_refs(ctx, task_id, paths, *, resume_plan=False):
+    """stop 实际提交共享结构文件前的只读引用核验；通过后才允许固定计划。"""
+    missing = shared_structure_missing_references(ctx, paths, task_id)
+    if not missing:
+        return
+    exits = [
+        "各自交付：由 AI 按实际 diff 协调共享索引，移除对方在途规则的新增指针"
+        "（拆分索引变更）后重试 stop",
+        "让所属任务先提交/归档该规则后重试；stop 不要求完整 Check，但不能提交悬空引用",
+        "若要暂停而不提交，改用 task-pause（或 stop 的 keep/其他处置）",
+    ]
+    if resume_plan:
+        exits.append("旧计划已固定内容：拆分索引后用包含新内容的新决定重跑 stop（原提交未落地可替换计划）")
+    raise TaskError("WF_RECORD_INVALID", {
+        "reason": "stop commit would leave dangling shared knowledge structure references",
+        "missing_shared_references": missing,
+        "shared_knowledge_index": shared_knowledge_index(ctx, task_id, paths),
+        "stage": "stop.wip",
+        "exits": exits,
+    }, next_="收工提交会让共享索引引用未入库的规则：先拆分索引或让对方先提交，或改用 task-pause")
+
+
+def _ensure_abandon_shared_structure_refs(ctx, task_id, paths, *, resume_plan=False):
+    """放弃时实际提交共享结构文件前的只读引用核验；通过后才允许固定计划。"""
+    missing = shared_structure_missing_references(ctx, paths, task_id)
+    if not missing:
+        return
+    exits = [
+        "各自交付：由 AI 按实际 diff 拆分共享索引、移除对方在途规则的新增指针后重试",
+        "放弃任务仍可保留现场或只提交经授权且引用完整的部分成果：把共享结构文件改为 retain",
+        "或让所属任务先提交/归档该规则后重试",
+    ]
+    if resume_plan:
+        exits.append("旧计划已固定内容：拆分索引后用包含新内容的新决定重跑 task-abandon（原提交未落地可替换计划）")
+    raise TaskError("WF_RECORD_INVALID", {
+        "reason": "abandon commit would leave dangling shared knowledge structure references",
+        "missing_shared_references": missing,
+        "shared_knowledge_index": shared_knowledge_index(ctx, task_id, paths),
+        "stage": "abandon.changes",
+        "exits": exits,
+    }, next_="放弃提交会让共享索引引用未入库的规则：先拆分索引、改为保留现场或让对方先提交")
 
 
 def archive_overlap_shared(ctx, task_id, task, commit_paths):
@@ -11034,9 +11686,17 @@ def archive_draft_summary(task, facts):
     _shared = facts.get("shared_paths") or []
     if _shared:
         lines.append(f"⚠ 与另一在途任务相交的路径: {len(_shared)} 条"
-                     "（可能是对方尚未完成的工作；确认这些改动确属本任务再签）")
+                     "（本次提交会整文件带入，可能包含对方尚未完成的工作；确认接手整文件再签）")
         for item in _shared:
             lines.append(f"  相交: {item}")
+    for item in facts.get("shared_paths_detail") or []:
+        if not isinstance(item, dict):
+            continue
+        lines.append(
+            f"  整文件影响: {item.get('path')}（对方待交付任务: "
+            + ", ".join(str(task) for task in item.get("other_task_pending") or [])
+            + f"；本次提交包含: {item.get('included_in_commit')}；"
+            + f"diff {item.get('diff_digest')}）")
     pre = facts.get("preexisting_in_scope") or []
     if pre:
         lines.append(f"开工前已存在的面内路径: {len(pre)} 条"
@@ -11079,6 +11739,25 @@ def archive_draft_summary(task, facts):
                      + f" 同时被在途任务改过（{_ids}）"
                      "：这是整文件提交，会带上对方已写但未提交的条目——确认对方的规则文件也会"
                      "提交，或等对方先归档")
+    if _shared_index.get("unreadable"):
+        _bad = ", ".join(str(item.get("path") or item.get("task"))
+                         for item in _shared_index.get("unreadable") or [])
+        lines.append("共享知识索引: " + ", ".join(_shared_index.get("paths") or [])
+                     + f" 有无法解析的旁系任务记录（{_bad}）"
+                     "：无法判断是否存在并行写者；只作事实，不单独阻断归档。提交前核对实际索引 "
+                     "diff 与引用规则文件是否会随本次提交入库")
+    _shared_missing = facts.get("shared_missing_references") or []
+    if _shared_missing:
+        lines.append(f"共享结构文件引用了未随本次提交入库的规则文件: {len(_shared_missing)} 条")
+        for item in _shared_missing:
+            owner = item.get("owner_task")
+            lines.append(
+                f"  缺失: {item.get('structure')} -> {item.get('referenced')}"
+                + (f"（所属任务 {owner}）" if owner else ""))
+        lines.append(
+            "  处置：各自交付时由 AI 按实际 diff 协调共享索引（移除对方在途规则的新增指针，"
+            "拆分索引变更）；确需合提时先把规则纳入本任务交付范围并重跑 task-check，"
+            "Check 实际覆盖后再把规则加入 commit 条目确认提交（只追加 subject 会被拒）")
     _evidence_pending = facts.get("unverifiable_evidence_pending") or []
     if _evidence_pending:
         lines.append(f"未判定轮的不可核证据: {len(_evidence_pending)} 条"
@@ -11240,10 +11919,12 @@ def cmd_archive(ctx, args):
                          "unattributed_new_note": draft.get("unattributed_new_note"),
                          "touch_overlap": draft.get("touch_overlap") or {},
                          "shared_paths": draft.get("shared_paths") or [],
+                         "shared_paths_detail": draft.get("shared_paths_detail") or [],
                          # R2：逐路径归属证据（算出来就必须投影出来，否则摘要读不到）。
                          "delivery_evidence": draft.get("delivery_evidence") or [],
                          # 共享知识结构文件（索引/两份 checklist）也被别的在途任务改过：只作事实。
                          "shared_knowledge_index": draft.get("shared_knowledge_index") or {},
+                         "shared_missing_references": draft.get("shared_missing_references") or [],
                          # R4：判定后报告不可核只作事实（判定时的可读要求不变）；
                          # 未判定轮次的不可核证据会阻断归档，必须在人签前面就看见。
                          "evidence_unavailable": _draft_decided,
@@ -11318,7 +11999,17 @@ def cmd_archive(ctx, args):
                           "preexisting_suggested_entry 加入 commits，不接手则保持现状")
         if facts_payload["shared_paths"]:
             next_ += ("；另一个在途任务也把同一路径列为待交付（touch_overlap/shared_paths）："
-                      "提交前逐条确认归属，宽 glob 相交本身只提示检查")
+                      "shared_paths_detail 列出每条路径的对方任务、diff 摘要与是否随本次提交；"
+                      "本次确认会整文件带入，确认接手后再签，否则先把该路径移出 commit 条目并按 stop/排除处置")
+        if (facts_payload["shared_knowledge_index"] or {}).get("unreadable"):
+            next_ += ("；共享知识结构文件存在无法解析的旁系任务记录（见 "
+                      "shared_knowledge_index.unreadable）：只作事实，不单独阻断归档；提交前核对"
+                      "实际索引 diff 与引用规则文件是否入库（发现真实缺项才阻断）")
+        if facts_payload.get("shared_missing_references"):
+            next_ += ("；共享结构文件引用了未随本次提交入库的规则文件（见 "
+                      "shared_missing_references）：各自交付时由 AI 按实际 diff 协调共享索引、"
+                      "移除对方在途规则的新增指针；确需合提时先纳入本任务交付范围并重跑 "
+                      "task-check，Check 覆盖后再把规则加入 commit 条目确认提交（只追加 subject 会被拒）")
         if facts_payload["spec_stale"]:
             next_ += "；已读但过期/extracted 的 spec 见 spec_stale（收工前逐条看影响）"
         if (facts_payload["debug_repeat"] or {}).get("unavailable"):
@@ -11506,43 +12197,7 @@ def cmd_archive(ctx, args):
         if os.path.exists(destination):
             raise TaskError("WF_TARGET_COLLISION", {"destination": os.path.relpath(destination, str(ctx.root))})
         from . import check as check_mod
-
-        unresolved = check_mod.resolve_verifications(ctx, task, "finish")
-        if unresolved:
-            raise TaskError("WF_VERIFICATION_UNREADY",
-                            check_mod.verification_unready_facts(
-                                {"consume_at": "finish", "unresolved": unresolved}))
-        inputs = {"task": task_id, "archive": os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")}
-        pending_action = actions.pending(task)
-        if pending_action and pending_action.get("kind") == "task.archive":
-            action = pending_action
-            action["state"] = "applying"
-            task["action"] = action
-            save_task(ctx.root, path, task)
-        else:
-            task, action = _start_task_action(ctx, path, task, "task.archive", holder, inputs,
-                                              ["preflight", "commit_business", "final_gate", "write_terminal",
-                                               "move", "persist", "verify"])
-        grant_paths = [path for grant in grants for path in _subject_paths(grant.get("subject"))]
-        # 提交入口按**实际待交付文件**核对，不按授权清单原样展开：目录/glob 授权可能
-        # 覆盖同目录的外来改动（2026-12-02 五轮审查 a1）。预检已保证 pending⊆grant；
-        # 这里在提交前重算，防止预检与提交之间又出现未授权路径。
-        pending_at_commit = pending_delivery_paths(ctx, task)
-        preexisting_now = preexisting_unchanged_paths(ctx, task, pending_at_commit)
-        required_at_commit = [item for item in pending_at_commit
-                              if item not in preexisting_now
-                              or _covered_by_grants(item, grant_paths, ctx.root,
-                                                    candidates=pending_at_commit)]
-        uncovered_now = uncovered_commit_paths(required_at_commit, grant_paths, root=ctx.root)
-        if uncovered_now:
-            action = actions.fail(dict(task["action"]), "pending paths not covered by grant")
-            task["action"] = action
-            save_task(ctx.root, path, task)
-            raise TaskError("WF_WIP_UNRESOLVED",
-                            {"pending_paths": uncovered_now, "granted": sorted(set(grant_paths)),
-                             "exits": ["把未覆盖路径移出交付面（排除/处置）",
-                                       "或重新出带这些路径的提交授权后重试归档"]})
-        commit_paths = sorted(set(required_at_commit))
+        from . import review as review_mod
         target_record_rel = os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")
         old_rel_plan = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
         if from_draft:
@@ -11570,7 +12225,15 @@ def cmd_archive(ctx, args):
         same_operation = _pending_operation_matches(task, "task.archive")
         replace_action = False
         if existing_plan is not None and not same_operation:
-            if _plan_irreversible_landed(ctx.root, existing_plan):
+            _landing_detail = _plan_irreversible_landing_detail(
+                ctx.root, existing_plan, task_id, task=task)
+            _landing = _landing_detail["state"]
+            if _landing == "violating":
+                _raise_plan_landing_violation(ctx, _landing_detail, task_id, "task.archive")
+            if _landing == "unknown":
+                _raise_plan_landing_unknown(ctx.root, existing_plan, task_id,
+                                            existing_plan.get("operation") or "task.archive")
+            if _landing == "landed":
                 raise TaskError("WF_ACTION_INCOMPLETE", {
                     "reason": "another unfinished operation already landed its commit",
                     "task": task_id, "operation": existing_plan.get("operation"),
@@ -11580,8 +12243,15 @@ def cmd_archive(ctx, args):
                 }, next_="先完成已落地的原操作剩余步骤")
         if same_operation and (existing_plan.get("authorization") or {}).get(
                 "decision_digest") != decision_digest:
-            if (not _plan_irreversible_landed(ctx.root, existing_plan)
-                    and existing_plan.get("head_before") == actions.head_of(ctx.root)):
+            # 同上：只看原操作是否已产生不可逆副作用，不因无关提交前移 HEAD 拒绝新决定。
+            _landing_detail = _plan_irreversible_landing_detail(
+                ctx.root, existing_plan, task_id, task=task)
+            _landing = _landing_detail["state"]
+            if _landing == "violating":
+                _raise_plan_landing_violation(ctx, _landing_detail, task_id, "task.archive")
+            if _landing == "unknown":
+                _raise_plan_landing_unknown(ctx.root, existing_plan, task_id, "task.archive")
+            if _landing == "not_landed":
                 same_operation = False
                 replace_action = True
             else:
@@ -11591,28 +12261,147 @@ def cmd_archive(ctx, args):
                     "head": actions.head_of(ctx.root),
                     "exits": ["用原决定与已固定内容续做，或由人核对已落地提交后处置"],
                 }, next_="同一归档操作已固定原内容；恢复原字节重入或用新决定重新发起")
+        # 先识别原操作与业务落地阶段：纯记录续做只核原决定、已落地业务提交和固定记录组；
+        # 当前待提交路径、授权覆盖与 Finish 验证就绪只用于还要执行的业务段。
+        _business_landed_pre = False
+        fixed_business = {}
+        commit_paths = []
+        if same_operation:
+            fixed_business = (existing_plan.get("segments") or {}).get("business") or {}
+            commit_paths = list(fixed_business.get("paths") or commit_paths)
+            _business_detail = _plan_landed_since_head_detail(
+                ctx.root, existing_plan, "business", task_id, task=task)
+            _business_state = _business_detail["state"]
+            if _business_state == "violating":
+                _raise_plan_landing_violation(ctx, _business_detail, task_id, "task.archive")
+            if _business_state == "unknown":
+                _raise_plan_landing_unknown(ctx.root, existing_plan, task_id, "task.archive")
+            _business_landed_pre = _business_state == "landed"
+        if not _business_landed_pre:
+            unresolved = check_mod.resolve_verifications(ctx, task, "finish")
+            if unresolved:
+                raise TaskError("WF_VERIFICATION_UNREADY",
+                                check_mod.verification_unready_facts(
+                                    {"consume_at": "finish", "unresolved": unresolved}))
+        inputs = {"task": task_id, "archive": os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")}
+        pending_action = actions.pending(task)
+        if pending_action and pending_action.get("kind") == "task.archive":
+            action = pending_action
+            action["state"] = "applying"
+            task["action"] = action
+            save_task(ctx.root, path, task)
+        else:
+            task, action = _start_task_action(ctx, path, task, "task.archive", holder, inputs,
+                                              ["preflight", "commit_business", "final_gate", "write_terminal",
+                                               "move", "persist", "verify"])
+        grant_paths = [path for grant in grants for path in _subject_paths(grant.get("subject"))]
+        if _business_landed_pre:
+            commit_paths = list(fixed_business.get("paths") or commit_paths)
+        else:
+            # 提交入口按**实际待交付文件**核对，不按授权清单原样展开：目录/glob 授权可能
+            # 覆盖同目录的外来改动（2026-12-02 五轮审查 a1）。预检已保证 pending⊆grant；
+            # 这里在提交前重算，防止预检与提交之间又出现未授权路径。
+            pending_at_commit = pending_delivery_paths(ctx, task)
+            preexisting_now = preexisting_unchanged_paths(ctx, task, pending_at_commit)
+            required_at_commit = [item for item in pending_at_commit
+                                  if item not in preexisting_now
+                                  or _covered_by_grants(item, grant_paths, ctx.root,
+                                                        candidates=pending_at_commit)]
+            uncovered_now = uncovered_commit_paths(required_at_commit, grant_paths, root=ctx.root)
+            if uncovered_now:
+                action = actions.fail(dict(task["action"]), "pending paths not covered by grant")
+                task["action"] = action
+                save_task(ctx.root, path, task)
+                raise TaskError("WF_WIP_UNRESOLVED",
+                                {"pending_paths": uncovered_now, "granted": sorted(set(grant_paths)),
+                                 "exits": ["把未覆盖路径移出交付面（排除/处置）",
+                                           "或重新出带这些路径的提交授权后重试归档"]})
+            if not same_operation:
+                commit_paths = sorted(set(required_at_commit))
         # 开工前已存在的面内路径只作事实：默认不纳入提交，也不阻断归档；要接手由草稿
         # `--include-preexisting` 显式纳入（2026-12-06 第三批收敛）。
         # 并行会话同工作树：重叠只作事实，不阻断归档。提交入口仍只提交本任务
         # 待交付集合；归属判断由 AI/人按事实处理（2026-12-06 收敛）。
-        if same_operation:
-            fixed_business = (existing_plan.get("segments") or {}).get("business") or {}
-            commit_paths = list(fixed_business.get("paths") or commit_paths)
-        overlap, shared = archive_overlap_shared(ctx, task_id, task, commit_paths)
-        archive_overlap = {"touch_overlap": overlap, "shared_paths": shared}
-        violation = _commit_scope_violation(ctx, task, path, grant_paths, commit_paths)
-        if violation:
-            code_, facts_ = violation
-            action = actions.fail(dict(task.get("action") or {}), f"archive commit scope: {code_}")
-            task["action"] = action
-            save_task(ctx.root, path, task)
-            raise TaskError(code_, facts_)
-        # ⑥ D4：业务提交**之前**跑只读预检（否则"业务已提交、归档因 C3 被拒"无法避免）。
-        # 消费钩子先跑：受控写点观察到"放行记录对应的报告已恢复可核实"即让该放行失效。
-        from . import review as review_mod
-
-        if review_mod.consume_recovered(ctx, task):
-            save_task(ctx.root, path, task)
+        # 共享知识结构文件（索引/checklist）只按实际新增指针与本次提交内容核对真实缺项；
+        # 旁系任务记录损坏只作 unreadable 事实，不单独阻断当前任务（设计稿 §4.2）。
+        # 业务段已落地、只剩记录段时不再用当前工作树里的共享结构文件重判业务缺项。
+        # 缺失引用可由调用方在 commit 授权里显式纳入一起提交；否则给出拆分/等对方处置。
+        if not _business_landed_pre:
+            _shared_missing = shared_structure_missing_references(ctx, commit_paths, task_id)
+            if _shared_missing:
+                try:
+                    _check_paths = set(check_mod.content_paths(ctx, task))
+                except (TaskError, getattr(check_mod, "CheckError", TaskError),
+                        records.RecordInvalid):
+                    _check_paths = set()
+                _authorized_missing = []
+                _unverified_missing = []
+                for item in _shared_missing:
+                    ref = item.get("referenced")
+                    if not ref or ref not in _check_paths:
+                        _unverified_missing.append(item)
+                    elif (not same_operation and os.path.isfile(join(ctx.root, ref))
+                            and _covered_by_grants(
+                                ref, grant_paths, ctx.root,
+                                candidates=sorted(set(commit_paths) | {ref}))):
+                        _authorized_missing.append(ref)
+                if _authorized_missing:
+                    commit_paths = sorted(set(commit_paths) | set(_authorized_missing))
+                    _shared_missing = shared_structure_missing_references(
+                        ctx, commit_paths, task_id)
+                if _unverified_missing:
+                    action = actions.fail(
+                        dict(task.get("action") or {}),
+                        "shared knowledge structure: missing rules outside current Check content domain")
+                    task["action"] = action
+                    save_task(ctx.root, path, task)
+                    exits = [
+                        "确需合交付：先把缺失规则纳入本任务批准触碰面/交付范围并重跑 task-check，"
+                        "使 Check 内容域实际覆盖后，再把规则加入 commit 条目重试",
+                        "各自交付：由 AI 按实际 diff 协调共享索引，移除对方在途规则的新增指针"
+                        "（拆分索引变更）后重试",
+                    ]
+                    if same_operation:
+                        exits.append("旧计划已固定提交清单：用包含缺失规则的新决定重跑并先重跑 Check")
+                    raise TaskError("WF_CHECK_FAILED", {
+                        "reason": "missing shared references are not covered by the current Check content domain",
+                        "missing_shared_references": _unverified_missing,
+                        "shared_knowledge_index": shared_knowledge_index(ctx, task_id, commit_paths),
+                        "exits": exits,
+                        "stage": "archive.business",
+                    }, next_="缺失规则未进入本任务实际核验范围：先扩面/纳入交付并重跑 task-check，或拆分共享索引后重试")
+            if _shared_missing:
+                action = actions.fail(dict(task.get("action") or {}),
+                                      "shared knowledge structure: referenced files missing from commit")
+                task["action"] = action
+                save_task(ctx.root, path, task)
+                exits = [
+                    "确认一起提交：把缺失规则路径加入 commit 条目 subject（显式授权）后重跑 archive",
+                    "不一起提交：让所属任务先提交/归档该规则，或从共享结构文件移除新增指针（拆分索引变更）后重跑",
+                ]
+                if same_operation:
+                    exits.append("旧计划已固定提交清单：用包含缺失规则的新决定重跑（原业务段未落地时可替换计划）")
+                raise TaskError("WF_RECORD_INVALID", {
+                    "reason": "shared knowledge structure files reference files that will not be committed",
+                    "missing_shared_references": _shared_missing,
+                    "shared_knowledge_index": shared_knowledge_index(ctx, task_id, commit_paths),
+                    "exits": exits,
+                    "stage": "archive.business",
+                }, next_="共享结构文件引用的规则文件未随本次提交入库：按 facts.exits 选择显式一起提交或拆分索引后重跑 archive")
+            overlap, shared = archive_overlap_shared(ctx, task_id, task, commit_paths)
+            archive_overlap = {"touch_overlap": overlap, "shared_paths": shared}
+            _shared_index_fact = shared_knowledge_index(ctx, task_id, commit_paths)
+            violation = _commit_scope_violation(ctx, task, path, grant_paths, commit_paths)
+            if violation:
+                code_, facts_ = violation
+                action = actions.fail(dict(task.get("action") or {}), f"archive commit scope: {code_}")
+                task["action"] = action
+                save_task(ctx.root, path, task)
+                raise TaskError(code_, facts_)
+            # ⑥ D4：业务提交**之前**跑只读预检（否则"业务已提交、归档因 C3 被拒"无法避免）。
+            # 消费钩子先跑：受控写点观察到"放行记录对应的报告已恢复可核实"即让该放行失效。
+            if review_mod.consume_recovered(ctx, task):
+                save_task(ctx.root, path, task)
         # R1：交付内容摘要**在预检之前**取。这样"预检 → 状态快照 → 提交"整段窗口都被覆盖：
         # 预检之后（含预检与状态快照之间）任何人改过交付路径，`_commit_paths` 的提交前核对
         # 都会看到工作树与这份摘要不符而拒绝；窗口内改动不再只靠状态比对兜底。
@@ -11626,7 +12415,14 @@ def cmd_archive(ctx, args):
             action = _pending_operation_action(task, "task.archive") or (
                 task.get("action") if isinstance(task.get("action"), dict) else {})
             force_record_paths = None
-            business_landed = _plan_landed_since_head(ctx.root, plan, "business")
+            _business_detail = _plan_landed_since_head_detail(
+                ctx.root, plan, "business", task_id, task=task)
+            _business_state = _business_detail["state"]
+            if _business_state == "violating":
+                _raise_plan_landing_violation(ctx, _business_detail, task_id, "task.archive")
+            if _business_state == "unknown":
+                _raise_plan_landing_unknown(ctx.root, plan, task_id, "task.archive")
+            business_landed = _business_state == "landed"
             if not business_landed:
                 # 先核固定内容身份（同一决定只消费首次固定的字节），再重新观察动态有效性：
                 # 内容已偏离时明确报告持久化失败；内容未变而 Check/审查/批准/必需产物/
@@ -11800,7 +12596,8 @@ def cmd_archive(ctx, args):
             # `changes-persisted` 已从 required 步骤移出，作为**归档提交后**的后置核验：
             # 仍待交付、却不在本次提交里的路径即持久化失败（不是"下一步再做"）。
             persisted_ok, _persisted_code, persisted_facts = changes_persisted_fact(
-                ctx, task, business_commit)
+                ctx, task, business_commit,
+                expected_paths=sorted(expected_ids))
             persisted_facts = dict(persisted_facts, post_commit_edits=post_edits)
             ok, code, facts = ((True, None, {}) if persisted_ok
                                else (False, "WF_PERSISTENCE_FAILED",
@@ -13929,7 +14726,16 @@ def stop_work(ctx, decisions, choice, task_id=None):
         if not (choice_now == "commit" and commit_paths):
             _existing_plan = _task_commit_plan(task)
             if _existing_plan is not None:
-                if _plan_irreversible_landed(ctx.root, _existing_plan):
+                _landing_detail = _plan_irreversible_landing_detail(
+                    ctx.root, _existing_plan, task_id, task=task)
+                _landing = _landing_detail["state"]
+                if _landing == "violating":
+                    _raise_plan_landing_violation(
+                        ctx, _landing_detail, task_id, "session.stop")
+                if _landing == "unknown":
+                    _raise_plan_landing_unknown(ctx.root, _existing_plan, task_id,
+                                                _existing_plan.get("operation") or "session.stop")
+                if _landing == "landed":
                     raise TaskError("WF_ACTION_INCOMPLETE", {
                         "reason": "an unfinished stop already landed its commit",
                         "task": task_id, "head": actions.head_of(ctx.root),
@@ -13942,7 +14748,16 @@ def stop_work(ctx, decisions, choice, task_id=None):
             existing_plan = _task_commit_plan(task)
             same_operation = _pending_operation_matches(task, "session.stop")
             if existing_plan is not None and not same_operation:
-                if _plan_irreversible_landed(ctx.root, existing_plan):
+                _landing_detail = _plan_irreversible_landing_detail(
+                    ctx.root, existing_plan, task_id, task=task)
+                _landing = _landing_detail["state"]
+                if _landing == "violating":
+                    _raise_plan_landing_violation(
+                        ctx, _landing_detail, task_id, "session.stop")
+                if _landing == "unknown":
+                    _raise_plan_landing_unknown(ctx.root, existing_plan, task_id,
+                                                existing_plan.get("operation") or "session.stop")
+                if _landing == "landed":
                     raise TaskError("WF_ACTION_INCOMPLETE", {
                         "reason": "another unfinished operation already landed its commit",
                         "task": task_id, "operation": existing_plan.get("operation"),
@@ -13954,8 +14769,15 @@ def stop_work(ctx, decisions, choice, task_id=None):
                     "decision_digest") != decision_digest:
                 # 同一操作重试必须消费原计划；只有首个不可逆副作用尚未发生、且调用方
                 # 明确给出不同的新决定时，才按新操作固定新内容。
-                if (_plan_irreversible_landed(ctx.root, existing_plan)
-                        or existing_plan.get("head_before") != actions.head_of(ctx.root)
+                _landing_detail = _plan_irreversible_landing_detail(
+                    ctx.root, existing_plan, task_id, task=task)
+                _landing = _landing_detail["state"]
+                if _landing == "violating":
+                    _raise_plan_landing_violation(
+                        ctx, _landing_detail, task_id, "session.stop")
+                if _landing == "unknown":
+                    _raise_plan_landing_unknown(ctx.root, existing_plan, task_id, "session.stop")
+                if (_landing == "landed"
                         or _task_has_proven_commit_failure(task, root=ctx.root) is not None):
                     raise TaskError("WF_SEMANTIC_DECISION", {
                         "reason": "a different decision arrived after this stop operation started",
@@ -13975,10 +14797,22 @@ def stop_work(ctx, decisions, choice, task_id=None):
                 seg = (plan.get("segments") or {}).get("commit") or {}
                 fixed_paths = list(seg.get("paths") or commit_paths)
                 stop_expected = dict(seg.get("expected_ids") or {})
-                commit_landed = _plan_landed_since_head(ctx.root, plan, "commit")
+                _commit_detail = _plan_landed_since_head_detail(
+                    ctx.root, plan, "commit", task_id, task=task)
+                _commit_state = _commit_detail["state"]
+                if _commit_state == "violating":
+                    _raise_plan_landing_violation(
+                        ctx, _commit_detail, task_id, "session.stop")
+                if _commit_state == "unknown":
+                    _raise_plan_landing_unknown(ctx.root, plan, task_id, "session.stop")
+                commit_landed = _commit_state == "landed"
+                if not commit_landed:
+                    _ensure_stop_shared_structure_refs(
+                        ctx, task_id, fixed_paths, resume_plan=True)
             else:
                 fixed_paths = list(commit_paths)
                 stop_expected = delivery_blob_ids(ctx.root, fixed_paths)
+                _ensure_stop_shared_structure_refs(ctx, task_id, fixed_paths)
                 plan = {
                     "schema": 1,
                     "operation": "session.stop",
@@ -14018,7 +14852,8 @@ def stop_work(ctx, decisions, choice, task_id=None):
                         }
                     else:
                         commit_result = _commit_paths(ctx.root, fixed_paths,
-                                                      f"wf: wip {task_id}\n\nwf-task: {task_id}",
+                                                      f"wf: wip {task_id}\n\nwf-task: {task_id}"
+                                                      f"{_chain_trailer(task)}",
                                                       expected_ids=stop_expected)
                 except TaskError as exc:
                     stop_commit_error = exc

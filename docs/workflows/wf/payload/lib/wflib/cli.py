@@ -705,7 +705,8 @@ def cmd_status(ctx, args):
                                               "directory": _task_directory_fact(ctx, task_id),
                                               "plan_version": tasks_mod.normalized_plan_version(task),
                                               **_short_check(ctx, task)},
-                                     "repair_scope": short_scope},
+                                     "repair_scope": short_scope,
+                                     "startup": facts.get("startup") or []},
                               position=position,
                               next_=_maintenance_next or _short_next)
                 facts["task"] = _task_facts(ctx, task)
@@ -767,6 +768,7 @@ def cmd_status(ctx, args):
                                      "directory": _task_directory_fact(ctx, current_task_id),
                                      "plan_version": tasks_mod.normalized_plan_version(current_task),
                                      **_short_check(ctx, current_task)}
+                    facts["startup"] = tasks_mod.startup_check(ctx, current_task)
                     facts["repair_scope"] = _repair_view(
                         review_mod.repair_scope(ctx, current_task),
                         _status_precheck(ctx, current_task, tasks_mod),

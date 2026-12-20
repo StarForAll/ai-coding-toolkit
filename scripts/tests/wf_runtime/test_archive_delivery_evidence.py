@@ -86,6 +86,14 @@ class SharedPathEvidenceTest(_DraftCase):
         subjects = [item.get("subject") for item in draft["entries"]
                     if item.get("choice") == "commit"]
         self.assertEqual(subjects, [["mine.py", "shared.py"]])
+        detail = draft["shared_paths_detail"]
+        self.assertEqual(len(detail), 1)
+        self.assertEqual(detail[0]["path"], "shared.py")
+        self.assertEqual(detail[0]["other_task_pending"], ["t-b"])
+        self.assertTrue(detail[0]["other_task_approved"])
+        self.assertTrue(detail[0]["included_in_commit"])
+        self.assertTrue(str(detail[0]["diff_digest"]).startswith("sha256:"))
+        self.assertIn("整文件", detail[0]["note"])
 
     def test_each_path_carries_a_diff_digest(self):
         draft = tasks_mod._archive_draft(self.ctx(), "t-a")
@@ -96,12 +104,15 @@ class SharedPathEvidenceTest(_DraftCase):
     def test_summary_marks_the_shared_path(self):
         draft = tasks_mod._archive_draft(self.ctx(), "t-a")
         facts = {"draft": draft["entries"],
-                 "delivery_evidence": draft["delivery_evidence"]}
+                 "delivery_evidence": draft["delivery_evidence"],
+                 "shared_paths": draft["shared_paths"],
+                 "shared_paths_detail": draft["shared_paths_detail"]}
         text = "\n".join(tasks_mod.archive_draft_summary({"plan": {}, "knowledge": {},
                                                           "reviews": {}}, facts))
         self.assertIn("逐路径归属", text)
         self.assertIn("shared: t-b", text)
         self.assertIn("shared.py", text)
+        self.assertIn("整文件影响", text)
 
     def test_excluded_path_leaves_the_commit_set(self):
         """人签排除对方路径后，提交集合不含它（排除是人的动作，机制只按提交面执行）。"""

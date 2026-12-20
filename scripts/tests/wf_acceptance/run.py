@@ -15,7 +15,9 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
+import multiprocessing
 import os
 import sys
 
@@ -46,6 +48,8 @@ def main(argv=None):
                              "wf-vX.Y.Z=本地 tag 指定的历史基线")
     parser.add_argument("--keep", action="store_true", help="保留临时项目根（排障用）")
     parser.add_argument("--json", action="store_true", help="只输出 JSON 报告")
+    parser.add_argument("--jobs", type=int, default=None,
+                        help="并行场景数（默认 min(4, CPU)；1 = 串行；每个场景独占临时根）")
     args = parser.parse_args(argv)
 
     if args.deploy not in ("dev", "release") and not harness.is_historical_tag(args.deploy):
@@ -57,17 +61,49 @@ def main(argv=None):
         return 0
 
     chosen = select(args.only)
+    jobs = args.jobs if args.jobs is not None else min(4, os.cpu_count() or 1)
+    if jobs < 1:
+        parser.error("--jobs 必须是正整数")
     env = harness.Environment(deploy=args.deploy, keep=args.keep)
     report = {"root": env.root, "deploy": args.deploy, "results": []}
     try:
-        for scenario in chosen:
-            result = harness.run_scenario(scenario, env)
-            report["results"].append(result)
-            if not args.json:
-                mark = {"pass": "PASS", "fail": "FAIL", "error": "ERROR"}[result["status"]]
-                print(f"[{mark}] {result['name']} {result['title']}")
-                if result["status"] != "pass":
-                    print(result["detail"])
+        if jobs <= 1 or len(chosen) <= 1:
+            for scenario in chosen:
+                result = harness.run_scenario(scenario, env)
+                report["results"].append(result)
+                if not args.json:
+                    mark = {"pass": "PASS", "fail": "FAIL", "error": "ERROR"}[result["status"]]
+                    print(f"[{mark}] {result['name']} {result['title']}", flush=True)
+                    if result["status"] != "pass":
+                        print(result["detail"], flush=True)
+        else:
+            # 每个场景由独立进程 + 独占临时根执行：隔离 os.environ 与进程级缓存，
+            # 场景之间不共享项目目录；结果按选择顺序汇总。
+            context = (multiprocessing.get_context("fork")
+                       if "fork" in multiprocessing.get_all_start_methods() else None)
+            results = {}
+            with concurrent.futures.ProcessPoolExecutor(
+                    max_workers=min(jobs, len(chosen)), mp_context=context) as pool:
+                futures = {
+                    pool.submit(harness.run_scenario_process,
+                                (scenario.name, env.root, args.deploy, args.keep)): scenario
+                    for scenario in chosen
+                }
+                for future in concurrent.futures.as_completed(futures):
+                    scenario = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as exc:  # noqa: BLE001 — 工作进程异常单独报告
+                        result = {"name": scenario.name, "title": scenario.title,
+                                  "status": "error",
+                                  "detail": f"worker failed: {exc}"}
+                    results[scenario.name] = result
+                    if not args.json:
+                        mark = {"pass": "PASS", "fail": "FAIL", "error": "ERROR"}[result["status"]]
+                        print(f"[{mark}] {result['name']} {result['title']}", flush=True)
+                        if result["status"] != "pass":
+                            print(result["detail"], flush=True)
+            report["results"] = [results[scenario.name] for scenario in chosen]
     finally:
         env.cleanup()
 

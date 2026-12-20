@@ -395,6 +395,9 @@ class ArchiveWindowTest(_RepoCase):
         此前这一档只能提交后按树核对发现（HEAD 已带着未核对内容前移）。现在 `_commit_paths`
         在 `git commit` 紧前面再核一次工作树的内容身份——`git commit -- <路径>` 记录的正是
         工作树内容——所以这段窗口里的改写也被挡在提交之前（没有新提交）。
+
+        第二次核对发生在 `git add` 之后：索引已经被本次操作写过，失败时按操作前快照恢复，
+        回执不能再声称 `index_untouched=True`。
         """
         real = tasks_mod._require_expected_delivery
         state = {"head": self.head(), "before": self.commits()}
@@ -408,9 +411,165 @@ class ArchiveWindowTest(_RepoCase):
                                             side_effect=check_then_mutate)])
         facts = caught.exception.facts
         self.assertEqual(facts["reason"], "delivery content changed after precheck")
-        self.assertTrue(facts["index_untouched"])
+        self.assertFalse(facts["index_untouched"])
+        self.assertTrue(facts["index_restored"])
+        self.assertEqual(facts["index_restore_detail"]["problems"], [])
         self.assertEqual(self.commits(), state["before"])       # 没有产生提交
         self.assertEqual(self.head(), state["head"])
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v1\n")
+        self.assertEqual((self.root / "a.txt").read_text(encoding="utf-8"),
+                         "v10 inside window\n")
+
+    def test_second_content_check_after_restage_preserves_external_index(self):
+        """预检通过 → git add → 外部进程改写并重新暂存 → 第二次核对失败后保留外部暂存。"""
+        (self.root / "other.txt").write_text("user-staged\n", encoding="utf-8")
+        git(self.root, "add", "other.txt")             # 用户独立暂存必须保留
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        real = tasks_mod._require_expected_delivery
+        state = {"calls": 0, "head": self.head()}
+
+        def check_then_restage(root, staging, wanted):
+            state["calls"] += 1
+            if state["calls"] == 2:
+                (self.root / "a.txt").write_text("v3 external\n", encoding="utf-8")
+                git(self.root, "add", "--", "a.txt")
+            return real(root, staging, wanted)
+
+        with mock.patch.object(tasks_mod, "_require_expected_delivery",
+                               side_effect=check_then_restage):
+            with self.assertRaises(tasks_mod.TaskError) as caught:
+                tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                        expected_ids=expected)
+        facts = caught.exception.facts
+        self.assertEqual(caught.exception.code, "WF_PERSISTENCE_FAILED")
+        self.assertEqual(state["calls"], 2)
+        self.assertEqual(self.head(), state["head"])   # HEAD 未前移
+        self.assertFalse(facts["index_untouched"])
+        self.assertTrue(facts["index_restored"])
+        self.assertEqual(facts["index_restore_detail"]["problems"], [])
+        preserved = [item["path"] for item in facts["index_restore_detail"].get("preserved") or []]
+        self.assertEqual(preserved, ["a.txt"])
+        self.assertEqual(facts.get("index_preserved_external"),
+                         facts["index_restore_detail"]["preserved"])
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v3 external\n")
+        self.assertEqual(git(self.root, "show", ":other.txt").stdout, "user-staged\n")
+        self.assertEqual((self.root / "a.txt").read_text(encoding="utf-8"),
+                         "v3 external\n")              # 工作树外部修改保留
+        self.assertEqual(git(self.root, "diff", "--cached", "--name-only").stdout.split(),
+                         ["a.txt", "other.txt"])
+
+    def test_commit_failure_preserves_external_same_path_index(self):
+        """提交失败时同样只撤销本次操作的索引改动，外部重新暂存保留并报告。"""
+        (self.root / "other.txt").write_text("user-staged\n", encoding="utf-8")
+        git(self.root, "add", "other.txt")
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        head_before = self.head()
+        hook = self.root / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        real_run = tasks_mod.subprocess.run
+        state = {"done": False}
+
+        def external_stage_before_commit(cmd, *args, **kwargs):
+            if (not state["done"] and isinstance(cmd, list) and "commit" in cmd
+                    and "-m" in cmd):
+                state["done"] = True
+                (self.root / "a.txt").write_text("v3 external staged\n", encoding="utf-8")
+                real_run(["git", "add", "--", "a.txt"], cwd=str(self.root),
+                         capture_output=True, text=True, check=False)
+            return real_run(cmd, *args, **kwargs)
+
+        try:
+            with mock.patch.object(tasks_mod.subprocess, "run",
+                                   side_effect=external_stage_before_commit):
+                with self.assertRaises(tasks_mod.TaskError) as caught:
+                    tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                            expected_ids=expected)
+        finally:
+            hook.unlink()
+        facts = caught.exception.facts
+        self.assertEqual(facts["command"], "git commit")
+        self.assertEqual(self.head(), head_before)
+        self.assertTrue(facts["index_restored"])
+        preserved = [item["path"] for item in facts["index_restore_detail"].get("preserved") or []]
+        self.assertEqual(preserved, ["a.txt"])
+        self.assertEqual(facts.get("index_preserved_external"),
+                         facts["index_restore_detail"]["preserved"])
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v3 external staged\n")
+        self.assertEqual(git(self.root, "show", ":other.txt").stdout, "user-staged\n")
+        self.assertEqual((self.root / "a.txt").read_text(encoding="utf-8"),
+                         "v3 external staged\n")
+
+    def test_add_failure_preserves_external_same_path_index(self):
+        """git add 失败时同样只撤销本次操作仍拥有的索引改动。"""
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        head_before = self.head()
+        real_run = tasks_mod.subprocess.run
+        state = {"done": False}
+
+        def external_stage_during_failed_add(cmd, *args, **kwargs):
+            if (not state["done"] and isinstance(cmd, list) and "add" in cmd
+                    and "-A" in cmd and any("a.txt" in str(item) for item in cmd)):
+                state["done"] = True
+                (self.root / "a.txt").write_text("v3 external staged\n", encoding="utf-8")
+                real_run(["git", "add", "--", "a.txt"], cwd=str(self.root),
+                         capture_output=True, text=True, check=False)
+                return tasks_mod.subprocess.CompletedProcess(cmd, 1, "", "injected add failure")
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(tasks_mod.subprocess, "run",
+                               side_effect=external_stage_during_failed_add):
+            with self.assertRaises(tasks_mod.TaskError) as caught:
+                tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                        expected_ids=expected)
+        facts = caught.exception.facts
+        self.assertEqual(facts["command"], "git add")
+        self.assertEqual(self.head(), head_before)
+        self.assertTrue(facts["index_restored"])
+        preserved = [item["path"] for item in facts["index_restore_detail"].get("preserved") or []]
+        self.assertEqual(preserved, ["a.txt"])
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v3 external staged\n")
+
+    def test_rollback_preserves_external_same_path_index(self):
+        """提交树核对失败回退后，hook 重新暂存的同路径内容保留并报告。"""
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks_mod.delivery_blob_ids(self.root, ["a.txt"])
+        head_before = self.head()
+        hook = self.root / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\n"
+                        "printf 'v3 hook staged\\n' > a.txt\n"
+                        "git add -- a.txt\n"
+                        "exit 0\n", encoding="utf-8")
+        hook.chmod(0o755)
+        real_run = tasks_mod.subprocess.run
+        state = {"done": False}
+
+        def external_stage_before_rollback(cmd, *args, **kwargs):
+            if (not state["done"] and isinstance(cmd, list) and "update-ref" in cmd):
+                state["done"] = True
+                (self.root / "a.txt").write_text("v4 external staged\n", encoding="utf-8")
+                real_run(["git", "add", "--", "a.txt"], cwd=str(self.root),
+                         capture_output=True, text=True, check=False)
+            return real_run(cmd, *args, **kwargs)
+
+        try:
+            with mock.patch.object(tasks_mod.subprocess, "run",
+                                   side_effect=external_stage_before_rollback):
+                with self.assertRaises(tasks_mod.TaskError) as caught:
+                    tasks_mod._commit_paths(self.root, ["a.txt"], "wf: complete t1",
+                                            expected_ids=expected)
+        finally:
+            hook.unlink()
+        facts = caught.exception.facts
+        self.assertTrue(facts["rolled_back"])
+        self.assertEqual(self.head(), head_before)
+        self.assertTrue(facts["index_restored"])
+        preserved = [item["path"] for item in facts["index_restore_detail"].get("preserved") or []]
+        self.assertEqual(preserved, ["a.txt"])
+        self.assertEqual(git(self.root, "show", ":a.txt").stdout, "v4 external staged\n")
 
     def test_rewriting_precommit_hook_cannot_land_unverified_content(self):
         """pre-commit 改写并重新暂存文件时，那条提交不得留在分支上（2026-12-15 复核缺陷 11）。

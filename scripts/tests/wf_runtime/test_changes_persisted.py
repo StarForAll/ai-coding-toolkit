@@ -66,7 +66,8 @@ class ChangesPersistedFactTest(unittest.TestCase):
         self.assertIn('"WF_PERSISTENCE_FAILED"', source)
         # 后置核验收敛成一处实现：归档把**实际业务提交**传给同一函数（R1）。
         flat = re.sub(r"\s+", " ", source)
-        self.assertIn("changes_persisted_fact( ctx, task, business_commit)", flat)
+        self.assertIn(
+            "changes_persisted_fact( ctx, task, business_commit, expected_paths=", flat)
         self.assertNotIn('gates.verify_step(\n                ctx, task, "task.changes-persisted")', source)
 
     def test_coverage_matching_is_shared_and_exact(self):
