@@ -696,11 +696,43 @@ def verification_inputs_digest(ctx, task):
 
     无声明输入时为空集合的常量哈希；该键恒非 None，不进 `current_anchor` 的缺项例外。
     """
+    return records.H("wf-verification-inputs-v1",
+                     _verification_input_entries(ctx, verification_input_paths(ctx, task)))
+
+
+def _verification_input_entries(ctx, paths):
+    """路径集合 → 输入内容身份（三态归因）；Check 锚点与开工验证共用同一摘要口径。"""
     entries = {}
-    for path in verification_input_paths(ctx, task):
+    for path in paths:
         digest, cause, reason = records.file_digest_state(join(ctx.root, path))
         entries[path] = {"digest": digest, "cause": cause, "reason": reason}
-    return records.H("wf-verification-inputs-v1", entries)
+    return entries
+
+
+def start_verification_input_state(ctx, task, verification):
+    """开工验证的输入解析结果与内容身份（唯一实现；锁外运行、锁内重核共用）。
+
+    `refs` 保留 input_refs 的解析结果（含声明的引用、解析出的本地路径与 problem）；
+    `inputs`/`digest` 与 Check 的 `verification_inputs_digest` 同一路径口径与哈希域：
+    同一份真实文件无论来自 project/input/step/action，都得到同一个内容身份。
+    """
+    resolved = input_ref_entries(ctx, task, verification)
+    refs = []
+    paths = []
+    for entry in resolved:
+        refs.append({
+            "from": entry.get("from"),
+            "declared": entry.get("declared"),
+            "local": bool(entry.get("local")),
+            "path": entry.get("path"),
+            "problem": entry.get("problem"),
+        })
+        if entry.get("problem") or not entry.get("local") or not entry.get("path"):
+            continue
+        paths.append(entry["path"])
+    entries = _verification_input_entries(ctx, sorted(set(paths)))
+    return {"refs": refs, "inputs": entries,
+            "digest": records.H("wf-verification-inputs-v1", entries)}
 
 
 def verification_inputs_commit_state(ctx, task):

@@ -5797,6 +5797,8 @@ def _terminate_preview(ctx, run_id):
                       "status": task.get("status"), "terminal": task.get("terminal"),
                       "paused": bool(task.get("paused")), "suspended": bool(task.get("suspended")),
                       "uncommitted": preview.get("uncommitted") or [],
+                      "shared_missing_references":
+                          preview.get("shared_missing_references") or [],
                       "existing_commits": (preview.get("existing_commits") or [])[:5],
                       "downstream": preview.get("downstream") or [],
                       "unfinished_rework": preview.get("unfinished_rework") or []})
@@ -6017,13 +6019,53 @@ def terminate(ctx, args):
                     "terminal": task.get("terminal")})
             if entry["disposition"] == "abandon":
                 preview = tasks_mod._abandon_preview(ctx, task)
-                uncovered = tasks_mod._uncovered_paths(preview["uncommitted"], entry["wip"])
+                wip = entry["wip"]
+                if isinstance(wip, list):
+                    wip = {"changes": wip}
+                uncovered = tasks_mod._uncovered_paths(preview["uncommitted"], wip)
                 if uncovered:
                     raise DefinitionError("WF_WORKSPACE_UNRESOLVED",
                                           {"reason": "abandoned task has un-disposed WIP",
                                            "task": task_id, "uncovered": uncovered,
                                            "preview": preview},
                                           next_="给该任务补 disposition（逐路径去向）后重入；本次未写入任何记录")
+                existing_plan = tasks_mod._task_commit_plan(task)
+                same_abandon = tasks_mod._pending_operation_matches(task, "task.abandon")
+                if same_abandon and isinstance(existing_plan, dict):
+                    seg = (existing_plan.get("segments") or {}).get("changes") or {}
+                    to_commit = list(seg.get("paths") or [])
+                    landing = tasks_mod._plan_landed_since_head_state(
+                        ctx.root, existing_plan, "changes", task_id, task=task)
+                    if landing == "landed":
+                        to_commit = []
+                else:
+                    from . import paths as paths_mod
+
+                    grants = [item for item in entry["decisions"]
+                              if item is not entry["decision"]
+                              and decisions_mod.accepts("commit_grant", item.get("choice"))]
+                    grant_paths = [path for grant in grants
+                                   for path in tasks_mod._subject_paths(grant.get("subject"))]
+                    to_commit = [path for path in preview["uncommitted"]
+                                 if any(path == grant_path
+                                        or paths_mod.match_path(grant_path, path)
+                                        for grant_path in grant_paths)]
+                missing_shared = tasks_mod.shared_structure_missing_references(
+                    ctx, to_commit, task_id)
+                if missing_shared:
+                    raise DefinitionError("WF_RECORD_INVALID", {
+                        "reason": "abandoned task commit would leave dangling shared knowledge structure references",
+                        "task": task_id,
+                        "missing_shared_references": missing_shared,
+                        "shared_knowledge_index": tasks_mod.shared_knowledge_index(
+                            ctx, task_id, to_commit),
+                        "stage": "terminate.preflight",
+                        "exits": [
+                            "各自交付：由 AI 按实际 diff 拆分共享索引、移除对方在途规则的新增指针后重试",
+                            "把该子任务的共享结构文件改为 retain 保留现场，或只提交引用完整的部分成果",
+                            "或让所属任务先提交/归档该规则后重试",
+                        ],
+                    }, next_="实例终止前子任务共享索引引用未入库：按出口拆分索引或改为保留现场后重入")
         # ③ 固定关闭意图（closing.mode=abnormal）与动作
         action = actions_mod.new_action("run.terminate",
                                         actions_mod.owner_ref(
