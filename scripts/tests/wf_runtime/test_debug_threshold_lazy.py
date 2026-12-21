@@ -13,40 +13,21 @@ from wflib import cli, gates  # noqa: E402
 
 
 class DebugThresholdLazyTest(unittest.TestCase):
-    def test_invalid_value_blocks_with_capability_error(self):
+    def test_legacy_threshold_key_is_ignored(self):
         with tempfile.TemporaryDirectory() as root:
             config = Path(root) / ".wf" / "project-config.json"
             config.parent.mkdir(parents=True)
             config.write_text(json.dumps({"debug_repeat_threshold": "not-a-number"}),
                               encoding="utf-8")
-            ctx = cli.Context(Path(root), [])
-            with self.assertRaises(cli.CliError) as caught:
-                ctx.debug_threshold()
-            self.assertEqual(getattr(caught.exception, "code", None), "WF_CAPABILITY_UNAVAILABLE")
-            self.assertIn("debug_repeat_threshold",
-                          json.dumps(getattr(caught.exception, "facts", {}) or {},
-                                     ensure_ascii=False))
+            loaded, problems = cli.config.load_project_config(root, allow_missing=True)
+            self.assertIsInstance(loaded, dict)
+            self.assertFalse(any(item.get("key") == "debug_repeat_threshold"
+                                 for item in problems))
 
-    def test_default_threshold_still_works(self):
-        self.assertEqual(gates.debug_pending({}, None)["pending"], [])
-
-    def test_tolerant_reader_degrades_to_a_fact(self):
-        """诊断提醒的消费点不再让坏配置挡住业务判断：降级为 unavailable 事实。"""
-        def _raise():
-            raise cli.CliError("WF_CAPABILITY_UNAVAILABLE",
-                               {"key": "debug_repeat_threshold", "reason": "bad value"})
-
-        state = gates.debug_pending_tolerant({}, _raise)
-        self.assertEqual(state["pending"], [])
-        self.assertIsNone(state["threshold"])
-        self.assertIn("debug_repeat_threshold", state["unavailable"])
-
-    def test_debug_ruling_is_ignored(self):
-        """debug-ruling 与人工声明链已退役：不再消费，也不产生提醒事实。"""
-        task = {"execution": {"human_decisions": [{"subject": "debug-ruling-v1-1",
-                                                   "choice": "同一问题"}]}}
-        self.assertEqual(gates.debug_pending(task)["pending"], [])
-        self.assertEqual(gates.debug_pending(task)["merged"], {})
+    def test_debug_repeat_helpers_are_retired(self):
+        self.assertFalse(hasattr(gates, "debug_pending"))
+        self.assertFalse(hasattr(gates, "debug_pending_tolerant"))
+        self.assertFalse(hasattr(gates, "merged_failures"))
 
     def test_task_check_does_not_read_debug_threshold(self):
         """提醒键不得阻断 Check：task-check 主路径不调用严格 getter。"""

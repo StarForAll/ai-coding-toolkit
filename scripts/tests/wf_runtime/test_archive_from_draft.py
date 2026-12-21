@@ -101,11 +101,32 @@ class ArchiveShownDraftTest(unittest.TestCase):
         self.assertEqual(second["subject"], ["src/a.py"])
         self.assertEqual((result or {}).get("facts", {}).get("draft_reused"), str(path))
 
-    def test_requires_quote(self):
+    def test_quote_and_source_are_optional(self):
         path = Path(tempfile.mkdtemp()) / "finish.json"
-        path.write_text("[]", encoding="utf-8")
-        with self.assertRaises(tasks.TaskError):
-            tasks._archive_with_shown_draft(None, "t-1", str(path), "   ", "human:test")
+        path.write_text(json.dumps([
+            {"subject": "finish t-1", "choice": "finish", "reason": "TODO",
+             "object_digest": "sha256:" + "1" * 64},
+        ]), encoding="utf-8")
+        captured = {}
+
+        def fake_archive(ctx, args):
+            captured["argv"] = {"quote": args.value("--quote"),
+                                "source": args.value("--source")}
+            captured["decisions"] = cli._decisions_from_draft(
+                args.value("--from-draft"), args.value("--quote"),
+                args.value("--task"), source=args.value("--source"))
+            return {"code": "WF_OK", "facts": {}}
+
+        original = tasks.cmd_archive
+        tasks.cmd_archive = fake_archive
+        try:
+            tasks._archive_with_shown_draft(None, "t-1", str(path), None, None)
+        finally:
+            tasks.cmd_archive = original
+        self.assertIsNone(captured["argv"]["quote"])
+        self.assertIsNone(captured["argv"]["source"])
+        self.assertEqual(captured["decisions"][0]["reason"], "按草稿确认")
+        self.assertNotIn("source", captured["decisions"][0])
 
 
 

@@ -4,6 +4,31 @@
 > `scripts/tests/wf_runtime/**`（用例）。来源：2026-11-12 的 `11-12-wf-round2` 任务——该任务的三轮审计
 > 各漏一批义务，本文把"为什么漏"和"怎么核"固定下来，避免下次重新推导。
 
+> **现行口径（覆盖较早章节中的过期描述）**：审查只有最小协议 `wf-review-min-v1`（旧五轴/`wf-review-v1`
+> 报告明确拒绝，`--minimal`/`--full`/`--single-reviewer-acceptance` 已删除）。不声明审查份数或槽位；
+> `reviewers` 与旧 `slots` 仅作请求形状兼容，新轮 `slots=[]`，报告文件名 `review-<agent>.md` 即身份，
+> 按实际到达的报告判定；人数、是否换 CLI、署名与实施 CLI 相同只进 `facts.advisory`，不阻断判定也不构成
+> 完成前门禁。复杂任务仍有实际审查 pass 或人签豁免的 T4 要求。**结论只属于最新已发起轮**
+> （`reviews.last_round`）：正式 `review-launch` 发起新轮后旧 pass 不再绑定当前轮，旧轮重判被拒；
+> 这是现行产品裁决，不因“只追加报告/顺手复用”放宽。材料是纯派生数据、锚点是唯一新鲜度门禁；
+> 材料 manifest/身份五态已于 2026-12-12 整体退役，旧章节中的相关描述以 §29/§31/§32 为准。
+>
+> **2026-12-21 产品裁决补充**：决定文件的 `source`/`quote` 为可选来源留痕，不再要求
+> `human:<来源>` 逐字必填；必填字段为 `at`/`subject`/`choice`/`reason` 及命令特定摘要。
+> **逐次提交授权退役**：归档 finish、stop commit、abandon disposition、run finish/terminate 的
+> 主决定绑定路径与内容身份即授权提交，显式 `choice=commit` 条目只作兼容校验、非必需。
+> **治理面路径命中只作提示**（`governance_actual`），范围和声明覆盖仍机检，是否按复杂处理由
+> AI 判断；只有项目明确规则要求审查时才强制。**机械修订可由 AI 记录等价理由**并衔接快照，
+> 只有目标/约束/验收/授权/触碰面实质变化才回 Plan 重批。重复失败计数与阈值提醒
+> （`debug_repeat`/`debug_repeat_threshold`）已退役，旧配置键按 legacy 忽略。旧
+> `wf-session-identity.py` host hook 专用安装/卸载/运行态分类链已移除；`wf` 不与 Trellis
+> 共存，首次接入清理前阻断是设计预期。在途 initialize/bootstrap 是项目级单任务前置，创建
+> 其他任务（即使无关）须先满足当前接入任务前置（同一时间不得并行建第二份初始化/接入任务）。
+> **维护标记已简化（2026-12-21，B 方案）**：`.wf/.runtime/maintenance.json` 只分
+> normal/pending/corrupt；删除 active/interrupted/unknown 四态与 pid/boot_id 存活探测。
+> 标记存在即 pending，同 kind 维护命令重跑续做，其他入口走 repair 清理；旧 schema=1 的 done
+> 标记按 normal 兼容。spec 读取/输出码点预算逻辑不变。
+
 ---
 
 ## 1. 轮次收口核对（Scope / Trigger）
@@ -1511,7 +1536,7 @@ for run, path in runs_mod.iter_runs(root):
   `--review-notes` 与 `--self-review` 互斥；`--prepare` 两者都不消费（定稿时给）。
 - **授权最小记录**：`authorize record` 成功后向 `task.json` 追加 `authorizations[]`；条目字段严格 `action/paths/content_digest/quote/at/by`，值取**脱敏副本**（`authorize.minimal_entry()`），不取人的原始决定。授权原件 `authorization-<action>.json` 仍是审计凭证；`authorize show` 的 facts 增 `entries`。
 - **`identity_path` 已删除**：`protocol/thresholds.json`、`config.DEFAULTS`、`value_of`、`Context.identity_path` 均无该键；旧配置含它时按未知键忽略，不报错。
-- **最小审查报告**：`<!-- wf-review:v1 task/round/check/anchor/agent/verdict -->` + findings（id/severity/statement/evidence）。`review-context --minimal` 生成；`review-import` 对最小报告跳过材料身份/assertion_ref；`wf-review-min-v1` 归一成内部五轴视图。旧五轴报告与 `materials_identity` 只读兼容，不作为新报告要求。单 reviewer：`review-decide --single-reviewer-acceptance --quote --source` 一次记录。
+- **最小审查报告（当前唯一协议）**：报告首行 `<!-- wf-review-agent:v1 status=in-progress|done -->`，次行 `<!-- wf-review-report:v1 -->`，随后 JSON 块 `protocol=wf-review-min-v1`，字段至少含 `task-id`/`round`/`check-anchor`/`read-scope`/`verdict`/`findings`（`read-scope` 仓库相对、不得与本轮 launch 排除面交叠；`axes` 可选，未声明轴=未覆盖）。旧五轴骨架与 `wf-review-v1` 已退役并明确拒绝；当前协议忽略多余的 `excluded-scope`，报告文件名 `review-<agent>.md` 即身份，不声明份数/槽位；人数、是否换 CLI、署名与实施 CLI 相同只进 `facts.advisory`，不阻断判定。`review-import` 按当前最小协议核对结构、锚点、覆盖与 blocking，不再有 `materials.identity`/五态身份或 `--minimal`/`--full` 兼容旗标。
 - **文档同步**：定义名 `显式对象选择`/`最近对象提示`/`对象定位缓存`/`对象内定位` 与索引表、机制稿二值场景映射、§0.1 输入摘要必须同批更新；`validate-wf-design.py` 全绿。
 
 **必测断言**：
@@ -1521,7 +1546,7 @@ for run, path in runs_mod.iter_runs(root):
 - `scripts/tests/wf_protocol/test_invariants.py`：阈值表/设计文档机器事实与 protocol 一致（`identity_path` 已删）。
 - 文档闸门：`validate-wf-design.py`、`check-doc-refs.py`、`validate-skills.sh`。
 
-**边界**：`materials_identity` 状态机与 `--register-only` 仍存在，只服务旧报告路径；删除属后续发行窗口。`verify resolve` 仍是独立命令，未并入 replan/approve。
+**边界**：`materials_identity`/材料 manifest/五态子系统已于 2026-12-12 整体退役，锚点是唯一新鲜度门禁；`--register-only` 仍保留，只用于登记复核处置、不产生结论，不是旧报告兼容路径。`verify resolve` 仍是独立命令，未并入 replan/approve。
 
 ## 21. 对象/审查/未核实项的最终契约（2026-12-07 第二轮复核）
 
@@ -1529,12 +1554,12 @@ for run, path in runs_mod.iter_runs(root):
 
 **Contract**：
 
-- **对象解析**：`_stateless_object()` 依次取 `--task` → `--run` → `task-new`/`definition`/`run create` 的 `project` 键；其余无对象命令返回 None，`session(required=False)` 返回 None，读命令（`status` 等）据此列活动任务而不报身份错误。`EXPLICIT_CONTEXT_COMMANDS` 只保留 `review-context`（无 `--as` 时回退旧信封署名）。
-- **`definition`/`run create`**：以 `project` 键运行，不需要信封/enable/绑定；`run create` 仍写一条 legacy 绑定提示（`session-bindings/project.json`），非权威、不参与判定。
-- **审查协议**：当前 = 最小报告（`wf-review:v1` 头 + findings）；旧协议（`wf-review-v1` JSON 块）只读兼容。最小报告不声明 `materials.identity`，但导入时按本轮材料登记 `unbound` 身份，判定仍核材料变化（变了即 `materials_stale`）。
-- **人数**：默认两个异种 reviewer；只有一个时 `--single-reviewer-acceptance --quote --source` 一次人签后产生判定。代码门禁仍是“两份或一份 + 接受记录”，文档不得写“一份无需接受”。
+- **对象解析**：对象只由显式 `--task`/`--run` 或创建入口的项目键给出；`--envelope`/stdin 只承载 `inputs`，不承载对象/身份。其余无对象命令返回 None，读命令（`status` 等）据此列活动任务而不报身份错误。`review-context` 的报告署名由 `--as`/报告文件名给出，不回退旧信封身份。
+- **`definition`/`run create`**：以项目键/创建摘要运行，不需要信封/enable/绑定；不写 `.wf/session-bindings/**`，没有共享绑定提示。
+- **审查协议**：当前唯一协议 = 最小报告 `wf-review-min-v1`（`task-id`/`round`/`check-anchor`/`read-scope`/`verdict`/`findings`，`axes` 可选）；旧协议 `wf-review-v1`/旧五轴报告明确拒绝，不再只读兼容。材料是纯派生数据，不声明 `materials.identity`、不登记五态身份，锚点是唯一新鲜度门禁。
+- **人数与独立性**：默认不声明份数/槽位，报告文件名 `review-<agent>.md` 即身份；来几份按几份判定，单 reviewer 不阻断。人数、是否换 CLI、署名与实施 CLI 相同等全部只进 `facts.advisory`，不是完成前门禁；复杂任务仍要求实际审查 pass 或人签豁免（设计稿 §6.5）。
 - **未核实项处置**：`projection.apply_resolutions(task, entries)` 是唯一实现；`verify resolve` 与 `task-replan`/`task-approve` 决定的 `resolutions[]` 共用。每条必须 `by=human:<来源>` + `quote`；`narrow` 四项缺一即拒，`failed` 项不能收窄。机械修订决定不接受 `resolutions`。
-- **不得用 `if False` 禁用既有守卫**：需要按协议区分时加显式条件（如 `not minimal`/`unbound`），并在文档写明；禁用等于静默放宽门禁。
+- **不得用 `if False` 禁用既有守卫**：需要按协议或对象状态区分时加显式条件，并在文档写明；禁用等于静默放宽门禁。
 
 **必测断言**：
 
@@ -1543,7 +1568,7 @@ for run, path in runs_mod.iter_runs(root):
 - `test_explicit_object.py`（stateless 对象键）。
 - 全量 runner 的 `definition-static-check`、`run-create-once`、`prepare-authorization`。
 
-**边界**：`materials_identity` 状态机与 `--register-only` 是旧报告兼容路径，不是当前协议；S5 维护面收敛按 PRD R6 后置。
+**边界**：`materials_identity`/材料 manifest/五态子系统已于 2026-12-12 整体退役，锚点是唯一新鲜度门禁；`--register-only` 仍保留，只用于登记复核处置、不产生结论，不是旧报告兼容路径。
 
 ## 22. 交接与状态 next（2026-12-07）
 
@@ -1619,13 +1644,13 @@ for run, path in runs_mod.iter_runs(root):
 
 **Contract**：
 
-- **构建期文档一致性**：`python3 scripts/validate-wf-docs.py` 必须绿。它核对：`review-launch` 默认 1（要两份写 `reviewers: 2`）、`task-abandon` 提交在锁外、spec 命中只要求策展（未读是事实）、报告未到齐按已导入报告判定、`states.json` 不引用退役身份码、每个 `[required]` 步骤有 `enforcement:` 行且命令名在 `COMMAND_HELP` 中；`COMMAND_HELP` 文本不得再教 `facts.receipt`/读取留痕/`debug-ruling`/`last-object` 等退役键。
+- **构建期文档一致性**：`python3 scripts/validate-wf-docs.py` 必须绿。它核对文档命令名在 `COMMAND_HELP`/命令表内、每个 `[required]` 步骤有 `enforcement:` 行、`states.json` 不引用退役身份码、工作流/技能/帮助不把退役概念（`writer.json`、`session-bindings`、旧报告协议 `wf-review-v1`、旧份数默认等）当现行行为、已知漂移（`task-abandon` 锁内提交、默认要两份、报告未到齐不得判定、spec 必须读全等）不回流；`COMMAND_HELP` 不得再教 `facts.receipt`/读取留痕/`debug-ruling`/`last-object` 等退役键。
 - **`bind` 已删除**：CLI/help/流程/skill 不再有 `bind`；`status/ready` 不回显 `last_object`；旧 `session-bindings` 只读为历史提示。`task-new`/`run create`/`definition prepare` 的创建身份不变。
 - **`enable` 纯 doctor**：不写/不返回 `activation`；`_needs_activation` 与 `ACTIVATION_EXEMPT` 已删。写命令只要求显式对象。
 - **spec 读取侧车已移除**：不写 `.wf/.runtime/spec-reads/`；`spec --file` 纯读；`task.spec-loaded` 只核策展命中、已策展内容与锚点一致、已策展元数据可解析。结构化规则（`check`/active `clauses`）按实质摘要比较，排版/正文标题变化不阻断；未策展的具体命中是事实，Check 按实际交付路径自动登记策展；显式 `--none` 与命中冲突仍阻断。**非法 glob 按条失效**：`spec.match` 的 `kind=path` 只进 `path_warnings`，合法路径继续参与匹配；`spec --matched` 不因路径坏条目阻断，Check 不把它当门禁。**元数据坏**才区分：`matches=true` 或已策展 → 阻断；无关 → 只进 `unparsed` warning。显式 `--none` 与后来命中冲突也阻断（不是 warning）。`WF_SPEC_INCOMPLETE` 的默认出口必须给可执行修复：修 frontmatter、`task-curate` 刷新或 Finish 人判，不再写“分批读取全文”。
 - **debug 倍数/裁定已退役**：`debug_pending` 只回显 `{verification_id, failures}`；不解析 `debug-ruling`、不计算倍数/覆盖、不自动触发复盘。复盘触发只保留返工/审查 fail；调试判断归 `wf-diagnosing-bugs`。
 - **机械化可用性**：PRD 机读块支持 3+ 反引号（模板用 4）；报告状态行窗口 4096；`--task` 接受精确任务目录 basename；`gate` 缺省 `before_archive`；路径规则为“任务上下文的裸文件名先草稿区、再任务目录、带目录按 cwd、`.wf/` 前缀按项目根”，`--out`、`--review-notes` 与全部走 `resolve_input_path` 的任务读入旗标同规则；实例/定义命令没有任务目录，裸文件名按 cwd。
-- **保留项**：实例子系统是实际需要的能力，不是删除候选；Trellis 硬门禁是有意强阻断，迁移前阻断一切业务；`writer.save/maintenance_acquire/release/holder_ref`、`scripts/wf_release_common.support_report/required_step_specs`、`paths.safe_write_target`、`lock.holder_mark` 有 dev/release/测试消费者，不是死代码。
+- **保留项**：实例子系统是实际需要的能力，不是删除候选；Trellis 硬门禁是有意强阻断，迁移前阻断一切业务；`writer.save/maintenance_acquire/release/holder_ref`、`scripts/wf_release_common.support_report/required_step_specs`、`paths.safe_write_target` 有 dev/release/测试消费者，不是死代码。
 
 **Validation & Error Matrix**：
 
@@ -1633,7 +1658,7 @@ for run, path in runs_mod.iter_runs(root):
 |---|---|
 | `validate-wf-docs.py` 报旧默认/旧锁口径/退役码 | 非零退出，必须修文档或帮助 |
 | 文档再引入 `bind`/`last_object`/`spec-reads` | 构建期校验或 `rg` 检查失败 |
-| `review-launch` 未写 `reviewers: 2` 却期待两份 | 实际只开 1 槽；未到槽位只作 advisory |
+| `review-launch` 请求带旧 `reviewers`/`slots` | 旧字段接受但忽略；不据此建槽/分配身份，新轮 `slots=[]`，报告文件名即身份，按实际到达的报告判定 |
 | `task-check` 命中未策展 | 自动登记策展；显式 `--none` 冲突才阻断 |
 | 结构化规则只改正文/标题空格 | 实质摘要不变，不阻断 |
 | 结构化规则改 `check`/active `clauses` | 实质摘要变，阻断并重估 |
@@ -1653,7 +1678,7 @@ for run, path in runs_mod.iter_runs(root):
 
 **Wrong vs Correct**：
 
-- Wrong：文档写“默认两份”而实现默认 1。Correct：帮助/流程统一 1，要两份显式声明。
+- Wrong：文档宣称默认/必须两份或写 `reviewers: 2` 才可判定。Correct：不声明份数，报告文件名即身份；人数/独立性只进 advisory，来几份按几份判定。
 - Wrong：把 `writer.save/maintenance_acquire` 当会话写权死代码删除。Correct：它们服务 `scripts/wf-dev-deploy.py`，保留并改注为维护面辅助。
 - Wrong：未策展命中在开工/Check 阻断。Correct：开工是事实，Check 自动登记；显式 `--none` 冲突才阻断。
 - Wrong：结构化规则只改标题空格就用整文件哈希阻断。Correct：按 `check`/active `clauses` 实质摘要比较。
@@ -1666,7 +1691,7 @@ for run, path in runs_mod.iter_runs(root):
 
 **Contract**：
 
-- **help/设计稿事实先修**：`wf help` 是旗标/字段形状权威；不得再出现已删除的自动身份模式、`bind`、`--form-tolerant`、`--single-reviewer-acceptance`、`--minimal`（默认最小报告，旧五轴用 `--full`）。设计稿不得同时写“没有 bind”和“bind --task”；`status/ready` 不承诺 `last_object`。
+- **help/设计稿事实先修**：`wf help` 是旗标/字段形状权威；不得再出现已删除的自动身份模式、`bind`、`--form-tolerant`、`--single-reviewer-acceptance`、`--minimal`、`--full`（审查只有最小协议）。设计稿不得同时写“没有 bind”和“bind --task”；`status/ready` 不承诺 `last_object`。
 - **提醒键不阻断 Check**：`debug_repeat_threshold` 只影响提醒；`task-check` 主路径不得调用严格 `ctx.debug_threshold`，非法值只进 `debug_repeat.unavailable`。
 - **旧策展 fail-closed**：旧记录缺 `substantive_digest` 时不得静默 `continue`；至少用整文件 digest 比较，变化即要求重新策展。
 - **无消费点即删**：`wip_history` 不再只写不读；第二次 `stop` 覆盖未处置 WIP 必须在决定第一条显式 `replace_previous=true`。`save_binding`/`archive_binding` 无调用者即删；`load_binding`/`binding_owners` 保留为只读历史/合成提示。`--form-tolerant` 空操作删除；`single_reviewer_acceptance` 专用命令面删除，只保留 `facts.advisory.single_reviewer`。
@@ -1732,9 +1757,10 @@ for run, path in runs_mod.iter_runs(root):
   期次由 `occurrence=H("wf-step-occurrence-v1", C({task_id, step_id, P}))` 唯一决定，规则类另核 `rule_version`。
   删除 `step_anchor`/`wf-step-anchor-v1` 时同批改 `r79`、回执 schema 与哈希域登记表。
 - **审查不声明份数**：`review-launch` 的 `reviewers` 接受但忽略；新轮 `slots=[]`，`review-context` 读本轮公共
-  `round-N/request.json`，`review-import` 以报告文件名 `review-<agent>` 为身份（`slot=agent`）。旧 `slots` 只读兼容，
-  旧轮的 `slots_not_arrived` 仍按声明差集报。材料五态身份机与主会话复核的“最小/全量”是**证据完整性/同一校验器的可选字段**，
-  不是独立性时代残留，删除会放行材料被改而无人知或引入第二套校验——不改。
+  `round-N/request.json`，`review-import` 以报告文件名 `review-<agent>` 为身份（`slot=agent`）。旧 `slots` 只作请求形状的
+  只读兼容，不参与等待/判定，也不产生 `slots_not_arrived` 或“等齐槽位后再判定”提示；报告来几份按几份判定。
+  材料是纯派生数据、锚点是唯一新鲜度门禁；主会话复核最小形态（`adopt` + `verdict` + blocking 处置）已是当前默认，
+  不再保留材料五态身份机或要求全量表单。
 - **锁文件持锁者事实是活实现**：`stat_fields/stat_record/proc_state/proc_start` 服务 `_holder_line()`（`WF_WRITER_BUSY` 诊断），
   不要按“测试专用”删除；测试专用的读口 `holder_mark` 已删，r75/r76 直接读锁文件/`/proc`。
 - **发行树**：版本 bump 由人发起，同批改 README 目标版本 → `build-wf-release.py --version X` → 本地 tag/推送。

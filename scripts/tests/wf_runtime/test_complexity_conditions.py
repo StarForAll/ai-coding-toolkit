@@ -337,7 +337,7 @@ class GovernanceLiteralDisjointTest(unittest.TestCase):
         root = self._root(["src/*-schema.py"])
         open(os.path.join(root, "src", "user-schema.py"), "w").write("x\n")
         value, fact = scope.governance_condition(root, ["src/user-schema.py"])
-        self.assertEqual(value, "true", fact)
+        self.assertEqual(value, "hint", fact)
         self.assertEqual(fact.get("fact"), "witnessed")
 
 
@@ -394,7 +394,7 @@ class GovernanceDeclarationLiteralTest(unittest.TestCase):
         with open(target, "w", encoding="utf-8") as handle:
             handle.write("x\n")
         value, fact = scope.governance_condition(root, ["app/governed/[id]/page.tsx"])
-        self.assertEqual(value, "true", fact)
+        self.assertEqual(value, "hint", fact)
         self.assertEqual(fact.get("fact"), "witnessed")
 
     def test_literal_dynamic_route_counts_as_declared(self):

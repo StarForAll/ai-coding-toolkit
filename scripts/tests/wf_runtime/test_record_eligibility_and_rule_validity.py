@@ -192,18 +192,17 @@ class MaintenanceProjectionTest(unittest.TestCase):
             marker_path = Path(root) / ".wf/.runtime/maintenance.json"
             marker_path.parent.mkdir(parents=True)
             marker_path.write_text(json.dumps({
-                "schema_version": 1, "operation": "op", "kind": "install",
-                "status": "running", "pid": 999999, "boot_id": None,
+                "schema_version": 2, "operation": "op", "kind": "install",
             }), encoding="utf-8")
             projected = maintenance.project(root)
-            self.assertEqual(projected["state"], "interrupted")
+            self.assertEqual(projected["state"], "pending")
             self.assertTrue(projected["blocks_writes"])
             blocked = cli._maintenance_block(cli_ctx, ["task-new"])
             self.assertEqual(blocked["code"], "WF_WRITER_BUSY")
-            self.assertEqual(blocked["facts"]["state"], "interrupted")
+            self.assertEqual(blocked["facts"]["state"], "pending")
             self.assertIsNone(cli._maintenance_block(cli_ctx, ["status"]))
-            marker_path.write_text(json.dumps({"operation": "op", "status": ""}), encoding="utf-8")
-            self.assertEqual(maintenance.project(root)["state"], "unknown")
+            marker_path.write_text(json.dumps({"operation": "op"}), encoding="utf-8")
+            self.assertEqual(maintenance.project(root)["state"], "pending")
             marker_path.write_text("{broken", encoding="utf-8")
             corrupt = maintenance.project(root)
             self.assertEqual(corrupt["state"], "corrupt")

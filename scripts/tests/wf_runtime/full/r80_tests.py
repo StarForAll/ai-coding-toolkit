@@ -110,11 +110,9 @@ rec("D03 writer.receipt_state 已删除", "无该函数",
     not hasattr(wf_tasks, "maintenance_disposition_probe"))
 
 # ---- D04：debug-ruling / 人工调试声明链已整体退役（2026-12-12，R3）----
-_ruling_only = wf_gates.debug_pending({"execution": {"human_decisions": [
-    {"subject": "debug-ruling-v-1-²", "choice": "同一问题"}]}})["pending"]
-rec("D04 人工调试声明入口已删除、debug-ruling 不再产生事实", "无 _apply_debug_inputs 且 pending 为空",
-    [hasattr(wf_tasks, "_apply_debug_inputs"), _ruling_only],
-    not hasattr(wf_tasks, "_apply_debug_inputs") and _ruling_only == [])
+rec("D04 人工调试声明入口与计数提醒已删除", "无 _apply_debug_inputs/debug_pending",
+    [hasattr(wf_tasks, "_apply_debug_inputs"), hasattr(wf_gates, "debug_pending")],
+    not hasattr(wf_tasks, "_apply_debug_inputs") and not hasattr(wf_gates, "debug_pending"))
 
 # ---- D07：脱敏覆盖 ----
 sentinels = {

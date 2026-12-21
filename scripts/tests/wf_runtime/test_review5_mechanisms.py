@@ -651,7 +651,7 @@ class MaterialsRedactionTest(unittest.TestCase):
 
 
 class UninstallHookMembersTest(unittest.TestCase):
-    """九轮复审 b-3：卸载只摘掉 entry 内**本脚本成员**，同组用户命令必须保留。"""
+    """旧 session-identity hook 卸载专用链已退役：卸载不再读写 hooks.json。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="wf-w9-uninstall-")
@@ -666,23 +666,8 @@ class UninstallHookMembersTest(unittest.TestCase):
     def _write(self, payload):
         self.hooks.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
-    def test_user_member_in_same_entry_survives(self):
-        ours = {"type": "command", "command": install.host_hook_command(HOOK_REL), "timeout": 15}
-        user = {"type": "command", "command": "user-owned-session-hook", "timeout": 5}
-        self._write({"hooks": {"SessionStart": [{"hooks": [ours, user]}]}})
-        removed = self.uninstall.remove_hooks_json_entry(str(self.root))
-        data = json.loads(self.hooks.read_text(encoding="utf-8"))
-        members = data["hooks"]["SessionStart"][0]["hooks"]
-        self.assertEqual(removed, 1)
-        self.assertEqual([m["command"] for m in members], ["user-owned-session-hook"])
-
-    def test_entry_with_only_ours_is_dropped(self):
-        ours = {"type": "command", "command": install.host_hook_command(HOOK_REL), "timeout": 15}
-        self._write({"hooks": {"SessionStart": [{"hooks": [ours]}]}})
-        removed = self.uninstall.remove_hooks_json_entry(str(self.root))
-        data = json.loads(self.hooks.read_text(encoding="utf-8"))
-        self.assertEqual(removed, 1)
-        self.assertEqual(data["hooks"]["SessionStart"], [])
+    def test_legacy_uninstall_hook_entrypoint_is_removed(self):
+        self.assertFalse(hasattr(self.uninstall, "remove_hooks_json_entry"))
 
 
 class HookMatcherTest(unittest.TestCase):
@@ -699,7 +684,7 @@ class HookMatcherTest(unittest.TestCase):
         return self.root / ".codex/hooks.json"
 
     def _command(self):
-        return install.host_hook_command(install.HOOK_SCRIPT_RELATIVE)
+        return install.host_hook_command(HOOK_REL)
 
     def test_matcher_restricted_entry_is_conflict(self):
         command = self._command()
@@ -707,7 +692,7 @@ class HookMatcherTest(unittest.TestCase):
             {"hooks": {"SessionStart": [{"matcher": "compact",
                                           "hooks": [{"type": "command", "command": command,
                                                      "timeout": 15}]}]}}), encoding="utf-8")
-        plan = install.plan_hooks_json(str(self.root), install.HOOK_SCRIPT_RELATIVE, command)
+        plan = install.plan_hooks_json(str(self.root), HOOK_REL, command)
         self.assertEqual(plan["action"], "conflict")
         self.assertEqual(plan["matcher"], "compact")
 
@@ -718,7 +703,7 @@ class HookMatcherTest(unittest.TestCase):
                                           "hooks": [{"type": "command", "command": command,
                                                      "timeout": 15}]}]}}), encoding="utf-8")
         manifest = {"assets": [{"source_path": "x", "target_class": "host_hook",
-                                "target_relative": install.HOOK_SCRIPT_RELATIVE,
+                                "target_relative": HOOK_REL,
                                 "platform": "codex", "kind": "hook", "required": True,
                                 "file_kind": "file", "executable": False,
                                 "digest": install.file_digest(
@@ -757,8 +742,8 @@ class HumanSignListTest(unittest.TestCase):
 
     def test_mechanical_revision_boundary_is_stated(self):
         design = (REPO / "docs/workflows/wf-framework-design.md").read_text(encoding="utf-8")
-        self.assertIn("首次批准本身", design)
-        self.assertIn("只是排版/转义", design)
+        self.assertIn("机械修订可由 AI", design)
+        self.assertIn("不再要求人签", design)
 
 
 class RedactionPropertyMatrixTest(unittest.TestCase):
@@ -1811,34 +1796,6 @@ class DevDeployHookDeploymentTest(unittest.TestCase):
         self.assertEqual(classes, ["host_hook", "skill_root"], "host_hook 必须进部署计划")
 
 
-class RepoHooksJsonClassificationTest(unittest.TestCase):
-    """十七轮 b-3：`.codex/hooks.json` 只在**框架独占**时才算控制记录。"""
-
-    def test_user_added_hook_leaves_control_record(self):
-        import sys as _sys
-
-        _sys.path.insert(0, str(PAYLOAD / "lib"))
-        from wflib import scope
-
-        with tempfile.TemporaryDirectory(prefix="wf-w17-hooks-") as tmp:
-            root = Path(tmp)
-            (root / ".wf/install").mkdir(parents=True)
-            (root / ".codex").mkdir()
-            ours = {"hooks": {"SessionStart": [{"hooks": [
-                {"type": "command", "command": "python3 .codex/hooks/wf-session-identity.py"}]}]}}
-            (root / ".codex/hooks.json").write_text(json.dumps(ours), encoding="utf-8")
-            (root / ".wf/install/installation.json").write_text(json.dumps(
-                {"schema_version": 1, "assets": [], "platforms": ["codex"],
-                 "host_hook_entries": [{"script_relative": ".codex/hooks/wf-session-identity.py",
-                                        "hooks_json_path": ".codex/hooks.json"}]}),
-                encoding="utf-8")
-            self.assertTrue(scope._hooks_json_is_framework_only(str(root), ".codex/hooks.json"))
-            data = json.loads((root / ".codex/hooks.json").read_text(encoding="utf-8"))
-            data["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "user-own.py"}]}]
-            (root / ".codex/hooks.json").write_text(json.dumps(data), encoding="utf-8")
-            self.assertFalse(scope._hooks_json_is_framework_only(str(root), ".codex/hooks.json"))
-
-
 class AcceptedDeviationOnRedeployTest(unittest.TestCase):
     """十七轮 b-4：升级时人确认保留（--keep）的偏离，重跑安装不得当成"本地改过"。
 
@@ -1871,4 +1828,3 @@ class AcceptedDeviationOnRedeployTest(unittest.TestCase):
         source = (PAYLOAD / "install.py").read_text(encoding="utf-8")
         self.assertIn("accepted = accepted_local_digests(", source)
         self.assertIn("accepted.get(os.path.normpath(path)) != actual", source)
-

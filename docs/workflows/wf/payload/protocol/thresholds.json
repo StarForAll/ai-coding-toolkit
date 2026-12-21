@@ -1,13 +1,6 @@
 {
   "file": ".wf/project-config.json",
   "keys": {
-    "debug_repeat_threshold": {
-      "consumer": "同一 verification_id 三源合并 failed 累计达阈值时产生诊断提醒事实（debug_repeat，不阻断归档）；是否复盘由 AI 判断。阈值非法时提醒降级为 unavailable（debug_pending_tolerant），不阻断 Check 或其他判定",
-      "default": 3,
-      "generated": false,
-      "in_skeleton": true,
-      "type": "positive_int"
-    },
     "inspection_every_tasks": {
       "consumer": "正常归档累计数整数倍触发周期巡检",
       "default": 10,

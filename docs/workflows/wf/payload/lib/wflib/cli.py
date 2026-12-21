@@ -17,7 +17,9 @@ from . import actions, assets, attestation as attestation_mod, codes, config, de
 from . import judgments as judgments_mod
 from .paths import join
 
-DECISION_FIELDS = ("source", "at", "subject", "object_digest", "choice", "reason")
+# 决定文件的必填字段：`source`/`quote` 是可选的来源留痕，不再要求人逐字填写
+# （2026-12-21 产品裁决：内容摘要与绑定负责机械一致性，文本来源不具备可核实性）。
+DECISION_FIELDS = ("at", "subject", "object_digest", "choice", "reason")
 
 # `judgments` 的 kind 取值域由 `judgments.KINDS` 生成：帮助是唯一自述面，但取值域
 # 不许在第二处手写（`test_help_domains` 锁派生关系；`test_help_contract` 锁读取面）。
@@ -387,16 +389,6 @@ class Context:
         envelope = self.envelope(required=False) or {}
         value = envelope.get("inputs")
         return value if isinstance(value, dict) else {}
-
-    def debug_threshold(self):
-        """阈值不可用时抛错：非法值不得静默用缺省继续判断（设计稿 §3、§0.1「不能静默放宽门禁」）。"""
-        config_record, problems = config.load_project_config(self.root, allow_missing=True)
-        value, problem = config.value_of(config_record, problems, "debug_repeat_threshold")
-        if problem:
-            raise CliError("WF_CAPABILITY_UNAVAILABLE",
-                           {"reason": problem, "key": "debug_repeat_threshold"},
-                           next_="修正 project-config.json 的该键后重试")
-        return value
 
     # -- 安装事实 --------------------------------------------------------
     def manifest(self):
@@ -1070,8 +1062,7 @@ def _repair_view(scope, precheck, acceptances=(), *, terminal=False, task=None):
     _preexisting = set((((task or {}).get("execution") or {}).get("preexisting_paths")) or [])
     _foreign = [path for path in _pending_paths if path in _preexisting]
     _authorization_exits = [
-        "把人对本次提交及其精确路径的授权写进决定（`archive --draft` 的 commit 条目 `subject`，"
-        "或 `archive --draft` 后给 `choice=commit` 的 subject 逐条列路径）",
+        "复核 `archive --draft` 的 finish 摘要与提交路径；逐次提交授权已退役，无需另写 commit 授权条目",
     ] + ([
         "例外路径（开工前已存在）另有处置：出 `archive --draft` 看 `preexisting_note`"
         "（`--include-preexisting` 接手重出草稿，或人签 `--workspace-exclusion` 排除）",
@@ -1089,8 +1080,7 @@ def _repair_view(scope, precheck, acceptances=(), *, terminal=False, task=None):
             "unverifiable": scope.get("unverifiable") or [],
             # 判定后报告不可核：只作事实（判定时不可读仍会被 review-decide 拒）。
             "evidence_unavailable": evidence_unavailable,
-            "rounds": [{"round": item.get("round"), "verdict": item.get("verdict"),
-                        "inferred": bool(item.get("inferred"))}
+            "rounds": [{"round": item.get("round"), "verdict": item.get("verdict")}
                        for item in scope.get("rounds") or []],
             # 收窄审查材料是判断，必须在人看的一屏里可见；不是新的门禁
             "launch_scope": [{"round": item.get("round"), "scope": item.get("scope")}
@@ -1512,10 +1502,13 @@ def _validate_decisions(data, require_human=True, fields=None):
                 "field_notes": {"at": f"人答复时刻（ISO8601）；无法确知时写当前时刻 {records.now_str()}",
                                 "artifacts": "批准类必填：{路径: 摘要}，取 task-approve --draft 的预填值；"
                                              "缺或与当前产物不符都会被拒（expected_artifacts 为准）",
-                                "object_digest": "按决定语义填写（run advance/terminate 的实例绑定用 `run:<本实例 id>`；"
+                                 "object_digest": "按决定语义填写（run advance/terminate 的实例绑定用 `run:<本实例 id>`；"
                                                  "task-approve 必填：用 `--draft --out` 预填；"
                                                  "缺/不等即 WF_APPROVAL_MISSING。"
-                                                 "archive 可省略（该字段不被消费）；stop 仍要求字段存在）"},
+                                                 "archive 必填：finish 条目取 `archive --draft` 预填的"
+                                                 " Check/内容绑定摘要，缺/空/不符即 WF_PREVIEW_STALE；"
+                                                 "commit 授权条目的摘要由各自草稿预填或按语义留空；"
+                                                 "stop 同样要求字段存在（commit 条目取 `stop --draft` 预填摘要））"},
                 "required_fields": list(required_fields),
             })
         if not item.get("choice"):
@@ -1537,7 +1530,8 @@ def _validate_decisions(data, require_human=True, fields=None):
                 "value": digest_value[:80],
                 "exits": ["按决定语义填写：approve=PRD 摘要（错误回显 expected_prd_digest）",
                           "run advance 可用 object_digest=run:<本实例 id> 绑定实例",
-                          "archive/stop 可留空"]})
+                          "archive 的 finish 条目与 stop 的 commit 条目取对应 --draft 预填摘要；"
+                          "只有不消费摘要的条目才可留空"]})
         if not str(item.get("reason") or "").strip():
             raise CliError("WF_RECORD_INVALID", {"reason": "decision reason is empty",
                                                  "exits": ["写明为什么这样处置（人可读的理由）"]})
@@ -1551,16 +1545,12 @@ def _validate_decisions(data, require_human=True, fields=None):
             raise CliError("WF_RECORD_INVALID",
                            {"reason": "decision still carries draft placeholders (TODO)",
                             "todo_fields": todo_fields,
-                            "exits": ["把 TODO 占位逐项替换为人的真实表述后重试",
+                           "exits": ["把 TODO 占位逐项替换为人的真实表述后重试",
                                       "来源写 human:<来源>；理由/结论写人可读的原文"]})
-        source_value = str(item.get("source") or "").strip()
-        if require_human and not source_value.lower().startswith("human"):
-            raise CliError("WF_RECORD_INVALID",
-                           {"reason": "decision source must be human:<来源>",
-                            "source": source_value,
-                            "exits": ["由人给出 source=human:<来源>；不要写 model/ai 等非人来源",
-                                      "人的决定内容可由 AI 转录，但来源必须是人的署名"]},
-                           next_="把 source 改成 human:<来源>（人给出）后重跑")
+        # `source`/`quote` 是可选留痕；照抄草稿里的 TODO 占位不构成错误，直接按未提供处理。
+        for optional_key in ("source", "quote"):
+            if "TODO" in str(item.get(optional_key) or ""):
+                item.pop(optional_key, None)
         decisions.append(item)
     return decisions
 
@@ -1568,7 +1558,8 @@ def _validate_decisions(data, require_human=True, fields=None):
 
 
 def _decisions_from_draft(path, quote, task_id=None, source=None):
-    """按 `--draft` 的条目生成决定：来源写 human:quote、at 取当前、reason 取人的原话。
+    """按 `--draft` 的条目生成决定：at 取当前、reason 取 `--quote`/已填 reason；
+    `--source` 可选，只作来源留痕。
 
     摘要/路径/choice 原样转录，避免手抄 64 位摘要；草稿里的 TODO 主题按任务重写。
     """
@@ -1595,19 +1586,22 @@ def _decisions_from_draft(path, quote, task_id=None, source=None):
     if not isinstance(data, list) or not data:
         raise CliError("WF_RECORD_INVALID", {"reason": "draft must contain a non-empty decision list",
                                              "path": path})
-    if not source or not str(source).lower().startswith("human"):
-        raise CliError("WF_RECORD_INVALID",
-                       {"reason": "--from-draft requires --source human:<来源>（谁批准/授权）",
-                        "exits": ["把批准/授权人的身份写进 --source human:<来源>；--quote 只放原话"]})
     out = []
     for item in data:
         if not isinstance(item, dict):
             raise CliError("WF_RECORD_INVALID", {"reason": "draft entry must be an object",
                                                  "entry": item})
         copy = dict(item)
-        copy["source"] = str(source)
         copy["at"] = records.now_str()
-        copy["reason"] = quote
+        if source:
+            copy["source"] = str(source)
+        else:
+            copy.pop("source", None)
+        draft_reason = str(copy.get("reason") or "").strip()
+        reason = str(quote or "").strip()
+        if not reason:
+            reason = draft_reason if draft_reason and "TODO" not in draft_reason else "按草稿确认"
+        copy["reason"] = reason
         # 不再静默改写：把占位句换成 `finish <id>` 等于替人写了一句零信息的话，
         # 校验层随后也会拒（占位句必须由人替换）。
         if "TODO" in str(copy.get("subject") or ""):
@@ -2450,14 +2444,14 @@ COMMAND_HELP = {
                  "--complexity": "人把入口提议改成另一级时用：`--draft` 时按该级生成产物骨架；与 `--approve` 同给时直接记成人选定的分级（`confirmed_source=decision`）。取值 light|complex（"
                                  "缺省取入口提议）",
                  "--from-draft": "读取 --draft 保存的 JSON，按 approve 条目转录成决定"
-                                 "（at 取当前、reason 取 --quote）；有 plan-q 时用 --plan-answers 批量作答"
+                                 "（at 取当前、reason 取已填 reason 或可选的 --quote）；有 plan-q 时用 --plan-answers 批量作答"
                                  "（与 --from-draft 同用即可，不需要另写 --decision 数组）",
-                 "--quote": "与 --from-draft 同用：人对本次批准的原话（草稿里的 TODO reason/source 由它填；"
-                            "两处不一致时以 --quote/--source 为准）",
-                 "--source": "与 --from-draft/--approve 同用：批准人身份 human:<来源>（必填；直连通道不再默认）",
+                 "--quote": "可选：与 --from-draft 同用的人的原话（草稿里的 TODO reason/source 由它填；"
+                            "不写时使用草稿已填 reason 或默认确认语）",
+                 "--source": "可选：与 --from-draft 同用的来源留痕（不写不阻断；内容身份由摘要绑定）",
                  "--plan-answers": "plan-q 批量作答文件：{prd_digest: <值就是 --draft 回显的 object_digest（同一串 sha256）>, "
                                    "plan-q-1: {choice, reason}, ...}；空 choice 拒绝；摘要与当前 PRD 不符拒绝"
-                                   "（防旧答案填新问题）；需 --source human:<来源>；仍需 --decision/--from-draft 提供批准条目"
+                                   "（防旧答案填新问题）；无需提供 --source；仍需 --decision/--from-draft 提供批准条目"
                                    "（有未答 plan-q 时直接批准会被拒）",
                  "--normalize-equivalent": "只读核对可证明的规范化等价（行尾/PRD 机读块 JSON 空白与键序/"
                                            "implement 进度勾选）；成立则衔接版本、不需要决定文件；"
@@ -2535,7 +2529,7 @@ COMMAND_HELP = {
                                      "人工验证项声明了本地 input_refs 时同时预填 `inputs_digest`（按当前声明输入计算）；"
                                      "触及批准面的外部提交也给出 `commit`/`diff_digest` 与提交后通过的验证候选（`v:<id>`）。"
                                      "不落盘、不要求写入范围；与 --review-notes-draft 互斥",
-                 "--decision": "可选：决定文件（数组，每条仍须满足 Decision 六字段）。"
+                 "--decision": "可选：决定文件（数组，每条满足必填字段；`source`/`quote` 可选留痕）。"
                                "**外部提交影响核对**：条目带 `choice=已核对无影响`、"
                                "`commit`（全长）、`diff_digest`（`sha256(git show --format= --no-color --patch --no-ext-diff --no-textconv --root <commit>)`）、"
                                "`evidence_refs:[\"v:<id>\"]`（该运行须在提交之后、当前内容上通过）、当前 `plan_version`；`source` 可为 `ai:<来源>`（证据成立即生效）或 `human:<来源>`（人签）。"
@@ -2628,10 +2622,10 @@ COMMAND_HELP = {
                  {"source": "human:chat", "at": "2026-11-21T02:00:01Z",
                   "subject": ["tests/test_a.py"], "object_digest": "",
                   "choice": "keep", "reason": "其余路径保留，待后续任务处置"}]},
-    "archive": {"note": "finish 的 object_digest 由归档草稿填入；首次应用核当前 Check 与提交内容。"
-                        "如需 Check 日志，在草稿与应用时均指定 --include-check-logs。commit 的 subject 可写数组，或用逗号/分号/换行/空格分隔的多路径字符串；"
-                          "`--from-draft <草稿> --quote <人的原话>` 可直接转录 --draft 的摘要/路径（免手抄）",
-"purpose": "正常归档（最终门禁 + 提交授权）",
+    "archive": {"note": "finish 的 object_digest 由归档草稿填入（必填，缺/空/手改即拒）；首次应用与业务未落地重试均核当前 Check 与提交内容，业务已落地后只补固定记录后置（可仅凭任务 id 续做）。"
+                        "Check 日志按 .gitignore 决定是否入库：未忽略的日志随记录组固定提交；被忽略的日志由 record_ignored 列出，要强制纳入最后一轮日志时在草稿与首次应用均指定 --include-check-logs。重新 Check 新增未忽略日志会使固定记录集合失配，固定集合不默默扩大，需重新 --draft 确认。commit 的 subject 可写数组，或用逗号/分号/换行/空格分隔的多路径字符串；"
+                          "`--from-draft <草稿>` 可直接转录 --draft 的摘要/路径（免手抄；`--quote`/`--source` 可选）",
+"purpose": "正常归档（最终门禁 + 内容绑定提交）",
                 "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（正式执行必填；--draft 期间可免）",
                          "--draft": "生成决定文件草稿（免 --decision；不要求写入范围，对象由显式 --task 给出；--out 只按路径边界与 --force 落盘；"
                                     "可同时给 --from-draft <刚展示的草稿>：人确认的就是那份，入口原样复用为决定，不再重出；"
@@ -2642,18 +2636,20 @@ COMMAND_HELP = {
                          "--include-preexisting": "与 --draft/--from-draft 同用：把开工前已存在的路径一并写入 commits（显式接手）",
                          "--include-check-logs": "可选：把最后一轮 Check 日志强制纳入记录组提交（默认只记摘要，尊重 .gitignore）",
                          "--from-draft": "读取 --draft 保存的 JSON，按条目转录成决定"
-                                         "（at 取当前、reason 取 --quote）",
-                         "--quote": "与 --from-draft/--decision 同用：人对 finish/commit 的原话",
-                         "--source": "与 --from-draft/--decision 同用：批准/授权人身份 human:<来源>（必填；直连通道不再默认）",
+                                         "（at 取当前、reason 取已填 reason 或可选的 --quote）",
+                         "--quote": "可选：与 --from-draft/--decision 同用的人的原话",
+                         "--source": "可选：与 --from-draft/--decision 同用的来源留痕（不写不阻断；内容身份由摘要绑定）",
                          "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；"
                                   "写文件只核路径边界与 --force——对象由显式 --task 给出，没有会话绑定可核）",
                          "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝，避免把已填结论改回 TODO）"},
-                "inputs": {"decision[]": "至少一条 choice=finish；提交需 choice=commit 的授权条目；"
-                                         "object_digest 可省略（该字段不被消费）"},
+                "inputs": {"decision[]": "至少一条 choice=finish；逐次提交授权已退役，choice=commit 条目非必需（显式给出仍校验摘要/路径）；"
+                                         "finish 条目的 object_digest 必须保留 `archive --draft` 预填的"
+                                         " Check/内容绑定摘要（不得省略/置空/手改）"},
                 "example": "wf.py archive --task \"<id>\" --decision \"finish.json\" --json",
                 "example_file": [
                     {"source": "human:chat", "at": "2026-11-21T02:00:00Z",
-                     "subject": "t-20261121-1 已了解结果与未核实项", "object_digest": "",
+                     "subject": "finish t-20261121-1 已了解结果与未核实项",
+                     "object_digest": "<archive --draft 的 finish 条目预填值（不要省略/留空）>",
                      "choice": "finish", "reason": "结果符合预期，未核实项已在 next 声明"},
                     {"source": "human:chat", "at": "2026-11-21T02:00:00Z",
                      "subject": ["src/a.py", "tests/test_a.py"], "object_digest": "",
@@ -2717,9 +2713,9 @@ COMMAND_HELP = {
                                  "**正式调用即发起新一轮**：旧的未决轮会被新轮取代；只读现状用 `review-status`，核对请求/外发范围用 `--preview`",
                       "args": {"--task": "任务 id（必填；对象只由命令行给出）",
                                "--implementation-cli": "可选：本次实施所用 CLI（只写入 launch 记录并进独立性 advisory；缺省为空/复用上一轮值，facts.implementation_cli_source 标 declared/reused）。不再影响发起或判定资格",
-                               "--export-ok": "可选：人已同意本轮材料外发（需 --quote/--source）",
-                               "--quote": "人的原话（--export-ok 时必填）",
-                               "--source": "人的来源（--export-ok 时必填，如 human:terminal）",
+                               "--export-ok": "可选：人已同意本轮材料外发（无需 --quote/--source；内容身份由摘要绑定）",
+                               "--quote": "可选：人的原话留痕",
+                               "--source": "可选：人的来源留痕（如 human:terminal）",
                                "--launch-request": "可选：覆盖/补充入口自动生成的请求",
                                "--preview": "只读预览：回显生成/合并后的请求与外发授权状态，"
                                             "不落盘、不启动轮次（人签 export 前核对路径清单）"},
@@ -2755,7 +2751,7 @@ COMMAND_HELP = {
                         "--compensation": "补偿措施", "--by": "human:<来源>（必填）",
                         "--quote": "人的原话（必填）", "--at": "时间（缺省取记录时间）"},
                "example": "wf.py verify resolve --task \"2026-xxxx\" --id \"a5\" --kind \"narrow\" --evidence \"...\" --by \"human:terminal\" --quote \"确认\" --json"},
-    "authorize": {"purpose": "K6 不可逆动作的确认入口：record 落盘（脱敏入库）/ show 查看已确认（三类：delete/export/expand；提交授权唯一通道是 finish 决定的 commit_grants；规则文件的 repo_rules 确认已于 2026-12-13 彻底退役）",
+    "authorize": {"purpose": "K6 不可逆动作的确认入口：record 落盘（脱敏入库）/ show 查看已确认（三类：delete/export/expand；逐次提交授权已退役；规则文件的 repo_rules 确认已于 2026-12-13 彻底退役）",
                   "args": {"record|show": "子命令", "--task": "任务 id（必填；对象只由命令行给出）",
                            "--file": "决定文件（record 必填，每条含 choice∈三类 + quote + by: human:<来源>；at/source 也必填）",
                            "--draft": "record：只读生成三类确认骨架（TODO 占位；加 --out 直接落盘）",
@@ -2940,12 +2936,10 @@ COMMAND_HELP = {
                                    "object_digest=run:<本实例 id>，否则视为其他实例的答复）；"
                                    "pause：保留当前任务 WIP 的人签决定（choice=keep，与 --reason 同给；"
                                    "记录后按同对象 WIP 例外保留，供人离场/换执行边界）；"
-                                   "finish：记录组提交授权（人给的 commit 决定，覆盖记录 + 定义快照 + "
-                                   "已落盘声明产物；先用 `run finish --draft` 取全路径；不给只落终态并停在 "
-                                   "persist_pending）；terminate：记录组提交授权"
-                                   "（空计划时是唯一授权通道，与 finish 同形）",
+                                   "finish/terminate：结案主决定即授权固定记录组（逐次提交授权已退役，"
+                                   "不再要求额外 choice=commit 条目；先用 `run finish --draft` 取全路径）",
                      "--reason": "pause：暂停原因（必填）", "--plan": "terminate：处置计划 JSON",
-                     "--preview": "terminate：只读预览（不落盘）",
+                     "--preview": "terminate：只读预览（不落盘），逐任务列出 uncommitted/commit_contents/commit_draft/disposition_draft",
                      "--draft": "finish：只读列出记录组（记录 + 定义快照 + 已落盘的声明产物），"
                                 "不落盘、不取锁；人据此给覆盖全部路径的 commit 授权"},
             "inputs": {
@@ -2959,12 +2953,11 @@ COMMAND_HELP = {
                                           "choice 命中该步骤声明的 choices",
                                "pause": "保留当前任务 WIP：单条 Decision，choice=keep，subject 写对象线索；"
                                         "只登记批准触碰面内的归属未提交路径",
-                               "finish": "记录组提交授权：Decision 数组，choice=commit，subject 写精确路径"
-                                         "（实例记录与定义快照；一条可写多路径）",
-                               "terminate": "记录组提交授权（与 plan 内联决定同列；空计划时唯一通道）"},
+                               "finish": "结案决定；固定记录组随主决定授权提交（choice=commit 条目仅兼容可选）",
+                               "terminate": "结案决定；固定记录组随主决定授权提交（与 plan 内联决定同列）"},
                 "--plan": {"array": "每个已生成任务一条 {object, decision_ref, reason}",
                            "object": "任务 id",
-                           "decision_ref": "内联 Decision（choice=放弃|保留，subject 含任务 id）",
+                           "decision_ref": "内联 Decision 或数组（首条 choice=放弃|保留，subject 必须含任务 id；必填字段齐全、`source`/`quote` 可选、与独立决定同校验；其余 choice=commit 条目仅兼容可选）",
                            "reason": "处置理由",
                            "disposition": "任务有未提交 WIP 时，放弃决定须带逐路径去向"
                                           "（JSON 数组/对象；形状同 task-abandon --disposition）"}},
@@ -3002,6 +2995,8 @@ COMMAND_HELP = {
                          "source": "human:<来源>", "at": "时间", "subject": "人读的线索（含原任务与继任者）",
                          "object_digest": "已批准任务：当前批准的对象摘要；未批准任务：当前 PRD 摘要", "choice": "替换",
                          "touch_paths": "必填：继任者 S 的拟触碰面（字符串数组），须覆盖 --preview 给出的 inherited_paths；应用时逐项核对",
+                         "disposition": "可选：原任务未提交改动的逐路径去向（形状同 task-abandon 的 --disposition，changes 每项含 object/action/reason）；有未提交改动时必填，缺失在创建继任者前拒绝",
+                         "后续条目": "逐次提交授权已退役：disposition 的 commit 去向即授权提交；后续 choice=commit 条目仅兼容可选（显式给出仍校验摘要）",
                          "reason": "为什么替换、继承范围与后继承接方式"}},
                      "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --preview --json"},
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",
@@ -3023,18 +3018,19 @@ COMMAND_HELP = {
                               "--disposition": "有未提交改动或需逐项处置时必填：逐项去向计划"
                                                "（形状见下方 inputs）",
                               "--draft": "生成停止决定骨架并回显 disposition_draft、commit_draft；"
-                                         "需提交时把相应 commit_draft 条目附在放弃决定后，保留 subject 与 object_digest。"
+                                         "逐次提交授权已退役，commit_draft 仅兼容展示，disposition 的 commit 去向即授权提交。"
                                          "--out 仅保存停止决定骨架",
                               "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析）",
                               "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
                      "inputs": {"--decision": {
                                     "source": "human:<来源>", "at": "时间",
-                                    "subject": "人读的线索（含任务 id 与放弃范围）",
-                                    "object_digest": "放弃条目可留空；后续 commit 条目的摘要由草稿预填",
-                                    "choice": "放弃", "reason": "停止决定与逐项去向的依据"},
+                                    "subject": "必须点名当前任务 id（缺/指向别任务按 WF_RECORD_INVALID 拒绝）",
+                                    "object_digest": "放弃条目可留空（不消费）；显式 commit 条目仍须保留内容绑定摘要",
+                                    "choice": "放弃（首条）；后续 choice=commit 条目仅兼容可选",
+                                    "reason": "停止决定与逐项去向的依据"},
                                 "--disposition": {"changes": [
-                         {"object": "覆盖 preview.uncommitted 的路径或 glob（逐项都要覆盖）",
-                          "action": "可选：commit|reverse|transfer|retain（retain=保留现状，路径留在工作树并记入 disposition.retained）",
+                         {"object": "覆盖 preview.uncommitted 的路径或 glob；每个实际路径必须恰好一条去向（按仓库相对规范化判重，缺失去向/重复/重叠都拒绝）",
+                          "action": "必填：commit|reverse|transfer|retain（retain=保留现状，路径留在工作树并记入 disposition.retained；commit 由 disposition 本身授权并按当前 Git 内容身份核验；同一路径不得既 commit 又 retain）",
                           "decision_ref": "可选：字符串引用（不是 Decision 对象）；随处置留痕，不参与门禁",
                           "reason": "可选：去向理由（随处置留痕）"}]}},
                      "example": "wf.py task-abandon --task \"2026-xxxx\" --decision \"stop.json\" "
@@ -3183,8 +3179,8 @@ def cmd_authorize(ctx, args):
     `authorization-<action>.json`（脱敏后进任务目录=committed，敏感原文留 runtime）。
     守卫（delete/expand/export）只认这些文件，不认"模型说的已获授权"；规则文件的
     `repo_rules` 确认已彻底退役（2026-12-13）；
-    K6 第①类（提交/推送）不经本入口——提交授权唯一通道是 finish 决定的
-    `commit_grants`（choice=commit 的授权条目在 finish/stop 归档守卫消费）。
+    K6 第①类（提交/推送）不经本入口——逐次提交授权已退役：归档 finish、stop commit、
+    abandon disposition、run finish/terminate 的主决定绑定路径与内容身份即授权提交。
     """
     from . import authorize as authorize_mod, tasks as tasks_mod
 

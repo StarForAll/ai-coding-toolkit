@@ -3760,6 +3760,10 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
 
     def _covered(relative):
         """该路径是否被**某条授权**覆盖（逐路径核，不因为记录在清单里就顺带提交）。"""
+        # 2026-12-21 产品裁决：逐次提交授权已退役；没有独立 commit 条目时，
+        # 结案/终止决定本身授权其固定记录组（内容身份仍逐路径核对）。
+        if not grants:
+            return True
         return any(path == relative or paths_mod.match_path(path, relative)
                    for path in grants)
 
@@ -5790,11 +5794,21 @@ def _terminate_preview(ctx, run_id):
                           "source": item["source"]})
             continue
         preview = tasks_mod._abandon_preview(ctx, task)
+        uncommitted = preview.get("uncommitted") or []
+        commit_contents = (tasks_mod.delivery_blob_ids(ctx.root, uncommitted)
+                           if uncommitted else {})
         tasks.append({"step_id": item["step_id"], "task_id": task_id, "source": item["source"],
                       "resume_task": item.get("resume_task"),
                       "status": task.get("status"), "terminal": task.get("terminal"),
                       "paused": bool(task.get("paused")), "suspended": bool(task.get("suspended")),
-                      "uncommitted": preview.get("uncommitted") or [],
+                      "uncommitted": uncommitted,
+                      "commit_contents": commit_contents,
+                      "commit_draft": tasks_mod.delivery_grant_draft(
+                          "task.abandon", task_id, commit_contents),
+                      "disposition_draft": [
+                          {"object": path, "action": "TODO（commit|reverse|transfer|retain）",
+                           "reason": "TODO（人填写：这条改动去哪里）"}
+                          for path in uncommitted],
                       "shared_missing_references":
                           preview.get("shared_missing_references") or [],
                       "existing_commits": (preview.get("existing_commits") or [])[:5],
@@ -5951,22 +5965,69 @@ def terminate(ctx, args):
                 problems.append({"entry": where, "reason": "duplicate task in plan", "task": task_id})
                 continue
             # `decision_ref` 可以是单个 Decision，也可以是 Decision 数组：
-            # 与 `task-abandon` 的 `--decision` 同形——首项是处置决定，其余可带提交授权
+            # 与 `task-abandon` 的 `--decision` 同形——首项是处置决定，其余可带提交授权。
+            # 载体不同不降低人签契约：每条内联决定都走 cli._validate_decisions 的同一
+            # 六字段 / source / at / reason / TODO / object_digest 形态校验。
             raw = item.get("decision_ref")
-            candidates = raw if isinstance(raw, list) else [raw]
-            decision = next((entry for entry in candidates
-                             if isinstance(entry, dict)
-                             and TERMINATE_DISPOSITIONS.get(str(entry.get("choice")))), None)
-            if decision is None:
+            if raw is None:
                 problems.append({"entry": where,
-                                 "reason": "decision_ref must contain an inline Decision whose "
-                                           "choice is 放弃/abandon or 保留/keep",
+                                 "reason": "decision_ref is required",
                                  "task": task_id})
                 continue
+            candidates = raw if isinstance(raw, list) else [raw]
+            try:
+                validated = cli._validate_decisions(candidates, require_human=True)
+            except cli.CliError as exc:
+                problems.append({"entry": where, "task": task_id,
+                                 "reason": (exc.facts or {}).get("reason")
+                                           or "decision_ref contains an invalid Decision",
+                                 "errors": exc.facts or {}})
+                continue
+            primaries = [entry for entry in validated
+                         if TERMINATE_DISPOSITIONS.get(str(entry.get("choice")))]
+            if len(primaries) != 1:
+                problems.append({"entry": where, "task": task_id,
+                                 "reason": "decision_ref must contain exactly one disposition Decision "
+                                           "whose choice is 放弃/abandon or 保留/keep",
+                                 "choices": [entry.get("choice") for entry in validated]})
+                continue
+            decision = primaries[0]
             disposition = TERMINATE_DISPOSITIONS.get(str(decision.get("choice")))
-            if disposition is None:
-                problems.append({"entry": where, "reason": "choice must be 放弃/abandon or 保留/keep",
-                                 "task": task_id, "got": decision.get("choice")})
+            extra_problem = None
+            for candidate in validated:
+                if candidate is decision:
+                    continue
+                if not decisions_mod.accepts("commit_grant", candidate.get("choice")):
+                    extra_problem = {
+                        "entry": where, "task": task_id,
+                        "reason": "only commit grants may follow the disposition Decision",
+                        "choice": candidate.get("choice"),
+                    }
+                    break
+            if extra_problem:
+                problems.append(extra_problem)
+                continue
+            if not decisions_mod.decision_binds_task(decision, task_id):
+                problems.append({
+                    "entry": where, "task": task_id,
+                    "reason": "inline decision does not belong to this task "
+                              "(subject must name the task id; explicit task must match)",
+                    "decision_task": decision.get("task"),
+                    "subject": decision.get("subject"),
+                })
+                continue
+            bound_problem = None
+            for candidate in validated:
+                declared = candidate.get("task")
+                if declared is not None and str(declared) != str(task_id):
+                    bound_problem = {
+                        "entry": where, "task": task_id,
+                        "reason": "inline decision is explicitly bound to another task",
+                        "decision_task": declared,
+                    }
+                    break
+            if bound_problem:
+                problems.append(bound_problem)
                 continue
             if not isinstance(item.get("reason"), str) or not item["reason"].strip():
                 problems.append({"entry": where, "reason": "reason must be non-empty", "task": task_id})
@@ -5974,7 +6035,7 @@ def terminate(ctx, args):
             entries[task_id] = {"decision": decision, "disposition": disposition,
                                 "reason": item["reason"],
                                 "wip": item.get("disposition"),
-                                "decisions": [entry for entry in candidates if isinstance(entry, dict)]}
+                                "decisions": validated}
         disposable = _run_disposable_tasks(ctx, run)
         generated = sorted(item["task"] for item in disposable)
         missing = [item["task"] for item in disposable
@@ -5997,7 +6058,8 @@ def terminate(ctx, args):
             raise DefinitionError("WF_ACTION_INCOMPLETE", dict(conflict, run=run_id),
                                   next_="按当前 closing 事实续做同一计划；不换处置覆盖在途结案")
 
-        # ② 整批预检：放弃项的 WIP 去向必须覆盖，否则零写入（机制稿 §7.4「先校改动处置」）
+        # ② 整批预检：逐任务复用人签契约、去向/授权/内容身份与共享发现预检，全部在写
+        #    `closing` 之前完成；任何一项不成立零写入（机制稿 §7.4「先校改动处置」）。
         preflight = []
         for task_id, entry in entries.items():
             task = tasks_mod.load_task(ctx.root, task_id)
@@ -6016,38 +6078,16 @@ def terminate(ctx, args):
                     "task": task_id, "run": run_id, "status": task.get("status"),
                     "terminal": task.get("terminal")})
             if entry["disposition"] == "abandon":
-                preview = tasks_mod._abandon_preview(ctx, task)
-                wip = entry["wip"]
-                if isinstance(wip, list):
-                    wip = {"changes": wip}
-                uncovered = tasks_mod._uncovered_paths(preview["uncommitted"], wip)
-                if uncovered:
-                    raise DefinitionError("WF_WORKSPACE_UNRESOLVED",
-                                          {"reason": "abandoned task has un-disposed WIP",
-                                           "task": task_id, "uncovered": uncovered,
-                                           "preview": preview},
-                                          next_="给该任务补 disposition（逐路径去向）后重入；本次未写入任何记录")
-                existing_plan = tasks_mod._task_commit_plan(task)
-                same_abandon = tasks_mod._pending_operation_matches(task, "task.abandon")
-                if same_abandon and isinstance(existing_plan, dict):
-                    seg = (existing_plan.get("segments") or {}).get("changes") or {}
-                    to_commit = list(seg.get("paths") or [])
-                    landing = tasks_mod._plan_landed_since_head_state(
-                        ctx.root, existing_plan, "changes", task_id, task=task)
-                    if landing == "landed":
-                        to_commit = []
-                else:
-                    from . import paths as paths_mod
-
-                    grants = [item for item in entry["decisions"]
-                              if item is not entry["decision"]
-                              and decisions_mod.accepts("commit_grant", item.get("choice"))]
-                    grant_paths = [path for grant in grants
-                                   for path in tasks_mod._subject_paths(grant.get("subject"))]
-                    to_commit = [path for path in preview["uncommitted"]
-                                 if any(path == grant_path
-                                        or paths_mod.match_path(grant_path, path)
-                                        for grant_path in grant_paths)]
+                try:
+                    resolved = tasks_mod.abandon_operation_preflight(
+                        ctx, task_id, task, entry["decisions"], entry["wip"])
+                except tasks_mod.TaskError as exc:
+                    raise DefinitionError(
+                        exc.code, dict(exc.facts or {}, task=task_id),
+                        next_=exc.next or "按 facts 修正终止计划后重入；本次未写入任何记录")
+                to_commit = list(resolved.get("commit_paths") or [])
+                if resolved.get("changes_landed"):
+                    to_commit = []
                 missing_shared = tasks_mod.shared_structure_missing_references(
                     ctx, to_commit, task_id)
                 if missing_shared:
@@ -6064,6 +6104,9 @@ def terminate(ctx, args):
                             "或让所属任务先提交/归档该规则后重试",
                         ],
                     }, next_="实例终止前子任务共享索引引用未入库：按出口拆分索引或改为保留现场后重入")
+                preflight.append({"task": task_id, "disposition": "abandon",
+                                  "same_operation": bool(resolved.get("same_operation")),
+                                  "changes_landed": bool(resolved.get("changes_landed"))})
         # ③ 固定关闭意图（closing.mode=abnormal）与动作
         action = actions_mod.new_action("run.terminate",
                                         actions_mod.owner_ref(

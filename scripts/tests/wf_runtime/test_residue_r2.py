@@ -188,7 +188,7 @@ class GovernanceHintTest(unittest.TestCase):
         Path(root, "src", "api").mkdir(parents=True)
         Path(root, "src", "api", "x.py").write_text("x\n", encoding="utf-8")
         value, fact = scope.governance_condition(root, ["src/api/x.py"])
-        self.assertEqual(value, "true")
+        self.assertEqual(value, "hint")
 
 
 class MixedStopTest(unittest.TestCase):

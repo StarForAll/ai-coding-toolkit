@@ -9,6 +9,8 @@ user-invoked: true
 
 在已选择 wf、对象由 `--task` 给出的会话内做存量接入。产出是项目基线、项目配置与 spec 骨架；不接管既有开发流程。
 
+**与 Trellis 的边界**：wf 不与 Trellis 共存。首次接入任务必须一次性吸收有效规则并清理 `.trellis/` 与仍在加载 Trellis 的集成；清理完成前首次接入任务的 Check/归档被阻断是设计预期，不是需要绕过的兼容问题，也不要求保留 Trellis 并行运行。
+
 **适用范围**：已有业务代码/测试/文档/本地命令的存量项目。只有空仓库、仅占位 README 或没有业务事实的项目走 `initialize`；不要用 bootstrap 代替 initialize（两者产物相同，但任务 kind 与入口不同）。
 
 ## 步骤
@@ -35,7 +37,7 @@ user-invoked: true
 
 ## 不做
 
-- 首次接入时一次性迁移/清理 Trellis：只读盘点并吸收 `.trellis/spec/**/*.md` 中有效规则、已完成/共享 research 结论与 workspace 经验（jsonl 不吸收，journal 不整册搬运；未做完的 Trellis 任务忽略，不新建 Trellis 任务），写入 `.wf/spec`/`.wf/baseline.md` 后，按共享文件剥离、归属不明文件先备份/核对、Trellis 专属文件删除的分类清理 `.trellis/` 与仍在加载 Trellis 的集成；迁移记录在 `.trellis/spec` 仍在时补齐覆盖与去向。该迁移只在首次接入任务完成一次；完成后的普通任务不再检测 Trellis。
+- 首次接入时一次性迁移/清理 Trellis：只读盘点并吸收 `.trellis/spec/**/*.md` 中有效规则、已完成/共享 research 结论与 workspace 经验（jsonl 不吸收，journal 不整册搬运；未做完的 Trellis 任务忽略，不新建 Trellis 任务），写入 `.wf/spec`/`.wf/baseline.md` 后，按共享文件剥离、归属不明文件先备份/核对、Trellis 专属文件删除的分类清理 `.trellis/` 与仍在加载 Trellis 的集成；迁移记录在 `.trellis/spec` 仍在时补齐覆盖与去向。该迁移只在首次接入任务完成一次；完成后的普通任务不再检测 Trellis。**清理前被 `WF_FLOW_CONFLICT` 阻断是预期行为**（wf 不与 Trellis 共存），不是错误。
   这不算违反：只读核对本项目自身的代码、提交与工作区状态是建立基线的份内事。
 - 不把既有业务提交追认成本任务改动。
   这不算违反：在基线提案里如实登记既有提交的存在与归属（那是证据，不是追认）。

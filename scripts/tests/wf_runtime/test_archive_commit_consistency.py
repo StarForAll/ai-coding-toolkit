@@ -324,7 +324,8 @@ class ArchiveWindowTest(_RepoCase):
              "subject": f"finish {self.task_id}", "choice": "finish", "object_digest": confirmation,
              "reason": "结果已核对", "task": self.task_id},
             {"source": "human:test", "at": "2026-12-11T00:00:00Z",
-             "subject": ["a.txt"], "choice": "commit", "reason": "同意提交"},
+             "subject": ["a.txt"], "choice": "commit", "reason": "同意提交",
+             "object_digest": ""},
         ], ensure_ascii=False), encoding="utf-8")
 
     def archive(self, extra_patches=()):

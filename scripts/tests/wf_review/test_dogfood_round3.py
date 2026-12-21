@@ -248,7 +248,7 @@ class HelpConsistencyTest(unittest.TestCase):
         self.assertNotIn("五类", source)
         for action in authorize.ACTIONS:
             self.assertIn(action, source)
-        self.assertIn("commit_grants", source)
+        self.assertIn("逐次提交授权已退役", source)
 
     def test_replan_help_matches_domain(self):
         source = json.dumps(cli.COMMAND_HELP["task-replan"], ensure_ascii=False)

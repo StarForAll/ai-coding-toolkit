@@ -50,8 +50,8 @@ def _load(name, path):
 
 class MarkerParityTest(unittest.TestCase):
     def test_shared_maintenance_functions_are_identical(self):
-        names = ("maintenance_path", "maintenance_read", "maintenance_boot_id",
-                 "maintenance_alive", "maintenance_write", "maintenance_clear",
+        names = ("maintenance_path", "maintenance_read",
+                 "maintenance_write", "maintenance_clear",
                  "maintenance_projection", "maintenance_state", "maintenance_acquire",
                  "maintenance_release", "maintenance_abort_marker")
         for name in names:
@@ -82,15 +82,12 @@ class MarkerParityTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             marker_path = Path(root) / ".wf/.runtime/maintenance.json"
             marker_path.parent.mkdir(parents=True)
-            boot = modules["install"].maintenance_boot_id()
             cases = [
                 ("missing", None),
-                ("done", json.dumps({"operation": "op", "status": "done"})),
-                ("active", json.dumps({"operation": "op", "status": "running",
-                                       "pid": os.getpid(), "boot_id": boot})),
-                ("interrupted", json.dumps({"operation": "op", "status": "running",
-                                            "pid": 999999, "boot_id": boot})),
-                ("unknown", json.dumps({"operation": "op", "status": ""})),
+                ("old-done", json.dumps({"schema_version": 1, "operation": "op",
+                                         "status": "done"})),
+                ("pending", json.dumps({"schema_version": 2, "operation": "op",
+                                        "kind": "install"})),
                 ("corrupt", "{broken"),
             ]
             for label, payload in cases:
@@ -119,7 +116,9 @@ class MarkerBehaviorTest(unittest.TestCase):
         marker, problem = self._acquire()
         self.assertIsNone(problem)
         self.assertEqual(marker["kind"], "install")
-        self.assertEqual(marker["pid"], os.getpid())
+        self.assertNotIn("pid", marker)
+        self.assertNotIn("boot_id", marker)
+        self.assertNotIn("status", marker)
         path = os.path.join(self.root, ".wf/.runtime/maintenance.json")
         self.assertTrue(os.path.isfile(path))
         with open(path, encoding="utf-8") as handle:
@@ -127,50 +126,41 @@ class MarkerBehaviorTest(unittest.TestCase):
         self.assertTrue(self.mod.maintenance_release(self.root, marker))
         self.assertFalse(os.path.exists(path))
 
-    def test_live_marker_is_busy(self):
+    def test_existing_marker_blocks_without_explicit_resume(self):
         _marker, problem = self._acquire()
         self.assertIsNone(problem)
         _second, problem = self._acquire()
         self.assertEqual(problem["code"], "WF_WRITER_BUSY")
-        self.assertFalse(problem["facts"].get("maintenance_pending"))
-
-    def test_dead_marker_is_pending_not_cleared(self):
-        marker, problem = self._acquire()
-        self.assertIsNone(problem)
-        marker = dict(marker, pid=999999, boot_id=self.mod.maintenance_boot_id())
-        self.mod.maintenance_write(self.root, marker)
-        _second, problem = self._acquire()
-        self.assertEqual(problem["code"], "WF_WRITER_BUSY")
         self.assertTrue(problem["facts"].get("maintenance_pending"))
-        # 不自动清理：标记仍在
-        self.assertTrue(os.path.isfile(os.path.join(self.root, ".wf/.runtime/maintenance.json")))
 
-    def test_interrupted_marker_can_be_resumed_explicitly(self):
+    def test_same_kind_marker_can_be_resumed_explicitly(self):
         marker, problem = self._acquire()
         self.assertIsNone(problem)
-        dead = dict(marker, pid=999999, boot_id=self.mod.maintenance_boot_id())
-        self.mod.maintenance_write(self.root, dead)
         resumed, problem = self.mod.maintenance_acquire(
             self.root, kind="install", preview_digest="sha256:" + "b" * 64,
             head_before=None, scope={"maintenance": "install"},
             allow_interrupted=True)
         self.assertIsNone(problem)
         self.assertEqual(resumed["operation"], marker["operation"])
-        self.assertEqual(resumed["pid"], os.getpid())
         self.assertIn("resumed_from", resumed)
+        self.assertNotIn("pid", resumed)
+        blocked, problem = self.mod.maintenance_acquire(
+            self.root, kind="repair", preview_digest="sha256:" + "c" * 64,
+            head_before=None, scope={"maintenance": "repair"},
+            allow_interrupted=True)
+        self.assertIsNone(blocked)
+        self.assertEqual(problem["code"], "WF_WRITER_BUSY")
 
-    def test_maintenance_state_distinguishes_normal_active_interrupted_corrupt_unknown(self):
+    def test_maintenance_state_is_normal_pending_corrupt(self):
         self.assertEqual(self.mod.maintenance_state(self.root)["state"], "normal")
         marker, problem = self._acquire()
         self.assertIsNone(problem)
         state = self.mod.maintenance_state(self.root)
-        self.assertEqual(state["state"], "active")
+        self.assertEqual(state["state"], "pending")
         self.assertTrue(state["blocks_writes"])
-        dead = dict(marker, pid=999999, boot_id=self.mod.maintenance_boot_id())
-        self.mod.maintenance_write(self.root, dead)
-        self.assertEqual(self.mod.maintenance_state(self.root)["state"], "interrupted")
-        self.mod.maintenance_write(self.root, {"operation": "x", "status": ""})
-        self.assertEqual(self.mod.maintenance_state(self.root)["state"], "unknown")
+        self.mod.maintenance_write(self.root, {"schema_version": 1, "operation": "x",
+                                              "status": "done"})
+        self.assertEqual(self.mod.maintenance_state(self.root)["state"], "normal")
         path = os.path.join(self.root, ".wf/.runtime/maintenance.json")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("{not json")

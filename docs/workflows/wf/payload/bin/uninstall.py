@@ -21,9 +21,9 @@ import uuid
 
 LOCK_MARK = b"wf-lock-v1\n"
 
-# --- 维护标记（.wf/.runtime/maintenance.json；install/uninstall 获取/释放块一致，repair 只读/清理） ---
+# --- 维护标记（.wf/.runtime/maintenance.json；install/uninstall/repair 共用；wflib 同形） ---
 MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
-MAINTENANCE_SCHEMA = 1
+MAINTENANCE_SCHEMA = 2
 
 
 def maintenance_path(root):
@@ -40,35 +40,6 @@ def maintenance_read(root):
     except (OSError, ValueError):
         return {"__invalid__": True}
     return data if isinstance(data, dict) else {"__invalid__": True}
-
-
-def maintenance_boot_id():
-    try:
-        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as handle:
-            return handle.read().strip()
-    except OSError:
-        return None
-
-
-def maintenance_alive(marker):
-    if not isinstance(marker, dict) or marker.get("__invalid__"):
-        return False
-    pid = marker.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    boot = marker.get("boot_id")
-    current = maintenance_boot_id()
-    if boot and current and boot != current:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
 
 
 def maintenance_write(root, marker):
@@ -91,12 +62,12 @@ def maintenance_clear(root):
         return False
 
 
-def maintenance_projection(marker, alive):
-    """维护标记状态分类的唯一纯函数（四个入口保持同一文本块）。
+def maintenance_projection(marker, alive=False):
+    """维护标记的简化投影：只有 normal / pending / corrupt。
 
-    独立脚本（install/uninstall/repair）必须能在运行时损坏时单文件运行、不能导入 wflib；
-    分类逻辑因此以同一文本块存在，由测试逐字一致与跨入口等价断言；读写/存活探测是
-    各入口环境的薄包装，不再各自维护状态分类。
+    2026-12-21 产品裁决：删除 active/interrupted/unknown 四态与 boot_id/PID 存活探测；
+    标记存在即表示上一次维护未完成，写入命令阻断并给出“重跑原命令/repair 清理”两个出口。
+    旧 schema=1 的 done 标记兼容为 normal（避免升级后旧残留挡住业务）。
     """
     path = MAINTENANCE_REL
     if marker is None:
@@ -107,67 +78,54 @@ def maintenance_projection(marker, alive):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
                 "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
-    status = str(marker.get("status") or "").lower()
-    if status in ("done", "finished", "completed"):
+    if marker.get("schema_version") == 1 and str(marker.get("status") or "").lower() in (
+            "done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
                 "operation": marker.get("operation"), "marker": marker,
                 "path": path, "alive": False, "exits": []}
-    if status not in ("running", "aborting"):
-        state = "unknown"
-        exits = ["维护标记状态未知：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]
-    elif alive:
-        state = "active"
-        exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
-    else:
-        state = "interrupted"
-        exits = ["上一次维护中断：重跑原维护命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"]
-    return {"state": state, "status": state, "blocks_writes": True,
+    return {"state": "pending", "status": "pending", "blocks_writes": True,
             "operation": marker.get("operation"), "marker": marker, "path": path,
-            "alive": bool(alive), "exits": exits}
+            "alive": False,
+            "exits": ["上一维护未完成：重跑原维护命令续做（同一命令会沿用原操作）；"
+                      "或运行 .wf/bin/repair.py 预览，确认后备份并清理标记"]}
 
 
 def maintenance_state(root):
     """维护标记事实投影（I/O 薄包装）：状态分类统一走 maintenance_projection。"""
-    marker = maintenance_read(root)
-    return maintenance_projection(marker, maintenance_alive(marker))
+    return maintenance_projection(maintenance_read(root), False)
+
+
 def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, operation=None,
                         allow_interrupted=False):
-    """取得维护标记；返回 (marker, problem)。problem 为 None 表示取得。
+    """取得维护标记；返回 (marker, problem)。标记存在且同 kind 的重跑可显式续做。
 
-    `allow_interrupted=True`：同一条命令重跑即续做——沿用原 operation，只刷新持有进程事实；
-    这是显式的重入，不把"PID 消失"当空闲。repair 走另一条路（清理中断标记）。
+    不探测 PID/boot_id；同 kind 的重跑即视为原维护的显式续做，其他入口只能走 repair
+    清理或明确重跑原命令。
     """
-    state = maintenance_state(root)
-    if state["state"] == "corrupt":
+    marker = maintenance_read(root)
+    if marker is not None and (not isinstance(marker, dict) or marker.get("__invalid__")):
         return None, {"code": "WF_RECORD_INVALID",
                       "message": "维护标记不可解析：运行 .wf/bin/repair.py 预览，确认后备份并隔离",
                       "facts": {"path": maintenance_path(root), "state": "corrupt",
-                                "exits": state["exits"]}}
-    if state["state"] != "normal":
-        marker = state["marker"]
-        if state["state"] == "active":
-            return None, {"code": "WF_WRITER_BUSY",
-                          "message": "维护标记仍被活动进程持有：等待其结束或按 facts 核对",
-                          "facts": {"maintenance": marker, "state": "active",
-                                    "exits": state["exits"]}}
-        if state["state"] == "interrupted" and allow_interrupted:
+                                "exits": maintenance_projection(marker)["exits"]}}
+    if marker:
+        if allow_interrupted and marker.get("kind") == kind:
             resumed = dict(marker)
-            resumed.update({"pid": os.getpid(), "boot_id": maintenance_boot_id(),
-                            "started_at": now_str(), "status": "running",
+            resumed.update({"schema_version": MAINTENANCE_SCHEMA,
+                            "started_at": now_str(),
                             "resumed_from": marker.get("started_at")})
             maintenance_write(root, resumed)
             return resumed, None
         return None, {"code": "WF_WRITER_BUSY",
-                      "message": ("上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"
-                                  if state["state"] == "interrupted" else
-                                  "维护标记状态未知：运行 .wf/bin/repair.py 预览，确认后备份并隔离"),
-                      "facts": {"maintenance": marker, "state": state["state"],
-                                "maintenance_pending": True, "exits": state["exits"]}}
+                      "message": "上一维护未完成：重跑原维护命令续做，或运行 repair 清理标记",
+                      "facts": {"maintenance": marker, "state": "pending",
+                                "maintenance_pending": True,
+                                "kind": marker.get("kind"),
+                                "exits": maintenance_projection(marker)["exits"]}}
     operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
     new = {"schema_version": MAINTENANCE_SCHEMA, "operation": operation_id,
            "kind": kind, "preview_digest": preview_digest, "head_before": head_before,
-           "scope": scope or {}, "started_at": now_str(), "pid": os.getpid(),
-           "boot_id": maintenance_boot_id(), "status": "running"}
+           "scope": scope or {}, "started_at": now_str()}
     maintenance_write(root, new)
     return new, None
 
@@ -179,9 +137,10 @@ def maintenance_release(root, marker):
 
 def maintenance_abort_marker(root, marker, *, code, message, facts=None):
     updated = dict(marker or {})
-    updated.update({"status": "aborting",
-                    "abort": {"code": code, "message": message,
-                              "facts": facts or {}, "at": now_str()}})
+    updated.update({"schema_version": MAINTENANCE_SCHEMA,
+                    "last_error": {"code": code, "message": message,
+                                   "facts": facts or {},
+                                   "at": now_str()}})
     maintenance_write(root, updated)
     return updated
 
@@ -402,63 +361,6 @@ def resolve(root, relative):
 
 # release_only 只存在于发行树、不落目标项目：出现在待删集合里属清单异常之外的正常登记
 ASSET_CLASSES = ("project_wf", "skill_root", "host_hook")
-
-HOOK_SCRIPT_RELATIVE = ".codex/hooks/wf-session-identity.py"
-
-
-def _hooks_entry_matches(entry, script_name):
-    hooks = entry.get("hooks") if isinstance(entry, dict) else None
-    if not isinstance(hooks, list):
-        return False
-    return any(isinstance(hook, dict) and script_name in str(hook.get("command") or "")
-               for hook in hooks)
-
-
-def remove_hooks_json_entry(project_root, script_name=HOOK_SCRIPT_RELATIVE):
-    """W3-2：卸载对称移除——只删命令串引用本脚本的条目；空列表保留文件结构（用户文件不删）。
-
-    返回移除的条目数；hooks.json 文件本身不删（还可能承载用户其他条目；空对象也留给宿主）。
-    """
-    path = os.path.join(os.path.abspath(project_root), ".codex", "hooks.json")
-    if not os.path.isfile(path):
-        return 0
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
-        return 0
-    removed = 0
-    for event, entries in list(data["hooks"].items()):
-        if not isinstance(entries, list):
-            continue
-        kept = []
-        for entry in entries:
-            members = (entry.get("hooks") if isinstance(entry, dict) else None)
-            if not isinstance(members, list) or not any(
-                    isinstance(member, dict) and script_name in str(member.get("command") or "")
-                    for member in members):
-                kept.append(entry)
-                continue
-            # 所有权边界是**具体成员**，不是整个 entry：一个 entry 里可能同时放着用户自己的
-            # 命令（`{"hooks": [我们的, 用户的]}`），整组删除会把用户配置一起带走
-            # （2026-11-23 九轮复审 b-3）。只摘掉引用本脚本的成员；摘空才丢弃该 entry。
-            remaining = [member for member in members
-                         if not (isinstance(member, dict)
-                                 and script_name in str(member.get("command") or ""))]
-            removed += len(members) - len(remaining)
-            if remaining:
-                updated = dict(entry)
-                updated["hooks"] = remaining
-                kept.append(updated)
-        data["hooks"][event] = kept          # 空列表保留结构：用户文件不删
-    if removed:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-        os.replace(tmp, path)
-    return removed
 
 NON_DEPLOYED_CLASSES = ("release_only",)
 
@@ -813,13 +715,6 @@ def main(argv=None):
                 except OSError:
                     pass
                 removed.append({"path": path, "digest": digest})
-            # W3-2：host_hook 资产已删 ⇒ 对称移除 hooks.json 里引用本脚本的条目
-            _hook_assets = [asset for asset in manifest.get("assets") or []
-                            if isinstance(asset, dict)
-                            and asset.get("target_class") == "host_hook"
-                            and asset.get("platform") == "codex"]
-            if _hook_assets:
-                remove_hooks_json_entry(root)
             # 托管段：移除整段，保留 /.wf-lock 裸行
             if bounds:
                 lines = gitignore_text.splitlines()

@@ -448,9 +448,20 @@ def create_project(root, name="proj", files=None, deploy="dev", git=True):
     if git:
         project.git("init", "-q")
         os.makedirs(os.path.join(target, ".git", "info"), exist_ok=True)
+        # 每个测试项目使用项目本地身份与空的 excludesfile：不继承宿主的全局
+        # `core.excludesFile`（例如宿主可能 `*.log` 全忽略），让"默认安装"的 Git
+        # 忽略环境可复现。需要验证忽略 check-logs 的场景在项目内显式配置。
+        project.git("config", "user.email", "test@example.com")
+        project.git("config", "user.name", "tester")
+        empty_excludes = os.path.join(target, ".git", "info", "wf-empty-excludes")
+        with open(empty_excludes, "w", encoding="utf-8"):
+            pass
+        project.git("config", "core.excludesFile", empty_excludes)
+        # Python 业务测试运行产生的字节码缓存不属于交付面；这是测试夹具的业务环境，
+        # 与 check-logs 的忽略口径无关（后者由具体场景显式设置并核实）。
         with open(os.path.join(target, ".git", "info", "exclude"), "a",
                   encoding="utf-8") as handle:
-            handle.write("/.wf/tasks/**/check-logs/\n")
+            handle.write("**/__pycache__/\n*.pyc\n")
         project.git("add", "-A")
         project.git("commit", "-qm", "initial import")
     _deploy(project)

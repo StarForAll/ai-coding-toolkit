@@ -82,7 +82,7 @@ disable-model-invocation: false
 | `open_blocking` | 未关闭的 blocking（每条带 `round`；已写 `deferred`/`rejected` 的条目带 `disposition`，仍算**未关闭**） |
 | `unverifiable` | 不可核实的证据（见 §3） |
 | `evidence_unavailable` | 判定后仍不可核的报告（只作事实，不阻断归档） |
-| `rounds` | 逐轮决策（`inferred: true` 见 §4） |
+| `rounds` | 逐轮决策（只记实际判定，不推断历史轮；见 §4） |
 
 ## 2. 九个动作 token
 
@@ -125,12 +125,11 @@ disable-model-invocation: false
 - `release_allowed` 取**当前** complexity，complex→light 降级会翻转同一份损坏证据的放行资格——
   读条目现值，不要凭记忆；取值公式与含义见 `wf-review-accept-unknown`「`release_allowed` 的取值含义」。
 
-## 4. `rounds[]` 的 `inferred` 边界
+## 4. `rounds[]` 不推断历史轮
 
-存量任务的 `rounds[]` 为空时，机制按 `result` **推断一条**（`inferred: true`、`decided_at: null`）。
-推断只说明"最后一次判定是什么"，**其余轮次的历史不可知**：那些轮显示 `decided == false`
-但不代表当时没判过。推断的轮若已不是最新轮，只能只读查看或开新一轮（结论只属于最新轮）；
-最新轮的推断可用 `redecide_round` 取新事实，而不是沿用推断。
+`rounds[]` 只记录实际发生的逐轮判定；存量任务没有 `rounds[]` 时，机制不按 `result`
+**推断**或回填（不产生 `inferred: true`、`decided_at: null` 条目）。没有记录的历史轮次不可知，
+不要把 `result` 当成旧轮事实：旧轮只按真实记录只读查看，需要新结论时按当前对象发起/判定新一轮。
 
 ## 5. 四条容易误判的地方
 

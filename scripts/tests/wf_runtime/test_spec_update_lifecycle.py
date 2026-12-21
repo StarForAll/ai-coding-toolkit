@@ -137,7 +137,7 @@ class SpecUpdateLifecycleTest(unittest.TestCase):
 
 
 class MaintenanceAndUpgradeViewTest(unittest.TestCase):
-    def test_corrupt_and_unknown_marker_preview_preserves_original(self):
+    def test_corrupt_and_pending_marker_preview_preserves_original(self):
         script = PAYLOAD / "bin" / "repair.py"
         module_spec = importlib.util.spec_from_file_location("wf_repair_view", script)
         repair = importlib.util.module_from_spec(module_spec)
@@ -146,7 +146,7 @@ class MaintenanceAndUpgradeViewTest(unittest.TestCase):
             marker = Path(root) / ".wf/.runtime/maintenance.json"
             marker.parent.mkdir(parents=True)
             for original, state in ((b"{broken", "corrupt"),
-                                    (b'{"operation":"op","status":"unexpected"}', "unknown")):
+                                    (b'{"operation":"op","kind":"install"}', "pending")):
                 marker.write_bytes(original)
                 preview = repair.build_preview(root, unset_python=False)
                 self.assertEqual(preview["maintenance_state"]["state"], state)

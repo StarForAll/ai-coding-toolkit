@@ -120,8 +120,7 @@ def run_final_gate():
     return ok, code, facts
 
 
-cfg = json.loads(backup); cfg["debug_repeat_threshold"] = 1
-json.dump(cfg, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+cfg = json.loads(backup); json.dump(cfg, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 clean()
 rc, payload, _ = wf(["task-check", "--task", task_id, "--review-notes", notes("sess-C1"),
                     "--decision", EXTERNAL_ACK, "--json"],
@@ -147,18 +146,13 @@ rec("R58 阈值=1 时不再阻断归档门禁", "ok 且无 debug 待决",
     f"ok={ok} code={code} facts={json.dumps(facts, ensure_ascii=False)[:200]}",
     ok is True and code is None)
 
-cfg["debug_repeat_threshold"] = "bad"
-json.dump(cfg, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 clean()
-# 重复失败已降为诊断提醒：阈值不可用时提醒降级为事实（unavailable），不阻断归档预览，
-# 也不让普通门禁先失败——只有真正依赖这个数字的裁定写入仍按严格取值校验。
 rc, payload, _ = wf(["archive", "--task", task_id, "--draft", "--json"],
                     {}, "sess-C1")
-repeat = ((payload or {}).get("facts") or {}).get("debug_repeat") or {}
-rec("R58 阈值非法时只降级为事实", "WF_OK 且 debug_repeat.unavailable",
-    f"rc={rc} code={(payload or {}).get('code')} repeat={json.dumps(repeat, ensure_ascii=False)[:120]}",
-    rc == 0 and isinstance(repeat.get("unavailable"), str)
-    and "debug_repeat_threshold" in repeat.get("unavailable", ""))
+repeat = ((payload or {}).get("facts") or {}).get("debug_repeat")
+rec("R58 重复失败计数/阈值提醒已退役", "WF_OK 且无 debug_repeat facts",
+    f"rc={rc} code={(payload or {}).get('code')} repeat={repeat!r}",
+    rc == 0 and repeat is None)
 
 open(config_path, "w", encoding="utf-8").write(backup)
 json.dump(results, open(wfdrive.temp("r58_results.json"), "w"), ensure_ascii=False, indent=2)

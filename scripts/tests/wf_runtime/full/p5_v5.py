@@ -91,9 +91,8 @@ record = json.load(open(os.path.join(directory, "task.json")))
 rec("人工声明不产生计数条目", "execution 无 debug_declarations",
     sorted((record.get("execution") or {}).keys()),
     "debug_declarations" not in (record.get("execution") or {}))
-rec("提醒只按既有记录计数", "debug_repeat 无达阈值项（1 < 3）",
-    json.dumps(repeat, ensure_ascii=False)[:200],
-    not (repeat.get("pending") or []))
+rec("重复失败计数/阈值提醒已退役", "无 debug_repeat facts",
+    json.dumps(repeat, ensure_ascii=False)[:200], repeat == {})
 
 decision(wfdrive.temp("v5_archive.json"), [{"source": "human (sess-E)", "at": at, "subject": f"finish {task_id}",
                                    "object_digest": digest, "choice": "finish", "reason": "V5"},

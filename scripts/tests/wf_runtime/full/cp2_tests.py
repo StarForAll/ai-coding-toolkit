@@ -149,7 +149,6 @@ finish_task(task2, gen2, "sess-P2")
 # ---------------- T3 / A13：项目阈值接线 ----------------
 config_path = os.path.join(F, ".wf/project-config.json")
 config = json.load(open(config_path))
-config["debug_repeat_threshold"] = 2
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 clean()
 task3, gen3, dir3, d3 = make_task("CP2 A13 阈值", ["src/p13.txt"],
@@ -173,12 +172,9 @@ rc, payload, out = wf(["task-check", "--task", task3, "--review-notes", notes("s
                       {}, "sess-P3")
 rec("A13 首次重检通过（历史 2 次失败）", "pass", (payload or {}).get("code"), rc == 0)
 facts = (payload or {}).get("facts", {})
-pending = ((facts.get("debug_repeat") or {}).get("pending")) or []
-
-print("A13 facts:", json.dumps(facts, ensure_ascii=False)[:500])
-rec("A13 阈值 2 时合并累计 2 只作诊断提醒", "pass 且 debug_repeat.pending threshold=2",
-    f"{(payload or {}).get('code')} threshold={pending[0].get('threshold') if pending else None}",
-    rc == 0 and pending and pending[0].get("threshold") == 2)
+rec("A13 重复失败计数/阈值提醒已退役", "pass 且无 debug_repeat facts",
+    f"{(payload or {}).get('code')} debug={sorted(k for k in facts if 'debug' in k)}",
+    rc == 0 and "debug_repeat" not in facts)
 wf(["task-knowledge", "--task", task3, "--decision", "no-update", "--json"], {}, "sess-P3")
 rc, payload, out = wf(["archive", "--task", task3, "--decision",
                        wfdrive.bind_archive_fixture(task3, decision_file(wfdrive.temp("cp2_archive.json"), [dec(f"finish {task3}", "finish", d3),
@@ -186,7 +182,6 @@ rc, payload, out = wf(["archive", "--task", task3, "--decision",
                        "--json"], {}, "sess-P3")
 rec("A13 未裁定倍数不再阻断归档", "WF_OK", (payload or {}).get("code"),
     rc == 0 and (payload or {}).get("code") == "WF_OK")
-config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 finish_task(task3, gen3, "sess-P3")
 

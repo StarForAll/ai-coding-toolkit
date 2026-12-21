@@ -2082,33 +2082,15 @@ def s20_instance_pause_resume_terminate(env):
                     "decision_ref": {"source": "human:tester",
                                      "at": "2026-12-13T00:00:00Z",
                                      "subject": f"放弃 {task_id}",
+                                     "object_digest": "",
                                      "choice": "放弃",
                                      "reason": "这条流程不再需要"},
                     "reason": "这条流程不再需要"}], handle, ensure_ascii=False)
     terminated = project.wf("run", "terminate", "--run", run_id, "--plan", plan_rel)
     H.expect_equal(terminated.fact("terminal"), "abnormal", "终止后的实例终态")
-    H.check(terminated.fact("persisted") is False,
-            "无记录组授权时应如实停在未持久化")
-    H.check("run terminate" in (terminated.next or ""),
-            f"记录组未提交时应点名可重入的终止入口，实际 {terminated.next!r}")
-
-    # 记录组提交授权：路径取公开回读（`run locate` 的 definition/snapshot 与记录本身）。
-    located = project.wf("run", "locate", "--run", run_id)
-    record_rel = terminated.fact("record")
-    snapshot_rel = ((located.fact("definition") or {}).get("snapshot_path")
-                    if isinstance(located.fact("definition"), dict) else None)
-    definition_rel = f".wf/user-workflows/{DEFINITION_ID}.md"
-    paths = [item for item in (record_rel, snapshot_rel, definition_rel) if item]
-    commit_rel = f".wf/.runtime/drafts/run/{run_id}-terminate-commit.json"
-    commit_path = project.path(commit_rel)
-    os.makedirs(os.path.dirname(commit_path), exist_ok=True)
-    with open(commit_path, "w", encoding="utf-8") as handle:
-        json.dump([{"source": "human:tester", "at": "2026-12-13T00:00:00Z",
-                    "subject": paths, "choice": "commit",
-                    "reason": "异常终止的记录组与定义快照一并提交",
-                    "object_digest": f"run:{run_id}"}], handle, ensure_ascii=False)
-    resumed = project.wf("run", "terminate", "--run", run_id, "--decision", commit_rel)
-    H.check(bool(resumed.next), "补授权后没有给出下一步")
+    H.check(terminated.fact("persisted") is True,
+            "逐次提交授权已退役：终止主决定即授权固定记录组并持久化")
+    H.check(bool(terminated.next), "终止结束后没有给出下一步")
     ended = project.wf("status", "--run", run_id)
     H.expect_equal((ended.facts.get("run") or {}).get("terminal"), "abnormal", "实例终态")
     H.check("run locate" in (ended.next or ""),
@@ -4335,9 +4317,26 @@ def _terminate_plan(project, run_id, task_ids, choice="放弃", name="terminate.
     plan = [{"object": task_id,
              "decision_ref": {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
                               "subject": f"{choice} {task_id}", "choice": choice,
+                              "object_digest": "",
                               "reason": "终止该实例并放弃这一步"},
              "reason": "终止该实例并放弃这一步"} for task_id in task_ids]
     return _write_json(project, rel, plan)
+
+
+def _terminate_signed_grants(project, run_id, task_id, paths, reason="授权提交该路径"):
+    """从公开终止预览的 `commit_draft` 取提交授权条目（人只补 source/reason）。"""
+    preview = project.wf("run", "terminate", "--run", run_id, "--preview")
+    listed = [item for item in preview.fact("tasks") or []
+              if isinstance(item, dict) and item.get("task_id") == task_id]
+    H.check(listed, f"终止预览未列出任务 {task_id}：{preview.facts}")
+    candidates = {item["subject"][0]: item for item in (listed[0].get("commit_draft") or [])
+                  if isinstance(item, dict) and len(item.get("subject") or []) == 1}
+    out = []
+    for path in paths:
+        H.check(path in candidates,
+                f"终止预览的 commit_draft 未列出待提交路径 {path!r}：{list(candidates)}")
+        out.append(dict(candidates[path], source="human:tester", reason=reason))
+    return out
 
 
 def _run_commit_decision(project, run_id, reason, name="terminate-commit.json"):
@@ -5739,15 +5738,12 @@ def h04_terminal_instance_discovery(env):
                            encoding="utf-8").write(CALC_TOUCHED))
     no_auth.wf("run", "advance", "--run", run_id)
     unauth = no_auth.wf("run", "finish", "--run", run_id)
-    H.expect_equal(unauth.fact("persisted"), False, "没有提交授权时不得报持久化")
-    _assert_discoverable(no_auth, run_id, "run finish", "情形1（未授权）")
-    decision, _ = _finish_decision(no_auth, run_id, name="noauth.json")
-    no_auth_done = no_auth.wf("run", "finish", "--run", run_id, "--decision", decision)
-    H.expect_equal(no_auth_done.fact("persisted"), True, "补授权后必须完成")
+    H.expect_equal(unauth.fact("persisted"), True,
+                   "逐次提交授权已退役：结案主决定授权固定记录组并持久化")
     H.check(_head_text(no_auth, f".wf/workflow-runs/{run_id}.json") is not None,
-            "补授权后实例记录必须进入 HEAD")
+            "无独立提交授权时实例记录也应进入 HEAD")
     H.expect_equal(no_auth.wf("status").facts.get("pending_instances"), [],
-                   "补授权后不得再列待提交实例")
+                   "完整持久化后不得列待提交实例")
 
     # 情形 2：`run finish` 的 Git 提交失败。
     broken = _bootstrap_ready_project(env, "h04-commitfail")
@@ -6284,24 +6280,27 @@ def j01_drifted_definition_after_failed_finish(env):
     H.expect_equal(tracked_resumed.fact("persisted"), True,
                    "排除漂移源后记录组仍应闭合")
 
-    # C. 首次没有授权，之后发生漂移，再使用**漂移前**生成的旧决定。
+    # C. 无独立提交授权时结案主决定即授权固定记录组；完成后对定义源的独立修改不随旧决定提交。
     late = _bootstrap_ready_project(env, "j01-late")
     _write_source(late, DEFINITION)
     late_run = _create_instance_only(late)
     _task, late_decision, _records = _complete_single_step_run(late, late_run)
-    first_no_auth = late.wf("run", "finish", "--run", late_run, expect=None)
-    H.check(first_no_auth.code != "WF_OK" or first_no_auth.fact("persisted") is not True,
-            f"无授权时不得报完整持久化：{first_no_auth.text()[:600]}")
-    H.check(_head_text(late, _run_record_rel(late_run)) is None,
-            "无授权时不得提交记录组")
+    first_no_auth = late.wf("run", "finish", "--run", late_run)
+    H.expect_equal(first_no_auth.fact("persisted"), True,
+                   "结案主决定即授权固定记录组并持久化")
+    H.check(_head_text(late, _run_record_rel(late_run)) is not None,
+            "结案后实例记录必须提交")
+    H.expect_equal(_head_text(late, source_rel), DEFINITION,
+                   "首次结案提交记录时的定义源字节")
     _write_source(late, edited)
     late_again = late.wf("run", "finish", "--run", late_run,
                          "--decision", late_decision, expect=None)
     H.check(_head_text(late, source_rel) != edited,
             "漂移前的旧决定不得扩大覆盖后续内容")
-    H.expect_equal(late_again.fact("persisted"), True, "合法排除后记录组应闭合")
     with open(late.path(source_rel), "r", encoding="utf-8") as handle:
         H.expect_equal(handle.read(), edited, "用户修改必须原样留在工作区")
+    H.check(late_again.code == "WF_OK" or "run finish" in (late_again.next or ""),
+            "已完成结案重入应给持久化事实或可执行出口")
 
     # D. 正对照：不发生任何漂移的合法恢复（首次授权 + 失败 + 仅凭 id 重入）。
     control = _bootstrap_ready_project(env, "j01-control")
@@ -6644,38 +6643,23 @@ def j05_grants_survive_second_failure(env):
     H.check(_head_text(a, _run_record_rel(run_a)) is not None,
             "恢复后实例记录必须在 HEAD")
 
-    # B. 首次无授权 → 第二次授权 + 连续两次提交失败 → 修复 → 仅凭 id 重入。
+    # B. 无独立 commit 授权 → 结案主决定直接授权固定记录组并持久化。
     b = _bootstrap_ready_project(env, "j05-b")
     run_b = _create_instance(b)
     _task, decision_b, _records = _complete_single_step_run(b, run_b)
-    first_b = b.wf("run", "finish", "--run", run_b, expect=None)
-    H.check(first_b.code != "WF_OK" or first_b.fact("persisted") is not True,
-            f"无授权时不得报完整持久化：{first_b.text()[:600]}")
-    H.check(_head_text(b, _run_record_rel(run_b)) is None, "无授权时不得提交记录组")
-    hook = _run_record_hook(b)
-    try:
-        second_b = _run_finish_failed(b, run_b, decision_b)
-        H.expect_equal(second_b.fact("stage"), "run.record", "后补授权提交的阶段事实")
-        third_b = _run_finish_failed(b, run_b)
-        H.expect_equal(third_b.fact("stage"), "run.record", "连续失败仍停在同一阶段")
-    finally:
-        os.remove(hook)
-    done_b = b.wf("run", "finish", "--run", run_b)
-    H.expect_equal(done_b.fact("persisted"), True,
-                   "后补授权必须在失败后保留（0.0.79 会丢失）")
+    first_b = b.wf("run", "finish", "--run", run_b)
+    H.expect_equal(first_b.fact("persisted"), True,
+                   "结案主决定即授权固定记录组并持久化")
     H.check(_head_text(b, _run_record_rel(run_b)) is not None,
-            "恢复后实例记录必须进入 HEAD")
-    H.expect_equal(_record_porcelain(b), [], "恢复后记录面应干净")
+            "实例记录必须进入 HEAD")
+    H.expect_equal(_record_porcelain(b), [], "记录面应干净")
 
-    # C. 保留的授权不得覆盖失败之后才发生的内容变化（与 J01 联合）。
+    # C. 提交失败后的重入仍保护内容身份：失败后才发生的定义源修改不得被旧决定提交。
     c = _bootstrap_ready_project(env, "j05-c")
     source_rel = _source_rel()
     _write_source(c, DEFINITION)
     run_c = _create_instance_only(c)
     _task, decision_c, _records = _complete_single_step_run(c, run_c)
-    first_c = c.wf("run", "finish", "--run", run_c, expect=None)
-    H.check(first_c.code != "WF_OK" or first_c.fact("persisted") is not True,
-            "无授权时不得报完整持久化")
     hook = _run_record_hook(c)
     try:
         _run_finish_failed(c, run_c, decision_c)
@@ -7136,20 +7120,20 @@ def k01a_required_artifact_changed_after_failed_finish(env):
 
 
 def k01b_required_artifact_changed_before_authorization(env):
-    """K01-B：首次 finish 无授权进入待提交，改产物后再提供原记录组授权。
+    """K01-B：记录组提交失败后改必需产物，再用提交前生成的决定重入。
 
-    原授权只覆盖第一次固定下来的记录组（v1 字节）。0.0.80 会提交 done 的实例记录与快照、
-    把已经变化的必需产物排除在提交外，形成"声称完成但缺必需产物"的历史。
+    逐次提交授权已退役，结案主决定即授权固定记录组；内容身份仍逐路径核对：
+    0.0.80 会把已变化的必需产物排除在提交外，形成"声称完成但缺必需产物"的历史。
     """
     project, run_id, _task = _create_artifact_run(env, "k01b")
     artifact_rel = _artifact_rel(run_id)
-    first = project.wf("run", "finish", "--run", run_id, expect=None)
-    H.check(first.fact("persisted") is not True,
-            f"无授权时不得报完整持久化：{first.text()[:600]}")
+    hook = _run_record_hook(project)
+    try:
+        first = _run_finish_failed(project, run_id)
+    finally:
+        os.remove(hook)
     H.check(_head_text(project, _run_record_rel(run_id)) is None,
-            "无授权时不得提交实例记录")
-    H.check(artifact_rel in (first.fact("uncovered") or []),
-            f"无授权回执必须点名未覆盖的产物路径：{first.fact('uncovered')}")
+            "提交失败时不得提交实例记录")
     decision, records = _finish_decision(project, run_id, name="late.json")
     H.check(artifact_rel in records, f"原记录组必须包含必需产物：{records}")
 
@@ -7179,7 +7163,7 @@ def k01b_required_artifact_changed_before_authorization(env):
 
 
 def k01c_required_artifact_committed_by_user(env):
-    """K01-C：待提交期间用户把改后的产物独立提交进 HEAD，再提供原记录组授权。
+    """K01-C：提交失败后待提交期间，用户把改后的产物独立提交进 HEAD，再用旧决定重入。
 
     0.0.80：产物摘要在 HEAD 里是 v2（与步骤记录 v1 不同），却被 `_head_satisfied`
     当成"已在 HEAD 满足"直接放行 → persisted=true/complete=true。已提交但内容不正确
@@ -7187,8 +7171,11 @@ def k01c_required_artifact_committed_by_user(env):
     """
     project, run_id, _task = _create_artifact_run(env, "k01c")
     artifact_rel = _artifact_rel(run_id)
-    first = project.wf("run", "finish", "--run", run_id, expect=None)
-    H.check(first.fact("persisted") is not True, "无授权时不得报完整持久化")
+    hook = _run_record_hook(project)
+    try:
+        _run_finish_failed(project, run_id)
+    finally:
+        os.remove(hook)
     decision, _records = _finish_decision(project, run_id, name="late.json")
 
     _write_cases(project, run_id, "# 用例说明 v2\n")
@@ -8240,11 +8227,17 @@ def n01_rejected_check_log_does_not_enter_git_on_retry(env):
                        original_bytes.decode("utf-8"),
                        f"N01 {mode}：入库日志必须是恢复后的原始字节")
 
-    # 4) 默认忽略日志与显式 include 两种路径
+    # 4) 显式忽略日志（Git ignore check-logs）与默认不忽略两条路径
     default_proj = _bootstrap_ready_project(env, "n01-default")
+    with open(default_proj.path(".git", "info", "exclude"), "a", encoding="utf-8") as handle:
+        handle.write("/.wf/tasks/**/check-logs/\n")
     default_id, _prd, default_decision = _l01_task(
-        default_proj, "N01 默认忽略日志", CALC_OK + "\n# n01-default\n")
+        default_proj, "N01 显式忽略日志", CALC_OK + "\n# n01-default\n")
     _directory3, _latest3, default_files = _n01_check_log_rel(default_proj, default_id)
+    H.check(default_proj.git("check-ignore", "-q",
+                             f"{_directory3}/check-logs/{os.path.basename(_latest3)}/{default_files[0]}",
+                             check_ok=False).returncode == 0,
+            "N01：夹具必须真实处于 check-logs 被 ignore 的环境")
     archived = default_proj.wf("archive", "--task", default_id,
                                "--from-draft", default_decision,
                                "--quote", "确认收工", "--source", "human:tester")
@@ -8563,9 +8556,8 @@ def n03_all_commit_entrypoints_protect_content(env):
             {"source": "human:tester", "at": "2026-12-16T00:00:00Z",
              "subject": f"放弃 {task_id}", "choice": "放弃",
              "reason": "终止该实例并放弃这一步", "object_digest": ""},
-            {"source": "human:tester", "at": "2026-12-16T00:00:00Z",
-             "subject": ["src/calc.py"], "choice": "commit",
-             "reason": "只授权提交 src/calc.py", "object_digest": ""},
+            *_terminate_signed_grants(project, run_id, task_id, ["src/calc.py"],
+                                      "只授权提交 src/calc.py"),
         ],
     }])
     base = project.git("rev-parse", "HEAD").stdout.strip()
@@ -8909,9 +8901,8 @@ def r01_fixed_content_rejects_replay_until_restore_or_new_decision(env):
             {"source": "human:tester", "at": "2026-12-16T00:00:00Z",
              "subject": f"放弃 {task_id}", "choice": "放弃",
              "reason": "终止该实例", "object_digest": ""},
-            {"source": "human:tester", "at": "2026-12-16T00:00:00Z",
-             "subject": ["src/calc.py"], "choice": "commit",
-             "reason": "只授权提交 src/calc.py", "object_digest": ""}]}])
+            *_terminate_signed_grants(project, run_id, task_id, ["src/calc.py"],
+                                      "只授权提交 src/calc.py")]}])
     base = project.git("rev-parse", "HEAD").stdout.strip()
     hook = _n03_hook(project, "rewrite")
     try:
@@ -10143,12 +10134,9 @@ def p03_maintenance_short_view(env):
     marker = project.path(".wf/.runtime/maintenance.json")
     os.makedirs(os.path.dirname(marker), exist_ok=True)
     cases = {
-        "active": json.dumps({"operation": "upgrade", "status": "running",
-                              "pid": os.getpid()}),
-        "interrupted": json.dumps({"operation": "upgrade", "status": "running",
-                                   "pid": 99999999}),
+        "pending": json.dumps({"schema_version": 2, "operation": "upgrade",
+                               "kind": "upgrade"}),
         "corrupt": "{broken",
-        "unknown": json.dumps({"operation": "upgrade", "status": ""}),
     }
     try:
         for label, payload in cases.items():
@@ -11894,6 +11882,8 @@ def r329_run_terminate_preflight_shared_refs(env):
             f"R329：预览必须展示子任务共享索引缺项：{listed[0]}")
     shared = [".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
               ".wf/spec/quality-checklist.md"]
+    grants_all = _terminate_signed_grants(project, run_id, child, [rel_a] + shared,
+                                          "提交已完成的规范成果")
     plan_rel = f".wf/.runtime/drafts/run/{run_id}-r329-plan.json"
     _write_json(project, plan_rel, [{
         "object": child,
@@ -11901,9 +11891,7 @@ def r329_run_terminate_preflight_shared_refs(env):
             {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
              "subject": f"放弃 {child}", "object_digest": "", "choice": "放弃",
              "reason": "终止实例"},
-            {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
-             "subject": [rel_a] + shared, "object_digest": "", "choice": "commit",
-             "reason": "提交已完成的规范成果"},
+            *grants_all,
         ],
         "disposition": [
             {"object": path, "action": "commit", "reason": "提交已授权成果"}
@@ -11926,6 +11914,8 @@ def r329_run_terminate_preflight_shared_refs(env):
     paused = project.wf("task-pause", "--task", child, "--reason", "预检失败后仍可正常暂停")
     H.expect_equal(paused.code, "WF_OK", "R329：子任务普通写入口不得被冻结")
     # 改为只提交引用完整的 A 规则，共享索引 retain；终止应完成
+    grants_a = _terminate_signed_grants(project, run_id, child, [rel_a],
+                                        "只提交引用完整的 A 规则")
     plan2 = f".wf/.runtime/drafts/run/{run_id}-r329-plan-retain.json"
     _write_json(project, plan2, [{
         "object": child,
@@ -11933,9 +11923,7 @@ def r329_run_terminate_preflight_shared_refs(env):
             {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
              "subject": f"放弃 {child}", "object_digest": "", "choice": "放弃",
              "reason": "终止实例"},
-            {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
-             "subject": [rel_a], "object_digest": "", "choice": "commit",
-             "reason": "只提交引用完整的 A 规则"},
+            *grants_a,
         ],
         "disposition": [
             {"object": rel_a, "action": "commit", "reason": "提交 A 规则"}] + [
@@ -12300,15 +12288,15 @@ def r5_lock_recovery(env):
     marker = Path(project.path(".wf/.runtime/maintenance.json"))
     marker.parent.mkdir(exist_ok=True)
     # 真实卸载会在记录回执期间移除原锁路径。模拟该窗口中的维护标记。
-    marker.write_text(json.dumps({"kind": "uninstall", "status": "running", "pid": os.getpid()}),
+    marker.write_text(json.dumps({"schema_version": 2, "kind": "uninstall"}),
                       encoding="utf-8")
     before = marker.read_bytes()
     lock.unlink()
     preview = project.wf("repair", expect="WF_OK")
     project.wf("repair", "--apply", "--preview-digest", preview.fact("preview_fingerprint"),
                expect="WF_WRITER_BUSY")
-    H.expect_equal(marker.read_bytes(), before, "卸载仍活跃时保持维护标记")
-    H.check(not lock.exists(), "卸载仍活跃时不能重建锁")
+    H.expect_equal(marker.read_bytes(), before, "维护标记未完成时保持现场")
+    H.check(not lock.exists(), "维护标记未完成时不能重建锁")
     return "实际持锁与卸载尾段均拒绝修复，未知锁可在原 inode 恢复"
 
 
@@ -12771,6 +12759,1096 @@ def uninstall_keeps_lock(env):
     return "卸载尊重持锁者并保留锁 inode"
 
 
+
+# --------------------------------------------------- 2026-12-21 业务操作契约统一（F01–F09）
+
+def _u_git_state(project, paths=("src/calc.py",)):
+    return {
+        "head": project.git("rev-parse", "HEAD").stdout.strip(),
+        "stage": project.git("ls-files", "--stage").stdout,
+        "diff": project.git("diff", "--binary").stdout,
+        "cached": project.git("diff", "--cached", "--binary").stdout,
+        "status": project.git("status", "--porcelain").stdout,
+        "files": {path: (open(project.path(path), "rb").read()
+                         if os.path.exists(project.path(path)) else None)
+                  for path in paths},
+    }
+
+
+def _u_new_started(project, title, touch_paths, input_refs=()):
+    created = project.wf("task-new", "--kind", "ordinary", "--title", title)
+    task_id = created.fact("task_id")
+    block = H.plan_block(
+        list(touch_paths),
+        [{"id": "a1", "statement": "目标达成且既有测试通过",
+          "verification_ids": ["v1"]}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-m", "unittest", "discover",
+                                  "-s", "tests", "-t", "."]},
+          "cwd": ".", "input_refs": list(input_refs),
+          "required": True, "consume_at": "check"}])
+    H.write_prd(project, created, H.prd(
+        title, "按任务目标修改并保持既有测试通过",
+        "\n".join(f"- `{path}`" for path in touch_paths),
+        "做最小改动，不改变接口契约。", "不改基线、不改 README。", block))
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    return task_id
+
+
+def _u_task_directory(project, task_id):
+    view = project.wf("status", "--task", task_id)
+    directory = (view.facts.get("task") or {}).get("directory")
+    H.check(directory, f"任务视图缺 directory：{view.text()[:400]}")
+    return directory
+
+
+def _u_record_bytes(project, task_id):
+    directory = _u_task_directory(project, task_id)
+    with open(project.path(directory, "task.json"), "rb") as handle:
+        return handle.read()
+
+
+def _u_abandon_decision(project, task_id, commit_paths=(), name="abandon.json",
+                        reason="放弃并处置"):
+    rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    draft = project.wf("task-abandon", "--task", task_id, "--draft", "--out", rel,
+                       "--force")
+    entries = _read_json(project, rel)
+    for entry in entries:
+        for key, value in list(entry.items()):
+            if isinstance(value, str) and value.startswith("TODO"):
+                entry[key] = "human:tester" if key == "source" else reason
+        entry.setdefault("source", "human:tester")
+        entry.setdefault("reason", reason)
+    if commit_paths:
+        entries.extend(_signed_delivery_entries(draft, list(commit_paths),
+                                                "授权提交这些路径"))
+    _write_json(project, rel, entries)
+    return rel, draft, entries
+
+
+def _u_finish_digest(project, decision_path):
+    entries = _read_json(project, decision_path)
+    return next(entry.get("object_digest") for entry in entries
+                if entry.get("choice") == "finish")
+
+
+def u01_abandon_decision_object_binding(env):
+    """F01：任务 A 的放弃决定不能终止任务 B；拒绝后零业务变化且 A/B 可继续。"""
+    for label, with_wip in (("clean", False), ("wip", True)):
+        project = _bootstrap_ready_project(env, f"u01-{label}")
+        a = _u_new_started(project, f"U01 A {label}", ["src/calc.py"])
+        b = _u_new_started(project, f"U01 B {label}", ["src/calc.py"])
+        if with_wip:
+            with open(project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+                handle.write(f"\n# u01 B wip {label}\n")
+        rel_a, _draft, _entries = _u_abandon_decision(project, a, name="a-abandon.json")
+        args = ["task-abandon", "--task", b, "--decision", rel_a]
+        if with_wip:
+            disp = f".wf/.runtime/drafts/{b}/disposition.json"
+            _write_json(project, disp, [{"object": "src/calc.py", "action": "retain",
+                                         "reason": "保留 B 现场"}])
+            args += ["--disposition", disp]
+        before = _u_git_state(project, ["src/calc.py"])
+        record_before = _u_record_bytes(project, b)
+        rejected = project.wf(*args, expect="WF_RECORD_INVALID")
+        H.check("does not belong" in json.dumps(rejected.facts, ensure_ascii=False)
+                or "当前任务" in (rejected.next or ""),
+                f"U01 {label}：错误对象决定必须明确拒绝：{rejected.text()[:600]}")
+        H.expect_equal(_u_git_state(project, ["src/calc.py"]), before,
+                       f"U01 {label}：拒绝不得改变 HEAD/Index/工作树")
+        H.expect_equal(_u_record_bytes(project, b), record_before,
+                       f"U01 {label}：拒绝不得改写任务 B 记录")
+        view_b = project.wf("status", "--task", b)
+        view_a = project.wf("status", "--task", a)
+        H.expect_equal((view_b.facts.get("task") or {}).get("status"), "in_progress",
+                       f"U01 {label}：B 必须仍可继续")
+        H.expect_equal((view_a.facts.get("task") or {}).get("status"), "in_progress",
+                       f"U01 {label}：A 必须仍可继续")
+        H.check(not (view_b.facts.get("task") or {}).get("pending_operation"),
+                f"U01 {label}：拒绝不得留下待恢复计划")
+        paused = project.wf("task-pause", "--task", a, "--reason", "U01 仍可暂停")
+        resumed = project.wf("task-resume", "--task", a)
+        H.expect_equal(paused.code, "WF_OK", f"U01 {label}：A 暂停入口仍可用")
+        H.expect_equal(resumed.code, "WF_OK", f"U01 {label}：A 恢复入口仍可用")
+        rel_b, _draft_b, _entries_b = _u_abandon_decision(project, b, name="b-abandon.json")
+        args_b = ["task-abandon", "--task", b, "--decision", rel_b]
+        if with_wip:
+            disp_b = f".wf/.runtime/drafts/{b}/b-disposition.json"
+            _write_json(project, disp_b, [{"object": "src/calc.py", "action": "retain",
+                                           "reason": "保留 B 现场"}])
+            args_b += ["--disposition", disp_b]
+        done = project.wf(*args_b)
+        H.expect_equal(done.facts.get("terminal"), "abnormal",
+                       f"U01 {label}：B 用自有决定可正常放弃")
+        if with_wip:
+            H.check("# u01 B wip" in open(project.path("src", "calc.py"),
+                                          encoding="utf-8").read(),
+                    f"U01 {label}：保留的 WIP 不得丢失")
+    return "F01：错对象决定零变化被拒，A/B 均可继续并按各自决定处理"
+
+
+def u02_abandon_disposition_consistency(env):
+    """F02：逐路径去向唯一且与提交授权一致；冲突/重复/缺失去向零提交。"""
+    # 1) 同一路径既 commit 又 retain（含不同路径写法）→ 拒绝且零副作用
+    project = _bootstrap_ready_project(env, "u02-conflict")
+    task_id = _u_new_started(project, "U02 冲突", ["src/calc.py"])
+    with open(project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# u02 conflict wip\n")
+    rel, draft, entries = _u_abandon_decision(project, task_id, ["src/calc.py"],
+                                              name="conflict.json")
+    disp = f".wf/.runtime/drafts/{task_id}/conflict-disp.json"
+    _write_json(project, disp, [{"object": "src/calc.py", "action": "retain",
+                                 "reason": "保留现场"}])
+    before = _u_git_state(project, ["src/calc.py"])
+    record_before = _u_record_bytes(project, task_id)
+    rejected = project.wf("task-abandon", "--task", task_id, "--decision", rel,
+                          "--disposition", disp, expect="WF_RECORD_INVALID")
+    H.check("conflict" in json.dumps(rejected.facts, ensure_ascii=False)
+            or "既提交又保留" in json.dumps(rejected.facts, ensure_ascii=False),
+            f"U02：提交与保留冲突必须说明原因：{rejected.text()[:600]}")
+    H.expect_equal(_u_git_state(project, ["src/calc.py"]), before,
+                   "U02：冲突拒绝不得改变 Git 状态")
+    H.expect_equal(_u_record_bytes(project, task_id), record_before,
+                   "U02：冲突拒绝不得改写任务记录")
+    # 不同路径表示形式的同一实际路径：disposition 重复
+    disp_dup = f".wf/.runtime/drafts/{task_id}/dup-disp.json"
+    _write_json(project, disp_dup, [
+        {"object": "src/calc.py", "action": "retain", "reason": "保留"},
+        {"object": "./src/calc.py", "action": "retain", "reason": "又一条保留"}])
+    dup = project.wf("task-abandon", "--task", task_id, "--decision", rel,
+                     "--disposition", disp_dup, expect="WF_RECORD_INVALID")
+    H.check("duplicate" in json.dumps(dup.facts, ensure_ascii=False),
+            f"U02：不同写法的同一实际路径必须判重：{dup.text()[:600]}")
+    # 授权 subject 用 ./ 写法与 retain 冲突仍被识别
+    dot_entries = [dict(entry) for entry in _read_json(project, rel)]
+    for entry in dot_entries:
+        if entry.get("choice") == "commit":
+            entry["subject"] = ["./" + str(entry["subject"][0])]
+    dot_rel = f".wf/.runtime/drafts/{task_id}/dot.json"
+    _write_json(project, dot_rel, dot_entries)
+    dot = project.wf("task-abandon", "--task", task_id, "--decision", dot_rel,
+                     "--disposition", disp, expect="WF_RECORD_INVALID")
+    H.check("conflict" in json.dumps(dot.facts, ensure_ascii=False),
+            f"U02：不同表示的授权路径仍与 retain 冲突：{dot.text()[:600]}")
+    # 缺失 action
+    disp_no_action = f".wf/.runtime/drafts/{task_id}/no-action.json"
+    _write_json(project, disp_no_action, [{"object": "src/calc.py", "reason": "去向未写"}])
+    missing_action = project.wf("task-abandon", "--task", task_id, "--decision", rel,
+                                "--disposition", disp_no_action,
+                                expect="WF_RECORD_INVALID")
+    H.check("action" in json.dumps(missing_action.facts, ensure_ascii=False),
+            f"U02：缺少 action 必须被拒：{missing_action.text()[:600]}")
+    # 缺失去向（无 disposition → 预览；部分覆盖 → 未覆盖）
+    preview = project.wf("task-abandon", "--task", task_id, "--decision", rel,
+                         expect="WF_SEMANTIC_DECISION")
+    H.check("src/calc.py" in ((preview.facts.get("preview") or {}).get("uncommitted") or []),
+            f"U02：缺 disposition 必须回预览待处置路径：{preview.text()[:600]}")
+    H.expect_equal(_u_git_state(project, ["src/calc.py"]), before,
+                   "U02：缺失去向拒绝不得改变 Git 状态")
+
+    # 2) 部分路径 commit、其余 retain 合法；用户独立暂存/未跟踪内容保持
+    project2 = _bootstrap_ready_project(env, "u02-partial")
+    task2 = _u_new_started(project2, "U02 部分提交保留",
+                           ["src/calc.py", "src/extra.py"])
+    with open(project2.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# u02 partial calc\n")
+    with open(project2.path("src", "extra.py"), "w", encoding="utf-8") as handle:
+        handle.write("# u02 retained extra\n")
+    with open(project2.path("user-staged.txt"), "w", encoding="utf-8") as handle:
+        handle.write("staged by user\n")
+    with open(project2.path("user-untracked.txt"), "w", encoding="utf-8") as handle:
+        handle.write("untracked by user\n")
+    project2.git("add", "user-staged.txt")
+    staged_before = project2.git("ls-files", "--stage", "--", "user-staged.txt").stdout
+    rel2, _draft2, _entries2 = _u_abandon_decision(project2, task2, ["src/calc.py"],
+                                                    name="partial.json")
+    disp2 = f".wf/.runtime/drafts/{task2}/partial-disp.json"
+    _write_json(project2, disp2, [
+        {"object": "src/calc.py", "action": "commit", "reason": "提交修复"},
+        {"object": "src/extra.py", "action": "retain", "reason": "保留待后续"}])
+    done = project2.wf("task-abandon", "--task", task2, "--decision", rel2,
+                       "--disposition", disp2)
+    H.expect_equal(done.facts.get("terminal"), "abnormal", "U02：部分提交保留完成")
+    H.check("# u02 partial calc" in project2.git("show", "HEAD:src/calc.py").stdout,
+            "U02：授权路径必须进入 HEAD")
+    H.check(project2.git("cat-file", "-e", "HEAD:src/extra.py",
+                         check_ok=False).returncode != 0,
+            "U02：retain 路径不得被提交")
+    H.check("# u02 retained extra" in open(project2.path("src", "extra.py"),
+                                           encoding="utf-8").read(),
+            "U02：retain 路径必须保留在工作树")
+    H.expect_equal(project2.git("ls-files", "--stage", "--", "user-staged.txt").stdout,
+                   staged_before, "U02：用户独立暂存不得被破坏")
+    H.check(os.path.exists(project2.path("user-untracked.txt")),
+            "U02：用户未跟踪文件不得被删除")
+    record_rel = _archived_record_rel(project2, task2)
+    archived = _read_json(project2, f"{record_rel}/task.json")
+    H.check("src/extra.py" in ((archived.get("disposition") or {}).get("retained") or []),
+            f"U02：保留记录必须如实写入：{archived.get('disposition')}")
+    # 缺少覆盖：只给出部分去向 → 未覆盖路径拒绝，且零提交
+    project3 = _bootstrap_ready_project(env, "u02-uncovered")
+    task3 = _u_new_started(project3, "U02 未覆盖", ["src/calc.py", "src/extra.py"])
+    with open(project3.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# u02 uncovered calc\n")
+    with open(project3.path("src", "extra.py"), "w", encoding="utf-8") as handle:
+        handle.write("# u02 uncovered extra\n")
+    rel3, _d3, _e3 = _u_abandon_decision(project3, task3, ["src/calc.py"], name="u3.json")
+    disp3 = f".wf/.runtime/drafts/{task3}/partial-only.json"
+    _write_json(project3, disp3, [{"object": "src/calc.py", "action": "commit",
+                                   "reason": "只写了一条去向"}])
+    before3 = _u_git_state(project3, ["src/calc.py", "src/extra.py"])
+    uncovered = project3.wf("task-abandon", "--task", task3, "--decision", rel3,
+                            "--disposition", disp3, expect="WF_WORKSPACE_UNRESOLVED")
+    H.check("src/extra.py" in (uncovered.facts.get("uncovered") or []),
+            f"U02：未覆盖路径必须点名：{uncovered.text()[:600]}")
+    H.expect_equal(_u_git_state(project3, ["src/calc.py", "src/extra.py"]), before3,
+                   "U02：覆盖不足拒绝不得改变 Git 状态")
+    return "F02：冲突/重复/缺失/不同写法均拒绝且零副作用；部分 commit+retain 合法且保留用户现场"
+
+
+def u03_abandon_authorization_preflight(env):
+    """F03：两文件都去向 commit 但授权只覆盖一个 → 首次零提交，补授权后完整提交可克隆验证。"""
+    project = _bootstrap_ready_project(env, "u03")
+    block = H.plan_block(
+        ["src/calc.py", "src/ops.py"],
+        [{"id": "a1", "statement": "calc 引用 ops 且既有测试通过",
+          "verification_ids": ["v1"]}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-m", "unittest", "discover",
+                                  "-s", "tests", "-t", "."]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}])
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "U03 跨文件拆分")
+    task_id = created.fact("task_id")
+    H.write_prd(project, created, H.prd(
+        "U03 跨文件拆分", "拆分 calc 到 ops 并保持测试通过",
+        "- `src/calc.py`\n- `src/ops.py`", "calc 从 ops 导入 add", "不改测试", block))
+    H.approve(project, task_id)
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "ops.py"), "w", encoding="utf-8") as handle:
+        handle.write("def add(a, b):\n    return a + b\n")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write("from .ops import add\n")
+    checked = project.wf("task-check", "--task", task_id, "--self-review",
+                         "跨文件重构后测试全绿")
+    H.expect_equal(checked.position.get("phase"), "finish", "U03：Check 应到 finish")
+    rel, draft, entries = _u_abandon_decision(project, task_id,
+                                              ["src/calc.py"], name="missing-grant.json")
+    disp = f".wf/.runtime/drafts/{task_id}/both-commit.json"
+    _write_json(project, disp, [
+        {"object": "src/calc.py", "action": "commit", "reason": "提交 calc 拆分"},
+        {"object": "src/ops.py", "action": "commit", "reason": "提交新增 ops"}])
+    before = _u_git_state(project, ["src/calc.py", "src/ops.py"])
+    record_before = _u_record_bytes(project, task_id)
+    first = project.wf("task-abandon", "--task", task_id, "--decision", rel,
+                       "--disposition", disp, expect="WF_COMMIT_NOT_AUTHORIZED")
+    H.check("src/ops.py" in (first.facts.get("uncovered") or []),
+            f"U03：必须点名缺失授权的路径：{first.text()[:600]}")
+    H.expect_equal(_u_git_state(project, ["src/calc.py", "src/ops.py"]), before,
+                   "U03：授权缺口拒绝不得产生任何提交或工作树变化")
+    H.expect_equal(_u_record_bytes(project, task_id), record_before,
+                   "U03：授权缺口拒绝不得改写任务记录")
+    H.check(project.git("cat-file", "-e", "HEAD:src/ops.py",
+                        check_ok=False).returncode != 0,
+            "U03：首次拒绝不得提交任何业务文件")
+    # 补齐缺失授权条目（同一条放弃决定 + 新 draft 的 ops 授权条目）
+    _rel2, draft2, _entries2 = _u_abandon_decision(project, task_id, (),
+                                                    name="redraft-for-grant.json")
+    supplement = _signed_delivery_entries(draft2, ["src/ops.py"], "补授权提交新增文件")
+    entries = _read_json(project, rel)
+    entries.extend(supplement)
+    _write_json(project, rel, entries)
+    done = project.wf("task-abandon", "--task", task_id, "--decision", rel,
+                      "--disposition", disp)
+    H.expect_equal(done.facts.get("terminal"), "abnormal", "U03：补齐授权后完整放弃")
+    committed = done.facts.get("commit") or {}
+    H.check("src/calc.py" in (committed.get("committed_now") or [])
+            and "src/ops.py" in (committed.get("committed_now") or []),
+            f"U03：必须完整提交两个文件：{committed}")
+    H.check("from .ops import add" in project.git("show", "HEAD:src/calc.py").stdout,
+            "U03：HEAD 中 calc 已引用 ops")
+    H.check("def add(a, b):" in project.git("show", "HEAD:src/ops.py").stdout,
+            "U03：HEAD 中包含 ops")
+    clone = _clean_clone(project, "u03-clone")
+    tested = subprocess.run(["/usr/bin/python3", "-m", "unittest", "discover",
+                             "-s", "tests", "-t", "."],
+                            cwd=clone.root, capture_output=True, text=True)
+    H.check(tested.returncode == 0,
+            f"U03：干净克隆业务测试必须通过：{(tested.stdout + tested.stderr)[-500:]}")
+    subjects = _git_lines(project, "log", "--format=%s")
+    H.expect_equal(sum(1 for item in subjects if item.startswith("wf: abandon ")), 2,
+                   "U03：整个任务只应有一次业务提交与一次记录提交（不含先前任务）")
+    return "F03：授权缺口在首个提交前拒绝且零写入；补授权后一次完整提交并经干净克隆验证"
+
+
+def u04_abandon_content_binding_consistency(env):
+    """F04：直接 task-abandon 与实例 run terminate 都拒绝授权后变化的内容。"""
+    # 1) 直接入口
+    project = _bootstrap_ready_project(env, "u04-direct")
+    task_id = _start_buggy_task(
+        project, {"from": "project", "path": "tests/test_calc.py"}, "U04 直接内容绑定")
+    with open(project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U04 content A\n")
+    rel, _draft, _entries = _u_abandon_decision(project, task_id, ["src/calc.py"],
+                                                 name="u04-abandon.json")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write("def add(a, b):\n    return a + b\n# U04 content B changed after A\n")
+    disp = f".wf/.runtime/drafts/{task_id}/u04-disp.json"
+    _write_json(project, disp, [{"object": "src/calc.py", "action": "commit",
+                                 "reason": "提交"}])
+    before = _u_git_state(project, ["src/calc.py"])
+    record_before = _u_record_bytes(project, task_id)
+    direct = project.wf("task-abandon", "--task", task_id, "--decision", rel,
+                        "--disposition", disp, expect="WF_PREVIEW_STALE")
+    H.check("content" in json.dumps(direct.facts, ensure_ascii=False),
+            f"U04 直接：必须报告内容身份不匹配：{direct.text()[:500]}")
+    H.expect_equal(_u_git_state(project, ["src/calc.py"]), before,
+                   "U04 直接：过期内容拒绝不得改变 Git 状态")
+    H.expect_equal(_u_record_bytes(project, task_id), record_before,
+                   "U04 直接：过期内容拒绝不得改写任务记录")
+    H.check("content B" not in project.git("show", "HEAD:src/calc.py").stdout,
+            "U04 直接：变化后的内容不得进入历史")
+
+    # 2) 实例入口（等价计划，预览必须能取得合法内容确认材料）
+    project2 = _bootstrap_ready_project(env, "u04-terminate")
+    run_id = _create_instance(project2)
+    task2, directory2 = _advance_to_task(project2, run_id)
+    _step_prd(project2, directory2, "U04 终止内容绑定", "补注释并修改 calc",
+              ["src/calc.py"], [{"from": "project", "path": "tests/test_calc.py"}])
+    H.approve(project2, task2, draft_name="approve.json")
+    project2.wf("task-start", "--task", task2)
+    with open(project2.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U04 instance content A\n")
+    preview = project2.wf("run", "terminate", "--run", run_id, "--preview")
+    listed = [item for item in preview.fact("tasks") or []
+              if isinstance(item, dict) and item.get("task_id") == task2]
+    H.check(listed, f"U04 实例：预览必须列出子任务：{preview.facts}")
+    H.check("src/calc.py" in (listed[0].get("commit_contents") or {}),
+            f"U04 实例：预览必须提供 commit_contents：{listed[0]}")
+    H.check(any(entry.get("choice") == "commit"
+                and entry.get("object_digest") for entry in listed[0].get("commit_draft") or []),
+            f"U04 实例：预览必须提供带内容摘要的 commit_draft：{listed[0]}")
+    grants = _terminate_signed_grants(project2, run_id, task2, ["src/calc.py"],
+                                      "授权提交实例任务改动")
+    plan_rel = f".wf/.runtime/drafts/run/{run_id}-u04-plan.json"
+    _write_json(project2, plan_rel, [{
+        "object": task2,
+        "decision_ref": [
+            {"source": "human:tester", "at": "2026-12-21T00:00:00Z",
+             "subject": f"放弃 {task2}", "object_digest": "", "choice": "放弃",
+             "reason": "终止实例并放弃该任务"},
+            *grants],
+        "disposition": [{"object": "src/calc.py", "action": "commit",
+                         "reason": "提交实例改动"}],
+        "reason": "终止实例并提交子任务改动",
+    }])
+    with open(project2.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write("def add(a, b):\n    return a + b\n# U04 instance B after A\n")
+    before2 = _u_git_state(project2, ["src/calc.py"])
+    run_record_before = open(project2.path(".wf", "workflow-runs",
+                                           f"{run_id}.json"), "rb").read()
+    record_before2 = _u_record_bytes(project2, task2)
+    stale = project2.wf("run", "terminate", "--run", run_id, "--plan", plan_rel,
+                        expect="WF_PREVIEW_STALE")
+    H.check("content" in json.dumps(stale.facts, ensure_ascii=False),
+            f"U04 实例：必须报告内容身份不匹配：{stale.text()[:500]}")
+    H.expect_equal(_u_git_state(project2, ["src/calc.py"]), before2,
+                   "U04 实例：过期内容拒绝不得改变 Git 状态")
+    H.expect_equal(open(project2.path(".wf", "workflow-runs", f"{run_id}.json"),
+                        "rb").read(), run_record_before,
+                   "U04 实例：预检失败不得写 closing")
+    H.expect_equal(_u_record_bytes(project2, task2), record_before2,
+                   "U04 实例：预检失败不得改写子任务记录")
+    H.check("instance B" not in project2.git("show", "HEAD:src/calc.py").stdout,
+            "U04 实例：变化后的内容不得进入历史")
+    paused = project2.wf("task-pause", "--task", task2, "--reason", "预检失败后未冻结")
+    H.expect_equal(paused.code, "WF_OK", "U04 实例：预检失败不得冻结可推进的子任务")
+    return "F04：直接与实例入口都按内容身份拒绝过期授权，预览提供合法提交材料且预检先于 closing"
+
+
+def u05_inline_decision_contract(env):
+    """F05：run terminate 内联决定与独立决定同一人签契约；不完整决定零写入。"""
+    project = _bootstrap_ready_project(env, "u05")
+    run_id = _create_instance(project)
+    task_id, _directory = _advance_to_task(project, run_id)
+    run_rel = f".wf/workflow-runs/{run_id}.json"
+    full = {"source": "human:tester", "at": "2026-12-21T00:00:00Z",
+            "subject": f"放弃 {task_id}", "object_digest": "", "choice": "放弃",
+            "reason": "终止示例实例"}
+    variants = {
+        "choice_only": {"choice": "放弃"},
+        "keep_choice_only": {"choice": "保留"},
+        "missing_digest": {key: value for key, value in full.items()
+                           if key != "object_digest"},
+        "wrong_subject": dict(full, subject="放弃 someone-else"),
+        "todo_reason": dict(full, reason="TODO（人填写）"),
+    }
+    for label, decision in variants.items():
+        plan = f".wf/.runtime/drafts/run/{run_id}-u05-{label}.json"
+        _write_json(project, plan, [{"object": task_id, "decision_ref": decision,
+                                     "reason": "终止示例实例"}])
+        before_run = open(project.path(run_rel), "rb").read()
+        before_task = _u_record_bytes(project, task_id)
+        before_git = _u_git_state(project, ["src/calc.py"])
+        rejected = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                              expect="WF_RECORD_INVALID")
+        H.check(rejected.facts.get("problems"),
+                f"U05 {label}：必须按人签契约拒绝并给 problems：{rejected.text()[:500]}")
+        H.expect_equal(open(project.path(run_rel), "rb").read(), before_run,
+                       f"U05 {label}：拒绝不得写 closing/终态")
+        H.expect_equal(_u_record_bytes(project, task_id), before_task,
+                       f"U05 {label}：拒绝不得改写子任务记录")
+        H.expect_equal(_u_git_state(project, ["src/calc.py"]), before_git,
+                       f"U05 {label}：拒绝不得产生业务提交")
+    # 完整内联决定可正常终止（同一实例在多次拒绝后仍可用）
+    plan_ok = f".wf/.runtime/drafts/run/{run_id}-u05-valid.json"
+    _write_json(project, plan_ok, [{"object": task_id, "decision_ref": full,
+                                    "reason": "终止示例实例"}])
+    commit_rel = _run_commit_decision(project, run_id, "终止记录组一并提交")
+    done = project.wf("run", "terminate", "--run", run_id, "--plan", plan_ok,
+                      "--decision", commit_rel)
+    H.expect_equal(done.facts.get("terminal"), "abnormal", "U05：完整决定可终止")
+    view = project.wf("status", "--task", task_id)
+    H.expect_equal((view.facts.get("task") or {}).get("terminal"), "abnormal",
+                   "U05：完整决定后子任务终态")
+    record = _read_json(project, f"{_archived_record_rel(project, task_id)}/task.json")
+    H.expect_equal((record.get("disposition") or {}).get("decision"), full,
+                   "U05：记录保留完整内联决定字段")
+    return "F05：不完整/错对象/非人签/TODO 内联决定全部拒绝且零写入，完整决定可正常终止"
+
+
+def u06_old_decision_after_recheck(env):
+    """F06：业务失败后输入变化重检，旧决定不得借失败历史完成归档；新决定可完成。"""
+    project = _bootstrap_ready_project(env, "u06")
+    task_id = _start_buggy_task(
+        project, {"from": "project", "path": "tests/test_calc.py"}, "U06 旧决定失效")
+    project.wf("task-check", "--task", task_id, "--self-review", "初检通过")
+    rel_a = f".wf/.runtime/drafts/{task_id}/finishA.json"
+    draft_a = project.wf("archive", "--task", task_id, "--draft", "--out", rel_a)
+    dec_a = project.fill_draft(draft_a.fact("written") or rel_a, "确认收工")
+    digest_a = _u_finish_digest(project, dec_a)
+    hook = project.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexit 1\n")
+    os.chmod(hook, 0o755)
+    try:
+        first = project.wf("archive", "--task", task_id, "--from-draft", dec_a,
+                           "--quote", "确认收工", "--source", "human:tester",
+                           expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook)
+    H.expect_equal(first.fact("stage"), "archive.business", "U06：首次失败在业务段")
+    with open(project.path("tests", "test_calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U06 declared input change\n")
+    project.git("add", "tests/test_calc.py")
+    project.git("commit", "-qm", "U06 change declared input")
+    project.wf("task-check", "--task", task_id, "--self-review", "输入变化后重检通过")
+    rel_b = f".wf/.runtime/drafts/{task_id}/finishB.json"
+    draft_b = project.wf("archive", "--task", task_id, "--draft", "--out", rel_b)
+    dec_b = project.fill_draft(draft_b.fact("written") or rel_b, "确认收工")
+    digest_b = _u_finish_digest(project, dec_b)
+    H.check(digest_a != digest_b, "U06：输入变化后新旧 Check 确认摘要必须不同")
+    head_before_old = project.git("rev-parse", "HEAD").stdout.strip()
+    stale = project.wf("archive", "--task", task_id, "--from-draft", dec_a,
+                       "--quote", "确认收工", "--source", "human:tester",
+                       expect="WF_PREVIEW_STALE")
+    H.check("Check" in json.dumps(stale.facts, ensure_ascii=False)
+            or "content" in json.dumps(stale.facts, ensure_ascii=False),
+            f"U06：旧决定必须按当前 Check/内容拒绝：{stale.text()[:500]}")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head_before_old,
+                   "U06：旧决定拒绝不得产生业务/记录提交")
+    done = project.wf("archive", "--task", task_id, "--from-draft", dec_b,
+                      "--quote", "确认收工", "--source", "human:tester")
+    H.expect_equal(done.facts.get("terminal"), "normal", "U06：新决定完成归档")
+    record_rel = _archived_record_rel(project, task_id)
+    record = _read_json(project, f"{record_rel}/task.json")
+    H.expect_equal((record.get("finish_decision") or {}).get("object_digest"), digest_b,
+                   "U06：持久化记录必须保存新决定的确认摘要")
+    return "F06：失败后重检的新 Check 拒绝旧决定零提交，新决定完成并保存新摘要"
+
+
+def u07_landed_business_record_recovery(env):
+    """F07：业务已落地只剩记录时，next 可直接执行且不依赖丢失的临时草稿；未落地时说明材料。"""
+    project = _bootstrap_ready_project(env, "u07-landed")
+    task_id = _start_buggy_task(
+        project, {"from": "project", "path": "tests/test_calc.py"}, "U07 已落地恢复")
+    project.wf("task-check", "--task", task_id, "--self-review", "检查通过")
+    rel = f".wf/.runtime/drafts/{task_id}/finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel)
+    dec = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    directory = (project.wf("status", "--task", task_id).facts.get("task") or {}).get("directory")
+    prd_path = project.path(directory, "prd.md")
+    original_prd = open(prd_path, "rb").read()
+    hook = project.path(".git", "hooks", "post-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if git log -1 --format=%s | grep -q 'wf: complete'; then\n"
+                     f"  printf '\\n<!-- U07 post-commit mutation -->\\n' >> '{prd_path}'\n"
+                     "fi\n")
+    os.chmod(hook, 0o755)
+    msg_hook = project.path(".git", "hooks", "commit-msg")
+    with open(msg_hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if head -n 1 \"$1\" | grep -q '^wf: complete'; then\n"
+                     "  { printf 'TICKET-1 '; cat \"$1\"; } > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"\n"
+                     "fi\n")
+    os.chmod(msg_hook, 0o755)
+    try:
+        failed = project.wf("archive", "--task", task_id, "--from-draft", dec,
+                            "--quote", "确认收工", "--source", "human:tester",
+                            expect="WF_RECORD_INVALID")
+    finally:
+        os.remove(hook)
+        os.remove(msg_hook)
+    H.expect_equal(failed.fact("stage"), "archive.record", "U07：失败必须停在记录段")
+    with open(prd_path, "wb") as handle:
+        handle.write(original_prd)
+    os.remove(project.path(dec))
+    head_business = project.git("rev-parse", "HEAD").stdout.strip()
+    shorth = project.wf("status", "--task", task_id, "--short")
+    full = project.wf("status", "--task", task_id)
+    gate = project.wf("gate", "--due", "before_archive", "--task", task_id)
+    ready = project.wf("ready")
+    expected_cmd = f"archive --task {task_id}"
+    for label, result in (("status --short", shorth), ("status", full), ("gate", gate)):
+        H.check(expected_cmd in (result.next or ""),
+                f"U07 {label}：下一步必须给出可执行的 {expected_cmd}：{result.next!r}")
+    H.check(f"status --task {task_id}" in (ready.next or "")
+            or expected_cmd in (ready.next or ""),
+            f"U07 ready：下一步必须可执行并指向该在途对象：{ready.next!r}")
+    resumed = project.wf("archive", "--task", task_id)
+    H.expect_equal((resumed.facts.get("archive_persisted") or {}).get("persisted"), True,
+                   "U07：仅凭任务 id 重入必须完成记录组")
+    H.check(project.git("rev-parse", "HEAD").stdout.strip() != head_business,
+            "U07：记录组提交应产生新提交")
+    subjects = _git_lines(project, "log", "--format=%s")
+    H.expect_equal(sum(1 for item in subjects if f"wf: complete {task_id}" in item), 1,
+                   "U07：业务提交不得重复")
+    H.expect_equal(project.git("status", "--porcelain", "--", "src/calc.py").stdout.strip(),
+                   "", "U07：业务内容保持已提交状态")
+
+    # 业务未落地时 next 必须说明所需材料，且裸任务 id 不能恢复
+    project2 = _bootstrap_ready_project(env, "u07-unlanded")
+    task2 = _start_buggy_task(
+        project2, {"from": "project", "path": "tests/test_calc.py"}, "U07 未落地需要材料")
+    project2.wf("task-check", "--task", task2, "--self-review", "检查通过")
+    rel2 = f".wf/.runtime/drafts/{task2}/finish.json"
+    draft2 = project2.wf("archive", "--task", task2, "--draft", "--out", rel2)
+    dec2 = project2.fill_draft(draft2.fact("written") or rel2, "确认收工")
+    hook2 = project2.path(".git", "hooks", "pre-commit")
+    with open(hook2, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexit 1\n")
+    os.chmod(hook2, 0o755)
+    try:
+        failed2 = project2.wf("archive", "--task", task2, "--from-draft", dec2,
+                              "--quote", "确认收工", "--source", "human:tester",
+                              expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook2)
+    H.expect_equal(failed2.fact("stage"), "archive.business", "U07 未落地：失败在业务段")
+    short2 = project2.wf("status", "--task", task2, "--short")
+    H.check(f"archive --task {task2}" in (short2.next or "")
+            and ("--decision" in (short2.next or "") or "--from-draft" in (short2.next or "")),
+            f"U07 未落地：next 必须说明所需决定/草稿材料：{short2.next!r}")
+    head_unlanded = project2.git("rev-parse", "HEAD").stdout.strip()
+    bare = project2.wf("archive", "--task", task2, expect="WF_USAGE_INVALID")
+    H.check(bare.fact("required_materials"),
+            f"U07 未落地：裸任务 id 恢复必须说明所需材料：{bare.text()[:600]}")
+    H.expect_equal(project2.git("rev-parse", "HEAD").stdout.strip(), head_unlanded,
+                   "U07 未落地：拒绝不得改动 HEAD")
+    resumed2 = project2.wf("archive", "--task", task2, "--from-draft", dec2,
+                           "--quote", "确认收工", "--source", "human:tester")
+    H.expect_equal((resumed2.facts.get("archive_persisted") or {}).get("persisted"), True,
+                   "U07 未落地：按 next 材料重入可完成")
+
+    # task-abandon 改动段失败后同样能从持久化事实按 next 仅凭任务 id 续做
+    project3 = _bootstrap_ready_project(env, "u07-abandon")
+    task3 = _u_new_started(project3, "U07 放弃恢复", ["src/calc.py"])
+    with open(project3.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U07 abandon recovery\n")
+    rel3, _draft3, _entries3 = _u_abandon_decision(project3, task3, ["src/calc.py"],
+                                                    name="abandon.json")
+    disp3 = f".wf/.runtime/drafts/{task3}/disposition.json"
+    _write_json(project3, disp3, [{"object": "src/calc.py", "action": "commit",
+                                   "reason": "提交并放弃"}])
+    hook3 = project3.path(".git", "hooks", "pre-commit")
+    with open(hook3, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexit 1\n")
+    os.chmod(hook3, 0o755)
+    try:
+        failed3 = project3.wf("task-abandon", "--task", task3, "--decision", rel3,
+                              "--disposition", disp3,
+                              expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook3)
+    H.expect_equal(failed3.fact("stage"), "abandon.changes",
+                   "U07 放弃恢复：失败必须停在改动段")
+    short3 = project3.wf("status", "--task", task3, "--short")
+    H.check(f"task-abandon --task {task3}" in (short3.next or ""),
+            f"U07 放弃恢复：next 必须给出可执行的续做入口：{short3.next!r}")
+    done3 = project3.wf("task-abandon", "--task", task3)
+    H.expect_equal(done3.facts.get("terminal"), "abnormal",
+                   "U07 放弃恢复：仅凭任务 id 从持久化事实完成")
+    H.check("# U07 abandon recovery" in project3.git("show", "HEAD:src/calc.py").stdout,
+            "U07 放弃恢复：业务提交落地且内容正确")
+    H.expect_equal(project3.git("status", "--porcelain", "--", "src/calc.py").stdout.strip(),
+                   "", "U07 放弃恢复：工作树无残留差异")
+    return "F07：已落地业务仅凭任务 id 可恢复且不重复提交；未落地明确所需材料并可执行"
+
+
+def u08_check_log_ignore_recovery(env):
+    """F08：默认不忽略与显式忽略 check-logs 环境下恢复行为一致且不默默扩大固定集合。"""
+    summaries = []
+    for env_name, ignore_logs in (("default", False), ("ignored", True)):
+        for variant in ("same", "changed"):
+            project = _bootstrap_ready_project(env, f"u08-{env_name}-{variant}")
+            if ignore_logs:
+                with open(project.path(".git", "info", "exclude"), "a",
+                          encoding="utf-8") as handle:
+                    handle.write("/.wf/tasks/**/check-logs/\n")
+            task_id = _start_buggy_task(
+                project, {"from": "project", "path": "tests/test_calc.py"},
+                f"U08 {env_name} {variant}")
+            check1 = project.wf("task-check", "--task", task_id, "--self-review", "初检")
+            log1 = (check1.fact("commands") or [{}])[0].get("evidence_ref")
+            H.check(log1, "U08：初检必须产生日志引用")
+            ignored = project.git("check-ignore", "-q", log1, check_ok=False).returncode == 0
+            H.expect_equal(ignored, ignore_logs, f"U08 {env_name}：夹具忽略环境必须真实")
+            rel_a = f".wf/.runtime/drafts/{task_id}/finishA.json"
+            draft_a = project.wf("archive", "--task", task_id, "--draft", "--out", rel_a)
+            dec_a = project.fill_draft(draft_a.fact("written") or rel_a, "确认收工")
+            digest_a = _u_finish_digest(project, dec_a)
+            hook = project.path(".git", "hooks", "pre-commit")
+            with open(hook, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\nexit 1\n")
+            os.chmod(hook, 0o755)
+            try:
+                first = project.wf("archive", "--task", task_id, "--from-draft", dec_a,
+                                   "--quote", "确认收工", "--source", "human:tester",
+                                   expect="WF_PERSISTENCE_FAILED")
+            finally:
+                os.remove(hook)
+            H.expect_equal(first.fact("stage"), "archive.business",
+                           f"U08 {env_name} {variant}：首次失败在业务段")
+            first_record = _read_json(project, f"{_u_task_directory(project, task_id)}/task.json")
+            old_fixed = dict((((first_record.get("pending_operation") or {}).get("plan") or {})
+                              .get("segments") or {}).get("record", {}).get("files") or {})
+            if variant == "changed":
+                with open(project.path("tests", "test_calc.py"), "a",
+                          encoding="utf-8") as handle:
+                    handle.write("\n# U08 declared input changed\n")
+                project.git("add", "tests/test_calc.py")
+                project.git("commit", "-qm", "U08 change input")
+            check2 = project.wf("task-check", "--task", task_id, "--self-review", "重检")
+            log2 = (check2.fact("commands") or [{}])[0].get("evidence_ref")
+            suffix1 = log1.split("/check-logs/", 1)[1]
+            suffix2 = log2.split("/check-logs/", 1)[1]
+            rel_b = f".wf/.runtime/drafts/{task_id}/finishB.json"
+            draft_b = project.wf("archive", "--task", task_id, "--draft", "--out", rel_b)
+            dec_b = project.fill_draft(draft_b.fact("written") or rel_b, "确认收工")
+            digest_b = _u_finish_digest(project, dec_b)
+            if variant == "same":
+                H.expect_equal(digest_a, digest_b,
+                               f"U08 {env_name} same：同内容重检确认摘要应相同")
+            else:
+                H.check(digest_a != digest_b,
+                        f"U08 {env_name} changed：输入变化后确认摘要必须不同")
+            head_before = project.git("rev-parse", "HEAD").stdout.strip()
+            old = project.wf("archive", "--task", task_id, "--from-draft", dec_a,
+                             "--quote", "确认收工", "--source", "human:tester",
+                             expect=None)
+            if variant == "changed":
+                H.expect_equal(old.code, "WF_PREVIEW_STALE",
+                               f"U08 {env_name} changed：旧决定必须过期")
+                H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head_before,
+                               f"U08 {env_name} changed：旧决定拒绝不得提交")
+                final = project.wf("archive", "--task", task_id, "--from-draft", dec_b,
+                                   "--quote", "确认收工", "--source", "human:tester")
+                result = final
+            elif ignore_logs:
+                H.expect_equal(old.code, "WF_OK",
+                               "U08 ignored same：忽略日志时同内容重检可沿用原决定")
+                result = old
+            else:
+                H.expect_equal(old.code, "WF_RECORD_INVALID",
+                               "U08 default same：不忽略日志时新增日志不得默默纳入旧计划")
+                H.check("draft" in (old.next or ""),
+                        f"U08 default same：必须给重新草稿确认出口：{old.next!r}")
+                H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head_before,
+                               "U08 default same：旧决定拒绝不得提交")
+                still = _read_json(project, f"{_u_task_directory(project, task_id)}/task.json")
+                still_fixed = dict((((still.get("pending_operation") or {}).get("plan") or {})
+                                    .get("segments") or {}).get("record", {}).get("files") or {})
+                H.expect_equal(still_fixed, old_fixed,
+                               "U08 default same：拒绝时不得默默扩大旧固定记录集合")
+                final = project.wf("archive", "--task", task_id, "--from-draft", dec_b,
+                                   "--quote", "确认收工", "--source", "human:tester")
+                result = final
+            H.expect_equal((result.facts.get("archive_persisted") or {}).get("persisted"),
+                           True, f"U08 {env_name} {variant}：恢复后必须持久化")
+            record_rel = _archived_record_rel(project, task_id)
+            record = _read_json(project, f"{record_rel}/task.json")
+            fixed = record.get("archive_record_files") or {}
+            head_paths = _git_lines(project, "ls-tree", "-r", "--name-only", "HEAD")
+            if ignore_logs:
+                H.check(not any("check-logs/" in key for key in fixed),
+                        f"U08 ignored {variant}：固定映射不得包含忽略日志：{fixed}")
+                H.check(not any(f"{record_rel}/check-logs/" in path for path in head_paths),
+                        f"U08 ignored {variant}：HEAD 不得包含忽略日志")
+            else:
+                H.check(f"check-logs/{suffix2}" in fixed,
+                        f"U08 default {variant}：固定映射必须包含当前 Check 日志：{sorted(fixed)}")
+                H.check(f"check-logs/{suffix2}" not in old_fixed,
+                        f"U08 default {variant}：旧计划固定集合在确认前不得含新增日志：{sorted(old_fixed)}")
+                if variant == "same":
+                    H.check(f"check-logs/{suffix1}" in old_fixed,
+                            f"U08 default same：旧计划固定集合应包含首次日志：{sorted(old_fixed)}")
+                    H.check(f"check-logs/{suffix1}" in fixed,
+                            f"U08 default same：重新确认的固定集合应绑定当前目录全部未忽略日志：{sorted(fixed)}")
+                H.check(any(path.endswith(f"check-logs/{suffix2}") for path in head_paths),
+                        "U08 default：新固定集合的当前日志必须入库")
+                if variant == "same":
+                    H.check(any(path.endswith(f"check-logs/{suffix1}") for path in head_paths),
+                            "U08 default same：重新确认后的当前目录日志随新决定入库")
+            summaries.append(f"{env_name}/{variant}/{result.code}")
+    return "F08：" + "、".join(summaries)
+
+
+def u09_help_and_docs_consistency(env):
+    """F09：帮助/草稿/文档与真实入口一致；帮助示例可执行；摘要不被写成可省略。"""
+    project = _bootstrap_ready_project(env, "u09")
+    help_archive = project.wf("help", "archive")
+    help_text = json.dumps(help_archive.facts, ensure_ascii=False)
+    H.check("不被消费" not in help_text and "object_digest 可省略" not in help_text,
+            f"U09：archive 帮助不得声称 object_digest 可省略/不消费：{help_text[:800]}")
+    inputs_text = json.dumps(help_archive.fact("inputs") or {}, ensure_ascii=False)
+    H.check("draft" in inputs_text or "预填" in inputs_text,
+            f"U09：archive inputs 必须说明摘要来自草稿：{inputs_text}")
+    example = help_archive.fact("example_file") or []
+    finish_examples = [item for item in example if isinstance(item, dict)
+                       and item.get("choice") == "finish"]
+    H.check(finish_examples and finish_examples[0].get("object_digest"),
+            f"U09：archive 帮助示例的 finish 摘要不得为空/缺省：{example}")
+    H.check("draft" in str(finish_examples[0].get("object_digest")),
+            f"U09：帮助示例应指向草稿预填摘要：{finish_examples[0]}")
+    help_abandon = project.wf("help", "task-abandon")
+    abandon_inputs = json.dumps(help_abandon.fact("inputs") or {}, ensure_ascii=False)
+    H.check("必填" in abandon_inputs and "commit|reverse|transfer|retain" in abandon_inputs,
+            f"U09：task-abandon 帮助必须说明 disposition 去向必填：{abandon_inputs[:500]}")
+    help_run = project.wf("help", "run")
+    run_text = json.dumps(help_run.facts, ensure_ascii=False)
+    H.check("commit_draft" in run_text and "source`/`quote` 可选" in run_text,
+            f"U09：run 帮助必须说明内联决定契约与预览材料：{run_text[:800]}")
+
+    # archive 帮助示例形状 → 真实入口可执行（替换真实对象与草稿摘要）
+    task_id = _start_buggy_task(
+        project, {"from": "project", "path": "tests/test_calc.py"}, "U09 帮助示例可执行")
+    project.wf("task-check", "--task", task_id, "--self-review", "检查通过")
+    draft_rel = f".wf/.runtime/drafts/{task_id}/u09-draft.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", draft_rel)
+    draft_entries = _read_json(project, draft.fact("written") or draft_rel)
+    finish_digest = next(entry.get("object_digest") for entry in draft_entries
+                         if entry.get("choice") == "finish")
+    commit_paths = [path for entry in draft_entries if entry.get("choice") == "commit"
+                    for path in (entry.get("subject") or [])]
+    help_decision = []
+    for item in example:
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        if entry.get("choice") == "finish":
+            entry["subject"] = f"finish {task_id} 已了解结果与未核实项"
+            entry["object_digest"] = finish_digest
+        elif entry.get("choice") == "commit":
+            entry["subject"] = commit_paths
+            entry["object_digest"] = entry.get("object_digest", "")
+        help_decision.append(entry)
+    help_rel = f".wf/.runtime/drafts/{task_id}/u09-help-archive.json"
+    _write_json(project, help_rel, help_decision)
+    archived = project.wf("archive", "--task", task_id, "--decision", help_rel)
+    H.expect_equal(archived.facts.get("terminal"), "normal",
+                   "U09：按帮助示例形状生成的决定必须能通过正式入口")
+
+    # object_digest 省略/置空/保留三种形态的真实入口对照
+    project2 = _bootstrap_ready_project(env, "u09-digest")
+    task2 = _start_buggy_task(
+        project2, {"from": "project", "path": "tests/test_calc.py"}, "U09 摘要形态")
+    project2.wf("task-check", "--task", task2, "--self-review", "检查通过")
+    rel2 = f".wf/.runtime/drafts/{task2}/finish.json"
+    draft2 = project2.wf("archive", "--task", task2, "--draft", "--out", rel2)
+    dec2 = project2.fill_draft(draft2.fact("written") or rel2, "确认收工")
+    entries2 = _read_json(project2, dec2)
+    finish2 = next(entry for entry in entries2 if entry.get("choice") == "finish")
+    kept_digest = finish2.get("object_digest")
+    finish2.pop("object_digest", None)
+    _write_json(project2, dec2, entries2)
+    omitted = project2.wf("archive", "--task", task2, "--decision", dec2,
+                          expect="WF_RECORD_INVALID")
+    H.check("object_digest" in (omitted.facts.get("missing") or []),
+            f"U09：省略 finish.object_digest 必须按缺字段拒绝：{omitted.text()[:500]}")
+    finish2["object_digest"] = ""
+    _write_json(project2, dec2, entries2)
+    empty = project2.wf("archive", "--task", task2, "--decision", dec2,
+                        expect="WF_PREVIEW_STALE")
+    H.check("Check" in json.dumps(empty.facts, ensure_ascii=False)
+            or "content" in json.dumps(empty.facts, ensure_ascii=False),
+            f"U09：空摘要必须按当前 Check/内容不符拒绝：{empty.text()[:500]}")
+    finish2["object_digest"] = kept_digest
+    _write_json(project2, dec2, entries2)
+    kept = project2.wf("archive", "--task", task2, "--decision", dec2)
+    H.expect_equal(kept.facts.get("terminal"), "normal", "U09：保留草稿摘要可正常归档")
+
+    # stop 帮助示例形状 → 真实 stop 入口可执行
+    project3 = _bootstrap_ready_project(env, "u09-stop")
+    task3 = _u_new_started(project3, "U09 stop 示例",
+                           ["src/calc.py", "tests/test_calc.py"])
+    with open(project3.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U09 stop commit\n")
+    with open(project3.path("tests", "test_calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U09 stop keep\n")
+    stop_draft = project3.wf("stop", "--task", task3, "--draft")
+    calc_grant = _signed_delivery_entries(stop_draft, ["src/calc.py"])[0]
+    help_stop = project3.wf("help", "stop")
+    stop_example = help_stop.fact("example_file") or []
+    stop_example[0]["subject"] = ["src/calc.py"]
+    stop_example[0]["object_digest"] = calc_grant["object_digest"]
+    stop_example[1]["subject"] = ["tests/test_calc.py"]
+    stop_example[1]["object_digest"] = ""
+    stop_rel = f".wf/.runtime/drafts/{task3}/u09-stop-help.json"
+    _write_json(project3, stop_rel, stop_example)
+    stopped = project3.wf("stop", "--task", task3, "--decision", stop_rel)
+    H.check(stopped.fact("commit"), "U09：stop 帮助示例形状必须可执行提交")
+    H.check("# U09 stop commit" in project3.git("show", "HEAD:src/calc.py").stdout,
+            "U09：stop 帮助示例授权路径进入 HEAD")
+    H.check("# U09 stop keep" in open(project3.path("tests", "test_calc.py"),
+                                       encoding="utf-8").read(),
+            "U09：keep 路径保留工作树")
+
+    # 安装后的文档/skill 与实际执行一致（不含旧的省略/无消费表述）
+    quick = open(project.path(".wf", "workflows", "quick-reference.md"),
+                 encoding="utf-8").read()
+    control = open(project.path(".wf", "workflows", "control-flow.md"),
+                   encoding="utf-8").read()
+    for name, text in (("quick-reference", quick), ("control-flow", control)):
+        H.check("不被消费" not in text and "object_digest 可省略" not in text,
+                f"U09：安装后的 {name} 仍保留摘要可省略/不消费表述")
+    H.check("预填" in quick and "固定记录" in control and "不依赖原临时草稿" in control,
+            "U09：安装后的流程文档必须说明摘要预填与固定记录集合")
+    skill_finish = open(project.path(".agents", "skills", "wf-finish", "SKILL.md"),
+                        encoding="utf-8").read()
+    skill_continue = open(project.path(".agents", "skills", "wf-continue", "SKILL.md"),
+                          encoding="utf-8").read()
+    H.check("不需要原临时草稿" in skill_finish,
+            "U09：wf-finish 必须说明业务已落地时不依赖临时草稿")
+    H.check("subject` 点名当前任务 id" in skill_continue or "subject` 必须" in skill_continue
+            or "点名当前任务 id" in skill_continue,
+            "U09：wf-continue 必须说明放弃决定的对象绑定")
+    return "F09：帮助/示例/流程文档/skill 与实际执行一致，示例可执行且摘要语义准确"
+
+
+def u10_preflight_and_retry_contracts(env):
+    """U10：终止/替换预检与归档失败重试命令必须可执行且零写入先于副作用。"""
+    import datetime
+    import re
+    import shlex
+
+    def abandon_decision(task_id, reason="放弃并处置"):
+        return {"source": "human:tester", "at": "2026-12-21T00:00:00Z",
+                "subject": f"放弃 {task_id}", "object_digest": "",
+                "choice": "放弃", "reason": reason}
+
+    def terminate_plan(project, run_id, task_id, disposition=None, reason="终止实例"):
+        entry = {"object": task_id, "decision_ref": abandon_decision(task_id),
+                 "reason": reason}
+        if disposition is not None:
+            entry["disposition"] = disposition
+        rel = f".wf/.runtime/drafts/run/{run_id}-u10-{task_id}.json"
+        _write_json(project, rel, [entry])
+        return rel
+
+    # A1：合法形状的非空 disposition.pending 必须在 closing 前拒绝
+    project = _bootstrap_ready_project(env, "u10-term-pending")
+    run_id = _create_instance(project)
+    task_id, directory = _advance_to_task(project, run_id)
+    _step_prd(project, directory, "U10 终止 pending", "修改 calc 并保持测试通过",
+              ["src/calc.py"], [])
+    H.approve(project, task_id, draft_name="approve.json")
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U10 pending wip\n")
+    plan = terminate_plan(project, run_id, task_id, disposition={
+        "changes": [{"object": "src/calc.py", "action": "retain", "reason": "等待人处置"}],
+        "pending": ["未落实项"]})
+    run_rel = f".wf/workflow-runs/{run_id}.json"
+    before_run = open(project.path(run_rel), "rb").read()
+    before_task = _u_record_bytes(project, task_id)
+    before_git = _u_git_state(project, ["src/calc.py"])
+    pending = project.wf("run", "terminate", "--run", run_id, "--plan", plan,
+                         expect="WF_WORKSPACE_UNRESOLVED")
+    H.check(pending.fact("pending"),
+            f"U10 终止 pending：必须点名未落实项：{pending.text()[:600]}")
+    H.expect_equal(open(project.path(run_rel), "rb").read(), before_run,
+                   "U10 终止 pending：拒绝不得写 closing")
+    H.expect_equal(_u_record_bytes(project, task_id), before_task,
+                   "U10 终止 pending：拒绝不得改写子任务记录")
+    H.expect_equal(_u_git_state(project, ["src/calc.py"]), before_git,
+                   "U10 终止 pending：拒绝不得改变 Git 状态")
+
+    # A2：拟提交文件已有用户独立暂存，必须在 closing/业务提交前拒绝
+    project2 = _bootstrap_ready_project(env, "u10-term-index")
+    run2 = _create_instance(project2)
+    task2, directory2 = _advance_to_task(project2, run2)
+    _step_prd(project2, directory2, "U10 终止暂存冲突", "修改 calc 并保持测试通过",
+              ["src/calc.py"], [])
+    H.approve(project2, task2, draft_name="approve.json")
+    project2.wf("task-start", "--task", task2)
+    with open(project2.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U10 staged user content\n")
+    project2.git("add", "src/calc.py")
+    with open(project2.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U10 worktree content after staging\n")
+    grants = _terminate_signed_grants(project2, run2, task2, ["src/calc.py"],
+                                      "授权提交 calc")
+    plan2 = terminate_plan(project2, run2, task2, disposition=[
+        {"object": "src/calc.py", "action": "commit", "reason": "提交 calc"}])
+    plan2_data = _read_json(project2, plan2)
+    plan2_data[0]["decision_ref"] = [abandon_decision(task2), *grants]
+    _write_json(project2, plan2, plan2_data)
+    run_rel2 = f".wf/workflow-runs/{run2}.json"
+    before_run2 = open(project2.path(run_rel2), "rb").read()
+    before_task2 = _u_record_bytes(project2, task2)
+    before_git2 = _u_git_state(project2, ["src/calc.py"])
+    conflict = project2.wf("run", "terminate", "--run", run2, "--plan", plan2,
+                           expect="WF_WORKSPACE_UNRESOLVED")
+    H.check(conflict.fact("conflicts") or conflict.fact("paths"),
+            f"U10 终止暂存冲突：必须报告暂存冲突：{conflict.text()[:600]}")
+    H.expect_equal(open(project2.path(run_rel2), "rb").read(), before_run2,
+                   "U10 终止暂存冲突：拒绝不得写 closing")
+    H.expect_equal(_u_record_bytes(project2, task2), before_task2,
+                   "U10 终止暂存冲突：拒绝不得改写子任务记录")
+    H.expect_equal(_u_git_state(project2, ["src/calc.py"]), before_git2,
+                   "U10 终止暂存冲突：拒绝不得改变 HEAD/Index/工作树")
+
+    # A3：归档目标位置已存在，必须在 closing/业务提交前拒绝
+    project3 = _bootstrap_ready_project(env, "u10-term-dest")
+    run3 = _create_instance(project3)
+    task3, _directory3 = _advance_to_task(project3, run3)
+    task_rel3 = _u_task_directory(project3, task3)
+    month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+    destination = os.path.join(project3.path(".wf", "tasks", "archive", month),
+                               os.path.basename(task_rel3))
+    os.makedirs(destination, exist_ok=True)
+    plan3 = terminate_plan(project3, run3, task3)
+    run_rel3 = f".wf/workflow-runs/{run3}.json"
+    before_run3 = open(project3.path(run_rel3), "rb").read()
+    before_task3 = _u_record_bytes(project3, task3)
+    before_git3 = _u_git_state(project3, ["src/calc.py"])
+    collide = project3.wf("run", "terminate", "--run", run3, "--plan", plan3,
+                          expect="WF_TARGET_COLLISION")
+    H.check(collide.fact("destination"),
+            f"U10 终止目标冲突：必须点名目标位置：{collide.text()[:600]}")
+    H.expect_equal(open(project3.path(run_rel3), "rb").read(), before_run3,
+                   "U10 终止目标冲突：拒绝不得写 closing")
+    H.expect_equal(_u_record_bytes(project3, task3), before_task3,
+                   "U10 终止目标冲突：拒绝不得改写子任务记录")
+    H.expect_equal(_u_git_state(project3, ["src/calc.py"]), before_git3,
+                   "U10 终止目标冲突：拒绝不得改变 Git 状态")
+
+    # B：替换缺去向不得先建 S/重连；补齐 disposition 与提交授权后同次替换可完成
+    project4 = _bootstrap_ready_project(env, "u10-replace")
+    run4 = _create_instance(project4)
+    task4, directory4 = _advance_to_task(project4, run4)
+    _step_prd(project4, directory4, "U10 替换预检", "修改 calc 并保持测试通过",
+              ["src/calc.py"], [])
+    H.approve(project4, task4, draft_name="approve.json")
+    project4.wf("task-start", "--task", task4)
+    with open(project4.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# U10 replace wip\n")
+    replace_rel = _replace_decision(project4, task4, name="u10-replace.json")
+    run_rel4 = f".wf/workflow-runs/{run4}.json"
+    before_run4 = open(project4.path(run_rel4), "rb").read()
+    before_task4 = _u_record_bytes(project4, task4)
+    before_git4 = _u_git_state(project4, ["src/calc.py"])
+    tasks_before = sorted(name for name in os.listdir(project4.path(".wf", "tasks"))
+                          if os.path.isdir(project4.path(".wf", "tasks", name)))
+    rejected = project4.wf("task-replace", "--task", task4, "--decision", replace_rel,
+                           expect="WF_SEMANTIC_DECISION")
+    H.check("disposition" in json.dumps(rejected.facts, ensure_ascii=False).lower()
+            or "去向" in (rejected.next or ""),
+            f"U10 替换：缺去向必须明确拒绝：{rejected.text()[:600]}")
+    H.expect_equal(open(project4.path(run_rel4), "rb").read(), before_run4,
+                   "U10 替换：缺去向拒绝不得改游标/实例记录")
+    H.expect_equal(_u_record_bytes(project4, task4), before_task4,
+                   "U10 替换：缺去向拒绝不得改写 T")
+    H.expect_equal(_u_git_state(project4, ["src/calc.py"]), before_git4,
+                   "U10 替换：缺去向拒绝不得产生业务提交")
+    tasks_after = sorted(name for name in os.listdir(project4.path(".wf", "tasks"))
+                         if os.path.isdir(project4.path(".wf", "tasks", name)))
+    H.expect_equal(tasks_after, tasks_before,
+                   "U10 替换：缺去向拒绝不得创建继任者")
+    preview = project4.wf("task-replace", "--task", task4, "--decision", replace_rel,
+                          "--preview")
+    H.check("src/calc.py" in (preview.fact("uncommitted") or []),
+            f"U10 替换：预览必须给出未提交改动：{preview.facts}")
+    grant = next((item for item in preview.fact("commit_draft") or []
+                  if item.get("subject") == ["src/calc.py"]), None)
+    H.check(grant, f"U10 替换：预览必须给出 commit_draft：{preview.facts}")
+    decisions = _read_json(project4, replace_rel)
+    decisions[0]["disposition"] = {
+        "changes": [{"object": "src/calc.py", "action": "commit",
+                     "reason": "提交替换前改动"}]}
+    decisions.append(dict(grant, source="human:tester", reason="授权提交替换前改动"))
+    _write_json(project4, replace_rel, decisions)
+    done = project4.wf("task-replace", "--task", task4, "--decision", replace_rel)
+    H.expect_equal(done.fact("abandoned"), True, "U10 替换：完整预检后替换应完成")
+    cursor = ((project4.wf("status", "--run", run4).fact("run") or {})
+              .get("cursor") or {}).get("task_id")
+    H.check(cursor and cursor != task4, f"U10 替换：游标应指向继任者：{cursor}")
+    old = project4.wf("status", "--task", task4)
+    H.expect_equal((old.facts.get("task") or {}).get("terminal"), "abnormal",
+                   "U10 替换：T 应异常归档")
+    H.check("# U10 replace wip" in project4.git("show", "HEAD:src/calc.py").stdout,
+            "U10 替换：同次授权的业务改动必须进入 HEAD")
+
+    # C：归档业务失败回执必须给出可直接执行的重试命令，并保留 include-check-logs
+    project5 = _bootstrap_ready_project(env, "u10-retry")
+    task5, _prd5, decision5 = _l01_task(
+        project5, "U10 归档重试", CALC_OK + "\n# u10 retry\n", include_logs=True)
+    hook = project5.path(".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexit 1\n")
+    os.chmod(hook, 0o755)
+    try:
+        failed = project5.wf("archive", "--task", task5, "--from-draft", decision5,
+                             "--quote", "确认收工", "--source", "human:tester",
+                             "--include-check-logs", expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook)
+    H.expect_equal(failed.fact("stage"), "archive.business",
+                   "U10 归档重试：首次失败在业务段")
+    retry_text = next((item for item in (failed.fact("exits") or [])
+                       if isinstance(item, str) and "archive --task" in item
+                       and "--from-draft" in item), None)
+    H.check(retry_text, f"U10 归档重试：失败回执必须带决定/草稿参数：{failed.facts.get('exits')}")
+    match = re.search(r"`(archive\b[^`]+)`", retry_text or "")
+    H.check(match, f"U10 归档重试：重试命令必须可直接复制：{retry_text!r}")
+    retry_args = shlex.split(match.group(1))
+    H.expect_equal(retry_args[0], "archive", "U10 归档重试：命令名")
+    H.check("--include-check-logs" in retry_args,
+            f"U10 归档重试：必须保留 --include-check-logs：{retry_args}")
+    short = project5.wf("status", "--task", task5, "--short")
+    H.check("--include-check-logs" in (short.next or ""),
+            f"U10 归档重试：status next 必须保留 include-check-logs：{short.next!r}")
+    resumed = project5.wf(*retry_args)
+    H.expect_equal((resumed.facts.get("archive_persisted") or {}).get("persisted"), True,
+                   "U10 归档重试：按失败回执命令重入必须成功")
+    return ("U10：终止预检覆盖 pending/暂存冲突/目标碰撞；替换预检先于建 S 并支持同次授权；"
+            "归档失败重试命令可直接执行且保留检查日志参数")
+
+
 REGISTRY = [
     H.Scenario("R6A", "部分轴复核与覆盖缺口确认草稿", review_sparse_input_and_gap_draft),
     H.Scenario("R5A", "R5：归档决定绑定已展示内容", archive_binds_shown_content),
@@ -13025,4 +14103,24 @@ REGISTRY = [
                g09_start_verification_input_identity),
     H.Scenario("G10", "G10：无关保留 WIP 的诊断语义与相交阻断",
                g10_unrelated_retained_wip_diagnostic),
+    H.Scenario("U01", "U01：放弃决定绑定当前任务对象（F01）",
+               u01_abandon_decision_object_binding),
+    H.Scenario("U02", "U02：放弃逐路径去向与 authorization 一致（F02）",
+               u02_abandon_disposition_consistency),
+    H.Scenario("U03", "U03：放弃授权缺口在首个提交前拒绝并可补齐（F03）",
+               u03_abandon_authorization_preflight),
+    H.Scenario("U04", "U04：直接放弃与实例终止内容绑定一致（F04）",
+               u04_abandon_content_binding_consistency),
+    H.Scenario("U05", "U05：实例终止内联决定遵守同一人签契约（F05）",
+               u05_inline_decision_contract),
+    H.Scenario("U06", "U06：失败后重检使旧归档决定失效（F06）",
+               u06_old_decision_after_recheck),
+    H.Scenario("U07", "U07：已落地业务从持久化事实恢复且不需草稿（F07）",
+               u07_landed_business_record_recovery),
+    H.Scenario("U08", "U08：Check 日志忽略环境与恢复固定集合（F08）",
+               u08_check_log_ignore_recovery),
+    H.Scenario("U09", "U09：帮助/文档/示例与执行入口一致（F09）",
+               u09_help_and_docs_consistency),
+    H.Scenario("U10", "U10：终止/替换预检零写入与归档失败重试命令一致",
+               u10_preflight_and_retry_contracts),
 ]

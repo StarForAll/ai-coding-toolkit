@@ -90,6 +90,26 @@ class CheckNextHintTest(unittest.TestCase):
         self.assertIn("第 1 轮审查仍在进行", hint)
         self.assertNotIn("先 review-launch", hint)
 
+    def test_legacy_slots_do_not_ask_to_wait_for_more_reports(self):
+        """旧 launch 的 slots 只作历史兼容：不再产生“等齐槽位再判定”的提示。"""
+        task = {
+            "plan": {"complexity": "complex"},
+            "check": {"result": "pass", "anchor": {"check_anchor": "A"}},
+            "reviews": {
+                "launches": [
+                    {"round": 1, "anchor": {"check_anchor": "A"},
+                     "slots": [{"slot": "s1"}, {"slot": "s2"}]},
+                ],
+                "imported": [{"round": 1, "slot": "s1", "agent": "cli-a"}],
+                "rounds": [],
+                "result": {},
+            },
+        }
+        hint = tasks.check_next_hint(task, {"result": "pass"})
+        self.assertIn("第 1 轮审查仍在进行", hint)
+        self.assertNotIn("等齐", hint)
+        self.assertNotIn("槽位未到", hint)
+
     def test_old_fail_without_open_round_still_suggests_launch(self):
         """全部轮次已判定（fail 留史）且无在途轮：仍指向发起新轮。"""
         task = {

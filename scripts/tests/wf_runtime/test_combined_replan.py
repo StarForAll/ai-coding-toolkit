@@ -79,29 +79,13 @@ if __name__ == "__main__":
 
 
 class DebugDeclarationRetiredTest(unittest.TestCase):
-    """R3（2026-12-12）：人工调试声明链整体退役。
-
-    带 `debug_declaration` 的决定不再产生声明条目；重复失败只由 `check_history` 与
-    `execution.verification_runs` 计数——阈值提醒仍在，只是不再要求人工补记同一事实。
-    """
+    """人工调试声明链与重复失败计数/阈值提醒均已退役。"""
 
     def test_declaration_helper_is_gone(self):
         self.assertFalse(hasattr(tasks, "_apply_debug_inputs"),
                          "人工计数入口应已删除（无消费点）")
 
-    def test_declaration_in_a_decision_is_not_counted(self):
-        task = {"execution": {
-            "human_decisions": [{"subject": "x", "choice": "任意",
-                                 "debug_declaration": {"verification_id": "v1", "counted": 3}}],
-            "verification_runs": [{"verification_id": "v1", "status": "failed"}]}}
-        self.assertEqual(gates.debug_pending(task, 3)["merged"], {"v1": 1})
-        self.assertEqual(gates.debug_pending(task, 3)["pending"], [])
-
-    def test_failed_runs_still_reach_the_threshold(self):
-        task = {"execution": {"verification_runs": [
-            {"verification_id": "v1", "status": "failed"} for _ in range(3)]}}
-        pending = gates.debug_pending(task, 3)["pending"]
-        self.assertEqual([item["verification_id"] for item in pending], ["v1"])
-        self.assertEqual(pending[0]["failures"], 3)
-
+    def test_debug_repeat_counting_is_removed(self):
+        self.assertFalse(hasattr(gates, "debug_pending"))
+        self.assertFalse(hasattr(gates, "merged_failures"))
 

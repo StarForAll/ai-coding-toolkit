@@ -72,7 +72,6 @@ def notes(sid="sess-G1"):
 # ---------------- B4 / dedupe 双扣 ----------------
 config_path = os.path.join(F, ".wf/project-config.json")
 config = json.load(open(config_path))
-config["debug_repeat_threshold"] = 2
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 clean()
 
@@ -99,10 +98,9 @@ declare1 = dfile(wfdrive.temp("cp5_b4_decl1.json"), [dec(
 rc, payload, _ = wf(["task-check", "--task", task_b4, "--decision", declare1, "--review-notes", notes("sess-G1"), "--json"],
                     {}, "sess-G1")
 facts = (payload or {}).get("facts", {})
-merged = ((facts.get("debug_repeat") or {}).get("merged")) or {}
-rec("B4 人工声明不再入账（只按记录计数）", "pass 且 merged.v1=1",
-    f"{(payload or {}).get('code')} merged={merged.get('v1')}",
-    rc == 0 and merged.get("v1") == 1)
+rec("B4 重复失败计数/阈值提醒已退役", "pass 且无 debug_repeat facts",
+    f"{(payload or {}).get('code')} debug={sorted(k for k in facts if 'debug' in k)}",
+    rc == 0 and "debug_repeat" not in facts)
 # 声明链退役后不再有"双扣/去重"这条拒绝码：同一条失败事件重复计入是不可能的输入。
 record_after = json.load(open(os.path.join(dir_b4, "task.json")))
 rec("B4 不再产生 debug_declarations 字段", "execution 无该字段",
@@ -115,7 +113,6 @@ rc, payload, _ = wf(["archive", "--task", task_b4, "--decision",
                     {}, "sess-G1")
 rec("B4 未裁定倍数不阻断归档", "WF_OK", (payload or {}).get("code"),
     rc == 0 and (payload or {}).get("code") == "WF_OK")
-config.pop("debug_repeat_threshold", None)
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 wf(["task-pause", "--task", task_b4, "--reason", "CP5 收尾", "--json"], {}, "sess-G1")
 

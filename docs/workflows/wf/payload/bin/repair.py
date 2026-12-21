@@ -24,9 +24,9 @@ import sys
 
 LOCK_MARK = b"wf-lock-v1\n"
 
-# --- 维护标记（.wf/.runtime/maintenance.json；repair 只读/清理，install/uninstall 另含获取/释放） ---
+# --- 维护标记（.wf/.runtime/maintenance.json；install/uninstall/repair 共用；wflib 同形） ---
 MAINTENANCE_REL = ".wf/.runtime/maintenance.json"
-MAINTENANCE_SCHEMA = 1
+MAINTENANCE_SCHEMA = 2
 
 
 def maintenance_path(root):
@@ -43,35 +43,6 @@ def maintenance_read(root):
     except (OSError, ValueError):
         return {"__invalid__": True}
     return data if isinstance(data, dict) else {"__invalid__": True}
-
-
-def maintenance_boot_id():
-    try:
-        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as handle:
-            return handle.read().strip()
-    except OSError:
-        return None
-
-
-def maintenance_alive(marker):
-    if not isinstance(marker, dict) or marker.get("__invalid__"):
-        return False
-    pid = marker.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    boot = marker.get("boot_id")
-    current = maintenance_boot_id()
-    if boot and current and boot != current:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
 
 
 def maintenance_write(root, marker):
@@ -94,12 +65,12 @@ def maintenance_clear(root):
         return False
 
 
-def maintenance_projection(marker, alive):
-    """维护标记状态分类的唯一纯函数（四个入口保持同一文本块）。
+def maintenance_projection(marker, alive=False):
+    """维护标记的简化投影：只有 normal / pending / corrupt。
 
-    独立脚本（install/uninstall/repair）必须能在运行时损坏时单文件运行、不能导入 wflib；
-    分类逻辑因此以同一文本块存在，由测试逐字一致与跨入口等价断言；读写/存活探测是
-    各入口环境的薄包装，不再各自维护状态分类。
+    2026-12-21 产品裁决：删除 active/interrupted/unknown 四态与 boot_id/PID 存活探测；
+    标记存在即表示上一次维护未完成，写入命令阻断并给出“重跑原命令/repair 清理”两个出口。
+    旧 schema=1 的 done 标记兼容为 normal（避免升级后旧残留挡住业务）。
     """
     path = MAINTENANCE_REL
     if marker is None:
@@ -110,29 +81,73 @@ def maintenance_projection(marker, alive):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
                 "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
-    status = str(marker.get("status") or "").lower()
-    if status in ("done", "finished", "completed"):
+    if marker.get("schema_version") == 1 and str(marker.get("status") or "").lower() in (
+            "done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
                 "operation": marker.get("operation"), "marker": marker,
                 "path": path, "alive": False, "exits": []}
-    if status not in ("running", "aborting"):
-        state = "unknown"
-        exits = ["维护标记状态未知：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]
-    elif alive:
-        state = "active"
-        exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
-    else:
-        state = "interrupted"
-        exits = ["上一次维护中断：重跑原维护命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"]
-    return {"state": state, "status": state, "blocks_writes": True,
+    return {"state": "pending", "status": "pending", "blocks_writes": True,
             "operation": marker.get("operation"), "marker": marker, "path": path,
-            "alive": bool(alive), "exits": exits}
+            "alive": False,
+            "exits": ["上一维护未完成：重跑原维护命令续做（同一命令会沿用原操作）；"
+                      "或运行 .wf/bin/repair.py 预览，确认后备份并清理标记"]}
 
 
 def maintenance_state(root):
     """维护标记事实投影（I/O 薄包装）：状态分类统一走 maintenance_projection。"""
+    return maintenance_projection(maintenance_read(root), False)
+
+
+def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, operation=None,
+                        allow_interrupted=False):
+    """取得维护标记；返回 (marker, problem)。标记存在且同 kind 的重跑可显式续做。
+
+    不探测 PID/boot_id；同 kind 的重跑即视为原维护的显式续做，其他入口只能走 repair
+    清理或明确重跑原命令。
+    """
     marker = maintenance_read(root)
-    return maintenance_projection(marker, maintenance_alive(marker))
+    if marker is not None and (not isinstance(marker, dict) or marker.get("__invalid__")):
+        return None, {"code": "WF_RECORD_INVALID",
+                      "message": "维护标记不可解析：运行 .wf/bin/repair.py 预览，确认后备份并隔离",
+                      "facts": {"path": maintenance_path(root), "state": "corrupt",
+                                "exits": maintenance_projection(marker)["exits"]}}
+    if marker:
+        if allow_interrupted and marker.get("kind") == kind:
+            resumed = dict(marker)
+            resumed.update({"schema_version": MAINTENANCE_SCHEMA,
+                            "started_at": now_str(),
+                            "resumed_from": marker.get("started_at")})
+            maintenance_write(root, resumed)
+            return resumed, None
+        return None, {"code": "WF_WRITER_BUSY",
+                      "message": "上一维护未完成：重跑原维护命令续做，或运行 repair 清理标记",
+                      "facts": {"maintenance": marker, "state": "pending",
+                                "maintenance_pending": True,
+                                "kind": marker.get("kind"),
+                                "exits": maintenance_projection(marker)["exits"]}}
+    operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
+    new = {"schema_version": MAINTENANCE_SCHEMA, "operation": operation_id,
+           "kind": kind, "preview_digest": preview_digest, "head_before": head_before,
+           "scope": scope or {}, "started_at": now_str()}
+    maintenance_write(root, new)
+    return new, None
+
+
+def maintenance_release(root, marker):
+    """释放：删除标记；删除失败返回 False（调用方报事实，不假装成功）。"""
+    return maintenance_clear(root)
+
+
+def maintenance_abort_marker(root, marker, *, code, message, facts=None):
+    updated = dict(marker or {})
+    updated.update({"schema_version": MAINTENANCE_SCHEMA,
+                    "last_error": {"code": code, "message": message,
+                                   "facts": facts or {},
+                                   "at": now_str()}})
+    maintenance_write(root, updated)
+    return updated
+
+
 # --- 维护标记结束 ---
 
 
@@ -256,8 +271,8 @@ class Lock:
         # 旧版卸载会在关闭原锁 fd 前移除其路径，再写回执并清标记。
         # 新 inode 上的 flock 无法排除这段卸载，仍须尊重原维护进程线索。
         marker = maintenance_read(os.path.dirname(self.path))
-        if marker and marker.get("kind") == "uninstall" and maintenance_alive(marker):
-            raise RuntimeError("卸载仍可能在写维护回执；待该进程结束后重新预览")
+        if marker and marker.get("kind") == "uninstall":
+            raise RuntimeError("卸载维护标记未完成；等原卸载结束或明确清理标记后再试")
 
     def __enter__(self):
         if not os.path.exists(self.path):

@@ -103,7 +103,8 @@ class RecordGroupCase(unittest.TestCase):
              "subject": f"finish {TASK_ID}", "choice": "finish", "object_digest": confirmation, "reason": "ok",
              "task": TASK_ID},
             {"source": "human:test", "at": "2026-12-15T00:00:00Z",
-             "subject": ["a.txt"], "choice": "commit", "reason": "ok"},
+             "subject": ["a.txt"], "choice": "commit", "reason": "ok",
+             "object_digest": ""},
         ], ensure_ascii=False), encoding="utf-8")
         self.prd_bytes = (self.directory / "prd.md").read_bytes()
 
@@ -351,6 +352,27 @@ class RecordGroupHelperTest(unittest.TestCase):
         self.assertTrue(facts["index_untouched"])
         self.assertEqual(git(self.root, "rev-parse", "HEAD").stdout.strip(), before)
         self.assertEqual(git(self.root, "diff", "--cached", "--name-only").stdout.strip(), "")
+
+    def test_directory_without_fixed_members_is_refused_before_any_index_write(self):
+        """目录没有固定清单成员时不得退化为整目录暂存（即使目录内只有未确认 check-logs）。"""
+        package = self.root / "pkg"
+        (package / "check-logs").mkdir(parents=True)
+        (package / "check-logs" / "unconfirmed.txt").write_text("x\n", encoding="utf-8")
+        expected = tasks.record_group_commit_ids(self.root, ".wf/tasks/t1")
+        before_head = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        before_index = git(self.root, "diff", "--cached", "--name-only").stdout
+        with self.assertRaises(tasks.TaskError) as caught:
+            tasks._commit_paths(self.root, ["./pkg/"], "wf: archive t1",
+                                expected_ids=expected)
+        facts = caught.exception.facts
+        self.assertEqual(caught.exception.code, "WF_PERSISTENCE_FAILED")
+        self.assertEqual(facts["reason"], "authorized directory has no fixed expected files")
+        self.assertEqual(facts["path"], "pkg")
+        self.assertTrue(facts["index_untouched"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD").stdout.strip(), before_head)
+        self.assertEqual(git(self.root, "diff", "--cached", "--name-only").stdout, before_index)
+        self.assertEqual(git(self.root, "status", "--porcelain", "--", "pkg").stdout,
+                         "?? pkg/\n")
 
 
 class CommittedRecordIdentityTest(unittest.TestCase):
