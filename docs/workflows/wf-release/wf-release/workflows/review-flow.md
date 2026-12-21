@@ -29,9 +29,8 @@
 - 时点：单份报告导入结束
 - enforcement: `wflib/review.py::import_report`
 - 动作：核协议块、元数据、报告标识与当前锚点后原子发布到任务目录并记录哈希。
-  报告只自报 `read-scope`（必填、仓库相对、不得与本轮排除面交叠）；排除面由 launch 记录承载，
-  不再要求报告抄写 `excluded-scope`。材料是**纯派生数据**（2026-12-12，R4）：没有材料身份/manifest，
-  报告也不申报 `materials.identity`（该字段已退役）；材料物化后被改动只作事实；同一锚点续写复用已有材料，锚点变化才重建。
+  报告列出实际 `read-scope`，路径须相对仓库且避开 launch 登记的排除面。
+  材料由 `review-context` 根据 Check 派生，同一锚点续写时复用已物化的材料。
 - 出口：锚点失配/协议不支持（含 `wf-review-v1` 旧报告）→ `WF_REVIEW_INVALID`；报告不在其暂存目录 → `WF_PATH_INVALID`。
 
 ### control.review.decide [record · repeatable]
@@ -44,12 +43,12 @@
 - enforcement: `wflib/review.py::decide`
 - 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据（判断口径只在 `wf-repair-loop` 0 节，本处不复述），覆盖由两源合并。`--unavailable` 可附 `--waiver <人签文件>`：人明确接受本轮无可用 reviewer；文件由 `--waiver-draft` 预填当前任务/轮次/`check_id`/`check_anchor`，人补 `by: human:<来源>`、`at`、`quote`、`source: user-declared`。入口核对原决定绑定的任务/轮次/Check；对象变化后重交旧文件被拒，须重新生成骨架由人确认。无豁免仍为 `WF_REVIEW_UNAVAILABLE`，豁免后记录仍为 unavailable 但任务可按已豁免收尾；豁免不放行未关闭 blocking。
   已导入的报告不足发起时预期的份数时按已有报告判定（未到份数进 `facts.advisory`），要不要等齐由你判断。
-  最小复核里 `axes[].sources` 只认 `main` 与本轮已导入报告的**槽位名**（走别的值即 `WF_REVIEW_INVALID`，
-  `facts.problems` 给 allowed）；轴留空表示未覆盖，判定会转缺口通道而不是替你补 pass。
+  最小复核只需填写亲自复核的轴，显式用 `adopt` 声明采信范围。轴的 `sources` 只认 `main` 与本轮已导入报告的槽位名。
+  省略的轴仍须由采信报告覆盖，或按缺口通道处置。
 - 出口：**人数不足、署名与实施 CLI 重叠、同一 CLI 产两份报告只进 `facts.advisory`，照常判定**（2026-12-08：审查独立性由人把握，机制只核报告有效性）；主会话复核缺失/不合规、报告自述与报告标识冲突 → 拒绝输入、不产生判定结论（`WF_REVIEW_INVALID`；缺人签才交人时用 `WF_SEMANTIC_DECISION`）；**关闭证据不可解析或只有报告/计划/判断陈述 → `WF_REVIEW_INVALID`，同样不产生结论**；一个 reviewer 都起不来 → 无豁免为 `WF_REVIEW_UNAVAILABLE`，人明确签发 `--waiver`（旧文件绑定对象变化即拒）后按已豁免收尾；
   主会话复核与报告都未覆盖的轴 → `WF_SEMANTIC_DECISION`，facts 给 `uncovered_axes`、`covered_by` 与两条出口
-（主会话补轴 / 人签 `--gap-acceptance`；接受文件按入口在未覆盖轴错误里回显的 `facts.gap_acceptance_draft` 写 `task/round/check_id/check_anchor/axes`，再补 `by/at/quote/source`）；**留空的轴不会自动变成 pass**。材料身份已退役：
-锚点是唯一新鲜度门禁，报告与记录里的 `materials.identity`（已退役字段）按忽略处理。
+（主会话补轴 / 人签 `--gap-acceptance`）。允许接受时，保存 `facts.gap_acceptance_draft` 为确认文件，由人填写 `by`、`at` 和 `quote`，保留预填的来源、对象、Check 和轴集合。
+  经复核核实的关闭记录绑定当次 Check。缺少该绑定时，重新用当前有效 Check 提交关闭处置及证据。
 **发起后、判定前不要改交付内容**：锚点是唯一新鲜度门禁，内容变了本轮报告就在 import/decide 被判 `WF_REVIEW_INVALID`（`check-anchor mismatch`）而作废——要改就改完再发起，已发起则改后开新一轮；采纳建议放在 pass 判定之后（见下）。
 判 pass 之后采纳 reviewer 的 `suggestion` 不要求新轮：改完一批 → 重跑 Check →
 `task-check --post-pass-adoption <文件>` 记一次采纳（`review_binding` 按它继续成立）；超出建议范围的

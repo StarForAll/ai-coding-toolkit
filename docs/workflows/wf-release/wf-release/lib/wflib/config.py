@@ -15,6 +15,9 @@ from . import records
 from .paths import join
 
 PROJECT_CONFIG_REL = ".wf/project-config.json"
+RESTORE_COMMAND = "repair --restore .wf/project-config.json --from <已核实的配置文件>"
+RESTORE_HINT = (f"先预览 `{RESTORE_COMMAND}`；来源可用 `git show HEAD:{PROJECT_CONFIG_REL}` "
+                "核对后另存；确认后带 --apply --preview-digest <指纹> 重跑")
 
 # 阈值缺省与类型不在本模块：唯一存放处是 `protocol/thresholds.json`（机制稿 §8.1）。
 _THRESHOLDS = protocol_mod.thresholds()
@@ -26,6 +29,7 @@ DEFAULTS = {
 }
 POSITIVE_INT_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.get("type") == "positive_int")
 # 取值为 0 表示"不设上界"的键：其余整型键仍要求正整数（机制稿 §8.1）
+SPEC_ADVISORY_KEYS = frozenset({"spec_verify_days", "spec_reclaim_tasks", "inspection_every_tasks"})
 ZERO_ALLOWED_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.get("type") == "int_zero_unbounded")
 ENUM_KEYS = {name: tuple(entry.get("values") or ()) for name, entry in _THRESHOLDS.items() if entry.get("type") == "enum"}
 KNOWN_KEYS = set(_THRESHOLDS)
@@ -50,8 +54,12 @@ def path_of(root):
 
 def load_project_config(root, *, allow_missing=False):
     """返回 (config, problems)。problems 非空时依赖这些键的判断应局部阻断。"""
-    raw = records.load_json(path_of(root))
-    if raw is None:
+    missing = object()
+    try:
+        raw = records.load_json(path_of(root), missing)
+    except (records.RecordInvalid, UnicodeError) as exc:
+        return None, [{"level": "structure", "key": None, "message": str(exc)}]
+    if raw is missing:
         if allow_missing:
             return None, []
         return None, [{"level": "structure", "key": None,
@@ -62,14 +70,16 @@ def load_project_config(root, *, allow_missing=False):
     # problem 分两级：structure 约束相关配置解释；field 只影响依赖该键的判断（设计稿 §3）
     problems = []
     config = dict(raw)
-    if config.get("schema_version") != 1:
+    schema = config.get("schema_version")
+    if type(schema) is not int or schema != CONFIG_SCHEMA_VERSION:
         problems.append({"level": "structure", "key": "schema_version",
                          "message": f"unsupported schema_version: {config.get('schema_version')!r}"})
     for key in POSITIVE_INT_KEYS:
         if key in config:
             value = config[key]
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                problems.append({"level": "field", "key": key, "message": f"{key} must be a positive integer"})
+                level = "warning" if key in SPEC_ADVISORY_KEYS else "field"
+                problems.append({"level": level, "key": key, "message": f"{key} must be a positive integer"})
     for key in ZERO_ALLOWED_KEYS:
         if key in config:
             value = config[key]
@@ -109,6 +119,16 @@ def warnings_of(problems):
     """problems 中的警告项（不阻断，只作可见提示）。"""
     return [item for item in problems or []
             if isinstance(item, dict) and item.get("level") == "warning"]
+
+
+def diagnostic(problems):
+    if not problems:
+        return None
+    return {"path": PROJECT_CONFIG_REL,
+            "problems": [item for item in problems if item.get("level") != "warning"],
+            "warnings": warnings_of(problems),
+            **({"recovery": RESTORE_HINT}
+               if any(item.get("level") == "structure" for item in problems) else {})}
 
 
 def value_of(config, problems, key):

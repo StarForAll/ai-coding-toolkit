@@ -25,31 +25,30 @@ user-invoked: true
 - 新任务：直接 `task-new`（`kind`/`title`/`template` 见 `wf help task-new`）。不需要绑定；没有 `bind` 命令。
 - 既有任务：直接带 `--task <id>`；可先 `wf ready` 看候选与阻断，它给出可执行入口。
 - 上一件事刚归档、接着做下一件：直接 `task-new`，不需要另开终端或换会话身份。
-- 不设会话写权/代次/绑定：不需要 acquire/release/交接；维护事实只看 `.wf/.runtime/maintenance.json` 与 `.wf/install/maintenance.jsonl`。
-- 绑定文件与 `activation` 事实已退役（R12，2026-12-12）：对象只由显式 `--task` 给出，不存在"按旧绑定补默认"。
+- 维护事实由 `status` 回显，详细回执可用 `inspect` 核对。
 
 ## 3. 新建项目还是存量接入
 
 - **新项目首次接入**（没有既有业务代码/测试/文档，只有空 README 或 init 提交）：`task-new --kind initialize`。
 - **存量接入**（已有业务代码/测试/文档/本地命令）：先请人调用 `/wf-bootstrap`（`user-invoked`，AI 不代建），由它清点本地事实并引导 `task-new --kind bootstrap`；宿主没有技能通道时，请人直接用等价 CLI 入口 `task-new --kind bootstrap` 发起。
-- 普通任务的前置只有两条事实：`.wf/project-config.json` 可解析、`.wf/baseline.md` 存在。initialize 任务用 `baseline-apply` 把这两项写进工作树后，普通任务即可创建，**不必等它 Check/归档**；多会话下另一个会话可以先建自己的对象。
+- 普通任务创建前核对活配置、基线与治理面。若有在途 initialize/bootstrap，还须有覆盖基线和配置且摘要吻合的 `baseline-apply` 批准记录。满足这些前置后可以创建独立普通任务，无需等待该初始化/接入任务 Check 或归档。
 - initialize 任务产物：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（文件名固定 `index.md`/`pre-dev-checklist.md`/`quality-checklist.md`）。
-- **初始化/接入的完整顺序只在 `wf-bootstrap` 定义**（含 `python_executable` 的提案→批准→写入→版本检查）。本入口只提醒：写不可用的执行器键会让后续命令被 `WF_EXECUTOR_UNCONFIRMED` 阻断；执行器只做配置键 + Python>=3.11 检查，不再要求 TTY 确认。
+- 初始化和接入顺序见 `wf-bootstrap`。执行器解析、已选路径失效和项目配置恢复见 session-flow「执行器」节；读入口回显的实际选择及修复出口。
 
 ## 4. 定义与实例（只给入口，不展开）
 
 人要把一件事做成多步流程时，走「定义 → 校验 → 创建实例」：
 
-1. 直接起草 `.wf/user-workflows/<workflow-id>.md`；定义校验不需要人签范围，也不写准备记录（准备记录已退役）。
+1. 直接起草 `.wf/user-workflows/<workflow-id>.md`。
 2. 定义文件格式以 `.wf/templates/user-workflow.md` 为骨架；字段闭集与引用规则由 `definition validate` 的 `problems[].stage` 逐项给出。`purpose`/`applicability`/`completion` 是否真的覆盖目标由你判断，机制不替你判。
-3. 起草后重跑 `definition validate --id <id>` 看 `problems`；定稿后直接 `run create`（无准备记录，也不需要 `--end`）。同内容再次裸创建是独立新实例；同一请求重试/幂等返回原在途实例时带 `--request-id <请求id>`。旧 `.wf/preparations/` 目录已不算项目数据（R12，2026-12-12）：存在时按外来路径报告，不写、不迁移。
+3. 起草后重跑 `definition validate --id <id>` 看 `problems`，定稿后直接 `run create`。同内容再次裸创建是独立新实例；同一请求重试时带同一 `--request-id <请求id>`。
 4. 创建实例要人确认确切输入；创建授权绑定这份输入，版本/输入/已表态适用性任一变动都要重出决定。实例创建只取得规划权限，不批准业务、不建任务、不推进游标。
 
 完整步骤、出口与 `run advance` 的 facts 对照只在 `instance-flow.md`；旗标与字段形状只在 `wf help definition`/`wf help run`。
 
 ## 5. 交接留痕
 
-不需要 key / begin / accept / cancel。旧会话保存进度并暂停；接收方直接带 `--task <id>` 继续。旧 `recovering`/handover 记录不再投影任何事实（该事实已删除），需要清理时 `wf repair`。
+原会话保存进度并暂停；接收方直接带 `--task <id>` 继续。
 
 ## 6. 不做
 
@@ -61,7 +60,7 @@ user-invoked: true
 - 写命令一律带显式 `--task <id>`；不同聊天各带各的 id，不共享默认指针。`status` 不带 `--task` 列活动任务。
 - 并行写同一项目时 `touch_paths` 用精确文件路径；目录 glob 只用于独占目录/单会话。同一文件相交不阻断（只作事实）；精确路径是为了少把对方改动算进你的交付面，不是门禁。
 - 验证范围先取受影响面；需要全量回归时先确认对方改动状态（完整口径见 `wf-continue`「工作习惯」）。
-- 运行纪律见 `session-flow.md`「运行约定」：对象由命令行给出；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `session-flow.md`「运行约定」：对象由命令行给出；不代人作答；入口输出是唯一判定源；运行期每次解析执行器；失效时按入口提示修复。
 
 ## 8. 出口
 

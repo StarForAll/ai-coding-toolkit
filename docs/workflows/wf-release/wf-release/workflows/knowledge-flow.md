@@ -14,6 +14,11 @@
 - `task.knowledge-disposed`（required · once，due=before_archive）：收工前必须有知识处置；
   无知识提议时入口自动写 `no-update`（已登记例外）。
 
+## 核实与巡检提示
+
+- `wf status --task <id>` 的完整视图列当前规则的到期和未核实事实。项目总览 `wf status` 提示何时值得巡检。
+- 人按需运行 `wf inspect` 查看策展引用统计和回收候选，并判断何时核实、回收或更新。提示不改变规则内容锚点、依赖保护或归档结论。
+
 ## 控制记录（control，缺了不阻断写入）
 
 ### control.spec.update [record · repeatable]

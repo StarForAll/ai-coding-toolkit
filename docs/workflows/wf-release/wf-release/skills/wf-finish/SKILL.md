@@ -53,16 +53,15 @@ user-invoked: true
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。
 2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件> --quote <人的原话> --source human:<来源>`
 （`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 会被逐项拒绝（`finish`/`commit` 条目的 `subject` 由机制预填，不再留 TODO 占位），不替人作决定——
-那句话必须是人写的。若工作区在展示后又变了，入口会按那份旧草稿提交并在回显里如实报告，不会用新清单冒用人的授权。
+那句话必须是人写的。入口执行时重核当前 Check 和归档门禁。草稿绑定 Check 锚点及展示的提交路径和内容。展示后交付内容或提交路径有变化时，先重跑受影响的 Check，出新草稿并请人核对变化。确需把 Check 日志随归档入库时，生成草稿和首次应用都带 `--include-check-logs`。
    `--source` 是必填；`--quote` 是人的原话，不是 AI 代写。
    高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件> --quote <原话> --source human:<来源>` 提交（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
    决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。
-3. 归档完成后核对回显：提交 SHA、归档路径与下一步出口（写权事实已退役，不再回显）。若回执不是 `WF_OK` 或 `archive_persisted.persisted=false`，按 `facts`/`next` 恢复固定记录内容后重入 `archive --task <id>` 续做记录组提交；不要把未持久化当成完成。
-4. 正常归档持久化成功后，入口自动完成记录处置（对象已到合法终态）；会话写权已退役，没有"释放"这一步，也没有对应事实。
+3. 核对回执的提交 SHA、归档路径、`archive_persisted.persisted` 和下一步。记录组待提交时，按 `facts`/`next` 恢复固定内容后重入 `archive --task <id>`。
 
 ## 框架缺陷不是完成
 
-旧 schema 不再提供只读兼容层；当前处置按 `status` 与 `wf-repair-loop` 的出口。
+框架入口异常时，查看 `status` 并按 `wf-repair-loop` 核对后续动作。
 
 ## 出口
 
@@ -80,12 +79,12 @@ user-invoked: true
 
 ## 工作习惯
 
-- 写命令一律带显式 `--task <id>`；不同聊天各带各的 id，不共享默认指针。绑定文件已不再读取（R12）；写权/代次已退役，不读 generation，也不需要先启用。完整定义见 `wf-continue`「工作习惯」（唯一完整定义位），此处不重复论述。
+- 写命令带显式 `--task <id>`。多会话的操作约定见 `wf-continue`「工作习惯」。
 - 收工前的验证范围同理：先跑受影响面，全量回归要先确认对方改动状态；完整口径见 `wf-continue`「工作习惯」。
 
 ## 纪律
 
-- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由命令行给出；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由命令行给出；不代人作答；入口输出是唯一判定源；运行期每次解析执行器；失效时按入口提示修复。
 
 ## 证据文件纪律
 

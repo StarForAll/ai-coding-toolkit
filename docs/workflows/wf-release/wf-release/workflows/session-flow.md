@@ -16,26 +16,23 @@
 - 时点：归档持久化核实后与启动校验通过后
 - enforcement: `wflib/tasks.py::cmd_task_reassess`（单任务；未挂起时幂等返回）
 - 动作：复评指定任务的挂起条件（`--task` 必填）；未挂起时幂等返回、不写记录。返工由 `task-rework` 承载（建 R、挂起 T、继承前置，已交付）。
-- 出口：复评不再要求写权（写权已退役）；完整复评路径已交付（`task-reassess`）。
+- 出口：带显式任务 id 运行 `task-reassess --task <id>`。
 
 ## 三、运行约定（会话纪律与执行器）
 
 本节是运行约定的定义位；并行/绑定细则的**完整定义位**是 `wf-continue`「工作习惯」，本节第 6 条是同步摘要——改任一处必须同批对齐另一处，避免副本漂移。
 
-0. **旧身份/绑定文件只作历史残留**：`.wf/.runtime/attachments/`、`anchors.json`、`.wf/session-bindings/` 不读、不巡检、不修复，也不影响判定。
-
 1. **对象由命令行给出**：写命令必须带显式 `--task <id>`（实例用 `--run <id>`）；`task-new` 返回新 id。
    只读面同一口径：`status --task <id>` 看任务，`status --run <id>` 看实例（游标、当前任务事实与下一步）——
    绑定退役后没有"默认实例"，不传就看不到实例。
    不设默认对象。
-   **不需要先启用**：`status` 给平台/安装/Git 等只读事实，不是任何写命令的前置。Trellis 迁移只在 `initialize`/`bootstrap` 首次接入任务完成一次：首次接入任务的 Check/归档要求 `.trellis/` 与仍在加载 Trellis 的集成已清理并吸收有效 spec/研究记录/经验；完成后普通任务、日常写入、`status`/`ready`/`gate` 不再检测 Trellis，也不因残留目录、历史提及或平台残留阻断业务。迁移记录只在 `.trellis/spec` 仍在时校验覆盖与去向，源资料删除后只留历史。**请求信封的身份语义已退役**：
-   `--envelope <file>` 与 stdin 只承载 `inputs`（决定内联等），不携带 provider/identity；
-   `WF_IDENTITY_UNRESOLVED` 已不再产生（码表保留 retired 说明）；`WF_NOT_ENABLED` 同样退役。
+   **不需要先启用**：`status` 给平台/安装/Git 等只读事实，不是任何写命令的前置。Trellis 迁移只在 `initialize`/`bootstrap` 首次接入任务完成一次：首次接入任务的 Check/归档要求 `.trellis/` 与仍在加载 Trellis 的集成已清理并吸收有效 spec/研究记录/经验；完成后普通任务、日常写入、`status`/`ready`/`gate` 不再检测 Trellis，也不因残留目录、历史提及或平台残留阻断业务。迁移记录只在 `.trellis/spec` 仍在时校验覆盖与去向，源资料删除后只留历史。
+   `--envelope <file>` 与 stdin 用于传入 `inputs`。
 2. **不代人作答、不代跑终端确认与维护预览指纹**；人的决定只经命令契约声明的人类输入通道承载
    （`--decision`/`--plan`/`--disposition` 与 judgments、authorize、accept-unknown 等 `--file` 类输入；
    形状以 `wf help <命令>` 的 `inputs` 为准）。
 3. **入口输出的 `tier` / `code` / `facts` / `next` 是工作流状态与门禁判定的唯一来源**；不自行改写状态或补写门禁结论。技术方案选择、失败诊断与工具使用策略由 AI 在授权内自主判断，不由入口输出替代。
-4. **解释器按本节「执行器」选择并整会话固定**；`WF_EXECUTOR_UNCONFIRMED` 或审批拒绝时停下报告，不换解释器重试。
+4. **每次普通入口调用重新解析并探测执行器**；失效时按本节恢复。宿主审批拒绝时停下报告。
 5. **锁忙（`WF_WRITER_BUSY`）**：来自记录读写窗口（短；归档的 git 提交在锁外）；收到该码时等窗口结束后重试同一命令，不删锁、不抢占。归档提交冲突是 `WF_PERSISTENCE_FAILED`，按幂等重入归档，不要等锁。
 6. **并行写同一项目**：每个会话各自带显式 `--task <id>`，不共享默认指针；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。写命令不再自动补 `--task`；缺了就是用法错误，用 `status` 列活动任务取 id。同一文件相交不阻断：只作 `touch_overlap`/`other_task_commits` 事实（后归档方以 `committed_by_other_task` 过 `task.work-satisfied`）；对方显式 `stop --keep` 的未处置 WIP 才要求先表态（d 档）。Trellis 删除前按 `cleanup` 分类：共享文件只剥内容，归属不明先 review，Trellis 专属文件才 delete；不加载的残留只作一次性盘点线索。完整规则见 `wf-continue` 的「工作习惯」段。
    验证范围先取受影响面；需要全量回归时先确认对方改动状态，并把会导入的共享源码声明为验证输入（完整口径见 `wf-continue`「工作习惯」，此处不复述）。
@@ -47,21 +44,27 @@
 
 ### 执行器
 
-- 运行期命令的**权威入口是项目脚本**：`<解释器> <项目根>/.wf/bin/wf.py <子命令>`（在项目根可写作 `.wf/bin/wf.py <子命令>`）。系统级 `wf <子命令>` 只是**存在时的便捷转发**——它自动定位 `.wf/` 并转交同一个 `.wf/bin/wf.py`（不在项目根时用 `wf --project <绝对路径> <子命令>`），卸载系统命令只是失去这层便利，**项目控制流照常可用**。本节与各 skill 里写作 `wf <子命令>` / `wf help` 的地方都指这个运行期入口：有系统命令时可直接写 `wf`，没有时改用项目脚本，命令与输出一致。写作 `wf.py <子命令>` 的地方（各 skill、`wf help` 示例与 `next` 文案）都指本脚本：`<解释器> .wf/bin/wf.py <子命令>`；在项目根也可直接写 `.wf/bin/wf.py <子命令>`（该文件可执行）。解释器按下述唯一定义取，**取到即整会话固定复用**：
-  ① `.wf/project-config.json` 的 `python_executable` 键（未设置再读 `~/.wf/config.json` 同名键，可直接读文件取值，不必先执行）；
-  ② 系统 `python3`。
-  不新增第三档回退（含"你自身运行时的 Python"——它不是登记的解析档位）；已设置项失效时**停下人确认，不降级续试**。
-  `project-config.skeleton.json` **没有** `python_executable` 键：接入/初始化任务不写它即按 ② 走系统 `python3`，
-  这是合法默认（不是"配置不完整"）；只在人当场要指定解释器时才提案写该键。
-  宿主/工具自带的"优先 `.venv`、再解释器链"这类通用规则**不覆盖本节**：项目显式定义（配置键或系统 `python3`）优先，
-  取到的解释器整会话复用；如与宿主规则冲突，按本节执行并在报告里写明实际使用的解释器。
-  **作用域**：本节只约束项目命令（`wf`/`wf.py` 及其转发的子命令）；AI 自己直接跑的验证/构建命令仍按宿主与
-  项目工具自己的规则选解释器。两者的解析结果不一致时如实说明"这条命令按哪一档跑"，不要为对齐而改配置键、
-  也不要拿宿主链替换 wf 入口的解释器——冲突只会出现在"同一条命令同时受两套规则约束"，那时以本节为准。
-- `WF_EXECUTOR_UNCONFIRMED`（配置的执行器不可用/版本不足）或宿主审批拒绝：停下并报告事实，由人修正 `python_executable` 键或安装 Python>=3.11 后重跑。
-  **`~/.wf/config.json` 由人写，AI 不代填、不改全局键**（项目内的 `.wf/project-config.json` 按正常写入面走）。
-  **不要换另一个解释器重试同一条命令**，不要改写入参/路径绕过，也不要另做本地包装或 shell shim 来绕开执行器；系统 `wf` 只是转发便利，既不是执行器解析的替代，也不是运行期必需。
-- 卸载/repair 的独立入口例外：它们不导入运行时，可用系统或人显式选择的已核实 Python 直接运行自身。
+- 运行期命令的**权威入口是项目脚本**：`<解释器> <项目根>/.wf/bin/wf.py <子命令>`（在项目根可写作 `.wf/bin/wf.py <子命令>`）。系统级 `wf <子命令>` 只是**存在时的便捷转发**——它自动定位 `.wf/` 并转交同一个 `.wf/bin/wf.py`（不在项目根时用 `wf --project <绝对路径> <子命令>`），卸载系统命令只是失去这层便利，**项目控制流照常可用**。本节与各 skill 里写作 `wf <子命令>` / `wf help` 的地方都指这个运行期入口：有系统命令时可直接写 `wf`，没有时改用项目脚本，命令与输出一致。写作 `wf.py <子命令>` 的地方（各 skill、`wf help` 示例与 `next` 文案）都指本脚本：`<解释器> .wf/bin/wf.py <子命令>`；在项目根也可直接写 `.wf/bin/wf.py <子命令>`（该文件可执行）。解释器按下述唯一定义取，每次调用都重新解析并探测版本：
+  ① 仅当项目 `python_executable` 建议与用户配置 `project_executors` 中该项目真实根对应的绝对启动路径匹配时，选用项目建议；
+  ② 用户 `~/.wf/config.json` 的全局 `python_executable`；
+  ③ 系统 `python3`。
+
+  用户例如在仓库外的 `~/.wf/config.json` 登记
+  `{"schema_version":1,"project_executors":{"/home/user/project":"/home/user/project/.venv/bin/python"}}`。
+  值是用户已核实的启动路径，包含 venv 链接的语义。未获本机信任的项目建议只提示实际选择。
+  建议可解析时，提示提供可供用户核对并合并到 `project_executors` 的 `project_executors_entry`。
+  只有选定候选会执行版本探测。项目工具自己的测试和构建命令按其既有运行方式选择。
+- 已选解释器失效时，用户可修本机配置。移除项目建议时，用已核实的 Python >= 3.11
+  启动 `.wf/bin/repair.py --unset-python-executable`，核对预览后加
+  `--apply --preview-digest <指纹>`。有对应系统命令时也可用 `wf repair --unset-python-executable`。
+  应用备份原配置。普通命令重新解析本机配置，已选路径失效时不静默回退。
+- 项目配置结构损坏时，以本机配置解析执行器。`status` 和 `inspect` 在
+  `facts.project_config` 中显示问题，依赖配置的创建、开工和 Check 按缺口阻断。
+  可用 `git show HEAD:.wf/project-config.json` 检查最后提交的配置，确认适用后另存为来源文件。
+  如需重建配置，可用 `.wf/templates/project-config.skeleton.json` 作起点并核对项目取值。
+  在项目根用已核实的 Python 启动
+  `.wf/bin/repair.py --restore .wf/project-config.json --from <来源文件>`。
+  核对预览后带 `--apply --preview-digest <指纹>` 重跑，修复会保留目标原文及预览回执。
 
 ### 草稿/输入的路径解析（唯一定义）
 

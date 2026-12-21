@@ -15,11 +15,10 @@ user-invoked: true
 
 1. 清点本地事实：代码、测试、已有文档、本地命令。命令缺失就写“缺失 + 核验出口”，不猜。
 2. 起草接入 PRD（`task-new --kind bootstrap`），机读块列出触碰面（`.wf/baseline.md`、`.wf/project-config.json`、`.wf/spec/**`）与可立即运行的基本核验。
-   **`python_executable` 的项目键按"提案→批准→写入→版本检查"顺序**：提案写键与值 → 人批准 →
-   `baseline-apply` 写入 → 入口按配置键 + Python>=3.11 检查（不再要求 TTY 确认）。system/global 键
-   仍是"先配置再检查"。写入不可用的项目键期间命令被 `WF_EXECUTOR_UNCONFIRMED` 阻断（`help`/`version`
-   仍可达）。**该键可以不写**：未设置即按解析顺序回落到全局键、再回落系统 `python3`（设计稿 §1.6「执行器解析」的合法默认），
-   所以「配置要完整」不是写它的理由——只在人当场要指定解释器时才提案。解析顺序与失配后果见 session-flow「执行器」节（唯一论述位）。
+   只有人要求由项目建议解释器时，才在基线提案列出 `python_executable`，批准后用
+   `baseline-apply` 写入。使用该路径还需用户在仓库外登记同一绝对启动路径。
+   未匹配时入口提示实际选择，已选路径失效时按 `WF_EXECUTOR_UNCONFIRMED` 的出口处理。
+   默认选择和配置损坏的恢复见 session-flow「执行器」节。
 3. 规划经人批准后 `task-start`；把基线/配置/spec 内容写进工作树；项目已有规则 spec 时，**触碰面无通配且无命中**才由开工入口自动记 `none`（`facts.curation_default` 可见）；含通配段不会自动记。**具体路径命中由机制登记策展**（`facts.curation_matched` 可见），只需 `spec --file`/`spec --matched` 读全；通配命中在 Check 按实际交付路径逐条 `task-curate`。先用 `baseline-apply --preview --out <文件>`
    把决定骨架直接落盘（`object_digest` 已预填；不带 `--out` 时取 facts.draft 的预填值），请人补 source/reason 后，
    用**同一批 `--files`** 与 `--decision <该文件>` 成组落盘——提案由入口生成，不手写 proposal JSON。
@@ -43,4 +42,4 @@ user-invoked: true
 
 ## 纪律
 
-- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（`--envelope`/stdin 只承载 inputs）；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（`--envelope`/stdin 只承载 inputs）；不代人作答；入口输出是唯一判定源；运行期每次解析执行器；失效时按入口提示修复。

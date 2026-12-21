@@ -12,7 +12,7 @@ user-invoked: true
 `review-context` 默认生成最小骨架；报告只需：
 
 - 头部 `<!-- wf-review-agent:v1 status=done -->` 与 `<!-- wf-review-report:v1 -->` 标记；
-- JSON 块字段（至少）：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`read-scope`、`verdict`、`findings`；`axes` **可选**——核实过哪轴就填 `pass`/`fail` + `basis`，不填按未覆盖（机制不替你补 pass，未覆盖轴走缺口通道）。（`read-scope` 默认 `["materials"]`，必填、仓库相对、不得与本轮 `exclusions` 交叠；排除面由本轮 launch 记录承载，报告不再自报 `excluded-scope`——旧报告带它仍可导入，内容忽略）；
+- JSON 块字段（至少）：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`read-scope`、`verdict`、`findings`；`axes` **可选**——核实过哪轴就填 `pass`/`fail` + `basis`，不填按未覆盖（机制不替你补 pass，未覆盖轴走缺口通道）。（`read-scope` 默认 `["materials"]`，必填、仓库相对、不得与本轮 `exclusions` 交叠；排除面由本轮 launch 记录承载，当前协议忽略额外的 `excluded-scope` 字段；仍逐项核对 `read-scope`，旧报告协议本身会被拒绝）；
 - `findings` 条目写 `id`/`severity`/`statement`/`evidence`；blocking 还必须带 `assertion_ref`：验收项/验证项写裸 id（如 `a1`/`v1`），spec 写 `.wf/spec/...md` 或 `path#clause-id`，触碰面写 `t:<路径>`（finding 另带 `location`，可含 `:行号`）；suggestion 可省。blocking 由主会话逐条关闭。
 
 主会话复核可用 `protocol: wf-main-min-v1` 的简短文件（`task`/`round`/`adopt`/`verdict`/`findings`），
@@ -56,17 +56,14 @@ user-invoked: true
 块里字段至少 `protocol`（`wf-review-min-v1`）/`task-id`/`round`/`check-anchor`/`read-scope`/`verdict`/`findings`（`axes` 可选，见上）；findings 每条给
 `id`/`severity`（blocking|suggestion）/`statement`/`evidence`。写完把 `status=in-progress` 改成 `status=done`。
 骨架里的 `axes` 每轴留空 = **未覆盖**（机制不会替你补 pass）：核实过哪轴就填 `pass`/`fail` + `basis`；
-留空的轴走覆盖缺口通道——主会话补证，或按 `review-decide` 未覆盖轴错误里的 `facts.gap_acceptance_draft` 写接受文件（由机制预填 `task/round/check_id/check_anchor/axes`，人补 `by/at/quote/source`）后
-`review-decide --gap-acceptance` 提交。**不写 `axes` 不会被拒判，但会让五轴都算未覆盖。**旧协议报告（`wf-review-v1`）明确拒绝；只接受最小协议。报告不申报材料身份。判定只在**报告开头前 4096 字符内**找头部状态行（正文与 JSON 块不受此限，但请把头部与 JSON 块放在最前面）。
+未覆盖的轴由主会话补证，或由人按审查流程确认缺口。**报告省略 `axes` 时，这份报告的五轴均视为未覆盖。**判定在报告开头前 4096 字符内寻找头部状态行，请把头部与 JSON 块放在最前面。
    **报告已存在时先看状态行**：`status=in-progress` 是你自己这次的占位（`review-context` 写的骨架），正常续写；**已是 `status=done`** 说明该报告标识本轮已完成一份报告、只是还没导入——**停止并回报给人，不要覆盖**。
 4. 按固定检查轴逐项检查：范围、验收、契约/spec、跨层回归、可测性。
 5. 区分两种不足：
    - **材料包不足**（例如缺测试记录）：先按 `readable_scope` 在仓库内补读并记 `read-scope`；补不到就把该轴记 `uncovered`，在正文写明缺什么。
    - **授权范围不足**（需要读排除面、项目外或其他任务目录）：**停止并回报**，不自行扩大；该轴记 `uncovered`，不要写自造字段。
    报告是辅助证据，主会话会逐轴复核并补足；你按事实写 `uncovered` 比猜测更有用。
-6. 材料目录**只读不改**：材料是纯派生数据（`review-context` 按当前 Check 重出，每次覆盖同一批字节），
-   没有材料身份/manifest（材料身份已退役），报告也不写 `materials.identity`。要按当前对象重取材料就重跑 `review-context`；
-   缺材料就补读到仓库、写 `read-scope`。新鲜度只由锚点判——锚点没变，报告继续有效。
+6. 材料目录**只读**。`review-context` 同锚点续写时复用已有材料。材料不足时在授权范围内补读仓库并记录实际 `read-scope`。内容变化后按新 Check 锚点开轮。
 7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = `<!-- wf-review-agent:v1 status=done -->` + `<!-- wf-review-report:v1 -->` + JSON 块（骨架由默认生成；旧协议报告没有可用入口，不要寻找不存在的旧骨架生成旗标）：
 
 ```
@@ -99,7 +96,7 @@ user-invoked: true
 
 ## 纪律
 
-- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（`--envelope`/stdin 只承载 inputs）；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（`--envelope`/stdin 只承载 inputs）；不代人作答；入口输出是唯一判定源；运行期每次解析执行器；失效时按入口提示修复。
 
 ## 来源与差异
 

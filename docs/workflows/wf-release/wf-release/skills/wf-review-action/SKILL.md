@@ -42,7 +42,6 @@ disable-model-invocation: false
 - 判"沿用"必须点名漂移差异里的**具体位置**（`d:` + hunk/字段/行号）；框架只校验位置存在，**相关性与粒度是你的判断**——写进 `kind=沿用` 的 judgment（依据写实），判不了才 `outcome=escalated` 交人，不默认请示。
 - **纠错型漂移**（`broken-reference`，旧验证从未成功执行）不给"沿用"这条路：锚点指向被纠错 check 的报告只能重发。
 - 框架不判决后果，只保证"带 `standard_drift` 且没有对应 judgment 的报告不能产出 pass"。
-- **材料身份已退役**（2026-12-12）：材料是纯派生数据，报告与导入记录都不再有 `materials.identity`；旧报告带该字段按忽略处理。锚点是唯一新鲜度门禁——锚点没变就继续判定，锚点变了才重写/开新一轮。
 - 关闭证据要指回问题本身：见 `wf-repair-loop` 0 节。
 
 ## 处置（只有 `resolved`/`invalid` 清零）
@@ -88,7 +87,7 @@ disable-model-invocation: false
 
 - 轮次不设上限；"这轮算过"的唯一依据是 `review-decide` 的 pass 加上既有 disposition 关闭事实，
   不是"报告读完了"或"建议都登记了"。
-- 本轮有**主会话复核与主会话采信的报告都未覆盖的轴**时 `review-decide` 输出需人裁决（`WF_SEMANTIC_DECISION`）：主会话能补就补，补不了才按错误 facts 里的 `gap_acceptance_draft` 写接受文件（机制已预填 `task/round/check_id/check_anchor/axes`，人补 `by/at/quote/source`；字段形状见 `wf help review-decide`）后用 `--gap-acceptance` 重判；缺口既不判 fail，也不等于审查通过。
+- 本轮仍有未覆盖的轴时，主会话先补能核实的部分。需要人接受缺口时，直接保存 `facts.gap_acceptance_draft`，由人填写 `by`、`at` 和 `quote`，随后用 `--gap-acceptance` 重判。
 - 关闭证据与处置类型见 `wf-repair-loop` 0 节；定位事实见 `wf-continue`。
 
 ## pass 之后：建议取舍与主动收敛
@@ -118,7 +117,7 @@ disable-model-invocation: false
 
 ## 纪律
 
-- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（`--envelope`/stdin 只承载 inputs）；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由显式 `--task`/`--run` 给出（`--envelope`/stdin 只承载 inputs）；不代人作答；入口输出是唯一判定源；运行期每次解析执行器；失效时按入口提示修复。
 
 ## 来源与差异
 

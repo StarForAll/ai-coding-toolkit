@@ -5,12 +5,6 @@
       "prohibited_repairs": "不另生成重复对象；不重放业务副作用",
       "tier": "blocked"
     },
-    "WF_ACTION_PENDING": {
-      "exit": "原会话续做未结案动作，或走受控恢复",
-      "prohibited_repairs": "不另生成重复对象；不重放业务副作用",
-      "retired": "2026-12-11 收敛：未结案动作统一报 WF_ACTION_INCOMPLETE；当前入口不再产生此码，旧输出按原语义读取",
-      "tier": "blocked"
-    },
     "WF_APPROVAL_MISSING": {
       "exit": "若规划已变：task-replan → task-approve → task-start；只是排版/转义走 task-approve 的机械修订",
       "prohibited_repairs": "不补写伪批准；不沿用旧版本批准",
@@ -51,19 +45,13 @@
       "prohibited_repairs": "不猜测承载步骤；不用自由文本占位",
       "tier": "blocked"
     },
-    "WF_DELETE_NOT_AUTHORIZED": {
-      "exit": "已退役：提交面不再要求第二份删除确认——提交授权（finish/stop/task-abandon 的 commit 条目 subject）覆盖每个路径即可；未覆盖路径由 WF_WIP_UNRESOLVED / WF_COMMIT_NOT_AUTHORIZED 拦",
-      "prohibited_repairs": "先删后确认不生效；不捎带授权外路径",
-      "retired": "2026-12-13 人裁（Q1）：2026-12-07「K6 删除收窄到无历史数据」之后，archive/stop/task-abandon 三个提交入口都先跑『授权必须覆盖每个路径』，本码的判据再过滤已被授权覆盖的路径，交集恒空 → 不可达。码表保留以解释旧记录；`authorize record choice=delete` 仍可留痕，但提交面没有门禁消费它",
-      "tier": "blocked"
-    },
     "WF_DEPENDENCY_UNMET": {
       "exit": "等待前置正常完成，或由人确认返工/重连",
       "prohibited_repairs": "不把异常归档当地依赖满足",
       "tier": "blocked"
     },
     "WF_EXECUTOR_UNCONFIRMED": {
-      "exit": "按 session-flow「执行器」节修正配置键或安装 Python>=3.11 后重跑同一条命令；不换解释器重试。配置值本身失效（venv 移动/改名）时由人把 `.wf/project-config.json` 的 `python_executable` 改回可用路径——该文件的变更按基线通道（`baseline-apply`）提交，本任务批准触碰面没覆盖它就先开一个只碰该路径的小任务，或删掉该键回落全局键（`~/.wf/config.json`）",
+      "exit": "项目键失效时用已核实的 Python >= 3.11 运行 .wf/bin/repair.py --unset-python-executable 预览，人确认后以 --apply --preview-digest <指纹> 应用。全局键失效由人修正 ~/.wf/config.json。",
       "prohibited_repairs": "不自动回退到低优先级执行器",
       "tier": "blocked"
     },
@@ -81,18 +69,6 @@
       "exit": "只读核对 Git/原文，人确认后 repair",
       "prohibited_repairs": "不改写历史；不猜锚点或来源",
       "tier": "needs_decision"
-    },
-    "WF_IDENTITY_UNRESOLVED": {
-      "exit": "已退役：带显式 `--task`/`--run` 重跑；不猜对象",
-      "prohibited_repairs": "不猜环境变量；不回退默认指针；不伪造对象记录",
-      "retired": "2026-12-12 入口不再产生该码（R6）；码表保留以解释旧记录",
-      "tier": "needs_decision"
-    },
-    "WF_NOT_ENABLED": {
-      "exit": "已退役：码表保留以解释旧记录；带显式 `--task`/`--run` 重跑",
-      "prohibited_repairs": "不伪造启用/绑定记录",
-      "retired": "2026-12-08 会话启用/自动身份门退役；仅旧协议路径兼容，显式对象不依赖",
-      "tier": "blocked"
     },
     "WF_OK": {
       "exit": "继续当前对象步骤；不推断其他对象已完成",
@@ -127,12 +103,6 @@
     "WF_RELEASE_CONFLICT": {
       "exit": "核对正确的发行引用与清单",
       "prohibited_repairs": "不以名称替代内容校验",
-      "tier": "blocked"
-    },
-    "WF_REPO_RULES_NOT_AUTHORIZED": {
-      "exit": "已退役：规则文件随提交授权一并确认——commit 条目 subject 覆盖该路径即足够；未覆盖路径由 WF_WIP_UNRESOLVED / WF_COMMIT_NOT_AUTHORIZED 拦",
-      "prohibited_repairs": "已退役：不恢复 repo_rules 记录通道、不据旧记录放行；规则文件随本次提交授权覆盖即可",
-      "retired": "2026-12-13 人裁（Q1）先退役提交入口的第二道门禁；同一天由人进一步裁定**彻底退役** `authorize record choice=repo_rules`（不再有该记录类型、草稿条目、范围特例与预览投影）。码表保留以解释旧记录；旧 `authorization-repo_rules.json` 只是历史运行态，不读、不迁移。",
       "tier": "blocked"
     },
     "WF_REVIEW_FAILED": {

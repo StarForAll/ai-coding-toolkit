@@ -1233,9 +1233,8 @@ def classify_candidates(root, task, receipts=None):
             if path not in known:
                 new_since_start.append(path)
                 continue
-            # 路径在开工前就脏，不代表内容没变：有开工摘要时按摘要比对；
-            # 旧记录没有摘要（字段缺失）只能按路径判断（兼容，不再收紧）。
-            if isinstance(digests, dict) and digests.get(path) != working_state(root, path):
+            # 只有可比较的开工内容身份才能证明面外既有路径未变。
+            if not isinstance(digests, dict) or digests.get(path) != working_state(root, path):
                 new_since_start.append(path)
         new_since_start = sorted(new_since_start)
     elif isinstance(snapshot, dict):

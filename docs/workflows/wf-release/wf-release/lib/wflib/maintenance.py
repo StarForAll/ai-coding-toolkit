@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import os
 
@@ -69,15 +71,15 @@ def maintenance_projection(marker, alive):
     if not isinstance(marker, dict) or marker.get("__invalid__"):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：不能自动清理；保留原文，由人核对后移走，不要删标记绕过"]}
+                "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
     status = str(marker.get("status") or "").lower()
     if status in ("done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
                 "operation": marker.get("operation"), "marker": marker,
                 "path": path, "alive": False, "exits": []}
-    if not status:
+    if status not in ("running", "aborting"):
         state = "unknown"
-        exits = ["维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走，不要删标记绕过"]
+        exits = ["维护标记状态未知：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]
     elif alive:
         state = "active"
         exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
@@ -89,13 +91,45 @@ def maintenance_projection(marker, alive):
             "alive": bool(alive), "exits": exits}
 
 
+def lock_busy(root):
+    """只读观察正在持有的文件锁；读不到时如实返回未知。"""
+    path = os.path.join(str(root), ".wf-lock")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError as exc:
+        return True if exc.errno in (errno.EACCES, errno.EAGAIN) else None
+    finally:
+        os.close(fd)
+
+
 def project(root):
     """维护标记事实投影（I/O 薄包装）：状态分类统一走 maintenance_projection。"""
     try:
-        marker = records.load_json(_marker_path(root), None)
-    except Exception:      # noqa: BLE001 — 运行态损坏按 corrupt 上报，不静默当正常
+        with open(_marker_path(root), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        marker = data if isinstance(data, dict) else {"__invalid__": True}
+    except FileNotFoundError:
+        marker = None
+    except (OSError, ValueError):
         marker = {"__invalid__": True}
     return maintenance_projection(marker, _alive(marker))
+
+
+def diagnostic(root):
+    state = project(root)
+    if state["blocks_writes"]:
+        state["lock_busy"] = lock_busy(root)
+        if state["state"] == "active" and state["lock_busy"] is False:
+            state["exits"] = ["标记中的 PID 仍存在，当前路径未观测到 flock；"
+                              "运行 .wf/bin/repair.py 预览，核对是否仍有维护后再处置"]
+    return state
 
 
 def append(root, entry):
