@@ -572,16 +572,13 @@ def check_retired_terms(design_secs):
         if phrase in section_112:
             found.append(f"机制稿 §11.2 仍含退役句「{phrase}」——当前语义是策展条目可解析且与锚点一致")
     design_text = "\n".join(design_secs.values())
-    # 机制稿 §13 是历史附录（"已退役，不适用"）：旧命令/旧确认物在那里出现是合法的记录，
-    # 不当作退役语义回流（与 debug-ruling 的历史附录处理同口径）。
-    mechanism_text = "\n".join(text for sec, text in m_secs.items()
-                                if not sec.startswith("13"))
+    mechanism_text = "\n".join(m_secs.values())
     for phrase in RETIRED_COMMAND_PHRASES:
         for tag, body in (("设计稿", design_text), ("机制稿", mechanism_text)):
             for line in body.splitlines():
                 if phrase in line and not any(marker in line for marker in EXEMPT_MARKERS):
                     found.append(f"{tag}仍含退役词「{phrase}」——当前口径见 §5.7/§10.3（准备记录退役、预览指纹）")
-    # 这两个旧词在任何当前段落都无合法用法；§13 历史附录已在 mechanism_text 外。
+    # 这两个旧词在现行规则中没有合法用法。
     for phrase in ("definition prepare", "预览令牌"):
         for tag, body in (("设计稿", design_text), ("机制稿", mechanism_text)):
             if phrase in body:
@@ -601,13 +598,13 @@ def check_retired_terms(design_secs):
         for phrase in RETIRED_INDEX_PHRASES:
             if phrase in text:
                 found.append(f"索引表仍含退役消费短语「{phrase}」——改成当前语义（策展/哈希、对象键、显式对象）")
-    # 整条机制退役后的词面：设计稿/机制稿（§13 历史附录除外）不得把已删的字段/入口当现行指引。
+    # 设计稿和机制稿不得把已删的字段或入口当现行指引。
     for term in RETIRED_MECHANISM_TERMS:
         for tag, body in (("设计稿", design_text), ("机制稿", mechanism_text)):
             for line in body.splitlines():
                 if term in line and not any(marker in line for marker in EXEMPT_MARKERS):
                     found.append(f"{tag}仍含退役机制词「{term}」——该机制已整体退役，"
-                                 f"现行口径写替身或指向机制稿 §13 历史附录")
+                                 "历史记录移至作者侧修订记录")
     return found
 
 

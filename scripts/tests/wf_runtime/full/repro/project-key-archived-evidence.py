@@ -40,18 +40,21 @@ def check():
     with E.isolated_home(root):
         project = H.deploy(root)
         H.ensure_project_config(project)
-        E.make_venv_python(project)
+        executable = E.make_venv_python(project)
         seed_archived_task(project, root)
         if os.environ.get("WF_REPRO_INJECT") == "1":
             H.patch(os.path.join(project, ".wf/bin/wf.py"), FROM, TO)
         module = E.launcher(project)
         config_path = os.path.join(project, ".wf/project-config.json")
-        config = json.load(open(config_path, encoding="utf-8"))
+        with open(config_path, encoding="utf-8") as handle:
+            config = json.load(handle)
         config["python_executable"] = VALUE
-        json.dump(config, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        with open(config_path, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, ensure_ascii=False, indent=2)
         problems = []
         if hasattr(module, "cmd_confirm_executor") or hasattr(module, "project_key_approved"):
             problems.append("确认链/批准链仍存在")
+        E.select_local_executor(module, project, executable)
         scope, value, error = module.resolve_candidate(project)
         if error:
             raise H.Precondition(f"resolve_candidate 失败：{error}")

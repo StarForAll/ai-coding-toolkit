@@ -24,7 +24,8 @@ def check():
     os.makedirs(project, exist_ok=True)
     os.makedirs(outside, exist_ok=True)
     target = os.path.join(outside, "elsewhere")
-    open(target, "w").write("wf-lock-v1\nholder: x\n")
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write("wf-lock-v1\n")
     lock_path = os.path.join(project, ".wf-lock")
     os.symlink(target, lock_path)
 

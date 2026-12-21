@@ -109,8 +109,8 @@ record = json.load(open(os.path.join(dir_b, "task.json")))
 record["prerequisites"] = [task_a]
 json.dump(record, open(os.path.join(dir_b, "task.json"), "w"), ensure_ascii=False)
 rc, payload, _ = wf(["archive", "--task", task_b, "--decision",
-                     dfile(wfdrive.temp("cp4_b.json"), [dec(f"finish {task_b}", "finish", d_b),
-                                               dec("src/pb.txt", "commit", d_b)]), "--json"],
+                     wfdrive.bind_archive_fixture(task_b, dfile(wfdrive.temp("cp4_b.json"), [dec(f"finish {task_b}", "finish", d_b),
+                                               dec("src/pb.txt", "commit", d_b)])), "--json"],
                     {}, "sess-R2")
 rec("A1 归档门禁核前置", "WF_DEPENDENCY_UNMET", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_DEPENDENCY_UNMET")

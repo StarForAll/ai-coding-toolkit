@@ -169,6 +169,31 @@ class InterruptedCreateResumeTest(_CreateFixture):
         self.assertNotEqual(first["facts"]["run"]["id"], bare["facts"]["run"]["id"],
                             "裸创建即使创建输入相同也必须新建独立实例")
 
+    def test_retry_requires_fixed_creation_input_before_publishing_record(self):
+        # 当前写者先保存完整意图；停在实例记录与快照落盘之前。
+        with mock.patch.object(runs, "_advance_run_create", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self._create()
+        intent = self._pending()
+        self.assertEqual(intent["inputs"]["creation"]["inputs"], self.creation["inputs"])
+        record_path = self._record_path()
+        original_inputs = dict(intent["inputs"])
+        intent["inputs"].pop("creation")
+        session_mod.save_pending_action(str(self.root), self.intent_key, intent)
+        with self.assertRaises(runs.DefinitionError) as caught:
+            self._create()
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+        self.assertIn("fixed creation input", caught.exception.facts["reason"])
+        self.assertFalse(record_path.exists())
+        self.assertEqual(self._pending(), intent)
+
+        intent["inputs"] = original_inputs
+        session_mod.save_pending_action(str(self.root), self.intent_key, intent)
+        retry = self._create()
+        self.assertEqual(retry["facts"]["run"]["id"], record_path.stem)
+        self.assertEqual(records.load_json(record_path)["inputs"], self.creation["inputs"])
+        self.assertIsNone(self._pending())
+
     def test_mismatched_intent_is_still_rejected(self):
         session_mod.save_pending_action(str(self.root), self.intent_key, {
             "kind": "run.create",

@@ -109,6 +109,7 @@ rc, payload, _ = wf(["task-check", "--task", task_id, "--decision", wfdrive.temp
                      "--review-notes", wfdrive.temp("v5_notes_pass.json"), "--json"], inputs)
 rec("debug-ruling 退役后只留事实", "pass 且不写 human_decisions",
     (payload or {}).get("code"), rc == 0)
+wfdrive.bind_archive_fixture(task_id, wfdrive.temp("v5_archive.json"))
 rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("v5_archive.json"), "--json"], inputs)
 rec("无复盘触发时归档", "pass", f"{(payload or {}).get('code')}", rc == 0)
 

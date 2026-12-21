@@ -108,15 +108,15 @@ def maintenance_projection(marker, alive):
     if not isinstance(marker, dict) or marker.get("__invalid__"):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：不能自动清理；保留原文，由人核对后移走，不要删标记绕过"]}
+                "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
     status = str(marker.get("status") or "").lower()
     if status in ("done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
                 "operation": marker.get("operation"), "marker": marker,
                 "path": path, "alive": False, "exits": []}
-    if not status:
+    if status not in ("running", "aborting"):
         state = "unknown"
-        exits = ["维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走，不要删标记绕过"]
+        exits = ["维护标记状态未知：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]
     elif alive:
         state = "active"
         exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
@@ -142,7 +142,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
     state = maintenance_state(root)
     if state["state"] == "corrupt":
         return None, {"code": "WF_RECORD_INVALID",
-                      "message": "维护标记不可解析：不能自动清理；保留原文，交人核对后移走",
+                      "message": "维护标记不可解析：运行 .wf/bin/repair.py 预览，确认后备份并隔离",
                       "facts": {"path": maintenance_path(root), "state": "corrupt",
                                 "exits": state["exits"]}}
     if state["state"] != "normal":
@@ -162,7 +162,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
         return None, {"code": "WF_WRITER_BUSY",
                       "message": ("上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"
                                   if state["state"] == "interrupted" else
-                                  "维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走"),
+                                  "维护标记状态未知：运行 .wf/bin/repair.py 预览，确认后备份并隔离"),
                       "facts": {"maintenance": marker, "state": state["state"],
                                 "maintenance_pending": True, "exits": state["exits"]}}
     operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
@@ -915,11 +915,20 @@ class LockBusy(Exception):
     """锁被占用：按 WF_WRITER_BUSY 报告持锁事实。"""
 
 
+def recognizable_mark(content):
+    """固定标记的前缀可补写；只有登记的 holder 行可以跟在完整标记后。"""
+    if LOCK_MARK.startswith(content):
+        return True
+    return (content.startswith(LOCK_MARK)
+            and re.fullmatch(rb"holder pid=[0-9]+ start=(?:[0-9]+|unknown)\n",
+                             content[len(LOCK_MARK):]) is not None)
+
+
 class Lock:
     """安装/维护动作的互斥。判据与 `wflib/lock.py` 同源，只是不导入运行时。
 
-    - 只复用「存在且内容以 `wf-lock-v1\n` 开头」的对象（允许标记后有崩溃残留的持锁者行）；
-    - 空文件与不匹配内容属同名未知文件 → `LockRejected`，不认领、不覆写；
+    - 识别固定标记及 holder 诊断行；取锁后可补写空文件或标记的固定前缀；
+    - 其他内容返回 `LockRejected`，由 repair 预览并保留原文；
     - 必须是**普通文件**且真实落点位于项目根内（防 `.wf-lock` 是指向项目外的符号链接）；
     - 获取后核 inode 未被替换。
     """
@@ -930,13 +939,11 @@ class Lock:
         self.fd = None
 
     def __enter__(self):
-        created = False
         try:
             self.fd = os.open(self.path, os.O_RDWR)
         except FileNotFoundError:
             try:
                 self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
-                created = True
             except FileExistsError:
                 self.fd = os.open(self.path, os.O_RDWR)
         except OSError as exc:
@@ -948,26 +955,23 @@ class Lock:
             raise LockBusy(f"lock busy: {exc}") from exc
         try:
             info = os.fstat(self.fd)
-            if not stat.S_ISREG(info.st_mode):
-                raise LockRejected("lock object is not a regular file")
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise LockRejected("lock object must be a regular file with a single link")
             if self.root is not None:
                 real = os.path.realpath(self.path)
                 root_real = os.path.realpath(str(self.root))
                 if not (real == root_real or real.startswith(root_real + os.sep)):
                     raise LockRejected(f"lock object real path escapes the project root: {real}")
-            content = os.pread(self.fd, len(LOCK_MARK) + 256, 0)
-            if created:
-                if content:
-                    raise LockRejected("lock object appeared during exclusive creation")
-                os.pwrite(self.fd, LOCK_MARK, 0)
-                os.fsync(self.fd)
-            elif not content.startswith(LOCK_MARK):
-                reason = "empty" if content == b"" else "mark unknown"
-                raise LockRejected(f"lock file is not a wf lock ({reason}); move it away or rename it")
             on_disk = os.stat(self.path)
             opened = os.fstat(self.fd)
             if (on_disk.st_dev, on_disk.st_ino) != (opened.st_dev, opened.st_ino):
                 raise LockRejected("lock object was replaced during acquisition")
+            content = os.pread(self.fd, 256, 0)
+            if not recognizable_mark(content):
+                raise LockRejected("unknown lock mark; use the installed repair entry to preserve it")
+            if LOCK_MARK.startswith(content) and content != LOCK_MARK:
+                os.pwrite(self.fd, LOCK_MARK, 0)
+                os.fsync(self.fd)
         except (LockRejected, OSError) as exc:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
             os.close(self.fd)

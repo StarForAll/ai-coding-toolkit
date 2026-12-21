@@ -344,7 +344,11 @@ class SupervisionTest(unittest.TestCase):
         second_pid = self.root / "second.pid"
         proc, result_path = self.cli(self.script(
             "import os, time\n"
-            f"open({str(first_pid)!r}, 'w').write(str(os.getpid()))\n"
+            "from pathlib import Path\n"
+            f"pidfile = Path({str(first_pid)!r})\n"
+            "temporary = pidfile.with_suffix('.tmp')\n"
+            "temporary.write_text(str(os.getpid()))\n"
+            "temporary.replace(pidfile)\n"
             "time.sleep(30)\n"), env={"WF_CANCEL_FILE": str(cancel_file)})
         try:
             deadline = time.monotonic() + 5
@@ -353,7 +357,11 @@ class SupervisionTest(unittest.TestCase):
             self.assertTrue(first_pid.exists())
             sibling_proc, sibling_result = self.cli(
                 self.script("import os, time\n"
-                            f"open({str(second_pid)!r}, 'w').write(str(os.getpid()))\n"
+                            "from pathlib import Path\n"
+                            f"pidfile = Path({str(second_pid)!r})\n"
+                            "temporary = pidfile.with_suffix('.tmp')\n"
+                            "temporary.write_text(str(os.getpid()))\n"
+                            "temporary.replace(pidfile)\n"
                             "time.sleep(1.5)\n"),
                 log=self.root / "sibling.log", result=self.root / "sibling.json", timeout=10)
             try:

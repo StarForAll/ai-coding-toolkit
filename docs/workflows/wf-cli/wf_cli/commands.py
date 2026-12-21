@@ -45,7 +45,8 @@ def installer_command(release_root, target, *, upgrade=False, confirm=False, pyt
 
 
 def independent_command(project, kind, *, local_script=None, release_root=None, purge=False,
-                        apply=False, preview_digest=None, json_mode=False):
+                        apply=False, preview_digest=None, json_mode=False,
+                        unset_python_executable=False, restore=None, source=None):
     if kind not in ("uninstall", "repair"):
         raise ValueError(kind)
     if local_script and os.path.isfile(local_script):
@@ -59,6 +60,12 @@ def independent_command(project, kind, *, local_script=None, release_root=None, 
     command = [_python(), script, "--project", project]
     if purge:
         command.append("--purge")
+    if unset_python_executable:
+        command.append("--unset-python-executable")
+    if restore is not None:
+        command.extend(["--restore", restore])
+    if source is not None:
+        command.extend(["--from", source])
     if apply:
         command.append("--apply")
     if preview_digest:

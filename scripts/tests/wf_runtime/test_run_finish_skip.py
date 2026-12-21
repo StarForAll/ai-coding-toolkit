@@ -52,9 +52,13 @@ class FinishSkipTest(unittest.TestCase):
         self.assertEqual(runs._allowed_result_kinds(STEP, "deferred", result),
                          ("satisfied",))
 
-    def test_legacy_dict_decision_is_accepted(self):
-        result = _result(decision={"choice": "skip"}, decision_detail=None)
-        self.assertTrue(runs._skipped_result_allowed(STEP, result))
+    def test_legacy_decision_does_not_settle_deferred_step(self):
+        for result in (_result(decision={"choice": "skip"}, decision_detail=None),
+                       _result(decision=None)):
+            with self.subTest(result=result):
+                self.assertFalse(runs._skipped_result_allowed(STEP, result))
+                self.assertEqual(runs._allowed_result_kinds(STEP, "deferred", result),
+                                 ("satisfied",))
 
     def test_missing_decision_source_is_not_accepted(self):
         result = _result()

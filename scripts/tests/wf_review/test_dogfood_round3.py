@@ -141,7 +141,7 @@ class ControlPlaneDigestTest(unittest.TestCase):
             # 对照：不注入时同一夹具可正常算锚点（控制面为空桶常量摘要）
             task["plan"] = {"version": "v1", "acceptance_digest": "sha256:a"}
             (Path(tmp) / ".wf" / "baseline.md").write_text("基线", encoding="utf-8")
-            (Path(tmp) / ".wf" / "project-config.json").write_text("{}", encoding="utf-8")
+            (Path(tmp) / ".wf" / "project-config.json").write_text('{"schema_version":1}', encoding="utf-8")
             from unittest import mock as _mock
 
             with _mock.patch.object(check_mod, "object_paths", return_value=[]), \
@@ -396,17 +396,11 @@ class Round3ReviewFixesTest(unittest.TestCase):
         source = inspect.getsource(review_mod.launch)
         self.assertNotIn("max(2, count)", source)
 
-    def test_delete_and_repo_rules_codes_carry_retire_marks(self):
-        """码表条目保留（只增不改义）；repo_rules 确认已彻底退役（2026-12-13 人裁）。
-
-        此前本用例断言 tasks.py 里仍 raise 这两枚码——那在 2026-12-07 收窄之后就已是
-        **不可达**的（通用判据先命中），断言保护的是一个不存在的门禁。
-        """
+    def test_delete_and_repo_rules_codes_are_absent_from_runtime(self):
         payload = json.loads((REPO / "docs/workflows/wf/payload/protocol/codes.json")
                              .read_text(encoding="utf-8"))["codes"]
         for code in ("WF_DELETE_NOT_AUTHORIZED", "WF_REPO_RULES_NOT_AUTHORIZED"):
-            self.assertIn(code, payload)
-            self.assertTrue(payload[code].get("retired"))
+            self.assertNotIn(code, payload)
         tasks_src = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
         self.assertNotIn('"WF_REPO_RULES_NOT_AUTHORIZED"', tasks_src)
         self.assertNotIn('"WF_DELETE_NOT_AUTHORIZED"', tasks_src)
@@ -529,7 +523,7 @@ class Round5ReviewFixesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             _os.makedirs(_os.path.join(tmp, ".wf"))
             (Path(tmp) / ".wf" / "baseline.md").write_text("基线", encoding="utf-8")
-            (Path(tmp) / ".wf" / "project-config.json").write_text("{}", encoding="utf-8")
+            (Path(tmp) / ".wf" / "project-config.json").write_text('{"schema_version":1}', encoding="utf-8")
             ctx = type("Ctx", (), {"root": str(tmp)})()
             task = {"id": "t1", "plan": {"version": "v1", "acceptance_digest": "sha256:a"},
                     "entry_snapshot": {"touch_paths": []}, "curation": []}

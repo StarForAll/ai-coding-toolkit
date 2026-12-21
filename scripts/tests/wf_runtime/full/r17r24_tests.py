@@ -206,8 +206,8 @@ rec("R20 准备：Check", "WF_OK", f"{(payload or {}).get('code')} facts={json.d
 wfok("task-knowledge", ["task-knowledge", "--task", task20a, "--decision", "updated", "--json"],
      {}, "sess-U20a")
 rc, payload, _ = wf(["archive", "--task", task20a, "--decision",
-                     dfile(wfdrive.temp("r20_arch.json"), [dec(f"finish {task20a}", "finish", d20a),
-                                                  dec(".wf/spec/**", "commit", d20a)]),
+                     wfdrive.bind_archive_fixture(task20a, dfile(wfdrive.temp("r20_arch.json"), [dec(f"finish {task20a}", "finish", d20a),
+                                                  dec(".wf/spec/**", "commit", d20a)])),
                      "--json"], {}, "sess-U20a")
 rec("R20 准备：归档任务", "WF_OK", f"{(payload or {}).get('code')} facts={json.dumps((payload or {}).get('facts'), ensure_ascii=False)[:300]}", rc == 0)
 archived_dir = wf_tasks.task_dir(F, task20a)
@@ -395,8 +395,8 @@ wf(["task-knowledge", "--task", task23, "--decision", "no-update", "--json"], {}
 lock_path = os.path.join(F, ".git", "index.lock")
 open(lock_path, "w").write("")
 rc_fail, fail_payload, _ = wf(["archive", "--task", task23, "--decision",
-                               dfile(wfdrive.temp("r23_arch.json"), [dec(f"finish {task23}", "finish", d23),
-                                                            dec("area23/**", "commit", d23)]), "--json"],
+                               wfdrive.bind_archive_fixture(task23, dfile(wfdrive.temp("r23_arch.json"), [dec(f"finish {task23}", "finish", d23),
+                                                            dec("area23/**", "commit", d23)])), "--json"],
                               {}, "sess-U23")
 os.remove(lock_path)
 rec("R23 归档记录段失败即持久化未完成", "WF_PERSISTENCE_FAILED",
@@ -409,8 +409,7 @@ rec("R23 未持久化状态已构造", "persisted=False", persisted_before.get("
 # 会话写权已退役：暂停即造出“无写权”前提，不需要 release。
 wf(["task-pause", "--task", task23, "--reason", "R23 无写权前提", "--json"], {}, "sess-U23")
 rc_busy, busy_payload, _ = wf(["archive", "--task", task23, "--decision",
-                               dfile(wfdrive.temp("r23_arch2.json"), [dec(f"finish {task23}", "finish", d23),
-                                                   dec("area23/**", "commit", d23)]), "--json"],
+                               wfdrive.temp("r23_arch.json"), "--json"],
                               {}, "sess-U23")
 # 期望码由 WF_WRITER_BUSY 改为 WF_ACTION_INCOMPLETE：写权空闲且本会话未持有是机械前置
 # （`writer acquire` 即可），不是语义待决；与"写权被别人持着"的 WF_WRITER_BUSY 分开。
@@ -428,8 +427,7 @@ print("R23 续做前记录 check.id=", ((_rec23.get("check") or {}).get("id")),
       " 刚Check id=", ((chk23 or {}).get("facts") or {}).get("check"),
       " object_paths=", ((_rec23.get("check") or {}).get("object_paths")))
 rc, payload, _ = wf(["archive", "--task", task23, "--decision",
-                     dfile(wfdrive.temp("r23_arch2.json"), [dec(f"finish {task23}", "finish", d23),
-                                                   dec("area23/**", "commit", d23)]), "--json"],
+                     wfdrive.temp("r23_arch.json"), "--json"],
                     {}, "sess-U23")
 if (payload or {}).get("code") != "WF_OK":
     _f = (payload or {}).get("facts") or {}

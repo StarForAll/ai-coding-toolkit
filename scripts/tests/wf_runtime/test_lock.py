@@ -35,20 +35,29 @@ class LockContractTest(unittest.TestCase):
         handle = lock.acquire(self.root)
         handle.release()
 
-    def test_empty_mark_is_not_claimed(self):
+    def test_empty_mark_is_rebuilt_under_flock(self):
         open(self.path, "wb").close()
-        with self.assertRaises(lock.LockUnavailable):
-            lock.acquire(self.root)
-        with open(self.path, "rb") as stream:
-            self.assertEqual(stream.read(), b"", "普通入口不得补写空锁")
+        with lock.acquire(self.root):
+            with open(self.path, "rb") as stream:
+                self.assertTrue(stream.read().startswith(lock.LOCK_MARK))
 
-    def test_partial_mark_is_not_overwritten(self):
+    def test_partial_mark_is_rebuilt_in_place(self):
         with open(self.path, "wb") as stream:
             stream.write(b"wf-lock")
+        before = os.stat(self.path).st_ino
+        with lock.acquire(self.root):
+            self.assertEqual(os.stat(self.path).st_ino, before)
+        with open(self.path, "rb") as stream:
+            self.assertEqual(stream.read(), lock.LOCK_MARK)
+
+    def test_unknown_mark_is_not_overwritten(self):
+        content = b"wf-lock-other"
+        with open(self.path, "wb") as stream:
+            stream.write(content)
         with self.assertRaises(lock.LockUnavailable):
             lock.acquire(self.root)
         with open(self.path, "rb") as stream:
-            self.assertEqual(stream.read(), b"wf-lock")
+            self.assertEqual(stream.read(), content)
 
     def test_symlinked_lock_outside_root_is_refused(self):
         outside = tempfile.mkdtemp(prefix="wf-lock-out-")

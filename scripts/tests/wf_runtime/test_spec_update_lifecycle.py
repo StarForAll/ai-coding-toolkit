@@ -137,7 +137,7 @@ class SpecUpdateLifecycleTest(unittest.TestCase):
 
 
 class MaintenanceAndUpgradeViewTest(unittest.TestCase):
-    def test_corrupt_and_unknown_marker_do_not_recommend_repair_cleanup(self):
+    def test_corrupt_and_unknown_marker_preview_preserves_original(self):
         script = PAYLOAD / "bin" / "repair.py"
         module_spec = importlib.util.spec_from_file_location("wf_repair_view", script)
         repair = importlib.util.module_from_spec(module_spec)
@@ -145,15 +145,15 @@ class MaintenanceAndUpgradeViewTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             marker = Path(root) / ".wf/.runtime/maintenance.json"
             marker.parent.mkdir(parents=True)
-            marker.write_text("{broken", encoding="utf-8")
-            preview = repair.build_preview(root, "repair")
-            self.assertIn("不能自动清理", preview["intended_after"])
-            self.assertNotIn("repair 清理", preview["maintenance_state"]["exits"][0])
-            marker.write_text(json.dumps({"operation": "op", "status": ""}),
-                              encoding="utf-8")
-            preview = repair.build_preview(root, "repair")
-            self.assertEqual(preview["maintenance_state"]["state"], "unknown")
-            self.assertIn("不能自动清理", preview["intended_after"])
+            for original, state in ((b"{broken", "corrupt"),
+                                    (b'{"operation":"op","status":"unexpected"}', "unknown")):
+                marker.write_bytes(original)
+                preview = repair.build_preview(root, unset_python=False)
+                self.assertEqual(preview["maintenance_state"]["state"], state)
+                self.assertEqual(preview["selected_paths"], [".wf/.runtime/maintenance.json"])
+                self.assertIn("不能自动清理", preview["intended_after"])
+                self.assertIn("确认后备份原文", preview["intended_after"])
+                self.assertEqual(marker.read_bytes(), original)
 
     def test_upgrade_preview_has_no_legacy_schema_scan(self):
         script = PAYLOAD / "install.py"

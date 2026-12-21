@@ -106,9 +106,14 @@ class RegisterCloseTest(unittest.TestCase):
         return records.load_json(self.task_dir / "task.json")
 
     def test_register_only_closes_without_producing_a_verdict(self):
+        task = self.task()
+        task["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
+            {"slot": "s1", "finding_id": "f1", "check": "verified"}]}]
+        task["check"]["commands"] = [{"verification_id": "v1", "status": "passed"}]
+        records.write_json(self.task_dir / "task.json", task)
         result = self.decide(self.plan([
             {"finding_id": "f1", "decision": "resolved", "reason": "已修复并复核",
-             "recheck_by": "human:xzc", "round": 1, "slot": "s1"}]), register_only=True)
+             "recheck_by": "human:xzc", "round": 1, "slot": "s1", "evidence_refs": ["v:v1"]}]), register_only=True)
         self.assertEqual(result["code"], "WF_OK")
         self.assertEqual(result["facts"]["closing"], 1)
         task = self.task()

@@ -143,8 +143,8 @@ class ReviewDraftTest(unittest.TestCase):
 
     def test_implementation_cli_reuses_previous_launch(self):
         task = {"reviews": {"launches": [{"implementation_cli": "codex"}]}}
-        self.assertEqual(review.resolve_implementation_cli(task, None, []), ("codex", "reused"))
-        self.assertEqual(review.resolve_implementation_cli(task, "dsh", []), ("dsh", "declared"))
+        self.assertEqual(review.resolve_implementation_cli(task, None), ("codex", "reused"))
+        self.assertEqual(review.resolve_implementation_cli(task, "dsh"), ("dsh", "declared"))
 
 
 if __name__ == "__main__":

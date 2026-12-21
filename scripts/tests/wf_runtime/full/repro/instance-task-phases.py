@@ -210,6 +210,7 @@ def check():
          "subject": "area/a.txt", "object_digest": prd_digest,
          "choice": "commit", "reason": "授权提交交付路径"}],
         open(archive_decision, "w"), ensure_ascii=False)
+    H._wfdrive.bind_archive_fixture(task_id, archive_decision, preview=lambda argv: H.cli(project, argv))
     rc, payload = H.cli(project, ["archive", "--task", task_id, "--decision", archive_decision, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     facts = (payload or {}).get("facts") or {}

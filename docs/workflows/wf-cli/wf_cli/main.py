@@ -34,7 +34,7 @@ COMMAND_HELP = {
     "upgrade": "wf upgrade [--project <绝对路径>] [--apply [--preview-digest <8位>] | --export-deviations --out <目录>] "
                "[--keep <项目相对路径> ...] [--restore <项目相对路径> ...] [--json]",
     "uninstall": "wf uninstall [--project <绝对路径>] [--purge] [--apply [--preview-digest <8位>]] [--json]",
-    "repair": "wf repair [--project <绝对路径>] [--apply [--preview-digest <8位>]] [--json]",
+    "repair": "wf repair [--project <绝对路径>] [--unset-python-executable | --restore <项目相对路径> --from <来源文件>] [--apply [--preview-digest <8位>]] [--json]",
     "version": "wf version [--project <绝对路径>] [--json]",
     "self-upgrade": "wf self-upgrade [--manager uv|pipx|pip] [--json]",
     "self-uninstall": "wf self-uninstall [--manager uv|pipx|pip] [--apply] [--json]",
@@ -53,8 +53,9 @@ COMMAND_DESC = {
                  "预览将删除的资产，默认保留项目数据；--apply 后用 --preview-digest <8位> 或在终端输入预览指纹执行。",
     "repair": "转交已安装版本的独立修复入口 .wf/bin/repair.py（缺该单文件时从对应发行重取同一文件）："
               "修复被中断的维护标记——清理运行态标记，并把维护回执追加到 .wf/install/maintenance.jsonl；"
-              "不动业务记录与 skill 资产（writer/dispose 已删除）。"
-              "首跑只预览，--apply 后用 --preview-digest <8位> 或终端输入预览指纹才执行；旧维护进程仍存活时拒绝。",
+              "`--unset-python-executable` 用于备份项目配置后移除解释器建议，"
+              "`--restore .wf/project-config.json --from <来源文件>` 用于备份并恢复项目配置。"
+              "首跑只预览，--apply 后用 --preview-digest <8位> 或终端输入预览指纹才执行；锁被占用时拒绝。",
     "version": "显示系统 wf 版本、登记发行源与当前项目已安装的版本。",
     "self-upgrade": "升级系统 wf 命令本身到登记源最新发行（区别于项目内 wf upgrade）：资产基址与安装同源"
                     "（WF_FORGEJO_BASE → 本机安装记录 ~/.wf/system-command.json → 登记实例缺省）；"
@@ -77,7 +78,8 @@ HELP = """wf — 系统级 wf 命令
       {upgrade}
   wf uninstall [--project <绝对路径>] [--purge] [--apply [--preview-digest <8位>]] [--json]
       {uninstall}
-  wf repair    [--project <绝对路径>] [--apply [--preview-digest <8位>]] [--json]
+  wf repair    [--project <绝对路径>] [--unset-python-executable | --restore <项目相对路径> --from <来源文件>]
+               [--apply [--preview-digest <8位>]] [--json]
       {repair}
   wf version   [--project <绝对路径>] [--json]
       {version}
@@ -154,15 +156,15 @@ def _parse_flags(command, argv):
                     {"--project", "--out", "--keep", "--restore", "--preview-digest"}),
         "uninstall": ({"--purge", "--apply", "--json"},
                       {"--project", "--preview-digest"}),
-        "repair": ({"--apply", "--json"},
-                   {"--project", "--preview-digest"}),
+        "repair": ({"--apply", "--json", "--unset-python-executable"},
+                   {"--project", "--preview-digest", "--restore", "--from"}),
         "version": ({"--json"}, {"--project"}),
         "self-upgrade": ({"--json"}, {"--manager"}),
         "self-uninstall": ({"--json", "--apply"}, {"--manager"}),
     }[command]
     booleans, values = spec
     parsed = {"json": False}
-    repeated = {"--keep": [], "--restore": []}
+    repeated = {"--keep": [], "--restore": []} if command == "upgrade" else {}
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -346,6 +348,8 @@ def _independent(kind, argv, leading, exec_fn):
     command = commands.independent_command(
         project.root, kind, local_script=local_script, release_root=release_root,
         purge=bool(parsed.get("--purge")), apply=bool(parsed.get("--apply")),
+        unset_python_executable=bool(parsed.get("--unset-python-executable")),
+        restore=parsed.get("--restore"), source=parsed.get("--from"),
         preview_digest=parsed.get("--preview-digest"),
         json_mode=json_mode)
     return commands.exec_replace(command, exec_fn)

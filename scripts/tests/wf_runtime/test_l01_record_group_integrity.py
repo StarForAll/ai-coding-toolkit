@@ -91,12 +91,16 @@ class RecordGroupCase(unittest.TestCase):
             "entry_snapshot": {"touch_paths": ["a.txt"]},
             "execution": {"required_steps": [], "actions": [],
                           "human_decisions": [], "debug_declarations": []},
+            "check": {"result": "pass", "anchor": {"check_anchor": "fixture-check"}},
         })
         (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        confirmation = tasks._archive_confirmation(
+            {"id": TASK_ID, "check": {"result": "pass", "anchor": {"check_anchor": "fixture-check"}}},
+            tasks.delivery_blob_ids(self.root, ["a.txt"]))
         self.decision = self.root / "finish.json"
         self.decision.write_text(json.dumps([
             {"source": "human:test", "at": "2026-12-15T00:00:00Z",
-             "subject": f"finish {TASK_ID}", "choice": "finish", "reason": "ok",
+             "subject": f"finish {TASK_ID}", "choice": "finish", "object_digest": confirmation, "reason": "ok",
              "task": TASK_ID},
             {"source": "human:test", "at": "2026-12-15T00:00:00Z",
              "subject": ["a.txt"], "choice": "commit", "reason": "ok"},

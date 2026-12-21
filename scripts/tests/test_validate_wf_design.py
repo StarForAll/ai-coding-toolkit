@@ -290,12 +290,14 @@ class CheckerTest(unittest.TestCase):
         self.assertIn("退役词", result.stdout)
         self.assertIn("definition prepare", result.stdout)
 
-    def test_retired_word_in_history_appendix_is_allowed(self):
-        """机制稿 §13 是历史附录：旧命令在那里出现不应被当成退役语义回流。"""
-        self.edit("wf-framework-mechanism.md", "## 13. 历史机制（已退役，不适用）",
-                  "## 13. 历史机制（已退役，不适用）\n\n旧入口 `definition prepare` 与旧确认物「预览令牌」记录在此。")
+    def test_mechanism_has_no_exempt_history_appendix(self):
+        """历史迁出后，即使重新加入 §13，退役词也须被现行文档检查捕获。"""
+        target = self.tmp / "docs" / "workflows" / "wf-framework-mechanism.md"
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\n## 13. 历史机制（已退役，不适用）\n\n`definition prepare`\n")
         result = self.run_checker()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("机制稿仍含退役词「definition prepare」", result.stdout)
 
     def test_retired_index_phrase_fails(self):
         self.edit("wf-framework-design.index.md", "§6.2（三时点加载按策展/哈希核，读取是使用纪律）",

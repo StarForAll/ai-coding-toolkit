@@ -135,17 +135,27 @@ rec("A4 相对候选按项目根解析", "项目内绝对路径",
     f"{candidate}/{candidate_error}",
     candidate == os.path.join(os.path.realpath(project), "venv/bin/python") and candidate_error is None)
 
-# ---- 其他 agent 5b：损坏全局配置不否定有效项目配置 ----
+# ---- 本机用户配置与项目建议分别核对 ----
 os.makedirs(os.path.join(project, ".wf"), exist_ok=True)
-json.dump({"python_executable": "venv/bin/python"},
-          open(os.path.join(project, ".wf/project-config.json"), "w"))
-scope, value, error = boot.resolve_candidate(project)
-rec("A5c 有效项目配置优先于损坏全局配置", "project", f"{scope}/{error}",
-    scope == "project" and error is None)
-json.dump({"python_executable": 123}, open(os.path.join(project, ".wf/project-config.json"), "w"))
-scope2, value2, error2 = boot.resolve_candidate(project)
-rec("A5d 非字符串项目值给结构化出口", "WF_EXECUTOR_UNCONFIRMED",
-    (error2 or (None, None))[1], (error2 or (None, None))[1] == "WF_EXECUTOR_UNCONFIRMED")
+project_config = os.path.join(project, ".wf/project-config.json")
+host_fixture = os.path.join(tempfile.mkdtemp(), "config.json")
+from unittest import mock
+
+with open(project_config, "w", encoding="utf-8") as stream:
+    json.dump({"python_executable": "venv/bin/python"}, stream)
+with open(host_fixture, "w", encoding="utf-8") as stream:
+    stream.write("{invalid")
+with mock.patch.object(boot, "global_config_path", return_value=host_fixture):
+    scope, value, error = boot.resolve_candidate(project)
+    rec("A5c 损坏本机配置不能授权项目建议", "WF_EXECUTOR_UNCONFIRMED", f"{scope}/{error}",
+        (error or (None, None))[1] == "WF_EXECUTOR_UNCONFIRMED")
+    with open(host_fixture, "w", encoding="utf-8") as stream:
+        json.dump({"schema_version": 1, "python_executable": "/usr/bin/python3"}, stream)
+    with open(project_config, "w", encoding="utf-8") as stream:
+        json.dump({"python_executable": 123}, stream)
+    scope, value, warning, error = boot.resolve_runtime_executor(os.path.realpath(project))
+    rec("A5d 非字符串项目建议给结构化提示", "global + warning", f"{scope}/{warning}",
+        scope == "global" and error is None and bool((warning or {}).get("reason")))
 
 # ---- 其他 agent 7：wf-start 说明与运行时一致（R12：绑定/activation 事实已退役） ----
 skill = open(wfdrive.asset_source("skills", "wf-start", "SKILL.md"),

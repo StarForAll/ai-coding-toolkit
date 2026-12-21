@@ -695,6 +695,10 @@ def is_closing_disposition(decision):
     return disposition_value(decision) in CLOSING_DISPOSITIONS
 
 
+def _closure_needs_evidence(check, submitted_round, finding_round):
+    return check == "verified" or (check == "unable" and submitted_round > finding_round)
+
+
 def disposition_choices():
     """当前接受的取值（帮助与校验同源）。"""
     return list(CLOSING_DISPOSITIONS) + list(OPEN_DISPOSITIONS)
@@ -807,18 +811,21 @@ def open_findings(ctx, task):
     # 关闭只认 resolved/invalid。
     accepted = {key for key, decision in resolved.items() if is_closing_disposition(decision)}
     # 关闭记录提交在哪个轮：用于判断"旧轮 unable 是否已被后续轮的核实取代"。
-    submitted = {}
+    latest_dispositions = {}
     for item in reviews.get("dispositions") or []:
         if isinstance(item, dict):
             keys, _ambiguous, _unknown = disposition_keys([item], known)
             if len(keys) == 1:
-                submitted[next(iter(keys))] = int(item.get("submitted_round")
-                                                  or item.get("round") or 0)
-    # 旧记录没有主会话复核时维持“resolved/invalid 即关闭”；有复核时只认 verified/disputed。
-    # unable 只能在**同一轮**阻断：后续轮提交的 resolved/invalid 表示核实已完成（证据由判定侧另核）。
-    closed = {key for key in accepted
-              if not checks or checks.get(key) in ("verified", "disputed")
-              or (checks.get(key) == "unable" and submitted.get(key, 0) > int(key[0]))}
+                latest_dispositions[next(iter(keys))] = item
+    # 缺主会话复核的处置仍待核实；关闭须有 verified/disputed。
+    closed = set()
+    for key in accepted:
+        disposition = latest_dispositions[key]
+        submitted_round = int(disposition.get("submitted_round") or disposition.get("round") or 0)
+        review_check = checks.get(key)
+        if review_check == "disputed" or (_closure_needs_evidence(review_check, submitted_round, key[0])
+                                          and disposition.get("check_id")):
+            closed.add(key)
     # resolved/invalid 但主会话复核仍是 unable（或没有复核状态）不算关闭：unable 保持待核实，
     # 不能靠一条没有证据的 resolved/invalid 让 blocking 消失。
     unverified = accepted - closed
@@ -1225,12 +1232,14 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
         payload = dict(payload)
         payload.setdefault("task", task_id)
         payload.setdefault("round", round_no)
-        # 最小复核同理：不声明轴就是"未覆盖"，由 `--gap-acceptance` 或补证收口，
-        # 不能由机制替主会话填 pass（2026-12-08 盲审 P4）。
-        payload.setdefault("axes", {axis: {"conclusion": "uncovered",
-                                           "basis": "minimal main review: axis not declared",
-                                           "sources": [], "finding_refs": []}
-                                    for axis in REVIEW_AXES})
+        # 最小复核可只填写亲自复核的轴，其余交给采信与缺口判据。
+        axes = payload.get("axes", {})
+        if isinstance(axes, dict):
+            payload["axes"] = {
+                **{axis: {"conclusion": "uncovered", "basis": "axis not declared",
+                          "sources": [], "finding_refs": []} for axis in REVIEW_AXES},
+                **axes,
+            }
         # 采信是主会话的语义判断，机制只执行它声明的结果：最小复核用一句 `adopt`
         # （`all` / `none` / 槽位数组）。未声明 = 不采信（报告轴不贡献覆盖），
         # 走缺口通道；显式 `report_review` 仍优先（要逐报告写理由时用它）。
@@ -1577,8 +1586,7 @@ def main_review_draft(ctx, task, round_no, path):
     return {"path": os.path.abspath(target), "round": int(round_no), "protocol": MINIMAL_MAIN,
             "slots": slots, "findings": len(draft["findings"]),
             # 与其它草稿同形：回显骨架本身，避免调用方为了看字段形状再读一次文件。
-            "draft": draft,
-            "report_axes": report_axes}
+            "draft": draft}
 
 
 def waiver_draft(ctx, task, round_no, path, *, force=False):
@@ -2001,9 +2009,6 @@ def assertion_index(ctx, task):
                 "invalid": True,
                 "state": rule["state"],
                 "reason": "rule is not usable as an assertion basis",
-                "legacy_curation": bool(
-                    curated.get(spec_path)
-                    and "substantive_digest" not in curated.get(spec_path)),
             }
             continue
         current_rule_digest = rule["digest"]
@@ -2012,12 +2017,9 @@ def assertion_index(ctx, task):
             file_digest, _file_cause, _file_reason = records.file_digest_state(
                 join(ctx.root, spec_path))
             if curation_changed(before_entry, current_rule_digest):
-                recorded = (before_entry.get("substantive_digest")
-                            if before_entry.get("substantive_digest") is not None
-                            else before_entry.get("digest"))
-                changed[spec_path] = {"curation_digest": recorded, "current_digest": entry["digest"],
-                                      "current_file_digest": file_digest,
-                                      "legacy_curation": "substantive_digest" not in before_entry}
+                changed[spec_path] = {"curation_digest": before_entry.get("substantive_digest"),
+                                      "current_digest": entry["digest"],
+                                      "current_file_digest": file_digest}
     # 触碰面路径类引用（2026-11-21 批I，五轮审查 b#2）：`t:<批准触碰面内路径>`。
     # 指引（wf-review-action）要求"批准判据之外、仍在批准触碰面内的缺陷继续修、不降建议"，
     # 此前这类缺陷无法作为 blocking finding 进记录（K4c 只认验收/验证/spec）。登记形状：
@@ -2305,7 +2307,7 @@ def dispositions_problems(dispositions, proposers):
     return problems
 
 
-def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None,
+def evidence_ref_problems(ctx, task, refs, check_id,
                           finding_key=None):
     """关闭证据的可解析性：引用必须存在，verification 必须 passed。
 
@@ -2319,42 +2321,14 @@ def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None,
                   if isinstance(item, dict) and item.get("id")}
     # 计划只提供验证项定义；是否通过以 Check 的实际执行记录为准。
     check_entries = [task.get("check")] + list(task.get("check_history") or [])
-    target_check = None
-    missing_bound = False
-    if check_id:
-        target_check = next((entry for entry in check_entries
-                             if isinstance(entry, dict) and entry.get("id") == check_id), None)
-        # 绑定的那次 Check 不存在时**不能**退回当前 Check 解析：那等于把"不可核实的
-        # 历史证据"解释成"当前验证通过"，与"不跨同名验证项串用"自相矛盾。
-        missing_bound = target_check is None
-    verifications = {}
-    if missing_bound:
+    target_check = next((entry for entry in check_entries
+                         if isinstance(entry, dict) and entry.get("id") == check_id), None)
+    if not check_id or target_check is None:
         return [{"reason": "evidence bound to a Check that no longer exists",
                  "check_id": str(check_id)}]
-    if target_check is not None:
-        # 关闭记录绑定到哪次 Check，就用哪次 Check 的 commands；不跨同名验证项串用。
-        for item in target_check.get("commands") or []:
-            if isinstance(item, dict) and item.get("verification_id"):
-                verifications[str(item["verification_id"])] = item.get("status")
-    else:
-        verifications = {str(item.get("id")): None
-                         for item in plan.get("verifications") or []
-                         if isinstance(item, dict) and item.get("id")}
-        for item in (task.get("check") or {}).get("commands") or []:
-            if isinstance(item, dict) and item.get("verification_id"):
-                vid = str(item["verification_id"])
-                if vid in verifications:
-                    verifications[vid] = item.get("status")
-        if include_history:
-            # 旧关闭没有 check_id 时才按历史回退；有绑定就只认绑定那次。
-            for entry in task.get("check_history") or []:
-                if not isinstance(entry, dict):
-                    continue
-                for item in entry.get("commands") or []:
-                    if isinstance(item, dict) and item.get("verification_id"):
-                        vid = str(item["verification_id"])
-                        verifications.setdefault(vid, None)
-                        verifications[vid] = item.get("status")
+    verifications = {str(item["verification_id"]): item.get("status")
+                     for item in target_check.get("commands") or []
+                     if isinstance(item, dict) and item.get("verification_id")}
     findings = {str(item.get("id")) for item in all_findings(ctx, task)
                 if isinstance(item, dict) and item.get("id")}
     judgments = {str(item.get("id")) for item in task.get("judgments") or []
@@ -2425,8 +2399,7 @@ def evidence_ref_problems(ctx, task, refs, include_history=False, check_id=None,
 
 
 def verified_closure_problems(dispositions, main_record, proposers, round_no, main_checks=None,
-                              evidence_check=None, historical_evidence_check=None,
-                              current_dispositions=None):
+                              evidence_check=None):
     """`verified` finding 的 `resolved`/`invalid` 关闭必须有**修复侧自己的** evidence_refs。
 
     两段判据（2026-12-09 收紧，仍只核可解析事实）：
@@ -2452,23 +2425,11 @@ def verified_closure_problems(dispositions, main_record, proposers, round_no, ma
         if len(keys) != 1:
             continue
         latest[next(iter(keys))] = item
-    current_keys = set()
-    for item in current_dispositions or []:
-        if not isinstance(item, dict):
-            continue
-        keys, _ambiguous, _unknown = disposition_keys([item], set(proposers))
-        current_keys.update(keys)
     problems = []
     for key, item in latest.items():
         if not is_closing_disposition(item.get("decision")):
             continue
-        status = checks.get(key)
-        later_round = int(item.get("submitted_round") or 0) > int(key[0])
-        if status == "unable" and later_round:
-            # 旧轮 unable 被后续轮的 resolved/invalid 取代时，核实责任落在这条处置上：
-            # 没有可解析证据就不算完成，不能"换一轮就自动关闭"。
-            status = "verified"
-        if status != "verified":
+        if not _closure_needs_evidence(checks.get(key), int(item.get("submitted_round") or 0), key[0]):
             continue
         refs = item.get("evidence_refs") or []
         if not refs:
@@ -2487,15 +2448,13 @@ def verified_closure_problems(dispositions, main_record, proposers, round_no, ma
                              "exits": ["补一条 v:<本次 Check 实际通过的验证> 或 p:<交付面内路径>",
                                        "没有改动的误报/重分类用 finding_review.check=disputed + basis"]})
             continue
-        current_problems = (evidence_check(refs, item.get("check_id"), key)
-                            if evidence_check is not None else [])
-        # 有 check_id 的关闭已经绑定那次 Check；历史回退只给没有绑定的旧关闭。
-        is_current = current_keys is not None and key in current_keys
-        if (current_problems and not is_current and not item.get("check_id")
-                and historical_evidence_check is not None):
-            historical_problems = historical_evidence_check(refs, key)
-            if not historical_problems:
-                current_problems = []
+        check_id = item.get("check_id")
+        if not check_id:
+            problems.append({"reason": "verified finding closure lacks a Check binding",
+                             "finding_id": item.get("finding_id"), "slot": item.get("slot"),
+                             "exits": ["重新用当前有效 Check 提交该 finding 的关闭处置及证据"]})
+            continue
+        current_problems = evidence_check(refs, check_id, key) if evidence_check is not None else []
         for problem in current_problems:
             problems.append(dict(problem, finding_id=item.get("finding_id"),
                                  slot=item.get("slot")))
@@ -2778,19 +2737,18 @@ def launch_preview(ctx, task, request_path=None, implementation_cli=None):
     }
 
 
-def resolve_implementation_cli(task, declared, legacy):
+def resolve_implementation_cli(task, declared):
     """实施 CLI：显式值优先；缺省复用同一任务上一轮记录值；都没有返回 (None, None)。
 
     同一任务的实施 CLI 是已记录事实，不要求每轮重复输入；换实施 CLI 时显式给新值。
     """
-    impl = declared or (legacy[0] if len(legacy) == 1 else None)
-    source = "declared" if impl else None
-    if not impl:
-        for previous in reversed((task.get("reviews") or {}).get("launches") or []):
-            candidate = review_cli((previous or {}).get("implementation_cli"))
-            if candidate:
-                return candidate, "reused"
-    return impl, source
+    if declared:
+        return declared, "declared"
+    for previous in reversed((task.get("reviews") or {}).get("launches") or []):
+        candidate = review_cli((previous or {}).get("implementation_cli"))
+        if candidate:
+            return candidate, "reused"
+    return None, None
 
 
 def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=False, quote=None, source=None):
@@ -2830,7 +2788,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     # 设计稿 §6.5（C6）：实施 CLI 是"异种审查是否成立"的判定输入，必须在发起轮次时声明。
     # 单值口径；`implementation_clis` 字段已删除（2026-12-12），不再从请求读取。
     declared = review_cli(implementation_cli)
-    impl, impl_source = resolve_implementation_cli(task, declared, [])
+    impl, impl_source = resolve_implementation_cli(task, declared)
     # 2026-12-11：实施 CLI 可选。它只进独立性 advisory（同 CLI 可能自审），
     # 不再是发起轮次/判定结论的硬资格；没有声明时本轮记录 null，不编造来源。
     implementation = [impl] if impl else []
@@ -3648,7 +3606,6 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
     if not isinstance(submitted, dict):
         submitted = {}
     diff_scope = submitted.get("diff")
-    legacy_scope = not isinstance(diff_scope, dict)
     if isinstance(diff_scope, dict):
         problems = scope_binding_problems(ctx, record, launch, delivery)
         if problems:
@@ -3709,7 +3666,7 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
             facts={"round": round_no, "agent": agent, "report_path": target,
                    "resumed": True, "materials": materials_facts,
                    **_existing_material_facts(materials, paths, record),
-                   "legacy_scope": legacy_scope, "narrowed": narrowed,
+                   "narrowed": narrowed,
                    "delivery_path_count": len(delivery["paths"]),
                    "submitted_paths": (sorted(str(item) for item in declared_paths)
                                        if isinstance(declared_paths, list) else None),
@@ -3751,7 +3708,7 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
             facts={"round": round_no, "agent": agent, "report_path": target,
                    "resumed": True,
                    "materials": materials_facts,
-                   **material_facts, "legacy_scope": legacy_scope, "narrowed": narrowed,
+                   **material_facts, "narrowed": narrowed,
                    "delivery_path_count": len(delivery["paths"]),
                    "submitted_paths": (sorted(str(item) for item in declared_paths)
                                        if isinstance(declared_paths, list) else None),
@@ -3769,7 +3726,6 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
         facts={"round": round_no, "agent": agent, "report_path": target,
                "materials": materials_facts,
                **material_facts,
-               "legacy_scope": legacy_scope,
                "narrowed": narrowed,
                "delivery_path_count": len(delivery["paths"]),
                "submitted_paths": (sorted(str(item) for item in declared_paths)
@@ -4507,15 +4463,8 @@ def registered_digest(task, round_no, slot):
     return None
 
 
-def _launch_form(imported):
-    """`discovered`／`legacy`／`null`（无导入）——逐轮原始形态，不做三态合成。"""
-    if not imported:
-        return None
-    return "discovered" if any("agent" in entry for entry in imported) else "legacy"
-
-
 def launch_facts(ctx, task):
-    """⑥ 逐轮 launch 原始事实（扁平）：`{round, form, imported, declared, decided, blocked}`。"""
+    """⑥ 逐轮报告数量、判定与阻断事实。"""
     reviews = task.get("reviews") or {}
     try:
         anchor, _parts = _current_anchor(ctx, task)
@@ -4528,7 +4477,6 @@ def launch_facts(ctx, task):
         round_no = int(entry.get("round") or 0)
         imported = [item for item in reviews.get("imported") or []
                     if isinstance(item, dict) and int(item.get("round") or 0) == round_no]
-        form = _launch_form(imported)
         reviewers = sorted({normalize_agent(item.get("agent") or item.get("slot"))
                             for item in imported if item.get("slot")})
         implementer = review_cli(entry.get("implementation_cli"))
@@ -4554,7 +4502,7 @@ def launch_facts(ctx, task):
             if frozen["image"] is not None:
                 replaced = sorted(key for key in set(current_image) & set(frozen["image"])
                                   if current_image.get(key) != frozen["image"].get(key))
-        out.append({"round": round_no, "form": form, "imported": len(imported),
+        out.append({"round": round_no, "imported": len(imported),
                     "decided": latest_decision(task, round_no) is not None,
                     "blocked": sorted(set(blocked)),
                     "problems": problems,
@@ -5264,10 +5212,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             problems = problems + verified_closure_problems(
                 dispositions, None, proposers, round_no, main_checks=main_checks,
                 evidence_check=lambda refs, check_id=None, finding_key=None: evidence_ref_problems(
-                    ctx, task, refs, check_id=check_id, finding_key=finding_key),
-                historical_evidence_check=lambda refs, finding_key=None: evidence_ref_problems(
-                    ctx, task, refs, include_history=True, finding_key=finding_key),
-                current_dispositions=dispositions)
+                    ctx, task, refs, check_id=check_id, finding_key=finding_key))
             if problems:
                 raise ReviewError("WF_REVIEW_INVALID", {
                     "problems": problems,
@@ -5281,10 +5226,11 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             task, action = tasks_mod._start_task_action(
                 ctx, path, task, "review.close", holder, inputs,
                 ["verify_dispositions", "record_dispositions"])
-            closed = [item for item in dispositions if isinstance(item, dict)
-                      and is_closing_disposition(item.get("decision"))]
             task = tasks_mod._finish_task_action(
                 ctx, path, task, "review.close", holder, inputs, action)
+            closed = {finding_key(item["round"], item["slot"], item["finding_id"])
+                      for item in open_findings(ctx, task)["closed"]}
+            registered, _, _ = disposition_keys(dispositions, set(proposers))
             from . import codes as codes_mod
 
             return codes_mod.result(
@@ -5294,11 +5240,11 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                                              task_id=task.get("id"),
                                              action_id=task["action"]["id"],
                                              action_state=task["action"]["state"]),
-                next_="关闭已登记（不产生审查结论）；需要结论时另行 review-decide",
+                next_="处置已登记；核对剩余 blocking 和主会话复核，再用 review-decide 判定",
                 facts={"register_only": True,
                        "registered": len(dispositions),
                        "registered_main_findings": registered_main,
-                       "closing": len(closed),
+                       "closing": len(closed & registered.keys()),
                        "not_closing": [{"finding_id": item.get("finding_id"),
                                         "decision": disposition_value(item.get("decision"))}
                                        for item in dispositions
@@ -5565,16 +5511,12 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                     if isinstance(item, dict) and item.get("slot") and item.get("finding_id"):
                         main_checks[(entry_round, str(item["slot"]),
                                      str(item["finding_id"]))] = item.get("check")
-            # 同一 finding 取最新处置；当前证据先按当前 Check 解，历史关闭可回退历史 Check
-            # （不按新 Check 重解旧证据）。缺证据的最新关闭仍会被下面拒绝。
+            # 同一 finding 取最新处置，按它绑定的 Check 核对。
             problems = problems + verified_closure_problems(
                 list(reviews.get("dispositions") or []) + list(dispositions),
                 main_record, proposers, round_no, main_checks=main_checks,
                 evidence_check=lambda refs, check_id=None, finding_key=None: evidence_ref_problems(
-                    ctx, task, refs, check_id=check_id, finding_key=finding_key),
-                historical_evidence_check=lambda refs, finding_key=None: evidence_ref_problems(
-                    ctx, task, refs, include_history=True, finding_key=finding_key),
-                current_dispositions=dispositions)
+                    ctx, task, refs, check_id=check_id, finding_key=finding_key))
             if problems:
                 raise ReviewError("WF_REVIEW_INVALID",
                                   {"problems": problems,
@@ -5634,54 +5576,40 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                 coverage_facts = dict(coverage_facts)
                 coverage_facts["undeclared_axes"] = True
             if coverage["uncovered"] and not open_blocking_now:
+                uncovered_axes = list(coverage["uncovered"])
+                draft = {"task": task.get("id"), "round": int(round_no),
+                         "check_id": (task.get("check") or {}).get("id"),
+                         "check_anchor": anchor, "axes": uncovered_axes,
+                         "by": "TODO human:<来源>", "at": "TODO <确认时间>",
+                         "quote": "TODO <人的确认原话>", "source": "user-declared"}
                 acceptance, gap_problems = gap_acceptance(
-                    gap_decision, coverage["uncovered"], round_no,
-                    task_id=task.get("id"),
-                    check_id=(task.get("check") or {}).get("id"), check_anchor=anchor)
+                    gap_decision, uncovered_axes, round_no, task_id=draft["task"],
+                    check_id=draft["check_id"], check_anchor=draft["check_anchor"])
                 if gap_problems:
-                    _binding = any(item.get("check_binding") for item in gap_problems)
                     raise ReviewError("WF_REVIEW_INVALID", {
                         "problems": gap_problems,
-                        "uncovered": coverage["uncovered"],
-                        "gap_acceptance_draft": {
-                            "task": task.get("id"), "round": int(round_no),
-                            "check_id": (task.get("check") or {}).get("id"),
-                            "check_anchor": anchor,
-                            "axes": list(coverage["uncovered"]),
-                        } if _binding else None,
-                        "exits": (["旧缺口接受绑定的是当时的 Check，不能用于当前对象："
-                                   "按 facts.gap_acceptance_draft 的 task/round/check_id/check_anchor/axes "
-                                   "重新请人确认并填写 by/at/quote/source 后重跑"]
-                                  if _binding else
-                                  ["把接受文件写成 {by, at, quote, source, round, axes}，"
-                                   "axes 必须等于本轮未覆盖集合后重跑 review-decide"]),
+                        "gap_acceptance_draft": draft,
+                        "exits": ["按 problems 修正。任务、轮次、Check 或缺口变化时，"
+                                  "请人核对新草稿并明确确认，再用 --gap-acceptance 重跑"],
                     })
                 if acceptance is None:
                     # R6（2026-12-11）：缺口后果在 facts 里点名——轴名、谁覆盖了哪些轴、
                     # 以及两条出口。判定门禁不放宽（未覆盖轴仍不能推出 pass）。
-                    uncovered_axes = list(coverage["uncovered"])
                     covered_by = {axis: names for axis, names in (coverage["sources"] or {}).items()
                                   if names}
                     raise ReviewError("WF_SEMANTIC_DECISION", {
                         "reason": "本轮存在主会话复核与报告都未覆盖的轴：缺口不判 fail，但也不能当作审查通过",
                         "uncovered_axes": uncovered_axes,
                         "covered_by": covered_by,
-                        "covered": coverage["covered"], "uncovered": coverage["uncovered"],
-                        "sources": coverage["sources"],
                         "report_reliance": coverage["report_reliance"],
-                        "gap_acceptance_draft": {
-                            "task": task.get("id"), "round": int(round_no),
-                            "check_id": (task.get("check") or {}).get("id"),
-                            "check_anchor": anchor,
-                            "axes": uncovered_axes,
-                        },
+                        "gap_acceptance_draft": draft,
                         "next": ("两条出口：① 主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据；"
                                  "报告确实可用时在最小复核写 `adopt: all` 或列出采信槽位后重跑）"
                                  "② 人确认接受该覆盖缺口后带 --gap-acceptance 重跑 review-decide"),
                         "exits": ["主会话补做未覆盖轴的复核（推荐；能核实就写 pass/fail + 依据；"
                                   "报告确实可用时写 `adopt: all` 或列出采信槽位）",
-                                  "人确认接受该覆盖缺口：按 facts.gap_acceptance_draft 的 "
-                                  "task/round/check_id/check_anchor/axes 写接受文件（补 by/at/quote/source）"
+                                  "人确认接受该覆盖缺口：保存 facts.gap_acceptance_draft 为文件，"
+                                  "填写确认人的 by、at 和 quote"
                                   "后用 --gap-acceptance 重跑 review-decide；"
                                   "这次接受同时就是收工残留痕，不另开文件"],
                     })

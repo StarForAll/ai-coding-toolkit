@@ -13,6 +13,8 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import stat
 import secrets
 import sys
 import uuid
@@ -104,15 +106,15 @@ def maintenance_projection(marker, alive):
     if not isinstance(marker, dict) or marker.get("__invalid__"):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：不能自动清理；保留原文，由人核对后移走，不要删标记绕过"]}
+                "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
     status = str(marker.get("status") or "").lower()
     if status in ("done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
                 "operation": marker.get("operation"), "marker": marker,
                 "path": path, "alive": False, "exits": []}
-    if not status:
+    if status not in ("running", "aborting"):
         state = "unknown"
-        exits = ["维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走，不要删标记绕过"]
+        exits = ["维护标记状态未知：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]
     elif alive:
         state = "active"
         exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
@@ -138,7 +140,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
     state = maintenance_state(root)
     if state["state"] == "corrupt":
         return None, {"code": "WF_RECORD_INVALID",
-                      "message": "维护标记不可解析：不能自动清理；保留原文，交人核对后移走",
+                      "message": "维护标记不可解析：运行 .wf/bin/repair.py 预览，确认后备份并隔离",
                       "facts": {"path": maintenance_path(root), "state": "corrupt",
                                 "exits": state["exits"]}}
     if state["state"] != "normal":
@@ -158,7 +160,7 @@ def maintenance_acquire(root, *, kind, preview_digest, head_before, scope, opera
         return None, {"code": "WF_WRITER_BUSY",
                       "message": ("上一次维护中断：重跑同一条命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"
                                   if state["state"] == "interrupted" else
-                                  "维护标记状态未知：不能自动清理；保留原文，由人核对后决定重跑原维护或移走"),
+                                  "维护标记状态未知：运行 .wf/bin/repair.py 预览，确认后备份并隔离"),
                       "facts": {"maintenance": marker, "state": state["state"],
                                 "maintenance_pending": True, "exits": state["exits"]}}
     operation_id = operation or f"{kind}-{uuid.uuid4().hex}"
@@ -283,26 +285,13 @@ def _proc_start(pid):
     return fields[19] if len(fields) > 19 else None
 
 
-def _live_holder(path):
-    """锁文件里登记的持锁者是否仍是同一进程；无登记返回 None。"""
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError:
-        return None
-    body = text.split("\n", 1)[1] if "\n" in text else ""
-    if not body.startswith("holder "):
-        return None
-    fields = dict(token.split("=", 1) for token in body.strip().split() if "=" in token)
-    pid = fields.get("pid")
-    if not pid:
-        return None
-    actual = _proc_start(pid)
-    if actual is None:
-        return {"pid": pid, "alive": False, "reason": "holder process not running"}
-    if fields.get("start") not in (None, "unknown", actual):
-        return {"pid": pid, "alive": False, "reason": "pid reused by another process"}
-    return {"pid": pid, "alive": True, "start": actual}
+def recognizable_mark(content):
+    """固定标记的前缀可补写；只有登记的 holder 行可以跟在完整标记后。"""
+    if LOCK_MARK.startswith(content):
+        return True
+    return (content.startswith(LOCK_MARK)
+            and re.fullmatch(rb"holder pid=[0-9]+ start=(?:[0-9]+|unknown)\n",
+                             content[len(LOCK_MARK):]) is not None)
 
 
 class Lock:
@@ -313,10 +302,8 @@ class Lock:
         self.fd = None
 
     def __enter__(self):
-        created = False
         try:
             self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
-            created = True
         except FileExistsError:
             try:
                 self.fd = os.open(self.path, os.O_RDWR)
@@ -330,15 +317,20 @@ class Lock:
             os.close(self.fd)
             self.fd = None
             raise RuntimeError(f"lock busy: {exc}") from exc
-        content = os.pread(self.fd, len(LOCK_MARK) + 1, 0)
-        if created:
-            if content:
-                self._abandon("lock object appeared during exclusive creation")
-            os.pwrite(self.fd, LOCK_MARK, 0)
-            os.fsync(self.fd)
-        elif not content.startswith(LOCK_MARK):
-            # 既有空锁文件属初始化未完成、未知内容属不可识别：交人核实，不认领
-            self._abandon("lock mark empty or unknown (initialization unfinished)")
+        try:
+            info = os.fstat(self.fd)
+            current = os.stat(self.path, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
+                raise ValueError("lock object must be an unchanged regular file in the project")
+            content = os.pread(self.fd, 256, 0)
+            if not recognizable_mark(content):
+                raise ValueError("unknown lock mark; use repair to preserve it")
+            if LOCK_MARK.startswith(content) and content != LOCK_MARK:
+                os.pwrite(self.fd, LOCK_MARK, 0)
+                os.fsync(self.fd)
+        except (OSError, ValueError) as exc:
+            self._abandon(str(exc))
         return self
 
     def _abandon(self, reason):
@@ -741,12 +733,6 @@ def main(argv=None):
 
     try:
         with Lock(root):
-            # 消费存活探测：登记的持锁者仍活着就不能清空写权（人工确认不能替代存活事实）
-            live = _live_holder(os.path.join(root, ".wf-lock"))
-            if live and live.get("alive"):
-                return blocker("WF_WRITER_BUSY",
-                               "旧写者进程仍存活：停止该会话后重新预览",
-                               {"holder": live}, args.json)
             # 确认后在同一把锁内重新解析根并整批复核：根身份/选中集合变了即失效（机制稿 §10.3）
             try:
                 relisted_project, relisted_skills = collect_targets(root, installation, manifest)
@@ -857,16 +843,7 @@ def main(argv=None):
                 with open(note_path, "a", encoding="utf-8") as handle:
                     handle.write(f"\n\n卸载记录：{now_str()} 已移除 {len(removed)} 个发行资产；"
                                  "数据、安装记录与锁保留。\n")
-            # 释放维护标记并记录回执：changes 只列**真正被删掉**的路径（偏离项不算）
-            lock_removed = False
-            lock_path = os.path.join(os.path.abspath(root), ".wf-lock")
-            try:
-                os.remove(lock_path)
-                lock_removed = True
-            except FileNotFoundError:
-                lock_removed = False
-            except OSError:
-                lock_removed = False
+            # 保留锁 inode，直到写完回执与清除维护标记后释放同一把锁。
             receipt = {
                 "operation": operation_id,
                 "kind": "uninstall",
@@ -882,7 +859,7 @@ def main(argv=None):
                                  "at": now_str()},
                     "evidence": {"removed": len(removed), "assets_absent": True},
                 },
-                "lock_removed": lock_removed,
+                "lock_removed": False,
             }
             append_maintenance_journal(root, receipt)
             maintenance_release(root, marker)
@@ -899,7 +876,7 @@ def main(argv=None):
         "已保留：.wf/ 项目数据、.wf/install/、.wf-lock",
         "已保留 .gitignore 中的 /.wf-lock 裸行（段外）",
         "已列出但未认领：同目录未知文件（不删除、不改名）",
-        "锁生命周期：确认无活动维护标记且无持锁进程后，uninstall 自动删除 .wf-lock；异常时按 facts 核对",
+        "锁已保留；确认无 wf 进程后，可由人清理 .wf-lock 及其忽略行",
     ])
     return ok(message, {"removed": removed, "preserved": preserved,
                         "unknown_files": sorted(unknown), "lock_retained": True}, args.json)

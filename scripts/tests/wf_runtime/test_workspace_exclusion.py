@@ -106,9 +106,12 @@ class WorkspaceExclusionTest(unittest.TestCase):
         # 旧记录缺 preexisting_uncommitted：fail-closed，全部按"开工后新出现"
         classified = scope.classify_candidates(self.root, dict(self.task))
         self.assertIn(".unipi/state.json", classified["new_since_start"])
-        # 开工快照登记了它：属开工前已存在，默认忽略
+        # 路径和内容均与开工快照一致，才能确认它是未变的既有外来内容。
+        relative = ".unipi/state.json"
         task = dict(self.task, entry_snapshot={"touch_paths": ["pkg/mine.py"],
-                                               "preexisting_uncommitted": [".unipi/state.json"]})
+                                               "preexisting_uncommitted": [relative]})
+        self.assertIn(relative, scope.classify_candidates(self.root, task)["new_since_start"])
+        task["entry_snapshot"]["preexisting_digests"] = {relative: scope.working_state(self.root, relative)}
         self.assertEqual(scope.classify_candidates(self.root, task)["new_since_start"], [])
         # 开工后才出现的面外文件：不能证明无关
         (self.root / "appeared-later.txt").write_text("x\n", encoding="utf-8")

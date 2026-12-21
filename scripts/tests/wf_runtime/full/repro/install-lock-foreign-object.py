@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""F5-5：锁对象判据必须与运行期同源——空文件 / 未知标记 / 指向项目外的符号链接一律拒绝。
-
-缺陷形态：只判断"路径存在"就当自己的锁复用，于是别人的文件、空文件、
-甚至指向项目外的符号链接都会被认领，互斥失效。
-"""
+"""F5-5：空锁在 flock 下补写，标记后的未知字节必须保留。"""
 import os
 import sys
 
@@ -17,34 +13,34 @@ def check():
     if os.environ.get("WF_REPRO_INJECT") == "1":
         # 只保留一个注入点：标记前缀。真实落点的独立用例见 install-lock-realpath.py
         H.patch(os.path.join(payload, "install.py"),
-                "elif not content.startswith(LOCK_MARK):",
-                "elif False:  # 注入：不核标记前缀")
+                "if not recognizable_mark(content):",
+                "if False:  # 注入：不核标记内容")
     import install as wf_install
 
     project = os.path.join(root, "proj")
     os.makedirs(project, exist_ok=True)
     lock_path = os.path.join(project, ".wf-lock")
-    outside = os.path.join(root, "outside")
-
     problems = []
 
-    def claim():
-        with wf_install.Lock(lock_path, root=project):
-            return True
-
-    open(lock_path, "w").close()                      # 空文件
-    try:
-        claim()
-        problems.append("空文件被当成可用锁")
-    except (wf_install.LockRejected, wf_install.LockBusy):
+    with open(lock_path, "wb"):
         pass
+    inode = os.stat(lock_path).st_ino
+    with wf_install.Lock(lock_path, root=project):
+        with open(lock_path, "rb") as handle:
+            if handle.read() != wf_install.LOCK_MARK or os.stat(lock_path).st_ino != inode:
+                problems.append("空锁补写后标记或 inode 不符")
 
-    open(lock_path, "w").write("someone-else\n")      # 未知标记
-    try:
-        claim()
-        problems.append("未知标记被认领")
-    except (wf_install.LockRejected, wf_install.LockBusy):
-        pass
+    for unknown in (b"someone-else\n", wf_install.LOCK_MARK + b"foreign trailer"):
+        with open(lock_path, "wb") as handle:
+            handle.write(unknown)
+        try:
+            with wf_install.Lock(lock_path, root=project):
+                problems.append("未知标记被认领")
+        except (wf_install.LockRejected, wf_install.LockBusy):
+            pass
+        with open(lock_path, "rb") as handle:
+            if handle.read() != unknown:
+                problems.append("未知原文被改写")
 
     if problems:
         raise H.TargetFailure("；".join(problems))

@@ -5,6 +5,7 @@ obligation（设计稿 §5.5 / 机制稿 §10.3）：repair 的每一次应用�
 短指纹许可；指纹不符时不得改动任何记录（维护标记保持原样）。
 成功路径必须留下可核事实：标记清理 + 维护回执。
 """
+import fcntl
 import json
 import os
 import re
@@ -16,15 +17,16 @@ import _harness as H
 import _snapshot as S
 
 PY = H.WF_PYTHON
-FROM = '            if live and live.get("alive"):\n'
-TO = '            if False and live and live.get("alive"):  # 注入：人工确认可以替代存活事实\n'
+FROM = "                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+TO = "                pass  # 注入：跳过真实互斥\n"
 
 
 def writer(project):
     path = os.path.join(project, ".wf/.runtime/maintenance.json")
     if not os.path.exists(path):
         return {}
-    return json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
 
 
 def repair(project, *args, feed=""):
@@ -37,7 +39,8 @@ def stale(project, task_id):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     record = {"operation": "op-654", "kind": "install-repair", "status": "running",
               "task": task_id}
-    json.dump(record, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, ensure_ascii=False, indent=2)
     with open(os.path.join(project, ".wf-lock"), "w", encoding="utf-8") as handle:
         handle.write("wf-lock-v1\nholder pid=999999 start=0\n")
 
@@ -47,7 +50,8 @@ def check():
     project = H.deploy(root)
     H.ensure_project_config(project)
     os.makedirs(os.path.join(project, "pkg"), exist_ok=True)
-    open(os.path.join(project, "pkg/b.py"), "w").write("b\n")
+    with open(os.path.join(project, "pkg/b.py"), "w", encoding="utf-8") as handle:
+        handle.write("b\n")
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/bin/repair.py"), FROM, TO)
     task_id, _task_dir = S.started_task(project, root, sid="sess-R654")
@@ -55,40 +59,34 @@ def check():
     before = writer(project)
     problems = []
 
-    import re as _re
+    lock_path = os.path.join(project, ".wf-lock")
+    with open(lock_path, "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        preview = repair(project)
+        token = re.search(r"预览指纹：([0-9a-f]{8})", preview.stdout or "")
+        if not token:
+            raise H.Precondition(f"预览未给出指纹：{(preview.stdout or '')[-200:]}")
+        busy = repair(project, "--apply", "--preview-digest", token.group(1))
+        if busy.returncode == 0:
+            problems.append("实际持锁时仍应用成功")
+        if writer(project) != before:
+            problems.append("持锁阻断路径改动了维护标记")
 
-    live_pid = os.getpid()
-    live_start = open(f"/proc/{live_pid}/stat", encoding="utf-8").read().split()[21]
-    with open(os.path.join(project, ".wf-lock"), "w", encoding="utf-8") as handle:
-        handle.write(f"wf-lock-v1\nholder pid={live_pid} start={live_start}\n")   # 旧写者「仍存活」
-    await_token = repair(project)
-    token = _re.search(r"预览指纹：([0-9a-f]{8})", await_token.stdout or "")
-    if not token:
-        raise H.Precondition(f"预览未给出指纹：{(await_token.stdout or '')[-200:]}")
-    bad = repair(project, "--apply", "--preview-digest", token.group(1), feed=token.group(1) + "\n")
-    if bad.returncode == 0:
-        problems.append("旧写者仍存活时仍应用成功（人工确认替代了存活事实）")
-    if writer(project) != before:
-        problems.append("存活阻断路径改动了写权记录（应零写入）")
-
-    # 旧写者已死 → 受控应用成立：代次递增 + 维护回执
-    with open(os.path.join(project, ".wf-lock"), "w", encoding="utf-8") as handle:
-        handle.write("wf-lock-v1\nholder pid=999999 start=0\n")
-    ready = repair(project)
-    token2 = _re.search(r"预览指纹：([0-9a-f]{8})", ready.stdout or "")
-    if not token2:
-        raise H.Precondition("第二次预览未给出指纹")
-    good = repair(project, "--apply", "--preview-digest", token2.group(1), feed=token2.group(1) + "\n")
+    stale_token = repair(project, "--apply", "--preview-digest", "invalid")
+    if stale_token.returncode == 0 or writer(project) != before:
+        problems.append("错误指纹没有零写入拒绝")
+    good = repair(project, "--apply", "--preview-digest", token.group(1))
     after_good = writer(project)
     if good.returncode != 0:
-        problems.append(f"旧写者停止后应用失败：{(good.stdout or good.stderr)[-160:]}")
+        problems.append(f"实际持锁结束后应用失败：{(good.stdout or good.stderr)[-160:]}")
     else:
         if after_good:
             problems.append(f"应用后维护标记仍在：{after_good}")
         journal_path = os.path.join(project, ".wf/install/maintenance.jsonl")
-        journal = [line for line in open(journal_path, encoding="utf-8").read().splitlines()
-                   if line.strip()] if os.path.isfile(journal_path) else []
-        if not journal:
+        with open(journal_path, encoding="utf-8") as handle:
+            journal = [json.loads(line) for line in handle if line.strip()]
+        if not any(row.get("changes", [{}])[0].get("path") == ".wf/.runtime/maintenance.json"
+                   for row in journal if row.get("changes")):
             problems.append("应用后没有维护回执")
     if problems:
         raise H.TargetFailure("；".join(problems))

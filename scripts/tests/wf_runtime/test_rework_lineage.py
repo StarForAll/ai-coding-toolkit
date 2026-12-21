@@ -16,7 +16,7 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import check, cli, fingerprint, tasks  # noqa: E402
+from wflib import check, cli, fingerprint, records, tasks  # noqa: E402
 
 TASK = "T"
 REWORK = "R"
@@ -36,7 +36,7 @@ class ReworkLineageTest(unittest.TestCase):
         (root / "README.md").write_text("# x\n", encoding="utf-8")
         (root / ".wf").mkdir()
         (root / ".wf/baseline.md").write_text("base\n", encoding="utf-8")
-        (root / ".wf/project-config.json").write_text("{}\n", encoding="utf-8")
+        records.write_json(root / ".wf/project-config.json", {"schema_version": 1})
         _git(root, "add", "-A")
         _git(root, "commit", "-qm", "init")
         return root, _git(root, "rev-parse", "HEAD")

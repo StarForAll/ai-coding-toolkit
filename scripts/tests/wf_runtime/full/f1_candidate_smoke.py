@@ -126,6 +126,7 @@ def run_complex_review(root):
     path = os.path.join(root, "candidate-archive.json")
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(decisions, handle, ensure_ascii=False)
+    H._wfdrive.bind_archive_fixture(task_id, path, preview=lambda argv: H.cli(PROJECT, argv))
     generation = H.generation(PROJECT)
     rc, payload = H.cli(PROJECT, ["archive", "--task", task_id, "--decision", path, "--json"],
                         sid="sess-CAND", inputs={})

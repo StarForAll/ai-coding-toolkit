@@ -907,7 +907,7 @@ def config_anchor_digest(root):
         return None
     try:
         payload = records.load_json(path)
-    except (OSError, records.RecordInvalid):
+    except (OSError, UnicodeError, records.RecordInvalid):
         payload = None
     if not isinstance(payload, dict):
         return records.H("wf-config-anchor-v1",
@@ -918,6 +918,12 @@ def config_anchor_digest(root):
 
 
 def current_anchor(ctx, task, *, classified=None):
+    _, problems = config_mod.load_project_config(ctx.root, allow_missing=True)
+    structural = [problem for problem in problems if problem.get("level") == "structure"]
+    if structural:
+        raise CheckError("WF_RECORD_INVALID", {
+            "reason": "project config is not usable for Check",
+            "problems": structural, "exits": [config_mod.RESTORE_HINT]})
     parts = anchor_parts(ctx, task, classified=classified)
     missing = [key for key, value in parts.items() if value is None and key not in ("entry_snapshot_digest",
                                                                                    "workflow_snapshot_digest")]
@@ -1270,8 +1276,11 @@ def verification_timeout(root):
     # `value_of` 对非法值返回 (None, problem)：**必须消费 problem**，否则非法配置会静默退成无界
     # （第二十五轮复审 N25-2）。
     if problem:
+        diagnostic = config_mod.diagnostic(problems) or {}
         raise CheckError("WF_RECORD_INVALID", {"reason": "invalid verification timeout config",
-                                               "detail": problem})
+                                               "detail": problem,
+                                               **({"exits": [diagnostic["recovery"]]}
+                                                  if diagnostic.get("recovery") else {})})
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
@@ -1628,7 +1637,7 @@ def declared_input_problems(ctx, verification, task=None):
 # `bin/wf.py` 为了自身转交写入的实现变量（`WF_PROJECT` 是被它显式清掉的旧转交键）。
 # 验证子进程只移除这几个名字：此前按 `WF_` 前缀整族清空，会把项目自己的 `WF_*`
 # （例如测试夹具的 `WF_TEST_MODE`）一并删掉——删除面大于注入面（2026-12-11 复核）。
-VERIFICATION_INJECTED_ENV = ("WF_PROJECT_ROOT", "WF_BOOTSTRAP", "WF_PROJECT")
+VERIFICATION_INJECTED_ENV = ("WF_PROJECT_ROOT", "WF_BOOTSTRAP", "WF_PROJECT", "WF_EXECUTOR_WARNING")
 
 
 def clean_verification_env(environ=None):
@@ -2522,7 +2531,7 @@ def baseline_approval_problems(ctx, task, delivered):
     return changed
 
 
-def _spec_coverage(ctx, task, decisions):
+def _spec_coverage(ctx, task, decisions, *, include_hints=True):
     """按「命中 ∪ 策展」逐条核实（设计稿 §6.2、§6.4）。
 
     两类事实分开处置（2026-12-01 盲审 #4）：
@@ -2555,6 +2564,42 @@ def _spec_coverage(ctx, task, decisions):
             # 机制按当前实际交付路径登记的策展事实；读取由 AI 判断，机制不再证明。
             auto_curated.append(path)
 
+    # 非法 glob 按条失效（设计稿 §6.1）：它只作 warning，不阻断合法条目/其他任务。
+    path_warnings = [item for item in unparsed if item.get("kind") == "path"]
+    # 元数据坏才可能让规则无法参与策展/读取；命中本任务或已策展的才阻断。
+    curated_set = set(curated)
+    path_problems = [item for item in unparsed
+                     if item.get("kind") == "metadata"
+                     and (item.get("matches") or item.get("path") in curated_set)]
+    rule_states = []
+    seen_problem_paths = {item.get("path") for item in path_problems}
+    for path in sorted(set(matched_paths) | curated_set):
+        rule = spec_mod.rule_status(ctx.root, path,
+                                    matched=(path in set(matched_paths)), depends=True)
+        rule_states.append(rule)
+        if rule["state"] in ("missing", "unreadable", "frontmatter_invalid",
+                             "metadata_invalid", "unroutable"):
+            if path not in seen_problem_paths:
+                path_problems.append({"path": path, "kind": "metadata",
+                                      "matches": path in set(matched_paths),
+                                      "state": rule["state"],
+                                      "problems": rule["problems"]})
+                seen_problem_paths.add(path)
+    coverage = {"matched": matched_paths, "curated": sorted(curated_set),
+                "auto_curated": auto_curated, "missing_curation": missing,
+                "unparsed": [item for item in unparsed if item.get("kind") != "path"],
+                "path_warnings": path_warnings, "path_problems": path_problems,
+                "rules": rule_states}
+    if include_hints:
+        coverage.update(spec_verification_hints(ctx, task, matched, curated_set, decisions))
+    return coverage
+
+
+def spec_verification_hints(ctx, task, matched, curated, decisions=()):
+    """只读显示规则核实状态，供 status、Check 回显和人在归档前查看。"""
+    from . import spec as spec_mod
+
+    matched_paths = [entry["path"] for entry in matched]
     metadata = {}
     for entry in matched:
         metadata[entry["path"]] = entry["metadata"]
@@ -2604,37 +2649,9 @@ def _spec_coverage(ctx, task, decisions):
                       if any(_decision_covers(decision, item["path"], plan, version)
                              and decisions_mod.canonical("acceptance_conclusion", decision.get("choice")) == "passed"
                              for item in needs)]
-    # 非法 glob 按条失效（设计稿 §6.1）：它只作 warning，不阻断合法条目/其他任务。
-    path_warnings = [item for item in unparsed if item.get("kind") == "path"]
-    # 元数据坏才可能让规则无法参与策展/读取；命中本任务或已策展的才阻断。
-    curated_set = set(curated)
-    path_problems = [item for item in unparsed
-                     if item.get("kind") == "metadata"
-                     and (item.get("matches") or item.get("path") in curated_set)]
-    rule_states = []
-    seen_problem_paths = {item.get("path") for item in path_problems}
-    for path in sorted(set(matched_paths) | curated_set):
-        rule = spec_mod.rule_status(ctx.root, path,
-                                    matched=(path in set(matched_paths)), depends=True)
-        rule_states.append(rule)
-        if rule["state"] in ("missing", "unreadable", "frontmatter_invalid",
-                             "metadata_invalid", "unroutable"):
-            if path not in seen_problem_paths:
-                path_problems.append({"path": path, "kind": "metadata",
-                                      "matches": path in set(matched_paths),
-                                      "state": rule["state"],
-                                      "problems": rule["problems"]})
-                seen_problem_paths.add(path)
-    return {"matched": matched_paths, "curated": sorted(set(curated)),
-            "period_days": days, "period_problems": period_problems,
-            # 命中且尚未策展 → 由 Check 调用方登记策展（不再要求单独 task-curate）
-            "auto_curated": auto_curated,
-            "missing_curation": missing, "needs": needs,
-            "stale_curated": stale_curated, "unresolved": unresolved,
-            "unparsed": [item for item in unparsed if item.get("kind") != "path"],
-            "path_warnings": path_warnings,
-            "path_problems": path_problems, "config_problems": config_problems,
-            "rules": rule_states,
+    return {"period_days": days, "period_problems": period_problems,
+            "needs": needs, "stale_curated": stale_curated, "unresolved": unresolved,
+            "config_problems": config_problems,
             "evidence": [{"subject": decision.get("subject"), "at": decision.get("at"),
                           "choice": decision.get("choice")} for decision in decisions_used]}
 
@@ -2861,7 +2878,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               reason="task baseline head is unreachable",
                               exits=["只读核对记录锚点（wf inspect / status）后由人裁决",
                                      "确认基线被重写后重做本任务的锚点/检查",
-                                     "如属历史迁移，先 repair 核旧写者与记录来源"]))
+                                     "如属历史迁移，先按 inspect 核对记录来源与 Git 锚点"]))
     # Check 兜底已策展 spec 的 frontmatter 可解析；覆盖面的 missing/path_problems
     # 由 `_spec_coverage` 另行给出（同一判据不重复实现）。
     from . import spec as spec_mod
@@ -2984,7 +3001,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                              {"reason": "run record missing for the task's instance",
                               "run_id": task.get("run_id"),
                               "exits": ["先恢复/补齐实例记录（`wf repair`）后重试",
-                                        "或由人确认旧写者已停止后按 §5.5 核对工作区与记录"]})
+                                        "或由人确认维护进程已结束后按 §5.5 核对工作区与记录"]})
         # 出口的可执行性由**会话绑定形态**决定（第二十四轮 F24-3）：run 绑定的会话用
         # `run pause`（动作来源记录不需要手工释放）；task 绑定的会话用 `stop`/`task-pause`。任务形态
         # （run_id / sequence_changes）只作关联事实，不能替代绑定事实。
@@ -3052,7 +3069,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                                      "`escalated` 会进待决并在归档口阻断）：裁决只决定由谁处置，"
                                      "仍走上一出口把该路径移出登记",
                                      "持有方会话已不在（终端关闭/会话结束）：直接带 `--task <id>` 接着做该任务（不需要接管动作）"
-                                     "（旧绑定留档）后按上一出口处置该路径；绑定历史不明确时 `wf repair` 核对",
+                                     "（历史对象事实）后按上一出口处置该路径；绑定历史不明确时 `wf repair` 核对",
                                      # 最轻的一条（2026-12-08 盲审 P2）：路径不在本任务批准面内时，
                                      # 一条排除声明就够，不必去动另一个会话的对象。
                                      "这些路径本就不该由本任务处置（例如通配触碰面把它带进来的）："

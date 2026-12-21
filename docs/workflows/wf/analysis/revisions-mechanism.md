@@ -609,3 +609,43 @@
 2026-12-18 第七轮审查修正：发行清单 `compatibility.record_versions` 与运行时代码对齐——`task`/`run` 为 `{read:[2], write:2}`，`installation`/`config`/`spec` 为 `{read:[1], write:1}`，删除已退役的 `binding`/`preparation`/`writer`；机制稿与实现稿同步。运行时旧 schema 只读 legacy 分支仍按 D1 人裁保留，审查提出的“彻底删除旧 schema 识别/只读展示”未自动采纳。
 
 2026-12-18 第八轮审查修正：明确 `compatibility.record_versions.read` 只声明正常读写/审查/推进支持的版本，`status`/`inspect` 对旧 schema 的只读 legacy 诊断不是兼容支持、不计入 `read`；机制稿与实现稿同步。旧 review 回退审计：`finding_id or id` 为当前最小主会话复核可选键，`not checks` 对应当前无复核记录状态，旧五轴/旧协议兼容已删除。旧 schema 只读展示仍按 D1 人裁保留。
+
+## 退役机制存档（原机制稿 §13）
+
+> 本节只作历史记录；不构成当前实现要求，也不描述读取路径。当前语义以正文与设计稿为准。**2026-12-12 起，`writer.json`、`.wf/session-bindings/`、`activation` 与旧审查协议（`wf-review-v1`）的历史文件不再被任何入口解析**：保留原文件不删，只作运行态/归档残留事实。
+
+### 13.1 旧写权、会话绑定与 writer 状态转换（2026-12-12 前）
+
+> 以下状态转换只描述**历史记录**；写权与绑定状态不参与任何业务写入或对象定位，`held`/`recovering`/`idle` 都不阻断任务或实例的推进。**运行时没有 `writer acquire/release/handover` 调用方，也没有绑定读取；不要按本表实现或要求取得写权**；旧文件不再被解析。
+
+| 操作 | 锁内前置 | 持久结果 | 失败/重入 |
+|---|---|---|---|
+| acquire | idle、显式对象/创建身份及本文 §6.1 接续资格成立、工作区允许该对象、无未恢复动作 | generation+1，held、holder；首次绑定由 `bind` 可选写入，不参与 acquire | 原范围不一致（WIP 不再阻断） |
+| checkpoint | held 且类别/id/generation/范围匹配 | 更新检查点，代次不变，保留维护回执 | 代次只作诊断；旧代次不拒绝业务写 |
+| release | 原 holder 匹配、对象暂停/终态或准备结束、交接/WIP 已核 | generation+1，idle，holder=null，保留历史绑定/回执 | 工作区未处置则不称释放 |
+| handover.begin | 旧会话持有、人确认接收者与同对象/准备范围、进度/暂停/WIP 处置已保存但尚未普通 release；接收方在项目内无附件时默认拒绝（防 key 转抄错误），只有 `--allow-unverified-receiver` 显式承担不可核风险才继续 | generation+1，recovering；保存 handover，旧代次失效 | 中间态只作诊断，不阻断业务写 |
+| handover.cancel | 发起方在 recovering、接手方尚未 accept | generation+1，清空 handover、回 idle；接收者不能再 accept | 非发起方或已接收后拒绝（已接收只能 repair） |
+| maintenance.acquire | 人预览确认、旧写者已停止、工作区符合维护前置 | generation+1，held、maintenance holder | 未结维护组同路径冲突先处置 |
+| recover | 人确认旧写者停止与可恢复事实，代次/范围可证明；**会话持有者探测判死**（优先 `holder.session_anchor`，无锚回退 `holder.process`）时免人确认 | 在原代次上递增，保持恢复中直到动作补齐/授予；探测判死的会话持有由 acquire 内联复位（回执 origin=auto-probe） | 无法证明则保留诊断和独立卸载出口 |
+
+generation 在每次撤销和授予时变化；handover 保存失效代次供核对，交接中断由 repair 清空交接并恢复空闲（不另设工具内 stale 分支）；正常释放后再 acquire 是新路径，不复用显式接收许可。缓存中的 generation 只能用于比对，不能反写 writer。缺 writer 或缺锁且有既有记录不视为首次安装。
+
+**定义校验（2026-12-11 收敛）**：准备记录已退役——`definition validate` 只读文件做静态校验，不写 `.wf/preparations/`（R12：该目录也不再算项目数据）、不需要 preparation scope、也不是 `run create` 的前置。旧目录与旧记录（含 `authorization`/`scope_paths`/`retained_wip`）只读忽略：不写、不迁移、不参与门禁；`run create` 不要求准备记录，仍由人确认确切版本/输入/步骤适用性（`--creation` 的 `definition_digest` 与当前文件一致），创建不再自动绑定（`bind` 已退役，可选提示也不写）。
+
+### 13.2 debug-ruling 裁定与倍数（2026-12-07 前）
+
+> **当前生效语义（2026-12-12，阶段 B / R3）**：`debug-ruling` 裁定与人工调试声明链（`debug_declarations` 的 counted/dedupe_refs）**整体退役**——重复失败只由两源记录计数（`check_history` + `execution.verification_runs`，见 `gates.merged_failures`），`debug_repeat` 仍是只作诊断提醒的投影，不产生裁定、倍数或复盘 required。本章其余文字只描述旧记录形状与为什么不再读它，不构成当前实现要求；旧记录字段原样保留但不消费。
+
+旧裁定条目位于 `execution.human_decisions`，`subject` 形如 `debug-ruling-<verification_id>-<multiple>`，`choice` 取“同一问题”/“不同问题”，`reason` 记依据与证据引用；`multiple` 为同一 verification_id 的 failed 合并累计跨过的整数倍序号。旧口径按**覆盖**语义：一条裁定覆盖它之前（含自身）的全部倍数，判定取已到场且已裁定的最大倍数；写入口禁止未来倍数；未裁定倍数只作 `debug_repeat` 诊断提醒（`covers` 列出一次性覆盖的区间），不阻断归档；判“同一问题”的倍数转正为复盘触发事实（复盘 required），判“不同问题”只留痕并由 `archive --draft` 的 `facts.debug_ruled_different` 投影。`task-check --decision` 曾按严格阈值校验倍数（阈值非法即拒绝），该严格路径随裁定退役一并移除；`debug_repeat_threshold` 现在只服务诊断提醒，非法值降级为 `unavailable`。
+
+旧记录读取：`gates.debug_repeat_triggers()` 返回空集合；`cli.py` 的帮助明示 `debug-ruling` 已退役、`task-check --decision` 不再接受该用法。2026-12-12（阶段 B，R3）起人工调试声明链整体退役：`tasks._apply_debug_inputs()`、`_structured_debug_declaration()`、`_debug_idempotency_key()`、`_evidence_exists()` 与 `tasks.retrospective_evidence_problems()` 均已删除，旧记录里的 `execution.debug_declarations` 与 `debug-ruling-*` 条目原样保留但不再被读取；复盘门禁 `task.retrospective-done` 不再核旧裁定的 `evidence_refs`。旧定义校验曾把 `debug-ruling-` 列为 human_points 保留前缀，2026-12-10 起只保留 `plan-q-`。
+
+## 已移出运行期的原因码（1B 人裁）
+
+原义、档位和出口来自 `wf-v0.0.90` 所登记的发行码表。以下条目仅供作者查阅，码值留作历史保留，不再分配。
+
+- `WF_ACTION_PENDING`（blocked）。2026-12-11 收敛：未结案动作统一报 WF_ACTION_INCOMPLETE；当前入口不再产生此码，旧输出按原语义读取。原出口：原会话续做未结案动作，或走受控恢复；禁止：不另生成重复对象；不重放业务副作用。
+- `WF_DELETE_NOT_AUTHORIZED`（blocked）。2026-12-13 人裁（Q1）：2026-12-07「K6 删除收窄到无历史数据」之后，archive/stop/task-abandon 三个提交入口都先跑『授权必须覆盖每个路径』，本码的判据再过滤已被授权覆盖的路径，交集恒空 → 不可达。码表保留以解释旧记录；`authorize record choice=delete` 仍可留痕，但提交面没有门禁消费它。原出口：已退役：提交面不再要求第二份删除确认——提交授权（finish/stop/task-abandon 的 commit 条目 subject）覆盖每个路径即可；未覆盖路径由 WF_WIP_UNRESOLVED / WF_COMMIT_NOT_AUTHORIZED 拦；禁止：先删后确认不生效；不捎带授权外路径。
+- `WF_IDENTITY_UNRESOLVED`（needs_decision）。2026-12-12 入口不再产生该码（R6）；码表保留以解释旧记录。原出口：已退役：带显式 `--task`/`--run` 重跑；不猜对象；禁止：不猜环境变量；不回退默认指针；不伪造对象记录。
+- `WF_NOT_ENABLED`（blocked）。2026-12-08 会话启用/自动身份门退役；仅旧协议路径兼容，显式对象不依赖。原出口：已退役：码表保留以解释旧记录；带显式 `--task`/`--run` 重跑；禁止：不伪造启用/绑定记录。
+- `WF_REPO_RULES_NOT_AUTHORIZED`（blocked）。2026-12-13 人裁（Q1）先退役提交入口的第二道门禁；同一天由人进一步裁定**彻底退役** `authorize record choice=repo_rules`（不再有该记录类型、草稿条目、范围特例与预览投影）。码表保留以解释旧记录；旧 `authorization-repo_rules.json` 只是历史运行态，不读、不迁移。。原出口：已退役：规则文件随提交授权一并确认——commit 条目 subject 覆盖该路径即足够；未覆盖路径由 WF_WIP_UNRESOLVED / WF_COMMIT_NOT_AUTHORIZED 拦；禁止：已退役：不恢复 repo_rules 记录通道、不据旧记录放行；规则文件随本次提交授权覆盖即可。

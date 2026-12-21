@@ -50,7 +50,15 @@ def task_with(root, rounds):
         imported.append({"round": round_no, "slot": slot, "agent": slot,
                          "report_path": relative, "report_digest": digest,
                          "anchor": {"check_anchor": "sha256:x"}})
-    return {"id": "t1", "reviews": {"imported": imported, "dispositions": []}}
+    reports_by_round = {}
+    for round_no, slot, findings in rounds:
+        reports_by_round.setdefault(round_no, []).extend(
+            {"slot": slot, "finding_id": finding["id"], "check": "verified"}
+            for finding in findings)
+    return {"id": "t1", "reviews": {
+        "imported": imported, "dispositions": [],
+        "main_reviews": [{"round": round_no, "finding_review": entries}
+                         for round_no, entries in reports_by_round.items()]}}
 
 
 BLOCKING = [{"id": "f1", "severity": "blocking", "assertion_ref": "a1"}]
@@ -69,7 +77,7 @@ class FindingIdentityTest(unittest.TestCase):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s1", BLOCKING)])
         task["reviews"]["dispositions"] = [
             {"finding_id": "f1", "decision": "resolved", "reason": "第 1 轮已修",
-             "recheck_by": "human:xzc", "round": 1, "slot": "s1"}]
+             "recheck_by": "human:xzc", "round": 1, "slot": "s1", "check_id": "c1"}]
         result = review.open_findings(self.ctx, task)
         self.assertEqual([(item["round"], item["slot"], item["finding_id"])
                           for item in result["blocking"]], [(2, "s1", "f1")])
@@ -88,7 +96,7 @@ class FindingIdentityTest(unittest.TestCase):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s1", BLOCKING)])
         task["reviews"]["dispositions"] = [
             {"finding_id": "f1", "decision": "resolved", "reason": "第 2 轮已修",
-             "recheck_by": "human:xzc", "round": 2, "slot": "s1"}]
+             "recheck_by": "human:xzc", "round": 2, "slot": "s1", "check_id": "c2"}]
         result = review.open_findings(self.ctx, task)
         self.assertEqual([item["round"] for item in result["blocking"]], [1])
         self.assertEqual([item["round"] for item in result["closed"]], [2])
@@ -97,7 +105,7 @@ class FindingIdentityTest(unittest.TestCase):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s1", BLOCKING)])
         task["reviews"]["dispositions"] = [
             {"finding_id": "f1", "decision": "resolved", "reason": "已修",
-             "recheck_by": "human:xzc", "round": 1, "slot": "s1"}]
+             "recheck_by": "human:xzc", "round": 1, "slot": "s1", "check_id": "c1"}]
         closed = {(item["round"], item["slot"]): item["closed"]
                   for item in review.all_findings(self.ctx, task)}
         self.assertTrue(closed[(1, "s1")])

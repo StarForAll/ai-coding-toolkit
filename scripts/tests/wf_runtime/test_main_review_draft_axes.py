@@ -54,7 +54,8 @@ class MainReviewDraftReportAxesTest(unittest.TestCase):
         projected = draft["report_axes"]["dsh"]
         self.assertEqual(projected[review.REVIEW_AXES[0]], "uncovered")
         self.assertEqual(projected[review.REVIEW_AXES[1]], "pass")
-        self.assertEqual(result["report_axes"], draft["report_axes"])
+        self.assertEqual(result["draft"]["report_axes"], draft["report_axes"])
+        self.assertNotIn("report_axes", result)
 
     def test_minimal_draft_carries_only_blocking_findings_and_verdict_slot(self):
         """默认骨架是最小复核：verdict 空、findings 只列 blocking、不带五轴/ reliance。"""

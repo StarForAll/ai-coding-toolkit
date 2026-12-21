@@ -227,8 +227,8 @@ start(task6, gen6, sid)
 check(task6, gen6, sid, pass_notes(sid, task6))
 wf(["task-knowledge", "--task", task6, "--decision", "no-update", "--json"], {}, sid)
 rc, payload, out = wf(["archive", "--task", task6, "--decision",
-                       decision_file(wfdrive.temp("cp1_a18_archive.json"), [dec(f"finish {task6}", "finish", d6),
-                                                                   dec("src/a18.txt", "commit", d6)]),
+                       wfdrive.bind_archive_fixture(task6, decision_file(wfdrive.temp("cp1_a18_archive.json"), [dec(f"finish {task6}", "finish", d6),
+                                                                   dec("src/a18.txt", "commit", d6)])),
                        "--json"], {}, sid)
 rec("A18 降级缺证据阻断", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SEMANTIC_DECISION")

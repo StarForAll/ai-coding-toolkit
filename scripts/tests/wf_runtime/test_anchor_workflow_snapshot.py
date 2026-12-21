@@ -57,7 +57,7 @@ class WorkflowSnapshotTest(Harness):
     def test_plain_task_keeps_the_key_optional(self):
         self.assertIsNone(check.workflow_snapshot_digest(self.ctx, self.task()))
         (self.root / ".wf" / "baseline.md").write_text("基线", encoding="utf-8")
-        (self.root / ".wf" / "project-config.json").write_text("{}", encoding="utf-8")
+        records.write_json(self.root / ".wf" / "project-config.json", {"schema_version": 1})
         task = dict(self.task(), plan={"version": "v1", "acceptance_digest": "sha256:a"})
         with mock.patch.object(check, "object_paths", return_value=[]), \
                 mock.patch.object(check, "spec_versions", return_value=[]), \
@@ -114,7 +114,7 @@ class VerificationInputsTest(Harness):
 
     def test_current_anchor_tracks_the_input_file(self):
         (self.root / ".wf" / "baseline.md").write_text("基线", encoding="utf-8")
-        (self.root / ".wf" / "project-config.json").write_text("{}", encoding="utf-8")
+        records.write_json(self.root / ".wf" / "project-config.json", {"schema_version": 1})
         (self.root / "fixture.txt").write_text("one", encoding="utf-8")
         task = self.task_with_inputs()
         with mock.patch.object(check, "object_paths", return_value=[]), \

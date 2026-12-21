@@ -36,6 +36,17 @@ def set_executor(project, value):
         handle.write(f"\npython_executable = {value}\n")
 
 
+def select_local_executor(module, project, executable, *, global_python=None):
+    directory = os.path.dirname(module.global_config_path())
+    os.makedirs(directory, exist_ok=True)
+    config = {"schema_version": 1,
+              "project_executors": {os.path.realpath(project): executable}}
+    if global_python:
+        config["python_executable"] = global_python
+    with open(module.global_config_path(), "w", encoding="utf-8") as handle:
+        json.dump(config, handle)
+
+
 def set_project_id(project, value):
     config_path = os.path.join(project, ".wf/project-config.json")
     config = json.load(open(config_path, encoding="utf-8"))

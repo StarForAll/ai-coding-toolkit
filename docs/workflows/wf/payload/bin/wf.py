@@ -48,14 +48,31 @@ def fail(code, facts, exit_hint, json_mode=False, exit_code=1, tier="blocked"):
     return exit_code
 
 
+_INVALID_CONFIG = object()
+
+
+def _config_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate key: {key}")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value):
+    raise ValueError(f"non-finite number: {value}")
+
+
 def read_json(path):
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
+            payload = json.load(handle, object_pairs_hook=_config_pairs, parse_constant=_invalid_constant)
+            return payload if isinstance(payload, dict) else _INVALID_CONFIG
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
-        return {"__invalid__": True}
+        return _INVALID_CONFIG
 
 
 def user_dir():
@@ -138,6 +155,8 @@ def probe_version(candidate, retries=1):
             if attempt < retries:
                 continue
             return None
+        if result.returncode:
+            return None
         text = (result.stdout or "") + (result.stderr or "")
         match = re.search(r"Python\s+(\d+)\.(\d+)(?:\.(\d+))?", text)
         if not match:
@@ -157,73 +176,18 @@ def project_config_path(root):
     return os.path.join(root, ".wf", "project-config.json")
 
 
-def resolve_candidate(root, scope=None):
-    """解析顺序：项目键 → 全局键 → 系统 python3；返回 (scope, config_value, candidate)。
-
-    配置非法不回退：空串、非绝对路径的全局键、损坏的 JSON 都按配置错误阻断（机制稿 §8.2）。
-    """
-    config = read_json(project_config_path(root))
-    if isinstance(config, dict) and "__invalid__" in config:
-        return None, None, ("project config is invalid JSON", "WF_EXECUTOR_UNCONFIRMED")
-    if config is not None and not isinstance(config, dict):
-        return None, None, ("project config is not a JSON object", "WF_EXECUTOR_UNCONFIRMED")
-    project_value = (config or {}).get("python_executable")
-    if project_value == "":
-        return None, None, ("project python_executable is empty (invalid configuration)",
-                            "WF_EXECUTOR_UNCONFIRMED")
-    if project_value is not None and not isinstance(project_value, str):
-        return None, None, ("project python_executable must be a string", "WF_EXECUTOR_UNCONFIRMED")
-    if scope in (None, "project") and project_value:
-        # 有效项目配置优先：不去读全局层，损坏的全局键也就不再阻断它
-        return "project", project_value, None
-    global_config = read_json(global_config_path())
-    if isinstance(global_config, dict) and "__invalid__" in global_config:
-        return None, None, ("global config is invalid JSON", "WF_EXECUTOR_UNCONFIRMED")
-    global_value = global_config.get("python_executable") if isinstance(global_config, dict) else None
-    if global_value is not None and not isinstance(global_value, str):
-        return None, None, ("global python_executable must be a string", "WF_EXECUTOR_UNCONFIRMED")
-    if global_value == "":
-        return None, None, ("global python_executable is empty (invalid configuration)",
-                            "WF_EXECUTOR_UNCONFIRMED")
-    if global_value is not None and not os.path.isabs(global_value):
-        return None, None, ("global python_executable must be an absolute path", "WF_EXECUTOR_UNCONFIRMED")
-    if scope == "project":
-        if not project_value:
-            return None, None, ("project python_executable is not set", "WF_PATH_INVALID")
-        return "project", project_value, None
-    if scope == "global":
-        if not global_value:
-            return None, None, ("global python_executable is not set", "WF_PATH_INVALID")
-        return "global", global_value, None
-    if scope == "system":
-        located = shutil.which("python3")
-        if not located:
-            return None, None, ("system python3 not found", "WF_CAPABILITY_UNAVAILABLE")
-        return "system", located, None
-    if project_value:
-        return "project", project_value, None
-    if global_value:
-        return "global", global_value, None
-    located = shutil.which("python3")
-    if not located:
-        return None, None, (
-            "system python3 missing and neither project nor global key is set",
-            "WF_CAPABILITY_UNAVAILABLE",
-        )
-    return "system", located, None
-
-
+def resolve_candidate(root):
+    """作者侧探针沿用实际运行期的解析。"""
+    scope, candidate, _warning, error = resolve_runtime_executor(os.path.realpath(root))
+    return scope, candidate, error
 
 
 def candidate_path(root, config_value):
-    """配置值 → 可执行路径；项目相对值不得越出项目根（设计稿 §1.6）。"""
-    if not isinstance(config_value, str) or not config_value:
-        return None, ("python_executable must be a non-empty string", "WF_EXECUTOR_UNCONFIRMED")
-    if os.path.isabs(config_value):
-        return os.path.realpath(config_value), None
-    joined = os.path.realpath(os.path.join(os.path.abspath(root), config_value))
-    root_real = os.path.realpath(os.path.abspath(root))
-    if joined != root_real and not joined.startswith(root_real + os.sep):
+    """候选的绝对启动路径，保留 venv 链接语义。"""
+    if not isinstance(config_value, str) or not config_value or "\0" in config_value:
+        return None, ("python_executable must be a non-empty path", "WF_EXECUTOR_UNCONFIRMED")
+    joined = os.path.abspath(os.path.join(root, config_value))
+    if not os.path.isabs(config_value) and os.path.commonpath((root, joined)) != root:
         return None, ("project python_executable escapes project root", "WF_PATH_INVALID")
     return joined, None
 
@@ -236,6 +200,78 @@ def executor_ready(root, scope, config_value, candidate):
 
 
 MIN_PYTHON = (3, 11)
+
+
+EXECUTOR_RECOVERY = (
+    "项目键失效时，用已核实的 Python >= 3.11 启动 "
+    ".wf/bin/repair.py --unset-python-executable 预览，确认后加 --apply --preview-digest <指纹>；"
+    "本机信任或全局键失效由人修正 ~/.wf/config.json；系统 Python 缺失则先安装。"
+    "本机已选定的解释器失效时停止。"
+)
+
+
+def resolve_runtime_executor(root):
+    """项目键是建议。只在本机配置独立列出同一启动路径时才选用。"""
+    host_path = os.path.realpath(global_config_path())
+    if os.path.commonpath((root, host_path)) == root:
+        return None, None, None, ("user executor configuration must be outside the project",
+                                    "WF_EXECUTOR_UNCONFIRMED")
+    host_config = read_json(host_path)
+    project_config = read_json(project_config_path(root))
+    # A damaged project file cannot supply an executor recommendation. Runtime
+    # readers report the damage and reject decisions that depend on its values.
+    declared = (isinstance(project_config, dict)
+                and type(project_config.get("schema_version")) is int
+                and project_config["schema_version"] == 1
+                and "python_executable" in project_config)
+    value = project_config.get("python_executable") if declared else None
+    suggested, problem = candidate_path(root, value) if declared else (None, None)
+    trusted = host_config.get("project_executors", {}) if isinstance(host_config, dict) else {}
+    if not isinstance(trusted, dict):
+        return None, None, None, ("project_executors must be an object in the user configuration",
+                                    "WF_EXECUTOR_UNCONFIRMED")
+    local_path = trusted.get(root)
+    if local_path is not None and (not isinstance(local_path, str) or not os.path.isabs(local_path) or "\0" in local_path):
+        return None, None, None, ("project_executors entry must be an absolute path",
+                                    "WF_EXECUTOR_UNCONFIRMED")
+    # Compare the configured invocation path. A venv's symlink is part of what the user trusts.
+    if suggested is not None and local_path == suggested:
+        return "project", local_path, None, None
+
+    # 直接读用户层，避免未信任的项目建议参与选择或触发版本探测。
+    if host_config is _INVALID_CONFIG:
+        return None, None, None, ("global config is not a readable JSON object",
+                                    "WF_EXECUTOR_UNCONFIRMED")
+    global_value = (host_config or {}).get("python_executable")
+    if global_value is not None:
+        if not isinstance(global_value, str) or not os.path.isabs(global_value) or "\0" in global_value:
+            return None, None, None, ("global python_executable must be an absolute path",
+                                        "WF_EXECUTOR_UNCONFIRMED")
+        scope, selected = "global", global_value
+    else:
+        scope, selected = "system", None
+        for path in os.get_exec_path():
+            if not os.path.isabs(path) or os.path.commonpath((root, os.path.realpath(path))) == root:
+                continue
+            found = shutil.which("python3", path=path)
+            if found and os.path.commonpath((root, os.path.realpath(found))) != root:
+                selected = found
+                break
+        if not selected:
+            return None, None, None, ("system python3 missing and no local executor is configured",
+                                        "WF_CAPABILITY_UNAVAILABLE")
+    warning = None
+    if declared:
+        warning = {"area": "executor", "scope": scope, "selected": selected,
+                   "project_candidate": suggested,
+                   "message": "项目解释器建议没有匹配本机信任，本次使用用户级或系统解释器；"
+                              "如需采用项目建议，由人在 ~/.wf/config.json 的 project_executors 中"
+                              "登记项目真实根路径与已核实解释器的绝对启动路径"}
+        if problem:
+            warning["reason"] = problem[0]
+        else:
+            warning["project_executors_entry"] = {root: suggested}
+    return scope, selected, warning, None
 
 
 def main(argv):
@@ -297,32 +333,27 @@ def main(argv):
         env["PYTHONPATH"] = lib_dir
         env["WF_PROJECT_ROOT"] = root
         env["WF_BOOTSTRAP"] = "1"
+        env.pop("WF_EXECUTOR_WARNING", None)
         os.execve(sys.executable, [sys.executable, entry] + rest, env)
-    scope, config_value, error = resolve_candidate(root)
+    scope, candidate, warning, error = resolve_runtime_executor(root)
     if error:
-        return fail(error[1], {"detail": error[0]}, "按出口修正配置后重入；不静默回退低优先级解释器", json_mode)
-    candidate, path_error = candidate_path(root, config_value)
-    if path_error:
-        return fail(path_error[1], {"detail": path_error[0], "config_value": config_value},
-                    "项目键须为项目内相对路径或绝对路径；不自动改写配置", json_mode)
+        return fail(error[1], {"detail": error[0]}, EXECUTOR_RECOVERY, json_mode)
     if not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
         return fail(
             "WF_EXECUTOR_UNCONFIRMED",
             {"candidate": candidate, "scope": scope, "reason": "configured interpreter unusable"},
-            "按项目/全局 python_executable 键修正路径，或安装 Python >= 3.11 后重入",
+            EXECUTOR_RECOVERY,
             json_mode,
         )
-    if not executor_ready(root, scope, config_value, candidate):
+    if not executor_ready(root, scope, candidate, candidate):
         return fail(
             "WF_EXECUTOR_UNCONFIRMED",
             {
                 "candidate": candidate,
                 "scope": scope,
-                "config_value": config_value,
                 "reason": "interpreter --version probe failed",
             },
-            "修正项目/全局 python_executable 键，或安装 Python >= 3.11 后重入；"
-            "确认元组机制已移除（2026-12-05），无需再找确认记录",
+            EXECUTOR_RECOVERY,
             json_mode,
         )
     lib_dir = os.path.join(root, ".wf", "lib")
@@ -339,8 +370,16 @@ def main(argv):
     env["WF_PROJECT_ROOT"] = root
     env["WF_BOOTSTRAP"] = "1"
     env.pop("WF_PROJECT", None)
+    env.pop("WF_EXECUTOR_WARNING", None)
+    if warning:
+        env["WF_EXECUTOR_WARNING"] = json.dumps(warning, ensure_ascii=False)
     argv_out = [candidate, entry] + rest
-    os.execve(candidate, argv_out, env)
+    try:
+        os.execve(candidate, argv_out, env)
+    except OSError as exc:
+        return fail("WF_EXECUTOR_UNCONFIRMED",
+                    {"candidate": candidate, "scope": scope, "reason": str(exc)},
+                    EXECUTOR_RECOVERY, json_mode)
 
 
 if __name__ == "__main__":

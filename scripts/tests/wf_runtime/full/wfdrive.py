@@ -542,6 +542,27 @@ def write_notes(path, body=None, inputs=None, task_id=None):
     return path
 
 
+def bind_archive_fixture(task_id, decision_path, inputs=None, *, preview=None):
+    """在用例展示/确认时取公开草稿的内容摘要，保留用例自己的授权范围。"""
+    argv = ["archive", "--task", task_id, "--draft", "--json"]
+    if preview is None:
+        rc, payload, output = run(argv, inputs=inputs, show=False)
+    else:
+        rc, payload = preview(argv)
+        output = payload
+    if rc:
+        raise RuntimeError(f"archive fixture preview failed: {output}")
+    finish = next(item for item in payload["facts"]["draft"] if item["choice"] == "finish")
+    with open(decision_path, encoding="utf-8") as handle:
+        entries = json.load(handle)
+    for entry in entries:
+        if entry.get("choice") == "finish":
+            entry["object_digest"] = finish["object_digest"]
+    with open(decision_path, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle, ensure_ascii=False, indent=2)
+    return decision_path
+
+
 def run(args, inputs=None, show=True):
     """跑一次公开 CLI：`inputs` 走信封；会话身份参数已随机制退役。"""
     args = [str(item) for item in args]

@@ -169,6 +169,9 @@ class UsageValidationTest(unittest.TestCase):
     def test_unknown_flag_is_rejected(self):
         self.assertEqual(self._dispatch(["stop", "--prevew"]), "WF_USAGE_INVALID")
 
+    def test_removed_status_deep_flag_is_rejected(self):
+        self.assertEqual(self._dispatch(["status", "--deep"]), "WF_USAGE_INVALID")
+
     def test_unknown_subcommand_is_rejected(self):
         self.assertEqual(self._dispatch(["writter", "acquire"]), "WF_USAGE_INVALID")
 

@@ -335,16 +335,15 @@ class CrossRoundClosureTest(unittest.TestCase):
     def test_later_round_acceptance_without_evidence_is_rejected(self):
         problems = review.verified_closure_problems(
             [self._disposition()], None, {self.KEY: "main"}, 2,
-            main_checks={self.KEY: "unable"}, current_dispositions=[self._disposition()])
+            main_checks={self.KEY: "unable"})
         self.assertIn("verified finding closure requires evidence_refs",
                       json.dumps(problems, ensure_ascii=False))
 
     def test_later_round_acceptance_with_evidence_passes(self):
         problems = review.verified_closure_problems(
-            [self._disposition(evidence_refs=["v:v1"])], None, {self.KEY: "main"}, 2,
+            [self._disposition(evidence_refs=["v:v1"], check_id="c2")], None, {self.KEY: "main"}, 2,
             main_checks={self.KEY: "unable"},
-            evidence_check=lambda refs, check_id=None, finding_key=None: [],
-            current_dispositions=[self._disposition(evidence_refs=["v:v1"])])
+            evidence_check=lambda refs, check_id=None, finding_key=None: [])
         self.assertEqual(problems, [])
 
 
@@ -455,15 +454,15 @@ class DecideMainReviewTest(DecideHarness):
             self.decide(main_review=self.main_review(
                 axes={axis: "uncovered" for axis in review.REVIEW_AXES}))
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        self.assertEqual(caught.exception.facts["covered"], [])
-        self.assertEqual(sorted(caught.exception.facts["uncovered"]), sorted(review.REVIEW_AXES))
+        self.assertEqual(caught.exception.facts["covered_by"], {})
+        self.assertEqual(sorted(caught.exception.facts["uncovered_axes"]), sorted(review.REVIEW_AXES))
 
     def test_partial_gap_needs_a_human_decision(self):
         self.stage({**AXES, "contract": "uncovered"})
         with self.assertRaises(review.ReviewError) as caught:
             self.decide(main_review=self.main_review(axes={"contract": "uncovered"}))
         self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        self.assertEqual(caught.exception.facts["uncovered"], ["contract"])
+        self.assertEqual(caught.exception.facts["uncovered_axes"], ["contract"])
 
     def test_accepted_gap_allows_a_verdict_and_is_recorded(self):
         self.stage({**AXES, "contract": "uncovered"})
@@ -757,6 +756,28 @@ class DecideMainReviewTest(DecideHarness):
             self.decide(main_review=main)
         self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
         self.assertIn("no longer exists", json.dumps(caught.exception.facts, ensure_ascii=False))
+
+    def test_unbound_closure_stays_open_until_resubmitted_with_current_check(self):
+        finding = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",
+                   "location": "pkg/a.py:1", "assertion_ref": "a:1"}
+        self.stage({**AXES}, findings=[finding], per_slot={"s2": {"findings": []}})
+        task = records.load_json(self.task_dir / "task.json")
+        closure = {"finding_id": "f1", "round": 1, "slot": "s1", "decision": "resolved",
+                   "reason": "关闭", "recheck_by": "human:xzc", "submitted_round": 1,
+                   "evidence_refs": ["v:v1"]}
+        task["reviews"]["dispositions"] = [closure]
+        task["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
+            {"finding_id": "f1", "slot": "s1", "check": "verified", "basis": "本地复核"}]}]
+        self.assertTrue(review.open_findings(self.ctx, task)["blocking"][0]["unverified"])
+        task["reviews"].pop("main_reviews")
+        records.write_json(self.task_dir / "task.json", task)
+        with self.assertRaises(review.ReviewError) as caught:
+            self.decide()
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+        self.assertIn("lacks a Check binding", json.dumps(caught.exception.facts))
+        result, updated = self.decide(plan=[closure])
+        self.assertEqual(result["facts"]["result"]["verdict"], "pass")
+        self.assertEqual(updated["reviews"]["dispositions"][-1]["check_id"], task["check"]["id"])
 
     def test_current_closure_cannot_borrow_a_historical_pass(self):
         finding = {"id": "f1", "severity": "blocking", "class": "defect", "statement": "坏了",

@@ -77,8 +77,8 @@ wf(["task-start", "--task", task1, "--json"], {}, "sess-X1")
 wf(["task-check", "--task", task1, "--review-notes", notes("sess-X1"), "--json"], {}, "sess-X1")
 wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {}, "sess-X1")
 rc, payload, _ = wf(["archive", "--task", task1, "--decision",
-                     dfile(wfdrive.temp("r31_arch.json"), [dec(f"finish {task1}", "finish", d1),
-                                                  dec("a31/**", "commit", d1)]), "--json"],
+                     wfdrive.bind_archive_fixture(task1, dfile(wfdrive.temp("r31_arch.json"), [dec(f"finish {task1}", "finish", d1),
+                                                  dec("a31/**", "commit", d1)])), "--json"],
                     {}, "sess-X1")
 rec("R31 准备：正常归档", "WF_OK", (payload or {}).get("code"), rc == 0)
 # 还原成「终态已写、目录在活动位置、记录未提交」

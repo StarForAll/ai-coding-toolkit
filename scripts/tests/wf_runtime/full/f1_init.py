@@ -187,6 +187,7 @@ archive_decisions = [
      "choice": "commit", "reason": "授权提交本次初始化产物及其任务记录"},
 ]
 json.dump(archive_decisions, open(wfdrive.temp("decision_archive_init.json"), "w"), ensure_ascii=False, indent=2)
+wfdrive.bind_archive_fixture(task_id, wfdrive.temp("decision_archive_init.json"))
 rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("decision_archive_init.json"), "--json"], inputs)
 payload = step("archive", rc, payload)
 print("   archive:", json.dumps(payload["facts"], ensure_ascii=False)[:600])

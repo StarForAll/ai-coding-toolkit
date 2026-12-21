@@ -203,6 +203,7 @@ json.dump([{"source": "human (sess-G)", "at": at, "subject": f"finish {task_id}"
            {"source": "human (sess-G)", "at": at, "subject": ".wf/spec/**", "object_digest": digest,
             "choice": "commit", "reason": "授权提交 spec 变更"}],
           open(wfdrive.temp("spec_archive.json"), "w"), ensure_ascii=False)
+wfdrive.bind_archive_fixture(task_id, wfdrive.temp("spec_archive.json"))
 rc, payload, _ = wf(["archive", "--task", task_id, "--decision", wfdrive.temp("spec_archive.json"), "--json"], inputs)
 rec("归档", "pass", (payload or {}).get("code"), rc == 0)
 json.dump(results, open(wfdrive.temp("p5_spec_results.json"), "w"), ensure_ascii=False, indent=2)

@@ -537,10 +537,11 @@ class CliDispatchTest(GitFixture):
         self.exec_calls = []
         self.make_releases()
         code, _out = self._run(["repair", "--project", str(self.project), "--apply",
-                                "--preview-digest", "0123abcd", "--json"])
+                                "--unset-python-executable", "--preview-digest", "0123abcd", "--json"])
         self.assertEqual(code, 0)
         _path, argv, _env = self.exec_calls[0]
         self.assertEqual(argv[argv.index("--preview-digest") + 1], "0123abcd")
+        self.assertIn("--unset-python-executable", argv)
 
     def test_preview_digest_without_apply_is_rejected(self):
         self.make_releases()

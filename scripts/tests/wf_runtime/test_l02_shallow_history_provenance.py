@@ -213,13 +213,13 @@ class ScopeEvidenceTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         runner = lambda *args: git(clone, *args)  # noqa: E731
         evidence = runs._record_scope_evidence(
-            mock.Mock(root=str(clone)), run_record(head_before=repo.base, token=None), RUN_ID,
+            mock.Mock(root=str(clone)), run_record(head_before=repo.base), RUN_ID,
             runner)
         self.assertEqual(evidence["state"], "insufficient")
         self.assertIn("this checkout", evidence["reason"])
         self.assertNotIn("problem", evidence)
         self.assertIsNone(runs._record_scope_problem(
-            mock.Mock(root=str(clone)), run_record(head_before=repo.base, token=None),
+            mock.Mock(root=str(clone)), run_record(head_before=repo.base),
             RUN_ID, runner))
 
     def test_shallow_clone_that_includes_the_closing_parent_is_verified(self):
@@ -306,12 +306,20 @@ class ScopeEvidenceTest(unittest.TestCase):
         self.assertNotIn("problem", evidence)
 
     def test_legacy_extra_paths_are_insufficient_not_a_violation(self):
-        """旧记录没有 committer 令牌：额外路径无法归因，按证据不足而不是越权。"""
+        """没有结案令牌时，Git 中可见的额外路径不构成原始提交归因。"""
         repo, closing = self.make(extra="extra.txt", token=None)
         evidence = repo.evidence(repo.base, token=None)
         self.assertEqual(evidence["state"], "insufficient")
-        self.assertIn("extra.txt", evidence["extra"])
+        self.assertIn("extra.txt", git(repo.root, "show", "--format=", "--name-only", closing).stdout)
+        self.assertNotIn("commit", evidence)
+        self.assertIn("no closing provenance marker", evidence["reason"])
         self.assertNotIn("problem", evidence)
+
+    def test_legacy_subject_and_parent_do_not_prove_clean_close(self):
+        repo, _closing = self.make(token=None)
+        evidence = repo.evidence(repo.base, token=None)
+        self.assertEqual(evidence["state"], "insufficient")
+        self.assertNotIn("commit", evidence)
 
     def test_rewritten_commit_with_token_and_extra_paths_is_insufficient(self):
         """amend/rebase 保留消息 token 并混入额外路径：新格式按证据不足，不判越权。"""
@@ -338,10 +346,12 @@ class ScopeEvidenceTest(unittest.TestCase):
         settlement = runs.instance_settlement(mock.Mock(root=str(clone)), run)
         self.assertTrue(settlement["complete"])
         self.assertIsNone(settlement["record_scope_problem"])
-        self.assertEqual(settlement["record_scope_evidence"]["state"], "insufficient")
+        self.assertIsNone(settlement["record_scope_evidence"])
+        report = runs.inspect_closing(mock.Mock(root=str(clone)), run, RUN_ID)
+        self.assertEqual(report["record_scope_evidence"]["state"], "insufficient")
         view = protocol.run_view(mock.Mock(root=str(clone)), run)
         self.assertTrue(view["complete"])
-        self.assertEqual(view["record_scope_evidence"]["state"], "insufficient")
+        self.assertIsNone(view["record_scope_evidence"])
         text = protocol.next_for_run(
             {"terminal": "normal", "complete": True,
              "record_scope_evidence": {"state": "insufficient"}}, {})

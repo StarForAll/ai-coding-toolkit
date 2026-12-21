@@ -87,8 +87,8 @@ wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {},
 open(os.path.join(F, "notes.txt"), "w").write("unrelated\n")
 subprocess.run(["git", "add", "notes.txt"], cwd=F, capture_output=True)
 rc, payload, out = wf(["archive", "--task", task1, "--decision",
-                       dfile(wfdrive.temp("cp3_a6.json"), [dec(f"finish {task1}", "finish", d1),
-                                                  dec(["src/c6.txt"], "commit", d1)]),
+                       wfdrive.bind_archive_fixture(task1, dfile(wfdrive.temp("cp3_a6.json"), [dec(f"finish {task1}", "finish", d1),
+                                                  dec(["src/c6.txt"], "commit", d1)])),
                        "--json"], {}, "sess-Q1")
 rec("A6 归档成功（subject 为数组）", "pass", (payload or {}).get("code"), rc == 0)
 def show(rev):
@@ -117,8 +117,8 @@ open(os.path.join(F, "src/c6b.txt"), "w").write("c6b\n")
 wf(["task-check", "--task", task2, "--review-notes", notes("sess-Q2"), "--json"], {}, "sess-Q2")
 wf(["task-knowledge", "--task", task2, "--decision", "no-update", "--json"], {}, "sess-Q2")
 rc, payload, out = wf(["archive", "--task", task2, "--decision",
-                       dfile(wfdrive.temp("cp3_a6b.json"), [dec(f"finish {task2}", "finish", d2),
-                                                  dec("src/*.py", "commit", d2)]), "--json"],
+                       wfdrive.bind_archive_fixture(task2, dfile(wfdrive.temp("cp3_a6b.json"), [dec(f"finish {task2}", "finish", d2),
+                                                  dec("src/*.py", "commit", d2)])), "--json"],
                       {}, "sess-Q2")
 rec("A6 未覆盖交付的授权被门禁挡住", "WF_WIP_UNRESOLVED 或 WF_COMMIT_NOT_AUTHORIZED",
     (payload or {}).get("code"),
@@ -194,8 +194,11 @@ config = json.loads(backup)
 config["python_executable"] = "../outside-python3"
 json.dump(config, open(project_config, "w"), ensure_ascii=False, indent=2)
 rc, payload = status()
-rec("A9 项目键不得越出项目根", "WF_PATH_INVALID", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_PATH_INVALID")
+warnings = (payload or {}).get("warnings") or []
+rec("A9 越界项目建议只作提示", "WF_OK + executor warning", f"{(payload or {}).get('code')} exit={rc}",
+    (payload or {}).get("code") == "WF_OK" and any(
+        row.get("area") == "executor" and "escapes project root" in row.get("reason", "")
+        for row in warnings))
 
 open(project_config, "w").write("{ broken json")
 rc, payload = status()

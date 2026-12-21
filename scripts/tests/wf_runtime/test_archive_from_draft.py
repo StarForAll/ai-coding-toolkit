@@ -45,8 +45,8 @@ class ArchiveFromDraftTest(unittest.TestCase):
         with self.assertRaises(cli.CliError):
             cli._decisions_from_draft(str(path), "同意", "2026-x", source="human:test")
 
-    def test_finish_decision_may_omit_object_digest(self):
-        """archive 的 finish/commit 决定不消费 object_digest；省略不应被字段校验拒绝。"""
+    def test_decision_loader_leaves_content_check_to_archive(self):
+        """归档入口在识别原操作后核内容绑定，通用解析器保留旧重入决定。"""
         path = Path(tempfile.mkdtemp()) / "finish.json"
         path.write_text(json.dumps([{
             "source": "human:test", "at": "2026-12-03T00:00:00Z",
@@ -68,26 +68,30 @@ class ArchiveShownDraftTest(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "finish.json"
         path.write_text(json.dumps([
             {"source": "TODO human:<来源>", "at": "2026-12-08T00:00:00.000000Z",
-             "subject": "finish t-1", "choice": "finish", "reason": "TODO"},
+             "subject": "finish t-1", "choice": "finish", "reason": "TODO", "object_digest": "sha256:" + "1" * 64},
             {"source": "TODO human:<来源>", "at": "2026-12-08T00:00:00.000000Z",
-             "subject": ["src/a.py"], "choice": "commit", "reason": "TODO"},
+             "subject": ["src/a.py"], "choice": "commit", "reason": "TODO", "object_digest": ""},
         ], ensure_ascii=False), encoding="utf-8")
         captured = {}
 
         def fake_archive(ctx, args):
             captured["task"] = args.value("--task")
-            with open(args.value("--decision"), encoding="utf-8") as handle:
-                captured["decisions"] = json.load(handle)
+            captured["decisions"] = cli._decisions_from_draft(
+                args.value("--from-draft"), args.value("--quote"), args.value("--task"),
+                source=args.value("--source"))
+            captured["logs"] = args.flag("--include-check-logs")
             return {"code": "WF_OK", "facts": {}}
 
         original = tasks.cmd_archive
         tasks.cmd_archive = fake_archive
         try:
-            result = tasks._archive_with_shown_draft(None, "t-1", str(path), "同意收工", "human:test")
+            result = tasks._archive_with_shown_draft(
+                None, "t-1", str(path), "同意收工", "human:test", include_check_logs=True)
         finally:
             tasks.cmd_archive = original
 
         self.assertEqual(captured["task"], "t-1")
+        self.assertTrue(captured["logs"])
         self.assertEqual(len(captured["decisions"]), 2)
         first, second = captured["decisions"]
         self.assertEqual(first["source"], "human:test")

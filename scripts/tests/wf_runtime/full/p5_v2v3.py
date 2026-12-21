@@ -85,6 +85,7 @@ json.dump([{"source": "human (sess-C)", "at": at, "subject": f"finish {task_v2}"
            {"source": "human (sess-C)", "at": at, "subject": "docs/v2.txt", "object_digest": digest_v2,
             "choice": "commit", "reason": "授权提交 docs/v2.txt"}],
           open(wfdrive.temp("decision_v2_archive.json"), "w"), ensure_ascii=False)
+wfdrive.bind_archive_fixture(task_v2, wfdrive.temp("decision_v2_archive.json"))
 rc, payload, _ = wf(["archive", "--task", task_v2, "--decision", wfdrive.temp("decision_v2_archive.json"), "--json"],
                     {})
 commit_ok = (payload or {}).get("facts", {}).get("commit", {}).get("committed") is True

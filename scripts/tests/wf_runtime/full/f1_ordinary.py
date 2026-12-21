@@ -147,6 +147,7 @@ json.dump([
      "subject": "src/calc.py,tests/test_calc.py", "object_digest": prd_digest,
      "choice": "commit", "reason": "授权提交本任务两个交付路径"},
 ], open(wfdrive.temp("decision_archive_multiply.json"), "w"), ensure_ascii=False, indent=2)
+wfdrive.bind_archive_fixture(task_id, wfdrive.temp("decision_archive_multiply.json"))
 rc, payload, _ = wf(["archive", "--task", task_id,
                      "--decision", wfdrive.temp("decision_archive_multiply.json"), "--json"], inputs)
 payload = step("archive", rc, payload)

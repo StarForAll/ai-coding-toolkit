@@ -20,6 +20,7 @@ import subprocess
 import uuid
 
 from . import actions as actions_mod, assets, codes, decisions as decisions_mod, eligibility, records
+from . import protocol as protocol_mod
 from .paths import join
 
 RUN_SCHEMA_VERSION = eligibility.RUN_SCHEMA_VERSION
@@ -1664,18 +1665,21 @@ def _resume_run_create(ctx, key, action, text):
                                "intent": digest, "current": current,
                                "exits": ["把定义改回原版本后重入", "放弃该意图后重新 create"]})
     workflow_id = targets.get("definition")
-    creation = (action.get("inputs") or {}).get("creation")
+    inputs = action.get("inputs") or {}
+    creation = inputs.get("creation")
     if not isinstance(creation, dict):
-        # 旧动作（本批之前落盘的意图）没有固定 creation 本体：只能按最小事实续做，
-        # 并把这一点如实报告（不假装恢复到了完整输入）
-        creation = {"inputs": {}, "steps": {}, "definition_id": workflow_id,
-                    "degraded": True}
-    # 续做分支：授权取证在原始意图里（`inputs.creation` 是固定输入，授权另存 inputs.authorization）
-    resumed_authorization = (action.get("inputs") or {}).get("authorization")
+        from . import session as session_mod
+
+        raise DefinitionError(
+            "WF_RECORD_INVALID",
+            {"reason": "pending run.create intent lacks its fixed creation input",
+             "run": targets.get("run"),
+             "path": _rel(ctx.root, session_mod.runtime_path(ctx.root, key))},
+            next_="先按 `wf inspect` 核对原意图与快照；仅在确认实例记录尚未落盘后，由人备份并移走该旧意图再重新创建")
     return _advance_run_create(ctx, key, action, text, creation,
-                               workflow_id, digest, resumed_authorization,
-                               request_id=(action.get("inputs") or {}).get("request_id"),
-                               request_digest=(action.get("inputs") or {}).get("request_digest"))
+                               workflow_id, digest, inputs.get("authorization"),
+                               request_id=inputs.get("request_id"),
+                               request_digest=inputs.get("request_digest"))
 
 
 ADVANCE_STEPS = ("resolve_step", "create_or_reuse_task", "record_cursor")
@@ -1910,17 +1914,8 @@ def _skipped_result_allowed(step, result):
     choices = (point or {}).get("choices") or []
     if not choices:
         return False
-    # advance 的落盘形态是 `decision=<选项字符串>` + `decision_detail=<完整答复>`；
-    # 旧/测试形态可能是 `decision={choice:...}`。两种都按同一语义读，不能只认后者。
-    decision = result.get("decision")
-    if isinstance(decision, dict):
-        choice = decision.get("choice")
-    elif isinstance(decision, str):
-        choice = decision
-    else:
-        detail = result.get("decision_detail") or {}
-        choice = detail.get("choice") if isinstance(detail, dict) else None
-    return choice == choices[0]
+    # advance 把实际选项写为 decision 字符串，完整答复单独保存在 decision_detail。
+    return result.get("decision") == choices[0]
 
 
 def _allowed_result_kinds(step, declared, result):
@@ -3337,19 +3332,15 @@ def _record_scope_evidence(ctx, run, run_id, git):
     令牌兼容已按 D1 人裁退役。合法
     squash 不复制这枚 unindented trailer；`rebase --autosquash` 保留消息但重写提交，
     新格式下带额外路径的这类提交按证据不足处理，不能误判成越权。
-    旧记录没有令牌时，只有提交标题就是 `wf: run finish|terminate <id>`、`wf-task` trailer
-    匹配且父提交正是 `head_before` 才按旧规则归因；旧记录带授权外路径时无法与 autosquash
-    区分，按 `insufficient`。
+    缺结案令牌时无法核实原始提交来源，报 `insufficient`。
 
-    旧记录没有 `commit_grants`/`record_group` 时不追溯发明要求（`not_applicable`）。
+    缺少授权和清单时即使可读，也无法核实原始提交来源。
     提交路径一律**禁用重命名检测**：`show --name-only` 会把同 blob 的删除+新增折叠成
     `R100`，只列目标路径，越权删除会因此看不见。
     """
     closing = run.get("closing") or {}
     allowed = {str(item) for item in (closing.get("record_group") or []) if item}
     allowed |= {str(item) for item in (closing.get("commit_grants") or []) if item}
-    if not allowed:
-        return {"state": "not_applicable"}
     record_rel = f"{RUNS_REL}/{run_id}.json"
     persisted_failure = _persisted_commit_failure(run)
     resolved_failure = None
@@ -3374,6 +3365,12 @@ def _record_scope_evidence(ctx, run, run_id, git):
                     "evidence": "persisted_commit_failure",
                     "commit_failure_resolution": resolution}
         resolved_failure = resolution
+    if not allowed:
+        return {"state": "insufficient", "reason": "closing commit scope is not recorded"}
+    token = str(closing.get("close_token") or "").strip()
+    if not token:
+        return {"state": "insufficient", "reason": "record has no closing provenance marker",
+                "record": record_rel}
     # `--full-history`：合并/整合历史里不能因默认历史简化漏掉真正写入记录的那笔提交
     listed = git("rev-list", "--reverse", "--full-history", "HEAD", "--", record_rel)
     if listed.returncode != 0:
@@ -3385,10 +3382,6 @@ def _record_scope_evidence(ctx, run, run_id, git):
                 "reason": "the commit that wrote this record is not in this checkout",
                 "record": record_rel}
     boundaries = _shallow_boundaries(ctx.root)
-    closing = run.get("closing") or {}
-    token = str(closing.get("close_token") or "").strip()
-    op = "terminate" if closing.get("mode") == "abnormal" else "finish"
-    expected_subject = f"wf: run {op} {run_id}"
     candidate = None
     for sha in shas:
         blob = git("show", f"{sha}:{record_rel}")
@@ -3401,25 +3394,13 @@ def _record_scope_evidence(ctx, run, run_id, git):
         if not (isinstance(committed, dict)
                 and (committed.get("action") or {}).get("state") == "done"):
             continue
-        if token:
-            if _commit_close_token(git, sha) != token:
-                continue
-        else:
-            message = git("log", "-1", "--format=%B", sha).stdout or ""
-            subject = message.splitlines()[0].strip() if message.splitlines() else ""
-            from . import scope as scope_mod
-            if (subject != expected_subject
-                    or scope_mod.commit_trailer_task(message) != str(run_id)):
-                continue
+        if _commit_close_token(git, sha) != token:
+            continue
         candidate = sha
         break
     if candidate is None:
         return {"state": "insufficient",
-                "reason": ("the original closing commit is not in this checkout "
-                           "(history was squashed or rewritten)"
-                           if token else
-                           "no commit in this checkout records the instance as closed "
-                           "with the closing marker"),
+                "reason": "the original closing commit is not in this checkout (history was squashed or rewritten)",
                 "record": record_rel}
     parents = git("rev-list", "--parents", "-n", "1", candidate).stdout.split()[1:]
     if not parents:
@@ -3439,38 +3420,31 @@ def _record_scope_evidence(ctx, run, run_id, git):
     extra = sorted(path for path in paths if path not in allowed)
     if not extra:
         return {"state": "verified", "commit": candidate, "record": record_rel}
-    head_before = (run.get("action") or {}).get("head_before")
-    if token:
-        # 新格式提交保留用户正常身份，单靠消息 token 与父子关系无法区分"原始结案提交
-        # 越权"与"结案后合法 squash/autosquash 混入后续业务改动"；没有已保存的直接失败
-        # 事实时明确按证据不足处理，不伪造来源证明。
-        result = {"state": "insufficient", "commit": candidate, "record": record_rel,
-                  "extra": extra,
-                  "reason": ("extra paths cannot be attributed to the original closing commit: "
-                             "message token is preserved by history integration (squash/"
-                             "autosquash) and the original commit identity cannot be proven")}
-        if resolved_failure is not None:
-            result["resolved_violation"] = True
-            result["commit_failure_resolution"] = resolved_failure
-        return result
-    if not head_before or parents[0] != str(head_before):
-        return {"state": "insufficient", "commit": candidate, "record": record_rel,
-                "extra": extra,
-                "reason": ("the closing commit was not created directly on the recorded "
-                           "pre-closing HEAD (merge/squash/rebase integration): its diff "
-                           "mixes history that is not attributable to this closing")}
-    # 没有令牌/失败事实：一笔“标题与父提交都像结案提交”的提交仍可能是整合提交。
-    return {"state": "insufficient", "commit": candidate, "record": record_rel,
-            "extra": extra,
-            "reason": ("record has no closing provenance marker: extra paths cannot "
-                       "be attributed to the original closing commit (history may be "
-                       "integrated or rewritten)")}
+    # Git 历史整合可能保留消息令牌，并混入后续业务改动。只有持久化失败事实能证明违规。
+    result = {"state": "insufficient", "commit": candidate, "record": record_rel,
+              "extra": extra,
+              "reason": ("extra paths cannot be attributed to the original closing commit: "
+                         "message token is preserved by history integration (squash/"
+                         "autosquash) and the original commit identity cannot be proven")}
+    if resolved_failure is not None:
+        result["resolved_violation"] = True
+        result["commit_failure_resolution"] = resolved_failure
+    return result
 
 
 def _record_scope_problem(ctx, run, run_id, git):
     """已证明的越权提交（兼容入口；证据不足返回 None，由 `_record_scope_evidence` 说明）。"""
     evidence = _record_scope_evidence(ctx, run, run_id, git)
     return evidence.get("problem") if evidence.get("state") == "violation" else None
+
+
+def _missing_final_record_group(run):
+    """当前结案可在 persist_pending 时尚未固定组，写 done 前必须已固定。"""
+    group = (run.get("closing") or {}).get("record_group")
+    return (bool(run.get("terminal"))
+            and (run.get("action") or {}).get("state") == "done"
+            and not (isinstance(group, list) and group
+                     and all(isinstance(item, str) and item for item in group)))
 
 
 def _run_record_pending(ctx, run, run_id):
@@ -3480,9 +3454,8 @@ def _run_record_pending(ctx, run, run_id):
     （或不是 done）、引用的定义快照不在同一提交里。判据只看事实，不看上一次入口的回显
     （八轮审查 b-3）。
 
-    **内容身份**（原则 C）：终态 + 记录 + 快照在 HEAD 还不够——干净克隆里没有工作树差异，
-    "曾经提交过"是唯一可核的事实，所以记录组里每一项必须**在 HEAD 里就是记录摘要那一份**。
-    0.0.80 的半份记录组（done 已提交、必需产物不在）在克隆里因此被当成完成（复现的 K05C）。
+    固定组的必需成员须已入库且在当前检出没有未提交变化；逐项历史身份由 inspect 核对。
+    原始写入和提交失败重试仍由提交器复核本次内容。
     """
     import subprocess
 
@@ -3493,6 +3466,8 @@ def _run_record_pending(ctx, run, run_id):
     action_state = (run.get("action") or {}).get("state")
     if action_state in ("persist_pending", "prepared", "applying"):
         return True, f"action.state={action_state}"
+    if _missing_final_record_group(run):
+        return True, protocol_mod.MISSING_FINAL_RUN_GROUP
     record_rel = f"{RUNS_REL}/{run_id}.json"
     committed = subprocess.run(["git", "show", f"HEAD:{record_rel}"], cwd=str(ctx.root),
                                capture_output=True, text=True, check=False)
@@ -3519,28 +3494,49 @@ def _run_record_pending(ctx, run, run_id):
                                        check=False).returncode != 0:
         # 与实例记录同一提交核对：暂存区有、HEAD 里没有不算持久化（2026-12-01 复核 16）。
         return True, "definition snapshot is not committed"
-    # 记录组的内容身份。只在首次结案**固定过**记录组时核：旧记录（0.0.78 及更早）没有
-    # 这份组，按当时的判据（记录 + 快照在 HEAD）核对，不追溯发明要求。
-    recorded = [str(item) for item in
-                ((run.get("closing") or {}).get("record_group") or []) if item]
-    if recorded:
-        op = "terminate" if (run.get("closing") or {}).get("mode") == "abnormal" else "finish"
-        members = [item for item in (record_group(ctx, run, run_id, op).get("completeness")
-                                     or recorded) if item and item != record_rel
-                   # 用户定义源不进入**完成**判据（2026-12-15 复核缺陷 8）：它在结案时随组
-                   # 入库只是为了让别的检出能继续用这份定义；之后用户提交新版或 `git rm`
-                   # 退役，只影响"下一次选择"，不得让已由结案提交与固定快照证明过的实例
-                   # 重新变成未完成（0.0.80 的完成判据也从不要求它仍在 HEAD）。
-                   and item != definition_source_rel(ctx, run)]
-        identities = _recorded_content_identities(ctx, run, run_id, members)
-        for relative in sorted(set(members)):
-            identity = identities.get(relative)
-            if not identity or not (identity.get("digest") or identity.get("blob")):
-                continue
-            if _content_in_head(ctx, relative, identity, _git, paths_mod.git_literal):
-                continue
-            return True, f"record group content identity mismatch: {relative}"
+    # 日常结案只核本检出中的持久化事实。逐项历史身份可到 inspect 复核。
+    members = _closing_record_members(ctx, run, run_id)
+    for relative in members:
+        if _git("cat-file", "-e", f"HEAD:{relative}").returncode:
+            return True, f"record group member is not committed: {relative}"
+        if _git("status", "--porcelain", "--", paths_mod.git_literal(relative)).stdout.strip():
+            return True, f"record group member has uncommitted changes: {relative}"
     return False, None
+
+
+def _closing_record_members(ctx, run, run_id):
+    """核对固定的必需成员；可另行修订的用户定义源不进入结案后判定。"""
+    closing = run.get("closing") or {}
+    recorded = closing.get("record_group") or []
+    if not isinstance(recorded, list):
+        return []
+    if closing.get("mode") == "abnormal":
+        snapshot = (run.get("definition") or {}).get("snapshot_path")
+        return [snapshot] if snapshot and snapshot in recorded else []
+    excluded = {f"{RUNS_REL}/{run_id}.json", definition_source_rel(ctx, run)}
+    return sorted({item for item in recorded
+                   if isinstance(item, str) and item and item not in excluded})
+
+
+def inspect_closing(ctx, run, run_id):
+    """只读核对结案组的历史内容和提交来源，用于跨检出诊断。"""
+    from . import paths as paths_mod
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                              cwd=str(ctx.root), capture_output=True, text=True, check=False)
+
+    members = _closing_record_members(ctx, run, run_id)
+    identities = _recorded_content_identities(ctx, run, run_id, members)
+    problems = []
+    for path in members:
+        identity = identities.get(path)
+        if not identity or not _content_in_head(ctx, path, identity, git, paths_mod.git_literal):
+            problems.append(path)
+    if _missing_final_record_group(run):
+        problems.append(f"{RUNS_REL}/{run_id}.json")
+    return {"record_content_mismatches": problems,
+            "record_scope_evidence": _record_scope_evidence(ctx, run, run_id, git)}
 
 
 def _run_persist_pending(ctx, run, run_id):
@@ -4332,6 +4328,11 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
     `_commit_run_records` 完成；「done 但 Git 里不是 done」仍由 `_run_persist_pending`
     当作未完成，重入照旧可续做。
     """
+    if _missing_final_record_group(run):
+        raise DefinitionError(
+            "WF_HISTORY_UNRESOLVED",
+            {"reason": protocol_mod.MISSING_FINAL_RUN_GROUP, "run": run_id, "persisted": False},
+            next_=protocol_mod.MISSING_FINAL_RUN_GROUP_NEXT)
     # 结案方式由**首次结案**决定：正常结束（closing.mode=normal）只能由 `run finish`
     # 续做，异常终止（abnormal）只能由 `run terminate`。否则同一个缺产物实例换一条命令
     # 就能按更宽松的规则提交并报 persisted=true（r3 后续审查 a.1）。
@@ -4704,14 +4705,17 @@ def finish(ctx, args):
             _code = ("WF_OUTPUT_MISSING" if missing_outputs
                      and not (unsatisfied or illegal_skips or bad_tasks)
                      else "WF_ACTION_INCOMPLETE")
+            next_step = ("按 `wf inspect` 核对非法略过的步骤；有可核对的原记录时由人按 repair 恢复，"
+                         "没有可核对来源时可用 run terminate 异常终止"
+                         if illegal_skips else
+                         "把缺口对应的步骤/任务做完，补齐必需产物后再结束，或改用 run terminate")
             raise DefinitionError(_code,
                                   {"reason": "instance is not ready to finish normally",
                                    "unsatisfied_steps": unsatisfied,
                                    "illegal_skips": illegal_skips,
                                    "tasks_not_normal": bad_tasks,
                                    "missing_required_outputs": missing_outputs},
-                                  next_="把缺口对应的步骤/任务做完（任务 finish 由人调用），"
-                                        "补齐必需产物后再结束，或改用 run terminate")
+                                  next_=next_step)
         # ②b 记录组：实例负责的每个已归档对象都必须入库。未闭合时先按**原操作**续做
         #     （那是原授权的固定步骤，不是重新获得业务写入资格），再核对整体。
         if settlement["pending"]:
@@ -5002,7 +5006,7 @@ def _record_file_digest(root, relative):
     path = join(str(root), relative) if relative else None
     if not path or not os.path.isfile(path):
         return None
-    return "sha256:" + records.sha256_hex(open(path, "rb").read())
+    return records.file_digest(path)
 
 
 def _head_file_digest(root, relative):
@@ -5055,10 +5059,7 @@ def _worktree_content_id(root, relative):
 def _repo_form_digest(root, relative, git):
     """工作树内容在 Git 里的**仓库形态**字节摘要（过滤器已应用）。
 
-    只给"记录里只有原始字节摘要"的旧记录用：`.gitattributes`/`core.autocrlf` 会让
-    工作树字节与 blob 字节不同，此时能不能满足记录摘要必须按仓库形态判断，不能靠
-    "工作树字节看起来对"（复核缺陷 2：CRLF 产物的记录摘要永远对不上 HEAD blob，
-    原目录却因为工作树字节而判完成，克隆里又是另一个结论）。
+    当前定义源和固定快照均用仓库形态摘要。记录组也通过此函数核对只有字节摘要的成员。
     """
     import subprocess
 
@@ -5120,7 +5121,7 @@ def _content_identity_digest(root, relative, expected=None, git=None):
     absolute = join(str(root), relative)
     if not os.path.isfile(absolute):
         return None
-    raw = "sha256:" + records.sha256_hex(open(absolute, "rb").read())
+    raw = records.file_digest(absolute)
     if expected is not None and raw == expected:
         return raw
     runner = git or (lambda *args: subprocess.run(
@@ -5514,24 +5515,18 @@ def instance_settlement(ctx, run):
     record_missing, record_unprovable = ([], [])
     record_scope_problem = None
     record_scope_evidence = None
-    if record_pending and run.get("terminal"):
+    if record_pending and run.get("terminal") and record_reason != protocol_mod.MISSING_FINAL_RUN_GROUP:
         _op = "terminate" if (run.get("closing") or {}).get("mode") == "abnormal" else "finish"
         record_missing, record_unprovable = _record_group_gap(ctx, run, run_id, _op)
-    if run.get("terminal"):
-        # 记录组已闭合，但"最后一次改动实例记录的提交"改了授权之外的路径：历史已被污染，
-        # 不能自动修复（不隐式改写历史），实例因此是**不可核实**而不是待提交。
-        import subprocess as _subprocess
+    if run.get("terminal") and _persisted_commit_failure(run) is not None:
+        # 真正发生过的失败属于本地续做约束。普通查询不扫描未保存的历史来源。
+        def git_scope(*args):
+            return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                                  cwd=str(ctx.root), capture_output=True, text=True, check=False)
 
-        def _git_scope(*args):
-            return _subprocess.run(["git", "-c", "core.quotePath=false", *args],
-                                   cwd=str(ctx.root), capture_output=True, text=True,
-                                   check=False)
-
-        record_scope_evidence = _record_scope_evidence(ctx, run, run_id, _git_scope)
+        record_scope_evidence = _record_scope_evidence(ctx, run, run_id, git_scope)
         if record_scope_evidence.get("state") == "violation":
             record_scope_problem = record_scope_evidence.get("problem")
-    # 证据不足（浅历史边界/合并压缩整合）**不否定当前内容完整性**：记录组身份与 HEAD
-    # 一致时完成仍成立，但把来源分级作为独立事实给出去；只有已证明的越权才让 complete 为假。
     closing_objects_missing = bool(run.get("terminal") and not snapshot_mode)
     complete = bool(run.get("terminal")) and not record_pending \
         and not record_scope_problem \
@@ -5572,6 +5567,8 @@ def _settlement_resume_command(settlement):
     settlement = settlement or {}
     mode = settlement.get("closing_mode")
     op = {"normal": "finish", "abnormal": "terminate"}.get(mode)
+    if settlement.get("record_reason") == protocol_mod.MISSING_FINAL_RUN_GROUP:
+        return "wf inspect"
     if settlement.get("violations"):
         return "wf inspect"
     children = [item for item in (settlement.get("pending_task_records") or [])
@@ -5685,9 +5682,10 @@ def pending_record_runs(ctx):
             entry["resume"] = None
             found.append(entry)
             continue
-        if settlement.get("record_scope_problem"):
+        if (settlement.get("record_scope_problem")
+                or settlement.get("record_reason") == protocol_mod.MISSING_FINAL_RUN_GROUP):
             entry["state"] = "unverifiable"
-            entry["reason"] = settlement.get("record_scope_problem")
+            entry["reason"] = settlement.get("record_scope_problem") or settlement.get("record_reason")
             entry["resume"] = None
             found.append(entry)
             continue

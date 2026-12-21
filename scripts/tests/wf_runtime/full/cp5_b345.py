@@ -110,8 +110,8 @@ rec("B4 不再产生 debug_declarations 字段", "execution 无该字段",
     "debug_declarations" not in (record_after.get("execution") or {}))
 wf(["task-knowledge", "--task", task_b4, "--decision", "no-update", "--json"], {}, "sess-G1")
 rc, payload, _ = wf(["archive", "--task", task_b4, "--decision",
-                     dfile(wfdrive.temp("cp5_b4_arch.json"), [dec(f"finish {task_b4}", "finish", d_b4),
-                                                     dec("src/b4.txt", "commit", d_b4)]), "--json"],
+                     wfdrive.bind_archive_fixture(task_b4, dfile(wfdrive.temp("cp5_b4_arch.json"), [dec(f"finish {task_b4}", "finish", d_b4),
+                                                     dec("src/b4.txt", "commit", d_b4)])), "--json"],
                     {}, "sess-G1")
 rec("B4 未裁定倍数不阻断归档", "WF_OK", (payload or {}).get("code"),
     rc == 0 and (payload or {}).get("code") == "WF_OK")
@@ -180,6 +180,7 @@ wf(["task-check", "--task", task_b3, "--review-notes", notes("sess-G3"), "--json
 wf(["task-knowledge", "--task", task_b3, "--decision", "no-update", "--json"], {}, "sess-G3")
 archive_decision = dfile(wfdrive.temp("cp5_b3_arch.json"), [dec(f"finish {task_b3}", "finish", d_b3),
                                                    dec("src/b3.txt", "commit", d_b3)])
+wfdrive.bind_archive_fixture(task_b3, archive_decision)
 # 信封只承载 inputs（会话身份/activation 已退役）：本场景测的是"归档提交期间被杀"，
 # 与身份无关。
 envelope = json.dumps({"inputs": {}})

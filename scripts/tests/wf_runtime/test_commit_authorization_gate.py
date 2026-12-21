@@ -3,8 +3,7 @@
 历史（2026-12-13 人裁，Q1）：K6 第 2/5 类（删除 / 仓库级规则文件）曾要求**第二份**确认
 （`authorize record choice=delete|repo_rules`；`repo_rules` 已于同日彻底退役），但 2026-12-07 收窄之后，三个公开提交入口
 （`archive`、`stop` 的 commit 去向、`task-abandon` 的提交授权）都先跑"授权必须覆盖每个路径"，
-两个特化判据再把"已被授权覆盖"的路径过滤掉 → 交集恒空、不可达。码表已给 retire-mark
-（`protocol/codes.json` 的 `retired`），本文件随之只锁**仍然成立的**那条边界：
+两个特化判据再把"已被授权覆盖"的路径过滤掉 → 交集恒空、不可达。退役原因码移入作者侧历史，本文件锁定当前提交授权边界：
 
 - 路径被提交授权覆盖 → 允许（规则文件也一样，不再要第二份确认）；
 - 路径没被覆盖 → `WF_WIP_UNRESOLVED`，出口是移出交付面或补授权。
@@ -50,15 +49,14 @@ class CommitScopeTest(unittest.TestCase):
             violation = self._scope(root, [".gitignore"], [".gitignore"])
         self.assertIsNone(violation, "提交授权覆盖的规则文件不应再要第二份确认")
 
-    def test_retired_codes_carry_a_retire_mark(self):
+    def test_retired_codes_are_absent_from_runtime(self):
         import json
 
         payload = json.loads((REPO / "docs/workflows/wf/payload/protocol/codes.json")
                              .read_text(encoding="utf-8"))["codes"]
-        for code in ("WF_REPO_RULES_NOT_AUTHORIZED", "WF_DELETE_NOT_AUTHORIZED"):
-            self.assertIn(code, payload, "码表只增不改义：条目保留以解释旧记录")
-            self.assertTrue(payload[code].get("retired"), f"{code} 必须有 retire-mark")
-            self.assertIn("已退役", payload[code].get("exit", ""))
+        for code in ("WF_ACTION_PENDING", "WF_DELETE_NOT_AUTHORIZED",
+                     "WF_IDENTITY_UNRESOLVED", "WF_NOT_ENABLED", "WF_REPO_RULES_NOT_AUTHORIZED"):
+            self.assertNotIn(code, payload)
         # 判据本身也已删除：任务模块不再产生这两枚码。
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
         self.assertNotIn('"WF_REPO_RULES_NOT_AUTHORIZED"', source)

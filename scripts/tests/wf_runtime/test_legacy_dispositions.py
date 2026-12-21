@@ -87,8 +87,11 @@ class LegacyDispositionsTest(unittest.TestCase):
     def test_legacy_entries_do_not_participate_in_closing_decisions(self):
         task = self.task()
         task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "resolved",
-                                            "reason": "已修", "recheck_by": "human:xzc"}]
+                                            "reason": "已修", "recheck_by": "human:xzc",
+                                            "check_id": "c1"}]
         task["reviews"]["dispositions"] += legacy_dispositions(3)
+        task["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
+            {"slot": "s1", "finding_id": "f1", "check": "verified"}]}]
         facts = review.open_findings(self.ctx, task)
         self.assertEqual([item["finding_id"] for item in facts["closed"]], ["f1"])
         self.assertEqual(facts["blocking"], [])

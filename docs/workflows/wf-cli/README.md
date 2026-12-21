@@ -247,7 +247,9 @@ wf upgrade --apply --preview-digest 0123abcd  # apply non-interactively
 wf upgrade --apply  # or apply after typing the preview fingerprint in the terminal
 
 wf uninstall        # forwards to the installed independent uninstall entry
-wf repair           # clears a leftover maintenance marker and records the receipt
+wf repair           # previews recovery of a leftover lock or maintenance marker
+wf repair --unset-python-executable  # previews removal of the project interpreter suggestion
+wf repair --restore .wf/project-config.json --from /path/to/verified-project-config.json
 ```
 
 `--project` is optional for every command: run inside the project and the current directory is
@@ -256,6 +258,10 @@ used (`install` uses it directly, the other commands walk up to the nearest `.wf
 independent `repair.py` / `uninstall.py` entries accept the same contract — `--project`, then
 `WF_PROJECT_ROOT`, then the current directory — so they stay runnable from the project root when
 the runtime or its configuration is broken.
+
+The system command validates maintenance flags before forwarding to the installed project script.
+When changing those flags, check help, argument forwarding, and the same preview fingerprint through both
+entry points. For version mismatches, use the installed independent script and its help.
 
 Running `wf` inside a project also forwards ordinary runtime commands to `.wf/bin/wf.py`, so
 `task-new`, `task-check`, `spec`, `review-*`, etc. do not need a project-local path — but the
@@ -282,7 +288,7 @@ The system command is the maintenance entry (`install`, `upgrade`) plus that for
 - Forgejo keeps only the newest three `wf-v*` releases and their tags. A release is a separate
   object from its tag, so `scripts/release-wf.py` deletes the historical releases (with their
   assets) before deleting the old tags; `scripts/prune-wf-releases.py` does the same cleanup alone.
-- `wf repair` clears a leftover maintenance marker only and appends the receipt to
+- `wf repair` can isolate a leftover maintenance marker after preview and confirmation. It appends the receipt to
   `.wf/install/maintenance.jsonl`; `--dispose` and the writer record were removed (2026-12-12). It
   never rewrites business records or skill assets.
 - `--release-ref`, `--source`, `--release` and `--target` are retired for users: the release

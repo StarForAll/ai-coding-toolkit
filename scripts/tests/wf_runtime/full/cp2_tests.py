@@ -181,8 +181,8 @@ rec("A13 阈值 2 时合并累计 2 只作诊断提醒", "pass 且 debug_repeat.
     rc == 0 and pending and pending[0].get("threshold") == 2)
 wf(["task-knowledge", "--task", task3, "--decision", "no-update", "--json"], {}, "sess-P3")
 rc, payload, out = wf(["archive", "--task", task3, "--decision",
-                       decision_file(wfdrive.temp("cp2_archive.json"), [dec(f"finish {task3}", "finish", d3),
-                                                               dec("src/p13.txt", "commit", d3)]),
+                       wfdrive.bind_archive_fixture(task3, decision_file(wfdrive.temp("cp2_archive.json"), [dec(f"finish {task3}", "finish", d3),
+                                                               dec("src/p13.txt", "commit", d3)])),
                        "--json"], {}, "sess-P3")
 rec("A13 未裁定倍数不再阻断归档", "WF_OK", (payload or {}).get("code"),
     rc == 0 and (payload or {}).get("code") == "WF_OK")

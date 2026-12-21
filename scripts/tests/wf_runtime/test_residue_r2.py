@@ -209,10 +209,10 @@ class MixedStopTest(unittest.TestCase):
             with mock.patch.object(tasks.session_mod, "object_ref",
                                    return_value={"kind": "task", "id": self.TASK}), \
                     mock.patch.object(tasks, "load_task", return_value=task), \
-                    mock.patch.object(tasks, "pending_delivery_paths", return_value=["pkg/a.py"]), \
+                    mock.patch.object(tasks.scope, "uncommitted_paths", return_value=["pkg/a.py"]), \
                     mock.patch.object(tasks, "task_receipts", return_value=[]), \
                     mock.patch.object(tasks.scope, "classify_candidates",
-                                      return_value={"buckets": {"e": ["pkg/a.py"]}}):
+                                      return_value={"buckets": {"e": ["pkg/a.py"], "a": []}}):
                 result = cli.cmd_stop(ctx=ctx, args=cli.Args(
                     ["--draft", "--task", self.TASK]))
         draft = result["facts"]["draft"]
@@ -221,12 +221,19 @@ class MixedStopTest(unittest.TestCase):
         keep = next(item for item in draft if item.get("choice") == "keep")
         self.assertEqual(keep.get("subject"), [])
         self.assertIn("保留哪些路径", keep.get("reason"))
+        commit = next(item for item in draft if item.get("choice") == "commit")
+        self.assertEqual(commit["subject"], ["pkg/a.py"])
+        self.assertTrue(commit["object_digest"].startswith("sha256:"))
 
     def _run(self, decisions, *, pending=None, touch=None):
         pending = list(pending or ["pkg/a.py", "pkg/b.py", "pkg/c.py"])
         touch = list(touch or ["pkg/**"])
         root = tempfile.mkdtemp()
         Path(root, ".wf").mkdir()
+        for entry in decisions:
+            if entry["choice"] == "commit":
+                entry["object_digest"] = tasks._delivery_grant_digest(
+                    "session.stop", self.TASK, tasks.delivery_blob_ids(root, entry["subject"]))
         task = {"schema_version": 2, "id": self.TASK, "status": "in_progress", "phase": "execute",
                 "handoff": {}, "execution": {"actions": []}, "plan": {}}
         ctx = mock.Mock(root=root)

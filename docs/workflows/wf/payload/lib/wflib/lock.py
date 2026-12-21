@@ -8,6 +8,8 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
+import re
+import stat
 import time
 
 LOCK_NAME = ".wf-lock"
@@ -90,7 +92,34 @@ def lock_path(root):
 def _read_mark(fd):
     """读首段，用于判定标记；允许其后跟持锁者事实行。"""
     os.lseek(fd, 0, os.SEEK_SET)
-    return os.read(fd, len(LOCK_MARK) + 1)
+    return os.read(fd, 256)
+
+
+def recognizable_mark(content):
+    """固定标记的前缀可补写；只有登记的 holder 行可以跟在完整标记后。"""
+    if LOCK_MARK.startswith(content):
+        return True
+    return (content.startswith(LOCK_MARK)
+            and re.fullmatch(rb"holder pid=[0-9]+ start=(?:[0-9]+|unknown)\n",
+                             content[len(LOCK_MARK):]) is not None)
+
+
+def mark_readable(root):
+    """只读核对锁路径与头部；异常类型不阻塞诊断进程。"""
+    try:
+        fd = os.open(lock_path(root), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and recognizable_mark(_read_mark(fd)))
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def _write_mark(fd):
@@ -132,21 +161,19 @@ def _holder_line():
 def _open_exclusive(path):
     """首次创建用排他创建；已存在则只读打开（不创建、不截断）。"""
     try:
-        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644), True
+        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
     except FileExistsError:
-        return os.open(path, os.O_RDWR), False
+        return os.open(path, os.O_RDWR)
 
 
 def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
     """有界等待的排他获取；返回 LockHandle（机制稿 §4.1：排他创建、不认领未知内容）。"""
-    import stat as stat_mod
-
     root_real = os.path.realpath(str(root))
     path = os.path.join(root_real, LOCK_NAME)
     deadline = time.monotonic() + timeout
     while True:
         try:
-            fd, created = _open_exclusive(path)
+            fd = _open_exclusive(path)
         except OSError as exc:
             raise LockError(f"cannot open lock: {exc}") from exc
         try:
@@ -163,37 +190,33 @@ def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
                 raise LockBusy(f"lock busy{suffix}; waited {timeout:.1f}s", path)
             time.sleep(RETRY_INTERVAL_SECONDS)
             continue
-        info = os.fstat(fd)
-        if not stat_mod.S_ISREG(info.st_mode):
-            os.close(fd)
-            raise LockUnavailable("lock object is not a regular file", path)
-        real = os.path.realpath(path)
-        if not (real == root_real or real.startswith(root_real + os.sep)):
-            os.close(fd)
-            raise LockUnavailable("lock object real path escapes the project root", path, {"resolved": real})
-        content = _read_mark(fd)
-        if created:
-            if content:
-                os.close(fd)
-                raise LockUnavailable("lock object appeared during exclusive creation", path,
-                                      {"mark": content[:32].decode("latin-1")})
-            _write_mark(fd)
-        elif not content.startswith(LOCK_MARK):
-            os.close(fd)
-            raise LockUnavailable(
-                "lock mark incomplete or unknown (initialization unfinished)", path,
-                {"mark": content[:32].decode("latin-1") or "<empty>"})
-        else:
-            # 既有锁文件：刷新持锁者事实，别把上一任的 pid 当成当前持有者
-            _write_mark(fd)
         try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise LockUnavailable("lock object is not a regular file", path)
+            real = os.path.realpath(path)
+            if not real.startswith(root_real + os.sep):
+                raise LockUnavailable("lock object real path escapes the project root", path)
             on_disk = os.stat(path)
-            opened = os.fstat(fd)
-            if (on_disk.st_dev, on_disk.st_ino) != (opened.st_dev, opened.st_ino):
-                raise LockUnavailable("lock object replaced or removed during acquire", path)
+            if (on_disk.st_dev, on_disk.st_ino) != (info.st_dev, info.st_ino):
+                raise LockUnavailable("lock object replaced during acquire", path)
+            content = _read_mark(fd)
+            # 先抢到真实锁。创建进程可能在写首行前中断，或比本进程晚取得锁。
+            if not recognizable_mark(content):
+                raise LockUnavailable("unknown lock mark; use repair to preserve it", path)
+            # 等锁期间前任维护进程可能中断；写入前重读标记。
+            from . import maintenance
+
+            state = maintenance.project(root)
+            if state["blocks_writes"]:
+                raise LockBusy(state["exits"][0], path)
+            _write_mark(fd)
         except FileNotFoundError as exc:
             os.close(fd)
             raise LockUnavailable("lock object removed during acquire", path) from exc
+        except BaseException:
+            os.close(fd)
+            raise
         return LockHandle(path, fd)
 
 

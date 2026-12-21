@@ -51,7 +51,7 @@
 | 已归档任务的记录组续做（原操作的固定步骤） | `tasks.resume_archived_record_group`（放弃 → `_abandon_resume`；正常归档 → 记录组提交） | `cmd_archive`、`cmd_task_abandon`（经 `_abandon_resume`）、`runs._resume_child_records`（实例终止） | E1：`G01`、`G02`、`G04`、`F04`、`F05`、`M09` |
 | **实例完整性**（终态 + 自身记录组 + 每个已归档子对象记录组） | `runs.instance_settlement`（唯一投影：`objects`/`pending`/`unverifiable`/`missing`/`in_flight`/`complete`）；`runs._run_record_pending`；`_resume_child_records`；`_settlement_resume_command` | `run finish`（首检与终态重入）、`run terminate`（主路径与重入）、`_pending_persist`、`protocol.run_view`（`complete`/`record_pending`/`pending_task_records`）、`protocol.next_for_run`、`gates.evaluate_instance_cli`、`cli.cmd_status`/`cmd_ready` | E1：`G01`、`G02`、`H02`（被替换旧任务）、`H03`（六入口一致）、`H04`（跨会话发现）、`H06`；E3：`test_run_persist_lock_window`、`test_states_contract`、`test_terminal_release` |
 | **实例记录组的定义**（记录 + 快照 + 实例产物 + 用户定义源） | `runs.record_group`（草稿/首次提交/重入/完成核对共用；定义源只在**正常结束**且当前字节等于固定快照摘要时纳入；`definition_source_drifted` 只作事实） | `runs._persist_run_records`、`run finish --draft` | E1：`H05`（正常纳入 / 漂移不纳入 / 未授权不提交 / 干净克隆可校验可用）、`H02`、`H04` |
-| 实例记录组的**发现面** | `runs.pending_record_runs`（一个 git 事实筛候选；在途实例不算"记录待处理"） | `cli.cmd_status`（`facts.pending_instances`）、`cli.cmd_ready`、`cli.pending_records_next` | E1：`H04`（三种未闭合情形 + 四个发现入口）、`H02`；E3：`pending_record_runs` 的不可核实分支 |
+| 实例记录组的**发现面** | `runs.pending_record_runs`（一个 git 事实筛候选；在途实例不算"记录待处理"） | `cli.cmd_status`（`facts.pending_instances`）、`cli.cmd_ready`、`cli.pending_records_next` | E1：`H04`（三种未闭合情形 + 三个发现入口）、`H02`；E3：`pending_record_runs` 的不可核实分支 |
 | 已归档对象的下一步（按业务关系分档） | `tasks._archive_next` / `tasks.terminal_next`（继任者 / 直接放弃 / 实例在途 / 实例已结束且记录未闭合） | `cmd_archive`、`_abandon_resume`、`_apply_abandon`、`cli.cmd_status`（完整与 `--short`）、`gates.evaluate_cli` | E1：`H06`（替换/直接放弃/返工/实例结束）、`H02`、`H01`；E3：`test_terminal_release` |
 | 未完成副作用的续做放行（不是重新获得业务写入资格） | `tasks._resume_allowed` + `write_scope(resume=...)` / `task_write_entry(resume=...)` | `task-abandon`（`task.abandon`）、`archive`（`task.archive`）、`task-replace`（`task.replace`） | E1：`G01`、`G02`、`F04`、`F05`；E3：`test_abandon_lock_window` |
 | 替换对象的适用性 | `tasks._replace_applicability`（预览与正式共用）+ `_replace_intent`（已登记意图续做） | `cmd_task_replace`（`--preview` 与正式）、`_archive_next`、`runs.advance` 出口、`protocol.next_for_run` | E1：`G02`、`G05`、`F04` |
@@ -138,7 +138,7 @@
 | M09 实例子任务 × 正常终态 × 记录提交失败 × 重试 | `M09` | E1 | 通过 | 三视图一致、advance 可恢复 |
 | M10 实例子任务 × 异常终态 × 记录提交失败 × 恢复 × 实例按正确出口处置 | **`F04`**、**`G05`** | E1 | 通过 | 放弃 → 记录段失败 → 四视图同指 `task-abandon` → 只带任务 id 续做 → `run advance` 给终止出口（不再推荐已归档对象不接受的替换）→ `run terminate` 真实执行到完整持久化 |
 | M11 普通任务 × 业务提交失败 × 记录提交失败 × 分阶段恢复 | `M11` | E1 | 通过 | 恰好两次提交 |
-| M12 跨会话恢复 × 已归档但持久化未完成（**丢弃旧上下文**） | **`F05`** | E1 | 通过 | `status`/`--short`/`--deep`/`ready` 均发现 `pending_records`，只带任务 id 续做 |
+| M12 跨会话恢复 × 已归档但持久化未完成（**丢弃旧上下文**） | **`F05`** | E1 | 通过 | `status`/`status --short`/`ready` 均发现 `pending_records`，只带任务 id 续做 |
 | M13 修改范围变化 × task-replan × 重新批准 × 再开工 × 归档 | **`M13`** | E1 | 通过 | 真跑 `task-replan --draft` → 改 PRD（新增触碰路径与 v2 验收）→ 重新批准 → 重新开工 → Check → 归档并提交新路径 |
 | M14 单点扩面 × 无关改动 × 提交授权（同一工作区） | `S10` | E1 | 通过 | 同一工作区放无关未跟踪改动：扩面确认后提交交付路径，无关改动不被带上且仍在工作树 |
 | M15 Check 完成后再改相关 spec/基线 × 重新检查 | `S14` | E1 | 通过 | Check 后追加规则正文 → C1=false、归档 `WF_CHECK_STALE` → 重检 → 归档 |
@@ -160,7 +160,7 @@
 | H01 普通归档 × 业务已提交 × 目录移动前中断 × 续做 | `H01` | E1 | 通过 | `WF_TARGET_COLLISION` 后 `status`/`gate`/`status.pending_records` 同指 `archive`；续做先移动再提交、业务提交不重复；损坏记录反例被 `WF_RECORD_INVALID` 拒且恢复原文后可续做 |
 | H02 替换 × 旧任务记录段失败 × 继任者完成 × 实例结案 | `H02` | E1 | 通过 | 旧任务不要求 normal；`persisted=true` 时旧记录必须在 HEAD；两条恢复路径（先恢复 / finish 自愈）都成立；多次替换与无故障对照 |
 | H03 终止 × 子记录未闭合 × 六个入口 | `H03` | E1 | 通过 | `status --run`/`gate --run`/`ready`/`run finish`/`run terminate`/`status --task` 同结论；不改变终止方式；补齐后重入无新提交 |
-| H04 终态实例记录未闭合 × 跨会话发现 | `H04` | E1 | 通过 | 未授权 / 提交失败 / 父记录提交失败三种情形都被 `status`/`--short`/`--deep`/`ready` 列出并给可执行续做；在途实例与已完整持久化实例都不被误列 |
+| H04 终态实例记录未闭合 × 跨会话发现 | `H04` | E1 | 通过 | 未授权 / 提交失败 / 父记录提交失败三种情形都被 `status`/`status --short`/`ready` 列出并给可执行续做；在途实例与已完整持久化实例都不被误列 |
 | H05 用户定义源 × 记录组 | `H05` | E1 | 通过 | 草稿与实际提交同一组；定义源入库后干净克隆可 `definition validate` 并开新实例；创建后的独立修改与未授权修改都不被静默提交 |
 | H06 替换关系 × 下一步 | `H06` | E1 | 通过 | 替换后四视图 + `run advance` 不推荐终止；直接放弃才指向终止；返工中指向 R；实例结束后指向继任者/下一对象 |
 
@@ -174,7 +174,7 @@
 |---|---|---|---|---|
 | J01 记录组失败 × 用户改定义源 × 仅凭 id 重入 | `J01` | E1 | 通过 | 漂移源排除在有效组外、旧决定不能扩大覆盖、未跟踪/已跟踪两种起点、首次结案前漂移的合法排除、无漂移恢复 |
 | J02 正常结案 × 定义源 HEAD/Index/工作树三份不同 × 无关暂存 | `J02` | E1 | 通过 | 索引条目与无关暂存原样保留；提交不含无差异定义源；未跟踪源仍入库；失败分支索引不变 |
-| J03 终止 × 子任务记录未入库 × 干净克隆 × 六个入口 | `J03` | E1 | 通过 | 缺失=`missing`（不是 `in_flight`）、`complete=false`、四个发现入口、`inspect` 诊断；原目录补齐后再次克隆完整；真实在途对照 |
+| J03 终止 × 子任务记录未入库 × 干净克隆 × 六个入口 | `J03` | E1 | 通过 | 缺失=`missing`（不是 `in_flight`）、`complete=false`、三个发现入口、`inspect` 诊断；原目录补齐后再次克隆完整；真实在途对照 |
 | J04 已归档任务 × 实例暂停/恢复 × 正常 advance | `J04` | E1 | 通过 | 归档文件摘要/HEAD 不变、advance 不要求重新归档、不产生提交；活动任务与单独暂停对照 |
 | J05 首次/后补/连续失败授权 × 仅凭 id 重入 | `J05` | E1 | 通过 | 后补授权在第二次失败后保留；连续失败同阶段；保留授权不覆盖失败后的内容变化 |
 | J06 keep 终止 × 任务独立接续 × 记录段失败 | `J06` | E1 | 通过 | 实例 `complete` 保持 true、重入不补交；任务轴发现并续做；实例记录字节不变 |
@@ -2158,3 +2158,35 @@ Index、工作树与干净克隆。
 - 单元测试：`/softwares/python/bin/python3 -m unittest discover -s scripts/tests -t scripts/tests`
 - 代表集、R31–R37、实例/任务 repro、六项一致性检查：见 `analysis/evidence/controlflow-convergence-2026-12-17/after/`
 - 发行树未重建（源码领先未升版本，`build-wf-release.py --verify` 按预期红）；`payload/` 不携带验收资产。
+
+
+### R5 后续裁决
+
+| 人的决定 | 缺口与影响 | 保留的控制、证据与出口 |
+|---|---|---|
+| 撤回干净克隆必须重新证明实例完成（charter T7.3） | 历史产物在结案后独立变动，不应使日常查询要求重新结案 | 原操作仍锁定提交组和授权，失败保持待续做，提交后核实际 HEAD。历史成员和提交来源走 `inspect`；已证明的提交偏离仍交人处置。见 R5H、R5I、K01A–C、N04、L02 |
+| spec 周期治理降为提示 | 到期及巡检节奏不提供新的业务验收事实，非法周期只影响相应提示 | 规则索引、策展、内容锚点、依赖保护仍参与业务流程。完整 `status` 给核实和巡检提示，需要回收或统计时由人调用 `inspect`。见 R5G、P05 |
+| 退役旧实例记录接受 | 缺创建输入时恢复会补造内容，旧对象式略过答复与当前写入形态不符，缺固定组的 done 无法核实 | 当前固定意图和待提交记录仍可重入。旧形态由人按 `inspect` 核对原事实，或明确走重新创建、记录恢复、异常终止。见 `test_run_create_resume`、R5D、R5I、H04 |
+
+
+### 归档确认、本机执行器与卸载锁裁决
+
+| 决定 | 正反证据 |
+|---|---|
+| 归档确认绑定展示的内容 | R5A 验证两个公开入口的旧决定在新 Check 下仍被拒，拒绝保持任务记录及 Git HEAD、Index、工作树，同内容重检可复用；V01、V07、N02 核原决定的重入与日志边界 |
+| 解释器由本机用户决定是否采用项目建议 | R5T 验证项目建议与本机启动路径必须匹配，含链接路径差异；已选择的解释器失效时仍明确停下。R5E 验证系统命令转交恢复参数与短指纹，独立入口保留备份，HEAD、Index 不变 |
+| 默认卸载保留锁对象 | R5U 验证真实持锁期间拒绝卸载，成功后保留 inode 与忽略行。旧卸载的尾段恢复仍由 R5L 覆盖 |
+| 收工和直接放弃的首次提交绑定展示内容 | R5J 通过已安装入口拒绝过期和空摘要，比较外部 Git 的 HEAD、Index、工作树及任务记录，再用新草稿提交；S17 核提交与保留混合处置，N03、R01、R321 核跨进程失败重试 |
+| 损坏项目配置可诊断及受控恢复 | R5K 核语法、类型、编码和重复键错误经 status、inspect、ready 可见，依赖配置的创建和 Check 关闭门禁，暂停仍可用。来源变化拒绝旧确认，系统入口转交同一预览并备份原文，外部 Git 确认 HEAD 与 Index 不变 |
+
+### 旧兼容复核
+
+| 读取点 | 当前写入、消费与处置 | 证据 |
+|---|---|---|
+| 实例结案来源 | 正常和异常结案写令牌，`inspect` 用它核原始提交来源。缺令牌时报告来源证据不足；已记录的提交违规仍闭锁，当前固定计划续做仍由原路径负责。 | R5I、L02、N04 和结案来源单测 |
+| 批准产物列表 | 当前批准记录有分级。各读取者按分级重算产物集合，记录中的名单不再决定批准范围。名单仍供作者侧 R62 验收回读。 | `test_artifact_names`、S03、S05 |
+| 策展和审查的历史形状 | 缺规则实质摘要要求重策展；显式空摘要是当前纯文档规则的合法值。审查材料缺 `diff.paths` 拒绝。逐轮视图直接报告导入数量、判定与阻断；固定轮次证据和主会话复核继续参与门禁。 | `test_spec_matched_curation`、`test_report_boundary`、R5R |
+| 未绑定 Check 的关闭记录 | 当前判定与只登记入口以当次 Check 身份写关闭处置。经复核核实的旧处置缺此绑定时，保留 blocking，不从历史上查找同名验证的绿结果。通过当前 Check 重新登记即可完成，已绑定历史关闭继续按原 Check 核对。 | S07 使用已安装入口生成有效关闭，再用独立 repair 构造缺绑定记录。status、gate 与 review-decide 一致阻断，重交有效证据后归档。 |
+| Git 仓库形态摘要 | 当前定义源、快照和部分产物核对仍消费仓库形态摘要；推进写入 Git blob 身份取决于该身份能否读取。保留读取和恢复逻辑。 | K02、K04、L03 |
+| 退役原因码 | 1B 裁决将五个无码值生产者的退役项移出运行期协议，原含义保存在作者侧，码值不得复用。 | 设计稿 §8.2、`test_commit_authorization_gate`、发行安装边界核对 |
+| 审查表单收敛 | 2A 允许最小复核只填实际核实的轴，缺口出口给可直接保存的确认草稿。同一回显去掉重复覆盖事实，现行人签字段及门禁保持。 | R6A 验证只填一轴、采信报告、未填确认拒绝、错锚拒绝、正确确认后归档。 |

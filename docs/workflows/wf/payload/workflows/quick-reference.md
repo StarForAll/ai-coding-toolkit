@@ -67,7 +67,6 @@
 - **安装 / 升级 / 受控修复 / 卸载**：系统级 `wf install`、`wf upgrade`、`wf repair`、`wf uninstall`（`repair`/`uninstall` 另有项目内自含入口）；步骤与预览指纹见 `maintenance-flow.md` 与 `wf help install`/`wf help upgrade`。安装前置：HEAD 只需**存在**（空提交即可推进，不是门禁）；框架骨架**建议**由人按安装清单提交为首个 HEAD（AI 不代提交框架资产），不提交也能开工。
 - **Trellis 迁移**：只在 `initialize`/`bootstrap` 首次接入任务完成一次（吸收有效 spec/研究记录/经验并清理 `.trellis/` 与仍在加载 Trellis 的集成）；迁移完成后普通任务不再检测，也不阻断业务写。
 - **实例（definition / run）**：`run create` / `run advance` / `run finish` / `run terminate` 与定义校验见 `instance-flow.md` 与 `wf help run`。
-- **历史指针**：旧启用/绑定/写权命令已退役；当前写命令只认显式 `--task`/`--run`（见 `session-flow.md`「运行约定」）。
 
 > 草稿落点：框架自产草稿统一放 `.wf/.runtime/drafts/<task-id>/`（按对象隔离、不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；`--review-notes` 可直接用裸文件名或 `--review-notes-draft --out` 回显的 `facts.path` 读取。
 > **路径解析**：`--out` 写到哪由回显 `facts.path` 给出；**裸文件名统一落草稿区**，带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。读入同样：任务上下文的裸文件名先草稿区、再任务目录、再 cwd；带目录按 cwd；实例/定义命令无任务目录，裸文件名按 cwd。**落在 `.wf/tasks/<非当前任务目录>` 的目标直接 `WF_PATH_INVALID`**——别自己拼目录名，用 `--out` 回显。完整规则只在 `session-flow` 的「草稿/输入的路径解析」一节。

@@ -8,9 +8,7 @@
 - 格式：唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 `json` 块；以 `.wf/templates/user-workflow.md` 为骨架。
 - 字段闭集、引用来源/顺序、产物路径、可略条件等结构问题：由 `definition validate` 的 `problems[].stage` 逐项给出；不要另写一份 schema。
 - `purpose`/`applicability`/`completion` 是否真的覆盖目标、某个 `skip.condition` 该不该认可，由 AI 判断；机制只核结构。
-- 校验：起草后跑 `definition validate --id <id>`（**只读**，重入即重算）。它不写任何记录（准备记录 2026-12-11 退役），
-  失败 → `WF_DEFINITION_INVALID`；通过后直接 `run create`（无"准备"步骤，也无创建前置记录）。
-  旧 `.wf/preparations/` 目录已退役（R12，2026-12-12）：不再算项目数据，存在时按外来路径报告，不写、不迁移、不参与门禁。定义文件损坏时用 `wf repair`（预览 → 指纹 → `--apply`）。
+- 起草后运行 `definition validate --id <id>`。校验只读，失败时按 `WF_DEFINITION_INVALID` 的事实修正；通过后直接 `run create`。
   不要手改 `.wf/.runtime/maintenance.json` 或 `.wf/install/maintenance.jsonl`（维护标记与回执）。
 
 ## 控制步骤（scope=control，不进 gate）
@@ -100,9 +98,9 @@
   `index_conflicts`（这些路径上你自己有独立暂存）、`uncovered`（内容对但没被授权）。前三类
   **补授权补不回来**：恢复被记录的那份字节、自己处置暂存后重入；只有 `uncovered` 才补 `--decision`。
   记录摘要已在 HEAD 成立（内容相同、索引另有差异）时不会重新暂存，用户的索引原样保留。
-- 结案提交来源（`record_scope_evidence`）：新记录保留用户真实作者/提交者身份，提交消息 trailer 带 `wf-close-token`（无缩进行，commit-msg 追加合法说明段落不影响识别）；旧 `0.0.82` committer 令牌兼容已按 D1 退役。**已直接证明的违规**（首次核对发现授权外路径/内容偏离且分支策略拒绝回退）把提交号与 `changed`/`extra` 保存在 `closing.commit_failure`，并随只改实例记录的快进提交进入历史：之后重开会话、消息追加、重新解析历史或干净克隆在未处置前继续判 `violation`（`inspect` 诊断与人工处置，不隐式改写历史），不降级为证据不足；人合法处置并恢复授权/基线内容后，公开入口按当前 HEAD/Index/工作树内容重新核实，核实通过以 `resolved_violation` 表达并可继续，历史事实保留。无已保存失败事实时：改动全在授权集合内为 `verified`；浅历史边界、squash/merge/rebase 整合、无父提交，或新格式下带授权外路径但无法证明来源（消息 token 保留、父提交仍可能是 `head_before`）为 `insufficient`——只按当前内容完整性判定完成，不宣称越权、不建议 `git revert`、不改写已提交 done 记录；旧 schema 实例不提供兼容读取分支。保存失败事实的第二笔提交也受同一固定内容保护；若它也发生新越权且回退失败，回执如实列出两笔提交、偏离路径、实际 HEAD 与 Index，不递归制造第三笔补偿提交，交人合法处置后重新核实；若第二笔提交本身失败，回执明确 `failure_fact_persisted=false`：失败事实只在原工作区记录，HEAD 与干净克隆不可见，干净克隆只能按来源证据不足表达边界，不伪造已证明违规。
+- 实例结案后的日常视图按本检出的终态、已入库的必需记录和待续做动作报告。`wf inspect` 的 `facts.run_closings` 列历史成员内容差异和提交来源。写入与失败重试仍核对授权、固定内容和实际 HEAD。已保存的提交失败在合法处置并核实前阻断完成。
 - 只读查询（`status`/`gate`/`run locate`/`run finish --draft`）不写项目对象库：计算仓库形态摘要时未入库的用户内容只进进程私有临时对象目录，读完即删；查询不会把未暂存草稿变成项目 Git 对象。
-- 任务归档记录组（`archive_persisted`）：新记录按 `task.json` 的 `archive_record_files` 逐文件精确比对 HEAD；未确认的额外文件（包括 `check-logs/` 下的注入文件）判不可核实，走 `inspect`，不要用“恢复成 HEAD 字节后重入”的方式绕过。旧格式没有文件映射时，`--include-check-logs` 的强制日志必须由任务记录的 `evidence_ref` + `log_digest` 自证，不能因为当前目录额外出现日志就一律判失败。任务记录保存 `commit_failure` 后，原目录/干净克隆/实例 `advance`/`finish`/`terminate` 都保持违规与未完成；活动任务的已证明违规也进入实例 settlement，不被当作 in_flight/left_open 隐藏。
+- 任务归档记录组（`archive_persisted`）：新记录按 `task.json` 的 `archive_record_files` 逐文件精确比对 HEAD；未确认的额外文件（包括 `check-logs/` 下的注入文件）判不可核实，走 `inspect`，不要用“恢复成 HEAD 字节后重入”的方式绕过。缺少 `archive_record_files` 的记录组按不可核实处理。任务记录保存 `commit_failure` 后，原目录/干净克隆/实例 `advance`/`finish`/`terminate` 都保持违规与未完成；活动任务的已证明违规也进入实例 settlement，不被当作 in_flight/left_open 隐藏。
 - 出口：步骤未满足/跳过非法/任务未正常归档 → `WF_ACTION_INCOMPLETE`；必需产物缺失 → `WF_OUTPUT_MISSING`（补齐后重试；任务 finish 本身仍由人调用）；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
 
 ### control.dependency.change [record · repeatable]

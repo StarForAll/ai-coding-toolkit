@@ -288,6 +288,11 @@ MISSING_RUN_NEXT = ("核对实例 id 与部署来源；记录确实不在这份�
                     "核对历史，不要靠新建对象补")
 
 
+MISSING_FINAL_RUN_GROUP = "closed run record lacks its fixed record group"
+MISSING_FINAL_RUN_GROUP_NEXT = ("结案记录缺固定记录组，无法核实已完成。先用 `wf inspect` 核对历史，"
+                                "有可证明的原记录时由人按 repair 恢复。")
+
+
 def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
     """实例对象的位置下一步（**唯一**的实例级投影）：`status --run`/`gate --run` 共用。
 
@@ -301,6 +306,8 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
     task_facts = task_facts if isinstance(task_facts, dict) else {}
     if not run:
         return None
+    if run.get("record_reason") == MISSING_FINAL_RUN_GROUP:
+        return MISSING_FINAL_RUN_GROUP_NEXT
     if run.get("violations"):
         return ("实例下有关联任务存在已证明的不合规归档提交（见 facts.run.violations）："
                 "按 `wf inspect` 只读核对任务记录与完整提交区间，由人合法处置后重新核实；"

@@ -490,7 +490,7 @@ def check_validity(ctx, task, *, rule_version=None):
     # 当前规则覆盖，否则 Check 后新增的损坏命中规则仍可能被旧 pass 忽略。
     from . import check as check_mod
 
-    coverage = check_mod._spec_coverage(ctx, task, [])
+    coverage = check_mod._spec_coverage(ctx, task, [], include_hints=False)
     coverage_problems = list(coverage.get("path_problems") or [])
     if coverage_problems:
         return _judgment(
@@ -983,7 +983,7 @@ def evaluate_instance(ctx, run):
 
 def evaluate_instance_cli(ctx, run_id, due):
     """`gate` 的实例分支：只读断言 + 三档输出（与任务分支同一套输出形状）。"""
-    from . import runs as runs_mod
+    from . import protocol as protocol_mod, runs as runs_mod
 
     run = runs_mod.load_run(ctx.root, run_id)
     if not isinstance(run, dict):
@@ -1020,7 +1020,9 @@ def evaluate_instance_cli(ctx, run_id, due):
             "WF_OK",
             object={"id": run_id},
             position_=position,
-            next_=(f"实例已落终态，但子记录缺失/不可核实：先 `{_resume}` 只读诊断"
+            next_=(protocol_mod.MISSING_FINAL_RUN_GROUP_NEXT
+                   if settlement.get("record_reason") == protocol_mod.MISSING_FINAL_RUN_GROUP else
+                   f"实例已落终态，但子记录缺失/不可核实：先 `{_resume}` 只读诊断"
                    "（不要把它当作已完整持久化）"
                    if _diagnose else
                    "实例已落终态，但记录组未闭合：先重入 `" + _resume
@@ -1271,6 +1273,19 @@ def evaluate_cli(ctx, due, target=None):
             next_=tasks_mod.pending_operation_next(task, _pending_op),
             facts={"due": due, "pending_operation": _pending_op,
                    "business_landed": True})
+    if due != "before_execute" or task.get("kind") == "ordinary":
+        from . import config as config_mod
+
+        _, problems = config_mod.load_project_config(ctx.root, allow_missing=True)
+        diagnostic = config_mod.diagnostic(problems) or {}
+        if diagnostic.get("recovery"):
+            return codes.result(
+                "WF_RECORD_INVALID",
+                object={"id": task.get("id"), "name": task.get("title")},
+                position_=codes.position(scope="task", phase=task.get("phase"), task_id=task.get("id")),
+                facts={"due": due, "project_config": diagnostic},
+                next_=diagnostic["recovery"],
+            )
     findings = evaluate(ctx, task, due)
     blocking = [item for item in findings if item["status"] == "missing"]
     position = codes.position(

@@ -24,9 +24,15 @@ class ArtifactNamesTest(unittest.TestCase):
         task = {"plan": {"artifact_names": list(tasks.ALL_ARTIFACT_NAMES)}}
         self.assertEqual(tasks.artifact_names_for(task, "light"), ("prd.md",))
 
-    def test_legacy_without_complexity_keeps_recorded_names(self):
-        task = {"plan": {"artifact_names": ["prd.md"]}}
+    def test_approved_light_binds_only_prd(self):
+        task = {"plan": {"complexity": "light", "artifact_names": list(tasks.ALL_ARTIFACT_NAMES)}}
         self.assertEqual(tasks.artifact_names_for(task), ("prd.md",))
+
+    def test_recorded_names_cannot_reduce_complex_or_unknown_approval(self):
+        for plan in ({"artifact_names": ["prd.md"]},
+                     {"complexity": "complex", "artifact_names": ["prd.md"]}):
+            with self.subTest(plan=plan):
+                self.assertEqual(tasks.artifact_names_for({"plan": plan}), tasks.ALL_ARTIFACT_NAMES)
 
 
 if __name__ == "__main__":

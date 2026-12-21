@@ -45,8 +45,12 @@ class StopOwnershipTest(unittest.TestCase):
             decision["replace_previous"] = True
         decisions = [decision]
         if choice == "commit":
+            # 夹具路径在空工作树中，Git 内容身份为缺失。保留真实授权核对及锁外提交断言。
+            digest = tasks._delivery_grant_digest(
+                "session.stop", task_id or TASK, tasks.delivery_blob_ids(root, tasks.subject_paths(subject)))
+            decision["object_digest"] = digest
             decisions.append({"source": "human:x", "at": "t", "subject": subject,
-                              "object_digest": "", "choice": "commit", "reason": "grant"})
+                              "object_digest": digest, "choice": "commit", "reason": "grant"})
         classified = {"buckets": {"a": list(a_paths or []), "b": list(b_paths or []),
                                   "c": [], "d": [], "e": list(e_paths or []), "f": []},
                       "candidates": list(e_paths or []) + list(a_paths or []),

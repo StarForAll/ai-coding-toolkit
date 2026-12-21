@@ -312,12 +312,16 @@ class ArchiveWindowTest(_RepoCase):
             "entry_snapshot": {"touch_paths": ["a.txt"]},
             "execution": {"required_steps": [], "actions": [],
                           "human_decisions": [], "debug_declarations": []},
+            "check": {"result": "pass", "anchor": {"check_anchor": "fixture-check"}},
         })
         (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        confirmation = tasks_mod._archive_confirmation(
+            {"id": self.task_id, "check": {"result": "pass", "anchor": {"check_anchor": "fixture-check"}}},
+            tasks_mod.delivery_blob_ids(self.root, ["a.txt"]))
         self.decision = self.root / "finish.json"
         self.decision.write_text(__import__("json").dumps([
             {"source": "human:test", "at": "2026-12-11T00:00:00Z",
-             "subject": f"finish {self.task_id}", "choice": "finish",
+             "subject": f"finish {self.task_id}", "choice": "finish", "object_digest": confirmation,
              "reason": "结果已核对", "task": self.task_id},
             {"source": "human:test", "at": "2026-12-11T00:00:00Z",
              "subject": ["a.txt"], "choice": "commit", "reason": "同意提交"},

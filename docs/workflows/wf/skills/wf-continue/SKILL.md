@@ -63,10 +63,9 @@ disable-model-invocation: false
   「与任务无关」——它可能是本任务写出的面外文件。要把它纳入交付：先 `authorize record` 一条
   `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
   或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先把它纳入批准 `touch_paths`；
-  规则文件**没有**第二份确认——K6⑤ 已退役，`authorize record choice=repo_rules` 也于 2026-12-13 彻底退役，提交授权覆盖该路径即够）。
+  提交授权须覆盖该规则文件）。
 - **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 不生效；排除声明只有在写明 `owner_task: <登记方>` 且等于登记方时才接受（2026-12-07/12-08），否则仍要等对方处置或人裁。
 - **同一路径反复出现**：写 `.gitignore`——先把它纳入批准 `touch_paths`（面外就是扩面）；不建项目级忽略清单。
-  **`authorize record choice=repo_rules` 已彻底退役**（不再是可选动作）：K6⑤ 的"第二份确认"已退役，
   提交授权（`commit` 条目的 `subject`）覆盖该路径即足够；未被覆盖的路径由归档守卫报 `WF_WIP_UNRESOLVED`。
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
   分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
@@ -224,13 +223,11 @@ disable-model-invocation: false
 - **验证范围是权衡，不是门禁**：先跑受影响范围（自己的测试文件、`-k`、显式路径）成本最低，也不会把对方**当前**的失败
   算到本任务头上；需要全量回归时先确认对方改动状态（或等其归档），并把测试会导入的共享源码声明为验证输入
   （`input_refs`）——共享源码正被另一会话改时这次绿可能不可复现，先在该源码未改动的条件下重跑或如实声明。
-- **旧会话兼容**：旧 `activation`/身份文件只作历史事实，显式 `--task` 不受影响；`enable` 已删除，直接读 `status`。
 - **别人改了提醒配置不会让你的 Check 失效**：`debug_repeat_threshold`/`spec_verify_days` 只影响提醒与到期提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。提醒不可用时按 facts 报告，不要为此回 Plan。
-- 代次只作诊断投影，不需要填写（2026-12-05 起入口不再读取 `inputs.generation`）。
-- **收工可以混合处置**：需要保留一部分 WIP、提交另一部分时，按 `wf help stop` 的 `decision[]` 形状写——第一条 `choice=commit` 的 `subject` 是提交子集，后续 `choice=keep` 条目是保留子集，`choice=commit` 条目仍是提交授权；两组不得重叠或遗漏本次待处置路径。`stop --draft` 会同时给出这两类骨架，按实际去向删改即可。
+- **收工可以混合处置**：用 `stop --draft` 展示当前内容，请人逐路径选择 `commit` 条目并保留其中的 `subject` 和 `object_digest`；在 `keep` 条目的 `subject` 填保留路径。两组不得重叠或遗漏本次待处置路径。收到 `WF_PREVIEW_STALE` 时重取草稿，展示变化并重新确认；已有固定计划的提交失败后按原计划重试。直接用 `task-abandon --draft` 放弃并提交改动时，把人确认的 `facts.commit_draft` 条目附在放弃决定之后，另给逐项 `--disposition`。
 
 ## 纪律
 
-- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由命令行给出；不代人作答；入口输出是唯一判定源；解释器整会话固定、失效即停。
+- 运行纪律见 `.wf/workflows/session-flow.md`「运行约定」：对象由命令行给出；不代人作答；入口输出是唯一判定源；运行期每次解析执行器；失效时按入口提示修复。
 - **机制已经判过的事不要重新论证，也不要找路绕过**：归属分类、范围核对、锚点失效、实例游标、
   输入必填与类型 —— 这些是事实与阻断，不是"建议"。按 `facts` 修正或按 `next` 换路；判不了就交人，不编依据。

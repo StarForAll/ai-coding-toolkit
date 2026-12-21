@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""648 Python 执行器：项目键「已设但不可用」必须报错，不得静默降级到全局/系统。
-
-obligation（设计稿 §8.1「按已设置选唯一候选」、机制稿 §8.2）：配置非法不回退——
-项目键指向不存在的解释器时，解析结果仍是 **project 作用域 + 该键值**，
-由入口报 `WF_EXECUTOR_UNCONFIRMED`；若在解析阶段就换成全局键，
-「确认过哪个解释器」这件事会静默失去意义。
-"""
+"""648 Python 执行器：已获本机信任的项目路径失效后保持明确阻断。"""
 import json
 import os
 import subprocess
@@ -17,13 +11,8 @@ import _executor_set as E
 
 MISSING = "/nonexistent/python3"
 GLOBAL_PY = "/softwares/python/bin/python3"
-FROM = ('    if scope in (None, "project") and project_value:\n'
-        '        # 有效项目配置优先：不去读全局层，损坏的全局键也就不再阻断它\n'
-        '        return "project", project_value, None\n')
-TO = ('    if scope in (None, "project") and project_value:\n'
-      '        if not os.path.isfile(project_value) and os.path.isfile("/softwares/python/bin/python3"):\n'
-      '            return "global", "/softwares/python/bin/python3", None  # 注入：项目键不可用即降级\n'
-      '        return "project", project_value, None\n')
+FROM = '    if suggested is not None and local_path == suggested:\n'
+TO = ('    if suggested is not None and local_path == suggested and os.path.isfile(suggested):\n')
 
 
 def status_code(project):
@@ -43,14 +32,13 @@ def check():
         if os.environ.get("WF_REPRO_INJECT") == "1":
             H.patch(os.path.join(project, ".wf/bin/wf.py"), FROM, TO)
         module = E.launcher(project)
-        global_path = module.global_config_path()
-        os.makedirs(os.path.dirname(global_path), exist_ok=True)
-        json.dump({"schema_version": 1, "python_executable": GLOBAL_PY},
-                  open(global_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        E.select_local_executor(module, project, MISSING, global_python=GLOBAL_PY)
         path = os.path.join(project, ".wf/project-config.json")
-        config = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
         config["python_executable"] = MISSING
-        json.dump(config, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, ensure_ascii=False, indent=2)
         problems = []
         scope, value, error = module.resolve_candidate(project)
         if error:

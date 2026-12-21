@@ -320,7 +320,7 @@ def verify_byte_reproduction():
 # 只比行为上必须同源的函数块；`PreviewToken` 类由上面的行为 parity 覆盖（两份类只差
 # 注释里的"与哪份一致"字样，按源文本比会变成噪声）。
 SHARED_BLOCKS = ("preview_confirmation", "maintenance_acquire", "maintenance_release",
-                 "_proc_start")
+                 "_proc_start", "recognizable_mark")
 
 
 def _shared_block(text, name):

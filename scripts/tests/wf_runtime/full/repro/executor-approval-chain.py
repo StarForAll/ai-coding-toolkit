@@ -20,9 +20,11 @@ TO = 'def executor_ready(root, scope, config_value, candidate):\n    return True
 
 def set_config_only(project, value):
     path = os.path.join(project, ".wf/project-config.json")
-    config = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
     config["python_executable"] = value
-    json.dump(config, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, ensure_ascii=False, indent=2)
 
 
 def check():
@@ -30,7 +32,7 @@ def check():
     with E.isolated_home(root):
         project = H.deploy(root)
         H.ensure_project_config(project)
-        E.make_venv_python(project)
+        executable = E.make_venv_python(project)
         if os.environ.get("WF_REPRO_INJECT") == "1":
             H.patch(os.path.join(project, ".wf/bin/wf.py"), FROM, TO)
         module = E.launcher(project)
@@ -38,6 +40,7 @@ def check():
         if hasattr(module, "cmd_confirm_executor"):
             problems.append("confirm-executor 仍存在")
         set_config_only(project, ".venv/bin/python")
+        E.select_local_executor(module, project, executable)
         scope, value, error = module.resolve_candidate(project)
         if error:
             raise H.Precondition(f"resolve_candidate 失败：{error}")
@@ -47,6 +50,7 @@ def check():
         elif not module.executor_ready(project, scope, value, candidate):
             problems.append("有效 venv 解释器被判未就绪")
         set_config_only(project, "/nonexistent/python3")
+        E.select_local_executor(module, project, "/nonexistent/python3")
         scope2, value2, error2 = module.resolve_candidate(project)
         candidate2, path_error2 = module.candidate_path(project, value2) if not error2 else (None, error2)
         ready_bad = bool(candidate2) and module.executor_ready(project, scope2, value2, candidate2)
