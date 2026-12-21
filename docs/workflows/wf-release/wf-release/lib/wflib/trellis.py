@@ -767,9 +767,10 @@ def initial_migration_gate(root):
     migration = migration_state(root)
     return codes.result(
         "WF_FLOW_CONFLICT",
-        next_=("Trellis 尚未完成首次迁移：按 facts.checklist 吸收有效 spec/研究记录/经验，"
-               "写迁移记录（如仍有源资料），并一次性清理 `.trellis/` 与仍在加载的 "
-               "Trellis 集成；完成后普通任务不再执行 Trellis 检测"),
+        next_=("wf 不与 Trellis 共存；首次接入任务必须先按 facts.checklist 吸收有效 "
+               "spec/研究记录/经验，写迁移记录（如仍有源资料），并一次性清理 `.trellis/` "
+               "与仍在加载的 Trellis 集成，完成后普通任务不再执行 Trellis 检测。"
+               "该阻断是设计预期，不是兼容错误"),
         facts={
             "trellis": state,
             "migration": migration,

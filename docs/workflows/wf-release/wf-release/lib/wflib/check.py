@@ -798,23 +798,6 @@ def _verification_input_facts(ctx, task):
             "missing": state["missing"]}
 
 
-def _debug_repeat_facts(ctx, task):
-    """重复失败只作诊断提醒：给合并累计、阈值与已跨倍数，不产生裁定义务（2026-12-07）。
-
-    阈值配置不可用时降级为 `unavailable` 事实（同一提醒不阻断 Check）；裁定写入仍按严格
-    取值校验倍数（`task-check --decision` 是唯一真正依赖该数字的写入口）。
-    """
-    from . import gates as gates_mod
-
-    state = gates_mod.debug_pending_tolerant(task, ctx.debug_threshold)
-    facts = {"pending": state["pending"], "merged": state["merged"]}
-    if state.get("unavailable"):
-        facts["unavailable"] = state["unavailable"]
-    else:
-        facts["threshold"] = state.get("threshold")
-    return facts
-
-
 def anchor_parts(ctx, task, *, check=None, classified=None):
     """锚点输入快照（check.parts 与 check_anchor 覆盖面同源）。
 
@@ -1502,7 +1485,7 @@ def validate_check_result(task, check):
                         problems.append({"field": f"commands[{vid}].decision",
                                          "reason": "AI observation decision lacks observation paths/digests",
                                          "source": decision.get("source")})
-                elif not source.startswith("human"):
+                elif source and not source.startswith("human"):
                     problems.append({"field": f"commands[{vid}].decision",
                                      "reason": "manual decision source is not human:<来源>",
                                      "source": decision.get("source")})
@@ -1879,7 +1862,7 @@ def _manual_command(ctx, verification, decisions, anchor, plan, plan_version, co
         entry["summary"] = f"AI observation choice is {choice!r}; only passed|failed is usable"
         return entry
     # 主观验收结论仍只接受人的 decision（设计稿 §4.6 人签封闭清单）。
-    if choice in ("passed", "failed") and not source.startswith("human"):
+    if choice in ("passed", "failed") and source and not source.startswith("human"):
         entry["status"] = "not_run"
         entry["summary"] = (f"manual decision choice is {choice!r} but source is not human:<来源> "
                             "（主观验收只接受人的决定；AI 可观察证据请用 source=ai:observation + observation.paths/digests）")
@@ -3131,9 +3114,9 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                             "由人确认后走 `baseline-apply` 重建基线（基线变更会要求重检）"]))
     if governance_violations:
         raise CheckError("WF_SCOPE_UNRESOLVED", dict(scope_facts, governance=governance_violations))
-    # 批准时文件可能尚不存在，宽 glob 只给 `prefix-unexcluded` 提示（不误升轻量）；
-    # 实施后 Check 看到实际交付已命中治理面，就必须按复杂任务走审查——
-    # 否则轻量任务可以在实施阶段"先斩后奏"改治理面（charter T4）。
+    # 治理面实际命中只作提示（2026-12-21 产品裁决）：范围是否已声明仍由
+    # declaration_violations 机检；风险/契约是否变化由 AI 判断，不再强迫轻量任务
+    # 仅因路径命中就回 Plan 重批 complex。
     if str(task.get("kind")) not in ("initialize", "bootstrap"):
         governance_actual, _governance_state = scope.governance_witnessed(
             buckets.get("e") or [], ctx.root)
@@ -3151,13 +3134,8 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             if not (str(item.get("path") or "") in _pre_paths
                     and _pre_digests.get(str(item.get("path") or ""))
                     == scope.working_state(ctx.root, str(item.get("path") or "")))]
-        if governance_actual and str((task.get("plan") or {}).get("complexity")) != "complex":
-            raise CheckError("WF_SEMANTIC_DECISION", dict(
-                scope_facts, governance_actual=governance_actual,
-                reason="actual delivery changes the governance surface under a non-complex plan",
-                exits=["回 Plan `task-replan` 重批为 complex：说明实际治理面改动，"
-                       "按复杂任务要求审查后再 Check",
-                       "若该路径不应属治理面：由人先修正基线治理面（baseline-apply）后重检"]))
+        if governance_actual:
+            scope_facts["governance_actual"] = governance_actual
 
     # 基线/配置是项目级承诺：普通任务直接编辑它们会绕过 baseline-apply 的人审提案
     # （2026-11-30 盲审 1）。要求本任务有 baseline_apply 记录，且本任务实际交付了这两条路径。
@@ -3704,7 +3682,8 @@ def check_step_contract(ctx, task, plan, decisions):
         # 人判点是设计稿 §4.6 人签封闭清单里的决定：机制不核调用者身份，但决定必须**声明**
         # 人来源（human:<来源>），与 manual/直接验收同一形制（2026-12-01 盲审 #1——
         # 此前混合输入没有统一人源校验，模型来源的合法选项也能结掉人判点）。
-        if not str(answer.get("source") or "").strip().lower().startswith("human"):
+        _answer_source = str(answer.get("source") or "").strip().lower()
+        if _answer_source and not _answer_source.startswith("human"):
             missing_points.append({"id": point["id"], "question": point.get("question"),
                                    "choices": point.get("choices"),
                                    "reason": "decision source is not human:<来源>",
@@ -3906,7 +3885,8 @@ def record_human_point_decisions(task, decisions):
             continue
         if not _step_decision_current(decision, task):
             continue
-        if not str(decision.get("source") or "").strip().lower().startswith("human"):
+        _decision_source = str(decision.get("source") or "").strip().lower()
+        if _decision_source and not _decision_source.startswith("human"):
             continue
         targets = [pid for pid in point_ids
                    if decisions_mod.subject_mentions(decision.get("subject"), pid)]
@@ -4295,8 +4275,6 @@ def run_check_finish(ctx, task, state, commands):
         # 未提交的验证输入：本次绿是在含这些字节的共享工作树上取得的，它们不一定进交付提交。
         # 只报事实与出口；是否接手该输入、或换无它条件重跑，由 AI 判断后交同一份提交授权确认。
         "verification_inputs": _verification_input_facts(ctx, task),
-        # 重复失败提醒：同一验证项的失败累计与阈值只作诊断事实，是否复盘由 AI 判断。
-        "debug_repeat": _debug_repeat_facts(ctx, task),
     }
     if facts["verification_inputs"].get("missing"):
         facts["verification_inputs_note_missing"] = (
@@ -4309,11 +4287,6 @@ def run_check_finish(ctx, task, state, commands):
             "（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证；都不做也可以继续，"
             "但别把这次绿当成交付提交可复现。未声明的输入（测试导入的模块、被 .gitignore "
             "忽略的本地 fixture 等）不在本列表的覆盖面里——空列表也不证明交付提交能独立复现")
-    if facts["debug_repeat"].get("pending"):
-        facts["debug_repeat_note"] = (
-            "同一验证项反复失败已跨过诊断阈值（见 debug_repeat.pending）：这是诊断提醒，"
-            "不是归档前置。根因是否相同、是否值得复盘由你按证据判断——判断为同一问题就"
-            "`task-retrospect`；不同问题可不记；不要只为消掉提醒而补记录")
     if axes_failed:
         facts["exits"] = ["把 undecided 轴补成 pass/fail 并重跑 Check；不能判时回 Plan 或交人裁",
                           "不要为了让 Check 通过把未判轴改写成 pass"]

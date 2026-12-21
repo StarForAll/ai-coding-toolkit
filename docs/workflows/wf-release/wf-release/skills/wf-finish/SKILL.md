@@ -45,19 +45,20 @@ user-invoked: true
    `repair_scope` 的读法见 `wf-repair-loop`；`unverifiable` 未放行时按 `wf-review-accept-unknown`
    找人裁（先呈现事实、再由人写 quote）。不要用 `archive` 试探（完整理由见 `wf-repair-loop`「不要试归档探路」）；
    本 skill 只呈现事实，不宣告结论。
-0. **这次调用本身不是额外的一次人签**：`/wf-finish` 是人把收工决定交给你这一步；随后 `archive` 要的
-   `--quote` 就是人刚才这句话，`--source human:<来源>` 是同一个来源——不要为了"再签一次"让人重复确认。
+0. **收工发起不等于对尚未展示的草稿的授权**：`/wf-finish` 是人把收工决定交给你这一步；先按下一步
+   生成草稿并把 `facts.summary` 原样呈现给人。人看过并明确确认这份草稿后，`archive` 要的
+   同一份草稿直接复用（`--quote`/`--source` 为可选来源留痕，不再必填；不再另要一次确认，也不重出草稿）。
 1. **先跑 `archive --draft --out .wf/.runtime/drafts/<task-id>/finish.json`（草稿落点纪律见 `wf-continue`「证据文件纪律」：决定草稿按对象隔离、不入库），把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**实际提交路径**/开工前已存在路径/验证输入缺口/审查独立性提示/归档前缺项/spec 过期/未核实建议/记录 ignore。你只补两类东西：
    - 需要人判断的一句话：影响面、规模、缺口、未核实项（见上节四件事）；
    - `facts.summary` 没覆盖、但人必须知道的残余风险（例如 `deferred_suggestions` 的 round/slot/finding_id 清单与你的整体取舍建议；不必逐条写理由）。
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。
-2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件> --quote <人的原话> --source human:<来源>`
+2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件>`（`--quote`/`--source` 可选）
 （`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 会被逐项拒绝（`finish`/`commit` 条目的 `subject` 由机制预填，不再留 TODO 占位），不替人作决定——
-那句话必须是人写的。入口执行时重核当前 Check 和归档门禁。草稿绑定 Check 锚点及展示的提交路径和内容。展示后交付内容或提交路径有变化时，先重跑受影响的 Check，出新草稿并请人核对变化。确需把 Check 日志随归档入库时，生成草稿和首次应用都带 `--include-check-logs`。
-   `--source` 是必填；`--quote` 是人的原话，不是 AI 代写。
-   高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件> --quote <原话> --source human:<来源>` 提交（入口算路径集合）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
+那句话必须是人写的。入口执行时重核当前 Check 和归档门禁。草稿绑定 Check 锚点及展示的提交路径和内容（`finish` 条目的 `object_digest` 取草稿预填值，不省略/不置空/不改写）。展示后交付内容或提交路径有变化时，先重跑受影响的 Check，出新草稿并请人核对变化；业务段因提交失败未落地时，旧决定不会因失败历史获得额外授权，输入变化后重检会使旧决定被 `WF_PREVIEW_STALE` 拒绝。Check 日志按 `.gitignore` 决定是否随记录组提交：未忽略的日志是记录目录文件，重新 Check 新增日志会使首次固定的记录集合失配，固定集合不会默默扩大，旧决定按 `WF_RECORD_INVALID` 拒绝并需 `archive --draft` 重新确认（或恢复原字节）；被忽略的日志由 `record_ignored` 列出，确需强制纳入最后一轮日志时在生成草稿和首次应用都带 `--include-check-logs`。
+   `--source`/`--quote` 不再必填；内容身份由 finish 摘要绑定，不再另设逐次提交授权条目。
+   高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件>` 提交（入口算路径集合；`--quote`/`--source` 可选，commit 条目非必需）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
    决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。
-3. 核对回执的提交 SHA、归档路径、`archive_persisted.persisted` 和下一步。记录组待提交时，按 `facts`/`next` 恢复固定内容后重入 `archive --task <id>`。
+3. 核对回执的提交 SHA、归档路径、`archive_persisted.persisted` 和下一步。业务段已落地、只剩记录后置时，直接按 `next` 重入 `archive --task <id>`（消费已持久化的计划/授权/固定记录组，不需要原临时草稿或决定文件，不重复业务提交）；业务段未落地时按 `next` 提供的材料重入（原决定 `--decision <原决定文件>`，或原草稿 `--from-draft <原草稿>`，或重新 `--draft` 确认新决定；`--quote`/`--source` 可选）。记录内容失配时恢复首次核过的字节后重入，或重新 `archive --draft` 请人确认新决定。
 
 ## 框架缺陷不是完成
 

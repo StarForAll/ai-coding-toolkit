@@ -34,7 +34,7 @@ ZERO_ALLOWED_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.g
 ENUM_KEYS = {name: tuple(entry.get("values") or ()) for name, entry in _THRESHOLDS.items() if entry.get("type") == "enum"}
 KNOWN_KEYS = set(_THRESHOLDS)
 # 已明确退役、按现有契约原样保留且不报警的旧键（设计稿 §3：project_id 按未知键保留、不报错）。
-LEGACY_IGNORED_KEYS = frozenset({"project_id"})
+LEGACY_IGNORED_KEYS = frozenset({"project_id", "debug_repeat_threshold"})
 
 
 class ConfigError(Exception):

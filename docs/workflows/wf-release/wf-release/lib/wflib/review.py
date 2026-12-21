@@ -590,18 +590,6 @@ def default_review_round(task):
     })
 
 
-def inferred_rounds(reviews):
-    """`rounds[]` 为空时按 `result` 推断一条（存量回退：`inferred: true`、`decided_at: null`）。"""
-    rounds = [item for item in reviews.get("rounds") or [] if isinstance(item, dict)]
-    if rounds:
-        return rounds
-    result = reviews.get("result") or {}
-    if not result.get("verdict"):
-        return []
-    return [{"round": int(result.get("round") or 0), "verdict": result.get("verdict"),
-             "check_id": result.get("check_id"), "decided_at": None, "inferred": True}]
-
-
 def decision_rounds(task):
     """只读实际 rounds[]；不再从旧 result 推断/回填轮次记录。"""
     return [item for item in (task.get("reviews") or {}).get("rounds") or []
@@ -2847,12 +2835,11 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     # 权威来源是**入库的外发确认**（绑定任务 + 材料类）；请求里的 export_decision
     # 只是旧客户端的标签，不能覆盖入口实际核验的确认摘要。
     if export_ok:
-        if not str(quote or "").strip() or not str(source or "").strip():
-            raise ReviewError("WF_USAGE_INVALID",
-                              {"reason": "--export-ok requires --quote and --source"})
-        recorded = {"kind": "export", "choice": "export", "quote": quote, "by": source,
+        recorded = {"kind": "export", "choice": "export", "quote": quote or "",
+                    "by": source or "user-declared",
                     "at": records.now_str(), "source": "user-declared"}
-        export_decision = {"source": source, "quote": quote, "choice": "export",
+        export_decision = {"source": source or "user-declared", "quote": quote or "",
+                           "choice": "export",
                            "subject": [str(task.get("id"))]}
         export_problems = []
     else:

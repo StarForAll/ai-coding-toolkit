@@ -131,6 +131,37 @@ def subject_mentions(subject, target):
     return False
 
 
+def subject_binds(subject, target):
+    """`subject` 是否绑定 `target`（整词，或目标两侧为非标识符字符）。
+
+    任务 id 常被写成 `放弃 <id>`/`finish <id>`，也可能紧邻中文等非 ASCII 标识符字符；
+    两侧不能是 `[A-Za-z0-9-]`，避免 `task-1` 误命中 `task-10`。与 `subject_mentions`
+    一样接受字符串或字符串数组。
+    """
+    if subject_mentions(subject, target):
+        return True
+    if not isinstance(target, str) or not target:
+        return False
+    if isinstance(subject, list):
+        items = [str(item) for item in subject]
+    elif isinstance(subject, str):
+        items = [subject]
+    else:
+        return False
+    pattern = rf"(?<![A-Za-z0-9-]){re.escape(target)}(?![A-Za-z0-9-])"
+    return any(re.search(pattern, str(item or "")) for item in items)
+
+
+def decision_binds_task(decision, task_id):
+    """决定是否唯一绑定当前任务：显式 `task` 字段不得指向别处，`subject` 必须点名该任务。"""
+    if not isinstance(decision, dict):
+        return False
+    declared = decision.get("task")
+    if declared is not None and str(declared) != str(task_id):
+        return False
+    return subject_binds(decision.get("subject"), str(task_id))
+
+
 def registered() -> dict:
     """只读快照，供 `wf help`/诊断输出与文档核对。"""
     return {key: list(value) for key, value in DOMAINS.items()}

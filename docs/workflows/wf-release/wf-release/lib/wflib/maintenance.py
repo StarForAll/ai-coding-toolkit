@@ -11,8 +11,6 @@
 
 from __future__ import annotations
 
-import errno
-import fcntl
 import json
 import os
 
@@ -27,41 +25,12 @@ def _marker_path(root):
     return os.path.join(str(root), ".wf", ".runtime", "maintenance.json")
 
 
-def _boot_id():
-    try:
-        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as handle:
-            return handle.read().strip()
-    except OSError:
-        return None
+def maintenance_projection(marker, alive=False):
+    """维护标记的简化投影：只有 normal / pending / corrupt。
 
-
-def _alive(marker):
-    if not isinstance(marker, dict) or marker.get("__invalid__"):
-        return False
-    pid = marker.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    boot = marker.get("boot_id")
-    current = _boot_id()
-    if boot and current and boot != current:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
-def maintenance_projection(marker, alive):
-    """维护标记状态分类的唯一纯函数（四个入口保持同一文本块）。
-
-    独立脚本（install/uninstall/repair）必须能在运行时损坏时单文件运行、不能导入 wflib；
-    分类逻辑因此以同一文本块存在，由测试逐字一致与跨入口等价断言；读写/存活探测是
-    各入口环境的薄包装，不再各自维护状态分类。
+    2026-12-21 产品裁决：删除 active/interrupted/unknown 四态与 boot_id/PID 存活探测；
+    标记存在即表示上一次维护未完成，写入命令阻断并给出“重跑原命令/repair 清理”两个出口。
+    旧 schema=1 的 done 标记兼容为 normal（避免升级后旧残留挡住业务）。
     """
     path = MAINTENANCE_REL
     if marker is None:
@@ -72,64 +41,34 @@ def maintenance_projection(marker, alive):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
                 "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
-    status = str(marker.get("status") or "").lower()
-    if status in ("done", "finished", "completed"):
+    if marker.get("schema_version") == 1 and str(marker.get("status") or "").lower() in (
+            "done", "finished", "completed"):
         return {"state": "normal", "status": "ok", "blocks_writes": False,
                 "operation": marker.get("operation"), "marker": marker,
                 "path": path, "alive": False, "exits": []}
-    if status not in ("running", "aborting"):
-        state = "unknown"
-        exits = ["维护标记状态未知：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]
-    elif alive:
-        state = "active"
-        exits = ["等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"]
-    else:
-        state = "interrupted"
-        exits = ["上一次维护中断：重跑原维护命令续做；或运行 .wf/bin/repair.py 清理标记并保留现场"]
-    return {"state": state, "status": state, "blocks_writes": True,
+    return {"state": "pending", "status": "pending", "blocks_writes": True,
             "operation": marker.get("operation"), "marker": marker, "path": path,
-            "alive": bool(alive), "exits": exits}
-
-
-def lock_busy(root):
-    """只读观察正在持有的文件锁；读不到时如实返回未知。"""
-    path = os.path.join(str(root), ".wf-lock")
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return False
-    except OSError as exc:
-        return True if exc.errno in (errno.EACCES, errno.EAGAIN) else None
-    finally:
-        os.close(fd)
+            "alive": False,
+            "exits": ["上一维护未完成：重跑原维护命令续做（同一命令会沿用原操作）；"
+                      "或运行 .wf/bin/repair.py 预览，确认后备份并清理标记"]}
 
 
 def project(root):
     """维护标记事实投影（I/O 薄包装）：状态分类统一走 maintenance_projection。"""
     try:
         with open(_marker_path(root), "r", encoding="utf-8") as handle:
-            data = json.load(handle)
+            import json as _json
+            data = _json.load(handle)
         marker = data if isinstance(data, dict) else {"__invalid__": True}
     except FileNotFoundError:
         marker = None
     except (OSError, ValueError):
         marker = {"__invalid__": True}
-    return maintenance_projection(marker, _alive(marker))
+    return maintenance_projection(marker, False)
 
 
 def diagnostic(root):
-    state = project(root)
-    if state["blocks_writes"]:
-        state["lock_busy"] = lock_busy(root)
-        if state["state"] == "active" and state["lock_busy"] is False:
-            state["exits"] = ["标记中的 PID 仍存在，当前路径未观测到 flock；"
-                              "运行 .wf/bin/repair.py 预览，核对是否仍有维护后再处置"]
-    return state
+    return project(root)
 
 
 def append(root, entry):

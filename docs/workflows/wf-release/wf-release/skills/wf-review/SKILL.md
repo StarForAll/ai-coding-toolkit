@@ -102,9 +102,9 @@ user-invoked: true
 
 | 项 | 值 |
 |---|---|
-| 来源 | 本仓库全局 `skills/multi-cli-review`（一次性适配源） |
+| 来源 | 本仓库曾有的全局 `skills/multi-cli-review`（一次性适配源；已退役并移除，非当前路径，不以路径作基线） |
 | 许可 | 跟随本仓库（内部私有源，无第三方 NOTICE 义务；上游为同作者资产） |
-| 基线 | 适配基线＝本仓库上述源文件；本副本为唯一发行件，上游改动不自动流入 |
+| 基线 | 适配基线＝退役前该源文件的内容摘要 `sha256:6d409e74183fc2075bbe51deabf70a1d2cf6f26b7d1f6e096bcaeef56b1bc174`；本副本为唯一发行件，上游改动不自动流入 |
 | 差异 | 改造成 `<!-- wf-review-report:v1 -->` 协议 + 项目树外暂存、只写自己报告；锚点字段见 `wf help review-context` 与 `review-flow.md`；2026-12-08 起人数与独立性（含"署名与实施 CLI 相同"）只作 advisory，机制只核报告有效性 |
 | 最近正例 | 2026-11-03 全链路实测：两个异种 reviewer（codex、pi）各自把 `review-<agent>.md` 写进本轮暂存路径、锚点与当前 Check 一致，`review-import` 导入成功，判定 pass（当时验证记录的摘要复述；authoring 任务记录不随发行投放） |
 | 最近反例 | 同次实测：改一个交付文件后重导旧报告 → `WF_REVIEW_INVALID`（锚点失配）；报告缺 `check-anchor` 时无法核对新鲜度 |
