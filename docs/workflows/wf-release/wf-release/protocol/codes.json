@@ -186,7 +186,7 @@
       "tier": "needs_decision"
     },
     "WF_WRITER_BUSY": {
-      "exit": "锁忙：等 5 秒窗口结束后重试同一命令；持续占用时查 `.wf-lock` 的持锁者事实（status）或按 repair 预览核对；该码名沿用历史，当前只表示项目锁忙",
+      "exit": "锁忙：等 5 秒窗口结束后重试同一命令；持续占用时核对是否另有 wf 写命令正在执行（status）或按 repair 预览核对；该码名沿用历史，当前只表示项目锁忙",
       "prohibited_repairs": "不超时抢占；不删除锁或维护标记",
       "tier": "blocked"
     }

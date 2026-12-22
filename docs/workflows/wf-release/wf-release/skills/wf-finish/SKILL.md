@@ -54,7 +54,7 @@ user-invoked: true
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。
 2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件>`（`--quote`/`--source` 可选）
 （`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 会被逐项拒绝（`finish`/`commit` 条目的 `subject` 由机制预填，不再留 TODO 占位），不替人作决定——
-那句话必须是人写的。入口执行时重核当前 Check 和归档门禁。草稿绑定 Check 锚点及展示的提交路径和内容（`finish` 条目的 `object_digest` 取草稿预填值，不省略/不置空/不改写）。展示后交付内容或提交路径有变化时，先重跑受影响的 Check，出新草稿并请人核对变化；业务段因提交失败未落地时，旧决定不会因失败历史获得额外授权，输入变化后重检会使旧决定被 `WF_PREVIEW_STALE` 拒绝。Check 日志按 `.gitignore` 决定是否随记录组提交：未忽略的日志是记录目录文件，重新 Check 新增日志会使首次固定的记录集合失配，固定集合不会默默扩大，旧决定按 `WF_RECORD_INVALID` 拒绝并需 `archive --draft` 重新确认（或恢复原字节）；被忽略的日志由 `record_ignored` 列出，确需强制纳入最后一轮日志时在生成草稿和首次应用都带 `--include-check-logs`。
+那句话必须是人写的。入口执行时重核当前 Check 和归档门禁。草稿绑定 Check 锚点及展示的提交路径和内容（`finish` 条目的 `object_digest` 取草稿预填值，不省略/不置空/不改写）。展示后交付内容或提交路径有变化时，先重跑受影响的 Check，出新草稿并请人核对变化；业务段因提交失败未落地时，旧决定不会因失败历史获得额外授权，输入变化后重检会使旧决定被 `WF_PREVIEW_STALE` 拒绝。Check 日志默认保存在任务记录目录但由 `.gitignore` 托管段排除（`/.wf/tasks/**/check-logs/`），只留 `log_digest`，同内容重检新增日志不会使旧决定失效；需要强纳入最后一轮有效日志时在生成草稿和首次应用都带 `--include-check-logs`，显式固定的日志成员若在重试期间变化，固定集合不会默默扩大，旧决定按 `WF_RECORD_INVALID` 拒绝并需 `archive --draft` 重新确认（或恢复原字节）。
    `--source`/`--quote` 不再必填；内容身份由 finish 摘要绑定，不再另设逐次提交授权条目。
    高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件>` 提交（入口算路径集合；`--quote`/`--source` 可选，commit 条目非必需）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
    决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。

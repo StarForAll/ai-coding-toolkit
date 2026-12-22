@@ -113,7 +113,7 @@ disable-model-invocation: false
   比逐条 `spec --file` 更不易漏读；截断条目仍须逐个 `--file` 读全。
 - **沉淀 spec 不需要往 `touch_paths` 里写 `.wf/spec/**`**：知识面（`.wf/spec/**`、`.wf/out-of-scope/**`）是
   `spec-update` 的**固定职责**——"这次学到了什么"没法在 Plan 期预告；范围由知识通道自己的校验承担
-  （可写类别/边界/引用冲突/结构），事后面对人是提交签名与 Check 的规则版本锚点（改规则会让旧 Check 失效重跑）。
+  （可写类别/边界/引用冲突/结构），事后面对人是提交签名与 Check 的判定面规则版本锚点（判定面规则变化会让旧 Check 失效重跑；workflow/skill 指导文档错字不改变判定面）。
   非知识面目标（基线/配置）仍要批准触碰面或 `expand`。
 - **不要把框架资产写进 PRD 的 `touch_paths`**：`.wf/lib/**`、`.wf/workflows/**`、`.wf/bin/**`、
   `.wf/templates/**`、`.wf/protocol/**` 与安装的 skill 都是框架资产（K5），批准/开工会以

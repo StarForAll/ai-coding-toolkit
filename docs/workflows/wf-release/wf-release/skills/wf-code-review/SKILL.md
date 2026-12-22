@@ -20,10 +20,7 @@ Check 的第 ④ 步（双轴内部审查）。结论写入 `check.internal_revi
 1. 逐条对照批准验收与当前 diff；指出未覆盖项，而不是泛泛评级。
 2. 两轴分别给结论，不用一轴掩盖另一轴。
 3. 发现的问题在范围内修复后重跑相关验证；旧结果不挪用。
-4. **先拿到本轮验证证据，再写结论**：用 `task-check --review-notes-draft` 取骨架（`check_anchor`/`content_digest` 已按当前证据预填——修复、replan 换验收或 spec 更新后沿用旧 notes 会被 Check 以锚点不符拒掉）；需要针对性取证时用 `task-check --run-verification <id>` 留下带内容摘要的运行，据其结果写双轴结论，再跑 `task-check --review-notes`。**Check 会按批准定义现场重跑所有必需验证**——`--run-verification` 只作红证据与取证，不作 Check 的正式证据（复用会让"输入已变"的验证假通过）；预算时按"正式执行仍会发生"算。
-   不要在结果未知时先写 pass、指望 Check 替你验证。**结论必须先于正式结果固定**：防止事后合理化
-   （看到结果再改结论）。这条纪律不靠"省时间"来交换——`--prepare` 已经把"跑验证"与"写结论"分成两段，
-   双轴结论写在两段之间即可，不必为它额外排期。
+4. **验证结果是证据，自审结论是你的判断**：复杂任务推荐先用 `task-check --prepare` 跑批准验证并留存证据，再用 `task-check --review-notes-draft` 取骨架（`check_anchor`/`content_digest` 已按当前交付预填——修复、replan 换验收或 spec 更新后沿用旧 notes 会被 Check 以锚点不符拒掉），据证据写出自己的 `standard`/`requirement` 结论与 `basis`，然后 `--finalize --review-notes <文件>` 定稿。也可单段自审先行：先写 notes 再 `task-check --review-notes <文件>`，由 Check 现场验证。**测试通过不等于双轴自审通过**：不得由命令结果、外部 reviewer 报告或机制自动填充/推导结论；不把 reviewer 报告当任务清单或修法说明（实施/修正主体原则见设计稿 §6.5）。**Check 会按批准定义现场重跑所有必需验证**——`--run-verification` 只作红证据与取证，不作 Check 的正式证据（复用会让"输入已变"的验证假通过）；预算时按"正式执行仍会发生"算。
 5. 按 `wf help task-check` 的 `--review-notes` 输入形状写双轴结论（字段形状以 help 为准，不在此复制）。
 
 ## 不做

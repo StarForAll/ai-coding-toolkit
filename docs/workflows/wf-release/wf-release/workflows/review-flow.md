@@ -10,7 +10,7 @@
 
 - 不设专用接受/撤回入口；判定不依赖任何“接受”签名。
 - 报告没到齐时按**已导入的报告**判定；至少一份有效报告即可产生结论（没有"未到份数"这类事实）。
-- 只认最新轮：旧轮报告只作留档，不参与判定；判定即固定本轮证据集合，之后导入/替换的报告要进入结论须开新一轮。
+- 只认最新轮：旧轮报告只作留档，不参与判定；判定即固定本轮证据集合，之后导入/替换的报告要进入结论须开新一轮。**A2（2026-12-21）**：发起空新轮（该轮及中间新轮无已导入报告、主会话复核、判定或处置记录）不使旧 pass/豁免失效；新轮一旦有记录证据，旧 pass 不再绑定当前对象，已导入 blocking 仍由全历史 C2 阻断。
 - `--unavailable` 只用于“一个 reviewer CLI 都起不来”；无豁免时复杂任务暂停或异常退出，不以环境不足降级为轻量、不伪造 pass。人明确豁免时用 `review-decide --unavailable <声明> --waiver <人签文件>` 留痕：先用 `review-decide --waiver-draft <文件>` 生成骨架（机制预填 `task/round/check_id/check_anchor`），由人只填写 `by/at/quote/source`；正式执行核对原始豁免绑定的对象，不能把旧豁免重新绑定到变化后的 Check；机器不能自行豁免，豁免记录不把 verdict 改成 pass。
 
 ## 控制步骤（scope=control，不进 gate）
@@ -39,7 +39,7 @@
 - 前置：**结论只属于最新一轮**（最新 `review-launch` 的轮次）；缺省轮次也取最新轮，
   被新轮取代的未决旧轮不再被缺省选中（它的报告判不了，只可显式 `--round` 查看/导入留档）。旧轮已有结论时只读保留
   （`review-status --round <n>` 可看），重判旧轮会被拒并指向"用最新轮判定 / 开新一轮"；
-  `--register-only` 不受此限，它不产生结论。
+  `--register-only` 不受此限，它不产生结论。归档绑定的空新轮例外按上文 A2；判定入口仍只允许最新轮重判。
 - enforcement: `wflib/review.py::decide`
 - 动作：先核主会话五轴复核（`--main-review`；`--main-review-draft` 只生成待填骨架），再按导入报告与主会话复核推导 pass/fail/unavailable，并记录逐条处置。报告是辅助证据（判断口径只在 `wf-repair-loop` 0 节，本处不复述），覆盖由两源合并。`--unavailable` 可附 `--waiver <人签文件>`：人明确接受本轮无可用 reviewer；文件由 `--waiver-draft` 预填当前任务/轮次/`check_id`/`check_anchor`，人补 `by: human:<来源>`、`at`、`quote`、`source: user-declared`。入口核对原决定绑定的任务/轮次/Check；对象变化后重交旧文件被拒，须重新生成骨架由人确认。无豁免仍为 `WF_REVIEW_UNAVAILABLE`，豁免后记录仍为 unavailable 但任务可按已豁免收尾；豁免不放行未关闭 blocking。
   已导入的报告不足发起时预期的份数时按已有报告判定（未到份数进 `facts.advisory`），要不要等齐由你判断。

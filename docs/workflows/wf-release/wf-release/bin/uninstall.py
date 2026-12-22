@@ -227,25 +227,8 @@ def preview_confirmation(preview_digest=None, fingerprint=None):
     return answer
 
 
-def _proc_start(pid):
-    """只读 /proc 取进程启动时刻（第 22 字段）。
-
-    comm 可含空格与括号（`prctl(PR_SET_NAME)`），必须从最后一个 `)` 之后切分；整行按
-    空白切分会把 starttime 错位、把活进程误判成 PID 复用（2026-12-01 r1 审查 R1-01 的
-    同一根因，独立入口按自含约束各自修正）。
-    """
-    try:
-        with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as handle:
-            raw = handle.read()
-        close = raw.rindex(")")
-        fields = raw[close + 2:].split()
-    except (OSError, ValueError):
-        return None
-    return fields[19] if len(fields) > 19 else None
-
-
 def recognizable_mark(content):
-    """固定标记的前缀可补写；只有登记的 holder 行可以跟在完整标记后。"""
+    """固定标记的前缀可补写；兼容旧版留下的 holder 行，新锁只写裸标记。"""
     if LOCK_MARK.startswith(content):
         return True
     return (content.startswith(LOCK_MARK)
@@ -285,8 +268,9 @@ class Lock:
             content = os.pread(self.fd, 256, 0)
             if not recognizable_mark(content):
                 raise ValueError("unknown lock mark; use repair to preserve it")
-            if LOCK_MARK.startswith(content) and content != LOCK_MARK:
+            if recognizable_mark(content) and content != LOCK_MARK:
                 os.pwrite(self.fd, LOCK_MARK, 0)
+                os.ftruncate(self.fd, len(LOCK_MARK))
                 os.fsync(self.fd)
         except (OSError, ValueError) as exc:
             self._abandon(str(exc))
@@ -360,7 +344,7 @@ def resolve(root, relative):
 
 
 # release_only 只存在于发行树、不落目标项目：出现在待删集合里属清单异常之外的正常登记
-ASSET_CLASSES = ("project_wf", "skill_root", "host_hook")
+ASSET_CLASSES = ("project_wf", "skill_root")
 
 NON_DEPLOYED_CLASSES = ("release_only",)
 
@@ -438,8 +422,7 @@ def collect_targets(root, installation, manifest):
         if not _safe_relative(relative):
             problems.append({"reason": "asset path is not a safe relative path", "path": relative})
             continue
-        if target_class in ("project_wf", "host_hook"):
-            # W3-2（三轮）：host_hook 落点在项目内（.codex/hooks/…），与 project_wf 同判
+        if target_class == "project_wf":
             resolved = resolve(project_root, relative)
             try:
                 resolved_real = _resolve_location(resolved)
@@ -545,7 +528,7 @@ def main(argv=None):
     expected = {}
     for asset in manifest.get("assets") or []:
         target_class = asset.get("target_class")
-        if target_class in ("project_wf", "host_hook"):
+        if target_class == "project_wf":
             expected[asset["target_relative"]] = asset.get("digest")
         elif target_class == "skill_root":
             for root_ref in installation.get("roots") or []:
@@ -659,7 +642,7 @@ def main(argv=None):
             now_expected = {}
             for asset in manifest.get("assets") or []:
                 target_class = asset.get("target_class")
-                if target_class in ("project_wf", "host_hook"):
+                if target_class == "project_wf":
                     now_expected[asset["target_relative"]] = asset.get("digest")
                 elif target_class == "skill_root":
                     for root_ref in installation.get("roots") or []:

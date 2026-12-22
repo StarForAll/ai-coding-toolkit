@@ -233,25 +233,8 @@ def preview_confirmation(preview_digest=None, fingerprint=None):
 # --- 最小互斥（与 wf.py 同一锁对象语义） ---
 
 
-def _proc_start(pid):
-    """只读 /proc 取进程启动时刻（第 22 字段）。
-
-    comm 可含空格与括号（`prctl(PR_SET_NAME)`），必须从最后一个 `)` 之后切分；整行按
-    空白切分会把 starttime 错位、把活进程误判成 PID 复用（2026-12-01 r1 审查 R1-01 的
-    同一根因，独立入口按自含约束各自修正）。
-    """
-    try:
-        with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as handle:
-            raw = handle.read()
-        close = raw.rindex(")")
-        fields = raw[close + 2:].split()
-    except (OSError, ValueError):
-        return None
-    return fields[19] if len(fields) > 19 else None
-
-
 def recognizable_mark(content):
-    """固定标记的前缀可补写；只有登记的 holder 行可以跟在完整标记后。"""
+    """固定标记的前缀可补写；兼容旧版留下的 holder 行，新锁只写裸标记。"""
     if LOCK_MARK.startswith(content):
         return True
     return (content.startswith(LOCK_MARK)
@@ -294,6 +277,8 @@ class Lock:
             if LOCK_MARK.startswith(mark):
                 if not self.recover:
                     self.reset_mark()
+            elif not self.recover and recognizable_mark(mark) and mark != LOCK_MARK:
+                self.reset_mark()
             elif not self.recover and not recognizable_mark(mark):
                 raise ValueError("unknown lock mark; run repair without --restore first")
             return self

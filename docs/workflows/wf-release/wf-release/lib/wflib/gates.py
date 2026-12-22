@@ -483,13 +483,36 @@ def adopted_finding_ids(reviews, result, check):
     return {str(item) for item in entry.get("finding_ids") or []}, int(entry.get("round") or 0)
 
 
+def _round_has_recorded_evidence(reviews, round_no):
+    """该轮是否已有记录证据：报告、主会话复核、判定或处置任一存在即算。
+
+    A2（2026-12-21 产品裁决）：`review-launch` 发起空新轮本身不使旧 pass 失效；
+    但新轮只要已产生任何记录证据，就仍按“旧 pass 属于被取代轮”拒绝，避免新轮
+    已发现 blocking/fail 却拿旧 pass 绕过。暂存目录里尚未 import 的报告不在记录内，
+    证据边界以 `reviews.*` 记录为准。
+    """
+    for key in ("imported", "main_reviews", "rounds", "dispositions", "unknown_acceptances"):
+        for entry in reviews.get(key) or []:
+            if not isinstance(entry, dict):
+                continue
+            if int(entry.get("round") or 0) == int(round_no):
+                return True
+    return False
+
+
+def _newer_round_evidence(reviews, conclusion_round, latest_round):
+    """结论轮之后到最新轮之间，已有记录证据的轮次列表（A2 的空新轮例外判据）。"""
+    return [round_no for round_no in range(int(conclusion_round) + 1, int(latest_round) + 1)
+            if _round_has_recorded_evidence(reviews, round_no)]
+
+
 def review_binding(ctx, task, *, result=None):
     """审查结论是否仍绑定当前 Check（自 review-passed 原样提取 + ⑥ 新增 CLI 校验）。
 
     `binding` = （`result.check_id == check.id` ∨ `result.anchor.check_anchor == check.check_anchor`）
                  ∧ 结论至少引用一份已导入报告
                  ∧ 引用报告 `result_digest == 记录里的导入摘要`（记录级身份；文件现状只作事实）
-                 ∧ 结论属于**最新已发起轮**（没有更新的未决轮）
+                 ∧ 结论属于**当前有效轮**：等于最新已发起轮，或之后的空新轮没有任何记录证据
 
     实施 CLI 只作 advisory：换 CLI 不再单独使旧结论失效（2026-12-11）。
     不含 `verdict == "pass"`：verdict 是独立事实（判 fail 的结论也可能仍绑定当前 Check）。
@@ -554,7 +577,8 @@ def review_binding(ctx, task, *, result=None):
         return _judgment(False, "WF_REVIEW_INVALID", {
             "reason": "review result cites reports that are no longer the imported ones",
             "stale": stale}, "digest_mismatch", binding=False, stale=stale)
-    # ⑥ 结论必须属于最新已发起轮：发起过新一轮但尚未判定时，旧 pass 不能冒充当前事实。
+    # ⑥ A2（2026-12-21）：结论必须属于最新已发起轮；空新轮（无任何记录证据）不使旧 pass
+    # 失效，但新轮一旦有报告/主会话复核/判定/处置，旧 pass 仍按被取代轮拒绝。
     # 实施 CLI 变化不再单独使结论失效（2026-12-11）：它只进 `review_independence_advisory`。
     launches = [item for item in reviews.get("launches") or [] if isinstance(item, dict)]
     conclusion_round = int(result.get("round") or 0)
@@ -569,10 +593,23 @@ def review_binding(ctx, task, *, result=None):
                       "记录损坏时按 `wf repair` 预览处置"]},
             "missing_round_ledger", binding=False)
     latest_round = int(reviews.get("last_round"))
-    if conclusion_round != latest_round:
+    if conclusion_round <= 0 or conclusion_round > latest_round:
         return _judgment(False, "WF_REVIEW_INVALID", {
             "reason": "review result belongs to a superseded round",
             "round": conclusion_round, "latest_round": latest_round}, "stale_round", binding=False)
+    if conclusion_round != latest_round:
+        evidence_rounds = _newer_round_evidence(reviews, conclusion_round, latest_round)
+        if evidence_rounds:
+            return _judgment(False, "WF_REVIEW_INVALID", {
+                "reason": "review result belongs to a superseded round",
+                "round": conclusion_round, "latest_round": latest_round,
+                "latest_evidence_rounds": evidence_rounds}, "stale_round", binding=False)
+        facts = {"basis": "evidence_free_relaunch",
+                 "conclusion_round": conclusion_round, "latest_round": latest_round}
+        if adoption is not None:
+            facts.update({"basis": "post_pass_adoption", "adoption": adoption,
+                          "evidence_free_relaunch": True})
+        return _judgment(True, None, facts, None, binding=True)
     return _judgment(True, None,
                      ({"basis": "post_pass_adoption", "adoption": adoption}
                       if adoption is not None else {}), None, binding=True)
@@ -621,10 +658,14 @@ def review_waiver_binding(ctx, task, *, result=None):
                          "current_check_id": check.get("id"),
                          "bound_check_anchor": bound_anchor,
                          "current_check_anchor": current_anchor})
-    if reviews.get("last_round") and int(result.get("round") or 0) != int(reviews.get("last_round")):
-        problems.append({"reason": "waived review result belongs to a superseded round",
-                         "round": result.get("round"),
-                         "latest_round": reviews.get("last_round")})
+    if reviews.get("last_round"):
+        conclusion_round = int(result.get("round") or 0)
+        latest_round = int(reviews.get("last_round"))
+        if (conclusion_round <= 0 or conclusion_round > latest_round
+                or _newer_round_evidence(reviews, conclusion_round, latest_round)):
+            problems.append({"reason": "waived review result belongs to a superseded round",
+                             "round": result.get("round"),
+                             "latest_round": latest_round})
     if problems:
         return _judgment(False, "WF_REVIEW_INVALID",
                          {"reason": "human review waiver is not bound to the current review/check",
