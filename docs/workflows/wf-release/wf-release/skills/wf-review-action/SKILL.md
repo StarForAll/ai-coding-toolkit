@@ -14,6 +14,8 @@ disable-model-invocation: false
 本会话知道当前任务与审查轮次；主会话复核文件是必填输入（形状与旗标见 `wf help review-decide`）：
 
 **命令与对象**：`review-import`（任务、轮次）导入本轮已完成报告（重复调用幂等）→ `review-decide`
+**判定前可以修报告**：报告形状/范围声明写错时，改同一份报告后同轮重导即可（旧摘要进 `revisions[]`，不必开新一轮）；
+判定之后同一轮不能换报告（不同摘要被拒），要换就 `review-launch` 开新一轮。同内容重复导入不会清空修订历史。
 的只读复核骨架（不产生结论；放 `.wf/.runtime/drafts/<task-id>/`，该目录不入库）→ `review-decide`（复核 + 本轮处置）。
 轮次显式给：缺省取**最新轮**（它必须未判定）；已判定/被新轮取代的旧轮不能判定（结论只属于最新轮），查看用 `review-status --round <n>`、补复核/登记给 `--round`。旗标拼写、决定/复核文件的
 字段形状与示例只在 `wf help review-import` / `wf help review-decide`（入口用法的权威面）。

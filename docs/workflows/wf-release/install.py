@@ -69,7 +69,8 @@ def maintenance_projection(marker, alive=False):
 
     2026-12-21 产品裁决：删除 active/interrupted/unknown 四态与 boot_id/PID 存活探测；
     标记存在即表示上一次维护未完成，写入命令阻断并给出“重跑原命令/repair 清理”两个出口。
-    旧 schema=1 的 done 标记兼容为 normal（避免升级后旧残留挡住业务）。
+    **不保留旧格式兼容**：任何已存在的标记都按“上一次维护未完成”处理（wf 无正式用户；
+    旧 done 标记同样阻断，给重跑原命令/repair 两个出口）。
     """
     path = MAINTENANCE_REL
     if marker is None:
@@ -80,11 +81,6 @@ def maintenance_projection(marker, alive=False):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
                 "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
-    if marker.get("schema_version") == 1 and str(marker.get("status") or "").lower() in (
-            "done", "finished", "completed"):
-        return {"state": "normal", "status": "ok", "blocks_writes": False,
-                "operation": marker.get("operation"), "marker": marker,
-                "path": path, "alive": False, "exits": []}
     return {"state": "pending", "status": "pending", "blocks_writes": True,
             "operation": marker.get("operation"), "marker": marker, "path": path,
             "alive": False,
@@ -925,18 +921,14 @@ class LockBusy(Exception):
 
 
 def recognizable_mark(content):
-    """固定标记的前缀可补写；兼容旧版留下的 holder 行，新锁只写裸标记。"""
-    if LOCK_MARK.startswith(content):
-        return True
-    return (content.startswith(LOCK_MARK)
-            and re.fullmatch(rb"holder pid=[0-9]+ start=(?:[0-9]+|unknown)\n",
-                             content[len(LOCK_MARK):]) is not None)
+    """只认固定标记（或其前缀，便于创建中断后补写）；旧格式/未知内容不视为锁对象。"""
+    return LOCK_MARK.startswith(content)
 
 
 class Lock:
     """安装/维护动作的互斥。判据与 `wflib/lock.py` 同源，只是不导入运行时。
 
-    - 识别固定标记及 holder 诊断行；取锁后可补写空文件或标记的固定前缀；
+    - 只识别固定标记（或其前缀）；取锁后可补写空文件或标记的固定前缀；
     - 其他内容返回 `LockRejected`，由 repair 预览并保留原文；
     - 必须是**普通文件**且真实落点位于项目根内（防 `.wf-lock` 是指向项目外的符号链接）；
     - 获取后核 inode 未被替换。
@@ -1185,7 +1177,8 @@ def recovery_text(target, installation):
 
 ## 锁
 
-`.wf-lock` 由维护入口创建；uninstall 在确认无活动维护标记且无持锁进程后删除它。异常时按 facts 核对，不自动覆盖或删除。
+`.wf-lock` 由维护入口创建；正常维护（含 uninstall）**只保留、不删除**：卸载保留同一 inode 与 `/.wf-lock` 忽略行，
+预览会报告"确认无 wf 进程后由人手工清理锁文件并移除该行"这一步，回执记 `lock_removed=false`。异常时按 facts 核对，不自动覆盖或删除。
 """
 
 

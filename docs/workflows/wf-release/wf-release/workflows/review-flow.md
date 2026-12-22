@@ -31,6 +31,9 @@
 - 动作：核协议块、元数据、报告标识与当前锚点后原子发布到任务目录并记录哈希。
   报告列出实际 `read-scope`，路径须相对仓库且避开 launch 登记的排除面。
   材料由 `review-context` 根据 Check 派生，同一锚点续写时复用已物化的材料。
+  **同轮修正报告（2026-12-22 对齐）**：判定前同一轮/同一报告标识可写入新字节，旧摘要追加进该导入记录的
+  `revisions[]`（不开新一轮）；判定后不同摘要一律拒绝（换报告要换轮 `review-launch`）。同摘要重复导入是幂等的，
+  重建导入记录时保留已有 `revisions[]`——一次无变化的重复导入不清空修订历史。
 - 出口：锚点失配/协议不支持（含 `wf-review-v1` 旧报告）→ `WF_REVIEW_INVALID`；报告不在其暂存目录 → `WF_PATH_INVALID`。
 
 ### control.review.decide [record · repeatable]

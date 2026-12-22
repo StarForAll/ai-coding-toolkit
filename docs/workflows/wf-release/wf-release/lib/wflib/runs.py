@@ -1,7 +1,7 @@
 """runs.py — 用户工作流定义与实例（机制稿 §7）。
 
 已交付：**定义静态校验**（§7.2，`definition validate`，无准备记录）与**实例创建/推进/暂停/恢复/结束/异常终止**
-（`run *`）。准备记录已退役（2026-12-11）：`.wf/preparations/` 只按 legacy 目录忽略，不写、不进门禁。实现边界（异步验证、
+（`run *`）。准备记录已退役（2026-12-11）：`.wf/preparations/` 不再是项目数据，残留目录按外来路径报告（不写、不进门禁）。实现边界（异步验证、
 定义内动作的承载等）见实现稿「已知边界」节，不在本模块伪装成能力不可用。
 
 静态校验只做**可机械判定**的部分：格式与 schema、局部 id 与保留前缀、引用来源与顺序、
@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import uuid
 
@@ -2924,8 +2925,12 @@ def advance(ctx, args):
                 and (pending.get("inputs") or {}).get("step") == step_id
                 and (pending.get("inputs") or {}).get("run") == run_id):
             resume_task = (pending.get("inputs") or {}).get("task")
-        task = tasks_mod.new_task_record(step.get("task_kind") or "ordinary",
-                                         step.get("title") or step_id)
+        task_kind = step.get("task_kind") or "ordinary"
+        # 实例生成子任务与 `task-new` 共用同一自举前置（2026-12-22 复核）：
+        # 首次接入的草稿基线不能生成普通子任务；已有在途自举任务时不能再生成第二个。
+        tasks_mod.task_creation_prerequisite(ctx.root, task_kind,
+                                             ignore_task_id=resume_task)
+        task = tasks_mod.new_task_record(task_kind, step.get("title") or step_id)
         if resume_task:
             task["id"] = resume_task
         task["run_id"] = run_id
@@ -3756,13 +3761,15 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     new_grants = _grant_subjects(decisions)
     recorded_grants = [str(item) for item in
                        ((run.get("closing") or {}).get("commit_grants") or []) if item]
-    grants = sorted(set(recorded_grants) | set(new_grants))
+    # 记录组确定后按**作用域**收窄（见下）：子任务的业务文件授权不属于父记录组。
+    grants = []
 
     def _covered(relative):
         """该路径是否被**某条授权**覆盖（逐路径核，不因为记录在清单里就顺带提交）。"""
         # 2026-12-21 产品裁决：逐次提交授权已退役；没有独立 commit 条目时，
         # 结案/终止决定本身授权其固定记录组（内容身份仍逐路径核对）。
-        if not grants:
+        # 有过显式条目时按条目覆盖范围核（即使过滤后为空也不放宽）。
+        if not restricted:
             return True
         return any(path == relative or paths_mod.match_path(path, relative)
                    for path in grants)
@@ -3811,6 +3818,20 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     artifacts = group["artifacts"]
     wanted = group["wanted"]
     completeness = group.get("completeness") or wanted
+    # 授权只在其**作用域**内成立：不属于本实例记录组的路径授权（例如子任务的业务文件
+    # 提交条目）既不覆盖记录组、也不让记录组被"逐路径核对"挡住；父通道未给记录组授权时，
+    # 结案决定本身授权其固定记录组（2026-12-21 产品裁决，内容身份仍逐路径核对）。
+    record_group_paths = set(wanted) | set(completeness)
+    # 显式范围限制一旦给出就持续生效：即使被授权的路径后来退出记录组（定义源漂移/退役），
+    # 也不能把过滤后的空集合解释成"没有限制"——那会把其余未授权路径一起提交
+    # （2026-12-22 复核：只授权定义源、源漂移后重试，曾把未授权记录组全部入库）。
+    explicit_grants = sorted(set(recorded_grants) | set(new_grants))
+    restricted = bool(explicit_grants)
+    grants = sorted({
+        grant for grant in explicit_grants
+        if any(grant == path or paths_mod.match_path(grant, path)
+               for path in record_group_paths)
+    })
     missing_files = [item for item in wanted
                      if not os.path.exists(join(ctx.root, item))]
     # 内容身份（原则 C）：记录组里每一项都必须仍是**记录下来的那份内容**。这一步先于
@@ -3878,7 +3899,8 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         closing["record_group"] = sorted(set(completeness))
         changed = True
     if new_grants:
-        closing["commit_grants"] = grants
+        # 存**用户给出的原始范围**（未按当前记录组过滤）：续做重试时仍能知道存在显式限制。
+        closing["commit_grants"] = explicit_grants
         changed = True
     if changed:
         run = dict(run, closing=closing)
@@ -4511,8 +4533,11 @@ def finish(ctx, args):
     任一不成立即 `WF_SEMANTIC_DECISION`/`WF_WORKSPACE_UNRESOLVED` 并列出缺什么——**不代调**
     任务的 `finish`（机制稿 §7.4：任务 finish 由人调用）。
 
-    持久化：给了 `--decision` 且其中的 `commit` 授权覆盖实例记录路径时，按精确路径提交并只读复核；
-    没给授权就停在 `persist_pending`，如实说明「记录组尚未提交」。
+    持久化：`--decision`（可选）是**实例记录组**通道——只接受覆盖记录组路径的 `choice=commit`
+    或绑定本实例的结案决定；不给时结案动作本身授权固定记录组（2026-12-21 裁决）。记录组 =
+    实例记录 + 定义快照 + 已落盘的声明产物 + 用户定义源（**仅当其当前字节仍等于本实例固定
+    快照**；被独立修改则只作 `definition_source_drifted` 事实、不进有效组，不会被静默提交）。
+    按精确路径提交并只读复核；缺件/未授权/提交失败停在 `persist_pending`，如实报告缺口分类。
     """
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod
 
@@ -4545,6 +4570,17 @@ def finish(ctx, args):
         record_paths = [item for item in group["wanted"]
                         if item and os.path.exists(join(ctx.root, item))]
         artifacts = group["artifacts"]
+        # 结案主决定（可选）：记录组随主决定授权，`choice=commit` 条目只是兼容通道。
+        # 骨架不带任务 `task` 字段（实例对象由 `subject`/`object_digest=run:<id>` 绑定；
+        # 记录组通道拒绝带 `task` 的条目），人只补 source/reason。
+        decision_draft = {
+            "source": "TODO human:<来源>（人复核草稿后填）",
+            "at": records.now_str(),
+            "subject": f"finish {run_id}",
+            "object_digest": f"run:{run_id}",
+            "choice": "finish",
+            "reason": "TODO（人填写：为什么结束本实例）",
+        }
         return codes.result("WF_OK", facts={
             "run": run_id, "records": record_paths, "artifacts": artifacts,
             "definition_source": group.get("source"),
@@ -4552,11 +4588,13 @@ def finish(ctx, args):
             # 六字段齐全，人只补 source/reason；两处都是 TODO 占位，照抄会被入口逐项拒。
             "commit_entry": {"source": "TODO human:<来源>（人复核草稿后填）", "at": records.now_str(),
                              "subject": record_paths,
-                             "object_digest": "sha256:" + records.sha256_hex(
-                                 json.dumps(record_paths, ensure_ascii=False).encode("utf-8")),
+                             "object_digest": record_group_commit_digest(record_paths),
                              "choice": "commit",
                              "reason": "TODO（人填写：为什么授权提交这组记录与产物）"},
-        }, next_="按 facts.records 给出覆盖全部路径的 commit 决定后重跑 run finish")
+            "decision_draft": decision_draft,
+        }, next_=("结案主决定本身即授权固定记录组（逐次提交授权已退役）：`--decision` 可省；"
+                  "要给主决定就用 facts.decision_draft（人只补 source/reason），"
+                  "需要显式逐路径授权时用 facts.commit_entry"))
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
     with lock.acquire(ctx.root, holder_hint="run finish") as run_lock:
@@ -4597,6 +4635,10 @@ def finish(ctx, args):
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
+        if decisions:
+            # 显式决定必须能对**本次结案**解释清楚：错对象/错操作/错摘要一律在写 closing
+            # 之前拒绝，不能静默存为有效结案决定。
+            decisions = _record_group_decisions(ctx, run, run_id, decisions, "finish")
         if run.get("terminal"):
             # 重入只补固定提交步骤：判定留在锁内，提交由 `_pending_persist` 释放锁后执行。
             return _pending_persist(ctx, run, run_id, decisions, "finish", run_lock)
@@ -4836,6 +4878,116 @@ def _grant_subjects(decisions):
             if path and path not in subjects:
                 subjects.append(path)
     return sorted(subjects)
+
+
+def record_group_commit_digest(paths):
+    """`run finish --draft` 的 commit 条目摘要（记录组路径集合的规范摘要）。"""
+    ordered = sorted({str(item) for item in paths or [] if item})
+    return "sha256:" + records.sha256_hex(
+        json.dumps(ordered, ensure_ascii=False).encode("utf-8"))
+
+
+def _record_group_decisions(ctx, run, run_id, decisions, op):
+    """`--decision` 是**实例记录组**通道：每条显式决定都必须对本次结案有明确解释。
+
+    合法的两类条目：
+
+    - `choice=commit`：只覆盖本次实例记录组的路径（记录 + 定义快照 + 已落盘产物），
+      摘要必须是 `run:<本实例>` 或该路径集合的规范摘要；
+    - `choice=finish|完成|pass`：结案主决定，必须绑定本实例（`subject` 点名实例 id，
+      或 `object_digest=run:<本实例 id>`）。
+
+    其他条目（另一个任务的放弃决定、指向其他实例的摘要、子任务业务文件授权、带 `task`
+    字段的任务决定）一律拒绝：它们不是本次结案的授权依据，也不能被当成有效
+    `closing.decision` 保存。子任务业务文件的提交授权只走 `plan[].decision_ref`。
+    """
+    if not decisions:
+        return []
+    group = record_group(ctx, run, run_id, op)
+    allowed = set(group.get("wanted") or []) | set(group.get("completeness") or [])
+    run_ref = f"run:{run_id}"
+    command = f"run {op} --run {run_id}"
+    problems = []
+    for index, item in enumerate(decisions):
+        where = f"decision[{index}]"
+        if not isinstance(item, dict):
+            problems.append({"entry": where, "reason": "decision must be an object"})
+            continue
+        choice = str(item.get("choice") or "")
+        if item.get("task") is not None:
+            problems.append({
+                "entry": where, "reason": "task decision is not applicable to the instance record group",
+                "decision_task": item.get("task"), "choice": choice,
+                "exits": ["实例记录组的 `--decision` 只能写 choice=commit/finish",
+                          "子任务的放弃/保留决定写在计划条目的 decision_ref 里"],
+            })
+            continue
+        if decisions_mod.accepts("commit_grant", choice):
+            paths = _grant_paths(item.get("subject"))
+            if not paths:
+                problems.append({"entry": where,
+                                 "reason": "commit decision has no subject paths"})
+                continue
+            applicable = [path for path in paths if path in allowed]
+            if not applicable:
+                problems.append({
+                    "entry": where, "reason": "commit decision covers paths outside this run's record group",
+                    "paths": sorted(paths), "record_group": sorted(allowed),
+                    "exits": ["`--decision` 只授权实例记录组（记录/定义快照/产物）",
+                              "子任务的业务文件提交授权写在 plan[].decision_ref 的 commit 条目里"],
+                })
+                continue
+            digest = item.get("object_digest") or ""
+            draft_paths = [path for path in allowed
+                           if os.path.exists(join(ctx.root, path))]
+            accepted = {run_ref, record_group_commit_digest(paths),
+                        record_group_commit_digest(draft_paths)}
+            if digest and digest not in accepted:
+                problems.append({
+                    "entry": where,
+                    "reason": "commit decision digest does not match this run's record group",
+                    "got": digest, "accepted": sorted(accepted),
+                })
+                continue
+            # 记录组之外的路径（例如 `run finish --draft` 列出的定义源在 terminate 下不纳入）
+            # 不是本次结案的授权面：它们不参与 `closing.commit_grants` 的逐路径核对。
+            continue
+        if decisions_mod.accepts("archive_finish", choice):
+            digest = item.get("object_digest") or ""
+            binds_run = decisions_mod.subject_binds(item.get("subject"), run_id)
+            if digest and digest != run_ref:
+                problems.append({
+                    "entry": where,
+                    "reason": "closing decision digest points at another object",
+                    "got": digest, "expected": run_ref,
+                })
+                continue
+            if not binds_run and digest != run_ref:
+                problems.append({
+                    "entry": where,
+                    "reason": "closing decision does not bind this run",
+                    "subject": item.get("subject"),
+                    "exits": [f"用 `{command} --draft` 的 decision_draft（subject/object_digest 已预填）",
+                              "不要用其他任务或其他实例的决定"],
+                })
+                continue
+            continue
+        problems.append({
+            "entry": where,
+            "reason": "decision is not applicable to this run's closing record group",
+            "choice": choice,
+            "accepted_choices": ["commit", "finish"],
+            "exits": [f"`--decision` 只承载实例记录组授权：用 `{command} --draft` 取骨架",
+                      "其他对象的放弃/保留决定不能当作本实例的结案决定"],
+        })
+    if problems:
+        raise DefinitionError("WF_RECORD_INVALID",
+                              {"reason": "instance record-group decision is not applicable",
+                               "run": run_id, "op": op, "problems": problems,
+                               "record_group": sorted(allowed)},
+                              next_=("`--decision` 里有不属于本次结案的条目：按 problems 修正后重入；"
+                                     "本次未写入任何记录"))
+    return list(decisions)
 
 
 def _grant_paths(subject):
@@ -5797,18 +5949,26 @@ def _terminate_preview(ctx, run_id):
         uncommitted = preview.get("uncommitted") or []
         commit_contents = (tasks_mod.delivery_blob_ids(ctx.root, uncommitted)
                            if uncommitted else {})
+        disposition_draft = tasks_mod.preview_delivery_draft(
+            "task.abandon", task_id, commit_contents)
         tasks.append({"step_id": item["step_id"], "task_id": task_id, "source": item["source"],
                       "resume_task": item.get("resume_task"),
                       "status": task.get("status"), "terminal": task.get("terminal"),
                       "paused": bool(task.get("paused")), "suspended": bool(task.get("suspended")),
                       "uncommitted": uncommitted,
                       "commit_contents": commit_contents,
-                      "commit_draft": tasks_mod.delivery_grant_draft(
-                          "task.abandon", task_id, commit_contents),
-                      "disposition_draft": [
-                          {"object": path, "action": "TODO（commit|reverse|transfer|retain）",
-                           "reason": "TODO（人填写：这条改动去哪里）"}
-                          for path in uncommitted],
+                      "disposition_draft": disposition_draft,
+                      # 内联决定骨架：结构化 `task` 已预填，人只补 reason；subject 允许
+                      # 自然语言，但不再作为唯一操作对象判据。
+                      "decision_draft": {
+                          "source": "TODO human:<来源>",
+                          "at": records.now_str(),
+                          "subject": f"放弃 {task_id}",
+                          "task": task_id,
+                          "object_digest": "",
+                          "choice": "放弃",
+                          "reason": "TODO（人填写：为什么放弃这一步）",
+                      },
                       "shared_missing_references":
                           preview.get("shared_missing_references") or [],
                       "existing_commits": (preview.get("existing_commits") or [])[:5],
@@ -5824,7 +5984,9 @@ def _terminate_preview(ctx, run_id):
         object={"id": run_id},
         position_=codes.position(scope="run", step_id=(run.get("cursor") or {}).get("step_id")),
         next_="按本预览为每个已生成任务填一条 {object, decision_ref, reason} 后带 --plan 重入；"
-              "有未提交改动的任务需在决定里给 disposition（逐路径去向），否则会被拒且零写入",
+              "decision_ref 用 facts.tasks[].decision_draft（结构化 task 已预填）；"
+              "有未提交改动的任务需在决定里给 disposition（原样用 disposition_draft，"
+              "内部的 contents/preview_digest 是预览内容身份，不要手改），否则会被拒且零写入",
         facts={"run": run_id, "mode": "abnormal", "preview": True,
                "tasks": tasks, "not_executed_steps": not_executed,
                "sequence_changes": run.get("sequence_changes") or [],
@@ -5854,6 +6016,9 @@ def terminate(ctx, args):
     from . import cli as cli_mod
 
     plan_path = args.value("--plan")
+    # 记住首次读取的文件位置（绝对路径）：换会话/换工作目录续做时仍能找到原计划。
+    if plan_path:
+        plan_path = os.path.abspath(plan_path)
     preview_only = args.flag("--preview")
     if not run_id:
         raise DefinitionError("WF_USAGE_INVALID",
@@ -5926,8 +6091,25 @@ def terminate(ctx, args):
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
+        # `--decision` 只承载**父实例记录组**：错对象/错操作在写任何记录前拒绝。
+        # 子任务的放弃处置与业务提交授权只走 `plan[].decision_ref`，两者作用域不合并。
+        if extra_decisions:
+            extra_decisions = _record_group_decisions(
+                ctx, run, run_id, extra_decisions, "terminate")
         generated_now = [item["task"] for item in _run_disposable_tasks(ctx, run)]
         if not plan_path and generated_now and not run.get("terminal"):
+            _closing_now = run.get("closing") if isinstance(run.get("closing"), dict) else None
+            if _closing_now and _closing_now.get("mode") == "abnormal":
+                _plan = ((run.get("action") or {}).get("inputs") or {}).get("plan")
+                raise DefinitionError("WF_PATH_INVALID", {
+                    "reason": "run terminate requires --plan when tasks were generated",
+                    "generated": generated_now,
+                    "closing_mode": "abnormal",
+                    "plan": _plan,
+                    "exits": [("带原 `--plan` 重入续做同一计划（不需要重新预览/重新决定）"
+                               + (f"：`run terminate --run {run_id} --plan {shlex.quote(_plan)}`"
+                                  if _plan else ""))],
+                })
             raise DefinitionError("WF_PATH_INVALID",
                                   {"reason": "run terminate requires --plan when tasks were generated",
                                    "generated": generated_now,
@@ -5945,7 +6127,7 @@ def terminate(ctx, args):
             # 重入只补固定提交步骤（父记录组 + 子对象记录组），判定留在锁内，
             # 提交由 `_pending_persist` 释放锁后执行。
             return _pending_persist(ctx, run, run_id,
-                                    _terminate_decisions(entries, extra_decisions),
+                                    extra_decisions,
                                     "terminate", run_lock)
         # 快照在任何业务写入之前读一次：缺失/失配即零写入退出（不再留半写状态）
         doc, _snapshot_bytes = fixed_snapshot(ctx, run)
@@ -5965,7 +6147,7 @@ def terminate(ctx, args):
                 problems.append({"entry": where, "reason": "duplicate task in plan", "task": task_id})
                 continue
             # `decision_ref` 可以是单个 Decision，也可以是 Decision 数组：
-            # 与 `task-abandon` 的 `--decision` 同形——首项是处置决定，其余可带提交授权。
+            # 只接受一条处置决定（放弃/保留）；任务级 commit 授权条目已退役，多余条目在分流前拒绝。
             # 载体不同不降低人签契约：每条内联决定都走 cli._validate_decisions 的同一
             # 六字段 / source / at / reason / TODO / object_digest 形态校验。
             raw = item.get("decision_ref")
@@ -5993,27 +6175,29 @@ def terminate(ctx, args):
                 continue
             decision = primaries[0]
             disposition = TERMINATE_DISPOSITIONS.get(str(decision.get("choice")))
-            extra_problem = None
-            for candidate in validated:
-                if candidate is decision:
-                    continue
-                if not decisions_mod.accepts("commit_grant", candidate.get("choice")):
-                    extra_problem = {
-                        "entry": where, "task": task_id,
-                        "reason": "only commit grants may follow the disposition Decision",
-                        "choice": candidate.get("choice"),
-                    }
-                    break
-            if extra_problem:
-                problems.append(extra_problem)
+            extra = [candidate for candidate in validated if candidate is not decision]
+            if extra:
+                # 子任务计划只承载放弃/保留决定；任务级 commit 授权条目已退役（2026-12-22），
+                # 无论放弃还是保留分支都必须在分流前拒绝，不能静默忽略（复核：保留决定后
+                # 附旧 commit 条目仍返回 WF_OK，掩盖了指令没有生效）。
+                problems.append({
+                    "entry": where, "task": task_id,
+                    "reason": "only the disposition Decision is accepted; commit grant entries are retired",
+                    "choices": [candidate.get("choice") for candidate in extra],
+                    "exits": ["删除后续 commit 条目：子任务业务提交身份由 disposition 承载",
+                              "用 `run terminate --preview` 的 disposition_draft 原样填去向"],
+                })
                 continue
+            # 内联决定必须带结构化 `task`（`--preview` 的 decision_draft 已预填）：计划条目的
+            # `object` 与决定对象都必须等于当前任务；`subject` 只是人读线索，不参与对象判定。
             if not decisions_mod.decision_binds_task(decision, task_id):
                 problems.append({
                     "entry": where, "task": task_id,
-                    "reason": "inline decision does not belong to this task "
-                              "(subject must name the task id; explicit task must match)",
+                    "reason": "inline decision does not bind this task through its structured `task`",
                     "decision_task": decision.get("task"),
                     "subject": decision.get("subject"),
+                    "exits": ["用 `run terminate --preview` 的 decision_draft（task 已预填）",
+                              "`subject` 可自由表述；对象只由 `task` 判定"],
                 })
                 continue
             bound_problem = None
@@ -6031,6 +6215,16 @@ def terminate(ctx, args):
                 continue
             if not isinstance(item.get("reason"), str) or not item["reason"].strip():
                 problems.append({"entry": where, "reason": "reason must be non-empty", "task": task_id})
+                continue
+            if disposition == "keep" and item.get("disposition") is not None:
+                # 保留 = 任务脱离实例继续开发；文件去向属于后续任务操作（stop/归档），
+                # 入口不能静默忽略（2026-12-22 复核）。
+                problems.append({
+                    "entry": where, "task": task_id,
+                    "reason": "a kept task does not accept a file disposition",
+                    "exits": ["保留任务：删除该条目的 disposition 后重入（文件去向由后续任务操作处理）",
+                              "要处置当前文件：用 `stop --task <id>`，或改为放弃该任务（disposition 只适用于放弃）"],
+                })
                 continue
             entries[task_id] = {"decision": decision, "disposition": disposition,
                                 "reason": item["reason"],
@@ -6080,7 +6274,8 @@ def terminate(ctx, args):
             if entry["disposition"] == "abandon":
                 try:
                     resolved = tasks_mod.abandon_operation_preflight(
-                        ctx, task_id, task, entry["decisions"], entry["wip"])
+                        ctx, task_id, task, entry["decisions"], entry["wip"],
+                        preview_command=f"run terminate --run {run_id} --preview")
                 except tasks_mod.TaskError as exc:
                     raise DefinitionError(
                         exc.code, dict(exc.facts or {}, task=task_id),
@@ -6114,22 +6309,46 @@ def terminate(ctx, args):
                                             {"object": {"kind": "run", "id": run_id}}),
                                         int(run.get("revision", 0)),
                                         {"run": run_id, "mode": "abnormal",
-                                         "tasks": sorted(entries)},
+                                         "tasks": sorted(entries),
+                                         **({"plan": plan_path} if plan_path else {})},
                                         steps=["save_closing", "apply_tasks", "write_terminal",
                                                "persist_record"],
                                         head_before=actions_mod.head_of(ctx.root),
                                         targets=[{"kind": "run", "id": run_id}]
                                                 + [{"kind": "task", "id": task_id}
                                                    for task_id in sorted(entries)])
-        run = dict(run, action=action,
-                   closing={"mode": "abnormal", "at": records.now_str(),
-                            "close_token": "wfclose-" + uuid.uuid4().hex,
-                            "decision": [entry["decision"] for entry in entries.values()],
-                            "commit_grants": _grant_subjects(
-                                _terminate_decisions(entries, extra_decisions)),
-                            "task_dispositions": {task_id: entry["disposition"]
-                                                   for task_id, entry in entries.items()},
-                            "next_step": None})
+        existing_closing = run.get("closing") if isinstance(run.get("closing"), dict) else None
+        if existing_closing and existing_closing.get("mode") == "abnormal":
+            # 同一计划续做（例如子任务提交失败后重试）：**保留首次固定的结案意图**——
+            # close_token、commit_grants 范围限制、record_group 等不能被本次参数重建覆盖，
+            # 否则显式限制会丢失、未授权路径被一并提交（2026-12-22 复核）。只有本次父通道
+            # 明确追加的授权才扩大范围（union）。
+            closing = dict(existing_closing)
+            if extra_decisions:
+                closing["commit_grants"] = sorted(
+                    set(closing.get("commit_grants") or [])
+                    | set(_grant_subjects(extra_decisions)))
+                recorded = list(closing.get("record_group_decisions") or [])
+                for item in extra_decisions:
+                    if item not in recorded:
+                        recorded.append(item)
+                closing["record_group_decisions"] = recorded
+            closing["decision"] = [entry["decision"] for entry in entries.values()]
+            closing["task_dispositions"] = {task_id: entry["disposition"]
+                                             for task_id, entry in entries.items()}
+            run = dict(run, action=action, closing=closing)
+        else:
+            run = dict(run, action=action,
+                       closing={"mode": "abnormal", "at": records.now_str(),
+                                "close_token": "wfclose-" + uuid.uuid4().hex,
+                                "decision": [entry["decision"] for entry in entries.values()],
+                                # 父实例记录组只由**父通道**（`--decision`）或结案决定本身授权：
+                                # 子任务的业务提交条目属于另一作用域，不能并入这里的完成条件。
+                                "commit_grants": _grant_subjects(extra_decisions),
+                                "record_group_decisions": list(extra_decisions),
+                                "task_dispositions": {task_id: entry["disposition"]
+                                                       for task_id, entry in entries.items()},
+                                "next_step": None})
         records.write_json(run_path(ctx.root, run_id), run)
 
         # ④ 逐 task 应用（放弃复用 `_apply_abandon`；保留写 independent_resume）
@@ -6150,9 +6369,9 @@ def terminate(ctx, args):
                 # 它释放本入口已取得的锁、提交、再把锁装回同一句柄（机制稿 §4.1）。
                 closing_at = (run.get("closing") or {}).get("at")
                 action_id = (run.get("action") or {}).get("id")
-                payload, run_lock = tasks_mod._apply_abandon(ctx, task_id, task, path,
-                                                             pass_through, entry["wip"], holder,
-                                                             run_lock)
+                payload, run_lock = tasks_mod._apply_abandon(
+                    ctx, task_id, task, path, pass_through, entry["wip"], holder,
+                    run_lock, preview_command=f"run terminate --run {run_id} --preview")
                 # 锁外窗口里另一调用可能已改写这次结案：回锁后只认自己写下的 (closing.at, action.id)
                 run = _reload_terminate_run(ctx, run_id, closing_at, action_id)
                 if isinstance(payload, dict) and payload.get("code") not in (None, "WF_OK"):
@@ -6205,8 +6424,9 @@ def terminate(ctx, args):
 
     # ⑥ 固定提交步骤（锁外）：与 finish 共用同一实现——判定与终态写留在锁内，
     # 记录组提交（git 子进程，可能含 hook/签名）在锁外（机制稿 §4.1）。
+    # 父记录组的授权只来自父通道：子任务业务提交条目不得改变父记录组的完成条件。
     outcome, run = _commit_run_records(
-        ctx, run, run_id, _terminate_decisions(entries, extra_decisions), "terminate")
+        ctx, run, run_id, extra_decisions, "terminate")
     _left = _pending_child_records(children)
     settlement = instance_settlement(ctx, run)
     if settlement.get("violations"):
@@ -6238,7 +6458,13 @@ def terminate(ctx, args):
         stale = [step for step in stale if step != "persist_record"]
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
-                              {"reason": "run.terminate step postcondition missing", "steps": stale},
+                              {"reason": "run.terminate step postcondition missing", "steps": stale,
+                               # 如实带出记录组缺口：显式范围限制未覆盖的路径仍须报告，
+                               # 不能只说"后置缺失"（2026-12-22 复核）。
+                               "uncovered": outcome.get("uncovered") or [],
+                               "missing_files": outcome.get("missing_files") or [],
+                               "content_problems": outcome.get("content_problems") or [],
+                               "index_conflicts": outcome.get("index_conflicts") or []},
                               next_="带 `--run <id>` 重入 run terminate（已归档任务不重复放弃；不需要写入范围）")
     return codes.result(
         "WF_OK",

@@ -4110,14 +4110,20 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
         entry_record = {"round": int(round_no), "slot": record_slot,
                         "report_path": os.path.relpath(target, str(ctx.root)).replace(os.sep, "/"),
                         "report_digest": digest, "anchor": entry_anchor}
+        # 修订历史**幂等保留**：同摘要重导（`A → B → B`，或判定 pass 后再次导入同内容）
+        # 也要把已有 revisions 带进重建的导入记录；否则一次无变化的重复导入会把历史清空
+        # （2026-12-22 复核 P7）。发生实际修订时在此基础上追加一条。
+        carried_revisions = list((previous or {}).get("revisions") or [])
         if (allow_revision and previous is not None
                 and previous.get("report_digest") not in (None, digest)):
-            entry_record["revisions"] = list(previous.get("revisions") or []) + [{
+            carried_revisions.append({
                 "digest": previous.get("report_digest"),
                 "path": previous.get("report_path"),
                 "at": records.now_str(),
                 "reason": "pre-verdict revision",
-            }]
+            })
+        if carried_revisions:
+            entry_record["revisions"] = carried_revisions
         # 材料身份已退役（2026-12-12，R4）：导入记录不再登记材料身份/漂移；材料是纯派生数据，
         # 新鲜度只由锚点判。
         # 标准漂移在**导入**这一侧也标成事实（判定侧才阻断）：让"这份报告提交时标准已变"可见，

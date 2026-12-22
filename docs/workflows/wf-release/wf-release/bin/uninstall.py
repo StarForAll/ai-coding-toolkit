@@ -13,7 +13,6 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import stat
 import secrets
 import sys
@@ -67,7 +66,8 @@ def maintenance_projection(marker, alive=False):
 
     2026-12-21 产品裁决：删除 active/interrupted/unknown 四态与 boot_id/PID 存活探测；
     标记存在即表示上一次维护未完成，写入命令阻断并给出“重跑原命令/repair 清理”两个出口。
-    旧 schema=1 的 done 标记兼容为 normal（避免升级后旧残留挡住业务）。
+    **不保留旧格式兼容**：任何已存在的标记都按“上一次维护未完成”处理（wf 无正式用户；
+    旧 done 标记同样阻断，给重跑原命令/repair 两个出口）。
     """
     path = MAINTENANCE_REL
     if marker is None:
@@ -78,11 +78,6 @@ def maintenance_projection(marker, alive=False):
         return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
                 "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
-    if marker.get("schema_version") == 1 and str(marker.get("status") or "").lower() in (
-            "done", "finished", "completed"):
-        return {"state": "normal", "status": "ok", "blocks_writes": False,
-                "operation": marker.get("operation"), "marker": marker,
-                "path": path, "alive": False, "exits": []}
     return {"state": "pending", "status": "pending", "blocks_writes": True,
             "operation": marker.get("operation"), "marker": marker, "path": path,
             "alive": False,
@@ -228,12 +223,8 @@ def preview_confirmation(preview_digest=None, fingerprint=None):
 
 
 def recognizable_mark(content):
-    """固定标记的前缀可补写；兼容旧版留下的 holder 行，新锁只写裸标记。"""
-    if LOCK_MARK.startswith(content):
-        return True
-    return (content.startswith(LOCK_MARK)
-            and re.fullmatch(rb"holder pid=[0-9]+ start=(?:[0-9]+|unknown)\n",
-                             content[len(LOCK_MARK):]) is not None)
+    """只认固定标记（或其前缀，便于创建中断后补写）；旧格式/未知内容不视为锁对象。"""
+    return LOCK_MARK.startswith(content)
 
 
 class Lock:

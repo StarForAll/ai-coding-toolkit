@@ -2429,7 +2429,8 @@ def changes_persisted_fact(ctx, task, commit_result=None, expected_paths=None):
             "exits": ["开工前已存在、又在交付面内的路径：`archive --draft --include-preexisting` 重出草稿再签"
                       "（接手，开工前的原有改动一并提交，授权里说明）",
                       "不接手：**先请人裁**这些改动怎么处置（还原/移出/另行提交）——它不是你写的，未经人明确同意不得还原或删除；人同意后照其决定处置，再重跑",
-                      "只是授权漏了路径：在 commit 条目里补上（subject 列路径）后重跑"]}
+                      "只是确认集合漏了路径：重新 `archive --draft`（同路径加 `--force`）"
+                      "并请人确认新集合后重跑"]}
     # 授权已覆盖全部待提交路径：提交动作发生在 `archive` 内。这个函数在归档提交后
     # 作为后置核验调用；提交未落地时由 `cmd_archive` 映射为 WF_PERSISTENCE_FAILED。
     return False, "WF_ACTION_INCOMPLETE", {"pending_paths": pending, "granted": granted}
@@ -2903,36 +2904,9 @@ def cmd_task_new(ctx, args):
                 return _resume_task_create(ctx, key, pending)
             # 同一显式键上的另一请求：它自己的意图由它自己的请求摘要决定是否续做。
             _clear_create_intent(ctx, key, None)
-        if kind == "ordinary":
-            # 自举前置在**创建时**就核：否则批准后开工才被拦，已建成的对象不可开工，
-            # "先建 initialize 任务"的出口还得先放弃对象（回归：创建时未拦会让批准后无法开工）。
-            prerequisite = bootstrap_prerequisite(ctx.root)
-            if prerequisite:
-                raise TaskError("WF_CAPABILITY_UNAVAILABLE", prerequisite,
-                                next_=prerequisite.get("next") or
-                                "先走 initialize（新项目）或 bootstrap（存量接入）自举；普通任务不设无基线旁路")
-        else:
-            # 2026-12-06 盲审 F4：initialize/bootstrap 是项目级唯一前置，但此前只在普通任务
-            # 创建时核基线，两个会话可各建一个自举任务、各自写同一组基线/配置/spec。
-            # 这里把"已有在途自举任务"作为可稳定核实的事实挡在创建前；同一请求的续做
-            # 已在上面的 pending 分支处理，不重复计。
-            _inflight_bootstrap = []
-            for _path, _other in iter_tasks(ctx.root):
-                if not isinstance(_other, dict):
-                    continue
-                if _other.get("kind") not in ("initialize", "bootstrap"):
-                    continue
-                if not eligibility.task_record(_other)["recommendable"]:
-                    continue
-                _inflight_bootstrap.append({"id": _other.get("id"), "kind": _other.get("kind"),
-                                            "status": _other.get("status"),
-                                            "phase": _other.get("phase")})
-            if _inflight_bootstrap:
-                raise TaskError(
-                    "WF_TARGET_COLLISION",
-                    {"reason": "another initialize/bootstrap task is in flight",
-                     "tasks": _inflight_bootstrap},
-                    next_="先完成/归档该自举任务，或直接带 `--task <id>` 继续它；不要并行建第二份基线")
+        # 自举前置在**创建时**就核（唯一实现；实例生成子任务走同一判定）：
+        # 否则批准后开工才被拦，已建成的对象不可开工（回归：创建时未拦会让批准后无法开工）。
+        task_creation_prerequisite(ctx.root, kind)
 
         task = new_task_record(kind, title)
         task["creation"] = {"request_digest": request_digest, "request_id": request_id,
@@ -4907,6 +4881,31 @@ def _apply_exclusion_entries(ctx, task, classified, entries, *, receipts=None):
     return scope_mod.classify_candidates(ctx.root, task, receipts=receipts)
 
 
+def _baseline_approval_evidence(root):
+    """是否存在覆盖 baseline+config 的已批准 `baseline-apply`。
+
+    扫描活动与已归档任务（初始化/接入任务归档后其批准记录仍在）：只有"批准过这两条
+    文件"才算生效证据，刚写入的草稿（没有批准记录）不算。已批准内容与活文件的摘要
+    一致性由在途自举任务的变更检查（`_changed`）另行核对。
+    """
+    wanted = (".wf/baseline.md", ".wf/project-config.json")
+    active, archived = _task_dirs(root)
+    for path in list(active) + list(archived):
+        try:
+            record = records.load_json(os.path.join(path, "task.json"))
+        except records.RecordInvalid:
+            continue
+        if not isinstance(record, dict) or not eligibility.task_record(record)["schema_current"]:
+            # 非当前 schema 的记录不参与生效证据（它本身会被 status/gate 判无效）。
+            continue
+        applied = record.get("baseline_apply")
+        if not isinstance(applied, dict):
+            continue
+        if set(wanted) <= set(applied.get("files") or []):
+            return True
+    return False
+
+
 def bootstrap_prerequisite(root):
     """普通任务开工前的自举前置（唯一实现）：项目配置与活基线必须已存在。
 
@@ -4937,17 +4936,11 @@ def bootstrap_prerequisite(root):
                 and record.get("kind") in ("initialize", "bootstrap")
                 and eligibility.task_record(record)["recommendable"]):
             _applied = record.get("baseline_apply") or {}
-            _covered = set(_applied.get("files") or [])
-            _missing = sorted({".wf/baseline.md", ".wf/project-config.json"} - _covered)
-            if _missing:
-                return {
-                    "reason": "an active initialize/bootstrap task has not approved both baseline and project config",
-                    "task": record.get("id"),
-                    "kind": record.get("kind"),
-                    "missing": _missing,
-                    "exits": ["先在该接入任务把 `.wf/baseline.md` 与 `.wf/project-config.json` 一起纳入 baseline-apply 并请人批准",
-                              "接入任务归档后再创建普通任务；共享基线/配置不能先被草稿占用"],
-                }
+            # 2026-12-22 收窄：普通任务只按**当前**基线/配置是否可用判定。在途自举任务
+            # 还没批准 baseline-apply（或批准记录为空）时，基线仍是可用的既有版本，不阻断
+            # 无关任务；只有它批准过、而批准内容又与活文件不一致时才挡住。
+            if not _applied:
+                continue
             from . import fingerprint as _fingerprint
             _digests = _applied.get("digests") or {}
             _changed = [path for path in (".wf/baseline.md", ".wf/project-config.json")
@@ -4959,6 +4952,39 @@ def bootstrap_prerequisite(root):
                     "exits": ["把当前内容重新纳入 baseline-apply 提案并请人批准",
                               "或恢复为已批准内容；普通任务不能使用未批准的草稿"],
                 }
+    # 2026-12-22（第八轮）：只有**已生效**的基线/配置才可用。生效证据是任一条覆盖
+    # `.wf/baseline.md` 与 `.wf/project-config.json`、且摘要与活文件一致的已批准
+    # `baseline-apply`（归档的初始化/接入任务也算）。仅有刚写入的草稿（没有批准记录）时
+    # 普通任务仍阻断——首次接入本来就是先写草稿、再批准。
+    if not _baseline_approval_evidence(root):
+        _pending = None
+        for path in active:
+            try:
+                record = records.load_json(os.path.join(path, "task.json"))
+            except records.RecordInvalid:
+                continue
+            if (isinstance(record, dict)
+                    and record.get("kind") in ("initialize", "bootstrap")
+                    and eligibility.task_record(record)["recommendable"]):
+                _pending = record
+                break
+        if _pending is not None:
+            return {
+                "reason": "baseline/project config are only a draft: the active "
+                          "initialize/bootstrap task has not approved both via baseline-apply",
+                "task": _pending.get("id"), "kind": _pending.get("kind"),
+                "missing": [".wf/baseline.md", ".wf/project-config.json"],
+                "exits": ["在该接入/初始化任务里把 `.wf/baseline.md` 与 `.wf/project-config.json` "
+                          "一起纳入 `baseline-apply --preview` 并请人批准",
+                          "或直接带 `--task <接入任务 id>` 继续它；批准前普通任务不能使用草稿基线"],
+            }
+        return {
+            "reason": "baseline/project config have no human-approved baseline-apply",
+            "missing": [".wf/baseline.md", ".wf/project-config.json"],
+            "exits": ["用 `task-new --kind initialize|bootstrap` 建立接入任务，在其里 "
+                      "`baseline-apply --preview` 并请人批准基线与配置",
+                      "或对当前草稿补一次 `baseline-apply` 提案并请人批准后再建普通任务"],
+        }
     from . import scope as scope_mod
 
     _block, governance_problems = scope_mod.parse_governance(root)
@@ -4968,6 +4994,43 @@ def bootstrap_prerequisite(root):
                 "exits": ["按 .wf/templates/baseline.md 补齐 wf-governance:v1 块（paths/reason/decided_by/decided_at）",
                           "再用 baseline-apply 预览+人批更新基线后重试"]}
     return None
+
+
+def task_creation_prerequisite(root, kind, ignore_task_id=None):
+    """创建任务前的自举前置（唯一实现）：`task-new` 与实例生成子任务共用同一判据。
+
+    - ordinary：当前基线/配置必须已生效（见 `bootstrap_prerequisite`）；
+    - initialize/bootstrap：同一时间只允许一个在途初始化/接入任务（`WF_TARGET_COLLISION`）。
+    `ignore_task_id` 用于实例续做：中断续做已固定的任务 id 不与自己冲突。
+    """
+    if kind == "ordinary":
+        prerequisite = bootstrap_prerequisite(root)
+        if prerequisite:
+            raise TaskError("WF_CAPABILITY_UNAVAILABLE", prerequisite,
+                            next_=prerequisite.get("next") or
+                            "先走 initialize（新项目）或 bootstrap（存量接入）自举；普通任务不设无基线旁路")
+        return
+    if kind not in ("initialize", "bootstrap"):
+        return
+    _inflight_bootstrap = []
+    for _path, _other in iter_tasks(root):
+        if not isinstance(_other, dict):
+            continue
+        if _other.get("kind") not in ("initialize", "bootstrap"):
+            continue
+        if ignore_task_id and str(_other.get("id")) == str(ignore_task_id):
+            continue
+        if not eligibility.task_record(_other)["recommendable"]:
+            continue
+        _inflight_bootstrap.append({"id": _other.get("id"), "kind": _other.get("kind"),
+                                    "status": _other.get("status"),
+                                    "phase": _other.get("phase")})
+    if _inflight_bootstrap:
+        raise TaskError(
+            "WF_TARGET_COLLISION",
+            {"reason": "another initialize/bootstrap task is in flight",
+             "tasks": _inflight_bootstrap},
+            next_="先完成/归档该自举任务，或直接带 `--task <id>` 继续它；不要并行建第二份基线")
 
 
 def git_readiness_problem(root):
@@ -7564,6 +7627,135 @@ def _delivery_grant_digest(operation, task_id, contents):
                                              "contents": contents})
 
 
+def preview_contents_digest(operation, task_id, contents):
+    """预览内容身份摘要：路径集合 + 每条路径的 git 内容身份（`mode:blob` / None）。
+
+    这是"人看到的那份"的可核对形态：草稿入口生成它，正式入口只消费与核对，**不**按当前
+    工作树重新生成授权依据自证。摘要不可反解出身份，所以草稿同时给 `contents` 映射；
+    两者一起才能证明"当前集合仍是人确认的那一份"。
+    """
+    return _delivery_grant_digest(operation, task_id, contents)
+
+
+def preview_delivery_draft(operation, task_id, contents):
+    """逐路径去向前置骨架：集合级预览身份 + 逐路径内容身份（唯一实现）。
+
+    返回 `{"preview_digest": ..., "contents": {路径: "mode:blob"|None}, "changes": [...]}`。
+    `changes` 的每条带该路径的 `object_digest`；人只填 `action`/`reason`，不抄摘要。
+    读不到内容的路径（unreadable）无法绑定身份：仍列出，但不进 `contents`，正式入口会
+    要求重新预览而不是猜它可以提交。
+    """
+    unreadable = sorted(path for path, identity in (contents or {}).items()
+                        if identity == "unreadable")
+    bindable = {path: identity for path, identity in (contents or {}).items()
+                if identity != "unreadable"}
+    changes = []
+    for path in sorted(contents or {}):
+        entry = {"object": path,
+                 "action": "TODO（commit|reverse|transfer|retain）",
+                 "reason": "TODO（人填写：这条改动去哪里）"}
+        if path not in unreadable:
+            entry["object_digest"] = _delivery_grant_digest(
+                operation, task_id, {path: bindable[path]})
+        changes.append(entry)
+    return {"preview_digest": preview_contents_digest(operation, task_id, bindable),
+            "contents": bindable,
+            "unreadable": unreadable,
+            "changes": changes}
+
+
+def head_delivery_ids(root, paths):
+    """HEAD 树里这些路径的 git 内容身份（`NULL_SHA` 不存在记 None）。
+
+    用来区分"预览后内容变了"与"这份内容已被另一个合法操作提交"：后者不再是本次的提交
+    责任，但也不能把工作树里后来多出来的改动顺手提交。
+    """
+    from . import scope as scope_mod
+
+    rels = sorted({str(item) for item in paths or [] if str(item)})
+    if not rels:
+        return {}
+    code, out = scope_mod.git(root, "-c", "core.quotePath=false", "ls-tree", "-r", "-z",
+                              "--full-tree", "HEAD", "--", *rels)
+    found = {}
+    if code == 0:
+        for chunk in (out or "").split("\0"):
+            if not chunk:
+                continue
+            meta, _, path = chunk.partition("\t")
+            parts = meta.split()
+            if len(parts) >= 3 and path:
+                found[path] = f"{parts[0]}:{parts[2]}"
+    return {path: found.get(path) for path in rels}
+
+
+def resolve_declared_delivery(root, declared):
+    """把"人确认的逐路径内容身份"解析成可执行结论（唯一实现）。
+
+    `declared` = `{路径: "mode:blob"|None}`。每种结论都必须给每个确认路径一个明确结果：
+
+    - `ready`：当前工作树仍是确认的那份 → 可以提交；
+    - `already_committed`：当前工作树已不是确认的那份，但 HEAD 里正是它 → 已由另一个
+      合法操作落地，不得重复提交，也不得把后来多出来的改动顺手带走；
+    - `changed`：当前内容既不是确认的那份、也不是 HEAD 里的那份 → 需要重新确认；
+    - `missing`：确认的路径在工作树里消失（未跟踪新文件被移走等）→ 需要重新确认；
+    - `unreadable`：当前内容读不到 → 按"不一致"处理。
+    """
+    paths = sorted(declared or {})
+    current = delivery_blob_ids(root, paths) if paths else {}
+    head = head_delivery_ids(root, paths) if paths else {}
+    resolution = []
+    for path in paths:
+        want = declared.get(path)
+        now = current.get(path)
+        landed = head.get(path)
+        if want == "unreadable" or now == "unreadable":
+            state = "unreadable"
+        elif now == want:
+            state = "ready"
+        elif landed == want:
+            state = "already_committed"
+        elif now is None:
+            state = "missing"
+        else:
+            state = "changed"
+        resolution.append({"path": path, "state": state, "declared": want,
+                           "current": now, "head": landed})
+    return resolution
+
+
+def _raise_unresolved_delivery(operation, task_id, resolution, command):
+    """确认集合与当前可执行集合不一致时，在首个副作用前拒绝（唯一实现）。"""
+    changed = [item for item in resolution if item["state"] == "changed"]
+    missing = [item for item in resolution if item["state"] == "missing"]
+    unreadable = [item for item in resolution if item["state"] == "unreadable"]
+    if not (changed or missing or unreadable):
+        return
+    facts = {
+        "reason": "previewed delivery content no longer matches the worktree",
+        "operation": operation, "task": task_id,
+        "changed": changed, "missing": missing, "unreadable": unreadable,
+        "confirmed_paths": sorted(item["path"] for item in resolution),
+        "index_untouched": True,
+        "exits": ["重新运行 `%s` 取得覆盖当前内容的预览，再由人确认新决定" % command,
+                  "恢复预览时的那份原字节后重入（同一决定只提交同一份内容）",
+                  "不得只提交其余路径：确认集合里任何一个路径变化都必须重新确认"],
+    }
+    raise TaskError("WF_PREVIEW_STALE", facts,
+                    next_="预览确认的提交集合与当前工作树不一致：用 `%s` 重新预览并确认后再执行；本次未提交任何内容" % command)
+
+
+def _delivery_resolution_facts(resolution):
+    """把解析结果投影成可读事实（成功路径也要如实报告跳过的已落地路径）。"""
+    return {
+        "ready": sorted(item["path"] for item in resolution if item["state"] == "ready"),
+        "already_committed": sorted(item["path"] for item in resolution
+                                    if item["state"] == "already_committed"),
+        "changed": sorted(item["path"] for item in resolution if item["state"] == "changed"),
+        "missing": sorted(item["path"] for item in resolution if item["state"] == "missing"),
+    }
+
+
 def delivery_grant_draft(operation, task_id, contents):
     return [{"source": "TODO human:<来源>", "at": records.now_str(), "subject": [path],
              "object_digest": _delivery_grant_digest(operation, task_id, {path: identity}),
@@ -7572,7 +7764,8 @@ def delivery_grant_draft(operation, task_id, contents):
 
 
 def _verify_delivery_grants(operation, task_id, grants, contents):
-    command = {"session.stop": "stop", "task.abandon": "task-abandon"}[operation]
+    command = {"session.stop": "stop", "task.abandon": "task-abandon",
+               "task.replace": "task-replace"}[operation]
     for grant in grants:
         subjects = set(_subject_paths(grant.get("subject")))
         covered = {path: contents[path] for path in subjects if path in contents}
@@ -7625,16 +7818,19 @@ def cmd_task_abandon(ctx, args):
         path = task_dir(ctx.root, task_id)
         if path is None:
             raise TaskError("WF_TARGET_MISSING", {"reason": "task directory not found", "task": task_id})
+        # `task` 是**结构化**操作对象（人读的 `subject` 仍允许自然语言）：当前命令的显式
+        # `--task` 与它不一致时正式入口拒绝，不再用"文本里出现任务 id"当唯一判据。
         decision = [{"source": "TODO human:<来源>", "at": records.now_str(),
-                     "subject": f"放弃 {task_id}", "object_digest": "",
+                     "subject": f"放弃 {task_id}", "task": task_id, "object_digest": "",
                      "choice": "放弃", "reason": "TODO（人填写：为什么放弃、去向依据）"}]
         # 骨架只列本任务交付面内、真正需要处置的未提交路径（与 _abandon_preview 同一口径）；
         # 不得把全工作树（含他会话在途记录/交付）摆成人必须处置的对象。
         preview = _abandon_preview(ctx, task)
         uncommitted = list(preview.get("uncommitted") or [])
         commit_contents = delivery_blob_ids(ctx.root, uncommitted)
-        disposition = [{"object": item, "action": "TODO（commit|reverse|transfer|retain）",
-                        "reason": "TODO（人填写：这条改动去哪里）"} for item in uncommitted]
+        # 逐路径去向骨架带**预览内容身份**（集合级 preview_digest + 每条 object_digest）：
+        # 人只填 action/reason；正式入口核这份身份，而不是按执行时的工作树重新生成。
+        disposition = preview_delivery_draft("task.abandon", task_id, commit_contents)
         _pending_op = pending_operation_projection(ctx.root, task)
         return _decision_draft_result(
             ctx, task_id, decision, command="task-abandon",
@@ -7642,16 +7838,16 @@ def cmd_task_abandon(ctx, args):
             formal_extra="--disposition <文件>" if uncommitted else None,
             extra_facts={"disposition_draft": disposition,
                          "commit_contents": commit_contents,
-                         "commit_draft": delivery_grant_draft("task.abandon", task_id, commit_contents),
                          "shared_missing_references":
                              preview.get("shared_missing_references") or [],
                          **({("pending_spec_update"
                               if _pending_op.get("operation") == "spec.update"
                               else "pending_operation"): _pending_op}
                             if isinstance(_pending_op, dict) else {}),
-                         "note": ("有**本任务交付面内**未提交改动时，把 disposition_draft 存成文件后"
-                                  "用 --disposition 传入；面外/外来未提交改动不进这份骨架，"
-                                  "也不视为本任务的待处置项")})
+                         "note": ("有**本任务交付面内**未提交改动时，把 disposition_draft 原样存成文件后"
+                                  "填每条 action/reason，再用 --disposition 传入；其中的 contents 与"
+                                  "preview_digest 是这份预览的内容身份，不要手改。面外/外来未提交改动"
+                                  "不进这份骨架，也不视为本任务的待处置项")})
     if not task_id:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-abandon requires --task <id> --decision <path>"})
     # 已异常归档、记录组未入库的重入**不需要决定文件**：放弃决定与逐项处置都在记录里，
@@ -7677,9 +7873,6 @@ def cmd_task_abandon(ctx, args):
             _stored = _resume_candidate.get("disposition")
             _stored = _stored if isinstance(_stored, dict) else {}
             _primary = _stored.get("decision")
-            _grants = [item for item in (_resume_candidate.get("commit_grants") or [])
-                       if isinstance(item, dict)
-                       and decisions_mod.accepts("commit_grant", item.get("choice"))]
             if not isinstance(_primary, dict):
                 raise TaskError("WF_USAGE_INVALID", {
                     "reason": "persisted abandon decision is incomplete; original decision is required",
@@ -7703,7 +7896,7 @@ def cmd_task_abandon(ctx, args):
             _reconstructed = True
     decisions = cli._load_decision(decision_path) if decision_path else []
     if _reconstructed:
-        decisions = [_primary] + _grants
+        decisions = [_primary]
     # 放弃是 §4.6 人签封闭清单：决定的 choice 必须是人给出的"放弃"语义，
     # 不能拿一份"批准"决定把任务异常归档（终审 P2-2；与 rework/replace/stop 同口径）。
     if decisions and not decisions_mod.accepts("abandon", str(decisions[0].get("choice") or "").strip()):
@@ -7715,20 +7908,14 @@ def cmd_task_abandon(ctx, args):
         primary = decisions[0]
         if not decisions_mod.decision_binds_task(primary, task_id):
             raise TaskError("WF_RECORD_INVALID", {
-                "reason": "abandon decision does not belong to this task",
+                "reason": "abandon decision does not bind this task through its structured `task`",
                 "task": task_id,
                 "decision_task": primary.get("task"),
                 "subject": primary.get("subject"),
-                "exits": [f"为当前任务重新运行 `task-abandon --task {task_id} --draft` 取得决定",
-                          "不要用其他任务的放弃决定操作本任务"],
-            }, next_="核对决定文件属于当前任务；不要用另一个任务的放弃决定")
-        for item in decisions[1:]:
-            declared = item.get("task")
-            if (declared is not None and str(declared) != str(task_id)):
-                raise TaskError("WF_RECORD_INVALID", {
-                    "reason": "commit grant is explicitly bound to another task",
-                    "task": task_id, "decision_task": declared,
-                }, next_="用当前任务的 `--draft` 重新取得提交授权")
+                "exits": ["决定必须带结构化 `task`，且等于当前命令的 `--task`（草稿已预填）",
+                          "`subject` 只是人读线索，可以自由表述；不用它判定操作对象",
+                          f"重新运行 `task-abandon --task {task_id} --draft` 取得预填好的决定"],
+            }, next_="决定的 `task` 缺失或不属于当前任务：用当前任务的 --draft 重出决定")
     if not _reconstructed:
         disposition = None
     if disposition_path and not _reconstructed:
@@ -7801,8 +7988,9 @@ ABANDON_DISPOSITION_ACTIONS = {
 
 
 def _normalize_abandon_disposition(ctx, task_id, disposition):
-    """把 `--disposition` 归一成 `{"changes": [...]}` 并校验每条去向的形状。
+    """校验并归一预览对象 `{preview_digest, contents, changes}` 的每条去向。
 
+    只接受预览入口产出的对象（裸数组/缺 `contents`、`preview_digest` 一律拒绝，2026-12-22）；
     路径统一成仓库相对规范形式（`./src/a.py` 与 `src/a.py` 是同一实际路径），动作归一成
     `commit|retain|reverse|transfer`。缺少动作或动作不在取值域时在首个副作用前拒绝。
     """
@@ -7810,16 +7998,35 @@ def _normalize_abandon_disposition(ctx, task_id, disposition):
 
     if disposition is None:
         return None, []
-    if isinstance(disposition, list):
-        disposition = {"changes": disposition}
-    elif not isinstance(disposition, dict):
-        raise TaskError("WF_PATH_INVALID",
-                        {"reason": '--disposition 须为对象 {"changes": [...]} 或数组 [...]',
-                         "got": type(disposition).__name__,
-                         "example": {"changes": [{"object": "<路径或 glob>", "action": "commit|reverse|transfer|retain",
-                                                  "reason": "去向理由"}]}})
-    else:
-        disposition = dict(disposition)
+    if not isinstance(disposition, dict):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "disposition must be the preview object {preview_digest, contents, changes}",
+            "task": task_id, "got": type(disposition).__name__,
+            "exits": ["用预览入口的 disposition_draft 原样作为去向文件，只填 action/reason",
+                      "不要只交 changes 数组：contents/preview_digest 是预览内容身份的唯一载体"],
+        }, next_="disposition 必须是预览入口给出的对象（含 preview_digest/contents）；重新预览后再试")
+    disposition = dict(disposition)
+    if "contents" not in disposition or "preview_digest" not in disposition:
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "disposition is missing its preview identity (contents/preview_digest)",
+            "task": task_id, "missing": [key for key in ("contents", "preview_digest")
+                                          if key not in disposition],
+            "exits": ["用预览入口的 disposition_draft 原样作为去向文件（含 contents 与 preview_digest）",
+                      "只改每条去向的 action/reason；不要手抄或省略身份字段"],
+        }, next_="disposition 缺预览身份：用 `--draft`/`--preview` 的 disposition_draft 重新生成")
+    if not isinstance(disposition.get("contents"), dict):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "disposition.contents must be a mapping",
+            "task": task_id, "got": type(disposition.get("contents")).__name__,
+        }, next_="disposition.contents 必须是 {路径: 内容身份} 映射；用预览入口重新生成")
+    if (not isinstance(disposition.get("preview_digest"), str)
+            or not disposition.get("preview_digest").strip()):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "disposition.preview_digest must be a non-empty string",
+            "task": task_id, "got": disposition.get("preview_digest"),
+            "exits": ["用预览入口的 disposition_draft 原样作为去向文件（preview_digest 必填）",
+                      "干净工作树也要保留空 contents 对应的有效摘要，不要置空"],
+        }, next_="disposition.preview_digest 缺失/为空：用预览入口的 disposition_draft 重新生成")
     changes = disposition.get("changes")
     if changes is None:
         changes = []
@@ -7881,6 +8088,37 @@ def _normalize_abandon_disposition(ctx, task_id, disposition):
             raise TaskError("WF_PATH_INVALID",
                             {"reason": f"disposition {key} must be an array",
                              "got": type(disposition.get(key)).__name__})
+    # 预览身份（2026-12-22）：`contents` 是人确认时的逐路径 git 内容身份，`preview_digest`
+    # 绑定这份映射。它们由 `--draft`/`--preview` 生成，人只填去向；形状不对即拒绝，
+    # 不静默忽略（忽略等于退回"按当前工作树重新生成授权依据"）。
+    if "contents" in disposition and disposition.get("contents") is not None:
+        contents = disposition.get("contents")
+        if not isinstance(contents, dict):
+            raise TaskError("WF_RECORD_INVALID", {
+                "reason": "disposition contents must be an object mapping path to git content id",
+                "task": task_id, "got": type(contents).__name__,
+                "exits": ["用 `task-abandon --draft`/`run terminate --preview` 的 disposition_draft",
+                          "不要手写 contents：它是预览入口给出的内容身份"],
+            })
+        for key, value in contents.items():
+            try:
+                normalized_key = paths_mod.normalize(str(key))
+            except paths_mod.InvalidPath as exc:
+                raise TaskError("WF_PATH_INVALID",
+                                {"reason": str(exc), "path": key, "field": "contents"}) from exc
+            if value is not None and not isinstance(value, str):
+                raise TaskError("WF_RECORD_INVALID", {
+                    "reason": "disposition contents values must be git content ids or null",
+                    "task": task_id, "path": normalized_key,
+                    "got": type(value).__name__,
+                })
+        disposition["contents"] = {paths_mod.normalize(str(key)): value
+                                   for key, value in contents.items()}
+    if "preview_digest" in disposition and disposition.get("preview_digest") is not None:
+        if not isinstance(disposition.get("preview_digest"), str):
+            raise TaskError("WF_RECORD_INVALID", {
+                "reason": "disposition preview_digest must be a string",
+                "task": task_id, "got": type(disposition.get("preview_digest")).__name__})
     return disposition, normalized
 
 
@@ -7891,71 +8129,105 @@ def _abandon_object_matches(root, object_path, path, candidates):
             or paths_mod.match_declared(root, object_path, path, candidates=candidates))
 
 
-def _normalize_abandon_grants(ctx, task_id, decisions, pending, actions):
-    """核验并归一提交授权：只允许字面规范路径，唯一覆盖实际 commit 路径，摘要绑定当前内容。"""
-    from . import paths as paths_mod
+def _reject_extra_decisions(task_id, decisions, operation):
+    """放弃/替换/终止的决定数组只接受首条决定；commit 授权条目已退役。
 
-    grants = []
-    granted_by_path = {}
-    for index, item in enumerate(decisions[1:], start=1):
-        if not decisions_mod.accepts("commit_grant", item.get("choice")):
-            raise TaskError("WF_RECORD_INVALID", {
-                "reason": "only commit grants may follow the abandon decision",
-                "index": index, "task": task_id, "choice": item.get("choice"),
-                "exits": ["决定数组首项写放弃决定，后续只附 `--draft` 回显的 commit 授权条目"],
-            }, next_="从 `--draft` 的 commit_draft 选条目附在放弃决定之后，不要写其他决定类型")
-        declared = item.get("task")
-        if declared is not None and str(declared) != str(task_id):
-            raise TaskError("WF_RECORD_INVALID", {
-                "reason": "commit grant is explicitly bound to another task",
-                "task": task_id, "decision_task": declared,
-            }, next_="用当前任务的 `--draft` 重新取得提交授权")
-        tokens = _subject_paths(item.get("subject"))
-        if not tokens:
-            raise TaskError("WF_PREVIEW_STALE", {
-                "reason": "commit grant has no subject paths",
-                "operation": "task.abandon", "task": task_id,
-            }, next_=f"重新运行 task-abandon --task {task_id} --draft，展示当前提交内容并取得新的授权")
-        normalized = []
-        for token in tokens:
-            try:
-                normalized.append(paths_mod.normalize(str(token).strip()))
-            except paths_mod.InvalidPath as exc:
-                raise TaskError("WF_PATH_INVALID",
-                                {"reason": str(exc), "path": token, "index": index}) from exc
-        if len(set(normalized)) != len(normalized):
-            raise TaskError("WF_RECORD_INVALID", {
-                "reason": "commit grant repeats the same path",
-                "task": task_id, "paths": sorted(normalized),
-            }, next_="同一路径只保留一个提交授权条目后重入")
-        for path in normalized:
-            if path not in pending:
-                raise TaskError("WF_PREVIEW_STALE", {
-                    "reason": "commit grant does not bind a current uncommitted delivery path",
-                    "operation": "task.abandon", "task": task_id,
-                    "paths": [path], "uncommitted": list(pending),
-                }, next_=f"重新运行 task-abandon --task {task_id} --draft，展示当前提交内容并取得新的授权")
-            if actions.get(path) != "commit":
-                raise TaskError("WF_RECORD_INVALID", {
-                    "reason": "commit grant conflicts with the path's disposition action",
-                    "task": task_id, "path": path, "action": actions.get(path),
-                    "exits": ["同一路径不能既给提交授权又保留/移交/反向修正",
-                              "按人的最终去向只保留一种处置：commit 或 retain/reverse/transfer"],
-                }, next_="调整 disposition 或移除冲突的提交授权后重入；本次未提交任何内容")
-            if path in granted_by_path:
-                raise TaskError("WF_RECORD_INVALID", {
-                    "reason": "duplicate commit authorization for the same path",
-                    "task": task_id, "path": path,
-                }, next_="同一路径只保留一个提交授权条目后重入")
-            granted_by_path[path] = index
-        copy = dict(item)
-        copy["subject"] = sorted(set(normalized))
-        grants.append(copy)
-    return grants, sorted(granted_by_path)
+    内容身份只由去向骨架的 `contents`/`preview_digest` 与逐路径条目的摘要承载
+    （2026-12-22）：另附一条 `choice=commit` 只是第二套输入形状，不提供任何能力。
+    """
+    if len(decisions) <= 1:
+        return
+    raise TaskError("WF_RECORD_INVALID", {
+        "reason": "only the primary decision is accepted; commit grant entries are retired",
+        "operation": operation, "task": task_id,
+        "extra": [item.get("choice") for item in decisions[1:]],
+        "exits": ["删除后续 commit 条目：提交内容身份已由 disposition_draft 的 "
+                  "contents/preview_digest 承载",
+                  "用预览入口的 disposition_draft 原样作为去向文件，只填 action/reason"],
+    }, next_="决定数组只保留首条决定；提交路径的身份写在去向里，不要附 commit 授权条目")
+
+
+def _declared_delivery_identities(task_id, operation, changes, commit_paths, contents):
+    """把"人确认的提交路径"归一到逐路径的内容承诺（唯一实现）。
+
+    内容承诺有两种等价来源：disposition 的 `contents`（含身份本体）与逐路径去向条目的
+    `object_digest`。任何一条 commit 路径都必须至少有一个来源；多个来源同时出现时必须一致。
+    **不会**用当前工作树补出缺失的承诺（那正是"执行时重新生成授权依据"）。
+    """
+    entry_digests = {}
+    for item in changes or []:
+        path = item.get("path")
+        if not path or item.get("action") != "commit":
+            continue
+        digest = item.get("object_digest")
+        if isinstance(digest, str) and digest:
+            entry_digests[path] = digest
+    declared = {}
+    missing = []
+    conflicts = []
+    for path in commit_paths:
+        candidates = []
+        if path in (contents or {}):
+            candidates.append(("contents",
+                               _delivery_grant_digest(operation, task_id,
+                                                      {path: contents[path]})))
+        if path in entry_digests:
+            candidates.append(("disposition", entry_digests[path]))
+        if not candidates:
+            missing.append({"path": path, "reason": "no previewed content identity"})
+            continue
+        digests = {digest for _source, digest in candidates}
+        if len(digests) > 1:
+            conflicts.append({"path": path, "reason": "preview identities disagree",
+                              "sources": [source for source, _digest in candidates]})
+            continue
+        declared[path] = candidates[0][1]
+    return declared, missing, conflicts
+
+
+def _resolve_commit_delivery(ctx, task_id, operation, declared, commit_paths):
+    """按"预览承诺 vs 当前工作树 / HEAD"给出每个确认提交路径的唯一结论。"""
+    ordered = sorted(set(commit_paths))
+    current = delivery_blob_ids(ctx.root, ordered) if ordered else {}
+    head = head_delivery_ids(ctx.root, ordered) if ordered else {}
+    resolution = []
+    for path in ordered:
+        want = declared.get(path)
+        now = current.get(path)
+        landed = head.get(path)
+        if now == "unreadable":
+            state = "unreadable"
+        elif want and _delivery_grant_digest(operation, task_id, {path: now}) == want:
+            state = "ready"
+        elif want and _delivery_grant_digest(operation, task_id, {path: landed}) == want:
+            state = "already_committed"
+        elif want:
+            state = "changed"
+        else:
+            # 缺内容身份已在 `_declared_delivery_identities` 按"未获提交授权"拒绝；
+            # 走到这里只作防御性结论，不臆造可执行状态。
+            state = "missing"
+        resolution.append({"path": path, "state": state, "declared": want,
+                           "current": now, "head": landed})
+    return resolution
+
+
+def _preview_command(operation, task_id, preview_command=None):
+    """失败出口里的"重新预览"命令（按操作区分，不能写死 task-abandon）。"""
+    if preview_command:
+        return preview_command
+    if operation == "task.replace":
+        return f"task-replace --task {task_id} --decision <原决定文件> --preview"
+    if operation == "run.terminate":
+        return "run terminate --run <实例 id> --preview"
+    if operation == "task.archive":
+        return f"archive --task {task_id} --draft"
+    return f"task-abandon --task {task_id} --draft"
 
 
 def _resolve_abandon_operation(ctx, task_id, task, decisions, disposition, *,
-                               preview=None, changes=None):
+                               preview=None, changes=None, operation="task.abandon",
+                               preview_command=None):
     """新放弃操作的全量预检：去向覆盖/唯一、授权覆盖/内容身份、冲突全部在首个副作用前。
 
     返回解析结果；未覆盖路径与尚未落实的反向/承接路径通过结果字段返回（由调用方按
@@ -7968,18 +8240,21 @@ def _resolve_abandon_operation(ctx, task_id, task, decisions, disposition, *,
     actions = {}
     uncovered = []
     duplicates = []
-    for path in pending_paths:
+    candidates = sorted(set(pending_paths)
+                        | {str(item.get("path")) for item in changes
+                           if item.get("path")})
+    for path in candidates:
         matched = [item for item in changes
                    if _abandon_object_matches(ctx.root, item.get("path") or item.get("object"),
-                                              path, pending_paths)]
+                                              path, candidates)]
         if not matched:
-            uncovered.append(path)
             continue
         if len(matched) > 1:
             duplicates.append({"path": path,
                                "objects": [item.get("path") or item.get("object") for item in matched]})
             continue
         actions[path] = matched[0].get("action")
+    uncovered = [path for path in pending_paths if path not in actions]
     if duplicates:
         raise TaskError("WF_RECORD_INVALID", {
             "reason": "duplicate or overlapping disposition entries for the same actual path",
@@ -7990,36 +8265,85 @@ def _resolve_abandon_operation(ctx, task_id, task, decisions, disposition, *,
     if uncovered:
         return {"uncovered": sorted(uncovered), "preview": preview,
                 "changes": changes, "pending": disposition.get("pending") or [] if isinstance(disposition, dict) else [],
-                "retain_paths": [], "commit_paths": [], "grant_paths": [],
-                "grants": [], "expected_ids": {},
+                "retain_paths": [], "commit_paths": [], "expected_ids": {},
                 "decision_digest": _operation_decision_digest(
                     decisions, {"disposition": disposition})}
     unresolved = sorted(path for path, action in actions.items()
-                        if action in ("reverse", "transfer"))
+                        if action in ("reverse", "transfer") and path in set(pending_paths))
     commit_paths = sorted(path for path, action in actions.items() if action == "commit")
+    contents = disposition.get("contents") if isinstance(disposition, dict) else None
+    contents = dict(contents or {})
+    preview_digest = (disposition.get("preview_digest")
+                      if isinstance(disposition, dict) else "") or ""
+    # 集合身份必须始终核对（`preview_digest` 已在归一阶段要求非空；空 contents 也合法，
+    # 它对应"无待处置改动"的有效摘要）。不能因为摘要为空/contents 为空就退回只核逐路径摘要。
+    if isinstance(disposition, dict):
+        expected_preview = preview_contents_digest(operation, task_id, contents)
+        if preview_digest != expected_preview:
+            raise TaskError("WF_RECORD_INVALID", {
+                "reason": "disposition preview identity does not match its contents",
+                "task": task_id, "preview_digest": preview_digest,
+                "computed": expected_preview,
+                "exits": ["disposition 的 contents/preview_digest 必须来自同一次预览，不要手改",
+                          "重新预览并确认新决定"],
+            }, next_="disposition 的预览身份与其内容不一致：重新预览后重入；本次未写入任何记录")
+        not_previewed = sorted(path for path in actions if path not in contents)
+        if not_previewed:
+            raise TaskError("WF_PREVIEW_STALE", {
+                "reason": "disposition names paths that were not part of the preview",
+                "task": task_id, "paths": not_previewed,
+                "previewed": sorted(contents),
+                "exits": ["只对人当时看到的路径写去向；新出现的路径会要求重新预览",
+                          "重新运行预览命令取得覆盖当前工作树的新骨架"],
+            }, next_="disposition 里有预览未展示的路径：重新预览后重入；本次未写入任何记录")
     if commit_paths:
+        # 共享结构文件的悬空引用是结构性错误：先于内容身份核验（只读、零写入）。
         _ensure_abandon_shared_structure_refs(ctx, task_id, commit_paths)
-    if commit_paths and len(decisions) == 1:
-        grants = _mechanism_commit_grants(
-            "task.abandon", task_id, commit_paths, ctx.root)
-        grant_paths = commit_paths
-    else:
-        grants, grant_paths = _normalize_abandon_grants(
-            ctx, task_id, decisions, pending_paths, actions)
-    uncovered_commit = [path for path in commit_paths if path not in set(grant_paths)]
-    if uncovered_commit:
+    _reject_extra_decisions(task_id, decisions, operation)
+    declared, identity_missing, identity_conflicts = _declared_delivery_identities(
+        task_id, operation, changes, commit_paths, contents)
+    if identity_missing:
+        # 去向写了 commit，但没有任何预览内容身份（也没有兼容的提交授权条目）覆盖它：
+        # 这与"未获提交授权"是同一业务事实，按既有码给出可执行的补齐出口。
         raise TaskError("WF_COMMIT_NOT_AUTHORIZED", {
-            "reason": "paths marked commit are not covered by a commit grant",
-            "task": task_id, "uncovered": uncovered_commit,
-            "pending_paths": commit_paths, "granted": grant_paths,
-            "exits": [f"重新运行 `task-abandon --task {task_id} --draft` 取得缺失路径的 commit 授权条目",
+            "reason": "paths marked commit have no previewed content identity",
+            "operation": operation, "task": task_id,
+            "uncovered": [item["path"] for item in identity_missing],
+            "paths": commit_paths,
+            "index_untouched": True,
+            "exits": [f"重新运行预览入口（task-abandon --task {task_id} --draft / "
+                      "task-replace --preview / run terminate --preview），"
+                      "把 disposition_draft 原样存成去向文件后只填 action/reason",
                       "或把该路径的 disposition 改为 retain（保留现场）并按人的决定重入",
-                      "不得只提交已授权的一部分而留下未授权路径"],
-        }, next_="补全 disposition 要求的全部提交授权（或改为保留现场）后重入；本次未提交任何内容")
-    expected_ids = delivery_blob_ids(ctx.root, commit_paths) if commit_paths else {}
-    if grants:
-        _verify_delivery_grants("task.abandon", task_id, grants, expected_ids)
+                      "正式入口不会按当前工作树重新生成授权依据"],
+        }, next_="提交路径缺预览内容身份：用预览入口的 disposition_draft 重新确认后重入；本次未提交任何内容")
+    if identity_conflicts:
+        raise TaskError("WF_PREVIEW_STALE", {
+            "reason": "commit paths have inconsistent previewed content identities",
+            "operation": operation, "task": task_id,
+            "problems": identity_conflicts,
+            "paths": commit_paths,
+            "index_untouched": True,
+            "exits": [f"重新运行预览入口（task-abandon/task-replace --preview 或 "
+                      f"run terminate --preview）取得带内容身份的去向骨架",
+                      "把 disposition_draft 原样保存后只填 action/reason（不要手改 contents/preview_digest）",
+                      "不得由正式入口按当前工作树重新生成授权依据"],
+        }, next_=(f"提交路径的预览内容身份互相矛盾：用 `{_preview_command(operation, task_id, preview_command)}` "
+                  "重新预览并确认后重入；本次未提交任何内容"))
+    resolution = _resolve_commit_delivery(ctx, task_id, operation, declared,
+                                          commit_paths)
+    _raise_unresolved_delivery(operation, task_id, resolution,
+                               _preview_command(operation, task_id, preview_command))
+    ready = [item["path"] for item in resolution if item["state"] == "ready"]
+    already_committed = [item["path"] for item in resolution
+                         if item["state"] == "already_committed"]
+    commit_paths = sorted(ready)
+    expected_ids = {}
+    for item in resolution:
+        if item["state"] == "ready":
+            expected_ids[item["path"]] = item["current"]
     retain_paths = sorted(path for path, action in actions.items() if action == "retain")
+    settled_paths = sorted(set(ready) | set(already_committed) | set(retain_paths))
     return {
         "uncovered": [], "preview": preview,
         "changes": changes,
@@ -8027,8 +8351,9 @@ def _resolve_abandon_operation(ctx, task_id, task, decisions, disposition, *,
         "retained_list": retain_paths,
         "retain_paths": retain_paths,
         "commit_paths": commit_paths,
-        "grant_paths": grant_paths,
-        "grants": grants,
+        "already_committed_paths": already_committed,
+        "settled_paths": settled_paths,
+        "delivery_resolution": _delivery_resolution_facts(resolution),
         "expected_ids": expected_ids,
         "unresolved": unresolved,
         "decision_digest": _operation_decision_digest(
@@ -8081,7 +8406,8 @@ def _abandon_archive_preflight(ctx, task_id, task, commit_paths, *, check_index=
             raise conflict_error
 
 
-def abandon_operation_preflight(ctx, task_id, task, decisions, disposition):
+def abandon_operation_preflight(ctx, task_id, task, decisions, disposition,
+                                operation="task.abandon", preview_command=None):
     """组合入口（实例终止）在写父对象状态前复用的放弃全量预检（零写入）。
 
     与 `_apply_abandon` 共用同一对象绑定、去向解析、授权/内容身份和固定计划判据；
@@ -8094,12 +8420,13 @@ def abandon_operation_preflight(ctx, task_id, task, decisions, disposition):
         }, next_="为终止计划中的放弃条目提供完整决定（六字段齐全）")
     if not decisions_mod.decision_binds_task(decisions[0], task_id):
         raise TaskError("WF_RECORD_INVALID", {
-            "reason": "abandon decision does not belong to this task",
+            "reason": "abandon decision does not bind this task through its structured `task`",
             "task": task_id,
             "decision_task": decisions[0].get("task"),
             "subject": decisions[0].get("subject"),
-            "exits": ["内联决定 subject 必须点名当前任务 id；不要用其他任务的决定"],
-        }, next_="为当前任务重写内联放弃决定后重入；本次未写入任何记录")
+            "exits": ["内联决定必须带结构化 `task`，且等于该计划条目的 `object`（预览骨架已预填）",
+                      "`subject` 只是人读线索，不参与对象判定"],
+        }, next_="为当前任务重写内联放弃决定（含结构化 task）后重入；本次未写入任何记录")
     preview = _abandon_preview(ctx, task)
     disposition_norm, changes = _normalize_abandon_disposition(ctx, task_id, disposition)
     decision_digest = _operation_decision_digest(
@@ -8174,9 +8501,6 @@ def abandon_operation_preflight(ctx, task_id, task, decisions, disposition):
         return {
             "same_operation": True, "changes_landed": landed,
             "commit_paths": fixed_changes, "expected_ids": changes_expected,
-            "grant_paths": [path for grant in decisions[1:]
-                            if decisions_mod.accepts("commit_grant", grant.get("choice"))
-                            for path in _subject_paths(grant.get("subject"))],
         }
     if disposition_norm is None and (
             preview.get("uncommitted") or preview.get("required_disposition_for")):
@@ -8187,7 +8511,7 @@ def abandon_operation_preflight(ctx, task_id, task, decisions, disposition):
         }, next_="为终止计划的放弃条目补 disposition（逐路径去向）后重入；本次未写入任何记录")
     resolution = _resolve_abandon_operation(
         ctx, task_id, task, decisions, disposition_norm, preview=preview,
-        changes=changes)
+        changes=changes, operation=operation, preview_command=preview_command)
     if resolution.get("uncovered"):
         raise TaskError("WF_WORKSPACE_UNRESOLVED", {
             "reason": "abandoned task has un-disposed WIP",
@@ -8207,7 +8531,8 @@ def abandon_operation_preflight(ctx, task_id, task, decisions, disposition):
     return dict(resolution, same_operation=False, changes_landed=False)
 
 
-def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, lock_handle):
+def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, lock_handle,
+                   operation="task.abandon", preview_command=None):
     """放弃本体（机制稿 §6.4）：调用方负责绑定/写权与「任务未归档」的前置。
 
     两处 git 提交（WIP 去向、放弃记录组）是子进程（可能含 hook/签名），经
@@ -8235,13 +8560,14 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     # 主决定必须唯一绑定当前任务；不能拿任务 A 的放弃决定操作任务 B。
     if decisions and not decisions_mod.decision_binds_task(decisions[0], task_id):
         raise TaskError("WF_RECORD_INVALID", {
-            "reason": "abandon decision does not belong to this task",
+            "reason": "abandon decision does not bind this task through its structured `task`",
             "task": task_id,
             "decision_task": decisions[0].get("task"),
             "subject": decisions[0].get("subject"),
-            "exits": [f"为当前任务重新运行 `task-abandon --task {task_id} --draft` 取得决定",
-                      "不要用其他任务的决定文件操作本任务"],
-        }, next_="核对决定文件属于当前任务；不要用另一个任务的放弃决定")
+            "exits": ["决定必须带结构化 `task`，且等于当前命令的显式对象（草稿已预填）",
+                      "`subject` 只是人读线索，可以自由表述；不用它判定操作对象",
+                      f"重新运行 `task-abandon --task {task_id} --draft` 取得预填好的决定"],
+        }, next_="决定的 `task` 缺失或不属于当前任务：用当前任务的 --draft 重出决定")
     preview = _abandon_preview(ctx, task)
     # 输入形态归一与逐路径去向校验（路径表示先规范成仓库相对形式，冲突/缺失去向在
     # 首个写入与提交之前拒绝）。
@@ -8306,6 +8632,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     # 沿用原计划（内容变化由执行点按固定身份拒绝），不重复绑定当前工作树。
     preview_uncommitted = list(preview["uncommitted"])
     changes_commit = None
+    settled_paths = set()
     if same_operation:
         action = _pending_operation_action(task, "task.abandon") or existing_action
         plan = existing_plan
@@ -8348,13 +8675,12 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         changes = stored_changes
         retain_paths = sorted({str(item) for item in stored_retained if str(item)})
         pending = stored_pending
-        grants = [item for item in decisions[1:]
-                  if decisions_mod.accepts("commit_grant", item.get("choice"))]
-        grant_paths = [path for grant in grants for path in _subject_paths(grant.get("subject"))]
+        settled_paths = set(
+            (plan.get("authorization") or {}).get("already_committed") or [])
     else:
         resolution = _resolve_abandon_operation(
             ctx, task_id, task, decisions, disposition, preview=preview,
-            changes=changes)
+            changes=changes, operation=operation, preview_command=preview_command)
         if resolution.get("uncovered"):
             return codes.result(
                 "WF_WORKSPACE_UNRESOLVED",
@@ -8369,16 +8695,15 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                 object={"id": task_id, "name": task.get("title")},
                 position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                 next_="这些路径的去向尚未实际落实（仍有未提交差异）：先实际处置（提交授权/保留现场）后重入",
-                facts={"preview": preview, "leftover": resolution["unresolved"],
-                       "granted": resolution["grant_paths"]},
+                facts={"preview": preview, "leftover": resolution["unresolved"]},
             ), lock_handle
         changes = resolution["changes"]
         retain_paths = resolution["retain_paths"]
         pending = resolution["pending"]
-        grants = resolution["grants"]
-        grant_paths = resolution["grant_paths"]
         fixed_changes = resolution["commit_paths"]
         changes_expected = dict(resolution["expected_ids"])
+        settled_paths = set(resolution.get("settled_paths") or [])
+        already_committed_paths = list(resolution.get("already_committed_paths") or [])
         changes_landed = False
         _ensure_abandon_shared_structure_refs(ctx, task_id, fixed_changes)
         old_rel_now = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
@@ -8393,8 +8718,10 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             "action_id": None,
             "authorization": {
                 "decision_digest": decision_digest,
-                "grants": sorted(set(grant_paths)),
                 "disposition": disposition,
+                # 已由另一个合法操作落地的确认路径：续做时同样算已处置（不重复提交，
+                # 也不把工作树里后来多出的改动当成未覆盖 WIP）。
+                "already_committed": sorted(already_committed_paths),
             },
             "head_before": actions.head_of(ctx.root),
             "segments": {
@@ -8432,8 +8759,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             "targets": (disposition or {}).get("targets") or [],
             "pending": pending,
         }
-    task["commit_grants"] = [item for item in decisions[1:]
-                             if decisions_mod.accepts("commit_grant", item.get("choice"))]
+    task["commit_grants"] = []
     if not same_operation or not _pending_operation(task):
         _set_pending_operation(task, "task.abandon", action, plan)
     task["action"] = action
@@ -8477,15 +8803,19 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         }
     # 设计稿 §5.6：放弃可「保留现状」并记录风险——retain 是合法去向，不再要求
     # 提交/反向修正/承接才放行（2026-11-30 盲审 16-①-2）。
+    # 已确认并已由另一个合法操作落地的路径（`already_committed_paths`）同样算已处置：
+    # 人不为它重复提交；工作树里后来多出来的改动保持未提交并被如实报告。
+    settled_paths = set(settled_paths) | set(retain_paths) | set(fixed_changes)
     leftover = [path for path in scope.uncommitted_paths(ctx.root)
-                if path in set(preview_uncommitted) and path not in set(retain_paths)]
+                if path in set(preview_uncommitted) and path not in settled_paths]
     if leftover:
         return codes.result(
             "WF_WORKSPACE_UNRESOLVED",
             object={"id": task_id, "name": task.get("title")},
             position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
             next_="为残留路径补提交授权，或由人实际处置（提交/反向修正/承接）后重入",
-            facts={"leftover": leftover, "granted": sorted(to_commit), "preview": preview},
+            facts={"leftover": leftover, "granted": sorted(to_commit), "preview": preview,
+                   "settled": sorted(settled_paths)},
         ), lock_handle
     # 记录组非 task 文件在提交前已经固定；终态写盘后只按固定映射绑定，不重扫目录。
     _ok, _fixed_facts = _verify_fixed_record_files(ctx.root, path, fixed_record_files,
@@ -11696,17 +12026,58 @@ def _archive_confirmation(task, contents, *, include_check_logs=False):
                                  "logs_from_check": check.get("id") if include_check_logs else None})
 
 
+def finish_commit_contents(task_id, finish):
+    """把 `finish` 决定里**人确认的提交集合**归一成 `{路径: "mode:blob"|None}`。
+
+    这是 `archive --draft` 生成、随 finish 决定一起保存的确认集合：`object_digest` 绑定它，
+    但摘要不可反解。正式入口因此消费这份映射来恢复"人当时选中的完整路径集合"，而不是按
+    当前工作树重新推导默认集合（那在"开工前已存在且内容未变"的路径上会静默缩小提交集合）。
+    **新归档决定必须携带该字段**（草稿预填；缺失即 `WF_PREVIEW_STALE`）。返回 None 只剩
+    "按首次固定计划续做"的路径，不再有"按当前工作树重新推导集合"的语义。
+    """
+    from . import paths as paths_mod
+
+    item = finish[0] if isinstance(finish, list) and finish else None
+    if not isinstance(item, dict) or "commit_contents" not in item:
+        return None
+    contents = item.get("commit_contents")
+    if not isinstance(contents, dict):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "finish decision commit_contents must be an object mapping path to content id",
+            "task": task_id, "got": type(contents).__name__,
+            "exits": ["用 `archive --draft` 重新生成决定文件（其中 commit_contents 由入口预填）",
+                      "不要手写 commit_contents：它是预览时的内容身份"],
+        }, next_="finish 决定的 commit_contents 形状无效：重新出草稿后重入")
+    normalized = {}
+    for raw_path, identity in contents.items():
+        try:
+            path = paths_mod.normalize(str(raw_path))
+        except paths_mod.InvalidPath as exc:
+            raise TaskError("WF_PATH_INVALID",
+                            {"reason": str(exc), "path": raw_path,
+                             "field": "commit_contents"}) from exc
+        if identity is not None and not isinstance(identity, str):
+            raise TaskError("WF_RECORD_INVALID", {
+                "reason": "finish decision commit_contents values must be git content ids or null",
+                "task": task_id, "path": path, "got": type(identity).__name__,
+            }, next_="重新出 `archive --draft` 决定文件；不要手改 contents")
+        normalized[path] = identity
+    return normalized
+
+
 def _archive_draft(ctx, task_id, include_preexisting=False, include_check_logs=False):
     """archive --draft 的草稿生成（2026-11-21）：只读、不要求写权与绑定。
 
-    条目为 archive 决定域形状（archive_finish + commit_grant 骨架），每条含
-    DECISION_FIELDS 六键占位；只有 commit 条目预填 subject 路径（finish 条目
-    的 subject/quote 留占位——框架不替人写"已了解结果与未核实项"）。
+    条目**只有 `finish` 一条**（archive 决定域形状，DECISION_FIELDS 六键占位）：
+    `task`/`object_digest`/`commit_contents` 由机制算好，`subject`/`reason`/`source`
+    留占位——框架不替人写"已了解结果与未核实项"。**不再输出 `choice=commit` 条目**：
+    提交集合只由 `finish.commit_contents` 决定，多一个可编辑条目只会制造"改它就能
+    选路/收窄/扩大"的错觉（2026-12-22）。
 
-    `preexisting_in_scope` 仍是交付候选（可被接手、仍进 Check/审查），但**默认只作为
-    `preexisting_suggested_entry` 建议**，不写进 `commits`：要接手须显式把建议条目加入
-    草稿（或 `--include-preexisting` 重新生成）；不接手则保持默认并按提示处置这些路径。
-    这样“未表态”不会被当成“同意纳入”，也不会把开工前改动和本次交付混在同一条授权里。
+    `preexisting_in_scope` 仍是交付候选（可被接手、仍进 Check/审查），但**默认不纳入
+    确认集合**：内容已变的文件默认纳入（含本任务修复，文件粒度无法拆开），内容未变的
+    只作 `preexisting_suggested_entry` 建议。要接手须用 `--include-preexisting`
+    重新出草稿并请人确认；确认集合在预览时固定，草稿里没有可编辑的路径条目。
     """
     from . import cli
 
@@ -11800,9 +12171,10 @@ def _archive_draft(ctx, task_id, include_preexisting=False, include_check_logs=F
     contents = delivery_blob_ids(ctx.root, _commit_paths)
     _finish["object_digest"] = _archive_confirmation(
         task, contents, include_check_logs=include_check_logs) or ""
+    # 人确认的**提交集合 + 内容身份**随 finish 决定一起保存：摘要绑定它，映射让正式入口
+    # 能恢复"人当时选中的完整路径集合"，而不是按当前工作树重新推导默认集合（A06）。
+    _finish["commit_contents"] = contents
     entries = [_finish]
-    if _commit_paths:
-        entries.append(_entry("commit", _commit_paths))
     _preexisting_suggested = [path for path in preexisting_in_scope
                               if path not in _commit_paths]
     preexisting_entry = _entry("commit", _preexisting_suggested) if _preexisting_suggested else None
@@ -11821,7 +12193,8 @@ def _archive_draft(ctx, task_id, include_preexisting=False, include_check_logs=F
             "diff_digest": evidence.get("diff_digest"),
             "included_in_commit": path in set(_commit_paths),
             "note": ("本次提交按整文件提交该路径，可能带走另一在途任务尚未提交的改动；"
-                     "确认接手整文件后再签，否则先把该路径从 commit 条目移出并按 stop/排除处置"),
+                     "确认接手整文件后再签，否则先与对方/人协调归属，再重新 --draft 请人确认新集合"
+                     "（归档草稿只有 finish 条目，没有可编辑的路径条目）"),
         })
     return {
         "title": task.get("title"),
@@ -11830,18 +12203,22 @@ def _archive_draft(ctx, task_id, include_preexisting=False, include_check_logs=F
         "pending_spec_update": spec_update_projection(task),
         # r3 R5：让人的最终决策看见两类此前只存在于中间事实里的对象。
         "preexisting_in_scope": preexisting_in_scope,
-        "preexisting_commit_entry": bool(include_preexisting),
+        "preexisting_included": bool(include_preexisting),
         "preexisting_suggested_entry": preexisting_entry,
         # 措辞按**来源**分（2026-12-08 盲审 P4）：与在途任务相交的路径不是"人的原改动"，
         # 提交它们等于捎带另一个会话未完成的 WIP，授权时必须说清。
         "preexisting_note": (("其中有路径同时被在途任务列为待交付（`shared_paths`）：内容已变的文件里"
-                              "可能含**另一个会话尚未完成的工作**，不是'人的原改动'——提交前逐条确认归属，"
-                              "不接手就移出 commits 或先与对方/人协调。")
+                              "可能含**另一个会话尚未完成的工作**，不是'人的原改动'——提交前逐条确认归属。"
+                              "提交集合已在本次预览固定（`commit_contents`），草稿里没有可编辑的路径条目。"
+                              "不接手就先与对方/人协调归属，再重新 `archive --draft`（同路径加 `--force`）"
+                              "并请人确认新集合。")
                              if _shared else
                              ("开工前已存在、又落在本任务交付面内的路径：内容已变的文件含本任务修复，"
-                              "草稿**默认**把它列进 commits（文件粒度无法拆开，人的原有改动会一并提交，"
-                              "授权里要说明）；内容未变的文件默认不提交，只作 preexisting_suggested_entry，"
-                              "要接手可加入 commits 或 `--include-preexisting`。")),
+                              "草稿**默认**把它列进确认集合（文件粒度无法拆开，人的原有改动会一并提交，"
+                              "授权里要说明）；内容未变的文件默认不提交，只作 preexisting_suggested_entry。"
+                              "提交集合已在本次预览固定（`commit_contents`），草稿里没有可编辑的路径条目；"
+                              "要接手/改变集合就重新 `archive --draft --include-preexisting`"
+                              "（同路径加 `--force`）并请人确认。")),
         "touch_overlap": _overlap,
         "shared_paths": _shared,
         "shared_paths_detail": _shared_detail,
@@ -11895,15 +12272,6 @@ def _commit_scope_violation(ctx, task, path, grant_paths, commit_paths):
                  "exits": ["从 --subject 里去掉 .wf/** 后重试",
                            "框架改动单独作为维护变更（install/upgrade/repair）处理"]})
     return None
-
-
-def _commit_subject_union(entries):
-    """All paths in `choice=commit` entries; commit 决定授权的 subject 是同一并集。"""
-    union = set()
-    for item in entries or []:
-        if isinstance(item, dict) and str(item.get("choice")) == "commit":
-            union |= set(_subject_paths(item.get("subject")))
-    return union
 
 
 def _archive_with_shown_draft(ctx, task_id, draft_path, quote, source, *, include_check_logs=False):
@@ -12260,13 +12628,17 @@ def archive_draft_summary(task, facts):
     knowledge = (task or {}).get("knowledge") or {}
     lines.append(f"知识处置: {knowledge.get('decision') or '未记录'}")
     entries = facts.get("draft") or []
-    commit_paths = sorted({path for item in entries if isinstance(item, dict)
-                           and str(item.get("choice")) == "commit"
-                           for path in (item.get("subject") or []
-                                        if isinstance(item.get("subject"), list)
-                                        else str(item.get("subject") or "").replace(",", " ").split())})
-    lines.append(f"待签决定: {len(entries)} 条"
-                 + (f"（提交 {len(commit_paths)} 条路径）" if commit_paths else ""))
+    # 提交集合只由 finish 条目的 `commit_contents`（预览时人确认的集合）决定；`commit`
+    # 条目不再选路，摘要若按它渲染会把"删掉条目"或"追加路径"显示成实际效果（2026-12-22）。
+    finish_entry = next((item for item in entries if isinstance(item, dict)
+                         and str(item.get("choice")) == "finish"), None) or {}
+    confirmed = finish_entry.get("commit_contents")
+    commit_paths = sorted(confirmed) if isinstance(confirmed, dict) else []
+    finish_count = sum(1 for item in entries
+                       if isinstance(item, dict) and str(item.get("choice")) == "finish")
+    lines.append(f"人签确认: finish {finish_count} 条"
+                 + (f"；本次提交 {len(commit_paths)} 条路径（集合随预览固定）"
+                    if commit_paths else "；本次不提交业务路径"))
     for path in commit_paths:
         lines.append(f"  提交: {path}")
     # R2：逐路径归属证据（人签前要看得出"这条路径也属于另一个在途任务"）。
@@ -12372,7 +12744,8 @@ def archive_draft_summary(task, facts):
         lines.append(
             "  处置：各自交付时由 AI 按实际 diff 协调共享索引（移除对方在途规则的新增指针，"
             "拆分索引变更）；确需合提时先把规则纳入本任务交付范围并重跑 task-check，"
-            "Check 实际覆盖后再把规则加入 commit 条目确认提交（只追加 subject 会被拒）")
+            "Check 实际覆盖后重新 `archive --draft`（同路径加 `--force`）生成覆盖该规则的 "
+            "`finish.commit_contents` 并请人确认（归档决定只含 finish 条目，不再接受 commit 条目）")
     _evidence_pending = facts.get("unverifiable_evidence_pending") or []
     if _evidence_pending:
         lines.append(f"未判定轮的不可核证据: {len(_evidence_pending)} 条"
@@ -12481,7 +12854,7 @@ def cmd_archive(ctx, args):
         # 草稿模式（2026-11-21）：只读、免决定；在 _load_decision/action 启动/取锁之前返回，
         # 不要求写权与绑定。由 pending_delivery_paths/commit_grant_paths 生成决定文件草稿
         # （archive_finish + commit_grant 骨架，每条含 DECISION_FIELDS 六键占位；
-        # 只有 commit 条目预填 subject 路径；finish 条目 subject/quote 留占位——
+        # 草稿只有 finish 条目（commit 条目已退役）；finish 条目的 subject/reason 留占位——
         # 框架不替人写"已了解结果与未核实项"）。人把草稿写成决定文件即授权。
         if decision_path:
             raise TaskError("WF_USAGE_INVALID", {"reason": "--draft 与 --decision 互斥：草稿模式不消费决定文件"})
@@ -12526,7 +12899,6 @@ def cmd_archive(ctx, args):
                 _missing_gates.append(_nonstep_entry)
         # 提交授权是本次要签的输入，不是“先补齐”的门禁缺项（`changes-persisted` 已从
         # required 步骤移出，作为归档提交后的后置核验）。
-        _commit_pending = []
         from . import review as review_mod
 
         try:
@@ -12539,7 +12911,7 @@ def cmd_archive(ctx, args):
                          # r5 盲审 #1：三个已算出的收工事实必须进人签前的可见面——
                          # `wf-finish`/`task-flow`/设计稿 §4.2 都承诺它们在草稿里，此前只算不投影。
                          "preexisting_in_scope": draft.get("preexisting_in_scope") or [],
-                         "preexisting_commit_entry": bool(draft.get("preexisting_commit_entry")),
+                         "preexisting_included": bool(draft.get("preexisting_included")),
                          "preexisting_suggested_entry": draft.get("preexisting_suggested_entry"),
                          "preexisting_note": draft.get("preexisting_note"),
                          # 面外新增路径：Check 已作事实回显，收工摘要/人签面必须同源可见
@@ -12566,7 +12938,6 @@ def cmd_archive(ctx, args):
                          "verification_inputs": draft.get("verification_inputs") or {},
                          "verification_inputs_note": draft.get("verification_inputs_note"),
                          "missing_gates": _missing_gates,
-                         "commit_pending": _commit_pending,
                          # 2026-11-30 盲审 F1：记录目录内被 ignore 的文件不随记录提交，
                          # 但必须在人签前可见（机制稿“报告需处理，而非强制暂存”）。
                          "record_ignored": _record_ignored,
@@ -12577,8 +12948,7 @@ def cmd_archive(ctx, args):
                          # 预览必须按**本份草稿**的提交授权判 K6：已按精确路径授权提交的
                          # 规则文件/删除不再提示补 authorize record，否则"预览可收工、签完才被拒"。
                          "irreversible": _cli_mod._irreversible_projection(
-                             ctx.root, _draft_task,
-                             draft_grant_paths=_commit_subject_union(draft["entries"]))}
+                             ctx.root, _draft_task)}
         facts_payload["summary"] = archive_draft_summary(_draft_task, facts_payload)
         out = args.value("--out")
         written = None
@@ -12607,9 +12977,6 @@ def cmd_archive(ctx, args):
                          "**最后一轮 Check 日志不会入库**（默认由托管忽略段排除，只记摘要；"
                          "要强制纳入加 `--include-check-logs`）；")
                       + "更早轮次按 log_digest 可核、原文不入库")
-        if _commit_pending:
-            next_ += ("；提交授权待签：按草稿的提交路径写 `choice=commit` 决定后以 --decision 正式归档，"
-                      "归档会完成业务提交，不要先手工提交")
         if draft.get("pending_spec_update"):
             next_ += ("；存在未完成的 `spec-update` 局部恢复计划：先按原变更文件重入 "
                       "`spec-update` 完成，或经人明确确认后走 `task-abandon` 放弃任务；"
@@ -12622,16 +12989,19 @@ def cmd_archive(ctx, args):
         # K6 第 2/5 类的"缺确认"已退役（2026-12-13 人裁）：草稿的 next 不再提示补
         # `authorize record choice=delete`；规则文件的 repo_rules 确认也已彻底退役。
         if facts_payload["preexisting_in_scope"]:
-            if facts_payload["preexisting_commit_entry"]:
+            if facts_payload["preexisting_included"]:
                 next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope，"
-                          "已随草稿纳入 commits")
+                          "已随本次预览纳入确认集合")
             else:
-                next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope，默认**未**纳入提交，"
-                          "归档不因此阻断；若接手，加 --include-preexisting 重出草稿并确认")
+                next_ += ("；开工前已存在的面内未提交路径见 preexisting_in_scope，默认**未**纳入本次确认集合，"
+                          "归档不因此阻断；若接手，加 --include-preexisting 重新出草稿（同路径加 --force）"
+                          "并请人确认新集合")
         if facts_payload["shared_paths"]:
             next_ += ("；另一个在途任务也把同一路径列为待交付（touch_overlap/shared_paths）："
                       "shared_paths_detail 列出每条路径的对方任务、diff 摘要与是否随本次提交；"
-                      "本次确认会整文件带入，确认接手后再签，否则先把该路径移出 commit 条目并按 stop/排除处置")
+                      "本次确认会整文件带入，确认接手后再签，否则先与对方/人协调实际归属，"
+                      "再重新 --draft（同路径加 --force）请人确认新集合；"
+                      "草稿里没有可编辑的路径条目（集合已随预览固定）")
         if (facts_payload["shared_knowledge_index"] or {}).get("unreadable"):
             next_ += ("；共享知识结构文件存在无法解析的旁系任务记录（见 "
                       "shared_knowledge_index.unreadable）：只作事实，不单独阻断归档；提交前核对"
@@ -12640,7 +13010,8 @@ def cmd_archive(ctx, args):
             next_ += ("；共享结构文件引用了未随本次提交入库的规则文件（见 "
                       "shared_missing_references）：各自交付时由 AI 按实际 diff 协调共享索引、"
                       "移除对方在途规则的新增指针；确需合提时先纳入本任务交付范围并重跑 "
-                      "task-check，Check 覆盖后再把规则加入 commit 条目确认提交（只追加 subject 会被拒）")
+                      "task-check，Check 覆盖后重新 `archive --draft`（同路径加 `--force`）"
+                      "生成覆盖该规则的新确认集合并请人确认（归档决定不再接受 commit 条目）")
         if facts_payload["spec_stale"]:
             next_ += "；已读但过期/extracted 的 spec 见 spec_stale（收工前逐条看影响）"
         if (facts_payload["verification_inputs"] or {}).get("missing"):
@@ -12649,7 +13020,8 @@ def cmd_archive(ctx, args):
         if (facts_payload["verification_inputs"] or {}).get("not_committed"):
             next_ += ("；已声明的验证输入中，不随本次提交的见 verification_inputs.not_committed"
                       "（从提交检出后相关验证可能失败）：确属本任务交付就把路径纳入批准触碰面与 "
-                      "commit 条目；不接手也可归档，但别声称交付提交可复现该绿。未声明的输入"
+                      "新 `commit_contents`（重新 `archive --draft`，同路径加 `--force`）；"
+                      "不接手也可归档，但别声称交付提交可复现该绿。未声明的输入"
                       "（导入模块、被忽略 fixture）不在覆盖面内——空列表不是「可独立复现」的证明")
         if facts_payload["deferred_suggestions"]:
             next_ += ("；主会话复核未核实的非阻塞建议见 deferred_suggestions（逐条决定是否接受为遗留）")
@@ -12757,11 +13129,30 @@ def cmd_archive(ctx, args):
                             next_="核对决定文件属于当前任务；不要用另一个任务的草稿")
         if not decisions_mod.decision_binds_task(item, task_id):
             raise TaskError("WF_RECORD_INVALID",
-                            {"reason": "finish decision does not belong to this task",
-                             "task": task_id, "subject": item.get("subject"),
-                             "exits": ["为当前任务重出 `archive --draft` 决定文件",
-                                       "或把决定 subject 改成当前任务 id 后重试"]},
-                            next_="核对决定文件属于当前任务；不要用另一个任务的收工决定")
+                            {"reason": "finish decision does not bind this task through its structured `task`",
+                             "task": task_id, "decision_task": item.get("task"),
+                             "subject": item.get("subject"),
+                             "exits": ["为当前任务重出 `archive --draft` 决定文件（里面的 task 已预填）",
+                                       "`subject` 只是人读线索；不要用另一个任务的收工决定"]},
+                            next_="决定的 `task` 缺失或不属于当前任务：用当前任务的 --draft 重出决定")
+    # 外部决定（--decision/--from-draft）不再接受 `choice=commit` 条目：提交集合已由
+    # finish.commit_contents 完整承载，多一条通道只会让人以为可以选路/收窄/扩大。
+    # 记录续做（`_resume_landed_record`/`_archived_resume`）回放的是内部保存的授权，不在此列。
+    if grants and (from_draft or decision_path):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "archive decisions no longer accept choice=commit entries; "
+                      "the confirmed set is finish.commit_contents",
+            "task": task_id,
+            "entry_paths": sorted({path for grant in grants
+                                   for path in _subject_paths(grant.get("subject"))}),
+            "confirmed_paths": sorted(finish_commit_contents(task_id, finish) or {}),
+            "index_untouched": True,
+            "exits": ["用 `archive --draft` 重新生成决定：只含 finish 条目，提交集合已预填",
+                      "`commit` 条目不能选择/缩小/扩大本次提交；要改集合先处置归属，"
+                      "再重新 --draft（同路径加 --force）并请人确认"],
+        }, next_="归档决定不再接受 commit 条目：用 `archive --draft` 重出并确认；本次未提交任何内容")
+    # 人确认的提交集合（含内容身份）：`archive --draft` 生成，正式入口只消费与核对。
+    declared_contents = finish_commit_contents(task_id, finish)
     write_scope(ctx, task_id, resume=("task.archive",))
     archive_overlap = {}
     archive_lock = lock.acquire(ctx.root, holder_hint="archive")
@@ -12850,10 +13241,16 @@ def cmd_archive(ctx, args):
             raise TaskError("WF_ACTION_INCOMPLETE", {"reason": "normal archive requires finish phase",
                                                      "status": task.get("status"), "phase": task.get("phase")})
         if not grants and not _resume_landed_record and not _archived_resume:
-            _pending_for_grant = pending_delivery_paths(ctx, task)
-            _unchanged_for_grant = set(preexisting_unchanged_paths(ctx, task))
-            _auto_grant_paths = [item for item in _pending_for_grant
-                                 if item not in _unchanged_for_grant]
+            # 授权面只有两个来源：人确认的提交集合，或原操作固定计划里的路径（续做）。
+            # **不从当前工作树推导**——没有前两者时留空，由下面"缺确认集合"分支拒绝。
+            _plan_now = _task_commit_plan(task)
+            if declared_contents is not None:
+                _auto_grant_paths = sorted(declared_contents)
+            elif _plan_now is not None and _pending_operation_matches(task, "task.archive"):
+                _auto_grant_paths = list(
+                    ((_plan_now.get("segments") or {}).get("business") or {}).get("paths") or [])
+            else:
+                _auto_grant_paths = []
             if _auto_grant_paths:
                 grants = _mechanism_commit_grants(
                     "task.archive", task_id, _auto_grant_paths, ctx.root)
@@ -12931,6 +13328,8 @@ def cmd_archive(ctx, args):
         _business_landed_pre = False
         fixed_business = {}
         commit_paths = []
+        _declared_ready_ids = None
+        _already_committed = []
         if same_operation:
             fixed_business = (existing_plan.get("segments") or {}).get("business") or {}
             commit_paths = list(fixed_business.get("paths") or commit_paths)
@@ -12954,26 +13353,68 @@ def cmd_archive(ctx, args):
         if _business_landed_pre:
             commit_paths = list(fixed_business.get("paths") or commit_paths)
         else:
-            # 提交入口按**实际待交付文件**核对，不按授权清单原样展开：目录/glob 授权可能
-            # 覆盖同目录的外来改动（2026-12-02 五轮审查 a1）。预检已保证 pending⊆grant；
-            # 这里在提交前重算，防止预检与提交之间又出现未授权路径。
-            pending_at_commit = pending_delivery_paths(ctx, task)
-            preexisting_now = preexisting_unchanged_paths(ctx, task, pending_at_commit)
-            required_at_commit = [item for item in pending_at_commit
-                                  if item not in preexisting_now
-                                  or _covered_by_grants(item, grant_paths, ctx.root,
-                                                        candidates=pending_at_commit)]
-            uncovered_now = uncovered_commit_paths(required_at_commit, grant_paths, root=ctx.root)
-            if uncovered_now:
-                action = actions.fail(dict(task.get("action") or {}), "pending paths not covered by grant")
-                task["action"] = action
-                save_task(ctx.root, path, task)
-                raise TaskError("WF_WIP_UNRESOLVED",
-                                {"pending_paths": uncovered_now, "granted": sorted(set(grant_paths)),
-                                 "exits": ["把未覆盖路径移出交付面（排除/处置）",
-                                           "或重新出带这些路径的提交授权后重试归档"]})
-            if not same_operation:
-                commit_paths = sorted(set(required_at_commit))
+            if declared_contents is None and not same_operation:
+                # 新归档决定必须携带人确认的提交集合（`archive --draft` 生成，含空集合）。
+                # 没有它就只能按执行时工作树推导提交范围——那正是要消除的第二套授权语义。
+                raise TaskError("WF_PREVIEW_STALE", {
+                    "reason": "finish decision is missing the confirmed commit set (commit_contents)",
+                    "task": task_id,
+                    "index_untouched": True,
+                    "exits": ["用 `archive --draft` 重新生成决定文件（commit_contents 由入口预填）",
+                              "不要手写或删除 commit_contents：它是人预览时确认的提交集合",
+                              "业务段未落地且要续做原决定时，用原草稿/原决定文件重入"],
+                }, next_="finish 决定缺人确认的提交集合：用 `archive --draft --out <文件>` 重新展示并确认"
+                         "（同路径重出加 `--force`）；本次未提交任何内容")
+            if declared_contents is not None and not same_operation:
+                # 人确认的集合是唯一提交面：先核它仍是人看到的那份，再逐路径给出结论。
+                _confirmed = _archive_confirmation(
+                    task, declared_contents,
+                    include_check_logs=args.flag("--include-check-logs"))
+                if (_confirmed is None
+                        or finish[0].get("object_digest") != _confirmed):
+                    raise TaskError("WF_PREVIEW_STALE", {
+                        "reason": "archive decision does not match the current Check and commit content",
+                        "task": task_id, "paths": sorted(declared_contents),
+                        "decision_object_digest": finish[0].get("object_digest"),
+                        "current_object_digest": _confirmed,
+                        "index_untouched": True,
+                        "exits": ["用 `archive --task <id> --draft --out <文件>` 重新展示当前内容与提交路径",
+                                  "恢复预览时的那份原字节后重入（同一决定只提交同一份内容）"],
+                    }, next_="预览确认的提交集合与当前内容不一致：用 `archive --draft` 重新展示当前内容"
+                          f"（`archive --task {task_id} --draft --out <文件>`；同路径重出加 `--force`），"
+                          "由人确认后再归档；本次未提交任何内容")
+                _resolution = resolve_declared_delivery(ctx.root, declared_contents)
+                _raise_unresolved_delivery(
+                    "task.archive", task_id, _resolution,
+                    f"archive --task {task_id} --draft")
+                pending_at_commit = pending_delivery_paths(ctx, task)
+                _preexisting_now = set(preexisting_unchanged_paths(
+                    ctx, task, pending_at_commit))
+                unconfirmed = [item for item in pending_at_commit
+                               if item not in declared_contents
+                               and item not in _preexisting_now]
+                if unconfirmed:
+                    raise TaskError("WF_PREVIEW_STALE", {
+                        "reason": "pending delivery paths appeared after the preview",
+                        "task": task_id, "paths": sorted(unconfirmed),
+                        "confirmed_paths": sorted(declared_contents),
+                        "index_untouched": True,
+                        "exits": ["重新运行 `archive --draft`，让人确认这批新路径的去向",
+                                  "不得把预览之后新出现的路径顺手纳入本次提交"],
+                    }, next_="预览之后交付面出现了未确认的路径：用 `archive --draft --out <文件>` 重新预览"
+                             "（同路径重出加 `--force`）并确认后再归档；本次未提交任何内容")
+                commit_paths = sorted(item["path"] for item in _resolution
+                                      if item["state"] == "ready")
+                _declared_ready_ids = {item["path"]: item["current"]
+                                       for item in _resolution
+                                       if item["state"] == "ready"}
+                _already_committed = [item["path"] for item in _resolution
+                                      if item["state"] == "already_committed"]
+            elif same_operation:
+                # 续做：提交范围与内容身份已固定在原操作计划里（`expected_ids`），
+                # 不再按当前工作树重新推导；内容偏离由下面的 `_require_expected_delivery` 拦。
+                _declared_ready_ids = None
+                _already_committed = []
         # 开工前已存在的面内路径只作事实：默认不纳入提交，也不阻断归档；要接手由草稿
         # `--include-preexisting` 显式纳入（2026-12-06 第三批收敛）。
         # 并行会话同工作树：重叠只作事实，不阻断归档。提交入口仍只提交本任务
@@ -12981,7 +13422,7 @@ def cmd_archive(ctx, args):
         # 共享知识结构文件（索引/checklist）只按实际新增指针与本次提交内容核对真实缺项；
         # 旁系任务记录损坏只作 unreadable 事实，不单独阻断当前任务（设计稿 §4.2）。
         # 业务段已落地、只剩记录段时不再用当前工作树里的共享结构文件重判业务缺项。
-        # 缺失引用可由调用方在 commit 授权里显式纳入一起提交；否则给出拆分/等对方处置。
+        # 缺失引用可由调用方纳入交付面并重新出草稿（新 commit_contents 覆盖）一起提交；否则给出拆分/等对方处置。
         if not _business_landed_pre:
             _shared_missing, _check_paths = _archive_shared_references(ctx, task, commit_paths)
             if _shared_missing:
@@ -13008,7 +13449,8 @@ def cmd_archive(ctx, args):
                     save_task(ctx.root, path, task)
                     exits = [
                         "确需合交付：先把缺失规则纳入本任务批准触碰面/交付范围并重跑 task-check，"
-                        "使 Check 内容域实际覆盖后，再把规则加入 commit 条目重试",
+                        "使 Check 内容域实际覆盖后，重新 `archive --draft`（同路径加 `--force`）"
+                        "生成覆盖该规则的新确认集合并请人确认",
                         "各自交付：由 AI 按实际 diff 协调共享索引，移除对方在途规则的新增指针"
                         "（拆分索引变更）后重试",
                     ]
@@ -13027,7 +13469,8 @@ def cmd_archive(ctx, args):
                 task["action"] = action
                 save_task(ctx.root, path, task)
                 exits = [
-                    "确认一起提交：把缺失规则路径加入 commit 条目 subject（显式授权）后重跑 archive",
+                    "确认一起提交：重新 `archive --draft`（同路径加 `--force`）生成覆盖该规则的"
+                    "新确认集合并请人确认（归档决定不再接受 commit 条目）",
                     "不一起提交：让所属任务先提交/归档该规则，或从共享结构文件移除新增指针（拆分索引变更）后重跑",
                 ]
                 if same_operation:
@@ -13135,12 +13578,16 @@ def cmd_archive(ctx, args):
                                         next_=("记录目录在首次固定后发生变化（固定记录集合不会默默扩大）："
                                                "恢复原字节后重入，或重新 `archive --draft` 确认新决定"))
         else:
-            expected_ids = delivery_blob_ids(ctx.root, commit_paths) if commit_paths else {}
+            expected_ids = (_declared_ready_ids if _declared_ready_ids is not None
+                            else (delivery_blob_ids(ctx.root, commit_paths)
+                                  if commit_paths else {}))
             precheck = archive_precheck(ctx, task)
             if not precheck["ok"]:
                 raise TaskError(precheck["code"], precheck["facts"])
             confirmation = _archive_confirmation(
-                task, expected_ids, include_check_logs=args.flag("--include-check-logs"))
+                task,
+                declared_contents if declared_contents is not None else expected_ids,
+                include_check_logs=args.flag("--include-check-logs"))
             if confirmation is None or finish[0].get("object_digest") != confirmation:
                 raise TaskError("WF_PREVIEW_STALE", {
                     "reason": "archive decision does not match the current Check and commit content",
@@ -13450,6 +13897,10 @@ def cmd_archive(ctx, args):
                # 共享知识结构文件的并行写者（索引整文件提交会带上对方尚未提交的条目）
                "shared_knowledge_index": shared_knowledge_index(ctx, task_id, grant_paths),
                "commit": commit_result, "reassessment": reassessment,
+               # 预览确认集合里已由另一个合法操作落地的路径：不重复提交，也如实报告。
+               "confirmed_contents": (sorted(declared_contents)
+                                      if declared_contents is not None else None),
+               "already_committed": sorted(_already_committed),
                # 归档后"是否已持久化"要能被外部核对（续做路径会带 resumed_commit）：
                # 只给 stages 不够，调用方（含独立进程重入）无法判断终态是否落库。
                "archive_persisted": dict(persisted or {"available": False},
@@ -14327,8 +14778,9 @@ def _successor_record(task_id, task, successor_id=None, run_id=None, inherited=N
 def _replace_binding_error(ctx, task, decision, task_id):
     """替换决定的绑定核验（预览与应用共用；机制稿 §6.3 的「人的替换决定」）。
 
-    只核两件可机械比对的事实：subject 是否点名被替换的任务、object_digest 是否等于
-    **当前**规划/PRD 的摘要之一。过期摘要或别人的决定不得归档 T（2026-11-30 复核 08）。
+    只核两件可机械比对的事实：结构化 `task` 是否等于被替换的任务（`subject` 只是人读
+    线索）、object_digest 是否等于**当前**规划/PRD 的摘要之一。过期摘要或别人的决定不得
+    归档 T（2026-11-30 复核 08）。
     """
     from . import decisions as decisions_mod
 
@@ -14346,8 +14798,10 @@ def _replace_binding_error(ctx, task, decision, task_id):
         if current and current not in accepted:
             accepted.append(current)
     problems = []
-    if not decisions_mod.subject_mentions(decision.get("subject"), task_id):
-        problems.append({"field": "subject", "reason": "must name the replaced task",
+    if not decisions_mod.decision_binds_task(decision, task_id):
+        problems.append({"field": "task",
+                         "reason": "decision must carry structured `task` equal to the replaced task",
+                         "decision_task": decision.get("task"),
                          "subject": decision.get("subject")})
     if decision.get("object_digest") not in accepted:
         problems.append({"field": "object_digest",
@@ -14358,7 +14812,7 @@ def _replace_binding_error(ctx, task, decision, task_id):
                         {"reason": "replace decision does not bind this task's current plan",
                          "problems": problems, "task": task_id,
                          "accepted_object_digests": accepted},
-                        next_="先 `task-replace --preview` 确认对象，再按当前任务 id 与批准摘要重出决定")
+                        next_="先 `task-replace --preview` 取得带结构化 `task` 的决定骨架，再按当前任务与批准摘要重出决定")
 
 
 def _replace_intent(task):
@@ -14431,6 +14885,21 @@ def _replace_preview(ctx, task, decision, successor_paths, decision_path):
     abandon_preview = _abandon_preview(ctx, task)
     uncommitted = list(abandon_preview.get("uncommitted") or [])
     commit_contents = delivery_blob_ids(ctx.root, uncommitted) if uncommitted else {}
+    disposition_draft = preview_delivery_draft("task.replace", task_id, commit_contents)
+    # 决定的**结构化操作对象**由预览预填（`task`），人只补 reason/quote 与 disposition；
+    # 当前命令的显式 `--task` 与它不一致时正式入口拒绝。
+    decision_draft = {
+        "source": "TODO human:<来源>",
+        "at": records.now_str(),
+        "subject": f"替换 {task_id}",
+        "task": task_id,
+        "object_digest": ((task.get("plan") or {}).get("approval") or {}).get("object_digest")
+                          or normalized_plan_version(task),
+        "choice": "replace",
+        "reason": "TODO（人填写：为什么替换、继任者接手什么）",
+        "touch_paths": successor_paths,
+        "disposition": disposition_draft,
+    }
     downstream = [other.get("id") for _path, other in iter_tasks(ctx.root)
                   if task_id in (other.get("prerequisites") or [])
                   and other.get("status") != "archived"]
@@ -14453,12 +14922,11 @@ def _replace_preview(ctx, task, decision, successor_paths, decision_path):
     if uncovered:
         next_ = "当前 touch_paths 未覆盖 uncovered 中的继承路径：回 Plan 补齐后再替换"
     elif uncommitted and not decision.get("disposition"):
-        next_ = ("原任务仍有未提交改动：按 facts.disposition_draft 写入决定文件的 disposition；"
-                 "需要 commit 的路径把 facts.commit_draft 条目附在替换决定之后，"
-                 "再带 --decision 重入（缺去向时正式入口零写入拒绝）")
+        next_ = ("原任务仍有未提交改动：按 facts.decision_draft 写替换决定（含结构化 `task` 与"
+                 "facts.disposition_draft），再带 --decision 重入（缺去向时正式入口零写入拒绝）")
     elif uncommitted:
-        next_ = ("已携带 disposition：确认需要提交的路径都由后续 commit 授权条目覆盖"
-                 "（取 facts.commit_draft），再带 --decision 重入")
+        next_ = ("已携带 disposition：确认 disposition 的 contents/preview_digest 来自本预览"
+                 "（不要手改），需要提交的路径由逐路径去向直接授权，再带 --decision 重入")
     else:
         next_ = "确认 touch_paths 覆盖 inherited 后带 --decision 重入（会被固定的 S id 届时生成）"
     return codes.result(
@@ -14473,11 +14941,8 @@ def _replace_preview(ctx, task, decision, successor_paths, decision_path):
                "touch_paths": successor_paths,
                "uncommitted": uncommitted,
                "commit_contents": commit_contents,
-               "commit_draft": delivery_grant_draft("task.abandon", task_id, commit_contents),
-               "disposition_draft": [
-                   {"object": path, "action": "TODO（commit|reverse|transfer|retain）",
-                    "reason": "TODO（人填写：这条改动去哪里）"}
-                   for path in uncommitted],
+               "disposition_draft": disposition_draft,
+               "decision_draft": decision_draft,
                "shared_missing_references": abandon_preview.get("shared_missing_references") or [],
                "downstream_to_repoint": downstream,
                "unfinished_rework": unfinished,
@@ -14536,7 +15001,8 @@ def cmd_task_replace(ctx, args):
             # 预检在任何继任者/重连/实例映射写入之前完成；缺去向、缺授权、待决项、
             # 暂存冲突或归档目标碰撞一律零写入，不能先建 S 再让放弃子调用返回待处置。
             abandon_operation_preflight(ctx, task_id, task, decisions,
-                                        decision.get("disposition"))
+                                        decision.get("disposition"),
+                                        operation="task.replace")
         # 继承路径 = T 的归属路径（机制稿 §3.3 的「替换继承路径」）
         # 继承的是**交付路径**，不含 T 自己的控制记录（任务目录/实例记录等固定职责记录
         # 不随业务继承；把它们算进来会让"覆盖继承路径"永远不成立——实测踩到过）
@@ -14565,7 +15031,8 @@ def cmd_task_replace(ctx, args):
             decision = decisions[0]
             if task.get("status") != "archived":
                 abandon_operation_preflight(ctx, task_id, task, decisions,
-                                            decision.get("disposition"))
+                                            decision.get("disposition"),
+                                            operation="task.replace")
             successor_id = str(intent["inputs"]["successor"])
             inherited = list(intent["inputs"].get("inherited") or inherited)
             existing_dir = task_dir(ctx.root, successor_id)
@@ -14664,7 +15131,7 @@ def cmd_task_replace(ctx, args):
         else:
             payload, replace_lock = _apply_abandon(ctx, task_id, task, path, list(decisions),
                                                    decision.get("disposition"), holder,
-                                                   replace_lock)
+                                                   replace_lock, operation="task.replace")
         code = (payload or {}).get("code")
         if code not in (None, "WF_OK"):
             facts = dict((payload or {}).get("facts") or {})
