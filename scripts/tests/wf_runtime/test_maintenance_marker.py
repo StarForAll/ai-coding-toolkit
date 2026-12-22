@@ -158,9 +158,12 @@ class MarkerBehaviorTest(unittest.TestCase):
         state = self.mod.maintenance_state(self.root)
         self.assertEqual(state["state"], "pending")
         self.assertTrue(state["blocks_writes"])
+        # 旧 schema=1 done 标记不再兼容为 normal：按未完成维护阻断（不保留旧格式）。
         self.mod.maintenance_write(self.root, {"schema_version": 1, "operation": "x",
                                               "status": "done"})
-        self.assertEqual(self.mod.maintenance_state(self.root)["state"], "normal")
+        old_done = self.mod.maintenance_state(self.root)
+        self.assertEqual(old_done["state"], "pending")
+        self.assertTrue(old_done["blocks_writes"])
         path = os.path.join(self.root, ".wf/.runtime/maintenance.json")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("{not json")

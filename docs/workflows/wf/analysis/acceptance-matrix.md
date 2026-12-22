@@ -8,7 +8,7 @@
 > 维护规则：新增/改动场景时同批更新本表「对应场景」；实测列只写**实际跑过**的结果；
 > 未覆盖的行必须留在 §8，不得写成「预期应该如此」。
 >
-> **当前候选的结论以 §26 为准**（基线 HEAD `4a17ebd5` / 产品提交 `0857cdee` / 0.0.81；§12–§25 是历史轮次，
+> **当前候选的结论以 §30 为准**（基线 HEAD `798ed37c` / tag `wf-v0.0.93`；§12–§29 是历史轮次，
 > 保留追溯）。**已发布版本是 0.0.81 发行树**（`docs/workflows/wf-release/`，本轮**未改写**）。
 > §1–§11 是 0.0.79 轮的历史结论，保留追溯，**不能**当作当前候选或已发布版本的验收结果；其中出现的
 > 发行树描述（§1）、发版前预期失败（§7）、独立复验交接（§11）与场景/单测计数都只属于那一轮。
@@ -2159,6 +2159,344 @@ Index、工作树与干净克隆。
 - 代表集、R31–R37、实例/任务 repro、六项一致性检查：见 `analysis/evidence/controlflow-convergence-2026-12-17/after/`
 - 发行树未重建（源码领先未升版本，`build-wf-release.py --verify` 按预期红）；`payload/` 不携带验收资产。
 
+
+## 30. 决定/预览身份与作用域修复轮（2026-12-22，基线 0.0.93 / HEAD `798ed37c` / tag `wf-v0.0.93`）
+
+> 输入：`/tmp/wf-review-r-093-codex.md`（A01–A06）与 `/tmp/wf-review-r-093-dsh.md`（P4–P8）作为待复核假设；
+> 本轮逐项先在当前代码复现再修改。范围冻结在"决定生成 → 预览确认 → 正式执行 → Git 提交 →
+> 记录持久化 → 失败恢复"的对象/路径/内容身份，以及文档/安装面一致性；不改产品规则（显式
+> `--task/--run`、逐次提交授权已退役、审查独立性 advisory、无轮次上限等均保持），不升版本、
+> 不发布、不手改发行树。作者侧临时发行根由 `build-wf-release.py` 构建到 `/tmp`（`--deploy release`
+> 只作旧发行对照）。
+
+### 30.1 本轮改动
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 运行时 | `payload/lib/wflib/tasks.py` | 新增预览身份能力：`preview_delivery_draft`（`{preview_digest, contents, changes}`）、`head_delivery_ids`、`resolve_declared_delivery`、`_resolve_commit_delivery`（按承诺摘要/身份给结论）（提交/已落地/变化/消失/读不到）；`task-abandon`/`task-replace`/`run terminate` 的草稿把预览内容身份带进去向；正式入口**只消费与核对**（不再用 `_mechanism_commit_grants` 按当前工作树自证）；多路径兼容授权按集合核对；`archive` 的 finish 决定新增 `commit_contents` 并在正式入口用它恢复人确认的完整提交集合；**归档草稿与正式入口都只接受 finish 条目**（`choice=commit` 条目已退役，给出即 `WF_RECORD_INVALID`），再带 `--include-preexisting` 不改变已确认集合；新决定缺 `commit_contents` 即拒，续做按固定计划，删除"按当前工作树推导提交集合"的第二套授权语义；结构化 `task` 作为唯一对象判据（无 subject 回退）；旧记录续做从记录补 `task` |
+| 运行时 | `payload/lib/wflib/runs.py` | `run finish`/`run terminate` 的 `--decision` 收敛为**父记录组**通道（`_record_group_decisions`：只接受记录组 `choice=commit` 或绑定本实例的结案决定，错对象/错实例摘要/带 `task` 字段拒绝且不写 `closing.decision`）；`closing.commit_grants` 只来自父通道；`_persist_run_records` 按记录组作用域收窄授权；`run finish --draft` 增 `decision_draft`，`run terminate --preview` 给结构化 `decision_draft` 与带预览身份的 `disposition_draft` |
+| 运行时 | `payload/lib/wflib/decisions.py` | `decision_binds_task(decision, task_id)`：**只认结构化 `task`**（缺/不等即不成立）；`subject` 是自由的人读线索，可引用别的对象，不参与对象判定（删除 `known_task_ids`/`mentioned_task_ids` 与 subject 回退，净删一条兼容分支与 O(n) 扫描） |
+| 运行时 | `payload/lib/wflib/review.py` | 同摘要重复导入保留已有 `revisions[]`（A→B→B 与判定后重导不清空历史） |
+| 运行时 | `payload/lib/wflib/cli.py` | help 与草稿/去向/记录组通道/结构化对象/`commit_contents` 口径对齐 |
+| 运行时 | `payload/install.py` | 安装恢复说明改为"卸载保留同一 inode + 人工清理"（与 `uninstall.py`、设计稿 §4.4/§7.3 一致） |
+| 产品文档 | `wf-framework-design.md`、`wf-framework-mechanism.md`、`payload/workflows/{quick-reference,control-flow,instance-flow,review-flow}.md`、`skills/{wf-continue,wf-finish,wf-review-action}/SKILL.md` | T1 确认身份可核对、记录组/子任务作用域分开、结构化对象、判定前后报告修订边界、机制稿 §9.1 报告 schema 与 `--as` 必填、卸载锁口径统一 |
+| 验收材料 | `scripts/tests/wf_acceptance/scenarios.py` | 新增 `W01`–`W07`（注册表 159 → 166）；`U09` 帮助示例按新形状从草稿取摘要/确认集合 |
+| 机制单测 | `scripts/tests/wf_review/test_report_variants.py` | 新增 A→B→B 与判定后同内容重导保留 revisions |
+| 分析 | `analysis/business-operation-contracts.md`、本文件 | 不变量 11–13 与逐操作契约更新；本 §30 |
+
+**未新增原因码/配置键/转移**（协议仍 38 码 / 13 配置键 / 11 条转移）；未改版本、未改发行树。
+
+### 30.2 修复前复现（当前代码，真实临时项目 + `.wf/bin/wf.py`）
+
+| 项 | 复现（修复前） | 根因 |
+|---|---|---|
+| A01 | 简化输入（主决定 + 逐路径去向，不附 `commit_draft`）在内容 A→B 后返回 `WF_OK` 并提交 B；完整输入返回 `WF_PREVIEW_STALE`。`task-abandon`/`run terminate`/`task-replace` 三入口一致 | 草稿去向只有路径/动作/理由，主决定摘要为空；正式入口用 `_mechanism_commit_grants` 按**执行时**工作树生成摘要再自比（T2 与 T2 自证） |
+| A02 | 两个路径都确认 commit，执行前移走未跟踪新文件，返回 `WF_OK`，只提交剩余一个（干净克隆 `ModuleNotFoundError`） | 只从执行时的待处置集合出发核对"每个当前路径有去向"，看不到"确认集合里的路径消失了" |
+| A03 | A 的草稿 subject 写"放弃 A，改由 B 接手"，用 `--task B` 执行返回 `WF_OK` 并归档 B，A 仍活动 | `decision_binds_task` 只判断目标 id 是否作为片段出现在文本里，subject 同时提到 A/B 时两边都成立 |
+| A04 | `run finish` 接受指向另一任务的放弃决定、`object_digest=run:<另一实例>` 的 commit 条目，写入 `closing.decision` 并 `persisted=true` | 实例记录组通道把 `choice=commit` 当路径来源，未核操作类型/对象/路径/摘要 |
+| A05 | 终止时额外附合法子任务 commit 条目后父实例 `persisted=false`，补齐父授权才成功 | `_terminate_decisions` 把子任务业务授权并入 `closing.commit_grants`，父记录组逐路径核对被无关路径挡住 |
+| A06 | `archive --draft --include-preexisting` 后只用 finish 条目（草稿不再输出 commit 条目）、正式入口再带 `--include-preexisting` 报 `WF_PREVIEW_STALE`；错误回显只准备提交 `src/calc.py` | 主决定只有摘要，正式入口按当前工作树重新推导默认集合（未变化的开工前路径被排除） |
+| A07 | A→B→B 与"判定 pass 后再导同内容"后 `revisions` 归零 | 同摘要重入不重写报告，但导入记录重建时只在"实际修订"分支复制 `revisions` |
+| A08 | 机制稿 §9.1 写 `wf-review:v1`/`--as` 可选；`quick-reference:58`/`wf-continue:226` 仍要求 `commit_draft`；`install.py` 恢复说明说卸载删除 `.wf-lock`；设计稿 §4.4 仍写"uninstall 例外删除锁" | 退役/变更后的指引与实现未同批对齐 |
+
+### 30.3 修复后行为（对应场景）
+
+| 项 | 场景 | 断言 |
+|---|---|---|
+| A01 | `W01`、`U04`、`W05` | 最简与完整输入在内容变化后都 `WF_PREVIEW_STALE`（零提交/零记录改动、任务仍可继续）；重新预览 B 后可执行；未变化的 A 用原决定可执行；替换不创建继任者；终止不写 `closing` |
+| A02 | `W02` | 确认集合逐路径结论：消失/内容变化/执行位变化在首个副作用前拒绝；已由合法操作落地的内容核实后跳过且不带走后续改动；确认的删除进历史；面外新增不扩大提交；干净克隆业务测试通过 |
+| A03 | `W03`、`U01` | 结构化 `task` 与命令显式对象一致才执行；缺 `task` 的多对象放弃/内联决定被拒（错误出口指向预览骨架）；`subject` 引用别的对象不构成错对象；B 记录与 Git 状态不变；预览骨架可正常完成终止 |
+| A04 | `W04`、`U05` | 无额外决定/合法 commit/合法结案决定都可 `persisted=true`；另一任务的放弃决定、错实例摘要、记录组外路径、带 `task` 字段的条目都被拒且不写终态、不产生提交；拒绝后合法决定仍可完成 |
+| A05 | `W05` | 附合法子任务 commit 条目时父实例同样 `persisted=true`；`closing.commit_grants` 不含子任务业务路径；父通道错实例摘要被拒且零写入 |
+| A06 | `W06`、`U09` | finish-only 与再带 `--include-preexisting` 都提交人确认的两条路径；默认不接手开工前改动；预览后内容变化/新增面内路径 `WF_PREVIEW_STALE` 且零提交 |
+| A07 | `W07`、`test_report_variants::test_same_content_reimport_keeps_existing_revisions` | A→B 追加一条修订；A→B→B 与判定后同内容重导保留已有 revisions；判定后改内容按摘要拒绝 |
+| A08 | `U09`、`W04`、`W06` | 帮助示例（含 `task`/`commit_contents`）可直接执行；机制稿 §9.1 schema 与真实骨架一致、`--as` 必填；`quick-reference`/`wf-continue`/`wf-finish`/`control-flow` 的提交身份口径一致；`install.py` 恢复说明与 `uninstall.py` 的保留锁行为一致 |
+
+### 30.4 验证结果（实际跑过）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收 | `python3 scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过**（含 `W01`–`W11`） |
+| 机制单测 | `python3 -m unittest discover -s scripts/tests/wf_runtime -t .` | 2481 tests，`OK (skipped=43)`（第九批新增实例前置、schema 证据与去向形状单测） |
+| 审查单测 | `python3 -m unittest discover -s scripts/tests/wf_review -t .` | 458 tests，`OK`（新增 A→B→B 同内容重导例） |
+| 命令行单测 | `python3 -m unittest discover -s scripts/tests/wf_cli_tests -t .` | 58 tests，`OK` |
+| 文档/协议一致性 | `validate-wf-docs.py`、`validate-wf-design.py`、`check-wf-analysis.py`、`check-doc-refs.py`、`wf-protocol-docs.py --check` | 全绿（机制稿输入摘要按本轮改动更新基线） |
+| 临时候选发行根 | `build-wf-release.py` 构建到 `/tmp` | 构建成功（0.0.93 快照）；`--verify` 按预期红（源码领先已提交发行树，未手改 `wf-release/`） |
+| 安装资产边界 | `dev-manifest.json`/payload 清单 | 73 资产均在 `payload/` 与 `skills/`；不含验收矩阵、测试执行器、测试数据或 `scripts/tests` 依赖 |
+| 版本/发行树 | `git status`、README 目标版本 | 版本仍 `0.0.93`；`docs/workflows/wf-release/` 无改动；未提交/未推送/未打 tag |
+
+### 30.5 本表最终值
+
+| 项 | 值 |
+|---|---|
+| 基线 | HEAD `798ed37c`（`chore(wf): release 0.0.93`），tag `wf-v0.0.93`；开始/结束工作树仅含本轮改动；版本仍 `0.0.93`；`docs/workflows/wf-release/` 未改 |
+| dev 公开入口验收 | **166 场景 / 166 通过 / 0 失败**（`--deploy dev`，源码冻结后一次完整跑；`W01`–`W07` 全部通过） |
+| 机制 / 审查 / 命令行单测 | 2476（skipped 43）/ 458 / 58，全部 `OK` |
+| 文档与协议一致性 | `validate-wf-docs.py`、`validate-wf-design.py`、`check-wf-analysis.py`、`check-doc-refs.py`、`wf-protocol-docs.py --check` 全绿（协议 38 码 / 13 配置键 / 11 转移） |
+| 干净克隆 | `W02` 在干净克隆里跑真实业务测试通过（A02 的业务后果：确认集合缩小会让新增模块缺失） |
+| 夹具一致性 | `wfdrive.bind_archive_fixture` 改为按草稿预览身份 + 夹具自己的 commit 子集重算摘要并补 `task`/`commit_contents`（`test_template_cache`、`test_fixture_template`、`test_runner_budgets` 全绿） |
+| 临时候选发行根 | `build-wf-release.py` 构建到 `/tmp` 成功；`--verify` 按预期红（源码领先已提交发行树，未手改发行树、未升版本） |
+| 安装资产边界 | 73 项清单全部落在 `payload/` 与 `skills/`；无验收矩阵、测试执行器、测试数据或 `scripts/tests` 依赖进入 payload |
+
+**未覆盖/边界**：`--deploy release` 只能作 0.0.93 旧发行对照（不是修改后源码的通过证据）；未在本轮升版本、未构建正式发行树；
+`inspect`/维护类入口的只读路径未逐项新写场景（沿用既有 `R5*`/`L*` 覆盖）；审查修订历史只覆盖单槽位重导（多槽位并发不在本轮范围）。
+
+
+### 30.6 复审后的收敛（2026-12-22 第二轮；对两份审查输入的独立判断）
+
+> 输入：会话转交的两份复审分析（`a`：文档/并行口径/归档负担/旧格式兼容；`b`：修复状态核对/误报更正/本批新问题/真实问题排序）。
+> 处理原则：只修可复现或可机械核对的缺陷；产品取舍与已登记人裁项不改；每项修正必须是净删除或口径统一，不新增第二套语义。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 多会话说明互相矛盾（a.1） | 真问题（措辞会让 AI 把"同对象并行"读成非法） | `quick-reference` 与 `session-flow` 改为"每个会话各带显式 `--task`；不同对象各带各的 id，**同一对象也可由多个会话接续处理**"；设计稿 §1.1 同步"对象不独占" |
+| `subject` 提及其它任务即拒的新陷阱（b.§3.4） | 真问题（合法人话被误判为错对象） | 决定对象**只认结构化 `task`**（`decisions.decision_binds_task`）；删除 `known_task_ids`/`mentioned_task_ids`/`require_structured` 与 subject 回退——净删一条兼容分支与每次收口动作的 O(n) 全仓扫描（b.§3.3 同时消失）；`subject` 可自由引用别的对象 |
+| 旧归档决定"按执行时工作树推导提交集合"（b.§3.1/§3.2 一部分） | 真问题（虽然摘要能拒绝集合不一致，但留下两套授权语义） | 新 `archive` 决定**必须携带 `commit_contents`**（草稿预填；缺失 `WF_PREVIEW_STALE` 并给重出草稿出口）；删除 fresh 路径上的 `required_at_commit` 推导分支；中断续做仍按首次固定的路径/身份（T5），不按当前工作树重推 |
+| 正常收工指引被异常恢复细节淹没（a.3） | 真问题（属密度，不是规则） | `wf-finish` 把"展示草稿→人确认→`--from-draft`"收成 2 步，把内容变化/记录段已落地/未落地/Check 日志/`--include-preexisting` 移到明确标注"低频；只在 next/facts 指向时读"的「异常恢复」节；`quick-reference` 的放弃/终止行只保留"去向文件原样导出、只填 action/reason"与作用域口径 |
+| 夹具依赖"旧决定退回当前待交付集合" | 测试夹具问题（会掩盖新契约） | `wfdrive.bind_archive_fixture` 改为用草稿的**预览身份**按夹具自己的 `choice=commit` 子集重算摘要并补 `task`/`commit_contents`；运行时夹具（`test_archive_commit_consistency`、`test_l01_record_group_integrity`）同批补字段 |
+
+**复核后不改（附理由；其中两项需人裁决）**
+
+| 项 | 判断与理由 |
+|---|---|
+| 旧维护标记 `schema_version=1` 按 normal 兼容（a.4） | 真实运行分支，但**设计稿 §4.4 已登记为当前行为**（"旧 schema=1 的 done 标记按 normal 兼容"）。删除属于改变已登记产品行为，**需人裁决**；本轮不改，也不新增同类分支 |
+| 自举 window 的全局阻断（b.§4.1） | 与设计稿 §1.1"阻断只约束受影响对象/动作"确有张力，但 §3 的阻断范围是已登记的产品规则，收窄条件属产品变更，**需人裁决**；不在本轮冻结范围 |
+| 可选 `commit_draft`/显式 commit 授权通道（a.5/b.§3.2） | 它不是旧格式残留：当前 `--draft` 仍按逐路径生成它（U04 明确断言预览提供带内容身份的 `commit_draft`），且上一轮 A01 明确要求"完整兼容输入"与最简输入获得同等保护。删掉会缩小已声明可接受的输入面，需产品裁决；本轮只保证两种输入**同等核验** |
+| 多路径显式授权条目的集合核对（b.§3.2） | 同上：当前草稿只产逐路径条目，多路径条目是手写兼容输入；已按集合原子核对（不臆造单路径承诺），保留但不再扩张 |
+| 旧记录续做时从记录补 `task` | 不是"旧格式兼容"而是 T5 恢复：记录本身证明该决定属于该任务；没有它，升级前在途的放弃/归档记录将无法续做。保留 |
+| `quick-reference` 整体重写（a.2） | 属产品文档结构调整（"只放定位与顺序"已在该页声明）；本轮只做上面两处口径修正与三行收敛，避免把低频恢复条件写成常态步骤 |
+| 验证影响面机检化（b.§4.4）、按路径级失效替代决定级作废（b.§6）、移除 40+ 命令/体量（b.§4.3/§4.5） | 均为产品机制/范围变更，非本轮可判定；本轮只记录 |
+
+**核对更正（对审查输入的质疑）**
+
+- 审查称旧归档决定的退化路径会"按执行时状态决定提交范围"：当前实现的摘要覆盖 `{路径: 内容身份}` 的**精确集合**，集合不同必然 `WF_PREVIEW_STALE`，不会静默改变提交范围；它的实际代价是"合法但无法表达 `--include-preexisting` 的旧决定被拒"。本轮仍删除了该路径（统一语义），但原因不是安全漏洞，而是"两套授权语义"。
+- 审查称 `subject` 多任务拒绝是"新陷阱"：成立，但修复方式不是放宽 subject 判据（会重新打开 A03），而是把对象判据完全交给结构化 `task`——本轮即按此修正，并删除了误判来源。
+- 审查把"锁生命周期/三态机/preexisting/pause-resume/stop 文法"归为已裁复杂度观察项：与设计稿/机制稿的登记一致，本轮不重复处理。
+
+
+### 30.7 第三轮复审修正（2026-12-22；归档选路/全局路由/实例授权口径）
+
+> 输入：会话转交的两份复审分析（a：归档回显与指引、全局 status 前置、实例两套授权、旧兼容、重出草稿；b：三处文档语义残留、changed 整批拒绝、自举阻断、旧兼容残留）。
+> 判断与修正仍按"只修可复现/可机械核对的缺陷；产品取舍与人裁项不改；修正须为净删除或口径统一"。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 归档回显/速查页教人删改 `commit` 条目来选路（a.1） | **真问题**：新决定选路只由 `finish.commit_contents` 完成，`commit` 条目已不选路；回显与摘要仍按它渲染，删改会造成"已移除/已纳入"的错觉 | ① `archive --draft` 的 `next`、`preexisting_note`、shared 说明、`facts.summary` 全部改为"提交集合随预览固定；要改集合先处置归属再重新 `--draft`（同路径 `--force`）"；摘要的"提交路径"改从 `finish.commit_contents` 渲染（旧的"待签决定: N 条"改为"人签确认: finish 1 条；本次提交 N 条路径（集合随预览固定）"）。② 正式入口增加一致性判据：**显式给出 `commit` 条目时其 subject 并集必须等于确认集合**，否则 `WF_RECORD_INVALID` 并说明"条目不再选路"（此前"追加路径"会被静默忽略）。③ 删除恒空的 `commit_pending` 事实与"提交授权待签：写 choice=commit 决定"的退役文案（无消费者、误导读者）。④ `quick-reference`/`wf-finish`/`help archive` 同口径；重出草稿的出口统一补"同路径加 `--force`" |
+| 全局 `status` 把别的会话的记录失败写成新对象前置（a.2） | **真问题（文案层）**：`pending_records_next` 说"补齐后再选择新对象（不要用 task-new）"，与多会话并行/独立对象冲突；机制本身允许 task-new | 文案改为"有 N 个待恢复对象（见 facts.pending_records）：**要接续它们或推进依赖它们的步骤时**先重入 `<命令>`；独立对象可直接 task-new（恢复不是新对象的前置，也不要把它们当作已持久化）"；`violation`/`unverifiable` 分支同口径。不改任何门禁 |
+| `run finish` 的持久化 docstring 与 `instance-flow` 仍写"没授权停在 persist_pending"（a.3） | **真问题（契约陈述与实现冲突）**：2026-12-21 起结案主决定即授权固定记录组，`--decision` 可省；同时未说明定义源何时随正常结束入库 | `runs.finish` docstring 与 `instance-flow` 统一为单一契约：`--decision`（可选）是实例记录组通道；不给时结案动作本身授权；记录组 = 实例记录 + 定义快照 + 已落盘声明产物 + 用户定义源（**仅当字节仍等于本实例固定快照**；独立修改只作 `definition_source_drifted` 事实、不静默提交）；缺口按 `missing_files`/`content_problems`/`index_conflicts`/`uncovered` 分类续做 |
+| `control-flow` 同一行新旧规则并存（b.§2.1） | **真问题** | 删除"`subject` 必须点名当前任务 id"旧句，统一为结构化 `task` 判定 |
+| `business-operation-contracts` 的 task-replace 行仍写"首条 subject 绑定 T"（b.§2.2） | **真问题** | 改为"首条结构化 `task` 等于 T；`subject` 只是人读线索" |
+| `finish_commit_contents` docstring 仍写"旧决定返回 None 沿用原有推导"（b.§2.3） | **真问题** | 改为"新决定必须携带该字段；None 只剩按首次固定计划续做" |
+
+**复核后不改（附理由）**
+
+| 项 | 理由 |
+|---|---|
+| 预览后任一 changed 路径仍整份拒绝（b.§4.1） | 逐路径分辨能力只用于"已由合法操作落地"的豁免；提交**未变化子集**等于在无人确认的情况下缩小确认集合，正是上一轮 A02 禁止的静默缩小。策略与授权单位（整份决定）一致，不改 |
+| 维护标记 schema=1、锁 holder 行识别、abandon/replace/terminate 的显式 `commit`/`commit_draft` 通道（a.4） | 前两项是设计稿 §4.4 已登记的当前兼容行为；第三项是当前 `--draft` 仍按逐路径生成、且上一轮 A01 明确要求"完整兼容输入"与最简输入同等保护的通道。删除均属产品裁决；本轮只保证两种输入同等核验、并在预览里标注其非必需 |
+| 自举窗口全局阻断（a.2/b.§4.2） | 收窄条件属产品规则变更，需人裁决；不在本轮冻结范围 |
+| 速查页整体重写 / 验证影响面机检化 / 体量收敛 | 产品文档结构与机制范围变更；本轮只做上面三处口径修正与已做的收工正常/恢复分层 |
+
+**§30.7 验证（实际跑过，源码冻结后）**：dev 验收 **166/166**；机制单测 **2477**（`OK (skipped=43)`）；审查 **458** / 命令行 **58**（均 `OK`）；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。归档选路新增的一致性判据与摘要来源由 `test_controlflow_convergence`（摘要按 `commit_contents` 渲染、`commit` 条目不再显示为将提交）与 S17/S18/R323（删改 `commit` 条目被明确拒绝、不静默提交或丢弃）锁定。
+
+
+### 30.8 第四轮复审修正（2026-12-22；归档决定彻底单一形状 + 通用字段说明纠偏）
+
+> 输入：会话转交的两份复审分析（a：通用决定字段说明与实例通道冲突、旧格式兼容仍在运行、上轮修复复核；b：第四批事实核对、`commit` 条目只剩"犯错机会"、changed 整批拒绝/自举阻断未变）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 通用决定校验的 `field_notes` 宣称 `task` 必填（a.1） | **真问题**：`task` 不是 `DECISION_FIELDS` 成员，通用提示只在缺失必填字段时出现；实例记录组通道（`run finish`/`terminate` 的 `--decision`）反而**拒绝**带 `task`，模型照通用提示补字段会把有效决定变成拒绝输入 | 从 `field_notes` **删除** `task` 条目（不宣称通用必填）；`task` 的要求只留在命令级 `inputs`/预览说明（`run finish --draft` 已有"骨架不带 task，记录组通道拒绝带 task"；`archive`/`task-abandon`/`task-replace` 的 `inputs` 明确结构化 `task`）。无行为变化 |
+| 归档 `commit` 条目只剩"犯错机会"（b.§2） | **成立**：上一轮把它降级为"必须与确认集合一致才合法"后，它已不能选路/收窄/扩大，只保留"改错即拒"的失败面；草稿里出现第二条可编辑条目还会让人以为能改集合（a.1 的归档侧同源） | **净删除整条通道**：① `archive --draft` 只输出 `finish` 条目（`task`/`object_digest`/`commit_contents` 由机制预填），不再输出 `commit` 条目；② 正式入口对外部决定（`--decision`/`--from-draft`）中的 `choice=commit` 条目**一律拒绝**（`WF_RECORD_INVALID`，facts 给 `entry_paths`/`confirmed_paths` 与"重新 --draft"出口），记录续做回放内部授权不受影响；③ 删除上一轮新增的等值核对与 `_explicit_*` 状态；④ `preexisting_commit_entry` 事实改名为 `preexisting_included`（草稿已无 commit 条目，原名名不副实）；⑤ `archive_draft_summary` 直接按 `finish.commit_contents` 渲染；⑥ CLI 帮助/示例、quick-reference、wf-finish、control-flow、wf-continue、机制稿 §4.5/§4.6、设计稿 §4.1、业务契约、§30.1/§30.2 同批对齐 |
+
+**经复核后不同意/未改（按要求单列）**
+
+1. **维护标记 `schema_version=1` 兼容、锁文件旧 `holder pid=...` 行识别（a.2）**：这不是"注释里出现旧术语"，而是设计稿 §4.4 已登记的当前行为（"旧 schema=1 的 done 标记按 normal 兼容"；旧锁标记用于复用同一 inode，避免升级后把正常锁当未知状态阻断）。"wf 尚无正式用户"是删除的**理由**，但删除本身是产品规则变更，需明确裁决；本轮不擅改，保留并记录。
+2. **abandon/replace/terminate 的显式 `commit`/`commit_draft` 通道（a.2 第三项）**：不同意"已退役兼容材料"的定性。它是**功能性身份来源**：`disposition_draft` 承载预览内容身份，显式 `commit_draft` 条目是上一轮 A01 明确要求保留的"完整兼容输入"，并与最简输入获得同等核验（U03/U04/W01 锁定）；`run finish`/`terminate` 的 `choice=commit` 是**父记录组通道**（机制稿 §7.4 的当前契约），不是逐次提交授权。移除会缩小已声明可接受的输入面并推翻已完成的验收条件，属产品裁决；本轮保持，并在预览/帮助里标注"兼容、非必需"。
+3. **预览后 changed 路径整批拒绝（b.§4.1）**：不同意"机械能力已就位、策略应跟上"的推论。逐路径分辨只用于"已由合法操作落地"的豁免；提交未变化子集等于在无人重新确认时**静默缩小**确认集合，正是 A02 禁止的失败面。授权单位是整份决定，策略与之一致。
+4. **自举窗口全局阻断（b.§4.2）**：同意存在张力，但收窄条件是产品规则变更（设计稿 §3 已登记阻断范围），需人裁决；本轮不动。
+5. **验证影响面机检化 / 速查页整体重写 / 体量收敛**：产品机制与文档结构变更，非本轮缺陷修复范围。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **166/166**；机制单测 **2472**（`OK (skipped=43)`，删除归档 commit 条目相关过时单测与不再被生产代码使用的并集助手单测后净减 5）；审查 458 / 命令行 58 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。归档单一形状由 S17/S18/R323/W06（外部 commit 条目被拒、facts 给两个集合、零写入）与 `test_archive_draft_preexisting`（草稿只有 finish、`commit_contents` 承载集合）锁定。
+
+
+### 30.9 第五轮复审修正（2026-12-22；旧格式兼容按"wf 未正式使用"前提清退）
+
+> 输入：会话转交的两份复审分析（a：旧格式兼容仍在跑、用户前提已足以决定删除、对 §1.1 与自举/路径级策略的复核；b：五轮收敛报告与对上一轮反驳的逐条评判）。
+> 判断原则：仓库自身声明 wf 尚未正式使用（AGENTS.md / 设计稿"wf 从未正式使用"），且用户连续五轮转交的复审均要求清退未正式使用的旧格式。上一轮"已登记行为 → 需人裁"的程序理由成立，但登记本身不是保留旧格式的独立理由；本轮按"未正式使用"前提**清退实际接受旧格式的运行分支**，并同批更新设计/机制与帮助（不保留"登记了所以保留"的循环论证）。
+
+**已清退（净删除，均非当前 schema 的有效输入）**
+
+| 分支 | 处理 | 替代行为 |
+|---|---|---|
+| 维护标记 `schema_version=1` + `done/finished/completed` → normal（4 份副本） | 删除；任何已存在标记都按"上一次维护未完成"处理 | 阻断写并给"重跑原命令 / repair"两个出口（旧 done 标记不再被当成已完成） |
+| 锁文件旧 `holder pid=... start=...` 行识别（4 份副本） | 删除；`recognizable_mark` 只认固定标记或其前缀；一并删除已无用的 `re` 导入 | 旧格式锁按"未知锁对象"拒绝（`LockUnavailable`，`unknown lock mark`），保留原字节交 repair |
+| abandon/replace/terminate 的显式 `commit`/`commit_draft` 授权通道 | 删除：预览不再输出 `commit_draft`；正式入口只接受首条放弃/替换/决定，数组里出现后续 `commit` 条目即 `WF_RECORD_INVALID`；删除 `_normalize_abandon_grants`、多路径集合授权分支、`unconfirmed` 状态与 `delivery_grant_draft` 的非 stop 生成点 | 内容身份只由 `disposition_draft` 的 `contents`/`preview_digest` 与逐路径条目承载；缺身份仍按 `WF_COMMIT_NOT_AUTHORIZED` 拒绝并可重出草稿补齐 |
+| `.wf/preparations/` 的"项目数据"表述 | 设计稿两处与 `runs.py` 模块说明改为"已退役、残留按外来路径报告" | 与 `protocol/project_data.json` 的 R12 声明一致 |
+
+**保留（并说明理由）**
+
+- `stop` 的 `choice=commit`：当前收工控制流程的实际提交路径组，不是旧格式；
+- `run finish/terminate` 的 `choice=commit`：父实例记录组授权通道（机制稿 §7.4 当前契约），不是逐次提交授权，本轮复审 b 也已更正其分类；
+- 旧任务/实例 **schema 的拒绝/只读诊断**：格式有效性检查，不是接受旧格式的兼容分支（复审 a 同此判断）；
+- `_mechanism_commit_grants` 与 `commit_grant_paths`：只服务 stop/archive 记录的固定计划回放。
+
+**复核后仍未改（产品决策）**
+
+- 自举窗口全局阻断的收窄（§1.1 张力真实，规则变更需人裁）；
+- changed 路径整批作废（同一决定只提交经确认的完整集合；局部重签是新增机制，不是当前策略缺陷——复审 b 已更正该定性）；
+- 验证影响面机检化、速查页整体重写、体量收敛（建议项，非本轮缺陷）。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **166/166**；机制单测 **2472**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。旧格式清退由 `test_lock`（旧 holder 行按未知锁拒绝且原字节不变）、`test_record_eligibility_and_rule_validity`/`test_maintenance_marker`（旧 done 标记 → pending）、以及 U01/U02/U03/U04/U07/U10/W01/W05/R5J/R328/R329/R330 等验收（只接受首条决定、内容身份由去向承载、缺身份拒绝、重出草稿补齐）锁定。
+
+
+### 30.10 第六轮复审修正（2026-12-22；归档出口/摘要与父通道口径对齐）
+
+> 输入：会话转交的两份复审分析（a：归档共享规则缺项出口仍教人用已退役的 commit 条目、父记录组通道两处口径不一致、验收仍标"完整兼容输入"；b：六轮收敛报告，确认旧格式清退完成、仅剩自举待裁决）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 归档共享规则缺项出口/摘要仍指向"把规则加入 commit 条目"（a.1） | **真问题**：归档决定只接受 finish 条目，照出口操作必被 `WF_RECORD_INVALID` 拒绝 | 全部改为"扩面并重跑 task-check 后**重新 `archive --draft`（同路径加 `--force`）**，由新 `finish.commit_contents` 覆盖该规则并请人确认"：`_archive_draft` 的 shared 说明、`archive_draft_summary`、`archive --draft` 的 `next`、`cmd_archive` 的两处出口（`WF_CHECK_FAILED`/`WF_RECORD_INVALID`）、`changes_persisted_fact` 的授权缺口出口、`verification_inputs.not_committed` 的指引；机制稿 §4.5 的 `preexisting_suggested_entry` 同口径。R323 增加断言：摘要/出口不得出现"加入 commit"，必须指向 `archive --draft`（锁定该回归） |
+| 父记录组通道"兼容可选"与"授权已退役"两处口径冲突（a.2） | **真问题（定义不一致）**：`run finish/terminate` 的 `--decision` 主决定授权整个固定记录组；显式 `choice=commit` 是**可选的路径范围限制**（只提交其覆盖的记录组路径；必需路径未覆盖时停在 `persist_pending` 并列出 `uncovered`） | CLI `run --decision` 帮助、instance-flow（两处）、wf-continue、机制稿 §6.4/§7.4 统一为上述口径；不再用"兼容可选"描述当前通道。行为不变 |
+| 验收仍标"完整兼容输入"（a.3） | **成立（标签残留）**：W01 的完整输入变体上一轮已删除，但场景标题/返回串仍写"完整输入等价" | W01 标题与返回串改为"决定 + 带预览内容身份的去向"；场景内已只验证当前决定形状 |
+| `plan[].decision_ref` 描述仍提 `commit_draft`（b 未列，但同源残留） | **真问题（文档残留）** | 机制稿 §7.4 改为"其 `disposition` 提前向预览给出内容身份" |
+
+**复核后不改（与前轮一致）**
+
+- `stop` 的 `choice=commit`、`run finish/terminate` 的父记录组通道：当前功能通道，保留；
+- 旧 schema 的拒绝/只读诊断：格式有效性检查，保留；
+- 自举窗口收窄：唯一待用户裁决的机制项（收窄规则现成）；
+- changed 路径整份作废、验证影响面机检化、速查页重写、体量：维持前轮定性。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **166/166**；机制单测 **2472**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。
+
+
+### 30.11 第七轮复审修正（2026-12-22；run 范围限制保持、替换空去向、自举收窄、去旧补齐）
+
+> 输入：会话转交的两份复审分析（a：`run finish` 重试丢失显式提交范围、干净树 `task-replace` 拒绝自己的预览草稿、仅在途 bootstrap 草稿阻断无关任务、续做仍给旧决定补 `task`；b：摩擦面与第六轮持平，仅剩自举待裁决）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| `run finish` 重试把"显式范围限制过滤后为空"当成"无限制"（a.1） | **真问题（授权放大）**：`grants` 先按当前记录组过滤，过滤为空后 `_covered` 退回全组授权；只授权定义源、定义源漂移退出记录组后重试，曾把未授权记录组全部提交 | `runs._persist_run_records` 区分"是否给过显式限制"与"过滤后的覆盖集合"：`explicit_grants` 一旦存在就保持限制，`_covered` 仅在**从未给过显式条目**时返回全组授权；`closing.commit_grants` 存**用户给出的原始范围**（不按当前组过滤），续做重试仍知道限制存在。H05 新增反例 4 锁定（只授权定义源 → 首次 uncovered；漂移后不带决定重试仍 `persisted=false` 且列出 uncovered、不提交其余记录组） |
+| 干净树 `task-replace` 预览自产的空 `disposition` 被正式入口拒绝（a.2） | **真问题（草稿/消费契约不一致）**：预览给出 `contents={}` + 合法 `preview_digest`，入口把"空 contents"当"缺字段"判 `WF_RECORD_INVALID` 并要求重预览（重预览还是同一结构） | `_resolve_abandon_operation` 删除"`preview_digest` 必须配非空 contents"的前置拒绝，只核摘要与映射是否一致（空映射的摘要也合法）。新增 `W08` 场景：干净树 `--preview` 的 `decision_draft` 原样执行必须成功 |
+| 仅在途 bootstrap/initialize 草稿阻断无关任务（a.3） | **真问题（§1.1 摩擦）**：活基线/配置可用时，一个尚未批准 `baseline-apply` 的自举任务记录仍触发全局阻断；设计稿 §5.7 第 5 步原本把它登记为设计行为 | 按"普通任务只按**当前**基线/配置是否可用判定"收窄：`bootstrap_prerequisite` 不再因"在途自举任务尚未覆盖 baseline-apply"或"批准记录为空"阻断；保留（a）缺配置/缺基线/治理面不可用、（b）已批准 `baseline-apply` 内容与活文件不一致、（c）同一时间只允许一个在途初始化/接入任务的限制。设计稿 §5.7 第 5 步与 control-flow 同批改写；新增 2 个单测（草稿自举不阻断、已批准内容变化仍阻断）。**这是本轮唯一的产品规则变更，按 §1.1 与复现证据判定；如需回退只需恢复该分支并还原设计稿一句** |
+| 放弃/归档续做仍给缺 `task` 的旧决定补字段（a.4） | **真问题（旧格式回退残留）**：当前入口生成的决定都带结构化 `task`，补字段只服务无正式存量的旧记录 | 删除 `cmd_task_abandon` 的 `_reconstructed` 补齐与 `cmd_archive` 的 `_resume_landed_record` 补齐；当前格式续做（决定自带 `task`）不受影响 |
+
+**复核后保留（与复审一致）**
+
+- `stop` 的 `choice=commit`、`run finish/terminate` 的父记录组 `choice=commit`（显式范围限制）：保留，且本轮修复了限制在重试时的持久性；
+- 旧 schema 的拒绝/只读诊断、changed 路径整份作废：保留（复审 a 同意）；
+- 验证影响面机检化、速查页重写、体量：建议项，非缺陷。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **167/167**；机制单测 **2474**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。
+
+
+### 30.12 第八轮复审修正（2026-12-22；基线生效证据、失败出口按操作、去向只认预览对象）
+
+> 输入：会话转交的复审分析（a：首次接入未批准草稿可被普通任务使用、替换过期出口指向放弃草稿、任务级裸数组去向仍可提交；b 无新增）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 首次接入只写草稿（无批准记录）也能建普通任务（a.1） | **真问题**：上一轮把"没有 `baseline_apply` 记录"当成"已有可用基线"，而首次接入本来就是先写草稿再批准 | `bootstrap_prerequisite` 增加生效证据：必须存在覆盖 `.wf/baseline.md` 与 `.wf/project-config.json` 的已批准 `baseline-apply`（活动或已归档任务里的记录都算）；仅有刚写入的草稿时阻断并指向"在接入任务里 `baseline-apply --preview` 并请人批准"。在途自举任务批准过的内容与活文件不一致时仍按 `changed` 阻断（保留）。`wf-start` 的旧规则句同批改写；新增单测（草稿阻断、归档批准记录放行） |
+| `task-replace --preview` 过期后出口指向 `task-abandon --draft`（a.2） | **真问题**：`_resolve_abandon_operation` 的失败出口写死 `task-abandon`，按它重预览拿到的是另一操作的身份（`WF_RECORD_INVALID`）；`run terminate` 同源 | 新增 `_preview_command(operation, task_id, preview_command)`：放弃→`task-abandon --task <id> --draft`、替换→`task-replace --task <id> --decision <原决定文件> --preview`、终止→`run terminate --run <id> --preview`（`abandon_operation_preflight`/`_apply_abandon` 透传 `preview_command`，`runs.py` 传实例命令）；`identity_conflicts` 的 next 同样按操作生成。**不改变** `preview_digest` 的 operation 域（终止仍按 `task.abandon` 计算身份，避免破坏既有预览身份） |
+| 任务级去向仍接受裸 `changes` 数组/缺 `contents`、`preview_digest`（a.3） | **真问题**：帮助写明两字段必填，但 `_normalize_abandon_disposition` 把数组包成对象、身份只靠逐条摘要，等于保留第二种外部格式 | `_normalize_abandon_disposition` 只接受预览对象：非对象（数组/字符串等）→ `WF_RECORD_INVALID` 并指向 `disposition_draft`；缺 `contents`/`preview_digest` → `WF_RECORD_INVALID`；`contents` 必须是映射（空映射合法，W08 锁定）。逐路径 `object_digest` 保留作一致性核对。U01/U02/U03/S13 等手写去向改为从预览对象派生；U03 的"授权缺口"改写为"覆盖缺口"（保留预览对象、漏掉一条去向 → `WF_WORKSPACE_UNRESOLVED`，重出草稿覆盖后成功） |
+
+**复核后保留（与复审一致）**
+
+- `stop` 的提交路径组、父实例记录组的显式范围限制、非当前 schema 的拒绝/只读诊断、changed 路径整份作废：保留；
+- 验证影响面机检化、速查页重写、体量：建议项，非缺陷。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **167/167**；机制单测 **2475**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。
+
+
+### 30.13 第九轮复审修正（2026-12-22；实例生成子任务前置、schema 证据、集合身份必核）
+
+> 输入：会话转交的复审分析（a：实例生成任务绕过自举前置、非当前 schema 记录被当作基线生效证据、`preview_digest=null` 时退回只核逐路径摘要；b 无新增）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 实例生成子任务绕过 `task-new` 的自举前置（a.1） | **真问题**：`run advance` 直接 `new_task_record`，草稿基线仍能生成普通子任务（直到 task-start 才拦），已有在途 bootstrap 时还能生成第二个 bootstrap 子任务 | 抽出 `tasks.task_creation_prerequisite(root, kind, ignore_task_id=None)`（唯一实现）：普通步骤走 `bootstrap_prerequisite`，initialize/bootstrap 步骤走"同一时间只一个在途自举任务"；`cmd_task_new` 与 `run advance` 共用，续做用 `ignore_task_id` 不与自己冲突。`run advance` 在前置失败时不写 run.action、不生成任务。设计稿 §5.7、机制稿 §7.3 同批登记；新增 `W09`（草稿基线 → `WF_CAPABILITY_UNAVAILABLE` 且无子任务；在途 bootstrap → `WF_TARGET_COLLISION`） |
+| 非当前 schema 的记录被当作基线生效证据（a.2） | **真问题**：`_baseline_approval_evidence` 只看 `baseline_apply.files`，schema_version=1 的归档记录仍让普通任务可建 | 证据扫描复用 `eligibility.task_record(record)["schema_current"]`，非当前 schema 跳过；新增单测（旧 schema 归档记录 → 仍按无批准证据阻断） |
+| `preview_digest` 为 null/空时退回只核逐路径摘要（a.3） | **真问题**：归一阶段只检查键存在，集合身份只在摘要有值时核对，与"两字段必填"契约不符 | `_normalize_abandon_disposition` 要求 `preview_digest` 为非空字符串；`_resolve_abandon_operation` 对任何提供的去向**始终**核对 `preview_digest == preview_contents_digest(contents)` 与"去向路径 ⊆ 预览路径"（空 `contents` 仍合法，对应干净工作树的空映射）。新增 5 个单测（裸数组、缺字段、空/空白/null 摘要、合法空映射、合法对象） |
+
+**复核后保留（与复审一致）**
+
+- 已接入项目后续编辑配置不要求永久匹配历史批准摘要（R5G 通过）；
+- `stop` 的提交路径组、父记录组显式范围限制、旧 schema 拒绝与只读诊断、changed 路径整份作废；
+- 验证影响面机检化、速查页重写、体量：建议项。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **168/168**；机制单测 **2481**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。
+
+
+### 30.14 第十轮复审修正（2026-12-22；终止重试保留父通道范围限制、实例速查行口径）
+
+> 输入：会话转交的复审分析（a：`run terminate` 子任务提交失败后重试会扩大父记录组提交范围、`instance-flow` 速查行仍要求额外 `commit` 授权）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| `run terminate` 重试重建 `closing` 覆盖已记录的 `commit_grants`（a.1） | **真问题（授权放大）**：首次结案只授权父记录文件，子任务提交失败后同计划重试（不带 `--decision`）会用空 `extra_decisions` 重建 `closing`，`commit_grants` 变空 → `_persist_run_records` 视为无限制 → 未授权的定义快照被一并提交 | `runs.terminate` 的 ③：若 `run.closing` 已是 `mode=abnormal`（同计划续做），**保留首次固定的结案意图**（`close_token`、`commit_grants`、`record_group` 等），只把本次父通道显式追加的授权**并集**进去（`commit_grants` ∪ 新授权，`record_group_decisions` 去重追加）；`task_dispositions`/`decision` 按本次计划刷新。首次结案仍按原逻辑新建。`WF_PERSISTENCE_FAILED` 的 `steps` 缺失事实同时带出 `uncovered`/`missing_files`/`content_problems`/`index_conflicts`，如实报告范围未覆盖的路径。新增 `W10`：首次失败记录 `commit_grants=[run record]`；同计划重试 `persisted=false` 且 `uncovered` 列出定义快照、快照不进 HEAD；显式追加授权后 `persisted=true` |
+| `instance-flow` 速查行要求"取得覆盖全部路径的 commit 授权"（a.2） | **真问题（指引冲突）**：与同文件 §89 的"结案主决定即授权固定记录组、`--decision` 可省"矛盾，会在正常收尾时多要一次授权 | 速查行改为：`run finish` 结案主决定即授权固定记录组（`--decision` 可省）；只有要**限制**提交范围时才用显式 `choice=commit` 条目；`persist_pending` 只在缺件/内容不符/显式范围未覆盖必需路径等真实缺口时出现，按 `facts` 分类补齐。机制稿 §7.4 同批登记"终止续做保留首次结案意图" |
+
+**复核后保留（与复审一致）**
+
+- 父记录组显式范围限制、`stop` 的提交路径组、旧 schema 拒绝、changed 路径整份作废；
+- 验证影响面机检化、速查页重写、体量：建议项。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **169/169**；机制单测 **2481**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。
+
+
+### 30.15 第十一轮复审修正（2026-12-22；终止续做带原计划、计划内多余条目统一拒绝）
+
+> 输入：会话转交的复审分析（a：终止中断后 `status --run` 漏掉原 `--plan`、保留分支静默接受退役 `commit` 条目；b 无新增）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 终止中断后 `status --run` 只提示 `run terminate`（缺 `--plan`），照做 `WF_PATH_INVALID` 且错误出口让人重新预览（a.1） | **真问题（恢复指引不完整）**：终态前仍需原计划，终态后只补记录组提交；两种阶段状态可区分 | `runs.terminate` 的 action inputs 记录 `plan` 路径；`protocol.run_view` 投影 `plan_path`；`next_for_run` 的"正在结案"分支在 `closing_mode=abnormal` 时给出 `run terminate --run <id> --plan <原计划>`（无路径时给占位），并说明"同一计划，不需要重新预览/重新决定"。`run terminate` 缺 `--plan` 的 `WF_PATH_INVALID` 在已有在途结案时也改为指向原计划。`instance-flow` 与 `--plan` 帮助同批说明。W10 增断言：子任务记录组续做后 `status --run` 的 next 带 `--plan` 与原计划路径 |
+| 保留分支静默接受退役的 `commit` 条目（a.2） | **真问题**：计划解析允许首条决定后附 `commit` 条目；放弃分支由 `_reject_extra_decisions` 拒绝，保留分支直接忽略 → `WF_OK` 掩盖指令未生效 | 计划解析在**分流前**统一拒绝任何多余条目（`only the disposition Decision is accepted; commit grant entries are retired`，给 `choices` 与去向承载说明）；保留/放弃一致。新增 `W11`：保留决定 + 旧 `commit` 条目 → `WF_RECORD_INVALID`、零写入；去掉多余条目后同一计划可完成保留 |
+
+**复核后保留（与复审一致）**
+
+- 父记录组 `--decision` 的范围限制、`stop` 的提交路径组仍有现行用途（本次只拒绝子任务计划内的多余条目）；
+- 旧 schema 拒绝、changed 路径整份作废、验证影响面机检化/速查页重写/体量：维持前轮定性。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **170/170**；机制单测 **2481**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。
+
+
+### 30.16 第十二轮复审修正（2026-12-22；续做记住原计划文件位置、保留任务拒绝 disposition）
+
+> 输入：会话转交的复审分析（a：终止续做命令记住 `--plan` 但没记住文件位置/未正确引用，换目录后找不到原计划；保留子任务时 `disposition` 被静默忽略）。
+
+**已修正**
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 终止续做命令的 `--plan` 是相对路径且未引用（a.1） | **真问题（恢复指引不可执行）**：从子目录用带空格相对路径发起，换回项目根续做时路径按新 cwd 解析失败、未加引号报用法错误；实际只需记住首次读取的文件位置 | `runs.terminate` 在读取前把 `--plan` **绝对化**（`os.path.abspath`），action inputs 记录绝对路径；`next_for_run` 与缺 `--plan` 的 `WF_PATH_INVALID` 出口用 `shlex.quote` 引用该路径。`--plan` 帮助与 instance-flow 同批说明"按首次读取的绝对路径记住"。W10 改为从子目录用 `"close plan.json"` 发起、回项目根检查 `status --run` 的 next 含带引号的绝对路径，并用绝对路径续做成功 |
+| 保留任务时 `disposition` 被静默忽略（a.2） | **真问题**：保留=任务脱离实例继续开发，文件去向属后续任务操作；入口返回 `WF_OK` 却未提交业务文件，掩盖"指令未生效" | 计划解析在分流前拒绝保留条目的 `disposition`（`WF_RECORD_INVALID`，出口指 `stop --task <id>` 或改为放弃；disposition 只适用于放弃）。`--plan` inputs 与 instance-flow 同批说明。W11 增加反例：保留 + 提交去向 → 拒绝、零写入；去掉 disposition 后保留计划可完成 |
+
+**复核后保留（与复审一致）**
+
+- 父记录组 `--decision` 的范围限制、`stop` 的提交路径组继续承担现行功能；
+- 旧 schema 拒绝、changed 路径整份作废、验证影响面机检化/速查页重写/体量：维持前轮定性。
+
+**验证（实际跑过，源码冻结后）**：dev 验收 **170/170**；机制单测 **2481**（`OK (skipped=43)`）；审查 **458** / 命令行 **58** 均 `OK`；`validate-wf-docs`/`validate-wf-design`（输入摘要 4/4）/`check-wf-analysis`/`check-doc-refs`/`wf-protocol-docs --check` 全绿；候选发行根重建并安装到独立临时项目 **85 项资产、无验收矩阵/测试执行器/测试数据/`scripts/tests` 依赖**。
 
 ### R5 后续裁决
 

@@ -28,15 +28,19 @@ class LockContractTest(unittest.TestCase):
         with open(self.path, "rb") as stream:
             self.assertEqual(stream.read(), lock.LOCK_MARK)
 
-    def test_legacy_holder_mark_is_accepted_and_rewritten_to_bare_mark(self):
+    def test_legacy_holder_mark_is_unknown_and_refused(self):
+        """旧格式不是"可复用标记"：wf 无正式用户，不保留旧 holder 行兼容。
+
+        未知内容按 repair 出口拒绝，且**原字节保持**（不认领、不改写他人的锁文件）。
+        """
         legacy = lock.LOCK_MARK + b"holder pid=123 start=456\n"
         with open(self.path, "wb") as stream:
             stream.write(legacy)
-        with lock.acquire(self.root) as handle:
-            with open(self.path, "rb") as stream:
-                self.assertEqual(stream.read(), lock.LOCK_MARK)
+        with self.assertRaises(lock.LockUnavailable) as caught:
+            lock.acquire(self.root)
+        self.assertIn("unknown lock mark", str(caught.exception))
         with open(self.path, "rb") as stream:
-            self.assertEqual(stream.read(), lock.LOCK_MARK)
+            self.assertEqual(stream.read(), legacy)
 
     def test_existing_mark_is_reused(self):
         with open(self.path, "wb") as stream:

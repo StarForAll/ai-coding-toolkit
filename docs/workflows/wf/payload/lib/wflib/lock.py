@@ -9,7 +9,6 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
-import re
 import stat
 import time
 
@@ -91,18 +90,14 @@ def lock_path(root):
 
 
 def _read_mark(fd):
-    """读首段，用于判定标记；兼容其后可能跟历史 holder 行。"""
+    """读首段，用于判定标记（固定标记或其前缀）。"""
     os.lseek(fd, 0, os.SEEK_SET)
     return os.read(fd, 256)
 
 
 def recognizable_mark(content):
-    """固定标记的前缀可补写；兼容旧版留下的 holder 诊断行，下次取得锁时重写为裸标记。"""
-    if LOCK_MARK.startswith(content):
-        return True
-    return (content.startswith(LOCK_MARK)
-            and re.fullmatch(rb"holder pid=[0-9]+ start=(?:[0-9]+|unknown)\n",
-                             content[len(LOCK_MARK):]) is not None)
+    """只认固定标记（或其前缀，便于创建中断后补写）；旧格式/未知内容不视为锁对象。"""
+    return LOCK_MARK.startswith(content)
 
 
 def mark_readable(root):

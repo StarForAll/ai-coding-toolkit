@@ -153,13 +153,16 @@ def subject_binds(subject, target):
 
 
 def decision_binds_task(decision, task_id):
-    """决定是否唯一绑定当前任务：显式 `task` 字段不得指向别处，`subject` 必须点名该任务。"""
+    """决定是否绑定**当前操作对象**（唯一实现）：只认结构化 `task` 字段。
+
+    操作对象是决定的对象字段，不是文本：`task` 由草稿/预览入口预填，当前命令的显式对象
+    与它不一致（或缺字段）一律不成立。`subject` 是人读的自然语言，可自由引用别的对象，
+    不参与对象判定（也不用"文本里出现过当前 id"兜底）。
+    """
     if not isinstance(decision, dict):
         return False
     declared = decision.get("task")
-    if declared is not None and str(declared) != str(task_id):
-        return False
-    return subject_binds(decision.get("subject"), str(task_id))
+    return declared is not None and str(declared) == str(task_id)
 
 
 def registered() -> dict:

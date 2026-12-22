@@ -24,6 +24,8 @@ class ArchiveFromDraftTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
 
     def test_transcribes_draft_with_quote(self):
+        """通用解析器按条目原样转录（stop/abandon 仍用 commit 条目）；归档入口在
+        正式层拒绝已退役的 commit 条目，那是 tasks.cmd_archive 的判据，不在解析器。"""
         path = Path(tempfile.mkdtemp()) / "draft.json"
         path.write_text(json.dumps({"facts": {"draft": [
             {"choice": "finish", "subject": "已了解结果与未核实项：无", "object_digest": "",

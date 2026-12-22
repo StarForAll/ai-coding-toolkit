@@ -543,7 +543,16 @@ def write_notes(path, body=None, inputs=None, task_id=None):
 
 
 def bind_archive_fixture(task_id, decision_path, inputs=None, *, preview=None):
-    """在用例展示/确认时取公开草稿的内容摘要，保留用例自己的授权范围。"""
+    """在用例展示/确认时取公开草稿的**预览身份**，保留用例自己的授权范围。
+
+    草稿给出人确认时的逐路径内容身份（`commit_contents`）与集合级摘要；夹具只把自己的
+    `choice=commit` 子集当作确认集合，用草稿里的预览身份重算该子集的摘要并写入 finish
+    条目（并补结构化 `task`）。这样夹具既保持原来的授权范围，也不再依赖"执行时按工作树
+    重新推导集合"的旧语义（2026-12-22 起正式入口要求新决定携带 `commit_contents`）。
+    """
+    sys.path.insert(0, LIB)
+    from wflib import tasks as _tasks  # noqa: E402 — 夹具侧预览身份
+
     argv = ["archive", "--task", task_id, "--draft", "--json"]
     if preview is None:
         rc, payload, output = run(argv, inputs=inputs, show=False)
@@ -553,13 +562,31 @@ def bind_archive_fixture(task_id, decision_path, inputs=None, *, preview=None):
     if rc:
         raise RuntimeError(f"archive fixture preview failed: {output}")
     finish = next(item for item in payload["facts"]["draft"] if item["choice"] == "finish")
+    draft_contents = finish.get("commit_contents") or {}
     with open(decision_path, encoding="utf-8") as handle:
         entries = json.load(handle)
+    authorized = []
     for entry in entries:
+        if entry.get("choice") == "commit":
+            for path in _tasks.subject_paths(entry.get("subject")):
+                if path and path not in authorized:
+                    authorized.append(path)
+    # 没有 commit 条目 = 用例没有收窄授权：沿用"提交全部待交付"的原意（草稿集合）。
+    if not authorized:
+        authorized = sorted(draft_contents)
+    confirmed = {path: draft_contents[path] for path in authorized if path in draft_contents}
+    task = _tasks.load_task(FIX, task_id)
+    digest = _tasks._archive_confirmation(task or {"id": task_id, "check": {}}, confirmed)
+    # 归档决定只接受 finish 条目（`choice=commit` 已被正式入口拒绝）：夹具的 commit
+    # 条目只用于表达它自己的授权子集，上面的 confirmed 已把它翻译成确认集合，写文件时移除。
+    kept = [entry for entry in entries if entry.get("choice") != "commit"]
+    for entry in kept:
         if entry.get("choice") == "finish":
-            entry["object_digest"] = finish["object_digest"]
+            entry["task"] = task_id
+            entry["commit_contents"] = confirmed
+            entry["object_digest"] = digest if digest is not None else finish["object_digest"]
     with open(decision_path, "w", encoding="utf-8") as handle:
-        json.dump(entries, handle, ensure_ascii=False, indent=2)
+        json.dump(kept, handle, ensure_ascii=False, indent=2)
     return decision_path
 
 

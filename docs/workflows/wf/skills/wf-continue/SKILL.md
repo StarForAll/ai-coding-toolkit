@@ -63,10 +63,10 @@ disable-model-invocation: false
   「与任务无关」——它可能是本任务写出的面外文件。要把它纳入交付：先 `authorize record` 一条
   `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
   或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先把它纳入批准 `touch_paths`；
-  规则文件随归档主决定绑定路径与内容提交；逐次提交授权已退役，无需另附 commit 条目）。
+  规则文件随归档主决定绑定的 `commit_contents`（路径与内容）提交；逐次提交授权已退役，归档决定只含 finish 条目（不再有可编辑的 commit 条目）。
 - **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 不生效；排除声明只有在写明 `owner_task: <登记方>` 且等于登记方时才接受（2026-12-07/12-08），否则仍要等对方处置或人裁。
 - **同一路径反复出现**：写 `.gitignore`——先把它纳入批准 `touch_paths`（面外就是扩面）；不建项目级忽略清单。
-  主决定绑定该路径即足够；显式 `commit` 条目仅兼容可选，显式摘要不符仍拒。
+  归档决定只含 finish 条目（`commit` 条目已退役，给出即拒绝）；提交集合由 `finish.commit_contents` 决定。
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
   分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
   确实必须写项目内且要保留的产物，先改 `.gitignore` 并把它纳入批准触碰面（或取 `authorize record choice=expand`，在批准面内）。
@@ -223,7 +223,7 @@ disable-model-invocation: false
   算到本任务头上；需要全量回归时先确认对方改动状态（或等其归档），并把测试会导入的共享源码声明为验证输入
   （`input_refs`）——共享源码正被另一会话改时这次绿可能不可复现，先在该源码未改动的条件下重跑或如实声明。
 - **别人改了提醒配置不会让你的 Check 失效**：`spec_verify_days` 等提醒键只影响提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。重复失败计数/阈值提醒已退役，直接看失败轨迹判断。
-- **收工可以混合处置**：用 `stop --draft` 展示当前内容，请人逐路径选择 `commit` 条目并保留其中的 `subject` 和 `object_digest`；在 `keep` 条目的 `subject` 填保留路径。两组不得重叠或遗漏本次待处置路径。收到 `WF_PREVIEW_STALE` 时重取草稿，展示变化并重新确认；已有固定计划的提交失败后按原计划重试（内容变化需恢复原字节或由人给新决定）。直接用 `task-abandon --draft` 放弃并提交改动时，放弃决定须由人填写且 `subject` 点名当前任务 id（不能拿别的任务的决定），把人确认的 `facts.commit_draft` 条目附在放弃决定之后，另给逐项 `--disposition`（每条实际路径一条去向 `commit|reverse|transfer|retain`；`commit` 须有覆盖它的授权，同一路径不得既 commit 又 retain；部分路径 commit、其余 retain 合法）。对象错误、去向重复/缺失或提交与保留冲突在执行前拒绝且零业务变化；业务未落地时补齐授权或改 retain 后可完整重跑，业务已落地只剩记录时按 `next` 续做。
+- **收工可以混合处置**：用 `stop --draft` 展示当前内容，请人逐路径选择 `commit` 条目并保留其中的 `subject` 和 `object_digest`；在 `keep` 条目的 `subject` 填保留路径。两组不得重叠或遗漏本次待处置路径。收到 `WF_PREVIEW_STALE` 时重取草稿，展示变化并重新确认；已有固定计划的提交失败后按原计划重试（内容变化需恢复原字节或由人给新决定）。直接用 `task-abandon --draft` 放弃并提交改动时，放弃决定须由人填写；决定以结构化 `task` 绑定对象（草稿已预填，不能拿别的任务的决定；缺该字段即拒绝，`subject` 只是人读线索）。把 `facts.disposition_draft` **原样**存成去向文件（它是带预览内容身份的对象 `{preview_digest, contents, changes}`），只填每条 `action` 与 `reason`，用 `--disposition` 传入；`contents`/`preview_digest` 不要手改——正式入口核的是**人预览时**的内容，不按执行时的工作树重新生成授权依据。`facts.commit_draft` 已退役：正式入口不再接受显式 commit 授权条目（给出即 `WF_RECORD_INVALID`），提交内容身份只由去向里的 `contents`/`preview_digest` 承载。去向取值 `commit|reverse|transfer|retain`，同一路径不得既 commit 又 retain；部分路径 commit、其余 retain 合法。对象错误、去向重复/缺失或提交与保留冲突在执行前拒绝且零业务变化；内容在预览后变化/消失报 `WF_PREVIEW_STALE`（重新 `--draft` 展示当前内容后重新确认，不新增人工步骤），业务已落地只剩记录时按 `next` 续做。
 
 ## 纪律
 

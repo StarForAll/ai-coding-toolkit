@@ -31,7 +31,7 @@ user-invoked: true
 
 - **新项目首次接入**（没有既有业务代码/测试/文档，只有空 README 或 init 提交）：`task-new --kind initialize`。
 - **存量接入**（已有业务代码/测试/文档/本地命令）：先请人调用 `/wf-bootstrap`（`user-invoked`，AI 不代建），由它清点本地事实并引导 `task-new --kind bootstrap`；宿主没有技能通道时，请人直接用等价 CLI 入口 `task-new --kind bootstrap` 发起。
-- 普通任务创建前核对活配置、基线与治理面。**在途 initialize/bootstrap 是项目级单任务前置**：同一时间不能并行创建第二个 initialize/bootstrap 任务；在其 `baseline-apply` 尚未覆盖基线和配置且摘要吻合前，也不能创建普通任务，即使是无关任务。满足前置后可以创建独立普通任务，无需等待该初始化/接入任务 Check 或归档。该阻断是设计行为，不是错误。
+- 普通任务创建前核对**当前**基线、配置与治理面是否**已生效**：必须有覆盖 `.wf/baseline.md` 与 `.wf/project-config.json` 的已批准 `baseline-apply`（归档任务里的批准记录也算）；只有刚写入的草稿（没有批准记录）时不能建普通任务。**同一时间不能并行创建第二个 initialize/bootstrap 任务**。已有生效基线/配置时，在途的初始化/接入任务（尚未批准新的 baseline-apply）不阻断无关普通任务；满足前置后可以创建独立普通任务，无需等待该初始化/接入任务 Check 或归档。
 - initialize 任务产物：`.wf/baseline.md`（含 `wf-governance:v1` 块）、`.wf/project-config.json`、`.wf/spec/**` 骨架（文件名固定 `index.md`/`pre-dev-checklist.md`/`quality-checklist.md`）。
 - 初始化和接入顺序见 `wf-bootstrap`。执行器解析、已选路径失效和项目配置恢复见 session-flow「执行器」节；读入口回显的实际选择及修复出口。
 

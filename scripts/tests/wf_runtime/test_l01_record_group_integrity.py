@@ -101,10 +101,8 @@ class RecordGroupCase(unittest.TestCase):
         self.decision.write_text(json.dumps([
             {"source": "human:test", "at": "2026-12-15T00:00:00Z",
              "subject": f"finish {TASK_ID}", "choice": "finish", "object_digest": confirmation, "reason": "ok",
-             "task": TASK_ID},
-            {"source": "human:test", "at": "2026-12-15T00:00:00Z",
-             "subject": ["a.txt"], "choice": "commit", "reason": "ok",
-             "object_digest": ""},
+             "task": TASK_ID,
+             "commit_contents": tasks.delivery_blob_ids(self.root, ["a.txt"])},
         ], ensure_ascii=False), encoding="utf-8")
         self.prd_bytes = (self.directory / "prd.md").read_bytes()
 

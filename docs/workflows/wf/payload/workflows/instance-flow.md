@@ -47,9 +47,11 @@
 - 时点：实例终止动作结束
 - enforcement: `wflib/runs.py::terminate`（已交付）
 - 动作：按人确认的批量计划逐任务放弃或保留，写实例终态并授权提交。
-- 计划逐任务条目 `{object, decision_ref, reason, disposition?}`：`decision_ref` 是单个内联 Decision 或数组（首条 `choice=放弃|保留`，其余只可为 `choice=commit` 提交授权）。内联决定与独立决定走同一决定校验（必填 `at`/`subject`/`object_digest`/`choice`/`reason`，`source`/`quote` 可选；ISO `at`、非空 `reason`、无 TODO、合法 `object_digest`），`放弃/保留` 决定的 `subject` 必须点名任务 id（或显式 `task` 等于该任务）；不完整/错对象的决定按 `WF_RECORD_INVALID` 在写任何记录前拒绝。`run terminate --preview` 逐任务给出 `uncommitted`、`commit_contents`、`commit_draft` 与 `disposition_draft`；逐次提交授权已退役，`commit_draft` 仅兼容展示，放弃 disposition 的 commit 去向即授权提交。
+- 计划逐任务条目 `{object, decision_ref, reason, disposition?}`：`decision_ref` 是单个内联 Decision（`choice=放弃|保留`；commit 授权条目已退役，给出即拒绝）。内联决定与独立决定走同一决定校验（必填 `at`/`subject`/`object_digest`/`choice`/`reason`，`source`/`quote` 可选；ISO `at`、非空 `reason`、无 TODO、合法 `object_digest`），`放弃/保留` 决定必须带结构化 `task`（等于计划条目的 `object`；预览骨架已预填，缺该字段即拒绝）；`subject` 只是人读线索；不完整/错对象的决定按 `WF_RECORD_INVALID` 在写任何记录前拒绝。`run terminate --preview` 逐任务给出 `uncommitted`、`commit_contents`、带预览内容身份的 `disposition_draft`（`{preview_digest, contents, changes}`）与 `decision_draft`（结构化 `task` 已预填）；逐次提交授权已退役，放弃 disposition 的 commit 去向即授权提交（commit 授权条目已退役，给出即拒绝）。`--decision` 只授权**父实例记录组**（记录/定义快照/产物）：子任务业务文件的提交授权写在 `plan[].decision_ref`，不要把两者混在一个通道里。显式给出的决定必须能对本次结案解释清楚（结构化 `task` 必须等于计划条目的 `object`；`subject` 不参与对象判定；错对象/错操作/错实例摘要一律拒绝且零写入）。
+- 终止中断续做：终态前 `status --run` 给出 `run terminate --run <id> --plan <原计划>`（同一计划即可，不需要重新预览/重新决定；计划路径按首次读取的**绝对路径**记住并正确引用）；终态后只补记录组提交（`--plan` 可省）。
+- 保留任务不接受 `disposition`：保留=任务脱离实例继续开发，文件去向由后续任务操作处理（`stop` 或任务归档）；保留条目带 `disposition` 在分流前按 `WF_RECORD_INVALID` 拒绝。
 - 整批预检先于写 `closing`：逐任务复用 `task-abandon` 的对象绑定、逐路径去向/唯一性/冲突、内容身份与共享结构引用核验；任一失败零写入（不写 `closing`、不动任务、不提交业务），预检失败后子任务普通写入口仍可正常推进。放弃任务复用同一放弃实现，提交内容身份不是由入口选择是否启用的弱化档（直接入口与实例入口一致）。
-- 记录组提交：结案主决定即授权固定记录组（`choice=commit` 条目仅兼容可选），按内容身份逐路径核对
+- 记录组提交：结案主决定授权**整个**固定记录组；显式 `choice=commit` 条目是**可选的范围限制**（只提交其覆盖的记录组路径；必需路径未覆盖时停在 `persist_pending` 并列出 `uncovered`），按内容身份逐路径核对
   （或用 `object_digest=run:<本实例 id>` 绑定实例）；空计划时这是唯一通道。缺授权时入口如实
   `persisted=false` 并列出 `missing_records`/`uncovered`，补授权后重入同一入口（不需要重做处置）。
 - 记录组内容身份/索引冲突的处置与 `run finish` 同口径（见上）：定义快照与记录必须仍是记录摘要那一份，
@@ -90,11 +92,13 @@
 
 - 时点：实例正常结束动作结束
 - enforcement: `wflib/runs.py::finish`
-- 动作：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；结案主决定即授权提交固定记录组
-  （逐次提交授权已退役，不再要求额外 `choice=commit` 条目；实例记录、定义快照与已落盘的声明产物按内容身份提交并核持久化）
-  （先用 `run finish --draft` 只读取 `facts.records`，一次给全）；无授权停在
-  `persist_pending`（记录组未提交，可补授权重入续做）；提交失败返回 `WF_PERSISTENCE_FAILED`
-  并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（空计划合法）。
+- 动作：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；**结案主决定即授权提交固定记录组**
+  （逐次提交授权已退役，不再要求额外 `choice=commit` 条目；`--decision` 可选，不给时结案动作本身授权）。
+  记录组 = 实例记录 + 定义快照 + 已落盘的声明产物 + **用户定义源**；定义源只有当当前字节仍等于本实例
+  固定快照时才进有效组，被独立修改只作 `definition_source_drifted` 事实、不静默提交。`run finish --draft`
+  只读给出 `facts.records` 与 `decision_draft`（结构化对象已预填）；缺件/未授权/提交失败停在
+  `persist_pending` 并按 `facts` 的缺口分类（`missing_files`/`content_problems`/`index_conflicts`/`uncovered`）
+  续做，返回 `WF_PERSISTENCE_FAILED` 时透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（空计划合法）。
 - 记录组内容身份：`persisted=false` 时先看 `facts` 的哪一类缺口——`missing_files`（缺件）、
   `content_problems`（固定快照/定义源/必需产物**与记录摘要不符**，或成员没有记录过身份）、
   `index_conflicts`（这些路径上你自己有独立暂存）、`uncovered`（内容对但没被授权）。前三类
@@ -131,7 +135,7 @@
 - `run create`：人的创建授权（`--authorization`）→ 固定快照、输入与已表态步骤的适用性（无准备记录；定义校验 `definition validate` 只读）；可略步骤省略即 deferred，首次推进时由 `skip.decision_point` 决定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
 - `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。恢复实例用 `run resume`——**它默认一并恢复本次暂停的当前任务**；只有 `--keep-task-paused`（或任务是被单独 `task-pause` 暂停的）才另跑 `task-resume`。
 - `run resume`：清实例 `paused` 并记录依据；**默认连同一并恢复由 `run pause` 暂停的当前任务**（判据是 `pause_reason.by=run.pause` 且指向本实例），人单独暂停的任务不动；`--keep-task-paused` 保留原两步语义；不动游标。实例异常收场走 `run terminate`。
-- `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；结案主决定即授权提交固定记录组（逐次提交授权已退役，不再要求另给 `choice=commit` 条目；显式条目仍兼容校验），按内容身份提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。
+- `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；结案主决定授权提交整个固定记录组（逐次提交授权已退役；显式 `choice=commit` 条目是可选的**范围限制**，只提交其覆盖的记录组路径，缺必需路径停在 `persist_pending`），按内容身份提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。
 
 ## `run advance` 的 facts 对照（唯一定义位）
 
@@ -147,7 +151,7 @@
 | `settled: <step>` | 上一任务已正常归档且持久化可核，该步骤记 `satisfied` | 继续 `advance` 推进下一步 |
 | `WF_DEPENDENCY_UNMET` | 顺序前置（上一个未略过 task 步骤的任务）尚未正常归档 | 先把那个任务做完并归档；不要删边绕过，也不要把异常归档当满足 |
 | `WF_OUTPUT_MISSING` | 该步骤声明的必需产物还没落盘（`facts.missing` 给路径） | 按路径产出后重跑归档/推进；不改定义就不要绕过；不再需要该实例才 `run terminate` |
-| 所有步骤都有结果 | 实例的业务步骤都记了结果 | 正常结束走 `run finish`，异常终止走 `run terminate`（均已交付）；不要用 `advance` 反复试探。结束前先跑 `run finish --draft` 只读取记录组（记录 + 定义快照 + 已落盘的声明产物），把 `facts.records` 一次性呈现给人并取得覆盖全部路径的 commit 授权；无授权时入口只落终态、停在 `persist_pending`，需要再向人要一次覆盖路径 |
+| 所有步骤都有结果 | 实例的业务步骤都记了结果 | 正常结束走 `run finish`，异常终止走 `run terminate`（均已交付）；不要用 `advance` 反复试探。`run finish` 的结案主决定即授权固定记录组（`--decision` 可省，不必另要一份 `commit` 授权）；**只有要限制提交范围**时才用显式 `choice=commit` 条目（可选的路径范围限制）。需要只读查看记录组时用 `run finish --draft`（`facts.records`）；`persist_pending` 只在缺件/内容不符/显式范围未覆盖必需路径等真实缺口时出现，按 `facts` 的缺口分类补齐 |
 
 **你负责的判断**：某步骤的产物够不够用、能不能记"复用"（机制目前不生成复用事实，需要你自己在任务里核）、
 某个可略步骤的判点条件是否成立（机制只核判点/选项与实例绑定，条件本身由人判断）、当前任务的缺口是否该回 Plan。

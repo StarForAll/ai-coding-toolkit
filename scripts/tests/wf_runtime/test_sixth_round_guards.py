@@ -139,10 +139,12 @@ class ReplaceBindingTest(unittest.TestCase):
         task = {"id": "T", "plan": {}}
         with mock.patch.object(tasks_mod, "prd_digest", return_value=digest):
             tasks_mod._replace_binding_error(
-                mock.Mock(), task, {"subject": ["T"], "object_digest": digest}, "T")
+                mock.Mock(), task, {"subject": ["T"], "task": "T",
+                                    "object_digest": digest}, "T")
             with self.assertRaises(tasks_mod.TaskError) as caught:
                 tasks_mod._replace_binding_error(
-                    mock.Mock(), task, {"subject": ["T"], "object_digest": "sha256:" + "0" * 64}, "T")
+                    mock.Mock(), task, {"subject": ["T"], "task": "T",
+                                        "object_digest": "sha256:" + "0" * 64}, "T")
         self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
 
     def test_approved_task_rejects_current_prd_bytes(self):
@@ -152,10 +154,12 @@ class ReplaceBindingTest(unittest.TestCase):
                                     "approved_version": version}}
         with mock.patch.object(tasks_mod, "prd_digest", return_value="sha256:" + "d" * 64):
             tasks_mod._replace_binding_error(
-                mock.Mock(), task, {"subject": ["T"], "object_digest": approved}, "T")
+                mock.Mock(), task, {"subject": ["T"], "task": "T",
+                                    "object_digest": approved}, "T")
             with self.assertRaises(tasks_mod.TaskError):
                 tasks_mod._replace_binding_error(
-                    mock.Mock(), task, {"subject": ["T"], "object_digest": "sha256:" + "d" * 64}, "T")
+                    mock.Mock(), task, {"subject": ["T"], "task": "T",
+                                        "object_digest": "sha256:" + "d" * 64}, "T")
 
 
 class TddVerificationDefinitionTest(unittest.TestCase):

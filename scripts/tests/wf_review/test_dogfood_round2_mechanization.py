@@ -108,22 +108,21 @@ class ArchiveDraftTest(unittest.TestCase):
         self.assertTrue(facts.get("note", "").startswith("草稿只读"))
 
     def test_draft_entries_shape(self):
-        """条目为 archive 决定域形状：finish + commit 两类 choice、六键齐、subject 预填 pending。"""
+        """归档决定域只有 finish 一条：六键齐，提交集合由 commit_contents 预填。
+
+        `choice=commit` 条目已退役（它不选路，只制造"改了它就能改集合"的错觉）。
+        """
         result = tasks_mod.cmd_archive(
             self.ctx, self.ctx.args(["--task", self.task_id, "--draft"]))
         entries = (result.get("facts") or {})["draft"]
-        choices = [entry["choice"] for entry in entries]
-        self.assertIn("finish", choices)
-        self.assertIn("commit", choices)
+        self.assertEqual([entry["choice"] for entry in entries], ["finish"])
         for entry in entries:
             for field in cli.DECISION_FIELDS:
                 self.assertIn(field, entry)
-        commit_subjects = [item for entry in entries if entry["choice"] == "commit"
-                           for item in (entry["subject"] if isinstance(entry["subject"], list)
-                                        else [entry["subject"]])]
-        self.assertEqual(sorted(commit_subjects), ["src/a.py", "tests/test_a.py"])
-        # finish 条目 subject/quote 不预填具体路径（框架不替人写）
-        finish_entry = next(entry for entry in entries if entry["choice"] == "finish")
+        finish_entry = entries[0]
+        self.assertEqual(sorted(finish_entry.get("commit_contents") or {}),
+                         ["src/a.py", "tests/test_a.py"])
+        # finish 条目 subject 不预填具体路径（框架不替人写）
         self.assertNotIn("src/a.py", str(finish_entry.get("subject")))
 
     def test_draft_does_not_write_any_record(self):

@@ -80,10 +80,10 @@ class ExampleFileTest(unittest.TestCase):
                 for field in cli.DECISION_FIELDS:
                     self.assertIn(field, item, f"{name} example 缺 {field}")
 
-    def test_archive_example_covers_both_choices(self):
-        choices = {item["choice"] for item in cli.COMMAND_HELP["archive"]["example_file"]}
-        self.assertIn("finish", choices)
-        self.assertIn("commit", choices)
+    def test_archive_example_is_finish_only(self):
+        """归档决定只接受 finish 条目；示例不得再展示已退役的 commit 条目。"""
+        choices = [item["choice"] for item in cli.COMMAND_HELP["archive"]["example_file"]]
+        self.assertEqual(choices, ["finish"])
 
     def test_stop_example_choice_is_valid(self):
         for item in cli.COMMAND_HELP["stop"]["example_file"]:

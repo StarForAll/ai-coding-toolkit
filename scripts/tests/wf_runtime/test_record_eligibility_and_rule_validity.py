@@ -203,6 +203,15 @@ class MaintenanceProjectionTest(unittest.TestCase):
             self.assertIsNone(cli._maintenance_block(cli_ctx, ["status"]))
             marker_path.write_text(json.dumps({"operation": "op"}), encoding="utf-8")
             self.assertEqual(maintenance.project(root)["state"], "pending")
+            # 旧 schema=1 的 done 标记不再兼容为 normal：按"上一次维护未完成"阻断，
+            # 给重跑原命令/repair 两个出口（wf 无正式用户，不保留旧格式）。
+            marker_path.write_text(json.dumps({
+                "schema_version": 1, "operation": "install", "status": "done",
+            }), encoding="utf-8")
+            old_done = maintenance.project(root)
+            self.assertEqual(old_done["state"], "pending")
+            self.assertTrue(old_done["blocks_writes"])
+            self.assertTrue(old_done["exits"])
             marker_path.write_text("{broken", encoding="utf-8")
             corrupt = maintenance.project(root)
             self.assertEqual(corrupt["state"], "corrupt")

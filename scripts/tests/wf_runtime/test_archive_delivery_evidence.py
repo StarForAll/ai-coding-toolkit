@@ -82,10 +82,10 @@ class SharedPathEvidenceTest(_DraftCase):
         mine = self.evidence(draft, "mine.py")
         self.assertFalse(mine["shared_path"])
         self.assertEqual(mine["other_task_pending"], [])
-        # 只给事实：两条路径仍都在默认提交面里，没有新增阻断
-        subjects = [item.get("subject") for item in draft["entries"]
-                    if item.get("choice") == "commit"]
-        self.assertEqual(subjects, [["mine.py", "shared.py"]])
+        # 只给事实：两条路径仍都在默认确认集合里，没有新增阻断
+        finish = next(item for item in draft["entries"] if item.get("choice") == "finish")
+        self.assertEqual(sorted(finish.get("commit_contents") or {}),
+                         ["mine.py", "shared.py"])
         detail = draft["shared_paths_detail"]
         self.assertEqual(len(detail), 1)
         self.assertEqual(detail[0]["path"], "shared.py")
@@ -114,14 +114,6 @@ class SharedPathEvidenceTest(_DraftCase):
         self.assertIn("shared.py", text)
         self.assertIn("整文件影响", text)
 
-    def test_excluded_path_leaves_the_commit_set(self):
-        """人签排除对方路径后，提交集合不含它（排除是人的动作，机制只按提交面执行）。"""
-        draft = tasks_mod._archive_draft(self.ctx(), "t-a")
-        entries = [item for item in draft["entries"] if item.get("choice") != "commit"]
-        entries.append({"choice": "commit", "subject": ["mine.py"], "object_digest": "",
-                        "source": "human:test", "at": "2026-12-11T00:00:00Z",
-                        "reason": "只提交本任务路径"})
-        self.assertEqual(tasks_mod._commit_subject_union(entries), {"mine.py"})
 
 
 class NoOverlapEvidenceTest(_DraftCase):
@@ -138,9 +130,9 @@ class NoOverlapEvidenceTest(_DraftCase):
         mine = self.evidence(draft, "mine.py")
         self.assertTrue(mine["preexisting"])
         self.assertFalse(mine["other_task_approved"])
-        # 开工前已存在且内容未变的路径默认不进 commits（既有口径不变）
-        self.assertEqual([item.get("subject") for item in draft["entries"]
-                          if item.get("choice") == "commit"], [["shared.py"]])
+        # 开工前已存在且内容未变的路径默认不进确认集合（既有口径不变）
+        finish = next(item for item in draft["entries"] if item.get("choice") == "finish")
+        self.assertEqual(sorted(finish.get("commit_contents") or {}), ["shared.py"])
 
 
 class ApprovedButNotPendingTest(_DraftCase):

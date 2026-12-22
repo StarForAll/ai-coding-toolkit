@@ -216,6 +216,9 @@ def run_view(ctx, run):
         "paused": bool(run.get("paused")),
         "action_state": action.get("state"),
         "closing_mode": (run.get("closing") or {}).get("mode"),
+        # 在途结案的续做材料：终止中断时恢复原计划（不需要重新预览/重新决定）。
+        "plan_path": ((action.get("inputs") or {}).get("plan")
+                      if isinstance(action.get("inputs"), dict) else None),
         # 末步已结案的事实（与 advance 同一判定）：决定了下一步是 `run advance` 还是
         # `run finish`。
         "all_steps_settled": runs_mod.steps_all_recorded(ctx, run),
@@ -389,8 +392,15 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
                     "不要据此 revert、重置或改写已完成记录")
         return "实例已结束：只读 `run locate` 查看结果"
     if run.get("closing_mode"):
-        resume = "run terminate" if run.get("closing_mode") == "abnormal" else "run finish"
-        return f"实例正在结案：用 `{resume}` 续做结案，不用 advance"
+        if run.get("closing_mode") == "abnormal":
+            import shlex
+
+            _plan = run.get("plan_path")
+            _cmd = (f"`run terminate --run {run.get('id')} --plan {shlex.quote(str(_plan))}`"
+                    if _plan else "`run terminate --run <id> --plan <原计划>`")
+            return (f"实例正在结案（异常终止未完成）：用 {_cmd} 续做同一计划"
+                    "（原计划即可，不需要重新预览/重新决定）；不用 advance")
+        return "实例正在结案：用 `run finish` 续做结案，不用 advance"
     if run.get("paused"):
         return "wf run resume（实例已暂停：继续前先恢复；不要用 advance 绕过）"
     if run.get("all_steps_settled"):

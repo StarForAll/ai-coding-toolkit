@@ -53,9 +53,104 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
                 handle.write('{"schema_version": 1}\n')
             with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
                 handle.write("# 无治理块\n")
+            self._write_approved_task(root, "t-boot", digests=self._digests(root))
             problem = tasks.bootstrap_prerequisite(root)
             self.assertIsNotNone(problem)
             self.assertIn("governance", problem["reason"])
+
+    def _write_bootstrap_task(self, root, *, baseline_apply=None):
+        directory = os.path.join(root, ".wf", "tasks", "t-boot")
+        os.makedirs(directory, exist_ok=True)
+        record = {"schema_version": 2, "id": "t-boot", "title": "接入", "kind": "bootstrap",
+                  "status": "in_progress", "phase": "plan"}
+        if baseline_apply is not None:
+            record["baseline_apply"] = baseline_apply
+        with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(record))
+
+    def test_inflight_bootstrap_draft_does_not_block_ordinary_tasks(self):
+        """2026-12-22 收窄：已有生效基线/配置时，仅在途自举任务（未批准 baseline-apply）
+        不阻断普通任务创建；同一时间只允许一项自举工作的限制不受影响。"""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "project-config.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"schema_version": 1}\n')
+            with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+                handle.write(BASELINE)
+            self._write_approved_task(root, "t-old", digests=self._digests(root),
+                                      archived=True)
+            self._write_bootstrap_task(root)
+            self.assertIsNone(tasks.bootstrap_prerequisite(root))
+
+    def test_draft_baseline_without_approval_blocks(self):
+        """2026-12-22：首次接入只写了草稿（没有 baseline-apply 批准）时，普通任务仍阻断。"""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "project-config.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"schema_version": 1}\n')
+            with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+                handle.write(BASELINE)
+            self._write_bootstrap_task(root)
+            problem = tasks.bootstrap_prerequisite(root)
+            self.assertIsNotNone(problem)
+            self.assertIn("baseline", problem["reason"])
+            self.assertTrue(any("baseline-apply" in item for item in problem["exits"]))
+
+    def test_non_current_schema_record_is_not_evidence(self):
+        """非当前 schema 的记录不能作为基线生效证据（它本身会被 status/gate 判无效）。"""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "project-config.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"schema_version": 1}\n')
+            with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+                handle.write(BASELINE)
+            directory = os.path.join(root, ".wf", "tasks", "archive", "2026-01", "t-old")
+            os.makedirs(directory, exist_ok=True)
+            record = {"schema_version": 1, "id": "t-old", "title": "接入", "kind": "bootstrap",
+                      "status": "archived", "terminal": "normal",
+                      "baseline_apply": {"files": [".wf/baseline.md", ".wf/project-config.json"],
+                                         "digests": {}}}
+            with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(record))
+            problem = tasks.bootstrap_prerequisite(root)
+            self.assertIsNotNone(problem)
+            self.assertIn("no human-approved baseline-apply", problem["reason"])
+
+    def test_changed_approved_baseline_still_blocks(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "project-config.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"schema_version": 1}\n')
+            with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+                handle.write(BASELINE)
+            self._write_bootstrap_task(root, baseline_apply={
+                "files": [".wf/baseline.md", ".wf/project-config.json"],
+                "digests": {".wf/baseline.md": "sha256:" + "0" * 64,
+                            ".wf/project-config.json": "sha256:" + "0" * 64}})
+            problem = tasks.bootstrap_prerequisite(root)
+            self.assertIsNotNone(problem)
+            self.assertIn("changed", problem["reason"])
+
+    def _write_approved_task(self, root, task_id, *, kind="bootstrap", digests=None,
+                             archived=False):
+        if archived:
+            directory = os.path.join(root, ".wf", "tasks", "archive", "2026-01", task_id)
+        else:
+            directory = os.path.join(root, ".wf", "tasks", task_id)
+        os.makedirs(directory, exist_ok=True)
+        record = {"schema_version": 2, "id": task_id, "title": "接入", "kind": kind,
+                  "status": "in_progress", "phase": "plan"}
+        if digests is not None:
+            record["baseline_apply"] = {
+                "files": [".wf/baseline.md", ".wf/project-config.json"],
+                "digests": digests}
+        with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(record))
+
+    def _digests(self, root):
+        from wflib import fingerprint
+        return {path: (fingerprint.item(root, path) or {}).get("digest")
+                for path in (".wf/baseline.md", ".wf/project-config.json")}
 
     def test_ready_project_passes(self):
         with tempfile.TemporaryDirectory() as root:
@@ -64,6 +159,9 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
                 handle.write('{"schema_version": 1}\n')
             with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
                 handle.write(BASELINE)
+            self.assertIsNotNone(tasks.bootstrap_prerequisite(root),
+                                 "只有文件、没有已批准 baseline-apply 的草稿基线不可用")
+            self._write_approved_task(root, "t-boot", digests=self._digests(root))
             self.assertIsNone(tasks.bootstrap_prerequisite(root))
 
 

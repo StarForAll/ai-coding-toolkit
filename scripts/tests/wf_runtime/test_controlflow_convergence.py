@@ -61,16 +61,18 @@ class ArchiveSummaryTest(unittest.TestCase):
                                                       "note": "n"}},
                  "missing_gates": [{"id": "task.knowledge-disposed"}]}
         facts["draft"] = [
-            {"choice": "finish", "subject": "已了解结果"},
-            {"choice": "commit", "subject": ["src/a.py", "tests/test_a.py"]},
+            {"choice": "finish", "subject": "已了解结果",
+             "commit_contents": {"src/a.py": "100644:" + "1" * 40,
+                                 "tests/test_a.py": "100644:" + "2" * 40}},
         ]
         lines = tasks.archive_draft_summary(task, facts)
         text = "\n".join(lines)
         self.assertIn("Check: c1 pass", text)
-        self.assertIn("待签决定: 2 条（提交 2 条路径）", text)
+        self.assertIn("人签确认: finish 1 条；本次提交 2 条路径（集合随预览固定）", text)
         self.assertIn("提交: src/a.py", text)
         self.assertIn("归档前缺项: task.knowledge-disposed", text)
         self.assertIn("审查独立性提示: single_reviewer", text)
+
 
     def test_declared_inputs_are_checked_at_execution(self):
         import tempfile

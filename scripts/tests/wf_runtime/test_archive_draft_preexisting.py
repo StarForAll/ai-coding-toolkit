@@ -54,17 +54,19 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
 
         return types.SimpleNamespace(root=str(self.root), debug_threshold=lambda: 3)
 
-    def _commit_subjects(self, draft):
-        return [entry.get("subject") for entry in draft["entries"]
-                if entry.get("choice") == "commit"]
+    def _contents(self, draft):
+        finish = next(item for item in draft["entries"] if item.get("choice") == "finish")
+        return finish.get("commit_contents") or {}
 
     def test_default_draft_suggests_but_does_not_include_preexisting(self):
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
         self.assertEqual(draft["entries"][0]["task"], "t-draft")
+        self.assertEqual([item.get("choice") for item in draft["entries"]], ["finish"],
+                         "归档草稿只输出 finish 条目（提交集合由 commit_contents 承载）")
         self.assertEqual(draft["preexisting_in_scope"], ["b.txt"])
-        self.assertFalse(draft["preexisting_commit_entry"])
-        # 本次交付没有独立路径；preexisting 默认不写进 commits，只作建议。
-        self.assertEqual(self._commit_subjects(draft), [])
+        self.assertFalse(draft["preexisting_included"])
+        # 本次交付没有独立路径；preexisting 默认不写进确认集合，只作建议。
+        self.assertEqual(self._contents(draft), {})
         self.assertEqual(draft["preexisting_suggested_entry"]["subject"], ["b.txt"])
 
     def test_finish_subject_is_mechanism_filled_without_todo(self):
@@ -73,26 +75,11 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         self.assertEqual(finish["subject"], "finish t-draft")
         self.assertNotIn("TODO", finish["subject"])
 
-    def test_include_preexisting_appends_entry(self):
+    def test_include_preexisting_extends_confirmed_set(self):
         draft = tasks_mod._archive_draft(self._ctx(), "t-draft", include_preexisting=True)
-        self.assertTrue(draft["preexisting_commit_entry"])
-        self.assertEqual(self._commit_subjects(draft), [["b.txt"]])
+        self.assertTrue(draft["preexisting_included"])
+        self.assertEqual(sorted(self._contents(draft)), ["b.txt"])
         self.assertIsNone(draft["preexisting_suggested_entry"])
-
-    def test_from_draft_can_include_the_suggested_entry(self):
-        draft = tasks_mod._archive_draft(self._ctx(), "t-draft")
-        entries = [dict(item, subject=(item.get("subject") or "").replace(
-            "TODO（人写：已了解结果与未核实项）", "已了解结果与未核实项：无")
-            if item.get("choice") == "finish" else item.get("subject"))
-            for item in draft["entries"]] + [draft["preexisting_suggested_entry"]]
-        path = self.root / "draft.json"
-        path.write_text(json.dumps({"facts": {"draft": entries}}), encoding="utf-8")
-        from wflib import cli
-        decisions = cli._decisions_from_draft(str(path), "同意归档", "t-draft",
-                                              source="human:test")
-        commit = [item for item in decisions if item.get("choice") == "commit"]
-        self.assertEqual(len(commit), 1)
-        self.assertEqual(commit[0]["subject"], ["b.txt"])
 
     def test_draft_projects_out_of_scope_new_paths_into_facts_and_summary(self):
         """面外新增路径必须出现在 `archive --draft` 的 facts 与 summary 里。
@@ -137,27 +124,12 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         written = payload["facts"]["written"]
         self.assertTrue((self.root / written).exists())
         self.assertEqual(payload["facts"]["preexisting_suggested_entry"]["subject"], ["b.txt"])
-        self.assertIn("默认**未**纳入提交", payload["next"])
+        self.assertIn("默认**未**纳入本次确认集合", payload["next"])
         with self.assertRaises(tasks_mod.TaskError) as caught:
             with mock.patch.object(tasks_mod, "write_scope"), \
                     mock.patch.object(tasks_mod, "action_holder", return_value=(None, {})):
                 tasks_mod.cmd_archive(self._ctx(), Args())
         self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")  # 草稿已存在属用法问题，不是记录损坏
-
-
-class SeenPathsUnionTest(unittest.TestCase):
-    def test_union_of_two_commit_entries(self):
-        entries = [
-            {"choice": "finish", "subject": "finish t"},
-            {"choice": "commit", "subject": ["a.txt"]},
-            {"choice": "commit", "subject": ["b.txt", "c.txt"]},
-        ]
-        self.assertEqual(tasks_mod._commit_subject_union(entries),
-                         {"a.txt", "b.txt", "c.txt"})
-
-    def test_non_commit_entries_are_ignored(self):
-        entries = [{"choice": "finish", "subject": ["a.txt"]}]
-        self.assertEqual(tasks_mod._commit_subject_union(entries), set())
 
 
 class VerificationInputCommitGapTest(unittest.TestCase):
@@ -248,7 +220,7 @@ class ArchiveDraftSummaryUnattributedTest(unittest.TestCase):
 
     def test_out_of_scope_new_paths_are_visible_and_not_delivered(self):
         text = self._summary({
-            "draft": [{"choice": "commit", "subject": ["src/fix.py"]}],
+            "draft": [{"choice": "finish", "commit_contents": {"src/fix.py": "100644:" + "1" * 40}}],
             "unattributed_new": ["tests/test_regression.py"],
         })
         self.assertIn("面外新增、不会随本次提交: 1 条", text)
@@ -256,7 +228,9 @@ class ArchiveDraftSummaryUnattributedTest(unittest.TestCase):
 
     def test_unattributed_paths_inside_commit_keep_the_warning(self):
         text = self._summary({
-            "draft": [{"choice": "commit", "subject": ["src/fix.py", "tests/test_regression.py"]}],
+            "draft": [{"choice": "finish", "commit_contents": {
+                "src/fix.py": "100644:" + "1" * 40,
+                "tests/test_regression.py": "100644:" + "2" * 40}}],
             "unattributed_new": ["tests/test_regression.py"],
         })
         self.assertIn("未确认属本任务的路径也在提交里", text)

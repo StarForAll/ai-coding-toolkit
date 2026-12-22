@@ -52,13 +52,18 @@ user-invoked: true
    - 需要人判断的一句话：影响面、规模、缺口、未核实项（见上节四件事）；
    - `facts.summary` 没覆盖、但人必须知道的残余风险（例如 `deferred_suggestions` 的 round/slot/finding_id 清单与你的整体取舍建议；不必逐条写理由）。
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。
-2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件>`（`--quote`/`--source` 可选）
-（`--draft` 只在生成骨架那一步用；`--from-draft` 时再加 `--draft` 是等价的冗余，入口回显的 `next` 用的是不带的形态）——入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 会被逐项拒绝（`finish`/`commit` 条目的 `subject` 由机制预填，不再留 TODO 占位），不替人作决定——
-那句话必须是人写的。入口执行时重核当前 Check 和归档门禁。草稿绑定 Check 锚点及展示的提交路径和内容（`finish` 条目的 `object_digest` 取草稿预填值，不省略/不置空/不改写）。展示后交付内容或提交路径有变化时，先重跑受影响的 Check，出新草稿并请人核对变化；业务段因提交失败未落地时，旧决定不会因失败历史获得额外授权，输入变化后重检会使旧决定被 `WF_PREVIEW_STALE` 拒绝。Check 日志默认保存在任务记录目录但由 `.gitignore` 托管段排除（`/.wf/tasks/**/check-logs/`），只留 `log_digest`，同内容重检新增日志不会使旧决定失效；需要强纳入最后一轮有效日志时在生成草稿和首次应用都带 `--include-check-logs`，显式固定的日志成员若在重试期间变化，固定集合不会默默扩大，旧决定按 `WF_RECORD_INVALID` 拒绝并需 `archive --draft` 重新确认（或恢复原字节）。
-   `--source`/`--quote` 不再必填；内容身份由 finish 摘要绑定，不再另设逐次提交授权条目。
-   高频路径也可先用 `archive --draft --out <文件>` 生成 finish/commit 条目，人核对后以 `--from-draft <文件>` 提交（入口算路径集合；`--quote`/`--source` 可选，commit 条目非必需）。开工前面内已有未提交路径要接手时加 `--include-preexisting`（会一并提交原有改动，授权里说明）。
-   决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**（本文件不复制）。
-3. 核对回执的提交 SHA、归档路径、`archive_persisted.persisted` 和下一步。业务段已落地、只剩记录后置时，直接按 `next` 重入 `archive --task <id>`（消费已持久化的计划/授权/固定记录组，不需要原临时草稿或决定文件，不重复业务提交）；业务段未落地时按 `next` 提供的材料重入（原决定 `--decision <原决定文件>`，或原草稿 `--from-draft <原草稿>`，或重新 `--draft` 确认新决定；`--quote`/`--source` 可选）。记录内容失配时恢复首次核过的字节后重入，或重新 `archive --draft` 请人确认新决定。
+2. 人确认后，**用同一份草稿**执行归档：`archive --task <id> --from-draft <刚才展示的草稿文件>`（`--quote`/`--source` 可选）。
+   入口**读取该文件**原样复用为决定（与独立 `archive --from-draft` 同一路径），不按当前工作区重算；草稿里的 TODO 会被逐项拒绝（`finish`/`commit` 条目的 `subject` 由机制预填），不替人作决定——那句话必须是人写的。执行时重核当前 Check 和归档门禁。
+   草稿预填的 `finish.object_digest` 与 `commit_contents` 是**人确认时**的提交集合与内容身份，原样保留（不省略/不置空/不改写）；正式入口只核这份身份，不按执行时工作树重新推导集合。归档决定**只含 finish 条目**；旧的 `commit` 条目已退役（显式给出即 `WF_RECORD_INVALID`），不能用来选择/收窄/扩大集合。决定文件的**字段形状与 choice 取值以 `wf help archive` 为准**。
+3. 核对回执的提交 SHA、归档路径、`archive_persisted.persisted` 和下一步；`persisted=true` 才报告完成。
+
+## 异常恢复（低频；只在 `next`/`facts` 指向时读）
+
+- **预览后交付内容或提交路径变了**：先重跑受影响的 Check，重新 `archive --draft --out <文件>` 并请人核对变化（同路径重出加 `--force`，或换新文件名；保护旧草稿不被覆盖）；旧决定按 `WF_PREVIEW_STALE` 拒绝，不因失败历史获得额外授权。
+- **业务段已落地、只剩记录后置**：直接按 `next` 重入 `archive --task <id>`（消费已持久化的计划/授权/固定记录组，不需要原临时草稿或决定文件，不重复业务提交）。
+- **业务段未落地**：按 `next` 提供的材料重入（原决定 `--decision <原决定文件>`，或原草稿 `--from-draft <原草稿>`，或重新 `--draft` 确认新决定；`--quote`/`--source` 可选）。记录内容失配时恢复首次核过的字节后重入，或重新 `archive --draft` 请人确认新决定。
+- **Check 日志**：默认保存在任务记录目录但由 `.gitignore` 托管段排除（`/.wf/tasks/**/check-logs/`），只留 `log_digest`；同内容重检新增日志不会使旧决定失效。需要强纳入最后一轮有效日志时在生成草稿和首次应用都带 `--include-check-logs`；显式固定的日志成员若在重试期间变化，固定集合不会默默扩大，旧决定按 `WF_RECORD_INVALID` 拒绝并需 `archive --draft` 重新确认（或恢复原字节）。
+- **开工前面内已有未提交路径要接手 / 共享路径要先协调归属**：先按实际 diff 把握手/归属说清（与对方会话或人协调），再重新 `archive --draft`（接手开工前改动加 `--include-preexisting`，同路径加 `--force`）并请人确认新集合。确认集合固定后再给旗标不会改变集合；要改集合只能重新出草稿并请人确认。
 
 ## 框架缺陷不是完成
 

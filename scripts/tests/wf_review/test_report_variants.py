@@ -83,6 +83,27 @@ class ReportRevisionTest(ImportHarness):
         self.assertEqual(entry["revisions"][0]["digest"], first["report_digest"])
         self.assertNotEqual(entry["report_digest"], first["report_digest"])
 
+    def test_same_content_reimport_keeps_existing_revisions(self):
+        """2026-12-22（复核 P7）：A → B → B 与判定后同内容重复导入都不得清空 revisions。"""
+        self.import_report(self.write(payload()))
+        changed = payload()
+        changed["axes"]["range"] = "uncovered"
+        self.import_report(self.write(changed))
+        entry = self._record()["reviews"]["imported"][0]
+        self.assertEqual(len(entry.get("revisions") or []), 1, entry)
+        # 判定前后同内容重复导入：导入记录重建，但历史必须原样保留。
+        self.import_report(self.write(changed))
+        self.assertEqual(self._record()["reviews"]["imported"][0].get("revisions"),
+                         entry["revisions"])
+        task = self._record()
+        task.setdefault("reviews", {})["result"] = {"verdict": "pass", "round": 1}
+        task["reviews"]["rounds"] = [{"round": 1, "verdict": "pass",
+                                      "slots": ["pi"], "image": {}}]
+        records.write_json(self.task_dir / "task.json", task)
+        self.import_report(self.write(changed))
+        self.assertEqual(self._record()["reviews"]["imported"][0].get("revisions"),
+                         entry["revisions"])
+
     def test_post_verdict_revision_is_rejected(self):
         self.import_report(self.write(payload()))
         task = self._record()
