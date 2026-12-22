@@ -21,6 +21,8 @@ user-invoked: true
 
 > **判断指引**：关闭证据必须指回那个问题（见 `wf-repair-loop` 0 节）；"沿用"必须点名 `d:` 位置（见 `wf-review-action`「报告还能不能沿用」）；标准本身该不该改见 `wf-spec-update`「改的是"尺子"还是"判断"」。
 
+报告是辅助证据，结论由实施/修正主体自行核验决定；reviewer 不写项目文件、不提交、不指定唯一修法，也不替实施者填写自审 notes（实施/修正主体原则见设计稿 §6.5）。
+
 由人打开的顺序独立 review CLI 会话调用。**只写暂存目录**，不写项目树、不改源码、不提交。
 
 **适用面**：只在**复杂任务**的 Check pass 之后、人判之前使用。**另开一个独立 reviewer 会话即可：同一 CLI 的新会话也算；换不同 agent/CLI 更好，但不是前置**；机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核），独立性只进 `facts.advisory`、不阻断判定。完整口径见设计稿 §6.5。轻量任务的外部审查可选，但发起后未关闭 blocking 仍进归档门禁；`--unavailable` 只用于“一个 reviewer CLI 都起不来”：无豁免时复杂任务仍为硬门槛，只有人明确签发的 `--waiver` 才允许继续收尾——先用 `review-decide --waiver-draft <文件>` 预填当前 `task/round/check_id/check_anchor`，由人补 `by: human:<来源>`/`at`/`quote`/`source`；入口核对原决定绑定的对象，对象变化后旧文件不能复用。不要为找“不同 CLI”反复探测；当前环境只有一个 CLI 时，用同一 CLI 的新会话继续。**一个 reviewer 会话可以连续服务多轮**（每轮重跑 `review-context` 取本轮材料与骨架），不必每轮开新会话。

@@ -204,6 +204,46 @@ def now_str():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _compat_without_rule_digests(compatibility):
+    return {key: value for key, value in (compatibility or {}).items()
+            if key not in ("rules_digest", "judgment_digest")}
+
+
+def judgment_asset(asset):
+    if not isinstance(asset, dict):
+        return False
+    if isinstance(asset.get("judgment"), bool):
+        return asset["judgment"]
+    if asset.get("target_class") == "release_only":
+        return False
+    return asset.get("kind") not in ("workflow", "skill")
+
+
+def compute_judgment_digest(manifest):
+    compatibility = _compat_without_rule_digests(manifest.get("compatibility"))
+    raw_assets = manifest.get("assets") or []
+    if any(not isinstance(entry, dict) for entry in raw_assets):
+        raise ValueError("asset entry is not an object")
+    assets = sorted(
+        [entry for entry in raw_assets if judgment_asset(entry)],
+        key=lambda entry: (
+            (entry.get("source_path") or "").encode("utf-8"),
+            (entry.get("target_class") or "").encode("utf-8"),
+            (entry.get("target_relative") or "").encode("utf-8"),
+        ),
+    )
+    steps = sorted(manifest.get("required_steps") or [],
+                   key=lambda entry: (entry.get("id") or "").encode("utf-8"))
+    return H("wf-judgment-rules-v1", {
+        "schema_version": manifest.get("schema_version"),
+        "compatibility_without_rule_digests": compatibility,
+        "assets": assets,
+        "required_steps": steps,
+        "template_markers": manifest.get("template_markers"),
+        "gitignore_managed": manifest.get("gitignore_managed"),
+    })
+
+
 def compute_rules_digest(manifest):
     compatibility = {key: value for key, value in (manifest.get("compatibility") or {}).items()
                      if key != "rules_digest"}
@@ -663,13 +703,12 @@ def verify_assets(source, manifest, commit=None):
         if not isinstance(asset, dict):
             problems.append({"reason": "asset entry is not an object", "index": index})
             continue
-        if asset.get("target_class") == "host_hook" and not (isinstance(asset.get("platform"), str)
-                                                            and asset.get("platform").strip()):
+        if "judgment" in asset and not isinstance(asset.get("judgment"), bool):
             problems.append({"asset": asset.get("source_path"),
-                             "reason": "host_hook asset requires a platform"})
-        if asset.get("target_class") != "host_hook" and asset.get("platform") is not None:
+                             "reason": "judgment must be a boolean"})
+        if asset.get("platform") is not None:
             problems.append({"asset": asset.get("source_path"),
-                             "reason": "platform key only allowed on host_hook assets"})
+                             "reason": "platform key is not supported"})
         source_path = asset.get("source_path") or ""
         target = os.path.realpath(os.path.join(root, source_path))
         if not target.startswith(root + os.sep):
@@ -687,6 +726,17 @@ def verify_assets(source, manifest, commit=None):
     if any(item.get("reason") == "asset entry is not an object" for item in problems):
         return problems  # 结构不可解释时不再算摘要：那只会把同一件事报两遍
     problems.extend(template_marker_problems(source, manifest, commit=commit))
+    declared_judgment = (manifest.get("compatibility") or {}).get("judgment_digest")
+    explicit_judgment = any(isinstance(asset, dict) and "judgment" in asset
+                            for asset in manifest.get("assets") or [])
+    if declared_judgment is None and explicit_judgment:
+        problems.append({"judgment_digest": {"declared": None,
+                                             "reason": "manifest declares judgment assets but lacks judgment_digest"}})
+    if declared_judgment is not None:
+        recomputed_judgment = compute_judgment_digest(manifest)
+        if recomputed_judgment != declared_judgment:
+            problems.append({"judgment_digest": {"declared": declared_judgment,
+                                                 "recomputed": recomputed_judgment}})
     recomputed = compute_rules_digest(manifest)
     declared = (manifest.get("compatibility") or {}).get("rules_digest")
     if recomputed != declared:
@@ -875,7 +925,7 @@ class LockBusy(Exception):
 
 
 def recognizable_mark(content):
-    """固定标记的前缀可补写；只有登记的 holder 行可以跟在完整标记后。"""
+    """固定标记的前缀可补写；兼容旧版留下的 holder 行，新锁只写裸标记。"""
     if LOCK_MARK.startswith(content):
         return True
     return (content.startswith(LOCK_MARK)
@@ -928,8 +978,9 @@ class Lock:
             content = os.pread(self.fd, 256, 0)
             if not recognizable_mark(content):
                 raise LockRejected("unknown lock mark; use the installed repair entry to preserve it")
-            if LOCK_MARK.startswith(content) and content != LOCK_MARK:
+            if recognizable_mark(content) and content != LOCK_MARK:
                 os.pwrite(self.fd, LOCK_MARK, 0)
+                os.ftruncate(self.fd, len(LOCK_MARK))
                 os.fsync(self.fd)
         except (LockRejected, OSError) as exc:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
@@ -977,12 +1028,31 @@ def managed_segment(manifest):
     return "\n".join(lines)
 
 
-def plan_gitignore(target, manifest):
+def _gitignore_previous_manifest(target, installation):
+    """读取上一版安装清单（仅用于安全迁移托管段）；摘要不符时返回 None。
+
+    托管段随发行清单升级：只有当前段精确等于上一版清单登记的段，才允许整段
+    重写为新版；否则按用户偏离交人。清单副本与安装记录摘要必须一致，避免凭
+    被改动的副本绕过冲突判定。
+    """
+    path = os.path.join(target, ".wf", "install", "release-manifest.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    recorded = installation.get("manifest_digest") if isinstance(installation, dict) else None
+    if recorded and file_digest(path) != recorded:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def plan_gitignore(target, manifest, previous_manifest=None):
     """**只读**判定 `.gitignore` 托管段该做什么（2026-11-23 五轮复审 a-P2）。
 
-    与 hooks.json 同一处置形状：`.gitignore` 也是**用户文件**，写它之前必须能判、能预览、
-    能进回执。旧实现把"判定 + 写入"耦在一个函数里，于是首装既无法在 `--confirm` 前显示
-    托管段会怎么变，也无法在冲突时不写而先报——只能先写后由自检兜底。
+    `.gitignore` 是**用户文件**，写它之前必须能判、能预览、能进回执。旧实现把"判定 +
+    写入"耦在一个函数里，于是首装既无法在 `--confirm` 前显示托管段会怎么变，也无法在
+    冲突时不写而先报——只能先写后由自检兜底。
     """
     path = os.path.join(target, ".gitignore")
     segment = managed_segment(manifest)
@@ -995,9 +1065,27 @@ def plan_gitignore(target, manifest):
     lines = text.splitlines()
     begin = (manifest.get("gitignore_managed") or {}).get("begin_marker", "# wf-managed-v1")
     end = (manifest.get("gitignore_managed") or {}).get("end_marker", "# wf-managed-end")
+    previous_segment = None
+    if previous_manifest is not None:
+        try:
+            previous_segment = managed_segment(previous_manifest)
+        except ValueError:
+            previous_segment = None
     if begin in lines and end in lines:
-        current = "\n".join(lines[lines.index(begin):lines.index(end) + 1])
-        return {"path": path, "action": "present" if current == segment else "conflict",
+        begin_index = lines.index(begin)
+        end_index = lines.index(end)
+        if end_index < begin_index:
+            return {"path": path, "action": "conflict",
+                    "before_digest": before, "segment": segment,
+                    "current_segment": "\n".join(lines[begin_index:end_index + 1])}
+        current = "\n".join(lines[begin_index:end_index + 1])
+        if current == segment:
+            action = "present"
+        elif previous_segment is not None and current == previous_segment:
+            action = "updated"
+        else:
+            action = "conflict"
+        return {"path": path, "action": action,
                 "before_digest": before, "segment": segment,
                 "current_segment": current if current != segment else None}
     return {"path": path, "action": "appended", "before_digest": before, "segment": segment,
@@ -1005,9 +1093,9 @@ def plan_gitignore(target, manifest):
 
 
 def apply_gitignore(target, manifest, plan=None):
-    """按 `plan_gitignore` 的动作落地（`appended` 才写；`present/conflict` 不动用户文件）。"""
+    """按 `plan_gitignore` 的动作落地（`appended`/`updated` 才写；`present/conflict` 不动用户文件）。"""
     plan = plan or plan_gitignore(target, manifest)
-    if plan["action"] != "appended":
+    if plan["action"] not in ("appended", "updated"):
         return dict(plan, after_digest=file_digest(plan["path"]))
     path = plan["path"]
     text = ""
@@ -1016,17 +1104,29 @@ def apply_gitignore(target, manifest, plan=None):
             text = handle.read()
     except FileNotFoundError:
         text = ""
-    if text and not text.endswith("\n"):
-        text += "\n"
-    text += plan["segment"] + "\n"
+    if plan["action"] == "updated":
+        managed = manifest.get("gitignore_managed") or {}
+        begin = managed.get("begin_marker", "# wf-managed-v1")
+        end = managed.get("end_marker", "# wf-managed-end")
+        raw_lines = text.splitlines(keepends=True)
+        bare = [line.rstrip("\r\n") for line in raw_lines]
+        begin_index = bare.index(begin)
+        end_index = bare.index(end, begin_index + 1)
+        ending = "\n"
+        text = "".join(raw_lines[:begin_index] + [plan["segment"] + ending]
+                       + raw_lines[end_index + 1:])
+    else:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += plan["segment"] + "\n"
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
     return dict(plan, after_digest=file_digest(path))
 
 
-def ensure_gitignore(target, manifest):
+def ensure_gitignore(target, manifest, previous_manifest=None):
     """判定 + 落地（升级路径沿用的既有入口；判据本身在 `plan_gitignore`）。"""
-    plan = plan_gitignore(target, manifest)
+    plan = plan_gitignore(target, manifest, previous_manifest=previous_manifest)
     applied = apply_gitignore(target, manifest, plan)
     applied.pop("segment", None)
     applied.pop("current_segment", None)
@@ -1178,8 +1278,7 @@ def accepted_local_digests(target, installation):
 def self_check(target, manifest, skill_roots, installation=None, intentional_missing=None):
     """安装/升级后自检（§10.4）。
 
-    安装面向全部平台，自检因此**核全部平台根与全部 hook 资产**：没有"未声明的平台"
-    这一说，缺一份就是缺（2026-11-23 人裁）。
+    安装面向全部平台，自检核全部平台根与资产：缺一份就是缺（2026-11-23 人裁）。
 
     2026-11-23：升级传入 `installation`——已接受偏离（deviation-kept/--keep）的
     目标字节等于登记 `local_fingerprint` 时不算失配；`intentional_missing` 是
@@ -1188,7 +1287,7 @@ def self_check(target, manifest, skill_roots, installation=None, intentional_mis
     """
     intentional_missing = set(intentional_missing or ())
     accepted = accepted_local_digests(target, installation)
-    problems = list(_host_hook_plan_problems(manifest))
+    problems = []
     for index, asset in enumerate(manifest.get("assets") or []):
         if not isinstance(asset, dict):
             problems.append({"reason": "asset entry is not an object", "index": index})
@@ -1196,38 +1295,17 @@ def self_check(target, manifest, skill_roots, installation=None, intentional_mis
         if asset.get("target_class") == "release_only":
             continue
         relative = asset.get("target_relative") or ""
-        if asset.get("target_class") == "host_hook":
-            path = os.path.join(target, *relative.split("/"))
-            if path in intentional_missing:
-                continue
-            actual = file_digest(path)
-            accepted_ok = actual is not None and accepted.get(os.path.normpath(path)) == actual
-            if actual != asset.get("digest") and not accepted_ok:
-                problems.append({"target": path, "reason": "digest mismatch after deploy"})
-            elif asset.get("platform") == "codex":
-                # W3（2026-11-23）：脚本字节对不等于部署面生效——宿主 `hooks.json` 的条目
-                # 才是会话标识真正被调用的地方。条目缺失/命令串漂移必须在此报出，
-                # 否则"改落点/命令串"的发行会让已升级项目带着失效条目运行且自检报绿。
-                expected = host_hook_command(relative)
-                hook_plan = plan_hooks_json(target, relative, expected)
-                if hook_plan["action"] == "unreadable":
-                    problems.append({"target": hook_plan["path"],
-                                     "reason": "hooks.json unreadable",
-                                     "detail": (hook_plan.get("problem") or {}).get("reason")})
-                elif hook_plan["action"] in ("absent", "appended", "conflict", "updated"):
-                    problems.append({"target": hook_plan["path"],
-                                     "reason": "host hook entry missing or drifted",
-                                     "action": hook_plan["action"],
-                                     "expected_command": expected,
-                                     "observed": hook_plan.get("observed"),
-                                     "previous_command": hook_plan.get("previous_command")})
-            continue
         targets = []
-        if asset.get("target_class") == "project_wf":
+        target_class = asset.get("target_class")
+        if target_class == "project_wf":
             targets.append(os.path.join(target, *relative.split("/")))
-        else:
+        elif target_class == "skill_root":
             for root in skill_roots:
                 targets.append(os.path.join(root, *relative.split("/")))
+        else:
+            problems.append({"asset": asset.get("source_path"),
+                             "reason": f"unknown asset class: {target_class!r}"})
+            continue
         for path in targets:
             if path in intentional_missing:
                 continue
@@ -1310,7 +1388,7 @@ def all_platforms():
     """安装面向的**全部**平台：`PLATFORMS` 是唯一来源，新增平台即自动纳入。
 
     2026-11-23 人裁：安装不再让人选平台（`--platform` 已移除）——目标项目一次装齐
-    当前支持的全部平台根与宿主 hook；将来扩平台只改这张表，重跑安装/升级即补齐。
+    当前支持的全部平台根与资产；将来扩平台只改这张表，重跑安装/升级即补齐。
     """
     return sorted(PLATFORMS)
 
@@ -1338,193 +1416,6 @@ def _dump_json(path, payload):
     os.replace(temporary, path)
 
 
-def host_hook_command(script_relative):
-    """宿主 hook 的命令串：**只由落点派生**（唯一来源）。
-
-    升级要判断 hooks.json 里的条目"是不是本框架的旧串"，判据必须是可重算的同一形态；
-    把命令串写成第二份常量会让落点一改就与派生值分叉。
-    """
-    return f"python3 -X utf8 {script_relative}"
-
-
-
-def hooks_json_path(target):
-    return os.path.join(os.path.abspath(target), ".codex", "hooks.json")
-
-
-def _hooks_entry_matches(entry, script_name):
-    """所有权判定：命令串引用本脚本文件名即属我们（无标记段机制可借，
-    命令串含唯一脚本路径是确定性归属）。"""
-    hooks = entry.get("hooks") if isinstance(entry, dict) else None
-    if not isinstance(hooks, list):
-        return False
-    for hook in hooks:
-        if isinstance(hook, dict) and script_name in str(hook.get("command") or ""):
-            return True
-    return False
-
-
-def read_hooks_json(target):
-    """读 `.codex/hooks.json`：`(data, problem)`；缺失返回 `(None, None)`（≠ 损坏）。"""
-    path = hooks_json_path(target)
-    if not os.path.isfile(path):
-        return None, None
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError) as exc:
-        return None, {"path": path, "reason": f"hooks.json 不可解析: {exc}"}
-    if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
-        return None, {"path": path, "reason": "hooks.json 形状不属 Codex（缺 hooks 对象）"}
-    return data, None
-
-
-def _hook_entries(data, script_name):
-    """所有事件下"命令串引用本脚本名"的条目（所有权判定的单一实现）。"""
-    found = []
-    for event, entries in ((data or {}).get("hooks") or {}).items():
-        if not isinstance(entries, list):
-            continue
-        for index, entry in enumerate(entries):
-            if _hooks_entry_matches(entry, script_name):
-                found.append((event, index, entry))
-    return found
-
-
-HOOK_EVENT = "SessionStart"
-
-
-def plan_hooks_json(target, script_relative, command, previous_command=None, event=HOOK_EVENT):
-    """**只读**判定 hooks.json 该做什么（升级预览与锁内重核共用，W3 2026-11-23）。
-
-    **事件也是部署面的一部分**（2026-11-23 五轮复审 b-4）：命令串挂在别的事件下，
-    会话启动时根本不会触发，"条目存在"不等于"适配面生效"——所以只在 `event`
-    （默认 `SessionStart`）里找本脚本；出现在其它事件里按 `conflict` 交人。
-
-    `host_hook` 是随发行投放的资产类，它的部署面包含宿主 `hooks.json` 条目——只替换脚本
-    字节而不维护条目，会让"改落点/命令串"的发行在已升级项目上留下失效条目，而自检只核
-    脚本 digest 仍报绿（dogfood 五轮 b-P1 的事实面）。
-
-    动作取值（判定顺序唯一）：
-    - `absent`：`.codex/hooks.json` 不存在 ⇒ 投放时会创建（首装语义）；
-    - `appended`：文件在、没有引用本脚本的条目 ⇒ 追加；
-    - `unchanged`：条目命令串已是当前值；
-    - `updated`：条目命令串等于**上一版登记**的命令串（本框架旧条目）⇒ 替换；
-    - `conflict`：条目引用本脚本但既非当前也非上一版（用户改过）⇒ 交人，不覆盖；
-    - `unreadable`：文件不可解析 ⇒ 交人（不自作主张重写用户文件）。
-    """
-    data, problem = read_hooks_json(target)
-    plan = {"path": hooks_json_path(target), "script_relative": script_relative,
-            "command": command, "previous_command": previous_command, "event": event}
-    if problem:
-        return dict(plan, action="unreadable", problem=problem)
-    if data is None:
-        return dict(plan, action="absent")
-    found = _hook_entries(data, os.path.basename(script_relative))
-    misplaced = [(found_event, index, entry) for found_event, index, entry in found
-                 if found_event != event]
-    found = [(found_event, index, entry) for found_event, index, entry in found
-             if found_event == event]
-    # `matcher` 同样是触发条件的一部分：条目挂在 SessionStart 上、命令串也对，但 matcher
-    # 限定成 `compact`（或其它不匹配的表达式）时，会话启动根本不会调用它——"条目存在"
-    # 不等于"适配面生效"（2026-11-23 九轮复审 b-4）。我们的条目由本安装器写入、不带 matcher；
-    # 发现 matcher 即按偏离交人，不猜它的语义。
-    matcher_entry = None
-    for found_event, index, entry in found:
-        matcher = entry.get("matcher")
-        if matcher not in (None, "", {}):
-            matcher_entry = entry
-            break
-    if matcher_entry is not None:
-        return dict(plan, action="conflict", matcher=matcher_entry.get("matcher"),
-                    reason=f"本脚本条目带 matcher（限定触发条件，应在 {event} 无条件触发）：交人")
-    if not found and misplaced:
-        return dict(plan, action="conflict", observed_events=[item[0] for item in misplaced],
-                    reason=f"本脚本条目挂在其它事件下（应在 {event}）：交人，不自动搬动")
-    if not found:
-        return dict(plan, action="appended")
-    current = [(event, index, entry) for event, index, entry in found
-               if all(str(hook.get("command")) == command
-                      for hook in (entry.get("hooks") or []) if isinstance(hook, dict))]
-    if current:
-        return dict(plan, action="unchanged", event=current[0][0])
-    if previous_command and previous_command != command:
-        stale = [(event, index, entry) for event, index, entry in found
-                 if all(str(hook.get("command")) == previous_command
-                        for hook in (entry.get("hooks") or []) if isinstance(hook, dict))]
-        if stale:
-            return dict(plan, action="updated", event=stale[0][0],
-                        observed_command=previous_command)
-    observed = [str((entry.get("hooks") or [{}])[0].get("command")) for _e, _i, entry in found]
-    return dict(plan, action="conflict", observed=observed)
-
-
-def apply_hooks_json(target, plan):
-    """按 `plan_hooks_json` 的动作落地（升级应用段）。返回实际动作（幂等）。"""
-    action = plan["action"]
-    if action in ("unchanged", "conflict", "unreadable"):
-        return action
-    script_relative = plan["script_relative"]
-    command = plan["command"]
-    path = hooks_json_path(target)
-    event = plan.get("event") or HOOK_EVENT
-    if action == "absent":
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        _dump_json(path, {"hooks": {event: [
-            {"hooks": [{"type": "command", "command": command, "timeout": 15}]}]}})
-        return "created"
-    data, problem = read_hooks_json(target)
-    if problem:
-        raise ValueError(problem["reason"])
-    session_start = data["hooks"].get(event)
-    if not isinstance(session_start, list):
-        session_start = []
-        data["hooks"][event] = session_start
-    if action == "appended":
-        session_start.append({"hooks": [{"type": "command", "command": command, "timeout": 15}]})
-        _dump_json(path, data)
-        return "appended"
-    if action == "updated":
-        for _event, _index, entry in _hook_entries(data, os.path.basename(script_relative)):
-            for hook in entry.get("hooks") or []:
-                if isinstance(hook, dict) and str(hook.get("command")) == plan["previous_command"]:
-                    hook["command"] = command
-        _dump_json(path, data)
-        return "updated"
-    raise ValueError(f"未知 hooks.json 动作：{action}")
-
-
-def remove_hooks_json_entry(target, script_name):
-    """卸载对称移除：只删命令串引用本脚本的条目；空列表/空 hooks 保留文件结构（用户文件不删）。
-
-    返回移除的条目数。
-    """
-    path = hooks_json_path(target)
-    if not os.path.isfile(path):
-        return 0
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
-        return 0
-    removed = 0
-    for event, entries in list(data["hooks"].items()):
-        if not isinstance(entries, list):
-            continue
-        kept = [item for item in entries
-                if not (_hooks_entry_matches(item, os.path.basename(script_name)))]
-        removed += len(entries) - len(kept)
-        if kept:
-            data["hooks"][event] = kept
-        else:
-            data["hooks"][event] = kept      # 空列表保留结构：用户文件不删
-    if removed:
-        _dump_json(path, data)
-    return removed
-
-
 def maintenance_abort(root, marker, operation_id, phase, code, message, facts=None,
                      json_mode=False):
     """维护动作在**已开始写入**之后失败时的唯一出口。
@@ -1547,100 +1438,12 @@ def maintenance_abort(root, marker, operation_id, phase, code, message, facts=No
     return blocked(code, message, payload, json_mode)
 
 
-def deployed_host_hooks(manifest):
-    """本次投放会出现的 host_hook 条目：清单里声明的**全部** hook 资产。"""
-    out = []
-    for asset in manifest.get("assets") or []:
-        if not isinstance(asset, dict) or asset.get("target_class") != "host_hook":
-            continue
-        relative = asset.get("target_relative")
-        if not relative:
-            continue
-        out.append({"platform": asset["platform"], "script_relative": relative,
-                    "command": host_hook_command(relative)})
-    return out
-
-
-def recorded_host_hooks(installation):
-    """安装记录里的 `host_hook_entries`（上一版命令串的唯一来源，不靠猜）。"""
-    out = {}
-    for entry in (installation or {}).get("host_hook_entries") or []:
-        if isinstance(entry, dict) and entry.get("script_relative"):
-            out[str(entry["script_relative"])] = entry
-    return out
-
-
-def plan_host_hooks(target, manifest, installation):
-    """逐 host_hook 资产给出 hooks.json 动作；`problems` 为需人裁决项。
-
-    升级在**写入前**调用：`conflict`/`unreadable` 必须整批拒绝，不能先替换脚本字节再报错。
-    """
-    recorded = recorded_host_hooks(installation)
-    plans, problems = [], []
-    for item in deployed_host_hooks(manifest):
-        if item["platform"] != "codex":
-            # 只有 codex 声明了 hooks.json 部署面；其他平台的 host_hook 只投放脚本
-            continue
-        previous = (recorded.get(item["script_relative"]) or {}).get("command")
-        plan = plan_hooks_json(target, item["script_relative"], item["command"], previous)
-        plans.append(plan)
-        if plan["action"] == "conflict":
-            problems.append(dict(plan, reason="同名 hook 脚本的命令串既非当前也非上一版登记值："
-                                              "用户改过，交人裁决（不覆盖）"))
-        elif plan["action"] == "unreadable":
-            problems.append(dict(plan, reason="hooks.json 不可解析：交人处置，不重写用户文件"))
-    return plans, problems
-
-
-def record_host_hooks(installation, manifest, applied, target=None):
-    """把本次投放/应用的 host_hook 命令串写进安装记录（升级下次据此判"我们的旧串"）。"""
-    recorded = recorded_host_hooks(installation)
-    for item in deployed_host_hooks(manifest):
-        entry = dict(item)
-        entry["updated_at"] = now_str()
-        if target:
-            # 落点文件的项目相对路径：分类侧据此把"安装器投放/维护的配置文件"认作控制面，
-            # 不让它每次都以未提交改动出现在 c 档（全部平台安装后 hooks.json 恒存在）。
-            entry["hooks_json_path"] = os.path.relpath(hooks_json_path(target), target).replace(os.sep, "/")
-        if item["script_relative"] in {plan["script_relative"] for plan in applied}:
-            entry["hooks_json_action"] = next(
-                plan.get("applied") or plan["action"] for plan in applied
-                if plan["script_relative"] == item["script_relative"])
-        recorded[item["script_relative"]] = entry
-    installation["host_hook_entries"] = [recorded[key] for key in sorted(recorded)]
-    return installation
-
-
-def _host_hook_plan_problems(manifest):
-    """per-asset 平台条件的合法性（三处拒之一，与 self_check/plan_writes 同判据）：
-    platform 键只允许出现在 host_hook 资产；host_hook 必须带平台且属已知平台。"""
-    problems = []
-    for asset in manifest.get("assets") or []:
-        if not isinstance(asset, dict):
-            continue
-        target_class = asset.get("target_class")
-        platform = asset.get("platform")
-        if target_class == "host_hook":
-            if not isinstance(platform, str) or not platform.strip():
-                problems.append({"reason": "host_hook asset requires a platform",
-                                 "path": asset.get("target_relative") or asset.get("source_path")})
-            elif platform not in PLATFORMS:
-                problems.append({"reason": "host_hook platform is not a known platform",
-                                 "platform": platform, "known": sorted(PLATFORMS),
-                                 "path": asset.get("target_relative")})
-        elif platform is not None:
-            problems.append({"reason": "platform key only allowed on host_hook assets",
-                            "target_class": target_class, "path": asset.get("target_relative")})
-    return problems
-
-
 def verify_installed(args, manifest, skill_roots, branch_findings=None):
     """目标已安装：重复执行同一条安装命令时的**补齐/核对**。
 
     安装面向全部平台（`all_platforms()`），"追加平台"这一步不再存在（2026-11-23 人裁）。
     三条边界：
-    - hooks.json 冲突/不可解析 ⇒ `needs_decision`（先于任何写入，写权保持空闲）；
-    - 落点**缺失**（上次中断/被删）⇒ 补写缺失文件与缺失的 hook 条目（只创建，不覆盖）；
+    - 落点**缺失**（上次中断/被删）⇒ 补写缺失文件（只创建，不覆盖）；
     - 落点**有内容差异**（本地改过）⇒ 拒绝并指向 `--upgrade`（三方匹配能保留/恢复）。
     补写是维护动作：取写权、产回执、释放；无缺失时只读核对，不取写权、不产生空回执。
     """
@@ -1675,14 +1478,6 @@ def verify_installed(args, manifest, skill_roots, branch_findings=None):
                 return blocked("WF_ASSET_DECISION",
                                "发行资产越界或不可解释：整批拒绝（未写入任何文件）",
                                {"problems": plan_problems[:20]}, args.json)
-            hook_plans, hook_problems = plan_host_hooks(args.target, manifest, installation)
-            if hook_problems:
-                return needs_decision(
-                    "WF_ASSET_DECISION",
-                    "hooks.json 条目需人裁决：不覆盖用户改过的命令串（未写入任何文件、写权保持空闲）",
-                    {"problems": hook_problems,
-                     "exits": ["把 .codex/hooks.json 的该条目恢复成本框架条目后重跑",
-                               "或人工确认该条目归用户所有、由人移走后再重跑"]}, args.json)
             accepted = accepted_local_digests(args.target, installation)
             pending, drifted = [], []
             for base, asset, relative in writes:
@@ -1697,7 +1492,6 @@ def verify_installed(args, manifest, skill_roots, branch_findings=None):
                               or sorted(installation.get("roots") or [])
                               != sorted(os.path.relpath(root, args.target).replace(os.sep, "/")
                                         for root in skill_roots))
-            hook_repairs = [plan for plan in hook_plans if plan["action"] in ("absent", "appended")]
             facts_base = {"platforms": all_platforms(),
                           "roots": [os.path.relpath(root, args.target).replace(os.sep, "/")
                                     for root in skill_roots]}
@@ -1708,9 +1502,9 @@ def verify_installed(args, manifest, skill_roots, branch_findings=None):
                     dict(facts_base, drifted=drifted[:20],
                          exits=["按升级流程处理：系统 wf 命令 `wf upgrade`（先看预览，再 --apply）",
                                 "只想确认现场：运行 .wf/bin/repair.py 核对"]), args.json)
-            if pending or hook_repairs or stale_metadata:
+            if pending or stale_metadata:
                 repaired_facts, abort = _repair_missing(args, manifest, writes, pending,
-                                                        installation, hook_repairs)
+                                                        installation)
                 if abort is not None:
                     return abort
                 facts_base = repaired_facts
@@ -1723,7 +1517,7 @@ def verify_installed(args, manifest, skill_roots, branch_findings=None):
             "WF_CAPABILITY_UNAVAILABLE",
             "落点与发行一致，但安装自检未通过：这次不是「什么都不用做」，而是安装仍未成立",
             dict(facts_base, self_check="problems", problems=problems[:20],
-                 exits=["按 problems 修复（缺资产/落点/hook 条目）后重跑同一条命令",
+                 exits=["按 problems 修复（缺资产/落点）后重跑同一条命令",
                         "或用 .wf/bin/repair.py 核对恢复后重跑"]), args.json)
     lines = [
         "OK  WF_OK",
@@ -1738,8 +1532,8 @@ def verify_installed(args, manifest, skill_roots, branch_findings=None):
     return ok("\n".join(lines), payload, args.json)
 
 
-def _repair_missing(args, manifest, writes, pending, installation, hook_repairs):
-    """补写缺失落点与缺失 hook 条目（只创建、不覆盖）。
+def _repair_missing(args, manifest, writes, pending, installation):
+    """补写缺失落点（只创建、不覆盖）。
 
     返回 `(facts, None)` 或 `(None, blocked_payload)`——调用方据此区分"补齐完成"与"中断"。
     """
@@ -1779,20 +1573,6 @@ def _repair_missing(args, manifest, writes, pending, installation, hook_repairs)
         restored.append(os.path.relpath(destination, args.target).replace(os.sep, "/"))
         changes.append({"path": os.path.relpath(destination, args.target).replace(os.sep, "/"),
                         "before": None, "after": file_digest(destination)})
-    hooks_path = hooks_json_path(args.target)
-    hooks_before = file_digest(hooks_path)
-    for plan in hook_repairs:
-        try:
-            plan["applied"] = apply_hooks_json(args.target, plan)
-        except (ValueError, OSError) as exc:
-            return None, maintenance_abort(
-                args.target, marker, operation_id, "install-repair", "WF_ASSET_DECISION",
-                f"hooks.json 落地失败：{exc}",
-                {"hooks_json": hooks_json_path(args.target),
-                 "problems": [{"path": hooks_json_path(args.target), "reason": str(exc)}]}, args.json)
-        changes.append({"path": os.path.relpath(hooks_path, args.target).replace(os.sep, "/"),
-                        "before": hooks_before, "after": file_digest(hooks_path)})
-    record_host_hooks(installation, manifest, hook_repairs, args.target)
     registered = {(str(entry.get("root_ref")), entry.get("target"))
                   for entry in installation.get("assets") or [] if isinstance(entry, dict)}
     assets = list(installation.get("assets") or [])
@@ -1826,13 +1606,11 @@ def _repair_missing(args, manifest, writes, pending, installation, hook_repairs)
                "head_before": head_before,
                "changes": changes,
                "receipt_git_state": {"head": head_before, "tracked_paths": len(changes)},
-               "result": "applied_pending_commit", "disposition": None,
-               "hooks_json": [plan.get("applied") for plan in hook_repairs]}
+               "result": "applied_pending_commit", "disposition": None}
     append_maintenance_journal(args.target, receipt)
     maintenance_release(args.target, marker)
     return ({"platforms": all_platforms(), "restored": sorted(restored),
-             "receipt": receipt, "note": f"补齐 {len(restored)} 个缺失落点"
-                                        + (f"、{len(hook_repairs)} 个 hooks 条目" if hook_repairs else "")},
+             "receipt": receipt, "note": f"补齐 {len(restored)} 个缺失落点"},
             None)
 
 
@@ -2016,7 +1794,7 @@ def three_way_plan(target, installation, manifest, source, keep=None, restore=No
         if not rel:
             continue
         installed[(base, rel)] = dict(entry)
-    # N：新发行清单（host_hook 全部纳入：安装面向全部平台，没有"未声明平台"）
+    # N：新发行清单（安装面向全部平台，没有“未声明平台”）
     incoming = {}
     for asset in manifest.get("assets") or []:
         if not isinstance(asset, dict) or asset.get("target_class") == "release_only":
@@ -2450,17 +2228,6 @@ def run_upgrade(args, manifest, commit):
         }, args.json)
     # .gitignore 托管段冲突在应用前的锁内重核处拦截（预览不写、不要求清单段）。
     operation_id = f"upgrade-{uuid.uuid4().hex}"
-    # W3：host_hook 的部署面包含宿主 hooks.json 条目——只换脚本字节会让"改落点/命令串"的
-    # 发行在已升级项目留下失效条目（自检只核脚本 digest 仍绿）。写入前判定、写入后落地。
-    hooks_plans, hooks_problems = plan_host_hooks(target, manifest, installation)
-    if hooks_problems:
-        return needs_decision(
-            "WF_ASSET_DECISION",
-            "hooks.json 条目需人裁决：升级不会覆盖用户改过的命令串，也不会重写不可解析文件",
-            {"problems": hooks_problems,
-             "exits": ["把 .codex/hooks.json 的该条目恢复成本框架条目（命令串为 problems 的 command）后重跑",
-                       "或人工确认该条目归用户所有、由人移走后再重跑",
-                       "不改写用户文件继续升级"]}, args.json)
     selected = sorted({item["path"] for item in plan["actions"]}
                        | {item["path"] for item in plan["deletes"]}
                        | {item["path"] for item in plan.get("unmanaged") or []})
@@ -2479,6 +2246,7 @@ def run_upgrade(args, manifest, commit):
                              "release_ref": args.release_ref,
                              "source_commit": commit,
                              "rules_digest": (manifest.get("compatibility") or {}).get("rules_digest"),
+                             "judgment_digest": (manifest.get("compatibility") or {}).get("judgment_digest"),
                              "installed_version": installation.get("version")},
         "selected_paths": selected,
         "before_states": before_states,
@@ -2489,7 +2257,6 @@ def run_upgrade(args, manifest, commit):
                 + [f"deviation kept: {item['path']}" for item in plan["actions"]
                    if item["kind"] in ("deviation", "deviation-kept")]
                 + [f"unmanaged keep: {item['path']}" for item in plan.get("unmanaged") or []],
-        "hooks_json": hooks_plans,
         "backup_ref": installation.get("source_commit"),
     }
     token = PreviewToken()
@@ -2506,9 +2273,6 @@ def run_upgrade(args, manifest, commit):
                  f"偏离保持：{sum(1 for a in plan['actions'] if a['kind'] in ('deviation', 'deviation-kept'))} 项",
                  (f"应用前置：{len(problems)} 项（需先暂停/处置保留 WIP；预览本身不受影响）"
                   if problems else "应用前置：无"),
-                 ("宿主 hooks.json：" + "；".join(
-                     f"{os.path.relpath(p['path'], target)} {p['action']}" for p in hooks_plans))
-                 if hooks_plans else "宿主 hooks.json：无需维护（未声明 codex host_hook）",
                  f"预览摘要：{token.digest()}",
                  f"预览指纹：{issued}",
                  "确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。"]
@@ -2573,16 +2337,6 @@ def run_upgrade(args, manifest, commit):
             if fresh_unresolved:
                 return blocked("WF_ASSET_DECISION", "锁内重核出现新的需人裁决路径",
                                {"unresolved": fresh_unresolved[:20]}, args.json)
-            fresh_hooks, fresh_hook_problems = plan_host_hooks(target, manifest,
-                                                               installation)
-            if fresh_hook_problems:
-                return needs_decision("WF_ASSET_DECISION", "锁内重核：hooks.json 需人裁决",
-                                      {"problems": fresh_hook_problems}, args.json)
-            if [(p["script_relative"], p["action"]) for p in fresh_hooks] != \
-                    [(p["script_relative"], p["action"]) for p in hooks_plans]:
-                return blocked("WF_PREVIEW_STALE",
-                               "预览已失效：锁内重核的 hooks.json 动作与预览不一致（重新预览）",
-                               {"preview": hooks_plans, "current": fresh_hooks}, args.json)
             lock_boundary = []
             for item in fresh_plan["actions"] + fresh_plan["deletes"]:
                 destination = os.path.join(item["base"], *item["relative"].split("/"))
@@ -2595,7 +2349,9 @@ def run_upgrade(args, manifest, commit):
                                {"boundary": lock_boundary[:20],
                                 "root_problems": lock_root_problems[:20]}, args.json)
             try:
-                gitignore_state = ensure_gitignore(target, manifest)
+                gitignore_state = ensure_gitignore(
+                    target, manifest,
+                    previous_manifest=_gitignore_previous_manifest(target, installation))
             except ValueError as exc:
                 return blocked("WF_ASSET_DECISION", "发行清单缺 gitignore_managed", {"detail": str(exc)}, args.json)
             if gitignore_state.get("action") == "conflict":
@@ -2616,6 +2372,10 @@ def run_upgrade(args, manifest, commit):
                                marker_problem["facts"], args.json)
             operation_id = marker["operation"]
             changes = []
+            if gitignore_state.get("action") in ("appended", "updated"):
+                changes.append({"path": ".gitignore",
+                                "before": gitignore_state.get("before_digest"),
+                                "after": gitignore_state.get("after_digest")})
             source = os.path.abspath(args.source)
 
             def _write_new(item):
@@ -2650,16 +2410,6 @@ def run_upgrade(args, manifest, commit):
                 changes.append({"path": os.path.relpath(path, target).replace(os.sep, "/")
                                 if path.startswith(target) else path,
                                 "before": before, "after": None})
-            # W3：资产字节已就位 ⇒ 落地已判定（且锁内已重核）的 hooks.json 动作。
-            # 它属维护变更：逐路径进 changes，人与后续写者据此审计（不是发行托管路径）。
-            for hook_plan in fresh_hooks:
-                before_digest = file_digest(hook_plan["path"])
-                applied = apply_hooks_json(target, hook_plan)
-                hook_plan["applied"] = applied
-                if applied in ("created", "appended", "updated"):
-                    changes.append({"path": os.path.relpath(hook_plan["path"], target).replace(os.sep, "/"),
-                                    "before": before_digest,
-                                    "after": file_digest(hook_plan["path"])})
             # 安装记录：身份 + assets（偏离登记按机制稿 §10.4 字段名）。
             # 先构造候选记录、跑自检，通过后才落盘——自检失败时安装版本不递增，
             # 重跑不会被“同版非升级”挡住（旧实现先写 version 再自检，失败即死路）。
@@ -2678,6 +2428,7 @@ def run_upgrade(args, manifest, commit):
             candidate["release_ref"] = args.release_ref
             candidate["source_commit"] = commit
             candidate["rules_digest"] = (manifest.get("compatibility") or {}).get("rules_digest")
+            candidate["judgment_digest"] = (manifest.get("compatibility") or {}).get("judgment_digest")
             staged_manifest, manifest_problem = stage_release_manifest(target, source)
             if manifest_problem:
                 return blocked("WF_PERSISTENCE_FAILED",
@@ -2715,7 +2466,6 @@ def run_upgrade(args, manifest, commit):
                     entry["decision"] = item.get("decision")
                 _assets.append(entry)
             candidate["assets"] = _assets
-            record_host_hooks(candidate, manifest, fresh_hooks, target)
             candidate["upgraded_at"] = now_str()
             kept_deleted = [os.path.join(item["base"], *item["relative"].split("/"))
                             for item in fresh_plan["actions"] if item["kind"] == "deleted-kept"]
@@ -2916,14 +2666,6 @@ def main(argv=None):
         project_paths.append(os.path.relpath(absolute, args.target).replace(os.sep, "/"))
     branch_findings = branch_source_findings(args.target, project_paths)
 
-    # 宿主 hook 配置是**用户共享文件**上的变更（`.codex/hooks.json`），必须在人确认前可见；
-    # 冲突也要在确认前给出，而不是等人 --confirm 之后才被拒（五轮复审 a-P2）。
-    previous_record = None
-    if os.path.isfile(os.path.join(args.target, ".wf/install/installation.json")):
-        previous_record, _problem = _load_task_record_safe(
-            os.path.join(args.target, ".wf/install/installation.json"))
-    hook_preview, hook_preview_problems = plan_host_hooks(
-        args.target, manifest, previous_record)
     gitignore_preview = plan_gitignore(args.target, manifest)
     if gitignore_preview["action"] == "conflict":
         return needs_decision(
@@ -2932,14 +2674,6 @@ def main(argv=None):
             {"gitignore": gitignore_preview,
              "exits": ["人核对托管段后手工修正为本次发行内容，或移走该文件后重跑",
                        "不覆盖用户段外内容"]}, args.json)
-    if hook_preview_problems:
-        return needs_decision(
-            "WF_ASSET_DECISION",
-            "hooks.json 条目需人裁决：不覆盖用户改过的命令串（未确认、未写入任何文件）",
-            {"problems": hook_preview_problems,
-             "exits": ["把 .codex/hooks.json 的该条目恢复成本框架条目后重跑",
-                       "或人工确认该条目归用户所有、由人移走后再重跑"]}, args.json)
-
     clues = trellis_clues(args.target)
     if not args.confirm:
         lines = [
@@ -2953,13 +2687,7 @@ def main(argv=None):
         ]
         for base, asset, relative in writes:
             lines.append(f"  - {os.path.join(base, *relative.split('/'))}")
-        lines += ["另将创建：.wf-lock、.wf/、.wf/.runtime/maintenance.json（维护标记）、.wf/install/*",
-                  "宿主 hook 配置（用户共享文件 .codex/hooks.json）："]
-        if hook_preview:
-            lines += [f"  - {os.path.relpath(item['path'], args.target)} {item['action']}"
-                      for item in hook_preview]
-        else:
-            lines.append("  无需修改（本发行没有声明了宿主 hook 的资产）")
+        lines += ["另将创建：.wf-lock、.wf/、.wf/.runtime/maintenance.json（维护标记）、.wf/install/*"]
         lines += [f"托管段（.gitignore）：{gitignore_preview['action']}",
                   "  " + managed_segment(manifest).replace("\n", "\n  "),
                   f"平台：{json.dumps(install_platforms, ensure_ascii=False)}（全部支持平台，一次装齐）",
@@ -3009,18 +2737,6 @@ def main(argv=None):
                 return blocked("WF_ASSET_DECISION",
                                "锁内复核发现资产越界：整批拒绝，不写任何文件",
                                {"problems": plan_problems[:20]}, args.json)
-            # W3 复核（2026-11-23 五轮复审 P1）：hooks.json 判定必须先于任何写入。
-            # 旧顺序在写完全部资产之后才判——冲突时直接 return 会留下
-            # 「.wf/ 已创建 + 资产已投放 + 无安装记录 + 写权 held」的半安装态。
-            hook_plans, hook_problems = plan_host_hooks(args.target, manifest, None)
-            if hook_problems:
-                return needs_decision(
-                    "WF_ASSET_DECISION",
-                    "hooks.json 条目需人裁决：不覆盖用户改过的命令串（本次未写入任何文件）",
-                    {"problems": hook_problems,
-                     "exits": ["把 .codex/hooks.json 的该条目恢复成本框架条目后重跑安装",
-                               "或人工确认该条目归用户所有、由人移走后再重跑"]}, args.json)
-
             fresh_gitignore = plan_gitignore(args.target, manifest)
             if fresh_gitignore["action"] == "conflict":
                 return needs_decision(
@@ -3060,20 +2776,6 @@ def main(argv=None):
                 if asset.get("executable"):
                     os.chmod(destination, os.stat(source_file).st_mode | 0o755)  # 清单声明 executable:true，须与事实一致
                 deployed.append({"target": destination, "created": created})
-            # W3-2：资产已落盘 ⇒ 落地前面已判定（且冲突已在写入前拦住）的 hooks.json 动作；
-            # 动作与"上一版命令串"同批登记进安装记录（升级判定靠它区分"我们的旧串"与"用户改过的串"）。
-            for plan in hook_plans:
-                try:
-                    plan["applied"] = apply_hooks_json(args.target, plan)
-                except (ValueError, OSError) as exc:
-                    return maintenance_abort(
-                        args.target, marker, operation_id,
-                        "hooks-json-apply", "WF_ASSET_DECISION",
-                        f"hooks.json 落地失败：{exc}",
-                        {"hooks_json": hooks_json_path(args.target),
-                         "problems": [{"path": hooks_json_path(args.target), "reason": str(exc)}]},
-                        args.json)
-
             install_dir = os.path.join(args.target, ".wf/install")
             os.makedirs(install_dir, exist_ok=True)
             manifest_copy = os.path.join(install_dir, "release-manifest.json")
@@ -3087,6 +2789,7 @@ def main(argv=None):
                 "version": manifest.get("version"),
                 # 内容级来源身份：同 commit 重建发行会让摘要变化（F8-4）
                 "rules_digest": (manifest.get("compatibility") or {}).get("rules_digest"),
+                "judgment_digest": (manifest.get("compatibility") or {}).get("judgment_digest"),
                 "manifest_digest": manifest_digest,
                 # 记录为**事实**：本次装齐的全部支持平台（不再是人选的子集）
                 "platforms": install_platforms,
@@ -3102,11 +2805,9 @@ def main(argv=None):
                                 "decision": "human (--confirm)", "at": now_str(),
                                 "note": "人确认在本分支按新安装继续（设计稿 §7.1）"}]
                               if branch_findings else []),
-                "host_hook_entries": [],
                 "installed_at": now_str(),
                 "tool": "install.py",
             }
-            record_host_hooks(installation, manifest, hook_plans, args.target)
             with open(os.path.join(install_dir, "installation.json"), "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(json.dumps(installation, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
             with open(os.path.join(install_dir, "recovery.md"), "w", encoding="utf-8", newline="\n") as handle:
@@ -3132,14 +2833,6 @@ def main(argv=None):
             changes = [{"path": os.path.relpath(entry["target"], args.target).replace(os.sep, "/"),
                         "before": None, "after": file_digest(entry["target"])}
                        for entry in deployed if entry["created"]]
-            # 本次操作改到的**用户共享文件**也必须进回执（设计稿 §4.4 维护变更持久化：
-            # 逐路径记前后状态），否则人无从核对"安装到底动了哪些不属于 .wf 的文件"。
-            for plan in hook_plans:
-                if plan.get("applied") in ("created", "appended", "updated"):
-                    changes.append({
-                        "path": os.path.relpath(plan["path"], args.target).replace(os.sep, "/"),
-                        "before": plan.get("before_digest"),
-                        "after": file_digest(plan["path"])})
             if gitignore.get("action") == "appended":
                 changes.append({"path": ".gitignore",
                                 "before": gitignore.get("before_digest"),
@@ -3207,7 +2900,7 @@ def main(argv=None):
 
 
 
-ASSET_CLASSES = ("project_wf", "skill_root", "host_hook")
+ASSET_CLASSES = ("project_wf", "skill_root")
 NON_DEPLOYED_CLASSES = ("release_only",)
 
 
@@ -3296,10 +2989,9 @@ def plan_writes(target, skill_roots, manifest):
     """把清单展开成写入计划；任一条目不合规即**整批拒绝**（不写入任何文件）。
 
     与 `uninstall.py` 同判据：安全相对路径 + 真实落点包含 + 目标类别白名单。
-    安装面向全部平台：清单里的每个 host_hook 资产都投放（platform 键只表示"它属于哪个
-    宿主"，不再是筛选条件）；per-asset 平台条件合法性仍在此核（与 self_check/verify_assets 同判据）。
+    安装面向全部平台；仅支持 `project_wf` 与 `skill_root` 两类资产。
     """
-    problems = list(_host_hook_plan_problems(manifest))
+    problems = []
     writes = []
     for asset in manifest.get("assets") or []:
         target_class = asset.get("target_class")
@@ -3314,10 +3006,7 @@ def plan_writes(target, skill_roots, manifest):
             problems.append({"reason": "target_relative is not a safe relative path",
                              "target_class": target_class, "path": relative})
             continue
-        if target_class == "host_hook":
-            bases = [target_of(target)]
-        else:
-            bases = [target_of(target)] if target_class == "project_wf" else list(skill_roots)
+        bases = [target_of(target)] if target_class == "project_wf" else list(skill_roots)
         for base in bases:
             destination = os.path.join(base, *relative.split("/"))
             problem = boundary_problem(target, base, destination)

@@ -1,4 +1,4 @@
-"""assets.py — 清单读取、rules_digest 与三方比较入口（机制稿 §10.2、§10.4）。"""
+"""assets.py — 清单读取、rules_digest / judgment_digest 与三方比较入口（机制稿 §10.2、§10.4）。"""
 
 from __future__ import annotations
 
@@ -43,13 +43,67 @@ def load_installed_manifest(root):
     return manifest
 
 
+def _compat_without_rule_digests(compatibility: dict) -> dict:
+    return {key: value for key, value in (compatibility or {}).items()
+            if key not in ("rules_digest", "judgment_digest")}
+
+
 def _compat_without_rules(compatibility: dict) -> dict:
+    """rules_digest 输入排除自身；judgment_digest 是它的组成输入，保留。"""
     return {key: value for key, value in (compatibility or {}).items() if key != "rules_digest"}
 
 
-def compute_rules_digest(manifest: dict) -> str:
+def judgment_asset(asset) -> bool:
+    """资产是否属于判定面（B-rule-1，2026-12-21 产品裁决）。
+
+    新清单逐资产显式登记 `judgment`；旧清单缺该键时按 kind 保守回退：
+    `workflow`/`skill` 是指导性文档，其余非 `release_only` 资产默认进入判定面。
+    """
+    if not isinstance(asset, dict):
+        return False
+    if isinstance(asset.get("judgment"), bool):
+        return asset["judgment"]
+    if asset.get("target_class") == "release_only":
+        return False
+    return asset.get("kind") not in ("workflow", "skill")
+
+
+def compute_judgment_digest(manifest: dict) -> str:
+    """判定面规则摘要：只覆盖实际影响 Check/门禁判定的机器资产与清单规则数据。
+
+    `rules_digest` 仍是整个发行包的完整性身份（含 workflow/skill 文档字节）；
+    本摘要供运行期 effective_rule_version 与规则类回执匹配，避免指导文档错字
+    触发旧 Check/回执失效。输入排除两个摘要自身，避免自指。
+    """
+    raw_assets = manifest.get("assets") or []
+    if any(not isinstance(entry, dict) for entry in raw_assets):
+        raise ValueError("asset entry is not an object")
     assets = sorted(
-        manifest.get("assets") or [],
+        [entry for entry in raw_assets if judgment_asset(entry)],
+        key=lambda entry: (
+            entry.get("source_path", "").encode("utf-8"),
+            entry.get("target_class", "").encode("utf-8"),
+            (entry.get("target_relative") or "").encode("utf-8"),
+        ),
+    )
+    steps = sorted(manifest.get("required_steps") or [], key=lambda entry: entry.get("id", "").encode("utf-8"))
+    payload = {
+        "schema_version": manifest.get("schema_version"),
+        "compatibility_without_rule_digests": _compat_without_rule_digests(manifest.get("compatibility")),
+        "assets": assets,
+        "required_steps": steps,
+        "template_markers": manifest.get("template_markers"),
+        "gitignore_managed": manifest.get("gitignore_managed"),
+    }
+    return records.H("wf-judgment-rules-v1", payload)
+
+
+def compute_rules_digest(manifest: dict) -> str:
+    raw_assets = manifest.get("assets") or []
+    if any(not isinstance(entry, dict) for entry in raw_assets):
+        raise ValueError("asset entry is not an object")
+    assets = sorted(
+        raw_assets,
         key=lambda entry: (
             entry.get("source_path", "").encode("utf-8"),
             entry.get("target_class", "").encode("utf-8"),
@@ -95,6 +149,7 @@ def installed_asset_entries(manifest: dict, installation: dict, root: str) -> li
                     "target_relative": relative,
                     "kind": asset.get("kind"),
                     "executable": bool(asset.get("executable")),
+                    "judgment": judgment_asset(asset),
                     "exists": exists,
                     "digest": records.file_digest(target) if exists else None,
                 }
@@ -112,8 +167,28 @@ def installed_asset_entries(manifest: dict, installation: dict, root: str) -> li
 
 
 def effective_rule_version(manifest: dict, installed_entries) -> str:
-    rules_digest = (manifest.get("compatibility") or {}).get("rules_digest") or compute_rules_digest(manifest)
-    return records.H("wf-effective-rules-v1", {"rules_digest": rules_digest, "installed_assets": installed_entries})
+    judgment_digest = ((manifest.get("compatibility") or {}).get("judgment_digest")
+                       or compute_judgment_digest(manifest))
+    by_target = {}
+    for asset in manifest.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("target_relative"):
+            by_target[(asset.get("target_relative"), asset.get("kind"))] = judgment_asset(asset)
+    surface = []
+    for entry in installed_entries or []:
+        if not isinstance(entry, dict):
+            continue
+        if "judgment" in entry:
+            included = bool(entry.get("judgment"))
+        else:
+            included = by_target.get((entry.get("target_relative"), entry.get("kind")), True)
+        if not included:
+            continue
+        surface.append({key: value for key, value in entry.items() if key != "judgment"})
+    surface.sort(key=lambda entry: (
+        str(entry.get("root_ref") or "").encode("utf-8"),
+        str(entry.get("target_relative") or "").encode("utf-8")))
+    return records.H("wf-effective-rules-v2", {
+        "judgment_digest": judgment_digest, "installed_assets": surface})
 
 
 def required_steps(manifest: dict) -> list:

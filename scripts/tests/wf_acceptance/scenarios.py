@@ -4041,9 +4041,18 @@ def m18_review_in_flight_recheck(env):
                          "--main-review", rel)
     H.check("wf-finish" in (decided.next or ""),
             f"原轮判定后应可收工，实际 {decided.next!r}")
+    # A2（2026-12-21）：通过后再发起空新轮（尚未导入报告/主会话复核/判定）不使旧 pass 失效
+    empty_launch = project.wf("review-launch", "--task", task_id,
+                              "--implementation-cli", "dsh")
+    H.check(int(empty_launch.fact("round") or 0) > int(round_no),
+            f"空新轮应递增轮次：{empty_launch.fact('round')}")
+    after_empty = project.wf("status", "--task", task_id)
+    conclusion = ((after_empty.facts.get("repair_scope") or {}).get("conclusion") or {})
+    H.check(conclusion.get("binding") is True,
+            f"空新轮不应使旧 pass 失去绑定：{conclusion}")
     archived = H.archive(project, task_id, draft_name="finish.json")
     H.expect_equal(archived.facts.get("terminal"), "normal", "审查在途 + 复检后的归档终态")
-    return "审查在途 → 同内容复检继续原轮 → 换上下文判定 → 归档"
+    return "审查在途 → 同内容复检继续原轮 → 换上下文判定 → 空新轮不改旧 pass 绑定 → 归档"
 
 
 # ------------------------------------------------- 完整多步骤业务工作流（§七.6）
@@ -13400,7 +13409,8 @@ def u07_landed_business_record_recovery(env):
 
 
 def u08_check_log_ignore_recovery(env):
-    """F08：默认不忽略与显式忽略 check-logs 环境下恢复行为一致且不默默扩大固定集合。"""
+    """F08：B-log-1 起 check-logs 默认由托管忽略段排除；显式忽略环境行为一致，
+    同内容重检可沿用原决定，不默默扩大固定集合。"""
     summaries = []
     for env_name, ignore_logs in (("default", False), ("ignored", True)):
         for variant in ("same", "changed"):
@@ -13416,7 +13426,8 @@ def u08_check_log_ignore_recovery(env):
             log1 = (check1.fact("commands") or [{}])[0].get("evidence_ref")
             H.check(log1, "U08：初检必须产生日志引用")
             ignored = project.git("check-ignore", "-q", log1, check_ok=False).returncode == 0
-            H.expect_equal(ignored, ignore_logs, f"U08 {env_name}：夹具忽略环境必须真实")
+            H.expect_equal(ignored, True,
+                           f"U08 {env_name}：check-logs 必须默认被托管忽略段排除")
             rel_a = f".wf/.runtime/drafts/{task_id}/finishA.json"
             draft_a = project.wf("archive", "--task", task_id, "--draft", "--out", rel_a)
             dec_a = project.fill_draft(draft_a.fact("written") or rel_a, "确认收工")
@@ -13468,51 +13479,22 @@ def u08_check_log_ignore_recovery(env):
                 final = project.wf("archive", "--task", task_id, "--from-draft", dec_b,
                                    "--quote", "确认收工", "--source", "human:tester")
                 result = final
-            elif ignore_logs:
-                H.expect_equal(old.code, "WF_OK",
-                               "U08 ignored same：忽略日志时同内容重检可沿用原决定")
-                result = old
             else:
-                H.expect_equal(old.code, "WF_RECORD_INVALID",
-                               "U08 default same：不忽略日志时新增日志不得默默纳入旧计划")
-                H.check("draft" in (old.next or ""),
-                        f"U08 default same：必须给重新草稿确认出口：{old.next!r}")
-                H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head_before,
-                               "U08 default same：旧决定拒绝不得提交")
-                still = _read_json(project, f"{_u_task_directory(project, task_id)}/task.json")
-                still_fixed = dict((((still.get("pending_operation") or {}).get("plan") or {})
-                                    .get("segments") or {}).get("record", {}).get("files") or {})
-                H.expect_equal(still_fixed, old_fixed,
-                               "U08 default same：拒绝时不得默默扩大旧固定记录集合")
-                final = project.wf("archive", "--task", task_id, "--from-draft", dec_b,
-                                   "--quote", "确认收工", "--source", "human:tester")
-                result = final
+                H.expect_equal(old.code, "WF_OK",
+                               f"U08 {env_name} same：同内容重检可沿用原决定")
+                result = old
             H.expect_equal((result.facts.get("archive_persisted") or {}).get("persisted"),
                            True, f"U08 {env_name} {variant}：恢复后必须持久化")
             record_rel = _archived_record_rel(project, task_id)
             record = _read_json(project, f"{record_rel}/task.json")
             fixed = record.get("archive_record_files") or {}
             head_paths = _git_lines(project, "ls-tree", "-r", "--name-only", "HEAD")
-            if ignore_logs:
-                H.check(not any("check-logs/" in key for key in fixed),
-                        f"U08 ignored {variant}：固定映射不得包含忽略日志：{fixed}")
-                H.check(not any(f"{record_rel}/check-logs/" in path for path in head_paths),
-                        f"U08 ignored {variant}：HEAD 不得包含忽略日志")
-            else:
-                H.check(f"check-logs/{suffix2}" in fixed,
-                        f"U08 default {variant}：固定映射必须包含当前 Check 日志：{sorted(fixed)}")
-                H.check(f"check-logs/{suffix2}" not in old_fixed,
-                        f"U08 default {variant}：旧计划固定集合在确认前不得含新增日志：{sorted(old_fixed)}")
-                if variant == "same":
-                    H.check(f"check-logs/{suffix1}" in old_fixed,
-                            f"U08 default same：旧计划固定集合应包含首次日志：{sorted(old_fixed)}")
-                    H.check(f"check-logs/{suffix1}" in fixed,
-                            f"U08 default same：重新确认的固定集合应绑定当前目录全部未忽略日志：{sorted(fixed)}")
-                H.check(any(path.endswith(f"check-logs/{suffix2}") for path in head_paths),
-                        "U08 default：新固定集合的当前日志必须入库")
-                if variant == "same":
-                    H.check(any(path.endswith(f"check-logs/{suffix1}") for path in head_paths),
-                            "U08 default same：重新确认后的当前目录日志随新决定入库")
+            H.check(not any("check-logs/" in key for key in old_fixed),
+                    f"U08 {env_name} {variant}：旧计划固定集合不得包含忽略日志：{sorted(old_fixed)}")
+            H.check(not any("check-logs/" in key for key in fixed),
+                    f"U08 {env_name} {variant}：固定映射不得包含忽略日志：{fixed}")
+            H.check(not any(f"{record_rel}/check-logs/" in path for path in head_paths),
+                    f"U08 {env_name} {variant}：HEAD 不得包含忽略日志")
             summaries.append(f"{env_name}/{variant}/{result.code}")
     return "F08：" + "、".join(summaries)
 

@@ -103,7 +103,7 @@ class ReviewStatusNextTest(unittest.TestCase):
         result = self._status(1)
         next_ = result["next"]
         self.assertIn("结论只读", next_)
-        self.assertIn("最新一轮（第 2 轮）", next_)
+        self.assertIn("当前记录结论属于第 2 轮", next_)
         self.assertNotIn("同轮重判", next_)
 
     def test_undecided_older_round_points_to_the_latest_round(self):

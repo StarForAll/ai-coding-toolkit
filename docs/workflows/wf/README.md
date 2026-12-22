@@ -18,8 +18,8 @@
 | 目标版本 | `0.0.92`（只有人主动要求时才改；本轮内容见 [round-history](analysis/round-history.md)）。**0.0.92**：系统级 `wf` 命令由最新正式 release 的稳定 `install.py` 附件启动、再取同一 release 的 wheel（`uv tool` / `pipx`，无版本参数），目标项目用 `wf install`（按命令自身版本）与 `wf upgrade`（取登记源默认分支最新发行），系统命令自身用 `wf self-upgrade` 升级、用 `wf self-uninstall`（预览 + `--apply`）卸载；用户面不再接受 `--release`/`--release-ref`/`--source`；`wf uninstall`/`wf repair` 转交已安装独立入口，运行期命令由 `wf` 定位并转交 `.wf/bin/wf.py`。 |
 
 `dev-manifest.json` 只登记资产清单、版本与必需标记，**不含手填字节哈希**；
-`scripts/build-wf-release.py` 与 `scripts/wf-dev-deploy.py` 按源文件字节现算 digest、模板标记与
-`rules_digest`，两者共用 `scripts/wf_release_common.py` 的同一份算法（同名函数），首轮锚点因此可复现。
+`scripts/build-wf-release.py` 与 `scripts/wf-dev-deploy.py` 按源文件字节现算 digest、模板标记、
+`rules_digest` 与判定面 `judgment_digest`，两者共用 `scripts/wf_release_common.py` 的同一份算法（同名函数），首轮锚点因此可复现。
 
 ## 2. 工具与运行环境
 
@@ -48,14 +48,13 @@
   2026-11-23 人裁：不再有 `--platform`），解析出的**目标项目内**技能目录写入
   `installation.json.roots`（相对路径），平台名写入 `installation.platforms`——**平台清单即身份事实**；R93（commit `20e3ae8`）
   已删除 `--host-id`、`--verify-capability` 与 `installation.json.session_profile`，不要按旧口径描述它们。
-  目标已安装时的处理（`install.py` 与开发态工具同形）：**重跑 = 补齐/核对**——缺的落点与
-  hook 条目只补不改（取写权、产回执）、内容被本地改过则拒绝并指向升级、全一致则只读核对；
+  目标已安装时的处理（`install.py` 与开发态工具同形）：**重跑 = 补齐/核对**——缺的落点只补不改（取写权、产回执）、内容被本地改过则拒绝并指向升级、全一致则只读核对；
   **没有"追加平台"这一步**（安装已面向全部平台）。跨版本在目标项目运行系统级
   `wf upgrade`（预览）→ `wf upgrade --apply`；系统命令解析最新发行后把该发行根
   `install.py --upgrade` 拉起。开发态工具不按新装覆盖。
 - 作者机工具（build/dev-deploy/wheel/attach）：仅标准库、在作者机运行、**不进入项目发行清单**。用户入口是系统级 `wf` 命令；
   发行根里的 `install.py` 是它拉起、在目标项目实际应用的入口，按
-  `target_class=release_only` 计入 `rules_digest`。
+  `target_class=release_only` 计入 `rules_digest`，但不计入判定面 `judgment_digest`/运行期规则版本。
 
 运行环境：Python ≥ 3.11；Linux 本机普通文件系统；目标侧其余要求见清单 `compatibility`。
 
@@ -83,11 +82,11 @@
 现在同一条义务有可执行核对：
 
 ```bash
-python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y   # 七项只读核对
+python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y   # 只读核对
 ```
 
 核对项：tag 存在且解析到提交；源码树重建 == 工作树发行树；tag 提交内的发行树与工作树逐字节相同；tag 提交内 `docs/workflows/wf-cli/` 存在且版本动态解析到同一清单、入口为 `wf = wf_cli.main:entry`
-（含"只在工作树多出来的发行文件"）；清单 `version`；本文「目标版本」行；重算 `rules_digest`。
+（含"只在工作树多出来的发行文件"）；清单 `version`；本文「目标版本」行；重算 `rules_digest` 与判定面 `judgment_digest`（新清单）。
 `scripts/release-wf.py` 在本地创建 tag 前运行同一脚本；普通 pre-push 钩子不再处理 wf tag
 （普通分支推送与"先提交后打 tag"的顺序不受影响）。`verify-wf-release.py` 只报事实与出口，不创建、不修改、不删除 tag；它不检查 Forgejo release 附件，第 5 步负责把系统命令 wheel 附加到 release。
 **"忘记打 tag"不再由 git hook 拦**：普通推送不处理 wf tag；发布入口是
@@ -102,7 +101,7 @@ python3 scripts/verify-wf-release.py --version 0.x.y --ref refs/tags/wf-v0.x.y  
 - 同一源树应**字节复现**发行根：`python3 scripts/build-wf-release.py --verify`。
 - 令牌实现不得漂移：`--verify-token-parity`（作者侧行为比对 + 共享块比对）。
 - 发行资产内部内容：`--verify` 的临时重建会核对资产摘要并拒绝测试专用符号，不再只查资产路径。
-- 清单 `compatibility.rules_digest` 由 `H("wf-rules-v1", …)` 计算，安装器会重算并与声明值比对；
+- 清单 `compatibility.rules_digest` 由 `H("wf-rules-v1", …)` 计算，保留完整发行包完整性；`compatibility.judgment_digest` 由 `H("wf-judgment-rules-v1", …)` 只算判定面资产与规则数据（workflow/skill 指导文档变化不影响运行期 Check/规则类回执）；安装器会重算并分别与声明值比对；
   不一致按 `WF_RELEASE_CONFLICT` 拒绝投放。
 
 ## 5. 首发与升级步骤（人执行）

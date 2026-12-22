@@ -286,6 +286,8 @@ class ManagedGitignoreDerivedFilesTest(unittest.TestCase):
         lines = wf_release_common.GITIGNORE_MANAGED["lines"]
         self.assertIn("/.wf/**/__pycache__/", lines)
         self.assertIn("/.wf/**/*.pyc", lines)
+        self.assertIn("/.wf/tasks/**/check-logs/", lines,
+                      "B-log-1：Check 日志默认由托管忽略段排除")
         # 不越界：只忽略 .wf 内的派生文件
         for line in lines:
             self.assertTrue(line.startswith("/.wf") or line == "/.wf-lock", line)

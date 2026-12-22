@@ -669,7 +669,8 @@ class RepairScopeTest(unittest.TestCase):
                                       "decided_at": "2026-11-11T02:00:00Z"}]
         self.assertEqual(review.latest_decision(task, 1)["verdict"], "pass")
 
-    # 36 + 51：失效判定唯一落点是 binding 的**轮次**校验（2026-12-11：CLI 变化不再是理由）
+    # 36 + 51：失效判定唯一落点是 binding 的轮次/证据校验（2026-12-11：CLI 变化不再是理由；
+    # 2026-12-21 A2：空新轮不使旧 pass 失效，新轮有记录证据才拒绝）
     def test_36_invalidation_only_in_binding(self):
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/review.py").read_text(encoding="utf-8")
         self.assertNotIn('result_now["verdict"] = "invalidated"', source)
@@ -679,9 +680,41 @@ class RepairScopeTest(unittest.TestCase):
         task["reviews"]["last_round"] = 2
         with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
             binding = gates.review_binding(self.ctx, task)
+        self.assertTrue(binding["binding"], binding)
+        self.assertEqual(binding["blockers"], [])
+        self.assertEqual(binding["facts"].get("basis"), "evidence_free_relaunch")
+        self.assertEqual(task["reviews"]["result"]["verdict"], "pass")
+
+    def test_36c_new_round_with_evidence_still_invalidates_old_pass(self):
+        task = make_task(self.root, complexity="complex", verdict="pass",
+                         launches=[launch(1, "codex"), launch(2, "pi")])
+        task["reviews"]["last_round"] = 2
+        task["reviews"]["imported"].append({
+            "round": 2, "slot": "pi", "agent": "pi",
+            "report_path": "review/round-2/review-pi.md",
+            "report_digest": "sha256:" + "2" * 64,
+            "anchor": {"check_id": CHECK_ID, "check_anchor": ANCHOR}})
+        with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
+            binding = gates.review_binding(self.ctx, task)
         self.assertFalse(binding["binding"])
         self.assertEqual(binding["blockers"], ["stale_round"])
+        self.assertEqual(binding["facts"].get("latest_evidence_rounds"), [2])
         self.assertEqual(task["reviews"]["result"]["verdict"], "pass")
+
+    def test_36d_main_review_or_disposition_is_new_round_evidence(self):
+        for key, entry in (
+                ("main_reviews", {"round": 2, "verdict": "pass"}),
+                ("dispositions", {"round": 2, "finding_id": "f1", "decision": "resolved"})):
+            with self.subTest(key=key):
+                task = make_task(self.root, complexity="complex", verdict="pass",
+                                 launches=[launch(1, "codex"), launch(2, "pi")])
+                task["reviews"]["last_round"] = 2
+                task["reviews"].setdefault(key, []).append(entry)
+                with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
+                    binding = gates.review_binding(self.ctx, task)
+                self.assertFalse(binding["binding"])
+                self.assertEqual(binding["blockers"], ["stale_round"])
+                self.assertEqual(binding["facts"].get("latest_evidence_rounds"), [2])
 
     # 36b：实施 CLI 变化本身不再使旧结论失效
     def test_36b_cli_change_alone_does_not_invalidate(self):
@@ -909,7 +942,23 @@ class SkillDocTest(unittest.TestCase):
         self.assertIn("你的否定只清 C2", loop)
         self.assertIn("stale_extra", loop)
         self.assertIn("不决定发起资格", loop)
-        self.assertIn("只核**结论属于最新已发起轮**", loop)
+        self.assertIn("核结论绑定当前 Check 且属于有效轮", loop)
+
+    def test_d_implementation_agency_principle_and_validation_order(self):
+        repo = REPO
+        design = (repo / "docs" / "workflows" / "wf-framework-design.md").read_text(encoding="utf-8")
+        mechanism = (repo / "docs" / "workflows" / "wf-framework-mechanism.md").read_text(
+            encoding="utf-8")
+        self.assertIn("实施/修正主体原则", design)
+        self.assertIn("实施/修正主体原则", mechanism)
+        self.assertIn("审查 agent", design)
+        code_review = self.text("wf-code-review")
+        self.assertIn("验证结果是证据", code_review)
+        self.assertIn("--prepare", code_review)
+        self.assertIn("--finalize", code_review)
+        self.assertNotIn("结论必须先于正式结果固定", code_review)
+        help_text = str(cli.COMMAND_HELP["task-check"].get("args") or {})
+        self.assertIn("验证退出码/外部 review 报告不自动推导", help_text)
 
     def test_53_timing_table(self):
         action = self.text("wf-review-action")

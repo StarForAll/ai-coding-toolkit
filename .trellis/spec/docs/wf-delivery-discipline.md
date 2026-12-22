@@ -8,8 +8,9 @@
 > 报告明确拒绝，`--minimal`/`--full`/`--single-reviewer-acceptance` 已删除）。不声明审查份数或槽位；
 > `reviewers` 与旧 `slots` 仅作请求形状兼容，新轮 `slots=[]`，报告文件名 `review-<agent>.md` 即身份，
 > 按实际到达的报告判定；人数、是否换 CLI、署名与实施 CLI 相同只进 `facts.advisory`，不阻断判定也不构成
-> 完成前门禁。复杂任务仍有实际审查 pass 或人签豁免的 T4 要求。**结论只属于最新已发起轮**
-> （`reviews.last_round`）：正式 `review-launch` 发起新轮后旧 pass 不再绑定当前轮，旧轮重判被拒；
+> 完成前门禁。复杂任务仍有实际审查 pass 或人签豁免的 T4 要求。**结论只属于最新已发起轮，空新轮例外（A2，2026-12-21）**
+> （`reviews.last_round`）：正式 `review-launch` 发起空新轮（该轮及中间新轮无已导入报告、主会话复核、判定或处置记录）
+> 不使旧 pass/豁免失效；新轮一旦有记录证据，旧 pass 不再绑定当前对象，旧轮重判仍被拒；已导入 blocking 仍由全历史 C2 阻断。
 > 这是现行产品裁决，不因“只追加报告/顺手复用”放宽。材料是纯派生数据、锚点是唯一新鲜度门禁；
 > 材料 manifest/身份五态已于 2026-12-12 整体退役，旧章节中的相关描述以 §29/§31/§32 为准。
 >
@@ -21,13 +22,21 @@
 > AI 判断；只有项目明确规则要求审查时才强制。**机械修订可由 AI 记录等价理由**并衔接快照，
 > 只有目标/约束/验收/授权/触碰面实质变化才回 Plan 重批。重复失败计数与阈值提醒
 > （`debug_repeat`/`debug_repeat_threshold`）已退役，旧配置键按 legacy 忽略。旧
-> `wf-session-identity.py` host hook 专用安装/卸载/运行态分类链已移除；`wf` 不与 Trellis
+> `wf-session-identity.py` host hook 专用安装/卸载/运行态分类链已移除；`host_hook` 通用资产类、`platform` 键与 `.codex/hooks.json` 维护逻辑也已彻底删除（H1，2026-12-21），旧 `host_hook_entries` 字段原样保留但不消费。`wf` 不与 Trellis
 > 共存，首次接入清理前阻断是设计预期。在途 initialize/bootstrap 是项目级单任务前置，创建
 > 其他任务（即使无关）须先满足当前接入任务前置（同一时间不得并行建第二份初始化/接入任务）。
 > **维护标记已简化（2026-12-21，B 方案）**：`.wf/.runtime/maintenance.json` 只分
 > normal/pending/corrupt；删除 active/interrupted/unknown 四态与 pid/boot_id 存活探测。
 > 标记存在即 pending，同 kind 维护命令重跑续做，其他入口走 repair 清理；旧 schema=1 的 done
 > 标记按 normal 兼容。spec 读取/输出码点预算逻辑不变。
+> **其余 2026-12-21 产品裁决**：B-log-1——Check 日志默认留运行态（`.gitignore` 托管段排除 `/.wf/tasks/**/check-logs/`），
+> 只记摘要、显式 `--include-check-logs` 才强制纳入；托管段随清单升级时，仅当当前段精确等于上一安装清单登记的段才整段重写并记 `.gitignore` 前后摘要，其他差异按偏离交人；B-rule-1——`rules_digest` 保留完整发行包身份，
+> 新增判定面 `judgment_digest` 与 `effective_rule_version=H("wf-effective-rules-v2", ...)` 只覆盖判定面资产
+> （workflow/skill 指导文档字节变化不使旧 Check/规则类回执失效）；D-B——设计稿 §6.5 新增「实施/修正主体原则」，
+> 复杂任务推荐验证先行两段式（`--prepare` 取证 → 实施者自审 notes → `--finalize`），单段自审先行仍合法，
+> 验证结果是证据不是结论、自审结论由实施者填写；E1——`.wf-lock` 删除持锁者 pid/start 写入与存活探测，
+> 纯 flock 承担互斥，历史 holder 行只作兼容识别；H1——删除 `host_hook` 通用资产类；G1——专用人签
+> （`verify resolve`、`authorize record`、review gap/waiver、`review-accept-unknown` 等）仍保持既有 `by/quote` 要求。
 
 ---
 
@@ -1065,7 +1074,7 @@ verdict = "fail" if open_blocking else "pass"
    **注意顺序**：改脚本字节会让 `full/candidate-audit.json` 里该单元的 `script_sha256` 失效，
    而重生成审计需要"已提交候选 + 重跑 candidate 模式"——不要手改审计记录来迁就断言。
 
-3. **部署面 ≠ 文件字节**。资产类若把内容写进宿主的共享配置文件（如 `host_hook` → `.codex/hooks.json`），
+3. **部署面 ≠ 文件字节**。资产类若把内容写进宿主的共享配置文件（历史 `host_hook` → `.codex/hooks.json`，该资产类已按 H1 彻底退役），
    自检只核文件 digest 会在"落点/命令串变了但脚本没变"时继续报绿，已升级项目带着失效条目运行。
    做法：部署面有独立条目时，自检同时核**条目存在与关键字段值**；升级路径要有同一判定
    （`plan_*` 只读判定 + `apply_*` 落地），并在**写入资产之前**把冲突整批拒掉；
@@ -1533,7 +1542,7 @@ for run, path in runs_mod.iter_runs(root):
 
 - **双轴分级（设计稿 §1.3）**：`plan.complexity=="complex"` → `task-check` 必须有 `--review-notes`（缺 `WF_RECORD_INVALID`；传 `--self-review` 直接 `WF_USAGE_INVALID`）。
   `complexity=="light"` → 不要求 notes：`--self-review "<一句>"` 合成两轴 `pass`+basis，记 `internal_review.mode="inline"`；都不给记 `{"mode":"not_required","complexity":"light"}`，`validate_check_result` 与 Check 结果均接受。未知/缺省 complexity 仍按严格（要求 notes）。
-  `--review-notes` 与 `--self-review` 互斥；`--prepare` 两者都不消费（定稿时给）。
+  `--review-notes` 与 `--self-review` 互斥；`--prepare` 两者都不消费（定稿时给）。复杂任务推荐验证先行两段式（`--prepare` 取证 → 实施者自审写 notes → `--finalize --review-notes`），单段自审先行同样合法；验证结果是证据不是自审结论，`standard`/`requirement` 结论与 `basis` 由实施者填写，机制、验证退出码与外部报告不自动填充/推导（设计稿 §6.5「实施/修正主体原则」）。
 - **授权最小记录**：`authorize record` 成功后向 `task.json` 追加 `authorizations[]`；条目字段严格 `action/paths/content_digest/quote/at/by`，值取**脱敏副本**（`authorize.minimal_entry()`），不取人的原始决定。授权原件 `authorization-<action>.json` 仍是审计凭证；`authorize show` 的 facts 增 `entries`。
 - **`identity_path` 已删除**：`protocol/thresholds.json`、`config.DEFAULTS`、`value_of`、`Context.identity_path` 均无该键；旧配置含它时按未知键忽略，不报错。
 - **最小审查报告（当前唯一协议）**：报告首行 `<!-- wf-review-agent:v1 status=in-progress|done -->`，次行 `<!-- wf-review-report:v1 -->`，随后 JSON 块 `protocol=wf-review-min-v1`，字段至少含 `task-id`/`round`/`check-anchor`/`read-scope`/`verdict`/`findings`（`read-scope` 仓库相对、不得与本轮 launch 排除面交叠；`axes` 可选，未声明轴=未覆盖）。旧五轴骨架与 `wf-review-v1` 已退役并明确拒绝；当前协议忽略多余的 `excluded-scope`，报告文件名 `review-<agent>.md` 即身份，不声明份数/槽位；人数、是否换 CLI、署名与实施 CLI 相同只进 `facts.advisory`，不阻断判定。`review-import` 按当前最小协议核对结构、锚点、覆盖与 blocking，不再有 `materials.identity`/五态身份或 `--minimal`/`--full` 兼容旗标。
@@ -1761,8 +1770,7 @@ for run, path in runs_mod.iter_runs(root):
   只读兼容，不参与等待/判定，也不产生 `slots_not_arrived` 或“等齐槽位后再判定”提示；报告来几份按几份判定。
   材料是纯派生数据、锚点是唯一新鲜度门禁；主会话复核最小形态（`adopt` + `verdict` + blocking 处置）已是当前默认，
   不再保留材料五态身份机或要求全量表单。
-- **锁文件持锁者事实是活实现**：`stat_fields/stat_record/proc_state/proc_start` 服务 `_holder_line()`（`WF_WRITER_BUSY` 诊断），
-  不要按“测试专用”删除；测试专用的读口 `holder_mark` 已删，r75/r76 直接读锁文件/`/proc`。
+- **锁只写固定标记、纯 flock 互斥（E1，2026-12-21）**：不再写入或探测持锁者 pid/start；`_holder_line()`、`_proc_start()`、`stat_fields/stat_record/proc_state/proc_start` 已删除。历史 `wf-lock-v1\nholder ...` 行只在 `recognizable_mark` 中兼容识别，取得锁后重写为裸标记；r75 断言持锁内容只有固定标记。
 - **发行树**：版本 bump 由人发起，同批改 README 目标版本 → `build-wf-release.py --version X` → 本地 tag/推送。
   开发轮只重建不推送；`--verify` 在重建后必须字节复现。
 
@@ -1861,7 +1869,7 @@ for run, path in runs_mod.iter_runs(root):
   未持久化映射 `WF_PERSISTENCE_FAILED`。`task-flow.md` 只保留 `task.archived` 一行。
 - **复杂度与审查降级**：`prefix-unexcluded` 返回 `hint`（`plan.complexity_hints`），只有
   `witnessed`/契约变化/unknown 提 complex；`implementation_cli` 可选、只进 advisory，
-  `review_binding` 只核“结论属于最新已发起轮”（`reviews.last_round`），CLI 变化不再使旧结论失效。
+  `review_binding` 核结论绑定当前 Check 且属于有效轮：等于最新已发起轮，或之后的空新轮（无记录证据）不使旧 pass 失效，新轮一旦有记录证据（imported/main_reviews/rounds/dispositions/unknown_acceptances）即不再绑定；CLI 变化不再使旧结论失效（A2，2026-12-21）。
 - **拒绝项与最小报告**：`out-of-scope` 只硬核 concept/文件名/覆盖旧正文；`## 既往请求`、行格式、
   `reason` 降为 warning（`out_of_scope_warnings` 进 `spec-update` facts）。最小审查报告新增
   `read-scope`（默认 `["materials"]`）与 `excluded-scope`，必填、仓库相对、不得与排除面交叠。
@@ -2018,8 +2026,7 @@ for run, path in runs_mod.iter_runs(root):
 - **只读动作不进 control 步骤**：`definition validate` 不写 action、不落记录，是只读校验而非控制步骤——流程文档不要给它
   `control.* [record]` 标题（否则读者会以为存在一个不存在的机械门禁）。退役一个写型动作时同批重判它是否仍是控制步骤。
 - **自含脚本的共享块靠机检同源**：`install.py`/`bin/repair.py`/`bin/uninstall.py` 各自持有副本（发行约束，不合并），
-  但 `preview_confirmation`/`maintenance_acquire`/`maintenance_release`/`_proc_start` 必须逐字一致，由
-  `build-wf-release.py --verify-token-parity` 的源文本比对拦住；`writer.*` 是开发者工具面（`scripts/wf-dev-deploy.py` 消费），
+  但 `preview_confirmation`/`maintenance_acquire`/`maintenance_release`/`recognizable_mark` 必须逐字一致，由 `build-wf-release.py --verify-token-parity` 的源文本比对拦住；`writer.*` 是开发者工具面（`scripts/wf-dev-deploy.py` 消费），
   不参与该比对，也不当死代码删。
 - **系统入口要转发维护参数**：`--preview-digest` 这类新确认通道必须在系统命令的参数表/转发里同批接通
   （`docs/workflows/wf-cli/wf_cli/main.py` 的 `_parse_flags`、`commands.installer_command`/`independent_command`、

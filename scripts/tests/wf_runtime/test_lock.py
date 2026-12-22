@@ -21,11 +21,20 @@ class LockContractTest(unittest.TestCase):
         try:
             with open(self.path, "rb") as stream:
                 content = stream.read()
-            # 首行是固定标记；其后是持锁者事实行（供只读存活探测）
-            self.assertTrue(content.startswith(lock.LOCK_MARK))
-            self.assertIn(b"holder pid=", content)
+            # E1（2026-12-21）：锁内容固定为标记，不再写 pid/start 诊断行
+            self.assertEqual(content, lock.LOCK_MARK)
         finally:
             handle.release()
+        with open(self.path, "rb") as stream:
+            self.assertEqual(stream.read(), lock.LOCK_MARK)
+
+    def test_legacy_holder_mark_is_accepted_and_rewritten_to_bare_mark(self):
+        legacy = lock.LOCK_MARK + b"holder pid=123 start=456\n"
+        with open(self.path, "wb") as stream:
+            stream.write(legacy)
+        with lock.acquire(self.root) as handle:
+            with open(self.path, "rb") as stream:
+                self.assertEqual(stream.read(), lock.LOCK_MARK)
         with open(self.path, "rb") as stream:
             self.assertEqual(stream.read(), lock.LOCK_MARK)
 

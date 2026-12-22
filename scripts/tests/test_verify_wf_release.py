@@ -44,13 +44,15 @@ MANIFEST = {
     "schema_version": 1,
     "version": VERSION,
     "assets": [{"source_path": "wf-release/bin/wf.py", "target_class": "project_wf",
-                "target_relative": ".wf/bin/wf.py", "kind": "bin", "required": True}],
+                "target_relative": ".wf/bin/wf.py", "kind": "bin", "required": True,
+                "judgment": True}],
     "required_steps": [{"id": "control.task.create", "round": 1}],
     "template_markers": [],
     "gitignore_managed": {"begin_marker": "# wf-managed-v1", "end_marker": "# wf-managed-end",
                           "lines": ["/.wf-lock"]},
     "compatibility": {"python_min": {"major": 3, "minor": 11}},
 }
+MANIFEST["compatibility"]["judgment_digest"] = wf_assets.compute_judgment_digest(MANIFEST)
 MANIFEST["compatibility"]["rules_digest"] = wf_assets.compute_rules_digest(MANIFEST)
 
 README_TEXT = "# wf 模块源树\n\n| 项 | 值 |\n|---|---|\n| 目标版本 | `%s` |\n" % VERSION
@@ -217,6 +219,17 @@ class VersionDriftCase(GitCase):
         item = self.check(result, "rules_digest")
         self.assertFalse(item["ok"])
         self.assertEqual(item["facts"]["recomputed"], MANIFEST["compatibility"]["rules_digest"])
+
+    def test_judgment_digest_mismatch(self):
+        manifest = json.loads(json.dumps(MANIFEST))
+        manifest["compatibility"]["judgment_digest"] = "sha256:" + "0" * 64
+        self.write_release(manifest=manifest)
+        self.commit("judgment digest drift")
+        self.tag()
+        result = self.verify()
+        item = self.check(result, "judgment_digest")
+        self.assertFalse(item["ok"])
+        self.assertEqual(item["facts"]["recomputed"], MANIFEST["compatibility"]["judgment_digest"])
 
     def test_source_rebuild_check_is_injected_not_stubbed_away(self):
         self.tag()

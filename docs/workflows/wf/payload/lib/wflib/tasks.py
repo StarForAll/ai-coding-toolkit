@@ -6254,11 +6254,18 @@ def check_next_hint(task, check, ctx=None):
                         "请确认这是另一次独立审查（换人/换会话）；判定本身不因它被拒，"
                         "独立性事实见 review-status 的 advisory")
             if _binding and open_blocking:
-                hint += ("；已有绑定当前锚点的 pass 结论，但 blocking 仍未关闭——"
-                         "该轮判定后还需" + blocking_fix + "，才能" + protocol_mod.FINISH_NEXT)
+                hint = (f"第 {_open_round} 轮审查仍在进行且锚点未变（同内容重验）；"
+                        "已有绑定当前锚点的 pass 结论（第 %s 轮；空新轮不改变绑定），"
+                        "但 blocking 仍未关闭——先" % (_result.get("round") or "?")
+                        + blocking_fix + "，才能" + protocol_mod.FINISH_NEXT
+                        + "；新轮若导入报告/主会话复核/判定，旧 pass 将不再绑定")
                 mentions_blocking = True
             elif _binding:
-                hint += "；已有绑定当前锚点的 pass 结论，该轮判定后即可" + protocol_mod.FINISH_NEXT
+                hint = (f"第 {_open_round} 轮审查仍在进行且锚点未变（同内容重验）；"
+                        "已有绑定当前锚点的 pass 结论（第 %s 轮；空新轮不改变绑定）："
+                        "现在也可由人调用" % (_result.get("round") or "?") + protocol_mod.FINISH_NEXT
+                        + "；第 %s 轮一旦有报告/主会话复核/判定，旧 pass 不再绑定，须按新轮结果处理"
+                        % _open_round)
         elif _binding:
             if open_blocking:
                 hint = ("已有审查结论绑定当前内容锚点，但 blocking 仍未关闭：先"
@@ -6290,7 +6297,7 @@ def check_next_hint(task, check, ctx=None):
             hint = ("复杂任务：先 review-launch 发起一轮审查（reviewer 侧 skill `wf-review`），"
                     "导入/判定通过后再" + protocol_mod.FINISH_NEXT + export_note)
             if _superseded_rounds:
-                hint += ("；第 %s 轮未判定但已被最新轮取代（结论只属于最新轮），"
+                hint += ("；第 %s 轮未判定但已被最新轮取代（旧轮不能重判），"
                          "只可显式留档，不要继续它"
                          % "、".join(str(r) for r in sorted(_superseded_rounds)))
             if open_blocking:
@@ -10368,11 +10375,10 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
             continue
         add_targets.append(item)
     add_targets = sorted(set(add_targets))
-    # 2026-12-05 人裁（E-2）：**可选**。默认尊重用户 `.gitignore`，只有显式
-    # `--include-check-logs` 才把最后一轮 Check 日志 `git add -f` 越过 ignore；
+    # 2026-12-21 B-log-1：**可选**。check-logs 默认由托管忽略段排除（留运行态、只记摘要），
+    # 只有显式 `--include-check-logs` 才把最后一轮有效 Check 日志 `git add -f` 纳入记录组；
     # 无论哪种都不改 `.gitignore`、不触发规则文件确认（该确认已退役）。历史轮次始终按 log_digest 可核、原文不入库。
-    # 已声明的代价：默认路径下 `evidence_ref` 指向的日志可能不入库，归档后该引用悬空——
-    # 人已知情选择可选语义（2026-12-04 的"强制入库"人裁由此被显式取代）。
+    # 已声明的代价：默认路径下 `evidence_ref` 指向的日志不入库，归档后该引用悬空；需要留档时显式强制纳入。
     force_set = set()
     for item in (force_paths or []):
         try:
@@ -12598,8 +12604,8 @@ def cmd_archive(ctx, args):
             next_ += ("；记录目录内有 " + str(len(_record_ignored)) + " 个文件被 gitignore 排除："
                       + ("**最后一轮 Check 日志将随记录提交（已给 --include-check-logs）**；"
                          if _forced else
-                         "**最后一轮 Check 日志不会入库**（默认尊重 .gitignore，含全局/上层排除规则；"
-                         "要强制纳入加 `--include-check-logs`，或由人取消忽略）；")
+                         "**最后一轮 Check 日志不会入库**（默认由托管忽略段排除，只记摘要；"
+                         "要强制纳入加 `--include-check-logs`）；")
                       + "更早轮次按 log_digest 可核、原文不入库")
         if _commit_pending:
             next_ += ("；提交授权待签：按草稿的提交路径写 `choice=commit` 决定后以 --decision 正式归档，"
@@ -13120,7 +13126,7 @@ def cmd_archive(ctx, args):
                                 task_id, decision_path=decision_path, from_draft=from_draft,
                                 quote=quote, source=source,
                                 include_check_logs=args.flag("--include-check-logs")),
-                            "若确认当前记录内容（例如重新 Check 产生了新的 check-logs）："
+                            "若确认当前记录内容变化（例如显式强制的 check-logs 成员变化）："
                             f"重新运行 `archive --task {task_id} --draft --out <新草稿>`，"
                             "由人确认后以 `--from-draft <新草稿> --quote <原话> --source human:<来源>` 归档",
                         ]
@@ -13402,7 +13408,7 @@ def cmd_archive(ctx, args):
         _final_next += ("；记录目录内有 " + str(len(_final_ignored)) + " 个文件被 gitignore 排除（"
                         + ("**最后一轮 Check 日志已强制入库**；"
                            if _forced else
-                           "**最后一轮 Check 日志未入库**（未给 `--include-check-logs`，尊重 .gitignore）；")
+                           "**最后一轮 Check 日志未入库**（未给 `--include-check-logs`，默认托管忽略段排除）；")
                         + "更早轮次按 log_digest 可核，原文不入库；确需全量保留时由人取消忽略或另行授权提交）")
     if persisted.get("persisted"):
         _final_code = "WF_OK"

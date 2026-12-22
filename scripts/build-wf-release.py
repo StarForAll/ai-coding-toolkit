@@ -186,6 +186,7 @@ def build(version, destination_root, dev_manifest=None):
     verify_release_asset_contents(destination_root, manifest)
     from wflib import assets as wf_assets
 
+    manifest["compatibility"]["judgment_digest"] = wf_assets.compute_judgment_digest(manifest)
     manifest["compatibility"]["rules_digest"] = wf_assets.compute_rules_digest(manifest)
     verify_rules_digest_parity(manifest)
     manifest_path = os.path.join(destination_root, "wf-release.json")
@@ -243,13 +244,16 @@ def _load_installer():
 
 
 def verify_rules_digest_parity(manifest):
-    """install.py 自含一份 rules_digest 实现；打包时与运行时实现比对，防止分叉。"""
+    """install.py 自含 digest 实现；打包时与运行时实现比对，防止分叉。"""
     from wflib import assets as wf_assets
 
-    theirs = _load_installer().compute_rules_digest(manifest)
-    ours = wf_assets.compute_rules_digest(manifest)
-    if theirs != ours:
-        raise BuildError(f"rules_digest implementations diverge: install={theirs} runtime={ours}")
+    installer = _load_installer()
+    ours = None
+    for name in ("compute_rules_digest", "compute_judgment_digest"):
+        theirs = getattr(installer, name)(manifest)
+        ours = getattr(wf_assets, name)(manifest)
+        if theirs != ours:
+            raise BuildError(f"{name} implementations diverge: install={theirs} runtime={ours}")
     return ours
 
 
@@ -320,7 +324,7 @@ def verify_byte_reproduction():
 # 只比行为上必须同源的函数块；`PreviewToken` 类由上面的行为 parity 覆盖（两份类只差
 # 注释里的"与哪份一致"字样，按源文本比会变成噪声）。
 SHARED_BLOCKS = ("preview_confirmation", "maintenance_acquire", "maintenance_release",
-                 "_proc_start", "recognizable_mark")
+                 "recognizable_mark")
 
 
 def _shared_block(text, name):
@@ -332,7 +336,7 @@ def _shared_block(text, name):
 def verify_shared_blocks():
     """三份自含维护脚本的共享实现必须逐字一致（副本是发行约束，不是重复实现）。
 
-    只比双方都有的块：`_proc_start` 只在 repair/uninstall 出现（install 不需要）。
+    只比双方都有的块：三份自含脚本共有的预览确认、维护标记与锁标记识别。
     `preview_confirmation` 是 2026-12-11 新增的确认助手，同样绑"所批即所应用"；
     漂移会让其中一个入口接受另一个入口的确认口径。返回自报行，供 `--verify-token-parity` 输出。
     """

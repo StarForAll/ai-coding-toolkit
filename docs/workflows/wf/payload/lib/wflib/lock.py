@@ -1,6 +1,7 @@
-"""lock.py — 最小互斥与存活线索（机制稿 §4.1）。
+"""lock.py — 最小互斥（机制稿 §4.1）。
 
 锁对象固定为项目根 `.wf-lock`：只创建、不删除，内容固定 `wf-lock-v1\\n`。
+互斥完全由内核 flock 承担；不再写入/探测持锁者进程线索（E1，2026-12-21）。
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ class LockHandle:
         if self._released or self.fd is None:
             return
         try:
-            # 释放即撤销持锁者事实：保留标记行，避免陈旧 pid 被当成存活
+            # 释放即撤销历史持锁者事实（E1 起不再写入；保留裸标记，旧 holder 行不再出现）
             try:
                 os.lseek(self.fd, 0, os.SEEK_SET)
                 os.write(self.fd, LOCK_MARK)
@@ -90,13 +91,13 @@ def lock_path(root):
 
 
 def _read_mark(fd):
-    """读首段，用于判定标记；允许其后跟持锁者事实行。"""
+    """读首段，用于判定标记；兼容其后可能跟历史 holder 行。"""
     os.lseek(fd, 0, os.SEEK_SET)
     return os.read(fd, 256)
 
 
 def recognizable_mark(content):
-    """固定标记的前缀可补写；只有登记的 holder 行可以跟在完整标记后。"""
+    """固定标记的前缀可补写；兼容旧版留下的 holder 诊断行，下次取得锁时重写为裸标记。"""
     if LOCK_MARK.startswith(content):
         return True
     return (content.startswith(LOCK_MARK)
@@ -123,39 +124,11 @@ def mark_readable(root):
 
 
 def _write_mark(fd):
-    """写标记行；随后追加持锁者进程事实（供只读存活探测），不改标记本身。"""
+    """写固定标记；E1 起不再追加持锁者进程事实。"""
     os.lseek(fd, 0, os.SEEK_SET)
     os.write(fd, LOCK_MARK)
     os.ftruncate(fd, len(LOCK_MARK))
-    detail = _holder_line()
-    if detail:
-        os.write(fd, detail.encode("utf-8"))
     os.fsync(fd)
-
-
-def _holder_detail(path):
-    """锁忙时读真实持锁者（pid/start），不把等待者自己的 hint 冒充成持锁者。
-
-    2026-12-06 盲审 P2：`WF_WRITER_BUSY` 的消息此前写的是等待命令的 `holder_hint`
-    （如 `holder: task-curate`），并行时指向受害者自己，找不到真正阻塞的会话。
-    """
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
-            text = handle.read(256)
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith("holder "):
-            return line.strip()
-    return None
-
-
-def _holder_line():
-    try:
-        start = proc_start(os.getpid())
-    except Exception:
-        start = None
-    return f"holder pid={os.getpid()} start={start or 'unknown'}\n"
 
 
 def _open_exclusive(path):
@@ -184,9 +157,7 @@ def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
                 raise LockError(f"flock failed: {exc}") from exc
             os.close(fd)
             if time.monotonic() >= deadline:
-                detail = _holder_detail(path)
-                suffix = (f" ({detail})" if detail else
-                          f" (waiter: {holder_hint})" if holder_hint else "")
+                suffix = f" (waiter: {holder_hint})" if holder_hint else ""
                 raise LockBusy(f"lock busy{suffix}; waited {timeout:.1f}s", path)
             time.sleep(RETRY_INTERVAL_SECONDS)
             continue
@@ -237,49 +208,3 @@ def outside(handle, root, run, holder_hint=None):
         return run()
     finally:
         handle.adopt(acquire(root, holder_hint=holder_hint))
-
-# --------------------------------------------------------------------------
-# 存活探测（机制稿 §4.1：持锁标记 + 存活探测 + 人工确认）
-# --------------------------------------------------------------------------
-
-def stat_fields(raw):
-    """`/proc/<pid>/stat` 的唯一解析实现：从**最后一个** `)` 之后切分字段。
-
-    comm（第 2 字段）可含空格与括号（`prctl(PR_SET_NAME)` 允许），整行按空白切分会让
-    第 22 字段错位；授予与探测读同一字段必须走这里（2026-12-01 r1 审查 R1-01：两处解析
-    不一致时活持有者会被误判成 PID 复用）。返回 `{comm, state, ppid, session, tty_nr, start}`；
-    字段不足抛 ValueError（调用方按不可判处理）。
-    """
-    close = raw.rindex(")")
-    comm = raw[raw.index("(") + 1:close]
-    fields = raw[close + 2:].split()
-    if len(fields) <= 19:
-        raise ValueError("short stat line")
-    return {"comm": comm, "state": fields[0], "ppid": int(fields[1]),
-            "session": int(fields[3]), "tty_nr": int(fields[4]), "start": fields[19]}
-
-
-def stat_record(pid):
-    """读并解析 `/proc/<pid>/stat`；进程不存在抛 FileNotFoundError，读不到抛 OSError。"""
-    with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as handle:
-        return stat_fields(handle.read())
-
-
-def proc_state(pid):
-    """读 /proc/<pid>/stat 的三态事实：`(state, start)`，state ∈ running|gone|unknown。
-
-    `gone` 只表示内核明确回答"该 pid 不存在"（FileNotFoundError）；权限拒绝、/proc
-    不可读、字段不足都是 `unknown`——不可判不得当判死（2026-11-30 复核 F6）。
-    """
-    try:
-        record = stat_record(pid)
-    except FileNotFoundError:
-        return "gone", None
-    except (OSError, ValueError, TypeError):
-        return "unknown", None
-    return "running", record["start"]
-
-
-def proc_start(pid):
-    """该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段）；不可得返回 None。"""
-    return proc_state(pid)[1]

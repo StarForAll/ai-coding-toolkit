@@ -669,47 +669,19 @@ class UninstallHookMembersTest(unittest.TestCase):
     def test_legacy_uninstall_hook_entrypoint_is_removed(self):
         self.assertFalse(hasattr(self.uninstall, "remove_hooks_json_entry"))
 
-
-class HookMatcherTest(unittest.TestCase):
-    """九轮复审 b-4：matcher 也是触发条件，限定成 compact 等于会话启动不触发。"""
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(prefix="wf-w9-matcher-")
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
-        (self.root / ".codex/hooks").mkdir(parents=True)
-        (self.root / ".codex/hooks/wf-session-identity.py").write_text("# hook\n", encoding="utf-8")
-
-    def _hooks_path(self):
-        return self.root / ".codex/hooks.json"
-
-    def _command(self):
-        return install.host_hook_command(HOOK_REL)
-
-    def test_matcher_restricted_entry_is_conflict(self):
-        command = self._command()
-        self._hooks_path().write_text(json.dumps(
-            {"hooks": {"SessionStart": [{"matcher": "compact",
-                                          "hooks": [{"type": "command", "command": command,
-                                                     "timeout": 15}]}]}}), encoding="utf-8")
-        plan = install.plan_hooks_json(str(self.root), HOOK_REL, command)
-        self.assertEqual(plan["action"], "conflict")
-        self.assertEqual(plan["matcher"], "compact")
-
-    def test_matcher_restricted_entry_fails_self_check(self):
-        command = self._command()
-        self._hooks_path().write_text(json.dumps(
-            {"hooks": {"SessionStart": [{"matcher": "compact",
-                                          "hooks": [{"type": "command", "command": command,
-                                                     "timeout": 15}]}]}}), encoding="utf-8")
+    def test_host_hook_asset_class_is_fully_retired(self):
+        self.assertFalse(hasattr(install, "plan_host_hooks"))
+        self.assertFalse(hasattr(install, "host_hook_command"))
         manifest = {"assets": [{"source_path": "x", "target_class": "host_hook",
-                                "target_relative": HOOK_REL,
-                                "platform": "codex", "kind": "hook", "required": True,
+                                "target_relative": ".codex/hooks/x.py",
+                                "kind": "hook", "required": True,
                                 "file_kind": "file", "executable": False,
-                                "digest": install.file_digest(
-                                    str(self.root / ".codex/hooks/wf-session-identity.py"))}]}
-        problems = install.self_check(str(self.root), manifest, [])
-        self.assertTrue(any(item.get("reason") == "host hook entry missing or drifted"
+                                "judgment": False,
+                                "digest": "sha256:" + "0" * 64}]}
+        with tempfile.TemporaryDirectory(prefix="wf-h1-") as tmp:
+            writes, problems = install.plan_writes(tmp, [str(Path(tmp, ".agents/skills"))], manifest)
+        self.assertEqual(writes, [])
+        self.assertTrue(any("unknown target_class" in str(item.get("reason"))
                             for item in problems), problems)
 
 
@@ -1769,31 +1741,6 @@ class StartVerificationOrderTest(unittest.TestCase):
         self.assertLess(pre, run, "只读门禁预检必须先于锁外开工验证")
         self.assertLess(run, lock, "开工验证必须在项目锁外执行")
         self.assertLess(run, snapshot, "验证结果要进入口快照之后写盘")
-
-
-class DevDeployHookDeploymentTest(unittest.TestCase):
-    """十七轮 b-1：开发态部署也必须投放 `host_hook`（此前 `.codex/hooks*` 从不落地）。"""
-
-    def test_plan_covers_host_hook_and_record_uses_asset_relative_target(self):
-        import importlib.util as _ilu
-        import sys as _sys
-
-        _sys.path.insert(0, str(REPO / "scripts"))
-        spec = _ilu.spec_from_file_location("dev_deploy", REPO / "scripts" / "wf-dev-deploy.py")
-        dev = _ilu.module_from_spec(spec)
-        spec.loader.exec_module(dev)
-        manifest = {"assets": [
-            {"target_class": "skill_root", "target_relative": "wf-start/SKILL.md",
-             "source_path": "skills/wf-start/SKILL.md", "digest": "sha256:x"},
-            {"target_class": "host_hook", "target_relative": ".codex/hooks/wf-session-identity.py",
-             "source_path": "payload/hooks/codex-session-identity.py", "digest": "sha256:y",
-             "platform": "codex"},
-        ]}
-        with tempfile.TemporaryDirectory(prefix="wf-w17-dev-") as tmp:
-            writes, problems = dev.plan_deployment(tmp, [str(Path(tmp, ".agents/skills"))], manifest)
-        self.assertEqual(problems, [])
-        classes = sorted(item["target_class"] for item in writes)
-        self.assertEqual(classes, ["host_hook", "skill_root"], "host_hook 必须进部署计划")
 
 
 class AcceptedDeviationOnRedeployTest(unittest.TestCase):

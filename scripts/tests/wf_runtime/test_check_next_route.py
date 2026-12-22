@@ -151,7 +151,8 @@ class CheckNextHintTest(unittest.TestCase):
         self.assertIn("第 2 轮审查仍在进行", hint)
         # 2026-11-28 终验主链：next_ 里的「finish（wf-finish）」被读成命令（`wf help finish`
         # 报 unknown subcommand）。收工入口是宿主 skill，归档命令是 archive，两处都要点名。
-        self.assertIn("判定后即可", hint)
+        self.assertIn("空新轮不改变绑定", hint)
+        self.assertNotIn("判定后即可", hint)
         self.assertIn("wf-finish", hint)
         self.assertIn("archive", hint)
 

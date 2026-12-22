@@ -506,7 +506,7 @@ def _lock(root, hint=None):
         raise CliError("WF_WRITER_BUSY",
                        {"reason": "lock busy", "path": exc.path,
                         "wait_seconds": lock.WAIT_LIMIT_SECONDS},
-                       next_="等 5 秒窗口结束后重试同一命令；持续占用时查 `.wf-lock` 的持锁者事实"
+                       next_="等 5 秒窗口结束后重试同一命令；持续占用时核对是否另有 wf 写命令正在执行"
                              "（status）或按 repair 预览核对；不要删锁或抢占")
     except lock.LockUnavailable as exc:
         raise CliError("WF_CAPABILITY_UNAVAILABLE",
@@ -551,6 +551,7 @@ def cmd_version(ctx, args):
         "release_ref": installation.get("release_ref"),
         "manifest_digest": installation.get("manifest_digest"),
         "rules_digest": (manifest.get("compatibility") or {}).get("rules_digest"),
+        "judgment_digest": (manifest.get("compatibility") or {}).get("judgment_digest"),
         "python_min": (manifest.get("compatibility") or {}).get("python_min"),
     }
     return ok(facts=facts, next_="人显式调用 `wf-start` skill（项目内 .agents/skills/wf-start；不是 `wf` 子命令）")
@@ -2502,15 +2503,15 @@ COMMAND_HELP = {
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
         "purpose": "按批准验证实际执行并写 check 结果（复杂任务要双轴内部审查文件；轻量任务可内联一句或省略）",
-        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（**复杂任务必填**：复杂/行为变更的双轴仍是固定步骤；结论在调用前写好——Check 会按批准定义重跑验证，先拿到本轮证据再写结论）。路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
+        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（**复杂任务必填**：复杂/行为变更的双轴仍是固定步骤；推荐先 `--prepare` 取证再写，也可单段调用前写好；结论与 basis 必须由实施者填写，验证退出码/外部 review 报告不自动推导）。路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--self-review": "轻量任务的内部双轴自评（可选；与 `--review-notes` 互斥，复杂任务不接受）：一句结论同时作为两轴 pass 的依据并绑定本次 Check 锚点；不写则记 `not_required` 事实，不再阻断 Check",
                  "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
                                         "打印目标路径与 TODO；加 --out 可直接落盘；与 --workspace-exclusion 同用，"
                                         "锚点按排除后的分类）",
-                 "--prepare": "两段式准备：只跑批准验证（argv）并保存证据（不要求 notes）；之后 --finalize 复用，"
+                 "--prepare": "两段式准备：只跑批准验证（argv）并保存证据（不要求 notes）；复杂任务推荐先执行它取得证据，再由实施者写双轴 notes 后 --finalize 复用，"
                               "同一锚点/内容下不重跑。复用只覆盖锚点已声明的输入/内容；未在 input_refs 声明的"
                               "fixture、测试配置或解释器环境变化不会被发现——先声明进验证输入，或变更后重新 --prepare",
-                 "--finalize": "用 --prepare 保存的验证结果定稿；要求 --review-notes；锚点/内容变化即 WF_CHECK_STALE",
+                 "--finalize": "用 --prepare 保存的验证结果定稿；要求 --review-notes；锚点/内容变化即 WF_CHECK_STALE（单段自审先行仍可直接 task-check --review-notes）",
                  "--reuse": "已有成果复用声明文件 {paths, reason, by}：路径须在批准触碰面内且当前存在；"
                             "记录摘要后由 work-satisfied 核，Check 仍按验收/验证逐条核",
                  "--post-pass-adoption": "审查通过后采纳建议的一次修订声明文件 {round, finding_ids, basis}："
@@ -2623,7 +2624,7 @@ COMMAND_HELP = {
                   "subject": ["tests/test_a.py"], "object_digest": "",
                   "choice": "keep", "reason": "其余路径保留，待后续任务处置"}]},
     "archive": {"note": "finish 的 object_digest 由归档草稿填入（必填，缺/空/手改即拒）；首次应用与业务未落地重试均核当前 Check 与提交内容，业务已落地后只补固定记录后置（可仅凭任务 id 续做）。"
-                        "Check 日志按 .gitignore 决定是否入库：未忽略的日志随记录组固定提交；被忽略的日志由 record_ignored 列出，要强制纳入最后一轮日志时在草稿与首次应用均指定 --include-check-logs。重新 Check 新增未忽略日志会使固定记录集合失配，固定集合不默默扩大，需重新 --draft 确认。commit 的 subject 可写数组，或用逗号/分号/换行/空格分隔的多路径字符串；"
+                        "Check 日志默认保存在任务记录目录但由 .gitignore 托管段排除（/.wf/tasks/**/check-logs/）：默认只记摘要、由 record_ignored 列出；要强制纳入最后一轮有效日志时在草稿与首次应用均指定 --include-check-logs。显式强制日志成员若在重试期间变化，固定记录集合不默默扩大，需重新 --draft 确认。commit 的 subject 可写数组，或用逗号/分号/换行/空格分隔的多路径字符串；"
                           "`--from-draft <草稿>` 可直接转录 --draft 的摘要/路径（免手抄；`--quote`/`--source` 可选）",
 "purpose": "正常归档（最终门禁 + 内容绑定提交）",
                 "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（正式执行必填；--draft 期间可免）",
@@ -2634,7 +2635,7 @@ COMMAND_HELP = {
                                     "内容未变的只作 preexisting_suggested_entry；"
                                     "加 --out 直接落盘，供 --from-draft 转录；facts.summary 给出人可读收工摘要（wf-finish 直接呈现，不手工转录）；人确认后把草稿写成决定文件即授权）",
                          "--include-preexisting": "与 --draft/--from-draft 同用：把开工前已存在的路径一并写入 commits（显式接手）",
-                         "--include-check-logs": "可选：把最后一轮 Check 日志强制纳入记录组提交（默认只记摘要，尊重 .gitignore）",
+                         "--include-check-logs": "可选：把最后一轮有效 Check 日志强制纳入记录组提交（默认日志留任务记录目录但由托管忽略段排除，只记摘要）",
                          "--from-draft": "读取 --draft 保存的 JSON，按条目转录成决定"
                                          "（at 取当前、reason 取已填 reason 或可选的 --quote）",
                          "--quote": "可选：与 --from-draft/--decision 同用的人的原话",
@@ -3597,8 +3598,9 @@ def cmd_review_status(ctx, args):
             _base = "；" + "、".join(_parts) + "不并入该轮结论"
         if _latest_round is not None and int(facts["round"]) != int(_latest_round):
             # 旧轮：结论只读，下一步只能是"看最新轮 / 开新一轮"，不能劝人重判旧轮。
+            _current_result_round = ((task.get("reviews") or {}).get("result") or {}).get("round")
             next_ = (f"第 {facts['round']} 轮已判定（{_verdict_now}），结论只读；"
-                     f"当前结论属于最新一轮（第 {int(_latest_round)} 轮）——旧轮重判不会改写它。"
+                     f"当前记录结论属于第 {_current_result_round} 轮，旧轮重判不会改写它。"
                      + _base.lstrip("；")
                      + ("；要改结论请在新一轮判定（review-launch）"))
         elif _verdict_now == "fail" and (_drift or _replaced):

@@ -147,9 +147,7 @@ def validate_registered_roots(target, installation):
 def plan_deployment(target, skill_roots, manifest):
     """展开完整部署计划并整批复核边界；返回 (writes, problems)。
 
-    **与发行安装同一套类别覆盖**：`project_wf`、`skill_root`、`host_hook` 三类都要展开——
-    开发态部署此前漏了 `host_hook`，于是"平台已装齐"的项目里 `.codex/hooks*` 根本不存在
-    （2026-11-23 十七轮复审 b-1）。
+    与发行安装同一套类别覆盖：`project_wf` 与 `skill_root`。
     """
     writes, problems = [], []
     for root in skill_roots:
@@ -160,7 +158,7 @@ def plan_deployment(target, skill_roots, manifest):
         target_class = asset["target_class"]
         if target_class == "release_only":
             continue
-        if target_class == "project_wf" or target_class == "host_hook":
+        if target_class == "project_wf":
             destination = os.path.join(os.path.abspath(target), *asset["target_relative"].split("/"))
             problem = boundary_problem(target, os.path.abspath(target), destination)
             if problem:
@@ -373,11 +371,6 @@ def deploy(args):
     from wflib import scope as wf_scope
 
     head_before = wf_scope.head(target)
-    hook_plans, hook_problems = _INSTALL.plan_host_hooks(target, manifest, None)
-    if hook_problems:
-        return fail("WF_ASSET_DECISION",
-                    "hooks.json 条目需人裁决：不覆盖用户改过的命令串（未写入任何文件）",
-                    args.json, {"problems": hook_problems})
     try:
         # 锁内重算完整计划：mkdir .wf / 维护标记 / 技能根 mkdir / 资产写入之前复核。
         writes, plan_problems = plan_deployment(target, skill_roots, manifest)
@@ -417,9 +410,6 @@ def deploy(args):
             os.chmod(destination, mode | 0o755)  # 清单声明 executable:true，须与事实一致
             deployed.append({"target": destination, "digest": wf_records.file_digest(destination)})
 
-        for plan in hook_plans:
-            plan["applied"] = _INSTALL.apply_hooks_json(target, plan)
-
         manifest_path = join(target, ".wf/install/release-manifest.json")
         manifest_digest = common.write_manifest(manifest_path, manifest)
         installation = {
@@ -430,6 +420,7 @@ def deploy(args):
             # 内容级来源身份（F5-1）：describe --dirty + HEAD 无法区分同一 HEAD 下的两次 dirty 内容，
             # 因此把发行规则摘要一并登记，重跑核对按它判同源。
             "rules_digest": manifest["compatibility"]["rules_digest"],
+            "judgment_digest": manifest["compatibility"]["judgment_digest"],
             "version": DEV_VERSION,
             "manifest_digest": manifest_digest,
             "platforms": all_platforms(),
@@ -473,7 +464,6 @@ def deploy(args):
             "result": "applied_pending_commit",
             "disposition": None,
         }
-        _INSTALL.record_host_hooks(installation, manifest, hook_plans, target)
         wf_records.write_json(join(target, ".wf/install/installation.json"), installation)
         # 回执账本写进**提交层**（`.wf/install/maintenance.jsonl`）：维护标记是运行态。
         wf_maintenance.append(target, receipt)
@@ -504,6 +494,7 @@ def deploy(args):
     return emit({"ok": True, "message": message, "installation": installation,
                  "manifest": {"version": manifest["version"],
                               "rules_digest": manifest["compatibility"]["rules_digest"],
+                              "judgment_digest": manifest["compatibility"]["judgment_digest"],
                               "manifest_digest": manifest_digest}})
 
 

@@ -165,15 +165,15 @@ rec("3c 消费 spec_reclaim_tasks", "reclaim_threshold=5",
     (governance.get("spec_usage") or {}).get("reclaim_threshold"),
     (governance.get("spec_usage") or {}).get("reclaim_threshold") == 5)
 
-# ---- 4. 锁文件里的持锁者事实（2026-12-10：holder_mark 读口删除，测试直接读文件） ----
+# ---- 4. 锁只写固定标记；E1（2026-12-21）删除持锁者进程探测 ----
 lock_path = os.path.join(F, ".wf-lock")
 _absent = (not os.path.exists(lock_path)) or "holder " not in open(lock_path, encoding="utf-8").read()
 rec("4 无持锁时没有持有者标记", "absent", _absent, _absent)
 with wf_lock.acquire(F, holder_hint="R75") as handle:
     inside = open(lock_path, encoding="utf-8").read()
     handle.release()
-rec("4b 持锁期间登记存活进程", "holder pid 匹配本进程",
-    inside.strip(), "holder " in inside and f"pid={os.getpid()}" in inside)
+rec("4b 持锁期间只有固定标记", "wf-lock-v1",
+    inside.strip(), inside.strip() == "wf-lock-v1")
 
 json.dump(results, open(wfdrive.temp("r75_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", sum(1 for r in results if r["pass"]), "/", len(results))

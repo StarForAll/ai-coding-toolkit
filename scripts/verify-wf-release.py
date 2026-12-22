@@ -18,6 +18,7 @@
 5. `manifest_version`           tag 提交内 `wf-release.json.version == --version`；
 6. `readme_version`             tag 提交内 `docs/workflows/wf/README.md` 的「目标版本」行 == --version；
 7. `rules_digest`               按同一算法重算 `compatibility.rules_digest` 并与声明值相同。
+8. `judgment_digest`           新清单按同一算法重算 `compatibility.judgment_digest` 并与声明值相同。
 
 用法：
     python3 scripts/verify-wf-release.py --version 0.1.7 --ref refs/tags/wf-v0.1.7 [--json]
@@ -249,6 +250,31 @@ def check_rules_digest(repo, commit):
                       ["清单的 compatibility.rules_digest 与内容不符：按同版重建清单"])}
 
 
+def check_judgment_digest(repo, commit):
+    """新清单的判定面摘要（B-rule-1）；旧清单无 judgment 字段时按缺省兼容跳过。"""
+    try:
+        manifest = json.loads(_blob(repo, commit, MANIFEST_PATH).decode("utf-8"))
+    except (VerifyError, ValueError) as exc:
+        return {"name": "judgment_digest", "ok": False,
+                "facts": {"path": MANIFEST_PATH, "detail": str(exc)},
+                "exits": ["清单不可解析：无法重算 judgment_digest"]}
+    declared = (manifest.get("compatibility") or {}).get("judgment_digest")
+    explicit = any(isinstance(asset, dict) and "judgment" in asset
+                   for asset in manifest.get("assets") or [])
+    if declared is None and not explicit:
+        return {"name": "judgment_digest", "ok": True,
+                "facts": {"declared": None, "legacy": True},
+                "exits": []}
+    common.ensure_wflib()
+    from wflib import assets as wf_assets
+
+    recomputed = wf_assets.compute_judgment_digest(manifest)
+    return {"name": "judgment_digest", "ok": declared == recomputed,
+            "facts": {"declared": declared, "recomputed": recomputed},
+            "exits": ([] if declared == recomputed else
+                      ["清单的 compatibility.judgment_digest 与内容不符：按同版重建清单"])}
+
+
 def verify(repo, version, ref, source_check=None):
     match = REF_RE.match(ref)
     if not match:
@@ -273,6 +299,7 @@ def verify(repo, version, ref, source_check=None):
         checks.append(check_manifest_version(repo, commit, version))
         checks.append(check_readme_version(repo, commit, version))
         checks.append(check_rules_digest(repo, commit))
+        checks.append(check_judgment_digest(repo, commit))
     return {"ok": all(item["ok"] for item in checks), "version": version, "ref": ref,
             "commit": commit, "checks": checks}
 
