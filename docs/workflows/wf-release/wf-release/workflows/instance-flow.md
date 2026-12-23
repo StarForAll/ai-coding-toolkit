@@ -9,6 +9,7 @@
 - 字段闭集、引用来源/顺序、产物路径、可略条件等结构问题：由 `definition validate` 的 `problems[].stage` 逐项给出；不要另写一份 schema。
 - `purpose`/`applicability`/`completion` 是否真的覆盖目标、某个 `skip.condition` 该不该认可，由 AI 判断；机制只核结构。
 - 起草后运行 `definition validate --id <id>`。校验只读，失败时按 `WF_DEFINITION_INVALID` 的事实修正；通过后直接 `run create`。
+  基线/配置文件尚不存在时，定义的首个任务步骤须是 initialize/bootstrap；文件已存在但尚未经 `baseline-apply` 批准（草稿）时，定义校验与实例创建仍可继续，但 `run advance` 生成普通任务按有效配置快照阻断（`WF_CAPABILITY_UNAVAILABLE`）：先经 `baseline-apply` 批准当前内容或恢复已批准字节。
   不要手改 `.wf/.runtime/maintenance.json` 或 `.wf/install/maintenance.jsonl`（维护标记与回执）。
 
 ## 控制步骤（scope=control，不进 gate）
@@ -133,7 +134,7 @@
 ## 运行子命令（create / pause / resume / finish）
 
 - `run create`：人的创建授权（`--authorization`）→ 固定快照、输入与已表态步骤的适用性（无准备记录；定义校验 `definition validate` 只读）；可略步骤省略即 deferred，首次推进时由 `skip.decision_point` 决定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走；准备通道不授权提交。
-- `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。恢复实例用 `run resume`——**它默认一并恢复本次暂停的当前任务**；只有 `--keep-task-paused`（或任务是被单独 `task-pause` 暂停的）才另跑 `task-resume`。
+- `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。可选 `--decision <path>` 为人签 `choice=keep` 决定，把当前任务批准触碰面内 WIP 记进 `handoff.wip`（保留进度并释放后续推进边界）。恢复实例用 `run resume`——**它默认一并恢复本次暂停的当前任务**；只有 `--keep-task-paused`（或任务是被单独 `task-pause` 暂停的）才另跑 `task-resume`。
 - `run resume`：清实例 `paused` 并记录依据；**默认连同一并恢复由 `run pause` 暂停的当前任务**（判据是 `pause_reason.by=run.pause` 且指向本实例），人单独暂停的任务不动；`--keep-task-paused` 保留原两步语义；不动游标。实例异常收场走 `run terminate`。
 - `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；结案主决定授权提交整个固定记录组（逐次提交授权已退役；显式 `choice=commit` 条目是可选的**范围限制**，只提交其覆盖的记录组路径，缺必需路径停在 `persist_pending`），按内容身份提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。
 

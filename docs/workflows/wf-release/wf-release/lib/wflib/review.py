@@ -695,14 +695,9 @@ def disposition_choices():
 def disposition_keys(dispositions, known):
     """把 dispositions 归到 finding 精确身份：`(resolved, ambiguous, unknown)`。
 
-    - 处置显式写了 `round` + `slot` → 按它定位（唯一无歧义的写法）；
-    - 只写 `finding_id` 且只命中一个身份 → 就是它（兼容既有写法）；
-    - 命中多个身份 → **歧义**：不关闭；由 AI 在 plan 里补 `round`+`slot` 后重交（机械消歧，不需要人裁）；
-    - 命中零个 → 未知（不属任何已导入报告）。
-
-    `known` 是身份集合；`resolved` 是 `{身份: decision}`（关闭与否由调用方按
-    `is_closing_disposition` 过滤）。`finding_id` 为空的条目
-    直接跳过（F2：历史形状，读取端容忍）。
+    当前 schema 的处置必须显式声明 `round` + `slot` + `finding_id`；缺任一身份字段
+    都进 `unknown`（不关闭）。`known` 是身份集合；`resolved` 是 `{身份: decision}`
+    （关闭与否由调用方按 `is_closing_disposition` 过滤）。
     """
     resolved, ambiguous, unknown = {}, [], []
     for item in dispositions or []:
@@ -713,27 +708,22 @@ def disposition_keys(dispositions, known):
         if finding_id is None:
             continue
         slot = item.get("slot")
+        round_value = item.get("round")
         try:
-            round_no = int(item.get("round") or 0)
+            round_no = int(round_value) if round_value is not None else 0
         except (TypeError, ValueError):
             round_no = 0
-        if round_no and slot:
-            key = finding_key(round_no, slot, finding_id)
-            if key in known:
-                resolved[key] = disposition_value(decision)
-            else:
-                unknown.append({"finding_id": finding_id, "round": round_no, "slot": slot,
-                                "decision": decision})
+        if not round_no or not slot:
+            unknown.append({"finding_id": finding_id, "round": round_value, "slot": slot,
+                            "decision": decision,
+                            "reason": "disposition requires explicit round and slot"})
             continue
-        matches = sorted(key for key in known if key[2] == str(finding_id))
-        if len(matches) == 1:
-            resolved[matches[0]] = disposition_value(decision)
-        elif matches:
-            ambiguous.append({"finding_id": finding_id, "decision": decision,
-                              "candidates": [{"round": key[0], "slot": key[1]} for key in matches],
-                              "reason": "同一 finding_id 出现在多轮/多槽位，处置未声明 round+slot"})
+        key = finding_key(round_no, slot, finding_id)
+        if key in known:
+            resolved[key] = disposition_value(decision)
         else:
-            unknown.append({"finding_id": finding_id, "decision": decision})
+            unknown.append({"finding_id": finding_id, "round": round_no, "slot": slot,
+                            "decision": decision})
     return resolved, ambiguous, unknown
 
 
@@ -2026,7 +2016,7 @@ def assertion_index(ctx, task):
 
 
 def anchor_drift(saved_parts, current_parts):
-    """锚点差异（K3b）：只比实质字段；旧记录没有 parts 时返回 None（差异不可得）。"""
+    """锚点差异（K3b）：只比实质字段；记录缺少 parts 时返回 None（差异不可得）。"""
     if not isinstance(saved_parts, dict):
         return None
     diffs = []
@@ -2067,7 +2057,7 @@ def standard_drift_gate(ctx, task):
 
     saved = ((task.get("check") or {}).get("anchor") or {}).get("parts")
     if not isinstance(saved, dict):
-        # 旧记录没有 parts：差异不可得。不可得**不是**"没有漂移"，按待决事实交人
+        # 缺少 parts：差异不可得。不可得**不是**"没有漂移"，按待决事实交人
         raise ReviewError("WF_RECORD_INVALID",
                           {"reason": "Check 锚点没有 parts，标准面是否变化无法计算",
                            "exits": ["重跑 Check 生成带 parts 的锚点后重新发起审查",
@@ -2178,8 +2168,8 @@ def broken_reference_problems(lifted, dispositions):
     `human:` 开头——框架不验证声明真伪，只保证"声明过的事实一定经过人"。
 
     A9 的相邻面：匹配按 `(round, slot, finding_id)` 精确身份，不按裸 id——否则同一轮两个
-    槽位报同名 finding 时，一次人复核会把另一条也"顺带豁免"。处置只写 `finding_id` 且
-    命中多条身份时按歧义处理（不豁免），与关闭链同一套 `disposition_keys` 口径。
+    槽位报同名 finding 时，一次人复核会把另一条也"顺带豁免"。处置缺少显式 round/slot
+    时不豁免，与关闭链同一套 `disposition_keys` 口径。
     """
     if not lifted:
         return []
@@ -2261,6 +2251,13 @@ def dispositions_problems(dispositions, proposers):
             problems.append({"index": index, "reason": "disposition requires a non-empty reason"})
         finding_id = item.get("finding_id")
         if finding_id is None:
+            problems.append({"index": index, "reason": "disposition requires finding_id"})
+            continue
+        if item.get("round") is None or not str(item.get("slot") or "").strip():
+            problems.append({"index": index, "finding_id": finding_id,
+                             "round": item.get("round"), "slot": item.get("slot"),
+                             "reason": "disposition requires explicit round and slot",
+                             "exits": ["补 round（finding 提出时的轮次）与 slot（该轮的槽位）后重跑"]})
             continue
         keys, ambiguous, unknown = disposition_keys([item], known)
         if unknown:
@@ -2553,7 +2550,7 @@ def scope_binding_problems(ctx, task, launch, delivery):
 
 
 def review_scope_facts(ctx, task, launch):
-    """判定要消费的材料范围事实：选中、未选、总数、是否收窄/旧形状。
+    """判定要消费的材料范围事实：选中、未选、总数、是否收窄。
 
     只记录事实，不判断"未选路径是否影响结论"——那是主会话复核的判断。判定结果带上
     `unselected`，只看 verdict 的调用方也能知道本轮证据支撑面。
@@ -2562,7 +2559,6 @@ def review_scope_facts(ctx, task, launch):
     scope = launch.get("scope") or {}
     submitted = launch.get("submitted_scope") or {}
     diff = submitted.get("diff") if isinstance(submitted, dict) else None
-    legacy = not isinstance(diff, dict) or bool(scope.get("legacy"))
     selected = None
     if isinstance(diff, dict) and isinstance(diff.get("paths"), list):
         selected = sorted({str(item) for item in diff.get("paths") or []})
@@ -2590,7 +2586,7 @@ def review_scope_facts(ctx, task, launch):
             narrowed = scope["selected"] < total
     return {"selected": selected if selected is not None else scope.get("selected"),
             "unselected": unselected, "total": total, "narrowed": narrowed,
-            "legacy": legacy, "scope_recompute_failed": recompute_failed}
+            "scope_recompute_failed": recompute_failed}
 
 
 # 这些键按**整体替换**合并，不逐键下沉：`readable_scope` 是授权边界，显式给空对象就是
@@ -2647,7 +2643,7 @@ def default_launch_request(ctx, task, implementation_cli=None):
     commands = [{"verification_id": item.get("verification_id"), "status": item.get("status")}
                 for item in check.get("commands") or [] if isinstance(item, dict)]
     return {
-        # 不预填槽位：2026-12-10 起不再声明审查份数（报告文件名即身份）；旧 `slots` 只作兼容读。
+        # 不声明审查份数或槽位：报告文件名即身份。
         "submitted_scope": {
             "diff": {"source": "delivery_set", "diff_base": task.get("baseline_head"),
                      "paths": sorted(diff_paths)},
@@ -2759,6 +2755,16 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         supplied = records.load_json(request_path)
         if not isinstance(supplied, dict):
             raise ReviewError("WF_PATH_INVALID", {"reason": "launch request missing or not an object"})
+        retired_fields = sorted(name for name in
+                                ("reviewers", "slots", "implementation_clis", "attempts")
+                                if name in supplied)
+        if retired_fields:
+            raise ReviewError("WF_REVIEW_INVALID", {
+                "reason": "launch request contains retired field(s)",
+                "fields": retired_fields,
+                "exits": ["删除这些已退役字段（份数/槽位声明已删除；实施 CLI 用 --implementation-cli 单值声明）",
+                          "或去掉 --launch-request，让入口按当前对象生成请求"],
+            })
         supplied_scope = (supplied.get("readable_scope")
                           if isinstance(supplied.get("readable_scope"), dict) else None)
         default = default_launch_request(ctx, task, implementation_cli)
@@ -2782,7 +2788,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     implementation = [impl] if impl else []
     # 2026-12-10 收敛 + R12（2026-12-12）收尾：**不声明份数也不声明槽位**。报告的文件名
     # `review-<agent>.md` 就是身份，来几份就按几份判定（独立性只作 advisory）。
-    # 旧请求里的 `slots`/`reviewers` 字段按已退役字段忽略——不据此建目录、不据此分配身份。
+    # 已退役的请求字段在上面读取 `--launch-request` 时明确拒绝，不做静默忽略。
     from . import authorize as authorize_mod
 
     submitted = request.get("submitted_scope")
@@ -2874,7 +2880,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                                    + ["人核对本次材料范围后执行 `wf authorize record --task <id> "
                                       "--file <确认文件>`（choice=export）再重跑这条 review-launch"
                                       "（放行方式二选一：`authorize record choice=export` 的长期确认，或本次 `--export-ok --quote/--source` 的一次性确认；没有免确认的路径）"]})
-    with lock.acquire(ctx.root, holder_hint="review-launch"):
+    with lock.acquire(ctx.root, holder_hint="review-launch", scopes=[f"task:{task.get('id')}"]):
         _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         from . import tasks as tasks_mod
@@ -2967,8 +2973,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
             "implementation_cli_source": impl_source,
             "declared_at": records.now_str(),
             "declared_by": holder,
-            # 份数/槽位已退役：字段保留为空，旧记录里非空也只作历史。
-            "slots": [],
+            # 份数/槽位已退役：当前 launch 不写该字段。
             "anchor": {"check_id": check.get("id"), "check_anchor": anchor},
             "scope": scope_fact,
             "submitted_scope": request.get("submitted_scope") or {},
@@ -3286,13 +3291,13 @@ def _publish_materials(staging, materials):
         os.symlink(os.path.basename(published), link)
         if os.path.islink(materials) or not os.path.exists(materials):
             os.replace(link, materials)
-        elif os.path.isdir(materials):
-            legacy = materials + ".legacy-" + os.path.basename(staging)
-            os.replace(materials, legacy)
-            os.replace(link, materials)
-            shutil.rmtree(legacy, ignore_errors=True)
         else:
-            os.replace(link, materials)
+            os.unlink(link)
+            raise ReviewError("WF_PATH_INVALID", {
+                "reason": "materials path exists and is not a managed symlink",
+                "path": materials,
+                "exits": ["使用新的审查暂存目录，或由人核对并移走该旧目录后重试"],
+            })
     return True
 
 
@@ -3573,7 +3578,7 @@ def context(ctx, task, round_no=None, reset=False, as_value=None):
                                   "按新锚点重写报告；不要覆盖已 done 的报告")
         drift = anchor_drift(saved.get("parts"), _parts)
         if drift is None:
-            facts["diff_unavailable"] = "旧 check 记录没有 anchor.parts；不按当前内容反推"
+            facts["diff_unavailable"] = "check 记录缺少 anchor.parts；不按当前内容反推"
         else:
             facts["drift_diffs"] = drift
         raise ReviewError("WF_CHECK_STALE", facts)
@@ -3943,7 +3948,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
     # 正文自报与文件名不一致不再拒，文件名就是证据身份）。
     from . import lock
 
-    with lock.acquire(ctx.root, holder_hint="review-import"):
+    with lock.acquire(ctx.root, holder_hint="review-import", scopes=[f"task:{task.get('id')}"]):
         _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         from . import tasks as tasks_mod
@@ -4051,7 +4056,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
             facts = {"reason": "check-anchor mismatch", "report": payload.get("check-anchor"),
                      "current_anchor": anchor}
             if drift is None:
-                facts["diff_unavailable"] = "旧 check 记录没有 anchor.parts；不按当前内容反推"
+                facts["diff_unavailable"] = "check 记录缺少 anchor.parts；不按当前内容反推"
             else:
                 facts["drift_diffs"] = drift
             facts["exits"] = [
@@ -4861,7 +4866,7 @@ def accept_unknown(ctx, task, decision_path=None, *, revoke=False, batch=None, r
         payload = records.load_json(decision_path)
         if not isinstance(payload, dict):
             raise ReviewError("WF_PATH_INVALID", {"reason": "决定文件缺失或不是对象", "path": decision_path})
-    with lock.acquire(ctx.root, holder_hint="review-accept-unknown"):
+    with lock.acquire(ctx.root, holder_hint="review-accept-unknown", scopes=[f"task:{task.get('id')}"]):
         _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         task = records.load_json(os.path.join(path, "task.json"))
@@ -5032,7 +5037,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             raise ReviewError("WF_PATH_INVALID",
                               {"reason": "unavailable waiver file missing or not an object",
                                "path": waiver_path})
-    with lock.acquire(ctx.root, holder_hint="review-decide"):
+    with lock.acquire(ctx.root, holder_hint="review-decide", scopes=[f"task:{task.get('id')}"]):
         _record, holder = _action_holder(ctx)
         path = _task_dir(ctx, task)
         from . import tasks as tasks_mod
@@ -5701,10 +5706,8 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             "anchor": {"check_id": (task.get("check") or {}).get("id"), "check_anchor": anchor},
             "imported": [{"slot": entry.get("slot"), "report_digest": entry.get("report_digest")} for entry in imported],
             "facts": facts,
-            # 2026-12-08 人裁：人数门禁已退出决策，"降级"一词不再描述判定过程；独立性提示统一在
-            # `facts.advisory`（本 result 的 facts 已含）。裸 `degraded` 字段保留恒 None 只为读旧
-            # 记录/旧调用方：旧结果里的 `single-provider` 不会让新消费点误判。
-            "degraded": None,
+            # 2026-12-08 人裁：人数门禁已退出决策；独立性提示统一在 facts.advisory，
+            # 不再写裸 degraded 字段。
         }
         if waiver is not None:
             result["waiver"] = waiver

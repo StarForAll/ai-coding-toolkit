@@ -505,9 +505,9 @@ def ok(facts=None, position=None, next_=None, object_ref=None, warnings=None):
 # --------------------------------------------------------------------------
 
 
-def _lock(root, hint=None):
+def _lock(root, hint=None, scopes=None):
     try:
-        return lock.acquire(root, holder_hint=hint)
+        return lock.acquire(root, holder_hint=hint, scopes=scopes)
     except lock.LockBusy as exc:
         raise CliError("WF_WRITER_BUSY",
                        {"reason": "lock busy", "path": exc.path,
@@ -569,6 +569,7 @@ def cmd_status(ctx, args):
     # `task-approve`（未批准）会把 AI 送进一次必然被拒的重复批准（回归：批准后 status 指回批准）。
     plan_approved = None
     # writer state/generation/holder 已退役；status 只报维护回执事实（writer_record）。
+    # 诊断口径：只报告活配置的结构问题；不作为普通任务的决策默认值。
     _, config_problems = config.load_project_config(ctx.root, allow_missing=True)
     config_diagnostic = config.diagnostic(config_problems)
     config_recovery = (config_diagnostic or {}).get("recovery")
@@ -934,7 +935,6 @@ def _task_facts(ctx, task):
         "phase": task.get("phase"),
         "paused": task.get("paused"),
         "suspended": task.get("suspended"),
-        # 旧版隔离字段只作 legacy 事实；它不再阻断归档，也不产生独立状态。
         "terminal": task.get("terminal"),
         "title": task.get("title"),
         **({"commit_failure": failure_state.get("failure"),
@@ -1461,17 +1461,6 @@ def _resolve_input_path(path):
         return path
     if not root:
         return path
-    rel = os.path.normpath(path).replace("\\", "/").split("/")
-    if rel[:2] == [".wf", ".runtime"] and len(rel) == 3:
-        task_id = _ACTIVE_TASK_ID
-        if task_id:
-            try:
-                from . import tasks as tasks_mod
-                alias = os.path.join(tasks_mod.drafts_dir(root, task_id), rel[2])
-                if os.path.exists(alias):
-                    return alias
-            except Exception:
-                pass
     candidate = os.path.join(root, path)
     if os.path.exists(candidate) or not os.path.exists(path):
         return candidate
@@ -1826,11 +1815,13 @@ def cmd_ready(ctx, args):
 
     from . import runs as runs_mod
 
+    # 诊断口径：只报告活配置的结构问题；不作为普通任务的决策默认值。
     _, config_problems = config.load_project_config(ctx.root, allow_missing=True)
     config_diagnostic = config.diagnostic(config_problems) or {}
     config_recovery = config_diagnostic.get("recovery")
     entries = []
     _pending_spec = []
+    _effective_config = None
     run_of = {}
     unreadable_runs = []
     run_records = []
@@ -1862,8 +1853,13 @@ def cmd_ready(ctx, args):
                 blockers.append("run_in_flight")
         if not tasks_mod._is_approved_plan(task, ctx.root):
             blockers.append("WF_APPROVAL_MISSING")
-        if config_recovery and task.get("kind") == "ordinary" and task.get("phase") == "plan":
-            blockers.append("WF_CAPABILITY_UNAVAILABLE")
+        if tasks_mod.dependency_blockers(ctx.root, task):
+            blockers.append("WF_DEPENDENCY_UNMET")
+        if task.get("kind") == "ordinary":
+            if _effective_config is None:
+                _effective_config = tasks_mod.effective_baseline_config(ctx.root)
+            if config_recovery or not _effective_config.get("effective"):
+                blockers.append("WF_CAPABILITY_UNAVAILABLE")
         # 「进行中且未暂停」不是可接续对象：它仍被原会话推进（设计稿 §5.6）
         if task.get("status") == "in_progress" and not (task.get("paused") or task.get("suspended")):
             blockers.append("in_progress")
@@ -1930,6 +1926,12 @@ def cmd_ready(ctx, args):
             blockers_for_run.append(exc.code)
         if record.get("paused"):
             blockers_for_run.append("paused")
+        if not record.get("terminal"):
+            if _effective_config is None:
+                _effective_config = tasks_mod.effective_baseline_config(ctx.root)
+            if not _effective_config.get("effective") \
+                    and runs_mod.next_task_requires_effective_config(ctx, record):
+                blockers_for_run.append("WF_CAPABILITY_UNAVAILABLE")
         # 游标任务终态已落、记录组未入库：`run advance` 会被拒（可续做），
         # 就绪视图不能把它报成可接续（P02 的 ready 面）。
         _cursor_task = (record.get("cursor") or {}).get("task_id")
@@ -1982,11 +1984,14 @@ def cmd_ready(ctx, args):
                     if item.get("status") == "in_progress"]
     suggested_phase = _in_progress[0] if len(_in_progress) == 1 else None
     suggested_approval = next((item.get("id") for item in entries
-                               if item.get("status") == "not_started"
-                               or (item.get("status") == "in_progress"
-                                   and item.get("phase") == "plan")), None)
+                               if (item.get("status") == "not_started"
+                                   or (item.get("status") == "in_progress"
+                                       and item.get("phase") == "plan"))
+                               and set(item.get("blockers") or []) == {"WF_APPROVAL_MISSING"}), None)
     from . import runs as runs_mod
 
+    _blocked_tasks = [item for item in entries if item.get("blockers")]
+    _blocked_runs = [item for item in run_candidates if item.get("blockers")]
     _maint = _maintenance_view_facts(ctx.root)
     facts = {"tasks": entries, "suggested": suggested,
              "run_candidates": run_candidates, "suggested_run": suggested_run,
@@ -2002,27 +2007,36 @@ def cmd_ready(ctx, args):
     warnings = []
     if unreadable_runs:
         warnings.append({"area": "runs", "unreadable": unreadable_runs})
-    return ok(
-        facts=facts,
-        position=codes.position(scope="session"),
-        next_=(_maintenance_view_next(_maint) if _maint.get("blocks_writes") else
-               ((_pending_spec[0][2] + (
-                    f"（另有 {len(_pending_spec) - 1} 个未完成规范更新任务）"
-                    if len(_pending_spec) > 1 else ""))
-               if _pending_spec else
-               (f"直接带 `--task {suggested}` 接着推进该对象（不需要先 bind）") if suggested else
-               (f"直接带 `--run {suggested_run}` 接续在途实例（不需要先 bind）") if suggested_run else
-               (f"在途对象只有 {suggested_phase[0]}（{suggested_phase[1]}）：按它的 `status --task "
-                f"{suggested_phase[0]}` 推进") if suggested_phase else
-               (f"待批准的规划：`task-approve --task {suggested_approval}`（人批后 `task-start`）")
-               if suggested_approval else
-               (pending_records_next(facts.get("pending_records"),
-                                     facts.get("pending_instances"))
-                or config_recovery
-                or "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）"))),
-        warnings=warnings,
-    )
-
+    _pending_next = pending_records_next(facts.get("pending_records"), facts.get("pending_instances"))
+    if _maint.get("blocks_writes"):
+        _next_text = _maintenance_view_next(_maint)
+    elif _pending_spec:
+        _next_text = (_pending_spec[0][2] + (
+            f"（另有 {len(_pending_spec) - 1} 个未完成规范更新任务）"
+            if len(_pending_spec) > 1 else ""))
+    elif suggested:
+        _next_text = f"直接带 `--task {suggested}` 接着推进该对象（不需要先 bind）"
+    elif suggested_run:
+        _next_text = f"直接带 `--run {suggested_run}` 接续在途实例（不需要先 bind）"
+    elif suggested_phase:
+        _next_text = (f"在途对象只有 {suggested_phase[0]}（{suggested_phase[1]}）：按它的 "
+                      f"`status --task {suggested_phase[0]}` 推进")
+    elif suggested_approval:
+        _next_text = f"待批准的规划：`task-approve --task {suggested_approval}`（人批后 `task-start`）"
+    elif _pending_next:
+        _next_text = _pending_next
+    elif _blocked_tasks:
+        _first = _blocked_tasks[0]
+        _next_text = (f"候选 `{_first.get('id')}` 当前被 {', '.join(_first.get('blockers') or [])} "
+                      f"阻断：先 `status --task {_first.get('id')}` 核对待核事实，按对应出口处理后再推进")
+    elif _blocked_runs:
+        _first = _blocked_runs[0]
+        _next_text = (f"候选实例 `{_first.get('id')}` 当前被 {', '.join(_first.get('blockers') or [])} "
+                      f"阻断：先 `status --run {_first.get('id')}` 核对待核事实，按对应出口处理后再推进")
+    else:
+        _next_text = (config_recovery
+                      or "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）")
+    return ok(facts=facts, position=codes.position(scope="session"), next_=_next_text, warnings=warnings)
 
 def _files_arg_entries(files_arg):
     """多值路径的唯一切分：逗号/分号/换行，空格属于路径本身（唯一实现）。"""
@@ -2050,6 +2064,7 @@ def _cmd_spec_batch(ctx, args, files_arg, spec_mod):
             raise CliError("WF_PATH_INVALID", {"reason": "spec file missing", "path": relative})
         relatives.append(relative)
         metadatas.append(meta)
+    # 输出预算/提示口径：spec_output_codepoints 只影响一次读取的输出预算，不是门禁默认值。
     config_record, config_problems = config_mod().load_project_config(ctx.root, allow_missing=True)
     budget, budget_problem = config_mod().value_of(config_record, config_problems, "spec_output_codepoints")
     if budget_problem or not budget or budget <= 0:
@@ -2201,6 +2216,7 @@ def cmd_spec(ctx, args):
                        next_="spec 只能读取项目根内、且不跨越嵌套仓库的真实文件")
     if loaded_meta["digest"] is None:
         raise CliError("WF_PATH_INVALID", {"reason": "spec file missing", "path": relative})
+    # 输出预算/提示口径：spec_output_codepoints 只影响一次读取的输出预算，不是门禁默认值。
     config_record, config_problems = config_mod().load_project_config(ctx.root, allow_missing=True)
     budget, budget_problem = config_mod().value_of(config_record, config_problems, "spec_output_codepoints")
     if budget_problem or not budget or budget <= 0:  # 0 也是非法（正整数键）
@@ -2735,7 +2751,7 @@ COMMAND_HELP = {
                       "inputs": {"--launch-request": {
                           "export_decision": "可选：留痕标签；权威是已入库的外发确认（task + materials）",
                           "submitted_scope": "可选：入口默认生成 {diff:{paths}, requirement, test_results:{check}}；旧请求可省略本参数让入口重建",
-                          "reviewers": "已退役（2026-12-10）：不再声明份数，接受但忽略；报告文件名即身份"}},
+                          "reviewers": "已退役（2026-12-10）：不再声明份数；请求中出现 reviewers/slots/implementation_clis/attempts 即 WF_REVIEW_INVALID 拒绝；报告文件名即身份"}},
                       "example": "wf.py review-launch --task \"<id>\" --implementation-cli \"codex\" --json"},
     "review-context": {"purpose": "reviewer 侧唯一入口：占位 + 物化材料 + 给出报告路径（最小报告）",
                        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--round": "轮次（缺省取**最新轮**；旧轮已被新轮取代时不能取材料/建骨架——报告判不了）",
@@ -2764,18 +2780,18 @@ COMMAND_HELP = {
                         "--compensation": "补偿措施", "--by": "human:<来源>（必填）",
                         "--quote": "人的原话（必填）", "--at": "时间（缺省取记录时间）"},
                "example": "wf.py verify resolve --task \"2026-xxxx\" --id \"a5\" --kind \"narrow\" --evidence \"...\" --by \"human:terminal\" --quote \"确认\" --json"},
-    "authorize": {"purpose": "K6 不可逆动作的确认入口：record 落盘（脱敏入库）/ show 查看已确认（三类：delete/export/expand；逐次提交授权已退役；规则文件的 repo_rules 确认已于 2026-12-13 彻底退役）",
+    "authorize": {"purpose": "K6 不可逆动作的确认入口：record 落盘（脱敏入库）/ show 查看已确认（三类：delete/export/expand；逐次提交授权已退役；规则文件的 repo_rules 确认已于 2026-12-13 彻底退役；delete 仅作审计留痕，当前无提交面门禁消费）",
                   "args": {"record|show": "子命令", "--task": "任务 id（必填；对象只由命令行给出）",
-                           "--file": "决定文件（record 必填，每条含 choice∈三类 + quote + by: human:<来源>；at/source 也必填）",
+                           "--file": "决定文件（record 必填，每条含 choice∈三类 + quote + by: human:<来源>；at/source 也必填；delete 仅留痕、当前无门禁消费）",
                            "--draft": "record：只读生成三类确认骨架（TODO 占位；加 --out 直接落盘）",
                            "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；"
                                     "写文件只核路径边界与 --force（对象由显式 --task 给出））",
                            "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
                   "inputs": {"--file": {
-                      "choice": "delete|export|expand",
+                      "choice": "delete|export|expand（expand/export 有运行期门禁消费；delete 仅审计留痕，提交面第二份确认已退役）",
                       "task": "任务 id",
                       "paths": ["delete/expand 的覆盖路径；export 的 paths 仅审计留痕，不构成逐文件过滤——实际外发范围是 materials 类；"
-                                "delete 仍按确认时内容摘要绑定"],
+                                "delete 的审计记录仍按确认时内容摘要绑定"],
                       "quote": "人给出的原话（谁在什么范围确认了什么）",
                       "by": "human:<来源>（必填，不由 source 合成）",
                       "at": "时间", "source": "user-declared", "reason": "为什么需要该确认",
@@ -2960,8 +2976,7 @@ COMMAND_HELP = {
                                   "带预览内容身份的 disposition_draft，以及预填了结构化 task 的 "
                                   "decision_draft",
                      "--draft": "finish：只读列出记录组（记录 + 定义快照 + 已落盘的声明产物），"
-                                "并给出 decision_draft（结案主决定骨架）与 commit_entry（兼容的逐路径授权条目）；"
-                                "不落盘、不取锁"},
+                                "并给出 decision_draft（结案主决定骨架）；不落盘、不取锁"},
             "inputs": {
                 "--creation": {"definition_id": "工作流定义 id", "definition_digest": "sha256:确认时的定义字节",
                                "inputs": {"<输入名>": "值（secret_ref 只接受引用）"},
@@ -3162,7 +3177,7 @@ def cmd_verify(ctx, args):
              "reason": args.value("--reason"), "impact": args.value("--impact"),
              "compensation": args.value("--compensation"), "by": args.value("--by"),
              "quote": args.value("--quote"), "source": "user-declared", "at": args.value("--at")}
-    with _lock(ctx.root, hint="verify resolve"):
+    with _lock(ctx.root, hint="verify resolve", scopes=[f"task:{task_id}"]):
         _record, holder = tasks_mod.action_holder(ctx)
         directory = tasks_mod.task_dir(ctx.root, task_id)
         fresh = records.load_json(os.path.join(directory, "task.json"))
@@ -3220,7 +3235,8 @@ def cmd_authorize(ctx, args):
 
     K6 不可逆动作的**人执行确认入口**：决定文件是人写的，入口把每一类落成
     `authorization-<action>.json`（脱敏后进任务目录=committed，敏感原文留 runtime）。
-    守卫（delete/expand/export）只认这些文件，不认"模型说的已获授权"；规则文件的
+    当前门禁消费 expand/export 时只认这些文件，不认"模型说的已获授权"；delete 记录
+    按 2026-12-13 人裁 Q1 仅作审计留痕，提交面不再消费；规则文件的
     `repo_rules` 确认已彻底退役（2026-12-13）；
     K6 第①类（提交/推送）不经本入口——逐次提交授权已退役：归档 finish、stop commit、
     abandon disposition、run finish/terminate 的主决定绑定路径与内容身份即授权提交。
@@ -3267,6 +3283,9 @@ def cmd_authorize(ctx, args):
         # 只打印不落盘；TODO 占位照抄会被入口预检拒（quote/by 缺失即拒）。
         draft = []
         for action, action_zh in authorize_mod.ACTIONS.items():
+            _reason = ("TODO（人填写：为什么留档该删除记录（仅审计，当前无门禁消费）；不需要的条目删除）"
+                       if action == "delete" else
+                       f"TODO（人填写：为什么需要{action_zh}确认；不需要的条目删除）")
             entry = {"choice": action,
                      "task": task_id,
                      "paths": ["TODO（人填写：本确认覆盖的具体路径/glob）"],
@@ -3274,7 +3293,7 @@ def cmd_authorize(ctx, args):
                      "by": "TODO human:<来源>",
                      "at": records.now_str(),
                      "source": "user-declared",
-                     "reason": f"TODO（人填写：为什么需要{action_zh}确认；不需要的条目删除）"}
+                     "reason": _reason}
             if action == "export":
                 entry["materials"] = ["diff", "requirement", "test_results"]
             draft.append(entry)
@@ -3301,7 +3320,7 @@ def cmd_authorize(ctx, args):
     loaded = records.load_json(file_value if os.path.isabs(file_value) else join(ctx.root, file_value))
     entries = loaded if isinstance(loaded, list) else [loaded]
     recorded = []
-    with _lock(ctx.root, hint="authorize record"):
+    with _lock(ctx.root, hint="authorize record", scopes=[f"task:{task_id}"]):
         _record, holder = tasks_mod.action_holder(ctx)
         fresh = records.load_json(os.path.join(directory, "task.json"))
         for entry in entries:
@@ -3432,7 +3451,7 @@ def cmd_judgments(ctx, args):
                        {"reason": "判断文件必须是单个 JSON 对象（不是数组）", "path": path_value,
                         "actual": type(entry).__name__},
                        next_="按 `wf help judgments` 的 --draft 骨架写单个对象后重试")
-    with _lock(ctx.root, hint="judgments add"):
+    with _lock(ctx.root, hint="judgments add", scopes=[f"task:{task_id}"]):
         _record, holder = tasks_mod.action_holder(ctx)
         directory = tasks_mod.task_dir(ctx.root, task_id)
         fresh = records.load_json(os.path.join(directory, "task.json"))
@@ -3871,7 +3890,7 @@ COMMAND_SUB_FLAGS = {
         "create": {"--creation", "--creation-draft", "--authorization",
                    "--authorization-draft", "--id", "--request-id", "--out", "--force"},
         "advance": {"--run", "--decision"},
-        "pause": {"--run", "--reason"},
+        "pause": {"--run", "--reason", "--decision"},
         "resume": {"--run", "--decision", "--keep-task-paused"},
         "locate": {"--run"},
         # finish 本身没有预览；登记 --preview 只为把"帮助里见过它"的误用
@@ -4392,7 +4411,7 @@ def _command_rest(argv, command):
 
 def _maintenance_block(ctx, argv):
     command = _first_command(argv)
-    if not command or command in _READ_ONLY_COMMANDS:
+    if not command or command in _READ_ONLY_COMMANDS or _declared_read_only(command, argv):
         return None
     from . import maintenance as _maintenance_mod
 

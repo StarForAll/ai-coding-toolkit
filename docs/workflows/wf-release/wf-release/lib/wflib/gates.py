@@ -1154,6 +1154,30 @@ def evaluate_cli(ctx, due, target=None):
                                             "record_pending": settlement.get("pending_record"),
                                             "record_unverifiable": settlement.get("unverifiable"),
                                             "reason": settlement.get("reason")}))
+        if task.get("kind") == "ordinary":
+            from . import config as config_mod
+
+            _, problems = config_mod.load_project_config(ctx.root, allow_missing=True)
+            diagnostic = config_mod.diagnostic(problems) or {}
+            if diagnostic.get("recovery"):
+                return codes.result(
+                    "WF_RECORD_INVALID",
+                    object=instance.get("object"),
+                    position_=instance.get("position"),
+                    next_=diagnostic["recovery"],
+                    facts=dict((instance.get("facts") or {}), due=due,
+                               project_config=diagnostic),
+                )
+            state = tasks_mod.effective_baseline_config(ctx.root)
+            if not state.get("effective"):
+                facts = tasks_mod.effective_config_problem_facts(state, entry="gate")
+                return codes.result(
+                    "WF_CAPABILITY_UNAVAILABLE",
+                    object=instance.get("object"),
+                    position_=instance.get("position"),
+                    next_=facts.get("next"),
+                    facts=dict((instance.get("facts") or {}), due=due, **facts),
+                )
         if due != "before_archive":
             # 其余时点看实例面（步骤/等待原因），把当前任务的门禁作为附带事实并列
             return codes.result(
@@ -1246,6 +1270,7 @@ def evaluate_cli(ctx, due, target=None):
     if due != "before_execute" or task.get("kind") == "ordinary":
         from . import config as config_mod
 
+        # 诊断口径：结构损坏先按既有恢复出口报告；普通任务的有效配置判定在其后。
         _, problems = config_mod.load_project_config(ctx.root, allow_missing=True)
         diagnostic = config_mod.diagnostic(problems) or {}
         if diagnostic.get("recovery"):
@@ -1256,6 +1281,18 @@ def evaluate_cli(ctx, due, target=None):
                 facts={"due": due, "project_config": diagnostic},
                 next_=diagnostic["recovery"],
             )
+        if task.get("kind") == "ordinary":
+            state = tasks_mod.effective_baseline_config(ctx.root)
+            if not state.get("effective"):
+                facts = tasks_mod.effective_config_problem_facts(state, entry="gate")
+                return codes.result(
+                    "WF_CAPABILITY_UNAVAILABLE",
+                    object={"id": task.get("id"), "name": task.get("title")},
+                    position_=codes.position(scope="task", phase=task.get("phase"),
+                                             task_id=task.get("id")),
+                    next_=facts.get("next"),
+                    facts=dict({"due": due}, **facts),
+                )
     findings = evaluate(ctx, task, due)
     blocking = [item for item in findings if item["status"] == "missing"]
     position = codes.position(

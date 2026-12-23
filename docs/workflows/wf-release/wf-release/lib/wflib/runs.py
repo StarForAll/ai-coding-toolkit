@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -1045,6 +1046,8 @@ def _bootstrap_first_step_problems(doc, root):
         return []
     from . import config as config_mod
 
+    # 定义校验只看"是否已有基线/配置文件"来决定首步类型；普通任务实际创建仍由
+    # `tasks.task_creation_prerequisite` 按有效批准快照判定，不在这里另算生效配置。
     config_record, _problems = config_mod.load_project_config(root, allow_missing=True)
     if config_record is not None and os.path.exists(join(root, ".wf/baseline.md")):
         return []
@@ -1477,7 +1480,8 @@ def create(ctx, args):
             "definition": definition_rel, "creation_digest": creation_digest(creation),
             "exits": ["由人出具 choice=创建实例 的决定（object_digest 取创建输入摘要）后重跑",
                       "拿不准结构先跑 `run create --authorization-draft --creation <文件>` 取骨架"]})
-    with lock.acquire(ctx.root, holder_hint="run create"):
+    with lock.acquire(ctx.root, holder_hint="run create",
+                      scopes=[f"run-create:{key}"]):
         _input_digest = records.plain_digest(creation.get("inputs") or {})
         # 中断续做先于判重（R1）：写记录与清意图之间中断时，重试必须按原意图续做，
         # 不能被下面的"在途实例判重"先挡成 WF_TARGET_COLLISION。
@@ -2383,9 +2387,11 @@ def _decision_bound_to_run(decision, run_id):
     """
     from . import decisions as decisions_mod
 
-    if decisions_mod.subject_mentions(decision.get("subject"), str(run_id)):
-        return True
-    return decision.get("object_digest") == f"run:{run_id}"
+    digest = decision.get("object_digest")
+    if isinstance(digest, str) and digest.startswith("run:"):
+        # 显式实例对象优先：写成另一实例时，subject 里提到本实例也不能把决定抢过来。
+        return digest == f"run:{run_id}"
+    return decisions_mod.subject_mentions(decision.get("subject"), str(run_id))
 
 
 def _human_answer(decisions, step, exclude_ids=()):
@@ -2444,6 +2450,48 @@ def _step_skip_decision(decisions, step, run_id):
     return point, None
 
 
+def next_task_requires_effective_config(ctx, run):
+    """只读：无当前任务时，下一个未完成 task 步骤是否普通任务（ready 复用配置前置）。"""
+    try:
+        doc, _snapshot = fixed_snapshot(ctx, run)
+    except Exception:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    if (run.get("cursor") or {}).get("task_id"):
+        return False
+    results = run.get("step_results") if isinstance(run.get("step_results"), dict) else {}
+    task_map = run.get("task_map") if isinstance(run.get("task_map"), dict) else {}
+    for step in doc.get("steps") or []:
+        if not isinstance(step, dict) or step.get("type") != "task":
+            continue
+        step_id = step.get("id")
+        if step_id in results:
+            continue
+        if (task_map.get(step_id) or {}).get("task_id"):
+            return False
+        return (step.get("task_kind") or "ordinary") == "ordinary"
+    return False
+
+
+def _run_advance_lock_scopes(ctx, run_id):
+    """常规推进只锁当前实例；定义含自举子任务时再串行 task-init（与 task-new 共用）。"""
+    scopes = [f"run:{run_id}"]
+    try:
+        run = load_run(ctx.root, run_id)
+        if not isinstance(run, dict):
+            return sorted(scopes)
+        doc, _snapshot = fixed_snapshot(ctx, run)
+        steps = doc.get("steps") if isinstance(doc, dict) else None
+        if any(isinstance(step, dict) and step.get("type") == "task"
+               and (step.get("task_kind") or "ordinary") in ("initialize", "bootstrap")
+               for step in (steps if isinstance(steps, list) else [])):
+            scopes.append("task-init")
+    except Exception:   # 读取/快照问题在锁内按原入口报错；锁集合只作预判
+        pass
+    return sorted(scopes)
+
+
 def advance(ctx, args):
     """`run advance --run <id> [--decision <path>]`：推进实例游标（机制稿 §7.3）。
 
@@ -2462,7 +2510,8 @@ def advance(ctx, args):
                                          "或先 `wf status --short --run <id>` 核对实例游标"]})
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
-    with lock.acquire(ctx.root, holder_hint="run advance"):
+    with lock.acquire(ctx.root, holder_hint="run advance",
+                      scopes=_run_advance_lock_scopes(ctx, run_id)):
         # 写路径只核对象键：会话当前对象必须就是该 run；没有代次/写权门禁。
         object_ref = session_mod.object_ref(key) or {}
         if (object_ref.get("kind") != "run"
@@ -3067,8 +3116,7 @@ def record_run_keep(ctx, run, task_id, decision):
                               {"reason": "current task missing", "task": task_id})
     _require_current_task_schema(task, task_id)
     _require_current_run_schema(run, run.get("id"))
-    if (task.get("handoff") or {}).get("wip"):
-        return task
+    _existing_wip = (task.get("handoff") or {}).get("wip")
     if eligibility.task_record(task)["frozen"]:
         raise DefinitionError("WF_BINDING_MISMATCH", {
             "reason": "task is archived or terminal; run keep cannot write it",
@@ -3088,6 +3136,9 @@ def record_run_keep(ctx, run, task_id, decision):
             items.append(fingerprint.item(ctx.root, relative))
         except _records.RecordInvalid as exc:
             raise DefinitionError("WF_PATH_INVALID", {"reason": str(exc), "path": relative})
+    if not items and isinstance(_existing_wip, dict) and _existing_wip:
+        # 本次没有新的范围内 WIP：保留已有保留记录，不把它改写成空清单。
+        return task
     task.setdefault("handoff", {})["wip"] = {
         "decision": decision,
         "object": {"kind": "run", "id": run.get("id")},
@@ -3100,6 +3151,28 @@ def record_run_keep(ctx, run, task_id, decision):
     }
     tasks_mod.save_task(ctx.root, directory, task)
     return task
+
+
+@contextlib.contextmanager
+def _run_pause_resume_lock(ctx, run_id, holder_hint):
+    """run pause/resume 锁最新 cursor 指向的 run 与当前任务（不阻塞无关对象）。"""
+    from . import lock
+
+    for _attempt in range(8):
+        run = load_run(ctx.root, run_id)
+        task_id = ((run or {}).get("cursor") or {}).get("task_id") if isinstance(run, dict) else None
+        scopes = [f"run:{run_id}"]
+        if task_id:
+            scopes.append(f"task:{task_id}")
+        with lock.acquire(ctx.root, holder_hint=holder_hint, scopes=scopes) as handle:
+            fresh = load_run(ctx.root, run_id)
+            fresh_task = ((fresh or {}).get("cursor") or {}).get("task_id") if isinstance(fresh, dict) else None
+            if fresh_task == task_id:
+                yield handle
+                return
+    # cursor 连续变化（极端并发）：退回项目排他，保持多记录一致视图。
+    with lock.acquire(ctx.root, holder_hint=holder_hint) as handle:
+        yield handle
 
 
 def pause(ctx, args):
@@ -3134,9 +3207,16 @@ def pause(ctx, args):
             raise DefinitionError("WF_USAGE_INVALID",
                                   {"reason": "run pause --decision only accepts choice=keep",
                                    "choice": _loaded[0].get("choice")})
+        if not _decision_bound_to_run(_loaded[0], run_id):
+            raise DefinitionError("WF_RECORD_INVALID", {
+                "reason": "run pause decision is not bound to this run",
+                "run": run_id, "subject": _loaded[0].get("subject"),
+                "object_digest": _loaded[0].get("object_digest"),
+                "exits": [f"在决定 subject 写明实例 id（{run_id}）或写 object_digest=run:{run_id} 后重试"]},
+                next_="人签保留决定必须绑定本次实例；另签指向本实例的 keep 决定后重入")
         keep_decision = _loaded[0]
     key = ctx.key()
-    with lock.acquire(ctx.root, holder_hint="run pause"):
+    with _run_pause_resume_lock(ctx, run_id, "run pause"):
         object_ref = session_mod.object_ref(key) or {}
         if (object_ref.get("kind") != "run"
                 or object_ref.get("id") != run_id):
@@ -3155,18 +3235,20 @@ def pause(ctx, args):
             # 幂等之外还要**修复不变量**：实例暂停 ⇒ 当前任务也暂停。此前这里直接返回，
             # 于是"实例暂停、任务被 task-resume 解冻"的矛盾状态没人收拾（六轮审查 b-6）。
             repaired = _reassert_current_task_pause(ctx, run, reason)
+            _keep_facts = {}
             if keep_decision is not None:
                 task_id = (run.get("cursor") or {}).get("task_id")
                 current = tasks_mod.load_task(ctx.root, task_id) if task_id else None
                 if task_id and not _task_closed(current):
-                    record_run_keep(ctx, run, task_id, keep_decision)
+                    _kept_task = record_run_keep(ctx, run, task_id, keep_decision)
+                    _keep_facts = {"wip": ((_kept_task or {}).get("handoff") or {}).get("wip")}
             return codes.result("WF_OK", object={"id": run_id},
                                 position_=codes.position(scope="run"),
                                 next_=("实例已在暂停态（幂等）；已补上当前任务的暂停"
                                        if repaired else "实例已在暂停态（幂等，不重复写入）"),
-                                facts={"run": run_id, "paused": True,
-                                       "paused_reason": run.get("paused_reason"),
-                                       "task_pause_repaired": repaired})
+                                facts=dict({"run": run_id, "paused": True,
+                                            "paused_reason": run.get("paused_reason"),
+                                            "task_pause_repaired": repaired}, **_keep_facts))
         cursor = run.get("cursor") or {}
         task_id = cursor.get("task_id")
         action = actions_mod.new_action("run.pause",
@@ -3195,6 +3277,7 @@ def pause(ctx, args):
         run = dict(run, action=action)
         records.write_json(run_path(ctx.root, run_id), run)
         # 当前任务一并暂停（只清执行候选，不改 phase/status、不动游标）
+        _keep_facts = {}
         if task_id and task is not None and not _task_closed(task):
             if not task.get("paused"):
                 task = dict(task, paused=True,
@@ -3202,7 +3285,8 @@ def pause(ctx, args):
                                           "by": "run.pause", "run": run_id})
                 tasks_mod.save_task(ctx.root, directory, task)
             if keep_decision is not None:
-                record_run_keep(ctx, run, task_id, keep_decision)
+                _kept_task = record_run_keep(ctx, run, task_id, keep_decision)
+                _keep_facts = {"wip": ((_kept_task or {}).get("handoff") or {}).get("wip")}
             paused_task = task_id
         run = dict(run, paused=True,
                    paused_reason={"reason": reason, "at": records.now_str(),
@@ -3230,9 +3314,8 @@ def pause(ctx, args):
         next_=("人确认后 run resume 解除实例暂停（默认一并恢复本次暂停的当前任务；"
                "加 --keep-task-paused 才只清实例、另跑 task-resume；不动游标）；"
                "要异常收场用 run terminate"),
-        facts={"run": run_id, "paused": True, "paused_reason": run["paused_reason"],
-               "paused_task": paused_task, "cursor": cursor,
-               },
+        facts=dict({"run": run_id, "paused": True, "paused_reason": run["paused_reason"],
+                    "paused_task": paused_task, "cursor": cursor}, **_keep_facts),
     )
 
 
@@ -3574,16 +3657,11 @@ def _artifact_digest_changes(root, run):
     收尾提交只认 Check/推进时核过的那份内容；persist_pending 续做也不能把中途替换的版本
     提交进正常终态（r3 后续审查 b.3）。
 
-    内容身份按**仓库形态**比较（记录过 `git_blob` 时比 `mode:blob`，否则比仓库形态摘要）：
+    内容身份按**仓库形态**比较（`step_artifact` 必须记录 `git_blob` 并比 `mode:blob`；
+    缺 `git_blob` 的记录按不完整处理，不按 `digest` 回退）：
     `.gitattributes`/`core.autocrlf` 的换行转换会让工作树字节与 blob 天然不同，
     逐字节比较会把"同一份内容的不同检出"报成变化（复核缺陷 2）。
     """
-    import subprocess
-
-    def _git(*args):
-        return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(root),
-                              capture_output=True, text=True, check=False)
-
     changes = []
     for step_id, result in (run.get("step_results") or {}).items():
         if not isinstance(result, dict):
@@ -3603,12 +3681,9 @@ def _artifact_digest_changes(root, run):
                 changes.append({"step": step_id, "output": item.get("id"), "path": path,
                                 "recorded_blob": recorded_blob, "current_id": current_id})
                 continue
-            absolute = join(str(root), path)
-            current = records.file_digest(absolute) if os.path.isfile(absolute) else None
-            if current == expected or _repo_form_digest(root, path, _git) == expected:
-                continue
             changes.append({"step": step_id, "output": item.get("id"), "path": path,
-                            "recorded_digest": expected, "current_digest": current})
+                            "recorded_digest": expected,
+                            "reason": "step_artifact record is missing git_blob"})
     return changes
 
 
@@ -4525,6 +4600,18 @@ def _terminal_resume_result(run, run_id, settlement=None):
                "note": "重入只核终态与持久化结果，不重做结束判定"})
 
 
+def terminal_complete_result(ctx, run_id):
+    """已完成实例的只读确认：终止/结案重入前先走它，避免与无关对象争用项目排他锁。"""
+    run = load_run(ctx.root, run_id)
+    if not isinstance(run, dict) or not run.get("terminal"):
+        return None
+    _require_current_run_schema(run, run_id)
+    settlement = instance_settlement(ctx, run)
+    if settlement.get("complete"):
+        return _terminal_resume_result(run, run_id, settlement)
+    return None
+
+
 def finish(ctx, args):
     """`run finish --run <id> [--decision <path>]`：实例正常结束（机制稿 §7.4）。
 
@@ -4570,7 +4657,7 @@ def finish(ctx, args):
         record_paths = [item for item in group["wanted"]
                         if item and os.path.exists(join(ctx.root, item))]
         artifacts = group["artifacts"]
-        # 结案主决定（可选）：记录组随主决定授权，`choice=commit` 条目只是兼容通道。
+        # 结案主决定（可选）：记录组随主决定授权；`decision_draft` 是唯一公开草稿骨架。
         # 骨架不带任务 `task` 字段（实例对象由 `subject`/`object_digest=run:<id>` 绑定；
         # 记录组通道拒绝带 `task` 的条目），人只补 source/reason。
         decision_draft = {
@@ -4586,17 +4673,14 @@ def finish(ctx, args):
             "definition_source": group.get("source"),
             "definition_source_drifted": group.get("source_drifted"),
             # 六字段齐全，人只补 source/reason；两处都是 TODO 占位，照抄会被入口逐项拒。
-            "commit_entry": {"source": "TODO human:<来源>（人复核草稿后填）", "at": records.now_str(),
-                             "subject": record_paths,
-                             "object_digest": record_group_commit_digest(record_paths),
-                             "choice": "commit",
-                             "reason": "TODO（人填写：为什么授权提交这组记录与产物）"},
             "decision_draft": decision_draft,
         }, next_=("结案主决定本身即授权固定记录组（逐次提交授权已退役）：`--decision` 可省；"
-                  "要给主决定就用 facts.decision_draft（人只补 source/reason），"
-                  "需要显式逐路径授权时用 facts.commit_entry"))
+                  "要给主决定就用 facts.decision_draft（人只补 source/reason）"))
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
+    _completed = terminal_complete_result(ctx, run_id)
+    if _completed is not None:
+        return _completed
     with lock.acquire(ctx.root, holder_hint="run finish") as run_lock:
         # 「已结束」是只读诊断（机制稿 §5.2 重入：整体后置成立即返回已完成），先于写权核对——
         # 写权记录已退役，同会话重入不得被旧诊断状态挡在诊断之外；
@@ -4702,9 +4786,10 @@ def finish(ctx, args):
                         changed_now = current_id != recorded_blob
                         detail = {"recorded_blob": recorded_blob, "current_id": current_id}
                     else:
-                        changed_now = current_digest != recorded_item.get("digest")
+                        changed_now = True
                         detail = {"recorded_digest": recorded_item.get("digest"),
-                                  "current_digest": current_digest}
+                                  "current_digest": current_digest,
+                                  "reason": "step_artifact record is missing git_blob"}
                     if changed_now:
                         changed.append(dict({"output": recorded_item.get("id"),
                                              "path": recorded_item.get("path")},
@@ -5299,8 +5384,8 @@ def _recorded_content_identities(ctx, run, run_id, paths):
     - `digest`：原始字节摘要。固定定义快照与用户定义源按 `definition.digest`；实例产物按
       步骤记录里落下的 `digest`（Check/推进核过的那份字节）。
     - `blob`：实例产物的 **git 内容身份**（`mode:blob`，推进时落盘）。换行/clean 过滤器
-      让它与工作树字节不同，而结案必须能用 Git 内容自证，所以新记录同时记下仓库形态；
-      只有 `digest` 的旧记录按仓库形态摘要回退核对。
+      让它与工作树字节不同，而结案必须能用 Git 内容自证；`step_artifact` 缺 `blob`
+      按记录不完整处理，不按 `digest` 回退。
 
     实例记录本身由本模块生成，不在此列。摘要缺失时保留 `None`：那是"读不出的事实"，
     由调用方决定阻断还是不受理，不在这里折成"没有要求"（原则 F）。
@@ -5344,9 +5429,9 @@ def _content_identity_problems(ctx, run, run_id, paths, git):
     路径"就当成已满足。C 判定只看 HEAD（Git 内容），**不看工作树字节**——否则同一 HEAD
     会随检出的换行转换给出不同结论（复核缺陷 2）。
 
-    `reason` 分三类，出口不同：缺内容；内容与记录摘要不符；**记录摘要无法用 Git 内容表示**
-    （旧记录把工作树原始字节当成身份，而仓库形态经换行/过滤器转换后不同——这类记录只能
-    `inspect` 核对后由人 `run terminate` 接管，恢复工作树字节也补不回来）。
+    `reason` 分三类，出口不同：缺内容；内容与记录摘要不符；**记录身份无法用 Git 内容表示**
+    （`step_artifact` 缺 `git_blob`，或记录摘要无法对应 Git 内容——这类记录只能 `inspect`
+    核对后由人 `run terminate` 接管，恢复工作树字节也补不回来）。
     """
     identities = _recorded_content_identities(ctx, run, run_id, paths)
     problems = []
@@ -5354,6 +5439,7 @@ def _content_identity_problems(ctx, run, run_id, paths, git):
         identity = identities[relative]
         recorded_digest = identity.get("digest")
         recorded_blob = identity.get("blob")
+        kind = identity.get("kind")
         head_id = _head_content_id(ctx.root, relative, git)
         worktree_id = _worktree_content_id(ctx.root, relative)
         head_digest = None
@@ -5361,7 +5447,7 @@ def _content_identity_problems(ctx, run, run_id, paths, git):
         if recorded_blob:
             if head_id == recorded_blob or worktree_id == recorded_blob:
                 continue
-        else:
+        elif kind != "step_artifact":
             head_digest = _head_file_digest(ctx.root, relative)
             current = _record_file_digest(ctx.root, relative)
             if recorded_digest and head_digest == recorded_digest:
@@ -5377,7 +5463,9 @@ def _content_identity_problems(ctx, run, run_id, paths, git):
                  "head_digest": head_digest, "head_id": head_id,
                  "current_digest": current, "worktree_id": worktree_id,
                  "step": identity.get("step"), "output": identity.get("output")}
-        if not recorded_digest and not recorded_blob:
+        if kind == "step_artifact" and not recorded_blob:
+            entry["reason"] = "step_artifact record is missing git_blob content identity"
+        elif not recorded_digest and not recorded_blob:
             entry["reason"] = "no recorded content identity for this record group member"
         elif current is None and head_id is None:
             entry["reason"] = "content is neither in HEAD nor on disk"
@@ -5416,6 +5504,8 @@ def _content_in_head(ctx, relative, identity, git, spec):
         return False
     if not identity:
         return tasks_mod._head_satisfied(ctx.root, relative, git, spec)
+    if identity.get("kind") == "step_artifact" and not identity.get("blob"):
+        return False
     recorded_blob = identity.get("blob")
     if recorded_blob:
         return _head_content_id(ctx.root, relative, git) == recorded_blob
@@ -6044,6 +6134,9 @@ def terminate(ctx, args):
     decision_path = args.value("--decision")
     extra_decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
+    _completed = terminal_complete_result(ctx, run_id)
+    if _completed is not None:
+        return _completed
     with lock.acquire(ctx.root, holder_hint="run terminate") as run_lock:
         # 「已结束」是只读诊断（机制稿 §5.2 重入：整体后置成立即返回已完成），先于写权核对——
         # 写权记录已退役，同会话重入不得被旧诊断状态挡在诊断之外。
@@ -6539,7 +6632,7 @@ def resume(ctx, args):
                                          "或先 `wf status --short --run <id>` 核对实例游标"]})
     decisions = cli._load_decision(decision_path) if decision_path else []
     key = ctx.key()
-    with lock.acquire(ctx.root, holder_hint="run resume"):
+    with _run_pause_resume_lock(ctx, run_id, "run resume"):
         object_ref = session_mod.object_ref(key) or {}
         if (object_ref.get("kind") != "run"
                 or object_ref.get("id") != run_id):
