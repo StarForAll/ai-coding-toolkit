@@ -87,7 +87,7 @@ class StopOwnershipTest(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
-        def acquire(root_, holder_hint="x"):
+        def acquire(root_, holder_hint="x", scopes=None):
             if events is not None:
                 events.append("acquire:" + holder_hint)
             return FakeLock(holder_hint)

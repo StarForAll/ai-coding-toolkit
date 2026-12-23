@@ -29,10 +29,12 @@ class RulesDigestParityTest(unittest.TestCase):
         self.addCleanup(lambda: sys.path.remove(os.path.join(PAYLOAD, "lib")))
 
     def test_install_matches_runtime(self):
+        import sys
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import wf_release_common as common
         from wflib import assets as wf_assets
 
-        with open(MANIFEST, encoding="utf-8") as stream:
-            manifest = json.load(stream)
+        manifest = common.build_manifest("0.0.0-dev", common.load_dev_manifest())
         installed = _load("wf_install_rules", os.path.join(PAYLOAD, "install.py"))
         self.assertEqual(installed.compute_rules_digest(manifest), wf_assets.compute_rules_digest(manifest))
         self.assertEqual(installed.compute_judgment_digest(manifest),

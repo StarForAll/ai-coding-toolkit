@@ -82,15 +82,13 @@ class FindingIdentityTest(unittest.TestCase):
         self.assertEqual([(item["round"], item["slot"], item["finding_id"])
                           for item in result["blocking"]], [(2, "s1", "f1")])
 
-    def test_ambiguous_bare_id_stays_open_and_is_listed(self):
+    def test_bare_id_without_identity_stays_open_and_is_not_ambiguous(self):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s2", BLOCKING)])
         task["reviews"]["dispositions"] = [
             {"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "human:xzc"}]
         result = review.open_findings(self.ctx, task)
         self.assertEqual(len(result["blocking"]), 2)
-        self.assertEqual(len(result["ambiguous"]), 1)
-        self.assertEqual([(item["round"], item["slot"]) for item in result["ambiguous"][0]["candidates"]],
-                         [(1, "s1"), (2, "s2")])
+        self.assertEqual(result["ambiguous"], [])
 
     def test_explicit_slot_targets_exactly_one_identity(self):
         task = task_with(self.root, [(1, "s1", BLOCKING), (2, "s1", BLOCKING)])
@@ -120,14 +118,13 @@ class ProposerIdentityTest(unittest.TestCase):
         self.assertEqual(proposers[(1, "s1", "f1")], "s1")
         self.assertEqual(proposers[(2, "s2", "f1")], "s2")
 
-    def test_ambiguous_disposition_needs_round_and_slot(self):
+    def test_disposition_requires_explicit_round_and_slot(self):
         proposers = {(1, "s1", "f1"): "zcode", (2, "s2", "f1"): "dsh"}
         problems = review.dispositions_problems(
             [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "human:x"}],
             proposers)
         self.assertEqual(len(problems), 1)
-        self.assertIn("round+slot", problems[0]["reason"])
-        self.assertEqual(len(problems[0]["candidates"]), 2)
+        self.assertIn("round and slot", problems[0]["reason"])
 
     def test_self_check_uses_the_proposer_of_that_identity(self):
         proposers = {(1, "s1", "f1"): "zcode", (2, "s2", "f1"): "dsh"}

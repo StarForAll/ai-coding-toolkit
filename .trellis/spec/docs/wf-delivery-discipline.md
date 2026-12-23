@@ -21,10 +21,14 @@
 > **治理面路径命中只作提示**（`governance_actual`），范围和声明覆盖仍机检，是否按复杂处理由
 > AI 判断；只有项目明确规则要求审查时才强制。**机械修订可由 AI 记录等价理由**并衔接快照，
 > 只有目标/约束/验收/授权/触碰面实质变化才回 Plan 重批。重复失败计数与阈值提醒
-> （`debug_repeat`/`debug_repeat_threshold`）已退役，旧配置键按 legacy 忽略。旧
+> （`debug_repeat`/`debug_repeat_threshold`）已退役；配置里出现该键按普通未知键输出 warning（不消费、不静默忽略，也不再享有免进锚点的旧键豁免）。旧
 > `wf-session-identity.py` host hook 专用安装/卸载/运行态分类链已移除；`host_hook` 通用资产类、`platform` 键与 `.codex/hooks.json` 维护逻辑也已彻底删除（H1，2026-12-21），旧 `host_hook_entries` 字段原样保留但不消费。`wf` 不与 Trellis
-> 共存，首次接入清理前阻断是设计预期。在途 initialize/bootstrap 是项目级单任务前置，创建
-> 其他任务（即使无关）须先满足当前接入任务前置（同一时间不得并行建第二份初始化/接入任务）。
+> 共存，首次接入清理前阻断是设计预期。在途 initialize/bootstrap 仍受“同一时间不得并行建第二份
+> 初始化/接入任务”约束；但普通任务只按当前基线/配置是否已生效判定（覆盖 `.wf/baseline.md` 与
+> `.wf/project-config.json` 的已批准 `baseline-apply` 且当前两文件摘要与其 `digests` 一致）：
+> 在途初始化/接入任务尚未批准新的 `baseline-apply` 但活文件未变时，旧批准继续有效，不阻断无关
+> 普通任务；活文件已偏离批准摘要时普通任务阻断，直到新的 `baseline-apply` 批准或恢复原字节
+> （2026-12-22 收窄口径）。
 > **维护标记已简化（2026-12-21，B 方案）**：`.wf/.runtime/maintenance.json` 只分
 > normal/pending/corrupt；删除 active/interrupted/unknown 四态与 pid/boot_id 存活探测。
 > 标记存在即 pending，同 kind 维护命令重跑续做，其他入口走 repair 清理；旧 schema=1 的 done
@@ -912,8 +916,8 @@ verdict、`submitted_scope` 不参与物化。
   `check_anchor`（同锚点重跑 Check 换 `check_id` 视为同内容重验、继续有效；锚点漂移才拒绝）。导入/判定同时核报告的 `check_anchor`；`check_id` 只在锚点也不同时判失效；
   重跑 Check 换 id 不自动失效（同锚点视为同内容重验）；仅锚点不同才失效。
 - 材料：launch 的 `submitted_scope` 是物化输入；`diff.paths` 只能缩小，不能扩大，且不得与本轮
-  `exclusions` 交叠；显式 `null`/重复路径按非法/去重处理；旧布尔形状回退交付集合扣除
-  `exclusions` 并标 `legacy_scope`。报告 `read-scope` 不得命中 launch `exclusions`，也不得超出 `readable_scope`
+  `exclusions` 交叠；显式 `null`/重复路径按非法/去重处理；旧布尔 `diff` 形状直接拒绝，
+  不再回退交付集合扣面、不写 `legacy_scope`。报告 `read-scope` 不得命中 launch `exclusions`，也不得超出 `readable_scope`
   的业务代码/spec/PRD。`check.json` 只含 Check 公开身份/结果/锚点，不含 `internal_review`。
 - 版本：README 目标版本、发行清单版本、tag 三方一致；同版 tag 已存在不得重建。
 - 复核修正：判定为 `pass`/`unavailable` 后复核不可替换；判定为 `fail` 或尚未判定时允许追加
@@ -932,11 +936,11 @@ verdict、`submitted_scope` 不参与物化。
 | `submitted_scope.diff.paths` 超出交付集合 | `WF_REVIEW_INVALID`，不物化 |
 | 报告 `read-scope` 命中 launch exclusions / 超出 readable_scope | `WF_REVIEW_INVALID` |
 | `submitted_scope.diff.paths` 命中 launch exclusions、为 `null` 或重复 | `WF_REVIEW_INVALID`（重复去重后计 selected） |
-| 旧布尔 `diff` 形状 + launch exclusions | 兼容回退时先扣排除面，`legacy_scope=true`；不得把排除目录写入材料 |
+| 旧布尔 `diff` 形状 + launch exclusions | 直接 `WF_REVIEW_INVALID`；不兼容回退、不写 `legacy_scope` |
 | `status.json` 的 `buckets` | 只列本轮实际物化的路径，不泄漏整份交付集合 |
 | 报告 `read-scope` 是比 `readable_scope` 更宽的 glob | `read-scope-readable` 拒绝（用可证包含，不按字面匹配） |
 | 请求的 `exclusions` 省略/缩小必排面 | 必排面（`.env`、私钥、配置等）始终并入；请求只能追加；非数组拒绝 |
-| `submitted_scope.diff`/`requirement`/`test_results` 形状非法 | `WF_REVIEW_INVALID`（仅旧布尔形状兼容） |
+| `submitted_scope.diff`/`requirement`/`test_results` 形状非法 | `WF_REVIEW_INVALID`（旧布尔形状也不再兼容） |
 | 显式空 `readable_scope` | 表示不授权额外读取；报告有 `read-scope` 即拒绝（缺省未声明才用入口默认） |
 | 报告/launch 的 `check_anchor` 与当前 Check 不同（同锚点换 `check_id` 有效） | `WF_REVIEW_INVALID` / `WF_CHECK_STALE` |
 | 发起请求 `submitted_scope.diff.paths` 缺失或超出交付集合 | `WF_REVIEW_INVALID`，不写 launch |
@@ -1030,7 +1034,7 @@ verdict、`submitted_scope` 不参与物化。
   pass 后不可替换；收窄事实在 launch/context 可见。
 - `scripts/tests/wf_runtime/test_material_diff.py`：`check.json` 不含 `internal_review`；`status.json` 的 buckets
   只列物化路径。
-- 兼容分支：旧布尔 `diff` + exclusions 扣面；glob 读声明不得用字面匹配放宽；五轴全未覆盖 +
+- 约束分支：旧布尔 `diff` 直接拒绝；glob 读声明不得用字面匹配放宽；五轴全未覆盖 +
   blocking 可 fail；判定 `result.scope.unselected` 可见；收窄时 `uncovered`+`primary` 矛盾拒绝；
   必排面不可被请求整体替换；控制面读取拒绝；只读材料包写 `materials`；主会话 `main_findings`
   可形成正式 fail，关闭走 `slot:"main"`，修正复核不得静默丢弃或只改 severity；blocking main
@@ -1247,11 +1251,11 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason --seen-di
 - `writer.json` 的 `state`/`holder`/`generation` 是**已退役历史字段**，不参与任何判定；维护入口仍可写 legacy 字段，但只读容忍。
 - 缺记录、JSON 损坏、代次不可读、他人持有：全部只出事实，**不阻断** `bind`/`task-new`/`task-start`/`task-check`。
 - 唯一的写权动作是 `writer release`（**历史**：该命令已移除；现行没有写权动作，维护持有见设计稿 §4.4）。
-- 记录写入的互斥由 `.wf-lock` 保证，不由 writer 状态保证。
+- 记录写入的互斥由对象级锁（同一对象串行、不同对象并行）与项目级 `.wf-lock`（维护/跨对象排他、对象操作共享）保证，不由 writer 状态保证。
 
 **会话绑定（触发面 B）**
 - 解析次序（设计稿 §1.4，不得改写）：①宿主映射命中且 host 有附件 → 续用；②宿主映射命中但 host 无附件、边界上有在途会话 → `inflight_reuse`；③否则 `host_establish`；④无映射 → 锚点派生。
-- 绑定是每会话的默认对象指针，不是写入许可；同一对象可被多个会话绑定，记录写由 `.wf-lock` 串行化。
+- 绑定是每会话的默认对象指针，不是写入许可；同一对象可被多个会话绑定，同一对象记录写由对象级锁串行化、不同对象可并行，维护/跨对象操作用 `.wf-lock` 排他。共享写入面另用协调 scope：`spec` 串行 spec 文件/结构文件与策展引用写入（`spec-update` 先持 `spec` 再锁定当前与关联任务，`task-approve`/`task-start`/`task-check`/`task-curate`/`baseline-apply` 同持 `spec`）；`deps` 串行依赖图写入（`dep`/`task-rework`/`task-replace`，`task-replace` 再锁定源任务与全部下游任务）；普通 `task-new` 按请求键 `create:<key>` 串行，initialize/bootstrap 另取 `task-init`。
 - 换对象直接带显式 `--task`/`--run`（**历史**：本句写的是 `bind --task`；该命令已退役，旧绑定只读）。
 - 已归档但**未收口**（`settlement_facts().pending_record` 为 true）的任务由 `archive` 续做入口按 id 访问；
   没有 `bind`；`status --run`/`gate --run`/`ready` 必须报同一结论（续做记录组提交），不得引导
@@ -1450,7 +1454,7 @@ def _run_creation_matches(action, definition_digest, inputs_digest) -> bool:
 - `preexisting_in_scope` 两档：
   - 内容已变（含本任务修复）→ 默认写入 `commits`；
   - 内容未变 → 只作 `preexisting_suggested_entry`，显式 `--include-preexisting`/加入 commits 才提交。
-- 旧快照无 `preexisting_digests` 时按“未变”保守处理，不把本任务修复误算预存。
+- 快照缺 `preexisting_digests` 时不能证明内容未变：不进入 `preexisting_suggested_entry`，仍按 fail-closed 归类；不把本任务修复误算预存。
 
 ### 3. 校验与错误矩阵
 
@@ -1600,7 +1604,7 @@ for run, path in runs_mod.iter_runs(root):
 - **释放**：先追加 `.wf/install/maintenance.jsonl` 回执，再删除标记；删除失败保留 `status=aborting` 事实。
 - **旧 writer**：`state/generation/holder/checkpoint/maintenance_results` 只读；成功后一次性把旧 state 清成 `idle`（不改 generation），新记录不写这些字段。
 - **回执读取**：`wflib.writer.load()` 按 `operation` 合并 journal 与旧 `maintenance_results`，journal 优先。
-- **锁生命周期**：正常维护只创建不删除；uninstall 在确认无活动标记且无持锁进程后删除 `.wf-lock`，回执记 `lock_removed`；损坏锁按 facts 核对，不自动覆盖/删除。
+- **锁生命周期**：`.wf-lock` 正常维护只创建不删除，默认卸载保留同一 inode 与 `/.wf-lock` 忽略行（`lock_removed=false`）；对象级锁文件位于 `.wf/.runtime/locks/`，是运行态派生、随 `.wf/.runtime/` 忽略，不随正常维护删除，purge 在排他维护锁内随 `.wf/` 删除；损坏项目锁按 facts 核对，不自动覆盖/删除。
 - **三入口源块一致**：维护标记算法在 install/repair/uninstall 各复制一份，必须逐字一致；`test_maintenance_marker.py` 比对 `# --- 维护标记` 到 `# --- 维护标记结束 ---` 的源块。
 
 **必测断言**：
@@ -1615,7 +1619,7 @@ for run, path in runs_mod.iter_runs(root):
 
 - Wrong：PID 消失就直接删标记/当空闲。Correct：保留标记并报 `maintenance_pending`，由人续做或终止。
 - Wrong：维护成功继续递增 `generation`/写 `checkpoint`。Correct：只写 journal 回执，旧字段只读。
-- Wrong：uninstall 无条件删 `.wf-lock`。Correct：确认无活动标记且当前持锁才删，失败保留并报告。
+- Wrong：uninstall 无条件删 `.wf-lock`。Correct：默认卸载保留同一 inode 与忽略行并报告人手清理步骤；损坏锁按 facts 核对，不自动覆盖/删除。
 
 ## 24. 创建入口身份与收工摘要（2026-12-07，`12-07-wf-controlflow-convergence`）
 
@@ -1623,7 +1627,7 @@ for run, path in runs_mod.iter_runs(root):
 
 **Contract**：
 
-- `task-new` 的请求身份 = `H("wf-task-create-v1", {kind,title,template,request_id})`；幂等扫描活动任务的 `task.creation.request_digest`，命中即返回已有任务（`facts.resumed=true`）并清掉残留 `pending_action`。`--request-id` 显式区分同标题的第二个任务。
+- `task-new` 的请求身份 = `H("wf-task-create-v1", {kind,title,template,request_id})`；幂等扫描活动任务的 `task.creation.request_digest`，命中即返回已有任务（`facts.resumed=true`）并清掉残留 `pending_action`。`--request-id` 显式区分同标题的第二个任务；普通创建按请求键 `create:<key>` 串行，initialize/bootstrap 另取 `task-init`，不把全部普通创建串行化。
 - `run create` 的意图键 = `run-create:<creation_digest>`；重复判据扫 `iter_runs` 的 `creation_decision.creation_digest`（在途 → `WF_TARGET_COLLISION`）。不再读 `project` 侧车的 `pending_action`，也不再写 `.wf/session-bindings/project.json`。
 - `definition prepare` 的键 = `definition:<workflow_id>`；`_preparation_problems` 不再按 `session_key` 拒绝（人签授权、范围摘要、定义覆盖与校验通过仍是硬条件）。
 - 创建步骤只剩 `create_dir`/`write_record`（`task-new`）与 `write_snapshot`/`write_run`（`run create`）；`bind` 已删除（2026-12-10），对象由显式 `--task/--run` 给出。
@@ -1701,7 +1705,7 @@ for run, path in runs_mod.iter_runs(root):
 **Contract**：
 
 - **help/设计稿事实先修**：`wf help` 是旗标/字段形状权威；不得再出现已删除的自动身份模式、`bind`、`--form-tolerant`、`--single-reviewer-acceptance`、`--minimal`、`--full`（审查只有最小协议）。设计稿不得同时写“没有 bind”和“bind --task”；`status/ready` 不承诺 `last_object`。
-- **提醒键不阻断 Check**：`debug_repeat_threshold` 只影响提醒；`task-check` 主路径不得调用严格 `ctx.debug_threshold`，非法值只进 `debug_repeat.unavailable`。
+- **退役键不静默兼容**：`debug_repeat_threshold` 已退役，配置里出现按普通未知键输出 warning、不消费；`task-check` 不读取该阈值。
 - **旧策展 fail-closed**：旧记录缺 `substantive_digest` 时不得静默 `continue`；至少用整文件 digest 比较，变化即要求重新策展。
 - **无消费点即删**：`wip_history` 不再只写不读；第二次 `stop` 覆盖未处置 WIP 必须在决定第一条显式 `replace_previous=true`。`save_binding`/`archive_binding` 无调用者即删；`load_binding`/`binding_owners` 保留为只读历史/合成提示。`--form-tolerant` 空操作删除；`single_reviewer_acceptance` 专用命令面删除，只保留 `facts.advisory.single_reviewer`。
 - **指引结构**：`wf-start` 只保留选对象/普通任务/指针；定义与实例完整步骤只在 `instance-flow.md`。审查独立性完整论述只在设计稿 §6.5，其余位置一句判断 + 指针。
@@ -1854,7 +1858,7 @@ for run, path in runs_mod.iter_runs(root):
   与回执形状（不要求 `generation`）；`lock` 只核 `.wf-lock` 与 `.wf/.runtime/maintenance.json`；
   没有显式对象时 `object=skipped`，不报“没有持久绑定”。`status` 不再投影
   `object_owners`/`binding_history`/旧 writer state/generation。
-- **项目谱系退役**：`project_id` 不再生成/校验/消费；旧配置键按未知键保留。审查暂存目录用
+- **项目谱系退役**：`project_id` 不再生成/校验/消费；配置里出现按普通未知键保留并输出 warning（不静默忽略）。审查暂存目录用
   `paths.project_key(root)`（根哈希），`repair --rebuild-project-id` 删除。删除前先全域 grep
   真实消费者；`writer.maintenance_*` 仍被 `scripts/wf-dev-deploy.py` 消费，不能按目录 grep 判死。
 - **准备通道不再是人签/WIP 通道**：`definition prepare` 只写可选记录
@@ -2104,8 +2108,8 @@ for run, path in runs_mod.iter_runs(root):
   `[] if output else []`，无生产者无读者）→ 删字段，不留"看起来有事实、实际恒空"的输出；代码内死常量
   （`judgments.DECISIONS`）→ 删；已登记但当前无抛出点的原因码**不删**（码值只增不改义）——在 `codes.json`
   加 `retired` 说明并在机制稿码表行注明"当前入口不产生、按替代码处置"（先例 `WF_NOT_ENABLED`）。
-  有读者的事实不在此列（`review-status` 的 `stale_cause` 见下条）；归属记录的存量短号按
-  "短号是全长前缀"兼容读，写侧仍只记全长。
+  有读者的事实不在此列（`review-status` 的 `stale_cause` 见下条）；归属只认完整提交号精确相等，
+  不再做短号前缀兼容读。
 
 **Wrong vs Correct**：
 

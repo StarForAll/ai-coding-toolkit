@@ -85,6 +85,38 @@ class RepairRestoreTest(unittest.TestCase):
             self.assertTrue(payload["ok"])
             self.assertIn("preview", payload["facts"])
 
+    def test_interrupted_uninstall_marker_can_be_repaired(self):
+        with tempfile.TemporaryDirectory() as root:
+            runtime = Path(root, ".wf", ".runtime")
+            runtime.mkdir(parents=True)
+            (Path(root) / ".wf-lock").write_text("wf-lock-v1\n", encoding="utf-8")
+            marker = runtime / "maintenance.json"
+            marker.write_text(json.dumps({
+                "schema_version": 2, "operation": "uninstall-op",
+                "kind": "uninstall", "status": "pending",
+                "started_at": "2026-12-23T00:00:00Z",
+            }), encoding="utf-8")
+            result = self._apply(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(marker.exists(), "repair 应能清理已中断的卸载标记")
+            self.assertTrue((Path(root) / ".wf-lock").exists(), "repair 保留锁 inode")
+            self.assertTrue(list(Path(root, ".wf/.runtime/repair-backups").rglob("maintenance.json")))
+
+    def test_unset_python_next_names_baseline_apply(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            config = Path(root, ".wf", "project-config.json")
+            config.write_text(json.dumps({
+                "schema_version": 1, "python_executable": "/nonexistent/python",
+            }), encoding="utf-8")
+            result = self._apply(root, "--unset-python-executable")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("提交", result.stdout)
+            self.assertIn("baseline-apply", result.stdout)
+            self.assertIn(".wf/project-config.json", result.stdout)
+            self.assertNotIn("python_executable",
+                             json.loads(config.read_text(encoding="utf-8")))
+
     def test_rebuild_project_id_flag_is_removed(self):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, ".wf"))

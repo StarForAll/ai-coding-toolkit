@@ -124,9 +124,12 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
             with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
                 handle.write(BASELINE)
             self._write_bootstrap_task(root, baseline_apply={
+                "at": "2026-12-23T00:00:00Z",
                 "files": [".wf/baseline.md", ".wf/project-config.json"],
                 "digests": {".wf/baseline.md": "sha256:" + "0" * 64,
-                            ".wf/project-config.json": "sha256:" + "0" * 64}})
+                            ".wf/project-config.json": "sha256:" + "0" * 64},
+                "approved_at": {".wf/baseline.md": "2026-12-23T00:00:00Z",
+                                ".wf/project-config.json": "2026-12-23T00:00:00Z"}})
             problem = tasks.bootstrap_prerequisite(root)
             self.assertIsNotNone(problem)
             self.assertIn("changed", problem["reason"])
@@ -141,9 +144,14 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
         record = {"schema_version": 2, "id": task_id, "title": "接入", "kind": kind,
                   "status": "in_progress", "phase": "plan"}
         if digests is not None:
+            approved_at = {
+                ".wf/baseline.md": "2026-12-23T00:00:00Z",
+                ".wf/project-config.json": "2026-12-23T00:00:00Z",
+            }
             record["baseline_apply"] = {
+                "at": "2026-12-23T00:00:00Z",
                 "files": [".wf/baseline.md", ".wf/project-config.json"],
-                "digests": digests}
+                "digests": digests, "approved_at": approved_at}
         with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
             handle.write(json.dumps(record))
 

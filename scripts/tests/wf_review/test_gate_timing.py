@@ -81,16 +81,20 @@ class FrameworkDoesNotVerifyTest(unittest.TestCase):
     def test_false_declaration_still_needs_only_human_recheck(self):
         from wflib import review
 
-        lifted = [{"finding": "f1", "assertion_ref": "spec:x", "rule": "spec:x"}]
+        lifted = [{"finding": "f1", "assertion_ref": "spec:x", "rule": "spec:x",
+                   "round": 1, "slot": "s1"}]
         # 声明内容真假框架不核：只要有人复核过就放行
         self.assertEqual(review.broken_reference_problems(
-            lifted, [{"finding_id": "f1", "recheck_by": "human:xzc"}]), [])
+            lifted, [{"round": 1, "slot": "s1", "finding_id": "f1",
+                      "recheck_by": "human:xzc"}]), [])
 
     def test_no_human_recheck_is_rejected_even_with_declaration(self):
         from wflib import review
 
-        lifted = [{"finding": "f1", "assertion_ref": "spec:x", "rule": "spec:x"}]
-        self.assertTrue(review.broken_reference_problems(lifted, [{"finding_id": "f1", "recheck_by": "ai"}]))
+        lifted = [{"finding": "f1", "assertion_ref": "spec:x", "rule": "spec:x",
+                   "round": 1, "slot": "s1"}]
+        self.assertTrue(review.broken_reference_problems(
+            lifted, [{"round": 1, "slot": "s1", "finding_id": "f1", "recheck_by": "ai"}]))
 
 
 class SemanticTriggerTest(unittest.TestCase):

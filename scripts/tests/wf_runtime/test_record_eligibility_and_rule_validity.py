@@ -201,6 +201,13 @@ class MaintenanceProjectionTest(unittest.TestCase):
             self.assertEqual(blocked["code"], "WF_WRITER_BUSY")
             self.assertEqual(blocked["facts"]["state"], "pending")
             self.assertIsNone(cli._maintenance_block(cli_ctx, ["status"]))
+            for readonly in (["authorize", "show"], ["judgments", "show"],
+                             ["definition", "validate"], ["run", "locate"],
+                             ["archive", "--draft"]):
+                self.assertIsNone(cli._maintenance_block(cli_ctx, readonly), readonly)
+            self.assertEqual(cli._maintenance_block(
+                cli_ctx, ["archive", "--decision", "decision.json"])["code"],
+                "WF_WRITER_BUSY")
             marker_path.write_text(json.dumps({"operation": "op"}), encoding="utf-8")
             self.assertEqual(maintenance.project(root)["state"], "pending")
             # 旧 schema=1 的 done 标记不再兼容为 normal：按"上一次维护未完成"阻断，

@@ -21,14 +21,15 @@ def _git(root, *args):
 
 
 class ProjectKeyAndConfigTest(unittest.TestCase):
-    def test_legacy_project_id_is_an_ignored_unknown_key(self):
+    def test_project_id_is_an_unknown_key_warning(self):
         with tempfile.TemporaryDirectory() as root:
             Path(root, ".wf").mkdir()
             Path(root, ".wf", "project-config.json").write_text(json.dumps({
                 "schema_version": 1, "project_id": "not-a-uuid", "tdd_default": True,
             }), encoding="utf-8")
             record, problems = config.load_project_config(root)
-            self.assertEqual(problems, [])
+            self.assertTrue(any(item.get("key") == "project_id"
+                                and item.get("level") == "warning" for item in problems))
             self.assertTrue(record["tdd_default"])
 
     def test_project_key_is_stable_and_root_specific(self):

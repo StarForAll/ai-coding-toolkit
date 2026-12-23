@@ -69,8 +69,9 @@ def maintenance_projection(marker, alive=False):
 
     2026-12-21 产品裁决：删除 active/interrupted/unknown 四态与 boot_id/PID 存活探测；
     标记存在即表示上一次维护未完成，写入命令阻断并给出“重跑原命令/repair 清理”两个出口。
-    **不保留旧格式兼容**：任何已存在的标记都按“上一次维护未完成”处理（wf 无正式用户；
-    旧 done 标记同样阻断，给重跑原命令/repair 两个出口）。
+    **不保留旧格式兼容**：已存在的标记无法与“维护已改资产但尚未完成/提交”区分，
+    存在资产与记录使用不同版本的风险，一律按“上一次维护未完成”处理并阻断写入；
+    出口是重跑原维护命令续做，或由 repair 预览、确认后备份并清理标记。
     """
     path = MAINTENANCE_REL
     if marker is None:
@@ -241,16 +242,7 @@ class Lock:
         self.recover = recover
         self.fd = None
 
-    def _check_uninstall(self):
-        # 旧版卸载会在关闭原锁 fd 前移除其路径，再写回执并清标记。
-        # 新 inode 上的 flock 无法排除这段卸载，仍须尊重原维护进程线索。
-        marker = maintenance_read(os.path.dirname(self.path))
-        if marker and marker.get("kind") == "uninstall":
-            raise RuntimeError("卸载维护标记未完成；等原卸载结束或明确清理标记后再试")
-
     def __enter__(self):
-        if not os.path.exists(self.path):
-            self._check_uninstall()
         try:
             self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
             info = os.fstat(self.fd)
@@ -263,7 +255,6 @@ class Lock:
             current = os.stat(self.path, follow_symlinks=False)
             if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
                 raise ValueError("lock object replaced during acquire")
-            self._check_uninstall()
             mark = os.pread(self.fd, 256, 0)
             if LOCK_MARK.startswith(mark):
                 if not self.recover:
@@ -448,7 +439,12 @@ def apply_recovery(root, preview, json_mode, held):
         write_bytes(target, data)
         return blocker("WF_RECORD_INVALID", f"维护回执登记失败，已恢复原文：{problem}",
                        {"path": relative, "backup": backup}, json_mode)
-    next_step = ("按全局键或系统 python3 重试原命令；新增项目键仍走 baseline-apply"
+    next_step = ("先由人提交本次 repair 的 `.wf/project-config.json` 与 "
+                 "`.wf/install/maintenance.jsonl` 回执（repair 不代提交；未提交时触碰该路径的"
+                 "开工会被待提交维护组阻断）；再用 bootstrap 任务或已有任务执行 "
+                 "`baseline-apply --files .wf/project-config.json --preview` 并人批当前内容；"
+                 "补批任务可直接 `task-check`（入口识别已批准 baseline-apply 与当前摘要），"
+                 "完成后再重试原命令"
                  if relative == PROJECT_CONFIG else "重试原命令；如仍有维护阻断，请重新预览 repair")
     return ok(f"OK  WF_OK\n修复已应用，原文备份：{backup}\n{next_step}",
               {"operation": operation, "state": preview["maintenance_state"]["state"],

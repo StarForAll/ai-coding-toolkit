@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
+import json
 
 from . import protocol as protocol_mod
 from . import records
@@ -33,12 +35,34 @@ SPEC_ADVISORY_KEYS = frozenset({"spec_verify_days", "spec_reclaim_tasks", "inspe
 ZERO_ALLOWED_KEYS = tuple(name for name, entry in _THRESHOLDS.items() if entry.get("type") == "int_zero_unbounded")
 ENUM_KEYS = {name: tuple(entry.get("values") or ()) for name, entry in _THRESHOLDS.items() if entry.get("type") == "enum"}
 KNOWN_KEYS = set(_THRESHOLDS)
-# 已明确退役、按现有契约原样保留且不报警的旧键（设计稿 §3：project_id 按未知键保留、不报错）。
-LEGACY_IGNORED_KEYS = frozenset({"project_id", "debug_repeat_threshold"})
 
 
 class ConfigError(Exception):
     pass
+
+
+# 仅影响提示/节奏/输出预算的配置键：未批准变化只影响这些只读提示，不把普通任务整体停摆；
+# tdd_default 仍会改变新任务的验收义务，不在此列。非这些键（含未知新增键）仍须批准当前快照。
+PROMPT_ONLY_KEYS = frozenset({
+    "spec_verify_days", "spec_output_codepoints",
+    "split_file_hint", "split_line_hint", "merge_line_hint",
+    "review_file_hint", "review_line_hint",
+    "inspection_every_tasks", "spec_reclaim_tasks",
+})
+
+
+def config_guard_digest(config):
+    """提示类键以外配置内容的稳定摘要；用于判断未批准变化是否仅提示。"""
+    if not isinstance(config, dict):
+        return None
+    kept = {key: value for key, value in config.items() if key not in PROMPT_ONLY_KEYS}
+    payload = json.dumps(kept, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def current_config_guard_digest(root):
+    config, _problems = load_project_config(root, allow_missing=True)
+    return config_guard_digest(config)
 
 
 def skeleton():
@@ -52,18 +76,8 @@ def path_of(root):
     return join(root, PROJECT_CONFIG_REL)
 
 
-def load_project_config(root, *, allow_missing=False):
-    """返回 (config, problems)。problems 非空时依赖这些键的判断应局部阻断。"""
-    missing = object()
-    try:
-        raw = records.load_json(path_of(root), missing)
-    except (records.RecordInvalid, UnicodeError) as exc:
-        return None, [{"level": "structure", "key": None, "message": str(exc)}]
-    if raw is missing:
-        if allow_missing:
-            return None, []
-        return None, [{"level": "structure", "key": None,
-                       "message": "missing project config: .wf/project-config.json"}]
+def validate_config_data(raw):
+    """校验已解析的项目配置对象（入口预览/应用与运行期读取共用同一判据）。"""
     if not isinstance(raw, dict):
         return None, [{"level": "structure", "key": None,
                        "message": "project config is not a JSON object"}]
@@ -98,7 +112,7 @@ def load_project_config(root, *, allow_missing=False):
             problems.append({"level": "field", "key": "python_executable",
                              "message": "python_executable must be a non-empty string when set"})
     for key in raw:
-        if key in KNOWN_KEYS or key in LEGACY_IGNORED_KEYS:
+        if key in KNOWN_KEYS:
             continue
         matches = difflib.get_close_matches(str(key), sorted(KNOWN_KEYS), n=1, cutoff=0.6)
         suggestion = matches[0] if matches else None
@@ -113,6 +127,21 @@ def load_project_config(root, *, allow_missing=False):
         problems.append({"level": "warning", "key": key, "message": message,
                          "suggestion": suggestion, "effective_default": effective})
     return config, problems
+
+
+def load_project_config(root, *, allow_missing=False):
+    """返回 (config, problems)。problems 非空时依赖这些键的判断应局部阻断。"""
+    missing = object()
+    try:
+        raw = records.load_json(path_of(root), missing)
+    except (records.RecordInvalid, UnicodeError) as exc:
+        return None, [{"level": "structure", "key": None, "message": str(exc)}]
+    if raw is missing:
+        if allow_missing:
+            return None, []
+        return None, [{"level": "structure", "key": None,
+                       "message": "missing project config: .wf/project-config.json"}]
+    return validate_config_data(raw)
 
 
 def warnings_of(problems):

@@ -5,7 +5,7 @@
 被悄悄放大。关闭链（A9）已经按 `(round, slot, finding_id)` 精确匹配，豁免却还是裸 id。
 
 现在两边同一口径：`decide` 把条目上的 round/slot 补进 lifted，匹配走 `disposition_keys`
-（显式 round+slot 精确命中；只写 finding_id 且唯命中则兼容；命中多条按歧义处理，不豁免）。
+（只认显式 round+slot 精确命中；只写 finding_id 不匹配、不豁免）。
 """
 
 import sys
@@ -45,9 +45,9 @@ class BrokenReferenceIdentityTest(unittest.TestCase):
             [lifted(1, "s1"), lifted(1, "s2")], [human(1, "s2")])
         self.assertEqual([(item["round"], item["slot"]) for item in problems], [(1, "s1")])
 
-    def test_bare_id_with_one_candidate_still_matches(self):
-        # 兼容：只有一条同 id 的 finding 时，旧写法（不写 round+slot）仍然有效
-        self.assertEqual(review.broken_reference_problems([lifted(1, "s1")], [human()]), [])
+    def test_bare_id_never_matches_without_round_slot(self):
+        problems = review.broken_reference_problems([lifted(1, "s1")], [human()])
+        self.assertEqual(len(problems), 1)
 
     def test_bare_id_with_two_candidates_is_ambiguous_and_excuses_nothing(self):
         problems = review.broken_reference_problems(

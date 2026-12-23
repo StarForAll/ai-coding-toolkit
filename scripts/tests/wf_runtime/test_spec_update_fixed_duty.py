@@ -154,13 +154,13 @@ class KnowledgeOwnershipTest(unittest.TestCase):
         self.assertIn(".wf/spec/rules/mine.md", buckets["c"])
         self.assertNotIn(".wf/spec/rules/mine.md", buckets["e"])
 
-    def test_legacy_activity_without_written_paths_claims_only_change_paths(self):
-        """旧记录缺 written_paths 时只按 changes 归属，不凭空认领共享结构文件。"""
+    def test_activity_without_written_paths_claims_nothing(self):
+        """缺 written_paths 时不得按 changes 反推归属，也不认领共享结构文件。"""
         task = self._task(activity=[{"at": "2026-12-11T00:00:00Z", "operation": "spec.update",
                                      "changes": [{"operation": "add", "old_paths": [],
                                                   "new_paths": [".wf/spec/rules/mine.md"]}]}])
         buckets = self._buckets(task)
-        self.assertIn(".wf/spec/rules/mine.md", buckets["e"])
+        self.assertIn(".wf/spec/rules/mine.md", buckets["c"])
         self.assertIn(".wf/spec/index.md", buckets["c"])
 
     def test_activity_without_paths_claims_nothing(self):
@@ -202,8 +202,8 @@ class DeclarationExemptionTest(unittest.TestCase):
         violations, state = scope.declaration_violations(
             [".wf/spec/rules/mine.md"], ["src/**"], str(self.root),
             fixed_duty=scope._spec_update_paths(
-                {"knowledge_activity": [{"operation": "spec.update", "changes": [
-                    {"operation": "add", "old_paths": [], "new_paths": [".wf/spec/rules/mine.md"]}]}]}))
+                {"knowledge_activity": [{"operation": "spec.update",
+                                         "written_paths": [".wf/spec/rules/mine.md"]}]}))
         self.assertFalse(state.get("unavailable"))
         self.assertEqual(violations, [])
 
@@ -212,8 +212,8 @@ class DeclarationExemptionTest(unittest.TestCase):
         violations, _state = scope.declaration_violations(
             [".wf/spec/rules/other.md"], ["src/**"], str(self.root),
             fixed_duty=scope._spec_update_paths(
-                {"knowledge_activity": [{"operation": "spec.update", "changes": [
-                    {"operation": "add", "old_paths": [], "new_paths": [".wf/spec/rules/mine.md"]}]}]}))
+                {"knowledge_activity": [{"operation": "spec.update",
+                                         "written_paths": [".wf/spec/rules/mine.md"]}]}))
         self.assertEqual([item["path"] for item in violations], [".wf/spec/rules/other.md"])
 
 
@@ -231,8 +231,12 @@ class SharedKnowledgeIndexTest(unittest.TestCase):
             directory.mkdir(parents=True)
             task = {"id": task_id, "title": task_id, "status": "in_progress"}
             if spec_activity:
-                task["knowledge_activity"] = [{"operation": "spec.update", "changes": [
-                    {"operation": "add", "old_paths": [], "new_paths": [f".wf/spec/rules/{task_id}.md"]}]}]
+                task["knowledge_activity"] = [{
+                    "operation": "spec.update",
+                    "written_paths": [f".wf/spec/rules/{task_id}.md"],
+                    "changes": [{"operation": "add", "old_paths": [],
+                                 "new_paths": [f".wf/spec/rules/{task_id}.md"]}],
+                }]
             (directory / "task.json").write_text(json.dumps(task), encoding="utf-8")
 
         _task("t-a", True)

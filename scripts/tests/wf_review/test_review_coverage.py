@@ -389,7 +389,7 @@ class ReviewScopeFactsTest(unittest.TestCase):
         self.assertEqual(facts["selected"], ["pkg/a.py"])
         self.assertEqual(facts["unselected"], ["pkg/b.py"])
         self.assertTrue(facts["narrowed"])
-        self.assertFalse(facts["legacy"])
+        self.assertNotIn("legacy", facts)
 
     def test_legacy_recompute_failure_is_visible(self):
         from types import SimpleNamespace

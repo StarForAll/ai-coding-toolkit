@@ -2029,9 +2029,9 @@ def s15_instance_full_lifecycle(env):
     draft = project.wf("run", "finish", "--run", run_id, "--draft")
     records = list(draft.fact("records") or [])
     H.check(records, "run finish --draft 未列出记录组")
-    entry = dict(draft.fact("commit_entry") or {})
-    H.check(entry.get("subject"), "run finish --draft 未预填 commit 条目")
-    # 人只补 source/reason：条目的 subject 就是入口列出的记录组（不要自己拼路径）。
+    entry = dict(draft.fact("decision_draft") or {})
+    H.check(entry.get("object_digest"), "run finish --draft 未预填结案主决定")
+    # 人只补 source/reason：结案主决定绑定本实例并授权固定记录组。
     entry["source"] = "human:tester"
     entry["reason"] = "记录组与定义快照一并提交"
     decision_rel = f".wf/.runtime/drafts/run/{run_id}-finish.json"
@@ -2057,7 +2057,17 @@ def s20_instance_pause_resume_terminate(env):
     task_id = (project.wf("status", "--run", run_id).facts.get("run") or {})         .get("cursor", {}).get("task_id")
     H.check(task_id, "游标没有指向生成的任务")
 
-    paused = project.wf("run", "pause", "--run", run_id, "--reason", "先停一下")
+    pause_decision = f".wf/.runtime/drafts/run/{run_id}-pause-keep.json"
+    pause_path = project.path(pause_decision)
+    os.makedirs(os.path.dirname(pause_path), exist_ok=True)
+    with open(pause_path, "w", encoding="utf-8") as handle:
+        json.dump([{"source": "human:tester", "at": "2026-12-23T00:00:00Z",
+                    "subject": f"暂停并保留 {run_id} 当前任务进度",
+                    "object_digest": f"run:{run_id}", "choice": "keep",
+                    "reason": "人离场，保留当前任务进度"}],
+                  handle, ensure_ascii=False)
+    paused = project.wf("run", "pause", "--run", run_id, "--reason", "先停一下",
+                        "--decision", pause_decision)
     H.check("run resume" in (paused.next or ""),
             f"实例暂停后的下一步应为 run resume，实际 {paused.next!r}")
     H.expect_equal(paused.fact("paused_task"), task_id, "暂停时一并冻结的当前任务")
@@ -2108,7 +2118,62 @@ def s20_instance_pause_resume_terminate(env):
     abandoned = project.wf("status", "--task", task_id)
     H.expect_equal((abandoned.facts.get("task") or {}).get("status"), "archived",
                    "被处置的任务应落终态")
-    return "实例暂停/恢复/终止三条出口都可执行"
+
+    # 真实未提交 WIP：对象绑定、首次记录与再次暂停的清单更新。
+    keep_project = _bootstrap_ready_project(env, "p20-keep")
+    keep_run = _create_instance(keep_project)
+    keep_project.wf("run", "advance", "--run", keep_run)
+    keep_task = ((keep_project.wf("status", "--run", keep_run).facts.get("run") or {})
+                 .get("cursor", {}).get("task_id"))
+    _instance_task_prd(keep_project, keep_task, "保留实例改动", "在 src/calc.py 补注释",
+                       touch_paths=("src/**", "tests/**"))
+    H.approve(keep_project, keep_task, draft_name="approve-keep.json")
+    keep_project.wf("task-start", "--task", keep_task)
+    with open(keep_project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# instance WIP keeps this change\n")
+
+    def _keep_decision(name, subject_run, digest_run=None):
+        rel = f".wf/.runtime/drafts/run/{keep_run}-{name}.json"
+        path = keep_project.path(rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump([{"source": "human:tester", "at": "2026-12-23T00:00:00Z",
+                        "subject": f"保留 {subject_run} 的当前任务进度",
+                        "object_digest": f"run:{digest_run or subject_run}", "choice": "keep",
+                        "reason": "人离场，保留当前进度"}], handle, ensure_ascii=False)
+        return rel
+
+    mismatched = keep_project.wf(
+        "run", "pause", "--run", keep_run, "--reason", "对象不符",
+        "--decision", _keep_decision("keep-bad", "another-run"),
+        expect="WF_RECORD_INVALID")
+    H.check("bound" in json.dumps(mismatched.facts, ensure_ascii=False)
+            or "decision" in (mismatched.next or ""),
+            f"指向另一实例的 keep 决定必须拒绝：{mismatched.facts}")
+    conflicting = keep_project.wf(
+        "run", "pause", "--run", keep_run, "--reason", "对象字段冲突",
+        "--decision", _keep_decision("keep-conflict", keep_run, digest_run="another-run"),
+        expect="WF_RECORD_INVALID")
+    H.check("object_digest" in json.dumps(conflicting.facts, ensure_ascii=False)
+            or "bound" in (conflicting.next or ""),
+            f"显式 object_digest 指向另一实例时不能被 subject 覆盖：{conflicting.facts}")
+    first_pause = keep_project.wf(
+        "run", "pause", "--run", keep_run, "--reason", "保留进度",
+        "--decision", _keep_decision("keep-first", keep_run))
+    first_wip = [item.get("path") if isinstance(item, dict) else str(item)
+                 for item in ((first_pause.facts.get("wip") or {}).get("paths") or [])]
+    H.check("src/calc.py" in first_wip, f"首次暂停应记录范围内 WIP：{first_wip}")
+    keep_project.wf("run", "resume", "--run", keep_run)
+    with open(keep_project.path("tests", "test_extra.py"), "w", encoding="utf-8") as handle:
+        handle.write("def test_extra():\n    assert True\n")
+    second_pause = keep_project.wf(
+        "run", "pause", "--run", keep_run, "--reason", "再次保留",
+        "--decision", _keep_decision("keep-second", keep_run))
+    second_wip = [item.get("path") if isinstance(item, dict) else str(item)
+                  for item in ((second_pause.facts.get("wip") or {}).get("paths") or [])]
+    H.check("src/calc.py" in second_wip and "tests/test_extra.py" in second_wip,
+            f"再次暂停的清单必须包含本次实际路径：{second_wip}")
+    return "实例暂停/恢复/终止三条出口都可执行；保留 WIP 对象绑定与再次暂停清单更新"
 
 
 # --------------------------------------------------------------- 直接验收项与 AI 观察证据
@@ -2574,8 +2639,8 @@ def m09_instance_task_record_pending(env):
             f"末步记录完成后应指向 run finish，实际 {closing.next!r}")
     finish_draft = project.wf("run", "finish", "--run", run_id, "--draft")
     H.check(list(finish_draft.fact("records") or []), "run finish --draft 未列出记录组")
-    entry = dict(finish_draft.fact("commit_entry") or {})
-    H.check(entry.get("subject"), "run finish --draft 未预填 commit 条目")
+    entry = dict(finish_draft.fact("decision_draft") or {})
+    H.check(entry.get("object_digest"), "run finish --draft 未预填结案主决定")
     entry["source"] = "human:tester"
     entry["reason"] = "记录组与定义快照一并提交"
     finish_rel = f".wf/.runtime/drafts/run/{run_id}-finish.json"
@@ -4232,8 +4297,8 @@ def m19_full_multi_step_workflow(env):
     H.check("run finish" in (closing.next or ""),
             f"末步结案后应指向 run finish，实际 {closing.next!r}")
     finish_draft = project.wf("run", "finish", "--run", run_id, "--draft")
-    entry = dict(finish_draft.fact("commit_entry") or {})
-    H.check(entry.get("subject"), "run finish --draft 未预填 commit 条目")
+    entry = dict(finish_draft.fact("decision_draft") or {})
+    H.check(entry.get("object_digest"), "run finish --draft 未预填结案主决定")
     entry["source"] = "human:tester"
     entry["reason"] = "记录组与定义快照一并提交"
     finish_rel = f".wf/.runtime/drafts/run/{run_id}-finish.json"
@@ -5296,16 +5361,26 @@ def _replace_decision(project, task_id, name="replace.json", touch_paths=("src/c
 
 def _finish_decision(project, run_id, reason="实例记录组与定义源一并提交",
                      name="finish.json"):
-    """`run finish --draft` → 人只补 source/reason 的 commit 条目。"""
+    """`run finish --draft` → 人只补 source/reason 的结案主决定。"""
     draft = project.wf("run", "finish", "--run", run_id, "--draft")
     records = list(draft.fact("records") or [])
     H.check(records, "run finish --draft 未列出记录组")
-    entry = dict(draft.fact("commit_entry") or {})
-    H.check(entry.get("subject"), "run finish --draft 未预填 commit 条目")
+    # 当前版本只输出 decision_draft；对旧发行版本的对照场景回退其旧草稿条目。
+    entry = dict(draft.fact("decision_draft") or draft.fact("commit_entry") or {})
+    H.check(entry.get("object_digest"), "run finish --draft 未预填结案主决定")
     entry["source"] = "human:tester"
     entry["reason"] = reason
     rel = f".wf/.runtime/drafts/run/{run_id}-{name}"
     return _write_json(project, rel, [entry]), records
+
+
+def _run_finish_commit_decision(run_id, records, **overrides):
+    """显式 `choice=commit` 记录组范围限制条目（不再由 draft 预填）。"""
+    entry = {"source": "human:tester", "at": "2026-12-13T00:00:00Z",
+             "subject": list(records), "object_digest": f"run:{run_id}",
+             "choice": "commit", "reason": "记录组一并提交"}
+    entry.update(overrides)
+    return entry
 
 
 def _instance_task_flow(project, task_id, title, goal, write=None):
@@ -5952,9 +6027,9 @@ def h05_definition_source_persistence(env):
     partial_task, partial_decision, partial_records = _complete_single_step_run(
         partial, partial_run, name="partial.json")
     H.check(source_rel in partial_records, "准备：记录组应包含定义源")
-    entry = _read_json(partial, partial_decision)[0]
-    entry["subject"] = [item for item in entry["subject"] if item != source_rel]
-    entry["object_digest"] = "sha256:" + "0" * 64
+    entry = _run_finish_commit_decision(
+        partial_run, partial_records, reason="只授权实例记录",
+        subject=[item for item in partial_records if item != source_rel])
     _write_json(partial, partial_decision, [entry])
     partial_first = partial.wf("run", "finish", "--run", partial_run,
                                "--decision", partial_decision, expect=None)
@@ -5963,8 +6038,11 @@ def h05_definition_source_persistence(env):
             f"{partial_first.text()[:600]}")
     H.check(_head_text(partial, source_rel) is None,
             "未被授权的定义源不得自动提交")
-    # 重新给出覆盖完整记录组的授权后正常结束。
-    full_decision, _ = _finish_decision(partial, partial_run, name="full.json")
+    # 重新给出覆盖完整记录组的显式授权后正常结束。
+    full_entry = _run_finish_commit_decision(partial_run, partial_records,
+                                             reason="覆盖完整记录组")
+    full_decision = _write_json(partial, f".wf/.runtime/drafts/run/{partial_run}-full.json",
+                                [full_entry])
     partial_done = partial.wf("run", "finish", "--run", partial_run,
                               "--decision", full_decision)
     H.expect_equal(partial_done.fact("persisted"), True, "补全授权后必须完整持久化")
@@ -5980,9 +6058,9 @@ def h05_definition_source_persistence(env):
     _restrict_task, restrict_decision, restrict_records = _complete_single_step_run(
         restrict, restrict_run, name="restrict.json")
     H.check(source_rel in restrict_records, "准备：记录组应包含定义源")
-    entry = _read_json(restrict, restrict_decision)[0]
-    entry["subject"] = [source_rel]
-    entry["object_digest"] = f"run:{restrict_run}"
+    entry = _run_finish_commit_decision(
+        restrict_run, restrict_records, reason="只授权定义源",
+        subject=[source_rel], object_digest=f"run:{restrict_run}")
     _write_json(restrict, restrict_decision, [entry])
     first = restrict.wf("run", "finish", "--run", restrict_run,
                         "--decision", restrict_decision, expect=None)
@@ -9179,7 +9257,7 @@ def r02_proven_violation_survives_reentry_clone_advance_finish(env):
                 f"R02 instance {seg}：advance 必须报告已证明违规，"
                 f"不得把步骤记为 satisfied：{advance.text()[:600]}")
         fin_draft = project.wf("run", "finish", "--run", run_id, "--draft")
-        fin_entry = dict(fin_draft.fact("commit_entry") or {})
+        fin_entry = dict(fin_draft.fact("decision_draft") or {})
         fin_entry["source"] = "human:tester"
         fin_entry["reason"] = "尝试结案"
         fin_rel = f".wf/.runtime/drafts/run/{run_id}-r02-finish.json"
@@ -11228,8 +11306,21 @@ def r319_upgrade_from_087_continues(env):
         H.check("task-check" in (status.next or ""),
                 f"R319 升级后规则版本变化应指向重检：{status.next}")
         rechecked = project.wf("task-check", "--task", task_id,
+                               "--self-review", "升级后重新检查通过",
+                               expect="WF_CAPABILITY_UNAVAILABLE")
+        H.check("baseline-apply" in (rechecked.next or rechecked.facts.get("next") or ""),
+                f"旧形状批准记录不得被运行时兼容；升级后应要求补批：{rechecked.facts}")
+        created = project.wf("task-new", "--kind", "bootstrap", "--title", "升级后补批基线")
+        boot_id = created.fact("task_id")
+        H.write_prd(project, created, BOOTSTRAP_PRD)
+        H.approve(project, boot_id)
+        project.wf("task-start", "--task", boot_id)
+        H.baseline_apply(project, boot_id, BASELINE_FILES)
+        project.wf("task-check", "--task", boot_id, "--self-review", "升级后补批配置")
+        H.archive(project, boot_id)
+        rechecked = project.wf("task-check", "--task", task_id,
                                "--self-review", "升级后重新检查通过")
-        H.expect_equal(rechecked.code, "WF_OK", "R319 升级后重检成功")
+        H.expect_equal(rechecked.code, "WF_OK", "R319 补批后重检成功")
         archived = H.archive(project, task_id)
         H.expect_equal(archived.facts.get("terminal"), "normal", "R319 升级后正常归档")
         H.check("return a + b" in project.git("show", "HEAD:src/calc.py").stdout,
@@ -11237,7 +11328,7 @@ def r319_upgrade_from_087_continues(env):
         H.check(_tracked_clean(project), "R319 升级接续完成后已跟踪工作区干净")
     finally:
         legacy.cleanup()
-    return "R319：0.0.87 项目升级后任务继续检查并正常归档"
+    return "R319：0.0.87 项目升级后旧批准不兼容，补批基线后任务继续检查并正常归档"
 
 
 def r320_cross_file_dev_and_user_staging(env):
@@ -12339,17 +12430,18 @@ def r5_lock_recovery(env):
     project.wf("task-new", "--kind", "ordinary", "--title", "修复后继续创建任务")
     marker = Path(project.path(".wf/.runtime/maintenance.json"))
     marker.parent.mkdir(exist_ok=True)
-    # 真实卸载会在记录回执期间移除原锁路径。模拟该窗口中的维护标记。
+    # 卸载中断留下维护标记（旧实现还会移除锁路径）；当前版本 repair 应在真实锁
+    # 可取得后允许清理标记并恢复锁对象，不再以旧卸载尾段为由永久拒绝。
     marker.write_text(json.dumps({"schema_version": 2, "kind": "uninstall"}),
                       encoding="utf-8")
-    before = marker.read_bytes()
     lock.unlink()
     preview = project.wf("repair", expect="WF_OK")
-    project.wf("repair", "--apply", "--preview-digest", preview.fact("preview_fingerprint"),
-               expect="WF_WRITER_BUSY")
-    H.expect_equal(marker.read_bytes(), before, "维护标记未完成时保持现场")
-    H.check(not lock.exists(), "维护标记未完成时不能重建锁")
-    return "实际持锁与卸载尾段均拒绝修复，未知锁可在原 inode 恢复"
+    repaired = project.wf("repair", "--apply", "--preview-digest",
+                          preview.fact("preview_fingerprint"), expect="WF_OK")
+    H.check(Path(repaired.fact("backup")).exists(), "卸载中断标记原文须备份")
+    H.check(not marker.exists(), "repair 应清理已中断的卸载标记")
+    H.check(lock.exists() and lock.read_bytes() == mark, "repair 应恢复锁对象标记")
+    return "实际持锁拒绝修复；卸载中断标记可在锁内预览确认后清理并恢复锁"
 
 
 def r5_review_requires_recheck(env):
@@ -12517,6 +12609,22 @@ def r5_spec_advisory(env):
     from pathlib import Path
 
     project = _bootstrap_ready_project(env, "r5-spec-advisory")
+
+    def approve_config(title):
+        """把当前工作树的配置纳入一次已批准 baseline-apply（有效配置快照）。"""
+        created = project.wf("task-new", "--kind", "bootstrap", "--title", title)
+        task_id = created.fact("task_id")
+        H.write_prd(project, created, BOOTSTRAP_PRD)
+        H.approve(project, task_id, quote="批准配置更新")
+        project.wf("task-start", "--task", task_id)
+        H.baseline_apply(project, task_id,
+                         [".wf/project-config.json"],
+                         quote="批准更新后的项目配置")
+        project.wf("task-check", "--task", task_id,
+                   "--self-review", "配置按已审提案更新")
+        archived = H.archive(project, task_id)
+        H.expect_equal(archived.facts.get("terminal"), "normal", "配置更新任务归档")
+
     relative = ".wf/spec/rules/observe-age.md"
     _seed_spec_rule(project, relative, ["src/calc.py"], "保留算术接口", index=True)
     rule = Path(project.path(relative))
@@ -12527,8 +12635,9 @@ def r5_spec_advisory(env):
     values["inspection_every_tasks"] = 1
     config.write_text(json.dumps(values), encoding="utf-8")
     project.git("add", "--", relative, ".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
-                ".wf/spec/quality-checklist.md", ".wf/project-config.json")
+                ".wf/spec/quality-checklist.md")
     project.git("commit", "-qm", "fixture: expired rule and inspection cadence")
+    approve_config("批准巡检节奏配置")
     created = project.wf("task-new", "--kind", "ordinary", "--title", "应用现有规则")
     task = created.fact("task_id")
     H.write_prd(project, created, BUGFIX_PRD)
@@ -12554,8 +12663,11 @@ def r5_spec_advisory(env):
     H.check({item.get("key") for item in invalid.warnings}
             >= {"spec_verify_days", "spec_reclaim_tasks", "inspection_every_tasks"},
             "错误配置须逐项提示")
-    project.wf("task-new", "--kind", "ordinary", "--title", "提示配置不阻断任务")
-    return "规则到期可见，归档直接完成，项目总览提醒后按需巡检"
+    allowed = project.wf("task-new", "--kind", "ordinary", "--title", "未批准提示配置不阻断任务")
+    H.check(allowed.fact("task_id"), f"提示类配置草稿不应阻断普通任务创建：{allowed.facts}")
+    approve_config("批准提示配置更新")
+    project.wf("task-new", "--kind", "ordinary", "--title", "提示配置批准后仍可创建任务")
+    return "规则到期可见，归档直接完成，项目总览提醒后按需巡检（提示配置草稿不阻断任务）"
 
 
 def r5_legacy_skip_record(env):
@@ -14302,11 +14414,10 @@ def w04_run_finish_decision_scope(env):
     plain = project.wf("run", "finish", "--run", run_id)
     H.expect_equal(plain.fact("persisted"), True, "V04：无额外决定也能完成持久化")
 
-    # 草稿给的 commit 条目：合法。
+    # 显式 commit 记录组范围限制条目：合法（不再由 draft 预填）。
     project, run_id, _task = ready("v04-commit")
-    entry = dict(project.wf("run", "finish", "--run", run_id, "--draft").fact("commit_entry"))
-    entry["source"] = "human:tester"
-    entry["reason"] = "记录组一并提交"
+    records = list(project.wf("run", "finish", "--run", run_id, "--draft").fact("records"))
+    entry = _run_finish_commit_decision(run_id, records)
     rel = f".wf/.runtime/drafts/run/{run_id}-commit.json"
     _write_json(project, rel, [entry])
     committed = project.wf("run", "finish", "--run", run_id, "--decision", rel)
@@ -14356,8 +14467,9 @@ def w04_run_finish_decision_scope(env):
                 f"V04 {label}：拒绝后实例不得结束")
     # 正确路径但摘要指向另一个实例。
     draft = project.wf("run", "finish", "--run", run_id, "--draft")
-    entry = dict(draft.fact("commit_entry"))
-    entry.update({"source": "human:tester", "reason": "记录组", "object_digest": "run:not-this-run"})
+    records = list(draft.fact("records") or [])
+    entry = _run_finish_commit_decision(run_id, records, reason="记录组",
+                                        object_digest="run:not-this-run")
     rel = f".wf/.runtime/drafts/run/{run_id}-wrong-digest.json"
     _write_json(project, rel, [entry])
     wrong_digest = project.wf("run", "finish", "--run", run_id, "--decision", rel,
@@ -14365,24 +14477,21 @@ def w04_run_finish_decision_scope(env):
     H.check("not-this-run" in json.dumps(wrong_digest.facts, ensure_ascii=False),
             f"V04：错误实例摘要必须点名：{wrong_digest.text()[:600]}")
     # 记录组之外的路径（任务业务文件）：不是父记录组授权面。
-    entry = dict(draft.fact("commit_entry"))
-    entry.update({"source": "human:tester", "reason": "业务文件",
-                  "subject": ["src/calc.py"], "object_digest": ""})
+    entry = _run_finish_commit_decision(run_id, records, reason="业务文件",
+                                        subject=["src/calc.py"], object_digest="")
     rel = f".wf/.runtime/drafts/run/{run_id}-outside.json"
     _write_json(project, rel, [entry])
     project.wf("run", "finish", "--run", run_id, "--decision", rel,
                expect="WF_RECORD_INVALID")
     # 带 task 字段：任务决定不是实例结案决定。
-    entry = dict(draft.fact("commit_entry"))
-    entry.update({"source": "human:tester", "reason": "错通道", "task": task_id})
+    entry = _run_finish_commit_decision(run_id, records, reason="错通道", task=task_id)
     rel = f".wf/.runtime/drafts/run/{run_id}-task.json"
     _write_json(project, rel, [entry])
     project.wf("run", "finish", "--run", run_id, "--decision", rel,
                expect="WF_RECORD_INVALID")
     # 合法决定仍可完成（拒绝不冻结对象）。
     good_rel = f".wf/.runtime/drafts/run/{run_id}-good.json"
-    good = dict(draft.fact("commit_entry"))
-    good.update({"source": "human:tester", "reason": "记录组"})
+    good = _run_finish_commit_decision(run_id, records, reason="记录组")
     _write_json(project, good_rel, [good])
     recovered = project.wf("run", "finish", "--run", run_id, "--decision", good_rel)
     H.expect_equal(recovered.fact("persisted"), True, "V04：拒绝后合法决定仍可完成")

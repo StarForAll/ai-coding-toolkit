@@ -1,6 +1,10 @@
 """lock.py — 最小互斥（机制稿 §4.1）。
 
-锁对象固定为项目根 `.wf-lock`：只创建、不删除，内容固定 `wf-lock-v1\\n`。
+两类锁对象：
+- 项目根 `.wf-lock`：维护/跨对象操作的排他互斥；只创建、不删除，内容固定
+  `wf-lock-v1\\n`。对象级操作用共享锁持有它，维护流程用排他锁进入；
+- 对象级锁文件（`.wf/.runtime/locks/<hash>.lock`，运行态、gitignore）：仅串行化
+  同一对象（task/run/请求键）的记录读改写，不同对象可并行。
 互斥完全由内核 flock 承担；不再写入/探测持锁者进程线索（E1，2026-12-21）。
 """
 
@@ -8,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import hashlib
 import os
 import stat
 import time
@@ -16,6 +21,7 @@ LOCK_NAME = ".wf-lock"
 LOCK_MARK = b"wf-lock-v1\n"
 WAIT_LIMIT_SECONDS = 5.0
 RETRY_INTERVAL_SECONDS = 0.05
+SCOPED_LOCK_DIR = os.path.join(".wf", ".runtime", "locks")
 
 
 class LockError(Exception):
@@ -37,13 +43,19 @@ class LockUnavailable(LockError):
         self.facts = facts or {}
 
 
-LockMismatch = LockUnavailable
 
 
 class LockHandle:
-    def __init__(self, path, fd):
+    def __init__(self, path, fd, *, extra=None, scoped=False, scopes=None,
+                 root=None, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
         self.path = path
         self.fd = fd
+        self._extra = list(extra or [])
+        self._scoped = bool(scoped)
+        self._scopes = scopes
+        self._root = root
+        self._timeout = timeout
+        self._holder_hint = holder_hint
         self._released = False
 
     def adopt(self, other):
@@ -55,26 +67,52 @@ class LockHandle:
         """
         if not isinstance(other, LockHandle) or other._released or other.fd is None:
             raise LockError("cannot adopt a released lock handle")
+        self.path = other.path
         self.fd = other.fd
+        self._extra = list(other._extra)
+        self._scoped = other._scoped
+        self._scopes = other._scopes
+        self._root = other._root
+        self._timeout = other._timeout
+        self._holder_hint = other._holder_hint
         self._released = False
         other.fd = None
+        other._extra = []
         other._released = True
 
     def release(self):
-        if self._released or self.fd is None:
+        if self._released:
             return
         try:
-            # 释放即撤销历史持锁者事实（E1 起不再写入；保留裸标记，旧 holder 行不再出现）
-            try:
-                os.lseek(self.fd, 0, os.SEEK_SET)
-                os.write(self.fd, LOCK_MARK)
-                os.ftruncate(self.fd, len(LOCK_MARK))
-                os.fsync(self.fd)
-            except OSError:
-                pass
-            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            for _path, fd in reversed(self._extra):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            self._extra = []
+            if self.fd is not None:
+                try:
+                    if not self._scoped:
+                        # 排他路径保留既有裸标记；共享路径不改写项目锁内容。
+                        try:
+                            os.lseek(self.fd, 0, os.SEEK_SET)
+                            os.write(self.fd, LOCK_MARK)
+                            os.ftruncate(self.fd, len(LOCK_MARK))
+                            os.fsync(self.fd)
+                        except OSError:
+                            pass
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+                finally:
+                    try:
+                        os.close(self.fd)
+                    except OSError:
+                        pass
         finally:
-            os.close(self.fd)
+            self.fd = None
             self._released = True
 
     def __enter__(self):
@@ -134,48 +172,61 @@ def _open_exclusive(path):
         return os.open(path, os.O_RDWR)
 
 
-def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
-    """有界等待的排他获取；返回 LockHandle（机制稿 §4.1：排他创建、不认领未知内容）。"""
-    root_real = os.path.realpath(str(root))
-    path = os.path.join(root_real, LOCK_NAME)
-    deadline = time.monotonic() + timeout
+def _validate_project_fd(fd, path, root_real):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise LockUnavailable("lock object is not a regular file", path)
+    real = os.path.realpath(path)
+    if not real.startswith(root_real + os.sep):
+        raise LockUnavailable("lock object real path escapes the project root", path)
+    on_disk = os.stat(path)
+    if (on_disk.st_dev, on_disk.st_ino) != (info.st_dev, info.st_ino):
+        raise LockUnavailable("lock object replaced during acquire", path)
+    return info
+
+
+def _check_maintenance(root_real, path):
+    from . import maintenance
+
+    state = maintenance.project(root_real)
+    if state["blocks_writes"]:
+        raise LockBusy(state["exits"][0], path)
+
+
+def _flock_wait(fd, operation, path, *, deadline, timeout, holder_hint):
+    while True:
+        try:
+            fcntl.flock(fd, operation | fcntl.LOCK_NB)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise LockError(f"flock failed: {exc}") from exc
+            if time.monotonic() >= deadline:
+                suffix = f" (waiter: {holder_hint})" if holder_hint else ""
+                raise LockBusy(f"lock busy{suffix}; waited {timeout:.1f}s", path)
+            time.sleep(RETRY_INTERVAL_SECONDS)
+
+
+def _acquire_project_exclusive_fd(root_real, path, *, deadline, timeout, holder_hint):
     while True:
         try:
             fd = _open_exclusive(path)
         except OSError as exc:
             raise LockError(f"cannot open lock: {exc}") from exc
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EAGAIN):
-                os.close(fd)
-                raise LockError(f"flock failed: {exc}") from exc
+            _flock_wait(fd, fcntl.LOCK_EX, path, deadline=deadline, timeout=timeout,
+                        holder_hint=holder_hint)
+        except BaseException:
             os.close(fd)
-            if time.monotonic() >= deadline:
-                suffix = f" (waiter: {holder_hint})" if holder_hint else ""
-                raise LockBusy(f"lock busy{suffix}; waited {timeout:.1f}s", path)
-            time.sleep(RETRY_INTERVAL_SECONDS)
-            continue
+            raise
         try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise LockUnavailable("lock object is not a regular file", path)
-            real = os.path.realpath(path)
-            if not real.startswith(root_real + os.sep):
-                raise LockUnavailable("lock object real path escapes the project root", path)
-            on_disk = os.stat(path)
-            if (on_disk.st_dev, on_disk.st_ino) != (info.st_dev, info.st_ino):
-                raise LockUnavailable("lock object replaced during acquire", path)
+            _validate_project_fd(fd, path, root_real)
             content = _read_mark(fd)
             # 先抢到真实锁。创建进程可能在写首行前中断，或比本进程晚取得锁。
             if not recognizable_mark(content):
                 raise LockUnavailable("unknown lock mark; use repair to preserve it", path)
             # 等锁期间前任维护进程可能中断；写入前重读标记。
-            from . import maintenance
-
-            state = maintenance.project(root)
-            if state["blocks_writes"]:
-                raise LockBusy(state["exits"][0], path)
+            _check_maintenance(root_real, path)
             _write_mark(fd)
         except FileNotFoundError as exc:
             os.close(fd)
@@ -183,23 +234,164 @@ def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
         except BaseException:
             os.close(fd)
             raise
-        return LockHandle(path, fd)
+        return fd
+
+
+def _acquire_project_shared_fd(root_real, path, *, deadline, timeout, holder_hint):
+    """持共享 `.wf-lock`：对象级操作可并行，但维护排他锁会等待全部对象操作退出。"""
+    while True:
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except FileNotFoundError:
+            fd = _acquire_project_exclusive_fd(
+                root_real, path, deadline=deadline, timeout=timeout,
+                holder_hint=holder_hint)
+            try:
+                _flock_wait(fd, fcntl.LOCK_SH, path, deadline=deadline, timeout=timeout,
+                            holder_hint=holder_hint)
+                _check_maintenance(root_real, path)
+            except BaseException:
+                os.close(fd)
+                raise
+            return fd
+        except OSError as exc:
+            raise LockError(f"cannot open lock: {exc}") from exc
+        try:
+            _flock_wait(fd, fcntl.LOCK_SH, path, deadline=deadline, timeout=timeout,
+                        holder_hint=holder_hint)
+            _validate_project_fd(fd, path, root_real)
+            content = _read_mark(fd)
+            if not recognizable_mark(content):
+                raise LockUnavailable("unknown lock mark; use repair to preserve it", path)
+            if content == LOCK_MARK:
+                _check_maintenance(root_real, path)
+                return fd
+        except FileNotFoundError as exc:
+            os.close(fd)
+            raise LockUnavailable("lock object removed during acquire", path) from exc
+        except BaseException:
+            os.close(fd)
+            raise
+        # 空/前缀标记：释放共享后以排他锁补齐标记，再降回共享。
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+        repaired = _acquire_project_exclusive_fd(
+            root_real, path, deadline=deadline, timeout=timeout, holder_hint=holder_hint)
+        try:
+            _flock_wait(repaired, fcntl.LOCK_SH, path, deadline=deadline, timeout=timeout,
+                        holder_hint=holder_hint)
+            _check_maintenance(root_real, path)
+        except BaseException:
+            os.close(repaired)
+            raise
+        return repaired
+
+
+def _object_lock_targets(root_real, scopes):
+    base = os.path.join(root_real, SCOPED_LOCK_DIR)
+    try:
+        os.makedirs(base, exist_ok=True)
+    except OSError as exc:
+        raise LockUnavailable(f"cannot create object lock directory: {exc}", base) from exc
+    base_real = os.path.realpath(base)
+    if not base_real.startswith(root_real + os.sep) or not os.path.isdir(base_real):
+        raise LockUnavailable("object lock directory escapes the project root", base)
+    targets = []
+    for scope in scopes:
+        digest = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:32]
+        targets.append((scope, os.path.join(base_real, digest + ".lock")))
+    return targets
+
+
+def _acquire_object_locks(targets, *, deadline, timeout, holder_hint):
+    acquired = []
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    for scope, path in targets:
+        while True:
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | nofollow, 0o644)
+            except OSError as exc:
+                _release_fd_list(acquired)
+                if exc.errno == errno.ELOOP:
+                    raise LockUnavailable("object lock must not be a symlink", path) from exc
+                raise LockError(f"cannot open object lock: {exc}") from exc
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise LockUnavailable("object lock is not a regular file", path)
+                _flock_wait(fd, fcntl.LOCK_EX, path, deadline=deadline, timeout=timeout,
+                            holder_hint=holder_hint)
+            except BaseException as exc:
+                os.close(fd)
+                _release_fd_list(acquired)
+                if isinstance(exc, LockBusy):
+                    raise LockBusy(f"{exc} (scope: {scope})", path) from exc
+                raise
+            acquired.append((path, fd))
+            break
+    return acquired
+
+
+def _release_fd_list(entries):
+    for _path, fd in reversed(entries or []):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None, scopes=None):
+    """获取互斥；返回 LockHandle（机制稿 §4.1）。
+
+    - `scopes=None`：项目根 `.wf-lock` 排他（维护/跨对象操作），沿用既有排他语义；
+    - `scopes=[...]`：共享 `.wf-lock` + 按 scope 排序的对象级排他锁；不同对象可并行，
+      同一对象串行，维护排他锁仍会阻断对象操作。
+    """
+    root_real = os.path.realpath(str(root))
+    path = os.path.join(root_real, LOCK_NAME)
+    deadline = time.monotonic() + timeout
+    if scopes is None:
+        fd = _acquire_project_exclusive_fd(
+            root_real, path, deadline=deadline, timeout=timeout, holder_hint=holder_hint)
+        return LockHandle(path, fd, scoped=False, root=root_real, timeout=timeout,
+                          holder_hint=holder_hint)
+    scopes_tuple = tuple(sorted({str(item) for item in scopes if str(item)}))
+    if not scopes_tuple:
+        raise LockError("object lock requires at least one non-empty scope")
+    project_fd = _acquire_project_shared_fd(
+        root_real, path, deadline=deadline, timeout=timeout, holder_hint=holder_hint)
+    try:
+        targets = _object_lock_targets(root_real, scopes_tuple)
+        extras = _acquire_object_locks(targets, deadline=deadline, timeout=timeout,
+                                       holder_hint=holder_hint)
+    except BaseException:
+        _release_fd_list([(path, project_fd)])
+        raise
+    return LockHandle(path, project_fd, extra=extras, scoped=True, scopes=scopes_tuple,
+                      root=root_real, timeout=timeout, holder_hint=holder_hint)
 
 
 def outside(handle, root, run, holder_hint=None):
     """在**锁外**执行一次 git 子进程，随后把锁重新装回同一个句柄（机制稿 §4.1）。
 
-    归档、收工与放弃的记录组提交都是 git 子进程（可能含 hook/签名），持锁时长不应等于
-    提交时长——锁只保护控制记录的读改写。调用方必须先持有 `handle`；本函数释放它、
-    执行 `run()`、再重新取得锁并装回同一对象，所以调用方的 `with` 退出仍会释放当前锁。
+    记录写只保护记录的读改写；归档/收工/放弃的记录组提交与实例结案提交都是可能含
+    hook/签名的 git 子进程。调用方必须先持有 `handle`；本函数释放它、执行 `run()`、
+    再按同一作用域重新取得锁并装回同一对象，所以调用方的 `with` 退出仍会释放当前锁。
 
     期间别的写者有合法机会取锁：回锁后必须**重读记录**并按 revision/对象事实判定未被
     改写，不能拿锁外的内存快照继续写（`_apply_abandon` 的 reload 就是这个义务）。
     """
     if not isinstance(handle, LockHandle) or handle._released:
         raise LockError("outside() requires a held lock handle")
+    scopes = handle._scopes
+    timeout = handle._timeout
+    hint = holder_hint or handle._holder_hint
     handle.release()
     try:
         return run()
     finally:
-        handle.adopt(acquire(root, holder_hint=holder_hint))
+        replacement = acquire(root, timeout=timeout, holder_hint=hint, scopes=scopes)
+        handle.adopt(replacement)

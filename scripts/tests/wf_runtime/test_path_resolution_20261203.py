@@ -40,9 +40,9 @@ class DraftOutputPathTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_dot_wf_prefix_resolves_against_project_root(self):
-        """S3：裸 `.wf/.runtime/<name>` 统一落到本任务草稿目录。"""
+        """`.wf/` 前缀按项目根解析；不把 `.wf/.runtime/<name>` 别名到任务草稿区。"""
         path = tasks._draft_output_path(self.ctx, self.task_id, ".wf/.runtime/finish.json")
-        self.assertEqual(Path(path), self.root / ".wf/.runtime/drafts" / self.task_id / "finish.json")
+        self.assertEqual(Path(path), self.root / ".wf/.runtime/finish.json")
         self.assertFalse(path.startswith(str(self.task_dir) + os.sep))
 
     def test_plain_relative_resolves_against_drafts_dir(self):
@@ -142,12 +142,12 @@ class SharedInputTaskDirFallbackTest(unittest.TestCase):
         resolved = cli.resolve_input_path("approval.json")
         self.assertEqual(Path(resolved).resolve(), (drafts / "approval.json").resolve())
 
-    def test_runtime_alias_reads_the_same_draft(self):
-        drafts = self.root / ".wf/.runtime/drafts" / self.task_id
-        drafts.mkdir(parents=True)
-        (drafts / "approval.json").write_text("[]", encoding="utf-8")
+    def test_runtime_path_is_read_literally(self):
+        runtime = self.root / ".wf/.runtime"
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / "approval.json").write_text("[]", encoding="utf-8")
         resolved = cli.resolve_input_path(".wf/.runtime/approval.json")
-        self.assertEqual(Path(resolved).resolve(), (drafts / "approval.json").resolve())
+        self.assertEqual(Path(resolved).resolve(), (runtime / "approval.json").resolve())
 
     def test_missing_bare_name_falls_back_to_cwd(self):
         cwd = os.getcwd()

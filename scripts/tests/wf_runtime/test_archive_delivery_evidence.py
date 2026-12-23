@@ -15,7 +15,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import tasks as tasks_mod  # noqa: E402
+from wflib import scope, tasks as tasks_mod  # noqa: E402
 
 
 def _git(root, *args):
@@ -52,8 +52,12 @@ class _DraftCase(unittest.TestCase):
                               "human_decisions": [], "debug_declarations": []}}
         if started:
             task["baseline_head"] = None
-            task["entry_snapshot"] = {"touch_paths": list(touch),
-                                      "preexisting_uncommitted": list(preexisting)}
+            task["entry_snapshot"] = {
+                "touch_paths": list(touch),
+                "preexisting_uncommitted": list(preexisting),
+                "preexisting_digests": {
+                    item: scope.working_state(self.root, item) for item in preexisting},
+            }
         (directory / "task.json").write_text(json.dumps(task), encoding="utf-8")
         return task
 
@@ -118,9 +122,9 @@ class SharedPathEvidenceTest(_DraftCase):
 
 class NoOverlapEvidenceTest(_DraftCase):
     def test_evidence_still_reports_diff_and_preexisting(self):
-        self.write_task("t-a", touch=["shared.py", "mine.py"], preexisting=["mine.py"])
         (self.root / "mine.py").write_text("pre-existing work\n", encoding="utf-8")
         (self.root / "shared.py").write_text("v2\n", encoding="utf-8")
+        self.write_task("t-a", touch=["shared.py", "mine.py"], preexisting=["mine.py"])
         draft = tasks_mod._archive_draft(self.ctx(), "t-a")
         self.assertEqual(draft["shared_paths"], [])
         shared = self.evidence(draft, "shared.py")
@@ -139,8 +143,8 @@ class ApprovedButNotPendingTest(_DraftCase):
     def test_other_task_approved_without_pending_is_marked(self):
         """对方批准面覆盖、但对方没改过它：`other_task_approved` 真、`shared_path` 假。"""
         self.write_task("t-a", touch=["mine.py"])
-        self.write_task("t-b", touch=["mine.py"], preexisting=["mine.py"], phase="execute")
         (self.root / "mine.py").write_text("v2 mine\n", encoding="utf-8")
+        self.write_task("t-b", touch=["mine.py"], preexisting=["mine.py"], phase="execute")
         draft = tasks_mod._archive_draft(self.ctx(), "t-a")
         item = self.evidence(draft, "mine.py")
         self.assertFalse(item["shared_path"])

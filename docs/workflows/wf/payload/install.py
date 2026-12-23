@@ -69,8 +69,9 @@ def maintenance_projection(marker, alive=False):
 
     2026-12-21 产品裁决：删除 active/interrupted/unknown 四态与 boot_id/PID 存活探测；
     标记存在即表示上一次维护未完成，写入命令阻断并给出“重跑原命令/repair 清理”两个出口。
-    **不保留旧格式兼容**：任何已存在的标记都按“上一次维护未完成”处理（wf 无正式用户；
-    旧 done 标记同样阻断，给重跑原命令/repair 两个出口）。
+    **不保留旧格式兼容**：已存在的标记无法与“维护已改资产但尚未完成/提交”区分，
+    存在资产与记录使用不同版本的风险，一律按“上一次维护未完成”处理并阻断写入；
+    出口是重跑原维护命令续做，或由 repair 预览、确认后备份并清理标记。
     """
     path = MAINTENANCE_REL
     if marker is None:
@@ -208,11 +209,10 @@ def _compat_without_rule_digests(compatibility):
 def judgment_asset(asset):
     if not isinstance(asset, dict):
         return False
-    if isinstance(asset.get("judgment"), bool):
-        return asset["judgment"]
-    if asset.get("target_class") == "release_only":
-        return False
-    return asset.get("kind") not in ("workflow", "skill")
+    value = asset.get("judgment")
+    if not isinstance(value, bool):
+        raise ValueError("manifest asset entry must declare a boolean judgment field")
+    return value
 
 
 def compute_judgment_digest(manifest):

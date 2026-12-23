@@ -86,7 +86,8 @@ class LegacyDispositionsTest(unittest.TestCase):
 
     def test_legacy_entries_do_not_participate_in_closing_decisions(self):
         task = self.task()
-        task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "resolved",
+        task["reviews"]["dispositions"] = [{"round": 1, "slot": "s1",
+                                            "finding_id": "f1", "decision": "resolved",
                                             "reason": "已修", "recheck_by": "human:xzc",
                                             "check_id": "c1"}]
         task["reviews"]["dispositions"] += legacy_dispositions(3)

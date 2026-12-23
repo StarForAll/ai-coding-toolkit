@@ -255,8 +255,8 @@ check: "grep -n x"
             state = tasks.spec_read_state(ctx, task)
             self.assertTrue(state["complete"], state)
 
-    def test_legacy_record_without_substantive_digest_falls_back_to_file_digest(self):
-        """旧记录没有 substantive_digest：D1 起不再回退，必须重新策展。"""
+    def test_missing_substantive_digest_requires_recuration(self):
+        """缺少 substantive_digest：不回退文件摘要，必须重新策展。"""
         with tempfile.TemporaryDirectory() as root:
             rules = Path(root) / ".wf/spec/rules"
             rules.mkdir(parents=True)

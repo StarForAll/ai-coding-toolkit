@@ -200,12 +200,23 @@ class MaterialStagingTest(unittest.TestCase):
             self.assertTrue(os.path.isdir(second))
             self.assertNotEqual(first, second)
             materials = os.path.join(directory, "materials")
-            os.makedirs(materials)
-            open(os.path.join(materials, "old.txt"), "w").write("old")
-            open(os.path.join(second, "new.txt"), "w").write("new")
+            with open(os.path.join(second, "new.txt"), "w") as handle:
+                handle.write("new")
             review._publish_materials(second, materials)
             self.assertTrue(os.path.islink(materials))
             self.assertEqual(open(os.path.join(materials, "new.txt")).read(), "new")
+
+    def test_plain_directory_at_materials_path_is_not_migrated(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            staging = review._material_staging_dir(directory)
+            materials = os.path.join(directory, "materials")
+            os.makedirs(materials)
+            with open(os.path.join(staging, "new.txt"), "w") as handle:
+                handle.write("new")
+            with self.assertRaises(review.ReviewError) as caught:
+                review._publish_materials(staging, materials)
+            self.assertEqual(caught.exception.code, "WF_PATH_INVALID")
 
 
 class LegacyFieldsTest(unittest.TestCase):

@@ -10,7 +10,7 @@
 - 时点：task-new 动作结束
 - enforcement: `wflib/tasks.py::cmd_task_new`（对象侧车单一 task.create 父动作）
 - 动作：创建任务规划记录：目录防撞、按请求身份幂等、写记录；不写共享绑定（没有 `bind` 命令）。
-  普通任务在**创建时**就核自举前置（项目配置与活基线**已生效**：有覆盖两者的已批准 `baseline-apply`；不按在途自举任务的存在阻断无关任务）；缺前置只能在创建 `initialize`/`bootstrap`
+  普通任务在**创建时**就核自举前置（项目配置与活基线**已生效**：有覆盖两者的已批准 `baseline-apply` 且当前两文件摘要与其 `digests` 一致；在途自举任务尚未批准新提案但活文件未变时旧批准继续有效，活文件已偏离则阻断；不按在途自举任务的存在阻断无关任务）；缺前置只能在创建 `initialize`/`bootstrap`
   任务前拦，不能等开工——那时对象已存在但不可开工，出口是另建 initialize/bootstrap 任务（可在本会话直接建）。
 - 出口：目标占用 → `WF_TARGET_COLLISION`；记录不可解析 → `WF_RECORD_INVALID`；
   普通任务缺基线/配置 → `WF_CAPABILITY_UNAVAILABLE`（出口指向 `--kind initialize|bootstrap`）。
@@ -64,7 +64,7 @@
 - enforcement: `wflib/tasks.py::cmd_task_pause`
 - 动作：记暂停与待处理原因；不改变对象身份。未完成的业务操作（archive/stop/task-abandon）由任务记录里的独立操作计划 `pending_operation` 保存，暂停、恢复、状态查询与重新 Check 不会覆盖它（`task-pause`/`task-resume` 保留原动作，`task-check`/`archive`/`stop` 明确指向原恢复入口）。`spec-update` 的局部恢复计划独立保存在任务记录中，不进入任务级 `pending_operation`，不阻断 `task-check`/`stop`/暂停/恢复；归档预览会显示它，正式归档前必须先完成或经人明确放弃任务；同一变更重入时按预期后像跳过已完成步骤、前像才应用。恢复后同一决定仍消费首次固定内容并重新核实动态条件；需要改变内容或范围时，在副作用尚未落地前给出明确的新决定。
 - 出口：写权不再是前置（2026-12-04 人裁；2026-12-05 写权退役）：任何会话带 `--task <id>` 都能暂停/恢复该对象，不需要先绑定；
-  两个会话同时归档时，业务/记录提交由 git 自身串行（`.wf-lock` 只护记录写、提交在锁外）；
+  两个会话同时归档时，同一对象的记录读写与目录移动由对象级锁串行（项目级 `.wf-lock` 负责维护/跨对象排他；对象操作持共享锁），业务/记录提交由 git 自身串行且在锁外；
   撞上 git `index.lock` 时按 `WF_PERSISTENCE_FAILED` 幂等重入归档即可，不要删锁或手工提交。
   真正的出口是暂停态本身（`WF_SEMANTIC_DECISION`）与内容/前置已变（复评或回 Plan）。
 

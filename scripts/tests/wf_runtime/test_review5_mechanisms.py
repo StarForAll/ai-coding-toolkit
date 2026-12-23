@@ -1735,7 +1735,7 @@ class StartVerificationOrderTest(unittest.TestCase):
         pending = body.index('_pending = actions.pending(_pre_task)')
         pre = body.index('_pre = gates.evaluate(ctx, _pre_task, "before_execute")')
         run = body.index("start_results_outside = _run_start_verifications(ctx, _pre_task)")
-        lock = body.index('with lock.acquire(ctx.root, holder_hint="task-start")')
+        lock = body.index('holder_hint="task-start"')
         snapshot = body.index('task["entry_snapshot"] = entry')
         self.assertLess(pending, run, "未结案动作等只读前置必须先于开工验证")
         self.assertLess(pre, run, "只读门禁预检必须先于锁外开工验证")

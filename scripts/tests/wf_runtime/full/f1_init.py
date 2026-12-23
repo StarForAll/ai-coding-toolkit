@@ -154,6 +154,7 @@ for entry in files:
     entry["before"] = None  # 初始化：目标文件此前不存在
 proposal = {"files": files,
             "decision": {"source": "human terminal", "at": at, "subject": "baseline proposal for initialize task",
+                         "task": task_id,
                          "object_digest": None, "choice": "approve",
                          "reason": "初始化任务按已批准 PRD 生成骨架"}}
 proposal["decision"]["object_digest"] = _records.plain_digest({"files": files})

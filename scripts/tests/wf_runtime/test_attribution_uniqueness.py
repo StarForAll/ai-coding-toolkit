@@ -104,8 +104,8 @@ class AttributionUniquenessTest(unittest.TestCase):
         self.assertEqual(error.facts.get("owner_dir"), f"{TASK_A}-alpha")
         self.assertTrue(error.facts.get("exits"))
 
-    def test_legacy_short_hash_owner_still_blocks(self):
-        """升级前的归属记录可能仍是短号：查重按"短号是全长前缀"认，不能漏掉旧归属。"""
+    def test_short_hash_is_not_a_commit_identity(self):
+        """归属只认完整提交号；短号不做前缀兼容，不构成归属。"""
         short = subprocess.run(["git", "rev-parse", "--short=7", self.commit], cwd=self.root,
                                check=True, capture_output=True, text=True).stdout.strip()
         self.assertTrue(self.commit.startswith(short))
@@ -115,11 +115,9 @@ class AttributionUniquenessTest(unittest.TestCase):
         record["attribution"]["decisions"].append(
             {"commit": short, "decision": "attributed", "source": "ai:legacy"})
         (directory / "task.json").write_text(json.dumps(record), encoding="utf-8")
-        self.assertEqual(tasks.attribution_owner(str(self.root), self.commit),
-                         {"task": TASK_A, "dir": f"{TASK_A}-alpha"})
-        with self.assertRaises(tasks.TaskError) as caught:
-            self._attribute(TASK_B)
-        self.assertEqual(caught.exception.facts.get("owner_task"), TASK_A)
+        self.assertIsNone(tasks.attribution_owner(str(self.root), self.commit))
+        self.assertFalse(tasks._commit_identity_matches(short, self.commit))
+        self.assertTrue(tasks._commit_identity_matches(self.commit, self.commit))
 
     def test_archived_owner_still_blocks_new_attribution(self):
         archived = self.root / ".wf/tasks/archive/2026-12" / f"{TASK_A}-alpha"

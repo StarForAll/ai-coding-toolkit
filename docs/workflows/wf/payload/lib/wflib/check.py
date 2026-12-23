@@ -873,17 +873,15 @@ def anchor_parts(ctx, task, *, check=None, classified=None):
 # 只影响提示、节奏与回收观察的配置键：它们不改变任何门禁结论，因此不进检查锚点
 # （2026-12-11，R3）。`verification_timeout_seconds` **不在**此列——它改变单条命令的
 # 通过/失败（超时即 failed），必须参与。新增键默认参与：排除是例外，不是默认。
-CONFIG_ANCHOR_NON_JUDGMENT = ("debug_repeat_threshold", "spec_verify_days",
-                              "spec_output_codepoints", "tdd_default",
-                              "split_file_hint", "split_line_hint", "merge_line_hint",
-                              "review_file_hint", "review_line_hint",
-                              "inspection_every_tasks", "spec_reclaim_tasks")
+CONFIG_ANCHOR_NON_JUDGMENT = tuple(sorted(config_mod.PROMPT_ONLY_KEYS)) + ("tdd_default",)
 
 
 def config_anchor_digest(root):
     """检查锚点里的配置身份：整份配置**去掉不参与判定的键**后的规范化摘要。
 
     读不出/不是对象时退回文件字节摘要（fail-closed：任何变化都使旧 Check 失效）。
+    这是**内容身份**：刻意对当前活文件求摘要以检测变化，不是普通任务的决策输入；
+    普通任务是否允许使用该配置由 `current_anchor` 先按有效批准快照判定。
     """
     path = join(root, ".wf/project-config.json")
     if not os.path.exists(path):
@@ -907,6 +905,13 @@ def current_anchor(ctx, task, *, classified=None):
         raise CheckError("WF_RECORD_INVALID", {
             "reason": "project config is not usable for Check",
             "problems": structural, "exits": [config_mod.RESTORE_HINT]})
+    if isinstance(task, dict) and task.get("kind") == "ordinary":
+        from . import tasks as tasks_mod
+
+        state = tasks_mod.effective_baseline_config(ctx.root)
+        if not state.get("effective"):
+            facts = tasks_mod.effective_config_problem_facts(state, entry="task-check")
+            raise CheckError("WF_CAPABILITY_UNAVAILABLE", facts)
     parts = anchor_parts(ctx, task, classified=classified)
     missing = [key for key, value in parts.items() if value is None and key not in ("entry_snapshot_digest",
                                                                                    "workflow_snapshot_digest")]
@@ -1244,11 +1249,12 @@ def is_config_path(path):
     return base == ".env" or base.startswith(".env.") or "/.env." in name
 
 
-def verification_timeout(root):
+def verification_timeout(root, *, task=None):
     """项目配置里的验证超时（秒）；未配置或非法配置都返回 None（无界），非法值抛错。
 
     **两个执行点（Check 与开工验证）必须共用这一处**：开工验证在项目锁外跑，
     没有超时界时一条挂起的命令会卡住所有依赖同一把锁的操作（十四轮 a-3）。
+    普通任务的超时属于决策输入：只从有效批准的配置快照读取；配置未生效时阻断。
     """
     cfg, problems = config_mod.load_project_config(root, allow_missing=True)
     try:
@@ -1264,6 +1270,13 @@ def verification_timeout(root):
                                                "detail": problem,
                                                **({"exits": [diagnostic["recovery"]]}
                                                   if diagnostic.get("recovery") else {})})
+    if isinstance(task, dict) and task.get("kind") == "ordinary":
+        from . import tasks as tasks_mod
+
+        state = tasks_mod.effective_baseline_config(root)
+        if not state.get("effective"):
+            facts = tasks_mod.effective_config_problem_facts(state, entry="verification_timeout")
+            raise CheckError("WF_CAPABILITY_UNAVAILABLE", facts)
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
@@ -1353,9 +1366,6 @@ def _apply_rules(text, *, code_safe_only):
         text = pattern.sub(masker, text)
     return text
 
-
-# 兼容旧名：所有调用点都走同一实现
-redact_secrets = redact_text
 
 
 SEPARATED_FLAGS = ("--token", "--secret", "--password", "--api-key", "--apikey",
@@ -1649,7 +1659,7 @@ def _run_argv(ctx, task, verification, log_dir):
     # `inspect` 不取项目锁，仍可读。
     raw_timeout = verification.get("timeout_seconds", None)
     if raw_timeout is None:
-        timeout = verification_timeout(ctx.root)
+        timeout = verification_timeout(ctx.root, task=task)
     elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
         raise CheckError("WF_RECORD_INVALID",
                          {"reason": "verification.timeout_seconds must be an integer >= 0",
@@ -2501,6 +2511,8 @@ def baseline_approval_problems(ctx, task, delivered):
     只核本任务实际交付的路径（`delivered` 取 Check 分类的交付桶）：别的任务改的基线
     不在本任务交付面内，不能因此把本任务判红；本任务交付了却与批准摘要不一致，
     说明人批的是另一版内容。返回 `[{path, approved, current}]`，空列表即一致。
+    这是“本任务自己的 baseline-apply 提案 vs 本任务交付路径”的核验；普通任务能否使用
+    当前项目配置，由 `tasks.effective_baseline_config()` 统一判定，不在这里另算生效配置。
     """
     applied = task.get("baseline_apply") or {}
     delivered = {str(item) for item in delivered or []}
@@ -2592,6 +2604,7 @@ def spec_verification_hints(ctx, task, matched, curated, decisions=()):
         loaded = spec_mod.load_spec(ctx.root, path)
         metadata[path] = (loaded or {}).get("metadata") or {}
 
+    # 提示口径：spec_verify_days 只影响到期提醒，读取活配置，不参与门禁或任务默认值。
     config_data, config_problems = config_mod.load_project_config(ctx.root, allow_missing=True)
     days, period_problem = config_mod.value_of(config_data, config_problems, "spec_verify_days")
     period_problems = [period_problem] if period_problem else []

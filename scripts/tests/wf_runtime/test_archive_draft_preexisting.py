@@ -17,7 +17,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import tasks as tasks_mod  # noqa: E402
+from wflib import scope, tasks as tasks_mod  # noqa: E402
 
 
 def _git(root, *args):
@@ -43,7 +43,9 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         self.task = {"id": "t-draft", "title": "草稿提交面", "status": "in_progress",
                      "phase": "finish", "baseline_head": None,
                      "entry_snapshot": {"touch_paths": ["b.txt"],
-                                        "preexisting_uncommitted": ["b.txt"]},
+                                        "preexisting_uncommitted": ["b.txt"],
+                                        "preexisting_digests": {
+                                            "b.txt": scope.working_state(self.root, "b.txt")}},
                      "plan": {"version": "v1", "complexity": "light"},
                      "execution": {"required_steps": [], "actions": [],
                                    "human_decisions": [], "debug_declarations": []}}
@@ -160,7 +162,9 @@ class VerificationInputCommitGapTest(unittest.TestCase):
             "id": "t-input", "title": "验证输入缺口", "status": "in_progress",
             "phase": "finish", "baseline_head": None,
             "entry_snapshot": {"touch_paths": list(touch),
-                               "preexisting_uncommitted": ["parser.py"]},
+                               "preexisting_uncommitted": ["parser.py"],
+                               "preexisting_digests": {
+                                   "parser.py": scope.working_state(self.root, "parser.py")}},
             "plan": {"version": "v1", "complexity": "light",
                      "verifications": [{"id": "v1", "required": True,
                                         "invocation": {"kind": "argv", "argv": ["true"]},

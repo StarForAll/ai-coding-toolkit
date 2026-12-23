@@ -102,6 +102,12 @@ class AcceptanceChangeTest(unittest.TestCase):
         self.assertEqual(value, "hint", fact)
         self.assertEqual(fact.get("fact"), "verification-definition-changed")
 
+    def test_acceptance_surface_path_hit_is_only_a_hint(self):
+        value, fact = scope.acceptance_surface_condition(
+            None, [".wf/project-config.json"], None)
+        self.assertEqual(value, "hint", fact)
+        self.assertEqual(fact.get("fact"), "acceptance-surface")
+
     def test_verification_ref_change_is_structural(self):
         previous = {"acceptance_ids": ["a1"],
                     "acceptance_digest": fingerprint.acceptance_digest(_acceptance()),

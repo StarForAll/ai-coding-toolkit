@@ -174,6 +174,11 @@ def parse_governance(root):
             text = handle.read()
     except FileNotFoundError:
         return None, ["baseline missing"]
+    return parse_governance_text(text)
+
+
+def parse_governance_text(text):
+    """解析已读入的基线文本中的治理块；baseline-apply 批准前校验与开工共用。"""
     marker_index = text.find(GOVERNANCE_MARKER)
     if marker_index < 0:
         return None, ["governance block missing"]
@@ -440,7 +445,13 @@ def acceptance_surface_condition(root, touch_paths, acceptance_changed=None):
     for touch in touch_paths or []:
         for pattern in ACCEPTANCE_SURFACE:
             if _overlaps(pattern, touch):
-                return "true", {"fact": "acceptance-surface", "pattern": pattern, "touch": touch}
+                return "hint", {
+                    "fact": "acceptance-surface",
+                    "pattern": pattern,
+                    "touch": touch,
+                    "note": ("触碰验收口径载体只作提示：由 AI 按具体字段/内容判断是否实质改变"
+                             "验收承诺，并在批准决定里说明；不由路径命中直接判复杂"),
+                }
     return "false", {"fact": "no-acceptance-surface"}
 
 
@@ -955,12 +966,12 @@ def working_state(root, relative):
 def _spec_update_paths(task, root=None):
     """本任务**实际写过**的知识面路径（固定职责窄写入的归属面，唯一实现）。
 
-    成功活动来自 `knowledge_activity` 的 `written_paths`（本次实际写入的变更目标与确实
-    同步过的三段结构文件）；缺少该字段的旧活动记录只按 `changes` 的 old/new paths 归属，
-    不凭空认领共享结构文件。进行中的计划按目标当前是否等于预期后像判断实际写入。
+    成功活动只认 `knowledge_activity` 的 `written_paths`（本次实际写入的变更目标与确实
+    同步过的三段结构文件）；记录缺该字段时返回空集，不凭 `changes` 反推归属，也不认领
+    共享结构文件。进行中的计划按目标当前是否等于预期后像判断实际写入。
 
-    没有该记录（从未 spec-update 的旧任务）时返回空集：知识面路径仍按普通未提交路径归类，
-    不凭空认领（并行会话各自改不同规则时不会互相抢）。
+    没有该记录时返回空集：知识面路径仍按普通未提交路径归类，不凭空认领（并行会话各自
+    改不同规则时不会互相抢）。
     """
     written = set()
     for entry in task.get("knowledge_activity") or []:
@@ -969,15 +980,6 @@ def _spec_update_paths(task, root=None):
         recorded = entry.get("written_paths")
         if isinstance(recorded, list):
             written.update(str(item) for item in recorded if item)
-            continue
-        for change in entry.get("changes") or []:
-            if not isinstance(change, dict):
-                continue
-            for key in ("old_paths", "new_paths"):
-                values = change.get(key) or []
-                if isinstance(values, str):
-                    values = [values]
-                written.update(str(item) for item in values if item)
     pending = task.get("spec_update_pending")
     if (isinstance(pending, dict) and pending.get("operation") == "spec.update"
             and isinstance(pending.get("plan"), dict)):

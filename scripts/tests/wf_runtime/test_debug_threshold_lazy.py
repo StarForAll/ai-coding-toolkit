@@ -13,7 +13,7 @@ from wflib import cli, gates  # noqa: E402
 
 
 class DebugThresholdLazyTest(unittest.TestCase):
-    def test_legacy_threshold_key_is_ignored(self):
+    def test_retired_threshold_key_is_unknown_warning(self):
         with tempfile.TemporaryDirectory() as root:
             config = Path(root) / ".wf" / "project-config.json"
             config.parent.mkdir(parents=True)
@@ -21,8 +21,9 @@ class DebugThresholdLazyTest(unittest.TestCase):
                               encoding="utf-8")
             loaded, problems = cli.config.load_project_config(root, allow_missing=True)
             self.assertIsInstance(loaded, dict)
-            self.assertFalse(any(item.get("key") == "debug_repeat_threshold"
-                                 for item in problems))
+            self.assertTrue(any(item.get("key") == "debug_repeat_threshold"
+                                and item.get("level") == "warning"
+                                for item in problems))
 
     def test_debug_repeat_helpers_are_retired(self):
         self.assertFalse(hasattr(gates, "debug_pending"))

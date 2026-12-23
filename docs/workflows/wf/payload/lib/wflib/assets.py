@@ -56,16 +56,14 @@ def _compat_without_rules(compatibility: dict) -> dict:
 def judgment_asset(asset) -> bool:
     """资产是否属于判定面（B-rule-1，2026-12-21 产品裁决）。
 
-    新清单逐资产显式登记 `judgment`；旧清单缺该键时按 kind 保守回退：
-    `workflow`/`skill` 是指导性文档，其余非 `release_only` 资产默认进入判定面。
+    清单逐资产显式登记布尔 `judgment`；缺键即当前 schema 不成立（不按 kind 推断）。
     """
     if not isinstance(asset, dict):
         return False
-    if isinstance(asset.get("judgment"), bool):
-        return asset["judgment"]
-    if asset.get("target_class") == "release_only":
-        return False
-    return asset.get("kind") not in ("workflow", "skill")
+    value = asset.get("judgment")
+    if not isinstance(value, bool):
+        raise AssetError("manifest asset entry must declare a boolean judgment field")
+    return value
 
 
 def compute_judgment_digest(manifest: dict) -> str:
@@ -77,7 +75,7 @@ def compute_judgment_digest(manifest: dict) -> str:
     """
     raw_assets = manifest.get("assets") or []
     if any(not isinstance(entry, dict) for entry in raw_assets):
-        raise ValueError("asset entry is not an object")
+        raise AssetError("asset entry is not an object")
     assets = sorted(
         [entry for entry in raw_assets if judgment_asset(entry)],
         key=lambda entry: (
@@ -101,7 +99,7 @@ def compute_judgment_digest(manifest: dict) -> str:
 def compute_rules_digest(manifest: dict) -> str:
     raw_assets = manifest.get("assets") or []
     if any(not isinstance(entry, dict) for entry in raw_assets):
-        raise ValueError("asset entry is not an object")
+        raise AssetError("asset entry is not an object")
     assets = sorted(
         raw_assets,
         key=lambda entry: (

@@ -113,6 +113,20 @@ class ReadyRunsTest(unittest.TestCase):
         self.assertEqual(facts["runs"], [])
         self.assertEqual(facts["tasks"][0]["blockers"], ["in_progress"])
 
+    def test_dependency_blocker_is_reported_as_gate_blocker(self):
+        root = tempfile.mkdtemp(prefix="wf-ready-")
+        _task(root, TASK_A)
+        _task(root, TASK_B)
+        path_b = os.path.join(root, ".wf", "tasks", TASK_B, "task.json")
+        with open(path_b, encoding="utf-8") as stream:
+            record_b = json.load(stream)
+        record_b["prerequisites"] = [TASK_A]
+        _write(path_b, record_b)
+        facts = self._ready(root)
+        entry_b = next(item for item in facts["tasks"] if item["id"] == TASK_B)
+        self.assertIn("WF_DEPENDENCY_UNMET", entry_b["blockers"])
+        self.assertFalse(entry_b["ready"])
+
     def test_dangling_run_id_is_reported_not_dropped(self):
         root = tempfile.mkdtemp(prefix="wf-ready-")
         _task(root, TASK_A, run_id="run-missing")

@@ -34,11 +34,11 @@ class ConfigAnchorDigestTest(unittest.TestCase):
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     def test_reminder_keys_do_not_change_the_digest(self):
-        self._write({"schema_version": 1, "debug_repeat_threshold": 3,
-                     "spec_verify_days": 90, "verification_timeout_seconds": 600})
+        self._write({"schema_version": 1, "spec_verify_days": 90,
+                     "verification_timeout_seconds": 600})
         before = check.config_anchor_digest(self.root)
-        self._write({"schema_version": 1, "debug_repeat_threshold": 5,
-                     "spec_verify_days": 30, "verification_timeout_seconds": 600})
+        self._write({"schema_version": 1, "spec_verify_days": 30,
+                     "verification_timeout_seconds": 600})
         self.assertEqual(check.config_anchor_digest(self.root), before)
 
     def test_spec_budget_does_not_change_the_digest(self):

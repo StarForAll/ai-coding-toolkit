@@ -17,7 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import runs  # noqa: E402
+from wflib import cli, runs  # noqa: E402
 
 
 def _args(run_id, reason="人要先处理别的事"):
@@ -36,6 +36,10 @@ class RunPauseContractTest(unittest.TestCase):
         with self.assertRaises(runs.DefinitionError) as caught:
             runs.pause(object(), _args(None))
         self.assertEqual(caught.exception.code, "WF_PATH_INVALID")
+
+    def test_public_usage_accepts_pause_decision_flag(self):
+        cli.validate_usage("run", ["pause", "--run", "r1", "--reason", "保留进度",
+                                   "--decision", ".wf/.runtime/pause.json"])
 
 if __name__ == "__main__":
     unittest.main()

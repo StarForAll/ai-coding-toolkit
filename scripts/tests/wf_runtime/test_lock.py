@@ -81,5 +81,67 @@ class LockContractTest(unittest.TestCase):
             lock.acquire(self.root)
 
 
+class ScopedLockTest(unittest.TestCase):
+    """对象级锁（a.4）：不同对象并行、同对象排他、维护锁与全部对象互斥。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="wf-lock-scope-")
+        self.path = os.path.join(self.root, lock.LOCK_NAME)
+
+    def test_different_scopes_run_in_parallel(self):
+        first = lock.acquire(self.root, scopes=["task:a"])
+        try:
+            with lock.acquire(self.root, scopes=["task:b"], timeout=0.5):
+                with open(self.path, "rb") as stream:
+                    self.assertEqual(stream.read(), lock.LOCK_MARK)
+        finally:
+            first.release()
+
+    def test_same_scope_is_serialized(self):
+        first = lock.acquire(self.root, scopes=["task:a"])
+        try:
+            with self.assertRaises(lock.LockBusy):
+                lock.acquire(self.root, scopes=["task:a"], timeout=0.15)
+        finally:
+            first.release()
+
+    def test_project_exclusive_blocks_scoped_objects(self):
+        global_lock = lock.acquire(self.root, holder_hint="maintenance")
+        try:
+            with self.assertRaises(lock.LockBusy):
+                lock.acquire(self.root, scopes=["task:a"], timeout=0.15)
+        finally:
+            global_lock.release()
+
+    def test_scoped_object_blocks_project_exclusive(self):
+        scoped = lock.acquire(self.root, scopes=["task:a"])
+        try:
+            with self.assertRaises(lock.LockBusy):
+                lock.acquire(self.root, holder_hint="maintenance", timeout=0.15)
+        finally:
+            scoped.release()
+
+    def test_outside_reacquires_the_same_object_scope(self):
+        handle = lock.acquire(self.root, holder_hint="task-a", scopes=["task:a"])
+        seen = []
+
+        def commit():
+            with lock.acquire(self.root, holder_hint="other", scopes=["task:a"],
+                              timeout=0.5):
+                seen.append("other")
+            return "committed"
+
+        try:
+            self.assertEqual(lock.outside(handle, self.root, commit), "committed")
+            self.assertEqual(seen, ["other"])
+            # outside 回来后句柄仍持有同一对象锁，且可再次正常释放。
+            with self.assertRaises(lock.LockBusy):
+                lock.acquire(self.root, scopes=["task:a"], timeout=0.15)
+        finally:
+            handle.release()
+        with lock.acquire(self.root, scopes=["task:a"], timeout=0.5):
+            pass
+
+
 if __name__ == "__main__":
     unittest.main()

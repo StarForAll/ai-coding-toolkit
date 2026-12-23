@@ -475,7 +475,8 @@ class RunFinishDraftTest(unittest.TestCase):
         self.assertIn(f".wf/workflow-runs/{RUN_ID}/definition.md", facts["records"])
         self.assertIn(f".wf/workflow-runs/{RUN_ID}/artifacts/{STEP_ID}/report.md",
                       facts["records"])
-        self.assertEqual(facts["commit_entry"]["choice"], "commit")
+        self.assertNotIn("commit_entry", facts)
+        self.assertEqual(facts["decision_draft"]["choice"], "finish")
 
 
 class RecordGroupCompletenessTest(unittest.TestCase):

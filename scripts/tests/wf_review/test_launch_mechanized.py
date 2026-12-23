@@ -110,8 +110,6 @@ class LaunchHarness(unittest.TestCase):
                       export_decision=None):
         path = self.root / "scope-request.json"
         payload = {
-            "implementation_clis": ["dsh"],
-            "slots": [{"slot": "s1"}, {"slot": "s2"}],
             "submitted_scope": submitted,
             "readable_scope": readable_scope or {"business_code": ["**"], "focus_paths": ["pkg/a.py"],
                                                  "spec": [], "prd": ".wf/tasks/t1/prd.md"},
@@ -171,6 +169,25 @@ class MechanizedLaunchTest(LaunchHarness):
         self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
         self.assertIn("submitted_scope.diff", str(caught.exception.facts))
 
+    def test_retired_launch_request_fields_are_rejected(self):
+        """份数/槽位声明与旧实施 CLI 列表字段已退役，请求里出现即拒绝。"""
+        self.authorize_export()
+        for field, value in (("reviewers", 2), ("slots", [{"slot": "s1"}]),
+                             ("implementation_clis", ["dsh"]), ("attempts", [])):
+            request = self.write_request({
+                "diff": {"source": "delivery_set", "paths": ["pkg/a.py"]},
+                "requirement": ".wf/tasks/t1/prd.md",
+                "test_results": {"check": "c1"},
+            })
+            payload = json.loads(Path(request).read_text(encoding="utf-8"))
+            payload[field] = value
+            Path(request).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            with self.assertRaises(review.ReviewError) as caught:
+                self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
+                             request_path=request)
+            self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID", field)
+            self.assertIn(field, caught.exception.facts.get("fields") or [])
+
     def test_launch_without_declared_slots_returns_paste_text(self):
         """不声明份数时也要给可粘贴的调用文本（2026-12-10：去掉默认槽位后不能回空数组）。"""
         self.authorize_export()
@@ -179,9 +196,6 @@ class MechanizedLaunchTest(LaunchHarness):
             "requirement": ".wf/tasks/t1/prd.md",
             "test_results": {"check": "c1"},
         })
-        payload = json.loads(Path(request).read_text(encoding="utf-8"))
-        payload.pop("slots", None)
-        Path(request).write_text(json.dumps(payload), encoding="utf-8")
         result = self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
                               request_path=request)
         self.assertEqual(result["code"], "WF_OK")
@@ -193,7 +207,7 @@ class MechanizedLaunchTest(LaunchHarness):
         self.assertIn("codex-b", hint)
         self.assertNotIn("不要换名", hint)
         launch = records.load_json(self.task_dir / "task.json")["reviews"]["launches"][-1]
-        self.assertEqual(launch["slots"], [])
+        self.assertNotIn("slots", launch)
 
     def test_legacy_string_exclusions_are_rejected(self):
         self.authorize_export()

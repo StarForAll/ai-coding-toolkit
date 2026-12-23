@@ -205,12 +205,13 @@ class RepairScopeTest(unittest.TestCase):
 
     # 7：只有 accepted 清零；amended 不关闭且有 disposition 标注；rejected 同
     def test_07_only_resolved_and_invalid_close(self):
-        """关闭只由 resolved/invalid 承担；旧 accepted 归一为 resolved（R5 / 人裁 D6）。"""
+        """关闭只由 resolved/invalid 承担；旧取值不归一、不关闭。"""
         findings = [{"id": "f1", "severity": "blocking"}]
         for decision in ("resolved",):
             closed = make_task(self.root,
                                findings=findings,
-                               dispositions=[{"finding_id": "f1", "decision": decision,
+                               dispositions=[{"round": 1, "slot": "zcode",
+                                              "finding_id": "f1", "decision": decision,
                                               "reason": "已修复", "recheck_by": "pi"}])
             self.assertTrue(review.open_findings(self.ctx, closed)["blocking"], decision)
             closed["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
@@ -220,7 +221,8 @@ class RepairScopeTest(unittest.TestCase):
             self.assertEqual(review.open_findings(self.ctx, closed)["blocking"], [], decision)
         # 误报/重分类（invalid，复核为 disputed）同样关闭
         invalid = make_task(self.root, findings=findings,
-                            dispositions=[{"finding_id": "f1", "decision": "invalid",
+                            dispositions=[{"round": 1, "slot": "zcode",
+                                           "finding_id": "f1", "decision": "invalid",
                                            "reason": "误报", "recheck_by": "pi"}])
         invalid["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
             {"finding_id": "f1", "slot": "zcode", "check": "disputed"}]}]
@@ -229,7 +231,8 @@ class RepairScopeTest(unittest.TestCase):
                                    ("rejected", "rejected"),
                                    ("accepted", None), ("amended", None)):
             task = make_task(self.root, findings=findings,
-                             dispositions=[{"finding_id": "f1", "decision": decision,
+                             dispositions=[{"round": 1, "slot": "zcode",
+                                            "finding_id": "f1", "decision": decision,
                                             "reason": "不关闭", "recheck_by": "pi"}])
             blocking = review.open_findings(self.ctx, task)["blocking"]
             self.assertEqual([item["finding_id"] for item in blocking], ["f1"], decision)
@@ -456,7 +459,8 @@ class RepairScopeTest(unittest.TestCase):
         task = make_task(self.root, findings=[{"id": "f1", "severity": "blocking"}], verdict=None)
         ok, code, _facts = gates.final_gate_nonstep(self.ctx, task)
         self.assertEqual((ok, code), (False, "WF_UNRESOLVED_BLOCKING"))
-        task["reviews"]["dispositions"] = [{"finding_id": "f1", "decision": "resolved",
+        task["reviews"]["dispositions"] = [{"round": 1, "slot": "zcode",
+                                            "finding_id": "f1", "decision": "resolved",
                                             "reason": "ok", "recheck_by": "pi", "check_id": CHECK_ID}]
         task["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
             {"finding_id": "f1", "slot": "zcode", "check": "verified"}]}]

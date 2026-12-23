@@ -8,8 +8,9 @@
 > 维护规则：新增/改动场景时同批更新本表「对应场景」；实测列只写**实际跑过**的结果；
 > 未覆盖的行必须留在 §8，不得写成「预期应该如此」。
 >
-> **当前候选的结论以 §30 为准**（基线 HEAD `798ed37c` / tag `wf-v0.0.93`；§12–§29 是历史轮次，
-> 保留追溯）。**已发布版本是 0.0.81 发行树**（`docs/workflows/wf-release/`，本轮**未改写**）。
+> **当前候选的结论以 §39 为准**（基线 HEAD `01aa53e0` / tag `wf-v0.0.94`；§12–§38 是历史轮次，
+> 保留追溯）。**已发布版本是 0.0.94 发行树**（`docs/workflows/wf-release/`，本轮**未改写**；
+> 源码树以未提交改动领先该发行树）。
 > §1–§11 是 0.0.79 轮的历史结论，保留追溯，**不能**当作当前候选或已发布版本的验收结果；其中出现的
 > 发行树描述（§1）、发版前预期失败（§7）、独立复验交接（§11）与场景/单测计数都只属于那一轮。
 
@@ -2528,3 +2529,348 @@ Index、工作树与干净克隆。
 | Git 仓库形态摘要 | 当前定义源、快照和部分产物核对仍消费仓库形态摘要；推进写入 Git blob 身份取决于该身份能否读取。保留读取和恢复逻辑。 | K02、K04、L03 |
 | 退役原因码 | 1B 裁决将五个无码值生产者的退役项移出运行期协议，原含义保存在作者侧，码值不得复用。 | 设计稿 §8.2、`test_commit_authorization_gate`、发行安装边界核对 |
 | 审查表单收敛 | 2A 允许最小复核只填实际核实的轴，缺口出口给可直接保存的确认草稿。同一回显去掉重复覆盖事实，现行人签字段及门禁保持。 | R6A 验证只填一轴、采信报告、未填确认拒绝、错锚拒绝、正确确认后归档。 |
+
+## 31. 有效配置快照与放弃残留修复轮（2026-12-22/23，基线 0.0.94 / HEAD `01aa53e0` / tag `wf-v0.0.94`）
+
+**范围**：修复普通任务使用未批准 `.wf/project-config.json`、已批准基线/配置未核对当前摘要、`task-approve`/`task-start`/Check/gate/实例生成子任务未共用有效配置判定，以及 `tasks._apply_abandon()` leftover 分支 NameError；补齐真实临时项目回归测试；同步必要文档。不升版本、不修改 `docs/workflows/wf-release/`、不提交/推送、不新建 Trellis 任务。
+
+### 31.1 根因与唯一解析器
+
+- 根因：`_resolve_tdd()` 直接读取活 `.wf/project-config.json`；`_baseline_approval_evidence()` 只核 `baseline_apply.files` 不核 `digests`；`bootstrap_prerequisite()` 对没有 `baseline_apply` 的在途 bootstrap 直接跳过且不检查活文件是否被改动；`task-approve` 未核有效配置快照（也未调用自举前置）；`check.verification_timeout` 等配置读取直接取活文件；`_apply_abandon()` leftover 分支引用未定义 `to_commit`。
+- 唯一解析器：`tasks.effective_baseline_config()`（`tasks.py`）扫描活动与归档的当前 schema 任务记录，取最近一条覆盖 `.wf/baseline.md` 与 `.wf/project-config.json` 的已批准 `baseline_apply`，比较其 `digests` 与当前两文件摘要；返回 `effective`、`effective_source`、`approved_files`、`approved_digests`、`current_digests`、`changed_after_approval`、`pending_bootstrap`。`effective_config_problem_facts()` 统一阻断 facts 与出口（`baseline-apply` 或恢复原字节）。
+- 消费者：`bootstrap_prerequisite`/`task_creation_prerequisite`（`task-new`、`run advance`、`task-rework`/`task-replace` 创建普通任务）、`task-approve`（含 `_resolve_tdd` 与草稿/正式/机械修订入口）、`task-start`、`check.current_anchor`、`check.verification_timeout`、`gates.evaluate_cli` 的普通任务判定（含 `gate --run` 的当前普通任务）。initialize/bootstrap 自身可读写活文件，但其 Check/Finish 仍需覆盖两文件的 `baseline-apply`。
+- 提示与内容身份：Check `config_digest` 仍对当前活文件求内容身份；`complexity_hints`、`spec_verify_days`、`spec_output_codepoints`、`inspection_every_tasks`、`spec_reclaim_tasks` 保留活配置读取并标注为提示/输出预算，不参与门禁或任务默认值。
+- `_apply_abandon()` leftover 分支的 `granted` 改为实际授权路径集合 `fixed_changes`，不再引用未定义 `to_commit`。
+
+### 31.2 修复前/后复现
+
+- 修复前（`/tmp/repro_wf_effective_config.py`，输出 `/tmp/wf-repro-before.txt`）：首次 bootstrap 批准 `tdd_default=true`；第二个 bootstrap `task-start` 后直接把 `.wf/project-config.json` 改成 `false`、不执行 `baseline-apply`；普通 `task-new` 返回 `WF_OK`，`task-approve` 返回 `tdd=false`/`tdd_source=project-default`，`task-start` 返回 `WF_OK`——证明未批准配置影响了普通任务。
+- 修复后（`/tmp/repro_wf_effective_config_rule.py`，输出 `/tmp/wf-repro-after.txt`）：同一路径下 `task-new` 返回 `WF_CAPABILITY_UNAVAILABLE`，`changed_after_approval=[".wf/project-config.json"]`，出口指向 `baseline-apply` 或恢复原字节；恢复旧字节后普通任务创建/批准返回 `WF_OK` 且 `tdd=true`；对新配置执行 `baseline-apply` 并获批准后普通任务使用 `tdd=false`。`REPRO_RULE_PASS`。
+
+### 31.3 测试覆盖
+
+新增 `scripts/tests/wf_runtime/test_effective_baseline_config.py`（13 例，全部在真实临时 Git 项目 + 部署后的 `.wf/bin/wf.py` 上运行；J 为全部用例的夹具属性）覆盖：A 未批准 bootstrap 改配置或单独改 baseline 阻断 `task-new`；B 在途 bootstrap 未改活文件时普通任务可用；C 新 `baseline-apply` 批准后新配置生效；D 恢复旧字节后旧批准恢复；E 创建后批准前配置变化时 `task-approve`（正式与草稿）阻断；F `task-start` 复核；G `run advance` 生成普通子任务及 `gate --run` 使用同一判定；I baseline-apply 失败及 bootstrap 被放弃后草稿不生效、恢复旧字节可回退；K `_apply_abandon` leftover 分支结构化返回 `WF_WORKSPACE_UNRESOLVED`；L payload 无测试/验收资产；并覆盖 `task-rework`/`task-replace` 创建普通任务前的同一有效配置判定。H 的 dev/release 部署对照见 §31.4 验收结果。另更新 `R5G` 场景：提示类配置变更先经 bootstrap 任务 `baseline-apply` 批准后才创建普通任务，并断言未批准的提示配置仍先被阻断；原“规则到期/巡检只提示、不阻断归档”的断言保留。
+
+### 31.4 验证结果（实际跑过，源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收（dev） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 公开入口验收（release 旧版对照） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy release --jobs 4` | **169/170**：仅 `R5G` 按预期失败（0.0.94 旧代码未阻断未批准的配置变更），不计为产品失败 |
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2494 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | **458 tests，OK** |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | **58 tests，OK** |
+| 文档校验 | `validate-wf-docs.py` / `validate-wf-design.py` / `check-wf-analysis.py` / `check-doc-refs.py` / `wf-protocol-docs.py --check` | 全绿（设计输入摘要 4/4） |
+| 技能校验 | `./scripts/validate-skills.sh` | OK（25 skills） |
+| 发行 token parity | `python3 scripts/build-wf-release.py --verify-token-parity` | OK（token parity） |
+| 发行树字节核对 | `python3 scripts/build-wf-release.py --verify` | 按预期红：源码领先未改写的 0.0.94 发行树（清单 + 5 个运行时文件 + 3 个文档资产共 9 处差异），未手改发行树 |
+
+### 31.5 禁止项与边界
+
+- 初始 HEAD `01aa53e0`、版本 `0.0.94`、初始工作区干净；结束时未提交、未推送、未升版本、未修改 `docs/workflows/wf-release/`、未新建 Trellis 任务。
+- payload 清单与目录检查（`test_payload_has_no_test_assets` + `dev-manifest.json`）无 `scripts/tests`、验收矩阵或测试执行器资产。
+- `.trellis/spec` 漂移已同步：`.trellis/spec/docs/wf-delivery-discipline.md:26` 的旧口径（“在途 initialize/bootstrap 阻断其他任务”）已按 2026-12-22 设计稿/当前实现修正为“并行自举单任务前置 + 普通任务按有效配置快照判定；活文件未变时旧批准继续有效，偏离批准摘要时阻断”。
+- 追加审查意见处置：确认并修正机制稿消费者列表、`task-rework`/`task-replace` 回归断言与守卫注释；提示键仍属整份配置批准快照（已在机制稿澄清）、在途任务按活文件偏离阻断（与 2026-12-22 规则一致）、同文件并行/锁范围/复杂审查/`observation_allowed`/旧兼容等属于现有产品规则或人裁项，本轮未擅自变更，保留待裁。
+- 追加审查意见（delete 授权/实例定义校验）：按 2026-12-13 Q1 保留 `authorize record choice=delete` 的审计留痕能力，但同步设计稿、机制稿、CLI help 与草稿理由，明确其当前无运行期门禁消费；`definition validate` 维持“文件存在即可继续、`run advance` 按有效配置快照阻断”的既有 W09/设计口径，并在 instance-flow 明确该行为；同文件并行/锁/复杂审查/观察授权/旧兼容等仍为产品规则或人裁项，未改。
+
+## 32. 旧兼容清除与对象级锁（a.4/a.7，2026-12-23，基线 0.0.94 / HEAD `01aa53e0` / tag `wf-v0.0.94`）
+
+**范围**：按追加审查意见 a.7 清除运行时旧兼容逻辑，按 a.4 将普通对象记录锁收敛为对象级保护并保留维护互斥；同步设计稿、机制稿、实现方案、流程/skill 文档、spec 与作者侧测试/验收场景。不升版本、不修改 `docs/workflows/wf-release/`、不提交/推送、不新建 Trellis 任务。
+
+### 32.1 旧兼容清除（a.7）
+
+| 项 | 判断 | 修正 |
+|---|---|---|
+| 配置旧键特判（`LEGACY_IGNORED_KEYS`：`project_id`/`debug_repeat_threshold`） | 真兼容读取：静默忽略而不输出未知键诊断，且 `check.CONFIG_ANCHOR_NON_JUDGMENT` 为退役 `debug_repeat_threshold` 保留免进锚点豁免 | 删除 `LEGACY_IGNORED_KEYS` 与 `debug_repeat_threshold` 的非判定键豁免；两键按普通未知键输出 warning、不消费并参与配置锚点（配置未知键仍不阻断其他键）。测试改为断言 warning 与锚点变化；设计稿/机制稿/实现方案/流程文案同步 |
+| Review 旧处置形状（只写 `finding_id`、无 `round`/`slot`） | 真兼容读取：`disposition_keys` 对裸 id 做唯一命中回退/多候选歧义；`dispositions_problems` 对缺 `finding_id` 直接跳过 | 处置必须显式 `{round, slot, finding_id}`；缺任一身份字段不关闭并按结构问题拒绝（写侧）；`broken_reference_problems` 同一精确口径，不再按裸 id 豁免；旧历史条目在只读投影中不再参与关闭、也不列入多候选歧义。相关单测/验收夹具同步 |
+| Review `legacy` 范围字段 | 真兼容事实：`review_scope_facts` 输出 `legacy` 并读取旧 `scope.legacy` | 删除 `legacy` 事实与旧字段读取；保留当前 `scope_recompute_failed` 缺口报告。设计/机制/实现及测试同步 |
+| Review 发起请求退役字段（`reviewers`/`slots`/`implementation_clis`/`attempts`）与 launch `slots: []` | 真兼容接受：旧请求字段被静默忽略，旧空 `slots` 字段继续写入 | `review-launch --launch-request` 出现上述退役字段即 `WF_REVIEW_INVALID` 拒绝；launch 记录不再写 `slots`；CLI help、机制稿与测试同步（当前仅保留按报告文件名识别审查者身份） |
+| 短 Git 提交号前缀兼容 | 真兼容读取：`projection._adjudicated` 与 `tasks._commit_identity_matches` 把短号按唯一前缀匹配 | 归属与外部提交证据只认完整提交号精确相等，短号不构成身份；删除前缀回退及 `known` 扫描参数。测试更新为断言短号不命中 |
+| 实例产物旧 `digest` 回退 | 真兼容读取：`step_artifact` 缺 `git_blob` 时按 `digest`/仓库形态摘要回退核对 | `step_artifact` 必须登记 `digest` 与 `git_blob`；缺 `git_blob` 按记录不完整/不可证明处理（`_content_identity_problems`、`_content_in_head`、`_artifact_digest_changes`、结案记录组核对同口径），不按 digest 回退；定义快照/用户定义源仍按 `definition.digest` 的仓库内容身份核对。新增 `test_step_artifact_requires_git_blob.py` |
+| `run finish` 兼容 `commit_entry` | 真兼容输出：`--draft` 同时给 `commit_entry`（逐路径 `choice=commit` 条目）与 `decision_draft` | 删除 `commit_entry` 输出与相关下一出口文案；`--draft` 只给 `decision_draft`（结案主决定），`choice=commit` 保留为显式可选的范围限制条目（非草稿输出）。CLI help/机制稿/测试/V04 同步；H05 的部分授权/显式范围反例改用显式 commit 决定，旧发行对照的测试辅助保留其旧草稿形状回退 |
+| 旧文档/测试兼容陈述 | 设计稿/机制稿/实现方案/流程/skill/spec 仍描述旧键忽略、旧字段接受、旧 digest 回退、`commit_entry` 或短号前缀 | 同批更新为当前行为；`step.verifications` 旧落点说明改为不读取；设计稿索引及其输入摘要、机制稿 §0.1 摘要同步 |
+
+### 32.2 对象级锁与维护互斥（a.4）
+
+- **锁分层**：`lock.acquire` 新增 `scopes` 参数。项目级 `.wf-lock` 保留固定标记/只创建不删除语义；维护与跨对象生命周期入口取**排他** `.wf-lock`，普通对象写命令持共享 `.wf-lock` 并按字典序取得对象级锁。不同对象可在同一项目并行，同一对象串行，维护/全局操作等待并阻断对象操作。对象锁文件位于运行态 `.wf/.runtime/locks/<sha256(scope)[:32]>.lock`（随 `.wf/.runtime/` gitignore；只创建不随正常维护删除，purge 在排他维护锁内随 `.wf/` 删除）；打开使用 `O_NOFOLLOW`、核普通文件/根内目录，空/前缀项目锁在排他持有下修复后再降为共享。
+- **调用点收敛**：任务级命令（approve/start/replan/pause/resume/curate/check/knowledge/retrospect/abandon/archive/baseline-apply/spec-update/reassess/draft/stop、单验证等）取 `task:<id>`；`task-attribute` 取 `task:<id>` 与 `attribution`；`dep` 取两端的 `task:<id>`；`task-replace`/`task-rework` 取 `task:<id>` 与所属 `run:<id>`；`review-launch/import/accept-unknown/decide` 与 `verify resolve`/`authorize record`/`judgments add` 取 `task:<id>`；`task-new` 取 `task-create`（保留自举单任务/幂等扫描的跨创建串行，不占项目排他锁）；`run create` 取 `run-create:<key>`。`run advance`/`run finish`/`run terminate` 等跨对象/全局生命周期入口继续使用项目排他锁，确保与对象操作互斥。
+- **锁外提交**：`lock.outside` 与 `LockHandle.adopt` 保持原句柄语义，按原 scope 集合释放并回锁；记录提交后由调用方重读对象/revision 校验后继续。`lock.py` 的对象锁与维护锁行为由 `test_lock.py` 新增 5 例（不同 scope 并行、同 scope 串行、项目排他阻断对象、对象持锁阻断排他、`outside` 回锁同 scope）覆盖；现有 abandon/check/run-persist 锁窗口测试和 170 场景公开验收继续覆盖锁外提交与回锁。
+- **保留边界**：`run advance`/`run finish`/`run terminate` 仍按多对象生命周期使用项目排他锁；这是跨对象协调，不是普通任务间排队。对象锁不改变 `.wf-lock` 的安装/保留/repair 语义与现有卸载兼容边界。
+
+### 32.3 验证结果（实际跑过，源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2500 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | 459 tests，OK |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | 58 tests，OK |
+| 设计校验单测 | `python3 -B -m unittest scripts.tests.test_validate_wf_design` | 26 tests，OK |
+| 文档校验 | `validate-wf-docs.py` / `validate-wf-design.py` / `check-wf-analysis.py` / `check-doc-refs.py` / `wf-protocol-docs.py --check` | 全绿（设计输入摘要 4/4；引用 571、二值 112/112、三档 13/13；索引消费点缺项 0） |
+| 技能校验 | `./scripts/validate-skills.sh` | OK（25 skills） |
+| 发行 token parity | `python3 scripts/build-wf-release.py --verify-token-parity` | OK（token parity） |
+| 发行树字节核对 | `python3 scripts/build-wf-release.py --verify` | 按预期红：源码领先未改写的 0.0.94 发行树 |
+
+### 32.4 禁止项与边界
+
+- 初始 HEAD `01aa53e0`、版本 `0.0.94`、当前工作区已有的上一轮未提交改动全部保留；本轮未提交、未推送、未升版本、未修改 `docs/workflows/wf-release/`、未新建 Trellis 任务。
+- 运行期变更限定在 `docs/workflows/wf/payload/`；作者侧测试与必要文档同批同步；未改动发行树资产。
+- 设计稿输入摘要已按最终 `wf-framework-design.md`/`wf-framework-design.index.md` 字节更新；`validate-wf-design.py` 显示输入摘要 4/4。
+
+## 33. 审查复核后的并发覆盖修正与残留旧兼容清理（2026-12-23，基线同上）
+
+**范围**：针对复核指出的对象级锁多对象写入覆盖缺口与残留旧兼容分支做二次收敛；不新增产品规则、不升版本、不改发行树。
+
+### 33.1 对象级锁覆盖补齐
+
+- **普通任务创建不再全局串行**：`task-new` 的普通任务按 `create:<请求键>` 取锁；只有 initialize/bootstrap 额外取 `task-init`，保证自举单任务前置，同时让不同普通任务的创建可以并行。`run create` 仍按 `run-create:<key>` 取锁。
+- **共享 spec 面**：`spec` 协调 scope 串行所有 spec 文件/结构文件及策展引用写入（`spec-update`、`task-approve`、`task-start`、`task-check`、`task-curate`、`baseline-apply`）。`spec-update` 先持 `spec`，再扫描并锁定当前任务与本次会被间接改写的全部任务（pending 计划步骤、rename 的策展引用任务、delete/disable 的 `reference_dispositions`），最后才规划/应用；共享结构文件的并发更新由 `spec` 串行，跨任务记录不再被无锁写回覆盖。
+- **依赖图面**：`deps` 协调 scope 串行依赖图写入（`dep`、`task-rework`、`task-replace`）。`task-replace` 先持 `deps` 固定下游集合，再按排序锁定源任务、所属 run 与当前全部下游任务，消除下游 `prerequisites` 被并发覆盖的缺口。
+- **顺序约束**：协调 scope（`spec`/`deps`）始终先于 task/run 对象锁获取；动态发现的对象锁在协调锁内按排序获取，与所有既有 `lock.acquire(scopes=sorted(...))` 的单层排序保持一致，避免死锁。锁外提交的 `outside()` 仍按传入句柄的原 scope 集合回锁。
+- 新增 `scripts/tests/wf_runtime/test_coordinated_object_locks.py`（3 例）：验证 replace 持有源/run/全部下游任务锁与 `deps`、spec-update 持有 `spec` 与关联任务且不阻塞无关任务、普通创建按请求键分锁而自举创建带 `task-init`。
+
+### 33.2 旧兼容继续清除
+
+- 删除 review 结果中恒 `None` 的旧 `degraded` 字段及旧 `review_degraded` 展示分支。
+- 删除 review 材料发布时把普通目录迁移为 `.legacy-*` 的旧布局兼容；已有非受管目录路径改为 `WF_PATH_INVALID` 明确拒绝，不静默迁移。
+- 删除 `scope._spec_update_paths` 对缺 `written_paths` 活动的 `changes` 反推回退；缺该字段不认领变更路径或共享结构文件。
+- 删除 `preexisting_unchanged_paths` 对缺 `preexisting_digests` 旧快照的“按未变”回退；没有摘要不能证明未变，不再生成 `preexisting_suggested_entry`。
+- 删除安装清单 `judgment` 缺键按 `kind` 推断的旧回退；清单资产必须显式声明布尔 `judgment`（运行时 `assets.py` 与独立 `install.py` 同步）。
+- 删除 `.wf/.runtime/<name>` 草稿读写别名；`.wf/` 前缀一律按项目根解析，裸文件名草稿仍落 `.wf/.runtime/drafts/<task-id>/`。
+- **保留的 fail-closed 边界（非兼容接受）**：缺当前 schema 必填字段（如 Check 锚点 `parts`、`run`/`task` 非当前 schema）、缺 `git_blob` 的 `step_artifact`、未知字段原样保留、旧记录在 inspect/repair 的不可用诊断。这些路径拒绝或只读报告，不把旧形状当作当前有效输入，也不创建旧格式投影。
+
+### 33.3 验证结果（最终源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2503 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | **460 tests，OK** |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | **58 tests，OK** |
+| 文档/技能/协议校验 | 与前节相同 | 全绿（设计输入摘要 4/4；技能 25 个；协议 38 码/13 配置键/11 转移） |
+| 发行 token parity | `python3 scripts/build-wf-release.py --verify-token-parity` | OK |
+
+## 34. 复核收尾：锁口径、输入载体与错误/文档一致性（2026-12-23，基线同上）
+
+**范围**：处理复核指出的文档口径漂移与低风险残留，不改产品规则、不改版本与发行树。
+
+- **锁口径校准**：设计稿 §1.1/§1.4 与机制稿 §4.1 明确区分三类保护——对象级锁保护单对象记录读改写；`spec`/`deps` 等协调 scope 保护共享文件、依赖图和多记录事务；项目级 `.wf-lock` 的排他锁用于维护资产替换及跨对象/全局生命周期操作（`run advance`/`pause`/`resume`/`finish`/`terminate` 会读写 run、当前/全部任务记录、游标与记录组，保持多记录事实的一致视图）。这修正了“对象锁只保护单对象记录”的过窄表述，也为项目级排他范围给出具体保护对象。
+- **输入载体与退役入口**：实现方案 §2.2 改为当前语义——`--envelope`/stdin 只承载结构化 `inputs`（不承载身份、授权、对象选择，不缓存状态）；`enable`、`bind` 已删除；`.wf/.runtime/last-object`、`last-envelope.json`、`.wf/session-bindings/` 不是当前状态，不读不写不修复。
+- **结构化错误**：`assets.py` 的清单资产结构错误（缺布尔 `judgment`、资产条目非对象）改为 `AssetError`，不再抛裸 `ValueError`。
+- **维护标记说明**：四份维护入口同步说明：不保留旧格式兼容的原因是已存在标记无法区分“维护已完成/未完成”，可能导致资产与记录版本不一致；“重跑原维护命令”或“repair 预览、确认后备份清理”是明确恢复出口。
+- **清理残留**：删除 `cli.py` 中过时的 `isolated` legacy 输出注释；删除 `check.py` 中无调用者的 `redact_secrets = redact_text` 旧名别名。
+- **`task-init` 保留理由**：initialize/bootstrap 同一时间只允许一个在途自举任务，是既有产品规则（防止两份自举共同改写基线与配置），不是对象锁推导出的新限制；`task-init` 只是在该规则下保证创建检查的原子性。普通任务创建仍按请求键 `create:<key>` 独立串行，不受 `task-init` 阻塞。
+- **residual**：继续保留非兼容的 fail-closed 校验（当前 schema 必填字段缺失、旧 schema 拒绝、缺 `git_blob` 的 `step_artifact`、未知字段原样保留），不把它们当作旧格式接受路径。
+
+### 34.1 验证结果（最终源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2503 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | 460 tests，OK |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | 58 tests，OK |
+| 文档/技能/协议校验 | 与前节相同 | 全绿（设计输入摘要 4/4） |
+| 发行 token parity | `python3 scripts/build-wf-release.py --verify-token-parity` | OK |
+
+## 35. 复核第三轮：配置生效、卸载恢复与实例锁范围（2026-12-23，基线同上）
+
+**范围**：修复两个已复现的日常路径问题，并收敛已证实的锁/复杂度摩擦；不改版本、不改发行树、不提交。
+
+### 35.1 有效配置：首次完整批准 + 后续单文件批准
+
+- `tasks.effective_baseline_config()` 改为两阶段：
+  - 首次接入必须存在一条同时覆盖 `.wf/baseline.md` 与 `.wf/project-config.json` 的已批准 `baseline_apply`，保留初始两份文件的完整核验；
+  - 之后每个文件取最近一次覆盖它的批准记录，分别与当前活文件摘要比较；单文件 `baseline-apply`（例如只改 `inspection_every_tasks`）可以生效，不再要求重新签另一份未变文件。
+- 返回事实增加 `effective_source.sources` 与 `full_approval_source`，便于说明每个文件分别来自哪次批准；错误 facts 仍报告 `approved_files`/`approved_digests`/`changed_after_approval`。initialize/bootstrap 的 Check/Finish 同样改为“本任务有已批准 baseline-apply 且整体有效配置成立”，不再强制单任务同时覆盖两份文件。
+- 新增 `test_single_file_config_approval_after_full_bootstrap_activates`；验收场景 R5S 的配置更新改为只提交 `.wf/project-config.json`，走日常单文件路径。
+- 提示键（如 `inspection_every_tasks`）仍在有效配置摘要内，修改后仍需 `baseline-apply` 批准当前内容；本轮不改变该既有产品规则，只修复“批准后仍不生效”的实现缺陷。
+
+### 35.2 卸载中断后的 repair
+
+- 删除 `repair.py` 的 `_check_uninstall()` 旧保护：它源自旧版卸载会删除锁路径的实现，当前锁 inode 稳定保留；只要当前 `.wf-lock` 可取得排他 flock，repair 预览/应用即可处理已中断的卸载标记。
+- 新增 `test_interrupted_uninstall_marker_can_be_repaired`：构造卸载中断标记与正常锁，确认预览指纹应用成功、标记清理、锁 inode 保留且原文备份。
+- 维护入口说明同步为“已存在标记无法区分完成/未完成，按版本混杂风险阻断；重跑原维护命令或 repair 预览确认后清理”，不再以“wf 无正式用户”解释。
+
+### 35.3 实例锁与复杂度路径提示
+
+- `run pause`/`run resume` 从项目排他锁收窄为 `run:<id>` + 当前 cursor 任务 `task:<id>`（按排序取锁；cursor 变化时重试，极端连续变化退回项目排他兜底）。新增测试验证无关任务可并行、当前任务与 run 被互斥。
+- `run advance`/`run finish`/`run terminate` 仍保留项目排他锁：它们读写 run、当前/全部任务记录、游标和记录组，属于多对象生命周期操作；文档明确其保护对象，不再只写“全局互斥”。
+- `scope.acceptance_surface_condition()` 对触碰 `.wf/baseline.md`/`.wf/project-config.json` 只返回 `acceptance-surface` 提示，不再因路径命中直接提出复杂；实际验收/验证变化仍按既有提示与人确认处理。新增单测。
+- `run finish/terminate` 的显式 `choice=commit` 父记录组范围限制保留：它仍是当前受支持的显式范围检查（用于报告 `uncovered`），不是静默旧格式兼容；若后续产品决定取消该通道，应同批重写 H05 等部分授权场景，不在本轮擅自删除。
+
+### 35.4 验证结果（最终源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2507 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | **460 tests，OK** |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | **58 tests，OK** |
+| 文档/技能/协议校验 | 与前节相同 | 全绿（设计输入摘要 4/4；技能 25；协议 38 码/13 配置键/11 转移；token parity OK） |
+
+## 36. 复核第四轮：逐文件批准时点、配置预检与维护只读（2026-12-23，基线同上）
+
+**范围**：修复交错批准、配置批准前未校验、repair 后缺后续出口、维护期误挡只读子命令；不改产品版本与发行树。
+
+### 36.1 逐文件批准时点与配置校验
+
+- `baseline_apply` 新写入逐文件 `approved_at`（以及 `last.approved_at`）；`effective_baseline_config()` 按该文件实际批准时点排序，不再用累计记录的本次操作 `at` 覆盖更早的旧文件摘要。缺逐文件时点只允许用 `last.files` + 该记录 `at` 识别单次操作；不能证明时点的累计旧文件不再冒充最新。首次完整批准仍要求同一记录覆盖两份文件且两文件均有批准时点。
+- `baseline-apply` 预览/生成提案与正式应用共用 `_baseline_apply_content_problems()`：`config.validate_config_data()` 校验 `.wf/project-config.json` 结构/类型（warning 保留诊断，非法字段/结构在批准前逐项拒绝），并继续校验 spec 规则 frontmatter。
+- 新增测试：
+  - A 批 config → B 批新 config → A 只批 baseline，B 的新配置仍是有效最新；
+  - 非法 `tdd_default` 在 `baseline-apply --preview` 即返回 `WF_RECORD_INVALID`，不再等普通任务才报。
+- 同步设计稿 §3/§4.4 与机制稿 §8.1 的生效与预检口径。
+
+### 36.2 repair 后恢复入口与维护期只读
+
+- `repair --unset-python-executable` 的成功回执明确后续：配置摘要已变化，先用 bootstrap/已有任务执行 `baseline-apply --files .wf/project-config.json --preview` 并人批当前内容，再重试原命令；不会让用户只看到“重试原命令”再撞有效配置阻断。
+- 维护标记存在时，`_maintenance_block()` 改用入口声明的只读子命令/只读分支判定（`authorize show`、`judgments show`、`definition validate`、`run locate`、`--draft`/`--preview` 等）放行；真正写入口仍 `WF_WRITER_BUSY`。新增断言覆盖只读与 `archive --decision` 写分支。
+- 对应单测：`test_effective_baseline_config`、`test_repair_restore`、`test_record_eligibility_and_rule_validity`；完整 runtime 与 dev 验收重跑见下表。
+
+### 36.3 保留判断
+
+- `run advance/finish/terminate` 仍用项目排他锁：它们读写 run、当前/全部任务记录、游标与记录组，属于多对象生命周期事务；`run pause/resume` 已在上轮收窄为 run + 当前任务。
+- 提示类键仍在有效配置摘要内，修改后仍需 `baseline-apply` 批准当前内容（既有设计/R5S 规则），本轮只修“单文件批准不生效/交错时旧摘要被复活”。
+- `run finish/terminate` 的显式父记录组 `choice=commit` 范围限制仍保留为当前显式校验通道；是否收敛为单一结案入口属于产品简化决策，需要同步改 H05/W10 等场景，不在本轮擅删。
+
+### 36.4 验证结果（最终源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2510 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | **460 tests，OK** |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | **58 tests，OK** |
+| 文档/技能/协议校验 | 与前节相同 | 全绿（设计输入摘要 4/4；技能 25；协议 38 码/13 配置键/11 转移；token parity OK） |
+
+## 37. 复核第五轮：修复后恢复链路、治理预检与公开暂停入口（2026-12-23，基线同上）
+
+**范围**：修复已复现的三处入口/校验问题，并删除 `approved_at` 的残留旧形状回退；不改版本与发行树。
+
+### 37.1 repair 后真正可执行的恢复链路
+
+- `approved_at` 以当前逐文件时点为权威；仅对已发布当前 schema、在该字段引入前写入的记录，允许从 `last.files + at` 恢复**本次操作**可证明的批准时点（更早累计文件不伪造时点；写回时同样只恢复这些可证明项）。原因是 R319（0.0.87 项目升级后任务接续）依赖升级前的 baseline_apply 记录，若完全拒绝缺 `approved_at` 的已发布记录会让升级后的正常任务被有效配置前置阻断；窄恢复既保升级接续，也不复活交错批准中的旧摘要。
+- repair 成功回执明确顺序：先由人提交本次 repair 的 `.wf/project-config.json` 与 `.wf/install/maintenance.jsonl` 回执（repair 不代提交；未提交时触碰该路径的开工会被待提交维护组阻断），再用 bootstrap 任务或已有任务执行 `baseline-apply --files .wf/project-config.json --preview` 并人批当前内容，之后重试原命令。
+- 新增端到端回归：先批准并归档含 `python_executable` 的配置 → repair 移除该键 → 按回执提交配置与维护回执 → 建 bootstrap 任务、批准配置 → 新普通任务可创建并批准，证明恢复链路不是只检查提示文字。
+
+### 37.2 基线治理块预检
+
+- `scope.parse_governance_text()` 抽出文本解析；`baseline-apply` 预览与正式应用统一校验 `.wf/baseline.md` 的 `wf-governance:v1` 块（缺失、无效 JSON、非法/空 paths 条目在批准前返回 `WF_RECORD_INVALID`），与开工/创建前置共用同一解析器。
+- 新增测试：破坏 baseline 治理块 JSON 后，`baseline-apply --preview` 即拒绝，不再等普通任务创建才报。
+
+### 37.3 `run pause --decision` 公开入口接通
+
+- `COMMAND_SUB_FLAGS["run"]["pause"]` 增加 `--decision`，使帮助已公布、处理器已实现的人签 `choice=keep`（把当前任务批准触碰面内 WIP 记入 `handoff.wip`）能从公开 CLI 到达；不删除该场景。
+- 新增参数注册测试，并把验收 S20 的实例暂停改为带公开 `--decision` 的 keep 决定，走真实 CLI 验证。
+- 同步 `instance-flow.md` 的 pause 说明。
+
+### 37.4 保留判断
+
+- 提示类配置键仍需经 `baseline-apply` 批准当前配置内容；本轮未改变这条既有设计/R5S 规则，只修复生效、交错、预检与恢复链路。
+- `run advance/finish/terminate` 保持项目排他锁：`advance` 会同时生成子任务并改写 run/游标/映射，`finish/terminate` 读写多任务记录组；在未验证完整多对象锁覆盖前不贸然收窄，`run pause/resume` 已收窄为 run + 当前任务。
+- 父记录组显式 `choice=commit` 范围限制仍保留为当前受支持的可选校验通道；收敛为单一结案入口属产品简化，需同批改 H05/W10 等场景。
+- 升级前 `baseline_apply` 缺 `approved_at` 的窄恢复是已发布版本的升级承接，不是旧 schema 兼容；旧 schema 仍拒绝。
+
+### 37.5 验证结果（最终源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2513 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | **460 tests，OK** |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | **58 tests，OK** |
+| 文档/技能/协议校验 | 与前节相同 | 全绿（设计输入摘要 4/4；技能 25；协议 38 码/13 配置键/11 转移；token parity OK） |
+
+## 38. 复核第六轮：草稿取值、暂停保留、补批收尾与锁范围（2026-12-23，基线同上）
+
+**范围**：修复草稿展示值与正式批准分叉、暂停保留对象/清单失真、补批 Check 收尾摩擦；删去已发布旧形状的 `approved_at` 兼容并按当前要求调整 R319；收窄常规 `run advance` 锁；同步就绪视图有效配置判据。不改版本与发行树。
+
+### 38.1 草稿 TDD 取值绑定
+
+- `task-approve --draft` 的 approve 条目 `plan` 现在写入 `{complexity, tdd}`（TDD 不可解析或配置坏值时仍不预填）；`task-approve --from-draft` 原样沿用人看到的 TDD 值，项目默认之后再变不会把同一草稿批准成另一取值。来源按决定记录，手写决定未写 `plan.tdd` 时仍按项目/发行缺省并保留原提示。
+- 新增回归：A 生成 TDD=false 草稿，B 批准 config TDD=true，A 原样提交草稿后任务仍 TDD=false。
+- 同步机制稿 §2.3 与设计稿 §4.3 的草稿/来源口径，更新测试断言。
+
+### 38.2 `run pause --decision` 对象绑定与保留清单
+
+- `run pause --decision` 写入前校验 `_decision_bound_to_run`（subject 含本实例 id 或 `object_digest=run:<id>`）；指向其他实例/未绑定的 keep 决定以 `WF_RECORD_INVALID` 拒绝。
+- `record_run_keep` 不再因已有 `handoff.wip` 一律早退：本次有实际范围内未提交路径时按本次实际清单刷新记录（包含新增路径），回执 `facts.wip` 返回结果；本次无新 WIP 时保留已有记录不覆盖成空。对象绑定与两次暂停清单在 S20 用真实未提交 `src/calc.py` + `tests/test_extra.py` 公开 CLI 验证。
+- 同步设计稿 §4.4 与机制稿 handoff 表。
+
+### 38.3 补批任务 Check 收尾与就绪一致
+
+- `work_satisfied_fact` 对 initialize/bootstrap 任务识别 `baseline_apply` 当前批准结果：当记录中所有文件当前摘要都等于已批准摘要时返回 `mode=baseline-apply`，Check 仍逐条核验收/验证；repair 后补批任务无需伪造 reuse 文件即可 `task-check` 并归档（验证在恢复专项用例中跑通）。repair 回执同步说明补批任务可直接 `task-check`。
+- `ready` 对普通任务复用 `effective_baseline_config()`：配置不生效时列入 `WF_CAPABILITY_UNAVAILABLE` 与 gate/start 一致，不再把会被拒绝的任务推荐为 `ready`；新增单测。
+- 设计稿 repair 契约与锁说明同步。
+
+### 38.4 旧形状回退删除与 R319 调整
+
+- 按本轮要求删除 effective 读取与 baseline_apply 写回中用 `last.files + at` 补 `approved_at` 的回退（此前 §37 的窄回退作废）：当前消费者只认逐文件 `approved_at`，缺该字段的旧版本记录不再作为有效配置批准证据。
+- R319 更新为：0.0.87 项目升级后旧批准先被有效配置前置拒绝（给出 baseline-apply），用当前版本 bootstrap 任务补批基线/配置后可重新 Check、正常归档；不再要求旧形状永久续用。
+- `run advance` 锁收窄为 `run:<id>`，定义含 initialize/bootstrap 子任务时再取 `task-init`；新增锁范围单测。`run finish`/`run terminate` 仍项目排他以保多任务记录组一致视图；`run pause/resume` 已收窄。
+
+### 38.5 保留判断
+
+- 提示类配置键仍须经 `baseline-apply` 批准当前完整配置快照；本轮修复了 `ready` 与 gate/start 的口径一致，没有取消既有设计和 R5S 的整文件快照规则（该变更需要单独产品裁决并同步验收）。
+- `run finish`/`run terminate` 的多任务记录组仍取项目排他锁；父记录组显式 `choice=commit` 仍保留为受支持的可选范围校验通道。
+- `task-init`、required 步骤、复杂任务审查等产品规则未改。
+
+### 38.6 验证结果（最终源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2516 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | **460 tests，OK** |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | **58 tests，OK** |
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 文档/技能/协议校验 | 与前节相同 | 全绿（设计输入摘要 4/4；技能 25；协议 38 码/13 配置键/11 转移；token parity OK） |
+
+## 39. 复核第七轮：对象绑定、就绪指引、提示配置与完成态确认（2026-12-23，基线同上）
+
+**范围**：修复 baseline-apply 批准对象错配、pause 决定字段矛盾、ready 推荐失败命令、提示键草稿阻断与终止重入争用项目锁；旧批准兼容已按 §38 去掉，不再保留。不改版本与发行树。
+
+### 39.1 baseline-apply 批准绑定当前任务
+
+- `--preview --out` 草稿预填的结构化 `task` 现在随 `--decision` 完整保留到 proposal approval；正式应用同时以 `decisions.decision_binds_task(approval, --task)` 核对对象与提案摘要，错任务批准返回 `WF_RECORD_INVALID` 且零写入。
+- 新增回归：A 的 baseline 草稿用于 B 的 `--task`，被拒绝并回显 decision_task；不再把配置批准落到错误任务。
+- 同步设计稿/机制稿 baseline-apply 批准引用口径。
+
+### 39.2 `run pause --decision` 显式对象冲突
+
+- `_decision_bound_to_run` 改为：`object_digest` 以 `run:` 开头时以该显式对象为准；指向另一实例即拒绝，不能被 subject 同时提到当前实例覆盖；无 `run:` 摘要时才按 subject 绑定。
+- S20 增加“subject 当前、object_digest 另一实例”冲突决定，公开 CLI 返回 `WF_RECORD_INVALID`；保持既有对象绑定与 WIP 清单刷新验证。
+
+### 39.3 ready 只给可执行事实与命令
+
+- ready 对每个任务复用 `tasks.dependency_blockers()`，上游未正常归档/未持久化时列出 `WF_DEPENDENCY_UNMET`。
+- ready 的实例候选复用 `runs.next_task_requires_effective_config()`：无当前任务、下一未完成任务为普通任务且有效配置不成立时列 `WF_CAPABILITY_UNAVAILABLE`；不再推荐会被 `run advance` 拒绝的新普通实例。
+- `suggested_approval` 只在唯一阻断为 `WF_APPROVAL_MISSING` 时给出 `task-approve`；其余被阻断任务/实例的 next 改为列出已知 blockers 并指向只读 `status` 核事实，不再导向会失败的 `task-approve`/`task-start`。
+- 新增单测：依赖阻断项、普通任务配置未生效时 next 不含 task-approve/task-start、实例下一普通步骤判定与 bootstrap 步骤豁免。
+
+### 39.4 提示类配置草稿不再阻断无关普通任务
+
+- `config.PROMPT_ONLY_KEYS` 统一列出仅提示/节奏/输出预算键（`spec_verify_days`、`spec_output_codepoints`、hints、`inspection_every_tasks`、`spec_reclaim_tasks`）；`baseline_apply` 记录保存 `config_guard_digest`，`effective_baseline_config` 在当前配置仅这些键漂移且 guard 摘要不变时仍判有效，并保留 `changed_after_approval` 与 `config_prompt_only` 事实。
+- `tdd_default` 与未知/其余配置键仍按完整批准快照约束；`check.CONFIG_ANCHOR_NON_JUDGMENT` 由 `config.PROMPT_ONLY_KEYS + tdd_default` 统一派生。
+- 新增单测与 R5S 验收：只改 `inspection_every_tasks` 不阻断独立普通任务创建；非法提示键仍逐项 warning；原有 baseline-apply 审批通道保留。
+- 同步设计稿 §3/§4.3 与机制稿 §8.1 的提示键生效口径。
+
+### 39.5 已完成实例的只读确认不再取项目排他锁
+
+- `runs.terminal_complete_result()` 在 `run finish`/`run terminate` 取排他锁之前只读判断“终态 + 自身与子记录组完整”；已完整入库的实例重入直接返回完成结果，不再与无关对象争用项目锁；未闭合/需续做才进入原排他写路径。
+- 新增只读预检单测；设计稿锁说明同步。
+
+### 39.6 保留判断
+
+- `run finish/terminate` 真正续做/写记录组仍取项目排他锁；`run advance`（上一轮已收窄）与 `run pause/resume` 的对象锁范围保持不变。
+- 父记录组显式 `choice=commit` 仍是受支持的可选范围校验通道；`task-init`、required 步骤和复杂任务审查未改。
+
+### 39.7 验证结果（最终源码冻结后）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 机制单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_runtime -t .` | **2521 tests，OK (skipped=43)** |
+| 审查单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_review -t .` | **460 tests，OK** |
+| 命令行单测 | `/softwares/python/bin/python3 -B -m unittest discover -s scripts/tests/wf_cli_tests -t .` | **58 tests，OK** |
+| 公开入口验收（dev，最终） | `python3 -B scripts/tests/wf_acceptance/run.py --deploy dev --jobs 4` | **170/170 通过** |
+| 文档/技能/协议校验 | 与前节相同 | 全绿（设计输入摘要 4/4；技能 25；协议 38 码/13 配置键/11 转移；token parity OK） |

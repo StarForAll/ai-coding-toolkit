@@ -47,19 +47,22 @@ class DispositionTest(unittest.TestCase):
 
     def test_close_by_proposer_is_rejected(self):
         problems = review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "zcode"}],
+            [{"round": 1, "slot": "s1", "finding_id": "f1", "decision": "resolved",
+              "reason": "已修", "recheck_by": "zcode"}],
             self.PROPOSERS)
         self.assertEqual(len(problems), 1)
         self.assertIn("不得自证", problems[0]["reason"])
 
     def test_close_by_another_reviewer_passes(self):
         self.assertEqual(review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "dsh"}],
+            [{"round": 1, "slot": "s1", "finding_id": "f1", "decision": "resolved",
+              "reason": "已修", "recheck_by": "dsh"}],
             self.PROPOSERS), [])
 
     def test_missing_rechecker_and_bad_decision_are_reported(self):
         problems = review.dispositions_problems(
-            [{"finding_id": "f2", "decision": "closed", "reason": ""}], self.PROPOSERS)
+            [{"round": 1, "slot": "s2", "finding_id": "f2", "decision": "closed",
+              "reason": ""}], self.PROPOSERS)
         reasons = " ".join(item["reason"] for item in problems)
         # R5：写侧只接受 resolved|invalid|deferred|rejected，旧值只作兼容读取
         self.assertIn("resolved|invalid|deferred|rejected", reasons)
@@ -68,7 +71,8 @@ class DispositionTest(unittest.TestCase):
 
     def test_human_recheck_is_allowed(self):
         self.assertEqual(review.dispositions_problems(
-            [{"finding_id": "f1", "decision": "resolved", "reason": "人确认", "recheck_by": "human:xzc"}],
+            [{"round": 1, "slot": "s1", "finding_id": "f1", "decision": "resolved",
+              "reason": "人确认", "recheck_by": "human:xzc"}],
             self.PROPOSERS), [])
 
 
@@ -91,17 +95,20 @@ class BrokenReferenceExemptionTest(unittest.TestCase):
     框架无法验证旧 check 原文，所以用"必须有人复核过"把声明变成可审计事实。
     """
 
-    LIFTED = [{"finding": "f1", "assertion_ref": ".wf/spec/x.md#c1", "rule": ".wf/spec/x.md"}]
+    LIFTED = [{"finding": "f1", "assertion_ref": ".wf/spec/x.md#c1", "rule": ".wf/spec/x.md",
+               "round": 1, "slot": "s1"}]
 
     def test_without_human_recheck_is_rejected(self):
         problems = review.broken_reference_problems(
-            self.LIFTED, [{"finding_id": "f1", "decision": "resolved", "reason": "已修", "recheck_by": "zcode"}])
+            self.LIFTED, [{"round": 1, "slot": "s1", "finding_id": "f1",
+                           "decision": "resolved", "reason": "已修", "recheck_by": "zcode"}])
         self.assertEqual(len(problems), 1)
         self.assertIn("需人复核", problems[0]["reason"])
 
     def test_human_recheck_lifts_it(self):
         self.assertEqual(review.broken_reference_problems(
-            self.LIFTED, [{"finding_id": "f1", "decision": "resolved", "reason": "人确认纠错",
+            self.LIFTED, [{"round": 1, "slot": "s1", "finding_id": "f1",
+                           "decision": "resolved", "reason": "人确认纠错",
                            "recheck_by": "human:xzc"}]), [])
 
     def test_no_declaration_needs_no_human(self):
@@ -115,7 +122,7 @@ if __name__ == "__main__":
 class CurationDigestTest(unittest.TestCase):
     """K4c 的"改过没有"必须区分缺键旧记录与当前 schema 的合法 None 实质摘要。"""
 
-    def test_file_digest_only_is_legacy_and_changed(self):
+    def test_file_digest_only_is_changed(self):
         self.assertTrue(review.curation_changed({"digest": "sha256:f"}, "sha256:rule"))
 
     def test_rule_digest_form_is_recognised(self):
@@ -186,10 +193,13 @@ class BrokenReferenceNeedsHumanTest(unittest.TestCase):
         self.assertIn("f1", str(problems))
 
     def test_disposition_must_be_human(self):
-        lifted = [{"finding": "f1", "assertion_ref": "spec:x", "rule": "spec:x"}]
+        lifted = [{"finding": "f1", "assertion_ref": "spec:x", "rule": "spec:x",
+                   "round": 1, "slot": "s1"}]
         problems = review.broken_reference_problems(
-            lifted, [{"finding_id": "f1", "recheck_by": "codex"}])
+            lifted, [{"round": 1, "slot": "s1", "finding_id": "f1",
+                      "recheck_by": "codex"}])
         self.assertTrue(any("human" in str(p) for p in problems))
         ok = review.broken_reference_problems(
-            lifted, [{"finding_id": "f1", "recheck_by": "human:xzc"}])
+            lifted, [{"round": 1, "slot": "s1", "finding_id": "f1",
+                      "recheck_by": "human:xzc"}])
         self.assertEqual(ok, [])

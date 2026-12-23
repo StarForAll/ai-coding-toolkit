@@ -247,8 +247,8 @@ def rule_content_problems(relative, content):
 def curation_digest_changed(entry, current_rule_digest):
     """策展记录与当前规则是否不同（唯一判定）。
 
-    只认当前 schema 的规则实质摘要；缺 `substantive_digest` 的旧策展记录按旧记录处理，
-    不再回退整文件摘要（D1 人裁 2026-12-17）。`None` 是纯文档规则（无 check 且无
+    只认当前 schema 的规则实质摘要；缺 `substantive_digest` 的记录按不可证未变处理，
+    不回退整文件摘要（D1 人裁 2026-12-17）。`None` 是纯文档规则（无 check 且无
     active clauses）的合法实质摘要，`None == None` 必须判未变化，不能把当前 schema
     的纯规则永久判成旧记录。同一规则只改排版时，实质摘要不变，因此不算“本任务改过”。
     """
