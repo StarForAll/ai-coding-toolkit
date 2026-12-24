@@ -143,6 +143,22 @@ class WriteScopeGatesTest(unittest.TestCase):
         self._bind(kind="run", obj_id=RUN_ID)
         self._rejected("WF_ACTION_INCOMPLETE")
 
+    def test_abnormal_closing_allows_paused_instance_postcondition(self):
+        """已确认的异常终止计划可以收尾；暂停只约束继续开发。"""
+        self._task(run_id=RUN_ID)
+        self._run(paused=True, closing={"mode": "abnormal"})
+        task = tasks._recheck_instance_state(
+            _Ctx(self.root), TASK_ID, allow_closing=True)
+        self.assertEqual(task.get("id"), TASK_ID)
+
+    def test_normal_closing_still_respects_pause(self):
+        self._task(run_id=RUN_ID)
+        self._run(paused=True, closing={"mode": "normal"})
+        with self.assertRaises(tasks.TaskError) as caught:
+            tasks._recheck_instance_state(
+                _Ctx(self.root), TASK_ID, allow_closing=True)
+        self.assertEqual(caught.exception.code, "WF_ACTION_INCOMPLETE")
+
     # -- 门禁 5：终态 -------------------------------------------------------
     def test_gate5_terminal_rejected(self):
         self._task(run_id=RUN_ID)

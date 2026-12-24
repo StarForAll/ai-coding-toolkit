@@ -31,7 +31,7 @@ TO = '''    record["attribution"] = {"decisions": [], "inherited": []}  # 注入
 
 def _decision(path, task_id, digest, choice, touch_paths, reason, disposition=None):
     payload = {"source": "human", "at": "2026-11-12T00:00:00.000000Z",
-               "subject": [task_id, "替换"], "object_digest": digest,
+               "subject": [task_id, "替换"], "task": task_id, "object_digest": digest,
                "choice": choice, "reason": reason, "touch_paths": touch_paths}
     if disposition is not None:
         payload["disposition"] = disposition
@@ -76,8 +76,7 @@ def check():
 
     # ② 覆盖后替换成功
     wide = os.path.join(root, "wide.json")
-    _decision(wide, task_id, digest, "替换", ["pkg/**"], "换人重做", disposition={"changes": [
-        {"path": "pkg/a.py", "action": "carried_by_successor"}]})
+    _decision(wide, task_id, digest, "替换", ["pkg/**"], "换人重做")
     rc, payload = H.cli(project, ["task-replace", "--task", task_id, "--decision", wide,
                                   "--json"], sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:

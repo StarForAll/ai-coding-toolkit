@@ -193,6 +193,43 @@ class EffectiveConfigLifecycleTest(unittest.TestCase):
         H.expect_equal(approved.facts.get("tdd"), False, "单文件配置批准应生效")
         H.expect_equal(approved.facts.get("tdd_source"), "decision", "TDD 来源随草稿值绑定")
 
+    def test_same_bootstrap_task_single_file_supplement_keeps_full_approval(self):
+        """同一接入任务先完整批准、再单文件补批，不得抹掉已成立的首次完整批准。"""
+        project = H.create_project(self.root, "same-bootstrap-task",
+                                   files=S._bootstrap_files(), deploy="dev")
+        created = project.wf("task-new", "--kind", "bootstrap", "--title", "建立项目基线")
+        task_id = created.fact("task_id")
+        H.write_prd(project, created, S.BOOTSTRAP_PRD)
+        H.approve(project, task_id, quote="批准基线建立")
+        project.wf("task-start", "--task", task_id)
+        self._materialize(project, True)
+        H.baseline_apply(project, task_id, S.BASELINE_FILES)
+        os.remove(project.path(".wf/.runtime/drafts", task_id, "baseline.json"))
+        self._write_config(project, False)
+        H.baseline_apply(project, task_id, [".wf/project-config.json"],
+                         quote="补批配置")
+        ordinary = self._new_ordinary(project)
+        approved = H.approve(project, ordinary, quote="批准普通任务")
+        H.expect_equal(approved.facts.get("tdd"), False,
+                       "同一接入任务补批配置后完整批准仍成立")
+
+    def test_two_single_file_approvals_do_not_pass_bootstrap_check(self):
+        """累计 files 齐全但缺同一份完整提案时，接入任务 Check 必须按同一判据阻断。"""
+        project = H.create_project(self.root, "split-bootstrap-task",
+                                   files=S._bootstrap_files(), deploy="dev")
+        created = project.wf("task-new", "--kind", "bootstrap", "--title", "建立项目基线")
+        task_id = created.fact("task_id")
+        H.write_prd(project, created, S.BOOTSTRAP_PRD)
+        H.approve(project, task_id, quote="批准基线建立")
+        project.wf("task-start", "--task", task_id)
+        self._materialize(project, True)
+        H.baseline_apply(project, task_id, [".wf/baseline.md"], quote="先批基线")
+        os.remove(project.path(".wf/.runtime/drafts", task_id, "baseline.json"))
+        H.baseline_apply(project, task_id, [".wf/project-config.json"], quote="再批配置")
+        blocked = project.wf("task-check", "--task", task_id,
+                             expect="WF_ACTION_INCOMPLETE")
+        self.assertIn("baseline", json.dumps(blocked.facts, ensure_ascii=False))
+
     def _config_task(self, project, title):
         block = H.plan_block(
             [".wf/baseline.md", ".wf/project-config.json"],

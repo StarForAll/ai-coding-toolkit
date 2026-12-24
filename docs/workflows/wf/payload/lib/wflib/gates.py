@@ -1091,7 +1091,7 @@ def evaluate_cli(ctx, due, target=None):
                 # 续做入口按原操作类型（`tasks.settlement_facts` 的 `resume`）：放弃
                 # （异常归档）不能走 `archive`——它按 finish 决定工作，必然被拒（F04）。
                 resume = settlement.get("resume") or {}
-                if resume.get("operation") == "task-abandon":
+                if resume.get("operation") in ("task-abandon", "task-replace"):
                     return codes.result(
                         "WF_OK",
                         facts={"archived": True, "due": due, "record_pending": True,

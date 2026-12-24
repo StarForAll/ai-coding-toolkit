@@ -26,7 +26,7 @@ TO = '''               "inherited_paths": [], "uncovered_by_touch_paths": [],  #
 
 def _decision(path, task_id, digest, choice, touch_paths):
     json.dump([{"source": "human", "at": "2026-11-12T00:00:00.000000Z",
-                "subject": [task_id, "替换"], "object_digest": digest,
+                "subject": [task_id, "替换"], "task": task_id, "object_digest": digest,
                 "choice": choice, "reason": "换人重做", "touch_paths": touch_paths}],
               open(path, "w"), ensure_ascii=False)
 

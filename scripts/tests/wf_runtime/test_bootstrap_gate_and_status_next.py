@@ -129,10 +129,55 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
                 "digests": {".wf/baseline.md": "sha256:" + "0" * 64,
                             ".wf/project-config.json": "sha256:" + "0" * 64},
                 "approved_at": {".wf/baseline.md": "2026-12-23T00:00:00Z",
-                                ".wf/project-config.json": "2026-12-23T00:00:00Z"}})
+                                ".wf/project-config.json": "2026-12-23T00:00:00Z"},
+                "last": {
+                    "proposal_digest": "sha256:" + "0" * 64,
+                    "files": [".wf/baseline.md", ".wf/project-config.json"],
+                    "digests": {".wf/baseline.md": "sha256:" + "0" * 64,
+                                ".wf/project-config.json": "sha256:" + "0" * 64},
+                    "approved_at": {".wf/baseline.md": "2026-12-23T00:00:00Z",
+                                    ".wf/project-config.json": "2026-12-23T00:00:00Z"}}})
             problem = tasks.bootstrap_prerequisite(root)
             self.assertIsNotNone(problem)
             self.assertIn("changed", problem["reason"])
+
+    def test_separate_single_file_approvals_are_not_a_full_approval(self):
+        """首次完整批准必须由同一份提案同时覆盖两文件，分开签只累计后续更新。"""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "project-config.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"schema_version": 1}\n')
+            with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+                handle.write(BASELINE)
+            digests = self._digests(root)
+            for task_id, path in (("t-base", ".wf/baseline.md"),
+                                  ("t-config", ".wf/project-config.json")):
+                directory = os.path.join(root, ".wf", "tasks", task_id)
+                os.makedirs(directory, exist_ok=True)
+                approved_at = {path: "2026-12-23T00:00:00Z"}
+                record = {
+                    "schema_version": 2, "id": task_id, "title": "接入",
+                    "kind": "bootstrap", "status": "archived", "terminal": "normal",
+                    "phase": "finish",
+                    "baseline_apply": {
+                        "at": "2026-12-23T00:00:00Z",
+                        "files": [path],
+                        "digests": {path: digests[path]},
+                        "approved_at": approved_at,
+                        "last": {
+                            "proposal_digest": "sha256:" + "0" * 64,
+                            "files": [path],
+                            "digests": {path: digests[path]},
+                            "approved_at": approved_at,
+                        },
+                    },
+                }
+                with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(record))
+            problem = tasks.bootstrap_prerequisite(root)
+            self.assertIsNotNone(problem)
+            self.assertIn("have no human-approved baseline-apply covering both files",
+                          problem["reason"])
 
     def _write_approved_task(self, root, task_id, *, kind="bootstrap", digests=None,
                              archived=False):
@@ -151,7 +196,11 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
             record["baseline_apply"] = {
                 "at": "2026-12-23T00:00:00Z",
                 "files": [".wf/baseline.md", ".wf/project-config.json"],
-                "digests": digests, "approved_at": approved_at}
+                "digests": digests, "approved_at": approved_at,
+                "last": {
+                    "proposal_digest": "sha256:" + "0" * 64,
+                    "files": [".wf/baseline.md", ".wf/project-config.json"],
+                    "digests": digests, "approved_at": approved_at}}
         with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
             handle.write(json.dumps(record))
 
@@ -402,4 +451,3 @@ class HandoverNextTextTest(unittest.TestCase):
                 "invalidated_generation": 3,
             },
         }
-

@@ -143,6 +143,20 @@ class HistoricalLandingTest(unittest.TestCase):
             self.root, plan, "business", "t1"))
         self.assertFalse(tasks._plan_irreversible_landed(self.root, plan, "other-task"))
 
+    def test_replace_plan_uses_changes_segment_for_irreversible_landing(self):
+        (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
+        expected = tasks.delivery_blob_ids(self.root, ["a.txt"])
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm",
+            "wf: replace t1\n\nwf-task: t1\nwf-chain-head: act1")
+        plan = {
+            "operation": "task.replace",
+            "action_id": "act1",
+            "head_before": self.base,
+            "segments": {"changes": {"paths": ["a.txt"], "expected_ids": expected}},
+        }
+        self.assertTrue(tasks._plan_irreversible_landed(self.root, plan, "t1"))
+
     def test_untagged_commit_with_same_content_is_not_proof(self):
         (self.root / "a.txt").write_text("v2\n", encoding="utf-8")
         expected = tasks.delivery_blob_ids(self.root, ["a.txt"])

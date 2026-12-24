@@ -709,6 +709,18 @@ class PrerequisitesTest(Harness):
         self.assertTrue(any(p["reason"] == "handoff wip unresolved" for p in problems))
         self.assertEqual(wip[0]["paths"], ["src/a.py"])
 
+    def test_legacy_wip_paths_field_is_not_read(self):
+        # 当前 schema 的唯一字段是 handoff.wip.paths；旧 wip_paths 不参与升级前置。
+        task_dir = self.target / ".wf/tasks/t-legacy"
+        task_dir.mkdir(parents=True)
+        (task_dir / "task.json").write_text(json.dumps(
+            {"id": "t-legacy", "status": "in_progress", "paused": True, "suspended": False,
+             "handoff": {"wip": {"wip_paths": ["src/old.py"], "resolved": None}}}),
+            encoding="utf-8")
+        problems, wip = self._run()
+        self.assertFalse(any(p["reason"] == "handoff wip unresolved" for p in problems))
+        self.assertEqual(wip, [])
+
     def test_run_not_terminal_not_paused_blocks(self):
         runs_dir = self.target / ".wf/workflow-runs"
         runs_dir.mkdir(parents=True)

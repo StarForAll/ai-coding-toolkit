@@ -2676,8 +2676,13 @@ def advance(ctx, args):
                     # 原操作 `task-abandon`——`archive` 按 finish 决定工作，对放弃必然被拒
                     # （0.0.76 复现的 F04）。此时也不能按"任务已异常归档"引导 terminate：
                     # 记录未闭合，实例处置必须等续做提交完成。
+                    _replace_resume = (
+                        ((task.get("action") or {}).get("kind") == "task.replace")
+                        or bool(task.get("successor_id")))
                     resume = settlement.get("resume") or {
-                        "operation": "task-abandon", "command": f"task-abandon --task {task_id}"}
+                        "operation": "task-replace" if _replace_resume else "task-abandon",
+                        "command": (f"task-replace --task {task_id}" if _replace_resume
+                                    else f"task-abandon --task {task_id}")}
                     raise DefinitionError(
                         "WF_ACTION_INCOMPLETE",
                         {"reason": "task abandoned but its record group is not committed yet",
@@ -5104,7 +5109,9 @@ def _closing_conflict(run, entries):
     返回 None（无在途结案，或本次 task→处置映射与已记录的一致）或冲突 facts。
     不同计划必须停：两次 terminate 各自持锁时，一份写 keep、一份写 abandon 会得到
     "实例记录写 keep、任务已异常归档"的矛盾终态（2026-12-09 复核 P1）。同计划重入
-    （中断续做）照常放行——处置映射相同即同一意图，不因 closing.at 不同而拒绝。
+    （中断续做）照常放行——计划身份相同即同一意图，不因 closing.at 不同而拒绝。
+    异常终止的 `closing.plan` 是唯一计划身份；缺该字段的旧记录不按
+    `task_dispositions`/`decision` 猜计划，交人核对后重新发起或修复。
     """
     if run.get("terminal"):
         return None
@@ -5114,14 +5121,102 @@ def _closing_conflict(run, entries):
     if closing.get("mode") != "abnormal":
         return {"reason": "run is being closed by another entry",
                 "closing_mode": closing.get("mode"), "closing_at": closing.get("at")}
-    recorded = closing.get("task_dispositions")
-    recorded_map = recorded if isinstance(recorded, dict) else {}
-    submitted = {task_id: entry["disposition"] for task_id, entry in entries.items()}
-    if recorded_map != submitted:
+    recorded_plan = closing.get("plan")
+    if not isinstance(recorded_plan, dict):
+        return {"reason": "abnormal closing record has no fixed plan identity",
+                "closing_at": closing.get("at"),
+                "run": run.get("id"),
+                "exits": ["按 `wf inspect` 只读核对该实例记录与原始计划；"
+                          "不按旧 `task_dispositions`/`decision` 猜计划",
+                          "确需续做时由人确认原始计划并核对记录后重新发起/修复"],
+                "next": ("异常终止记录缺少固定计划身份：按 `wf inspect` 核对后由人确认，"
+                         "不按旧字段猜计划")}
+    submitted_plan = _terminate_plan_identity(entries)
+    if recorded_plan != submitted_plan:
+        changed = sorted(
+            task_id for task_id in set(recorded_plan) | set(submitted_plan)
+            if recorded_plan.get(task_id) != submitted_plan.get(task_id))
         return {"reason": "run termination already in progress with a different plan",
                 "closing_at": closing.get("at"),
-                "recorded": recorded_map, "submitted": submitted}
+                "recorded": recorded_plan, "submitted": submitted_plan,
+                "changed_tasks": changed,
+                "exits": ["带原计划重入续做同一计划（已落地任务的处置与决定不得改写）",
+                          "临时计划文件丢失时按记录里固定的计划续做："
+                          "`run terminate --run <id>`（不新建/替换计划）"]}
     return None
+
+
+def _terminate_entry_identity(entry):
+    """终止计划条目的稳定身份：处置、决定、理由与逐路径去向（含内容身份）。"""
+    entry = entry if isinstance(entry, dict) else {}
+    decision = entry.get("decision") if isinstance(entry.get("decision"), dict) else None
+    wip = entry.get("wip")
+    return {
+        "disposition": entry.get("disposition"),
+        "reason": entry.get("reason"),
+        "decision": decision,
+        "wip": wip,
+        "decision_digest": (records.plain_digest(decision) if decision is not None else None),
+        "wip_digest": (records.plain_digest(wip) if wip is not None else None),
+    }
+
+
+def _terminate_plan_identity(entries):
+    return {task_id: _terminate_entry_identity(entry)
+            for task_id, entry in sorted((entries or {}).items())}
+
+
+def _terminate_plan_from_closing(closing):
+    """从已固定的 `closing.plan` 重建终止计划条目（临时计划文件丢失时的真实出口）。
+
+    当前 schema 的首次结案固定整份计划身份；缺 `closing.plan` 的记录不是可重建
+    材料，不按旧 `decision`/`task_dispositions` 猜计划，由调用方给预览/原计划出口。
+    """
+    if not isinstance(closing, dict) or closing.get("mode") != "abnormal":
+        return None
+    plan = closing.get("plan")
+    if not isinstance(plan, dict) or not plan:
+        return None
+    entries = []
+    for task_id, identity in sorted(plan.items()):
+        if not isinstance(identity, dict):
+            continue
+        decision = identity.get("decision")
+        if not isinstance(decision, dict):
+            # plan 只保存摘要时，从 closing.decision 按任务重建会失去对象绑定；
+            # 这种情况下不给猜测，由调用方报缺材料。
+            return None
+        entry = {"object": task_id, "decision_ref": decision,
+                 "reason": identity.get("reason") or "resume"}
+        if identity.get("wip") is not None:
+            entry["disposition"] = identity.get("wip")
+        entries.append(entry)
+    return entries or None
+
+
+def _terminate_task_unlanded(ctx, task_id):
+    """该任务是否尚未产生不可逆业务副作用（允许在未落地部分显式新决定）。"""
+    from . import tasks as tasks_mod
+
+    try:
+        task = tasks_mod.load_task(ctx.root, task_id)
+    except Exception:      # noqa: BLE001 — 读不出时不放行新决定
+        return False
+    if not isinstance(task, dict):
+        return False
+    if task.get("status") == "archived" or task.get("terminal"):
+        return False
+    if isinstance(task.get("independent_resume"), dict):
+        # 首次终止已应用“保留”处置（任务轴独立接续）：不得再被新计划改判为放弃。
+        return False
+    pending = tasks_mod._pending_operation(task)
+    if pending is not None and pending.get("operation") in ("task.abandon", "task.replace"):
+        plan = tasks_mod._task_commit_plan(task) or {}
+        detail = tasks_mod._plan_landed_since_head_detail(
+            ctx.root, plan, "changes", task_id, task=task)
+        if detail.get("state") != "not_landed":
+            return False
+    return True
 
 
 def _abnormal_closing_block(run):
@@ -5227,9 +5322,23 @@ def _run_disposable_tasks(ctx, run):
         record = tasks_mod.load_task(ctx.root, task_id)
         found.append({"task": task_id, "step_id": entry.get("step_id"), "source": "rework",
                       "archived": (isinstance(record, dict)
-                                   and record.get("status") == "archived"),
+                                  and record.get("status") == "archived"),
                       "record": record, "resume_task": entry.get("resume_task")})
         known.add(task_id)
+    # 被替换的返工旧任务（sequence_changes[].superseded_ids）：同样属于实例责任清单。
+    for entry in (run.get("sequence_changes") or []):
+        if not isinstance(entry, dict):
+            continue
+        for old_id in entry.get("superseded_ids") or []:
+            if not isinstance(old_id, str) or not old_id or old_id in known:
+                continue
+            record = tasks_mod.load_task(ctx.root, old_id)
+            found.append({"task": old_id, "step_id": entry.get("step_id"),
+                          "source": "superseded",
+                          "archived": (isinstance(record, dict)
+                                       and record.get("status") == "archived"),
+                          "record": record})
+            known.add(old_id)
     return found
 
 
@@ -6120,14 +6229,16 @@ def terminate(ctx, args):
     # 计划只覆盖**已生成的任务**：实例刚建好、一步还没展开时，合法计划就是空数组
     # （此前空数组与"没有任务条目"同时被拒 → 新实例无路可终止，六轮审查 b-4）。
     plan = []
+    plan_path_missing = False
     if plan_path:
         loaded = records.load_json(plan_path)
         if loaded is None:
-            raise DefinitionError("WF_PATH_INVALID", {"reason": "plan file missing", "path": plan_path})
-        plan = [loaded] if isinstance(loaded, dict) else loaded
-        if not isinstance(plan, list):
-            raise DefinitionError("WF_RECORD_INVALID",
-                                  {"reason": "plan must be an array of {object, decision_ref, reason}"})
+            plan_path_missing = True
+        else:
+            plan = [loaded] if isinstance(loaded, dict) else loaded
+            if not isinstance(plan, list):
+                raise DefinitionError("WF_RECORD_INVALID",
+                                      {"reason": "plan must be an array of {object, decision_ref, reason}"})
     # 机制稿 §7.4「…授权持久化、释放」：实例记录组的提交授权与 `run finish` 同形（`--decision`）。
     # 空计划的合法形态（实例一步未展开）没有任务条目可承载内联 `decision_ref`；缺该通道时
     # 记录组会永久停在 persist_pending，重入出口不可执行（2026-11-27 独立审查）。
@@ -6184,13 +6295,36 @@ def terminate(ctx, args):
         if not isinstance(run, dict):
             raise DefinitionError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing",
                                                            "run": run_id})
+        _closing_stored = run.get("closing") if isinstance(run.get("closing"), dict) else None
+        if plan_path_missing or (not plan_path and not run.get("terminal")
+                                 and (_closing_stored or {}).get("mode") == "abnormal"
+                                 and _run_disposable_tasks(ctx, run)):
+            # 临时计划文件丢失/未给：已固定 closing 记录里有同一份计划，按记录续做，
+            # 不再把不存在的绝对路径当成唯一材料。
+            recovered = _terminate_plan_from_closing(_closing_stored)
+            if recovered is None:
+                raise DefinitionError("WF_PATH_INVALID", {
+                    "reason": ("termination plan file is missing and the recorded closing "
+                               "does not carry a reconstructable plan"),
+                    "path": plan_path, "run": run_id,
+                    "exits": ["按 `run terminate --run <id> --preview` 核对当前任务与已记录处置",
+                              "由人补齐原计划文件后重入；记录里没有可重建的计划时不猜新计划"],
+                }, next_="终止计划文件缺失且记录里没有可重建计划：按 preview 核对后补原计划材料")
+            plan = recovered
+            plan_path = None
+        elif plan_path_missing:
+            raise DefinitionError("WF_PATH_INVALID", {
+                "reason": "plan file missing", "path": plan_path, "run": run_id,
+                "exits": ["按 `run terminate --run <id> --preview` 重新生成计划材料后带 --plan 重入",
+                          "已开始结案的实例：用 `run terminate --run <id>` 从记录续做同一计划"],
+            }, next_="计划文件缺失：按 preview 重新生成计划，或对已开始结案的实例直接重入 run terminate")
         # `--decision` 只承载**父实例记录组**：错对象/错操作在写任何记录前拒绝。
         # 子任务的放弃处置与业务提交授权只走 `plan[].decision_ref`，两者作用域不合并。
         if extra_decisions:
             extra_decisions = _record_group_decisions(
                 ctx, run, run_id, extra_decisions, "terminate")
         generated_now = [item["task"] for item in _run_disposable_tasks(ctx, run)]
-        if not plan_path and generated_now and not run.get("terminal"):
+        if not plan_path and generated_now and not run.get("terminal") and not plan:
             _closing_now = run.get("closing") if isinstance(run.get("closing"), dict) else None
             if _closing_now and _closing_now.get("mode") == "abnormal":
                 _plan = ((run.get("action") or {}).get("inputs") or {}).get("plan")
@@ -6341,9 +6475,18 @@ def terminate(ctx, args):
 
         # ①b 在途结案不得被另一份计划覆盖（机制稿 §5.1：未完成动作占有目标字段）
         conflict = _closing_conflict(run, entries)
+        _redecision = None
         if conflict:
-            raise DefinitionError("WF_ACTION_INCOMPLETE", dict(conflict, run=run_id),
-                                  next_="按当前 closing 事实续做同一计划；不换处置覆盖在途结案")
+            _changed = list(conflict.get("changed_tasks") or [])
+            if (_changed and conflict.get("recorded") is not None
+                    and conflict.get("submitted") is not None
+                    and all(_terminate_task_unlanded(ctx, task_id) for task_id in _changed)):
+                # 未落地部分才允许显式新决定：记录原事实并单列本次新处置，不覆盖已落地部分。
+                _redecision = conflict
+            else:
+                raise DefinitionError("WF_ACTION_INCOMPLETE", dict(conflict, run=run_id),
+                                      next_=(conflict.get("next")
+                                             or "按当前 closing 事实续做同一计划；不换处置覆盖在途结案"))
 
         # ② 整批预检：逐任务复用人签契约、去向/授权/内容身份与共享发现预检，全部在写
         #    `closing` 之前完成；任何一项不成立零写入（机制稿 §7.4「先校改动处置」）。
@@ -6426,9 +6569,31 @@ def terminate(ctx, args):
                     if item not in recorded:
                         recorded.append(item)
                 closing["record_group_decisions"] = recorded
-            closing["decision"] = [entry["decision"] for entry in entries.values()]
-            closing["task_dispositions"] = {task_id: entry["disposition"]
-                                             for task_id, entry in entries.items()}
+            # 首次结案的决定、处置与计划固定不改写：同计划续做只补固定后置；
+            # 计划不同已在 `_closing_conflict` 拒绝（已落地部分不得被新理由/新处置覆盖）。
+            if _redecision is not None:
+                # 仅未落地部分的新决定：原计划/原决定保留在 initial_* 与 redecisions，
+                # 当前计划指向本次显式决定（单列处置，不篡改首次事实）。
+                closing.setdefault("initial_plan", closing.get("plan"))
+                closing.setdefault("initial_decision", closing.get("decision"))
+                _history = list(closing.get("redecisions") or [])
+                _history.append({
+                    "at": records.now_str(),
+                    "changed_tasks": list(_redecision.get("changed_tasks") or []),
+                    "previous": _redecision.get("recorded"),
+                    "new": _redecision.get("submitted"),
+                })
+                closing["redecisions"] = _history
+                closing["decision"] = [entry["decision"] for entry in entries.values()]
+                closing["task_dispositions"] = {task_id: entry["disposition"]
+                                                for task_id, entry in entries.items()}
+                closing["plan"] = _terminate_plan_identity(entries)
+            else:
+                closing.setdefault("decision", [entry["decision"] for entry in entries.values()])
+                closing.setdefault("task_dispositions",
+                                   {task_id: entry["disposition"]
+                                    for task_id, entry in entries.items()})
+                closing.setdefault("plan", _terminate_plan_identity(entries))
             run = dict(run, action=action, closing=closing)
         else:
             run = dict(run, action=action,
@@ -6441,6 +6606,7 @@ def terminate(ctx, args):
                                 "record_group_decisions": list(extra_decisions),
                                 "task_dispositions": {task_id: entry["disposition"]
                                                        for task_id, entry in entries.items()},
+                                "plan": _terminate_plan_identity(entries),
                                 "next_step": None})
         records.write_json(run_path(ctx.root, run_id), run)
 

@@ -717,8 +717,23 @@ class RepairScopeTest(unittest.TestCase):
                 with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
                     binding = gates.review_binding(self.ctx, task)
                 self.assertFalse(binding["binding"])
-                self.assertEqual(binding["blockers"], ["stale_round"])
-                self.assertEqual(binding["facts"].get("latest_evidence_rounds"), [2])
+        self.assertEqual(binding["blockers"], ["stale_round"])
+        self.assertEqual(binding["facts"].get("latest_evidence_rounds"), [2])
+
+    def test_36d_post_pass_adoption_allows_empty_new_round(self):
+        """A2 的空新轮不使旧 pass 失效，也不应阻断旧轮建议的采纳。"""
+        task = make_task(
+            self.root, complexity="complex", verdict="pass",
+            findings=[{"id": "f1", "severity": "suggestion",
+                       "statement": "建议调整命名", "evidence": "见 diff"}],
+            launches=[launch(1, "codex"), launch(2, "pi")])
+        task["reviews"]["last_round"] = 2
+        task["reviews"]["rounds"][0]["anchor"] = {
+            "check_id": CHECK_ID, "check_anchor": ANCHOR}
+        result = tasks_mod.post_pass_adoption_precheck(
+            self.ctx, task, {"round": 1, "finding_ids": ["f1"],
+                             "basis": "只改了建议涉及的命名，无其它改动"})
+        self.assertEqual(result["round"], 1)
 
     # 36b：实施 CLI 变化本身不再使旧结论失效
     def test_36b_cli_change_alone_does_not_invalidate(self):

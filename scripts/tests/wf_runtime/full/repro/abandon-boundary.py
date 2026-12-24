@@ -17,7 +17,7 @@ import _review_flow as F
 
 SID = "sess-A637"
 # 2026-11-12：放弃本体抽进 `_apply_abandon()` 供 `run terminate` 共用，缩进随之下调一级。
-FROM = '    uncovered = _uncovered_paths(preview["uncommitted"], disposition)\n'
+FROM = '    uncovered = [path for path in pending_paths if path not in actions]\n'
 TO = '    uncovered = []  # 注入：不核去向覆盖\n'
 
 
@@ -53,7 +53,9 @@ def check():
     problems = []
 
     decision = os.path.join(root, "abandon.json")
-    json.dump([F.decision(["pkg/a.py"], "abandon")], open(decision, "w", encoding="utf-8"),
+    def _abandon_entry():
+        return dict(F.decision(["pkg/a.py"], "abandon"), task=task_id)
+    json.dump([_abandon_entry()], open(decision, "w", encoding="utf-8"),
               ensure_ascii=False)
 
     # ① 无 disposition：只回预览，记录不变
@@ -71,8 +73,14 @@ def check():
 
     # ② 去向未覆盖未提交路径：点名缺项
     if not problems:
+        draft_dir = os.path.join(project, ".wf/.runtime/drafts", task_id)
+        os.makedirs(draft_dir, exist_ok=True)
+        draft = H.cli(project, ["task-abandon", "--task", task_id, "--draft",
+                                "--out", os.path.join(draft_dir, "abandon-draft.json"), "--json"],
+                      sid=SID, inputs={"generation": H.generation(project)})[1]
+        preview_disposition = dict(((draft or {}).get("facts") or {}).get("disposition_draft") or {})
         partial = os.path.join(root, "abandon-partial.json")
-        json.dump({"changes": [{"object": "pkg/other.py", "reason": "x"}]},
+        json.dump(dict(preview_disposition, changes=[]),
                   open(partial, "w", encoding="utf-8"), ensure_ascii=False)
         rc, payload = H.cli(project, ["task-abandon", "--task", task_id, "--decision", decision,
                                       "--disposition", partial, "--json"], sid=SID,
@@ -86,10 +94,22 @@ def check():
 
     # ③ 覆盖 + 提交授权 → 成立，终态 abnormal
     if not problems:
+        draft_dir = os.path.join(project, ".wf/.runtime/drafts", task_id)
+        os.makedirs(draft_dir, exist_ok=True)
+        draft = H.cli(project, ["task-abandon", "--task", task_id, "--draft",
+                                "--out", os.path.join(draft_dir, "abandon-draft2.json"), "--json"],
+                      sid=SID, inputs={"generation": H.generation(project)})[1]
+        preview_disposition = dict(((draft or {}).get("facts") or {}).get("disposition_draft") or {})
+        changes = []
+        for item in preview_disposition.get("changes") or []:
+            entry = dict(item)
+            entry["action"] = "commit"
+            entry["reason"] = "由人提交后放弃"
+            changes.append(entry)
         full = os.path.join(root, "abandon-full.json")
-        json.dump({"changes": [{"object": "pkg/a.py", "reason": "由人提交后放弃"}]},
+        json.dump(dict(preview_disposition, changes=changes),
                   open(full, "w", encoding="utf-8"), ensure_ascii=False)
-        json.dump([F.decision(["pkg/a.py"], "abandon"), F.decision(["pkg/a.py"], "commit")],
+        json.dump([_abandon_entry()],
                   open(decision, "w", encoding="utf-8"), ensure_ascii=False)
         rc, payload = H.cli(project, ["task-abandon", "--task", task_id, "--decision", decision,
                                       "--disposition", full, "--json"], sid=SID,

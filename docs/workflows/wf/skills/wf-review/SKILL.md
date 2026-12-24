@@ -12,11 +12,11 @@ user-invoked: true
 `review-context` 默认生成最小骨架；报告只需：
 
 - 头部 `<!-- wf-review-agent:v1 status=done -->` 与 `<!-- wf-review-report:v1 -->` 标记；
-- JSON 块字段（至少）：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`read-scope`、`verdict`、`findings`；`axes` **可选**——核实过哪轴就填 `pass`/`fail` + `basis`，不填按未覆盖（机制不替你补 pass，未覆盖轴走缺口通道）。（`read-scope` 默认 `["materials"]`，必填、仓库相对、不得与本轮 `exclusions` 交叠；排除面由本轮 launch 记录承载，当前协议忽略额外的 `excluded-scope` 字段；仍逐项核对 `read-scope`，旧报告协议本身会被拒绝）；
+- JSON 块字段（至少）：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`read-scope`、`verdict`、`findings`；`axes` **可选**——核实过哪轴就填 `pass`/`fail` + `basis`，不填按未覆盖（机制不替你补 pass，未覆盖轴走缺口通道）。（`read-scope` 默认 `["materials"]`，必填、仓库相对、不得与本轮 `exclusions` 交叠；排除面由本轮 launch 记录承载，当前协议忽略额外的 `excluded-scope` 字段；仍逐项核对 `read-scope`；非 `wf-review-min-v1` 的报告协议会被拒绝）；
 - `findings` 条目写 `id`/`severity`/`statement`/`evidence`；blocking 还必须带 `assertion_ref`：验收项/验证项写裸 id（如 `a1`/`v1`），spec 写 `.wf/spec/...md` 或 `path#clause-id`，触碰面写 `t:<路径>`（finding 另带 `location`，可含 `:行号`）；suggestion 可省。blocking 由主会话逐条关闭。
 
 主会话复核可用 `protocol: wf-main-min-v1` 的简短文件（`task`/`round`/`adopt`/`verdict`/`findings`），
-入口补成内部覆盖视图；不再要求五轴枚举/reliance 表。`adopt` 写 `all`/`none`/槽位数组表达采信，不写 = 不采信。主会话复核只接受 `wf-main-min-v1`；reviewer 报告只接受 `wf-review-min-v1`（旧五轴/旧 `wf-review-v1` 明确拒绝）。
+入口补成内部覆盖视图，不要求五轴枚举/reliance 表。`adopt` 写 `all`/`none`/槽位数组表达采信，不写 = 不采信。主会话复核只接受 `wf-main-min-v1`；reviewer 报告只接受 `wf-review-min-v1`（`wf-review-v1` 等其他协议值明确拒绝）。
 
 
 > **判断指引**：关闭证据必须指回那个问题（见 `wf-repair-loop` 0 节）；"沿用"必须点名 `d:` 位置（见 `wf-review-action`「报告还能不能沿用」）；标准本身该不该改见 `wf-spec-update`「改的是"尺子"还是"判断"」。
@@ -49,7 +49,7 @@ user-invoked: true
 
 ## 步骤
 
-1. 运行上面的 `review-context`（最小报告；没有旧协议骨架），拿到 `report_path` 与 `materials`。
+1. 运行上面的 `review-context`（最小报告骨架），拿到 `report_path` 与 `materials`。
    若它报**轮次未发起**（`WF_SEMANTIC_DECISION`，reason 指向未 launch）：**停止并回报**，
    不要自行组装材料、不要自算锚点；由主会话先 `review-launch`，再重新取材料。
 2. 只读 `materials` 里的材料（`diff.patch` 是相对**任务基线**的差异；`prd.md` 是本次批准的需求；`check.json` 是 Check 锚点；`tests.json` 是已执行的验证命令，其 `logs[]` 只含**通过证据身份核对**的脱敏验证日志（每条带 `verified: true` 与 `recorded_digest`）；Check 引用了但字节不符或读不到的日志**不进包**，改在 `status.json.problems` 列出原因——按"证据不可核实"处理，**必须作为 finding 报出**；`tests.json.failing_runs` 是开发期失败运行的**脱敏摘要行**（`verification_id`/`status`/`at`，末行输出在 `last_line`），不是日志全文——用它判断"测试是否真的经历过失败"，不要把它当成当前 Check 的证据；该键缺失表示没有失败运行）。材料包不足时，可只在 `readable_scope` 内只读仓库补充（业务代码、spec、PRD，以及实例任务的 `readable_scope.artifacts` 列出的步骤产物），把实际读取面写进 `read-scope`；不得越过 `exclusions`。只读材料包、未做仓库补读时 `read-scope` 写 `materials`；本轮 `readable_scope` 显式为空时，空数组表示未补读，不要写仓库路径。**`read-scope` 不得与本次 `exclusions` 交叠**：如果某路径已声明排除，就不要把它写进读取面；确实读过就如实写，导入/判定会按越界处理。`.wf/` 运行态与 `.git/` 私有配置不是业务代码，未在 spec/PRD 显式放行时不要申报。
@@ -66,7 +66,7 @@ user-invoked: true
    - **授权范围不足**（需要读排除面、项目外或其他任务目录）：**停止并回报**，不自行扩大；该轴记 `uncovered`，不要写自造字段。
    报告是辅助证据，主会话会逐轴复核并补足；你按事实写 `uncovered` 比猜测更有用。
 6. 材料目录**只读**。`review-context` 同锚点续写时复用已有材料。材料不足时在授权范围内补读仓库并记录实际 `read-scope`。内容变化后按新 Check 锚点开轮。
-7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = `<!-- wf-review-agent:v1 status=done -->` + `<!-- wf-review-report:v1 -->` + JSON 块（骨架由默认生成；旧协议报告没有可用入口，不要寻找不存在的旧骨架生成旗标）：
+7. 材料是**脱敏副本**：`diff.patch` / `prd.md` 在生成时按协议 `secret-mask` 遮罩过（`status.json` 里 `redacted: true`），看到 `***` 是预期，不要据此判「材料缺失」；最小报告 = `<!-- wf-review-agent:v1 status=done -->` + `<!-- wf-review-report:v1 -->` + JSON 块（骨架由 `review-context` 默认生成；协议取值只接受 `wf-review-min-v1`）：
 
 ```
 <!-- wf-review-agent:v1 status=done -->
@@ -104,9 +104,9 @@ user-invoked: true
 
 | 项 | 值 |
 |---|---|
-| 来源 | 本仓库曾有的全局 `skills/multi-cli-review`（一次性适配源；已退役并移除，非当前路径，不以路径作基线） |
+| 来源 | 本仓库一次性适配源 `skills/multi-cli-review`（非当前路径，不以路径作基线） |
 | 许可 | 跟随本仓库（内部私有源，无第三方 NOTICE 义务；上游为同作者资产） |
-| 基线 | 适配基线＝退役前该源文件的内容摘要 `sha256:6d409e74183fc2075bbe51deabf70a1d2cf6f26b7d1f6e096bcaeef56b1bc174`；本副本为唯一发行件，上游改动不自动流入 |
+| 基线 | 适配基线＝该源文件最终适配版本的内容摘要 `sha256:6d409e74183fc2075bbe51deabf70a1d2cf6f26b7d1f6e096bcaeef56b1bc174`；本副本为唯一发行件，上游改动不自动流入 |
 | 差异 | 改造成 `<!-- wf-review-report:v1 -->` 协议 + 项目树外暂存、只写自己报告；锚点字段见 `wf help review-context` 与 `review-flow.md`；2026-12-08 起人数与独立性（含"署名与实施 CLI 相同"）只作 advisory，机制只核报告有效性 |
 | 最近正例 | 2026-11-03 全链路实测：两个异种 reviewer（codex、pi）各自把 `review-<agent>.md` 写进本轮暂存路径、锚点与当前 Check 一致，`review-import` 导入成功，判定 pass（当时验证记录的摘要复述；authoring 任务记录不随发行投放） |
 | 最近反例 | 同次实测：改一个交付文件后重导旧报告 → `WF_REVIEW_INVALID`（锚点失配）；报告缺 `check-anchor` 时无法核对新鲜度 |

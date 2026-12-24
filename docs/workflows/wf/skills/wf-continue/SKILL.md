@@ -15,7 +15,7 @@ disable-model-invocation: false
 
 ## 并行写冲突（`task-start` 的 `touch_overlap`）
 
-开工时若回显 `facts.touch_overlap.tasks` 非空（另一个在途任务与本次批准触碰面相交），按下面判断，不要为此停等或去取写权：
+开工时若回显 `facts.touch_overlap.tasks` 非空（另一个在途任务与本次批准触碰面相交），按下面判断，不要为此停等或争抢锁：
 
 - **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或**已证实的契约面**命中才会提议 complex
   （`openapi*`/`*.proto`/`schema.sql`/`migrations/**` 这类**文件名形态只作提示**：看实际 diff 判断是否改调用方契约）；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。重入/重规划**沿用首次开工快照**，本任务已写、未提交的交付不会被记成 `preexisting`；只有**开工前已存在**且内容未变的面内路径才需要 `--include-preexisting`（它会一并提交原有改动，授权里要说明）。
@@ -38,7 +38,7 @@ disable-model-invocation: false
 - **直接验收**（无验证项的验收项）默认同口径：要人的结论 + 绑定「人当时看到的交付内容」。**已有例外**：批准规划显式声明 `observation_allowed: true` 的验收项/手工验证，可用 `source=ai:observation` + `observation:{paths,digests}` 采纳你项目内、存在且摘要匹配的可核观察（如文档核对、只读调查结果）；主观验收、未核实项收窄、例外放行仍由人决定。未声明 `observation_allowed` 的项仍只接受人签。
 
 > 各场景的判断要点按步骤就地写在本文件其余小节与对应步骤 skill 里；**状态→入口的映射不在这里复述**，
-> 一律以 `status`/`next` 与 `.wf/workflows/quick-reference.md` 为准（三问①：删掉重复映射）。
+> 一律以 `status`/`next` 与 `.wf/workflows/quick-reference.md` 为准。
 
 ## 框架把任务卡死时（暂停 + 证据，不是"改框架"）
 
@@ -63,10 +63,10 @@ disable-model-invocation: false
   「与任务无关」——它可能是本任务写出的面外文件。要把它纳入交付：先 `authorize record` 一条
   `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
   或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先把它纳入批准 `touch_paths`；
-  规则文件随归档主决定绑定的 `commit_contents`（路径与内容）提交；逐次提交授权已退役，归档决定只含 finish 条目（不再有可编辑的 commit 条目）。
+  规则文件随归档主决定绑定的 `commit_contents`（路径与内容）提交；归档决定只含 finish 条目）。
 - **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 不生效；排除声明只有在写明 `owner_task: <登记方>` 且等于登记方时才接受（2026-12-07/12-08），否则仍要等对方处置或人裁。
 - **同一路径反复出现**：写 `.gitignore`——先把它纳入批准 `touch_paths`（面外就是扩面）；不建项目级忽略清单。
-  归档决定只含 finish 条目（`commit` 条目已退役，给出即拒绝）；提交集合由 `finish.commit_contents` 决定。
+  归档决定只含 finish 条目（给出 commit 条目即拒绝，`WF_RECORD_INVALID`）；提交集合由 `finish.commit_contents` 决定。
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
   分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
   确实必须写项目内且要保留的产物，先改 `.gitignore` 并把它纳入批准触碰面（或取 `authorize record choice=expand`，在批准面内）。
@@ -135,7 +135,7 @@ disable-model-invocation: false
   文件清单。当前任务只记录“发现框架缺陷”的归属与边界。回源仓库立项的修复在源仓库
   按补丁/记录立项：运行系统级 `wf upgrade` 的只读导出子操作 `--export-deviations`（在项目内或
   `wf --project <绝对路径> upgrade` 的同一子操作）只读导出本地偏离补丁与
-  `manifest.json`；导出基线是登记源的最新发行，**不取写权、不暂停任务、不改安装记录**，未接受项标
+  `manifest.json`；导出基线是登记源的最新发行，**只读导出、不暂停任务、不改安装记录**，未接受项标
   `status=pending`。导出后仍由人把补丁带入源仓库、按作者仓库流程修复并发版；源仓库修复
   发版后再 `wf upgrade`（应用）升级回目标项目并重跑 Check——现场改 `.wf` 的旧
   Check 失效是预期。手工 `git diff` 只在导出不可用情形作兜底。
@@ -146,7 +146,7 @@ disable-model-invocation: false
 
 ## 实例推进怎么读（`run advance`）
 
-读 `facts` 判断下一步——**完整的 `facts` 对照表在 `.wf/workflows/instance-flow.md`**（三问③：跨步机制论述只在流程文档定义一次，本文件不复述）。
+读 `facts` 判断下一步——**完整的 `facts` 对照表在 `.wf/workflows/instance-flow.md`**（跨步机制论述只在流程文档定义一次，本文件不复述）。
 
 你要判断的只有两件事：某步骤的产物够不够用；某个可略步骤的判点条件是否成立（机制只核判点与实例绑定，条件由人判断）。
 
@@ -166,7 +166,7 @@ disable-model-invocation: false
 
 恢复后从 `cursor` 继续 `advance`，**不要跳到下一步**（跳过该步的合法路径只有 `creation.steps` 已表态的 `skipped`，或 `deferred` 步骤的 `skip.decision_point` 答复）。
 **命令形态以 `wf help <命令>` 为准**：本表只说"这一步该读什么事实、该做什么判断"，不复述旗标与字段清单
-（两处各写一份就会漂移——`gate --due` 曾在帮助里支持 `after_archive`、实现却拒绝，六轮复核已修）。
+（旗标取值以 `wf help` 为唯一权威，避免两处各写一份漂移）。
 
 决定文件是**可选**的：单纯解除不必写；当人有附加约束（"先恢复但 task X 别动"）或这次恢复需要留痕时，
 用决定文件记录——机制会把它存进 `resumed.decision`，并核 `subject` 与本实例当前暂停时点匹配（拿旧决定清新暂停会被拒）。
@@ -201,7 +201,7 @@ disable-model-invocation: false
 
 - **步骤动作结果/人判答复的条目要带当前 `plan_version`（或批准对象摘要 `object_digest`）**：任务已有规划时，两者都缺的决定不当作当前答复（Check 按未完成/未答复处理）——机制无法区分“旧文件没写版本”与“当前文件没写版本”，所以别省这个绑定。
 - 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定可直接记；外部提交的影响由你在 Check 的 standard/regression 轴判断（facts 已给 `commit`/`paths`/`subject`/`diff_digest`），要留痕时可按证据格式记「已核对无影响」（`diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`），不是逐提交前置。
-- **输入文件放被忽略的运行态区**（2026-12-01 收敛，取代"放项目外 /tmp"旧指引）：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（不再阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 以 `--review-notes-draft --out` 回显的 `facts.path` 为准。
+- **输入文件放被忽略的运行态区**：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（只作事实、不阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 以 `--review-notes-draft --out` 回显的 `facts.path` 为准。
 - 需要知道输入结构：`<python> <项目根>/.wf/bin/wf.py help <命令>`（有最小示例，不必读源码）。
 - "决定文件只能转录人的答复"**不覆盖诊断裁定与外部核对**：重复调试的「同一问题/不同问题」由你在授权内判（见
   `wf-diagnosing-bugs`）；外部提交的影响由你在 Check 内判，事实不足或证据冲突才交人。`task-check` 的决定输入记录的是你的裁定/证据与依据，不是等人的签字。
@@ -216,14 +216,14 @@ disable-model-invocation: false
 
 ## 工作习惯（唯一完整定义位）
 
-- **写命令一律带显式 `--task <id>`**：不同聊天各带各的 id，不共享默认指针；`status` 不带 `--task` 列活动任务。旧 `.wf/session-bindings/` 不再读取：对象只由显式 `--task`/`--run` 给出。
+- **写命令一律带显式 `--task <id>`**：对象只由显式 `--task/--run` 给出；不同聊天各带各的 id，不设默认对象（不共享默认指针）；`status` 不带 `--task` 列活动任务。
 - **同一对象可被多个聊天显式处理**；同一对象记录写由对象级锁串行化，不同对象可并行，维护/跨对象操作用项目级 `.wf-lock` 排他。没有 `bind` 命令，对象由 `--task/--run` 显式给出。
 - **并行写同一项目**：各会话带各自的 `--task`；`touch_paths` 用精确文件路径，目录 glob 只用于独占目录/单会话。
 - **验证范围是权衡，不是门禁**：先跑受影响范围（自己的测试文件、`-k`、显式路径）成本最低，也不会把对方**当前**的失败
   算到本任务头上；需要全量回归时先确认对方改动状态（或等其归档），并把测试会导入的共享源码声明为验证输入
   （`input_refs`）——共享源码正被另一会话改时这次绿可能不可复现，先在该源码未改动的条件下重跑或如实声明。
-- **别人改了提醒配置不会让你的 Check 失效**：`spec_verify_days` 等提醒键只影响提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。重复失败计数/阈值提醒已退役，直接看失败轨迹判断。
-- **收工可以混合处置**：用 `stop --draft` 展示当前内容，请人逐路径选择 `commit` 条目并保留其中的 `subject` 和 `object_digest`；在 `keep` 条目的 `subject` 填保留路径。两组不得重叠或遗漏本次待处置路径。收到 `WF_PREVIEW_STALE` 时重取草稿，展示变化并重新确认；已有固定计划的提交失败后按原计划重试（内容变化需恢复原字节或由人给新决定）。直接用 `task-abandon --draft` 放弃并提交改动时，放弃决定须由人填写；决定以结构化 `task` 绑定对象（草稿已预填，不能拿别的任务的决定；缺该字段即拒绝，`subject` 只是人读线索）。把 `facts.disposition_draft` **原样**存成去向文件（它是带预览内容身份的对象 `{preview_digest, contents, changes}`），只填每条 `action` 与 `reason`，用 `--disposition` 传入；`contents`/`preview_digest` 不要手改——正式入口核的是**人预览时**的内容，不按执行时的工作树重新生成授权依据。`facts.commit_draft` 已退役：正式入口不再接受显式 commit 授权条目（给出即 `WF_RECORD_INVALID`），提交内容身份只由去向里的 `contents`/`preview_digest` 承载。去向取值 `commit|reverse|transfer|retain`，同一路径不得既 commit 又 retain；部分路径 commit、其余 retain 合法。对象错误、去向重复/缺失或提交与保留冲突在执行前拒绝且零业务变化；内容在预览后变化/消失报 `WF_PREVIEW_STALE`（重新 `--draft` 展示当前内容后重新确认，不新增人工步骤），业务已落地只剩记录时按 `next` 续做。
+- **别人改了提醒配置不会让你的 Check 失效**：`spec_verify_days` 等提醒键只影响提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。重复失败直接看失败轨迹判断，不设计数阈值门禁。
+- **收工可以混合处置**：用 `stop --draft` 展示当前内容，请人逐路径选择 `commit` 条目并保留其中的 `subject` 和 `object_digest`；在 `keep` 条目的 `subject` 填保留路径。两组不得重叠或遗漏本次待处置路径。收到 `WF_PREVIEW_STALE` 时重取草稿，展示变化并重新确认；已有固定计划的提交失败后按原计划重试（内容变化需恢复原字节或由人给新决定）。直接用 `task-abandon --draft` 放弃并提交改动时，放弃决定须由人填写；决定以结构化 `task` 绑定对象（草稿已预填，不能拿别的任务的决定；缺该字段即拒绝，`subject` 只是人读线索）。把 `facts.disposition_draft` **原样**存成去向文件（它是带预览内容身份的对象 `{preview_digest, contents, changes}`），只填每条 `action` 与 `reason`，用 `--disposition` 传入；`contents`/`preview_digest` 不要手改——正式入口核的是**人预览时**的内容，不按执行时的工作树重新生成授权依据。正式入口只接受 disposition 去向，不附显式 commit 授权条目（给出即 `WF_RECORD_INVALID`）：提交内容身份只由去向里的 `contents`/`preview_digest` 承载。去向取值 `commit|reverse|transfer|retain`，同一路径不得既 commit 又 retain；部分路径 commit、其余 retain 合法。对象错误、去向重复/缺失或提交与保留冲突在执行前拒绝且零业务变化；内容在预览后变化/消失报 `WF_PREVIEW_STALE`（重新 `--draft` 展示当前内容后重新确认，不新增人工步骤），业务已落地只剩记录时按 `next` 续做。
 
 ## 纪律
 

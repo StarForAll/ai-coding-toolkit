@@ -504,7 +504,14 @@ def write_notes(project, path, body=None, sid="sess-R", inputs=None, exclusion=N
     return path
 
 def ensure_project_config(project):
-    """普通任务开工要求 `.wf/project-config.json`；用项目内 wflib 的骨架生成并提交。"""
+    """普通任务开工要求有效配置：经公开入口完成一次 bootstrap 基线批准并归档。
+
+    0.0.95 起普通任务只消费“已批准且当前文件仍一致”的基线/配置（首次接入必须有一份
+    同时覆盖 `.wf/baseline.md` 与 `.wf/project-config.json` 的 `baseline-apply` 批准）。
+    旧夹具只写文件并提交，不产生批准记录；这里改走真实 CLI：task-new(bootstrap) →
+    写 PRD → task-approve（草稿+正式）→ task-start → baseline-apply（预览+正式）→
+    task-check → archive，使后续用例与真实项目一样获得有效配置。
+    """
     import json
     import uuid
 
@@ -529,9 +536,110 @@ def ensure_project_config(project):
                 + "\n```\n")
     with open(os.path.join(project, ".wf/baseline.md"), "w", encoding="utf-8") as handle:
         handle.write(baseline)
+    spec_dir = os.path.join(project, ".wf/spec")
+    os.makedirs(spec_dir, exist_ok=True)
+    for name in ("index.md", "pre-dev-checklist.md", "quality-checklist.md"):
+        source = os.path.join(project, ".wf/templates/spec", name)
+        target = os.path.join(spec_dir, name)
+        if os.path.isfile(source) and not os.path.isfile(target):
+            shutil.copyfile(source, target)
+    sid = "sess-REPRO-BOOT"
+    _bootstrap_baseline_approval(project, sid)
+    # 基线/配置/spec 骨架在 bootstrap 开工前已写入工作树（夹具内容），归档默认不把
+    # 开工前既有文件纳入提交；按真实项目做法把它们提交后再供后续普通任务使用。
     subprocess.run(["git", "add", "-A"], cwd=project, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-qm", "project config", "--allow-empty"],
                    cwd=project, check=True, capture_output=True)
+
+
+def _repro_decision_file(path, quote, source, reason):
+    import json
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    entries = data if isinstance(data, list) else [data]
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if "source" in entry or entry.get("choice") in ("approve", "finish"):
+            entry["source"] = source
+        if "reason" in entry:
+            entry["reason"] = reason
+        if "quote" in entry:
+            entry["quote"] = quote
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle, ensure_ascii=False, indent=2)
+
+
+def _bootstrap_baseline_approval(project, sid):
+    """通过公开 CLI 建立并归档一个有效 baseline-apply 批准（作者侧夹具）。"""
+    import hashlib
+    import json
+
+    def run(args, why):
+        rc, payload = cli(project, args, sid=sid)
+        if rc != 0:
+            raise Precondition(f"{why} 失败：{payload}")
+        return payload
+
+    created = run(["task-new", "--kind", "bootstrap", "--title", "repro 基线",
+                   "--template", os.path.join(project, ".wf/templates/task"), "--json"],
+                  "repro bootstrap task-new")
+    task_id = ((created or {}).get("facts") or {}).get("task_id")
+    directory = ((created or {}).get("facts") or {}).get("directory")
+    if not task_id or not directory:
+        raise Precondition(f"repro bootstrap task-new 缺 facts：{created}")
+    task_dir = os.path.join(project, directory)
+    block = {
+        "schema_version": 1,
+        "touch_paths": [".wf/baseline.md", ".wf/project-config.json",
+                        ".wf/spec/index.md", ".wf/spec/pre-dev-checklist.md",
+                        ".wf/spec/quality-checklist.md"],
+        "acceptance": [{"id": "a1", "statement": "基线与项目配置已建立且可解析",
+                        "verification_ids": ["v1"]}],
+        "verifications": [{
+            "id": "v1",
+            "invocation": {"kind": "argv",
+                           "argv": [WF_PYTHON, "-c",
+                                    "import json; json.load(open('.wf/project-config.json'))"]},
+            "cwd": ".", "input_refs": [], "required": True, "consume_at": "check",
+        }],
+    }
+    prd = ("# repro 基线\n\n<!-- wf-plan:v1 -->\n```json\n"
+           + json.dumps(block, ensure_ascii=False, indent=2) + "\n```\n")
+    with open(os.path.join(task_dir, "prd.md"), "w", encoding="utf-8") as handle:
+        handle.write(prd)
+    for name in ("design.md", "implement.md"):
+        with open(os.path.join(task_dir, name), "w", encoding="utf-8") as handle:
+            handle.write(f"# {name}\n\nrepro 夹具基线建立。\n")
+    draft_dir = os.path.join(project, ".wf/.runtime/drafts", task_id)
+    os.makedirs(draft_dir, exist_ok=True)
+    approve_draft = os.path.join(draft_dir, "approve.json")
+    run(["task-approve", "--task", task_id, "--draft", "--out", approve_draft, "--json"],
+        "repro bootstrap task-approve --draft")
+    _repro_decision_file(approve_draft, "repro 基线", "human:repro", "repro 夹具建立基线")
+    run(["task-approve", "--task", task_id, "--from-draft", approve_draft,
+         "--quote", "repro 基线", "--source", "human:repro", "--json"],
+        "repro bootstrap task-approve")
+    run(["task-start", "--task", task_id, "--json"], "repro bootstrap task-start")
+    files = (".wf/baseline.md,.wf/project-config.json,.wf/spec/index.md,"
+             ".wf/spec/pre-dev-checklist.md,.wf/spec/quality-checklist.md")
+    baseline_draft = os.path.join(draft_dir, "baseline.json")
+    run(["baseline-apply", "--task", task_id, "--files", files, "--preview",
+         "--out", baseline_draft, "--json"], "repro bootstrap baseline-apply --preview")
+    _repro_decision_file(baseline_draft, "repro 基线", "human:repro", "repro 夹具批准基线")
+    run(["baseline-apply", "--task", task_id, "--files", files,
+         "--decision", baseline_draft, "--json"], "repro bootstrap baseline-apply")
+    run(["task-check", "--task", task_id, "--self-review", "repro 基线已建立", "--json"],
+        "repro bootstrap task-check")
+    finish_draft = os.path.join(draft_dir, "finish.json")
+    run(["archive", "--task", task_id, "--draft", "--out", finish_draft, "--json"],
+        "repro bootstrap archive --draft")
+    _repro_decision_file(finish_draft, "repro 收工", "human:repro", "repro 夹具收工")
+    run(["archive", "--task", task_id, "--from-draft", finish_draft,
+         "--quote", "repro 收工", "--source", "human:repro", "--json"],
+        "repro bootstrap archive")
 
 
 def prepare_definition(project, workflow_id, sid="sess-R", inputs=None):

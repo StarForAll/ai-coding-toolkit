@@ -683,7 +683,7 @@ def _fingerprint_item(root, path):
     return item
 
 
-def load_exclusion_declarations(path):
+def load_exclusion_declarations(path, root=None):
     """读排除声明文件（对象或数组）并校验：`(entries, problems)`。"""
     if not path:
         return [], []
@@ -694,10 +694,10 @@ def load_exclusion_declarations(path):
     if payload is None:
         return [], [{"reason": "workspace exclusion file missing", "path": str(path)}]
     items = payload if isinstance(payload, list) else [payload]
-    return exclusion_entries(items)
+    return exclusion_entries(items, root=root)
 
 
-def exclusion_entries(decisions):
+def exclusion_entries(decisions, root=None):
     """从决定文件里取外来改动排除声明：`(entries, problems)`。
 
     形状：`{choice: <workspace_exclusion 域>, paths: [路径…], reason, by, at, quote, source}`。
@@ -727,7 +727,8 @@ def exclusion_entries(decisions):
             if not isinstance(path, str) or not path.strip():
                 problems.append({"reason": "排除声明的 paths 只接受非空字符串"})
                 continue
-            if any(mark in path for mark in ("*", "?", "[")):
+            if any(mark in path for mark in ("*", "?", "[")) and not (
+                    root is not None and paths_mod.is_literal_path(root, path)):
                 problems.append({"reason": "排除声明只接受具体路径（不接受 glob）", "path": path})
                 continue
             owner = decision.get("owner_task")

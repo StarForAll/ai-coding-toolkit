@@ -274,25 +274,13 @@ def check():
     subprocess.run(["git", "checkout", "--", "area/a.txt"], cwd=project,
                    check=True, capture_output=True)
 
-    # 单步实例：结案后直接正常结束；无提交授权 → 停 persist_pending 并给出口
-    rc, payload = H.cli(project, ["run", "finish", "--run", run_id, "--json"],
-                        sid=SID, inputs={"generation": H.generation(project)})
-    facts = (payload or {}).get("facts") or {}
-    if (payload or {}).get("code") != "WF_OK":
-        problems.append(f"末步结案后 run finish 失败：{(payload or {}).get('code')} {facts}")
-    elif facts.get("persisted") is not False:
-        problems.append(f"无授权却报已持久化：{facts}")
-    record = json.load(open(run_path, encoding="utf-8"))
-    if (record.get("action") or {}).get("state") != "persist_pending":
-        problems.append(f"待提交状态不对：{(record.get('action') or {}).get('state')}")
-
-    # 补交授权后**重入必须能续做**（此前一律报 run already ended，出口是死的）。
-    # 记录组包含实例 JSON 与它引用的定义快照：只授权 JSON 时不能报 persisted（见下一条）。
+    # 单步实例：结案后直接正常结束。2026-12-22 起不给 --decision 的简化路径合法；
+    # 显式授权只覆盖记录 JSON 时，记录组仍不完整 → 停 persist_pending 并给出口。
     record_rel = f".wf/workflow-runs/{run_id}.json"
     snapshot_rel = f".wf/workflow-runs/{run_id}/definition.md"
     json_only = os.path.join(root, "finish-grant-json-only.json")
     json.dump([{"source": "human terminal (repro)", "at": "2026-11-26T03:00:00.000000Z",
-                "subject": [record_rel], "object_digest": prd_digest,
+                "subject": [record_rel], "object_digest": f"run:{run_id}",
                 "choice": "commit", "reason": "只授权提交实例记录"}],
               open(json_only, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["run", "finish", "--run", run_id,
@@ -303,11 +291,15 @@ def check():
         problems.append(f"只授权记录时仍报已持久化：{facts.get('persisted')}")
     elif snapshot_rel not in (facts.get("missing_records") or []):
         problems.append(f"未列出缺提交的快照：{facts.get('missing_records')}")
+    record = json.load(open(run_path, encoding="utf-8"))
+    if (record.get("action") or {}).get("state") != "persist_pending":
+        problems.append(f"待提交状态不对：{(record.get('action') or {}).get('state')}")
 
     grant = os.path.join(root, "finish-grant.json")
     source_rel = ".wf/user-workflows/one-task.md"
     json.dump([{"source": "human terminal (repro)", "at": "2026-11-26T03:00:00.000000Z",
-                "subject": [record_rel, snapshot_rel, source_rel], "object_digest": prd_digest,
+                "subject": [record_rel, snapshot_rel, source_rel],
+                "object_digest": f"run:{run_id}",
                 "choice": "commit", "reason": "提交实例结束记录、定义快照与用户定义源"}],
               open(grant, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["run", "finish", "--run", run_id, "--decision", grant, "--json"],

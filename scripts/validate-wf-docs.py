@@ -4,7 +4,9 @@
 This is a build-time check, not a runtime gate. It catches the specific drift
 classes that already happened: a docs-only default, a retired lock statement,
 a stale report-arrival rule, a "must read" claim the mechanism no longer
-enforces, and required steps without an enforcement line.
+enforces, required steps without an enforcement line, historical tombstone
+narratives on shipped surfaces, and missing key assertions in the five
+registered parallel/explicit-object copies.
 """
 from __future__ import annotations
 
@@ -84,7 +86,8 @@ def _check_commands(problems: list[dict], cli) -> None:
 
 
 def _check_known_drift(problems: list[dict]) -> None:
-    docs = list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md")) + [DESIGN]
+    shipped = list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md"))
+    docs = shipped + [DESIGN]
     patterns = [
         ("task-abandon lock", re.compile(r"task-abandon[^\n]{0,40}提交在项目锁内")),
         ("review default two", re.compile(r"(默认要两份|缺省 2)")),
@@ -97,9 +100,11 @@ def _check_known_drift(problems: list[dict]) -> None:
         ("retired bind command", re.compile(r"wf bind")),
         ("old review-notes path", re.compile(r"--review-notes[^\n]{0,60}先按任务目录")),
     ]
+    # 只有作者侧设计稿保留历史否定句豁免；投放面文档不豁免“退役/不再/不写”行。
+    authoring_exempt = ("已退役", "已移除", "没有 `bind` 命令", "不再", "不写")
     for path in docs:
         for number, line in enumerate(_text(path).splitlines(), 1):
-            if any(token in line for token in ("已退役", "已移除", "没有 `bind` 命令", "不再", "不写")):
+            if path == DESIGN and any(token in line for token in authoring_exempt):
                 continue
             for reason, pattern in patterns:
                 if pattern.search(line):
@@ -111,19 +116,59 @@ def _check_known_drift(problems: list[dict]) -> None:
                     })
 
 
+# 投放面历史墓碑机检（P4）：
+# - 只扫投放面文本资产（workflows、skills、protocol/templates 文本）与 COMMAND_HELP；
+#   作者侧文档（设计稿/机制稿/README/analysis）与 .py 代码注释不在扫描范围。
+# - 不使用“退役/已删除/不读/不再/历史”等整行豁免；当前规则的“只接受/拒绝/不存在”
+#   不匹配以下模式（“不再存在”是过去有、现在无，“不存在”是当前不存在）。
+SHIPPED_TOMBSTONE_PATTERNS = (
+    ("retired wording 退役", re.compile(r"退役")),
+    ("deleted/removed mechanism wording 已删除/已移除",
+     re.compile(r"已(?:彻底|整体)?(?:删除|移除)")),
+    ("ceased-to-exist wording 不再存在", re.compile(r"不再存在")),
+    ("legacy residue left unread wording",
+     re.compile(r"旧[^\n，。]{0,20}(?:残留|遗留)[^\n，。]{0,24}(?:不读|不巡检|不迁移)")),
+    ("old-guideline replacement note",
+     re.compile(r"取代[\"“][^\n]{1,40}[\"”](?:旧)?指引")),
+)
+
+# 只服务于已退役机制的标识，投放面无需出现（当前规则用正面接受面/拒绝条件表达）。
+SHIPPED_TOMBSTONE_TOKENS = (
+    "writer.maintenance_results", "writer.json", "session-bindings", "维护写者",
+    "代次", "confirm-executor", "wf enable", "`enable`", "enable 是", "写权",
+    "commit_draft", "repo_rules", "debug-ruling", "debug_declaration",
+    "准备记录", "读取侧车", "facts.receipt", "读取留痕", "读取回执", "spec-reads",
+    "last-object",
+)
+
+
+def _iter_string_leaves(obj, prefix: str = ""):
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            child = f"{prefix}.{key}" if prefix else str(key)
+            yield from _iter_string_leaves(value, child)
+    elif isinstance(obj, list):
+        for index, value in enumerate(obj):
+            yield from _iter_string_leaves(value, f"{prefix}[{index}]")
+    elif isinstance(obj, str):
+        yield prefix, obj
+
+
+def _tombstone_tokens_in(text: str) -> list[str]:
+    found = [label for label, pattern in SHIPPED_TOMBSTONE_PATTERNS if pattern.search(text)]
+    found.extend(token for token in SHIPPED_TOMBSTONE_TOKENS if token in text)
+    return found
+
+
 def _check_help_text(problems: list[dict], cli) -> None:
-    retired = [
-        ("facts.receipt", "retired read receipt key in help"),
-        ("读取留痕", "retired read receipt in help"),
-        ("debug-ruling", "retired debug ruling in help"),
-        ("last-object", "retired last-object hint in help"),
-    ]
+    """COMMAND_HELP 用户可见文案不得含历史墓碑或退役专属标识（无“已退役/不再接受”豁免）。"""
     for name, entry in cli.COMMAND_HELP.items():
-        text = json.dumps(entry, ensure_ascii=False)
-        for token, reason in retired:
-            if token in text and "已退役" not in text and "不再接受" not in text:
-                problems.append({"file": "cli.py", "line": 0, "reason": reason,
-                                 "command": name, "token": token})
+        for field, text in _iter_string_leaves(entry):
+            for token in _tombstone_tokens_in(text):
+                problems.append({"file": "cli.py", "line": 0,
+                                 "reason": "shipped tombstone in command help",
+                                 "command": name, "field": field, "token": token,
+                                 "text": text.strip()[:200]})
 
 
 def _check_skill_authoring_paths(problems: list[dict]) -> None:
@@ -170,7 +215,8 @@ def _check_retired_release_terms(problems: list[dict]) -> None:
 
     覆盖 `payload/protocol/*.json`、流程文档、skill、`wflib`、安装/维护脚本——这些是 AI 与人在
     被阻断时直接读到的文案（2026-12-11 实测：`WF_WIP_UNRESOLVED` 的 exits 仍写“终端令牌”，
-    `codes.json` 仍写“旧令牌”）。历史注释按行内“退役/legacy/历史”豁免，历史只留在机制稿 §13。
+    `codes.json` 仍写“旧令牌”）。只有作者侧 `.py` 代码行按行内“退役/legacy/历史”豁免；
+    投放文档、skill 与协议 JSON 不接受这类整行豁免，历史只留在作者侧材料。
     """
     targets = list((PAYLOAD / "protocol").glob("*.json"))
     targets += list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md"))
@@ -178,7 +224,8 @@ def _check_retired_release_terms(problems: list[dict]) -> None:
     targets += [PAYLOAD / "install.py"] + list((PAYLOAD / "bin").glob("*.py"))
     for path in sorted(set(targets)):
         for lineno, line in enumerate(_text(path).splitlines(), 1):
-            if any(marker in line for marker in ("退役", "legacy", "历史")):
+            if path.suffix == ".py" and any(
+                    marker in line for marker in ("退役", "legacy", "历史")):
                 continue
             for phrase in RETIRED_RELEASE_PHRASES:
                 if phrase in line:
@@ -222,33 +269,25 @@ def _check_states(problems: list[dict], cli=None) -> None:
 
 
 
-RETIRED_WORKFLOW_TERMS = (
-    ("writer.maintenance_results", "writer record is retired; receipts live in maintenance.jsonl"),
-    ("writer.json", "writer record is retired"),
-    ("session-bindings", "session bindings are retired"),
-    ("维护写者", "maintenance writer concept is retired"),
-    ("代次", "generation is retired"),
-    ("confirm-executor", "confirm-executor is retired"),
-    ("wf enable", "enable command is retired"),
-    ("`enable`", "enable command is retired"),
-    ("enable 是", "enable command is retired"),
-    ("写权", "write ownership is retired"),
-)
+# 实现方案是作者侧实现记录，保留其历史记录豁免；投放面走 SHIPPED_* 严格规则。
 RETIRED_WORKFLOW_EXEMPT = ("退役", "删除", "不读", "不改", "不存在", "历史", "旧", "没有", "拒绝",
                            "不设", "不取", "不再", "不需要", "不要", "不是", "已删除")
 
 
 def _check_workflow_retired_terms(problems: list[dict]) -> None:
-    """Shipped workflow docs must not describe retired concepts as current behavior."""
+    """投放面文本资产不得出现历史墓碑叙述或已退役专属标识（不做墓碑词豁免）。"""
     paths = list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md"))
-    for path in sorted(paths):
+    paths += list((PAYLOAD / "protocol").glob("*.json"))
+    template_root = PAYLOAD / "templates"
+    if template_root.is_dir():
+        paths += [p for p in template_root.rglob("*")
+                  if p.is_file() and p.suffix in (".md", ".json")]
+    for path in sorted(set(paths)):
         for lineno, line in enumerate(_text(path).splitlines(), start=1):
-            if any(marker in line for marker in RETIRED_WORKFLOW_EXEMPT):
-                continue
-            for token, reason in RETIRED_WORKFLOW_TERMS:
-                if token in line:
-                    problems.append({"file": _rel(path), "line": lineno,
-                                     "reason": reason, "text": line.strip()[:160]})
+            for token in _tombstone_tokens_in(line):
+                problems.append({"file": _rel(path), "line": lineno,
+                                 "reason": "shipped tombstone in workflow/skill/asset",
+                                 "token": token, "text": line.strip()[:200]})
 
 
 IMPLEMENTATION = ROOT / "docs/workflows/wf-framework-implementation.md"
@@ -311,15 +350,17 @@ def _check_current_usage_invariants(problems: list[dict]) -> None:
 
     shipped = list(WORKFLOWS.glob("*.md")) + list(SKILLS.glob("*/SKILL.md")) + [readme]
     retired_flags = ("`--full`", "`--host-id`", "`--verify-capability`", "`--platform`")
-    exempt = ("退役", "已退役", "不再", "已删除", "不要按旧", "不接受", "没有")
+    # README 属作者侧模块源说明，可提及人裁移除旗标；投放流程/skill 不豁免。
+    author_exempt = ("退役", "已退役", "不再", "已删除", "不要按旧", "不接受", "没有")
     for path in shipped:
         for lineno, line in enumerate(_text(path).splitlines(), 1):
             if "四条件" in line:
                 problems.append({"file": _rel(path), "line": lineno,
                                  "reason": "condition count drifted: repair_scope is three conditions",
                                  "text": line.strip()[:200]})
-            if any(flag in line for flag in retired_flags) and not any(
-                    marker in line for marker in exempt):
+            if any(flag in line for flag in retired_flags):
+                if path == readme and any(m in line for m in author_exempt):
+                    continue
                 problems.append({"file": _rel(path), "line": lineno,
                                  "reason": "retired flag still presented as current usage",
                                  "text": line.strip()[:200]})
@@ -331,11 +372,100 @@ def _check_current_usage_invariants(problems: list[dict]) -> None:
                        "绑定内定位", "保存当前绑定")
     for path in sorted(set(runtime_surface)):
         for lineno, line in enumerate(_text(path).splitlines(), 1):
-            if any(token in line for token in binding_phrases) and not any(
-                    marker in line for marker in ("退役", "不再", "不读", "旧")):
+            exempt = path.suffix == ".py" and any(
+                marker in line for marker in ("退役", "不再", "不读", "旧"))
+            if not exempt and any(token in line for token in binding_phrases):
                 problems.append({"file": _rel(path), "line": lineno,
                                  "reason": "retired session-binding wording still presented as current",
                                  "text": line.strip()[:200]})
+
+
+# P5：五处并行/显式对象口径副本的正向一致性（design §0.1 已登记例外）。
+# 完整论述只在 wf-continue「工作习惯」；其余四处为一句判断 + 指针。
+# 按语义关键断言检查（不要求整段逐字相同），规范化空白、markdown 强调符/反引号与弯引号。
+PARALLEL_COPY_ASSERTIONS = (
+    ("explicit_object", "对象由显式 --task/--run 给出",
+     (re.compile(r"显式--task/--run|显式--task.{0,30}--run"),)),
+    ("no_default_object", "不设默认对象/不共享默认指针",
+     (re.compile(r"不设默认对象|不设默认指针|不共享默认指针|不补默认对象"),)),
+    ("parallel_distinct_objects", "多会话并行各带各的对象 id",
+     (re.compile(r"(?:多会话|多聊天)并行.{0,30}各带各的|不同聊天各带各的|各会话带各自的"),)),
+    ("same_object_multi_session", "同一对象可由多个会话/聊天接续处理",
+     (re.compile(r"同一对象.{0,8}多个(?:会话|聊天)"),)),
+    ("layered_locks", "对象级锁串行化、不同对象并行、.wf-lock 维护/跨对象排他",
+     (re.compile(r"对象级锁串行化"), re.compile(r"不同对象可并行"),
+      re.compile(r"\.wf-lock.{0,10}排他"))),
+)
+
+PARALLEL_POINTER_PATTERN = re.compile(r"wf-continue.{0,15}工作习惯")
+PARALLEL_OWNER_SECTION_PATTERN = re.compile(r"##工作习惯")
+
+
+def _normalize_parallel_text(text: str) -> str:
+    text = re.sub(r"\s+", "", text).replace("*", "").replace("`", "")
+    for curly, straight in (("“", '"'), ("”", '"'), ("‘", "'"), ("’", "'")):
+        text = text.replace(curly, straight)
+    return text.replace('"', "").replace("'", "")
+
+
+def parallel_copy_specs() -> list[tuple[str, Path, bool]]:
+    """按调用时 WORKFLOWS/SKILLS 解析五处路径（便于临时目录注入测试）。"""
+    return [
+        ("session-flow", WORKFLOWS / "session-flow.md", False),
+        ("wf-continue", SKILLS / "wf-continue/SKILL.md", True),
+        ("wf-start", SKILLS / "wf-start/SKILL.md", False),
+        ("wf-finish", SKILLS / "wf-finish/SKILL.md", False),
+        ("quick-reference", WORKFLOWS / "quick-reference.md", False),
+    ]
+
+
+def _parallel_region(name: str, text: str) -> str:
+    """取出各副本承载并行摘要的段落/小节，避免全文别处的偶发同词掩盖摘要缺失。"""
+    if name in ("wf-continue", "wf-start", "wf-finish"):
+        match = re.search(r"(?ms)^## [^\n]*工作习惯[^\n]*\n(.*?)(?=^## |\Z)", text)
+        return match.group(1) if match else ""
+    if name == "session-flow":
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if re.match(r"^\d+\.\s+\*\*并行", line):
+                block = [line]
+                for cont in lines[index + 1:]:
+                    if not cont.strip() or not cont.startswith(" "):
+                        break
+                    block.append(cont)
+                return "\n".join(block)
+        return ""
+    # quick-reference：首张开头的时刻表之前的摘要区
+    return re.split(r"(?m)^\|", text, maxsplit=1)[0]
+
+
+def _check_parallel_copies(problems: list[dict]) -> None:
+    for name, path, is_owner in parallel_copy_specs():
+        text = _text(path)
+        norm = _normalize_parallel_text(_parallel_region(name, text))
+        for aid, label, patterns in PARALLEL_COPY_ASSERTIONS:
+            if not norm or any(not pattern.search(norm) for pattern in patterns):
+                problems.append({
+                    "file": _rel(path), "line": 0,
+                    "reason": "parallel copy missing key assertion",
+                    "copy": name, "assertion": aid, "text": label,
+                })
+        if is_owner:
+            if not PARALLEL_OWNER_SECTION_PATTERN.search(
+                    _normalize_parallel_text(text)):
+                problems.append({
+                    "file": _rel(path), "line": 0,
+                    "reason": "parallel copy missing owner section",
+                    "copy": name, "assertion": "owner_section",
+                    "text": "wf-continue 工作习惯完整论述定义节（## 工作习惯）",
+                })
+        elif not PARALLEL_POINTER_PATTERN.search(norm):
+            problems.append({
+                "file": _rel(path), "line": 0,
+                "reason": "parallel copy missing owner pointer",
+                "copy": name, "assertion": "owner_pointer",
+                "text": "完整论述指针指向 wf-continue「工作习惯」",
+            })
 
 
 def run() -> dict:
@@ -352,11 +482,16 @@ def run() -> dict:
     _check_workflow_retired_terms(problems)
     _check_implementation_retired_terms(problems)
     _check_current_usage_invariants(problems)
+    _check_parallel_copies(problems)
     return {"ok": not problems, "problems": problems,
             "checked": {
                 "workflows": len(list(WORKFLOWS.glob("*.md"))),
                 "skills": len(list(SKILLS.glob("*/SKILL.md"))),
                 "commands": len(cli.COMMANDS),
+                "parallel_copies": len(parallel_copy_specs()),
+                "parallel_key_assertions": len(PARALLEL_COPY_ASSERTIONS) + 1,
+                "tombstone_token_rules": len(SHIPPED_TOMBSTONE_TOKENS),
+                "tombstone_pattern_rules": len(SHIPPED_TOMBSTONE_PATTERNS),
             }}
 
 

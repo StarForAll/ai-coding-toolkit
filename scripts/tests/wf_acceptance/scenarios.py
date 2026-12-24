@@ -4734,12 +4734,12 @@ def g02_task_replace_cursor_moved_record_failure(env):
     entry = next((item for item in records if item.get("task") == task_id), None)
     H.check(entry, f"status 必须发现旧任务的待提交记录：{records}")
     H.expect_equal(entry.get("state"), "pending", "待提交记录的状态")
-    H.check("task-abandon" in ((entry.get("resume") or {}).get("command") or ""),
-            f"续做入口必须是原操作 task-abandon：{entry}")
-    H.check("task-abandon" in (project.wf("status", "--task", task_id).next or ""),
-            "status --task 应指向 task-abandon")
+    H.check("task-replace" in ((entry.get("resume") or {}).get("command") or ""),
+            f"续做入口必须是原操作 task-replace：{entry}")
+    H.check("task-replace" in (project.wf("status", "--task", task_id).next or ""),
+            "status --task 应指向 task-replace")
 
-    resumed = project.wf("task-abandon", "--task", task_id)
+    resumed = project.wf("task-replace", "--task", task_id)
     H.expect_equal(resumed.facts.get("terminal"), "abnormal", "旧任务续做后的终态")
     H.check(_head_text(project, f"{record_rel}/task.json") is not None,
             "续做后旧任务记录必须进入 HEAD")
@@ -5452,10 +5452,10 @@ def h02_replaced_task_record_pending(env):
     entry = next((item for item in (discovered.facts.get("pending_records") or [])
                   if item.get("task") == task_id), None)
     H.check(entry, f"status 必须发现旧任务的待提交记录：{discovered.facts.get('pending_records')}")
-    H.check("task-abandon" in ((entry.get("resume") or {}).get("command") or ""),
-            f"续做入口必须是原操作 task-abandon：{entry}")
+    H.check("task-replace" in ((entry.get("resume") or {}).get("command") or ""),
+            f"续做入口必须是原操作 task-replace：{entry}")
     run_next = (project.wf("status", "--run", run_id).next or "")
-    H.check("task-abandon" in run_next,
+    H.check("task-replace" in run_next,
             f"实例视图应指向原操作续做，实际 {run_next!r}")
     H.check("run terminate" not in run_next,
             f"仍有合法继任者的实例不得被建议终止，实际 {run_next!r}")
@@ -5463,7 +5463,7 @@ def h02_replaced_task_record_pending(env):
             "被替换旧任务的下一步不得指向 run terminate")
 
     # 恢复动作按原操作执行（只带任务 id，不带原决定文件）。
-    resumed = project.wf("task-abandon", "--task", task_id)
+    resumed = project.wf("task-replace", "--task", task_id)
     H.expect_equal(resumed.facts.get("terminal"), "abnormal", "旧任务续做后的终态")
     H.check(_head_text(project, f"{old_record}/task.json") is not None,
             "续做后旧任务记录必须进入 HEAD")
@@ -5544,9 +5544,9 @@ def h02_replaced_task_record_pending(env):
                 f"未闭合子记录时不得报成功：{first.code} {first.text()[:600]}")
         H.check(_head_text(self_heal, f"{self_old}/task.json") is None,
                 "未完成恢复前旧任务记录不应已在 HEAD")
-        H.check("task-abandon" in json.dumps(first.facts, ensure_ascii=False),
+        H.check("task-replace" in json.dumps(first.facts, ensure_ascii=False),
                 f"拒绝时必须点名原操作续做：{first.text()[:800]}")
-        self_heal.wf("task-abandon", "--task", self_task)
+        self_heal.wf("task-replace", "--task", self_task)
         again = self_heal.wf("run", "finish", "--run", self_run, "--decision", self_decision)
         H.expect_equal(again.fact("persisted"), True, "补齐后实例必须完整持久化")
         H.check(_head_text(self_heal, f"{self_old}/task.json") is not None,
@@ -5569,7 +5569,7 @@ def h02_replaced_task_record_pending(env):
     finally:
         os.remove(hook)
     early_successor = _cursor_task_id(early, early_run)
-    early.wf("task-abandon", "--task", early_task)
+    early.wf("task-replace", "--task", early_task)
     H.check(_head_text(early, f"{_archived_record_rel(early, early_task)}/task.json") is not None,
             "先恢复的旧任务记录必须入库")
     _instance_task_flow(
@@ -6121,24 +6121,24 @@ def h06_replacement_navigation(env):
     _no_terminate(project.wf("status", "--task", task_id).next, "status --task")
     run_view = project.wf("status", "--run", run_id)
     _no_terminate(run_view.next, "status --run")
-    H.check("task-abandon" in (run_view.next or ""),
+    H.check("task-replace" in (run_view.next or ""),
             f"status --run 应先指向原操作续做，实际 {run_view.next!r}")
     # `gate --run` 的门禁结论仍按游标任务的阶段事实给（S 还没批准），这里只核它不把
     # 关系判错：既不说"终止"，也把未闭合的子记录作为事实列出。
     gate = project.wf("gate", "--due", "before_archive", "--run", run_id, expect=None)
     _no_terminate(gate.next, "gate --run")
-    H.check("task-abandon" in json.dumps(gate.facts, ensure_ascii=False),
+    H.check("task-replace" in json.dumps(gate.facts, ensure_ascii=False),
             f"gate --run 必须列出未闭合子记录的原操作续做：{gate.text()[:800]}")
     ready = project.wf("ready")
     _no_terminate(ready.next, "ready")
     advance = project.wf("run", "advance", "--run", run_id, expect=None)
     _no_terminate(advance.next, "run advance")
     if advance.code != "WF_OK":
-        H.check("task-abandon" in json.dumps(advance.facts, ensure_ascii=False),
+        H.check("task-replace" in json.dumps(advance.facts, ensure_ascii=False),
                 f"推进应点名原操作续做：{advance.text()[:800]}")
 
     # 合法恢复后：下一步是继任者的当前阶段（不是终止）。
-    project.wf("task-abandon", "--task", task_id)
+    project.wf("task-replace", "--task", task_id)
     old_view = project.wf("status", "--task", task_id)
     H.check(successor_id in (old_view.next or ""),
             f"旧任务的下一步应指向继任者，实际 {old_view.next!r}")

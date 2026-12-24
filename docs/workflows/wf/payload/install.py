@@ -1716,7 +1716,7 @@ def upgrade_prerequisites(target):
     判据字段集（机制稿 §10.4 升级前置段）：
     - 活动任务 task.json {status, paused, suspended, handoff.wip}：
       非 archived 记录须 status==not_started 或 paused==true（suspended 只是附加标记，不把已暂停读成未暂停）；
-      handoff.wip 存在且 resolved 为空 ⇒ 未处置 ⇒ 阻断（wip_paths 是唯一语义实现）；
+      handoff.wip 存在且 resolved 为空 ⇒ 未处置 ⇒ 阻断（只读当前字段 paths）；
       记录不可读 ⇒ 阻断（含路径与原因）。
     - 实例 workflow-runs {terminal, paused}：terminal==null 须 paused==true；不可读即阻断。
     返回 (problems, wip_facts)；problems 只作应用前置，预览只报事实。
@@ -1747,12 +1747,14 @@ def upgrade_prerequisites(target):
             wip = handoff.get("wip")
             if isinstance(wip, dict) and not wip.get("resolved"):
                 paths = [item.get("path") if isinstance(item, dict) else str(item)
-                         for item in (wip.get("paths") or wip.get("wip_paths") or [])]
-                problems.append({"reason": "handoff wip unresolved",
-                                 "path": os.path.relpath(record_path, target),
-                                 "wip_paths": [p for p in paths if p],
-                                 "exit": "先处置保留 WIP（提交/反向修正/承接）再重跑 upgrade 预览"})
-                wip_facts.append({"task": record.get("id"), "paths": [p for p in paths if p]})
+                         for item in (wip.get("paths") or [])]
+                paths = [p for p in paths if p]
+                if paths:
+                    problems.append({"reason": "handoff wip unresolved",
+                                     "path": os.path.relpath(record_path, target),
+                                     "wip_paths": paths,
+                                     "exit": "先处置保留 WIP（提交/反向修正/承接）再重跑 upgrade 预览"})
+                    wip_facts.append({"task": record.get("id"), "paths": paths})
     runs_dir = os.path.join(target, ".wf", "workflow-runs")
     if os.path.isdir(runs_dir):
         for name in sorted(os.listdir(runs_dir)):

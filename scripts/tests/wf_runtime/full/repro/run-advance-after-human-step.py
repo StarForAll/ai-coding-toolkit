@@ -177,12 +177,11 @@ def check():
     # ---- 场景 C：任务已异常归档 → 出口必须是实例层可执行动作 ----
     if not problems and build_task:
         abandon = os.path.join(root, "abandon.json")
-        json.dump([dict(F.decision([build_task], "abandon"), reason="放弃该步骤")],
+        json.dump([dict(F.decision([build_task], "abandon"), task=build_task,
+                        reason="放弃该步骤")],
                   open(abandon, "w"), ensure_ascii=False)
-        disposition = os.path.join(root, "disposition.json")
-        json.dump({"changes": []}, open(disposition, "w"), ensure_ascii=False)
         rc, payload = H.cli(project, ["task-abandon", "--task", build_task, "--decision", abandon,
-                                      "--disposition", disposition, "--json"],
+                                      "--json"],
                             sid=SID, inputs={"generation": H.generation(project)})
         if rc != 0:
             raise H.Precondition(f"task-abandon 失败：{(payload or {}).get('code')} {(payload or {}).get('facts')}")

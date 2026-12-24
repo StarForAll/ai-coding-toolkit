@@ -21,11 +21,13 @@ OLD = '    if decision.get("object_digest") not in accepted:'
 NEW = '    if False:  # 注入：不核摘要'
 
 
-def _decision(path, subject, digest, touch_paths=("pkg/**",)):
-    json.dump([{"source": "human", "at": "2026-11-30T00:00:00.000000Z",
-                "subject": subject, "object_digest": digest, "choice": "替换",
-                "reason": "换人重做", "touch_paths": list(touch_paths)}],
-              open(path, "w"), ensure_ascii=False)
+def _decision(path, subject, digest, touch_paths=("pkg/**",), task=True):
+    entry = {"source": "human", "at": "2026-11-30T00:00:00.000000Z",
+             "subject": subject, "object_digest": digest, "choice": "替换",
+             "reason": "换人重做", "touch_paths": list(touch_paths)}
+    if task is not None:
+        entry["task"] = task if isinstance(task, str) else subject[0] if isinstance(subject, list) and subject else task
+    json.dump([entry], open(path, "w"), ensure_ascii=False)
 
 
 def _find_task(project, task_id):
@@ -78,7 +80,7 @@ def check():
 
     problems = []
     path = os.path.join(root, "wrong-subject.json")
-    _decision(path, ["替换"], digest)
+    _decision(path, ["替换"], digest, task=None)
     rc, payload = run(["task-replace", "--preview"], path)
     if rc == 0 or (payload or {}).get("code") != "WF_APPROVAL_MISSING":
         problems.append(f"错误 subject 的预览未拒：rc={rc} code={(payload or {}).get('code')}")
@@ -158,7 +160,8 @@ def check():
         if "task.json" not in files:
             continue
         rec = json.load(open(os.path.join(path, "task.json"), encoding="utf-8"))
-        if rec.get("id") != task2 and rec.get("rework_of") is None:
+        if (rec.get("id") != task2 and rec.get("rework_of") is None
+                and rec.get("status") != "archived"):
             live.append(rec.get("id"))
     if len(live) != 1:
         problems.append(f"活动区继任者不是 1 个：{live}")

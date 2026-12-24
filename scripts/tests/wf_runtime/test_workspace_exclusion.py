@@ -92,6 +92,16 @@ class WorkspaceExclusionTest(unittest.TestCase):
         records.write_json(path, payload or _declaration([".unipi/state.json"]))
         return scope.load_exclusion_declarations(str(path))
 
+    def test_dynamic_route_literal_path_is_accepted_with_root(self):
+        route = self.root / "app" / "items" / "[id]" / "page.tsx"
+        route.parent.mkdir(parents=True, exist_ok=True)
+        route.write_text("export default function Page() { return null }\n", encoding="utf-8")
+        path = Path(self._decl_dir.name) / "exclusion.json"
+        records.write_json(path, _declaration(["app/items/[id]/page.tsx"]))
+        entries, problems = scope.load_exclusion_declarations(str(path), root=self.root)
+        self.assertEqual(problems, [])
+        self.assertEqual(entries[0]["path"], "app/items/[id]/page.tsx")
+
     def test_without_declaration_unrelated_foreign_stays_out_of_delivery(self):
         """2026-12-02 人裁：无关外来改动默认忽略；不进交付面（端到端回显见
         `full/repro/check-exclusion-persists.py` 的第一段）。"""

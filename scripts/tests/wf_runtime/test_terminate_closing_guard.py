@@ -58,18 +58,44 @@ class ClosingConflictTest(unittest.TestCase):
         self.assertIn("closed by another entry", conflict.get("reason"))
 
     def test_same_plan_is_accepted_for_reentry(self):
+        entries = _entries({TASK_A: "abandon", TASK_B: "keep"})
         run = _run(closing={"mode": "abnormal", "at": "t1",
-                            "task_dispositions": {TASK_A: "abandon", TASK_B: "keep"}})
-        self.assertIsNone(runs._closing_conflict(
-            run, _entries({TASK_A: "abandon", TASK_B: "keep"})))
+                            "plan": runs._terminate_plan_identity(entries)})
+        self.assertIsNone(runs._closing_conflict(run, entries))
 
     def test_different_plan_is_rejected(self):
+        recorded = _entries({TASK_A: "keep"})
+        submitted = _entries({TASK_A: "abandon"})
         run = _run(closing={"mode": "abnormal", "at": "t1",
-                            "task_dispositions": {TASK_A: "keep"}})
-        conflict = runs._closing_conflict(run, _entries({TASK_A: "abandon"}))
-        self.assertEqual(conflict.get("recorded"), {TASK_A: "keep"})
-        self.assertEqual(conflict.get("submitted"), {TASK_A: "abandon"})
+                            "plan": runs._terminate_plan_identity(recorded)})
+        conflict = runs._closing_conflict(run, submitted)
+        self.assertEqual(conflict.get("changed_tasks"), [TASK_A])
         self.assertIn("different plan", conflict.get("reason"))
+
+    def test_missing_plan_identity_is_rejected_without_guessing(self):
+        run = _run(closing={"mode": "abnormal", "at": "t1",
+                            "task_dispositions": {TASK_A: "abandon"}})
+        conflict = runs._closing_conflict(run, _entries({TASK_A: "abandon"}))
+        self.assertIn("no fixed plan identity", conflict.get("reason"))
+        self.assertIn("inspect", " ".join(conflict.get("exits") or []))
+
+
+class ClosingPlanRebuildTest(unittest.TestCase):
+    def test_plan_rebuilds_the_same_disposition_and_decision(self):
+        decision = {"task": TASK_A, "choice": "放弃", "reason": "放弃任务"}
+        entries = {TASK_A: {"disposition": "abandon", "reason": "终止实例",
+                            "decision": decision, "wip": {"changes": []}}}
+        recovered = runs._terminate_plan_from_closing(
+            {"mode": "abnormal", "plan": runs._terminate_plan_identity(entries)})
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(recovered[0]["decision_ref"], decision)
+        self.assertEqual(recovered[0]["disposition"], {"changes": []})
+
+    def test_missing_plan_is_not_guessed_from_legacy_fields(self):
+        self.assertIsNone(runs._terminate_plan_from_closing(
+            {"mode": "abnormal",
+             "decision": [{"task": TASK_A, "choice": "放弃"}],
+             "task_dispositions": {TASK_A: "abandon"}}))
 
 
 class FinishClosingBlockTest(unittest.TestCase):

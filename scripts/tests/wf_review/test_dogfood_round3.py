@@ -248,7 +248,7 @@ class HelpConsistencyTest(unittest.TestCase):
         self.assertNotIn("五类", source)
         for action in authorize.ACTIONS:
             self.assertIn(action, source)
-        self.assertIn("逐次提交授权已退役", source)
+        self.assertIn("提交授权由归档/stop/abandon", source)
 
     def test_replan_help_matches_domain(self):
         source = json.dumps(cli.COMMAND_HELP["task-replan"], ensure_ascii=False)
@@ -561,7 +561,7 @@ class Round5ReviewFixesTest(unittest.TestCase):
         self.assertIn("d:control_plane_paths", text)
         # 2026-11-23：导出通道已交付，vendor 段改指只读导出而不是手工 diff
         self.assertIn("--export-deviations", text)
-        self.assertIn("不取写权", text)
+        self.assertIn("只读导出、不暂停任务、不改安装记录", text)
 
     def test_mech_registers_preview_and_deep_merge(self):
         mech = (REPO / "docs/workflows/wf-framework-mechanism.md").read_text(encoding="utf-8")

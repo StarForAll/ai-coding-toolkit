@@ -33,9 +33,9 @@
     另一个坏条目前置阻断本任务；整段解析不可靠才整文件不可路由；
   - 命中但未策展 → `uncurated` 事实（`facts.spec.uncurated`），**不阻断**——读不读是 AI 的判断指引；
   - 已读但到期/`extracted` → 事实面，不阻断，交 Finish 人判（`spec_stale`）；
-  - 读取侧车已移除：不存在「回执文件损坏/写入失败」这一失败面。
+  - spec 只读正文、不留回执：规则有效性只核上方策展/锚点/元数据各面。
 - 项目存在规则 spec 但本任务无相关规则时：开工入口按批准触碰面用与 Check 相同的匹配重算；**通配段只推迟它自己尚未确定的路径**：触碰面里有具体路径且已命中规则时，机制把命中登记为策展事实（`curation` 条目带 `auto: true`，`facts.curation_matched` 可见），开工只核**策展与版本**；只有"含通配段且无具体命中"才不记 none、不阻塞（`facts.deferred=wildcard`，判定推迟到 Check 的实际交付路径）；Check 无实际命中不阻断，有命中自动登记策展。无通配且无命中才自动记 `curation_declared_none`（`purpose` 标 `auto`，`facts.curation_default` 可见）。
-  命中只表示**必须策展**，不等于规则适用，也不等于机制能证明你读过：读取正文是 AI 的判断指引；读全正文后判断不适用可经 `task-curate --spec <路径> --purpose "已读，不适用"` 覆写 purpose。空策展不再真空通过。
+  命中只表示**必须策展**，不等于规则适用，也不等于机制能证明你读过：读取正文是 AI 的判断指引；读全正文后判断不适用可经 `task-curate --spec <路径> --purpose "已读，不适用"` 覆写 purpose。显式 `--none` 不豁免机制算出的命中核对。
   开工 facts 的 `spec.matched` 列出命中、`spec.uncurated` 列出**命中但尚未策展**的规则（**事实，不阻断**）；纯通配命中推迟到 Check——按实际交付路径收敛后，命中且已策展的规则由机制登记；重新批准时按新面收回不再命中的自动条目；replan/同批 replan 会清除旧的
   `none` 声明（触碰面已变化）。
   **已读但到期/`extracted` 的条目是事实面**：依赖它就先核实（`spec-update` 更新 `verified_at` 并给证据），
@@ -57,7 +57,7 @@
 - enforcement: `wflib/check.py::run_check_scope` / `run_check_execute` / `run_check_finish`（执行三段）＋ `wflib/gates.py::verify_step`（锚点核验）
 - 动作：固定五步：范围核对 → 验证就绪 → 实际执行 → 双轴内部审查（判断指引见 `wf-code-review`）→ 写结果与指纹。
   验收项结论的来源按**是否挂验证 id** 分两档：挂了 `verification_ids` 的按这些验证的实际结果自动判（绿/红/输入缺失），**不需要直批**；只有空 `verification_ids` 的直接验收项才要人以 `--decision-draft`/`--decision` 给出结论（入口绑定人看过的交付摘要）；规划显式声明 `observation_allowed: true` 的项可用 `--decision` 的 `source=ai:observation` + `observation:{paths,digests}` 采纳 AI 可核观察，未声明仍只接受人签。可两段式：`--prepare` 只跑 argv 验证并存证（不要求 notes；manual 项延后），写好 notes 后 `--finalize --review-notes` 在**同一锚点/内容**下复用，不重跑；锚点/内容变即 `WF_CHECK_STALE`（人工验证在定稿按当前答复重算，不复用准备时的 not_run）。已有成果用 `--reuse <文件>` 登记。复杂任务推荐验证先行两段式（`--prepare` 取证 → 实施者自审写 notes → `--finalize --review-notes`），单段自审先行同样合法；验证结果是证据不是自审结论，自审 notes 由实施者填写并与锚点/内容绑定（设计稿 §6.5「实施/修正主体原则」）。
-- 事实面（不阻断，当步可见）：`verification_inputs.uncommitted` 列出**已声明**验证输入里未提交的部分——它们不一定随交付提交，别把这次绿当成交付提交可复现；确实依赖就把它纳入交付（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证。未声明的输入（导入模块、共享源码、被忽略 fixture）不在覆盖面，空列表不证明可独立复现。`verification_inputs.missing` 列出已声明却不在工作树的输入：对应必要验证按 `input_problems` 判未通过（脚本回退默认样本或跳过用例的 exit 0 不算通过）；其他独立验证可以继续。重复失败计数/阈值提醒已于 2026-12-21 退役；AI 直接看失败轨迹判断是否重复试同一假设，需要时 `task-retrospect`。
+- 事实面（不阻断，当步可见）：`verification_inputs.uncommitted` 列出**已声明**验证输入里未提交的部分——它们不一定随交付提交，别把这次绿当成交付提交可复现；确实依赖就把它纳入交付（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证。未声明的输入（导入模块、共享源码、被忽略 fixture）不在覆盖面，空列表不证明可独立复现。`verification_inputs.missing` 列出已声明却不在工作树的输入：对应必要验证按 `input_problems` 判未通过（脚本回退默认样本或跳过用例的 exit 0 不算通过）；其他独立验证可以继续。AI 直接看失败轨迹判断是否重复试同一假设，需要时 `task-retrospect`。
 - 出口：范围越界 `WF_SCOPE_VIOLATION`；检查失败 `WF_CHECK_FAILED`；对象变化 `WF_CHECK_STALE`。
 
 ### task.tdd-verified [required · repeatable]
@@ -91,7 +91,7 @@
 ### task.retrospective-done [optional]
 
 - 时点：任意；由 AI 按实际轨迹判断是否值得回看（有返工也不强制）。
-- enforcement: `wflib/tasks.py::cmd_task_retrospect`（写入）＋ `wflib/gates.py::retrospective_triggers`（只读事实，不再作为门禁）。
+- enforcement: `wflib/tasks.py::cmd_task_retrospect`（写入）＋ `wflib/gates.py::retrospective_triggers`（只读事实，不作门禁）。
 - 动作：选择复盘时记录一条结论与必要引用；机械修复类返工可只写“不需要复盘 + 理由”，不要求长文或逐条覆盖。
 - 出口：不阻断归档；复盘后新增事实形成新期次。
 

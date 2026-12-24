@@ -1657,8 +1657,8 @@ for run, path in runs_mod.iter_runs(root):
 
 **Contract**：
 
-- **构建期文档一致性**：`python3 scripts/validate-wf-docs.py` 必须绿。它核对文档命令名在 `COMMAND_HELP`/命令表内、每个 `[required]` 步骤有 `enforcement:` 行、`states.json` 不引用退役身份码、工作流/技能/帮助不把退役概念（`writer.json`、`session-bindings`、旧报告协议 `wf-review-v1`、旧份数默认等）当现行行为、已知漂移（`task-abandon` 锁内提交、默认要两份、报告未到齐不得判定、spec 必须读全等）不回流；`COMMAND_HELP` 不得再教 `facts.receipt`/读取留痕/`debug-ruling`/`last-object` 等退役键。
-- **`bind` 已删除**：CLI/help/流程/skill 不再有 `bind`；`status/ready` 不回显 `last_object`；旧 `session-bindings` 只读为历史提示。`task-new`/`run create`/`definition prepare` 的创建身份不变。
+- **构建期文档一致性**：`python3 scripts/validate-wf-docs.py` 必须绿。它核对文档命令名在 `COMMAND_HELP`/命令表内、每个 `[required]` 步骤有 `enforcement:` 行、`states.json` 不引用退役身份码、工作流/技能/协议与模板文本/帮助不把退役概念（`writer.json`、`session-bindings`、旧份数默认等）当现行行为、已知漂移（`task-abandon` 锁内提交、默认要两份、报告未到齐不得判定、spec 必须读全等）不回流；`COMMAND_HELP` 不得教 `facts.receipt`/读取留痕/`debug-ruling`/`last-object` 等退役键。投放面（workflow/skill/协议与模板文本/COMMAND_HELP）的历史墓碑叙述与退役专属标识由严格机检报错，不按行豁免“退役/不读/不再/历史”；作者侧设计稿历史否定句与 `.py` 注释可豁免，作者侧历史只留在 `docs/workflows/wf/analysis/` 与既有作者侧材料。并行/显式对象五处副本（`session-flow`、`wf-continue`、`wf-start`、`wf-finish`、`quick-reference`）另由 `_check_parallel_copies` 正向机检同一组关键断言与非 owner 指向 `wf-continue`「工作习惯」的指针（完整论述只在 `wf-continue`）。
+- **`bind` 已删除**：CLI/help/流程/skill 不再有 `bind`；`status/ready` 不回显 `last_object`；投放面不写 `session-bindings` 文件名或残留不读类墓碑句，只写显式对象当前规则。`task-new`/`run create`/`definition prepare` 的创建身份不变。
 - **`enable` 纯 doctor**：不写/不返回 `activation`；`_needs_activation` 与 `ACTIVATION_EXEMPT` 已删。写命令只要求显式对象。
 - **spec 读取侧车已移除**：不写 `.wf/.runtime/spec-reads/`；`spec --file` 纯读；`task.spec-loaded` 只核策展命中、已策展内容与锚点一致、已策展元数据可解析。结构化规则（`check`/active `clauses`）按实质摘要比较，排版/正文标题变化不阻断；未策展的具体命中是事实，Check 按实际交付路径自动登记策展；显式 `--none` 与命中冲突仍阻断。**非法 glob 按条失效**：`spec.match` 的 `kind=path` 只进 `path_warnings`，合法路径继续参与匹配；`spec --matched` 不因路径坏条目阻断，Check 不把它当门禁。**元数据坏**才区分：`matches=true` 或已策展 → 阻断；无关 → 只进 `unparsed` warning。显式 `--none` 与后来命中冲突也阻断（不是 warning）。`WF_SPEC_INCOMPLETE` 的默认出口必须给可执行修复：修 frontmatter、`task-curate` 刷新或 Finish 人判，不再写“分批读取全文”。
 - **debug 倍数/裁定已退役**：`debug_pending` 只回显 `{verification_id, failures}`；不解析 `debug-ruling`、不计算倍数/覆盖、不自动触发复盘。复盘触发只保留返工/审查 fail；调试判断归 `wf-diagnosing-bugs`。
@@ -1670,7 +1670,8 @@ for run, path in runs_mod.iter_runs(root):
 | 条件 | 结果 |
 |---|---|
 | `validate-wf-docs.py` 报旧默认/旧锁口径/退役码 | 非零退出，必须修文档或帮助 |
-| 文档再引入 `bind`/`last_object`/`spec-reads` | 构建期校验或 `rg` 检查失败 |
+| 投放面再引入墓碑句（含“已退役但给出即拒”混写行）/`bind`/`last_object`/`spec-reads` | 构建期 `validate-wf-docs.py` 校验失败 |
+| 五处并行副本任一处缺关键断言或 `wf-continue` 指针 | `validate-wf-docs.py` 报告文件名与缺失断言并非零退出 |
 | `review-launch` 请求带旧 `reviewers`/`slots` | 旧字段接受但忽略；不据此建槽/分配身份，新轮 `slots=[]`，报告文件名即身份，按实际到达的报告判定 |
 | `task-check` 命中未策展 | 自动登记策展；显式 `--none` 冲突才阻断 |
 | 结构化规则只改正文/标题空格 | 实质摘要不变，不阻断 |
@@ -1731,7 +1732,7 @@ for run, path in runs_mod.iter_runs(root):
 
 - **指引与实现相反时以实现为准**：`wf-continue`/`control-flow` 曾教「replan 后重开工会把本任务交付记成
   preexisting」，而 `task-start` 复用首次 `entry_snapshot`。修法是删错误断言，不是改实现；多副本只留
-  「一句判断 + 指针」，同一具体断言只在实现行为处写一次（五处同批对齐的例外已实测漂移）。
+  「一句判断 + 指针」，同一具体断言只在实现行为处写一次（五处同批对齐现由 `validate-wf-docs.py` 正向关键断言机检锁定）。
 - **机制算得出的绑定字段不再让 AI 转写**：TDD 红/绿引用就是 `verification_id`，`--review-notes-draft`
   按历史失败运行预填；AI 只写断言、失败原因与四性质。新增「让 AI 填机制已知事实」的字段前先答
   「为什么不能预填」。
@@ -2040,8 +2041,8 @@ for run, path in runs_mod.iter_runs(root):
   本次就因此漏掉 `test_w4_upgrade` 的旧文案断言与 `test_cli_exit_accuracy` 的旧子命令断言。
 - **退役词检查要覆盖发行面与运行时文案**：设计/机制稿之外，`payload/protocol/*.json`、`payload/workflows/*.md`、
   `payload/skills/*/SKILL.md`、`wflib/*.py` 与安装/维护脚本里的 `definition prepare`/`预览令牌`/`终端令牌` 同样要拦
-  （`validate-wf-docs.py` 的 `_check_retired_release_terms`；历史注释按行内“退役/legacy/历史”豁免）。机制稿 §13 是历史附录，
-  旧命令/旧确认物只允许出现在那里。
+  （`validate-wf-docs.py` 的 `_check_retired_release_terms`；作者侧 `.py` 代码行按行内“退役/legacy/历史”豁免，
+  投放 `.md` 与协议 JSON 不豁免）。旧机制历史与旧命令/旧确认物只留在作者侧修订记录（如 `docs/workflows/wf/analysis/revisions-mechanism.md`）与作者侧设计/机制正文。
 - **机检要自报新增覆盖**：`validate-wf-design.py` 新增的退役句/所有权/索引短语检查必须出现在 OK 输出里，
   并配注入用例（触发即红、不触发即绿）。改设计稿/索引后同批刷新机制稿 §0.1 的输入摘要，不靠 `--update` 自动洗掉失败。
 
