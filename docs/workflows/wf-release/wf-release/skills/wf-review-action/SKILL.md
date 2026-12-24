@@ -57,7 +57,7 @@ disable-model-invocation: false
 - **误报写 `invalid`**（不是 `rejected`、也不是 `resolved`），并在 `reason` 里写明性质（经复核认定误报，
   无需改代码），复核侧 `finding_review.check` 写 `disputed`；`resolved` 需要修复侧证据（`v:`/`p:`/`d:`），
   `invalid` 不需要修复证据、但需要 `disputed` 复核与理由。
-- 只写 `resolved`/`invalid`/`deferred`/`rejected`；旧值 `accepted`/`amended` 明确拒绝。
+- 只写 `resolved`/`invalid`/`deferred`/`rejected`；`accepted`/`amended` 明确拒绝。
   不要用"驳回"表达“我不同意”——那不会关闭，机制也不追溯翻转历史。
 - 复核人必填；**reviewer 报告的 finding 不得由它自己复核**（同一份报告不能自证）。**例外：主会话自己提的
   `main_findings` 可以由主会话自己复核关闭**（署名是自报字段，逼它换名只是剧场；2026-12-08）（校验细节见 `wf help review-decide`
@@ -125,9 +125,9 @@ disable-model-invocation: false
 
 | 项 | 值 |
 |---|---|
-| 来源 | 本仓库曾有的全局 `skills/multi-cli-review-action`（一次性适配源；已退役并移除，非当前路径，不以路径作基线） |
+| 来源 | 本仓库一次性适配源 `skills/multi-cli-review-action`（非当前路径，不以路径作基线） |
 | 许可 | 跟随本仓库（内部私有源，无第三方 NOTICE 义务；上游为同作者资产） |
-| 基线 | 适配基线＝退役前该源文件的内容摘要 `sha256:e882c998793825b2290354005f3081a7661086648a7ac0ee1379cfde6d86186a`；本副本为唯一发行件，上游改动不自动流入 |
+| 基线 | 适配基线＝该源文件最终适配版本的内容摘要 `sha256:e882c998793825b2290354005f3081a7661086648a7ac0ee1379cfde6d86186a`；本副本为唯一发行件，上游改动不自动流入 |
 | 差异 | 只读指定轮次并先汇总后决策，写回 dispositions 而非直接改记录 |
 | 最近正例 | 2026-11-03 全链路实测：两异种 reviewer 的两份报告按轴汇总、主会话写五轴复核后，把处置写成 `--plan` 的 dispositions 元素，`review-decide` 据此判 pass（authoring 任务记录不随发行投放，此处为摘要复述） |
-| 最近反例 | 同次实测：主会话复核缺失时 `review-decide` **拒绝输入、不产生 verdict**；同一 CLI 出两份报告只标 `duplicate_reporter` 并照常判定（2026-12-08：独立性交人判断，旧口径的"拒判"已退役；R12 起正文的 `reviewer-id`/`source-cli` 自述不再核对，身份只来自文件名）；把汇总与决策混写会让判定无法回溯到具体报告 |
+| 最近反例 | 同次实测：主会话复核缺失时 `review-decide` **拒绝输入、不产生 verdict**；同一 CLI 出两份报告只标 `duplicate_reporter` 并照常判定（独立性交人判断）；正文的 `reviewer-id`/`source-cli` 自述不参与核对，报告身份只来自文件名；把汇总与决策混写会让判定无法回溯到具体报告 |

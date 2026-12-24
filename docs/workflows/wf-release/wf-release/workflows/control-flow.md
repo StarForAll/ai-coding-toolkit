@@ -63,7 +63,7 @@
 - 时点：暂停动作结束
 - enforcement: `wflib/tasks.py::cmd_task_pause`
 - 动作：记暂停与待处理原因；不改变对象身份。未完成的业务操作（archive/stop/task-abandon）由任务记录里的独立操作计划 `pending_operation` 保存，暂停、恢复、状态查询与重新 Check 不会覆盖它（`task-pause`/`task-resume` 保留原动作，`task-check`/`archive`/`stop` 明确指向原恢复入口）。`spec-update` 的局部恢复计划独立保存在任务记录中，不进入任务级 `pending_operation`，不阻断 `task-check`/`stop`/暂停/恢复；归档预览会显示它，正式归档前必须先完成或经人明确放弃任务；同一变更重入时按预期后像跳过已完成步骤、前像才应用。恢复后同一决定仍消费首次固定内容并重新核实动态条件；需要改变内容或范围时，在副作用尚未落地前给出明确的新决定。
-- 出口：写权不再是前置（2026-12-04 人裁；2026-12-05 写权退役）：任何会话带 `--task <id>` 都能暂停/恢复该对象，不需要先绑定；
+- 出口：任何会话带显式 `--task <id>` 都能暂停/恢复该对象（不要求绑定前置）；
   两个会话同时归档时，同一对象的记录读写与目录移动由对象级锁串行（项目级 `.wf-lock` 负责维护/跨对象排他；对象操作持共享锁），业务/记录提交由 git 自身串行且在锁外；
   撞上 git `index.lock` 时按 `WF_PERSISTENCE_FAILED` 幂等重入归档即可，不要删锁或手工提交。
   真正的出口是暂停态本身（`WF_SEMANTIC_DECISION`）与内容/前置已变（复评或回 Plan）。
@@ -72,7 +72,7 @@
 
 - 时点：收工动作结束
 - enforcement: `wflib/tasks.py::stop_work`
-- 动作：人给收工选择（commit/keep/reverse/transfer）后记录真实 WIP 并暂停；一次可同时给提交子集与保留子集——每个 `choice=commit` 条目的 `subject` 是该条提交子集与内容绑定（逐次提交授权已退役，条目本身即去向授权），`choice=keep` 条目的 `subject` 是保留子集（`handoff.wip.paths` 记 keep 组）；顺序无关。单独 `reverse`/`transfer` 是整任务去向（记移交路径 + `resolved.evidence.transferred_to`）。两组不得重叠或遗漏。形状以 `wf help stop` 为准。
+- 动作：人给收工选择（commit/keep/reverse/transfer）后记录真实 WIP 并暂停；一次可同时给提交子集与保留子集——每个 `choice=commit` 条目的 `subject` 是该条提交子集与内容绑定（条目本身即去向与提交授权），`choice=keep` 条目的 `subject` 是保留子集（`handoff.wip.paths` 记 keep 组）；顺序无关。单独 `reverse`/`transfer` 是整任务去向（记移交路径 + `resolved.evidence.transferred_to`）。两组不得重叠或遗漏。形状以 `wf help stop` 为准。
 - 首次提交核对 `stop --draft` 中提交条目的 `subject` 和 `object_digest`。收到 `WF_PREVIEW_STALE` 时重新展示待提交内容并取得新授权。
 - 出口：去向未落实/分组重叠或遗漏 → `WF_WORKSPACE_UNRESOLVED`；旧 WIP 未显式覆盖 → `WF_SEMANTIC_DECISION`；
   提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=stop.wip`，按 `facts.exits` 重入同一 `stop`——提交按精确路径幂等）。
@@ -84,7 +84,7 @@
 
 - 时点：归档动作结束（含提交步骤）
 - enforcement: `wflib/tasks.py::cmd_archive`
-- 动作：预检与核对已展示决定 → 业务提交 → 写终态、移动目录与记录组提交 → 只读核对；`persist_pending` 表示提交尚未完成。首次应用与业务未落地重试都必须核对 `finish.object_digest` 是否仍对应当前 Check 锚点与固定提交内容（失败历史不赋予旧决定额外授权；输入变化重检后旧决定按 `WF_PREVIEW_STALE` 拒绝，须重新出草稿请人确认）。`finish` 的 `object_digest` 必须取 `archive --draft` 的预填值（缺/空/不符即拒，不得省略或手改）；逐次提交授权已退役，finish 决定绑定的 `commit_contents`（提交路径与内容身份）即授权提交；归档决定只接受 finish 条目（`commit` 条目已退役，给出即 `WF_RECORD_INVALID`）。业务段已真实落地后只执行剩余固定记录后置，不重复业务提交、不再要求当前业务内容重新通过；此时仅凭持久化事实即可用 `archive --task <id>` 续做（消费记录里的 `finish_decision`/`commit_grants`/固定计划与记录组，不依赖原临时草稿）。业务未落地时状态/`next` 明确给出所需材料：原归档决定文件 `--decision <原决定>` 或原草稿 `--from-draft <原草稿>`（`--quote`/`--source` 可选）。
+- 动作：预检与核对已展示决定 → 业务提交 → 写终态、移动目录与记录组提交 → 只读核对；`persist_pending` 表示提交尚未完成。首次应用与业务未落地重试都必须核对 `finish.object_digest` 是否仍对应当前 Check 锚点与固定提交内容（失败历史不赋予旧决定额外授权；输入变化重检后旧决定按 `WF_PREVIEW_STALE` 拒绝，须重新出草稿请人确认）。`finish` 的 `object_digest` 必须取 `archive --draft` 的预填值（缺/空/不符即拒，不得省略或手改）；finish 决定绑定的 `commit_contents`（提交路径与内容身份）即授权提交；归档决定只接受 finish 条目（给出 commit 条目即 `WF_RECORD_INVALID`）。业务段已真实落地后只执行剩余固定记录后置，不重复业务提交、不再要求当前业务内容重新通过；此时仅凭持久化事实即可用 `archive --task <id>` 续做（消费记录里的 `finish_decision`/`commit_grants`/固定计划与记录组，不依赖原临时草稿）。业务未落地时状态/`next` 明确给出所需材料：原归档决定文件 `--decision <原决定>` 或原草稿 `--from-draft <原草稿>`（`--quote`/`--source` 可选）。
   replan 后重入**沿用首次开工快照**，本任务已写、未提交的交付不会被记成 `preexisting`；只有开工前已存在且内容未变的面内路径才需要 `--include-preexisting`（会一并提交原有改动）。若只是验证命令/包标记的机械修正，入口提议的 complex 可用 `plan.downgrade` + 人签说明“验收语义未变”。
   提交前把另一个在途任务的**同一路径**待交付情况作为 `touch_overlap` 事实回显；不阻断归档，
   也不把单边越面写入当成冲突（那是对方 Check 的职责）。其他受控 wf 任务的提交只作
@@ -101,5 +101,5 @@
 
 - 时点：单任务放弃动作结束
 - enforcement: `wflib/tasks.py::cmd_task_abandon`
-- 动作：保存停止决定与逐项去向后异常归档；未落实去向不结案。决定必须唯一绑定当前任务：首条 `choice=放弃` 必须带结构化 `task` 且等于当前任务（缺/指向别任务按 `WF_RECORD_INVALID` 拒绝，零业务变化）；`subject` 只是人读线索。`--disposition` 的每个待处置实际路径必须恰有一条去向（`commit|reverse|transfer|retain`；路径按仓库相对规范化，`./a` 与 `a` 是同一实际路径，重复/glob 重叠都拒绝），不得缺失去向；`commit` 去向由 disposition 本身授权：`--draft` 的 `disposition_draft` 带**预览时**的逐路径内容身份（`{preview_digest, contents, changes}`），正式入口只消费与核对这份身份并在首个副作用前按"提交/已落地/变化需重确认/消失需重确认"逐路径给结论，不得按当前工作树重新生成授权依据（逐次提交授权已退役；**commit 授权条目也已退役**：给出即 `WF_RECORD_INVALID`，内容身份只由去向承载）。决定以结构化 `task` 绑定对象（草稿预填，缺该字段即输入不成立）；`subject` 只是人读线索，可自由引用别的对象，不参与对象判定。同一路径同时给 `commit` 与 `retain`（或其它非 commit 去向）按 `WF_RECORD_INVALID` 拒绝，不产生业务提交或虚假保留记录。`disposition.pending` 非空时按未落实项在首个写入/提交前拒绝（零副作用）。允许部分路径 commit、其余明确 retain（或已实际反向/移交）的合法组合，且不强迫未提交路径一律提交。所有去向/授权/共享引用/固定记录文件/暂存冲突/归档目标碰撞在首个副作用前核完；相同业务语义经 `task-abandon`、`task-replace` 与 `run terminate` 共用同一实现与内容核验；`task-replace` 在创建继任者、重连下游或修改实例映射前先跑同一预检，未通过不建继任者、不改游标。
+- 动作：保存停止决定与逐项去向后异常归档；未落实去向不结案。决定必须唯一绑定当前任务：首条 `choice=放弃` 必须带结构化 `task` 且等于当前任务（缺/指向别任务按 `WF_RECORD_INVALID` 拒绝，零业务变化）；`subject` 只是人读线索。`--disposition` 的每个待处置实际路径必须恰有一条去向（`commit|reverse|transfer|retain`；路径按仓库相对规范化，`./a` 与 `a` 是同一实际路径，重复/glob 重叠都拒绝），不得缺失去向；`commit` 去向由 disposition 本身授权：`--draft` 的 `disposition_draft` 带**预览时**的逐路径内容身份（`{preview_digest, contents, changes}`），正式入口只消费与核对这份身份并在首个副作用前按"提交/已落地/变化需重确认/消失需重确认"逐路径给结论，不得按当前工作树重新生成授权依据（**不附 commit 授权条目**：给出即 `WF_RECORD_INVALID`，提交内容身份只由去向承载）。决定以结构化 `task` 绑定对象（草稿预填，缺该字段即输入不成立）；`subject` 只是人读线索，可自由引用别的对象，不参与对象判定。同一路径同时给 `commit` 与 `retain`（或其它非 commit 去向）按 `WF_RECORD_INVALID` 拒绝，不产生业务提交或虚假保留记录。`disposition.pending` 非空时按未落实项在首个写入/提交前拒绝（零副作用）。允许部分路径 commit、其余明确 retain（或已实际反向/移交）的合法组合，且不强迫未提交路径一律提交。所有去向/授权/共享引用/固定记录文件/暂存冲突/归档目标碰撞在首个副作用前核完；相同业务语义经 `task-abandon`、`task-replace` 与 `run terminate` 共用同一实现与内容核验；`task-replace` 在创建继任者、重连下游或修改实例映射前先跑同一预检，未通过不建继任者、不改游标。
 - 出口：错误对象决定/重复去向/提交与保留冲突 → `WF_RECORD_INVALID`；去向未覆盖或反向/承接尚未实际落实 → `WF_WORKSPACE_UNRESOLVED`；去向要求提交但授权未覆盖 → `WF_COMMIT_NOT_AUTHORIZED`（零提交、可补授权或改 retain 后重入）；授权摘要过期 → `WF_PREVIEW_STALE`；提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=abandon.changes|abandon.record`，按 `facts.exits` 重入同一 `task-abandon` 续做；提交按精确路径幂等）；改动去向提交与 `stop` 的 commit 去向一样必须携带固定内容身份，pre-commit 改写/夹带时从分支退回、HEAD 不前移、索引恢复且不写完成状态；同一决定重放不自动提交被拒内容，恢复原字节或由人给新决定后才推进；操作计划跨暂停/恢复等普通动作保留。业务段已落地、只剩记录组时按回显续做（不重复业务提交）；业务未落地的重试需原决定与去向材料。分支策略拒绝回退时违规提交留在历史，任务记录保存 `commit_failure`，重入/克隆/实例推进不重新认定成功，按 `inspect` 人工处置后重新核实；人恢复授权/基线内容并经当前内容核实后可继续，历史事实保留；只报告退出完成，不报告验收通过。

@@ -11,7 +11,7 @@ user-invoked: true
 > 定义/实例的完整步骤见 `.wf/workflows/instance-flow.md` 与 `wf help definition`/`wf help run`。
 > 本 skill 只负责“选对象 + 走对象的第一步”，不批准规划、不 Check、不归档。
 
-仅由人显式调用生效。安装/Git/平台事实由 `status` 只读报告；Trellis 迁移只在首次接入（initialize/bootstrap）任务一次性处理，完成后普通任务不再检测。写命令只认显式 `--task`/`--run`，没有写权/绑定/代次前置。
+仅由人显式调用生效。安装/Git/平台事实由 `status` 只读报告；Trellis 迁移只在首次接入（initialize/bootstrap）任务一次性处理，完成后普通任务不再检测。写命令只认显式 `--task`/`--run` 作为对象前置。
 
 ## 1. 启用不是前置
 
@@ -22,7 +22,7 @@ user-invoked: true
 
 ## 2. 选对象
 
-- 新任务：直接 `task-new`（`kind`/`title`/`template` 见 `wf help task-new`）。不需要绑定；没有 `bind` 命令。
+- 新任务：直接 `task-new`（`kind`/`title`/`template` 见 `wf help task-new`），对象只由返回的任务 id 给出。
 - 既有任务：直接带 `--task <id>`；可先 `wf ready` 看候选与阻断，它给出可执行入口。
 - 上一件事刚归档、接着做下一件：直接 `task-new`，不需要另开终端或换会话身份。
 - 维护事实由 `status` 回显，详细回执可用 `inspect` 核对。
@@ -57,7 +57,7 @@ user-invoked: true
 
 ## 7. 工作习惯与纪律
 
-- 写命令一律带显式 `--task <id>`；不同聊天各带各的 id，不共享默认指针。`status` 不带 `--task` 列活动任务。
+- **并行与显式对象**：对象只由**显式 `--task/--run`** 给出、不设默认对象；多会话并行时各会话各带各的显式对象 id，同一对象也可由多个会话接续处理（对象不独占）；同一对象记录写由对象级锁串行化、不同对象可并行，维护/跨对象操作用项目级 `.wf-lock` 排他。完整口径见 `wf-continue`「工作习惯」。`status` 不带 `--task` 列活动任务。
 - 并行写同一项目时 `touch_paths` 用精确文件路径；目录 glob 只用于独占目录/单会话。同一文件相交不阻断（只作事实）；精确路径是为了少把对方改动算进你的交付面，不是门禁。
 - 验证范围先取受影响面；需要全量回归时先确认对方改动状态（完整口径见 `wf-continue`「工作习惯」）。
 - 运行纪律见 `session-flow.md`「运行约定」：对象由命令行给出；不代人作答；入口输出是唯一判定源；运行期每次解析执行器；失效时按入口提示修复。

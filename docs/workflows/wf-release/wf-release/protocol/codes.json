@@ -121,7 +121,7 @@
       "tier": "blocked"
     },
     "WF_SCOPE_UNRESOLVED": {
-      "exit": "按对象形态分档（普通任务 `stop` 可用；实例任务 `run pause`）；恢复序 `task-resume`（实例先 `run resume`）→重跑 `task-check`（写权只作诊断，不需要 acquire/release）；d 档的争抢路径只能由持有方处置、expand/排除无效；治理面变体：回 Plan 在 touch_paths 补可证包含的条目后重新批准。",
+      "exit": "按对象形态分档（普通任务 `stop` 可用；实例任务 `run pause`）；恢复序 `task-resume`（实例先 `run resume`）→重跑 `task-check`；d 档的争抢路径只能由持有方处置、expand/排除无效；治理面变体：回 Plan 在 touch_paths 补可证包含的条目后重新批准。",
       "prohibited_repairs": "不自动扩 glob；不以宽命中证明合规",
       "tier": "needs_decision"
     },

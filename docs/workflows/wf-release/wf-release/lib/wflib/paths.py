@@ -81,6 +81,14 @@ def has_wild(segment: str) -> bool:
     return any(ch in segment for ch in WILDCARD_CHARS)
 
 
+def is_literal_path(root, path: str, candidates=()) -> bool:
+    """该路径是否应按字面处理（真实存在或属于当前候选集合）。"""
+    try:
+        return path in candidates or os.path.lexists(os.path.join(str(root), path))
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 def seg_match(pattern: str, name: str) -> bool:
     """段内匹配：标准库 fnmatch 语义；`**` 未单独成段时按普通 `*` 处理。"""
     if pattern == "**":
@@ -126,11 +134,8 @@ def match_declared(root, pattern: str, item: str, *, candidates=()) -> bool:
     pattern, item = str(pattern), str(item)
     if pattern == item:
         return True
-    try:
-        if pattern in candidates or os.path.lexists(os.path.join(str(root), pattern)):
-            return False
-    except (OSError, TypeError, ValueError):
-        pass
+    if is_literal_path(root, pattern, candidates):
+        return False
     return match_path(pattern, item)
 
 

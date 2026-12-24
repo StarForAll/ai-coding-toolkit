@@ -69,13 +69,13 @@ disable-model-invocation: false
 （按批次或按轮次/槽位/摘要）。旗标拼写、取值与示例只在 `wf help review-accept-unknown`。
 
 决定文件的字段形状与逐项校验**只在 `wf help review-accept-unknown` 的 inputs 一处登记**
-（入口用法的权威面；本 skill 不再复制形状与规则清单，防止两处漂移）。
+（入口用法的权威面；本 skill 只写判断口径，不复制形状与规则清单）。
 写决定时带上文第 4 节的判断：`quote` 里要能看出人知道「未知 findings 一并被豁免」，
 不要把放行描述成"已处置/已关闭"。校验失败时按入口报的 `bad_items` 逐项改，不要绕。
 撤销入口只标记不删除；按批次与按轮次/槽位/摘要同时给出会报错（不猜优先级；旗标见
 `wf help review-accept-unknown`）。
 一次一事件：报告一旦恢复可核实，受控写点（`archive` 预检 / `review-import` / `review-decide`）
-会把该放行标 `consumed`，旧放行不再生效。**归档时报告仍损坏**不再是阻断面：它只进
+会把该放行标 `consumed`，该放行即失效。**归档时报告仍损坏**不阻断归档，只进
 `facts.evidence_unavailable`（判定按记录成立，可核性如实报告）。
 
 ## 6. `quote` 怎么采集

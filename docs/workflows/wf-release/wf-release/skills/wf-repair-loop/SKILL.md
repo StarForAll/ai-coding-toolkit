@@ -76,7 +76,7 @@ disable-model-invocation: false
 
 | 字段 | 含义 |
 |---|---|
-| `conditions` | `C1_check_valid` / `C2_no_open_blocking` / `C4_review_bound_pass` 的真假（C3 已降为事实，不再是完成条件） |
+| `conditions` | `C1_check_valid` / `C2_no_open_blocking` / `C4_review_bound_pass` 的真假（C3 只作事实，不是完成条件） |
 | `exits` | `[{condition, action, round}]`——机制产出的全部出口，没有优先级 |
 | `blocking` | 与归档预检**同一个函数**给出的"还有哪些确定阻断"（`stage` 标明来自 nonstep 还是步骤面） |
 | `open_blocking` | 未关闭的 blocking（每条带 `round`；已写 `deferred`/`rejected` 的条目带 `disposition`，仍算**未关闭**） |
@@ -100,13 +100,13 @@ disable-model-invocation: false
 
 ## 3. `launches[]` 逐轮看，`unverifiable[]` 按三态看
 
-- `launches[]` 每轮一行：`{round, form, imported, decided, blocked}`（`declared` 份数已随 R12 退役）。
+- `launches[]` 每轮一行：`{round, form, imported, decided, blocked}`。
   `blocked` 是**已成立的事实列表**（`report_invalid` / `anchor_stale`；`implementer_overlap` 只进
   `facts.advisory`，不是阻断——2026-12-08 独立性交人），
-  不是分数、不做优先级合成。**人数与槽位未到不再进 `blocked`**（2026-12-08 人裁：人数靠人自觉）：
+  不是分数、不做优先级合成。**人数与报告份数不进 `blocked`**（人数靠人自觉）：
   它们在 `launches[].advisory` 里如实列出（`single_reviewer` / `duplicate_reporter`），
-  不阻断判定，`exits` 也不再有"等材料"一档。**不再声明份数**（R12，2026-12-12：`slots` 读取已删除），
-  因此没有"未到槽位"或"还差几份"这类事实：槽位就是报告身份，来几份按几份判定。
+  不阻断判定，`exits` 只给事实对应的处置档，不设"等材料"一档。**不声明份数**：
+  没有"未到份数"或"还差几份"这类事实；报告文件名就是报告身份，来几份按几份判定。
 - `unverifiable[]` 每条带 `cause`（`missing` / `changed` / `unreadable`）与 `state`：
   - `unresolved`：未放行；
   - `accepted-risk`：已由人裁放行（不等于"已处置/已关闭"）；

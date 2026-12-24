@@ -100,7 +100,7 @@
       "glob_width_cap",
       "max_review_rounds"
     ],
-    "note": "以下不是配置键，禁止写成阈值：变化规模判断（v42 4.6，用自上次确认累计量 vs 本项目历史最大值）、审查轮次额度（已删除）、fixing/object_growth/glob_width 上限（已删除）"
+    "note": "以下不是配置键，禁止写成阈值：变化规模判断、审查轮次额度、fixing/object_growth/glob_width 上限"
   },
   "schema_version": 1,
   "source": "wf-framework-mechanism.md §8.1（项目配置与缺省）；数值缺省一经发布只增不改，改值须同批更新机制稿与发行骨架"

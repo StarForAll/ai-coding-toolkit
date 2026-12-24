@@ -206,6 +206,10 @@ def run_view(ctx, run):
             }
     cursor = run.get("cursor") or {}
     action = run.get("action") or {}
+    _plan_path = ((action.get("inputs") or {}).get("plan")
+                  if isinstance(action.get("inputs"), dict) else None)
+    _closing_view = run.get("closing") if isinstance(run.get("closing"), dict) else {}
+    _plan_recorded = bool(_closing_view.get("plan"))
     cursor_task = _cursor_task_view(ctx, cursor.get("task_id"))
     # 完成事实只有一个投影（`runs.instance_settlement`）：读取入口与执行入口不得对
     # "实例是否已完整持久化"给出相反结论（0.0.78 复现的 H02/H03/H04）。
@@ -217,8 +221,9 @@ def run_view(ctx, run):
         "action_state": action.get("state"),
         "closing_mode": (run.get("closing") or {}).get("mode"),
         # 在途结案的续做材料：终止中断时恢复原计划（不需要重新预览/重新决定）。
-        "plan_path": ((action.get("inputs") or {}).get("plan")
-                      if isinstance(action.get("inputs"), dict) else None),
+        "plan_path": _plan_path,
+        "plan_present": bool(_plan_path and os.path.isfile(str(_plan_path))),
+        "plan_recorded": _plan_recorded,
         # 末步已结案的事实（与 advance 同一判定）：决定了下一步是 `run advance` 还是
         # `run finish`。
         "all_steps_settled": runs_mod.steps_all_recorded(ctx, run),
@@ -317,9 +322,9 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
                 "不得把该步骤当作已完成，也不要重复 archive")
     if run.get("cursor_task_record_pending"):
         resume = (run.get("cursor_task") or {}).get("resume") or {}
-        if resume.get("operation") == "task-abandon":
+        if resume.get("operation") in ("task-abandon", "task-replace"):
             return ("游标任务已异常归档（放弃）、记录组未入库：先重入 "
-                    f"`{resume.get('command')}` 续做记录组提交（放弃决定与逐项处置都在记录里，"
+                    f"`{resume.get('command')}` 续做记录组提交（原决定与逐项处置都在记录里，"
                     "不需要重新决定），再按实例处置继续（`run terminate`）；"
                     "不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
         return ("游标任务终态已落、记录组未入库：先重入 `archive --task <id>` 续做记录组提交，"
@@ -396,8 +401,15 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
             import shlex
 
             _plan = run.get("plan_path")
-            _cmd = (f"`run terminate --run {run.get('id')} --plan {shlex.quote(str(_plan))}`"
-                    if _plan else "`run terminate --run <id> --plan <原计划>`")
+            if _plan and run.get("plan_present", True):
+                _cmd = f"`run terminate --run {run.get('id')} --plan {shlex.quote(str(_plan))}`"
+            elif run.get("plan_recorded", True):
+                # 临时计划文件丢失但 closing 记录里固定了同一份计划：按记录续做，
+                # 不再重复一个不存在的绝对路径。
+                _cmd = f"`run terminate --run {run.get('id')}`"
+            else:
+                _cmd = (f"`run terminate --run {run.get('id')} --preview`（临时计划文件缺失且"
+                        "记录里没有可重建计划：按预览补齐原计划材料）")
             return (f"实例正在结案（异常终止未完成）：用 {_cmd} 续做同一计划"
                     "（原计划即可，不需要重新预览/重新决定）；不用 advance")
         return "实例正在结案：用 `run finish` 续做结案，不用 advance"
