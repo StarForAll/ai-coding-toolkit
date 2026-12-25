@@ -7,7 +7,8 @@
 3. S 只是**规划记录**（未批准、未开工、`run_id` 为空）——继承的触碰面不是开工许可；
 4. 决定里 `touch_paths` 不覆盖继承路径 → 拒且零写入（§6.3「保留原态并回规划」）。
 
-注入形态 = 不登记继承（模拟"只建 S、不带历史触碰面"）→ 目标断言 1 变红。
+注入形态 = 候选继承来源返回空路径集合（模拟"漏登记继承、只建 S 不带历史触碰面"）→
+目标断言（窄 touch_paths 未覆盖拒绝与 S 继承路径登记）变红。
 """
 
 import json
@@ -22,11 +23,8 @@ ARCHIVE_MONTH = "2026-12"  # 2026-12-01：归档目录按年月递增，不再�
 
 SID = "sess-RPL"
 
-FROM = '''    record["attribution"] = {"decisions": [],
-                             "inherited": [{"source_task": task_id,
-                                            "paths": list(inherited or []),
-                                            "decision": decision}]}'''
-TO = '''    record["attribution"] = {"decisions": [], "inherited": []}  # 注入：不登记继承'''
+FROM = '''    return clean_paths, _replace_source_commits(ctx.root, task)'''
+TO = '''    return [], _replace_source_commits(ctx.root, task)  # 注入：继承来源为空壳'''
 
 
 def _decision(path, task_id, digest, choice, touch_paths, reason, disposition=None):

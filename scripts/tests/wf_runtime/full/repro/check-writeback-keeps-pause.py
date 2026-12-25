@@ -59,10 +59,43 @@ def _started(project, root, title):
 
 SID = "sess-CW"
 
+# 红模模拟「定稿回锁写回忽略锁外窗口的暂停记录变化、用准备段旧快照覆盖写回」：
+# ③ 段既不判 stale 也不把 `task` 更新为盘上 `fresh`；⑤ 写回段同样不核对直接覆盖写回。
+# 只改测试副本里的注入模板，运行时多层暂停保护原样保留。
 FROM = '''        if after_identity != before_identity:
-'''
-TO = '''        if after_identity != before_identity and False:
-'''
+            raise TaskError("WF_CHECK_STALE",
+                            {"reason": "检查期间任务记录的判定身份发生变化（本次结论不再成立）",
+                             "before": before_identity, "after": after_identity,
+                             "exits": ["按当前状态重新 task-check（暂停/挂起先解除）",
+                                       "若期间改了规划：重新批准后重检"]})
+        if records.plain_digest(fresh) != records.plain_digest(task):
+            raise TaskError("WF_CHECK_STALE",
+                            {"reason": "检查期间任务记录的其它字段发生变化（本次结论不再成立）",
+                             "changed_fields": sorted(
+                                 key for key in set(task) | set(fresh)
+                                 if task.get(key) != fresh.get(key)),
+                             "exits": ["按当前状态重新 task-check（暂停/挂起先解除）",
+                                       "若期间改了规划：重新批准后重检"]})
+        task = fresh'''
+TO = '''        pass  # 注入：回锁后忽略 fresh 的暂停变化，继续沿用准备段旧快照 task'''
+
+FROM_WRITE = '''        if check_identity(fresh) != check_identity(task):
+            raise TaskError("WF_CHECK_STALE",
+                            {"reason": "定稿计算期间任务记录发生变化（本次结论不再成立）",
+                             "before": check_identity(task),
+                             "after": check_identity(fresh),
+                             "exits": ["按当前状态重新 task-check",
+                                       "若期间改了规划：重新批准后重检"]})
+        if records.plain_digest(fresh) != records.plain_digest(task):
+            raise TaskError("WF_CHECK_STALE",
+                            {"reason": "定稿计算期间任务记录的其它字段发生变化（本次结论不再成立）",
+                             "changed_fields": sorted(
+                                 key for key in set(task) | set(fresh)
+                                 if task.get(key) != fresh.get(key)),
+                             "exits": ["按当前状态重新 task-check",
+                                       "若期间改了规划：重新批准后重检"]})
+        task = fresh'''
+TO_WRITE = '''        pass  # 注入：写回前不再核对盘上记录，直接用准备段旧快照覆盖'''
 
 
 def _envelope(project):
@@ -81,7 +114,9 @@ def check():
     os.makedirs(os.path.join(project, "pkg"), exist_ok=True)
     open(os.path.join(project, "pkg/b.py"), "w").write("b\n")
     if os.environ.get("WF_REPRO_INJECT") == "1":
-        H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"), FROM, TO)
+        target_tasks = os.path.join(project, ".wf/lib/wflib/tasks.py")
+        H.patch(target_tasks, FROM, TO)
+        H.patch(target_tasks, FROM_WRITE, TO_WRITE)
 
     task_id, task_dir = _started(project, root, "锁外暂停")
     # 结论绑定本次交付摘要（2026-12-02 盲审 #4）

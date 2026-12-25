@@ -32,7 +32,10 @@ import traceback
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 PAYLOAD = os.path.join(REPO, "docs", "workflows", "wf", "payload")
-RELEASE_ROOT = os.path.join(REPO, "docs", "workflows", "wf-release")
+# 默认仍是仓库冻结发行树；作者侧临时候选发行验收可用环境变量覆盖发行根，
+# 使 `--deploy release` 经真实 install.py 安装指定候选（不影响默认行为与生产代码）。
+RELEASE_ROOT = (os.environ.get("WF_ACCEPTANCE_RELEASE_ROOT")
+                or os.path.join(REPO, "docs", "workflows", "wf-release"))
 DEV_DEPLOY = os.path.join(REPO, "scripts", "wf-dev-deploy.py")
 
 # 运行时来源只有三种，验收必须能**明确指定**是哪一种（0.0.80 轮的 T01）：

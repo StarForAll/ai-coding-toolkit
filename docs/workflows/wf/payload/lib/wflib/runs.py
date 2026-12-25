@@ -6507,6 +6507,22 @@ def terminate(ctx, args):
                     "reason": "task is archived or terminal; run terminate cannot write it",
                     "task": task_id, "run": run_id, "status": task.get("status"),
                     "terminal": task.get("terminal")})
+            _replace_owner = tasks_mod._unlanded_replace_info(task)
+            if _replace_owner is not None:
+                _replace_resume = f"task-replace --task {task_id}"
+                raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                    "reason": "task has an unlanded task.replace intent; finish the replacement before run terminate",
+                    "task": task_id, "run": run_id,
+                    "successor": _replace_owner["successor"], "exits": [_replace_resume]},
+                    next_=_replace_resume)
+            _successor_owner = tasks_mod._successor_unlanded_source(ctx.root, task_id, task)
+            if _successor_owner is not None:
+                _replace_resume = f"task-replace --task {_successor_owner['task']}"
+                raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                    "reason": "successor cannot be terminated while its source replacement is unlanded",
+                    "task": task_id, "run": run_id,
+                    "blocking_source_task": _successor_owner["task"],
+                    "exits": [_replace_resume]}, next_=_replace_resume)
             if entry["disposition"] == "abandon":
                 try:
                     resolved = tasks_mod.abandon_operation_preflight(

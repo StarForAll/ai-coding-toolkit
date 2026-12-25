@@ -146,6 +146,11 @@ def check():
     original = ((record2.get("action") or {}).get("inputs") or {}).get("successor")
     if not original:
         problems.append("中断后 T 未保留 replace 意图")
+    pending_op = record2.get("pending_operation") or {}
+    po_inputs = (pending_op.get("action") or {}).get("inputs") or {}
+    if (pending_op.get("operation") != "task.replace" or not po_inputs.get("relation")
+            or ((pending_op.get("plan") or {}).get("segments") is None)):
+        problems.append(f"S 已发布窗口的 pending_operation 未提前持久化完整固定意图：{pending_op.get('operation')}")
     rc, payload = H.cli(project2, ["task-replace", "--task", task2, "--decision", good2, "--json"],
                         sid=SID + "-2", inputs={"generation": H.generation(project2)})
     if rc != 0:

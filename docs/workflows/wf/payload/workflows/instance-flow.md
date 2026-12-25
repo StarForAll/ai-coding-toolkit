@@ -128,8 +128,8 @@
 
 - 时点：替换动作结束
 - enforcement: `wflib/tasks.py::cmd_task_replace`（已交付）
-- 动作：继任者承接原前置、继承路径与在途实例映射，原任务异常归档。
-- 出口：继任者未覆盖继承路径 → 回规划；图不一致 → `WF_SEMANTIC_DECISION`。
+- 动作：按预览与正式共用的固定候选关系建继任者 S（承接固定原前置、统一继承路径 `paths/commits` 与 `rework_of`、在途实例 `task_map`/`sequence_changes`/游标），下游只重连固定确认集合中的 T 边，最后经同一 `_apply_abandon` 异常归档 T；`pending_operation` 与完整固定放弃计划在发布 S 前一次落盘，重入幂等恢复，已结清重入零写入。
+- 出口：预览后下游/前置漂移 → `WF_PREVIEW_STALE` 重新预览；继承路径未被 `touch_paths` 覆盖 → `WF_SEMANTIC_DECISION`（`facts.uncovered`）回规划；候选成环或下游受控关系冲突 → `WF_DEPENDENCY_UNMET`/`WF_SEMANTIC_DECISION` 并给可执行 `dep` 解除命令后重入 `task-replace --task <T>`（重入命令在意图未落盘或使用新决定时带真实 `--decision` 路径）；中断后无草稿恢复直接 `task-replace --task <T>`（同一已登记决定），换新决定则带 `--decision`；未落地期间不再替换时，用 `choice=撤回/cancel` 的人签决定调用 `task-replace --task <T> --decision <决定>` 撤回（恢复 T 原状态与固定下游/实例映射，S 转为独立任务；已落地/已归档拒绝）。
 
 ## 运行子命令（create / pause / resume / finish）
 
@@ -145,7 +145,7 @@
 | `facts` | 含义 | 你该做什么 |
 |---|---|---|
 | 有 `task`、无 `waiting` | 首达该任务步骤，已建任务（`run_id`=本实例、顺序前置=上一个未略过 task 步骤的任务），游标指向它 | 在那个任务上走四阶段（Plan→批准→开工→Check→Finish→由人归档）。**实例不代批准、不代归档** |
-| `waiting: true` | 当前步骤的任务还没正常归档（含"还在做"与"异常归档"两种，异常归档会另报 `WF_SEMANTIC_DECISION`） | 回到那个任务推进；**任务还没归档时**异常处置是确认放弃范围与逐项去向（保留/反向修正/具名承接），写 `choice=放弃` 停止决定 + `--disposition`，交 `task-abandon`；**任务已异常归档后**实例层只剩两条路：`run terminate` 逐任务处置（放弃/保留），或由人裁定 `task-replace` 后继后重建推进——不要再对已归档任务跑 `task-abandon`，也不要靠再 advance 一次绕过 |
+| `waiting: true` | 当前步骤的任务还没正常归档（含"还在做"与"异常归档"两种，异常归档会另报 `WF_SEMANTIC_DECISION`） | 回到那个任务推进；**任务还没归档时**异常处置是确认放弃范围与逐项去向（保留/反向修正/具名承接），写 `choice=放弃` 停止决定 + `--disposition`，交 `task-abandon`；**任务已异常归档后**：若它是被替换任务且仍有记录组未入库（`pending_records` 可见、`resume` 指向 `task-replace --task <T>`），先重入该 `task-replace` 只补旧任务记录组；没有继任者的直接异常归档实例层只剩 `run terminate` 逐任务处置——不要再对已归档任务跑 `task-abandon` 或 `task-replace` 新替换，也不要靠再 advance 一次绕过 |
 | `skipped: true` | 该步骤已略过：`decision_source=creation` 表示复用创建时的表态，`decision` 表示按 `skip.decision_point` 的答复 | 继续 `advance`；若你认为这个决定此时不成立（条件变了），回人确认，不要自己改记录 |
 | 需回答判点（deferred） | 可略步骤创建时未表态，`advance` 要求 `skip.decision_point` 的答复 | 由人回答该判点：首项=本次略过，其他声明选项=执行；**按判点 id 作答，不要按步骤 id 作答**，并带实例绑定（subject 含 run id 或 `object_digest=run:<id>`） |
 | `answer: <choice>` | human 步骤的答复已记录 | 继续 `advance`；答复内容由人给，不要代答 |

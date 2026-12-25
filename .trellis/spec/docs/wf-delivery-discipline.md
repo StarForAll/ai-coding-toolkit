@@ -1255,7 +1255,7 @@ _direct_check_accept(ctx, args)  # --accept <id> --conclusion --reason --seen-di
 
 **会话绑定（触发面 B）**
 - 解析次序（设计稿 §1.4，不得改写）：①宿主映射命中且 host 有附件 → 续用；②宿主映射命中但 host 无附件、边界上有在途会话 → `inflight_reuse`；③否则 `host_establish`；④无映射 → 锚点派生。
-- 绑定是每会话的默认对象指针，不是写入许可；同一对象可被多个会话绑定，同一对象记录写由对象级锁串行化、不同对象可并行，维护/跨对象操作用 `.wf-lock` 排他。共享写入面另用协调 scope：`spec` 串行 spec 文件/结构文件与策展引用写入（`spec-update` 先持 `spec` 再锁定当前与关联任务，`task-approve`/`task-start`/`task-check`/`task-curate`/`baseline-apply` 同持 `spec`）；`deps` 串行依赖图写入（`dep`/`task-rework`/`task-replace`，`task-replace` 再锁定源任务与全部下游任务）；普通 `task-new` 按请求键 `create:<key>` 串行，initialize/bootstrap 另取 `task-init`。
+- 绑定是每会话的默认对象指针，不是写入许可；同一对象可被多个会话绑定，同一对象记录写由对象级锁串行化、不同对象可并行，维护/跨对象操作用 `.wf-lock` 排他。共享写入面另用协调 scope：`spec` 串行 spec 文件/结构文件与策展引用写入（`spec-update` 先持 `spec` 再锁定当前与关联任务，`task-approve`/`task-start`/`task-check`/`task-curate`/`baseline-apply` 同持 `spec`）；`deps` 串行改写既有任务 `prerequisites` 的依赖图写入（`dep`/`task-rework`/`task-replace`；`run advance` 只为新建步骤子任务初始化前置，不改写在途任务 `prerequisites`），`task-replace` 用一次扁平 `lock.acquire` 按字典序同时取得 `deps` 与源/S/固定及当前下游任务、所属 run 锁（git 提交经 `lock.outside` 释放整组锁，只写固定候选下游），并在 T 替换业务未落地期间协调 `dep` 增删、`task-rework`、`stop`/`archive`/`task-abandon`、S 推进守卫与人签撤回（`pending_operation` 固定意图在 S 发布前一次落盘，撤回按实例映射→下游→S 剥离→T 恢复 `prior_state` 顺序幂等回退）；普通 `task-new` 按请求键 `create:<key>` 串行，initialize/bootstrap 另取 `task-init`。
 - 换对象直接带显式 `--task`/`--run`（**历史**：本句写的是 `bind --task`；该命令已退役，旧绑定只读）。
 - 已归档但**未收口**（`settlement_facts().pending_record` 为 true）的任务由 `archive` 续做入口按 id 访问；
   没有 `bind`；`status --run`/`gate --run`/`ready` 必须报同一结论（续做记录组提交），不得引导

@@ -3030,21 +3030,21 @@ COMMAND_HELP = {
                         "object_digest": "", "choice": "返工|rework",
                         "reason": "为什么返工、返工范围（必填）"}},
                     "example": "wf.py task-rework --task \"2026-xxxx\" --decision \"rework.json\" --json"},
-    "task-replace": {"purpose": "替换：废弃原任务并由新任务承接（支持 --preview）",
-                     "args": {"--task": "原任务 id（必填；对象只由命令行给出）", "--decision": "必填：替换决定文件",
+    "task-replace": {"purpose": "替换：按固定候选关系与单一持久意图废弃 T、由 S 承接并异常归档 T（支持 --preview、幂等续做与未落地撤回）",
+                     "args": {"--task": "原任务 id（必填；对象只由命令行给出）", "--decision": "首次替换必填：替换决定文件（choice=替换/replace）；已登记意图续做可省略（直接 --task）；未落地期间可用 choice=撤回/cancel 的决定撤回（恢复 T 原状态与下游/实例映射，S 转为独立任务）",
                               "--preview": "可选：只读预览，不写记录；回显 facts.decision_draft"
-                                           "（结构化 task/object_digest/touch_paths/disposition 已预填）与"
-                                           "带预览内容身份的 disposition_draft"},
+                                           "（结构化 task/object_digest/touch_paths/disposition 与绑定的"
+                                           " successor_id/expected_downstream/expected_prerequisites 已预填）与 disposition_draft"},
                      "inputs": {"--decision": {
                          "source": "human:<来源>", "at": "时间", "subject": "人读的线索（含原任务与继任者）",
                          "task": "结构化操作对象（等于命令的 --task；--preview 的 decision_draft 已预填）。"
                                  "`subject` 只是人读线索，可自由表述；对象只由 `task` 判定",
-                         "object_digest": "已批准任务：当前批准的对象摘要；未批准任务：当前 PRD 摘要", "choice": "替换",
-                         "touch_paths": "必填：继任者 S 的拟触碰面（字符串数组），须覆盖 --preview 给出的 inherited_paths；应用时逐项核对",
+                         "object_digest": "已批准任务：当前批准的对象摘要；未批准任务：当前 PRD 摘要；撤回决定可留空", "choice": "替换（替换操作）或 撤回/cancel（撤回未落地的替换；只需 task/choice/reason 等基础字段，无需 touch_paths/disposition）",
+                         "touch_paths": "必填：继任者 S 的拟触碰面（字符串数组），须覆盖统一继承路径 inherited_paths（T 已有归属路径 ∪ disposition=commit 交付路径，剔除控制记录）；正式入口按最终确认 disposition 重算并在预检阶段核对",
                          "disposition": "有未提交改动时必填：原样用 --preview 的 disposition_draft"
                                         "（{preview_digest, contents, changes}，只改 action/reason）。"
                                         "正式入口只核预览时的内容身份，不按当前工作树重新生成；缺失在创建继任者前拒绝",
-                         "后续条目": "只接受首条替换决定：给出 commit 授权条目即 WF_RECORD_INVALID；disposition 的 commit 去向由去向里的内容身份授权提交",
+                         "后续条目": "只接受首条替换决定：给出 commit 授权条目即 WF_RECORD_INVALID；disposition 的 commit 去向由去向里的内容身份授权提交。预览骨架附带的 successor_id/expected_downstream/expected_prerequisites 随决定回传：下游/前置漂移报 WF_PREVIEW_STALE，successor_id 若已被其他任务占用则报 WF_TARGET_COLLISION（不冒用既有任务）；中断后可直接 task-replace --task <id> 续做，未落地（not_landed）内容变化可重新 --preview 后带新决定更新同一意图（沿用同一 S）；未落地期间 T/S 上的 archive/task-abandon 在入口检查前即按 WF_ACTION_INCOMPLETE 拒绝（→ task-replace），普通任务 stop 同拒；实例内 stop 仍按实例语义拒绝，防止覆盖固定恢复意图；未落地时可另用 choice=撤回/cancel 的决定撤回，S 保留为独立任务，已落地/已归档拒绝",
                          "reason": "为什么替换、继承范围与后继承接方式"}},
                      "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --preview --json"},
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",

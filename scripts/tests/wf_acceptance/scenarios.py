@@ -15009,7 +15009,353 @@ def w07_review_revision_history(env):
             f"W07：判定后变化必须按报告摘要拒绝：{rejected.text()[:600]}")
     return "A07：同内容重复导入保留 revisions；判定前修订追加历史，判定后变化仍被拒绝"
 
+
+def _tr_state(project):
+    records_map = {}
+    for root_name, file_name in ((".wf/tasks", "task.json"), (".wf/workflow-runs", None)):
+        for base, _dirs, files in os.walk(project.path(*root_name.split("/"))):
+            for name in files:
+                if file_name is not None and name != file_name:
+                    continue
+                full = os.path.join(base, name)
+                with open(full, "rb") as handle:
+                    records_map[os.path.relpath(full, project.root)] = handle.read()
+    return {
+        "head": project.git("rev-parse", "HEAD").stdout.strip(),
+        "index": project.git("ls-files", "--stage").stdout,
+        "status": project.git("status", "--porcelain").stdout,
+        "tasks": records_map,
+        "calc": open(project.path("src/calc.py"), "rb").read()
+        if os.path.exists(project.path("src/calc.py")) else None,
+    }
+
+
+def _tr_run_exits(project, exits):
+    import shlex
+
+    H.check(exits, "冲突 facts.exits 必须给出非空可执行命令")
+    for cmd in exits:
+        result = project.wf(*shlex.split(cmd), expect=None)
+        H.check(result.code == "WF_OK",
+                f"出口命令 {cmd} 自身未能执行成功：{result.code} {result.text()[:500]}")
+
+
+def _tr_s_prd(project, task_id, touch_paths):
+    block = H.plan_block(
+        list(touch_paths),
+        [{"id": "a1", "statement": "说明与实现一致", "verification_ids": ["v1"]}],
+        [{"id": "v1", "invocation": {"kind": "argv",
+                                      "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}])
+    prd = H.prd("继任说明", "只补 README 说明，不重改已继承提交代码",
+                "\n".join(f"- `{item}`" for item in touch_paths),
+                "只编辑 README", "不改 src/calc.py 已提交字节。", block)
+    with open(project.path(_u_task_directory(project, task_id), "prd.md"), "w", encoding="utf-8") as handle:
+        handle.write(prd)
+
+
+def tr01_replace_settled_and_preview_scope_binding(env):
+    """TR01：已结清替换任意重入严格零变化；预览绑定的下游集合不静默扩大。"""
+    project = _bootstrap_ready_project(env, "tr01-settled")
+    t = _u_new_started(project, "TR01 原任务", ["src/calc.py"])
+    child = project.wf("task-new", "--kind", "ordinary", "--title", "TR01 下游").fact("task_id")
+    project.wf("dep", "add", "--task", child, "--prereq", t)
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(V_CALC_A)
+    seed = _replace_decision(project, t)
+    preview = project.wf("task-replace", "--task", t, "--decision", seed, "--preview")
+    draft = dict(preview.fact("decision_draft") or {})
+    H.check(isinstance(draft.get("expected_downstream"), list)
+            and child in draft["expected_downstream"],
+            f"预览决定骨架必须携带确认下游集合：{draft}")
+    draft.update(source="human:tester", reason="确认替换范围")
+    draft["disposition"] = _v_disposition(preview)
+    _write_json(project, seed, [draft])
+    done = project.wf("task-replace", "--task", t, "--decision", seed)
+    sid = done.fact("successor")
+    H.check(sid and done.fact("abandoned") is True, "首次替换必须成功建立 S 并归档 T")
+    before = _tr_state(project)
+    for extra_args in ((), ("--decision", seed)):
+        replay = project.wf("task-replace", "--task", t, *extra_args, expect=None)
+        H.expect_equal(replay.code, "WF_OK", "已结清替换重入必须返回 WF_OK")
+        H.check("未批准" not in (replay.next or ""), f"重入 next 不得失真写死未批准：{replay.next}")
+        H.expect_equal(_tr_state(project), before, "已结清替换重入改变了记录、HEAD、索引或工作树")
+
+    drift_p = _bootstrap_ready_project(env, "tr01-drift")
+    t2 = _u_new_started(drift_p, "TR01 漂移原任务", ["src/calc.py"])
+    d_only = drift_p.wf("task-new", "--kind", "ordinary", "--title", "已有下游").fact("task_id")
+    drift_p.wf("dep", "add", "--task", d_only, "--prereq", t2)
+    with open(drift_p.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(V_CALC_A)
+    seed2 = _replace_decision(drift_p, t2, name="replace-drift.json")
+    preview2 = drift_p.wf("task-replace", "--task", t2, "--decision", seed2, "--preview")
+    d2 = dict(preview2.fact("decision_draft") or {})
+    d2.update(source="human:tester", reason="确认仅当前下游")
+    d2["disposition"] = _v_disposition(preview2)
+    _write_json(drift_p, seed2, [d2])
+    extra = drift_p.wf("task-new", "--kind", "ordinary", "--title", "预览后新增下游").fact("task_id")
+    H.check(extra not in (preview2.fact("downstream_to_repoint") or []), "E 必须是预览后新增下游")
+    drift_p.wf("dep", "add", "--task", extra, "--prereq", t2)
+    before_drift = _tr_state(drift_p)
+    stale = drift_p.wf("task-replace", "--task", t2, "--decision", seed2, expect=None)
+    H.expect_equal(stale.code, "WF_PREVIEW_STALE", "预览后新增下游必须用原预览决定拒绝")
+    H.check("--preview" in (stale.next or ""), f"过期预览出口必须指向重新 --preview：{stale.next}")
+    H.expect_equal(_tr_state(drift_p), before_drift, "preview-drift 拒绝必须零记录/Git 副作用")
+    fresh_preview = drift_p.wf("task-replace", "--task", t2, "--decision", seed2, "--preview")
+    fresh_draft = dict(fresh_preview.fact("decision_draft") or {})
+    fresh_draft.update(source="human:tester", reason="重新确认含新增下游的范围")
+    fresh_draft["disposition"] = _v_disposition(fresh_preview)
+    _write_json(drift_p, seed2, [fresh_draft])
+    done2 = drift_p.wf("task-replace", "--task", t2, "--decision", seed2)
+    sid2 = done2.fact("successor")
+    for downstream in (d_only, extra):
+        H.expect_equal(json.loads(_u_record_bytes(drift_p, downstream))["prerequisites"], [sid2],
+                       "重新预览确认后所有确认下游都重连到同一 S")
+    return "TR01：结清替换重入零变化；预览绑定下游集合，漂移零写入拒绝且重新预览可完成"
+
+
+def tr02_replace_interruption_guards_and_resume(env):
+    """TR02：T 业务未落地期间关系与 S 推进受保护；同意图重入恢复且保持前置图。"""
+    project = _bootstrap_ready_project(env, "tr02-guards")
+    pred = project.wf("task-new", "--kind", "ordinary", "--title", "TR02 前置").fact("task_id")
+    t = _u_new_started(project, "TR02 原任务", ["src/calc.py"])
+    child = project.wf("task-new", "--kind", "ordinary", "--title", "TR02 下游").fact("task_id")
+    project.wf("dep", "add", "--task", t, "--prereq", pred)
+    project.wf("dep", "add", "--task", child, "--prereq", t)
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(V_CALC_A)
+    seed = _replace_decision(project, t)
+    preview = project.wf("task-replace", "--task", t, "--decision", seed, "--preview")
+    draft = dict(preview.fact("decision_draft") or {})
+    draft.update(source="human:tester", reason="中断保护验收")
+    draft["disposition"] = _v_disposition(preview)
+    _write_json(project, seed, [draft])
+    hook = os.path.join(project.root, ".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexit 1\n")
+    os.chmod(hook, 0o755)
+    try:
+        failed = project.wf("task-replace", "--task", t, "--decision", seed,
+                            expect="WF_PERSISTENCE_FAILED", allow=("WF_PERSISTENCE_FAILED",))
+    finally:
+        os.remove(hook)
+    H.expect_equal(failed.fact("stage"), "abandon.changes", "中断点必须是业务提交段")
+    sid = json.loads(_u_record_bytes(project, t)).get("successor_id")
+    H.check(sid, "失败后必须已发布可接续的继任者 S")
+
+    _tr_s_prd(project, sid, ["src/calc.py"])
+    H.check(project.wf("status", "--task", sid).code == "WF_OK", "S 只读 status 不得被冻结")
+    draft_rel = f".wf/.runtime/drafts/{sid}/tr02-appr.json"
+    ap_draft = project.wf("task-approve", "--task", sid, "--draft", "--out", draft_rel)
+    draft_path = ap_draft.fact("written") or draft_rel
+    project.fill_draft(draft_path, "批准")
+    for args in (("task-approve", "--task", sid, "--from-draft", draft_path,
+                  "--quote", "批准", "--source", "human:tester"),
+                 ("task-start", "--task", sid)):
+        snap = _tr_state(project)
+        r = project.wf(*args, expect=None)
+        H.expect_equal(r.code, "WF_ACTION_INCOMPLETE", f"T 未落地时 {args[0]} 必须阻断")
+        H.check(r.returncode != 0 and r.fact("blocking_source_task") == t,
+                f"守卫回执必须给非 0 退出与 blocking_source_task：{r.text()[:400]}")
+        H.check(f"task-replace --task {t}" in (r.next or ""), f"守卫 next 必须指向 T 替换续做：{r.next}")
+        H.expect_equal(_tr_state(project), snap, "S 守卫拒绝不得有写入副作用")
+
+    extra = project.wf("task-new", "--kind", "ordinary", "--title", "中断后任务").fact("task_id")
+    for args in (("dep", "add", "--task", t, "--prereq", extra),
+                 ("dep", "add", "--task", extra, "--prereq", t),
+                 ("dep", "add", "--task", sid, "--prereq", extra),
+                 ("dep", "rm", "--task", sid, "--prereq", pred)):
+        snap = _tr_state(project)
+        r = project.wf(*args, expect=None)
+        H.expect_equal(r.code, "WF_ACTION_INCOMPLETE", f"占有关系边 {args} 必须拒绝")
+        H.check(r.returncode != 0, "dep 守卫拒绝退出码非 0")
+        H.check(f"task-replace --task {t}" in (r.next or ""), f"dep 守卫 next 指向 T 替换：{r.next}")
+        H.expect_equal(_tr_state(project), snap, "dep 守卫拒绝必须完全零变化")
+
+    os.remove(project.path(seed))
+    resumed = project.wf("task-replace", "--task", t)
+    H.expect_equal(resumed.code, "WF_OK", "仅 --task T 即可按持久意图恢复完成")
+    H.expect_equal(resumed.fact("successor"), sid, "恢复沿用固定 S id")
+    s_rec = json.loads(_u_record_bytes(project, sid))
+    H.expect_equal(s_rec.get("prerequisites"), [pred], "S 必须保留固定继承前置 pred")
+    H.expect_equal(json.loads(_u_record_bytes(project, child))["prerequisites"], [sid],
+                   "下游 child 必须重连到 S")
+    H.expect_equal(json.loads(_u_record_bytes(project, extra))["prerequisites"], [],
+                   "未被确认的新任务不得被静默改挂")
+    H.expect_equal(json.loads(_u_record_bytes(project, t)).get("terminal"), "abnormal", "T 异常终态")
+    settled = _tr_state(project)
+    project.wf("task-replace", "--task", t)
+    H.expect_equal(_tr_state(project), settled, "恢复完成后再重入仍严格幂等")
+    return "TR02：中断期关系与 S 推进守卫有效且出口可执行；无草稿恢复保持同一 S 与前置图"
+
+
+def tr03_replace_new_decision_and_inherited_parity(env):
+    """TR03：未落地格式化改写后新决定可重签完成；commit 去向与先提交继承口径一致。"""
+    project = _bootstrap_ready_project(env, "tr03-resign")
+    t = _u_new_started(project, "TR03 原任务", ["src/calc.py"])
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(V_CALC_A)
+    seed = _replace_decision(project, t)
+    preview = project.wf("task-replace", "--task", t, "--decision", seed, "--preview")
+    draft = dict(preview.fact("decision_draft") or {})
+    draft.update(source="human:tester", reason="先确认 A 内容")
+    draft["disposition"] = _v_disposition(preview)
+    _write_json(project, seed, [draft])
+    hook = os.path.join(project.root, ".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\n"
+                     f"cat > src/calc.py <<'EOF'\n{V_CALC_B}EOF\n"
+                     "exit 1\n")
+    os.chmod(hook, 0o755)
+    try:
+        first = project.wf("task-replace", "--task", t, "--decision", seed, expect=None)
+        H.expect_equal(first.code, "WF_PERSISTENCE_FAILED", "hook 改写并拒绝应报提交失败")
+    finally:
+        os.remove(hook)
+    head_after_fail = project.git("rev-parse", "HEAD").stdout.strip()
+    old_retry = project.wf("task-replace", "--task", t, "--decision", seed, expect=None)
+    H.check(old_retry.code != "WF_OK", "内容已变 B 时旧决定不得通过")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), head_after_fail,
+                   "旧决定重试不得产生任何新提交")
+    re_preview = project.wf("task-replace", "--task", t, "--decision", seed, "--preview")
+    new_draft = dict(re_preview.fact("decision_draft") or {})
+    new_draft.update(source="human:tester", reason="采用格式化后的 B 内容")
+    new_draft["disposition"] = _v_disposition(re_preview)
+    new_rel = f".wf/.runtime/drafts/{t}/replace-b.json"
+    _write_json(project, new_rel, [new_draft])
+    done = project.wf("task-replace", "--task", t, "--decision", new_rel, expect=None)
+    H.expect_equal(done.code, "WF_OK", f"未落地新决定必须可执行完成：{done.text()[:600]}")
+    H.expect_equal(project.git("show", "HEAD:src/calc.py").stdout, V_CALC_B,
+                   "最终 HEAD 中业务文件必须是新确认的 B 字节")
+    sid = done.fact("successor")
+    successors = []
+    for base, _dirs, files in os.walk(project.path(".wf", "tasks")):
+        for name in files:
+            if name != "task.json":
+                continue
+            with open(os.path.join(base, name), encoding="utf-8") as handle:
+                obj = json.load(handle)
+            if any(row.get("source_task") == t
+                   for row in (obj.get("attribution") or {}).get("inherited", [])
+                   if isinstance(row, dict)):
+                successors.append(obj["id"])
+    H.expect_equal(sorted(successors), [sid], "替换全程只产生一个继任者 S")
+    settled = _tr_state(project)
+    project.wf("task-replace", "--task", t)
+    H.expect_equal(_tr_state(project), settled, "P1-3 完成后重入严格幂等")
+
+    p_b = _bootstrap_ready_project(env, "tr03-inherit")
+    tb = _u_new_started(p_b, "TR03 继承原任务", ["src/calc.py"])
+    with open(p_b.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(V_CALC_A)
+    seed_b = _replace_decision(p_b, tb, touch_paths=("README.md",))
+    preview_b = p_b.wf("task-replace", "--task", tb, "--decision", seed_b, "--preview")
+    H.expect_equal(preview_b.fact("inherited_paths"), ["src/calc.py"],
+                   "预览即应按默认 commit 建议把未提交交付路径列入 inherited")
+    db = dict(preview_b.fact("decision_draft") or {})
+    db.update(source="human:tester", reason="窄 touch_paths 提交", touch_paths=["README.md"])
+    db["disposition"] = _v_disposition(preview_b)
+    _write_json(p_b, seed_b, [db])
+    before_narrow = _tr_state(p_b)
+    narrow = p_b.wf("task-replace", "--task", tb, "--decision", seed_b, expect=None)
+    H.expect_equal(narrow.code, "WF_SEMANTIC_DECISION", "commit 路径未被 touch_paths 覆盖必须拒绝")
+    H.expect_equal(narrow.fact("uncovered"), ["src/calc.py"], "facts.uncovered 必须列出未覆盖路径")
+    H.expect_equal(_tr_state(p_b), before_narrow, "继承未覆盖拒绝必须零写入")
+    db["touch_paths"] = ["src/calc.py", "README.md"]
+    _write_json(p_b, seed_b, [db])
+    done_b = p_b.wf("task-replace", "--task", tb, "--decision", seed_b)
+    sb = done_b.fact("successor")
+    s_entry = json.loads(_u_record_bytes(p_b, sb))["attribution"]["inherited"][0]
+    H.check("src/calc.py" in s_entry["paths"], f"S 持久继承路径必须包含 src/calc.py：{s_entry}")
+    _tr_s_prd(p_b, sb, ["src/calc.py", "README.md"])
+    H.approve(p_b, sb)
+    p_b.wf("task-start", "--task", sb)
+    with open(p_b.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nadd 求和行为说明（由继任者补充）。\n")
+    p_b.wf("task-check", "--task", sb, "--self-review", "README 与继承实现一致，测试全绿")
+    archived = H.archive(p_b, sb)
+    H.expect_equal(archived.fact("terminal"), "normal", "S 只改 README 也应能正常 Check 并归档")
+    H.expect_equal(p_b.git("show", "HEAD:src/calc.py").stdout, V_CALC_A,
+                   "S 归档后 src/calc.py 仍是 T 已提交继承的字节")
+    return "TR03：未落地新决定重签闭环成立；commit 去向与先提交统一继承且 S 正常 Check 归档"
+
+
+def tr04_replace_conflict_exits_and_record_pending_resume(env):
+    """TR04：关系冲突给可执行出口并真执行到完成；记录段未闭合不冻结继任者。"""
+    project = _bootstrap_ready_project(env, "tr04-conflict")
+    t = _u_new_started(project, "TR04 冲突原任务", ["src/calc.py"])
+    child = project.wf("task-new", "--kind", "ordinary", "--title", "TR04 下游").fact("task_id")
+    project.wf("dep", "add", "--task", child, "--prereq", t)
+    with open(project.path("src/calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(V_CALC_A)
+    seed = _replace_decision(project, t)
+    preview = project.wf("task-replace", "--task", t, "--decision", seed, "--preview")
+    draft = dict(preview.fact("decision_draft") or {})
+    draft.update(source="human:tester", reason="冲突出口验收")
+    draft["disposition"] = _v_disposition(preview)
+    _write_json(project, seed, [draft])
+    hook = os.path.join(project.root, ".git", "hooks", "pre-commit")
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexit 1\n")
+    os.chmod(hook, 0o755)
+    try:
+        project.wf("task-replace", "--task", t, "--decision", seed, expect="WF_PERSISTENCE_FAILED")
+    finally:
+        os.remove(hook)
+    sid = json.loads(_u_record_bytes(project, t))["successor_id"]
+    project.wf("dep", "rm", "--task", child, "--prereq", sid)
+    before = _tr_state(project)
+    conflict = project.wf("task-replace", "--task", t, expect=None)
+    H.check(conflict.code in ("WF_SEMANTIC_DECISION", "WF_DEPENDENCY_UNMET",
+                              "WF_PREVIEW_STALE", "WF_ACTION_INCOMPLETE") and conflict.returncode != 0,
+            f"关系冲突必须给出非 OK 业务冲突码：{conflict.code}")
+    H.expect_equal(_tr_state(project), before, "冲突拒绝必须在任何写入前停止")
+    H.check(conflict.next and conflict.fact("exits"), f"冲突必须给 next 与 exits：{conflict.facts}")
+    _tr_run_exits(project, conflict.fact("exits"))
+    H.expect_equal(json.loads(_u_record_bytes(project, child))["prerequisites"], [sid],
+                   "执行出口并重入后下游必须指向固定 S")
+    H.expect_equal(json.loads(_u_record_bytes(project, t))["status"], "archived", "T 必须完成异常归档")
+    settled = _tr_state(project)
+    project.wf("task-replace", "--task", t)
+    H.expect_equal(_tr_state(project), settled, "冲突恢复完成后重入严格零变化")
+
+    rp = _bootstrap_ready_project(env, "tr04-record-pending")
+    tp = _u_new_started(rp, "TR04 记录段原任务", ["src/calc.py"])
+    seed_rp = _replace_decision(rp, tp)
+    rec_hook = _record_commit_hook(rp)
+    try:
+        failed = rp.wf("task-replace", "--task", tp, "--decision", seed_rp,
+                       expect="WF_PERSISTENCE_FAILED", allow=("WF_PERSISTENCE_FAILED",))
+        H.expect_equal(failed.fact("stage"), "abandon.record", "应在记录段失败")
+    finally:
+        os.remove(rec_hook)
+    sp = json.loads(_u_record_bytes(rp, tp))["successor_id"]
+    _tr_s_prd(rp, sp, ["src/calc.py", "README.md"])
+    H.approve(rp, sp)
+    rp.wf("task-start", "--task", sp)
+    with open(rp.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nS 在记录段未闭合期间正常推进。\n")
+    rp.wf("task-check", "--task", sp, "--self-review", "测试通过")
+    ar = H.archive(rp, sp)
+    H.expect_equal(ar.fact("terminal"), "normal", "T 仅剩记录组时 S 必须能正常归档")
+    resumed = rp.wf("task-replace", "--task", tp)
+    H.expect_equal(resumed.fact("terminal"), "abnormal", "T 记录恢复保持异常终态")
+    H.expect_equal(rp.wf("status").facts.get("pending_records"), [], "T 记录闭合后 pending_records 为空")
+    old_view = rp.wf("status", "--task", tp)
+    H.check(sp in (old_view.next or "") and "task-abandon" not in (old_view.next or ""),
+            f"已结清旧任务下一步应指向继任者而非裸 task-abandon：{old_view.next}")
+    return "TR04：冲突出口真实可执行至完成；记录段未闭合不冻结 S 且可稍后补齐 T 记录"
+
+
 REGISTRY = [
+    H.Scenario("TR01", "TR01：替换结清重入幂等与预览下游范围绑定",
+               tr01_replace_settled_and_preview_scope_binding),
+    H.Scenario("TR02", "TR02：替换中断期关系/继任者守卫与无草稿恢复",
+               tr02_replace_interruption_guards_and_resume),
+    H.Scenario("TR03", "TR03：未落地新决定重签与统一继承口径闭环",
+               tr03_replace_new_decision_and_inherited_parity),
+    H.Scenario("TR04", "TR04：替换冲突出口真执行闭环与记录段恢复",
+               tr04_replace_conflict_exits_and_record_pending_resume),
     H.Scenario("R6A", "部分轴复核与覆盖缺口确认草稿", review_sparse_input_and_gap_draft),
     H.Scenario("R5A", "R5：归档决定绑定已展示内容", archive_binds_shown_content),
     H.Scenario("R5J", "R5：收工和放弃的提交授权绑定内容", stop_and_abandon_bind_shown_content),
