@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -2624,14 +2625,14 @@ def _resume_allowed(root, task, resume):
         return False
     action = task.get("action") if isinstance(task.get("action"), dict) else {}
     kind = action.get("kind")
+    # 外层操作意图的唯一权威快照在 pending_operation（普通动作可能覆盖 task.action）；
+    # 已归档且只剩记录组待提交由下方 settlement_facts 分支放行。
+    pending = _pending_operation(task)
+    if pending is not None and pending.get("operation") in resume:
+        return True
     if kind in resume and action.get("state") != "done":
         return True
     if (task.get("status") == "archived" or task.get("terminal")) and kind in resume:
-        return True
-    # 替换的继任者已固定：剩余副作用（放弃 T / 实例游标）是同一决定的续做，
-    # 即使动作本身已 done 也允许重入（否则"切换游标后失败"没有恢复入口）。
-    if kind == "task.replace" and "task.replace" in resume \
-            and (action.get("inputs") or {}).get("successor"):
         return True
     if task.get("status") == "archived":
         try:
@@ -2677,7 +2678,7 @@ def write_scope(ctx, task_id, resume=None):
                             {"reason": "task is archived or terminal; record writes are frozen",
                              "task": task_id, "status": task.get("status"),
                              "terminal": task.get("terminal"),
-                             "exits": ["只读查看：wf status --task <id> / wf inspect",
+                             "exits": ["只读查看：status --task <id> / inspect",
                                        "补未完成归档记录走 `archive`/`task-abandon` 的专用恢复入口"]},
                             next_="对象已结束：记录只读；补归档记录走原操作的恢复入口，不再追加新记录")
     run_id = task.get("run_id")
@@ -2737,7 +2738,7 @@ def write_scope(ctx, task_id, resume=None):
 
 
 def _recheck_instance_state(ctx, task_id, *, allow_cursor=False, allow_archived=False,
-                            allow_closing=False, stage="lock"):
+                            allow_closing=False, stage="lock", run_id=None):
     """长操作（锁外验证/提交）回锁后重核实例暂停/终态/游标与结案冻结。
 
     与 `write_scope` 的 resume 放行分开：resume 只说明"这是已授权未完成操作的剩余
@@ -2751,7 +2752,7 @@ def _recheck_instance_state(ctx, task_id, *, allow_cursor=False, allow_archived=
         raise TaskError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
     if (task.get("status") == "archived" or task.get("terminal")) and allow_archived:
         return task
-    run_id = task.get("run_id")
+    run_id = run_id or task.get("run_id")
     if not run_id and callable(getattr(ctx, "key", None)):
         run_id = _task_run_id(ctx, task, task_id)
     if not run_id:
@@ -3176,7 +3177,10 @@ def _finish_intent(ctx, key, action, operation, evidence_refs):
     在途意图不该被一个已不存在的步骤永远卡住。
     """
     action = dict(action)
-    protocol = CREATION_STEPS if operation == "task.create" else RUN_STEPS
+    if operation != "task.create":
+        raise TaskError("WF_USAGE_INVALID", {
+            "reason": f"_finish_intent only supports task.create, not {operation}"})
+    protocol = CREATION_STEPS
     done_ids = {item.get("id") for item in action.get("steps") or []
                 if isinstance(item, dict) and item.get("state") == "done"}
     pending = [step for step in protocol if step not in done_ids]
@@ -4195,6 +4199,7 @@ def cmd_task_approve(ctx, args):
         # 等锁期间实例可能被暂停/终止、游标可能移动、任务记录可能变更：
         # 写入前按锁内最新记录重新核资格，不拿锁前快照批准。
         _recheck_dynamic_scope(ctx, task, task_id)
+        _guard_replace_successor_progress(ctx, task_id, task=task)
         if task.get("kind") == "ordinary":
             # task-approve 必须自行复核有效配置：任务创建后、批准前活文件可能被未批准的
             # bootstrap 改动；不能假设 task-new 已经检查过，也不能静默读取 live 默认值。
@@ -5563,6 +5568,7 @@ def cmd_task_start(ctx, args):
     task = _load_or_fail(ctx, task_id)
     write_scope(ctx, task_id)
     # 2026-12-05 收敛：开工验证在项目锁外执行（长构建不阻塞其他会话）。
+    _guard_replace_successor_progress(ctx, task_id, task=task)
     # 仅对“正常可开工 + 无机制自动 curation”的任务走锁外；其余仍由锁内路径给出精确错误。
     start_results_outside = None
     # 锁外验证之前先做只读前置：未结案动作/归档/阶段/暂停/依赖/批准都不成立时，
@@ -5636,6 +5642,7 @@ def cmd_task_start(ctx, args):
         task = records.load_json(os.path.join(path, "task.json"))
         # 开工验证在锁外执行；回锁后重核实例暂停/终态/游标与任务记录版本。
         _recheck_dynamic_scope(ctx, task, task_id)
+        _guard_replace_successor_progress(ctx, task_id, task=task)
         if int(task.get("revision") or 0) != int(_pre_task.get("revision") or 0):
             raise TaskError("WF_ACTION_INCOMPLETE", {
                 "reason": "task record changed while start verifications ran",
@@ -7176,6 +7183,7 @@ def cmd_task_check(ctx, args):
         path = _require_task_dir(ctx, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
         _recheck_dynamic_scope(ctx, task, task_id)
+        _guard_replace_successor_progress(ctx, task_id, task=task)
         if adoption_payload is not None:
             # 采纳输入在跑验证前预检：无效采纳不能等 Check 跑完才报（否则本次结果会丢）。
             post_pass_adoption_precheck(ctx, task, adoption_payload)
@@ -7995,7 +8003,7 @@ def _abandon_resume(ctx, task_id, lock_handle):
                         {"record": record_rel, "reason": "归档记录尚未进入提交",
                          "stage": "abandon.record", "task": task_id,
                          "exits": [f"重入 `{_resume_command}` 续做记录组提交",
-                                   "先 `wf status --task <id>` 核对对象终态可达"]})
+                                   "先 `status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_=_archive_next(ctx, task),
@@ -8304,6 +8312,23 @@ def cmd_task_abandon(ctx, args):
         if loaded is None:
             raise TaskError("WF_PATH_INVALID", {"reason": "disposition file missing"})
         disposition = loaded
+    _abandon_pre = load_task(ctx.root, task_id)
+    if isinstance(_abandon_pre, dict) and _abandon_pre.get("status") != "archived":
+        _pre_owner = _unlanded_replace_info(_abandon_pre)
+        if _pre_owner is not None:
+            _pre_resume = f"task-replace --task {task_id}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "task is in an unlanded task.replace intent; finish the replacement instead of abandoning",
+                "blocking_source_task": task_id,
+                "successor": _pre_owner["successor"], "exits": [_pre_resume]},
+                next_=_pre_resume)
+        _pre_successor = _successor_unlanded_source(ctx.root, task_id, _abandon_pre)
+        if _pre_successor is not None:
+            _pre_resume = f"task-replace --task {_pre_successor['task']}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "successor cannot be abandoned while its source replacement is unlanded",
+                "blocking_source_task": _pre_successor["task"], "successor": task_id,
+                "exits": [_pre_resume]}, next_=_pre_resume)
     write_scope(ctx, task_id, resume=("task.abandon",))
     with lock.acquire(ctx.root, holder_hint="task-abandon", scopes=[f"task:{task_id}"]) as abandon_lock:
         pending_resume = load_task(ctx.root, task_id)
@@ -8318,6 +8343,24 @@ def cmd_task_abandon(ctx, args):
         if task.get("status") == "archived":
             raise TaskError("WF_BINDING_MISMATCH", {"reason": "task archived"})
         _recheck_instance_state(ctx, task_id, stage="task-abandon.lock")
+        _abandon_replace_owner = _unlanded_replace_info(task)
+        if _abandon_replace_owner is not None:
+            _abandon_resume_cmd = f"task-replace --task {task_id}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "task is in an unlanded task.replace intent; finish the replacement instead of abandoning",
+                "blocking_source_task": task_id,
+                "successor": _abandon_replace_owner["successor"],
+                "exits": [_abandon_resume_cmd],
+            }, next_=_abandon_resume_cmd)
+        _abandon_successor_owner = _successor_unlanded_source(ctx.root, task_id, task)
+        if _abandon_successor_owner is not None:
+            _abandon_successor_cmd = f"task-replace --task {_abandon_successor_owner['task']}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "successor cannot be abandoned while its source replacement is unlanded",
+                "blocking_source_task": _abandon_successor_owner["task"],
+                "successor": task_id,
+                "exits": [_abandon_successor_cmd],
+            }, next_=_abandon_successor_cmd)
         payload, abandon_lock = _apply_abandon(ctx, task_id, task, path, decisions,
                                                disposition, holder, abandon_lock)
         return payload
@@ -8599,7 +8642,7 @@ def _preview_command(operation, task_id, preview_command=None):
     if preview_command:
         return preview_command
     if operation == "task.replace":
-        return f"task-replace --task {task_id} --decision <原决定文件> --preview"
+        return f"task-replace --task {task_id} --preview --decision 原决定文件路径"
     if operation == "run.terminate":
         return "run terminate --run <实例 id> --preview"
     if operation == "task.archive":
@@ -8788,6 +8831,35 @@ def _abandon_archive_preflight(ctx, task_id, task, commit_paths, *, check_index=
             raise conflict_error
 
 
+def _new_abandon_commit_plan(ctx, task_id, path, operation, decision_digest, disposition_norm,
+                             commit_paths, expected_ids, already_committed_paths):
+    """构造唯一形状的放弃固定计划（_apply_abandon 与替换首意图登记共用同一实现）。"""
+    old_rel_now = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
+    projected, fixed_record_files = _record_group_git_files(ctx.root, path)
+    if projected is None or fixed_record_files is None:
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "abandon record group files cannot be fixed before commit",
+            "task": task_id, "record": old_rel_now})
+    return {
+        "schema": 1,
+        "operation": operation,
+        "action_id": None,
+        "authorization": {
+            "decision_digest": decision_digest,
+            "disposition": disposition_norm,
+            "already_committed": sorted(already_committed_paths or []),
+        },
+        "head_before": actions.head_of(ctx.root),
+        "segments": {
+            "changes": {"paths": list(commit_paths or []),
+                        "expected_ids": dict(expected_ids or {}),
+                        "deletions": []},
+            "record": {"files": dict(fixed_record_files),
+                       "deletions": _tracked_under(ctx.root, old_rel_now)},
+        },
+    }
+
+
 def abandon_operation_preflight(ctx, task_id, task, decisions, disposition,
                                 operation="task.abandon", preview_command=None):
     """组合入口（实例终止）在写父对象状态前复用的放弃全量预检（零写入）。
@@ -8815,6 +8887,12 @@ def abandon_operation_preflight(ctx, task_id, task, decisions, disposition,
         decisions, {"disposition": disposition_norm})
     existing_plan = _task_commit_plan(task)
     same_operation = _pending_operation_matches(task, operation)
+    if operation != "task.replace" and _pending_operation_matches(task, "task.replace"):
+        _occupy_resume = f"task-replace --task {task_id}"
+        raise TaskError("WF_ACTION_INCOMPLETE", {
+            "reason": "an unlanded task.replace intent owns this task; finish it before another abandon-like operation",
+            "task": task_id, "operation": operation, "exits": [_occupy_resume],
+        }, next_=_occupy_resume)
     if existing_plan is not None and not same_operation:
         _landing_detail = _plan_irreversible_landing_detail(
             ctx.root, existing_plan, task_id, task=task)
@@ -8844,12 +8922,14 @@ def abandon_operation_preflight(ctx, task_id, task, decisions, disposition,
         if _landing == "not_landed":
             same_operation = False
         else:
-            raise TaskError("WF_RECORD_INVALID", {
+            raise TaskError("WF_RECORD_INVALID", dict({
                 "reason": "a different decision arrived after this abandon operation started",
                 "task": task_id, "operation": operation,
                 "head": actions.head_of(ctx.root),
                 "exits": ["用原决定与已固定内容续做，或由人核对已落地提交后处置"],
-            }, next_="同一放弃操作已固定原内容；恢复原字节重入或用新决定重新发起")
+            }, **({"exits": [f"task-replace --task {task_id}"]} if operation == "task.replace" else {})),
+                            next_=(f"task-replace --task {task_id}" if operation == "task.replace"
+                                   else "同一放弃操作已固定原内容；恢复原字节重入或用新决定重新发起"))
     if same_operation:
         stored_pending = _stored_abandon_pending(task, existing_plan)
         if stored_pending:
@@ -8910,12 +8990,13 @@ def abandon_operation_preflight(ctx, task_id, task, decisions, disposition,
         raise _abandon_pending_error(task_id, resolution["pending"])
     _abandon_archive_preflight(ctx, task_id, task, resolution["commit_paths"])
     _ensure_abandon_shared_structure_refs(ctx, task_id, resolution["commit_paths"])
-    return dict(resolution, same_operation=False, changes_landed=False)
+    return dict(resolution, same_operation=False, changes_landed=False,
+                disposition_norm=disposition_norm, decision_digest=decision_digest)
 
 
 def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, lock_handle,
                    operation="task.abandon", preview_command=None,
-                   outer_action=None, outer_inputs=None):
+                   outer_action=None, outer_inputs=None, resume_command=None):
     """放弃本体（机制稿 §6.4）：调用方负责绑定/写权与「任务未归档」的前置。
 
     两处 git 提交（WIP 去向、放弃记录组）是子进程（可能含 hook/签名），经
@@ -8940,6 +9021,12 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             exits=["按 `inspect` 只读核对该任务记录与已证明的不合规提交",
                    "由人决定 `git revert`/重置或恢复原字节后重新核实；"
                    "不因重入或干净克隆把它重新认定为成功"]))
+    if operation != "task.replace" and _pending_operation_matches(task, "task.replace"):
+        _occupy_resume = f"task-replace --task {task_id}"
+        raise TaskError("WF_ACTION_INCOMPLETE", {
+            "reason": "an unlanded task.replace intent owns this task; finish it before another abandon-like operation",
+            "task": task_id, "operation": operation, "exits": [_occupy_resume],
+        }, next_=_occupy_resume)
     # 主决定必须唯一绑定当前任务；不能拿任务 A 的放弃决定操作任务 B。
     if decisions and not decisions_mod.decision_binds_task(decisions[0], task_id):
         raise TaskError("WF_RECORD_INVALID", {
@@ -9004,12 +9091,14 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         if _landing == "not_landed":
             same_operation = False
         else:
-            raise TaskError("WF_RECORD_INVALID", {
+            raise TaskError("WF_RECORD_INVALID", dict({
                 "reason": "a different decision arrived after this abandon operation started",
                 "task": task_id, "operation": operation,
                 "head": actions.head_of(ctx.root),
                 "exits": ["用原决定与已固定内容续做，或由人核对已落地提交后处置"],
-            }, next_="同一放弃操作已固定原内容；恢复原字节重入或用新决定重新发起")
+            }, **({"exits": [f"task-replace --task {task_id}"]} if operation == "task.replace" else {})),
+                            next_=(f"task-replace --task {task_id}" if operation == "task.replace"
+                                   else "同一放弃操作已固定原内容；恢复原字节重入或用新决定重新发起"))
     # R24：未提交改动须「已授权提交」或「由人实际处置」，不遗留无主 WIP（机制稿 §6.4）。
     # 所有可提前确定的去向/冲突/授权/内容身份在首次写入或提交前核完；已有固定计划的重试
     # 沿用原计划（内容变化由执行点按固定身份拒绝），不重复绑定当前工作树。
@@ -9089,32 +9178,10 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
         already_committed_paths = list(resolution.get("already_committed_paths") or [])
         changes_landed = False
         _ensure_abandon_shared_structure_refs(ctx, task_id, fixed_changes)
-        old_rel_now = os.path.relpath(path, str(ctx.root)).replace(os.sep, "/")
-        projected, fixed_record_files = _record_group_git_files(ctx.root, path)
-        if projected is None or fixed_record_files is None:
-            raise TaskError("WF_RECORD_INVALID", {
-                "reason": "abandon record group files cannot be fixed before commit",
-                "task": task_id, "record": old_rel_now})
-        plan = {
-            "schema": 1,
-            "operation": operation,
-            "action_id": None,
-            "authorization": {
-                "decision_digest": decision_digest,
-                "disposition": disposition,
-                # 已由另一个合法操作落地的确认路径：续做时同样算已处置（不重复提交，
-                # 也不把工作树里后来多出的改动当成未覆盖 WIP）。
-                "already_committed": sorted(already_committed_paths),
-            },
-            "head_before": actions.head_of(ctx.root),
-            "segments": {
-                "changes": {"paths": fixed_changes,
-                            "expected_ids": dict(changes_expected),
-                            "deletions": []},
-                "record": {"files": dict(fixed_record_files),
-                           "deletions": _tracked_under(ctx.root, old_rel_now)},
-            },
-        }
+        plan = _new_abandon_commit_plan(ctx, task_id, path, operation, decision_digest,
+                                        disposition, fixed_changes, changes_expected,
+                                        already_committed_paths)
+        fixed_record_files = dict(plan["segments"]["record"]["files"])
         if not changes_landed:
             _ok_early, _early_facts = _verify_fixed_record_files(
                 ctx.root, path, fixed_record_files, task_id=task_id)
@@ -9125,26 +9192,31 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             "task.abandon", _owner(holder), int(task.get("revision", 0)), inputs,
             steps=["record_decision", "apply_disposition"],
             head_before=actions.head_of(ctx.root))
-        if outer_action is not None:
-            # 外层操作（task.replace）的固定动作身份不被内层放弃覆盖：
-            # task.action/pending_operation 继续识别原替换，子步骤只补固定计划。
-            action = dict(outer_action)
-            inputs = dict(outer_inputs or inputs)
-            plan["replace"] = {
-                "task": task_id,
-                "successor": (inputs or {}).get("successor"),
-                "inherited": (inputs or {}).get("inherited"),
-                "decision": (inputs or {}).get("decision"),
-                "decisions": (inputs or {}).get("decisions"),
-            }
         plan["action_id"] = action.get("id")
         action["state"] = "applying"
         changes_landed = False
+    if outer_action is not None:
+        # 外层 task.replace 的固定动作身份、inputs 与候选关系只有一份事实来源；
+        # 内层放弃计划只在自己的 segments 中持有业务/记录文件内容身份，
+        # plan.replace 仅存身份引用，供状态投影快速定位继任者，不复制决定/继承副本。
+        action = dict(outer_action)
+        inputs = dict(outer_inputs or (action.get("inputs") if isinstance(action.get("inputs"), dict) else None)
+                      or inputs)
+        action["inputs"] = dict(inputs)
+        action["inputs_digest"] = actions.inputs_digest(inputs)
+        action["state"] = "applying"
+        if isinstance(plan, dict):
+            plan["replace"] = {"task": task_id, "successor": inputs.get("successor")}
+            plan["action_id"] = action.get("id")
     if pending:
         raise _abandon_pending_error(task_id, pending)
     _abandon_archive_preflight(ctx, task_id, task, fixed_changes,
                                check_index=not changes_landed)
     # 业务决定与固定计划必须在任何索引/提交副作用之前落盘：重入只消费这份已核实事实。
+    # 若计划/处置/动作快照均已是当前目标值（例如同决定连续重试失败且外部字段未变），
+    # 跳过 save_task，不让 revision/updated_at 空涨。
+    _track_keys = ("disposition", "commit_grants", "pending_operation", "action", "successor_id")
+    _before_digests = {key: records.plain_digest(task.get(key)) for key in _track_keys}
     if not (same_operation and isinstance(task.get("disposition"), dict)):
         task["disposition"] = {
             "kind": "abandon",
@@ -9155,10 +9227,13 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             "pending": pending,
         }
     task["commit_grants"] = []
-    if not same_operation or not _pending_operation(task):
-        _set_pending_operation(task, operation, action, plan)
+    _set_pending_operation(task, operation, action, plan)
     task["action"] = action
-    task = save_task(ctx.root, path, task)
+    _after_digests = {key: records.plain_digest(task.get(key)) for key in _track_keys}
+    if _before_digests != _after_digests:
+        task = save_task(ctx.root, path, task)
+    else:
+        task = dict(task, revision=int(task.get("revision") or 0))
     if fixed_changes and not changes_landed:
         # K6 第 2/5 类第二份确认已退役（2026-12-13 人裁）：本批只是放弃时按授权提交，
         # 授权覆盖已由上面的 `fixed_changes` 过滤表达；未覆盖路径根本进不了这里。
@@ -9187,7 +9262,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
             raise _commit_stage_failure(
                 exc, stage="abandon.changes", task_id=task_id,
                 retry=((f"恢复首次固定时核过的那份原字节后重入 "
-                        f"`task-replace --task {task_id} --decision <原替换决定文件>`（沿用同一决定与处置文件）；"
+                        f"`{resume_command or f'task-replace --task {task_id}'}`（沿用同一决定与处置文件）；"
                         f"如内容确实要变，由人给出新的决定")
                        if operation == "task.replace" else
                        (f"恢复首次固定时核过的那份原字节后重入 "
@@ -9301,7 +9376,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                          "exits": [(f"重入 `task-replace --task {task_id}` 续做记录组提交"
                                     if operation == "task.replace" else
                                     f"重入 `task-abandon --task {task_id}`（沿用同一决定文件）续做记录组提交"),
-                                   "先 `wf status --task <id>` 核对对象终态可达"]})
+                                   "先 `status --task <id>` 核对对象终态可达"]})
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                     position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                     next_=_archive_next(ctx, task),
@@ -11797,6 +11872,8 @@ def cmd_dep(ctx, args):
                                     next_="边已存在（幂等，不重复写入）",
                                     facts={"edge": {"task": task_id, "prereq": prereq},
                                            "prerequisites": current})
+            _guard_dep_during_replace(ctx.root, "add", task_id, prereq,
+                                      task=task, prereq_record=other)
             candidate = current + [prereq]
             graph = _prerequisite_graph(ctx.root)
             graph[task_id] = candidate
@@ -11814,6 +11891,7 @@ def cmd_dep(ctx, args):
                                     next_="边不存在（幂等）",
                                     facts={"edge": {"task": task_id, "prereq": prereq},
                                            "prerequisites": current})
+            _guard_dep_during_replace(ctx.root, "rm", task_id, prereq, task=task)
             # 删边只改未归档持有侧；目标可在归档区（死引用由 repair 处置，不在这里追认）
             task["prerequisites"] = [item for item in current if item != prereq]
         inputs = {"task": task_id, "prereq": prereq, "operation": sub}
@@ -11874,7 +11952,7 @@ def archive_persisted(root, task, lower_override=None):
     action = task.get("action") or {}
     # 归档动作不只有正常归档：放弃（`task.abandon`）同样移动目录并提交记录组，
     # 它的 `head_before` 是同一个下界（2026-12-05 复核）。
-    if action.get("kind") in ("task.archive", "task.abandon") and action.get("head_before"):
+    if action.get("kind") in ("task.archive", "task.abandon", "task.replace") and action.get("head_before"):
         lower = action.get("head_before")
         lower_source = "action.head_before"
     else:
@@ -12431,16 +12509,25 @@ def _archive_next(ctx, task):
     terminal = task.get("terminal")
     run_id = task.get("run_id")
     run = runs_mod.load_run(ctx.root, run_id) if run_id else None
+    if not run_id and task.get("successor_id"):
+        for candidate, _path in runs_mod.iter_runs(ctx.root):
+            if not isinstance(candidate, dict) or candidate.get("terminal"):
+                continue
+            if any(isinstance(item, dict) and item.get("task_id") == task.get("successor_id")
+                   for item in (candidate.get("sequence_changes") or [])):
+                run_id = candidate.get("id")
+                run = candidate
+                break
     run_terminal = (run or {}).get("terminal") if isinstance(run, dict) else None
     kept_run = bool(run_id) and not run_terminal
     successor = task.get("successor_id")
     if successor:
         if kept_run:
             return (f"对象已由继任任务 `{successor}` 替换并异常归档：实例仍在继续——"
-                    f"按继任者的当前阶段推进（`wf status --task {successor}`），"
+                    f"按继任者的当前阶段推进（`status --task {successor}`），"
                     "不要用 `run terminate`（仍有合法继任者的实例不因这一步而终止）")
-        return (f"对象已由继任任务 `{successor}` 替换并异常归档；原实例已结束，"
-                f"继任者是独立任务：按 `wf status --task {successor}` 继续")
+        return (f"对象已由继任任务 `{successor}` 替换并异常归档；继任者按 `status --task {successor}` "
+                "所示的当前阶段与位置继续")
     if terminal == "abnormal":
         if kept_run:
             return ("对象已异常归档（放弃）：该步骤不会再被记 satisfied，不要用 run advance；"
@@ -13543,6 +13630,17 @@ def cmd_archive(ctx, args):
                          "detail": _unreadable,
                          "exits": ["按 `wf inspect` 的治理问题核对记录原文与 Git 锚点",
                                    "用 `wf repair` 预览修复方案；不要把它当作可续做对象"]})
+    if not (isinstance(_existing, dict) and _existing.get("status") == "archived"):
+        _archive_replace_owner = _unlanded_replace_info(_existing)
+        if _archive_replace_owner is not None:
+            _archive_resume_cmd = f"task-replace --task {task_id}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "task is in an unlanded task.replace intent; finish the replacement instead of archiving",
+                "blocking_source_task": task_id,
+                "successor": _archive_replace_owner["successor"],
+                "exits": [_archive_resume_cmd],
+            }, next_=_archive_resume_cmd)
+        _guard_replace_successor_progress(ctx, task_id, task=_existing)
     _archived_resume = isinstance(_existing, dict) and _existing.get("status") == "archived"
     _resume_landed_record = False
     if not decision_path and not from_draft and not _archived_resume:
@@ -15383,31 +15481,46 @@ def cmd_task_reassess(ctx, args):
                })
 
 
-def _successor_record(task_id, task, successor_id=None, run_id=None, inherited=None, decision=None):
-    """继任者 S 的记录：新建与续做共用（续做强制沿用已登记意图的 id）。"""
+REPLACE_STEPS = (
+    "preflight", "create_successor", "register_inheritance",
+    "reconnect_downstream", "update_run_map", "abandon_task",
+)
+REPLACE_CHOICES = ("replace", "替换")
+REPLACE_CANCEL_CHOICES = ("cancel", "撤回")
+REPLACE_PRIOR_STATE_KEYS = ("action", "pending_operation", "disposition", "commit_grants",
+                            "successor_id", "write_mark", "commit_failure",
+                            "archive_record_identity", "archive_record_files")
+
+
+def _successor_record(task_id, task, successor_id=None, run_id=None, inherited=None,
+                      decision=None, commits=None, prerequisites=None):
+    """继任者 S 的规划记录：新建与续做共用（续做强制沿用已固定意图的 id）。"""
     record = new_task_record("ordinary", f"{task.get('title') or task_id}（接替）")
     if successor_id:
         record["id"] = str(successor_id)
     record["run_id"] = run_id
-    # 替换保持未完成前置与返工来源（I01/I03）：S 继承 T 的原前置（不含被替换任务
-    # 自身），以及 T 的 rework_of（返工 R→S 后 S 仍是 T 的返工集合成员）。
-    record["prerequisites"] = [item for item in (task.get("prerequisites") or [])
-                               if item != record["id"] and item != task_id]
+    # S 继承固定候选中的原前置（不含被替换任务与 S 自身）与返工来源。
+    if prerequisites is None:
+        prerequisites = [item for item in (task.get("prerequisites") or [])
+                         if item != record["id"] and item != task_id]
+    record["prerequisites"] = [
+        item for item in dict.fromkeys(prerequisites)
+        if item and item != record["id"] and item != task_id]
     if task.get("rework_of"):
         record["rework_of"] = task.get("rework_of")
     record["attribution"] = {"decisions": [],
                              "inherited": [{"source_task": task_id,
                                             "paths": list(inherited or []),
+                                            "commits": list(commits or []),
                                             "decision": decision}]}
     return record
 
 
-def _replace_binding_error(ctx, task, decision, task_id):
+def _replace_binding_error(ctx, task, decision, task_id, decision_path=None):
     """替换决定的绑定核验（预览与应用共用；机制稿 §6.3 的「人的替换决定」）。
 
     只核两件可机械比对的事实：结构化 `task` 是否等于被替换的任务（`subject` 只是人读
-    线索）、object_digest 是否等于**当前**规划/PRD 的摘要之一。过期摘要或别人的决定不得
-    归档 T（2026-11-30 复核 08）。
+    线索）、object_digest 是否等于**当前**规划/PRD 的摘要之一。
     """
     from . import decisions as decisions_mod
 
@@ -15420,7 +15533,6 @@ def _replace_binding_error(ctx, task, decision, task_id):
         if value and value not in accepted:
             accepted.append(value)
     if not approved:
-        # 未批准任务没有"批准对象"；当前 PRD 是唯一可绑定的对象（取值口径另行裁定）。
         current = prd_digest(ctx.root, task)
         if current and current not in accepted:
             accepted.append(current)
@@ -15439,32 +15551,66 @@ def _replace_binding_error(ctx, task, decision, task_id):
                         {"reason": "replace decision does not bind this task's current plan",
                          "problems": problems, "task": task_id,
                          "accepted_object_digests": accepted},
-                        next_="先 `task-replace --preview` 取得带结构化 `task` 的决定骨架，再按当前任务与批准摘要重出决定")
+                        next_=(f"task-replace --task {task_id} --decision {decision_path} --preview"
+                                 if decision_path else
+                                 "重新预览当前任务取得带新摘要的 decision_draft 后填写决定重入"))
+
+
+def _replace_decisions_from_inputs(inputs):
+    if not isinstance(inputs, dict):
+        return []
+    stored = inputs.get("decisions")
+    if isinstance(stored, list) and stored:
+        return [item for item in stored if isinstance(item, dict)]
+    single = inputs.get("decision")
+    return [single] if isinstance(single, dict) else []
 
 
 def _replace_intent(task):
-    """已登记的替换意图（`task.replace` 动作里固定的继任者与决定）。
+    """读取并规范化 `task.replace` 的持久化恢复意图为唯一形状 `{"id","kind","action","inputs"}`。
 
-    中断续做以**已登记意图**为准：S 的 id/继承/决定都从这里取，不新建第二个继任者。
-    预览与正式入口共用这一判据，避免"预览说可替换、正式执行却按另一份决定"。
+    首选权威载体 `pending_operation`（operation == task.replace 且带固定 segments 计划）中的
+    动作快照；T 归档后内层放弃按协议清理 `pending_operation` 并把同一动作留在 `task.action`
+    （记录组续做阶段），此处从 `task.action` 读回同一份动作。绝不从只含身份引用的
+    `plan.replace` 拼装残缺 `inputs`；缺关键固定字段由调用方 fail-closed。
     """
-    action = task.get("action") if isinstance(task, dict) else None
-    if (isinstance(action, dict) and action.get("kind") == "task.replace"
-            and (action.get("inputs") or {}).get("successor")):
-        return action
-    # 外层操作身份可能保存在 pending_operation 的动作快照里（子步骤失败/其他动作
-    # 写回 task.action 时）：同一判据读回原替换意图，不另建第二个继任者。
-    pending = _pending_operation(task) if isinstance(task, dict) else None
+    if not isinstance(task, dict):
+        return None
+
+    def _normalized(action, fallback_id=None):
+        if not isinstance(action, dict) or not isinstance(action.get("inputs"), dict):
+            return None
+        raw_inputs = action["inputs"]
+        if not raw_inputs.get("successor"):
+            return None
+        inputs = dict(raw_inputs)
+        decisions = _replace_decisions_from_inputs(inputs)
+        if decisions:
+            inputs["decisions"] = decisions
+            inputs.setdefault("decision", decisions[0])
+        normalized_action = dict(action)
+        normalized_action.setdefault("kind", "task.replace")
+        if not normalized_action.get("id"):
+            normalized_action["id"] = fallback_id
+        normalized_action["inputs"] = dict(inputs)
+        return {"id": normalized_action.get("id"), "kind": "task.replace",
+                "action": normalized_action, "inputs": inputs}
+
+    pending = _pending_operation(task)
     if pending is not None and pending.get("operation") == "task.replace":
-        snapshot = pending.get("action") if isinstance(pending.get("action"), dict) else None
-        if (isinstance(snapshot, dict) and snapshot.get("kind") == "task.replace"
-                and (snapshot.get("inputs") or {}).get("successor")):
-            return snapshot
-        plan = pending.get("plan") if isinstance(pending.get("plan"), dict) else {}
-        replace = plan.get("replace") if isinstance(plan.get("replace"), dict) else None
-        if isinstance(replace, dict) and replace.get("successor"):
-            return {"kind": "task.replace", "inputs": replace,
-                    "id": (snapshot or {}).get("id") or plan.get("action_id")}
+        plan = pending.get("plan") or {}
+        got = _normalized(pending.get("action"), plan.get("action_id"))
+        if got is not None:
+            return got
+    action = task.get("action")
+    got = _normalized(action, None)
+    if got is not None:
+        # 未归档时只有携带完整固定 relation 的动作视图可作回退读取（正常路径已由
+        # pending_operation 优先命中；无 relation 的旧残缺动作不作为可续做意图放行）。
+        if not (task.get("status") == "archived" or task.get("terminal")):
+            if not isinstance(got["inputs"].get("relation"), dict):
+                return None
+        return got
     return None
 
 
@@ -15482,16 +15628,17 @@ def _replace_existing_successors(root, task_id):
 
 
 def _replace_applicability(ctx, task, successor_paths, intent=None):
-    """替换对象的适用性（**预览与正式执行共用**，唯一实现；设计稿 §5.6、机制稿 §6.3）。
-
-    正式不可实施的操作不能被预览或 next 推荐为合法恢复方式（0.0.77 复现的 G05：
-    已归档任务的 `task-replace --preview` 返回 WF_OK，正式执行却报 WF_BINDING_MISMATCH）。
-    返回 None 或 `(code, facts, next_)`。
-
-    例外只有一种：**已登记意图的续做**（S 已建、T 可能已归档）。那不是新的替换决定，
-    而是同一决定的剩余副作用；它的适用性由意图本身证明。
-    """
+    """替换对象的适用性（预览与正式执行共用；已登记意图续做由意图本身证明）。"""
     task_id = task.get("id")
+    source = _successor_unlanded_source(ctx.root, task_id, task)
+    if source is not None:
+        resume_cmd = f"task-replace --task {source['task']}"
+        return ("WF_ACTION_INCOMPLETE",
+                {"reason": "predecessor business disposition of this replacement is not landed yet; "
+                           "finish or cancel the replacement of the source task before replacing its successor",
+                 "blocking_source_task": source["task"], "successor": task_id,
+                 "exits": [resume_cmd]},
+                resume_cmd)
     existing_successors = _replace_existing_successors(ctx.root, task_id)
     if intent is not None:
         fixed_successor = str((intent.get("inputs") or {}).get("successor") or "")
@@ -15501,64 +15648,183 @@ def _replace_applicability(ctx, task, successor_paths, intent=None):
                     {"reason": "multiple successor records exist for one replaced task",
                      "task": task_id, "registered": fixed_successor,
                      "successors": existing_successors,
-                     "exits": ["按 `wf inspect` 核对每个继任者的归属与下游指向",
-                               "由人确认唯一继任者并处置多余记录；不自动删除或猜赢家"]},
-                    "同一替换存在多个继任者：先按 inspect 核对并由人处置，不自动选一个")
+                     "exits": [f"status --task {fixed_successor}"]},
+                    f"status --task {fixed_successor}")
         return None
     if existing_successors:
         return ("WF_HISTORY_UNRESOLVED",
                 {"reason": "task already has successor records but no registered replace intent",
                  "task": task_id, "successors": existing_successors,
-                 "exits": ["按 `wf status --task <id>` / `wf inspect` 核对既有继任者与下游关系",
-                           "由人确认唯一继任者并修复记录后再继续；不自动删除任务或新建第二个继任者"]},
-                "历史已存在继任者但缺替换意图：先核对记录，不新建第二个继任者")
+                 "exits": [f"status --task {existing_successors[0]}"]},
+                f"status --task {existing_successors[0]}")
     if task.get("status") == "archived" or task.get("terminal"):
         return ("WF_BINDING_MISMATCH",
                 {"reason": "archived object does not accept replace", "task": task_id,
                  "status": task.get("status"), "terminal": task.get("terminal"),
-                 "exits": ["已归档对象不再接受替换：用 `run terminate` 逐任务处置实例",
-                           "要继续做这件事：新建任务承载（新任务有自己的 Plan/批准），"
-                           "不在已归档的旧对象上替换"]},
-                "已归档对象不接受 task-replace：用 run terminate 逐任务处置")
+                 "exits": [f"status --task {task_id}"]},
+                f"status --task {task_id}")
     if task.get("suspended"):
         return ("WF_ACTION_INCOMPLETE",
                 {"reason": "suspended task must dispose its rework first", "task": task_id,
-                 "exits": ["先 `task-reassess --task <id>` 处置既有返工集合，再发起替换"]},
-                "挂起任务先处置返工，再替换")
+                 "exits": [f"task-reassess --task {task_id}"]},
+                f"task-reassess --task {task_id}")
     if task.get("paused"):
         return ("WF_ACTION_INCOMPLETE",
                 {"reason": "paused task must be resumed before replacement", "task": task_id,
-                 "exits": ["先 task-resume 把暂停处置掉（§6.3 的输入条件），再替换"]},
-                "先 task-resume 再替换")
+                 "exits": [f"task-resume --task {task_id}"]},
+                f"task-resume --task {task_id}")
     if not successor_paths:
         return ("WF_RECORD_INVALID",
                 {"reason": "replace decision must declare the successor's touch_paths",
                  "hint": "人确认 S 的拟触碰面；它必须覆盖继承路径"},
-                "在决定文件里给 touch_paths（S 的拟触碰面）后重入")
+                "补齐覆盖继承路径的 touch_paths 后重新生成替换预览并确认决定")
     return None
 
 
-def _replace_preview(ctx, task, decision, successor_paths, decision_path):
-    """替换的只读预览（机制稿 §6.3：预览固定 S id、原前置、来源提交/路径、返工来源、下游重连、实例映射）。
+def _replace_source_commits(root, task):
+    commits = set(scope.attribution_commits(root, task))
+    for sha in (scope.commits_since(root, task.get("baseline_head")) or []):
+        if scope.commit_trailer_task(scope.commit_message(root, sha)) == task.get("id"):
+            commits.add(sha)
+    return sorted(item for item in commits if item)
 
-    只读：不建 S、不改 T、不写任何记录。人据此确认 `touch_paths` 是否覆盖继承路径。
+
+def _replace_inherited_for(ctx, task, disposition):
+    """统一继承路径口径：T 已有归属交付路径 ∪ 本次 disposition=commit 的交付路径。
+
+    两条路径（先 stop 提交再替换 vs 替换内 commit）产出的交付路径都随本次替换进入 S
+    的继承集合；固定职责控制记录始终剔除。返回 `(inherited_paths, source_commits)`。
     """
     from . import paths as paths_mod
 
     task_id = task.get("id")
     imported = scope.installed_asset_paths(ctx.root)
-    inherited = sorted(
-        path for path in (set(scope.attributed_paths(ctx.root, task_id, task.get("baseline_head")))
-                          | set(scope.attributed_by_decision(ctx.root, task)))
+    paths = set(scope.attributed_paths(ctx.root, task_id, task.get("baseline_head")))
+    paths |= set(scope.attributed_by_decision(ctx.root, task))
+    for item in ((disposition or {}).get("changes") or []):
+        if not isinstance(item, dict):
+            continue
+        action = ABANDON_DISPOSITION_ACTIONS.get(str(item.get("action") or "").strip())
+        if action != "commit":
+            continue
+        raw = item.get("object") if item.get("object") is not None else item.get("path")
+        try:
+            normalized = paths_mod.normalize(str(raw or "").strip())
+        except Exception:  # noqa: BLE001 — 预检另行校验非法路径；这里只收集可规范的路径
+            continue
+        if normalized:
+            paths.add(normalized)
+    clean_paths = sorted(
+        path for path in paths
         if not scope._is_control_record(path, task_id, imported, ctx.root))
+    return clean_paths, _replace_source_commits(ctx.root, task)
+
+
+def _replace_run_candidate_info(ctx, task):
+    """候选快照中的实例映射标识（普通实例步骤任务与受控返工 R 共用）。"""
+    from . import runs as runs_mod
+
+    task_id = task.get("id")
+    runs_to_check = []
+    if task.get("run_id"):
+        run = runs_mod.load_run(ctx.root, task["run_id"])
+        if isinstance(run, dict):
+            runs_to_check.append(run)
+    else:
+        for run, _path in runs_mod.iter_runs(ctx.root):
+            if isinstance(run, dict) and not run.get("terminal"):
+                runs_to_check.append(run)
+    for run in runs_to_check:
+        if run.get("terminal"):
+            continue
+        task_map = run.get("task_map") or {}
+        sequence = run.get("sequence_changes") or []
+        step_id = next((sid for sid, mapping in task_map.items()
+                        if isinstance(mapping, dict) and mapping.get("task_id") == task_id), None)
+        seq_index = next((index for index, item in enumerate(sequence)
+                          if isinstance(item, dict) and item.get("task_id") == task_id), None)
+        if step_id is None and seq_index is None:
+            continue
+        seq = sequence[seq_index] if seq_index is not None else {}
+        return {"run_id": run.get("id"),
+                "step_id": step_id or seq.get("step_id") or (run.get("cursor") or {}).get("step_id"),
+                "task_map_step": step_id is not None,
+                "seq_index": seq_index,
+                "seq_resume_was_task": bool(seq.get("resume_task") == task_id)}
+    return None
+
+
+def _replace_candidate_plan(ctx, task, decision, successor_id, disposition=None):
+    """唯一候选关系构造函数（预览与首次正式执行共用；重入消费固定进意图的快照）。
+
+    只固定受控关系字段与目标值；下游候选严格限定为 `indirect_write` 为真且未归档的
+    直接下游（排除 T 与 S 自身），正式写入集合与预览/确认集合一致。
+    """
+    task_id = task.get("id")
+    sid = str(successor_id)
+    prereqs = list(dict.fromkeys(
+        item for item in (task.get("prerequisites") or [])
+        if item and item != task_id and item != sid))
+    inherited, commits = _replace_inherited_for(ctx, task, disposition)
+    by_id = {}
+    unfinished = []
+    for _path, other in iter_tasks(ctx.root, include_archived=False):
+        if not isinstance(other, dict):
+            continue
+        oid = other.get("id")
+        if not oid:
+            continue
+        if other.get("rework_of") == task_id and other.get("status") != "archived":
+            unfinished.append(oid)
+        if (oid in (task_id, sid) or task_id not in (other.get("prerequisites") or [])
+                or not eligibility.task_record(other)["indirect_write"]):
+            continue
+        before = list(other.get("prerequisites") or [])
+        after = list(dict.fromkeys(sid if item == task_id else item for item in before))
+        by_id[oid] = {"id": oid, "before": before, "after": after}
+    downstream = [by_id[key] for key in sorted(by_id)]
+    return {
+        "task": task_id,
+        "successor": sid,
+        "prerequisites": prereqs,
+        "inherited": inherited,
+        "inherited_commits": commits,
+        "rework_of": task.get("rework_of"),
+        "downstream": downstream,
+        "downstream_ids": [item["id"] for item in downstream],
+        "unfinished_rework": sorted(set(unfinished)),
+        "run": _replace_run_candidate_info(ctx, task),
+    }
+
+
+def _replace_preview(ctx, task, decision, successor_paths, decision_path):
+    """替换的只读预览：固定 S id、原前置、继承路径、下游集合与实例映射，并写入决定骨架。"""
+    task_id = task.get("id")
+    fixed_intent = _replace_intent(task)
+    fixed_sid = ((fixed_intent or {}).get("inputs") or {}).get("successor")
+    requested_sid = (decision.get("successor_id")
+                     if isinstance(decision.get("successor_id"), str)
+                     and re.match(r"^\d{4}-[0-9a-f]{32}$", decision["successor_id"])
+                     else None)
+    candidate_sid = (str(fixed_sid) if fixed_sid else
+                     requested_sid if requested_sid and not task_dir(ctx.root, requested_sid)
+                     else new_task_id())
+    preview_disposition = decision.get("disposition")
+    if not isinstance(preview_disposition, dict):
+        # 预览视图对尚未填写去向时的默认建议（commit）：正式入口仍以正式决定里确认的
+        # disposition 重算完整 inherited 并固定进意图。
+        preview_disposition = {"changes": [{"object": path, "action": "commit"}
+                                           for path in _abandon_preview(ctx, task)["uncommitted"]]}
+    relation = _replace_candidate_plan(ctx, task, decision, candidate_sid,
+                                       disposition=preview_disposition)
+    inherited = list(relation["inherited"])
+    from . import paths as paths_mod
     uncovered = [item for item in inherited
                  if not any(paths_mod.match_path(pattern, item) for pattern in successor_paths)]
     abandon_preview = _abandon_preview(ctx, task)
     uncommitted = list(abandon_preview.get("uncommitted") or [])
     commit_contents = delivery_blob_ids(ctx.root, uncommitted) if uncommitted else {}
     disposition_draft = preview_delivery_draft("task.replace", task_id, commit_contents)
-    # 决定的**结构化操作对象**由预览预填（`task`），人只补 reason/quote 与 disposition；
-    # 当前命令的显式 `--task` 与它不一致时正式入口拒绝。
     decision_draft = {
         "source": "TODO human:<来源>",
         "at": records.now_str(),
@@ -15570,15 +15836,27 @@ def _replace_preview(ctx, task, decision, successor_paths, decision_path):
         "reason": "TODO（人填写：为什么替换、继任者接手什么）",
         "touch_paths": successor_paths,
         "disposition": disposition_draft,
+        "successor_id": candidate_sid,
+        "expected_downstream": list(relation["downstream_ids"]),
+        "expected_prerequisites": list(relation["prerequisites"]),
     }
-    downstream = [other.get("id") for _path, other in iter_tasks(ctx.root)
-                  if task_id in (other.get("prerequisites") or [])
-                  and other.get("status") != "archived"]
-    unfinished = [other.get("id") for _path, other in iter_tasks(ctx.root)
-                  if other.get("rework_of") == task_id and other.get("status") != "archived"]
     run_map = None
     sequence_change = None
-    if task.get("run_id"):
+    info = relation.get("run")
+    if info:
+        from . import runs as runs_mod
+
+        run = runs_mod.load_run(ctx.root, info["run_id"])
+        if isinstance(run, dict):
+            run_map = {"run": run.get("id"), "step_id": info.get("step_id"),
+                       "would_point_to_successor": True,
+                       "cursor": run.get("cursor"), "run_terminal": run.get("terminal")}
+            if info.get("seq_index") is not None:
+                seq = run.get("sequence_changes") or []
+                if 0 <= info["seq_index"] < len(seq) and isinstance(seq[info["seq_index"]], dict):
+                    sequence_change = dict(seq[info["seq_index"]])
+            run_map["sequence_change"] = sequence_change
+    elif task.get("run_id"):
         from . import runs as runs_mod
 
         run = runs_mod.load_run(ctx.root, task["run_id"])
@@ -15586,52 +15864,23 @@ def _replace_preview(ctx, task, decision, successor_paths, decision_path):
             run_map = {"run": task.get("run_id"), "unreadable": True,
                        "reason": "run record missing or unreadable"}
         else:
-            step_id = next((sid for sid, mapping in (run.get("task_map") or {}).items()
-                            if (mapping or {}).get("task_id") == task_id), None)
-            run_map = {"run": task.get("run_id"), "step_id": step_id,
-                       "would_point_to_successor": bool(step_id),
+            run_map = {"run": task.get("run_id"), "step_id": None,
+                       "would_point_to_successor": False,
                        "cursor": run.get("cursor"), "run_terminal": run.get("terminal")}
-            sequence_change = next((dict(item) for item in (run.get("sequence_changes") or [])
-                                    if isinstance(item, dict)
-                                    and item.get("task_id") == task_id), None)
-    if sequence_change is None and not task.get("run_id"):
-        # 受控返工 R 没有 run_id，但通过 sequence_changes 属于实例；预览同样固定
-        # 它会被改指继任者、游标跟随和返回目标。
-        from . import runs as runs_mod
-
-        for run, _path in runs_mod.iter_runs(ctx.root):
-            if not isinstance(run, dict) or run.get("terminal"):
-                continue
-            entry = next((dict(item) for item in (run.get("sequence_changes") or [])
-                          if isinstance(item, dict)
-                          and item.get("task_id") == task_id), None)
-            if entry is not None:
-                sequence_change = entry
-                run_map = {"run": run.get("id"), "step_id": entry.get("step_id"),
-                           "would_point_to_successor": True,
-                           "cursor": run.get("cursor"), "run_terminal": run.get("terminal"),
-                           "sequence_change": entry}
-                break
     if uncovered:
-        next_ = "当前 touch_paths 未覆盖 uncovered 中的继承路径：回 Plan 补齐后再替换"
-    elif uncommitted and not decision.get("disposition"):
-        next_ = ("原任务仍有未提交改动：按 facts.decision_draft 写替换决定（含结构化 `task` 与"
-                 "facts.disposition_draft），再带 --decision 重入（缺去向时正式入口零写入拒绝）")
-    elif uncommitted:
-        next_ = ("已携带 disposition：确认 disposition 的 contents/preview_digest 来自本预览"
-                 "（不要手改），需要提交的路径由逐路径去向直接授权，再带 --decision 重入")
+        next_ = (f"在 {decision_path} 调整 touch_paths 覆盖 facts.uncovered_by_touch_paths 后重新执行 "
+                 f"task-replace --task {task_id} --decision {decision_path} --preview")
     else:
-        next_ = "确认 touch_paths 覆盖 inherited 后带 --decision 重入（会被固定的 S id 届时生成）"
+        next_ = f"task-replace --task {task_id} --decision {decision_path}"
     return codes.result(
         "WF_OK",
         object={"id": task_id, "name": task.get("title")},
         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
         next_=next_,
         facts={"preview": True, "task": task_id,
-               "successor_id": "（届时生成：new_task_record 的 2026-<32hex>）",
-               "predecessor_prerequisites": task.get("prerequisites") or [],
-               "successor_prerequisites": [item for item in (task.get("prerequisites") or [])
-                                           if item != task_id],
+               "successor_id": candidate_sid, "successor": candidate_sid,
+               "predecessor_prerequisites": list(task.get("prerequisites") or []),
+               "successor_prerequisites": list(relation["prerequisites"]),
                "rework_of": task.get("rework_of"),
                "successor_rework_of": task.get("rework_of"),
                "inherited_paths": inherited, "uncovered_by_touch_paths": uncovered,
@@ -15641,76 +15890,1076 @@ def _replace_preview(ctx, task, decision, successor_paths, decision_path):
                "disposition_draft": disposition_draft,
                "decision_draft": decision_draft,
                "shared_missing_references": abandon_preview.get("shared_missing_references") or [],
-               "downstream_to_repoint": downstream,
-               "unfinished_rework": unfinished,
+               "downstream_to_repoint": list(relation["downstream_ids"]),
+               "unfinished_rework": relation["unfinished_rework"],
                "run_mapping": run_map,
                "sequence_change": sequence_change,
+               "relation_digest": records.plain_digest(relation),
                "decision": decision_path, "paused": bool(task.get("paused")),
                "suspended": bool(task.get("suspended"))})
 
 
 @contextlib.contextmanager
-def _task_replace_locks(ctx, task_id, scope_kind, run):
-    """替换的锁层：先拿 deps 固定依赖图，再按排序拿源/run/全部下游任务锁。
+def _task_replace_locks(ctx, task_id, scope_kind, run, extra_task_ids=None, run_ids=None):
+    """替换的锁层：一次扁平获取 deps + 源/S/固定下游/当前下游任务 + 所属实例锁。
 
-    `dep`、`task-rework` 与 `task-replace` 都先取 `deps`，所以持有它时下游集合不会
-    被并发改写；下游任务也逐个进对象锁，避免替换改写 `prerequisites` 时覆盖其并发写入。
+    `lock.acquire` 内部对 scopes 字典序排序并一次取齐，无嵌套 AB-BA 顺序；内层
+    `_apply_abandon` / `_abandon_resume` 的 `lock.outside` 在 git 提交期间释放同一
+    句柄的全部 scope，回锁后重装同一作用域集合，不长期占锁跑 Git 提交。
     """
     from . import lock
 
-    with lock.acquire(ctx.root, holder_hint="task-replace-deps", scopes=["deps"]):
-        downstream = sorted({
-            other.get("id") for _path, other in iter_tasks(ctx.root)
-            if isinstance(other, dict) and other.get("id")
+    def _current_downstream():
+        return {
+            other.get("id") for _path, other in iter_tasks(ctx.root, include_archived=False)
+            if isinstance(other, dict) and other.get("id") and other.get("id") != task_id
             and task_id in (other.get("prerequisites") or [])
-            and other.get("status") != "archived"
-        })
-        scopes = [f"task:{task_id}"]
-        if scope_kind == "run" and isinstance(run, dict) and run.get("id"):
-            scopes.append(f"run:{run.get('id')}")
-        scopes.extend(f"task:{item}" for item in downstream if item != task_id)
+            and eligibility.task_record(other)["indirect_write"]
+        }
+
+    scopes = {"deps", f"task:{task_id}"}
+    for item in [str(x) for x in (extra_task_ids or []) if x]:
+        if item and item != task_id:
+            scopes.add(f"task:{item}")
+    if scope_kind == "run" and isinstance(run, dict) and run.get("id"):
+        scopes.add(f"run:{run.get('id')}")
+    for rid in (run_ids or []):
+        if rid:
+            scopes.add(f"run:{rid}")
+
+    for _attempt in range(8):
         with lock.acquire(ctx.root, holder_hint="task-replace",
-                          scopes=sorted(set(scopes))) as handle:
-            yield handle
+                          scopes=sorted(scopes)) as handle:
+            # 持 deps 后复扫当前下游：合法前置写者都持 deps，此后集合稳定；
+            # 出现未持锁的下游则释放并按并集重取，保证正式写入集合 ⊆ 已持锁集合。
+            missing = {f"task:{item}" for item in _current_downstream()
+                       if f"task:{item}" not in scopes}
+            if not missing:
+                yield handle
+                return
+        scopes |= missing
+    raise TaskError("WF_WRITER_BUSY", {
+        "reason": "downstream task set kept changing while acquiring task-replace locks",
+        "task": task_id,
+        "exits": [f"task-replace --task {task_id}"],
+    }, next_=f"task-replace --task {task_id}")
 
 
-REPLACE_CHOICES = ("replace", "替换")
+def _unlanded_replace_info(task_rec):
+    """T 尚未异常归档且存在 task.replace 意图时的固定关系摘要（供 dep/S 守卫共用）。"""
+    if not isinstance(task_rec, dict) or task_rec.get("status") == "archived" or task_rec.get("terminal"):
+        return None
+    intent = _replace_intent(task_rec)
+    if intent is None:
+        return None
+    inputs = intent.get("inputs") or {}
+    sid = inputs.get("successor")
+    if not sid:
+        return None
+    relation = inputs.get("relation") if isinstance(inputs.get("relation"), dict) else {}
+    prereqs = relation.get("prerequisites")
+    if not isinstance(prereqs, list):
+        prereqs = [item for item in (task_rec.get("prerequisites") or []) if item != sid]
+    return {"task": task_rec.get("id"), "successor": str(sid),
+            "prerequisites": list(prereqs), "intent": intent}
+
+
+def _successor_unlanded_source(root, successor_id, successor_record=None):
+    rec = successor_record if isinstance(successor_record, dict) else load_task(root, successor_id)
+    if not isinstance(rec, dict):
+        return None
+    seen = set()
+    for entry in (rec.get("attribution") or {}).get("inherited") or []:
+        if not isinstance(entry, dict):
+            continue
+        src_id = entry.get("source_task")
+        if not src_id or src_id in seen:
+            continue
+        seen.add(src_id)
+        info = _unlanded_replace_info(load_task(root, src_id))
+        if info is not None and info["successor"] == str(successor_id):
+            return info
+    return None
+
+
+def _guard_replace_successor_progress(ctx, task_id, task=None):
+    """S 推进守卫：仅当来源 T 的业务处置尚未落地（未归档）时阻止 S 抢跑。
+
+    T 已异常归档、只剩记录组待提交时不冻结 S（H02/G02 契约）；只读查询与 PRD 起草
+    不调用本守卫，无关任务也不受影响。
+    """
+    rec = task if isinstance(task, dict) else load_task(ctx.root, task_id)
+    info = _successor_unlanded_source(ctx.root, task_id, rec)
+    if info is None:
+        return
+    resume_cmd = f"task-replace --task {info['task']}"
+    raise TaskError("WF_ACTION_INCOMPLETE", {
+        "reason": "predecessor business disposition of this replacement is not landed yet; "
+                  "finish the replacement of the source task before progressing its successor",
+        "blocking_source_task": info["task"], "successor": str(task_id),
+        "exits": [resume_cmd],
+    }, next_=resume_cmd)
+
+
+def _dep_rm_block_reason(root, task_id, prereq):
+    """`dep rm --task X --prereq Y` 被未完成替换守卫拒绝时返回对应来源信息，否则 None。"""
+    info = _successor_unlanded_source(root, task_id)
+    if info is not None and prereq in info["prerequisites"]:
+        return info
+    return None
+
+
+def _guard_dep_during_replace(root, sub, task_id, prereq, task=None, prereq_record=None):
+    """未完成替换占有关系面的 dep 增删守卫（调用方须已持 `deps` 与两端任务锁）。"""
+    info = None
+    if sub == "add":
+        info = _unlanded_replace_info(task if isinstance(task, dict) else load_task(root, task_id))
+        if info is None:
+            info = _unlanded_replace_info(
+                prereq_record if isinstance(prereq_record, dict) else load_task(root, prereq))
+        if info is None:
+            candidate_s = _successor_unlanded_source(root, task_id, task)
+            if candidate_s is not None and prereq not in candidate_s["prerequisites"]:
+                info = candidate_s
+    elif sub == "rm":
+        info = _dep_rm_block_reason(root, task_id, prereq)
+    if info is None:
+        return
+    if sub == "add" and prereq == info.get("task"):
+        relation = (info.get("intent", {}).get("inputs") or {}).get("relation") or {}
+        holder_prereqs = list((task if isinstance(task, dict) else {}).get("prerequisites") or [])
+        if (task_id in (relation.get("downstream_ids") or [])
+                and prereq not in holder_prereqs
+                and info.get("successor") not in holder_prereqs):
+            # 允许固定下游恢复被删掉的原 T 前置（前像恢复，不扩大关系面）
+            return
+    resume_cmd = f"task-replace --task {info['task']}"
+    raise TaskError("WF_ACTION_INCOMPLETE", {
+        "reason": "dependency relation is owned by an unfinished task.replace intent; "
+                  "resume the replacement before changing this edge",
+        "blocking_source_task": info["task"], "successor": info["successor"],
+        "edge": {"task": task_id, "prereq": prereq}, "operation": sub,
+        "exits": [resume_cmd],
+    }, next_=resume_cmd)
+
+
+def _replace_downstream_state(other, task_id, successor_id):
+    """下游受控关系四态：target（只指 S）/ preimage（仍指 T）/ conflict / missing。"""
+    if not isinstance(other, dict):
+        return "missing"
+    prereqs = [item for item in (other.get("prerequisites") or []) if item]
+    has_t = task_id in prereqs
+    has_s = successor_id in prereqs
+    if not has_t and has_s:
+        return "target"
+    if has_t and not has_s:
+        return "preimage"
+    return "conflict"
+
+
+def _replace_run_postcondition(run, info, task_id, successor_id, check_cursor=True):
+    if not isinstance(run, dict) or not isinstance(info, dict):
+        return False
+    if run.get("terminal"):
+        return True
+    if info.get("task_map_step"):
+        mapping = (run.get("task_map") or {}).get(info.get("step_id"))
+        if (not isinstance(mapping, dict) or mapping.get("task_id") != successor_id
+                or task_id not in (mapping.get("superseded_ids") or [])):
+            return False
+    if info.get("seq_index") is not None:
+        sequence = [item for item in (run.get("sequence_changes") or []) if isinstance(item, dict)]
+        target_found = any(
+            item.get("task_id") == successor_id
+            and task_id in (item.get("superseded_ids") or [])
+            and (not info.get("seq_resume_was_task") or item.get("resume_task") != task_id)
+            for item in sequence)
+        leftover_old = any(item.get("task_id") == task_id for item in sequence)
+        if not target_found or leftover_old:
+            return False
+    if check_cursor and not run.get("terminal"):
+        if (run.get("cursor") or {}).get("task_id") != successor_id:
+            return False
+    return True
+
+
+def _replace_postconditions(ctx, task, relation, preflight_done=True):
+    """按真实对象记录计算六个步骤的后置，返回与 REPLACE_STEPS 同序的 `(id, ok)` 列表。"""
+    task_id = relation.get("task") or task.get("id")
+    sid = str(relation.get("successor") or "")
+    t_archived = task.get("status") == "archived" and task.get("terminal") == "abnormal"
+    s_dir = task_dir(ctx.root, sid) if sid else None
+    s_rec = load_task(ctx.root, sid) if s_dir else None
+    create_ok = bool(s_dir and isinstance(s_rec, dict) and s_rec.get("id") == sid
+                     and eligibility.task_record(s_rec)["indirect_write"])
+    inherit_ok = False
+    if create_ok:
+        entries = [item for item in ((s_rec.get("attribution") or {}).get("inherited") or [])
+                    if isinstance(item, dict) and item.get("source_task") == task_id]
+        expected_inherited = list(relation.get("inherited") or [])
+        expected_commits = list(relation.get("inherited_commits") or [])
+        inherit_ok = bool(
+            entries
+            and list(entries[0].get("paths") or []) == expected_inherited
+            and list(entries[0].get("commits") or []) == expected_commits
+            and set(relation.get("prerequisites") or []).issubset(
+                set(s_rec.get("prerequisites") or [])))
+    downstream_ok = all(
+        _replace_downstream_state(load_task(ctx.root, item.get("id")), task_id, sid) == "target"
+        for item in (relation.get("downstream") or []))
+    info = relation.get("run")
+    run_ok = True
+    if info:
+        from . import runs as runs_mod
+
+        run = runs_mod.load_run(ctx.root, info.get("run_id"))
+        run_ok = _replace_run_postcondition(run, info, task_id, sid,
+                                            check_cursor=not t_archived)
+    return [
+        ("preflight", bool(preflight_done)),
+        ("create_successor", create_ok),
+        ("register_inheritance", inherit_ok),
+        ("reconnect_downstream", downstream_ok),
+        ("update_run_map", run_ok),
+        ("abandon_task", t_archived),
+    ]
+
+
+def _replace_project_action(action, post_pairs):
+    """把真实后置投影合并进动作快照（不产生额外 save_task，不引入新 state 枚举）。"""
+    projected = dict(action)
+    projected["steps"] = [{"id": step_id, "state": "done" if ok else "pending"}
+                          for step_id, ok in post_pairs]
+    next_step = next((step_id for step_id, ok in post_pairs if not ok), None)
+    projected["next_step"] = next_step
+    projected["state"] = "done" if next_step is None else "applying"
+    return projected
+
+
+def _find_graph_cycle(graph):
+    """全活动图三色 DFS 找任一依赖环（不只查单一起点），返回节点序列或 None。"""
+    colour = {}
+    stack = []
+
+    def walk(node):
+        colour[node] = 1
+        stack.append(node)
+        for nxt in graph.get(node) or []:
+            if nxt not in graph:
+                continue
+            state = colour.get(nxt, 0)
+            if state == 1:
+                return stack[stack.index(nxt):] + [nxt]
+            if state == 0:
+                found = walk(nxt)
+                if found:
+                    return found
+        stack.pop()
+        colour[node] = 2
+        return None
+
+    for node in sorted(graph):
+        if colour.get(node, 0) == 0:
+            found = walk(node)
+            if found:
+                return found
+    return None
+
+
+def _replace_graph_with_plan(root, relation, downstream_prereqs=None):
+    graph = _prerequisite_graph(root)
+    task_id = relation.get("task")
+    sid = relation.get("successor")
+    for item in (relation.get("downstream") or []):
+        did = item.get("id")
+        current = (downstream_prereqs or {}).get(did)
+        if current is None and isinstance(item.get("before"), list):
+            other = load_task(root, did)
+            current = list(other.get("prerequisites") or []) if other else list(item["before"])
+        current = list(current or [])
+        if did in graph:
+            graph[did] = list(dict.fromkeys(sid if p == task_id else p for p in current))
+    s_rec = load_task(root, sid) if sid else None
+    s_prereqs = set(relation.get("prerequisites") or [])
+    if isinstance(s_rec, dict):
+        s_prereqs |= set(s_rec.get("prerequisites") or [])
+    graph[sid] = [p for p in sorted(s_prereqs) if p and p != sid]
+    graph.pop(task_id, None)
+    return graph
+
+
+def _dep_rm_command_allowed(root, holder_id, prereq_id):
+    if not holder_id or not prereq_id or holder_id == prereq_id:
+        return False
+    if _dep_rm_block_reason(root, holder_id, prereq_id) is not None:
+        return False
+    holder = load_task(root, holder_id)
+    return bool(holder and holder.get("status") != "archived" and not holder.get("terminal"))
+
+
+def _replace_relation_conflict(ctx, task, relation, decision_path=None):
+    """纯只读冲突核验：候选全图 DAG、下游受控关系、继任者与实例映射是否允许补齐。
+
+    返回 None（无冲突）或 `{code, facts, next}`。冲突出口给出最小且不丢第三方边的修边
+    命令，且每条 `dep` 命令都与 `cmd_dep`（存在性/归档/动态写资格/守卫）及 `task-replace`
+    （真实 `--decision` 决定文件）同判；无法机械修复时只给只读诊断出口。
+    """
+    from . import runs as runs_mod
+
+    root = ctx.root
+    task_id = relation.get("task") or task.get("id")
+    sid = str(relation.get("successor") or "")
+    resume_cmd = (f"task-replace --task {task_id}"
+                  + (f" --decision {decision_path}" if decision_path else ""))
+    diag_cmd = f"status --task {task_id}"
+
+    s_rec = load_task(root, sid) if sid else None
+    if isinstance(s_rec, dict) and not eligibility.task_record(s_rec)["indirect_write"]:
+        s_cmd = f"status --task {sid}"
+        return {"code": "WF_HISTORY_UNRESOLVED",
+                "next": s_cmd,
+                "facts": {"reason": "fixed successor record is archived/terminal or not current schema",
+                          "task": task_id, "successor": sid,
+                          "successor_status": s_rec.get("status"),
+                          "successor_terminal": s_rec.get("terminal"),
+                          "exits": [s_cmd]}}
+    fixed_downstream_ids = list(relation.get("downstream_ids") or [])
+
+    def _dep_cmd_writable(holder_id, prereq_id, op):
+        if not holder_id or not prereq_id or holder_id == prereq_id:
+            return False
+        holder = load_task(root, holder_id)
+        if not isinstance(holder, dict) or holder.get("status") == "archived" or holder.get("terminal"):
+            return False
+        if not eligibility.task_record(holder)["indirect_write"]:
+            return False
+        if _unlanded_replace_info(holder) is not None:
+            return False
+        if op == "add":
+            prereq = load_task(root, prereq_id)
+            if (not isinstance(prereq, dict) or prereq.get("status") == "archived"
+                    or prereq.get("terminal")
+                    or not eligibility.task_record(prereq)["indirect_write"]):
+                return False
+            prereq_intent = _unlanded_replace_info(load_task(root, prereq_id))
+            if prereq_intent is not None:
+                holder_prereqs = list(holder.get("prerequisites") or [])
+                restoring = (prereq_id == task_id
+                             and holder_id in fixed_downstream_ids
+                             and task_id not in holder_prereqs
+                             and sid not in holder_prereqs)
+                if not restoring:
+                    return False
+            s_info = _successor_unlanded_source(root, holder_id, holder)
+            if s_info is not None and prereq_id not in s_info["prerequisites"]:
+                return False
+        else:
+            if _dep_rm_block_reason(root, holder_id, prereq_id) is not None:
+                return False
+        rid = holder.get("run_id")
+        if not rid and not isinstance(holder.get("independent_resume"), dict):
+            for cand_run, _rp in runs_mod.iter_runs(root):
+                if not isinstance(cand_run, dict) or cand_run.get("terminal"):
+                    continue
+                if _task_in_run(holder, holder_id, cand_run.get("id"), cand_run, root):
+                    rid = cand_run.get("id")
+                    break
+        if rid:
+            run = runs_mod.load_run(root, rid)
+            if not isinstance(run, dict):
+                return False
+            if run.get("schema_version") != eligibility.RUN_SCHEMA_VERSION:
+                return False
+            if run.get("terminal"):
+                return False
+            if run.get("paused") or (run.get("closing") or {}).get("mode"):
+                return False
+            if not _task_focused(run, run.get("cursor") or {}, holder_id, root):
+                return False
+        return True
+
+    downstream_prereqs = {}
+    downstream_conflicts = []
+    repair_cmds = []
+    for item in (relation.get("downstream") or []):
+        did = item.get("id")
+        other = load_task(root, did)
+        state = _replace_downstream_state(other, task_id, sid)
+        if state == "target":
+            downstream_prereqs[did] = list(other.get("prerequisites") or [])
+            continue
+        if (state == "preimage" and other.get("status") != "archived"
+                and not other.get("terminal") and eligibility.task_record(other)["indirect_write"]):
+            downstream_prereqs[did] = list(other.get("prerequisites") or [])
+            continue
+        prereqs = list(other.get("prerequisites") or []) if isinstance(other, dict) else []
+        downstream_conflicts.append({
+            "task": did, "state": state, "before": item.get("before"),
+            "after": item.get("after"), "actual": prereqs,
+            "status": (other or {}).get("status") if isinstance(other, dict) else None,
+        })
+        if task_id in prereqs and sid in prereqs:
+            # 同时指 T 与 S：删 T 保 S，最小且保留其他前置
+            cmd = f"dep rm --task {did} --prereq {task_id}"
+            if _dep_cmd_writable(did, task_id, "rm") and cmd not in repair_cmds:
+                repair_cmds.append(cmd)
+        elif task_id not in prereqs and sid not in prereqs:
+            if isinstance(s_rec, dict):
+                cmd = f"dep add --task {did} --prereq {sid}"
+                probe_graph = _prerequisite_graph(root)
+                if did in probe_graph and sid in probe_graph:
+                    probe_graph[did] = list(dict.fromkeys(list(probe_graph[did]) + [sid]))
+                if (_dep_cmd_writable(did, sid, "add")
+                        and not _find_graph_cycle(probe_graph) and cmd not in repair_cmds):
+                    repair_cmds.append(cmd)
+            elif did in fixed_downstream_ids:
+                # S 尚未发布：恢复固定下游的原 T 前置（前像），不扩大关系面
+                cmd = f"dep add --task {did} --prereq {task_id}"
+                if _dep_cmd_writable(did, task_id, "add") and cmd not in repair_cmds:
+                    repair_cmds.append(cmd)
+    if downstream_conflicts:
+        exits = (repair_cmds + [resume_cmd]) if repair_cmds else [diag_cmd]
+        next_ = repair_cmds[0] if repair_cmds else diag_cmd
+        return {"code": "WF_SEMANTIC_DECISION",
+                "next": next_,
+                "facts": {
+                    "reason": "downstream dependency relation conflicts with the fixed replace intent",
+                    "task": task_id, "successor": sid,
+                    "conflicting_downstream": downstream_conflicts,
+                    "repair_commands": repair_cmds, "exits": exits,
+                }}
+    graph = _replace_graph_with_plan(root, relation, downstream_prereqs)
+    cycle = _find_graph_cycle(graph)
+    if cycle:
+        disk_prereqs = {}
+        for _p, doc in iter_tasks(root, include_archived=False):
+            if isinstance(doc, dict) and doc.get("id"):
+                disk_prereqs[doc["id"]] = list(doc.get("prerequisites") or [])
+        exits = []
+        for index in range(len(cycle) - 1):
+            holder_id, prereq_id = cycle[index], cycle[index + 1]
+            if prereq_id not in (disk_prereqs.get(holder_id) or []):
+                continue
+            cmd = f"dep rm --task {holder_id} --prereq {prereq_id}"
+            if _dep_cmd_writable(holder_id, prereq_id, "rm") and cmd not in exits:
+                exits.append(cmd)
+        repair_cycle = list(exits)
+        edges = [{"task": cycle[i], "prereq": cycle[i + 1]} for i in range(len(cycle) - 1)]
+        if repair_cycle:
+            exits.append(resume_cmd)
+        else:
+            exits = [diag_cmd]
+        return {"code": "WF_DEPENDENCY_UNMET",
+                "next": repair_cycle[0] if repair_cycle else diag_cmd,
+                "facts": {
+                    "reason": "candidate dependency graph has a cycle after planned reconnect",
+                    "task": task_id, "successor": sid, "cycle": cycle,
+                    "conflicting_edges": edges, "repair_commands": repair_cycle, "exits": exits,
+                }}
+    info = relation.get("run")
+    if info:
+        run = runs_mod.load_run(root, info.get("run_id"))
+        if not isinstance(run, dict):
+            locate_cmd = f"run locate --run {info.get('run_id')}"
+            return {"code": "WF_HISTORY_UNRESOLVED",
+                    "next": locate_cmd,
+                    "facts": {"reason": "instance record for fixed run mapping is missing",
+                              "task": task_id, "run": info.get("run_id"), "exits": [locate_cmd]}}
+        if not run.get("terminal"):
+            mapping = ((run.get("task_map") or {}).get(info.get("step_id"))
+                       if info.get("task_map_step") else None)
+            map_bad = bool(info.get("task_map_step")
+                           and (not isinstance(mapping, dict)
+                                or mapping.get("task_id") not in (task_id, sid)))
+            sequence = list(run.get("sequence_changes") or [])
+            seq_chosen = (_select_replace_seq_entry(sequence, info, task_id, sid)
+                          if info.get("seq_index") is not None else None)
+            seq_bad = bool(info.get("seq_index") is not None
+                           and (not isinstance(seq_chosen, dict)
+                                or seq_chosen.get("task_id") not in (task_id, sid)))
+            if map_bad or seq_bad:
+                locate_cmd = f"run locate --run {info.get('run_id')}"
+                return {"code": "WF_SEMANTIC_DECISION",
+                        "next": locate_cmd,
+                        "facts": {"reason": "instance mapping entry diverged from fixed replace preimage/postimage",
+                                  "task": task_id, "run": info.get("run_id"),
+                                  "step_id": info.get("step_id"),
+                                  "mapped_task": mapping.get("task_id") if isinstance(mapping, dict) else None,
+                                  "exits": [locate_cmd]}}
+    return None
+
+
+def _replace_stage(ctx, task, intent):
+    """纯只读阶段推导（不读步骤标签，不改任何记录或 Git）：
+    settled / business_landed_record_pending / partially_applied / not_started / conflicted。
+    """
+    if not isinstance(task, dict):
+        return "not_started"
+    if task.get("status") == "archived" or task.get("terminal"):
+        settlement = settlement_facts(ctx.root, task)
+        if settlement.get("settled") and not settlement.get("violation"):
+            return "settled"
+        if settlement.get("violation") or settlement.get("unverifiable"):
+            return "conflicted"
+        return "business_landed_record_pending"
+    if intent is None:
+        return "not_started"
+    relation = (intent.get("inputs") or {}).get("relation")
+    if not isinstance(relation, dict) or not relation.get("successor"):
+        return "conflicted"
+    if _replace_relation_conflict(ctx, task, relation) is not None:
+        return "conflicted"
+    post = dict(_replace_postconditions(ctx, task, relation, preflight_done=True))
+    if (task.get("successor_id") == relation.get("successor")
+            or any(post.get(step) for step in ("create_successor", "register_inheritance",
+                                               "reconnect_downstream", "update_run_map"))):
+        return "partially_applied"
+    return "not_started"
+
+
+def _replace_sync_successor(ctx, task, relation, decision):
+    """同步 S 的固定前置与继承元数据：已是目标则跳过 save_task（revision 不涨）。"""
+    sid = str(relation["successor"])
+    task_id = relation["task"]
+    s_dir = task_dir(ctx.root, sid)
+    s_rec = load_task(ctx.root, sid)
+    if not s_dir or not isinstance(s_rec, dict):
+        raise TaskError("WF_TARGET_MISSING", {"reason": "successor record missing after publish",
+                                              "task": task_id, "successor": sid},
+                        next_=f"task-replace --task {task_id}")
+    if not eligibility.task_record(s_rec)["indirect_write"]:
+        s_cmd = f"status --task {sid}"
+        raise TaskError("WF_HISTORY_UNRESOLVED", {
+            "reason": "fixed successor record is archived/terminal or not current schema",
+            "task": task_id, "successor": sid,
+            "status": s_rec.get("status"), "terminal": s_rec.get("terminal"),
+            "exits": [s_cmd]}, next_=s_cmd)
+    current_prereqs = list(s_rec.get("prerequisites") or [])
+    desired_prereqs = list(current_prereqs)
+    for item in (relation.get("prerequisites") or []):
+        if item not in desired_prereqs:
+            desired_prereqs.append(item)
+    target_entry = {"source_task": task_id,
+                    "paths": list(relation.get("inherited") or []),
+                    "commits": list(relation.get("inherited_commits") or []),
+                    "decision": decision}
+    old_attr = s_rec.get("attribution") if isinstance(s_rec.get("attribution"), dict) else {}
+    old_inherited = [dict(item) for item in (old_attr.get("inherited") or []) if isinstance(item, dict)]
+    new_inherited = [target_entry if item.get("source_task") == task_id else item
+                     for item in old_inherited]
+    if not any(item.get("source_task") == task_id for item in old_inherited):
+        new_inherited.append(target_entry)
+    if desired_prereqs == current_prereqs and new_inherited == old_inherited:
+        return s_dir, s_rec
+    updated = dict(s_rec, prerequisites=desired_prereqs,
+                   attribution={"decisions": list(old_attr.get("decisions") or []),
+                                "inherited": new_inherited})
+    saved = save_task(ctx.root, s_dir, updated)
+    return s_dir, saved
+
+
+def _select_replace_seq_entry(sequence, info, task_id, successor_id):
+    """按固定快照定位 sequence_changes 目标条目（预检冲突与执行共用同一选择判据）。"""
+    idx = info.get("seq_index")
+    if isinstance(idx, int) and 0 <= idx < len(sequence) and isinstance(sequence[idx], dict) \
+            and sequence[idx].get("task_id") in (task_id, successor_id):
+        return sequence[idx]
+    return next((item for item in sequence if isinstance(item, dict)
+                 and item.get("task_id") == task_id), None)
+
+
+def _replace_run_mapping_apply(ctx, info, task_id, successor_id, task=None):
+    """实例 task_map/sequence_changes/cursor 幂等更新：已是同动作后像或实例已终止则跳过写。"""
+    from . import runs as runs_mod
+
+    run_id = info.get("run_id")
+    run = runs_mod.load_run(ctx.root, run_id)
+    if not isinstance(run, dict):
+        raise TaskError("WF_HISTORY_UNRESOLVED", {"reason": "run record missing for replace mapping",
+                                                  "run": run_id, "task": task_id},
+                        next_=f"run locate --run {run_id}")
+    if run.get("terminal") or (isinstance(task, dict) and task.get("independent_resume")):
+        return False
+    if _replace_run_postcondition(run, info, task_id, successor_id, check_cursor=True):
+        return False
+    task_map = dict(run.get("task_map") or {})
+    sequence = [dict(item) if isinstance(item, dict) else item
+                for item in (run.get("sequence_changes") or [])]
+    if info.get("task_map_step"):
+        step_id = info.get("step_id")
+        entry = task_map.get(step_id)
+        if not isinstance(entry, dict) or entry.get("task_id") not in (task_id, successor_id):
+            raise TaskError("WF_SEMANTIC_DECISION",
+                            {"reason": "instance task_map entry diverged from replace preimage/postimage",
+                             "run": run_id, "step_id": step_id,
+                             "exits": [f"run locate --run {run_id}"]},
+                            next_=f"run locate --run {run_id}")
+        updated_entry = dict(entry)
+        superseded = list(updated_entry.get("superseded_ids") or [])
+        if task_id not in superseded:
+            superseded.append(task_id)
+        updated_entry["superseded_ids"] = superseded
+        updated_entry["task_id"] = successor_id
+        task_map[step_id] = updated_entry
+    step_cursor = info.get("step_id")
+    if info.get("seq_index") is not None:
+        seq = run.get("sequence_changes") or []
+        chosen = _select_replace_seq_entry(sequence, info, task_id, successor_id)
+        if chosen is None:
+            raise TaskError("WF_SEMANTIC_DECISION",
+                            {"reason": "sequence_changes rework entry missing during replace",
+                             "run": run_id, "exits": [f"run locate --run {run_id}"]},
+                            next_=f"run locate --run {run_id}")
+        superseded = list(chosen.get("superseded_ids") or [])
+        if task_id not in superseded:
+            superseded.append(task_id)
+        chosen["superseded_ids"] = superseded
+        chosen["task_id"] = successor_id
+        if chosen.get("resume_task") == task_id or info.get("seq_resume_was_task"):
+            chosen["resume_task"] = successor_id
+        if not chosen.get("step_id"):
+            chosen["step_id"] = step_cursor
+        step_cursor = chosen.get("step_id") or step_cursor
+    cursor = run.get("cursor") or {}
+    new_cursor = {"step_id": step_cursor or cursor.get("step_id"), "task_id": successor_id}
+    if (task_map != (run.get("task_map") or {})
+            or sequence != (run.get("sequence_changes") or [])
+            or new_cursor != (run.get("cursor") or {})):
+        runs_mod.save_run(ctx.root, dict(run, task_map=task_map,
+                                         sequence_changes=sequence, cursor=new_cursor))
+        return True
+    return False
+
+
+def _replace_result_context(ctx, task, intent_or_inputs, relation=None):
+    """汇总替换回执的兼容 facts 片段（S 目录、继承、下游、实例更新事实）。"""
+    inputs = ((intent_or_inputs or {}).get("inputs")
+              if isinstance(intent_or_inputs, dict) and "inputs" in intent_or_inputs
+              else (intent_or_inputs or {}))
+    relation = relation or inputs.get("relation") or {}
+    sid = relation.get("successor") or inputs.get("successor") or task.get("successor_id")
+    s_dir_abs = task_dir(ctx.root, sid) if sid else None
+    directory_rel = (os.path.relpath(s_dir_abs, str(ctx.root)).replace(os.sep, "/")
+                     if s_dir_abs else
+                     join(TASKS_REL, dir_name(str(sid), "task")) if sid else None)
+    inherited = list(relation.get("inherited") if relation.get("inherited") is not None
+                     else (inputs.get("inherited") or []))
+    repointed = list(relation.get("downstream_ids") or [])
+    run_info = relation.get("run")
+    return sid, directory_rel, inherited, repointed, bool(run_info)
+
+
+def _replace_completed_result(ctx, task, intent, resumed=True, phase="settled"):
+    sid, directory_rel, inherited, repointed, run_flag = _replace_result_context(
+        ctx, task, intent)
+    settlement = settlement_facts(ctx.root, task)
+    persisted = bool(settlement.get("settled"))
+    facts = {"task": task.get("id"), "successor": sid, "directory": directory_rel,
+             "inherited": inherited, "repointed": repointed,
+             "run_mapping_updated": run_flag, "abandoned": True,
+             "terminal": task.get("terminal") or "abnormal",
+             "record_persisted": persisted, "resumed": bool(resumed),
+             "phase": phase}
+    return codes.result(
+        "WF_OK", object={"id": task.get("id"), "name": task.get("title")},
+        position_=codes.position(scope="task", phase="finish", task_id=task.get("id"),
+                                 action_id=(task.get("action") or {}).get("id"),
+                                 action_state=(task.get("action") or {}).get("state")),
+        next_=_archive_next(ctx, task), facts=facts)
+
+
+def _replace_enrich_error(exc, ctx, task_id, relation=None, decision_path=None, resume_cmd=None):
+    """统一替换内部错误的事实与出口：优先给可直接传给 CLI 的子命令（不带 `wf ` 前缀或占位符）。"""
+    facts = dict(getattr(exc, "facts", None) or {})
+    relation = relation if isinstance(relation, dict) else {}
+    sid = facts.get("successor") or relation.get("successor")
+    facts.setdefault("task", task_id)
+    if sid:
+        facts["successor"] = sid
+        s_dir_abs = task_dir(ctx.root, sid)
+        if s_dir_abs and not facts.get("directory"):
+            facts["directory"] = os.path.relpath(s_dir_abs, str(ctx.root)).replace(os.sep, "/")
+    if relation.get("inherited") is not None:
+        facts.setdefault("inherited", list(relation.get("inherited") or []))
+    if relation.get("downstream_ids") is not None:
+        facts.setdefault("repointed", list(relation.get("downstream_ids") or []))
+    original_exits = [str(item) for item in (facts.get("exits") or []) if isinstance(item, str)]
+    resume_cmd = (resume_cmd or (f"task-replace --task {task_id}"
+                                 + (f" --decision {decision_path}" if decision_path else "")))
+    preview_cmd = (f"task-replace --task {task_id} --decision {decision_path} --preview"
+                   if decision_path else None)
+
+    if facts.get("violation") or facts.get("proven_violation"):
+        facts["exits"] = list(dict.fromkeys(["inspect"] + original_exits))
+        exc.next = "inspect"
+    elif exc.code == "WF_HISTORY_UNRESOLVED":
+        facts["exits"] = ["inspect"] + [item for item in original_exits if item != "inspect"]
+        exc.next = "inspect"
+    else:
+        cmd_exits = [resume_cmd]
+        if preview_cmd and facts.get("stage") == "abandon.changes":
+            cmd_exits.append(preview_cmd)
+        prose = []
+        for item in original_exits:
+            if "run terminate" in item or "task-abandon" in item:
+                continue
+            if item not in cmd_exits and item not in prose:
+                prose.append(item)
+        facts["exits"] = cmd_exits + prose
+        reason_text = str(facts.get("reason") or "")
+        content_stale = facts.get("stage") == "abandon.changes" and (
+            "delivery content changed" in reason_text or bool(facts.get("changed")))
+        exc.next = preview_cmd if (content_stale and preview_cmd) else resume_cmd
+    exc.facts = facts
+    return exc
+
+
+def _replace_cancel_plan(task_id, task, intent):
+    """撤回前的权威形状校验：必须存在 task.replace 的 pending_operation 固定计划、
+    完整 prior_state 与可枚举的 relation/run/downstream；否则 fail-closed 零写入。"""
+    diag = f"status --task {task_id}"
+    pending = _pending_operation(task)
+    plan = (pending or {}).get("plan") if isinstance(pending, dict) else None
+    if (not isinstance(pending, dict) or pending.get("operation") != "task.replace"
+            or not isinstance(plan, dict) or not isinstance(plan.get("segments"), dict)):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "cancel requires the authoritative pending_operation task.replace plan with fixed segments",
+            "task": task_id, "exits": ["inspect"]}, next_="inspect")
+    inputs = intent.get("inputs") or {}
+    relation = inputs.get("relation") if isinstance(inputs.get("relation"), dict) else {}
+    if (not isinstance(relation, dict) or not relation.get("successor")
+            or not isinstance(relation.get("downstream"), list)):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "persisted task.replace intent lacks fixed candidate relation fields",
+            "task": task_id, "action": intent.get("id"), "exits": [diag]}, next_=diag)
+    run_info = relation.get("run")
+    if run_info is not None and not isinstance(run_info, dict):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "persisted task.replace relation has invalid run info",
+            "task": task_id, "action": intent.get("id"), "exits": [diag]}, next_=diag)
+    for item in relation.get("downstream") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            raise TaskError("WF_RECORD_INVALID", {
+                "reason": "persisted task.replace relation has invalid downstream entry",
+                "task": task_id, "action": intent.get("id"), "exits": [diag]}, next_=diag)
+    prior_state = inputs.get("prior_state")
+    if (not isinstance(prior_state, dict)
+            or any(key not in prior_state for key in REPLACE_PRIOR_STATE_KEYS)):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "persisted task.replace intent lacks complete prior T state for cancel",
+            "task": task_id, "action": intent.get("id"), "exits": [diag]}, next_=diag)
+    return inputs, relation, prior_state, plan
+
+
+def _replace_cancel(ctx, task_id, decision, decision_path=None):
+    """人签撤回未落地的 task.replace 意图：恢复 T 原状态与受控关系，剥离 S 的来源/实例绑定。
+
+    只允许 T 未归档且固定业务计划 `not_landed` 时执行；先对 T/S/固定下游/实例映射做全量
+    只读校验，任一对象处于不可安全恢复状态时零写入拒绝并给只读诊断出口。写入顺序为
+    实例映射 → 下游 → S → T（T 最后，保证中途崩溃后重入仍能凭 T 上的意图继续撤回）。
+    S 不删除（保留其 PRD/草稿），只清来源与实例绑定，使其成为可独立处置的普通任务。
+    """
+    from . import decisions as decisions_mod
+
+    task = _load_or_fail(ctx, task_id)
+    if not decisions_mod.decision_binds_task(decision, task_id):
+        guidance = (f"task-replace --task {task_id} --decision {decision_path}"
+                    if decision_path else f"status --task {task_id}")
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "cancel decision does not bind this task through its structured `task`",
+            "task": task_id, "decision_task": decision.get("task"),
+            "subject": decision.get("subject"), "exits": [guidance]}, next_=guidance)
+    intent = _replace_intent(task)
+    if intent is None:
+        diag = f"status --task {task_id}"
+        raise TaskError("WF_USAGE_INVALID", {
+            "reason": "no unlanded task.replace intent to cancel",
+            "task": task_id, "exits": [diag]}, next_=diag)
+    if task.get("status") == "archived" or task.get("terminal"):
+        resume_cmd = f"task-replace --task {task_id}"
+        raise TaskError("WF_ACTION_INCOMPLETE", {
+            "reason": "replacement already landed or archived; finish it instead of canceling",
+            "task": task_id, "status": task.get("status"), "terminal": task.get("terminal"),
+            "exits": [resume_cmd]}, next_=resume_cmd)
+    inputs, relation, prior_state, plan_old = _replace_cancel_plan(task_id, task, intent)
+    landing = _plan_irreversible_landing_detail(ctx.root, plan_old, task_id, task=task)["state"]
+    if landing != "not_landed":
+        if landing == "landed":
+            resume_cmd = f"task-replace --task {task_id}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "original business commit already landed; finish the fixed operation instead of canceling",
+                "task": task_id, "landing_state": landing, "exits": [resume_cmd]},
+                next_=resume_cmd)
+        diag = "inspect"
+        raise TaskError("WF_HISTORY_UNRESOLVED" if landing == "unknown" else "WF_PERSISTENCE_FAILED", {
+            "reason": "cannot cancel an unverifiable or violating business commit",
+            "task": task_id, "landing_state": landing, "exits": [diag]}, next_=diag)
+    successor_id = str(inputs.get("successor") or relation.get("successor") or "")
+    if not successor_id:
+        diag = f"status --task {task_id}"
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "persisted task.replace intent lacks successor identity",
+            "task": task_id, "exits": [diag]}, next_=diag)
+    _scope_kind, _run, holder = task_write_entry(ctx, task_id, resume=("task.replace",))
+    fixed_run_id = (relation.get("run") or {}).get("run_id") or task.get("run_id")
+    extra_lock_tasks = [successor_id] + [str(item) for item in (relation.get("downstream_ids") or []) if item]
+    with _task_replace_locks(ctx, task_id, _scope_kind, _run,
+                             extra_task_ids=extra_lock_tasks,
+                             run_ids=[fixed_run_id] if fixed_run_id else None) as cancel_lock:
+        holder = action_holder(ctx)[1]
+        path = _require_task_dir(ctx, task_id)
+        task = records.load_json(os.path.join(path, "task.json"))
+        _recheck_instance_state(ctx, task_id, allow_cursor=True, allow_archived=True,
+                                stage="task-replace.cancel.lock", run_id=fixed_run_id)
+        intent = _replace_intent(task)
+        if intent is None:
+            diag = f"status --task {task_id}"
+            raise TaskError("WF_USAGE_INVALID", {
+                "reason": "no unlanded task.replace intent to cancel",
+                "task": task_id, "exits": [diag]}, next_=diag)
+        if task.get("status") == "archived" or task.get("terminal"):
+            resume_cmd = f"task-replace --task {task_id}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "replacement already landed or archived; finish it instead of canceling",
+                "task": task_id, "status": task.get("status"), "terminal": task.get("terminal"),
+                "exits": [resume_cmd]}, next_=resume_cmd)
+        inputs, relation, prior_state, plan_old = _replace_cancel_plan(task_id, task, intent)
+        landing = _plan_irreversible_landing_detail(ctx.root, plan_old, task_id, task=task)["state"]
+        if landing != "not_landed":
+            if landing == "landed":
+                resume_cmd = f"task-replace --task {task_id}"
+                raise TaskError("WF_ACTION_INCOMPLETE", {
+                    "reason": "original business commit already landed; finish the fixed operation instead of canceling",
+                    "task": task_id, "landing_state": landing, "exits": [resume_cmd]},
+                    next_=resume_cmd)
+            diag = "inspect"
+            raise TaskError("WF_HISTORY_UNRESOLVED" if landing == "unknown" else "WF_PERSISTENCE_FAILED", {
+                "reason": "cannot cancel an unverifiable or violating business commit",
+                "task": task_id, "landing_state": landing, "exits": [diag]}, next_=diag)
+        successor_id = str(inputs.get("successor") or relation.get("successor") or "")
+
+        # ---- 全量只读校验：任何对象不可安全恢复都在首个写入前拒绝 ----
+        run_plan = None
+        info = relation.get("run")
+        if info and not (isinstance(task, dict) and task.get("independent_resume")):
+            from . import runs as runs_mod
+
+            run = runs_mod.load_run(ctx.root, info.get("run_id"))
+            if not isinstance(run, dict):
+                locate_cmd = f"run locate --run {info.get('run_id')}"
+                raise TaskError("WF_HISTORY_UNRESOLVED", {
+                    "reason": "run record missing for replace cancel",
+                    "task": task_id, "run": info.get("run_id"), "exits": [locate_cmd]},
+                    next_=locate_cmd)
+            if not run.get("terminal"):
+                task_map = dict(run.get("task_map") or {})
+                sequence = [dict(item) if isinstance(item, dict) else item
+                            for item in (run.get("sequence_changes") or [])]
+                if info.get("task_map_step"):
+                    step_id = info.get("step_id")
+                    entry = task_map.get(step_id)
+                    if not isinstance(entry, dict) or entry.get("task_id") not in (task_id, successor_id):
+                        locate_cmd = f"run locate --run {info.get('run_id')}"
+                        raise TaskError("WF_SEMANTIC_DECISION", {
+                            "reason": "instance task_map entry diverged from replace preimage/postimage",
+                            "task": task_id, "run": info.get("run_id"), "step_id": step_id,
+                            "exits": [locate_cmd]}, next_=locate_cmd)
+                    if entry.get("task_id") == successor_id:
+                        updated_entry = dict(entry)
+                        updated_entry["superseded_ids"] = [
+                            item for item in (updated_entry.get("superseded_ids") or [])
+                            if item != task_id]
+                        updated_entry["task_id"] = task_id
+                        task_map[step_id] = updated_entry
+                if info.get("seq_index") is not None:
+                    chosen = _select_replace_seq_entry(sequence, info, task_id, successor_id)
+                    if not isinstance(chosen, dict) or chosen.get("task_id") not in (task_id, successor_id):
+                        locate_cmd = f"run locate --run {info.get('run_id')}"
+                        raise TaskError("WF_SEMANTIC_DECISION", {
+                            "reason": "sequence_changes rework entry diverged from replace preimage/postimage",
+                            "task": task_id, "run": info.get("run_id"),
+                            "exits": [locate_cmd]}, next_=locate_cmd)
+                    if chosen.get("task_id") == successor_id:
+                        chosen["superseded_ids"] = [
+                            item for item in (chosen.get("superseded_ids") or [])
+                            if item != task_id]
+                        chosen["task_id"] = task_id
+                        if chosen.get("resume_task") == successor_id:
+                            chosen["resume_task"] = task_id
+                cursor = run.get("cursor") or {}
+                new_cursor = dict(cursor)
+                if new_cursor.get("task_id") == successor_id:
+                    new_cursor["task_id"] = task_id
+                elif new_cursor.get("task_id") not in (None, task_id):
+                    locate_cmd = f"run locate --run {info.get('run_id')}"
+                    raise TaskError("WF_SEMANTIC_DECISION", {
+                        "reason": "instance cursor diverged from replace preimage/postimage",
+                        "task": task_id, "run": info.get("run_id"),
+                        "cursor": cursor, "exits": [locate_cmd]}, next_=locate_cmd)
+                if (task_map != (run.get("task_map") or {})
+                        or sequence != (run.get("sequence_changes") or [])
+                        or new_cursor != cursor):
+                    run_plan = dict(run, task_map=task_map, sequence_changes=sequence,
+                                    cursor=new_cursor)
+        downstream_updates = []
+        for item in (relation.get("downstream") or []):
+            did = item.get("id") if isinstance(item, dict) else None
+            if not did:
+                continue
+            other = load_task(ctx.root, did)
+            if not isinstance(other, dict):
+                diag = f"status --task {did}"
+                raise TaskError("WF_HISTORY_UNRESOLVED", {
+                    "reason": "fixed downstream record missing for replace cancel",
+                    "task": task_id, "downstream": did, "exits": [diag]}, next_=diag)
+            prereqs = list(other.get("prerequisites") or [])
+            if successor_id in prereqs:
+                if not eligibility.task_record(other)["indirect_write"]:
+                    diag = f"status --task {did}"
+                    raise TaskError("WF_HISTORY_UNRESOLVED", {
+                        "reason": "fixed downstream is frozen and still references the successor",
+                        "task": task_id, "downstream": did, "exits": [diag]}, next_=diag)
+                new_prereqs = []
+                for value in prereqs:
+                    mapped = task_id if value == successor_id else value
+                    if mapped not in new_prereqs:
+                        new_prereqs.append(mapped)
+                if new_prereqs != prereqs:
+                    downstream_updates.append((did, other, new_prereqs))
+        s_dir = task_dir(ctx.root, successor_id)
+        s_rec = load_task(ctx.root, successor_id) if s_dir else None
+        s_detach = None
+        if s_dir:
+            if not isinstance(s_rec, dict):
+                diag = f"status --task {successor_id}"
+                raise TaskError("WF_HISTORY_UNRESOLVED", {
+                    "reason": "fixed successor record missing or invalid for replace cancel",
+                    "task": task_id, "successor": successor_id, "exits": [diag]}, next_=diag)
+            inherited = [dict(item) for item in
+                         ((s_rec.get("attribution") or {}).get("inherited") or [])
+                         if isinstance(item, dict)]
+            linked = [item for item in inherited if item.get("source_task") == task_id]
+            if linked:
+                if not eligibility.task_record(s_rec)["indirect_write"]:
+                    diag = f"status --task {successor_id}"
+                    raise TaskError("WF_HISTORY_UNRESOLVED", {
+                        "reason": "fixed successor is archived/terminal and cannot be detached",
+                        "task": task_id, "successor": successor_id,
+                        "successor_status": s_rec.get("status"), "exits": [diag]}, next_=diag)
+                if s_rec.get("pending_operation") is not None:
+                    diag = f"status --task {successor_id}"
+                    raise TaskError("WF_ACTION_INCOMPLETE", {
+                        "reason": "fixed successor has its own pending operation; dispose it before canceling",
+                        "task": task_id, "successor": successor_id, "exits": [diag]}, next_=diag)
+                if s_rec.get("successor_id"):
+                    diag = f"status --task {successor_id}"
+                    raise TaskError("WF_HISTORY_UNRESOLVED", {
+                        "reason": "fixed successor itself has a successor record",
+                        "task": task_id, "successor": successor_id, "exits": [diag]}, next_=diag)
+                remaining = [item for item in inherited if item.get("source_task") != task_id]
+                s_detach = dict(
+                    s_rec,
+                    attribution={"decisions": list((s_rec.get("attribution") or {}).get("decisions") or []),
+                                 "inherited": remaining},
+                    rework_of=None, run_id=None)
+
+        # ---- 写入：实例映射 → 下游 → S → T（T 最后） ----
+        run_changed = False
+        if run_plan is not None:
+            from . import runs as runs_mod
+
+            runs_mod.save_run(ctx.root, run_plan)
+            run_changed = True
+        for did, other, new_prereqs in downstream_updates:
+            save_task(ctx.root, task_dir(ctx.root, did), dict(other, prerequisites=new_prereqs))
+        if s_detach is not None:
+            save_task(ctx.root, s_dir, s_detach)
+        restored = dict(task)
+        for key in REPLACE_PRIOR_STATE_KEYS:
+            restored[key] = prior_state[key]
+        restored = save_task(ctx.root, path, restored)
+        return codes.result(
+            "WF_OK",
+            object={"id": task_id, "name": restored.get("title")},
+            position_=codes.position(scope="task", phase=restored.get("phase"), task_id=task_id,
+                                     action_id=(restored.get("action") or {}).get("id"),
+                                     action_state=(restored.get("action") or {}).get("state")),
+            next_=f"status --task {task_id}",
+            facts={"task": task_id, "successor": successor_id, "canceled": True,
+                   "successor_disposition": ("detached" if s_detach is not None
+                                             else ("absent" if not s_dir else "unchanged")),
+                   "restored_downstream": [did for did, _other, _new in downstream_updates],
+                   "run_mapping_restored": run_changed})
 
 
 def cmd_task_replace(ctx, args):
-    """替换（机制稿 §6.3）：建继任者 S、登记继承、重连下游与实例映射，最后异常归档 T。
-
-    顺序与「先验证、后落盘」按 §6.3：① 预检 S 的目标/候选图与「S 的拟触碰面是否覆盖继承路径」；
-    ② 建 S 的规划记录（**不代批准**：S 开工仍须自己当前版本批准）；③ 登记继承
-    （写入 S 的 `attribution.inherited`，它是 §3.3「最终触碰集合」的一部分）；
-    ④ 重连下游前置；⑤ 在途实例的 `task_map`/`cursor` 指向 S；⑥ 按异常归档处置 T（复用 `_apply_abandon`）。
-    """
-    from . import cli, lock, paths as paths_mod
+    """替换（机制稿 §6.3、设计稿 §5.6）：单一固定意图 + 统一候选关系 + 幂等前向恢复。"""
+    from . import cli, paths as paths_mod
 
     task_id = args.value("--task")
     decision_path = args.value("--decision")
     if not task_id:
-        raise TaskError("WF_USAGE_INVALID", {"reason": "task-replace requires --task <id> --decision <path>"})
-    if not decision_path:
-        if args.flag("--preview"):
+        raise TaskError("WF_USAGE_INVALID",
+                        {"reason": "task-replace requires --task <id> --decision <path>"})
+    if args.flag("--preview"):
+        if not decision_path:
             raise TaskError("WF_USAGE_INVALID",
                             {"reason": "task-replace --preview requires --decision <path>"})
-        # 已登记意图的续做不依赖原临时决定文件：决定与继任者都固定在记录里。
-        _probe = load_task(ctx.root, task_id)
-        _intent = _replace_intent(_probe)
-        _stored = (_intent or {}).get("inputs") if isinstance(_intent, dict) else None
-        _stored = _stored if isinstance(_stored, dict) else {}
-        _stored_decisions = _stored.get("decisions")
-        if not isinstance(_stored_decisions, list) or not _stored_decisions:
-            _stored_decision = _stored.get("decision")
-            _stored_decisions = ([_stored_decision] if isinstance(_stored_decision, dict) else [])
+        decisions = cli._load_decision(decision_path)
+        if not decisions:
+            raise TaskError("WF_RECORD_INVALID", {"reason": "replace decision file is empty",
+                                                  "task": task_id})
+        decision = decisions[0]
+        if str(decision.get("choice") or "") in REPLACE_CANCEL_CHOICES:
+            cancel_cmd = f"task-replace --task {task_id} --decision {decision_path}"
+            raise TaskError("WF_USAGE_INVALID", {
+                "reason": "cancel decision does not take --preview",
+                "task": task_id, "exits": [cancel_cmd]}, next_=cancel_cmd)
+        if str(decision.get("choice") or "") not in REPLACE_CHOICES:
+            raise TaskError("WF_RECORD_INVALID",
+                            {"reason": "replace decision choice must be 替换/replace or 撤回/cancel",
+                             "got": decision.get("choice"),
+                             "accepted": list(REPLACE_CHOICES) + list(REPLACE_CANCEL_CHOICES)})
+        successor_paths = [path for path in (decision.get("touch_paths") or [])
+                           if isinstance(path, str)]
+        task = _load_or_fail(ctx, task_id)
+        blocked = _replace_applicability(ctx, task, successor_paths,
+                                         intent=_replace_intent(task))
+        if blocked:
+            raise TaskError(blocked[0], blocked[1], next_=blocked[2])
+        _replace_binding_error(ctx, task, decision, task_id, decision_path=decision_path)
+        return _replace_preview(ctx, task, decision, successor_paths, decision_path)
+
+    # 已完全结清的快速只读出口：在任何决定文件读取、写入口定位与 save_task 之前返回。
+    _probe = _load_or_fail(ctx, task_id)
+    _probe_intent = _replace_intent(_probe)
+    if (_probe_intent is not None and _probe.get("status") == "archived"
+            and _probe.get("terminal") == "abnormal"):
+        _settle = settlement_facts(ctx.root, _probe)
+        if _settle.get("settled") and not _settle.get("violation"):
+            _cancel_peek = False
+            if decision_path:
+                try:
+                    _peek_decisions = cli._load_decision(decision_path)
+                except cli.CliError:
+                    _peek_decisions = None
+                if _peek_decisions and str(_peek_decisions[0].get("choice") or "") in REPLACE_CANCEL_CHOICES:
+                    _cancel_peek = True
+            if not _cancel_peek:
+                return _replace_completed_result(ctx, _probe, _probe_intent,
+                                                 resumed=True, phase="settled")
+
+    resume_cmd = (f"task-replace --task {task_id}"
+                  + (f" --decision {decision_path}" if decision_path else ""))
+    if not decision_path:
+        _stored_decisions = _replace_decisions_from_inputs((_probe_intent or {}).get("inputs") or {})
         if not _stored_decisions:
             raise TaskError("WF_USAGE_INVALID", {
-                "reason": "task-replace requires --task <id> --decision <path>",
+                "reason": "task-replace requires --task <id> --decision <path> when no intent is stored",
                 "task": task_id,
-                "exits": ["新替换：`task-replace --task <id> --decision <决定文件>`",
-                          "已登记替换的续做：`task-replace --task <id>`（决定已固定在记录里）"],
-            }, next_="新替换先带 --decision；已有意图的续做可直接 `task-replace --task <id>`")
+                "exits": [f"提供 choice=替换 且含 touch_paths 的决定 JSON 文件路径后重跑 "
+                          f"task-replace --task {task_id} --decision 该路径"],
+            }, next_=f"提供含 touch_paths 的替换决定文件路径后重跑 task-replace --task {task_id} --decision 该路径")
         decisions = list(_stored_decisions)
     else:
         decisions = cli._load_decision(decision_path)
@@ -15718,231 +16967,409 @@ def cmd_task_replace(ctx, args):
         raise TaskError("WF_RECORD_INVALID",
                         {"reason": "replace decision file is empty", "task": task_id})
     decision = decisions[0]
+    if str(decision.get("choice") or "") in REPLACE_CANCEL_CHOICES:
+        return _replace_cancel(ctx, task_id, decision, decision_path)
     if str(decision.get("choice") or "") not in REPLACE_CHOICES:
         raise TaskError("WF_RECORD_INVALID",
-                        {"reason": "replace decision choice must be 替换/replace",
-                         "got": decision.get("choice"), "accepted": list(REPLACE_CHOICES)})
+                        {"reason": "replace decision choice must be 替换/replace or 撤回/cancel",
+                         "got": decision.get("choice"),
+                         "accepted": list(REPLACE_CHOICES) + list(REPLACE_CANCEL_CHOICES)})
     successor_paths = [path for path in (decision.get("touch_paths") or []) if isinstance(path, str)]
-    if args.flag("--preview"):
-        task = _load_or_fail(ctx, task_id)
-        blocked = _replace_applicability(ctx, task, successor_paths,
-                                         intent=_replace_intent(task))
-        if blocked:
-            raise TaskError(blocked[0], blocked[1], next_=blocked[2])
-        _replace_binding_error(ctx, task, decision, task_id)
-        return _replace_preview(ctx, task, decision, successor_paths, decision_path)
-    _scope_kind, _run, holder = task_write_entry(ctx, task_id,
-                                                    resume=("task.replace",))
-    with _task_replace_locks(ctx, task_id, _scope_kind, _run) as replace_lock:
+
+    # 在取锁前确定候选 S id（重入用固定 S id；首次优先采用预览固定的合法 id），
+    # 使扁平锁同时包含 task:<candidate_sid>，杜绝在锁外写继任者。
+    if _probe_intent is not None and _probe_intent["inputs"].get("successor"):
+        planned_sid = str(_probe_intent["inputs"]["successor"])
+    else:
+        req_sid = (decision.get("successor_id")
+                   if isinstance(decision.get("successor_id"), str)
+                   and re.match(r"^\d{4}-[0-9a-f]{32}$", decision["successor_id"])
+                   else None)
+        planned_sid = req_sid or new_task_id()
+
+    _scope_kind, _run, holder = task_write_entry(ctx, task_id, resume=("task.replace",))
+    extra_lock_tasks = [planned_sid]
+    fixed_run_id = _probe.get("run_id")
+    if _probe_intent is not None:
+        _probe_relation = (_probe_intent.get("inputs") or {}).get("relation") or {}
+        extra_lock_tasks.extend(_probe_relation.get("downstream_ids") or [])
+        fixed_run_id = fixed_run_id or (_probe_relation.get("run") or {}).get("run_id")
+    preview_cmd = (f"task-replace --task {task_id} --decision {decision_path} --preview"
+                   if decision_path else None)
+    preview_or_guidance = preview_cmd or (
+        "用 task-replace --preview 重新预览并确认扩大后的 touch_paths 决定")
+
+    with _task_replace_locks(ctx, task_id, _scope_kind, _run,
+                             extra_task_ids=extra_lock_tasks,
+                             run_ids=[fixed_run_id] if fixed_run_id else None) as replace_lock:
         holder = action_holder(ctx)[1]
         path = _require_task_dir(ctx, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
         _recheck_instance_state(ctx, task_id, allow_cursor=True,
-                                allow_archived=True, stage="task-replace.lock")
+                                allow_archived=True, stage="task-replace.lock",
+                                run_id=fixed_run_id)
         intent = _replace_intent(task)
+        if task.get("status") == "archived" or task.get("terminal"):
+            # 已归档 T 的业务处置与关系已落定：绝不重跑下游/实例写入或业务放弃。
+            blocked = _replace_applicability(ctx, task, successor_paths, intent=intent)
+            if blocked:
+                raise TaskError(blocked[0], blocked[1], next_=blocked[2])
+            stage = _replace_stage(ctx, task, intent)
+            try:
+                if stage == "settled":
+                    return _replace_completed_result(ctx, task, intent or {"inputs": {}},
+                                                     resumed=True, phase="settled")
+                payload, replace_lock = _abandon_resume(ctx, task_id, replace_lock)
+            except TaskError as exc:
+                raise _replace_enrich_error(
+                    exc, ctx, task_id, {},
+                    resume_cmd=f"task-replace --task {task_id}") from exc
+            fresh_t = load_task(ctx.root, task_id) or task
+            if not isinstance(payload, dict):
+                payload = codes.result("WF_OK", facts={})
+            merged = dict(payload)
+            facts = dict(merged.get("facts") or {})
+            sid, directory_rel, inherited, repointed, _run_flag = _replace_result_context(
+                ctx, fresh_t, intent or {"inputs": {}},
+                (intent or {}).get("inputs", {}).get("relation"))
+            persisted_now = bool(settlement_facts(ctx.root, fresh_t).get("settled"))
+            facts.update({"task": task_id, "successor": sid, "directory": directory_rel,
+                          "inherited": inherited, "repointed": repointed,
+                          "abandoned": True,
+                          "terminal": fresh_t.get("terminal") or facts.get("terminal") or "abnormal",
+                          "record_persisted": persisted_now,
+                          "resumed": True,
+                          "phase": ("settled" if persisted_now else "business_landed_record_pending")})
+            merged["facts"] = facts
+            merged["next"] = _archive_next(ctx, fresh_t)
+            return merged
+
+        # T 尚未异常归档：统一候选、预检、冲突核对与幂等关系步骤。
         blocked = _replace_applicability(ctx, task, successor_paths, intent=intent)
         if blocked:
             raise TaskError(blocked[0], blocked[1], next_=blocked[2])
-        _replace_binding_error(ctx, task, decision, task_id)
+        _replace_binding_error(ctx, task, decision, task_id, decision_path=decision_path)
+        _unarchived_stage = _replace_stage(ctx, task, intent)
+        if _unarchived_stage == "conflicted":
+            _stage_relation = ((intent or {}).get("inputs") or {}).get("relation") or {}
+            _stage_conflict = _replace_relation_conflict(ctx, task, _stage_relation,
+                                                         decision_path=decision_path)
+            if _stage_conflict is not None:
+                raise TaskError(_stage_conflict["code"], _stage_conflict["facts"],
+                                next_=_stage_conflict["next"])
+            _stage_cmd = f"status --task {task_id}"
+            raise TaskError("WF_RECORD_INVALID", {
+                "reason": "persisted task.replace relation is missing or malformed",
+                "task": task_id, "action": (intent or {}).get("id"),
+                "exits": [_stage_cmd]}, next_=_stage_cmd)
+
         if intent is None:
-            # 预检在任何继任者/重连/实例映射写入之前完成；缺去向、缺授权、待决项、
-            # 暂存冲突或归档目标碰撞一律零写入，不能先建 S 再让放弃子调用返回待处置。
-            abandon_operation_preflight(ctx, task_id, task, decisions,
-                                        decision.get("disposition"),
-                                        operation="task.replace")
-        # 继承路径 = T 的归属路径（机制稿 §3.3 的「替换继承路径」）
-        # 继承的是**交付路径**，不含 T 自己的控制记录（任务目录/实例记录等固定职责记录
-        # 不随业务继承；把它们算进来会让"覆盖继承路径"永远不成立——实测踩到过）
-        installed = scope.installed_asset_paths(ctx.root)
-        inherited = sorted(
-            path for path in (set(scope.attributed_paths(ctx.root, task_id, task.get("baseline_head")))
-                              | set(scope.attributed_by_decision(ctx.root, task)))
-            if not scope._is_control_record(path, task_id, installed, ctx.root))
-        if intent is not None:
-            # 中断续做：S 的 id/继承/决定都从已登记意图取，不新建第二个继任者（复核 15）。
-            stored_decisions = intent["inputs"].get("decisions")
-            if isinstance(stored_decisions, list):
-                if records.plain_digest(stored_decisions) != records.plain_digest(decisions):
-                    raise TaskError("WF_RECORD_INVALID",
-                                    {"reason": "replace intent already registered with different decision entries",
-                                     "task": task_id, "action": intent.get("id")},
-                                    next_="续做必须提交原决定条目；要改用新决定，先完成/放弃已登记的替换")
-                decisions = list(stored_decisions)
-            else:
-                if records.plain_digest(intent["inputs"].get("decision")) != records.plain_digest(decision):
-                    raise TaskError("WF_RECORD_INVALID",
-                                    {"reason": "replace intent already registered with a different decision",
-                                     "task": task_id, "action": intent.get("id")},
-                                    next_="续做必须提交原决定；要改用新决定，先完成/放弃已登记的替换")
-                decisions = [intent["inputs"]["decision"]] + list(decisions[1:])
-            decision = decisions[0]
-            if task.get("status") != "archived":
-                abandon_operation_preflight(ctx, task_id, task, decisions,
-                                            decision.get("disposition"),
-                                            operation="task.replace")
-            successor_id = str(intent["inputs"]["successor"])
-            inherited = list(intent["inputs"].get("inherited") or inherited)
-            existing_dir = task_dir(ctx.root, successor_id)
-            if existing_dir:
-                successor = records.load_json(os.path.join(existing_dir, "task.json"))
-                directory = existing_dir
-                published = True
-            else:
-                _ordinary_creation_guard_for_source(ctx.root, task)
-                successor = _successor_record(
-                    task_id, task, successor_id,
-                    run_id=(task.get("run_id") if _scope_kind == "run" else None),
-                    inherited=inherited, decision=decision)
-                directory = join(ctx.root, f"{TASKS_REL}/{dir_name(successor_id, successor['title'])}")
-                published = False
-            staging = join(ctx.root, f"{TASKS_REL}/.staging-{successor_id}")
-            inputs = dict(intent["inputs"])
-            action = intent
-        else:
-            uncovered = [item for item in inherited
-                         if not any(paths_mod.match_path(pattern, item) for pattern in successor_paths)]
+            successor_id = planned_sid
+            # 既有任务目录/记录绝不被首次替换当作 S 占用（即使调用方自带了已存在的 successor_id）。
+            if task_dir(ctx.root, successor_id):
+                raise TaskError("WF_TARGET_COLLISION", {
+                    "reason": "candidate successor id already belongs to an existing task record",
+                    "task": task_id, "successor": successor_id,
+                    "exits": ([preview_cmd] if preview_cmd else []),
+                }, next_=preview_or_guidance)
+            pref_res = abandon_operation_preflight(
+                ctx, task_id, task, decisions, decision.get("disposition"),
+                operation="task.replace", preview_command=preview_cmd)
+            relation = _replace_candidate_plan(ctx, task, decision, successor_id,
+                                               disposition=decision.get("disposition"))
+            expected_down = decision.get("expected_downstream")
+            if isinstance(expected_down, list):
+                _existing_ids = {item["id"] for item in relation["downstream"]}
+                for did in sorted(str(x) for x in expected_down):
+                    if did in _existing_ids:
+                        continue
+                    other = load_task(ctx.root, did)
+                    if _replace_downstream_state(other, task_id, successor_id) == "target":
+                        relation["downstream"].append({
+                            "id": did, "before": [],
+                            "after": list((other or {}).get("prerequisites") or [])})
+                relation["downstream"].sort(key=lambda item: item["id"])
+                relation["downstream_ids"] = [item["id"] for item in relation["downstream"]]
+            drift = []
+            if decision.get("expected_downstream") is not None:
+                expected_down = sorted(str(item) for item in (decision.get("expected_downstream") or []))
+                if expected_down != relation["downstream_ids"]:
+                    drift.append({"field": "expected_downstream", "expected": expected_down,
+                                  "current": relation["downstream_ids"]})
+            if decision.get("expected_prerequisites") is not None:
+                expected_pre = list(decision.get("expected_prerequisites") or [])
+                if expected_pre != relation["prerequisites"]:
+                    drift.append({"field": "expected_prerequisites", "expected": expected_pre,
+                                  "current": relation["prerequisites"]})
+            if drift:
+                raise TaskError("WF_PREVIEW_STALE", {
+                    "reason": "candidate downstream or prerequisite relations changed since preview",
+                    "task": task_id, "drift": drift,
+                    "expected_downstream": decision.get("expected_downstream"),
+                    "current_downstream": relation["downstream_ids"],
+                    "exits": [preview_cmd] if preview_cmd else [],
+                }, next_=preview_or_guidance)
+            uncovered = [item for item in relation["inherited"]
+                         if not any(paths_mod.match_path(pattern, item)
+                                    for pattern in successor_paths)]
             if uncovered:
-                # §6.3：不覆盖则保留原态并回规划
-                raise TaskError("WF_SEMANTIC_DECISION",
-                                {"reason": "successor touch_paths do not cover the inherited paths",
-                                 "inherited": inherited, "uncovered": uncovered,
-                                 "successor_paths": successor_paths},
-                                next_="回 Plan 把继承路径纳入 S 的触碰面后重新替换（本次未写入任何记录）")
-            _ordinary_creation_guard_for_source(ctx.root, task)
+                raise TaskError("WF_SEMANTIC_DECISION", {
+                    "reason": "successor touch_paths do not cover the inherited paths",
+                    "inherited": relation["inherited"], "uncovered": uncovered,
+                    "successor_paths": successor_paths,
+                    "exits": [preview_cmd] if preview_cmd else [],
+                }, next_=preview_or_guidance)
+            conflict = _replace_relation_conflict(ctx, task, relation, decision_path=decision_path)
+            if conflict is not None:
+                raise TaskError(conflict["code"], conflict["facts"], next_=conflict["next"])
             successor = _successor_record(
-                task_id, task,
-                run_id=(task.get("run_id") if _scope_kind == "run" else None),
-                inherited=inherited, decision=decision)
-            successor_id = successor["id"]
+                task_id, task, successor_id,
+                run_id=(task.get("run_id") if _scope_kind == "run" and isinstance(_run, dict)
+                        and not _run.get("terminal") else None),
+                inherited=relation["inherited"], decision=decision,
+                commits=relation["inherited_commits"], prerequisites=relation["prerequisites"])
             directory = join(ctx.root, f"{TASKS_REL}/{dir_name(successor_id, successor['title'])}")
             staging = join(ctx.root, f"{TASKS_REL}/.staging-{successor_id}")
             if os.path.exists(directory) or os.path.exists(staging):
                 raise cli.CliError("WF_TARGET_COLLISION", {"path": directory})
-            graph = _prerequisite_graph(ctx.root)
-            graph[successor_id] = list(successor.get("prerequisites") or [])
-            cycle = _find_cycle(graph, successor_id)
-            if cycle:
-                raise TaskError("WF_DEPENDENCY_UNMET",
-                                {"reason": "candidate graph has a cycle", "cycle": cycle})
+            _ordinary_creation_guard_for_source(ctx.root, task)
+
+            # 在发布 S / 改下游 / 写实例映射之前，把含完整 segments 的固定放弃计划与动作快照
+            # 通过 _start_task_action 的 __commit_plan 一次原子写入 task.action 与 pending_operation。
+            disposition_norm = pref_res.get("disposition_norm")
+            if disposition_norm is None:
+                disposition_norm, _norm_changes = _normalize_abandon_disposition(
+                    ctx, task_id, decision.get("disposition"))
+            pre_plan = _new_abandon_commit_plan(
+                ctx, task_id, path, "task.replace",
+                pref_res.get("decision_digest") or _operation_decision_digest(
+                    decisions, {"disposition": disposition_norm}),
+                disposition_norm, pref_res.get("commit_paths") or [],
+                pref_res.get("expected_ids") or {}, pref_res.get("already_committed_paths") or [])
+            pre_plan["replace"] = {"task": task_id, "successor": successor_id}
+            prior_state = {key: copy.deepcopy(task.get(key))
+                           for key in REPLACE_PRIOR_STATE_KEYS}
+            task = dict(task, disposition={
+                "kind": "abandon", "decision": decisions[0],
+                "changes": pref_res.get("changes") or [],
+                "retained": pref_res.get("retain_paths") or [],
+                "targets": (disposition_norm or {}).get("targets") or [],
+                "pending": pref_res.get("pending") or [],
+            })
             inputs = {"task": task_id, "successor": successor_id,
-                      "inherited": inherited, "decision": decision,
-                      "decisions": decisions}
+                      "inherited": list(relation["inherited"]), "decision": decision,
+                      "decisions": list(decisions), "relation": relation,
+                      "prior_state": prior_state}
+            targets = ([{"kind": "task", "id": task_id}, {"kind": "task", "id": successor_id}]
+                       + [{"kind": "task", "id": did} for did in relation["downstream_ids"]])
             task, action = _start_task_action(
-                ctx, path, task, "task.replace", holder, inputs,
-                ["preflight", "create_successor", "register_inheritance",
-                 "reconnect_downstream", "update_run_map", "abandon_task"])
+                ctx, path, task, "task.replace", holder,
+                dict(inputs, __commit_plan=pre_plan), list(REPLACE_STEPS), targets=targets)
             published = False
+        else:
+            old_inputs = intent["inputs"]
+            old_relation = old_inputs.get("relation") or {}
+            if (not isinstance(old_relation, dict) or not old_relation.get("successor")
+                    or not isinstance(old_relation.get("downstream"), list)
+                    or "prerequisites" not in old_relation):
+                raise TaskError("WF_RECORD_INVALID", {
+                    "reason": "persisted task.replace intent lacks fixed candidate relation fields",
+                    "task": task_id, "action": intent.get("id"),
+                    "exits": [f"status --task {task_id}"]},
+                    next_=f"status --task {task_id}")
+            successor_id = str(old_inputs["successor"])
+            stored_decisions = _replace_decisions_from_inputs(old_inputs)
+            if not stored_decisions:
+                raise TaskError("WF_RECORD_INVALID", {
+                    "reason": "persisted task.replace intent lacks fixed decision entries",
+                    "task": task_id, "action": intent.get("id"),
+                    "exits": [f"status --task {task_id}"]},
+                    next_=f"status --task {task_id}")
+            is_new_decision = bool(
+                decision_path is not None
+                and records.plain_digest(stored_decisions) != records.plain_digest(decisions))
+            if is_new_decision:
+                plan_old = _task_commit_plan(task)
+                landing = (_plan_irreversible_landing_detail(ctx.root, plan_old, task_id, task=task)["state"]
+                           if plan_old else "not_landed")
+                if landing != "not_landed":
+                    if landing == "landed":
+                        resume_cmd = f"task-replace --task {task_id}"
+                        raise TaskError("WF_ACTION_INCOMPLETE", {
+                            "reason": "original business commit already landed; finish the fixed operation before new decisions",
+                            "task": task_id, "landing_state": landing,
+                            "exits": [resume_cmd],
+                        }, next_=resume_cmd)
+                    raise TaskError("WF_HISTORY_UNRESOLVED" if landing == "unknown" else "WF_PERSISTENCE_FAILED", {
+                        "reason": "cannot replace an unverifiable or violating business commit with a new decision",
+                        "task": task_id, "landing_state": landing, "exits": ["inspect"],
+                    }, next_="inspect")
+                decision = decisions[0]
+            else:
+                # 同决定续做：严格沿用固定快照（inherited/commits/downstream/run 均不重算）。
+                decisions = list(stored_decisions)
+                decision = decisions[0]
+            successor_paths = [p for p in (decision.get("touch_paths") or []) if isinstance(p, str)]
+            abandon_operation_preflight(
+                ctx, task_id, task, decisions, decision.get("disposition"),
+                operation="task.replace", preview_command=preview_cmd)
+            if is_new_decision:
+                inherited, commits = _replace_inherited_for(ctx, task, decision.get("disposition"))
+                relation = dict(old_relation, inherited=inherited, inherited_commits=commits)
+            else:
+                relation = dict(old_relation)
+                inherited = list(old_inputs.get("inherited") or relation.get("inherited") or [])
+                relation["inherited"] = inherited
+                commits = list(relation.get("inherited_commits") or [])
+            uncovered = [item for item in inherited
+                         if not any(paths_mod.match_path(pattern, item) for pattern in successor_paths)]
+            if uncovered:
+                raise TaskError("WF_SEMANTIC_DECISION", {
+                    "reason": "successor touch_paths do not cover the inherited paths",
+                    "inherited": inherited, "uncovered": uncovered,
+                    "successor_paths": successor_paths,
+                    "exits": [preview_cmd] if preview_cmd else [],
+                }, next_=preview_or_guidance)
+            conflict = _replace_relation_conflict(ctx, task, relation, decision_path=decision_path)
+            if conflict is not None:
+                raise TaskError(conflict["code"], conflict["facts"], next_=conflict["next"])
+            inputs = dict(old_inputs, decision=decision, decisions=list(decisions),
+                          inherited=list(inherited), relation=relation, successor=successor_id,
+                          task=task_id)
+            action = dict(intent.get("action") or task.get("action") or {})
+            action["id"] = intent.get("id") or action.get("id")
+            action["kind"] = "task.replace"
+            action["inputs"] = inputs
+            action["inputs_digest"] = actions.inputs_digest(inputs)
+            if is_new_decision:
+                action["head_before"] = actions.head_of(ctx.root)
+            s_dir_existing = task_dir(ctx.root, successor_id)
+            if s_dir_existing:
+                existing_s = load_task(ctx.root, successor_id)
+                has_source = any(
+                    isinstance(row, dict) and row.get("source_task") == task_id
+                    for row in ((existing_s or {}).get("attribution") or {}).get("inherited") or [])
+                if not has_source:
+                    raise TaskError("WF_TARGET_COLLISION", {
+                        "reason": "existing task at fixed successor id does not belong to this replacement",
+                        "task": task_id, "successor": successor_id,
+                        "exits": [f"status --task {successor_id}"],
+                    }, next_=f"status --task {successor_id}")
+            directory = s_dir_existing or join(
+                ctx.root, f"{TASKS_REL}/{dir_name(successor_id, task.get('title') or task_id)}")
+            staging = join(ctx.root, f"{TASKS_REL}/.staging-{successor_id}")
+            if not s_dir_existing and os.path.exists(directory):
+                raise cli.CliError("WF_TARGET_COLLISION", {"path": directory})
+            published = bool(s_dir_existing)
+
+        # 确保 S 已发布（未发布才写目录；同步 S 的固定继承与前置，已是目标跳过写）。
         if not published:
+            if intent is not None:
+                _ordinary_creation_guard_for_source(ctx.root, task)
+            successor = _successor_record(
+                task_id, task, successor_id,
+                run_id=(task.get("run_id") if _scope_kind == "run" and isinstance(_run, dict)
+                        and not _run.get("terminal") else None),
+                inherited=relation["inherited"], decision=decision,
+                commits=relation["inherited_commits"], prerequisites=relation["prerequisites"])
+            directory = join(ctx.root, f"{TASKS_REL}/{dir_name(successor_id, successor['title'])}")
             _publish_task_tree(ctx, directory, staging,
                                join(ctx.root, ".wf/templates/task"), successor)
-        # ④ 下游重连：原本以 T 为前置的活动任务改挂 S（死引用不留）
-        repointed = []
-        downstream_updates = []
-        for other_path, other in list(iter_tasks(ctx.root)):
-            prerequisites = list(other.get("prerequisites") or [])
-            if task_id not in prerequisites or other.get("id") == successor_id:
-                continue
-            # 已归档、终态、旧 schema 记录不得被本操作间接改写；只连可写记录。
-            if not eligibility.task_record(other)["indirect_write"]:
-                continue
-            other = dict(other, prerequisites=[successor_id if item == task_id else item
-                                               for item in prerequisites])
-            downstream_updates.append((other_path, other))
-        for other_path, other in downstream_updates:
-            save_task(ctx.root, other_path, other)
-            repointed.append(other.get("id"))
-        # ⑤ 在途实例映射：步骤任务改为 S；受控返工 R 的 sequence_changes 改指 S，
-        # 游标跟随，原任务留在 superseded_ids（终止责任清单仍能枚举旧对象）。
-        if _scope_kind == "run" and _run and not _run.get("terminal"):
-            from . import runs as runs_mod
+            published = True
+        _s_dir, s_rec = _replace_sync_successor(ctx, task, relation, decision)
 
-            run_now = runs_mod.load_run(ctx.root, _run.get("id")) or _run
-            task_map = dict(run_now.get("task_map") or {})
-            sequence = [dict(item) if isinstance(item, dict) else item
-                        for item in (run_now.get("sequence_changes") or [])]
-            changed_run = False
-            cursor = run_now.get("cursor") or {}
-            step_id = next((sid for sid, mapping in task_map.items()
-                            if (mapping or {}).get("task_id") == task_id), None)
-            if step_id:
-                old = dict(task_map[step_id] or {})
-                superseded = list(old.get("superseded_ids") or [])
-                if task_id not in superseded:
-                    superseded.append(task_id)
-                task_map[step_id] = dict(old, task_id=successor_id,
-                                         superseded_ids=superseded)
-                cursor = {"step_id": step_id, "task_id": successor_id}
-                changed_run = True
-            rework_entry = next((item for item in sequence if isinstance(item, dict)
-                                 and item.get("task_id") == task_id), None)
-            if rework_entry is not None:
-                superseded = list(rework_entry.get("superseded_ids") or [])
-                if task_id not in superseded:
-                    superseded.append(task_id)
-                rework_entry["superseded_ids"] = superseded
-                rework_entry["task_id"] = successor_id
-                if rework_entry.get("resume_task") == task_id:
-                    rework_entry["resume_task"] = successor_id
-                rework_entry.setdefault("step_id", (cursor or {}).get("step_id"))
-                cursor = {"step_id": rework_entry.get("step_id")
-                          or (cursor or {}).get("step_id"),
-                          "task_id": successor_id}
-                changed_run = True
-            if changed_run:
-                runs_mod.save_run(ctx.root, dict(run_now, task_map=task_map,
-                                                 sequence_changes=sequence,
-                                                 cursor=cursor))
+        # ④ 下游重连：只遍历固定候选下游集合，已是目标后像跳过写，仅前像执行替换。
+        repointed = []
+        for item in relation["downstream"]:
+            did = item["id"]
+            other = load_task(ctx.root, did)
+            state = _replace_downstream_state(other, task_id, successor_id)
+            if state == "target":
+                repointed.append(did)
+                continue
+            if state != "preimage" or not eligibility.task_record(other)["indirect_write"]:
+                conflict = _replace_relation_conflict(ctx, task, relation, decision_path=decision_path)
+                if conflict is not None:
+                    raise TaskError(conflict["code"], conflict["facts"], next_=conflict["next"])
+                raise TaskError("WF_SEMANTIC_DECISION", {
+                    "reason": "downstream prerequisites cannot be safely rewritten",
+                    "task": task_id, "downstream": did,
+                    "exits": [resume_cmd]}, next_=resume_cmd)
+            updated_prereqs = list(dict.fromkeys(
+                successor_id if value == task_id else value
+                for value in (other.get("prerequisites") or [])))
+            if updated_prereqs != list(other.get("prerequisites") or []):
+                save_task(ctx.root, task_dir(ctx.root, did), dict(other, prerequisites=updated_prereqs))
+            repointed.append(did)
+
+        # ⑤ 在途实例映射与游标（已终止实例不改写游标/映射；已是后像跳过 save_run）。
+        run_mapping_updated = False
+        if relation.get("run"):
+            try:
+                run_mapping_updated = _replace_run_mapping_apply(
+                    ctx, relation["run"], task_id, successor_id, task=task)
+            except TaskError as exc:
+                raise _replace_enrich_error(exc, ctx, task_id, relation, decision_path) from exc
+
+        # ⑥ 整体业务关系后置核对通过后才进入业务放弃与归档（合并进 _apply_abandon 的原子保存点）。
         task["successor_id"] = successor_id
-        task = dict(task, action=action)
-        if task.get("status") == "archived" and action.get("state") != "done":
-            task = _finish_task_action(ctx, path, task, "task.replace", holder, inputs,
-                                       action, evidence_refs=[f"successor:{successor_id}"])
-        else:
-            save_task(ctx.root, path, task)
-        # ⑥ 按异常归档处置 T（复用放弃本体；未提交改动由决定文件的 disposition 承载）。
-        # 中断续做时 T 可能已经归档、只差记录组提交：那一步只能续做原操作，
-        # 不能把 `_apply_abandon` 再跑一遍（那会重新处置已完成的业务状态）。
-        if task.get("status") == "archived":
-            payload, replace_lock = _abandon_resume(ctx, task_id, replace_lock)
-        else:
-            # 外层替换动作身份贯穿内层放弃：子步骤失败后 pending_operation/action
-            # 仍识别原替换，续做复用同一个 S。
-            payload, replace_lock = _apply_abandon(ctx, task_id, task, path, list(decisions),
-                                                   decision.get("disposition"), holder,
-                                                   replace_lock, operation="task.replace",
-                                                   outer_action=action, outer_inputs=inputs)
+        post_pairs = _replace_postconditions(ctx, task, relation, preflight_done=True)
+        unmet_relation_steps = [step_id for step_id, ok in post_pairs
+                                if step_id != "abandon_task" and not ok]
+        action = _replace_project_action(action, post_pairs)
+        inputs = dict(action["inputs"])
+        if unmet_relation_steps:
+            raise TaskError("WF_PERSISTENCE_FAILED", {
+                "reason": "replace relation postconditions not satisfied before abandon",
+                "task": task_id, "unmet_steps": unmet_relation_steps,
+                "stage": "replace.relations",
+                "exits": [resume_cmd],
+            }, next_=resume_cmd)
+        task["action"] = action
+        try:
+            payload, replace_lock = _apply_abandon(
+                ctx, task_id, task, path, list(decisions), decision.get("disposition"), holder,
+                replace_lock, operation="task.replace", preview_command=preview_cmd,
+                outer_action=action, outer_inputs=inputs, resume_command=resume_cmd)
+        except TaskError as exc:
+            raise _replace_enrich_error(exc, ctx, task_id, relation, decision_path,
+                                        resume_cmd=resume_cmd) from exc
         code = (payload or {}).get("code")
         if code not in (None, "WF_OK"):
             facts = dict((payload or {}).get("facts") or {})
-            facts.update({
-                "task": task_id, "successor": successor_id,
-                "directory": os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
-                "inherited": inherited, "repointed": repointed,
-                "run_mapping_updated": bool(_scope_kind == "run" and _run),
-                "abandoned": False,
-            })
-            raise TaskError(code, facts,
-                            next_=((payload or {}).get("next") or
-                                   "S 已建立但 T 尚未完成处置：按 facts 与出口处理 T 后重入"))
-        abandoned = True
+            facts.update({"task": task_id, "successor": successor_id,
+                          "directory": os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
+                          "inherited": list(relation["inherited"]), "repointed": repointed,
+                          "run_mapping_updated": run_mapping_updated, "abandoned": False})
+            payload_next = (payload or {}).get("next")
+            next_ = (payload_next if payload_next and "task-replace" in str(payload_next)
+                     and "task-abandon" not in str(payload_next) and "run terminate" not in str(payload_next)
+                     else resume_cmd)
+            raise _replace_enrich_error(
+                TaskError(code, facts, next_=next_), ctx, task_id, relation, decision_path)
         _result_facts = dict((payload or {}).get("facts") or {})
-    next_ = "T 已异常归档、S 已建立但**未批准**：S 须自己当前版本批准后开工（继承的触碰面不是开工许可）"
-    return codes.result(
-        "WF_OK",
-        object={"id": task_id, "name": task.get("title")},
-        position_=codes.position(scope="task", phase="finish", task_id=task_id,
-                                 action_id=task["action"]["id"],
-                                 action_state=task["action"]["state"]),
-        next_=next_,
-        facts={"task": task_id, "successor": successor_id,
-               "directory": os.path.relpath(directory, str(ctx.root)).replace(os.sep, "/"),
-               "inherited": inherited, "repointed": repointed,
-               "run_mapping_updated": bool(_scope_kind == "run" and _run),
-               "abandoned": abandoned,
-               "terminal": _result_facts.get("terminal") or "abnormal",
-               "record_persisted": bool(_result_facts.get("record_persisted")),
-               "resumed": bool(intent is not None),
-               })
+        fresh_t = load_task(ctx.root, task_id) or task
+        result_dir = task_dir(ctx.root, successor_id) or directory
+        record_persisted = bool(_result_facts.get("record_persisted")) and bool(
+            settlement_facts(ctx.root, fresh_t).get("settled"))
+        next_ = _archive_next(ctx, fresh_t) if record_persisted else f"task-replace --task {task_id}"
+        return codes.result(
+            "WF_OK",
+            object={"id": task_id, "name": task.get("title")},
+            position_=codes.position(scope="task", phase="finish", task_id=task_id,
+                                     action_id=action.get("id"),
+                                     action_state=((fresh_t.get("action") or {}).get("state"))),
+            next_=next_,
+            facts={"task": task_id, "successor": successor_id,
+                   "directory": os.path.relpath(result_dir, str(ctx.root)).replace(os.sep, "/"),
+                   "inherited": list(relation["inherited"]), "repointed": repointed,
+                   "run_mapping_updated": bool(relation.get("run")),
+                   "abandoned": True,
+                   "terminal": _result_facts.get("terminal") or "abnormal",
+                   "record_persisted": record_persisted,
+                   "resumed": bool(intent is not None),
+                   "phase": "settled" if record_persisted else "business_landed_record_pending"})
+
 
 REWORK_CHOICES = ("rework", "返工")
 
@@ -16239,6 +17666,15 @@ def cmd_task_rework(ctx, args):
         if task.get("status") == "archived" or task.get("terminal"):
             raise TaskError("WF_BINDING_MISMATCH",
                             {"reason": "archived object does not accept rework", "task": task_id})
+        _rw_replace_owner = _unlanded_replace_info(task)
+        if _rw_replace_owner is not None:
+            _rw_resume = f"task-replace --task {task_id}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "task has an unlanded task.replace intent; finish the replacement before rework",
+                "blocking_source_task": task_id, "successor": _rw_replace_owner["successor"],
+                "exits": [_rw_resume],
+            }, next_=_rw_resume)
+        _guard_replace_successor_progress(ctx, task_id, task=task)
         intent = task.get("action") if isinstance(task.get("action"), dict) else None
         intent_active = (intent is not None
                          and intent.get("kind") == "task.rework"
@@ -16449,6 +17885,16 @@ def stop_work(ctx, decisions, choice, task_id=None):
         record, holder = action_holder(ctx)
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
+        _stop_replace_owner = _unlanded_replace_info(task)
+        if _stop_replace_owner is not None:
+            _stop_resume_cmd = f"task-replace --task {task_id}"
+            raise TaskError("WF_ACTION_INCOMPLETE", {
+                "reason": "task is in an unlanded task.replace intent; finish the replacement instead of stopping",
+                "blocking_source_task": task_id,
+                "successor": _stop_replace_owner["successor"],
+                "exits": [_stop_resume_cmd],
+            }, next_=_stop_resume_cmd)
+        _guard_replace_successor_progress(ctx, task_id, task=task)
         _stop_failure = _task_has_proven_commit_failure(task, root=ctx.root)
         if _stop_failure is not None:
             _code = ("WF_COMMIT_NOT_AUTHORIZED" if _stop_failure.get("extra")
