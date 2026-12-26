@@ -34,7 +34,7 @@
       "target_relative": ".wf/bin/wf.py"
     },
     {
-      "digest": "sha256:d367e6b9d578697d93bfac2df0726b8e1089af13a89c1fac9297d1f2456bb6ce",
+      "digest": "sha256:875e9b3db9ba4943c9a23a2f148b64dd480c8a541d111ab1b52ae2cefe93da36",
       "executable": true,
       "file_kind": "file",
       "judgment": false,
@@ -111,7 +111,7 @@
       "target_relative": ".wf/lib/wflib/check.py"
     },
     {
-      "digest": "sha256:30dee78e5b06ac0573a30e06db5d242b6fe74dffa933624c55aeb77bef3ed163",
+      "digest": "sha256:190d591c8fac0b4f9337d51839beb5a8fbb538152999aef0f67b73d4ec56ba6b",
       "executable": false,
       "file_kind": "file",
       "judgment": true,
@@ -254,7 +254,7 @@
       "target_relative": ".wf/lib/wflib/projection.py"
     },
     {
-      "digest": "sha256:c508a7aa1cbd75194abc714b5ae1a8688efbed574227c46e2545eb0f6bed9ed5",
+      "digest": "sha256:453e0242c8f640330d01bdc8c6f76f1a6d5de3f0247d77e30ca7f16c5ffd05a8",
       "executable": false,
       "file_kind": "file",
       "judgment": true,
@@ -287,7 +287,7 @@
       "target_relative": ".wf/lib/wflib/review.py"
     },
     {
-      "digest": "sha256:86715f44f97ae7f9e7e4e1e6826006b5b0c187a7f318278b7df093f89b004913",
+      "digest": "sha256:5c455ff9a25b9f3af37c21a352ac55a30d1762e4c007049d599eca21b4b1c054",
       "executable": false,
       "file_kind": "file",
       "judgment": true,
@@ -353,7 +353,7 @@
       "target_relative": ".wf/lib/wflib/taskfiles.py"
     },
     {
-      "digest": "sha256:5ffd888495c1c46023c675b165b27b4b925891a92d29a33578c1106b72c1c4cf",
+      "digest": "sha256:e3909b4891a70671eb6b6582d9635843e88cc2f8358300807b9394071b73550a",
       "executable": false,
       "file_kind": "file",
       "judgment": true,
@@ -584,7 +584,7 @@
       "target_relative": ".wf/workflows/control-flow.md"
     },
     {
-      "digest": "sha256:c427e82e0bbf1885d4c6c061395fd1073fe965f6622523c14ca79290261d1b9e",
+      "digest": "sha256:fd3a3c74defc1ac31cd37a43be99730c3ab458ec9332c26004b3d914250e86c3",
       "executable": false,
       "file_kind": "file",
       "judgment": false,
@@ -810,7 +810,7 @@
       "local_only": true,
       "network_or_sync_supported": false
     },
-    "judgment_digest": "sha256:46cb88125d92ec489a0e1b8b9415660d16f856c606f78b1c5866304565daeba9",
+    "judgment_digest": "sha256:1c8bf3c17c7150c34b7ed3cd15cd9109dbe29a2a157e265caaf88786b2f29835",
     "python_min": {
       "major": 3,
       "minor": 11
@@ -847,7 +847,7 @@
         "write": 2
       }
     },
-    "rules_digest": "sha256:64486fa1a165d7b75f1ccf9ba7e2bebae155f81bd97d4cf8965785fef8b85ecf",
+    "rules_digest": "sha256:d242defac091d13bd604ad2a381a46f94a7c17a9e0e8bb55525aeddebb09d08a",
     "systems": [
       "linux"
     ],
@@ -857,6 +857,9 @@
       ],
       "write": 1
     }
+  },
+  "features": {
+    "legacy_replace_takeover": true
   },
   "gitignore_managed": {
     "begin_marker": "# wf-managed-v1",
@@ -1504,5 +1507,5 @@
       }
     ]
   },
-  "version": "0.0.97"
+  "version": "0.0.98"
 }

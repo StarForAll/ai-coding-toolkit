@@ -2565,6 +2565,16 @@ def advance(ctx, args):
                 "exits": [f"续做这次结案：`{_resume}`（按原有记录组/处置计划补完）",
                           "不要用 advance 移动游标：结案意图已生效"]},
                 next_=f"实例正在结案：用 `{_resume}` 续做，不用 advance")
+        # 实例 task_map/游标更新与替换共用同一关系守卫：未完成替换占有本实例映射时，
+        # 先完成/撤回该替换，不能让 advance 把游标移到别处再让替换恢复失去前提。
+        _replace_claim = tasks_mod._run_pending_replace_claim(ctx.root, run_id)
+        if _replace_claim is not None:
+            raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                "reason": "another unfinished task.replace owns this run mapping",
+                "blocking_source_task": _replace_claim["task"],
+                "successor": _replace_claim["successor"], "run": run_id,
+                "exits": [_replace_claim["command"]],
+            }, next_=_replace_claim["command"])
         # 固定快照：记录里的摘要必须仍等于快照文件本身（源定义改了不影响已固定实例）
         doc, _snapshot_bytes = fixed_snapshot(ctx, run)
         creation = run.get("creation_decision") or {}
@@ -5279,6 +5289,36 @@ def _record_stop_request(ctx, run_id, plan_path, holder):
                                         str(ctx.root)).replace(os.sep, "/"))
 
 
+def rework_mapping_pending(root, run):
+    """同一实例返工已写 T 侧但实例 sequence/cursor 映射尚未落盘的事实列表。"""
+    from . import tasks as tasks_mod
+
+    if not isinstance(run, dict) or run.get("terminal"):
+        return []
+    recorded = {str(entry.get("task_id"))
+                for entry in (run.get("sequence_changes") or [])
+                if isinstance(entry, dict) and entry.get("task_id")}
+    pending = []
+    seen = set()
+    for mapping in (run.get("task_map") or {}).values():
+        task_id = (mapping or {}).get("task_id") if isinstance(mapping, dict) else None
+        if not task_id or task_id in seen:
+            continue
+        seen.add(task_id)
+        task = tasks_mod.load_task(root, task_id)
+        if not isinstance(task, dict) or not task.get("suspended"):
+            continue
+        for child in tasks_mod._active_rework_children(root, task_id):
+            child_id = str(child.get("id"))
+            if child_id and child_id not in recorded:
+                pending.append({
+                    "task": task_id, "rework": child_id, "run": run.get("id"),
+                    "command": tasks_mod.rework_recovery_command(task),
+                    "repreview": f"run terminate --run {run.get('id')} --preview",
+                })
+    return pending
+
+
 def _run_disposable_tasks(ctx, run):
     """实例终止要处置的任务集合（唯一判据）：步骤任务 ∪ 未归档的受控返工 R。
 
@@ -6178,16 +6218,26 @@ def _terminate_preview(ctx, run_id):
     from . import session as session_mod
 
     runtime = session_mod.load_runtime(ctx.root, ctx.key()) or {}
+    mapping_pending = rework_mapping_pending(ctx.root, run)
+    preview_next = (
+        mapping_pending[0]["command"] if mapping_pending else
+        "按本预览为每个已生成任务填一条 {object, decision_ref, reason} 后带 --plan 重入；"
+        "decision_ref 用 facts.tasks[].decision_draft（结构化 task 已预填）；"
+        "有未提交改动的任务需在决定里给 disposition（原样用 disposition_draft，"
+        "内部的 contents/preview_digest 是预览内容身份，不要手改），否则会被拒且零写入")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
         position_=codes.position(scope="run", step_id=(run.get("cursor") or {}).get("step_id")),
-        next_="按本预览为每个已生成任务填一条 {object, decision_ref, reason} 后带 --plan 重入；"
-              "decision_ref 用 facts.tasks[].decision_draft（结构化 task 已预填）；"
-              "有未提交改动的任务需在决定里给 disposition（原样用 disposition_draft，"
-              "内部的 contents/preview_digest 是预览内容身份，不要手改），否则会被拒且零写入",
+        next_=preview_next,
         facts={"run": run_id, "mode": "abnormal", "preview": True,
                "tasks": tasks, "not_executed_steps": not_executed,
+               "rework_mapping_pending": mapping_pending,
+               "rework_termination_rule": (
+                   "返工父子同批处置：父任务放弃时其活动返工子任务也必须放弃；"
+                   "父任务保留而放弃返工子任务允许，但父任务保持挂起，"
+                   "后续需显式 `dep rm <父> --prereq <子>`、`task-reassess <父>`、"
+                   "`task-resume <父>`，不自动删边"),
                "sequence_changes": run.get("sequence_changes") or [],
                "cursor": run.get("cursor"), "task_map": task_map,
                "external_dependencies": [{"step": step, "task": (mapping or {}).get("task_id")}
@@ -6458,6 +6508,16 @@ def terminate(ctx, args):
                                 "wip": item.get("disposition"),
                                 "decisions": validated}
         disposable = _run_disposable_tasks(ctx, run)
+        mapping_pending = rework_mapping_pending(ctx.root, run)
+        if mapping_pending:
+            _mapping_cmd = mapping_pending[0]["command"]
+            raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                "reason": "rework relation is registered but the instance mapping is not landed; "
+                          "complete the original rework decision before run terminate",
+                "run": run_id, "rework_mapping_pending": mapping_pending,
+                "exits": [_mapping_cmd, mapping_pending[0].get("repreview"),
+                          f"status --run {run_id}", f"status --task {mapping_pending[0]['task']}",
+                          "inspect"]}, next_=_mapping_cmd)
         generated = sorted(item["task"] for item in disposable)
         missing = [item["task"] for item in disposable
                    if not item["archived"] and item["task"] not in entries]
@@ -6507,9 +6567,41 @@ def terminate(ctx, args):
                     "reason": "task is archived or terminal; run terminate cannot write it",
                     "task": task_id, "run": run_id, "status": task.get("status"),
                     "terminal": task.get("terminal")})
-            _replace_owner = tasks_mod._unlanded_replace_info(task)
+            _rework_children = tasks_mod._active_rework_children(ctx.root, task_id)
+            if _rework_children:
+                _child_ids = sorted(str(item.get("id")) for item in _rework_children)
+                if (not task.get("suspended")
+                        or any(cid not in (task.get("prerequisites") or []) for cid in _child_ids)):
+                    _half_cmd = tasks_mod.rework_recovery_command(task)
+                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                        "reason": "rework relation is not fully registered; terminate cannot dispose "
+                                  "the half-written rework parent/child set",
+                        "task": task_id, "run": run_id, "rework": _child_ids,
+                        "exits": [_half_cmd, f"status --task {task_id}", "inspect"]},
+                        next_=_half_cmd)
+                _missing_children = [cid for cid in _child_ids if cid not in entries]
+                if _missing_children:
+                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                        "reason": "termination plan must include every active rework child disposition",
+                        "task": task_id, "run": run_id, "missing_rework": _missing_children,
+                        "exits": ["按预览补齐返工子任务处置后重入；本次未写入任何记录"]},
+                        next_="按预览补齐返工子任务处置后重入")
+                _incompatible = [
+                    cid for cid in _child_ids
+                    if entry.get("disposition") == "abandon"
+                    and entries.get(cid, {}).get("disposition") == "keep"]
+                if _incompatible:
+                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                        "reason": "a kept rework child cannot outlive its abandoned source; "
+                                  "abandon the child too or keep the source",
+                        "task": task_id, "run": run_id,
+                        "incompatible": _incompatible,
+                        "exits": ["把保留的返工子任务也改为放弃",
+                                  "把来源任务也改为保留",
+                                  "inspect"]}, next_="inspect")
+            _replace_owner = tasks_mod._unlanded_replace_info(task, root=ctx.root)
             if _replace_owner is not None:
-                _replace_resume = f"task-replace --task {task_id}"
+                _replace_resume = tasks_mod._replace_resume_command(ctx.root, task)
                 raise DefinitionError("WF_ACTION_INCOMPLETE", {
                     "reason": "task has an unlanded task.replace intent; finish the replacement before run terminate",
                     "task": task_id, "run": run_id,
@@ -6517,13 +6609,35 @@ def terminate(ctx, args):
                     next_=_replace_resume)
             _successor_owner = tasks_mod._successor_unlanded_source(ctx.root, task_id, task)
             if _successor_owner is not None:
-                _replace_resume = f"task-replace --task {_successor_owner['task']}"
+                _replace_resume = tasks_mod._successor_block_command(ctx.root, _successor_owner)
                 raise DefinitionError("WF_ACTION_INCOMPLETE", {
                     "reason": "successor cannot be terminated while its source replacement is unlanded",
                     "task": task_id, "run": run_id,
                     "blocking_source_task": _successor_owner["task"],
                     "exits": [_replace_resume]}, next_=_replace_resume)
             if entry["disposition"] == "abandon":
+                _prereq_owner = tasks_mod._replace_prerequisite_claim(ctx.root, task_id)
+                if _prereq_owner is not None:
+                    _replace_resume = _prereq_owner["command"]
+                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                        "reason": "task is a fixed prerequisite of an unfinished task.replace intent; "
+                                  "abandoning it would create an obsolete prerequisite",
+                        "task": task_id, "run": run_id,
+                        "blocking_source_task": _prereq_owner["task"],
+                        "successor": _prereq_owner["successor"],
+                        "exits": [_replace_resume]}, next_=_replace_resume)
+                _downstream_owner = tasks_mod._replace_downstream_abandon_claim(ctx.root, task_id)
+                if _downstream_owner is not None:
+                    _claim, _state = _downstream_owner
+                    _replace_resume = _claim["command"]
+                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
+                        "reason": "task is a fixed downstream of an unfinished task.replace intent; "
+                                  "freezing it would remove the preimage needed to cancel that replacement, "
+                                  "so finish or cancel the replacement first",
+                        "task": task_id, "run": run_id,
+                        "blocking_source_task": _claim["task"],
+                        "successor": _claim["successor"], "downstream_state": _state,
+                        "exits": [_replace_resume]}, next_=_replace_resume)
                 try:
                     resolved = tasks_mod.abandon_operation_preflight(
                         ctx, task_id, task, entry["decisions"], entry["wip"],
@@ -6781,8 +6895,11 @@ def _terminate_step_done(ctx, run_id, step, entries):
                 return False
             if entry["disposition"] == "abandon" and task.get("status") != "archived":
                 return False
-            if entry["disposition"] == "keep" and not task.get("independent_resume"):
-                return False
+            if entry["disposition"] == "keep":
+                if task.get("status") == "archived":
+                    continue
+                if not task.get("independent_resume"):
+                    return False
         return True
     if step == "write_terminal":
         return run.get("terminal") == "abnormal" and bool(run.get("ended_at"))

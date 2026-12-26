@@ -1710,7 +1710,93 @@ def _load_task_record_safe(path):
         return None, str(exc)
 
 
-def upgrade_prerequisites(target):
+REPLACE_PRIOR_STATE_KEYS = (
+    "action", "pending_operation", "disposition", "commit_grants", "successor_id",
+    "write_mark", "commit_failure", "archive_record_identity", "archive_record_files",
+)
+
+
+def _version_tuple(value):
+    parts = []
+    for item in str(value or "").split("."):
+        digits = "".join(ch for ch in item if ch.isdigit())
+        if not digits:
+            return None
+        parts.append(int(digits))
+    return tuple(parts) if parts else None
+
+
+def _release_supports_legacy_replace_takeover(manifest):
+    """目标发行是否声明可接管旧版在途替换（能力标记，不按版本号猜）。"""
+    if not isinstance(manifest, dict):
+        return False
+    features = manifest.get("features")
+    return bool(isinstance(features, dict) and features.get("legacy_replace_takeover"))
+
+
+def _installed_version(target):
+    path = os.path.join(target, ".wf", "install", "installation.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+        return record.get("version") if isinstance(record, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _pending_replace_problems(record):
+    """在途替换计划是否具备当前版本可消费的固定关系/前态/计划段。
+
+    0.0.96 有两种合法在途形状：已登记 `pending_operation` 的（缺固定关系/前态），
+    以及只留下 `task.action` 的 action-only 旧意图（同样缺固定关系/前态/固定计划）。
+    两者都必须在旧版本升级前阻止；0.0.97 现场由运行时接管。
+    """
+    pending = record.get("pending_operation")
+    action_only = False
+    if isinstance(pending, dict) and pending.get("operation") == "task.replace":
+        action = pending.get("action") if isinstance(pending.get("action"), dict) else {}
+        plan = pending.get("plan")
+    else:
+        action = record.get("action")
+        if (isinstance(action, dict) and action.get("kind") == "task.replace"
+                and record.get("status") != "archived" and not record.get("terminal")):
+            action_only = True
+            plan = None
+        elif (record.get("successor_id") and record.get("status") != "archived"
+              and not record.get("terminal")):
+            # action 被旧版 pause 覆盖，但 successor_id/S 继承关系仍在：孤儿在途替换。
+            return ["replace_intent", "relation", "prior_state",
+                    "pending_operation.plan.segments"]
+        else:
+            return []
+    inputs = action.get("inputs") if isinstance(action.get("inputs"), dict) else {}
+    relation = inputs.get("relation")
+    prior_state = inputs.get("prior_state")
+    missing = []
+    if not (isinstance(relation, dict) and relation.get("successor")
+            and isinstance(relation.get("prerequisites"), list)
+            and isinstance(relation.get("downstream"), list)
+            and isinstance(relation.get("downstream_ids"), list)):
+        missing.append("relation")
+    if not (isinstance(prior_state, dict)
+            and all(key in prior_state for key in REPLACE_PRIOR_STATE_KEYS)):
+        missing.append("prior_state")
+    if action_only:
+        missing.append("pending_operation.plan.segments")
+    elif not (isinstance(plan, dict) and isinstance(plan.get("segments"), dict)):
+        missing.append("plan.segments")
+    return missing
+
+
+def _has_replace_intent(record):
+    pending = record.get("pending_operation")
+    if isinstance(pending, dict) and pending.get("operation") == "task.replace":
+        return True
+    action = record.get("action")
+    return isinstance(action, dict) and action.get("kind") == "task.replace"
+
+
+def upgrade_prerequisites(target, release_manifest=None):
     """升级前置（W4-1）：机器判据写死——纯读取固定字段，不导入运行时、不解析任务正文。
 
     判据字段集（机制稿 §10.4 升级前置段）：
@@ -1718,10 +1804,20 @@ def upgrade_prerequisites(target):
       非 archived 记录须 status==not_started 或 paused==true（suspended 只是附加标记，不把已暂停读成未暂停）；
       handoff.wip 存在且 resolved 为空 ⇒ 未处置 ⇒ 阻断（只读当前字段 paths）；
       记录不可读 ⇒ 阻断（含路径与原因）。
+    - 在途替换 pending_operation（operation=task.replace）：固定关系、前态与计划段
+      必须可被本版本消费。0.0.96 及更早版本生成的不完整意图先阻止升级，并指回旧版本
+      完成/撤回；已升级到 0.0.97 的现场由运行时接管流程处理，不再重复阻断。
     - 实例 workflow-runs {terminal, paused}：terminal==null 须 paused==true；不可读即阻断。
     返回 (problems, wip_facts)；problems 只作应用前置，预览只报事实。
     """
     problems, wip_facts = [], []
+    task_records = {}
+    task_record_paths = {}
+    replace_problem_tasks = set()
+    installed = _installed_version(target)
+    installed_version = _version_tuple(installed)
+    legacy_replace_since = (0, 0, 97)
+    target_takeover = _release_supports_legacy_replace_takeover(release_manifest)
     tasks_dir = os.path.join(target, ".wf", "tasks")
     if os.path.isdir(tasks_dir):
         for name in sorted(os.listdir(tasks_dir)):
@@ -1733,6 +1829,9 @@ def upgrade_prerequisites(target):
                 problems.append({"reason": "unreadable-record", "path": os.path.relpath(record_path, target),
                                  "detail": error})
                 continue
+            if record.get("id"):
+                task_records[str(record.get("id"))] = record
+                task_record_paths[str(record.get("id"))] = os.path.relpath(record_path, target)
             if record.get("status") == "archived":
                 continue
             paused = bool(record.get("paused"))
@@ -1743,6 +1842,37 @@ def upgrade_prerequisites(target):
                                  "status": record.get("status"),
                                  "paused": paused, "suspended": suspended,
                                  "exit": "先 task-pause；suspended 残留按任务入口清理后再重跑"})
+            replace_missing = _pending_replace_problems(record)
+            if replace_missing:
+                # 0.0.97 已允许升级到“新版本可接管”的现场；对更早版本，先在旧运行时
+                # 完成或撤回，避免升级后公开恢复/撤回都失败。
+                if ((installed_version is None or installed_version < legacy_replace_since)
+                        and not target_takeover):
+                    replace_problem_tasks.add(str(record.get("id")))
+                    pending = record.get("pending_operation") or {}
+                    action = pending.get("action") if isinstance(pending.get("action"), dict) else {}
+                    if not isinstance(action, dict) or not action:
+                        action = record.get("action") if isinstance(record.get("action"), dict) else {}
+                    inputs = action.get("inputs") if isinstance(action.get("inputs"), dict) else {}
+                    successor = inputs.get("successor") or record.get("successor_id")
+                    has_pending_plan = (isinstance(pending, dict)
+                                        and pending.get("operation") == "task.replace")
+                    if has_pending_plan:
+                        _exit = ("先在当前旧版本运行时完成该替换（task-replace --task "
+                                 f"{record.get('id')}）；旧版本不支持撤回该意图，不要给撤回选项。"
+                                 "完成后重跑 upgrade 预览/应用；不要跨版本升级未落地的替换意图")
+                    else:
+                        _exit = ("旧版只剩 action/继承关系，原任务没有可执行的恢复计划；"
+                                 "不要裸重入 task-replace。保留现场并用 inspect 核对，等包含"
+                                 "本修复的新发行版本运行时接管；不要手改目标记录或覆盖同版发行身份")
+                    problems.append({
+                        "reason": "pending task.replace intent is not consumable by this release",
+                        "path": os.path.relpath(record_path, target),
+                        "task": record.get("id"),
+                        "successor": successor,
+                        "missing": replace_missing,
+                        "installed_version": installed,
+                        "exit": _exit})
             handoff = record.get("handoff") or {}
             wip = handoff.get("wip")
             if isinstance(wip, dict) and not wip.get("resolved"):
@@ -1755,6 +1885,37 @@ def upgrade_prerequisites(target):
                                      "wip_paths": paths,
                                      "exit": "先处置保留 WIP（提交/反向修正/承接）再重跑 upgrade 预览"})
                     wip_facts.append({"task": record.get("id"), "paths": paths})
+    if ((installed_version is None or installed_version < legacy_replace_since)
+            and not target_takeover):
+        # 旧版 pause 可能覆盖 task.action；再用 S 的继承来源反查仍活动的源任务，避免
+        # 只靠 successor_id 识别孤儿替换。
+        for successor_id, record in sorted(task_records.items()):
+            if not isinstance(record, dict):
+                continue
+            for entry in (record.get("attribution") or {}).get("inherited") or []:
+                if not isinstance(entry, dict):
+                    continue
+                source_id = entry.get("source_task")
+                if not source_id or source_id in replace_problem_tasks:
+                    continue
+                source = task_records.get(str(source_id))
+                if not isinstance(source, dict) or source.get("status") == "archived" \
+                        or source.get("terminal"):
+                    continue
+                if _has_replace_intent(source):
+                    continue
+                replace_problem_tasks.add(str(source_id))
+                problems.append({
+                    "reason": "pending task.replace intent is not consumable by this release",
+                    "path": task_record_paths.get(str(source_id)),
+                    "task": source_id,
+                    "successor": successor_id,
+                    "missing": ["replace_intent", "relation", "prior_state"],
+                    "installed_version": installed,
+                    "exit": ("旧版只在 S 上留下继承来源，原任务没有 successor_id/恢复意图；"
+                             "旧版本无法安全完成或撤回该替换，不要裸重入 task-replace。"
+                             "保留现场并用 inspect 核对，等包含本修复的新发行版本运行时接管；"
+                             "不要手改目标记录或覆盖同版发行身份")})
     runs_dir = os.path.join(target, ".wf", "workflow-runs")
     if os.path.isdir(runs_dir):
         for name in sorted(os.listdir(runs_dir)):
@@ -2139,10 +2300,15 @@ def run_upgrade(args, manifest, commit):
     # 同版也允许导出——补丁基线是本次发行 N，与目标版本是否相等无关。
     if not args.export_deviations:
         if str(manifest.get("version")) == str(installation.get("version")):
-            return blocked("WF_RELEASE_CONFLICT", "同版非升级：目标已是该版本",
+            return blocked("WF_RELEASE_CONFLICT",
+                          "同版非升级：目标已是该版本；同版发行身份不可用不同字节覆盖，"
+                          "需要由包含修复的新发行版本执行升级",
                           {"installed": installation.get("version"),
-                           "requested": manifest.get("version")}, args.json)
-        problems, wip_facts = upgrade_prerequisites(target)
+                           "requested": manifest.get("version"),
+                           "exit": ("此现场需要由包含该修复的新发行版本执行升级，再由 status 的"
+                                    "接管预览处置；不要用同版 --upgrade 替换运行时或手工改安装记录")},
+                          args.json)
+        problems, wip_facts = upgrade_prerequisites(target, manifest)
         # 应用前置在算出升级路径之后再按**路径交集**判（见下）；这里只记录事实，
         # 不用"任意未处置 WIP"抢先拦掉一次与它无关的升级（2026-12-05 复核）。
     # 技能根以**安装记录**为准（老装可能是子集）：升级负责补齐到全部平台
@@ -2156,7 +2322,9 @@ def run_upgrade(args, manifest, commit):
         _upgrade_paths |= {item["path"] for item in plan["deletes"]}
         _upgrade_paths |= {item["path"] for item in plan.get("unmanaged") or []}
         _relevant = [p for p in problems
-                     if str(p.get("reason")) == "unreadable-record"
+                     if str(p.get("reason")) in (
+                         "unreadable-record",
+                         "pending task.replace intent is not consumable by this release")
                      or (set(p.get("wip_paths") or []) & _upgrade_paths)]
         if _relevant:
             return blocked("WF_SEMANTIC_DECISION",
@@ -2296,14 +2464,15 @@ def run_upgrade(args, manifest, commit):
         return blocked("WF_WRITER_BUSY", f"锁被占用：{exc}", {"path": lock_path}, args.json)
     try:
         with lock:
-            fresh_problems, fresh_wip = upgrade_prerequisites(target)
+            fresh_problems, fresh_wip = upgrade_prerequisites(target, manifest)
             # 只拦**与本次升级路径相交**的在途对象：升级改框架资产，不重叠的业务 WIP
             # 不构成阻断（2026-12-05 复核）。记录不可读仍需人核对。
             _upgrade_paths = set(selected)
             _relevant = []
             for _problem in fresh_problems:
                 _reason = str(_problem.get("reason") or "")
-                if _reason in ("unreadable-record",):
+                if _reason in ("unreadable-record",
+                               "pending task.replace intent is not consumable by this release"):
                     _relevant.append(_problem)
                     continue
                 _wip_paths = set(_problem.get("wip_paths") or [])

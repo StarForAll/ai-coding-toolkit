@@ -802,6 +802,8 @@ def cmd_status(ctx, args):
         "C1_check_valid")
     run_next = _run_next_text(facts, task_facts, approved=plan_approved,
                               check_valid=_check_valid)
+    _run_mapping = (facts.get("run") or {}).get("rework_mapping_pending") or []
+    _mapping_next = (_run_mapping[0].get("command") if _run_mapping else None)
     # 记录组待提交**优先于**实例推进：照着 `run advance` 做只会被拒（P02）。
     # 已归档对象的下一步按**真实业务关系**分档（被替换 → 继任者；实例在途 → advance；
     # 实例已结束且记录组未入库 → 续做结案提交）。有实例事实时由实例视图回答（同一投影）。
@@ -815,11 +817,17 @@ def cmd_status(ctx, args):
     _pending_op_next = (
         _tasks_pending_mod.pending_operation_next(status_task, _pending_op_projection)
         if _pending_op_projection else None)
+    _rework_next = (
+        _tasks_pending_mod.rework_control_next(ctx.root, status_task)
+        if isinstance(status_task, dict) and status_task.get("status") != "archived"
+        else None)
     next_text = pending_next \
         or _terminal_next \
+        or _mapping_next \
         or run_next \
         or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
         or _pending_op_next \
+        or _rework_next \
         or protocol_mod.next_for_task(task_facts, approved=plan_approved)
     if not task_facts and not facts.get("run"):
         # 没有任何对象（连实例也没有）：下一步只由显式选择给出。
@@ -2968,7 +2976,9 @@ COMMAND_HELP = {
                                    "路径（摘要 run:<本实例> 或路径集合规范摘要），choice=finish/完成/pass 的"
                                    "主决定必须绑定本实例；错对象/错操作/错实例摘要/带 task 字段一律拒绝。"
                                    "子任务的业务文件授权写在 plan[].decision_ref，两个作用域不合并",
-                     "--reason": "pause：暂停原因（必填）", "--plan": "terminate：处置计划 JSON（任务已生成且未终态时必填；中断续做带**原计划**即可，不需要重新预览/重新决定；终态后只补记录组提交，可省）",
+                     "--reason": "pause：暂停原因（必填）", "--plan": "terminate：处置计划 JSON（任务已生成且未终态时必填；中断续做带**原计划**即可，不需要重新预览/重新决定；终态后只补记录组提交，可省）。"
+                              "返工父子同批处置：父任务放弃时活动返工子任务必须也放弃；"
+                              "父任务保留而放弃返工子任务允许，但父任务保持挂起，后续需显式 `dep rm`、`task-reassess`、`task-resume`，不自动删边",
                      "--preview": "terminate：只读预览（不落盘），逐任务列出 uncommitted/commit_contents/"
                                   "带预览内容身份的 disposition_draft，以及预填了结构化 task 的 "
                                   "decision_draft",
@@ -3031,10 +3041,12 @@ COMMAND_HELP = {
                         "reason": "为什么返工、返工范围（必填）"}},
                     "example": "wf.py task-rework --task \"2026-xxxx\" --decision \"rework.json\" --json"},
     "task-replace": {"purpose": "替换：按固定候选关系与单一持久意图废弃 T、由 S 承接并异常归档 T（支持 --preview、幂等续做与未落地撤回）",
-                     "args": {"--task": "原任务 id（必填；对象只由命令行给出）", "--decision": "首次替换必填：替换决定文件（choice=替换/replace）；已登记意图续做可省略（直接 --task）；未落地期间可用 choice=撤回/cancel 的决定撤回（恢复 T 原状态与下游/实例映射，S 转为独立任务）",
+                     "args": {"--task": "原任务 id（必填；对象只由命令行给出）", "--decision": "首次替换必填：替换决定文件（choice=替换/replace）；已登记意图续做可省略（直接 --task）；已有意图时 preview 也可省略（用登记决定作种子并按当前内容/摘要重算）；未落地期间可用 choice=撤回/cancel 的决定撤回（恢复 T 原状态与下游/实例映射，S 转为独立任务）；撤回决定必须带当前操作的 successor_id 与 operation_id",
                               "--preview": "可选：只读预览，不写记录；回显 facts.decision_draft"
                                            "（结构化 task/object_digest/touch_paths/disposition 与绑定的"
-                                           " successor_id/expected_downstream/expected_prerequisites 已预填）与 disposition_draft"},
+                                           " successor_id/expected_downstream/expected_prerequisites/relation_digest 已预填；"
+                                           "已有未落地意图时另带 operation_id 与 facts.cancel_draft）与 disposition_draft",
+                              "--refresh-object-digest": "预览专用：按当前批准对象/PRD 重算种子摘要（用于旧草稿摘要漂移后的重新预览；正式入口仍精确绑定）"},
                      "inputs": {"--decision": {
                          "source": "human:<来源>", "at": "时间", "subject": "人读的线索（含原任务与继任者）",
                          "task": "结构化操作对象（等于命令的 --task；--preview 的 decision_draft 已预填）。"
@@ -3044,7 +3056,7 @@ COMMAND_HELP = {
                          "disposition": "有未提交改动时必填：原样用 --preview 的 disposition_draft"
                                         "（{preview_digest, contents, changes}，只改 action/reason）。"
                                         "正式入口只核预览时的内容身份，不按当前工作树重新生成；缺失在创建继任者前拒绝",
-                         "后续条目": "只接受首条替换决定：给出 commit 授权条目即 WF_RECORD_INVALID；disposition 的 commit 去向由去向里的内容身份授权提交。预览骨架附带的 successor_id/expected_downstream/expected_prerequisites 随决定回传：下游/前置漂移报 WF_PREVIEW_STALE，successor_id 若已被其他任务占用则报 WF_TARGET_COLLISION（不冒用既有任务）；中断后可直接 task-replace --task <id> 续做，未落地（not_landed）内容变化可重新 --preview 后带新决定更新同一意图（沿用同一 S）；未落地期间 T/S 上的 archive/task-abandon 在入口检查前即按 WF_ACTION_INCOMPLETE 拒绝（→ task-replace），普通任务 stop 同拒；实例内 stop 仍按实例语义拒绝，防止覆盖固定恢复意图；未落地时可另用 choice=撤回/cancel 的决定撤回，S 保留为独立任务，已落地/已归档拒绝",
+                         "后续条目": "只接受首条替换决定：给出 commit 授权条目即 WF_RECORD_INVALID；disposition 的 commit 去向由去向里的内容身份授权提交。正式首次执行必须具备完整关系预览身份：successor_id/expected_downstream/expected_prerequisites/relation_digest 缺一不可，缺字段或与锁内候选不一致报 WF_PREVIEW_STALE 零写入并给重新 --preview 出口；successor_id 已被其他任务占用报 WF_TARGET_COLLISION（不冒用既有任务）。中断后可直接 task-replace --task <id> 续做；未落地（not_landed）内容变化须重新 --preview 取得带 operation_id 的草稿，新决定必须绑定当前操作、固定继任者与关系快照，不同预览不得交叉使用；未落地期间 T/S 上的 archive/task-abandon 在入口检查前即按 WF_ACTION_INCOMPLETE 拒绝（→ task-replace），普通任务 stop 同拒；实例内 stop 仍按实例语义拒绝，防止覆盖固定恢复意图；未落地时可另用 choice=撤回/cancel 且带当前 successor_id/operation_id 的决定撤回，S 保留为独立任务，已落地/已归档拒绝。旧版本（0.0.96 及更早）留下的缺关系/前态在途意图（含只留下 task.action 的 action-only 旧意图）须由人用带 legacy_takeover 的新预览决定接管（保留原记录、不猜历史授权），其撤回入口明确不可用；升级前旧版本不能安全撤回：有计划/动作的现场应先在旧版本完成，无法完成的按安装器回执保留现场并由新版本按 legacy_takeover 接管；已产生 S/继承关系的孤儿现场由安装器阻断并给保留现场边界",
                          "reason": "为什么替换、继承范围与后继承接方式"}},
                      "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --preview --json"},
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",
@@ -3868,7 +3880,7 @@ COMMAND_FLAGS = {
     "task-new": {"--kind", "--template", "--title", "--request-id"},
     "task-pause": {"--task", "--reason"},
     "task-reassess": {"--task"},
-    "task-replace": {"--task", "--decision", "--preview"},
+    "task-replace": {"--task", "--decision", "--preview", "--refresh-object-digest"},
     "task-replan": {"--task", "--decision", "--draft", "--out", "--force"},
     "task-resume": {"--task"},
     "task-retrospect": {"--task", "--evidence"},
@@ -3927,7 +3939,7 @@ COMMAND_BOOL_FLAGS = {
     "task-abandon": {"--draft", "--force"},
 
     "spec": {"--matched"},
-    "task-replace": {"--preview"},
+    "task-replace": {"--preview", "--refresh-object-digest"},
     "baseline-apply": {"--preview"},
     # 同一命令只允许登记一次：重复键会被后一条静默覆盖（`--creation-draft` 曾这样丢过一次）
 }
@@ -4332,7 +4344,7 @@ READ_ONLY_BRANCH_FLAGS = {
     "review-decide": {"--main-review-draft", "--plan-draft", "--waiver-draft"},
     "review-launch": {"--preview"},
     "baseline-apply": {"--preview"},
-    "task-replace": {"--preview"},
+    "task-replace": {"--preview", "--refresh-object-digest"},
     "task-knowledge": {"--changes-draft"},
     "spec-update": {"--changes-draft"},
     "task-check": {"--review-notes-draft", "--decision-draft"},
