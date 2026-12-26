@@ -36,6 +36,31 @@ def _decision(path, task_id, digest, choice, touch_paths, reason, disposition=No
     json.dump([payload], open(path, "w"), ensure_ascii=False)
 
 
+def _preview_ready(project, task_id, rel):
+    """用公开预览生成完整关系/内容身份的决定草稿，再只补人填字段。"""
+    rc, payload = H.cli(project, ["task-replace", "--task", task_id, "--decision", rel,
+                                  "--preview", "--json"], sid=SID,
+                        inputs={"generation": H.generation(project)})
+    facts = (payload or {}).get("facts") or {}
+    if rc != 0 or facts.get("preview") is not True:
+        raise H.TargetFailure(f"替换预览失败：rc={rc} code={(payload or {}).get('code')}")
+    draft = dict(facts.get("decision_draft") or {})
+    draft["source"] = "human"
+    draft["reason"] = "换人重做"
+    disposition = facts.get("disposition_draft")
+    if isinstance(disposition, dict):
+        changes = []
+        for item in disposition.get("changes") or []:
+            entry = dict(item)
+            entry["action"] = "commit"
+            entry["reason"] = "提交已展示成果"
+            changes.append(entry)
+        disposition = dict(disposition, changes=changes)
+        draft["disposition"] = disposition
+    json.dump([draft], open(rel, "w"), ensure_ascii=False)
+    return draft
+
+
 def check():
     root, _lib, _payload = H.stage()
     project = H.deploy(root)
@@ -63,6 +88,7 @@ def check():
     # ① 不覆盖继承路径 → 拒且零写入
     narrow = os.path.join(root, "narrow.json")
     _decision(narrow, task_id, digest, "替换", ["other/**"], "换人重做")
+    _preview_ready(project, task_id, narrow)
     rc, payload = H.cli(project, ["task-replace", "--task", task_id, "--decision", narrow,
                                   "--json"], sid=SID, inputs={"generation": H.generation(project)})
     if rc == 0 or (payload or {}).get("code") != "WF_SEMANTIC_DECISION":
@@ -75,6 +101,7 @@ def check():
     # ② 覆盖后替换成功
     wide = os.path.join(root, "wide.json")
     _decision(wide, task_id, digest, "替换", ["pkg/**"], "换人重做")
+    _preview_ready(project, task_id, wide)
     rc, payload = H.cli(project, ["task-replace", "--task", task_id, "--decision", wide,
                                   "--json"], sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:

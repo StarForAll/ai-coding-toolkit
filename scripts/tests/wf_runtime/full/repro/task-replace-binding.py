@@ -17,8 +17,8 @@ import _harness as H
 import _review_flow as F
 
 SID = "sess-RPB"
-OLD = '    if decision.get("object_digest") not in accepted:'
-NEW = '    if False:  # 注入：不核摘要'
+OLD = '        if supplied_digest not in accepted:'
+NEW = '        if False:  # 注入：不核摘要'
 
 
 def _decision(path, subject, digest, touch_paths=("pkg/**",), task=True):
@@ -28,6 +28,30 @@ def _decision(path, subject, digest, touch_paths=("pkg/**",), task=True):
     if task is not None:
         entry["task"] = task if isinstance(task, str) else subject[0] if isinstance(subject, list) and subject else task
     json.dump([entry], open(path, "w"), ensure_ascii=False)
+
+
+def _preview_ready(project, task_id, rel):
+    """用公开预览生成完整关系/内容身份的决定草稿，再只补人填字段。"""
+    rc, payload = H.cli(project, ["task-replace", "--task", task_id, "--decision", rel,
+                                  "--preview", "--json"], sid=SID,
+                        inputs={"generation": H.generation(project)})
+    facts = (payload or {}).get("facts") or {}
+    if rc != 0 or facts.get("preview") is not True:
+        raise H.TargetFailure(f"替换预览失败：rc={rc} code={(payload or {}).get('code')}")
+    draft = dict(facts.get("decision_draft") or {})
+    draft["source"] = "human"
+    draft["reason"] = "换人重做"
+    disposition = facts.get("disposition_draft")
+    if isinstance(disposition, dict):
+        changes = []
+        for item in disposition.get("changes") or []:
+            entry = dict(item)
+            entry["action"] = "commit"
+            entry["reason"] = "提交已展示成果"
+            changes.append(entry)
+        disposition = dict(disposition, changes=changes)
+        draft["disposition"] = disposition
+    json.dump([draft], open(rel, "w"), ensure_ascii=False)
 
 
 def _find_task(project, task_id):
@@ -106,12 +130,13 @@ def check():
     after = set(_task_dirs(project))
     if after != before:
         problems.append(f"拒绝路径仍写入了任务目录：{sorted(after - before)}")
-    # 正确决定：预览通过
+    # 正确决定：预览通过，并取得完整关系/内容身份后正式执行
     good = os.path.join(root, "good.json")
     _decision(good, [task_id, "替换"], digest)
     rc, payload = run(["task-replace", "--preview"], good)
     if rc != 0 or not ((payload or {}).get("facts") or {}).get("preview"):
         problems.append(f"正确决定的预览未通过：{(payload or {}).get('code')}")
+    _preview_ready(project, task_id, good)
     # 正确决定：应用通过，T 异常归档
     rc, payload = run(["task-replace"], good)
     if rc != 0:
@@ -131,6 +156,7 @@ def check():
                    cwd=project2, check=True, capture_output=True)
     good2 = os.path.join(root2, "good2.json")
     _decision(good2, [task2, "替换"], digest2)
+    _preview_ready(project2, task2, good2)
     tasks_py2 = os.path.join(project2, ".wf/lib/wflib/tasks.py")
     anchor = ("            _publish_task_tree(ctx, directory, staging,\n"
               "                               join(ctx.root, \".wf/templates/task\"), successor)")

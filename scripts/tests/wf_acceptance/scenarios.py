@@ -4707,6 +4707,10 @@ def g02_task_replace_cursor_moved_record_failure(env):
     preview = project.wf("task-replace", "--task", task_id,
                          "--decision", replace_rel, "--preview")
     H.expect_equal(preview.fact("preview"), True, "替换预览")
+    draft = dict(preview.fact("decision_draft") or {})
+    draft.update(source="human:tester", reason="原方案不可行，改由继任任务承接")
+    draft["disposition"] = _v_disposition(preview)
+    _write_json(project, replace_rel, [draft])
 
     hook = _record_commit_hook(project)
     try:
@@ -5359,6 +5363,19 @@ def _replace_decision(project, task_id, name="replace.json", touch_paths=("src/c
         "reason": "原方案不可行，改由继任任务承接"}])
 
 
+def _replace_ready_decision(project, task_id, name="replace.json",
+                            touch_paths=("src/calc.py",), actions=None,
+                            reason="原方案不可行，改由继任任务承接"):
+    """生成可直接用于正式替换的完整决定：先预览取得关系/内容身份，再只补人填字段。"""
+    seed = _replace_decision(project, task_id, name=name, touch_paths=touch_paths)
+    preview = project.wf("task-replace", "--task", task_id, "--decision", seed, "--preview")
+    draft = dict(preview.fact("decision_draft") or {})
+    draft.update(source="human:tester", reason=reason)
+    draft["disposition"] = _v_disposition(preview, actions)
+    _write_json(project, seed, [draft])
+    return seed
+
+
 def _finish_decision(project, run_id, reason="实例记录组与定义源一并提交",
                      name="finish.json"):
     """`run finish --draft` → 人只补 source/reason 的结案主决定。"""
@@ -5421,7 +5438,7 @@ def h02_replaced_task_record_pending(env):
                        "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
     H.approve(project, task_id, draft_name="approve.json")
     project.wf("task-start", "--task", task_id)
-    replace_rel = _replace_decision(project, task_id)
+    replace_rel = _replace_ready_decision(project, task_id)
     base = project.git("rev-parse", "HEAD").stdout.strip()
 
     hook = _record_commit_hook(project)
@@ -5516,7 +5533,7 @@ def h02_replaced_task_record_pending(env):
                        "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
     H.approve(self_heal, self_task, draft_name="approve.json")
     self_heal.wf("task-start", "--task", self_task)
-    self_replace = _replace_decision(self_heal, self_task)
+    self_replace = _replace_ready_decision(self_heal, self_task)
     hook = _record_commit_hook(self_heal)
     try:
         self_heal.wf("task-replace", "--task", self_task, "--decision", self_replace,
@@ -5561,7 +5578,7 @@ def h02_replaced_task_record_pending(env):
                        "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
     H.approve(early, early_task, draft_name="approve.json")
     early.wf("task-start", "--task", early_task)
-    early_replace = _replace_decision(early, early_task)
+    early_replace = _replace_ready_decision(early, early_task)
     hook = _record_commit_hook(early)
     try:
         early.wf("task-replace", "--task", early_task, "--decision", early_replace,
@@ -5592,7 +5609,7 @@ def h02_replaced_task_record_pending(env):
     H.approve(clean, clean_task, draft_name="approve.json")
     clean.wf("task-start", "--task", clean_task)
     clean.wf("task-replace", "--task", clean_task,
-             "--decision", _replace_decision(clean, clean_task))
+             "--decision", _replace_ready_decision(clean, clean_task))
     clean_successor = _cursor_task_id(clean, clean_run)
     _instance_task_flow(
         clean, clean_successor, "第一步（继任）：补说明注释",
@@ -5616,14 +5633,14 @@ def h02_replaced_task_record_pending(env):
     H.approve(multi, first_task, draft_name="approve.json")
     multi.wf("task-start", "--task", first_task)
     multi.wf("task-replace", "--task", first_task,
-             "--decision", _replace_decision(multi, first_task, name="replace-1.json"))
+             "--decision", _replace_ready_decision(multi, first_task, name="replace-1.json"))
     second_task = _cursor_task_id(multi, multi_run)
     _instance_task_prd(multi, second_task, "第一步（继任二）：补说明注释",
                        "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
     H.approve(multi, second_task, draft_name="approve.json")
     multi.wf("task-start", "--task", second_task)
     multi.wf("task-replace", "--task", second_task,
-             "--decision", _replace_decision(multi, second_task, name="replace-2.json"))
+             "--decision", _replace_ready_decision(multi, second_task, name="replace-2.json"))
     third_task = _cursor_task_id(multi, multi_run)
     H.check(len({first_task, second_task, third_task}) == 3, "两次替换应产生三个不同任务")
     _instance_task_flow(
@@ -6098,7 +6115,7 @@ def h06_replacement_navigation(env):
                        "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
     H.approve(project, task_id, draft_name="approve.json")
     project.wf("task-start", "--task", task_id)
-    replace_rel = _replace_decision(project, task_id)
+    replace_rel = _replace_ready_decision(project, task_id)
     hook = _record_commit_hook(project)
     try:
         failed = project.wf("task-replace", "--task", task_id, "--decision", replace_rel,
@@ -7769,7 +7786,7 @@ def k04_closing_responsibility_snapshot(env):
                        "在 `src/calc.py` 顶部补一行说明注释，不改行为。")
     H.approve(replaced, old_task, draft_name="approve.json")
     replaced.wf("task-start", "--task", old_task)
-    replace_rel = _replace_decision(replaced, old_task)
+    replace_rel = _replace_ready_decision(replaced, old_task)
     replaced.wf("task-replace", "--task", old_task, "--decision", replace_rel)
     successor = _cursor_task_id(replaced, replaced_run)
     H.check(successor and successor != old_task, "K04：替换后游标必须指向继任者")
@@ -9302,7 +9319,7 @@ def r02_proven_violation_survives_reentry_clone_advance_finish(env):
     _instance_task_prd(project, task_id, "R02 replace", "补注释")
     H.approve(project, task_id, draft_name="approve.json")
     project.wf("task-start", "--task", task_id)
-    replace_rel = _replace_decision(project, task_id)
+    replace_rel = _replace_ready_decision(project, task_id)
     with open(project.path("README.md"), "a", encoding="utf-8") as handle:
         handle.write("\nunapproved replace README\n")
     pre = _r02_readme_hook(project, "^\\.wf/tasks/archive/")
@@ -13917,6 +13934,12 @@ def u10_preflight_and_retry_contracts(env):
     with open(project4.path("src", "calc.py"), "a", encoding="utf-8") as handle:
         handle.write("\n# U10 replace wip\n")
     replace_rel = _replace_decision(project4, task4, name="u10-replace.json")
+    seed_preview = project4.wf("task-replace", "--task", task4, "--decision", replace_rel,
+                               "--preview")
+    seed_draft = dict(seed_preview.fact("decision_draft") or {})
+    seed_draft.update(source="human:tester", reason="缺少去向的替换决定")
+    seed_draft.pop("disposition", None)
+    _write_json(project4, replace_rel, [seed_draft])
     run_rel4 = f".wf/workflow-runs/{run4}.json"
     before_run4 = open(project4.path(run_rel4), "rb").read()
     before_task4 = _u_record_bytes(project4, task4)
@@ -15030,6 +15053,18 @@ def _tr_state(project):
     }
 
 
+def _tr_remove_prereq_fixture(project, task_id, prereq):
+    """隔离夹具：制造“下游已失去固定边”的既有冲突态（公开 dep 已按新契约拒绝改写占用边）。"""
+    directory = _u_task_directory(project, task_id)
+    path = project.path(directory, "task.json")
+    with open(path, encoding="utf-8") as handle:
+        record = json.load(handle)
+    record["prerequisites"] = [item for item in (record.get("prerequisites") or [])
+                               if item != prereq]
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, ensure_ascii=False, indent=2, sort_keys=True)
+
+
 def _tr_run_exits(project, exits):
     import shlex
 
@@ -15303,7 +15338,7 @@ def tr04_replace_conflict_exits_and_record_pending_resume(env):
     finally:
         os.remove(hook)
     sid = json.loads(_u_record_bytes(project, t))["successor_id"]
-    project.wf("dep", "rm", "--task", child, "--prereq", sid)
+    _tr_remove_prereq_fixture(project, child, sid)
     before = _tr_state(project)
     conflict = project.wf("task-replace", "--task", t, expect=None)
     H.check(conflict.code in ("WF_SEMANTIC_DECISION", "WF_DEPENDENCY_UNMET",
@@ -15321,7 +15356,7 @@ def tr04_replace_conflict_exits_and_record_pending_resume(env):
 
     rp = _bootstrap_ready_project(env, "tr04-record-pending")
     tp = _u_new_started(rp, "TR04 记录段原任务", ["src/calc.py"])
-    seed_rp = _replace_decision(rp, tp)
+    seed_rp = _replace_ready_decision(rp, tp)
     rec_hook = _record_commit_hook(rp)
     try:
         failed = rp.wf("task-replace", "--task", tp, "--decision", seed_rp,

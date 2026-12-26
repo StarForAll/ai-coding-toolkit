@@ -216,6 +216,7 @@ def run_view(ctx, run):
     settlement = runs_mod.instance_settlement(ctx, run)
     return {
         "id": run.get("id"),
+        "rework_mapping_pending": runs_mod.rework_mapping_pending(ctx.root, run),
         "terminal": run.get("terminal"),
         "paused": bool(run.get("paused")),
         "action_state": action.get("state"),

@@ -599,6 +599,8 @@ def build_manifest(version, dev_manifest, source_root=SOURCE_ROOT):
     manifest = {
         "schema_version": 1,
         "version": version,
+        # 发行能力声明：升级前置据此区分“目标发行能否接管旧版在途替换”。
+        "features": {"legacy_replace_takeover": True},
         "compatibility": compatibility_block(dev_manifest),
         "assets": assets,
         "required_steps": required_steps,

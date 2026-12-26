@@ -147,6 +147,16 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
                 found.append(obj["id"])
         return sorted(found)
 
+    def _remove_prereq_fixture(self, p, task_id, prereq):
+        """隔离夹具：直接制造“下游已失去固定边”的既有冲突态（公开 dep 已按新契约拒绝改写占用边）。"""
+        directory = S._u_task_directory(p, task_id)
+        path = Path(p.root, directory, "task.json")
+        record = json.loads(path.read_bytes())
+        record["prerequisites"] = [item for item in (record.get("prerequisites") or [])
+                                   if item != prereq]
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8")
+
     def _run_exits(self, p, exits):
         self.assertTrue(exits, "冲突出口必须非空")
         for cmd in exits:
@@ -389,7 +399,7 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
         hook.unlink()
         sid = _task(p, t)["successor_id"]
         # 下游已重连 S；第三方通过公开 dep rm 移除了 S 这条边，形成非前像非后像的冲突
-        p.wf("dep", "rm", "--task", child, "--prereq", sid)
+        self._remove_prereq_fixture(p, child, sid)
         self.assertEqual(_task(p, child)["prerequisites"], [])
         before = self._state(p)
         r = p.wf("task-replace", "--task", t, expect=None)
@@ -654,9 +664,16 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
         narrow_b = p_b.wf(*cmd_b, expect=None)
         self.assertEqual(narrow_b.code, "WF_SEMANTIC_DECISION")
         self.assertEqual(narrow_b.fact("uncovered"), ["src/calc.py"])
-        narrow_a = p_a.wf("task-replace", "--task", t_a, "--decision",
-                          S._replace_decision(p_a, t_a, name="narrow-a.json",
-                                              touch_paths=("README.md",)), expect=None)
+        narrow_a_rel = S._replace_decision(p_a, t_a, name="narrow-a.json",
+                                           touch_paths=("README.md",))
+        narrow_a_cmd = ("task-replace", "--task", t_a, "--decision", narrow_a_rel)
+        narrow_preview = p_a.wf(*narrow_a_cmd, "--preview")
+        narrow_draft = dict(narrow_preview.fact("decision_draft") or {})
+        narrow_draft.update(source="human:tester", reason="窄触碰面未覆盖继承路径")
+        narrow_draft["disposition"] = S._v_disposition(narrow_preview)
+        narrow_draft["touch_paths"] = ["README.md"]
+        S._write_json(p_a, narrow_a_rel, [narrow_draft])
+        narrow_a = p_a.wf(*narrow_a_cmd, expect=None)
         self.assertEqual(narrow_a.code, "WF_SEMANTIC_DECISION")
         self.assertEqual(narrow_a.fact("uncovered"), ["src/calc.py"])
 
@@ -943,7 +960,7 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
         hook.unlink()
         sid = _task(p, t)["successor_id"]
         # 公开路径制造冲突：先删已重连的 S 边，再让第三方新增无关前置 P_other
-        p.wf("dep", "rm", "--task", down, "--prereq", sid)
+        self._remove_prereq_fixture(p, down, sid)
         p.wf("dep", "add", "--task", down, "--prereq", p_other)
         self.assertEqual(set(_task(p, down)["prerequisites"]), {p_other})
         before = self._state(p)
@@ -1048,7 +1065,7 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
         rel_new = ".wf/.runtime/drafts/%s/new-decision.json" % t
         S._write_json(p, rel_new, [d_new])
         # 制造下游冲突：D 已重连 S，又被人删掉 S 边且不补 T
-        p.wf("dep", "rm", "--task", down, "--prereq", sid)
+        self._remove_prereq_fixture(p, down, sid)
         r = p.wf("task-replace", "--task", t, "--decision", rel_new, expect=None)
         self.assertEqual(r.code, "WF_SEMANTIC_DECISION", r.text()[:600])
         exits = r.fact("exits")
@@ -1167,7 +1184,7 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
         p.wf(*cmd_conf, expect="WF_PERSISTENCE_FAILED")
         hook.unlink()
         sid_conf = _task(p, t_conf)["successor_id"]
-        p.wf("dep", "rm", "--task", down, "--prereq", sid_conf)
+        self._remove_prereq_fixture(p, down, sid_conf)
         self.assertEqual(stage(t_conf, intent_of(t_conf)), "conflicted")
         r_conf = p.wf("task-replace", "--task", t_conf, expect=None)
         self.assertEqual(r_conf.code, "WF_SEMANTIC_DECISION")
@@ -1263,10 +1280,24 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
 
     def _cancel_decision(self, p, t, rel=None, choice="撤回", task_override=None, reason="不再替换，继续原任务"):
         rel = rel or f".wf/.runtime/drafts/{t}/cancel-replace.json"
-        S._write_json(p, rel, [{
+        record = _task(p, t)
+        pending = record.get("pending_operation") if isinstance(record, dict) else None
+        action = pending.get("action") if isinstance(pending, dict) else None
+        inputs = action.get("inputs") if isinstance(action, dict) else None
+        relation = inputs.get("relation") if isinstance(inputs, dict) else None
+        successor = ((inputs or {}).get("successor")
+                     or (relation or {}).get("successor"))
+        operation_id = ((action or {}).get("id")
+                        or ((pending or {}).get("plan") or {}).get("action_id"))
+        payload = {
             "source": "human:tester", "at": "2026-12-13T00:00:00Z",
             "subject": f"撤回替换 {t}", "task": task_override or t,
-            "choice": choice, "object_digest": "", "reason": reason}])
+            "choice": choice, "object_digest": "", "reason": reason}
+        if successor:
+            payload["successor_id"] = successor
+        if operation_id:
+            payload["operation_id"] = operation_id
+        S._write_json(p, rel, [payload])
         return rel
 
     def _run_json(self, p, rid):
@@ -1391,7 +1422,7 @@ class TaskReplaceRecoveryTest(unittest.TestCase):
         r5 = p.wf("task-replace", "--task", t2, "--decision", self._cancel_decision(p, t2), expect=None)
         self.assertEqual(r5.code, "WF_USAGE_INVALID")
 
-    def test_cancel_preview_rejected_and_cancel_after_new_decision_rejected(self):
+    def test_cancel_preview_rejected_and_current_cancel_succeeds(self):
         p = self._project("cancel-preview")
         t = S._u_new_started(p, "原任务", ["src/calc.py"])
         Path(p.root, "src/calc.py").write_text(S.V_CALC_A, encoding="utf-8")
