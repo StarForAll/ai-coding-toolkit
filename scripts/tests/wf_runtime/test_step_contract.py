@@ -4,7 +4,7 @@
 - required 且无 skip 声明的动作不得用 waived 结案；
 - 步骤级/动作级人判点必须按声明选项答复；
 - 验证声明的 consume_at / stored_in.verification_id 必须对齐已批准 plan；
-- 旧契约无 stored_in 时按 legacy 消费，不阻断。
+- 固定任务契约缺失验证落点或消费时点时，批准和 Check 都拒绝。
 """
 
 import sys
@@ -14,7 +14,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import check, runs  # noqa: E402
+from wflib import check, runs, tasks  # noqa: E402
 
 STEP = {
     "id": "build", "type": "task", "title": "实现",
@@ -31,7 +31,8 @@ STEP = {
                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}],
 }
 
-PLAN = {"verifications": [{"id": "v1", "consume_at": "check"}]}
+PLAN_VERSION = "sha256:" + "b" * 64
+PLAN = {"version": PLAN_VERSION, "verifications": [{"id": "v1", "consume_at": "check"}]}
 
 DONE = [
     {"subject": "write", "choice": "done", "reason": "已实现"},
@@ -39,6 +40,7 @@ DONE = [
     {"subject": "approve-write", "choice": "yes", "source": "human:reviewer"},
     {"subject": "confirm", "choice": "yes", "source": "human:reviewer"},
 ]
+DONE = [dict(decision, plan_version=PLAN_VERSION) for decision in DONE]
 
 
 class _Ctx:
@@ -173,7 +175,8 @@ class ActionDependencyTest(unittest.TestCase):
 class StepContractCheckTest(unittest.TestCase):
     def _check(self, decisions, plan=None):
         task = _task_with_contract()
-        return task, check.check_step_contract(_Ctx(), task, plan or task["plan"], decisions)
+        bound = [{"plan_version": PLAN_VERSION, **decision} for decision in decisions]
+        return task, check.check_step_contract(_Ctx(), task, plan or task["plan"], bound)
 
     def test_pending_required_action_blocks(self):
         task, contract = self._check([])
@@ -212,6 +215,33 @@ class StepContractCheckTest(unittest.TestCase):
         contract = check.check_step_contract(
             _Ctx(), task, task["plan"], [{"subject": "write", "choice": "done"}])
         self.assertIn("pending_actions", _kinds(contract))
+
+    def test_unbound_decisions_do_not_clear_or_record_answers_without_a_plan(self):
+        task = _task_with_contract()
+        task["plan"].pop("version")
+        unbound = [{key: value for key, value in decision.items() if key != "plan_version"}
+                   for decision in DONE]
+        contract = check.apply_decisions_to_actions(_Ctx(), task, unbound)
+        check.record_human_point_decisions(task, unbound)
+        self.assertIn("pending_actions", _kinds(contract))
+        self.assertIn("missing_human_points", _kinds(contract))
+        self.assertFalse(contract["applied"])
+        self.assertFalse(task["execution"]["human_decisions"])
+
+    def test_digest_binding_also_has_to_match_when_supplied_with_version(self):
+        task = _task_with_contract()
+        digest = "sha256:" + "d" * 64
+        decisions = [dict(decision, object_digest=digest) for decision in DONE]
+        task["execution"]["human_decisions"] = decisions[1:]
+        contract = check.check_step_contract(_Ctx(), task, task["plan"], decisions)
+        self.assertIn("pending_actions", _kinds(contract))
+        self.assertIn("missing_human_points", _kinds(contract))
+        task["plan"]["approval"] = {"object_digest": digest}
+        contract = check.check_step_contract(_Ctx(), task, task["plan"], decisions[:1])
+        self.assertEqual(contract["problems"], [])
+        digest_only = [{key: value for key, value in decision.items() if key != "plan_version"}
+                       for decision in decisions]
+        self.assertEqual(check.check_step_contract(_Ctx(), task, task["plan"], digest_only)["problems"], [])
 
     def test_stale_action_decision_is_ignored(self):
         task = _task_with_contract()
@@ -256,7 +286,8 @@ class StepContractCheckTest(unittest.TestCase):
             {"subject": "approve-write", "choice": "yes"},
             {"subject": "confirm", "choice": "yes"},
         ])
-        self.assertIn("pending_actions", _kinds(contract))
+        self.assertEqual(contract["problems"][0]["actions"][0]["reason"],
+                         "decision choice is not registered")
 
     def test_waived_required_action_without_skip_blocks(self):
         task, contract = self._check([
@@ -325,7 +356,8 @@ class StepContractCheckTest(unittest.TestCase):
         """waived 不能替代人判点：略过的判断仍要人给出（a.2）。"""
         task = self._waived_task()
         contract = check.check_step_contract(
-            _Ctx(), task, task["plan"], DONE + [{"subject": "polish", "choice": "waived"}])
+            _Ctx(), task, task["plan"],
+            DONE + [{"subject": "polish", "choice": "waived", "plan_version": PLAN_VERSION}])
         kinds = _kinds(contract)
         self.assertIn("missing_human_points", kinds)
         points = contract["problems"][0]["points"]
@@ -336,8 +368,9 @@ class StepContractCheckTest(unittest.TestCase):
         task = self._waived_task()
         contract = check.check_step_contract(
             _Ctx(), task, task["plan"],
-            DONE + [{"subject": "polish", "choice": "waived"},
-                    {"subject": "polish-ok", "choice": "no", "source": "human:reviewer"}])
+            DONE + [{"subject": "polish", "choice": "waived", "plan_version": PLAN_VERSION},
+                    {"subject": "polish-ok", "choice": "no", "source": "human:reviewer",
+                     "plan_version": PLAN_VERSION}])
         kinds = _kinds(contract)
         self.assertIn("missing_human_points", kinds)
         points = contract["problems"][0]["points"]
@@ -350,8 +383,9 @@ class StepContractCheckTest(unittest.TestCase):
         task = self._waived_task()
         contract = check.check_step_contract(
             _Ctx(), task, task["plan"],
-            DONE + [{"subject": "polish", "choice": "waived"},
-                    {"subject": "polish-ok", "choice": "yes", "source": "human:reviewer"}])
+            DONE + [{"subject": "polish", "choice": "waived", "plan_version": PLAN_VERSION},
+                    {"subject": "polish-ok", "choice": "yes", "source": "human:reviewer",
+                     "plan_version": PLAN_VERSION}])
         self.assertEqual(contract["problems"], [])
         self.assertIn("polish-ok", contract["human_points"])
         self.assertNotIn("polish-note", contract["human_points"])
@@ -426,15 +460,27 @@ class StepContractCheckTest(unittest.TestCase):
         self.assertIn("stored_in {kind: project_file, path} not found",
                       contract["problems"][0]["verifications"][0]["reason"])
 
-    def test_contract_without_stored_in_is_rejected(self):
-        """R12（2026-12-12）：缺 `stored_in` 的声明不再"按声明 id 消费"——直接拒绝。"""
-        task = _task_with_contract()
-        task["execution"]["verifications"][0].pop("stored_in")
-        task["execution"]["verifications"][0].pop("established_by")
-        contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
-        self.assertTrue(contract["problems"])
-        self.assertIn("missing stored_in",
-                      contract["problems"][0]["verifications"][0]["reason"])
+    def test_approval_and_check_reject_incomplete_verification_declarations(self):
+        for field, replacement, reason in [
+            ("stored_in", None, "missing stored_in"),
+            ("stored_in", {"kind": "task_plan"}, "verification_id"),
+            ("stored_in", {"kind": "task_plan", "verification_id": 42}, "verification_id"),
+            ("consume_at", None, "consume_at"),
+        ]:
+            with self.subTest(field=field, replacement=replacement):
+                task = _task_with_contract()
+                declaration = task["execution"]["verifications"][0]
+                if replacement is None:
+                    declaration.pop(field)
+                else:
+                    declaration[field] = replacement
+                approval = tasks.step_verification_problems(task["execution"], task["plan"])
+                contract = check.check_step_contract(_Ctx(), task, task["plan"], DONE)
+                self.assertTrue(approval, "批准必须拒绝无效的固定验证声明")
+                self.assertIn("declared_verification_not_in_plan", _kinds(contract))
+                self.assertEqual(contract["problems"][0]["verifications"], approval)
+                self.assertIn(reason, approval[0]["reason"])
+                self.assertIn(tasks.STEP_VERIFICATION_REBUILD, contract["exits"])
 
     def test_plain_task_has_no_gate(self):
         contract = check.check_step_contract(_Ctx(), {"id": "t"}, {}, [])

@@ -24,7 +24,9 @@ class StepAcceptanceTest(unittest.TestCase):
 
     def test_structured_acceptance_must_be_mirrored(self):
         execution = {"step": {"acceptance": [{"id": "a1", "verification_ids": ["v1"]},
-                                             "文字验收" ]}}
+                                             "文字验收"]},
+                     "verifications": [{"id": "v1", "consume_at": "check",
+                                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
         self.assertEqual(tasks.step_acceptance_problems(execution, {"acceptance": []})[0]["id"], "a1")
         self.assertEqual(tasks.step_acceptance_problems(
             execution, {"acceptance": [{"id": "a1", "verification_ids": ["v1"]}]}), [])
@@ -32,12 +34,26 @@ class StepAcceptanceTest(unittest.TestCase):
             execution, {"acceptance": [{"id": "a1", "verification_ids": []}]}))
 
     def test_step_verifications_must_be_mirrored(self):
-        execution = {"verifications": [{"id": "v1", "consume_at": "check"}]}
+        execution = {"verifications": [{"id": "v1", "consume_at": "check",
+                                        "stored_in": {"kind": "task_plan", "verification_id": "v1"}}]}
         self.assertEqual(tasks.step_verification_problems(execution, {"verifications": []})[0]["id"], "v1")
         self.assertEqual(tasks.step_verification_problems(
             execution, {"verifications": [{"id": "v1", "consume_at": "check"}]}), [])
         self.assertTrue(tasks.step_verification_problems(
             execution, {"verifications": [{"id": "v1", "consume_at": "finish"}]}))
+
+    def test_external_source_defaults_resolve_before_task_contract_is_consumed(self):
+        for source, stored in [("existing_project", {"kind": "project_file", "path": "qa.md"}),
+                               ("prior_step", {"kind": "step_output", "step_id": "upstream"})]:
+            with self.subTest(source=source):
+                step = {"id": "s1", "verifications": [{"id": "v1", "source": source,
+                                                        "stored_in": stored, "consume_at": "finish"}]}
+                execution = runs.step_contract({}, step, run_id="r1",
+                                               run={"definition": {}}, workflow_id="wf-x")
+                self.assertNotIn("verification_id", stored)
+                self.assertEqual(execution["verifications"][0]["stored_in"].get("verification_id"), "v1")
+                self.assertEqual(tasks.step_verification_problems(
+                    execution, {"verifications": [{"id": "v1", "consume_at": "finish"}]}), [])
 
     def test_verification_mirror_uses_resolved_landing_id(self):
         # 2026-12-01 人裁：声明 id 是定义侧身份，plan 只认 stored_in 落点 id。

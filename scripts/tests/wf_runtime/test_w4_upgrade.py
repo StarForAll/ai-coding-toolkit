@@ -3,15 +3,16 @@
 断言面（implement.md 3.4）：
 - 三方表逐行（L=N/L=O/偏离保持/冲突交人/上游删除）；
 - 三必填缺参、--source 子路径 WF_PATH_INVALID；
-- 升级前置机器判据（status/paused/suspended/handoff.wip/terminal/paused、挂起未暂停负例、
-  wip 未处置负例、不可读即阻断）；
+- 升级预览报告任务/实例的暂停状态；应用只因记录无效或 WIP 与实际写入/删除路径相交而阻断；
 - 作者侧 parity 三方一致；发行脚本不暴露测试专用旗标；重跑预览即销毁（非 TTY 拒）；
 - applied_pending_commit；installation.json assets 写入侧字段；
 - --export-deviations（O 可取回/不可取回/无偏离/非空拒/部分失败如实报告）；
 - wf.py 升级改为系统命令出口、运行期 help 不再注册 upgrade。
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 PAYLOAD = REPO / "docs/workflows/wf/payload"
@@ -528,6 +530,176 @@ class UpgradeApplyTest(unittest.TestCase):
         journal = (self.target / ".wf/install/maintenance.jsonl").read_text(encoding="utf-8")
         self.assertIn("upgrade-", journal)
 
+    def _run_upgrade(self, **kwargs):
+        args = _Args(target=str(self.target), source=str(self.source), **kwargs)
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = install.run_upgrade(args, self.manifest, "newcommit")
+        return code, json.loads(buffer.getvalue())
+
+    def _write_record(self, relative, value):
+        path = self.target / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return path
+
+    def _write_wip(self, paths):
+        return self._write_record(".wf/tasks/wip/task.json", {
+            "schema_version": 2, "id": "wip", "status": "in_progress",
+            "paused": True, "suspended": False,
+            "handoff": {"wip": {"paths": [{"path": path} for path in paths], "resolved": None}},
+        })
+
+    def _files(self):
+        return {path.relative_to(self.target): path.read_bytes()
+                for path in self.target.rglob("*") if path.is_file()}
+
+    def test_preview_reports_pause_and_wip_facts_then_applies_unrelated_upgrade(self):
+        active = self._write_record(".wf/tasks/active/task.json", {
+            "schema_version": 2, "id": "active", "status": "in_progress", "paused": False,
+        })
+        run = self._write_record(".wf/workflow-runs/run-1.json", {
+            "schema_version": 2, "id": "run-1", "terminal": None, "paused": False,
+        })
+        wip = self._write_wip(["src/a.py", self.session_rel, self.repair_rel])
+        before = self._files()
+        with mock.patch.object(install, "PreviewToken", self._original_token):
+            code, preview = self._run_upgrade()
+            self.assertEqual(code, 0, preview)
+            facts = preview["facts"]
+            preconditions = facts["preview"]["apply_preconditions"]
+            self.assertEqual({item["reason"] for item in preconditions["problems"]}, {
+                "active task not paused/not-started", "run not terminal and not paused",
+                "handoff wip unresolved",
+            })
+            self.assertEqual(preconditions["blocking_problems"], [])
+            human_args = _Args(target=str(self.target), source=str(self.source))
+            human_args.json = False
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(install.run_upgrade(human_args, self.manifest, "newcommit"), 0)
+            self.assertIn("0 项阻断，3 项提示", output.getvalue())
+            self.assertIn(str(active.relative_to(self.target)), output.getvalue())
+            self.assertIn(str(run.relative_to(self.target)), output.getvalue())
+            self.assertEqual(self._files(), before)
+            code, applied = self._run_upgrade(apply=True, preview_digest=facts["preview_fingerprint"])
+        self.assertEqual(code, 0, applied)
+        self.assertEqual(applied["facts"]["version"], "0.1.5")
+        for path in (active, run, wip, self.target / self.session_rel, self.target / self.repair_rel):
+            self.assertEqual(path.read_bytes(), before[path.relative_to(self.target)])
+
+    def test_apply_blocks_wip_intersecting_upgrade_writes(self):
+        release_file = self.source / "wf-release/bin/repair.py"
+        release_file.parent.mkdir(parents=True)
+        release_file.write_text("new release bytes\n", encoding="utf-8")
+        self.manifest["assets"][1]["digest"] = install.file_digest(str(release_file))
+        (self.source / "wf-release.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+        for relative in (self.repair_rel, ".gitignore"):
+            with self.subTest(path=relative):
+                self._write_wip([relative])
+                before = self._files()
+                code, preview = self._run_upgrade(restore=[self.repair_rel])
+                self.assertEqual(code, 0, preview)
+                self.assertIn(relative, preview["facts"]["preview"]["selected_paths"])
+                problems = preview["facts"]["preview"]["apply_preconditions"]["blocking_problems"]
+                self.assertEqual([item["wip_paths"] for item in problems], [[relative]])
+                code, applied = self._run_upgrade(apply=True, restore=[self.repair_rel])
+                self.assertEqual(code, 1, applied)
+                self.assertEqual(applied["code"], "WF_SEMANTIC_DECISION")
+                self.assertEqual(applied["facts"]["problems"], problems)
+                self.assertEqual(self._files(), before)
+
+    def test_apply_rechecks_wip_under_lock_before_writing_gitignore(self):
+        original = install.upgrade_prerequisites
+        before = self._files()
+
+        def observe_locked_wip(target):
+            self._write_wip([".gitignore"])
+            return original(target)
+
+        with mock.patch.object(install, "upgrade_prerequisites", side_effect=[
+            ([], []),
+            mock.DEFAULT,
+        ], wraps=observe_locked_wip):
+            code, applied = self._run_upgrade(apply=True)
+        self.assertEqual(code, 1, applied)
+        self.assertEqual(applied["code"], "WF_SEMANTIC_DECISION")
+        self.assertEqual(applied["facts"]["problems"][0]["wip_paths"], [".gitignore"])
+        after = self._files()
+        after.pop(Path(".wf/tasks/wip/task.json"))
+        after.pop(Path(".wf-lock"), None)
+        self.assertEqual(after, before)
+
+    def test_apply_rejects_gitignore_changed_after_confirmation(self):
+        original = install.plan_gitignore
+        before = self._files()
+        gitignore = self.target / ".gitignore"
+
+        def read_locked_gitignore(*args):
+            gitignore.write_bytes(b"# concurrent user edit\n")
+            return original(*args)
+
+        preview = original(str(self.target), self.manifest)
+        with mock.patch.object(install, "plan_gitignore", side_effect=[
+            preview,
+            mock.DEFAULT,
+        ], wraps=read_locked_gitignore):
+            code, applied = self._run_upgrade(apply=True)
+        self.assertEqual(code, 1, applied)
+        self.assertEqual(applied["code"], "WF_PREVIEW_STALE")
+        self.assertEqual(applied["facts"]["path"], ".gitignore")
+        before[Path(".gitignore")] = b"# concurrent user edit\n"
+        after = self._files()
+        after.pop(Path(".wf-lock"), None)
+        self.assertEqual(after, before)
+
+    def test_upgrade_rejects_symlinked_gitignore(self):
+        gitignore = self.target / ".gitignore"
+        user_file = self.target / "user.txt"
+        user_file.write_bytes(b"user content\n")
+        gitignore.unlink()
+        gitignore.symlink_to(user_file.name)
+        before = self._files()
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                code, result = self._run_upgrade(apply=apply)
+                self.assertEqual(code, 1, result)
+                self.assertEqual(result["code"], "WF_PATH_INVALID")
+                self.assertEqual(result["facts"]["boundary"][0]["path"], ".gitignore")
+                self.assertEqual(self._files(), before)
+                self.assertTrue(gitignore.is_symlink())
+
+    def test_apply_rejects_unsupported_schema_before_asset_writes(self):
+        import contextlib
+        import io
+
+        for relative, record, kind in (
+                (".wf/tasks/t1/task.json", {"schema_version": 1, "paused": True}, "task"),
+                (".wf/workflow-runs/r1.json", {"schema_version": 1, "paused": True}, "run")):
+            with self.subTest(kind=kind):
+                path = self.target / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(record), encoding="utf-8")
+                before = {item.relative_to(self.target): item.read_bytes()
+                          for item in self.target.rglob("*") if item.is_file()}
+                preview_args = _Args(target=str(self.target), source=str(self.source))
+                preview = io.StringIO()
+                with contextlib.redirect_stdout(preview):
+                    self.assertEqual(install.run_upgrade(preview_args, self.manifest, "newcommit"), 0)
+                problems = json.loads(preview.getvalue())["facts"]["preview"]["apply_preconditions"]["problems"]
+                self.assertEqual(problems[0]["reason"], f"unsupported {kind} schema_version")
+                self.assertIn("重建", problems[0]["exit"])
+
+                applied = io.StringIO()
+                args = _Args(target=str(self.target), source=str(self.source), apply=True)
+                with contextlib.redirect_stdout(applied):
+                    self.assertNotEqual(install.run_upgrade(args, self.manifest, "newcommit"), 0)
+                self.assertEqual(json.loads(applied.getvalue())["facts"]["problems"], problems)
+                after = {item.relative_to(self.target): item.read_bytes()
+                         for item in self.target.rglob("*") if item.is_file()}
+                self.assertEqual(before, after)
+                path.unlink()
+
     def test_apply_restore_missing_path_works(self):
         import contextlib
         import io
@@ -654,40 +826,41 @@ class PrerequisitesTest(Harness):
         problems, _wip = self._run()
         self.assertEqual(problems, [])
 
-    def test_active_unpaused_task_blocks(self):
+    def test_preview_reports_active_unpaused_task(self):
         task_dir = self.target / ".wf/tasks/t-1"
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text(json.dumps(
-            {"id": "t-1", "status": "in_progress", "paused": False, "suspended": False}),
+            {"schema_version": 2, "id": "t-1", "status": "in_progress", "paused": False, "suspended": False}),
             encoding="utf-8")
         problems, _wip = self._run()
         self.assertTrue(any(p["reason"] == "active task not paused/not-started" for p in problems))
 
-    def test_suspended_but_not_paused_blocks(self):
-        # 挂起未暂停：suspended=true、paused=false ⇒ 只判 paused 会放行——负例
+    def test_preview_reports_suspended_but_not_paused_task(self):
+        # 挂起和暂停独立，挂起未暂停仍应报告暂停事实。
         task_dir = self.target / ".wf/tasks/t-2"
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text(json.dumps(
-            {"id": "t-2", "status": "in_progress", "paused": False, "suspended": True}),
+            {"schema_version": 2, "id": "t-2", "status": "in_progress", "paused": False, "suspended": True}),
             encoding="utf-8")
         problems, _wip = self._run()
-        self.assertTrue(any(p["reason"] == "active task not paused/not-started" for p in problems))
+        self.assertEqual([(p["reason"], p["paused"], p["suspended"]) for p in problems],
+                         [("active task not paused/not-started", False, True)])
 
     def test_paused_not_suspended_passes(self):
         task_dir = self.target / ".wf/tasks/t-3"
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text(json.dumps(
-            {"id": "t-3", "status": "in_progress", "paused": True, "suspended": False}),
+            {"schema_version": 2, "id": "t-3", "status": "in_progress", "paused": True, "suspended": False}),
             encoding="utf-8")
         problems, _wip = self._run()
         self.assertEqual([p for p in problems if "t-3" in json.dumps(p)], [])
 
     def test_paused_and_suspended_passes(self):
-        # 挂起任务已暂停即可升级；“suspended 残留”不应被读成未暂停
+        # 已暂停的挂起任务没有待报告的暂停问题。
         task_dir = self.target / ".wf/tasks/t-5"
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text(json.dumps(
-            {"id": "t-5", "status": "in_progress", "paused": True, "suspended": True}),
+            {"schema_version": 2, "id": "t-5", "status": "in_progress", "paused": True, "suspended": True}),
             encoding="utf-8")
         problems, _wip = self._run()
         self.assertEqual([p for p in problems if "t-5" in json.dumps(p)], [])
@@ -697,12 +870,12 @@ class PrerequisitesTest(Harness):
         problems, _wip = install.upgrade_prerequisites(str(self.target))
         self.assertFalse(any("writer" in p.get("reason", "") for p in problems), problems)
 
-    def test_unresolved_handoff_wip_blocks(self):
+    def test_collects_unresolved_handoff_wip_paths(self):
         # 收工保留 WIP 未处置：任务记录 handoff.wip（writer.json 的 handover 没有 wip 字段）
         task_dir = self.target / ".wf/tasks/t-4"
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text(json.dumps(
-            {"id": "t-4", "status": "in_progress", "paused": True, "suspended": False,
+            {"schema_version": 2, "id": "t-4", "status": "in_progress", "paused": True, "suspended": False,
              "handoff": {"wip": {"paths": [{"path": "src/a.py"}], "resolved": None}}}),
             encoding="utf-8")
         problems, wip = self._run()
@@ -714,22 +887,22 @@ class PrerequisitesTest(Harness):
         task_dir = self.target / ".wf/tasks/t-legacy"
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text(json.dumps(
-            {"id": "t-legacy", "status": "in_progress", "paused": True, "suspended": False,
+            {"schema_version": 2, "id": "t-legacy", "status": "in_progress", "paused": True, "suspended": False,
              "handoff": {"wip": {"wip_paths": ["src/old.py"], "resolved": None}}}),
             encoding="utf-8")
         problems, wip = self._run()
         self.assertFalse(any(p["reason"] == "handoff wip unresolved" for p in problems))
         self.assertEqual(wip, [])
 
-    def test_run_not_terminal_not_paused_blocks(self):
+    def test_preview_reports_run_not_terminal_not_paused(self):
         runs_dir = self.target / ".wf/workflow-runs"
         runs_dir.mkdir(parents=True)
         (runs_dir / "run-1.json").write_text(json.dumps(
-            {"id": "run-1", "terminal": None, "paused": False}), encoding="utf-8")
+            {"schema_version": 2, "id": "run-1", "terminal": None, "paused": False}), encoding="utf-8")
         problems, _wip = self._run()
         self.assertTrue(any(p["reason"] == "run not terminal and not paused" for p in problems))
 
-    def test_unreadable_record_blocks(self):
+    def test_reports_unreadable_record(self):
         task_dir = self.target / ".wf/tasks/broken"
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text("{ not json", encoding="utf-8")
@@ -771,10 +944,12 @@ class TokenAndDispatchTest(unittest.TestCase):
             args = _Args(target=str(target), source=str(tmp))
             args.json = False
             buffer = io.StringIO()
+            manifest = {"version": "0.1.5", "compatibility": {"rules_digest": "r"}, "assets": [],
+                        "gitignore_managed": {"begin_marker": "# wf-managed-v1",
+                                              "end_marker": "# wf-managed-end",
+                                              "lines": ["/.wf/.runtime/"]}}
             with contextlib.redirect_stdout(buffer):
-                code = install.run_upgrade(args, {"version": "0.1.5",
-                                                  "compatibility": {"rules_digest": "r"},
-                                                  "assets": []}, "c1")
+                code = install.run_upgrade(args, manifest, "c1")
             self.assertEqual(code, 0)
             output = buffer.getvalue()
             self.assertIn("预览指纹", output)
@@ -786,9 +961,7 @@ class TokenAndDispatchTest(unittest.TestCase):
             args.json = True
             buffer = io.StringIO()
             with contextlib.redirect_stdout(buffer):
-                code = install.run_upgrade(args, {"version": "0.1.5",
-                                                  "compatibility": {"rules_digest": "r"},
-                                                  "assets": []}, "c1")
+                code = install.run_upgrade(args, manifest, "c1")
             self.assertEqual(code, 0)
             payload = json.loads(buffer.getvalue())
             self.assertTrue(payload["facts"].get("preview_fingerprint"))

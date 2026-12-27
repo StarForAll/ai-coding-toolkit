@@ -23,7 +23,7 @@ from wflib import check, review, runs, tasks  # noqa: E402
 def _verification(**overrides):
     entry = {"id": "v1", "source": "existing_project",
              "established_by": {"kind": "project"},
-             "stored_in": {"kind": "project_file", "path": "docs/qa.md"},
+             "stored_in": {"kind": "project_file", "path": "docs/qa.md", "verification_id": "v1"},
              "consume_at": "check",
              "invocation": {"kind": "argv", "argv": ["python3", "-m", "pytest"], "cwd": "."}}
     entry.update(overrides)

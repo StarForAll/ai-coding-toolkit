@@ -91,17 +91,25 @@ class HostTempBridgeTest(unittest.TestCase):
     """命令私有 TMPDIR 之外的宿主根必须是有界、可信的临时目录。"""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="wf-host-tmp-")
-        self.addCleanup(self.tmp.cleanup)
-        self.host = Path(self.tmp.name)
         spec = importlib.util.spec_from_file_location("wf_fixture_scope_temp_guard",
                                                       FULL / "fixture_scope.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.scope = module
+        # fixture_scope 拒绝落在 HOME/REPO 内部的 WF_HOST_TMPDIR；当进程 TMPDIR
+        # 本身位于 HOME 内（如托管环境的私有 scratch）时，宿主根夹具改放到系统临时目录。
+        base = Path(tempfile.gettempdir()).resolve()
+        protected = (Path.home().resolve(), module.REPO.resolve())
+        if any(base == item or base in item.parents or item in base.parents
+               for item in protected):
+            base = Path("/tmp")
+        self.tmp = tempfile.TemporaryDirectory(prefix="wf-host-tmp-", dir=str(base))
+        self.addCleanup(self.tmp.cleanup)
+        self.host = Path(self.tmp.name)
 
     def test_recorded_host_root_is_bounded(self):
-        for value in ("/", str(FULL.parents[3]), str(self.host / "missing")):
+        for value in ("/", str(Path.home()), str(Path.home() / ".config"),
+                      str(FULL.parents[3]), str(self.host / "missing")):
             with self.subTest(value=value):
                 with mock.patch.dict(os.environ, {"WF_HOST_TMPDIR": value}):
                     with self.assertRaises(self.scope.FixtureError):

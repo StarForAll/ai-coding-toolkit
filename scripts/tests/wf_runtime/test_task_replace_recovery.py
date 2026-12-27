@@ -1544,7 +1544,9 @@ class TaskReplacePureUnitTest(unittest.TestCase):
             "pending_operation": {"operation": "task.replace", "action": action,
                                   "plan": {"segments": {}, "action_id": "a1"}},
         })
-        via_action = tasks_mod._replace_intent({"action": action})
+        via_action = tasks_mod._replace_intent({"action": action, "status": "archived",
+                                                   "terminal": "abnormal"})
+        self.assertIsNone(tasks_mod._replace_intent({"action": action}))
         self.assertIsNotNone(via_pending)
         self.assertIsNotNone(via_action)
         self.assertEqual(via_pending["inputs"], via_action["inputs"])

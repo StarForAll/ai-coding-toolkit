@@ -238,12 +238,9 @@ class UpgradeUnknownTokenTest(MultiRootHarness):
         code, payload, text = self._run(args)
         self.assertEqual(payload["code"], "WF_OK", text)
         preview = payload["facts"]["preview"]
-        self.assertEqual(sorted(preview["selected_paths"]),
-                         [f"{SHARED_ROOT}/{SKILL_REL}", f"{CLAUDE_ROOT}/{SKILL_REL}"] if
-                         f"{SHARED_ROOT}/{SKILL_REL}" < f"{CLAUDE_ROOT}/{SKILL_REL}" else
-                         [f"{CLAUDE_ROOT}/{SKILL_REL}", f"{SHARED_ROOT}/{SKILL_REL}"])
-        self.assertEqual({item["path"] for item in preview["before_states"]},
-                         {f"{CLAUDE_ROOT}/{SKILL_REL}", f"{SHARED_ROOT}/{SKILL_REL}"})
+        paths = {f"{CLAUDE_ROOT}/{SKILL_REL}", f"{SHARED_ROOT}/{SKILL_REL}", ".gitignore"}
+        self.assertEqual(preview["selected_paths"], sorted(paths))
+        self.assertEqual({item["path"] for item in preview["before_states"]}, paths)
         # 两处都是"冲突后按人决定保留" ⇒ 预览 risks 逐副本列出（不再合并成一条）
         self.assertEqual(sorted(preview["risks"]),
                          sorted([f"deviation kept: {SHARED_ROOT}/{SKILL_REL}",

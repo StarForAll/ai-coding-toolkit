@@ -1,19 +1,17 @@
 """task.replace 操作/决定身份、组合关系与升级生命周期回归（作者侧，全部经公开 CLI）。
 
-覆盖 0.0.97 审查六项反例的新契约：
+覆盖当前 task.replace 的关系、内容身份和恢复契约：
 - 两份合法预览不得交叉使用（换继任者/换内容/换关系快照）；
 - 撤回决定绑定当前未落地操作与继任者，旧轮次撤回不得撤回新一轮；
 - 正式替换首次执行必须具备完整关系预览身份，缺字段/漂移零写入拒绝并给重新预览出口；
 - 未完成替换占有的受控边提前拒绝其他合法操作，不能靠恢复重新引入已淘汰前置；
 - 未批准任务的预览与正式入口使用同一 PRD/object_digest 来源，草稿可直接补全执行；
-- 旧版在途替换按目标发行能力决定：无接管能力的目标仍阻止升级；声明接管能力的新发行允许安装并由运行时按事实接管。
 """
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,7 +27,6 @@ from wf_acceptance import harness as H, scenarios as S  # noqa: E402
 FILE = "src/calc.py"
 V_A = S.V_CALC_A
 V_B = S.V_CALC_B
-OLD = "99cdb50ea9cba4099a0d8c386420065891a1ed8b"
 
 
 def _deploy_mode():
@@ -384,14 +381,14 @@ class TaskReplaceIdentityTest(unittest.TestCase):
         self.assertEqual(cancel_draft.get("successor_id"), sid1)
         self.assertEqual(cancel_draft.get("operation_id"), op1)
         # 新契约：旧式只绑任务的撤回决定拒绝，零副作用
-        legacy = f".wf/.runtime/drafts/{t}/legacy-cancel.json"
-        S._write_json(p, legacy, [{
+        invalid = f".wf/.runtime/drafts/{t}/invalid-cancel.json"
+        S._write_json(p, invalid, [{
             "source": "human:tester", "at": "2026-12-25T00:00:00Z",
             "subject": f"撤回 {t}", "task": t, "choice": "撤回",
             "object_digest": "", "reason": "旧式撤回"}])
         before = _snap(p)
-        r_legacy = p.wf("task-replace", "--task", t, "--decision", legacy, expect=None)
-        self.assertEqual(r_legacy.code, "WF_RECORD_INVALID", r_legacy.text()[:500])
+        r_invalid = p.wf("task-replace", "--task", t, "--decision", invalid, expect=None)
+        self.assertEqual(r_invalid.code, "WF_RECORD_INVALID", r_invalid.text()[:500])
         self.assertEqual(_snap(p), before, "旧式撤回拒绝必须零副作用")
         # 绑定当前操作/继任者的撤回成功
         cancel1 = self._cancel_decision(p, t, sid1, op1)
@@ -532,59 +529,7 @@ class TaskReplaceIdentityTest(unittest.TestCase):
         self.assertEqual(p.wf("task-start", "--task", sid).code, "WF_OK")
         self.assertNotIn(a, _task(p, sid)["prerequisites"])
 
-    def test_legacy_run_mapping_claim_blocks_advance_and_takeover(self):
-        p = self._project("legacy-run")
-        rid = S._create_instance(p)
-        p.wf("run", "advance", "--run", rid)
-        t = S._cursor_task_id(p, rid)
-        S._instance_task_prd(p, t, "实例第一步", "在 src/calc.py 顶部补说明注释")
-        H.approve(p, t, draft_name="approve.json")
-        p.wf("task-start", "--task", t)
-        Path(p.root, FILE).write_text(V_A, encoding="utf-8")
-        cmd, _d, _rel, _pr = self._preview(p, t, "instance.json")
-        self._interrupt(p, cmd)
-        sid = _task(p, t)["successor_id"]
-        # 去掉固定关系/前态，模拟旧版 relation.run 缺失；task_map/cursor 仍指向 S
-        directory = S._u_task_directory(p, t)
-        path = Path(p.root, directory, "task.json")
-        record = json.loads(path.read_bytes())
-        for container in (record.get("pending_operation"), record):
-            action = (container or {}).get("action") if isinstance(container, dict) else None
-            inputs = (action or {}).get("inputs") if isinstance(action, dict) else None
-            if isinstance(inputs, dict):
-                inputs.pop("relation", None)
-                inputs.pop("prior_state", None)
-        path.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                        encoding="utf-8")
-        rel_run = f".wf/workflow-runs/{rid}.json"
-        run_before = S._read_json(p, rel_run)
-        blocked = p.wf("run", "advance", "--run", rid, expect=None)
-        self.assertEqual(blocked.code, "WF_ACTION_INCOMPLETE", blocked.text()[:600])
-        self.assertIn(t, blocked.next or "")
-        self.assertEqual(S._read_json(p, rel_run), run_before,
-                         "legacy run claim 拒绝必须不改实例游标/映射")
-        # 公开接管：按当前映射补 run 关系并完成
-        seed = S._replace_decision(p, t, name="takeover.json", touch_paths=[FILE])
-        pr = p.wf("task-replace", "--task", t, "--decision", seed, "--preview")
-        draft = dict(pr.fact("decision_draft") or {})
-        self.assertTrue(draft.get("legacy_takeover"), draft)
-        draft.update(source="human:tester", reason="按当前实例映射接管")
-        draft["disposition"] = S._v_disposition(pr)
-        S._write_json(p, seed, [draft])
-        done = p.wf("task-replace", "--task", t, "--decision", seed)
-        self.assertEqual(done.fact("successor"), sid)
-        self.assertEqual(_task(p, t).get("terminal"), "abnormal")
-        cursor = (p.wf("status", "--run", rid).facts.get("run") or {}).get("cursor") or {}
-        self.assertEqual(cursor.get("task_id"), sid)
 
-    def test_legacy_run_claim_missing_run_record_degrades_without_crash(self):
-        from wflib import tasks as tasks_mod
-        with tempfile.TemporaryDirectory(prefix="wf-legacy-run-missing-") as root:
-            Path(root, ".wf/workflow-runs").mkdir(parents=True)
-            task_rec = {"id": "t1", "successor_id": "s1", "run_id": "missing-run",
-                        "prerequisites": []}
-            self.assertIsNone(tasks_mod._legacy_run_claim(root, task_rec, "s1"),
-                              "读不出 run 记录时只读守卫按无占用降级，不得抛异常")
 
     # ------------------------------------------------------------ 未批准预览
     def test_unapproved_preview_round_trip_and_prd_change_invalidates(self):
@@ -786,109 +731,6 @@ class TaskReplaceIdentityTest(unittest.TestCase):
                          "撤回后 D 不得保留脱离的 S 边")
         self.assertEqual(sorted(_task(p, d)["prerequisites"]), sorted([t, rid]))
 
-    def test_multi_source_mixed_plan_and_pointer_shapes_frozen(self):
-        p = self._project("multi-mixed")
-        t1 = self._started(p, "来源一")
-        cmd, _d, _r, _pr = self._preview(p, t1, "t1.json")
-        self._interrupt(p, cmd)
-        s = _task(p, t1)["successor_id"]
-        t2 = self._started(p, "来源二")
-        directory = S._u_task_directory(p, s)
-        path = Path(p.root, directory, "task.json")
-        record = json.loads(path.read_bytes())
-        record["attribution"] = {"inherited": [{"source_task": t1}, {"source_task": t2}]}
-        path.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                        encoding="utf-8")
-        before = _snap(p)
-        r_bare = p.wf("task-replace", "--task", t1, expect=None)
-        self.assertEqual(r_bare.code, "WF_HISTORY_UNRESOLVED", r_bare.text()[:800])
-        self.assertEqual(r_bare.next, "inspect")
-        for source in (t1, t2):
-            seed = S._replace_decision(p, source, name=f"{source}-mixed-seed.json",
-                                       touch_paths=[FILE])
-            r_prev = p.wf("task-replace", "--task", source, "--decision", seed,
-                          "--preview", expect=None)
-            self.assertEqual(r_prev.code, "WF_HISTORY_UNRESOLVED", r_prev.text()[:800])
-            self.assertEqual(r_prev.next, "inspect")
-            r_formal = p.wf("task-replace", "--task", source, "--decision", seed, expect=None)
-            self.assertEqual(r_formal.code, "WF_HISTORY_UNRESOLVED", r_formal.text()[:800])
-            self.assertEqual(r_formal.next, "inspect")
-        r_start = p.wf("task-start", "--task", s, expect=None)
-        self.assertEqual(r_start.code, "WF_ACTION_INCOMPLETE", r_start.text()[:800])
-        self.assertEqual(r_start.next, "inspect")
-        rec = _task(p, t1)
-        cancel = self._cancel_decision(p, t1, rec["successor_id"],
-                                       (rec["pending_operation"]["action"] or {}).get("id"))
-        r_cancel = p.wf("task-replace", "--task", t1, "--decision", cancel, expect=None)
-        self.assertEqual(r_cancel.code, "WF_HISTORY_UNRESOLVED", r_cancel.text()[:800])
-        self.assertEqual(r_cancel.next, "inspect")
-        r_ar = p.wf("archive", "--task", t1, "--draft", expect=None)
-        self.assertEqual(r_ar.next, "inspect")
-        r_ab = p.wf("task-abandon", "--task", t1, "--draft", expect=None)
-        self.assertEqual(r_ab.next, "inspect")
-        view = p.wf("status", "--task", t1)
-        proj = (view.facts.get("task") or {}).get("pending_operation") or {}
-        self.assertTrue(proj.get("ambiguous"))
-        self.assertFalse(proj.get("cancel_available"))
-        self.assertNotIn("cancel_draft", proj)
-        self.assertEqual(_snap(p), before, "混合来源歧义必须全部零副作用冻结")
-
-        # 只有 successor_id + 旧暂停 action 的来源形状同样冻结
-        p2 = self._project("multi-pointer")
-        a = self._started(p2, "来源A")
-        b = self._started(p2, "来源B")
-        s2 = p2.wf("task-new", "--kind", "ordinary", "--title", "共同继任者二").fact("task_id")
-        directory2 = S._u_task_directory(p2, s2)
-        path2 = Path(p2.root, directory2, "task.json")
-        rec2 = json.loads(path2.read_bytes())
-        rec2["attribution"] = {"inherited": [{"source_task": a}, {"source_task": b}]}
-        path2.write_text(json.dumps(rec2, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                         encoding="utf-8")
-        a_dir = S._u_task_directory(p2, a)
-        a_path = Path(p2.root, a_dir, "task.json")
-        a_rec = json.loads(a_path.read_bytes())
-        a_rec["successor_id"] = s2
-        a_rec["action"] = {"kind": "task.pause", "id": "pause", "state": "done", "inputs": {}}
-        a_path.write_text(json.dumps(a_rec, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                          encoding="utf-8")
-        before2 = _snap(p2)
-        r_prev = p2.wf("task-replace", "--task", a, expect=None)
-        self.assertEqual(r_prev.code, "WF_HISTORY_UNRESOLVED", r_prev.text()[:800])
-        self.assertEqual(r_prev.next, "inspect")
-        r_start2 = p2.wf("task-start", "--task", s2, expect=None)
-        self.assertEqual(r_start2.code, "WF_ACTION_INCOMPLETE", r_start2.text()[:800])
-        self.assertEqual(r_start2.next, "inspect")
-        self.assertEqual(_snap(p2), before2, "指针形状歧义必须零副作用冻结")
-
-        # 一个源任务对应多个 S：不能把无法合成唯一意图当成普通无意图任务
-        p3 = self._project("multi-successors")
-        t = self._started(p3, "单一来源")
-        s1 = p3.wf("task-new", "--kind", "ordinary", "--title", "继任一").fact("task_id")
-        s2b = p3.wf("task-new", "--kind", "ordinary", "--title", "继任二").fact("task_id")
-        for sid in (s1, s2b):
-            directory = S._u_task_directory(p3, sid)
-            path = Path(p3.root, directory, "task.json")
-            rec = json.loads(path.read_bytes())
-            rec["attribution"] = {"inherited": [{"source_task": t}]}
-            path.write_text(json.dumps(rec, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                            encoding="utf-8")
-        before3 = _snap(p3)
-        view3 = p3.wf("status", "--task", t)
-        proj3 = (view3.facts.get("task") or {}).get("pending_operation") or {}
-        self.assertTrue(proj3.get("ambiguous"))
-        self.assertFalse(proj3.get("cancel_available"))
-        self.assertIn("多个继任者", view3.next or "")
-        rel_ab = f".wf/.runtime/drafts/{t}/abandon.json"
-        ab3 = p3.wf("task-abandon", "--task", t, "--draft", "--out", rel_ab, expect=None)
-        self.assertEqual(ab3.next, "inspect")
-        p3.fill_draft(rel_ab, "尝试放弃")
-        r_ab3 = p3.wf("task-abandon", "--task", t, "--decision", rel_ab, expect=None)
-        self.assertEqual(r_ab3.code, "WF_ACTION_INCOMPLETE", r_ab3.text()[:800])
-        self.assertEqual(r_ab3.next, "inspect")
-        r_start3 = p3.wf("task-start", "--task", s1, expect=None)
-        self.assertEqual(r_start3.code, "WF_ACTION_INCOMPLETE", r_start3.text()[:800])
-        self.assertEqual(r_start3.next, "inspect")
-        self.assertEqual(_snap(p3), before3, "一源多 S 歧义必须零副作用冻结")
 
     def test_rework_intent_blocks_check_and_dep_but_not_unrelated_tasks(self):
         p = self._project("rework-write-guard")
@@ -1507,7 +1349,7 @@ class TaskReplaceIdentityTest(unittest.TestCase):
         H.archive(p, rid)
         self.assertTrue(p.wf("task-reassess", "--task", d).fact("reassessed"))
 
-    def test_multiple_sources_same_successor_freeze_and_no_double_takeover(self):
+    def test_multiple_sources_same_successor_are_rejected(self):
         p = self._project("multi-source")
         t1 = self._started(p, "来源一")
         t2 = self._started(p, "来源二")
@@ -1526,14 +1368,59 @@ class TaskReplaceIdentityTest(unittest.TestCase):
             seed = S._replace_decision(p, source, name=f"{source}-seed.json", touch_paths=[FILE])
             r_prev = p.wf("task-replace", "--task", source, "--decision", seed,
                           "--preview", expect=None)
-            self.assertEqual(r_prev.code, "WF_HISTORY_UNRESOLVED", r_prev.text()[:800])
+            self.assertEqual(r_prev.code, "WF_RECORD_INVALID", r_prev.text()[:800])
             self.assertEqual(r_prev.next, "inspect")
             r_formal = p.wf("task-replace", "--task", source, "--decision", seed, expect=None)
-            self.assertEqual(r_formal.code, "WF_HISTORY_UNRESOLVED", r_formal.text()[:800])
+            self.assertEqual(r_formal.code, "WF_RECORD_INVALID", r_formal.text()[:800])
             self.assertEqual(r_formal.next, "inspect")
         self.assertEqual(_snap(p), before, "多来源歧义必须零副作用")
         self.assertNotEqual(_task(p, t1).get("status"), "archived")
         self.assertNotEqual(_task(p, t2).get("status"), "archived")
+
+    def test_incomplete_replace_shapes_are_rejected_without_writes(self):
+        p = self._project("incomplete-replace")
+        task_id = self._started(p)
+        cmd, _draft, _rel, _ = self._preview(p, task_id)
+        self._interrupt(p, cmd)
+        original = _task(p, task_id)
+        successor = original["successor_id"]
+        record_path = S._u_task_directory(p, task_id) + "/task.json"
+        unrelated = S._u_new_started(p, "独立任务", ["README.md"])
+        for defect in ("schema_version", "relation", "prior_state", "decisions",
+                       "segments", "action-only", "pointer-only", "inheritance-only"):
+            with self.subTest(defect=defect):
+                record = json.loads(json.dumps(original))
+                pending = record["pending_operation"]
+                if defect == "schema_version":
+                    record["schema_version"] = 1
+                elif defect == "segments":
+                    pending["plan"].pop("segments")
+                elif defect in ("action-only", "pointer-only", "inheritance-only"):
+                    record.pop("pending_operation")
+                    if defect != "action-only":
+                        record["action"] = None
+                    if defect == "inheritance-only":
+                        record["successor_id"] = None
+                else:
+                    pending["action"]["inputs"].pop(defect)
+                S._write_json(p, record_path, record)
+                before = _snap(p)
+                for invocation in (cmd + ("--preview",), cmd, ("task-replace", "--task", task_id)):
+                    result = p.wf(*invocation, expect="WF_RECORD_INVALID")
+                    self.assertIsNone(result.fact("decision_draft"))
+                    self.assertEqual(_snap(p), before)
+                blocked = p.wf("task-start", "--task", successor, expect="WF_RECORD_INVALID")
+                self.assertEqual(blocked.next, "inspect")
+                if defect not in ("schema_version", "inheritance-only"):
+                    p.wf("gate", "--task", task_id, "--due", "before_archive",
+                         expect="WF_RECORD_INVALID")
+                    entries = p.wf("ready").fact("tasks") or []
+                    entry = next(item for item in entries if item["id"] == task_id)
+                    self.assertIn("WF_RECORD_INVALID", entry["blockers"])
+                self.assertEqual(_snap(p), before)
+        p.wf("task-pause", "--task", unrelated, "--reason", "独立任务可推进")
+        S._write_json(p, record_path, original)
+        p.wf("task-replace", "--task", task_id)
 
     def test_dead_fixed_prerequisite_blocks_abandon_and_gives_exit(self):
         p = self._project("dead-prereq")
@@ -1625,132 +1512,7 @@ class TaskReplaceIdentityTest(unittest.TestCase):
         self.assertEqual(done.fact("successor"), sid)
         self.assertEqual(p.git("show", f"HEAD:{FILE}").stdout, V_B)
 
-    def test_installer_upgrade_prerequisite_version_gate(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "wf_install_identity_test", REPO / "docs/workflows/wf/payload/install.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with tempfile.TemporaryDirectory(prefix="wf-install-gate-") as root:
-            install_dir = Path(root, ".wf/install")
-            install_dir.mkdir(parents=True)
-            task_dir = Path(root, ".wf/tasks/t1")
-            task_dir.mkdir(parents=True)
-            legacy = {"id": "t1", "status": "in_progress", "paused": True,
-                      "pending_operation": {"operation": "task.replace",
-                                            "action": {"inputs": {"successor": "s1"}},
-                                            "plan": {"segments": {}}}}
-            (task_dir / "task.json").write_text(json.dumps(legacy), encoding="utf-8")
-            (install_dir / "installation.json").write_text(
-                json.dumps({"version": "0.0.96"}), encoding="utf-8")
-            problems, _wip = module.upgrade_prerequisites(root)
-            self.assertTrue(any(p.get("reason") == "pending task.replace intent is not consumable by this release"
-                                for p in problems), problems)
-            # 已升级到 0.0.97 的现场由运行时接管，不重复阻断升级
-            (install_dir / "installation.json").write_text(
-                json.dumps({"version": "0.0.97"}), encoding="utf-8")
-            problems2, _wip2 = module.upgrade_prerequisites(root)
-            self.assertFalse(any(p.get("reason") == "pending task.replace intent is not consumable by this release"
-                                 for p in problems2), problems2)
-            # action-only 0.0.96 在途意图同样不可消费
-            (install_dir / "installation.json").write_text(
-                json.dumps({"version": "0.0.96"}), encoding="utf-8")
-            action_only = {"id": "t1", "status": "in_progress", "paused": True,
-                           "action": {"kind": "task.replace", "state": "applying",
-                                      "inputs": {"successor": "s1"}}}
-            (task_dir / "task.json").write_text(json.dumps(action_only), encoding="utf-8")
-            problems3, _wip3 = module.upgrade_prerequisites(root)
-            item = next((p for p in problems3
-                         if p.get("reason") == "pending task.replace intent is not consumable by this release"),
-                        None)
-            self.assertTrue(item, problems3)
-            self.assertIn("relation", item.get("missing") or [])
-            self.assertIn("prior_state", item.get("missing") or [])
-            self.assertIn("pending_operation.plan.segments", item.get("missing") or [])
-            # 旧版 pause 覆盖 action 后只剩 successor_id/S 继承关系：升级前仍须阻断
-            orphan = {"id": "t1", "status": "in_progress", "paused": True,
-                      "successor_id": "s1",
-                      "action": {"kind": "task.pause", "state": "applying", "inputs": {}}}
-            (task_dir / "task.json").write_text(json.dumps(orphan), encoding="utf-8")
-            problems4, _wip4 = module.upgrade_prerequisites(root)
-            item4 = next((p for p in problems4
-                          if p.get("reason") == "pending task.replace intent is not consumable by this release"),
-                         None)
-            self.assertTrue(item4, problems4)
-            self.assertEqual(item4.get("successor"), "s1")
-            self.assertIn("replace_intent", item4.get("missing") or [])
-            # S 的继承来源足以反查活动源任务，即使源记录没有 successor_id
-            source = {"id": "t1", "status": "in_progress", "paused": True,
-                      "action": {"kind": "task.pause", "state": "applying", "inputs": {}}}
-            (task_dir / "task.json").write_text(json.dumps(source), encoding="utf-8")
-            successor_dir = Path(root, ".wf/tasks/s1-task")
-            successor_dir.mkdir(parents=True)
-            (successor_dir / "task.json").write_text(json.dumps({
-                "id": "s1", "status": "not_started",
-                "attribution": {"inherited": [{"source_task": "t1"}]},
-            }), encoding="utf-8")
-            problems5, _wip5 = module.upgrade_prerequisites(root)
-            item5 = next((p for p in problems5
-                          if p.get("reason") == "pending task.replace intent is not consumable by this release"),
-                         None)
-            self.assertTrue(item5, problems5)
-            self.assertEqual(item5.get("task"), "t1")
-            self.assertEqual(item5.get("successor"), "s1")
-            # 目标发行声明接管能力后，同一旧现场允许安装并由运行时接管
-            capable = {"version": "0.0.97",
-                       "features": {"legacy_replace_takeover": True}}
-            problems6, _wip6 = module.upgrade_prerequisites(root, capable)
-            self.assertFalse(any(p.get("reason") == "pending task.replace intent is not consumable by this release"
-                                 for p in problems6), problems6)
 
-    def test_legacy_action_only_takeover(self):
-        with tempfile.TemporaryDirectory(prefix="wf-tr-action-only-") as root:
-            p = self._old_project(root)
-            t = self._started(p)
-            cmd, _draft, _rel, _pr = self._preview(p, t, "old.json")
-            self._interrupt(p, cmd)
-            sid = _task(p, t)["successor_id"]
-            pending = _task(p, t)["pending_operation"]
-            action = pending["action"]
-            p.wf("task-pause", "--task", t, "--reason", "准备升级")
-            directory = S._u_task_directory(p, t)
-            path = Path(p.root, directory, "task.json")
-            record = json.loads(path.read_bytes())
-            record["pending_operation"] = None
-            record["action"] = action
-            path.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                            encoding="utf-8")
-            H.upgrade_project(p, "dev")
-            view = p.wf("status", "--task", t)
-            self.assertIn("inspect", view.next or "")
-            seed = S._replace_decision(p, t, name="takeover-seed.json", touch_paths=[FILE])
-            cmd_t = ("task-replace", "--task", t, "--decision", seed)
-            pr = p.wf(*cmd_t, "--preview")
-            draft = dict(pr.fact("decision_draft") or {})
-            self.assertTrue(draft.get("legacy_takeover"))
-            self.assertIsNone(pr.fact("cancel_draft"))
-            draft.update(source="human:tester", reason="接管 action-only 旧意图")
-            draft["disposition"] = S._v_disposition(pr)
-            S._write_json(p, seed, [draft])
-            hook = self._hook_fail(p)
-            try:
-                failed = p.wf(*cmd_t, expect="WF_PERSISTENCE_FAILED")
-            finally:
-                hook.unlink()
-            mid = _task(p, t)
-            mid_inputs = ((mid.get("pending_operation") or {}).get("action") or {}).get("inputs") or {}
-            self.assertIsNone(mid_inputs.get("prior_state"), "接管不得伪造 prior_state")
-            self.assertTrue(mid_inputs.get("legacy_takeover"), "接管意图必须标记 legacy_takeover")
-            self.assertTrue((mid.get("legacy_pending_operation") or [{}])[0].get("action"),
-                            "action-only 接管必须保留原始 task.action")
-            done = p.wf(*cmd_t, expect=None)
-            self.assertEqual(done.code, "WF_OK", done.text()[:800])
-            self.assertEqual(done.fact("successor"), sid)
-            rec = _task(p, t)
-            self.assertEqual(rec.get("terminal"), "abnormal")
-            legacy = rec.get("legacy_pending_operation") or []
-            self.assertTrue(legacy and isinstance(legacy[0].get("action"), dict),
-                            "action-only 接管必须保留原始 task.action")
 
     def test_status_and_draft_exits_share_replace_blockers(self):
         p = self._project("exit-blockers")
@@ -1849,14 +1611,14 @@ class TaskReplaceIdentityTest(unittest.TestCase):
         t = self._started(p)
         cmd, _d, _r, _pr = self._preview(p, t, "t.json")
         self._interrupt(p, cmd)
-        legacy = f".wf/.runtime/drafts/{t}/legacy-cancel.json"
-        S._write_json(p, legacy, [{
+        invalid = f".wf/.runtime/drafts/{t}/invalid-cancel.json"
+        S._write_json(p, invalid, [{
             "source": "human:tester", "at": "2026-12-25T00:00:00Z",
             "subject": f"撤回 {t}", "task": t, "choice": "撤回",
             "object_digest": "", "reason": "旧式撤回",
         }])
         before = _snap(p)
-        r = p.wf("task-replace", "--task", t, "--decision", legacy, expect=None)
+        r = p.wf("task-replace", "--task", t, "--decision", invalid, expect=None)
         self.assertEqual(r.code, "WF_RECORD_INVALID", r.text()[:600])
         self.assertEqual(r.next, f"status --task {t}")
         self.assertNotIn("--preview", r.next or "")
@@ -2016,277 +1778,9 @@ class TaskReplaceIdentityTest(unittest.TestCase):
         self.assertEqual(r.code, "WF_OK", r.text()[:600])
         self.assertEqual(_task(p, pre).get("status"), "not_started")
 
-    def test_legacy_relation_missing_dead_prereq_status_no_loop(self):
-        p = self._project("legacy-dead-prereq")
-        pre = S._u_new_started(p, "前置模块", ["src/pre.py"])
-        t = self._started(p)
-        p.wf("dep", "add", "--task", t, "--prereq", pre)
-        cmd, _draft, rel, _pr = self._preview(p, t, "t.json")
-        self._interrupt(p, cmd)
-        self._archive_abnormal_fixture(p, pre)
-        # 模拟旧版 relation-missing 意图（去掉固定关系与前态）
-        directory = S._u_task_directory(p, t)
-        path = Path(p.root, directory, "task.json")
-        record = json.loads(path.read_bytes())
-        for container in (record.get("pending_operation"), record):
-            action = (container or {}).get("action") if isinstance(container, dict) else None
-            inputs = (action or {}).get("inputs") if isinstance(action, dict) else None
-            if isinstance(inputs, dict):
-                inputs.pop("relation", None)
-                inputs.pop("prior_state", None)
-        path.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                        encoding="utf-8")
-        view = p.wf("status", "--task", t)
-        proj = (view.facts.get("task") or {}).get("pending_operation") or {}
-        self.assertIn(pre, [item.get("task") for item in proj.get("dead_prerequisites") or []])
-        self.assertIn("inspect", view.next or "")
-        self.assertIn("固定前置", view.next or "")
-        self.assertNotIn("--preview --decision", view.next or "")
-        pr = p.wf("task-replace", "--task", t, "--decision", rel, "--preview", expect=None)
-        self.assertEqual(pr.code, "WF_SEMANTIC_DECISION", pr.text()[:500])
 
-    def test_legacy_s_only_prereq_abandon_blocked(self):
-        p = self._project("legacy-s-only-prereq")
-        pre = S._u_new_started(p, "T 前置", ["src/pre.py"])
-        t = self._started(p)
-        p.wf("dep", "add", "--task", t, "--prereq", pre)
-        cmd, _draft, _rel, _pr = self._preview(p, t, "t.json")
-        self._interrupt(p, cmd)
-        sid = _task(p, t)["successor_id"]
-        s_only = S._u_new_started(p, "S 专属前置", ["src/s_only.py"])
-        # 模拟旧版本期间对 S 的额外固定前置（公开 dep 现在会被守卫拒绝）
-        self._set_prereqs_fixture(p, sid, list(_task(p, sid)["prerequisites"]) + [s_only])
-        directory = S._u_task_directory(p, t)
-        path = Path(p.root, directory, "task.json")
-        record = json.loads(path.read_bytes())
-        for container in (record.get("pending_operation"), record):
-            action = (container or {}).get("action") if isinstance(container, dict) else None
-            inputs = (action or {}).get("inputs") if isinstance(action, dict) else None
-            if isinstance(inputs, dict):
-                inputs.pop("relation", None)
-                inputs.pop("prior_state", None)
-        path.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                        encoding="utf-8")
-        rel_ab = f".wf/.runtime/drafts/{s_only}/abandon.json"
-        p.wf("task-abandon", "--task", s_only, "--draft", "--out", rel_ab)
-        p.fill_draft(rel_ab, "放弃 S 专属前置")
-        before = _snap(p)
-        r = p.wf("task-abandon", "--task", s_only, "--decision", rel_ab, expect=None)
-        self.assertEqual(r.code, "WF_ACTION_INCOMPLETE", r.text()[:600])
-        self.assertIn(t, r.next or "")
-        self.assertEqual(_snap(p), before, "legacy S 专属固定前置放弃拒绝必须零副作用")
 
-    # ------------------------------------------------------------ 升级生命周期
-    def _old_project(self, root):
-        src = Path(root, "old")
-        def git(*args):
-            return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
-        git("clone", "--quiet", "--no-hardlinks", "--no-checkout", str(REPO), str(src))
-        git("-C", str(src), "switch", "--detach", OLD)
-        ref = "wf-v0.0.96"
-        if not git("-C", str(src), "tag", "--list", ref):
-            git("-C", str(src), "tag", ref, OLD)
-        current = H.RELEASE_ROOT
-        H.RELEASE_ROOT = str(src / "docs/workflows/wf-release")
-        try:
-            return S._bootstrap_ready_project(H.Environment(root=root, deploy="release"), "sample")
-        finally:
-            H.RELEASE_ROOT = current
 
-    def _upgrade_preview(self, p, source, ref):
-        install = os.path.join(source, "install.py")
-        base = [sys.executable, install, "--target", p.root, "--source", source,
-                "--release-ref", ref, "--upgrade", "--json"]
-        return p.run_tool(base)
-
-    def test_upgrade_capable_target_allows_legacy_pending_plan(self):
-        with tempfile.TemporaryDirectory(prefix="wf-tr-old-") as root:
-            p = self._old_project(root)
-            t = self._started(p)
-            cmd, _d, _r, _pr = self._preview(p, t, "old.json")
-            self._interrupt(p, cmd)
-            p.wf("task-pause", "--task", t, "--reason", "准备升级")
-            sid = _task(p, t)["successor_id"]
-            # 目标发行声明了 legacy_replace_takeover：允许安装，由运行时接管
-            H.upgrade_project(p, "dev")
-            view = p.wf("status", "--task", t)
-            proj = (view.facts.get("task") or {}).get("pending_operation") or {}
-            self.assertEqual(proj.get("successor"), sid)
-            self.assertEqual(p.wf("status", "--task", t).code, "WF_OK")
-
-    def test_real_096_published_before_successor_pointer_takeover(self):
-        with tempfile.TemporaryDirectory(prefix="wf-tr-before-pointer-") as root:
-            p = self._old_project(root)
-            t = self._started(p)
-            dep = S._u_new_started(p, "下游任务", ["README.md"])
-            p.wf("dep", "add", "--task", dep, "--prereq", t)
-            cmd, _d, _r, _pr = self._preview(p, t, "old.json")
-            lib = Path(p.root, ".wf/lib/wflib/tasks.py")
-            raw = lib.read_text()
-            anchor = ('        task["successor_id"] = successor_id\n'
-                      '        task = dict(task, action=action)')
-            at = raw.index(anchor, raw.index("def cmd_task_replace("))
-            lib.write_text(raw[:at] + '        __import__("os")._exit(97)\n' + raw[at:])
-            try:
-                r = p.wf(*cmd, expect=None)
-                self.assertEqual(r.returncode, 97)
-            finally:
-                lib.write_text(raw)
-            rec = _task(p, t)
-            sid = _task(p, dep)["prerequisites"][0]
-            self.assertIsNone(rec.get("successor_id"))
-            self.assertEqual(_task(p, dep)["prerequisites"], [sid])
-            self.assertEqual(p.wf("task-pause", "--task", t, "--reason", "准备升级").code, "WF_OK")
-            H.upgrade_project(p, "dev")
-            view = p.wf("status", "--task", t)
-            proj = (view.facts.get("task") or {}).get("pending_operation") or {}
-            self.assertEqual(proj.get("successor"), sid)
-            self.assertIn("inspect", view.next or "")
-            r_start = p.wf("task-start", "--task", sid, expect=None)
-            self.assertEqual(r_start.code, "WF_ACTION_INCOMPLETE", r_start.text()[:800])
-            self.assertEqual(r_start.next, f"status --task {t}")
-            self.assertEqual(p.wf("status", "--task", t).code, "WF_OK")
-            before_dep = _snap(p)
-            r_dep = p.wf("dep", "rm", "--task", dep, "--prereq", sid, expect=None)
-            self.assertEqual(r_dep.code, "WF_ACTION_INCOMPLETE", r_dep.text()[:800])
-            self.assertEqual(r_dep.next, f"status --task {t}")
-            self.assertEqual(_task(p, dep)["prerequisites"], [sid],
-                             "旧版已重连的 D→S 边必须被占用守卫保护")
-            self.assertEqual(_snap(p), before_dep)
-            seed = S._replace_decision(p, t, name="takeover-seed.json", touch_paths=[FILE])
-            pr = p.wf("task-replace", "--task", t, "--decision", seed, "--preview")
-            draft = dict(pr.fact("decision_draft") or {})
-            self.assertTrue(draft.get("legacy_takeover"), draft)
-            draft.update(source="human:tester", reason="按 S 继承来源接管")
-            draft["disposition"] = S._v_disposition(pr)
-            S._write_json(p, seed, [draft])
-            done = p.wf("task-replace", "--task", t, "--decision", seed)
-            self.assertEqual(done.fact("successor"), sid)
-            self.assertEqual(_task(p, t).get("terminal"), "abnormal")
-            self.assertEqual(_task(p, dep)["prerequisites"], [sid],
-                             "接管后不得丢失已重连下游")
-            S._tr_s_prd(p, sid, [FILE])
-            H.approve(p, sid)
-            self.assertEqual(p.wf("task-start", "--task", sid).code, "WF_OK")
-
-    def test_legacy_landed_takeover_returns_inspect_not_crash(self):
-        with tempfile.TemporaryDirectory(prefix="wf-tr-landed-") as root:
-            p = self._old_project(root)
-            t = self._started(p)
-            cmd, _d, _r, _pr = self._preview(p, t, "old.json")
-            lib = Path(p.root, ".wf/lib/wflib/tasks.py")
-            raw = lib.read_text()
-            anchor = '        task = _reload_after_git(ctx, task_id, path, task.get("revision"))'
-            fn = raw.index("def _apply_abandon(")
-            at = raw.index(anchor, fn)
-            lib.write_text(raw[:at] + '        __import__("os")._exit(98)\n' + raw[at:])
-            try:
-                r = p.wf(*cmd, expect=None)
-                self.assertEqual(r.returncode, 98)
-            finally:
-                lib.write_text(raw)
-            self.assertEqual(p.git("show", f"HEAD:{FILE}").stdout, V_A)
-            self.assertNotEqual(_task(p, t).get("status"), "archived")
-            p.wf("task-pause", "--task", t, "--reason", "准备升级")
-            H.upgrade_project(p, "dev")
-            seed = S._replace_decision(p, t, name="takeover-seed.json", touch_paths=[FILE])
-            before = _snap(p)
-            pr = p.wf("task-replace", "--task", t, "--decision", seed, "--preview", expect=None)
-            self.assertEqual(pr.code, "WF_ACTION_INCOMPLETE", pr.text()[:800])
-            self.assertEqual(pr.fact("landing_state"), "landed")
-            self.assertEqual(pr.next, f"status --task {t}")
-            self.assertEqual(p.wf("status", "--task", t).code, "WF_OK")
-            self.assertEqual(_snap(p), before, "已落地旧计划接管预览拒绝必须零副作用")
-
-    def test_real_096_pause_covered_action_only_upgrade_and_takeover(self):
-        with tempfile.TemporaryDirectory(prefix="wf-tr-action-published-") as root:
-            p = self._old_project(root)
-            t = self._started(p)
-            dep = S._u_new_started(p, "下游任务", ["README.md"])
-            p.wf("dep", "add", "--task", dep, "--prereq", t)
-            cmd, _d, _r, _pr = self._preview(p, t, "old.json")
-            lib = Path(p.root, ".wf/lib/wflib/tasks.py")
-            raw = lib.read_text()
-            start_fn = raw.index("def cmd_task_replace(")
-            anchor = ("            payload, replace_lock = _apply_abandon(ctx, task_id, task, path, "
-                      "list(decisions),")
-            at = raw.index(anchor, start_fn)
-            lib.write_text(raw[:at] + '            __import__("os")._exit(99)\n' + raw[at:])
-            try:
-                r = p.wf(*cmd, expect=None)
-                self.assertEqual(r.returncode, 99)
-            finally:
-                lib.write_text(raw)
-            rec = _task(p, t)
-            sid = rec["successor_id"]
-            self.assertEqual(rec["action"]["kind"], "task.replace")
-            self.assertFalse(rec.get("pending_operation"))
-            self.assertEqual(_task(p, dep)["prerequisites"], [sid])
-            # 旧版真实 task-pause 覆盖 action.kind，但 successor_id 与下游重连仍在
-            self.assertEqual(p.wf("task-pause", "--task", t, "--reason", "准备升级").code, "WF_OK")
-            rec = _task(p, t)
-            self.assertEqual(rec["action"]["kind"], "task.pause")
-            self.assertEqual(rec["successor_id"], sid)
-            H.upgrade_project(p, "dev")
-            view = p.wf("status", "--task", t)
-            proj = (view.facts.get("task") or {}).get("pending_operation") or {}
-            self.assertEqual(proj.get("successor"), sid)
-            self.assertIn("inspect", view.next or "")
-            r_start = p.wf("task-start", "--task", sid, expect=None)
-            self.assertEqual(r_start.code, "WF_ACTION_INCOMPLETE", r_start.text()[:800])
-            self.assertIn(t, r_start.next or "")
-            seed = S._replace_decision(p, t, name="takeover-seed.json", touch_paths=[FILE])
-            pr = p.wf("task-replace", "--task", t, "--decision", seed, "--preview")
-            draft = dict(pr.fact("decision_draft") or {})
-            self.assertTrue(draft.get("legacy_takeover"), draft)
-            draft.update(source="human:tester", reason="人确认接管旧版已发布替换")
-            draft["disposition"] = S._v_disposition(pr)
-            S._write_json(p, seed, [draft])
-            done = p.wf("task-replace", "--task", t, "--decision", seed)
-            self.assertEqual(done.fact("successor"), sid)
-            self.assertEqual(_task(p, t).get("terminal"), "abnormal")
-            self.assertTrue(_task(p, t).get("legacy_pending_operation"))
-            # 接管后继任者可独立批准并开工
-            S._tr_s_prd(p, sid, [FILE])
-            H.approve(p, sid)
-            self.assertEqual(p.wf("task-start", "--task", sid).code, "WF_OK")
-
-    def test_legacy_takeover_after_upgrade(self):
-        with tempfile.TemporaryDirectory(prefix="wf-tr-legacy-") as root:
-            p = self._old_project(root)
-            t = self._started(p)
-            cmd, d, rel, _pr = self._preview(p, t, "old.json")
-            self._interrupt(p, cmd)
-            p.wf("task-pause", "--task", t, "--reason", "准备升级")
-            sid = _task(p, t)["successor_id"]
-            H.upgrade_project(p, "dev")
-            # 状态不得再推荐必然失败的原样重入
-            view = p.wf("status", "--task", t)
-            self.assertNotIn(f"task-replace --task {t}`", view.next or "",
-                             f"旧残缺意图不得形成 status→retry→status：{view.next}")
-            r_start = p.wf("task-start", "--task", sid, expect=None)
-            self.assertEqual(r_start.code, "WF_ACTION_INCOMPLETE", r_start.text()[:800])
-            self.assertEqual(r_start.next, f"status --task {t}")
-            self.assertEqual(p.wf("status", "--task", t).code, "WF_OK")
-            # 用公开预览生成接管决定（基于当前可观察关系，不伪造 prior_state）
-            seed = S._replace_decision(p, t, name="takeover-seed.json", touch_paths=[FILE])
-            cmd_t = ("task-replace", "--task", t, "--decision", seed)
-            pr = p.wf(*cmd_t, "--preview")
-            self.assertIsNone(pr.fact("cancel_draft"),
-                              "旧意图接管预览不得输出不可执行的撤回草稿")
-            draft = dict(pr.fact("decision_draft") or {})
-            self.assertTrue(draft.get("legacy_takeover"), f"接管预览必须显式标记：{draft}")
-            draft.update(source="human:tester", reason="人确认按当前可观察关系接管")
-            draft["disposition"] = S._v_disposition(pr)
-            S._write_json(p, seed, [draft])
-            done = p.wf(*cmd_t, expect=None)
-            self.assertEqual(done.code, "WF_OK", f"已升级现场必须有可执行接管路径：{done.text()[:800]}")
-            self.assertEqual(done.fact("successor"), sid)
-            self.assertEqual(_task(p, t).get("terminal"), "abnormal")
-            self.assertTrue(_task(p, t).get("legacy_pending_operation"),
-                            "接管必须保留原始待办记录")
-            self.assertEqual(_task(p, sid).get("attribution", {}).get("inherited", [])[0]
-                             .get("source_task"), t)
 
 
 if __name__ == "__main__":

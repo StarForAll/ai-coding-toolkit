@@ -100,7 +100,7 @@ class RuntimeGuidanceTest(unittest.TestCase):
     def test_session_flow_names_the_project_script_as_the_authoritative_entry(self):
         self.assertIn(".wf/bin/wf.py", self.session)
         self.assertIn("项目控制流照常可用", self.session)
-        self.assertIn("系统 `wf` 只是转发便利", self.session)
+        self.assertIn("存在时的便捷转发", self.session)
         self.assertNotIn("日常命令优先用系统级", self.session)
         self.assertNotIn("系统 `wf` 是统一入口", self.session)
 

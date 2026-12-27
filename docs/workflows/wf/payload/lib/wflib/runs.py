@@ -695,7 +695,7 @@ def _verification_problems(verification, where, step_id, order, action_order):
     # 落点 id 是 plan 侧唯一引用，必须是字符串；数值等坏形状在定义入口拒绝，
     # 否则定义/批准/Check 三处各自解释（r10 审查 #34）。
     landing = stored.get("verification_id")
-    if landing is not None and (not isinstance(landing, str) or not landing):
+    if landing is not None and (not isinstance(landing, str) or not landing.strip()):
         problems.append(_problem(3, "stored_in.verification_id must be a non-empty string",
                                  where, got=landing))
     return problems
@@ -2125,14 +2125,14 @@ def step_contract(doc, step, *, run_id, run, workflow_id):
             continue
         entry = {"id": item.get("id"), "source": item.get("source"),
                  "consume_at": item.get("consume_at")}
-        # 验证来源的身份必须随契约一起落进任务记录：Check 要在**已批准 plan** 里解析
-        # `stored_in.verification_id` 与 `consume_at`。只留 id 会让"同名不同消费时点"的
-        # 声明通过契约核对（2026-11-28 外审 A1-1）。R12（2026-12-12）：缺这两项的契约在
-        # Check 侧直接拒绝（不再"按声明 id 消费"），所以这里不再需要 legacy 分支。
+        # 定义已通过校验。外部来源可省略落点 id，在落盘前把定义缺省解析为显式 id。
         if isinstance(item.get("established_by"), dict):
             entry["established_by"] = dict(item["established_by"])
         if isinstance(item.get("stored_in"), dict):
-            entry["stored_in"] = dict(item["stored_in"])
+            stored = dict(item["stored_in"])
+            if stored.get("kind") in ("project_file", "step_output") and stored.get("verification_id") is None:
+                stored["verification_id"] = item["id"]
+            entry["stored_in"] = stored
         verifications.append(entry)
     acceptance = [dict(item) if isinstance(item, dict) else item
                   for item in step.get("acceptance") or []]
@@ -5724,7 +5724,7 @@ def _closing_ref_problem(ctx, item):
     换一个检出（干净克隆、另一台机器）也能按同一份快照核对。0.0.80 的 `closing.objects`
     写的是 `tasks.task_dir` 返回的本机绝对路径、摘要为 `null`，那份"完成"在别处不可证
     （复现的 K04/K05D）。当前 schema 的终态记录缺 `closing.objects` 时按记录缺口报告，
-    不再按旧记录推断责任；旧 schema 记录按 D1 只读 legacy。
+    结案入口按当前 schema 核对记录，不从残缺引用推断责任。
     """
     relative = item.get("record")
     digest = item.get("record_digest")

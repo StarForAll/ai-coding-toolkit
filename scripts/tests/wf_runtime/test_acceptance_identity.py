@@ -561,8 +561,8 @@ class BindingMatrixTest(unittest.TestCase):
             "step": {"acceptance": [{"id": "sa1", "statement": "x", "verification_ids": []}]},
             "human_points": [{"id": "h1"}],
             "actions": [{"id": "act1", "human_points": [{"id": "h2"}]}],
-            "verifications": [{"id": "v1", "stored_in": {"kind": "task_plan",
-                                                         "verification_id": "pv1"}}],
+            "verifications": [{"id": "v1", "consume_at": "check",
+                               "stored_in": {"kind": "task_plan", "verification_id": "pv1"}}],
         }
         self.assertEqual(tasks.human_object_ids(plan, execution),
                          ["act1", "d1", "h1", "h2", "m1", "sa1"])
@@ -591,7 +591,8 @@ class BindingMatrixTest(unittest.TestCase):
                                        "choices": ["passed"]}],
                      "actions": []}
         task = {"id": "T", "plan": plan, "execution": execution}
-        decision = dict(_decision("csv review"), choice="passed")
+        decision = _decision("csv review")
+        del decision["object_digest"]
         contract = check.check_step_contract(None, task, plan, [decision])
         kinds = [item["kind"] for item in contract["problems"]]
         self.assertIn("missing_human_points", kinds)

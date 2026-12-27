@@ -684,6 +684,9 @@ def cmd_status(ctx, args):
                         tasks_mod.pending_operation_next(task, _short_pending_proj)
                         if _short_pending_proj else None)
                     _short_next = (archive_pending_next(ctx, task)
+                                   or (_short_pending_next if
+                                       (_short_pending_proj or {}).get("operation") == "spec.update"
+                                       or (_short_pending_proj or {}).get("record_problem") else None)
                                    or finish_check_stale_next(task, short_scope)
                                    or _short_pending_next
                                    or tasks_mod.terminal_next(ctx, task)
@@ -825,6 +828,8 @@ def cmd_status(ctx, args):
         or _terminal_next \
         or _mapping_next \
         or run_next \
+        or (_pending_op_next if (_pending_op_projection or {}).get("operation") == "spec.update"
+            or (_pending_op_projection or {}).get("record_problem") else None) \
         or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
         or _pending_op_next \
         or _rework_next \
@@ -1876,7 +1881,8 @@ def cmd_ready(ctx, args):
         if task.get("paused") or task.get("suspended"):
             blockers.append("paused")
         _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
-        _pending_next = None
+        if _pending_op and _pending_op.get("record_problem"):
+            blockers.append("WF_RECORD_INVALID")
         if _pending_op and _pending_op.get("operation") == "spec.update":
             blockers.append("WF_ACTION_INCOMPLETE")
             _pending_next = tasks_mod.pending_operation_next(task, _pending_op)
@@ -2559,6 +2565,8 @@ COMMAND_HELP = {
                                      "触及批准面的外部提交也给出 `commit`/`diff_digest` 与提交后通过的验证候选（`v:<id>`）。"
                                      "不落盘、不要求写入范围；与 --review-notes-draft 互斥",
                  "--decision": "可选：决定文件（数组，每条满足必填字段；`source`/`quote` 可选留痕）。"
+                               "步骤动作结果和步骤内人判答复须带当前 `plan_version` 或批准决定的 `object_digest`，"
+                               "非空绑定均须匹配。可从 `task-check --decision-draft` 的 facts 取当前 `plan_version`。"
                                "**外部提交影响核对**：条目带 `choice=已核对无影响`、"
                                "`commit`（全长）、`diff_digest`（`sha256(git show --format= --no-color --patch --no-ext-diff --no-textconv --root <commit>)`）、"
                                "`evidence_refs:[\"v:<id>\"]`（该运行须在提交之后、当前内容上通过）、当前 `plan_version`；`source` 可为 `ai:<来源>`（证据成立即生效）或 `human:<来源>`（人签）。"
@@ -3056,7 +3064,7 @@ COMMAND_HELP = {
                          "disposition": "有未提交改动时必填：原样用 --preview 的 disposition_draft"
                                         "（{preview_digest, contents, changes}，只改 action/reason）。"
                                         "正式入口只核预览时的内容身份，不按当前工作树重新生成；缺失在创建继任者前拒绝",
-                         "后续条目": "只接受首条替换决定：给出 commit 授权条目即 WF_RECORD_INVALID；disposition 的 commit 去向由去向里的内容身份授权提交。正式首次执行必须具备完整关系预览身份：successor_id/expected_downstream/expected_prerequisites/relation_digest 缺一不可，缺字段或与锁内候选不一致报 WF_PREVIEW_STALE 零写入并给重新 --preview 出口；successor_id 已被其他任务占用报 WF_TARGET_COLLISION（不冒用既有任务）。中断后可直接 task-replace --task <id> 续做；未落地（not_landed）内容变化须重新 --preview 取得带 operation_id 的草稿，新决定必须绑定当前操作、固定继任者与关系快照，不同预览不得交叉使用；未落地期间 T/S 上的 archive/task-abandon 在入口检查前即按 WF_ACTION_INCOMPLETE 拒绝（→ task-replace），普通任务 stop 同拒；实例内 stop 仍按实例语义拒绝，防止覆盖固定恢复意图；未落地时可另用 choice=撤回/cancel 且带当前 successor_id/operation_id 的决定撤回，S 保留为独立任务，已落地/已归档拒绝。旧版本（0.0.96 及更早）留下的缺关系/前态在途意图（含只留下 task.action 的 action-only 旧意图）须由人用带 legacy_takeover 的新预览决定接管（保留原记录、不猜历史授权），其撤回入口明确不可用；升级前旧版本不能安全撤回：有计划/动作的现场应先在旧版本完成，无法完成的按安装器回执保留现场并由新版本按 legacy_takeover 接管；已产生 S/继承关系的孤儿现场由安装器阻断并给保留现场边界",
+                         "后续条目": "只接受首条替换决定：给出 commit 授权条目即 WF_RECORD_INVALID；disposition 的 commit 去向由去向里的内容身份授权提交。正式首次执行必须具备完整关系预览身份：successor_id/expected_downstream/expected_prerequisites/relation_digest 缺一不可，缺字段或与锁内候选不一致报 WF_PREVIEW_STALE 零写入并给重新 --preview 出口；successor_id 已被其他任务占用报 WF_TARGET_COLLISION（不冒用既有任务）。中断后可直接 task-replace --task <id> 续做；未落地（not_landed）内容变化须重新 --preview 取得带 operation_id 的草稿，新决定必须绑定当前操作、固定继任者与关系快照，不同预览不得交叉使用；未落地期间 T/S 上的 archive/task-abandon 在入口检查前即按 WF_ACTION_INCOMPLETE 拒绝（→ task-replace），普通任务 stop 同拒；实例内 stop 仍按实例语义拒绝，防止覆盖固定恢复意图；未落地时可另用 choice=撤回/cancel 且带当前 successor_id/operation_id 的决定撤回，S 保留为独立任务，已落地/已归档拒绝。当前记录缺少固定关系或前态时按 WF_RECORD_INVALID 拒绝，指向 inspect 与当前任务重建，不推断历史关系或授权",
                          "reason": "为什么替换、继承范围与后继承接方式"}},
                      "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --preview --json"},
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",

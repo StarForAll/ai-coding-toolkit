@@ -41,7 +41,7 @@ class ArchiveDraftPreexistingTest(unittest.TestCase):
         task_dir = self.root / ".wf" / "tasks" / "t-draft"
         task_dir.mkdir(parents=True)
         self.task = {"id": "t-draft", "title": "草稿提交面", "status": "in_progress",
-                     "phase": "finish", "baseline_head": None,
+                     "schema_version": 2, "phase": "finish", "baseline_head": None,
                      "entry_snapshot": {"touch_paths": ["b.txt"],
                                         "preexisting_uncommitted": ["b.txt"],
                                         "preexisting_digests": {
@@ -160,7 +160,7 @@ class VerificationInputCommitGapTest(unittest.TestCase):
     def _write_task(self, touch):
         self.task = {
             "id": "t-input", "title": "验证输入缺口", "status": "in_progress",
-            "phase": "finish", "baseline_head": None,
+            "schema_version": 2, "phase": "finish", "baseline_head": None,
             "entry_snapshot": {"touch_paths": list(touch),
                                "preexisting_uncommitted": ["parser.py"],
                                "preexisting_digests": {

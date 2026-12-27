@@ -39,8 +39,10 @@
 > （workflow/skill 指导文档字节变化不使旧 Check/规则类回执失效）；D-B——设计稿 §6.5 新增「实施/修正主体原则」，
 > 复杂任务推荐验证先行两段式（`--prepare` 取证 → 实施者自审 notes → `--finalize`），单段自审先行仍合法，
 > 验证结果是证据不是结论、自审结论由实施者填写；E1——`.wf-lock` 删除持锁者 pid/start 写入与存活探测，
-> 纯 flock 承担互斥，历史 holder 行只作兼容识别；H1——删除 `host_hook` 通用资产类；G1——专用人签
+> 纯 flock 承担互斥，旧 holder 行识别已于 2026-12-22 删除；H1——删除 `host_hook` 通用资产类；G1——专用人签
 > （`verify resolve`、`authorize record`、review gap/waiver、`review-accept-unknown` 等）仍保持既有 `by/quote` 要求。
+
+**当前替换与归档恢复**。以设计稿 §5.3、§5.6、§7.2 和机制稿 §4.1、§6.3、§10.4 为准。旧替换形态只验证拒绝和零副作用。发布前的替换固定计划与归档后记录续做分别核权威载体。归档双挂起回归应沿公开入口完成规范恢复、重检和重新确认，并核 Git 没有重复提交业务。失败事实提交应验证进入同一个 `git-index` scope，以及回锁后仍能报告真实失败。
 
 ---
 
@@ -177,10 +179,10 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 | `execution.step` | `{workflow_id, step_id, definition_digest, goal, acceptance}`（goal/acceptance 供 PRD 起草；带 id 的结构化 acceptance 由 `task-approve` 核镜像） | `WF_SEMANTIC_DECISION`（`step acceptance not mirrored`） |
 | `execution.actions[].result` | `pending→done|waived`，由 `--decision` 的 `action_result` 域派生 | `WF_SEMANTIC_DECISION`（`pending_actions`） |
 | `execution.human_points` | 步骤内人判点，须有整词覆盖其 id 的决定；**不含步骤级 `skip.decision_point`**（该判点是实例推进时消费的“做不做”控制点） | `WF_SEMANTIC_DECISION`（`missing_human_points`） |
-| `execution.verifications` | 声明摘要；同 id 必须在**已批准 plan** 里 | `WF_SEMANTIC_DECISION`（`declared_verification_not_in_plan`，出口回 Plan） |
+| `execution.verifications` | 固定声明的 `stored_in.verification_id` 和 `consume_at` 必须与规划镜像一致；外部来源的定义缺省由建任务入口写实 | `WF_RECORD_INVALID`（坏契约检查定义并重建实例，镜像欠缺则修 PRD 并重批） |
 | `execution.verification_runs[]` | 单次运行：`{verification_id, verification_digest, content_digest, session_key, head, invocation, cwd, exit_code, status, at, log, evidence_ref}`；`content_digest`/`session_key`/`head` 是运行时的内容、会话与**运行前** HEAD 事实 | 只回报运行事实，不判 pass；外部提交证据另核 head 祖先 |
 
-**规划绑定（2026-12-02 六/八/九轮）**：本次传入的步骤动作结果/人判答复在任务已有规划面时，必须带匹配的 `plan_version` 或批准对象摘要 `object_digest`；两者都缺的按 legacy 只接受于尚无规划面的任务，不当作当前答复。`record_human_point_decisions` 落盘时补客观绑定，并只记录通过该过滤的答复，避免旧决定被补上当前版本后洗白。
+**规划绑定**：步骤动作结果和步骤内人判答复必须带匹配当前规划的 `plan_version` 或批准对象摘要 `object_digest`。至少一项可核，非空绑定均须匹配。新决定与已落盘答复共用判据；`record_human_point_decisions` 只为通过核对的答复补齐可计算字段。
 
 ### 4. Validation & Error Matrix
 
@@ -189,13 +191,13 @@ decisions.subject_tokens(subject) -> [token] / decisions.subject_mentions(subjec
 | 动作结果为 `pending` 且 `required` | Check 阻断（`pending_actions`） |
 | 决定 `choice` 不在 `action_result` 域 | 同一阻断（列 `accepted` 取值） |
 | 步骤人判点无覆盖决定 | Check 阻断（`missing_human_points`） |
-| 定义验证 id 不在批准 plan | Check 阻断（回 Plan 补齐后重新批准） |
+| 固定任务契约的验证落点或消费时点缺失、无效 | 批准草稿、批准、开工和 Check 拒绝，检查定义和任务记录后重建受影响实例 |
+| 验证落点 id 不在批准 plan，或消费时点不一致 | 批准和 Check 拒绝，修正 PRD 的镜像后重新批准 |
 | 单次运行：验证 id 不在批准 plan | `WF_SEMANTIC_DECISION`（列已批准 id） |
 | 单次运行：`kind=manual` | `WF_SEMANTIC_DECISION`（改用 `--decision`） |
 | 单次运行与 `--decision/--review-notes/--workspace-exclusion` 同给 | `WF_USAGE_INVALID`（用法登记一处） |
 | 运行期间任务身份变化（暂停/挂起/重批/另一次 Check） | `WF_CHECK_STALE` |
-| 步骤决定带旧 `plan_version`/`object_digest`（任务已有规划面） | 动作保持 pending / 人判点未答复（`pending_actions`/`missing_human_points`） |
-| 步骤决定两者都不带（任务已有规划面） | 同上；legacy 只接受尚无规划面的任务 |
+| 步骤决定无可核规划绑定，或任一非空绑定不符 | 动作保持 pending / 人判点未答复（`pending_actions`/`missing_human_points`），该决定不落盘 |
 | 可略步骤 `deferred` 且无 `skip.decision_point` 答复 | `run advance` 阻断（`WF_SEMANTIC_DECISION`，要求判点答复） |
 | 判点答复取非首项且创建声明 `skipped` | `run advance` 阻断（两条人的事实冲突，不静默覆盖） |
 | 步骤级判点 id 与步骤 id/动作 id 互相包含 | 定义入口拒绝（一份决定只服务一个对象） |
@@ -1404,7 +1406,7 @@ digest = plain_digest(verification)
 
 业务任务不得改框架资产；框架把任务卡死时用 `task-pause` 保存进度，并在 judgments/任务记录
 登记阻塞证据（指名框架对象 + 症状）与去向；修复发版后 `task-resume`，放弃走 `task-abandon`。
-旧 `isolated` 字段只作 legacy 事实，不阻断阅读/暂停/放弃；没有独立隔离状态机。
+旧 `isolated` 字段不读取、不迁移、不投影，也不阻断阅读/暂停/放弃；没有独立隔离状态机。
 
 ### 5. 删"死码"前必须全域 grep（本任务连犯四次的错）
 
@@ -1585,15 +1587,17 @@ for run, path in runs_mod.iter_runs(root):
 
 ## 22. 交接与状态 next（2026-12-07）
 
-**Trigger**：修改 `status` 的 `next` 路由、`handover_next_text`、`_run_next_text`、`protocol.next_for_run` 或 `protocol.run_view`。
+**Trigger**：修改 `status` 的 `next` 路由、`_run_next_text`、`protocol.next_for_run` 或 `protocol.run_view`。
 
 **Contract**：
 
-- 旧 handover 记录只进 facts：`handover`、`handover_for_me`、`legacy_handover_hint`；**不参与 `next` 链**。`_run_next_text(facts, task_facts, approved=None)` 不再接受 handover 参数，实例下一步只按游标/暂停/终态给；实现已收进 `protocol.next_for_run`（`status --run` 与 `gate --run` 共用一份），改文案改那里。
-- `--short` 与完整视图同一口径：都带 `legacy_handover_hint`，都不让 handover 抢 `next`。
-- 回归：`test_bootstrap_gate_and_status_next.py::HandoverDoesNotHijackNextTest`（完整视图）与 `test_states_contract.py::test_handover_does_not_suppress_run_next`（实例视图）。
+- 旧 `.wf/writer.json` 中的 `recovering` / `handover` 残留由运行时与独立 repair 忽略，不读、不写、不迁移，不进入 `status` 的 facts 或 `next`。接续按显式对象与当前记录处理，完整视图和 `--short` 口径相同。
+- 实例下一步由 `protocol.next_for_run` 统一计算，`status --run` 与 `gate --run` 共用。
+- 回归：`test_bootstrap_gate_and_status_next.py::RetiredHandoverTest` 核对项目总览、显式任务的完整和短视图，以及独立 repair 的预览与应用。
 
 ## 23. 维护标记与锁生命周期（S5，2026-12-07）
+
+> 本节的旧 writer 处理、维护标记形制及活跃性探测属于历史设计。现行契约见设计稿 §4.4 与机制稿 §4.2。
 
 **Trigger**：修改 `install.py`/`repair.py`/`uninstall.py` 的维护持有、`.wf/writer.json` 维护字段、`.wf/.runtime/maintenance.json` 或 `.wf-lock` 生命周期。
 

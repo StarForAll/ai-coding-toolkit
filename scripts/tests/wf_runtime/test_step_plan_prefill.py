@@ -49,7 +49,7 @@ EXECUTION = {
     ]},
     "verifications": [
         {"id": "v1", "consume_at": "check",
-         "stored_in": {"verification_id": "pv1"}},
+         "stored_in": {"kind": "task_plan", "verification_id": "pv1"}},
     ],
 }
 

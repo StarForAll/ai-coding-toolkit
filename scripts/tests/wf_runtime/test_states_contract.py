@@ -107,8 +107,7 @@ class RunNextTextTest(unittest.TestCase):
     def test_without_run_object_there_is_no_run_next(self):
         self.assertIsNone(cli._run_next_text(self._facts(with_run=False), {}))
 
-    def test_handover_does_not_suppress_run_next(self):
-        """handover 只进 facts；实例下一步仍按位置给（设计稿 §4.4）。"""
+    def test_run_next_uses_position_by_default(self):
         text = cli._run_next_text(self._facts(), {})
         self.assertIn("run advance", text)
 

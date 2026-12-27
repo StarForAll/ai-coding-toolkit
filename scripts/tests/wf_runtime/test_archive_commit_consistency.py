@@ -306,7 +306,7 @@ class ArchiveWindowTest(_RepoCase):
         self.baseline = self.head()
         records = __import__("wflib.records", fromlist=["x"])
         records.write_json(directory / "task.json", {
-            "id": self.task_id, "title": "窗口", "status": "in_progress", "phase": "finish",
+            "schema_version": 2, "id": self.task_id, "title": "窗口", "status": "in_progress", "phase": "finish",
             "baseline_head": self.baseline,
             "plan": {"version": "v1", "complexity": "light", "tdd": False},
             "entry_snapshot": {"touch_paths": ["a.txt"]},

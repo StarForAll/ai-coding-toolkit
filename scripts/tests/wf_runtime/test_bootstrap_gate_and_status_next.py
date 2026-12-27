@@ -4,8 +4,7 @@
 1. 新项目可建普通任务并走完批准，直到 `task-start` 才被"缺基线/配置"拦下；此时会话
    已绑定不可开工对象，"先建 initialize 任务"的出口在本会话不可执行；
 2. 批准后 `status` 仍按位置表报 `task-approve`，把 AI 送进必然被拒的重复批准；
-3. 接收方在 recovering 读 `status --short` 时看不到 `handover_for_me`，next 被位置表
-   指到 `bind`——与 `wf-start` 的接收四步相反。
+3. 已退役的会话交接记录被状态页或独立 repair 当成现行记录。
 """
 
 import json
@@ -438,16 +437,45 @@ class FinishStaleCheckTest(unittest.TestCase):
         self.assertIsNone(cli.finish_check_stale_next(task, scope))
 
 
-class HandoverNextTextTest(unittest.TestCase):
-    def _record(self, receiver="receiver-key"):
-        return {
-            "state": "recovering",
-            "holder": None,
-            "checkpoint": None,
-            "handover": {
-                "from": "initiator-key",
-                "receiver_session_key": receiver,
-                "object_or_preparation": {"kind": "task", "id": "t-1"},
-                "invalidated_generation": 3,
-            },
-        }
+class RetiredHandoverTest(unittest.TestCase):
+    def test_status_and_repair_ignore_legacy_writer(self):
+        repair = REPO / "docs/workflows/wf/payload/bin/repair.py"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / ".wf/lib/wflib").mkdir(parents=True)
+            (root / ".wf/bin").mkdir()
+            (root / ".wf/bin/wf.py").touch()
+
+            task_id = "2026-" + "a" * 32
+            task = root / ".wf/tasks" / task_id / "task.json"
+            task.parent.mkdir(parents=True)
+            task.write_text(json.dumps({"schema_version": 2, "id": task_id, "kind": "ordinary",
+                                       "status": "not_started", "phase": "plan"}), encoding="utf-8")
+
+            def status(flags):
+                ctx = cli.Context(root, flags)
+                ctx.command = "status"
+                ctx.manifest = lambda: {}
+                ctx.rule_version = lambda: "test-rule"
+                return cli.cmd_status(ctx, ctx.args)
+
+            forms = [[], ["--short"], ["--task", task_id], ["--task", task_id, "--short"]]
+            expected = [status(flags) for flags in forms]
+            self.assertTrue(all(result["code"] == "WF_OK" for result in expected), expected)
+            self.assertIn("task-approve", expected[-1]["next"])
+            writer = root / ".wf/writer.json"
+            original = b'{"state":"recovering","handover":{"receiver_session_key":"old-receiver"}}\n'
+            writer.write_bytes(original)
+            self.assertEqual([status(flags) for flags in forms], expected)
+
+            command = [sys.executable, "-B", str(repair), "--project", str(root), "--json"]
+            preview = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+            facts = json.loads(preview.stdout)["facts"]
+            self.assertEqual(facts["preview"]["selected_paths"], [])
+            self.assertEqual(writer.read_bytes(), original)
+            applied = subprocess.run(command + ["--apply", "--preview-digest", facts["preview_fingerprint"]],
+                                     capture_output=True, text=True, timeout=15)
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertEqual(json.loads(applied.stdout)["code"], "WF_OK")
+            self.assertEqual(writer.read_bytes(), original)

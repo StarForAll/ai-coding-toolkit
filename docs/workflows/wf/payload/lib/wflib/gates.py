@@ -802,14 +802,16 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
                 "exits": ["无知识更新：运行 `wf task-knowledge --task <id> --no-update`；"
                           "有更新：按 `wf help task-knowledge` 的 changes 记录后重跑 archive"],
             }
+        from . import tasks as _tasks_mod
+        if _tasks_mod._spec_pending_operation(task) is not None:
+            return False, "WF_ACTION_INCOMPLETE", {
+                "reason": ("unfinished spec-update local recovery plan; no-update contradicts it"
+                           if knowledge.get("decision") == "no-update" else
+                           "unfinished spec-update local recovery plan must settle before knowledge is closed"),
+                "pending_spec_update": _tasks_mod.spec_update_projection(task),
+                "exits": [_tasks_mod._spec_update_resume_command(task.get("id")),
+                          "完成后再按实际结果登记或更新知识处置"]}
         if knowledge.get("decision") == "no-update":
-            from . import tasks as _tasks_mod
-            if _tasks_mod._spec_pending_operation(task) is not None:
-                return False, "WF_ACTION_INCOMPLETE", {
-                    "reason": "unfinished spec-update local recovery plan; no-update contradicts it",
-                    "pending_spec_update": _tasks_mod.spec_update_projection(task),
-                    "exits": ["按原变更文件重入 `spec-update` 完成局部恢复计划",
-                              "完成后再按实际结果登记知识处置"]}
             activity = _tasks_mod.knowledge_changes_from_activity(task)
             if activity:
                 return False, "WF_RECORD_INVALID", {
@@ -1247,9 +1249,10 @@ def evaluate_cli(ctx, due, target=None):
                    "extra": list(_failure.get("extra") or []),
                    "reason": _failure.get("reason")})
     _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
-    if _pending_op and _pending_op.get("operation") == "spec.update":
+    if _pending_op and (_pending_op.get("operation") == "spec.update"
+                        or _pending_op.get("record_problem")):
         return codes.result(
-            "WF_ACTION_INCOMPLETE",
+            "WF_RECORD_INVALID" if _pending_op.get("record_problem") else "WF_ACTION_INCOMPLETE",
             object={"id": task.get("id"), "name": task.get("title")},
             position_=codes.position(scope="task", phase=task.get("phase"),
                                      task_id=task.get("id"),

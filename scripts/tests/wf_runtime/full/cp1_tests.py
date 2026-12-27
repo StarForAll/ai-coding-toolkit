@@ -244,7 +244,7 @@ task7, gen7, dir7, d7 = new_task("CP1 A21 交接前置", ["src/a21.txt"],
 approve(task7, d7, gen7, sid)
 open(os.path.join(F, "src/a21.txt"), "w").write("a21\n")
 start(task7, gen7, sid)
-# A21（交接前置）随会话写权/交接协议退役：换手走 `bind --takeover`，不再要求先保存进度或交换 key。
+# A21 随会话交接协议退役。接续直接指定 --task，进度保存在任务记录中。
 
 # ---------------- T8 / A22：收工判定 ----------------
 rc, payload, out = wf(["stop", "--task", task7, "--decision",

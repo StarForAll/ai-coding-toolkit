@@ -199,7 +199,7 @@ disable-model-invocation: false
   **路径解析**：以 `--out` 回显的 `facts.path` 为准；裸文件名先草稿区、再任务目录，带目录按 cwd（`.wf/` 前缀按项目根）——
   完整规则只在 `session-flow`「草稿/输入的路径解析」。
 
-- **步骤动作结果/人判答复的条目要带当前 `plan_version`（或批准对象摘要 `object_digest`）**：任务已有规划时，两者都缺的决定不当作当前答复（Check 按未完成/未答复处理）——机制无法区分“旧文件没写版本”与“当前文件没写版本”，所以别省这个绑定。
+- **步骤动作结果和步骤内人判答复须绑定当前规划**：从 `task-check --decision-draft` 的 `facts.plan_version` 取当前版本，或使用批准决定里的 `object_digest`。至少一项可核，非空绑定均须匹配；否则 Check 仍按未完成或未答复处理。
 - 决定内容必须是人已明确给出的选择，模型只负责按它转录（作决定与转录是两件事）——但 §1.1 正面授权内的 AI 自决项除外：诊断裁定可直接记；外部提交的影响由你在 Check 的 standard/regression 轴判断（facts 已给 `commit`/`paths`/`subject`/`diff_digest`），要留痕时可按证据格式记「已核对无影响」（`diff_digest` + 提交之后、当前内容与当前验证定义上通过的运行，`source=ai:<来源>`），不是逐提交前置。
 - **输入文件放被忽略的运行态区**：决定文件、复核 JSON、排除声明等**输入**不要留在项目根/工作树的未跟踪位置——它们会作为无关外来路径出现在 `ignored_foreign` 报告里（只作事实、不阻断，但白占报告面）。统一放 `.wf/.runtime/` 下、按对象/轮次分子目录（安装器托管 `.gitignore` 已忽略该目录：不产生未跟踪路径、不进 `ignored_foreign` 报告；且在项目内，归档中断重入/换终端都不丢——`/tmp` 会丢且与 cwd 重置相性差）。`--review-notes` 以 `--review-notes-draft --out` 回显的 `facts.path` 为准。
 - 需要知道输入结构：`<python> <项目根>/.wf/bin/wf.py help <命令>`（有最小示例，不必读源码）。
