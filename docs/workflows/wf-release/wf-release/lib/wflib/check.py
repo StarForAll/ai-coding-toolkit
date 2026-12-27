@@ -981,7 +981,7 @@ def verification_identity_problems(*, declared_consume_at, planned, declared_inv
     （r3 后续审查 a.4）。
     """
     problems = []
-    if declared_consume_at is not None and planned.get("consume_at") != declared_consume_at:
+    if planned.get("consume_at") != declared_consume_at:
         problems.append({"reason": "consume_at differs from the approved plan entry",
                          "declared": declared_consume_at,
                          "approved": planned.get("consume_at")})
@@ -2455,42 +2455,19 @@ def _decision_targets(decision, object_ids):
 
 
 def _step_decision_current(decision, task):
-    """本次传入的步骤决定也要绑当前规划面：旧版本的动作结果/人判答复不得在新规划上生效。
-
-    任务已有规划版本/批准摘要时，决定必须带匹配的 `plan_version` 或 `object_digest`；
-    两者都缺只按当前任务尚无规划面处理（不是旧 schema 兼容：没有可比的规划面）。
-    """
+    """新决定和已落盘答复共用当前规划绑定。至少有一个可比的绑定，已有绑定均须匹配。"""
     from . import tasks as _tasks_mod
 
     version = _tasks_mod.normalized_plan_version(task or {})
     approved = ((task or {}).get("plan") or {}).get("approval") or {}
     approved_digest = approved.get("object_digest")
     declared = decision.get("plan_version")
-    if declared is None and not decision.get("object_digest"):
-        return not (version or approved_digest)
-    if declared is not None and str(declared) != str(version):
+    digest = decision.get("object_digest")
+    if declared is None and not digest:
         return False
-    if decision.get("object_digest") and approved_digest and decision["object_digest"] != approved_digest:
+    if declared is not None and (not version or declared != version):
         return False
-    return True
-
-
-def _recorded_answer_binds(entry, task):
-    """已落盘的人判答复必须与当前规划面一致：版本变了旧答复不沿用（设计稿 §5.8）。"""
-    from . import tasks as _tasks_mod
-
-    version = _tasks_mod.normalized_plan_version(task or {})
-    declared = entry.get("plan_version")
-    if declared is None and not entry.get("object_digest"):
-        # 没有版本/对象绑定的记录不能证明属于当前规划面：不消费（六轮 b5 的 fail-closed）
-        return False
-    if declared is not None and str(declared) != str(version):
-        return False
-    approved = ((task or {}).get("plan") or {}).get("approval") or {}
-    approved_digest = approved.get("object_digest")
-    if entry.get("object_digest") and approved_digest and entry["object_digest"] != approved_digest:
-        return False
-    return True
+    return not digest or digest == approved_digest
 
 
 def _decision_binds(decision, target_id, object_ids):
@@ -3421,7 +3398,7 @@ def check_step_contract(ctx, task, plan, decisions):
     只核**声明是否被兑现**，不判业务内容：动作"做没做完"由 AI 给出结论（`--decision` 的
     `action_result` 域），人判点由人按声明选项给结论，验证声明要求落点
     （`stored_in.verification_id`）出现在**已批准 plan** 并对齐 `consume_at`。
-    2026-12-12（R12）：缺 `stored_in` 的声明不再按声明 id 消费——直接拒绝（fail-closed）。
+    验证落点或消费时点缺失时，拒绝消费该契约。
     非实例任务（无 `execution.step`）直接通过——不给普通任务新增门禁。
     """
     from . import decisions as decisions_mod
@@ -3668,9 +3645,9 @@ def check_step_contract(ctx, task, plan, decisions):
             points.append(point)
             seen_points.add(point["id"])
     # 已落盘的人判答复要在重检/恢复会话时继续生效：否则 AI 得从旧记录里找回再转录，
-    # 找不到就会重复问人（2026-12-02 五轮审查 a6）。版本/对象绑定仍由 _decision_binds 核。
+    # 找不到就会重复问人。先核规划绑定，再按 subject 唯一匹配人判点。
     recorded_answers = [entry for entry in execution.get("human_decisions") or []
-                        if isinstance(entry, dict) and _recorded_answer_binds(entry, task)]
+                        if isinstance(entry, dict) and _step_decision_current(entry, task)]
     answers = list(current_decisions) + recorded_answers
     # 略过判点的答复必须是**允许略过**的那一项：定义把该判点的第一个选项约定为正向
     # （机制稿 §7.1）。人答"no"却记录 waived 是自相矛盾，不能按"有答复"放行
@@ -3725,26 +3702,16 @@ def check_step_contract(ctx, task, plan, decisions):
                                        "reason": "skip decision point answer does not allow skipping",
                                        "choice": choice, "affirmative": accepted[0]})
 
-    # 验证声明：落点必须命中已批准 plan，并把 `consume_at` 对齐到那一项。声明 id 是
-    # **本地引用标识**（命令参数、debug 声明拼接用），plan 项 id 由 `stored_in.verification_id`
-    # 解析，两者可以不同。R12（2026-12-12）：缺 `stored_in` 的声明不再"按声明 id 消费"，
-    # 直接按"落点缺失"拒绝——旧形状没有消费者，容忍它等于让落点核对静默失效。
+    # 声明 id 是定义侧身份；plan 侧使用任务契约固定的落点 id 和消费时点。
     missing_verifications = []
+    invalid_declarations = False
     for item in execution.get("verifications") or []:
-        if not isinstance(item, dict):
+        resolved_id, problem = tasks_mod.step_verification_landing(item)
+        if problem:
+            missing_verifications.append(problem)
+            invalid_declarations = True
             continue
-        vid = str(item.get("id"))
-        stored = item.get("stored_in") if isinstance(item.get("stored_in"), dict) else None
-        if stored is None:
-            missing_verifications.append({
-                "id": item.get("id"),
-                "reason": "declaration is missing stored_in (落点)",
-                "approved_plan_verifications": sorted(approved_ids),
-                "exits": ["按定义契约补 `stored_in`（kind=task_plan/project_file/step_output）后重新批准",
-                          "不要用声明 id 代替落点"]})
-            continue
-        resolved = stored.get("verification_id")
-        resolved_id = str(resolved) if isinstance(resolved, str) and resolved else vid
+        stored = item["stored_in"]
         declared = []
         # existing_project 的落点是一个真实存在的项目文件；文件不存在时不能拿 plan 里
         # "同名同消费时点"的另一条命令抵账（2026-11-28 外审 A2-3）。文件存在还不够：
@@ -3836,22 +3803,19 @@ def check_step_contract(ctx, task, plan, decisions):
     if pending_actions:
         problems.append({"kind": "pending_actions", "actions": pending_actions})
         exits.append("对每个必做动作下一条决定：subject 含动作 id、choice=done（已做）；"
-                     "choice=waived 仅限定义声明可略（skip）的动作，理由写 reason 后重跑 task-check")
+                     "choice=waived 仅限定义声明可略（skip）的动作；带当前 plan_version 或批准对象摘要后重跑 task-check")
     if missing_points:
         problems.append({"kind": "missing_human_points", "points": missing_points})
         exits.append("请人按声明的选项给出步骤/动作内人判结论（subject 含该 id、choice 命中 "
-                     "choices）后带 --decision 重跑 task-check")
+                     "choices），带当前 plan_version 或批准对象摘要后用 --decision 重跑 task-check")
     if missing_verifications:
         problems.append({"kind": "declared_verification_not_in_plan",
                          "verifications": missing_verifications,
                          "approved_plan_verifications": sorted(approved_ids)})
-        exits.append("回 Plan 把定义声明的验证 id、consume_at 与 stored_in.verification_id "
-                     "对齐到已批准项并重新批准后重检")
-        if any(not isinstance(((item.get("stored_in") or {}).get("verification_id")), str)
-               for item in execution.get("verifications") or []
-               if isinstance(item, dict) and (item.get("stored_in") or {}).get("verification_id") is not None):
-            exits.insert(0, "定义声明的落点 id 不是字符串（旧快照坏值）：改定义后重新 prepare/run create；"
-                            "已固定实例先 `run terminate` 再重建")
+        if invalid_declarations:
+            exits.insert(0, tasks_mod.STEP_VERIFICATION_REBUILD)
+        else:
+            exits.append("回 Plan 把定义声明的验证落点 id 与 consume_at 对齐到已批准项并重新批准后重检")
     return {"problems": problems, "exits": exits, "action_results": action_results,
             "human_points": [item.get("id") for item in points],
             "applied": applied, "step": step}

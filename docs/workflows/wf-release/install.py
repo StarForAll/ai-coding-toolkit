@@ -1116,15 +1116,6 @@ def apply_gitignore(target, manifest, plan=None):
     return dict(plan, after_digest=file_digest(path))
 
 
-def ensure_gitignore(target, manifest, previous_manifest=None):
-    """判定 + 落地（升级路径沿用的既有入口；判据本身在 `plan_gitignore`）。"""
-    plan = plan_gitignore(target, manifest, previous_manifest=previous_manifest)
-    applied = apply_gitignore(target, manifest, plan)
-    applied.pop("segment", None)
-    applied.pop("current_segment", None)
-    return applied
-
-
 def stage_release_manifest(target, source):
     """把本次发行清单复制到 `.wf/install/release-manifest.json` 的临时位。
 
@@ -1710,114 +1701,13 @@ def _load_task_record_safe(path):
         return None, str(exc)
 
 
-REPLACE_PRIOR_STATE_KEYS = (
-    "action", "pending_operation", "disposition", "commit_grants", "successor_id",
-    "write_mark", "commit_failure", "archive_record_identity", "archive_record_files",
-)
+def upgrade_prerequisites(target):
+    """读取升级预览所需的记录问题、暂停状态和未处置 WIP。
 
-
-def _version_tuple(value):
-    parts = []
-    for item in str(value or "").split("."):
-        digits = "".join(ch for ch in item if ch.isdigit())
-        if not digits:
-            return None
-        parts.append(int(digits))
-    return tuple(parts) if parts else None
-
-
-def _release_supports_legacy_replace_takeover(manifest):
-    """目标发行是否声明可接管旧版在途替换（能力标记，不按版本号猜）。"""
-    if not isinstance(manifest, dict):
-        return False
-    features = manifest.get("features")
-    return bool(isinstance(features, dict) and features.get("legacy_replace_takeover"))
-
-
-def _installed_version(target):
-    path = os.path.join(target, ".wf", "install", "installation.json")
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            record = json.load(handle)
-        return record.get("version") if isinstance(record, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _pending_replace_problems(record):
-    """在途替换计划是否具备当前版本可消费的固定关系/前态/计划段。
-
-    0.0.96 有两种合法在途形状：已登记 `pending_operation` 的（缺固定关系/前态），
-    以及只留下 `task.action` 的 action-only 旧意图（同样缺固定关系/前态/固定计划）。
-    两者都必须在旧版本升级前阻止；0.0.97 现场由运行时接管。
-    """
-    pending = record.get("pending_operation")
-    action_only = False
-    if isinstance(pending, dict) and pending.get("operation") == "task.replace":
-        action = pending.get("action") if isinstance(pending.get("action"), dict) else {}
-        plan = pending.get("plan")
-    else:
-        action = record.get("action")
-        if (isinstance(action, dict) and action.get("kind") == "task.replace"
-                and record.get("status") != "archived" and not record.get("terminal")):
-            action_only = True
-            plan = None
-        elif (record.get("successor_id") and record.get("status") != "archived"
-              and not record.get("terminal")):
-            # action 被旧版 pause 覆盖，但 successor_id/S 继承关系仍在：孤儿在途替换。
-            return ["replace_intent", "relation", "prior_state",
-                    "pending_operation.plan.segments"]
-        else:
-            return []
-    inputs = action.get("inputs") if isinstance(action.get("inputs"), dict) else {}
-    relation = inputs.get("relation")
-    prior_state = inputs.get("prior_state")
-    missing = []
-    if not (isinstance(relation, dict) and relation.get("successor")
-            and isinstance(relation.get("prerequisites"), list)
-            and isinstance(relation.get("downstream"), list)
-            and isinstance(relation.get("downstream_ids"), list)):
-        missing.append("relation")
-    if not (isinstance(prior_state, dict)
-            and all(key in prior_state for key in REPLACE_PRIOR_STATE_KEYS)):
-        missing.append("prior_state")
-    if action_only:
-        missing.append("pending_operation.plan.segments")
-    elif not (isinstance(plan, dict) and isinstance(plan.get("segments"), dict)):
-        missing.append("plan.segments")
-    return missing
-
-
-def _has_replace_intent(record):
-    pending = record.get("pending_operation")
-    if isinstance(pending, dict) and pending.get("operation") == "task.replace":
-        return True
-    action = record.get("action")
-    return isinstance(action, dict) and action.get("kind") == "task.replace"
-
-
-def upgrade_prerequisites(target, release_manifest=None):
-    """升级前置（W4-1）：机器判据写死——纯读取固定字段，不导入运行时、不解析任务正文。
-
-    判据字段集（机制稿 §10.4 升级前置段）：
-    - 活动任务 task.json {status, paused, suspended, handoff.wip}：
-      非 archived 记录须 status==not_started 或 paused==true（suspended 只是附加标记，不把已暂停读成未暂停）；
-      handoff.wip 存在且 resolved 为空 ⇒ 未处置 ⇒ 阻断（只读当前字段 paths）；
-      记录不可读 ⇒ 阻断（含路径与原因）。
-    - 在途替换 pending_operation（operation=task.replace）：固定关系、前态与计划段
-      必须可被本版本消费。0.0.96 及更早版本生成的不完整意图先阻止升级，并指回旧版本
-      完成/撤回；已升级到 0.0.97 的现场由运行时接管流程处理，不再重复阻断。
-    - 实例 workflow-runs {terminal, paused}：terminal==null 须 paused==true；不可读即阻断。
-    返回 (problems, wip_facts)；problems 只作应用前置，预览只报事实。
+    任务与实例先核当前 schema 2，再读固定字段；暂停状态仅用于预览。
+    应用与锁内重核均按 `_blocking_upgrade_problems` 判断记录问题和 WIP 交集。
     """
     problems, wip_facts = [], []
-    task_records = {}
-    task_record_paths = {}
-    replace_problem_tasks = set()
-    installed = _installed_version(target)
-    installed_version = _version_tuple(installed)
-    legacy_replace_since = (0, 0, 97)
-    target_takeover = _release_supports_legacy_replace_takeover(release_manifest)
     tasks_dir = os.path.join(target, ".wf", "tasks")
     if os.path.isdir(tasks_dir):
         for name in sorted(os.listdir(tasks_dir)):
@@ -1829,9 +1719,13 @@ def upgrade_prerequisites(target, release_manifest=None):
                 problems.append({"reason": "unreadable-record", "path": os.path.relpath(record_path, target),
                                  "detail": error})
                 continue
-            if record.get("id"):
-                task_records[str(record.get("id"))] = record
-                task_record_paths[str(record.get("id"))] = os.path.relpath(record_path, target)
+            if record.get("schema_version") != 2:
+                problems.append({"reason": "unsupported task schema_version",
+                                 "path": os.path.relpath(record_path, target),
+                                 "record_schema": record.get("schema_version"),
+                                 "current_schema": 2,
+                                 "exit": "由人核对后重建当前 schema 任务；不自动迁移或接管旧记录"})
+                continue
             if record.get("status") == "archived":
                 continue
             paused = bool(record.get("paused"))
@@ -1840,39 +1734,7 @@ def upgrade_prerequisites(target, release_manifest=None):
                 problems.append({"reason": "active task not paused/not-started",
                                  "path": os.path.relpath(record_path, target),
                                  "status": record.get("status"),
-                                 "paused": paused, "suspended": suspended,
-                                 "exit": "先 task-pause；suspended 残留按任务入口清理后再重跑"})
-            replace_missing = _pending_replace_problems(record)
-            if replace_missing:
-                # 0.0.97 已允许升级到“新版本可接管”的现场；对更早版本，先在旧运行时
-                # 完成或撤回，避免升级后公开恢复/撤回都失败。
-                if ((installed_version is None or installed_version < legacy_replace_since)
-                        and not target_takeover):
-                    replace_problem_tasks.add(str(record.get("id")))
-                    pending = record.get("pending_operation") or {}
-                    action = pending.get("action") if isinstance(pending.get("action"), dict) else {}
-                    if not isinstance(action, dict) or not action:
-                        action = record.get("action") if isinstance(record.get("action"), dict) else {}
-                    inputs = action.get("inputs") if isinstance(action.get("inputs"), dict) else {}
-                    successor = inputs.get("successor") or record.get("successor_id")
-                    has_pending_plan = (isinstance(pending, dict)
-                                        and pending.get("operation") == "task.replace")
-                    if has_pending_plan:
-                        _exit = ("先在当前旧版本运行时完成该替换（task-replace --task "
-                                 f"{record.get('id')}）；旧版本不支持撤回该意图，不要给撤回选项。"
-                                 "完成后重跑 upgrade 预览/应用；不要跨版本升级未落地的替换意图")
-                    else:
-                        _exit = ("旧版只剩 action/继承关系，原任务没有可执行的恢复计划；"
-                                 "不要裸重入 task-replace。保留现场并用 inspect 核对，等包含"
-                                 "本修复的新发行版本运行时接管；不要手改目标记录或覆盖同版发行身份")
-                    problems.append({
-                        "reason": "pending task.replace intent is not consumable by this release",
-                        "path": os.path.relpath(record_path, target),
-                        "task": record.get("id"),
-                        "successor": successor,
-                        "missing": replace_missing,
-                        "installed_version": installed,
-                        "exit": _exit})
+                                 "paused": paused, "suspended": suspended})
             handoff = record.get("handoff") or {}
             wip = handoff.get("wip")
             if isinstance(wip, dict) and not wip.get("resolved"):
@@ -1882,40 +1744,8 @@ def upgrade_prerequisites(target, release_manifest=None):
                 if paths:
                     problems.append({"reason": "handoff wip unresolved",
                                      "path": os.path.relpath(record_path, target),
-                                     "wip_paths": paths,
-                                     "exit": "先处置保留 WIP（提交/反向修正/承接）再重跑 upgrade 预览"})
+                                     "wip_paths": paths})
                     wip_facts.append({"task": record.get("id"), "paths": paths})
-    if ((installed_version is None or installed_version < legacy_replace_since)
-            and not target_takeover):
-        # 旧版 pause 可能覆盖 task.action；再用 S 的继承来源反查仍活动的源任务，避免
-        # 只靠 successor_id 识别孤儿替换。
-        for successor_id, record in sorted(task_records.items()):
-            if not isinstance(record, dict):
-                continue
-            for entry in (record.get("attribution") or {}).get("inherited") or []:
-                if not isinstance(entry, dict):
-                    continue
-                source_id = entry.get("source_task")
-                if not source_id or source_id in replace_problem_tasks:
-                    continue
-                source = task_records.get(str(source_id))
-                if not isinstance(source, dict) or source.get("status") == "archived" \
-                        or source.get("terminal"):
-                    continue
-                if _has_replace_intent(source):
-                    continue
-                replace_problem_tasks.add(str(source_id))
-                problems.append({
-                    "reason": "pending task.replace intent is not consumable by this release",
-                    "path": task_record_paths.get(str(source_id)),
-                    "task": source_id,
-                    "successor": successor_id,
-                    "missing": ["replace_intent", "relation", "prior_state"],
-                    "installed_version": installed,
-                    "exit": ("旧版只在 S 上留下继承来源，原任务没有 successor_id/恢复意图；"
-                             "旧版本无法安全完成或撤回该替换，不要裸重入 task-replace。"
-                             "保留现场并用 inspect 核对，等包含本修复的新发行版本运行时接管；"
-                             "不要手改目标记录或覆盖同版发行身份")})
     runs_dir = os.path.join(target, ".wf", "workflow-runs")
     if os.path.isdir(runs_dir):
         for name in sorted(os.listdir(runs_dir)):
@@ -1927,10 +1757,43 @@ def upgrade_prerequisites(target, release_manifest=None):
                                  "path": os.path.relpath(os.path.join(runs_dir, name), target),
                                  "detail": error})
                 continue
+            if record.get("schema_version") != 2:
+                problems.append({"reason": "unsupported run schema_version",
+                                 "path": os.path.relpath(os.path.join(runs_dir, name), target),
+                                 "record_schema": record.get("schema_version"),
+                                 "current_schema": 2,
+                                 "exit": "由人核对后重建当前 schema 实例；不自动迁移或接管旧记录"})
+                continue
             if record.get("terminal") is None and not bool(record.get("paused")):
                 problems.append({"reason": "run not terminal and not paused",
                                  "path": os.path.relpath(os.path.join(runs_dir, name), target)})
     return problems, wip_facts
+
+
+def _blocking_upgrade_problems(problems, paths):
+    """记录有效性始终核对，WIP 按实际升级路径核对。"""
+    return [problem for problem in problems
+            if problem["reason"] in ("unreadable-record", "unsupported task schema_version",
+                                     "unsupported run schema_version")
+            or set(problem.get("wip_paths") or []) & paths]
+
+
+def _upgrade_writes(plan, gitignore):
+    """返回实际写入的发行资产及 WIP 核对使用的写入/删除路径。"""
+    assets = [item for item in plan["actions"]
+              if item["kind"] in ("update", "add", "reinstall")
+              or (item["kind"] == "deviation" and item.get("restore"))]
+    paths = {item["path"] for item in assets + plan["deletes"]}
+    if gitignore["action"] in ("appended", "updated"):
+        paths.add(".gitignore")
+    return assets, paths
+
+
+def _upgrade_gitignore_boundary(target):
+    path = os.path.join(target, ".gitignore")
+    if os.path.islink(path):
+        return {"reason": ".gitignore must not be a symlink", "path": ".gitignore"}
+    return boundary_problem(target, target, path)
 
 
 def three_way_plan(target, installation, manifest, source, keep=None, restore=None):
@@ -2305,33 +2168,14 @@ def run_upgrade(args, manifest, commit):
                           "需要由包含修复的新发行版本执行升级",
                           {"installed": installation.get("version"),
                            "requested": manifest.get("version"),
-                           "exit": ("此现场需要由包含该修复的新发行版本执行升级，再由 status 的"
-                                    "接管预览处置；不要用同版 --upgrade 替换运行时或手工改安装记录")},
+                           "exit": "改用新发行版本执行升级，保留现有安装记录"},
                           args.json)
-        problems, wip_facts = upgrade_prerequisites(target, manifest)
+        problems, wip_facts = upgrade_prerequisites(target)
         # 应用前置在算出升级路径之后再按**路径交集**判（见下）；这里只记录事实，
         # 不用"任意未处置 WIP"抢先拦掉一次与它无关的升级（2026-12-05 复核）。
-    # 技能根以**安装记录**为准（老装可能是子集）：升级负责补齐到全部平台
-    skill_roots = resolve_skill_roots(target)
     plan, unresolved = three_way_plan(target, installation, manifest, source,
                                       getattr(args, "keep", None),
                                       getattr(args, "restore", None))
-    # 应用前置：只拦与本次升级路径**相交**的在途对象；不重叠的业务 WIP 不阻断。
-    if getattr(args, "apply", False) and problems:
-        _upgrade_paths = {item["path"] for item in plan["actions"]}
-        _upgrade_paths |= {item["path"] for item in plan["deletes"]}
-        _upgrade_paths |= {item["path"] for item in plan.get("unmanaged") or []}
-        _relevant = [p for p in problems
-                     if str(p.get("reason")) in (
-                         "unreadable-record",
-                         "pending task.replace intent is not consumable by this release")
-                     or (set(p.get("wip_paths") or []) & _upgrade_paths)]
-        if _relevant:
-            return blocked("WF_SEMANTIC_DECISION",
-                           "升级应用前置不满足（与本次升级路径相交）",
-                           {"problems": _relevant[:20], "affected_objects": wip_facts,
-                            "not_blocking": [p for p in problems if p not in _relevant][:20],
-                            "exit": "先处置与升级路径相交的在途对象；不相交的 WIP 不影响升级"}, args.json)
     # 导出先返回；必需资产保留删除在下面写前拦截，其余缺失由自检/动作覆盖。
     if args.export_deviations:
         return export_deviations(args, installation, manifest, plan, source, commit)
@@ -2384,16 +2228,30 @@ def run_upgrade(args, manifest, commit):
         problem = boundary_problem(target, item["base"], destination)
         if problem:
             boundary.append(problem)
+    gitignore_problem = _upgrade_gitignore_boundary(target)
+    if gitignore_problem:
+        boundary.append(gitignore_problem)
     if root_problems or boundary:
         return blocked("WF_PATH_INVALID", "升级写入/删除路径越界：整批拒绝", {
             "root_problems": root_problems[:20], "boundary": boundary[:20],
             "exits": ["修正安装记录中的 root_ref 或工作树符号链接", "不按越界路径继续升级"],
         }, args.json)
-    # .gitignore 托管段冲突在应用前的锁内重核处拦截（预览不写、不要求清单段）。
-    operation_id = f"upgrade-{uuid.uuid4().hex}"
-    selected = sorted({item["path"] for item in plan["actions"]}
-                       | {item["path"] for item in plan["deletes"]}
-                       | {item["path"] for item in plan.get("unmanaged") or []})
+    previous_manifest = _gitignore_previous_manifest(target, installation)
+    try:
+        gitignore_preview = plan_gitignore(target, manifest, previous_manifest)
+    except (OSError, ValueError) as exc:
+        return blocked("WF_ASSET_DECISION", "无法预览 .gitignore 托管段", {"detail": str(exc)}, args.json)
+    _, write_paths = _upgrade_writes(plan, gitignore_preview)
+    relevant = _blocking_upgrade_problems(problems, write_paths)
+    if getattr(args, "apply", False) and relevant:
+        return blocked("WF_SEMANTIC_DECISION", "升级应用前置不满足",
+                       {"problems": relevant[:20], "affected_objects": wip_facts,
+                        "not_blocking": [p for p in problems if p not in relevant][:20],
+                        "exit": "按具体问题核对记录，或先处置与升级路径相交的 WIP"}, args.json)
+    if gitignore_preview["action"] == "conflict":
+        return needs_decision("WF_ASSET_DECISION", ".gitignore 托管段与发行登记不符（按偏离处理）",
+                              {"gitignore": gitignore_preview,
+                               "exits": ["核对托管段后修正为本次发行内容，再重新预览"]}, args.json)
     # 预览→确认之间可能有人改动工作区：**只有路径集合相等不算没变**。
     # 同一路径的本地摘要从 L1 变成 L2 时，`--restore` 会静默覆盖确认后新增的修改——
     # 违反 §4.4「预览后状态变更不得带旧许可径直写入」。这里固定逐路径动作+三端摘要。
@@ -2402,6 +2260,10 @@ def run_upgrade(args, manifest, commit):
                       "local": item.get("local"), "upstream": item.get("upstream"),
                       "new": item.get("new")}
                      for item in plan["actions"] + plan["deletes"] + (plan.get("unmanaged") or [])]
+    if ".gitignore" in write_paths:
+        before_states.append({"path": ".gitignore", "kind": gitignore_preview["action"],
+                              "local": gitignore_preview["before_digest"],
+                              "new": plain_digest(gitignore_preview["segment"])})
     preview = {
         "operation": f"upgrade:{manifest.get('version')}",
         "target_root": target,
@@ -2411,11 +2273,12 @@ def run_upgrade(args, manifest, commit):
                              "rules_digest": (manifest.get("compatibility") or {}).get("rules_digest"),
                              "judgment_digest": (manifest.get("compatibility") or {}).get("judgment_digest"),
                              "installed_version": installation.get("version")},
-        "selected_paths": selected,
+        "selected_paths": sorted({item["path"] for item in before_states}),
         "before_states": before_states,
         "intended_after": "按三方匹配结果写入/删除/保留；安装记录与偏离登记同批更新",
         "wip_observation": {"unresolved_wip": wip_facts},
-        "apply_preconditions": {"problems": problems[:20], "affected_objects": wip_facts},
+        "apply_preconditions": {"problems": problems[:20], "blocking_problems": relevant[:20],
+                                "affected_objects": wip_facts},
         "risks": [f"{item['kind']}: {item['path']}" for item in plan["deletes"]]
                 + [f"deviation kept: {item['path']}" for item in plan["actions"]
                    if item["kind"] in ("deviation", "deviation-kept")]
@@ -2430,13 +2293,16 @@ def run_upgrade(args, manifest, commit):
                  f"发行：{args.release_ref}（version={manifest.get('version')}，"
                  f"commit={commit}）",
                  f"已装版本：{installation.get('version')}",
-                 f"选中路径：{len(selected)} 项",
-                 f"动作：update/add/reinstall/register {len(plan['actions'])}，"
-                 f"delete-candidate {len(plan['deletes'])}",
+                 f"写入/删除路径：{len(write_paths)} 项",
+                 f"三方匹配：{len(plan['actions'])} 项资产处置，{len(plan['deletes'])} 项删除候选",
                  f"偏离保持：{sum(1 for a in plan['actions'] if a['kind'] in ('deviation', 'deviation-kept'))} 项",
-                 (f"应用前置：{len(problems)} 项（需先暂停/处置保留 WIP；预览本身不受影响）"
-                  if problems else "应用前置：无"),
-                 f"预览摘要：{token.digest()}",
+                 f"应用预检：{len(relevant)} 项阻断，{len(problems) - len(relevant)} 项提示"]
+        observations = [problem for problem in problems if problem not in relevant]
+        for level, entries in (("阻断", relevant), ("提示", observations)):
+            for problem in entries[:20]:
+                paths = f"（WIP: {', '.join(problem['wip_paths'])}）" if "wip_paths" in problem else ""
+                lines.append(f"  - {level} {problem['path']}：{problem['reason']}{paths}")
+        lines += [f"预览摘要：{token.digest()}",
                  f"预览指纹：{issued}",
                  "确认后加 --apply 重跑并带上 --preview-digest <预览指纹>（人用终端也可交互输入）。"]
         if not args.json:
@@ -2464,25 +2330,9 @@ def run_upgrade(args, manifest, commit):
         return blocked("WF_WRITER_BUSY", f"锁被占用：{exc}", {"path": lock_path}, args.json)
     try:
         with lock:
-            fresh_problems, fresh_wip = upgrade_prerequisites(target, manifest)
-            # 只拦**与本次升级路径相交**的在途对象：升级改框架资产，不重叠的业务 WIP
-            # 不构成阻断（2026-12-05 复核）。记录不可读仍需人核对。
-            _upgrade_paths = set(selected)
-            _relevant = []
-            for _problem in fresh_problems:
-                _reason = str(_problem.get("reason") or "")
-                if _reason in ("unreadable-record",
-                               "pending task.replace intent is not consumable by this release"):
-                    _relevant.append(_problem)
-                    continue
-                _wip_paths = set(_problem.get("wip_paths") or [])
-                if _wip_paths & _upgrade_paths:
-                    _relevant.append(_problem)
-            if _relevant:
-                return blocked("WF_SEMANTIC_DECISION", "锁内重核：升级前置已变化（与本次升级路径相交）",
-                               {"problems": _relevant[:20],
-                                "not_blocking": [p for p in fresh_problems if p not in _relevant][:20]},
-                               args.json)
+            fresh_installation, _ = _load_task_record_safe(installation_path)
+            if fresh_installation != installation:
+                return blocked("WF_PREVIEW_STALE", "锁内重核：安装记录已变化，请重新预览", {}, args.json)
             fresh_plan, fresh_unresolved = three_way_plan(
                 target, installation, manifest, os.path.abspath(args.source),
                 getattr(args, "keep", None), getattr(args, "restore", None))
@@ -2507,22 +2357,31 @@ def run_upgrade(args, manifest, commit):
                 problem = boundary_problem(target, item["base"], destination)
                 if problem:
                     lock_boundary.append(problem)
+            gitignore_problem = _upgrade_gitignore_boundary(target)
+            if gitignore_problem:
+                lock_boundary.append(gitignore_problem)
             lock_root_problems = registered_root_problems(target, installation)
             if lock_boundary or lock_root_problems:
                 return blocked("WF_PATH_INVALID", "锁内重核发现写入/删除路径越界：整批拒绝",
                                {"boundary": lock_boundary[:20],
                                 "root_problems": lock_root_problems[:20]}, args.json)
             try:
-                gitignore_state = ensure_gitignore(
-                    target, manifest,
-                    previous_manifest=_gitignore_previous_manifest(target, installation))
-            except ValueError as exc:
-                return blocked("WF_ASSET_DECISION", "发行清单缺 gitignore_managed", {"detail": str(exc)}, args.json)
-            if gitignore_state.get("action") == "conflict":
-                return needs_decision("WF_ASSET_DECISION", ".gitignore 托管段与发行登记不符（按偏离处理）",
-                               {"gitignore": gitignore_state,
-                                "exits": ["人核对托管段后按 --keep/--restore 语义处置",
-                                          "不覆盖用户段外内容"]}, args.json)
+                fresh_gitignore = plan_gitignore(
+                    target, manifest, _gitignore_previous_manifest(target, fresh_installation))
+            except (OSError, ValueError) as exc:
+                return blocked("WF_PREVIEW_STALE", "锁内重核：无法读取 .gitignore 托管段",
+                               {"detail": str(exc)}, args.json)
+            if fresh_gitignore != gitignore_preview:
+                return blocked("WF_PREVIEW_STALE", "锁内重核：.gitignore 托管段预览已变化，请重新预览",
+                               {"path": ".gitignore"}, args.json)
+            assets_to_write, fresh_write_paths = _upgrade_writes(fresh_plan, fresh_gitignore)
+            fresh_problems, _ = upgrade_prerequisites(target)
+            relevant = _blocking_upgrade_problems(fresh_problems, fresh_write_paths)
+            if relevant:
+                return blocked("WF_SEMANTIC_DECISION", "锁内重核：升级前置已变化",
+                               {"problems": relevant[:20],
+                                "not_blocking": [p for p in fresh_problems if p not in relevant][:20]},
+                               args.json)
             import subprocess
             _probe = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
                                     cwd=target, capture_output=True, text=True, check=False)
@@ -2536,7 +2395,8 @@ def run_upgrade(args, manifest, commit):
                                marker_problem["facts"], args.json)
             operation_id = marker["operation"]
             changes = []
-            if gitignore_state.get("action") in ("appended", "updated"):
+            if ".gitignore" in fresh_write_paths:
+                gitignore_state = apply_gitignore(target, manifest, fresh_gitignore)
                 changes.append({"path": ".gitignore",
                                 "before": gitignore_state.get("before_digest"),
                                 "after": gitignore_state.get("after_digest")})
@@ -2561,12 +2421,8 @@ def run_upgrade(args, manifest, commit):
                                 if destination.startswith(target) else destination,
                                 "before": item.get("local"), "after": item.get("new")})
 
-            for item in fresh_plan["actions"]:
-                if item["kind"] in ("update", "add", "reinstall"):
-                    _write_new(item)
-                elif item["kind"] == "deviation" and item.get("restore"):
-                    _write_new(item)
-                # noop/register/deviation(-kept)：不写内容
+            for item in assets_to_write:
+                _write_new(item)
             for item in fresh_plan["deletes"]:
                 path = os.path.join(item["base"], *item["relative"].split("/"))
                 before = file_digest(path)
@@ -2639,8 +2495,7 @@ def run_upgrade(args, manifest, commit):
             candidate["roots"] = [os.path.relpath(root, target).replace(os.sep, "/")
                                   for root in all_roots]
             candidate["platforms"] = all_platforms()
-            skill_roots = all_roots
-            problems = self_check(target, manifest, skill_roots,
+            problems = self_check(target, manifest, all_roots,
                                   installation=candidate,
                                   intentional_missing=kept_deleted + unmanaged_paths)
             if problems:

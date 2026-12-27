@@ -25,12 +25,12 @@
   步骤的 `goal`/`acceptance` 随契约写进任务记录，供起草 PRD；带 `id` 的结构化 acceptance
   在批准时核是否镜像进 `plan.acceptance`（同 id 且覆盖其 `verification_ids`），纯文本条目仍是指引。
   **机制预填可推导字段**：创建步骤任务时把结构化 acceptance（同 id，引用经落点映射）与声明的
-  验证 id/`consume_at` 直接写进 PRD 机读块；`existing_project`/已落盘 `prior_step` 来源可解析时
+  验证落点 id/`consume_at` 直接写进 PRD 机读块；`existing_project`/已落盘 `prior_step` 来源可解析时
   连 `invocation`/`cwd`/`input_refs` 一起预填（批准按同一份声明核对），解析不出才留
   `__WF_REQUIRED__`；`run advance` 的 `facts.prefilled_plan` 报写了哪些。纯文本 acceptance 仍由 AI 结构化为 `plan.acceptance`
   （id/verification_ids 是语义映射，机制不能替猜），`touch_paths`、执行命令与人工判据也由 AI 补。
-  **起草/批准前**把步骤声明的 verification id 与 `consume_at` 镜像进 `plan.verifications`；Check 按
-  已批准 plan 核对，缺了只能回 Plan 改 PRD 重批（不要等到 Check 才发现）。
+  批准草稿、批准和 Check 核对验证落点 id 与 `consume_at`。PRD 镜像欠缺时补齐再批准；
+  固定任务契约缺少落点或消费时点时，按入口提示检查定义并处置、重建受影响实例。
 - 出口：快照/游标不明 → `WF_HISTORY_UNRESOLVED`；待决人判 → `WF_SEMANTIC_DECISION`（任务已异常归档时给实例层出口）；
   游标任务**正常终态已落、记录组未入库** → `WF_ACTION_INCOMPLETE`（可恢复，不是异常终止：出口点名重入
   `archive --task <id>` 续做记录组提交，不要用 `run terminate`）。完成判定只认 `tasks.settlement_facts`
@@ -133,7 +133,7 @@
 - 冻结边界：未落地替换期间，固定下游（含已重连到 S 的 target 态）不得被 `task-abandon`/`run terminate`/`archive`/`task-replace` 冻结；固定前置不得被异常归档或替换，但正常 `archive` 保持原边，允许与替换并行。否则会收走撤回能力或制造死前置。已有返工意图但 R 尚未发布时，若其任务成为另一替换的固定下游，恢复返工必须先等该替换完成/撤回，R 才会继承一致的当前前置。R 已发布后再被替换时，原返工决定续做沿替换链逐跳核对落地事实后迁移到有效继任者，不生成第二个 R；任一中间跳未落地时指向该跳完成/撤回，R 继任者归档后原决定重入指向 `task-reassess`，多继任者/来源冲突给 `inspect`。普通暂停/恢复保留 `task.rework` 意图，共享动作写入口对未完成返工意图（Check/依赖边/stop 等）在写入前拒绝；固定意图丢失但存在活动 R 时冻结 `inspect`，不建第二个 R。来源任务存在未完成返工子任务时替换/归档/放弃提前拒绝；`run terminate` 对正常登记且计划完整的返工集合允许全保留/全放弃，父保留+子放弃允许并保留父挂起（显式 `dep rm`/`task-reassess`/`task-resume`），父放弃+子保留、缺处置或半写入零写拒绝；实例映射未落盘时终止/状态/检查/归档草稿统一指向原返工决定；R 在来源登记返工边/挂起前不得开工/Check/归档；返工续做补写边前核当前图，成环零写入拒绝并给 `dep rm` 修边出口。
 - 预览/撤回资格：业务已提交但终态未写时，status 不报 `cancel_available`/`cancel_draft`，预览也不生成新替换草稿；被另一未落地替换占用（固定下游/前置/继任者）的替换预览直接拒绝并给阻塞命令。内容或 PRD 漂移时，Check、归档/放弃草稿、实例终止和正式拒绝的 `next` 统一指向 `task-replace --task <T> --preview`。
 - 显式决定：业务未落地、记录待补、已结清三个阶段都只接受一条主决定；追加 commit/其他条目、缺失或损坏文件均拒绝，裸重入仍可续做。
-- 存量边界：旧版 `task-pause` 覆盖 `action.kind` 后仍保留 `successor_id`/S 继承关系的现场，安装器在旧版本升级前阻断；S 已发布但 T 尚未保存 `successor_id`、只剩 S 继承来源的窗口同样识别，旧版本阻断回执明确说明无法安全完成/撤回，不指向必然失败的裸命令。已升级现场由运行时按 `successor_id` 或唯一 S 继承来源接管，S 在接管前不得批准/开工/Check/归档；一个 S 被多个活动源任务共同引用时，无论来源是纯继承、已有固定计划、仅 `successor_id` 还是混合形状，来源预览/正式接管/裸续做/撤回/放弃/归档和 S 推进都冻结并给 `inspect`，status 同时关闭撤回资格；一个源任务有多个 S 时同样按歧义冻结，不得先接管一个再接管另一个。已升级的正式 0.0.97 现场不能用同版 `--upgrade` 覆盖发行身份，需要新发行版本落地修复后再接管。
+- 存量记录边界：任务或实例记录不是当前 `schema_version=2` 时，安装器和运行时均拒绝写入，保留原文并指向 `inspect` 后由人重建当前记录。当前 `task.replace` 记录缺少固定关系、前态或计划段时同样拒绝，不合成继任者、不改关系、不迁移授权。
 
 ## 运行子命令（create / pause / resume / finish）
 

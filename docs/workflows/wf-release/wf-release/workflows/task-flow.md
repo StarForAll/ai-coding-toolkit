@@ -83,7 +83,7 @@
   Check 收尾无知识提议（未写 knowledge、changes 为空、且无实际知识变更记录
   `knowledge_activity`）时自动记 `no-update`（`default=no-proposals`，`task-check` 的
   `facts.knowledge_default` 可见，不按复杂度分流）；有提议或执行过 `spec-update` 仍走 `task-knowledge`。
-  存在未完成的 `spec.update` 局部恢复计划时不得自动记 `no-update`；该计划不占用任务级 `pending_operation`、不阻断 Check/停止/暂停/恢复；归档预览会显示它，正式归档前必须先完成或经人明确放弃任务。
+  存在未完成的 `spec.update` 局部恢复计划时不得自动记 `no-update`；该计划不占用任务级 `pending_operation`、不阻断 Check/停止/暂停/恢复；归档预览会显示它，正式归档前须先沿回执恢复计划。若原归档业务已入库，按同一规范变更文件续做，重新 Check、登记知识处置并确认新归档草稿。
   `spec-update` 会清除自动 `no-update`（含 Finish 期变更回 Check）；`task-knowledge --decision updated`
   可省略 `--changes`，从已记录的 `knowledge_activity` 派生变更集合。
 - 出口：缺处置记录 → `WF_ACTION_INCOMPLETE`（AI 在授权内补 `task-knowledge`）；字段缺失 → `WF_RECORD_INVALID`。
