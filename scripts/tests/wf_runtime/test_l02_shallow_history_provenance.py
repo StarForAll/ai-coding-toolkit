@@ -9,8 +9,7 @@ N05 之后的来源契约：
 - 新提交保留用户正常的作者/提交者身份（不再把令牌写进 committer 名字）；
 - `verified`：带匹配 `wf-close-token` 的结案候选提交，父提交可达，改动全部在授权集合内；
 - `violation`：已直接证明并保存在 `closing.commit_failure` 的违规（首次提交核对看到后
-  随快进提交持久化），不因重新解析历史/消息追加/重开会话/干净克隆而消失；旧 0.0.82
-  记录带 committer 令牌证据时仍按旧契约识别真实越权；
+  随快进提交持久化），不因重新解析历史/消息追加/重开会话/干净克隆而消失；
 - `insufficient`：浅历史边界、squash/merge/rebase 整合、没有父提交，或新格式下带授权外
   路径但没有已保存失败事实（仅靠消息 token 与父子关系无法区分原始越权与合法整合）。
   证据不足不宣称越权，也不改写已完成记录。
@@ -138,9 +137,7 @@ class ScopeEvidenceTest(unittest.TestCase):
         # 新提交必须保留用户正常 committer 身份（不是 wf-close 令牌）
         committer = git(repo.root, "log", "-1", "--format=%cn", closing).stdout.strip()
         self.assertNotIn("wf-close", committer)
-        self.assertIsNone(runs._record_scope_problem(
-            mock.Mock(root=str(repo.root)), run_record(head_before=repo.base), RUN_ID,
-            lambda *args: git(repo.root, *args)))
+        self.assertNotIn("problem", evidence)
 
     def test_message_with_appended_legal_paragraph_is_still_verified(self):
         """commit-msg 钩子在原消息后追加独立说明段落：token 不在最后一段也必须能识别。"""
@@ -218,9 +215,6 @@ class ScopeEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["state"], "insufficient")
         self.assertIn("this checkout", evidence["reason"])
         self.assertNotIn("problem", evidence)
-        self.assertIsNone(runs._record_scope_problem(
-            mock.Mock(root=str(clone)), run_record(head_before=repo.base),
-            RUN_ID, runner))
 
     def test_shallow_clone_that_includes_the_closing_parent_is_verified(self):
         """浅历史深度足够包含结案提交及其父提交时，仍按真实提交核对（不是一律放宽）。"""

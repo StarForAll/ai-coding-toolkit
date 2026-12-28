@@ -4,9 +4,9 @@
 
 1. **路径级授权不覆盖之后变化的内容**：归档/放弃在记录组提交之前把内容身份固定进
    `task.json`；续做前逐字节核对。缺当前身份字段的记录不能恢复，也不补写身份。
-2. **历史关联对象不等于当前责任**：旧实例记录没有 `closing.objects` 快照时，用
-   `closing.task_dispositions`（keep）与 `archived_at > closing.at` 推断边界；无法解析
-   时间时保守地按"仍属责任"处理。
+2. **历史关联对象不等于当前责任**：当前 schema 的终态实例必须带 `closing.objects` 快照；
+   缺快照按 `closing_objects_missing` 报告、不算完整，不从 `task_dispositions` 或
+   `archived_at` 推断责任边界。
 """
 from __future__ import annotations
 
@@ -97,13 +97,8 @@ class RecordIdentityTest(unittest.TestCase):
         self.assertNotIn("legacy", facts)
 
 
-class MissingSupersededTaskTest(unittest.TestCase):
-    """0.0.78 遗留的"父记录已提交、被替换旧任务记录缺失"在克隆里不得判完整。
-
-    审查场景：旧任务记录提交失败 → 继任者正常完成 → 父实例宣称持久化 → 干净克隆。
-    这里直接构造该记录形状（E3）：`task_map.superseded_ids` 点名的任务没有记录时，
-    必须是 `missing`（阻断完成），不得折成 `in_flight`（0.0.79 的错误链）。
-    """
+class MissingClosingSnapshotTest(unittest.TestCase):
+    """终态实例缺 `closing.objects` 快照时只报记录缺口，不按当前映射重建责任对象。"""
 
     def setUp(self):
         import subprocess
@@ -136,7 +131,7 @@ class MissingSupersededTaskTest(unittest.TestCase):
                      ["git", "commit", "-qm", "legacy"]):
             subprocess.run(argv, cwd=str(self.root), check=True, capture_output=True)
 
-    def test_missing_superseded_task_blocks_complete(self):
+    def test_missing_snapshot_blocks_without_reconstructing_objects(self):
         from wflib import runs
 
         class _Ctx:
@@ -148,11 +143,29 @@ class MissingSupersededTaskTest(unittest.TestCase):
         run = records.load_json(self.root / ".wf/workflow-runs" / f"{self.run_id}.json")
         settlement = runs.instance_settlement(_Ctx(), run)
         self.assertFalse(settlement["complete"], settlement)
-        missing = [item["task"] for item in settlement["missing"]]
-        self.assertIn(self.old, missing)
-        self.assertNotIn(self.old, [item["task"] for item in settlement["in_flight"]])
-        pending = [item["task"] for item in settlement["pending_task_records"]]
-        self.assertIn(self.old, pending)
+        self.assertTrue(settlement["closing_objects_missing"])
+        self.assertEqual(settlement["objects"], [])
+        self.assertEqual(settlement["missing"], [])
+        self.assertEqual(settlement["in_flight"], [])
+        self.assertEqual(settlement["pending_task_records"], [])
+
+    def test_empty_snapshot_stays_empty_even_with_live_task_map(self):
+        from wflib import runs
+
+        class _Ctx:
+            root = self.root
+
+            def key(self, required=True):
+                return f"run:{self.run_id}"
+
+        path = self.root / ".wf/workflow-runs" / f"{self.run_id}.json"
+        run = records.load_json(path)
+        run["closing"]["objects"] = []
+        records.write_json(path, run)
+        settlement = runs.instance_settlement(_Ctx(), run)
+        self.assertFalse(settlement["closing_objects_missing"])
+        self.assertEqual(settlement["objects"], [])
+        self.assertEqual(settlement["missing"], [])
 
 
 class GateInstanceMissingTaskTest(unittest.TestCase):

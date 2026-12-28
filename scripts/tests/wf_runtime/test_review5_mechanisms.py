@@ -1734,11 +1734,13 @@ class StartVerificationOrderTest(unittest.TestCase):
         body = source.split("def cmd_task_start", 1)[1]
         pending = body.index('_pending = actions.pending(_pre_task)')
         pre = body.index('_pre = gates.evaluate(ctx, _pre_task, "before_execute")')
+        scope_pre = body.index("_precheck_task_start_scope(ctx, _pre_task, exclusion_entries)")
         run = body.index("start_results_outside = _run_start_verifications(ctx, _pre_task)")
         lock = body.index('holder_hint="task-start"')
         snapshot = body.index('task["entry_snapshot"] = entry')
         self.assertLess(pending, run, "未结案动作等只读前置必须先于开工验证")
         self.assertLess(pre, run, "只读门禁预检必须先于锁外开工验证")
+        self.assertLess(scope_pre, run, "已知范围拒绝必须先于锁外开工验证")
         self.assertLess(run, lock, "开工验证必须在项目锁外执行")
         self.assertLess(run, snapshot, "验证结果要进入口快照之后写盘")
 

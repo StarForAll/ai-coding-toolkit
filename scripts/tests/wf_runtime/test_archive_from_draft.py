@@ -130,6 +130,51 @@ class ArchiveShownDraftTest(unittest.TestCase):
         self.assertEqual(captured["decisions"][0]["reason"], "按草稿确认")
         self.assertNotIn("source", captured["decisions"][0])
 
+    def test_status_guidance_does_not_echo_confirmation_words(self):
+        task = {
+            "id": "t1",
+            "finish_decision": {"reason": "private confirmation", "source": "human:private"},
+            "pending_operation": {
+                "operation": "task.archive",
+                "action": {"id": "a1", "kind": "task.archive", "state": "applying"},
+                "plan": {"action_id": "a1", "segments": {}},
+            },
+        }
+        next_text = tasks.pending_operation_next(
+            task, {"operation": "task.archive", "landing_state": "not_landed",
+                   "business_landed": False})
+        self.assertIn("--from-draft <原草稿>", next_text)
+        self.assertNotIn("private confirmation", next_text)
+        self.assertNotIn("human:private", next_text)
+
+    def test_pending_action_snapshot_must_exist_and_bind_plan(self):
+        good = {"id": "t1", "pending_operation": {
+            "operation": "task.archive",
+            "action": {"id": "a1", "kind": "task.archive", "state": "applying"},
+            "plan": {"action_id": "a1", "segments": {}},
+        }}
+        self.assertEqual(
+            tasks._require_pending_action_snapshot(good, "task.archive")["id"], "a1")
+        for label, mutate in (
+                ("missing", lambda item: item["pending_operation"].pop("action")),
+                ("wrong-kind", lambda item: item["pending_operation"]["action"].update(
+                    kind="task.abandon")),
+                ("unbound", lambda item: item["pending_operation"]["plan"].update(
+                    action_id="other"))):
+            with self.subTest(variant=label):
+                task = json.loads(json.dumps(good))
+                mutate(task)
+                with self.assertRaises(tasks.TaskError) as caught:
+                    tasks._require_pending_action_snapshot(task, "task.archive")
+                self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+
+    def test_retired_disposition_array_in_plan_is_rejected(self):
+        plan = {"operation": "task.abandon",
+                "authorization": {"disposition": [{"object": "a.py", "action": "keep"}]}}
+        with self.assertRaises(tasks.TaskError) as caught:
+            tasks._abandon_plan_disposition(plan)
+        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+
 
 
 if __name__ == "__main__":

@@ -2655,16 +2655,13 @@ def verification_run_commands(task):
     return found
 
 
-def tdd_scope(plan, check=None):
+def tdd_scope(plan):
     """TDD 红绿是否本次硬要求（唯一谓词，2026-11-28 终审 F3）：返回 `(required, applicability)`。
 
-    适用性由已批准规划声明；`check` 只作存量记录的回退（旧 Check 记录自带
-    `tdd_applicability`）。三处消费（Check 定稿、归档门禁、draft 骨架）共用本函数，
+    适用性由已批准规划声明（未声明取 `code`）。三处消费（Check 定稿、归档门禁、draft 骨架）共用本函数，
     不在各入口重复写 `plan.tdd and applicability == "code"`。
     """
-    # 已批准规划是权威；check 只作存量记录的回退（旧 Check 记录自带 applicability）。
-    applicability = ((plan or {}).get("tdd_applicability")
-                     or (check or {}).get("tdd_applicability") or "code")
+    applicability = (plan or {}).get("tdd_applicability") or "code"
     return bool((plan or {}).get("tdd")) and applicability == "code", applicability
 
 

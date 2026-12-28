@@ -12474,14 +12474,6 @@ def r5_review_requires_recheck(env):
     round_no = str(launched.fact("round"))
     _, report = H.review_context(project, task_id, round_no=round_no)
     H.write_review_report(report, task_id, int(round_no), verdict="fail", findings=BLOCKING)
-    report_path = Path(report)
-    report_text = report_path.read_text(encoding="utf-8")
-    start = report_text.index("```json") + len("```json")
-    end = report_text.index("```", start)
-    envelope = json.loads(report_text[start:end])
-    envelope["excluded-scope"] = ["materials"]
-    report_path.write_text(report_text[:start] + "\n" + json.dumps(envelope)
-                           + "\n" + report_text[end:], encoding="utf-8")
     project.wf("review-import", "--task", task_id, "--round", round_no)
     relative = ".wf/.runtime/r5-disposition.json"
     Path(project.path(relative)).write_text(json.dumps([{

@@ -165,21 +165,16 @@ def installed_asset_entries(manifest: dict, installation: dict, root: str) -> li
 
 
 def effective_rule_version(manifest: dict, installed_entries) -> str:
-    judgment_digest = ((manifest.get("compatibility") or {}).get("judgment_digest")
-                       or compute_judgment_digest(manifest))
-    by_target = {}
-    for asset in manifest.get("assets") or []:
-        if isinstance(asset, dict) and asset.get("target_relative"):
-            by_target[(asset.get("target_relative"), asset.get("kind"))] = judgment_asset(asset)
+    judgment_digest = (manifest.get("compatibility") or {}).get("judgment_digest")
+    if not isinstance(judgment_digest, str) or not judgment_digest:
+        raise AssetError("installed manifest lacks compatibility.judgment_digest")
     surface = []
     for entry in installed_entries or []:
         if not isinstance(entry, dict):
             continue
-        if "judgment" in entry:
-            included = bool(entry.get("judgment"))
-        else:
-            included = by_target.get((entry.get("target_relative"), entry.get("kind")), True)
-        if not included:
+        if not isinstance(entry.get("judgment"), bool):
+            raise AssetError("installed asset entry must declare a boolean judgment field")
+        if not entry["judgment"]:
             continue
         surface.append({key: value for key, value in entry.items() if key != "judgment"})
     surface.sort(key=lambda entry: (

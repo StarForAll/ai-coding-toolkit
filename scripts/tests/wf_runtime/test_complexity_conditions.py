@@ -192,6 +192,40 @@ class AgentsManagedBlockTest(unittest.TestCase):
         self.assertEqual(value, "false", fact)
         self.assertEqual(fact.get("fact"), "agents-outside-block")
 
+    def test_plain_sentence_with_start_and_end_words_is_not_a_managed_block(self):
+        repo = self._repo(
+            "# 项目\n\nWe removed the old TRELLIS:START and TRELLIS:END instructions.\n",
+            "# 项目\n\nWe removed the old TRELLIS:START and TRELLIS:END instructions (updated).\n")
+        value, fact = scope.contract_surface_condition(repo, ["AGENTS.md"])
+        self.assertEqual(value, "false", fact)
+        self.assertEqual(fact.get("fact"), "agents-outside-block")
+
+    def test_blank_line_outside_managed_block_is_not_a_change(self):
+        repo = self._repo("# 项目\n\n" + self.BLOCK,
+                          "# 项目\n\n\n" + self.BLOCK)
+        value, fact = scope.contract_surface_condition(repo, ["AGENTS.md"])
+        self.assertEqual(value, "false", fact)
+        self.assertEqual(fact.get("fact"), "agents-outside-block")
+
+    def test_fenced_example_and_mismatched_markers_are_not_a_block(self):
+        self.assertIsNotNone(scope._agents_block(self.BLOCK))
+        self.assertIsNone(scope._agents_block(
+            "```markdown\n<!-- TRELLIS:START -->\nfake\n<!-- TRELLIS:END -->\n```\n"))
+        self.assertIsNone(scope._agents_block(
+            "<!-- TRELLIS:START -->\nmanaged\n<!-- TRELLIS:COPILOT-GUIDANCE:END -->\n"))
+        self.assertIsNone(scope._agents_block(
+            "<!-- TRELLIS:COPILOT-GUIDANCE:START -->\nmanaged\n<!-- TRELLIS:END -->\n"))
+        self.assertIsNone(scope._agents_block(
+            "普通文字里的 TRELLIS:START 和 TRELLIS:END 不是标记行。\n"))
+
+    def test_fenced_example_edit_is_not_a_contract_change(self):
+        fenced = "```markdown\n<!-- TRELLIS:START -->\nexample v1\n<!-- TRELLIS:END -->\n```\n"
+        changed = fenced.replace("example v1", "example v2")
+        repo = self._repo(fenced, changed)
+        value, fact = scope.contract_surface_condition(repo, ["AGENTS.md"])
+        self.assertEqual(value, "false", fact)
+        self.assertEqual(fact.get("fact"), "agents-outside-block")
+
     def test_block_deleted_from_agents_is_a_contract_change(self):
         """工作树删掉托管块（HEAD 有块）仍判变——修复不得削弱删除检测。"""
         repo = self._repo("# 项目\n\n" + self.BLOCK + "\n", "# 项目（块被删）\n")

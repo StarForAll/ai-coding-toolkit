@@ -28,12 +28,10 @@ def write_report(root, round_no, slot, findings):
     relative = f"review/round-{round_no}/review-{slot}.md"
     path = Path(root) / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"protocol": "wf-review-v1", "task-id": "t1", "round": round_no,
-            "review-time": "2026-11-11T00:00:00.000000Z", "review-focus": "x",
+    body = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t1", "round": round_no,
             "check-anchor": {"check_id": "c1", "check_anchor": "sha256:x"},
             "read-scope": ["pkg/**"],
-            "excluded-scope": ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/**"],
-            "scope-exceptions": [], "axes": dict(AXES),
+            "axes": dict(AXES),
             "findings": findings, "verdict": "pass"}
     path.write_text(review.REPORT_MARKER + "\n\n```json\n"
                     + json.dumps(body, ensure_ascii=False, indent=2) + "\n```\n", encoding="utf-8")

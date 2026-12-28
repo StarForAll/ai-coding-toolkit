@@ -1,8 +1,8 @@
 """D2：报告读取/排除边界、缺口通道与 reviewer 入口的授权范围。
 
 防的失败（dogfood / 分析报告）：
-- `read-scope: [".env"]` 与 `excluded-scope` 声明排除凭据可同时通过；
-- `scope-exceptions` 自述越界只进 gaps、不阻断；`material-gaps` 被记成审查 fail；
+- `read-scope` 与 launch exclusions 交叠必须拒绝；
+- `excluded-scope`/`scope-exceptions`/`material-gaps` 与 `materials` 已退役，出现即拒绝；
 - 五轴全 uncovered 的报告自报 pass；
 - `review-context` 不把本次 `readable_scope`/`exclusions` 交给 reviewer。
 """
@@ -220,55 +220,15 @@ class MaterialStagingTest(unittest.TestCase):
 
 
 class LegacyFieldsTest(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        self.task_dir = self.root / ".wf" / "tasks" / "t1"
-        self.task_dir.mkdir(parents=True)
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def _task(self, findings=()):
-        return {"id": "t1", "title": "t", "status": "in_progress", "phase": "check",
-                "revision": 1, "check": {"id": "c1", "result": "pass",
-                                         "anchor": {"check_anchor": ANCHOR}},
-                "plan": {"complexity": "complex", "acceptance": [], "verifications": []},
-                "reviews": {"launches": [{"round": 1, "implementation_cli": "dsh",
-                                          "slots": [{"slot": "s1"}, {"slot": "s2"}],
-                                          "temp_paths": []}],
-                            "imported": [
-                                {"round": 1, "slot": "s1", "agent": "pi",
-                                 "report_path": ".wf/tasks/t1/review/round-1/review-pi.md",
-                                 "report_digest": "sha256:" + "a" * 64,
-                                 "anchor": {"check_anchor": ANCHOR}},
-                                {"round": 1, "slot": "s2", "agent": "zcode",
-                                 "report_path": ".wf/tasks/t1/review/round-1/review-zcode.md",
-                                 "report_digest": "sha256:" + "b" * 64,
-                                 "anchor": {"check_anchor": ANCHOR}}]}}
-
-    def _stage_reports(self, body_overrides=None):
-        body = payload(**{"scope-exceptions": ["读取了排除面 .env，边界尚未处置"],
-                          "material-gaps": ["验收用例缺失"]})
-        body.update(body_overrides or {})
-        text = ("<!-- wf-review-agent:v1 status=done -->\n" + review.REPORT_MARKER
-                + "\n\n```json\n" + json.dumps(body, ensure_ascii=False) + "\n```\n")
-        for name in ("review-pi.md", "review-zcode.md"):
-            path = self.task_dir / "review" / "round-1" / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-
-    def test_scope_exceptions_and_material_gaps_are_not_failures(self):
-        self._stage_reports()
-        task = self._task()
-        for entry in task["reviews"]["imported"]:
-            entry["report_digest"] = records.file_digest(self.root / entry["report_path"])
-        facts = review.review_report_problems(SimpleNamespace(root=self.root), task, round_no=1,
-                                              launch=task["reviews"]["launches"][0],
-                                              imported=task["reviews"]["imported"], anchor=ANCHOR)
-        self.assertEqual(facts["problems"], [])
-        self.assertEqual(facts["failures"], [])
-        self.assertEqual(facts["gaps_out"], [])
+    def test_retired_scope_fields_are_rejected(self):
+        for field, value in (("excluded-scope", ["node_modules/**"]),
+                             ("scope-exceptions", ["读取了排除面 .env"]),
+                             ("material-gaps", ["验收用例缺失"])):
+            with self.subTest(field=field):
+                shared = review.report_input_problems(payload(**{field: value}))
+                reasons = [item["reason"] for item in review.flatten_checks(shared["checks"])]
+                self.assertTrue(any(field in reason for reason in reasons), reasons)
+                self.assertIsNone(shared["verdict"])
 
 
 class ContextScopeTest(unittest.TestCase):

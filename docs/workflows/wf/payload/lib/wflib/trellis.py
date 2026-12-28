@@ -88,7 +88,7 @@ TRELLIS_CONTENT_RE = re.compile(r"\btrellis-(?!library\b)[a-z0-9][a-z0-9-]*")
 # 托管块只认 Trellis 实际写入的 HTML 注释标记；AGENTS.md 等文件里一句
 # “我们删掉了 TRELLIS:START”之类的历史说明不构成仍在加载的指令。
 TRELLIS_BLOCK_RE = re.compile(
-    r"^\s*<!--\s*TRELLIS:(?:COPILOT-GUIDANCE:)?(?:START|END)\s*-->\s*$",
+    r"^[ \t]*<!--[ \t]*TRELLIS:(?:COPILOT-GUIDANCE:)?(?:START|END)[ \t]*-->[ \t]*$",
     re.MULTILINE)
 
 STALE_PATTERNS = (

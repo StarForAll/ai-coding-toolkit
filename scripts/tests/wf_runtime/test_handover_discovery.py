@@ -15,13 +15,6 @@ class TddScopeTest(unittest.TestCase):
         self.assertEqual(check.tdd_scope({"tdd": True}), (True, "code"))
         self.assertEqual(check.tdd_scope({"tdd": True, "tdd_applicability": "docs"}), (False, "docs"))
         self.assertEqual(check.tdd_scope({"tdd": False}), (False, "code"))
-        # 已批准规划优先于存量 check；两边冲突时按 plan（check 只作缺键回退）
-        self.assertEqual(check.tdd_scope({"tdd": True, "tdd_applicability": "code"},
-                                         {"tdd_applicability": "docs"}), (True, "code"))
-        self.assertEqual(check.tdd_scope({"tdd": True, "tdd_applicability": "docs"},
-                                         {"tdd_applicability": "code"}), (False, "docs"))
-        self.assertEqual(check.tdd_scope({"tdd": True}, {"tdd_applicability": "investigation"}),
-                         (False, "investigation"))
 
 
 if __name__ == "__main__":

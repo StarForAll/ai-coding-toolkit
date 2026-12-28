@@ -238,6 +238,14 @@ class WorkspaceExclusionTest(unittest.TestCase):
         self.assertNotIn("abcdef123456", records_out[0]["quote"])
         self.assertTrue(records_out[0]["attestation_digest"].startswith("sha256:"))
 
+    def test_start_precheck_rejects_exclusion_for_non_ordinary_task(self):
+        entries, problems = self.entries()
+        self.assertEqual(problems, [])
+        refusal = tasks_mod._precheck_task_start_scope(
+            self.ctx, dict(self.task, kind="bootstrap"), entries)
+        self.assertIsNotNone(refusal)
+        self.assertEqual(refusal.code, "WF_USAGE_INVALID")
+
     def test_duplicate_paths_in_one_declaration_collapse(self):
         entries, _problems = self.entries(_declaration([".unipi/state.json", ".unipi/state.json"]))
         classified = scope.classify_candidates(self.root, dict(self.task))

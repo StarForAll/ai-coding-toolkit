@@ -7,7 +7,7 @@ obligation（设计稿 §8.2「审查读取范围」）：提交材料与允许�
 历史：2026-11-07 审计（665）发现机制只核 `excluded-scope` 非空，于是补了"必须覆盖四类
 敏感面"的**格式**门禁。2026-12-11（R7）人裁收回该自报字段：排除面的唯一来源是本轮
 launch 记录，报告只写 `read-scope`。可核的那部分重写成"读取面不得与本轮排除面交叠"，
-本用例钉住它。旧报告带 `excluded-scope` 仍可导入（内容忽略）。
+本用例钉住它。旧报告字段出现即拒绝（不再静默忽略）。
 
 注入形态：不核交叠（`read_scope_launch_problems` 直接返回空）。
 """
@@ -95,11 +95,10 @@ def check():
     if problems:
         raise H.TargetFailure("；".join(problems))
 
-    # ② 正对照：读取面不越界（且**不带** excluded-scope）的报告两份都能导入，判定可 pass；
-    #    ③ 旧报告带 excluded-scope 也照常导入（内容忽略）。
+    # ② 正对照：读取面不越界的报告两份都能导入，判定可 pass；
+    # ③ 旧报告带 excluded-scope 不再被接受（report_input_problems 直接拒绝）。
     for index, agent in enumerate(AGENTS):
-        legacy = {"excluded-scope": ["node_modules/**"]} if index == 1 else None
-        rc, payload = write_and_import(agent, staging[0], ["pkg/**"], "readable", extra=legacy)
+        rc, payload = write_and_import(agent, staging[0], ["pkg/**"], "readable")
         if rc != 0:
             raise H.Precondition(f"不越界的读取面未被接受（{agent}）：{payload}")
     main_path = os.path.join(root, "main-review.json")

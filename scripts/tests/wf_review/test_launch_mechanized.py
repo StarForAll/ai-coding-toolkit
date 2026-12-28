@@ -169,6 +169,27 @@ class MechanizedLaunchTest(LaunchHarness):
         self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
         self.assertIn("submitted_scope.diff", str(caught.exception.facts))
 
+    def test_retired_material_aliases_are_rejected_without_writing(self):
+        self.authorize_export()
+        before = (self.task_dir / "task.json").read_text(encoding="utf-8")
+        base = {
+            "diff": {"source": "delivery_set", "paths": ["pkg/a.py"]},
+            "requirement": ".wf/tasks/t1/prd.md",
+            "test_results": {"check": "c1"},
+        }
+        for field, value in (("requirements", "legacy"), ("tests", {"legacy": True})):
+            with self.subTest(field=field):
+                payload = dict(base)
+                payload[field] = value
+                request = self.write_request(payload)
+                with self.assertRaises(review.ReviewError) as caught:
+                    self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
+                                 request_path=request)
+                self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+                self.assertIn(f"submitted_scope.{field}",
+                              caught.exception.facts.get("fields") or [])
+        self.assertEqual((self.task_dir / "task.json").read_text(encoding="utf-8"), before)
+
     def test_retired_launch_request_fields_are_rejected(self):
         """份数/槽位声明与旧实施 CLI 列表字段已退役，请求里出现即拒绝。"""
         self.authorize_export()
@@ -221,20 +242,20 @@ class MechanizedLaunchTest(LaunchHarness):
                          request_path=request)
         self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
 
-    def test_request_cannot_override_verified_export_decision(self):
+    def test_request_retired_export_decision_is_rejected_without_writing(self):
         self.authorize_export()
+        before = (self.task_dir / "task.json").read_text(encoding="utf-8")
         request = self.write_request({
             "diff": {"source": "delivery_set", "paths": ["pkg/a.py"]},
             "requirement": ".wf/tasks/t1/prd.md",
             "test_results": {"check": "c1"},
         }, export_decision="sha256:" + "0" * 64)
-        self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
-                     request_path=request)
-        task = records.load_json(self.task_dir / "task.json")
-        entry = task["reviews"]["launches"][-1]
-        self.assertTrue(entry.get("decision"))
-        self.assertNotEqual(entry.get("decision"), "sha256:" + "0" * 64)
-        self.assertEqual(entry["decision"], entry["export_decision"])
+        with self.assertRaises(review.ReviewError) as caught:
+            self._launch({"valid": True, "code": None, "facts": {}, "blockers": []},
+                         request_path=request)
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+        self.assertIn("export_decision", caught.exception.facts.get("fields") or [])
+        self.assertEqual((self.task_dir / "task.json").read_text(encoding="utf-8"), before)
 
     def test_launch_rejects_other_task_prd_in_readable_scope(self):
         self.authorize_export()

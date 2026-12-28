@@ -62,6 +62,15 @@ def _update(root, relative, content):
             "content": content, "before_digests": [digest]}
 
 
+def _apply(root, changes, task):
+    changes = spec_mod.normalize_changes(changes)
+    before_images = spec_mod.capture_before_images(root, changes)
+    spec_mod.validate_changes(root, changes, before_images=before_images)
+    plan = spec_mod.build_change_plan(root, changes, before_images, task=task,
+                                      current_task_id=(task or {}).get("id"))
+    return spec_mod.apply_change_plan(root, changes, plan, task=task)
+
+
 class OutOfScopeTest(unittest.TestCase):
     def test_path_and_project_data_allow_the_directory(self):
         self.assertTrue(paths_mod.write_target_allowed(".wf/out-of-scope/thing.md"))
@@ -72,7 +81,7 @@ class OutOfScopeTest(unittest.TestCase):
         root = _root()
         change = _add(".wf/out-of-scope/scheduler.md", "scheduler")
         self.assertTrue(spec_mod.validate_changes(root, [change]))
-        spec_mod.apply_changes(root, [change], {"id": "t1"})
+        _apply(root, [change], {"id": "t1"})
         written = os.path.join(root, ".wf/out-of-scope/scheduler.md")
         metadata, problems = spec_mod.parse_frontmatter(written)
         self.assertEqual(problems, [])
@@ -89,7 +98,7 @@ class OutOfScopeTest(unittest.TestCase):
 
     def test_free_text_update_is_not_blocked_by_format(self):
         root = _root()
-        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        _apply(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
         path = os.path.join(root, ".wf/out-of-scope/scheduler.md")
         with open(path, encoding="utf-8") as handle:
             previous = handle.read()
@@ -101,7 +110,7 @@ class OutOfScopeTest(unittest.TestCase):
 
     def test_missing_history_heading_is_a_warning_for_update(self):
         root = _root()
-        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        _apply(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
         path = os.path.join(root, ".wf/out-of-scope/scheduler.md")
         with open(path, encoding="utf-8") as handle:
             previous = handle.read()
@@ -120,14 +129,14 @@ class OutOfScopeTest(unittest.TestCase):
 
     def test_resubmission_appends_one_line_and_keeps_history(self):
         root = _root()
-        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        _apply(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
         path = os.path.join(root, ".wf/out-of-scope/scheduler.md")
         with open(path, encoding="utf-8") as handle:
             previous = handle.read()
         appended = previous + "- 2026-12-01 ｜ 重提：要并行调度 ｜ 人裁：仍不做\n"
         change = _update(root, ".wf/out-of-scope/scheduler.md", appended)
         spec_mod.validate_changes(root, [change])
-        spec_mod.apply_changes(root, [change], {"id": "t2"})
+        _apply(root, [change], {"id": "t2"})
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         self.assertEqual(text.count("## 既往请求"), 1)
@@ -135,7 +144,7 @@ class OutOfScopeTest(unittest.TestCase):
 
     def test_resubmission_cannot_rewrite_previous_lines(self):
         root = _root()
-        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        _apply(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
         rewritten = _item("scheduler", reason='"理由：改口了"') + "- 2026-12-01 ｜ x ｜ y\n"
         with self.assertRaises(spec_mod.SpecError) as caught:
             spec_mod.validate_changes(
@@ -144,14 +153,14 @@ class OutOfScopeTest(unittest.TestCase):
 
     def test_second_file_for_same_concept_is_rejected_on_add(self):
         root = _root()
-        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        _apply(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
         with self.assertRaises(spec_mod.SpecError):
             spec_mod.validate_changes(root, [_add(".wf/out-of-scope/scheduler2.md", "scheduler")])
 
     def test_inspect_reports_duplicate_registration(self):
         """巡检侧：同 concept 多文件（含手工复制出来的）必须被报出来。"""
         root = _root()
-        spec_mod.apply_changes(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
+        _apply(root, [_add(".wf/out-of-scope/scheduler.md", "scheduler")], {"id": "t1"})
         with open(os.path.join(root, ".wf/out-of-scope/scheduler-copy.md"), "w", encoding="utf-8") as handle:
             handle.write(_item("scheduler"))
         facts = tasks_mod._out_of_scope_duplicates(root)

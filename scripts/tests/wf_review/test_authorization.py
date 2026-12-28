@@ -96,7 +96,7 @@ class CoverageTest(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            covered, uncovered = authorize.covers(tmp, "expand", ["src/x.py"])
+            covered, uncovered = authorize.covers(tmp, "expand", ["src/x.py"], root=tmp)
         self.assertFalse(covered)
         self.assertEqual(uncovered, ["src/x.py"])
 
@@ -104,9 +104,13 @@ class CoverageTest(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
+            for rel in ("src/x.py", "src/deep/y.py"):
+                path = Path(tmp) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n", encoding="utf-8")
             authorize.record_authorization(tmp, "expand",
                                            {"choice": "expand", "paths": ["src/**"], "quote": "人确认扩面"})
-            covered, uncovered = authorize.covers(tmp, "expand", ["src/x.py", "src/deep/y.py"])
+            covered, uncovered = authorize.covers(tmp, "expand", ["src/x.py", "src/deep/y.py"], root=tmp)
         self.assertTrue(covered)
         self.assertEqual(uncovered, [])
 
@@ -114,9 +118,12 @@ class CoverageTest(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "docs").mkdir()
+            Path(tmp, "docs/old.md").write_text("old\n", encoding="utf-8")
             authorize.record_authorization(tmp, "delete",
-                                           {"choice": "delete", "paths": ["docs/old.md"], "quote": "人确认删除"})
-            covered, uncovered = authorize.covers(tmp, "delete", ["docs/old.md", "docs/other.md"])
+                                           {"choice": "delete", "paths": ["docs/old.md"], "quote": "人确认删除"},
+                                           root=tmp)
+            covered, uncovered = authorize.covers(tmp, "delete", ["docs/old.md", "docs/other.md"], root=tmp)
         self.assertFalse(covered)
         self.assertEqual(uncovered, ["docs/other.md"])
 
@@ -124,8 +131,9 @@ class CoverageTest(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            authorize.record_authorization(tmp, "delete", {"choice": "delete", "paths": ["src/**"]})
-            covered, uncovered = authorize.covers(tmp, "expand", ["src/x.py"])
+            authorize.record_authorization(tmp, "delete", {"choice": "delete", "paths": ["src/**"]},
+                                           root=tmp)
+            covered, uncovered = authorize.covers(tmp, "expand", ["src/x.py"], root=tmp)
         self.assertFalse(covered)
 
 
@@ -159,6 +167,9 @@ class MovedDirectoryCommitTest(unittest.TestCase):
             subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
             subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp, check=True)
             subprocess.run(["git", "config", "user.name", "t"], cwd=tmp, check=True)
+            info_dir = Path(tmp) / ".git" / "info"
+            info_dir.mkdir(parents=True, exist_ok=True)
+            (info_dir / "exclude").write_text("/.wf-lock\n/.wf/\n", encoding="utf-8")
             old = Path(tmp) / "old"
             old.mkdir()
             (old / "a.md").write_text("a\n", encoding="utf-8")
@@ -263,7 +274,7 @@ class EntryPointContractTest(unittest.TestCase):
                     # 外发确认必须绑定"本次范围"：任务 + 材料类集合
                     decision.update({"task": "t1",
                                      "materials": ["diff", "requirement", "test_results"]})
-                info = authorize.record_authorization(tmp, action, decision)
+                info = authorize.record_authorization(tmp, action, decision, root=tmp)
                 self.assertTrue(Path(info["path"]).is_file())
                 self.assertIsNotNone(authorize.require(tmp, action))
             self.assertEqual(sorted(authorize.ACTIONS),
@@ -289,5 +300,3 @@ class EntryPointContractTest(unittest.TestCase):
         self.assertIn('"export"', source)
         self.assertIn("export_scope_problems", source)
         self.assertIn("missing_action", source)
-
-

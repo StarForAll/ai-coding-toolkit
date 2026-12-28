@@ -22,8 +22,6 @@ sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 from wflib import cli, records, review  # noqa: E402
 
 ANCHOR = "sha256:" + "a" * 64
-RESTORED = "sha256:" + "d" * 64
-LIVE = "sha256:" + "b" * 64
 
 
 class ReviewStatusNextTest(unittest.TestCase):
@@ -49,13 +47,11 @@ class ReviewStatusNextTest(unittest.TestCase):
             {"round": 1, "slot": "s1", "agent": "pi",
              "report_path": ".wf/tasks/t1/review/round-1/review-pi.md",
              "report_digest": records.file_digest(self.task_dir / "review/round-1/review-pi.md"),
-             "anchor": {"check_anchor": ANCHOR},
-             "materials": {"identity": RESTORED, "restored": True}},
+             "anchor": {"check_anchor": ANCHOR}},
             {"round": 1, "slot": "s2", "agent": "zcode",
              "report_path": ".wf/tasks/t1/review/round-1/review-zcode.md",
              "report_digest": records.file_digest(self.task_dir / "review/round-1/review-zcode.md"),
-             "anchor": {"check_anchor": ANCHOR},
-             "materials": {"identity": LIVE}},
+             "anchor": {"check_anchor": ANCHOR}},
         ]
         records.write_json(self.task_dir / "task.json", {
             "schema_version": 2, "id": "t1", "title": "t", "status": "in_progress", "phase": "check",

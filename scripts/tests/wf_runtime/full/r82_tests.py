@@ -166,7 +166,7 @@ rec("A7c 只读诊断不依赖平台判定", "status 只读成功",
 
 # ---- 其他 agent 6：恢复分支按多路径解析授权 ----
 task_with_grants = {"commit_grants": [{"subject": "pkg/a.py, pkg/b.py", "choice": "commit"}]}
-paths = [path for grant in task_with_grants["commit_grants"] for path in wf_tasks._subject_paths(grant["subject"])]
+paths = [path for grant in task_with_grants["commit_grants"] for path in wf_tasks.subject_paths(grant["subject"])]
 rec("A6 多路径授权正确拆分", "2 条", paths, paths == ["pkg/a.py", "pkg/b.py"])
 
 # ---- D-3：review-decide 重核报告摘要 ----

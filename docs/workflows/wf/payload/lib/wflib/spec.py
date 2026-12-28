@@ -1961,15 +1961,3 @@ def applied_written_paths(plan, changes):
         if isinstance(relative, str) and relative:
             paths.add(relative)
     return sorted(paths)
-
-
-def apply_changes(root, changes, task, resume=False, current_task_id=None, before_images=None):
-    """兼容入口：整批校验 + 固定计划 + 可恢复应用（零写入预检失败）。"""
-    changes = normalize_changes(changes)
-    if before_images is None:
-        before_images = capture_before_images(root, changes)
-    validate_changes(root, changes, resume=resume, current_task_id=current_task_id,
-                     before_images=before_images)
-    plan = build_change_plan(root, changes, before_images, task=task,
-                             current_task_id=current_task_id or (task or {}).get("id"))
-    return apply_change_plan(root, changes, plan, task=task)

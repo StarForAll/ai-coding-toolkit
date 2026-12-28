@@ -755,7 +755,7 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         evidence = check.get("tdd_evidence")
         from . import check as check_mod
 
-        tdd_required, applicability = check_mod.tdd_scope(plan, check)
+        tdd_required, applicability = check_mod.tdd_scope(plan)
         if tdd_required:
             history_commands = [command for entry in task.get("check_history") or []
                                 for command in entry.get("commands") or []]

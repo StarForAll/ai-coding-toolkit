@@ -82,6 +82,7 @@ class ArchiveDraftTest(unittest.TestCase):
         task_dir = self.root / ".wf" / "tasks" / task_id
         task_dir.mkdir(parents=True)
         (task_dir / "task.json").write_text(json.dumps({
+            "schema_version": 2,
             "id": task_id, "title": "草稿测试", "status": "in_progress", "phase": "finish",
             "plan": {"complexity": "light", "touch_paths": ["src/**", "tests/**"]},
             "entry_snapshot": {"touch_paths": ["src/**", "tests/**"]},

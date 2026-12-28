@@ -150,7 +150,6 @@ class ReportShapeTest(unittest.TestCase):
     def test_finding_without_id_is_rejected(self):
         payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
                    "read-scope": ["pkg/**"],
-                   "excluded-scope": [],
                    "findings": [{"severity": "blocking", "statement": "缺 id"}],
                    "axes": {axis: "fail" for axis in review.REVIEW_AXES}}
         shared = review.report_input_problems(payload)
@@ -177,8 +176,7 @@ class ReportShapeTest(unittest.TestCase):
 
     def test_malformed_collections_return_problems_not_typeerror(self):
         payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
-                   "read-scope": 3, "excluded-scope": {}, "findings": {},
-                   "axes": []}
+                   "read-scope": 3, "findings": {}, "axes": []}
         shared = review.report_input_problems(payload)
         text = "\n".join(item.get("reason", "") for item in review.flatten_checks(shared["checks"]))
         self.assertIn("must be an array", text)

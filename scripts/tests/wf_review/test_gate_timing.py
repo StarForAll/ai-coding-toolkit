@@ -184,8 +184,8 @@ class SubjectAndWriterTest(unittest.TestCase):
     def test_subject_accepts_whitespace_separated_paths(self):
         from wflib import tasks
 
-        self.assertEqual(tasks._subject_paths("src/a.py tests/b.py"), ["src/a.py", "tests/b.py"])
-        self.assertEqual(tasks._subject_paths("src/a.py, tests/b.py"), ["src/a.py", "tests/b.py"])
+        self.assertEqual(tasks.subject_paths("src/a.py tests/b.py"), ["src/a.py", "tests/b.py"])
+        self.assertEqual(tasks.subject_paths("src/a.py, tests/b.py"), ["src/a.py", "tests/b.py"])
 
     def test_writer_is_not_a_write_precondition(self):
         """2026-12-04 人裁：写权是诊断事实，不是业务写入前置。

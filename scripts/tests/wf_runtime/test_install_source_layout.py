@@ -68,7 +68,8 @@ class SourceLayoutTest(unittest.TestCase):
         digest = "sha256:" + hashlib.sha256(b"payload\n").hexdigest()
         manifest = {
             "assets": [{"source_path": "wf-release/bin/wf.py", "target_class": "payload",
-                        "target": ".wf/bin/wf.py", "digest": digest, "required": True}],
+                        "target": ".wf/bin/wf.py", "digest": digest, "required": True,
+                        "judgment": False}],
             "gitignore_managed": {"lines": [], "begin_marker": "# begin", "end_marker": "# end"},
             "required_steps": [],
             # 清单 schema 的 template_markers 是对象（formats/uses）；空对象表示没有模板位点。
@@ -80,18 +81,34 @@ class SourceLayoutTest(unittest.TestCase):
                                  "uses": []},
             "schema_version": 1,
         }
-        manifest["compatibility"] = {"rules_digest": module.compute_rules_digest(manifest)}
+        manifest["compatibility"] = {}
+        manifest["compatibility"]["judgment_digest"] = module.compute_judgment_digest(manifest)
+        manifest["compatibility"]["rules_digest"] = module.compute_rules_digest(manifest)
         problems = module.verify_assets(str(self.release), manifest, commit=self.commit)
         self.assertEqual(problems, [])
 
     def test_missing_asset_is_still_reported(self):
         module = _install_module()
         manifest = {"assets": [{"source_path": "wf-release/bin/missing.py", "target_class": "payload",
-                                "target": ".wf/bin/missing.py", "digest": "sha256:" + "0" * 64,
-                                "required": True}],
+                               "target": ".wf/bin/missing.py", "digest": "sha256:" + "0" * 64,
+                               "required": True, "judgment": False}],
                     "gitignore_managed": {"lines": []}, "schema_version": 1}
         problems = module.verify_assets(str(self.release), manifest, commit=self.commit)
         self.assertEqual(problems[0]["reason"], "missing in tag commit tree")
+
+    def test_missing_judgment_is_structured_not_value_error(self):
+        module = _install_module()
+        import hashlib
+        digest = "sha256:" + hashlib.sha256(b"payload\n").hexdigest()
+        manifest = {
+            "assets": [{"source_path": "wf-release/bin/wf.py", "target_class": "payload",
+                        "target": ".wf/bin/wf.py", "digest": digest, "required": True}],
+            "compatibility": {"judgment_digest": "sha256:" + "1" * 64},
+            "schema_version": 1,
+        }
+        problems = module.verify_assets(str(self.release), manifest, commit=self.commit)
+        self.assertTrue(any(item.get("reason") == "judgment field is required and must be boolean"
+                            for item in problems), problems)
 
 
 class SelfLocatedInstallTest(unittest.TestCase):

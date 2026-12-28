@@ -3214,7 +3214,7 @@ def pause(ctx, args):
         # 人选择"保留当前任务的 WIP"：决定必须带人来源，choice 只接受 keep
         # （2026-12-01 盲审 #3 的实例保留出口）。
         from . import cli as _cli, decisions as _decisions
-        _loaded = _cli._load_decision(decision_path, require_human=True)
+        _loaded = _cli._load_decision(decision_path)
         if len(_loaded) != 1:
             raise DefinitionError("WF_USAGE_INVALID",
                                   {"reason": "run pause --decision takes exactly one decision"})
@@ -3431,9 +3431,8 @@ def _record_scope_evidence(ctx, run, run_id, git):
 
     原始结案提交识别：新记录在结案提交的 trailer 里写入 `wf-close-token`（值来自
     `closing.close_token`），提交消息可附加合法说明段落；读取侧扫描无缩进的 token 行。
-    新提交保留用户正常的作者/提交者身份，不写入 committer 令牌；旧 0.0.82 committer
-    令牌兼容已按 D1 人裁退役。合法
-    squash 不复制这枚 unindented trailer；`rebase --autosquash` 保留消息但重写提交，
+    新提交保留用户正常的作者/提交者身份，不写入 committer 令牌。合法 squash 不复制
+    这枚 unindented trailer；`rebase --autosquash` 保留消息但重写提交，
     新格式下带额外路径的这类提交按证据不足处理，不能误判成越权。
     缺结案令牌时无法核实原始提交来源，报 `insufficient`。
 
@@ -3533,12 +3532,6 @@ def _record_scope_evidence(ctx, run, run_id, git):
         result["resolved_violation"] = True
         result["commit_failure_resolution"] = resolved_failure
     return result
-
-
-def _record_scope_problem(ctx, run, run_id, git):
-    """已证明的越权提交（兼容入口；证据不足返回 None，由 `_record_scope_evidence` 说明）。"""
-    evidence = _record_scope_evidence(ctx, run, run_id, git)
-    return evidence.get("problem") if evidence.get("state") == "violation" else None
 
 
 def _missing_final_record_group(run):
@@ -5699,11 +5692,13 @@ def _closing_object_snapshot(ctx, run):
 
 
 def _instance_objects(ctx, run):
-    """实例负责的对象集合（结案快照优先；结案前无快照时按当前事实，终态缺快照不推断责任）。"""
+    """实例负责的对象集合（结案快照优先；结案前按当前事实，终态缺快照不推断责任）。"""
     snapshot = (run.get("closing") or {}).get("objects")
-    if isinstance(snapshot, list) and snapshot:
+    if isinstance(snapshot, list):
         return [dict(item) for item in snapshot
                 if isinstance(item, dict) and item.get("task")]
+    if run.get("terminal"):
+        return []
     objects = []
     for item in _run_disposable_tasks(ctx, run):
         record = item.get("record")
@@ -6435,7 +6430,7 @@ def terminate(ctx, args):
                 continue
             candidates = raw if isinstance(raw, list) else [raw]
             try:
-                validated = cli._validate_decisions(candidates, require_human=True)
+                validated = cli._validate_decisions(candidates)
             except cli.CliError as exc:
                 problems.append({"entry": where, "task": task_id,
                                  "reason": (exc.facts or {}).get("reason")

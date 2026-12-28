@@ -246,24 +246,13 @@ class DecideAllBlockingTest(unittest.TestCase):
         self.assertNotIn("materials_drift", json.dumps(result["facts"]))
         self.assertNotIn("materials_state", json.dumps(result["facts"]))
 
-    def test_report_carrying_a_legacy_identity_is_still_imported(self):
-        """旧报告带 `materials.identity`：仍可导入、内容忽略（不因该字段拒）。"""
-        self._stage()
-        rel = ".wf/tasks/t1/review/round-2/review-pi.md"
-        path = self.root / rel
-        path.write_text(report_text(2, "pi", PASS_AXES,
-                                    materials_identity="sha256:" + "d" * 64),
-                        encoding="utf-8")
-        task = records.load_json(self.task_dir / "task.json")
-        for entry in task["reviews"]["imported"]:
-            if int(entry.get("round") or 0) == 2 and entry.get("agent") == "pi":
-                entry["report_digest"] = records.file_digest(path)
-        records.write_json(self.task_dir / "task.json", task)
-        plan = {"finding_id": "f1", "decision": "resolved", "round": 1, "slot": "s1",
-                "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
-                "evidence_refs": ["v:v1"], "reason": "已修复"}
-        result = self._decide(plan=self._plan_file([plan]))
-        self.assertEqual(result["facts"]["result"]["verdict"], "pass")
+    def test_report_carrying_retired_materials_field_is_rejected(self):
+        """旧报告带 `materials` 字段：当前协议明确拒绝，不再兼容忽略。"""
+        text = report_text(2, "pi", PASS_AXES,
+                           materials_identity="sha256:" + "d" * 64)
+        facts = review.lint_report(None, None, text)
+        self.assertFalse(facts["ok"])
+        self.assertIn("materials", json.dumps(facts["problems"], ensure_ascii=False))
 
     def test_plan_closing_the_earlier_blocking_allows_pass(self):
         """本次 --plan 一并给出旧轮处置（accepted+verified 证据、非提出者复核）→ 可 pass。"""

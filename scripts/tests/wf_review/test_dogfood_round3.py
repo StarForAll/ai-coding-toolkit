@@ -468,6 +468,50 @@ class Round4ReviewFixesTest(unittest.TestCase):
             self.assertEqual(submitted["requirement"], "prd.md")         # 默认保留
             self.assertEqual(submitted["test_results"]["check"], "c1")
 
+    def test_launch_preview_rejects_retired_fields_like_launch(self):
+        import json as _json
+        import os as _os
+        import tempfile
+        from wflib import review as review_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            request_path = _os.path.join(tmp, "req.json")
+            with open(request_path, "w", encoding="utf-8") as handle:
+                _json.dump({"reviewers": 2, "slots": []}, handle)
+            ctx = type("Ctx", (), {"root": tmp})()
+            task = {"id": "t1", "plan": {"version": "v1"},
+                    "entry_snapshot": {"touch_paths": []}, "curation": []}
+            with self.assertRaises(review_mod.ReviewError) as caught:
+                review_mod.launch_preview(ctx, task, request_path)
+            self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+            self.assertEqual(caught.exception.facts.get("fields"), ["reviewers", "slots"])
+
+    def test_launch_preview_rejects_retired_material_aliases(self):
+        import json as _json
+        import os as _os
+        import tempfile
+        from unittest import mock
+        from wflib import review as review_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            request_path = _os.path.join(tmp, "req.json")
+            with open(request_path, "w", encoding="utf-8") as handle:
+                _json.dump({"submitted_scope": {
+                    "diff": {"paths": ["pkg/a.py"]},
+                    "requirements": "legacy",
+                }}, handle)
+            ctx = type("Ctx", (), {"root": tmp})()
+            task = {"id": "t1", "plan": {"version": "v1"},
+                    "entry_snapshot": {"touch_paths": []}, "curation": []}
+            default = {"submitted_scope": {"diff": {"paths": []}},
+                       "readable_scope": {}, "exclusions": []}
+            with mock.patch.object(review_mod, "default_launch_request", return_value=default):
+                with self.assertRaises(review_mod.ReviewError) as caught:
+                    review_mod.launch_preview(ctx, task, request_path)
+            self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
+            self.assertIn("submitted_scope.requirements",
+                          caught.exception.facts.get("fields") or [])
+
     def test_check_export_note_uses_scope_problems(self):
         # b3：提示与门禁同一判据（export_scope_problems），不是"有没有文件"
         import inspect

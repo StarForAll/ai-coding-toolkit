@@ -1,4 +1,4 @@
-"""S2：最小审查报告/主会话复核的协议兼容。"""
+"""S2：最小审查报告/主会话复核的协议契约。"""
 
 import json
 import sys
@@ -39,7 +39,8 @@ class MinimalReportTest(unittest.TestCase):
         # R7：排除面由 launch/导入记录承载，报告不再自报。
         self.assertNotIn("minimal report missing excluded-scope", reasons)
         with_exclusion = self.payload(**{"excluded-scope": ["node_modules/**"]})
-        self.assertEqual(review.flatten_checks(review.report_input_problems(with_exclusion)["checks"]), [])
+        problems = review.report_input_problems(with_exclusion)["checks"]["protocol"]
+        self.assertTrue(any("excluded-scope" in item["reason"] for item in problems), problems)
 
     def test_minimal_read_scope_must_be_repo_relative(self):
         result = review.report_input_problems(self.payload(**{"read-scope": ["/etc/passwd"]}))
@@ -77,18 +78,44 @@ class MinimalReportTest(unittest.TestCase):
         self.assertIn("finding requires evidence", reasons)
         self.assertIn("finding id must be unique", reasons)
 
-    def test_minimal_report_never_checks_material_identity(self):
-        """R4（2026-12-12）：材料身份退役——最小报告不申报、入口也不核该字段。"""
+    def test_retired_materials_field_is_rejected(self):
+        """R4（2026-12-12）：材料身份退役——当前最小协议不接受 `materials` 字段。"""
         result = review.report_input_problems(self.payload())
         self.assertEqual(review.flatten_checks(result["checks"]), [])
         self.assertNotIn("materials", result["checks"])
         legacy = self.payload()
         legacy["materials"] = {"identity": "sha256:" + "a" * 64}
-        self.assertEqual(review.flatten_checks(review.report_input_problems(legacy)["checks"]), [])
+        problems = review.flatten_checks(review.report_input_problems(legacy)["checks"])
+        self.assertTrue(any("materials" in item["reason"] for item in problems), problems)
 
     def test_minimal_axes_are_normalized_for_internal_decide(self):
         normalized = review.normalize_minimal_report(self.payload())
         self.assertEqual(set(normalized["axes"]), set(review.REVIEW_AXES))
+
+    def test_old_protocol_report_is_not_read_as_findings(self):
+        import tempfile
+        from wflib import records
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "review/round-1/review-pi.md")
+            path.parent.mkdir(parents=True)
+            body = self.payload(protocol="wf-review-v1", findings=[
+                {"id": "f1", "severity": "blocking", "statement": "x",
+                 "evidence": "y", "assertion_ref": "a1"}], verdict="fail")
+            path.write_text(review.REPORT_MARKER + "\n```json\n"
+                            + json.dumps(body, ensure_ascii=False) + "\n```\n",
+                            encoding="utf-8")
+            task = {"id": "t1", "reviews": {
+                "imported": [{"round": 1, "slot": "pi", "agent": "pi",
+                              "report_path": "review/round-1/review-pi.md",
+                              "report_digest": records.file_digest(path),
+                              "anchor": {"check_anchor": "sha256:x"}}],
+                "dispositions": []}}
+            ctx = type("Ctx", (), {"root": tmp})()
+            result = review.open_findings(ctx, task)
+            self.assertEqual(result["blocking"], [])
+            self.assertEqual(result["unavailable"][0]["cause"], "unreadable")
+            self.assertIn("unsupported protocol", result["unavailable"][0]["reason"])
 
 
 class MinimalMainReviewTest(unittest.TestCase):

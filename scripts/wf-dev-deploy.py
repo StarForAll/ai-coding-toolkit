@@ -44,20 +44,7 @@ def fail(code, message, json_mode=False, facts=None):
 
 
 def trellis_clues(target):
-    clues = []
-    for name in ("AGENTS.md", "CLAUDE.md", ".codex/config.toml"):
-        path = os.path.join(target, name)
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                    if "TRELLIS:START" in handle.read():
-                        clues.append({"path": name, "kind": "managed-block"})
-            except OSError:
-                pass
-    for name in (".trellis", ".claude", ".codex/hooks.json"):
-        if os.path.exists(os.path.join(target, name)):
-            clues.append({"path": name, "kind": "clue"})
-    return clues
+    return _INSTALL.trellis_clues(target)
 
 
 # 部署表只有一份：直接取发行侧 install.py 的表，避免开发态与发行态各写一份（纪律 #4）。

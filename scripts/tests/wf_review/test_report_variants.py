@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Migrated r68/r71 field variants retain rejection and no-false-verdict checks."""
 import json
+import unittest
 
 from scripts.tests.wf_review.test_report_input_single_source import ImportHarness, payload, review
 from scripts.tests.wf_review.test_review_coverage import DecideHarness, AXES, records
@@ -48,21 +49,13 @@ class ReportVariantTest(ImportHarness):
                 self.assert_rejected_without_verdict(body)
 
 
-class LegacyScopeExceptionTest(DecideHarness):
-    def test_r68_legacy_scope_exceptions_do_not_block_valid_review(self):
-        self.stage(AXES)
-        task_path = self.task_dir / 'task.json'
-        task = json.loads(task_path.read_text())
-        for imported in task['reviews']['imported']:
-            path = self.root / imported['report_path']
-            text = path.read_text()
-            text = text.replace('"findings": []', '"scope-exceptions": ["legacy note"], "findings": []')
-            path.write_text(text)
-            imported['report_digest'] = records.file_digest(path)
-        records.write_json(task_path, task)
-        self.decide()
-        saved = json.loads(task_path.read_text())
-        self.assertEqual(saved['reviews']['result']['verdict'], 'pass')
+class LegacyScopeExceptionTest(unittest.TestCase):
+    def test_r68_legacy_scope_exceptions_are_rejected(self):
+        body = payload(**{"scope-exceptions": ["legacy note"]})
+        result = review.report_input_problems(body)
+        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
+        self.assertTrue(any("scope-exceptions" in reason for reason in reasons), reasons)
+        self.assertIsNone(result["verdict"])
 
 
 class ReportRevisionTest(ImportHarness):
