@@ -186,24 +186,23 @@ def run_view(ctx, run):
     from . import runs as runs_mod
 
     run = run if isinstance(run, dict) else {}
-    if "schema_version" in run:
-        from . import eligibility as eligibility_mod
+    from . import eligibility as eligibility_mod
 
-        if not eligibility_mod.run_record(run)["schema_current"]:
-            return {
-                "id": run.get("id"),
-                "schema_current": False,
-                "invalid": True,
-                "reason": (f"unsupported run schema_version {run.get('schema_version')!r}; "
-                           f"current schema is {eligibility_mod.RUN_SCHEMA_VERSION}"),
-                "terminal": run.get("terminal"),
-                "paused": bool(run.get("paused")),
-                "cursor": {"step_id": (run.get("cursor") or {}).get("step_id"),
-                           "task_id": (run.get("cursor") or {}).get("task_id")},
-                "cursor_task": None,
-                "complete": False,
-                "all_steps_settled": False,
-            }
+    if not eligibility_mod.run_record(run)["schema_current"]:
+        return {
+            "id": run.get("id"),
+            "schema_current": False,
+            "invalid": True,
+            "reason": (f"unsupported run schema_version {run.get('schema_version')!r}; "
+                       f"current schema is {eligibility_mod.RUN_SCHEMA_VERSION}"),
+            "terminal": run.get("terminal"),
+            "paused": bool(run.get("paused")),
+            "cursor": {"step_id": (run.get("cursor") or {}).get("step_id"),
+                       "task_id": (run.get("cursor") or {}).get("task_id")},
+            "cursor_task": None,
+            "complete": False,
+            "all_steps_settled": False,
+        }
     cursor = run.get("cursor") or {}
     action = run.get("action") or {}
     _plan_path = ((action.get("inputs") or {}).get("plan")

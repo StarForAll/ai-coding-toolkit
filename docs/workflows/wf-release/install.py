@@ -695,13 +695,16 @@ def verify_assets(source, manifest, commit=None):
     """
     root = os.path.realpath(source)
     problems = []
+    structure_invalid = False
     for index, asset in enumerate(manifest.get("assets") or []):
         if not isinstance(asset, dict):
             problems.append({"reason": "asset entry is not an object", "index": index})
+            structure_invalid = True
             continue
-        if "judgment" in asset and not isinstance(asset.get("judgment"), bool):
+        if not isinstance(asset.get("judgment"), bool):
             problems.append({"asset": asset.get("source_path"),
-                             "reason": "judgment must be a boolean"})
+                             "reason": "judgment field is required and must be boolean"})
+            structure_invalid = True
         if asset.get("platform") is not None:
             problems.append({"asset": asset.get("source_path"),
                              "reason": "platform key is not supported"})
@@ -719,16 +722,14 @@ def verify_assets(source, manifest, commit=None):
         if actual != asset.get("digest"):
             problems.append({"asset": source_path, "reason": "digest mismatch",
                              "expected": asset.get("digest"), "actual": actual})
-    if any(item.get("reason") == "asset entry is not an object" for item in problems):
+    if structure_invalid:
         return problems  # 结构不可解释时不再算摘要：那只会把同一件事报两遍
     problems.extend(template_marker_problems(source, manifest, commit=commit))
     declared_judgment = (manifest.get("compatibility") or {}).get("judgment_digest")
-    explicit_judgment = any(isinstance(asset, dict) and "judgment" in asset
-                            for asset in manifest.get("assets") or [])
-    if declared_judgment is None and explicit_judgment:
+    if not isinstance(declared_judgment, str) or not declared_judgment:
         problems.append({"judgment_digest": {"declared": None,
-                                             "reason": "manifest declares judgment assets but lacks judgment_digest"}})
-    if declared_judgment is not None:
+                                             "reason": "manifest lacks judgment_digest"}})
+    else:
         recomputed_judgment = compute_judgment_digest(manifest)
         if recomputed_judgment != declared_judgment:
             problems.append({"judgment_digest": {"declared": declared_judgment,
@@ -762,7 +763,7 @@ TRELLIS_HOOK_BASENAMES = (
     "inject-workflow-state.js", "write-trellis-context.py",
 )
 TRELLIS_BLOCK_RE = re.compile(
-    r"^\s*<!--\s*TRELLIS:(?:COPILOT-GUIDANCE:)?(?:START|END)\s*-->\s*$",
+    r"^[ \t]*<!--[ \t]*TRELLIS:(?:COPILOT-GUIDANCE:)?(?:START|END)[ \t]*-->[ \t]*$",
     re.MULTILINE)
 TRELLIS_SHARED_STRIP = frozenset({
     "AGENTS.md", "CLAUDE.md", "CONTEXT.md", ".github/copilot-instructions.md",

@@ -249,8 +249,8 @@ def read_report(text):
 def parse_report(text):
     """结构解析（不是输入判定）：结构不成立即 `WF_REVIEW_INVALID`。
 
-    字段与范围是否成立由 `report_input_problems` 判定；调用方（导入、判定）按同一份
-    问题清单拒绝，不在这里再写一套字段要求。
+    字段与范围是否成立由 `report_input_problems` 判定（它同时调用
+    `report_protocol_problems` 校验当前协议）；调用方（导入、判定）按同一份问题清单拒绝。
     """
     payload, problems = read_report(text)
     if problems:
@@ -272,6 +272,30 @@ def report_status(text):
     return match.group(1) if match else None
 
 
+def report_protocol_problems(payload):
+    """当前唯一报告协议判据（输入面与已导入报告读侧重读共用）。"""
+    if not isinstance(payload, dict):
+        return [{"reason": "report payload must be an object"}]
+    if payload.get("protocol") != MINIMAL_PROTOCOL:
+        return [{
+            "reason": "unsupported protocol: only wf-review-min-v1 is accepted",
+            "protocol": payload.get("protocol"),
+            "exits": ["用当前 `review-context` 重新生成最小骨架后重写报告"]}]
+    retired = sorted(name for name in
+                     ("materials", "excluded-scope", "scope-exceptions", "material-gaps")
+                     if name in payload)
+    if retired:
+        problem = {
+            "reason": f"report field(s) {', '.join(retired)} retired and not supported",
+            "fields": retired,
+            "exits": ["用当前 `review-context` 重新生成最小骨架后重写报告，"
+                      "不要带已退役字段"]}
+        if len(retired) == 1:
+            problem["field"] = retired[0]
+        return [problem]
+    return []
+
+
 def report_input_problems(payload, *, task=None, text=None, launch=None, require_done=True, root=None):
     """报告**输入面**的唯一校验实现（`lint` / `import` / `decide` 共用）。
 
@@ -280,24 +304,19 @@ def report_input_problems(payload, *, task=None, text=None, launch=None, require
     共享函数只覆盖输入面；锚点新鲜度、人数/异种、报告摘要一致性仍在导入与判定各自的
     （也是唯一的）位置核。
 
-    材料身份已退役（2026-12-12，R4）：材料是纯派生数据，报告不再申报/核对 `materials.identity`，
-    新鲜度只由锚点判。旧报告带该字段仍可导入，内容忽略。
+    材料身份已退役（2026-12-12，R4）：材料是纯派生数据，报告只接受当前最小协议字段，
+    不支持已退役的 `materials` 字段。
 
     返回 `{checks: {check_name: [problems]}, verdict, gaps, blocking}`：
     - `checks` 供 lint 逐项展示；
     - `verdict`/`gaps`/`blocking` 是 `derive_verdict` 的同一次结果，调用方不重复推导。
     """
     checks = {}
-    if not isinstance(payload, dict):
-        return {"checks": {"protocol": [{"reason": "report payload must be an object"}]},
+    protocol_problems = report_protocol_problems(payload)
+    if protocol_problems:
+        return {"checks": {"protocol": protocol_problems},
                 "notes": [], "verdict": None, "gaps": [], "blocking": []}
     payload = dict(payload)
-    if payload.get("protocol") != MINIMAL_PROTOCOL:
-        return {"checks": {"protocol": [{
-            "reason": "unsupported protocol: only wf-review-min-v1 is accepted",
-            "protocol": payload.get("protocol"),
-            "exits": ["用当前 `review-context` 重新生成最小骨架后重写报告"]}]},
-            "notes": [], "verdict": None, "gaps": [], "blocking": []}
 
     def add(name, items):
         checks[name] = list(items or [])
@@ -636,7 +655,7 @@ def read_imported_report(ctx, entry, task=None):
 
     唯一的重读/归因点（`open_findings` / `all_findings` / `proposers_from_history` 共用）：
     `cause` 三分——`None`（可读且摘要一致）/ `missing`（文件不在了）/ `changed`（摘要不符）/
-    `unreadable`（权限或解析失败）；`payload` 只在 `cause is None` 时是报告对象。
+    `unreadable`（权限、结构或当前协议不支持）；`payload` 只在 `cause is None` 时是报告对象。
     传入 `task` 时按当前对象目录解析路径（归档后目录已移动，见 `imported_report_path`）。
     """
     rel = entry.get("report_path")
@@ -654,6 +673,9 @@ def read_imported_report(ctx, entry, task=None):
         return None, "unreadable", str(exc)
     if payload is None:
         return None, "unreadable", "report unreadable after import"
+    protocol_problems = report_protocol_problems(payload)
+    if protocol_problems:
+        return None, "unreadable", protocol_problems[0]["reason"]
     return normalize_minimal_report(payload), None, None
 
 
@@ -706,6 +728,9 @@ def disposition_keys(dispositions, known):
         decision = item.get("decision")
         finding_id = item.get("finding_id")
         if finding_id is None:
+            unknown.append({"finding_id": finding_id, "round": item.get("round"),
+                            "slot": item.get("slot"), "decision": decision,
+                            "reason": "disposition requires finding_id"})
             continue
         slot = item.get("slot")
         round_value = item.get("round")
@@ -2664,6 +2689,74 @@ def default_launch_request(ctx, task, implementation_cli=None):
     }
 
 
+def _load_launch_request_overrides(request_path):
+    supplied = records.load_json(request_path)
+    if not isinstance(supplied, dict):
+        raise ReviewError("WF_PATH_INVALID", {"reason": "launch request missing or not an object"})
+    retired_fields = sorted(name for name in
+                            ("reviewers", "slots", "implementation_clis", "attempts",
+                             "export_decision")
+                            if name in supplied)
+    if retired_fields:
+        raise ReviewError("WF_REVIEW_INVALID", {
+            "reason": "launch request contains retired field(s)",
+            "fields": retired_fields,
+            "exits": ["删除这些已退役字段（份数/槽位声明已删除；实施 CLI 用 --implementation-cli 单值声明）",
+                      "或去掉 --launch-request，让入口按当前对象生成请求"],
+        })
+    return supplied
+
+
+def _validate_launch_request_shape(request):
+    """发起请求的当前形状判据（正式 launch 与只读 preview 共用）。"""
+    submitted = request.get("submitted_scope")
+    if submitted is None:
+        submitted = {}
+    if not isinstance(submitted, dict):
+        raise ReviewError("WF_REVIEW_INVALID", {"reason": "submitted_scope must be an object"})
+    retired_scope = sorted(name for name in ("requirements", "tests") if name in submitted)
+    if retired_scope:
+        raise ReviewError("WF_REVIEW_INVALID", {
+            "reason": "submitted_scope contains retired field(s)",
+            "fields": [f"submitted_scope.{name}" for name in retired_scope],
+            "exits": ["改用当前字段 submitted_scope.requirement / submitted_scope.test_results",
+                      "或去掉 --launch-request，让入口按当前对象生成请求"],
+        })
+    diff_scope = submitted.get("diff")
+    if isinstance(diff_scope, dict) and not isinstance(diff_scope.get("paths"), list):
+        raise ReviewError("WF_REVIEW_INVALID", {
+            "reason": "submitted_scope.diff.paths required (array)",
+            "submitted": submitted,
+            "exits": ["补 diff.paths（只能是当前交付集合的子集）后重新 review-launch",
+                      "旧形状请求可去掉 --launch-request，让入口按当前对象重建请求"],
+        })
+    if not (isinstance(diff_scope, dict) and isinstance(diff_scope.get("paths"), list)):
+        raise ReviewError("WF_REVIEW_INVALID", {
+            "problems": [{"reason": "submitted_scope.diff.paths is required",
+                          "submitted_scope": submitted}],
+            "round": None,
+            "exits": ["用当前 review-launch 默认请求重新发起（会写入 diff.paths）",
+                      "旧布尔/字符串 diff 形状不再读取；不要靠 exclusions 反推材料范围"],
+        })
+    raw_exclusions = request.get("exclusions")
+    if raw_exclusions is not None and not isinstance(raw_exclusions, list):
+        raise ReviewError("WF_REVIEW_INVALID",
+                          {"reason": "exclusions must be an array"})
+    readable_scope = request.get("readable_scope")
+    if readable_scope is not None and not isinstance(readable_scope, dict):
+        raise ReviewError("WF_REVIEW_INVALID", {"reason": "readable_scope must be an object"})
+    if isinstance(readable_scope, dict):
+        for key in ("business_code", "spec", "paths"):
+            value = readable_scope.get(key)
+            if value is not None and not isinstance(value, list):
+                raise ReviewError("WF_REVIEW_INVALID",
+                                  {"reason": f"readable_scope.{key} must be an array"})
+        if readable_scope.get("prd") is not None and not isinstance(readable_scope.get("prd"), str):
+            raise ReviewError("WF_REVIEW_INVALID",
+                              {"reason": "readable_scope.prd must be a string"})
+    return submitted, raw_exclusions, readable_scope
+
+
 def launch_preview(ctx, task, request_path=None, implementation_cli=None):
     """三轮三审 b8：`review-launch --preview` 的只读出口——按当前对象生成（并与
     `--launch-request` 覆盖/补充合并后的）请求内容并回显，**不落盘、不启动轮次、不取锁**。
@@ -2675,10 +2768,9 @@ def launch_preview(ctx, task, request_path=None, implementation_cli=None):
 
     request = default_launch_request(ctx, task, implementation_cli)
     if request_path:
-        supplied = records.load_json(request_path)
-        if not isinstance(supplied, dict):
-            raise ReviewError("WF_PATH_INVALID", {"reason": "launch request missing or not an object"})
+        supplied = _load_launch_request_overrides(request_path)
         request = _deep_merge_launch_request(request, supplied)
+    _validate_launch_request_shape(request)
     diff_paths = (((request.get("submitted_scope") or {}).get("diff") or {}).get("paths") or [])
     directory = _task_dir(ctx, task)
     recorded = authorize_mod.require(directory, "export") if directory else None
@@ -2752,19 +2844,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         # 三轮三审：`--launch-request` 只作**覆盖/补充**（机制稿 §9.1 登记口径）——
         # 三类材料/只读范围/排除面仍由入口按当前对象生成，请求里显式给的键覆盖对应项，
         # 不再要求模型为调一个局部选项重写整份材料范围。
-        supplied = records.load_json(request_path)
-        if not isinstance(supplied, dict):
-            raise ReviewError("WF_PATH_INVALID", {"reason": "launch request missing or not an object"})
-        retired_fields = sorted(name for name in
-                                ("reviewers", "slots", "implementation_clis", "attempts")
-                                if name in supplied)
-        if retired_fields:
-            raise ReviewError("WF_REVIEW_INVALID", {
-                "reason": "launch request contains retired field(s)",
-                "fields": retired_fields,
-                "exits": ["删除这些已退役字段（份数/槽位声明已删除；实施 CLI 用 --implementation-cli 单值声明）",
-                          "或去掉 --launch-request，让入口按当前对象生成请求"],
-            })
+        supplied = _load_launch_request_overrides(request_path)
         supplied_scope = (supplied.get("readable_scope")
                           if isinstance(supplied.get("readable_scope"), dict) else None)
         default = default_launch_request(ctx, task, implementation_cli)
@@ -2791,28 +2871,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     # 已退役的请求字段在上面读取 `--launch-request` 时明确拒绝，不做静默忽略。
     from . import authorize as authorize_mod
 
-    submitted = request.get("submitted_scope")
-    if submitted is None:
-        submitted = {}
-    if not isinstance(submitted, dict):
-        raise ReviewError("WF_REVIEW_INVALID", {"reason": "submitted_scope must be an object"})
-    # 当前请求形状：submitted_scope 为对象，exclusions 为数组；旧字符串/布尔形状明确拒绝。
-    raw_exclusions = request.get("exclusions")
-    if raw_exclusions is not None and not isinstance(raw_exclusions, list):
-        raise ReviewError("WF_REVIEW_INVALID",
-                          {"reason": "exclusions must be an array"})
-    readable_scope = request.get("readable_scope")
-    if readable_scope is not None and not isinstance(readable_scope, dict):
-        raise ReviewError("WF_REVIEW_INVALID", {"reason": "readable_scope must be an object"})
-    if isinstance(readable_scope, dict):
-        for key in ("business_code", "spec", "paths"):
-            value = readable_scope.get(key)
-            if value is not None and not isinstance(value, list):
-                raise ReviewError("WF_REVIEW_INVALID",
-                                  {"reason": f"readable_scope.{key} must be an array"})
-        if readable_scope.get("prd") is not None and not isinstance(readable_scope.get("prd"), str):
-            raise ReviewError("WF_REVIEW_INVALID",
-                              {"reason": "readable_scope.prd must be a string"})
+    submitted, raw_exclusions, readable_scope = _validate_launch_request_shape(request)
     if readable_scope is None:
         # 未声明就按入口默认生成；显式空对象表示“不授权额外读取”，不能静默当成无限制。
         readable_scope = default_launch_request(ctx, task, implementation_cli=impl).get(
@@ -2850,11 +2909,10 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         export_problems = []
     else:
         recorded = authorize_mod.require(_task_dir(ctx, task), "export") or {}
-        export_decision = recorded.get("original_digest") or request.get("export_decision")
+        export_decision = recorded.get("original_digest")
     exclusions = mandatory_exclusions(raw_exclusions)
-    slots_material = (("diff",), ("requirement", "requirements"), ("test_results", "tests"))
-    missing_material = [names[0] for names in slots_material
-                        if not any(submitted.get(name) for name in names)]
+    material_fields = ("diff", "requirement", "test_results")
+    missing_material = [name for name in material_fields if not submitted.get(name)]
     if missing_material:
         # 三类材料是审查输入的最小集，缺一即无法覆盖必要检查面（机制稿 §9.2）
         raise ReviewError("WF_REVIEW_INVALID",
@@ -2863,8 +2921,7 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
     # K6 第 3 类：审查材料写到项目树外的本机暂存目录（`<tmp>/wf-review/<project>/<task>`），
     # 任何本机进程/人可见——它"离开项目树"这件事不可撤回，所以仍要人确认本次范围
     # （任务 + 材料类集合）；只核"曾经有过确认"会让旧授权复用到新增材料或另一个任务。
-    materials = sorted({names[0] for names in slots_material
-                        if any(submitted.get(name) for name in names)})
+    materials = sorted({name for name in material_fields if submitted.get(name)})
     if not export_ok:
         export_problems = authorize_mod.export_scope_problems(_task_dir(ctx, task), task.get("id"),
                                                                materials)
@@ -2911,15 +2968,6 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
         anchor, _parts = _current_anchor(ctx, task)
         delivery = scope_mod.delivery_set(ctx.root, task)
         diff_scope = submitted.get("diff") if isinstance(submitted, dict) else None
-        if isinstance(diff_scope, dict) and not isinstance(diff_scope.get("paths"), list):
-            # 新形状必须给出 paths；缺了/为 null 都无法在发起时核"要发什么"，不能留到
-            # 取材料时再回落到完整交付集合（那会把范围判断藏到 reviewer 启动之后）。
-            raise ReviewError("WF_REVIEW_INVALID", {
-                "reason": "submitted_scope.diff.paths required (array)",
-                "submitted": submitted,
-                "exits": ["补 diff.paths（只能是当前交付集合的子集）后重新 review-launch",
-                          "旧形状请求可去掉 --launch-request，让入口按当前对象重建请求"],
-            })
         scope_problems = scope_binding_problems(
             ctx, task,
             {"submitted_scope": submitted, "exclusions": exclusions},
@@ -2930,14 +2978,6 @@ def launch(ctx, task, request_path=None, implementation_cli=None, export_ok=Fals
                 "round": None,
                 "exits": ["按 problems 修正 launch 请求后重试",
                           "要扩大范围先回 Plan 扩面并重新 Check，不把未声明路径塞进审查材料"],
-            })
-        if not (isinstance(diff_scope, dict) and isinstance(diff_scope.get("paths"), list)):
-            raise ReviewError("WF_REVIEW_INVALID", {
-                "problems": [{"reason": "submitted_scope.diff.paths is required",
-                              "submitted_scope": submitted}],
-                "round": None,
-                "exits": ["用当前 review-launch 默认请求重新发起（会写入 diff.paths）",
-                          "旧布尔/字符串 diff 形状不再读取；不要靠 exclusions 反推材料范围"],
             })
         declared_paths = sorted({str(item) for item in diff_scope.get("paths") or []})
         selected_paths = declared_paths
@@ -3793,7 +3833,7 @@ def import_report(ctx, task, round_no=None, slot=None, report_path=None, _from_d
                   as_value=None, agent=None):
     """导入报告（2026-11-07）：可只给 task id——轮次取当前打开的轮，身份取文件名/本会话。
 
-    `report_path` 显式给出时保持旧语义（槽位制），供既有夹具与迁移期使用。
+    `report_path` 由内部发现循环或作者侧测试夹具传入：此时跳过暂存目录扫描，直接导入指定报告。
     """
     scan = report_path is None
     discovered = scan or _from_discovery

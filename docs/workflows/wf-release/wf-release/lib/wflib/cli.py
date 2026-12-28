@@ -1434,8 +1434,8 @@ def resolve_input_path(path):
 
     写端（`--out`）已经按「`.wf/` 前缀是项目根」落盘；读端如果仍按 CWD，就在非项目根的
     目录里读不回机制自己刚写出的文件（`session-flow` 明确支持其他 cwd 用脚本绝对路径）。
-    项目根以本次进程的上下文为准；解析结果不存在而 CWD 下的同名文件存在时沿用旧行为，
-    读不到时报出的仍是项目根口径的路径，便于一眼看出该写在哪。
+    项目根以本次进程的上下文为准；读不到时报出的仍是项目根口径的路径，便于一眼看出
+    该写在哪。
 
     解析出结果后再过一道任务目录守卫：落在 `.wf/tasks/` 下却不是当前任务目录时直接拒绝，
     不让它变成"其他任务的路径"这种误导性结论。
@@ -1474,13 +1474,10 @@ def _resolve_input_path(path):
         return path
     if not root:
         return path
-    candidate = os.path.join(root, path)
-    if os.path.exists(candidate) or not os.path.exists(path):
-        return candidate
-    return path
+    return os.path.join(root, path)
 
 
-def _load_decision(path, require_human=True, fields=None):
+def _load_decision(path, fields=None):
     path = resolve_input_path(path)
     try:
         data = records.load_json(path)
@@ -1494,10 +1491,10 @@ def _load_decision(path, require_human=True, fields=None):
         raise CliError("WF_RECORD_INVALID",
                        {"reason": "decision file missing", "path": path,
                         "exits": ["核对 --decision 的路径；缺文件时先用对应命令的 --draft 生成骨架"]})
-    return _validate_decisions(data, require_human=require_human, fields=fields)
+    return _validate_decisions(data, fields=fields)
 
 
-def _validate_decisions(data, require_human=True, fields=None):
+def _validate_decisions(data, fields=None):
     items = data if isinstance(data, list) else [data]
     decisions = []
     for item in items:
@@ -1546,7 +1543,7 @@ def _validate_decisions(data, require_human=True, fields=None):
                                                  "exits": ["写明为什么这样处置（人可读的理由）"]})
         # 十轮审查 P2-3：草稿占位（TODO 前缀）不得照抄进决定——
         # "人已了解结果与未核实项 / 为什么这样处置"正是决定存在的理由，占位句不算人签字。
-        # 占位句不只在开头：`archive --draft` 的 subject 是 `finish <id>：TODO（人写：…）`，
+        # 占位句不只在开头：例如 `stop --draft` 的 subject 带 TODO 占位，
         # 只核前缀会让"人已了解结果与未核实项"原样留成占位（2026-12-08 盲审 F1）。
         todo_fields = [key for key in DECISION_FIELDS
                        if "TODO" in str(item.get(key) or "")]
@@ -1619,7 +1616,7 @@ def _decisions_from_draft(path, quote, task_id=None, source=None):
                             "subject": str(copy.get("subject"))[:200],
                             "exits": ["把 subject 里的 `TODO（人写：…）` 换成人的真实表述后重试"]})
         out.append(copy)
-    return _validate_decisions(out, require_human=True)
+    return _validate_decisions(out)
 
 def _irreversible_projection(root, task):
     """收工预览/草稿上的**审查独立性提示**（K6 不可逆确认已退役）。
@@ -1928,7 +1925,7 @@ def cmd_ready(ctx, args):
                        "paused": None, "tasks": sorted(by_run[run_id]),
                        "unknown": "run record missing or unreadable"})
 
-    # 实例作为**可绑定候选**（`bind --run` 交付后）：人要先看到"这个实例现在能不能接"，
+    # 实例作为候选（对象由显式 `--run` 给出）：人要先看到"这个实例现在能不能接"，
     # 而不只是"这个实例下有哪些任务"。资格与阻断项按 `_eligible_run_bind` 的同一判据。
     run_candidates = []
     for record in run_records:
@@ -2468,23 +2465,24 @@ COMMAND_HELP = {
     },
     "task-approve": {
         "purpose": "记录人的规划批准（含复杂度与 TDD 的人工确认）",
-        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（必填，JSON 数组）",
+        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（与 --from-draft 二选一；--draft 期间可免；JSON 数组）",
                  "--draft": "只读生成批准决定草稿：先按正式入口同判据预检 PRD，问题逐项给 facts.repairs（where/got/expect/fix），修完再请人批准（模板/plan 块/占位/"
                             "touch_paths，不合格拒绝并给问题清单），通过后 object_digest 预填当前 PRD 摘要；"
                             "**机读块的验证项**：argv 用 {kind:argv, argv:[...]}；需要人判断的用 "
                             "{kind:manual, criterion:'人看什么算通过'}——criterion 在 invocation 内（不是条目顶层）；"
                             "复杂提议时 facts.complex_artifacts 是 design/implement 的逐项问题清单"
                             "（空数组 = 无问题，不是产物清单）；"
-                            "加 --out 直接落盘，供 --from-draft 转录。TODO 占位须人替换。草稿只含批准条目"
+                            "加 --out 直接落盘，供 --from-draft 复用（reason 的 TODO 占位由入口按确认语/默认处理，"
+                            "不要求手填；人的真实原话/来源可用 --quote/--source 留痕）。草稿只含批准条目"
                             "（已有批准时附机械修订）；同批 replan 需按 inputs 自行补一条，草稿不默认生成"
                             "（避免普通重批被误当回 Plan）",
-                 "--complexity": "人把入口提议改成另一级时用：`--draft` 时按该级生成产物骨架；与 `--approve` 同给时直接记成人选定的分级（`confirmed_source=decision`）。取值 light|complex（"
+                 "--complexity": "人把入口提议改成另一级时用：`--draft` 时按该级生成产物骨架（正式批准的分级以决定文件 `plan.complexity` 为准）。取值 light|complex（"
                                  "缺省取入口提议）",
                  "--from-draft": "读取 --draft 保存的 JSON，按 approve 条目转录成决定"
                                  "（at 取当前、reason 取已填 reason 或可选的 --quote）；有 plan-q 时用 --plan-answers 批量作答"
                                  "（与 --from-draft 同用即可，不需要另写 --decision 数组）",
-                 "--quote": "可选：与 --from-draft 同用的人的原话（草稿里的 TODO reason/source 由它填；"
-                            "不写时使用草稿已填 reason 或默认确认语）",
+                 "--quote": "可选：与 --from-draft 同用的人的原话（填草稿里的 TODO reason，或覆盖已填 reason；"
+                            "来源用 --source 单独留痕；不写时使用草稿已填 reason 或默认确认语）",
                  "--source": "可选：与 --from-draft 同用的来源留痕（不写不阻断；内容身份由摘要绑定）",
                  "--plan-answers": "plan-q 批量作答文件：{prd_digest: <值就是 --draft 回显的 object_digest（同一串 sha256）>, "
                                    "plan-q-1: {choice, reason}, ...}；空 choice 拒绝；摘要与当前 PRD 不符拒绝"
@@ -2663,7 +2661,7 @@ COMMAND_HELP = {
                         "Check 日志默认保存在任务记录目录但由 .gitignore 托管段排除（/.wf/tasks/**/check-logs/）：默认只记摘要、由 record_ignored 列出；要强制纳入最后一轮有效日志时在草稿与首次应用均指定 --include-check-logs。显式强制日志成员若在重试期间变化，固定记录集合不默默扩大，需重新 --draft 确认。归档决定只接受 `choice=finish` 条目（给出 commit 条目即 `WF_RECORD_INVALID`）；"
                           "`--from-draft <草稿>` 可直接转录 --draft 的摘要/集合（免手抄；`--quote`/`--source` 可选）",
 "purpose": "正常归档（最终门禁 + 内容绑定提交）",
-                "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（正式执行必填；--draft 期间可免）",
+                "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--decision": "决定文件（与 --from-draft 二选一；--draft 期间可免）",
                          "--draft": "生成决定文件草稿（免 --decision；不要求写入范围，对象由显式 --task 给出；--out 只按路径边界与 --force 落盘；"
                                     "可同时给 --from-draft <刚展示的草稿>：人确认的就是那份，入口原样复用为决定，不再重出；"
                                     "并预演 before_archive 缺项 facts.missing_gates；"
@@ -2763,9 +2761,9 @@ COMMAND_HELP = {
                                "--preview": "只读预览：回显生成/合并后的请求与外发授权状态，"
                                             "不落盘、不启动轮次（人签 export 前核对路径清单）"},
                       "inputs": {"--launch-request": {
-                          "export_decision": "可选：留痕标签；权威是已入库的外发确认（task + materials）",
                           "submitted_scope": "可选：入口默认生成 {diff:{paths}, requirement, test_results:{check}}；可省略，由入口按当前事实重建",
-                          "reviewers": "不声明份数：请求中出现 reviewers/slots/implementation_clis/attempts 即 WF_REVIEW_INVALID 拒绝；报告文件名即身份，来几份按几份判定"}},
+                          "readable_scope": "可选：可读范围对象；未声明由入口生成，显式空对象表示只读材料包",
+                          "exclusions": "可选：追加排除模式数组；必排敏感面不可被请求整体替换"}},
                       "example": "wf.py review-launch --task \"<id>\" --implementation-cli \"codex\" --json"},
     "review-context": {"purpose": "reviewer 侧唯一入口：占位 + 物化材料 + 给出报告路径（最小报告）",
                        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--round": "轮次（缺省取**最新轮**；旧轮已被新轮取代时不能取材料/建骨架——报告判不了）",
@@ -3527,8 +3525,8 @@ def cmd_lint(ctx, args):
         raise CliError("WF_PATH_INVALID", {"reason": f"report unreadable: {exc}", "path": path})
     task = None
     task_id = args.value("--task")
-    # 材料身份已退役（2026-12-12，R4）：旧报告的 `materials.identity` 按忽略处理，不再要求
-    # 用 --task 解析轮次；--task 仍用于 read-scope/排除面核对。
+    # 材料身份已退役（2026-12-12，R4）：报告带 `materials` 字段按当前协议拒绝；
+    # --task 只用于 read-scope/排除面核对，不用于推断旧材料身份。
     if task_id:
         task = tasks_mod.load_task(ctx.root, task_id)
         if task is None:

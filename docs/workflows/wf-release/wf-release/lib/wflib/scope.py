@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 
 from . import paths as paths_mod
@@ -284,25 +285,46 @@ CONTRACT_HINTS = ("**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yaml",
 # 只收「验收口径的载体」：改 spec 正文属知识更新，不等于验收口径变化（设计稿 §4.3 ③说的是"变化"）；
 # 验收 id 集合变化另由调用方作为事实传入（tasks._complexity_proposal）。
 ACCEPTANCE_SURFACE = (".wf/baseline.md", ".wf/project-config.json")
-# AGENTS.md 的托管块属于②（安装器写入的流程路由块，改它就改变 AI 路由行为）
-AGENTS_BLOCK_MARKER = "TRELLIS:START"
-
-
 def _overlaps(pattern, touch):
     return not paths_mod.provably_disjoint(pattern, touch)
 
 
 def _agents_block(text):
-    """`AGENTS.md` 的安装器托管块（`TRELLIS:START` … `TRELLIS:END`）文本；缺一端返回 None。"""
+    """`AGENTS.md` 的真实安装器托管块文本；缺配对或仅在代码围栏示例中返回 None。"""
     if not isinstance(text, str):
         return None
-    start = text.find(AGENTS_BLOCK_MARKER)
-    if start < 0:
-        return None
-    end = text.find("TRELLIS:END", start)
-    if end < 0:
-        return None
-    return text[start:end]
+    from . import trellis as trellis_mod
+
+    start = end = None
+    start_kind = None
+    fence_char = None
+    fence_length = 0
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        fence = re.match(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$", stripped)
+        if fence:
+            chars, rest = fence.group(1), fence.group(2)
+            if fence_char is None:
+                fence_char, fence_length = chars[0], len(chars)
+            elif (chars[0] == fence_char and len(chars) >= fence_length
+                  and not rest.strip()):
+                fence_char, fence_length = None, 0
+            offset += len(line)
+            continue
+        if fence_char is not None:
+            offset += len(line)
+            continue
+        if trellis_mod.TRELLIS_BLOCK_RE.fullmatch(stripped):
+            kind = "COPILOT-GUIDANCE" if "COPILOT-GUIDANCE" in stripped else "TRELLIS"
+            if "START" in stripped:
+                if start is None:
+                    start, start_kind = offset, kind
+            elif "END" in stripped and start is not None and kind == start_kind:
+                end = offset + len(line)
+                break
+        offset += len(line)
+    return text[start:end] if start is not None and end is not None else None
 
 
 def _agents_block_state(root, relative="AGENTS.md"):

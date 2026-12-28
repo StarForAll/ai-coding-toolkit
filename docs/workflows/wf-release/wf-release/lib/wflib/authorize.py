@@ -227,7 +227,9 @@ def record_authorization(task_dir, action, decision, *, raw_copy_dir=None, root=
             raise ValueError(f"export authorization is incomplete: {problems}")
         redacted["materials"] = sorted(str(item) for item in decision.get("materials") or [])
         redacted["scope_digest"] = export_scope(decision.get("task"), decision.get("materials") or [])
-    if action == "delete" and root is not None:
+    if action == "delete":
+        if not root:
+            raise ValueError("delete authorization requires project root")
         # 内容绑定只保留给 **delete**（2026-12-11 R6 / 人裁 D7）；规则文件确认已彻底退役
         # （2026-12-13），不再有 repo_rules 的内容/路径绑定。
         _bound_patterns = sorted({str(item)
@@ -347,8 +349,6 @@ def require(task_dir, action):
 
 def _pattern_hits(pattern, root):
     """该模式在仓库里能不能落到任何实际文件（glob 展开是否为空）。"""
-    if root is None:
-        return True                       # 没给仓库根就不判空，保持旧行为
     from . import scope as scope_mod
 
     listed = None
@@ -376,8 +376,6 @@ def _concrete_hits(pattern, root):
     只认精确路径或 /** 结尾会让按清单原样授权的模式永远拿不到内容摘要，形成
     "record 成功、归档永远未覆盖"的死循环。
     """
-    if root is None:
-        return []
     import glob as _glob
 
     full = os.path.join(str(root), pattern)
@@ -396,7 +394,7 @@ def _as_list_value(value):
     return [value]
 
 
-def covers(task_dir, action, paths, *, root=None):
+def covers(task_dir, action, paths, *, root):
     """已入库的确认是否覆盖这些路径（K6 第 2/4 类：删除数据、越出批准面的修改）。
 
     返回 `(covered: bool, uncovered: list)`：路径按 glob 匹配确认里登记的路径；
