@@ -23,9 +23,7 @@ user-invoked: true
 - **未核实项**：哪些本机验不了、影响多大、能否收窄。收窄必须同时给**四项依据**：被收窄/去除的验收项 id、
   不可验证的客观原因、影响与被放弃的保障、补偿措施——缺一不予接受；`required` 只能收窄或异常归档。
   收窄依据经 `verify resolve` 落档，人工核验证据走它的核验入口（取值与旗标见 `wf help verify`；`--by human:<来源>` 与 `--quote` 必须由人给出）；
-  **报告保管与"未核实项"不是一回事**：已判定通过那轮的报告后来丢失/损坏只作事实（`evidence_unavailable`），
-  不找人签放行；**还没判定**（或判定非 pass）的轮次报告不可核时，草稿的 `unverifiable_evidence_pending`
-  会点名——那要先找回原字节/重新判定，或由人按 `wf-review-accept-unknown` 放行，归档才会通过。
+  **报告保管与"未核实项"不是一回事**：已判定通过那轮的报告后来丢失/损坏只作事实（`evidence_unavailable`）；审查协议已裁剪，不再要求缺口人签或 accept-unknown 流程。
   **`verify resolve` 只落档、不改变当前 Check**——实质收窄是规划变化，须按 `task-replan` 改 PRD 验收口径、
   重新批准并重检；失败项先修复后重检，不能以收窄结案。
   **手工验证与直接验收默认都不是收窄**：它们要的是人给的验收结论，且该结论必须绑定"人当时看到的交付内容"（批准规划显式声明 `observation_allowed: true` 的项可由 AI 观察证据，见 `wf-continue`；未声明仍只接受人签）
@@ -42,8 +40,7 @@ user-invoked: true
 0. **先读修复态，不要试归档探路**：
    **命令与对象**：`status --short` 的短视图（三条件 + exits + 确定阻断）与 `gate` 的归档前到期项；
    旗标拼写、取值与示例见 `wf help status` / `wf help gate`。
-   `repair_scope` 的读法见 `wf-repair-loop`；`unverifiable` 未放行时按 `wf-review-accept-unknown`
-   找人裁（先呈现事实、再由人写 quote）。不要用 `archive` 试探（完整理由见 `wf-repair-loop`「不要试归档探路」）；
+   `repair_scope` 的读法见 `wf-repair-loop`；审查协议已裁剪，不再要求 accept-unknown/缺口人签。不要用 `archive` 试探（完整理由见 `wf-repair-loop`「不要试归档探路」）；
    本 skill 只呈现事实，不宣告结论。
 0. **收工发起不等于对尚未展示的草稿的授权**：`/wf-finish` 是人把收工决定交给你这一步；先按下一步
    生成草稿并把 `facts.summary` 原样呈现给人。人看过并明确确认这份草稿后，`archive` 要的
@@ -74,14 +71,9 @@ user-invoked: true
 - `WF_COMMIT_NOT_AUTHORIZED`：等人处理，不自行提交。
 - `WF_SCOPE_UNRESOLVED`：按入口 `facts.exits` 逐路径处置；范围类可回 Plan 补声明重批，归属争抢（d 档）回 Plan 无效——须由该路径的负责会话/人有登记的任务处置其 WIP 后重扫。`WF_WORKSPACE_UNRESOLVED`：按入口 `facts.exits` 分来源处置——其他对象的保留 WIP 只作报告事实，不构成阻断（2026-12-04 人裁）。记录处置只作事实；出口以入口回显为准。
 - `WF_REVIEW_INVALID` / `WF_SEMANTIC_DECISION`：按 `facts` 判断来源——复杂任务缺真实审查/主会话复核缺失或
-  不合规、报告自述与旧轮记录冲突、知识处置缺失等都会用这两个码；先按 facts 补齐对应项。
-  **人数不足、审查署名与实施 CLI 相同、同一 CLI 的两份报告只算一份证据，都不是拒绝理由**（2026-12-08：独立性由人把握，
-  机制只核报告有效性）——这些只进 `facts.advisory`，不需要为此再拉一轮 reviewer。审查环境确不可用
-  （一个 reviewer 都起不来）时按 `WF_REVIEW_UNAVAILABLE` 处置：无豁免则暂停等待可用环境，或经人重新规划
-  确实符合轻量判据后降级并重新 Check，或按异常退出处置（不降级归档）；**人明确签发豁免时，用
-  `review-decide --unavailable <声明> --waiver <人签文件>` 绑定当前任务/轮次/Check 后按已豁免正常收尾**
-  （verdict 仍为 unavailable，不伪造成 pass，不替代必要检查）。豁免文件字段与参数形状以
-  `wf help review-decide` 为准；机器不能自行豁免，未经人签的不可用留痕不能替代审查。
+  报告锚点冲突、知识处置缺失等都会用这两个码；先按 facts 补齐对应项。
+  审查协议已裁剪：只需报告存在、task/round/check-anchor 匹配、finding 基本字段、blocking 引用存在、
+  verdict 一致、主会话复核存在且不矛盾；未关闭 blocking 阻断归档。人数/署名独立性只进 `facts.advisory`。
 
 ## 工作习惯
 

@@ -42,7 +42,6 @@ def content_paths(ctx, task, classified=None):
     from . import tasks as tasks_mod
 
     paths = set(object_paths(ctx, task, classified=classified))
-    paths.update(tasks_mod.rework_lineage_paths(ctx, task))
     # 实例步骤产物：它们落在实例目录（控制记录），不进交付集合与提交面，但**它就是这一步
     # 验收过的内容**——所以必须纳入内容指纹：产物在 Check 之后被替换时，旧 Check 随之失效
     # （r3 后续审查 b.1）。
@@ -2662,7 +2661,8 @@ def tdd_scope(plan):
     不在各入口重复写 `plan.tdd and applicability == "code"`。
     """
     applicability = (plan or {}).get("tdd_applicability") or "code"
-    return bool((plan or {}).get("tdd")) and applicability == "code", applicability
+    # TDD 红绿只作可选指引：计划声明 tdd 时也不阻断 Check/归档。
+    return False, applicability
 
 
 def tdd_red_candidate(task, plan=None):
@@ -3235,70 +3235,24 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
     if self_review_text and review_notes_path:
         raise CheckError("WF_USAGE_INVALID", {
             "reason": "--self-review and --review-notes are mutually exclusive",
-            "exits": ["轻量任务用 `--self-review` 内联一句；复杂任务写 notes 文件后带 `--review-notes`"]})
-    if self_review_text and complexity == "complex":
-        raise CheckError("WF_USAGE_INVALID", {
-            "reason": "complex tasks require a dual-axis notes file (inline self-review is not enough)",
-            "complexity": complexity,
-            "exits": ["用 `task-check --review-notes-draft` 取骨架，填好后带 `--review-notes <文件>` 重跑"]})
-    if not require_review_notes:
-        # 两段式 Check 的准备段只跑验证、不消费 notes；定稿段才要求并解析。
-        pass
-    elif not review_notes_path and complexity == "light":
-        # 轻量任务：双轴降为指引（设计稿 §1.3）。--self-review 内联一句即作为结论；
-        # 未给时只记 not_required 事实，不再阻断 Check。
-        internal_review = (inline_self_review(self_review_text, anchor,
-                                              (parts or {}).get("content_digest"))
-                           or {"mode": "not_required", "complexity": "light"})
-    elif not review_notes_path:
-        review_problem = {"reason": "internal review notes missing",
-                          "hint": "用 task-check --review-notes-draft 取骨架，填好后带 --review-notes 重跑"}
-        # 双轴结论是 Check 的必需输入：缺了就在执行验证之前拒绝（与不可读/非法同分支），
-        # 否则已批准的验证会白跑一轮、留下失败 check 再整轮重跑（2026-11-30 复核 A5）。
-        raise CheckError("WF_RECORD_INVALID",
-                         {"reason": review_problem["reason"], "problem": review_problem,
-                          "exits": [review_problem["hint"]]})
-    else:
+            "exits": ["二选一；都不给也可以（双轴 notes 只作指引）"]})
+    if review_notes_path:
         try:
             review_notes_digest = _review_notes_digest(review_notes_path)
         except OSError as exc:
             review_problem = {"reason": "internal review notes unreadable",
-                              "path": str(review_notes_path), "error": str(exc),
-                              "hint": "用 task-check --review-notes-draft 取骨架，填好后带 "
-                                      "--review-notes 重跑"}
+                              "path": str(review_notes_path), "error": str(exc)}
+            internal_review = {"mode": "not_required", "notes_problem": review_problem}
         else:
             internal_review, review_problem = _parse_review_notes(
                 review_notes_path, light=(complexity == "light"))
-        if review_problem:
-            raise CheckError("WF_RECORD_INVALID",
-                             {"reason": review_problem.get("reason"),
-                              "problem": review_problem,
-                              "exits": ["按 `--review-notes-draft` 回显的 path 修正文件位置与内容",
-                                        "双轴 pass 必须写 basis；结论取 pass|fail|undecided"]})
-        # 旧结论（锚点/内容摘要不符）在**跑验证之前**就拒：两个摘要执行前就能比，等长测
-        # 跑完再报只是白花一轮（2026-12-02 盲审 #8）。锁外期间被改仍由定稿段重核。
-        if internal_review:
-            _notes_anchor = internal_review.get("check_anchor")
-            if _notes_anchor and str(_notes_anchor) != str(anchor):
-                raise CheckError("WF_RECORD_INVALID", {
-                    "reason": "review notes were written for a different check object (check_anchor mismatch)",
-                    "notes_check_anchor": _notes_anchor,
-                    "current_check_anchor": anchor,
-                    "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填；"
-                      "用 `--out <任务目录内的路径>` 直接落盘（目标已存在则加 `--force`）；"
-                      "只打印时按回显抄结构），"
-                              "按本轮结果填写两轴结论后重跑",
-                              "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
-                })
-            _notes_content = internal_review.get("content_digest")
-            if _notes_content and str(_notes_content) != str((parts or {}).get("content_digest")):
-                raise CheckError("WF_RECORD_INVALID", {
-                    "reason": "review notes were written for a different delivery (content_digest mismatch)",
-                    "notes_content_digest": _notes_content,
-                    "current_content_digest": (parts or {}).get("content_digest"),
-                    "exits": ["用 `task-check --review-notes-draft` 取新的骨架（content_digest 已按当前交付预填），"
-                              "按本轮结果填写两轴结论后重跑"],
-                })
+            if review_problem:
+                internal_review = {"mode": "not_required", "notes_problem": review_problem}
+    elif self_review_text:
+        internal_review = inline_self_review(self_review_text, anchor,
+                                              (parts or {}).get("content_digest"))
+    else:
+        internal_review = {"mode": "not_required", "complexity": complexity}
 
     return {
         "scope_facts": scope_facts,
@@ -4077,28 +4031,6 @@ def run_check_finish(ctx, task, state, commands):
             internal_review, review_problem = _parse_review_notes(review_notes_path)
     # 结论必须对应**本次交付内容**：notes 的内容摘要与本次 Check 的 content_digest 不一致
     # （修复后沿用旧文件）即拒，不能把旧结论写进新锚点（2026-12-02 盲审 #4）。
-    _notes_content = (internal_review or {}).get("content_digest")
-    if _notes_content and str(_notes_content) != str((parts or {}).get("content_digest")):
-        raise CheckError("WF_RECORD_INVALID", {
-            "reason": "review notes were written for a different delivery (content_digest mismatch)",
-            "notes_content_digest": _notes_content,
-            "current_content_digest": (parts or {}).get("content_digest"),
-            "exits": ["用 `task-check --review-notes-draft` 取新的骨架（content_digest 已按当前交付预填），"
-                      "按本轮结果填写两轴结论后重跑",
-                      "不要沿用上一轮的 notes 文件"],
-        })
-    _notes_anchor = (internal_review or {}).get("check_anchor")
-    if _notes_anchor and str(_notes_anchor) != str(anchor):
-        raise CheckError("WF_RECORD_INVALID", {
-            "reason": "review notes were written for a different check object (check_anchor mismatch)",
-            "notes_check_anchor": _notes_anchor,
-            "current_check_anchor": anchor,
-            "exits": ["用 `task-check --review-notes-draft` 取新的骨架（check_anchor 已按当前规划/交付/spec 预填；"
-                      "用 `--out <任务目录内的路径>` 直接落盘（目标已存在则加 `--force`）；"
-                      "只打印时按回显抄结构），"
-                      "按本轮结果填写两轴结论后重跑",
-                      "replan 或 spec 更新后不要沿用上一轮的 notes 文件"],
-        })
     tdd_evidence = (internal_review or {}).get("tdd_evidence")
     # TDD 适用性由**已批准的规划声明**（`plan.tdd_applicability`，进 plan_version）：文档/调查类
     # 对象按独立可观察验证（验收项的命令通过或人判）承担验收，不再强迫造红绿（task-flow 已承诺）。
@@ -4187,8 +4119,7 @@ def run_check_finish(ctx, task, state, commands):
         axes = {axis: ((internal_review or {}).get(axis) or {}).get("conclusion")
                 for axis in ("standard", "requirement")}
         axes_failed = [axis for axis, conclusion in axes.items() if conclusion != "pass"]
-    passed = (not failed_commands and not acceptance_failed and internal_review is not None
-              and not axes_failed and tdd_ok)
+    passed = (not failed_commands and not acceptance_failed and tdd_ok)
     check_id = f"{records.utc_now().strftime('%Y%m%d')}-{uuid.uuid4().hex}"
     check = {
         "id": check_id,

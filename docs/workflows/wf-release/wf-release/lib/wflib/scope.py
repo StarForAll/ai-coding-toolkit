@@ -947,12 +947,7 @@ def exclusion_states(root, task):
 
 
 def _expand_authorization_patterns(root, task):
-    """已入库 expand 确认里声明的路径模式（唯一来源 authorize.declared_patterns；无确认返回空）。
-
-    2026-12-01 F-#1：与 `authorize.covers` 共用同一键集/同一提取实现——此前这里只认
-    三个纯字符串键而 covers 另认 `changes`（含 dict 条目），同一份授权两侧结论不同，
-    Check 准备段改写 f 桶、定稿段重算后恒报 WF_CHECK_STALE（确定性死循环）。
-    """
+    """已入库 expand 确认里声明的路径模式（唯一来源 authorize.declared_patterns）。"""
     from . import authorize as _authorize_mod
     from . import tasks as _tasks_mod
 
@@ -1302,14 +1297,9 @@ def delivery_set(root, task, receipts=None, classified=None):
 
 
 def _wip_path_strings(items):
-    """把 `handoff.wip.paths` 的指纹对象/字符串统一成路径字符串。"""
-    paths = []
-    for item in items:
-        if isinstance(item, str):
-            paths.append(item)
-        elif isinstance(item, dict) and item.get("path"):
-            paths.append(str(item["path"]))
-    return paths
+    """把 `handoff.wip.paths` 的当前格式指纹对象取成路径字符串。"""
+    return [str(item["path"]) for item in items
+            if isinstance(item, dict) and item.get("path")]
 
 
 def cross_task_conflicts(root, task, touch_paths=None):
@@ -1355,8 +1345,7 @@ def cross_task_conflicts(root, task, touch_paths=None):
         wip = ((other.get("handoff") or {}).get("wip") or {})
         if wip.get("resolved"):
             continue
-        # `handoff.wip.paths` 存的是 fingerprint.item() 的对象（stop 写入），也可能是字符串；
-        # 直接拿对象做集合判断会抛 unhashable type: 'dict'（第十三轮复审 F13-1）。
+        # `handoff.wip.paths` 只接受 fingerprint.item() 的对象形态（stop 写入）。
         for path in _wip_path_strings(wip.get("paths") or []):
             if path not in live:
                 continue

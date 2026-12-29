@@ -37,7 +37,7 @@ user-invoked: true
 
 ## 不做
 
-- 首次接入时一次性迁移/清理 Trellis：只读盘点并吸收 `.trellis/spec/**/*.md` 中有效规则、已完成/共享 research 结论与 workspace 经验（jsonl 不吸收，journal 不整册搬运；未做完的 Trellis 任务忽略，不新建 Trellis 任务），写入 `.wf/spec`/`.wf/baseline.md` 后，按共享文件剥离、归属不明文件先备份/核对、Trellis 专属文件删除的分类清理 `.trellis/` 与仍在加载 Trellis 的集成；迁移记录在 `.trellis/spec` 仍在时补齐覆盖与去向。该迁移只在首次接入任务完成一次；完成后的普通任务不再检测 Trellis。**清理前被 `WF_FLOW_CONFLICT` 阻断是预期行为**（wf 不与 Trellis 共存），不是错误。
+- Trellis 只作只读扫描、提示与可选迁移清单：可参考 `.trellis/spec/**/*.md`、已完成/共享 research 与 workspace 经验整理 `.wf/spec`/`.wf/baseline.md`，但不强制迁移、不自动删除或改写用户 Trellis 数据，也不阻断普通任务。
   这不算违反：只读核对本项目自身的代码、提交与工作区状态是建立基线的份内事。
 - 不把既有业务提交追认成本任务改动。
   这不算违反：在基线提案里如实登记既有提交的存在与归属（那是证据，不是追认）。

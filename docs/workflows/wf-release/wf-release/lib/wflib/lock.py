@@ -185,14 +185,6 @@ def _validate_project_fd(fd, path, root_real):
     return info
 
 
-def _check_maintenance(root_real, path):
-    from . import maintenance
-
-    state = maintenance.project(root_real)
-    if state["blocks_writes"]:
-        raise LockBusy(state["exits"][0], path)
-
-
 def _flock_wait(fd, operation, path, *, deadline, timeout, holder_hint):
     while True:
         try:
@@ -225,8 +217,6 @@ def _acquire_project_exclusive_fd(root_real, path, *, deadline, timeout, holder_
             # 先抢到真实锁。创建进程可能在写首行前中断，或比本进程晚取得锁。
             if not recognizable_mark(content):
                 raise LockUnavailable("unknown lock mark; use repair to preserve it", path)
-            # 等锁期间前任维护进程可能中断；写入前重读标记。
-            _check_maintenance(root_real, path)
             _write_mark(fd)
         except FileNotFoundError as exc:
             os.close(fd)
@@ -249,7 +239,6 @@ def _acquire_project_shared_fd(root_real, path, *, deadline, timeout, holder_hin
             try:
                 _flock_wait(fd, fcntl.LOCK_SH, path, deadline=deadline, timeout=timeout,
                             holder_hint=holder_hint)
-                _check_maintenance(root_real, path)
             except BaseException:
                 os.close(fd)
                 raise
@@ -264,7 +253,6 @@ def _acquire_project_shared_fd(root_real, path, *, deadline, timeout, holder_hin
             if not recognizable_mark(content):
                 raise LockUnavailable("unknown lock mark; use repair to preserve it", path)
             if content == LOCK_MARK:
-                _check_maintenance(root_real, path)
                 return fd
         except FileNotFoundError as exc:
             os.close(fd)
@@ -280,7 +268,6 @@ def _acquire_project_shared_fd(root_real, path, *, deadline, timeout, holder_hin
         try:
             _flock_wait(repaired, fcntl.LOCK_SH, path, deadline=deadline, timeout=timeout,
                         holder_hint=holder_hint)
-            _check_maintenance(root_real, path)
         except BaseException:
             os.close(repaired)
             raise
@@ -372,6 +359,21 @@ def acquire(root, timeout=WAIT_LIMIT_SECONDS, holder_hint=None, scopes=None):
         raise
     return LockHandle(path, project_fd, extra=extras, scoped=True, scopes=scopes_tuple,
                       root=root_real, timeout=timeout, holder_hint=holder_hint)
+
+
+def acquire_objects(root, scopes, *, timeout=WAIT_LIMIT_SECONDS, holder_hint=None):
+    """只取得对象级锁（不持项目共享锁），供锁外 Git 提交的跨进程串行使用。"""
+    root_real = os.path.realpath(str(root))
+    scopes_tuple = tuple(sorted({str(item) for item in scopes if str(item)}))
+    if not scopes_tuple:
+        raise LockError("object lock requires at least one non-empty scope")
+    targets = _object_lock_targets(root_real, scopes_tuple)
+    deadline = time.monotonic() + timeout
+    extra = _acquire_object_locks(targets, deadline=deadline, timeout=timeout,
+                                  holder_hint=holder_hint)
+    return LockHandle(os.path.join(root_real, LOCK_NAME), None, extra=extra,
+                      scoped=True, scopes=scopes_tuple, root=root_real,
+                      timeout=timeout, holder_hint=holder_hint)
 
 
 def outside(handle, root, run, holder_hint=None):

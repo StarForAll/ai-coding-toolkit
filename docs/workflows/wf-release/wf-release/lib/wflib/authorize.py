@@ -36,15 +36,11 @@ ACTIONS = {
 # 此前 covers 额外认 `changes`（含 dict 条目的 .get("path") 提取），classify 只认三个纯
 # 字符串键；同一份授权在两侧得出不同结论，Check 准备段按 delivery_set 改写 f 桶、
 # 定稿段按 classify 原始 f 桶重算 → 确定性 WF_CHECK_STALE 死循环（错误归因是假的）。
-# dict 条目按 `path` 字段提取（历史授权文件用过 [{path: ...}] 形态）。
-DECLARED_PATH_KEYS = ("paths", "path", "subject", "changes")
+DECLARED_PATH_KEYS = ("paths", "path", "subject")
 
 
 def declared_patterns(payload):
-    """从授权 payload 提取声明路径模式（str 或 dict.path→str；空值丢弃）。
-
-    `covers` 与 classify 的 expand 模式都从这里取——单一实现，两端口径不再漂移。
-    """
+    """从授权 payload 提取声明路径模式（当前格式：字符串或字符串数组）。"""
     if not isinstance(payload, dict):
         return []
     declared = []
@@ -53,10 +49,8 @@ def declared_patterns(payload):
         if isinstance(value, str):
             declared.append(value)
         elif isinstance(value, list):
-            declared.extend(item for item in value
-                            if isinstance(item, (str, dict)))
-    extracted = [item.get("path") if isinstance(item, dict) else item for item in declared]
-    return [str(item) for item in extracted if item]
+            declared.extend(item for item in value if isinstance(item, str))
+    return [str(item) for item in declared if item]
 
 # 入库保留项 = `protocol/redaction.json` 中 `effect=keep` 的语义标签在代码里的字段映射。
 # 其余字段（含未知字段、嵌套字典、明细清单）一律丢弃并留下 `dropped_keys`——黑名单做不到

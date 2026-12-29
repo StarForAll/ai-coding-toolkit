@@ -64,5 +64,5 @@ user-invoked: true
 
 ## 8. 出口
 
-- `WF_FLOW_CONFLICT`：只在首次接入（initialize/bootstrap）任务尚未完成 Trellis 一次性迁移/清理时出现；按首次接入清单吸收有效 spec/研究记录/经验并清理 `.trellis/` 与仍在加载 Trellis 的集成。完成后普通任务不再检测 Trellis。
+- Trellis 只作只读扫描、提示与可选迁移清单；已有 `.trellis/` 的项目可创建并完成普通任务，不再有 `WF_FLOW_CONFLICT` 硬阻断。
 - `WF_EXECUTOR_UNCONFIRMED`：按 `session-flow` 的执行器段修正配置键或安装 Python>=3.11 后重跑；不换解释器重试同一条命令。

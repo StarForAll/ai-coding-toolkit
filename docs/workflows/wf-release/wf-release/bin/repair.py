@@ -76,16 +76,21 @@ def maintenance_projection(marker, alive=False):
     path = MAINTENANCE_REL
     if marker is None:
         return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "blocks_maintenance": False,
                 "operation": None, "marker": None, "path": path, "alive": False,
                 "exits": []}
     if not isinstance(marker, dict) or marker.get("__invalid__"):
-        return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
+        return {"state": "corrupt", "status": "corrupt", "blocks_writes": False,
+                "blocks_maintenance": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
-    return {"state": "pending", "status": "pending", "blocks_writes": True,
+                "exits": ["维护标记不可解析：普通任务可继续；维护/资产替换前先运行 "
+                          ".wf/bin/repair.py 预览，确认后备份并隔离"]}
+    return {"state": "pending", "status": "pending", "blocks_writes": False,
+            "blocks_maintenance": True,
             "operation": marker.get("operation"), "marker": marker, "path": path,
             "alive": False,
-            "exits": ["上一维护未完成：重跑原维护命令续做（同一命令会沿用原操作）；"
+            "exits": ["上一维护未完成：普通任务可继续；维护/资产替换前请重跑原维护命令续做"
+                      "（同一命令会沿用原操作）",
                       "或运行 .wf/bin/repair.py 预览，确认后备份并清理标记"]}
 
 
@@ -376,7 +381,7 @@ def build_preview(root, unset_python):
     if not recognizable_mark(mark):
         relative = LOCK_REL
         intended = "备份未知锁原文，在同一 inode 上重建标记"
-    elif state["blocks_writes"]:
+    elif state.get("blocks_maintenance"):
         relative = MAINTENANCE_REL
         intended = "维护标记不能自动清理；确认后备份原文并隔离，必要时先续做原维护"
     elif unset_python:
@@ -393,7 +398,7 @@ def build_preview(root, unset_python):
     return {
         "operation": "repair-unset-python" if unset_python else "repair",
         "target_root": root,
-        "maintenance_state": {key: state[key] for key in ("state", "operation", "blocks_writes")},
+        "maintenance_state": {key: state.get(key) for key in ("state", "operation", "blocks_writes", "blocks_maintenance")},
         "selected_paths": [relative] if relative else [],
         "before": file_digest(os.path.join(root, relative)) if relative else None,
         "intended_after": intended,
@@ -584,7 +589,7 @@ def restore_preview(root, relative, source, json_mode=False, *, quiet=False):
 def restore_apply(root, preview, json_mode=False):
     relative = preview["path"]
     target = preview["target"]
-    if relative == PROJECT_CONFIG and maintenance_projection(preview["maintenance"], False)["blocks_writes"]:
+    if relative == PROJECT_CONFIG and maintenance_projection(preview["maintenance"], False).get("blocks_maintenance"):
         return blocker("WF_ACTION_INCOMPLETE", "请先用不带 --restore 的 repair 预览并处置未结维护",
                        {"maintenance": preview["maintenance"]}, json_mode)
     data = _restore_bytes(preview["source"], missing_ok=True)

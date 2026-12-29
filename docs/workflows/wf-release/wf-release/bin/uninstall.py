@@ -73,16 +73,21 @@ def maintenance_projection(marker, alive=False):
     path = MAINTENANCE_REL
     if marker is None:
         return {"state": "normal", "status": "ok", "blocks_writes": False,
+                "blocks_maintenance": False,
                 "operation": None, "marker": None, "path": path, "alive": False,
                 "exits": []}
     if not isinstance(marker, dict) or marker.get("__invalid__"):
-        return {"state": "corrupt", "status": "corrupt", "blocks_writes": True,
+        return {"state": "corrupt", "status": "corrupt", "blocks_writes": False,
+                "blocks_maintenance": True,
                 "operation": None, "marker": None, "path": path, "alive": False,
-                "exits": ["维护标记不可解析：不能自动清理；运行 .wf/bin/repair.py 预览，确认后备份并隔离"]}
-    return {"state": "pending", "status": "pending", "blocks_writes": True,
+                "exits": ["维护标记不可解析：普通任务可继续；维护/资产替换前先运行 "
+                          ".wf/bin/repair.py 预览，确认后备份并隔离"]}
+    return {"state": "pending", "status": "pending", "blocks_writes": False,
+            "blocks_maintenance": True,
             "operation": marker.get("operation"), "marker": marker, "path": path,
             "alive": False,
-            "exits": ["上一维护未完成：重跑原维护命令续做（同一命令会沿用原操作）；"
+            "exits": ["上一维护未完成：普通任务可继续；维护/资产替换前请重跑原维护命令续做"
+                      "（同一命令会沿用原操作）",
                       "或运行 .wf/bin/repair.py 预览，确认后备份并清理标记"]}
 
 

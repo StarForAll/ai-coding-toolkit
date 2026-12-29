@@ -1,6 +1,6 @@
 ---
 name: wf-tdd
-description: 任务 TDD 开关为开启时使用：针对真实行为取得红→绿证据。
+description: 任务选择 TDD 时使用：针对真实行为取得红→绿证据（只作指引，不阻断普通任务）。
 disable-model-invocation: false
 ---
 
