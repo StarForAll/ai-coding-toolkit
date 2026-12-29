@@ -68,20 +68,19 @@ class LightReviewTest(unittest.TestCase):
         self.assertEqual(review["check_anchor"], ANCHOR)
         self.assertEqual(review["content_digest"], CONTENT)
 
-    def test_complex_task_still_requires_notes(self):
-        with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope("complex")
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+    def test_complex_task_without_notes_is_not_blocked(self):
+        state = self._scope("complex")
+        self.assertEqual(state["internal_review"],
+                         {"mode": "not_required", "complexity": "complex"})
 
-    def test_complex_task_rejects_inline_self_review(self):
-        with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope("complex", self_review="一句")
-        self.assertEqual(caught.exception.code, "WF_USAGE_INVALID")
+    def test_complex_task_allows_inline_self_review(self):
+        state = self._scope("complex", self_review="一句")
+        self.assertEqual(state["internal_review"]["mode"], "inline")
 
-    def test_unknown_complexity_stays_strict(self):
-        with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope(None)
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+    def test_unknown_complexity_is_not_blocked(self):
+        state = self._scope(None)
+        self.assertEqual(state["internal_review"],
+                         {"mode": "not_required", "complexity": None})
 
     def test_notes_and_inline_are_mutually_exclusive(self):
         with self.assertRaises(check_mod.CheckError) as caught:

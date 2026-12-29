@@ -132,7 +132,7 @@ class CheckLogAuthorizationTest(unittest.TestCase):
 
 
 class CommitRequiresExpectedIdsTest(unittest.TestCase):
-    def test_commit_without_expected_ids_is_refused(self):
+    def test_commit_without_expected_ids_uses_current_content(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -141,14 +141,9 @@ class CommitRequiresExpectedIdsTest(unittest.TestCase):
         git(root, "add", "-A")
         git(root, "commit", "-qm", "init")
         (root / "a.txt").write_text("v2\n", encoding="utf-8")
-        before = git(root, "rev-parse", "HEAD").stdout.strip()
-        with self.assertRaises(tasks.TaskError) as caught:
-            tasks._commit_paths(root, ["a.txt"], "wf: complete t1")
-        self.assertEqual(caught.exception.code, "WF_PERSISTENCE_FAILED")
-        self.assertEqual(caught.exception.facts["reason"],
-                         "commit requires fixed expected content identities")
-        self.assertTrue(caught.exception.facts["index_untouched"])
-        self.assertEqual(git(root, "rev-parse", "HEAD").stdout.strip(), before)
+        result = tasks._commit_paths(root, ["a.txt"], "wf: complete t1")
+        self.assertTrue(result["committed"])
+        self.assertEqual(git(root, "show", "HEAD:a.txt").stdout, "v2\n")
         self.assertEqual(git(root, "diff", "--cached", "--name-only").stdout.strip(), "")
 
 

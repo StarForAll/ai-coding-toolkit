@@ -99,7 +99,7 @@ class ReviewWriteScopeTest(unittest.TestCase):
 
     def test_review_commands_are_wired_to_the_gate(self):
         """门禁在**命令入口**：launch/import/decide 走 `_review_command`，
-        accept-unknown 有独立 handler；两处都必须调 `write_scope`。
+        launch/import/decide 都必须调 `write_scope`。
 
         `review-context` 只写项目树外暂存材料，不写项目记录，故不核绑定。
         """
@@ -107,7 +107,7 @@ class ReviewWriteScopeTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('if kind in ("launch", "import", "decide"):', source,
                       "`_review_command` 必须对写轮次/判定的三个子命令核绑定")
-        self.assertEqual(source.count("tasks_mod.write_scope(ctx, task_id)"), 5,
+        self.assertEqual(source.count("tasks_mod.write_scope(ctx, task_id)"), 4,
                          "写记录入口（review + verify/authorize/judgments）都必须核统一对象写入条件")
 
 

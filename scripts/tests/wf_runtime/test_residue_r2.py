@@ -99,7 +99,6 @@ class ContentDomainTest(unittest.TestCase):
                                     "paths": ["pkg/shared.py"]}]}
         with mock.patch.object(scope, "external_changes", return_value=(external, [])), \
                 mock.patch.object(check, "object_paths", return_value=[]), \
-                mock.patch.object(tasks, "rework_lineage_paths", return_value=[]), \
                 mock.patch("wflib.runs.task_step_artifact_paths", return_value=[]):
             domain = check.content_paths(SimpleNamespace(root="/tmp"), task)
         self.assertIn("pkg/shared.py", domain)
@@ -111,7 +110,6 @@ class ContentDomainTest(unittest.TestCase):
         findings = [{"commit": "b" * 40, "paths": ["pkg/config.py"]}]
         with mock.patch.object(scope, "external_changes", return_value=(external, findings)), \
                 mock.patch.object(check, "object_paths", return_value=[]), \
-                mock.patch.object(tasks, "rework_lineage_paths", return_value=[]), \
                 mock.patch("wflib.runs.task_step_artifact_paths", return_value=[]):
             domain = check.content_paths(SimpleNamespace(root="/tmp"), task)
         self.assertIn("pkg/config.py", domain)

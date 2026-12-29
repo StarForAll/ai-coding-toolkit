@@ -156,23 +156,14 @@ class ReportShapeTest(unittest.TestCase):
         self.assertIn("findings", shared["checks"])
         self.assertTrue(shared["checks"]["findings"])
 
-    def test_dot_prefixed_outside_read_is_rejected(self):
-        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
-                   "read-scope": ["./.wf/tasks/other/prd.md"],
-                   "findings": [], "axes": {axis: "pass" for axis in review.REVIEW_AXES}}
-        launch = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
-                                     "prd": ".wf/tasks/t1/prd.md"},
-                  "exclusions": []}
-        shared = review.report_input_problems(payload, launch=launch)
-        self.assertTrue(shared["checks"]["read-scope-readable"])
-
-    def test_absolute_read_scope_is_rejected(self):
-        payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
-                   "read-scope": ["/etc/passwd"],
-                   "findings": [], "axes": {axis: "pass" for axis in review.REVIEW_AXES}}
-        shared = review.report_input_problems(payload)
-        self.assertIn("read-scope-path", shared["checks"])
-        self.assertTrue(shared["checks"]["read-scope-path"])
+    def test_read_scope_is_not_validated(self):
+        for value in (["./.wf/tasks/other/prd.md"], ["/etc/passwd"]):
+            payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
+                       "read-scope": value,
+                       "findings": [], "axes": {axis: "pass" for axis in review.REVIEW_AXES}}
+            shared = review.report_input_problems(payload)
+            self.assertFalse(shared["checks"].get("read-scope"))
+            self.assertNotIn("read-scope-path", shared["checks"])
 
     def test_malformed_collections_return_problems_not_typeerror(self):
         payload = {"protocol": review.MINIMAL_PROTOCOL, "task-id": "t", "round": 1,
@@ -212,11 +203,11 @@ class DeriveVerdictTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(len(blocking), 1)
 
-    def test_missing_axis_is_input_invalid(self):
+    def test_missing_axis_is_not_input_invalid(self):
         axes = dict(self.AXES)
         axes.pop("testability")
         _conclusion, problems, _gaps, _blocking = review.derive_verdict(axes, [])
-        self.assertTrue(any(item["reason"].startswith("report does not cover") for item in problems))
+        self.assertEqual(problems, [])
 
 
 if __name__ == "__main__":

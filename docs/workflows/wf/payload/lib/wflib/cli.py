@@ -67,14 +67,6 @@ def archive_pending_next(ctx, task):
         return None
     from . import tasks as _tasks_mod
 
-    if task.get("commit_failure"):
-        failure_state = _tasks_mod.task_commit_failure_state(ctx.root, task)
-        if failure_state.get("state") == "unresolved":
-            failure = failure_state.get("failure") or task.get("commit_failure") or {}
-            return ("该任务存在已证明的不合规提交（" + str(failure.get("commit") or "unknown")
-                    + "）：按 `inspect` 只读核对实际 HEAD/Index 与偏离路径，"
-                    "由人合法处置（git revert/重置或恢复原字节）后重新核实；"
-                    "不因重入或干净克隆把它重新认定为成功")
     if task.get("status") != "archived":
         return None
     try:
@@ -83,10 +75,6 @@ def archive_pending_next(ctx, task):
         return None
     if settlement.get("settled"):
         return None
-    if settlement.get("violation"):
-        return ("归档记录存在已证明的不合规提交：按 `inspect` 只读核对任务记录、"
-                "完整提交区间与固定文件映射，由人合法处置后重新核实；"
-                "不重复 archive，也不把它当作已持久化")
     if settlement.get("unverifiable"):
         # 记录不在 HEAD、工作树也没有差异：不能证明已完成，也不等于已经证明需要重新提交。
         return ("归档记录无法核实（" + str(settlement.get("reason") or "unknown")
@@ -95,7 +83,7 @@ def archive_pending_next(ctx, task):
     if not settlement.get("pending_record"):
         return None
     resume = settlement.get("resume") or {}
-    if resume.get("operation") in ("task-abandon", "task-replace"):
+    if resume.get("operation") == "task-abandon":
         return ("归档记录组尚未入库（异常归档已落、提交未闭合）：先核可达提交，再重入 "
                 f"`{resume.get('command')}` 续做记录组提交（原决定与逐项处置都在记录里，"
                 "不需要重新决定）；不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
@@ -118,8 +106,6 @@ def archive_provenance_note(ctx, task):
     if settlement.get("provenance") == "insufficient":
         return ("；记录来源证据不足（见 facts.task.record_provenance）：只读 `inspect` 核对"
                 "当前内容与历史边界；不要据此 revert、重置或改写已完成记录")
-    if settlement.get("resolved_violation"):
-        return "；历史上已证明的提交偏离已由人合法处置并经当前内容核实"
     return None
 
 
@@ -215,8 +201,7 @@ def _maintenance_view_next(maintenance):
     state = maintenance.get("state")
     exits = maintenance.get("exits") or []
     return (
-        f"维护标记状态={state}：写命令按维护窄互斥被拒（WF_WRITER_BUSY），"
-        "读命令照常；先按 facts.maintenance.exits 处置"
+        f"维护标记状态={state}：普通任务可继续；维护/资产替换前先续做原维护命令或清理标记"
         + (f"（{exits[0]}）" if exits else "")
     )
 
@@ -226,7 +211,7 @@ def _maintenance_view_facts(root):
 
     state = _maintenance_mod.diagnostic(root)
     return {key: state.get(key) for key in ("state", "status", "operation", "blocks_writes",
-                                             "path", "exits", "lock_busy")}
+                                             "blocks_maintenance", "path", "exits", "lock_busy")}
 
 
 class Args:
@@ -487,12 +472,7 @@ def render(payload) -> str:
     if payload.get("prohibited_repairs"):
         lines.append(f"禁止的修复: {payload['prohibited_repairs']}")
     for warning in payload.get("warnings") or []:
-        if isinstance(warning, dict) and warning.get("project_executors_entry"):
-            message = warning["message"]
-            entry = records.canonical(warning["project_executors_entry"])
-            lines.append(f"提示: {message}。核实路径后合并到 project_executors 的对象内容 {entry}")
-        else:
-            lines.append(f"提示: {warning}")
+        lines.append(f"提示: {warning}")
     return "\n".join(lines)
 
 
@@ -640,10 +620,7 @@ def cmd_status(ctx, args):
         facts["vendor_dirty"] = None
     # 不设 writer/绑定/交接投影；只报对象与维护标记事实（与写入口/repair 同一投影）。
     facts["maintenance"] = _maintenance_view_facts(ctx.root)
-    _maintenance_active = facts["maintenance"]["blocks_writes"]
-    _maintenance_next = (_maintenance_view_next(facts["maintenance"])
-                         if _maintenance_active else None)
-    position = codes.position(scope="maintenance" if _maintenance_active else None)
+    position = codes.position()
     key = ctx.key(required=False)
     if key:
         object_ref = session_mod.object_ref(key) or {}
@@ -675,7 +652,6 @@ def cmd_status(ctx, args):
                     # directory/plan_version 是标量字段（2026-11-29 人裁逐项处理），不引入整块记录。
                     short_scope = _repair_view(
                         review_mod.repair_scope(ctx, task), precheck,
-                        review_mod.acceptance_echo(task),
                         terminal=task.get("status") == "archived", task=task)
                     _short_pending_proj = (
                         tasks_mod.pending_operation_projection(ctx.root, task)
@@ -703,16 +679,16 @@ def cmd_status(ctx, args):
                                               **_short_check(ctx, task)},
                                      "repair_scope": short_scope,
                                      "startup": facts.get("startup") or [],
+                                     "maintenance": facts.get("maintenance"),
                                      **({"project_config": config_diagnostic} if config_diagnostic else {})},
                               position=position,
-                              next_=_maintenance_next or config_recovery or _short_next)
+                              next_=config_recovery or _short_next)
                 facts["task"] = _task_facts(ctx, task)
                 plan_approved = tasks_mod._is_approved_plan(task, ctx.root)
                 from . import check as check_mod, fingerprint as fingerprint_mod, review as review_mod
 
                 facts["delivery"] = _delivery_facts(ctx, task, check_mod, fingerprint_mod)
                 facts["repair_scope"] = _repair_scope_facts(ctx, task, tasks_mod)
-                facts["unknown_acceptances"] = review_mod.acceptance_echo(task)
             else:
                 from . import runs as runs_mod
 
@@ -769,7 +745,6 @@ def cmd_status(ctx, args):
                     facts["repair_scope"] = _repair_view(
                         review_mod.repair_scope(ctx, current_task),
                         _status_precheck(ctx, current_task, tasks_mod),
-                        review_mod.acceptance_echo(current_task),
                         terminal=current_task.get("status") == "archived", task=current_task)
                     # 短视图与完整视图同一批准口径：否则已批准的实例任务在 --short 下
                     # 仍提示 task-approve（r3 后续审查 a.6）。
@@ -782,7 +757,6 @@ def cmd_status(ctx, args):
                     facts["delivery"] = _delivery_facts(ctx, current_task, check_mod,
                                                         fingerprint_mod)
                     facts["repair_scope"] = _repair_scope_facts(ctx, current_task, tasks_mod)
-                    facts["unknown_acceptances"] = review_mod.acceptance_echo(current_task)
     if "startup" not in facts:
         from . import tasks as tasks_mod
 
@@ -820,10 +794,6 @@ def cmd_status(ctx, args):
     _pending_op_next = (
         _tasks_pending_mod.pending_operation_next(status_task, _pending_op_projection)
         if _pending_op_projection else None)
-    _rework_next = (
-        _tasks_pending_mod.rework_control_next(ctx.root, status_task)
-        if isinstance(status_task, dict) and status_task.get("status") != "archived"
-        else None)
     next_text = pending_next \
         or _terminal_next \
         or _mapping_next \
@@ -832,7 +802,6 @@ def cmd_status(ctx, args):
             or (_pending_op_projection or {}).get("record_problem") else None) \
         or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
         or _pending_op_next \
-        or _rework_next \
         or protocol_mod.next_for_task(task_facts, approved=plan_approved)
     if not task_facts and not facts.get("run"):
         # 没有任何对象（连实例也没有）：下一步只由显式选择给出。
@@ -846,8 +815,6 @@ def cmd_status(ctx, args):
         _prov_note = archive_provenance_note(ctx, status_task)
         if _prov_note:
             next_text += _prov_note
-    if _maintenance_active:
-        next_text = _maintenance_next
     if not args.flag("--short"):
         from . import check as check_mod, tasks as tasks_mod
 
@@ -857,7 +824,7 @@ def cmd_status(ctx, args):
                                           for key in ("needs", "period_days", "period_problems")}
         elif not _bound_obj.get("id"):
             facts["inspection_hint"] = tasks_mod._inspection_hint(ctx)
-    if config_recovery and not _maintenance_active:
+    if config_recovery:
         next_text = config_recovery
     return ok(facts=facts, position=position, next_=next_text,
               warnings=config.warnings_of(config_problems) or None)
@@ -929,8 +896,6 @@ def _task_facts(ctx, task):
     from . import taskfiles as task_files_mod, tasks as tasks_mod
 
     task_id = task.get("id") or ""
-    failure_state = (tasks_mod.task_commit_failure_state(ctx.root, task)
-                     if task.get("commit_failure") else {"state": "none"})
     persisted = None
     if task.get("status") == "archived":
         try:
@@ -950,11 +915,6 @@ def _task_facts(ctx, task):
         "suspended": task.get("suspended"),
         "terminal": task.get("terminal"),
         "title": task.get("title"),
-        **({"commit_failure": failure_state.get("failure"),
-            "violation": True} if failure_state.get("state") == "unresolved" else {}),
-        **({"resolved_violation": True,
-            "commit_failure_resolution": failure_state.get("resolution")}
-           if failure_state.get("state") == "resolved" else {}),
         # 人工验收决定可用它绑定规划版本（等价链归一后的值，不是 plan.version 原文）。
         "plan_version": tasks_mod.normalized_plan_version(task),
         # 直批要用的摘要（= `--draft` 回显的 object_digest，PRD 原始字节的 sha256）：
@@ -1055,7 +1015,7 @@ def _status_precheck(ctx, task, tasks_mod):
     return tasks_mod.archive_precheck(ctx, task)
 
 
-def _repair_view(scope, precheck, acceptances=(), *, terminal=False, task=None):
+def _repair_view(scope, precheck, *, terminal=False, task=None):
     """修复态投影（**唯一实现**，`status` 与 `status --short` 共用）：三条件 + `exits` +
     D4 预检的确定阻断。
 
@@ -1106,8 +1066,7 @@ def _repair_view(scope, precheck, acceptances=(), *, terminal=False, task=None):
             "launch_scope": [{"round": item.get("round"), "scope": item.get("scope")}
                              for item in scope.get("launches") or []
                              if isinstance(item, dict) and item.get("scope")],
-            # 放行清单是"强制回显"（§6 cli ④/#46），--short 也列（by/at/quote 都很短）
-            "unknown_acceptances": list(acceptances)}
+            }
 
 
 def _repair_scope_facts(ctx, task, tasks_mod):
@@ -1120,7 +1079,6 @@ def _repair_scope_facts(ctx, task, tasks_mod):
 
     scope = review_mod.repair_scope(ctx, task)
     view = _repair_view(scope, _status_precheck(ctx, task, tasks_mod),
-                        review_mod.acceptance_echo(task),
                         terminal=task.get("status") == "archived", task=task)
     view["conclusion"] = scope.get("conclusion") or {}
     view["review_required"] = bool(scope.get("review_required"))
@@ -1152,8 +1110,6 @@ def cmd_gate(ctx, args):
     _maint = _maintenance_view_facts(ctx.root)
     if isinstance(payload, dict):
         payload.setdefault("facts", {})["maintenance"] = _maint
-        if _maint.get("blocks_writes"):
-            payload["next"] = _maintenance_view_next(_maint)
     return payload
 
 
@@ -2019,9 +1975,7 @@ def cmd_ready(ctx, args):
     if unreadable_runs:
         warnings.append({"area": "runs", "unreadable": unreadable_runs})
     _pending_next = pending_records_next(facts.get("pending_records"), facts.get("pending_instances"))
-    if _maint.get("blocks_writes"):
-        _next_text = _maintenance_view_next(_maint)
-    elif _pending_spec:
+    if _pending_spec:
         _next_text = (_pending_spec[0][2] + (
             f"（另有 {len(_pending_spec) - 1} 个未完成规范更新任务）"
             if len(_pending_spec) > 1 else ""))
@@ -2413,7 +2367,9 @@ def _review_command(kind):
             return codes.result(
                 "WF_OK", object={"id": task.get("id"), "name": task.get("title")},
                 position_=codes.position(scope="task", phase=task.get("phase"), task_id=task.get("id")),
-                next_=f"骨架已写到 {written}；逐条填完后用 --plan {written} 随 review-decide 提交",
+                next_=(f"骨架已写到 {written}；逐条填完后生成主会话复核，再用 "
+                       f"`{records.shell_command('review-decide', '--task', task.get('id'), '--plan', written, '--main-review', '<复核文件>')}` 提交；"
+                       "只登记关闭可加 `--register-only`"),
                 facts={"draft": skeleton, "path": written, "written": written,
                        "open_blocking": len(_open)},
             )
@@ -2439,7 +2395,6 @@ def _review_command(kind):
             return review_mod.decide(ctx, task, int(round_no) if round_no else None,
                                      resolve_input_path(args.value("--plan")), args.value("--unavailable"),
                                      register_only=args.flag("--register-only"),
-                                     gap_acceptance_path=resolve_input_path(args.value("--gap-acceptance")),
                                      main_review_path=resolve_input_path(args.value("--main-review")),
                                      form_tolerant=True,
                                      waiver_path=resolve_input_path(args.value("--waiver")))
@@ -2867,9 +2822,6 @@ COMMAND_HELP = {
                                                  "人只填 by/at/quote/source；必填一个输出路径）",
                                "--register-only": "只登记复核关闭或主会话 finding，不产生结论"
                                                   "（需 --plan 或 --main-review；关闭的硬条件照旧）",
-                               "--gap-acceptance": "人接受覆盖缺口的确认文件"
-                                                   "（by/at/quote/source + round + task/check_id/check_anchor + axes；"
-                                                   "直接保存 facts.gap_acceptance_draft 并由人填写确认字段）",
 
                                "--plan-draft": "生成处置数组骨架并写到该路径（当前未关闭 blocking 逐条占位；"
                                                "相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））",
@@ -2910,8 +2862,7 @@ COMMAND_HELP = {
                                           "finding_review.check=disputed（写清本地核实依据）。"
                                           "invalid 关闭误报/重分类（需 disputed 复核 + 理由，不需修复证据）；"
                                           "deferred/rejected 不关闭、不需要证据；unable 的 resolved 不关闭 blocking"},
-                      "example": "wf.py review-decide --task \"<id>\" --main-review \"main-review.json\" "
-                                 "--gap-acceptance \"gap.json\" --json"},
+                      "example": "wf.py review-decide --task \"<id>\" --main-review \"main-review.json\" --json"},
     # ---- 2026-11-21（五轮审查 P0-1）：help 覆盖补全至全命令面（47/47；upgrade 已移到系统命令）----
     # 参数面以各 handler 实际消费为准；子命令以 dispatch 分支为准。
     "status": {"purpose": "只读总览：活动任务/阶段/门禁/步骤状态/下一步",
@@ -3036,8 +2987,9 @@ COMMAND_HELP = {
                         "resolutions": "可选：与 replan 同批提交的未核实项处置数组；每条 {id, kind: narrow|inspection, evidence, by: human:<来源>, quote, reason?, impact?, compensation?}。"
                                        "入口复用 verify resolve 的同一判据；narrow 四项缺一即拒，failed 项不能收窄。给了就不再需要单独跑 verify resolve"}},
                     "example": "wf.py task-replan --task \"2026-xxxx\" --decision \"replan.json\" --json"},
-    "task-rework": {"purpose": "返工：新建返工任务并挂起原任务（继承前置与上下文）",
+    "task-rework": {"purpose": "返工：只新建 rework_of 子任务；可选 --pause 暂停原任务",
                     "args": {"--task": "原任务 id（必填；对象只由命令行给出）", "--decision": "必填：返工决定文件",
+                             "--pause": "可选：暂停原任务（实例任务用 run pause）",
                              "--draft": "只读生成返工决定草稿；加 --out 直接落盘",
                              "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））",
                              "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
@@ -3046,25 +2998,18 @@ COMMAND_HELP = {
                         "object_digest": "", "choice": "返工|rework",
                         "reason": "为什么返工、返工范围（必填）"}},
                     "example": "wf.py task-rework --task \"2026-xxxx\" --decision \"rework.json\" --json"},
-    "task-replace": {"purpose": "替换：按固定候选关系与单一持久意图废弃 T、由 S 承接并异常归档 T（支持 --preview、幂等续做与未落地撤回）",
-                     "args": {"--task": "原任务 id（必填；对象只由命令行给出）", "--decision": "首次替换必填：替换决定文件（choice=替换/replace）；已登记意图续做可省略（直接 --task）；已有意图时 preview 也可省略（用登记决定作种子并按当前内容/摘要重算）；未落地期间可用 choice=撤回/cancel 的决定撤回（恢复 T 原状态与下游/实例映射，S 转为独立任务）；撤回决定必须带当前操作的 successor_id 与 operation_id",
-                              "--preview": "可选：只读预览，不写记录；回显 facts.decision_draft"
-                                           "（结构化 task/object_digest/touch_paths/disposition 与绑定的"
-                                           " successor_id/expected_downstream/expected_prerequisites/relation_digest 已预填；"
-                                           "已有未落地意图时另带 operation_id 与 facts.cancel_draft）与 disposition_draft",
-                              "--refresh-object-digest": "预览专用：按当前批准对象/PRD 重算种子摘要（用于旧草稿摘要漂移后的重新预览；正式入口仍精确绑定）"},
+    "task-replace": {"purpose": "替换：新建继任任务并写 replaced_by/successor 链接；不自动改图/放弃/改实例映射",
+                     "args": {"--task": "原任务 id（必填；对象只由命令行给出）",
+                              "--decision": "替换决定文件（choice=replace/替换）；已有继任者时重入幂等返回",
+                              "--preview": "可选：只读预览，不写记录",
+                              "--draft": "只读生成替换决定草稿；加 --out 直接落盘",
+                              "--out": "draft 专用：把骨架写到该路径",
+                              "--force": "draft 专用：覆盖已存在的草稿目标"},
                      "inputs": {"--decision": {
-                         "source": "human:<来源>", "at": "时间", "subject": "人读的线索（含原任务与继任者）",
-                         "task": "结构化操作对象（等于命令的 --task；--preview 的 decision_draft 已预填）。"
-                                 "`subject` 只是人读线索，可自由表述；对象只由 `task` 判定",
-                         "object_digest": "已批准任务：当前批准的对象摘要；未批准任务：当前 PRD 摘要；撤回决定可留空", "choice": "替换（替换操作）或 撤回/cancel（撤回未落地的替换；只需 task/choice/reason 等基础字段，无需 touch_paths/disposition）",
-                         "touch_paths": "必填：继任者 S 的拟触碰面（字符串数组），须覆盖统一继承路径 inherited_paths（T 已有归属路径 ∪ disposition=commit 交付路径，剔除控制记录）；正式入口按最终确认 disposition 重算并在预检阶段核对",
-                         "disposition": "有未提交改动时必填：原样用 --preview 的 disposition_draft"
-                                        "（{preview_digest, contents, changes}，只改 action/reason）。"
-                                        "正式入口只核预览时的内容身份，不按当前工作树重新生成；缺失在创建继任者前拒绝",
-                         "后续条目": "只接受首条替换决定：给出 commit 授权条目即 WF_RECORD_INVALID；disposition 的 commit 去向由去向里的内容身份授权提交。正式首次执行必须具备完整关系预览身份：successor_id/expected_downstream/expected_prerequisites/relation_digest 缺一不可，缺字段或与锁内候选不一致报 WF_PREVIEW_STALE 零写入并给重新 --preview 出口；successor_id 已被其他任务占用报 WF_TARGET_COLLISION（不冒用既有任务）。中断后可直接 task-replace --task <id> 续做；未落地（not_landed）内容变化须重新 --preview 取得带 operation_id 的草稿，新决定必须绑定当前操作、固定继任者与关系快照，不同预览不得交叉使用；未落地期间 T/S 上的 archive/task-abandon 在入口检查前即按 WF_ACTION_INCOMPLETE 拒绝（→ task-replace），普通任务 stop 同拒；实例内 stop 仍按实例语义拒绝，防止覆盖固定恢复意图；未落地时可另用 choice=撤回/cancel 且带当前 successor_id/operation_id 的决定撤回，S 保留为独立任务，已落地/已归档拒绝。当前记录缺少固定关系或前态时按 WF_RECORD_INVALID 拒绝，指向 inspect 与当前任务重建，不推断历史关系或授权",
-                         "reason": "为什么替换、继承范围与后继承接方式"}},
-                     "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --preview --json"},
+                         "source": "human:<来源>", "at": "时间", "subject": "人读线索（含原任务 id）",
+                         "task": "结构化操作对象（等于命令的 --task）", "object_digest": "",
+                         "choice": "替换/replace", "reason": "为什么替换、继任范围"}},
+                     "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --json"},
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",
                       "args": {"--task": "任务 id（必填；对象只由命令行给出）"},
                       "example": "wf.py task-reassess --task \"2026-xxxx\" --json"},
@@ -3117,31 +3062,6 @@ COMMAND_HELP = {
                                                   "refs": "可选：事实引用清单（如 [{kind: 'rework', ref: '<返工任务 id>'}]），"
                                                           "按你的判断记录，不作归档门禁"}},
                         "example": "wf.py task-retrospect --task \"2026-xxxx\" --evidence \"r.json\" --json"},
-    "review-accept-unknown": {"purpose": "不可核实证据（unverifiable）的人裁放行/撤销（批次全有或全无；码级留痕）",
-                              "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--file": "accept：放行决定文件（必填）",
-                                       "--batch": "可选：批量接受", "--revoke": "可选：撤销已接受",
-                                       "--round": "可选：目标轮次",
-                                       "--slot": "可选：匹配某份不可核实证据的报告标识（缺省按当前 unverifiable 列表）",
-                                       "--digest": "revoke：声明的原文摘要（按 slot 定位时也可给该报告的登记摘要）",
-                                       "--draft": "只读生成放行决定骨架（按当前 unverifiable 预填 round/slot/report_digest）",
-                                       "--out": "草稿落点（.wf/.runtime/ 或任务目录）", "--force": "覆盖已有草稿"},
-                              # 决定文件形状在此登记（设计稿 §0.1「入口用法只有一个描述面」）：skill 不再复制该形状，
-                              # 只留判断与指针（放行资格、报告损坏时 findings 一并豁免等语义）。
-                              "inputs": {"--file": {
-                                              "batch": "批次标识（字符串，必填；同批内一致）",
-                                              "acceptances": [{"round": "轮次（正整数）",
-                                                              "slot": "导入记录里的槽位名",
-                                                              "report_digest": "必须等于导入记录登记摘要，不是损坏文件当前摘要；不等整批拒",
-                                                              "quote": "人对放行风险的确认原文（必填；能看出知道 findings 被一并豁免）",
-                                                              "by": "human:<来源>（必填，必须 human: 前缀）",
-                                                              "at": "时间（必填）",
-                                                              "source": "来源声明（必填；沿用乙口径写 user-declared）",
-                                                              "waive_unknown_findings": "必须 true；缺失即整批拒绝"}],
-                                              "校验": "批次全有或全无：任一项不合法即零写入并报 bad_items；"
-                                                      "该 (round, slot, report_digest) 必须当前在 unverifiable 里，不做预放行；"
-                                                      "complex 的引用证据（release_allowed=false）不可放行，先完成一次新审查；"
-                                                      "幂等：同键未撤销未消费回报 already_accepted，不新增"}},
-                              "example": "wf.py review-accept-unknown --task \"2026-xxxx\" --file \"u.json\" --json"},
 }
 
 
@@ -3321,7 +3241,8 @@ def cmd_authorize(ctx, args):
         if written:
             facts["path"] = written
             facts["written"] = written
-            next_ = f"草稿已写到 {written}；按需保留条目、填 TODO 后以 authorize record --file {written} 落档"
+            next_ = (f"草稿已写到 {written}；按需保留条目、填 TODO 后以 "
+                     f"`{records.shell_command('authorize', 'record', '--file', written)}` 落档")
         else:
             next_ = "人按需保留条目、填 TODO 后存成文件，再 authorize record --file 落档；要直接落盘用 --out <路径>"
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
@@ -3448,9 +3369,11 @@ def cmd_judgments(ctx, args):
         if written:
             facts["path"] = written
             facts["written"] = written
-            next_ = f"草稿已写到 {written}；填完 TODO 后以 `judgments add --task <id> --file {written}` 入库"
+            next_ = (f"草稿已写到 {written}；填完 TODO 后以 "
+                     f"`{records.shell_command('judgments', 'add', '--task', task_id, '--file', written)}` 入库")
         else:
-            next_ = "填完 TODO 存成 JSON 文件，再 `judgments add --task <id> --file <文件>` 入库；要直接落盘用 --out <路径>"
+            next_ = (f"填完 TODO 存成 JSON 文件，再 `judgments add --task {task_id} --file <文件>` 入库；"
+                     "要直接落盘用 --out <路径>")
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                             position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                             next_=next_,
@@ -3543,43 +3466,6 @@ def cmd_lint(ctx, args):
     )
 
 
-def cmd_review_accept_unknown(ctx, args):
-    """人裁放行（⑥）：决定文件整批提交或撤销；只标记，不删除。"""
-    from . import review as review_mod
-    from . import tasks as tasks_mod
-
-    task_id = args.value("--task")
-    if not task_id:
-        raise CliError("WF_USAGE_INVALID", {"reason": "review-accept-unknown requires --task <id>"})
-    task = tasks_mod.load_task(ctx.root, task_id)
-    if task is None:
-        raise CliError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
-    # 2026-12-05（写权降级批 1）：人裁放行写任务记录，与 launch/import/decide 同核会话绑定。
-    tasks_mod.write_scope(ctx, task_id)
-    if args.flag("--draft"):
-        draft = review_mod.accept_unknown_draft(ctx, task)
-        out = args.value("--out")
-        written = (tasks_mod.write_draft_checked(ctx, task_id, out, draft,
-                                                 force=args.flag("--force"))
-                   if out else None)
-        return ok(
-            facts={"draft": draft, **({"path": written, "written": written} if written else {}),
-                   "note": "草稿只读；人补齐 quote/by/at/source 后以 --file 提交"},
-            position=codes.position(scope="task", task_id=task_id),
-            next_=(f"草稿已写到 {written}；补齐 TODO 后以 `review-accept-unknown --task {task_id} --file {written}` 提交"
-                   if written else
-                   "按人答复补齐 quote/by/at/source 后写成决定文件，再以 --file 提交；要直接落盘用 --out <路径>"))
-    round_no = args.value("--round")
-    try:
-        return review_mod.accept_unknown(
-            ctx, task, args.value("--file"),
-            revoke=bool(args.flag("--revoke")), batch=args.value("--batch"),
-            round_no=int(round_no) if round_no not in (None, "") else None,
-            slot=args.value("--slot"), digest=args.value("--digest"))
-    except review_mod.ReviewError as exc:
-        raise CliError(exc.code, exc.facts)
-
-
 def _short_check(ctx, task):
     """`--short` 的 check 投影（B2）：报"能不能用"，不报记录的 `result`。
 
@@ -3638,9 +3524,6 @@ def cmd_review_status(ctx, args):
         entry for entry in (task.get("reviews") or {}).get("post_pass_adoptions") or []
         if isinstance(entry, dict) and int(entry.get("round") or 0) == int(facts["round"])]
     # B1：status 只报材料与资格，不承诺判定资格（结论只能由 review-decide 产生）
-    coverage = facts.get("coverage") or {}
-    uncovered = list(coverage.get("uncovered") or [])
-    accepted = set(coverage.get("accepted") or [])
     # 状态页按**所查轮次自己的结论**给下一步：只读 result 会让 `--round <旧轮>` 落到
     # "材料已齐、去判定"，而旧轮重判会被"结论只属于最新一轮"拒绝（2026-12-08 评审点 2）。
     _round_decision = review_mod.latest_decision(task, facts["round"]) or None
@@ -3728,10 +3611,6 @@ def cmd_review_status(ctx, args):
         next_ = ("材料已齐：先生成并填写主会话复核"
                  "（review-decide --main-review-draft <file>），再带 --main-review 判定；"
                  "未覆盖轴由你先补证，补不了再交人")
-    elif uncovered and not set(uncovered) <= accepted:
-        missing = sorted(set(uncovered) - accepted)
-        next_ = (f"材料与主会话复核已齐，但本轮仍有未覆盖轴（{', '.join(missing)}）："
-                 "先判断能否同轮补证；仍补不了再请人接受缺口后用 --gap-acceptance 重判")
     else:
         next_ = "材料与主会话复核已齐：下一步 review-decide（结论以判定为准）"
     return codes.result(
@@ -3825,7 +3704,6 @@ COMMANDS = {
     "review-launch": _review_command("launch"),
     "review-import": _review_command("import"),
     "review-decide": _review_command("decide"),
-    "review-accept-unknown": cmd_review_accept_unknown,
     "review-status": cmd_review_status,
     "lint": cmd_lint,
     "judgments": cmd_judgments,
@@ -3856,9 +3734,8 @@ COMMAND_FLAGS = {
     "lint": {"--file", "--task"},
     "project": {"--kind", "--task", "--check"},
     "ready": set(),
-    "review-accept-unknown": {"--task", "--file", "--batch", "--revoke", "--round", "--slot", "--digest", "--draft", "--out", "--force"},
     "review-context": {"--task", "--round", "--reset", "--as"},
-    "review-decide": {"--task", "--round", "--plan", "--unavailable", "--waiver", "--gap-acceptance",
+    "review-decide": {"--task", "--round", "--plan", "--unavailable", "--waiver",
                       "--main-review", "--main-review-draft", "--register-only",
                       "--plan-draft", "--waiver-draft", "--force"},
     "review-import": {"--task", "--round", "--as"},
@@ -3886,11 +3763,11 @@ COMMAND_FLAGS = {
     "task-new": {"--kind", "--template", "--title", "--request-id"},
     "task-pause": {"--task", "--reason"},
     "task-reassess": {"--task"},
-    "task-replace": {"--task", "--decision", "--preview", "--refresh-object-digest"},
+    "task-replace": {"--task", "--decision", "--preview", "--draft", "--out", "--force"},
     "task-replan": {"--task", "--decision", "--draft", "--out", "--force"},
     "task-resume": {"--task"},
     "task-retrospect": {"--task", "--evidence"},
-    "task-rework": {"--task", "--decision", "--draft", "--out", "--force"},
+    "task-rework": {"--task", "--decision", "--pause", "--draft", "--out", "--force"},
     "task-start": {"--task", "--workspace-exclusion"},
     "verify": {"--task", "--id", "--kind", "--reason", "--impact", "--compensation",
                "--by", "--quote", "--at", "--evidence"},
@@ -3925,7 +3802,6 @@ COMMAND_BOOL_FLAGS = {
     "project": {"--check"},
     "authorize": {"--draft", "--force"},
     "judgments": {"--draft", "--force"},
-    "review-accept-unknown": {"--revoke", "--draft", "--force"},
     "review-context": {"--reset"},
     "review-decide": {"--register-only", "--force"},
     "review-launch": {"--preview", "--export-ok"},
@@ -3937,7 +3813,7 @@ COMMAND_BOOL_FLAGS = {
     "archive": {"--draft", "--force", "--include-preexisting", "--include-check-logs"},
     "task-approve": {"--draft", "--normalize-equivalent", "--force"},
     "task-replan": {"--draft", "--force"},
-    "task-rework": {"--draft", "--force"},
+    "task-rework": {"--pause", "--draft", "--force"},
     "task-knowledge": {"--no-update", "--changes-draft", "--force"},
     "spec-update": {"--changes-draft", "--force"},
     "task-check": {"--review-notes-draft", "--decision-draft", "--prepare", "--finalize", "--force"},
@@ -3945,7 +3821,7 @@ COMMAND_BOOL_FLAGS = {
     "task-abandon": {"--draft", "--force"},
 
     "spec": {"--matched"},
-    "task-replace": {"--preview", "--refresh-object-digest"},
+    "task-replace": {"--preview", "--draft", "--force"},
     "baseline-apply": {"--preview"},
     # 同一命令只允许登记一次：重复键会被后一条静默覆盖（`--creation-draft` 曾这样丢过一次）
 }
@@ -3974,12 +3850,11 @@ DRAFT_CONFLICTS = {
     "spec-update": {"--changes-draft": ("--changes",)},
     # `--changes-draft` 是 `--changes` 的骨架（`--decision` 与 `--no-update` 同给同样会被草稿分支忽略）
     "task-knowledge": {"--changes-draft": ("--changes", "--decision", "--no-update")},
-    "review-accept-unknown": {"--draft": ("--file", "--revoke")},
     "review-decide": {"--main-review-draft": ("--main-review", "--plan", "--unavailable", "--waiver",
                                               "--waiver-draft"),
                       "--plan-draft": ("--plan",),
                       "--waiver-draft": ("--main-review", "--plan", "--unavailable", "--waiver",
-                                         "--gap-acceptance")},
+                                         )},
     "run": {"--draft": ("--decision", "--plan"),
             "--creation-draft": ("--creation",), "--authorization-draft": ("--authorization",)},
 }
@@ -4346,11 +4221,10 @@ READ_ONLY_BRANCH_FLAGS = {
     "task-abandon": {"--draft"},
     "authorize": {"--draft"},
     "judgments": {"--draft"},
-    "review-accept-unknown": {"--draft"},
     "review-decide": {"--main-review-draft", "--plan-draft", "--waiver-draft"},
     "review-launch": {"--preview"},
     "baseline-apply": {"--preview"},
-    "task-replace": {"--preview", "--refresh-object-digest"},
+    "task-replace": {"--preview"},
     "task-knowledge": {"--changes-draft"},
     "spec-update": {"--changes-draft"},
     "task-check": {"--review-notes-draft", "--decision-draft"},
@@ -4365,8 +4239,7 @@ READ_ONLY_BRANCH_VETO = {
     "task-abandon": {"--decision", "--disposition"},
     "authorize": {"--file"},
     "judgments": {"--file"},
-    "review-accept-unknown": {"--file", "--revoke"},
-    "review-decide": {"--plan", "--main-review", "--unavailable", "--waiver", "--gap-acceptance"},
+    "review-decide": {"--plan", "--main-review", "--unavailable", "--waiver"},
     "task-knowledge": {"--changes", "--decision", "--no-update"},
     "spec-update": {"--changes", "--decision"},
     "task-check": {"--decision", "--review-notes",
@@ -4424,25 +4297,6 @@ def _command_rest(argv, command):
     return list(argv[1:])
 
 
-def _maintenance_block(ctx, argv):
-    command = _first_command(argv)
-    if not command or command in _READ_ONLY_COMMANDS or _declared_read_only(command, argv):
-        return None
-    from . import maintenance as _maintenance_mod
-
-    state = _maintenance_mod.diagnostic(ctx.root)
-    if not state.get("blocks_writes"):
-        return None
-    exits = state["exits"]
-    return codes.result(
-        "WF_WRITER_BUSY",
-        next_=(exits[0] if exits else
-               "等维护结束（人跑完 upgrade/repair/uninstall）后再重试；维护期间不排队、不接管"),
-        facts={"reason": "maintenance in progress", "state": state.get("state"),
-               "operation": state.get("operation"), "status": state.get("status"),
-               "marker": MAINTENANCE_REL, "exits": exits})
-
-
 def main(argv=None):
     try:
         executor_warning = json.loads(os.environ.pop("WF_EXECUTOR_WARNING", "null"))
@@ -4457,9 +4311,6 @@ def main(argv=None):
     ctx = Context(root, argv)
     global _ACTIVE_ROOT
     _ACTIVE_ROOT = ctx.root
-    _maintenance = _maintenance_block(ctx, argv)
-    if _maintenance is not None:
-        return emit(_maintenance, json_output="--json" in argv, executor_warning=executor_warning)
     try:
         payload = dispatch(ctx, argv)
     except CliError as exc:

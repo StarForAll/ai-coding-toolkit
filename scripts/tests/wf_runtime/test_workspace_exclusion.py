@@ -349,7 +349,7 @@ class OwnerBoundExclusionTest(unittest.TestCase):
             self.ctx, task, scope.classify_candidates(self.root, task), entries)
         owner_path = self.root / ".wf" / "tasks" / "t2-other" / "task.json"
         owner = records.load_json(owner_path)
-        owner["handoff"] = {"wip": {"paths": ["pkg/other.py"]}}
+        owner["handoff"] = {"wip": {"paths": [{"path": "pkg/other.py"}]}}
         records.write_json(owner_path, owner)
         classified = scope.classify_candidates(self.root, task)
         self.assertIn("pkg/other.py", classified["excluded_owner_claim"])
@@ -360,7 +360,7 @@ class OwnerBoundExclusionTest(unittest.TestCase):
         """A 在 B 暂停后才发现归属：同一份归属证据必须得出同一结论。"""
         owner_path = self.root / ".wf" / "tasks" / "t2-other" / "task.json"
         owner = records.load_json(owner_path)
-        owner["handoff"] = {"wip": {"paths": ["pkg/other.py"]}}
+        owner["handoff"] = {"wip": {"paths": [{"path": "pkg/other.py"}]}}
         records.write_json(owner_path, owner)
         classified = scope.classify_candidates(self.root, dict(self.task))
         self.assertIn("pkg/other.py", classified["buckets"]["d"])

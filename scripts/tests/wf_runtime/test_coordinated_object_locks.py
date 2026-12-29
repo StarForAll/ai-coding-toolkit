@@ -33,18 +33,6 @@ class CoordinatedLockTest(unittest.TestCase):
         records.write_json(directory / "task.json", task)
         return task
 
-    def test_replace_locks_all_downstream_tasks_and_dependency_graph(self):
-        source = self._task(title="source")
-        downstream = self._task(title="downstream", prerequisites=[source["id"]])
-        unrelated = self._task(title="unrelated")
-        with tasks._task_replace_locks(self.ctx, source["id"], "task", None):
-            with self.assertRaises(lock.LockBusy):
-                lock.acquire(self.root, scopes=[f"task:{downstream['id']}"], timeout=0.15)
-            with self.assertRaises(lock.LockBusy):
-                lock.acquire(self.root, scopes=["deps"], timeout=0.15)
-            handle = lock.acquire(self.root, scopes=[f"task:{unrelated['id']}"], timeout=0.5)
-            handle.release()
-
     def test_spec_update_locks_shared_spec_and_associated_tasks(self):
         current = self._task(title="current")
         associated = self._task(title="associated", curation=[{

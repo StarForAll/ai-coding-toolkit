@@ -131,18 +131,6 @@ class ArchiveSummaryTest(unittest.TestCase):
 
 
 class ReviewDraftTest(unittest.TestCase):
-    def test_accept_unknown_draft_prefills_digest(self):
-        task = {"id": "t1"}
-        entry = {"round": 3, "slot": "s1", "report_digest": "sha256:" + "2" * 64,
-                 "released": False, "consumed": False, "release_allowed": True}
-        with mock.patch.object(review, "unverifiable_evidence", return_value=[entry]):
-            draft = review.accept_unknown_draft(None, task)
-        self.assertEqual(len(draft["acceptances"]), 1)
-        item = draft["acceptances"][0]
-        self.assertEqual(item["round"], 3)
-        self.assertEqual(item["slot"], "s1")
-        self.assertEqual(item["report_digest"], entry["report_digest"])
-
     def test_implementation_cli_reuses_previous_launch(self):
         task = {"reviews": {"launches": [{"implementation_cli": "codex"}]}}
         self.assertEqual(review.resolve_implementation_cli(task, None), ("codex", "reused"))

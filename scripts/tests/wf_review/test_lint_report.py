@@ -48,14 +48,12 @@ class LintReportTest(unittest.TestCase):
         payload = report(verdict="fail", findings=[
             {"id": "f1", "severity": "suggestion"}])
         payload["axes"]["contract"] = "fail"          # 轴 fail 却没有 blocking 依据
-        payload.pop("read-scope")                    # 必填字段缺失
         facts = review.lint_report(None, None, render(payload))
         self.assertFalse(facts["ok"])
         reasons = json.dumps(facts["problems"], ensure_ascii=False)
-        self.assertIn("read-scope", reasons)          # 字段缺失
         self.assertIn("一义三用", reasons)             # 轴 fail 无 blocking
         checks = {item["check"] for item in facts["checks"]}
-        self.assertTrue({"protocol", "required-fields", "axes-and-verdict"} <= checks)
+        self.assertTrue({"protocol", "axes-and-verdict"} <= checks)
 
     def test_entity_checks_need_task_and_say_so(self):
         """不给 --task 时引用与规则状态核不了：必须显式标明跳过，不能静默当通过。"""
@@ -78,26 +76,13 @@ class LintReportTest(unittest.TestCase):
         self.assertTrue(facts["ok"], facts["problems"])
         self.assertEqual([item["axis"] for item in facts["gaps"]], ["acceptance"])
         self.assertEqual(len(facts["warnings"]), 1)
-        self.assertIn("不能单独产生 pass", facts["warnings"][0]["reason"])
+        self.assertIn("仅事实提示", facts["warnings"][0]["reason"])
         self.assertEqual(facts["warnings"][0]["uncovered"], ["acceptance"])
 
     def test_full_coverage_pass_has_no_warning(self):
         facts = review.lint_report(None, None, render(report()))
         self.assertTrue(facts["ok"], facts["problems"])
         self.assertEqual(facts["warnings"], [])
-
-    def test_input_surface_matches_the_importer(self):
-        """lint 与导入/判定同一套输入校验：空读范围/窄排除面/状态行位置都由共享实现报出。"""
-        # R7：排除面不再由报告自报；输入面剩下的可核项是读取自述本身与路径形状。
-        cases = {
-            "read-scope": report(**{"read-scope": []}),
-            "read-scope-path": report(**{"read-scope": ["/etc/passwd"]}),
-        }
-        for check, payload in cases.items():
-            facts = review.lint_report(None, None, render(payload))
-            self.assertFalse(facts["ok"], check)
-            names = {item["check"] for item in facts["checks"] if not item["ok"]}
-            self.assertIn(check, names)
 
     def test_status_head_is_checked_where_the_importer_looks(self):
         missing = review.lint_report(None, None, render(report(), status=None))

@@ -105,7 +105,6 @@ class FirstInstallRetryTest(unittest.TestCase):
             mock.patch.object(install, "resolve_tag", lambda *a, **k: "c0ffee"),
             mock.patch.object(install, "_worktree_clean", lambda *a, **k: (True, [])),
             mock.patch.object(install, "branch_source_findings", lambda *a, **k: []),
-            mock.patch.object(install, "trellis_clues", lambda *a, **k: []),
             mock.patch.object(install, "self_check", lambda *a, **k: []),
         ):
             patch.start()

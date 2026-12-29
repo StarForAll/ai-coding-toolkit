@@ -107,36 +107,24 @@ class CurrentRecordTest(unittest.TestCase):
                     self.assertEqual(caught.exception.code, "WF_BINDING_MISMATCH")
 
 
-class InitialTrellisMigrationGateTest(unittest.TestCase):
-    def test_no_trellis_allows(self):
-        with tempfile.TemporaryDirectory() as root:
-            self.assertIsNone(trellis.initial_migration_gate(root))
+class TrellisHintsTest(unittest.TestCase):
+    def test_no_hard_gate_functions(self):
+        self.assertFalse(hasattr(trellis, "initial_migration_gate"))
+        self.assertFalse(hasattr(tasks, "_initial_migration_block"))
 
-    def test_trellis_blocks_initial_onboarding_with_checklist(self):
+    def test_trellis_dir_is_only_a_hint(self):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, ".trellis"))
-            result = trellis.initial_migration_gate(root)
-            self.assertEqual(result["code"], "WF_FLOW_CONFLICT")
-            self.assertTrue(result["facts"]["trellis"]["present"])
-            self.assertTrue(result["facts"]["checklist"])
+            state = trellis.detect(root)
+            self.assertTrue(state["present"])
+            self.assertIn("checklist", trellis.status_facts(root))
 
-    def test_full_detection_still_sees_integration_without_trellis_dir(self):
+    def test_host_surface_is_light_hint(self):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, ".dsh"))
             (Path(root) / ".dsh" / "hooks.json").write_text(
                 '{"hooks": [{"name": "trellis-sync"}]}', encoding="utf-8")
-            self.assertTrue(trellis.detect(root, deep=True)["present"])
-
-    def test_only_initial_onboarding_tasks_are_blocked(self):
-        with tempfile.TemporaryDirectory() as root:
-            os.makedirs(os.path.join(root, ".trellis"))
-            ctx = _Ctx(root)
-            ordinary = {"id": "t1", "kind": "ordinary"}
-            bootstrap = {"id": "t2", "kind": "bootstrap"}
-            self.assertIsNone(tasks._initial_migration_block(ctx, ordinary))
-            with self.assertRaises(tasks.TaskError) as caught:
-                tasks._initial_migration_block(ctx, bootstrap)
-            self.assertEqual(caught.exception.code, "WF_FLOW_CONFLICT")
+            self.assertTrue(trellis.detect(root)["present"])
 
 
 class SpecDependencyArchiveTest(unittest.TestCase):

@@ -65,7 +65,6 @@ class DecisionDomainTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             out = io.StringIO()
             with mock.patch.dict(os.environ, {"WF_PROJECT_ROOT": root}, clear=False), \
-                    mock.patch.object(cli, "_maintenance_block", return_value=None), \
                     mock.patch.object(cli, "dispatch",
                                       side_effect=decisions.UnknownDomain("no-such-domain")), \
                     contextlib.redirect_stdout(out):

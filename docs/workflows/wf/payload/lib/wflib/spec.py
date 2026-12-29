@@ -871,7 +871,8 @@ def _check_draft_basis(root, change, before_image):
                  "operation": operation, "path": relative,
                  "current": item.get("digest"),
                  "exits": [
-                     f"运行 `wf spec --file {relative}` 取得当前 facts.digest 并填进 before_digests",
+                     "运行 `" + records.shell_command("wf", "spec", "--file", relative)
+                     + "` 取得当前 facts.digest 并填进 before_digests",
                      "重新读取当前内容、合并双方修改后重新起草变更",
                  ]})
         if expected != item.get("digest"):
@@ -881,7 +882,8 @@ def _check_draft_basis(root, change, before_image):
                  "operation": operation, "path": relative,
                  "expected_before": expected, "current": item.get("digest"),
                  "exits": [
-                     f"重新运行 `wf spec --file {relative}` 读取当前内容与 digest",
+                     "重新运行 `" + records.shell_command("wf", "spec", "--file", relative)
+                     + "` 读取当前内容与 digest",
                      "把对方已写入的内容与自己的修改合并后重新起草（更新 before_digests）",
                      "保留当前文件，不用旧草稿覆盖；需要时先提交/保存双方内容再重试",
                  ]})

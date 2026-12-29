@@ -310,52 +310,21 @@ def _detect_base(root, artifacts, clues):
     _detect_host_surface(root, artifacts, clues)
 
 
-def _detect_deep(root, artifacts, clues):
-    """迁移期盘点：平台集成目录、host 配置、Git 行等；窗口关闭后日常不再调用。"""
-    for name in ROOT_FILES:
-        if os.path.exists(join(root, name)):
-            _add(clues, name, "root-file")
-    for relative in PLATFORM_ROOTS:
-        try:
-            _scan_platform_root(root, relative, artifacts, clues)
-        except Exception as exc:      # noqa: BLE001 — 单个平台根不可读不拖垮其余根
-            _add(clues, relative, "scan-error", str(exc)[:300])
-    text = _text(join(root, CODEX_CONFIG))
-    if text and _mentions_trellis_text(text):
-        # `.codex/config.toml` 不定义 hook，只可能是模板注释/fallback 键；作盘点线索。
-        _add(clues, CODEX_CONFIG, "config")
-    text = _text(join(root, GITATTRIBUTES))
-    if text:
-        lines = _stale_lines(text)
-        if lines:
-            _add(clues, GITATTRIBUTES, "gitattributes", lines[0])
-    text = _text(join(root, GITIGNORE))
-    if text:
-        lines = _stale_lines(text)
-        if lines:
-            _add(clues, GITIGNORE, "gitignore", lines[0])
-
-
 def detect(root, deep=None):
-    """返回目标项目里**会阻断业务写**的 Trellis 集成面与一次性盘点线索。
+    """返回目标项目的 Trellis 只读线索（轻量扫描，不阻断任何业务写）。
 
-    `deep=None` 时按当前状态自动选择：`.trellis/` 或轻量阻断面存在（迁移窗口
-    仍开）才遍历平台目录；迁移窗口关闭后的日常命令只跑轻量检查，不再扫平台
-    残留。需要完整盘点（安装预览/迁移诊断）时显式传 `deep=True`。
+    `deep` 参数仅为调用兼容保留，不再遍历平台目录；迁移清单与来源盘点仍可由
+    `status_facts`/`absorption_facts` 按需只读查看。
     """
     artifacts = []
     clues = []
     try:
         _detect_base(root, artifacts, clues)
-        if deep is None:
-            deep = bool(artifacts) or os.path.exists(join(root, ".trellis"))
-        if deep:
-            _detect_deep(root, artifacts, clues)
-    except Exception as exc:      # noqa: BLE001 — 扫描异常只作线索，不把无关文件抬成仓库级阻断
+    except Exception as exc:      # noqa: BLE001 — 扫描异常只作线索，不抬成仓库级阻断
         _add(clues, ".", "scan-error", str(exc)[:300])
     unique = _dedupe(artifacts)
     return {"present": bool(unique), "artifacts": unique, "clues": _dedupe(clues),
-            "count": len(unique), "deep": bool(deep)}
+            "count": len(unique), "deep": False}
 
 
 def _non_empty(value):
@@ -754,27 +723,3 @@ def status_facts(root, deep=None, absorption=None):
             facts["absorption"] = absorption_facts(root)
         facts["checklist"] = checklist()
     return facts
-
-
-def initial_migration_gate(root):
-    """首次接入（initialize/bootstrap）的一次性迁移验收。
-
-    只在首次接入任务完成时调用；完成后普通任务不再检查 Trellis。
-    """
-    state = detect(root, deep=True)
-    if not state["present"]:
-        return None
-    migration = migration_state(root)
-    return codes.result(
-        "WF_FLOW_CONFLICT",
-        next_=("wf 不与 Trellis 共存；首次接入任务必须先按 facts.checklist 吸收有效 "
-               "spec/研究记录/经验，写迁移记录（如仍有源资料），并一次性清理 `.trellis/` "
-               "与仍在加载的 Trellis 集成，完成后普通任务不再执行 Trellis 检测。"
-               "该阻断是设计预期，不是兼容错误"),
-        facts={
-            "trellis": state,
-            "migration": migration,
-            "record": RECORD_REL,
-            "checklist": checklist(),
-        },
-    )

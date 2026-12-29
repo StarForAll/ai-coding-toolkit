@@ -43,7 +43,7 @@
 > 复杂任务推荐验证先行两段式（`--prepare` 取证 → 实施者自审 notes → `--finalize`），单段自审先行仍合法，
 > 验证结果是证据不是结论、自审结论由实施者填写；E1——`.wf-lock` 删除持锁者 pid/start 写入与存活探测，
 > 纯 flock 承担互斥，旧 holder 行识别已于 2026-12-22 删除；H1——删除 `host_hook` 通用资产类；G1——专用人签
-> （`verify resolve`、`authorize record`、review gap/waiver、`review-accept-unknown` 等）仍保持既有 `by/quote` 要求。
+> （`verify resolve`、`authorize record`、review gap/waiver 等）仍保持既有 `by/quote` 要求。
 
 **当前替换与归档恢复**。以设计稿 §5.3、§5.6、§7.2 和机制稿 §4.1、§6.3、§10.4 为准。旧替换形态只验证拒绝和零副作用。发布前的替换固定计划与归档后记录续做分别核权威载体。归档双挂起回归应沿公开入口完成规范恢复、重检和重新确认，并核 Git 没有重复提交业务。失败事实提交应验证进入同一个 `git-index` scope，以及回锁后仍能报告真实失败。
 
@@ -1556,7 +1556,7 @@ for run, path in runs_mod.iter_runs(root):
 **Contract**：
 
 - **唯一持有事实**：`.wf/.runtime/maintenance.json`，字段 `{schema_version, operation, kind, preview_digest, head_before, scope, started_at, pid, boot_id, status}`。不再写 `generation/holder/checkpoint`。
-- **获取**：锁内 `maintenance_acquire()`。活动标记（同 boot_id 且 PID 存活）⇒ `WF_WRITER_BUSY`；中断标记（PID 消失/换 boot）⇒ `WF_WRITER_BUSY` + `facts.maintenance_pending=true`，不自动清理。`allow_interrupted=True` 只给“同一条命令重跑即续做”的入口（install/upgrade/uninstall），沿用原 operation 并刷新 pid/boot_id。
+- **获取**：锁内 `maintenance_acquire()`。任何已存在的维护标记都按“上一次维护未完成”处理：同 kind 的命令重跑可显式续做（`allow_interrupted=True`），沿用原 operation；其他维护入口返回 `WF_WRITER_BUSY` + `facts.maintenance_pending=true`。不再探测 PID/boot_id；普通任务写不被全局阻断，清理走 repair 或重跑原命令。
 - **释放**：先追加 `.wf/install/maintenance.jsonl` 回执，再删除标记；删除失败保留 `status=aborting` 事实。
 - **旧 writer**：`state/generation/holder/checkpoint/maintenance_results` 不读、不写、不迁移；旧文件原样保留。
 - **回执读取**：只读 `.wf/install/maintenance.jsonl`；旧 `maintenance_results` 不读。
@@ -1590,11 +1590,11 @@ for run, path in runs_mod.iter_runs(root):
 - 创建回显的 `facts.binding` 是合成提示（`authoritative:false`/`synthetic:true`），`facts.instance_id` 仅审计、不持久化。
 - spec 读取侧车已移除（2026-12-10）：`spec --file/--files/--files-from` 只读正文，不写回执；Check 只核策展、spec 哈希与已策展元数据可解析。
 - `archive --draft` 增 `facts.summary`（从同一 facts 渲染）；`wf-finish` 只原样呈现，不再手工列 15 项。
-- `review-accept-unknown --draft` 预填 `round/slot/report_digest`；`review-launch` 缺 `--implementation-cli` 时复用同任务上一轮值（`facts.implementation_cli_source=declared|reused`）。
+- `review-launch` 缺 `--implementation-cli` 时复用同任务上一轮值（`facts.implementation_cli_source=declared|reused`）。
 
 **必测断言**：
 
-- `test_controlflow_convergence.py`：`CREATION_STEPS`/`RUN_STEPS` 无 `bind`、`_new_binding` 已删、`creation` 在 `TASK_OWNED_FIELDS`、按 key 隔离的 pending 意图、无 key 不写 spec 侧车、`archive_draft_summary` 关键行、accept-unknown 草稿摘要、implementation_cli 复用。
+- `test_controlflow_convergence.py`：`CREATION_STEPS`/`RUN_STEPS` 无 `bind`、`_new_binding` 已删、`creation` 在 `TASK_OWNED_FIELDS`、按 key 隔离的 pending 意图、无 key 不写 spec 侧车、`archive_draft_summary` 关键行、implementation_cli 复用。
 - `test_review_convergence_fixes.py`：`task-new` 不再因另一个对象归档未持久化而阻断（源码契约断言改为请求身份存在）。
 - `test_explicit_object.py` / `test_binding_pointer.py` / `test_run_create.py` / `test_archive_from_draft.py` 保持通过。
 - 端到端：`f1_ordinary`、`p5_v1`、`r7r15_tests` 全流程 GATE-OK。
@@ -2177,3 +2177,17 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：采纳记录命中就 early return，跳过报告摘要/最新轮。Correct：采纳只是一个条件，继续核其余条件。
 - Wrong：审查报告仍写 `excluded-scope`/槽位数组。Correct：排除面由 launch 承载，报告只写 read-scope，
   身份取文件名。
+
+## 33. 有边界完整修正轮（2026-12-28，wf 0.0.100）
+
+> 本节覆盖前文与以下事项冲突的旧口径；前文保留为历史记录。
+
+- **锁**：`task-approve`/`task-start`/`task-check`/`task-curate`/`baseline-apply` 不再取全局 `spec` 锁；只有 `spec-update` 等真正写共享 spec 文件的操作保留 `spec` 锁（`baseline-apply` 用 `baseline` scope）。`run finish`/`run terminate` 不再取项目排他锁，改为按排序取得 `run:<id>` + 该 run 引用的任务锁。
+- **维护标记**：存在时只阻断维护/资产替换相关写，普通任务写可继续；出口是重跑原维护命令续做或清理标记，不把 `repair` 作为唯一出口；维护期间 `.wf-lock` 排他仍阻止并发加载半旧资产。
+- **Trellis**：删除 `initial_migration_gate`/`WF_FLOW_CONFLICT` 硬阻断与安装重复检测；只保留只读扫描、提示与可选迁移清单，不强制迁移、不删除用户 Trellis 数据。
+- **执行器**：直接信任项目 `.wf/project-config.json` 的 `python_executable`，但必须是项目内绝对路径、可执行且 Python ≥ 3.11；未设置才回落全局/系统 Python；失效即明确报错，不静默换解释器；`project_executors` 手工信任层已删除。
+- **提交**：保留精确路径提交、提交前路径/内容核对、失败可读错误与幂等重试；删除 update-ref 自动回滚、索引快照/恢复、`commit_failure` 持久化与记录身份字段；pre-commit 改写文件时报告 `changed/extra`，由人决定接受改写后内容或重新确认，不自动回滚；不覆盖用户暂存/工作树。
+- **未完成操作**：归档/放弃/收工使用未完成操作标记 + 幂等重试；删除四态 landing 历史扫描与固定 `expected_ids`/`commit_contents` 身份重放；内容变化报告并重新确认；只带任务 id 可恢复未完成记录组。
+- **替换/返工**：`task-replace` 只新建继任任务并写 `replaced_by`/`successor_id` 链接，不自动改图/放弃/改实例映射；旧任务由人 `task-abandon`/`archive` 收掉，需要时人工 `dep add/rm`。`task-rework` 新建 `rework_of` 子任务并可选暂停原任务，不自动改实例映射/游标或进度守卫。
+- **审查/门禁**：删除五轴、逐报告 reliance、逐 finding 核实、证据前缀、自动/机器不可用豁免、accept-unknown、read-scope、轮次槽位冻结、不可核三态、TDD 红绿硬门禁、复杂度人签硬门禁、plan-q 必答阻断、双轴 notes 强制；保留报告存在、task/round/check-anchor 匹配、finding 基本字段、blocking 引用存在、verdict 一致、未关闭 blocking 阻断归档、主会话复核存在且不矛盾，以及 charter T4 要求的人签审查不可用/缺口通道；必要验证仍执行。
+- **文档**：§1.1 改为三条原则；对象锁/git-index/.wf-lock 细节只在机制稿；删除 Trellis 强制迁移表述与单写者重复。`validate-wf-docs.py` / `validate-wf-design.py` / `validate-skills.sh` 同批更新。

@@ -264,12 +264,11 @@ def _run_verify(args):
     import install as _install
     saved = {name: getattr(_install, name) for name in
              ("verify_assets", "resolve_tag", "_worktree_clean", "branch_source_findings",
-              "trellis_clues", "self_check")}
+              "self_check")}
     _install.verify_assets = lambda *a, **k: []
     _install.resolve_tag = lambda *a, **k: "c0"
     _install._worktree_clean = lambda *a, **k: (True, [])
     _install.branch_source_findings = lambda *a, **k: []
-    _install.trellis_clues = lambda *a, **k: []
     _install.self_check = lambda *a, **k: []
     buffer = io.StringIO()
     try:

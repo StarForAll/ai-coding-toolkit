@@ -42,12 +42,12 @@ class MainReviewFormTolerantTest(unittest.TestCase):
         self.assertIsNone(record)
         self.assertTrue(any("reliance" in item["reason"] for item in problems))
 
-    def test_unknown_protocol_is_rejected_even_with_full_shape(self):
+    def test_unknown_protocol_is_rejected(self):
         payload = _payload()
         payload["protocol"] = "wf-main-v999"
         record, problems, _semantic = self._validate(payload, True)
         self.assertIsNone(record)
-        self.assertTrue(any("protocol" in item["reason"] for item in problems))
+        self.assertTrue(any("protocol" in item.get("reason", "") for item in problems))
 
     def test_cli_default_is_tolerant_and_has_no_strict_flag(self):
         from wflib import cli
@@ -56,14 +56,13 @@ class MainReviewFormTolerantTest(unittest.TestCase):
         source = (REPO / "docs/workflows/wf/payload/lib/wflib/cli.py").read_text(encoding="utf-8")
         self.assertIn("form_tolerant=True", source)
 
-    def test_coverage_gap_still_blocks_even_when_tolerant(self):
+    def test_coverage_gap_is_not_a_gate(self):
         payload = _payload(reliance="primary")
         payload["axes"]["range"] = {"conclusion": "pass", "basis": "ok",
                                     "sources": [], "finding_refs": []}
         record, problems, _semantic = self._validate(payload, True)
-        self.assertIsNone(record)
-        self.assertTrue(any("requires at least one source" in item["reason"]
-                            for item in problems))
+        self.assertIsNotNone(record)
+        self.assertNotEqual(record["coverage"]["uncovered"], [])
 
 
 if __name__ == "__main__":

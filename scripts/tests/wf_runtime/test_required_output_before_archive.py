@@ -277,6 +277,17 @@ class NoFalseDoneCommitTest(unittest.TestCase):
                                 "done")
 
 
+class RunCloseCommitSerializationTest(unittest.TestCase):
+    def test_same_run_commit_busy_is_reported_as_writer_busy(self):
+        from wflib import lock
+        ctx = type("C", (), {"root": "."})()
+        with mock.patch("wflib.lock.acquire_objects",
+                        side_effect=lock.LockBusy("busy", "/tmp/lock")):
+            with self.assertRaises(runs.DefinitionError) as caught:
+                runs._commit_run_records(ctx, {}, "run-1", [], "finish")
+        self.assertEqual(caught.exception.code, "WF_WRITER_BUSY")
+
+
 class RunBoundDecisionTest(unittest.TestCase):
     """人判答复必须绑定本实例（b.2 / a.2）。"""
 
@@ -333,6 +344,42 @@ class CommitFailureKeepsRecordGroupTest(unittest.TestCase):
             stored = records.load_json(record_path)
             self.assertIn(artifact_rel, (stored.get("closing") or {}).get("record_group") or [])
             self.assertNotEqual((stored.get("action") or {}).get("state"), "done")
+
+
+    def test_failed_commit_rewrites_disk_done_to_persist_pending(self):
+        """接管路径磁盘动作已为 done 时，提交失败必须写回 persist_pending。"""
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            run_dir = root_path / ".wf" / "workflow-runs" / RUN_ID
+            artifact = run_dir / "artifacts" / STEP_ID / "report.md"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text("v1\n", encoding="utf-8")
+            body = json.dumps(_artifact_doc(), ensure_ascii=False, indent=2)
+            text = f"{runs.DEFINITION_MARKER}\n```json\n{body}\n```\n"
+            (run_dir / "definition.md").write_text(text, encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=str(root_path), check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=str(root_path), check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=str(root_path), check=True)
+            subprocess.run(["git", "add", "-A"], cwd=str(root_path), check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=str(root_path), check=True)
+            record_path = root_path / ".wf" / "workflow-runs" / f"{RUN_ID}.json"
+            run = {"schema_version": 2, "id": RUN_ID, "terminal": "normal",
+                   "action": {"id": "run.finish", "state": "done"},
+                   "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+                                  "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
+                   "inputs": {}, "closing": {"mode": "normal"}, "step_results": {}}
+            records.write_json(record_path, run)
+            ctx = _Ctx(root_path)
+            artifact_rel = f".wf/workflow-runs/{RUN_ID}/artifacts/{STEP_ID}/report.md"
+            grant = [f".wf/workflow-runs/{RUN_ID}.json",
+                     f".wf/workflow-runs/{RUN_ID}/definition.md", artifact_rel]
+            with mock.patch("wflib.tasks._commit_paths", side_effect=RuntimeError("boom")):
+                outcome = runs._persist_run_records(
+                    ctx, run, RUN_ID, [{"choice": "commit", "subject": grant}],
+                    "finish")
+            self.assertFalse(outcome["persisted"])
+            stored = records.load_json(record_path)
+            self.assertEqual((stored.get("action") or {}).get("state"), "persist_pending")
 
 
 class TaskWritesFrozenDuringClosingTest(unittest.TestCase):

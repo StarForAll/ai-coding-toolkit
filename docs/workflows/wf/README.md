@@ -177,7 +177,7 @@ dev-manifest.json                              # 资产登记（打包与开发�
 ## 7. 原语与审查副本的来源登记
 
 `skills/` 下 13 个副本中，6 个是改编件（`wf-grilling`、`wf-tdd`、`wf-diagnosing-bugs`、`wf-code-review`、`wf-review`、`wf-review-action`），
-其余 7 个（`wf-start`、`wf-continue`、`wf-finish`、`wf-bootstrap`、`wf-spec-update`、`wf-repair-loop`、`wf-review-accept-unknown`）为本项目原创。
+其余 6 个（`wf-start`、`wf-continue`、`wf-finish`、`wf-bootstrap`、`wf-spec-update`、`wf-repair-loop`）为本项目原创。
 每个改编件在自己 `SKILL.md` 末尾带「来源与差异」段，登记来源、许可、基线、差异与最近正反例（设计稿 §7.4）。
 
 - 审查两副本（`wf-review`/`wf-review-action`）的适配源是本仓库全局 `skills/multi-cli-review*`，属一次性适配源；适配成果只由本目录的副本承载。

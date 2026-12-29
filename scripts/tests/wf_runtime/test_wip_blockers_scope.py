@@ -183,7 +183,7 @@ class WipBlockersScopeTest(unittest.TestCase):
     def test_nested_rework_lineage_is_transitive(self):
         """谱系闭包（§45）：R2 的祖父 T 的保留 WIP 不阻断 R2；未相连的祖先仍阻断（对照）。"""
         grandparent = _task(OTHER)
-        grandparent["handoff"] = {"wip": {"paths": ["pkg/x.py"], "resolved": None}}
+        grandparent["handoff"] = {"wip": {"paths": [{"path": "pkg/x.py"}], "resolved": None}}
         parent = _task("2026-" + "b" * 32)
         parent["rework_of"] = OTHER
         child = _task("2026-" + "d" * 32)

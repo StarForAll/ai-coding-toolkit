@@ -11,6 +11,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 
 from . import protocol as protocol_mod
 from . import records
@@ -111,6 +112,9 @@ def validate_config_data(raw):
         if not isinstance(executable, str) or executable == "":
             problems.append({"level": "field", "key": "python_executable",
                              "message": "python_executable must be a non-empty string when set"})
+        elif not os.path.isabs(executable):
+            problems.append({"level": "field", "key": "python_executable",
+                             "message": "python_executable must be an absolute path"})
     for key in raw:
         if key in KNOWN_KEYS:
             continue

@@ -43,10 +43,6 @@ def fail(code, message, json_mode=False, facts=None):
                  "facts": facts or {}}, json_mode)
 
 
-def trellis_clues(target):
-    return _INSTALL.trellis_clues(target)
-
-
 # 部署表只有一份：直接取发行侧 install.py 的表，避免开发态与发行态各写一份（纪律 #4）。
 def _load_install_table():
     import importlib.util
@@ -313,8 +309,6 @@ def deploy(args):
                     "技能根/资产落点越界或不可解析：整批拒绝，不写任何文件",
                     args.json, {"problems": plan_problems[:20]})
 
-    clues = trellis_clues(target)
-
     if not args.confirm:
         lines = ["wf 开发态部署预览（未写入任何文件）", f"目标：{target}", f"版本：{DEV_VERSION}"]
         lines.append(f"发行引用：dev:{common.git_describe()}")
@@ -328,13 +322,9 @@ def deploy(args):
             lines.append(f"  {line}")
         lines.append(f"平台：{json.dumps(all_platforms(), ensure_ascii=False)}（全部支持平台，一次装齐）")
         lines.append(f"技能目录（目标项目内）：{json.dumps([os.path.relpath(root, target) for root in skill_roots], ensure_ascii=False)}")
-        if clues:
-            lines.append("Trellis 线索（人确认后可继续安装，但本会话不得混跑两套流程）：")
-            for clue in clues:
-                lines.append(f"  - {clue['path']} ({clue['kind']})")
         lines.append("确认后重跑并加 --confirm。")
         return emit({"ok": True, "message": "\n".join(lines),
-                     "preview": {"target": target, "files": writes, "clues": clues,
+                     "preview": {"target": target, "files": writes,
                                  "platforms": all_platforms()}})
 
     if not os.path.isdir(target):

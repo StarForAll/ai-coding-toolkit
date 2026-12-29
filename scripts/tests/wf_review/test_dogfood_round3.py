@@ -304,10 +304,9 @@ class Round2ReviewConsistencyTest(unittest.TestCase):
         self.assertNotIn("--single-reviewer-acceptance", action)
         self.assertIn("独立性不参与判定", action)
         flow = (REPO / "docs/workflows/wf/payload/workflows/task-flow.md").read_text(encoding="utf-8")
-        self.assertIn("靠人自觉", flow)
         self.assertNotIn("单 reviewer + 人签残余风险接受", flow)
+        self.assertNotIn("五轴", flow)
         review_flow = (REPO / "docs/workflows/wf/payload/workflows/review-flow.md").read_text(encoding="utf-8")
-        self.assertIn("不是机制门禁", review_flow)
         self.assertNotIn("--single-reviewer-acceptance", review_flow)
         skill = (REPO / "docs/workflows/wf/skills/wf-review/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("只进 `facts.advisory`", skill)
@@ -423,8 +422,8 @@ class Round3ReviewFixesTest(unittest.TestCase):
     def test_yan_yong_ownership_is_ai_judgment(self):
         # b3：沿用相关性是 AI 判断（kind=沿用 记录），不再写"由人复核"
         text = (REPO / "docs/workflows/wf/skills/wf-review-action/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("待质疑的假设清单", text)
         self.assertNotIn("相关性与粒度由人复核", text)
-        self.assertIn("相关性与粒度是你的判断", text)
 
     def test_anchor_parts_classifies_once(self):
         # b6：锚点计算只分类一次（透传给 content_paths/spec_versions）；
@@ -592,11 +591,8 @@ class Round5ReviewFixesTest(unittest.TestCase):
 
     def test_wf_review_teaches_log_verification(self):
         text = (REPO / "docs/workflows/wf/skills/wf-review/SKILL.md").read_text(encoding="utf-8")
-        # 2026-11-24 口径：不符/缺失日志不进材料包，改在 status.json.problems 报告
-        # （旧口径"如实标 verified=false"已被先核身份再物化取代）。
-        self.assertIn("不进包", text)
-        self.assertIn("status.json.problems", text)
-        self.assertIn("必须作为 finding 报出", text)
+        self.assertIn("材料包不足", text)
+        self.assertIn("blocking", text)
         self.assertNotIn("verified=false", text)
 
     def test_vendor_section_carries_stale_and_fallback(self):

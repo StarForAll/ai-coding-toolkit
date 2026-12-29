@@ -30,39 +30,15 @@ class MinimalReportTest(unittest.TestCase):
         self.assertIn('"read-scope"', text)
         self.assertNotIn('"excluded-scope"', text)
 
-    def test_minimal_requires_read_scope_but_not_excluded_scope(self):
+    def test_read_scope_is_optional_and_ignored(self):
         payload = self.payload()
         payload.pop("read-scope")
         result = review.report_input_problems(payload)
         reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
-        self.assertIn("minimal report missing read-scope", reasons)
-        # R7：排除面由 launch/导入记录承载，报告不再自报。
-        self.assertNotIn("minimal report missing excluded-scope", reasons)
-        with_exclusion = self.payload(**{"excluded-scope": ["node_modules/**"]})
-        problems = review.report_input_problems(with_exclusion)["checks"]["protocol"]
-        self.assertTrue(any("excluded-scope" in item["reason"] for item in problems), problems)
-
-    def test_minimal_read_scope_must_be_repo_relative(self):
-        result = review.report_input_problems(self.payload(**{"read-scope": ["/etc/passwd"]}))
-        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
-        self.assertIn("report read-scope must use project-relative paths", reasons)
-
-    def test_minimal_read_scope_must_not_intersect_launch_exclusions(self):
-        launch = {"exclusions": review.mandatory_exclusions()}
-        result = review.report_input_problems(
-            self.payload(**{"read-scope": [".env"]}), launch=launch)
-        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
-        self.assertIn("report read-scope intersects the launch exclusions", json.dumps(reasons))
-
-    def test_minimal_read_scope_must_stay_in_launch_readable_scope(self):
-        """最小报告也受 launch 可读面约束（此前只有完整协议核这一项）。"""
-        launch = {"readable_scope": {"business_code": [], "spec": [], "prd": None,
-                                     "artifacts": []},
-                  "exclusions": review.mandatory_exclusions()}
-        result = review.report_input_problems(
-            self.payload(**{"read-scope": ["pkg/readme.md"]}), launch=launch)
-        reasons = [item["reason"] for item in review.flatten_checks(result["checks"])]
-        self.assertIn("report read-scope is outside the launch readable_scope", reasons)
+        self.assertNotIn("minimal report missing read-scope", reasons)
+        for value in (["/etc/passwd"], [".env"], ["pkg/readme.md"]):
+            result = review.report_input_problems(self.payload(**{"read-scope": value}))
+            self.assertEqual(review.flatten_checks(result["checks"]), [])
 
     def test_valid_minimal_report_has_no_problems(self):
         result = review.report_input_problems(self.payload())
@@ -138,12 +114,11 @@ class MinimalMainReviewTest(unittest.TestCase):
                        for axis in review.REVIEW_AXES}
                 for slot in ("s1", "s2")}, by="main")
 
-    def test_undeclared_adoption_does_not_borrow_report_coverage(self):
+    def test_undeclared_adoption_reports_uncovered_axes(self):
         record, problems, semantic = self._validate()
         self.assertEqual(problems, [])
         self.assertEqual(semantic, [])
-        self.assertEqual(record["coverage"]["uncovered"], list(review.REVIEW_AXES))
-        self.assertEqual(set(record["coverage"]["report_reliance"].values()), {"none"})
+        self.assertEqual(record["coverage"]["uncovered"], sorted(review.REVIEW_AXES))
 
     def test_adopt_all_covers_report_axes(self):
         record, problems, _semantic = self._validate(adopt="all")

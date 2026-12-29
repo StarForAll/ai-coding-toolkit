@@ -186,9 +186,7 @@ class SpecIndirectWriteTest(unittest.TestCase):
 class MaintenanceProjectionTest(unittest.TestCase):
     def test_states_and_write_gate_share_one_projection(self):
         with tempfile.TemporaryDirectory() as root:
-            cli_ctx = type("C", (), {"root": root})()
             self.assertEqual(maintenance.project(root)["state"], "normal")
-            self.assertIsNone(cli._maintenance_block(cli_ctx, ["task-new"]))
             marker_path = Path(root) / ".wf/.runtime/maintenance.json"
             marker_path.parent.mkdir(parents=True)
             marker_path.write_text(json.dumps({
@@ -196,34 +194,16 @@ class MaintenanceProjectionTest(unittest.TestCase):
             }), encoding="utf-8")
             projected = maintenance.project(root)
             self.assertEqual(projected["state"], "pending")
-            self.assertTrue(projected["blocks_writes"])
-            blocked = cli._maintenance_block(cli_ctx, ["task-new"])
-            self.assertEqual(blocked["code"], "WF_WRITER_BUSY")
-            self.assertEqual(blocked["facts"]["state"], "pending")
-            self.assertIsNone(cli._maintenance_block(cli_ctx, ["status"]))
-            for readonly in (["authorize", "show"], ["judgments", "show"],
-                             ["definition", "validate"], ["run", "locate"],
-                             ["archive", "--draft"]):
-                self.assertIsNone(cli._maintenance_block(cli_ctx, readonly), readonly)
-            self.assertEqual(cli._maintenance_block(
-                cli_ctx, ["archive", "--decision", "decision.json"])["code"],
-                "WF_WRITER_BUSY")
+            self.assertFalse(projected["blocks_writes"])
+            self.assertTrue(projected["blocks_maintenance"])
+            self.assertTrue(projected["exits"])
             marker_path.write_text(json.dumps({"operation": "op"}), encoding="utf-8")
             self.assertEqual(maintenance.project(root)["state"], "pending")
-            # 旧 schema=1 的 done 标记不再兼容为 normal：按"上一次维护未完成"阻断，
-            # 给重跑原命令/repair 两个出口（wf 无正式用户，不保留旧格式）。
-            marker_path.write_text(json.dumps({
-                "schema_version": 1, "operation": "install", "status": "done",
-            }), encoding="utf-8")
-            old_done = maintenance.project(root)
-            self.assertEqual(old_done["state"], "pending")
-            self.assertTrue(old_done["blocks_writes"])
-            self.assertTrue(old_done["exits"])
             marker_path.write_text("{broken", encoding="utf-8")
             corrupt = maintenance.project(root)
             self.assertEqual(corrupt["state"], "corrupt")
-            self.assertTrue(corrupt["blocks_writes"])
-
+            self.assertFalse(corrupt["blocks_writes"])
+            self.assertTrue(corrupt["blocks_maintenance"])
 
 if __name__ == "__main__":
     unittest.main()

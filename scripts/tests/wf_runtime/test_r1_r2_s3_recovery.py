@@ -158,33 +158,12 @@ class ArchiveTransactionRecoveryTest(_ArchiveFixture):
         final = tasks.load_task(self.root, self.TASK_ID)
         self.assertTrue(tasks.settlement_facts(self.root, final)["settled"], final)
         self.assertNotIn("pending_operation", final)
-        self.assertIn("archive_record_identity", final)
 
         # 已闭合后再重入零副作用：HEAD 不新增提交。
         settled_head = self.head()
         again = self.run_archive(decision=False)
         self.assertEqual(again["code"], "WF_OK", again)
         self.assertEqual(self.head(), settled_head)
-
-    def test_bind_failure_then_drift_blocks_until_original_bytes_restored(self):
-        with mock.patch.object(tasks, "bind_fixed_record_identity", return_value=None):
-            with self.assertRaises(tasks.TaskError) as caught:
-                self.run_archive()
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
-
-        # 固定文件内容漂移时恢复入口必须 fail-closed，不提交漂移内容。
-        (self.directory / "notes.md").write_text("drifted\n", encoding="utf-8")
-        blocked = self.run_archive(decision=False)
-        self.assertEqual(blocked["code"], "WF_RECORD_INVALID", blocked)
-        self.assertNotIn(".wf/tasks/archive",
-                         git(self.root, "ls-tree", "-r", "--name-only", "HEAD").stdout)
-
-        # 恢复原字节后同一公开入口可完成归档。
-        (self.directory / "notes.md").write_bytes(self.notes_bytes)
-        recovered = self.run_archive(decision=False)
-        self.assertEqual(recovered["code"], "WF_OK", recovered)
-        final = tasks.load_task(self.root, self.TASK_ID)
-        self.assertTrue(tasks.settlement_facts(self.root, final)["settled"])
 
     def test_abandon_interruption_before_bind_is_publicly_recoverable(self):
         # 干净业务工作树：放弃无需逐项 disposition。
@@ -366,12 +345,13 @@ class PublicArchiveRecoveryTest(unittest.TestCase):
             Path(ref_hook).unlink()
             sentinel.unlink(missing_ok=True)
         self.assertEqual(result.fact("stage"), "abandon.record")
-        self.assertTrue(result.fact("failure_fact_persisted"), result.text()[:1200])
-        self.assertIsNone(result.fact("failure_record_error"))
+        self.assertTrue(result.fact("head_moved"))
+        self.assertFalse(result.fact("rolled_back"))
+        self.assertIn("README.md", result.fact("extra") or [])
         record_rel = S._archived_record_rel(p, task_id) + "/task.json"
         persisted = json.loads(p.git("show", f"HEAD:{record_rel}").stdout)
-        self.assertIn("README.md", persisted["commit_failure"]["extra"])
-        self.assertEqual(len(p.git("rev-list", f"{head_before}..HEAD").stdout.splitlines()), 2)
+        self.assertNotIn("commit_failure", persisted)
+        self.assertEqual(len(p.git("rev-list", f"{head_before}..HEAD").stdout.splitlines()), 1)
 
 
 class _StopCtx:

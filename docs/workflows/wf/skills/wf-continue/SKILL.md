@@ -20,7 +20,7 @@ disable-model-invocation: false
 - **replan 后的两步常见连锁**：只有**通配/目录扩面**、治理面或**已证实的契约面**命中才会提议 complex
   （`openapi*`/`*.proto`/`schema.sql`/`migrations/**` 这类**文件名形态只作提示**：看实际 diff 判断是否改调用方契约）；**新增具体路径**与**验收声明/验证定义的可算变化**（含 id 改名并同步引用、新增条目、只改命令）都只作提示（`complexity_proposal.hints` / `complexity_observations`），由你判断是否实质改变承诺，人批准同一份决定即确认，不需要写 `plan.downgrade`。重入/重规划**沿用首次开工快照**，本任务已写、未提交的交付不会被记成 `preexisting`；只有**开工前已存在**且内容未变的面内路径才需要 `--include-preexisting`（它会一并提交原有改动，授权里要说明）。
 - **并行写同一项目时，`touch_paths` 用精确文件路径**：目录 glob 只适合独占目录/单会话——共享工作树无法区分 glob 内他人新建的文件，会把对方改动算进你的交付/冲突面（机制只能按“面命中∩未提交”判定，不能证明写者）。
-- **同一文件、双方都在途**：不阻断。先归档方按自己的交付集提交整文件；后归档方在 `task.work-satisfied` 以 `mode=committed_by_other_task` 通过，Check 的 `other_task_commits` 列出对方提交与路径。不要为此停等；仍按自己的验收/验证核，并在 Check 的 standard 轴写明「与对方同文件、已核对」。
+- **同一文件、双方都在途**：不阻断。先归档方按自己的交付集提交整文件；后归档方在 `task.work-satisfied` 以 `mode=committed_by_other_task` 通过，Check 的 `other_task_commits` 列出对方提交与路径。不要为此停等；仍按自己的验收/验证核。
 - **d 档只在对方显式登记时出现**：对方 `stop --keep` 写入 `handoff.wip`（未处置）才算争抢；对方只是活跃/暂停但没登记，路径按 e 桶正常处理，不拦。反过来，你 `stop --keep` 之后，对方不能不经表态就把这些路径提交走（排除/你处置/人裁）。
 - 相交文件**只属对方**、你只是路过：绕开它，并在 Check 的 standard 轴写明「相交但未改」。若它已经作为未提交改动落进你的交付面，请人签 `--workspace-exclusion` 把**当前字节**移出；不声明 `owner_task` 时，内容变化即失效、路径回到交付面；声明了 `owner_task` 且对方任务仍在进行并覆盖该路径时，内容变化只回显并保持排除；归属协商交人，你不必推断对方任务状态。要接手或撤回，由人重签一条声明。
 - 双方都要改同一文件：先看 `touch_overlap.tasks[]` 列出哪些对象与本次批准面相交，再核对对方进度（`wf status --short` 直接列出**全部活动对象**的 phase/status，`wf ready` 列可接续候选；要看对方细节再读 `.wf/tasks/<对方任务>/task.json`）；机制不按文件相交阻断——需要串行时由人决定谁先做，或在 Plan 里把范围拆开重新批准；不串行就各自按自己的验收推进，并在 Check 的 standard 轴写明同文件事实。
@@ -53,7 +53,7 @@ disable-model-invocation: false
 
 不新增独立状态，也不把"暂停"当完成。字段与旗标以 `wf help task-pause` 为准。
 
-未完成的业务操作（archive/stop/task-abandon）在任务记录里有独立计划，暂停、恢复、状态查询与重新 Check 不会覆盖它；按 `status`/`gate` 的 `next` 重入同一入口即可。若失败事实显示已证明违规，先按 `inspect` 核对并按人给出的合法处置恢复授权/基线内容；公开入口重新核实当前 HEAD/Index/工作树后继续，历史事实保留。若回执说明 `failure_fact_persisted=false`，不要把它当成干净克隆可见的违规证据；原工作区保留本地事实，克隆只能按来源证据不足处理。
+未完成的业务操作（archive/stop/task-abandon）只保留未完成操作标记；按 `status`/`gate` 的 `next` 重入同一入口即可，已落地部分不重复。内容变化时按当前状态重新确认；提交偏离由人决定接受改写后内容或恢复原字节。
 
 ## WF_WORKSPACE_UNRESOLVED 怎么读
 
@@ -63,10 +63,10 @@ disable-model-invocation: false
   「与任务无关」——它可能是本任务写出的面外文件。要把它纳入交付：先 `authorize record` 一条
   `choice=expand`（paths）取得人的正面授权再重跑；确属他人：写 `--workspace-exclusion` 排除声明，
   或由人实际处置；都不做也可以继续推进（它不会进交付/指纹/材料/提交）。工具产物反复出现就写 `.gitignore`（先把它纳入批准 `touch_paths`；
-  规则文件随归档主决定绑定的 `commit_contents`（路径与内容）提交；归档决定只含 finish 条目）。
+  规则文件随归档主决定确认的提交集合提交；归档决定只含 finish 条目）。
 - **d 档**（归属存疑：被另一任务登记为未处置 WIP）：争抢路径只能由持有方处置，`expand` 不生效；排除声明只有在写明 `owner_task: <登记方>` 且等于登记方时才接受（2026-12-07/12-08），否则仍要等对方处置或人裁。
 - **同一路径反复出现**：写 `.gitignore`——先把它纳入批准 `touch_paths`（面外就是扩面）；不建项目级忽略清单。
-  归档决定只含 finish 条目（给出 commit 条目即拒绝，`WF_RECORD_INVALID`）；提交集合由 `finish.commit_contents` 决定。
+  归档决定只含 finish 条目（给出 commit 条目即拒绝，`WF_RECORD_INVALID`）；提交集合由 finish 决定确认。
 - **不要做的**：不要把验证产物目录写进 `touch_paths`——命中的未跟踪文件会进交付集合，Check 前后的
   分类/指纹变化会让本次 Check `WF_CHECK_STALE`；验证产物写到项目外或 `.wf/.runtime/`（已忽略的运行态）。
   确实必须写项目内且要保留的产物，先改 `.gitignore` 并把它纳入批准触碰面（或取 `authorize record choice=expand`，在批准面内）。
@@ -86,8 +86,7 @@ disable-model-invocation: false
 - `repair_scope` 的四组事实与 `exits` 怎么读：见 `wf-repair-loop`。
 - **不要用 `archive` 试归档探路**：为什么不行、还差什么该从哪里读，完整论述见
   `wf-repair-loop`「不要试归档探路」，此处不重复。
-- 要人裁放行不可核实证据时，用 `wf-review-accept-unknown`（先按 `wf-review-accept-unknown`
-  skill 呈现事实与采集 quote）。
+- 审查协议已裁剪：未关闭 blocking 仍阻断归档；报告/锚点/主会话复核不成立按 `WF_REVIEW_INVALID` 补齐，不再要求 accept-unknown 或缺口人签。
 
 ## 实施期要自己判的几件事（这些不是机制结论）
 
@@ -175,11 +174,11 @@ disable-model-invocation: false
 
 发起前先取人的外发范围确认（`authorize record` choice=export；材料类、字段与边界见 `wf-review` 与 `wf help authorize`）。同一任务、同一材料类集合的确认持续有效；换任务或新增材料类才需要重签，后续轮次直接发起即可。外发属 K6 第③类不可逆动作，这个一次性范围确认是安全底线；确认覆盖材料**类**集合，不覆盖每轮的具体内容。
 
-**要几份、谁来审是使用判断**：建议另开一个独立 reviewer 会话（同一 CLI 的新会话即可；换不同 agent/CLI 更好，但不是前置；一个 reviewer 会话可连续服务多轮，每轮重跑 `review-context`），要几份由你按风险定；单一审查者、署名与实施 CLI 相同、同名报告都只在 `facts.advisory` 里提示，不阻断判定、也不要求人签接受。机制只核报告有效性（结构/锚点/摘要/关闭证据/主会话复核）。
+**要几份、谁来审是使用判断**：建议另开一个独立 reviewer 会话（同一 CLI 的新会话即可；换不同 agent/CLI 更好，但不是前置；一个 reviewer 会话可连续服务多轮，每轮重跑 `review-context`），要几份由你按风险定；单一审查者、署名与实施 CLI 相同、同名报告都只在 `facts.advisory` 里提示，不阻断判定、也不要求人签接受。机制只核报告存在、task/round/check-anchor 匹配、finding 基本字段、blocking 引用存在、verdict 一致、主会话复核存在且不矛盾、未关闭 blocking 阻断归档。
 
 **pass 之后采纳建议不要求新轮**（2026-12-12）：改完一批 → 重跑 Check → `task-check --post-pass-adoption` 记一次；超出建议范围（blocking/自发现/扩面）仍要新 Check + 新轮。
 
-**报告是辅助输入**：修复侧先质疑报告的覆盖/证据/因果，再自行复现/定位、按根因收敛到关联面；不打补丁、不引入新问题、不遗留；blocking 的 `verified` 关闭须带自己的执行/产物证据（`v:`/`p:`/`d:`），误报/重分类走 `disputed`；报告陈述、验收项与判断记录不能单独关闭（口径见 `wf-repair-loop` 0 节）。
+**报告是辅助输入**：修复侧先质疑报告的覆盖/证据/因果，再自行复现/定位、按根因收敛到关联面；不打补丁、不引入新问题、不遗留；未关闭 blocking 阻断归档，报告陈述/验收项/判断记录不能单独关闭（口径见 `wf-repair-loop` 0 节）。
 
 之后按 `wf-review` 的流程发起、导入、主会话复核与正式判定；判 pass 后要不要采纳建议、采纳后按锚点重算什么后果，见 `wf-review-action`「pass 之后」（唯一完整论述）。导入用一次调用导入本轮全部已完成报告，导入/判定时轮次显式给 `--round <n>`（缺省只取唯一未决轮，多个/没有未决轮入口拒绝）。命令旗标与报告字段以 `wf help review-context`/`wf help review-import`/`wf help review-decide` 为准，本 skill 不重复；报告/复核的只读骨架（`--draft`）先用骨架再填。
 
@@ -217,7 +216,7 @@ disable-model-invocation: false
 ## 工作习惯（唯一完整定义位）
 
 - **写命令一律带显式 `--task <id>`**：对象只由显式 `--task/--run` 给出；不同聊天各带各的 id，不设默认对象（不共享默认指针）；`status` 不带 `--task` 列活动任务。
-- **同一对象可被多个聊天显式处理**；同一对象记录写由对象级锁串行化，不同对象可并行，维护/跨对象操作用项目级 `.wf-lock` 排他。没有 `bind` 命令，对象由 `--task/--run` 显式给出。
+- **同一对象可被多个聊天显式处理**；同一对象记录写由对象级锁串行化，不同对象可并行；普通任务不取全局 `spec` 锁、不取项目排他锁，只有维护/资产替换使用 `.wf-lock` 排他。没有 `bind` 命令，对象由 `--task/--run` 显式给出。
 - **并行写同一项目**：各会话带各自的 `--task`；`touch_paths` 用精确文件路径，目录 glob 只用于独占目录/单会话。
 - **验证范围是权衡，不是门禁**：先跑受影响范围（自己的测试文件、`-k`、显式路径）成本最低，也不会把对方**当前**的失败
   算到本任务头上；需要全量回归时先确认对方改动状态（或等其归档），并把测试会导入的共享源码声明为验证输入

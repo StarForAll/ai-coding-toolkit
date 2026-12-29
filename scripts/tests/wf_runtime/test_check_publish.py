@@ -171,21 +171,20 @@ class ScopeParseTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "WF_SPEC_INCOMPLETE")
         self.assertIn("task-curate", " ".join(caught.exception.facts.get("exits") or []))
 
-    def test_scope_rejects_pass_without_basis_before_execution(self):
+    def test_scope_ignores_pass_without_basis_notes_problem(self):
         path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
                              "content_digest": "sha256:" + "a" * 64,
                              "standard": {"conclusion": "pass", "basis": "ok"},
                              "requirement": {"conclusion": "pass"}})
-        with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope(path)
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
-        self.assertIn("lacks basis", caught.exception.facts["reason"])
+        state = self._scope(path)
+        self.assertEqual(state["internal_review"].get("mode"), "not_required")
+        self.assertIn("lacks basis", (state.get("review_notes_problem") or {}).get("reason", ""))
         os.unlink(path)
 
-    def test_scope_without_notes_allows_prepare(self):
-        """两段式准备段不消费 notes；定稿段才要求并解析。"""
+    def test_scope_without_notes_allows_finalize(self):
         state = self._scope(None, require_review_notes=False)
-        self.assertIsNone(state.get("internal_review"))
+        self.assertEqual(state.get("internal_review"),
+                         {"mode": "not_required", "complexity": None})
         self.assertIsNone(state.get("review_notes_path"))
 
     def test_first_match_registers_curation_without_name_error(self):
@@ -200,18 +199,15 @@ class ScopeParseTest(unittest.TestCase):
         self.assertEqual(state["scope_facts"].get("curation_auto_registered"),
                          [".wf/spec/rules/a.md"])
 
-    def test_scope_rejects_missing_notes_file_with_hint(self):
-        with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope("/tmp/definitely-missing-review-notes.json")
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
-        self.assertIn("unreadable", caught.exception.facts["reason"])
+    def test_scope_ignores_missing_notes_file(self):
+        state = self._scope("/tmp/definitely-missing-review-notes.json")
+        self.assertEqual(state["internal_review"].get("mode"), "not_required")
+        self.assertIn("unreadable", (state.get("review_notes_problem") or {}).get("reason", ""))
 
-    def test_scope_rejects_absent_notes_before_execution(self):
-        """完全省略 --review-notes 与不可读/非法同分支：先拒绝，不进入执行段。"""
-        with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope(None)
-        self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
-        self.assertIn("internal review notes missing", caught.exception.facts["reason"])
+    def test_scope_absent_notes_is_not_required(self):
+        state = self._scope(None)
+        self.assertEqual(state["internal_review"],
+                         {"mode": "not_required", "complexity": None})
 
 
 class FinishValidationTest(unittest.TestCase):

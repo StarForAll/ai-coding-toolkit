@@ -20,28 +20,6 @@ class DecisionObjectBindingTest(unittest.TestCase):
         payload.update(extra)
         return payload
 
-    def test_gap_acceptance_bound_to_check_identity(self):
-        record, problems = review.gap_acceptance(
-            self._gap(), ["testability"], 1, "t1", check_id="c1", check_anchor="a1")
-        self.assertEqual(problems, [])
-        self.assertEqual(record["check_id"], "c1")
-        self.assertEqual(record["check_anchor"], "a1")
-
-    def test_old_gap_file_without_check_identity_rejected(self):
-        old = self._gap()
-        old.pop("check_id")
-        old.pop("check_anchor")
-        record, problems = review.gap_acceptance(
-            old, ["testability"], 1, "t1", check_id="c1", check_anchor="a1")
-        self.assertIsNone(record)
-        self.assertTrue(any(item.get("check_binding") for item in problems))
-
-    def test_gap_acceptance_cannot_rebind_to_new_check(self):
-        record, problems = review.gap_acceptance(
-            self._gap(), ["testability"], 1, "t1", check_id="c2", check_anchor="a2")
-        self.assertIsNone(record)
-        self.assertTrue(any(item.get("check_binding") for item in problems))
-
     def _waiver(self, **extra):
         payload = {"by": "human:tester", "at": "2026-12-19T00:00:00Z",
                    "quote": "豁免不可用审查", "source": "user-declared", "round": 1,

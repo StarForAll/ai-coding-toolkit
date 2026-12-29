@@ -10,7 +10,7 @@
 
 - 时点：Plan 末（before_execute）
 - enforcement: `wflib/tasks.py::cmd_task_approve`（处理器）＋ `wflib/gates.py::verify_step`（核验）
-- 动作：起草 PRD 时，可由 AI 用项目内可核观察（文件/摘要/命令输出）判断的验收项/验证项，直接在条目声明 `observation_allowed: true`（规划期 opt-in，不必等到 Check）。人批准当前规划的机读块、复杂度与 TDD 取值；入口提取 PRD 的 `plan-q-<n>` 问题全集并核批答覆盖。批量作答用 `--plan-answers <文件>`（对象含 `prd_digest`，空 choice/旧 PRD 拒绝）；纯行尾/机读块 JSON 空白/键序/进度勾选变化可用 `--normalize-equivalent` 接等价链，不重复人批。
+- 动作：起草 PRD 时，可由 AI 用项目内可核观察（文件/摘要/命令输出）判断的验收项/验证项，直接在条目声明 `observation_allowed: true`（规划期 opt-in，不必等到 Check）。人批准当前规划的机读块；复杂度与 TDD 由 AI 按事实判断（只作可见性），plan-q 只作提问记录、不作批准阻断。纯行尾/机读块 JSON 空白/键序/进度勾选变化可用 `--normalize-equivalent` 接等价链，不重复人批。
 - 出口：版本不符、批准缺失或问题未答 → `WF_APPROVAL_MISSING` / `WF_SEMANTIC_DECISION`，回 Plan 重批。
 
 ### task.spec-loaded [required · repeatable]
@@ -55,25 +55,23 @@
 
 - 时点：归档前（before_archive）
 - enforcement: `wflib/check.py::run_check_scope` / `run_check_execute` / `run_check_finish`（执行三段）＋ `wflib/gates.py::verify_step`（锚点核验）
-- 动作：固定五步：范围核对 → 验证就绪 → 实际执行 → 双轴内部审查（判断指引见 `wf-code-review`）→ 写结果与指纹。
-  验收项结论的来源按**是否挂验证 id** 分两档：挂了 `verification_ids` 的按这些验证的实际结果自动判（绿/红/输入缺失），**不需要直批**；只有空 `verification_ids` 的直接验收项才要人以 `--decision-draft`/`--decision` 给出结论（入口绑定人看过的交付摘要）；规划显式声明 `observation_allowed: true` 的项可用 `--decision` 的 `source=ai:observation` + `observation:{paths,digests}` 采纳 AI 可核观察，未声明仍只接受人签。可两段式：`--prepare` 只跑 argv 验证并存证（不要求 notes；manual 项延后），写好 notes 后 `--finalize --review-notes` 在**同一锚点/内容**下复用，不重跑；锚点/内容变即 `WF_CHECK_STALE`（人工验证在定稿按当前答复重算，不复用准备时的 not_run）。已有成果用 `--reuse <文件>` 登记。复杂任务推荐验证先行两段式（`--prepare` 取证 → 实施者自审写 notes → `--finalize --review-notes`），单段自审先行同样合法；验证结果是证据不是自审结论，自审 notes 由实施者填写并与锚点/内容绑定（设计稿 §6.5「实施/修正主体原则」）。
+- 动作：固定步骤：范围核对 → 验证就绪 → 实际执行 → 写结果与指纹；双轴 notes 只作可选指引（`wf-code-review`）。
+  验收项结论的来源按**是否挂验证 id** 分两档：挂了 `verification_ids` 的按这些验证的实际结果自动判（绿/红/输入缺失），**不需要直批**；只有空 `verification_ids` 的直接验收项才要人以 `--decision-draft`/`--decision` 给出结论（入口绑定人看过的交付摘要）；规划显式声明 `observation_allowed: true` 的项可用 `--decision` 的 `source=ai:observation` + `observation:{paths,digests}` 采纳 AI 可核观察，未声明仍只接受人签。可两段式：`--prepare` 只跑 argv 验证并存证（manual 项延后），`--finalize` 在**同一锚点/内容**下复用，不重跑；锚点/内容变即 `WF_CHECK_STALE`。已有成果用 `--reuse <文件>` 登记。notes 可选（复杂任务也不阻断）；验证结果是证据不是结论。
 - 事实面（不阻断，当步可见）：`verification_inputs.uncommitted` 列出**已声明**验证输入里未提交的部分——它们不一定随交付提交，别把这次绿当成交付提交可复现；确实依赖就把它纳入交付（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证。未声明的输入（导入模块、共享源码、被忽略 fixture）不在覆盖面，空列表不证明可独立复现。`verification_inputs.missing` 列出已声明却不在工作树的输入：对应必要验证按 `input_problems` 判未通过（脚本回退默认样本或跳过用例的 exit 0 不算通过）；其他独立验证可以继续。AI 直接看失败轨迹判断是否重复试同一假设，需要时 `task-retrospect`。
 - 出口：范围越界 `WF_SCOPE_VIOLATION`；检查失败 `WF_CHECK_FAILED`；对象变化 `WF_CHECK_STALE`。
 
 ### task.tdd-verified [required · repeatable]
 
-- 时点：归档前（before_archive，仅 TDD 开启时适用）
-- enforcement: `wflib/check.py::tdd_evidence_problem`（核验）＋ `wflib/gates.py::verify_step`（门禁重核；红绿与适用性判断见 `wf-tdd`）
-- 动作：红运行须是**同一 `verification_id`** 的历史失败运行、绿运行须是本次通过运行（两段引用各自指向真实运行）；
-  文档/调查类对象按批准规划里的 `tdd_applicability`（`docs`/`investigation`）以独立可观察验证代替红绿。
-- 出口：开关开启而缺证据、或红绿跨验证项拼凑 → `WF_CHECK_FAILED`，不得以其余检查通过顶替。
+- 时点：任意（TDD 红绿只作指引，不阻断普通任务）
+- enforcement: `wf-tdd` 原语；`tdd_scope` 当前恒不要求红绿证据
+- 动作：可选记录红→绿证据；文档/调查类任务按独立可观察验证承担验收。
 
 ### task.review-passed [required · repeatable]
 
 - 时点：归档前（before_archive，仅复杂任务适用）
 - enforcement: `wflib/review.py::decide`（判定）＋ `wflib/gates.py::verify_step`（核验结果与当前 check 绑定）
-- 动作：当前对象有一份或多份审查报告，审查者**建议**另开独立 reviewer 会话（同一 CLI 的新会话即可；人数、是否换了另一个 agent/CLI、署名是否与实施 CLI 相同都靠人自觉，只作 `facts.advisory`，不是完成条件）；机制只核报告有效性：结构/锚点/摘要/关闭证据/主会话复核，且锚点与当前 Check 一致。**报告是辅助证据**（判断口径只在 `wf-repair-loop` 0 节）。
-- 出口：报告缺失或输入不成立/锚点失配 → `WF_REVIEW_INVALID`；环境不足 → `WF_REVIEW_UNAVAILABLE`（无豁免；人明确签发 `--waiver` 后按已豁免收尾）；审查给出的正当不通过 → `WF_REVIEW_FAILED`。
+- 动作：当前对象有一份或多份审查报告；建议另开独立 reviewer 会话（同一 CLI 新会话即可，人数/独立性只作 `facts.advisory`）。机制只核报告存在、task/round/check-anchor 匹配、finding 基本字段、blocking 引用存在、verdict 一致、主会话复核存在且不矛盾；未关闭 blocking 阻断归档。当前只保留报告/锚点/基本 finding/blocking/verdict/主会话复核。
+- 出口：报告缺失或锚点失配 → `WF_REVIEW_INVALID`；审查给出的正当不通过 → `WF_REVIEW_FAILED`。
 
 ### task.knowledge-disposed [required · once]
 

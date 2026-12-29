@@ -98,7 +98,7 @@ disable-model-invocation: false
 | `pause_for_human` | `task-pause` | 终局动作之一 |
 | `abandon_task` | `task-abandon` | 终局动作之一；**不得**把"当前推进不动"推成"应放弃" |
 
-## 3. `launches[]` 逐轮看，`unverifiable[]` 按三态看
+## 3. `launches[]` 逐轮看，`unverifiable[]` 按是否被 pass 覆盖看
 
 - `launches[]` 每轮一行：`{round, form, imported, decided, blocked}`。
   `blocked` 是**已成立的事实列表**（`report_invalid` / `anchor_stale`；`implementer_overlap` 只进
@@ -107,23 +107,8 @@ disable-model-invocation: false
   它们在 `launches[].advisory` 里如实列出（`single_reviewer` / `duplicate_reporter`），
   不阻断判定，`exits` 只给事实对应的处置档，不设"等材料"一档。**不声明份数**：
   没有"未到份数"或"还差几份"这类事实；报告文件名就是报告身份，来几份按几份判定。
-- `unverifiable[]` 每条带 `cause`（`missing` / `changed` / `unreadable`）与 `state`：
-  - `unresolved`：未放行；
-  - `accepted-risk`：已由人裁放行（不等于"已处置/已关闭"）；
-  - `consumed`：放行已失效（报告曾恢复又被再次损坏；需要新的放行决定）。
-  **C3（报告保管）按"是否被 pass 判定覆盖"分两档**（2026-12-11 R4 / 人裁 D5，判据是记录不是文件）：
-  - 判定当时**就在证据集合里**、且该轮 verdict 为 pass → 报告后来丢失/损坏/被改只是**保管事实**
-    （`evidence_unavailable`），不阻断归档；
-  - **未判定/非 pass**，或**判定之后才导入**（从没进过任何结论）→ 报告不可核就说不清"还有没有未关闭的
-    已知缺陷"，**仍阻断**（归档预检报 `WF_REVIEW_INVALID`）：找回原字节、重新导入/判定，或由人按
-    `wf-review-accept-unknown` 放行。迟到报告可读时它的 blocking 同样进归档门禁——两种状态必须一致，
-    不能靠"删掉报告"过关。
-  判定时刻（还没判定时）报告必须可读，这一条没变。
-  **出口与阻断同源**（2026-12-12 R8）：未判定档非空时，`status --short` 的 `exits` 会给
-  `restore_bytes`（该轮找回原字节/重导），并在任一条 `release_allowed` 时给 `human_release`
-  （人按 `wf-review-accept-unknown` 放行）；被 pass 覆盖的那一档只列事实、不给出口。
-- `release_allowed` 取**当前** complexity，complex→light 降级会翻转同一份损坏证据的放行资格——
-  读条目现值，不要凭记忆；取值公式与含义见 `wf-review-accept-unknown`「`release_allowed` 的取值含义」。
+- `unverifiable[]` 每条带 `cause`（`missing` / `changed` / `unreadable`）与 `state`。
+  **报告保管**：判定当时就在证据集合里、且该轮 verdict 为 pass 的报告后来丢失/损坏/被改只作保管事实（`evidence_unavailable`），不阻断归档；未判定/非 pass 或判定之后才导入的报告不可核时仍阻断（归档预检报 `WF_REVIEW_INVALID`），找回原字节、重新导入/判定或重新审查。迟到报告可读时它的 blocking 同样进归档门禁。审查协议已裁剪，不再走 accept-unknown 人签放行。
 
 ## 4. `rounds[]` 不推断历史轮
 

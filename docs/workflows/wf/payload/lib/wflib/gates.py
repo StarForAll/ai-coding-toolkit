@@ -491,7 +491,7 @@ def _round_has_recorded_evidence(reviews, round_no):
     已发现 blocking/fail 却拿旧 pass 绕过。暂存目录里尚未 import 的报告不在记录内，
     证据边界以 `reviews.*` 记录为准。
     """
-    for key in ("imported", "main_reviews", "rounds", "dispositions", "unknown_acceptances"):
+    for key in ("imported", "main_reviews", "rounds", "dispositions"):
         for entry in reviews.get(key) or []:
             if not isinstance(entry, dict):
                 continue
@@ -740,7 +740,8 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
                 "exits": ["删除重复编号（编号唯一即可，允许跳号；这是 PRD 编辑问题，不需要人裁）"]}
         missing = tasks_mod.unanswered_plan_questions(ctx.root, task)
         if missing:
-            return False, "WF_SEMANTIC_DECISION", {"unanswered": missing}
+            return True, None, {"unanswered_plan_questions": missing,
+                                "note": "plan-q 只作提问记录，不阻断开工/批准"}
         return True, None, {}
     if step_id == "task.spec-loaded":
         return tasks_mod.spec_loaded_fact(ctx, task)
@@ -1063,23 +1064,6 @@ def evaluate_cli(ctx, due, target=None):
                            "reason": f"unreadable: {exc}"},
                     next_="归档记录无法核实（见 facts.reason）：按 `inspect` 的治理问题核对归档"
                           "目录与历史；不要重复 archive，也不要把对象当作已持久化")
-            if settlement.get("violation"):
-                _failure = (settlement.get("commit_failure")
-                            or task.get("commit_failure") or {})
-                _code = ("WF_COMMIT_NOT_AUTHORIZED" if _failure.get("extra")
-                         else "WF_PERSISTENCE_FAILED")
-                return codes.result(
-                    _code,
-                    facts={"archived": True, "due": due, "violation": True,
-                           "proven_violation": True,
-                           "terminal": settlement.get("terminal"),
-                           "record": settlement.get("record"),
-                           "commit_failure": _failure,
-                           "extra": list(settlement.get("extra") or []),
-                           "reason": settlement.get("problem") or settlement.get("reason")},
-                    next_="该任务存在已证明的不合规提交：按 `inspect` 只读核对实际 HEAD/Index "
-                          "与偏离路径，由人合法处置（git revert/重置或恢复原字节）后重新核实；"
-                          "不因重入或干净克隆把它重新认定为成功")
             if settlement.get("unverifiable"):
                 return codes.result(
                     "WF_OK",
@@ -1115,10 +1099,6 @@ def evaluate_cli(ctx, due, target=None):
                 _archived_facts["record_provenance"] = "insufficient"
                 _archived_next += ("；记录来源证据不足（浅历史边界或历史整合）：只读 `inspect` "
                                    "核对当前内容与历史边界，不要据此 revert、重置或改写已完成记录")
-            if settlement.get("resolved_violation"):
-                _archived_facts["resolved_violation"] = True
-                _archived_facts["commit_failure_resolution"] = settlement.get("commit_failure_resolution")
-                _archived_next += "；历史上已证明的提交偏离已由人合法处置并经当前内容核实"
             return codes.result("WF_OK", facts=_archived_facts, next_=_archived_next)
     if object_ref.get("kind") == "run":
         run = runs_mod.load_run(ctx.root, object_ref.get("id")) or {}
@@ -1230,24 +1210,6 @@ def evaluate_cli(ctx, due, target=None):
             "task": object_ref.get("id"),
             "record_schema": task.get("schema_version"),
             "current_schema": eligibility.TASK_SCHEMA_VERSION})
-    _failure_state = (tasks_mod.task_commit_failure_state(ctx.root, task)
-                      if task.get("commit_failure") else {"state": "none"})
-    if _failure_state.get("state") == "unresolved":
-        _failure = _failure_state.get("failure") or {}
-        _code = ("WF_COMMIT_NOT_AUTHORIZED" if _failure.get("extra")
-                 else "WF_PERSISTENCE_FAILED")
-        return codes.result(
-            _code,
-            object={"id": task.get("id"), "name": task.get("title")},
-            position_=codes.position(scope="task", phase=task.get("phase"),
-                                     task_id=task.get("id")),
-            next_="该任务存在已证明的不合规提交：按 `inspect` 只读核对实际 HEAD/Index "
-                  "与偏离路径，由人合法处置（git revert/重置或恢复原字节）后重新核实；"
-                  "不因重入或干净克隆把它重新认定为成功",
-            facts={"due": due, "violation": True, "proven_violation": True,
-                   "commit_failure": _failure,
-                   "extra": list(_failure.get("extra") or []),
-                   "reason": _failure.get("reason")})
     _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
     if _pending_op and (_pending_op.get("operation") == "spec.update"
                         or _pending_op.get("record_problem")):
@@ -1432,15 +1394,6 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
         }
     # 降级条目的齐全性在归档门禁核（不分轻量/复杂），不受 review-passed 的 complex 条件裁剪
     plan_now = task.get("plan") or {}
-    # 人工载体：复杂分级必须是**人确认**的（决定文件 plan 块），不能由请求自报（设计稿 §4.3/§4.4）
-    from . import tasks as tasks_mod
-
-    if tasks_mod.complex_needs_human_decision(plan_now):
-        return False, "WF_SEMANTIC_DECISION", {
-            "reason": tasks_mod.COMPLEX_DECISION_REASON,
-            "confirmed_source": plan_now.get("confirmed_source"),
-            "human_inputs": plan_now.get("human_inputs"),
-        }
     if plan_now.get("complexity") != "complex":
         downgrades = [item for item in plan_now.get("complexity_reasons") or [] if item.get("downgrade")]
         incomplete = [item for item in downgrades if not item.get("reason") or not item.get("evidence")]
@@ -1474,19 +1427,16 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
     # - 该轮已有 pass 判定：报告后来缺失/损坏/被改只是**保管事实**（`evidence_unavailable`），
     #   不阻断归档——verdict 按记录成立；
     # - 该轮未判定/非 pass：报告不可核就说不清"还有没有未关闭的已知缺陷"，fail-closed 交回
-    #   （恢复可核 / 重新判定 / 人按 `review-accept-unknown` 放行）。判定时刻的报告可读要求
+    #   （恢复可核 / 重新判定 / 重新审查）。判定时刻的报告可读要求
     #   （`review-decide` 的 material_state 与报告校验）一行未动。
     decided_evidence, undecided_evidence = review_mod.split_unverifiable(ctx, task)
     if undecided_evidence:
-        releasable = any(item.get("release_allowed") for item in undecided_evidence)
         return False, "WF_REVIEW_INVALID", {
             "reason": "unverifiable_evidence",
             "unverifiable": undecided_evidence,
             "evidence_unavailable": decided_evidence,
             "exits": ["找回原字节（restore_bytes）：报告重新可核实后该条离开 unverifiable",
-                      "由人裁放行（human_release）：决定文件写 quote 与 waive_unknown_findings: true"
-                      if releasable else
-                      "本条的引用证据不可放行（complex）：完成一次新审查，使旧报告变成非引用证据后再人裁放行",
+                      "或重新审查/重新判定；不再提供 accept-unknown 人签放行",
                       "该轮尚未判定：补回报告后 `review-import` / `review-decide` 正常判定",
                       "按设计稿 §5.6 异常归档（不把放弃当成满足条件的手段）"],
         }

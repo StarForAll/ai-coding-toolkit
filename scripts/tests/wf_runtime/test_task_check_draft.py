@@ -66,7 +66,7 @@ class ReviewNotesDraftTest(unittest.TestCase):
             payload = tasks.cmd_task_check(ctx, cli.Args(
                 ["--task", "t-20261123-1", "--review-notes-draft"]))
         draft = payload["facts"]["draft"]
-        self.assertTrue(payload["facts"]["tdd_required"])
+        self.assertFalse(payload["facts"]["tdd_required"])
         evidence = draft.get("tdd_evidence") or {}
         # 形状由机制常量派生：骨架与消费方不再各写一份字面清单
         self.assertEqual(set(evidence), set(check.TDD_EVIDENCE_FIELDS))

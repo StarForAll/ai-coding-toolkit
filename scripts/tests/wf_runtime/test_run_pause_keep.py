@@ -61,9 +61,9 @@ class RecordKeepTest(unittest.TestCase):
 
     def test_existing_wip_is_not_overwritten(self):
         run = {"schema_version": 2, "id": "R1", "cursor": {"task_id": "T1"}}
-        task = {"schema_version": 2, "id": "T1", "handoff": {"wip": {"paths": ["x"]}}}
+        task = {"schema_version": 2, "id": "T1", "handoff": {"wip": {"paths": [{"path": "x"}]}}}
         with (patch.object(tasks, "task_dir", return_value="/tmp/keep-fixture/.wf/tasks/T1"),
               patch.object(tasks, "load_task", return_value=task)):
             result = runs.record_run_keep(_Ctx(), run, "T1", DECISION)
-        self.assertEqual(result["handoff"]["wip"], {"paths": ["x"]})
+        self.assertEqual(result["handoff"]["wip"], {"paths": [{"path": "x"}]})
 

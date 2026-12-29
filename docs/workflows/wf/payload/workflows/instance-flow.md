@@ -107,7 +107,7 @@
   记录摘要已在 HEAD 成立（内容相同、索引另有差异）时不会重新暂存，用户的索引原样保留。
 - 实例结案后的日常视图按本检出的终态、已入库的必需记录和待续做动作报告。`wf inspect` 的 `facts.run_closings` 列历史成员内容差异和提交来源。写入与失败重试仍核对授权、固定内容和实际 HEAD。已保存的提交失败在合法处置并核实前阻断完成。
 - 只读查询（`status`/`gate`/`run locate`/`run finish --draft`）不写项目对象库：计算仓库形态摘要时未入库的用户内容只进进程私有临时对象目录，读完即删；查询不会把未暂存草稿变成项目 Git 对象。
-- 任务归档记录组（`archive_persisted`）：新记录按 `task.json` 的 `archive_record_files` 逐文件精确比对 HEAD；未确认的额外文件（包括 `check-logs/` 下的注入文件）判不可核实，走 `inspect`，不要用“恢复成 HEAD 字节后重入”的方式绕过。缺少 `archive_record_files` 的记录组按不可核实处理。任务记录保存 `commit_failure` 后，原目录/干净克隆/实例 `advance`/`finish`/`terminate` 都保持违规与未完成；活动任务的已证明违规也进入实例 settlement，不被当作 in_flight/left_open 隐藏。
+- 任务归档记录组（`archive_persisted`）：新记录按 `task.json` 的 `archive_record_files` 逐文件比对 HEAD；未确认的额外文件（包括 `check-logs/` 下的注入文件）判不可核实，走 `inspect`。缺少 `archive_record_files` 的记录组按不可核实处理。提交偏离由当前提交树/记录事实报告，不持久化 `commit_failure`；未完成记录组只保留标记并按原操作续做。
 - 出口：步骤未满足/跳过非法/任务未正常归档 → `WF_ACTION_INCOMPLETE`；必需产物缺失 → `WF_OUTPUT_MISSING`（补齐后重试；任务 finish 本身仍由人调用）；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
 
 ### control.dependency.change [record · repeatable]
@@ -121,19 +121,15 @@
 
 - 时点：返工动作结束
 - enforcement: `wflib/tasks.py::cmd_task_rework`（已交付）
-- 动作：建 R、继承原前置、给 T 挂起，并按实例/普通任务分别处置定位与绑定。
-- 出口：候选图不合法 → `WF_DEPENDENCY_UNMET`；T 挂起未完成 → 阻止 R 提前执行。
+- 动作：只新建 `rework_of` 子任务；不自动改原任务前置/挂起/暂停/实例映射/游标。需要暂停时显式 `--pause`（实例任务用 `run pause`）。重复调用复用已有活动子任务。
+- 出口：对象已归档 → `WF_BINDING_MISMATCH`；决定不绑定当前任务 → `WF_RECORD_INVALID`。
 
 ### control.task.replace [record · repeatable]
 
 - 时点：替换动作结束
 - enforcement: `wflib/tasks.py::cmd_task_replace`（已交付）
-- 动作：按预览与正式共用的固定候选关系建继任者 S（承接固定原前置、统一继承路径 `paths/commits` 与 `rework_of`、在途实例 `task_map`/`sequence_changes`/游标），下游只重连固定确认集合中的 T 边，最后经同一 `_apply_abandon` 异常归档 T；`pending_operation` 与完整固定放弃计划在发布 S 前一次落盘，重入幂等恢复，已结清重入零写入。
-- 出口：预览后下游/前置漂移 → `WF_PREVIEW_STALE` 重新预览；继承路径未被 `touch_paths` 覆盖 → `WF_SEMANTIC_DECISION`（`facts.uncovered`）回规划；候选成环或受控关系冲突 → `WF_DEPENDENCY_UNMET`/`WF_SEMANTIC_DECISION`/`WF_ACTION_INCOMPLETE`：若冲突来自另一未落地替换占用的边，先完成或撤回那个 `task-replace --task <T>`，不要用 `dep` 硬改；只有“T/S 同时存在删 T 保 S”或“T/S 都不在补 S”这类冲突态修边才给可执行 `dep` 命令。重入命令在意图未落盘或使用新决定时带真实 `--decision` 路径；中断后无草稿恢复直接 `task-replace --task <T>`（同一已登记决定），换新决定则带 `--decision`；已有意图时 `--preview` 可省略 `--decision`，`--refresh-object-digest` 只读刷新旧摘要。未落地期间不再替换时，用 `choice=撤回/cancel` 的人签决定调用 `task-replace --task <T> --decision <决定>` 撤回；撤回决定必须带当前操作的 `successor_id` 与 `operation_id`，旧轮次/旧式撤回拒绝零写入。成功撤回恢复 T 原状态与固定下游/实例映射，S 转为独立任务；已落地/已归档拒绝并指向继续完成。
-- 冻结边界：未落地替换期间，固定下游（含已重连到 S 的 target 态）不得被 `task-abandon`/`run terminate`/`archive`/`task-replace` 冻结；固定前置不得被异常归档或替换，但正常 `archive` 保持原边，允许与替换并行。否则会收走撤回能力或制造死前置。已有返工意图但 R 尚未发布时，若其任务成为另一替换的固定下游，恢复返工必须先等该替换完成/撤回，R 才会继承一致的当前前置。R 已发布后再被替换时，原返工决定续做沿替换链逐跳核对落地事实后迁移到有效继任者，不生成第二个 R；任一中间跳未落地时指向该跳完成/撤回，R 继任者归档后原决定重入指向 `task-reassess`，多继任者/来源冲突给 `inspect`。普通暂停/恢复保留 `task.rework` 意图，共享动作写入口对未完成返工意图（Check/依赖边/stop 等）在写入前拒绝；固定意图丢失但存在活动 R 时冻结 `inspect`，不建第二个 R。来源任务存在未完成返工子任务时替换/归档/放弃提前拒绝；`run terminate` 对正常登记且计划完整的返工集合允许全保留/全放弃，父保留+子放弃允许并保留父挂起（显式 `dep rm`/`task-reassess`/`task-resume`），父放弃+子保留、缺处置或半写入零写拒绝；实例映射未落盘时终止/状态/检查/归档草稿统一指向原返工决定；R 在来源登记返工边/挂起前不得开工/Check/归档；返工续做补写边前核当前图，成环零写入拒绝并给 `dep rm` 修边出口。
-- 预览/撤回资格：业务已提交但终态未写时，status 不报 `cancel_available`/`cancel_draft`，预览也不生成新替换草稿；被另一未落地替换占用（固定下游/前置/继任者）的替换预览直接拒绝并给阻塞命令。内容或 PRD 漂移时，Check、归档/放弃草稿、实例终止和正式拒绝的 `next` 统一指向 `task-replace --task <T> --preview`。
-- 显式决定：业务未落地、记录待补、已结清三个阶段都只接受一条主决定；追加 commit/其他条目、缺失或损坏文件均拒绝，裸重入仍可续做。
-- 存量记录边界：任务或实例记录不是当前 `schema_version=2` 时，安装器和运行时均拒绝写入，保留原文并指向 `inspect` 后由人重建当前记录。当前 `task.replace` 记录缺少固定关系、前态或计划段时同样拒绝，不合成继任者、不改关系、不迁移授权。
+- 动作：只新建继任任务并写 `replaced_by`/`successor_id` 链接；不自动改依赖图、不自动放弃旧任务、不改实例映射。旧任务由人用 `task-abandon`/`archive` 收掉，需要时人工 `dep add/rm`。重复调用返回已存在继任者。
+- 出口：对象已归档 → `WF_BINDING_MISMATCH`；决定不绑定当前任务 → `WF_RECORD_INVALID`。
 
 ## 运行子命令（create / pause / resume / finish）
 

@@ -273,6 +273,8 @@ class CheckerTest(unittest.TestCase):
 
     def test_design_section_11_pointer_fails(self):
         # §1.1 的两处 §4.6 指针都去掉：检查必须报"缺指针"（只改一处会被另一处掩盖）。
+        self.edit("wf-framework-design.md", "交人判据见 §4.6；",
+                  "交人判据见下；")
         self.edit("wf-framework-design.md", "只有触及 §4.6 的人签清单",
                   "只有触及人签清单")
         self.edit("wf-framework-design.md", "人签与交人判据在 §4.6；",

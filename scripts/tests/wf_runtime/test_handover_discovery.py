@@ -12,7 +12,7 @@ from wflib import check  # noqa: E402
 
 class TddScopeTest(unittest.TestCase):
     def test_single_predicate_variants(self):
-        self.assertEqual(check.tdd_scope({"tdd": True}), (True, "code"))
+        self.assertEqual(check.tdd_scope({"tdd": True}), (False, "code"))
         self.assertEqual(check.tdd_scope({"tdd": True, "tdd_applicability": "docs"}), (False, "docs"))
         self.assertEqual(check.tdd_scope({"tdd": False}), (False, "code"))
 

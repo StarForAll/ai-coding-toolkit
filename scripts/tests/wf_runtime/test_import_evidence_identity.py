@@ -140,14 +140,14 @@ class ImportIdentityTest(ImportHarness):
         self.assertEqual(self.imported()[0]["report_digest"], digest)
         self.assertFalse(self.imported_copy.exists())
 
-    def test_legacy_record_without_digest_is_rejected(self):
-        """当前格式必须带 report_digest；缺摘要的旧记录不再补登记。"""
+    def test_record_without_digest_is_rejected(self):
+        """缺 report_digest 的记录不补登记，必须换一轮重新导入。"""
         self.write_report()
         self.import_report()
         self.strip_digest()
         with self.assertRaises(review.ReviewError) as caught:
             self.import_report()
-        self.assertIn("record lacks report_digest", caught.exception.facts["reason"])
+        self.assertEqual(caught.exception.code, "WF_REVIEW_INVALID")
         self.assertIsNone(self.imported()[0].get("report_digest"))
 
     def test_normal_import_still_binds_the_current_check(self):

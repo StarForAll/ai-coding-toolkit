@@ -123,43 +123,13 @@ class HumanPlanKeysTest(unittest.TestCase):
 
 
 class ReplaceHelpShapeTest(unittest.TestCase):
-    """help 必须登记替换决定的必填 touch_paths（复核 17）。"""
+    """help 反映简化后的替换：只建继任任务并写链接。"""
 
-    def test_replace_help_lists_touch_paths(self):
-        inputs = cli.COMMAND_HELP["task-replace"]["inputs"]["--decision"]
-        self.assertIn("touch_paths", inputs)
-        self.assertIn("inherited_paths", inputs["touch_paths"])
-
-
-class ReplaceBindingTest(unittest.TestCase):
-    """替换决定的对象绑定：已批准只认批准对象，未批准以当前 PRD 为对象（2026-11-30 人裁 B）。"""
-
-    def test_unapproved_task_binds_current_prd(self):
-        digest = "sha256:" + "a" * 64
-        task = {"id": "T", "plan": {}}
-        with mock.patch.object(tasks_mod, "prd_digest", return_value=digest):
-            tasks_mod._replace_binding_error(
-                mock.Mock(), task, {"subject": ["T"], "task": "T",
-                                    "object_digest": digest}, "T")
-            with self.assertRaises(tasks_mod.TaskError) as caught:
-                tasks_mod._replace_binding_error(
-                    mock.Mock(), task, {"subject": ["T"], "task": "T",
-                                        "object_digest": "sha256:" + "0" * 64}, "T")
-        self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
-
-    def test_approved_task_rejects_current_prd_bytes(self):
-        approved = "sha256:" + "b" * 64
-        version = "sha256:" + "c" * 64
-        task = {"id": "T", "plan": {"approval": {"object_digest": approved},
-                                    "approved_version": version}}
-        with mock.patch.object(tasks_mod, "prd_digest", return_value="sha256:" + "d" * 64):
-            tasks_mod._replace_binding_error(
-                mock.Mock(), task, {"subject": ["T"], "task": "T",
-                                    "object_digest": approved}, "T")
-            with self.assertRaises(tasks_mod.TaskError):
-                tasks_mod._replace_binding_error(
-                    mock.Mock(), task, {"subject": ["T"], "task": "T",
-                                        "object_digest": "sha256:" + "d" * 64}, "T")
+    def test_replace_help_is_simple(self):
+        help_entry = cli.COMMAND_HELP["task-replace"]
+        self.assertIn("--draft", help_entry["args"])
+        self.assertNotIn("touch_paths", help_entry["inputs"]["--decision"])
+        self.assertIn("successor", help_entry["purpose"])
 
 
 class TddVerificationDefinitionTest(unittest.TestCase):

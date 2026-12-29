@@ -63,16 +63,11 @@ class OpenFindingsTest(unittest.TestCase):
         self.assertEqual([item["finding_id"] for item in result["blocking"]], ["f1"])
         self.assertEqual(result["unavailable"], [])
 
-    def test_accepted_disposition_closes_it_after_main_review(self):
+    def test_accepted_disposition_closes_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             task = task_with(tmp, [{"id": "f1", "severity": "blocking"}],
                              dispositions=[{"round": 1, "slot": "zcode", "finding_id": "f1",
-                                            "decision": "resolved", "reason": "已修",
-                                            "evidence_refs": ["v:v1"], "check_id": "c1"}])
-            before_review = review.open_findings(FakeCtx(tmp), task)
-            self.assertTrue(before_review["blocking"][0]["unverified"])
-            self.assertEqual(before_review["closed"], [])
-            record_main_review(task)
+                                            "decision": "resolved", "reason": "已修"}])
             result = review.open_findings(FakeCtx(tmp), task)
         self.assertEqual(result["blocking"], [])
         self.assertEqual(result["closed"],

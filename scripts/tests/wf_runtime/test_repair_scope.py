@@ -61,7 +61,7 @@ def write_report(root, rel="review/round-1/review-zcode.md", findings=(), *, anc
 
 
 def make_task(root, *, complexity="light", check_result="pass", findings=(), dispositions=(),
-              verdict="pass", cited=True, launches=None, rounds=None, acceptances=None,
+              verdict="pass", cited=True, launches=None, rounds=None,
               round_no=1):
     write_report(root, findings=findings, round_no=round_no)
     digest = records.file_digest(Path(root) / "review/round-1/review-zcode.md")
@@ -74,8 +74,6 @@ def make_task(root, *, complexity="light", check_result="pass", findings=(), dis
         reviews["launches"] = launches
     if rounds is not None:
         reviews["rounds"] = rounds
-    if acceptances is not None:
-        reviews["unknown_acceptances"] = acceptances
     if verdict:
         reviews["result"] = {"verdict": verdict, "round": round_no, "check_id": CHECK_ID,
                              "imported": ([{"slot": "zcode", "report_digest": digest}]
@@ -213,11 +211,6 @@ class RepairScopeTest(unittest.TestCase):
                                dispositions=[{"round": 1, "slot": "zcode",
                                               "finding_id": "f1", "decision": decision,
                                               "reason": "已修复", "recheck_by": "pi"}])
-            self.assertTrue(review.open_findings(self.ctx, closed)["blocking"], decision)
-            closed["reviews"]["main_reviews"] = [{"round": 1, "finding_review": [
-                {"finding_id": "f1", "slot": "zcode", "check": "verified"}]}]
-            self.assertTrue(review.open_findings(self.ctx, closed)["blocking"], decision)
-            closed["reviews"]["dispositions"][0]["check_id"] = CHECK_ID
             self.assertEqual(review.open_findings(self.ctx, closed)["blocking"], [], decision)
         # 误报/重分类（invalid，复核为 disputed）同样关闭
         invalid = make_task(self.root, findings=findings,
@@ -298,7 +291,6 @@ class RepairScopeTest(unittest.TestCase):
             scope = review.repair_scope(self.ctx, task)
             entry = scope["unverifiable"][0]
             self.assertTrue(entry["cited"])
-            self.assertTrue(entry["release_allowed"])
             self.assertEqual(entry["cause"], "missing")
             # 已 pass 的轮次：进 `evidence_unavailable` 事实，不进 fail-closed 档
             self.assertEqual([item["round"] for item in scope["evidence_unavailable"]], [1])
@@ -307,85 +299,10 @@ class RepairScopeTest(unittest.TestCase):
             # 并随 status --short 的 `evidence_unavailable` 投影给人。
             self.assertNotIn("C3", {item["condition"] for item in scope["exits"]})
             self.assertNotIn("human_release", {item["action"] for item in scope["exits"]})
-            task["reviews"]["unknown_acceptances"] = [
-                {"batch": "b1", "round": 1, "slot": "zcode", "report_digest": digest,
-                 "by": "human:x", "at": "now", "quote": "q", "source": "user-declared",
-                 "waive_unknown_findings": True}]
-            scope2 = review.repair_scope(self.ctx, task)
-        self.assertTrue(scope2["unverifiable"][0]["released"])
-        self.assertEqual(scope2["unverifiable"][0]["state"], "accepted-risk")
-        self.assertEqual(review.exiting_evidence(self.ctx, task), [])
+            self.assertNotIn("released", entry)
+            self.assertEqual(entry["state"], "unresolved")
 
     # 11：三元组全等才匹配；撤销后恢复阻断
-    def test_11_triple_match_and_revoke(self):
-        task = make_task(self.root)
-        digest = task["reviews"]["imported"][0]["report_digest"]
-        (Path(self.root) / "review/round-1/review-zcode.md").unlink()
-        task["reviews"]["unknown_acceptances"] = [
-            {"batch": "b1", "round": 1, "slot": "zcode", "report_digest": "sha256:other",
-             "by": "human:x", "at": "now", "quote": "q", "source": "user-declared"}]
-        with anchor_patch():
-            self.assertFalse(review.repair_scope(self.ctx, task)["unverifiable"][0]["released"])
-            task["reviews"]["unknown_acceptances"][0]["report_digest"] = digest
-            self.assertTrue(review.repair_scope(self.ctx, task)["unverifiable"][0]["released"])
-            task["reviews"]["unknown_acceptances"][0]["revoked"] = True
-            self.assertFalse(review.repair_scope(self.ctx, task)["unverifiable"][0]["released"])
-
-    # 12 + 27：决定文件 schema（digest 权威来源、四件套、waive 必填）
-    def test_12_decision_schema(self):
-        task = make_task(self.root)
-        digest = task["reviews"]["imported"][0]["report_digest"]
-        current = {(1, "zcode", digest): {"release_allowed": True, "cited": True}}
-        good = {"round": 1, "slot": "zcode", "report_digest": digest, "quote": "q",
-                "by": "human:x", "at": "2026-11-11T00:00:00Z", "source": "user-declared",
-                "waive_unknown_findings": True}
-        bad, accepted = review.acceptance_problems(task, {"batch": "b1", "acceptances": [good]}, current)
-        self.assertEqual((bad, len(accepted)), ([], 1))
-        for field in ("quote", "by", "at", "source"):
-            item = dict(good)
-            item[field] = ""
-            bad, accepted = review.acceptance_problems(
-                task, {"batch": "b1", "acceptances": [item]}, current)
-            self.assertEqual(accepted, [])
-        for mutate, reason in ((lambda item: item.update(report_digest="sha256:typo"), "report_digest"),
-                               (lambda item: item.update(by="ai:x"), "by"),
-                               (lambda item: item.pop("waive_unknown_findings"), "waive_unknown_findings")):
-            item = dict(good)
-            mutate(item)
-            bad, accepted = review.acceptance_problems(
-                task, {"batch": "b1", "acceptances": [item]}, current)
-            self.assertEqual(accepted, [])
-            self.assertTrue(any(problem.get("field") == reason
-                                for entry in bad for problem in entry.get("problems") or []))
-        # 不在当前 unverifiable 里 ⇒ 不做预放行
-        bad, accepted = review.acceptance_problems(task, {"batch": "b1", "acceptances": [good]}, {})
-        self.assertEqual(accepted, [])
-        # complex 的引用证据不可放行（release_allowed == false）⇒ 拒绝（B2 强制，不只是展示）
-        task["plan"]["complexity"] = "complex"
-        bad, accepted = review.acceptance_problems(
-            task, {"batch": "b1", "acceptances": [good]},
-            {(1, "zcode", digest): {"release_allowed": False, "cited": True}})
-        self.assertEqual(accepted, [])
-        self.assertTrue(any("不可放行" in problem.get("reason", "")
-                            for entry in bad for problem in entry.get("problems") or []))
-
-    # 13：撤销后可重新批准；幂等只在「同键 ∧ 未撤销 ∧ 未消费」
-    def test_13_revoke_then_reapprove(self):
-        item = {"round": 1, "slot": "zcode", "report_digest": "sha256:d", "quote": "q",
-                "by": "human:x", "at": "now", "source": "user-declared"}
-        kept = []
-        added, already = review.merge_acceptances(kept, [item], "b1", "t1")
-        self.assertEqual((len(added), already), (1, []))
-        added, already = review.merge_acceptances(kept, [item], "b2", "t2")
-        self.assertEqual((added, len(already)), ([], 1))
-        kept[0]["revoked"] = True
-        added, already = review.merge_acceptances(kept, [item], "b3", "t3")
-        self.assertEqual((len(added), already), (1, []))
-        self.assertEqual(len(kept), 2)
-        kept[1]["consumed"] = True
-        self.assertEqual(review.active_acceptances({"reviews": {"unknown_acceptances": kept}}), [])
-
-    # 14：恢复原字节 → 离开 unverifiable
     def test_14_restore_clears_unverifiable(self):
         task = make_task(self.root)
         path = Path(self.root) / "review/round-1/review-zcode.md"
@@ -473,8 +390,10 @@ class RepairScopeTest(unittest.TestCase):
             ok, code, facts = gates.final_gate_nonstep(self.ctx, task)
         self.assertEqual((ok, code), (False, "WF_REVIEW_INVALID"))
         self.assertEqual(facts["reason"], "unverifiable_evidence")
-        self.assertTrue(any("human_release" in item for item in facts["exits"]),
-                        "light 的可放行证据必须给 `human_release` 出口")
+        self.assertTrue(any("重新审查" in item or "重新判定" in item for item in facts["exits"]),
+                        "不可核证据必须给重新审查/重新判定出口")
+        self.assertFalse(any("human_release" in item for item in facts["exits"]),
+                         "accept-unknown 人签放行已删除")
 
     # 20：不含"等待评审/待评审"类状态
     def test_20_no_waiting_state(self):
@@ -499,7 +418,7 @@ class RepairScopeTest(unittest.TestCase):
         with anchor_patch(), mock.patch.object(gates, "check_result_problems", return_value=[]):
             scope = review.repair_scope(self.ctx, task)
         precheck = {"ok": False, "blocking": [{"stage": "steps", "id": "task.sampled"}]}
-        short = cli._repair_view(scope, precheck, ["acceptance"])
+        short = cli._repair_view(scope, precheck)
         self.assertEqual(set(short["conditions"]),
                          {"C1_check_valid", "C2_no_open_blocking", "C4_review_bound_pass"})
         self.assertIn("evidence_unavailable", short)
@@ -508,7 +427,7 @@ class RepairScopeTest(unittest.TestCase):
         self.assertNotIn("conclusion", short)
         self.assertIn("launch_scope", short)
         self.assertEqual(short["blocking"], precheck["blocking"])
-        self.assertEqual(short["unknown_acceptances"], ["acceptance"])   # #46：--short 也强制回显
+        self.assertNotIn("unknown_acceptances", short)
 
     # 22：Check 失败阶段契约与实现一致（2026-11-28 人裁：改契约文本为实际模型）
     def test_22_check_fail_keeps_phase(self):
@@ -618,9 +537,6 @@ class RepairScopeTest(unittest.TestCase):
         path = Path(self.root) / "review/round-1/review-zcode.md"
         saved = path.read_text(encoding="utf-8")
         path.unlink()
-        task["reviews"]["unknown_acceptances"] = [
-            {"batch": "b1", "round": 1, "slot": "zcode", "report_digest": digest,
-             "by": "human:x", "at": "now", "quote": "q", "source": "user-declared"}]
         with anchor_patch():
             self.assertEqual(review.exiting_evidence(self.ctx, task), [])
             path.write_text(saved, encoding="utf-8")
@@ -631,29 +547,6 @@ class RepairScopeTest(unittest.TestCase):
             self.assertEqual(len(review.open_findings(self.ctx, task)["blocking"]), 2)
 
     # 32 + 34：一次一事件：恢复即消费；再次损坏时旧放行不再生效
-    def test_32_one_event_consumed(self):
-        task = make_task(self.root)
-        digest = task["reviews"]["imported"][0]["report_digest"]
-        path = Path(self.root) / "review/round-1/review-zcode.md"
-        saved = path.read_text(encoding="utf-8")
-        path.unlink()
-        task["reviews"]["unknown_acceptances"] = [
-            {"batch": "b1", "round": 1, "slot": "zcode", "report_digest": digest,
-             "by": "human:x", "at": "now", "quote": "q", "source": "user-declared"}]
-        with anchor_patch():
-            self.assertEqual(review.exiting_evidence(self.ctx, task), [])
-            path.write_text(saved, encoding="utf-8")
-            consumed = review.consume_recovered(self.ctx, task)
-            self.assertEqual(len(consumed), 1)
-            self.assertTrue(task["reviews"]["unknown_acceptances"][0]["consumed"])
-            path.unlink()
-            # 该轮已判定 pass：再次损坏只作事实（放行已 consumed），不再阻断归档
-            self.assertEqual(review.exiting_evidence(self.ctx, task), [])
-            scope = review.repair_scope(self.ctx, task)
-            self.assertEqual(scope["unverifiable"][0]["state"], "consumed")
-            self.assertEqual([item["round"] for item in scope["evidence_unavailable"]], [1])
-
-    # 33：独立性提示与报告问题**分列**（矩阵 #28）；提示不含阻断字段
     def test_33_advisory_separate_from_report_problems(self):
         advisory = review.review_independence_advisory(["codex"], {"codex"}, imported_count=1)
         self.assertEqual([item["kind"] for item in advisory], ["single_reviewer", "implementer_overlap"])
@@ -772,27 +665,6 @@ class RepairScopeTest(unittest.TestCase):
         self.assertEqual(calls, {"ignore": "a1", "due": "before_archive", "rule_version": RULE})
 
     # 38：released 三条件（未撤销 **且** 未消费）
-    def test_38_released_requires_active(self):
-        task = make_task(self.root)
-        digest = task["reviews"]["imported"][0]["report_digest"]
-        (Path(self.root) / "review/round-1/review-zcode.md").unlink()
-        base = {"batch": "b", "round": 1, "slot": "zcode", "report_digest": digest,
-                "by": "human:x", "at": "now", "quote": "q", "source": "user-declared"}
-        with anchor_patch():
-            for overlay, expected in (({}, True), ({"revoked": True}, False), ({"consumed": True}, False)):
-                task["reviews"]["unknown_acceptances"] = [dict(base, **overlay)]
-                self.assertEqual(
-                    review.repair_scope(self.ctx, task)["unverifiable"][0]["released"], expected, overlay)
-
-    # 39：消费写点三处（archive 预检前 / review-import / review-decide）
-    def test_39_consume_write_points(self):
-        review_src = (REPO / "docs/workflows/wf/payload/lib/wflib/review.py").read_text(encoding="utf-8")
-        tasks_src = (REPO / "docs/workflows/wf/payload/lib/wflib/tasks.py").read_text(encoding="utf-8")
-        self.assertEqual(review_src.count("        consume_recovered(ctx, task)\n"), 2)   # import + decide
-        self.assertEqual(tasks_src.count("review_mod.consume_recovered(ctx, task)"), 1)   # archive 预检前
-        self.assertEqual(review_src.count("def consume_recovered("), 1)
-
-    # 40：存量回填：rounds 空时按 result 推断一条（inferred、decided_at=null）
     def test_40_legacy_result_without_rounds_is_not_inferred(self):
         task = make_task(self.root, verdict="pass")
         task["reviews"].pop("rounds", None)
@@ -811,15 +683,6 @@ class RepairScopeTest(unittest.TestCase):
         self.assertNotIn("inferred", scope["launches"][0])
 
     # 44：release_allowed 随 complexity 漂移
-    def test_44_release_allowed_drift(self):
-        task = make_task(self.root, complexity="light")
-        (Path(self.root) / "review/round-1/review-zcode.md").unlink()
-        with anchor_patch():
-            self.assertTrue(review.repair_scope(self.ctx, task)["unverifiable"][0]["release_allowed"])
-            task["plan"]["complexity"] = "complex"
-            self.assertFalse(review.repair_scope(self.ctx, task)["unverifiable"][0]["release_allowed"])
-
-    # 46：归档回显 + 抽样冻结集含放行记录
     def test_49_paused_action_interleaving(self):
         task = make_task(self.root, complexity="light", verdict=None)
         task["paused"] = True
@@ -914,7 +777,7 @@ class SkillDocTest(unittest.TestCase):
         # 判断语义留在 skill；处置取值拼写归 `wf help review-decide` 的 inputs（§1.1 单描述面）。
         # R5（2026-12-11）：关闭语义只由 resolved/invalid 承担，旧 accepted/amended 只作兼容读取。
         self.assertIn("只有 `resolved`（已修复/已核实）与 `invalid`（误报/重分类）会关闭", body)
-        self.assertIn("不得写这两个值", body)
+        self.assertIn("误报写 `invalid`", body)
         self.assertIn("resolved", str(cli.COMMAND_HELP["review-decide"].get("inputs") or {}))
 
     def test_repair_side_questions_report_and_converges(self):
@@ -931,8 +794,8 @@ class SkillDocTest(unittest.TestCase):
         action = self.text("wf-review-action")
         self.assertIn("待质疑", action)
         self.assertIn("按根因与关联面修", action)
-        self.assertIn("误报/重分类走 `disputed` + 依据", action)
-        # 通过后的建议取舍按价值判断；未处理项进 deferred_suggestions，不逐条补理由。
+        self.assertIn("待质疑", action)
+        self.assertIn("按根因与关联面修", action)
         self.assertIn("按价值判断本轮是否采纳", action)
         self.assertIn("不必逐条补理由", action)
         finish = self.text("wf-finish")
@@ -949,10 +812,7 @@ class SkillDocTest(unittest.TestCase):
                       "resume_inflight", "redecide_round", "relaunch_review",
                       "pause_for_human", "abandon_task"):
             self.assertIn(token, loop)
-        # C3 分档（R4/R8）：未判定档非空时给 `restore_bytes` / `human_release` 出口，
-        # 被 pass 覆盖的那一档只列事实——文档必须写明这个区别。
-        for token in ("restore_bytes", "human_release"):
-            self.assertIn(token, loop)
+        self.assertIn("evidence_unavailable", loop)
         # `material_missing` 不再产出（2026-12-08 人裁）：文档不应再列一个永远不会出现的出口。
         self.assertNotIn("await_material", loop)
         self.assertIn("inferred", loop)
@@ -981,8 +841,8 @@ class SkillDocTest(unittest.TestCase):
 
     def test_53_timing_table(self):
         action = self.text("wf-review-action")
-        self.assertIn("处置时机与类型的对应", action)
-        self.assertIn("误报 / 重分类", action)
+        self.assertIn("处置时机", action)
+        self.assertIn("误报/重分类", action)
         self.assertIn("已修复", action)
 
     def test_55_continue_finish_read_scope(self):
@@ -991,11 +851,6 @@ class SkillDocTest(unittest.TestCase):
             self.assertIn("repair_scope", body)
             self.assertIn("不要", body)
             self.assertIn("探路", body)
-
-    def test_56_accept_unknown_skill(self):
-        body = self.text("wf-review-accept-unknown")
-        for needle in ("release_allowed", "降级", "未知 findings", "quote", "cause"):
-            self.assertIn(needle, body)
 
     def test_57_stale_extra_judgement(self):
         self.assertIn("不并入旧轮结论", self.text("wf-repair-loop"))

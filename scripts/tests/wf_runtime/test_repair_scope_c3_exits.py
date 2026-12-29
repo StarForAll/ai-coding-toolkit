@@ -5,7 +5,7 @@
 
 判据分档取 `review.split_unverifiable`（唯一实现）：
 - 被 pass 判定覆盖的不可核报告 = 保管事实（`evidence_unavailable`），不给出口；
-- 未判定/非 pass 轮 / 判定后才导入 = `undecided`，给 `restore_bytes`，任一条可放行时再加 `human_release`。
+- 未判定/非 pass 轮 / 判定后才导入 = `undecided`，给 `restore_bytes` 或 `repair_record`；不再提供人签放行出口。
 """
 
 import sys
@@ -64,8 +64,7 @@ class RepairScopeC3ExitsTest(unittest.TestCase):
 
     def test_undecided_evidence_gives_both_exits(self):
         facts = self._scope(self._task())
-        self.assertEqual(self._actions(facts["exits"]),
-                         [("C3", "restore_bytes", 1), ("C3", "human_release", 1)])
+        self.assertEqual(self._actions(facts["exits"]), [("C3", "restore_bytes", 1)])
         # 与归档门禁同源：这一档就是 fail-closed 的输入。
         self.assertTrue(review.exiting_evidence(self.ctx, self._task()))
 
@@ -79,7 +78,6 @@ class RepairScopeC3ExitsTest(unittest.TestCase):
                      "slots": ["s1"], "image": {}}])
         facts = self._scope(task)
         self.assertEqual(self._actions(facts["exits"]), [("C3", "restore_bytes", 1)])
-        self.assertEqual(facts["undecided"][0]["release_allowed"], False)
 
     def test_pass_covered_evidence_is_only_a_custody_fact(self):
         task = self._task(

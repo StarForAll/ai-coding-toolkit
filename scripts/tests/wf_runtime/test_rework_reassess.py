@@ -124,17 +124,27 @@ class ReworkDecisionBindingTest(unittest.TestCase):
 
     def test_foreign_subject_is_refused_before_binding(self):
         tmp = tempfile.mkdtemp(prefix="wf-rework-decision-")
+        task_id = "2026-" + "a" * 32
+        directory = os.path.join(tmp, ".wf", "tasks", f"{task_id}-demo")
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
+            json.dump(tasks_mod.new_task_record("ordinary", "demo"), handle)
+        record = tasks_mod.new_task_record("ordinary", "demo")
+        record["id"] = task_id
+        with open(os.path.join(directory, "task.json"), "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
         path = os.path.join(tmp, "decision.json")
         with open(path, "w", encoding="utf-8") as handle:
             json.dump([{"source": "human", "at": "2026-11-30T00:00:00.000000Z",
                         "subject": "rework 2026-" + "f" * 32,
-                        "object_digest": "sha256:" + "a" * 64,
+                        "object_digest": "",
                         "choice": "返工", "reason": "别的任务"}], handle, ensure_ascii=False)
-        args = _Args(values={"--task": "2026-" + "a" * 32, "--decision": path})
+        args = _Args(values={"--task": task_id, "--decision": path})
+        ctx = type("C", (), {"root": tmp})()
         with self.assertRaises(tasks_mod.TaskError) as caught:
-            tasks_mod.cmd_task_rework(object(), args)
+            tasks_mod.cmd_task_rework(ctx, args)
         self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
-        self.assertIn("subject", caught.exception.facts["reason"])
+        self.assertIn("bind this task", caught.exception.facts["reason"])
 
 
 if __name__ == "__main__":

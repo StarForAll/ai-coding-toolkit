@@ -226,14 +226,15 @@ class ApproveDraftFactsTest(unittest.TestCase):
         self.assertEqual(plan["tdd"], False)
         self.assertTrue(any("TDD 未由人确认" in warning for warning in result["warnings"]))
 
-    def test_complex_from_inputs_is_refused(self):
-        """复杂分级必须由人的决定承载（设计稿 §4.3）：请求 inputs 只算提议，批准时即拒。"""
+    def test_complex_from_inputs_is_accepted_with_warning(self):
+        """复杂分级不再由批准人签硬阻断；来源如实记录并给出可见提示。"""
         self.ctx.inputs.return_value = {"complexity": "complex"}
-        with self.assertRaises(tasks.TaskError) as caught:
-            self.approve(self._decision(with_plan=False))
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        self.assertEqual(caught.exception.facts["confirmed_source"], "inputs")
-        self.assertTrue(any("plan.complexity" in exit_ for exit_ in caught.exception.facts["exits"]))
+        result = self.approve(self._decision(with_plan=False))
+        self.assertEqual(result["code"], "WF_OK")
+        plan = records.load_json(self.task_dir / "task.json")["plan"]
+        self.assertEqual(plan["complexity"], "complex")
+        self.assertEqual(plan["confirmed_source"], "inputs")
+        self.assertTrue(any("分级未由人确认" in warning for warning in result["warnings"]))
 
     def test_inputs_source_is_recorded_and_flagged(self):
         """inputs 只作提议：分级来源如实记 `inputs`；TDD 不生效，按缺省并提示未确认。"""

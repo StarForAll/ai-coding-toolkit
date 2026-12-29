@@ -157,19 +157,22 @@ class MarkerBehaviorTest(unittest.TestCase):
         self.assertIsNone(problem)
         state = self.mod.maintenance_state(self.root)
         self.assertEqual(state["state"], "pending")
-        self.assertTrue(state["blocks_writes"])
+        self.assertFalse(state["blocks_writes"])
+        self.assertTrue(state["blocks_maintenance"])
         # 旧 schema=1 done 标记不再兼容为 normal：按未完成维护阻断（不保留旧格式）。
         self.mod.maintenance_write(self.root, {"schema_version": 1, "operation": "x",
                                               "status": "done"})
         old_done = self.mod.maintenance_state(self.root)
         self.assertEqual(old_done["state"], "pending")
-        self.assertTrue(old_done["blocks_writes"])
+        self.assertFalse(old_done["blocks_writes"])
+        self.assertTrue(old_done["blocks_maintenance"])
         path = os.path.join(self.root, ".wf/.runtime/maintenance.json")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("{not json")
         corrupt = self.mod.maintenance_state(self.root)
         self.assertEqual(corrupt["state"], "corrupt")
-        self.assertTrue(corrupt["blocks_writes"])
+        self.assertFalse(corrupt["blocks_writes"])
+        self.assertTrue(corrupt["blocks_maintenance"])
 
     def test_invalid_marker_is_record_invalid(self):
         path = os.path.join(self.root, ".wf/.runtime/maintenance.json")

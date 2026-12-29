@@ -406,12 +406,6 @@
       "executable": false,
       "kind": "skill",
       "required": true,
-      "source_path": "skills/wf-review-accept-unknown/SKILL.md"
-    },
-    {
-      "executable": false,
-      "kind": "skill",
-      "required": true,
       "source_path": "skills/wf-review-action/SKILL.md"
     },
     {

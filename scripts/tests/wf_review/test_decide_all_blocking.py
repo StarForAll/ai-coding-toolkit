@@ -214,22 +214,6 @@ class DecideAllBlockingTest(unittest.TestCase):
             (materials / "diff.patch").write_text("tampered\n", encoding="utf-8")
         return materials
 
-    def test_uncovered_axes_name_the_gap_and_two_exits(self):
-        """R6：缺口 exit 必须点名未覆盖轴、覆盖来源与两条处置路径（补轴 / 人签接受）。"""
-        self._stage()
-        plan = {"finding_id": "f1", "decision": "resolved", "round": 1, "slot": "s1",
-                "recheck_by": "zcode", "at": "2026-11-24T00:00:00.000000Z",
-                "evidence_refs": ["v:v1"], "reason": "已修复"}
-        with self.assertRaises(review.ReviewError) as caught:
-            self._decide(plan=self._plan_file([plan]),
-                         main_review=self._main_review_uncovered())
-        self.assertEqual(caught.exception.code, "WF_SEMANTIC_DECISION")
-        facts = caught.exception.facts
-        self.assertEqual(sorted(facts["uncovered_axes"]), sorted(review.REVIEW_AXES))
-        self.assertEqual(facts["covered_by"], {})
-        self.assertIn("两条出口", facts["next"])
-        self.assertTrue(any("gap-acceptance" in item for item in facts["exits"]))
-
     def test_materials_rewritten_after_import_do_not_affect_the_verdict(self):
         """R4（2026-12-12）：材料是纯派生数据——重出/被改都不影响判定。
 

@@ -48,13 +48,13 @@ class TddGateHistoryTest(unittest.TestCase):
         self.assertIsNotNone(problem)
         self.assertIn("placeholder", problem.get("reason", ""))
 
-    def test_without_verification_runs_still_rejected(self):
+    def test_without_verification_runs_is_optional(self):
         task = self._task()
         task["execution"] = {}
         satisfied, code, facts = gates.verify_step(None, task, "task.tdd-verified")
-        self.assertFalse(satisfied)
-        self.assertEqual(code, "WF_CHECK_FAILED")
-        self.assertIn("red run not found", (facts or {}).get("reason", ""))
+        self.assertTrue(satisfied)
+        self.assertIsNone(code)
+        self.assertEqual(facts.get("note"), "按已批准适用性以独立可观察验证代替红绿")
 
 
 if __name__ == "__main__":

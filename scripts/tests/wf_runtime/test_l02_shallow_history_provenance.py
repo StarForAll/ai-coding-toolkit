@@ -157,32 +157,6 @@ class ScopeEvidenceTest(unittest.TestCase):
         self.assertNotIn("problem", evidence)
         self.assertIn("cannot be attributed", evidence["reason"])
 
-    def test_persisted_failure_fact_keeps_violation_after_message_append(self):
-        """首次失败直接证明的违规保存在记录里：消息再被追加、重新解析历史都不降级。"""
-        repo, closing = self.make(
-            extra="extra.txt",
-            message=close_message(TOKEN, extra_paragraph="Reviewed-by: reviewer@example.com"))
-        failure = {"commit": closing, "extra": ["extra.txt"], "changed": [],
-                   "paths": ["extra.txt"], "kind": "scope_violation",
-                   "rolled_back": False, "head_moved": True,
-                   "reason": "commit contains paths outside the authorized set"}
-        evidence = repo.evidence(repo.base, commit_failure=failure)
-        self.assertEqual(evidence["state"], "violation")
-        self.assertEqual(evidence["commit"], closing)
-        self.assertEqual(evidence["extra"], ["extra.txt"])
-        self.assertIn("extra.txt", evidence["problem"])
-        self.assertEqual(evidence.get("evidence"), "persisted_commit_failure")
-
-    def test_deletion_outside_the_authorization_is_a_proven_violation(self):
-        repo, closing = self.make(delete="junk.txt")
-        failure = {"commit": closing, "extra": ["junk.txt"], "changed": [],
-                   "paths": ["junk.txt"], "kind": "scope_violation",
-                   "rolled_back": False, "head_moved": True,
-                   "reason": "commit contains paths outside the authorized set"}
-        evidence = repo.evidence(repo.base, commit_failure=failure)
-        self.assertEqual(evidence["state"], "violation")
-        self.assertIn("junk.txt", evidence["extra"])
-
     def test_legacy_0_0_82_committer_token_is_no_longer_compatibility_evidence(self):
         """D1：0.0.82 committer 令牌兼容退役；带授权外路径只按消息 token 证据边界报不足。"""
         repo, closing = self.make(extra="extra.txt", legacy_committer=True)

@@ -756,7 +756,8 @@ class DecisionDraftCommandsTest(unittest.TestCase):
         task_dir = self.root / ".wf" / "tasks" / "t-d"
         task_dir.mkdir(parents=True)
         task_dir.joinpath("task.json").write_text(
-            json.dumps({"id": "t-d", "title": "草稿", "status": "in_progress", "phase": "execute",
+            json.dumps({"schema_version": 2, "id": "t-d", "title": "草稿",
+                        "status": "in_progress", "phase": "execute",
                         "plan": {"complexity": "light", "touch_paths": ["src/**"]},
                         "entry_snapshot": {"touch_paths": ["src/**"]}}), encoding="utf-8")
         # 草稿预检（2026-11-24）按正式入口同判据核 PRD：夹具给最小合法 plan 块。

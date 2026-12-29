@@ -304,7 +304,18 @@ class EffectiveConfigLifecycleTest(unittest.TestCase):
         config_task = self._start_bootstrap(project, "批准项目执行器")
         config_path = Path(project.path(".wf/project-config.json"))
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        config["python_executable"] = sys.executable
+        venv_python = Path(project.path(".venv", "bin", "python"))
+        venv_python.parent.mkdir(parents=True, exist_ok=True)
+        home = os.path.dirname(os.path.realpath(sys.executable))
+        version = f"{sys.version_info.major}.{sys.version_info.minor}.0"
+        Path(project.path(".venv", "pyvenv.cfg")).write_text(
+            f"home = {home}\nversion = {version}\n"
+            "include-system-site-packages = false\n", encoding="utf-8")
+        Path(project.path(".venv", "bin", "activate")).write_text("# venv activate\n",
+                                                                   encoding="utf-8")
+        if not venv_python.exists():
+            os.symlink(sys.executable, venv_python)
+        config["python_executable"] = str(venv_python)
         config_path.write_text(
             json.dumps(config, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8")

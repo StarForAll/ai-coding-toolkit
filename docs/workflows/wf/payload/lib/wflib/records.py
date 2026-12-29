@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -22,6 +23,12 @@ class RecordInvalid(Exception):
 
 class DuplicateKeyError(RecordInvalid):
     pass
+
+
+
+def shell_command(*parts) -> str:
+    """把命令与参数渲染成可直接复制执行的 shell 文本（路径含空格/引号安全）。"""
+    return shlex.join(str(part) for part in parts if part is not None)
 
 
 def canonical(obj) -> str:
