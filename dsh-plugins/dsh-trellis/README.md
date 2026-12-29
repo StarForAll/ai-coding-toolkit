@@ -21,9 +21,9 @@ DeepSeek Harness (dsh) host 插件：把 [Trellis](https://github.com/mindfold-a
 
 ## 对齐 Codex 的三项 Trellis 接线
 
-当前版本 **0.2.0**。普通修改按 `0.2.0 → 0.2.1 → …` 递增；只有运行时/配置契约破坏
-或大改才提升次版本/主版本。`0.2.0` 就是一次运行时契约变更：支持基线从 DSH 0.2.x
-移到 `0.3.0-rc.2`，不再声称兼容 0.3 之前的主机。三项主链路已经对齐，但 DSH 的
+当前版本 **0.3.0**。普通修改按 `0.3.0 → 0.3.1 → …` 递增；只有运行时/配置契约破坏
+或大改才提升次版本/主版本。`0.3.0` 是一次运行时契约变更：支持基线从 DSH `0.3.0-rc.2`
+移到 `0.4.0-rc.2`，不再声称兼容 0.3 及更早主机。三项主链路已经对齐，但 DSH 的
 事件形状仍带来下面的差异，因此本插件不宣称与 Codex 完全一致。
 
 配置入口是 **设置 → Trellis**，插件详情页不显示表单。
@@ -192,16 +192,30 @@ git 依赖不会执行 `prepack`（`pnpm pack`/`publish` 才会），因此 `lib
 钩子被安装到 `.git/hooks/pre-push`（Sonar 等 `core.hooksPath` 管理器会链式调用它），
 不会替换现有的 hook 管理器；`git push --no-verify` 可显式绕过。
 
-配套要求：项目的 Trellis 平台需包含 dsh（`trellis init --dsh`，见 Trellis-DeepSeekHarness 适配分支），且 `.trellis/scripts` 需包含读取原生 `DSH_SESSION_ID` 的适配（已含在同一分支）。`0.2.0` 起 `engines.dsh` 与全部 Host peer 范围都只声明 `^0.3.0-rc.2`：开发基线、`test:compat` 矩阵和验证记录都固定在这个宿主上；`0.2.x` 及更早主机的兼容代码不再随本版本声明或验证，需要旧主机时请安装 `0.1.9`。新版 DSH 的 peer 准入使用 `includePrerelease: true`，与 npm 默认匹配不同；通过准入不等于实际兼容，不应使用 `allow-version` 绕过缺失的 API。Web 配置只在具备对应 client surface 的 profile 中加载。
+配套要求：项目的 Trellis 平台需包含 dsh（`trellis init --dsh`，见 Trellis-DeepSeekHarness 适配分支），且 `.trellis/scripts` 需包含读取原生 `DSH_SESSION_ID` 的适配（已含在同一分支）。`0.3.0` 起 `engines.dsh` 与全部 Host peer 范围都只声明 `^0.4.0-rc.2`：开发基线、`test:compat` 矩阵和验证记录都固定在这个宿主上；`0.3.x` 及更早主机的兼容代码不再随本版本声明或验证，需要旧主机时请安装 `0.2.0`。新版 DSH 的 peer 准入使用 `includePrerelease: true`，与 npm 默认匹配不同；通过准入不等于实际兼容，不应使用 `allow-version` 绕过缺失的 API。Web 配置只在具备对应 client surface 的 profile 中加载。
 
 运行时需要 profile 提供 `sessionProjections` 服务（该注册表自身注入 `sessionData`；
 0.3 起注册状态挂在 `ctx.sessionData` 上）。插件在 `inject` 中声明前者；自定义或精简
 profile 若未组装这一对服务，需先加载 `@deepseek-ai/dsh-session-data-persisted` 与
 `@deepseek-ai/dsh-session-projection`，否则插件会等待依赖，不会退回直接扫描历史。
 
-`trellis_wait` 读取 DSH 0.3 的 durable `subagentCatalog` 投影来枚举直接子代理：父会话仍是
+`trellis_wait` 读取 DSH 0.3 起的 durable `subagentCatalog` 投影来枚举直接子代理：父会话仍是
 活跃 Session 时直接读它的 data view，否则经 `ctx.sessionQuery` 观察一次；0.3 移除了
 `ctx.subagents.listChildren()`，插件不再依赖该服务方法。
+
+### 0.3.0：升级到 DSH 0.4.0-rc.2 运行时
+
+- **支持基线**：`engines.dsh` 与 Host peer 范围收窄为 `^0.4.0-rc.2`；开发依赖、
+  `test:compat` 矩阵和验证记录同步固定到该宿主（Cordis 4.3.0、Schemastery 3.21.0、
+  Loader/Include 1.3.0）。旧主机（0.3.x 及更早）不再声明兼容，需要时继续使用 `0.2.0`。
+- **Node 基线**：`engines.node` 跟随 DSH 0.4 的 `^24.22.3 || >=26.13.1`。
+- **升级指南核对**：DSH 0.4 的升级指南（`v0.3.0-rc.3` 至 `v0.4.0-rc.2`）没有要求修改
+  插件已用的 Host/Client API；Session/projection/subagent/settings/工具与客户端
+  `settings.section` / `shell.overlay` 注册路径保持兼容。测试夹具移除已删除的
+  `outputSchema` 能力字段，其余行为不变。
+- **客户端**：重新构建 `lib/client.js`（`PLUGIN_VERSION = "0.3.0"`）。
+- 版本：`0.2.0` → `0.3.0`（运行时契约变更，提升次版本）；验证记录见
+  `docs/validation-0.3.0-local.md` 与 `docs/validation-dsh-0.4.0-rc.2.md`。
 
 ### 0.2.0：升级到 DSH 0.3.0-rc.2 运行时
 
@@ -383,7 +397,7 @@ profile 若未组装这一对服务，需先加载 `@deepseek-ai/dsh-session-dat
 
 ## 配置
 
-支持 Settings 的 DSH Web profile：`0.3.0-rc.2` 下入口是 **设置 → Trellis**（同一个
+支持 Settings 的 DSH Web profile：`0.4.0-rc.2` 下入口是 **设置 → Trellis**（同一个
 `settings.section` 页面也会出现在插件页对应行；原有的“设置 → 内置插件”页面已随
 `settings.plugins.tab` 移除）。`0.1.7-rc.1` 起的宿主把表单保存到当前 profile 的
 `cordis.patch.yml`，全局 patch 和命令行覆盖仍优先，无法生效的表单写入会被拒绝；

@@ -46,7 +46,7 @@ for (const outcome of ["completed", "aborted", "failed"]) {
     );
     ctx.subagents.registerProvider({
       name: "local-test",
-      capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true },
+      capabilities: { agentOptions: false, agentPreset: false, depthLimit: true },
       inheritsParentContext: false,
       continuable: true,
     });

@@ -1,19 +1,19 @@
 // Exact published host/toolchain combinations; never infer a host from a range.
 //
-// The carrier's supported floor moved to DSH 0.3.0-rc.2: Session data lives on
-// `ctx.sessionData`, the store owns Session entry/announcement, tool registries
-// are explicit roots, and the subagent service no longer lists children. The
+// The carrier's supported floor moved to DSH 0.4.0-rc.2: the 0.4 line keeps the
+// Session, projection, subagent, settings, and client surfaces this plugin
+// uses, and its toolchain moves to Cordis 4.3.0 / Schemastery 3.21.0. The
 // plugin's engines.dsh and peer ranges name only this host line, so the matrix
 // verifies exactly one toolchain instead of replaying retired ones.
-export const SUPPORTED_HOSTS = ["0.3.0-rc.2"];
+export const SUPPORTED_HOSTS = ["0.4.0-rc.2"];
 
 /** The published dependency pins each supported host was verified against. */
 export const HOST_TOOLCHAIN = {
-  "0.3.0-rc.2": {
-    cordis: "4.2.0",
-    schemastery: "3.20.0",
-    include: "~1.2.0",
-    loader: "~1.2.0",
+  "0.4.0-rc.2": {
+    cordis: "4.3.0",
+    schemastery: "3.21.0",
+    include: "~1.3.0",
+    loader: "~1.3.0",
   },
 };
 

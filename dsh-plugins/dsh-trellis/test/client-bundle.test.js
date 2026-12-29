@@ -8,7 +8,7 @@ test("package declares and emits a DSH Web client factory", async () => {
   assert.equal(manifest.dsh.manifestVersion, 1);
   assert.equal(manifest.engines.dsh, manifest.peerDependencies["@deepseek-ai/dsh-tools"]);
   for (const [name, range] of Object.entries(manifest.peerDependencies)) {
-    if (name.startsWith("@deepseek-ai/dsh-")) assert.match(range, /\^0\.3\.0-rc\.2/);
+    if (name.startsWith("@deepseek-ai/dsh-")) assert.match(range, /\^0\.4\.0-rc\.2/);
   }
   assert.deepEqual(manifest.dsh.client, {
     inject: [

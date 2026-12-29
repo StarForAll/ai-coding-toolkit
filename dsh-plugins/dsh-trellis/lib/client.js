@@ -825,7 +825,7 @@ window.__ModuleLoader__.load({
 		* `__DSH_TRELLIS_VERSION__` is replaced by tsdown with the package version.
 		* Source-level tests and any unbundled load keep the literal fallback.
 		*/
-		const PLUGIN_VERSION = "0.2.0";
+		const PLUGIN_VERSION = "0.3.0";
 		//#endregion
 		//#region src/client/VersionMonitor.jsx
 		/**

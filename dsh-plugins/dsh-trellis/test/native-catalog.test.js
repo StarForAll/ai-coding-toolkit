@@ -44,7 +44,7 @@ test("wait consumes the real catalog/projection/query and live Session store", {
   );
   ctx.subagents.registerProvider({
     name: "local-test",
-    capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true },
+    capabilities: { agentOptions: false, agentPreset: false, depthLimit: true },
     inheritsParentContext: false,
     continuable: true,
   });

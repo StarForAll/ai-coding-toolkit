@@ -16,9 +16,10 @@ the `validation-0.3.*` records.
 - Normal fixes/features/docs bump the patch: `0.1.0` -> `0.1.1` -> `0.1.2`.
 - Minor/major bumps are reserved for significant changes (breaking runtime or
   configuration contracts, manifest/settings-surface breaks, or a rewrite that
-  requires re-verifying integration). `0.2.0` is the DSH 0.3-only runtime
-  baseline: it raises the declared Host floor and retires the 0.1.x/0.2.x host
-  matrix, so it is not an ordinary patch.
+  requires re-verifying integration). `0.2.0` was the DSH 0.3-only runtime
+  baseline and `0.3.0` is the DSH 0.4-only runtime baseline: each raises the
+  declared Host floor and retires the previous host matrix, so neither is an
+  ordinary patch.
 - `package.json`, `README.md`, this file, and the release record must agree;
   `pnpm run build:client` re-stamps `PLUGIN_VERSION` in `lib/client.js`.
 
@@ -604,3 +605,40 @@ isolated `test:compat` matrix was reduced to that exact toolchain.
   keep their existing semantics.
 - The Host never fabricates a compatibility claim: no `allow-version`
   exemption is used or recommended; the requirement names the verified host.
+
+## 0.3.0 — DSH 0.4.0-rc.2 runtime baseline (2026-12-29)
+
+Runtime-compatibility round. The installed profile moved from DSH `0.3.0-rc.2`
+to `0.4.0-rc.2`. The upgrade guides from `v0.3.0-rc.3` through `v0.4.0-rc.2`
+do not require changes to the Host or Client APIs this carrier uses; the
+declared Host floor still moves with the verified runtime instead of widening a
+range: `engines.dsh` and every Host peer now accept only `^0.4.0-rc.2`, and the
+isolated `test:compat` matrix was reduced to that exact toolchain.
+
+### Added
+
+| File | Purpose |
+| --- | --- |
+| `docs/validation-0.3.0-local.md` | Local release verification record. |
+| `docs/validation-dsh-0.4.0-rc.2.md` | Host-upgrade record: guide items reviewed, surfaces checked, API changes. |
+
+### Changed
+
+| File | Change | Reason |
+| --- | --- | --- |
+| `package.json`, `pnpm-lock.yaml` | Version `0.3.0`; `engines.dsh`/Host peers `^0.4.0-rc.2`; `engines.node` `^24.22.3 \|\| >=26.13.1`; Cordis 4.3.0, Schemastery 3.21.0; DSH devDependencies on `0.4.0-rc.2`; Loader/Include `~1.3.0`. | The runtime's stated toolchain and Node floor changed; the plugin must be verified against the host it declares. |
+| `scripts/compat-hosts.mjs`, `test/client-bundle.test.js`, `test/compat-hosts.test.js` | Matrix reduced to `0.4.0-rc.2` with exact pins (Cordis 4.3.0, Schemastery 3.21.0, Loader/Include 1.3.0); Host range assertion updated. | Retired hosts are no longer claimed; one fixture matches the single supported toolchain. |
+| `test/native-catalog.test.js`, `test/native-activation.test.js` | Removed `outputSchema: false` from the test subagent provider capability fixtures. | DSH 0.4 removed `SubagentCapabilities.outputSchema`; the production code never declared it. |
+| `lib/client.js`, `lib/client.js.map` | Rebuilt; `PLUGIN_VERSION = "0.3.0"`. | Version stamp. |
+| `README.md`, `LOCAL_CHANGES.md`, `.trellis/spec/platforms/dsh-workflow-behavior.md` | 0.3.0 changelog, compatibility paragraph, and current host notes. | Docs must state the new floor and the verified host. |
+
+### Not changed
+
+- Trellis-facing behavior: breadcrumb bodies, bootstrap delivery, spec
+  injection, dispatch guard, commands, settings fields, and the version monitor
+  keep their existing semantics.
+- The plugin continues to use the same `ctx.sessionData` / `ctx.sessionProjections`
+  reads, `subagentCatalog` lookup, `ctx.settings`, `ctx.shellEnv`,
+  `ctx.commands`, `ctx.webServer`, `defineTool`, and client slot registration
+  paths; the 0.4 package types and tests confirm those contracts still hold.
+- No `allow-version` exemption is used or recommended.
