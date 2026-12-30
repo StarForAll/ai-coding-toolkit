@@ -1,6 +1,6 @@
 ---
 name: wf-start
-description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；平台/安装/Git 状态用 `status`，Trellis 迁移只在首次接入任务处理。
+description: 人显式调用：选择或接续本次受控对象（普通任务，或准备/创建工作流实例）；平台/安装/Git 状态用 `status`，Trellis 只作只读线索（不迁移/不清理/不阻断）。
 disable-model-invocation: true
 user-invoked: true
 ---
@@ -11,7 +11,7 @@ user-invoked: true
 > 定义/实例的完整步骤见 `.wf/workflows/instance-flow.md` 与 `wf help definition`/`wf help run`。
 > 本 skill 只负责“选对象 + 走对象的第一步”，不批准规划、不 Check、不归档。
 
-仅由人显式调用生效。安装/Git/平台事实由 `status` 只读报告；Trellis 迁移只在首次接入（initialize/bootstrap）任务一次性处理，完成后普通任务不再检测。写命令只认显式 `--task`/`--run` 作为对象前置。
+仅由人显式调用生效。安装/Git/平台事实由 `status` 只读报告；Trellis 只作只读线索（存在 `.trellis/` 时由 `status` 投影），不迁移、不清理、不阻断。写命令只认显式 `--task`/`--run` 作为对象前置。
 
 ## 1. 启用不是前置
 
@@ -64,5 +64,5 @@ user-invoked: true
 
 ## 8. 出口
 
-- Trellis 只作只读扫描、提示与可选迁移清单；已有 `.trellis/` 的项目可创建并完成普通任务，不再有 `WF_FLOW_CONFLICT` 硬阻断。
+- Trellis 只作只读线索；已有 `.trellis/` 的项目可创建并完成普通任务，不迁移、不清理、不阻断。
 - `WF_EXECUTOR_UNCONFIRMED`：按 `session-flow` 的执行器段修正配置键或安装 Python>=3.11 后重跑；不换解释器重试同一条命令。

@@ -117,7 +117,7 @@ class TrellisHintsTest(unittest.TestCase):
             os.makedirs(os.path.join(root, ".trellis"))
             state = trellis.detect(root)
             self.assertTrue(state["present"])
-            self.assertIn("checklist", trellis.status_facts(root))
+            self.assertFalse(hasattr(trellis, "status_facts"))
 
     def test_host_surface_is_light_hint(self):
         with tempfile.TemporaryDirectory() as root:

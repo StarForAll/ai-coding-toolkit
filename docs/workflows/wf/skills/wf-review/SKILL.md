@@ -15,9 +15,9 @@ user-invoked: true
 - JSON 块字段：`protocol: wf-review-min-v1`、`task-id`、`round`、`check-anchor`、`verdict`、`findings`（`axes`/`read-scope` 可选，不再作为门禁）；
 - `findings` 条目写 `id`/`severity`/`statement`/`evidence`；blocking 还必须带 `assertion_ref`（验收/验证裸 id、spec 路径或 `t:<触碰面路径>`）。blocking 由主会话关闭。
 
-主会话复核只需 `task`/`round` 与自己的 `main_findings`；五轴、逐报告 reliance、逐 finding 核实、证据前缀、accept-unknown、read-scope、轮次槽位冻结与不可核三态均已裁剪。审查不可用豁免按 charter T4 保留为人签通道（`human:<来源>`、当前 Check 绑定），机器不自行豁免；覆盖缺口只作事实，不再设人签门禁。机制只核报告存在、task/round/check-anchor 匹配、finding 基本字段、blocking 引用存在、verdict 一致、主会话复核存在且不矛盾、未关闭 blocking 阻断归档。
+主会话复核（最小形态）需 `protocol: "wf-main-min-v1"`、`task`/`round` 与自己的 `main_findings`；五轴、逐报告 reliance、逐 finding 核实、证据前缀、accept-unknown、read-scope、轮次槽位冻结与不可核三态均已裁剪（富字段仍可作可选输入）。审查不可用豁免按 charter T4 保留为人签通道（`human:<来源>`、当前 Check 绑定），机器不自行豁免；覆盖缺口只作事实，不再设人签门禁。机制只核报告存在、task/round/check-anchor 匹配、finding 基本字段、blocking 引用存在、verdict 一致、主会话复核存在且不矛盾、未关闭 blocking 阻断归档。
 
-> **判断指引**：关闭证据必须指回那个问题（见 `wf-repair-loop` 0 节）；报告是辅助证据，结论由实施/修正主体自行核验决定；reviewer 不写项目文件、不提交、不指定唯一修法，也不替实施者填写自审 notes。
+> **判断指引**：关闭依据（处置理由与复核）必须指回那个问题（见 `wf-repair-loop` 0 节）；报告是辅助证据，结论由实施/修正主体自行核验决定；reviewer 不写项目文件、不提交、不指定唯一修法，也不替实施者填写自审 notes。
 
 由人打开的顺序独立 review CLI 会话调用。**只写暂存目录**，不写项目树、不改源码、不提交。
 

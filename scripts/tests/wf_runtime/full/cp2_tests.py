@@ -185,14 +185,10 @@ rec("A13 未裁定倍数不再阻断归档", "WF_OK", (payload or {}).get("code"
 json.dump(config, open(config_path, "w"), ensure_ascii=False, indent=2)
 finish_task(task3, gen3, "sess-P3")
 
-# ---------------- T4 / A14：Trellis 首次接入一次性迁移 ----------------
+# ---------------- T4 / A14：Trellis 只读线索（不迁移、不清理、不阻断） ----------------
 clean()
 sys.path.insert(0, wfdrive.LIB)
 from wflib import trellis as trellis_mod  # noqa: E402
-
-
-def initial_gate_blocked():
-    return trellis_mod.initial_migration_gate(F) is not None
 
 
 def ordinary_task_allowed():
@@ -205,35 +201,33 @@ os.makedirs(os.path.join(F, ".trellis"), exist_ok=True)
 open(os.path.join(F, ".trellis", "README.md"), "w").write("residual\n")
 rc, payload, out = wf(["status", "--json"], None, "sess-P9")
 _facts = (payload or {}).get("facts") or {}
-rec("A14 数据残留不进入 status 日常检测", "WF_OK 且无 trellis 事实",
-    f"{(payload or {}).get('code')} trellis_fact={'trellis' in _facts}",
-    rc == 0 and "trellis" not in _facts)
-rec("A14 数据残留 → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
-    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
+_trellis = _facts.get("trellis") or {}
+rec("A14 .trellis/ → status 只读线索", "WF_OK 且 facts.trellis present",
+    f"{(payload or {}).get('code')} present={_trellis.get('present')}",
+    rc == 0 and (payload or {}).get("code") == "WF_OK" and _trellis.get("present") is True)
 _allowed = ordinary_task_allowed()
-rec("A14 数据残留 → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
+rec("A14 .trellis/ → 普通任务不阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 
 open(os.path.join(F, "AGENTS.md"), "w").write("# AGENTS\n\n<!-- TRELLIS:START -->\nmanaged\n<!-- TRELLIS:END -->\n")
-rec("A14 托管块 → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
-    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
+rc, payload, out = wf(["status", "--json"], None, "sess-P9")
+_trellis = ((payload or {}).get("facts") or {}).get("trellis") or {}
+rec("A14 托管块 → status 只读线索", "WF_OK 且 artifacts 含 AGENTS.md",
+    f"{(payload or {}).get('code')} artifacts={[i.get('path') for i in _trellis.get('artifacts') or []]}",
+    rc == 0 and any(i.get("path") == "AGENTS.md" for i in _trellis.get("artifacts") or []))
 _allowed = ordinary_task_allowed()
-rec("A14 托管块 → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
+rec("A14 托管块 → 普通任务不阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 os.remove(os.path.join(F, "AGENTS.md"))
 
 os.makedirs(os.path.join(F, ".dsh"), exist_ok=True)
 open(os.path.join(F, ".dsh", "hooks.json"), "w").write('{"hooks": [{"name": "trellis-sync"}]}')
-rec("A14 host hook 条目 → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
-    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
 _allowed = ordinary_task_allowed()
-rec("A14 host hook 条目 → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
+rec("A14 host hook 条目 → 普通任务不阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 os.remove(os.path.join(F, ".dsh", "hooks.json"))
 
 os.makedirs(os.path.join(F, ".claude"), exist_ok=True)
 open(os.path.join(F, ".claude", "settings.json"), "w").write('{"hooks": [{"name": "trellis"}]}')
-rec("A14 宿主配置 trellis → 首次接入一次性检查", "blocked WF_FLOW_CONFLICT",
-    f"blocked={initial_gate_blocked()}", initial_gate_blocked())
 _allowed = ordinary_task_allowed()
-rec("A14 宿主配置 trellis → 普通任务不再被阻断", "WF_OK", f"allowed={_allowed}", _allowed)
+rec("A14 宿主配置 trellis → 普通任务不阻断", "WF_OK", f"allowed={_allowed}", _allowed)
 os.remove(os.path.join(F, ".claude", "settings.json"))
 clean()
 

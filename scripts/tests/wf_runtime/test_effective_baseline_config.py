@@ -621,6 +621,15 @@ class EffectiveConfigLifecycleTest(unittest.TestCase):
         # 首次失败已固定计划；随后出现计划外的新未提交路径。
         with open(project.path("src", "extra-leftover.py"), "w", encoding="utf-8") as handle:
             handle.write("leftover\n")
+        # 坏提交仍在 HEAD 时，仅把工作树恢复 pending_bytes 不构成提交级处置：
+        # 必须先由人回退该提交，才进入未提交残留路径判定。
+        still_violating = project.wf("task-abandon", "--task", task_id,
+                                     "--decision", decision_rel,
+                                     "--disposition", disposition_rel,
+                                     expect="WF_PERSISTENCE_FAILED")
+        H.check("src/calc.py" in (still_violating.fact("changed") or []),
+                f"提交里的改写未回退前仍报违规：{still_violating.facts}")
+        project.git("reset", "--mixed", "HEAD^")
         leftover = project.wf("task-abandon", "--task", task_id,
                               "--decision", decision_rel,
                               "--disposition", disposition_rel,

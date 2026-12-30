@@ -320,6 +320,11 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
         return ("实例下有关联任务存在已证明的不合规归档提交（见 facts.run.violations）："
                 "按 `wf inspect` 只读核对任务记录与完整提交区间，由人合法处置后重新核实；"
                 "不得把该步骤当作已完成，也不要重复 archive")
+    _scope_evidence = run.get("record_scope_evidence") or {}
+    if _scope_evidence.get("state") == "violation":
+        return ("结案提交的内容/范围与授权或预检不一致（见 facts.run.record_scope_evidence）："
+                "先由人处置该提交——恢复原字节/回退该提交，或重新确认；处置前不得把实例当作"
+                "正常完成，也不要重入原结案命令")
     if run.get("cursor_task_record_pending"):
         resume = (run.get("cursor_task") or {}).get("resume") or {}
         if resume.get("operation") in ("task-abandon", "task-replace"):

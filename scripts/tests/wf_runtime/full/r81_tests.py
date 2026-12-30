@@ -146,7 +146,7 @@ with open(project_config, "w", encoding="utf-8") as stream:
 with open(host_fixture, "w", encoding="utf-8") as stream:
     stream.write("{invalid")
 with mock.patch.object(boot, "global_config_path", return_value=host_fixture):
-    scope, value, error = boot.resolve_candidate(project)
+    scope, value, _warning, error = boot.resolve_runtime_executor(os.path.realpath(project))
     rec("A5c 损坏本机配置不能授权项目建议", "WF_EXECUTOR_UNCONFIRMED", f"{scope}/{error}",
         (error or (None, None))[1] == "WF_EXECUTOR_UNCONFIRMED")
     with open(host_fixture, "w", encoding="utf-8") as stream:

@@ -40,7 +40,7 @@ def check():
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(config, handle, ensure_ascii=False, indent=2)
         problems = []
-        scope, value, error = module.resolve_candidate(project)
+        scope, value, _warning, error = module.resolve_runtime_executor(os.path.realpath(project))
         if error:
             problems.append(f"解析直接报错：{error}")
         elif scope != "project" or value != MISSING:

@@ -43,9 +43,16 @@ class MinimalReviewProtocolTest(unittest.TestCase):
             path = Path(tmp) / "main.json"
             path.write_text(json.dumps({"task": "t1", "round": 1,
                                         "main_findings": []}), encoding="utf-8")
-            # 直接调用校验：不再要求五轴/逐报告/逐 finding 字段
-            payload = {"protocol": review.MINIMAL_MAIN, "task": "t1", "round": 1}
-            from wflib import records
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            # 按 skill/help 文档字段提交：缺 protocol 必须明确拒绝。
+            record, problems, semantic = review.validate_main_review(
+                payload, task_id="t1", round_no=1, imported=[],
+                findings=[], open_blocking=[], axis_reports={}, by="human:test",
+                discovery=True)
+            self.assertIsNone(record)
+            self.assertTrue(any("protocol" in str(item) for item in problems))
+            # 带协议且 main_findings 为空即通过；富字段只作可选输入。
+            payload["protocol"] = review.MINIMAL_MAIN
             record, problems, semantic = review.validate_main_review(
                 payload, task_id="t1", round_no=1, imported=[],
                 findings=[], open_blocking=[], axis_reports={}, by="human:test",
@@ -67,6 +74,23 @@ class MinimalReviewProtocolTest(unittest.TestCase):
                 findings=[], open_blocking=[], axis_reports={}, by="human:test")
             self.assertIsNone(record)
             self.assertTrue(problems or semantic)
+
+    def test_main_review_protocol_only_and_unfilled_skeleton_rejected(self):
+        draft_like = {
+            "protocol": review.MINIMAL_MAIN, "task": "t1", "round": 1,
+            "verdict": "", "adopt": "",
+            "axes": {"range": {"conclusion": "", "basis": ""}},
+            "findings": [{"id": "b1", "check": "", "basis": ""}],
+        }
+        for payload in ({"protocol": review.MINIMAL_MAIN},
+                        {"protocol": review.MINIMAL_MAIN, "task": "t1", "round": 1},
+                        draft_like):
+            record, problems, semantic = review.validate_main_review(
+                payload, task_id="t1", round_no=1, imported=[],
+                findings=[], open_blocking=[], axis_reports={}, by="human:test",
+                form_tolerant=True)
+            self.assertIsNone(record)
+            self.assertTrue(problems, payload)
 
     def test_explicit_fail_without_blocking_is_rejected(self):
         payload = {"protocol": review.MINIMAL_MAIN, "task": "t1", "round": 1,
@@ -100,10 +124,6 @@ class MinimalReviewProtocolTest(unittest.TestCase):
             axis_reports={}, by="human:test")
         self.assertIsNone(record)
         self.assertTrue(problems or semantic)
-
-    def test_closure_needs_no_evidence_prefix(self):
-        self.assertEqual(review.verified_closure_problems([], {}, [], 1), [])
-
 
 if __name__ == "__main__":
     unittest.main()

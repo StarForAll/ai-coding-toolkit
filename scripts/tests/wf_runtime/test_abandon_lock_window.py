@@ -231,7 +231,7 @@ class AbandonResumeLockWindowTest(unittest.TestCase):
             acquired = {}
 
             def probe(root_arg, paths, message, moved_from=None, force_paths=None,
-                      expected_ids=None):
+                      expected_ids=None, task=None):
                 def take():
                     try:
                         with lock.acquire(root, holder_hint="other-session", timeout=1.0):

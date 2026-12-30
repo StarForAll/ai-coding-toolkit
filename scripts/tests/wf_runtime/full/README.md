@@ -47,7 +47,7 @@ scope 内 HOME 会让候选流程 f0 的 `task-check` 变成 `WF_CHECK_STALE`（
 - "普通 agent 只靠公开命令能不能把活干完"由 `scripts/tests/wf_acceptance/` 验收
   （不 import wflib、不补步骤、只走公开 CLI），见 `wf/acceptance-fixtures.md` §3.1。
 - 复跑方式：每个套件都要"新夹具 + 先跑 `f1_init.py`（建立基线/配置）"再跑自己；
-  共享夹具会被某些套件写入 `.trellis/` 等场景桩，之后 `task-new` 一律 `WF_FLOW_CONFLICT`。
+  共享夹具会被某些套件写入 `.trellis/` 等场景桩；Trellis 只作 `status` 只读线索，普通任务不再因此阻断。
   `r69_tests.py` 需要候选运行器下发的 `WF_RELEASE_REPO`（单跑会显式报错），属托管环境专用。
 - **不要与 `unittest` 全量并发跑本目录**：两边都用默认的 `~/.cache/wf-test-run` 与
   `/tmp/wf-fixtures`，并发时 `test_fixture_scope` / `test_template_cache` 会把对方刚写的条目

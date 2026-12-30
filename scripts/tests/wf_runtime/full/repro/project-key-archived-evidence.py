@@ -55,9 +55,9 @@ def check():
         if hasattr(module, "cmd_confirm_executor") or hasattr(module, "project_key_approved"):
             problems.append("确认链/批准链仍存在")
         E.select_local_executor(module, project, executable)
-        scope, value, error = module.resolve_candidate(project)
+        scope, value, _warning, error = module.resolve_runtime_executor(os.path.realpath(project))
         if error:
-            raise H.Precondition(f"resolve_candidate 失败：{error}")
+            raise H.Precondition(f"resolve_runtime_executor 失败：{error}")
         candidate, path_error = module.candidate_path(project, value)
         if path_error:
             raise H.Precondition(f"candidate_path 失败：{path_error}")

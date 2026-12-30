@@ -7392,6 +7392,10 @@ def cmd_task_check(ctx, args):
                 reviews["post_pass_adoptions"] = list(reviews.get("post_pass_adoptions") or []) + [entry]
                 adoption_record = entry
         inputs = {"task": task_id, "check": check["id"]}
+        _preserve_outer_action = (task.get("status") == "archived"
+                                  or _pending_operation(task) is not None)
+        _outer_action = copy.deepcopy(task.get("action")) if _preserve_outer_action else None
+        _outer_write_mark = copy.deepcopy(task.get("write_mark")) if _preserve_outer_action else None
         task, action = _start_task_action(ctx, path, task, "task.check", holder, inputs,
                                           ["scope_check", "resolve_verifications", "run_verifications",
                                            "internal_review", "write_check"])
@@ -7410,6 +7414,15 @@ def cmd_task_check(ctx, args):
                 task["knowledge"] = default_knowledge
         task = _finish_task_action(ctx, path, task, "task.check", holder, inputs, action,
                                               evidence_refs=[check["id"]])
+        if _preserve_outer_action and isinstance(_outer_action, dict):
+            # Check 是伴随动作：已归档待补记录组或外层 archive/stop/abandon 未完成时，
+            # 不能把外层动作身份覆盖成 task.check（否则归档记录续做/重入会认错操作）。
+            task["action"] = _outer_action
+            if _outer_write_mark is None:
+                task.pop("write_mark", None)
+            else:
+                task["write_mark"] = _outer_write_mark
+            task = save_task(ctx.root, path, task)
     if code:
         raise TaskError(code, dict(facts, check=check["id"]))
     next_hint = check_next_hint(task, check, ctx=ctx)
@@ -7726,15 +7739,42 @@ def cmd_task_attribute(ctx, args):
     if not task_id or not commit:
         raise TaskError("WF_USAGE_INVALID", {"reason": "task-attribute requires --task <id> --commit <oid>"})
     from . import cli as cli_mod
+    code, full = scope_mod.git(ctx.root, "rev-parse", "--verify", f"{commit}^{{commit}}")
+    if code != 0 or not str(full or "").strip():
+        raise TaskError("WF_HISTORY_UNRESOLVED", {"commit": commit, "reason": "commit not found"})
+    full = str(full).strip().lower()
+    if args.flag("--draft") and decision_path:
+        raise TaskError("WF_USAGE_INVALID", {"reason": "task-attribute --draft 与 --decision 不能同用"})
+    if args.flag("--draft"):
+        draft = [{"source": "TODO human:<来源>", "at": records.now_str(),
+                  "task": task_id, "commit": full,
+                  "subject": f"attribute {full} to {task_id}",
+                  "choice": "attributed",
+                  "reason": "TODO（人填写为什么把该提交归属/接受给本任务）"}]
+        out = args.value("--out")
+        written = None
+        if out:
+            written = write_draft_checked(ctx, task_id, out, draft, force=args.flag("--force"))
+        facts = {"draft": draft}
+        if written:
+            facts.update({"path": written, "written": written})
+            next_ = "归属草稿已写好；人填 source/reason（确认 choice=attributed）后用 `--decision` 重入"
+        else:
+            next_ = "草稿只打印不落盘；人填 source/reason 后用 `--decision` 重入，或加 `--out` 落盘"
+        return codes.result("WF_OK", facts=facts, next_=next_)
     if decision_path:
         decisions = cli_mod._load_decision(
             decision_path,
-            fields=("source", "at", "subject", "choice", "reason"))
-        decision = decisions[0] if decisions else {}
+            fields=("source", "at", "subject", "choice", "reason", "task", "commit"))
+        if len(decisions) != 1:
+            raise TaskError("WF_RECORD_INVALID", {
+                "reason": "task-attribute requires exactly one attribution decision",
+                "count": len(decisions)})
+        decision = decisions[0]
     else:
-        # 归属是 AI 可自决的事实面（机制稿 §4.2：按快照/提交/WIP 证据自己核实）：
-        # 无决定文件时按提交事实记一条 ai:* 来源；证据冲突才要人签。
+        # 无决定文件时按可核提交事实记 ai 归属；不能替代人对额外路径的显式接受。
         decision = {"source": "ai:task-attribute", "at": records.now_str(),
+                    "task": task_id, "commit": full,
                     "subject": f"attribute {commit} to {task_id}",
                     "choice": "attributed",
                     "reason": "按提交存在与 trailer/路径事实归属（无冲突）"}
@@ -7745,6 +7785,19 @@ def cmd_task_attribute(ctx, args):
                          "source": _source,
                          "exits": ["可核事实（trailer/提交路径）由当前会话以 ai:<来源> 记录；"
                                    "证据冲突或改变承诺时由人给 human:<来源>"]})
+    if not decisions_mod.accepts("task_attribute", decision.get("choice")):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "attribution decision choice must be attributed",
+            "choice": decision.get("choice"), "accepted": list(decisions_mod.domain("task_attribute")),
+            "exits": ["用 `task-attribute --draft` 取预填骨架；拒绝归属时不要提交归属决定"]})
+    if str(decision.get("task") or "") != str(task_id):
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "attribution decision task does not match --task",
+            "declared_task": decision.get("task"), "task": task_id})
+    if str(decision.get("commit") or "").strip().lower() != full:
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "attribution decision commit does not match --commit",
+            "declared_commit": decision.get("commit"), "commit": full})
     write_scope(ctx, task_id)
     with lock.acquire(ctx.root, holder_hint="task-attribute", scopes=[f"task:{task_id}", "attribution"]):
         _record, holder = action_holder(ctx)
@@ -7753,42 +7806,38 @@ def cmd_task_attribute(ctx, args):
         _recheck_dynamic_scope(ctx, task, task_id)
         if task.get("status") == "archived":
             raise TaskError("WF_BINDING_MISMATCH", {"reason": "attribution only for active tasks"})
-        code, _ = scope_mod.git(ctx.root, "cat-file", "-e", f"{commit}^{{commit}}")
-        if code != 0:
-            raise TaskError("WF_HISTORY_UNRESOLVED", {"commit": commit, "reason": "commit not found"})
-        # 归属决定按**完整提交号**记账：短前缀在核对时既可能误命中另一提交，也无法对长串做前缀比对
-        # （六轮复核 b.7）。这里把提交号归一为全长，读侧只做精确相等。
-        code, full = scope_mod.git(ctx.root, "rev-parse", "--verify", f"{commit}^{{commit}}")
-        if code == 0 and str(full or "").strip():
-            commit = str(full).strip()
-        message = scope_mod.commit_message(ctx.root, commit)
+        message = scope_mod.commit_message(ctx.root, full)
         trailer = scope_mod.commit_trailer_task(message)
         if trailer and trailer != task_id:
             raise TaskError("WF_SEMANTIC_DECISION", {"conflict": {"trailer": trailer, "requested": task_id}})
-        owner = attribution_owner(ctx.root, commit, exclude_task_id=task_id)
+        owner = attribution_owner(ctx.root, full, exclude_task_id=task_id)
         if owner:
-            # 设计稿 §4.2：一个提交至多归属一个任务。归属是跨任务事实，不能靠"再记一次"并存。
             raise TaskError("WF_SEMANTIC_DECISION", {
                 "reason": "commit already attributed to another task",
-                "commit": commit, "owner_task": owner["task"], "owner_dir": owner["dir"],
+                "commit": full, "owner_task": owner["task"], "owner_dir": owner["dir"],
                 "exits": [
                     "先由人确认这个提交的唯一归属；对现有归属任务做受控修正（repair 预览）后再重试",
                     "不要用两次 task-attribute 让同一提交进入两个任务的交付面",
                 ]})
         attribution = task.setdefault("attribution", {"decisions": [], "inherited": []})
         attribution.setdefault("decisions", []).append({
-            "commit": commit, "decision": "attributed",
+            "commit": full, "decision": decision.get("choice"),
             "source": decision.get("source"), "at": decision.get("at"),
             "subject": decision.get("subject"), "reason": decision.get("reason"),
         })
-        inputs = {"task": task_id, "commit": commit}
-        task, action = _start_task_action(ctx, path, task, "task.attribute", holder, inputs, ["record"])
-        task = _finish_task_action(ctx, path, task, "task.attribute", holder, inputs, action,
-                                              evidence_refs=[commit])
+        if _pending_operation(task) is not None:
+            # 归属是伴随事实：未完成外层操作（archive/stop/abandon）的 action 快照必须保持，
+            # 不能因一次归属登记把归档动作身份覆盖成 task.attribute。
+            task = save_task(ctx.root, path, task)
+        else:
+            inputs = {"task": task_id, "commit": full}
+            task, action = _start_task_action(ctx, path, task, "task.attribute", holder, inputs, ["record"])
+            task = _finish_task_action(ctx, path, task, "task.attribute", holder, inputs, action,
+                                       evidence_refs=[full])
     return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                         position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                         next_="归属已登记：重跑 `wf task-check` 让本次归属进入检查面",
-                        facts={"commit": commit, "paths": scope.commit_paths(ctx.root, commit),
+                        facts={"commit": full, "paths": scope.commit_paths(ctx.root, full),
                                })
 
 
@@ -7815,6 +7864,8 @@ def _abandon_resume(ctx, task_id, lock_handle):
     _resume_command = f"task-abandon --task {task_id}"
     # 先核已结案/不可核实：已入库的记录不得因为续做而补写身份（那会让记录重新变脏）。
     _settlement = settlement_facts(ctx.root, task)
+    if _settlement.get("violation"):
+        raise _commit_violation_error(_settlement.get("violation"), task_id)
     if _settlement.get("settled"):
         _facts = {"terminal": "abnormal", "record_persisted": True,
                   "note": "放弃已结案，无需重复"}
@@ -7847,25 +7898,41 @@ def _abandon_resume(ctx, task_id, lock_handle):
     from . import lock as lock_mod
 
     moved_from = _moved_from(ctx.root, old_rel) or task.get("moved_from")
+    task = _bind_task_record_digest(ctx.root, directory, task)
     # 记录组提交的固定清单与内容身份（提交前固定、提交后按真实提交树核对）
     record_expected = record_group_commit_ids(ctx.root, record_rel, old_rel=moved_from)
     force_record_paths = _fixed_group_force_paths(record_rel, record_expected)
     message = f"wf: abandon {task_id}\n\nwf-task: {task_id}"
+    _record_blob = record_expected.get(f"{record_rel}/task.json")
+    if isinstance(_record_blob, str) and _record_blob:
+        message += f"\nwf-task-record: {_record_blob}"
     try:
         lock_mod.outside(
             lock_handle, ctx.root,
             lambda: _commit_paths(ctx.root, [record_rel], message,
                                   moved_from=moved_from, force_paths=force_record_paths,
-                                  expected_ids=record_expected),
+                                  expected_ids=record_expected, task=task_id),
             holder_hint="task-abandon")
     except TaskError as exc:
         _facts = dict(getattr(exc, "facts", None) or {})
         if exc.code not in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"):
             raise
-        raise _commit_stage_failure(
+        _violated = bool(_facts.get("changed") or _facts.get("extra"))
+        _index_pending = (_facts.get("index_error") is not None
+                          or _facts.get("index_sync_pending"))
+        _err = _commit_stage_failure(
             exc, stage="abandon.record", task_id=task_id,
-            retry=(f"恢复固定记录内容后重入 `{_resume_command}`"
-                   f"（沿用同一决定文件）续做记录组提交")) from exc
+            retry=("存在未处置的越权/改写提交：先按出口由人处置，处置前不要重入放弃"
+                   if _violated else
+                   ("本次提交已落地，但真实索引同步待办未收口：保留/自行提交你的独立暂存，"
+                    "不要对这些路径执行 `git reset`；核对 facts.paths 后重入同一命令"
+                    if _index_pending else
+                    (f"恢复固定记录内容后重入 `{_resume_command}`"
+                     f"（沿用同一决定文件）续做记录组提交"))))
+        if _violated:
+            _err.facts["violation"] = True
+            _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+        raise _err from exc
     if not _record_committed(ctx.root, record_rel):
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"record": record_rel, "reason": "归档记录尚未进入提交",
@@ -8083,7 +8150,12 @@ def cmd_task_abandon(ctx, args):
         # 不得把全工作树（含他会话在途记录/交付）摆成人必须处置的对象。
         preview = _abandon_preview(ctx, task)
         uncommitted = list(preview.get("uncommitted") or [])
+        violation_committed = list(preview.get("violation_committed") or [])
         commit_contents = delivery_blob_ids(ctx.root, uncommitted)
+        if violation_committed:
+            commit_contents.update({
+                path: ident for path, ident in head_delivery_ids(ctx.root, violation_committed).items()
+                if isinstance(ident, str)})
         # 逐路径去向骨架带**预览内容身份**（集合级 preview_digest + 每条 object_digest）：
         # 人只填 action/reason；正式入口核这份身份，而不是按执行时的工作树重新生成。
         disposition = preview_delivery_draft("task.abandon", task_id, commit_contents)
@@ -8092,7 +8164,7 @@ def cmd_task_abandon(ctx, args):
         return _decision_draft_result(
             ctx, task_id, decision, command="task-abandon",
             out=args.value("--out"), force=args.flag("--force"),
-            formal_extra=["--disposition", "<文件>"] if uncommitted else None,
+            formal_extra=(["--disposition", "<文件>"] if (uncommitted or violation_committed) else None),
             blocker=_draft_blocker,
             extra_facts={"disposition_draft": disposition,
                          "commit_contents": commit_contents,
@@ -8181,15 +8253,6 @@ def cmd_task_abandon(ctx, args):
             raise TaskError("WF_PATH_INVALID", {"reason": "disposition file missing"})
         disposition = loaded
     _abandon_pre = load_task(ctx.root, task_id)
-    if isinstance(_abandon_pre, dict) and _abandon_pre.get("status") != "archived":
-        _pre_rework_children = _active_rework_children(ctx.root, task_id)
-        if _pre_rework_children:
-            _pre_rework_cmd = rework_recovery_command(_abandon_pre)
-            raise TaskError("WF_ACTION_INCOMPLETE", {
-                "reason": "task has an unfinished rework child; dispose rework before abandoning",
-                "task": task_id, "rework": [item.get("id") for item in _pre_rework_children],
-                "exits": [_pre_rework_cmd, f"status --task {task_id}", "inspect"]},
-                next_=_pre_rework_cmd)
     write_scope(ctx, task_id, resume=("task.abandon",))
     with lock.acquire(ctx.root, holder_hint="task-abandon", scopes=[f"task:{task_id}"]) as abandon_lock:
         pending_resume = load_task(ctx.root, task_id)
@@ -8204,14 +8267,6 @@ def cmd_task_abandon(ctx, args):
         if task.get("status") == "archived":
             raise TaskError("WF_BINDING_MISMATCH", {"reason": "task archived"})
         _recheck_instance_state(ctx, task_id, stage="task-abandon.lock")
-        _abandon_rework_children = _active_rework_children(ctx.root, task_id)
-        if _abandon_rework_children:
-            _abandon_rework_cmd = rework_recovery_command(task)
-            raise TaskError("WF_ACTION_INCOMPLETE", {
-                "reason": "task has an unfinished rework child; dispose rework before abandoning",
-                "task": task_id, "rework": [item.get("id") for item in _abandon_rework_children],
-                "exits": [_abandon_rework_cmd, f"status --task {task_id}", "inspect"]},
-                next_=_abandon_rework_cmd)
         payload, abandon_lock = _apply_abandon(ctx, task_id, task, path, decisions,
                                                disposition, holder, abandon_lock)
         return payload
@@ -8851,6 +8906,15 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     from . import lock as lock_mod
     from . import paths as paths_mod
 
+    task, _cleared_v = _clear_disposed_plan_violations(ctx.root, task)
+    if _cleared_v:
+        task = save_task(ctx.root, path, task)
+    disposition, changes = _normalize_abandon_disposition(ctx, task_id, disposition)
+    _abandon_violation = commit_violation_facts(ctx.root, task)
+    if _abandon_violation:
+        if not _abandon_violation_accepted(ctx, task, _abandon_violation, disposition,
+                                           operation=operation):
+            raise _commit_violation_error(_abandon_violation, task_id)
     # 主决定必须唯一绑定当前任务；不能拿任务 A 的放弃决定操作任务 B。
     if decisions and not decisions_mod.decision_binds_task(decisions[0], task_id):
         raise TaskError("WF_RECORD_INVALID", {
@@ -8863,9 +8927,7 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                       f"重新运行 `task-abandon --task {task_id} --draft` 取得预填好的决定"],
         }, next_="决定的 `task` 缺失或不属于当前任务：用当前任务的 --draft 重出决定")
     preview = _abandon_preview(ctx, task)
-    # 输入形态归一与逐路径去向校验（路径表示先规范成仓库相对形式，冲突/缺失去向在
-    # 首个写入与提交之前拒绝）。
-    disposition, changes = _normalize_abandon_disposition(ctx, task_id, disposition)
+    # 输入形态已在违规处置前归一；此处只保留预览结果（冲突/缺失去向在首个写入前拒绝）。
     # 空处置（工作树干净 / 无必须处置项）应放行，而不是卡在预览态：
     # 「没给处置」与「处置为空」是两回事，前者要预览、后者是有效结论。
     needs_disposition = bool(preview.get("uncommitted")) or bool(preview.get("required_disposition_for"))
@@ -9041,25 +9103,54 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
                 lambda: _commit_paths(ctx.root, fixed_changes,
                                       f"wf: abandon {task_id}\n\nwf-task: {task_id}"
                                       f"{_chain_trailer(task)}",
-                                      expected_ids=changes_expected),
+                                      expected_ids=changes_expected, task=task_id),
                 holder_hint="task-abandon")
         except TaskError as exc:
             _facts = dict(getattr(exc, "facts", None) or {})
             if exc.code not in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"):
                 raise
-            raise _commit_stage_failure(
+            _violated = bool(_facts.get("changed") or _facts.get("extra"))
+            _index_pending = (_facts.get("index_error") is not None
+                              or _facts.get("index_sync_pending"))
+            if _violated:
+                _record_commit_violation(task, "changes", exc)
+                save_task(ctx.root, path, task)
+            elif _index_pending and _facts.get("commit"):
+                task, _recorded_commit = _record_plan_segment_commit(
+                    task, "changes", _facts.get("commit"))
+                if _recorded_commit:
+                    save_task(ctx.root, path, task)
+            _err = _commit_stage_failure(
                 exc, stage="abandon.changes", task_id=task_id,
-                retry=(f"恢复首次固定时核过的那份原字节后重入 "
-                       f"`task-abandon --task {task_id}`（沿用同一决定与处置文件）；"
-                       f"如内容确实要变，由人给出新的决定")) from exc
+                retry=("存在未处置的越权/改写提交：先按出口由人处置，处置前不要重入放弃"
+                       if _violated else
+                       ("本次提交已落地，但真实索引同步待办未收口：保留/自行提交你的独立暂存，"
+                        "不要对这些路径执行 `git reset`；核对 facts.paths 后重入同一命令"
+                        if _index_pending else
+                        (f"恢复首次固定时核过的那份原字节后重入 "
+                         f"`task-abandon --task {task_id}`（沿用同一决定与处置文件）；"
+                         f"如内容确实要变，由人给出新的决定"))))
+            if _violated:
+                _err.facts["violation"] = True
+                _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+            raise _err from exc
         task = _reload_after_git(ctx, task_id, path, task.get("revision"))
+        _changes_head = (changes_commit or {}).get("head")
+        task, _recorded_commit = _record_plan_segment_commit(
+            task, "changes", _changes_head)
+        if _recorded_commit:
+            save_task(ctx.root, path, task)
         _recheck_instance_state(ctx, task_id, allow_cursor=True,
                                 allow_closing=True, stage="abandon.commit")
     elif fixed_changes and changes_landed:
+        _changes_detail_now = _plan_landed_since_head_detail(
+            ctx.root, plan, "changes", task_id, task=task)
         changes_commit = {
             "committed": True, "already_clean": True,
             "paths": sorted(changes_expected), "committed_now": [],
-            "satisfied": sorted(changes_expected), "head": actions.head_of(ctx.root),
+            "satisfied": sorted(changes_expected),
+            "head": (_changes_detail_now.get("commit")
+                     or actions.head_of(ctx.root)),
         }
     # 设计稿 §5.6：放弃可「保留现状」并记录风险——retain 是合法去向，不再要求
     # 提交/反向修正/承接才放行（2026-11-30 盲审 16-①-2）。
@@ -9111,27 +9202,43 @@ def _apply_abandon(ctx, task_id, task, path, decisions, disposition, holder, loc
     task = records.load_json(os.path.join(destination, "task.json"))
     record_rel = os.path.relpath(destination, str(ctx.root)).replace(os.sep, "/")
     moved_from = _moved_from(ctx.root, old_rel) or task.get("moved_from")
+    task = _bind_task_record_digest(ctx.root, destination, task)
     record_expected = record_group_commit_ids(ctx.root, record_rel, old_rel=moved_from)
     force_record_paths = _fixed_group_force_paths(record_rel, record_expected)
     record_message = f"wf: abandon {task_id}\n\nwf-task: {task_id}"
+    _record_blob = record_expected.get(f"{record_rel}/task.json")
+    if isinstance(_record_blob, str) and _record_blob:
+        record_message += f"\nwf-task-record: {_record_blob}"
     # 记录组提交同样是 git 子进程（可能含 hook/签名）：锁外执行，回锁后只做只读核对。
     try:
         lock_mod.outside(
             lock_handle, ctx.root,
             lambda: _commit_paths(ctx.root, [record_rel], record_message,
                                   moved_from=moved_from, force_paths=force_record_paths,
-                                  expected_ids=record_expected),
+                                  expected_ids=record_expected, task=task_id),
             holder_hint="task-abandon")
     except TaskError as exc:
         _facts = dict(getattr(exc, "facts", None) or {})
         if exc.code not in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"):
             raise
-        raise _commit_stage_failure(
+        _violated = bool(_facts.get("changed") or _facts.get("extra"))
+        _index_pending = (_facts.get("index_error") is not None
+                          or _facts.get("index_sync_pending"))
+        _err = _commit_stage_failure(
             exc, stage="abandon.record", task_id=task_id,
             committed=changes_commit,
-            retry=(f"对象已异常归档、改动去向段已落地：恢复固定记录内容后重入 "
-                   f"`task-abandon --task {task_id}`（沿用同一决定文件）续做记录组提交"
-                   f"（不重复处置/提交）")) from exc
+            retry=("存在未处置的越权/改写提交：先按出口由人处置，处置前不要重入放弃"
+                   if _violated else
+                   ("本次提交已落地，但真实索引同步待办未收口：保留/自行提交你的独立暂存，"
+                    "不要对这些路径执行 `git reset`；核对 facts.paths 后重入同一命令"
+                    if _index_pending else
+                    (f"对象已异常归档、改动去向段已落地：恢复固定记录内容后重入 "
+                     f"`task-abandon --task {task_id}`（沿用同一决定文件）续做记录组提交"
+                     f"（不重复处置/提交）"))))
+        if _violated:
+            _err.facts["violation"] = True
+            _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+        raise _err from exc
     if not _record_committed(ctx.root, record_rel):
         raise TaskError("WF_PERSISTENCE_FAILED",
                         {"record": record_rel, "reason": "归档记录尚未进入提交",
@@ -9160,16 +9267,18 @@ def _abandon_preview(ctx, task):
             downstream.append(other.get("id"))
         if other.get("rework_of") == task.get("id") and other.get("status") != "archived":
             unfinished_rework.append(other.get("id"))
+    violation_committed = pending_violation_changed_paths(ctx.root, task, "task.abandon")
     return {
         "task": {"id": task.get("id"), "status": task.get("status"), "phase": task.get("phase"),
                  "terminal": task.get("terminal")},
         "uncommitted": uncommitted,
+        "violation_committed": violation_committed,
         "shared_missing_references": shared_structure_missing_references(
             ctx, uncommitted, task.get("id")),
         "attributed_paths": attributed,
         "downstream": sorted(downstream),
         "unfinished_rework": sorted(unfinished_rework),
-        "required_disposition_for": uncommitted,
+        "required_disposition_for": sorted(set(uncommitted) | set(violation_committed)),
     }
 
 
@@ -9784,6 +9893,472 @@ def _pending_instance_snapshot(root, task):
         return None
 
 
+
+def _git_commit_paths(root, sha):
+    git = _git_runner(root)
+    shown = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
+    return [item for item in (shown.stdout or "").split("\0") if item.strip()]
+
+
+def _git_commit_parent(root, sha):
+    git = _git_runner(root)
+    parts = git("rev-list", "--parents", "-n", "1", sha).stdout.split()
+    return parts[1] if len(parts) > 1 else None
+
+
+def _git_is_ancestor(root, sha):
+    if not sha:
+        return False
+    return subprocess.run(["git", "merge-base", "--is-ancestor", str(sha), "HEAD"],
+                          cwd=str(root), capture_output=True, check=False).returncode == 0
+
+
+def _tree_id_at(root, commit, path):
+    entry = _tree_entries(str(root), commit).get(path)
+    return f"{entry[0]}:{entry[1]}" if entry else None
+
+
+def _violation_pending_paths(root, task, violation):
+    """把已发现的 changed/extra 过滤为**当前 HEAD 仍未处置**的部分。
+
+    - 提交不在当前历史（被 reset/改写掉）→ 不再成立；
+    - changed 路径在 HEAD 的内容身份已回到授权身份 → 已恢复；
+    - extra 路径在 HEAD 的改动已回到该提交父提交的状态 → 已回退；
+    - 已明确归属到本任务的额外提交（人的 `task-attribute` 决定）→ 接受 extra。
+    """
+    commit = violation.get("commit")
+    if not commit or not _git_is_ancestor(root, commit):
+        return None
+    changed = list(violation.get("changed") or [])
+    extra = list(violation.get("extra") or [])
+    expected = violation.get("expected") if isinstance(violation.get("expected"), dict) else {}
+    head = scope.head(root)
+    if not head:
+        return None
+    head_tree = _tree_entries(str(root), head)
+    pending_changed = []
+    for path in changed:
+        want = expected.get(path)
+        entry = head_tree.get(path)
+        actual = f"{entry[0]}:{entry[1]}" if entry else None
+        if want is None or actual != want:
+            pending_changed.append(path)
+    parent = _git_commit_parent(root, commit)
+    parent_tree = _tree_entries(str(root), parent) if parent else {}
+    attributed = set()
+    if extra:
+        # 人的显式归属决定（task-attribute，human 来源）可以接受该提交的额外路径；
+        # 不把另一任务尚未提交的路径静默算成本任务交付——必须由人显式登记。
+        for entry in ((task or {}).get("attribution") or {}).get("decisions") or []:
+            if not isinstance(entry, dict) or str(entry.get("commit")) != str(commit):
+                continue
+            if (str(entry.get("source") or "").startswith("human")
+                    and entry.get("decision") == "attributed"):
+                attributed.add(commit)
+        if commit in attributed:
+            extra = []
+    pending_extra = []
+    for path in extra:
+        head_entry = head_tree.get(path)
+        parent_entry = parent_tree.get(path)
+        head_id = f"{head_entry[0]}:{head_entry[1]}" if head_entry else None
+        parent_id = f"{parent_entry[0]}:{parent_entry[1]}" if parent_entry else None
+        if head_id != parent_id:
+            pending_extra.append(path)
+    if not pending_changed and not pending_extra:
+        return None
+    out = dict(violation)
+    out["changed"] = sorted(set(pending_changed))
+    out["extra"] = sorted(set(pending_extra))
+    out["paths"] = sorted(set(out["changed"]) | set(out["extra"]))
+    out["commit"] = commit
+    out["head"] = head
+    return out
+
+
+def pending_violation_changed_paths(root, task, operation):
+    """当前未完成操作里已直接发现、仍可通过新决定确认的改写路径（仅 changed，无 extra）。"""
+    pending = _pending_operation(task)
+    if pending is None or pending.get("operation") != operation:
+        return []
+    stage = {"session.stop": "commit", "task.abandon": "changes",
+             "task.archive": "business"}.get(operation)
+    segment = ((pending.get("plan") or {}).get("segments") or {}).get(stage) or {}
+    violation = segment.get("violation") if isinstance(segment, dict) else None
+    if not isinstance(violation, dict) or violation.get("extra"):
+        return []
+    paths = [str(item) for item in violation.get("changed") or [] if str(item)]
+    head_ids = head_delivery_ids(root, paths)
+    return sorted(path for path in paths if isinstance(head_ids.get(path), str))
+
+
+def _stop_violation_accepted(ctx, task, violation, decisions):
+    """新的 stop 决定是否已按当前 HEAD 内容确认被改写的提交路径。"""
+    changed = sorted(str(item) for item in (violation or {}).get("changed") or [] if str(item))
+    if (not violation or violation.get("extra") or not changed
+            or not isinstance(decisions, list)):
+        return False
+    head_ids = head_delivery_ids(ctx.root, changed)
+    if any(not isinstance(head_ids.get(path), str) for path in changed):
+        return False
+    commit_entries = [entry for entry in decisions
+                      if isinstance(entry, dict) and entry.get("choice") == "commit"]
+    if not commit_entries:
+        return False
+    contents = {}
+    for entry in commit_entries:
+        for path in subject_paths(entry.get("subject")):
+            if path in changed:
+                contents[path] = head_ids[path]
+            else:
+                contents[path] = delivery_blob_ids(ctx.root, [path]).get(path)
+    if not set(changed) <= set(contents):
+        return False
+    try:
+        _verify_delivery_grants("session.stop", task.get("id"), commit_entries, contents)
+    except TaskError:
+        return False
+    return True
+
+
+def _abandon_violation_accepted(ctx, task, violation, disposition, operation="task.abandon"):
+    """新的 abandon disposition 是否已按当前 HEAD 内容确认被改写的提交路径。"""
+    changed = sorted(str(item) for item in (violation or {}).get("changed") or [] if str(item))
+    if (not violation or violation.get("extra") or not changed
+            or not isinstance(disposition, dict)):
+        return False
+    contents = disposition.get("contents")
+    if not isinstance(contents, dict):
+        return False
+    head_ids = head_delivery_ids(ctx.root, changed)
+    if any(not isinstance(head_ids.get(path), str) or contents.get(path) != head_ids[path]
+           for path in changed):
+        return False
+    try:
+        if (disposition.get("preview_digest")
+                != preview_contents_digest(operation, task.get("id"), contents)):
+            return False
+    except Exception:      # noqa: BLE001 — 形状异常按未接受处理，后续正常校验会报错
+        return False
+    changes = disposition.get("changes")
+    if not isinstance(changes, list):
+        return False
+    for path in changed:
+        matched = [item for item in changes
+                   if isinstance(item, dict)
+                   and _abandon_object_matches(ctx.root, item.get("path") or item.get("object"),
+                                               path, changed)]
+        if not matched or str(matched[0].get("action") or "") != "commit":
+            return False
+    return True
+
+
+_TASK_RECORD_STABLE_IDENTITY_KEYS = (
+    "id", "kind", "title", "status", "terminal", "archived_at", "moved_from",
+)
+
+
+def _task_record_canonical_digest(record):
+    """任务主记录的稳定终态身份摘要（不随记录段续做簿记/决定字段变化而自更新）。
+
+    完整字节保真由提交树与提交前 `record_group_commit_ids` 的 `mode:blob` 核对；
+    跨克隆读取侧另要求提交内 task.json 字节严格等于规范序列化（防追加换行/格式改写），
+    并用本摘要核对核心终态身份字段未被改写。
+    """
+    projected = {key: record.get(key) for key in _TASK_RECORD_STABLE_IDENTITY_KEYS}
+    return "sha256:" + hashlib.sha256(records.dumps(projected).encode("utf-8")).hexdigest()
+
+
+def _bind_task_record_digest(root, directory, task):
+    """首次记录段提交前写入主记录稳定身份摘要（幂等且不额外递增 revision）。
+
+    后续记录组续做若摘要已存在则不重写 task.json：父实例 `closing.objects` 可能已固定
+    该文件的精确字节摘要，续做阶段不得因簿记字段重写使快照失效。记录提交按记录路径在
+    HEAD 历史中定位，不存易失的父提交锚点（其他提交介入后仍可核对实际记录提交）。
+    """
+    target = os.path.join(directory, "task.json")
+    # 先清除工作树主记录的格式层污染（如失败 hook 残留的尾部换行），不改字段值/摘要。
+    with open(target, "rb") as handle:
+        raw = handle.read()
+    if raw != records.dumps(task).encode("utf-8"):
+        records.write_json(target, task)
+    if task.get("archive_record_task_digest"):
+        return records.load_json(target)
+    task["archive_record_task_digest"] = _task_record_canonical_digest(task)
+    if records.load_json(target) != task:
+        records.write_json(target, task)
+    return records.load_json(target)
+
+
+def _git_blob_bytes(root, commit, path):
+    proc = subprocess.run(["git", "cat-file", "blob", f"{commit}:{path}"],
+                          cwd=str(root), capture_output=True, check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _task_record_blob_matches(root, commit, path):
+    raw = _git_blob_bytes(root, commit, path)
+    if raw is None:
+        return False
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    if raw != records.dumps(parsed).encode("utf-8"):
+        return False
+    stored = parsed.get("archive_record_task_digest")
+    return isinstance(stored, str) and stored == _task_record_canonical_digest(parsed)
+
+
+def _shallow_boundaries(root):
+    proc = subprocess.run(
+        ["git", "rev-parse", "--git-path", "shallow"],
+        cwd=str(root), capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return set()
+    path = (proc.stdout or "").strip()
+    if not path:
+        return set()
+    if not os.path.isabs(path):
+        path = os.path.join(str(root), path)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return {line.strip() for line in handle if line.strip()}
+    except OSError:
+        return set()
+
+
+def _commits_touching(root, path):
+    proc = subprocess.run(
+        ["git", "rev-list", "--full-history", "HEAD", "--", path],
+        cwd=str(root), capture_output=True, text=True, check=False)
+    return (proc.stdout or "").split() if proc.returncode == 0 else []
+
+
+def _commit_trailer(root, sha, key):
+    message = scope.commit_message(root, sha)
+    for line in (message or "").splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith(key.lower() + ":"):
+            return stripped.split(":", 1)[1].strip()
+    return None
+
+
+def _path_restored_after(root, sha, path, expected_identity=None, record_file=None,
+                        *, expect_absent=False):
+    """候选提交之后是否有提交把该路径真实恢复到原身份（不是仅“再次被修改”）。"""
+    proc = subprocess.run(
+        ["git", "rev-list", f"{sha}..HEAD", "--", path],
+        cwd=str(root), capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return False
+    for later in (proc.stdout or "").split():
+        if expect_absent:
+            if _tree_id_at(root, later, path) is None:
+                return True
+        elif expected_identity is not None:
+            if _tree_id_at(root, later, path) == expected_identity:
+                return True
+        elif record_file and path == record_file:
+            if _task_record_blob_matches(root, later, record_file):
+                return True
+    return False
+
+
+def _task_record_commit_violation(root, task):
+    """按记录路径核对 HEAD 历史中的记录提交，派生仍未处置的越权/改写。
+
+    不依赖提交标题、trailer 或固定父锚点：其他提交介入后再续做的记录提交仍在 HEAD
+    历史里，按 `record_rel/task.json` 的历史逐笔核对即可；某条违规路径若在候选提交之后
+    又被后续提交改动（人恢复原字节/回退或新的干净记录提交覆盖），该路径不再阻断，避免
+    处置后复活。主记录自身另核规范字节与稳定终态身份摘要。
+    """
+    if not isinstance(task, dict) or task.get("status") != "archived":
+        return None
+    task_id = task.get("id")
+    directory = task_dir(root, task_id) if task_id else None
+    if not directory or not task.get("archive_record_task_digest"):
+        return None
+    record_rel = os.path.relpath(directory, str(root)).replace(os.sep, "/")
+    record_file = f"{record_rel}/task.json"
+    record_files = task.get("archive_record_files")
+    record_files = record_files if isinstance(record_files, dict) else {}
+    expected_ids = {f"{record_rel}/{rel}": ident for rel, ident in record_files.items()
+                    if rel != "task.json" and isinstance(ident, str) and ident}
+    moved_from = task.get("moved_from")
+    boundaries = _shallow_boundaries(root)
+    for sha in _commits_touching(root, record_file):
+        if sha in boundaries:
+            # 浅历史边界提交的父不可达：不能把整棵树当成该提交新增路径判越权。
+            continue
+        paths = _git_commit_paths(root, sha)
+        changed = sorted(path for path, want in expected_ids.items()
+                         if _tree_id_at(root, sha, path) != want)
+        expected_task = _commit_trailer(root, sha, "wf-task-record")
+        if expected_task:
+            if _tree_id_at(root, sha, record_file) != expected_task:
+                changed.append(record_file)
+        elif not _task_record_blob_matches(root, sha, record_file):
+            changed.append(record_file)
+        changed = sorted(set(changed))
+        allowed = set(expected_ids) | {record_file}
+        if moved_from:
+            prefix = str(moved_from).rstrip("/") + "/"
+            allowed.update(path for path in paths if path.startswith(prefix))
+        extra = sorted(path for path in paths if path not in allowed)
+        parent_sha = _git_commit_parent(root, sha)
+        parent_tree = _tree_entries(str(root), parent_sha) if parent_sha else {}
+        pending_changed = []
+        for path in changed:
+            if path == record_file:
+                want = expected_task
+            else:
+                want = expected_ids.get(path)
+            if not _path_restored_after(root, sha, path, expected_identity=want,
+                                        record_file=record_file):
+                pending_changed.append(path)
+        pending_extra = []
+        for path in extra:
+            entry = parent_tree.get(path)
+            parent_id = f"{entry[0]}:{entry[1]}" if entry else None
+            if parent_id is None:
+                restored = _path_restored_after(root, sha, path, expect_absent=True)
+            else:
+                restored = _path_restored_after(root, sha, path, expected_identity=parent_id)
+            if not restored:
+                pending_extra.append(path)
+        if not pending_changed and not pending_extra:
+            continue
+        return {"commit": sha, "head": scope.head(root),
+                "changed": pending_changed, "extra": pending_extra,
+                "paths": sorted(set(pending_changed) | set(pending_extra)),
+                "authorized": [record_rel],
+                "expected": {path: expected_ids.get(path) for path in pending_changed},
+                "operation": (task.get("action") or {}).get("kind") or "task.archive",
+                "stage": "record",
+                "reason": ("commit content does not match the precheck content"
+                           if pending_changed else
+                           "commit contains paths outside the authorized set")}
+    return None
+
+
+def commit_violation_facts(root, task):
+    """未处置的提交越权/改写事实（唯一投影；`status`/`ready`/各续做入口共用）。
+
+    在途操作读 `pending_operation.plan.segments.<段>.violation` 的已持久化最小事实；
+    计划清理后按记录路径核对 HEAD 历史中的记录提交（后续提交已覆盖的路径不再阻断）。
+    """
+    if not isinstance(task, dict) or not os.path.isdir(str(root)):
+        return None
+    pending = _pending_operation(task)
+    if pending is not None:
+        plan = pending.get("plan") or {}
+        for stage, segment in (plan.get("segments") or {}).items():
+            if not isinstance(segment, dict):
+                continue
+            violation = segment.get("violation")
+            if not isinstance(violation, dict):
+                continue
+            pending_facts = _violation_pending_paths(root, task, violation)
+            if pending_facts:
+                pending_facts = dict(pending_facts, operation=pending.get("operation"),
+                                     stage=stage)
+                return pending_facts
+    return _task_record_commit_violation(root, task)
+
+
+def _clear_disposed_plan_violations(root, task):
+    """写入口确认当前 HEAD 已处置后，清除计划里的已解决违规事实并持久化。"""
+    pending = _pending_operation(task)
+    if pending is None or not isinstance(pending.get("plan"), dict):
+        return task, False
+    changed = False
+    plan = pending["plan"]
+    for segment in (plan.get("segments") or {}).values():
+        if not isinstance(segment, dict):
+            continue
+        violation = segment.get("violation")
+        if isinstance(violation, dict) and _violation_pending_paths(root, task, violation) is None:
+            segment.pop("violation", None)
+            changed = True
+    if changed:
+        task["pending_operation"] = pending
+    return task, changed
+
+
+def _record_commit_violation(task, stage, exc):
+    """把已发生的 changed/extra 写入既有未完成操作计划（最小事实）。"""
+    facts = dict(getattr(exc, "facts", None) or {})
+    if not (facts.get("changed") or facts.get("extra")):
+        return task
+    pending = _pending_operation(task)
+    if pending is None or not isinstance(pending.get("plan"), dict):
+        return task
+    plan = pending["plan"]
+    segment = (plan.get("segments") or {}).setdefault(stage, {})
+    if not isinstance(segment, dict):
+        segment = {}
+        plan.setdefault("segments", {})[stage] = segment
+    segment["violation"] = {
+        "commit": facts.get("commit"),
+        "head": facts.get("head"),
+        "changed": list(facts.get("changed") or []),
+        "extra": list(facts.get("extra") or []),
+        "authorized": list(facts.get("authorized") or []),
+        "expected": dict(facts.get("expected") or {}),
+        "reason": facts.get("reason"),
+    }
+    task["pending_operation"] = pending
+    return task
+
+
+def _commit_violation_error(violation, task_id=None):
+    changed = list((violation or {}).get("changed") or [])
+    extra = list((violation or {}).get("extra") or [])
+    code = "WF_PERSISTENCE_FAILED" if changed else "WF_COMMIT_NOT_AUTHORIZED"
+    facts = dict(violation or {})
+    stage = str((violation or {}).get("stage") or "")
+    operation = str((violation or {}).get("operation") or "")
+    if stage == "record":
+        exits = [
+            "这次记录提交已在 HEAD，未自动回滚；先由人回退该记录提交，或提交恢复原记录字节后"
+            "重入原操作（archive / task-abandon）续做记录组",
+            "记录段失败时任务已归档，不接受 task-attribute 归属；不要改走正常归档或新建对象",
+            "不接受：恢复原字节或回退该提交（框架不自动 reset/clean/stash）",
+        ]
+    else:
+        exits = [
+            "这次提交已在 HEAD，未自动回滚；先由人处置该提交（恢复原字节、回退该提交，"
+            "或显式接受变更/额外路径），处置前不得正常完成",
+            "不接受：由人回退该提交或恢复原字节（框架不自动 reset/clean/stash）",
+        ]
+        if changed:
+            if operation == "session.stop":
+                exits.append("接受改写后的内容：重跑 task-check，重新 `stop --draft` 按当前 HEAD "
+                             "内容确认后重入 stop（保持收工/暂停意图）")
+            elif operation == "task.abandon":
+                exits.append("接受改写后的内容：重跑 task-check，重新 `task-abandon --draft` "
+                             "按当前 HEAD 内容确认去向与内容后重入（保持异常归档意图）")
+            else:
+                exits.append("接受改写后的内容：重跑 task-check，按当前内容重新出 archive 草稿/确认后重入")
+        if extra:
+            exits.append("接受额外路径：先 `task-attribute --task <id> --commit <提交> --draft` 取骨架，"
+                         "由人填 source/reason 后 `--decision` 登记归属（choice 必须为 attributed；"
+                         "仅活动任务；记录段已归档不支持此通道）")
+    facts.update({
+        "task": task_id,
+        "violation": True,
+        "changed": changed,
+        "extra": extra,
+        "paths": sorted(set(changed) | set(extra)),
+        "commit_violation": dict(violation or {}),
+        "exits": exits,
+    })
+    return TaskError(code, facts, next_="存在未处置的越权/改写提交：先按出口由人处置，再重入")
+
+
 def pending_operation_projection(root, task):
     """未完成业务操作的只读投影（阶段由真实 HEAD 副作用决定，不依赖 remaining_steps）。"""
     instance = _pending_instance_snapshot(root, task)
@@ -9821,6 +10396,10 @@ def pending_operation_projection(root, task):
                   else ("business" if landing_state == "not_landed" else landing_state)),
         "instance": instance,
     }
+    violation = commit_violation_facts(root, task)
+    if violation:
+        projection["violation"] = violation
+        projection["stage"] = "violation"
     return projection
 
 
@@ -9846,6 +10425,10 @@ def pending_operation_next(task, projection=None):
                     "不要直接重入任务级操作")
     if projection.get("record_problem"):
         return "先用 inspect 核对不完整的未完成操作记录，由人核对/重建后再继续"
+    if projection.get("violation"):
+        return ("存在未处置的越权/改写提交（见 violation）：先按出口由人处置——恢复原字节/"
+                "回退该提交，或重跑 task-check 后重新确认，或由人显式登记接受额外路径；"
+                "处置前不要重入原操作，也不会把对象当作正常完成")
     if operation == "spec.update":
         return (f"存在未完成的规范更新局部恢复计划：重入 "
                 f"`{_spec_update_resume_command(task_id)}` 完成剩余步骤；"
@@ -9886,14 +10469,6 @@ def _head_tree_ids(root, paths):
     return _commit_tree_ids(root, scope.head(root), paths)
 
 
-def _expected_head_matches(root, expected_ids):
-    """固定内容身份是否已经全部在 HEAD 里满足（真实业务副作用已落地的判据）。"""
-    if not isinstance(expected_ids, dict) or not expected_ids:
-        return False
-    actual = _head_tree_ids(root, sorted(expected_ids))
-    return all(actual.get(path) == identity for path, identity in expected_ids.items())
-
-
 def _commit_chain_head(message):
     for line in (message or "").splitlines():
         stripped = line.strip()
@@ -9902,11 +10477,75 @@ def _commit_chain_head(message):
     return None
 
 
-def _plan_segment_landing_detail(root, plan, segment, task_id=None, task=None):
-    """按当前 HEAD 判断该段是否已经落地；有固定内容身份时按 HEAD 树核对。"""
+def _recover_segment_commit(root, plan, segment, task=None):
+    """从提交消息的 `wf-chain-head` action 标识恢复本段已核验提交。"""
     seg = ((plan or {}).get("segments") or {}).get(segment) or {}
-    if seg.get("landed") is True:
-        return {"state": "landed"}
+    action_id = str((plan or {}).get("action_id")
+                    or ((task or {}).get("action") or {}).get("id") or "").strip()
+    if not action_id:
+        return None
+    expected = seg.get("expected_ids") if isinstance(seg.get("expected_ids"), dict) else {}
+    paths = list(seg.get("paths") or [])
+    if not paths:
+        paths = sorted(expected)
+    if not paths:
+        return None
+    git = _git_runner(root)
+    log = git("log", "--format=%H", "--fixed-strings",
+              f"--grep=wf-chain-head: {action_id}", "HEAD")
+    if log.returncode != 0:
+        return None
+    for sha in (log.stdout or "").split():
+        message = git("show", "-s", "--format=%B", sha).stdout or ""
+        if _commit_chain_head(message) != action_id:
+            continue
+        tree = _commit_tree_ids(root, sha, sorted(expected) if expected else paths)
+        if expected:
+            if all(tree.get(path) == identity for path, identity in expected.items()):
+                return sha
+        elif all(tree.get(path) is not None for path in paths):
+            return sha
+    return None
+
+
+def _record_plan_segment_commit(task, segment, commit):
+    """把首次核验通过的提交号写进固定计划；是否仍落地只按该提交是否可达判断。"""
+    if not isinstance(task, dict) or not commit:
+        return task, False
+    pending = _pending_operation(task)
+    if not isinstance(pending, dict) or not isinstance(pending.get("plan"), dict):
+        return task, False
+    seg = pending["plan"].setdefault("segments", {}).setdefault(segment, {})
+    if seg.get("commit") == str(commit):
+        return task, False
+    seg["commit"] = str(commit)
+    seg.pop("landed", None)
+    task["pending_operation"] = pending
+    return task, True
+
+
+def _plan_segment_landing_detail(root, plan, segment, task_id=None, task=None):
+    """该段固定内容是否已经落地：首次验证通过的提交号是唯一持久事实。
+
+    - 已记录 `commit`（首次提交核验通过后落盘）：该提交仍在当前 HEAD 历史中即落地；
+      后续提交改动同一路径不抹掉已落地事实。
+    - 未记录 `commit` 的旧计划/尚未提交计划：按当前 HEAD 树与固定内容身份核对。
+    """
+    seg = ((plan or {}).get("segments") or {}).get(segment) or {}
+    commit = str(seg.get("commit") or "").strip()
+    if commit:
+        if _git_is_ancestor(root, commit):
+            return {"state": "landed", "commit": commit}
+        return {"state": "not_landed", "commit": commit,
+                "reason": "the recorded segment commit is no longer reachable from HEAD"}
+    recovered = _recover_segment_commit(root, plan, segment, task)
+    if recovered:
+        return {"state": "landed", "commit": recovered}
+    action_id = str((plan or {}).get("action_id")
+                    or ((task or {}).get("action") or {}).get("id") or "").strip()
+    if action_id:
+        return {"state": "not_landed",
+                "reason": "no verified segment commit with the operation identity is reachable"}
     paths = list(seg.get("paths") or [])
     expected = seg.get("expected_ids") if isinstance(seg.get("expected_ids"), dict) else {}
     if not paths:
@@ -9934,15 +10573,17 @@ def _plan_segment_landing_state(root, plan, segment, task_id=None, task=None):
     return _plan_segment_landing_detail(root, plan, segment, task_id, task)["state"]
 
 
-def _plan_segment_landed(root, plan, segment, task_id=None):
-    """该段的固定内容是否曾作为本次操作的提交落地（不是只看今天的 HEAD）。"""
-    return _plan_segment_landing_state(root, plan, segment, task_id) == "landed"
-
-
 def _plan_landed_since_head_detail(root, plan, segment, task_id=None, task=None):
-    """HEAD 已前移时，该段固定内容是否落地。"""
+    """该段是否已经产生提交；有持久提交号时按提交仍可达判断。"""
     if not isinstance(plan, dict):
         return {"state": "not_landed"}
+    seg = ((plan.get("segments") or {}).get(segment) or {})
+    commit = str(seg.get("commit") or "").strip()
+    if commit:
+        if _git_is_ancestor(root, commit):
+            return {"state": "landed", "commit": commit}
+        return {"state": "not_landed", "commit": commit,
+                "reason": "the recorded segment commit is no longer reachable from HEAD"}
     head_now = actions.head_of(root)
     if not head_now or head_now == plan.get("head_before"):
         return {"state": "not_landed"}
@@ -9951,11 +10592,6 @@ def _plan_landed_since_head_detail(root, plan, segment, task_id=None, task=None)
 
 def _plan_landed_since_head_state(root, plan, segment, task_id=None, task=None):
     return _plan_landed_since_head_detail(root, plan, segment, task_id, task)["state"]
-
-
-def _plan_landed_since_head(root, plan, segment, task_id=None):
-    """该段的固定内容已经落地（当前 HEAD 或计划起点后的历史提交），且 HEAD 已前移。"""
-    return _plan_landed_since_head_state(root, plan, segment, task_id) == "landed"
 
 
 def _plan_irreversible_landing_detail(root, plan, task_id=None, task=None):
@@ -9972,28 +10608,6 @@ def _plan_irreversible_landing_detail(root, plan, task_id=None, task=None):
 
 def _plan_irreversible_landing_state(root, plan, task_id=None, task=None):
     return _plan_irreversible_landing_detail(root, plan, task_id, task)["state"]
-
-
-def _plan_irreversible_landed(root, plan, task_id=None):
-    """该操作是否已经产生不可逆的 Git 业务副作用。"""
-    return _plan_irreversible_landing_state(root, plan, task_id) == "landed"
-
-
-def _index_tree_ids(root, paths):
-    """当前 Index 里这些路径的 `mode:blob` 身份（缺失为 None）。"""
-    if not paths:
-        return {}
-    proc = subprocess.run(["git", "-c", "core.quotePath=false", "ls-files", "-s", "-z", "--", *paths],
-                          cwd=str(root), capture_output=True, text=True, check=False)
-    found = {}
-    for raw in (proc.stdout or "").split("\0"):
-        if not raw.strip():
-            continue
-        meta, _, path = raw.partition("\t")
-        parts = meta.split()
-        if len(parts) >= 3 and path:
-            found[path] = f"{parts[0]}:{parts[1]}"
-    return {path: found.get(path) for path in paths}
 
 
 def _index_state(root, git):
@@ -10313,18 +10927,461 @@ def _git_runner(root):
     return git
 
 
-def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None):
-    """Serialize wf-managed commits on the shared Git index resource."""
+def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None,
+                  task=None):
+    """Serialize wf-managed commits on the shared Git index resource.
+
+    `force_paths` 只用于调用方显式转交的强制路径（如 `--include-check-logs` 的可选日志）；
+    默认尊重 `.gitignore`，不无条件强制入库。
+    """
     from . import lock as lock_mod
 
     with lock_mod.acquire(root, holder_hint="git-index", scopes=["git-index"]):
         return _commit_paths_under_index_lock(
             root, paths, message, moved_from=moved_from, force_paths=force_paths,
-            expected_ids=expected_ids)
+            expected_ids=expected_ids, task=task)
+
+
+INDEX_SYNC_PENDING_REL = ".wf/.runtime/index-sync-pending.json"
+
+
+def _index_sync_pending_path(root):
+    return os.path.join(str(root), *INDEX_SYNC_PENDING_REL.split("/"))
+
+
+def _normalize_pending_entries(entries):
+    normalized = {}
+    if not isinstance(entries, dict):
+        return normalized
+    for key, value in entries.items():
+        if isinstance(value, (list, tuple)) and len(value) >= 2:
+            value = f"{value[0]}:{value[1]}"
+        if isinstance(value, str) and ":" in value:
+            normalized[str(key)] = value
+    return normalized
+
+
+def _make_index_sync_item(head, paths, error=None, entries=None, violation=None,
+                          violation_paths=None, task=None, at=None):
+    item = {"head": head,
+            "paths": sorted({str(item) for item in (paths or []) if str(item)}),
+            "error": str(error or "")[-500:],
+            "at": at or records.now_str()}
+    if task:
+        item["task"] = str(task)
+    normalized = _normalize_pending_entries(entries)
+    if normalized:
+        item["entries"] = normalized
+    if isinstance(violation, dict):
+        item["violation"] = dict(violation)
+        raw_paths = violation_paths
+        if raw_paths is None:
+            raw_paths = sorted(set(violation.get("changed") or [])
+                               | set(violation.get("extra") or []))
+        item["violation_paths"] = sorted({str(path) for path in raw_paths if str(path)})
+    return item
+
+
+def _load_index_sync_pending_items(root):
+    path = _index_sync_pending_path(root)
+    try:
+        state = records.load_json(path)
+    except (records.RecordInvalid, OSError):
+        return []
+    if not isinstance(state, dict):
+        return []
+    raw = state.get("pending")
+    if not isinstance(raw, list):
+        return []
+    return [dict(item) for item in raw if isinstance(item, dict)]
+
+
+def _clear_index_sync_pending(root):
+    try:
+        os.remove(_index_sync_pending_path(root))
+    except OSError:
+        pass
+
+
+def _save_index_sync_pending_items(root, items):
+    if not items:
+        _clear_index_sync_pending(root)
+        return
+    path = _index_sync_pending_path(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    records.write_json(path, {"version": 2, "pending": list(items)})
+
+
+def _write_index_sync_pending(root, head, paths, error=None, entries=None, violation=None,
+                              violation_paths=None, task=None):
+    item = _make_index_sync_item(head, paths, error, entries, violation,
+                                 violation_paths, task)
+    items = _load_index_sync_pending_items(root)
+    key_task = str(item.get("task") or "")
+    key_head = str(item.get("head") or "")
+    for index, existing in enumerate(items):
+        if (str(existing.get("task") or "") == key_task
+                and str(existing.get("head") or "") == key_head):
+            items[index] = item
+            break
+    else:
+        items.append(item)
+    _save_index_sync_pending_items(root, items)
+
+
+def _index_entry(root, git, path, env=None):
+    listed = git("ls-files", "-s", "-z", "--", path, env=env)
+    for raw in (listed.stdout or "").split("\0"):
+        if not raw:
+            continue
+        meta, _, actual = raw.partition("\t")
+        fields = meta.split()
+        if actual == path and len(fields) >= 3 and fields[2] == "0":
+            return f"{fields[0]}:{fields[1]}"
+    return None
+
+
+def _sync_index_paths_atomic(root, git, paths, expected, spec):
+    """在真实索引事务内核对条目身份并同步到 HEAD；条目已变化则保留用户暂存。
+
+    `expected` 是每条路径在提交前/修复判定时的索引身份（`mode:blob` 或 None）。
+    先在真实索引的副本上验证并执行 reset（此时不持真实 index.lock，clean filter 等
+    可以暂停），再取真实 index.lock 重读当前索引；只有字节完全未变时才原子替换。
+    """
+    paths = sorted({str(item) for item in paths or [] if str(item)})
+    if not paths:
+        return {"error": None, "changed": False, "paths": []}
+    index_probe = git("rev-parse", "--git-path", "index")
+    lock_probe = git("rev-parse", "--git-path", "index.lock")
+    if index_probe.returncode != 0 or lock_probe.returncode != 0:
+        return {"error": (index_probe.stderr or lock_probe.stderr
+                          or "git index path unavailable")[-500:],
+                "changed": False, "paths": paths}
+
+    def _abs(value):
+        value = (value or "").strip()
+        return value if os.path.isabs(value) else os.path.join(str(root), value)
+
+    index_path = _abs(index_probe.stdout)
+    lock_path = _abs(lock_probe.stdout)
+    try:
+        with open(index_path, "rb") as handle:
+            original = handle.read()
+        index_mode = os.stat(index_path).st_mode & 0o777
+    except FileNotFoundError:
+        original = None
+        index_mode = 0o644
+    except OSError as exc:
+        return {"error": f"cannot read real index: {exc}", "changed": False, "paths": paths}
+    temp_dir = os.path.dirname(index_path) or str(root)
+    fd, temp_path = tempfile.mkstemp(prefix="wf-index-sync-", dir=temp_dir)
+    os.close(fd)
+    temp_lock = temp_path + ".lock"
+    try:
+        if original is not None:
+            with open(temp_path, "wb") as handle:
+                handle.write(original)
+            try:
+                os.chmod(temp_path, index_mode)
+            except OSError:
+                pass
+        else:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        env = dict(os.environ, GIT_INDEX_FILE=temp_path)
+        if original is None:
+            init = git("read-tree", "HEAD", env=env)
+            if init.returncode != 0:
+                return {"error": (init.stderr or "cannot initialize temporary index")[-500:],
+                        "changed": False, "paths": paths}
+        if original is not None:
+            for relative in paths:
+                if _index_entry(root, git, relative, env=env) != expected.get(relative):
+                    return {"changed": True, "error": None, "paths": paths}
+        reset = git("reset", "-q", "HEAD", "--", *[spec(item) for item in paths], env=env)
+        if reset.returncode != 0:
+            return {"error": (reset.stderr or "temporary index reset failed")[-500:],
+                    "changed": False, "paths": paths}
+        try:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError:
+            return {"error": "real index is busy (.git/index.lock exists)",
+                    "changed": False, "paths": paths}
+        except OSError as exc:
+            return {"error": f"cannot lock real index: {exc}", "changed": False, "paths": paths}
+        try:
+            try:
+                with open(index_path, "rb") as handle:
+                    current = handle.read()
+            except FileNotFoundError:
+                current = None
+            except OSError as exc:
+                return {"error": f"cannot reread real index: {exc}",
+                        "changed": False, "paths": paths}
+            if current != original:
+                return {"changed": True, "error": None, "paths": paths}
+            os.replace(temp_path, index_path)
+            temp_path = None
+            return {"error": None, "changed": False, "paths": paths}
+        finally:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+            try:
+                os.remove(lock_path)
+            except OSError:
+                pass
+    finally:
+        for leftover in (temp_path, temp_lock):
+            if leftover and os.path.exists(leftover):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+
+
+def _index_sync_paths_related(root, task, paths):
+    if not isinstance(task, dict) or not task.get("id"):
+        return True
+    directory = task_dir(root, task.get("id"))
+    if not directory:
+        return False
+    record_rel = os.path.relpath(directory, str(root)).replace(os.sep, "/")
+    relevant = {record_rel}
+    fixed = task.get("archive_record_files")
+    if isinstance(fixed, dict):
+        relevant.update(f"{record_rel}/{rel}" for rel in fixed if str(rel))
+    old_rel = task.get("moved_from")
+    if old_rel:
+        relevant.add(str(old_rel).rstrip("/"))
+    for item in paths:
+        if item in relevant or item.startswith(record_rel.rstrip("/") + "/"):
+            return True
+        if old_rel and item.startswith(str(old_rel).rstrip("/") + "/"):
+            return True
+    return False
+
+
+def pending_index_sync_problem(root, task=None):
+    """真实索引同步待办（提交已落地但索引修复未完成）的阻断事实；无待办返回 None。
+
+    `task` 给出时只认与当前对象相关的待办项；无交集的其它任务不因此被误报。
+    """
+    items = _load_index_sync_pending_items(root)
+    if not items:
+        return None
+    task_id = str(task.get("id")) if isinstance(task, dict) and task.get("id") else None
+    relevant = []
+    for item in items:
+        paths = [str(value) for value in item.get("paths") or [] if str(value)]
+        violation = item.get("violation") if isinstance(item.get("violation"), dict) else None
+        violation_paths = [str(value) for value in item.get("violation_paths") or [] if str(value)]
+        if not paths and not violation:
+            continue
+        marker_task = str(item.get("task") or "")
+        if task_id and marker_task and marker_task != task_id:
+            continue
+        if task_id and not marker_task:
+            if not _index_sync_paths_related(root, task, paths + violation_paths):
+                continue
+        if violation and task_id:
+            pending_violation = _violation_pending_paths(root, task, violation)
+            if pending_violation is None:
+                violation = None
+            else:
+                violation = pending_violation
+        if paths or violation:
+            relevant.append((item, paths, violation))
+    if not relevant:
+        return None
+    all_paths = sorted({path for _item, paths, _violation in relevant for path in paths})
+    violations = [violation for _item, _paths, violation in relevant if violation]
+    first = relevant[0][0]
+    if violations:
+        violation = violations[0]
+        return {
+            "reason": "unresolved commit content/scope violation",
+            "head": first.get("head"), "paths": all_paths,
+            "index_error": first.get("error"),
+            "violation": violation,
+            "index_untouched": True,
+            "exits": list(_commit_violation_error(violation, None).facts.get("exits") or []),
+        }
+    errors = [item.get("error") for item, _paths, _violation in relevant if item.get("error")]
+    user_conflict = not errors
+    if user_conflict:
+        return {
+            "reason": ("pending framework record index sync conflicts with the current real index"
+                       if not errors else
+                       "framework record index sync is pending after a successful commit"),
+            "head": first.get("head"), "paths": all_paths,
+            "index_error": None,
+            "index_untouched": True,
+            "user_index_conflict": True,
+            "exits": ["这些路径的真实索引保存着你的独立暂存：先提交它或 `git restore --staged <path>` "
+                      "后重入同一命令",
+                      "不要对这些路径执行 `git reset -q HEAD -- <path>`：那会撤掉你已暂存的改动",
+                      "框架不会覆盖用户独立暂存与工作树其它内容"],
+        }
+    return {
+        "reason": "framework record index sync is pending after a successful commit",
+        "head": first.get("head"), "paths": all_paths,
+        "index_error": errors[0] if errors else None,
+        "index_untouched": True,
+        "exits": ["等待其它 Git 操作释放 .git/index.lock 后重入同一命令；"
+                  "框架会只对列出的记录路径执行 `git reset -q HEAD -- <path>`",
+                  "用户独立暂存与工作树其它内容保持原样；不要 reset 整个索引"],
+    }
+
+
+def _pending_item_key(item):
+    return (str((item or {}).get("task") or ""), str((item or {}).get("head") or ""))
+
+
+def _repair_pending_index_sync(root, git, spec, task=None, *, locked=False):
+    """修复待办项：计算在锁外，索引写入与待办合并写回在 git-index scope 内。"""
+    items = _load_index_sync_pending_items(root)
+    if not items:
+        return {"error": None, "remaining": [], "paths": [], "items": []}
+    process_keys = set()
+    worktree_ids = {}
+    for item in items:
+        marker_task = str(item.get("task") or "")
+        if task is not None and marker_task and marker_task != str(task):
+            continue
+        process_keys.add(_pending_item_key(item))
+        for relative in item.get("paths") or []:
+            if str(relative) and str(relative) not in worktree_ids:
+                worktree_ids.update(delivery_blob_ids(root, [str(relative)]))
+    if not process_keys:
+        return {"error": None, "remaining": [], "paths": [], "items": items}
+
+    def _run_locked_repair():
+        head = scope.head(root)
+        if not head:
+            _clear_index_sync_pending(root)
+            return {"error": None, "remaining": [], "paths": [], "items": []}
+        current = _load_index_sync_pending_items(root)
+        head_tree = _tree_entries(str(root), head)
+        out = []
+        errors = []
+        remaining_all = []
+        paths_all = []
+        for item in current:
+            if _pending_item_key(item) not in process_keys:
+                # 其他对象/提交在本项计算期间新增的待办必须原样保留。
+                out.append(item)
+                continue
+            marker_task = str(item.get("task") or "")
+            pending = [str(value) for value in item.get("paths") or [] if str(value)]
+            violation = item.get("violation") if isinstance(item.get("violation"), dict) else None
+            violation_paths = list(item.get("violation_paths") or [])
+            entries = _normalize_pending_entries(item.get("entries"))
+            if not pending:
+                if violation:
+                    out.append(_make_index_sync_item(
+                        item.get("head"), [], None, violation=violation,
+                        violation_paths=violation_paths, task=marker_task, at=item.get("at")))
+                continue
+            safe = []
+            safe_expected = {}
+            resolved = []
+            for relative in pending:
+                entry = head_tree.get(relative)
+                index_id = _index_entry(root, git, relative)
+                if relative in worktree_ids:
+                    worktree_id = worktree_ids.get(relative)
+                else:
+                    worktree_id = delivery_blob_ids(root, [relative]).get(relative)
+                head_id = f"{entry[0]}:{entry[1]}" if entry else None
+                if index_id == head_id:
+                    resolved.append(relative)
+                    continue
+                if relative in entries:
+                    # 记录提交前的真实索引身份；只有当前索引仍等于它时才安全同步到新 HEAD。
+                    # 用户若在提交窗口/失败后改过该路径的暂存，保留现场并继续报告待处置。
+                    if index_id == entries.get(relative):
+                        safe.append(relative)
+                        safe_expected[relative] = index_id
+                    continue
+                if entry is None:
+                    if index_id is None:
+                        resolved.append(relative)
+                    elif worktree_id is None:
+                        safe.append(relative)
+                        safe_expected[relative] = index_id
+                    continue
+                if index_id is None and worktree_id == head_id:
+                    safe.append(relative)
+                    safe_expected[relative] = index_id
+            reset_error = None
+            if safe:
+                sync = _sync_index_paths_atomic(root, git, safe, safe_expected, spec)
+                if sync.get("error"):
+                    reset_error = sync.get("error")
+                elif not sync.get("changed"):
+                    pending = [value for value in pending if value not in set(safe)]
+            if resolved:
+                pending = [value for value in pending if value not in set(resolved)]
+            if reset_error:
+                out.append(_make_index_sync_item(
+                    item.get("head"), pending, reset_error, entries=entries,
+                    violation=violation, violation_paths=violation_paths,
+                    task=marker_task, at=item.get("at")))
+                errors.append(reset_error)
+                remaining_all.extend(pending)
+                paths_all.extend(pending)
+            elif pending:
+                # 本轮未发生索引写失败；剩余路径是用户索引与提交前身份不一致，保留现场。
+                out.append(_make_index_sync_item(
+                    item.get("head"), pending, None, entries=entries,
+                    violation=violation, violation_paths=violation_paths,
+                    task=marker_task, at=item.get("at")))
+                remaining_all.extend(pending)
+                paths_all.extend(pending)
+            elif violation:
+                out.append(_make_index_sync_item(
+                    item.get("head"), [], None, violation=violation,
+                    violation_paths=violation_paths, task=marker_task, at=item.get("at")))
+        _save_index_sync_pending_items(root, out)
+        return {"error": errors[0] if errors else None,
+                "remaining": sorted(set(remaining_all)),
+                "paths": sorted(set(paths_all)), "items": out}
+
+    if locked:
+        return _run_locked_repair()
+    from . import lock as lock_mod
+
+    with lock_mod.acquire(root, scopes=["git-index"]):
+        return _run_locked_repair()
+
+
+def repair_pending_index_sync(root, task=None):
+    """按对象范围修复真实索引同步待办；供实例收尾在索引冲突预检前调用。"""
+    from . import paths as paths_mod
+
+    git = _git_runner(root)
+    return _repair_pending_index_sync(root, git, paths_mod.git_literal, task=task)
+
+
+def _pending_marker_applies(item, task_id, current_paths):
+    """单条待办只在其所属对象或路径与本次提交相交时阻断。"""
+    marker_task = str((item or {}).get("task") or "")
+    if marker_task and task_id and marker_task != str(task_id):
+        marker_paths = {str(value) for value in (item.get("paths") or []) if str(value)}
+        marker_paths |= {str(value) for value in (item.get("violation_paths") or []) if str(value)}
+        violation = item.get("violation")
+        if isinstance(violation, dict):
+            marker_paths |= {str(value) for value in (violation.get("paths") or []) if str(value)}
+        return bool(marker_paths & {str(value) for value in (current_paths or []) if str(value)})
+    return True
 
 
 def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
-                                   force_paths=None, expected_ids=None):
+                                   force_paths=None, expected_ids=None, task=None):
     """按精确路径暂存并提交；提交前核内容，提交后只报告偏离、不自动回滚。
 
     - 不覆盖用户暂存：任何索引写入前先核同路径是否存在用户独立暂存；
@@ -10369,6 +11426,69 @@ def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
     def _spec(path):
         return paths_mod.git_literal(path)
 
+    _current_task_id = (task.get("id") if isinstance(task, dict)
+                        else (str(task) if task else None))
+    _repair_pending_index_sync(root, git, _spec, task=_current_task_id, locked=True)
+    _pending_items = _load_index_sync_pending_items(root)
+    _current_paths = set(authorized) | set(expected)
+    _changed_items = False
+    _kept_items = []
+    for _item in _pending_items:
+        if not _pending_marker_applies(_item, _current_task_id, _current_paths):
+            _kept_items.append(_item)
+            continue
+        _pending_violation = _item.get("violation")
+        if isinstance(_pending_violation, dict):
+            _pending_task = task if isinstance(task, dict) else None
+            if not isinstance(_pending_task, dict) and _current_task_id:
+                try:
+                    _pending_task = load_task(root, _current_task_id)
+                except records.RecordInvalid:
+                    _pending_task = None
+            if _violation_pending_paths(root, _pending_task, _pending_violation) is not None:
+                _pending_violation = dict(_pending_violation)
+                _pending_violation["index_sync_pending"] = True
+                raise _commit_violation_error(_pending_violation, _current_task_id)
+            # 违规已由后续提交真实处置：只移除违规事实，索引同步待办若仍未修复继续保留。
+            _item = dict(_item)
+            _item.pop("violation", None)
+            _item.pop("violation_paths", None)
+            _changed_items = True
+        if _item.get("paths") or _item.get("violation"):
+            _kept_items.append(_item)
+        else:
+            _changed_items = True
+    if _changed_items:
+        _save_index_sync_pending_items(root, _kept_items)
+        _pending_items = _kept_items
+    for _item in _pending_items:
+        if not _pending_marker_applies(_item, _current_task_id, _current_paths):
+            continue
+        if _item.get("error") or _item.get("paths"):
+            _user_conflict = not _item.get("error")
+            if _user_conflict:
+                _exits = ["这些路径的真实索引保存着你的独立暂存：先提交它或 `git restore --staged <path>` "
+                          "后重入同一命令",
+                          "不要对这些路径执行 `git reset -q HEAD -- <path>`：那会撤掉你已暂存的改动",
+                          "框架不会覆盖用户独立暂存与工作树其它内容"]
+                _reason = "pending framework record index sync conflicts with the current real index"
+                _next = "核对列出的索引路径：保留或自行提交你的独立暂存后再重入"
+            else:
+                _exits = ["等待其它 Git 操作释放 .git/index.lock 后重入同一命令",
+                          "只对列出的框架记录路径执行 `git reset -q HEAD -- <path>`；"
+                          "不要重置用户独立暂存",
+                          "用户独立暂存保持原样；当前索引条目已被用户改动的路径不自动覆盖"]
+                _reason = "pending framework record index sync cannot be repaired yet"
+                _next = "等待 Git 索引锁释放/核对列出的索引路径后重入同一命令"
+            raise TaskError("WF_PERSISTENCE_FAILED", {
+                "reason": _reason,
+                "paths": [str(value) for value in _item.get("paths") or [] if str(value)],
+                "index_error": _item.get("error"),
+                "index_sync_pending": True,
+                "user_index_conflict": _user_conflict,
+                "head_untouched": True,
+                "exits": _exits,
+            }, next_=_next)
     staging = list(authorized)
     if moved_from:
         for token in ([moved_from] if isinstance(moved_from, str) else list(moved_from)):
@@ -10468,6 +11588,18 @@ def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
         if expected:
             _require_expected_delivery(root, staging, expected)
         before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+        # 提交前真实索引条目（识别用户是否已有独立暂存）：提交后只把“原本未独立暂存”
+        # 的本次实际提交路径同步到新 HEAD，避免 hook 夹带路径在真实索引留下反向暂存。
+        pre_index_entries = {}
+        listed_index = git("ls-files", "-s", "-z")
+        for raw_entry in (listed_index.stdout or "").split("\0"):
+            if not raw_entry:
+                continue
+            meta, _, path = raw_entry.partition("\t")
+            fields_ = meta.split()
+            if len(fields_) >= 3 and fields_[2] == "0":
+                pre_index_entries[path] = (fields_[0], fields_[1])
+        pre_head_tree = _tree_entries(root, before_head) if before_head else {}
         commit = git_index("commit", "-m", message)
         if commit.returncode != 0:
             after_ids = delivery_blob_ids(root, add_targets)
@@ -10491,46 +11623,133 @@ def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
                           "提交使用独立临时索引，失败不会留下框架暂存内容；不自动 reset"],
             }
             raise TaskError("WF_PERSISTENCE_FAILED", facts)
-        # 提交成功后只把本次授权的路径在真实索引中同步到新 HEAD；用户其他暂存原样保留。
-        sync_paths = sorted(set(add_targets)
-                            | {item for item in staging
-                               if not os.path.isdir(join(root, item))})
+        sha = _commit_sha(root, commit.stdout, before_head, git)
+        shown_now = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
+        actual_committed = [item for item in (shown_now.stdout or "").split("\0") if item.strip()]
+        # 提交成功后把本次实际提交、提交前无用户独立暂存、且提交窗口内真实索引
+        # 未被用户再次改动的路径同步到新 HEAD；hook 运行期间 IDE/用户新增的独立暂存
+        # 必须原样保留（同步前重读真实索引，索引条目变了就不碰该路径）。
+        post_index_entries = {}
+        listed_after = git("ls-files", "-s", "-z")
+        for raw_entry in (listed_after.stdout or "").split("\0"):
+            if not raw_entry:
+                continue
+            meta, _, path = raw_entry.partition("\t")
+            fields_ = meta.split()
+            if len(fields_) >= 3 and fields_[2] == "0":
+                post_index_entries[path] = (fields_[0], fields_[1])
+        sync_candidates = set(add_targets) | {item for item in staging
+                                              if not os.path.isdir(join(root, item))}
+        for path in actual_committed:
+            if pre_index_entries.get(path) == pre_head_tree.get(path):
+                sync_candidates.add(path)
+        sync_paths = sorted(
+            path for path in sync_candidates
+            if pre_index_entries.get(path) == pre_head_tree.get(path)
+            and post_index_entries.get(path) == pre_index_entries.get(path))
+        # 真实索引同步可能被并行 Git 操作锁住；但提交树核验（changed/extra）必须先做：
+        # 同步失败不能掩盖同一笔提交已经发生的越权/改写。
+        tree = _tree_entries(root, sha)
+
+        def _tree_id(path):
+            entry = tree.get(path)
+            return f"{entry[0]}:{entry[1]}" if entry else None
+
+        compare = expected or before_ids
+        changed = sorted(path for path in compare if _tree_id(path) != compare.get(path))
+        shown = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
+        committed = [item for item in (shown.stdout or "").split("\0") if item.strip()]
+        allowed = set(expected) if expected else set(staging)
+        extra = sorted(path for path in committed if path not in allowed)
+        _violation = None
+        if changed or extra:
+            reason = ("commit content does not match the precheck content"
+                      if changed else "commit contains paths outside the authorized set")
+            code = ("WF_PERSISTENCE_FAILED" if changed else "WF_COMMIT_NOT_AUTHORIZED")
+            _violation = {"reason": reason, "commit": sha, "changed": changed, "extra": extra,
+                          "paths": sorted(set(changed) | set(extra)),
+                          "authorized": authorized,
+                          "head": git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None,
+                          "expected": {path: compare.get(path) for path in changed}}
         if sync_paths:
-            git("reset", "-q", "HEAD", "--", *[_spec(item) for item in sync_paths])
+            sync_expected = {
+                path: (f"{pre_index_entries[path][0]}:{pre_index_entries[path][1]}"
+                       if pre_index_entries.get(path) else None)
+                for path in sync_paths}
+            synced = _sync_index_paths_atomic(root, git, sync_paths, sync_expected, _spec)
+            if synced.get("error") or synced.get("changed"):
+                _sync_error = synced.get("error")
+                _write_index_sync_pending(
+                    root, sha, sync_paths, _sync_error,
+                    entries=sync_expected,
+                    violation=_violation,
+                    violation_paths=((_violation or {}).get("paths") or []),
+                    task=(task.get("id") if isinstance(task, dict)
+                          else (str(task) if task else None)))
+                facts = {
+                    "reason": ("commit succeeded but the real index changed before synchronization"
+                               if synced.get("changed") else
+                               "commit succeeded but the real index could not be synchronized"),
+                    "commit": sha, "head": sha,
+                    "paths": sorted(sync_paths),
+                    "index_error": _sync_error,
+                    "index_sync_pending": True,
+                    "user_index_conflict": bool(synced.get("changed")),
+                    "head_untouched": False,
+                    "exits": (["本次提交已落地，不要重复提交；真实索引已被用户/其它 Git 操作改动，现场保留",
+                               "先提交你的独立暂存或 `git restore --staged <path>` 后重入同一命令",
+                               "不要对列出的路径执行 `git reset -q HEAD -- <path>`：那会撤掉你已暂存的改动"]
+                              if synced.get("changed") else
+                              ["本次提交已落地，不要重复提交；等待索引锁释放后重入同一命令",
+                               "重入时框架会只按本次提交路径恢复索引；用户独立暂存不被覆盖",
+                               "如仍被阻塞：只对列出的记录路径执行 `git reset -q HEAD -- <path>`，再重入原操作"]),
+                }
+                if _violation is not None:
+                    facts.update({"reason": _violation["reason"],
+                                  "changed": changed, "extra": extra,
+                                  "paths": sorted(set(changed) | set(extra)),
+                                  "authorized": authorized,
+                                  "violation": dict(_violation),
+                                  "index_error": _sync_error})
+                    facts["exits"].append(
+                        "同时存在未处置的提交越权/改写：先由人恢复原字节或回退该提交，处置前不得完成")
+                    raise TaskError(code, facts)
+                raise TaskError("WF_PERSISTENCE_FAILED", facts,
+                                next_=("本次提交已落地，但真实索引在同步前被改动：保留现场，核对 paths 后重入"
+                                       if synced.get("changed") else
+                                       "本次提交已落地，但真实索引忙；等待索引锁释放后重入，框架会修复自己的记录路径"))
+        if _violation is not None:
+            code = ("WF_PERSISTENCE_FAILED" if changed else "WF_COMMIT_NOT_AUTHORIZED")
+            facts = {"reason": _violation["reason"], "commit": sha,
+                     "changed": changed, "extra": extra,
+                     "paths": changed or extra, "rolled_back": False, "head_moved": True,
+                     "authorized": authorized, "head": _violation["head"],
+                     "expected": _violation["expected"],
+                     "violation": dict(_violation)}
+            facts["exits"] = [
+                "这次提交的内容与预检不一致（常见于 pre-commit 改写文件或额外 git add）："
+                "提交已在 HEAD，未自动回滚",
+                "接受改写后的内容：重跑 task-check 并按当前内容重新出草稿/确认后再归档",
+                "不接受：恢复原字节后由人决定 git revert/重置该提交；不要重放旧决定",
+                "用户暂存/工作树未被覆盖；不要用 reset/clean 丢弃其他改动",
+            ]
+            raise TaskError(code, facts)
     finally:
         shutil.rmtree(index_dir, ignore_errors=True)
-    sha = _commit_sha(root, commit.stdout, before_head, git)
-    tree = _tree_entries(root, sha)
-
-    def _tree_id(path):
-        entry = tree.get(path)
-        return f"{entry[0]}:{entry[1]}" if entry else None
-
-    compare = expected or before_ids
-    changed = sorted(path for path in compare if _tree_id(path) != compare.get(path))
-    shown = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
-    committed = [item for item in (shown.stdout or "").split("\0") if item.strip()]
-    allowed = set(expected) if expected else set(staging)
-    extra = sorted(path for path in committed if path not in allowed)
-    if changed or extra:
-        reason = ("commit content does not match the precheck content"
-                  if changed else "commit contains paths outside the authorized set")
-        code = ("WF_PERSISTENCE_FAILED" if changed else "WF_COMMIT_NOT_AUTHORIZED")
-        facts = {"reason": reason, "commit": sha, "changed": changed, "extra": extra,
-                 "paths": changed or extra, "rolled_back": False, "head_moved": True,
-                 "authorized": authorized,
-                 "head": git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None,
-                 "expected": {path: compare.get(path) for path in changed}}
-        facts["exits"] = [
-            "这次提交的内容与预检不一致（常见于 pre-commit 改写文件或额外 git add）："
-            "提交已在 HEAD，未自动回滚",
-            "接受改写后的内容：重跑 task-check 并按当前内容重新出草稿/确认后再归档",
-            "不接受：恢复原字节后由人决定 git revert/重置该提交；不要重放旧决定",
-            "用户暂存/工作树未被覆盖；不要用 reset/clean 丢弃其他改动",
-        ]
-        raise TaskError(code, facts)
     return {"committed": True, "paths": sorted(set(committed) | set(satisfied)),
             "committed_now": committed, "satisfied": satisfied, "head": sha}
+
+
+def _index_pending_is_user_conflict(facts):
+    """失败事实是否只是用户独立暂存导致的索引冲突（没有 Git 锁错误）。"""
+    if not isinstance(facts, dict):
+        return False
+    if facts.get("user_index_conflict"):
+        return True
+    pending = (facts.get("index_sync_pending")
+               or facts.get("index_error") is not None)
+    return bool(pending and not facts.get("index_error")
+                and not facts.get("changed") and not facts.get("extra"))
 
 
 def _commit_stage_failure(exc, *, stage, task_id, retry, committed=None):
@@ -10875,11 +12094,6 @@ def cmd_dep(ctx, args):
                                     next_="边已存在（幂等，不重复写入）",
                                     facts={"edge": {"task": task_id, "prereq": prereq},
                                            "prerequisites": current})
-            _conflict = _relation_write_conflict(
-                ctx.root, [{"op": "add", "task": task_id, "prereq": prereq}],
-                operation="dep.add")
-            if _conflict is not None:
-                _raise_relation_conflict(_conflict)
             candidate = current + [prereq]
             graph = _prerequisite_graph(ctx.root)
             graph[task_id] = candidate
@@ -10897,11 +12111,6 @@ def cmd_dep(ctx, args):
                                     next_="边不存在（幂等）",
                                     facts={"edge": {"task": task_id, "prereq": prereq},
                                            "prerequisites": current})
-            _conflict = _relation_write_conflict(
-                ctx.root, [{"op": "rm", "task": task_id, "prereq": prereq}],
-                operation="dep.rm")
-            if _conflict is not None:
-                _raise_relation_conflict(_conflict)
             # 删边只改未归档持有侧；目标可在归档区（死引用由 repair 处置，不在这里追认）
             task["prerequisites"] = [item for item in current if item != prereq]
         inputs = {"task": task_id, "prereq": prereq, "operation": sub}
@@ -10941,6 +12150,24 @@ def dependency_blockers(root, task):
         if not persisted.get("persisted"):
             blockers.append({"task": prereq, "reason": persisted.get("reason") or "archive not persisted"})
     return blockers
+
+
+def _fixed_record_head_problems(root, record_rel, fixed_files):
+    head_blobs = _head_record_blobs(root, record_rel) or {}
+    problems = []
+    for rel, want in (fixed_files or {}).items():
+        if rel == "task.json":
+            # task.json 是主记录本身：映射里的值不作自引用 blob 判据，主记录一致性由
+            # 记录身份（_matches）与记录段违规锚点核对共同承担。
+            continue
+        if not isinstance(want, str) or not want or want == "unreadable":
+            continue
+        full = f"{record_rel}/{rel}"
+        entry = head_blobs.get(full)
+        actual = f"{entry[0]}:{entry[1]}" if entry else None
+        if actual != want:
+            problems.append({"path": full, "expected": want, "actual": actual})
+    return problems
 
 
 def archive_persisted(root, task, lower_override=None):
@@ -10983,6 +12210,11 @@ def archive_persisted(root, task, lower_override=None):
                 "record": record_rel, "pending_move": True}
     record_file = f"{record_rel}/task.json"
     expected_terminal = task.get("terminal") or "normal"
+    _violation = commit_violation_facts(root, task)
+    if _violation:
+        return {"persisted": False, "verifiable": True, "state": "violation",
+                "reason": "unresolved commit content/scope violation",
+                "violation": _violation, "record": record_file}
 
     def _matches(blob):
         if blob is None:
@@ -11025,6 +12257,16 @@ def archive_persisted(root, task, lower_override=None):
             continue
         _dirty_lines.append(_line)
     dirty = "\n".join(_dirty_lines).strip()
+    _pending_sync = pending_index_sync_problem(root, task)
+    if _pending_sync:
+        if _pending_sync.get("violation"):
+            return {"persisted": False, "verifiable": True, "state": "violation",
+                    "reason": _pending_sync["reason"], "record": record_file,
+                    "violation": _pending_sync["violation"],
+                    "index_sync_pending": _pending_sync}
+        return {"persisted": False, "verifiable": True, "state": "pending",
+                "reason": _pending_sync["reason"], "record": record_file,
+                "index_sync_pending": _pending_sync}
     if _matches(head_blob):
         # 先核**已提交**记录组身份，再看工作树差异：HEAD 里的记录组若不等于登记身份，
         # 即使工作树另有差异也只是"坏提交 + 现场"，不能退回可续做的 pending（分支策略
@@ -11036,6 +12278,11 @@ def archive_persisted(root, task, lower_override=None):
                 # 旧路径仍在同一提交里：目录移动没有真正进入历史，干净检出会出现两份同 id 记录。
                 return {"persisted": False, "verifiable": True, "state": "pending",
                         "reason": "record move did not reach history", "record": record_file}
+            member_problems = _fixed_record_head_problems(root, record_rel, _fixed_files)
+            if member_problems:
+                return {"persisted": False, "verifiable": False, "state": "unverifiable",
+                        "reason": "fixed record group member missing or changed in HEAD",
+                        "record": record_file, "member_problems": member_problems}
             result = {"persisted": True, "commit": scope.head(root), "record": record_file,
                       "lower_bound": lower, "lower_bound_source": lower_source,
                       "evidence": "head_record"}
@@ -11087,12 +12334,14 @@ def settlement_facts(root, task):
             persisted = {"persisted": False, "verifiable": False,
                          "reason": f"unreadable: {exc}"}
     verifiable = (persisted or {}).get("verifiable", True)
+    violation = (persisted or {}).get("violation") or commit_violation_facts(root, task)
     pending_record = bool(archived and not (persisted or {}).get("persisted")
-                          and verifiable)
+                          and verifiable and not violation)
     unverifiable = bool(archived and not (persisted or {}).get("persisted")
-                        and not verifiable)
+                        and not verifiable and not violation)
     state = ("in_progress" if not archived else
              "settled" if (persisted or {}).get("persisted") else
+             "violation" if violation else
              "pending" if pending_record else "unverifiable")
     return {
         "status": task.get("status"),
@@ -11111,6 +12360,7 @@ def settlement_facts(root, task):
         "reason": ((persisted or {}).get("reason") if archived else None),
         "record": (persisted or {}).get("record"),
         "commit": (persisted or {}).get("commit"),
+        "violation": violation,
         "resume": _settlement_resume(task, pending_record) if pending_record else None,
     }
 
@@ -11143,6 +12393,17 @@ def pending_record_tasks(root):
             continue
         seen.add(rel_dir)
         candidates.append(rel_dir)
+    # 记录段越权提交已把记录组写进 HEAD 时，工作树可能干净：按未处置违规投影补入发现面，
+    # 让 status 的 pending_records 与 ready 同样能读到该事实（干净克隆同判据）。
+    for _dir, _task in iter_tasks(root, include_archived=True):
+        if not isinstance(_task, dict) or _task.get("status") != "archived":
+            continue
+        _rel_dir = os.path.relpath(_dir, str(root)).replace(os.sep, "/")
+        if _rel_dir in seen:
+            continue
+        if commit_violation_facts(root, _task):
+            seen.add(_rel_dir)
+            candidates.append(_rel_dir)
     found = []
     for rel_dir in candidates:
         record_path = os.path.join(str(root), rel_dir, "task.json")
@@ -11169,6 +12430,13 @@ def pending_record_tasks(root):
             found.append({"record": rel_dir, "state": "unreadable", "reason": str(exc)})
             continue
         if settlement.get("settled"):
+            continue
+        if settlement.get("violation"):
+            found.append({"record": rel_dir, "state": "violation",
+                          "task": task.get("id"), "title": task.get("title"),
+                          "terminal": settlement.get("terminal"),
+                          "violation": settlement.get("violation"),
+                          "reason": "unresolved commit content/scope violation"})
             continue
         if settlement.get("unverifiable"):
             # 记录不可核实：列出事实与原因，但**不给 resume**——不能把"无法证明已完成"
@@ -11223,6 +12491,16 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
                          "status": (task or {}).get("status")})
     _require_current_task_schema(task, task_id)
     settlement = settlement_facts(ctx.root, task)
+    if settlement.get("violation"):
+        violation = settlement.get("violation") or {}
+        code_ = "WF_PERSISTENCE_FAILED" if violation.get("changed") else "WF_COMMIT_NOT_AUTHORIZED"
+        return ({"persisted": False, "resumed": False,
+                 "record": settlement.get("record"),
+                 "blocked": code_,
+                 "blocked_facts": dict(violation, task=task_id, violation=True,
+                                       commit_violation=violation,
+                                       exits=list(_commit_violation_error(violation, task_id).facts.get("exits") or []))},
+                lock_handle)
     if settlement.get("settled"):
         persisted_facts = {"persisted": True, "already": True,
                            "record": settlement.get("record"),
@@ -11293,10 +12571,14 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
                  "record": record_rel,
                  "reason": "record lacks archive_record_files (current schema requires it)"},
                 lock_handle)
+    task = _bind_task_record_digest(ctx.root, directory, task)
     record_expected = record_group_commit_ids(
         ctx.root, record_rel, old_rel=move_source, force_paths=force_record_paths)
     commit_force_paths = _fixed_group_force_paths(record_rel, record_expected)
     record_message = f"wf: archive {task_id}\n\nwf-task: {task_id}"
+    _record_blob = record_expected.get(f"{record_rel}/task.json")
+    if isinstance(_record_blob, str) and _record_blob:
+        record_message += f"\nwf-task-record: {_record_blob}"
     try:
         commit_result = lock_mod.outside(
             lock_handle, ctx.root,
@@ -11304,17 +12586,24 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
                                   record_message,
                                   moved_from=move_source,
                                   force_paths=commit_force_paths,
-                                  expected_ids=record_expected),
+                                  expected_ids=record_expected, task=task_id),
             holder_hint="archive")
     except TaskError as exc:
         _facts = dict(getattr(exc, "facts", None) or {})
         if exc.code not in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"):
             raise
-        raise _commit_stage_failure(
+        _violated = bool(_facts.get("changed") or _facts.get("extra"))
+        _err = _commit_stage_failure(
             exc, stage="archive.record", task_id=task_id, committed=business,
-            retry=(f"业务段已在首轮落地、对象已归档：先 `wf status --task {task_id}` 核对可达提交，"
-                   f"先按 `inspect` 核对记录组与提交，恢复固定记录内容后重入 `archive --task {task_id}` 续做记录组提交"
-                   f"（只补记录段，不重复业务提交）")) from exc
+            retry=("存在未处置的越权/改写提交：先按出口由人处置，处置前不要重入记录续做"
+                   if _violated else
+                   (f"业务段已在首轮落地、对象已归档：先 `wf status --task {task_id}` 核对可达提交，"
+                    f"先按 `inspect` 核对记录组与提交，恢复固定记录内容后重入 `archive --task {task_id}` 续做记录组提交"
+                    f"（只补记录段，不重复业务提交）")))
+        if _violated:
+            _err.facts["violation"] = True
+            _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+        raise _err from exc
     bound = _parent_of(ctx.root, commit_result.get("head"))
     persisted = archive_persisted(ctx.root, task, lower_override=bound)
     persisted["resumed_commit"] = True
@@ -11381,6 +12670,11 @@ def _archive_next(ctx, task):
     from . import runs as runs_mod
 
     task = task if isinstance(task, dict) else {}
+    _violation = commit_violation_facts(ctx.root, task)
+    if _violation:
+        return ("存在未处置的越权/改写提交（见 violation）：先按出口由人处置——恢复原字节/"
+                "回退该提交，或重跑 task-check 后重新确认，或由人显式登记接受额外路径；"
+                "处置前不得正常完成")
     terminal = task.get("terminal")
     run_id = task.get("run_id")
     run = runs_mod.load_run(ctx.root, run_id) if run_id else None
@@ -11641,6 +12935,11 @@ def _archive_draft(ctx, task_id, include_preexisting=False, include_check_logs=F
                             if path not in _preexisting_unchanged]
     _default_commit = (set(pending) - _preexisting_set) | set(_preexisting_changed)
     _commit_paths = sorted(set(pending) if include_preexisting else _default_commit)
+    _draft_violation = commit_violation_facts(ctx.root, task)
+    if _draft_violation and not _draft_violation.get("extra"):
+        # 已提交但内容被改写的路径：人重新 Check 后，草稿必须把它们纳入确认集合，
+        # 否则新决定只看到空集合，旧改写仍会被当作未处置的越权。
+        _commit_paths = sorted(set(_commit_paths) | set(_draft_violation.get("changed") or []))
     # 与正式入口使用同一规则：已被 Check 覆盖且获授权的共享规则引用可随组提交。
     missing, checked = _archive_shared_references(ctx, task, _commit_paths, classified=classified)
     if missing:
@@ -12322,6 +13621,24 @@ def _archive_retry_command(task_id, *, decision_path=None, from_draft=None,
     return "`" + records.shell_command(*parts) + "`"
 
 
+def _archive_violation_block(ctx, task, violation, finish, declared_contents,
+                             include_check_logs):
+    """归档未处置违规是否被本次人签新决定接受；返回阻断错误或 None。"""
+    if not violation:
+        return None
+    if (not violation.get("extra") and isinstance(declared_contents, dict)
+            and finish and isinstance(finish[0], dict)):
+        confirmation = _archive_confirmation(
+            task, declared_contents, include_check_logs=include_check_logs)
+        head_ids = head_delivery_ids(ctx.root, sorted(declared_contents))
+        accepted = (finish[0].get("object_digest") == confirmation
+                    and all(declared_contents.get(path) == head_ids.get(path)
+                            for path in declared_contents))
+        if accepted:
+            return None
+    return _commit_violation_error(violation, (task or {}).get("id"))
+
+
 def cmd_archive(ctx, args):
     persisted = None      # 首归档路径没有续做分支，必须先初始化（否则引用未定义变量）
     from . import cli, gates, lock
@@ -12388,14 +13705,6 @@ def cmd_archive(ctx, args):
 
         _draft_task = load_task(ctx.root, task_id) or {"id": task_id}
         _draft_freeze = None
-        _draft_rework_children = _active_rework_children(ctx.root, task_id)
-        if _draft_rework_children:
-            _draft_cmd = rework_recovery_command(_draft_task)
-            _draft_freeze = {"kind": "rework_child",
-                             "reason": "task has an unfinished rework child; dispose rework before archiving",
-                             "rework": [item.get("id") for item in _draft_rework_children],
-                             "command": _draft_cmd,
-                             "exits": [_draft_cmd, f"status --task {task_id}", "inspect"]}
         _classified = _scope_mod.classify_candidates(ctx.root, _draft_task)
         _draft_dir = task_dir(ctx.root, task_id)
         _draft_rel = (os.path.relpath(_draft_dir, str(ctx.root)).replace(os.sep, "/")
@@ -12589,18 +13898,15 @@ def cmd_archive(ctx, args):
                          "detail": _unreadable,
                          "exits": ["按 `wf inspect` 的治理问题核对记录原文与 Git 锚点",
                                    "用 `wf repair` 预览修复方案；不要把它当作可续做对象"]})
-    if not (isinstance(_existing, dict) and _existing.get("status") == "archived"):
-        _archive_rework_children = _active_rework_children(ctx.root, task_id)
-        if _archive_rework_children:
-            _archive_rework_cmd = rework_recovery_command(_existing)
-            raise TaskError("WF_ACTION_INCOMPLETE", {
-                "reason": "task has an unfinished rework child; dispose rework before archiving",
-                "task": task_id, "rework": [item.get("id") for item in _archive_rework_children],
-                "exits": [_archive_rework_cmd, f"status --task {task_id}", "inspect"]},
-                next_=_archive_rework_cmd)
     _archived_resume = isinstance(_existing, dict) and _existing.get("status") == "archived"
+    _existing_violation = (commit_violation_facts(ctx.root, _existing)
+                           if isinstance(_existing, dict) else None)
+    if _existing_violation and (_existing_violation.get("extra") or _archived_resume):
+        raise _commit_violation_error(_existing_violation, task_id)
     _resume_landed_record = False
     if not decision_path and not from_draft and not _archived_resume:
+        if _existing_violation:
+            raise _commit_violation_error(_existing_violation, task_id)
         if isinstance(_existing, dict) and _pending_operation_matches(_existing, "task.archive"):
             _pending_plan = _task_commit_plan(_existing) or {}
             _landing = _plan_landed_since_head_detail(
@@ -12708,6 +14014,14 @@ def cmd_archive(ctx, args):
         }, next_="归档决定不再接受 commit 条目：用 `archive --draft` 重出并确认；本次未提交任何内容")
     # 人确认的提交集合（含内容身份）：`archive --draft` 生成，正式入口只消费与核对。
     declared_contents = finish_commit_contents(task_id, finish)
+    _violation_now = (commit_violation_facts(ctx.root, _existing)
+                      if isinstance(_existing, dict) else None)
+    if _violation_now:
+        _blocked = _archive_violation_block(
+            ctx, _existing, _violation_now, finish, declared_contents,
+            args.flag("--include-check-logs"))
+        if _blocked is not None:
+            raise _blocked
     write_scope(ctx, task_id, resume=("task.archive",))
     archive_overlap = {}
     archive_lock = lock.acquire(ctx.root, holder_hint="archive", scopes=[f"task:{task_id}"])
@@ -12721,6 +14035,16 @@ def cmd_archive(ctx, args):
             raise TaskError("WF_TARGET_MISSING", {"reason": "task not found", "task": task_id})
         _require_current_task_schema(task, task_id)
         _recheck_instance_state(ctx, task_id, allow_archived=True, stage="archive.lock")
+        task, _cleared_v = _clear_disposed_plan_violations(ctx.root, task)
+        if _cleared_v:
+            task = save_task(ctx.root, path, task)
+        _locked_violation = commit_violation_facts(ctx.root, task)
+        if _locked_violation:
+            _blocked_locked = _archive_violation_block(
+                ctx, task, _locked_violation, finish, declared_contents,
+                args.flag("--include-check-logs"))
+            if _blocked_locked is not None:
+                raise _blocked_locked
         if _spec_pending_operation(task) is not None:
             raise _spec_pending_archive_error(ctx.root, task)
         if task.get("status") == "archived" and _reconfirm is not None:
@@ -13228,19 +14552,65 @@ def cmd_archive(ctx, args):
             else:
                 business_commit = _commit_paths(ctx.root, commit_paths,
                                                 f"wf: complete {task_id}\n\nwf-task: {task_id}{chain_head}",
-                                                expected_ids=expected_ids) if commit_paths else {
+                                                expected_ids=expected_ids, task=task_id) if commit_paths else {
                     "committed": False, "reason": "no grant paths"}
         except TaskError as exc:
             archive_lock = lock.acquire(ctx.root, holder_hint="archive-record", scopes=[f"task:{task_id}"])
             _facts = dict(getattr(exc, "facts", None) or {})
             if exc.code not in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"):
                 raise
-            raise _commit_stage_failure(
-                exc, stage="archive.business", task_id=task_id,
-                retry=(f"业务段未落地、终态未写入：恢复首次固定时核过的那份原字节后重入 "
-                       f"{_archive_retry_command(task_id, decision_path=decision_path, from_draft=from_draft, quote=quote, source=source, include_check_logs=args.flag('--include-check-logs'))}"
-                       f"（提交按精确路径幂等，"
-                       f"不会重复）；若内容确实要变，由人给出覆盖新内容的新决定并重跑 Check")) from exc
+            _violated = bool(_facts.get("changed") or _facts.get("extra"))
+            _index_pending = (_facts.get("index_error") is not None
+                              or _facts.get("index_sync_pending"))
+            if _violated:
+                try:
+                    _task_now = records.load_json(os.path.join(path, "task.json"))
+                except Exception:      # noqa: BLE001
+                    _task_now = None
+                if isinstance(_task_now, dict):
+                    _record_commit_violation(_task_now, "business", exc)
+                    save_task(ctx.root, path, _task_now)
+            if _violated:
+                _retry = "存在未处置的越权/改写提交：先按出口由人处置，处置前不要重入原归档"
+            elif _index_pending:
+                _retry = ("本次提交已落地，但真实索引同步待办与当前索引冲突：先保留/自行提交你的独立暂存，"
+                          "不要对这些路径执行 `git reset`；核对 facts.paths 后重入同一命令"
+                          if _index_pending_is_user_conflict(_facts) else
+                          "本次提交已落地，但真实索引同步被占用：等待索引锁释放后重入同一命令")
+            else:
+                _retry = (f"业务段未落地、终态未写入：恢复首次固定时核过的那份原字节后重入 "
+                          f"{_archive_retry_command(task_id, decision_path=decision_path, from_draft=from_draft, quote=quote, source=source, include_check_logs=args.flag('--include-check-logs'))}"
+                          f"（提交按精确路径幂等，"
+                          f"不会重复）；若内容确实要变，由人给出覆盖新内容的新决定并重跑 Check")
+            if _index_pending and not _violated and _facts.get("commit"):
+                # 提交已落地但真实索引同步失败：把提交号写进固定计划，后续提交改动同路径
+                # 也不抹掉“业务段已落地”的事实。
+                try:
+                    _task_now = records.load_json(os.path.join(path, "task.json"))
+                except Exception:      # noqa: BLE001
+                    _task_now = None
+                if isinstance(_task_now, dict):
+                    _task_now, _recorded_commit = _record_plan_segment_commit(
+                        _task_now, "business", _facts.get("commit"))
+                    if _recorded_commit:
+                        save_task(ctx.root, path, _task_now)
+            if _index_pending and not _violated:
+                _retry = ("本次提交已落地，但真实索引同步待办与当前索引冲突：先保留/自行提交你的独立暂存，"
+                          "不要对这些路径执行 `git reset`；核对 facts.paths 后重入同一命令"
+                          if _index_pending_is_user_conflict(_facts) else
+                          "本次提交已落地，但真实索引同步被占用：等待索引锁释放后重入同一命令")
+            _err = _commit_stage_failure(
+                exc, stage="archive.business", task_id=task_id, retry=_retry)
+            if _index_pending:
+                _err.facts["user_index_conflict"] = _index_pending_is_user_conflict(_facts)
+            if _violated:
+                _err.facts["violation"] = True
+                _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+            if _index_pending:
+                _err.facts["commit"] = _facts.get("commit")
+                _err.facts["index_error"] = _facts.get("index_error")
+                _err.facts["head"] = _facts.get("head")
+            raise _err from exc
         archive_lock = lock.acquire(ctx.root, holder_hint="archive-record", scopes=[f"task:{task_id}"])
         task = records.load_json(os.path.join(path, "task.json"))
         # 业务提交在锁外执行；回锁后重核实例暂停/终态/游标（已提交的事实保留，
@@ -13258,12 +14628,19 @@ def cmd_archive(ctx, args):
             task["action"] = action
         if ((business_commit or {}).get("committed")
                 and not (business_commit or {}).get("already_clean")):
-            _pending_now = _pending_operation(task)
-            if isinstance(_pending_now, dict) and isinstance(_pending_now.get("plan"), dict):
-                _pending_now["plan"].setdefault("segments", {}).setdefault(
-                    "business", {})["landed"] = True
-                task["pending_operation"] = _pending_now
-                plan = _pending_now["plan"]
+            _business_head = (business_commit or {}).get("head")
+            task, _recorded_commit = _record_plan_segment_commit(
+                task, "business", _business_head)
+            if _recorded_commit:
+                plan = _task_commit_plan(task) or plan
+                task = save_task(ctx.root, path, task)
+        elif business_landed:
+            _task_commit = _plan_landed_since_head_detail(
+                ctx.root, plan, "business", task_id, task=task).get("commit")
+            task, _recorded_commit = _record_plan_segment_commit(
+                task, "business", _task_commit)
+            if _recorded_commit:
+                plan = _task_commit_plan(task) or plan
                 task = save_task(ctx.root, path, task)
         task["commit_grants"] = grants
         task["finish_decision"] = finish[0]
@@ -13342,10 +14719,14 @@ def cmd_archive(ctx, args):
         move_source = (_moved_from(ctx.root, old_rel) or task.get("moved_from"))
         # 记录组提交的固定文件清单与内容身份：目录授权只覆盖此刻的这一份内容，
         # 提交期间新增/改写/删除的文件都会在提交前或提交树核对时被拦下。
+        task = _bind_task_record_digest(ctx.root, moved, task)
         record_expected = record_group_commit_ids(
             ctx.root, record_rel, old_rel=move_source, force_paths=force_record_paths)
         commit_force_paths = _fixed_group_force_paths(record_rel, record_expected)
         record_message = f"wf: archive {task_id}\n\nwf-task: {task_id}{chain_head}"
+        _record_blob = record_expected.get(f"{record_rel}/task.json")
+        if isinstance(_record_blob, str) and _record_blob:
+            record_message += f"\nwf-task-record: {_record_blob}"
         # 记录组提交同样是 git 子进程；释放项目锁，避免 hook/签名拖住其他会话。
         archive_lock.release()
         try:
@@ -13353,17 +14734,43 @@ def cmd_archive(ctx, args):
                                           record_message,
                                           moved_from=move_source,
                                           force_paths=commit_force_paths,
-                                          expected_ids=record_expected)
+                                          expected_ids=record_expected, task=task_id)
         except TaskError as exc:
             archive_lock = lock.acquire(ctx.root, holder_hint="archive-record", scopes=[f"task:{task_id}"])
             _facts = dict(getattr(exc, "facts", None) or {})
             if exc.code not in ("WF_PERSISTENCE_FAILED", "WF_COMMIT_NOT_AUTHORIZED"):
                 raise
-            raise _commit_stage_failure(
-                exc, stage="archive.record", task_id=task_id, committed=business_commit,
-                retry=(f"业务段已落地、对象已归档：先 `wf status --task {task_id}` 核对可达提交，"
+            _violated = bool(_facts.get("changed") or _facts.get("extra"))
+            if _facts.get("index_error") is not None or _facts.get("index_sync_pending"):
+                _err = _commit_stage_failure(
+                    exc, stage="archive.record", task_id=task_id,
+                    committed=business_commit,
+                    retry=("本次提交已落地，但真实索引同步待办与当前索引冲突：先保留/自行提交你的独立暂存，"
+                           "不要对这些路径执行 `git reset`；核对 facts.paths 后重入同一命令"
+                           if _index_pending_is_user_conflict(_facts) else
+                           ("本次提交已落地，但真实索引同步被占用：等待索引锁释放后重入同一命令；"
+                            "若同时存在越权/改写，先按出口处置" if _violated else
+                            "本次提交已落地，但真实索引同步被占用：等待索引锁释放后重入同一命令")))
+                _err.facts["commit"] = _facts.get("commit")
+                _err.facts["user_index_conflict"] = _index_pending_is_user_conflict(_facts)
+                _err.facts["index_error"] = _facts.get("index_error")
+                _err.facts["paths"] = list(_facts.get("paths") or [])
+                if _violated:
+                    _err.facts["violation"] = True
+                    _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+                raise _err from exc
+            _retry = ("存在未处置的越权/改写提交：先按出口由人处置，处置前不要重入原归档"
+                      if _violated else
+                      (f"业务段已落地、对象已归档：先 `wf status --task {task_id}` 核对可达提交，"
                        f"先按 `inspect` 核对记录组与提交，恢复固定记录内容后重入 `archive --task {task_id}` 续做记录组提交"
-                       f"（只补记录段，不重复业务提交）")) from exc
+                       f"（只补记录段，不重复业务提交）"))
+            _err = _commit_stage_failure(
+                exc, stage="archive.record", task_id=task_id, committed=business_commit,
+                retry=_retry)
+            if _violated:
+                _err.facts["violation"] = True
+                _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+            raise _err from exc
         commit_result["business_commit"] = business_commit
         # 首归档路径同样要能回答"是否已持久化"：以记录组提交本身为下界做可达提交查证
         persisted = archive_persisted(ctx.root, task,
@@ -14403,20 +15810,10 @@ def cmd_task_reassess(ctx, args):
 
 REPLACE_CHOICES = ("replace", "替换")
 REWORK_CHOICES = ("rework", "返工")
-def _relation_write_conflict(root, writes, *, operation=None, exclude_task=None):
-    """简化替换不占用关系边；没有未完成替换意图。"""
-    return None
-
-
 def rework_set(root, task_id):
     """来源任务的返工集合（按 rework_of 链接，包含已归档成员）。"""
     return [rec for _path, rec in iter_tasks(root, include_archived=True)
             if isinstance(rec, dict) and rec.get("rework_of") == task_id]
-
-
-def _active_rework_children(root, task_id):
-    """简化返工不冻结来源任务，也不把返工子任务算进 run 的锁/完成条件。"""
-    return []
 
 
 def rework_recovery_command(task):
@@ -14607,7 +16004,7 @@ def _draft_output_path(ctx, task_id, out):
                         next_="把 --out 改成文件路径（如 notes.json）")
     # 权威记录不能被草稿覆盖（--force 也只放开“草稿目标”，不放开 task.json/PRD/三件套）。
     protected = {"task.json", "prd.md", "design.md", "implement.md"}
-    parts = candidate.split(os.sep)
+    parts = os.path.relpath(candidate, ctx.root).split(os.sep)
     base = os.path.basename(candidate)
     if (base in protected or base.startswith("authorization-")
             or "check-logs" in parts or "review" in parts):
@@ -14956,6 +16353,15 @@ def stop_work(ctx, decisions, choice, task_id=None):
         path = task_dir(ctx.root, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
         _require_pending_action_snapshot(task, "session.stop")
+        task, _cleared_v = _clear_disposed_plan_violations(ctx.root, task)
+        if _cleared_v:
+            task = save_task(ctx.root, path, task)
+        _stop_violation = commit_violation_facts(ctx.root, task)
+        if _stop_violation:
+            if not _stop_violation_accepted(ctx, task, _stop_violation, decisions):
+                raise _commit_violation_error(_stop_violation, task_id)
+            # 新决定按当前 HEAD 内容确认了被改写的业务提交：按新操作固定当前内容，
+            # 旧违规计划由新计划替换；不重写已落地提交。
         _stop_action = task.get("action") if isinstance(task.get("action"), dict) else {}
         _previous_wip = (task.get("handoff") or {}).get("wip") or {}
         if (isinstance(_previous_wip, dict) and _previous_wip
@@ -15294,13 +16700,15 @@ def stop_work(ctx, decisions, choice, task_id=None):
                             "committed": True, "already_clean": True,
                             "paths": sorted(stop_expected), "committed_now": [],
                             "satisfied": sorted(stop_expected),
-                            "head": actions.head_of(ctx.root),
+                            "head": (_commit_detail.get("commit")
+                                     if isinstance(_commit_detail, dict) else None)
+                                    or actions.head_of(ctx.root),
                         }
                     else:
                         commit_result = _commit_paths(ctx.root, fixed_paths,
                                                       f"wf: wip {task_id}\n\nwf-task: {task_id}"
                                                       f"{_chain_trailer(task)}",
-                                                      expected_ids=stop_expected)
+                                                      expected_ids=stop_expected, task=task_id)
                 except TaskError as exc:
                     stop_commit_error = exc
                 if stop_commit_error is None:
@@ -15333,15 +16741,37 @@ def stop_work(ctx, decisions, choice, task_id=None):
                 if stop_commit_error.code not in ("WF_PERSISTENCE_FAILED",
                                                   "WF_COMMIT_NOT_AUTHORIZED"):
                     raise stop_commit_error
-                raise _commit_stage_failure(
+                _violated = bool(_facts.get("changed") or _facts.get("extra"))
+                _index_pending = (_facts.get("index_error") is not None
+                                  or _facts.get("index_sync_pending"))
+                if _violated:
+                    _record_commit_violation(task, "commit", stop_commit_error)
+                    save_task(ctx.root, path, task)
+                elif _index_pending and _facts.get("commit"):
+                    task, _recorded_commit = _record_plan_segment_commit(
+                        task, "commit", _facts.get("commit"))
+                    if _recorded_commit:
+                        save_task(ctx.root, path, task)
+                _err = _commit_stage_failure(
                     stop_commit_error, stage="stop.wip", task_id=task_id,
-                    retry=(f"恢复首次固定时核过的那份原字节后重入 "
-                           f"`stop --task {task_id} --decision <同一决定>`；"
-                           f"若内容确实要变，由人给出覆盖新内容的新决定")) from stop_commit_error
+                    retry=("存在未处置的越权/改写提交：先按出口由人处置，处置前不要重入收工"
+                           if _violated else
+                           ("本次提交已落地，但真实索引同步待办未收口：保留/自行提交你的独立暂存，"
+                            "不要对这些路径执行 `git reset`；核对 facts.paths 后重入同一命令"
+                            if _index_pending else
+                            (f"恢复首次固定时核过的那份原字节后重入 "
+                             f"`stop --task {task_id} --decision <同一决定>`；"
+                             f"若内容确实要变，由人给出覆盖新内容的新决定"))))
+                if _violated:
+                    _err.facts["violation"] = True
+                    _err.facts["commit_violation"] = dict(_facts.get("violation") or {})
+                raise _err from stop_commit_error
         # 同一对象重复 `stop` 不得静默覆盖上一次人签：已有未处置 WIP 时，本次决定
         # 必须显式 `replace_previous=true`（上方守卫）。这里不再保留只写不读的
         # `wip_history`；上一次去向要么已处置，要么由人的显式覆盖决定取代。
         if choice_now == "commit" and commit_paths:
+            _stop_head = (commit_result or {}).get("head")
+            task, _ = _record_plan_segment_commit(task, "commit", _stop_head)
             _clear_pending_operation(task)
         _keep_set = set(keep_paths)
         _keep_items = [item for item in items if item.get("path") in _keep_set]
@@ -15473,17 +16903,6 @@ def inspect(ctx, short=False):
     for receipt in receipts:
         if receipt["state"] in ("pending_check",):
             warnings.append({"receipt": receipt["operation"], "state": receipt["state"]})
-    for _path, _task in tasks:
-        if not isinstance(_task, dict) or _task.get("status") == "archived":
-            continue
-        _task_id = _task.get("id")
-        _children = _active_rework_children(ctx.root, _task_id)
-        if _children and not _task.get("suspended"):
-            _cmd = rework_recovery_command(_task)
-            warnings.append({"area": "rework", "task": _task_id,
-                             "problem": "active rework child but relation/suspension not registered",
-                             "rework": [item.get("id") for item in _children],
-                             "command": _cmd, "exits": [_cmd, f"status --task {_task_id}", "inspect"]})
     for _run_id, _run in sorted(view["runs"].items()):
         for _item in runs_mod.rework_mapping_pending(ctx.root, _run):
             warnings.append({"area": "rework_mapping", "run": _run_id, **{

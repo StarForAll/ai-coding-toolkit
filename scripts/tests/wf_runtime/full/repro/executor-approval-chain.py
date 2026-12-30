@@ -41,9 +41,9 @@ def check():
             problems.append("confirm-executor 仍存在")
         set_config_only(project, ".venv/bin/python")
         E.select_local_executor(module, project, executable)
-        scope, value, error = module.resolve_candidate(project)
+        scope, value, _warning, error = module.resolve_runtime_executor(os.path.realpath(project))
         if error:
-            raise H.Precondition(f"resolve_candidate 失败：{error}")
+            raise H.Precondition(f"resolve_runtime_executor 失败：{error}")
         candidate, path_error = module.candidate_path(project, value)
         if path_error:
             problems.append(f"有效配置解析失败：{path_error}")
@@ -51,7 +51,7 @@ def check():
             problems.append("有效 venv 解释器被判未就绪")
         set_config_only(project, "/nonexistent/python3")
         E.select_local_executor(module, project, "/nonexistent/python3")
-        scope2, value2, error2 = module.resolve_candidate(project)
+        scope2, value2, _warning, error2 = module.resolve_runtime_executor(os.path.realpath(project))
         candidate2, path_error2 = module.candidate_path(project, value2) if not error2 else (None, error2)
         ready_bad = bool(candidate2) and module.executor_ready(project, scope2, value2, candidate2)
         if ready_bad:

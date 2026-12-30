@@ -1,4 +1,4 @@
-"""Trellis 只读线索/可选迁移清单（不再硬阻断普通任务）。"""
+"""Trellis 只读线索（不迁移/不清理/不阻断普通任务）。"""
 
 import importlib.util
 import json
@@ -28,14 +28,14 @@ class TrellisDetectTest(unittest.TestCase):
     def test_empty_project_is_clean(self):
         state = trellis.detect(self.root)
         self.assertFalse(state["present"])
-        self.assertFalse(state["deep"])
 
     def test_trellis_dir_is_present_hint(self):
         (self.root / ".trellis").mkdir()
         state = trellis.detect(self.root)
         self.assertTrue(state["present"])
         item = next(item for item in state["artifacts"] if item["path"] == ".trellis/")
-        self.assertEqual(item["cleanup"], "review")
+        self.assertEqual(item["kind"], "data")
+        self.assertNotIn("cleanup", item)
 
     def test_instruction_block_is_present(self):
         (self.root / "AGENTS.md").write_text(
@@ -43,7 +43,8 @@ class TrellisDetectTest(unittest.TestCase):
         state = trellis.detect(self.root)
         self.assertTrue(state["present"])
         item = next(item for item in state["artifacts"] if item["path"] == "AGENTS.md")
-        self.assertEqual(item["cleanup"], "strip")
+        self.assertEqual(item["kind"], "managed-block")
+        self.assertNotIn("cleanup", item)
 
     def test_host_config_and_hook_are_light_hints(self):
         (self.root / ".claude" / "hooks").mkdir(parents=True)
@@ -74,35 +75,18 @@ class TrellisDetectTest(unittest.TestCase):
         self.assertFalse(state["present"])
         self.assertIn(".dsh/DSH.md", [item["path"] for item in state["clues"]])
 
-    def test_deep_scan_is_gone(self):
-        (self.root / ".claude" / "commands" / "trellis").mkdir(parents=True)
-        state = trellis.detect(self.root, deep=True)
-        self.assertFalse(state["present"])
-        self.assertFalse(state["deep"])
+    def test_deep_scan_parameter_is_gone(self):
+        with self.assertRaises(TypeError):
+            trellis.detect(self.root, deep=True)
 
     def test_no_hard_gate_functions(self):
         self.assertFalse(hasattr(trellis, "initial_migration_gate"))
         self.assertFalse(hasattr(install, "trellis_clues"))
         self.assertFalse(hasattr(install, "trellis_checklist"))
 
-    def test_status_facts_are_read_only_hints(self):
-        (self.root / ".trellis" / "spec").mkdir(parents=True)
-        (self.root / ".trellis" / "spec" / "a.md").write_text("# rule\n", encoding="utf-8")
-        facts = trellis.status_facts(self.root)
-        self.assertTrue(facts["trellis"]["present"])
-        self.assertTrue(facts["checklist"])
-        self.assertIn("absorption", facts)
-
-    def test_absorption_lists_research_and_workspace(self):
-        (self.root / ".trellis" / "tasks" / "research").mkdir(parents=True)
-        (self.root / ".trellis" / "tasks" / "research" / "note.md").write_text(
-            "finding\n", encoding="utf-8")
-        (self.root / ".trellis" / "workspace").mkdir(parents=True)
-        (self.root / ".trellis" / "workspace" / "journal.md").write_text(
-            "line\n", encoding="utf-8")
-        facts = trellis.absorption_facts(self.root)
-        self.assertEqual(facts["research"]["files"], 1)
-        self.assertEqual(facts["workspace"]["files"], 1)
+    def test_migration_helpers_are_gone(self):
+        for name in ("status_facts", "absorption_facts", "migration_state", "checklist"):
+            self.assertFalse(hasattr(trellis, name), name)
 
 
 if __name__ == "__main__":

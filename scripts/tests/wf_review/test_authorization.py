@@ -243,9 +243,9 @@ class RunPersistSameCommitTest(unittest.TestCase):
 
             run = {"action": {"state": "done"},
                    "definition": {"snapshot_path": snap_rel}}
-            self.assertTrue(runs._run_persist_pending(_Ctx(), run, "r"))
+            self.assertTrue(runs._run_record_pending(_Ctx(), run, "r")[0])
             subprocess.run(["git", "commit", "-qm", "snap"], cwd=tmp, check=True)
-            self.assertFalse(runs._run_persist_pending(_Ctx(), run, "r"))
+            self.assertFalse(runs._run_record_pending(_Ctx(), run, "r")[0])
 
 
 class EntryPointContractTest(unittest.TestCase):

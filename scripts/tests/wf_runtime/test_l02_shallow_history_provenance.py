@@ -5,14 +5,15 @@
 状态页据此宣称结案提交包含授权外路径、建议 `git revert`，`run finish` 重入还把已提交的
 done 记录改回 persist_pending；干净克隆里的工作树因此变脏，完成结论在两次调用间摇摆。
 
-N05 之后的来源契约：
-- 新提交保留用户正常的作者/提交者身份（不再把令牌写进 committer 名字）；
-- `verified`：带匹配 `wf-close-token` 的结案候选提交，父提交可达，改动全部在授权集合内；
-- `violation`：已直接证明并保存在 `closing.commit_failure` 的违规（首次提交核对看到后
-  随快进提交持久化），不因重新解析历史/消息追加/重开会话/干净克隆而消失；
-- `insufficient`：浅历史边界、squash/merge/rebase 整合、没有父提交，或新格式下带授权外
-  路径但没有已保存失败事实（仅靠消息 token 与父子关系无法区分原始越权与合法整合）。
-  证据不足不宣称越权，也不改写已完成记录。
+当前来源契约（2026-12-29 锚点模型）：
+- 新提交保留用户正常的作者/提交者身份；消息 trailer 只是辅助线索，定位靠记录内固定的
+  `closing.commit_parent` + run 主记录路径 + 记录内 `close_token`，并用 `closing.expected_record_digest`
+  核对 run 主记录规范字节；
+- `verified`：锚点直接子提交存在且提交树全部符合授权集合与预期内容身份；
+- `violation`：当前锚点对应的直接结案提交被直接证明含授权外路径或改写（含主记录改写），
+  不因原目录/干净克隆或提交消息改写而消失，未处置前阻断完成；
+- `insufficient`：浅历史边界、缺锚点/token、squash/rebase 等整合（同 token 仍在其它 ref/ORIG_HEAD）。
+  证据不足不宣称越权，也不改写已完成记录；不提供旧 schema 兼容。
 """
 
 import json
@@ -27,7 +28,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "docs" / "workflows" / "wf" / "payload" / "lib"))
 
-from wflib import protocol, runs  # noqa: E402
+from wflib import protocol, records, runs  # noqa: E402
 
 RUN_ID = "a" * 32
 RECORD_REL = f".wf/workflow-runs/{RUN_ID}.json"
@@ -55,14 +56,15 @@ def close_message(token=TOKEN, extra_paragraph=None):
     return message
 
 
-def run_record(head_before="", done=True, token=TOKEN, commit_failure=None):
+def run_record(head_before="", done=True, token=TOKEN, commit_failure=None, commit_parent=None):
+    parent = commit_parent if commit_parent is not None else (head_before or None)
     closing = {"mode": "normal", "record_group": GROUP,
-               "commit_grants": GROUP, "objects": []}
+               "commit_grants": GROUP, "objects": [], "commit_parent": parent}
     if token:
         closing["close_token"] = token
     if commit_failure is not None:
         closing["commit_failure"] = commit_failure
-    return {
+    record = {
         "schema_version": 2, "id": RUN_ID, "workflow_id": "demo-flow",
         "terminal": "normal", "action": {
             "id": "sha256:action", "kind": "run.finish", "state": "done" if done else "applying",
@@ -70,6 +72,8 @@ def run_record(head_before="", done=True, token=TOKEN, commit_failure=None):
         },
         "closing": closing,
     }
+    closing["expected_record_digest"] = runs._run_record_expected_digest(record)
+    return record
 
 
 class _Repo:
@@ -92,7 +96,7 @@ class _Repo:
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             if rel == RECORD_REL:
-                path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+                records.write_json(str(path), record)
             else:
                 path.write_text(f"content for {rel}\n", encoding="utf-8")
         if extra:
@@ -147,30 +151,28 @@ class ScopeEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["state"], "verified")
         self.assertEqual(evidence["commit"], closing)
 
-    def test_extra_path_without_persisted_failure_is_insufficient_for_new_records(self):
-        """新格式没有 committer 令牌：消息 token + 额外路径无法区分原始越权与合法整合。"""
+    def test_extra_path_in_anchored_closing_commit_is_violation(self):
+        """父锚点与记录内身份直接证明的额外路径：无需持久化账本也判 violation。"""
         repo, closing = self.make(extra="extra.txt")
         evidence = repo.evidence(repo.base)
-        self.assertEqual(evidence["state"], "insufficient")
+        self.assertEqual(evidence["state"], "violation")
         self.assertEqual(evidence["commit"], closing)
         self.assertIn("extra.txt", evidence["extra"])
-        self.assertNotIn("problem", evidence)
-        self.assertIn("cannot be attributed", evidence["reason"])
 
     def test_legacy_0_0_82_committer_token_is_no_longer_compatibility_evidence(self):
-        """D1：0.0.82 committer 令牌兼容退役；带授权外路径只按消息 token 证据边界报不足。"""
+        """0.0.82 committer 名字不改变锚点核对：额外路径仍按提交树判违规。"""
         repo, closing = self.make(extra="extra.txt", legacy_committer=True)
         evidence = repo.evidence(repo.base)
-        self.assertEqual(evidence["state"], "insufficient")
+        self.assertEqual(evidence["state"], "violation")
         self.assertEqual(evidence["commit"], closing)
         self.assertIn("extra.txt", evidence["extra"])
 
-    def test_legacy_committer_token_does_not_override_message_evidence_boundary(self):
+    def test_legacy_committer_token_does_not_override_parent_anchor(self):
         repo, closing = self.make(
             extra="extra.txt", legacy_committer=True,
             message=close_message(TOKEN, extra_paragraph="Reviewed-by: reviewer@example.com"))
         evidence = repo.evidence(repo.base)
-        self.assertEqual(evidence["state"], "insufficient")
+        self.assertEqual(evidence["state"], "violation")
         self.assertEqual(evidence["commit"], closing)
         self.assertIn("extra.txt", evidence["extra"])
 
@@ -225,7 +227,7 @@ class ScopeEvidenceTest(unittest.TestCase):
         squashed = base.stage_and_commit("squash feature")
         evidence = base.evidence(base.base)
         self.assertEqual(evidence["state"], "insufficient")
-        self.assertIn("original closing commit is not in this checkout", evidence["reason"])
+        self.assertIn("another ref/history", evidence["reason"])
         self.assertNotIn("problem", evidence)
         # squash 提交的父仍是 head_before：仅凭父子关系不足以归因
         self.assertEqual(git(base.root, "rev-parse", squashed + "^").stdout.strip(),
@@ -289,17 +291,16 @@ class ScopeEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["state"], "insufficient")
         self.assertNotIn("commit", evidence)
 
-    def test_rewritten_commit_with_token_and_extra_paths_is_insufficient(self):
-        """amend/rebase 保留消息 token 并混入额外路径：新格式按证据不足，不判越权。"""
+    def test_rewritten_commit_with_token_and_extra_paths_is_checked_by_tree(self):
+        """amend 保留消息 token 并混入额外路径：原提交已无 ref 引用时按提交树判违规。"""
         repo, closing = self.make()
         (repo.root / "extra.txt").write_text("smuggled\n", encoding="utf-8")
         git(repo.root, "add", "extra.txt")
         amended = git(repo.root, "commit", "--amend", "--no-edit")
         self.assertEqual(amended.returncode, 0, amended.stderr)
         evidence = repo.evidence(repo.base)
-        self.assertEqual(evidence["state"], "insufficient")
+        self.assertEqual(evidence["state"], "violation")
         self.assertIn("extra.txt", evidence["extra"])
-        self.assertNotIn("problem", evidence)
         self.assertNotEqual(evidence["commit"], closing)
 
     def test_completion_projection_keeps_insufficient_as_content_complete(self):

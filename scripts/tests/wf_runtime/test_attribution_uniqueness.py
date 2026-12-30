@@ -45,8 +45,9 @@ def _write_task(root, task_id, slug, record=None):
 def _args(task_id, commit):
     args = mock.Mock()
     args.value.side_effect = lambda name: {
-        "--task": task_id, "--commit": commit, "--decision": None,
+        "--task": task_id, "--commit": commit, "--decision": None, "--out": None,
     }.get(name)
+    args.flag.side_effect = lambda name: False
     return args
 
 
@@ -103,6 +104,37 @@ class AttributionUniquenessTest(unittest.TestCase):
         self.assertEqual(error.facts.get("owner_task"), TASK_A)
         self.assertEqual(error.facts.get("owner_dir"), f"{TASK_A}-alpha")
         self.assertTrue(error.facts.get("exits"))
+
+    def test_decision_choice_and_binding_are_strict(self):
+        import pathlib
+        base_args = {
+            "--task": TASK_A, "--commit": self.commit, "--out": None,
+        }
+        for payload in (
+            {"source": "human:t", "at": "2026-12-29T00:00:00Z", "task": TASK_A,
+             "commit": self.commit, "subject": "x", "choice": "rejected", "reason": "不同意"},
+            {"source": "human:t", "at": "2026-12-29T00:00:00Z", "task": TASK_B,
+             "commit": self.commit, "subject": "x", "choice": "attributed", "reason": "错对象"},
+            {"source": "human:t", "at": "2026-12-29T00:00:00Z", "task": TASK_A,
+             "commit": "0" * 40, "subject": "x", "choice": "attributed", "reason": "错提交"},
+        ):
+            fpath = pathlib.Path(self.root) / f"attr-{len(payload)}{len(str(payload))}.json"
+            fpath.write_text(json.dumps(payload), encoding="utf-8")
+            values = dict(base_args, **{"--decision": str(fpath)})
+            args = mock.Mock()
+            args.value.side_effect = lambda name: values.get(name)
+            args.flag.side_effect = lambda name: False
+            ctx = mock.Mock()
+            ctx.root = str(self.root)
+            with self.assertRaises(tasks.TaskError) as caught:
+                with mock.patch.object(tasks, "write_scope"), \
+                        mock.patch.object(lock_mod, "acquire", return_value=contextlib.nullcontext(None)), \
+                        mock.patch.object(tasks, "action_holder", return_value=(None, None)):
+                    tasks.cmd_task_attribute(ctx, args)
+            self.assertEqual(caught.exception.code, "WF_RECORD_INVALID")
+            record = json.loads((pathlib.Path(self.root) / ".wf/tasks" /
+                                 f"{TASK_A}-alpha" / "task.json").read_text(encoding="utf-8"))
+            self.assertEqual(record.get("attribution", {}).get("decisions"), [])
 
     def test_short_hash_is_not_a_commit_identity(self):
         """归属只认完整提交号；短号不做前缀兼容，不构成归属。"""

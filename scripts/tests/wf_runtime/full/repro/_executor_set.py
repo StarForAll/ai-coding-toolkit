@@ -80,9 +80,9 @@ def confirm(module, project, scope="project"):
 
 
 def ready(module, project):
-    scope, value, error = module.resolve_candidate(project)
+    scope, value, _warning, error = module.resolve_runtime_executor(os.path.realpath(project))
     if error:
-        raise RuntimeError(f"resolve_candidate 失败：{error}")
+        raise RuntimeError(f"resolve_runtime_executor 失败：{error}")
     candidate, path_error = module.candidate_path(project, value)
     if path_error:
         raise RuntimeError(f"candidate_path 失败：{path_error}")

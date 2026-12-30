@@ -49,21 +49,9 @@ disable-model-invocation: false
 5. **报告没提但影响判定的问题**：写成 `main_findings[]`（不是伪造 reviewer finding）；
    不影响判定的顺手修复按正常实现处理，不必都变成 finding。
 
-- **关闭证据必须指回那个问题**：用哪条证据、它为什么覆盖该问题。不拿"某条宽标准通过了"搪塞。
-- 框架只核可解析事实：引用存在、`v:` 验证确实通过、复核人不是提出者（K4b）；
-  `a:`/`p:` 只核引用存在，**不核内容是否变化**（没有“修复前后字节比较”）。**是否真修好、是否只是
-  打补丁、关联面是否完整、是否引入回归，都由你判**，依据写进 disposition 的 `reason` 与 `judgments add`
-  （kind=关闭）；不要把“引用能解析”当成“已修好”。
-  `v:` 的 passed 以 Check 实际记录为准（计划只提供验证项定义），`s/g/h` 不作关闭证据。
-  关闭会记 `check_id`：本次关闭只认这次 Check，不能借同名旧 passed；后来补证据用新的 `resolved`
-  覆盖旧空记录，或 `deferred` 撤回关闭。
-  **修复是改规则/基线**（spec 规则、`.wf/baseline.md`）时用 `p:<该路径>` 作证据——它必须已在
-  交付面内，且规则变动会改锚点，需重跑 Check 后再关。
-  旧轮把某项标 `unable` 不算死结：后续轮提交带证据的 `resolved` 即视为核实完成（不必回头改旧轮复核）。
-- **"不处置"不是"关闭"**：blocking 无处置即阻断项，三条正路是 resolved / reclassification / task-abandon。
-- **"同意某种修法但还没做"不能写 `resolved`/`invalid`**：保持 open，或写 `deferred` + 理由（不关闭）——
-  完整论述（后果、`deferred`/`rejected` 不关闭、误报写 `invalid`）在 `wf-review-action`「处置（只有 `resolved`/`invalid` 清零）」一处，此处只留判断。
-- 人的挑战：「这条测试/这段改动，和这个问题是怎么对上的？」
+- **关闭依据必须指回那个问题**：在 disposition 的 `reason` 写清为什么已修复/误报、复核人 `recheck_by` 是谁；是否真修好、是否只是打补丁、关联面是否完整、是否引入回归都由你判断，不把“某条宽标准通过了”当理由。
+- 框架只核关闭结构：`decision` 为 `resolved`/`invalid`（`deferred`/`rejected` 不关闭）、显式 `round`+`slot`+`finding_id`、非空 `reason` 与非空 `recheck_by`，且 reviewer 报告的 finding 不得由同一报告复核（主会话自己提的 `main_findings` 可自复核）。`evidence_refs` 只作审计事实，不核证据前缀或 `check_id` 绑定。
+- 修复是改规则/基线时仍在 `reason` 说明依据；关闭只按当前结构判据，不按 `v:`/`p:`/`d:` 前缀或 `check_id` 绑定判定。
 
 ## 1. 先读什么
 

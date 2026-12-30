@@ -9,7 +9,7 @@ user-invoked: true
 
 在已选择 wf、对象由 `--task` 给出的会话内做存量接入。产出是项目基线、项目配置与 spec 骨架；不接管既有开发流程。
 
-**与 Trellis 的边界**：wf 不与 Trellis 共存。首次接入任务必须一次性吸收有效规则并清理 `.trellis/` 与仍在加载 Trellis 的集成；清理完成前首次接入任务的 Check/归档被阻断是设计预期，不是需要绕过的兼容问题，也不要求保留 Trellis 并行运行。
+**与 Trellis 的边界**：Trellis 只作只读线索（存在 `.trellis/` 时进入 `status` 的 `facts.trellis`），不迁移、不清理、不改写用户 Trellis 数据，也不阻断首次接入或普通任务。
 
 **适用范围**：已有业务代码/测试/文档/本地命令的存量项目。只有空仓库、仅占位 README 或没有业务事实的项目走 `initialize`；不要用 bootstrap 代替 initialize（两者产物相同，但任务 kind 与入口不同）。
 
@@ -37,7 +37,7 @@ user-invoked: true
 
 ## 不做
 
-- Trellis 只作只读扫描、提示与可选迁移清单：可参考 `.trellis/spec/**/*.md`、已完成/共享 research 与 workspace 经验整理 `.wf/spec`/`.wf/baseline.md`，但不强制迁移、不自动删除或改写用户 Trellis 数据，也不阻断普通任务。
+- Trellis 只作只读线索：可参考 `.trellis/spec/**/*.md`、已完成/共享 research 与 workspace 经验整理 `.wf/spec`/`.wf/baseline.md`，但不迁移、不清理、不自动删除或改写用户 Trellis 数据，也不阻断普通任务。
   这不算违反：只读核对本项目自身的代码、提交与工作区状态是建立基线的份内事。
 - 不把既有业务提交追认成本任务改动。
   这不算违反：在基线提案里如实登记既有提交的存在与归属（那是证据，不是追认）。

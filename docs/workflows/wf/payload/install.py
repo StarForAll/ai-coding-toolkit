@@ -2557,7 +2557,7 @@ def main(argv=None):
                                   {"branch_source": branch_findings, "preview": True}, args.json)
         lines.append("确认后重跑并加 --confirm。")
         return ok("\n".join(lines),
-                  {"preview": True, "clues": clues, "platforms": install_platforms}, args.json)
+                  {"preview": True, "platforms": install_platforms}, args.json)
 
 
     installation_path = os.path.join(args.target, ".wf/install/installation.json")

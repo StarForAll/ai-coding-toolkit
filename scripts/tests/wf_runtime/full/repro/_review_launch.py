@@ -82,13 +82,14 @@ def prepare(project, root, sid, title="审查任务", complexity="complex"):
 
 
 def launch(project, root, sid, task_id):
+    import glob
+    prd_paths = glob.glob(os.path.join(project, ".wf/tasks", f"{task_id}-*", "prd.md"))
+    prd_rel = os.path.relpath(prd_paths[0], project) if prd_paths else ""
     request = os.path.join(root, "launch-review.json")
     json.dump({
-        "implementation_clis": [IMPLEMENTATION],
-        "slots": list(SLOTS),
-        "export_decision": {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
-                            "subject": ["授权外发审查材料"], "choice": "export"},
-        "submitted_scope": {"diff": {"paths": []}},
+        "readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                           "prd": prd_rel, "artifacts": []},
+        "exclusions": [],
     }, open(request, "w", encoding="utf-8"), ensure_ascii=False)
     # K6 第 3 类：外发要以"确认入库"为准，请求里的 export_decision 只是声明
     auth = os.path.join(root, "export-auth.json")

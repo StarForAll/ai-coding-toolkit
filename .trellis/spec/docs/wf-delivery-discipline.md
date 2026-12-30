@@ -25,8 +25,8 @@
 > AI 判断；只有项目明确规则要求审查时才强制。**机械修订可由 AI 记录等价理由**并衔接快照，
 > 只有目标/约束/验收/授权/触碰面实质变化才回 Plan 重批。重复失败计数与阈值提醒
 > （`debug_repeat`/`debug_repeat_threshold`）已退役；配置里出现该键按普通未知键输出 warning（不消费、不静默忽略，也不再享有免进锚点的旧键豁免）。旧
-> `wf-session-identity.py` host hook 专用安装/卸载/运行态分类链已移除；`host_hook` 通用资产类、`platform` 键与 `.codex/hooks.json` 维护逻辑也已彻底删除（H1，2026-12-21），旧 `host_hook_entries` 字段原样保留但不消费。`wf` 不与 Trellis
-> 共存，首次接入清理前阻断是设计预期。在途 initialize/bootstrap 仍受“同一时间不得并行建第二份
+> `wf-session-identity.py` host hook 专用安装/卸载/运行态分类链已移除；`host_hook` 通用资产类、`platform` 键与 `.codex/hooks.json` 维护逻辑也已彻底删除（H1，2026-12-21），旧 `host_hook_entries` 字段原样保留但不消费。`wf` 不迁移/不清理 Trellis：存在 `.trellis/` 时只进 `status` 的 `facts.trellis`
+> 只读线索，不阻断普通任务。在途 initialize/bootstrap 仍受“同一时间不得并行建第二份
 > 初始化/接入任务”约束；但普通任务只按当前基线/配置是否已生效判定（覆盖 `.wf/baseline.md` 与
 > `.wf/project-config.json` 的已批准 `baseline-apply` 且当前两文件摘要与其 `digests` 一致）：
 > 在途初始化/接入任务尚未批准新的 `baseline-apply` 但活文件未变时，旧批准继续有效，不阻断无关
@@ -620,8 +620,8 @@ material = review.materialize_delivery(ctx.root, delivery["paths"])
 
 | 判据 | 唯一实现 | 同批必须核 |
 |---|---|---|
-| 报告输入面（状态头/必需字段/读取与排除范围/轴与 verdict） | `review.report_input_problems` | `lint`、导入、判定三处调用同一实现；`test_report_input_single_source.py` 断言同名 check 三处一致 |
-| 未覆盖轴与缺口接受 | `review.coverage_state` + `review.gap_acceptance` | 全未覆盖=输入不成立；部分未覆盖须人接受（`--gap-acceptance`）；`test_review_coverage.py` |
+| 报告输入面（状态头/必需字段/verdict/findings；`read-scope`/轴可选） | `review.report_input_problems` | `lint`、导入、判定三处调用同一实现；`test_report_input_single_source.py` 断言同名 check 三处一致 |
+| 未覆盖轴 | `review.merged_coverage` | 只作事实投影（`coverage.uncovered` / `undeclared_axes`）；不设人签缺口通道，不阻断判定；`test_review_coverage.py` |
 | 外发确认范围 | `authorize.export_scope`（`scope_digest` = task + materials） | 旧确认无 `scope_digest` 一律要求补录；夹具里的 export 决定必须带 `task` + `materials` |
 | 脱敏入库 | `authorize.redact`（保留白名单） | 未知字段/嵌套结构一律丢弃；`quote` 只留遮罩摘要 |
 | 材料差异源 | `review.materialize_delivery(base=task.baseline_head)` | 已提交的中途改动必须出现在 `diff.patch`；基线不可达要如实报 |
@@ -661,11 +661,12 @@ material = review.materialize_delivery(ctx.root, delivery["paths"])
 
 | 判据 | 唯一实现 | 同批必须核 |
 |---|---|---|
-| 主会话五轴复核 | `review.validate_main_review` | `review-decide --main-review` 产生 verdict 时必填；`--main-review-draft` 只生成骨架、不写记录；`reviews.main_reviews[]` 按 `(round, file_digest)` 幂等，判定后不可替换 |
-| 本轮覆盖 | `review.merged_coverage` | 轴由主会话复核或**主会话采信的报告** `pass/fail` 覆盖：`reliance=none` 不贡献、`partial` 只贡献主会话该轴 `sources` 列出的槽位、`primary` 贡献其全部 `pass/fail` 轴；两者都未覆盖才是缺口；全未覆盖 = 输入不成立；`review-status` 同源投影 `main_review_ready`/`adopted`/`sources` |
-| 报告边界 | `review.report_input_problems` | `read-scope` 与本轮 launch 的 `exclusions` 不得交叠（lint/import/decide 同源）；报告里的旧 `excluded-scope`/`scope-exceptions`/`material-gaps` 与 `materials` 出现即 `WF_REVIEW_INVALID` 拒绝；全轴 uncovered 的报告自报 `unavailable` |
-| 关闭证据 | `review.verified_closure_problems` + `review.evidence_ref_problems` | `verified` 的 accepted 关闭至少一条 `v:`/`p:`/`d:`（修复侧自己的执行/产物）；`a:`/`j:`/`f:` 只说明报告或计划里有这条东西，不能单独关闭；`f:` 指向被关闭 finding 自己按自证拒绝；register-only 与正式判定同源（已落盘 + 本次），报告陈述不是修复证据 |
+| 主会话最小复核 | `review.validate_main_review` | `review-decide --main-review` 产生 verdict 时必填；协议 `wf-main-min-v1` 必填；最小字段 `task`/`round`/`main_findings`，`adopt`/`axes`/`report_review`/`finding_review` 可选；空 `adopt`/轴占位按未采信/未覆盖处理，只有 protocol 或无 verdict/main_findings 拒绝；`--main-review-draft` 只生成骨架、不写记录；`reviews.main_reviews[]` 按 `(round, file_digest)` 幂等，判定后不可替换 |
+| 覆盖事实 | `review.merged_coverage` | 轴由主会话复核或采信报告的 `pass/fail` 投影为事实（`reliance=none` 不贡献、`partial` 仅列出的槽位、`primary` 全部轴）；未覆盖只作事实投影，不设缺口人签通道、不阻断判定；`review-status` 同源投影 |
+| 报告边界 | `review.report_input_problems` | `read-scope`/轴可选且不作判定门禁；报告旧 `excluded-scope`/`scope-exceptions`/`material-gaps` 与 `materials` 出现即 `WF_REVIEW_INVALID` 拒绝；不要求每份报告覆盖所有轴 |
+| 关闭处置 | `review.dispositions_problems` + 判定门禁 | 关闭只认 `resolved`/`invalid`，`deferred`/`rejected` 只留痕；须显式 `round`+`slot`+`finding_id`、非空 `reason` 与非空 `recheck_by`；reviewer 报告提出的 finding 不得由同一报告复核（main 可自复核）；证据前缀硬门禁已裁剪，`evidence_refs` 只作审计事实，不核 `check_id` 绑定 |
 | reviewer 入口范围 | `review.context` | facts 返回 `submitted_scope`/`readable_scope`/`exclusions`；`readable_scope.business_code=["**"]`、`focus_paths` 是审查重点不是读取上限 |
+
 
 **夹具联动**：`wfdrive.write_main_review` / `_review_flow.main_review` 生成夹具复核；
 `r68/r69/r70/r71/r75` 的 `imported` 槽位必须与复核 `report_review` 一致，finding 必须带 `slot`
@@ -676,14 +677,15 @@ A 全 pass、B 全 uncovered 仍算全覆盖；
 `review-decide` 缺主会话复核时直接按报告 pass；拿 finding 自身存在、验收项存在或判断记录当 blocking 关闭证据（报告是辅助输入，不是修复事实）。
 
 **Tests Required**：
-- `scripts/tests/wf_review/test_review_coverage.py`：无主会话复核 → `WF_REVIEW_INVALID`；主会话覆盖 reviewer 缺口 → pass；两源都未覆盖 → 缺口；`reliance=none` 不贡献覆盖、`partial` 仅采信轴贡献；`fail` 无 finding → `WF_REVIEW_INVALID`；`pass` 不能覆盖未关闭 blocking；误报 `accepted` 关闭后同轮可重判 pass；复核判定后不可替换。`RepairSideEvidenceTest`：blocking 的 `verified` 关闭只引 `a:`/`j:` ⇒ `WF_REVIEW_INVALID`；`f:` 指向被关闭 finding 自己 ⇒ 拒绝；`v:`/`p:` 可关闭。
-- `scripts/tests/wf_review/test_report_boundary.py`：`read-scope` 与 launch `exclusions` 矛盾在 lint/input 同源；报告旧 `excluded-scope`/`scope-exceptions`/`material-gaps` 出现即拒绝；全 uncovered 报告自报 `unavailable`；`review-context` 返回授权范围。
+- `scripts/tests/wf_review/test_review_coverage.py`：无主会话复核 → `WF_REVIEW_INVALID`；`fail` 无 finding → `WF_REVIEW_INVALID`；`pass` 不能覆盖未关闭 blocking；关闭只认 `resolved`/`invalid`（`deferred`/`rejected` 不关闭），不按 `accepted`/证据前缀；复核判定后不可替换。
+- `scripts/tests/wf_review/test_report_boundary.py`：报告旧 `excluded-scope`/`scope-exceptions`/`material-gaps` 出现即拒绝；`read-scope` 可选且不作判定校验；`review-context` 返回授权范围事实。
 - `scripts/tests/wf_runtime/test_envelope_cache.py`：按 `session_id`/`issued_id` 分文件，缺标识不缓存。
 - 全量：`python3 -m unittest discover -s scripts/tests`；`WF_JOBS=1 bash scripts/tests/wf_runtime/full/run_all.sh`。
 
 **Wrong vs Correct**：
-- Wrong：`review-decide` 只按两份报告算覆盖，A 全 pass、B 全 uncovered 仍 pass。
-- Correct：先 `--main-review-draft` 生成五轴复核，主会话填自己的结论与逐报告/逐 finding 复核，再用 `--main-review` 判定；报告未覆盖的轴由主会话补足，两者都未覆盖才交人。
+- Wrong：把五轴全 uncovered、缺 `adopt` 或空轴占位当成必须拒绝的输入门禁；或把 `accepted`/`verified` 证据前缀当成关闭条件。
+- Correct：最小复核按 `protocol/task/round/main_findings`（或填 verdict 的骨架）判定；空 `adopt`/轴按未采信/未覆盖投影，未关闭 blocking 与必要验证仍按判定规则阻断；关闭只看 `resolved`/`invalid` + 显式三元组/理由/复核人。
+
 
 
 ## 12. wf 测试运行器的执行与证据契约
@@ -882,12 +884,12 @@ verdict、`submitted_scope` 不参与物化。
 
 ### 3. Contracts
 
-- 覆盖：主会话 `pass/fail` 按其 `sources` 归属（`main` 或采信的报告槽位；仅引用 reviewer 的
-  不记作独立核实）；报告按 `reliance` 采信——`none` 不贡献，`partial` 只贡献主会话该轴
-  `sources` 列出的槽位，`primary` 贡献全部 `pass/fail` 轴。`sources` 列出的槽位必须被采信且
-  该报告确实覆盖该轴；两者都未覆盖才是缺口。
-- verdict：本轮只由**未关闭** blocking 触发；误报/重分类经 `accepted` 关闭后可同轮重判，
-  已修复（内容变化）仍须新 Check + 新轮。
+- 最小复核：协议 `wf-main-min-v1` 必填；`task`/`round` 必须显式声明并匹配当前对象；最小合法输入为
+  `{protocol, task, round, main_findings}`（`main_findings` 可为空），或填 `verdict` 的骨架；
+  `adopt`/`axes`/`report_review`/`finding_review` 是可选富输入，空 `adopt`/轴占位按未采信/未覆盖投影。
+  只有 protocol、无 verdict/main_findings、或显式 `finding_review.check` 空占位拒绝；不设五轴/全未覆盖门禁。
+- verdict：本轮只由**未关闭** blocking 触发；`resolved`/`invalid` 关闭后可同轮重判，
+  `deferred`/`rejected` 不关闭；已修复（内容变化）仍须新 Check + 新轮。
 - 发起/取材料：`review.launch` 复用 `gates.check_validity` 并在发起时核 `submitted_scope`
   与交付集合/PRD/当前 Check 一致；`diff.paths` 必须显式给出，收窄比例记入 launch
   `scope.selected/total/narrowed` 与 `review-context` facts。`review.context` 核 launch 的
@@ -895,8 +897,8 @@ verdict、`submitted_scope` 不参与物化。
   重跑 Check 换 id 不自动失效（同锚点视为同内容重验）；仅锚点不同才失效。
 - 材料：launch 的 `submitted_scope` 是物化输入；`diff.paths` 只能缩小，不能扩大，且不得与本轮
   `exclusions` 交叠；显式 `null`/重复路径按非法/去重处理；旧布尔 `diff` 形状直接拒绝，
-  不再回退交付集合扣面、不写 `legacy_scope`。报告 `read-scope` 不得命中 launch `exclusions`，也不得超出 `readable_scope`
-  的业务代码/spec/PRD。`check.json` 只含 Check 公开身份/结果/锚点，不含 `internal_review`。
+  不再回退交付集合扣面、不写 `legacy_scope`。报告 `read-scope` 可选且不作判定校验，只作事实；
+  `check.json` 只含 Check 公开身份/结果/锚点，不含 `internal_review`。
 - 版本：README 目标版本、发行清单版本、tag 三方一致；同版 tag 已存在不得重建。
 - 复核修正：判定为 `pass`/`unavailable` 后复核不可替换；判定为 `fail` 或尚未判定时允许追加
   修正复核（旧记录保留并标 `supersedes`）；主会话仍有 `fail` 轴时不得产 `pass`。
@@ -907,47 +909,47 @@ verdict、`submitted_scope` 不参与物化。
 |---|---|
 | Check 失效/锚点漂移仍发起 | `WF_CHECK_STALE`，不写 launch |
 | launch 后锚点漂移仍取材料 | `WF_CHECK_STALE`，不重写材料 |
-| 主会话全 uncovered 且报告均 `reliance=none` | 全未覆盖 → `WF_REVIEW_INVALID` |
+| 只有 protocol 或无 `verdict`/`main_findings` | `WF_REVIEW_INVALID`；空 `adopt`/轴占位按未采信/未覆盖处理 |
 | 主会话 `fail` 无 finding / 缺 `--main-review` | `WF_REVIEW_INVALID`，给骨架/修复/登记出口 |
 | 本轮仍有未关闭 blocking | verdict `fail`，facts 带 `open_blocking` |
-| 误报 `accepted` 且无内容变化 | 同轮可 `pass` |
+| 关闭处置用 `accepted`/`verified` 旧值 | 不关闭；只认 `resolved`/`invalid`，`deferred`/`rejected` 只留痕 |
 | `submitted_scope.diff.paths` 超出交付集合 | `WF_REVIEW_INVALID`，不物化 |
-| 报告 `read-scope` 命中 launch exclusions / 超出 readable_scope | `WF_REVIEW_INVALID` |
+| 报告 `read-scope` 与排除面交叠或超范围 | 可选字段，不作判定校验；不因它拒绝报告 |
 | `submitted_scope.diff.paths` 命中 launch exclusions、为 `null` 或重复 | `WF_REVIEW_INVALID`（重复去重后计 selected） |
 | 旧布尔 `diff` 形状 + launch exclusions | 直接 `WF_REVIEW_INVALID`；不兼容回退、不写 `legacy_scope` |
 | `status.json` 的 `buckets` | 只列本轮实际物化的路径，不泄漏整份交付集合 |
-| 报告 `read-scope` 是比 `readable_scope` 更宽的 glob | `read-scope-readable` 拒绝（用可证包含，不按字面匹配） |
+| 报告 `read-scope` 是更宽 glob | 不作判定校验；只保留请求侧 read-only 事实 |
 | 请求的 `exclusions` 省略/缩小必排面 | 必排面（`.env`、私钥、配置等）始终并入；请求只能追加；非数组拒绝 |
 | `submitted_scope.diff`/`requirement`/`test_results` 形状非法 | `WF_REVIEW_INVALID`（旧布尔形状也不再兼容） |
-| 显式空 `readable_scope` | 表示不授权额外读取；报告有 `read-scope` 即拒绝（缺省未声明才用入口默认） |
+| 显式空 `readable_scope` | 表示不授权额外读取；报告 `read-scope` 仅作事实、不自动放行材料外读取 |
 | 报告/launch 的 `check_anchor` 与当前 Check 不同（同锚点换 `check_id` 有效） | `WF_REVIEW_INVALID` / `WF_CHECK_STALE` |
 | 发起请求 `submitted_scope.diff.paths` 缺失或超出交付集合 | `WF_REVIEW_INVALID`，不写 launch |
-| 主会话 `sources` 引用 `reliance=none`、未覆盖该轴的报告，或 `pass` 引用该轴判 `fail` 的报告 | `WF_REVIEW_INVALID` |
-| `verified` finding 的 `accepted` 关闭无 `evidence_refs` | `WF_REVIEW_INVALID`；跨轮按提出轮复核 check 核，不在当前轮找不到就放过 |
-| `verified` 关闭只有 `a:`/`j:`/`f:`（报告陈述、验收项、判断记录） | `WF_REVIEW_INVALID`：至少一条 `v:`/`p:`/`d:`（修复侧自己的执行/产物）；`f:` 指向被关闭 finding 自己按自证拒绝 |
-| `evidence_refs` 指向不存在的验证/项或 `v:` 未 passed | `WF_REVIEW_INVALID`（引用可解析、验证通过是事实；证据是否足够仍归 AI） |
-| `evidence_refs` 使用 `s/g/h` 或不在当前漂移里的 `d:` | `WF_REVIEW_INVALID`（关闭证据只收可解析的 `v/a/f/p/j` 或当前 `d:`） |
+| 富字段 `axes`/`sources` 给出时引用非法槽位/矛盾结论 | 仍按可选富输入校验；最小复核不要求提供 |
+| 关闭处置缺 `round`/`slot`/`finding_id`/`reason`/`recheck_by` | `WF_REVIEW_INVALID`/未处置；不按证据前缀或 `check_id` 绑定核 |
+| reviewer 报告的 finding 由同一报告 `recheck_by` 关闭 | 拒绝；主会话自己提出的 `main_findings` 可自复核 |
+| `evidence_refs` 缺失/不可解析/无前缀 | 只作审计事实，不作关闭门禁；关闭按 disposition 字段与复核人判据 |
+| 关闭处置引用旧 `accepted` 或依赖历史 `check_id` | 不关闭；`check_id` 仅随处置留痕，不作关闭前置 |
 | 同一 finding 先空证据关闭、后补有效证据/amended | 按最新处置（含 amended），旧空记录不阻断；历史证据只回退它绑定的 Check |
-| 关闭处置未绑定实际 Check | 新关闭记 `check_id`；本次关闭只认这次 Check，不能借同名旧 passed |
-| `finding_review.check=unable` + accepted（同一轮） | 不关闭 blocking；只有 verified（可解析证据）/disputed 才关闭 |
-| 旧轮 `unable`、后续轮 accepted 带证据 | 视为核实完成；无证据仍拒绝 |
-| 非阻塞建议未写 `finding_review` | 不阻断复核成立，记 `deferred_suggestions` |
+| 关闭处置未显式绑定 round/slot/finding_id | 拒绝；身份按 `(round, slot, finding_id)` 三元组匹配 |
+| `finding_review.check` 空占位 | 未填骨架拒绝；`finding_review` 本身是可选富输入，缺省由 `findings` 投影 |
+| 旧轮 `unable`/`accepted` 处置 | 不参与当前关闭判定；只认最新 `resolved`/`invalid` |
+| 非阻塞建议未写 `finding_review` | 不阻断复核成立，只作建议事实 |
 | 修正复核漏写已有 `main_findings` | 入口按 id 并集补齐，并沿用其原核实状态；撤项只能走 dispositions |
 | 追加新 finding 时旧项原本 `unable` | 不得因缺省规则变成 `verified`；沿用旧状态 |
 | 用默认草稿重交复核（旧 finding 齐、核实省略） | 同样继承旧核实状态，不能默认成 verified |
 | 增量登记时继承到 reviewer 核实条目 | 已知集合取任务全量；判成未知 finding 属缺陷 |
-| `--main-review-draft` 生成占位 | 只给 blocking finding 留 `finding_review` 占位；建议留空即视为延后 |
-| 绑定 `check_id` 在历史里不存在 | `WF_REVIEW_INVALID`；不得回退当前 Check 解析同名验证项 |
+| `--main-review-draft` 生成占位 | 骨架带 protocol/task/round/adopt/verdict/axes/findings；按 next 填 verdict 或填实/删除可选占位，原样未填拒绝 |
+| 关闭处置的 `check_id` 在历史里不存在 | 仅作审计事实，不阻断关闭；不按 Check 身份回退 |
 | 修复是改 spec 规则/基线 | 证据用 `p:<交付面内路径>`，并重跑 Check |
 | register-only --plan 关闭时 Check/批准失效 | `WF_CHECK_STALE`/`WF_APPROVAL_MISSING`；不能借失效 Check 旧 passed，也不能用 unavailable 规避 |
 | Check 已 invalidated/stale 仍产 verdict | `WF_CHECK_STALE`；正式判定与发起共用 `check_validity` |
 | 规划批准失效但 Check 锚点未变 | `WF_APPROVAL_MISSING`；不得用旧 Check 发起/判定 |
 | blocking finding 缺 id | 输入不成立；不得跳过该条后 pass |
 | 本次处置显式带历史 `check_id` | 入口覆盖为当前 Check；不能借历史 passed |
-| 报告 read-scope 写绝对/项目外路径 | 输入不成立；必须先收回仓库相对路径 |
+| 报告 `read-scope` 写绝对/项目外路径 | 可选事实；不进入判定门禁 |
 | 发起后 PRD/批准或 Check 失效仍取材料 | `review-context` 在物化前复查批准与 Check（含 replan 清空 approval），直接阻断 |
-| 两份报告五轴全 uncovered、主会话自查全 pass | 拒绝；每份 reviewer 报告至少实际覆盖一轴 |
-| 一位 reviewer 全 uncovered、另一位覆盖后主会话补足 | 拒绝 pass；不能由另一位或主会话代偿 |
+| 报告轴全 uncovered、主会话最小复核通过 | 允许；未覆盖轴只作事实投影，不设覆盖门禁 |
+| 主会话未采信任何报告（`adopt` 空/`none`） | 允许；报告轴不贡献覆盖，只作事实 |
 | unavailable/register-only 遇到标准漂移 | 仍可登记，不要求先补标准判断；漂移只阻断正式判定 |
 | 同一 agent 重跑 review-context 命中 in-progress 草稿 | 返回同一 materials/report_path 续写，不报已存在 |
 | lint 遇 findings 非数组/round 非数字 | 逐项报错且不崩溃；不拖到导入才暴露 |
@@ -971,48 +973,48 @@ verdict、`submitted_scope` 不参与物化。
 | 计划声明 passed 但 Check 记录 failed/缺失 | `WF_REVIEW_INVALID`（通过状态以 Check 实际记录为准） |
 | 报告未到齐但已有 main finding | `review-decide --register-only --main-review` 可先登记，不产生 verdict；最小 task/round/main_findings 由入口补 discovery；保留原 finding 可追加，丢 finding/只降 severity 拒绝 |
 | 本轮已判 pass/unavailable 后用 `--register-only` 改写主会话复核 | `WF_REVIEW_INVALID`（要改结论开新一轮） |
-| 先登记关闭、后把 finding 核实为 verified | 核实那次必须补 `evidence_refs`，否则不得 pass |
+| 先登记关闭、后核实状态变化 | 关闭只认 dispositions 的 `resolved`/`invalid`，不因 `evidence_refs` 缺失阻断 |
 | 主会话自己核实的 blocking 未写 `main_findings` 却想判 fail | 无 reviewer/main finding 可指回，`WF_REVIEW_INVALID` |
 | main blocking 缺 `assertion_ref` 或不属当前批准集合/引用本任务改过的规则 | `WF_REVIEW_INVALID`（与 reviewer finding 同核 K4c） |
 | main finding 声明 `broken-reference` 但无人复核 | `WF_REVIEW_INVALID`（与 reviewer finding 同口径；只有所引规则确实改过才要求） |
-| 修正复核把 main blocking 的 severity 降为 suggestion | 无 accepted disposition 即 `WF_REVIEW_INVALID`（不能只改 severity） |
+| 修正复核把 main blocking 的 severity 降为 suggestion | 无 `resolved`/`invalid` 关闭处置即 `WF_REVIEW_INVALID`（不能只改 severity） |
 | `main_findings` 未写 `finding_review` | 入口按 `verified` 记，不要求重复填写 |
 | 自定义 `readable_scope.prd` 指向其他任务 | `WF_REVIEW_INVALID`（必须等于入口算出的本任务 PRD） |
 | 请求 `export_decision` 与已核验授权不一致 | 请求字段出现即 `WF_REVIEW_INVALID` 拒绝；轮次记录只用已核验摘要 |
 | 修正复核丢掉上一份复核的 main finding 且未关闭 | `WF_REVIEW_INVALID` |
-| 已确认 blocking 与另一轴未覆盖同时存在 | 直接记录 fail，不先要求缺口接受；提交的缺口接受文件记入 `gap_acceptance_ignored` 事实 |
+| 已确认 blocking 与未覆盖轴同时存在 | 记录 fail；未覆盖轴只作事实投影，不要求缺口接受 |
 | 材料收窄时主会话轴 `uncovered` + 报告 `primary` | 本来要产 pass 时 `WF_REVIEW_INVALID`；已有 blocking 时先 fail，并记 `coverage_conflicts` |
-| 报告 read-scope 指向 `.wf/` 运行态或 `.git/` 私有配置 | 除 spec/PRD 显式放行外，`read-scope-readable` 拒绝；本任务 PRD 即使命中 `.wf/tasks/**` 也在放行后跳过排除冲突 |
-| 只读材料包 | `read-scope` 写 `materials`；显式空 `readable_scope` 时空数组表示未补读 |
-| 五轴全未覆盖但已有经复核的 blocking | 允许记录 fail（不把已知阻塞改写成缺口） |
+| 报告 read-scope 指向 `.wf/` 运行态或 `.git/` 私有配置 | 可选字段只作事实；不因 `read-scope` 拒绝报告，材料授权仍由请求侧范围决定 |
+| 只读材料包 | `read-scope` 可写 `materials` 作事实；显式空 `readable_scope` 表示未补读 |
+| 轴全未覆盖但已有经复核的 blocking | 允许记录 fail（最小复核不设覆盖门禁） |
 | `review-decide` 的 `result.scope` | 必带 selected/unselected/total/narrowed，供只看 verdict 的调用方核对 |
 | 同轮 pass 时主会话仍把轴判 `fail` | `WF_REVIEW_INVALID`，要求修正复核 |
 | 重建已 tag 的版本 / README 版本不一致 | `BuildError`，不动发行树 |
 
 ### 5. Good/Base/Bad Cases
 
-- Good：主会话把两份报告都标 `primary`，五轴 pass；报告无 blocking；decide pass。
-- Base：主会话全 uncovered、报告 `none`；decide 拒绝为全未覆盖，而不是 pass。
-- Bad：报告带 blocking，主会话判 `disputed` 但未写 `accepted`；本轮仍 fail（未关闭）。
+- Good：主会话提交 `{protocol, task, round, main_findings: []}`（或填 `verdict` 的骨架），报告无 blocking；decide pass。
+- Base：主会话不采信任何报告（`adopt` 空/`none`）；未覆盖轴只作事实，仍可按最小复核判定。
+- Bad：报告带 blocking，主会话未以 `resolved`/`invalid` 关闭；本轮仍 fail（未关闭）。
 - Bad：launch 声明 `pkg/a.py`，`review-context` 却物化整个交付集合；修复后只物化声明子集。
 
 ### 6. Tests Required
 
-- `scripts/tests/wf_review/test_review_coverage.py`：`reliance=none` 不贡献；`partial` 仅
-  `sources` 列出的轴贡献；误报 `accepted` 同轮 pass；未关闭仍 fail；缺主会话复核/主会话 fail
-  无 finding 均为 `WF_REVIEW_INVALID`。
+- `scripts/tests/wf_review/test_review_coverage.py`：未关闭 blocking 仍 fail；缺主会话复核/主会话
+  fail 无 finding 均为 `WF_REVIEW_INVALID`；关闭只认 `resolved`/`invalid`，不按 `accepted`/证据前缀。
+- `scripts/tests/wf_review/test_review_minimal_contract.py`：最小字段与骨架填 `verdict` 通过；
+  只有 protocol、无 verdict/main_findings、显式空 `finding_review.check` 拒绝；空 `adopt`/轴按未采信/未覆盖。
 - `scripts/tests/wf_review/test_launch_mechanized.py`：launch 复用 `check_validity`，失效即
   `WF_CHECK_STALE`。
 - `scripts/tests/wf_review/test_report_boundary.py`：context 漂移拒绝；缩小声明只物化子集；
   扩大声明拒绝；`read-scope` 命中 launch exclusions 拒绝。
 - `scripts/tests/test_build_wf_release.py`：README 版本不一致、同版 tag 存在均拒绝。
 - `scripts/tests/wf_review/`：Check id 换新后旧报告拒绝；launch 阶段拒绝越界/缺 paths/
-  null/排除面交叠；`reliance=none` 的来源拒绝；`pass` 引用 fail 轴拒绝；`verified` 关闭缺
-  `evidence_refs` 拒绝；已确认 blocking 直接 fail 不被缺口拦住；fail 后同轮修正复核可追加、
-  pass 后不可替换；收窄事实在 launch/context 可见。
+  null/排除面交叠；关闭处置缺三元组/理由/复核人拒绝；已确认 blocking 直接 fail 不被缺口拦住；
+  fail 后同轮修正复核可追加、pass 后不可替换；收窄事实在 launch/context 可见。
 - `scripts/tests/wf_runtime/test_material_diff.py`：`check.json` 不含 `internal_review`；`status.json` 的 buckets
   只列物化路径。
-- 约束分支：旧布尔 `diff` 直接拒绝；glob 读声明不得用字面匹配放宽；五轴全未覆盖 +
+- 约束分支：旧布尔 `diff` 直接拒绝；glob 读声明不得用字面匹配放宽；轴全未覆盖 +
   blocking 可 fail；判定 `result.scope.unselected` 可见；收窄时 `uncovered`+`primary` 矛盾拒绝；
   必排面不可被请求整体替换；控制面读取拒绝；只读材料包写 `materials`；主会话 `main_findings`
   可形成正式 fail，关闭走 `slot:"main"`，修正复核不得静默丢弃或只改 severity；blocking main
@@ -1619,7 +1621,7 @@ for run, path in runs_mod.iter_runs(root):
 - **spec 读取侧车已移除**：不写 `.wf/.runtime/spec-reads/`；`spec --file` 纯读；`task.spec-loaded` 只核策展命中、已策展内容与锚点一致、已策展元数据可解析。结构化规则（`check`/active `clauses`）按实质摘要比较，排版/正文标题变化不阻断；未策展的具体命中是事实，Check 按实际交付路径自动登记策展；显式 `--none` 与命中冲突仍阻断。**非法 glob 按条失效**：`spec.match` 的 `kind=path` 只进 `path_warnings`，合法路径继续参与匹配；`spec --matched` 不因路径坏条目阻断，Check 不把它当门禁。**元数据坏**才区分：`matches=true` 或已策展 → 阻断；无关 → 只进 `unparsed` warning。显式 `--none` 与后来命中冲突也阻断（不是 warning）。`WF_SPEC_INCOMPLETE` 的默认出口必须给可执行修复：修 frontmatter、`task-curate` 刷新或 Finish 人判，不再写“分批读取全文”。
 - **debug 倍数/裁定已退役**：`debug_pending` 只回显 `{verification_id, failures}`；不解析 `debug-ruling`、不计算倍数/覆盖、不自动触发复盘。复盘触发只保留返工/审查 fail；调试判断归 `wf-diagnosing-bugs`。
 - **机械化可用性**：PRD 机读块支持 3+ 反引号（模板用 4）；报告状态行窗口 4096；`--task` 接受精确任务目录 basename；`gate` 缺省 `before_archive`；路径规则为“任务上下文的裸文件名先草稿区、再任务目录、带目录按 cwd、`.wf/` 前缀按项目根”，`--out`、`--review-notes` 与全部走 `resolve_input_path` 的任务读入旗标同规则；实例/定义命令没有任务目录，裸文件名按 cwd。
-- **保留项**：实例子系统是实际需要的能力，不是删除候选；Trellis 硬门禁是有意强阻断，迁移前阻断一切业务；`writer.save/maintenance_acquire/release/holder_ref`、`scripts/wf_release_common.support_report/required_step_specs`、`paths.safe_write_target` 有 dev/release/测试消费者，不是死代码。
+- **保留项**：实例子系统是实际需要的能力，不是删除候选；Trellis 硬门禁当时为有意强阻断（2026-12-29 已收口为只读线索，不迁移/不清理/不阻断）；`writer.save/maintenance_acquire/release/holder_ref`、`scripts/wf_release_common.support_report/required_step_specs`、`paths.safe_write_target` 有 dev/release/测试消费者，不是死代码。
 
 **Validation & Error Matrix**：
 
@@ -1667,7 +1669,7 @@ for run, path in runs_mod.iter_runs(root):
 - **无消费点即删**：`wip_history` 不再只写不读；第二次 `stop` 覆盖未处置 WIP 必须在决定第一条显式 `replace_previous=true`。`save_binding`/`archive_binding` 无调用者即删；`load_binding`/`binding_owners` 保留为只读历史/合成提示。`--form-tolerant` 空操作删除；`single_reviewer_acceptance` 专用命令面删除，只保留 `facts.advisory.single_reviewer`。
 - **指引结构**：`wf-start` 只保留选对象/普通任务/指针；定义与实例完整步骤只在 `instance-flow.md`。审查独立性完整论述只在设计稿 §6.5，其余位置一句判断 + 指针。
 - **机制稿当前语义**：已退役的 `bind`/`acquire`/`generation`/`activation`/`debug-ruling` 旧状态机移入文末历史附录；正文只保留当前语义与只读兼容句。设计稿 §1.1 的机制契约移到 §1.6，索引/`validate-wf-design.py` 同批更新。
-- **不改承诺**：不恢复会话写权/绑定/代次；不删除复杂任务审查、必要验证、人签完成门禁；`stop` 混合去向、`archive` preexisting 默认、review gap acceptance、runs 裁剪、Trellis 硬阻断需单独人裁。
+- **不改承诺**：不恢复会话写权/绑定/代次；不删除复杂任务审查、必要验证、人签完成门禁；`stop` 混合去向、`archive` preexisting 默认、review gap acceptance、runs 裁剪、Trellis 硬阻断（2026-12-29 已收口为只读线索）需单独人裁。
 
 **Validation**：`validate-wf-design.py` 七项 + 覆盖率、`validate-wf-docs.py`、`validate-skills.sh`、`test_help_contract`、`test_debug_threshold_lazy`、`test_spec_matched_curation`、`test_stop_ownership`、`test_register_close`；payload 变化时跑目标 `run_all.sh` 子集与 review repro 组。发行树重建只在人发起版本 bump 时做；`build-wf-release.py --verify` 在源树先行提交时预期差异。
 
@@ -1970,8 +1972,8 @@ for run, path in runs_mod.iter_runs(root):
 - **报告的排除面只有一个来源**：本轮排除面在 `review-launch` 记录里；报告只写 `read-scope`
   （必填、仓库相对、不得与 launch 排除面交叠）。`excluded-scope` 的自报与"覆盖四类敏感面"格式门禁已退役；
   旧报告带该字段按已退役字段出现即拒绝。lint 必须从任务记录的 launch 取排除面，否则同一份报告在 lint/导入处结论不同。
-- **未覆盖轴 = 缺口，不是 pass**：判定缺口 facts 必须点名 `uncovered_axes`、`covered_by` 与两条出口
-  （主会话补轴 / 人签 `--gap-acceptance`）。"只填 verdict"不构成覆盖，文档不得再暗示它合法。
+- **未覆盖轴只作事实投影**：判定 facts 用 `coverage.uncovered` / `undeclared_axes` 记录；不设人签缺口通道，
+  不阻断判定；未覆盖的轴不得推出「无缺陷」。
 - **验证未就绪三出口并列**：`WF_VERIFICATION_UNREADY`（开工/Check/归档）共用 `check.verification_unready_facts`，
   `exits` 与 `next` 同时列"补设施 / 回 Plan 收窄（人签）/ 暂停或异常归档"。只写"补设施"会把合法动作藏起来。
 - **验证子进程只清注入面**：`check.clean_verification_env()` 只移除 `bin/wf.py` 注入的变量
@@ -2184,7 +2186,7 @@ for run, path in runs_mod.iter_runs(root):
 
 - **锁**：`task-approve`/`task-start`/`task-check`/`task-curate`/`baseline-apply` 不再取全局 `spec` 锁；只有 `spec-update` 等真正写共享 spec 文件的操作保留 `spec` 锁（`baseline-apply` 用 `baseline` scope）。`run finish`/`run terminate` 不再取项目排他锁，改为按排序取得 `run:<id>` + 该 run 引用的任务锁。
 - **维护标记**：存在时只阻断维护/资产替换相关写，普通任务写可继续；出口是重跑原维护命令续做或清理标记，不把 `repair` 作为唯一出口；维护期间 `.wf-lock` 排他仍阻止并发加载半旧资产。
-- **Trellis**：删除 `initial_migration_gate`/`WF_FLOW_CONFLICT` 硬阻断与安装重复检测；只保留只读扫描、提示与可选迁移清单，不强制迁移、不删除用户 Trellis 数据。
+- **Trellis**：删除 `initial_migration_gate`/`WF_FLOW_CONFLICT` 硬阻断与安装重复检测；只保留 `status` 的只读线索（存在 `.trellis/` 时投影 `present`/`artifacts`/`clues`），不迁移、不清理、不阻断、不删除用户 Trellis 数据。
 - **执行器**：直接信任项目 `.wf/project-config.json` 的 `python_executable`，但必须是项目内绝对路径、可执行且 Python ≥ 3.11；未设置才回落全局/系统 Python；失效即明确报错，不静默换解释器；`project_executors` 手工信任层已删除。
 - **提交**：保留精确路径提交、提交前路径/内容核对、失败可读错误与幂等重试；删除 update-ref 自动回滚、索引快照/恢复、`commit_failure` 持久化与记录身份字段；pre-commit 改写文件时报告 `changed/extra`，由人决定接受改写后内容或重新确认，不自动回滚；不覆盖用户暂存/工作树。
 - **未完成操作**：归档/放弃/收工使用未完成操作标记 + 幂等重试；删除四态 landing 历史扫描与固定 `expected_ids`/`commit_contents` 身份重放；内容变化报告并重新确认；只带任务 id 可恢复未完成记录组。

@@ -259,14 +259,37 @@ in `LOCAL_CHANGES.md` and the `validation-0.3.*` records.
 - A **minor** or **major** bump is reserved for significant changes: a breaking
   runtime or configuration contract, a manifest/settings-surface break, or a
   rewrite large enough that projects must re-verify integration.
-- `0.2.0` is the DSH 0.3-only runtime baseline: it raises the declared Host
-  floor from the 0.1.x/0.2.x matrix to `^0.3.0-rc.2` and fixes the `test:compat`
-  fixture to that host. Do not change the major/minor component for ordinary
-  work after it; "it is a feature" is not a reason.
+- `0.2.0` was the DSH 0.3-only runtime baseline and `0.3.0` is the DSH
+  0.4-only runtime baseline: each raises the declared Host floor and fixes the
+  `test:compat` fixture to that host. Do not change the major/minor component
+  for ordinary work after it; "it is a feature" is not a reason.
 - Keep `package.json`, `README.md`, `LOCAL_CHANGES.md`, and the release record
   (`docs/validation-<version>-local.md`) in agreement. The client bundle's
   `PLUGIN_VERSION` is stamped from `package.json` at build time (`pnpm run
   build:client`), so rebuild it as part of a version change.
+
+---
+
+## 0.3.0 Behavior Notes (DSH 0.4.0-rc.2)
+
+- **Supported host** — `engines.dsh` and every Host peer are
+  `^0.4.0-rc.2` only. The `test:compat` matrix and development baseline are
+  pinned to DSH `0.4.0-rc.2`, Cordis `4.3.0`, Schemastery `3.21.0`, Loader and
+  Include `1.3.0`, React `19.3.1`; `engines.node` follows DSH 0.4's
+  `^24.22.3 || >=26.13.1`. Hosts before 0.4 are not claimed; install `0.2.0`
+  when one is required.
+- **Upgrade guides reviewed** — the guides from `v0.3.0-rc.3` through
+  `v0.4.0-rc.2` do not change the Session, projection, subagent, settings,
+  shell-env, command, web route, tool, or client slot surfaces this carrier
+  uses. The only test fixture adjustment is removing the retired
+  `SubagentCapabilities.outputSchema` field.
+- **Unchanged integration paths** — state reads still go through the Session
+  data view; `trellis_wait` still reads the durable `subagentCatalog`
+  projection; client registration still uses `settings.section` and
+  `shell.overlay` with the `__ModuleLoader__.load({ id, factory })` bundle
+  form.
+- **Verification records** — `docs/validation-0.3.0-local.md` (release round)
+  and `docs/validation-dsh-0.4.0-rc.2.md` (guide items reviewed/applied).
 
 ---
 

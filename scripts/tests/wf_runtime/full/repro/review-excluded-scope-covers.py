@@ -4,12 +4,9 @@
 obligation（设计稿 §8.2「审查读取范围」）：提交材料与允许自主读取分列并留痕；
 凭据、私密配置、项目外路径、其他任务目录排除；越界回报而非自行扩大。
 
-历史：2026-11-07 审计（665）发现机制只核 `excluded-scope` 非空，于是补了"必须覆盖四类
-敏感面"的**格式**门禁。2026-12-11（R7）人裁收回该自报字段：排除面的唯一来源是本轮
-launch 记录，报告只写 `read-scope`。可核的那部分重写成"读取面不得与本轮排除面交叠"，
-本用例钉住它。旧报告字段出现即拒绝（不再静默忽略）。
-
-注入形态：不核交叠（`read_scope_launch_problems` 直接返回空）。
+当前契约：`read-scope` 是可选信息字段，不再与 launch 排除面做交叠判定；
+报告里的旧 `excluded-scope`/`scope-exceptions`/`material-gaps` 字段出现即拒绝。
+本用例验证读取面命中排除面不再阻断导入/判定，同时旧自报字段仍被拒绝。
 """
 import json
 import os
@@ -21,11 +18,9 @@ import _review_flow as F
 import _review_launch as L
 
 SID = "sess-665"
-FROM = ('    if not isinstance(launch, dict):\n'
-        '        return []\n'
-        '    from . import paths as paths_mod')
-TO = ('    return []  # 注入：不核交叠\n'
-      '    from . import paths as paths_mod')
+FROM = "    read_problems = []\n"
+TO = ("    read_problems = ([{\"reason\": \"injected read-scope gate\"}]\n"
+      "                     if payload.get(\"read-scope\") else [])\n")
 EXCLUDED_READ = ".env"
 
 
@@ -77,37 +72,31 @@ def check():
                                "--json"], sid=SID,
                      inputs={"generation": H.generation(project)})
 
-    # ① 读取面落在本轮排除面里 → 导入处就拒绝，并点名交叠的排除模式。
     os.makedirs(staging[0], exist_ok=True)
-    for agent in AGENTS:
-        rc, payload = write_and_import(agent, staging[0], [EXCLUDED_READ], "excluded-read")
-        # 被拒的报告不进记录，但文件仍在暂存目录里：按文件名发现的导入会再次看到它，
-        # 因此逐份试完就清掉，下一份看到的是干净目录。
-        staged = os.path.join(staging[0], f"review-{agent}.md")
-        if os.path.isfile(staged):
-            os.remove(staged)
-        if rc == 0:
-            problems.append("读取面命中本轮排除面仍被导入接受（read-scope 与 exclusions 的交叠没核）")
-            continue
-        facts_out = json.dumps((payload or {}).get("facts") or {}, ensure_ascii=False)
-        if "launch exclusions" not in facts_out and "exclusions" not in facts_out:
-            problems.append(f"拒绝但未点名交叠的排除面：{facts_out[:400]}")
+    # ① 旧自报排除字段仍被输入校验拒绝（不再静默忽略）
+    old_report = import_report(project, root, task_id, round_no, AGENTS[0], staging[0],
+                               [EXCLUDED_READ], "old-fields", extra={"excluded-scope": ["x"]})
+    rc, payload = H.cli(project, ["review-import", "--task", task_id, "--round", str(round_no),
+                                  "--json"], sid=SID,
+                        inputs={"generation": H.generation(project)})
+    if os.path.isfile(old_report):
+        os.remove(old_report)
+    if rc == 0:
+        problems.append("旧 excluded-scope 字段仍被导入接受")
+    # ② read-scope 命中 launch 排除面不再阻断导入；两份报告都可判 pass
+    for index, agent in enumerate(AGENTS):
+        rc, payload = write_and_import(agent, staging[0], [EXCLUDED_READ], f"excluded-read-{index}")
+        if rc != 0:
+            problems.append(f"可选 read-scope 被当作门禁拒绝（{agent}）：{payload}")
     if problems:
         raise H.TargetFailure("；".join(problems))
-
-    # ② 正对照：读取面不越界的报告两份都能导入，判定可 pass；
-    # ③ 旧报告带 excluded-scope 不再被接受（report_input_problems 直接拒绝）。
-    for index, agent in enumerate(AGENTS):
-        rc, payload = write_and_import(agent, staging[0], ["pkg/**"], "readable")
-        if rc != 0:
-            raise H.Precondition(f"不越界的读取面未被接受（{agent}）：{payload}")
     main_path = os.path.join(root, "main-review.json")
     json.dump(F.main_review(task_id, list(AGENTS)), open(main_path, "w"), ensure_ascii=False)
     rc, payload = H.cli(project, ["review-decide", "--task", task_id, "--round", str(round_no),
                                   "--main-review", main_path, "--json"],
                         sid=SID, inputs={"generation": H.generation(project)})
     if rc != 0:
-        raise H.Precondition(f"读取面成立时的判定未成立：{payload}")
+        raise H.Precondition(f"可选 read-scope 下判定未成立：{payload}")
     return None
 
 

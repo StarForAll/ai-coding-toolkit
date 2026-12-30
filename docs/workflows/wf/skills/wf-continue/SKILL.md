@@ -6,7 +6,7 @@ disable-model-invocation: false
 
 # wf-continue
 
-> **判断指引**：实施期的归属与扩面判断见下节「实施期要自己判的几件事」；关闭证据见 `wf-repair-loop`；收工四项见 `wf-finish`。
+> **判断指引**：实施期的归属与扩面判断见下节「实施期要自己判的几件事」；关闭依据（处置理由与复核）见 `wf-repair-loop`；收工四项见 `wf-finish`。
 
 显式对象内的推进入口。写命令带 `--task <id>`（或 `--run`）；不需要先启用。先按对象状态路由。
 门禁规则在 `.wf/workflows/task-flow.md` 与 `session-flow.md`（`control.*` 步骤见 `control-flow.md`，不进 gate），本 skill 只做路由。
@@ -222,7 +222,7 @@ disable-model-invocation: false
   算到本任务头上；需要全量回归时先确认对方改动状态（或等其归档），并把测试会导入的共享源码声明为验证输入
   （`input_refs`）——共享源码正被另一会话改时这次绿可能不可复现，先在该源码未改动的条件下重跑或如实声明。
 - **别人改了提醒配置不会让你的 Check 失效**：`spec_verify_days` 等提醒键只影响提示，不进 Check 锚点；其余配置键（含新增键）仍使旧 Check 失效。重复失败直接看失败轨迹判断，不设计数阈值门禁。
-- **收工可以混合处置**：用 `stop --draft` 展示当前内容，请人逐路径选择 `commit` 条目并保留其中的 `subject` 和 `object_digest`；在 `keep` 条目的 `subject` 填保留路径。两组不得重叠或遗漏本次待处置路径。收到 `WF_PREVIEW_STALE` 时重取草稿，展示变化并重新确认；已有固定计划的提交失败后按原计划重试（内容变化需恢复原字节或由人给新决定）。直接用 `task-abandon --draft` 放弃并提交改动时，放弃决定须由人填写；决定以结构化 `task` 绑定对象（草稿已预填，不能拿别的任务的决定；缺该字段即拒绝，`subject` 只是人读线索）。把 `facts.disposition_draft` **原样**存成去向文件（它是带预览内容身份的对象 `{preview_digest, contents, changes}`），只填每条 `action` 与 `reason`，用 `--disposition` 传入；`contents`/`preview_digest` 不要手改——正式入口核的是**人预览时**的内容，不按执行时的工作树重新生成授权依据。正式入口只接受 disposition 去向，不附显式 commit 授权条目（给出即 `WF_RECORD_INVALID`）：提交内容身份只由去向里的 `contents`/`preview_digest` 承载。去向取值 `commit|reverse|transfer|retain`，同一路径不得既 commit 又 retain；部分路径 commit、其余 retain 合法。对象错误、去向重复/缺失或提交与保留冲突在执行前拒绝且零业务变化；内容在预览后变化/消失报 `WF_PREVIEW_STALE`（重新 `--draft` 展示当前内容后重新确认，不新增人工步骤），业务已落地只剩记录时按 `next` 续做。
+- **收工可以混合处置**：用 `stop --draft` 展示当前内容，请人逐路径选择 `commit` 条目并保留其中的 `subject` 和 `object_digest`；在 `keep` 条目的 `subject` 填保留路径。两组不得重叠或遗漏本次待处置路径。收到 `WF_PREVIEW_STALE` 时重取草稿，展示变化并重新确认；已有固定计划的提交失败后按原计划重试（内容变化需恢复原字节或由人给新决定）；若回执出现 `changed`/`extra`（`commit_violation`），先由人恢复/回退、重跑 Check 重新确认或显式归属接受额外路径，处置前不得正常完成，重入不会只补记录组。直接用 `task-abandon --draft` 放弃并提交改动时，放弃决定须由人填写；决定以结构化 `task` 绑定对象（草稿已预填，不能拿别的任务的决定；缺该字段即拒绝，`subject` 只是人读线索）。把 `facts.disposition_draft` **原样**存成去向文件（它是带预览内容身份的对象 `{preview_digest, contents, changes}`），只填每条 `action` 与 `reason`，用 `--disposition` 传入；`contents`/`preview_digest` 不要手改——正式入口核的是**人预览时**的内容，不按执行时的工作树重新生成授权依据。正式入口只接受 disposition 去向，不附显式 commit 授权条目（给出即 `WF_RECORD_INVALID`）：提交内容身份只由去向里的 `contents`/`preview_digest` 承载。去向取值 `commit|reverse|transfer|retain`，同一路径不得既 commit 又 retain；部分路径 commit、其余 retain 合法。对象错误、去向重复/缺失或提交与保留冲突在执行前拒绝且零业务变化；内容在预览后变化/消失报 `WF_PREVIEW_STALE`（重新 `--draft` 展示当前内容后重新确认，不新增人工步骤），业务已落地只剩记录时按 `next` 续做。
 
 ## 纪律
 

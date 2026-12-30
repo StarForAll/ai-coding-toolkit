@@ -130,6 +130,17 @@ def commits_since(root, start):
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+def _differs_from_baseline(root, task, path):
+    """当前工作树内容相对任务基线是否仍有差异（已完全恢复的旧触碰不算交付）。"""
+    baseline = task.get("baseline_head") if isinstance(task, dict) else None
+    if not baseline:
+        return True
+    code, _out = git(root, "diff", "--quiet", str(baseline), "--", path)
+    if code in (0, 1):
+        return code == 1
+    return True
+
+
 def attributed_paths(root, task_id, start):
     """标记提交 + 归属裁决所得路径（本任务）。"""
     found = set()
@@ -155,6 +166,20 @@ def attributed_by_decision(root, task):
     for entry in (task.get("attribution") or {}).get("inherited") or []:
         for path in entry.get("paths") or []:
             found.add(path)
+    return sorted(found)
+
+
+def human_attributed_paths(root, task):
+    """人通过 task-attribute 显式接受归属的提交路径（已提交越界的定向范围确认）。"""
+    found = set()
+    for entry in (task.get("attribution") or {}).get("decisions") or []:
+        if not isinstance(entry, dict) or entry.get("decision") != "attributed":
+            continue
+        if not str(entry.get("source") or "").startswith("human"):
+            continue
+        sha = str(entry.get("commit") or "")
+        if sha:
+            found.update(commit_paths(root, sha) or [])
     return sorted(found)
 
 
@@ -1041,6 +1066,10 @@ def classify_candidates(root, task, receipts=None):
     uncommitted = uncommitted_paths(root)
     attributed = set(attributed_paths(root, task_id, task.get("baseline_head")))
     attributed |= set(attributed_by_decision(root, task))
+    # 已完全恢复到基线内容的旧触碰不再构成当前交付/越界（人已恢复原字节）。
+    attributed = {path for path in attributed
+                  if _differs_from_baseline(root, task, path)}
+    human_accepted = set(human_attributed_paths(root, task))
     candidates = sorted(set(uncommitted) | attributed)
     # Check 自己的证据日志（task_dir/check-logs/**）不是交付/面外工作：它随 Check 写入，
     # 若参与范围比较会在每次检查后制造新的 b 桶路径 → WF_CHECK_STALE 死循环
@@ -1141,14 +1170,15 @@ def classify_candidates(root, task, receipts=None):
             buckets["d"].append(path)
             continue
         _expand_ok = bool(expand_covered) and expand_covered["hit"](path)
+        _human_ok = path in human_accepted
         _sync_owned = path in _spec_owned_paths
         owned = (path in attributed
                  or any(paths_mod.match_repo(root, entry_pattern, path, known=candidates)
                         for entry_pattern in touch_paths)
-                 or _expand_ok or _sync_owned)
+                 or _expand_ok or _human_ok or _sync_owned)
         in_scope = (any(paths_mod.match_repo(root, entry_pattern, path, known=candidates)
                     for entry_pattern in touch_paths)
-                    or _expand_ok or _sync_owned)
+                    or _expand_ok or _human_ok or _sync_owned)
         # 九轮审查 b-1（收敛为事实+指引，不阻断）：开工前已存在的未提交路径命中触碰面，
         # 只证明"允许改"、不证明"是本任务改的"——仍进交付（"把在途工作补进任务"是合法主流程），
         # 但在 preexisting_in_scope 里如实上抛，收工/检查面提示人/AI 确认归属，
@@ -1267,10 +1297,17 @@ def delivery_set(root, task, receipts=None, classified=None):
     out_of_scope = sorted(path for path in (buckets.get("f") or []) if not is_vendor_asset(path, root))
     covered, uncovered = [], list(out_of_scope)
     if out_of_scope:
-        directory = tasks_mod.task_dir(root, task.get("id"))
-        if directory:
-            _ok, uncovered = authorize_mod.covers(directory, "expand", out_of_scope, root=root)
-            covered = sorted(set(out_of_scope) - set(uncovered))
+        # 人签 task-attribute 接受已提交额外路径是对这些路径的定向范围确认；未确认的
+        # 面外路径仍只能走 expand/回 Plan。Check/gate/archive 共用本交付集合。
+        accepted = set(human_attributed_paths(root, task))
+        covered = sorted(path for path in out_of_scope if path in accepted)
+        uncovered = sorted(path for path in out_of_scope if path not in accepted)
+        if uncovered:
+            directory = tasks_mod.task_dir(root, task.get("id"))
+            if directory:
+                _ok, still = authorize_mod.covers(directory, "expand", uncovered, root=root)
+                covered = sorted(set(covered) | (set(uncovered) - set(still)))
+                uncovered = sorted(still)
     paths = set(in_scope) | set(covered)
     # 2026-12-04 盲审（r47 P1）：读过的 spec ≠ 本任务交付。策展路径只有落在批准触碰面内
     # （in_scope/covered 或 e 桶）时才进交付集合；否则它与“无关外来”同档——不能因为

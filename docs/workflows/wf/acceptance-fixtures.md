@@ -10,7 +10,7 @@
 |---|---|---|---|
 | F0 | 全新项目：无 Git / 无基线 | `payload/install.py` 从打包发行树安装（`refs/tags/wf-vX.Y.Z`）；**执行器确认（TTY 元组）与 `confirm-executor` 已于 2026-12-05 退役**，现在只核配置键 + Python>=3.11 | 安装器即夹具构造器；实跑见 `validation.md` §1 |
 | F1 | 存量无流程 | 同一安装 + 空仓库初始提交；具体用例脚本 `scripts/tests/wf_runtime/full/f1_init.py`、`f1_ordinary.py` | 初始化任务 → 普通任务闭环 |
-| F2 | 存量有其他流程 | `scripts/tests/wf_runtime/full/f2_setup.sh`（无 Trellis 阻断面 + 一条与本任务无交集的外部提交） | 共存、Trellis 迁移门禁、卸载期提交 |
+| F2 | 存量有其他流程 | `scripts/tests/wf_runtime/full/f2_setup.sh`（无 Trellis 阻断 + 一条与本任务无交集的外部提交） | 共存、Trellis 只读线索、卸载期提交 |
 | F1v | F1 的身份能力变体 | 同 F1，`installation.platforms` 置空/恢复（R93 起没有 `capability` 状态） | 会话身份轴，实跑见 §3 |
 
 ## 2. 场景行 → 夹具 → 初态 / 触发 / 预期输出
@@ -43,7 +43,7 @@
 | TDD 开关 | F1 | 项目默认关闭、任务未覆盖 | 批准规划 | 取值写入批准记录；未设置按项目默认 | `validation.md` §2 |
 | 调试失败计数 / 复盘后再触发 | F1 | 失败事实分处 `check_history`、单次运行与 Execute 期声明 | 合并累计跨阈值；复盘后出现新触发 | 跨阈值只产生 `debug_repeat` 诊断提醒（不阻断归档、不要求裁定）；复盘后新事实须补做 | `test_debug_threshold_lazy`、`test_archive_draft_debug_projection`、`r85_tests`/`r86_tests`（旧 `validation.md` §7 V5 12/12 对应 2026-12-07 前口径） |
 | 仓位/共存：共存与重装 | F2 | 其他流程资产 + 无交集外部提交 | wf 恢复推进；再制造相关路径变化 | 无交集可继续；相关变化使旧检查失效并重检 | `validation.md` §16 |
-| Trellis 互斥 | F2/独立迁移夹具 | 迁移窗口内 `.trellis/`、精确托管块、平台 `trellis-*`/hook 条目、DSH/SNOW 指令文档等阻断面；历史提及、一次性线索、源资料删除后的窗口关闭态 | 首次接入（initialize/bootstrap）任务在 `task-check`/`archive` 核对迁移；`status` 只读；`task-new`/`task-start` 等业务写；`archive --draft`/`stop --preview`/`definition validate`/`run locate`/`review-decide --main-review-draft` 等只读调用；`archive --draft --from-draft` 正式分支 | 首次接入任务按迁移 checklist 阻断/放行且普通任务不再检测；install 放行+线索、repair/uninstall 放行、upgrade 不因 Trellis 中断；精确托管块阻断、历史提及不阻断；吸收范围含 spec/已归档或 `status=completed` 的未归档任务与共享 research/workspace journal（task 目录 jsonl 不吸收、journal 不整册搬运），未做完的 Trellis 任务忽略且不新建 Trellis 任务；迁移记录在 `.trellis/spec` 仍在时逐条报告缺项，`acceptance_evidence=true` 才是验收证据，源资料删除后不再重验；窗口关闭后日常与 `status` 不再遍历平台目录（`--deep` 仅为已废弃兼容别名，等同 `status`，不执行深扫）；未加载残留与 DSH/SNOW 历史说明只作迁移期线索；删除前 `cleanup` 分类（strip/review/delete） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14、`cp5_b12.py` B1 |
+| Trellis 只读线索 | F2/独立夹具 | `.trellis/`、精确托管块、平台 `trellis-*`/hook 条目、DSH/SNOW 指令文档等只读线索；历史提及、解析失败只进 `clues` | `status`（存在 `.trellis/` 时投影 `facts.trellis`）；`task-new`/`task-start`/Check/归档等业务写；`archive --draft`/`stop --preview`/`definition validate`/`run locate`/`review-decide --main-review-draft` 等只读调用 | 任何入口不因 Trellis 残留阻断普通任务；install 不打印线索、repair/uninstall 放行、upgrade 不因 Trellis 中断；不迁移/不清理/不自动删除或改写用户 Trellis 数据、不新建 Trellis 任务；迁移记录/吸收范围/迁移清单已无运行时消费者 | `test_trellis_gate.py`、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14 |
 | 执行器配置可信 | F0/F1 | 首次使用系统 `python3` | 按配置键解析解释器（无确认动作） | 配置键可用且版本满足 → `pass`；不可用/版本不足 → `blocked/WF_EXECUTOR_UNCONFIRMED`；不写确认记录 | `repro/executor-project-key-unusable.py` |
 
 ## 3. 夹具特有覆盖对照（机制稿 §12.3 的绑定表）
@@ -54,7 +54,7 @@
 | F0 | `准备定义与自举`、`验证分时解析` | **已覆盖（第三轮）**：`definition prepare`/`run *` 由 `scripts/tests/wf_runtime/full/repro/prepare-authorization.py`、`run-create-once.py`、`run-advance-creates-task.py`、`run-advance-after-human-step.py`、`instance-task-phases.py` 断言，并随 `run_all.sh --full --repro both` 实跑；`CURRENT_DELIVERY_ROUND=3` |
 | F1 | `extracted 生命周期`、`无 MCP 全流程`、spec 新增/更新/拆分/合并/改名/删除各至少一次正反断言 | 全部覆盖：`extracted`、新增/更新/合并/改名/删除见 `validation.md` §2.1；拆分的「原文件移除」分支见 §16.1（B5），「旧文件停用并保留」分支见 §16.6（2026-11-05 补跑，`p5_spec` 6 条用例，含拆分前 active 正对照） |
 | F2 | `共存与重装`、卸载期提交、相关路径外部变更 | 已覆盖（`validation.md` §16） |
-| 独立 Trellis 迁移夹具 | `Trellis 互斥`（阻断面/线索面/精确托管块与历史提及/迁移记录与 `acceptance_evidence` 证据窗口/吸收来源（spec/已归档或 `status=completed` 的未归档 research/journal，task 目录 jsonl 不吸收）与未完成任务忽略/只读子命令与草稿分支/正式归档不被草稿旗标放行/窗口关闭后零平台扫描（`--deep` 已废弃为 no-op）/共享文档历史说明只作线索） | `test_trellis_gate.py`（含 `AbsorptionFactsTest`）、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14 |
+| 独立 Trellis 只读线索夹具 | `Trellis 只读线索`（`.trellis/`/托管块/宿主 hook 配置/历史提及与解析失败线索/不阻断普通任务/`status` 只读投影） | `test_trellis_gate.py`、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14 |
 
 ## 3.1 公开入口验收层（usability acceptance）
 
@@ -148,7 +148,7 @@ F01–F05 的复现链与修复后结果见 [acceptance-matrix](./analysis/accep
 骨架已是 `human:<来源>`（与 2026-12-13 人签占位统一冲突）。复现链与独立 Git 证据见
 [acceptance-matrix](./analysis/acceptance-matrix.md) §6.2。
 
-**未覆盖（本层仍缺）**：Trellis 迁移/共存、维护写者（repair/upgrade/uninstall）、真实压缩后接续、
+**未覆盖（本层仍缺）**：维护写者（repair/upgrade/uninstall）、真实压缩后接续、
 多宿主并行写同一文件仍只在机制回归层覆盖；本层不测宿主 hook 注入。
 
 ## 4. 未覆盖清单（不得当作已通过）
