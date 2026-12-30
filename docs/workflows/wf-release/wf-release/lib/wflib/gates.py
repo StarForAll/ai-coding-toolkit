@@ -342,6 +342,77 @@ def _judgment(valid, code, facts, blocker, **extra):
                  "blockers": [blocker] if blocker else []}, **extra)
 
 
+def _record_only_archive_resume(ctx, task):
+    """业务段已落地、只剩记录组的归档续做（不重跑业务/Check 判定）。"""
+    if not isinstance(task, dict):
+        return False
+    from . import tasks as tasks_mod
+
+    pending = tasks_mod._pending_operation(task)
+    if not isinstance(pending, dict) or pending.get("operation") != "task.archive":
+        return False
+    plan = pending.get("plan") if isinstance(pending.get("plan"), dict) else {}
+    detail = tasks_mod._plan_segment_landing_detail(
+        ctx.root, plan, "business", task.get("id"), task=task)
+    return detail.get("state") == "landed"
+
+
+def scope_recheck_problem(ctx, task):
+    """Check 之后人又接受了额外路径归属：旧 Check 未覆盖当前交付面，必须重跑。"""
+    if not isinstance(task, dict):
+        return None
+    check = task.get("check") or {}
+    ended = str(check.get("ended_at") or "")
+    newer = []
+    for entry in (task.get("attribution") or {}).get("decisions") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("decision") != "attributed":
+            continue
+        if not str(entry.get("source") or "").startswith("human"):
+            continue
+        at = str(entry.get("at") or "")
+        if not ended or at > ended:
+            newer.append({"commit": entry.get("commit"), "at": at})
+    if not newer:
+        return None
+    return _judgment(False, "WF_CHECK_STALE", {
+        "reason": "human-accepted attribution changed the delivery scope after the current Check",
+        "attribution": newer,
+        "exits": ["重跑 `task-check` 绑定当前交付面后再归档；旧 Check 不再作为完成依据"],
+    }, "scope_recheck")
+
+
+def scope_delivery_problem(ctx, task):
+    """归属本任务但未获批准触碰面/expand 覆盖的交付路径（Check 与归档同判）。"""
+    if not isinstance(task, dict) or not task.get("id") or not task.get("entry_snapshot"):
+        return None
+    from . import scope as scope_mod
+    from . import tasks as tasks_mod
+
+    if not tasks_mod.task_dir(ctx.root, task.get("id")):
+        return None
+    try:
+        classified = scope_mod.classify_candidates(ctx.root, task)
+        delivery = scope_mod.delivery_set(ctx.root, task, classified=classified)
+    except tasks_mod.TaskError as exc:
+        return _judgment(False, exc.code or "WF_SCOPE_UNRESOLVED",
+                         dict(exc.facts or {}, reason=exc.facts.get("reason") or str(exc)),
+                         "scope_unresolved")
+    uncovered = list((delivery.get("buckets") or {}).get("uncovered_f") or [])
+    if not uncovered:
+        return None
+    return _judgment(False, "WF_SCOPE_VIOLATION", {
+        "reason": "owned changes are outside the approved touch_paths",
+        "out_of_scope": uncovered,
+        "exits": [
+            "单点扩面：`authorize record` 写 choice=expand（绑定这些路径与理由）后重跑 `task-check`",
+            "批量扩面或改验收口径：回 Plan 重新批准后再 `task-check`",
+            "不属于本任务：按归属/排除规则处置；不要靠已落地业务提交跳过 Check",
+        ],
+    }, "scope_violation")
+
+
 def check_validity(ctx, task, *, rule_version=None):
     """Check 是否仍然有效（自 check-passed 原样提取，逐分支对齐 `gates.py:631-660`）。
 
@@ -351,6 +422,15 @@ def check_validity(ctx, task, *, rule_version=None):
     from . import tasks as tasks_mod
 
     current_check = task.get("check") or {}
+    if _record_only_archive_resume(ctx, task):
+        recheck = scope_recheck_problem(ctx, task)
+        if recheck is not None:
+            return recheck
+        if current_check.get("result") != "pass":
+            return _judgment(False, "WF_CHECK_FAILED",
+                             {"check": current_check.get("id"),
+                              "result": current_check.get("result")}, "result_not_pass")
+        return _judgment(True, None, {}, None)
     saved_rule = (current_check.get("anchor") or {}).get("rule_version")
     current_rule = rule_version or ctx.rule_version()
     if saved_rule and saved_rule != current_rule:
@@ -427,6 +507,11 @@ def check_validity(ctx, task, *, rule_version=None):
             {"reason": "current rule coverage is not reusable",
              "path_problems": coverage_problems},
             "spec_incomplete")
+    # 归属本任务但未获批准触碰面/expand 覆盖的路径：旧 Check pass 不得继续用于归档，
+    # 也不得因业务段已经落地就跳过范围闸门（Check/gate/archive 同判）。
+    scope_problem = scope_delivery_problem(ctx, task)
+    if scope_problem is not None:
+        return scope_problem
     # 结构复核：pass + 锚点一致不等于"检查真的做过"（机制稿 §3.5、§11.2 证据列）
     problems = check_result_problems(task)
     if problems:
@@ -1064,6 +1149,19 @@ def evaluate_cli(ctx, due, target=None):
                            "reason": f"unreadable: {exc}"},
                     next_="归档记录无法核实（见 facts.reason）：按 `inspect` 的治理问题核对归档"
                           "目录与历史；不要重复 archive，也不要把对象当作已持久化")
+            if settlement.get("violation"):
+                _violation = settlement.get("violation") or {}
+                _code = ("WF_PERSISTENCE_FAILED" if _violation.get("changed")
+                         else "WF_COMMIT_NOT_AUTHORIZED")
+                return codes.result(
+                    _code,
+                    facts={"archived": True, "due": due, "violation": True,
+                           "commit_violation": _violation,
+                           "terminal": settlement.get("terminal"),
+                           "record": settlement.get("record")},
+                    next_=("存在未处置的越权/改写提交（见 facts.commit_violation）：先按出口由人处置——"
+                           "恢复原字节/回退该提交，或重跑 task-check 后重新确认，或由人显式登记接受额外路径；"
+                           "处置前不得正常完成"))
             if settlement.get("unverifiable"):
                 return codes.result(
                     "WF_OK",
@@ -1211,6 +1309,18 @@ def evaluate_cli(ctx, due, target=None):
             "record_schema": task.get("schema_version"),
             "current_schema": eligibility.TASK_SCHEMA_VERSION})
     _pending_op = tasks_mod.pending_operation_projection(ctx.root, task)
+    if _pending_op and _pending_op.get("violation"):
+        _violation = _pending_op.get("violation") or {}
+        _code = ("WF_PERSISTENCE_FAILED" if _violation.get("changed")
+                 else "WF_COMMIT_NOT_AUTHORIZED")
+        return codes.result(
+            _code,
+            object={"id": task.get("id"), "name": task.get("title")},
+            position_=codes.position(scope="task", phase=task.get("phase"),
+                                     task_id=task.get("id")),
+            next_=tasks_mod.pending_operation_next(task, _pending_op),
+            facts={"due": due, "pending_operation": _pending_op,
+                   "violation": True, "commit_violation": _violation})
     if _pending_op and (_pending_op.get("operation") == "spec.update"
                         or _pending_op.get("record_problem")):
         return codes.result(
@@ -1224,11 +1334,19 @@ def evaluate_cli(ctx, due, target=None):
             facts={"due": due, "pending_operation": _pending_op})
     if (_pending_op and _pending_op.get("business_landed")
             and _pending_op.get("operation") == "task.archive"):
+        recheck = scope_recheck_problem(ctx, task)
+        if recheck is not None:
+            return codes.result(
+                recheck["code"],
+                object={"id": task.get("id"), "name": task.get("title")},
+                position_=codes.position(scope="task", phase=task.get("phase"),
+                                         task_id=task.get("id")),
+                next_="人签归属改变了交付面：先重跑 `task-check` 绑定当前内容，再重入 archive",
+                facts=recheck["facts"])
         return codes.result(
             "WF_OK",
             object={"id": task.get("id"), "name": task.get("title")},
-            position_=codes.position(scope="task", phase=task.get("phase"),
-                                     task_id=task.get("id")),
+            position_=codes.position(scope="task", phase=task.get("phase"), task_id=task.get("id")),
             next_=tasks_mod.pending_operation_next(task, _pending_op),
             facts={"due": due, "pending_operation": _pending_op,
                    "business_landed": True})
@@ -1354,6 +1472,10 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
                 "目标/范围确实放弃时按设计稿 §5.6 异常归档",
             ]
         return False, "WF_CHECK_FAILED", facts
+    if task.get("entry_snapshot") is not None:
+        verdict = check_validity(ctx, task)
+        if not verdict["valid"]:
+            return False, verdict["code"], verdict["facts"]
     # 「判断不了」只挂起最终结论，不冻结中途动作（v42 §5.3）：在归档口拦下即可
     # 只按**当前有效**判断算待决：被人回答/更正过的条目由新条目 supersedes 承接，
     # 历史照留（append-only），但不再算"还没回答"。否则诚实求助会变成流程死路。

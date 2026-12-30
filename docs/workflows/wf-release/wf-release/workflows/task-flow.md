@@ -100,7 +100,7 @@
 - 动作：归档终态、目录移动与归档提交可核；归档提交后核验本任务交付已按授权持久化
   （`changes_persisted_fact` 作为动作内后置，不再单独占一个 required 步骤：无授权
   `WF_COMMIT_NOT_AUTHORIZED`、未处置 WIP `WF_WIP_UNRESOLVED`、提交失败/回读不符
-  `WF_PERSISTENCE_FAILED`）；不要求也不追加回执行记录。
+  `WF_PERSISTENCE_FAILED`；已发现的 changed/extra 未处置前不得正常完成，按 `commit_violation`/`facts.exits` 由人处置）；不要求也不追加回执行记录。
 - 出口：不可核 → `WF_PERSISTENCE_FAILED`；只报告事实，不重启已归档任务。
 
 ## 二、控制步骤（scope=control，due=operation_end）

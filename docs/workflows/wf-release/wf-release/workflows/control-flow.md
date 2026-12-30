@@ -61,18 +61,18 @@
 - enforcement: `wflib/tasks.py::stop_work`
 - 动作：人给收工选择（commit/keep/reverse/transfer）后记录真实 WIP 并暂停；每个 `choice=commit` 条目的 `subject` 是该条提交子集与授权，`choice=keep` 条目记保留子集（`handoff.wip.paths`）；顺序无关。单独 `reverse`/`transfer` 是整任务去向。两组不得重叠或遗漏。
 - 首次提交核对 `stop --draft` 中提交条目的 `subject` 和 `object_digest`；`WF_PREVIEW_STALE` 时重新展示待提交内容并取得新授权。
-- 出口：去向未落实/分组重叠或遗漏 → `WF_WORKSPACE_UNRESOLVED`；旧 WIP 未显式覆盖 → `WF_SEMANTIC_DECISION`；提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=stop.wip`，按 `facts.exits` 重入同一 `stop`，提交按精确路径幂等）。pre-commit 改写文件时报告 `changed/extra`，由人决定接受改写后内容（重跑 Check/重新确认）或恢复原字节；不自动回滚。成功出口是 `task-resume`。
+- 出口：去向未落实/分组重叠或遗漏 → `WF_WORKSPACE_UNRESOLVED`；旧 WIP 未显式覆盖 → `WF_SEMANTIC_DECISION`；提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=stop.wip`，按 `facts.exits` 重入同一 `stop`，提交按精确路径幂等）。pre-commit 改写文件时报告 `changed/extra`，由人决定接受改写后内容（重跑 Check/重新确认）或恢复原字节；不自动回滚。未处置的 changed/extra 保留最小违规事实并在 `status`/`ready`/`gate` 给出处置出口；处置前重入仍拒绝，成功出口是 `task-resume`。
 
 ### control.task.archive [record · repeatable]
 
 - 时点：归档动作结束（含提交步骤）
 - enforcement: `wflib/tasks.py::cmd_archive`
 - 动作：预检与核对已展示决定 → 业务提交 → 写终态、移动目录与记录组提交 → 只读核对。`finish` 决定确认提交路径（`commit_contents` 为预览时的路径/内容身份，草稿由 `archive --draft` 预填；内容变化后旧草稿按 `WF_PREVIEW_STALE` 拒绝，重新出草稿请人确认）。业务段与记录段分离：业务段已落地时只补记录组提交，不重复业务提交；只带任务 id 可恢复未完成记录组。记录组提交前固定文件清单；提交失败按精确路径幂等重入。记录段失败后内容变化时，`archive --draft` 生成 `record_reconfirm` 草稿（绑定当前记录文件摘要），`--from-draft` 只补记录段；旧记录身份不得静默重放。未完成操作只保留标记，不再重放业务段固定内容身份。
-- 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`（`facts.stage=archive.business|archive.record`、`facts.committed` 指明已落地段，按 `facts.exits` 重入）；pre-commit 改写或越权路径报告 `changed/extra`，提交已在 HEAD，不自动回滚；由人接受改写后内容（重跑 Check/重新确认）或恢复原字节。`check-logs/` 默认由 `.gitignore` 托管段排除；显式 `--include-check-logs` 时按可选通道强制纳入。
+- 出口：门禁未过按其码返回；碰撞 `WF_TARGET_COLLISION`；提交失败 `WF_PERSISTENCE_FAILED`（`facts.stage=archive.business|archive.record`、`facts.committed` 指明已落地段，按 `facts.exits` 重入）；pre-commit 改写或越权路径报告 `changed/extra`，提交已在 HEAD，不自动回滚；未处置的违规事实保留在固定计划/提交树投影中，`status`/`ready`/`gate` 与重入给同一处置出口；由人接受改写后内容（重跑 Check/重新确认）或恢复原字节，处置前不得正常完成。`check-logs/` 默认由 `.gitignore` 托管段排除；显式 `--include-check-logs` 时按可选通道强制纳入。
 
 ### control.task.abandon [record · repeatable]
 
 - 时点：单任务放弃动作结束
 - enforcement: `wflib/tasks.py::cmd_task_abandon`
 - 动作：保存停止决定与逐项去向后异常归档；未落实去向不结案。决定唯一绑定当前任务；每个待处置实际路径恰有一条去向（`commit|reverse|transfer|retain`），重复/重叠拒绝。`commit` 去向由 disposition 授权；`--draft` 的 `disposition_draft` 带预览时的路径/内容身份，正式入口核对并在内容变化时要求重新确认。所有去向/授权/共享引用/暂存冲突/归档目标碰撞在首个副作用前核完。
-- 出口：错误对象决定/重复去向/提交与保留冲突 → `WF_RECORD_INVALID`；去向未覆盖或反向/承接未落实 → `WF_WORKSPACE_UNRESOLVED`；授权未覆盖 → `WF_COMMIT_NOT_AUTHORIZED`；授权摘要过期 → `WF_PREVIEW_STALE`；提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=abandon.changes|abandon.record`，按 `facts.exits` 重入续做，精确路径幂等）。pre-commit 改写报告 `changed/extra`，不自动回滚；业务段已落地只补记录组，未落地重试需原决定与去向材料。
+- 出口：错误对象决定/重复去向/提交与保留冲突 → `WF_RECORD_INVALID`；去向未覆盖或反向/承接未落实 → `WF_WORKSPACE_UNRESOLVED`；授权未覆盖 → `WF_COMMIT_NOT_AUTHORIZED`；授权摘要过期 → `WF_PREVIEW_STALE`；提交失败 → `WF_PERSISTENCE_FAILED`（`facts.stage=abandon.changes|abandon.record`，按 `facts.exits` 重入续做，精确路径幂等）。pre-commit 改写报告 `changed/extra`，不自动回滚；未处置的违规事实保留并在各入口拒绝正常完成；业务段已落地只补记录组，未落地重试需原决定与去向材料。

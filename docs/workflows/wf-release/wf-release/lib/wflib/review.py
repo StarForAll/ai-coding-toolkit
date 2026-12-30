@@ -27,7 +27,8 @@ MINIMAL_FIELDS = (
 
 BLOCKING_SEVERITIES = ("blocker", "blocking", "critical", "high")
 
-# 主会话复核（2026-11-13）：reviewer 报告是辅助证据；主会话必须给出自己的五轴结论。
+# 主会话复核：reviewer 报告是辅助证据；主会话必须给出自己的复核内容（verdict 或
+# main_findings）。五轴、逐报告 reliance、逐 finding 核实等均为可选富输入，不进入门禁。
 MAIN_REVIEW_FIELDS = ("task", "round")
 MAIN_REVIEW_RELIANCE = ("primary", "partial", "none")
 MAIN_REVIEW_CHECKS = ("verified", "disputed", "unable")
@@ -37,7 +38,8 @@ MAIN_REVIEW_CHECKS = ("verified", "disputed", "unable")
 # 报告陈述不是修复证据，这也是"辅助报告发现问题、修复方照单执行"回路的机械入口。
 OWN_EVIDENCE_PREFIXES = ("v:", "d:", "p:")
 
-# 外部审查的固定五轴（机制稿 §9.2、skill wf-review）；内部两轴属 Check 自审，不在此列
+# 审查轴的内部记录面（机制稿 §9.2、skill wf-review）：可选富输入；最小报告未声明轴时
+# 按 uncovered 作事实投影，不再构成门禁。内部两轴属 Check 自审，不在此列。
 REVIEW_AXES = ("range", "acceptance", "contract", "regression", "testability")
 AXIS_CONCLUSIONS = ("pass", "fail", "uncovered")
 
@@ -630,10 +632,6 @@ def is_closing_disposition(decision):
     return disposition_value(decision) in CLOSING_DISPOSITIONS
 
 
-def _closure_needs_evidence(check, submitted_round, finding_round):
-    return check == "verified" or (check == "unable" and submitted_round > finding_round)
-
-
 def disposition_choices():
     """当前接受的取值（帮助与校验同源）。"""
     return list(CLOSING_DISPOSITIONS) + list(OPEN_DISPOSITIONS)
@@ -861,8 +859,8 @@ def derive_verdict(axes, findings):
     - `problems` 为"输入不成立"的事实（轴缺失/非法、`fail` 轴没有对应 blocking finding）；
     - `gaps` 为 `uncovered` 轴——它**不是** fail，也不构成审查通过；只作事实投影，见
       `merged_coverage`（判定事实投影）与机制稿 §9.2；
-    - 五轴全 `uncovered` 且没有 blocking finding 时，报告自身结论是 `unavailable`：
-      "没有发现缺陷"不等于"完成了一次审查"。
+    - 轴全 `uncovered`/未声明且没有 blocking finding 时，报告结论仍为 `pass`；
+      覆盖缺口只作事实投影（见 `merged_coverage`），不再判 `unavailable` 或阻断判定。
     """
     conclusions = {}
     problems = []
@@ -1138,8 +1136,37 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
     if payload.get("protocol") == MINIMAL_MAIN:
         slots = [str(entry.get("slot")) for entry in imported if entry.get("slot")]
         payload = dict(payload)
-        payload.setdefault("task", task_id)
-        payload.setdefault("round", round_no)
+        # task/round 必须由提交者显式声明，不由入口替空文件补齐。
+        # 骨架里的空 verdict/adopt/轴结论按“未声明”处理（adopt 空 = 不采信，轴空 = 未覆盖）；
+        # 完全未表达复核语义（未填 verdict 且无 main_findings）才拒绝。显式 finding_review
+        # 的空 check 仍按未填骨架拒绝。
+        if "verdict" in payload and payload.get("verdict") == "":
+            payload.pop("verdict", None)
+        if "adopt" in payload and payload.get("adopt") == "":
+            payload.pop("adopt", None)
+        raw_axes = payload.get("axes") if isinstance(payload.get("axes"), dict) else {}
+        axes_clean = {
+            axis_name: axis_value for axis_name, axis_value in raw_axes.items()
+            if not (isinstance(axis_value, dict) and axis_value.get("conclusion") == "")}
+        if "axes" in payload:
+            payload["axes"] = axes_clean
+        placeholder_fields = []
+        for item in payload.get("finding_review") or []:
+            if isinstance(item, dict) and item.get("check") == "":
+                placeholder_fields.append("finding_review.check")
+                break
+        has_semantic = ("main_findings" in payload
+                        or payload.get("verdict") in ("pass", "fail", "unavailable")
+                        or payload.get("adopt") not in (None, "")
+                        or any(isinstance(value, dict)
+                               and value.get("conclusion") not in (None, "")
+                               for value in axes_clean.values()))
+        if placeholder_fields or not has_semantic:
+            problems.append({"reason": "main review has no review content",
+                             "fields": placeholder_fields, "tier": "blocking",
+                             "exits": ["最小复核填 protocol/task/round/main_findings，或填 verdict；"
+                                       "需要采信报告/主张轴覆盖时填 adopt/axes（空占位按未采信/未覆盖处理）；"
+                                       "有 blocking 时逐条填 check/basis"]})
         # 最小复核可只填写亲自复核的轴，其余只作事实投影。
         axes = payload.get("axes", {})
         if isinstance(axes, dict):
@@ -1156,7 +1183,9 @@ def validate_main_review(payload, *, task_id, round_no, imported, findings, open
             {"finding_id": item.get("finding_id") or item.get("id"),
              "slot": item.get("slot"), "check": item.get("check", "verified"),
              "basis": item.get("basis") or "minimal main review"}
-            for item in payload.get("findings") or [] if isinstance(item, dict)])
+            for item in payload.get("findings") or []
+            if isinstance(item, dict)
+            and ("check" not in item or str(item.get("check") or "").strip())])
     missing = [field for field in MAIN_REVIEW_FIELDS if field not in payload]
     if missing:
         problems.append({"reason": "main review missing fields", "missing": missing})
@@ -2153,103 +2182,6 @@ def dispositions_problems(dispositions, proposers):
                              "reason": "关闭复核不得自证：复核人与提出者是同一份报告",
                              "proposer": proposer, "recheck_by": recheck_by})
     return problems
-
-
-def evidence_ref_problems(ctx, task, refs, check_id,
-                          finding_key=None):
-    """关闭证据的可解析性：引用必须存在，verification 必须 passed。
-
-    证据是否足以证明修复仍是 AI 判断；这里只核"引用能不能解析、验证是否通过"这两类
-    可直接核对的事实，避免不存在的 `v:` 或未通过的验证被当成关闭证据。
-    `finding_key=(round, slot, finding_id)` 是**被关闭的那条** finding：`f:` 指向它自己
-    属于自证（报告/记录存在不是修复），按不可解析处理。
-    """
-    plan = task.get("plan") or {}
-    acceptance = {str(item.get("id")) for item in plan.get("acceptance") or []
-                  if isinstance(item, dict) and item.get("id")}
-    # 计划只提供验证项定义；是否通过以 Check 的实际执行记录为准。
-    check_entries = [task.get("check")] + list(task.get("check_history") or [])
-    target_check = next((entry for entry in check_entries
-                         if isinstance(entry, dict) and entry.get("id") == check_id), None)
-    if not check_id or target_check is None:
-        return [{"reason": "evidence bound to a Check that no longer exists",
-                 "check_id": str(check_id)}]
-    verifications = {str(item["verification_id"]): item.get("status")
-                     for item in target_check.get("commands") or []
-                     if isinstance(item, dict) and item.get("verification_id")}
-    findings = {str(item.get("id")) for item in all_findings(ctx, task)
-                if isinstance(item, dict) and item.get("id")}
-    judgments = {str(item.get("id")) for item in task.get("judgments") or []
-                 if isinstance(item, dict) and item.get("id")}
-    paths = {str(item) for item in
-             ((task.get("entry_snapshot") or {}).get("touch_paths") or []) +
-             (plan.get("touch_paths") or []) if str(item).strip()}
-    try:
-        delivery = scope_mod.delivery_set(ctx.root, task)
-        paths.update(str(item) for item in delivery.get("paths") or [])
-    except Exception:
-        pass
-    problems = []
-    for ref in refs:
-        text = str(ref).strip().split("@", 1)[0]
-        if not text:
-            problems.append({"reason": "evidence_ref is empty", "ref": ref})
-            continue
-        if text.startswith("v:"):
-            vid = text[2:]
-            if vid not in verifications:
-                problems.append({"reason": "evidence_ref verification does not exist",
-                                 "ref": ref})
-            elif verifications.get(vid) != "passed":
-                problems.append({"reason": "evidence_ref verification did not pass",
-                                 "ref": ref, "status": verifications.get(vid)})
-        elif text.startswith("a:"):
-            if text[2:] not in acceptance:
-                problems.append({"reason": "evidence_ref acceptance does not exist", "ref": ref})
-        elif text.startswith("f:"):
-            if text[2:] not in findings:
-                problems.append({"reason": "evidence_ref finding does not exist", "ref": ref})
-            elif finding_key is not None and text[2:] == str(finding_key[2]):
-                # 2026-12-09：拿"这条 finding 自己存在"当关闭证据，等于把辅助报告/主会话
-                # 自己的断言当成修复事实。允许引用**别条** finding（重复/合并），不允许自证。
-                problems.append({"reason": "evidence_ref points at the finding being closed; "
-                                           "a finding's own statement is not repair evidence",
-                                 "ref": ref, "finding_id": text[2:],
-                                 "exits": ["用 v:<本次 Check 通过的验证> 或 p:<交付面内路径> 作关闭证据",
-                                           "没有改动的误报/重分类用 finding_review.check=disputed + basis"]})
-        elif text.startswith("p:"):
-            if text[2:] not in paths:
-                problems.append({"reason": "evidence_ref path is not in delivery/touch paths",
-                                 "ref": ref})
-        elif text.startswith("j:"):
-            if text[2:] not in judgments:
-                problems.append({"reason": "evidence_ref judgment does not exist", "ref": ref})
-        elif text.startswith("d:"):
-            saved = ((task.get("check") or {}).get("anchor") or {}).get("parts")
-            try:
-                _anchor, current = check_mod.current_anchor(ctx, task)
-                drift_ids = {str(item.get("id")) for item in
-                             (anchor_drift(saved, current) or [])
-                             if isinstance(item, dict) and item.get("id")}
-            except Exception:
-                drift_ids = set()
-            if text not in drift_ids:
-                problems.append({"reason": "evidence_ref drift position does not exist",
-                                 "ref": ref, "known": sorted(drift_ids)[:20]})
-        else:
-            problems.append({"reason": "evidence_ref prefix is not a resolvable closure evidence",
-                             "ref": ref,
-                             "exits": ["用 v:/p:（修复侧自己的执行/产物）或 d: 中可解析的引用；"
-                                       "a:/f:/j: 只能随附，不能单独关闭",
-                                       "改规则/基线用 p:<该路径>（须在交付面内），并重跑 Check",
-                                       "d: 只有在当前锚点差异中确有该位置时才可用"]})
-    return problems
-
-
-def verified_closure_problems(dispositions, main_record, proposers, round_no, main_checks=None,
-                              evidence_check=None):
-    """关闭只核 basic finding 存在；证据前缀协议已裁剪。"""
-    return []
 
 
 def _current_anchor(ctx, task):
@@ -4006,84 +3938,6 @@ def pattern_overlap(read, excluded):
     return None
 
 
-def normalize_scope_path(text):
-    """读/排除声明的比较用规范路径；非法形状保留原样，交给形状检查报错。"""
-    from . import paths as paths_mod
-    raw = str(text).replace("\\", "/")
-    try:
-        return paths_mod.normalize(raw)
-    except Exception:  # noqa: BLE001
-        return raw
-
-
-def read_scope_launch_problems(reads, launch):
-    """声明读取面与本轮 launch 排除面的交叠（最小/完整报告共用）。"""
-    if not isinstance(launch, dict):
-        return []
-    from . import paths as paths_mod
-
-    exclusions = mandatory_exclusions(launch.get("exclusions"))
-    prd_path = normalize_scope_path(
-        ((launch.get("readable_scope") or {}).get("prd") or ""))
-    overlaps = []
-    for read in reads or []:
-        read = normalize_scope_path(read)
-        if read == "materials" or read.startswith("materials/"):
-            continue
-        if prd_path and read == prd_path:
-            continue
-        for excluded in exclusions:
-            reason = pattern_overlap(read, excluded)
-            if reason:
-                overlaps.append({"read": read, "excluded": excluded, "overlap": reason})
-                break
-    return overlaps
-
-
-def readable_scope_problems(reads, launch):
-    """声明读取面是否落在 launch 的 readable_scope 内（最小/完整报告共用）。"""
-    if not isinstance(launch, dict) or "readable_scope" not in launch:
-        return []
-    from . import paths as paths_mod
-
-    readable = launch.get("readable_scope") if isinstance(launch.get("readable_scope"), dict) else {}
-    business = [normalize_scope_path(item) for item in
-                (readable.get("business_code") or readable.get("paths") or [])
-                if str(item).strip()]
-    spec = [normalize_scope_path(item) for item in readable.get("spec") or []
-            if str(item).strip()]
-    prd = normalize_scope_path(readable.get("prd") or "")
-    artifacts = [normalize_scope_path(item) for item in
-                 (readable.get("artifacts") or []) if str(item).strip()]
-    outside = []
-    for raw in reads or []:
-        read = normalize_scope_path(raw)
-        if read == "materials" or read.startswith("materials/"):
-            continue
-        if prd and read == prd:
-            continue
-        if any(paths_mod.subsumes(read, pattern) for pattern in spec):
-            continue
-        if any(read == item for item in artifacts):
-            continue
-        if read in (".wf", ".git") or read.startswith((".wf/", ".git/")):
-            # 运行态/控制面不是业务代码；spec 已在上一条显式放行。
-            outside.append(read)
-            continue
-        if any(paths_mod.subsumes(read, pattern) for pattern in business):
-            continue
-        outside.append(read)
-    if not outside:
-        return []
-    return [{
-        "reason": "report read-scope is outside the launch readable_scope",
-        "paths": outside,
-        "readable_scope": {"business_code": business, "spec": spec, "prd": prd},
-        "exits": ["把读取面收回到 launch 声明的业务代码/spec/PRD",
-                  "只读材料包时写 materials；需要范围外材料时停止并回报"],
-    }]
-
-
 def anchor_identity_problems(anchor, task=None):
     """`check-anchor` 的形状与 Check 身份（`check_id` + `check_anchor`）。
 
@@ -4229,16 +4083,6 @@ def review_independence_advisory(reviewers, implementation, *, imported_count):
                          "reviewer_clis": list(reviewers), "reports": reporter_count,
                          "guidance": "有报告用了同一个文件名的身份：同名即同一份证据，不构成另一份审查"})
     return advisory
-
-
-def registered_digest(task, round_no, slot):
-    """登记摘要（决定文件的 digest 权威来源，不是损坏文件的当前摘要）。"""
-    for entry in (task.get("reviews") or {}).get("imported") or []:
-        if not isinstance(entry, dict):
-            continue
-        if int(entry.get("round") or 0) == int(round_no or 0) and entry.get("slot") == slot:
-            return entry.get("report_digest")
-    return None
 
 
 def launch_facts(ctx, task):
@@ -4755,19 +4599,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
                         if isinstance(item, dict) and item.get("id"):
                             proposers.setdefault((int(round_no), "main", str(item["id"])), "main")
             problems = dispositions_problems(dispositions, proposers)
-            main_checks = {}
-            for entry in reviews.get("main_reviews") or []:
-                if not isinstance(entry, dict):
-                    continue
-                entry_round = int(entry.get("round") or 0)
-                for item in entry.get("finding_review") or []:
-                    if isinstance(item, dict) and item.get("slot") and item.get("finding_id"):
-                        main_checks[(entry_round, str(item["slot"]),
-                                     str(item["finding_id"]))] = item.get("check")
-            problems = problems + verified_closure_problems(
-                dispositions, None, proposers, round_no, main_checks=main_checks,
-                evidence_check=lambda refs, check_id=None, finding_key=None: evidence_ref_problems(
-                    ctx, task, refs, check_id=check_id, finding_key=finding_key))
             if problems:
                 raise ReviewError("WF_REVIEW_INVALID", {
                     "problems": problems,
@@ -5061,23 +4892,6 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             lifted += main_broken
             problems = problems + broken_reference_problems(
                 lifted, list(reviews.get("dispositions") or []) + list(dispositions))
-            # 关闭证据：verified finding 的 resolved/invalid 必须带 evidence_refs；否则
-            # "我核实了"与"误报关闭"会以自相矛盾的方式同时成立。已落盘与本次一并核。
-            main_checks = {}
-            for entry in reviews.get("main_reviews") or []:
-                if not isinstance(entry, dict):
-                    continue
-                entry_round = int(entry.get("round") or 0)
-                for item in entry.get("finding_review") or []:
-                    if isinstance(item, dict) and item.get("slot") and item.get("finding_id"):
-                        main_checks[(entry_round, str(item["slot"]),
-                                     str(item["finding_id"]))] = item.get("check")
-            # 同一 finding 取最新处置，按它绑定的 Check 核对。
-            problems = problems + verified_closure_problems(
-                list(reviews.get("dispositions") or []) + list(dispositions),
-                main_record, proposers, round_no, main_checks=main_checks,
-                evidence_check=lambda refs, check_id=None, finding_key=None: evidence_ref_problems(
-                    ctx, task, refs, check_id=check_id, finding_key=finding_key))
             if problems:
                 raise ReviewError("WF_REVIEW_INVALID",
                                   {"problems": problems,

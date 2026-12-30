@@ -34,6 +34,8 @@ DOMAINS = {
     "stop_choice": ("commit", "keep", "reverse", "transfer"),
     # 提交授权（`stop`/`archive`/`task-abandon` 的 `commit_grants`）
     "commit_grant": ("commit",),
+    # 提交归属裁决（`task-attribute`）：人签归属决定只接受明确的 attributed
+    "task_attribute": ("attributed",),
     # 外部变更「已核对无影响」的结论（人签，或 AI 附 diff/验证证据；见 check._external_checked）
     "external_checked": ("已核对无影响", "核对无影响", "checked", "no-impact"),
     # 验收项结论（Check 的 `acceptance_results[].conclusion` 与人工接受决定）

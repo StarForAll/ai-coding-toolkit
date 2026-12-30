@@ -179,12 +179,6 @@ def project_config_path(root):
     return os.path.join(root, ".wf", "project-config.json")
 
 
-def resolve_candidate(root):
-    """作者侧探针沿用实际运行期的解析。"""
-    scope, candidate, _warning, error = resolve_runtime_executor(os.path.realpath(root))
-    return scope, candidate, error
-
-
 def candidate_path(root, config_value):
     """项目配置的绝对启动路径；必须在项目根内（仅标准 venv 链接可指向项目外）。"""
     if not isinstance(config_value, str) or not config_value or "\0" in config_value:

@@ -2601,6 +2601,18 @@ def advance(ctx, args):
                 # 此前这里是 `terminal == "normal" and persisted` 的布尔合取，正常终态但
                 # 记录组待提交会掉进下面的"异常归档"分支（0.0.74 复现的 P02）。
                 settlement = tasks_mod.settlement_facts(ctx.root, task)
+                if settlement.get("violation"):
+                    _violation = settlement.get("violation") or {}
+                    raise DefinitionError(
+                        "WF_PERSISTENCE_FAILED" if _violation.get("changed")
+                        else "WF_COMMIT_NOT_AUTHORIZED",
+                        {"reason": "task has an unresolved commit content/scope violation",
+                         "step": current, "task": task_id,
+                         "violation": True, "commit_violation": _violation,
+                         "exits": ["先由人处置该提交：恢复原字节/回退该提交，或重新确认；"
+                                   "处置前不得把步骤记为 satisfied"],
+                         },
+                        next_="当前步骤存在未处置的越权/改写提交：先按出口由人处置，不要推进实例")
                 if settlement["settled"] and not settlement["abnormal"]:
                     outputs = _step_outputs(doc, current, run.get("inputs") or {},
                                             root=ctx.root, run_id=run_id)
@@ -3171,10 +3183,6 @@ def _run_task_ids(ctx, run):
     for item in ((run.get("closing") or {}).get("objects") or []):
         if isinstance(item, dict) and item.get("task"):
             ids.add(str(item["task"]))
-    for task_id in list(ids):
-        for child in tasks_mod._active_rework_children(ctx.root, task_id):
-            if isinstance(child, dict) and child.get("id"):
-                ids.add(str(child["id"]))
     return ids
 
 
@@ -3221,9 +3229,13 @@ def _run_pause_resume_lock(ctx, run_id, holder_hint):
             if fresh_task == task_id:
                 yield handle
                 return
-    # cursor 连续变化（极端并发）：退回项目排他，保持多记录一致视图。
-    with lock.acquire(ctx.root, holder_hint=holder_hint) as handle:
-        yield handle
+    # cursor 连续变化：不退回项目排他，明确报忙并给重试/定位出口。
+    raise DefinitionError("WF_WRITER_BUSY", {
+        "reason": "run cursor changed repeatedly while acquiring pause/resume locks",
+        "run": run_id,
+        "exits": [f"先用 `status --run {run_id}` 定位当前游标与对象后重试",
+                  "等待并发会话完成当前写入后重入同一命令"]},
+        next_=f"游标连续变化导致锁未稳定：先 `status --run {run_id}` 定位当前对象后重试")
 
 
 def pause(ctx, args):
@@ -3405,20 +3417,39 @@ def _shallow_boundaries(root):
         return set()
 
 
-def _commit_close_token(git, sha):
-    """提交消息里的 `wf-close-token`（无缩进 trailer 行；没有返回 None）。
-
-    不只看最后一个空行分段：合法的 commit-msg 钩子会在原消息后追加独立说明段落，原
-    trailer 仍在（无缩进），不能因为后面多了一段就丢失。只认行首无空白的 trailer 行；
-    squash 默认消息会把原提交消息整体缩进放进正文，那些缩进行的 token 不算。
-    """
-    message = (git("log", "-1", "--format=%B", sha).stdout or "").replace("\r\n", "\n")
-    for line in message.splitlines():
-        if line.startswith("wf-close-token:"):
-            value = line.split(":", 1)[1].strip()
-            if value:
-                return value
+def _commit_trailer_value(git, sha, key):
+    proc = git("log", "-1", "--format=%B", sha)
+    for line in (proc.stdout or "").splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith(key.lower() + ":"):
+            return stripped.split(":", 1)[1].strip()
     return None
+
+
+def _run_record_expected_digest(record):
+    """实例主记录的规范内容身份（排除 closing 内的自引用摘要字段）。"""
+    closing = dict(record.get("closing") or {})
+    closing.pop("expected_record_digest", None)
+    projected = dict(record, closing=closing)
+    return "sha256:" + hashlib.sha256(records.dumps(projected).encode("utf-8")).hexdigest()
+
+
+def _run_record_blob_matches(root, commit, path):
+    proc = subprocess.run(["git", "cat-file", "blob", f"{commit}:{path}"],
+                          cwd=str(root), capture_output=True, check=False)
+    raw = proc.stdout if proc.returncode == 0 else None
+    if raw is None:
+        return False
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    if raw != records.dumps(parsed).encode("utf-8"):
+        return False
+    stored = (parsed.get("closing") or {}).get("expected_record_digest")
+    return isinstance(stored, str) and stored == _run_record_expected_digest(parsed)
 
 
 def _record_scope_evidence(ctx, run, run_id, git):
@@ -3429,7 +3460,9 @@ def _record_scope_evidence(ctx, run, run_id, git):
     已经保证这一点；但当**分支策略拒绝回退**时（只允许快进的 reference-transaction
     hook），不合规的提交只能留在历史里（不做隐式改写）。
 
-    不再持久化 `commit_failure`；只按当前历史证据分级（**不把"不能证明"折成"已证明越权"**）：
+    不再持久化 `commit_failure`；只按当前历史证据分级（**不把"不能证明"折成"已证明越权"**）。
+    当前记录在 `closing.commit_parent` 固定原结案提交的父提交：只有父提交与记录一致时，
+    才把该提交的额外/改写路径判为 `violation`；父提交不一致（历史整合）仍为 `insufficient`：
 
     - `verified`：找到带匹配 `wf-close-token` 的原始结案候选提交，父提交可达，且该提交
       改动全部落在授权集合内；
@@ -3439,12 +3472,14 @@ def _record_scope_evidence(ctx, run, run_id, git):
       此时**当前内容完整性**仍可核（记录组身份与 HEAD 一致），但**提交来源**不可证明：
       不得宣称存在越权提交，也不得据此修改已完成记录。
 
-    原始结案提交识别：新记录在结案提交的 trailer 里写入 `wf-close-token`（值来自
-    `closing.close_token`），提交消息可附加合法说明段落；读取侧扫描无缩进的 token 行。
-    新提交保留用户正常的作者/提交者身份，不写入 committer 令牌。合法 squash 不复制
-    这枚 unindented trailer；`rebase --autosquash` 保留消息但重写提交，
-    新格式下带额外路径的这类提交按证据不足处理，不能误判成越权。
-    缺结案令牌时无法核实原始提交来源，报 `insufficient`。
+    原始结案提交识别：读取侧按 `closing.commit_parent` + run 记录路径 + 提交内
+    `action.state=done` 定位直接子提交；提交消息 trailer `wf-close-token` 只作辅助线索，
+    不再作为唯一身份。结案提交另带 `wf-run-record: <mode:blob>` 记录提交前 run 主记录的
+    完整内容身份，提交树里的 run JSON 与该身份不符即判 `changed`（不依赖 close_token 是否
+    还在 JSON/消息里）；缺失时回退规范 JSON + `closing.expected_record_digest` 核对。
+    新提交保留用户正常的作者/提交者身份。合法 squash/autosquash 由父提交不一致或同 token
+    仍在其它 ref 的证据判 `insufficient`，不能误判成越权。无令牌时若 run 主记录内容与预期
+    身份不符仍判 `changed`/violation；主记录匹配而仅有额外路径或纯历史来源时判 `insufficient`。
 
     缺少授权和清单时即使可读，也无法核实原始提交来源。
     提交路径一律**禁用重命名检测**：`show --name-only` 会把同 blob 的删除+新增折叠成
@@ -3453,26 +3488,44 @@ def _record_scope_evidence(ctx, run, run_id, git):
     closing = run.get("closing") or {}
     allowed = {str(item) for item in (closing.get("record_group") or []) if item}
     allowed |= {str(item) for item in (closing.get("commit_grants") or []) if item}
+    _definition = run.get("definition") or {}
+    if _definition.get("snapshot_path"):
+        allowed.add(str(_definition["snapshot_path"]))
+    _source_rel = definition_source_rel(ctx, run)
+    if _source_rel:
+        allowed.add(_source_rel)
+    for _result in (run.get("step_results") or {}).values():
+        if not isinstance(_result, dict):
+            continue
+        for _output in _result.get("outputs") or []:
+            if isinstance(_output, dict) and _output.get("kind") == "step_artifact" and _output.get("path"):
+                allowed.add(str(_output["path"]))
     record_rel = f"{RUNS_REL}/{run_id}.json"
+    if (not isinstance(closing.get("record_group"), list)
+            or not isinstance(closing.get("commit_grants"), list)):
+        return {"state": "insufficient", "reason": "closing commit scope is not recorded",
+                "record": record_rel}
     if not allowed:
         return {"state": "insufficient", "reason": "closing commit scope is not recorded"}
     token = str(closing.get("close_token") or "").strip()
-    if not token:
-        return {"state": "insufficient", "reason": "record has no closing provenance marker",
+    # 按记录里固定的原结案父提交 + 记录路径定位直接子提交：不依赖提交消息 trailer
+    # 或标题（commit-msg 删除令牌/加前缀不改变记录文件内容里的 close_token 与身份）。
+    expected_parent = closing.get("commit_parent")
+    if not expected_parent:
+        return {"state": "insufficient", "reason": "closing commit parent anchor missing",
                 "record": record_rel}
-    # `--full-history`：合并/整合历史里不能因默认历史简化漏掉真正写入记录的那笔提交
-    listed = git("rev-list", "--reverse", "--full-history", "HEAD", "--", record_rel)
+    listed = git("rev-list", "--full-history", "HEAD", "--", record_rel)
     if listed.returncode != 0:
         return {"state": "insufficient", "reason": "git history is unavailable",
                 "record": record_rel}
-    shas = [item for item in (listed.stdout or "").split() if item]
-    if not shas:
-        return {"state": "insufficient",
-                "reason": "the commit that wrote this record is not in this checkout",
-                "record": record_rel}
     boundaries = _shallow_boundaries(ctx.root)
     candidate = None
-    for sha in shas:
+    for sha in (listed.stdout or "").split():
+        if not sha or sha in boundaries:
+            continue
+        parent_line = (git("rev-list", "--parents", "-n", "1", sha).stdout or "").split()
+        if len(parent_line) < 2 or parent_line[1] != expected_parent:
+            continue
         blob = git("show", f"{sha}:{record_rel}")
         if blob.returncode != 0:
             continue
@@ -3483,13 +3536,11 @@ def _record_scope_evidence(ctx, run, run_id, git):
         if not (isinstance(committed, dict)
                 and (committed.get("action") or {}).get("state") == "done"):
             continue
-        if _commit_close_token(git, sha) != token:
-            continue
         candidate = sha
         break
     if candidate is None:
         return {"state": "insufficient",
-                "reason": "the original closing commit is not in this checkout (history was squashed or rewritten)",
+                "reason": "the closing commit with its recorded parent is not in this checkout (history was squashed, rewritten or shallow)",
                 "record": record_rel}
     parents = git("rev-list", "--parents", "-n", "1", candidate).stdout.split()[1:]
     if not parents:
@@ -3507,11 +3558,126 @@ def _record_scope_evidence(ctx, run, run_id, git):
     shown = git("show", "--no-renames", "--name-only", "-z", "--format=", candidate)
     paths = [item for item in (shown.stdout or "").split("\0") if item.strip()]
     extra = sorted(path for path in paths if path not in allowed)
-    if not extra:
+    # 记录组已登记的内容身份：提交树里的 blob/字节摘要必须仍是那一份（changed）。
+    def _raw_git(*args):
+        return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                              cwd=str(ctx.root), capture_output=True, check=False)
+
+    changed = []
+    from . import paths as paths_mod
+    from . import tasks as tasks_mod
+    identities = _recorded_content_identities(ctx, run, run_id, sorted(allowed))
+    for relative, identity in identities.items():
+        recorded_blob = identity.get("blob")
+        recorded_digest = identity.get("digest")
+        if recorded_blob:
+            listed = git("ls-tree", candidate, "--", paths_mod.git_literal(relative))
+            actual = None
+            line = (listed.stdout or "").strip().splitlines()[0] if (listed.stdout or "").strip() else ""
+            parts = line.split()
+            if len(parts) >= 3:
+                actual = f"{parts[0]}:{parts[2]}"
+            if actual != recorded_blob:
+                changed.append(relative)
+        elif recorded_digest:
+            blob = _raw_git("show", f"{candidate}:{relative}")
+            if blob.returncode == 0:
+                actual = "sha256:" + records.sha256_hex(blob.stdout)
+                if actual != recorded_digest:
+                    changed.append(relative)
+    for item in (closing.get("objects") or []):
+        if not isinstance(item, dict):
+            continue
+        relative = item.get("record")
+        digest = item.get("record_digest")
+        if not isinstance(relative, str) or not relative or not isinstance(digest, str):
+            continue
+        blob = _raw_git("show", f"{candidate}:{relative}")
+        if blob.returncode == 0:
+            actual = "sha256:" + records.sha256_hex(blob.stdout)
+            if actual != digest:
+                changed.append(relative)
+    expected_run_blob = _commit_trailer_value(git, candidate, "wf-run-record")
+    if expected_run_blob:
+        entry = tasks_mod._tree_entries(str(ctx.root), candidate).get(record_rel)
+        actual_run_blob = f"{entry[0]}:{entry[1]}" if entry else None
+        if actual_run_blob != expected_run_blob:
+            changed.append(record_rel)
+    elif not _run_record_blob_matches(str(ctx.root), candidate, record_rel):
+        changed.append(record_rel)
+    changed = sorted(set(changed))
+    if not token and not changed:
+        # 无令牌且主记录内容本身未偏离预期：只有额外路径时无法证明它们属于原始结案
+        # （历史/整合或旧记录），按来源证据不足处理；主记录内容偏离（changed）时仍判违规。
+        return {"state": "insufficient",
+                "reason": "record has no closing provenance marker",
+                "record": record_rel}
+    if not extra and not changed:
         return {"state": "verified", "commit": candidate, "record": record_rel}
-    # Git 历史整合可能保留消息令牌，并混入后续业务改动。只有持久化失败事实能证明违规。
+    if expected_parent and parents and parents[0] == expected_parent:
+        # 人已通过后续提交把越权/改写内容恢复到原授权/父状态：视为已恢复，允许续做收口，
+        # 续做产生的新记录提交会更新 `closing.commit_parent` 锚点，不被后续独立修改翻旧账。
+        head_sha = (git("rev-parse", "--verify", "HEAD^{commit}").stdout or "").strip()
+        head_tree = tasks_mod._tree_entries(str(ctx.root), head_sha) if head_sha else {}
+        parent_tree = tasks_mod._tree_entries(str(ctx.root), expected_parent)
+        pending_extra = []
+        for path in extra:
+            h = head_tree.get(path)
+            b = parent_tree.get(path)
+            if ((f"{h[0]}:{h[1]}" if h else None) != (f"{b[0]}:{b[1]}" if b else None)):
+                pending_extra.append(path)
+        pending_changed = []
+        for path in changed:
+            if path == record_rel:
+                if expected_run_blob:
+                    entry = head_tree.get(path)
+                    actual = f"{entry[0]}:{entry[1]}" if entry else None
+                    if actual != expected_run_blob:
+                        pending_changed.append(path)
+                elif not _run_record_blob_matches(str(ctx.root), head_sha, path):
+                    pending_changed.append(path)
+                continue
+            ident = identities.get(path) or {}
+            want = ident.get("blob") or None
+            if want is not None:
+                entry = head_tree.get(path)
+                actual = f"{entry[0]}:{entry[1]}" if entry else None
+                if actual != want:
+                    pending_changed.append(path)
+            elif ident.get("digest"):
+                blob = _raw_git("show", f"{head_sha}:{path}")
+                actual_digest = ("sha256:" + records.sha256_hex(blob.stdout)
+                                 if blob.returncode == 0 else None)
+                if actual_digest != ident.get("digest"):
+                    pending_changed.append(path)
+            else:
+                pending_changed.append(path)
+        extra, changed = pending_extra, pending_changed
+        if not extra and not changed:
+            return {"state": "restored", "commit": candidate, "record": record_rel}
+        # 同一 close_token 还出现在其它 ref/ORIG_HEAD 的提交里：说明原历史仍在而本提交是
+        # 分支替换/重写（squash/rebase），不能把其它历史里的路径算成原始结案越权。
+        _others = set()
+        if token:
+            for _ref_args in (["--all"], ["ORIG_HEAD"]):
+                _listed_other = git("log", *_ref_args, "--format=%H",
+                                    f"--grep={token}", "--fixed-strings")
+                for _sha in (_listed_other.stdout or "").split():
+                    if _sha and _sha != candidate:
+                        _others.add(_sha)
+        if _others:
+            return {"state": "insufficient", "commit": candidate, "record": record_rel,
+                    "extra": extra, "changed": changed,
+                    "reason": "close token also appears on another ref/history; candidate is rewritten/integrated history"}
+        return {"state": "violation", "commit": candidate, "record": record_rel,
+                "changed": changed, "extra": extra,
+                "authorized": sorted(allowed),
+                "reason": ("commit content does not match the precheck content"
+                           if changed else
+                           "commit contains paths outside the authorized set")}
+    # Git 历史整合可能保留消息令牌，并混入后续业务改动；没有记录的原提交父提交时不能证明来源。
     result = {"state": "insufficient", "commit": candidate, "record": record_rel,
-              "extra": extra,
+              "extra": extra, "changed": changed,
               "reason": ("extra paths cannot be attributed to the original closing commit: "
                          "message token is preserved by history integration (squash/"
                          "autosquash) and the original commit identity cannot be proven")}
@@ -3617,16 +3783,6 @@ def inspect_closing(ctx, run, run_id):
         problems.append(f"{RUNS_REL}/{run_id}.json")
     return {"record_content_mismatches": problems,
             "record_scope_evidence": _record_scope_evidence(ctx, run, run_id, git)}
-
-
-def _run_persist_pending(ctx, run, run_id):
-    """终态已落、但**记录组还没闭合**（提交未完成/快照未入库/动作停在 persist_pending）。
-
-    三种状态都允许重入续做固定提交步骤：进程在"写 done → 提交"之间退出的窗口、
-    `persist_pending`、以及旧版本留下的"done 但 Git 里不是 done"。判据只看事实，
-    不看上一次入口的回显（八轮审查 b-3）。
-    """
-    return _run_record_pending(ctx, run, run_id)[0]
 
 
 def _missing_record_group(root, required, paths):
@@ -3848,6 +4004,41 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                               cwd=str(ctx.root), capture_output=True, text=True,
                               check=False)
 
+    # 上次结案提交已落地但真实索引同步失败时，先把框架自己的记录路径同步回 HEAD，
+    # 再做索引冲突预检；否则 `index_conflicts` 会把框架待办误判成用户独立暂存。
+    _repair = tasks_mod.repair_pending_index_sync(ctx.root, task=run_id)
+    if _repair.get("error"):
+        _actual_head = _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None
+        _failure = {"reason": "commit succeeded but the real index could not be synchronized",
+                    "index_error": _repair.get("error"),
+                    "index_sync_pending": True,
+                    "paths": _repair.get("paths") or []}
+        return {"persisted": False, "commit": None, "record": record_rel,
+                "records": [], "committed": [], "uncovered": [], "missing_files": [],
+                "missing_records": [], "content_problems": [], "index_conflicts": [],
+                "error": f"TaskError: WF_PERSISTENCE_FAILED: {_failure['reason']}",
+                "commit_failure": _failure,
+                "commit_failures": [dict(_failure, stage="closing_record", operation=op)],
+                "head": _actual_head,
+                "index_state": tasks_mod._index_state(ctx.root, _git)}
+
+    _existing_evidence = _record_scope_evidence(ctx, run, run_id, _git)
+    if _existing_evidence.get("state") == "violation":
+        _allowed = sorted(set((run.get("closing") or {}).get("record_group") or [])
+                          | set((run.get("closing") or {}).get("commit_grants") or []))
+        return {"persisted": False, "commit": None, "record": record_rel,
+                "records": list((run.get("closing") or {}).get("record_group") or []),
+                "committed": [], "uncovered": [], "missing_files": [],
+                "missing_records": _allowed,
+                "reason": "unresolved commit content/scope violation",
+                "record_scope_evidence": _existing_evidence,
+                "commit_failure": dict(_existing_evidence, violation=True,
+                                       head_moved=True, rolled_back=False,
+                                       changed=list(_existing_evidence.get("changed") or []),
+                                       extra=list(_existing_evidence.get("extra") or [])),
+                "commit_failures": [dict(_existing_evidence, violation=True)],
+                "head": _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None,
+                "index_state": {}}
 
     # 记录组只有**一份**定义（`record_group`）：组里含用户定义源——但只有当前字节仍是
     # 本实例固定快照的那一版时才纳入；首次固定之后才发生的独立修改从有效组里排除。
@@ -3959,12 +4150,24 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                                            | {item["path"] for item in index_blocking})
         return result
     result["artifact_changes"] = artifact_changes
+    _before_head = (_git("rev-parse", "--verify", "HEAD^{commit}").stdout or "").strip()
+    closing = dict(run.get("closing") or {})
+    # 结案提交已经落地（verified）时保留首次记录的父锚点：若把当前 HEAD（结案提交自身）
+    # 写回 commit_parent，重入会把记录内容改掉并产生第二笔结案提交。
+    if not closing.get("commit_parent") or _existing_evidence.get("state") != "verified":
+        closing["commit_parent"] = _before_head or None
+    run = dict(run, closing=closing)
     pending_run = run
     action = dict(run["action"])
     done_run = dict(run, action=actions_mod.complete(action, summary=f"run.{op}"))
     if op == "finish":
         done_run["closing"] = dict(done_run.get("closing") or {},
                                    record_group=sorted(set(completeness)))
+    _record_digest = _run_record_expected_digest(done_run)
+    done_run["closing"]["expected_record_digest"] = _record_digest
+    pending_run = dict(pending_run,
+                       closing=dict(pending_run.get("closing") or {},
+                                    expected_record_digest=_record_digest))
     records.write_json(run_path(ctx.root, run_id), done_run)
     # 提交前的**git 内容身份**（`mode:blob`，过滤器已应用）：提交后的树必须仍是这一份。
     # 逐字节摘要会被 `.gitattributes` 的换行转换误伤，git 内容身份不会（与归档预检同口径）。
@@ -3982,10 +4185,13 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
             token_trailer = f"\nwf-close-token: {token}" if token else ""
             # 作者与提交者保持用户 Git 配置的真实身份；工作流令牌只作为提交消息 trailer
             # 与记录里的 provenance 事实，不写进 committer 名字。
+            _record_blob = expected_ids.get(record_rel)
+            _record_trailer = (f"\nwf-run-record: {_record_blob}"
+                               if isinstance(_record_blob, str) and _record_blob else "")
             result["commit"] = tasks_mod._commit_paths(
                 ctx.root, to_commit,
-                f"wf: run {op} {run_id}\n\nwf-task: {run_id}{token_trailer}",
-                expected_ids=expected_ids)
+                f"wf: run {op} {run_id}\n\nwf-task: {run_id}{token_trailer}{_record_trailer}",
+                expected_ids=expected_ids, task=run_id)
             result["committed"] = list(result["commit"].get("committed_now") or [])
             satisfied = sorted(set(satisfied) | set(result["commit"].get("satisfied") or []))
         else:
@@ -3997,13 +4203,6 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         # action 还停在上一次的 `done`（0.0.79 的结案记录），原样回退会在磁盘上留下
         # "done + 异常结案模式"的假完成态，重入时完成判定只读 HEAD 的 done 就宣称已持久化
         # （复核缺陷 6）。
-        reverted = dict(pending_run,
-                        closing=dict(pending_run.get("closing") or {},
-                                     record_group=sorted(set(completeness)),
-                                     commit_grants=grants),
-                        action=dict(pending_run.get("action") or {},
-                                    state="persist_pending",
-                                    next_step="persist_record"))
         result["error"] = f"{type(exc).__name__}: {exc}"
         # 底层失败携带的事实（提交树不符时的提交号、索引冲突的路径、pre-commit 漂移的
         # 路径…）必须透出：只写 `TaskError: WF_PERSISTENCE_FAILED` 会把"提交已经产生、
@@ -4020,10 +4219,23 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         index_git = lambda *args: _git(*args)  # noqa: E731
         result["head"] = actual_head or None
         result["index_state"] = tasks_mod._index_state(ctx.root, index_git)
-        try:
-            records.write_json(run_path(ctx.root, run_id), reverted)
-        except OSError as write_exc:
-            result["state_write_error"] = f"{type(write_exc).__name__}: {write_exc}"
+        # 提交已落地、仅真实索引同步失败时，保留工作树里的 done 记录，不写回
+        # persist_pending——否则会把 HEAD(done) 与工作树(pending) 人为分叉，重入
+        # 既无法只靠索引修复收口，也会把框架自己的记录误报成用户独立暂存。
+        _keep_done = (failure.get("index_error") is not None
+                      or failure.get("index_sync_pending"))
+        if not _keep_done:
+            reverted = dict(pending_run,
+                            closing=dict(pending_run.get("closing") or {},
+                                         record_group=sorted(set(completeness)),
+                                         commit_grants=grants),
+                            action=dict(pending_run.get("action") or {},
+                                        state="persist_pending",
+                                        next_step="persist_record"))
+            try:
+                records.write_json(run_path(ctx.root, run_id), reverted)
+            except OSError as write_exc:
+                result["state_write_error"] = f"{type(write_exc).__name__}: {write_exc}"
         return result
     tracked = _git("ls-files", "--error-unmatch", record_rel)
     dirty = _git("status", "--porcelain", "--",
@@ -4144,14 +4356,20 @@ def _persist_failure(run_id, op, outcome):
     commit_failures = list(outcome.get("commit_failures") or [])
     actual_head = outcome.get("head")
     index_state = outcome.get("index_state") or {}
+    _index_pending = (failure.get("index_error") is not None
+                      or failure.get("index_sync_pending"))
     wrong_commit = failure.get("commit") if failure.get("reason") and (
-        failure.get("changed") or failure.get("extra") or failure.get("commit")) else None
+        failure.get("changed") or failure.get("extra")
+        or (failure.get("commit") and not _index_pending)) else None
     head_moved = bool(failure.get("head_moved"))
     extra = list(failure.get("extra") or [])
     exits = [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
              "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
              "不要在这时新建/切换对象（`task-new` 或显式 `--run` 指向别的实例）：persist_pending 期间记录组还没入库，"
              "换身份会看不到未提交记录"]
+    if _index_pending and not wrong_commit:
+        exits = ["本次结案提交已落地，仅真实索引同步未完成：等待索引锁释放/核对 paths 后重入同一命令",
+                 "不要重复提交；用户独立暂存保持原样，框架只修复自己的记录路径"]
     if wrong_commit:
         exits.insert(0, f"提交 `{wrong_commit}` 的内容/范围与授权或预检不一致：提交仍在分支上、"
                         "HEAD 已前移，不自动回滚；由人核对这笔提交的改动（`git revert`/重置或恢复被核过的字节）"
@@ -4164,6 +4382,10 @@ def _persist_failure(run_id, op, outcome):
     elif failure.get("stage") == "precommit":
         exit_text = "提交前 hook 改写了待提交内容：没有产生提交，用户索引未被改写"
         next_text = f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交"
+    elif _index_pending:
+        exit_text = "提交已落地，但真实索引同步未完成：等待索引锁释放/核对列出的路径后重入"
+        next_text = (f"本次结案提交已落地，但真实索引同步待办未收口：等待索引锁释放并核对 "
+                     f"paths 后重入 `run {op}` 续做；不要覆盖用户独立暂存")
     else:
         exit_text = "修复提交失败后重入同一结案命令续做提交"
         next_text = f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交"
@@ -4277,7 +4499,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
     调用方持项目锁进入；**提交前由本函数释放它**：记录组提交是 git 子进程（可能含
     hook/签名），机制稿 §4.1 要求它在锁外执行——与 `task archive` 的记录组提交同一处置
     （release → commit）。释放后不再回锁：余下只有结果投影，盘上写入已由
-    `_commit_run_records` 完成；「done 但 Git 里不是 done」仍由 `_run_persist_pending`
+    `_commit_run_records` 完成；「done 但 Git 里不是 done」仍由 `_run_record_pending`
     当作未完成，重入照旧可续做。
     """
     if _missing_final_record_group(run):
@@ -4391,8 +4613,11 @@ def _terminal_scope_block_result(run, run_id, settlement, ctx=None):
         actual_head = _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None
         from . import tasks as _tasks_mod
         index_state = _tasks_mod._index_state(ctx.root, _git)
+    _evidence_code = ("WF_COMMIT_NOT_AUTHORIZED"
+                      if evidence.get("extra") and not evidence.get("changed")
+                      else "WF_PERSISTENCE_FAILED")
     return codes.result(
-        "WF_OK",
+        _evidence_code if evidence else "WF_OK",
         object={"id": run_id},
         position_=codes.position(
             scope="run",
@@ -5130,14 +5355,6 @@ def rework_mapping_pending(root, run):
         task = tasks_mod.load_task(root, task_id)
         if not isinstance(task, dict) or not task.get("suspended"):
             continue
-        for child in tasks_mod._active_rework_children(root, task_id):
-            child_id = str(child.get("id"))
-            if child_id and child_id not in recorded:
-                pending.append({
-                    "task": task_id, "rework": child_id, "run": run.get("id"),
-                    "command": tasks_mod.rework_recovery_command(task),
-                    "repreview": f"run terminate --run {run.get('id')} --preview",
-                })
     return pending
 
 
@@ -5666,6 +5883,7 @@ def instance_settlement(ctx, run):
                       "settled": bool(settlement.get("settled")),
                       "pending_record": bool(settlement.get("pending_record")),
                       "unverifiable": bool(settlement.get("unverifiable")),
+                      "violation": settlement.get("violation"),
                       "problem": settlement.get("problem"),
                       "extra": list(settlement.get("extra") or []),
                       "record_scope_evidence": settlement.get("record_scope_evidence"),
@@ -5696,9 +5914,17 @@ def instance_settlement(ctx, run):
     record_missing, record_unprovable = ([], [])
     record_scope_problem = None
     record_scope_evidence = None
-    if record_pending and run.get("terminal") and record_reason != protocol_mod.MISSING_FINAL_RUN_GROUP:
-        _op = "terminate" if (run.get("closing") or {}).get("mode") == "abnormal" else "finish"
-        record_missing, record_unprovable = _record_group_gap(ctx, run, run_id, _op)
+    if run.get("terminal") and record_reason != protocol_mod.MISSING_FINAL_RUN_GROUP:
+        def _evidence_git(*args):
+            return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                                  cwd=str(ctx.root), capture_output=True, text=True, check=False)
+        _evidence = _record_scope_evidence(ctx, run, run_id, _evidence_git)
+        if _evidence.get("state") == "violation":
+            record_scope_evidence = _evidence
+            record_scope_problem = "closing commit changed paths outside its authorized set"
+        if record_pending:
+            _op = "terminate" if (run.get("closing") or {}).get("mode") == "abnormal" else "finish"
+            record_missing, record_unprovable = _record_group_gap(ctx, run, run_id, _op)
     closing_objects_missing = bool(run.get("terminal") and not snapshot_mode)
     complete = bool(run.get("terminal")) and not record_pending \
         and not record_scope_problem \
@@ -6344,38 +6570,6 @@ def terminate(ctx, args):
                     "reason": "task is archived or terminal; run terminate cannot write it",
                     "task": task_id, "run": run_id, "status": task.get("status"),
                     "terminal": task.get("terminal")})
-            _rework_children = tasks_mod._active_rework_children(ctx.root, task_id)
-            if _rework_children:
-                _child_ids = sorted(str(item.get("id")) for item in _rework_children)
-                if (not task.get("suspended")
-                        or any(cid not in (task.get("prerequisites") or []) for cid in _child_ids)):
-                    _half_cmd = tasks_mod.rework_recovery_command(task)
-                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
-                        "reason": "rework relation is not fully registered; terminate cannot dispose "
-                                  "the half-written rework parent/child set",
-                        "task": task_id, "run": run_id, "rework": _child_ids,
-                        "exits": [_half_cmd, f"status --task {task_id}", "inspect"]},
-                        next_=_half_cmd)
-                _missing_children = [cid for cid in _child_ids if cid not in entries]
-                if _missing_children:
-                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
-                        "reason": "termination plan must include every active rework child disposition",
-                        "task": task_id, "run": run_id, "missing_rework": _missing_children,
-                        "exits": ["按预览补齐返工子任务处置后重入；本次未写入任何记录"]},
-                        next_="按预览补齐返工子任务处置后重入")
-                _incompatible = [
-                    cid for cid in _child_ids
-                    if entry.get("disposition") == "abandon"
-                    and entries.get(cid, {}).get("disposition") == "keep"]
-                if _incompatible:
-                    raise DefinitionError("WF_ACTION_INCOMPLETE", {
-                        "reason": "a kept rework child cannot outlive its abandoned source; "
-                                  "abandon the child too or keep the source",
-                        "task": task_id, "run": run_id,
-                        "incompatible": _incompatible,
-                        "exits": ["把保留的返工子任务也改为放弃",
-                                  "把来源任务也改为保留",
-                                  "inspect"]}, next_="inspect")
             if entry["disposition"] == "abandon":
                 try:
                     resolved = tasks_mod.abandon_operation_preflight(

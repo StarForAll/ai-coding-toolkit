@@ -105,9 +105,9 @@
   `index_conflicts`（这些路径上你自己有独立暂存）、`uncovered`（内容对但没被授权）。前三类
   **补授权补不回来**：恢复被记录的那份字节、自己处置暂存后重入；只有 `uncovered` 才补 `--decision`。
   记录摘要已在 HEAD 成立（内容相同、索引另有差异）时不会重新暂存，用户的索引原样保留。
-- 实例结案后的日常视图按本检出的终态、已入库的必需记录和待续做动作报告。`wf inspect` 的 `facts.run_closings` 列历史成员内容差异和提交来源。写入与失败重试仍核对授权、固定内容和实际 HEAD。已保存的提交失败在合法处置并核实前阻断完成。
+- 实例结案后的日常视图按本检出的终态、已入库的必需记录和待续做动作报告。`wf inspect` 的 `facts.run_closings` 列历史成员内容差异和提交来源。写入与失败重试仍核对授权、固定内容和实际 HEAD。已发现的 changed/extra 违规事实（最小事实或从带 `wf` 标记的提交树派生）在合法处置并核实前阻断完成。
 - 只读查询（`status`/`gate`/`run locate`/`run finish --draft`）不写项目对象库：计算仓库形态摘要时未入库的用户内容只进进程私有临时对象目录，读完即删；查询不会把未暂存草稿变成项目 Git 对象。
-- 任务归档记录组（`archive_persisted`）：新记录按 `task.json` 的 `archive_record_files` 逐文件比对 HEAD；未确认的额外文件（包括 `check-logs/` 下的注入文件）判不可核实，走 `inspect`。缺少 `archive_record_files` 的记录组按不可核实处理。提交偏离由当前提交树/记录事实报告，不持久化 `commit_failure`；未完成记录组只保留标记并按原操作续做。
+- 任务归档记录组（`archive_persisted`）：新记录按 `task.json` 的 `archive_record_files` 逐文件比对 HEAD；未确认的额外文件（包括 `check-logs/` 下的注入文件）判不可核实，走 `inspect`。缺少 `archive_record_files` 的记录组按不可核实处理。通用提交失败不持久化 `commit_failure`；已发现的 changed/extra 违规保留最小事实（或从当前提交树派生），未处置前 `status`/`gate`/`run finish`/`run terminate` 拒绝正常完成；未完成记录组只保留标记并按原操作续做。
 - 出口：步骤未满足/跳过非法/任务未正常归档 → `WF_ACTION_INCOMPLETE`；必需产物缺失 → `WF_OUTPUT_MISSING`（补齐后重试；任务 finish 本身仍由人调用）；有未处置 WIP → `WF_WORKSPACE_UNRESOLVED`。
 
 ### control.dependency.change [record · repeatable]
@@ -136,7 +136,7 @@
 - `run create`：人的创建授权（`--authorization`）→ 固定快照、输入与已表态步骤的适用性（定义校验 `definition validate` 只读）；可略步骤省略即 deferred，首次推进时由 `skip.decision_point` 决定。定义尚未入库时 facts 报 `definition_uncommitted`，首任务开工前由人提交/移走。
 - `run pause`：`--reason` 必填；保存暂停原因与当前步骤，并确保当前任务也暂停；不动游标、不改变绑定。可选 `--decision <path>` 为人签 `choice=keep` 决定，把当前任务批准触碰面内 WIP 记进 `handoff.wip`（保留进度并释放后续推进边界）。恢复实例用 `run resume`——**它默认一并恢复本次暂停的当前任务**；只有 `--keep-task-paused`（或任务是被单独 `task-pause` 暂停的）才另跑 `task-resume`。
 - `run resume`：清实例 `paused` 并记录依据；**默认连同一并恢复由 `run pause` 暂停的当前任务**（判据是 `pause_reason.by=run.pause` 且指向本实例），人单独暂停的任务不动；`--keep-task-paused` 保留原两步语义；不动游标。实例异常收场走 `run terminate`。
-- `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；结案主决定授权提交整个固定记录组（`--decision` 给出显式 `choice=commit` 条目时作**范围限制**：只提交其覆盖的记录组路径，缺必需路径停在 `persist_pending`），按内容身份提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。
+- `run finish`：所有必需步骤 satisfied、任务正常归档、无未处置 WIP 后写终态；结案主决定授权提交整个固定记录组（`--decision` 给出显式 `choice=commit` 条目时作**范围限制**：只提交其覆盖的记录组路径，缺必需路径停在 `persist_pending`），按内容身份提交并核持久化（先用 `run finish --draft` 只读取 `facts.records`）；提交失败返回 `WF_PERSISTENCE_FAILED` 并透出错误，不以 pass 收口；结案提交夹带 changed/extra 时按违规事实阻断，人工处置前不得完成。异常终止用 `run terminate --plan`（人给的逐任务处置），空计划合法。
 
 ## `run advance` 的 facts 对照（唯一定义位）
 

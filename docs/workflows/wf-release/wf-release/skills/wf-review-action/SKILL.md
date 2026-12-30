@@ -15,7 +15,15 @@ disable-model-invocation: false
 判定前可以修报告：形状写错时改同一份报告后同轮重导即可（旧摘要进 `revisions[]`）；判定之后同一轮不能换报告，要换就 `review-launch` 开新一轮。轮次显式给：缺省取**最新轮**（它必须未判定）；已判定/被新轮取代的旧轮不能判定，查看用 `review-status --round <n>`。旗标拼写、决定/复核文件的字段形状与示例只在 `wf help review-import` / `wf help review-decide`。
 
 1. 导入后读 `facts.imported_agents`；报告正文在任务目录 `review/` 下。若本轮 launch 的 `scope.narrowed` 为真，报告只覆盖交付集合的声明子集；在相关轴 `basis` 写清未选路径是否相关、能否补证、还剩什么风险，只有确实留下需要人接受的残余风险时才登记 judgment。
-2. **主会话复核**：写 `task`/`round` 与自己的 `main_findings`（必要时补 `axes`/`verdict`）。不再要求五轴、逐报告 `report_review`、逐 finding `finding_review`、证据前缀或缺口人签。**报告锚点必须与当前 Check 一致**（入口按当前工作区重算，失配即该轮报告无效、开新一轮）。判 `fail` 必须指回未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。
+2. **主会话复核**：写 `protocol`/`task`/`round` 与自己的 `main_findings`（可为空；只填 `verdict` 的骨架也可），**协议字段必填**。最小复核文件示例：
+
+   ```json
+   {"protocol": "wf-main-min-v1", "task": "<任务 id>", "round": 1, "main_findings": []}
+   ```
+
+   用 `--main-review-draft` 生成的骨架时，按 next 填 `verdict` 即可（有 blocking 时逐条填 `check`/`basis`）；`adopt`/`axes` 是可选富字段（空占位按未采信/未覆盖处理），不进入门禁。只有 `protocol`、缺 `task`/`round` 或原样未填骨架（无 `verdict` 也无 `main_findings`）都会被 `WF_REVIEW_INVALID` 拒绝。
+
+   五轴、逐报告 `report_review`、逐 finding `finding_review`、证据前缀或缺口人签均不进入门禁；这些字段只作可选富输入。**报告锚点必须与当前 Check 一致**（入口按当前工作区重算，失配即该轮报告无效、开新一轮）。判 `fail` 必须指回未关闭的 blocking finding；判 `pass` 不能覆盖未关闭 blocking。
 3. 先汇总、再自己核：列出共识、分歧与互相矛盾的事实，标明来源 agent 与 finding id。**reviewer 报告是辅助证据**：报告未覆盖的轴，你能核实就自己补；补不了才交人。每条 blocking 的处置按 `wf-repair-loop` 0 节走（先自己复现/定位，再定修复面）。
    - 只有 blocking finding 需要逐条处置；非阻塞建议可延后。
    - 主会话自己核实、reviewer 未提出的 blocking 写进 `main_findings[]`。
