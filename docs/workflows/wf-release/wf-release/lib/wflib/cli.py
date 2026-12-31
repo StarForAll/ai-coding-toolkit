@@ -84,6 +84,13 @@ def archive_pending_next(ctx, task):
         return ("归档记录无法核实（" + str(settlement.get("reason") or "unknown")
                 + "）：按 `inspect` 的治理问题核对归档目录与历史下界；"
                 "不要重复 archive（提交不能证明的事实），也不要把对象当作已持久化")
+    if settlement.get("clearance_pending"):
+        resume = settlement.get("resume") or {}
+        command = resume.get("command") or f"archive --task {task.get('id')}"
+        return ("归档记录已入库，但已处置的记录段违规关闭提交未完成（"
+                + str(settlement.get("reason") or "record violation disposal is not committed")
+                + f"）：先修正项目提交条件或恢复现场，再重入 `{command}` 关闭旧违规事实；"
+                "不要改写历史或绕过项目 hook")
     if not settlement.get("pending_record"):
         return None
     resume = settlement.get("resume") or {}
@@ -146,6 +153,7 @@ def pending_records_next(records, instances=None):
     commands = [item for item in commands if item]
     unverifiable = [item for item in records if item.get("state") == "unverifiable"]
     violations = [item for item in records if item.get("state") == "violation"]
+    clearance = [item for item in records if item.get("clearance_pending")]
     if not commands:
         if violations:
             return ("有归档记录存在已证明的不合规提交（state=violation，见 facts.pending_records）："
@@ -160,6 +168,9 @@ def pending_records_next(records, instances=None):
     if violations:
         tail += (f"；另有 {len(violations)} 个记录存在已证明的不合规提交（state=violation）："
                  "按 `inspect` 核对并由人合法处置后重新核实")
+    if clearance and len(clearance) != len(commands):
+        tail += (f"；另有 {len(clearance)} 个记录已入库但违规关闭提交未完成："
+                 "先修正项目提交条件或恢复现场后重入对应原命令")
     _instances = [item for item in (instances or []) if isinstance(item, dict)]
     if _instances:
         _icmd = [((item.get("resume") or {}).get("command")) for item in _instances]
@@ -167,6 +178,11 @@ def pending_records_next(records, instances=None):
         tail += (f"；另有 {len(_instances)} 个实例记录组未入库（见 pending_instances）：先重入 "
                  f"`{_icmd[0]}`" if _icmd else
                  f"；另有 {len(_instances)} 个实例记录不可核实（见 pending_instances）：按 `inspect` 核对")
+    if clearance and len(clearance) == len(commands):
+        return (f"有 {len(records)} 个归档记录已入库但已处置的记录段违规关闭提交未完成"
+                f"（见 facts.pending_records）：先修正项目提交条件或恢复现场，"
+                f"再重入 `{commands[0]}` 关闭旧违规事实{extra}；不要改写历史或绕过项目 hook；"
+                "独立对象可直接 task-new")
     return (f"有 {len(records)} 个归档记录组未入库（见 facts.pending_records）："
             f"要接续它们或推进依赖它们的步骤时，先重入 `{commands[0]}` 续做记录组提交{extra}；"
             f"独立对象可直接 task-new（恢复不是新对象的前置，也不要把它们当作已持久化）{tail}")
@@ -606,7 +622,9 @@ def cmd_status(ctx, args):
     try:
         from . import fingerprint as _fp, scope as _scope_mod, tasks as _tasks_mod
         _expected = {}
-        for _receipt in _tasks_mod.task_receipts(ctx.root):
+        # 状态页只需要 receipt 的 expected 与 reverted 事实；完整可达提交查证属于维护/巡检
+        # 入口，不在日常状态查询里逐条回扫历史。
+        for _receipt in _tasks_mod.task_receipts(ctx.root, probe_persisted=False):
             if _receipt.get("state") == "reverted":
                 continue
             _expected.update((_receipt.get("facts") or {}).get("expected") or {})
@@ -920,6 +938,9 @@ def _task_facts(ctx, task):
         "files": task_files_mod.summary(ctx.root, task_id),
         **({"commit_violation": _violation} if _violation else {}),
         **({"record_provenance": persisted.get("provenance")} if persisted else {}),
+        **({"clearance_pending": True,
+            "record_pending_reason": persisted.get("reason")}
+           if persisted and persisted.get("clearance_pending") else {}),
         # 任务目录的真实相对路径（`<id>-<slug>`）：help 的 --review-notes/--decision
         # 指引与 task-new 回显都指"status 回显的 directory"，这是该承诺的落点。
         "directory": _task_directory_fact(ctx, task.get("id")),
@@ -2518,8 +2539,8 @@ COMMAND_HELP = {
                             "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）"},
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
-        "purpose": "按批准验证实际执行并写 check 结果（复杂任务要双轴内部审查文件；轻量任务可内联一句或省略）",
-        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（**复杂任务必填**：复杂/行为变更的双轴仍是固定步骤；推荐先 `--prepare` 取证再写，也可单段调用前写好；结论与 basis 必须由实施者填写，验证退出码/外部 review 报告不自动推导）。路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
+        "purpose": "按批准验证实际执行并写 check 结果（双轴内部审查 notes 可选、普通/复杂任务都不阻断；轻量任务也可内联一句或省略）",
+        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（可选，普通/复杂任务都不阻断；复杂/行为变更推荐写；推荐先 `--prepare` 取证再写，也可单段调用前写好；结论与 basis 必须由实施者填写，验证退出码/外部 review 报告不自动推导）。路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--self-review": "轻量任务的内部双轴自评（可选；与 `--review-notes` 互斥，复杂任务不接受）：一句结论同时作为两轴 pass 的依据并绑定本次 Check 锚点；不写则记 `not_required` 事实，不阻断 Check",
                  "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
                                         "打印目标路径与 TODO；加 --out 可直接落盘；与 --workspace-exclusion 同用，"
@@ -2527,7 +2548,7 @@ COMMAND_HELP = {
                  "--prepare": "两段式准备：只跑批准验证（argv）并保存证据（不要求 notes）；复杂任务推荐先执行它取得证据，再由实施者写双轴 notes 后 --finalize 复用，"
                               "同一锚点/内容下不重跑。复用只覆盖锚点已声明的输入/内容；未在 input_refs 声明的"
                               "fixture、测试配置或解释器环境变化不会被发现——先声明进验证输入，或变更后重新 --prepare",
-                 "--finalize": "用 --prepare 保存的验证结果定稿；要求 --review-notes；锚点/内容变化即 WF_CHECK_STALE（单段自审先行仍可直接 task-check --review-notes）",
+                 "--finalize": "用 --prepare 保存的验证结果定稿；notes 可选；锚点/内容变化即 WF_CHECK_STALE（单段自审先行仍可直接 task-check --review-notes）",
                  "--reuse": "已有成果复用声明文件 {paths, reason, by}：路径须在批准触碰面内且当前存在；"
                             "记录摘要后由 work-satisfied 核，Check 仍按验收/验证逐条核",
                  "--post-pass-adoption": "审查通过后采纳建议的一次修订声明文件 {round, finding_ids, basis}："
@@ -2536,7 +2557,7 @@ COMMAND_HELP = {
                                          "只覆盖该轮**已判定 pass** 且 severity=suggestion 的建议（blocking 走正常关闭路径）；"
                                          "`passed_check_id` 由入口从该轮结论取、`check_id` 取本次新 Check；"
                                          "同一轮可多次采纳：每次改完重跑 Check 并记一条，不必为此开新一轮（超出建议范围仍要新轮）。"
-                                         "可与 `--review-notes` 同批提交（复杂任务采纳后重跑 Check 仍需双轴 notes；文件只写 {round, finding_ids, basis}）",
+                                         "可与 `--review-notes` 同批提交（复杂任务采纳后重跑 Check 可写双轴 notes，可选；文件只写 {round, finding_ids, basis}）",
                  "--out": "与 --review-notes-draft / --decision-draft 同用：把骨架写到该路径"
                           "（裸文件名按 `.wf/.runtime/drafts/<task-id>/`；带目录的相对路径按 cwd；`.wf/` 前缀按项目根；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））；"
                           "默认不覆盖已有文件。不给则只打印。写的是输入骨架，不产生判定字段",
@@ -3161,9 +3182,9 @@ def cmd_verify(ctx, args):
                     "known_acceptance_ids": sorted(
                         {str(item.get("id")) for item in ((fresh.get("plan") or {}).get("acceptance") or [])
                          if isinstance(item, dict) and item.get("id")}
-                        | {str(item.get("acceptance_id") or item.get("id"))
+                        | {str(item.get("acceptance_id"))
                            for item in ((fresh.get("check") or {}).get("acceptance_results") or [])
-                           if isinstance(item, dict) and (item.get("acceptance_id") or item.get("id"))}),
+                           if isinstance(item, dict) and item.get("acceptance_id")}),
                     "exits": ["按 `status --task <id>` 的验收项 id 重跑（目录名带 slug，不是 id）"],
                 })
             _reasons = [str(item.get("reason") or "") for item in problems

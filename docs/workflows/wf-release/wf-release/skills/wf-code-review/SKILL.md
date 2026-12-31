@@ -20,7 +20,7 @@ Check 的可选自审指引。双轴 notes 只作指引，不阻断普通任务�
 1. 逐条对照批准验收与当前 diff；指出未覆盖项，而不是泛泛评级。
 2. 两轴分别给结论，不用一轴掩盖另一轴。
 3. 发现的问题在范围内修复后重跑相关验证；旧结果不挪用。
-4. **验证结果是证据，自审结论是你的判断**：可先用 `task-check --prepare` 跑批准验证并留存证据；需要 notes 时用 `task-check --review-notes-draft` 取骨架，据证据写出 `standard`/`requirement` 结论与 `basis`，再 `--finalize --review-notes <文件>` 定稿。也可单段自审先行。notes 可选、不阻断普通任务；测试通过不等于自审结论，不把 reviewer 报告当任务清单或修法说明。**Check 会按批准定义现场重跑所有必需验证**。
+4. **验证结果是证据，自审结论是你的判断**：可先用 `task-check --prepare` 跑批准验证并留存证据；需要 notes 时用 `task-check --review-notes-draft` 取骨架，据证据写出 `standard`/`requirement` 结论与 `basis`，再 `--finalize --review-notes <文件>` 定稿。也可单段自审先行。notes 可选、普通/复杂任务都不阻断；测试通过不等于自审结论，不把 reviewer 报告当任务清单或修法说明。**Check 会按批准定义现场重跑所有必需验证**。
 5. 按 `wf help task-check` 的 `--review-notes` 输入形状写双轴结论（字段形状以 help 为准，不在此复制）。
 
 ## 不做

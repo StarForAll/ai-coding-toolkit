@@ -979,10 +979,11 @@ def _main_review_ref_key(ref, round_no, known_keys):
 
 
 def coverage_conflicts(main_record, axis_reports, narrowed):
-    """收窄材料时 `uncovered` 轴与 `primary` 报告覆盖的矛盾。
+    """收窄材料时 `uncovered` 轴与 `primary` 报告覆盖的**事实提示**。
 
-    这是覆盖声明之间的矛盾，不是"已知 blocking"本身。判定先让 blocking 形成 fail；
-    只有本来要产 pass 时才拒绝，避免已核实缺陷被无关缺口/表单冲突挡住。
+    这是覆盖声明之间的矛盾信号，只作事实投影供 AI/人判断覆盖是否充分；不是判定门禁，
+    不拒绝 pass/fail。实际审查控制仍由报告/锚点有效性、未关闭 blocking、verdict 一致性、
+    必要外发授权与人工豁免边界承担。
     """
     if not narrowed or not isinstance(main_record, dict):
         return []
@@ -4909,15 +4910,7 @@ def decide(ctx, task, round_no=None, plan_path=None, unavailable_path=None, regi
             coverage_conflict = coverage_conflicts(main_record,
                                                    report_facts.get("report_axes") or {},
                                                    bool(scope_facts.get("narrowed")))
-            if coverage_conflict and not open_blocking_now:
-                raise ReviewError("WF_REVIEW_INVALID", {
-                    "reason": "narrowed materials: uncovered axis conflicts with a primary report's coverage",
-                    "conflicts": coverage_conflict,
-                    "round": int(round_no),
-                    "exits": ["把该报告改为 partial/none，并在可采信的轴 sources 里列出槽位",
-                              "或把该轴改成 pass/fail 并写清依据"],
-                })
-            if coverage_conflict and open_blocking_now:
+            if coverage_conflict:
                 facts = dict(facts, coverage_conflicts=coverage_conflict)
             if open_blocking_now:
                 facts = dict(facts, reason="审查未通过", open_blocking=open_blocking_now)

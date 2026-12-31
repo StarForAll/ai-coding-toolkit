@@ -3861,7 +3861,7 @@ def definition_source_rel(ctx, run):
     定义源是 Git 跟踪的用户数据（设计稿 §5.7），实例收尾的记录组必须覆盖它。
     """
     definition = run.get("definition") or {}
-    workflow_id = definition.get("workflow_id") or run.get("workflow_id")
+    workflow_id = definition.get("workflow_id")
     if not isinstance(workflow_id, str) or not workflow_id:
         return None
     return f"{USER_WORKFLOWS_REL}/{workflow_id}.md"
@@ -3909,6 +3909,15 @@ def record_group(ctx, run, run_id, op="finish"):
       完整，实例产物按授权随组提交但不阻断终止；
     - 首次结束时 required 与 wanted 相同；重入时都取已固定的组。
     """
+    definition = run.get("definition")
+    if (not isinstance(definition, dict)
+            or not isinstance(definition.get("workflow_id"), str)
+            or not definition.get("workflow_id").strip()):
+        raise DefinitionError("WF_RECORD_INVALID", {
+            "reason": "run definition identity (definition.workflow_id) is missing or invalid",
+            "run": run_id,
+            "exits": ["当前 schema 实例记录必须带定义身份；缺字段按记录不完整处理",
+                      "不要按 run.workflow_id 回退或省略定义源"]})
     record_rel = f"{RUNS_REL}/{run_id}.json"
     snapshot_rel = (run.get("definition") or {}).get("snapshot_path")
     snapshot_error = None
@@ -4045,7 +4054,7 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     group = record_group(ctx, run, run_id, op)
     artifacts = group["artifacts"]
     wanted = group["wanted"]
-    completeness = group.get("completeness") or wanted
+    completeness = group["completeness"]
     # 授权只在其**作用域**内成立：不属于本实例记录组的路径授权（例如子任务的业务文件
     # 提交条目）既不覆盖记录组、也不让记录组被"逐路径核对"挡住；父通道未给记录组授权时，
     # 结案决定本身授权其固定记录组（2026-12-21 产品裁决，内容身份仍逐路径核对）。
@@ -4463,7 +4472,7 @@ def _record_group_gap(ctx, run, run_id, op="finish"):
         # 接管只对**已固定**的记录组开放（否则任何没走到固定步骤的中断都能被换成异常终止）。
         return [], []
     group = record_group(ctx, run, run_id, op)
-    completeness = group.get("completeness") or group.get("wanted") or []
+    completeness = group["completeness"]
     # 定义源的退役/更新不是"记录组不可能补齐"（2026-12-15 复核缺陷 8）：它不参与完成判据，
     # 也不能据此放行异常终止接管——否则一次正常的退役会把已验证的正常结案改写成异常终止。
     source_rel = definition_source_rel(ctx, run)
@@ -4533,6 +4542,8 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
     # 父操作的完成条件包含每个子对象的记录组（机制稿 §5.3「父子完成条件」）：
     # 先续做它们**原操作**的固定步骤，再提交父记录组。续做只补提交，不重做业务判定。
     children, run_lock = _resume_child_records(ctx, run, run_lock)
+    _raise_child_clearance_pending(
+        run_id, _clearance_pending_children(children), "run.child_record")
     # 判定到此为止：提交在锁外交给唯一实现（机制稿 §4.1）。
     run_lock.release()
     outcome, run = _commit_run_records(ctx, run, run_id, decisions, op)
@@ -5051,7 +5062,7 @@ def _record_group_decisions(ctx, run, run_id, decisions, op):
     if not decisions:
         return []
     group = record_group(ctx, run, run_id, op)
-    allowed = set(group.get("wanted") or []) | set(group.get("completeness") or [])
+    allowed = set(group["wanted"]) | set(group["completeness"])
     run_ref = f"run:{run_id}"
     command = f"run {op} --run {run_id}"
     problems = []
@@ -6136,6 +6147,7 @@ def _resume_child_records(ctx, run, run_lock):
             outcome.append({"task": task_id, "state": "unverifiable",
                             "reason": f"unreadable: {exc}"})
             continue
+        _clearance_pending = bool(settlement.get("clearance_pending"))
         if settlement.get("settled") or settlement.get("unverifiable"):
             outcome.append({"task": task_id, "state": settlement.get("state"),
                             "record": settlement.get("record"),
@@ -6145,23 +6157,54 @@ def _resume_child_records(ctx, run, run_lock):
             resumed, run_lock = tasks_mod.resume_archived_record_group(
                 ctx, task_id, run_lock)
         except Exception as exc:      # noqa: BLE001 — 记录真实失败事实，继续处理其余任务
-            outcome.append({"task": task_id, "state": "pending",
-                            "record": settlement.get("record"),
-                            "resume": settlement.get("resume"),
-                            "error": f"{type(exc).__name__}: {exc}",
-                            "stage": (getattr(exc, "facts", {}) or {}).get("stage")})
+            _item = {"task": task_id, "state": "pending",
+                     "record": settlement.get("record"),
+                     "resume": settlement.get("resume"),
+                     "error": f"{type(exc).__name__}: {exc}",
+                     "stage": (getattr(exc, "facts", {}) or {}).get("stage")}
+            if _clearance_pending:
+                _item["clearance_pending"] = True
+                _item["blocked"] = getattr(exc, "code", "WF_PERSISTENCE_FAILED")
+                _item["blocked_facts"] = dict(getattr(exc, "facts", {}) or {})
+            outcome.append(_item)
             continue
-        outcome.append({"task": task_id,
-                        "state": "settled" if resumed.get("persisted") else
-                                 ("unverifiable" if resumed.get("unverifiable") else "pending"),
-                        "record": resumed.get("record"),
-                        "resume": settlement.get("resume"),
-                        "reason": resumed.get("reason")})
+        _item = {"task": task_id,
+                 "state": "settled" if resumed.get("persisted") else
+                          ("unverifiable" if resumed.get("unverifiable") else "pending"),
+                 "record": resumed.get("record"),
+                 "resume": settlement.get("resume"),
+                 "reason": resumed.get("reason")}
+        if resumed.get("blocked"):
+            _item["blocked"] = resumed.get("blocked")
+            _item["blocked_facts"] = resumed.get("blocked_facts")
+            _item["reason"] = ((resumed.get("blocked_facts") or {}).get("reason")
+                               or resumed.get("reason"))
+        if _clearance_pending and not resumed.get("persisted"):
+            _item["clearance_pending"] = True
+        outcome.append(_item)
     return outcome, run_lock
 
 
 def _pending_child_records(children):
     return [item for item in children if item.get("state") != "settled"]
+
+
+def _clearance_pending_children(children):
+    return [item for item in (children or [])
+            if item.get("clearance_pending") and item.get("state") != "settled"]
+
+
+def _raise_child_clearance_pending(run_id, children, stage):
+    """子任务旧违规事实的关闭提交未完成：父结案不得先冻结旧子记录快照。"""
+    if not children:
+        return
+    raise DefinitionError("WF_PERSISTENCE_FAILED", {
+        "reason": "child task record violation clearance is not committed",
+        "stage": stage, "run": run_id, "record_persisted": False,
+        "children": children,
+        "exits": ["按 children 的 resume.command 修正项目提交条件后关闭旧违规事实",
+                  "补齐后重入原结案命令核对；不需要重新决定"],
+    }, next_="子任务违规关闭提交未完成：先按 children 的 resume 续做，再重入原结案命令")
 
 
 def _terminate_preview(ctx, run_id):
@@ -6723,6 +6766,8 @@ def terminate(ctx, args):
         # 已归档任务在这里只续做原操作（放弃 → task-abandon；正常归档 → archive），
         # 不重复处置业务状态；失败项进入 children，由持久化声明如实反映。
         children, run_lock = _resume_child_records(ctx, run, run_lock)
+        _raise_child_clearance_pending(
+            run_id, _clearance_pending_children(children), "terminate.child_record")
 
         # ④c 结案责任快照：此刻的归档状态与记录摘要就是本实例负责的历史边界；
         # 结案之后任务轴上的独立业务（保留任务被恢复/重新归档）不再回写本实例。
