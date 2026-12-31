@@ -4843,7 +4843,7 @@ def _mechanical_revision(ctx, path, task, holder, decision, decisions):
     approved_verifications = plan.get("verifications") or []
     # 等价域＝plan 版本绑定的全部语义面（机器块内）：触碰面、验收、验证声明、TDD 适用性。
     # 验证声明摘要与门禁侧共用 `fingerprint.verifications_digest`（唯一实现，2026-11-26 二轮审查）；
-    # `tdd_applicability` 同批纳入——把它从 code 改成 docs 等于关掉红绿硬要求，不属排版/转义。
+    # `tdd_applicability` 同批纳入——把它从 code 改成 docs 等于改变该对象的 TDD 适用性声明，不属排版/转义。
     current_applicability = block.get("tdd_applicability") or "code"
     approved_applicability = plan.get("tdd_applicability") or "code"
     if (sorted(touch_paths) != sorted(plan.get("touch_paths") or [])
@@ -7082,13 +7082,15 @@ def cmd_task_check(ctx, args):
                      + ("补齐 tdd_evidence 的断言/失败原因/四性质"
                         + ("（红/绿引用已按历史失败运行预填）" if red_candidate
                            else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
+                        + "；不写证据就把 tdd_evidence 占位块整块删除"
                         if tdd_optional else "这份草稿只用于绑定内容/锚点；无 TDD 时可直接 finalize（无需 notes）")
                      + f"，写到 {target} 后重跑 task-check")
         else:
-            next_ = ("把两个轴的 TODO 换成结论与依据"
+            next_ = ("把两个轴的 TODO 换成结论（pass/fail/undecided）与实际依据"
                      + ("，并补齐 tdd_evidence 的断言/失败原因/四性质"
                         + ("（红/绿引用已按历史失败运行预填）" if red_candidate
                            else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
+                        + "；不写证据就把 tdd_evidence 占位块整块删除"
                         if tdd_optional else "")
                      + f"，写到 {target} 后再去掉 --review-notes-draft 重跑 task-check")
         return codes.result(
@@ -7098,7 +7100,7 @@ def cmd_task_check(ctx, args):
             next_=next_,
             facts={"draft": skeleton, "path": target, "written": written,
                    "tdd_required": tdd_required,
-                   "note": "草稿只读；TODO 原样提交会被判为非法 conclusion"},
+                   "note": "草稿只读；结论或依据仍是 TODO 占位会被判为输入问题（notes 不采用、不阻断 Check）"},
         )
     run_verification = args.value("--run-verification")
     if run_verification:
@@ -7440,6 +7442,9 @@ def cmd_task_check(ctx, args):
                # 任务记录才能确认自己填的 finding_ids 是否被接受（2026-12-13 冷启动实测）。
                "post_pass_adoption": adoption_record,
                "acceptance_results": check["acceptance_results"], "commands": check["commands"],
+               # notes 是可选的，但**给了却解析不出**（缺 basis/轴类型错等）必须当步可见：
+               # 只写进 check.internal_review 时，pass 路径的调用方看不到自己那份输入被忽略。
+               "review_notes_problem": facts.get("internal_review"),
                # 已读但过期/extracted 的 spec 是事实面（2026-12-01 盲审 #4）：Check 不阻断，
                # 但 AI 与 finish 人判都要看得见——成功 facts 也回显同一份覆盖核对。
                "spec": check.get("spec_review"),

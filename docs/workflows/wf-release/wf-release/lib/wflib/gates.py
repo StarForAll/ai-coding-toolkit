@@ -840,7 +840,9 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         from . import check as check_mod
 
         tdd_required, applicability = check_mod.tdd_scope(plan)
-        if tdd_required:
+        # 与 Check 定稿段同一口径：省略证据不阻断；提供了证据就核形状（否则同一份畸形
+        # 证据能在归档门禁被当成有效红绿）。红绿本身只作可选指引。
+        if tdd_required or evidence is not None:
             history_commands = [command for entry in task.get("check_history") or []
                                 for command in entry.get("commands") or []]
             # 单次验证运行（`task-check --run-verification`）也是历史红证据：Check 定稿段
@@ -850,11 +852,8 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
             if problem:
                 return False, "WF_CHECK_FAILED", dict({"reason": "tdd evidence incomplete"}, **problem)
             return True, None, {}
-        # 步骤只在 plan.tdd 成立时进入适用集合；tdd_required=False 即已批准的
-        # 适用性=文档/调查：由 Check 的验收结论承担（每条验收项须有命令证据或人判），
-        # 这里只报事实，不再要求红绿。
         return True, None, {"tdd_applicability": applicability,
-                            "note": "按已批准适用性以独立可观察验证代替红绿"}
+                            "note": "未提供 tdd_evidence：红绿只作可选指引，不阻断归档"}
     if step_id == "task.review-passed":
         reviews = task.get("reviews") or {}
         result = reviews.get("result") or {}

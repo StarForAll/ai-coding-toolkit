@@ -1393,10 +1393,24 @@ def redact_argv(argv):
 # Check 结果的结构复核：生成端与门禁端共用同一实现（机制稿 §3.5、§11.2）
 # --------------------------------------------------------------------------
 
+REVIEW_AXIS_CONCLUSIONS = ("pass", "fail", "undecided")
+
+
+def review_basis_problem(value):
+    """自审依据必须是非占位的实际依据：空或骨架 `TODO` 占位都不算。"""
+    text = str(value or "").strip()
+    if not text:
+        return "missing"
+    if text.upper().startswith("TODO"):
+        return "placeholder"
+    return None
+
+
 def validate_check_result(task, check):
     """核 Check 记录是否构成「真正做过的检查」。返回问题列表（空 = 通过）。
 
-    只核结构事实：必要集合、唯一性、调用匹配、结束状态、验收覆盖、内部双轴。
+    只核结构事实：必要集合、唯一性、调用匹配、结束状态、验收覆盖、内部自审形制。
+    自审结论（pass/fail/undecided）只作记录事实，不参与 Check 通过判据。
     """
     plan = task.get("plan") or {}
     declared = {}
@@ -1540,12 +1554,22 @@ def validate_check_result(task, check):
 
     review = check.get("internal_review") or {}
     mode = review.get("mode") if isinstance(review, dict) else None
-    # 轻量任务的双轴是事实缺口而不是阻断项（设计稿 §1.3）：记录 not_required 即接受。
+    # 自审 notes 是可选记录事实（设计稿 §6.5）：省略或轻量缺轴都接受；写了只核形制
+    # （两轴对象 + 结论枚举 + 实际依据）。结论取 pass/fail/undecided 都不读作
+    # Check 通过条件——Check 通过只看必要验证、验收与锚点。
     if mode != "not_required":
         for axis in ("standard", "requirement"):
             entry = review.get(axis) if isinstance(review, dict) else None
-            if not isinstance(entry, dict) or entry.get("conclusion") != "pass" or not entry.get("basis"):
-                problems.append({"field": f"internal_review.{axis}", "reason": "missing, not pass, or lacks basis"})
+            if (not isinstance(entry, dict)
+                    or entry.get("conclusion") not in REVIEW_AXIS_CONCLUSIONS):
+                problems.append({"field": f"internal_review.{axis}",
+                                 "reason": "missing or invalid conclusion"})
+                continue
+            basis_problem = review_basis_problem(entry.get("basis"))
+            if basis_problem:
+                problems.append({"field": f"internal_review.{axis}",
+                                 "reason": "lacks basis" if basis_problem == "missing"
+                                 else "basis is a placeholder"})
     return problems
 
 
@@ -2307,9 +2331,9 @@ def _parse_review_notes(path, light=False):
         return None, {"reason": f"review notes invalid: {exc}"}
     if not isinstance(data, dict):
         return None, {"reason": "review notes must be a JSON object"}
-    # 双轴结论必须绑定**本次交付内容**（2026-12-02 盲审 #4）：只核文件在调用期间没变，
-    # 会让上一轮写的 pass 随新锚点写进新 Check。内容摘要由 `--review-notes-draft` 预填，
-    # 与当前交付不一致即拒——结论对应哪份证据是机制能核的事实。
+    # 双轴结论必须绑定**本次交付内容**（2026-12-02 盲审 #4）：这里只核字段形状；
+    # 与当前锚点/内容摘要的比对在 `run_check_scope`（`_review_notes_binding_problem`），
+    # 失配即按输入问题丢弃旧 notes，不阻断 Check。
     content_digest = data.get("content_digest")
     if not isinstance(content_digest, str) or not content_digest.startswith("sha256:") or len(content_digest) != 71:
         return None, {"reason": "review notes must bind the delivery content (content_digest)",
@@ -2324,7 +2348,7 @@ def _parse_review_notes(path, light=False):
                               "按当前交付与规划填写结论后重跑"}
     standard = data.get("standard")
     requirement = data.get("requirement")
-    allowed = ("pass", "fail", "undecided")
+    allowed = REVIEW_AXIS_CONCLUSIONS
     # 轻量任务的双轴是**指引**（设计稿 §1.3）：只带 TDD 红绿证据的 notes 是合法输入。
     # 缺轴按“未要求”处理；显式给了轴就必须是合法结论（不替 AI 猜）。
     light_default = {"conclusion": "undecided", "basis": "light task: dual-axis not required"}
@@ -2333,8 +2357,11 @@ def _parse_review_notes(path, light=False):
     def _axis_placeholder(entry):
         # 草稿里的 `TODO（pass|fail|undecided）` 是“未填”而不是非法结论；轻量任务按
         # 未要求处理（否则按草稿只补 TDD 证据仍会被拒，2026-12-10 复核）。
-        if not isinstance(entry, dict):
+        # 非对象**不是**“没填”而是畸形输入：走问题路径，不能被当作省略吞掉。
+        if entry is None:
             return True
+        if not isinstance(entry, dict):
+            return False
         conclusion = entry.get("conclusion")
         return conclusion is None or str(conclusion).startswith("TODO")
 
@@ -2345,18 +2372,28 @@ def _parse_review_notes(path, light=False):
         if _axis_placeholder(requirement):
             requirement = dict(light_default)
             light_missing = True
+    # 任意 JSON 类型（数组/字符串/布尔）都必须变成可读的输入问题：旧写法对真值非字典
+    # 取 `.get()` 会抛 AttributeError，把公开入口打成 internal error（exit 70）。
     if not isinstance(standard, dict) or standard.get("conclusion") not in allowed:
-        return None, {"reason": "standard axis conclusion missing or invalid", "conclusion": (standard or {}).get("conclusion")}
+        return None, {"reason": "standard axis conclusion missing or invalid",
+                      "conclusion": standard.get("conclusion") if isinstance(standard, dict) else None,
+                      "type": type(standard).__name__}
     if not isinstance(requirement, dict) or requirement.get("conclusion") not in allowed:
         return None, {"reason": "requirement axis conclusion missing or invalid",
-                      "conclusion": (requirement or {}).get("conclusion")}
-    # 发布条件是 pass 必须有依据：否则 Check 写出 pass、Finish 门禁再按缺 basis 拒绝，
-    # 同一记录两套结论（2026-11-28 外审 A1-3）。
+                      "conclusion": requirement.get("conclusion") if isinstance(requirement, dict) else None,
+                      "type": type(requirement).__name__}
+    # 依据必须是实际依据：空或骨架 TODO 占位都不算——占位不得随 pass 入档；
+    # 结论取 pass/fail/undecided 都合法（自审结论不阻断 Check，由 Check 按验证/验收判定）。
     for axis, entry in (("standard", standard), ("requirement", requirement)):
-        if entry.get("conclusion") == "pass" and not str(entry.get("basis") or "").strip():
-            return None, {"reason": f"{axis} axis pass lacks basis",
+        basis_problem = review_basis_problem(entry.get("basis"))
+        if basis_problem == "missing":
+            return None, {"reason": f"{axis} axis lacks basis",
                           "field": f"internal_review.{axis}",
                           "hint": "在 review notes 的该轴补 basis（规范/契约/PRD 依据与核对结果）后重跑"}
+        if basis_problem == "placeholder":
+            return None, {"reason": f"{axis} axis basis is still the skeleton placeholder",
+                          "field": f"internal_review.{axis}",
+                          "hint": "把骨架 TODO 换成实际依据；不写自审就省略 notes（轻量可缺轴）"}
     parsed = {
         "standard": standard,
         "requirement": requirement,
@@ -2369,6 +2406,28 @@ def _parse_review_notes(path, light=False):
         parsed["mode"] = "not_required"
         parsed["complexity"] = "light"
     return parsed, None
+
+
+def _review_notes_binding_problem(review, anchor, parts):
+    """notes 必须绑定**本次** Check 的锚点与交付内容。
+
+    只核文件在调用期间没变不够：交付改动后沿用上一轮 notes，旧 pass 会随新锚点写进新
+    Check（过期证据背书新内容）。失配按可选输入的输入问题处理（报告并丢弃），不阻断 Check。
+    """
+    current_content = (parts or {}).get("content_digest")
+    declared_content = (review or {}).get("content_digest")
+    if current_content and declared_content != current_content:
+        return {"reason": "review notes do not bind the current delivery content",
+                "field": "content_digest", "declared": declared_content,
+                "current": current_content,
+                "hint": "交付内容已变：按当前交付重新取 `task-check --review-notes-draft` 骨架填写；"
+                        "不写自审就省略 notes"}
+    declared_anchor = (review or {}).get("check_anchor")
+    if anchor and declared_anchor != anchor:
+        return {"reason": "review notes do not bind the current check anchor",
+                "field": "check_anchor", "declared": declared_anchor, "current": anchor,
+                "hint": "规划/交付/spec/配置变化后旧 notes 不能复用：重新取骨架填写"}
+    return None
 
 
 def inline_self_review(text, anchor, content_digest):
@@ -3242,7 +3301,7 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
             "exits": ["二选一；都不给也可以（双轴 notes 只作指引）"]})
     if review_notes_path:
         try:
-            review_notes_digest = _review_notes_digest(review_notes_path)
+            notes_digest = _review_notes_digest(review_notes_path)
         except OSError as exc:
             review_problem = {"reason": "internal review notes unreadable",
                               "path": str(review_notes_path), "error": str(exc)}
@@ -3250,8 +3309,16 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
         else:
             internal_review, review_problem = _parse_review_notes(
                 review_notes_path, light=(complexity == "light"))
+            if not review_problem:
+                # 形状合法还不够：必须绑定本次 Check 的锚点与交付内容，否则上一轮的 pass
+                # 会随新锚点写进新 Check（过期证据背书新内容）。
+                review_problem = _review_notes_binding_problem(internal_review, anchor, parts)
             if review_problem:
                 internal_review = {"mode": "not_required", "notes_problem": review_problem}
+            else:
+                # 只有被采用的 notes 才带运行期字节身份：未采用的输入之后再变化，
+                # 不能让本次验证白跑（与"可选输入不阻断"同型）。
+                review_notes_digest = notes_digest
     elif self_review_text:
         internal_review = inline_self_review(self_review_text, anchor,
                                               (parts or {}).get("content_digest"))
@@ -4019,20 +4086,21 @@ def run_check_finish(ctx, task, state, commands):
     internal_review = state.get("internal_review")
     review_problem = state.get("review_notes_problem")
     review_notes_digest = state.get("review_notes_digest")
-    if review_notes_path:
+    # 只重核**已被准备段采用**的 notes 快照：锁外执行期间被改即让本次结论失效。
+    # 不可读/不合法/与当前锚点或内容不匹配的 notes 已在准备段记 `review_notes_problem`
+    # 且不采用，定稿段不再读路径——路径笔误不能把验证定稿打断。
+    if review_notes_digest and review_notes_path:
         try:
             current_digest = _review_notes_digest(review_notes_path)
         except OSError as exc:
             raise CheckError("WF_CHECK_STALE",
                              {"reason": "review notes unreadable at finish",
                               "path": review_notes_path, "error": str(exc)}) from exc
-        if review_notes_digest and current_digest != review_notes_digest:
+        if current_digest != review_notes_digest:
             # 锁外执行期间文件被改：本次的结论不再对应该输入（与锚点/扫描同型）。
             raise CheckError("WF_CHECK_STALE",
                              {"reason": "review notes changed during check",
                               "path": review_notes_path})
-        if internal_review is None:
-            internal_review, review_problem = _parse_review_notes(review_notes_path)
     # 结论必须对应**本次交付内容**：notes 的内容摘要与本次 Check 的 content_digest 不一致
     # （修复后沿用旧文件）即拒，不能把旧结论写进新锚点（2026-12-02 盲审 #4）。
     tdd_evidence = (internal_review or {}).get("tdd_evidence")
@@ -4047,7 +4115,9 @@ def run_check_finish(ctx, task, state, commands):
     # 单次验证运行（`task-check --run-verification`）也是历史运行：红证据不必来自整轮 Check
     history_commands.extend(verification_run_commands(task))
     tdd_problem = None
-    if tdd_required:
+    # 红绿只作可选指引（`tdd_scope` 当前恒为 False）：**省略**证据不阻断；**提供了**就核形状，
+    # 否则畸形输入会被原样当成有效证据写进 check（复现：数组/缺段都曾静默通过）。
+    if tdd_required or tdd_evidence is not None:
         tdd_problem = tdd_evidence_problem(tdd_evidence, commands, history_commands)
     tdd_ok = tdd_problem is None
 
@@ -4115,14 +4185,8 @@ def run_check_finish(ctx, task, state, commands):
                        if command["status"] in ("failed", "not_run")
                        or command.get("input_problems")]
     acceptance_failed = [item for item in acceptance_results if item["conclusion"] != "passed"]
-    review_mode = (internal_review or {}).get("mode") if isinstance(internal_review, dict) else None
-    if review_mode == "not_required":
-        # 轻量任务未写自评：不因缺双轴结论判失败，事实仍进 check.internal_review。
-        axes, axes_failed = {}, []
-    else:
-        axes = {axis: ((internal_review or {}).get(axis) or {}).get("conclusion")
-                for axis in ("standard", "requirement")}
-        axes_failed = [axis for axis, conclusion in axes.items() if conclusion != "pass"]
+    # 自审 notes 的结论（pass/fail/undecided）只作记录事实，**不进入通过判据**：
+    # Check 通过只看必要验证、验收与 TDD 证据（设计稿 §6.5）。
     passed = (not failed_commands and not acceptance_failed and tdd_ok)
     check_id = f"{records.utc_now().strftime('%Y%m%d')}-{uuid.uuid4().hex}"
     check = {
@@ -4196,9 +4260,6 @@ def run_check_finish(ctx, task, state, commands):
             "（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证；都不做也可以继续，"
             "但别把这次绿当成交付提交可复现。未声明的输入（测试导入的模块、被 .gitignore "
             "忽略的本地 fixture 等）不在本列表的覆盖面里——空列表也不证明交付提交能独立复现")
-    if axes_failed:
-        facts["exits"] = ["把 undecided 轴补成 pass/fail 并重跑 Check；不能判时回 Plan 或交人裁",
-                          "不要为了让 Check 通过把未判轴改写成 pass"]
     # 决定绑定的是旧交付内容（stale_decision）：真正的动作是**重出决定骨架并按新内容重填**，
     # 不是改代码或再跑一遍同一条 Check（2026-12-13 冷启动实测：命令面只给通用出口，
     # AI 只能从 acceptance[].stale_decision 反推这一步）。

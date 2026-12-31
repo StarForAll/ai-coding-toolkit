@@ -194,7 +194,7 @@ disable-model-invocation: false
   （`--out <路径>` / `--main-review-draft <文件>`）；需要落盘时优先 `--out`，避免手抄摘要/路径。
   `--out` 默认不覆盖已有文件（防把已填结论改回 TODO），覆盖用 `--force`；`--force` 也只放开草稿目标，
   不能指向 `task.json`/PRD/三件套/`check-logs`。**框架自产草稿统一放 `.wf/.runtime/drafts/<task-id>/`**（按对象隔离，不入库、不进报告面；以 `--out` 回显的 `facts.path` 为准）；
-  `--review-notes` 可直接用裸文件名或 `--review-notes-draft --out` 回显的 `facts.path` 读取。
+  `--review-notes` 可直接用裸文件名或 `--review-notes-draft --out` 回显的 `facts.path` 读取；骨架预填的 `check_anchor`/`content_digest` 绑定本次 Check——交付或规划变化后旧 notes 会被判输入问题丢弃，重新取骨架即可。
   **路径解析**：以 `--out` 回显的 `facts.path` 为准；裸文件名先草稿区、再任务目录，带目录按 cwd（`.wf/` 前缀按项目根）——
   完整规则只在 `session-flow`「草稿/输入的路径解析」。
 
