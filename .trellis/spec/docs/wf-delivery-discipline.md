@@ -354,7 +354,7 @@ candidate 模式"（§8 第 8 条），手改审计记录等于伪造证据。
 
 | 条件 | 结果 |
 |---|---|
-| `--finalize` 缺 `--review-notes` | `WF_USAGE_INVALID` |
+| `--finalize` 不带 `--review-notes` | 合法：notes 可选，普通/复杂任务都不阻断 |
 | `--prepare` 与 `--finalize` 同用 | `WF_USAGE_INVALID` |
 | 准备后锚点/内容变化 | `WF_CHECK_STALE` |
 | manual 在准备时未答、定稿补答 | 定稿按当前答复重算（不再 not_run） |
@@ -983,7 +983,7 @@ verdict、`submitted_scope` 不参与物化。
 | 请求 `export_decision` 与已核验授权不一致 | 请求字段出现即 `WF_REVIEW_INVALID` 拒绝；轮次记录只用已核验摘要 |
 | 修正复核丢掉上一份复核的 main finding 且未关闭 | `WF_REVIEW_INVALID` |
 | 已确认 blocking 与未覆盖轴同时存在 | 记录 fail；未覆盖轴只作事实投影，不要求缺口接受 |
-| 材料收窄时主会话轴 `uncovered` + 报告 `primary` | 本来要产 pass 时 `WF_REVIEW_INVALID`；已有 blocking 时先 fail，并记 `coverage_conflicts` |
+| 材料收窄时主会话轴 `uncovered` + 报告 `primary` | 只记录 `coverage_conflicts` 事实提示，不阻断 pass/fail；覆盖充分性由 AI/人按实际材料判断 |
 | 报告 read-scope 指向 `.wf/` 运行态或 `.git/` 私有配置 | 可选字段只作事实；不因 `read-scope` 拒绝报告，材料授权仍由请求侧范围决定 |
 | 只读材料包 | `read-scope` 可写 `materials` 作事实；显式空 `readable_scope` 表示未补读 |
 | 轴全未覆盖但已有经复核的 blocking | 允许记录 fail（最小复核不设覆盖门禁） |
@@ -1015,7 +1015,7 @@ verdict、`submitted_scope` 不参与物化。
 - `scripts/tests/wf_runtime/test_material_diff.py`：`check.json` 不含 `internal_review`；`status.json` 的 buckets
   只列物化路径。
 - 约束分支：旧布尔 `diff` 直接拒绝；glob 读声明不得用字面匹配放宽；轴全未覆盖 +
-  blocking 可 fail；判定 `result.scope.unselected` 可见；收窄时 `uncovered`+`primary` 矛盾拒绝；
+  blocking 可 fail；判定 `result.scope.unselected` 可见；收窄时 `uncovered`+`primary` 只记 `coverage_conflicts` 事实提示；
   必排面不可被请求整体替换；控制面读取拒绝；只读材料包写 `materials`；主会话 `main_findings`
   可形成正式 fail，关闭走 `slot:"main"`，修正复核不得静默丢弃或只改 severity；blocking main
   finding 同核 assertion_ref；`finding_review` 可省（默认 verified）；进入复核草稿与 `f:` 判断引用。
@@ -1245,6 +1245,25 @@ resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None)
 - `archive_persisted` 的下界来源接受 `task.archive` 与 `task.abandon` 两种动作的 `head_before`；
   提交比对用**任务自身**的 `terminal`（`normal` 或 `abnormal`），不得硬编码 `normal`。
 - 归档先写终态、后做记录组提交；提交失败时记录"看起来已结束"，只有 Git 可达性查证能证明它没落库。
+- 记录段首次检出的 changed/extra 写入 `record_violation`（含 `record` 与 extra 路径的父树
+  `baseline`）并提交为 `wf: record violation` 事实提交；提交消息/前置 hook 拒绝时保留本地事实
+  并报告 `record_violation_persisted=false` 与恢复出口，不绕过项目规则。`status`/`ready` 直接
+  消费该事实，不逐个回查归档历史。历史整合（squash/merge/rebase/autosquash）或缺少持久事实的
+  提交内容偏离只报 `insufficient`，不制造越权结论；当前 HEAD 主记录缺 `archive_record_task_digest`
+  （覆盖除自身、`record_violation`、`revision`/`updated_at` 外的全部字段）、摘要无效或不符按
+  `violation` 报告并阻止正常完成，核对独立于来源分级。已持久化违规按 `baseline` 与恢复提交判定：
+  恢复之后另一任务的合法提交不复活旧违规；原提交不可达但记录仍在 HEAD 时以新增记录文件的提交
+  为锚点，只有原提交被回退且记录不在 HEAD 才视为已处置；普通归档与放弃共用同一关闭逻辑：任务重入确认处置后提交
+  `wf: clear record violation` 清除提交关闭事实，使正常 squash 后处置结论仍成立；清除提交
+  自身出现 `changed/extra` 或索引同步失败时保留事实并按违规阻断，清除提交的违规持久化为
+  `record_violation`，不报告清除成功；清除提交已落地但真实索引同步失败时，普通归档与放弃
+  都按清除后的最新结算结果返回 `WF_PERSISTENCE_FAILED`/未完成，保留提交身份、受影响路径与
+  恢复出口，解锁后重入修复索引；清除提交被项目规则/前置 hook 拒绝时，HEAD 仍带已处置
+  `record_violation` 的记录为 `clearance_pending`，普通归档、放弃与父实例都不报告完成，
+  `status`/`ready` 指出待关闭原因与原操作重入命令，修正项目提交条件后重入只关闭一次；父实例
+  在子任务清除待办完成前不提交父结案记录组，避免结案快照冻结旧子记录字节。
+  普通归档与放弃续做都先核固定记录组内容与主记录摘要，
+  工作树被改写即 `WF_RECORD_INVALID`；接受新内容由人 `record_reconfirm` 重新确认并重绑摘要。
 
 **开工验证（触发面 C）**
 - 锁外执行的结果带 `definition_digest = plain_digest(声明项原样)`；锁内按同一取法比对，不一致即重跑。
@@ -1500,8 +1519,7 @@ for run, path in runs_mod.iter_runs(root):
 
 **Contract**：
 
-- **双轴分级（设计稿 §1.3）**：`plan.complexity=="complex"` → `task-check` 必须有 `--review-notes`（缺 `WF_RECORD_INVALID`；传 `--self-review` 直接 `WF_USAGE_INVALID`）。
-  `complexity=="light"` → 不要求 notes：`--self-review "<一句>"` 合成两轴 `pass`+basis，记 `internal_review.mode="inline"`；都不给记 `{"mode":"not_required","complexity":"light"}`，`validate_check_result` 与 Check 结果均接受。未知/缺省 complexity 仍按严格（要求 notes）。
+- **双轴 notes 可选（设计稿 §6.5）**：普通/复杂任务都不阻断。写了 notes 就按当前轴/依据规则校验（`pass` 需 basis；显式轴结论合法）；轻量任务可内联 `--self-review "<一句>"` 合成两轴 `pass`+basis，记 `internal_review.mode="inline"`；都不给记 `{"mode":"not_required","complexity":<分级>}`，`validate_check_result` 与 Check 结果均接受。
   `--review-notes` 与 `--self-review` 互斥；`--prepare` 两者都不消费（定稿时给）。复杂任务推荐验证先行两段式（`--prepare` 取证 → 实施者自审写 notes → `--finalize --review-notes`），单段自审先行同样合法；验证结果是证据不是自审结论，`standard`/`requirement` 结论与 `basis` 由实施者填写，机制、验证退出码与外部报告不自动填充/推导（设计稿 §6.5「实施/修正主体原则」）。
 - **授权最小记录**：`authorize record` 成功后向 `task.json` 追加 `authorizations[]`；条目字段严格 `action/paths/content_digest/quote/at/by`，值取**脱敏副本**（`authorize.minimal_entry()`），不取人的原始决定。授权原件 `authorization-<action>.json` 仍是审计凭证；`authorize show` 的 facts 增 `entries`。
 - **`identity_path` 已删除**：`protocol/thresholds.json`、`config.DEFAULTS`、`value_of`、`Context.identity_path` 均无该键；旧配置含它时按未知键忽略，不报错。

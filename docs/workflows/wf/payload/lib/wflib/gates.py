@@ -454,11 +454,9 @@ def check_validity(ctx, task, *, rule_version=None):
                          "result_not_pass" if current_check.get("result") != "pass" else "anchor_missing")
     if anchor != now_anchor.get("anchor"):
         # 锚点不一致要能点名"哪条规则变了"，否则 AI 只能看到两个哈希（终审 P2-4）。
-        # 2026-12-05 盲审（r57 P2）：parts 记在 `check.anchor.parts`，不在 check 顶层——
-        # 从顶层取会恒得空，于是 changed_specs 变成"现在所有 spec 都变了"，把 AI 引去重读
-        # 或改规则。这里按记录的真实层级取（同函数 review 面已是对的）。
-        _saved_parts = ((current_check.get("anchor") or {}).get("parts")
-                        or current_check.get("parts") or {})
+        # parts 记在 `check.anchor.parts`，不在 check 顶层；缺字段按当前记录不完整处理
+        # （不静默回退到不存在的顶层字段）。
+        _saved_parts = (current_check.get("anchor") or {}).get("parts") or {}
         saved_specs = {item.get("path"): (item.get("digest"), item.get("state"),
                                           item.get("applicable"))
                        for item in (_saved_parts.get("spec_versions") or [])
@@ -786,7 +784,7 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
                 "approved": plan.get("version"),
                 "current": current.get("version"),
             }
-        approved = plan.get("approved_version") or plan.get("version")
+        approved = plan.get("approved_version")
         normalized = tasks_mod.normalized_plan_version(task)
         if normalized != approved:
             return False, "WF_APPROVAL_MISSING", {

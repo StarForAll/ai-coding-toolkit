@@ -63,10 +63,11 @@ class PrepareNextTextTest(unittest.TestCase):
         self.assertIn("轻量任务可直接", text)
         self.assertNotIn("写好双轴 notes", text)
 
-    def test_complex_task_still_asks_for_notes(self):
+    def test_complex_task_notes_are_optional(self):
         text, _failed = tasks.prepare_next_text([
             {"verification_id": "v1", "status": "passed"}], complexity="complex")
-        self.assertIn("写好双轴 notes", text)
+        self.assertIn("notes 可选", text)
+        self.assertIn("--finalize", text)
 
     def test_not_run_counts_as_failure(self):
         text, failures = tasks.prepare_next_text([

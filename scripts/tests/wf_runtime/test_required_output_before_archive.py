@@ -70,7 +70,7 @@ class RequiredOutputBeforeArchiveTest(unittest.TestCase):
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
             {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
-             "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+             "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}},
              "step_results": {}})
@@ -138,7 +138,7 @@ class StepArtifactBindingTest(unittest.TestCase):
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
             {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
-             "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+             "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})
         paths = runs.task_step_artifact_paths(
@@ -187,7 +187,7 @@ class LaunchArtifactReadScopeTest(unittest.TestCase):
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
             {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
-             "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+             "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})
         artifact = run_dir / "artifacts" / STEP_ID / "report.md"
@@ -250,7 +250,7 @@ class NoFalseDoneCommitTest(unittest.TestCase):
             record_path.write_text("{}", encoding="utf-8")
             run = {"schema_version": 2, "id": RUN_ID, "terminal": "normal",
                    "action": {"id": "run.finish", "state": "persist_pending"},
-                   "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+                   "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                                   "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
                    "inputs": {}, "closing": {"mode": "normal"}, "step_results": {}}
             ctx = _Ctx(root_path)
@@ -329,7 +329,7 @@ class CommitFailureKeepsRecordGroupTest(unittest.TestCase):
             records.write_json(record_path, {})
             run = {"schema_version": 2, "id": RUN_ID, "terminal": "normal",
                    "action": {"id": "run.finish", "state": "persist_pending"},
-                   "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+                   "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                                   "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
                    "inputs": {}, "closing": {"mode": "normal"}, "step_results": {}}
             ctx = _Ctx(root_path)
@@ -365,7 +365,7 @@ class CommitFailureKeepsRecordGroupTest(unittest.TestCase):
             record_path = root_path / ".wf" / "workflow-runs" / f"{RUN_ID}.json"
             run = {"schema_version": 2, "id": RUN_ID, "terminal": "normal",
                    "action": {"id": "run.finish", "state": "done"},
-                   "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+                   "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                                   "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
                    "inputs": {}, "closing": {"mode": "normal"}, "step_results": {}}
             records.write_json(record_path, run)
@@ -480,7 +480,7 @@ class SourceAlternativeTest(unittest.TestCase):
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
             {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
-             "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+             "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {"b": {"task_id": TASK_ID}},
              "step_results": {STEP_ID: {"kind": "skipped"}}})
@@ -507,7 +507,7 @@ class RunFinishDraftTest(unittest.TestCase):
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
             {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
-             "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+             "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})
         artifact = run_dir / "artifacts" / STEP_ID / "report.md"
@@ -599,7 +599,7 @@ class ArchivePrecheckBlocksOnMissingOutputTest(unittest.TestCase):
         records.write_json(
             self.root / ".wf" / "workflow-runs" / f"{RUN_ID}.json",
             {"schema_version": 2, "id": RUN_ID, "terminal": None, "inputs": {},
-             "definition": {"digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
+             "definition": {"workflow_id": "demo-flow", "digest": "sha256:" + records.sha256_hex(text.encode("utf-8")),
                             "snapshot_path": f".wf/workflow-runs/{RUN_ID}/definition.md"},
              "task_map": {STEP_ID: {"task_id": TASK_ID}}, "step_results": {}})
 

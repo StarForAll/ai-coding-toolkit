@@ -1514,7 +1514,11 @@ def validate_check_result(task, check):
         if not isinstance(item, dict):
             problems.append({"field": "acceptance_results", "reason": "entry is not an object"})
             continue
-        acceptance_id = item.get("acceptance_id") or item.get("id")
+        acceptance_id = item.get("acceptance_id")
+        if not isinstance(acceptance_id, str) or not acceptance_id.strip():
+            problems.append({"field": "acceptance_results",
+                             "reason": "entry lacks acceptance_id"})
+            continue
         if acceptance_id in by_id:
             problems.append({"field": "acceptance_results", "reason": "duplicate acceptance result",
                              "acceptance_id": acceptance_id})
@@ -2803,7 +2807,7 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
 
 
 def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=None,
-                    require_review_notes=True, self_review_text=None):
+                    self_review_text=None):
     """Check 的**锁内准备段**：范围核对、知识兜底、锚点固定（机制稿 §3.5 ①②）。
 
     这一段只读文件与记录，**不执行任何外部命令**——长操作留给 `run_check_execute()` 在锁外跑

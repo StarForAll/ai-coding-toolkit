@@ -116,7 +116,7 @@ class PreparedCheckTest(unittest.TestCase):
 class ScopeParseTest(unittest.TestCase):
     """准备段解析 notes：缺 basis 不进入锁外执行。"""
 
-    def _scope(self, notes_path, require_review_notes=True, coverage=None):
+    def _scope(self, notes_path, coverage=None):
         ctx = mock.Mock(root="/tmp/x")
         task = {"id": "t1", "plan": {"verifications": [], "acceptance": []},
                 "execution": {}, "check": {}}
@@ -139,8 +139,7 @@ class ScopeParseTest(unittest.TestCase):
                 mock.patch.object(check_mod, "current_anchor", return_value=("sha256:" + "a" * 64, {})), \
                 mock.patch.object(check_mod, "check_step_contract", return_value={"problems": []}), \
                 mock.patch.object(check_mod, "resolve_verifications", return_value=[]):
-            return check_mod.run_check_scope(ctx, task, [], notes_path,
-                                             require_review_notes=require_review_notes)
+            return check_mod.run_check_scope(ctx, task, [], notes_path)
 
     def test_period_problem_alone_does_not_block(self):
         """到期天数算不出来只作提示：没有命中规则时不应阻断无关任务。"""
@@ -149,7 +148,7 @@ class ScopeParseTest(unittest.TestCase):
                     "auto_curated": [], "needs": []}
         coverage["period_problems"] = [{"path": ".wf/project-config.json",
                                         "reason": "spec_verify_days invalid"}]
-        state = self._scope(None, require_review_notes=False, coverage=coverage)
+        state = self._scope(None, coverage=coverage)
         self.assertTrue(state["coverage"]["period_problems"])
 
     def test_unreadable_rule_still_blocks(self):
@@ -158,7 +157,7 @@ class ScopeParseTest(unittest.TestCase):
                     "path_problems": [{"path": ".wf/spec/rules/a.md", "reason": "bad"}],
                     "matched": [], "curated": [], "auto_curated": [], "needs": []}
         with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope(None, require_review_notes=False, coverage=coverage)
+            self._scope(None, coverage=coverage)
         self.assertEqual(caught.exception.code, "WF_SPEC_INCOMPLETE")
 
     def test_explicit_none_conflict_blocks_with_curation_exit(self):
@@ -167,7 +166,7 @@ class ScopeParseTest(unittest.TestCase):
                     "period_problems": [], "path_problems": [], "matched": [],
                     "curated": [], "auto_curated": [], "needs": []}
         with self.assertRaises(check_mod.CheckError) as caught:
-            self._scope(None, require_review_notes=False, coverage=coverage)
+            self._scope(None, coverage=coverage)
         self.assertEqual(caught.exception.code, "WF_SPEC_INCOMPLETE")
         self.assertIn("task-curate", " ".join(caught.exception.facts.get("exits") or []))
 
@@ -182,7 +181,7 @@ class ScopeParseTest(unittest.TestCase):
         os.unlink(path)
 
     def test_scope_without_notes_allows_finalize(self):
-        state = self._scope(None, require_review_notes=False)
+        state = self._scope(None)
         self.assertEqual(state.get("internal_review"),
                          {"mode": "not_required", "complexity": None})
         self.assertIsNone(state.get("review_notes_path"))
@@ -195,7 +194,7 @@ class ScopeParseTest(unittest.TestCase):
         record = {"path": ".wf/spec/rules/a.md", "digest": "sha256:" + "d" * 64,
                   "substantive_digest": None, "purpose": "auto", "released": None}
         with mock.patch.object(tasks, "curation_entries_for_paths", return_value=[record]):
-            state = self._scope(None, require_review_notes=False, coverage=coverage)
+            state = self._scope(None, coverage=coverage)
         self.assertEqual(state["scope_facts"].get("curation_auto_registered"),
                          [".wf/spec/rules/a.md"])
 

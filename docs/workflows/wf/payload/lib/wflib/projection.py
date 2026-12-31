@@ -231,9 +231,9 @@ def resolve(task, acceptance_id, *, kind, evidence, reason=None, impact=None, co
     plan = task.get("plan") or {}
     plan_ids = {str(item.get("id")) for item in plan.get("acceptance") or []
                 if isinstance(item, dict) and item.get("id")}
-    results = {str(item.get("acceptance_id") or item.get("id")): item
+    results = {str(item.get("acceptance_id")): item
                for item in ((task.get("check") or {}).get("acceptance_results") or [])
-               if isinstance(item, dict) and (item.get("acceptance_id") or item.get("id"))}
+               if isinstance(item, dict) and item.get("acceptance_id")}
     key = str(acceptance_id)
     if key not in plan_ids and key not in results:
         problems.append({

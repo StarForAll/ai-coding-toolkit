@@ -216,7 +216,9 @@ class ReviewNotesDraftTest(unittest.TestCase):
         self.assertEqual(payload["facts"]["path"], written)
 
     def test_decision_draft_out_writes_entries(self):
-        self._write_plan({"verifications": [
+        self._write_plan({"approved_version": "sha256:" + "a" * 64,
+                          "approval": {"choice": "approve"},
+                          "verifications": [
             {"id": "v1", "invocation": {"kind": "manual", "criterion": "看"},
              "consume_at": "check"}]})
         ctx = type("Ctx", (), {"root": str(self.root)})()
@@ -230,6 +232,16 @@ class ReviewNotesDraftTest(unittest.TestCase):
         self.assertTrue((self.root / written).exists())
         data = json.loads((self.root / written).read_text(encoding="utf-8"))
         self.assertEqual(data[0]["subject"], "v1")
+
+    def test_decision_draft_requires_approved_version(self):
+        self._write_plan({"verifications": [
+            {"id": "v1", "invocation": {"kind": "manual", "criterion": "看"},
+             "consume_at": "check"}]})
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        args = cli.Args(["--task", "t-20261123-1", "--decision-draft"])
+        with self.assertRaises(tasks.TaskError) as caught:
+            tasks.cmd_task_check(ctx, args)
+        self.assertEqual(caught.exception.code, "WF_APPROVAL_MISSING")
 
     def test_draft_requires_existing_task(self):
         ctx = type("Ctx", (), {"root": str(self.root)})()

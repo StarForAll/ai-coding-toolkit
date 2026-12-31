@@ -351,7 +351,10 @@ class PublicArchiveRecoveryTest(unittest.TestCase):
         record_rel = S._archived_record_rel(p, task_id) + "/task.json"
         persisted = json.loads(p.git("show", f"HEAD:{record_rel}").stdout)
         self.assertNotIn("commit_failure", persisted)
-        self.assertEqual(len(p.git("rev-list", f"{head_before}..HEAD").stdout.splitlines()), 1)
+        self.assertIn("record_violation", persisted)
+        self.assertIn("README.md", persisted["record_violation"]["extra"])
+        # 坏记录提交 + 违规事实提交：违规事实必须跨重入/克隆可核对。
+        self.assertEqual(len(p.git("rev-list", f"{head_before}..HEAD").stdout.splitlines()), 2)
 
 
 class _StopCtx:
