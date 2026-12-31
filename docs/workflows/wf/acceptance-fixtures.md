@@ -2,7 +2,7 @@
 
 > 本文件是设计稿 §8.2 与机制稿 §12.3 在**实现侧**的登记面：把"场景行 → 夹具 → 初态 → 触发 → 预期输出 → 实跑证据"放在一处，供复审逐行核对。
 > 只登记**已被实际断言覆盖**的行；未覆盖的行在 §4 单列，不写成"预期应该如此"。
-> 维护规则：新增或改动夹具场景时，本表、夹具脚本与 `validation.md` 三处同批更新；预期输出只能抄实际断言，不得按设计意图补写。`validation.md` 是作者仓库 `.trellis/tasks/archive/**` 的历史证据，不随发行包投放；发行产品只带本表与夹具脚本，引用它是为了在作者仓库可回查，不表示目标项目内存在该文件。
+> 维护规则：新增或改动夹具场景时，本表、夹具脚本与 `validation.md` 三处同批更新；预期输出只能抄实际断言，不得按设计意图补写。`validation.md` 是作者仓库 `.trellis/tasks/archive/**` 的历史证据，不随发行包投放；本表与夹具脚本同样是作者侧材料、不进入目标项目的发行资产，引用它是为了在作者仓库可回查，不表示目标项目内存在该文件。
 
 ## 1. 夹具与构造方式
 
@@ -33,10 +33,10 @@
 | 无会话身份依赖 | F1v | 旧 `session-bindings`/`activation` 存在且损坏 | 写命令带显式 `--task`；读命令不带 | 写命令正常推进；旧记录只作历史事实、不阻断；读命令列活动任务而不猜对象 | `test_explicit_object.py` |
 | 压缩与新聊天 | F1v | 进行中任务 | 压缩后调用、另一聊天带 `--task` 接续 | 压缩不改变任何判定；另一聊天直接按任务记录接续，不需要交接/绑定 | `validation.md` §3、§85（压缩轴部分） |
 | 同一对象多聊天并行 | F1 | 两个聊天各自显式 `--task <同一 id>` | 两边先后写入 | 两边都可写；旧 `session-bindings` 只是历史提示；记录写由 `.wf-lock` 串行化；不要求交接/取 key/代次 | `repro/parallel-sessions.py`（同一文件的并发写竞争不在夹具范围，见实现稿「未覆盖轴」） |
-| TDD 红绿证据（code 适用） | F2 | TDD 开启且 `tdd_applicability=code` | 同一验证 id 先 `--run-verification` 跑红，再在 Check 跑绿；review-notes 顶层写 `tdd_evidence` | Check pass；缺段/跨验证项/验证定义摘要不符 → `WF_CHECK_FAILED` | `repro/tdd-evidence-identity.py`（跨验证项/docs 适用性）；缺段与定义摘要见 `test_sixth_round_guards.py`、`test_single_verification.py` |
+| TDD 红绿证据（code 适用） | F2 | TDD 开启且 `tdd_applicability=code` | 同一验证 id 先 `--run-verification` 跑红，再在 Check 跑绿；review-notes 顶层写 `tdd_evidence` | 省略 `tdd_evidence`：Check 可 pass（红绿只作可选指引）；提供证据：缺段/跨验证项/验证定义摘要不符 → `WF_CHECK_FAILED`；文档/调查类不要求红绿 | `repro/tdd-evidence-identity.py`（跨验证项/docs 适用性）；`test_sixth_round_guards.py`、`test_single_verification.py`、`test_check_publish.py`（提供即核） |
 | 所有权中断恢复 | F1 | 归档已提交但进程未报告；随后同一实例文件被另一合法动作推进 | 独立进程重入 `status` / `archive` | `pass` 且报告"归档已持久化"，派生可达提交查证；无重复归档、无重复提交 | `validation.md` §4（V2） |
 | 维护写者 | F1 | `repair` 完整应用并留回执、无提交授权 | 不重叠任务开工并归档 → 重叠任务开工 → 人处置维护组 | 不重叠 `pass`；重叠 `blocked/WF_WIP_UNRESOLVED` 并给路径组；处置后 `pass`；writer 整文件未被无授权提交 | `validation.md` §5（V3） |
-| 审查与正常完成（charter T4） | F2 | 复杂任务 Check pass，锚点已固定 | `review-launch`（按 CLI 名若干份报告，不声明份数）→ `review-import` → `review-decide` → `finish` | 全链 `pass`；同名同 CLI 双槽位照常判定并在 `facts.advisory` 标 `duplicate_reporter`；审查署名与实施 CLI 相同同样照常判定、只标 `implementer_overlap`（2026-12-08：独立性全部交人判断）；报告自述与槽位声明冲突 ⇒ `blocked`（输入不成立，拒绝且不落 verdict）；改交付后重导旧报告 `blocked/WF_REVIEW_INVALID`；blocking 的 `verified` 关闭只引 `a:`/`j:`/`f:`（报告陈述、验收项、判断记录）⇒ `blocked/WF_REVIEW_INVALID`，`f:` 指向被关闭 finding 自己同样拒绝；改引本次 Check 通过的 `v:` 或交付面内 `p:` ⇒ `pass` | `validation.md` §6（V4）、§92/§93、`r71` 3f/3g、repro `review-input-independence`、`scripts/tests/wf_review/test_review_coverage.py::RepairSideEvidenceTest` |
+| 审查与正常完成（charter T4） | F2 | 复杂任务 Check pass，锚点已固定 | `review-launch`（按 CLI 名若干份报告，不声明份数）→ `review-import` → `review-decide` → `finish` | 全链 `pass`；同名同 CLI 双槽位照常判定并在 `facts.advisory` 标 `duplicate_reporter`；审查署名与实施 CLI 相同同样照常判定、只标 `implementer_overlap`（2026-12-08：独立性全部交人判断）；报告自述与槽位声明冲突 ⇒ `blocked`（输入不成立，拒绝且不落 verdict）；改交付后重导旧报告 `blocked/WF_REVIEW_INVALID`；blocking 关闭以处置 `decision=resolved|invalid` + `round`/`slot`/`finding_id` + 非空 `reason` + 非空 `recheck_by` 为准，复核人不得是提出该 finding 的报告（主会话自己提的 `main_findings` 可自复核）；`evidence_refs` 只作审计事实、证据前缀不作门禁 | `validation.md` §6（V4）、§92/§93、`r71` 3f/3g、repro `review-input-independence`、`test_review_gates.py`（关闭不得自证）、`test_decide_all_blocking.py` |
 | 审查回执锚定 | F2 | 已导入报告 | 改一个交付文件后重导 | `blocked/WF_REVIEW_INVALID`（锚点失配） | `validation.md` §6 |
 | 审查 CLI 身份确认 | F2 | 声明实施 CLI + 两名 reviewer（报告文件名即身份） | `review-decide` | 审查署名与实施 CLI 相同 → 照常判定、只标 `implementer_overlap`（同一 CLI 的独立会话也是合法审查）；`source-cli` 与槽位声明矛盾 → 拒绝输入、不产生 verdict；人数不足只给 `facts.advisory`（2026-12-08；`validation.md` §92/§93、`r71` 3f/3g；§19 为旧口径的历史记录） | `validation.md` §19 |
 | 审查不可用 | F2 | **一个 reviewer CLI 都起不来**（审查环境不可用；只有一个可用 CLI 不算） | `review-launch` → `review-decide --unavailable` | 复杂任务正常归档被拒；异常退出成立；单槽位但报告到了 → 照常判定（只进 `facts.advisory`） | `validation.md` §6、§19 |
@@ -51,7 +51,7 @@
 | 夹具 | 机制稿要求的专属场景 | 当前状态 |
 |---|---|---|
 | F0 | `初始化自举`、`Git 就绪`、`无 MCP 全流程`（至少一次） | 已覆盖（§2） |
-| F0 | `准备定义与自举`、`验证分时解析` | **已覆盖（第三轮）**：`definition prepare`/`run *` 由 `scripts/tests/wf_runtime/full/repro/prepare-authorization.py`、`run-create-once.py`、`run-advance-creates-task.py`、`run-advance-after-human-step.py`、`instance-task-phases.py` 断言，并随 `run_all.sh --full --repro both` 实跑；`CURRENT_DELIVERY_ROUND=3` |
+| F0 | `定义校验与自举`、`验证分时解析` | **已覆盖（第三轮）**：`definition validate`（不要求准备记录、旧 `.wf/preparations/` 只读忽略；准备记录已于 2026-12-11 退役，`definition prepare` 子动作同批删除）由 `scripts/tests/wf_runtime/full/repro/prepare-authorization.py`、`prepare-authorization-writer.py` 断言；`run *` 由 `run-create-once.py`、`run-advance-creates-task.py`、`run-advance-after-human-step.py`、`instance-task-phases.py` 断言，并随 `run_all.sh --full --repro both` 实跑；`CURRENT_DELIVERY_ROUND=3` |
 | F1 | `extracted 生命周期`、`无 MCP 全流程`、spec 新增/更新/拆分/合并/改名/删除各至少一次正反断言 | 全部覆盖：`extracted`、新增/更新/合并/改名/删除见 `validation.md` §2.1；拆分的「原文件移除」分支见 §16.1（B5），「旧文件停用并保留」分支见 §16.6（2026-11-05 补跑，`p5_spec` 6 条用例，含拆分前 active 正对照） |
 | F2 | `共存与重装`、卸载期提交、相关路径外部变更 | 已覆盖（`validation.md` §16） |
 | 独立 Trellis 只读线索夹具 | `Trellis 只读线索`（`.trellis/`/托管块/宿主 hook 配置/历史提及与解析失败线索/不阻断普通任务/`status` 只读投影） | `test_trellis_gate.py`、`test_bootstrap_gate_and_status_next.py`、`cp2_tests.py` A14 |
@@ -104,7 +104,7 @@
 | 合法略过与实例产物来源 | `F02B` | 判点答复记 `skipped` 后，`from: step` 按 `skip.downstream` 消费：`replacement` 进入输入身份（改它旧 Check 失效、归档被拒、恢复原字节后成立）；`unused` 不要求替代文件、不阻断 Check；动作级 `waived` 的替代与前序 `step_artifact` 产物同样进入输入身份 |
 | `artifact_ref` 输入 | `F03`、`F03B` | `artifact_ref → project` 与 `→ step` 都按其引用对象解析、进入输入身份；字符串值在创建入口被拒；与 `input → path` 等效 |
 | 放弃的记录段失败 | `F04` | 两轴四视图同指 `task-abandon`（不是 `archive`）；`archive` 明确拒绝并给原操作出口；只带任务 id 续做；实例按 `run terminate` 处置（已归档对象不接受 `task-replace`，next/出口也不得推荐它） |
-| 待提交记录组的发现 | `F05` | 丢弃任务 id 后 `status`/`--short`/`ready` 都给出 `pending_records` 与可执行续做（`--deep` 是已废弃的 no-op 别名）；只带任务 id 即可补齐记录组；期间新任务不被阻断 |
+| 待提交记录组的发现 | `F05` | 丢弃任务 id 后 `status`/`--short`/`ready` 都给出 `pending_records` 与可执行续做；只带任务 id 即可补齐记录组；期间新任务不被阻断 |
 | 实质规划变更 | `M13` | 真跑 `task-replan` 回 Plan → 改 PRD（新触碰路径 + v2 验收）→ 重新批准 → 重新开工 → 归档并提交新路径 |
 | 审查在途 + 同内容复检 | `M18` | 同内容 `task-check` 不产生新轮、不报审查失效；换上下文（新进程、只带 `--task`）判定原轮后归档 |
 | 完整多步骤业务工作流（§七.6） | `M19` | 同一实例两步：s1 非空验证输入（读 spec 索引）→ s2 复杂任务消费 `from: step` 上游产物 → 首次实施让上游用例失败 → 修 → 外审 + 采纳建议重检 → 两次安全归档 → `run finish` 结案 |
@@ -155,7 +155,7 @@ F01–F05 的复现链与修复后结果见 [acceptance-matrix](./analysis/accep
 
 | 项 | 归属 | 出口 |
 |---|---|---|
-| F0 的 `准备定义与自举`、`验证分时解析` | 第三轮已交付 | 已由 §3 的 run repro 覆盖，不再是未覆盖项 |
+| F0 的 `定义校验与自举`、`验证分时解析` | 第三轮已交付 | 已由 §3 的 `definition validate` 与 run repro 覆盖，不再是未覆盖项 |
 | 真实压缩的"绑定仍可读"增量观察 | 环境触发 | 下一次真实压缩后按 `d1-compaction-checkpoint.md` §1 补记 |
 | 与旧模块共存/迁移路径 | 不适用范围 | 旧内嵌模块 2026-10-28 退役，无迁移路径；见设计稿 §3 共存策略 |
 | 执行器确认记录的集合语义与失效传播（多 clone/移动/venv/purge/repair） | **已退役**（2026-12-05 确认记录移除） | 运行期每次入口重新探测配置键与 `--version`，不再有确认记录可失效；不再登记为夹具场景 |

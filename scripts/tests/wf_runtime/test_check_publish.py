@@ -136,7 +136,10 @@ class ScopeParseTest(unittest.TestCase):
                                    "period_problems": []}), \
                 mock.patch.object(check_mod.fingerprint, "items", return_value=[]), \
                 mock.patch.object(check_mod, "object_paths", return_value=[]), \
-                mock.patch.object(check_mod, "current_anchor", return_value=("sha256:" + "a" * 64, {})), \
+                mock.patch.object(check_mod, "current_anchor",
+                                  return_value=("sha256:" + "a" * 64,
+                                                {"content_digest": "sha256:" + "a" * 64,
+                                                 "paths_digest": "sha256:" + "b" * 64})), \
                 mock.patch.object(check_mod, "check_step_contract", return_value={"problems": []}), \
                 mock.patch.object(check_mod, "resolve_verifications", return_value=[]):
             return check_mod.run_check_scope(ctx, task, [], notes_path)
@@ -208,8 +211,139 @@ class ScopeParseTest(unittest.TestCase):
         self.assertEqual(state["internal_review"],
                          {"mode": "not_required", "complexity": None})
 
+    def test_scope_discards_notes_with_stale_content(self):
+        """交付变化后沿用旧 notes：旧结论不得随新锚点入档（报告并丢弃）。"""
+        path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
+                             "content_digest": "sha256:" + "d" * 64,
+                             "standard": {"conclusion": "pass", "basis": "b"},
+                             "requirement": {"conclusion": "pass", "basis": "b"}})
+        state = self._scope(path)
+        self.assertEqual(state["internal_review"]["mode"], "not_required")
+        self.assertIn("delivery content",
+                      (state.get("review_notes_problem") or {}).get("reason", ""))
+        self.assertIsNone(state.get("review_notes_digest"))
+        os.unlink(path)
+
+    def test_scope_discards_notes_with_stale_anchor(self):
+        """规划/spec/配置变化后旧锚点 notes 同样不能复用。"""
+        path = _write_notes({"check_anchor": "sha256:" + "c" * 64,
+                             "content_digest": "sha256:" + "a" * 64,
+                             "standard": {"conclusion": "pass", "basis": "b"},
+                             "requirement": {"conclusion": "pass", "basis": "b"}})
+        state = self._scope(path)
+        self.assertEqual(state["internal_review"]["mode"], "not_required")
+        self.assertIn("check anchor",
+                      (state.get("review_notes_problem") or {}).get("reason", ""))
+        self.assertIsNone(state.get("review_notes_digest"))
+        os.unlink(path)
+
 
 class FinishValidationTest(unittest.TestCase):
+    def _finish(self, task, state, validate=None, acceptance_results=None):
+        ctx = mock.Mock(root="/tmp/x")
+        ctx.rule_version.return_value = "sha256:" + "d" * 64
+        patches = [
+            mock.patch.object(check_mod.scope, "classify_candidates",
+                              return_value={"buckets": {key: [] for key in "abcdefv"},
+                                            "candidates": [], "touch_paths": []}),
+            mock.patch.object(check_mod.scope, "external_changes", return_value=({}, [])),
+            mock.patch.object(check_mod.scope, "declaration_violations",
+                              return_value=([], {})),
+            mock.patch.object(check_mod, "_receipts", return_value=[]),
+            mock.patch.object(check_mod.fingerprint, "items", return_value=[]),
+            mock.patch.object(check_mod, "object_paths", return_value=[]),
+            mock.patch.object(check_mod, "_acceptance_results",
+                              return_value=acceptance_results if acceptance_results is not None else []),
+        ]
+        if validate is not None:
+            patches.append(mock.patch.object(check_mod, "validate_check_result",
+                                             return_value=validate))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return check_mod.run_check_finish(ctx, task, state, [])
+
+    def test_finish_checks_provided_tdd_evidence(self):
+        """提供 `tdd_evidence` 即核形状：畸形证据不得静默变成有效证据（复现：数组通过）。"""
+        state = _state(internal_review={
+            "standard": {"conclusion": "pass", "basis": "spec"},
+            "requirement": {"conclusion": "pass", "basis": "prd"},
+            "tdd_evidence": ["not-an-object"]})
+        state["plan"] = {"verifications": []}
+        task = {"id": "t1", "plan": {"verifications": []}, "check_history": []}
+        with mock.patch.object(check_mod, "tdd_scope", return_value=(False, "code")):
+            check, code, facts = self._finish(task, state)
+        self.assertEqual(code, "WF_CHECK_FAILED")
+        self.assertEqual(check["result"], "fail")
+        self.assertIn("must be an object", (facts.get("tdd") or {}).get("reason", ""))
+
+    def test_finish_allows_omitted_tdd_evidence(self):
+        """省略 `tdd_evidence` 不阻断：红绿只作可选指引。"""
+        state = _state(internal_review={
+            "standard": {"conclusion": "pass", "basis": "spec"},
+            "requirement": {"conclusion": "pass", "basis": "prd"}})
+        state["plan"] = {"verifications": []}
+        task = {"id": "t1", "plan": {"verifications": []}, "check_history": []}
+        with mock.patch.object(check_mod, "tdd_scope", return_value=(False, "code")):
+            check, code, facts = self._finish(task, state, validate=[])
+        self.assertIsNone(code)
+        self.assertEqual(check["result"], "pass")
+        self.assertIsNone(facts.get("tdd"))
+
+    def test_finish_does_not_gate_on_self_review_conclusion(self):
+        """自审结论（pass/fail/undecided）只是记录事实：Check 通过只看验证/验收/锚点。"""
+        state = _state(internal_review={
+            "standard": {"conclusion": "undecided", "basis": "标准轴实际依据"},
+            "requirement": {"conclusion": "fail", "basis": "需求轴实际依据"}})
+        state["plan"] = {"verifications": [], "acceptance": [{"id": "a1"}]}
+        task = {"id": "t1", "plan": {"verifications": [], "acceptance": [{"id": "a1"}]},
+                "check_history": []}
+        with mock.patch.object(check_mod, "tdd_scope", return_value=(False, "code")):
+            check, code, facts = self._finish(
+                task, state, acceptance_results=[{"acceptance_id": "a1", "conclusion": "passed"}])
+        self.assertIsNone(code, facts)
+        self.assertEqual(check["result"], "pass")
+        self.assertEqual(check["internal_review"]["standard"]["conclusion"], "undecided")
+        self.assertEqual(check["internal_review"]["requirement"]["conclusion"], "fail")
+
+    def test_finish_ignores_unadopted_unreadable_notes(self):
+        """路径笔误（准备段已登记不可读）不得在定稿段打断验证。"""
+        problem = {"reason": "internal review notes unreadable",
+                   "path": "/tmp/definitely-missing-review-notes.json"}
+        state = _state(notes_path="/tmp/definitely-missing-review-notes.json",
+                       internal_review={"mode": "not_required",
+                                        "notes_problem": problem},
+                       digest=None)
+        state["review_notes_problem"] = problem
+        state["plan"] = {"verifications": []}
+        task = {"id": "t1", "plan": {"verifications": []}, "check_history": []}
+        check, code, facts = self._finish(task, state, validate=[])
+        self.assertIsNone(code, facts)
+        self.assertEqual(check["internal_review"]["mode"], "not_required")
+        self.assertEqual(facts["internal_review"]["reason"],
+                         "internal review notes unreadable")
+
+    def test_finish_detects_adopted_notes_changed(self):
+        """被采用的 notes 在锁外执行期间被改：仍须让本次结论失效。"""
+        path = _write_notes({"check_anchor": "sha256:" + "a" * 64,
+                             "content_digest": "sha256:" + "a" * 64,
+                             "standard": {"conclusion": "pass", "basis": "b"},
+                             "requirement": {"conclusion": "pass", "basis": "b"}})
+        digest = check_mod._review_notes_digest(path)
+        state = _state(notes_path=path,
+                       internal_review={"standard": {"conclusion": "pass", "basis": "b"},
+                                        "requirement": {"conclusion": "pass", "basis": "b"}},
+                       digest=digest)
+        state["plan"] = {"verifications": []}
+        task = {"id": "t1", "plan": {"verifications": []}, "check_history": []}
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n")
+        self.addCleanup(os.unlink, path)
+        with self.assertRaises(check_mod.CheckError) as caught:
+            self._finish(task, state, validate=[])
+        self.assertEqual(caught.exception.code, "WF_CHECK_STALE")
+        self.assertIn("changed during check", caught.exception.facts["reason"])
+
     def test_finish_refuses_pass_that_fails_validate(self):
         review = {"standard": {"conclusion": "pass", "basis": "spec"},
                   "requirement": {"conclusion": "pass", "basis": "prd"}}

@@ -61,6 +61,51 @@ class LightNotesTest(unittest.TestCase):
         self.assertFalse(required)
         self.assertEqual(applicability, "docs")
 
+    def test_fail_and_undecided_conclusions_are_valid_input(self):
+        """自审结论不阻断 Check：valid fail/undecided 由解析接受，由 Check 只按验证/验收判定。"""
+        data = self._base()
+        data["standard"] = {"conclusion": "undecided", "basis": "标准轴依据"}
+        data["requirement"] = {"conclusion": "fail", "basis": "需求轴依据"}
+        parsed, problem = check._parse_review_notes(self._write(data), light=False)
+        self.assertIsNone(problem, problem)
+        self.assertEqual(parsed["standard"]["conclusion"], "undecided")
+        self.assertEqual(parsed["requirement"]["conclusion"], "fail")
+
+    def test_placeholder_basis_is_rejected(self):
+        """骨架 TODO 依据不算实际依据：占位不得入档。"""
+        for conclusion in ("pass", "fail", "undecided"):
+            data = self._base()
+            data["standard"] = {"conclusion": conclusion, "basis": "TODO（依据：规范）"}
+            data["requirement"] = {"conclusion": "pass", "basis": "实际依据"}
+            parsed, problem = check._parse_review_notes(self._write(data), light=False)
+            self.assertIsNone(parsed, conclusion)
+            self.assertIn("placeholder", problem["reason"], conclusion)
+
+    def test_light_missing_axis_is_optional_but_malformed_axis_is_a_problem(self):
+        data = self._base()
+        data["standard"] = {"conclusion": "pass", "basis": "实际依据"}
+        parsed, problem = check._parse_review_notes(self._write(data), light=True)
+        self.assertIsNone(problem, problem)
+        self.assertEqual(parsed["mode"], "not_required")
+
+        data["standard"] = ["pass"]
+        parsed, problem = check._parse_review_notes(self._write(data), light=True)
+        self.assertIsNone(parsed)
+        self.assertIn("standard axis", problem["reason"])
+
+    def test_non_object_axis_is_reported_not_crashing(self):
+        """轴值可以是任意 JSON：非对象必须变成输入问题，不能把公开入口打成 exit 70。"""
+        for axis in ("standard", "requirement"):
+            for bad in (["pass"], "pass", True):
+                data = self._base()
+                other = "requirement" if axis == "standard" else "standard"
+                data[other] = {"conclusion": "pass", "basis": "b"}
+                data[axis] = bad
+                parsed, problem = check._parse_review_notes(self._write(data), light=False)
+                self.assertIsNone(parsed, (axis, bad))
+                self.assertIn(f"{axis} axis", problem["reason"], (axis, bad))
+                self.assertIsNone(problem.get("conclusion"), (axis, bad))
+
 
 if __name__ == "__main__":
     unittest.main()

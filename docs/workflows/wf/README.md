@@ -56,6 +56,11 @@
   发行根里的 `install.py` 是它拉起、在目标项目实际应用的入口，按
   `target_class=release_only` 计入 `rules_digest`，但不计入判定面 `judgment_digest`/运行期规则版本。
 
+- **目标项目的提交规范**：wf 的提交消息以 `wf:` 开头——任务级为 `wf: <动词> <任务 id>`（业务段、记录组、结案/
+  暂停/放弃等），实例级为 `wf: run <op> <run_id>`，并带 `wf-task:` trailer。目标项目若启用 commit-msg / commitlint
+  一类前缀 allowlist，需允许 `wf:` 前缀或提供等价放行；wf 不绕过项目 hook，也不使用 `--no-verify`。这是使用侧登记，
+  不是运行时机制。
+
 运行环境：Python ≥ 3.11；Linux 本机普通文件系统；目标侧其余要求见清单 `compatibility`。
 
 ## 3. 版本同步义务

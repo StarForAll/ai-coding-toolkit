@@ -10,7 +10,7 @@ disable-model-invocation: false
 
 **适用性怎么定**：Plan 机读块写可选 `tdd_applicability`（`code` 缺省 / `docs` / `investigation`），它随批准一起被人确认。
 取 `docs`/`investigation` 时机制不要求红绿，改要求该对象的每条验收项都有可消费证据（命令通过或人判决定）；
-取 `code` 时红绿是硬要求。**判"这个对象算不算代码"是你的判断**，写进块里由人批；机制只核声明与证据形状。
+取 `code` 时建议红绿；机制不阻断 Check/归档，只有写了 `tdd_evidence` 才校验其形状。**判"这个对象算不算代码"是你的判断**，写进块里由人批；机制只核声明与证据形状。
 
 ## 做法
 
@@ -21,7 +21,8 @@ disable-model-invocation: false
 2. 最小实现使其通过；再补边界用例。
 3. 把证据写进 **review-notes 文件顶层**的 `tdd_evidence`（字段形状见 `wf help task-check` 的
    `inputs.--review-notes.tdd_evidence`；`task-check --review-notes-draft` 在 TDD 适用时已含该块；
-   Check 会把它记入 `check.tdd_evidence`）。`red_command_ref` 取那条失败运行的身份（验证 id），
+   Check 会把它记入 `check.tdd_evidence`）。骨架里的 `tdd_evidence` 是占位块：不打算写证据就整块删除，
+   保留 TODO 会被判为畸形证据。`red_command_ref` 取那条失败运行的身份（验证 id），
    绿仍取**最终 Check** 里同一验证的通过运行。
 4. `properties` 逐项说明：可红、确定性、快速、可无人执行。
 

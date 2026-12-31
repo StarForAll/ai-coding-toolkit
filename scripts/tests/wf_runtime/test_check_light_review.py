@@ -107,6 +107,22 @@ class LightCheckValidationTest(unittest.TestCase):
         problems = check_mod.validate_check_result(self._task(), self._check({"mode": "inline"}))
         self.assertTrue(any(item["field"].startswith("internal_review.") for item in problems))
 
+    def test_valid_fail_or_undecided_review_is_accepted(self):
+        """自审结论只作记录事实：fail/undecided 不使 Check 记录失效。"""
+        for conclusion in ("fail", "undecided"):
+            review = {"standard": {"conclusion": conclusion, "basis": "实际依据"},
+                      "requirement": {"conclusion": "pass", "basis": "实际依据"}}
+            problems = check_mod.validate_check_result(self._task(), self._check(review))
+            self.assertEqual([item for item in problems
+                              if item["field"].startswith("internal_review.")], [])
+
+    def test_placeholder_basis_is_rejected(self):
+        review = {"standard": {"conclusion": "pass", "basis": "TODO（依据）"},
+                  "requirement": {"conclusion": "pass", "basis": "实际依据"}}
+        problems = check_mod.validate_check_result(self._task(), self._check(review))
+        self.assertTrue(any(item["field"] == "internal_review.standard"
+                            and "placeholder" in item["reason"] for item in problems))
+
 
 if __name__ == "__main__":
     unittest.main()

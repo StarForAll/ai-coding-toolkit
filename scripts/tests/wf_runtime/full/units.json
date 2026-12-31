@@ -450,7 +450,7 @@
       ],
       "representative": true,
       "candidate_clean": true,
-      "notes": "审查判定输入面；与 test_review_coverage/test_report_boundary 部分重叠（Phase 2 映射）"
+      "notes": "审查判定输入面；对应现有 test_review_minimal_contract / test_review_gates / test_decide_all_blocking（Phase 2 映射）"
     },
     {
       "name": "r71_tests",

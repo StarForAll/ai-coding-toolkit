@@ -48,13 +48,24 @@ class TddGateHistoryTest(unittest.TestCase):
         self.assertIsNotNone(problem)
         self.assertIn("placeholder", problem.get("reason", ""))
 
-    def test_without_verification_runs_is_optional(self):
+    def test_omitted_evidence_is_optional(self):
+        """红绿只作可选指引：完全不提供 `tdd_evidence` 时归档门禁不阻断。"""
         task = self._task()
+        task["check"].pop("tdd_evidence")
         task["execution"] = {}
         satisfied, code, facts = gates.verify_step(None, task, "task.tdd-verified")
         self.assertTrue(satisfied)
         self.assertIsNone(code)
-        self.assertEqual(facts.get("note"), "按已批准适用性以独立可观察验证代替红绿")
+        self.assertEqual(facts.get("note"), "未提供 tdd_evidence：红绿只作可选指引，不阻断归档")
+
+    def test_provided_evidence_without_red_history_is_blocked(self):
+        """提供了证据就核形状：红引用在历史里找不到时不得当成有效红绿。"""
+        task = self._task()
+        task["execution"] = {}
+        satisfied, code, facts = gates.verify_step(None, task, "task.tdd-verified")
+        self.assertFalse(satisfied)
+        self.assertEqual(code, "WF_CHECK_FAILED")
+        self.assertTrue(facts.get("reason"))
 
 
 if __name__ == "__main__":

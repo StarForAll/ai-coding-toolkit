@@ -2540,11 +2540,11 @@ COMMAND_HELP = {
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
         "purpose": "按批准验证实际执行并写 check 结果（双轴内部审查 notes 可选、普通/复杂任务都不阻断；轻量任务也可内联一句或省略）",
-        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（可选，普通/复杂任务都不阻断；复杂/行为变更推荐写；推荐先 `--prepare` 取证再写，也可单段调用前写好；结论与 basis 必须由实施者填写，验证退出码/外部 review 报告不自动推导）。路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时，同一文件顶层还要写 `tdd_evidence`（形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
+        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（可选，普通/复杂任务都不阻断；复杂/行为变更推荐写；推荐先 `--prepare` 取证再写，也可单段调用前写好；结论取 pass/fail/undecided、basis 必须由实施者写成实际依据（空或骨架 TODO 占位会被判输入问题、notes 不采用）；自审结论不阻断 Check，验证退出码/外部 review 报告不自动推导）。notes 的 `check_anchor`/`content_digest` 必须绑定本次 Check：交付/规划变化后旧 notes 会按输入问题丢弃（不阻断）；路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时建议在同一文件顶层写 `tdd_evidence`（可选、不阻断 Check；写了才校验其形状，形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
                  "--self-review": "轻量任务的内部双轴自评（可选；与 `--review-notes` 互斥，复杂任务不接受）：一句结论同时作为两轴 pass 的依据并绑定本次 Check 锚点；不写则记 `not_required` 事实，不阻断 Check",
                  "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
                                         "打印目标路径与 TODO；加 --out 可直接落盘；与 --workspace-exclusion 同用，"
-                                        "锚点按排除后的分类）",
+                                        "锚点按排除后的分类；不写 TDD 证据请把 `tdd_evidence` 占位块整块删除）",
                  "--prepare": "两段式准备：只跑批准验证（argv）并保存证据（不要求 notes）；复杂任务推荐先执行它取得证据，再由实施者写双轴 notes 后 --finalize 复用，"
                               "同一锚点/内容下不重跑。复用只覆盖锚点已声明的输入/内容；未在 input_refs 声明的"
                               "fixture、测试配置或解释器环境变化不会被发现——先声明进验证输入，或变更后重新 --prepare",
@@ -2591,12 +2591,12 @@ COMMAND_HELP = {
                                        "正式 Check **不复用**它（会按批准定义现场重跑，避免输入变化后假通过）"},
         "inputs": {"--review-notes": {"check_anchor": "sha256: 本次检查锚点（`--review-notes-draft` 预填）——"
                                                      "结论绑定整份证据（内容/规划版本/验收/spec/基线配置）；"
-                                                     "与当前锚点不一致即拒",
-                                      "content_digest": "sha256: 本次交付内容摘要（draft 预填；与当前交付不一致即拒）",
-                                      "standard": {"conclusion": "pass|fail|undecided", "basis": "依据"},
-                                      "requirement": {"conclusion": "pass|fail|undecided", "basis": "依据"},
+                                                     "与当前锚点不一致时旧 notes 判输入问题、不采用（不阻断 Check）",
+                                      "content_digest": "sha256: 本次交付内容摘要（draft 预填；与当前交付不一致时旧 notes 判输入问题、不采用）",
+                                      "standard": {"conclusion": "pass|fail|undecided", "basis": "实际依据（不得是 TODO 占位）"},
+                                      "requirement": {"conclusion": "pass|fail|undecided", "basis": "实际依据（不得是 TODO 占位）"},
                                       "tdd_evidence": {
-                                          "assertion": "先红的断言（TDD 开启且 applicability=code 时必填）",
+                                          "assertion": "先红的断言（写了 `tdd_evidence` 时必填；机制不按 TDD 适用性要求该块）",
                                           "red_command_ref": "`--run-verification` 记录的失败运行所用验证 id",
                                           "red_reason": "为什么这次失败源于行为缺失（不是环境启动失败）",
                                           "green_command_ref": "同一验证 id 在本次 Check 中的通过运行",
