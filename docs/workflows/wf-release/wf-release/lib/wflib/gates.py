@@ -212,12 +212,15 @@ def applicable(ctx, task, rule_version=None):
     plan = task.get("plan") or {}
     complexity = plan.get("complexity")
     tdd = plan.get("tdd")
+    from . import check as check_mod
+
+    tdd_required, _applicability = check_mod.tdd_scope(plan)
     selected = []
     for step in declared_step_specs(ctx):
         condition = step["condition"]
         if condition == "complex" and complexity != "complex":
             continue
-        if condition == "tdd" and not tdd:
+        if condition == "tdd" and not (tdd or tdd_required):
             continue
         selected.append(step)
     return selected
@@ -840,20 +843,50 @@ def verify_step(ctx, task, step_id, *, rule_version=None):
         from . import check as check_mod
 
         tdd_required, applicability = check_mod.tdd_scope(plan)
-        # 与 Check 定稿段同一口径：省略证据不阻断；提供了证据就核形状（否则同一份畸形
-        # 证据能在归档门禁被当成有效红绿）。红绿本身只作可选指引。
+        tdd_required_ids = check_mod.tdd_required_verification_ids(plan)
+        tdd_required_groups = check_mod.tdd_required_verification_groups(plan)
+        history_commands = [command for entry in task.get("check_history") or []
+                            for command in entry.get("commands") or []]
+        # 单次验证运行（`task-check --run-verification`）也是历史红证据：Check 定稿段
+        # 已经并入，门禁重核必须用同一份历史（否则 TDD 正常路径通过 Check 后被归档拦死）。
+        history_commands.extend(check_mod.verification_run_commands(task))
+        evaluation = None
         if tdd_required or evidence is not None:
-            history_commands = [command for entry in task.get("check_history") or []
-                                for command in entry.get("commands") or []]
-            # 单次验证运行（`task-check --run-verification`）也是历史红证据：Check 定稿段
-            # 已经并入，门禁重核必须用同一份历史（否则 TDD 正常路径通过 Check 后被归档拦死）。
-            history_commands.extend(check_mod.verification_run_commands(task))
-            problem = check_mod.tdd_evidence_problem(evidence, check.get("commands") or [], history_commands)
-            if problem:
-                return False, "WF_CHECK_FAILED", dict({"reason": "tdd evidence incomplete"}, **problem)
-            return True, None, {}
-        return True, None, {"tdd_applicability": applicability,
-                            "note": "未提供 tdd_evidence：红绿只作可选指引，不阻断归档"}
+            evaluation = check_mod.tdd_evidence_evaluation(
+                evidence, check.get("commands") or [], history_commands,
+                required_verification_groups=tdd_required_groups if tdd_required else None)
+        if tdd_required:
+            if not evaluation["ok"]:
+                return False, "WF_CHECK_FAILED", dict(
+                    {"reason": "tdd evidence incomplete"}, **evaluation["problem"])
+            facts = {"tdd_applicability": applicability, "tdd_required": True,
+                     "tdd_required_verification_ids": tdd_required_ids,
+                     "tdd_required_verification_groups": tdd_required_groups}
+            # Check 记录只保存已采信条目；附带的未采信事实随 check 落盘，门禁重核沿用
+            # 同一份记录，不因已筛掉无效条目而丢失事实。
+            recorded = evaluation["problem"] or check.get("tdd_evidence_problem")
+            if recorded:
+                facts["tdd_evidence_problem"] = recorded
+                facts["note"] = ("验收项显式要求 TDD 证据：必需验收已覆盖，"
+                                 "未采信的附带条目只作事实")
+            else:
+                facts["note"] = "验收项显式要求 TDD 证据：红绿证据已采信"
+            return True, None, facts
+        # 未要求 TDD 时证据只作可选事实：即使不可采信也不阻断归档（与 Check 定稿同口径）。
+        facts = {"tdd_applicability": applicability, "tdd_required": False}
+        if evaluation and evaluation["problem"]:
+            facts["tdd_evidence_problem"] = evaluation["problem"]
+            facts["note"] = "未要求 TDD：tdd_evidence 未采信，不阻断归档"
+            return True, None, facts
+        if check.get("tdd_evidence_problem"):
+            facts["tdd_evidence_problem"] = check.get("tdd_evidence_problem")
+            facts["note"] = "未要求 TDD：tdd_evidence 未采信，不阻断归档"
+            return True, None, facts
+        if evaluation and evaluation["adopted"]:
+            facts["note"] = "未要求 TDD：tdd_evidence 已核，不阻断归档"
+            return True, None, facts
+        facts["note"] = "未要求 TDD：红绿只作可选指引，不阻断归档"
+        return True, None, facts
     if step_id == "task.review-passed":
         reviews = task.get("reviews") or {}
         result = reviews.get("result") or {}
@@ -1255,6 +1288,8 @@ def evaluate_cli(ctx, due, target=None):
                     next_=facts.get("next"),
                     facts=dict((instance.get("facts") or {}), due=due, **facts),
                 )
+        _adopted_review = tasks_mod.adopted_review_facts(ctx, task)
+        _review_fact = {"internal_review": _adopted_review} if _adopted_review else {}
         if due != "before_archive":
             # 其余时点看实例面（步骤/等待原因），把当前任务的门禁作为附带事实并列
             return codes.result(
@@ -1263,8 +1298,10 @@ def evaluate_cli(ctx, due, target=None):
                 position_=instance.get("position"),
                 next_=instance.get("next"),
                 facts=dict((instance.get("facts") or {}),
+                           **_review_fact,
                            task_gate={"task": current_task_id,
-                                      "findings": evaluate(ctx, task, due)}))
+                                      "findings": evaluate(ctx, task, due),
+                                      **_review_fact}))
         # 实例内当前任务的门禁缺口是真要看的（wf-finish 的收尾预检）；实例门禁作为附带事实，
         # 不能拿它替掉任务面的结论（八轮审查 b-4）。
         task_findings = evaluate(ctx, task, due)
@@ -1275,7 +1312,8 @@ def evaluate_cli(ctx, due, target=None):
             "task": current_task_id,
             "blocking": blocking,
             "findings": task_findings,
-        })
+            **_review_fact,
+        }, **_review_fact)
         if blocking:
             first = blocking[0]
             _first_exits = (first.get("facts") or {}).get("exits")
@@ -1375,6 +1413,8 @@ def evaluate_cli(ctx, due, target=None):
                 )
     findings = evaluate(ctx, task, due)
     blocking = [item for item in findings if item["status"] == "missing"]
+    _adopted_review = tasks_mod.adopted_review_facts(ctx, task)
+    _review_fact = {"internal_review": _adopted_review} if _adopted_review else {}
     position = codes.position(
         scope="task", phase=task.get("phase"), task_id=task.get("id"),
         action_id=(task.get("action") or {}).get("id"),
@@ -1388,7 +1428,7 @@ def evaluate_cli(ctx, due, target=None):
             object={"id": task.get("id"), "name": task.get("title")},
             position_=position,
             next_="按 missing 清单补齐对应步骤后重试",
-            facts=dict({"due": due, "missing": blocking, "all": findings},
+            facts=dict({"due": due, "missing": blocking, "all": findings}, **_review_fact,
                        **({"exits": _first_exits}
                           if isinstance(_first_exits, (list, tuple)) and _first_exits else {})),
         )
@@ -1398,7 +1438,7 @@ def evaluate_cli(ctx, due, target=None):
 
     next_text = protocol_mod.next_for_task(
         task, approved=tasks_mod._is_approved_plan(task, ctx.root))
-    extra_facts = {"due": due, "steps": findings}
+    extra_facts = {"due": due, "steps": findings, **_review_fact}
     if due == "before_archive":
         # gate 只承诺“该时点 required 步骤满足”；若步骤之外仍有归档阻断（未关闭 blocking、
         # 暂停/挂起、未完成动作等），必须明说不能据此直接收工。

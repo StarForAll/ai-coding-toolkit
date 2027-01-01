@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -439,6 +440,14 @@ def validate_plan_block(block):
         for ref in refs:
             if ref not in seen_verifications:
                 errors.append(f"acceptance {aid}: unknown verification id {ref}")
+        requires_tdd = item.get("requires_tdd_evidence")
+        if requires_tdd is not None:
+            if not isinstance(requires_tdd, bool):
+                errors.append(f"acceptance {aid}: requires_tdd_evidence must be boolean")
+            elif requires_tdd and not refs:
+                errors.append(
+                    f"acceptance {aid}: requires_tdd_evidence needs verification_ids"
+                    "（TDD 证据按验证 id 绑定红绿运行）")
         _cp = item.get("content_paths")
         if _cp is not None:
             if not isinstance(_cp, list) or not _cp:
@@ -2461,6 +2470,24 @@ def current_check_anchor(ctx, task):
     except check_mod.CheckError as exc:
         return {"error": (exc.code, exc.facts)}
     return {"anchor": anchor, "parts": parts}
+
+
+def adopted_review_facts(ctx, task):
+    """当前仍绑定有效的已采信双轴自审事实（可见性投影；不参与判定）。
+
+    只有 Check 锚点仍等于当前锚点（交付/规划/spec/配置未变）时才投影；Check 后改交付
+    但尚未重检的旧结论不再作为当前事实展示，历史仍保留在 Check 记录里。
+    """
+    from . import check as check_mod
+
+    check = (task or {}).get("check")
+    if not check_mod.adopted_internal_review(check):
+        return None
+    current = current_check_anchor(ctx, task)
+    if current.get("error"):
+        return None
+    return check_mod.adopted_internal_review(
+        check, current_anchor=current.get("anchor"), require_current=True)
 
 
 # --------------------------------------------------------------------------
@@ -5053,13 +5080,11 @@ def effective_baseline_config(root):
     def _full_cover(item):
         """首次完整批准必须来自**同一份提案**同时覆盖两文件（设计稿 §3、机制稿 §8.1）。
 
-        `full_approval` 是最近一次同时覆盖两文件的完整提案身份；`last` 是最近一次
-        提案（可能只是单文件更新）。后续单文件更新不得抹掉已成立的完整批准。
-        缺当前必需字段的记录不是当前形状的完整批准证据（不按累计集合猜批准），
-        由人重新 `baseline-apply` 当前内容。
+        `full_approval` 是最近一次同时覆盖两文件的完整提案身份；后续单文件更新不得
+        抹掉已成立的完整批准。缺当前必需字段的记录不是当前形状的完整批准证据
+        （不按累计集合猜批准，也不回退读取 `last`），由人重新 `baseline-apply` 当前内容。
         """
-        return (_baseline_full_candidate(item.get("full_approval"))
-                or _baseline_full_candidate(item.get("last")))
+        return _baseline_full_candidate(item.get("full_approval"))
 
     full_approvals = [item for item in approvals if _full_cover(item)]
     latest_full = max(full_approvals, key=_approval_key) if full_approvals else None
@@ -6839,7 +6864,7 @@ def prepare_next_text(commands, complexity=None, tdd=False):
         return ("验证已准备；轻量任务可直接 `task-check --finalize`（无需双轴 notes；"
                 "同一锚点下不重跑）", [])
     if complexity == "light" and tdd:
-        return ("验证已准备；轻量任务可免双轴自评，但已批准的 TDD 仍需红绿证据："
+        return ("验证已准备；轻量任务可免双轴自评，但验收项显式要求 TDD 证据："
                 "用 `task-check --review-notes-draft` 生成 notes（红绿引用已预填），"
                 "补确认后 `task-check --finalize`（同一锚点下不重跑）", [])
     return ("验证已准备；可直接 `task-check --finalize`（双轴 notes 可选；写了则带 --review-notes，"
@@ -7053,24 +7078,36 @@ def cmd_task_check(ctx, args):
                 "conclusion": "TODO（pass|fail|undecided）",
                 "basis": "TODO（依据：PRD/验收项与实际结果）",
             }
-        # TDD 开启且 applicability=code 时，Check 还从同一文件顶层读 `tdd_evidence`
-        # （check._parse_review_notes）；骨架不列该块会让"按骨架填写"永远过不了 Check
-        # （2026-11-28 独立复审 F1.1/F3.4：字段只存在于消费方，不在任何描述面）。
+        # 批准规划的验收项显式声明 `requires_tdd_evidence` 时，Check 从同一文件顶层读
+        # `tdd_evidence`（check._parse_review_notes）；骨架不列该块会让"按骨架填写"
+        # 永远过不了 Check（2026-11-28 独立复审 F1.1/F3.4）。
         tdd_required, _applicability = check_mod.tdd_scope(plan)
-        tdd_optional = bool(plan.get("tdd")) and _applicability == "code"
-        red_candidate = (check_mod.tdd_red_candidate(task_record, plan)
-                         if tdd_optional else None)
-        if tdd_optional:
-            skeleton["tdd_evidence"] = {
-                "assertion": "TODO（先红的断言：针对哪个目标行为）",
-                # 引用值就是验证 id：机制已持有历史失败运行与本次通过运行，可推导的那一半
-                # 由骨架预填，AI 只写语义部分（2026-12-10）。
-                "red_command_ref": red_candidate or "TODO（先 `--run-verification <id>` 跑出失败，再取骨架）",
-                "red_reason": "TODO（为什么失败源于行为缺失，而不是环境启动失败）",
-                "green_command_ref": red_candidate or "TODO（同一验证 id 在本次 Check 中的通过运行）",
-                "properties": {"可红": "TODO", "确定性": "TODO",
-                               "快速": "TODO", "可无人执行": "TODO"},
-            }
+        tdd_required_ids = check_mod.tdd_required_verification_ids(plan)
+        tdd_required_groups = check_mod.tdd_required_verification_groups(plan)
+        skeleton_targets = (check_mod.tdd_skeleton_verification_ids(plan, task_record)
+                            if tdd_required else [])
+        red_candidates = {}
+        if tdd_required:
+            entries = []
+            for vid in skeleton_targets:
+                candidate = check_mod.tdd_red_candidate(
+                    task_record, plan, verification_ids=[vid])
+                red_candidates[vid] = candidate
+                entries.append({
+                    "assertion": f"TODO（先红的断言：针对 {vid} 对应的目标行为）",
+                    # 引用值就是验证 id：机制已持有历史失败运行与本次通过运行，可推导的那一半
+                    # 由骨架预填，AI 只写语义部分（2026-12-10）。
+                    "red_command_ref": candidate or (
+                        f"TODO（验证 {vid} 先 `--run-verification {vid}` 跑出失败，再取骨架）"),
+                    "red_reason": "TODO（为什么失败源于行为缺失，而不是环境启动失败）",
+                    "green_command_ref": candidate or (
+                        f"TODO（同一验证 id {vid} 在本次 Check 中的通过运行）"),
+                    "properties": {"可红": "TODO", "确定性": "TODO",
+                                   "快速": "TODO", "可无人执行": "TODO"},
+                })
+            skeleton["tdd_evidence"] = entries
+        all_prefilled = bool(skeleton_targets) and all(
+            red_candidates.get(vid) for vid in skeleton_targets)
         out = args.value("--out")
         written = None
         if out:
@@ -7079,19 +7116,19 @@ def cmd_task_check(ctx, args):
         target = written or os.path.join(path, "review-notes.json")
         if plan.get("complexity") == "light":
             next_ = ("轻量任务可省略双轴；"
-                     + ("补齐 tdd_evidence 的断言/失败原因/四性质"
-                        + ("（红/绿引用已按历史失败运行预填）" if red_candidate
-                           else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
-                        + "；不写证据就把 tdd_evidence 占位块整块删除"
-                        if tdd_optional else "这份草稿只用于绑定内容/锚点；无 TDD 时可直接 finalize（无需 notes）")
+                     + ("必须为每条必要验收补齐 tdd_evidence 数组条目的断言/失败原因/四性质"
+                        + ("（红/绿引用已按历史失败运行预填）" if all_prefilled
+                           else "（无历史失败运行或部分验证缺候选：先 `--run-verification <id>` 跑出失败再取骨架）")
+                        + "（验收项显式要求可采信红绿证据，缺失/畸形会阻断 Check）"
+                        if tdd_required else "未要求 TDD 证据：这份草稿只用于绑定内容/锚点；可直接 finalize（无需 notes）")
                      + f"，写到 {target} 后重跑 task-check")
         else:
             next_ = ("把两个轴的 TODO 换成结论（pass/fail/undecided）与实际依据"
-                     + ("，并补齐 tdd_evidence 的断言/失败原因/四性质"
-                        + ("（红/绿引用已按历史失败运行预填）" if red_candidate
-                           else "（无历史失败运行：先 `--run-verification <id>` 跑出失败再取骨架）")
-                        + "；不写证据就把 tdd_evidence 占位块整块删除"
-                        if tdd_optional else "")
+                     + ("，并为每条必要验收补齐 tdd_evidence 数组条目的断言/失败原因/四性质"
+                        + ("（红/绿引用已按历史失败运行预填）" if all_prefilled
+                           else "（无历史失败运行或部分验证缺候选：先 `--run-verification <id>` 跑出失败再取骨架）")
+                        + "（验收项显式要求可采信红绿证据，缺失/畸形会阻断 Check）"
+                        if tdd_required else "")
                      + f"，写到 {target} 后再去掉 --review-notes-draft 重跑 task-check")
         return codes.result(
             "WF_OK",
@@ -7100,6 +7137,9 @@ def cmd_task_check(ctx, args):
             next_=next_,
             facts={"draft": skeleton, "path": target, "written": written,
                    "tdd_required": tdd_required,
+                   "tdd_required_verification_ids": tdd_required_ids,
+                   "tdd_required_verification_groups": tdd_required_groups,
+                   "tdd_skeleton_verification_ids": skeleton_targets,
                    "note": "草稿只读；结论或依据仍是 TODO 占位会被判为输入问题（notes 不采用、不阻断 Check）"},
         )
     run_verification = args.value("--run-verification")
@@ -7445,6 +7485,13 @@ def cmd_task_check(ctx, args):
                # notes 是可选的，但**给了却解析不出**（缺 basis/轴类型错等）必须当步可见：
                # 只写进 check.internal_review 时，pass 路径的调用方看不到自己那份输入被忽略。
                "review_notes_problem": facts.get("internal_review"),
+               # 已采用且绑定本次 Check/交付的自审结论（fail/undecided 也照实展示，
+               # 不改变 passed 判据；未采用/过期/缺依据的 notes 只在 review_notes_problem）。
+               "internal_review": check_mod.adopted_internal_review(check),
+               # 可选 TDD 证据不可采信时只记未采信事实；规划要求 TDD 时仍阻断。
+               "tdd": facts.get("tdd"),
+               "tdd_required": facts.get("tdd_required"),
+               "tdd_evidence_status": check.get("tdd_evidence_status"),
                # 已读但过期/extracted 的 spec 是事实面（2026-12-01 盲审 #4）：Check 不阻断，
                # 但 AI 与 finish 人判都要看得见——成功 facts 也回显同一份覆盖核对。
                "spec": check.get("spec_review"),
@@ -11524,12 +11571,333 @@ def _commit_sha(root, stdout, before_head, git):
     return sha
 
 
+def _abs_git_path(root, value):
+    """`git rev-parse --git-path` 结果转绝对路径（相对路径按项目根解析）。"""
+    value = (value or "").strip()
+    if not value:
+        return None
+    return value if os.path.isabs(value) else os.path.abspath(os.path.join(str(root), value))
+
+
+def _bound_commit_sha(root, git, gitdir, stdout, base):
+    """解析绑定 `base` 的提交身份：必须存在且第一个父提交就是 `base`。
+
+    提交在临时 Git 目录里生成（HEAD 固定在 `base`），因此父提交由构造保证；这里再按
+    提交对象回读核对一次，避免把别的对象当成本次提交。
+    """
+    result = git("--git-dir", gitdir, "rev-parse", "--verify", "HEAD^{commit}")
+    sha = result.stdout.strip() if result.returncode == 0 else ""
+    if not sha:
+        match = re.search(r"\[[^\]]*?\s([0-9a-f]{7,40})\]", stdout or "")
+        if match:
+            result = git("rev-parse", "--verify", f"{match.group(1)}^{{commit}}")
+            if result.returncode == 0 and result.stdout.strip():
+                sha = result.stdout.strip()
+    if not sha:
+        raise TaskError("WF_PERSISTENCE_FAILED",
+                        {"command": "git commit", "reason": "commit identity unavailable",
+                         "head_untouched": True})
+    parents = git("rev-list", "--parents", "-n", "1", sha).stdout.split()
+    if len(parents) < 2 or parents[1] != base:
+        raise TaskError("WF_PERSISTENCE_FAILED", {
+            "command": "git commit", "reason": "commit parent does not match the recorded base",
+            "commit": sha, "expected_parent": base,
+            "actual_parent": parents[1] if len(parents) > 1 else None,
+            "head_untouched": True,
+            "exits": ["丢弃本次候选并重新读取 HEAD 后重入同一命令",
+                      "不要把旧候选树接到新的父提交上"],
+        })
+    return sha
+
+
+def _update_head_ref(root, git, base, sha, message):
+    """把真实 HEAD 从 `base` 以 CAS 更新到 `sha`；返回 git 结果（失败即 base 已前移或引用锁冲突）。"""
+    symbolic = git("symbolic-ref", "-q", "HEAD")
+    if symbolic.returncode == 0 and symbolic.stdout.strip():
+        return git("update-ref", "-m", message, symbolic.stdout.strip(), sha, base)
+    return git("update-ref", "--no-deref", "-m", message, "HEAD", sha, base)
+
+
+def _commit_on_base(root, git, base, message, index_env, gitdir, hooks_path, objects_dir):
+    """在临时 Git 目录里以 `base` 为父提交运行真实 `git commit`（hook/签名照常生效）。
+
+    临时目录保留真实仓库的符号分支名与**按真实仓库上下文解析后的有效配置**（含相对
+    `include.path`、`includeIf gitdir/onbranch` 等条件包含，覆盖本机/本地提交配置），
+    对象写入真实对象库，工作树与临时索引沿用调用方给出的路径。真实分支引用在
+    `post-commit` 包装器里以 CAS 从 base 更新（随后 `exec` 真实 post-commit hook），
+    因此 base 前移时不会把旧候选树接到新父提交上，且业务提交进入真实 HEAD 后进程被
+    hook 中断也能从 HEAD 恢复。临时提交自身只用隔离的有效配置；真实 hook 由包装器
+    还原调用方的 Git 配置环境，与原生 `git commit` 看到的配置一致。
+    """
+    init_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    init = git("init", "--bare", "-q", gitdir, env=init_env)
+    if init.returncode != 0:
+        raise TaskError("WF_PERSISTENCE_FAILED", {
+            "command": "git init", "stderr": (init.stderr or "")[-500:],
+            "head_untouched": True,
+            "exits": ["修正 Git 环境后重入；用户索引与 HEAD 未被修改"],
+        })
+    if not _materialize_effective_config(root, gitdir):
+        raise TaskError("WF_PERSISTENCE_FAILED", {
+            "command": "git config --list --includes",
+            "reason": "cannot materialize effective Git config for the commit",
+            "head_untouched": True,
+            "exits": ["修正 Git 配置读取环境后重入；用户索引与 HEAD 未被修改"],
+        })
+    symbolic = git("symbolic-ref", "-q", "HEAD")
+    real_ref = symbolic.stdout.strip() if symbolic.returncode == 0 else None
+    if real_ref:
+        ref_path = os.path.join(gitdir, *real_ref.split("/"))
+        os.makedirs(os.path.dirname(ref_path), exist_ok=True)
+        with open(ref_path, "w", encoding="utf-8") as handle:
+            handle.write(base + "\n")
+        with open(os.path.join(gitdir, "HEAD"), "w", encoding="utf-8") as handle:
+            handle.write(f"ref: {real_ref}\n")
+    else:
+        with open(os.path.join(gitdir, "HEAD"), "w", encoding="utf-8") as handle:
+            handle.write(base + "\n")
+    commit_env = dict(index_env)
+    commit_env["GIT_DIR"] = gitdir
+    commit_env["GIT_WORK_TREE"] = str(root)
+    commit_env["GIT_OBJECT_DIRECTORY"] = objects_dir
+    commit_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    commit_env["GIT_CONFIG_GLOBAL"] = os.path.join(gitdir, "wf-empty-global-config")
+    for key in ("GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
+        commit_env.pop(key, None)
+    commit_env.pop("GIT_COMMON_DIR", None)
+    commit_env.pop("GIT_PREFIX", None)
+    hook_config_env = _caller_git_config_env()
+    for key in list(commit_env):
+        if key.startswith(_HOOK_CONFIG_CARRIER_PREFIX):
+            commit_env.pop(key)
+    for key, value in hook_config_env.items():
+        commit_env[_hook_config_carrier(key)] = value
+    temp_hooks = _prepare_commit_hooks(root, base, gitdir, hooks_path, real_ref,
+                                       config_env=hook_config_env)
+    args = ["-c", f"core.hooksPath={temp_hooks}", "-c", "core.bare=false",
+            "commit", "-m", message]
+    return git(*args, env=commit_env)
+
+
+def _git_config_escape(value):
+    return (str(value).replace("\\", "\\\\").replace('"', '\\"')
+            .replace("\n", "\\n").replace("\t", "\\t")
+            .replace("\r", "\\r").replace("\b", "\\b"))
+
+
+_SECRET_CONFIG_PREFIXES = ("credential.", "http.", "remote.", "url.", "sendemail.")
+
+
+_HOOK_CONFIG_ENV_KEYS = ("GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                         "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT",
+                         "GIT_CONFIG_PARAMETERS")
+_INDEXED_CONFIG_ENV_RE = re.compile(r"^GIT_CONFIG_(?:KEY|VALUE)_[0-9]+$")
+_HOOK_CONFIG_CARRIER_PREFIX = "WFLIB_HOOK_CONFIG_"
+
+
+def _caller_git_config_env():
+    """调用方传入的 Git 配置环境（离开本进程时经内部载体传给 hook 包装器）。"""
+    env = {}
+    for key in _HOOK_CONFIG_ENV_KEYS:
+        if key in os.environ:
+            env[key] = os.environ[key]
+    for key, value in os.environ.items():
+        if _INDEXED_CONFIG_ENV_RE.match(key):
+            env[key] = value
+    return env
+
+
+def _hook_config_carrier(key):
+    return _HOOK_CONFIG_CARRIER_PREFIX + key
+
+
+def _config_probe_env():
+    """探测有效配置的环境：保留调用方选定的配置来源，去掉仓库定位类 GIT_*。"""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+    env.update(_caller_git_config_env())
+    return env
+
+
+def _materialize_effective_config(root, gitdir):
+    """把真实仓库按真实上下文解析后的有效配置写入临时 Git 目录。
+
+    不能直接复制 `.git/config` 字节：相对 `include.path` 与 `includeIf gitdir/onbranch`
+    会因临时目录位置/分支上下文不同而失效；也不能只 include 真实配置，因为
+    `includeIf gitdir:` 仍按临时 GIT_DIR 匹配（本机全局配置里的按目录选择签名/身份也
+    属于此类）。这里让真实 `git config --list --includes` 在真实仓库上下文展开全部作用域，
+    再把有效条目按原顺序写入临时本地配置；临时提交以空全局配置 + 关闭系统配置运行，
+    只消费这份有效配置。临时目录 0700、配置文件 0600，并在 finally 清理；明显凭据类键
+    （credential/http/remote/url/sendemail 及键名含 token/password/secret）不复制。
+    """
+    probe = subprocess.run(
+        ["git", "config", "--list", "--includes", "-z"],
+        cwd=str(root), capture_output=True, env=_config_probe_env(), check=False)
+    if probe.returncode != 0:
+        return False
+    entries = []
+    for chunk in probe.stdout.split(b"\0"):
+        if not chunk:
+            continue
+        key, separator, value = chunk.partition(b"\n")
+        name = key.decode("utf-8", "surrogateescape")
+        lowered = name.lower()
+        if lowered.startswith(("include.", "includeif.")):
+            continue
+        if lowered.startswith(_SECRET_CONFIG_PREFIXES):
+            continue
+        if any(token in lowered for token in ("token", "password", "secret")):
+            continue
+        entries.append((name, value if separator else None))
+    lines = []
+    current = None
+    for key, raw_value in entries:
+        first = key.find(".")
+        if first < 0:
+            continue
+        last = key.rfind(".")
+        section = key[:first]
+        if last == first:
+            subsection, variable = None, key[first + 1:]
+        else:
+            subsection, variable = key[first + 1:last], key[last + 1:]
+        if (section, subsection) != current:
+            if subsection is None:
+                lines.append(f"[{section}]\n")
+            else:
+                lines.append(f"[{section} \"{_git_config_escape(subsection)}\"]\n")
+            current = (section, subsection)
+        if raw_value is None:
+            # 无值布尔项（例如配置里只写 `gpgSign`）等价于 true；保留无值写法。
+            lines.append(f"\t{variable}\n")
+        else:
+            value = raw_value.decode("utf-8", "surrogateescape")
+            lines.append(f"\t{variable} = \"{_git_config_escape(value)}\"\n")
+    with open(os.path.join(gitdir, "config"), "wb") as handle:
+        handle.write("".join(lines).encode("utf-8", "surrogateescape"))
+    try:
+        os.chmod(os.path.join(gitdir, "config"), 0o600)
+    except OSError:
+        pass
+    empty_global = os.path.join(gitdir, "wf-empty-global-config")
+    with open(empty_global, "w", encoding="utf-8") as handle:
+        handle.write("")
+    try:
+        os.chmod(empty_global, 0o600)
+    except OSError:
+        pass
+    return True
+
+
+def _prepare_commit_hooks(root, base, gitdir, hooks_path, real_ref=None, config_env=None):
+    """为临时 Git 目录生成 hooks 包装：真实 hook 原样执行；post-commit 先 CAS 真实分支。
+
+    包装器用 `exec` 调真实 hook，保持 PPID/参数语义；post-commit 在真实 post-commit
+    之前把真实分支从 `base` CAS 更新到本次提交，这样业务提交一落地就在真实 HEAD 里。
+    真实 hook 以真实仓库上下文运行（仅保留临时索引）。临时提交用隔离配置（空全局配置
+    + 关闭系统配置），包装器在进入真实 hook 与 CAS 引用更新前从提交进程环境中的内部
+    载体还原调用方的 Git 配置环境（`GIT_CONFIG*` 及其 `GIT_CONFIG_COUNT`/`KEY_n`/
+    `VALUE_n` 配套项），使项目 hook 通过 `git config` 读到与原生 `git commit` 相同的
+    身份与策略配置。敏感配置值只经进程环境传递，不写入临时 hook 脚本。
+    """
+    clean_env = ("env -u GIT_DIR -u GIT_WORK_TREE -u GIT_OBJECT_DIRECTORY "
+                 "-u GIT_COMMON_DIR -u GIT_PREFIX")
+    config_env_lines = _hook_config_env_lines(
+        _caller_git_config_env() if config_env is None else config_env)
+    hooks_dir = os.path.join(gitdir, "wf-hooks")
+    os.makedirs(hooks_dir, exist_ok=True)
+    real_hooks = hooks_path if hooks_path and os.path.isdir(hooks_path) else None
+    if real_hooks:
+        for name in sorted(os.listdir(real_hooks)):
+            path = os.path.join(real_hooks, name)
+            if not os.path.isfile(path) or not os.access(path, os.X_OK):
+                continue
+            if name == "post-commit":
+                continue
+            target = os.path.join(hooks_dir, name)
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\n"
+                             + "".join(line + "\n" for line in config_env_lines)
+                             + f"exec {clean_env} {shlex.quote(path)} \"$@\"\n")
+            os.chmod(target, 0o755)
+    if real_ref:
+        no_deref = ""
+        ref_name = shlex.quote(real_ref)
+    else:
+        no_deref = "--no-deref "
+        ref_name = "HEAD"
+    real_post = os.path.join(real_hooks, "post-commit") if real_hooks else None
+    post_lines = [
+        "#!/bin/sh",
+        "set -u",
+        *config_env_lines,
+        "new=$(git rev-parse --verify HEAD^{commit} 2>/dev/null) || new=''",
+        "if [ -z \"$new\" ]; then printf 'error\\n' > \"$GIT_DIR/wf-cas-result\"; exit 0; fi",
+        "subject=$(git log -1 --format=%s \"$new\" 2>/dev/null) || subject='commit'",
+        f"if {clean_env} git -C "
+        f"{shlex.quote(str(root))} update-ref {no_deref}-m \"commit: $subject\" {ref_name} "
+        f"\"$new\" {shlex.quote(base)}; then",
+        "  printf 'ok\\n' > \"$GIT_DIR/wf-cas-result\"",
+        "else",
+        "  printf 'conflict\\n' > \"$GIT_DIR/wf-cas-result\"",
+        "  exit 0",
+        "fi",
+    ]
+    if real_post and os.path.isfile(real_post) and os.access(real_post, os.X_OK):
+        post_lines.append(f"exec {clean_env} {shlex.quote(real_post)} \"$@\"")
+    else:
+        post_lines.append("exit 0")
+    post_target = os.path.join(hooks_dir, "post-commit")
+    with open(post_target, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(post_lines) + "\n")
+    os.chmod(post_target, 0o755)
+    return hooks_dir
+
+
+def _hook_config_env_lines(config_env):
+    """还原调用方 Git 配置环境的 shell 前导行：脚本只写变量名，值从载体环境读取。
+
+    调用方未设置的键显式 `unset`，避免临时提交的隔离设置（空的 `GIT_CONFIG_GLOBAL`、
+    `GIT_CONFIG_NOSYSTEM=1`）泄漏进真实 hook；`GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n`
+    与 `GIT_CONFIG_PARAMETERS` 的原始值不落盘，由提交进程环境中的内部载体携带，执行
+    真实 hook 前还原为标准变量并清掉载体。
+    """
+    lines = []
+    carriers = []
+
+    def restore(key):
+        carrier = _hook_config_carrier(key)
+        lines.append(f'export {key}="${{{carrier}}}"')
+        carriers.append(carrier)
+
+    for key in _HOOK_CONFIG_ENV_KEYS:
+        if key in config_env:
+            restore(key)
+        else:
+            lines.append(f"unset {key}")
+    for key in sorted(config_env):
+        if _INDEXED_CONFIG_ENV_RE.match(key):
+            restore(key)
+    if carriers:
+        lines.append("unset " + " ".join(carriers))
+    return lines
+
+
 def _git_runner(root):
     """统一的 Git 子进程入口（保留原始路径与可执行查询的最小封装）。"""
     def git(*args, env=None):
         return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(root),
                               capture_output=True, text=True, check=False, env=env)
     return git
+
+
+class _CommitBaseMoved(Exception):
+    """提交候选的基准提交（base）在提交窗口内前移：丢弃候选，重新读取 HEAD 再核对。"""
+
+    def __init__(self, base, head):
+        super().__init__(base)
+        self.base = base
+        self.head = head
 
 
 def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expected_ids=None,
@@ -11541,10 +11909,22 @@ def _commit_paths(root, paths, message, moved_from=None, force_paths=None, expec
     """
     from . import lock as lock_mod
 
+    attempts = 6
     with lock_mod.acquire(root, holder_hint="git-index", scopes=["git-index"]):
-        return _commit_paths_under_index_lock(
-            root, paths, message, moved_from=moved_from, force_paths=force_paths,
-            expected_ids=expected_ids, task=task)
+        for attempt in range(1, attempts + 1):
+            try:
+                return _commit_paths_under_index_lock_once(
+                    root, paths, message, moved_from=moved_from, force_paths=force_paths,
+                    expected_ids=expected_ids, task=task)
+            except _CommitBaseMoved as exc:
+                if attempt >= attempts:
+                    raise TaskError("WF_PERSISTENCE_FAILED", {
+                        "reason": "HEAD moved repeatedly while preparing the commit",
+                        "base": exc.base, "head": exc.head, "attempts": attempt,
+                        "head_untouched": True,
+                        "exits": ["另一会话持续在提交窗口内提交：等它完成或改用显式对象协调后重入",
+                                  "重入会重新读取 HEAD 并按原授权核对内容；旧候选已丢弃"],
+                    }) from exc
 
 
 INDEX_SYNC_PENDING_REL = ".wf/.runtime/index-sync-pending.json"
@@ -11559,11 +11939,25 @@ def _normalize_pending_entries(entries):
     if not isinstance(entries, dict):
         return normalized
     for key, value in entries.items():
-        if isinstance(value, (list, tuple)) and len(value) >= 2:
-            value = f"{value[0]}:{value[1]}"
         if isinstance(value, str) and ":" in value:
             normalized[str(key)] = value
     return normalized
+
+
+def _pending_entries_problem(entries):
+    """待办里的提交前索引身份必须是当前的 `path -> mode:blob` 字符串映射。
+
+    旧形状（例如 list/tuple 对）不提供兼容转换：丢掉旧身份会让安全同步判定失去依据，
+    因此按不可核报告并保留原待办，不自动放宽同步条件。
+    """
+    if entries is None:
+        return None
+    if not isinstance(entries, dict) or not entries:
+        return "pending index sync entries are not a path->identity map"
+    for key, value in entries.items():
+        if not isinstance(key, str) or not isinstance(value, str) or ":" not in value:
+            return "pending index sync entries use an unsupported shape (expected mode:blob strings)"
+    return None
 
 
 def _make_index_sync_item(head, paths, error=None, entries=None, violation=None,
@@ -11884,13 +12278,23 @@ def _repair_pending_index_sync(root, git, spec, task=None, *, locked=False):
             pending = [str(value) for value in item.get("paths") or [] if str(value)]
             violation = item.get("violation") if isinstance(item.get("violation"), dict) else None
             violation_paths = list(item.get("violation_paths") or [])
-            entries = _normalize_pending_entries(item.get("entries"))
             if not pending:
                 if violation:
                     out.append(_make_index_sync_item(
                         item.get("head"), [], None, violation=violation,
                         violation_paths=violation_paths, task=marker_task, at=item.get("at")))
                 continue
+            entries_problem = _pending_entries_problem(item.get("entries"))
+            if entries_problem:
+                # 旧形状的身份映射不可核：保留原待办并明确报告，不丢掉旧身份后放宽同步条件。
+                kept = dict(item)
+                kept["error"] = entries_problem
+                out.append(kept)
+                errors.append(entries_problem)
+                remaining_all.extend(pending)
+                paths_all.extend(pending)
+                continue
+            entries = _normalize_pending_entries(item.get("entries"))
             safe = []
             safe_expected = {}
             resolved = []
@@ -11985,8 +12389,8 @@ def _pending_marker_applies(item, task_id, current_paths):
     return True
 
 
-def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
-                                   force_paths=None, expected_ids=None, task=None):
+def _commit_paths_under_index_lock_once(root, paths, message, moved_from=None,
+                                        force_paths=None, expected_ids=None, task=None):
     """按精确路径暂存并提交；提交前核内容，提交后只报告偏离、不自动回滚。
 
     - 不覆盖用户暂存：任何索引写入前先核同路径是否存在用户独立暂存；
@@ -12143,16 +12547,27 @@ def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
     before_ids = delivery_blob_ids(root, add_targets)
     index_dir = tempfile.mkdtemp(prefix="wf-index-")
     index_file = os.path.join(index_dir, "index")
+    gitdir = os.path.join(index_dir, "gitdir")
     index_env = dict(os.environ, GIT_INDEX_FILE=index_file)
 
     def git_index(*args):
         return git(*args, env=index_env)
 
     try:
-        read = git_index("read-tree", "HEAD")
+        # 基准提交在 read-tree 时固定：候选树属于这个 base，提交也必须以它为父；
+        # 分支引用更新用 CAS 核 base 仍是当前值（base 前移则丢弃候选、重新读取 HEAD）。
+        base = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+        if not base:
+            raise TaskError("WF_PERSISTENCE_FAILED", {
+                "command": "git rev-parse HEAD", "reason": "base commit unavailable",
+                "head_untouched": True,
+                "exits": ["修正 Git 仓库后重入；用户索引未被修改"],
+            })
+        read = git_index("read-tree", base)
         if read.returncode != 0:
             raise TaskError("WF_PERSISTENCE_FAILED", {
-                "command": "git read-tree HEAD", "stderr": (read.stderr or "")[-500:],
+                "command": "git read-tree <base>", "base": base,
+                "stderr": (read.stderr or "")[-500:],
                 "head_untouched": True,
                 "exits": ["修正 Git 仓库后重入；用户索引未被修改"],
             })
@@ -12192,7 +12607,10 @@ def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
                     "committed_now": [], "satisfied": satisfied, "head": scope.head(root)}
         if expected:
             _require_expected_delivery(root, staging, expected)
-        before_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+        # base 可能在本轮准备候选树期间前移：丢弃候选，交由外层重新读取 HEAD 并重核授权。
+        current_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+        if current_head != base:
+            raise _CommitBaseMoved(base, current_head)
         # 提交前真实索引条目（识别用户是否已有独立暂存）：提交后只把“原本未独立暂存”
         # 的本次实际提交路径同步到新 HEAD，避免 hook 夹带路径在真实索引留下反向暂存。
         pre_index_entries = {}
@@ -12204,8 +12622,17 @@ def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
             fields_ = meta.split()
             if len(fields_) >= 3 and fields_[2] == "0":
                 pre_index_entries[path] = (fields_[0], fields_[1])
-        pre_head_tree = _tree_entries(root, before_head) if before_head else {}
-        commit = git_index("commit", "-m", message)
+        pre_head_tree = _tree_entries(root, base)
+        hooks_path = _abs_git_path(root, git("rev-parse", "--git-path", "hooks").stdout)
+        objects_dir = _abs_git_path(root, git("rev-parse", "--git-path", "objects").stdout)
+        if not hooks_path or not objects_dir:
+            raise TaskError("WF_PERSISTENCE_FAILED", {
+                "command": "git rev-parse --git-path", "head_untouched": True,
+                "reason": "git hooks or objects path unavailable",
+                "exits": ["修正 Git 仓库后重入；用户索引未被修改"],
+            })
+        commit = _commit_on_base(root, git, base, message, index_env, gitdir,
+                                 hooks_path, objects_dir)
         if commit.returncode != 0:
             after_ids = delivery_blob_ids(root, add_targets)
             worktree_changed = sorted(
@@ -12228,7 +12655,51 @@ def _commit_paths_under_index_lock(root, paths, message, moved_from=None,
                           "提交使用独立临时索引，失败不会留下框架暂存内容；不自动 reset"],
             }
             raise TaskError("WF_PERSISTENCE_FAILED", facts)
-        sha = _commit_sha(root, commit.stdout, before_head, git)
+        sha = _bound_commit_sha(root, git, gitdir, commit.stdout, base)
+        cas_path = os.path.join(gitdir, "wf-cas-result")
+        try:
+            with open(cas_path, "r", encoding="utf-8") as handle:
+                cas_state = handle.read().strip()
+        except OSError:
+            cas_state = ""
+        if cas_state == "ok":
+            if not _git_is_ancestor(root, sha):
+                raise TaskError("WF_PERSISTENCE_FAILED", {
+                    "command": "git update-ref", "commit": sha, "base": base,
+                    "reason": "commit ref update reported success but commit is not reachable from HEAD",
+                    "head_untouched": True,
+                    "exits": ["核对 Git 历史后重入；不要把别的提交算作本次提交"],
+                })
+        elif cas_state == "conflict":
+            now_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+            if now_head and now_head != base:
+                raise _CommitBaseMoved(base, now_head)
+            raise TaskError("WF_PERSISTENCE_FAILED", {
+                "command": "git update-ref", "base": base, "commit": sha,
+                "reason": "cannot update branch ref (CAS failed while HEAD is still base)",
+                "head_untouched": True,
+                "exits": ["修正 Git 引用锁/权限后重入；用户索引未被修改"],
+            })
+        elif cas_state == "error":
+            raise TaskError("WF_PERSISTENCE_FAILED", {
+                "command": "git update-ref", "base": base, "commit": sha,
+                "reason": "post-commit wrapper could not resolve the new commit",
+                "head_untouched": True,
+                "exits": ["核对 Git 历史后重入；不要把别的提交算作本次提交"],
+            })
+        else:
+            # 包装器未运行（例如 Git 配置忽略 hooks）：退回提交后 CAS。
+            updated = _update_head_ref(root, git, base, sha, message)
+            if updated.returncode != 0:
+                now_head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+                if now_head and now_head != base:
+                    raise _CommitBaseMoved(base, now_head)
+                raise TaskError("WF_PERSISTENCE_FAILED", {
+                    "command": "git update-ref", "base": base, "commit": sha,
+                    "stderr": (updated.stderr or "")[-500:],
+                    "head_untouched": True,
+                    "exits": ["修正 Git 引用锁/权限后重入；用户索引未被修改"],
+                })
         shown_now = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
         actual_committed = [item for item in (shown_now.stdout or "").split("\0") if item.strip()]
         # 提交成功后把本次实际提交、提交前无用户独立暂存、且提交窗口内真实索引
@@ -14124,7 +14595,10 @@ def _evidence_line(path, evidence):
     return line
 
 
-def archive_draft_summary(task, facts):
+_SUMMARY_REVIEW_UNSET = object()
+
+
+def archive_draft_summary(task, facts, adopted_review=_SUMMARY_REVIEW_UNSET):
     """把 `archive --draft` 已算出的 facts 渲染成人可读的收工摘要。
 
     只读同一份 facts，不新增判据；`wf-finish` 只负责原样呈现，避免手工转录 15 项。
@@ -14135,6 +14609,25 @@ def archive_draft_summary(task, facts):
     anchor = (check.get("anchor") or {}).get("check_anchor")
     lines.append(f"Check: {check.get('id') or '无'} {check.get('result') or '无'}"
                  + (f"（锚点 {anchor}）" if anchor else ""))
+    if adopted_review is _SUMMARY_REVIEW_UNSET:
+        from . import check as _check_mod
+        _adopted_review = _check_mod.adopted_internal_review(check)
+    else:
+        _adopted_review = adopted_review
+    if _adopted_review:
+        _axis_parts = []
+        for _axis in ("standard", "requirement"):
+            _entry = _adopted_review.get(_axis)
+            if not isinstance(_entry, dict):
+                continue
+            _basis = str(_entry.get("basis") or "")
+            if len(_basis) > 200:
+                _basis = _basis[:200] + "…"
+            _axis_parts.append(f"{_axis}={_entry.get('conclusion')}（{_basis}）")
+        _attention = _adopted_review.get("attention") or []
+        lines.append(("⚠ " if _attention else "")
+                     + "自审结论（已采信）: " + "；".join(_axis_parts)
+                     + (f"；需关注: {', '.join(_attention)}" if _attention else ""))
     plan = (task or {}).get("plan") or {}
     # `False or '未记录'` 会把"明确关闭 TDD"渲染成"未记录"（2026-12-08 盲审 P7）。
     _tdd = plan.get("tdd")
@@ -14504,7 +14997,9 @@ def cmd_archive(ctx, args):
                          # 规则文件/删除不再提示补 authorize record，否则"预览可收工、签完才被拒"。
                          "irreversible": _cli_mod._irreversible_projection(
                              ctx.root, _draft_task)}
-        facts_payload["summary"] = archive_draft_summary(_draft_task, facts_payload)
+        facts_payload["summary"] = archive_draft_summary(
+            _draft_task, facts_payload,
+            adopted_review=adopted_review_facts(ctx, _draft_task))
         out = args.value("--out")
         written = None
         if out:
@@ -16058,8 +16553,6 @@ def cmd_baseline_apply(ctx, args):
                  "files": _applied_paths, "digests": _current_digests,
                  "approved_at": {path: _applied_at for path in _applied_paths}}
         _previous_full = _previous.get("full_approval")
-        if not _baseline_full_candidate(_previous_full):
-            _previous_full = _previous.get("last")
         _full_approval = (_last if _baseline_full_candidate(_last)
                           else (_previous_full if _baseline_full_candidate(_previous_full)
                                 else None))

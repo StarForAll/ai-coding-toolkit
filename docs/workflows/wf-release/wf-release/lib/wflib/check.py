@@ -2315,7 +2315,15 @@ def _acceptance_results(ctx, task, commands, decisions, anchor, content_digest=N
     return results
 
 
-def _parse_review_notes(path, light=False):
+def _parse_review_notes(path):
+    """解析 review notes：共同绑定字段、可选双轴与 TDD 证据分开判定。
+
+    返回 `(parsed, problem)`：
+    - 文件不可读/不是对象/缺锚点或内容摘要形状：`(None, problem)`，整份不采用；
+    - 共同绑定有效但双轴缺省或为骨架 TODO：`(parsed, None)`，缺轴按未要求；
+    - 共同绑定有效但显式双轴字段非法：`(parsed, problem)`，保留绑定有效的
+      `tdd_evidence`，双轴不采用并附 `notes_problem`，轴问题只作事实。
+    """
     if not path:
         return None, {"reason": "internal review notes missing"}
     # 缺失与"内容不是对象"分开归因（2026-11-27 独立审查）：`load_json` 对不存在的文件返回
@@ -2331,9 +2339,9 @@ def _parse_review_notes(path, light=False):
         return None, {"reason": f"review notes invalid: {exc}"}
     if not isinstance(data, dict):
         return None, {"reason": "review notes must be a JSON object"}
-    # 双轴结论必须绑定**本次交付内容**（2026-12-02 盲审 #4）：这里只核字段形状；
-    # 与当前锚点/内容摘要的比对在 `run_check_scope`（`_review_notes_binding_problem`），
-    # 失配即按输入问题丢弃旧 notes，不阻断 Check。
+    # 双轴结论与 TDD 证据都必须绑定**本次交付内容**（2026-12-02 盲审 #4）：这里只核
+    # 字段形状；与当前锚点/内容摘要的比对在 `run_check_scope`（`_review_notes_binding_problem`），
+    # 失配即整份丢弃（TDD 证据也不能背书旧/别的对象）。
     content_digest = data.get("content_digest")
     if not isinstance(content_digest, str) or not content_digest.startswith("sha256:") or len(content_digest) != 71:
         return None, {"reason": "review notes must bind the delivery content (content_digest)",
@@ -2346,17 +2354,16 @@ def _parse_review_notes(path, light=False):
                       "check_anchor": check_anchor,
                       "hint": "用 `task-check --review-notes-draft` 取骨架（check_anchor 已预填），"
                               "按当前交付与规划填写结论后重跑"}
-    standard = data.get("standard")
-    requirement = data.get("requirement")
+    parsed = {
+        "tdd_evidence": data.get("tdd_evidence"),
+        "content_digest": content_digest,
+        "check_anchor": check_anchor,
+    }
     allowed = REVIEW_AXIS_CONCLUSIONS
-    # 轻量任务的双轴是**指引**（设计稿 §1.3）：只带 TDD 红绿证据的 notes 是合法输入。
-    # 缺轴按“未要求”处理；显式给了轴就必须是合法结论（不替 AI 猜）。
-    light_default = {"conclusion": "undecided", "basis": "light task: dual-axis not required"}
-    light_missing = False
 
     def _axis_placeholder(entry):
-        # 草稿里的 `TODO（pass|fail|undecided）` 是“未填”而不是非法结论；轻量任务按
-        # 未要求处理（否则按草稿只补 TDD 证据仍会被拒，2026-12-10 复核）。
+        # 草稿里的 `TODO（pass|fail|undecided）` 是“未填”而不是非法结论：按缺轴处理
+        # （否则按草稿只补 TDD 证据仍会被拒，2026-12-10 复核）。
         # 非对象**不是**“没填”而是畸形输入：走问题路径，不能被当作省略吞掉。
         if entry is None:
             return True
@@ -2365,46 +2372,47 @@ def _parse_review_notes(path, light=False):
         conclusion = entry.get("conclusion")
         return conclusion is None or str(conclusion).startswith("TODO")
 
-    if light:
-        if _axis_placeholder(standard):
-            standard = dict(light_default)
-            light_missing = True
-        if _axis_placeholder(requirement):
-            requirement = dict(light_default)
-            light_missing = True
-    # 任意 JSON 类型（数组/字符串/布尔）都必须变成可读的输入问题：旧写法对真值非字典
-    # 取 `.get()` 会抛 AttributeError，把公开入口打成 internal error（exit 70）。
-    if not isinstance(standard, dict) or standard.get("conclusion") not in allowed:
-        return None, {"reason": "standard axis conclusion missing or invalid",
-                      "conclusion": standard.get("conclusion") if isinstance(standard, dict) else None,
-                      "type": type(standard).__name__}
-    if not isinstance(requirement, dict) or requirement.get("conclusion") not in allowed:
-        return None, {"reason": "requirement axis conclusion missing or invalid",
-                      "conclusion": requirement.get("conclusion") if isinstance(requirement, dict) else None,
-                      "type": type(requirement).__name__}
-    # 依据必须是实际依据：空或骨架 TODO 占位都不算——占位不得随 pass 入档；
-    # 结论取 pass/fail/undecided 都合法（自审结论不阻断 Check，由 Check 按验证/验收判定）。
-    for axis, entry in (("standard", standard), ("requirement", requirement)):
+    axes = {}
+    missing_axes = False
+    problem = None
+    for axis, entry in (("standard", data.get("standard")),
+                        ("requirement", data.get("requirement"))):
+        if _axis_placeholder(entry):
+            missing_axes = True
+            continue
+        # 任意 JSON 类型（数组/字符串/布尔）都必须变成可读的输入问题：旧写法对真值非字典
+        # 取 `.get()` 会抛 AttributeError，把公开入口打成 internal error（exit 70）。
+        if not isinstance(entry, dict) or entry.get("conclusion") not in allowed:
+            if problem is None:
+                problem = {"reason": f"{axis} axis conclusion missing or invalid",
+                           "conclusion": entry.get("conclusion") if isinstance(entry, dict) else None,
+                           "type": type(entry).__name__}
+            continue
+        # 依据必须是实际依据：空或骨架 TODO 占位都不算——占位不得随 pass 入档；
+        # 结论取 pass/fail/undecided 都合法（自审结论不阻断 Check，由 Check 按验证/验收判定）。
         basis_problem = review_basis_problem(entry.get("basis"))
         if basis_problem == "missing":
-            return None, {"reason": f"{axis} axis lacks basis",
-                          "field": f"internal_review.{axis}",
-                          "hint": "在 review notes 的该轴补 basis（规范/契约/PRD 依据与核对结果）后重跑"}
+            if problem is None:
+                problem = {"reason": f"{axis} axis lacks basis",
+                           "field": f"internal_review.{axis}",
+                           "hint": "在 review notes 的该轴补 basis（规范/契约/PRD 依据与核对结果）后重跑"}
+            continue
         if basis_problem == "placeholder":
-            return None, {"reason": f"{axis} axis basis is still the skeleton placeholder",
-                          "field": f"internal_review.{axis}",
-                          "hint": "把骨架 TODO 换成实际依据；不写自审就省略 notes（轻量可缺轴）"}
-    parsed = {
-        "standard": standard,
-        "requirement": requirement,
-        "tdd_evidence": data.get("tdd_evidence"),
-        "content_digest": content_digest,
-        "check_anchor": check_anchor,
-    }
-    if light_missing:
-        # 没写双轴就不按双轴判失败；TDD 证据仍随 notes 进入定稿。
+            if problem is None:
+                problem = {"reason": f"{axis} axis basis is still the skeleton placeholder",
+                           "field": f"internal_review.{axis}",
+                           "hint": "把骨架 TODO 换成实际依据；不写自审就省略 notes（缺轴按未要求）"}
+            continue
+        axes[axis] = entry
+    if problem is not None:
+        # 轴字段问题只否决双轴结论；共同绑定有效的 TDD 证据仍进 Check 定稿。
         parsed["mode"] = "not_required"
-        parsed["complexity"] = "light"
+        parsed["notes_problem"] = problem
+        return parsed, problem
+    parsed.update(axes)
+    if missing_axes:
+        # 没写双轴就不按双轴判失败；缺轴按未要求，TDD 证据仍随 notes 进入定稿。
+        parsed["mode"] = "not_required"
     return parsed, None
 
 
@@ -2447,6 +2455,54 @@ def inline_self_review(text, anchor, content_digest):
         "check_anchor": anchor,
         "text": normalized,
     }
+
+
+def adopted_internal_review(check, *, current_anchor=None, require_current=False):
+    """已采用且绑定当前 Check 的双轴自审结论（只作可见事实，不参与判定）。
+
+    未采用/过期/形状错误/缺依据的 notes 只留在 `internal_review.notes_problem` 与
+    `review_notes_problem` 输入问题里，不从这里冒充有效结论；轻量任务缺轴也不补造轴。
+    `require_current` 时还要求当前锚点仍等于该 Check 的锚点（交付/规划/spec/配置变化后
+    未重检的旧结论不再作为当前事实展示）。
+    """
+    if not isinstance(check, dict):
+        return None
+    review = check.get("internal_review")
+    if not isinstance(review, dict) or review.get("notes_problem"):
+        return None
+    anchor = (check.get("anchor") or {}).get("check_anchor")
+    content = check.get("content_digest")
+    if not anchor or not content:
+        return None
+    if review.get("check_anchor") != anchor or review.get("content_digest") != content:
+        return None
+    if require_current and current_anchor != anchor:
+        return None
+    axes = {}
+    for axis in ("standard", "requirement"):
+        entry = review.get(axis)
+        if entry is None and review.get("mode") == "not_required":
+            continue
+        if not isinstance(entry, dict):
+            return None
+        conclusion = entry.get("conclusion")
+        if conclusion not in REVIEW_AXIS_CONCLUSIONS:
+            return None
+        if review_basis_problem(entry.get("basis")):
+            return None
+        axes[axis] = {"conclusion": conclusion,
+                      "basis": " ".join(str(entry.get("basis")).split())}
+    if not axes:
+        return None
+    result = {"check_id": check.get("id"),
+              "source": "inline" if review.get("mode") == "inline" else "notes",
+              **axes}
+    attention = [f"{axis}.{axes[axis]['conclusion']}"
+                 for axis in ("standard", "requirement")
+                 if axis in axes and axes[axis]["conclusion"] in ("fail", "undecided")]
+    if attention:
+        result["attention"] = attention
+    return result
 
 
 def _review_notes_digest(path):
@@ -2717,31 +2773,68 @@ def verification_run_commands(task):
     return found
 
 
-def tdd_scope(plan):
-    """TDD 红绿是否本次硬要求（唯一谓词，2026-11-28 终审 F3）：返回 `(required, applicability)`。
+def tdd_required_verification_groups(plan):
+    """逐条列出显式把 TDD 证据纳入必要验收的验收项验证 id 集合（唯一来源）。
 
-    适用性由已批准规划声明（未声明取 `code`）。三处消费（Check 定稿、归档门禁、draft 骨架）共用本函数，
-    不在各入口重复写 `plan.tdd and applicability == "code"`。
+    只有验收项显式声明 `requires_tdd_evidence: true` 才算必要验收；TDD 策略开关
+    （`plan.tdd`）只作规划/指引，不单独构成硬要求。每一项都要求可采信红绿证据覆盖
+    其引用的至少一个验证 id，不能把多条验收压成一个并集后任选其一。
+    """
+    groups = []
+    for item in (plan or {}).get("acceptance") or []:
+        if not isinstance(item, dict) or item.get("requires_tdd_evidence") is not True:
+            continue
+        ids = sorted({str(ref) for ref in item.get("verification_ids") or [] if str(ref)})
+        if ids:
+            groups.append(ids)
+    return groups
+
+
+def tdd_required_verification_ids(plan):
+    """所有必要验收共享的验证 id（草稿红候选/展示用；无共享则为空）。"""
+    groups = tdd_required_verification_groups(plan)
+    if not groups:
+        return []
+    common = set(groups[0])
+    for group in groups[1:]:
+        common &= set(group)
+    return sorted(common)
+
+
+def tdd_skeleton_verification_ids(plan, task=None):
+    """草稿骨架最少需要为哪些验证 id 生成 tdd_evidence 条目（贪心覆盖所有必要验收）。"""
+    remaining = [set(group) for group in tdd_required_verification_groups(plan)]
+    targets = []
+    while remaining:
+        first = remaining[0]
+        failed = _tdd_failed_candidates(task, plan, sorted(first)) if task else []
+        if failed:
+            chosen = failed[-1][1]
+        else:
+            counts = {vid: sum(1 for group in remaining if vid in group) for vid in first}
+            chosen = sorted(counts, key=lambda vid: (-counts[vid], vid))[0]
+        targets.append(chosen)
+        remaining = [group for group in remaining if chosen not in group]
+    return targets
+
+
+def tdd_scope(plan):
+    """TDD 红绿是否本次硬要求（唯一谓词）：返回 `(required, applicability)`。
+
+    `required` 只来自批准规划的显式必要验收声明（`acceptance[].requires_tdd_evidence`），
+    不由策略开关 `plan.tdd` 推导；适用性仍用于指引与事实投影。Check 定稿、归档门禁、
+    draft 骨架共用本函数。
     """
     applicability = (plan or {}).get("tdd_applicability") or "code"
-    # TDD 红绿只作可选指引：计划声明 tdd 时也不阻断 Check/归档。
-    return False, applicability
+    return bool(tdd_required_verification_groups(plan)), applicability
 
 
-def tdd_red_candidate(task, plan=None):
-    """机制已知道的红证据候选：返回"当前验证定义下"最近一条历史失败运行的 id。
-
-    红/绿引用的取值本来就是 `verification_id`，所以骨架不需要 AI 手填。但只按 id +
-    `failed` 选会踩一个坑：重规划可以保留 id 换命令，旧定义下的失败运行与本次新定义
-    的通过运行配不成对（`tdd_evidence_problem` 按 `verification_digest` 核这一点），
-    预填它等于让 AI 白跑一轮 Check。这里按**当前 plan 的验证定义摘要**筛候选；
-    哪条失败真正复现了目标行为，仍由 AI 判断。
-
-    找不到候选时返回 None，由骨架留 TODO 并给"先跑红"的出口。
-    """
+def _tdd_failed_candidates(task, plan=None, verification_ids=None):
     from . import fingerprint
 
     plan = plan or ((task or {}).get("plan") or {})
+    allowed_ids = ({str(item) for item in verification_ids if str(item)}
+                   if verification_ids is not None else None)
     referenced = _referenced_verification_ids(plan)
     current = {}
     for item in plan.get("verifications") or []:
@@ -2751,6 +2844,8 @@ def tdd_red_candidate(task, plan=None):
         # 必须运行的验证，`consume_at` 只决定声明/就绪的核对时点，不豁免执行
         # （2026-12-10 复核：可选未引用项跳过；start 时点的必需项**仍会产生本次绿运行**）。
         if not _must_run_verification(item, referenced):
+            continue
+        if allowed_ids is not None and str(item["id"]) not in allowed_ids:
             continue
         current[str(item["id"])] = fingerprint.verification_digest(item)
     history = [entry for entry in (task or {}).get("check_history") or [] if isinstance(entry, dict)]
@@ -2773,22 +2868,37 @@ def tdd_red_candidate(task, plan=None):
         stamp = str(command.get("ended_at") or command.get("started_at") or command.get("at") or "")
         failed.append((stamp, vid))
     if not failed:
-        return None
+        return []
     failed.sort()
-    return failed[-1][1]
+    return failed
 
 
-def tdd_evidence_problem(evidence, commands, history_commands=None):
+def tdd_red_candidate(task, plan=None, verification_ids=None):
+    """机制已知道的红证据候选：返回"当前验证定义下"最近一条历史失败运行的 id。
+
+    红/绿引用的取值本来就是 `verification_id`，所以骨架不需要 AI 手填。但只按 id +
+    `failed` 选会踩一个坑：重规划可以保留 id 换命令，旧定义下的失败运行与本次新定义
+    的通过运行配不成对（`tdd_evidence_problem` 按 `verification_digest` 核这一点），
+    预填它等于让 AI 白跑一轮 Check。这里按**当前 plan 的验证定义摘要**筛候选；
+    哪条失败真正复现了目标行为，仍由 AI 判断。
+
+    找不到候选时返回 None，由骨架留 TODO 并给"先跑红"的出口。
+    """
+    failed = _tdd_failed_candidates(task, plan, verification_ids)
+    return failed[-1][1] if failed else None
+
+
+def _tdd_entry_problem(entry, commands, history_commands=None):
     """TDD 证据结构核对（机制稿 §3.5）：五段齐全；红引用历史失败项、绿引用本次通过项，
     且两者覆盖**同一个验证项**（六轮复核 a.5：只核"一次失败 + 一次通过"能被两条无关命令拼凑）。"""
-    if not isinstance(evidence, dict):
-        return {"reason": "tdd_evidence must be an object"}
-    missing = [field for field in TDD_EVIDENCE_FIELDS if not str(evidence.get(field) or "").strip()]
+    if not isinstance(entry, dict):
+        return {"reason": "each tdd_evidence entry must be an object"}
+    missing = [field for field in TDD_EVIDENCE_FIELDS if not str(entry.get(field) or "").strip()]
     if missing:
         return {"missing": missing}
     # properties 的四个性质是 TDD 自检，不是"填个非空值"：骨架里的 TODO 原样提交必须被拒，
     # 并逐项核对键（2026-12-02 五轮审查 b-A1/C3）。
-    properties = evidence.get("properties")
+    properties = entry.get("properties")
     if isinstance(properties, dict):
         for key in TDD_PROPERTY_KEYS:
             value = str(properties.get(key) or "").strip()
@@ -2799,11 +2909,11 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
         return {"reason": "tdd_evidence.properties must be a non-placeholder object",
                 "expected": list(TDD_PROPERTY_KEYS)}
     for field in ("assertion", "red_reason"):
-        if str(evidence.get(field) or "").strip().upper().startswith("TODO"):
+        if str(entry.get(field) or "").strip().upper().startswith("TODO"):
             return {"reason": f"tdd_evidence.{field} is still the skeleton placeholder",
                     "exits": ["按骨架提示写实际的断言/失败原因"]}
-    red_ref = str(evidence.get("red_command_ref"))
-    green_ref = str(evidence.get("green_command_ref"))
+    red_ref = str(entry.get("red_command_ref"))
+    green_ref = str(entry.get("green_command_ref"))
     # 「不同运行」不是「引用串不同」：引用可以是 verification_id（同一验证项的两段运行
     # 本来就同名），红取自历史、绿取自本次，两个集合不相交即已保证是两段运行。
     current = _command_index(commands)
@@ -2864,6 +2974,127 @@ def tdd_evidence_problem(evidence, commands, history_commands=None):
                 "exits": ["同一验证先跑出失败（exit_code 非零）再跑出通过，保证红的结束早于绿的开始"]}
     return None
 
+
+
+
+def _tdd_entry_covered_ids(entry, current, history):
+    red_ref = str(entry.get("red_command_ref"))
+    green_ref = str(entry.get("green_command_ref"))
+    green = [item for item in current.get(green_ref) or []
+             if item.get("status") == "passed" and item.get("exit_code") is not None]
+    red = [item for item in history.get(red_ref) or []
+           if item.get("status") == "failed" and item.get("exit_code") is not None]
+    green_ids = {str(item.get("verification_id")) for item in green
+                 if item.get("verification_id")}
+    red_ids = {str(item.get("verification_id")) for item in red
+               if item.get("verification_id")}
+    return green_ids & red_ids
+
+
+def tdd_evidence_evaluation(evidence, commands, history_commands=None,
+                            required_verification_groups=None):
+    """逐条采信 TDD 证据并核对必要验收覆盖（Check 与归档门禁共用这一份判据）。
+
+    可选材料中不可采信的条目只记 rejected 事实、不写成有效证据；`blocking` 只由
+    必需验收是否被已采信条目覆盖决定（必需证据齐备时，附带无效/有效可选条目都不否决）。
+    """
+    groups = []
+    for group in required_verification_groups or []:
+        ids = sorted({str(item) for item in group if str(item)})
+        if ids:
+            groups.append(ids)
+    if evidence is None:
+        if groups:
+            problem = {
+                "reason": "tdd_evidence must be a non-empty array",
+                "required_verification_groups": groups,
+                "uncovered_acceptance_groups": groups,
+            }
+            return {"ok": False, "blocking": True, "adopted": [], "rejected": [],
+                    "covered_verification_ids": [], "uncovered_acceptance_groups": groups,
+                    "required_verification_groups": groups,
+                    "problem": problem, "status": "required_missing"}
+        return {"ok": True, "blocking": False, "adopted": [], "rejected": [],
+                "covered_verification_ids": [], "uncovered_acceptance_groups": [],
+                "required_verification_groups": [], "problem": None, "status": None}
+    if not isinstance(evidence, list):
+        problem = {"reason": "tdd_evidence must be an array of evidence objects",
+                   "type": type(evidence).__name__}
+        if groups:
+            problem.update(required_verification_groups=groups,
+                           uncovered_acceptance_groups=groups)
+            return {"ok": False, "blocking": True, "adopted": [], "rejected": [],
+                    "covered_verification_ids": [], "uncovered_acceptance_groups": groups,
+                    "required_verification_groups": groups,
+                    "problem": problem, "status": "untrusted"}
+        return {"ok": True, "blocking": False, "adopted": [], "rejected": [],
+                "covered_verification_ids": [], "uncovered_acceptance_groups": [],
+                "required_verification_groups": [], "problem": problem, "status": "untrusted"}
+    if not evidence:
+        problem = {"reason": "tdd_evidence must be a non-empty array"}
+        if groups:
+            problem.update(required_verification_groups=groups,
+                           uncovered_acceptance_groups=groups)
+            return {"ok": False, "blocking": True, "adopted": [], "rejected": [],
+                    "covered_verification_ids": [], "uncovered_acceptance_groups": groups,
+                    "required_verification_groups": groups,
+                    "problem": problem, "status": "untrusted"}
+        return {"ok": True, "blocking": False, "adopted": [], "rejected": [],
+                "covered_verification_ids": [], "uncovered_acceptance_groups": [],
+                "required_verification_groups": [], "problem": problem, "status": "untrusted"}
+    current = _command_index(commands)
+    history = _command_index(history_commands)
+    adopted = []
+    rejected = []
+    covered = set()
+    for index, entry in enumerate(evidence):
+        problem = _tdd_entry_problem(entry, commands, history_commands)
+        if problem:
+            rejected.append({"index": index, "problem": problem})
+            continue
+        adopted.append(entry)
+        covered |= _tdd_entry_covered_ids(entry, current, history)
+    uncovered = [group for group in groups if not (covered & set(group))]
+    blocking = bool(uncovered)
+    if blocking:
+        problem = {"reason": "tdd evidence does not cover every acceptance requiring it",
+                   "covered_verification_ids": sorted(covered),
+                   "required_verification_groups": groups,
+                   "uncovered_acceptance_groups": uncovered,
+                   "exits": ["为每条 requires_tdd_evidence 验收项提交覆盖其验证 id 的红绿证据条目"
+                             "（每条证据覆盖一个验证项，可提交多条）"]}
+        if rejected:
+            problem["rejected"] = rejected
+    elif rejected:
+        if len(rejected) == 1 and not adopted:
+            problem = dict(rejected[0]["problem"], index=rejected[0]["index"],
+                           rejected=rejected)
+        else:
+            problem = {"reason": "tdd evidence contains untrusted entries",
+                       "rejected": rejected, "adopted_count": len(adopted)}
+    else:
+        problem = None
+    if rejected and not adopted:
+        status = "untrusted"
+    elif blocking:
+        status = "uncovered"
+    elif rejected:
+        status = "partially_adopted"
+    else:
+        status = "adopted"
+    return {"ok": not blocking, "blocking": blocking, "adopted": adopted,
+            "rejected": rejected, "covered_verification_ids": sorted(covered),
+            "uncovered_acceptance_groups": uncovered,
+            "required_verification_groups": groups,
+            "problem": problem, "status": status}
+
+
+def tdd_evidence_problem(evidence, commands, history_commands=None,
+                         required_verification_groups=None):
+    """TDD 证据事实问题（未采信/覆盖不足）；是否阻断由调用方按 `blocking`/必需覆盖判定。"""
+    return tdd_evidence_evaluation(
+        evidence, commands, history_commands,
+        required_verification_groups=required_verification_groups)["problem"]
 
 def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=None,
                     self_review_text=None):
@@ -3307,18 +3538,24 @@ def run_check_scope(ctx, task, decisions, review_notes_path, exclusion_entries=N
                               "path": str(review_notes_path), "error": str(exc)}
             internal_review = {"mode": "not_required", "notes_problem": review_problem}
         else:
-            internal_review, review_problem = _parse_review_notes(
-                review_notes_path, light=(complexity == "light"))
-            if not review_problem:
-                # 形状合法还不够：必须绑定本次 Check 的锚点与交付内容，否则上一轮的 pass
-                # 会随新锚点写进新 Check（过期证据背书新内容）。
-                review_problem = _review_notes_binding_problem(internal_review, anchor, parts)
-            if review_problem:
+            parsed, parse_problem = _parse_review_notes(review_notes_path)
+            if parsed is None:
+                review_problem = parse_problem
                 internal_review = {"mode": "not_required", "notes_problem": review_problem}
             else:
-                # 只有被采用的 notes 才带运行期字节身份：未采用的输入之后再变化，
-                # 不能让本次验证白跑（与"可选输入不阻断"同型）。
-                review_notes_digest = notes_digest
+                # 形状合法还不够：必须绑定本次 Check 的锚点与交付内容，否则上一轮的 pass
+                # 会随新锚点写进新 Check（过期证据背书新内容）。共同绑定失配时整份 notes
+                # （含 tdd_evidence）都不采用；轴字段问题只作事实，保留绑定有效的 TDD 证据。
+                binding_problem = _review_notes_binding_problem(parsed, anchor, parts)
+                if binding_problem:
+                    review_problem = binding_problem
+                    internal_review = {"mode": "not_required", "notes_problem": review_problem}
+                else:
+                    # 被采用的输入（含仅 TDD 证据的 notes）带运行期字节身份：锁外执行期间
+                    # 被改即让本次结论失效。
+                    internal_review = parsed
+                    review_problem = parse_problem
+                    review_notes_digest = notes_digest
     elif self_review_text:
         internal_review = inline_self_review(self_review_text, anchor,
                                               (parts or {}).get("content_digest"))
@@ -4104,22 +4341,25 @@ def run_check_finish(ctx, task, state, commands):
     # 结论必须对应**本次交付内容**：notes 的内容摘要与本次 Check 的 content_digest 不一致
     # （修复后沿用旧文件）即拒，不能把旧结论写进新锚点（2026-12-02 盲审 #4）。
     tdd_evidence = (internal_review or {}).get("tdd_evidence")
-    # TDD 适用性由**已批准的规划声明**（`plan.tdd_applicability`，进 plan_version）：文档/调查类
-    # 对象按独立可观察验证（验收项的命令通过或人判）承担验收，不再强迫造红绿（task-flow 已承诺）。
-    # 谓词唯一实现：`tdd_scope`（Check/门禁/draft 共用）。
+    # TDD 证据是否必要验收只由批准规划的显式验收声明决定（`requires_tdd_evidence`）；
+    # 策略开关 `plan.tdd` 与适用性只作指引/事实。谓词唯一实现：`tdd_scope`。
     tdd_required, tdd_applicability = tdd_scope(plan)
+    tdd_required_ids = tdd_required_verification_ids(plan)
+    tdd_required_groups = tdd_required_verification_groups(plan)
     history_entries = list(task.get("check_history") or [])
     if task.get("check"):
         history_entries.append(task["check"])  # 本次即将被替换的旧检查同样是历史
     history_commands = [command for entry in history_entries for command in entry.get("commands") or []]
     # 单次验证运行（`task-check --run-verification`）也是历史运行：红证据不必来自整轮 Check
     history_commands.extend(verification_run_commands(task))
-    tdd_problem = None
-    # 红绿只作可选指引（`tdd_scope` 当前恒为 False）：**省略**证据不阻断；**提供了**就核形状，
-    # 否则畸形输入会被原样当成有效证据写进 check（复现：数组/缺段都曾静默通过）。
+    # 红绿证据逐条采信：必需验收只按“已采信条目是否覆盖每条必要验收”判定；可选材料中
+    # 不可采信的条目只记 rejected 事实，不否决已满足的必需验收。
+    tdd_eval = None
     if tdd_required or tdd_evidence is not None:
-        tdd_problem = tdd_evidence_problem(tdd_evidence, commands, history_commands)
-    tdd_ok = tdd_problem is None
+        tdd_eval = tdd_evidence_evaluation(
+            tdd_evidence, commands, history_commands,
+            required_verification_groups=tdd_required_groups if tdd_required else None)
+    tdd_problem = tdd_eval["problem"] if tdd_eval else None
 
     # R21：结束前重算完整范围核对（分类/外部变更/治理面），变化即不判 pass
     reclassified = scope.classify_candidates(ctx.root, task, receipts=_receipts(ctx))
@@ -4186,8 +4426,10 @@ def run_check_finish(ctx, task, state, commands):
                        or command.get("input_problems")]
     acceptance_failed = [item for item in acceptance_results if item["conclusion"] != "passed"]
     # 自审 notes 的结论（pass/fail/undecided）只作记录事实，**不进入通过判据**：
-    # Check 通过只看必要验证、验收与 TDD 证据（设计稿 §6.5）。
-    passed = (not failed_commands and not acceptance_failed and tdd_ok)
+    # Check 通过只看必要验证、验收与已批准规划要求的 TDD 证据（设计稿 §6.5）；
+    # 未要求 TDD 时，可选的 tdd_evidence 即使不可采信也不阻断。
+    passed = (not failed_commands and not acceptance_failed
+              and (tdd_eval["ok"] if tdd_required else True))
     check_id = f"{records.utc_now().strftime('%Y%m%d')}-{uuid.uuid4().hex}"
     check = {
         "id": check_id,
@@ -4201,7 +4443,7 @@ def run_check_finish(ctx, task, state, commands):
         "commands": commands,
         "acceptance_results": acceptance_results,
         "internal_review": internal_review,
-        "tdd_evidence": tdd_evidence,
+        "tdd_evidence": (tdd_eval["adopted"] if tdd_eval and tdd_eval["adopted"] else None),
         "tdd_applicability": tdd_applicability,
         "invalidation": None,
         "scope_check": dict(
@@ -4213,6 +4455,10 @@ def run_check_finish(ctx, task, state, commands):
         "spec_review": coverage,
         "governance": {"violations": governance_violations},
     }
+    if tdd_problem is not None:
+        # 未采信/不可核：原因与状态随记录落盘，不静默当成有效证据。
+        check["tdd_evidence_problem"] = tdd_problem
+        check["tdd_evidence_status"] = tdd_eval["status"]
     # 实例步骤产物的**被核字节**随 Check 固定：归档后的推进/收尾拿不到 Check 现场，
     # 用这份摘要作比对基准，才不会把"归档后、推进前被替换"的版本当基准
     # （r3 后续审查 b.3）。
@@ -4238,6 +4484,10 @@ def run_check_finish(ctx, task, state, commands):
         "acceptance": acceptance_failed,
         "internal_review": review_problem,
         "tdd": tdd_problem,
+        "tdd_required": tdd_required,
+        "tdd_required_verification_ids": tdd_required_ids,
+        "tdd_required_verification_groups": tdd_required_groups,
+        "tdd_evidence_status": check.get("tdd_evidence_status"),
         "object_paths": object_paths(ctx, task),
         # vendor_dirty 消费点（2026-11-21 批C）：结束前重分类的 v 桶如实上抛——
         # task-check facts 与归档收尾都能看到，人据此确认归属（回源仓库立项），不阻断。

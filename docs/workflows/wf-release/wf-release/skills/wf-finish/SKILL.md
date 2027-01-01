@@ -45,7 +45,7 @@ user-invoked: true
 0. **收工发起不等于对尚未展示的草稿的授权**：`/wf-finish` 是人把收工决定交给你这一步；先按下一步
    生成草稿并把 `facts.summary` 原样呈现给人。人看过并明确确认这份草稿后，`archive` 要的
    同一份草稿直接复用（`--quote`/`--source` 为可选来源留痕；人确认后不重复确认，也不重出草稿）。
-1. **先跑 `archive --draft --out .wf/.runtime/drafts/<task-id>/finish.json`（草稿落点纪律见 `wf-continue`「证据文件纪律」：决定草稿按对象隔离、不入库），把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**实际提交路径**/开工前已存在路径/验证输入缺口/审查独立性提示/归档前缺项/spec 过期/未核实建议/记录 ignore。呈现时补上你要判的四件事结论与残余风险：
+1. **先跑 `archive --draft --out .wf/.runtime/drafts/<task-id>/finish.json`（草稿落点纪律见 `wf-continue`「证据文件纪律」：决定草稿按对象隔离、不入库），把 `facts.summary` 原样呈现给人**——这份草稿就是人确认的那一份，随后直接复用，不再重出。它已经按同一份 facts 列出 Check/复杂度/审查/知识/**已采信的自审结论（两轴 pass/fail/undecided 与 basis；仅当 Check 锚点仍与当前交付一致）**/**实际提交路径**/开工前已存在路径/验证输入缺口/审查独立性提示/归档前缺项/spec 过期/未核实建议/记录 ignore。呈现时补上你要判的四件事结论与残余风险：
    - 需要人判断的一句话：影响面、规模、缺口、未核实项（见上节四件事）；
    - `facts.summary` 没覆盖、但人必须知道的残余风险（例如 `deferred_suggestions` 的 round/slot/finding_id 清单与你的整体取舍建议；不必逐条写理由）。
    不要把 `facts` 重新抄一遍，也不要手工维护第二份清单；`facts.summary` 与原始 `facts` 同源，入口才是权威。

@@ -57,14 +57,14 @@
 - enforcement: `wflib/check.py::run_check_scope` / `run_check_execute` / `run_check_finish`（执行三段）＋ `wflib/gates.py::verify_step`（锚点核验）
 - 动作：固定步骤：范围核对 → 验证就绪 → 实际执行 → 写结果与指纹；双轴 notes 只作可选指引（`wf-code-review`）。
   验收项结论的来源按**是否挂验证 id** 分两档：挂了 `verification_ids` 的按这些验证的实际结果自动判（绿/红/输入缺失），**不需要直批**；只有空 `verification_ids` 的直接验收项才要人以 `--decision-draft`/`--decision` 给出结论（入口绑定人看过的交付摘要）；规划显式声明 `observation_allowed: true` 的项可用 `--decision` 的 `source=ai:observation` + `observation:{paths,digests}` 采纳 AI 可核观察，未声明仍只接受人签。可两段式：`--prepare` 只跑 argv 验证并存证（manual 项延后），`--finalize` 在**同一锚点/内容**下复用，不重跑；锚点/内容变即 `WF_CHECK_STALE`。已有成果用 `--reuse <文件>` 登记。notes 可选（复杂任务也不阻断）；验证结果是证据不是结论。
-- 事实面（不阻断，当步可见）：`verification_inputs.uncommitted` 列出**已声明**验证输入里未提交的部分——它们不一定随交付提交，别把这次绿当成交付提交可复现；确实依赖就把它纳入交付（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证。未声明的输入（导入模块、共享源码、被忽略 fixture）不在覆盖面，空列表不证明可独立复现。`verification_inputs.missing` 列出已声明却不在工作树的输入：对应必要验证按 `input_problems` 判未通过（脚本回退默认样本或跳过用例的 exit 0 不算通过）；其他独立验证可以继续。AI 直接看失败轨迹判断是否重复试同一假设，需要时 `task-retrospect`。
+- 事实面（不阻断，当步可见）：`verification_inputs.uncommitted` 列出**已声明**验证输入里未提交的部分——它们不一定随交付提交，别把这次绿当成交付提交可复现；确实依赖就把它纳入交付（批准触碰面 + 提交授权），或在没有它的条件下重跑相关验证。未声明的输入（导入模块、共享源码、被忽略 fixture）不在覆盖面，空列表不证明可独立复现。`verification_inputs.missing` 列出已声明却不在工作树的输入：对应必要验证按 `input_problems` 判未通过（脚本回退默认样本或跳过用例的 exit 0 不算通过）；其他独立验证可以继续。已采信且绑定当前 Check/当前交付（锚点仍一致）的双轴自审结论（含 `standard`/`requirement` 的 `fail`/`undecided` 与 basis）在成功 facts 的 `internal_review` 与 status/ready/gate/收工摘要展示，只作事实、不改变通过判据；未采用/过期/形状错误/缺依据的 notes 只在 `review_notes_problem`；双轴缺省按未要求、轴字段问题只作事实且保留绑定有效的 TDD 证据，共同锚点或内容摘要失配时整份 notes（含 TDD 证据）不采用。`tdd_evidence` 数组逐条采信，不可采信条目记 `tdd` 未采信事实（含 `rejected` 索引与原因）；验收项显式声明 `requires_tdd_evidence: true` 时按已采信条目逐项核覆盖，未覆盖仍阻断；必需验收已覆盖时附加的无效/有效可选条目不否决 Check。AI 直接看失败轨迹判断是否重复试同一假设，需要时 `task-retrospect`。
 - 出口：范围越界 `WF_SCOPE_VIOLATION`；检查失败 `WF_CHECK_FAILED`；对象变化 `WF_CHECK_STALE`。
 
 ### task.tdd-verified [required · repeatable]
 
-- 时点：任意（TDD 红绿只作指引，不阻断普通任务）
-- enforcement: `wf-tdd` 原语；`tdd_scope` 当前恒不要求红绿证据
-- 动作：可选记录红→绿证据；文档/调查类任务按独立可观察验证承担验收。
+- 时点：归档前（before_archive）
+- enforcement: `wf-tdd` 原语；`tdd_scope`（批准规划的验收项显式 `requires_tdd_evidence: true` 时要求覆盖其验证 id 的红绿证据）
+- 动作：只有验收项显式声明 `requires_tdd_evidence: true` 时才要求可采信的红→绿证据（红绿需逐项覆盖每条此类验收项引用的验证 id 之一），未覆盖或无已采信证据阻断 Check 与归档；只选择 TDD 策略（`plan.tdd=true`）或未声明该验收要求时不强制，可选记录，写了仍核引用，不可采信只记未采信事实、不阻断。`tdd_evidence` 为数组，每条覆盖一个验证项，可提交多条覆盖多条必要验收；逐条采信，必需验收已覆盖时附带的无效/有效可选条目只作事实、不否决。文档/调查类任务按独立可观察验证承担验收。
 
 ### task.review-passed [required · repeatable]
 
