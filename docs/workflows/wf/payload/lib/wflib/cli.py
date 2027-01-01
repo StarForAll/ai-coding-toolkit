@@ -695,12 +695,15 @@ def cmd_status(ctx, args):
                     _prov_note = archive_provenance_note(ctx, task)
                     if _prov_note:
                         _short_next += _prov_note
+                    _short_review = tasks_mod.adopted_review_facts(ctx, task)
                     return ok(facts={"task": {"id": task_id, "title": task.get("title"),
                                               "status": task.get("status"), "phase": task.get("phase"),
                                               "complexity": plan.get("complexity"), "tdd": plan.get("tdd"),
                                               "directory": _task_directory_fact(ctx, task_id),
                                               "plan_version": tasks_mod.normalized_plan_version(task),
                                               **({"commit_violation": _short_violation} if _short_violation else {}),
+                                              **({"internal_review": _short_review}
+                                                 if _short_review else {}),
                                               **_short_check(ctx, task)},
                                      "repair_scope": short_scope,
                                      "startup": facts.get("startup") or [],
@@ -761,11 +764,14 @@ def cmd_status(ctx, args):
                     # 读的就是它（八轮审查 b-4：此前实例下缺 repair_scope）。
                     from . import review as review_mod
 
+                    _short_review = tasks_mod.adopted_review_facts(ctx, current_task)
                     facts["task"] = {"id": current_task_id, "title": current_task.get("title"),
                                      "status": current_task.get("status"),
                                      "phase": current_task.get("phase"),
                                      "directory": _task_directory_fact(ctx, current_task_id),
                                      "plan_version": tasks_mod.normalized_plan_version(current_task),
+                                     **({"internal_review": _short_review}
+                                        if _short_review else {}),
                                      **_short_check(ctx, current_task)}
                     facts["startup"] = tasks_mod.startup_check(ctx, current_task)
                     facts["repair_scope"] = _repair_view(
@@ -973,6 +979,11 @@ def _task_facts(ctx, task):
         # 不必回读定义或等归档预检才发现漏了（r3 后续审查 b.2）。
         "step_outputs": list(((task.get("execution") or {}).get("step") or {}).get("outputs") or []),
     }
+    _adopted_review = tasks_mod.adopted_review_facts(ctx, task)
+    if _adopted_review:
+        # 已采信且绑定当前 Check 的双轴自审结论：fail/undecided 必须在新会话/交接时可见，
+        # 不能只看到 Check pass（只展示事实，不改变通过判据）。
+        facts["internal_review"] = _adopted_review
     if pending_op:
         if pending_op.get("operation") == "spec.update":
             facts["pending_spec_update"] = pending_op
@@ -1903,6 +1914,9 @@ def cmd_ready(ctx, args):
                 entry["pending_operation"] = _pending_op
         if _commit_violation:
             entry["commit_violation"] = _commit_violation
+        _adopted_review = tasks_mod.adopted_review_facts(ctx, task)
+        if _adopted_review:
+            entry["internal_review"] = _adopted_review
         entries.append(entry)
     entries.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("id") or "")))
 
@@ -2539,12 +2553,12 @@ COMMAND_HELP = {
                             "--workspace-exclusion": "外来改动排除声明文件：数组元素 {choice: \"排除外来改动\", paths: [具体路径], by: \"human:<来源>\", at, quote, source: \"user-declared\", owner_task?, action?}（人确认不属于本任务；按记录时摘要绑定、内容一变即失效；`owner_task` 绑定他任务归属证据——该任务仍在进行且批准面覆盖时内容变化只作提示，`action: \"release\"` 撤回排除）"},
                    "example": "wf.py task-start --task \"<id>\" --json"},
     "task-check": {
-        "purpose": "按批准验证实际执行并写 check 结果（双轴内部审查 notes 可选、普通/复杂任务都不阻断；轻量任务也可内联一句或省略）",
-        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（可选，普通/复杂任务都不阻断；复杂/行为变更推荐写；推荐先 `--prepare` 取证再写，也可单段调用前写好；结论取 pass/fail/undecided、basis 必须由实施者写成实际依据（空或骨架 TODO 占位会被判输入问题、notes 不采用）；自审结论不阻断 Check，验证退出码/外部 review 报告不自动推导）。notes 的 `check_anchor`/`content_digest` 必须绑定本次 Check：交付/规划变化后旧 notes 会按输入问题丢弃（不阻断）；路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。TDD 开启且 `tdd_applicability=code` 时建议在同一文件顶层写 `tdd_evidence`（可选、不阻断 Check；写了才校验其形状，形状见 inputs；`--review-notes-draft` 骨架在适用时已含该块）",
+        "purpose": "按批准验证实际执行并写 check 结果（双轴内部审查 notes 可选、普通/复杂任务都不阻断；轻量任务也可内联一句或省略；成功 facts 展示已采信且锚点仍一致的双轴结论与 fail/undecided，只作事实、不改变通过判据）",
+        "args": {"--task": "任务 id（必填；对象只由命令行给出）", "--review-notes": "双轴内部审查结论 JSON（可选，普通/复杂任务都不阻断；复杂/行为变更推荐写；推荐先 `--prepare` 取证再写，也可单段调用前写好；结论取 pass/fail/undecided、basis 必须由实施者写成实际依据（空或骨架 TODO 占位会被判输入问题、双轴不采用，绑定有效的 tdd_evidence 仍读取）；双轴缺省按未要求，显式给了轴仍须合法结论；自审结论不阻断 Check，验证退出码/外部 review 报告不自动推导）。notes 的 `check_anchor`/`content_digest` 必须绑定本次 Check：交付/规划变化后旧 notes 会按输入问题丢弃（不阻断）；路径：绝对路径；裸文件名先草稿区、再任务目录、再 cwd；带目录的相对路径按 cwd（`.wf/` 前缀按项目根）。以 `--review-notes-draft --out` 回显的 `facts.path` 为准。批准规划的验收项显式声明 `requires_tdd_evidence: true` 时，`tdd_evidence` 必须是**数组**（每条元素形状见 inputs；每条覆盖一个验证项，可提交多条），逐项覆盖每条此类验收项验证 id 之一（未覆盖/无已采信证据会阻断 Check）；只选择 TDD 策略（`plan.tdd=true`）或未声明该验收要求时可选，写了仍核引用。数组逐条采信：不可采信条目记 `rejected` 事实、不写入 `check.tdd_evidence`；必需验收已由其他已采信条目覆盖时，附带的无效/有效可选条目不否决 Check（`--review-notes-draft` 骨架在规划要求时已含该数组）",
                  "--self-review": "轻量任务的内部双轴自评（可选；与 `--review-notes` 互斥，复杂任务不接受）：一句结论同时作为两轴 pass 的依据并绑定本次 Check 锚点；不写则记 `not_required` 事实，不阻断 Check",
-                 "--review-notes-draft": "只读生成双轴审查结论骨架（TDD 适用时含 `tdd_evidence` 块并回显 `tdd_required`；"
+                 "--review-notes-draft": "只读生成双轴审查结论骨架（验收项显式要求 TDD 证据时含 `tdd_evidence` 数组并回显 `tdd_required`/`tdd_required_verification_groups`；"
                                         "打印目标路径与 TODO；加 --out 可直接落盘；与 --workspace-exclusion 同用，"
-                                        "锚点按排除后的分类；不写 TDD 证据请把 `tdd_evidence` 占位块整块删除）",
+                                        "锚点按排除后的分类；未要求时不写证据可把 `tdd_evidence` 占位块整块删除）",
                  "--prepare": "两段式准备：只跑批准验证（argv）并保存证据（不要求 notes）；复杂任务推荐先执行它取得证据，再由实施者写双轴 notes 后 --finalize 复用，"
                               "同一锚点/内容下不重跑。复用只覆盖锚点已声明的输入/内容；未在 input_refs 声明的"
                               "fixture、测试配置或解释器环境变化不会被发现——先声明进验证输入，或变更后重新 --prepare",
@@ -2596,7 +2610,7 @@ COMMAND_HELP = {
                                       "standard": {"conclusion": "pass|fail|undecided", "basis": "实际依据（不得是 TODO 占位）"},
                                       "requirement": {"conclusion": "pass|fail|undecided", "basis": "实际依据（不得是 TODO 占位）"},
                                       "tdd_evidence": {
-                                          "assertion": "先红的断言（写了 `tdd_evidence` 时必填；机制不按 TDD 适用性要求该块）",
+                                          "assertion": "先红的断言（验收项显式 `requires_tdd_evidence: true` 时必填；未要求时可选）",
                                           "red_command_ref": "`--run-verification` 记录的失败运行所用验证 id",
                                           "red_reason": "为什么这次失败源于行为缺失（不是环境启动失败）",
                                           "green_command_ref": "同一验证 id 在本次 Check 中的通过运行",

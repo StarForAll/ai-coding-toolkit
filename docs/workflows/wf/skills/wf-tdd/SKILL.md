@@ -1,6 +1,6 @@
 ---
 name: wf-tdd
-description: 任务选择 TDD 时使用：针对真实行为取得红→绿证据（只作指引，不阻断普通任务）。
+description: 任务选择 TDD 时使用：针对真实行为取得红→绿证据（仅验收项显式要求时校验可采信证据；否则只作指引）。
 disable-model-invocation: false
 ---
 
@@ -10,7 +10,7 @@ disable-model-invocation: false
 
 **适用性怎么定**：Plan 机读块写可选 `tdd_applicability`（`code` 缺省 / `docs` / `investigation`），它随批准一起被人确认。
 取 `docs`/`investigation` 时机制不要求红绿，改要求该对象的每条验收项都有可消费证据（命令通过或人判决定）；
-取 `code` 时建议红绿；机制不阻断 Check/归档，只有写了 `tdd_evidence` 才校验其形状。**判"这个对象算不算代码"是你的判断**，写进块里由人批；机制只核声明与证据形状。
+**只有批准规划的验收项显式声明 `"requires_tdd_evidence": true`（且该验收项有非空 `verification_ids`）时，Check/归档才逐项要求可采信红绿证据并覆盖每条此类验收项引用验证 id 之一**（未覆盖/无已采信证据阻断）；数组逐条采信，必需验收已覆盖时附带的无效/有效可选条目不否决；只选择 TDD 策略（`plan.tdd=true`）或未声明该验收要求时不强制，可选写了仍核引用，不可采信只记未采信事实、不阻断。**判"这个对象算不算代码"是你的判断**，写进块里由人批；机制只核声明与证据形状。
 
 ## 做法
 
@@ -20,9 +20,9 @@ disable-model-invocation: false
    **不必为了留痕提前跑整轮 Check**。
 2. 最小实现使其通过；再补边界用例。
 3. 把证据写进 **review-notes 文件顶层**的 `tdd_evidence`（字段形状见 `wf help task-check` 的
-   `inputs.--review-notes.tdd_evidence`；`task-check --review-notes-draft` 在 TDD 适用时已含该块；
-   Check 会把它记入 `check.tdd_evidence`）。骨架里的 `tdd_evidence` 是占位块：不打算写证据就整块删除，
-   保留 TODO 会被判为畸形证据。`red_command_ref` 取那条失败运行的身份（验证 id），
+   `inputs.--review-notes.tdd_evidence`；`task-check --review-notes-draft` 在验收项要求时已含该块；
+   Check 只把已采信条目记入 `check.tdd_evidence`，未采信条目随 `tdd_evidence_problem`/`tdd_evidence_status` 记事实）。`tdd_evidence` 是**数组**（每条覆盖一个验证项，可提交多条）；骨架里的数组条目是占位块：未要求 TDD 且不打算写证据就整块删除；
+   验收项显式要求时缺失/保留 TODO 会按不可采信阻断 Check。`red_command_ref` 取那条失败运行的身份（验证 id），
    绿仍取**最终 Check** 里同一验证的通过运行。
 4. `properties` 逐项说明：可红、确定性、快速、可无人执行。
 

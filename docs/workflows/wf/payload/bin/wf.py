@@ -259,11 +259,27 @@ EXECUTOR_RECOVERY = (
 )
 
 
+PROJECT_CONFIG_DAMAGED_REASON = (
+    "project config is not a readable JSON object or is structurally damaged; "
+    "bootstrap falls back to host config / system python3")
+PROJECT_CONFIG_DAMAGED_WARNING = {
+    "area": "project_config",
+    "reason": PROJECT_CONFIG_DAMAGED_REASON,
+    "problem": PROJECT_CONFIG_DAMAGED_REASON,
+    "recovery": "repair --restore .wf/project-config.json --from <已核实的配置文件>",
+}
+
+
 def resolve_runtime_executor(root):
     """按项目配置 → 全局配置 → 系统 Python 的顺序选解释器；项目键直接信任但先核路径。
 
     项目 `python_executable` 必须是项目内绝对路径；选择后由 `main` 核可执行与版本，
     失效即明确报错，不静默换低优先级解释器。
+
+    项目配置不可解析（无效 JSON、非对象、重复键、非有限数等）或结构损坏（如
+    schema_version 不是整数 1）时，引导层不据此选解释器：按本机配置 → 系统 Python
+    的正常顺序启动运行期（机制稿 §8.2）。运行期会通过 config.load_project_config 报出
+    project_config 结构问题，依赖该配置的动作由运行期继续阻断。
     """
     host_path = os.path.realpath(global_config_path())
     if os.path.commonpath((root, host_path)) == root:
@@ -271,14 +287,17 @@ def resolve_runtime_executor(root):
                                     "WF_EXECUTOR_UNCONFIRMED")
     host_config = read_json(host_path)
     project_config = read_json(project_config_path(root))
+    warning = None
     if project_config is _INVALID_CONFIG:
-        return None, None, None, ("project config is not a readable JSON object",
-                                    "WF_EXECUTOR_UNCONFIRMED")
+        warning = dict(PROJECT_CONFIG_DAMAGED_WARNING)
+        project_config = None
+    elif isinstance(project_config, dict):
+        schema = project_config.get("schema_version")
+        if type(schema) is not int or schema != 1:
+            warning = dict(PROJECT_CONFIG_DAMAGED_WARNING)
+            project_config = None
     declared = isinstance(project_config, dict) and "python_executable" in project_config
     if declared:
-        if type(project_config.get("schema_version")) is not int or project_config.get("schema_version") != 1:
-            return None, None, None, ("project config schema_version is unsupported",
-                                        "WF_EXECUTOR_UNCONFIRMED")
         candidate, problem = candidate_path(root, project_config.get("python_executable"))
         if problem:
             return None, None, None, problem
@@ -305,7 +324,7 @@ def resolve_runtime_executor(root):
         if not selected:
             return None, None, None, ("system python3 missing and no local executor is configured",
                                         "WF_CAPABILITY_UNAVAILABLE")
-    return scope, selected, None, None
+    return scope, selected, warning, None
 
 def hold_project_read_lock(root, json_mode=False):
     """在加载 .wf/lib 前取得项目共享锁；维护替换期间不加载半旧资产。

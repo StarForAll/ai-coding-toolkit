@@ -44,7 +44,10 @@ class ReviewNotesDraftTest(unittest.TestCase):
 
     def test_light_draft_omits_axes_but_keeps_tdd(self):
         """轻量任务双轴可省：骨架不应塞 TODO 轴，只保留锚点与 TDD 证据。"""
-        self._write_plan({"tdd": True, "complexity": "light"})
+        self._write_plan({
+            "tdd": True, "complexity": "light",
+            "acceptance": [{"id": "a1", "requires_tdd_evidence": True,
+                            "verification_ids": ["v1"]}]})
         ctx = type("Ctx", (), {"root": str(self.root)})()
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
             payload = tasks.cmd_task_check(ctx, cli.Args(
@@ -54,23 +57,60 @@ class ReviewNotesDraftTest(unittest.TestCase):
         self.assertNotIn("requirement", draft)
         self.assertTrue(draft.get("tdd_evidence"))
 
-    def test_draft_includes_tdd_evidence_when_tdd_code(self):
-        """TDD 开启（applicability=code）时，骨架必须列出 Check 真正读取的 `tdd_evidence`。
+    def test_draft_includes_tdd_evidence_when_acceptance_requires(self):
+        """验收项显式要求 TDD 证据时，骨架必须列出 Check 真正读取的 `tdd_evidence`。
 
         2026-11-28 独立复审 F1.1/F3.4：字段只存在于消费方（`_parse_review_notes`），
         help inputs 与骨架都没有它 —— "按骨架填"永远过不了 Check。
         """
-        self._write_plan({"tdd": True})
+        self._write_plan({
+            "tdd": True,
+            "acceptance": [{"id": "a1", "requires_tdd_evidence": True,
+                            "verification_ids": ["v1"]}]})
         ctx = type("Ctx", (), {"root": str(self.root)})()
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
             payload = tasks.cmd_task_check(ctx, cli.Args(
                 ["--task", "t-20261123-1", "--review-notes-draft"]))
         draft = payload["facts"]["draft"]
-        self.assertFalse(payload["facts"]["tdd_required"])
-        evidence = draft.get("tdd_evidence") or {}
+        self.assertTrue(payload["facts"]["tdd_required"])
+        evidence_list = draft.get("tdd_evidence") or []
+        self.assertIsInstance(evidence_list, list)
+        evidence = evidence_list[0]
         # 形状由机制常量派生：骨架与消费方不再各写一份字面清单
         self.assertEqual(set(evidence), set(check.TDD_EVIDENCE_FIELDS))
         self.assertIn("tdd_evidence", payload["next"])
+        self.assertIn("阻断", payload["next"])
+        self.assertEqual(payload["facts"]["tdd_required_verification_ids"], ["v1"])
+
+    def test_policy_switch_alone_does_not_require_tdd_evidence(self):
+        """只选择 TDD 策略（plan.tdd=true）不构成必要验收，骨架不强制该块。"""
+        self._write_plan({"tdd": True})
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
+        self.assertFalse(payload["facts"]["tdd_required"])
+        self.assertNotIn("tdd_evidence", payload["facts"]["draft"])
+
+    def test_draft_creates_entry_per_independent_acceptance_group(self):
+        """两条独立必要验收引用不同验证时，骨架给出覆盖两组的 tdd_evidence 数组。"""
+        self._write_plan({
+            "tdd": False,
+            "acceptance": [
+                {"id": "a1", "requires_tdd_evidence": True, "verification_ids": ["v1"]},
+                {"id": "a2", "requires_tdd_evidence": True, "verification_ids": ["v2"]}],
+            "verifications": [
+                {"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
+                 "consume_at": "check", "required": True},
+                {"id": "v2", "invocation": {"kind": "argv", "argv": ["true"]},
+                 "consume_at": "check", "required": True}]})
+        ctx = type("Ctx", (), {"root": str(self.root)})()
+        with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
+            payload = tasks.cmd_task_check(ctx, cli.Args(
+                ["--task", "t-20261123-1", "--review-notes-draft"]))
+        entries = payload["facts"]["draft"]["tdd_evidence"]
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(payload["facts"]["tdd_skeleton_verification_ids"], ["v1", "v2"])
 
     def test_draft_omits_tdd_evidence_for_docs_applicability(self):
         self._write_plan({"tdd": True, "tdd_applicability": "docs"})
@@ -89,7 +129,9 @@ class ReviewNotesDraftTest(unittest.TestCase):
         """
         verification = {"id": "v1", "invocation": {"kind": "argv", "argv": ["true"]},
                         "consume_at": "check", "required": True}
-        self._write_plan({"tdd": True, "verifications": [verification]})
+        self._write_plan({"tdd": True, "verifications": [verification],
+                          "acceptance": [{"id": "a1", "requires_tdd_evidence": True,
+                                          "verification_ids": ["v1"]}]})
         task_dir = self.root / ".wf/tasks/t-20261123-1-alpha"
         record = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
         record["check_history"] = [{"id": "c-old", "commands": [
@@ -101,7 +143,7 @@ class ReviewNotesDraftTest(unittest.TestCase):
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
             payload = tasks.cmd_task_check(ctx, cli.Args(
                 ["--task", "t-20261123-1", "--review-notes-draft"]))
-        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        evidence = payload["facts"]["draft"]["tdd_evidence"][0]
         self.assertEqual(evidence["red_command_ref"], "v1")
         self.assertEqual(evidence["green_command_ref"], "v1")
         self.assertIn("预填", payload["next"])
@@ -116,7 +158,9 @@ class ReviewNotesDraftTest(unittest.TestCase):
                             "consume_at": "check", "required": True}
         new_verification = {"id": "v2", "invocation": {"kind": "argv", "argv": ["true"]},
                             "consume_at": "check", "required": True}
-        self._write_plan({"tdd": True, "verifications": [new_verification]})
+        self._write_plan({"tdd": True, "verifications": [new_verification],
+                          "acceptance": [{"id": "a1", "requires_tdd_evidence": True,
+                                          "verification_ids": ["v2"]}]})
         task_dir = self.root / ".wf/tasks/t-20261123-1-alpha"
         record = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
         record["check_history"] = [{"id": "c-old", "commands": [
@@ -128,7 +172,7 @@ class ReviewNotesDraftTest(unittest.TestCase):
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
             payload = tasks.cmd_task_check(ctx, cli.Args(
                 ["--task", "t-20261123-1", "--review-notes-draft"]))
-        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        evidence = payload["facts"]["draft"]["tdd_evidence"][0]
         self.assertTrue(str(evidence["red_command_ref"]).startswith("TODO"))
         self.assertIn("--run-verification", payload["next"])
 
@@ -147,7 +191,8 @@ class ReviewNotesDraftTest(unittest.TestCase):
               "consume_at": "start", "required": True}
         self._write_plan({"tdd": True, "verifications": [v1, v2, v3],
                           "acceptance": [{"id": "a1", "statement": "x",
-                                          "verification_ids": ["v1"]}]})
+                                          "verification_ids": ["v1", "v3"],
+                                          "requires_tdd_evidence": True}]})
         task_dir = self.root / ".wf/tasks/t-20261123-1-alpha"
         record = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
         record["check_history"] = [{"id": "c-old", "commands": [
@@ -165,7 +210,7 @@ class ReviewNotesDraftTest(unittest.TestCase):
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
             payload = tasks.cmd_task_check(ctx, cli.Args(
                 ["--task", "t-20261123-1", "--review-notes-draft"]))
-        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        evidence = payload["facts"]["draft"]["tdd_evidence"][0]
         # v2 可选且未被验收引用 → 跳过；v3 是 start 时点的**必需**项，Check 仍会执行 →
         # 它是最新的有效候选（不是 v1）。
         self.assertEqual(evidence["red_command_ref"], "v3")
@@ -175,12 +220,14 @@ class ReviewNotesDraftTest(unittest.TestCase):
         self._write_plan({"tdd": True,
                           "verifications": [{"id": "v1", "invocation": {"kind": "argv",
                                                                         "argv": ["true"]},
-                                             "consume_at": "check", "required": True}]})
+                                             "consume_at": "check", "required": True}],
+                          "acceptance": [{"id": "a1", "requires_tdd_evidence": True,
+                                          "verification_ids": ["v1"]}]})
         ctx = type("Ctx", (), {"root": str(self.root)})()
         with mock.patch.object(check, "current_anchor", return_value=_ANCHOR):
             payload = tasks.cmd_task_check(ctx, cli.Args(
                 ["--task", "t-20261123-1", "--review-notes-draft"]))
-        evidence = payload["facts"]["draft"]["tdd_evidence"]
+        evidence = payload["facts"]["draft"]["tdd_evidence"][0]
         self.assertTrue(str(evidence["red_command_ref"]).startswith("TODO"))
         self.assertIn("--run-verification", payload["next"])
 

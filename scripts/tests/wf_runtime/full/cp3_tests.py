@@ -202,8 +202,10 @@ rec("A9 越界项目建议只作提示", "WF_OK + executor warning", f"{(payload
 
 open(project_config, "w").write("{ broken json")
 rc, payload = status()
-rec("A9 项目配置损坏不静默回退", "WF_EXECUTOR_UNCONFIRMED", f"{(payload or {}).get('code')} exit={rc}",
-    (payload or {}).get("code") == "WF_EXECUTOR_UNCONFIRMED" and rc == 1)
+rec("A9 项目配置损坏时只读诊断可达并指向修复", "WF_OK + project_config 诊断",
+    f"{(payload or {}).get('code')} exit={rc}",
+    (payload or {}).get("code") == "WF_OK" and rc == 0
+    and "repair --restore .wf/project-config.json" in json.dumps(payload, ensure_ascii=False))
 open(project_config, "w").write(backup)
 
 # ---------------- T5 / A16：固定分派表 ----------------

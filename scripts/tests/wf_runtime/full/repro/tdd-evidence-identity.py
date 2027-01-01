@@ -82,7 +82,7 @@ def _notes(project, root, name, evidence, sid):
     notes = {"standard": {"conclusion": "pass", "basis": "仅新增文件"},
              "requirement": {"conclusion": "pass", "basis": "a1 由 v1 覆盖"}}
     if evidence is not None:
-        notes["tdd_evidence"] = evidence
+        notes["tdd_evidence"] = evidence if isinstance(evidence, list) else [evidence]
     return H.write_notes(project, os.path.join(root, name), notes, sid=sid)
 
 

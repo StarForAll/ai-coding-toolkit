@@ -57,8 +57,12 @@ class ReviewNotesTest(unittest.TestCase):
                              "standard": {"conclusion": "pass"},
                              "requirement": {"conclusion": "pass"}})
         review, problem = check_mod._parse_review_notes(path)
-        self.assertIsNone(review)
+        self.assertIsNotNone(review)
         self.assertIn("lacks basis", problem["reason"])
+        self.assertEqual(review["mode"], "not_required")
+        self.assertEqual(review["notes_problem"], problem)
+        self.assertNotIn("standard", review)
+        self.assertNotIn("requirement", review)
         os.unlink(path)
 
     def test_pass_with_basis_is_accepted(self):
@@ -239,7 +243,7 @@ class ScopeParseTest(unittest.TestCase):
 
 
 class FinishValidationTest(unittest.TestCase):
-    def _finish(self, task, state, validate=None, acceptance_results=None):
+    def _finish(self, task, state, validate=None, acceptance_results=None, commands=None):
         ctx = mock.Mock(root="/tmp/x")
         ctx.rule_version.return_value = "sha256:" + "d" * 64
         patches = [
@@ -261,21 +265,256 @@ class FinishValidationTest(unittest.TestCase):
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
-        return check_mod.run_check_finish(ctx, task, state, [])
+        return check_mod.run_check_finish(ctx, task, state, commands or [])
 
-    def test_finish_checks_provided_tdd_evidence(self):
-        """提供 `tdd_evidence` 即核形状：畸形证据不得静默变成有效证据（复现：数组通过）。"""
+    def test_finish_optional_malformed_tdd_is_untrusted_fact(self):
+        """未要求 TDD 时，畸形 `tdd_evidence` 只记未采信事实，不并入 Check 的 passed。"""
         state = _state(internal_review={
             "standard": {"conclusion": "pass", "basis": "spec"},
             "requirement": {"conclusion": "pass", "basis": "prd"},
             "tdd_evidence": ["not-an-object"]})
         state["plan"] = {"verifications": []}
-        task = {"id": "t1", "plan": {"verifications": []}, "check_history": []}
-        with mock.patch.object(check_mod, "tdd_scope", return_value=(False, "code")):
-            check, code, facts = self._finish(task, state)
+        task = {"id": "t1", "plan": {"verifications": [], "tdd": False}, "check_history": []}
+        check, code, facts = self._finish(task, state, validate=[])
+        self.assertIsNone(code, facts)
+        self.assertEqual(check["result"], "pass")
+        self.assertIsNone(check["tdd_evidence"])
+        self.assertEqual(check["tdd_evidence_status"], "untrusted")
+        self.assertIn("must be an object",
+                      (check.get("tdd_evidence_problem") or {}).get("reason", ""))
+        self.assertIn("must be an object", (facts.get("tdd") or {}).get("reason", ""))
+
+    def test_finish_required_malformed_tdd_blocks(self):
+        """批准规划明确要求 TDD 时，不可采信的证据仍阻断 Check。"""
+        state = _state(internal_review={
+            "standard": {"conclusion": "pass", "basis": "spec"},
+            "requirement": {"conclusion": "pass", "basis": "prd"},
+            "tdd_evidence": ["not-an-object"]})
+        state["plan"] = {"verifications": []}
+        required_acceptance = [{"id": "a1", "requires_tdd_evidence": True,
+                                "verification_ids": ["v1"]}]
+        state["plan"] = {"verifications": [], "acceptance": required_acceptance}
+        task = {"id": "t1", "plan": {"verifications": [], "tdd": True,
+                                     "acceptance": required_acceptance},
+                "check_history": []}
+        check, code, facts = self._finish(task, state, validate=[])
         self.assertEqual(code, "WF_CHECK_FAILED")
         self.assertEqual(check["result"], "fail")
-        self.assertIn("must be an object", (facts.get("tdd") or {}).get("reason", ""))
+        self.assertIsNone(check["tdd_evidence"])
+        self.assertEqual(check["tdd_evidence_status"], "untrusted")
+
+    def test_policy_switch_alone_does_not_block_optional_malformed(self):
+        """只选择 TDD 策略（plan.tdd=true）不构成必要验收，畸形可选材料不阻断。"""
+        state = _state(internal_review={
+            "standard": {"conclusion": "pass", "basis": "spec"},
+            "requirement": {"conclusion": "pass", "basis": "prd"},
+            "tdd_evidence": ["not-an-object"]})
+        state["plan"] = {"verifications": [], "tdd": True}
+        task = {"id": "t1", "plan": {"verifications": [], "tdd": True}, "check_history": []}
+        check, code, facts = self._finish(task, state, validate=[])
+        self.assertIsNone(code, facts)
+        self.assertEqual(check["result"], "pass")
+        self.assertEqual(check["tdd_evidence_status"], "untrusted")
+
+    def test_required_tdd_evidence_must_cover_required_verification(self):
+        """必要验收要求 v1 的 TDD 证据时，覆盖其他验证 id 的材料仍不可采信。"""
+        acceptance = [{"id": "a1", "requires_tdd_evidence": True,
+                       "verification_ids": ["v1"]}]
+        evidence = {"assertion": "v2 红绿", "red_command_ref": "v2",
+                    "red_reason": "行为缺失", "green_command_ref": "v2",
+                    "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                   "可无人执行": "是"}}
+        state = _state(internal_review={
+            "standard": {"conclusion": "pass", "basis": "spec"},
+            "requirement": {"conclusion": "pass", "basis": "prd"},
+            "tdd_evidence": [evidence]})
+        state["plan"] = {"verifications": [], "acceptance": acceptance}
+        green = {"verification_id": "v2", "verification_digest": "sha256:" + "e" * 64,
+                 "status": "passed", "exit_code": 0,
+                 "started_at": "2026-01-02T00:00:00Z", "ended_at": "2026-01-02T00:00:01Z"}
+        red = {"verification_id": "v2", "verification_digest": "sha256:" + "e" * 64,
+               "status": "failed", "exit_code": 1,
+               "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:00:01Z"}
+        task = {"id": "t1", "plan": {"verifications": [], "acceptance": acceptance},
+                "check_history": [], "execution": {"verification_runs": [red]}}
+        check, code, facts = self._finish(task, state, validate=[], commands=[green])
+        self.assertEqual(code, "WF_CHECK_FAILED")
+        self.assertIn("does not cover every acceptance",
+                      (facts.get("tdd") or {}).get("reason", ""))
+        self.assertEqual((facts.get("tdd") or {}).get("uncovered_acceptance_groups"),
+                         [["v1"]])
+
+    def test_required_tdd_evidence_must_cover_every_acceptance_group(self):
+        """两条独立必要验收各引用不同验证：只覆盖一条被拒，两组证据齐备则通过。"""
+        acceptance = [
+            {"id": "a1", "requires_tdd_evidence": True, "verification_ids": ["v1"]},
+            {"id": "a2", "requires_tdd_evidence": True, "verification_ids": ["v2"]}]
+        evidence_v1 = {"assertion": "v1 红绿", "red_command_ref": "v1",
+                       "red_reason": "行为缺失", "green_command_ref": "v1",
+                       "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                      "可无人执行": "是"}}
+        evidence_v2 = {"assertion": "v2 红绿", "red_command_ref": "v2",
+                       "red_reason": "行为缺失", "green_command_ref": "v2",
+                       "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                      "可无人执行": "是"}}
+        green1 = {"verification_id": "v1", "verification_digest": "sha256:" + "e" * 64,
+                  "status": "passed", "exit_code": 0,
+                  "started_at": "2026-01-02T00:00:00Z", "ended_at": "2026-01-02T00:00:01Z"}
+        green2 = {"verification_id": "v2", "verification_digest": "sha256:" + "f" * 64,
+                  "status": "passed", "exit_code": 0,
+                  "started_at": "2026-01-02T00:00:00Z", "ended_at": "2026-01-02T00:00:01Z"}
+        red1 = {"verification_id": "v1", "verification_digest": "sha256:" + "e" * 64,
+                "status": "failed", "exit_code": 1,
+                "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:00:01Z"}
+        red2 = {"verification_id": "v2", "verification_digest": "sha256:" + "f" * 64,
+                "status": "failed", "exit_code": 1,
+                "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:00:01Z"}
+        task = {"id": "t1", "plan": {"verifications": [], "acceptance": acceptance},
+                "check_history": [], "execution": {"verification_runs": [red1, red2]}}
+
+        def run(entries):
+            state = _state(internal_review={
+                "standard": {"conclusion": "pass", "basis": "spec"},
+                "requirement": {"conclusion": "pass", "basis": "prd"},
+                "tdd_evidence": entries})
+            state["plan"] = {"verifications": [], "acceptance": acceptance}
+            return self._finish(task, state, validate=[],
+                                commands=[green1, green2])
+
+        check, code, facts = run([evidence_v1])
+        self.assertEqual(code, "WF_CHECK_FAILED")
+        self.assertEqual((facts.get("tdd") or {}).get("uncovered_acceptance_groups"),
+                         [["v2"]])
+        check, code, facts = run([evidence_v1, evidence_v2])
+        self.assertIsNone(code, facts)
+        self.assertEqual(check["result"], "pass")
+        self.assertEqual(len(check["tdd_evidence"]), 2)
+
+    def test_required_tdd_evidence_covers_two_acceptances_sharing_verification(self):
+        """两条必要验收共享同一验证 id 时，覆盖该 id 的一份红绿证据可完整通过。"""
+        acceptance = [
+            {"id": "a1", "requires_tdd_evidence": True, "verification_ids": ["v1"]},
+            {"id": "a2", "requires_tdd_evidence": True, "verification_ids": ["v1"]}]
+        evidence = {"assertion": "v1 红绿", "red_command_ref": "v1",
+                    "red_reason": "行为缺失", "green_command_ref": "v1",
+                    "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                   "可无人执行": "是"}}
+        state = _state(internal_review={
+            "standard": {"conclusion": "pass", "basis": "spec"},
+            "requirement": {"conclusion": "pass", "basis": "prd"},
+            "tdd_evidence": [evidence]})
+        state["plan"] = {"verifications": [], "acceptance": acceptance}
+        green = {"verification_id": "v1", "verification_digest": "sha256:" + "e" * 64,
+                 "status": "passed", "exit_code": 0,
+                 "started_at": "2026-01-02T00:00:00Z", "ended_at": "2026-01-02T00:00:01Z"}
+        red = {"verification_id": "v1", "verification_digest": "sha256:" + "e" * 64,
+               "status": "failed", "exit_code": 1,
+               "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:00:01Z"}
+        task = {"id": "t1", "plan": {"verifications": [], "acceptance": acceptance},
+                "check_history": [], "execution": {"verification_runs": [red]}}
+        check, code, facts = self._finish(task, state, validate=[], commands=[green])
+        self.assertIsNone(code, facts)
+        self.assertEqual(check["result"], "pass")
+
+    def test_required_evidence_covered_ignores_invalid_optional_entries(self):
+        """必需 v1 证据齐备时，附带无效/有效可选条目都不否决 Check。"""
+        acceptance = [{"id": "a1", "requires_tdd_evidence": True,
+                       "verification_ids": ["v1"]}]
+
+        def run(evidence, include_optional_red):
+            review = {"standard": {"conclusion": "pass", "basis": "spec"},
+                      "requirement": {"conclusion": "pass", "basis": "prd"}}
+            if evidence is not None:
+                review["tdd_evidence"] = evidence
+            state = _state(internal_review=review)
+            state["plan"] = {"verifications": [], "acceptance": acceptance}
+
+            def command(vid, digest, status, code, day):
+                return {"verification_id": vid, "verification_digest": "sha256:" + digest * 64,
+                        "status": status, "exit_code": code,
+                        "started_at": f"2026-01-0{day}T00:00:00Z",
+                        "ended_at": f"2026-01-0{day}T00:00:01Z"}
+
+            reds = [command("v1", "e", "failed", 1, 1)]
+            if include_optional_red:
+                reds.append(command("v2", "f", "failed", 1, 1))
+            greens = [command("v1", "e", "passed", 0, 2),
+                      command("v2", "f", "passed", 0, 2)]
+            task = {"id": "t1", "plan": {"verifications": [], "acceptance": acceptance},
+                    "check_history": [], "execution": {"verification_runs": reds}}
+            return self._finish(task, state, validate=[], commands=greens)
+
+        v1 = {"assertion": "v1 红绿", "red_command_ref": "v1", "red_reason": "行为缺失",
+              "green_command_ref": "v1",
+              "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
+        v2 = {"assertion": "v2 红绿", "red_command_ref": "v2", "red_reason": "行为缺失",
+              "green_command_ref": "v2",
+              "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
+
+        # 省略可选证据（只交必需 v1）：Check 通过，只采信 v1。
+        required_only = run([v1], False)
+        self.assertIsNone(required_only[1], required_only[2])
+        self.assertEqual(required_only[0]["result"], "pass")
+        self.assertEqual(required_only[0]["tdd_evidence"], [v1])
+        self.assertNotIn("tdd_evidence_status", required_only[0])
+
+        # 同一交付：附带缺历史红运行的可选 v2 证据，必需 v1 已覆盖 → 仍 pass。
+        invalid = run([v1, v2], False)
+        self.assertIsNone(invalid[1], invalid[2])
+        self.assertEqual(invalid[0]["result"], "pass")
+        self.assertEqual(invalid[0]["tdd_evidence"], [v1])
+        self.assertEqual(invalid[0]["tdd_evidence_status"], "partially_adopted")
+        rejected = (invalid[2].get("tdd") or {}).get("rejected") or []
+        self.assertEqual([item["index"] for item in rejected], [1])
+        self.assertIn("red run not found", rejected[0]["problem"].get("reason", ""))
+
+        # 附带有效可选 v2 证据：一并采信。
+        valid = run([v1, v2], True)
+        self.assertIsNone(valid[1], valid[2])
+        self.assertEqual(valid[0]["result"], "pass")
+        self.assertEqual(len(valid[0]["tdd_evidence"]), 2)
+        self.assertNotIn("tdd_evidence_status", valid[0])
+
+        # 必需 v1 缺可采信证据（只有可选 v2）：阻断并列出未覆盖组。
+        missing = run([v2], True)
+        self.assertEqual(missing[1], "WF_CHECK_FAILED")
+        self.assertEqual((missing[2].get("tdd") or {}).get("uncovered_acceptance_groups"),
+                         [["v1"]])
+
+    def test_optional_tdd_material_does_not_change_business_result(self):
+        """同一批通过证据下：省略/畸形/有效 TDD 材料得到同一业务结果（Check pass）。"""
+        def run(evidence):
+            review = {"standard": {"conclusion": "pass", "basis": "spec"},
+                      "requirement": {"conclusion": "pass", "basis": "prd"}}
+            if evidence is not None:
+                review["tdd_evidence"] = evidence
+            state = _state(internal_review=review)
+            state["plan"] = {"verifications": []}
+            green = {"verification_id": "v1", "verification_digest": "sha256:" + "e" * 64,
+                     "status": "passed", "exit_code": 0,
+                     "started_at": "2026-01-02T00:00:00Z", "ended_at": "2026-01-02T00:00:01Z"}
+            red = {"verification_id": "v1", "verification_digest": "sha256:" + "e" * 64,
+                   "status": "failed", "exit_code": 1,
+                   "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:00:01Z"}
+            task = {"id": "t1", "plan": {"verifications": [], "tdd": False},
+                    "check_history": [], "execution": {"verification_runs": [red]}}
+            return self._finish(task, state, validate=[], commands=[green])
+
+        valid = {"assertion": "先红后绿", "red_command_ref": "v1", "red_reason": "行为缺失",
+                 "green_command_ref": "v1",
+                 "properties": {"可红": "是", "确定性": "是", "快速": "是", "可无人执行": "是"}}
+        omitted = run(None)
+        malformed = run(["not-an-object"])
+        accepted = run([valid])
+        self.assertIsNone(omitted[1], omitted[2])
+        self.assertIsNone(malformed[1], malformed[2])
+        self.assertIsNone(accepted[1], accepted[2])
+        self.assertEqual(omitted[0]["result"], "pass")
+        self.assertEqual(malformed[0]["result"], "pass")
+        self.assertEqual(accepted[0]["result"], "pass")
+        self.assertIsNone(omitted[0]["tdd_evidence"])
+        self.assertIsNone(malformed[0]["tdd_evidence"])
+        self.assertIsNotNone(accepted[0]["tdd_evidence"])
 
     def test_finish_allows_omitted_tdd_evidence(self):
         """省略 `tdd_evidence` 不阻断：红绿只作可选指引。"""

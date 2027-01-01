@@ -353,10 +353,10 @@ class Project:
             raise RuntimeError(f"git {' '.join(args)} 失败：{done.stderr.strip()}")
         return done
 
-    def wf(self, *args, expect="pass", allow=(), cwd=None, timeout=DEFAULT_TIMEOUT):
+    def wf(self, *args, expect="pass", allow=(), cwd=None, timeout=DEFAULT_TIMEOUT, env=None):
         """调用公开 CLI（`--json` 恒开）。`expect` 是期望的 code 或 tier 档。"""
         argv = [SUT_PYTHON, self.wf_path(), *args, "--json"]
-        done = self.run_tool(argv, cwd=cwd, timeout=timeout)
+        done = self.run_tool(argv, cwd=cwd, timeout=timeout, env=env)
         payload = _parse_payload(done.stdout)
         result = Result(list(args), done.returncode, done.stdout, done.stderr, payload)
         self.calls.append(result)

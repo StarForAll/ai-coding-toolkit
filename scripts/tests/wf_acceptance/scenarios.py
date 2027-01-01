@@ -10732,6 +10732,11 @@ def damaged_project_config_recovery(env):
     project = _bootstrap_ready_project(env, "damaged-project-config")
     task = _start_buggy_task(project, {"from": "project", "path": "tests/test_calc.py"},
                              "验证配置损坏时的命令边界")
+    # 损坏配置前先备一个已批准但未开工的任务：损坏后 task-start 也须被配置判定阻断。
+    _pending_created, pending_task = _declared_input_task(
+        project, {"from": "project", "path": "tests/test_calc.py"},
+        "损坏配置前已批准但未开工")
+    H.approve(project, pending_task, quote="批准未开工任务方案")
     config_path = ".wf/project-config.json"
     config = Path(project.path(config_path))
     original = config.read_bytes()
@@ -10740,20 +10745,46 @@ def damaged_project_config_recovery(env):
     damaged = (b'{"schema_version":1,', b'null', b'\xff',
                b'{"schema_version":1,"schema_version":1}')
     restore = ("repair", "--restore", config_path, "--from", str(source))
+
+    def _assert_restore_exit(result, label):
+        facts = result.facts or {}
+        diagnostic = facts.get("project_config") or {}
+        texts = [result.next or "", diagnostic.get("recovery") or ""]
+        texts.extend(item for item in (facts.get("exits") or []) if isinstance(item, str))
+        joined = "\n".join(texts)
+        H.check("repair --restore .wf/project-config.json" in joined,
+                f"{label}：出口应指向 repair --restore .wf/project-config.json，"
+                f"实际 code={result.code} next={result.next!r} "
+                f"recovery={diagnostic.get('recovery')!r} exits={facts.get('exits')!r}")
+
     for content in damaged:
         config.write_bytes(content)
+        # 坏配置下只读视图与不依赖配置的动作仍可达：引导层不把它当执行器失效。
         for flags in (("status",), ("status", "--task", task, "--short"), ("inspect",)):
-            view = project.wf(*flags, expect="WF_EXECUTOR_UNCONFIRMED")
-            H.check("project-config.json" in (view.next or ""), " ".join(flags))
-        project.wf("task-new", "--title", "不能以损坏配置创建",
-                   expect="WF_EXECUTOR_UNCONFIRMED")
-        project.wf("gate", "--task", task, "--due", "before_check",
-                   expect="WF_EXECUTOR_UNCONFIRMED")
-        project.wf("ready", expect="WF_EXECUTOR_UNCONFIRMED")
-        project.wf("task-check", "--task", task, "--self-review", "配置损坏前置",
-                   expect="WF_EXECUTOR_UNCONFIRMED")
+            view = project.wf(*flags, expect="WF_OK")
+            _assert_restore_exit(view, " ".join(flags))
+        ready = project.wf("ready", expect="WF_OK")
+        _assert_restore_exit(ready, "ready")
+        ready_tasks = {item.get("id"): item for item in (ready.facts.get("tasks") or [])
+                       if isinstance(item, dict)}
+        H.check("WF_CAPABILITY_UNAVAILABLE" in (ready_tasks.get(task) or {}).get("blockers", []),
+                f"ready 应显示配置不可用阻断：{ready_tasks.get(task)!r}")
+        # 依赖配置的动作继续阻断，出口指向修复配置（不是旧的 WF_EXECUTOR_UNCONFIRMED）。
+        created = project.wf("task-new", "--title", "不能以损坏配置创建", expect=None)
+        H.check(created.code != "WF_OK", "损坏配置下 task-new 必须被阻断")
+        _assert_restore_exit(created, "task-new")
+        gate = project.wf("gate", "--task", task, "--due", "before_check", expect=None)
+        H.check(gate.code != "WF_OK", "损坏配置下 gate 必须被阻断")
+        _assert_restore_exit(gate, "gate")
+        checked = project.wf("task-check", "--task", task, "--self-review", "配置损坏前置",
+                             expect=None)
+        H.check(checked.code != "WF_OK", "损坏配置下 task-check 必须被阻断")
+        _assert_restore_exit(checked, "task-check")
+        started = project.wf("task-start", "--task", pending_task, expect=None)
+        H.check(started.code != "WF_OK", "损坏配置下 task-start 必须被阻断")
+        _assert_restore_exit(started, "task-start")
     project.wf("task-pause", "--task", task, "--reason", "暂停不消费项目配置",
-               expect="WF_EXECUTOR_UNCONFIRMED")
+               expect="WF_OK")
     source.write_bytes(damaged[-1])
     project.wf(*restore, expect="WF_RECORD_INVALID")
     source.write_bytes(original)
@@ -10778,7 +10809,7 @@ def damaged_project_config_recovery(env):
         ("rev-parse", "HEAD"), ("ls-files", "--stage"))), snapshot[:2], "恢复不创建提交、不修改暂存")
     project.wf("status")
     project.wf("task-new", "--title", "配置恢复后可创建")
-    return "损坏配置明确报错；独立 repair 可预览恢复并保留原文"
+    return "损坏配置下只读视图/暂停可达、依赖配置的动作阻断；独立 repair 可预览恢复并保留原文"
 
 
 def uninstall_keeps_lock(env):
@@ -16187,6 +16218,760 @@ def y15_parent_waits_child_clearance(env):
     return "Y15：父实例在子任务违规关闭提交完成前不冻结快照、不报完成，修正规则后可收口"
 
 
+def a4_internal_review_visibility(env):
+    """A4：已采信的双轴自审结论（含 fail/undecided）在交接可见面如实展示。"""
+    from pathlib import Path
+
+    project = _bootstrap_ready_project(env, "a4-review-visibility")
+    task_id = _readme_task(project, "A4 自审结论可见性")
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nA4 delivery line\n")
+
+    def notes_file(name, standard, requirement):
+        rel = f".wf/.runtime/drafts/{task_id}/{name}.json"
+        project.wf("task-check", "--task", task_id, "--review-notes-draft", "--out", rel)
+        path = Path(project.path(rel))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["standard"] = standard
+        data["requirement"] = requirement
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return rel
+
+    def status_review(flags):
+        view = project.wf("status", "--task", task_id, *flags)
+        task_view = view.fact("task") or {}
+        return task_view.get("internal_review") or {}
+
+    def ready_review():
+        ready = project.wf("ready")
+        entry = next((item for item in (ready.fact("tasks") or [])
+                      if isinstance(item, dict) and item.get("id") == task_id), {})
+        return entry.get("internal_review") or {}
+
+    # 1) 有效 requirement.fail notes：Check 按当前规则仍通过，但交接可见面必须展示失败事实。
+    fail_notes = notes_file(
+        "fail",
+        {"conclusion": "pass", "basis": "规范条款逐条核对通过"},
+        {"conclusion": "fail", "basis": "README 缺少兼容性说明"})
+    checked = project.wf("task-check", "--task", task_id, "--review-notes", fail_notes)
+    H.check(checked.fact("check"), "Check 已产生")
+    H.expect_equal(checked.fact("review_notes_problem"), None, "有效 notes 不得报输入问题")
+    reviewed = checked.fact("internal_review") or {}
+    H.expect_equal((reviewed.get("requirement") or {}).get("conclusion"), "fail",
+                   "task-check 成功 facts 展示 requirement.fail")
+    H.check("兼容性说明" in ((reviewed.get("requirement") or {}).get("basis") or ""),
+            "task-check 成功 facts 展示需求轴 basis")
+    H.expect_equal(project.wf("status", "--task", task_id, "--short")
+                   .fact("task").get("check_result"), "pass",
+                   "自审 fail 不改变 Check 通过判据")
+    H.expect_equal((status_review(()).get("requirement") or {}).get("conclusion"), "fail",
+                   "status 完整视图展示已采信 requirement.fail")
+    H.expect_equal((status_review(("--short",)).get("requirement") or {}).get("conclusion"),
+                   "fail", "status --short 展示已采信 requirement.fail")
+    H.expect_equal((ready_review().get("requirement") or {}).get("conclusion"), "fail",
+                   "ready 任务视图展示已采信 requirement.fail")
+    gate = project.wf("gate", "--task", task_id, "--due", "before_archive")
+    H.expect_equal((gate.fact("internal_review") or {}).get("requirement", {})
+                   .get("conclusion"), "fail", "gate 任务视图展示已采信 requirement.fail")
+    draft = project.wf("archive", "--task", task_id, "--draft")
+    summary = "\n".join(draft.fact("summary") or [])
+    H.check("requirement=fail" in summary and "README 缺少兼容性说明" in summary,
+            f"archive --draft 摘要必须展示 requirement.fail 与 basis：{summary[:800]}")
+
+    # 1b) Check 后改交付但尚未重检：旧自审结论不得继续作为当前事实投影。
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nA4 stale projection line\n")
+    short_after = project.wf("status", "--task", task_id, "--short").fact("task") or {}
+    H.check(short_after.get("check_result") == "pass"
+            and short_after.get("check") != "usable",
+            f"Check 后改交付应显示锚点漂移：{short_after}")
+    H.expect_equal(short_after.get("internal_review"), None,
+                   "Check 后改交付、未重检时 status --short 不投影旧自审")
+    H.expect_equal(status_review(()).get("requirement"), None,
+                   "Check 后改交付、未重检时 status 不投影旧自审")
+    H.expect_equal(ready_review().get("requirement"), None,
+                   "Check 后改交付、未重检时 ready 不投影旧自审")
+    stale_gate = project.wf("gate", "--task", task_id, "--due", "before_archive", expect=None)
+    H.expect_equal(stale_gate.fact("internal_review"), None,
+                   "Check 后改交付、未重检时 gate 不投影旧自审")
+    stale_draft = project.wf("archive", "--task", task_id, "--draft")
+    stale_summary = "\n".join(stale_draft.fact("summary") or [])
+    H.check("自审结论" not in stale_summary and "requirement=fail" not in stale_summary,
+            f"Check 后改交付、未重检时收工摘要不投影旧自审：{stale_summary[:800]}")
+
+    # 2) 修复需求并重检：新 pass 的 notes 取代旧失败事实。
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("兼容性说明：仅追加文档行，不影响调用方。\n")
+    pass_notes = notes_file(
+        "pass",
+        {"conclusion": "pass", "basis": "规范条款逐条核对通过"},
+        {"conclusion": "pass", "basis": "README 已补兼容性说明"})
+    rechecked = project.wf("task-check", "--task", task_id, "--review-notes", pass_notes)
+    H.expect_equal((rechecked.fact("internal_review") or {}).get("requirement", {})
+                   .get("conclusion"), "pass", "新 pass notes 展示 pass")
+    H.expect_equal((status_review(()).get("requirement") or {}).get("conclusion"), "pass",
+                   "新会话 status 不再显示旧失败")
+    H.expect_equal((ready_review().get("requirement") or {}).get("conclusion"), "pass",
+                   "ready 不再显示旧失败")
+    new_draft = project.wf("archive", "--task", task_id, "--draft")
+    new_summary = "\n".join(new_draft.fact("summary") or [])
+    H.check("requirement=fail" not in new_summary
+            and "README 缺少兼容性说明" not in new_summary,
+            f"新 pass 摘要不得残留旧失败：{new_summary[:800]}")
+
+    # 3) 有效 undecided 结论仍展示为事实，但 Check 仍通过。
+    undecided_notes = notes_file(
+        "undecided",
+        {"conclusion": "undecided", "basis": "规范边界仍需确认"},
+        {"conclusion": "pass", "basis": "README 已补兼容性说明"})
+    undecided = project.wf("task-check", "--task", task_id, "--review-notes", undecided_notes)
+    H.expect_equal((undecided.fact("internal_review") or {}).get("standard", {})
+                   .get("conclusion"), "undecided", "有效 undecided 作为事实展示")
+    H.expect_equal(project.wf("status", "--task", task_id, "--short")
+                   .fact("task").get("check_result"), "pass",
+                   "undecided 不改变 Check 通过判据")
+
+    # 4) 过期 notes（绑定旧交付）与畸形 notes 不得冒充有效结论。
+    stale = project.wf("task-check", "--task", task_id, "--review-notes", fail_notes)
+    H.expect_equal(stale.fact("internal_review"), None, "过期 notes 不冒充有效结论")
+    H.check((stale.fact("review_notes_problem") or {}).get("reason"),
+            "过期 notes 仍作为 review_notes_problem 输入问题")
+    H.expect_equal(project.wf("status", "--task", task_id, "--short")
+                   .fact("task").get("check_result"), "pass",
+                   "过期 notes 不阻断 Check")
+    malformed = notes_file(
+        "malformed",
+        {"conclusion": "pass", "basis": "TODO（依据）"},
+        {"conclusion": "pass", "basis": "README 已补兼容性说明"})
+    bad = project.wf("task-check", "--task", task_id, "--review-notes", malformed)
+    H.expect_equal(bad.fact("internal_review"), None, "畸形 notes 不冒充有效结论")
+    H.check("placeholder" in json.dumps(bad.fact("review_notes_problem") or {},
+                                        ensure_ascii=False),
+            "畸形 notes 作为 review_notes_problem 输入问题")
+    return "A4：已采信自审 fail/undecided 在 Check facts/status/ready/收工摘要可见；无效/过期 notes 不冒充有效结论"
+
+
+def a3_optional_tdd_evidence(env):
+    """A3：只选 TDD 策略不构成必要验收；验收项显式要求时缺失/畸形仍阻断。"""
+    from pathlib import Path
+
+    project = _bootstrap_ready_project(env, "a3-optional-tdd")
+    verification = {
+        "id": "v1",
+        "invocation": {"kind": "argv",
+                       "argv": ["python3", "-c",
+                                "import pathlib,sys; "
+                                "sys.exit(0 if 'READY' in "
+                                "pathlib.Path('README.md').read_text(encoding='utf-8') else 1)"]},
+        "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}
+    verification2 = {
+        "id": "v2",
+        "invocation": {"kind": "argv",
+                       "argv": ["python3", "-c",
+                                "import pathlib,sys; "
+                                "sys.exit(0 if 'READY2' in "
+                                "pathlib.Path('README.md').read_text(encoding='utf-8') else 1)"]},
+        "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}
+    verification3 = {
+        "id": "v3",
+        "invocation": {"kind": "argv", "argv": ["python3", "-c", "print('ok')"]},
+        "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}
+
+    def plan_block(mode):
+        a1 = {"id": "a1", "statement": "README 含 READY 标记",
+              "verification_ids": ["v1"]}
+        acceptance = [a1]
+        verifications = [verification]
+        if mode == "shared":
+            a1["requires_tdd_evidence"] = True
+            acceptance.append({"id": "a2", "statement": "同一 READY 行为也需必要证据",
+                               "verification_ids": ["v1"],
+                               "requires_tdd_evidence": True})
+        elif mode == "disjoint":
+            a1["requires_tdd_evidence"] = True
+            acceptance.append({"id": "a2", "statement": "第二条独立验收",
+                               "verification_ids": ["v2"],
+                               "requires_tdd_evidence": True})
+            verifications.append(verification2)
+        elif mode == "required_with_optionals":
+            # 只有 a1 显式要求红绿；v2/v3 是无 TDD 要求的业务验证。
+            a1["requires_tdd_evidence"] = True
+            acceptance.append({"id": "a2", "statement": "无 TDD 要求的第二项验收",
+                               "verification_ids": ["v2"]})
+            acceptance.append({"id": "a3", "statement": "无 TDD 要求的第三项验收",
+                               "verification_ids": ["v3"]})
+            verifications.extend([verification2, verification3])
+        return H.plan_block(["README.md"], acceptance, verifications)
+
+    def create_task(title, tdd=False, mode="none"):
+        created = project.wf("task-new", "--kind", "ordinary", "--title", title)
+        task_id = created.fact("task_id")
+        H.write_prd(project, created, H.prd(
+            title, "README 增加 READY 标记。", "- `README.md`", "追加一行标记。",
+            "不改业务代码。", plan_block(mode)))
+        rel = f".wf/.runtime/drafts/{task_id}/approve.json"
+        draft = project.wf("task-approve", "--task", task_id, "--draft", "--out", rel)
+        path = project.fill_draft(draft.fact("written") or rel, "批准方案")
+        if tdd:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data = [data]
+            data[0].setdefault("plan", {})["tdd"] = True
+            Path(path).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        approved = project.wf("task-approve", "--task", task_id, "--from-draft", path,
+                              "--quote", "批准方案", "--source", "human:tester")
+        H.check("task-start" in (approved.next or ""), f"批准后应指向 task-start：{approved.next}")
+        project.wf("task-start", "--task", task_id)
+        return task_id
+
+    def write_notes(task_id, name, tdd_evidence=None, drop_tdd=False):
+        rel = f".wf/.runtime/drafts/{task_id}/{name}.json"
+        project.wf("task-check", "--task", task_id, "--review-notes-draft", "--out", rel)
+        path = Path(project.path(rel))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["standard"] = {"conclusion": "pass", "basis": "规范核对通过"}
+        data["requirement"] = {"conclusion": "pass", "basis": "验收项已满足"}
+        if drop_tdd:
+            data.pop("tdd_evidence", None)
+        elif tdd_evidence is not None:
+            data["tdd_evidence"] = tdd_evidence
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return rel
+
+    def task_check_record(task_id):
+        view = project.wf("status", "--task", task_id)
+        directory = (view.fact("task") or {}).get("directory")
+        return json.loads(Path(project.path(directory, "task.json")).read_text(encoding="utf-8"))
+
+    valid_evidence = {"assertion": "README 无 READY 时验证失败",
+                      "red_command_ref": "v1", "red_reason": "行为缺失导致断言失败",
+                      "green_command_ref": "v1",
+                      "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                     "可无人执行": "是"}}
+    valid_evidence_v2 = {"assertion": "README 无 READY2 时验证失败",
+                         "red_command_ref": "v2", "red_reason": "行为缺失导致断言失败",
+                         "green_command_ref": "v2",
+                         "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                        "可无人执行": "是"}}
+
+    # 1) 只选择 TDD 策略（plan.tdd=true）不是必要验收：三态材料同一业务结果。
+    task_id = create_task("A3 只选 TDD 策略", tdd=True)
+    red = project.wf("task-check", "--task", task_id, "--run-verification", "v1")
+    H.expect_equal((red.fact("run") or {}).get("status"), "failed", "先制造红运行")
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nREADY\n")
+    omitted = project.wf("task-check", "--task", task_id, "--review-notes",
+                         write_notes(task_id, "omitted", drop_tdd=True))
+    H.expect_equal(omitted.fact("tdd"), None, "省略 TDD 证据无问题")
+    H.expect_equal(project.wf("status", "--task", task_id, "--short")
+                   .fact("task").get("check_result"), "pass", "省略时业务 Check 通过")
+    malformed = project.wf("task-check", "--task", task_id, "--review-notes",
+                           write_notes(task_id, "malformed", tdd_evidence=["not-an-object"]))
+    H.check((malformed.fact("tdd") or {}).get("reason"),
+            "畸形可选 TDD 材料只记未采信事实")
+    H.expect_equal(malformed.fact("tdd_evidence_status"), "untrusted", "记录未采信状态")
+    H.expect_equal(project.wf("status", "--task", task_id, "--short")
+                   .fact("task").get("check_result"), "pass", "畸形时业务 Check 仍通过")
+    accepted = project.wf("task-check", "--task", task_id, "--review-notes",
+                          write_notes(task_id, "valid", tdd_evidence=[valid_evidence]))
+    H.expect_equal(accepted.fact("tdd"), None, "有效可选 TDD 材料无问题")
+    H.expect_equal(project.wf("status", "--task", task_id, "--short")
+                   .fact("task").get("check_result"), "pass", "有效时业务 Check 通过")
+    H.check((task_check_record(task_id).get("check") or {}).get("tdd_evidence"),
+            "有效证据写入 check.tdd_evidence")
+
+    # 2) 两条验收项显式 requires_tdd_evidence（共享 v1）：逐项覆盖才通过；plan.tdd 关闭时
+    #    归档门禁也必须包含 task.tdd-verified 步骤。
+    required_id = create_task("A3 明确必要验收", tdd=False, mode="shared")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# README\n\n没有标记\n")
+    red2 = project.wf("task-check", "--task", required_id, "--run-verification", "v1")
+    H.expect_equal((red2.fact("run") or {}).get("status"), "failed", "要求 TDD 的红运行")
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nREADY\n")
+    missing = project.wf("task-check", "--task", required_id, "--review-notes",
+                         write_notes(required_id, "missing", drop_tdd=True),
+                         expect="WF_CHECK_FAILED")
+    H.check((missing.fact("tdd") or {}).get("reason"), "要求 TDD 时缺失证据阻断")
+    bad = project.wf("task-check", "--task", required_id, "--review-notes",
+                     write_notes(required_id, "bad", tdd_evidence=["not-an-object"]),
+                     expect="WF_CHECK_FAILED")
+    H.expect_equal(bad.fact("tdd_evidence_status"), "untrusted", "要求 TDD 时畸形记未采信")
+    good = project.wf("task-check", "--task", required_id, "--review-notes",
+                      write_notes(required_id, "good", tdd_evidence=[valid_evidence]))
+    H.expect_equal(project.wf("status", "--task", required_id, "--short")
+                   .fact("task").get("check_result"), "pass", "要求 TDD 时有效证据通过")
+    required_check = (task_check_record(required_id).get("check") or {})
+    H.expect_equal({item.get("acceptance_id"): item.get("conclusion")
+                    for item in required_check.get("acceptance_results") or []},
+                   {"a1": "passed", "a2": "passed"},
+                   "两条必要验收由同一 v1 证据完整覆盖")
+    gate = project.wf("gate", "--task", required_id, "--due", "before_archive")
+    H.check(any(item.get("id") == "task.tdd-verified"
+                for item in (gate.fact("steps") or []) if isinstance(item, dict)),
+            "验收项要求 TDD 证据时归档门禁必须包含 task.tdd-verified（不依赖 plan.tdd）")
+
+    # 3) 两条独立验收各引用不同验证：只提供其中一条的红绿证据不得替另一条背书。
+    disjoint_id = create_task("A3 两条独立验收", tdd=False, mode="disjoint")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# README\n\n没有标记\n")
+    red3 = project.wf("task-check", "--task", disjoint_id, "--run-verification", "v1")
+    H.expect_equal((red3.fact("run") or {}).get("status"), "failed", "独立验收的红运行")
+    red4 = project.wf("task-check", "--task", disjoint_id, "--run-verification", "v2")
+    H.expect_equal((red4.fact("run") or {}).get("status"), "failed", "第二条独立验收的红运行")
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nREADY\nREADY2\n")
+    partial = project.wf("task-check", "--task", disjoint_id, "--review-notes",
+                         write_notes(disjoint_id, "partial", tdd_evidence=[valid_evidence]),
+                         expect="WF_CHECK_FAILED")
+    H.check("does not cover every acceptance" in ((partial.fact("tdd") or {}).get("reason") or ""),
+            f"只覆盖一条必要验收必须阻断：{partial.fact('tdd')}")
+    H.expect_equal((partial.fact("tdd") or {}).get("uncovered_acceptance_groups"),
+                   [["v2"]], "逐项核对未覆盖的验收验证 id")
+    complete = project.wf(
+        "task-check", "--task", disjoint_id, "--review-notes",
+        write_notes(disjoint_id, "complete",
+                    tdd_evidence=[valid_evidence, valid_evidence_v2]))
+    complete_check = (task_check_record(disjoint_id).get("check") or {})
+    H.expect_equal(len(complete_check.get("tdd_evidence") or []), 2,
+                   "两条独立验收可提交两组红绿证据")
+    H.expect_equal({item.get("acceptance_id"): item.get("conclusion")
+                    for item in complete_check.get("acceptance_results") or []},
+                   {"a1": "passed", "a2": "passed"},
+                   "两组证据覆盖两条独立验收")
+    disjoint_gate = project.wf("gate", "--task", disjoint_id, "--due", "before_archive")
+    H.check(any(item.get("id") == "task.tdd-verified"
+                for item in (disjoint_gate.fact("steps") or []) if isinstance(item, dict)),
+            "两条独立验收的归档门禁包含 task.tdd-verified")
+    rel = f".wf/.runtime/drafts/{disjoint_id}/finish.json"
+    draft = project.wf("archive", "--task", disjoint_id, "--draft", "--out", rel)
+    decision = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    archived = project.wf("archive", "--task", disjoint_id, "--from-draft", decision,
+                          "--quote", "确认收工", "--source", "human:tester")
+    H.expect_equal(archived.code, "WF_OK", "两组红绿证据齐备后归档必须通过")
+    H.expect_equal((archived.facts.get("archive_persisted") or {}).get("persisted"), True,
+                   "两组红绿证据齐备后归档必须持久化")
+
+    # 4) 必需验收只要求 v1：v1 证据齐备时，省略/附带无效可选/附带有效可选材料都
+    #    不影响 Check、gate 与归档；v1 缺可采信证据仍阻断。
+    mixed_id = create_task("A3 必需与可选材料", tdd=False, mode="required_with_optionals")
+    with open(project.path("README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# README\n\n没有标记\n")
+    red5 = project.wf("task-check", "--task", mixed_id, "--run-verification", "v1")
+    H.expect_equal((red5.fact("run") or {}).get("status"), "failed",
+                   "混合场景 v1 红运行")
+    red6 = project.wf("task-check", "--task", mixed_id, "--run-verification", "v2")
+    H.expect_equal((red6.fact("run") or {}).get("status"), "failed",
+                   "混合场景 v2 红运行（v3 不跑红）")
+    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
+        handle.write("\nREADY\nREADY2\nMIXED\n")
+    only_optional = project.wf(
+        "task-check", "--task", mixed_id, "--review-notes",
+        write_notes(mixed_id, "only-optional", tdd_evidence=[valid_evidence_v2]),
+        expect="WF_CHECK_FAILED")
+    H.check("does not cover every acceptance"
+            in ((only_optional.fact("tdd") or {}).get("reason") or ""),
+            "必需验收 v1 缺可采信证据仍阻断")
+    H.expect_equal((only_optional.fact("tdd") or {}).get("uncovered_acceptance_groups"),
+                   [["v1"]], "阻断时列出未覆盖的必需验收组")
+
+    incomplete_v3 = {"assertion": "v3 未跑过红运行",
+                     "red_command_ref": "v3", "red_reason": "行为缺失",
+                     "green_command_ref": "v3",
+                     "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                    "可无人执行": "是"}}
+    required_only = project.wf(
+        "task-check", "--task", mixed_id, "--review-notes",
+        write_notes(mixed_id, "required-only", tdd_evidence=[valid_evidence]))
+    H.expect_equal(project.wf("status", "--task", mixed_id, "--short")
+                   .fact("task").get("check_result"), "pass",
+                   "只交必需 v1 证据时 Check 通过")
+    H.expect_equal(required_only.fact("tdd"), None, "省略可选材料无 TDD 问题")
+
+    with_invalid_optional = project.wf(
+        "task-check", "--task", mixed_id, "--review-notes",
+        write_notes(mixed_id, "invalid-optional",
+                    tdd_evidence=[valid_evidence, incomplete_v3]))
+    H.expect_equal(project.wf("status", "--task", mixed_id, "--short")
+                   .fact("task").get("check_result"), "pass",
+                   "必需 v1 齐备时附带无效可选证据不否决 Check")
+    mixed_problem = with_invalid_optional.fact("tdd") or {}
+    H.expect_equal(mixed_problem.get("adopted_count"), 1,
+                   "混合输入只采信有效条数")
+    H.expect_equal([item.get("index") for item in mixed_problem.get("rejected") or []],
+                   [1], "未采信可选条目记 rejected 索引")
+    mixed_check = (task_check_record(mixed_id).get("check") or {})
+    H.expect_equal(mixed_check.get("tdd_evidence"), [valid_evidence],
+                   "check.tdd_evidence 只含已采信条目")
+    H.expect_equal(mixed_check.get("tdd_evidence_status"), "partially_adopted",
+                   "混合输入记录部分采信状态")
+    mixed_gate = project.wf("gate", "--task", mixed_id, "--due", "before_archive")
+    mixed_step = next((item for item in (mixed_gate.fact("steps") or [])
+                       if isinstance(item, dict) and item.get("id") == "task.tdd-verified"),
+                      None)
+    H.check(mixed_step and mixed_step.get("status") == "satisfied",
+            f"必需验收已覆盖时归档门禁不受可选无效条目影响：{mixed_step}")
+    H.check(((mixed_step.get("facts") or {}).get("tdd_evidence_problem") or {}).get("rejected"),
+            "门禁 facts 保留未采信可选条目")
+
+    with_valid_optional = project.wf(
+        "task-check", "--task", mixed_id, "--review-notes",
+        write_notes(mixed_id, "valid-optional",
+                    tdd_evidence=[valid_evidence, valid_evidence_v2]))
+    H.expect_equal(project.wf("status", "--task", mixed_id, "--short")
+                   .fact("task").get("check_result"), "pass",
+                   "必需 v1 齐备时附带有效可选证据 Check 通过")
+    valid_check = (task_check_record(mixed_id).get("check") or {})
+    H.expect_equal(len(valid_check.get("tdd_evidence") or []), 2,
+                   "附带有效可选证据一并采信入 check.tdd_evidence")
+    H.expect_equal(with_valid_optional.fact("tdd"), None, "有效可选证据无 TDD 问题")
+    mixed_rel = f".wf/.runtime/drafts/{mixed_id}/finish.json"
+    mixed_draft = project.wf("archive", "--task", mixed_id, "--draft", "--out", mixed_rel)
+    mixed_decision = project.fill_draft(mixed_draft.fact("written") or mixed_rel, "确认收工")
+    mixed_archived = project.wf(
+        "archive", "--task", mixed_id, "--from-draft", mixed_decision,
+        "--quote", "确认收工", "--source", "human:tester")
+    H.expect_equal(mixed_archived.code, "WF_OK",
+                   "必需证据齐备且附带有效可选证据时归档通过")
+    H.expect_equal((mixed_archived.facts.get("archive_persisted") or {}).get("persisted"), True,
+                   "混合场景归档持久化")
+    return ("A3：只选策略不阻断；必要验收逐项核覆盖，独立证据齐备后 Check/gate/归档通过；"
+            "必需齐备时附带无效/有效可选材料不否决")
+
+
+def a3_complex_review_optional(env):
+    """A3/A4：复杂任务的双轴自审可选，不得丢弃绑定有效的必需 TDD 证据。"""
+    from pathlib import Path
+
+    project = _bootstrap_ready_project(env, "a3-complex-review-optional")
+    block = H.plan_block(
+        ["src/calc.py", "tests/test_calc.py"],
+        [{"id": "a1", "statement": "sub 返回两数之差且测试通过",
+          "verification_ids": ["v1"], "requires_tdd_evidence": True}],
+        [{"id": "v1",
+          "invocation": {"kind": "argv",
+                         "argv": ["python3", "-m", "unittest", "discover",
+                                  "-s", "tests", "-t", "."]},
+          "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}])
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "A3 复杂任务可选自审")
+    task_id = created.fact("task_id")
+    directory = H.task_dir(project, created)
+    H.write_prd(project, created, H.prd(
+        "A3 复杂任务可选自审", "在 src/calc.py 增加 sub 并补测试。",
+        "- `src/calc.py`\n- `tests/test_calc.py`", "新增纯函数 sub，并补测试用例。",
+        "不改 README、不改基线、不引入依赖。", block))
+    for name, text in (("design.md", DESIGN), ("implement.md", IMPLEMENT)):
+        with open(project.path(directory, name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+    approved = H.approve(project, task_id, quote="批准复杂分级与设计",
+                         extra_args=("--complexity", "complex"))
+    H.expect_equal(approved.fact("complexity"), "complex", "复杂任务分级")
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("tests", "test_calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(TEST_WITH_SUB)
+    red = project.wf("task-check", "--task", task_id, "--run-verification", "v1")
+    H.expect_equal((red.fact("run") or {}).get("status"), "failed", "复杂任务红运行")
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_WITH_SUB)
+
+    valid_evidence = {"assertion": "sub 未实现时 unittest 失败",
+                      "red_command_ref": "v1", "red_reason": "行为缺失导致验证失败",
+                      "green_command_ref": "v1",
+                      "properties": {"可红": "是", "确定性": "是", "快速": "是",
+                                     "可无人执行": "是"}}
+
+    def write_notes(name, *, standard="omit", requirement="omit", tdd="omit",
+                    wrong_anchor=False):
+        rel = f".wf/.runtime/drafts/{task_id}/{name}.json"
+        project.wf("task-check", "--task", task_id, "--review-notes-draft",
+                   "--out", rel, "--force")
+        path = Path(project.path(rel))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("standard", "requirement", "tdd_evidence"):
+            data.pop(key, None)
+        if standard == "valid":
+            data["standard"] = {"conclusion": "pass", "basis": "规范条款核对通过"}
+        elif standard == "invalid":
+            data["standard"] = {"conclusion": "pass", "basis": "TODO（依据）"}
+        if requirement == "valid":
+            data["requirement"] = {"conclusion": "pass", "basis": "验收 a1 已满足"}
+        if tdd == "valid":
+            data["tdd_evidence"] = [valid_evidence]
+        if wrong_anchor:
+            data["check_anchor"] = "sha256:" + "0" * 64
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return rel
+
+    def check_record():
+        view = project.wf("status", "--task", task_id)
+        target = (view.fact("task") or {}).get("directory")
+        return json.loads(Path(project.path(target, "task.json")).read_text(encoding="utf-8"))
+
+    missing = project.wf(
+        "task-check", "--task", task_id, "--review-notes",
+        write_notes("missing.json", standard="valid", requirement="valid"),
+        expect="WF_CHECK_FAILED")
+    H.expect_equal(missing.fact("tdd_evidence_status"), "required_missing",
+                   "复杂任务缺少必需 TDD 证据仍阻断")
+    anchor_mismatch = project.wf(
+        "task-check", "--task", task_id, "--review-notes",
+        write_notes("bad-anchor.json", standard="valid", requirement="valid",
+                    tdd="valid", wrong_anchor=True),
+        expect="WF_CHECK_FAILED")
+    mismatch_problem = (anchor_mismatch.fact("review_notes_problem")
+                        or anchor_mismatch.fact("internal_review") or {})
+    H.check("check anchor" in (mismatch_problem.get("reason") or ""),
+            f"共同锚点失配时 notes（含 TDD 证据）不采用：{anchor_mismatch.facts}")
+    H.expect_equal(anchor_mismatch.fact("tdd_evidence_status"), "required_missing",
+                   "共同锚点失配后必需 TDD 证据仍缺失并阻断")
+
+    omitted = project.wf("task-check", "--task", task_id, "--review-notes",
+                         write_notes("omit-axes.json", tdd="valid"))
+    H.expect_equal(omitted.position.get("phase"), "finish",
+                   "复杂任务省略双轴但 TDD 证据有效时 Check 通过")
+    H.expect_equal(omitted.fact("review_notes_problem"), None,
+                   "省略双轴不产生 review_notes_problem")
+    H.expect_equal(omitted.fact("internal_review"), None,
+                   "省略双轴不补造自审结论")
+    omitted_check = check_record().get("check") or {}
+    H.expect_equal((omitted_check.get("internal_review") or {}).get("mode"),
+                   "not_required", "省略双轴记录 not_required")
+    H.expect_equal(len(omitted_check.get("tdd_evidence") or []), 1,
+                   "省略双轴时必需 TDD 证据仍写入 Check")
+
+    valid = project.wf(
+        "task-check", "--task", task_id, "--review-notes",
+        write_notes("valid-axes.json", standard="valid", requirement="valid",
+                    tdd="valid"))
+    H.expect_equal(valid.position.get("phase"), "finish",
+                   "复杂任务填写有效双轴且 TDD 证据有效时 Check 通过")
+    H.expect_equal((valid.fact("internal_review") or {}).get("requirement", {})
+                   .get("conclusion"), "pass", "有效双轴结论仍作为事实展示")
+    H.expect_equal(len((check_record().get("check") or {}).get("tdd_evidence") or []), 1,
+                   "填写有效双轴时 TDD 证据一并保留")
+
+    bad_axis = project.wf(
+        "task-check", "--task", task_id, "--review-notes",
+        write_notes("bad-axis.json", standard="invalid", requirement="valid",
+                    tdd="valid"))
+    H.expect_equal(bad_axis.position.get("phase"), "finish",
+                   "轴字段有问题但 TDD 证据有效时 Check 不阻断")
+    H.check("placeholder"
+            in json.dumps(bad_axis.fact("review_notes_problem") or {},
+                          ensure_ascii=False),
+            f"轴字段问题仍作 review_notes_problem 事实：{bad_axis.facts}")
+    H.expect_equal(bad_axis.fact("internal_review"), None,
+                   "有问题的双轴不冒充已采信结论")
+    bad_check = check_record().get("check") or {}
+    H.expect_equal((bad_check.get("internal_review") or {}).get("mode"),
+                   "not_required", "轴问题记录 not_required")
+    H.expect_equal(len(bad_check.get("tdd_evidence") or []), 1,
+                   "轴字段问题不丢弃绑定有效的 TDD 证据")
+
+    gate = project.wf("gate", "--task", task_id, "--due", "before_archive", expect=None)
+    gate_steps = gate.fact("all") or gate.fact("steps") or []
+    review_step = next((item for item in gate_steps
+                        if isinstance(item, dict) and item.get("id") == "task.review-passed"),
+                       None)
+    H.check(review_step and review_step.get("status") == "missing",
+            f"复杂任务外部审查要求仍保留：{review_step}")
+    return "A3/A4：复杂任务双轴可选，省略/有效/轴问题均保留必需 TDD 证据；缺证据或锚点失配阻断，外部审查仍要求"
+
+
+def a1_commit_context(env):
+    """A1：提交保留真实符号分支、相对 include 签名配置与签名失败阻断语义。"""
+    from pathlib import Path
+
+    project = _bootstrap_ready_project(env, "a1-commit-context")
+    project.git("checkout", "-q", "-b", "feature-a1")
+    marker = Path(project.path(".git", "hook-branch"))
+    hook_body = (
+        "#!/bin/sh\n"
+        "branch=$(git symbolic-ref --short HEAD 2>/dev/null) || exit 1\n"
+        "[ \"$branch\" = 'feature-a1' ] || exit 1\n"
+        f"printf '%s\\n' \"$branch\" >> '{marker}'\n")
+    for name in ("pre-commit", "commit-msg"):
+        hook = Path(project.path(".git", "hooks", name))
+        hook.write_text(hook_body, encoding="utf-8")
+        os.chmod(hook, 0o755)
+    task_id, _prd, decision = _l01_task(project, "A1 分支感知提交",
+                                        CALC_OK + "\n# a1r-branch\n")
+    archived = project.wf("archive", "--task", task_id, "--from-draft", decision,
+                          "--quote", "确认收工", "--source", "human:tester")
+    H.expect_equal(archived.code, "WF_OK", "分支感知 hook 下归档应成功")
+    hook_branches = marker.read_text(encoding="utf-8").splitlines()
+    H.check(len(hook_branches) >= 2 and set(hook_branches) == {"feature-a1"},
+            f"pre-commit/commit-msg 必须看到真实符号分支：{hook_branches}")
+
+    gpg = Path(project.path(".git", "fake-gpg"))
+    signing = Path(project.path(".git", "signing.inc"))
+    gitdir = os.path.realpath(project.path(".git"))
+    with open(project.path(".git", "config"), "a", encoding="utf-8") as handle:
+        handle.write(f'[includeIf "gitdir:{gitdir}"]\n\tpath = signing.inc\n')
+
+    def configure_signing(exit_code):
+        if exit_code:
+            gpg.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        else:
+            gpg.write_text(
+                "#!/bin/sh\n"
+                "cat >/dev/null\n"
+                "cat <<'SIG'\n"
+                "-----BEGIN PGP SIGNATURE-----\n"
+                "\n"
+                "ZmFrZS1zaWduYXR1cmU=\n"
+                "-----END PGP SIGNATURE-----\n"
+                "SIG\n"
+                "printf '[GNUPG:] SIG_CREATED D 1 1 00 0 0 0\\n' >&2\n"
+                "exit 0\n", encoding="utf-8")
+        os.chmod(gpg, 0o755)
+        signing.write_text(
+            "[commit]\n\tgpgSign\n"
+            f"[gpg]\n\tprogram = {gpg}\n"
+            "[user]\n\tsigningKey = test-key\n", encoding="utf-8")
+
+    configure_signing(1)
+    task2, _prd2, decision2 = _l01_task(project, "A1 签名失败",
+                                        CALC_OK + "\n# a1r-sign\n")
+    before = project.git("rev-parse", "HEAD").stdout.strip()
+    failed = project.wf("archive", "--task", task2, "--from-draft", decision2,
+                        "--quote", "确认收工", "--source", "human:tester", expect=None)
+    H.check(failed.code != "WF_OK", "签名失败时归档不得报告成功")
+    H.expect_equal(project.git("rev-parse", "HEAD").stdout.strip(), before,
+                   "签名失败时真实 HEAD 不前移")
+    configure_signing(0)
+    done = project.wf("archive", "--task", task2, "--from-draft", decision2,
+                      "--quote", "确认收工", "--source", "human:tester")
+    H.expect_equal(done.code, "WF_OK", "签名成功时归档应完成")
+    record_commit = project.git("cat-file", "commit", "HEAD").stdout
+    business_commit = project.git("cat-file", "commit", "HEAD^").stdout
+    H.check("gpgsig" in record_commit and "ZmFrZS1zaWduYXR1cmU=" in record_commit,
+            "签名成功时记录段实际提交必须带 gpgsig")
+    H.check("gpgsig" in business_commit and "ZmFrZS1zaWduYXR1cmU=" in business_commit,
+            "签名成功时业务段实际提交必须带 gpgsig")
+
+    # GIT_CONFIG_GLOBAL 指定的本机配置也要按真实仓库上下文解析 includeIf。
+    env_project = _bootstrap_ready_project(env, "a1-commit-env-global")
+    env_gpg = Path(env_project.path(".git", "fake-gpg"))
+    env_gpg.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    os.chmod(env_gpg, 0o755)
+    env_signing = Path(env_project.path(".git", "signing.inc"))
+    env_signing.write_text(
+        "[commit]\n\tgpgSign = true\n"
+        f"[gpg]\n\tprogram = {env_gpg}\n"
+        "[user]\n\tsigningKey = test-key\n", encoding="utf-8")
+    env_gitdir = os.path.realpath(env_project.path(".git"))
+    custom_global = Path(env_project.path(".git", "custom-global.cfg"))
+    custom_global.write_text(
+        f'[includeIf "gitdir:{env_gitdir}"]\n\tpath = {env_signing}\n', encoding="utf-8")
+    task3, _prd3, decision3 = _l01_task(env_project, "A1 环境选定全局配置",
+                                        CALC_OK + "\n# a1r-env-global\n")
+    before3 = env_project.git("rev-parse", "HEAD").stdout.strip()
+    failed3 = env_project.wf(
+        "archive", "--task", task3, "--from-draft", decision3,
+        "--quote", "确认收工", "--source", "human:tester", expect=None,
+        env={"GIT_CONFIG_GLOBAL": str(custom_global)})
+    H.check(failed3.code != "WF_OK", "GIT_CONFIG_GLOBAL 指定配置下签名失败不得报告成功")
+    H.expect_equal(env_project.git("rev-parse", "HEAD").stdout.strip(), before3,
+                   "GIT_CONFIG_GLOBAL 指定配置下签名失败时真实 HEAD 不前移")
+
+    # 项目 hook 必须看到调用方选定的 Git 配置（与原生 git commit 同口径）。
+    hook_project = _bootstrap_ready_project(env, "a1-hook-env")
+    hook_project.git("config", "--unset", "user.email")
+    hook_project.git("config", "--unset", "user.name")
+    hook_global = Path(hook_project.path(".git", "hook-global.cfg"))
+    hook_global.write_text(
+        "[user]\n"
+        "\temail = hook@example.invalid\n"
+        "\tname = Hook Env\n"
+        "[wf]\n"
+        "\tpolicy = from-global\n", encoding="utf-8")
+    hook = Path(hook_project.path(".git", "hooks", "pre-commit"))
+    hook.write_text(
+        "#!/bin/sh\n"
+        "email=$(git config --get user.email) || { echo missing-git-email >&2; exit 1; }\n"
+        "policy=$(git config --get wf.policy) || { echo missing-git-policy >&2; exit 1; }\n"
+        "[ \"$email\" = hook@example.invalid ] || { echo wrong-git-email >&2; exit 1; }\n"
+        "[ \"$policy\" = from-global ] || { echo wrong-git-policy >&2; exit 1; }\n",
+        encoding="utf-8")
+    os.chmod(hook, 0o755)
+    hook_env = {"GIT_CONFIG_GLOBAL": str(hook_global)}
+
+    # 原生 Git 对照：同一配置与 hook 下普通提交成功，提交身份来自指定全局配置。
+    with open(hook_project.path("native.txt"), "w", encoding="utf-8") as handle:
+        handle.write("native hook env\n")
+    hook_project.git("add", "--", "native.txt")
+    native = hook_project.run_tool(
+        ["git", "commit", "-qm", "native hook env", "--", "native.txt"], env=hook_env)
+    H.expect_equal(native.returncode, 0, f"原生 git commit 在 hook 配置检查下应成功：{native.stderr}")
+    H.expect_equal(hook_project.git("log", "-1", "--format=%ae").stdout.strip(),
+                   "hook@example.invalid", "原生提交身份来自调用方选定的全局配置")
+
+    task4, _prd4, decision4 = _l01_task(hook_project, "A1 hook 配置继承",
+                                        CALC_OK + "\n# a1r-hook-env\n")
+    with open(hook_project.path("user-staged.txt"), "w", encoding="utf-8") as handle:
+        handle.write("user staged during hook\n")
+    hook_project.git("add", "--", "user-staged.txt")
+    before4 = hook_project.git("rev-parse", "HEAD").stdout.strip()
+    archived4 = hook_project.wf(
+        "archive", "--task", task4, "--from-draft", decision4,
+        "--quote", "确认收工", "--source", "human:tester", expect=None, env=hook_env)
+    H.expect_equal(archived4.code, "WF_OK",
+                   f"hook 可见调用方配置时归档应成功：{archived4.facts}")
+    H.check(hook_project.git("rev-parse", "HEAD").stdout.strip() != before4,
+            "归档成功时真实 HEAD 前移")
+    H.expect_equal(hook_project.git("log", "-2", "--format=%ae").stdout.splitlines(),
+                   ["hook@example.invalid", "hook@example.invalid"],
+                   "归档的业务段与记录段提交身份都与原生 Git 一致")
+    H.expect_equal(hook_project.git("reflog", "-2", "--format=%gn").stdout.splitlines(),
+                   ["Hook Env", "Hook Env"],
+                   "真实引用 CAS 更新沿用调用方配置身份")
+    H.expect_equal(hook_project.git("diff", "--cached", "--name-only").stdout.splitlines(),
+                   ["user-staged.txt"], "归档提交不吞掉用户独立暂存")
+    H.expect_equal(hook_project.git("show", ":user-staged.txt").stdout,
+                   "user staged during hook\n", "用户暂存内容保持原样")
+    return ("A1：保留真实分支/条件 include/无值布尔/环境全局配置与 hook 配置上下文；"
+            "签名失败阻断、成功带签名")
+
+
+def a4_run_gate_review(env):
+    """A4：`gate --run --due before_archive` 的当前任务视图复用同一自审投影。"""
+    from pathlib import Path
+
+    project = _bootstrap_ready_project(env, "a4-run-gate")
+    run_id = _create_run(project, "one-step", ONE_STEP_DEFINITION)
+    task_id, directory = _advance_to_task(project, run_id)
+    _step_prd(project, directory, "修复 add", "把 add 改成求和", ["src/calc.py"], [])
+    H.approve(project, task_id, draft_name=f"approve-{task_id}.json")
+    project.wf("task-start", "--task", task_id)
+    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
+        handle.write(CALC_OK + "\n# a4 run gate\n")
+    rel = f".wf/.runtime/drafts/{task_id}/fail.json"
+    project.wf("task-check", "--task", task_id, "--review-notes-draft", "--out", rel)
+    path = Path(project.path(rel))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["standard"] = {"conclusion": "pass", "basis": "规范核对通过"}
+    data["requirement"] = {"conclusion": "fail", "basis": "实例步骤需求未满足"}
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    checked = project.wf("task-check", "--task", task_id, "--review-notes", rel)
+    H.expect_equal((checked.fact("internal_review") or {}).get("requirement", {})
+                   .get("conclusion"), "fail", "实例任务 Check facts 展示 fail")
+    gate = project.wf("gate", "--run", run_id, "--due", "before_archive", expect=None)
+    H.expect_equal(((gate.fact("task_gate") or {}).get("internal_review") or {})
+                   .get("requirement", {}).get("conclusion"), "fail",
+                   "gate --run 的 task_gate 展示当前任务自审 fail")
+    H.expect_equal((gate.fact("internal_review") or {}).get("requirement", {})
+                   .get("conclusion"), "fail", "gate --run 顶层复用同一自审投影")
+    with open(project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("\n# stale review line\n")
+    stale = project.wf("gate", "--run", run_id, "--due", "before_archive", expect=None)
+    H.expect_equal(stale.fact("internal_review"), None,
+                   "锚点漂移时 gate --run 顶层不投影旧自审")
+    H.expect_equal((stale.fact("task_gate") or {}).get("internal_review"), None,
+                   "锚点漂移时 gate --run task_gate 不投影旧自审")
+    return "A4：gate --run 当前任务视图复用自审投影，锚点漂移同步隐藏"
+
+
 REGISTRY = [
     H.Scenario("R5A", "R5：归档决定绑定已展示内容", archive_binds_shown_content),
     H.Scenario("R5J", "R5：收工和放弃的提交授权绑定内容", stop_and_abandon_bind_shown_content),
@@ -16518,4 +17303,14 @@ REGISTRY = [
                y14_clearance_commit_rejected_not_complete),
     H.Scenario("Y15", "Y15：父实例等待子任务违规关闭提交，不冻结旧子记录快照",
                y15_parent_waits_child_clearance),
+    H.Scenario("A4R", "A4：已采信自审结论在交接可见面展示，无效 notes 不冒充有效结论",
+               a4_internal_review_visibility),
+    H.Scenario("A3R", "A3：只选策略不阻断；必要验收逐项覆盖，独立证据齐备通过",
+               a3_optional_tdd_evidence),
+    H.Scenario("A3C", "A3：复杂任务省略自审仍读必需 TDD 证据，外部审查仍要求",
+               a3_complex_review_optional),
+    H.Scenario("A1R", "A1：保留真实分支/条件 include/无值布尔/环境全局配置与 hook 配置；签名失败阻断、成功带签名",
+               a1_commit_context),
+    H.Scenario("A4G", "A4：gate --run 当前任务视图复用自审投影，锚点漂移隐藏",
+               a4_run_gate_review),
 ]

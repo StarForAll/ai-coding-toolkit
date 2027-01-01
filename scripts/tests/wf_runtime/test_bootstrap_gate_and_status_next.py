@@ -135,6 +135,13 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
                     "digests": {".wf/baseline.md": "sha256:" + "0" * 64,
                                 ".wf/project-config.json": "sha256:" + "0" * 64},
                     "approved_at": {".wf/baseline.md": "2026-12-23T00:00:00Z",
+                                    ".wf/project-config.json": "2026-12-23T00:00:00Z"}},
+                "full_approval": {
+                    "proposal_digest": "sha256:" + "0" * 64,
+                    "files": [".wf/baseline.md", ".wf/project-config.json"],
+                    "digests": {".wf/baseline.md": "sha256:" + "0" * 64,
+                                ".wf/project-config.json": "sha256:" + "0" * 64},
+                    "approved_at": {".wf/baseline.md": "2026-12-23T00:00:00Z",
                                     ".wf/project-config.json": "2026-12-23T00:00:00Z"}}})
             problem = tasks.bootstrap_prerequisite(root)
             self.assertIsNotNone(problem)
@@ -178,6 +185,29 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
             self.assertIn("have no human-approved baseline-apply covering both files",
                           problem["reason"])
 
+    def test_legacy_last_only_record_is_not_current_full_approval(self):
+        """旧形状（只有 last、缺 full_approval）不再被接受：需重新完整批准。"""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, ".wf"), exist_ok=True)
+            with open(os.path.join(root, ".wf", "project-config.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"schema_version": 1}\n')
+            with open(os.path.join(root, ".wf", "baseline.md"), "w", encoding="utf-8") as handle:
+                handle.write(BASELINE)
+            digests = self._digests(root)
+            approved_at = {".wf/baseline.md": "2026-12-23T00:00:00Z",
+                           ".wf/project-config.json": "2026-12-23T00:00:00Z"}
+            self._write_bootstrap_task(root, baseline_apply={
+                "at": "2026-12-23T00:00:00Z",
+                "files": [".wf/baseline.md", ".wf/project-config.json"],
+                "digests": digests, "approved_at": approved_at,
+                "last": {"proposal_digest": "sha256:" + "0" * 64,
+                         "files": [".wf/baseline.md", ".wf/project-config.json"],
+                         "digests": digests, "approved_at": approved_at}})
+            problem = tasks.bootstrap_prerequisite(root)
+            self.assertIsNotNone(problem)
+            self.assertIsNone(problem.get("full_approval_source"))
+            self.assertIn("baseline-apply", problem["reason"])
+
     def _write_approved_task(self, root, task_id, *, kind="bootstrap", digests=None,
                              archived=False):
         if archived:
@@ -197,6 +227,10 @@ class BootstrapPrerequisiteTest(unittest.TestCase):
                 "files": [".wf/baseline.md", ".wf/project-config.json"],
                 "digests": digests, "approved_at": approved_at,
                 "last": {
+                    "proposal_digest": "sha256:" + "0" * 64,
+                    "files": [".wf/baseline.md", ".wf/project-config.json"],
+                    "digests": digests, "approved_at": approved_at},
+                "full_approval": {
                     "proposal_digest": "sha256:" + "0" * 64,
                     "files": [".wf/baseline.md", ".wf/project-config.json"],
                     "digests": digests, "approved_at": approved_at}}
