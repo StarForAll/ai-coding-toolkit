@@ -118,29 +118,48 @@ rec("A5 spec-loaded 写 completed", "result=completed", f"{loaded[-1]['result'] 
 release(task1, gen1, sid)
 
 clean()
-# ---------------- T2 / A15：开工核 plan-q 覆盖 ----------------
+# ---------------- T2 / A15：plan-q 只作提问记录，不阻断开工（当前契约） ----------------
 sid = "sess-M2"
 task2, gen2, dir2, d2 = new_task("CP1 A15 plan-q", ["src/a15.txt"],
                                  [{"id": "v1", "invocation": {"kind": "argv", "argv": ["/usr/bin/python3", "-c", "print(1)"]},
                                    "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"}],
                                  [{"id": "a1", "statement": "文件存在", "verification_ids": ["v1"]}], sid,
                                  prd_extra="\n## 待决问题\n\nplan-q-1：是否按轻量处理？推荐答案：是。\n")
-# 批准时需先有答复
+# 批准时带上答复：当前契约下 plan-q 答复只是记录，不是批准/开工阻断
 rc, payload, out = wf(["task-approve", "--task", task2, "--decision",
                        decision_file(wfdrive.temp("cp1_a15_q.json"), [dec(f"approve plan {task2}", "approve", d2),
                                                              dec("plan-q-1：是否按轻量处理", "是", d2)]),
                        "--json"], {"complexity": "light",
                                    "downgrade": {"reason": "单文件", "evidence": "不碰治理面"}}, sid)
-rec("A15 批准（含答复）", "pass", (payload or {}).get("code"), rc == 0)
-# 构造：删掉 plan-q 答复
+approve_facts = (payload or {}).get("facts") or {}
+rec("A15 批准（含答复）", "pass 且 facts.plan_q 含 plan-q-1",
+    f"{(payload or {}).get('code')} plan_q={approve_facts.get('plan_q')}",
+    rc == 0 and "plan-q-1" in (approve_facts.get("plan_q") or []))
+# 构造：删掉 plan-q 答复，PRD 里的待决问题仍未答
 path2 = os.path.join(dir2, "task.json")
 record = json.load(open(path2))
 record["execution"]["human_decisions"] = [x for x in record["execution"]["human_decisions"]
                                          if "plan-q-1" not in str(x.get("subject", ""))]
 json.dump(record, open(path2, "w"), ensure_ascii=False)
+record = json.load(open(path2))
+still_answered = any("plan-q-1" in str(x.get("subject", ""))
+                     for x in (record.get("execution") or {}).get("human_decisions") or [])
+prd_text = open(os.path.join(dir2, "prd.md"), encoding="utf-8").read()
 rc, payload, out = start(task2, gen2, sid)
-rec("A15 开工核 plan-q 覆盖", "WF_SEMANTIC_DECISION", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION")
+record = json.load(open(path2))
+gate_rc, gate_payload, _gate_out = wf(["gate", "--task", task2, "--due", "before_execute", "--json"], {}, sid)
+gate_findings = ((gate_payload or {}).get("facts") or {}).get("steps") or []
+plan_step = next((item for item in gate_findings if item.get("id") == "task.plan-approved"), {})
+rec("A15 未答 plan-q 不阻断开工（当前契约）",
+    "WF_OK；记录进入 execute，未答 plan-q 只作事实",
+    f"{(payload or {}).get('code')} status={record.get('status')} phase={record.get('phase')} "
+    f"answered={still_answered} prd_has_plan_q={'plan-q-1' in prd_text} "
+    f"gate={(gate_payload or {}).get('code')} plan_step={plan_step.get('status')}",
+    (payload or {}).get("code") == "WF_OK"
+    and record.get("status") == "in_progress" and record.get("phase") == "execute"
+    and not still_answered and "plan-q-1" in prd_text
+    and (gate_payload or {}).get("code") == "WF_OK"
+    and plan_step.get("status") in ("completed", "satisfied"))
 release(task2, gen2, sid)
 
 clean()
@@ -296,29 +315,63 @@ approve(task9, d9, gen9, sid)
 open(os.path.join(F, "src/a23.txt"), "w").write("a23\n")
 open(os.path.join(F, "tests/a23.txt"), "w").write("a23\n")
 start(task9, gen9, sid)
-stop_dec = decision_file(wfdrive.temp("cp1_a23_stop.json"), [dec(f"stop {task9}", "abandon", d9)])
+# 当前契约：放弃决定必须结构化绑定 task；去向是带预览内容身份的
+# `{preview_digest, contents, changes}` 对象（原样取自公开 `--draft`，只填 action/reason）
+stop_dec = decision_file(wfdrive.temp("cp1_a23_stop.json"),
+                         [dec(f"stop {task9}", "abandon", d9, task=task9)])
+rc_draft, draft_payload, _draft_out = wf(["task-abandon", "--task", task9, "--draft", "--json"], {}, sid)
+draft_facts = (draft_payload or {}).get("facts") or {}
+disposition_draft = draft_facts.get("disposition_draft") or {}
+draft_paths = sorted(item.get("object") for item in disposition_draft.get("changes") or []
+                     if item.get("object"))
+draft_ok = ((draft_payload or {}).get("code") == "WF_OK"
+            and draft_paths == ["src/a23.txt", "tests/a23.txt"]
+            and bool(disposition_draft.get("preview_digest"))
+            and sorted(disposition_draft.get("contents") or {}) == ["src/a23.txt", "tests/a23.txt"])
 rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", stop_dec, "--json"],
                       {}, sid)
 facts = (payload or {}).get("facts", {})
-rec("A23 无 disposition 出预览", "WF_SEMANTIC_DECISION 且含 preview.uncommitted",
-    f"{(payload or {}).get('code')} uncommitted={len((facts.get('preview') or {}).get('uncommitted', []))}",
-    (payload or {}).get("code") == "WF_SEMANTIC_DECISION" and (facts.get("preview") or {}).get("uncommitted"))
-partial = {"changes": [{"object": "src/a23.txt", "decision_ref": AT, "reason": "保留现状"}], "targets": [], "pending": []}
-json.dump(partial, open(wfdrive.temp("cp1_a23_partial.json"), "w"), ensure_ascii=False)
+uncommitted = (facts.get("preview") or {}).get("uncommitted") or []
+rec("A23 无 disposition 出预览（--draft 带预览身份）",
+    "WF_SEMANTIC_DECISION 且 preview.uncommitted 覆盖两条路径；--draft 给出 preview_digest/contents/changes",
+    f"draft={(draft_payload or {}).get('code')} paths={draft_paths} "
+    f"contents={sorted(disposition_draft.get('contents') or {})} "
+    f"{(payload or {}).get('code')} uncommitted={uncommitted}",
+    draft_ok and (payload or {}).get("code") == "WF_SEMANTIC_DECISION"
+    and sorted(uncommitted) == ["src/a23.txt", "tests/a23.txt"])
+
+
+def abandon_disposition(keep, action="retain", reason="保留现状"):
+    """按公开草稿的形状构造去向对象：身份字段原样保留，只改 action/reason。"""
+    data = json.loads(json.dumps(disposition_draft))
+    changes = [item for item in data.get("changes") or [] if item.get("object") in set(keep)]
+    for item in changes:
+        item["action"] = action
+        item["reason"] = reason
+    data["changes"] = changes
+    return data
+
+
+partial = abandon_disposition(["src/a23.txt"])
+partial_path = wfdrive.temp("cp1_a23_partial.json")
+json.dump(partial, open(partial_path, "w"), ensure_ascii=False)
 rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", stop_dec,
-                       "--disposition", wfdrive.temp("cp1_a23_partial.json"), "--json"], {}, sid)
-rec("A23 去向未覆盖全部未提交路径", "WF_WORKSPACE_UNRESOLVED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED")
-full = {"changes": [{"object": "src/a23.txt", "decision_ref": AT, "reason": "保留现状"},
-                    {"object": "tests/a23.txt", "decision_ref": AT, "reason": "保留现状"}],
-        "targets": [], "pending": []}
-json.dump(full, open(wfdrive.temp("cp1_a23_full.json"), "w"), ensure_ascii=False)
-with_grant = decision_file(wfdrive.temp("cp1_a23_grant.json"),
-                           [dec(f"stop {task9}", "abandon", d9),
-                            dec(["src/a23.txt", "tests/a23.txt"], "commit", d9)])
-rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", with_grant,
-                       "--disposition", wfdrive.temp("cp1_a23_full.json"), "--json"], {}, sid)
-rec("A23 覆盖全部后异常归档", "pass", (payload or {}).get("code"), rc == 0)
+                       "--disposition", partial_path, "--json"], {}, sid)
+uncovered = ((payload or {}).get("facts") or {}).get("uncovered") or []
+rec("A23 去向未覆盖全部未提交路径", "WF_WORKSPACE_UNRESOLVED 且 uncovered 列出 tests/a23.txt",
+    f"{(payload or {}).get('code')} uncovered={uncovered}",
+    (payload or {}).get("code") == "WF_WORKSPACE_UNRESOLVED"
+    and uncovered == ["tests/a23.txt"])
+full = abandon_disposition(["src/a23.txt", "tests/a23.txt"])
+full_path = wfdrive.temp("cp1_a23_full.json")
+json.dump(full, open(full_path, "w"), ensure_ascii=False)
+rc, payload, out = wf(["task-abandon", "--task", task9, "--decision", stop_dec,
+                       "--disposition", full_path, "--json"], {}, sid)
+facts = (payload or {}).get("facts", {})
+rec("A23 覆盖全部后异常归档", "WF_OK 且 terminal=abnormal",
+    f"{(payload or {}).get('code')} terminal={facts.get('terminal')}",
+    rc == 0 and (payload or {}).get("code") == "WF_OK"
+    and facts.get("terminal") == "abnormal")
 
 json.dump(results, open(wfdrive.temp("cp1_results.json"), "w"), ensure_ascii=False, indent=2)
 print("saved", len(results), "cases;", sum(1 for r in results if r["pass"]), "passed")

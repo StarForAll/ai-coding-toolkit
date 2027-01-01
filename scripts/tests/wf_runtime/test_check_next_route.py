@@ -20,6 +20,24 @@ class CheckNextHintTest(unittest.TestCase):
         self.assertIn("finish", hint)
         self.assertNotIn("review-launch", hint)
 
+    def test_light_task_internal_review_fail_is_named_without_blocking(self):
+        check = {
+            "result": "pass",
+            "anchor": {"check_anchor": "A"},
+            "content_digest": "sha256:" + "a" * 64,
+            "internal_review": {
+                "check_anchor": "A",
+                "content_digest": "sha256:" + "a" * 64,
+                "standard": {"conclusion": "pass", "basis": "规范核对通过"},
+                "requirement": {"conclusion": "fail", "basis": "需求缺口"},
+            },
+        }
+        hint = tasks.check_next_hint({"plan": {"complexity": "light"}}, check)
+        self.assertIn("requirement", hint)
+        self.assertIn("fail", hint)
+        self.assertIn("不阻断 Check", hint)
+        self.assertIn("wf-finish", hint)
+
     def test_finish_hint_names_the_real_command(self):
         """终验主链实测（2026-11-28）：`next_` 只写「finish（wf-finish）」会被读成命令，
         照它跑 `wf help finish` 得到 unknown subcommand。收工是宿主 skill，归档命令是

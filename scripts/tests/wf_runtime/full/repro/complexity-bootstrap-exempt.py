@@ -49,10 +49,11 @@ def build(project, root, kind, title, block, plan=None):
                  sid=SID, inputs={"generation": H.generation(project)})
 
 
-def fresh(inject):
+def fresh(inject, *, ensure_config=True):
     root, _lib, _payload = H.stage()
     project = H.deploy(root)
-    H.ensure_project_config(project)
+    if ensure_config:
+        H.ensure_project_config(project)
     if inject:
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"), FROM, TO)
     return root, project
@@ -63,7 +64,9 @@ def check():
     problems = []
 
     # ① initialize：触碰基线/配置/spec（且无既有基线）→ 不应被机械条件判复杂
-    root, project = fresh(inject)
+    # 该场景的前提就是“还没有基线”：ensure_project_config 会先建出空治理面基线，
+    # 那会让取消豁免的注入也看不到 governance-unavailable（red 失效）。
+    root, project = fresh(inject, ensure_config=False)
     rc, payload = build(project, root, "initialize", "初始化基线", BLOCK)
     code = (payload or {}).get("code")
     # "被判复杂"在入口有两副面孔：要求补三件套（`WF_TEMPLATE_INCOMPLETE`）或要人裁分级

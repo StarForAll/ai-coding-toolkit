@@ -239,8 +239,11 @@ for slot in ("slot-a", "slot-b"):
                                     "assertion_ref": "a1", "statement": "真失败",
                                     "evidence": "pkg/a.py:1"}], "verdict": "fail"}
                      if slot == "slot-a" else {}))
+# 当前协议：主会话 verdict 必须与未关闭 blocking 一致——复核里的 finding 要带 severity
+# （blocking），helper 才会据此写 fail，而不是与 open blocking 矛盾的 pass。
 main1 = wfdrive.write_main_review(wfdrive.temp("r70_main_1.json"), task_id, ["slot-a", "slot-b"],
-                                  findings=[{"id": "F1", "slot": "slot-a"}])
+                                  findings=[{"id": "F1", "slot": "slot-a",
+                                             "severity": "blocking"}])
 rc, payload, _ = wf(["review-decide", "--task", task_id, "--round", "1",
                      "--main-review", main1, "--json"],
                     {}, "sess-W1")

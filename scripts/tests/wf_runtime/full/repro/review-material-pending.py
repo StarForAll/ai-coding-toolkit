@@ -20,13 +20,18 @@ import _review_flow as F
 
 SID = "sess-MATPEND"
 
-# 注入点：在"按已有报告照常判定"的位置把旧的"材料未到齐就拒绝"塞回来。
-FROM = '''            # 声明但未到的槽位：只来自 launch 记录（发现式导入仍按已导入报告判定）。
-            missing_slots = missing_declared_slots(launch, imported)
+# 注入点：在"按已有报告照常判定"的入口处把旧的"材料未到齐就拒绝"塞回来。
+# 说明（2026-12-12 R12）：份数/槽位声明退役后，`missing_declared_slots` 已不在产品里，
+# 旧注入点无从匹配；这里改在判定入口按"本轮已导入报告不足两份"合成旧的拒绝口径，保持红模
+# 断言的对象不变（报告没到齐时仍应照常判定）。
+FROM = '''            if not imported:
+                raise ReviewError("WF_REVIEW_INVALID", {"reason": "no imported report for this round"})
 '''
-TO = '''            if True:  # 注入：报告没齐就不判（旧的"材料未到齐"口径）
-                raise ReviewError("WF_REVIEW_INVALID", {"reason": "本轮声明了更多审查槽位，报告还没导入齐"})
-            missing_slots = missing_declared_slots(launch, imported)
+TO = '''            if not imported:
+                raise ReviewError("WF_REVIEW_INVALID", {"reason": "no imported report for this round"})
+            if len(imported) < 2:  # 注入：报告没齐就不判（旧的"材料未到齐"口径）
+                raise ReviewError("WF_REVIEW_INVALID",
+                                  {"reason": "本轮声明了更多审查槽位，报告还没导入齐"})
 '''
 
 
@@ -50,11 +55,11 @@ def _launch_and_import(project, root, task_id, task_dir, slot_clis, sid):
     record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
     check = record.get("check") or {}
     anchor = (check.get("anchor") or {}).get("check_anchor")
-    request = {"implementation_clis": ["dsh"],
-
-               "export_decision": F.decision("export", "approve"),
-               "submitted_scope": {"diff": {"paths": []}},
-               "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
+    # 请求只给当前字段（份数/槽位/export_decision 已退役），按覆盖合并到入口生成的默认请求上。
+    request = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(task_dir, "prd.md"), project),
+                                  "artifacts": []},
+               "exclusions": []}
     launch_path = os.path.join(root, "launch.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
     auth = os.path.join(root, "export.json")
@@ -177,7 +182,8 @@ def check():
     if code_after != "WF_REVIEW_INVALID" or "证据集合已固定" not in str(facts_after.get("reason")):
         raise H.TargetFailure(f"判定后补导入仍能并入该轮：code={code_after} facts={str(facts_after)[:300]}")
     # R12（2026-12-12）：槽位即报告身份（pi / zcode），不再有声明槽位名。
-    if facts_after.get("now") != ["codex", "geminicli"] or facts_after.get("decided") != ["codex"]:
+    # R12：身份 token 就是报告文件名 token（`review-gemini.md` ⇒ `gemini`），不再映射成 CLI 平台名。
+    if facts_after.get("now") != ["codex", "gemini"] or facts_after.get("decided") != ["codex"]:
         raise H.TargetFailure(f"证据集合事实不对：{facts_after}")
 
     # ---- 项目 2：单 reviewer 只作 advisory，不再有接受记录 ----

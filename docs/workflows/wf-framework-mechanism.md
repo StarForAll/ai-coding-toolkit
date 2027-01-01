@@ -24,9 +24,9 @@ baseline: 2026-11-01 人工确认的框架设计及 charter
 
 | 文件 | SHA-256 |
 |---|---|
-| wf-framework-design.md | 78bbd40fb039c423875f05a7f1f577542f5eb6e4ba6d4fd33281f53bb9e44969 |
+| wf-framework-design.md | 36207fa7b3bf3a459735040ca969965470e49c99405a1de3024b6382b60b8b91 |
 | wf-framework-charter.md | b8037fe3f071ab2d50cac5ef906d263be9d40dc0a2214e5efb7974cb2d576f94 |
-| wf-framework-design.index.md | a501967a11b35b51f7552216d0272d8c1cb016a886dca5e34a9713d56ab3094d |
+| wf-framework-design.index.md | f147d104d35701bc0d53338297f964830ae6d59b3df147285443a24f6d864ee2 |
 | wf-framework-design.sources.md | 47484498fc23c6292c394fa1b4a7fa0b9eac5a9ca5c9aeb739916b1c16e4a25b |
 
 这些摘要只绑定审查输入，不是目标项目字段，也不要求把文档自身哈希写回自身。上位文件变化后按改变的句子及其中每个义务子句，分别核对输入、写入时点、记录载体、消费者与失败出口，并在任务修订记录列出对应关系，再评估本稿有效性；不以同一主题的一处说明代替整句义务落实。
@@ -521,7 +521,7 @@ repair 先只读汇总对象原文的安全片段、Git 锚点、引用图与已
 
 ### 6.2 返工与挂起复评
 
-> 2026-12-29：复杂替换/返工状态机已删除。当前 `task-rework` 只建 `rework_of` 子任务；默认不改原任务前置/挂起/暂停，需要暂停时显式 `--pause`。不自动改实例映射/游标，不建谱系放行/自动核销 WIP。以下历史段落仅作存档，不描述当前实现。
+> 2026-12-29：复杂替换/返工状态机已删除。当前 `task-rework` 只建 `rework_of` 子任务；默认不改原任务前置/挂起/暂停，需要暂停时显式 `--pause`。不自动改实例映射/游标，不建谱系放行/自动核销 WIP；返工谱系 WIP 阻断豁免保留（见本文 §3.5/本文 §4.3）。以下历史段落仅作存档，不描述当前实现。
 
 人确认 T 缺陷与 R 范围后，在 T.action 登记完整候选：R 继承 T 的原前置与 rework_of=T，T.prerequisites 增 R 且 suspended=true；先预检 R 目标碰撞和候选图，再固定 R id。落盘顺序为创建 R 规划记录 → 更新 T 挂起及前置 → 同实例时更新 task_map/sequence_changes → 验证后置。未完成动作阻止 R 提前执行或 T 清挂起。
 

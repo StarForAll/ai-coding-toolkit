@@ -69,8 +69,17 @@ def check():
     task_id = start_task(project, root, SID)
 
     # 交付：基线 + 配置 + spec 骨架（真实文件写在工作树）
+    # 当前契约（tasks._baseline_apply_content_problems）：baseline.md 必须带 `wf-governance:v1`
+    # 治理块，否则预览/应用都以 WF_RECORD_INVALID 拒绝；占位符同样不能残留。
     os.makedirs(os.path.join(project, ".wf/spec"), exist_ok=True)
-    open(os.path.join(project, ".wf/baseline.md"), "w", encoding="utf-8").write("# 基线\n\n## 目标与范围\n\n演示。\n")
+    open(os.path.join(project, ".wf/baseline.md"), "w", encoding="utf-8").write(
+        "# 基线\n\n## 目标与范围\n\n演示。\n\n"
+        "<!-- wf-governance:v1 -->\n```json\n"
+        + json.dumps({"paths": [], "reason": "演示项目暂无治理面",
+                      "decided_by": "human:tester",
+                      "decided_at": "2026-11-07T00:00:00.000000Z"},
+                     ensure_ascii=False, indent=2)
+        + "\n```\n")
     open(os.path.join(project, ".wf/project-config.json"), "w", encoding="utf-8").write(
         json.dumps({"schema_version": 1, "tdd_default": False}, ensure_ascii=False) + "\n")
     open(os.path.join(project, ".wf/spec/index.md"), "w", encoding="utf-8").write("# spec 索引\n")
@@ -94,8 +103,10 @@ def check():
     # 旧断言要求 source 已是 `human:<来源>`，与那次统一冲突（照抄即可消费），故按新契约核对。
     if not str(draft_entries[0].get("source") or "").startswith("TODO human:"):
         raise H.TargetFailure(f"骨架的 source 必须是待填占位：{draft_entries[:1]}")
+    # 批准决定必须结构化绑定当前任务（decision_binds_task 只认 `task` 字段）。
     decision = os.path.join(root, "approve-baseline.json")
     json.dump([{"source": "human:tester", "at": "2026-11-07T00:00:00.000000Z",
+                "task": task_id,
                 "subject": f"批准基线 {task_id}", "object_digest": digest,
                 "choice": "approve", "reason": "基线内容已看过"}],
               open(decision, "w", encoding="utf-8"), ensure_ascii=False)

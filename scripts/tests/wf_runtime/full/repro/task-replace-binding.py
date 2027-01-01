@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""替换决定的绑定核验（2026-11-30 复核 08）。
+"""替换决定的绑定核验（当前契约 `tasks.py::cmd_task_replace`，2026-12 复核）。
 
-green：subject 不含任务 id 或 object_digest 不是当前规划/PRD 摘要 → 预览与应用都拒绝，
-       T 未归档、未建 S；正确决定通过。
-red：注入「不核 object_digest」→ 过期摘要也放行，目标断言变红。
+green：
+- 决定必须绑定当前任务：缺结构化 `task` 或 `task` 指向别的任务，即使 `subject` 提到当前
+  任务 id 也拒；`choice` 不在 `replace/替换` → 拒；拒绝路径零写入。
+- 决定的对象摘要必须等于当前规划/PRD 的对象摘要（草稿预填同一判据）；摘要漂移 → 拒。
+- 正确决定（`task=T`、`choice=替换`、当前对象摘要）→ 建继任者 S 并写 T 的
+  successor/replaced_by 链接。
+- 重复调用（换一份同绑定的决定）→ 复用同一 S（`resumed=true`），不建第二个。
+red：注入「不核决定绑定」→ 未绑定决定也放行，目标断言变红。
 """
 
-import hashlib
 import json
 import os
 import subprocess
@@ -17,63 +21,74 @@ import _harness as H
 import _review_flow as F
 
 SID = "sess-RPB"
-OLD = '        if supplied_digest not in accepted:'
-NEW = '        if False:  # 注入：不核摘要'
+AT = "2026-11-30T00:00:00.000000Z"
+ZERO_DIGEST = "sha256:" + "0" * 64
+OTHER_TASK = "2026-" + "f" * 32
+
+# 注入：跳过 replace 决定的任务绑定核（第一处即 cmd_task_replace）。
+OLD = '    if not decisions_mod.decision_binds_task(decision, task_id):\n'
+NEW = '    if False:  # 注入：不核决定绑定\n'
 
 
-def _decision(path, subject, digest, touch_paths=("pkg/**",), task=True):
-    entry = {"source": "human", "at": "2026-11-30T00:00:00.000000Z",
-             "subject": subject, "object_digest": digest, "choice": "替换",
-             "reason": "换人重做", "touch_paths": list(touch_paths)}
-    if task is not None:
-        entry["task"] = task if isinstance(task, str) else subject[0] if isinstance(subject, list) and subject else task
+def _write(path, task_id, choice="替换", subject=None, at=AT, reason="换人重做",
+           digest=ZERO_DIGEST):
+    entry = {"source": "human", "at": at,
+             "subject": subject if subject is not None else [task_id, "替换"],
+             "object_digest": digest, "choice": choice, "reason": reason}
+    if task_id is not None:
+        entry["task"] = task_id
     json.dump([entry], open(path, "w"), ensure_ascii=False)
+    return path
 
 
-def _preview_ready(project, task_id, rel):
-    """用公开预览生成完整关系/内容身份的决定草稿，再只补人填字段。"""
-    rc, payload = H.cli(project, ["task-replace", "--task", task_id, "--decision", rel,
-                                  "--preview", "--json"], sid=SID,
-                        inputs={"generation": H.generation(project)})
-    facts = (payload or {}).get("facts") or {}
-    if rc != 0 or facts.get("preview") is not True:
-        raise H.TargetFailure(f"替换预览失败：rc={rc} code={(payload or {}).get('code')}")
-    draft = dict(facts.get("decision_draft") or {})
-    draft["source"] = "human"
-    draft["reason"] = "换人重做"
-    disposition = facts.get("disposition_draft")
-    if isinstance(disposition, dict):
-        changes = []
-        for item in disposition.get("changes") or []:
-            entry = dict(item)
-            entry["action"] = "commit"
-            entry["reason"] = "提交已展示成果"
-            changes.append(entry)
-        disposition = dict(disposition, changes=changes)
-        draft["disposition"] = disposition
-    json.dump([draft], open(rel, "w"), ensure_ascii=False)
-
-
-def _find_task(project, task_id):
-    base = os.path.join(project, ".wf/tasks")
-    for root, _dirs, files in os.walk(base):
-        if "task.json" not in files:
-            continue
-        with open(os.path.join(root, "task.json"), encoding="utf-8") as handle:
-            record = json.load(handle)
-        if record.get("id") == task_id:
-            return record
-    return None
+def _draft_digest(project, task_id, sid=SID):
+    rc, payload = H.cli(project, ["task-replace", "--task", task_id, "--draft", "--json"],
+                        sid=sid, inputs={"generation": H.generation(project)})
+    if rc != 0:
+        raise H.Precondition(f"task-replace --draft 失败：{(payload or {}).get('code')}")
+    draft = ((payload or {}).get("facts") or {}).get("draft") or []
+    digest = draft[0].get("object_digest") if draft else None
+    if not digest:
+        raise H.Precondition(f"task-replace --draft 未回显 object_digest：{payload}")
+    return digest
 
 
 def _task_dirs(project):
     base = os.path.join(project, ".wf/tasks")
+    return {name for name in os.listdir(base)
+            if name != "archive" and not name.startswith(".staging-")}
+
+
+def _successors(project, task_id):
     out = []
-    for name in os.listdir(base):
-        if name.startswith(".staging-") or name == "archive":
+    base = os.path.join(project, ".wf/tasks")
+    for path, _dirs, files in os.walk(base):
+        if "task.json" not in files:
             continue
-        out.append(name)
+        with open(os.path.join(path, "task.json"), encoding="utf-8") as handle:
+            record = json.load(handle)
+        if record.get("replaces") == task_id:
+            out.append(record)
     return out
+
+
+def _unapproved_task(project, title, sid):
+    """建一个未批准任务并写 PRD；替换对象摘要取当前 PRD 字节摘要。"""
+    rc, payload = H.cli(project, ["task-new", "--kind", "ordinary", "--title", title,
+                                  "--template", os.path.join(project, ".wf/templates/task"),
+                                  "--json"], sid=sid)
+    if rc != 0:
+        raise H.Precondition(f"task-new 失败：{payload}")
+    task_id = (payload or {}).get("facts", {}).get("task_id")
+    directory = os.path.join(project, (payload or {}).get("facts", {}).get("directory", ""))
+    if not task_id or not directory:
+        raise H.Precondition(f"task-new 未回显任务/目录：{payload}")
+    prd = ("# 摘要漂移\n\n<!-- wf-plan:v1 -->\n```json\n"
+           "{\"schema_version\": 1, \"touch_paths\": [\"pkg/**\"], "
+           "\"acceptance\": [], \"verifications\": []}\n```\n")
+    with open(os.path.join(directory, "prd.md"), "w", encoding="utf-8") as handle:
+        handle.write(prd)
+    return task_id, directory
 
 
 def check():
@@ -82,120 +97,126 @@ def check():
     if os.environ.get("WF_REPRO_INJECT") == "1":
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"), OLD, NEW)
     task_id, task_dir = F.build_task(project, root, title="被替换的任务", sid=SID)
-    digest = "sha256:" + hashlib.sha256(
-        open(os.path.join(task_dir, "prd.md"), "rb").read()).hexdigest()
     subprocess.run(["git", "add", "-A"], cwd=project, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-qm", f"wf: deliver\n\nwf-task: {task_id}"],
                    cwd=project, check=True, capture_output=True)
-    before = set(_task_dirs(project))
 
-    # 已批准后编辑 PRD 不重批：新 PRD 摘要不是"当前批准对象"，不得作为替换依据
-    prd = os.path.join(task_dir, "prd.md")
-    with open(prd, encoding="utf-8") as handle:
-        text = handle.read()
-    with open(prd, "w", encoding="utf-8") as handle:
-        handle.write(text.replace('"x"', '"x-edited"'))
-    edited_digest = "sha256:" + hashlib.sha256(
-        open(prd, "rb").read()).hexdigest()
-
-    def run(args, decision):
-        return H.cli(project, args + ["--task", task_id, "--decision", decision, "--json"],
-                     sid=SID, inputs={"generation": H.generation(project)})
-
+    record_path = os.path.join(task_dir, "task.json")
+    before_record = open(record_path, "rb").read()
+    before_dirs = _task_dirs(project)
+    digest = _draft_digest(project, task_id)
     problems = []
-    path = os.path.join(root, "wrong-subject.json")
-    _decision(path, ["替换"], digest, task=None)
-    rc, payload = run(["task-replace", "--preview"], path)
+
+    def run(decision, target=task_id):
+        return H.cli(project, ["task-replace", "--task", target, "--decision", decision,
+                               "--json"], sid=SID, inputs={"generation": H.generation(project)})
+
+    # ① 缺结构化 task，但 subject 提到当前任务 id → 不得用文本兜底
+    path = _write(os.path.join(root, "unbound.json"), None,
+                  subject=[task_id, "替换"], digest=digest)
+    rc, payload = run(path)
+    if rc == 0 or (payload or {}).get("code") != "WF_RECORD_INVALID":
+        problems.append(f"缺结构化 task 未被拒（subject 提及任务 id）：rc={rc} "
+                        f"code={(payload or {}).get('code')}")
+    # ② task 指向别的任务，但 subject 仍提到当前任务 id → 不得用文本兜底
+    path = _write(os.path.join(root, "wrong-task.json"), OTHER_TASK,
+                  subject=[OTHER_TASK, task_id], digest=digest)
+    rc, payload = run(path)
+    if rc == 0 or (payload or {}).get("code") != "WF_RECORD_INVALID":
+        problems.append(f"绑定别的任务仍放行（subject 提及任务 id）：rc={rc} "
+                        f"code={(payload or {}).get('code')}")
+    # ③ choice 不在取值域 → 拒
+    path = _write(os.path.join(root, "wrong-choice.json"), task_id, choice="finish",
+                  digest=digest)
+    rc, payload = run(path)
+    if rc == 0 or (payload or {}).get("code") != "WF_RECORD_INVALID":
+        problems.append(f"错误 choice 仍放行：rc={rc} code={(payload or {}).get('code')}")
+    # ④ 对象摘要与当前规划/PRD 不一致 → 拒
+    wrong_digest = ("sha256:" + "f" * 64
+                    if digest != "sha256:" + "f" * 64 else "sha256:" + "e" * 64)
+    path = _write(os.path.join(root, "wrong-digest.json"), task_id, digest=wrong_digest)
+    rc, payload = run(path)
     if rc == 0 or (payload or {}).get("code") != "WF_APPROVAL_MISSING":
-        problems.append(f"错误 subject 的预览未拒：rc={rc} code={(payload or {}).get('code')}")
-    path = os.path.join(root, "edited-prd.json")
-    _decision(path, [task_id, "替换"], edited_digest)
-    rc, payload = run(["task-replace", "--preview"], path)
-    if rc == 0:
-        raise H.TargetFailure(f"编辑 PRD 后的预览未拒：{(payload or {}).get('code')}")
-    if (payload or {}).get("code") != "WF_APPROVAL_MISSING":
-        problems.append(f"编辑 PRD 后的预览拒绝码不符：{(payload or {}).get('code')}")
-    rc, payload = run(["task-replace"], path)
-    if rc == 0:
-        raise H.TargetFailure(f"编辑 PRD 后的替换未拒：{(payload or {}).get('code')}")
-    if (payload or {}).get("code") != "WF_APPROVAL_MISSING":
-        problems.append(f"编辑 PRD 后的替换拒绝码不符：{(payload or {}).get('code')}")
-    with open(prd, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    path = os.path.join(root, "wrong-digest.json")
-    _decision(path, [task_id, "替换"], "sha256:" + "0" * 64)
-    rc, payload = run(["task-replace"], path)
-    if rc == 0 or (payload or {}).get("code") != "WF_APPROVAL_MISSING":
-        problems.append(f"错误摘要的替换未拒：rc={rc} code={(payload or {}).get('code')}")
-    after = set(_task_dirs(project))
-    if after != before:
-        problems.append(f"拒绝路径仍写入了任务目录：{sorted(after - before)}")
-    # 正确决定：预览通过，并取得完整关系/内容身份后正式执行
-    good = os.path.join(root, "good.json")
-    _decision(good, [task_id, "替换"], digest)
-    rc, payload = run(["task-replace", "--preview"], good)
-    if rc != 0 or not ((payload or {}).get("facts") or {}).get("preview"):
-        problems.append(f"正确决定的预览未通过：{(payload or {}).get('code')}")
-    _preview_ready(project, task_id, good)
-    # 正确决定：应用通过，T 异常归档
-    rc, payload = run(["task-replace"], good)
+        problems.append(f"摘要漂移未被拒：rc={rc} code={(payload or {}).get('code')}")
+    # 拒绝路径零写入
+    if open(record_path, "rb").read() != before_record:
+        problems.append("拒绝路径改写了 T 的记录（应零写入）")
+    if _task_dirs(project) != before_dirs:
+        problems.append(f"拒绝路径仍建了任务目录：{sorted(_task_dirs(project) - before_dirs)}")
+
+    # ⑤ 正确决定：建 S 并写链接
+    good = _write(os.path.join(root, "good.json"), task_id, digest=digest)
+    rc, payload = run(good)
     if rc != 0:
         problems.append(f"正确决定的替换失败：{(payload or {}).get('code')}")
     else:
-        record = _find_task(project, task_id)
-        if record.get("terminal") != "abnormal":
-            problems.append(f"T 未异常归档：{record.get('terminal')}")
-    # 续做：S 发布后、重连前中断，重跑必须复用同一 S（复核 15）
-    root2, _l2, _p2 = H.stage()
-    project2 = H.deploy(root2)
-    task2, task_dir2 = F.build_task(project2, root2, title="中断替换", sid=SID + "-2")
-    digest2 = "sha256:" + hashlib.sha256(
-        open(os.path.join(task_dir2, "prd.md"), "rb").read()).hexdigest()
-    subprocess.run(["git", "add", "-A"], cwd=project2, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-qm", f"wf: deliver\n\nwf-task: {task2}"],
-                   cwd=project2, check=True, capture_output=True)
-    good2 = os.path.join(root2, "good2.json")
-    _decision(good2, [task2, "替换"], digest2)
-    _preview_ready(project2, task2, good2)
-    tasks_py2 = os.path.join(project2, ".wf/lib/wflib/tasks.py")
-    anchor = ("            _publish_task_tree(ctx, directory, staging,\n"
-              "                               join(ctx.root, \".wf/templates/task\"), successor)")
-    H.patch(tasks_py2, anchor, anchor + "\n            import os as _os; _os._exit(99)")
-    try:
-        H.cli(project2, ["task-replace", "--task", task2, "--decision", good2, "--json"],
-              sid=SID + "-2", inputs={"generation": H.generation(project2)})
-        problems.append("替换中断注入未生效")
-    except H.Precondition:
-        pass
-    H.patch(tasks_py2, anchor + "\n            import os as _os; _os._exit(99)", anchor)
-    record2 = json.load(open(os.path.join(task_dir2, "task.json"), encoding="utf-8"))
-    original = ((record2.get("action") or {}).get("inputs") or {}).get("successor")
-    if not original:
-        problems.append("中断后 T 未保留 replace 意图")
-    pending_op = record2.get("pending_operation") or {}
-    po_inputs = (pending_op.get("action") or {}).get("inputs") or {}
-    if (pending_op.get("operation") != "task.replace" or not po_inputs.get("relation")
-            or ((pending_op.get("plan") or {}).get("segments") is None)):
-        problems.append(f"S 已发布窗口的 pending_operation 未提前持久化完整固定意图：{pending_op.get('operation')}")
-    rc, payload = H.cli(project2, ["task-replace", "--task", task2, "--decision", good2, "--json"],
-                        sid=SID + "-2", inputs={"generation": H.generation(project2)})
-    if rc != 0:
-        problems.append(f"替换中断重跑失败：{(payload or {}).get('code')}")
-    else:
-        facts2 = (payload or {}).get("facts") or {}
-        if facts2.get("successor") != original:
-            problems.append(f"重跑换了继任者：{original} -> {facts2.get('successor')}")
-    live = []
-    base = os.path.join(project2, ".wf/tasks")
-    for path, _dirs, files in os.walk(base):
-        if "task.json" not in files:
-            continue
-        rec = json.load(open(os.path.join(path, "task.json"), encoding="utf-8"))
-        if (rec.get("id") != task2 and rec.get("rework_of") is None
-                and rec.get("status") != "archived"):
-            live.append(rec.get("id"))
-    if len(live) != 1:
-        problems.append(f"活动区继任者不是 1 个：{live}")
+        successor_id = ((payload or {}).get("facts") or {}).get("successor")
+        if not successor_id:
+            problems.append("未返回继任者 id")
+        record = json.load(open(record_path, encoding="utf-8"))
+        if record.get("successor_id") != successor_id or record.get("replaced_by") != successor_id:
+            problems.append(f"T 未写继任链接：{record.get('successor_id')}/{record.get('replaced_by')}")
+        # ⑥ 重复调用（换一份同绑定的决定）→ 复用同一 S
+        again = _write(os.path.join(root, "again.json"), task_id,
+                       at="2026-11-30T00:01:00.000000Z", reason="同一次替换的重试",
+                       digest=digest)
+        rc, payload = run(again)
+        if rc != 0:
+            problems.append(f"重复调用失败：{(payload or {}).get('code')}")
+        else:
+            facts = (payload or {}).get("facts") or {}
+            if facts.get("successor") != successor_id:
+                problems.append(f"重复调用换了继任者：{successor_id} -> {facts.get('successor')}")
+            if facts.get("resumed") is not True:
+                problems.append(f"重复调用未报 resumed：{facts.get('resumed')}")
+        successors = _successors(project, task_id)
+        if [item.get("id") for item in successors] != [successor_id]:
+            problems.append(f"继任者不唯一：{[item.get('id') for item in successors]}")
+
+    # ⑦ 未批准任务：草稿后 PRD 变化 → 旧摘要不再覆盖当前对象
+    drift_id, drift_dir = _unapproved_task(project, "摘要漂移任务", SID)
+    drift_before = open(os.path.join(drift_dir, "task.json"), "rb").read()
+    drift_dirs = _task_dirs(project)
+    old_digest = _draft_digest(project, drift_id)
+    with open(os.path.join(drift_dir, "prd.md"), "a", encoding="utf-8") as handle:
+        handle.write("\n# 已变更\n")
+    drift_decision = _write(os.path.join(root, "drift.json"), drift_id, digest=old_digest)
+    rc, payload = run(drift_decision, target=drift_id)
+    if rc == 0 or (payload or {}).get("code") != "WF_APPROVAL_MISSING":
+        problems.append(f"PRD 漂移后旧替换决定未被拒：rc={rc} "
+                        f"code={(payload or {}).get('code')}")
+    if open(os.path.join(drift_dir, "task.json"), "rb").read() != drift_before:
+        problems.append("摘要漂移拒绝路径改写了任务记录")
+    if _task_dirs(project) != drift_dirs:
+        problems.append(f"摘要漂移拒绝路径仍建了任务目录：{sorted(_task_dirs(project) - drift_dirs)}")
+    if _successors(project, drift_id):
+        problems.append("摘要漂移拒绝路径仍建了继任者")
+
+    # ⑧ 已批准任务：PRD 在草稿后变化 → 旧决定按当前规划重算失配，不得建继任者
+    approved_id, approved_dir = F.build_task(project, root, title="已批准摘要漂移", sid=SID)
+    approved_record = os.path.join(approved_dir, "task.json")
+    approved_before = open(approved_record, "rb").read()
+    approved_dirs = _task_dirs(project)
+    approved_old_digest = _draft_digest(project, approved_id)
+    with open(os.path.join(approved_dir, "prd.md"), "a", encoding="utf-8") as handle:
+        handle.write("\n# 已批准后漂移\n")
+    approved_new_digest = _draft_digest(project, approved_id)
+    if approved_new_digest == approved_old_digest:
+        problems.append("已批准任务 PRD 变化后 --draft 仍给出旧对象摘要")
+    approved_decision = _write(os.path.join(root, "approved-drift.json"), approved_id,
+                               digest=approved_old_digest)
+    rc, payload = run(approved_decision, target=approved_id)
+    if rc == 0 or (payload or {}).get("code") != "WF_APPROVAL_MISSING":
+        problems.append(f"已批准任务 PRD 漂移后旧替换决定未被拒：rc={rc} "
+                        f"code={(payload or {}).get('code')}")
+    if open(approved_record, "rb").read() != approved_before:
+        problems.append("已批准任务摘要漂移拒绝路径改写了任务记录")
+    if _task_dirs(project) != approved_dirs:
+        problems.append(f"已批准任务摘要漂移拒绝路径仍建了任务目录："
+                        f"{sorted(_task_dirs(project) - approved_dirs)}")
+    if _successors(project, approved_id):
+        problems.append("已批准任务摘要漂移拒绝路径仍建了继任者")
+
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

@@ -72,8 +72,10 @@ clean()
 os.makedirs(os.path.join(F, "a31"), exist_ok=True)
 task1, gen1, dir1, d1 = make_task("R31 归档恢复", ["a31/**"], "sess-X1")
 approve(task1, d1, gen1, "sess-X1")
-open(os.path.join(F, "a31/x.txt"), "w").write("x\n")
 wf(["task-start", "--task", task1, "--json"], {}, "sess-X1")
+# 交付在开工后写入：开工前已存在的未提交文件按当前契约默认不进归档确认集合
+# （preexisting_in_scope），会让 commit_grants 为空、续做被 WIP 守卫拦下。
+open(os.path.join(F, "a31/x.txt"), "w").write("x\n")
 wf(["task-check", "--task", task1, "--review-notes", notes("sess-X1"), "--json"], {}, "sess-X1")
 wf(["task-knowledge", "--task", task1, "--decision", "no-update", "--json"], {}, "sess-X1")
 rc, payload, _ = wf(["archive", "--task", task1, "--decision",
@@ -90,10 +92,8 @@ rec("R31 准备：目录回到活动位置", "活动目录存在、归档目录�
     f"active={os.path.exists(active_dir)} archived={os.path.exists(archived_dir)}",
     os.path.exists(active_dir) and not os.path.exists(archived_dir))
 # 会话写权已退役：模拟“终态已写、目录未移动”的中断后直接重入 archive 续做。
-rc, payload, _ = wf(["archive", "--task", task1, "--decision",
-                     dfile(wfdrive.temp("r31_arch2.json"), [dec(f"finish {task1}", "finish", d1),
-                                                   dec("a31/**", "commit", d1)]), "--json"],
-                    {}, "sess-X1")
+# 当前契约：已终态对象的重入不需要决定文件（授权在记录里），只补目录移动与记录组提交。
+rc, payload, _ = wf(["archive", "--task", task1, "--json"], {}, "sess-X1")
 facts = (payload or {}).get("facts", {})
 moved_back = wf_tasks.task_dir(F, task1)
 rec("R31 重入先完成移动", "记录回到归档根下",
@@ -110,12 +110,28 @@ task2, gen2, dir2, d2 = make_task("R31 放弃续做", ["a31b/**"], "sess-X2")
 approve(task2, d2, gen2, "sess-X2")
 open(os.path.join(F, "a31b/y.txt"), "w").write("y\n")
 wf(["task-start", "--task", task2, "--json"], {}, "sess-X2")
-disp = {"changes": [{"object": "a31b/y.txt", "decision_ref": AT, "reason": "提交保留"}], "targets": [], "pending": []}
-json.dump(disp, open(wfdrive.temp("r31_disp.json"), "w"), ensure_ascii=False)
-rc, payload, _ = wf(["task-abandon", "--task", task2, "--decision",
-                     dfile(wfdrive.temp("r31_stop.json"), [dec(f"stop {task2}", "abandon", d2),
-                                                  dec("a31b/**", "commit", d2)]),
-                     "--disposition", wfdrive.temp("r31_disp.json"), "--json"], {}, "sess-X2")
+# 当前放弃契约：决定需结构化 task（choice=放弃），去向须为 `task-abandon --draft` 产出的
+# 预览对象 `{preview_digest, contents, changes}`（每条只填 action/reason，身份字段不可手改）。
+rc, draft_payload, _ = wf(["task-abandon", "--task", task2, "--draft", "--json"], {}, "sess-X2")
+draft_facts = (draft_payload or {}).get("facts", {})
+decision_entries = [dict(item) for item in (draft_facts.get("draft") or [])]
+for entry in decision_entries:
+    entry["reason"] = "放弃：方案作废"
+    entry["task"] = task2
+disposition = dict(draft_facts.get("disposition_draft") or {})
+changes = []
+for item in disposition.get("changes") or []:
+    entry = dict(item)
+    entry["action"] = "commit"
+    entry["reason"] = "提交保留"
+    changes.append(entry)
+disposition["changes"] = changes
+disp_path = wfdrive.temp("r31_disp.json")
+json.dump(disposition, open(disp_path, "w"), ensure_ascii=False)
+stop_path = wfdrive.temp("r31_stop.json")
+json.dump(decision_entries, open(stop_path, "w"), ensure_ascii=False)
+rc, payload, _ = wf(["task-abandon", "--task", task2, "--decision", stop_path,
+                     "--disposition", disp_path, "--json"], {}, "sess-X2")
 rec("R31 准备：放弃结案", "WF_OK", (payload or {}).get("code"), rc == 0)
 subprocess.run(["git", "reset", "-q", "--mixed", "HEAD~1"], cwd=F, capture_output=True)
 closed_dir = wf_tasks.task_dir(F, task2)
@@ -124,11 +140,9 @@ rec("R31 准备：记录未提交", "任务仍归档、记录未入库",
     f"tracked={subprocess.run(['git','ls-files','--error-unmatch',f'{record_rel}/task.json'], cwd=F, capture_output=True).returncode == 0}",
     subprocess.run(["git", "ls-files", "--error-unmatch", f"{record_rel}/task.json"],
                    cwd=F, capture_output=True).returncode != 0)
-# 会话写权已退役：放弃终态后的重入直接续做提交，不需要重取代次。
-rc, payload, _ = wf(["task-abandon", "--task", task2, "--decision",
-                     dfile(wfdrive.temp("r31_stop2.json"), [dec(f"stop {task2}", "abandon", d2),
-                                                   dec("a31b/**", "commit", d2)]),
-                     "--disposition", wfdrive.temp("r31_disp.json"), "--json"], {}, "sess-X2")
+# 会话写权已退役：放弃终态后的重入直接续做记录组提交（授权与逐项处置都在记录里，
+# 不需要重新提供决定文件）。
+rc, payload, _ = wf(["task-abandon", "--task", task2, "--json"], {}, "sess-X2")
 tracked_now = subprocess.run(["git", "ls-files", "--error-unmatch", f"{record_rel}/task.json"],
                              cwd=F, capture_output=True).returncode == 0
 rec("R31 放弃重入续做记录提交", "WF_OK 且记录已入库",

@@ -8,7 +8,7 @@
 - 格式：唯一 `<!-- wf-definition:v1 -->` 标记 + 紧邻 `json` 块；以 `.wf/templates/user-workflow.md` 为骨架。
 - 字段闭集、引用来源/顺序、产物路径、可略条件等结构问题：由 `definition validate` 的 `problems[].stage` 逐项给出；不要另写一份 schema。
 - `purpose`/`applicability`/`completion` 是否真的覆盖目标、某个 `skip.condition` 该不该认可，由 AI 判断；机制只核结构。
-- 起草后运行 `definition validate --id <id>`。校验只读，失败时按 `WF_DEFINITION_INVALID` 的事实修正；通过后直接 `run create`。
+- 起草后运行 `definition validate --id <id>`。校验只读，失败时按 `WF_DEFINITION_INVALID` 的事实修正；通过后先 `run create --creation-draft --id <id> --out <创建输入文件>` 取创建输入骨架，按回显 `next` 走 `run create --authorization-draft --creation <创建输入文件> --out <授权文件>` 取授权草稿，再由人确认后用 `run create --creation <创建输入文件> --authorization <授权文件>` 创建实例。
   基线/配置文件尚不存在时，定义的首个任务步骤须是 initialize/bootstrap；文件已存在但尚未经 `baseline-apply` 批准（草稿）时，定义校验与实例创建仍可继续，但 `run advance` 生成普通任务按有效配置快照阻断（`WF_CAPABILITY_UNAVAILABLE`）：先经 `baseline-apply` 批准当前内容或恢复已批准字节。
   不要手改 `.wf/.runtime/maintenance.json` 或 `.wf/install/maintenance.jsonl`（维护标记与回执）。
 
@@ -145,7 +145,7 @@
 | `facts` | 含义 | 你该做什么 |
 |---|---|---|
 | 有 `task`、无 `waiting` | 首达该任务步骤，已建任务（`run_id`=本实例、顺序前置=上一个未略过 task 步骤的任务），游标指向它 | 在那个任务上走四阶段（Plan→批准→开工→Check→Finish→由人归档）。**实例不代批准、不代归档** |
-| `waiting: true` | 当前步骤的任务还没正常归档（含"还在做"与"异常归档"两种，异常归档会另报 `WF_SEMANTIC_DECISION`） | 回到那个任务推进；**任务还没归档时**异常处置是确认放弃范围与逐项去向（保留/反向修正/具名承接），写 `choice=放弃` 停止决定 + `--disposition`，交 `task-abandon`；**任务已异常归档后**：若它是被替换任务且仍有记录组未入库（`pending_records` 可见、`resume` 指向 `task-replace --task <T>`），先重入该 `task-replace` 只补旧任务记录组；没有继任者的直接异常归档实例层只剩 `run terminate` 逐任务处置——不要再对已归档任务跑 `task-abandon` 或 `task-replace` 新替换，也不要靠再 advance 一次绕过 |
+| `waiting: true` | 当前步骤的任务还没正常归档（含"还在做"与"异常归档"两种，异常归档会另报 `WF_SEMANTIC_DECISION`） | 回到那个任务推进；**任务还没归档时**异常处置是确认放弃范围与逐项去向（保留/反向修正/具名承接），写 `choice=放弃` 停止决定 + `--disposition`，交 `task-abandon`；**任务已异常归档后**：若仍有记录组未入库（`pending_records` 可见、`resume` 指向 `task-abandon --task <T>`），先按 `resume` 重入原操作 `task-abandon --task <T>` 只补记录组提交（不是新放弃，已归档对象不接受新决定）；记录结清后实例层按 `run terminate` 逐任务处置——不要再对已归档任务跑 `task-replace` 新替换或新的 `task-abandon`，也不要靠再 advance 一次绕过 |
 | `skipped: true` | 该步骤已略过：`decision_source=creation` 表示复用创建时的表态，`decision` 表示按 `skip.decision_point` 的答复 | 继续 `advance`；若你认为这个决定此时不成立（条件变了），回人确认，不要自己改记录 |
 | 需回答判点（deferred） | 可略步骤创建时未表态，`advance` 要求 `skip.decision_point` 的答复 | 由人回答该判点：首项=本次略过，其他声明选项=执行；**按判点 id 作答，不要按步骤 id 作答**，并带实例绑定（subject 含 run id 或 `object_digest=run:<id>`） |
 | `answer: <choice>` | human 步骤的答复已记录 | 继续 `advance`；答复内容由人给，不要代答 |

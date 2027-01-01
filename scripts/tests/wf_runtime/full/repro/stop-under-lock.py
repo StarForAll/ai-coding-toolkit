@@ -29,8 +29,13 @@ def check():
     if os.environ.get("WF_REPRO_INJECT") == "1":
         # 注入：把 stop_work 的锁去掉（模拟"锁外核验 + 锁内写回"）
         # 注入：把 stop 的取锁换成空上下文（模拟"锁外核验 + 锁内写回"）
+        # 引导层也会先持项目共享锁；一并去掉，才能让缺陷形态真正走到写入口。
+        H.patch(os.path.join(project, ".wf/bin/wf.py"),
+                "def hold_project_read_lock(root, json_mode=False):\n",
+                "def hold_project_read_lock(root, json_mode=False):\n"
+                "    return None  # 注入：不取引导层项目共享锁\n")
         H.patch(os.path.join(project, ".wf/lib/wflib/tasks.py"),
-                '    stop_lock = lock.acquire(ctx.root, holder_hint="stop")',
+                '    stop_lock = lock.acquire(ctx.root, holder_hint="stop", scopes=[f"task:{task_id}"])',
                 '    stop_lock = __import__("types").SimpleNamespace(release=lambda: None)'
                 '  # 注入：stop 不取锁')
     sid = "sess-S1"

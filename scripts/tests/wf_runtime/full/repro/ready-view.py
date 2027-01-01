@@ -19,8 +19,13 @@ import _review_flow as F
 import _snapshot as S
 
 SID = "sess-622"
-FROM = '        entries.append({\n'
-TO = '        blockers = []  # 注入：忽略全部阻断项\n        entries.append({\n'
+FROM = ('            _pending_spec.append((task, _pending_op, _pending_next))\n'
+        '\n'
+        '        entry = {\n')
+TO = ('            _pending_spec.append((task, _pending_op, _pending_next))\n'
+      '\n'
+      '        blockers = []  # 注入：忽略全部阻断项\n'
+      '        entry = {\n')
 
 
 def ready(project, sid=SID):

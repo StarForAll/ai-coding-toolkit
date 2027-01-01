@@ -49,11 +49,12 @@ def check():
         H.patch(os.path.join(project, ".wf/lib/wflib/review.py"), FROM, TO)
     task_id, _dir = L.prepare(project, root, SID)
     # launch 要求声明**实施 CLI**（C6：异种审查的判定输入）；审查 CLI 仍由报告文件名承载
+    # 请求只给当前字段（份数/槽位/export_decision 已退役），按覆盖合并到入口生成的默认请求上。
     request = os.path.join(root, "launch.json")
-    json.dump({"export_decision": {"source": "human", "at": "2026-11-07T00:00:00.000000Z",
-                                   "subject": ["授权外发"], "choice": "export"},
-               "reviewers": 2,
-               "submitted_scope": {"diff": {"paths": []}}},
+    json.dump({"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(_dir, "prd.md"), project),
+                                  "artifacts": []},
+               "exclusions": []},
               open(request, "w", encoding="utf-8"), ensure_ascii=False)
     _auth = os.path.join(root, "export.json")
     json.dump([{"choice": "export", "task": task_id, "materials": ["diff", "requirement", "test_results"], "paths": ["pkg/**"], "quote": "人同意外发审查材料",

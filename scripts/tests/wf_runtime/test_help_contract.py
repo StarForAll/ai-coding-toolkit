@@ -230,11 +230,6 @@ class ClaimTest(unittest.TestCase):
         finally:
             cli.COMMAND_HELP["task-retrospect"]["args"]["--evidence"] = original
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeadValueTest(unittest.TestCase):
     """"读入 ≠ 消费"的定向断言（2026-11-23 五轮复审 a-1 的盲区）。
 
@@ -308,6 +303,13 @@ class DescriptionSurfaceTest(unittest.TestCase):
         self.assertIn("tdd_evidence", inputs)
         self.assertEqual(set(inputs["tdd_evidence"]), set(check.TDD_EVIDENCE_FIELDS))
 
+    def test_replace_rework_help_names_required_task_binding(self):
+        rework = cli.COMMAND_HELP["task-rework"]["inputs"]["--decision"]
+        self.assertIn("task", rework)
+        replace = cli.COMMAND_HELP["task-replace"]["inputs"]["--decision"]
+        self.assertIn("task", replace)
+        self.assertIn("--draft", replace["object_digest"])
+
     def test_help_examples_point_to_wf_py_definition(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx = cli.Context(tmp, [])
@@ -351,3 +353,7 @@ class RemovedSurfaceTest(unittest.TestCase):
         help_text = json.dumps(cli.COMMAND_HELP["review-context"], ensure_ascii=False)
         self.assertIn("必填；没有宿主身份回退", help_text)
         self.assertNotIn("自动身份模式必填", help_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

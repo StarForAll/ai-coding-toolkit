@@ -19,8 +19,8 @@ import _review_flow as F
 import _snapshot as S
 
 SID = "sess-R630"
-FROM = '    if pending or hook_repairs or stale_metadata:\n'
-TO = '    if False:  # 注入：不补齐缺失落点\n'
+FROM = '            if pending or stale_metadata:\n'
+TO = '            if False:  # 注入：不补齐缺失落点\n'
 
 
 def check():

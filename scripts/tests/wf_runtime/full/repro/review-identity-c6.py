@@ -28,11 +28,15 @@ COVERED = ["node_modules/**", ".env", "*.pem", ".codex/**", "../**", ".wf/tasks/
 
 
 def launch(project, task_id, root, impl):
+    import glob
+
+    prd_paths = glob.glob(os.path.join(project, ".wf/tasks", f"{task_id}-*", "prd.md"))
+    prd_rel = os.path.relpath(prd_paths[0], project) if prd_paths else ""
+    # 请求只给当前字段（份数/槽位/export_decision 已退役），按覆盖合并到入口生成的默认请求上。
     request = os.path.join(root, "c6-launch.json")
-    json.dump({"export_decision": {"source": "human", "at": "2026-11-08T00:00:00.000000Z",
-                                   "subject": ["授权外发"], "choice": "export"},
-               "reviewers": 2,
-               "submitted_scope": {"diff": {"paths": []}}},
+    json.dump({"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": prd_rel, "artifacts": []},
+               "exclusions": []},
               open(request, "w", encoding="utf-8"), ensure_ascii=False)
     _auth = os.path.join(root, "export.json")
     json.dump([{"choice": "export", "task": task_id, "materials": ["diff", "requirement", "test_results"], "paths": ["pkg/**"], "quote": "人同意外发审查材料",

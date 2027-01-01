@@ -1096,7 +1096,10 @@ def validate(ctx, args):
                               next_="按 problems 逐条修正定义；不猜承载步骤，不用自由文本占位")
     return codes.result("WF_OK", object={"id": workflow_id},
                         position_=codes.position(scope="maintenance"),
-                        next_="静态校验通过：下一步 run create（人签确认版本/输入/适用性；无准备记录）",
+                        next_=("静态校验通过：下一步 `run create --creation-draft --id <id> "
+                               "--out <创建输入文件>` 取创建输入骨架；填完按回显走 "
+                               "`run create --authorization-draft`，再由人确认后正式 `run create`"
+                               "（人签确认版本/输入/适用性；无准备记录）"),
                         facts=dict(facts, ok=True))
 
 
@@ -1387,15 +1390,20 @@ def create(ctx, args):
                     "steps": steps}
         written, problem = _write_draft_file(ctx, args, skeleton, "creation.json")
         if problem:
-            raise DefinitionError("WF_PATH_INVALID", dict(problem, exits=["换一个项目内路径，或去掉 --out 只看回显"]))
+            raise DefinitionError("WF_PATH_INVALID", dict(
+                problem, exits=["换一个项目内 `.wf/.runtime/` 路径，或去掉 --out 只看回显"]))
         return codes_mod.result(
             "WF_OK", object={"id": workflow_id},
             position_=codes_mod.position(scope="maintenance"),
-            next_=(("草稿已写到 " + written + "；确认输入值后用 run create --creation <该文件> 重跑"
+            next_=(("草稿已写到 " + written + "；确认输入值后用 `run create --authorization-draft "
+                    "--creation " + shlex.quote(written) + " --out <授权文件>` 取授权草稿"
+                    "（人签确认版本/输入/适用性）"
                     if written else
                     "确认输入值；必需步骤已预填 applicable，可略步骤留空即 deferred（首次推进时"
                     "由 skip.decision_point 决定），要提前表态再补 applicable/skipped。"
-                    "人确认后：run create --creation <文件>（或加 --out <路径> 直接落盘）")
+                    "人确认后：把草稿存成 <创建输入文件>，用 `run create --authorization-draft "
+                    "--creation <创建输入文件> --out <授权文件>` 取授权草稿"
+                    "（也可重跑本命令加 --out <路径> 直接落盘）")
                    if not problems else "先按 validation.problems 修定义，再取创建骨架"),
             facts={"draft": skeleton, "definition": _rel(ctx.root, path), "digest": digest,
                    "validation": {"ok": not problems, "problems": problems},
@@ -1405,6 +1413,7 @@ def create(ctx, args):
     if args.flag("--authorization-draft"):
         # 创建授权骨架：`object_digest` 按**当前 creation 文件**预填，人只确认/写 quote 与理由。
         creation = _creation_file(args)
+        creation_arg = args.value("--creation") or "<创建输入文件>"
         if not isinstance(creation, dict):
             # 形状不成立要给码与出口：此前这里直接 `(creation or {}).get(...)`，创建文件写成
             # 数组时抛 AttributeError，退出 70、无 code/next/facts（2026-12-13 验收实测）。
@@ -1423,13 +1432,17 @@ def create(ctx, args):
                     "reason": "TODO（人填写：为什么按这些输入与步骤适用性创建实例）"}
         written, problem = _write_draft_file(ctx, args, skeleton, "creation-authorization.json")
         if problem:
-            raise DefinitionError("WF_PATH_INVALID", dict(problem, exits=["换一个项目内路径，或去掉 --out 只看回显"]))
+            raise DefinitionError("WF_PATH_INVALID", dict(
+                problem, exits=["换一个项目内 `.wf/.runtime/` 路径，或去掉 --out 只看回显"]))
         return codes_mod.result(
             "WF_OK", object={"id": (creation or {}).get("definition_id")},
             position_=codes_mod.position(scope="maintenance"),
-            next_=("草稿已写到 " + written + "；把 TODO 换成人的答复后，用 run create --creation <文件> --authorization <该文件> 重跑"
+            next_=("草稿已写到 " + written + "；把 TODO 换成人的答复后，用 `run create --creation "
+                   + shlex.quote(creation_arg) + " --authorization " + shlex.quote(written)
+                   + "` 重跑"
                    if written else
-                   "把 TODO 换成人的答复后，用 run create --creation <文件> --authorization <该文件> 重跑"
+                   "把 TODO 换成人的答复后，用 `run create --creation "
+                   + shlex.quote(creation_arg) + " --authorization <授权文件>` 重跑"
                    "（或加 --out <路径> 直接落盘）"),
             facts={"draft": skeleton,
                    **({"path": written, "written": written} if written else {}),

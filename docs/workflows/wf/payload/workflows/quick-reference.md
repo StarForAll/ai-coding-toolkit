@@ -30,7 +30,7 @@
 | 时刻 | 入口（由 `status` 或上一命令回显的 `next` 字段给位置） | 人工动作 / 确认物 | 常见阻断与出口 |
 |---|---|---|---|
 | 起点（诊断/选对象） | `wf status` | 不是写命令前置：只读报告平台、安装/Git 与活动任务；Trellis 只作只读线索（不迁移/不清理/不阻断）。写命令带显式 `--task` 即可 | 平台事实；Trellis/安装等维护动作见文末「不在此页导航的命令」 |
-| 建对象 | `task-new` / `run create` | 人给创建授权或创建输入；返回 id，后续写命令带 `--task <id>` | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_USAGE_INVALID`（缺 --task） |
+| 建对象 | `task-new` / `run create` | 人给创建授权（创建输入/授权草稿按回显 `next` 走）；返回 id，后续写命令带 `--task <id>` | `WF_CAPABILITY_UNAVAILABLE`（先 initialize/bootstrap）、`WF_USAGE_INVALID`（缺 --task） |
 
 > 计划漏项：先 `task-replan --draft`（决定绑定当前 PRD 摘要）→ 再改 PRD → 重新 `task-approve`。先改 PRD 再 `task-replan --draft` 也成立（草稿会绑定改后的摘要）；但改完 PRD 后旧草稿的摘要会失配，需按回显重出。
 

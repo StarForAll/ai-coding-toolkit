@@ -41,7 +41,7 @@ user-invoked: true
 
 1. 直接起草 `.wf/user-workflows/<workflow-id>.md`。
 2. 定义文件格式以 `.wf/templates/user-workflow.md` 为骨架；字段闭集与引用规则由 `definition validate` 的 `problems[].stage` 逐项给出。`purpose`/`applicability`/`completion` 是否真的覆盖目标由你判断，机制不替你判。
-3. 起草后重跑 `definition validate --id <id>` 看 `problems`，定稿后直接 `run create`。同内容再次裸创建是独立新实例；同一请求重试时带同一 `--request-id <请求id>`。
+3. 起草后重跑 `definition validate --id <id>` 看 `problems`，定稿后先 `run create --creation-draft --id <id> --out <创建输入文件>` 取创建输入骨架；填完按回显 `next` 走 `run create --authorization-draft --creation <创建输入文件> --out <授权文件>` 取授权草稿，再由人确认后用 `run create --creation <创建输入文件> --authorization <授权文件>` 创建实例。同内容再次裸创建是独立新实例；同一请求重试时带同一 `--request-id <请求id>`。
 4. 创建实例要人确认确切输入；创建授权绑定这份输入，版本/输入/已表态适用性任一变动都要重出决定。实例创建只取得规划权限，不批准业务、不建任务、不推进游标。
 
 完整步骤、出口与 `run advance` 的 facts 对照只在 `instance-flow.md`；旗标与字段形状只在 `wf help definition`/`wf help run`。

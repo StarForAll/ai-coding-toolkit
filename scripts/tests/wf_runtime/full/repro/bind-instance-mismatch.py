@@ -28,8 +28,8 @@ def check():
                 "def cmd_task_resume(ctx, args):",
                 "def cmd_task_resume(ctx, args):\n"
                 "    import os as _os\n"
-                "    from . import session as _session_mod\n"
-                "    if not _os.path.isfile(_session_mod.binding_path(ctx.root, ctx.key())):\n"
+                "    if not _os.path.isfile(_os.path.join(ctx.root, '.wf/session-bindings',"
+                " 'sess-R.json')):\n"
                 "        raise TaskError(\"WF_BINDING_MISMATCH\",\n"
                 "                        {\"reason\": \"injected: write requires a persisted binding\"})\n")
     task_id, _task_dir = F.build_task(project, root)

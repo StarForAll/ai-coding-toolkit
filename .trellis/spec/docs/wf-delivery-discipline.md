@@ -1995,7 +1995,8 @@ for run, path in runs_mod.iter_runs(root):
 - **验证未就绪三出口并列**：`WF_VERIFICATION_UNREADY`（开工/Check/归档）共用 `check.verification_unready_facts`，
   `exits` 与 `next` 同时列"补设施 / 回 Plan 收窄（人签）/ 暂停或异常归档"。只写"补设施"会把合法动作藏起来。
 - **验证子进程只清注入面**：`check.clean_verification_env()` 只移除 `bin/wf.py` 注入的变量
-  （`WF_PROJECT_ROOT`/`WF_BOOTSTRAP`/`WF_PROJECT`），项目自己的 `WF_*` 保留；开工验证复用同一实现。
+  （`WF_PROJECT_ROOT`/`WF_BOOTSTRAP`/`WF_EXECUTOR_WARNING`），调用者的 `PYTHONPATH` 与项目自己的 `WF_*` 原样保留；
+  开工验证与 Git hook 子进程复用同一实现（wf 入口不覆盖 `PYTHONPATH`，lib 导入由 `module_main` 的 `sys.path` 负责）。
 - **检查锚点的配置排除是例外不是默认**：`CONFIG_ANCHOR_NON_JUDGMENT` 只收"只影响提示/节奏/回收观察"的键；
   `verification_timeout_seconds` 改变单条命令的通过/失败，必须参与；新增键默认参与。
 - **准备记录已退役**：`definition validate` 是唯一定义校验入口（只读文件、不写记录）；`definition prepare`/`--end`
@@ -2029,7 +2030,7 @@ for run, path in runs_mod.iter_runs(root):
 - Wrong：报告必须抄 `excluded-scope` 并覆盖敏感面。Correct：排除面来自 launch，报告只申报 `read-scope`。
 - Wrong：最小复核"只填 verdict 也合法"。Correct：逐轴给结论；留空 = 未覆盖 → `WF_SEMANTIC_DECISION`。
 - Wrong：`WF_VERIFICATION_UNREADY` 只给"补真实来源/设施"。Correct：三出口并列，收窄走 `task-replan` + `task-approve`。
-- Wrong：验证子进程按 `WF_` 前缀整族清空。Correct：只清注入的三个名字（唯一实现 `clean_verification_env`）。
+- Wrong：验证子进程按 `WF_` 前缀整族清空（或 wf 入口把调用者 `PYTHONPATH` 改成 lib 目录）。Correct：只清注入的内部名字，`PYTHONPATH` 与项目自己的 `WF_*` 保留（唯一实现 `clean_verification_env`，开工验证与 Git hook 共用）。
 - Wrong：把提示/节奏键也塞进锚点（或反过来把 timeout 排除）。Correct：按"是否改变门禁结论"划界。
 - Wrong：退役 `definition prepare` 只删命令、留着 `run finish` 读准备记录。Correct：同批删读取面、记录组与 `--out` 允许面，保留 legacy 目录声明。
 - Wrong：`--preview-digest` 只是多一个旗标、仍要求 TTY。Correct：旗标与终端输入二选一，二者都绑定本次指纹。

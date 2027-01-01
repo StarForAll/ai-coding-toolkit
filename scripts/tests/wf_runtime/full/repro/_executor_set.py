@@ -1,22 +1,16 @@
-"""D21 执行器确认集合语义用例（`d21-executor-set-*.py`）共用脚手架。
+"""执行器类用例（`executor-*.py`、`project-key-*.py`）共用脚手架。
 
-确认集合写在用户目录（`~/.wf/interpreters.json`，见 wf.py `user_dir()`），
-因此每条用例都把 `HOME` 隔离到本次夹具的临时目录，跑完恢复；
-确认动作要求 TTY，用可替换 stdin 的伪终端在进程内完成（与第 27 轮审查
-探针同一手法，明确不证明真人确认，只驱动实现走完整写入路径）。
+当前契约（`docs/workflows/wf/payload/workflows/session-flow.md`「执行器」）：
+项目 `.wf/project-config.json` 的 `python_executable` 直接采用，但必须是**项目内
+绝对路径**、可执行且 Python >= 3.11；未设置才回落全局键/系统 `python3`；
+`project_executors` 手工信任层与 `confirm-executor`/确认记录均已删除。
+宿主全局配置只消费 `python_executable` 一个键，因此每条用例都把 `HOME` 隔离到
+本次夹具的临时目录，避免与真实用户配置互相污染，跑完恢复。
 """
-import contextlib
 import importlib.util
-import io
 import json
 import os
 import shutil
-import sys
-
-
-class _Terminal(io.StringIO):
-    def isatty(self):
-        return True
 
 
 def launcher(project):
@@ -27,22 +21,18 @@ def launcher(project):
 
 
 def set_executor(project, value):
-    """写入项目键 python_executable，并把键名与配置值补进基线（project_key_approved 的证据面）。"""
+    """写入项目键 python_executable（当前契约只认配置里的项目内绝对路径）。"""
     config_path = os.path.join(project, ".wf/project-config.json")
     config = json.load(open(config_path, encoding="utf-8"))
     config["python_executable"] = value
     json.dump(config, open(config_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    with open(os.path.join(project, ".wf/baseline.md"), "a", encoding="utf-8") as handle:
-        handle.write(f"\npython_executable = {value}\n")
 
 
-def select_local_executor(module, project, executable, *, global_python=None):
+def set_global_python(module, value):
+    """写宿主全局键 `python_executable`（`project_executors` 信任层已不参与解析）。"""
     directory = os.path.dirname(module.global_config_path())
     os.makedirs(directory, exist_ok=True)
-    config = {"schema_version": 1,
-              "project_executors": {os.path.realpath(project): executable}}
-    if global_python:
-        config["python_executable"] = global_python
+    config = {"schema_version": 1, "python_executable": value}
     with open(module.global_config_path(), "w", encoding="utf-8") as handle:
         json.dump(config, handle)
 
@@ -65,20 +55,6 @@ def make_venv_python(project, relative=".venv/bin/python", mtime=None):
     return path
 
 
-def confirm(module, project, scope="project"):
-    """在进程内以伪终端跑 confirm-executor（输入 yes）。"""
-    old = sys.stdin
-    sys.stdin = _Terminal("yes\n")
-    buffer = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buffer):
-            rc = module.cmd_confirm_executor(project, ["--scope", scope])
-    finally:
-        sys.stdin = old
-    if rc != 0:
-        raise RuntimeError(f"confirm-executor 失败：{buffer.getvalue()[-300:]}")
-
-
 def ready(module, project):
     scope, value, _warning, error = module.resolve_runtime_executor(os.path.realpath(project))
     if error:
@@ -90,7 +66,7 @@ def ready(module, project):
 
 
 class isolated_home:
-    """把 HOME 指到临时目录（确认集合互不污染），退出时恢复。"""
+    """把 HOME 指到临时目录（宿主配置互不污染），退出时恢复。"""
 
     def __init__(self, root):
         self.home = os.path.join(root, "home")

@@ -266,11 +266,16 @@ AXES = ("range", "acceptance", "contract", "regression", "testability")
 def main_review(task_id, slots, findings=(), axes=None, round_no=1):
     """主会话最小复核夹具：采信全部报告、五轴 pass、finding 处置沿用旧字段。"""
     axes = axes or {axis: "pass" for axis in AXES}
+    # 当前协议：主会话 verdict 必须与未关闭 blocking 一致（带 blocking 还写 pass 属输入矛盾）。
+    blocking = any(isinstance(item, dict)
+                   and str(item.get("severity") or "").lower()
+                   in ("blocker", "blocking", "critical", "high")
+                   for item in findings)
     payload = {"protocol": "wf-main-min-v1", "task": task_id, "round": int(round_no),
                "adopt": list(slots) if slots else "all",
                "axes": {axis: {"conclusion": axes.get(axis, "pass"), "basis": "b",
                                "sources": ["main"], "finding_refs": []} for axis in AXES},
-               "findings": list(findings), "verdict": "pass"}
+               "findings": list(findings), "verdict": "fail" if blocking else "pass"}
     if findings:
         payload["finding_review"] = [{"finding_id": item.get("id"), "slot": slot,
                                       "check": "verified", "basis": "本地复核"}
@@ -551,6 +556,7 @@ def bind_archive_fixture(task_id, decision_path, inputs=None, *, preview=None):
     重新推导集合"的旧语义（2026-12-22 起正式入口要求新决定携带 `commit_contents`）。
     """
     sys.path.insert(0, LIB)
+    from wflib import paths as _paths  # noqa: E402 — 夹具侧授权子集展开
     from wflib import tasks as _tasks  # noqa: E402 — 夹具侧预览身份
 
     argv = ["archive", "--task", task_id, "--draft", "--json"]
@@ -568,9 +574,16 @@ def bind_archive_fixture(task_id, decision_path, inputs=None, *, preview=None):
     authorized = []
     for entry in entries:
         if entry.get("choice") == "commit":
-            for path in _tasks.subject_paths(entry.get("subject")):
-                if path and path not in authorized:
-                    authorized.append(path)
+            for token in _tasks.subject_paths(entry.get("subject")):
+                if not token:
+                    continue
+                if any(char in token for char in "*?["):
+                    # 旧夹具用 glob 表达授权子集：按草稿确认集合展开成实际路径。
+                    for path in sorted(draft_contents):
+                        if _paths.match_path(token, path) and path not in authorized:
+                            authorized.append(path)
+                elif token not in authorized:
+                    authorized.append(token)
     # 没有 commit 条目 = 用例没有收窄授权：沿用"提交全部待交付"的原意（草稿集合）。
     if not authorized:
         authorized = sorted(draft_contents)

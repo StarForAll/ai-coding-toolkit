@@ -72,11 +72,14 @@ def main_review(task_id, slots, findings=(), axes=None, round_no=1):
     """主会话最小复核：采信全部报告、五轴 pass。"""
     axes = axes or {axis: "pass" for axis in AXES}
     findings = [dict(item, slot=slot) for slot in slots for item in findings]
+    blocking = any(str(item.get("severity") or "").lower()
+                   in ("blocker", "blocking", "critical", "high")
+                   for item in findings)
     return {"protocol": "wf-main-min-v1", "task": task_id, "round": round_no,
             "adopt": list(slots) if slots else "all",
             "axes": {axis: {"conclusion": axes.get(axis, "pass"), "basis": "b",
                             "sources": ["main"], "finding_refs": []} for axis in AXES},
-            "findings": list(findings), "verdict": "pass"}
+            "findings": list(findings), "verdict": "fail" if blocking else "pass"}
 
 
 def run_review(project, root, task_id, task_dir, slot_clis, sid="sess-R", axes=None,

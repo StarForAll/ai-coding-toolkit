@@ -43,7 +43,8 @@ prd = '''# 初始化项目基线
 <!-- wf-plan:v1 -->
 ```json
 {"schema_version": 1,
- "touch_paths": [".wf/baseline.md", ".wf/project-config.json", ".wf/spec/index.md"],
+ "touch_paths": [".wf/baseline.md", ".wf/project-config.json", ".wf/spec/index.md",
+                 ".wf/spec/pre-dev-checklist.md", ".wf/spec/quality-checklist.md"],
  "acceptance": [{"id": "a1", "statement": "骨架文件生成且可解析", "verification_ids": ["v1"]}],
  "verifications": [{"id": "v1", "invocation": {"kind": "argv",
    "argv": ["/usr/bin/python3", "-c", "import json,os; json.load(open('.wf/project-config.json')); os.stat('.wf/baseline.md'); print('ok')"]},
@@ -104,15 +105,22 @@ for key, value in (("scope", "全新示例项目"), ("non-goals", "不引入依�
                    ('"__WF_REQUIRED__"', '"dsh session F"'),
                    ('"__WF_REQUIRED__"', '"2026-11-03"')):
     baseline = baseline.replace("{{WF_REQUIRED:%s}}" % key if not key.startswith('"') else key, value, 1)
+# spec 骨架是 index + 两份 checklist 三件套：索引模板链接 pre-dev-checklist.md /
+# quality-checklist.md，缺任一份都会被共享结构校验判成悬空引用（archive WF_CHECK_FAILED）。
 proposal = {"files": [
     {"path": ".wf/project-config.json", "content": json.dumps(skeleton, indent=2, ensure_ascii=False) + "\n", "before": None},
     {"path": ".wf/baseline.md", "content": baseline, "before": None},
     {"path": ".wf/spec/index.md", "content": open(f"{F}/.wf/templates/spec/index.md", encoding="utf-8").read(), "before": None},
+    {"path": ".wf/spec/pre-dev-checklist.md", "content": open(f"{F}/.wf/templates/spec/pre-dev-checklist.md", encoding="utf-8").read(), "before": None},
+    {"path": ".wf/spec/quality-checklist.md", "content": open(f"{F}/.wf/templates/spec/quality-checklist.md", encoding="utf-8").read(), "before": None},
 ]}
 sys.path.insert(0, wfdrive.LIB)
 from wflib import records as _wf_records
 
+# 当前契约（decisions.decision_binds_task）：批准决定只认结构化 `task` 字段绑定对象，
+# subject 只是人读线索；缺 task 的 approval 会被 baseline-apply 以 WF_RECORD_INVALID 拒绝。
 proposal["approval"] = {"source": "human terminal", "at": "2026-11-07T00:00:00.000000Z",
+                        "task": task_id,
                         "subject": "F0 baseline proposal", "choice": "approve",
                         "object_digest": _wf_records.plain_digest({"files": proposal["files"]}),
                         "reason": "F0 初始化基线"}
@@ -128,7 +136,9 @@ rec("Check pass", "pass", (payload or {}).get("code"), rc == 0)
 wf(["task-knowledge", "--task", task_id, "--decision", "no-update", "--json"], inputs)
 json.dump([{"source": "human (sess-F)", "at": at, "subject": f"finish {task_id}", "object_digest": digest,
             "choice": "finish", "reason": "F0 初始化"},
-           {"source": "human (sess-F)", "at": at, "subject": ".wf/project-config.json,.wf/baseline.md,.wf/spec/index.md",
+           {"source": "human (sess-F)", "at": at,
+            "subject": ".wf/project-config.json,.wf/baseline.md,.wf/spec/index.md,"
+                       ".wf/spec/pre-dev-checklist.md,.wf/spec/quality-checklist.md",
             "object_digest": digest, "choice": "commit", "reason": "授权提交初始化产物"}],
           open(wfdrive.temp("f0_archive.json"), "w"), ensure_ascii=False)
 wfdrive.bind_archive_fixture(task_id, wfdrive.temp("f0_archive.json"))

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""619 卸载登记维护写者并留可核回执（kind=uninstall）。
+"""619 卸载登记维护回执（kind=uninstall）。
 
 obligation（机制稿 §10.5、设计稿 §4.4/§7.3）：
-- 卸载在写权合法时按维护写者处理：取得持有、递增代次；
-- 结束后释放为空闲，并留下**可核回执**：`disposition.kind=uninstall`，
-  事实是「登记要移除的资产当前都不存在」——因此回执必须派生为 `disposed`，
-  而不是 `applied_pending_commit`/`pending_check`（后两者会挡住后续任务开工）。
+- 卸载结束后留下**可核回执**：顶层 `kind=uninstall`、`disposition.kind=uninstall`，
+  证据记「登记的资产已不存在」；维护标记必须已清除。
+- 回执状态由持久化事实派生（`applied_pending_commit`/`pending_check` 等），不是旧
+  `disposed` 口径。
 
-注入形态：把处置类型写成 `commit`（卸载不是提交语义，事实核不过 → pending_check）。
+注入形态：把回执顶层 kind 写成 `commit`（卸载不是提交语义，回执分类失真）。
 """
 import json
 import os
@@ -74,6 +74,22 @@ def check():
         state = states[-1].get("state")
         if state not in ("applied_pending_commit", "pending_check"):
             problems.append(f"卸载回执未登记：{state}（{states[-1].get('facts')}）")
+    from wflib import maintenance as wf_maintenance
+    entries, _problems = wf_maintenance.load(project)
+    uninstall_entries = [entry for entry in entries
+                         if str(entry.get("operation") or "").startswith("uninstall")]
+    if not uninstall_entries:
+        problems.append("维护账本没有卸载条目")
+    else:
+        entry = uninstall_entries[-1]
+        disposition = entry.get("disposition") if isinstance(entry.get("disposition"), dict) else {}
+        evidence = disposition.get("evidence") if isinstance(disposition.get("evidence"), dict) else {}
+        if entry.get("kind") != "uninstall":
+            problems.append(f"回执顶层 kind 不是 uninstall：{entry.get('kind')}")
+        if disposition.get("kind") != "uninstall":
+            problems.append(f"回执 disposition.kind 不是 uninstall：{disposition.get('kind')}")
+        if evidence.get("assets_absent") is not True:
+            problems.append(f"回执未记资产已不存在：{evidence}")
     if problems:
         raise H.TargetFailure("；".join(problems))
     return None

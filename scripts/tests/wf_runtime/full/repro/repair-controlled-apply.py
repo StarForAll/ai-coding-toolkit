@@ -41,8 +41,11 @@ def stale(project, task_id):
               "task": task_id}
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(record, handle, ensure_ascii=False, indent=2)
+    # 当前锁对象内容固定为 `wf-lock-v1\n`（lock.py LOCK_MARK / repair.py recognizable_mark
+    # 只认固定标记或其前缀）。旧夹具写入的 `holder pid=...` 行是未知内容，repair 会先修锁
+    # 而不是清理维护标记，导致成功路径不产生维护回执。
     with open(os.path.join(project, ".wf-lock"), "w", encoding="utf-8") as handle:
-        handle.write("wf-lock-v1\nholder pid=999999 start=0\n")
+        handle.write("wf-lock-v1\n")
 
 
 def check():

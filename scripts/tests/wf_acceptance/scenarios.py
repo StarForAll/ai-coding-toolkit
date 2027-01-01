@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import threading
 import time
 
@@ -5098,29 +5099,17 @@ def h01_archive_premove_interruption(env):
 
 
 def _replace_decision(project, task_id, name="replace.json", touch_paths=("src/calc.py",)):
-    """替换决定：摘要取该任务批准草稿回显的 `object_digest`（不自己算）。"""
-    draft_rel = f".wf/.runtime/drafts/{task_id}/approve.json"
-    digest = _read_json(project, draft_rel)[0].get("object_digest")
-    H.check(digest, f"批准草稿未回显 object_digest：{draft_rel}")
+    """替换决定：摘要取 `task-replace --draft` 回显的 `object_digest`（不自己算）。"""
     rel = f".wf/.runtime/drafts/{task_id}/{name}"
+    draft = project.wf("task-replace", "--task", task_id, "--draft", "--out", rel)
+    entries = draft.fact("draft") or []
+    digest = entries[0].get("object_digest") if entries else None
+    H.check(digest, f"task-replace --draft 未回显 object_digest：{draft.text()[:400]}")
     return _write_json(project, rel, [{
         "source": "human:tester", "at": "2026-12-13T00:00:00Z",
         "subject": f"替换 {task_id}", "task": task_id, "choice": "replace",
         "object_digest": digest, "touch_paths": list(touch_paths),
         "reason": "原方案不可行，改由继任任务承接"}])
-
-
-def _replace_ready_decision(project, task_id, name="replace.json",
-                            touch_paths=("src/calc.py",), actions=None,
-                            reason="原方案不可行，改由继任任务承接"):
-    """生成可直接用于正式替换的完整决定：先预览取得关系/内容身份，再只补人填字段。"""
-    seed = _replace_decision(project, task_id, name=name, touch_paths=touch_paths)
-    preview = project.wf("task-replace", "--task", task_id, "--decision", seed, "--preview")
-    draft = dict(preview.fact("decision_draft") or {})
-    draft.update(source="human:tester", reason=reason)
-    draft["disposition"] = _v_disposition(preview, actions)
-    _write_json(project, seed, [draft])
-    return seed
 
 
 def _finish_decision(project, run_id, reason="实例记录组与定义源一并提交",
@@ -16972,6 +16961,142 @@ def a4_run_gate_review(env):
     return "A4：gate --run 当前任务视图复用自审投影，锚点漂移同步隐藏"
 
 
+def _next_command(result, label):
+    """从回显 next 的 `...` 中取出下一步命令：验收按 next 导航，不硬编码内部入口。"""
+    text = result.next or ""
+    for segment in text.split("`"):
+        if segment.strip().startswith("run create "):
+            return shlex.split(segment.strip())
+    H.fail(f"{label}：next 里没有可执行的 `run create ...` 命令，实际 next={text!r}")
+
+
+def _materialize_next(tokens, replacements, label):
+    out = []
+    for token in tokens:
+        token = replacements.get(token, token)
+        if "<" in token and ">" in token:
+            H.fail(f"{label}：next 仍有未填占位符 {token!r}：{tokens!r}")
+        out.append(token)
+    return out
+
+
+def z01_verification_env_pythonpath(env):
+    """Z01（A1）：调用者 PYTHONPATH 经 task-start/task-check 与 Python Git hook 原样保留。"""
+    files = {
+        "README.md": "# demo project\n",
+        "src/calc.py": "def add(a, b):\n    return a + b\n",
+        "tests/__init__.py": "",
+        "tests/test_calc.py": (
+            "import unittest\n\n"
+            "from calc import add\n\n\n"
+            "class AddTest(unittest.TestCase):\n"
+            "    def test_add(self):\n"
+            "        self.assertEqual(add(1, 2), 3)\n"
+        ),
+    }
+    project = H.create_project(env.root, "z01", files=files, deploy=env.deploy)
+    _run_bootstrap_chain(project, "bootstrap", BOOTSTRAP_PRD)
+    env_py = {"PYTHONPATH": "src"}
+    import_probe = [sys.executable, "-c", "from calc import add; assert add(1, 2) == 3"]
+    unittest_argv = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."]
+    for argv in (import_probe, unittest_argv):
+        direct = project.run_tool(argv, env=env_py)
+        H.check(direct.returncode == 0,
+                f"终端直接运行在 PYTHONPATH=src 下应成功：{argv!r} -> {direct.stderr[-300:]}")
+    created = project.wf("task-new", "--kind", "ordinary", "--title", "验证 PYTHONPATH 继承")
+    task_id = created.fact("task_id")
+    block = H.plan_block(
+        ["src/calc.py"],
+        [{"id": "a1", "statement": "calc 可导入且测试通过",
+          "verification_ids": ["v-start", "v-check"]}],
+        [
+            {"id": "v-start", "invocation": {"kind": "argv", "argv": import_probe},
+             "cwd": ".", "input_refs": [], "required": True, "consume_at": "start"},
+            {"id": "v-check", "invocation": {"kind": "argv", "argv": unittest_argv},
+             "cwd": ".", "input_refs": [], "required": True, "consume_at": "check"},
+        ],
+    )
+    prd = H.prd("验证 PYTHONPATH 继承", "wf 的验证子进程必须继承调用者 PYTHONPATH=src。",
+                "- `src/calc.py`", "仅追加注释，不改行为。", "不改测试与基线。", block)
+    H.write_prd(project, created, prd)
+    H.approve(project, task_id, quote="批准验证方案")
+    started = project.wf("task-start", "--task", task_id, env=env_py)
+    H.expect_equal(started.code, "WF_OK", "task-start 在 PYTHONPATH=src 下的 code")
+    with open(project.path("src", "calc.py"), "a", encoding="utf-8") as handle:
+        handle.write("# z01：PYTHONPATH 继承\n")
+    checked = project.wf("task-check", "--task", task_id, "--self-review", "测试通过",
+                         env=env_py)
+    H.expect_equal(checked.position.get("phase"), "finish", "task-check 后的 phase")
+    H.expect_equal((checked.fact("acceptance_results") or [{}])[0].get("conclusion"),
+                   "passed", "验收结论")
+    hook = project.path(".git", "hooks", "pre-commit")
+    marker = project.path(".git", "wf-z01-hook-pythonpath.txt")
+    os.makedirs(os.path.dirname(hook), exist_ok=True)
+    with open(hook, "w", encoding="utf-8") as handle:
+        handle.write(
+            f"#!{sys.executable}\n"
+            "import os\n"
+            "from calc import add\n"
+            "assert add(1, 2) == 3\n"
+            f"with open({marker!r}, 'w', encoding='utf-8') as stream:\n"
+            "    stream.write(os.environ.get('PYTHONPATH', ''))\n"
+        )
+    os.chmod(hook, 0o755)
+    rel = f".wf/.runtime/drafts/{task_id}/finish.json"
+    draft = project.wf("archive", "--task", task_id, "--draft", "--out", rel, env=env_py)
+    path = project.fill_draft(draft.fact("written") or rel, "确认收工")
+    archived = project.wf("archive", "--task", task_id, "--from-draft", path,
+                          "--quote", "确认收工", "--source", "human:tester", env=env_py)
+    H.expect_equal(archived.facts.get("terminal"), "normal", "归档终态")
+    H.check(os.path.isfile(marker), "Python Git hook 未执行（没有留下标记）")
+    with open(marker, "r", encoding="utf-8") as handle:
+        seen = handle.read()
+    H.expect_equal(seen, "src", "Git hook 继承到的 PYTHONPATH")
+    return "PYTHONPATH 经 task-start/task-check 与 Python Git hook 原样保留"
+
+
+def z02_creation_draft_next_navigation(env):
+    """Z02（A2）：从 creation-draft 开始，按回显 next 经 authorization-draft 正式创建。
+
+    项目目录与草稿文件名都带空格：回显 next 里的路径必须可被 shell 解析为单个参数。
+    """
+    project = H.create_project(env.root, "z02 spaced", files=_bootstrap_files(),
+                               deploy=env.deploy)
+    _run_bootstrap_chain(project, "bootstrap", BOOTSTRAP_PRD)
+    os.makedirs(project.path(".wf", "user-workflows"), exist_ok=True)
+    with open(project.path(".wf", "user-workflows", f"{DEFINITION_ID}.md"), "w",
+              encoding="utf-8") as handle:
+        handle.write(DEFINITION)
+    validated = project.wf("definition", "validate", "--id", DEFINITION_ID)
+    H.check("--creation-draft" in (validated.next or ""),
+            f"definition validate 的下一步应指向 --creation-draft，实际 {validated.next!r}")
+    creation_rel = f".wf/.runtime/drafts/run/{DEFINITION_ID}-creation draft.json"
+    created = project.wf("run", "create", "--creation-draft", "--id", DEFINITION_ID,
+                         "--out", creation_rel)
+    creation_path = created.fact("written") or creation_rel
+    H.check(os.path.isfile(project.path(creation_path) if not os.path.isabs(creation_path)
+                           else creation_path), "创建输入骨架未落盘")
+    creation_next = _next_command(created, "creation-draft")
+    H.check("--authorization-draft" in creation_next,
+            f"creation-draft 的 next 应指向 --authorization-draft，实际 {creation_next!r}")
+    auth_rel = f".wf/.runtime/drafts/run/{DEFINITION_ID}-authorization draft.json"
+    creation_next = _materialize_next(creation_next, {"<授权文件>": auth_rel},
+                                      "creation-draft")
+    auth_draft = project.wf(*creation_next)
+    auth_written = auth_draft.fact("written")
+    H.check(auth_written, f"authorization-draft 未回显 written：{auth_draft.text()[:500]}")
+    project.fill_draft(auth_written, "确认按这组版本、输入与适用性创建实例")
+    auth_next = _next_command(auth_draft, "authorization-draft")
+    H.check("--authorization" in auth_next,
+            f"authorization-draft 的 next 应带 --authorization，实际 {auth_next!r}")
+    auth_next = _materialize_next(auth_next, {"<授权文件>": auth_written},
+                                  "authorization-draft")
+    created_run = project.wf(*auth_next)
+    run_id = created_run.fact("run_id") or (created_run.fact("run") or {}).get("id")
+    H.check(run_id, f"按回显 next 正式创建未回显实例 id：{created_run.text()[:600]}")
+    return "creation-draft → authorization-draft → run create 按回显 next 走通"
+
+
 REGISTRY = [
     H.Scenario("R5A", "R5：归档决定绑定已展示内容", archive_binds_shown_content),
     H.Scenario("R5J", "R5：收工和放弃的提交授权绑定内容", stop_and_abandon_bind_shown_content),
@@ -17313,4 +17438,8 @@ REGISTRY = [
                a1_commit_context),
     H.Scenario("A4G", "A4：gate --run 当前任务视图复用自审投影，锚点漂移隐藏",
                a4_run_gate_review),
+    H.Scenario("Z01", "A1：调用者 PYTHONPATH 经验证与 Git hook 原样保留",
+               z01_verification_env_pythonpath),
+    H.Scenario("Z02", "A2：创建草稿按回显 next 经授权草稿正式创建",
+               z02_creation_draft_next_navigation),
 ]

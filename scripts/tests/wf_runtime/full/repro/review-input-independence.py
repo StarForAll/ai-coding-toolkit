@@ -62,11 +62,12 @@ def _launch(project, root, task_id, slot_count, implementation="dsh", sid=SID):
     record = json.load(open(os.path.join(task_dir, "task.json"), encoding="utf-8"))
     check = record.get("check") or {}
     anchor = (check.get("anchor") or {}).get("check_anchor")
-    # R12（2026-12-12）：不再声明份数/槽位——报告文件名即身份。
-    request = {"implementation_clis": [implementation],
-               "export_decision": F.decision("export", "approve"),
-               "submitted_scope": {"diff": {"paths": []}},
-               "readable_scope": {"paths": ["pkg/**"]}, "exclusions": []}
+    # R12（2026-12-12）：不再声明份数/槽位——报告文件名即身份。实施 CLI 走
+    # `--implementation-cli` 单值声明；请求只给当前字段（退役字段会被入口拒绝）。
+    request = {"readable_scope": {"business_code": ["pkg/**"], "spec": [],
+                                  "prd": os.path.relpath(os.path.join(task_dir, "prd.md"), project),
+                                  "artifacts": []},
+               "exclusions": []}
     launch_path = os.path.join(root, "launch.json")
     json.dump(request, open(launch_path, "w"), ensure_ascii=False)
     auth = os.path.join(root, "export.json")

@@ -16,8 +16,10 @@ def _pd(files):
     return _r.plain_digest({"files": files})
 
 
-def _pdict(files, approval):
+def _pdict(files, approval, task_id):
+    # 当前契约：baseline 提案的 approval 必须结构化绑定 `task`（subject 只作人读线索）。
     approval = dict(approval)
+    approval["task"] = task_id
     approval["object_digest"] = _pd(files)
     return {"files": files, "approval": approval}
 
@@ -100,7 +102,7 @@ task1, gen1, dir1, d1 = make_task("R7 基线边界", [".wf/spec/**"], "sess-T1")
 approve(task1, d1, gen1)
 proposal = dfile(wfdrive.temp("r7_prop_ok.json"), _pdict([{"path": ".wf/spec/ok.md", "content": wfdrive.spec_doc("# ok\n"), "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
-                    "object_digest": None, "reason": "R7"}))
+                    "object_digest": None, "reason": "R7"}, task1))
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", proposal, "--json"], {})
 rec("R7 未开工不得应用", "WF_ACTION_INCOMPLETE", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_ACTION_INCOMPLETE")
@@ -110,13 +112,13 @@ rc_start, start_payload, _ = wf(["task-start", "--task", task1, "--json"], {})
 rec("R7 准备：开工", "WF_OK", (start_payload or {}).get("code"), rc_start == 0)
 bad = dfile(wfdrive.temp("r7_prop_writer.json"), _pdict([{"path": ".wf/writer.json", "content": "{}", "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
-                    "object_digest": None, "reason": "R7"}))
+                    "object_digest": None, "reason": "R7"}, task1))
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", bad, "--json"], {})
 rec("R7 控制记录不得作目标", "WF_SCOPE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
 outside = dfile(wfdrive.temp("r7_prop_src.json"), _pdict([{"path": "src/r7.txt", "content": "x\n", "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
-                    "object_digest": None, "reason": "R7"}))
+                    "object_digest": None, "reason": "R7"}, task1))
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", outside, "--json"], {})
 rec("R7 业务路径不得经基线写入", "WF_SCOPE_UNRESOLVED", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
@@ -129,7 +131,7 @@ if not os.path.islink(os.path.join(F, ".wf/spec/link")):
     os.symlink(wfdrive.temp("outside-target"), os.path.join(F, ".wf/spec/link"))
 escape = dfile(wfdrive.temp("r7_prop_link.json"), _pdict([{"path": ".wf/spec/link/x.md", "content": wfdrive.spec_doc("# x\n"), "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
-                    "object_digest": None, "reason": "R7"}))
+                    "object_digest": None, "reason": "R7"}, task1))
 rc, payload, _ = wf(["baseline-apply", "--task", task1, "--proposal", escape, "--json"], {})
 rec("R7 符号链接逃逸被拒", "WF_PATH_INVALID", (payload or {}).get("code"),
     (payload or {}).get("code") == "WF_PATH_INVALID")
@@ -146,7 +148,7 @@ rc_s, start_payload, _ = wf(["task-start", "--task", task1b, "--json"], {}, "ses
 rec("R7b 准备：开工", "WF_OK", (start_payload or {}).get("code"), rc_s == 0)
 offscope = dfile(wfdrive.temp("r7_prop_spec.json"), _pdict([{"path": ".wf/spec/other.md", "content": wfdrive.spec_doc("# o\n"), "before": None}], {"source": "human", "at": "2026-11-06T00:00:00.000000Z",
                     "subject": "r7 proposal", "choice": "approve",
-                    "object_digest": None, "reason": "R7"}))
+                    "object_digest": None, "reason": "R7"}, task1b))
 rc, payload, _ = wf(["baseline-apply", "--task", task1b, "--proposal", offscope, "--json"],
                     {}, "sess-T1b")
 rec("R7 目标须在批准触碰面内", "WF_SCOPE_UNRESOLVED", (payload or {}).get("code"),
@@ -165,7 +167,7 @@ rec("R8 spec 不得写控制记录", "WF_SCOPE_UNRESOLVED", (payload or {}).get(
     (payload or {}).get("code") == "WF_SCOPE_UNRESOLVED")
 wf(["task-pause", "--task", task8, "--reason", "R8 收尾", "--json"], {}, "sess-T8")
 
-# ---------------- R10：双轴必须通过 ----------------
+# ---------------- R10：双轴 notes 只作事实，不阻断 Check ----------------
 clean()
 task10, gen10, dir10, d10 = make_task("R10 双轴", ["src/r10.txt"], "sess-T2")
 approve(task10, d10, gen10, "sess-T2")
@@ -177,11 +179,16 @@ fail_notes = wfdrive.write_notes(wfdrive.temp("r7_notes_fail.json"),
                                   "requirement": {"conclusion": "fail", "basis": "验收未覆盖"}}, task_id=task10)
 rc, payload, _ = wf(["task-check", "--task", task10, "--review-notes", fail_notes, "--json"],
                     {}, "sess-T2")
-rec("R10 双轴 fail 不得 pass", "WF_CHECK_FAILED", (payload or {}).get("code"),
-    (payload or {}).get("code") == "WF_CHECK_FAILED")
+_review = ((payload or {}).get("facts") or {}).get("internal_review") or {}
+_review_std = (_review.get("standard") or {}).get("conclusion")
+_review_req = (_review.get("requirement") or {}).get("conclusion")
+rec("R10 双轴 fail 只作事实不阻断 Check", "WF_OK 且 internal_review 展示两轴 fail",
+    f"{(payload or {}).get('code')} standard={_review_std} requirement={_review_req}",
+    rc == 0 and (payload or {}).get("code") == "WF_OK"
+    and _review_std == "fail" and _review_req == "fail")
 rc, payload, _ = wf(["task-check", "--task", task10, "--review-notes", notes("sess-T2", task10), "--json"],
                     {}, "sess-T2")
-rec("R10 双轴 pass 可继续", "WF_OK", (payload or {}).get("code"), rc == 0)
+rec("R10 双轴 pass 仍可继续", "WF_OK", (payload or {}).get("code"), rc == 0)
 wf(["task-pause", "--task", task10, "--reason", "R10 收尾", "--json"], {}, "sess-T2")
 
 # ---------------- R11：finish 验证必须执行 ----------------
@@ -381,39 +388,45 @@ subprocess.run(["git", "commit", "-qm", "record"], cwd=F, capture_output=True)
 result = wf_tasks.archive_persisted(F, synthetic)
 rec("R14 记录进入提交才算已持久化", "persisted=True", result.get("persisted"), result.get("persisted") is True)
 
-# ---------------- R15：锁按 §4.1 ----------------
+# ---------------- R15：锁按 §4.1（空锁/前缀补写标记；未知内容保留原文并拒绝） ----------------
 clean()
 lock_path = os.path.join(F, ".wf-lock")
+
+
+def lock_probe(title):
+    envelope = {"session": {"provider": "host",
+                            "identity": {"host_id": "dsh", "session_id": "sess-T15"},
+                            "instance_id": None,
+                            "activation": {"enabled": True, "start_source": "test",
+                                           "enabled_at": AT}},
+                "inputs": {}}
+    return subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/wf.py"), "task-new",
+                           "--kind", "ordinary", "--title", title,
+                           "--template", os.path.join(F, ".wf/templates/task"), "--json"],
+                          cwd=F, capture_output=True, text=True,
+                          input=json.dumps(envelope))
+
+
 open(lock_path, "wb").write(b"")
-proc = subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/wf.py"), "task-new", "--kind", "ordinary",
-                       "--title", "R15-empty", "--template", os.path.join(F, ".wf/templates/task"), "--json"],
-                      cwd=F, capture_output=True, text=True,
-                      input=json.dumps({"session": {"provider": "host",
-                                                    "identity": {"host_id": "dsh", "session_id": "sess-T15"},
-                                                    "instance_id": None,
-                                                    "activation": {"enabled": True, "start_source": "test",
-                                                                   "enabled_at": AT}},
-                                        "inputs": {}}))
-rec("R15 空锁不被认领", "WF_CAPABILITY_UNAVAILABLE",
-    f"rc={proc.returncode} has={'WF_CAPABILITY_UNAVAILABLE' in proc.stdout}",
-    "WF_CAPABILITY_UNAVAILABLE" in proc.stdout)
-rec("R15 空锁未被补写", "仍为空", open(lock_path, "rb").read().decode("latin-1") or "<empty>",
-    open(lock_path, "rb").read() == b"")
-open(lock_path, "wb").write(b"wf-lock")
-proc = subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/wf.py"), "task-new", "--kind", "ordinary",
-                       "--title", "R15", "--template", os.path.join(F, ".wf/templates/task"), "--json"],
-                      cwd=F, capture_output=True, text=True,
-                      input=json.dumps({"session": {"provider": "host",
-                                                    "identity": {"host_id": "dsh", "session_id": "sess-T15"},
-                                                    "instance_id": None,
-                                                    "activation": {"enabled": True, "start_source": "test",
-                                                                   "enabled_at": AT}},
-                                        "inputs": {}}))
-rec("R15 部分标记返回 WF_CAPABILITY_UNAVAILABLE", "WF_CAPABILITY_UNAVAILABLE",
-    f"rc={proc.returncode} has={'WF_CAPABILITY_UNAVAILABLE' in proc.stdout}",
-    "WF_CAPABILITY_UNAVAILABLE" in proc.stdout)
+proc = lock_probe("R15-empty")
 mark = open(lock_path, "rb").read()
-rec("R15 不覆写未知内容", "标记仍为 wf-lock", mark.decode("latin-1"), mark == b"wf-lock")
+rec("R15 空锁被补写为合法标记且命令成功", "rc=0 且标记=wf-lock-v1\\n",
+    f"rc={proc.returncode} mark={mark!r} ok={'WF_OK' in proc.stdout}",
+    proc.returncode == 0 and "WF_OK" in proc.stdout and mark == b"wf-lock-v1\n")
+open(lock_path, "wb").write(b"wf-lock")
+proc = lock_probe("R15-prefix")
+mark = open(lock_path, "rb").read()
+rec("R15 固定标记前缀被补写为合法标记且命令成功", "rc=0 且标记=wf-lock-v1\\n",
+    f"rc={proc.returncode} mark={mark!r} ok={'WF_OK' in proc.stdout}",
+    proc.returncode == 0 and "WF_OK" in proc.stdout and mark == b"wf-lock-v1\n")
+unknown = b"foreign-lock\n"
+open(lock_path, "wb").write(unknown)
+proc = lock_probe("R15-unknown")
+mark = open(lock_path, "rb").read()
+rec("R15 未知内容按 repair 拒绝", "WF_CAPABILITY_UNAVAILABLE",
+    f"rc={proc.returncode} has={'WF_CAPABILITY_UNAVAILABLE' in proc.stdout}",
+    "WF_CAPABILITY_UNAVAILABLE" in proc.stdout)
+rec("R15 未知内容原文保留", "标记仍为 foreign-lock\\n", mark.decode("latin-1"), mark == unknown)
 open(lock_path, "wb").write(b"wf-lock-v1\n")
 proc = subprocess.run([wfdrive.PYTHON, os.path.join(F, ".wf/bin/wf.py"), "status"], cwd=F,
                       capture_output=True, text=True)

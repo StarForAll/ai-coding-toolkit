@@ -430,7 +430,8 @@ def main(argv):
             return fail("WF_CAPABILITY_UNAVAILABLE", {"missing": ".wf/lib/wflib/module_main.py"},
                         "按恢复说明重取运行时包", json_mode)
         env = dict(os.environ)
-        env["PYTHONPATH"] = lib_dir
+        # 不写 PYTHONPATH：lib 的导入由 module_main 的 sys.path 负责；调用者的
+        # PYTHONPATH 必须原样传给业务验证、开工验证与 Git hook（A1）。
         env["WF_PROJECT_ROOT"] = root
         env["WF_BOOTSTRAP"] = "1"
         env.pop("WF_EXECUTOR_WARNING", None)
@@ -466,10 +467,10 @@ def main(argv):
             json_mode,
         )
     env = dict(os.environ)
-    env["PYTHONPATH"] = lib_dir
+    # 不写 PYTHONPATH：lib 的导入由 module_main 的 sys.path 负责；调用者的 PYTHONPATH
+    # 必须原样传给业务验证、开工验证与 Git hook（A1）。
     env["WF_PROJECT_ROOT"] = root
     env["WF_BOOTSTRAP"] = "1"
-    env.pop("WF_PROJECT", None)
     env.pop("WF_EXECUTOR_WARNING", None)
     if warning:
         env["WF_EXECUTOR_WARNING"] = json.dumps(warning, ensure_ascii=False)
