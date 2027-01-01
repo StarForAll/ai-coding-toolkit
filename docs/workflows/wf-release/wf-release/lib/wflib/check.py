@@ -34,10 +34,10 @@ def object_paths(ctx, task, classified=None):
 
 
 def content_paths(ctx, task, classified=None):
-    """内容指纹/锚点的路径域：交付集合 + 谱系放行的受验路径。
+    """内容指纹/锚点的路径域：交付集合 + 实例步骤产物 + 复用成果 + 外部内容路径。
 
-    R 的交付归属不变（不进入 T 的提交面），但它们是 T 的验收实际检验过的内容；不纳入
-    内容指纹与锚点，交付后再变文件，归档仍会消费旧 Check（r9 审查 #30）。
+    这些路径都是本次 Check 实际检验过的内容；不纳入内容指纹与锚点，之后同路径变化，
+    归档仍会消费旧 Check。
     """
     from . import tasks as tasks_mod
 
@@ -1654,14 +1654,15 @@ def declared_input_problems(ctx, verification, task=None):
     return problems
 
 
-# `bin/wf.py` 为了自身转交写入的实现变量（`WF_PROJECT` 是被它显式清掉的旧转交键）。
-# 验证子进程只移除这几个名字：此前按 `WF_` 前缀整族清空，会把项目自己的 `WF_*`
+# `bin/wf.py` 为了自身转交写入的实现变量（本轮实际注入面）。验证/开工/Git hook 子进程
+# 只移除这几个名字：此前按 `WF_` 前缀整族清空，会把项目自己的 `WF_*`
 # （例如测试夹具的 `WF_TEST_MODE`）一并删掉——删除面大于注入面（2026-12-11 复核）。
-VERIFICATION_INJECTED_ENV = ("WF_PROJECT_ROOT", "WF_BOOTSTRAP", "WF_PROJECT", "WF_EXECUTOR_WARNING")
+# 调用者的 `PYTHONPATH` 不在清理面内：wf 自身不再覆盖它，业务环境原样继承（A1）。
+VERIFICATION_INJECTED_ENV = ("WF_PROJECT_ROOT", "WF_BOOTSTRAP", "WF_EXECUTOR_WARNING")
 
 
 def clean_verification_env(environ=None):
-    """验证/开工验证子进程的环境（唯一实现）：只去 wf 注入的变量，项目自己的 `WF_*` 保留。"""
+    """验证/开工/Git hook 子进程的环境（唯一实现）：只去 wf 注入的变量，项目环境保留。"""
     source = os.environ if environ is None else environ
     return {key: value for key, value in source.items() if key not in VERIFICATION_INJECTED_ENV}
 
@@ -2528,10 +2529,10 @@ def _verification_content_digest(ctx, task, item, default_digest=None):
     if not declared:
         return default_digest
     declared = declared if isinstance(declared, list) else []
-    # 成员判定用内容域（交付集合 + 谱系受验路径）：谱系放行的 T 自身交付为空，
-    # 但受验路径已在内容域内，不能报成缺失并回退（r10 审查 #32）。
+    # 成员判定用内容域（交付集合 + 实例产物/复用/外部内容）：声明路径必须落在该域内，
+    # 否则不能按“剩下的子集”静默缩小绑定域（r10 审查 #32）。
     delivery = set(content_paths(ctx, task))
-    # 声明的路径只要有一项不在交付集合（typo/已删除/尚未进入交付），就不能按
+    # 声明的路径只要有一项不在内容域（typo/已删除/尚未进入交付），就不能按
     # “剩下的子集”静默缩小绑定域——人签的是整组声明路径（2026-11-30 盲审 ②-3）。
     # 回退全任务摘要并带可见标记，由 status 的 item_content_digest_scopes 呈现。
     missing = [p for p in declared if p not in delivery]

@@ -2982,12 +2982,12 @@ COMMAND_HELP = {
                      "terminate": "子命令：批量处置",
                      "--run": "实例 id（子命令用）", "--creation": "create：创建输入 JSON",
                      "--request-id": "create：可选。显式请求 id：同一请求重试返回原在途实例；裸创建（不带）即使内容相同也新建独立实例（与 task-new 同一边界）",
-                     "--creation-draft": "create：只读生成创建输入骨架（需 --id；摘要/步骤预填）。加 `--out <项目内路径>` 直接落盘（默认不覆盖，覆盖用 `--force`）；不给只打印 facts.draft，抄成文件后用 --creation 重跑",
+                     "--creation-draft": "create：只读生成创建输入骨架（需 --id；摘要/步骤预填）。加 `--out <项目内 .wf/.runtime/ 路径>` 直接落盘（默认不覆盖，覆盖用 `--force`）；不给只打印 facts.draft，抄成文件后用 `run create --authorization-draft --creation <文件> --out <授权文件>` 取授权草稿，再由人确认后以 --authorization 正式创建",
                      "--authorization": "create：人确认本次创建的决定文件（choice=创建实例 + 创建输入摘要）",
-                     "--authorization-draft": "create：只读生成创建授权骨架（需 --creation；摘要预填）。加 `--out <项目内路径>` 直接落盘（默认不覆盖，覆盖用 `--force`）；不给只打印 facts.draft，抄成文件后用 --authorization 重跑",
+                     "--authorization-draft": "create：只读生成创建授权骨架（需 --creation；摘要预填）。加 `--out <项目内 .wf/.runtime/ 路径>` 直接落盘（默认不覆盖，覆盖用 `--force`）；不给只打印 facts.draft，抄成文件后用 `--creation <文件> --authorization <该文件>` 重跑",
                      "--id": "create --creation-draft：工作流定义 id",
                      "--out": "draft 专用（create --creation-draft / --authorization-draft）：把骨架写到该路径"
-                              "（相对路径按项目根；只允许项目内；默认不覆盖）",
+                              "（相对路径按项目根；只允许项目内 `.wf/.runtime/`（运行态、已 gitignore）；默认不覆盖）",
                      "--force": "与 --out 同用：覆盖已存在的草稿目标",
                      "--decision": "advance/resume：人判决定（可选；subject 须含本实例 id 或 "
                                    "object_digest=run:<本实例 id>，否则视为其他实例的答复）；"
@@ -3053,26 +3053,30 @@ COMMAND_HELP = {
                                        "入口复用 verify resolve 的同一判据；narrow 四项缺一即拒，failed 项不能收窄。给了就不再需要单独跑 verify resolve"}},
                     "example": "wf.py task-replan --task \"2026-xxxx\" --decision \"replan.json\" --json"},
     "task-rework": {"purpose": "返工：只新建 rework_of 子任务；可选 --pause 暂停原任务",
-                    "args": {"--task": "原任务 id（必填；对象只由命令行给出）", "--decision": "必填：返工决定文件",
-                             "--pause": "可选：暂停原任务（实例任务用 run pause）",
+                    "args": {"--task": "原任务 id（必填；对象只由命令行给出）",
+                             "--decision": "必填：返工决定文件（含结构化 task）",
+                             "--pause": "可选：暂停原任务（实例任务用 run pause --run <id> --reason <原因>）；与 --draft 同用时回显的正式命令保留 --pause（实例任务则给出 run pause 出口）",
                              "--draft": "只读生成返工决定草稿；加 --out 直接落盘",
                              "--out": "draft 专用：把骨架写到该路径（相对任务目录，以 `.wf/` 开头的相对路径按项目根解析；只允许任务目录或 .wf/.runtime；写文件只核路径边界与 --force（对象由显式 --task 给出））",
                              "--force": "draft 专用：覆盖已存在的草稿目标（默认拒绝）"},
                     "inputs": {"--decision": {
                         "source": "human:<来源>", "at": "时间", "subject": "人读的线索（含原任务 id）",
-                        "object_digest": "", "choice": "返工|rework",
+                        "task": "结构化操作对象（等于命令的 --task）",
+                        "object_digest": "草稿占位空串；返工入口不比较决定内容",
+                        "choice": "返工|rework",
                         "reason": "为什么返工、返工范围（必填）"}},
                     "example": "wf.py task-rework --task \"2026-xxxx\" --decision \"rework.json\" --json"},
     "task-replace": {"purpose": "替换：新建继任任务并写 replaced_by/successor 链接；不自动改图/放弃/改实例映射",
                      "args": {"--task": "原任务 id（必填；对象只由命令行给出）",
-                              "--decision": "替换决定文件（choice=replace/替换）；已有继任者时重入幂等返回",
+                              "--decision": "替换决定文件（choice=replace/替换；含结构化 task 与当前 object_digest）；已有继任者时重入幂等返回",
                               "--preview": "可选：只读预览，不写记录",
                               "--draft": "只读生成替换决定草稿；加 --out 直接落盘",
                               "--out": "draft 专用：把骨架写到该路径",
                               "--force": "draft 专用：覆盖已存在的草稿目标"},
                      "inputs": {"--decision": {
                          "source": "human:<来源>", "at": "时间", "subject": "人读线索（含原任务 id）",
-                         "task": "结构化操作对象（等于命令的 --task）", "object_digest": "",
+                         "task": "结构化操作对象（等于命令的 --task）",
+                         "object_digest": "当前对象摘要（必填；取 task-replace --draft 预填值）",
                          "choice": "替换/replace", "reason": "为什么替换、继任范围"}},
                      "example": "wf.py task-replace --task \"2026-xxxx\" --decision \"r.json\" --json"},
     "task-reassess": {"purpose": "挂起任务复评（单任务复评：核该任务的挂起条件并清挂起（未挂起时幂等返回））",
@@ -3329,7 +3333,7 @@ def cmd_authorize(ctx, args):
         for entry in entries:
             if not isinstance(entry, dict):
                 raise CliError("WF_PATH_INVALID", {"reason": "each entry must be an object"})
-            action = entry.get("choice") or entry.get("action")
+            action = entry.get("choice")
             if action not in authorize_mod.ACTIONS:
                 known = sorted(authorize_mod.ACTIONS)
                 raise CliError("WF_USAGE_INVALID",

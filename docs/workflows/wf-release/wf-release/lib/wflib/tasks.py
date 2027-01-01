@@ -567,10 +567,11 @@ def human_id_conflict(plan, execution=None):
     if any(pair["definition_owned"] for pair in pairs):
         exits.append("冲突双方都来自已固定的定义（步骤人判点/动作/直接验收）：`run terminate` "
                      "处置该实例后按修正定义重建（改 PRD 改不掉这些 id）")
-        exits.append("或改定义后重新 prepare/run create")
+        exits.append("或改定义后重新创建实例（`definition validate` → `run create`，"
+                     "创建输入/授权按回显 `next` 走；旧实例先 `run terminate`）")
     if any(pair["mixed"] for pair in pairs):
         exits.append("改 PRD 一侧的人签 id（与定义项不再互相包含）后重新生成草稿并批准，保留实例")
-        exits.append("定义侧 id 也可改，但需重新 prepare/run create")
+        exits.append("定义侧 id 也可改，但需改定义后重新创建实例（旧实例先 `run terminate`）")
         exits.append("已批准的旧规划：先 `task-replan` 回 Plan 再改 PRD 侧 id 重新批准")
     if any(pair["plan_owned"] for pair in pairs):
         exits.append("改 PRD 的人签 id（互相不再包含）后重新批准")
@@ -2075,7 +2076,7 @@ def _record_reuse(ctx, path, task, reuse_path):
     for item in paths:
         if not os.path.exists(join(ctx.root, item)):
             raise TaskError("WF_CHECK_FAILED", {"reason": "reuse path is missing", "path": item},
-                            next_="先让该路径真实存在，或改用已提交归属/返工谱系出口")
+                            next_="先让该路径真实存在，或改用已提交归属/归属裁决出口")
         digests[item] = fingerprint.item(ctx.root, item).get("digest")
     execution = task.setdefault("execution", {})
     execution["reuse"] = {"paths": paths, "digests": digests,
@@ -4014,7 +4015,8 @@ def cmd_task_approve(ctx, args):
                 # 逐项可修清单（2026-12-02 F1）：字段路径 + 当前值 + 期望形状 + 动作；
                 # 让人签字前一次改干净，而不是"批准后才发现必拒"。
                 "repairs": _repairs,
-            }, next_=("冲突来自工作流定义（步骤人判点/动作 id）：改定义后重新 prepare/run create；"
+            }, next_=("冲突来自工作流定义（步骤人判点/动作 id）：改定义后重新创建实例"
+                      "（`definition validate` → `run create`，创建输入/授权按回显 `next` 走）；"
                       "已固定的实例先 `run terminate` 再按修正定义重建"
                       if _definition_conflict else
                       (f"先按 repairs[0]（{_first['where']}）修正：{_first['fix']}；"
@@ -6697,8 +6699,25 @@ def check_next_hint(task, check, ctx=None):
     else:
         # 轻量任务本可直收工，但已有 blocking（返工/复核遗留）时先收口再 finish：
         # 否则 finish 必然撞归档门禁 C2。
-        hint = ("结果可直接收工：" + protocol_mod.FINISH_NEXT if not open_blocking
-                else "先" + blocking_fix + "，再" + protocol_mod.FINISH_NEXT)
+        # 双轴自审 fail 只作事实、不阻断 Check；但 next 要先把该事实说出来，避免
+        # “结果可直接收工”掩盖人该核对的残余问题。
+        _review = None
+        try:
+            from . import check as _check_mod
+
+            _review = _check_mod.adopted_internal_review(check)
+        except Exception:   # 投影失败不阻断下一跳本身
+            _review = None
+        _failed_axes = [axis for axis in ("standard", "requirement")
+                        if ((_review or {}).get(axis) or {}).get("conclusion") == "fail"]
+        if open_blocking:
+            hint = "先" + blocking_fix + "，再" + protocol_mod.FINISH_NEXT
+        elif _failed_axes:
+            hint = ("结果可收工，但双轴自审的 " + "、".join(_failed_axes)
+                    + " 为 fail（只作事实，不阻断 Check）：先核对自审依据与残余问题，再"
+                    + protocol_mod.FINISH_NEXT)
+        else:
+            hint = "结果可直接收工：" + protocol_mod.FINISH_NEXT
         mentions_blocking = bool(open_blocking)
     if blocking_fix and not mentions_blocking:
         hint += "；注意：" + blocking_fix
@@ -12548,7 +12567,11 @@ def _commit_paths_under_index_lock_once(root, paths, message, moved_from=None,
     index_dir = tempfile.mkdtemp(prefix="wf-index-")
     index_file = os.path.join(index_dir, "index")
     gitdir = os.path.join(index_dir, "gitdir")
-    index_env = dict(os.environ, GIT_INDEX_FILE=index_file)
+    # 提交子进程（含真实 Git hook）与验证/开工共用同一环境口径：只移除 wf 入口注入的
+    # 内部变量；调用者 PYTHONPATH 与项目自己的 `WF_*` 原样传给 hook。
+    from . import check as check_mod
+
+    index_env = dict(check_mod.clean_verification_env(), GIT_INDEX_FILE=index_file)
 
     def git_index(*args):
         return git(*args, env=index_env)
@@ -17079,6 +17102,96 @@ def _find_graph_cycle(graph):
 
 
 
+def _replace_object_digest(ctx, task):
+    """替换决定绑定的当前对象摘要（草稿与正式入口共用）。
+
+    对象是当前规划内容：按工作树 PRD/产物重算当前版本，能沿等价链归一到批准版本时
+    取归一值（机械修订不改变替换对象），否则取当前重算版本（PRD/产物已变，旧决定
+    失效）。当前规划不可重算时退回当前 PRD 字节摘要。不能直接读任务记录里的旧
+    `plan.version`，否则工作树上的 PRD/产物变化会被旧记录掩盖。
+    """
+    current = current_plan_version(ctx.root, task)
+    if isinstance(current, dict) and "error" not in current:
+        version = current.get("version")
+        if version:
+            probe = dict(task)
+            probe["plan"] = dict(task.get("plan") or {}, version=version)
+            return normalized_plan_version(probe) or version
+    return prd_digest(ctx.root, task) or ""
+
+
+def _replace_approval_error(task_id, decision, expected_digest):
+    return TaskError("WF_APPROVAL_MISSING", {
+        "reason": "replace decision does not cover the current plan/PRD object",
+        "task": task_id,
+        "decision_digest": decision.get("object_digest"),
+        "expected_object_digest": expected_digest,
+        "exits": ["用 `task-replace --task <id> --draft --out <文件>` 重新生成决定骨架并请人确认",
+                  "若目标任务规划/PRD 已变化，按当前内容重新确认替换"],
+    }, next_="替换决定的对象摘要与当前规划/PRD 不一致：重新出草稿并请人确认")
+
+
+def _replace_successor_problem(path, record, task_id):
+    """已发布继任者的当前记录判据：schema、稳定 id/目录身份与反向链接。"""
+    if not isinstance(record, dict):
+        return {"reason": "successor record is not an object"}
+    successor_id = str(record.get("id") or "")
+    if not successor_id:
+        return {"reason": "successor record missing id"}
+    if record.get("schema_version") != TASK_SCHEMA_VERSION:
+        return {"reason": "successor record schema_version is not current",
+                "successor": successor_id,
+                "record_schema": record.get("schema_version"),
+                "current_schema": TASK_SCHEMA_VERSION}
+    base = os.path.basename(path) if path else ""
+    if not (base == successor_id or base.startswith(successor_id + "-")):
+        return {"reason": "successor directory does not match record id",
+                "successor": successor_id, "directory": base}
+    if record.get("replaces") != task_id:
+        return {"reason": "successor record does not point back to this task",
+                "successor": successor_id, "replaces": record.get("replaces"),
+                "task": task_id}
+    return None
+
+
+def _pending_replace(root, task_id):
+    """T 名下已发布但链接尚未落盘的继任者（替换中断后的续做锚点）。
+
+    正常路径在同一临界区里先写 T 的 `successor_id`/`replaced_by`；若进程在发布继任者
+    之后、写回 T 之前退出，T 没有链接但继任者记录已带 `replaces=T`。重入必须复用它，
+    不能再建第二个继任者（机制稿 §6.3 的“重复调用返回已存在的继任者”）。
+
+    恢复候选必须是当前 schema、id 与目录身份一致、反向链接指向 T 的唯一记录；旧 schema、
+    错配或重复候选一律结构化拒绝，不改 T 的链接也不新建第二个。
+    """
+    candidates = []
+    for path, record in iter_tasks(root):
+        if not isinstance(record, dict) or record.get("replaces") != task_id:
+            continue
+        problem = _replace_successor_problem(path, record, task_id)
+        if problem:
+            raise TaskError("WF_RECORD_INVALID", dict(
+                problem, task=task_id,
+                path=os.path.relpath(path, str(root)).replace(os.sep, "/"),
+                exits=["只读核对继任者记录与目录：`wf inspect` / `wf status --task <id>`",
+                       "旧 schema、目录/身份错配或反向链接矛盾不按当前继任者复用；由人清理后重试"]),
+                next_="已发布继任者记录不满足当前 schema/目录身份/反向链接：只读核对后由人处置")
+        candidates.append((path, record))
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        raise TaskError("WF_RECORD_INVALID", {
+            "reason": "multiple published successors claim this task",
+            "task": task_id,
+            "candidates": [{"id": str(item.get("id")),
+                            "path": os.path.relpath(path, str(root)).replace(os.sep, "/")}
+                           for path, item in candidates],
+            "exits": ["只读核对：`wf inspect`；由人清理重复继任者后重试",
+                      "不要自动选一个或再建第二个"],
+        }, next_="存在多个已发布继任者：只读核对后由人清理，再重试 task-replace")
+    return candidates[0][1]
+
+
 def cmd_task_replace(ctx, args):
     """替换：只新建继任任务并写 replaced_by/successor 链接。
 
@@ -17099,7 +17212,7 @@ def cmd_task_replace(ctx, args):
         raise TaskError("WF_BINDING_MISMATCH",
                         {"reason": "archived object does not accept replace", "task": task_id})
     if args.flag("--draft"):
-        digest = normalized_plan_version(task) or prd_digest(ctx.root, task) or ""
+        digest = _replace_object_digest(ctx, task)
         entry = {"source": "TODO human:<来源>", "at": records.now_str(),
                  "subject": f"replace {task_id}", "task": task_id,
                  "object_digest": digest, "choice": "replace",
@@ -17125,13 +17238,19 @@ def cmd_task_replace(ctx, args):
                         {"reason": "replace decision choice must be replace/替换",
                          "got": decision.get("choice") if isinstance(decision, dict) else None,
                          "accepted": list(REPLACE_CHOICES)})
-    if not (decisions_mod.decision_binds_task(decision, task_id)
-            or decisions_mod.subject_mentions(decision.get("subject"), task_id)):
+    if not decisions_mod.decision_binds_task(decision, task_id):
         raise TaskError("WF_RECORD_INVALID",
-                        {"reason": "replace decision does not bind this task",
-                         "subject": decision.get("subject"), "task": task_id})
+                        {"reason": "replace decision does not bind this task through its structured `task`",
+                         "subject": decision.get("subject"), "task": task_id,
+                         "decision_task": decision.get("task") if isinstance(decision, dict) else None,
+                         "exits": ["决定必须带结构化 `task`，且等于当前命令的 --task（草稿已预填）",
+                                   "`subject` 只是人读线索，不参与对象判定；"
+                                   "用 `task-replace --task <id> --draft` 重出决定"]})
     if task.get("kind") == "ordinary":
         _require_effective_config(ctx.root, "task-replace")
+    expected_digest = _replace_object_digest(ctx, task)
+    if decision.get("object_digest") != expected_digest:
+        raise _replace_approval_error(task_id, decision, expected_digest)
     with lock.acquire(ctx.root, holder_hint="task-replace", scopes=[f"task:{task_id}"]):
         path = _require_task_dir(ctx, task_id)
         task = records.load_json(os.path.join(path, "task.json"))
@@ -17139,16 +17258,61 @@ def cmd_task_replace(ctx, args):
         if task.get("status") == "archived" or task.get("terminal"):
             raise TaskError("WF_BINDING_MISMATCH",
                             {"reason": "archived object does not accept replace", "task": task_id})
-        successor_id = task.get("successor_id") or task.get("replaced_by")
+        expected_digest = _replace_object_digest(ctx, task)
+        if decision.get("object_digest") != expected_digest:
+            raise _replace_approval_error(task_id, decision, expected_digest)
+        _successor_link = task.get("successor_id")
+        _replaced_link = task.get("replaced_by")
+        if _successor_link or _replaced_link:
+            if (not _successor_link or not _replaced_link
+                    or str(_successor_link) != str(_replaced_link)):
+                raise TaskError("WF_RECORD_INVALID", {
+                    "reason": "successor_id and replaced_by disagree or are incomplete",
+                    "task": task_id, "successor_id": _successor_link,
+                    "replaced_by": _replaced_link,
+                    "exits": ["只读核对：`wf inspect`；由人修复任务记录后重试"],
+                }, next_="任务记录的两个继任链接不一致/不完整：只读核对后由人处置")
+            successor_id = str(_successor_link)
+        else:
+            successor_id = None
         if successor_id:
-            existing = load_task(ctx.root, str(successor_id))
-            if isinstance(existing, dict):
+            existing_path = task_dir(ctx.root, str(successor_id))
+            existing = load_task(ctx.root, str(successor_id)) if existing_path else None
+            if not isinstance(existing, dict):
+                raise TaskError("WF_RECORD_INVALID", {
+                    "reason": "linked successor record is missing",
+                    "task": task_id, "successor": successor_id,
+                    "exits": ["只读核对：`wf inspect`；由人修复/清理任务记录后重试"],
+                }, next_="任务记录指向的继任者不存在：只读核对后由人处置")
+            problem = _replace_successor_problem(existing_path, existing, task_id)
+            if problem:
+                raise TaskError("WF_RECORD_INVALID", dict(
+                    problem, task=task_id, successor=str(successor_id),
+                    path=os.path.relpath(existing_path, str(ctx.root)).replace(os.sep, "/"),
+                    exits=["只读核对继任者记录与目录：`wf inspect` / `wf status --task <id>`",
+                           "旧 schema、目录/身份错配或反向链接矛盾不按当前继任者复用；由人清理后重试"]),
+                    next_="已链接继任者记录不满足当前 schema/目录身份/反向链接：只读核对后由人处置")
+            return codes.result(
+                "WF_OK", object={"id": task_id, "name": task.get("title")},
+                position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
+                next_=(f"旧任务由人用 task-abandon/archive 收掉；继任者 `status --task {successor_id}`"),
+                facts={"task": task_id, "successor": successor_id,
+                       "replaced_by": successor_id, "resumed": True})
+        if not successor_id:
+            recovered = _pending_replace(ctx.root, task_id)
+            if recovered is not None:
+                successor_id = str(recovered.get("id"))
+                task["successor_id"] = successor_id
+                task["replaced_by"] = successor_id
+                save_task(ctx.root, path, task)
                 return codes.result(
                     "WF_OK", object={"id": task_id, "name": task.get("title")},
                     position_=codes.position(scope="task", phase=task.get("phase"), task_id=task_id),
                     next_=(f"旧任务由人用 task-abandon/archive 收掉；继任者 `status --task {successor_id}`"),
                     facts={"task": task_id, "successor": successor_id,
-                           "replaced_by": successor_id, "resumed": True})
+                           "replaced_by": successor_id, "resumed": True,
+                           "recovered_successor": True,
+                           "note": "复用了已发布但链接未落盘的继任者；未建第二个"})
         successor = new_task_record("ordinary", f"{task.get('title') or task_id}（接替）")
         successor["rework_of"] = task.get("rework_of")
         successor["replaces"] = task_id
@@ -17256,7 +17420,7 @@ def write_draft_checked(ctx, task_id, out, payload, *, force=False, resume=None)
 
 def _decision_draft_result(ctx, task_id, entries, *, command, extra_facts=None,
                            out=None, force=False, formal_extra=None, blocker=None,
-                           resume=None):
+                           resume=None, next_note=None):
     """决定文件草稿（十六轮批V）：结构由入口算好；`--out` 时直接落盘。
 
     **作决定 vs 转录（设计稿 §1.2）**：决定内容必须是人已明确给出的选择；本骨架只消除
@@ -17311,6 +17475,8 @@ def _decision_draft_result(ctx, task_id, entries, *, command, extra_facts=None,
                      f"以 `{formal}` 正式执行；要直接落盘用 --out <路径>")
     if blocker:
         next_ = blocker["command"]
+    elif next_note:
+        next_ = next_.rstrip("。") + "；" + next_note + "。"
     return codes.result(
         "WF_OK",
         object={"id": task_id},
@@ -17425,6 +17591,9 @@ def _rework_record(task_id, task, rework_id=None):
     return record
 
 
+def _instance_pause_command(run_id):
+    """实例任务暂停的公开命令：run pause 必填 --reason，不能只给裸 --run。"""
+    return f"run pause --run {run_id} --reason <暂停原因>"
 
 
 def cmd_task_rework(ctx, args):
@@ -17446,8 +17615,28 @@ def cmd_task_rework(ctx, args):
                  "subject": f"rework {task_id}", "task": task_id, "object_digest": "",
                  "choice": "rework",
                  "reason": "TODO（人填写：为什么返工、返工范围）"}
+        pause_requested = args.flag("--pause")
+        run_id = task.get("run_id")
+        formal_extra = None
+        extra_facts = None
+        next_note = None
+        if pause_requested:
+            if run_id:
+                pause_command = _instance_pause_command(run_id)
+                extra_facts = {"pause": {
+                    "requested": True, "command": pause_command,
+                    "note": "实例任务暂停用 run pause（必填 --reason），task-rework 不接受 --pause"}}
+                next_note = (f"实例任务暂停用 `{pause_command}`"
+                             "（task-rework 不接受 --pause）")
+            else:
+                formal_extra = ["--pause"]
+                extra_facts = {"pause": {
+                    "requested": True,
+                    "note": "正式执行时保留 --pause 才会暂停原任务"}}
         return _decision_draft_result(ctx, task_id, [entry], command="task-rework",
-                                      out=args.value("--out"), force=args.flag("--force"))
+                                      out=args.value("--out"), force=args.flag("--force"),
+                                      formal_extra=formal_extra, extra_facts=extra_facts,
+                                      next_note=next_note)
     if not decision_path:
         raise TaskError("WF_USAGE_INVALID",
                         {"reason": "task-rework requires --task <id> --decision <path>"})
@@ -17458,16 +17647,19 @@ def cmd_task_rework(ctx, args):
                         {"reason": "rework decision choice must be 返工/rework",
                          "got": decision.get("choice") if isinstance(decision, dict) else None,
                          "accepted": list(REWORK_CHOICES)})
-    if not (decisions_mod.decision_binds_task(decision, task_id)
-            or decisions_mod.subject_mentions(decision.get("subject"), task_id)):
+    if not decisions_mod.decision_binds_task(decision, task_id):
         raise TaskError("WF_RECORD_INVALID",
-                        {"reason": "rework decision does not bind this task",
-                         "subject": decision.get("subject"), "task": task_id})
+                        {"reason": "rework decision does not bind this task through its structured `task`",
+                         "subject": decision.get("subject"), "task": task_id,
+                         "decision_task": decision.get("task") if isinstance(decision, dict) else None,
+                         "exits": ["决定必须带结构化 `task`，且等于当前命令的 --task（草稿已预填）",
+                                   "`subject` 只是人读线索，不参与对象判定；"
+                                   "用 `task-rework --task <id> --draft` 重出决定"]})
     if args.flag("--pause") and not args.flag("--draft") and task.get("run_id"):
         raise TaskError("WF_BINDING_MISMATCH", {
             "reason": "instance task pause uses run pause, not task-rework",
             "task": task_id, "run": task.get("run_id")},
-            next_=f"run pause --run {task.get('run_id')}")
+            next_=_instance_pause_command(task.get("run_id")))
     if task.get("kind") == "ordinary":
         _require_effective_config(ctx.root, "task-rework")
     with lock.acquire(ctx.root, holder_hint="task-rework", scopes=[f"task:{task_id}"]):
@@ -17477,7 +17669,7 @@ def cmd_task_rework(ctx, args):
             raise TaskError("WF_BINDING_MISMATCH", {
                 "reason": "instance task pause uses run pause, not task-rework",
                 "task": task_id, "run": task.get("run_id")},
-                next_=f"run pause --run {task.get('run_id')}")
+                next_=_instance_pause_command(task.get("run_id")))
         _recheck_dynamic_scope(ctx, task, task_id)
         if task.get("status") == "archived" or task.get("terminal"):
             raise TaskError("WF_BINDING_MISMATCH",
@@ -17503,7 +17695,7 @@ def cmd_task_rework(ctx, args):
                 raise TaskError("WF_BINDING_MISMATCH", {
                     "reason": "instance task pause uses run pause, not task-rework",
                     "task": task_id, "run": task.get("run_id")},
-                    next_=f"run pause --run {task.get('run_id')}")
+                    next_=_instance_pause_command(task.get("run_id")))
             if not task.get("paused"):
                 task["paused"] = True
                 task["pause_reason"] = {"reason": "rework", "at": records.now_str(),
