@@ -99,23 +99,6 @@ def archive_pending_next(ctx, task):
             "（记录不闭合会一直留在工作区）")
 
 
-def archive_provenance_note(ctx, task):
-    """已归档对象在完成之外还需要表达的来源边界/人工处置事实。"""
-    if not isinstance(task, dict) or task.get("status") != "archived":
-        return None
-    from . import tasks as _tasks_mod
-
-    try:
-        settlement = _tasks_mod.settlement_facts(ctx.root, task)
-    except Exception:      # noqa: BLE001 — 只读投影失败不阻断状态页
-        return None
-    if not settlement.get("settled"):
-        return None
-    if settlement.get("provenance") == "insufficient":
-        return ("；记录来源证据不足（见 facts.task.record_provenance）：只读 `inspect` 核对"
-                "当前内容与历史边界；不要据此 revert、重置或改写已完成记录")
-    return None
-
 
 def pending_records_next(records, instances=None):
     """未闭合归档记录组的恢复下一步（唯一措辞）。
@@ -703,9 +686,6 @@ def cmd_status(ctx, args):
                                    or _short_terminal
                                    or protocol_mod.next_for_task(
                                        task, approved=tasks_mod._is_approved_plan(task, ctx.root)))
-                    _prov_note = archive_provenance_note(ctx, task)
-                    if _prov_note:
-                        _short_next += _prov_note
                     _short_review = tasks_mod.adopted_review_facts(ctx, task)
                     _effective_next = None
                     if task.get("kind") == "ordinary":
@@ -840,9 +820,6 @@ def cmd_status(ctx, args):
         # 游标任务终态已落、记录组未入库：实例视图必须把"可续做"与"可推进"分开
         # （同一判据 `archive_pending_next` → `tasks.settlement_facts`）。
         facts["run"]["cursor_task_record_pending"] = bool(pending_next)
-        _run_scope_evidence = facts["run"].get("record_scope_evidence") or {}
-        if _run_scope_evidence.get("state") == "violation":
-            pending_next = None
     # 绑定实例时 `task_facts` 可能为空（实例本身不是任务，游标也还没指向任何任务）：
     # 实例分支优先：有实例游标时下一步是 `run advance`，不落到任务的下一步文案。
     _check_valid = ((facts.get("repair_scope") or {}).get("conditions") or {}).get(
@@ -888,10 +865,6 @@ def cmd_status(ctx, args):
                                           facts.get("pending_instances"))
                      or (_eff.get("next") if _eff else None)
                      or SESSION_UNBOUND_NEXT)
-    if isinstance(status_task, dict):
-        _prov_note = archive_provenance_note(ctx, status_task)
-        if _prov_note:
-            next_text += _prov_note
     if not args.flag("--short"):
         from . import check as check_mod, tasks as tasks_mod
 
@@ -997,7 +970,6 @@ def _task_facts(ctx, task):
     facts = {
         "files": task_files_mod.summary(ctx.root, task_id),
         **({"commit_violation": _violation} if _violation else {}),
-        **({"record_provenance": persisted.get("provenance")} if persisted else {}),
         **({"clearance_pending": True,
             "record_pending_reason": persisted.get("reason")}
            if persisted and persisted.get("clearance_pending") else {}),
@@ -1626,7 +1598,6 @@ def _validate_decisions(data, fields=None):
                 item.pop(optional_key, None)
         decisions.append(item)
     return decisions
-
 
 
 
@@ -4187,7 +4158,6 @@ def require_explicit_task(command, argv):
 
 
 
-
 def resolve_identity_quietly(ctx):
     """只读地触发一次身份解析（供不带 `--task` 的写入口自查歧义）。"""
     try:
@@ -4228,7 +4198,6 @@ def dispatch(ctx, argv):
     if payload is None:
         raise CliError("WF_PERSISTENCE_FAILED", {"reason": "handler returned no result"})
     return payload
-
 
 
 def _normalize_task_alias(root, argv):

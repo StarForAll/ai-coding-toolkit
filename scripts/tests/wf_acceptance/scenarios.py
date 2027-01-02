@@ -3654,7 +3654,6 @@ def f02b_skipped_upstream_replacement(env):
             "前序 step_artifact 产物进入输入身份并可失效/恢复")
 
 
-
 ONE_STEP_DEFINITION = """# 单步工作流（无动作）
 
 <!-- wf-definition:v1 -->
@@ -4658,7 +4657,6 @@ def g01_terminate_child_record_failure(env):
     return "父实例完成条件覆盖子任务记录；连续失败后可恢复；空实例与多任务终止真实闭合"
 
 
-
 def g03_manual_decision_input_binding(env):
     """G03：manual 验证的决定必须绑定它声明的输入；输入变化后旧决定不能重新证明通过。
 
@@ -5095,7 +5093,6 @@ def h01_archive_premove_interruption(env):
     H.expect_equal((fixed.facts.get("archive_persisted") or {}).get("persisted"), True,
                    "原文恢复后必须能续做")
     return "移动前中断可续做（移动 + 记录提交），业务提交不重复；损坏记录仍被拒绝"
-
 
 
 def _replace_decision(project, task_id, name="replace.json", touch_paths=("src/calc.py",)):
@@ -7215,163 +7212,9 @@ def _l01_task(project, title, content, *, include_logs=False):
     return task_id, prd_path, project.fill_draft(draft.fact("written") or rel, "确认收工")
 
 
-def _l02_commit_probe(project, marker):
-    with open(project.path("notes.txt"), "a", encoding="utf-8") as handle:
-        handle.write(marker + "\n")
-    project.git("add", "notes.txt")
-    project.git("commit", "-qm", marker)
-
-
 def _inspect_run_closing(project, run_id):
     report = project.wf("inspect")
     return (report.fact("run_closings") or {}).get(run_id) or {}
-
-
-def l02_shallow_history_provenance(env):
-    """L02：浅历史/合并整合不得把边界提交误判成越权，也不得改写 done 记录。
-
-    0.0.81 的 `_record_scope_problem` 在浅克隆里把边界提交当原始结案提交，
-    `git show` 列出整棵树 → 宣称越权并建议 revert，重入还把已提交的 done 改成
-    persist_pending。修复后：当前内容完整性照常成立；来源分级为 insufficient；
-    真实越权（可归因到 head_before 的直接子提交）仍被检测。
-    """
-    project = _bootstrap_ready_project(env, "l02")
-    run_id = _create_instance(project)
-    task_id, decision, _records = _complete_single_step_run(project, run_id)
-    finished = project.wf("run", "finish", "--run", run_id, "--decision", decision)
-    H.expect_equal(finished.fact("persisted"), True, "L02 准备：实例必须完整收尾")
-    record_rel = _run_record_rel(run_id)
-    full = project.wf("status", "--run", run_id)
-    full_evidence = _inspect_run_closing(project, run_id).get("record_scope_evidence") or {}
-    H.expect_equal(full_evidence.get("state"), "verified",
-                   f"完整历史里来源必须可证明：{full_evidence}")
-    for index in range(3):
-        _l02_commit_probe(project, f"post {index}")
-    closing = project.git("log", "-1", "--format=%H", "--", record_rel).stdout.strip()
-    H.check("wf-close-token:" in project.git("log", "-1", "--format=%B",
-                                             closing).stdout,
-            "L02 准备：结案提交必须带 wf-close-token trailer")
-    H.check((json.loads(_head_text(project, record_rel)).get("closing") or {})
-            .get("close_token"),
-            "L02 准备：实例记录必须登记 closing.close_token")
-    post_count = int(project.git("rev-list", "--count", f"{closing}..HEAD").stdout.strip() or "0")
-
-    # 浅历史深度足够包含结案提交及其父提交：来源仍可证明（不能把所有浅克隆一律放宽）
-    verified_depth = str(post_count + 2)
-    clone = project.path("..", f"l02-depth-{verified_depth}")
-    done = project.run_tool(["git", "clone", "-q", "--depth", verified_depth,
-                             "file://" + project.root, clone])
-    H.check(done.returncode == 0, f"L02 浅克隆 depth={verified_depth} 失败：{done.stderr}")
-    verified_clone = H.Project(clone, deploy=env.deploy)
-    H._deploy(verified_clone)
-    view = verified_clone.wf("status", "--run", run_id)
-    run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("complete"), True,
-                   f"L02 depth={verified_depth}：含结案父提交的浅克隆完成必须成立")
-    evidence = _inspect_run_closing(verified_clone, run_id).get("record_scope_evidence") or {}
-    H.expect_equal(evidence.get("state"), "verified",
-                   f"L02 depth={verified_depth}：含结案父提交的浅历史仍可证明来源：{evidence}")
-
-    for depth in ("1", "2", "3"):
-        clone = project.path("..", f"l02-depth-{depth}")
-        done = project.run_tool(["git", "clone", "-q", "--depth", depth,
-                                 "file://" + project.root, clone])
-        H.check(done.returncode == 0, f"L02 浅克隆 depth={depth} 失败：{done.stderr}")
-        shallow = H.Project(clone, deploy=env.deploy)
-        H._deploy(shallow)
-        view = shallow.wf("status", "--run", run_id)
-        run_facts = view.facts.get("run") or {}
-        H.expect_equal(run_facts.get("complete"), True,
-                       f"L02 depth={depth}：当前内容完整时完成必须成立")
-        evidence = _inspect_run_closing(shallow, run_id).get("record_scope_evidence") or {}
-        H.expect_equal(evidence.get("state"), "insufficient",
-                       f"L02 depth={depth}：浅历史边界只能是证据不足：{evidence}")
-        H.check("git revert" not in (view.next or ""),
-                f"L02 depth={depth}：证据不足不得建议 revert：{view.next!r}")
-        reentry = shallow.wf("run", "finish", "--run", run_id)
-        H.expect_equal(reentry.fact("persisted"), True,
-                       f"L02 depth={depth}：重入必须仍然完整")
-        H.expect_equal(
-            shallow.git("status", "--porcelain", "--", record_rel).stdout.strip(), "",
-            f"L02 depth={depth}：重入不得修改已提交的 done 记录")
-
-    # 合法 squash：从结案父提交建分支，把结案提交与后续业务提交一起压缩成一个新提交。
-    # squash 提交的父仍是 action.head_before；只靠父子关系会把它误判成结案越权。
-    squashed_dir = project.path("..", "l02-squash")
-    done = project.run_tool(["git", "clone", "-q", "file://" + project.root, squashed_dir])
-    H.check(done.returncode == 0, f"L02 压缩整合克隆失败：{done.stderr}")
-    squashed = H.Project(squashed_dir, deploy=env.deploy)
-    main_branch = squashed.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    closing_parent = project.git("rev-parse", closing + "^").stdout.strip()
-    squashed.git("checkout", "-q", "-B", "squash", closing_parent)
-    merged = squashed.git("merge", "--squash", main_branch)
-    H.check(merged.returncode == 0, f"L02 压缩整合失败：{merged.stderr}")
-    # 模拟 rebase --autosquash：新提交保留原结案提交的消息/trailer，但 committer 被改写
-    squashed.git("commit", "-C", closing)
-    H.check("wf-close-token:" in squashed.git("log", "-1", "--format=%B",
-                                              "HEAD").stdout,
-            "L02 autosquash：squash 提交必须保留原结案消息/trailer")
-    H.expect_equal(squashed.git("rev-parse", "HEAD^").stdout.strip(), closing_parent,
-                   "L02 压缩整合：squash 提交必须保留同一个父提交（head_before）")
-    H._deploy(squashed)
-    view = squashed.wf("status", "--run", run_id)
-    run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("complete"), True, "L02 压缩整合：内容完整，完成必须成立")
-    evidence = _inspect_run_closing(squashed, run_id).get("record_scope_evidence") or {}
-    H.expect_equal(evidence.get("state"), "insufficient",
-                   f"L02 压缩整合：来源不可归因时只能是证据不足：{evidence}")
-    H.check("git revert" not in (view.next or ""),
-            f"L02 压缩整合：不得建议 revert：{view.next!r}")
-    reentry = squashed.wf("run", "finish", "--run", run_id)
-    H.expect_equal(reentry.fact("persisted"), True,
-                   "L02 压缩整合：重入必须仍按内容完整性返回完成")
-    H.expect_equal(squashed.git("status", "--porcelain", "--", record_rel).stdout.strip(), "",
-                   "L02 压缩整合：重入不得改写已提交的 done 记录")
-
-    # 真实默认 autosquash：`git commit --fixup <结案提交>` + `rebase -i --autosquash`。
-    # 新结案提交保留原消息/trailer，但 committer 被 rebase 改写；不能把后续业务改动
-    # 误判成结案越权，也不能在重入时把 done 改回 persist_pending。
-    auto_dir = project.path("..", "l02-autosquash")
-    done = project.run_tool(["git", "clone", "-q", "file://" + project.root, auto_dir])
-    H.check(done.returncode == 0, f"L02 autosquash 克隆失败：{done.stderr}")
-    auto = H.Project(auto_dir, deploy=env.deploy)
-    with open(auto.path("after.txt"), "w", encoding="utf-8") as handle:
-        handle.write("autosquash business change\n")
-    auto.git("add", "after.txt")
-    fixup = auto.git("commit", "--fixup", closing)
-    H.check(fixup.returncode == 0, f"L02 autosquash fixup 失败：{fixup.stderr}")
-    rebased = auto.run_tool(
-        ["git", "-c", "sequence.editor=true", "rebase", "-i", "--autosquash",
-         closing_parent],
-        env={"GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"})
-    H.check(rebased.returncode == 0,
-            f"L02 autosquash rebase 失败：{rebased.stderr[-800:]}")
-    rewritten = auto.git("rev-list", "--reverse", "HEAD", "--", record_rel
-                         ).stdout.strip().splitlines()[0]
-    H.check("wf-close-token:" in auto.git("log", "-1", "--format=%B",
-                                          rewritten).stdout,
-            "L02 autosquash：重写后的结案提交必须保留原消息/trailer")
-    H.check("wf-close " not in auto.git("log", "-1", "--format=%cn",
-                                       rewritten).stdout,
-            "L02 autosquash：rebase 必须改写 committer（来源标记因此失效）")
-    H.expect_equal(auto.git("rev-parse", rewritten + "^").stdout.strip(), closing_parent,
-                   "L02 autosquash：重写后的结案提交仍可保留同一父提交")
-    H._deploy(auto)
-    view = auto.wf("status", "--run", run_id)
-    run_facts = view.facts.get("run") or {}
-    H.expect_equal(run_facts.get("complete"), True,
-                   "L02 autosquash：内容完整时完成必须成立")
-    evidence = _inspect_run_closing(auto, run_id).get("record_scope_evidence") or {}
-    H.expect_equal(evidence.get("state"), "insufficient",
-                   f"L02 autosquash：整合历史只能是证据不足：{evidence}")
-    H.check("git revert" not in (view.next or ""),
-            f"L02 autosquash：不得建议 revert：{view.next!r}")
-    reentry = auto.wf("run", "finish", "--run", run_id)
-    H.expect_equal(reentry.fact("persisted"), True,
-                   "L02 autosquash：重入必须仍按内容完整性返回完成")
-    H.expect_equal(auto.git("status", "--porcelain", "--", record_rel).stdout.strip(), "",
-                   "L02 autosquash：重入不得改写已提交的 done 记录")
-    return "浅历史 1/2/3 与压缩整合都按内容完整性判定完成，来源分级为证据不足"
 
 
 def _loose_object_count(project):
@@ -7423,7 +7266,6 @@ def l03_readonly_does_not_persist_drafts(env):
     H.check(project.git("status", "--porcelain", "--", source).stdout.strip(),
             "L03：用户草稿必须仍在工作树（查询不得清理或提交它）")
     return "status/status --run/gate/run locate/finish --draft 均未持久化用户草稿"
-
 
 
 # --------------------------------------------------- 2026-12-16 N01–N05（Git 提交完整性与恢复语义）
@@ -7558,7 +7400,7 @@ def _n03_task(project, title, tag):
 
 
 def n05_commit_identity_preserved_and_committer_contract(env):
-    """N05：不再用 Git committer 身份承载工作流令牌；支持用户自定义身份与消息附加说明。"""
+    """N05：不回退用户 Git 身份（工作流令牌不写进 committer 名字）；支持自定义身份与消息附加说明。"""
     # 外部 GIT_AUTHOR_*/GIT_COMMITTER_* 会覆盖项目 Git 配置；本场景只验证项目配置身份，
     # 夹具显式隔离这些环境变量，避免测试依赖宿主的身份环境。
     _git_env_keys = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
@@ -7607,7 +7449,6 @@ def _n05_body(env, project):
     H.expect_equal(identity[2:4], ["Custom Human", "custom@example.com"],
                    "N05：提交者身份必须是用户真实配置")
     message = project.git("log", "-1", "--format=%B", closing).stdout
-    H.check("wf-close-token:" in message, "N05：结案提交消息保留工作流 token trailer")
     H.check("Reviewed-by: legal note" in message, "N05：合法追加说明段落必须保留")
     config_name = project.run_tool(["git", "config", "user.name"]).stdout.strip()
     config_email = project.run_tool(["git", "config", "user.email"]).stdout.strip()
@@ -7616,11 +7457,7 @@ def _n05_body(env, project):
     view = project.wf("status", "--run", run_id)
     run_facts = view.facts.get("run") or {}
     H.expect_equal(run_facts.get("complete"), True, "N05：实例应完整完成")
-    evidence = _inspect_run_closing(project, run_id).get("record_scope_evidence") or {}
-    H.expect_equal(evidence.get("state"), "verified",
-                   f"N05：正常提交（含追加说明）来源应可核实：{evidence}")
-    return "N05：保留用户自定义 author/committer 身份，消息附加说明仍可核实并完整完成"
-
+    return "N05：保留用户自定义 author/committer 身份，消息附加说明仍完整完成"
 
 
 # --------------------------------------------------- 2026-12-16 R01–R04（跨阶段提交恢复）
@@ -7869,7 +7706,6 @@ def r04_fixed_check_log_evidence_survives_archive_recovery(env):
 # --------------------------------------------------------------- 注册表
 
 
-
 # --------------------------------------------------- 2026-12-17 控制流收敛组合验收
 
 def _v_finish_decision(project, task_id, name="finish.json"):
@@ -8027,8 +7863,6 @@ def v06_approval_basis_change_rejected_on_retry(env):
     return "V06：业务段失败后审批依据变化被同决定重试重新核实，恢复后完成"
 
 
-
-
 def v07_business_landed_only_record_remains(env):
     """V07：业务段已真实落地、终态未写时，重试只补记录段且不重复业务提交。"""
     project = _bootstrap_ready_project(env, "v07")
@@ -8102,8 +7936,6 @@ def v07_business_landed_only_record_remains(env):
     H.check("# v07 later unrelated edit" in project.git("show", "HEAD:src/calc.py").stdout,
             "V07：业务提交后的同文件无关修改保持")
     return "V07：业务段已落地时只补记录段，不重复业务提交（后续同文件提交不误判未落地）"
-
-
 
 
 def v08_archive_record_post_commit_edit_not_success(env):
@@ -10390,66 +10222,6 @@ def r5_snapshot_requires_content_identity(env):
     return "旧开工快照按实质未核实报告，面外路径不进索引"
 
 
-def r5_run_scope_without_recorded_grants(env):
-    from pathlib import Path
-
-    project = _bootstrap_ready_project(env, "r5-run-scope")
-    _write_source(project, DEFINITION)
-    run_id = _create_instance_only(project)
-    project.wf("run", "advance", "--run", run_id)
-    task_id = _cursor_task_id(project, run_id)
-    _instance_task_flow(project, task_id, "第一步：补说明注释",
-                        "在 `src/calc.py` 顶部补一行说明注释，不改行为。",
-                        write=lambda: Path(project.path("src/calc.py")).write_text(
-                            CALC_TOUCHED, encoding="utf-8"))
-    project.wf("run", "advance", "--run", run_id)
-    decision, _ = _finish_decision(project, run_id, name="r5-finish.json")
-    project.wf("run", "finish", "--run", run_id, "--decision", decision)
-    relative = f".wf/workflow-runs/{run_id}.json"
-    record = json.loads(project.git("show", f"HEAD:{relative}").stdout)
-    source = project.path(".wf/.runtime/r5-run.json")
-    base = ("repair", "--restore", relative, "--from", source)
-
-    def recover_fixture():
-        Path(source).write_text(json.dumps(record), encoding="utf-8")
-        preview = project.wf(*base, expect="WF_OK")
-        project.wf(*base, "--apply", "--preview-digest", preview.fact("preview_fingerprint"),
-                   expect="WF_OK")
-        project.git("add", "--", relative)
-
-    H.check(record["closing"].pop("close_token"), "当前结案写出令牌")
-    recover_fixture()
-    project.git("commit", "-qm", f"wf: run finish {run_id}\n\nwf-task: {run_id}")
-    evidence = _inspect_run_closing(project, run_id).get("record_scope_evidence") or {}
-    H.expect_equal(evidence.get("state"), "insufficient", "无结案令牌时不按标题推定来源")
-    H.check("commit" not in evidence, "来源不明时不归因给猜测的提交")
-    H.expect_equal(project.wf("status", "--run", run_id).fact("run")["complete"], True,
-                   "来源诊断不改变已入库的本地结案")
-
-    H.check(record["closing"].pop("record_group"), "结案记录须有固定记录组")
-    record["closing"].pop("commit_grants")
-    recover_fixture()
-    project.git("commit", "-qm", "fixture: legacy closing scope")
-    status = project.wf("status", "--run", run_id)
-    evidence = _inspect_run_closing(project, run_id).get("record_scope_evidence") or {}
-    H.expect_equal(evidence.get("state"), "insufficient", "缺结案范围的来源证据")
-    H.expect_equal(status.fact("run")["complete"], False, "缺固定清单的终态不可核实")
-    _assert_next_mentions(status, "inspect", "status")
-    gate = project.wf("gate", "--run", run_id, expect=None)
-    H.expect_equal(gate.fact("persisted"), False, "gate 与状态一致")
-    _assert_next_mentions(gate, "inspect", "gate")
-    before = [project.git(*args).stdout for args in (
-        ("rev-parse", "HEAD"), ("ls-files", "--stage"), ("status", "--porcelain"))]
-    for operation in ("finish", "terminate"):
-        result = project.wf("run", operation, "--run", run_id, expect="WF_HISTORY_UNRESOLVED")
-        H.expect_equal(result.fact("persisted"), False, f"{operation} 不完成旧记录")
-        _assert_next_mentions(result, "inspect", operation)
-    after = [project.git(*args).stdout for args in (
-        ("rev-parse", "HEAD"), ("ls-files", "--stage"), ("status", "--porcelain"))]
-    H.expect_equal(after, before, "拒绝期间保持 Git HEAD、Index 和工作树")
-    return "缺固定组的旧终态只读诊断，结案入口不重建组、不提交"
-
-
 def r5_inspect_historical_run_group(env):
     project, run_id, _task = _create_artifact_run(env, "r5-historical")
     decision, _ = _finish_decision(project, run_id, name="r5-historical.json")
@@ -10467,7 +10239,6 @@ def r5_inspect_historical_run_group(env):
 
     status = clone.wf("status", "--run", run_id)
     H.expect_equal(status.fact("run")["complete"], True, "按本检出已有终态和记录入库事实报告")
-    H.expect_equal(status.fact("run")["record_scope_evidence"], None, "日常状态无需溯源")
     report = _inspect_run_closing(clone, run_id)
     H.check(relative in report["record_content_mismatches"], "inspect 必须列出历史内容偏差")
     H.expect_equal(clone.wf("gate", "--run", run_id).fact("persisted"), True, "gate 同状态投影")
@@ -10842,7 +10613,6 @@ def uninstall_keeps_lock(env):
     H.check("/.wf-lock" in Path(p.path(".gitignore")).read_text(encoding="utf-8").splitlines(),
             "忽略行保留")
     return "卸载尊重持锁者并保留锁 inode"
-
 
 
 # --------------------------------------------------- 2026-12-21 业务操作契约统一（F01–F09）
@@ -11714,7 +11484,6 @@ def u09_help_and_docs_consistency(env):
     return "F09：帮助/示例/流程文档/skill 与实际执行一致，示例可执行且摘要语义准确"
 
 
-
 def _v_decision_file(project, rel, reason="接受该决定"):
     """填决定骨架里人该写的语义字段（TODO → 明确答复）；摘要/结构化对象保持入口预填。"""
     entries = _read_json(project, rel)
@@ -12534,7 +12303,6 @@ def w09_instance_task_generation_uses_creation_gate(env):
     return "W09：实例生成子任务复用创建前置（草稿基线阻断、在途自举不并行）"
 
 
-
 def w07_review_revision_history(env):
     """A07：同内容重复导入保留 revisions；判定前修订追加，判定后变化仍拒绝。"""
     project = _bootstrap_ready_project(env, "v07")
@@ -12595,7 +12363,6 @@ def w07_review_revision_history(env):
     return "A07：同内容重复导入保留 revisions；判定前修订追加历史，判定后变化仍被拒绝"
 
 
-
 # --------------------------------------------------- 0.0.101 限定范围修复（提交违规事实）
 
 README_TASK_BLOCK = H.plan_block(
@@ -12654,8 +12421,7 @@ def _assert_violation_status(project, label, task_id=None, run_id=None):
     if run_id:
         view = project.wf("status", "--run", run_id)
         run_facts = view.facts.get("run") or {}
-        evidence = run_facts.get("record_scope_evidence") or {}
-        H.check(evidence.get("state") == "violation" or run_facts.get("violations"),
+        H.check(run_facts.get("record_identity_problem") or run_facts.get("violations"),
                 f"{label}：实例状态必须保留违规事实：{view.text()[:1200]}")
         H.check(any(token in (view.next or "")
                     for token in ("越权", "改写", "不合规", "处置", "inspect")),
@@ -12700,8 +12466,7 @@ def _assert_clone_run_refused(project, name, run_id, label):
     H._deploy(clone)
     view = clone.wf("status", "--run", run_id)
     run_facts = view.facts.get("run") or {}
-    evidence = run_facts.get("record_scope_evidence") or {}
-    H.check(evidence.get("state") == "violation" or run_facts.get("violations"),
+    H.check(run_facts.get("record_identity_problem") or run_facts.get("violations"),
             f"{label}：干净克隆必须保留实例违规事实：{view.text()[:1200]}")
     H.check(any(token in (view.next or "")
                 for token in ("越权", "改写", "不合规", "处置", "inspect")),
@@ -12709,7 +12474,6 @@ def _assert_clone_run_refused(project, name, run_id, label):
     reentry = clone.wf("run", "finish", "--run", run_id, expect=None)
     _assert_reentry_refused(reentry, f"{label}：干净克隆 run finish")
     return clone
-
 
 
 def n03_stop_and_abandon_commit_scope(env):
@@ -12788,7 +12552,6 @@ def n03_stop_and_abandon_commit_scope(env):
                    "N03 abandon：恢复后应恰好改动段与记录段各一次提交")
     summaries.append("abandon")
     return "N03：" + "、".join(summaries) + " 的越权候选被拒且真实 HEAD 不前移，恢复原字节后同一决定完成"
-
 
 
 def n04_run_finish_commit_scope(env):
@@ -12957,7 +12720,6 @@ def r01_archive_changed_content_accept_or_restore(env):
     return "R01：" + "、".join(summaries) + " 均不重复业务提交"
 
 
-
 def r02_archive_extra_accept_by_human_attribution(env):
     """R02：归档夹带未授权路径时在候选树核验被拒（HEAD 不前移、无坏提交可归属）；
     恢复原字节后同一决定可完成，动作身份/索引/幂等一致。"""
@@ -13037,7 +12799,6 @@ def r02_archive_extra_accept_by_human_attribution(env):
     H.expect_equal((done_clone_again.facts.get("archive_persisted") or {}).get("persisted"), True,
                    "R02：完成后的干净克隆重入 persisted=true")
     return "R02：越权候选被拒且没有坏提交可归属，恢复原字节后同一决定完成，动作身份/索引/幂等一致"
-
 
 
 def l01_archive_record_commit_scope(env):
@@ -13130,7 +12891,6 @@ def l01_archive_record_commit_scope(env):
     return "L01：" + "、".join(summaries) + " 的记录段候选被拒且 HEAD 不前移，恢复固定内容后续做收口"
 
 
-
 def x01_run_terminate_commit_scope(env):
     """X01：run terminate 结案提交夹带未授权路径时在候选树核验被拒（HEAD 不前移）；
     恢复原字节后同一计划可完成且不重复结案提交。"""
@@ -13172,7 +12932,6 @@ def x01_run_terminate_commit_scope(env):
     H.expect_equal(len(_commits_with_subject(project, base, f"wf: run terminate {run_id}")), 1,
                    "X01：恢复后不得重复结案提交")
     return "X01：run terminate 越权候选被拒且 HEAD 不前移，恢复原字节后同一计划完成"
-
 
 
 def x02_abandon_record_commit_scope(env):
@@ -13227,7 +12986,6 @@ def _archive_record_rewrite_hook(project):
                      "exit 0\n")
     os.chmod(hook, 0o755)
     return hook
-
 
 
 def x03_task_record_identity_and_message(env):
@@ -13366,25 +13124,6 @@ def _archive_semantic_rewrite_hook(project):
     return hook
 
 
-def _run_json_token_hook(project, run_id):
-    script = project.path(".git", "rewrite_run.py")
-    with open(script, "w", encoding="utf-8") as handle:
-        handle.write("import json,sys\n"
-                     "p=sys.argv[1]\n"
-                     "d=json.load(open(p))\n"
-                     "d.get('closing',{}).pop('close_token',None)\n"
-                     "open(p,'w').write(json.dumps(d,ensure_ascii=False,sort_keys=True,indent=2)+'\\n')\n")
-    hook = project.path(".git", "hooks", "pre-commit")
-    with open(hook, "w", encoding="utf-8") as handle:
-        handle.write("#!/bin/sh\n"
-                     "f=$(git diff --cached --name-only | grep '^\\.wf/workflow-runs/' | head -1)\n"
-                     "[ -n \"$f\" ] || exit 0\n"
-                     "/usr/bin/python3 .git/rewrite_run.py \"$f\"\n"
-                     "git add -- \"$f\"\nexit 0\n")
-    os.chmod(hook, 0o755)
-    return hook
-
-
 def _run_json_rewrite_hook(project, run_id):
     hook = project.path(".git", "hooks", "pre-commit")
     with open(hook, "w", encoding="utf-8") as handle:
@@ -13398,10 +13137,8 @@ def _run_json_rewrite_hook(project, run_id):
     return hook
 
 
-
 def x04_run_record_identity_and_message(env):
-    """X04：实例记录被改写/close-token 消息行被删/夹带路径时在候选树核验被拒（HEAD 不前移）；
-    恢复后可完成且不重复结案提交。"""
+    """X04：实例记录被改写/夹带路径时在候选树核验被拒（HEAD 不前移）；恢复后可完成且不重复结案提交。"""
     summaries = []
     # 1) run finish 主记录被追加换行
     project = _bootstrap_ready_project(env, "x04-run-json")
@@ -13425,7 +13162,7 @@ def x04_run_record_identity_and_message(env):
     H.expect_equal(done.fact("persisted"), True, "X04 run-json：恢复后 persisted=true")
     summaries.append("run-json")
 
-    # 2) run finish commit-msg 删除 wf-close-token 行 + pre-commit 夹带 README
+    # 2) run finish pre-commit 夹带 README（越权路径）
     project2 = _bootstrap_ready_project(env, "x04-run-msg")
     run_id2 = _create_instance(project2)
     _task2, decision2, _records2 = _complete_single_step_run(project2, run_id2)
@@ -13440,15 +13177,10 @@ def x04_run_record_identity_and_message(env):
                      " then exit 0; fi\n"
                      "git add -u\nexit 0\n")
     os.chmod(pre2, 0o755)
-    msg2 = project2.path(".git", "hooks", "commit-msg")
-    with open(msg2, "w", encoding="utf-8") as handle:
-        handle.write("#!/bin/sh\nsed -i '/wf-close-token/d' \"$1\"\nexit 0\n")
-    os.chmod(msg2, 0o755)
     try:
         failed2 = project2.wf("run", "finish", "--run", run_id2, "--decision", decision2, expect=None)
     finally:
         _remove_hook(project2, pre2)
-        _remove_hook(project2, msg2)
     H.check(failed2.code in ("WF_COMMIT_NOT_AUTHORIZED", "WF_PERSISTENCE_FAILED"),
             f"X04 run-msg：夹带路径必须报越权：{failed2.text()[:800]}")
     H.check("README.md" in ((failed2.fact("commit_failure") or {}).get("extra") or []),
@@ -13465,32 +13197,6 @@ def x04_run_record_identity_and_message(env):
     H.expect_equal(done2.fact("persisted"), True, "X04 run-msg：恢复后 persisted=true")
     summaries.append("run-msg")
 
-    # 3) run terminate 主记录被改写（close_token 被删）
-    project3 = _bootstrap_ready_project(env, "x04-term-json")
-    run_id3 = _create_instance(project3)
-    project3.wf("run", "advance", "--run", run_id3)
-    child3 = _cursor_task_id(project3, run_id3)
-    _instance_task_prd(project3, child3, "X04 step", "补注释")
-    H.approve(project3, child3, draft_name="approve.json")
-    project3.wf("task-start", "--task", child3)
-    plan3 = _terminate_plan(project3, run_id3, [child3])
-    base3 = project3.git("rev-parse", "HEAD").stdout.strip()
-    hook3 = _run_json_token_hook(project3, run_id3)
-    try:
-        failed3 = project3.wf("run", "terminate", "--run", run_id3, "--plan", plan3, expect=None)
-    finally:
-        _remove_hook(project3, hook3)
-    H.check(failed3.code == "WF_PERSISTENCE_FAILED",
-            f"X04 term-json：首次必须失败：{failed3.text()[:800]}")
-    failure3 = failed3.fact("commit_failure") or {}
-    H.check(failure3.get("head_untouched") is True,
-            f"X04 term-json：候选被拒时真实 HEAD 不得前移：{failure3}")
-    H.expect_equal(_commits_with_subject(project3, base3, f"wf: run terminate {run_id3}"), [],
-                   "X04 term-json：被改写的实例记录不得进入 HEAD")
-    done3 = project3.wf("run", "terminate", "--run", run_id3, "--plan", plan3, expect=None)
-    H.expect_equal(done3.code, "WF_OK", f"X04 term-json：去 hook 后应可完成：{done3.text()[:800]}")
-    H.expect_equal(done3.fact("persisted"), True, "X04 term-json：恢复后 persisted=true")
-    summaries.append("term-json")
     return "X04：" + "、".join(summaries) + " 的实例记录候选被拒且 HEAD 不前移，恢复后收口"
 
 
@@ -13835,7 +13541,6 @@ def x10_concurrent_index_lock_recovery(env):
                    project.git("show", "HEAD:src/calc.py").stdout,
                    "X10：重入后索引业务文件必须等于新 HEAD")
     return "X10：并发索引锁失败后重入可只修复框架记录路径并保留用户暂存"
-
 
 
 def x11_combined_violation_and_index_lock(env):
@@ -14899,107 +14604,6 @@ def x18_crash_before_plan_commit_write(env):
 
 # --------------------------------------------------- 0.0.102 收敛修正（A1/A2/C1）
 
-def y01_task_archive_squash_provenance(env):
-    """Y01：普通任务归档后的正常 squash/普通合并不被误判越权；来源边界可见。"""
-    project = _bootstrap_ready_project(env, "y01")
-    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
-        handle.write(CALC_BUGGY)
-    project.git("commit", "-qam", "introduce bug")
-    project.git("checkout", "-q", "-b", "feature")
-    created = project.wf("task-new", "--kind", "ordinary", "--title", "修复 add 返回减法结果")
-    task1 = created.fact("task_id")
-    H.write_prd(project, created, BUGFIX_PRD)
-    H.approve(project, task1)
-    project.wf("task-start", "--task", task1)
-    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
-        handle.write(CALC_OK)
-    project.wf("task-check", "--task", task1, "--self-review", "单行修正，测试全绿")
-    archived = H.archive(project, task1)
-    H.expect_equal(archived.facts.get("terminal"), "normal", "Y01：首次归档终态")
-    branches = project.git("branch", "--format=%(refname:short)").stdout.split()
-    base_branch = [item for item in branches if item != "feature"][0]
-    project.git("checkout", "-q", base_branch)
-    merged = project.git("merge", "--squash", "feature")
-    H.check(merged.returncode == 0, f"Y01：squash 合并失败：{merged.stderr}")
-    project.git("commit", "-qm", "squash merge feature")
-
-    view = project.wf("status", "--task", task1)
-    task_facts = view.facts.get("task") or {}
-    H.check(not task_facts.get("commit_violation"),
-            f"Y01：squash 后不得误判越权：{view.text()[:1200]}")
-    H.expect_equal(task_facts.get("record_provenance"), "insufficient",
-                   "Y01：历史整合后记录来源应报证据不足")
-    H.check("越权" not in (view.next or "") and "记录来源证据不足" in (view.next or ""),
-            f"Y01：squash 后 next 只报来源边界：{view.next!r}")
-    H.expect_equal(project.wf("status", "--short").facts.get("pending_records"), [],
-                   "Y01：squash 后 status --short pending_records")
-    H.expect_equal(project.wf("ready").facts.get("pending_records"), [],
-                   "Y01：squash 后 ready pending_records")
-    resumed = project.wf("archive", "--task", task1)
-    H.expect_equal(resumed.code, "WF_OK", "Y01：squash 后 archive 重入")
-    H.expect_equal((resumed.facts.get("archive_persisted") or {}).get("persisted"), True,
-                   "Y01：squash 后 archive_persisted")
-    H.expect_equal((resumed.facts.get("archive_persisted") or {}).get("provenance"),
-                   "insufficient", "Y01：squash 后来源证据不足事实")
-    inspect = project.wf("inspect")
-    provenance = (inspect.facts.get("task_record_provenance") or {}).get(task1) or {}
-    H.expect_equal(provenance.get("state"), "insufficient", "Y01：inspect 报来源边界")
-
-    # 普通非 squash 合并：记录提交仍可达，来源应为 verified。
-    project.git("checkout", "-q", "-b", "feature2")
-    created2 = project.wf("task-new", "--kind", "ordinary",
-                          "--title", "修复 add 返回减法结果（普通合并）")
-    task2 = created2.fact("task_id")
-    H.write_prd(project, created2, BUGFIX_PRD)
-    H.approve(project, task2)
-    project.wf("task-start", "--task", task2)
-    with open(project.path("src", "calc.py"), "w", encoding="utf-8") as handle:
-        handle.write(CALC_TOUCHED)
-    project.wf("task-check", "--task", task2, "--self-review", "加注释，测试全绿")
-    H.archive(project, task2)
-    project.git("checkout", "-q", base_branch)
-    merge2 = project.git("merge", "--no-ff", "feature2", "-m", "merge feature2")
-    H.check(merge2.returncode == 0, f"Y01：普通合并失败：{merge2.stderr}")
-    view2 = project.wf("status", "--task", task2)
-    facts2 = view2.facts.get("task") or {}
-    H.check(not facts2.get("commit_violation"),
-            f"Y01：普通合并后不得误判越权：{view2.text()[:1200]}")
-    H.expect_equal(facts2.get("record_provenance"), "verified",
-                   "Y01：普通合并记录来源应 verified")
-    H.expect_equal(project.wf("archive", "--task", task2).code, "WF_OK",
-                   "Y01：普通合并后 archive 重入")
-
-    # 用户独立暂存与工作树内容保护：日常查询与已归档重入不得改动现场。
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nuser staged change\n")
-    project.git("add", "README.md")
-    with open(project.path("wip.txt"), "w", encoding="utf-8") as handle:
-        handle.write("user wip\n")
-    before = (project.git("rev-parse", "HEAD").stdout,
-              project.git("ls-files", "--stage").stdout,
-              project.git("status", "--porcelain").stdout)
-    for args in (("status", "--task", task1), ("status", "--short"), ("ready",),
-                 ("archive", "--task", task1)):
-        project.wf(*args)
-    after = (project.git("rev-parse", "HEAD").stdout,
-             project.git("ls-files", "--stage").stdout,
-             project.git("status", "--porcelain").stdout)
-    H.expect_equal(after, before, "Y01：日常查询/重入不得改变用户暂存与工作树")
-    H.check(os.path.isfile(project.path("wip.txt")), "Y01：用户未跟踪文件必须保留")
-
-    # 干净克隆同判据。
-    clone = _clean_clone(project, "y01-clone")
-    H._deploy(clone)
-    clone_view = clone.wf("status", "--task", task1)
-    clone_facts = clone_view.facts.get("task") or {}
-    H.check(not clone_facts.get("commit_violation"),
-            f"Y01：克隆中 squash 不得误判越权：{clone_view.text()[:1200]}")
-    H.expect_equal(clone_facts.get("record_provenance"), "insufficient",
-                   "Y01：克隆中来源证据不足")
-    H.expect_equal(clone.wf("archive", "--task", task1).code, "WF_OK",
-                   "Y01：克隆 archive 重入")
-    return "Y01：squash/普通合并按来源分级，不误判越权且保留用户暂存与工作树"
-
 
 def _y02_narrowed_review_setup(project, title):
     task_id, _directory = _complex_task(project, title=title)
@@ -15180,68 +14784,6 @@ def y03_archive_count_daily_git_calls(env):
     return "Y03：归档数增长时日常入口 Git 调用不增长；未完成操作与历史违规仍可发现"
 
 
-def y04_autosquash_provenance_boundary(env):
-    """Y04：合法 autosquash 重写记录提交只报来源证据不足，不制造越权结论。"""
-    project = _bootstrap_ready_project(env, "y04")
-    task_id, _prd, decision = _l01_task(project, "Y04 autosquash",
-                                        CALC_OK + "\n# y04\n")
-    archived = project.wf("archive", "--task", task_id, "--from-draft", decision,
-                          "--quote", "确认收工", "--source", "human:tester")
-    H.expect_equal(archived.code, "WF_OK", "Y04：首次归档")
-    record_sha = project.git("log", "--format=%H", "--grep",
-                             f"wf: archive {task_id}", "-1").stdout.strip()
-    H.check(record_sha, "Y04：找不到记录提交")
-    parent = project.git("rev-parse", record_sha + "^").stdout.strip()
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY04 fixup\n")
-    project.git("add", "README.md")
-    project.git("commit", "--fixup", record_sha, "-qm", f"fixup! wf: archive {task_id}")
-    rebased = subprocess.run(
-        ["git", "rebase", "-i", "--autosquash", parent], cwd=project.root,
-        capture_output=True, text=True, env=dict(os.environ, GIT_SEQUENCE_EDITOR="true"))
-    H.check(rebased.returncode == 0, f"Y04：autosquash 失败：{rebased.stderr[-500:]}")
-    new_record = project.git("log", "--format=%H", "--grep",
-                             f"wf: archive {task_id}", "-1").stdout.strip()
-    H.check(new_record and new_record != record_sha, "Y04：记录提交必须已被重写")
-    H.check(project.git("merge-base", "--is-ancestor", record_sha, "HEAD",
-                        check_ok=False).returncode != 0,
-            "Y04：夹具必须让原始记录提交不可达")
-
-    view = project.wf("status", "--task", task_id)
-    facts = view.facts.get("task") or {}
-    H.check(not facts.get("commit_violation"),
-            f"Y04：autosquash 不得误判越权：{view.text()[:1200]}")
-    H.expect_equal(facts.get("record_provenance"), "insufficient",
-                   "Y04：autosquash 后来源证据不足")
-    H.check("记录来源证据不足" in (view.next or ""),
-            f"Y04：autosquash 后 next 必须报来源边界：{view.next!r}")
-    H.expect_equal(project.wf("status", "--short").facts.get("pending_records"), [],
-                   "Y04：autosquash 后 pending_records")
-    H.expect_equal(project.wf("ready").facts.get("pending_records"), [],
-                   "Y04：autosquash 后 ready pending_records")
-    resumed = project.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(resumed.code, "WF_OK", "Y04：autosquash 后 archive 重入")
-    H.expect_equal((resumed.facts.get("archive_persisted") or {}).get("persisted"), True,
-                   "Y04：autosquash 后 archive_persisted")
-    inspect = project.wf("inspect")
-    provenance = (inspect.facts.get("task_record_provenance") or {}).get(task_id) or {}
-    H.expect_equal(provenance.get("state"), "insufficient",
-                   "Y04：inspect 报来源边界")
-
-    clone = _clean_clone(project, "y04-clone")
-    H._deploy(clone)
-    clone_view = clone.wf("status", "--task", task_id)
-    clone_facts = clone_view.facts.get("task") or {}
-    H.check(not clone_facts.get("commit_violation"),
-            f"Y04：克隆中 autosquash 不得误判越权：{clone_view.text()[:1200]}")
-    H.expect_equal(clone_facts.get("record_provenance"), "insufficient",
-                   "Y04：克隆中来源证据不足")
-    H.expect_equal(clone.wf("archive", "--task", task_id).code, "WF_OK",
-                   "Y04：克隆 archive 重入")
-    return "Y04：autosquash 重写记录提交按 insufficient 报告，不误判越权"
-
-
-
 def y05_record_violation_durable(env):
     """Y05：记录段候选被拒后不产生坏提交/违规事实；未入库的记录组跨入口可发现，恢复后可收口。"""
     project = _bootstrap_ready_project(env, "y05")
@@ -15294,7 +14836,6 @@ def y05_record_violation_durable(env):
     return "Y05：记录段候选被拒且无坏提交/事实提交，未闭合记录组可发现，恢复后收口"
 
 
-
 def y06_record_violation_fact_hook_rejected(env):
     """Y06：项目提交消息规则拒绝“违规事实提交”时不会绕过（当前流程不产生该提交），
     记录段候选被拒后可恢复收口，克隆不得伪造未入库事实。"""
@@ -15344,61 +14885,6 @@ def y06_record_violation_fact_hook_rejected(env):
     return "Y06：不绕过项目提交规则、不产生事实提交，记录段候选被拒后可恢复收口"
 
 
-
-def y07_record_violation_survives_history_rewrite(env):
-    """Y07：记录段候选被拒后由人把归档记录与未授权路径一起提交（历史整合）：
-    历史守卫仍按越权阻断，恢复基线后可收口。"""
-    project = _bootstrap_ready_project(env, "y07")
-    task_id, _prd, decision = _l01_task(project, "Y07 history rewrite",
-                                        CALC_OK + "\n# y07\n")
-    _readme_task(project, "Y07 peer")
-    with open(project.path("README.md"), "a", encoding="utf-8") as handle:
-        handle.write("\nY07 extra README\n")
-    base = project.git("rev-parse", "HEAD").stdout.strip()
-    readme_head = project.git("show", "HEAD:README.md").stdout
-    hook = _git_add_u_hook(project, r"^\.wf/tasks/archive/")
-    try:
-        failed = project.wf("archive", "--task", task_id, "--from-draft", decision,
-                            "--quote", "确认收工", "--source", "human:tester", expect=None)
-    finally:
-        _remove_hook(project, hook)
-    H.check(failed.code == "WF_COMMIT_NOT_AUTHORIZED",
-            f"Y07：首次必须报告越权：{failed.text()[:800]}")
-    H.check(failed.fact("head_untouched") is True,
-            f"Y07：候选被拒时真实 HEAD 不得前移：{failed.facts}")
-    record_rel = _archived_record_rel(project, task_id)
-    H.check(f"{record_rel}/task.json" not in _head_paths(project),
-            "Y07：被拒的记录组不得进入 HEAD")
-    # 人手工把未入库的归档记录与未授权 README 一起提交（外部历史整合）
-    project.git("add", "--", record_rel, "README.md")
-    project.git("commit", "-qm", "human commits archive record with extra path")
-    H.check("README.md" in _head_paths(project), "Y07：夹具必须让额外路径进入历史")
-    # 没有已持久化违规事实时，历史差异只报来源证据不足（不制造越权结论、不宣称已核实）
-    view = project.wf("status", "--task", task_id)
-    task_facts = view.facts.get("task") or {}
-    H.check(not task_facts.get("commit_violation"),
-            f"Y07：没有持久化事实时不得制造越权结论：{view.text()[:1000]}")
-    H.expect_equal(task_facts.get("record_provenance"), "insufficient",
-                   f"Y07：历史差异必须如实报告来源证据不足：{view.text()[:1000]}")
-    # 历史整合（squash）后仍只报来源不足，不把原 SHA 不可达当成已核实
-    project.git("reset", "--soft", base)
-    project.git("commit", "-qm", "squash archive history")
-    clone = _clean_clone(project, "y07-clone")
-    H._deploy(clone)
-    cview = clone.wf("status", "--task", task_id)
-    ctask = cview.facts.get("task") or {}
-    H.check(not ctask.get("commit_violation"),
-            f"Y07：克隆不得制造越权结论：{cview.text()[:1000]}")
-    H.expect_equal(ctask.get("record_provenance"), "insufficient",
-                   f"Y07：克隆必须同样报告来源证据不足：{cview.text()[:1000]}")
-    clone_done = clone.wf("archive", "--task", task_id, expect=None)
-    H.expect_equal(clone_done.code, "WF_OK",
-                   f"Y07：克隆按记录提交内容报告证据边界后可收口：{clone_done.text()[:800]}")
-    H.expect_equal((clone_done.facts.get("archive_persisted") or {}).get("provenance"),
-                   "insufficient", "Y07：克隆 archive 必须报告证据边界")
-    return "Y07：历史里的记录提交差异只报来源证据不足（不制造越权），跨整合保持同一结论"
-
-
 def y08_squash_main_record_tamper_blocked(env):
     """Y08：历史整合后主记录被改写仍按固定内容摘要拒绝完成。"""
     project = _bootstrap_ready_project(env, "y08")
@@ -15439,7 +14925,6 @@ def y08_squash_main_record_tamper_blocked(env):
     H.expect_equal((final_record.get("check") or {}).get("result"), "pass",
                    "Y08：最终 HEAD 的 Check 内容必须是原值")
     return "Y08：squash 后主记录改写仍按固定摘要阻断，恢复原字节后收口"
-
 
 
 def y09_disposed_record_violation_survives_squash(env):
@@ -15520,7 +15005,6 @@ def y10_archived_record_missing_digest_blocked(env):
     return "Y10：归档主记录缺内容摘要时显式查询与克隆均阻断，恢复后可收口"
 
 
-
 def y11_abandon_disposed_violation_survives_squash(env):
     """Y11：放弃记录段候选被拒后完成并 squash 历史：不复活违规，异常终态保持。"""
     project = _bootstrap_ready_project(env, "y11")
@@ -15556,7 +15040,6 @@ def y11_abandon_disposed_violation_survives_squash(env):
     return "Y11：放弃记录段候选被拒后完成，squash 历史不复活违规"
 
 
-
 def y12_clearance_commit_extra_is_not_success(env):
     """Y12：记录段候选夹带路径时不得报告成功（也不产生事实提交）；恢复后可收口。"""
     project = _bootstrap_ready_project(env, "y12")
@@ -15589,7 +15072,6 @@ def y12_clearance_commit_extra_is_not_success(env):
     H.check("record_violation" not in (_head_text(project, f"{record_rel}/task.json") or ""),
             "Y12：恢复后不得残留 record_violation")
     return "Y12：记录段候选夹带路径被拒且不产生事实提交，恢复后收口"
-
 
 
 def y13_clearance_index_sync_pending(env):
@@ -15630,7 +15112,6 @@ def y13_clearance_index_sync_pending(env):
     return "Y13：记录段候选被拒后重入只补记录组，用户独立暂存与业务提交边界不变"
 
 
-
 def y14_clearance_commit_rejected_not_complete(env):
     """Y14：项目提交消息规则拒绝记录提交时不绕过（HEAD 不前移），修正规则后重入收口。"""
     project = _bootstrap_ready_project(env, "y14")
@@ -15658,7 +15139,6 @@ def y14_clearance_commit_rejected_not_complete(env):
     H.expect_equal((done.facts.get("archive_persisted") or {}).get("persisted"), True,
                    "Y14：修正规则后必须持久化")
     return "Y14：项目提交消息规则拒绝记录提交时不绕过，修正规则后重入收口"
-
 
 
 def y15_parent_waits_child_clearance(env):
@@ -17275,8 +16755,6 @@ REGISTRY = [
     H.Scenario("R5G", "R5：规则周期和巡检只提示", r5_spec_advisory),
     H.Scenario("R5H", "R5：历史结案内容核验只在 inspect 展示",
                r5_inspect_historical_run_group),
-    H.Scenario("R5I", "R5：未登记范围的结案提交来源证据不足",
-               r5_run_scope_without_recorded_grants),
     H.Scenario("R5S", "R5：旧开工快照缺摘要时报告变化", r5_snapshot_requires_content_identity),
     H.Scenario("R5E", "R5：执行器失效可预览修复", r5_executor_recovery),
     H.Scenario("R5L", "R5：空锁重建及未知锁受控恢复", r5_lock_recovery),
@@ -17386,13 +16864,11 @@ REGISTRY = [
                k03f_unrelated_staged),
     H.Scenario("K04", "K04：结案责任快照的实际内容与可移植性",
                k04_closing_responsibility_snapshot),
-    H.Scenario("L02", "L02：浅历史/压缩整合的来源证据分级与 done 不可改写",
-               l02_shallow_history_provenance),
     H.Scenario("L03", "L03：只读查询不得持久化用户草稿",
                l03_readonly_does_not_persist_drafts),
     H.Scenario("N02", "N02：首次强制的固定日志恢复不依赖原参数",
                n02_fixed_forced_logs_survive_resume_without_context),
-    H.Scenario("N05", "N05：保留真实 Git 身份与消息附加说明的来源读取",
+    H.Scenario("N05", "N05：保留真实 Git 身份与消息附加说明",
                n05_commit_identity_preserved_and_committer_contract),
     H.Scenario("R04", "R04：归档日志证据跨阶段恢复不丢失不扩增",
                r04_fixed_check_log_evidence_survives_archive_recovery),
@@ -17566,20 +17042,14 @@ REGISTRY = [
                x17_rolled_back_business_commit_not_complete),
     H.Scenario("X18", "X18：业务提交后进程中断仍能恢复落地事实",
                x18_crash_before_plan_commit_write),
-    H.Scenario("Y01", "Y01：普通任务归档后 squash/普通合并按来源分级且不误判越权",
-               y01_task_archive_squash_provenance),
     H.Scenario("Y02", "Y02：收窄材料 + adopt=all 最小复核可通过，blocking 仍阻断",
                y02_narrowed_review_main_adopt_all),
     H.Scenario("Y03", "Y03：归档数增长不使日常入口回查历史，持久化违规仍可发现",
                y03_archive_count_daily_git_calls),
-    H.Scenario("Y04", "Y04：autosquash 重写记录提交只报来源证据不足，不误判越权",
-               y04_autosquash_provenance_boundary),
     H.Scenario("Y05", "Y05：记录段候选被拒无坏提交/事实提交，未闭合记录组可发现，恢复后收口",
                y05_record_violation_durable),
     H.Scenario("Y06", "Y06：不绕过项目提交规则、不产生事实提交，记录段候选被拒后可恢复",
                y06_record_violation_fact_hook_rejected),
-    H.Scenario("Y07", "Y07：历史里的记录提交差异只报来源证据不足，跨整合保持同一结论",
-               y07_record_violation_survives_history_rewrite),
     H.Scenario("Y08", "Y08：历史整合后主记录改写仍按固定摘要阻断",
                y08_squash_main_record_tamper_blocked),
     H.Scenario("Y09", "Y09：记录段候选被拒后完成归档，squash 历史不复活违规",

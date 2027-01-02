@@ -184,7 +184,6 @@ S19（两段式 Check 与复用）、S20（实例暂停/恢复/终止）、S21�
 | 场景 | 组合 | 锁住的业务承诺 |
 |---|---|---|
 | `L01` | 普通归档 × 记录组 pre-commit 改写/追加/删除 × 分支策略拒绝回退 × `check-logs/` 注入 × 干净克隆 × 恢复原字节续做；旧版强制日志兼容由 L01 单测覆盖 | 记录组提交固定实际文件清单与内容身份（`archive_record_files`）：hook 在 `git commit` 内改写、追加或删除必需记录时，提交从分支退回、HEAD 不前移、索引恢复；分支策略保留坏提交时，读取侧按 HEAD 逐文件精确比对，额外注入日志/缺失/内容变化均 `unverifiable`（原目录与干净克隆一致），重入 `archive` 为 `WF_HISTORY_UNRESOLVED`；`--include-check-logs` 的合法日志进入固定映射；恢复固定字节后记录段可续做。旧格式没有文件映射时，合法的强制日志按任务记录 `evidence_ref`+`log_digest` 自证，不被升级误伤 |
-| `L02` | 正常结案 × depth=1/2/3 浅克隆（结案后还有提交）× 从结案父提交压缩整合（同父提交 + 后续业务提交）× 真实 `git commit --fixup` + 默认 `rebase -i --autosquash` × 重入 | 当前内容完整性照常判完成；结案提交来源分级为 `verified` / `violation` / `insufficient`；保留用户真实 Git 身份，按提交消息的无缩进 `wf-close-token` 与已保存的 `closing.commit_failure` 事实分级（旧 0.0.82 committer 令牌仅作读取兼容）——浅历史边界、squash/merge/rebase 整合、autosquash（即使父提交仍是 `head_before`）均不误判越权；真实违规经持久化失败事实保持 `violation`；重入 `run finish` 不改写已提交的 done 记录；完整历史仍报 `verified` |
 | `L03` | 已结案实例 × 未暂存定义源草稿 × status / status --run / gate / run locate / finish --draft | 只读查询不得把草稿写入项目 Git 对象库：`git cat-file -e <blob>` 前后都不存在、松散对象数不变、工作树草稿保留；CRLF/过滤器语义与既有内容身份保护不变 |
 
 2026-12-16（N01–N05 / T02 / T03 轮，基线 **0.0.82** / HEAD `cf75eec8`）追加 **5 个场景**（共 **87** 个）：
@@ -195,7 +194,7 @@ S19（两段式 Check 与复用）、S20（实例暂停/恢复/终止）、S21�
 | `N02` | 普通任务 + 实例任务归档 × 首次 `--include-check-logs` × 仅记录段被 hook 阻止 × status + 仅凭任务 id 重入 | 原授权与固定合法日志集合在恢复中继续有效：不遗漏已确认日志、不增加新文件、不要求调用方记住首次参数；固定映射不重新绑定 |
 | `N03` | archive 业务段 / stop commit 去向 / task-abandon 改动处置 / run terminate 复用放弃 × pre-commit 改写并重新暂存（格式化追加文本与改变实际代码） | 所有真实提交入口都携带固定内容身份；偏离提交被 CAS 退回、HEAD 不前移、索引恢复、不遗留完成状态；用户工作树/无关路径不丢失 |
 | `N04` | 实例正常结案 × README 未授权修改 × pre-commit 自动暂存 + commit-msg 追加段落 + reference-transaction 只允许快进 × 原目录与干净克隆重查/重入 finish | 首次失败直接证明并保存 `closing.commit_failure`；之后重解析历史、消息追加、重开会话、干净克隆都保持 `violation`，不降级 `insufficient`、不报 `persisted=true`、不自动改写原违规提交 |
-| `N05` | 用户自定义 Git 身份 + 项目校验 committer 身份 × commit-msg 追加合法说明 × 实例结案 | 不再用 committer 名字承载工作流 token；保留真实作者/提交者身份与用户配置，正常提交与消息附加说明仍可 `verified` 并完整完成；旧 0.0.82 记录读取兼容由 L02 单测覆盖 |
+| `N05` | 用户自定义 Git 身份 + 项目校验 committer 身份 × commit-msg 追加合法说明 × 实例结案 | 不回退用户 Git 身份（工作流令牌不写进 committer 名字）；保留真实作者/提交者身份与用户配置，正常提交与消息附加说明仍完整完成 |
 
 2026-12-16（R01–R04 轮，基线 **0.0.83** / HEAD `b8892fd3` / 产品提交 `48bf4439`）追加 **4 个场景**（共 **91** 个）：
 

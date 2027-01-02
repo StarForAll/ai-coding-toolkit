@@ -238,11 +238,8 @@ def run_view(ctx, run):
         # 必须给同一条出口，不能一边让去接管、一边让回去补授权（复核缺陷 2）。
         "record_missing": settlement.get("record_missing") or [],
         "record_unprovable": settlement.get("record_unprovable") or [],
-        # 记录组已闭合但结案提交改了授权之外的路径（历史已污染、不隐式改写）：只给诊断。
-        "record_scope_problem": settlement.get("record_scope_problem"),
-        # 结案提交来源的分级证据：verified / violation / insufficient / not_applicable。
-        # 证据不足（浅历史边界、合并压缩整合）不否定当前内容完整性，也不得据此宣称越权。
-        "record_scope_evidence": settlement.get("record_scope_evidence"),
+        # 记录组已闭合但当前 HEAD 的实例记录与结案时固定的内容身份不符：只给诊断。
+        "record_identity_problem": settlement.get("record_identity_problem"),
         "complete": bool(settlement.get("complete")),
         "closing_objects_missing": bool(settlement.get("closing_objects_missing")),
         "in_flight_tasks": [item.get("task") for item in settlement.get("in_flight") or []],
@@ -330,11 +327,10 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
         return ("实例下有关联任务存在已证明的不合规归档提交（见 facts.run.violations）："
                 "按 `wf inspect` 只读核对任务记录与完整提交区间，由人合法处置后重新核实；"
                 "不得把该步骤当作已完成，也不要重复 archive")
-    _scope_evidence = run.get("record_scope_evidence") or {}
-    if _scope_evidence.get("state") == "violation":
-        return ("结案提交的内容/范围与授权或预检不一致（见 facts.run.record_scope_evidence）："
-                "先由人处置该提交——恢复原字节/回退该提交，或重新确认；处置前不得把实例当作"
-                "正常完成，也不要重入原结案命令")
+    if run.get("record_identity_problem"):
+        return ("当前 HEAD 的实例记录与结案时固定的内容身份不一致（见 "
+                "facts.run.record_identity_problem）：按 `wf inspect` 只读核对，恢复记录原字节"
+                "或由人重新确认；处置前不得把实例当作正常完成，也不要重入原结案命令")
     if run.get("cursor_task_record_pending"):
         resume = (run.get("cursor_task") or {}).get("resume") or {}
         if resume.get("operation") in ("task-abandon", "task-replace"):
@@ -377,10 +373,9 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
         return ("实例下有关联任务的归档记录不可核实（" + str(_reason) + "）：按 `inspect` 的治理"
                 "问题核对归档目录与历史；不要重复 archive，也不要把实例当作已完整持久化")
     if run.get("terminal"):
-        if run.get("record_scope_problem"):
-            return ("结案提交里包含授权范围之外的路径（`closing.commit_grants` 之外），"
-                    "历史不做隐式改写：按 `wf inspect` 只读核对这笔提交，由人决定 "
-                    "`git revert`/重置或另行处置后再判断实例状态")
+        if run.get("record_identity_problem"):
+            return ("当前 HEAD 的实例记录与结案时固定的内容身份不一致：按 `wf inspect` 只读核对，"
+                    "恢复记录原字节或由人重新确认后再判断实例状态")
         if run.get("record_pending") or run.get("action_state") == "persist_pending":
             if run.get("record_unprovable"):
                 return ("记录组的成员身份无法用 Git 内容证明（换行/过滤器转换，或记录的摘要不是"
@@ -405,19 +400,6 @@ def next_for_run(run_facts, task_facts, *, approved=None, check_valid=None):
             _mode = _run_cmd("terminate" if run.get("closing_mode") == "abnormal" else "finish")
             return ("实例已落终态，但子任务记录组未闭合：先按 `" + str(_resume) +
                     "` 续做记录组提交，再重入 `" + _mode + "` 核对（不要把它当作已完整持久化）")
-        _scope_evidence = run.get("record_scope_evidence") or {}
-        if _scope_evidence.get("resolved_violation"):
-            return ("实例已结束，记录组内容身份与完成判据一致；历史上已证明的提交偏离已由人"
-                    "合法处置并经当前 HEAD/Index/工作树内容核实（见 facts.run.record_scope_evidence）："
-                    f"只读 `{_run_cmd('locate')}` 查看结果；历史事实保留，不自动删除，"
-                    "也不要据此重复提交")
-        if _scope_evidence.get("state") == "insufficient":
-            # 当前内容完整性成立，但结案提交的来源不可证明（浅历史边界/合并压缩整合）：
-            # 不再建议 revert，也不要求补提交；要来源证明只能换完整历史核对。
-            return ("实例已结束，记录组内容身份与完成判据一致；本检出无法证明结案提交的来源"
-                    "（浅历史边界或合并/压缩整合，父提交不可达或混入别的历史）：只读 "
-                    f"`{_run_cmd('locate')}` 查看结果；需要来源证明时在完整历史上核对，"
-                    "不要据此 revert、重置或改写已完成记录")
         return f"实例已结束：只读 `{_run_cmd('locate')}` 查看结果"
     if run.get("closing_mode"):
         if run.get("closing_mode") == "abnormal":

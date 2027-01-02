@@ -1248,13 +1248,14 @@ resolve_input_ref(ref, *, instance, run_inputs=None, input_types=None)
 - 记录段首次检出的 changed/extra 写入 `record_violation`（含 `record` 与 extra 路径的父树
   `baseline`）并提交为 `wf: record violation` 事实提交；提交消息/前置 hook 拒绝时保留本地事实
   并报告 `record_violation_persisted=false` 与恢复出口，不绕过项目规则。`status`/`ready` 直接
-  消费该事实，不逐个回查归档历史。历史整合（squash/merge/rebase/autosquash）或缺少持久事实的
-  提交内容偏离只报 `insufficient`，不制造越权结论；当前 HEAD 主记录缺 `archive_record_task_digest`
+  消费该事实，不逐个回查归档历史。**只按当前检出核对**（不定位历史提交、不做来源分级）：
+  当前 HEAD 主记录缺 `archive_record_task_digest`
   （覆盖除自身、`record_violation`、`revision`/`updated_at` 外的全部字段）、摘要无效或不符按
-  `violation` 报告并阻止正常完成，核对独立于来源分级。已持久化违规按 `baseline` 与恢复提交判定：
+  `violation` 报告并阻止正常完成；历史被整合（squash/merge/rebase/autosquash）或浅检出
+  不改变当前检出的结论。已持久化违规按 `baseline` 与恢复提交判定：
   恢复之后另一任务的合法提交不复活旧违规；原提交不可达但记录仍在 HEAD 时以新增记录文件的提交
   为锚点，只有原提交被回退且记录不在 HEAD 才视为已处置；普通归档与放弃共用同一关闭逻辑：任务重入确认处置后提交
-  `wf: clear record violation` 清除提交关闭事实，使正常 squash 后处置结论仍成立；清除提交
+  `wf: clear record violation` 清除提交关闭事实，使处置结论随记录入库后仍成立；清除提交
   自身出现 `changed/extra` 或索引同步失败时保留事实并按违规阻断，清除提交的违规持久化为
   `record_violation`，不报告清除成功；清除提交已落地但真实索引同步失败时，普通归档与放弃
   都按清除后的最新结算结果返回 `WF_PERSISTENCE_FAILED`/未完成，保留提交身份、受影响路径与

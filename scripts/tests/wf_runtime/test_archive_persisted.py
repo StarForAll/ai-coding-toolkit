@@ -86,7 +86,6 @@ class ArchivePersistedTest(unittest.TestCase):
         git(self.root, "commit", "-qm", "wf: archive task")
         persisted = tasks.archive_persisted(self.root, record)
         self.assertTrue(persisted["persisted"])
-        self.assertEqual(persisted["provenance"], "verified")
 
         record["check"]["result"] = "fail"
         write_record(record)
@@ -97,8 +96,8 @@ class ArchivePersistedTest(unittest.TestCase):
         self.assertEqual(drifted["state"], "violation")
         self.assertIn(f"{RECORD_REL}/task.json", drifted["violation"]["changed"])
 
-    def test_digest_mismatch_without_candidate_is_a_violation(self):
-        """历史整合（squash）后找不到候选记录提交，主记录改写仍必须被独立核对。"""
+    def test_digest_mismatch_after_squash_is_a_violation(self):
+        """历史被整合（squash）不影响当前检出核对：HEAD 主记录与固定摘要不符即违规。"""
         os.makedirs(os.path.join(self.root, "src"), exist_ok=True)
         with open(os.path.join(self.root, "src", "calc.py"), "w", encoding="utf-8") as stream:
             stream.write("def add(a, b):\n    return a + b\n")
@@ -123,12 +122,11 @@ class ArchivePersistedTest(unittest.TestCase):
         write_record(record)
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "wf: archive task")
-        # squash 业务与记录提交：记录提交不再是候选，来源只能报 insufficient。
+        # squash 业务与记录提交：历史被整合后，当前检出的事实不受影响（仍算已持久化）。
         base = git(self.root, "rev-parse", "HEAD~2")
         git(self.root, "reset", "--soft", base)
         git(self.root, "commit", "-qm", "squash archive history")
-        evidence = tasks._task_record_scope_evidence(self.root, record)
-        self.assertEqual(evidence["state"], "insufficient")
+        self.assertTrue(tasks.archive_persisted(self.root, record)["persisted"])
 
         record["check"]["result"] = "fail"
         write_record(record)

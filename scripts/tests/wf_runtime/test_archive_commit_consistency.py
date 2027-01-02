@@ -127,7 +127,7 @@ class CommitConsistencyTest(unittest.TestCase):
         self.assertEqual(git(root, "rev-parse", "HEAD").stdout.strip(), before)
 
     def test_candidate_tree_verification_does_not_depend_on_diff_config(self):
-        """路径核对用 ls-tree 原始条目，不依赖 diff 配置；git show 读不出时按不可核实处理。"""
+        """路径核对用 ls-tree 原始条目，不依赖 diff 配置。"""
         root = init_repo()
         (root / "extra.txt").write_text("extra\n", encoding="utf-8")
         (root / "a.txt").write_text("v2\n", encoding="utf-8")
@@ -138,8 +138,6 @@ class CommitConsistencyTest(unittest.TestCase):
         tree = tasks._candidate_tree_entries(str(root), sha)
         self.assertIn("a.txt", tree)
         self.assertIn("extra.txt", tree)
-        self.assertIsNone(tasks._git_commit_paths(str(root), sha),
-                          "git show 读不出路径时返回 None（按不可核实处理），不当作空清单")
 
     def test_branch_switch_during_commit_is_not_published(self):
         """发布目标在构造候选前固定：窗口内切分支（即使同指向 base）拒绝发布。"""
