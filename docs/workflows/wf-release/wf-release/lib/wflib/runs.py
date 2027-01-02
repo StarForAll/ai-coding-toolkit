@@ -130,21 +130,39 @@ def load_run(root, run_id):
 
 
 def _require_current_run_schema(run, run_id):
-    if isinstance(run, dict) and run.get("schema_version") != RUN_SCHEMA_VERSION:
+    if not isinstance(run, dict):
+        return
+    if run.get("schema_version") != RUN_SCHEMA_VERSION:
         raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "unsupported run schema_version",
             "run": run_id, "record_schema": run.get("schema_version"),
             "current_schema": RUN_SCHEMA_VERSION,
             "exits": ["旧 schema 实例不提供兼容或迁移；由人核对后重建当前 schema 实例"]})
+    problem = actions_mod.record_action_problem(run)
+    if problem:
+        raise DefinitionError("WF_RECORD_INVALID", {
+            "reason": problem, "run": run_id,
+            "exits": ["动作步骤在当前 schema 只接受 `{id,state}` 对象列表（pending/done）；"
+                      "字符串步骤旧写法不再接受",
+                      "由人用 `wf inspect` 核对实例记录后按当前入口重建，不要手工改写步骤形状"]})
 
 
 def _require_current_task_schema(task, task_id):
-    if isinstance(task, dict) and task.get("schema_version") != eligibility.TASK_SCHEMA_VERSION:
+    if not isinstance(task, dict):
+        return
+    if task.get("schema_version") != eligibility.TASK_SCHEMA_VERSION:
         raise DefinitionError("WF_RECORD_INVALID", {
             "reason": "unsupported task schema_version",
             "task": task_id, "record_schema": task.get("schema_version"),
             "current_schema": eligibility.TASK_SCHEMA_VERSION,
             "exits": ["旧 schema 任务不提供兼容或迁移；由人核对后重建当前 schema 任务"]})
+    problem = actions_mod.record_action_problem(task)
+    if problem:
+        raise DefinitionError("WF_RECORD_INVALID", {
+            "reason": problem, "task": task_id,
+            "exits": ["动作步骤在当前 schema 只接受 `{id,state}` 对象列表（pending/done）；"
+                      "字符串步骤旧写法不再接受",
+                      "由人用 `wf inspect` 核对任务记录后按当前入口重建，不要手工改写步骤形状"]})
 
 
 def save_run(root, run):
@@ -1501,6 +1519,14 @@ def create(ctx, args):
         # key 已按 creation_digest 隔离，不同创建输入不会命中同一侧车。
         _pending_run = session_mod.load_pending_action(ctx.root, key) or {}
         if _pending_run.get("kind") == "run.create":
+            _steps_problem = actions_mod.step_shape_problem(_pending_run)
+            if _steps_problem:
+                raise DefinitionError(
+                    "WF_RECORD_INVALID",
+                    {"reason": _steps_problem, "intent": _pending_run.get("inputs"),
+                     "exits": ["用 `wf inspect` 只读核对未结案的实例创建意图",
+                               "不要手工改写动作步骤形状；按当前入口重新推进"]},
+                    next_="未结案的创建意图步骤形状不符合当前 schema：先只读核对，不要手工改写")
             if not _run_creation_matches(_pending_run, digest, _input_digest):
                 raise DefinitionError(
                     "WF_RECORD_INVALID",
@@ -1642,7 +1668,7 @@ def _run_create_result(ctx, run_id, workflow_id, digest, action):
 
     definition_rel = f"{USER_WORKFLOWS_REL}/{workflow_id}.md"
     definition_uncommitted = definition_rel in _scope_mod.uncommitted_paths(ctx.root)
-    next_text = "下一步 run advance 推进首个适用步骤"
+    next_text = f"下一步 `run advance --run {run_id}` 推进首个适用步骤"
     if definition_uncommitted:
         next_text += ("；定义尚未入库：由人按准备处置决定提交或保留（准备通道不授权提交）；"
                       "保留时它只记为该准备范围的保留 WIP（不占写入范围前置、不阻断新对象创建），去向由人判断")
@@ -2636,7 +2662,8 @@ def advance(ctx, args):
                             {"reason": "required step output is missing",
                              "step": current, "task": task_id, "missing": missing,
                              "exits": ["任务已归档而产物缺失（例如归档后被删）：优先从 Git 恢复被核过的字节",
-                                       "原字节确实不可恢复：由人确认后用 `run terminate` 接管"
+                                       "原字节确实不可恢复：由人确认后用 "
+                                       f"`run terminate --run {run_id}` 接管"
                                        "（终态记为异常终止；已归档任务不接受返工）",
                                        "若产物声明写错：改定义中的 output.path/required，"
                                        "并按 §5.7 的实例迁移/新建路径处理"]},
@@ -2673,8 +2700,10 @@ def advance(ctx, args):
                             "WF_OUTPUT_MISSING",
                             {"reason": "step artifact content changed after Check",
                              "step": current, "task": task_id, "changed": changed,
-                             "exits": ["从 Git 恢复被 Check 核过的那份产物字节后重入 run advance",
-                                       "原字节不可恢复、又需要重新验收：由人裁定后 `run terminate` 接管"
+                             "exits": ["从 Git 恢复被 Check 核过的那份产物字节后重入 "
+                                       f"`run advance --run {run_id}`",
+                                       "原字节不可恢复、又需要重新验收：由人裁定后 "
+                                       f"`run terminate --run {run_id}` 接管"
                                        "（异常终止），或按 §5.7 迁移/重建实例",
                                        "若任务仍可返工：在**当前内容**上重跑 Check 后再推进"]},
                             next_="产物字节与该任务 Check 时记录的不一致：恢复或重跑 Check 后再推进")
@@ -2703,8 +2732,8 @@ def advance(ctx, args):
                          "exits": [f"重入原操作 `{resume.get('command')}` 续做记录组提交"
                                    "（放弃决定与逐项处置都在记录里，不需要重新决定）",
                                    "用 `status --task` 核对记录已入库后，再按实例处置继续"
-                                   "（`run terminate`；已归档对象不接受新的业务决定）",
-                                   "不要用 `archive`（它只续做正常归档），也不要用 `run advance`"]},
+                                   f"（`run terminate --run {run_id}`；已归档对象不接受新的业务决定）",
+                                   "不要用 archive（它只续做正常归档），也不要用 advance"]},
                         next_="该步骤任务已异常归档但记录组未入库：先重入 "
                               f"`{resume.get('command')}` 续做提交，再按实例处置继续"
                               "（不要用 archive 或 run advance）")
@@ -2721,10 +2750,12 @@ def advance(ctx, args):
                          "detail": settlement["reason"],
                          "exits": [f"重入 `archive --task {task_id}` 续做记录组提交"
                                    "（业务提交已落地，不会重复提交）",
-                                   "用 `status --task` 核对 `archive_persisted` 为 true 后重入 `run advance`",
-                                   "不要用 `run terminate`：这不是异常终止"]},
+                                   "用 `status --task` 核对 `archive_persisted` 为 true 后重入 "
+                                   f"`run advance --run {run_id}`",
+                                   f"不要用 `run terminate --run {run_id}`：这不是异常终止"]},
                         next_="该步骤任务已正常归档但记录组未入库：先重入 `archive --task "
-                              f"{task_id}` 续做提交，再重入 run advance（不要终止实例）")
+                              f"{task_id}` 续做提交，再重入 "
+                              f"`run advance --run {run_id}`（不要终止实例）")
                 elif task.get("terminal"):
                     # 任务已异常归档：本步骤不会再被满足，实例层只剩「终止」这一条真实出口。
                     # 已归档对象不再接受新的业务决定：不能把预览会放行、正式执行必被拒的
@@ -2734,10 +2765,12 @@ def advance(ctx, args):
                         {"reason": "task ended abnormally; step is not satisfied",
                          "step": current, "task": task_id,
                          "terminal": task.get("terminal"),
-                         "exits": ["run terminate：按逐任务处置计划（放弃/保留）异常终止实例",
+                         "exits": [f"`run terminate --run {run_id}`：按逐任务处置计划（放弃/保留）"
+                                   "异常终止实例",
                                    "若目标是继续做这件事：**新建任务承载**（新任务有自己的 Plan/批准），"
                                    "不在已归档的旧步骤上推进（已归档对象不再接受替换）"]},
-                        next_="该步骤任务已异常归档：实例不再推进本步骤；用 run terminate 逐任务处置")
+                        next_="该步骤任务已异常归档：实例不再推进本步骤；用 "
+                              f"`run terminate --run {run_id}` 逐任务处置")
             elif recorded.get("kind") in ("satisfied", "skipped"):
                 # 人判答复、或按 creation 声明略过的步骤：结果已在盘上，重入即结案
                 settled = current
@@ -2775,7 +2808,8 @@ def advance(ctx, args):
                 records.write_json(run_path(ctx.root, run_id), run)
             return codes.result("WF_OK", object={"id": run_id},
                                 position_=codes.position(scope="run", step_id=settled),
-                                next_="所有步骤已记录结果：run finish 正常结束，或 run terminate 异常终止",
+                                next_=f"所有步骤已记录结果：`run finish --run {run_id}` 正常结束，"
+                                      f"或 `run terminate --run {run_id}` 异常终止",
                                 facts={"run": run_id, "cursor": cursor,
                                        "step_results": step_results, "settled": settled})
         step_id = step["id"]
@@ -3045,7 +3079,8 @@ def advance(ctx, args):
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.advance step postcondition missing", "steps": stale},
-                              next_="重入 run advance 续做（按已固定的任务 id，不新建第二份）")
+                              next_=f"重入 `run advance --run {run_id}` 续做"
+                                    "（按已固定的任务 id，不新建第二份）")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -3380,16 +3415,16 @@ def pause(ctx, args):
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.pause step postcondition missing", "steps": stale},
-                              next_="重入 run pause（幂等）")
+                              next_=f"重入 `run pause --run {run_id} --reason <原因>`（幂等）")
     return codes.result(
         "WF_OK",
         object={"id": run_id},
         position_=codes.position(scope="run", step_id=cursor.get("step_id"), task_id=paused_task,
                                  action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_=("人确认后 run resume 解除实例暂停（默认一并恢复本次暂停的当前任务；"
-               "加 --keep-task-paused 才只清实例、另跑 task-resume；不动游标）；"
-               "要异常收场用 run terminate"),
+        next_=(f"人确认后用 `run resume --run {run_id}` 解除实例暂停（默认一并恢复本次暂停的"
+               "当前任务；加 --keep-task-paused 才只清实例、另跑 task-resume；不动游标）；"
+               f"要异常收场用 `run terminate --run {run_id}`"),
         facts=dict({"run": run_id, "paused": True, "paused_reason": run["paused_reason"],
                     "paused_task": paused_task, "cursor": cursor}, **_keep_facts),
     )
@@ -3579,7 +3614,11 @@ def _record_scope_evidence(ctx, run, run_id, git):
     changed = []
     from . import paths as paths_mod
     from . import tasks as tasks_mod
-    identities = _recorded_content_identities(ctx, run, run_id, sorted(allowed))
+    # 内容身份只对**本次固定记录组**的成员核：`allowed` 里的其它授权路径（如异常终止时
+    # 不随组提交的用户定义源）树里可以仍是旧版本，不能把"没被这次提交碰过"的路径判成改写。
+    identities = _recorded_content_identities(
+        ctx, run, run_id, sorted(set(str(item) for item in
+                                     (closing.get("record_group") or []) if item)))
     for relative, identity in identities.items():
         recorded_blob = identity.get("blob")
         recorded_digest = identity.get("digest")
@@ -3725,6 +3764,13 @@ def _run_record_pending(ctx, run, run_id):
     action_state = (run.get("action") or {}).get("state")
     if action_state in ("persist_pending", "prepared", "applying"):
         return True, f"action.state={action_state}"
+    # 结案提交已落地但真实索引同步待办还没收口（含该提交的真实 post-commit 尚未执行）：
+    # 用户自行把索引暂存成与 HEAD 一致也不等于收口——重入必须走原续做路径修索引、
+    # 补跑/交代该 hook，不能由 `terminal_complete_result` 直接报完成把待办绕过去。
+    from . import tasks as tasks_mod
+
+    if tasks_mod.index_sync_pending_for(ctx.root, run_id):
+        return True, "closing record index sync is pending"
     if _missing_final_record_group(run):
         return True, protocol_mod.MISSING_FINAL_RUN_GROUP
     record_rel = f"{RUNS_REL}/{run_id}.json"
@@ -4029,6 +4075,8 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
     # 上次结案提交已落地但真实索引同步失败时，先把框架自己的记录路径同步回 HEAD，
     # 再做索引冲突预检；否则 `index_conflicts` 会把框架待办误判成用户独立暂存。
     _repair = tasks_mod.repair_pending_index_sync(ctx.root, task=run_id)
+    _repair_hooks = [item for item in (_repair.get("post_commit_hooks") or [])
+                     if isinstance(item, dict)]
     if _repair.get("error"):
         _actual_head = _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() or None
         _failure = {"reason": "commit succeeded but the real index could not be synchronized",
@@ -4038,6 +4086,7 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
         return {"persisted": False, "commit": None, "record": record_rel,
                 "records": [], "committed": [], "uncovered": [], "missing_files": [],
                 "missing_records": [], "content_problems": [], "index_conflicts": [],
+                "post_commit_hooks": _repair_hooks,
                 "error": f"TaskError: WF_PERSISTENCE_FAILED: {_failure['reason']}",
                 "commit_failure": _failure,
                 "commit_failures": [dict(_failure, stage="closing_record", operation=op)],
@@ -4133,6 +4182,7 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
               "definition_source_drifted": group.get("source_drifted"),
               "content_problems": content_problems,
               "index_conflicts": list(index_blocking) + list(index_other),
+              "post_commit_hooks": _repair_hooks,
               "snapshot_error": group.get("snapshot_error"),
               "dropped": group.get("dropped") or []}
     # 首次结案就把记录组固定下来，并把本次授权写进 `closing.commit_grants`——
@@ -4215,6 +4265,10 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
                 f"wf: run {op} {run_id}\n\nwf-task: {run_id}{token_trailer}{_record_trailer}",
                 expected_ids=expected_ids, task=run_id)
             result["committed"] = list(result["commit"].get("committed_now") or [])
+            result["post_commit_hooks"] = (
+                list(result.get("post_commit_hooks") or [])
+                + [item for item in (result["commit"].get("post_commit_hooks") or [])
+                   if isinstance(item, dict)])
             satisfied = sorted(set(satisfied) | set(result["commit"].get("satisfied") or []))
         else:
             result["committed"] = []
@@ -4237,6 +4291,15 @@ def _persist_run_records(ctx, run, run_id, decisions, op):
             first_failure_entry = dict(failure, stage="closing_record", operation=op)
         commit_failures = [first_failure_entry] if first_failure_entry else []
         result["commit_failures"] = [item for item in commit_failures if item]
+        # 缺口清单按**实际未闭合**的必需成员给：提交被拒/未落地时，记录组里还没进 HEAD 的
+        # 成员就是缺口（此前在异常分支提前返回，`missing_records` 被下游折成空清单）。
+        _head_satisfied = [item for item in completeness
+                           if _content_in_head(ctx, item, identities.get(item), _git,
+                                               paths_mod.git_literal)]
+        result["satisfied_in_head"] = sorted(set(satisfied) | set(_head_satisfied))
+        result["missing_records"] = sorted(
+            {item for item in completeness if item not in _head_satisfied}
+            | set(result.get("committed") or []))
         actual_head = _git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
         index_git = lambda *args: _git(*args)  # noqa: E731
         result["head"] = actual_head or None
@@ -4358,14 +4421,129 @@ def _record_group_blocked_next(run_id, op, outcome):
                 "由人 `run terminate` 接管（异常终止），或按新身份重新验收后重建实例")
     if content:
         return (f"实例已结束，但记录组的内容与记录下来的身份不符（{', '.join(content)}）："
-                f"恢复被记录的那份字节后重入 `run {op}` 续做；不属于本次记录组的内容不得用旧授权提交，"
+                f"恢复被记录的那份字节后重入 `run {op} --run {run_id}` 续做；"
+                "不属于本次记录组的内容不得用旧授权提交，"
                 "内容不符也不能靠补授权补齐（只读核对用 `wf inspect`）")
     if conflicts:
         return (f"这些记录组路径上有你自己的独立暂存（{', '.join(conflicts)}）：索引内容既不是 HEAD "
                 "也不是工作树，本次提交不会覆盖它。先自行处置（提交它，或 `git restore --staged <path>` "
-                f"后再重入 `run {op}` 续做）")
+                f"后再重入 `run {op} --run {run_id}` 续做）")
     return (f"实例已结束，但**记录组尚未提交**（待授权：{', '.join(uncovered) or '无'}）："
-            f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 run {op} 续做")
+            f"给出覆盖这些路径的 commit 授权（`--decision`）后重入 "
+            f"`run {op} --run {run_id}` 续做")
+
+
+def _children_post_commit_hooks(children):
+    """本轮子记录恢复里未补跑的真实 post-commit 事实（记在 `children` 各项上）。"""
+    hooks = []
+    for item in children or []:
+        if not isinstance(item, dict):
+            continue
+        for entry in item.get("post_commit_hooks") or []:
+            if isinstance(entry, dict):
+                hooks.append(dict(entry, task=item.get("task")))
+    return hooks
+
+
+def _record_group_incomplete_error(run_id, op, outcome, *, children=None, settlement=None,
+                                   resumed=False):
+    """记录组/子记录未闭合：**不得返回 WF_OK**（唯一实现）。
+
+    终态已落盘不代表实例完成：`persisted=false` 时按既有缺口码拒绝——
+    - 已落地提交的内容/范围与授权或预检不一致 → `WF_COMMIT_NOT_AUTHORIZED`（只夹带
+      额外路径时）或 `WF_PERSISTENCE_FAILED`；
+    - 子任务记录组未闭合、记录组缺件/内容不符/未授权/索引冲突 → `WF_PERSISTENCE_FAILED`；
+    facts 保留 `persisted=false`、`missing_records`、`children` 与全部缺口事实，
+    `next`/`exits` 给出可执行的续做入口（不重复提交、不覆盖用户索引）。
+    """
+    children = [item for item in (children or []) if isinstance(item, dict)]
+    settlement = settlement or {}
+    evidence = outcome.get("record_scope_evidence") or {}
+    failure = outcome.get("commit_failure") or {}
+    changed = list(failure.get("changed") or evidence.get("changed") or [])
+    extra = list(failure.get("extra") or evidence.get("extra") or [])
+    _violation = bool(evidence.get("state") == "violation" or changed or extra)
+    code = ("WF_COMMIT_NOT_AUTHORIZED" if (_violation and extra and not changed)
+            else "WF_PERSISTENCE_FAILED")
+    _child_commands = [str((item.get("resume") or {}).get("command") or "")
+                       for item in children]
+    _child_commands = [item for item in _child_commands if item]
+    _parent_persisted = bool(outcome.get("persisted"))
+    _parent_gap_text = (None if _parent_persisted
+                        else _record_group_blocked_next(run_id, op, outcome))
+    if _violation:
+        next_text = ("结案提交的内容/范围与授权或预检不一致（见 facts.record_scope_evidence / "
+                     "facts.commit_failure）：由人核对处置——恢复被改写的原字节、修好 hook 或回退"
+                     "该提交，处置前不得把实例当作完成")
+        exits = [next_text,
+                 "不接受：由人处置该提交（框架不自动 reset/clean/stash，也不改写历史）",
+                 "接受改写内容：重跑 task-check 并按当前内容重新确认后再续做结案"]
+    elif children:
+        _first = _child_commands[0] if _child_commands else None
+        _resume = _settlement_resume_command(settlement) if settlement else None
+        _child_text = ("子任务记录缺失/不可核实：先 `wf inspect` 只读诊断"
+                       "（见 facts.children / missing / unverifiable），不要靠新建对象或"
+                       "重执行业务补齐"
+                       if _resume == "wf inspect" else
+                       "子任务记录组未闭合：先按 children 的 resume 续做"
+                       + (f"（如 `{_first}`）" if _first else ""))
+        if _parent_persisted:
+            next_text = (f"实例记录已入库，但{_child_text}，"
+                         f"再重入 `run {op} --run {run_id}` 核对")
+            exits = ["按每个子对象的 `resume.command` 续做记录组提交"
+                     "（授权与逐项处置都在记录里，不需要重新决定）",
+                     f"补齐后重入 `run {op} --run {run_id}` 核对（不要把它当作已完整持久化）"]
+        else:
+            # 父记录组也没入库：回执必须同时点出两组缺口，按父记录缺口提示补完子记录仍会受阻。
+            next_text = (f"实例记录组与{_child_text}都还没有闭合：先按父记录缺口修复"
+                         f"（{_parent_gap_text}），再续做子任务记录组"
+                         + (f"（如 `{_first}`）" if _first else "")
+                         + f"，最后重入 `run {op} --run {run_id}` 核对")
+            exits = [_parent_gap_text,
+                     "按每个子对象的 `resume.command` 续做记录组提交"
+                     "（授权与逐项处置都在记录里，不需要重新决定）",
+                     f"两组都补齐后重入 `run {op} --run {run_id}` 核对"
+                     "（不要把它当作已完整持久化）"]
+    else:
+        next_text = (_record_group_blocked_next(run_id, op, outcome)
+                     + f"；修复后重入 `run {op} --run {run_id}` 续做固定提交步骤")
+        exits = [next_text,
+                 f"重入 `run {op} --run {run_id}` 只补固定提交步骤"
+                 "（记录组保持 persist_pending，不重做结束/终止判定，不重复提交）"]
+    facts = {
+        "reason": ("run record committed but child task record groups are not"
+                   if (children and _parent_persisted) else
+                   "run record and child task record groups are not persisted" if children
+                   else "record group is not complete"),
+        "run": run_id, "persisted": False, "complete": False,
+        "resumed": bool(resumed),
+        "parent_record_persisted": _parent_persisted,
+        "record": outcome.get("record"), "commit": outcome.get("commit"),
+        "records": outcome.get("records"), "committed": outcome.get("committed"),
+        "missing_records": outcome.get("missing_records"),
+        "missing_files": outcome.get("missing_files"),
+        "uncovered": outcome.get("uncovered"),
+        "content_problems": outcome.get("content_problems"),
+        "index_conflicts": outcome.get("index_conflicts"),
+        "satisfied_in_head": outcome.get("satisfied_in_head"),
+        "children": children,
+        "pending_task_records": settlement.get("pending_task_records") or children,
+        "missing": settlement.get("missing") or [],
+        "unverifiable": settlement.get("unverifiable") or [],
+        "resume": (_settlement_resume_command(settlement) if children and settlement else None),
+        "violations": settlement.get("violations") or [],
+        "record_scope_evidence": evidence or None,
+        "commit_failure": outcome.get("commit_failure"),
+        "commit_failures": outcome.get("commit_failures") or [],
+        "post_commit_hooks": outcome.get("post_commit_hooks") or [],
+        "head": outcome.get("head"),
+        "index_state": outcome.get("index_state"),
+        "exits": exits,
+    }
+    if children:
+        # 子记录未闭合沿用既有阶段事实（finish 续做与 terminate 首次/续做各按原措辞）
+        facts["stage"] = "run.child_record" if op == "finish" else f"{op}.child_record"
+    return DefinitionError(code, facts, next_=next_text)
 
 
 def _persist_failure(run_id, op, outcome):
@@ -4380,17 +4558,25 @@ def _persist_failure(run_id, op, outcome):
     index_state = outcome.get("index_state") or {}
     _index_pending = (failure.get("index_error") is not None
                       or failure.get("index_sync_pending"))
-    wrong_commit = failure.get("commit") if failure.get("reason") and (
+    # 只有**真实发布**的提交才算落地证据：`head_untouched=true` 时提交器给的号是候选号
+    # （候选被拒/未发布，真实 HEAD 没动），不能拿它当"提交仍在分支上"去引导人处置。
+    landed_commit = None if failure.get("head_untouched") else failure.get("commit")
+    wrong_commit = landed_commit if failure.get("reason") and (
         failure.get("changed") or failure.get("extra")
-        or (failure.get("commit") and not _index_pending)) else None
+        or (landed_commit and not _index_pending)) else None
+    rejected_candidate = bool(failure.get("changed") or failure.get("extra")) and not wrong_commit
+    unpublished_candidate = (not wrong_commit and not rejected_candidate
+                             and bool(failure.get("head_untouched"))
+                             and bool(failure.get("candidate_commit")))
     head_moved = bool(failure.get("head_moved"))
     extra = list(failure.get("extra") or [])
-    exits = [f"修复 Git（仓库/身份/hook）后重入 `run {op}` 续做固定提交步骤"
+    exits = [f"修复 Git（仓库/身份/hook）后重入 `run {op} --run {run_id}` 续做固定提交步骤"
              "（记录组保持 persist_pending，不重做结束/终止的业务判定）",
              "不要在这时新建/切换对象（`task-new` 或显式 `--run` 指向别的实例）：persist_pending 期间记录组还没入库，"
              "换身份会看不到未提交记录"]
     if _index_pending and not wrong_commit:
-        exits = ["本次结案提交已落地，仅真实索引同步未完成：等待索引锁释放/核对 paths 后重入同一命令",
+        exits = ["本次结案提交已落地，仅真实索引同步未完成：等待索引锁释放/核对 paths 后重入 "
+                 f"`run {op} --run {run_id}`",
                  "不要重复提交；用户独立暂存保持原样，框架只修复自己的记录路径"]
     if wrong_commit:
         exits.insert(0, f"提交 `{wrong_commit}` 的内容/范围与授权或预检不一致：提交仍在分支上、"
@@ -4401,21 +4587,37 @@ def _persist_failure(run_id, op, outcome):
         exit_text = "提交内容/范围与预检不一致：提交仍在分支上，由人核对处置"
         next_text = (f"提交 {str(wrong_commit)[:12]} 与授权/预检不一致："
                      "按 facts.commit 核对并由人处置该提交，处理完再重入")
+    elif rejected_candidate:
+        exits.insert(0, "候选提交与预检/授权不一致（hook 改写内容或夹带路径）：真实 HEAD 未前移、"
+                        "未产生提交；工作树保留 hook 的改写，你的索引未被改写")
+        exit_text = "候选提交被拒：hook 改写内容或夹带路径，未产生提交，HEAD 未前移"
+        next_text = (f"恢复被改写的原字节或修好该 hook 后重入 `run {op} --run {run_id}` "
+                     "续做固定提交步骤（记录组保持 persist_pending，不重做结束判定）")
+    elif unpublished_candidate:
+        exits.insert(0, "候选提交未发布（真实 HEAD 未前移、候选未被任何引用引用）："
+                        f"{failure.get('reason') or '发布条件不成立'}；工作树与索引未被改写，"
+                        "不要把候选当已发布提交去 revert 或重置")
+        exit_text = "候选提交未发布：真实 HEAD 未前移，不产生提交"
+        next_text = (f"按 facts.commit_failure 的原因修正（如窗口内切换分支/引用更新失败）后重入 "
+                     f"`run {op} --run {run_id}` 续做固定提交步骤（不重做结束判定）")
     elif failure.get("stage") == "precommit":
         exit_text = "提交前 hook 改写了待提交内容：没有产生提交，用户索引未被改写"
-        next_text = f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交"
+        next_text = (f"先修复提交失败（{outcome.get('error')}），再重入 "
+                     f"`run {op} --run {run_id}` 续做提交")
     elif _index_pending:
         exit_text = "提交已落地，但真实索引同步未完成：等待索引锁释放/核对列出的路径后重入"
         next_text = (f"本次结案提交已落地，但真实索引同步待办未收口：等待索引锁释放并核对 "
-                     f"paths 后重入 `run {op}` 续做；不要覆盖用户独立暂存")
+                     f"paths 后重入 `run {op} --run {run_id}` 续做；不要覆盖用户独立暂存")
     else:
         exit_text = "修复提交失败后重入同一结案命令续做提交"
-        next_text = f"先修复提交失败（{outcome.get('error')}），再重入 run {op} 续做提交"
+        next_text = (f"先修复提交失败（{outcome.get('error')}），再重入 "
+                     f"`run {op} --run {run_id}` 续做提交")
     return DefinitionError(
         "WF_PERSISTENCE_FAILED",
         {"reason": "record group commit failed", "stage": "run.record", "run": run_id,
          "record": outcome.get("record"), "records": outcome.get("records"),
-         "error": outcome.get("error"),
+         "error": outcome.get("error"), "persisted": False,
+         "missing_records": list(outcome.get("missing_records") or []),
          "uncovered": list(outcome.get("uncovered") or []),
          "commit_failure": failure or None,
          "commit_failures": commit_failures,
@@ -4511,6 +4713,17 @@ def _normal_closing_incomplete(ctx, run, run_id):
     return bool(missing) or bool(unprovable)
 
 
+def _closing_mode_mismatch_error(run_id, op, recorded_mode, expected_op):
+    """结案方式由首次结案决定：换命令续做被拒，出口指向原命令（带对象参数）。"""
+    return DefinitionError("WF_ACTION_INCOMPLETE", {
+        "reason": "run was closed by a different command",
+        "closing_mode": recorded_mode, "invoked": op, "expected": expected_op,
+        "persisted": False, "run": run_id,
+        "exits": [f"用 `run {expected_op} --run {run_id}` 续做这次结案的记录组提交",
+                  "不要换命令绕过原结案方式的完整性与持久化判定"],
+    }, next_=f"这次结案由 `run {expected_op} --run {run_id}` 发起：用同一条命令续做提交")
+
+
 def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
     """`persist_pending` 的重入：只重做固定提交步骤，不重做业务。
 
@@ -4546,12 +4759,7 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
                                               "reason": "normal closing record group cannot be completed",
                                               "at": records.now_str()}))
         else:
-            raise DefinitionError("WF_ACTION_INCOMPLETE", {
-                "reason": "run was closed by a different command",
-                "closing_mode": recorded_mode, "invoked": op, "expected": expected_op,
-                "exits": [f"用 `run {expected_op}` 续做这次结案的记录组提交",
-                          "不要换命令绕过原结案方式的完整性与持久化判定"],
-            }, next_=f"这次结案由 `run {expected_op}` 发起：用同一条命令续做提交")
+            raise _closing_mode_mismatch_error(run_id, op, recorded_mode, expected_op)
     # 父操作的完成条件包含每个子对象的记录组（机制稿 §5.3「父子完成条件」）：
     # 先续做它们**原操作**的固定步骤，再提交父记录组。续做只补提交，不重做业务判定。
     children, run_lock = _resume_child_records(ctx, run, run_lock)
@@ -4565,38 +4773,26 @@ def _pending_persist(ctx, run, run_id, decisions, op, run_lock):
     settlement = instance_settlement(ctx, run)
     # 父记录组是否闭合由 `outcome["persisted"]` 回答（它已核过 Git）；这里只补**子对象**。
     _left = settlement["pending_task_records"]
-    if persisted and _left:
-        # 父记录已入库，但实例的完成条件还缺子对象记录组：不得报"完整持久化"。
-        _resume = _settlement_resume_command(settlement)
-        _diagnose = _resume == "wf inspect"
-        raise DefinitionError(
-            "WF_PERSISTENCE_FAILED",
-            {"reason": "run record committed but child task record groups are not",
-             "stage": "run.child_record", "run": run_id, "children": _left,
-             "missing": settlement.get("missing") or [],
-             "unverifiable": settlement.get("unverifiable") or [],
-             "resume": _resume,
-             "exits": ([f"`{_resume}` 只读核对缺失/不可核实的子记录与历史；"
-                        "缺失记录不得靠新建空对象或重执行业务补齐"]
-                       if _diagnose else
-                       ["按每个子对象的 `resume.command` 续做记录组提交"
-                        "（授权与逐项处置都在记录里，不需要重新决定）",
-                        f"补齐后重入 `{_resume}` 核对"])},
-            next_=("实例记录已入库，但子任务记录缺失/不可核实：先 `wf inspect` 只读诊断"
-                   if _diagnose else
-                   "实例记录已入库，但子任务记录组未闭合：先按 children 的 resume 续做，"
-                   "再重入同一条结案命令核对"))
     complete = bool(persisted) and not _left and not settlement.get("violations")
+    if not complete:
+        # 记录组仍未闭合/存在未处置违规：不得以 WF_OK 收口（persisted=false 必须带缺口码）。
+        raise _record_group_incomplete_error(run_id, op, outcome, children=_left,
+                                             settlement=settlement, resumed=True)
+    # 本轮的子记录恢复（含它跳过的真实 post-commit）同样留在回执里。
+    _hooks = (list(outcome.get("post_commit_hooks") or [])
+              + _children_post_commit_hooks(children))
     return codes.result(
         "WF_OK",
         object={"id": run_id},
         position_=codes.position(scope="run", action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_=("实例已结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
-               if complete else _record_group_blocked_next(run_id, op, outcome)),
+        next_=("实例已结束并持久化；直接 `task-new --title <标题>` 建下一对象，或直接带 `--task <id>` "
+               "指向已有对象" + _post_commit_skipped_note(_hooks)),
         facts={"run": run_id, "terminal": run.get("terminal"), "ended_at": run.get("ended_at"),
                "closing": run.get("closing"), "persisted": complete,
                "record": record_rel, "commit": commit_result, "resumed": True,
+               "post_commit_hooks": _hooks,
+               "children_recovery": children,
                "records": outcome.get("records"), "committed": outcome.get("committed"),
                "missing_records": outcome.get("missing_records"),
                "missing_files": outcome.get("missing_files"),
@@ -4715,11 +4911,14 @@ def finish(ctx, args):
     from . import actions as actions_mod, cli, lock, session as session_mod, tasks as tasks_mod
 
     if args.flag("--preview"):
+        _preview_run = (args.value("--run") or "").strip() or "<id>"
         raise cli.CliError("WF_USAGE_INVALID",
                            {"reason": "run finish has no preview",
-                            "exits": ["只读预览用 `run terminate --preview`（结束前查看处置面），"
+                            "exits": [f"只读预览用 `run terminate --run {_preview_run} --preview`"
+                                      "（结束前查看处置面），"
                                       "或 `run locate --run <id>` 读当前状态；记录组预览用 "
-                                      "`run finish --draft`（只读）；finish 不写任何记录"]})
+                                      f"`run finish --run {_preview_run} --draft`（只读）；"
+                                      "finish 不写任何记录"]})
     run_id = _run_id_or_binding(ctx, args)
     decision_path = args.value("--decision")
     if not run_id:
@@ -4815,10 +5014,12 @@ def finish(ctx, args):
         abnormal = _abnormal_closing_block(run)
         if abnormal:
             raise DefinitionError("WF_ACTION_INCOMPLETE", dict(abnormal, run=run_id),
-                                  next_="实例正在异常终止：用 `run terminate` 续做，不用 finish 覆盖")
+                                  next_=("实例正在异常终止：用 "
+                                        f"`run terminate --run {run_id}` 续做，不用 finish 覆盖"))
         if run.get("paused"):
             raise DefinitionError("WF_ACTION_INCOMPLETE",
-                                  {"reason": "run is paused", "exit": "先 run resume 再结束"})
+                                  {"reason": "run is paused",
+                                   "exit": f"先 `run resume --run {run_id}` 再结束"})
         doc, _snapshot_bytes = fixed_snapshot(ctx, run)
         step_results = run.get("step_results") or {}
         task_map = run.get("task_map") or {}
@@ -4923,9 +5124,11 @@ def finish(ctx, args):
                      and not (unsatisfied or illegal_skips or bad_tasks)
                      else "WF_ACTION_INCOMPLETE")
             next_step = ("按 `wf inspect` 核对非法略过的步骤；有可核对的原记录时由人按 repair 恢复，"
-                         "没有可核对来源时可用 run terminate 异常终止"
+                         "没有可核对来源时可用 "
+                         f"`run terminate --run {run_id}` 异常终止"
                          if illegal_skips else
-                         "把缺口对应的步骤/任务做完，补齐必需产物后再结束，或改用 run terminate")
+                         "把缺口对应的步骤/任务做完，补齐必需产物后再结束，或改用 "
+                         f"`run terminate --run {run_id}`")
             raise DefinitionError(_code,
                                   {"reason": "instance is not ready to finish normally",
                                    "unsatisfied_steps": unsatisfied,
@@ -4935,8 +5138,9 @@ def finish(ctx, args):
                                   next_=next_step)
         # ②b 记录组：实例负责的每个已归档对象都必须入库。未闭合时先按**原操作**续做
         #     （那是原授权的固定步骤，不是重新获得业务写入资格），再核对整体。
+        children = []
         if settlement["pending"]:
-            _children, run_lock = _resume_child_records(ctx, run, run_lock)
+            children, run_lock = _resume_child_records(ctx, run, run_lock)
             settlement = instance_settlement(ctx, run)
         if settlement["pending_task_records"]:
             _resume = _settlement_resume_command(settlement)
@@ -5002,22 +5206,27 @@ def finish(ctx, args):
     _pending_children = settlement["pending_task_records"]
     persisted = (bool(outcome["persisted"]) and not _pending_children
                  and not settlement.get("violations"))
-    next_ = ("实例已正常结束并持久化；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
-             if persisted
-             else ("实例已正常结束，但子任务记录组仍未闭合：按 children 的 `resume.command` 续做后"
-                   f"重入 `run finish --run {run_id}`"
-                   if _pending_children
-                   else _record_group_blocked_next(run_id, "finish", outcome)))
+    if not persisted:
+        # 记录组未闭合/子记录未入库/存在未处置的越权提交：不得报 WF_OK（tier=pass、退出码 0）。
+        raise _record_group_incomplete_error(run_id, "finish", outcome,
+                                             children=_pending_children,
+                                             settlement=settlement)
+    # 本轮的子记录恢复（含它跳过的真实 post-commit）不能因为"子记录已闭合"就从回执消失。
+    _hooks = (list(outcome.get("post_commit_hooks") or [])
+              + _children_post_commit_hooks(children))
     return codes.result(
         "WF_OK",
         object={"id": run_id},
         position_=codes.position(scope="run",
                                  action_id=run["action"]["id"],
                                  action_state=run["action"]["state"]),
-        next_=next_,
+        next_=("实例已正常结束并持久化；直接 `task-new --title <标题>` 建下一对象，或直接带 "
+               "`--task <id>` 指向已有对象" + _post_commit_skipped_note(_hooks)),
         facts={"run": run_id, "terminal": "normal", "ended_at": run["ended_at"],
                "closing": run["closing"], "persisted": persisted,
                "record": record_rel, "commit": commit_result,
+               "post_commit_hooks": _hooks,
+               "children_recovery": children,
                "records": outcome.get("records"), "committed": outcome.get("committed"),
                "missing_records": outcome.get("missing_records"),
                "missing_files": outcome.get("missing_files"),
@@ -6187,6 +6396,9 @@ def _resume_child_records(ctx, run, run_lock):
                  "record": resumed.get("record"),
                  "resume": settlement.get("resume"),
                  "reason": resumed.get("reason")}
+        if resumed.get("post_commit_hooks"):
+            # 子记录续做里未补跑的真实 post-commit（HEAD 已前移）随该项透出，不静默丢掉。
+            _item["post_commit_hooks"] = list(resumed.get("post_commit_hooks"))
         if resumed.get("blocked"):
             _item["blocked"] = resumed.get("blocked")
             _item["blocked_facts"] = resumed.get("blocked_facts")
@@ -6198,8 +6410,14 @@ def _resume_child_records(ctx, run, run_lock):
     return outcome, run_lock
 
 
-def _pending_child_records(children):
-    return [item for item in children if item.get("state") != "settled"]
+def _post_commit_skipped_note(hooks):
+    """本轮未补跑的真实 post-commit（HEAD 已前移）的出口文本；没有则空串。"""
+    for entry in hooks or []:
+        if isinstance(entry, dict) and entry.get("skipped"):
+            text = str(entry.get("exit") or "")
+            if text:
+                return "；" + text
+    return ""
 
 
 def _clearance_pending_children(children):
@@ -6213,7 +6431,7 @@ def _raise_child_clearance_pending(run_id, children, stage):
         return
     raise DefinitionError("WF_PERSISTENCE_FAILED", {
         "reason": "child task record violation clearance is not committed",
-        "stage": stage, "run": run_id, "record_persisted": False,
+        "stage": stage, "run": run_id, "record_persisted": False, "persisted": False,
         "children": children,
         "exits": ["按 children 的 resume.command 修正项目提交条件后关闭旧违规事实",
                   "补齐后重入原结案命令核对；不需要重新决定"],
@@ -6521,7 +6739,8 @@ def terminate(ctx, args):
                     "reason": "only the disposition Decision is accepted; commit grant entries are retired",
                     "choices": [candidate.get("choice") for candidate in extra],
                     "exits": ["删除后续 commit 条目：子任务业务提交身份由 disposition 承载",
-                              "用 `run terminate --preview` 的 disposition_draft 原样填去向"],
+                              f"用 `run terminate --run {run_id} --preview` 的 "
+                              "disposition_draft 原样填去向"],
                 })
                 continue
             # 内联决定必须带结构化 `task`（`--preview` 的 decision_draft 已预填）：计划条目的
@@ -6532,7 +6751,8 @@ def terminate(ctx, args):
                     "reason": "inline decision does not bind this task through its structured `task`",
                     "decision_task": decision.get("task"),
                     "subject": decision.get("subject"),
-                    "exits": ["用 `run terminate --preview` 的 decision_draft（task 已预填）",
+                    "exits": [f"用 `run terminate --run {run_id} --preview` 的 decision_draft"
+                              "（task 已预填）",
                               "`subject` 可自由表述；对象只由 `task` 判定"],
                 })
                 continue
@@ -6807,8 +7027,11 @@ def terminate(ctx, args):
     # 父记录组的授权只来自父通道：子任务业务提交条目不得改变父记录组的完成条件。
     outcome, run = _commit_run_records(
         ctx, run, run_id, extra_decisions, "terminate")
-    _left = _pending_child_records(children)
     settlement = instance_settlement(ctx, run)
+    # 子记录是否闭合由**提交后**的事实回答：提交前收集的 `children` 只是"续做前"的快照，
+    # 父记录提交期间真实 post-commit hook 可以改写子任务记录（V08 同类），用旧快照判
+    # "子记录已闭合"就会把有缺口的实例报成 WF_OK。
+    _left = settlement["pending_task_records"]
     if settlement.get("violations"):
         raise DefinitionError(
             "WF_PERSISTENCE_FAILED",
@@ -6817,35 +7040,23 @@ def terminate(ctx, args):
              "exits": ["按 `wf inspect` 只读核对关联任务记录与已证明的不合规提交",
                        "由人合法处置后重新核实；不得把实例报告为完整结束"]},
             next_="关联任务有已证明不合规提交：按 `wf inspect` 核对并交人处置")
-    persisted = bool(outcome["persisted"]) and not _left
     commit_result = outcome["commit"]
     record_rel = outcome["record"]
-    if _left:
-        raise DefinitionError(
-            "WF_PERSISTENCE_FAILED",
-            {"reason": "run terminated but child task record groups are not committed",
-             "stage": "terminate.child_record", "run": run_id,
-             "record_persisted": bool(outcome["persisted"]),
-             "children": _left,
-             "exits": ["按每个任务的 `resume.command` 续做记录组提交"
-                       "（授权与逐项处置都在记录里，不需要重新决定）",
-                       "补齐后重入 `run terminate --run <id>` 核对；不需要重新决定"]},
-            next_="实例已终止，但关联任务的记录组尚未闭合：先按 children 的 resume 续做，"
-                  "再重入 run terminate 核对（不要重新决定）")
     stale = [step for step in ("save_closing", "apply_tasks", "write_terminal")
              if not _terminate_step_done(ctx, run_id, step, entries)]
+    persisted = bool(outcome["persisted"]) and not _left and not stale
     if not persisted:
-        stale = [step for step in stale if step != "persist_record"]
-    if stale:
-        raise DefinitionError("WF_PERSISTENCE_FAILED",
-                              {"reason": "run.terminate step postcondition missing", "steps": stale,
-                               # 如实带出记录组缺口：显式范围限制未覆盖的路径仍须报告，
-                               # 不能只说"后置缺失"（2026-12-22 复核）。
-                               "uncovered": outcome.get("uncovered") or [],
-                               "missing_files": outcome.get("missing_files") or [],
-                               "content_problems": outcome.get("content_problems") or [],
-                               "index_conflicts": outcome.get("index_conflicts") or []},
-                              next_="带 `--run <id>` 重入 run terminate（已归档任务不重复放弃；不需要写入范围）")
+        # 首次终止与 finish/续做共用同一完成判据：记录组未闭合（含提交前阻断）、子记录
+        # 未入库或步骤后置缺失都不得报 WF_OK。
+        _error = _record_group_incomplete_error(run_id, "terminate", outcome,
+                                                children=_left, settlement=settlement)
+        if stale:
+            _error.facts["steps"] = stale
+        raise _error
+    # 完成判据用提交后的子记录事实；本轮实际执行的子记录恢复（含它跳过的 post-commit）
+    # 同样要留在回执里，不能因为"子记录已闭合"就消失。
+    _hooks = (list(outcome.get("post_commit_hooks") or [])
+              + _children_post_commit_hooks(children))
     return codes.result(
         "WF_OK",
         object={"id": run_id},
@@ -6853,12 +7064,13 @@ def terminate(ctx, args):
                                  action_state=run["action"]["state"]),
         next_=("实例已异常终止并持久化：保留任务按 independent_resume 独立接续；"
                "**只报告退出完成与保留风险，不报告业务验收通过**"
-               if persisted
-               else _record_group_blocked_next(run_id, "terminate", outcome)),
+               + _post_commit_skipped_note(_hooks)),
         facts={"run": run_id, "terminal": "abnormal", "ended_at": run["ended_at"],
                "closing": run["closing"], "applied": applied,
                "step_results": run["step_results"], "persisted": persisted,
                "record": record_rel, "commit": commit_result,
+               "post_commit_hooks": _hooks,
+               "children_recovery": children,
                "records": outcome.get("records"),
                "committed": outcome.get("committed"),
                "uncovered": outcome.get("uncovered"),
@@ -6868,7 +7080,7 @@ def terminate(ctx, args):
                "index_conflicts": outcome.get("index_conflicts"),
                "satisfied_in_head": outcome.get("satisfied_in_head"),
                "dropped": outcome.get("dropped"),
-               "children": children,
+               "children": _left,
                },
     )
 
@@ -7001,15 +7213,16 @@ def resume(ctx, args):
     if stale:
         raise DefinitionError("WF_PERSISTENCE_FAILED",
                               {"reason": "run.resume step postcondition missing", "steps": stale},
-                              next_="重入 run resume（幂等）")
+                              next_=f"重入 `run resume --run {run_id}`（幂等）")
     if run["resumed"].get("task_resumed"):
         next_text = ("实例与当前任务都已解除暂停（暂停来源是本实例）；"
-                     "继续推进用 run advance，从 cursor 走")
+                     f"继续推进用 `run advance --run {run_id}`，从 cursor 走")
     else:
-        next_text = ("实例已解除暂停。**当前任务仍是暂停态**：要不要恢复它另跑 task-resume"
+        next_text = ("实例已解除暂停。**当前任务仍是暂停态**：要不要恢复它另跑 "
+                     f"`task-resume --task {(run.get('cursor') or {}).get('task_id')}`"
                      "（那是另一个决定；`run pause` 暂停的任务默认会随实例恢复，"
                      "这里保留暂停说明它是单独暂停的或用了 --keep-task-paused）；"
-                     "继续推进用 run advance，从 cursor 走")
+                     f"继续推进用 `run advance --run {run_id}`，从 cursor 走")
     return codes.result(
         "WF_OK",
         object={"id": run_id},

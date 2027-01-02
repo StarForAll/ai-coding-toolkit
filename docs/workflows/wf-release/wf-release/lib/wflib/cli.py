@@ -32,10 +32,6 @@ _DISPOSITION_DOMAIN = "|".join(_review_mod.disposition_choices())
 
 # 无对象时的会话级下一步（唯一实现）。
 SESSION_UNBOUND_NEXT = "人显式选择对象：task-new 新建，或直接带 --task <id> 指既有对象 / run create 开实例"
-# Finish 中交付内容/规范变化使旧 Check 失效时的下一步（措辞在 protocol，实例视图共用）。
-STALE_CHECK_NEXT = protocol_mod.STALE_CHECK_NEXT
-
-
 def finish_check_stale_next(task, scope):
     """finish 且旧 Check 失效时的下一步；暂停/挂起交给位置表（恢复优先）。"""
     if not isinstance(task, dict) or task.get("phase") != "finish":
@@ -48,7 +44,7 @@ def finish_check_stale_next(task, scope):
         return None
     conditions = (scope or {}).get("conditions") or {}
     if conditions.get("C1_check_valid") is False:
-        return STALE_CHECK_NEXT
+        return protocol_mod.stale_check_next(task.get("id"))
     return None
 
 
@@ -97,9 +93,10 @@ def archive_pending_next(ctx, task):
     if resume.get("operation") == "task-abandon":
         return ("归档记录组尚未入库（异常归档已落、提交未闭合）：先核可达提交，再重入 "
                 f"`{resume.get('command')}` 续做记录组提交（原决定与逐项处置都在记录里，"
-                "不需要重新决定）；不要用 `archive`（它只续做正常归档），也不要用 `run advance`")
-    return ("归档记录组尚未入库（终态已落、提交未闭合）：先核可达提交，再重入 `archive` "
-            "续做记录组提交；不要用 `task-new` 另开对象（记录不闭合会一直留在工作区）")
+                "不需要重新决定）；不要用 archive（它只续做正常归档），也不要用 run advance")
+    return ("归档记录组尚未入库（终态已落、提交未闭合）：先核可达提交，再重入 "
+            f"`archive --task {task.get('id')}` 续做记录组提交；不要用 task-new 另开对象"
+            "（记录不闭合会一直留在工作区）")
 
 
 def archive_provenance_note(ctx, task):
@@ -563,6 +560,19 @@ def cmd_status(ctx, args):
     config_diagnostic = config.diagnostic(config_problems)
     config_recovery = (config_diagnostic or {}).get("recovery")
     facts = {"project_config": config_diagnostic} if config_diagnostic else {}
+    _effective_problem = None
+
+    def _effective_recovery():
+        """普通任务的有效基线/配置未生效时的阻断 facts 与恢复路线（懒算一次）。"""
+        nonlocal _effective_problem
+        if _effective_problem is None:
+            from . import tasks as _tasks_effective_mod
+
+            _state = _tasks_effective_mod.effective_baseline_config(ctx.root)
+            _effective_problem = ({} if _state.get("effective") else
+                                  _tasks_effective_mod.effective_config_problem_facts(
+                                      _state, entry="status"))
+        return _effective_problem
     # 仅当项目存在 .trellis/ 时给只读线索（present/artifacts/clues）；不迁移、不清理、不阻断。
     try:
         from . import trellis as trellis_mod
@@ -682,6 +692,7 @@ def cmd_status(ctx, args):
                     _short_pending_next = (
                         tasks_mod.pending_operation_next(task, _short_pending_proj)
                         if _short_pending_proj else None)
+                    _short_terminal = tasks_mod.terminal_next(ctx, task)
                     _short_next = (archive_pending_next(ctx, task)
                                    or (_short_pending_next if
                                        (_short_pending_proj or {}).get("operation") == "spec.update"
@@ -689,13 +700,26 @@ def cmd_status(ctx, args):
                                        or (_short_pending_proj or {}).get("violation") else None)
                                    or finish_check_stale_next(task, short_scope)
                                    or _short_pending_next
-                                   or tasks_mod.terminal_next(ctx, task)
+                                   or _short_terminal
                                    or protocol_mod.next_for_task(
                                        task, approved=tasks_mod._is_approved_plan(task, ctx.root)))
                     _prov_note = archive_provenance_note(ctx, task)
                     if _prov_note:
                         _short_next += _prov_note
                     _short_review = tasks_mod.adopted_review_facts(ctx, task)
+                    _effective_next = None
+                    if task.get("kind") == "ordinary":
+                        _eff = _effective_recovery()
+                        if _eff:
+                            facts["effective_config"] = _eff
+                            # 记录组未闭合与具体对象续做（后继、实例在途/续做）不依赖有效基线，
+                            # 保留它们；"对象已终态、直接建下一对象"这类出口在漂移下必被拒，
+                            # 必须让位给恢复路线（与完整视图同一口径）。
+                            _concrete_terminal = bool(_short_terminal
+                                                      and _short_terminal
+                                                      != tasks_mod.ARCHIVE_TERMINAL_NEXT)
+                            if not (archive_pending_next(ctx, task) or _concrete_terminal):
+                                _effective_next = _eff.get("next")
                     return ok(facts={"task": {"id": task_id, "title": task.get("title"),
                                               "status": task.get("status"), "phase": task.get("phase"),
                                               "complexity": plan.get("complexity"), "tdd": plan.get("tdd"),
@@ -708,10 +732,12 @@ def cmd_status(ctx, args):
                                      "repair_scope": short_scope,
                                      "startup": facts.get("startup") or [],
                                      "maintenance": facts.get("maintenance"),
-                                     **({"project_config": config_diagnostic} if config_diagnostic else {}),
-                                     **({"trellis": facts["trellis"]} if facts.get("trellis") else {})},
+                                      **({"effective_config": facts["effective_config"]}
+                                         if facts.get("effective_config") else {}),
+                                      **({"project_config": config_diagnostic} if config_diagnostic else {}),
+                                      **({"trellis": facts["trellis"]} if facts.get("trellis") else {})},
                               position=position,
-                              next_=config_recovery or _short_next)
+                              next_=config_recovery or _effective_next or _short_next)
                 facts["task"] = _task_facts(ctx, task)
                 plan_approved = tasks_mod._is_approved_plan(task, ctx.root)
                 from . import check as check_mod, fingerprint as fingerprint_mod, review as review_mod
@@ -739,6 +765,15 @@ def cmd_status(ctx, args):
                         "run": object_ref.get("id"),
                         "record_schema": run.get("schema_version"),
                         "current_schema": eligibility.RUN_SCHEMA_VERSION})
+                from . import actions as _actions_mod
+
+                _action_problem = _actions_mod.record_action_problem(run)
+                if _action_problem:
+                    raise CliError("WF_RECORD_INVALID", {
+                        "reason": _action_problem, "run": object_ref.get("id"),
+                        "exits": ["动作步骤在当前 schema 只接受 `{id,state}` 对象列表"
+                                  "（pending/done）；字符串步骤旧写法不再接受",
+                                  "由人用 `wf inspect` 核对实例记录后按当前入口重建"]})
                 cursor = run.get("cursor") or {}
                 position = codes.position(
                     scope="run",
@@ -836,7 +871,9 @@ def cmd_status(ctx, args):
         or (_pending_op_next if (_pending_op_projection or {}).get("operation") == "spec.update"
             or (_pending_op_projection or {}).get("record_problem")
             or (_pending_op_projection or {}).get("violation") else None) \
-        or finish_check_stale_next(task_facts, facts.get("repair_scope")) \
+        or finish_check_stale_next(
+            dict(task_facts, id=((status_task or {}).get("id") or task_facts.get("id"))),
+            facts.get("repair_scope")) \
         or _pending_op_next \
         or protocol_mod.next_for_task(task_facts, approved=plan_approved)
     if not task_facts and not facts.get("run"):
@@ -844,8 +881,12 @@ def cmd_status(ctx, args):
         # 显式选中实例时 run_next 才是位置事实的投影——不能因为"实例还没有子任务"
         # 就把 next 覆盖成"选择对象"（0.0.74 复现的 P04：run create 后 status --run 丢下一步）。
         # 有未闭合的归档记录时先指向它们的续做入口（F05：否则新会话只会看到"选择对象"）。
+        _eff = _effective_recovery()
+        if _eff:
+            facts["effective_config"] = _eff
         next_text = (pending_records_next(facts.get("pending_records"),
                                           facts.get("pending_instances"))
+                     or (_eff.get("next") if _eff else None)
                      or SESSION_UNBOUND_NEXT)
     if isinstance(status_task, dict):
         _prov_note = archive_provenance_note(ctx, status_task)
@@ -862,6 +903,19 @@ def cmd_status(ctx, args):
             facts["inspection_hint"] = tasks_mod._inspection_hint(ctx)
     if config_recovery:
         next_text = config_recovery
+    elif isinstance(status_task, dict) and status_task.get("kind") == "ordinary":
+        _eff = _effective_recovery()
+        if _eff:
+            facts["effective_config"] = _eff
+            from . import tasks as _tasks_eff_mod
+
+            # 记录组/终态续做是具体对象事实，优先于基线恢复路线（那些入口不要求有效配置）；
+            # 但"对象已终态、直接建下一对象"在基线/配置未生效时必然被拒，须让位给恢复路线
+            # （与 `--short` 同一口径）。
+            _concrete_terminal = bool(_terminal_next
+                                      and _terminal_next != _tasks_eff_mod.ARCHIVE_TERMINAL_NEXT)
+            if not (pending_next or _concrete_terminal or _mapping_next):
+                next_text = _eff.get("next") or next_text
     return ok(facts=facts, position=position, next_=next_text,
               warnings=config.warnings_of(config_problems) or None)
 
@@ -1191,11 +1245,22 @@ def _eligible_task_bind(ctx, task):
 
 
 def _require_current_task_schema_read(task, task_id):
-    if isinstance(task, dict) and not eligibility.task_record(task)["schema_current"]:
+    if not isinstance(task, dict):
+        return
+    if not eligibility.task_record(task)["schema_current"]:
         raise CliError("WF_RECORD_INVALID", {
             "reason": "unsupported task schema_version",
             "task": task_id, "record_schema": task.get("schema_version"),
             "current_schema": eligibility.TASK_SCHEMA_VERSION})
+    from . import actions as _actions_mod
+
+    problem = _actions_mod.record_action_problem(task)
+    if problem:
+        raise CliError("WF_RECORD_INVALID", {
+            "reason": problem, "task": task_id,
+            "exits": ["动作步骤在当前 schema 只接受 `{id,state}` 对象列表（pending/done）；"
+                      "字符串步骤旧写法不再接受",
+                      "由人用 `wf inspect` 核对记录后按当前入口重建，不要手工改写步骤形状"]})
 
 
 def _eligible_run_bind(ctx, run_id):
@@ -1427,8 +1492,8 @@ def _task_scoped_input_problem(root, resolved):
         return None
     rel = lambda value: os.path.relpath(value, root_real).replace(os.sep, "/")
     return {"path": rel(target), "current_task_dir": rel(current_real),
-            "exits": ["用该命令 `--out` 回显的 `facts.path`（裸文件名先草稿区、再任务目录）",
-                      "或改用绝对路径指向当前任务目录内的文件"]}
+            "exits": ["用该命令 `--out` 回显的 `facts.path`（裸文件名按草稿区，再按 cwd）",
+                      "或改用显式路径/绝对路径指向任务目录内的文件"]}
 
 
 def resolve_input_path(path):
@@ -1456,7 +1521,8 @@ def _resolve_input_path(path):
     if not path or os.path.isabs(path):
         return path
     root = _ACTIVE_ROOT or os.environ.get("WF_PROJECT_ROOT")
-    # 裸文件名先草稿区、再任务目录、再 cwd：与 `--out` 的落点同一规则。
+    # 裸文件名只按草稿区（`.wf/.runtime/drafts/<task-id>/`）解析，找不到再按 cwd；
+    # 任务目录里的文件要写显式路径（不再回退到任务目录）。
     # 带目录的相对路径仍按 cwd/`.wf/` 规则。
     if (os.path.normpath(path).split(os.sep)[0] != ".wf"
             and os.sep not in path and "/" not in path):
@@ -1464,11 +1530,10 @@ def _resolve_input_path(path):
         if task_id and root:
             try:
                 from . import tasks as tasks_mod
-                for directory in (tasks_mod.drafts_dir(root, task_id),
-                                  tasks_mod.task_dir(root, task_id)):
-                    candidate = os.path.join(directory, path) if directory else None
-                    if candidate and os.path.exists(candidate):
-                        return candidate
+                directory = tasks_mod.drafts_dir(root, task_id)
+                candidate = os.path.join(directory, path) if directory else None
+                if candidate and os.path.exists(candidate):
+                    return candidate
             except Exception:
                 pass
         return path
@@ -1579,9 +1644,9 @@ def _decisions_from_draft(path, quote, task_id=None, source=None):
         raise CliError("WF_RECORD_INVALID", {
             "reason": f"draft file not found: {path}",
             "path": path,
-            "hint": "按 `--draft --out` 回显的 facts.path 取草稿确切落点；`--out` 的裸文件名落任务目录、"
-                    "带目录的相对路径按 cwd（`.wf/` 前缀按项目根）；`--from-draft` 在任务上下文同样"
-                    "裸文件名先草稿区、再任务目录、再 cwd，带目录按 cwd——以 facts.path 为准"})
+            "hint": "按 `--draft --out` 回显的 facts.path 取草稿确切落点；`--out` 的裸文件名落草稿区"
+                    "（`.wf/.runtime/drafts/<task-id>/`）、带目录的相对路径按 cwd（`.wf/` 前缀按项目根）；"
+                    "`--from-draft` 在任务上下文同样裸文件名先草稿区、再 cwd，带目录按 cwd——以 facts.path 为准"})
     try:
         data = records.load_json(path)
     except records.RecordInvalid as exc:
@@ -2023,6 +2088,10 @@ def cmd_ready(ctx, args):
     _blocked_tasks = [item for item in entries if item.get("blockers")]
     _blocked_runs = [item for item in run_candidates if item.get("blockers")]
     _maint = _maintenance_view_facts(ctx.root)
+    _effective_state = tasks_mod.effective_baseline_config(ctx.root)
+    _effective_problem = (None if _effective_state.get("effective") else
+                          tasks_mod.effective_config_problem_facts(_effective_state,
+                                                                   entry="ready"))
     facts = {"tasks": entries, "suggested": suggested,
              "run_candidates": run_candidates, "suggested_run": suggested_run,
              "runs": groups,
@@ -2032,6 +2101,8 @@ def cmd_ready(ctx, args):
              # 实例记录组同理（H04）：终态实例的未提交记录必须能被新会话发现。
              "pending_instances": runs_mod.pending_record_runs(ctx),
              "maintenance": _maint}
+    if _effective_problem:
+        facts["effective_config"] = _effective_problem
     if config_diagnostic:
         facts["project_config"] = config_diagnostic
     warnings = []
@@ -2046,11 +2117,15 @@ def cmd_ready(ctx, args):
         _next_text = f"直接带 `--task {suggested}` 接着推进该对象（不需要先 bind）"
     elif suggested_run:
         _next_text = f"直接带 `--run {suggested_run}` 接续在途实例（不需要先 bind）"
+    elif _effective_problem:
+        # 基线/配置未生效时普通任务全被拦（suggested/approval 都不会命中它）：
+        # 下一步必须指向可执行的恢复路线，不能再让人去建必被拒的普通任务。
+        _next_text = _effective_problem.get("next")
     elif suggested_phase:
         _next_text = (f"在途对象只有 {suggested_phase[0]}（{suggested_phase[1]}）：按它的 "
                       f"`status --task {suggested_phase[0]}` 推进")
     elif suggested_approval:
-        _next_text = f"待批准的规划：`task-approve --task {suggested_approval}`（人批后 `task-start`）"
+        _next_text = ready_approval_next(suggested_approval)
     elif _pending_next:
         _next_text = _pending_next
     elif _blocked_tasks:
@@ -2063,8 +2138,15 @@ def cmd_ready(ctx, args):
                       f"阻断：先 `status --run {_first.get('id')}` 核对待核事实，按对应出口处理后再推进")
     else:
         _next_text = (config_recovery
-                      or "当前没有可直接接续的对象：用 `task-new` 建新对象（或 `definition validate` 后 `run create` 开实例）")
+                      or "当前没有可直接接续的对象：用 `task-new --title <标题>` 建新对象（或 `definition validate` 后 `run create` 开实例）")
     return ok(facts=facts, position=codes.position(scope="session"), next_=_next_text, warnings=warnings)
+
+def ready_approval_next(task_id):
+    """`ready` 对"待批准规划"的下一步：每条命令都可照抄（`task-approve` 必须带决定来源）。"""
+    return (f"待批准的规划：先 `task-approve --task {task_id} --draft --out <草稿>` 取批准骨架，"
+            f"人填好（source/quote/reason）后 `task-approve --task {task_id} --decision <批准文件>` "
+            f"批准，再 `task-start --task {task_id}` 开工")
+
 
 def _files_arg_entries(files_arg):
     """多值路径的唯一切分：逗号/分号/换行，空格属于路径本身（唯一实现）。"""
@@ -2212,7 +2294,7 @@ def cmd_spec(ctx, args):
                 return ok(facts={"matched": [], "unparsed": unparsed, "deferred": "wildcard",
                                  "task": task_id, "touch_paths": paths},
                           next_="通配触碰面暂无可核规则：按实际交付路径在 Check 时判定；"
-                                "现在不需要 `task-curate --none`")
+                                "现在不需要 task-curate --none")
             # 无通配段且无命中 = "本任务没有相关规则"：开工入口会自动记 `curation_declared_none`
             # （2026-11-30 人裁 A），这里不阻断、也不要求先跑 `task-curate --none`
             # （2026-12-08 盲走：此前 `spec --matched` 与速查表/开工口径三处不一致）。
@@ -2220,7 +2302,8 @@ def cmd_spec(ctx, args):
                              "task": task_id, "touch_paths": paths,
                              "note": "触碰面无通配段且无命中：开工/Check 会按同一判据自动登记 none，"
                                      "不需要额外的 task-curate --none"},
-                      next_="直接开工；需要自证无相关规则时再 `task-curate --none --purpose <依据>`")
+                      next_=f"直接开工；需要自证无相关规则时再 "
+                            f"`task-curate --task {task_id} --none --purpose <依据>`")
         # `spec.match` 返回的是规则对象（含 metadata/排序键），批量读取只接受路径字符串。
         # 无关条目的路径错误只作 facts.unparsed 回显，不阻断本任务。
         payload = _cmd_spec_batch(ctx, args, [item["path"] for item in matched], spec_mod)
@@ -3605,6 +3688,7 @@ def cmd_review_status(ctx, args):
     # 材料身份已退役（2026-12-12，R4）：状态页不再有"材料漂移/身份强弱"分支——材料是纯派生
     # 数据，新鲜度只由锚点判；`review-context` 按当前 Check 确定性重建。
     pending_import = list(facts.get("ready_to_import") or [])
+    _task_arg = f"--task {task.get('id')}"
     if gate["terminal"]:
         # 终态对象：无论此前有没有判定，都不能再发起或重判（2026-11-25 第四轮复审 F2）。
         # 本轮事实上面的 facts 照常报告；这里只固定出口。
@@ -3632,25 +3716,29 @@ def cmd_review_status(ctx, args):
             next_ = (f"第 {facts['round']} 轮已判定（{_verdict_now}），结论只读；"
                      f"当前记录结论属于第 {_current_result_round} 轮，旧轮重判不会改写它。"
                      + _base.lstrip("；")
-                     + ("；要改结论请在新一轮判定（review-launch）"))
+                     + (f"；要改结论请在新一轮判定（`review-launch {_task_arg}`）"))
         elif _verdict_now == "fail" and (_drift or _replaced):
             # 判定后证据集合已固定：同轮重判必被拒（2026-12-08 评审点 2），直接指向新轮；
             # 只是关闭/重分类 finding 仍可用 --register-only（它不产结论）。
             next_ = ("本轮已 fail，且判定后又出现了报告：" + _base.lstrip("；")
-                     + "——该轮证据集合已固定，不能同轮重判；要纳入请开新一轮（review-launch）。"
-                     "只是关闭/重分类 finding 可用 `review-decide --register-only --plan`（不产结论）")
+                     + "——该轮证据集合已固定，不能同轮重判；要纳入请开新一轮"
+                     f"（`review-launch {_task_arg}`）。"
+                     f"只是关闭/重分类 finding 可用 `review-decide {_task_arg} --register-only --plan <处置>`"
+                     "（不产结论）")
         elif _verdict_now == "fail":
             next_ = ("本轮已 fail：先核实是否误报/漏处置；误报可在本轮用 --plan + --main-review "
                      "同轮重判，已实质修复则重跑 Check 后发新轮")
         else:
-            next_ = "本轮已产生判定；如需改结论请开新一轮（review-launch），不覆盖已判轮次" + _base
+            next_ = (f"本轮已产生判定；如需改结论请开新一轮（`review-launch {_task_arg}`），"
+                     "不覆盖已判轮次" + _base)
     elif _latest_round is not None and int(facts["round"]) != int(_latest_round):
         # 旧轮未判定：结论只属于最新一轮，判旧轮会被拒（2026-12-08 评审点 2）。
         next_ = (f"第 {facts['round']} 轮尚未判定，但结论只属于最新一轮（第 {int(_latest_round)} 轮）："
-                 "请用最新轮的记录 review-decide；要保留这一轮，先 review-launch 开新一轮")
+                 f"请用最新轮的记录 `review-decide {_task_arg} --round {int(_latest_round)}`；"
+                 f"要保留这一轮，先 `review-launch {_task_arg}` 开新一轮")
     elif pending_import:
         next_ = (f"报告已写完待导入（{', '.join(pending_import)}）："
-                 "先 review-import；其余槽位可继续写，不必等齐再导入")
+                 f"先 `review-import {_task_arg}`；其余槽位可继续写，不必等齐再导入")
     elif not facts["material_ready"]:
         if facts["round"] < 1:
             # 尚未发起任何审查轮。此前无条件劝 review-launch：对已归档对象与轻量任务都是错话
@@ -3659,31 +3747,34 @@ def cmd_review_status(ctx, args):
                 # 与 wf-review「轻量任务不发起审查」同口径：这里不给"临时加一轮"的出口，
                 # 因为审查强度由分级决定——实际需要异种审查，说明分级不成立（回 Plan 重新分级）。
                 next_ = ("轻量任务没有必需的外部审查轮（结论以 task-check 的双轴内部审查为准）；"
-                         "需要额外意见时可直接 review-launch（可选，不改变分级与完成条件）——"
+                         f"需要额外意见时可直接 `review-launch {_task_arg}`"
+                         "（可选，不改变分级与完成条件）——"
                          "但一轮发起后，报告里的未关闭 blocking 会进入归档门禁（与复杂任务同口径），"
                          "fail 后须逐条关闭或修复重查")
             else:
                 # 尚未发起任何审查轮：此时"等 reviewer 产出"永远等不到，正确动作是先发起。
-                next_ = ("本轮尚未发起审查：复杂任务 Check pass 后先 review-launch（取人外发确认与实施 CLI），"
+                next_ = ("本轮尚未发起审查：复杂任务 Check pass 后先 "
+                         f"`review-launch {_task_arg}`（取人外发确认与实施 CLI），"
                          "再让 reviewer 取材料写报告")
         elif facts.get("writing") or facts.get("staged_unknown"):
-            next_ = ("报告正在写或状态未知：等 reviewer 把文件头改成 `status=done` 后 review-import；"
-                     "不要重复 review-launch")
+            next_ = ("报告正在写或状态未知：等 reviewer 把文件头改成 `status=done` 后 "
+                     f"`review-import {_task_arg}`；不要重复 `review-launch {_task_arg}`")
         elif facts.get("ready_to_import"):
-            next_ = ("报告已写完待导入（%s）：先 review-import"
-                     % "、".join(facts.get("ready_to_import") or []))
+            next_ = ("报告已写完待导入（%s）：先 `review-import %s`"
+                     % ("、".join(facts.get("ready_to_import") or []), _task_arg))
         elif not facts.get("arrived"):
-            next_ = ("本轮已发起，还没有报告：让 reviewer 先 review-context 取材料并写 "
-                     "`review-<agent>.md`，完成后 review-import；不要重复 review-launch")
+            next_ = (f"本轮已发起，还没有报告：让 reviewer 先 `review-context {_task_arg} "
+                     f"--round {facts['round']}` 取材料并写 `review-<agent>.md`，"
+                     f"完成后 `review-import {_task_arg}`；不要重复 `review-launch {_task_arg}`")
         else:
             next_ = ("报告在位但当前不可用（stale/unreadable）：按 facts.slots 的 cause 修复，"
-                     "或由 reviewer 重写后 review-import")
+                     f"或由 reviewer 重写后 `review-import {_task_arg}`")
     elif not facts.get("main_review_ready"):
         next_ = ("材料已齐：先生成并填写主会话复核"
-                 "（review-decide --main-review-draft <file>），再带 --main-review 判定；"
-                 "未覆盖轴由你先补证，补不了再交人")
+                 f"（`review-decide {_task_arg} --main-review-draft <file>`），"
+                 "再带 --main-review 判定；未覆盖轴由你先补证，补不了再交人")
     else:
-        next_ = "材料与主会话复核已齐：下一步 review-decide（结论以判定为准）"
+        next_ = f"材料与主会话复核已齐：下一步 `review-decide {_task_arg}`（结论以判定为准）"
     return codes.result(
         "WF_OK",
         object={"id": task.get("id"), "name": task.get("title")},

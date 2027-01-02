@@ -5,6 +5,45 @@ from __future__ import annotations
 from . import records
 
 STATES = ("prepared", "applying", "persist_pending", "done")
+STEP_STATES = ("pending", "done")
+
+
+def step_shape_problem(action):
+    """动作步骤的唯一形状：`{"id","state"}` 对象列表（当前 schema 判据）。
+
+    字符串步骤是已删除的旧写法：读取侧遇到它按当前 schema 错误拒绝，不再就地转换。
+    没有 `steps` 字段的动作不是"旧写法"，按空步骤集处理。
+    """
+    if not isinstance(action, dict) or "steps" not in action:
+        return None
+    steps = action.get("steps")
+    if not isinstance(steps, list):
+        return "action steps must be a list of {id,state} objects"
+    for item in steps:
+        if (not isinstance(item, dict)
+                or not isinstance(item.get("id"), str) or not item["id"].strip()
+                or item.get("state") not in STEP_STATES):
+            return "action step must be an {id,state} object with a known state"
+    return None
+
+
+def record_action_problem(record):
+    """记录里动作步骤的形状核验（task/run 记录读取侧共用）。
+
+    覆盖记录自身的 `action` 与未完成操作快照 `pending_operation.action`：当前 schema 下
+    步骤只接受 `{"id","state"}` 对象列表，字符串步骤旧写法按记录错误拒绝（不就地转换）。
+    """
+    if not isinstance(record, dict):
+        return None
+    problem = step_shape_problem(record.get("action"))
+    if problem:
+        return problem
+    pending = record.get("pending_operation")
+    if isinstance(pending, dict):
+        problem = step_shape_problem(pending.get("action"))
+        if problem:
+            return problem
+    return None
 
 
 def normalize_inputs(inputs: dict) -> list:
@@ -101,10 +140,11 @@ def pending(record):
 
 def complete(action, summary=None):
     action = dict(action)
+    problem = step_shape_problem(action)
+    if problem:
+        raise records.RecordInvalid(problem)
     # 收尾即"全部步骤完成"：状态与步骤不再各说一套
-    action["steps"] = [dict(item, state="done") if isinstance(item, dict)
-                       else {"id": item, "state": "done"}
-                       for item in action.get("steps") or []]
+    action["steps"] = [dict(item, state="done") for item in action.get("steps") or []]
     action["state"] = "done"
     action["next_step"] = None
     action["result"] = {"summary": summary, "failure": None}

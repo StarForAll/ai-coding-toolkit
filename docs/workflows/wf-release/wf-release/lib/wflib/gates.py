@@ -382,7 +382,8 @@ def scope_recheck_problem(ctx, task):
     return _judgment(False, "WF_CHECK_STALE", {
         "reason": "human-accepted attribution changed the delivery scope after the current Check",
         "attribution": newer,
-        "exits": ["重跑 `task-check` 绑定当前交付面后再归档；旧 Check 不再作为完成依据"],
+        "exits": [f"重跑 `task-check --task {task.get('id')}` 绑定当前交付面后再归档；"
+                  "旧 Check 不再作为完成依据"],
     }, "scope_recheck")
 
 
@@ -409,8 +410,11 @@ def scope_delivery_problem(ctx, task):
         "reason": "owned changes are outside the approved touch_paths",
         "out_of_scope": uncovered,
         "exits": [
-            "单点扩面：`authorize record` 写 choice=expand（绑定这些路径与理由）后重跑 `task-check`",
-            "批量扩面或改验收口径：回 Plan 重新批准后再 `task-check`",
+            "单点扩面：`authorize record --task "
+            f"{task.get('id')}` 写 choice=expand（绑定这些路径与理由）后重跑 "
+            f"`task-check --task {task.get('id')}`",
+            "批量扩面或改验收口径：回 Plan 重新批准后再 "
+            f"`task-check --task {task.get('id')}`",
             "不属于本任务：按归属/排除规则处置；不要靠已落地业务提交跳过 Check",
         ],
     }, "scope_violation")
@@ -1213,16 +1217,16 @@ def evaluate_cli(ctx, due, target=None):
                                "record": settlement.get("record"), "resume": resume},
                         next_=f"归档记录组尚未入库（异常归档）：先重入 "
                               f"`{resume.get('command')}` 续做记录组提交，"
-                              "再用 `status --task` 核对记录是否入库；不要用 `archive`")
+                              "再用 `status --task` 核对记录是否入库；不要用 archive")
                 return codes.result(
                     "WF_OK",
                     facts={"archived": True, "due": due, "record_pending": True,
                            "terminal": settlement.get("terminal"),
                            "record": settlement.get("record"), "resume": resume},
-                    next_="归档记录组尚未入库：先重入 `archive --task <id>` 续做记录组提交，"
-                          "再用 `status --task` 核对 `archive_persisted`")
+                    next_=(f"归档记录组尚未入库：先重入 `archive --task {task.get('id')}` "
+                           "续做记录组提交，再用 `status --task` 核对 `archive_persisted`"))
             _archived_facts = {"archived": True, "due": due}
-            _archived_next = "任务已归档；直接 `task-new` 建下一对象，或直接带 `--task <id>` 指向已有对象"
+            _archived_next = "任务已归档；直接 `task-new --title <标题>` 建下一对象，或直接带 `--task <id>` 指向已有对象"
             if settlement.get("provenance") == "insufficient":
                 _archived_facts["record_provenance"] = "insufficient"
                 _archived_next += ("；记录来源证据不足（浅历史边界或历史整合）：只读 `inspect` "
@@ -1376,7 +1380,9 @@ def evaluate_cli(ctx, due, target=None):
                 object={"id": task.get("id"), "name": task.get("title")},
                 position_=codes.position(scope="task", phase=task.get("phase"),
                                          task_id=task.get("id")),
-                next_="人签归属改变了交付面：先重跑 `task-check` 绑定当前内容，再重入 archive",
+                next_=(f"人签归属改变了交付面：先重跑 `task-check --task {task.get('id')}` "
+                       "绑定当前内容，再重入 "
+                       f"`archive --task {task.get('id')}`"),
                 facts=recheck["facts"])
         return codes.result(
             "WF_OK",
@@ -1535,9 +1541,10 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
         return False, "WF_SEMANTIC_DECISION", {
             "pending_required_unverified": pending_required,
             "reason": "required 验收项未核实：只能收窄规划或异常归档",
-            "exits": ["`verify resolve --kind narrow` 落四项依据（只落档，不改 Check）",
-                      "按 `task-replan` 收窄 PRD 验收口径、重新批准并重检",
-                      "按设计稿 §5.6 异常归档"],
+        "exits": ["`verify resolve --kind narrow` 落四项依据（只落档，不改 Check）",
+                  f"按 `task-replan --task {task.get('id')} --decision <文件>` 收窄 PRD 验收口径、"
+                  "重新批准并重检",
+                  "按设计稿 §5.6 异常归档"],
         }
     # S6 的第 3/4 项：blocking 必须已被处置（"不处置"不是关闭，K10/K4b）
     from . import review as review_mod
@@ -1596,7 +1603,8 @@ def final_gate_nonstep(ctx, task, ignore_action_id=None):
             "evidence_unavailable": decided_evidence,
             "exits": ["找回原字节（restore_bytes）：报告重新可核实后该条离开 unverifiable",
                       "或重新审查/重新判定；不再提供 accept-unknown 人签放行",
-                      "该轮尚未判定：补回报告后 `review-import` / `review-decide` 正常判定",
+                      "该轮尚未判定：补回报告后 `review-import --task "
+                      f"{task.get('id')}` / `review-decide --task {task.get('id')}` 正常判定",
                       "按设计稿 §5.6 异常归档（不把放弃当成满足条件的手段）"],
         }
     return True, None, ({"evidence_unavailable": decided_evidence} if decided_evidence else {})

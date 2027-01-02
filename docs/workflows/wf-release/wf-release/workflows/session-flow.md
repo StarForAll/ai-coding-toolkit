@@ -64,7 +64,7 @@
 ### 草稿/输入的路径解析（唯一定义）
 
 - **写**（`--out` 等）：以 `.wf/` 开头的相对路径按**项目根**解析；**裸文件名**统一落到 `.wf/.runtime/drafts/<task-id>/`；带目录的相对路径按 **cwd**；绝对路径原样。
-- **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--main-review`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`task-abandon` 的 `--disposition`（`stop` 没有这个旗标，它的去向写在决定文件里）、`run terminate --plan`）：以 `.wf/` 开头的相对路径按项目根解析；**任务上下文的裸文件名**（如 `notes.json`）先按草稿区、再按任务目录、再按 cwd；带目录的相对路径按 **cwd**。实例/定义命令没有任务目录，裸文件名按 cwd。`--review-notes` 与任务上下文读入同规则。
+- **读**（走同一口径：`--from-draft`/`--decision`/`--changes`/`--reuse`/`--plan-answers`/`--workspace-exclusion`/`--authorization`/`--creation`/`--attestation`/`review-decide` 的 `--plan`/`--main-review`）；**其余读入旗标按 cwd**（`spec --file`、`authorize --file`、`judgments --file`、`review-launch --launch-request`、`task-abandon` 的 `--disposition`（`stop` 没有这个旗标，它的去向写在决定文件里）、`run terminate --plan`）：以 `.wf/` 开头的相对路径按项目根解析；**任务上下文的裸文件名**（如 `notes.json`）先按草稿区、再按 cwd（任务目录内的文件要写显式路径或绝对路径）；带目录的相对路径按 **cwd**。实例/定义命令没有任务目录，裸文件名按 cwd。`--review-notes` 与任务上下文读入同规则。
 - 因此「框架自产草稿」用同一个裸文件名读回即可；跨目录时以 `--out` 回显的 `facts.path` 为准，不再强制两端都写绝对路径。
 - **同路径二次落草稿默认拒绝**：`--draft --out`/`--review-notes-draft --out`/`--changes-draft --out` 的目标已存在时返回
   `WF_USAGE_INVALID`（"draft target exists"），出口是加 `--force`（会丢掉已填结论）或换一个文件——重检/重批时
