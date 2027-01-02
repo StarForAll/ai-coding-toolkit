@@ -1227,10 +1227,6 @@ def evaluate_cli(ctx, due, target=None):
                            "续做记录组提交，再用 `status --task` 核对 `archive_persisted`"))
             _archived_facts = {"archived": True, "due": due}
             _archived_next = "任务已归档；直接 `task-new --title <标题>` 建下一对象，或直接带 `--task <id>` 指向已有对象"
-            if settlement.get("provenance") == "insufficient":
-                _archived_facts["record_provenance"] = "insufficient"
-                _archived_next += ("；记录来源证据不足（浅历史边界或历史整合）：只读 `inspect` "
-                                   "核对当前内容与历史边界，不要据此 revert、重置或改写已完成记录")
             return codes.result("WF_OK", facts=_archived_facts, next_=_archived_next)
     if object_ref.get("kind") == "run":
         run = runs_mod.load_run(ctx.root, object_ref.get("id")) or {}

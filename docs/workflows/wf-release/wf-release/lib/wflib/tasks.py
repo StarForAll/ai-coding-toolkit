@@ -640,7 +640,6 @@ def near_plan_q_lines(text):
     return found
 
 
-
 def plan_q_markup_problems(text):
     """未闭合的 HTML 注释/代码围栏会让 plan-q 提取静默变空（fail-open）：显式报错。
 
@@ -678,8 +677,6 @@ def plan_q_markup_problems(text):
     if in_fence:
         problems.append({"reason": "unterminated code fence (missing closing ```)", "line": fence_line})
     return problems
-
-
 
 
 def plan_q_hidden_lines(text):
@@ -938,8 +935,6 @@ def unanswered_plan_questions(root, task, decisions=None):
         answered.update(f"plan-q-{number}" for number in _re.findall(r"(?<!\d)plan-q-(\d+)(?!\d)", text))
     return [question for question in plan_questions(root, task)
             if question.split("-")[-1] not in {item.split("-")[-1] for item in answered}]
-
-
 
 
 # 取值域只在 `wflib/decisions.py` 登记（实现稿 §2.3.11 ①）；这里只做别名，不另写元组。
@@ -2052,8 +2047,6 @@ def startup_check(ctx, task=None, *, exclude_ids=()):
     return ordered + ([reassess_finding] if reassess_finding else [])
 
 
-
-
 def _fill_observation_digests(ctx, decisions):
     """观察证据的摘要可由路径机械算出：AI 只给 paths，入口补 digests（给了就核）。"""
     from . import fingerprint as fingerprint_mod
@@ -2284,7 +2277,6 @@ def work_satisfied_fact(ctx, task):
             ] + exits
         return False, "WF_CHECK_FAILED", dict(facts, exits=exits)
     return True, None, {"objects": existing}
-
 
 
 def _blocking_facts(blocking):
@@ -2532,10 +2524,6 @@ def adopted_review_facts(ctx, task):
 
 def _owner(holder):
     return actions.owner_ref(holder.get("kind"), holder.get("id"), holder.get("scope"))
-
-
-
-
 
 
 def _start_task_action(ctx, path, task, operation, holder, inputs, steps, targets=None):
@@ -2837,8 +2825,6 @@ def _recheck_dynamic_scope(ctx, task, task_id, *, resume=None, allow_closing=Fal
                         next_="只推进游标所指的任务")
 
 
-
-
 def _task_focused(run, cursor, task_id, root):
     """写入口的聚焦判据：只认游标所指任务。"""
     return (cursor or {}).get("task_id") == task_id
@@ -2862,10 +2848,6 @@ def _task_in_run(task, task_id, run_id, run, root):
         if task_id == entry.get("task_id"):
             return True
     return False
-
-
-
-
 
 
 def action_holder(ctx):
@@ -2900,8 +2882,6 @@ def _load_or_fail(ctx, task_id):
 
 def _prd_text(root, task):
     return read_prd(root, task) or ""
-
-
 
 
 # --------------------------------------------------------------------------
@@ -4783,8 +4763,6 @@ def _run_start_verifications(ctx, task):
     return results
 
 
-
-
 def _start_verification_ids(task):
     """`consume_at=start` 且**必须执行**的验证 id 列表（机制稿 §7.1 的首个消费时点）。
 
@@ -4861,8 +4839,6 @@ def _block_overlapping_maintenance(ctx, task, requested=None):
                                    "归属协商交人，不另设承接状态机"],
                          "next": "按登记路径提交或反向修正该维护组后重跑"},
                         next_="先处置与本任务触碰面重叠的维护组，再重跑 task-start")
-
-
 
 
 def _mechanical_revision(ctx, path, task, holder, decision, decisions):
@@ -6415,8 +6391,6 @@ def cmd_task_resume(ctx, args):
 # --------------------------------------------------------------------------
 # 命令：task-curate / task-check / task-knowledge / task-retrospect / task-attribute
 # --------------------------------------------------------------------------
-
-
 
 
 def post_pass_adoption_precheck(ctx, task, payload):
@@ -8034,10 +8008,6 @@ def cmd_task_retrospect(ctx, args):
                                                     })
 
 
-
-
-
-
 def _commit_identity_matches(stored, full):
     """归属记录里的提交号与待归属提交是否同一提交。
 
@@ -8215,8 +8185,6 @@ def _abandon_resume(ctx, task_id, lock_handle):
             raise TaskError("WF_PERSISTENCE_FAILED", _facts, next_=_next)
         _facts = {"terminal": "abnormal", "record_persisted": True,
                   "note": "放弃已结案，无需重复"}
-        if _settlement.get("provenance") == "insufficient":
-            _facts["record_provenance"] = "insufficient"
         if _clearance:
             _facts.update(_clearance)
         return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
@@ -8240,8 +8208,6 @@ def _abandon_resume(ctx, task_id, lock_handle):
         if _clearance:
             _facts = {"terminal": "abnormal", "record_persisted": True,
                       "note": "放弃已结案，无需重复"}
-            if _settlement.get("provenance") == "insufficient":
-                _facts["record_provenance"] = "insufficient"
             _facts.update(_clearance)
             return codes.result("WF_OK", object={"id": task_id, "name": task.get("title")},
                                 facts=_facts), lock_handle
@@ -9772,18 +9738,8 @@ def _chain_trailer(task):
 
 
 def _record_commit_message(root, task_id, verb, record_blob=None, chain_head=""):
-    """记录段提交消息：固定记录组身份与记录提交父提交来源标记。
-
-    `wf-task-record-parent` 记录本次待提交的父提交，让读取侧把唯一直接子提交认作原始
-    记录提交；历史整合（squash/merge/rebase）因实际父提交不匹配只判来源不足。
-    """
-    message = f"wf: {verb} {task_id}\n\nwf-task: {task_id}{chain_head}"
-    if isinstance(record_blob, str) and record_blob:
-        message += f"\nwf-task-record: {record_blob}"
-    parent = actions.head_of(root)
-    if parent:
-        message += f"\nwf-task-record-parent: {parent}"
-    return message
+    """记录段提交消息：`wf-task:` 标记归属（`record_blob` 只用于提交级核对，不写进消息）。"""
+    return f"wf: {verb} {task_id}\n\nwf-task: {task_id}{chain_head}"
 
 
 def _tracked_under(root, relative):
@@ -10314,16 +10270,6 @@ def _pending_instance_snapshot(root, task):
         return None
 
 
-
-def _git_commit_paths(root, sha):
-    git = _git_runner(root)
-    shown = git("show", "--no-renames", "--name-only", "-z", "--format=", sha)
-    if shown.returncode != 0:
-        return None
-    # 严格按 NUL 分隔取原始路径：含首尾空白的合法路径不能被 strip 丢弃。
-    return [item for item in (shown.stdout or "").split("\0") if item]
-
-
 def _candidate_tree_entries(root, sha):
     """候选提交树的完整条目（严格解析，唯一用于发布前的路径/内容核验）。
 
@@ -10640,8 +10586,7 @@ def _bind_task_record_digest(root, directory, task):
     """首次记录段提交前写入主记录稳定身份摘要（幂等且不额外递增 revision）。
 
     后续记录组续做若摘要已存在则不重写 task.json：父实例 `closing.objects` 可能已固定
-    该文件的精确字节摘要，续做阶段不得因簿记字段重写使快照失效。记录提交来源的父锚点
-    写在提交消息 trailer `wf-task-record-parent` 里，不写进 task.json。
+    该文件的精确字节摘要，续做阶段不得因簿记字段重写使快照失效。
     """
     target = os.path.join(directory, "task.json")
     # 先清除工作树主记录的格式层污染（如失败 hook 残留的尾部换行），不改字段值/摘要。
@@ -10686,31 +10631,6 @@ def _task_record_blob_matches(root, commit, path):
     return isinstance(stored, str) and stored == _task_record_canonical_digest(parsed)
 
 
-def _shallow_boundaries(root):
-    proc = subprocess.run(
-        ["git", "rev-parse", "--git-path", "shallow"],
-        cwd=str(root), capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        return set()
-    path = (proc.stdout or "").strip()
-    if not path:
-        return set()
-    if not os.path.isabs(path):
-        path = os.path.join(str(root), path)
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return {line.strip() for line in handle if line.strip()}
-    except OSError:
-        return set()
-
-
-def _commits_touching(root, path):
-    proc = subprocess.run(
-        ["git", "rev-list", "--full-history", "HEAD", "--", path],
-        cwd=str(root), capture_output=True, text=True, check=False)
-    return (proc.stdout or "").split() if proc.returncode == 0 else []
-
-
 def _record_add_anchor(root, record_rel):
     """HEAD 历史里新增该记录文件的最新提交（历史整合后仍可定位的锚点）。"""
     if not record_rel:
@@ -10724,15 +10644,6 @@ def _record_add_anchor(root, record_rel):
     for line in (proc.stdout or "").splitlines():
         if line.strip():
             return line.strip()
-    return None
-
-
-def _commit_trailer(root, sha, key):
-    message = scope.commit_message(root, sha)
-    for line in (message or "").splitlines():
-        stripped = line.strip()
-        if stripped.lower().startswith(key.lower() + ":"):
-            return stripped.split(":", 1)[1].strip()
     return None
 
 
@@ -10755,15 +10666,6 @@ def _path_restored_after(root, sha, path, expected_identity=None, record_file=No
             if _task_record_blob_matches(root, later, record_file):
                 return True
     return False
-
-
-def _task_violation_view(evidence):
-    """来源证据里的违规事实 → `commit_violation_facts` 的公开形状。"""
-    if not isinstance(evidence, dict) or evidence.get("state") != "violation":
-        return None
-    return {key: evidence.get(key) for key in
-            ("commit", "head", "changed", "extra", "paths", "authorized",
-             "expected", "operation", "stage", "reason", "record_digest")}
 
 
 def _pending_operation_violation_facts(root, task):
@@ -11067,51 +10969,12 @@ def _record_content_projection(raw):
     return records.dumps(parsed)
 
 
-def _record_commit_candidate(root, sha, record_file, task_id, boundaries):
-    """候选记录提交：新增记录文件、提交内记录已 done，且父树含已批准交付。"""
-    if not sha or sha in boundaries:
-        return False
-    parent = _git_commit_parent(root, sha)
-    if not parent:
-        return False
-    parent_tree = _tree_entries(str(root), parent)
-    if record_file in parent_tree:
-        return False
-    raw = _git_blob_bytes(root, sha, record_file)
-    if raw is None:
-        return False
-    try:
-        committed = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return False
-    if not (isinstance(committed, dict)
-            and committed.get("id") == task_id
-            and (committed.get("action") or {}).get("state") == "done"):
-        return False
-    declared = _commit_trailer(root, sha, "wf-task-record-parent")
-    if declared and declared != parent:
-        # 父标记与提交实际父不一致：历史被 rebase/整合，不能据此认定原始记录提交。
-        return False
-    contents = ((committed.get("finish_decision") or {}).get("commit_contents"))
-    if isinstance(contents, dict) and contents:
-        for path, ident in contents.items():
-            entry = parent_tree.get(str(path))
-            actual = f"{entry[0]}:{entry[1]}" if entry else None
-            if actual != ident:
-                return False
-        return True
-    return bool(declared) and declared == parent
+def _task_record_identity_violation(root, task):
+    """当前 HEAD 的归档主记录与提交前绑定的内容身份不一致（唯一当前事实核对）。
 
-
-def _task_record_scope_evidence(root, task):
-    """归档记录提交来源的分级证据（唯一判据）：`verified` / `violation` / `insufficient`。
-
-    候选记录提交 = 新增记录文件 + 提交内记录 done + 父树含已批准交付（无交付时用提交消息
-    的父标记）。唯一候选仍在 HEAD 历史且当前 HEAD 已无偏离为 `verified`；候选内容
-    偏离固定记录组时，只有在已持久化的 `record_violation` 事实下才是 `violation`，
-    否则与合法历史整合（autosquash 等）无法区分，报 `insufficient`。找不到候选、候选
-    不唯一、候选不可达为 `insufficient`，只报来源不可证明，不制造越权结论。当前 HEAD
-    主记录完整性先按提交前绑定的内容摘要独立核对，不依赖候选记录提交是否还能定位。
+    只看**当前检出**：HEAD 里那一份 `task.json` 与 `archive_record_task_digest` 不符，就是
+    已落地的内容与固定身份不一致，按未处置违规处理（处置方式与 `record_violation` 同型：
+    恢复原字节或由人重新确认）。不定位历史提交，也不判断历史是否被整合。
     """
     if not isinstance(task, dict) or task.get("status") != "archived":
         return None
@@ -11121,106 +10984,22 @@ def _task_record_scope_evidence(root, task):
         return None
     record_rel = os.path.relpath(directory, str(root)).replace(os.sep, "/")
     record_file = f"{record_rel}/task.json"
-    _digest_problem = _task_record_digest_problem(
-        _git_blob_bytes(root, "HEAD", record_file))
-    if _digest_problem:
-        _head_now = scope.head(root)
-        return {"state": "violation", "commit": _head_now, "head": _head_now,
-                "changed": [record_file], "extra": [], "paths": [record_file],
-                "authorized": [record_rel], "expected": {},
-                "operation": (task.get("action") or {}).get("kind") or "task.archive",
-                "stage": "record", "record": record_rel,
-                "reason": _digest_problem["reason"], "record_digest": _digest_problem}
-    record_files = task.get("archive_record_files")
-    record_files = record_files if isinstance(record_files, dict) else {}
-    expected_ids = {f"{record_rel}/{rel}": ident for rel, ident in record_files.items()
-                    if rel != "task.json" and isinstance(ident, str) and ident}
-    moved_from = task.get("moved_from")
-    boundaries = _shallow_boundaries(root)
-    candidates = [sha for sha in _commits_touching(root, record_file)
-                  if _record_commit_candidate(root, sha, record_file, task_id, boundaries)]
-    if not candidates:
-        return {"state": "insufficient", "record": record_rel,
-                "reason": ("no record commit can be identified in this checkout "
-                           "(history was squashed, rewritten, shallow, or the record "
-                           "commit predates the current identity)")}
-    if len(candidates) > 1:
-        return {"state": "insufficient", "record": record_rel, "commits": candidates,
-                "reason": ("multiple commits could be the record commit; the original "
-                           "commit identity cannot be proven")}
-    sha = candidates[0]
-    if not _git_is_ancestor(root, sha):
-        return {"state": "insufficient", "commit": sha, "record": record_rel,
-                "reason": "the candidate record commit is not reachable from HEAD"}
-    head = scope.head(root)
-    head_tree = _tree_entries(str(root), head)
-    paths = _git_commit_paths(root, sha)
-    if paths is None:
-        return {"state": "insufficient", "commit": sha, "record": record_rel,
-                "reason": "commit path list unavailable (git show failed)"}
-    # 只把**当前 HEAD 仍未恢复**的偏离算作未处置：候选提交里的改写/夹带若已由后续
-    # 提交真实恢复（原字节或删除），不再阻断；普通再次修改不解除。
-    changed = []
-    for path, want in expected_ids.items():
-        if _tree_id_at(root, sha, path) == want:
-            continue
-        entry = head_tree.get(path)
-        actual = f"{entry[0]}:{entry[1]}" if entry else None
-        if actual != want:
-            changed.append(path)
-    expected_task = _commit_trailer(root, sha, "wf-task-record")
-    if expected_task:
-        if _tree_id_at(root, sha, record_file) != expected_task:
-            want_bytes = _git_blob_id_bytes(root, expected_task.split(":", 1)[-1])
-            current_bytes = _git_blob_bytes(root, "HEAD", record_file)
-            if (want_bytes is None or current_bytes is None
-                    or _record_content_projection(current_bytes)
-                    != _record_content_projection(want_bytes)):
-                changed.append(record_file)
-    elif not _task_record_blob_matches(root, sha, record_file):
-        if not _task_record_blob_matches(root, head, record_file):
-            changed.append(record_file)
-    changed = sorted(set(changed))
-    allowed = set(expected_ids) | {record_file}
-    if moved_from:
-        prefix = str(moved_from).rstrip("/") + "/"
-        allowed.update(path for path in paths if path.startswith(prefix))
-    extra = sorted(path for path in paths if path not in allowed)
-    parent = _git_commit_parent(root, sha)
-    parent_tree = _tree_entries(str(root), parent) if parent else {}
-    pending_extra = []
-    for path in extra:
-        entry = head_tree.get(path)
-        head_id = f"{entry[0]}:{entry[1]}" if entry else None
-        base = parent_tree.get(path)
-        base_id = f"{base[0]}:{base[1]}" if base else None
-        if head_id == base_id:
-            continue
-        if _path_restored_after(root, sha, path, expected_identity=base_id,
-                                expect_absent=base_id is None):
-            continue
-        pending_extra.append(path)
-    if changed or pending_extra:
-        return {"state": "insufficient", "commit": sha, "head": scope.head(root),
-                "changed": changed, "extra": pending_extra,
-                "paths": sorted(set(changed) | set(pending_extra)),
-                "authorized": [record_rel],
-                "expected": {path: expected_ids[path] for path in changed
-                             if path in expected_ids},
-                "operation": (task.get("action") or {}).get("kind") or "task.archive",
-                "stage": "record", "record": record_rel,
-                "reason": ("record commit content differs from the fixed record group; "
-                           "without a persisted violation fact the difference cannot be "
-                           "distinguished from history rewriting (squash/autosquash)")}
-    return {"state": "verified", "commit": sha, "record": record_rel}
+    problem = _task_record_digest_problem(_git_blob_bytes(root, "HEAD", record_file))
+    if not problem:
+        return None
+    head_now = scope.head(root)
+    return {"commit": head_now, "head": head_now, "changed": [record_file], "extra": [],
+            "paths": [record_file], "authorized": [record_rel], "expected": {},
+            "operation": (task.get("action") or {}).get("kind") or "task.archive",
+            "stage": "record", "record": record_rel, "reason": problem["reason"],
+            "record_digest": problem}
 
 
 def commit_violation_facts(root, task):
     """未处置的提交越权/改写事实（唯一投影；`status`/`ready`/各续做入口共用）。
 
     在途操作读 `pending_operation.plan.segments.<段>.violation` 的已持久化最小事实；
-    归档记录读 `record_violation` 持久事实；再按当前 HEAD 主记录与提交前绑定的内容
-    摘要核对；来源不可证明（`insufficient`）不制造越权结论。
+    归档记录读 `record_violation` 持久事实；再与**当前 HEAD** 的主记录内容身份核对。
     """
     if not isinstance(task, dict) or not os.path.isdir(str(root)):
         return None
@@ -11230,38 +11009,7 @@ def commit_violation_facts(root, task):
     record_violation = _record_violation_facts(root, task)
     if record_violation:
         return record_violation
-    evidence = _task_record_scope_evidence(root, task)
-    return _task_violation_view(evidence)
-
-
-def _task_record_provenance_summary(root, tasks):
-    """归档任务记录提交来源的分级证据（只读诊断；`inspect` 专用）。
-
-    日常 `status`/`ready` 不逐条回查归档历史；完整来源诊断由本摘要和显式对象查询承担。
-    """
-    found = {}
-    for _path, task in tasks:
-        if not isinstance(task, dict) or task.get("status") != "archived":
-            continue
-        record_violation = _record_violation_facts(root, task)
-        if record_violation:
-            found[str(task.get("id"))] = {
-                "state": "violation",
-                "commit": record_violation.get("commit"),
-                "changed": list(record_violation.get("changed") or []),
-                "extra": list(record_violation.get("extra") or []),
-                "paths": list(record_violation.get("paths") or []),
-                "reason": record_violation.get("reason"),
-            }
-            continue
-        evidence = _task_record_scope_evidence(root, task)
-        if not isinstance(evidence, dict) or evidence.get("state") == "verified":
-            continue
-        found[str(task.get("id"))] = {
-            key: evidence.get(key) for key in
-            ("state", "record", "commit", "changed", "extra", "paths", "reason")
-            if key in evidence}
-    return found
+    return _task_record_identity_violation(root, task)
 
 
 def _clear_disposed_plan_violations(root, task):
@@ -13749,15 +13497,12 @@ def archive_persisted(root, task, lower_override=None):
     expected_terminal = task.get("terminal") or "normal"
     _pending_violation = _pending_operation_violation_facts(root, task)
     _record_violation = None if _pending_violation else _record_violation_facts(root, task)
-    _evidence = (None if (_pending_violation or _record_violation)
-                 else _task_record_scope_evidence(root, task))
     _violation = (_pending_violation or _record_violation
-                  or _task_violation_view(_evidence))
+                  or _task_record_identity_violation(root, task))
     if _violation:
         return {"persisted": False, "verifiable": True, "state": "violation",
                 "reason": "unresolved commit content/scope violation",
-                "violation": _violation, "record": record_file,
-                **({"record_scope_evidence": _evidence} if _evidence else {})}
+                "violation": _violation, "record": record_file}
 
     def _matches(blob):
         if blob is None:
@@ -13798,8 +13543,7 @@ def archive_persisted(root, task, lower_override=None):
             _pending["stage"] = "record"
             return {"persisted": False, "verifiable": True, "state": "violation",
                     "reason": "unresolved commit content/scope violation",
-                    "violation": _pending, "record": record_file,
-                    **({"record_scope_evidence": _evidence} if _evidence else {})}
+                    "violation": _pending, "record": record_file}
         return {"persisted": False, "verifiable": True, "state": "pending",
                 "reason": "record violation disposal is not committed",
                 "record": record_file, "clearance_pending": True}
@@ -13847,32 +13591,22 @@ def archive_persisted(root, task, lower_override=None):
             if member_problems:
                 return {"persisted": False, "verifiable": False, "state": "unverifiable",
                         "reason": "fixed record group member missing or changed in HEAD",
-                        "record": record_file, "member_problems": member_problems,
-                        "record_scope_evidence": _evidence}
-            _provenance = ("verified" if (_evidence or {}).get("state") == "verified"
-                           else "insufficient")
-            result = {"persisted": True, "commit": scope.head(root), "record": record_file,
-                      "lower_bound": lower, "lower_bound_source": lower_source,
-                      "evidence": "head_record", "provenance": _provenance,
-                      "record_scope_evidence": _evidence or {
-                          "state": "insufficient", "record": record_rel,
-                          "reason": "record provenance unavailable"}}
-            return result
+                        "record": record_file, "member_problems": member_problems}
+            return {"persisted": True, "commit": scope.head(root), "record": record_file,
+                    "lower_bound": lower, "lower_bound_source": lower_source,
+                    "evidence": "head_record"}
         return {"persisted": False, "verifiable": True, "state": "pending",
-                "reason": "record has uncommitted changes", "record": record_file,
-                "record_scope_evidence": _evidence}
+                "reason": "record has uncommitted changes", "record": record_file}
     if dirty:
         return {"persisted": False, "verifiable": True, "state": "pending",
-                "reason": "record is not committed", "record": record_file,
-                "record_scope_evidence": _evidence}
+                "reason": "record is not committed", "record": record_file}
     # HEAD 里没有、工作树也干净：不能证明已完成，也不能证明需要重新提交。
     if head_blob is not None:
         reason = "committed record does not match this task or its terminal"
     else:
         reason = "record is neither in HEAD nor in the working tree"
     return {"persisted": False, "verifiable": False, "state": "unverifiable",
-            "reason": reason, "record": record_file,
-            "record_scope_evidence": _evidence}
+            "reason": reason, "record": record_file}
 
 
 def settlement_facts(root, task):
@@ -13910,11 +13644,7 @@ def settlement_facts(root, task):
     verifiable = (persisted or {}).get("verifiable", True)
     violation = (persisted or {}).get("violation")
     if not violation:
-        _evidence = (persisted or {}).get("record_scope_evidence")
-        if _evidence is not None:
-            violation = _task_violation_view(_evidence)
-        else:
-            violation = commit_violation_facts(root, task)
+        violation = commit_violation_facts(root, task)
     pending_record = bool(archived and not (persisted or {}).get("persisted")
                           and verifiable and not violation)
     unverifiable = bool(archived and not (persisted or {}).get("persisted")
@@ -13934,9 +13664,6 @@ def settlement_facts(root, task):
         "unverifiable": unverifiable,
         "clearance_pending": (bool((persisted or {}).get("clearance_pending"))
                               if archived else None),
-        "provenance": (persisted or {}).get("provenance") if archived else None,
-        "record_scope_evidence": (persisted or {}).get("record_scope_evidence")
-        if archived else None,
         "settled": bool(archived and (persisted or {}).get("persisted")),
         "abnormal": terminal == "abnormal",
         "reason": ((persisted or {}).get("reason") if archived else None),
@@ -14109,8 +13836,7 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
                      "blocked": "WF_PERSISTENCE_FAILED",
                      "blocked_facts": _blocked, "next": _next}, lock_handle)
         persisted_facts = {"persisted": True, "already": True,
-                           "record": settlement.get("record"),
-                           "provenance": settlement.get("provenance")}
+                           "record": settlement.get("record")}
         if _clearance:
             persisted_facts.update(_clearance)
         return ({"persisted": True, "already": True, "resumed": False,
@@ -14134,8 +13860,7 @@ def resume_archived_record_group(ctx, task_id, lock_handle):
                      "blocked_facts": _blocked, "next": _next}, lock_handle)
         if _clearance:
             persisted_facts = {"persisted": True, "already": True,
-                               "record": settlement.get("record"),
-                               "provenance": settlement.get("provenance")}
+                               "record": settlement.get("record")}
             persisted_facts.update(_clearance)
             return ({"persisted": True, "already": True, "resumed": False,
                      "record": settlement.get("record"),
@@ -14715,8 +14440,6 @@ def _archive_draft(ctx, task_id, include_preexisting=False, include_check_logs=F
                                      "不接手也可归档，但别把这次绿当成交付提交可复现。未声明的输入"
                                      "（导入的模块、被忽略的本地 fixture 等）不在覆盖面内，空列表不构成证明"),
     }
-
-
 
 
 def _commit_scope_violation(ctx, task, path, grant_paths, commit_paths):
@@ -15802,10 +15525,6 @@ def cmd_archive(ctx, args):
                              if outcome.get("persisted")
                              else "按可达提交查证结果交人核对（不重复归档）")
             _resumed_next += post_commit_skipped_note(_resumed_hooks)
-            _persisted_prov = (persisted or {}).get("provenance")
-            if _persisted_prov == "insufficient":
-                _resumed_next += ("；记录来源证据不足（浅历史边界或历史整合）：只读 `inspect` "
-                                  "核对当前内容与历史边界，不要据此 revert、重置或改写已完成记录")
             if (persisted or {}).get("record_violation_disposed_persisted") is False:
                 _resumed_next += ("；已处置的记录段违规事实未能入库（清除提交被项目规则拒绝）："
                                   "旧事实仍在 HEAD，历史整合后可能重新暴露，先按 `inspect` 核对")
@@ -17404,8 +17123,6 @@ def task_write_entry(ctx, task_id, resume=None):
     return scope_kind, run, (record, holder)
 
 
-
-
 def pause_suspend_refusal(task, suffix):
     """暂停/挂起的恢复顺序（单一实现）：挂起先复评，暂停再恢复。
 
@@ -17552,8 +17269,6 @@ def rework_recovery_command(task):
     return f"status --task {task_id}"
 
 
-
-
 def _find_graph_cycle(graph):
     """全活动图三色 DFS 找任一依赖环（不只查单一起点），返回节点序列或 None。"""
     colour = {}
@@ -17582,8 +17297,6 @@ def _find_graph_cycle(graph):
             if found:
                 return found
     return None
-
-
 
 
 def _replace_object_digest(ctx, task):
@@ -18058,12 +17771,6 @@ def _archived_task_record(root, task_id):
             f"{[os.path.basename(item[1]) for item in matches]}"
         )
     return matches[0]
-
-
-
-
-
-
 
 
 def _rework_record(task_id, task, rework_id=None):
@@ -18729,8 +18436,6 @@ def stop_work(ctx, decisions, choice, task_id=None):
     )
 
 
-
-
 def subject_paths(subject):
     """Decision.subject 中的路径/对象列表：接受数组或 `,;/换行/空格` 分隔的字符串。
 
@@ -18803,7 +18508,6 @@ def inspect(ctx, short=False):
             for run_id, run in sorted(view["runs"].items())
             if run.get("terminal") and eligibility.run_record(run)["schema_current"]
         }
-        facts["task_record_provenance"] = _task_record_provenance_summary(ctx.root, tasks)
     warnings = []
     for receipt in receipts:
         if receipt["state"] in ("pending_check",):
